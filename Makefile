@@ -2,9 +2,9 @@
 
 .PHONY: help ensure-deps install skills-install skill-add sync check \
 	spec-list spec-specs spec-status spec-doctor spec-context spec-validate spec-view spec-new spec-archive \
-	rust-fmt rust-clippy rust-test \
+	api-validate rust-fmt rust-clippy rust-test \
 	web-dev web-check web-build lint format tauri-dev tauri-build \
-	firmware-check verify clean
+	firmware-check firmware-test firmware-baseline-check firmware-upstream-check fot-interop verify clean clean-artifacts
 
 CHANGE ?=
 NAME   ?=
@@ -13,7 +13,7 @@ SKILL  ?=
 
 help: ## 显示常用操作列表
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
-		awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
+		awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-22s\033[0m %s\n", $$1, $$2}'
 
 ensure-deps:
 	@if [ ! -d node_modules/.bin ]; then pnpm install --frozen-lockfile; fi
@@ -64,14 +64,17 @@ spec-archive: ensure-deps ## 归档已完成变更（用法: make spec-archive C
 	@test -n "$(CHANGE)" || (echo "请指定 CHANGE，例如: make spec-archive CHANGE=my-change" && exit 1)
 	pnpm exec openspec archive $(CHANGE)
 
+api-validate: ensure-deps ## 校验 api/**/*.json（OpenAPI 3.1 与 JSON Schema 基本不变量）
+	node scripts/verify.mjs --only api
+
 rust-fmt: ## 格式化 Rust Workspace（存在 Cargo.toml 时）
 	@if [ -f Cargo.toml ]; then cargo fmt --all; else echo "skip rust-fmt (no Cargo.toml yet)"; fi
 
-rust-clippy: ## 运行 Rust Clippy 严格静态检查（存在 Cargo.toml 时）
-	@if [ -f Cargo.toml ]; then cargo clippy --workspace --all-targets -- -D warnings; else echo "skip rust-clippy (no Cargo.toml yet)"; fi
+rust-clippy: ## 运行 Rust Clippy 严格静态检查（含 --all-features）
+	@if [ -f Cargo.toml ]; then cargo clippy --workspace --all-targets --all-features -- -D warnings; else echo "skip rust-clippy (no Cargo.toml yet)"; fi
 
-rust-test: ## 运行 Rust Workspace 单元测试（存在 Cargo.toml 时）
-	@if [ -f Cargo.toml ]; then cargo test --workspace; else echo "skip rust-test (no Cargo.toml yet)"; fi
+rust-test: ## 运行 Rust Workspace 单元测试（含 --all-features）
+	@if [ -f Cargo.toml ]; then cargo test --workspace --all-features; else echo "skip rust-test (no Cargo.toml yet)"; fi
 
 lint: ensure-deps ## 运行 Biome 静态检查与格式校验
 	pnpm run lint
@@ -94,11 +97,31 @@ tauri-dev: ensure-deps ## 启动 Tauri 2 桌面开发模式
 tauri-build: ensure-deps ## 构建 Tauri 2 桌面安装包
 	pnpm run tauri:build
 
-firmware-check: ## 语法校验 firmware/tools/*.py 工具脚本
-	@if ls firmware/tools/*.py >/dev/null 2>&1; then python3 -m py_compile firmware/tools/*.py; else echo "skip firmware-check (no firmware/tools/*.py yet)"; fi
+firmware-check: ## 语法校验 firmware/tools/*.py 工具脚本与本地固件基线台账
+	@if ls firmware/tools/*.py >/dev/null 2>&1; then python3 -m py_compile firmware/tools/*.py && python3 firmware/tools/check_upstream_firmware.py --check-local && python3 firmware/tools/build_patch.py --validate-profiles; else echo "skip firmware-check (no firmware/tools/*.py yet)"; fi
 
-verify: ensure-deps ## 一站式并行校验（Agent + OpenSpec + Rust + Web + Firmware）
+firmware-test: ## 运行 firmware/tools 离线单元测试套件
+	python3 -m unittest discover -s firmware/tools -p 'test_*.py'
+
+firmware-baseline-check: ## 校验 firmware/baselines/manifest.json 及本地缓存官方 .fot 完整性
+	python3 firmware/tools/check_upstream_firmware.py --check-local
+
+firmware-upstream-check: ## 联网查询水月雨官方目录，探测未收录的新版 MM3A 固件
+	python3 firmware/tools/check_upstream_firmware.py --fetch-catalog
+
+fot-interop: ## 运行 Python ↔ Rust 跨语言 .fot 与 v2_cfg_t 互验
+	python3 scripts/verify_fot_interop.py
+
+verify: ensure-deps ## 一站式并行校验（Agent + OpenSpec + API + Rust + Web + Firmware + 跨语言互验）
 	pnpm run verify
 
 clean: ## 清理本地构建产物
 	rm -rf bin apps/studio/dist firmware/out
+
+clean-artifacts: ## 使用 kache 清理过期 Rust 编译单元与孤立 worktree target
+	@if command -v kache >/dev/null 2>&1; then \
+		kache clean --units -y; \
+		kache clean --orphans -y; \
+	else \
+		echo "skip clean-artifacts (kache not installed; run 'cargo clean' if needed)"; \
+	fi

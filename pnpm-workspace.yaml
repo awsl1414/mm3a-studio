@@ -2,3 +2,5 @@ packages:
   - "apps/*"
 minimumReleaseAgeExclude:
   - rulesync@57.0.0
+  - "@fission-ai/openspec@2.5.0"
+  - bits-ui@2.24.4

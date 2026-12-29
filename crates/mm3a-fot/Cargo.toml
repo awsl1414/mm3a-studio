@@ -5,11 +5,18 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Pure, zero-I/O Bluetrum MM3A .fot firmware container parser, verifier, and repacker"
+description = "纯逻辑、零 I/O 的中科蓝讯 MM3A .fot 固件容器解析、校验、重打包与 BLE FF15 OTA 状态机库"
+
+[features]
+default = ["schemars"]
+schemars = ["dep:schemars", "mm3a-protocol/schemars"]
+test-utils = []
 
 [dependencies]
-schemars.workspace = true
+mm3a-protocol = { workspace = true, default-features = false }
+schemars = { workspace = true, optional = true }
 serde.workspace = true
+serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 

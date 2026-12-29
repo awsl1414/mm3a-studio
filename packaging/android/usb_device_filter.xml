@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  MOONDROP MM3A (MD-SP-007) USB OTG 设备过滤表
+  十进制换算：VID 0x35D8 = 13784，PID 0x012E = 302
+  复制目标：apps/studio/src-tauri/gen/android/app/src/main/res/xml/usb_device_filter.xml
+-->
+<resources>
+    <usb-device vendor-id="13784" product-id="302" />
+</resources>

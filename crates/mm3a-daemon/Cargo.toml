@@ -1,0 +1,32 @@
+[package]
+name = "mm3a-daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "MOONDROP MM3A 本地单拥有者守护进程（Unix Domain Socket / Windows Named Pipe NDJSON JSON-RPC 2.0）"
+
+[features]
+default = ["mock"]
+mock = ["mm3a-transport/mock"]
+native-hid = ["mm3a-transport/native-hid"]
+native-ble = ["mm3a-transport/native-ble"]
+
+[dependencies]
+clap.workspace = true
+mm3a-core.workspace = true
+mm3a-fot.workspace = true
+mm3a-protocol.workspace = true
+mm3a-transport.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["net", "io-util", "sync", "time", "macros", "rt-multi-thread", "signal"] }
+
+[dev-dependencies]
+mm3a-fot = { workspace = true, features = ["test-utils"] }
+mm3a-transport = { workspace = true, features = ["mock"] }
+
+[lints]
+workspace = true

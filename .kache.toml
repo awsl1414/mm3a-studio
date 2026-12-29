@@ -1,0 +1,10 @@
+[cache]
+auto_share_target_files = true
+auto_clean_outdated_units = true
+auto_clean_unused_units_days = 3
+target_liveness = true
+clean_incremental = true
+auto_clean_idle_targets_days = 3
+auto_clean_orphaned_targets = true
+auto_recover_targets = true
+auto_clean_superseded_executables = 1

@@ -1,0 +1,12 @@
+[project]
+name = "mm3a-firmware-tools"
+version = "0.1.0"
+description = "MOONDROP MM3A 离线 .fot 容器工具与 RV32IMC Unicorn 仿真验证环境（优先使用 uv 管理）"
+requires-python = ">=3.11"
+dependencies = []
+
+[dependency-groups]
+sim = [
+  "capstone>=5.0.0",
+  "unicorn>=2.1.0",
+]

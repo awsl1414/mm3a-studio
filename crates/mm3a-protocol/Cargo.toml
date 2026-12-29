@@ -5,10 +5,14 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Pure, zero-I/O MOONDROP MM3A (MD-SP-007) USB HID, BLE GAIA, and DSP protocol single source of truth"
+description = "纯逻辑、零 I/O 的水月雨 MM3A (MD-SP-007) USB HID、BLE GAIA 与 DSP 协议单一事实源"
+
+[features]
+default = ["schemars"]
+schemars = ["dep:schemars"]
 
 [dependencies]
-schemars.workspace = true
+schemars = { workspace = true, optional = true }
 serde.workspace = true
 thiserror.workspace = true
 

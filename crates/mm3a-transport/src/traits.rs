@@ -1,48 +1,52 @@
-//! Async cross-platform `HidTransport` and `BleTransport` traits.
+//! 跨平台对象安全异步 `HidTransport`、`BleTransport` 与 `GaiaTransport` 抽象 trait。
 
 use std::future::Future;
+use std::pin::Pin;
 
 use mm3a_protocol::constants::HID_REPORT_LEN;
 use thiserror::Error;
 
-use crate::identity::{IdentityRejection, PhysicalDeviceIdentity};
+use crate::identity::{BleDeviceIdentity, IdentityRejection, PhysicalDeviceIdentity};
 
-/// Transport-level I/O and session errors.
+/// 对象安全异步 trait 使用的堆分配 `Send` Future 别名。
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// 传输层 I/O 与会话错误。
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum TransportError {
-    #[error("transport is disconnected")]
+    #[error("传输连接已断开")]
     Disconnected,
 
-    #[error("timed out waiting for device response after {timeout_ms} ms")]
+    #[error("等待设备响应超时（{timeout_ms} ms）")]
     Timeout { timeout_ms: u64 },
 
-    #[error("device identity verification failed: {0}")]
+    #[error("设备身份校验失败：{0}")]
     IdentityRejected(#[from] IdentityRejection),
 
-    #[error("transport I/O error: {message}")]
+    #[error("传输 I/O 错误：{message}")]
     Io { message: String },
 }
 
-/// Async USB HID `0x4B` interrupt-endpoint transport abstraction.
+/// 对象安全的异步 `USB HID 0x4B` 中断端点传输抽象（支持 `Arc<dyn HidTransport>`）。
 pub trait HidTransport: Send + Sync {
-    /// Sends a 64-byte HID `0x4B` report over interrupt OUT (EP `0x02`).
-    fn write_report(
-        &self,
-        frame: &[u8; HID_REPORT_LEN],
-    ) -> impl Future<Output = Result<(), TransportError>> + Send;
+    /// 通过中断 OUT 端点（EP `0x02`）发送 64 字节 `HID 0x4B` 报告。
+    fn write_report<'a>(
+        &'a self,
+        frame: &'a [u8; HID_REPORT_LEN],
+    ) -> BoxFuture<'a, Result<(), TransportError>>;
 
-    /// Reads one 64-byte HID report from interrupt IN (EP `0x82`), returning `Ok(None)` on timeout.
+    /// 从中断 IN 端点（EP `0x82`）读取一帧 64 字节报告，超时返回 `Ok(None)`。
     fn read_report(
         &self,
         timeout_ms: u64,
-    ) -> impl Future<Output = Result<Option<[u8; HID_REPORT_LEN]>, TransportError>> + Send;
+    ) -> BoxFuture<'_, Result<Option<[u8; HID_REPORT_LEN]>, TransportError>>;
 
-    /// Drains up to `max_reads` stale queued HID reports using non-blocking (`0 ms`) reads (ADR-007).
+    /// 通过 `0 ms` 非阻塞读取排空最多 `max_reads` 条陈旧 HID 队列报告（ADR-007）。
     fn drain_stale_reports(
         &self,
         max_reads: usize,
-    ) -> impl Future<Output = Result<usize, TransportError>> + Send {
-        async move {
+    ) -> BoxFuture<'_, Result<usize, TransportError>> {
+        Box::pin(async move {
             let mut drained = 0;
             for _ in 0..max_reads {
                 match self.read_report(0).await? {
@@ -51,36 +55,110 @@ pub trait HidTransport: Send + Sync {
                 }
             }
             Ok(drained)
-        }
+        })
     }
 
-    /// Returns verified physical device identity metadata when available.
     fn identity(&self) -> Option<&PhysicalDeviceIdentity>;
 }
 
-/// Async BLE GATT transport covering GAIA (`00001100`) and FOTA (`0000FF12`).
-pub trait BleTransport: Send + Sync {
-    /// Writes a GAIA command PDU (strictly `<= 20` bytes) to characteristic `1101`.
-    fn write_gaia(&self, pdu: &[u8]) -> impl Future<Output = Result<(), TransportError>> + Send;
+/// 对象安全的统一 `GAIA` 传输抽象（覆盖 BLE GATT `1101/1102` 与 Classic RFCOMM `1107/1101`）。
+pub trait GaiaTransport: Send + Sync {
+    /// 写入一条 GAIA PDU（BLE 入站上限 `20 B`，RFCOMM 上限 `240 B`）。
+    fn write_gaia<'a>(&'a self, pdu: &'a [u8]) -> BoxFuture<'a, Result<(), TransportError>>;
 
-    /// Reads the next GAIA notification from characteristic `1102`.
+    /// 读取下一条 GAIA 下行通知或响应帧，超时返回 `Ok(None)`。
     fn read_gaia_notification(
         &self,
         timeout_ms: u64,
-    ) -> impl Future<Output = Result<Option<Vec<u8>>, TransportError>> + Send;
+    ) -> BoxFuture<'_, Result<Option<Vec<u8>>, TransportError>>;
 
-    /// Writes an OTA command/data packet to characteristic `FF15`.
-    fn write_ota(&self, data: &[u8]) -> impl Future<Output = Result<(), TransportError>> + Send;
+    /// 非阻塞排空陈旧的 GAIA 下行通知，防止跨请求串包。
+    fn drain_stale_notifications(
+        &self,
+        max_reads: usize,
+    ) -> BoxFuture<'_, Result<usize, TransportError>> {
+        Box::pin(async move {
+            let mut drained = 0;
+            for _ in 0..max_reads {
+                match self.read_gaia_notification(0).await? {
+                    Some(_) => drained += 1,
+                    None => break,
+                }
+            }
+            Ok(drained)
+        })
+    }
 
-    /// Reads the next OTA ACK/status notification from characteristic `FF14`.
+    /// 返回该通道允许的入站 RX 最大载荷长度（BLE 返回 `20`，RFCOMM 返回 `240`）。
+    fn max_rx_payload_len(&self) -> usize;
+
+    /// 返回当前已协商的链路 MTU（默认最小 ATT MTU 为 `23`）。
+    fn negotiated_mtu(&self) -> usize;
+
+    fn is_connected(&self) -> bool;
+}
+
+/// 对象安全的异步 BLE GATT 传输抽象（覆盖 `GAIA 00001100` 与 `FOTA 0000FF12`，支持 `Arc<dyn BleTransport>`）。
+pub trait BleTransport: Send + Sync {
+    /// 向特征 `1101` 写入 `GAIA` 命令 PDU（严格 `<= 20` 字节）。
+    fn write_gaia<'a>(&'a self, pdu: &'a [u8]) -> BoxFuture<'a, Result<(), TransportError>>;
+
+    /// 从特征 `1102` 读取下一条 `GAIA` 通知。
+    fn read_gaia_notification(
+        &self,
+        timeout_ms: u64,
+    ) -> BoxFuture<'_, Result<Option<Vec<u8>>, TransportError>>;
+
+    /// 非阻塞排空陈旧的 `GAIA` 下行通知。
+    fn drain_stale_gaia_notifications(
+        &self,
+        max_reads: usize,
+    ) -> BoxFuture<'_, Result<usize, TransportError>> {
+        Box::pin(async move {
+            let mut drained = 0;
+            for _ in 0..max_reads {
+                match self.read_gaia_notification(0).await? {
+                    Some(_) => drained += 1,
+                    None => break,
+                }
+            }
+            Ok(drained)
+        })
+    }
+
+    /// 向特征 `FF15` 写入 OTA 命令或数据包。
+    fn write_ota<'a>(&'a self, data: &'a [u8]) -> BoxFuture<'a, Result<(), TransportError>>;
+
+    /// 从特征 `FF14` 读取下一条 OTA 确认或状态通知。
     fn read_ota_notification(
         &self,
         timeout_ms: u64,
-    ) -> impl Future<Output = Result<Option<Vec<u8>>, TransportError>> + Send;
+    ) -> BoxFuture<'_, Result<Option<Vec<u8>>, TransportError>>;
 
-    /// Returns whether the BLE peripheral link is currently connected.
+    /// 非阻塞排空陈旧的 `FF14` OTA 通知，防止旧会话残余包干扰握手。
+    fn drain_stale_ota_notifications(
+        &self,
+        max_reads: usize,
+    ) -> BoxFuture<'_, Result<usize, TransportError>> {
+        Box::pin(async move {
+            let mut drained = 0;
+            for _ in 0..max_reads {
+                match self.read_ota_notification(0).await? {
+                    Some(_) => drained += 1,
+                    None => break,
+                }
+            }
+            Ok(drained)
+        })
+    }
+
+    /// 返回 BLE 外设物理身份信息（为 `None` 时核心层必须 Fail-Closed 拒绝）。
+    fn identity(&self) -> Option<&BleDeviceIdentity>;
+
+    /// 返回当前已协商的 BLE ATT MTU（默认最小为 `23`，单包最大载荷为 `mtu.saturating_sub(3)`）。
+    fn negotiated_mtu(&self) -> usize;
+
     fn is_connected(&self) -> bool;
 
-    /// Explicitly disconnects the BLE link.
-    fn disconnect(&self) -> impl Future<Output = Result<(), TransportError>> + Send;
+    fn disconnect(&self) -> BoxFuture<'_, Result<(), TransportError>>;
 }

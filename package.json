@@ -20,7 +20,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.12",
-    "@fission-ai/openspec": "^2.4.2",
+    "@fission-ai/openspec": "^2.5.0",
     "rulesync": "^57.0.0"
   }
 }

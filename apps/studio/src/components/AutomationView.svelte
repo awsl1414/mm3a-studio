@@ -1,50 +1,61 @@
 <script lang="ts">
 import { AppWindow, Check, Copy, Keyboard, Settings2, TerminalSquare } from '@lucide/svelte';
-import { INPUT_SOURCE_MAP } from '../lib/defaults';
-import { studio } from '../lib/studio.svelte';
+import { INPUT_SOURCE_MAP } from '../lib/constants';
+import { automationStore, i18nStore, themeStore } from '../lib/stores';
 import StudioSwitch from './StudioSwitch.svelte';
 
-let copied = $state(false);
+const COPY_FEEDBACK_DURATION_MS = 1_600;
 
-const CLI_SNIPPET = `# 通过 mm3a-cli 快速脚本联动（支持 macOS / Windows / Linux）
-mm3a-cli status --json
-mm3a-cli input set usb && mm3a-cli volume set 68
-mm3a-cli eq apply desk_boundary --led-blackout`;
+let copied = $state(false);
+let m = $derived(i18nStore.m);
+
+let hotkeyItems = $derived(
+  automationStore.hotkeys.map((item) => ({
+    ...item,
+    actionLabel: m.automation.hotkeys.actions[item.actionKey],
+  })),
+);
+
+let cliSnippet = $derived(
+  `${m.automation.cli.snippetComment}
+mm3a-cli device snapshot --json
+mm3a-cli device set-source usb && mm3a-cli device set-volume 12
+mm3a-cli protocol info --json`,
+);
 
 async function copyCliSnippet(): Promise<void> {
   if (typeof navigator !== 'undefined' && navigator.clipboard) {
-    await navigator.clipboard.writeText(CLI_SNIPPET);
+    await navigator.clipboard.writeText(cliSnippet);
     copied = true;
     window.setTimeout(() => {
       copied = false;
-    }, 1600);
+    }, COPY_FEEDBACK_DURATION_MS);
   }
 }
 </script>
 
 <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
-  <!-- Global Hotkeys -->
   <section class="rounded-2xl border border-studio-border bg-studio-panel p-4 space-y-3">
     <div class="flex items-center gap-2">
       <Keyboard class="h-4 w-4 text-accent-amber" />
       <div>
-        <h2 class="text-sm font-semibold text-studio-ink">全局快捷键绑定</h2>
-        <p class="text-xs text-studio-muted">后台最小化至系统托盘时仍可零延迟触发</p>
+        <h2 class="text-sm font-semibold text-studio-ink">{m.automation.hotkeys.title}</h2>
+        <p class="text-xs text-studio-muted">{m.automation.hotkeys.subtitle}</p>
       </div>
     </div>
 
     <div class="space-y-2">
-      {#each studio.hotkeys as item (item.id)}
+      {#each hotkeyItems as item (item.id)}
         <div class="flex items-center justify-between gap-2 rounded-xl border border-studio-border-soft bg-studio-surface px-3.5 py-2.5">
-          <span class="text-xs font-medium text-studio-ink">{item.action}</span>
+          <span class="text-xs font-medium text-studio-ink">{item.actionLabel}</span>
           <div class="flex items-center gap-3">
             <kbd class="rounded-md border border-studio-border bg-studio-bg px-2 py-0.5 font-mono text-[11px] text-accent-cyan">
               {item.shortcut}
             </kbd>
             <StudioSwitch
               checked={item.enabled}
-              label={item.action}
-              onChange={() => studio.toggleHotkey(item.id)}
+              label={item.actionLabel}
+              onChange={() => automationStore.toggleHotkey(item.id)}
             />
           </div>
         </div>
@@ -52,42 +63,40 @@ async function copyCliSnippet(): Promise<void> {
     </div>
   </section>
 
-  <!-- Foreground-App Scene Rules -->
   <section class="rounded-2xl border border-studio-border bg-studio-panel p-4 space-y-3">
     <div class="flex items-center gap-2">
       <AppWindow class="h-4 w-4 text-accent-cyan" />
       <div>
-        <h2 class="text-sm font-semibold text-studio-ink">前台应用自动场景联动</h2>
-        <p class="text-xs text-studio-muted">检测到宿主软件或游戏切换焦点时自动套用预设</p>
+        <h2 class="text-sm font-semibold text-studio-ink">{m.automation.scenes.title}</h2>
+        <p class="text-xs text-studio-muted">{m.automation.scenes.subtitle}</p>
       </div>
     </div>
 
     <div class="space-y-2">
-      {#each studio.sceneRules as rule (rule.id)}
+      {#each automationStore.sceneRules as rule (rule.id)}
         <div class="flex items-center justify-between gap-2 rounded-xl border border-studio-border-soft bg-studio-surface px-3.5 py-2.5">
           <div>
             <p class="text-xs font-semibold text-studio-ink">{rule.appName}</p>
             <p class="mt-0.5 font-mono text-[11px] text-studio-muted">
-              {INPUT_SOURCE_MAP[rule.inputSource].shortLabel} · {rule.eqPreset}
+              {INPUT_SOURCE_MAP[rule.inputSource].shortLabel} · {m.common.eqPresets[rule.eqPreset].label}
               {rule.btGameMode ? ' · 60ms' : ''}
             </p>
           </div>
           <StudioSwitch
             checked={rule.enabled}
-            label={`场景规则 ${rule.appName}`}
-            onChange={() => studio.toggleSceneRule(rule.id)}
+            label={m.automation.scenes.ruleAriaLabel(rule.appName)}
+            onChange={() => automationStore.toggleSceneRule(rule.id)}
           />
         </div>
       {/each}
     </div>
   </section>
 
-  <!-- mm3a-cli Integration Snippet -->
   <section class="rounded-2xl border border-studio-border bg-studio-panel p-4 space-y-3">
     <div class="flex items-center justify-between">
       <div class="flex items-center gap-2">
         <TerminalSquare class="h-4 w-4 text-accent-emerald" />
-        <h3 class="text-sm font-semibold text-studio-ink">mm3a-cli 自动化脚本片段</h3>
+        <h3 class="text-sm font-semibold text-studio-ink">{m.automation.cli.title}</h3>
       </div>
       <button
         type="button"
@@ -96,46 +105,45 @@ async function copyCliSnippet(): Promise<void> {
       >
         {#if copied}
           <Check class="h-3.5 w-3.5 text-accent-emerald" />
-          <span class="text-accent-emerald">已复制</span>
+          <span class="text-accent-emerald">{m.automation.cli.copiedButton}</span>
         {:else}
           <Copy class="h-3.5 w-3.5" />
-          <span>复制命令</span>
+          <span>{m.automation.cli.copyButton}</span>
         {/if}
       </button>
     </div>
 
-    <pre class="overflow-x-auto rounded-xl border border-studio-border-soft bg-studio-bg p-3 font-mono text-xs leading-relaxed text-studio-ink">{CLI_SNIPPET}</pre>
+    <pre class="overflow-x-auto rounded-xl border border-studio-border-soft bg-studio-bg p-3 font-mono text-xs leading-relaxed text-studio-ink">{cliSnippet}</pre>
   </section>
 
-  <!-- Tray & Autostart Preferences -->
   <section class="rounded-2xl border border-studio-border bg-studio-panel p-4 space-y-3">
     <div class="flex items-center gap-2">
       <Settings2 class="h-4 w-4 text-accent-amber" />
-      <h3 class="text-sm font-semibold text-studio-ink">系统托盘与开机自启</h3>
+      <h3 class="text-sm font-semibold text-studio-ink">{m.automation.trayAndStartup.title}</h3>
     </div>
 
     <div class="space-y-2.5">
       <div class="flex items-center justify-between rounded-xl border border-studio-border-soft bg-studio-surface px-3.5 py-3">
         <div>
-          <p class="text-xs font-medium text-studio-ink">关闭主窗口时驻留系统托盘</p>
-          <p class="text-[11px] text-studio-muted">左键点击托盘图标即刻弹出 340×460 快捷控制面板</p>
+          <p class="text-xs font-medium text-studio-ink">{m.automation.trayAndStartup.minimizeTitle}</p>
+          <p class="text-[11px] text-studio-muted">{m.automation.trayAndStartup.minimizeDesc}</p>
         </div>
         <StudioSwitch
-          checked={studio.minimizeToTray}
-          label="关闭主窗口时驻留系统托盘"
-          onChange={(checked) => (studio.minimizeToTray = checked)}
+          checked={themeStore.minimizeToTray}
+          label={m.automation.trayAndStartup.minimizeAriaLabel}
+          onChange={(checked) => void themeStore.setMinimizeToTray(checked)}
         />
       </div>
 
       <div class="flex items-center justify-between rounded-xl border border-studio-border-soft bg-studio-surface px-3.5 py-3">
         <div>
-          <p class="text-xs font-medium text-studio-ink">随系统登录静默启动</p>
-          <p class="text-[11px] text-studio-muted">桌面端（macOS / Windows / Linux）后台自动连接 MM3A</p>
+          <p class="text-xs font-medium text-studio-ink">{m.automation.trayAndStartup.launchAtLoginTitle}</p>
+          <p class="text-[11px] text-studio-muted">{m.automation.trayAndStartup.launchAtLoginDesc}</p>
         </div>
         <StudioSwitch
-          checked={studio.autostartEnabled}
-          label="开机静默启动"
-          onChange={(checked) => (studio.autostartEnabled = checked)}
+          checked={themeStore.launchAtLogin}
+          label={m.automation.trayAndStartup.launchAtLoginAriaLabel}
+          onChange={(checked) => themeStore.setLaunchAtLogin(checked)}
         />
       </div>
     </div>

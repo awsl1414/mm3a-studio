@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mm3a-studio.local/schemas/cli-json/error-codes.schema.json",
+  "title": "MM3A CLI & Daemon Stable Error Codes",
+  "description": "mm3a-cli --json 与本地单拥有者守护进程 JSON-RPC 共用的稳定错误码与结构化错误对象契约。",
+  "$defs": {
+    "ErrorCode": {
+      "type": "string",
+      "description": "稳定机器可读错误码枚举；破坏性修改或删除现有枚举值必须递增契约主版本号。",
+      "enum": [
+        "INVALID_ARGS",
+        "DEVICE_NOT_FOUND",
+        "IDENTITY_REJECTED",
+        "FLASH_PROTECTION_BLOCKED",
+        "UNSUPPORTED_CAPABILITY",
+        "PROTOCOL_ERROR",
+        "FOT_VALIDATION_FAILED",
+        "OTA_PREFLIGHT_FAILED",
+        "TRANSPORT_IO",
+        "DAEMON_UNAVAILABLE",
+        "INTERNAL_ERROR"
+      ],
+      "x-exit-codes": {
+        "INVALID_ARGS": 2,
+        "DEVICE_NOT_FOUND": 3,
+        "IDENTITY_REJECTED": 4,
+        "FLASH_PROTECTION_BLOCKED": 5,
+        "UNSUPPORTED_CAPABILITY": 6,
+        "PROTOCOL_ERROR": 7,
+        "FOT_VALIDATION_FAILED": 8,
+        "OTA_PREFLIGHT_FAILED": 9,
+        "TRANSPORT_IO": 10,
+        "DAEMON_UNAVAILABLE": 11,
+        "INTERNAL_ERROR": 1
+      }
+    },
+    "ErrorObject": {
+      "type": "object",
+      "description": "统一结构化错误体，严禁吞掉底层硬件原因或回退为假默认值。",
+      "additionalProperties": false,
+      "required": ["code", "message", "recoverable"],
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "description": "面向人类或日志的清晰错误说明（不含敏感凭据）。"
+        },
+        "recoverable": {
+          "type": "boolean",
+          "description": "指示调用方是否可通过重试、切回蓝牙模式、关闭 WebHID 或升级固件等操作恢复。"
+        },
+        "details": {
+          "type": "object",
+          "description": "可选机器可读上下文（如 expectedCmd、actualCmd、actualSizeBytes、requiredTrack 等）。",
+          "additionalProperties": true
+        }
+      }
+    }
+  },
+  "$ref": "#/$defs/ErrorObject"
+}

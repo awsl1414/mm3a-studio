@@ -1,0 +1,35 @@
+# MM3A Studio 本地单拥有者守护进程（mm3a-daemon）systemd 用户级服务单元模板
+#
+# 安装方式：
+#   install -Dm 0644 packaging/linux/mm3a-daemon.service ~/.config/systemd/user/mm3a-daemon.service
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now mm3a-daemon.service
+#
+# 安全边界：
+#   - 使用用户级会话运行，监听 $XDG_RUNTIME_DIR/mm3a-daemon.sock（默认 /run/user/%U/mm3a-daemon.sock）。
+#   - UMask=0077 确保新建 Socket 及隔离状态文件仅当前用户可读写（0600 / 0700）。
+#   - 如二进制安装在非 /usr/bin 路径（如 ~/.local/bin/mm3a-daemon），请使用 systemctl --user edit mm3a-daemon.service 覆盖 ExecStart。
+
+[Unit]
+Description=MOONDROP MM3A Single-Owner Hardware Control Daemon (mm3a-daemon)
+Documentation=https://github.com/awsl1414/mm3a-studio
+After=sound.target bluetooth.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+Environment=XDG_RUNTIME_DIR=%t
+ExecStart=/usr/bin/mm3a-daemon
+Restart=on-failure
+RestartSec=2
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_BLUETOOTH AF_NETLINK
+RestrictRealtime=true
+
+[Install]
+WantedBy=default.target

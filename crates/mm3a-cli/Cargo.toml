@@ -5,17 +5,24 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "MOONDROP MM3A offline firmware inspector, JSON Schema exporter, and protocol reference CLI"
+description = "水月雨 MM3A 离线固件检查、JSON Schema 导出与协议参考命令行工具"
+
+[features]
+default = ["mock"]
+mock = ["mm3a-transport/mock"]
 
 [dependencies]
 clap.workspace = true
 mm3a-community.workspace = true
 mm3a-core.workspace = true
+mm3a-daemon.workspace = true
 mm3a-fot.workspace = true
 mm3a-protocol.workspace = true
+mm3a-transport.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }
 
 [lints]
 workspace = true

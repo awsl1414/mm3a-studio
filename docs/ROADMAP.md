@@ -20,28 +20,30 @@ flowchart LR
 - 初始化 Monorepo 根配置（`package.json`、`pnpm-workspace.yaml`、`biome.json`、`rust-toolchain.toml`、`rulesync.jsonc`、`openspec/config.yaml`、`.gitignore`、`.worktreeinclude`）。
 - 锁定 `rulesync`、`@fission-ai/openspec` 与 `@biomejs/biome` 依赖。
 
-## S1：治理体系与权威文档（当前阶段）
+## S1：治理体系与权威文档（已完成）
 
 - 完善 `.rulesync/`（规则、命令、格式化钩子、MCP、权限、规划/审查子代理、项目上下文技能）。
-- 建立 `Makefile`、`scripts/verify.mjs`（并行门禁，支持 `--only all|agents|spec|rust|web|firmware`）、`.github/workflows/ci.yml` 与 `.github/dependabot.yml`。
-- 产出权威文档套件：`README.md`、`api/README.md`、`docs/FEATURE_TREE.md`、`docs/ARCHITECTURE.md`、`docs/ROADMAP.md`、`docs/HARDWARE_PROTOCOL_SPEC.md`、`docs/MOONDROP_COMMUNITY_API.md`。
+- 建立 `Makefile`、`scripts/verify.mjs`（并行门禁，支持 `--only all|agents|spec|api|rust|web|firmware`）、`.github/workflows/ci.yml`（Linux / macOS / Windows 矩阵）与 `.github/dependabot.yml`（覆盖 `/` 与 `/apps/studio`）。
+- 产出权威文档套件：`README.md`、`api/README.md`、`docs/FEATURE_TREE.md`、`docs/ARCHITECTURE.md`、`docs/ROADMAP.md`、`docs/HARDWARE_PROTOCOL_SPEC.md`、`docs/MOONDROP_COMMUNITY_API.md`、`docs/VISUAL_DESIGN_AND_EASTER_EGGS.md`。
 - 验收标准：`make sync`、`node scripts/verify.mjs --only agents` 与 `node scripts/verify.mjs --only spec` 退出码均为 `0`。
 
-## S2：API-First 契约与 Rust 核心底座
+## S2：API-First 契约与 Rust 核心底座（已完成）
 
-- 在 `api/` 下落盘 `moondrop-community`、`daemon-rpc` 与 `cli-json` 的初始 OpenAPI / JSON Schema 契约。
-- 落地 Rust Edition 2024 Workspace：
-  - `mm3a-protocol`：HID `0x4B`、BLE GAIA `F0/F5/F14/F16/F23/F24/F30/F31`、`Q8.8 ↔ 1/60 dB`、24 B 快照、RBJ Biquad 与 AutoEQ 求解器（100% 离线单测）；
-  - `mm3a-fot`：`.fot` 解析/全量 CRC/SHA-256/`857,088 B + 0xC6A3A868` 校验器（含拦截 `1.2.2` 误标夹具测试）+ BLE `FF15` 安全 OTA 状态机（含 ≥ 5 s 保连状态约束）；
-  - `mm3a-transport`：跨平台 HID/BLE 抽象与 Fail-Closed 物理身份门控；
-  - `mm3a-community`：水月雨官方社区 REST 客户端、多区域切换、账号登录与 Token 刷新；
-  - `mm3a-core`：单拥有者串行队列、`ActivationFence` 休眠唤醒恢复、`DeviceCapabilities` 双轨能力探测；
-  - `mm3a-cli`：首版稳定 `--json` 命令集。
+- 在 `api/` 下落盘三套权威契约：`moondrop-community/openapi.json`（OpenAPI 3.1）、`cli-json/{envelope,error-codes}.schema.json`（`schemaVersion: "1.0.0"` 与 11 个稳定错误码及精确退出码 `1..11`）与 `daemon-rpc/rpc.schema.json`。
+- 落地并加固 Rust Edition 2024 Workspace（根 `Cargo.toml` 特性收窄，零弃用与 `unsafe_code = "forbid"`）：
+  - `mm3a-protocol`：HID `0x4B`、BLE GAIA `F0/F5/F14/F16/F23/F24/F30/F31`、`Q8.8 ↔ 1/60 dB`、24 B 快照、`v2_cfg_t` NVRAM、`HID 0x26 page=1` / `0x29`、RBJ Biquad 与 AutoEQ 求解器（100% 离线单测）；
+  - `mm3a-fot`：消费 `firmware/baselines/manifest.json` 唯一真相源、`.fot` 解析/全量 CRC/SHA-256/`857,088 B + 0xC6A3A868` 校验器（拦截 E-10 误标 `1.2.2`）+ sans-I/O `BleFf15OtaMachine` 状态机（对齐 Auth 无回复、`91 00 01`、14 B Start 回复、`seq` 从 `2` 起算、`90 8B FF` 终块与 ≥ 5 s 保连状态）；
+  - `mm3a-transport`：对象安全 `HidTransport` / `BleTransport` / `GaiaTransport`、两级 Fail-Closed 物理身份门控与 `ActivationFence`；
+  - `mm3a-community`：对齐 OpenAPI 3.1、`reqwest`（`rustls`）置于 `client` feature、多区域切换、过期前 5 分钟刷新与 E-10 拒收门禁；
+  - `mm3a-core`：单拥有者异步串行队列、代际围栏、纯 BLE 能力探测、WebHID 串包显式错误、写后对账、`apply_peq_bands` 异常恢复、以及异步 OTA 驱动（`fsync` 回执 + 不可取消 ≥ 5 s 保连）；
+  - `mm3a-daemon`：本地单拥有者守护进程（Unix Domain Socket `0600` / Windows Named Pipe `\\.\pipe\mm3a-daemon`）NDJSON JSON-RPC 2.0 服务骨架与方法契约；
+  - `mm3a-cli`：`DeviceBackend` 抽象（`auto`/`direct`/`daemon`/`mock`）、全局 `--json` 稳定信封、`fot`/`protocol`/`schema`/`device` 子命令及契约集成测试。
 
-## S3：桌面双窗口应用（Track A 零刷机首发）
+## S3：桌面双窗口应用与 SSOT 加固（桌面基座推进中）
 
-- 落地 `apps/studio`（Tauri 2 + Svelte 5 Runes + Vite 8 + Tailwind CSS v4 + `bits-ui`/`shadcn-svelte`），实现桌面**双窗口**：`main` 主控台与 `popover` 托盘快捷浮窗。
-- 完整交付 **Track A（原厂 `1.2.5` 零刷机）** 功能：
+- 桌面双窗口原型 `apps/studio`（Tauri 2 + Svelte 5 Runes + Vite 8 + Tailwind CSS v4 + `bits-ui`）已建基，正按 OpenSpec `harden-foundation-ssot-extensibility` 完成平行 DTO 收敛、多 Store/DI、Vitest 单元测试、安全清单默认未勾选与原厂 `1.2.5` 音量滑块硬锁止加固（Batch 2A）。
+- 验证金字塔（`scripts/verify.mjs`）已升级纳入 Rust `--all-features` 与 `--no-default-features`、API Schema 校验、条件 Vitest、跨语言 Python↔Rust `.fot`/`v2_cfg_t` 互验（`scripts/verify_fot_interop.py`）与条件 Unicorn 回归。
+- 后续完善 **Track A（原厂 `1.2.5` 零刷机）** 真机联调：
   - USB 信息读取、6 组预设与 8 段 PEQ（`duckPreGainOnEqWrite` 防爆音、原厂 Flash 磨损保护与禁用高频 `0x23` 拖动）；
   - BLE GAIA L/R 互换 (`F30`)、EQ/PEQ (`F5`)、永久提示音静音与音量 (`F14`)、Sony LDAC 开关 (`F16`)、远程关机 (`F24`)；
   - 水月雨 Hub 社区 PEQ 浏览/搜索/试听/一键应用、官方参考/目标曲线、账号登录与云端同步；
@@ -49,18 +51,18 @@ flowchart LR
   - 桌面自动化：全局自定义快捷键（含 Linux Wayland）、应用/场景自动触发、开机自启与静默最小化到托盘；
   - 免拆机固件调试台只读诊断视图。
 
-## S4：统一自定义固件 `v2` 与安全 OTA 刷机闭环
+## S4：统一自定义固件 `v2` 与安全 OTA 刷机闭环（工具链已就绪，待真机关口）
 
-- 在 `firmware/` 沉淀补丁构建工具与 Python + Unicorn RV32IMC 离线回归门禁（`stock → v2-lite → stock` 与 `v2-full` 往返仿真）。
-- 在应用内交付**一键安全 BLE `FF15` OTA 刷机与回滚向导**（本地离线 `.fot` 构建器、`fsync` 回执、≥ 5 s 终块保连）。
-- **必须按序通过真机验证关口**：
+- 已在 `firmware/` 落地声明式补丁配置 `firmware/patches/profiles/{v2-lite,v2-full,v2-debug}.toml`、`firmware/tools/build_patch.py` 静态安全门禁、动态加载 `manifest.json` 15 个洞位的 `check_upstream_firmware.py` 与支持 `--patched-fot`/`--require-firmware` 的 `mm3a_unicorn_verify.py`（补齐 `0x16000..0x17FFF` RAM 映射）。
+- 后续在应用内完成一键安全 BLE `FF15` OTA 刷机与回滚向导真机联调（本地离线 `.fot` 构建器、`fsync` 回执、≥ 5 s 终块保连）。
+- **必须按序通过真机验证关口**（完整可执行步骤、判定标准与可填写签收记录表见 [REAL_DEVICE_VERIFICATION_SOP.md](./REAL_DEVICE_VERIFICATION_SOP.md)；当前全部真机项均为待实体音箱现场执行）：
   1. **Phase 0（原厂零写入）**：原始 USB 193 B 描述符核对、只读 HID 探针、BLE `F30`/`F5`/`F14`/`F16` 实测；
   2. **Phase 1（`v2-lite` 最小闭环）**：UAC1 FU2 16 档原生音量与静音无爆音、Mode `19 → 6` 与 5 路输入直切、HID `0x30` 修复通过 Hub `Gu()`、HID `0x23` 零磨损验证、刷回官方 `1.2.5` 回滚验证；
   3. **Phase 2（`v2-full` 完整版）**：Module D 强制断连防蓝灯死机实测、动态自动休眠 (`0x39`/`0x2A`)、易失主音量 (`0x24`)、WS2812B LED (`0x25`)、24 B 快照 (`0x26`)、开机配置 (`0x29`) 与 BLE GAIA `F31`。
 
 ## S5：全 5 平台与已确认扩展全面落地
 
-- **移动端打包与实测**：Android（BLE + USB OTG HID）与 iOS（BLE GATT，无需 MFi）。
+- **全 5 平台系统集成与打包配置（配置已落盘，待真机打包实测）**：统一归口 [packaging/README.md](../packaging/README.md)，包含 Linux `udev` (`35d8:012e`, `0660`/`uaccess`) 与 systemd/Wayland 快捷键、macOS 非沙盒 `Entitlements.plist` 与固定签名指引、Windows NSIS/MSI/Named Pipe 说明、Android（BLE + USB OTG HID）与 iOS（纯 BLE GATT，零 MFi）Tauri 2 Mobile 叠加配置。
 - **声学与硬件扩展（`v2.1` 协议扩展，严格沿用 E-16 非冲突槽位）**：
   - 实时硬件立体声 VU 表与真实采样率徽章（`0x14366/6A/68`、`SYS+0x52`，`HID 0x26 page=1` / `0x3B`）；
   - 0.05 dB 演播室级 L/R 平衡微调与一键单声道下混（`ACM8625S` `P04:0x7C..0x83` 与 `P04:0x20..0x2F`）；

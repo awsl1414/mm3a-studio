@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capability for the main MM3A Studio console window across desktop and mobile",
+  "description": "主控台窗口（main）在桌面与移动端的最小权限集",
   "windows": ["main"],
-  "permissions": ["core:default", "opener:default"]
+  "permissions": ["core:default"]
 }

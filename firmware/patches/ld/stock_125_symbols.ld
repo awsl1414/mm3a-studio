@@ -1,0 +1,64 @@
+/* MOONDROP MM3A 1.2.5 原厂符号地址表（唯一对应 firmware/baselines/manifest.json 基线 1.2.5） */
+
+/* RAM 重定位休眠路径（XCOD 0x03400..0x0AFFF -> RAM 0x00024000..0x0002BBFF） */
+stock_sleep_resume         = 0x000244E2;
+stock_sleep_exit           = 0x00024524;
+stock_ble_link_ready       = 0x0002B0D8;
+
+/* USB HID 0x4B 分发器与 UAC 音量/静音 */
+stock_uac_mute             = 0x1000C014;
+stock_hid_hi_fallthrough   = 0x1000C07A;
+stock_hid_return           = 0x1000C098;
+stock_hid_post_794         = 0x1000C11A;
+stock_hid_send             = 0x1000C17E;
+stock_hid_09_handler       = 0x1000C1AC;
+stock_hid_2e_write         = 0x1000C446;
+
+/* 双 ACM8625S I2C 与重初始化 */
+stock_acm_i2s_reinit       = 0x1001D6DA;
+stock_acm_i2c_write_reg    = 0x1001D77C;
+stock_acm_mute             = 0x1001D92C;
+stock_acm_unmute           = 0x1001D964;
+
+/* 主循环、msg 0x794、背景保活与模式切换 */
+stock_msg794_done          = 0x1001DF5C;
+stock_mode_resume          = 0x1001E4EE;
+stock_shared_init          = 0x1001EB06;
+stock_shared_cleanup       = 0x1001EB30;
+stock_exit_rest            = 0x1001EC5C;
+stock_exit_done            = 0x1001EC98;
+stock_usb_compare_request  = 0x1001EE4E;
+
+/* 音量、DSP、BLE OTA、队列与 NVRAM */
+stock_bsp_set_volume       = 0x10021020;
+stock_eq_apply             = 0x100215C0;
+stock_ota_cb_resume        = 0x100216BA;
+stock_queue_resume         = 0x1002186E;
+stock_ota_disc_cleanup     = 0x100219CE;
+stock_app_pump             = 0x10021ACC;
+stock_cleanup_ui           = 0x10021FC2;
+stock_classic_cb_resume    = 0x1002264C;
+stock_eq_cm_save           = 0x100249A4;
+stock_prompt_nvram_load    = 0x10024B30;
+stock_peq_cm_save          = 0x10026996;
+stock_gaia_send            = 0x10027850;
+stock_gaia_done            = 0x100281A0;
+stock_gaia_dispatch        = 0x10028176;
+stock_gaia_dispatch_resume = 0x100281B4;
+stock_led_rgb_commit       = 0x100284C0;
+stock_led_update           = 0x10028560;
+stock_bt_enter_pairing     = 0x1002F5B0;
+stock_cm_sync              = 0x100307B8;
+stock_cm_read              = 0x10030868;
+stock_cm_write             = 0x100308CA;
+
+/* BLE ATT 与蓝牙栈 v2.1 控制接口 */
+stock_att_write_resume     = 0x100590C0;
+stock_bt_conn_state        = 0x1005D9BE;
+stock_bt_link_count        = 0x1005D9D6;
+stock_bt_clear_pdl         = 0x1005E1CC;
+stock_bt_game_get          = 0x1005E292;
+stock_bt_game_enable       = 0x1005E2D4;
+stock_bt_game_disable      = 0x1005E2DE;
+stock_audio_suspend        = 0x1005E4FA;
+stock_advertise_guarded    = 0x1005E9A4;

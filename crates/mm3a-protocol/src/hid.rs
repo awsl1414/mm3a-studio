@@ -1,69 +1,88 @@
-//! USB HID Report `0x4B` 64-byte frame encoder and strict 4-tuple response decoder.
+//! `USB HID Report 0x4B` 64 字节帧编码器与严格四元组响应解码器。
 
 use crate::constants::{
-    HID_OP_READ, HID_OP_WRITE, HID_REPORT_ID, HID_REPORT_LEN, MASTER_VOL_MAX, PEQ_BAND_COUNT,
-    STOCK_OFF_TIMER_DISABLED_BUG,
+    BOOT_SOURCE_FOLLOW_LAST, HID_ACOUSTIC_SUBOP_LR_BALANCE, HID_ACOUSTIC_SUBOP_MONO_DOWNMIX,
+    HID_BOOT_CONFIG_RSP_LEN, HID_BT_CLEAR_POWEROFF_PAYLOAD, HID_BT_CTRL_ACTION_CONFIRM,
+    HID_BT_CTRL_GAME_MODE_RSP_LEN, HID_BT_CTRL_MULTIPOINT_RSP_LEN, HID_BT_CTRL_SUBOP_CLEAR_PDL,
+    HID_BT_CTRL_SUBOP_ENTER_PAIRING, HID_BT_CTRL_SUBOP_GAME_MODE,
+    HID_BT_CTRL_SUBOP_MULTIPOINT_LABS, HID_CMD_BT_CLEAR_POWEROFF, HID_CMD_FORBIDDEN_USB_OTA,
+    HID_HEADER_LEN, HID_LED_CTRL_RSP_LEN, HID_LR_BALANCE_RSP_LEN, HID_MASTER_VOL_MUTE_UNCHANGED,
+    HID_MASTER_VOL_RSP_LEN, HID_MAX_PAYLOAD_LEN, HID_MONO_DOWNMIX_RSP_LEN,
+    HID_OFF_TIMER_V2_RSP_LEN, HID_OP_READ, HID_OP_WRITE, HID_PEQ_BAND_PAYLOAD_LEN,
+    HID_PRE_GAIN_RSP_LEN, HID_REPORT_ID, HID_REPORT_LEN, HID_SLEEP_TIMEOUT_RSP_LEN,
+    HID_SNAPSHOT_PAGE_STATUS, HID_SNAPSHOT_PAGE_VU, HID_SNAPSHOT_PAYLOAD_LEN,
+    HID_VU_TELEMETRY_V21_RSP_LEN, LR_BALANCE_ATTEN_MAX_DB, LR_BALANCE_ATTEN_MIN_DB,
+    LR_BALANCE_MAX_STEPS, LR_BALANCE_STEP_DB, MASTER_VOL_MAX, OFF_TIMER_MAX_MINUTES,
+    OFF_TIMER_MIN_MINUTES, PEQ_BAND_COUNT, PEQ_BAND_MAX_INDEX, PEQ_FREQ_MAX_HZ, PEQ_FREQ_MIN_HZ,
+    PEQ_GAIN_MAX_DB, PEQ_GAIN_MIN_DB, PEQ_Q_MAX, PEQ_Q_MIN, PROMPT_TONE_VOLUME_MAX, Q88_SCALE_F64,
+    SLEEP_TIMEOUT_MAX_SEC, SLEEP_TIMEOUT_MIN_SEC, SLEEP_TIMEOUT_STOCK_DEFAULT_SEC,
+    STOCK_OFF_TIMER_DISABLED_BUG, V2_PROFILE_ID_DEBUG, V2_PROFILE_ID_FULL, V2_PROFILE_ID_LITE,
+    V2_SNAPSHOT_PAGE0_MAGIC, V2_SNAPSHOT_PAGE1_MAGIC, VU_CLIPPING_PEAK_THRESHOLD,
 };
 use crate::error::ProtocolError;
+use crate::nvram::{
+    V2_FLAG_AUTO_SLEEP, V2_FLAG_BOOT_SOURCE_OVERRIDE, V2_FLAG_LED_CUSTOM_RGB, V2_FLAG_USB_KEEPALIVE,
+};
 use crate::pregain::{
     encode_pre_gain_q88_strict, q88_to_db, sixtieth_db_to_db, validate_pre_gain_q88,
 };
 use crate::types::{
-    DeviceSnapshot, EqPreset, FilterType, FirmwareTrack, InputSource, LedConfig, PeqBand,
-    SleepConfig, sample_rate_from_sys52,
+    BootConfig, DangerousActionConfirm, DebugCommand, DeviceSnapshot, EqPreset, FilterType,
+    FirmwareTrack, InputSource, LedConfig, PeqBand, SleepConfig, StereoVuTelemetry,
+    sample_rate_from_sys52,
 };
 
-/// Unified USB HID `0x4B` command IDs (Errata E-16 conflict-free namespace).
+/// 统一的 `USB HID 0x4B` 命令 ID（勘误 E-16 无冲突命名空间，永久排除 `0x3A`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum HidCommand {
-    /// v2: commit PEQ + `EQ_ACTIVE` to SPI NOR Flash (no-op in stock 1.2.5).
+    /// v2：将 `PEQ` 与 `EQ_ACTIVE` 提交写入 SPI NOR Flash（原厂 1.2.5 为空操作）。
     EqSaveFlash = 0x01,
-    /// v2: commit `PRE_GAIN` + EQ to SPI NOR Flash (no-op in stock 1.2.5).
+    /// v2：将 `PRE_GAIN` 与 EQ 提交写入 SPI NOR Flash（原厂 1.2.5 为空操作）。
     OffsetSaveFlash = 0x04,
-    /// Stock: clears Bluetooth link keys AND powers off (`MODE = 12`, Errata E-11).
+    /// 原厂：清空蓝牙配对表并立即关机（`MODE = 12`，勘误 E-11，仅限专用确认构造器）。
     BtClearPowerOff = 0x05,
-    /// Stock + v2: 8-band parametric EQ R/W (`band = 0..=7`).
+    /// 原厂与 v2：8 段参数均衡器读写（`band = 0..=7`）。
     PeqBand = 0x09,
-    /// Stock: firmware version string (e.g. `"1.2.5"`).
+    /// 原厂：固件版本字符串（如 `"1.2.5"`）。
     FirmwareVersion = 0x0C,
-    /// Stock + v2: active EQ preset (`0..=5`, `0x3F`).
+    /// 原厂与 v2：当前激活 EQ 预设（`0..=5`、`0x3F`）。
     EqActive = 0x0F,
-    /// Stock (flash-wear bug!) + v2 (RAM-only): `PRE_GAIN` Q8.8 `<= 0.0 dB`.
+    /// 原厂（触发 Flash 磨损缺陷）与 v2（仅写 RAM）：`PRE_GAIN` `Q8.8`（`<= 0.0 dB`）。
     PreGain = 0x23,
-    /// v2-full: hardware master volume (`0..=16`) + mute.
+    /// v2-full：硬件主音量（`0..=16`）与静音控制。
     MasterVol = 0x24,
-    /// v2-full: WS2812B brightness + custom 24-bit RGB LED control.
+    /// v2-full：WS2812B 亮度与自定义 24-bit RGB LED 控制。
     LedCtrl = 0x25,
-    /// v2-full: atomic 24-byte status snapshot (`page=0`) / VU telemetry (`page=1`).
+    /// v2-full：24 字节原子状态快照（`page=0`）或 VU 遥测（`page=1`）。
     StatusSnapshot = 0x26,
-    /// Stock: dummy battery stub (always replies `0x0A`).
+    /// 原厂：虚拟电量占位接口（固定返回 `0x0A`）。
     BatteryStub = 0x27,
-    /// Stock: simple LED on/off (ON forces white in stock 1.2.5).
+    /// 原厂：简易 LED 开关（原厂 1.2.5 开启时强制白光）。
     Led = 0x28,
-    /// v2-full: boot default source, `usb_keepalive_en`, boot prompt-tone mute.
+    /// v2-full：开机默认输入源、`usb_keepalive_en` 与开机提示音静音。
     BootConfig = 0x29,
-    /// v2-full: custom no-signal auto-sleep timeout in seconds.
+    /// v2-full：自定义无信号自动休眠超时秒数。
     SleepTimeout = 0x2A,
-    /// Stock: 2-byte RAM-only prompt tone (polarity inverted vs GAIA F14, Errata E-12).
+    /// 原厂：2 字节仅存 RAM 的提示音控制（极性与 GAIA F14 相反，勘误 E-12）。
     PromptTone = 0x2B,
-    /// Stock: hardcoded placeholder SN/SKU (`"SN1234567890"` / `"SKU001"`, Errata E-09).
+    /// 原厂：硬编码占位 SN/SKU（`"SN1234567890"` / `"SKU001"`，勘误 E-09）。
     SkuSn = 0x2C,
-    /// `mm3a-switch` / v2: direct 5-way input source switch (`0..=4`).
+    /// `mm3a-switch` / v2：五路输入源直切（`0..=4`）。
     InputSource = 0x2D,
-    /// Stock (disabled readback bug E-08) / v2 (fixed): countdown power-off timer.
+    /// 原厂（存在禁用态读回缺陷 E-08）/ v2（已修复）：倒计时关机定时器。
     OffTimer = 0x2E,
-    /// Stock: immediate power off (`0x1EE1`).
+    /// 原厂：立即关机（`0x1EE1`）。
     PowerOff = 0x2F,
-    /// Stock (broken GET `LEN=0` & missing reinit) / v2 (fixed `LEN=1` + reinit + NVRAM).
+    /// 原厂（GET 错误返回 `LEN=0` 且缺失重初始化）/ v2（修复 `LEN=1` + 重初始化 + NVRAM）。
     LrReverse = 0x30,
-    /// v2-full: dynamic auto-sleep enable (`LEN=1`, compatible with Hub `Gu()`).
+    /// v2-full：动态自动休眠开关（`LEN=1`，兼容 Hub `Gu()`）。
     AutoSleep = 0x39,
-    /// v2.1 reserved: real-time stereo VU & sample-rate telemetry.
+    /// v2.1 预留：实时立体声 VU 与采样率遥测。
     VuTelemetry = 0x3B,
-    /// v2.1 reserved: Bluetooth low-latency game mode & pairing control.
+    /// v2.1 预留：蓝牙低延迟游戏模式与配对控制。
     BtControl = 0x3C,
-    /// v2.2 reserved: L/R balance, mono downmix, night MB-DRC, 18-band PEQ.
+    /// v2.2 预留：声学扩展控制接口。
     AcousticCalib = 0x3D,
 }
 
@@ -73,7 +92,7 @@ impl HidCommand {
     }
 }
 
-/// Decoded generic USB HID `0x4B` response header + payload slice.
+/// 通用 `USB HID 0x4B` 响应头及原始 64 字节缓冲区。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HidResponse {
     pub op: u8,
@@ -83,27 +102,26 @@ pub struct HidResponse {
 }
 
 impl HidResponse {
-    /// Returns the payload bytes starting at offset `4`.
+    /// 返回偏移 `4` 开始的有效载荷切片。
     ///
-    /// Note: several stock `1.2.5` responses leave `len == 0` while placing payload
-    /// data at `raw[4..]`; use `raw_payload()` for those stock quirk decoders.
+    /// 注意：原厂 `1.2.5` 有多条响应把 `len` 留为 `0` 却将数据写入 `raw[4..]`，
+    /// 解析此类原厂兼容响应时请改用 `raw_payload()`。
     pub fn payload(&self) -> &[u8] {
-        let end = (4 + usize::from(self.len)).min(HID_REPORT_LEN);
-        &self.raw[4..end]
+        let end = (HID_HEADER_LEN + usize::from(self.len)).min(HID_REPORT_LEN);
+        &self.raw[HID_HEADER_LEN..end]
     }
 
     pub fn raw_payload(&self) -> &[u8] {
-        &self.raw[4..]
+        &self.raw[HID_HEADER_LEN..]
     }
 }
 
-/// Encodes a 64-byte USB HID `0x4B` frame.
-pub fn encode_hid_frame(
+fn encode_hid_frame_raw(
     op: u8,
     cmd: u8,
     payload: &[u8],
 ) -> Result<[u8; HID_REPORT_LEN], ProtocolError> {
-    if payload.len() > HID_REPORT_LEN - 4 {
+    if payload.len() > HID_MAX_PAYLOAD_LEN {
         return Err(ProtocolError::HidPayloadTooLarge { len: payload.len() });
     }
     let mut buf = [0_u8; HID_REPORT_LEN];
@@ -114,11 +132,70 @@ pub fn encode_hid_frame(
     {
         buf[3] = payload.len() as u8;
     }
-    buf[4..4 + payload.len()].copy_from_slice(payload);
+    buf[HID_HEADER_LEN..HID_HEADER_LEN + payload.len()].copy_from_slice(payload);
     Ok(buf)
 }
 
-/// Encodes a standard read request (`OP = 0x80`).
+/// 编码 64 字节 `USB HID 0x4B` 帧，fail-closed 硬拒绝 `0x3A`（有线刷机，E-15）
+/// 以及通过通用入口旁路构造 `0x05`（清蓝牙配对并关机，E-11）。
+pub fn encode_hid_frame(
+    op: u8,
+    cmd: u8,
+    payload: &[u8],
+) -> Result<[u8; HID_REPORT_LEN], ProtocolError> {
+    if cmd == HID_CMD_FORBIDDEN_USB_OTA {
+        return Err(ProtocolError::ForbiddenCommand {
+            cmd,
+            reason: "单 Bank XCOD 擦写期存在未锁定 USB XIP 驱逐硬砖风险，永久禁止 HID 0x3A（勘误 E-15）",
+        });
+    }
+    if cmd == HID_CMD_BT_CLEAR_POWEROFF {
+        return Err(ProtocolError::ForbiddenCommand {
+            cmd,
+            reason: "HID 0x05 会清空蓝牙配对表并立即关机（勘误 E-11），仅允许经 encode_bt_clear_poweroff(DangerousActionConfirm::Confirmed) 构造",
+        });
+    }
+    encode_hid_frame_raw(op, cmd, payload)
+}
+
+/// 唯一合法构造原厂 `HID 0x05`（清空蓝牙配对表并立即关机，勘误 E-11）的专用入口。
+pub const fn encode_bt_clear_poweroff(confirm: DangerousActionConfirm) -> [u8; HID_REPORT_LEN] {
+    match confirm {
+        DangerousActionConfirm::Confirmed => {
+            let mut buf = [0_u8; HID_REPORT_LEN];
+            buf[0] = HID_REPORT_ID;
+            buf[1] = HID_OP_WRITE;
+            buf[2] = HID_CMD_BT_CLEAR_POWEROFF;
+            buf[3] = 0x01;
+            buf[4] = HID_BT_CLEAR_POWEROFF_PAYLOAD;
+            buf
+        }
+    }
+}
+
+/// 将 `DebugCommand` 中的 HID 变体编码为 64 字节帧，强制走安全门控。
+pub fn encode_debug_hid_command(cmd: &DebugCommand) -> Result<[u8; HID_REPORT_LEN], ProtocolError> {
+    match cmd {
+        DebugCommand::RawHid { op, cmd, payload } => encode_hid_frame(*op, *cmd, payload),
+        DebugCommand::ReadFirmwareVersion => encode_hid_read(HidCommand::FirmwareVersion, &[]),
+        DebugCommand::ReadSnapshot { page } => encode_status_snapshot_read(*page),
+        DebugCommand::ReadOffTimer => encode_hid_read(HidCommand::OffTimer, &[]),
+        DebugCommand::ClearBtPairAndPowerOff { confirmed } => {
+            if !confirmed {
+                return Err(ProtocolError::DangerousActionUnconfirmed {
+                    action: "HID 0x05 清空蓝牙配对表并立即关机",
+                });
+            }
+            Ok(encode_bt_clear_poweroff(DangerousActionConfirm::Confirmed))
+        }
+        DebugCommand::RawGaia { .. } => Err(ProtocolError::InvalidParameter {
+            field: "debug_command",
+            reason: "RawGaia 不是 USB HID 0x4B 命令".to_owned(),
+        }),
+    }
+}
+
+/// 编码标准读取请求帧（`OP = 0x80`）。
 pub fn encode_hid_read(
     cmd: HidCommand,
     payload: &[u8],
@@ -126,7 +203,7 @@ pub fn encode_hid_read(
     encode_hid_frame(HID_OP_READ, cmd.as_u8(), payload)
 }
 
-/// Encodes a standard write request (`OP = 0x01`).
+/// 编码标准写入请求帧（`OP = 0x01`）。
 pub fn encode_hid_write(
     cmd: HidCommand,
     payload: &[u8],
@@ -134,8 +211,7 @@ pub fn encode_hid_write(
     encode_hid_frame(HID_OP_WRITE, cmd.as_u8(), payload)
 }
 
-/// Decodes and validates a 64-byte HID `0x4B` response using strict 4-tuple verification:
-/// `(report_id == 0x4B, op == expected_op, cmd == expected_cmd, len == expected_len)`.
+/// 按严格四元组 `(report_id == 0x4B, op, cmd, len)` 解码并校验 64 字节 `HID 0x4B` 响应。
 pub fn decode_hid_response_strict(
     buf: &[u8],
     expected_op: u8,
@@ -178,60 +254,82 @@ pub fn decode_hid_response_strict(
     })
 }
 
-/// Encodes `PRE_GAIN` (`0x23`) write frame, strictly rejecting positive dB values (Errata E-07).
+/// 校验单个 `PeqBand` 参数有限性与物理范围。
+pub fn validate_peq_band(band: &PeqBand) -> Result<(), ProtocolError> {
+    if usize::from(band.index) >= PEQ_BAND_COUNT {
+        return Err(ProtocolError::InvalidParameter {
+            field: "band.index",
+            reason: format!("期望范围 0..={PEQ_BAND_MAX_INDEX}，实际为 {}", band.index),
+        });
+    }
+    if !(PEQ_FREQ_MIN_HZ..=PEQ_FREQ_MAX_HZ).contains(&band.freq_hz) {
+        return Err(ProtocolError::InvalidParameter {
+            field: "band.freq_hz",
+            reason: format!(
+                "期望范围 {PEQ_FREQ_MIN_HZ}..={PEQ_FREQ_MAX_HZ} Hz，实际为 {}",
+                band.freq_hz
+            ),
+        });
+    }
+    if !band.q.is_finite() {
+        return Err(ProtocolError::NonFiniteValue { field: "band.q" });
+    }
+    if !(PEQ_Q_MIN..=PEQ_Q_MAX).contains(&band.q) {
+        return Err(ProtocolError::InvalidParameter {
+            field: "band.q",
+            reason: format!("期望范围 {PEQ_Q_MIN}..={PEQ_Q_MAX}，实际为 {}", band.q),
+        });
+    }
+    if !band.gain_db.is_finite() {
+        return Err(ProtocolError::NonFiniteValue {
+            field: "band.gain_db",
+        });
+    }
+    if !(PEQ_GAIN_MIN_DB..=PEQ_GAIN_MAX_DB).contains(&band.gain_db) {
+        return Err(ProtocolError::InvalidParameter {
+            field: "band.gain_db",
+            reason: format!(
+                "期望范围 {PEQ_GAIN_MIN_DB}..={PEQ_GAIN_MAX_DB} dB，实际为 {}",
+                band.gain_db
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// 编码 `PRE_GAIN`（`0x23`）写入帧，严格拒绝正值 dB（勘误 E-07）。
 pub fn encode_pre_gain_write(db: f32) -> Result<[u8; HID_REPORT_LEN], ProtocolError> {
     let raw = encode_pre_gain_q88_strict(db)?;
     encode_hid_write(HidCommand::PreGain, &raw.to_le_bytes())
 }
 
-/// Decodes `PRE_GAIN` (`0x23`) read response (`LEN = 2`, signed Q8.8 LE `<= 0`).
+/// 解码 `PRE_GAIN`（`0x23`）读取响应（`LEN = 2`，有符号小端 `Q8.8 <= 0`）。
 pub fn decode_pre_gain_response(buf: &[u8]) -> Result<i16, ProtocolError> {
-    let rsp = decode_hid_response_strict(buf, HID_OP_READ, HidCommand::PreGain, 2)?;
-    let raw = i16::from_le_bytes([rsp.raw[4], rsp.raw[5]]);
+    let rsp =
+        decode_hid_response_strict(buf, HID_OP_READ, HidCommand::PreGain, HID_PRE_GAIN_RSP_LEN)?;
+    let p = rsp.payload();
+    let raw = i16::from_le_bytes([p[0], p[1]]);
     validate_pre_gain_q88(raw)
 }
 
-/// Encodes `PEQ_BAND` (`0x09`) read request for `band_index` (`0..=7`).
+/// 编码指定频段（`0..=7`）的 `PEQ_BAND`（`0x09`）读取请求。
 pub fn encode_peq_band_read(band_index: u8) -> Result<[u8; HID_REPORT_LEN], ProtocolError> {
     if usize::from(band_index) >= PEQ_BAND_COUNT {
         return Err(ProtocolError::InvalidParameter {
             field: "band_index",
-            reason: format!("expected 0..={}, got {band_index}", PEQ_BAND_COUNT - 1),
+            reason: format!("期望范围 0..={PEQ_BAND_MAX_INDEX}，实际为 {band_index}"),
         });
     }
     encode_hid_read(HidCommand::PeqBand, &[0x00, band_index])
 }
 
-/// Encodes `PEQ_BAND` (`0x09`) write frame (`LEN = 11`).
+/// 编码 `PEQ_BAND`（`0x09`）写入帧（`LEN = 11`）。
 #[allow(clippy::cast_possible_truncation)]
 pub fn encode_peq_band_write(band: &PeqBand) -> Result<[u8; HID_REPORT_LEN], ProtocolError> {
-    if usize::from(band.index) >= PEQ_BAND_COUNT {
-        return Err(ProtocolError::InvalidParameter {
-            field: "band.index",
-            reason: format!("expected 0..={}, got {}", PEQ_BAND_COUNT - 1, band.index),
-        });
-    }
-    if !(20..=20_000).contains(&band.freq_hz) {
-        return Err(ProtocolError::InvalidParameter {
-            field: "band.freq_hz",
-            reason: format!("expected 20..=20000 Hz, got {}", band.freq_hz),
-        });
-    }
-    if !band.q.is_finite() || !(0.1..=10.0).contains(&band.q) {
-        return Err(ProtocolError::InvalidParameter {
-            field: "band.q",
-            reason: format!("expected 0.1..=10.0, got {}", band.q),
-        });
-    }
-    if !band.gain_db.is_finite() || !(-18.0..=12.0).contains(&band.gain_db) {
-        return Err(ProtocolError::InvalidParameter {
-            field: "band.gain_db",
-            reason: format!("expected -18.0..=12.0 dB, got {}", band.gain_db),
-        });
-    }
+    validate_peq_band(band)?;
     let freq = band.freq_hz.to_le_bytes();
-    let q_q8 = (f64::from(band.q) * 256.0).round() as i16;
-    let gain_q8 = (f64::from(band.gain_db) * 256.0).round() as i16;
+    let q_q8 = (f64::from(band.q) * Q88_SCALE_F64).round() as i16;
+    let gain_q8 = (f64::from(band.gain_db) * Q88_SCALE_F64).round() as i16;
     let q_bytes = q_q8.to_le_bytes();
     let gain_bytes = gain_q8.to_le_bytes();
     let payload = [
@@ -250,15 +348,20 @@ pub fn encode_peq_band_write(band: &PeqBand) -> Result<[u8; HID_REPORT_LEN], Pro
     encode_hid_write(HidCommand::PeqBand, &payload)
 }
 
-/// Decodes `PEQ_BAND` (`0x09`) read response (`LEN = 11`).
+/// 解码 `PEQ_BAND`（`0x09`）读取响应（`LEN = 11`）。
 pub fn decode_peq_band_response(buf: &[u8]) -> Result<PeqBand, ProtocolError> {
-    let rsp = decode_hid_response_strict(buf, HID_OP_READ, HidCommand::PeqBand, 11)?;
+    let rsp = decode_hid_response_strict(
+        buf,
+        HID_OP_READ,
+        HidCommand::PeqBand,
+        HID_PEQ_BAND_PAYLOAD_LEN,
+    )?;
     let p = rsp.payload();
     let index = p[1];
     if usize::from(index) >= PEQ_BAND_COUNT {
         return Err(ProtocolError::InvalidParameter {
             field: "band.index",
-            reason: format!("firmware returned out-of-range band index {index}"),
+            reason: format!("固件返回越界的频段索引 {index}"),
         });
     }
     let freq_hz = u16::from_le_bytes([p[4], p[5]]);
@@ -274,7 +377,7 @@ pub fn decode_peq_band_response(buf: &[u8]) -> Result<PeqBand, ProtocolError> {
     })
 }
 
-/// Decodes `FIRMWARE_VERSION` (`0x0C`) read response (stock sets `LEN = 0` and writes ASCII at `raw[4..]`).
+/// 解码 `FIRMWARE_VERSION`（`0x0C`）读取响应（原厂将 `LEN` 留为 `0`，ASCII 字符串写在 `raw[4..]`）。
 pub fn decode_firmware_version_response(buf: &[u8]) -> Result<String, ProtocolError> {
     let rsp = decode_hid_response_strict(buf, HID_OP_READ, HidCommand::FirmwareVersion, 0)?;
     let bytes = rsp.raw_payload();
@@ -282,18 +385,17 @@ pub fn decode_firmware_version_response(buf: &[u8]) -> Result<String, ProtocolEr
     Ok(String::from_utf8_lossy(&bytes[..nul_pos]).trim().to_owned())
 }
 
-/// Encodes `EQ_ACTIVE` (`0x0F`) write frame.
 pub fn encode_eq_active_write(preset: EqPreset) -> Result<[u8; HID_REPORT_LEN], ProtocolError> {
     encode_hid_write(HidCommand::EqActive, &[preset.as_u8()])
 }
 
-/// Decodes `EQ_ACTIVE` (`0x0F`) read response (stock leaves `LEN = 0`, payload at `raw[4]`).
+/// 解码 `EQ_ACTIVE`（`0x0F`）读取响应（原厂将 `LEN` 留为 `0`，载荷位于 `raw[4]`）。
 pub fn decode_eq_active_response(buf: &[u8]) -> Result<EqPreset, ProtocolError> {
     let rsp = decode_hid_response_strict(buf, HID_OP_READ, HidCommand::EqActive, 0)?;
     EqPreset::try_from(rsp.raw[4])
 }
 
-/// Encodes `MASTER_VOL` (`0x24`, v2-full) write frame.
+/// 编码 `MASTER_VOL`（`0x24`，v2-full）写入帧。
 pub fn encode_master_vol_write(
     volume: u8,
     mute: Option<bool>,
@@ -301,23 +403,36 @@ pub fn encode_master_vol_write(
     if volume > MASTER_VOL_MAX {
         return Err(ProtocolError::InvalidParameter {
             field: "volume",
-            reason: format!("expected 0..={MASTER_VOL_MAX}, got {volume}"),
+            reason: format!("期望范围 0..={MASTER_VOL_MAX}，实际为 {volume}"),
         });
     }
     match mute {
         Some(m) => encode_hid_write(HidCommand::MasterVol, &[volume, u8::from(m)]),
-        None => encode_hid_write(HidCommand::MasterVol, &[volume, 0xFF]),
+        None => encode_hid_write(
+            HidCommand::MasterVol,
+            &[volume, HID_MASTER_VOL_MUTE_UNCHANGED],
+        ),
     }
 }
 
-/// Decodes `MASTER_VOL` (`0x24`, v2-full) read response (`LEN = 3`: `[vol, mute, max]`).
+/// 解码 `MASTER_VOL`（`0x24`，v2-full）读取响应（`LEN = 3`：`[vol, mute, max]`）。
 pub fn decode_master_vol_response(buf: &[u8]) -> Result<(u8, bool, u8), ProtocolError> {
-    let rsp = decode_hid_response_strict(buf, HID_OP_READ, HidCommand::MasterVol, 3)?;
+    let rsp = decode_hid_response_strict(
+        buf,
+        HID_OP_READ,
+        HidCommand::MasterVol,
+        HID_MASTER_VOL_RSP_LEN,
+    )?;
     let p = rsp.payload();
+    if p[0] > MASTER_VOL_MAX {
+        return Err(ProtocolError::InvalidParameter {
+            field: "master_volume",
+            reason: format!("期望范围 0..={MASTER_VOL_MAX}，实际为 {}", p[0]),
+        });
+    }
     Ok((p[0], p[1] != 0, p[2]))
 }
 
-/// Encodes `LED_CTRL` (`0x25`, v2-full) write frame (`LEN = 6`).
 pub fn encode_led_ctrl_write(cfg: &LedConfig) -> Result<[u8; HID_REPORT_LEN], ProtocolError> {
     encode_hid_write(
         HidCommand::LedCtrl,
@@ -332,9 +447,9 @@ pub fn encode_led_ctrl_write(cfg: &LedConfig) -> Result<[u8; HID_REPORT_LEN], Pr
     )
 }
 
-/// Decodes `LED_CTRL` (`0x25`, v2-full) read response (`LEN = 5`).
 pub fn decode_led_ctrl_response(buf: &[u8]) -> Result<LedConfig, ProtocolError> {
-    let rsp = decode_hid_response_strict(buf, HID_OP_READ, HidCommand::LedCtrl, 5)?;
+    let rsp =
+        decode_hid_response_strict(buf, HID_OP_READ, HidCommand::LedCtrl, HID_LED_CTRL_RSP_LEN)?;
     let p = rsp.payload();
     Ok(LedConfig {
         custom_rgb_enabled: p[0] != 0,
@@ -346,28 +461,84 @@ pub fn decode_led_ctrl_response(buf: &[u8]) -> Result<LedConfig, ProtocolError> 
     })
 }
 
-/// Encodes `INPUT_SOURCE` (`0x2D`, v2) write frame.
+/// 编码原厂 `LED`（`0x28`）读取请求。
+pub fn encode_stock_led_read() -> Result<[u8; HID_REPORT_LEN], ProtocolError> {
+    encode_hid_read(HidCommand::Led, &[])
+}
+
+/// 编码原厂 `LED`（`0x28`）写入请求（原厂开灯会强制置白灯 `SYS+0x5B=2`）。
+pub fn encode_stock_led_write(enabled: bool) -> Result<[u8; HID_REPORT_LEN], ProtocolError> {
+    encode_hid_write(HidCommand::Led, &[u8::from(enabled)])
+}
+
+/// 解码原厂 `LED`（`0x28`）读取响应（`4B 80 28 00 <0|1>`）。
+pub fn decode_stock_led_response(buf: &[u8]) -> Result<bool, ProtocolError> {
+    let rsp = decode_hid_response_strict(buf, HID_OP_READ, HidCommand::Led, 0)?;
+    let val = rsp.raw[4];
+    if val > 1 {
+        return Err(ProtocolError::InvalidEnumValue {
+            kind: "StockLed",
+            value: val,
+        });
+    }
+    Ok(val == 1)
+}
+
+/// 编码 `BOOT_CONFIG`（`0x29`，v2-full）读取请求。
+pub fn encode_boot_config_read() -> Result<[u8; HID_REPORT_LEN], ProtocolError> {
+    encode_hid_read(HidCommand::BootConfig, &[])
+}
+
+/// 编码 `BOOT_CONFIG`（`0x29`，v2-full）写入请求（`[boot_src, flags_mask, flags_val]`）。
+pub fn encode_boot_config_write(
+    boot_default_source: Option<InputSource>,
+    flags_mask: u8,
+    flags_val: u8,
+) -> Result<[u8; HID_REPORT_LEN], ProtocolError> {
+    let src = boot_default_source.map_or(BOOT_SOURCE_FOLLOW_LAST, InputSource::as_u8);
+    encode_hid_write(HidCommand::BootConfig, &[src, flags_mask, flags_val])
+}
+
+/// 解码 `BOOT_CONFIG`（`0x29`，v2-full）读取响应（`4B 80 29 03 <boot_src> <v2_flags> <prompt_mute>`）。
+pub fn decode_boot_config_response(buf: &[u8]) -> Result<BootConfig, ProtocolError> {
+    let rsp = decode_hid_response_strict(
+        buf,
+        HID_OP_READ,
+        HidCommand::BootConfig,
+        HID_BOOT_CONFIG_RSP_LEN,
+    )?;
+    let p = rsp.payload();
+    let boot_default_source = if p[0] == BOOT_SOURCE_FOLLOW_LAST {
+        None
+    } else {
+        Some(InputSource::try_from(p[0])?)
+    };
+    Ok(BootConfig {
+        boot_default_source,
+        v2_flags: p[1],
+        prompt_tone_muted: p[2] != 0,
+    })
+}
+
 pub fn encode_input_source_write(
     source: InputSource,
 ) -> Result<[u8; HID_REPORT_LEN], ProtocolError> {
     encode_hid_write(HidCommand::InputSource, &[source.as_u8()])
 }
 
-/// Decodes `INPUT_SOURCE` (`0x2D`, v2 / `mm3a-switch`) read response (`LEN = 0`, payload at `raw[4]`).
+/// 解码 `INPUT_SOURCE`（`0x2D`，v2 / `mm3a-switch`）读取响应（`LEN = 0`，载荷位于 `raw[4]`）。
 pub fn decode_input_source_response(buf: &[u8]) -> Result<InputSource, ProtocolError> {
     let rsp = decode_hid_response_strict(buf, HID_OP_READ, HidCommand::InputSource, 0)?;
     InputSource::try_from(rsp.raw[4])
 }
 
-/// Encodes `LR_REVERSE` (`0x30`) write frame.
 pub fn encode_lr_reverse_write(reversed: bool) -> Result<[u8; HID_REPORT_LEN], ProtocolError> {
     encode_hid_write(HidCommand::LrReverse, &[u8::from(reversed)])
 }
 
-/// Decodes `LR_REVERSE` (`0x30`) read response under Hub `Gu()` contract (`LEN == 1`, value `0|1`).
+/// 按 Hub `Gu()` 契约（`LEN == 1`，取值 `0|1`）解码 `LR_REVERSE`（`0x30`）响应。
 ///
-/// Stock `1.2.5` returns `LEN == 0` here, which strictly fails this check and signals that
-/// USB HID `0x30` is broken on stock firmware (use BLE GAIA F30 or upgrade to v2).
+/// 原厂 `1.2.5` 错误返回 `LEN == 0`，此处会严格失败以提示需改走 BLE GAIA F30 或升级至 v2。
 pub fn decode_lr_reverse_v2_response(buf: &[u8]) -> Result<bool, ProtocolError> {
     let rsp = decode_hid_response_strict(buf, HID_OP_READ, HidCommand::LrReverse, 1)?;
     let val = rsp.payload()[0];
@@ -380,12 +551,11 @@ pub fn decode_lr_reverse_v2_response(buf: &[u8]) -> Result<bool, ProtocolError> 
     Ok(val == 1)
 }
 
-/// Encodes `AUTO_SLEEP` (`0x39`, v2-full) write frame.
 pub fn encode_auto_sleep_write(enabled: bool) -> Result<[u8; HID_REPORT_LEN], ProtocolError> {
     encode_hid_write(HidCommand::AutoSleep, &[u8::from(enabled)])
 }
 
-/// Decodes `AUTO_SLEEP` (`0x39`, v2-full) read response (`LEN == 1`, Hub `Gu(e,t,57)` contract).
+/// 按 Hub `Gu(e,t,57)` 契约（`LEN == 1`）解码 `AUTO_SLEEP`（`0x39`，v2-full）响应。
 pub fn decode_auto_sleep_response(buf: &[u8]) -> Result<bool, ProtocolError> {
     let rsp = decode_hid_response_strict(buf, HID_OP_READ, HidCommand::AutoSleep, 1)?;
     let val = rsp.payload()[0];
@@ -398,46 +568,60 @@ pub fn decode_auto_sleep_response(buf: &[u8]) -> Result<bool, ProtocolError> {
     Ok(val == 1)
 }
 
-/// Encodes `SLEEP_TIMEOUT` (`0x2A`, v2-full) write frame (`0` = stock 1,139 s, or `60..=65534`).
+/// 编码 `SLEEP_TIMEOUT`（`0x2A`，v2-full）写入帧（`0` 表示原厂 1,139 s，自定义范围 `60..=65534`）。
 pub fn encode_sleep_timeout_write(timeout_sec: u16) -> Result<[u8; HID_REPORT_LEN], ProtocolError> {
-    if timeout_sec != 0 && !(60..=65_534).contains(&timeout_sec) {
+    if timeout_sec != 0 && !(SLEEP_TIMEOUT_MIN_SEC..=SLEEP_TIMEOUT_MAX_SEC).contains(&timeout_sec) {
         return Err(ProtocolError::InvalidParameter {
             field: "timeout_sec",
-            reason: format!("expected 0 (stock 1139s) or 60..=65534, got {timeout_sec}"),
+            reason: format!(
+                "期望 0（原厂默认 {SLEEP_TIMEOUT_STOCK_DEFAULT_SEC}s）或 {SLEEP_TIMEOUT_MIN_SEC}..={SLEEP_TIMEOUT_MAX_SEC}，实际为 {timeout_sec}"
+            ),
         });
     }
     encode_hid_write(HidCommand::SleepTimeout, &timeout_sec.to_le_bytes())
 }
 
-/// Decodes `SLEEP_TIMEOUT` (`0x2A`, v2-full) read response (`LEN = 3`: `[en, lo, hi]`).
+/// 解码 `SLEEP_TIMEOUT`（`0x2A`，v2-full）读取响应（`LEN = 3`：`[en, lo, hi]`）。
 pub fn decode_sleep_timeout_response(buf: &[u8]) -> Result<(bool, u16), ProtocolError> {
-    let rsp = decode_hid_response_strict(buf, HID_OP_READ, HidCommand::SleepTimeout, 3)?;
+    let rsp = decode_hid_response_strict(
+        buf,
+        HID_OP_READ,
+        HidCommand::SleepTimeout,
+        HID_SLEEP_TIMEOUT_RSP_LEN,
+    )?;
     let p = rsp.payload();
     Ok((p[0] != 0, u16::from_le_bytes([p[1], p[2]])))
 }
 
-/// Encodes `OFF_TIMER` (`0x2E`) write frame (`enabled = false` or `minutes in 1..=254`).
+/// 编码 `OFF_TIMER`（`0x2E`）写入帧（`enabled = false` 或 `minutes` 位于 `1..=254`）。
 pub fn encode_off_timer_write(
     enabled: bool,
     minutes: u8,
 ) -> Result<[u8; HID_REPORT_LEN], ProtocolError> {
-    if enabled && !(1..=254).contains(&minutes) {
+    if enabled && !(OFF_TIMER_MIN_MINUTES..=OFF_TIMER_MAX_MINUTES).contains(&minutes) {
         return Err(ProtocolError::InvalidParameter {
             field: "minutes",
-            reason: format!("expected 1..=254 when enabled, got {minutes}"),
+            reason: format!(
+                "启用时期望范围 {OFF_TIMER_MIN_MINUTES}..={OFF_TIMER_MAX_MINUTES}，实际为 {minutes}"
+            ),
         });
     }
     encode_hid_write(HidCommand::OffTimer, &[u8::from(enabled), minutes])
 }
 
-/// Decodes `OFF_TIMER` (`0x2E`) read response, normalizing stock `1.2.5`'s `(1, 0x44)` bug (Errata E-08).
+/// 解码 `OFF_TIMER`（`0x2E`）读取响应，归一化原厂 `1.2.5` 的 `(1, 0x44)` 缺陷（勘误 E-08）。
 pub fn decode_off_timer_response(
     buf: &[u8],
     track: FirmwareTrack,
 ) -> Result<(bool, u8), ProtocolError> {
     match track {
-        FirmwareTrack::V2Full => {
-            let rsp = decode_hid_response_strict(buf, HID_OP_READ, HidCommand::OffTimer, 2)?;
+        FirmwareTrack::V2Full | FirmwareTrack::V2Debug => {
+            let rsp = decode_hid_response_strict(
+                buf,
+                HID_OP_READ,
+                HidCommand::OffTimer,
+                HID_OFF_TIMER_V2_RSP_LEN,
+            )?;
             let p = rsp.payload();
             Ok((p[0] != 0, p[1]))
         }
@@ -445,7 +629,7 @@ pub fn decode_off_timer_response(
             let rsp = decode_hid_response_strict(buf, HID_OP_READ, HidCommand::OffTimer, 0)?;
             let raw_en = rsp.raw[4];
             let raw_mins = rsp.raw[5];
-            // Errata E-08: stock divides 0xFFFFFFFF by 60 -> 0x04444444 -> (1, 0x44).
+            // 勘误 E-08：原厂在禁用态下将 0xFFFFFFFF 除以 60 得到 0x04444444，误编码为 (1, 0x44)。
             if (raw_en, raw_mins) == STOCK_OFF_TIMER_DISABLED_BUG {
                 return Ok((false, 0));
             }
@@ -454,39 +638,83 @@ pub fn decode_off_timer_response(
     }
 }
 
-/// Encodes stock `1.2.5` 2-byte RAM-only `PROMPT_TONE` (`0x2B`) write frame.
+/// 编码原厂 `POWER_OFF`（`0x2F`）立即关机帧。
+pub fn encode_power_off_write() -> Result<[u8; HID_REPORT_LEN], ProtocolError> {
+    encode_hid_write(HidCommand::PowerOff, &[])
+}
+
+/// 解码原厂 `POWER_OFF`（`0x2F`）响应（`4B 80 2F 00`）。
+pub fn decode_power_off_response(buf: &[u8]) -> Result<(), ProtocolError> {
+    let _ = decode_hid_response_strict(buf, HID_OP_READ, HidCommand::PowerOff, 0)?;
+    Ok(())
+}
+
+/// 编码原厂 `PROMPT_TONE`（`0x2B`）读取请求。
+pub fn encode_prompt_tone_read_stock_hid() -> Result<[u8; HID_REPORT_LEN], ProtocolError> {
+    encode_hid_read(HidCommand::PromptTone, &[])
+}
+
+/// 编码原厂 `1.2.5` 的 2 字节仅存 RAM `PROMPT_TONE`（`0x2B`）写入帧。
 ///
-/// Errata E-12: `SYS+0x60` polarity is inverted (`1 = muted`, `0 = enabled`), unlike BLE GAIA F14.
+/// 勘误 E-12：`SYS+0x60` 极性为 `1 = 静音`、`0 = 启用`，与 BLE GAIA F14 相反。
 pub fn encode_prompt_tone_write_stock_hid(
     muted: bool,
     volume: u8,
 ) -> Result<[u8; HID_REPORT_LEN], ProtocolError> {
-    if volume > 100 {
+    if volume > PROMPT_TONE_VOLUME_MAX {
         return Err(ProtocolError::InvalidParameter {
             field: "volume",
-            reason: format!("expected 0..=100, got {volume}"),
+            reason: format!("期望范围 0..={PROMPT_TONE_VOLUME_MAX}，实际为 {volume}"),
         });
     }
     encode_hid_write(HidCommand::PromptTone, &[u8::from(muted), volume])
 }
 
-/// Decodes `HID 0x26` (`STATUS_SNAPSHOT`, `LEN = 24`) atomic snapshot into `DeviceSnapshot`.
+/// 解码原厂 `PROMPT_TONE`（`0x2B`）读取响应（`4B 80 2B 00 <mute_raw> <vol>`，勘误 E-12）。
+pub fn decode_prompt_tone_response_stock_hid(buf: &[u8]) -> Result<(bool, u8), ProtocolError> {
+    let rsp = decode_hid_response_strict(buf, HID_OP_READ, HidCommand::PromptTone, 0)?;
+    Ok((rsp.raw[4] != 0, rsp.raw[5]))
+}
+
+/// 编码 `HID 0x26`（`STATUS_SNAPSHOT`）分页读取请求（`page = 0` 核心状态，`page = 1` VU 遥测）。
+pub fn encode_status_snapshot_read(page: u8) -> Result<[u8; HID_REPORT_LEN], ProtocolError> {
+    match page {
+        HID_SNAPSHOT_PAGE_STATUS => encode_hid_read(HidCommand::StatusSnapshot, &[]),
+        HID_SNAPSHOT_PAGE_VU => {
+            encode_hid_read(HidCommand::StatusSnapshot, &[HID_SNAPSHOT_PAGE_VU])
+        }
+        _ => Err(ProtocolError::InvalidParameter {
+            field: "snapshot_page",
+            reason: format!(
+                "期望 {HID_SNAPSHOT_PAGE_STATUS} 或 {HID_SNAPSHOT_PAGE_VU}，实际为 {page}"
+            ),
+        }),
+    }
+}
+
+/// 将 `HID 0x26 page=0`（`STATUS_SNAPSHOT`，`LEN = 24`）原子快照解码为 `DeviceSnapshot`。
 pub fn decode_status_snapshot_response(
     buf: &[u8],
     firmware_version: impl Into<String>,
 ) -> Result<DeviceSnapshot, ProtocolError> {
-    let rsp = decode_hid_response_strict(buf, HID_OP_READ, HidCommand::StatusSnapshot, 24)?;
+    let rsp = decode_hid_response_strict(
+        buf,
+        HID_OP_READ,
+        HidCommand::StatusSnapshot,
+        HID_SNAPSHOT_PAYLOAD_LEN,
+    )?;
     let p = rsp.payload();
     let v2_magic = p[0];
-    if v2_magic != 0x20 {
+    if v2_magic != V2_SNAPSHOT_PAGE0_MAGIC {
         return Err(ProtocolError::InvalidParameter {
             field: "v2_magic_ver",
-            reason: format!("expected 0x20, got 0x{v2_magic:02X}"),
+            reason: format!("期望 0x{V2_SNAPSHOT_PAGE0_MAGIC:02X}，实际为 0x{v2_magic:02X}"),
         });
     }
     let track = match p[1] {
-        1 => FirmwareTrack::V2Lite,
-        2 | 3 => FirmwareTrack::V2Full,
+        V2_PROFILE_ID_LITE => FirmwareTrack::V2Lite,
+        V2_PROFILE_ID_FULL => FirmwareTrack::V2Full,
+        V2_PROFILE_ID_DEBUG => FirmwareTrack::V2Debug,
         other => {
             return Err(ProtocolError::InvalidEnumValue {
                 kind: "v2_profile_id",
@@ -497,6 +725,12 @@ pub fn decode_status_snapshot_response(
     let source = InputSource::try_from(p[2])?;
     let internal_mode = p[3];
     let master_volume = p[4];
+    if master_volume > MASTER_VOL_MAX {
+        return Err(ProtocolError::InvalidParameter {
+            field: "master_volume",
+            reason: format!("期望范围 0..={MASTER_VOL_MAX}，实际为 {master_volume}"),
+        });
+    }
     let muted = p[5] != 0;
     let eq_preset = EqPreset::try_from(p[6])?;
     let pre_gain_60th = i16::from_be_bytes([p[7], p[8]]);
@@ -510,11 +744,13 @@ pub fn decode_status_snapshot_response(
     let sample_rate_hz = sample_rate_from_sys52(p[17]);
     let ldac_hires = p[18] != 0;
     let prompt_tone_muted = p[19] != 0;
-    let boot_default_source = if p[20] == 0xFF {
-        None
-    } else {
-        Some(InputSource::try_from(p[20])?)
-    };
+    let boot_default_source =
+        if (v2_flags & V2_FLAG_BOOT_SOURCE_OVERRIDE) == 0 || p[20] == BOOT_SOURCE_FOLLOW_LAST {
+            None
+        } else {
+            Some(InputSource::try_from(p[20])?)
+        };
+    let led_state = Some(p[21]);
     let awake = p[22] != 0;
     let active_boot_slot = Some(p[23]);
 
@@ -529,15 +765,16 @@ pub fn decode_status_snapshot_response(
         pre_gain_db: sixtieth_db_to_db(pre_gain_60th),
         lr_reverse,
         led: LedConfig {
-            custom_rgb_enabled: (v2_flags & 0x04) != 0,
+            custom_rgb_enabled: (v2_flags & V2_FLAG_LED_CUSTOM_RGB) != 0,
             brightness: led_brightness,
             r: custom_r,
             g: custom_g,
             b: custom_b,
             persist: true,
         },
+        led_state,
         sleep: SleepConfig {
-            auto_sleep_enabled: (v2_flags & 0x02) != 0,
+            auto_sleep_enabled: (v2_flags & V2_FLAG_AUTO_SLEEP) != 0,
             timeout_sec: sleep_timeout_sec,
             off_timer_enabled: false,
             off_timer_minutes: 0,
@@ -546,9 +783,377 @@ pub fn decode_status_snapshot_response(
         ldac_hires,
         prompt_tone_muted,
         boot_default_source,
-        usb_keepalive_enabled: (v2_flags & 0x20) != 0,
+        usb_keepalive_enabled: (v2_flags & V2_FLAG_USB_KEEPALIVE) != 0,
         awake,
         active_boot_slot,
         vu: None,
     })
+}
+
+/// 将 `HID 0x26 page=1`（实时立体声 VU 与采样率/蓝牙遥测，`LEN = 24`）解码为 `StereoVuTelemetry`。
+///
+/// 载荷布局（`p[0..24]`）：
+/// - `p[0] = 0x21`（v2.0 page=1 魔数）
+/// - `p[1] = 0x01`（页号 `1`）
+/// - `p[2..4]` `left_peak: u16 LE`（`0x14366`）
+/// - `p[4..6]` `right_peak: u16 LE`（`0x1436A`）
+/// - `p[6..8]` `average_peak: u16 LE`（`0x14368`）
+/// - `p[8]` `sample_rate_cls`（`SYS+0x52`）
+/// - `p[9]` `clipping`（`0|1`）
+/// - `p[10]` `bt_state`
+pub fn decode_vu_telemetry_response(buf: &[u8]) -> Result<StereoVuTelemetry, ProtocolError> {
+    let rsp = decode_hid_response_strict(
+        buf,
+        HID_OP_READ,
+        HidCommand::StatusSnapshot,
+        HID_SNAPSHOT_PAYLOAD_LEN,
+    )?;
+    let p = rsp.payload();
+    if p[0] != V2_SNAPSHOT_PAGE1_MAGIC || p[1] != HID_SNAPSHOT_PAGE_VU {
+        return Err(ProtocolError::InvalidParameter {
+            field: "vu_telemetry_header",
+            reason: format!(
+                "期望 [0x{V2_SNAPSHOT_PAGE1_MAGIC:02X}, 0x{HID_SNAPSHOT_PAGE_VU:02X}]，实际为 [0x{:02X}, 0x{:02X}]",
+                p[0], p[1]
+            ),
+        });
+    }
+    let left_peak = u16::from_le_bytes([p[2], p[3]]);
+    let right_peak = u16::from_le_bytes([p[4], p[5]]);
+    let average_peak = u16::from_le_bytes([p[6], p[7]]);
+    let sample_rate_hz = sample_rate_from_sys52(p[8]);
+    let clipping = p[9] != 0
+        || left_peak >= VU_CLIPPING_PEAK_THRESHOLD
+        || right_peak >= VU_CLIPPING_PEAK_THRESHOLD;
+    let bt_state = Some(p[10]);
+
+    Ok(StereoVuTelemetry {
+        left_peak,
+        right_peak,
+        average_peak,
+        sample_rate_hz,
+        clipping,
+        bt_state,
+        bt_codec: None,
+        bt_latency_ms: None,
+        bt_game_mode: None,
+        bt_link_count: None,
+    })
+}
+
+/// 将 14 字节 `v2.1` VU/蓝牙遥测载荷（`HID 0x3B` 与 `GAIA F31 op 0x0A` 共享）解码为 `StereoVuTelemetry`。
+pub(crate) fn decode_vu_telemetry_v21_payload(
+    p: &[u8],
+) -> Result<StereoVuTelemetry, ProtocolError> {
+    if p.len() != usize::from(HID_VU_TELEMETRY_V21_RSP_LEN) {
+        return Err(ProtocolError::InvalidParameter {
+            field: "vu_telemetry_v21_payload",
+            reason: format!(
+                "期望 {HID_VU_TELEMETRY_V21_RSP_LEN} 字节载荷，实际为 {} 字节",
+                p.len()
+            ),
+        });
+    }
+    let left_peak = u16::from_le_bytes([p[0], p[1]]);
+    let right_peak = u16::from_le_bytes([p[2], p[3]]);
+    let average_peak = u16::from_le_bytes([p[4], p[5]]);
+    let sample_rate_hz = sample_rate_from_sys52(p[6]);
+    let clipping = p[7] != 0
+        || left_peak >= VU_CLIPPING_PEAK_THRESHOLD
+        || right_peak >= VU_CLIPPING_PEAK_THRESHOLD;
+    let bt_state = Some(p[8]);
+    let bt_link_count = Some(p[9]);
+    let bt_codec = Some(p[10]);
+    let bt_latency_ms = Some(u16::from_le_bytes([p[11], p[12]]));
+    if p[13] > 1 {
+        return Err(ProtocolError::InvalidEnumValue {
+            kind: "BtGameMode",
+            value: p[13],
+        });
+    }
+    let bt_game_mode = Some(p[13] == 1);
+
+    Ok(StereoVuTelemetry {
+        left_peak,
+        right_peak,
+        average_peak,
+        sample_rate_hz,
+        clipping,
+        bt_state,
+        bt_codec,
+        bt_latency_ms,
+        bt_game_mode,
+        bt_link_count,
+    })
+}
+
+/// 编码 `v2.1` `HID 0x3B`（`VU_TELEMETRY`，只读）读取请求。
+pub fn encode_vu_telemetry_v21_read() -> Result<[u8; HID_REPORT_LEN], ProtocolError> {
+    encode_hid_read(HidCommand::VuTelemetry, &[])
+}
+
+/// 解码 `v2.1` `HID 0x3B`（`VU_TELEMETRY`，`LEN = 14`）读取响应。
+pub fn decode_vu_telemetry_v21_response(buf: &[u8]) -> Result<StereoVuTelemetry, ProtocolError> {
+    let rsp = decode_hid_response_strict(
+        buf,
+        HID_OP_READ,
+        HidCommand::VuTelemetry,
+        HID_VU_TELEMETRY_V21_RSP_LEN,
+    )?;
+    decode_vu_telemetry_v21_payload(rsp.payload())
+}
+
+/// 编码 `v2.1` `HID 0x3C`（`BT_CTRL` `sub_op = 0x01`）蓝牙游戏低延迟模式读取请求。
+pub fn encode_bt_game_mode_read() -> Result<[u8; HID_REPORT_LEN], ProtocolError> {
+    encode_hid_read(HidCommand::BtControl, &[HID_BT_CTRL_SUBOP_GAME_MODE])
+}
+
+/// 编码 `v2.1` `HID 0x3C`（`BT_CTRL` `sub_op = 0x01`）蓝牙游戏低延迟模式写入请求。
+pub fn encode_bt_game_mode_write(enabled: bool) -> Result<[u8; HID_REPORT_LEN], ProtocolError> {
+    encode_hid_write(
+        HidCommand::BtControl,
+        &[HID_BT_CTRL_SUBOP_GAME_MODE, u8::from(enabled)],
+    )
+}
+
+/// 解码 `v2.1` `HID 0x3C` 游戏低延迟模式读取响应（`[0x01, en, latency_ms_lo, latency_ms_hi]`）。
+pub fn decode_bt_game_mode_response(buf: &[u8]) -> Result<(bool, u16), ProtocolError> {
+    let rsp = decode_hid_response_strict(
+        buf,
+        HID_OP_READ,
+        HidCommand::BtControl,
+        HID_BT_CTRL_GAME_MODE_RSP_LEN,
+    )?;
+    let p = rsp.payload();
+    if p[0] != HID_BT_CTRL_SUBOP_GAME_MODE {
+        return Err(ProtocolError::InvalidParameter {
+            field: "bt_ctrl_sub_op",
+            reason: format!(
+                "期望 0x{HID_BT_CTRL_SUBOP_GAME_MODE:02X}，实际为 0x{:02X}",
+                p[0]
+            ),
+        });
+    }
+    if p[1] > 1 {
+        return Err(ProtocolError::InvalidEnumValue {
+            kind: "BtGameMode",
+            value: p[1],
+        });
+    }
+    let latency_ms = u16::from_le_bytes([p[2], p[3]]);
+    Ok((p[1] == 1, latency_ms))
+}
+
+/// 编码 `v2.1` `HID 0x3C`（`BT_CTRL` `sub_op = 0x02`）远程进入蓝牙配对请求。
+pub fn encode_bt_enter_pairing() -> Result<[u8; HID_REPORT_LEN], ProtocolError> {
+    encode_hid_write(
+        HidCommand::BtControl,
+        &[HID_BT_CTRL_SUBOP_ENTER_PAIRING, HID_BT_CTRL_ACTION_CONFIRM],
+    )
+}
+
+/// 编码 `v2.1` `HID 0x3C`（`BT_CTRL` `sub_op = 0x03`）不关机清除蓝牙配对表 PDL 请求。
+///
+/// 区别于原厂 `HID 0x05`（清空配对表并立即关机 `MODE = 12`）。
+pub fn encode_bt_clear_pdl() -> Result<[u8; HID_REPORT_LEN], ProtocolError> {
+    encode_hid_write(
+        HidCommand::BtControl,
+        &[HID_BT_CTRL_SUBOP_CLEAR_PDL, HID_BT_CTRL_ACTION_CONFIRM],
+    )
+}
+
+/// 编码 `v2.1` `HID 0x3C`（`BT_CTRL` `sub_op = 0x04`）蓝牙一拖二 Labs 状态读取请求。
+pub fn encode_bt_multipoint_labs_read() -> Result<[u8; HID_REPORT_LEN], ProtocolError> {
+    encode_hid_read(HidCommand::BtControl, &[HID_BT_CTRL_SUBOP_MULTIPOINT_LABS])
+}
+
+/// 编码 `v2.1` `HID 0x3C`（`BT_CTRL` `sub_op = 0x04`）蓝牙一拖二 Labs 写入请求。
+///
+/// 强制守住 LDAC 内存保护互斥红线：开启一拖二时 `force_disable_ldac` 必须为 `true`。
+pub fn encode_bt_multipoint_labs_write(
+    enabled: bool,
+    force_disable_ldac: bool,
+) -> Result<[u8; HID_REPORT_LEN], ProtocolError> {
+    if enabled && !force_disable_ldac {
+        return Err(ProtocolError::InvalidParameter {
+            field: "force_disable_ldac",
+            reason: "开启蓝牙一拖二 Labs 时必须设置 force_disable_ldac=true，防止双 A2DP 与 LDAC 并发缓冲溢出"
+                .to_owned(),
+        });
+    }
+    encode_hid_write(
+        HidCommand::BtControl,
+        &[
+            HID_BT_CTRL_SUBOP_MULTIPOINT_LABS,
+            u8::from(enabled),
+            u8::from(force_disable_ldac),
+        ],
+    )
+}
+
+/// 解码 `v2.1` `HID 0x3C` 蓝牙一拖二 Labs 读取响应（`[0x04, en, ldac_forced_off]`）。
+pub fn decode_bt_multipoint_labs_response(buf: &[u8]) -> Result<(bool, bool), ProtocolError> {
+    let rsp = decode_hid_response_strict(
+        buf,
+        HID_OP_READ,
+        HidCommand::BtControl,
+        HID_BT_CTRL_MULTIPOINT_RSP_LEN,
+    )?;
+    let p = rsp.payload();
+    if p[0] != HID_BT_CTRL_SUBOP_MULTIPOINT_LABS {
+        return Err(ProtocolError::InvalidParameter {
+            field: "bt_ctrl_sub_op",
+            reason: format!(
+                "期望 0x{HID_BT_CTRL_SUBOP_MULTIPOINT_LABS:02X}，实际为 0x{:02X}",
+                p[0]
+            ),
+        });
+    }
+    if p[1] > 1 || p[2] > 1 {
+        return Err(ProtocolError::InvalidEnumValue {
+            kind: "BtMultipointLabs",
+            value: if p[1] > 1 { p[1] } else { p[2] },
+        });
+    }
+    Ok((p[1] == 1, p[2] == 1))
+}
+
+/// 将 `[-24.0, 0.0] dB` 衰减校验并量化为 `0..=480` 步（每步 `0.05 dB`），严禁正增益。
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+pub(crate) fn encode_lr_balance_attenuation_steps(
+    field: &'static str,
+    attenuation_db: f32,
+) -> Result<u16, ProtocolError> {
+    if !attenuation_db.is_finite() {
+        return Err(ProtocolError::NonFiniteValue { field });
+    }
+    if attenuation_db > LR_BALANCE_ATTEN_MAX_DB || attenuation_db < LR_BALANCE_ATTEN_MIN_DB {
+        return Err(ProtocolError::InvalidParameter {
+            field,
+            reason: format!(
+                "期望范围 [{LR_BALANCE_ATTEN_MIN_DB}, {LR_BALANCE_ATTEN_MAX_DB}] dB（严禁正增益），实际为 {attenuation_db} dB"
+            ),
+        });
+    }
+    let steps = ((-f64::from(attenuation_db)) / f64::from(LR_BALANCE_STEP_DB))
+        .round()
+        .clamp(0.0, f64::from(LR_BALANCE_MAX_STEPS)) as u16;
+    Ok(steps)
+}
+
+/// 将 `0..=480` 步（每步 `0.05 dB`）解码为 `[-24.0, 0.0] dB` 衰减。
+pub(crate) fn decode_lr_balance_attenuation_steps(
+    field: &'static str,
+    steps: u16,
+) -> Result<f32, ProtocolError> {
+    if steps > LR_BALANCE_MAX_STEPS {
+        return Err(ProtocolError::InvalidParameter {
+            field,
+            reason: format!("期望范围 0..={LR_BALANCE_MAX_STEPS} 步，实际为 {steps}"),
+        });
+    }
+    if steps == 0 {
+        return Ok(0.0);
+    }
+    Ok(-(f32::from(steps) * LR_BALANCE_STEP_DB))
+}
+
+/// 编码 `v2.1` `HID 0x3D`（`ACOUSTIC_CAL` `sub_op = 0x01`）0.05 dB L/R 平衡读取请求。
+pub fn encode_lr_balance_read() -> Result<[u8; HID_REPORT_LEN], ProtocolError> {
+    encode_hid_read(HidCommand::AcousticCalib, &[HID_ACOUSTIC_SUBOP_LR_BALANCE])
+}
+
+/// 编码 `v2.1` `HID 0x3D`（`ACOUSTIC_CAL` `sub_op = 0x01`）0.05 dB L/R 平衡写入请求。
+///
+/// 仅接受 `[-24.0, 0.0] dB` 衰减（对应 `0..=480` 步），严禁任何正增益。
+pub fn encode_lr_balance_write(
+    left_attenuation_db: f32,
+    right_attenuation_db: f32,
+    persist: bool,
+) -> Result<[u8; HID_REPORT_LEN], ProtocolError> {
+    let left_steps =
+        encode_lr_balance_attenuation_steps("left_attenuation_db", left_attenuation_db)?;
+    let right_steps =
+        encode_lr_balance_attenuation_steps("right_attenuation_db", right_attenuation_db)?;
+    let l = left_steps.to_le_bytes();
+    let r = right_steps.to_le_bytes();
+    encode_hid_write(
+        HidCommand::AcousticCalib,
+        &[
+            HID_ACOUSTIC_SUBOP_LR_BALANCE,
+            l[0],
+            l[1],
+            r[0],
+            r[1],
+            u8::from(persist),
+        ],
+    )
+}
+
+/// 解码 `v2.1` `HID 0x3D` 0.05 dB L/R 平衡读取响应（`[0x01, l_lo, l_hi, r_lo, r_hi]`）。
+pub fn decode_lr_balance_response(buf: &[u8]) -> Result<(f32, f32), ProtocolError> {
+    let rsp = decode_hid_response_strict(
+        buf,
+        HID_OP_READ,
+        HidCommand::AcousticCalib,
+        HID_LR_BALANCE_RSP_LEN,
+    )?;
+    let p = rsp.payload();
+    if p[0] != HID_ACOUSTIC_SUBOP_LR_BALANCE {
+        return Err(ProtocolError::InvalidParameter {
+            field: "acoustic_cal_sub_op",
+            reason: format!(
+                "期望 0x{HID_ACOUSTIC_SUBOP_LR_BALANCE:02X}，实际为 0x{:02X}",
+                p[0]
+            ),
+        });
+    }
+    let left_steps = u16::from_le_bytes([p[1], p[2]]);
+    let right_steps = u16::from_le_bytes([p[3], p[4]]);
+    let left_db = decode_lr_balance_attenuation_steps("left_attenuation_db", left_steps)?;
+    let right_db = decode_lr_balance_attenuation_steps("right_attenuation_db", right_steps)?;
+    Ok((left_db, right_db))
+}
+
+/// 编码 `v2.1` `HID 0x3D`（`ACOUSTIC_CAL` `sub_op = 0x02`）一键单声道 `-3 dB` 下混读取请求。
+pub fn encode_mono_downmix_read() -> Result<[u8; HID_REPORT_LEN], ProtocolError> {
+    encode_hid_read(
+        HidCommand::AcousticCalib,
+        &[HID_ACOUSTIC_SUBOP_MONO_DOWNMIX],
+    )
+}
+
+/// 编码 `v2.1` `HID 0x3D`（`ACOUSTIC_CAL` `sub_op = 0x02`）一键单声道 `-3 dB` 下混写入请求。
+pub fn encode_mono_downmix_write(enabled: bool) -> Result<[u8; HID_REPORT_LEN], ProtocolError> {
+    encode_hid_write(
+        HidCommand::AcousticCalib,
+        &[HID_ACOUSTIC_SUBOP_MONO_DOWNMIX, u8::from(enabled)],
+    )
+}
+
+/// 解码 `v2.1` `HID 0x3D` 一键单声道下混读取响应（`[0x02, en]`）。
+pub fn decode_mono_downmix_response(buf: &[u8]) -> Result<bool, ProtocolError> {
+    let rsp = decode_hid_response_strict(
+        buf,
+        HID_OP_READ,
+        HidCommand::AcousticCalib,
+        HID_MONO_DOWNMIX_RSP_LEN,
+    )?;
+    let p = rsp.payload();
+    if p[0] != HID_ACOUSTIC_SUBOP_MONO_DOWNMIX {
+        return Err(ProtocolError::InvalidParameter {
+            field: "acoustic_cal_sub_op",
+            reason: format!(
+                "期望 0x{HID_ACOUSTIC_SUBOP_MONO_DOWNMIX:02X}，实际为 0x{:02X}",
+                p[0]
+            ),
+        });
+    }
+    if p[1] > 1 {
+        return Err(ProtocolError::InvalidEnumValue {
+            kind: "MonoDownmix",
+            value: p[1],
+        });
+    }
+    Ok(p[1] == 1)
 }

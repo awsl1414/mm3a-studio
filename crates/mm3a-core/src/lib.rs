@@ -1,125 +1,121 @@
-//! Unified dual-track MM3A controller with capability probing, hard SPI NOR Flash-wear guard,
-//! safe PEQ ducking sequence, and BLE `FF15` OTA engine.
+//! 统一双轨单拥有者 MM3A 控制器：
+//! 集成对象安全动态传输句柄、代际围栏、Fail-Closed 身份门控、纯 BLE 能力探测、
+//! SPI NOR Flash 磨损硬防护、安全 `PEQ` 闪避恢复与异步 `BLE FF15 OTA` 驱动。
 
+pub mod automation;
+pub mod commands;
+pub mod debug_guard;
+pub mod discovery;
+pub mod error;
 pub mod ota;
+pub mod prefs;
+pub mod probe;
+pub mod session;
 
-use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
 
-use mm3a_protocol::constants::{
-    HID_REPORT_LEN, HID_STALE_DRAIN_LIMIT, PEQ_BAND_COUNT, PRE_GAIN_MIN_DB,
-};
+use mm3a_protocol::constants::HID_REPORT_LEN;
 use mm3a_protocol::{
-    DeviceCapabilities, DeviceSnapshot, FirmwareTrack, HidCommand, InputSource, PeqBand,
-    ProtocolError, gaia, hid, recommended_pre_gain_db,
+    AutoEqOptions, AutoEqSolution, BootConfig, DebugCommand, DeviceCapabilities, DeviceSnapshot,
+    EqPreset, FirmwareTrack, FrPoint, InputSource, LedConfig, PeqBand, StereoVuTelemetry,
+    TargetCurveProfile,
 };
-use mm3a_transport::{ActivationFence, BleTransport, HidTransport, TransportError};
-use thiserror::Error;
-use tokio::time::Instant;
+use mm3a_transport::{ActivationFence, BleTransport, HidTransport};
+use tokio::sync::watch;
 
+pub use automation::{
+    AutomationContext, AutomationEngine, DEFAULT_RULE_COOLDOWN_MS, SceneAction, SceneRule,
+    apply_scene_action,
+};
+pub use commands::{ClearBtPairConfirmation, ImportedApoPeq, PreGainWritePurpose};
+pub use debug_guard::{
+    ACM8625S_ADDR_MASTER_RIGHT, ACM8625S_ADDR_SLAVE_LEFT, AcmI2cReadRequest, AcmI2cReadResult,
+    AcmI2cWriteRequest, AcmI2cWriteResult, RamSnapshotEntry, RamSnapshotRegion, RamSnapshotResult,
+    is_allowed_acm_addr, validate_acm_i2c_read, validate_acm_i2c_write,
+    validate_acm_i2c_write_request,
+};
+pub use discovery::{
+    DeviceDiscoverySource, DiscoveredDeviceInfo, DiscoveredTransports, DiscoveryEvent,
+    DiscoveryTransportKind, EmptyDiscoverySource, ReconnectCoordinator, ReconnectOutcome,
+    ReconnectPolicy,
+};
+pub use error::CoreError;
 pub use ota::{
-    OtaConfig, OtaError, OtaPreFlightContext, OtaReport, OtaState, run_ble_ota,
-    validate_ota_preflight,
+    OtaConfig, OtaError, OtaPreFlightContext, OtaProgress, OtaReceipt, OtaReport, OtaState,
+    run_ble_ota, run_ble_ota_with_progress, validate_ota_preflight,
 };
+pub use prefs::{
+    InMemoryPreferenceStore, PreferenceError, PreferenceStore, StudioLocale, StudioPreferences,
+    StudioTheme,
+};
+pub use session::{ControllerTiming, STOCK_PRE_GAIN_MIN_INTERVAL_MS, SessionGeneration};
 
-/// Minimum interval between `HID 0x23` (`PRE_GAIN`) writes allowed on stock `1.2.5`
-/// when performing infrequent PEQ headroom commits (ADR-002).
-pub const STOCK_PRE_GAIN_MIN_INTERVAL_MS: u64 = 500;
+use crate::session::SessionManager;
 
-/// Intent behind a `HID 0x23` (`PRE_GAIN`) write so the Flash-wear guard can enforce ADR-002.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PreGainWritePurpose {
-    /// Interactive volume slider or media key step (HARD-BLOCKED on Stock 1.2.5!).
-    InteractiveVolume,
-    /// Low-frequency PEQ anti-clipping headroom update (rate-limited on Stock 1.2.5).
-    PeqHeadroom,
+/// 非泛型、单拥有者串行调度的统一双轨 MM3A 硬件控制器。
+///
+/// 持有 `Option<Arc<dyn HidTransport>>` 与 `Option<Arc<dyn BleTransport>>`，支持运行时热插拔替换，
+/// 并通过异步互斥锁确保所有 USB HID / BLE GAIA / OTA 事务严格串行执行。
+pub struct Mm3aController {
+    session: SessionManager,
+    timing: ControllerTiming,
+    capabilities: Mutex<DeviceCapabilities>,
 }
 
-/// Errors returned by [`Mm3aController`].
-#[derive(Debug, Error)]
-pub enum CoreError {
-    #[error("HID transport is not attached")]
-    HidNotConnected,
-
-    #[error("BLE transport is not attached")]
-    BleNotConnected,
-
-    #[error("transport error: {0}")]
-    Transport(#[from] TransportError),
-
-    #[error("protocol error: {0}")]
-    Protocol(#[from] ProtocolError),
-
-    #[error("OTA error: {0}")]
-    Ota(#[from] OtaError),
-
-    #[error(
-        "SPI NOR Flash-wear guard blocked HID 0x23 PRE_GAIN write on Stock 1.2.5 ({reason}); upgrade to v2-lite/v2-full for zero-wear volume control (ADR-002)"
-    )]
-    FlashWearGuardBlocked { reason: &'static str },
-
-    #[error(
-        "feature `{feature}` requires firmware track {required:?} (current track: {current:?})"
-    )]
-    UnsupportedByFirmwareTrack {
-        feature: &'static str,
-        required: FirmwareTrack,
-        current: FirmwareTrack,
-    },
-
-    #[error("PEQ write requires exactly {PEQ_BAND_COUNT} bands (got {actual})")]
-    InvalidPeqBandCount { actual: usize },
-}
-
-/// Options tuning controller timing (allows 0 ms delays in deterministic unit tests).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ControllerTiming {
-    pub hid_read_timeout_ms: u64,
-    pub peq_band_delay_ms: u64,
-    pub stock_pre_gain_min_interval_ms: u64,
-}
-
-impl Default for ControllerTiming {
-    fn default() -> Self {
-        Self {
-            hid_read_timeout_ms: 250,
-            peq_band_delay_ms: 25,
-            stock_pre_gain_min_interval_ms: STOCK_PRE_GAIN_MIN_INTERVAL_MS,
-        }
+impl std::fmt::Debug for Mm3aController {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Mm3aController")
+            .field("generation", &self.session.current_bound_generation())
+            .field("timing", &self.timing)
+            .field("capabilities", &self.capabilities())
+            .finish()
     }
 }
 
-/// Unified dual-track MM3A hardware controller managing USB HID, BLE GAIA, and BLE OTA.
-#[derive(Debug)]
-pub struct Mm3aController<H, B> {
-    hid: Option<H>,
-    ble: Option<B>,
-    fence: ActivationFence,
-    timing: ControllerTiming,
-    capabilities: Mutex<DeviceCapabilities>,
-    last_stock_pre_gain_write: Mutex<Option<Instant>>,
-}
-
-impl<H: HidTransport, B: BleTransport> Mm3aController<H, B> {
-    /// Creates a new controller defaulting conservatively to `FirmwareTrack::Stock125`
-    /// until [`Self::probe_capabilities`] verifies v2 support.
-    pub fn new(hid: Option<H>, ble: Option<B>) -> Self {
+impl Mm3aController {
+    /// 创建控制器并保守默认假定为 `FirmwareTrack::Stock125`，直到 [`Self::probe_capabilities`] 证实 v2 能力。
+    pub fn new(hid: Option<Arc<dyn HidTransport>>, ble: Option<Arc<dyn BleTransport>>) -> Self {
         Self::with_timing(hid, ble, ControllerTiming::default())
     }
 
-    pub fn with_timing(hid: Option<H>, ble: Option<B>, timing: ControllerTiming) -> Self {
+    pub fn with_timing(
+        hid: Option<Arc<dyn HidTransport>>,
+        ble: Option<Arc<dyn BleTransport>>,
+        timing: ControllerTiming,
+    ) -> Self {
         Self {
-            hid,
-            ble,
-            fence: ActivationFence::new(),
+            session: SessionManager::new(hid, ble),
             timing,
             capabilities: Mutex::new(DeviceCapabilities::for_track(FirmwareTrack::Stock125)),
-            last_stock_pre_gain_write: Mutex::new(None),
         }
     }
 
     pub fn fence(&self) -> &ActivationFence {
-        &self.fence
+        &self.session.fence
+    }
+
+    /// 返回当前控制器绑定的活跃代际令牌。
+    pub fn session_generation(&self) -> SessionGeneration {
+        SessionGeneration(self.session.current_bound_generation())
+    }
+
+    /// 系统休眠或连接失效时调用：推进代际并使在途旧请求立即报 `CoreError::StaleGeneration`。
+    pub fn invalidate_for_sleep(&self) -> u64 {
+        self.session.fence.invalidate_for_sleep()
+    }
+
+    /// 系统唤醒或设备重连后重新激活围栏并绑定新代际。
+    pub fn reactivate(&self) -> SessionGeneration {
+        SessionGeneration(self.session.reactivate())
+    }
+
+    /// 显式校验调用方持有的旧代际令牌是否仍然有效。
+    pub fn verify_generation(&self, gen_token: SessionGeneration) -> Result<(), CoreError> {
+        self.session.verify_live(gen_token.0)
+    }
+
+    pub fn timing(&self) -> ControllerTiming {
+        self.timing
     }
 
     pub fn capabilities(&self) -> DeviceCapabilities {
@@ -133,89 +129,57 @@ impl<H: HidTransport, B: BleTransport> Mm3aController<H, B> {
         self.capabilities().track
     }
 
-    pub fn hid_transport(&self) -> Option<&H> {
-        self.hid.as_ref()
+    /// 运行时热插拔替换 USB HID 传输句柄，并重置能力矩阵为保守 `Stock125`。
+    pub async fn attach_hid(&self, hid: Arc<dyn HidTransport>) {
+        let mut st = self.session.state.lock().await;
+        st.hid = Some(hid);
+        st.multipoint_labs_enabled = false;
+        st.ldac_enabled = None;
+        *self
+            .capabilities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            DeviceCapabilities::for_track(FirmwareTrack::Stock125);
     }
 
-    pub fn ble_transport(&self) -> Option<&B> {
-        self.ble.as_ref()
+    pub async fn detach_hid(&self) {
+        let mut st = self.session.state.lock().await;
+        st.hid = None;
     }
 
-    async fn hid_exchange(
-        &self,
-        request: &[u8; HID_REPORT_LEN],
-    ) -> Result<Option<[u8; HID_REPORT_LEN]>, CoreError> {
-        let hid = self.hid.as_ref().ok_or(CoreError::HidNotConnected)?;
-        if let Some(identity) = hid.identity() {
-            identity
-                .verify_usb_fail_closed()
-                .map_err(TransportError::IdentityRejected)?;
-        }
-        // ADR-007: drain up to 64 stale queued reports before every request.
-        let _ = hid.drain_stale_reports(HID_STALE_DRAIN_LIMIT).await?;
-        hid.write_report(request).await?;
-        Ok(hid.read_report(self.timing.hid_read_timeout_ms).await?)
+    /// 运行时热插拔替换 BLE 传输句柄。
+    pub async fn attach_ble(&self, ble: Arc<dyn BleTransport>) {
+        let mut st = self.session.state.lock().await;
+        st.ble = Some(ble);
+        st.multipoint_labs_enabled = false;
+        st.ldac_enabled = None;
     }
 
-    async fn hid_write_only(&self, request: &[u8; HID_REPORT_LEN]) -> Result<(), CoreError> {
-        let hid = self.hid.as_ref().ok_or(CoreError::HidNotConnected)?;
-        if let Some(identity) = hid.identity() {
-            identity
-                .verify_usb_fail_closed()
-                .map_err(TransportError::IdentityRejected)?;
-        }
-        hid.write_report(request).await?;
-        Ok(())
+    pub async fn detach_ble(&self) {
+        let mut st = self.session.state.lock().await;
+        st.ble = None;
     }
 
-    /// Probes the attached MM3A device over USB HID to detect `Stock125`, `V2Lite`, or `V2Full`.
+    /// 查询当前控制器已挂载的传输连接状态 `(has_hid, has_ble)`。
+    pub async fn transport_status(&self) -> (bool, bool) {
+        let st = self.session.state.lock().await;
+        (st.hid.is_some(), st.ble.is_some())
+    }
+
+    /// 探测当前设备固件能力轨道（支持 USB+BLE、纯 USB 与纯 BLE 三拓扑）。
     pub async fn probe_capabilities(&self) -> Result<DeviceCapabilities, CoreError> {
-        let fw_req = hid::encode_hid_read(HidCommand::FirmwareVersion, &[])?;
-        let fw_version = match self.hid_exchange(&fw_req).await? {
-            Some(buf) => hid::decode_firmware_version_response(&buf)?,
-            None => "unknown".to_owned(),
+        self.session.verify_current_live()?;
+        let st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+
+        let caps = if let Some(hid) = st.hid.as_deref() {
+            probe::probe_via_usb(hid, self.timing).await?
+        } else if let Some(ble) = st.ble.as_deref() {
+            probe::probe_via_ble(ble, self.timing).await?
+        } else {
+            return Err(CoreError::NoTransportConnected);
         };
 
-        // 1. Probe HID 0x26 atomic status snapshot (v2-full definitive signal).
-        let snap_req = hid::encode_hid_read(HidCommand::StatusSnapshot, &[])?;
-        if let Some(snap_buf) = self.hid_exchange(&snap_req).await?
-            && let Ok(snapshot) = hid::decode_status_snapshot_response(&snap_buf, &fw_version)
-        {
-            let caps = DeviceCapabilities::for_track(snapshot.track);
-            *self
-                .capabilities
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = caps.clone();
-            return Ok(caps);
-        }
-
-        // 2. Probe HID 0x39 AUTO_SLEEP (v2-full Hub Gu() signal).
-        let sleep_req = hid::encode_hid_read(HidCommand::AutoSleep, &[])?;
-        if let Some(sleep_buf) = self.hid_exchange(&sleep_req).await?
-            && hid::decode_auto_sleep_response(&sleep_buf).is_ok()
-        {
-            let caps = DeviceCapabilities::for_track(FirmwareTrack::V2Full);
-            *self
-                .capabilities
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = caps.clone();
-            return Ok(caps);
-        }
-
-        // 3. Probe HID 0x30 LR_REVERSE Hub Gu() LEN==1 fix (v2-lite signal; stock returns LEN==0).
-        let lr_req = hid::encode_hid_read(HidCommand::LrReverse, &[])?;
-        if let Some(lr_buf) = self.hid_exchange(&lr_req).await?
-            && hid::decode_lr_reverse_v2_response(&lr_buf).is_ok()
-        {
-            let caps = DeviceCapabilities::for_track(FirmwareTrack::V2Lite);
-            *self
-                .capabilities
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = caps.clone();
-            return Ok(caps);
-        }
-
-        let caps = DeviceCapabilities::for_track(FirmwareTrack::Stock125);
         *self
             .capabilities
             .lock()
@@ -223,313 +187,526 @@ impl<H: HidTransport, B: BleTransport> Mm3aController<H, B> {
         Ok(caps)
     }
 
-    /// Reads the atomic `HID 0x26` device snapshot (requires `V2Full`).
+    /// 读取 `HID 0x26 page=0` 或 `BLE GAIA F31 op 0x07` 原子状态快照。
     pub async fn read_v2_snapshot(&self, fw_version: &str) -> Result<DeviceSnapshot, CoreError> {
+        self.session.verify_current_live()?;
         let caps = self.capabilities();
-        if !caps.supports_hid_snapshot {
-            return Err(CoreError::UnsupportedByFirmwareTrack {
-                feature: "HID 0x26 atomic status snapshot",
-                required: FirmwareTrack::V2Full,
-                current: caps.track,
-            });
-        }
-        let req = hid::encode_hid_read(HidCommand::StatusSnapshot, &[])?;
-        let rsp = self.hid_exchange(&req).await?.ok_or(CoreError::Transport(
-            TransportError::Timeout {
-                timeout_ms: self.timing.hid_read_timeout_ms,
-            },
-        ))?;
-        Ok(hid::decode_status_snapshot_response(&rsp, fw_version)?)
+        let st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        commands::read_v2_snapshot_locked(&st, &caps, self.timing, fw_version).await
     }
 
-    /// Writes `PRE_GAIN` (`HID 0x23`), enforcing:
-    /// 1. Mandatory `<= 0.0 dB` anti-clipping limit (Errata E-07).
-    /// 2. **Hard SPI NOR Flash-wear guard on `Stock125`** (ADR-002):
-    ///    - Strictly refuses `PreGainWritePurpose::InteractiveVolume` on `Stock125`.
-    ///    - Rate-limits `PreGainWritePurpose::PeqHeadroom` writes on `Stock125` to prevent rapid NOR erases.
-    ///    - Permits unrestricted zero-wear RAM writes on `V2Lite` and `V2Full`.
+    /// 读取 `HID 0x3B`（`v2.1` 含蓝牙编解码/延迟/游戏模式/连接数）、`HID 0x26 page=1` 或 `BLE F31 op 0x0A` 实时立体声 VU 遥测。
+    pub async fn read_vu_telemetry(&self) -> Result<StereoVuTelemetry, CoreError> {
+        self.session.verify_current_live()?;
+        let caps = self.capabilities();
+        let mut st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        commands::read_vu_telemetry_locked(&mut st, &caps, self.timing).await
+    }
+
+    /// 读取 `HID 0x29` 开机默认输入源与标志位配置。
+    pub async fn read_boot_config(&self) -> Result<BootConfig, CoreError> {
+        self.session.verify_current_live()?;
+        let caps = self.capabilities();
+        let st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        commands::read_boot_config_locked(&st, &caps, self.timing).await
+    }
+
+    /// 写入 `v2-full` 开机默认输入源与持久化标志位（`HID 0x29` / `GAIA F31 op 0x09`）。
+    pub async fn set_boot_config(
+        &self,
+        boot_default_source: Option<InputSource>,
+        flags_mask: u8,
+        flags_val: u8,
+    ) -> Result<BootConfig, CoreError> {
+        self.session.verify_current_live()?;
+        let caps = self.capabilities();
+        let st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        commands::set_boot_config_locked(
+            &st,
+            &caps,
+            self.timing,
+            boot_default_source,
+            flags_mask,
+            flags_val,
+        )
+        .await
+    }
+
+    /// 设置提示音静音与音量（严格处理勘误 E-12 的 HID `0x2B` 与 GAIA `F14` 极性差异）。
+    pub async fn set_prompt_tone(&self, muted: bool, volume: u8) -> Result<(), CoreError> {
+        self.session.verify_current_live()?;
+        let st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        commands::set_prompt_tone_locked(&st, muted, volume).await
+    }
+
+    /// 设置倒计时关机定时器（`HID 0x2E`）。
+    pub async fn set_off_timer(&self, enabled: bool, minutes: u8) -> Result<(), CoreError> {
+        self.session.verify_current_live()?;
+        let st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        commands::set_off_timer_locked(&st, enabled, minutes).await
+    }
+
+    /// 开关 Sony LDAC 96 kHz（`BLE GAIA F16`），受蓝牙一拖二 Labs 内存互斥护栏保护。
+    pub async fn set_ldac(&self, enabled: bool) -> Result<(), CoreError> {
+        self.session.verify_current_live()?;
+        let caps = self.capabilities();
+        let mut st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        commands::set_ldac_locked(&mut st, &caps, enabled).await
+    }
+
+    /// 立即关机（USB `HID 0x2F` 或 BLE `GAIA F24`）。
+    pub async fn power_off(&self) -> Result<(), CoreError> {
+        self.session.verify_current_live()?;
+        let st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        commands::power_off_locked(&st).await
+    }
+
+    /// 原厂 `HID 0x05`：清空蓝牙配对表并立即关机（勘误 E-11，仅接受显式 `ClearBtPairConfirmation::Confirmed`）。
+    pub async fn clear_bt_pair_and_power_off(
+        &self,
+        confirm: ClearBtPairConfirmation,
+    ) -> Result<(), CoreError> {
+        self.session.verify_current_live()?;
+        let st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        commands::clear_bt_pair_and_power_off_locked(&st, confirm).await
+    }
+
+    /// 读取 `v2.1` 0.05 dB L/R 声道平衡衰减值（`HID 0x3D` / `GAIA F31 op 0x0F`）。
+    pub async fn read_lr_balance(&self) -> Result<(f32, f32), CoreError> {
+        self.session.verify_current_live()?;
+        let caps = self.capabilities();
+        let st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        commands::read_lr_balance_locked(&st, &caps, self.timing).await
+    }
+
+    /// 设置 `v2.1` 0.05 dB L/R 声道平衡衰减（严格校验 `[-24.0, 0.0] dB`，严禁正增益）。
+    pub async fn set_lr_balance(
+        &self,
+        left_db: f32,
+        right_db: f32,
+        persist: bool,
+    ) -> Result<(f32, f32), CoreError> {
+        self.session.verify_current_live()?;
+        let caps = self.capabilities();
+        let st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        commands::set_lr_balance_locked(&st, &caps, self.timing, left_db, right_db, persist).await
+    }
+
+    /// 开关 `v2.1` 一键单声道 `-3 dB` 下混（严格保持 2.5 kHz 分频 Ch2 180° 相位关系）。
+    pub async fn set_mono_downmix(&self, enabled: bool) -> Result<bool, CoreError> {
+        self.session.verify_current_live()?;
+        let caps = self.capabilities();
+        let st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        commands::set_mono_downmix_locked(&st, &caps, self.timing, enabled).await
+    }
+
+    /// 开关 `v2.1` 蓝牙低延迟游戏模式（返回 `(enabled, latency_ms)`）。
+    pub async fn set_bt_game_mode(&self, enabled: bool) -> Result<(bool, u16), CoreError> {
+        self.session.verify_current_live()?;
+        let caps = self.capabilities();
+        let st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        commands::set_bt_game_mode_locked(&st, &caps, self.timing, enabled).await
+    }
+
+    /// 触发 `v2.1` 远程进入蓝牙配对模式（`HID 0x3C sub_op=0x02` / `GAIA F31 op 0x0C`）。
+    pub async fn bt_enter_pairing(&self) -> Result<(), CoreError> {
+        self.session.verify_current_live()?;
+        let caps = self.capabilities();
+        let st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        commands::bt_enter_pairing_locked(&st, &caps, self.timing).await
+    }
+
+    /// 触发 `v2.1` 不关机清除蓝牙配对表 PDL（`HID 0x3C sub_op=0x03` / `GAIA F31 op 0x0D`）。
+    pub async fn bt_clear_pdl(&self) -> Result<(), CoreError> {
+        self.session.verify_current_live()?;
+        let caps = self.capabilities();
+        let st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        commands::bt_clear_pdl_locked(&st, &caps, self.timing).await
+    }
+
+    /// 开关 `v2.1` 蓝牙一拖二 Labs 实验模式（强制校验风险确认与 Sony LDAC 内存保护互斥策略）。
+    pub async fn set_multipoint_labs(
+        &self,
+        enabled: bool,
+        acknowledge_labs_risk: bool,
+        disable_ldac_automatically: bool,
+    ) -> Result<(bool, bool), CoreError> {
+        self.session.verify_current_live()?;
+        let caps = self.capabilities();
+        let mut st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        commands::set_multipoint_labs_locked(
+            &mut st,
+            &caps,
+            self.timing,
+            enabled,
+            acknowledge_labs_risk,
+            disable_ldac_automatically,
+        )
+        .await
+    }
+
+    /// 求解房间校准 8 段安全 AutoEQ（委托 `mm3a_protocol::autoeq`，保证 `PRE_GAIN <= 0.0 dB`）。
+    pub fn solve_autoeq(
+        &self,
+        measured: &[FrPoint],
+        target: TargetCurveProfile,
+        options: &AutoEqOptions,
+    ) -> Result<AutoEqSolution, CoreError> {
+        commands::solve_autoeq_safe(measured, target, options)
+    }
+
+    /// 导入 Equalizer APO / REW 文本并转换为 MM3A 安全 8 段配置（保证 `PRE_GAIN <= 0.0 dB`）。
+    pub fn import_apo(&self, text: &str) -> Result<ImportedApoPeq, CoreError> {
+        commands::import_apo_safe(text)
+    }
+
+    /// 将 MM3A 8 段 PEQ 导出为 Equalizer APO / REW 兼容文本（保证 `Preamp <= 0.0 dB`）。
+    pub fn export_apo(
+        &self,
+        bands: &[PeqBand],
+        preamp_db: Option<f32>,
+    ) -> Result<String, CoreError> {
+        commands::export_apo_safe(bands, preamp_db)
+    }
+
+    /// 免拆机调试台受控 `ACM8625S` I2C 读取（要求 `v2-debug` 轨道并通过地址/范围白名单护栏）。
+    pub async fn debug_acm_i2c_read(
+        &self,
+        req: AcmI2cReadRequest,
+    ) -> Result<AcmI2cReadResult, CoreError> {
+        self.session.verify_current_live()?;
+        let caps = self.capabilities();
+        let st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        commands::debug_acm_i2c_read_locked(&st, &caps, self.timing, req).await
+    }
+
+    /// 免拆机调试台受控 `ACM8625S` I2C 写入（要求 `v2-debug` 轨道并通过分频/相位/DRC 安全护栏）。
+    pub async fn debug_acm_i2c_write(
+        &self,
+        req: &AcmI2cWriteRequest,
+    ) -> Result<AcmI2cWriteResult, CoreError> {
+        self.session.verify_current_live()?;
+        let caps = self.capabilities();
+        let st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        commands::debug_acm_i2c_write_locked(&st, &caps, req).await
+    }
+
+    /// 免拆机调试台只读白名单 RAM 诊断快照（要求 `v2-debug` 轨道）。
+    pub async fn debug_ram_snapshot(
+        &self,
+        regions: &[RamSnapshotRegion],
+    ) -> Result<RamSnapshotResult, CoreError> {
+        self.session.verify_current_live()?;
+        let caps = self.capabilities();
+        let mut st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        commands::debug_ram_snapshot_locked(&mut st, &caps, self.timing, regions).await
+    }
+
+    /// 写入 `PRE_GAIN`（`HID 0x23`），执行 ADR-002 磨损防护与写后读回对账。
     pub async fn set_pre_gain_db(
         &self,
         db: f32,
         purpose: PreGainWritePurpose,
     ) -> Result<(), CoreError> {
-        let frame = hid::encode_pre_gain_write(db)?;
-        let caps = self.capabilities();
-
-        if caps.has_stock_pre_gain_flash_wear_bug {
-            if purpose == PreGainWritePurpose::InteractiveVolume {
-                return Err(CoreError::FlashWearGuardBlocked {
-                    reason: "interactive volume dragging/stepping via HID 0x23 causes immediate cm_save_page SPI NOR wear on Stock 1.2.5",
-                });
-            }
-            let min_interval = Duration::from_millis(self.timing.stock_pre_gain_min_interval_ms);
-            let now = Instant::now();
-            let mut last = self
-                .last_stock_pre_gain_write
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(prev) = *last
-                && now.saturating_duration_since(prev) < min_interval
-            {
-                return Err(CoreError::FlashWearGuardBlocked {
-                    reason: "rapid HID 0x23 write rejected by Stock 1.2.5 SPI NOR rate limiter",
-                });
-            }
-            *last = Some(now);
-        }
-
-        self.hid_write_only(&frame).await
+        self.set_pre_gain_db_with_generation(self.session_generation(), db, purpose)
+            .await
     }
 
-    /// Executes the safe PEQ ducking sequence (`duckPreGainOnEqWrite`, ADR-007):
-    /// 1. Duck `PRE_GAIN` to `-128.0 dB` mute floor to prevent biquad update pops.
-    /// 2. Write all 8 PEQ bands (`0..=7`) sequentially.
-    /// 3. Restore safe anti-clipping headroom (`recommended_pre_gain_db <= 0.0 dB`).
-    /// 4. If `persist == true` and running `v2`, send explicit `HID 0x01` + `0x04` Flash commits.
+    /// 携带显式代际令牌写入 `PRE_GAIN`，旧代际请求将被立即拦截返回 `CoreError::StaleGeneration`。
+    pub async fn set_pre_gain_db_with_generation(
+        &self,
+        gen_token: SessionGeneration,
+        db: f32,
+        purpose: PreGainWritePurpose,
+    ) -> Result<(), CoreError> {
+        self.session.verify_live(gen_token.0)?;
+        let caps = self.capabilities();
+        let mut st = self.session.state.lock().await;
+        self.session.verify_live(gen_token.0)?;
+        commands::set_pre_gain_db_locked(&mut st, &caps, self.timing, db, purpose).await
+    }
+
+    /// 按官方 `duckPreGainOnEqWrite` 防爆音规程写入 8 段 `PEQ`（失败自动恢复 `-128.0 dB`、`v2` 单次 `0x01` 提交）。
     pub async fn apply_peq_bands(
         &self,
         bands: &[PeqBand],
         sample_rate_hz: f64,
         persist: bool,
     ) -> Result<f32, CoreError> {
-        if bands.len() != PEQ_BAND_COUNT {
-            return Err(CoreError::InvalidPeqBandCount {
-                actual: bands.len(),
-            });
-        }
-
-        // Step 1: Duck to -128.0 dB mute floor.
-        let duck_frame = hid::encode_pre_gain_write(PRE_GAIN_MIN_DB)?;
-        self.hid_write_only(&duck_frame).await?;
-
-        // Step 2: Write bands 0..=7 in order.
-        for band in bands {
-            let band_frame = hid::encode_peq_band_write(band)?;
-            self.hid_write_only(&band_frame).await?;
-            if self.timing.peq_band_delay_ms > 0 {
-                tokio::time::sleep(Duration::from_millis(self.timing.peq_band_delay_ms)).await;
-            }
-        }
-
-        // Step 3: Compute and restore anti-clipping headroom (<= 0.0 dB).
-        let headroom_db = recommended_pre_gain_db(bands, sample_rate_hz);
-        let restore_frame = hid::encode_pre_gain_write(headroom_db)?;
-        self.hid_write_only(&restore_frame).await?;
-
-        // Step 4: Explicit v2 Flash commit when requested.
-        if persist && self.capabilities().supports_explicit_flash_save {
-            let save_eq = hid::encode_hid_write(HidCommand::EqSaveFlash, &[])?;
-            let save_off = hid::encode_hid_write(HidCommand::OffsetSaveFlash, &[])?;
-            self.hid_write_only(&save_eq).await?;
-            self.hid_write_only(&save_off).await?;
-        }
-
-        Ok(headroom_db)
-    }
-
-    /// Toggles hardware-safe L/R channel reverse via USB HID (`v2`) or BLE GAIA F30 (`Stock125` + `v2`).
-    pub async fn set_lr_reverse(&self, reversed: bool) -> Result<(), CoreError> {
-        if self.capabilities().supports_hid_lr_reverse && self.hid.is_some() {
-            let frame = hid::encode_lr_reverse_write(reversed)?;
-            return self.hid_write_only(&frame).await;
-        }
-        let ble = self.ble.as_ref().ok_or(CoreError::BleNotConnected)?;
-        let pdu = gaia::f30_set_lr_reverse(reversed);
-        ble.write_gaia(&pdu).await?;
-        if let Some(rsp) = ble
-            .read_gaia_notification(self.timing.hid_read_timeout_ms)
-            .await?
-        {
-            let _ = gaia::decode_f30_lr_reverse_response(&rsp)?;
-        }
-        Ok(())
-    }
-
-    /// Switches input source (`0..=4`) over USB HID `0x2D` (requires `v2-lite`/`v2-full`).
-    pub async fn set_input_source(&self, source: InputSource) -> Result<(), CoreError> {
+        self.session.verify_current_live()?;
         let caps = self.capabilities();
-        if !caps.supports_hid_input_switch {
-            return Err(CoreError::UnsupportedByFirmwareTrack {
-                feature: "HID 0x2D direct input source switch",
-                required: FirmwareTrack::V2Lite,
-                current: caps.track,
-            });
-        }
-        let frame = hid::encode_input_source_write(source)?;
-        self.hid_write_only(&frame).await
+        let mut st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        commands::apply_peq_bands_locked(
+            &mut st,
+            &caps,
+            self.timing,
+            bands,
+            sample_rate_hz,
+            persist,
+        )
+        .await
     }
 
-    /// Runs the safe BLE `FF15` OTA state machine over the attached BLE transport.
+    /// 切换硬件安全的左右声道反转（USB `v2` 走 `0x30` + 对账，其余走 BLE GAIA `F30` + 响应校验）。
+    pub async fn set_lr_reverse(&self, reversed: bool) -> Result<(), CoreError> {
+        self.session.verify_current_live()?;
+        let caps = self.capabilities();
+        let st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        commands::set_lr_reverse_locked(&st, &caps, self.timing, reversed).await
+    }
+
+    /// 切换输入源（USB 走 `HID 0x2D`，纯 BLE 走 `GAIA F23`）。
+    pub async fn set_input_source(&self, source: InputSource) -> Result<(), CoreError> {
+        self.session.verify_current_live()?;
+        let caps = self.capabilities();
+        let st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        commands::set_input_source_locked(&st, &caps, self.timing, source).await
+    }
+
+    /// 切换 EQ 预设槽位。
+    pub async fn set_eq_preset(&self, preset: EqPreset) -> Result<(), CoreError> {
+        self.session.verify_current_live()?;
+        let st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        commands::set_eq_preset_locked(&st, self.timing, preset).await
+    }
+
+    /// 调节 `v2-full` 易失硬件主音量（`0..=16`）与静音状态（零 Flash 擦写）。
+    pub async fn set_master_volume(&self, volume: u8, mute: Option<bool>) -> Result<(), CoreError> {
+        self.session.verify_current_live()?;
+        let caps = self.capabilities();
+        let st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        commands::set_master_volume_locked(&st, &caps, self.timing, volume, mute).await
+    }
+
+    /// 配置 `v2-full` WS2812B 调光与自定义 24-bit RGB。
+    pub async fn set_led_config(&self, cfg: &LedConfig) -> Result<(), CoreError> {
+        self.session.verify_current_live()?;
+        let caps = self.capabilities();
+        let st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        commands::set_led_config_locked(&st, &caps, self.timing, cfg).await
+    }
+
+    /// 开关 `v2-full` 动态自动休眠。
+    pub async fn set_auto_sleep(&self, enabled: bool) -> Result<(), CoreError> {
+        self.session.verify_current_live()?;
+        let caps = self.capabilities();
+        let st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        commands::set_auto_sleep_locked(&st, &caps, self.timing, enabled).await
+    }
+
+    /// 执行受安全门控的调试台 HID 命令（硬拒绝 `0x3A` 与未确认的 `0x05`）。
+    pub async fn execute_debug_hid(
+        &self,
+        cmd: &DebugCommand,
+    ) -> Result<Option<[u8; HID_REPORT_LEN]>, CoreError> {
+        self.session.verify_current_live()?;
+        let st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        commands::execute_debug_hid_locked(&st, self.timing, cmd).await
+    }
+
+    /// 通过 `BLE FF15` 执行安全固件刷写（独占单拥有者锁，支持实时 `watch` 进度）。
     pub async fn flash_fot_ble(
         &self,
         fot_bytes: &[u8],
         ctx: OtaPreFlightContext,
         cfg: &OtaConfig,
+        progress_tx: Option<watch::Sender<OtaProgress>>,
     ) -> Result<OtaReport, CoreError> {
-        let ble = self.ble.as_ref().ok_or(CoreError::BleNotConnected)?;
-        Ok(run_ble_ota(ble, fot_bytes, ctx, cfg).await?)
+        self.session.verify_current_live()?;
+        let st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        let ble = st
+            .ble
+            .as_ref()
+            .map(Arc::clone)
+            .ok_or(CoreError::BleNotConnected)?;
+        Ok(run_ble_ota_with_progress(ble, fot_bytes, ctx, cfg, progress_tx).await?)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::Duration;
 
-    use mm3a_fot::{
-        BOOT_KEY, BOOT_OFFSET, BOOT_SIZE, CODE_FLASH_ADDR, CODE_HEADER, CODE_HEADER_SIZE,
-        CODE_SIZE, CODE_START, CRC16_INIT, FOT_BLOCK_SIZE, FOT_SIZE, MIRROR_OFFSET,
-        REGION_TABLE_KEY, ROM_PRODUCT_ID, XCOD_KEY, XRES_FLASH_ADDR, XRES_HEADER, XRES_HEADER_SIZE,
-        XRES_KEY, XRES_MAGIC, XRES_PAD_SIZE, XRES_SIZE, XRES_START, crc16_ccitt_false, lfsr_crypt,
-    };
-    use mm3a_protocol::constants::PRE_GAIN_MUTE_Q88;
+    use mm3a_fot::build_default_synthetic_fot;
+    use mm3a_protocol::constants::{HID_REPORT_LEN, PRE_GAIN_MUTE_Q88};
     use mm3a_protocol::{FilterType, FirmwareTrack, HidCommand, InputSource, PeqBand};
-    use mm3a_transport::InMemoryMockTransport;
+    use mm3a_transport::{IdentityRejection, InMemoryMockTransport, TransportError};
 
     use super::*;
 
-    fn fast_timing() -> ControllerTiming {
-        ControllerTiming {
-            hid_read_timeout_ms: 50,
-            peq_band_delay_ms: 0,
-            stock_pre_gain_min_interval_ms: 500,
-        }
+    static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn unique_receipt_path(tag: &str) -> PathBuf {
+        let id = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "mm3a-core-ota-receipt-{}-{tag}-{id}.json",
+            std::process::id()
+        ))
     }
 
-    #[allow(clippy::too_many_lines, clippy::cast_possible_truncation)]
-    fn synthetic_valid_fot() -> Vec<u8> {
-        let xcod = vec![0x55_u8; CODE_SIZE];
-        let mut xres = vec![0x00_u8; XRES_SIZE];
-        xres[..4].copy_from_slice(&XRES_MAGIC);
-        let mut out = vec![0_u8; FOT_SIZE];
-        out[..4].copy_from_slice(b"FOT\0");
-        out[0x20..0x24].copy_from_slice(&ROM_PRODUCT_ID.to_le_bytes());
-
-        let mut xcod_hdr = [0_u8; 16];
-        xcod_hdr[0..4].copy_from_slice(&[b'X' | 0x80, b'C' | 0x80, b'O' | 0x80, b'D' | 0x80]);
-        xcod_hdr[4..8].copy_from_slice(&(CODE_HEADER_SIZE as u32).to_le_bytes());
-        xcod_hdr[8..12].copy_from_slice(&(CODE_SIZE as u32).to_le_bytes());
-        xcod_hdr[12..14].copy_from_slice(&16_u16.to_le_bytes());
-        let xcod_hdr_crc = crc16_ccitt_false(&xcod_hdr[..14], CRC16_INIT);
-        xcod_hdr[14..16].copy_from_slice(&xcod_hdr_crc.to_le_bytes());
-        out[CODE_HEADER..CODE_HEADER + 16].copy_from_slice(&xcod_hdr);
-        for i in 0..(CODE_SIZE / FOT_BLOCK_SIZE) {
-            let sec = &xcod[i * FOT_BLOCK_SIZE..(i + 1) * FOT_BLOCK_SIZE];
-            #[allow(clippy::cast_possible_truncation)]
-            let sec_crc = crc16_ccitt_false(sec, (i + 1) as u16);
-            out[CODE_HEADER + 16 + 2 * i..CODE_HEADER + 18 + 2 * i]
-                .copy_from_slice(&sec_crc.to_le_bytes());
-            let enc = lfsr_crypt(sec, XCOD_KEY ^ u32::from(sec_crc));
-            out[CODE_START + i * FOT_BLOCK_SIZE..CODE_START + (i + 1) * FOT_BLOCK_SIZE]
-                .copy_from_slice(&enc);
-        }
-
-        let mut xres_hdr = [0_u8; 16];
-        xres_hdr[0..4].copy_from_slice(&[b'X' | 0x80, b'R' | 0x80, b'E' | 0x80, b'S' | 0x80]);
-        xres_hdr[4..8].copy_from_slice(&(XRES_HEADER_SIZE as u32).to_le_bytes());
-        xres_hdr[8..12].copy_from_slice(&(XRES_SIZE as u32).to_le_bytes());
-        xres_hdr[12..14].copy_from_slice(&16_u16.to_le_bytes());
-        let xres_hdr_crc = crc16_ccitt_false(&xres_hdr[..14], CRC16_INIT);
-        xres_hdr[14..16].copy_from_slice(&xres_hdr_crc.to_le_bytes());
-        out[XRES_HEADER..XRES_HEADER + 16].copy_from_slice(&xres_hdr);
-        for i in 0..(XRES_SIZE / FOT_BLOCK_SIZE) {
-            let sec = &xres[i * FOT_BLOCK_SIZE..(i + 1) * FOT_BLOCK_SIZE];
-            #[allow(clippy::cast_possible_truncation)]
-            let sec_crc = crc16_ccitt_false(sec, (i + 1) as u16);
-            out[XRES_HEADER + 16 + 2 * i..XRES_HEADER + 18 + 2 * i]
-                .copy_from_slice(&sec_crc.to_le_bytes());
-            let enc = lfsr_crypt(sec, XRES_KEY ^ u32::from(sec_crc));
-            out[XRES_START + i * FOT_BLOCK_SIZE..XRES_START + (i + 1) * FOT_BLOCK_SIZE]
-                .copy_from_slice(&enc);
-        }
-        let zero_sec = [0_u8; FOT_BLOCK_SIZE];
-        for pad_idx in (XRES_SIZE / FOT_BLOCK_SIZE)..((XRES_SIZE + XRES_PAD_SIZE) / FOT_BLOCK_SIZE)
-        {
-            let enc = lfsr_crypt(&zero_sec, XRES_KEY);
-            out[XRES_START + pad_idx * FOT_BLOCK_SIZE..XRES_START + (pad_idx + 1) * FOT_BLOCK_SIZE]
-                .copy_from_slice(&enc);
-        }
-
-        let mut boot_page = vec![0_u8; BOOT_SIZE];
-        let loader = vec![0x99_u8; 3072];
-        let boot_crc = crc16_ccitt_false(&loader, CRC16_INIT);
-        let mut boot_hdr = [0_u8; 64];
-        boot_hdr[4..8].copy_from_slice(b"QUEN");
-        boot_hdr[20..24].copy_from_slice(&1024_u32.to_le_bytes());
-        boot_hdr[24..28].copy_from_slice(&3072_u32.to_le_bytes());
-        boot_hdr[28..30].copy_from_slice(&boot_crc.to_le_bytes());
-        let boot_hdr_crc = crc16_ccitt_false(&boot_hdr[..62], CRC16_INIT);
-        boot_hdr[62..64].copy_from_slice(&boot_hdr_crc.to_le_bytes());
-        boot_page[..64].copy_from_slice(&lfsr_crypt(&boot_hdr, BOOT_KEY));
-
-        let mut xres_padded = Vec::with_capacity(XRES_SIZE + XRES_PAD_SIZE);
-        xres_padded.extend_from_slice(&xres);
-        xres_padded.resize(XRES_SIZE + XRES_PAD_SIZE, 0);
-
-        let mut rt = [0_u8; 64];
-        rt[0..4].copy_from_slice(&CODE_FLASH_ADDR.to_le_bytes());
-        rt[4..8].copy_from_slice(&(CODE_SIZE as u32).to_le_bytes());
-        rt[12..14].copy_from_slice(&crc16_ccitt_false(&xcod, CRC16_INIT).to_le_bytes());
-        rt[14] = 0;
-        rt[15] = 1;
-        rt[16..20].copy_from_slice(&XRES_FLASH_ADDR.to_le_bytes());
-        rt[20..24].copy_from_slice(&(XRES_SIZE as u32).to_le_bytes());
-        rt[28..30].copy_from_slice(&crc16_ccitt_false(&xres_padded, CRC16_INIT).to_le_bytes());
-        rt[30] = 1;
-        rt[31] = 1;
-        let rt_crc = crc16_ccitt_false(&rt, CRC16_INIT);
-        let rt_key = REGION_TABLE_KEY ^ (0x0001_0001_u32.wrapping_mul(u32::from(rt_crc)));
-        boot_page[0x40..0x80].copy_from_slice(&lfsr_crypt(&rt, rt_key));
-        boot_page[0x80..0x82].copy_from_slice(&rt_crc.to_le_bytes());
-
-        for idx in 0..6 {
-            let off = 1024 + idx * FOT_BLOCK_SIZE;
-            let key = BOOT_KEY
-                ^ (0x0001_0001_u32.wrapping_mul(u32::from(boot_crc)))
-                ^ ((off / 512 - 1) as u32);
-            let enc = lfsr_crypt(
-                &loader[idx * FOT_BLOCK_SIZE..(idx + 1) * FOT_BLOCK_SIZE],
-                key,
-            );
-            boot_page[off..off + FOT_BLOCK_SIZE].copy_from_slice(&enc);
-        }
-        out[BOOT_OFFSET..BOOT_OFFSET + BOOT_SIZE].copy_from_slice(&boot_page);
-
-        out[0x38..0x3A]
-            .copy_from_slice(&crc16_ccitt_false(&boot_page[..512], CRC16_INIT).to_le_bytes());
-        out[0x3A..0x3C]
-            .copy_from_slice(&crc16_ccitt_false(&boot_page[512..1024], CRC16_INIT).to_le_bytes());
-        let body_crc = crc16_ccitt_false(&out[CODE_HEADER..MIRROR_OFFSET], CRC16_INIT);
-        out[0x3C..0x3E].copy_from_slice(&body_crc.to_le_bytes());
-        out[0x3E..0x40].copy_from_slice(&crc16_ccitt_false(&boot_page, CRC16_INIT).to_le_bytes());
-        let hdr_crc = crc16_ccitt_false(&out[..0xFE], CRC16_INIT);
-        out[0xFE..0x100].copy_from_slice(&hdr_crc.to_le_bytes());
-        let hdr = out[..512].to_vec();
-        out[MIRROR_OFFSET..BOOT_OFFSET].copy_from_slice(&hdr);
-        out
+    fn make_valid_bands() -> Vec<PeqBand> {
+        let mut bands: Vec<PeqBand> = (0..8)
+            .map(|i| PeqBand::flat(i, 100 * u16::from(i + 1)))
+            .collect();
+        bands[2] = PeqBand {
+            index: 2,
+            freq_hz: 1000,
+            q: 1.0,
+            gain_db: 4.0,
+            filter_type: FilterType::Peaking,
+        };
+        bands
     }
 
     #[tokio::test]
-    async fn probes_all_three_firmware_tracks_accurately() {
+    async fn probes_all_four_tracks_over_usb_and_pure_ble() {
         for expected in [
             FirmwareTrack::Stock125,
             FirmwareTrack::V2Lite,
             FirmwareTrack::V2Full,
+            FirmwareTrack::V2Debug,
         ] {
-            let hid = InMemoryMockTransport::new(expected);
-            let ble = InMemoryMockTransport::new(expected);
-            let ctrl = Mm3aController::with_timing(Some(hid), Some(ble), fast_timing());
-            let caps = ctrl.probe_capabilities().await.unwrap();
-            assert_eq!(caps.track, expected);
+            // USB + BLE 拓扑
+            let usb_mock = Arc::new(InMemoryMockTransport::new(expected));
+            let usb_ctrl = Mm3aController::with_timing(
+                Some(usb_mock.clone()),
+                Some(usb_mock),
+                ControllerTiming::fast_for_tests(),
+            );
+            let usb_caps = usb_ctrl.probe_capabilities().await.unwrap();
+            assert_eq!(usb_caps.track, expected);
+
+            // 纯 BLE 拓扑（iOS / 无线模式，无 USB HID）
+            let ble_mock = Arc::new(InMemoryMockTransport::new(expected));
+            let ble_ctrl = Mm3aController::with_timing(
+                None,
+                Some(ble_mock),
+                ControllerTiming::fast_for_tests(),
+            );
+            let ble_caps = ble_ctrl.probe_capabilities().await.unwrap();
+            assert_eq!(ble_caps.track, expected);
         }
     }
 
     #[tokio::test]
+    async fn identity_none_is_strictly_rejected_fail_closed() {
+        let no_hid_id =
+            Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full).with_hid_identity(None));
+        let hid_ctrl =
+            Mm3aController::with_timing(Some(no_hid_id), None, ControllerTiming::fast_for_tests());
+        assert!(matches!(
+            hid_ctrl.probe_capabilities().await,
+            Err(CoreError::Transport(TransportError::IdentityRejected(
+                IdentityRejection::MissingIdentity
+            )))
+        ));
+
+        let no_ble_id =
+            Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full).with_ble_identity(None));
+        let ble_ctrl =
+            Mm3aController::with_timing(None, Some(no_ble_id), ControllerTiming::fast_for_tests());
+        assert!(matches!(
+            ble_ctrl.probe_capabilities().await,
+            Err(CoreError::Transport(TransportError::IdentityRejected(
+                IdentityRejection::MissingIdentity
+            )))
+        ));
+    }
+
+    #[tokio::test]
+    async fn activation_fence_blocks_stale_generation_after_sleep_and_reactivate() {
+        let mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full));
+        let ctrl = Mm3aController::with_timing(
+            Some(mock.clone()),
+            Some(mock),
+            ControllerTiming::fast_for_tests(),
+        );
+        let gen1 = ctrl.session_generation();
+        ctrl.probe_capabilities().await.unwrap();
+
+        // 模拟休眠：围栏失活并推进代际。
+        ctrl.invalidate_for_sleep();
+        assert!(matches!(
+            ctrl.set_pre_gain_db(-2.0, PreGainWritePurpose::InteractiveVolume)
+                .await,
+            Err(CoreError::StaleGeneration { .. })
+        ));
+
+        // 唤醒后重新激活：新代际恢复正常，但旧代际 gen1 仍被拒绝。
+        let gen3 = ctrl.reactivate();
+        assert_ne!(gen1, gen3);
+        ctrl.set_pre_gain_db(-2.0, PreGainWritePurpose::InteractiveVolume)
+            .await
+            .unwrap();
+        assert!(matches!(
+            ctrl.set_pre_gain_db_with_generation(
+                gen1,
+                -3.0,
+                PreGainWritePurpose::InteractiveVolume
+            )
+            .await,
+            Err(CoreError::StaleGeneration { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn webhid_command_collision_returns_explicit_error_instead_of_silent_downgrade() {
+        let mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full));
+        let mut wrong_reply = [0_u8; HID_REPORT_LEN];
+        wrong_reply[..6].copy_from_slice(&[0x4B, 0x80, 0x23, 0x02, 0x00, 0xFF]);
+        // 在查询 0x26 快照时注入浏览器 WebHID 串包（返回 0x23 响应）。
+        mock.inject_hid_collision(HidCommand::StatusSnapshot.as_u8(), wrong_reply);
+
+        let ctrl =
+            Mm3aController::with_timing(Some(mock), None, ControllerTiming::fast_for_tests());
+        assert!(matches!(
+            ctrl.probe_capabilities().await,
+            Err(CoreError::HidCommandCollision {
+                expected: 0x26,
+                actual: 0x23
+            })
+        ));
+    }
+
+    #[tokio::test]
     async fn flash_wear_guard_blocks_rapid_0x23_on_stock125_and_allows_on_v2() {
-        // Stock125: interactive volume via HID 0x23 MUST be hard-refused, and rapid PeqHeadroom rate-limited.
-        let stock_hid = InMemoryMockTransport::new(FirmwareTrack::Stock125);
-        let stock_ble = InMemoryMockTransport::new(FirmwareTrack::Stock125);
-        let stock_ctrl =
-            Mm3aController::with_timing(Some(stock_hid), Some(stock_ble), fast_timing());
+        let stock_mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::Stock125));
+        let stock_ctrl = Mm3aController::with_timing(
+            Some(stock_mock.clone()),
+            Some(stock_mock),
+            ControllerTiming::fast_for_tests(),
+        );
         let caps = stock_ctrl.probe_capabilities().await.unwrap();
         assert_eq!(caps.track, FirmwareTrack::Stock125);
 
@@ -540,7 +717,6 @@ mod tests {
             Err(CoreError::FlashWearGuardBlocked { .. })
         ));
 
-        // First infrequent PeqHeadroom write succeeds; immediate rapid second write is blocked!
         stock_ctrl
             .set_pre_gain_db(-3.0, PreGainWritePurpose::PeqHeadroom)
             .await
@@ -552,18 +728,21 @@ mod tests {
             Err(CoreError::FlashWearGuardBlocked { .. })
         ));
 
-        // V2Lite / V2Full: rapid HID 0x23 writes are pure RAM (0 flash wear) and succeed freely!
-        for track in [FirmwareTrack::V2Lite, FirmwareTrack::V2Full] {
-            let v2_hid = InMemoryMockTransport::new(track);
-            let v2_ble = InMemoryMockTransport::new(track);
-            let v2_ctrl = Mm3aController::with_timing(Some(v2_hid), Some(v2_ble), fast_timing());
-            let v2_caps = v2_ctrl.probe_capabilities().await.unwrap();
-            assert_eq!(v2_caps.track, track);
-
-            for step in 0..10_i16 {
-                let db = -f32::from(step);
+        for track in [
+            FirmwareTrack::V2Lite,
+            FirmwareTrack::V2Full,
+            FirmwareTrack::V2Debug,
+        ] {
+            let v2_mock = Arc::new(InMemoryMockTransport::new(track));
+            let v2_ctrl = Mm3aController::with_timing(
+                Some(v2_mock.clone()),
+                Some(v2_mock),
+                ControllerTiming::fast_for_tests(),
+            );
+            v2_ctrl.probe_capabilities().await.unwrap();
+            for step in 0..8_i16 {
                 v2_ctrl
-                    .set_pre_gain_db(db, PreGainWritePurpose::InteractiveVolume)
+                    .set_pre_gain_db(-f32::from(step), PreGainWritePurpose::InteractiveVolume)
                     .await
                     .unwrap();
             }
@@ -571,69 +750,81 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn safe_peq_ducking_sequence_ducks_writes_8_bands_restores_headroom_and_commits() {
-        let hid = InMemoryMockTransport::new(FirmwareTrack::V2Full);
-        let ble = InMemoryMockTransport::new(FirmwareTrack::V2Full);
-        let ctrl = Mm3aController::with_timing(Some(hid), Some(ble), fast_timing());
+    async fn apply_peq_bands_validates_indices_sends_single_0x01_and_restores_on_mid_failure() {
+        let mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full));
+        let ctrl = Mm3aController::with_timing(
+            Some(mock.clone()),
+            Some(mock.clone()),
+            ControllerTiming::fast_for_tests(),
+        );
         ctrl.probe_capabilities().await.unwrap();
 
-        let mut bands: Vec<PeqBand> = (0..8)
-            .map(|i| PeqBand::flat(i, 100 * u16::from(i + 1)))
-            .collect();
-        bands[2] = PeqBand {
-            index: 2,
-            freq_hz: 1000,
-            q: 1.0,
-            gain_db: 4.0,
-            filter_type: FilterType::Peaking,
-        };
+        // 预设初始 PRE_GAIN = -2.0 dB (-120 in 1/60 dB)。
+        ctrl.set_pre_gain_db(-2.0, PreGainWritePurpose::InteractiveVolume)
+            .await
+            .unwrap();
+        assert_eq!(mock.current_pre_gain_60th(), -120);
 
-        let headroom = ctrl.apply_peq_bands(&bands, 48_000.0, true).await.unwrap();
+        // 1. 重复索引必须在前置校验阶段直接拒收，不产生任何硬件写入。
+        let mut dup_bands = make_valid_bands();
+        dup_bands[3].index = 2;
+        assert!(matches!(
+            ctrl.apply_peq_bands(&dup_bands, 48_000.0, true).await,
+            Err(CoreError::InvalidPeqBands { .. })
+        ));
+
+        // 2. 注入第 4 段写入失败：必须自动恢复进入前的 -2.0 dB，绝不残留 -128 dB 静音。
+        mock.fail_peq_band_write(Some(4));
+        let valid_bands = make_valid_bands();
+        assert!(matches!(
+            ctrl.apply_peq_bands(&valid_bands, 48_000.0, true).await,
+            Err(CoreError::Transport(TransportError::Timeout { .. }))
+        ));
+        assert_eq!(mock.current_pre_gain_60th(), -120);
+
+        // 3. 解除故障注入：正常写入并验证 v2 仅发送单次 HID 0x01（不再发多余 0x04）。
+        mock.fail_peq_band_write(None);
+        let log_before = mock.hid_tx_log().len();
+        let headroom = ctrl
+            .apply_peq_bands(&valid_bands, 48_000.0, true)
+            .await
+            .unwrap();
         assert!((-4.1..=-3.95).contains(&headroom));
 
-        let log = ctrl.hid_transport().unwrap().hid_tx_log();
-        // Extract the last 12 frames (1 duck + 8 bands + 1 restore + 0x01 + 0x04)
-        let seq = &log[log.len() - 12..];
-        assert_eq!(seq[0][2], HidCommand::PreGain.as_u8());
-        assert_eq!(
-            i16::from_le_bytes([seq[0][4], seq[0][5]]),
-            PRE_GAIN_MUTE_Q88
+        let tx = &mock.hid_tx_log()[log_before..];
+        // 序列：0x23 GET + 0x23 duck(-128dB) + 8×0x09 + 0x23 restore + 0x23 GET 对账 + 单次 0x01
+        assert_eq!(tx.len(), 13);
+        assert_eq!(tx[1][2], HidCommand::PreGain.as_u8());
+        assert_eq!(i16::from_le_bytes([tx[1][4], tx[1][5]]), PRE_GAIN_MUTE_Q88);
+        assert_eq!(tx[12][2], HidCommand::EqSaveFlash.as_u8());
+        assert!(
+            tx.iter()
+                .all(|f| f[2] != HidCommand::OffsetSaveFlash.as_u8())
         );
-        for b in 0..8_u8 {
-            let idx = usize::from(b);
-            assert_eq!(seq[1 + idx][2], HidCommand::PeqBand.as_u8());
-            assert_eq!(seq[1 + idx][5], b);
-        }
-        assert_eq!(seq[9][2], HidCommand::PreGain.as_u8());
-        let restored_q88 = i16::from_le_bytes([seq[9][4], seq[9][5]]);
-        assert!(restored_q88 < 0);
-        assert_eq!(seq[10][2], HidCommand::EqSaveFlash.as_u8());
-        assert_eq!(seq[11][2], HidCommand::OffsetSaveFlash.as_u8());
+    }
+
+    #[tokio::test]
+    async fn set_lr_reverse_ble_fallback_errors_on_timeout_instead_of_ok() {
+        let mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::Stock125));
+        mock.set_ble_gaia_timeout(true);
+        let ctrl = Mm3aController::with_timing(
+            Some(mock.clone()),
+            Some(mock),
+            ControllerTiming::fast_for_tests(),
+        );
+        // Stock125 上 HID 0x30 不可用，自动回退 BLE F30；超时必须显式报错。
+        assert!(matches!(
+            ctrl.set_lr_reverse(true).await,
+            Err(CoreError::BleResponseTimeout { .. })
+        ));
     }
 
     #[tokio::test(start_paused = true)]
-    async fn ota_engine_enforces_preflight_and_five_second_post_commit_hold() {
-        let fot = synthetic_valid_fot();
+    async fn async_ota_enforces_preflight_receipt_fsync_watch_progress_and_uncancelable_hold() {
+        let fot = build_default_synthetic_fot();
+        let receipt_path = unique_receipt_path("ok");
 
-        // 1. Pre-flight rejects < 5,000 ms post-commit hold!
-        let short_hold_cfg = OtaConfig {
-            post_commit_hold_ms: 4_999,
-            packet_pacing_ms: 0,
-            ..OtaConfig::default()
-        };
-        let bt_ctx = OtaPreFlightContext {
-            current_source: InputSource::Bluetooth,
-            usb_cable_disconnected: true,
-        };
-        assert!(matches!(
-            validate_ota_preflight(&fot, bt_ctx, &short_hold_cfg),
-            Err(OtaError::PostCommitHoldTooShort {
-                actual_ms: 4_999,
-                min_ms: 5_000
-            })
-        ));
-
-        // 2. Pre-flight rejects non-Bluetooth mode and plugged-in USB cable!
+        // 1. 校验交流供电与回执路径预检。
         let valid_cfg = OtaConfig {
             packet_pacing_ms: 0,
             ..OtaConfig::default()
@@ -641,41 +832,492 @@ mod tests {
         assert!(matches!(
             validate_ota_preflight(
                 &fot,
-                OtaPreFlightContext {
-                    current_source: InputSource::Usb,
+                &OtaPreFlightContext {
+                    current_source: InputSource::Bluetooth,
                     usb_cable_disconnected: true,
+                    ac_power_stable: false,
+                    receipt_path: Some(receipt_path.clone()),
                 },
                 &valid_cfg
             ),
-            Err(OtaError::NotInBluetoothMode {
-                actual: InputSource::Usb
-            })
+            Err(OtaError::AcPowerUnstable)
         ));
         assert!(matches!(
             validate_ota_preflight(
                 &fot,
-                OtaPreFlightContext {
+                &OtaPreFlightContext {
                     current_source: InputSource::Bluetooth,
-                    usb_cable_disconnected: false,
+                    usb_cable_disconnected: true,
+                    ac_power_stable: true,
+                    receipt_path: None,
                 },
                 &valid_cfg
             ),
-            Err(OtaError::UsbCableStillConnected)
+            Err(OtaError::MissingReceiptPath)
         ));
 
-        // 3. Full OTA succeeds with paused virtual clock and proves >= 5,000 ms hold after 90 8B FF!
-        let ble = InMemoryMockTransport::new(FirmwareTrack::Stock125);
-        let report = run_ble_ota(&ble, &fot, bt_ctx, &valid_cfg).await.unwrap();
+        // 2. 完整异步 OTA：验证 GAIA CORE 核验、fsync 回执落盘、watch 实时进度与 >= 5 s 保连。
+        let ble = Arc::new(InMemoryMockTransport::new(FirmwareTrack::Stock125));
+        let (tx, rx) = watch::channel(OtaProgress::default());
+        let ctx = OtaPreFlightContext {
+            current_source: InputSource::Bluetooth,
+            usb_cable_disconnected: true,
+            ac_power_stable: true,
+            receipt_path: Some(receipt_path.clone()),
+        };
+
+        let report = run_ble_ota_with_progress(ble.clone(), &fot, ctx, &valid_cfg, Some(tx))
+            .await
+            .unwrap();
         assert_eq!(report.blocks_written, 1_674);
-        assert_eq!(report.token_used, 0xFFFF_FFFF);
+        assert_eq!(report.device_model, "MOONDROP MM3A");
         assert_eq!(report.final_ack_hex, "908bff");
-        assert_eq!(ble.ota_blocks_acked(), 1_674);
+        assert_eq!(rx.borrow().blocks_sent, 1_674);
+        assert!(matches!(
+            rx.borrow().state,
+            OtaState::Completed {
+                blocks_written: 1_674
+            }
+        ));
+        let receipt_content = std::fs::read_to_string(&receipt_path).unwrap();
+        assert!(receipt_content.contains("commit_confirmed"));
+        let _ = std::fs::remove_file(&receipt_path);
+
         let hold = ble
             .post_commit_hold_duration()
-            .expect("disconnect must occur after 90 8B FF");
+            .expect("必须在收到 90 8B FF 之后才允许断连");
         assert!(
             hold >= Duration::from_millis(5_000),
-            "expected >= 5000ms post-commit hold, got {hold:?}"
+            "期望提交后保持 >= 5000 ms，实际为 {hold:?}"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn async_ota_post_commit_hold_guard_survives_outer_task_cancellation() {
+        let fot = build_default_synthetic_fot();
+        let valid_cfg = OtaConfig {
+            packet_pacing_ms: 0,
+            ..OtaConfig::default()
+        };
+
+        // 取消安全验证：收到 90 8B FF 进入 HoldingPostCommit 后立即取消外层任务，
+        // 独立保连守卫必须继续维持连接 >= 5,000 ms 绝不提前断开。
+        let cancel_receipt = unique_receipt_path("cancel");
+        let cancel_ble = Arc::new(InMemoryMockTransport::new(FirmwareTrack::Stock125));
+        let (cancel_tx, mut cancel_rx) = watch::channel(OtaProgress::default());
+        let cancel_ctx = OtaPreFlightContext {
+            current_source: InputSource::Bluetooth,
+            usb_cable_disconnected: true,
+            ac_power_stable: true,
+            receipt_path: Some(cancel_receipt.clone()),
+        };
+
+        let ble_for_task = cancel_ble.clone();
+        let fot_for_task = fot.clone();
+        let cfg_for_task = valid_cfg.clone();
+        let outer_handle = tokio::spawn(async move {
+            run_ble_ota_with_progress(
+                ble_for_task,
+                &fot_for_task,
+                cancel_ctx,
+                &cfg_for_task,
+                Some(cancel_tx),
+            )
+            .await
+        });
+
+        // 等待进入 HoldingPostCommit 后立即 abort 外层任务。
+        loop {
+            cancel_rx.changed().await.unwrap();
+            if matches!(cancel_rx.borrow().state, OtaState::HoldingPostCommit { .. }) {
+                outer_handle.abort();
+                break;
+            }
+        }
+        let _ = outer_handle.await;
+
+        // 推进虚拟时钟 4,500 ms：连接必须仍保持不断开！
+        tokio::time::advance(Duration::from_millis(4_500)).await;
+        tokio::task::yield_now().await;
+        assert!(
+            cancel_ble.is_connected(),
+            "外层任务取消后 4.5 s 内绝不允许主动断开 BLE 连接"
+        );
+        assert!(cancel_ble.ble_disconnected_at().is_none());
+
+        // 再推进 1,000 ms（累计 5.5 s >= 5.0 s）：保连期满后守卫安全收尾。
+        tokio::time::advance(Duration::from_millis(1_000)).await;
+        tokio::task::yield_now().await;
+        let cancel_hold = cancel_ble
+            .post_commit_hold_duration()
+            .expect("保连期满后守卫应安全收尾");
+        assert!(cancel_hold >= Duration::from_millis(5_000));
+        let _ = std::fs::remove_file(&cancel_receipt);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn async_ota_handles_low_mtu_wrong_ack_seq_error_codes_and_core_model_mismatch() {
+        let fot = build_default_synthetic_fot();
+        let cfg = OtaConfig {
+            packet_pacing_ms: 0,
+            ..OtaConfig::default()
+        };
+
+        // 1. GAIA CORE 型号不匹配必须刷前拦截。
+        let wrong_model_ble = Arc::new(
+            InMemoryMockTransport::new(FirmwareTrack::Stock125)
+                .with_device_model_name("MOONDROP littlewhite"),
+        );
+        let r1 = unique_receipt_path("wrong-model");
+        assert!(matches!(
+            run_ble_ota(
+                wrong_model_ble,
+                &fot,
+                OtaPreFlightContext {
+                    current_source: InputSource::Bluetooth,
+                    usb_cable_disconnected: true,
+                    ac_power_stable: true,
+                    receipt_path: Some(r1.clone()),
+                },
+                &cfg
+            )
+            .await,
+            Err(OtaError::CoreModelMismatch { .. })
+        ));
+        let _ = std::fs::remove_file(&r1);
+
+        // 2. 低 MTU（23 -> 20 B 载荷）完整 1,674 块刷写成功。
+        let low_mtu_ble =
+            Arc::new(InMemoryMockTransport::new(FirmwareTrack::Stock125).with_negotiated_mtu(23));
+        let r2 = unique_receipt_path("low-mtu");
+        let rep = run_ble_ota(
+            low_mtu_ble,
+            &fot,
+            OtaPreFlightContext {
+                current_source: InputSource::Bluetooth,
+                usb_cable_disconnected: true,
+                ac_power_stable: true,
+                receipt_path: Some(r2.clone()),
+            },
+            &cfg,
+        )
+        .await
+        .unwrap();
+        assert_eq!(rep.blocks_written, 1_674);
+        let _ = std::fs::remove_file(&r2);
+
+        // 3. 注入第 5 块错序 ACK 与第 3 块读回 CRC 错误（0x0B）。
+        let wrong_seq_ble = Arc::new(InMemoryMockTransport::new(FirmwareTrack::Stock125));
+        wrong_seq_ble.inject_ota_wrong_ack_seq(5, 0xEE);
+        let r3 = unique_receipt_path("wrong-seq");
+        assert!(matches!(
+            run_ble_ota(
+                wrong_seq_ble,
+                &fot,
+                OtaPreFlightContext {
+                    current_source: InputSource::Bluetooth,
+                    usb_cable_disconnected: true,
+                    ac_power_stable: true,
+                    receipt_path: Some(r3.clone()),
+                },
+                &cfg
+            )
+            .await,
+            Err(OtaError::Machine(
+                mm3a_fot::OtaMachineError::BlockSeqMismatch { block: 5, .. }
+            ))
+        ));
+        let _ = std::fs::remove_file(&r3);
+
+        let err_code_ble = Arc::new(InMemoryMockTransport::new(FirmwareTrack::Stock125));
+        err_code_ble.inject_ota_block_error(3, 0x0B);
+        let r4 = unique_receipt_path("err-0b");
+        assert!(matches!(
+            run_ble_ota(
+                err_code_ble,
+                &fot,
+                OtaPreFlightContext {
+                    current_source: InputSource::Bluetooth,
+                    usb_cable_disconnected: true,
+                    ac_power_stable: true,
+                    receipt_path: Some(r4.clone()),
+                },
+                &cfg
+            )
+            .await,
+            Err(OtaError::Machine(mm3a_fot::OtaMachineError::DeviceError {
+                block: Some(3),
+                code: mm3a_fot::OtaDeviceErrorCode::ReadbackCrcMismatch
+            }))
+        ));
+        let _ = std::fs::remove_file(&r4);
+    }
+
+    #[tokio::test]
+    async fn ble_only_f31_boot_config_volume_led_and_sleep_roundtrip() {
+        let ble = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full));
+        let ctrl = Mm3aController::new(None, Some(ble));
+        let caps = ctrl
+            .probe_capabilities()
+            .await
+            .expect("纯 BLE v2-full 探测应成功");
+        assert!(caps.supports_ble_gaia_f31);
+
+        let boot_cfg = ctrl
+            .read_boot_config()
+            .await
+            .expect("纯 BLE 应经 GAIA F31 op 0x08 读取开机配置");
+        assert_eq!(boot_cfg.boot_default_source, None);
+
+        ctrl.set_master_volume(11, Some(false))
+            .await
+            .expect("纯 BLE F31 设置主音量应成功");
+        ctrl.set_led_config(&mm3a_protocol::LedConfig {
+            custom_rgb_enabled: true,
+            brightness: 64,
+            r: 56,
+            g: 189,
+            b: 248,
+            persist: false,
+        })
+        .await
+        .expect("纯 BLE F31 设置 LED 应成功");
+        ctrl.set_auto_sleep(true)
+            .await
+            .expect("纯 BLE F31 设置自动休眠应成功");
+
+        let snap = ctrl
+            .read_v2_snapshot("1.2.5-v2")
+            .await
+            .expect("纯 BLE F31 op 0x07 快照读回应成功");
+        assert_eq!(snap.master_volume, 11);
+        assert!(!snap.muted);
+        assert_eq!(snap.led.brightness, 64);
+        assert_eq!((snap.led.r, snap.led.g, snap.led.b), (56, 189, 248));
+        assert!(snap.sleep.auto_sleep_enabled);
+    }
+
+    #[tokio::test]
+    async fn v21_commands_multipoint_ldac_mutex_and_capability_gates() {
+        // 1. 原厂 Stock125 上所有 v2.1 独占命令必须返回 UnsupportedByFirmwareTrack。
+        let stock_mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::Stock125));
+        let stock_ctrl = Mm3aController::with_timing(
+            Some(stock_mock.clone()),
+            Some(stock_mock),
+            ControllerTiming::fast_for_tests(),
+        );
+        stock_ctrl.probe_capabilities().await.unwrap();
+        assert!(
+            stock_ctrl
+                .read_vu_telemetry()
+                .await
+                .unwrap_err()
+                .is_unsupported_capability()
+        );
+        assert!(
+            stock_ctrl
+                .set_lr_balance(-1.0, 0.0, true)
+                .await
+                .unwrap_err()
+                .is_unsupported_capability()
+        );
+        assert!(
+            stock_ctrl
+                .set_mono_downmix(true)
+                .await
+                .unwrap_err()
+                .is_unsupported_capability()
+        );
+        assert!(
+            stock_ctrl
+                .set_bt_game_mode(true)
+                .await
+                .unwrap_err()
+                .is_unsupported_capability()
+        );
+        assert!(
+            stock_ctrl
+                .set_multipoint_labs(true, true, true)
+                .await
+                .unwrap_err()
+                .is_unsupported_capability()
+        );
+
+        // 2. v2-full 完整 v2.1 闭环。
+        let mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full));
+        let ctrl = Mm3aController::with_timing(
+            Some(mock.clone()),
+            Some(mock.clone()),
+            ControllerTiming::fast_for_tests(),
+        );
+        ctrl.probe_capabilities().await.unwrap();
+
+        let (l, r) = ctrl.set_lr_balance(-1.5, -0.25, true).await.unwrap();
+        assert!((l - (-1.5)).abs() < 1e-4);
+        assert!((r - (-0.25)).abs() < 1e-4);
+        assert!(ctrl.set_lr_balance(0.5, 0.0, true).await.is_err());
+        assert!(ctrl.set_lr_balance(-25.0, 0.0, true).await.is_err());
+
+        assert!(ctrl.set_mono_downmix(true).await.unwrap());
+        assert_eq!(ctrl.set_bt_game_mode(true).await.unwrap(), (true, 60));
+
+        ctrl.bt_enter_pairing().await.unwrap();
+        ctrl.bt_clear_pdl().await.unwrap();
+        assert_eq!(mock.bt_pairing_trigger_count(), 1);
+        assert_eq!(mock.bt_pdl_clear_count(), 1);
+    }
+
+    #[tokio::test]
+    async fn multipoint_labs_ldac_mutex_and_hid_0x05_confirmation_gate() {
+        let mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full));
+        let ctrl = Mm3aController::with_timing(
+            Some(mock.clone()),
+            Some(mock.clone()),
+            ControllerTiming::fast_for_tests(),
+        );
+        ctrl.probe_capabilities().await.unwrap();
+        assert_eq!(ctrl.set_bt_game_mode(true).await.unwrap(), (true, 60));
+
+        // 1. 蓝牙一拖二 Labs 风险确认与 LDAC 互斥护栏。
+        // 未确认实验室风险必须拒绝。
+        let err_unack = ctrl
+            .set_multipoint_labs(true, false, true)
+            .await
+            .unwrap_err();
+        assert!(err_unack.is_invalid_input());
+
+        // 当前 LDAC 为开且 disable_ldac_automatically=false 必须触发互斥拒绝。
+        let err_conflict = ctrl
+            .set_multipoint_labs(true, true, false)
+            .await
+            .unwrap_err();
+        assert!(err_conflict.is_multipoint_ldac_conflict());
+
+        // 自动关闭 LDAC 并开启一拖二成功，之后遥测应反映 link_count=2、codec=AAC(2)、game_mode=true。
+        assert_eq!(
+            ctrl.set_multipoint_labs(true, true, true).await.unwrap(),
+            (true, true)
+        );
+        let vu = ctrl.read_vu_telemetry().await.unwrap();
+        assert_eq!(vu.bt_game_mode, Some(true));
+        assert_eq!(vu.bt_latency_ms, Some(60));
+        assert_eq!(vu.bt_link_count, Some(2));
+        assert_eq!(vu.bt_codec, Some(2));
+
+        // 一拖二开启期间尝试重新开启 LDAC 必须被互斥护栏拦截。
+        assert!(
+            ctrl.set_ldac(true)
+                .await
+                .unwrap_err()
+                .is_multipoint_ldac_conflict()
+        );
+
+        // 关闭一拖二后允许重新开启 LDAC。
+        assert_eq!(
+            ctrl.set_multipoint_labs(false, false, false).await.unwrap(),
+            (false, true)
+        );
+        ctrl.set_ldac(true).await.unwrap();
+
+        // 4. HID 0x05 显式确认门控：未确认必拒，确认后发送精确帧 [4B, 01, 05, 01, 04]。
+        let err_unconfirmed = ctrl
+            .clear_bt_pair_and_power_off(ClearBtPairConfirmation::Unconfirmed)
+            .await
+            .unwrap_err();
+        assert!(err_unconfirmed.is_dangerous_action_unconfirmed());
+
+        let tx_before = mock.hid_tx_log().len();
+        ctrl.clear_bt_pair_and_power_off(ClearBtPairConfirmation::Confirmed)
+            .await
+            .unwrap();
+        let tx = mock.hid_tx_log();
+        assert_eq!(tx.len(), tx_before + 1);
+        assert_eq!(&tx[tx_before][..5], &[0x4B, 0x01, 0x05, 0x01, 0x04]);
+    }
+
+    #[tokio::test]
+    async fn autoeq_apo_and_v2debug_acm_guard_enforce_safety() {
+        let ctrl = Mm3aController::with_timing(None, None, ControllerTiming::fast_for_tests());
+
+        // AutoEQ 与 APO 导入导出保证 PRE_GAIN <= 0.0 dB。
+        let measured: Vec<FrPoint> = (0..16)
+            .map(|i| FrPoint {
+                freq_hz: 40.0 * 1.45_f64.powi(i),
+                spl_db: if i == 3 { 81.0 } else { 75.0 },
+            })
+            .collect();
+        let sol = ctrl
+            .solve_autoeq(
+                &measured,
+                TargetCurveProfile::Monitor,
+                &AutoEqOptions::default(),
+            )
+            .unwrap();
+        assert!(sol.recommended_pre_gain_db <= 0.0);
+
+        let apo_text = "Preamp: +6.0 dB\nFilter 1: ON PK Fc 100 Hz Gain 4.0 dB Q 2.0\n";
+        let imported = ctrl.import_apo(apo_text).unwrap();
+        assert_eq!(imported.original_preamp_db, Some(6.0));
+        assert!(imported.safe_pre_gain_db <= 0.0);
+        let exported = ctrl.export_apo(&imported.bands, Some(3.0)).unwrap();
+        assert!(exported.contains("Preamp: 0.00 dB"));
+
+        // v2-full 上调用调试台接口必须报 UnsupportedByFirmwareTrack。
+        let full_mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full));
+        let full_ctrl = Mm3aController::with_timing(
+            Some(full_mock.clone()),
+            Some(full_mock),
+            ControllerTiming::fast_for_tests(),
+        );
+        full_ctrl.probe_capabilities().await.unwrap();
+        assert!(
+            full_ctrl
+                .debug_ram_snapshot(&[])
+                .await
+                .unwrap_err()
+                .is_unsupported_capability()
+        );
+
+        // v2-debug 上放行安全写入与只读 RAM 快照，拦截非法 I2C 地址与单路反相。
+        let dbg_mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Debug));
+        let dbg_ctrl = Mm3aController::with_timing(
+            Some(dbg_mock.clone()),
+            Some(dbg_mock),
+            ControllerTiming::fast_for_tests(),
+        );
+        dbg_ctrl.probe_capabilities().await.unwrap();
+
+        let snap = dbg_ctrl
+            .debug_ram_snapshot(&[RamSnapshotRegion::SysState, RamSnapshotRegion::BtTelemetry])
+            .await
+            .unwrap();
+        assert_eq!(snap.track, FirmwareTrack::V2Debug);
+        assert_eq!(snap.regions.len(), 2);
+
+        let bad_write = AcmI2cWriteRequest {
+            chip_addr: 0x58,
+            page: 0x04,
+            reg: 0x20,
+            data: vec![0xFF, 0x4B, 0x31, 0xF8],
+            acknowledge_crossover_guard: true,
+        };
+        assert!(
+            dbg_ctrl
+                .debug_acm_i2c_write(&bad_write)
+                .await
+                .unwrap_err()
+                .is_debug_guard_violation()
+        );
+
+        let valid_write = AcmI2cWriteRequest {
+            chip_addr: ACM8625S_ADDR_MASTER_RIGHT,
+            page: 0x04,
+            reg: 0x7C,
+            data: vec![0x00, 0x80, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00],
+            acknowledge_crossover_guard: true,
+        };
+        let wr_res = dbg_ctrl.debug_acm_i2c_write(&valid_write).await.unwrap();
+        assert_eq!(wr_res.bytes_written, 8);
+        assert!(wr_res.audited);
     }
 }

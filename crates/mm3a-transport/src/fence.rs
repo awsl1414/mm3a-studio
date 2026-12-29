@@ -1,32 +1,32 @@
-//! Sleep/wake generation counter (`ActivationFence`) with strictly idempotent deactivation.
+//! 严格幂等失活的休眠/唤醒代际围栏（`ActivationFence`）。
 //!
-//! Directly prevents the `mm3a-ctl` `2026-09-12` macOS wake-recovery wedge where calling
-//! `deactivate(old_gen)` while the core was already inactive wedged subsequent re-activation.
+//! 防止 `mm3a-ctl` 2026-09-12 出现的 macOS 唤醒死锁问题：在核心已处于失活态时调用
+//! `deactivate(old_gen)` 绝不能阻塞后续重新激活。
 
 use std::sync::Mutex;
 
-/// Snapshot of the fence's current lifecycle state.
+/// 围栏当前生命周期状态快照。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FenceState {
     pub generation: u64,
     pub active: bool,
 }
 
-/// Outcome of calling [`ActivationFence::deactivate`].
+/// [`ActivationFence::deactivate`] 的返回结果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeactivateOutcome {
-    /// Transitioned cleanly from active to inactive for the matching generation.
+    /// 代际匹配，已从激活态正常切换至失活态。
     Deactivated { generation: u64 },
-    /// Already inactive: treated as a safe, idempotent no-op (never wedges wake recovery).
+    /// 已处于失活态：按幂等空操作处理，避免阻塞唤醒恢复。
     AlreadyInactive { current_generation: u64 },
-    /// Generation did not match the active generation (stale callback ignored).
+    /// 代际与当前激活代际不匹配，已忽略陈旧回调。
     StaleGeneration {
         expected: u64,
         current_generation: u64,
     },
 }
 
-/// Thread-safe generation fence guarding transport activation across OS sleep/wake cycles.
+/// 在系统休眠/唤醒周期内保护传输层激活态的线程安全代际围栏。
 #[derive(Debug)]
 pub struct ActivationFence {
     inner: Mutex<FenceState>,
@@ -48,7 +48,7 @@ impl ActivationFence {
         }
     }
 
-    /// Advances the generation counter, marks the fence active, and returns the new generation token.
+    /// 推进代际计数、标记围栏为激活态，并返回新代际令牌。
     pub fn activate(&self) -> u64 {
         let mut guard = self
             .inner
@@ -59,10 +59,10 @@ impl ActivationFence {
         guard.generation
     }
 
-    /// Deactivates the fence for `expected_gen`.
+    /// 按 `expected_gen` 失活围栏。
     ///
-    /// If the fence is already inactive, returns [`DeactivateOutcome::AlreadyInactive`] as a
-    /// strict idempotent no-op without mutating or blocking subsequent [`Self::activate`] calls.
+    /// 若已处于失活态，直接返回 [`DeactivateOutcome::AlreadyInactive`] 作为幂等空操作，
+    /// 不修改状态且不阻塞后续 [`Self::activate`]。
     pub fn deactivate(&self, expected_gen: u64) -> DeactivateOutcome {
         let mut guard = self
             .inner
@@ -85,8 +85,7 @@ impl ActivationFence {
         }
     }
 
-    /// Forces deactivation on OS sleep notification regardless of prior generation and increments
-    /// the generation so any in-flight operations carrying an older token are invalidated.
+    /// 在收到系统休眠通知时无条件强制失活并推进代际，使携带旧令牌的在途操作全部失效。
     pub fn invalidate_for_sleep(&self) -> u64 {
         let mut guard = self
             .inner
@@ -97,7 +96,7 @@ impl ActivationFence {
         guard.generation
     }
 
-    /// Returns true only if the fence is currently active AND `gen` matches the live generation.
+    /// 仅当围栏处于激活态且 `generation` 等于当前代际时返回 `true`。
     pub fn is_live(&self, generation: u64) -> bool {
         let guard = self
             .inner

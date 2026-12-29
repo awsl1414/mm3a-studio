@@ -1,0 +1,49 @@
+# MOONDROP MM3A 统一自定义固件 v2-debug 声明式补丁编排配置
+# 按需 RAM 调试档位：在 v2-full 基础上启用洞位 C7（HID 0x3E 环形日志/白名单只读 RAM 快照，开机默认休眠），
+# 永久禁用 HID 0x3A / MSC 0xF0 有线刷机（E-15）。
+
+[profile]
+id = "v2-debug"
+v2_profile_id = 3
+extends = "v2-full.toml"
+baseline_version = "1.2.5"
+description = "免拆机按需 RAM 调试档位：v2-full 全部能力 + C7 只读诊断/环形日志代理（开机休眠），严禁开放有线刷机"
+status = "executable"
+allow_wired_ota = false
+on_demand_ram_only = true
+forbidden_commands = ["0x3A", "0xF0"]
+
+[modules]
+enabled = [
+  "debug_ring_log",
+  "debug_acm8625s_i2c_peek",
+  "debug_ram_ep0_trace",
+]
+
+[module_status]
+debug_ring_log = "executable"
+debug_acm8625s_i2c_peek = "executable"
+debug_ram_ep0_trace = "executable"
+
+[caves]
+required = ["C7"]
+
+[asm]
+linker_script = "../ld/v2_layout.ld"
+include_dirs = ["../src"]
+defines = ["V2_PROFILE_ID=3", "V2_ENABLE_FULL", "V2_ENABLE_DEBUG"]
+sources = [
+  "../src/module_d_ota.S",
+  "../src/module_b_ram_sleep.S",
+  "../src/module_b_core.S",
+  "../src/module_b_shared.S",
+  "../src/module_b_hid.S",
+  "../src/mm3a_switch_guard.S",
+  "../src/mm3a_switch_usb.S",
+  "../src/mm3a_switch_gaia.S",
+  "../src/mm3a_switch_keepalive.S",
+  "../src/module_c_guard_v2.S",
+  "../src/module_c_gaia_f31.S",
+  "../src/module_v21_ext.S",
+  "../src/module_debug.S",
+]

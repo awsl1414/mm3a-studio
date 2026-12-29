@@ -1,0 +1,443 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mm3a-studio.local/schemas/daemon-rpc/rpc.schema.json",
+  "title": "MM3A Local Single-Owner Daemon JSON-RPC Contract",
+  "description": "面向本地单拥有者守护进程（Linux/macOS Unix Domain Socket / Windows Named Pipe，NDJSON 逐行帧）的跨进程请求、响应与事件推送契约，为 mm3a-cli DeviceBackend、apps/studio 双窗口与自动化脚本提供唯一权威接口基线。",
+  "$defs": {
+    "SchemaVersion": {
+      "type": "string",
+      "const": "1.0.0"
+    },
+    "RequestId": {
+      "oneOf": [
+        {
+          "type": "integer",
+          "minimum": 1
+        },
+        {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      ]
+    },
+    "RpcMethod": {
+      "type": "string",
+      "enum": [
+        "daemon.ping",
+        "daemon.health",
+        "daemon.status",
+        "device.list",
+        "device.probe",
+        "device.snapshot",
+        "device.read_vu_telemetry",
+        "device.set_input_source",
+        "device.set_master_volume",
+        "device.set_mute",
+        "device.set_eq_preset",
+        "device.apply_peq_bands",
+        "device.set_pre_gain",
+        "device.set_lr_reverse",
+        "device.set_lr_balance",
+        "device.set_mono_downmix",
+        "device.set_auto_sleep",
+        "device.set_led_config",
+        "device.set_boot_config",
+        "device.set_prompt_tone",
+        "device.set_ldac",
+        "device.set_bt_game_mode",
+        "device.bt_enter_pairing",
+        "device.bt_clear_pdl",
+        "device.set_multipoint_labs",
+        "device.power_off",
+        "device.clear_bt_pair_and_power_off",
+        "peq.apply_bands",
+        "peq.solve_autoeq",
+        "peq.import_apo",
+        "peq.export_apo",
+        "ota.preflight",
+        "ota.start",
+        "ota.status",
+        "debug.acm_i2c_read",
+        "debug.acm_i2c_write",
+        "debug.ram_snapshot",
+        "events.subscribe",
+        "events.unsubscribe"
+      ],
+      "description": "守护进程允许的标准方法集；永久禁止暴露 HID 0x3A / MSC 0xF0 有线刷机（E-15），且 device.clear_bt_pair_and_power_off（HID 0x05，E-11）必须携带显式 confirmed=true 二次确认，debug.acm_i2c_write 必须通过双 ACM8625S 分频相位保护护栏。"
+    },
+    "EventTopic": {
+      "type": "string",
+      "enum": [
+        "device.snapshot_updated",
+        "device.connection_changed",
+        "device.vu_telemetry",
+        "ota.progress",
+        "automation.rule_triggered",
+        "daemon.warning"
+      ]
+    },
+    "LrBalanceParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["leftAttenuationDb", "rightAttenuationDb"],
+      "properties": {
+        "leftAttenuationDb": {
+          "type": "number",
+          "minimum": -24.0,
+          "maximum": 0.0,
+          "description": "左箱（ACM8625S 0x5C）衰减值（dB），仅允许 <= 0 dB 且以 0.05 dB 步进量化，Ch1/Ch2 同步写入。"
+        },
+        "rightAttenuationDb": {
+          "type": "number",
+          "minimum": -24.0,
+          "maximum": 0.0,
+          "description": "右箱（ACM8625S 0x58）衰减值（dB），仅允许 <= 0 dB 且以 0.05 dB 步进量化，Ch1/Ch2 同步写入。"
+        },
+        "persist": {
+          "type": "boolean",
+          "default": true
+        }
+      }
+    },
+    "MonoDownmixParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled"],
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "开启或关闭一键单声道 -3 dB 下混（严格维持 Ch2 低音相对 Ch1 高音 180 度反相）。"
+        }
+      }
+    },
+    "BtGameModeParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled"],
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "true 为 60/80 ms 低延迟游戏模式，false 为 280 ms 音乐模式。"
+        }
+      }
+    },
+    "MultipointLabsParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "acknowledgeLabsRisk"],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "acknowledgeLabsRisk": {
+          "type": "boolean",
+          "description": "开启 BT_2ACL 一拖二实验模式时必须为 true，且守护进程强制执行 LDAC 内存保护互斥策略。"
+        },
+        "disableLdacAutomatically": {
+          "type": "boolean",
+          "default": true
+        }
+      }
+    },
+    "ClearBtPairAndPowerOffParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["confirmed"],
+      "properties": {
+        "confirmed": {
+          "type": "boolean",
+          "const": true,
+          "description": "原厂 HID 0x05 会清空蓝牙配对表并立即关机（E-11），仅允许显式 confirmed=true 调用。"
+        }
+      }
+    },
+    "AutoEqSolveParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["measuredCurve", "targetProfile"],
+      "properties": {
+        "measuredCurve": {
+          "type": "array",
+          "minItems": 8,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["freqHz", "splDb"],
+            "properties": {
+              "freqHz": { "type": "number", "minimum": 20.0, "maximum": 20000.0 },
+              "splDb": { "type": "number", "minimum": -120.0, "maximum": 140.0 }
+            }
+          }
+        },
+        "targetProfile": {
+          "type": "string",
+          "enum": ["hifi", "monitor", "movie", "vocal"]
+        },
+        "sampleRateHz": {
+          "type": "number",
+          "enum": [44100, 48000, 88200, 96000],
+          "default": 48000
+        },
+        "maxBoostDb": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 12.0,
+          "default": 6.0
+        }
+      }
+    },
+    "ApoTextParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text"],
+      "properties": {
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 65536,
+          "description": "Equalizer APO 或 REW 导出的 PEQ 文本内容。"
+        }
+      }
+    },
+    "AcmI2cReadParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["chipAddr", "page", "reg", "len"],
+      "properties": {
+        "chipAddr": {
+          "type": "integer",
+          "enum": [88, 92],
+          "description": "仅允许双 ACM8625S 8 位写地址：0x58 (88, 右/主箱) 或 0x5C (92, 左/副箱)。"
+        },
+        "page": { "type": "integer", "minimum": 0, "maximum": 15 },
+        "reg": { "type": "integer", "minimum": 0, "maximum": 255 },
+        "len": { "type": "integer", "minimum": 1, "maximum": 16 }
+      }
+    },
+    "AcmI2cWriteParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["chipAddr", "page", "reg", "data", "acknowledgeCrossoverGuard"],
+      "properties": {
+        "chipAddr": {
+          "type": "integer",
+          "enum": [88, 92],
+          "description": "仅允许 0x58 (88) 或 0x5C (92)。"
+        },
+        "page": { "type": "integer", "minimum": 0, "maximum": 15 },
+        "reg": { "type": "integer", "minimum": 0, "maximum": 255 },
+        "data": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "items": { "type": "integer", "minimum": 0, "maximum": 255 }
+        },
+        "acknowledgeCrossoverGuard": {
+          "type": "boolean",
+          "const": true,
+          "description": "必须确认接受分频与 DRC 保护护栏：严禁写入 2.5 kHz 分频系数区、严禁单独反相 Ch1/Ch2、严禁抬高 DRC 保护阈值。"
+        }
+      }
+    },
+    "RamSnapshotParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "regions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["v2_cfg_ram", "sys_state", "vu_meters", "bt_telemetry", "ring_log"]
+          },
+          "description": "只读白名单 RAM 诊断区域；禁止任意未白名单地址写入。"
+        }
+      }
+    },
+    "RpcRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "kind", "id", "method", "params"],
+      "properties": {
+        "schemaVersion": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "kind": {
+          "const": "request"
+        },
+        "id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "method": {
+          "$ref": "#/$defs/RpcMethod"
+        },
+        "clientName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "调用方标识（例如 mm3a-cli、studio-main、studio-popover），仅用于诊断日志。"
+        },
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "可选乐观并发版本号，不匹配时由守护进程拒绝陈旧写请求。"
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      }
+    },
+    "RpcResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "kind", "id", "ok"],
+      "properties": {
+        "schemaVersion": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "kind": {
+          "const": "response"
+        },
+        "id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "单调递增的设备状态修订号，便于多客户端按 revision 去重。"
+        },
+        "result": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "error": {
+          "$ref": "../cli-json/error-codes.schema.json#/$defs/ErrorObject"
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "ok": {
+              "const": true
+            }
+          },
+          "required": ["result"],
+          "not": {
+            "required": ["error"]
+          }
+        },
+        {
+          "properties": {
+            "ok": {
+              "const": false
+            }
+          },
+          "required": ["error"],
+          "not": {
+            "required": ["result"]
+          }
+        }
+      ]
+    },
+    "RpcEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "kind", "topic", "revision", "payload"],
+      "properties": {
+        "schemaVersion": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "kind": {
+          "const": "event"
+        },
+        "topic": {
+          "$ref": "#/$defs/EventTopic"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "单调递增的状态事件序号，客户端必须丢弃旧序号事件。"
+        },
+        "timestampMs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      }
+    }
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/RpcRequest"
+    },
+    {
+      "$ref": "#/$defs/RpcResponse"
+    },
+    {
+      "$ref": "#/$defs/RpcEvent"
+    }
+  ],
+  "examples": [
+    {
+      "schemaVersion": "1.0.0",
+      "kind": "request",
+      "id": 1,
+      "method": "daemon.ping",
+      "clientName": "mm3a-cli",
+      "params": {}
+    },
+    {
+      "schemaVersion": "1.0.0",
+      "kind": "request",
+      "id": 42,
+      "method": "device.snapshot",
+      "clientName": "mm3a-cli",
+      "params": {}
+    },
+    {
+      "schemaVersion": "1.0.0",
+      "kind": "response",
+      "id": 42,
+      "ok": true,
+      "revision": 7,
+      "result": {
+        "track": "custom_v2_full",
+        "inputSource": "usb",
+        "masterVolume": 10
+      }
+    },
+    {
+      "schemaVersion": "1.0.0",
+      "kind": "request",
+      "id": 43,
+      "method": "device.set_lr_balance",
+      "clientName": "studio-main",
+      "expectedRevision": 7,
+      "params": {
+        "leftAttenuationDb": -0.5,
+        "rightAttenuationDb": 0.0,
+        "persist": true
+      }
+    },
+    {
+      "schemaVersion": "1.0.0",
+      "kind": "event",
+      "topic": "ota.progress",
+      "revision": 8,
+      "timestampMs": 1767000000000,
+      "payload": {
+        "stage": "holding_post_commit",
+        "blocksSent": 1674,
+        "blocksTotal": 1674,
+        "remainingHoldMs": 4200
+      }
+    }
+  ]
+}

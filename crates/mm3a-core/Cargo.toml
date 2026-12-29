@@ -5,19 +5,31 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Unified dual-track MM3A controller with SPI NOR flash-wear guard, safe PEQ ducking, and BLE FF15 OTA engine"
+description = "统一双轨单拥有者 MM3A 控制器：含 SPI NOR Flash 磨损防护、安全 PEQ 闪避恢复与异步 BLE FF15 OTA 驱动"
+
+[features]
+default = ["schemars"]
+schemars = [
+  "dep:schemars",
+  "mm3a-fot/schemars",
+  "mm3a-protocol/schemars",
+  "mm3a-transport/schemars",
+]
 
 [dependencies]
-mm3a-fot.workspace = true
-mm3a-protocol.workspace = true
-mm3a-transport.workspace = true
-schemars.workspace = true
+mm3a-fot = { workspace = true, default-features = false }
+mm3a-protocol = { workspace = true, default-features = false }
+mm3a-transport = { workspace = true, default-features = false }
+schemars = { workspace = true, optional = true }
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["rt"] }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["test-util"] }
+mm3a-fot = { workspace = true, features = ["test-utils"] }
+mm3a-transport = { workspace = true, features = ["mock"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 
 [lints]
 workspace = true

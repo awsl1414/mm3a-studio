@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mm3a-studio.local/schemas/cli-json/envelope.schema.json",
+  "title": "MM3A CLI JSON Output Envelope",
+  "description": "mm3a-cli --json 所有子命令的稳定顶层 JSON 输出信封，供脚本、Raycast、Alfred、Stream Deck 与 Linux Wayland 快捷键消费。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "ok", "command"],
+  "properties": {
+    "schemaVersion": {
+      "type": "string",
+      "const": "1.0.0",
+      "description": "CLI JSON 契约语义版本号，破坏性变更须递增主版本号。"
+    },
+    "ok": {
+      "type": "boolean",
+      "description": "命令是否成功执行。"
+    },
+    "command": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[a-z0-9][a-z0-9.-]*$",
+      "description": "规范化子命令标识（例如 fot.inspect、protocol.info、device.snapshot、device.set-source）。"
+    },
+    "data": {
+      "type": "object",
+      "description": "仅在 ok=true 时出现的命令结果负载对象。",
+      "additionalProperties": true
+    },
+    "error": {
+      "$ref": "./error-codes.schema.json#/$defs/ErrorObject",
+      "description": "仅在 ok=false 时出现的结构化错误体。"
+    }
+  },
+  "oneOf": [
+    {
+      "properties": {
+        "ok": {
+          "const": true
+        }
+      },
+      "required": ["data"],
+      "not": {
+        "required": ["error"]
+      }
+    },
+    {
+      "properties": {
+        "ok": {
+          "const": false
+        }
+      },
+      "required": ["error"],
+      "not": {
+        "required": ["data"]
+      }
+    }
+  ],
+  "examples": [
+    {
+      "schemaVersion": "1.0.0",
+      "ok": true,
+      "command": "protocol.info",
+      "data": {
+        "usbVid": "0x35D8",
+        "usbPid": "0x012E",
+        "romProductId": "0xC6A3A868",
+        "expectedFotSizeBytes": 857088
+      }
+    },
+    {
+      "schemaVersion": "1.0.0",
+      "ok": false,
+      "command": "device.set-pre-gain",
+      "error": {
+        "code": "FLASH_PROTECTION_BLOCKED",
+        "message": "原厂 1.2.5 上禁止高频拖动 HID 0x23 PRE_GAIN，以保护内置 SPI NOR Flash（ADR-002）",
+        "recoverable": true,
+        "details": {
+          "currentTrack": "stock_125",
+          "recommendedTrack": "custom_v2_lite"
+        }
+      }
+    }
+  ]
+}

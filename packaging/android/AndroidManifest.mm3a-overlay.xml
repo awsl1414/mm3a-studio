@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  MOONDROP MM3A Studio — Android Manifest 权限与 USB OTG 叠加片段
+  用法：执行 `tauri android init`（`@mm3a/studio`）生成 gen/android/ 工程后，
+  将下列 uses-permission、uses-feature 与 activity intent-filter/meta-data 合并至
+  apps/studio/src-tauri/gen/android/app/src/main/AndroidManifest.xml，
+  并将同目录 usb_device_filter.xml 复制至 res/xml/usb_device_filter.xml。
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Android 12+ (API 31+) 蓝牙权限：明确声明 neverForLocation，不申请精确定位权限 -->
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_SCAN"
+        android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+
+    <!-- Android 11 及以下 (API <= 30) 兼容蓝牙权限 -->
+    <uses-permission
+        android:name="android.permission.BLUETOOTH"
+        android:maxSdkVersion="30" />
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_ADMIN"
+        android:maxSdkVersion="30" />
+
+    <!-- USB OTG Host 支持：用于有线直连 MM3A HID 0x4B（VID 0x35D8 / PID 0x012E） -->
+    <uses-feature
+        android:name="android.hardware.usb.host"
+        android:required="false" />
+
+    <!-- BLE 硬件特性：设为 required="false" 以允许仅通过 USB OTG 的平板设备安装 -->
+    <uses-feature
+        android:name="android.hardware.bluetooth_le"
+        android:required="false" />
+
+    <!-- 社区 API 访问权限 -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- 可选：房间麦克风声学校准与 AutoEQ 扫频 -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
+    <application>
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <!-- 插入 MM3A USB-C OTG 时触发设备匹配 -->
+            <intent-filter>
+                <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
+            </intent-filter>
+            <meta-data
+                android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
+                android:resource="@xml/usb_device_filter" />
+        </activity>
+    </application>
+</manifest>

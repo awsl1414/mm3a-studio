@@ -1,0 +1,208 @@
+/* Module B 核心（洞位 C2：0x10019A14..0x10019BFF，492 B） */
+#include "v2_common.inc"
+
+.section .hook_01e1f0, "ax"
+    j    v2_msg794_guard
+
+.section .hook_024e34, "ax"
+    jal  ra, v2_cfg_boot_load
+
+#ifdef V2_ENABLE_FULL
+.section .hook_024edc, "ax"
+    jal  ra, v2_boot_src_override
+
+.section .hook_0285b8, "ax"
+    jal  ra, v2_led_filter_commit
+#endif
+
+.section .cave_c2, "ax"
+
+/* 1. msg 0x794 Flash 磨损门控 */
+.globl v2_msg794_guard
+v2_msg794_guard:
+    lui  a5, V2_RAM_HI
+    lbu  a4, V2_VOL_COMMIT_REQ_OFF(a5)
+    c.beqz a4, .Lram_only
+    sb   zero, V2_VOL_COMMIT_REQ_OFF(a5)
+    jal  ra, stock_peq_cm_save
+    lbu  a0, 0x8(s1)
+    jal  ra, stock_eq_apply
+    lbu  a0, 0x8(s1)
+    jal  ra, stock_eq_cm_save
+    j    stock_msg794_done
+.Lram_only:
+    lbu  a0, 0x8(s1)
+    jal  ra, stock_eq_apply
+    j    stock_msg794_done
+
+#ifdef V2_ENABLE_FULL
+/* 2. BT 断连 180 s 超时动态判定 */
+.globl v2_bt_disc_timeout
+v2_bt_disc_timeout:
+    lui  a4, V2_RAM_HI
+    lbu  a4, V2_CFG_FLAGS_OFF(a4)
+    c.andi a4, V2_FLAG_AUTO_SLEEP
+    c.beqz a4, 1f
+    addi a4, zero, 180
+    ret
+1:
+    c.li a4, -1
+    ret
+#endif
+
+/* 3. CRC-8/SMBUS (poly 0x07, init 0x00): a0=buf, a1=len -> a0=crc8 */
+.globl v2_crc8
+v2_crc8:
+    c.li a2, 0
+    c.li a5, 0x07
+.Lcb:
+    c.beqz a1, .Lcd
+    lbu  a3, 0(a0)
+    c.xor a2, a3
+    c.addi a0, 1
+    c.addi a1, -1
+    c.li a4, 8
+.Lcbit:
+    andi a3, a2, 0x80
+    c.slli a2, 1
+    c.beqz a3, 1f
+    c.xor a2, a5
+1:
+    c.addi a4, -1
+    c.bnez a4, .Lcbit
+    c.j  .Lcb
+.Lcd:
+    andi a0, a2, 0xFF
+    ret
+
+/* 4. 持久化 v2_cfg_ram (0x2BBE0..0x2BBEF) -> NVRAM Page 0 0xC0..0xCF */
+.globl v2_cfg_save_sync
+v2_cfg_save_sync:
+    jalr t0, tp, 0x84
+    lui  s0, V2_RAM_HI
+    addi s0, s0, V2_CFG_MAGIC_OFF
+    li   a4, V2_MAGIC_U16
+    sh   a4, 0(s0)
+    c.li a4, V2_SCHEMA_VER
+    sb   a4, 2(s0)
+    c.mv a0, s0
+    c.li a1, 15
+    jal  ra, v2_crc8
+    sb   a0, 15(s0)
+    c.mv a0, s0
+    li   a1, V2_NVRAM_KEY
+    c.li a2, V2_NVRAM_SIZE
+    jal  ra, stock_cm_write
+    jal  ra, stock_cm_sync
+    jalr zero, tp, 0xbe
+
+/* 5. 冷启 NVRAM 加载与恢复（钩子 0x024E34） */
+.globl v2_cfg_boot_load
+v2_cfg_boot_load:
+    jalr t0, tp, 0x84
+    jal  ra, stock_prompt_nvram_load
+
+    lui  s0, V2_RAM_HI
+    li   a4, V2_SNAPSHOT_MAGIC_P0
+    sb   a4, V2_VOL_VER_OFF(s0)
+    c.li a4, V2_PROFILE_ID
+    sb   a4, V2_VOL_PROFILE_OFF(s0)
+
+    addi s0, s0, V2_CFG_MAGIC_OFF
+    c.mv a0, s0
+    li   a1, V2_NVRAM_KEY
+    c.li a2, V2_NVRAM_SIZE
+    jal  ra, stock_cm_read
+
+    lhu  a4, 0(s0)
+    li   a5, V2_MAGIC_U16
+    bne  a4, a5, .Lboot_def
+    lbu  a4, 2(s0)
+    c.addi a4, -V2_SCHEMA_VER
+    c.bnez a4, .Lboot_def
+    c.mv a0, s0
+    c.li a1, 15
+    jal  ra, v2_crc8
+    lbu  a4, 15(s0)
+    beq  a0, a4, .Lboot_apply
+
+.Lboot_def:
+    li   a4, 0x00013256
+    c.sw a4, 0(s0)
+    li   a4, 0x0AFF0000
+    c.sw a4, 4(s0)
+    li   a4, 0x00FF0A0A
+    c.sw a4, 8(s0)
+    sw   zero, 12(s0)
+
+.Lboot_apply:
+    lbu  a4, 3(s0)
+    andi a5, a4, V2_FLAG_LR_REVERSE
+    sb   a5, 0x65(s1)
+#ifdef V2_ENABLE_FULL
+    andi a5, a4, V2_FLAG_AUTO_SLEEP
+    c.bnez a5, 1f
+    c.li a5, -1
+    c.sw a5, 0x20(s1)
+1:
+    andi a5, a4, V2_FLAG_PROMPT_MUTE
+    c.beqz a5, 2f
+    c.li a5, 1
+    sb   a5, 0x60(s1)
+2:
+#endif
+    jalr zero, tp, 0xbe
+
+#ifdef V2_ENABLE_FULL
+/* 6. 开机默认输入源覆盖（钩子 0x024EDC） */
+.globl v2_boot_src_override
+v2_boot_src_override:
+    lui  a4, V2_RAM_HI
+    lbu  a5, V2_CFG_FLAGS_OFF(a4)
+    c.andi a5, V2_FLAG_BOOT_OVR
+    c.beqz a5, .Lbsrc_stk
+    lbu  a5, V2_CFG_BOOT_SRC_OFF(a4)
+    c.li a4, 5
+    bgeu a5, a4, .Lbsrc_stk
+    sb   a5, 0x6b(s1)
+    ret
+.Lbsrc_stk:
+    lbu  a5, 0x6b(s1)
+    ret
+
+/* 7. WS2812B 亮度缩放与 24-bit RGB 过滤（钩子 0x0285B8） */
+.globl v2_led_filter_commit
+v2_led_filter_commit:
+    lui  t0, V2_RAM_HI
+    c.lui a5, 0x14
+    addi a5, a5, 0x344                 /* a5 = &B(0x14344), +4=G, +8=R */
+    lbu  a4, V2_CFG_FLAGS_OFF(t0)
+    c.andi a4, V2_FLAG_LED_CUSTOM_RGB
+    c.beqz a4, .Lled_scl
+    lbu  a4, 0x5c(s0)
+    c.bnez a4, .Lled_scl
+    lbu  a4, 0x5b(s0)
+    c.beqz a4, .Lled_scl
+    lbu  a3, V2_CFG_RGB_B_OFF(t0)
+    sb   a3, 0(a5)
+    lbu  a3, V2_CFG_RGB_G_OFF(t0)
+    sb   a3, 4(a5)
+    lbu  a3, V2_CFG_RGB_R_OFF(t0)
+    sb   a3, 8(a5)
+.Lled_scl:
+    lbu  a4, V2_CFG_LED_BRI_OFF(t0)
+    li   a3, 0xFF
+    beq  a4, a3, .Lled_go
+    c.addi a4, 1
+    c.li a2, 3
+1:
+    lbu  a3, 0(a5)
+    mul  a3, a3, a4
+    c.srli a3, 8
+    sb   a3, 0(a5)
+    c.addi a5, 4
+    c.addi a2, -1
+    c.bnez a2, 1b
+.Lled_go:
+    j    stock_led_rgb_commit
+#endif

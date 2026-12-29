@@ -5,21 +5,27 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Cross-platform async HID/BLE transport traits, fail-closed physical identity matching, and ActivationFence"
+description = "跨平台对象安全异步 HID/BLE/GAIA 传输层 trait、两级 fail-closed 物理设备识别与 ActivationFence 门控"
 
 [features]
-default = []
-native-hid = ["dep:hidapi"]
-native-ble = ["dep:btleplug"]
+default = ["schemars"]
+schemars = ["dep:schemars", "mm3a-protocol/schemars"]
+mock = ["dep:tokio"]
+native-hid = ["dep:hidapi", "dep:tokio"]
+native-ble = ["dep:btleplug", "dep:futures-core", "dep:tokio", "tokio/rt"]
 
 [dependencies]
 btleplug = { workspace = true, optional = true }
+futures-core = { version = "0.3.34", optional = true }
 hidapi = { workspace = true, optional = true }
-mm3a-protocol.workspace = true
-schemars.workspace = true
+mm3a-protocol = { workspace = true, default-features = false }
+schemars = { workspace = true, optional = true }
 serde.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, optional = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util"] }
 
 [lints]
 workspace = true

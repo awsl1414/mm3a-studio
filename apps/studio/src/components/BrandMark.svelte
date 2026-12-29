@@ -4,7 +4,7 @@ interface Props {
   ledHex?: string;
 }
 
-let { size = 28, ledHex = '#f59e0b' }: Props = $props();
+let { size = 28, ledHex = 'var(--color-accent-amber)' }: Props = $props();
 </script>
 
 <svg
@@ -21,12 +21,19 @@ let { size = 28, ledHex = '#f59e0b' }: Props = $props();
     width="32"
     height="32"
     rx="9"
-    fill="#191c24"
-    stroke="#2f3545"
+    fill="var(--color-studio-panel)"
+    stroke="var(--color-studio-border)"
     stroke-width="1.5"
   />
-  <circle cx="18" cy="21" r="7.5" stroke="#eef1f6" stroke-width="1.6" />
-  <circle cx="18" cy="21" r="3" fill="#2a2f3d" stroke="#f59e0b" stroke-width="1.3" />
-  <circle cx="18" cy="9.5" r="2.6" stroke="#8f98ab" stroke-width="1.4" />
+  <circle cx="18" cy="21" r="7.5" stroke="var(--color-studio-ink)" stroke-width="1.6" />
+  <circle
+    cx="18"
+    cy="21"
+    r="3"
+    fill="var(--color-studio-elevated)"
+    stroke="var(--color-accent-amber)"
+    stroke-width="1.3"
+  />
+  <circle cx="18" cy="9.5" r="2.6" stroke="var(--color-studio-muted)" stroke-width="1.4" />
   <circle cx="27.5" cy="8.5" r="2.2" fill={ledHex} />
 </svg>

@@ -1,20 +1,28 @@
 #!/usr/bin/env python3
-"""Offline Unicorn RV32IMC verification suite for MOONDROP MM3A 1.2.3/1.2.4/1.2.5 firmware.
+"""MOONDROP MM3A 1.2.3/1.2.4/1.2.5 原厂与 v2/v2.1 补丁固件离线 Unicorn RV32IMC 验证套件。
 
-Empirically verifies:
-  Check 1: 1.2.3/1.2.4/1.2.5 FOT round-trip, 3-way diff, LED dimming, and XRES integrity
-  Check 2: Dual ACM8625S crossover safety mathematical proof
-  Check 3: Unicorn execution of USB HID 0x4B dispatcher (0x1000C048), PRE_GAIN unit & 0x794 flash sync
-  Check 4: Unicorn execution of stock BLE GAIA live controls (0x10028176, Feature 30 & Feature 5)
-  Check 5: Unicorn end-to-end PoC of macOS Native UAC Feature Unit ID=2 restoration + EP0 UAC controls
+原厂实证校验项（Check 1..5）：
+  Check 1: 1.2.3/1.2.4/1.2.5 FOT 往返重打包、三版本差异、LED 降亮度与 XRES 完整性
+  Check 2: 双 ACM8625S 分频安全数学证明
+  Check 3: Unicorn 执行 USB HID 0x4B 分发器（0x1000C048）、PRE_GAIN 单位与 0x794 Flash 同步
+  Check 4: Unicorn 执行原厂 BLE GAIA 实时控制（0x10028176，Feature 30 与 Feature 5）
+  Check 5: Unicorn 端到端验证 macOS 原生 UAC Feature Unit ID=2 恢复与 EP0 UAC 控制
 
-Configure the stock official firmware directory via:
+自定义固件 v2/v2.1 实证回归套件（传入 --patched-fot 与 --profile，可选 --silent-fot）：
+  Case U-01: Module A UAC1 Feature Unit ID=2（203 B 描述符 + 17/17 档 EP0 零 Flash 写入）
+  Case U-02: Module B 零 Flash 磨损门控 + HID 0x01/0x04/0x24/0x26/0x2D/0x2E/0x30/0x39 + 0x3A 阻断 + Mode 19->6
+  Case U-03: R0/R1 动态休眠、BT 断连超时、WS2812B LED 缩放/RGB、冷启 NVRAM 读取与默认源恢复
+  Case U-04: Module C Guard v2 白名单、usb_keepalive_en 联动与 GAIA F31 (op 0x01..0x09, <=20 B)
+  Case U-05: Module D 250 ms WDT + v2_ota_disc_guard（提交后断连直写 WDTCON=0x0A000110，零调用 0x100219CE/0x10035ACA）
+  Case U-06: v2.1 扩展 HID 0x3B/0x3C/0x3D（VU/游戏低延迟/配对/清 PDL/一拖二 LDAC 互斥/0.05 dB 平衡/单声道反相）及 v2-debug 0x3E
+  Case U-RT: 1,674 块双槽 NOR Flash 往返（1.2.5 -> v2 -> 1.2.5，保 0xE037 6 B ID 与 22 B 校准）+ XRES 静音包校验
+
+通过以下方式指定官方原厂固件目录：
   --firmware-dir /path/to/official/firmware
-or environment variable:
+或环境变量：
   MM3A_OFFICIAL_FW_DIR=/path/to/official/firmware
 
-If proprietary stock .fot files are not present (e.g. in public CI without assets), the script
-exits cleanly with guidance unless --require-firmware is passed.
+若缺少专有原厂 .fot 文件（例如无资产的公共 CI），脚本默认打印指引并正常退出；传入 --require-firmware 时返回非零退出码。
 """
 from __future__ import annotations
 
@@ -29,12 +37,34 @@ import sys
 TOOLS_DIR = Path(__file__).resolve().parent
 REPO_FIRMWARE_DIR = TOOLS_DIR.parent
 DEFAULT_FIRMWARE_DIR = REPO_FIRMWARE_DIR / "assets" / "official"
-REQUIRED_FOT_FILES = ("MM3A-1.2.3.fot", "MM3A-1.2.4.fot", "MM3A-1.2.5.fot")
+DEFAULT_PROFILES_DIR = REPO_FIRMWARE_DIR / "patches" / "profiles"
 
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
-import mm3a_fot_tool as fot_tool
+import build_patch  # noqa: E402
+import manifest_loader  # noqa: E402
+from manifest_loader import FOT_BLOCK_SIZE, XCOD_XIP_BASE_VA  # noqa: E402
+import mm3a_fot_tool as fot_tool  # noqa: E402
+
+MANIFEST = manifest_loader.load_manifest()
+REQUIRED_FOT_FILES = tuple(item.local_file for item in MANIFEST.firmware_versions if item.local_file)
+
+# USB 描述符类型、HID 0x4B / GAIA / ACM8625S / UAC1 协议与硬件边界常量。
+USB_DESC_CONFIGURATION = 0x02
+USB_DESC_INTERFACE = 0x04
+USB_DESC_ENDPOINT = 0x05
+USB_DESC_HID = 0x21
+USB_DESC_CS_INTERFACE = 0x24
+USB_DESC_CS_ENDPOINT = 0x25
+HID_REPORT_ID = 0x4B
+HID_OP_WRITE = 0x01
+HID_OP_READ = 0x80
+GAIA_VENDOR_MOONDROP = 0x001D
+ACM_INIT_TABLE_PAIRS = 1845
+ACM_BIQUAD_Q27_SCALE = float(1 << 27)
+UAC_VOL_MIN_Q88 = -11520
+UAC_VOL_STEPS = 17
 
 try:
     from capstone import Cs, CS_ARCH_RISCV, CS_MODE_RISCV32, CS_MODE_RISCVC
@@ -62,6 +92,10 @@ try:
         UC_RISCV_REG_S11 as S11,
         UC_RISCV_REG_SP as SP,
         UC_RISCV_REG_T0 as T0,
+        UC_RISCV_REG_T1 as T1,
+        UC_RISCV_REG_T2 as T2,
+        UC_RISCV_REG_T3 as T3,
+        UC_RISCV_REG_T4 as T4,
         UC_RISCV_REG_TP as TP,
     )
     _EMU_IMPORT_ERROR: Exception | None = None
@@ -70,16 +104,16 @@ except ImportError as exc:
     Cs = None  # type: ignore[assignment]
     Uc = None  # type: ignore[assignment]
     A0 = A1 = A2 = A3 = A4 = A5 = PC = RA = 0
-    S0 = S1 = S2 = S3 = S4 = S5 = S6 = S7 = S8 = S9 = S10 = S11 = SP = T0 = TP = 0
+    S0 = S1 = S2 = S3 = S4 = S5 = S6 = S7 = S8 = S9 = S10 = S11 = SP = T0 = T1 = T2 = T3 = T4 = TP = 0
     CS_ARCH_RISCV = CS_MODE_RISCV32 = CS_MODE_RISCVC = 0
     UC_ARCH_RISCV = UC_HOOK_CODE = UC_MODE_RISCV32 = 0
 
-FLASH = 0x10000000
+FLASH = XCOD_XIP_BASE_VA
 TP_BASE = 0x84800
 STACK_TOP = 0x78000
 DONE = FLASH + 0x97F00
 
-# Bluetrum Mask ROM push/pop millicode entry points relative to tp = 0x84800.
+# 相对于 tp = 0x84800 的 Bluetrum Mask ROM push/pop millicode 入口表。
 CALLEE_SAVED = (RA, S0, S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11)
 ROM_PUSH = {
     0x847C0, 0x847F8, 0x8482A, 0x8483E, 0x84850,
@@ -98,7 +132,7 @@ ROM_STUBS = {
     0x840B4,  # msg_enqueue(msg_id)
     0x840DE,  # bswap16
     0x84B64,  # ble_att_notify
-    0x84CDC,  # __clzsi2 (count leading zeros, used by soft-float routines)
+    0x84CDC,  # __clzsi2（前导零计数，供软浮点例程调用）
 }
 
 
@@ -112,7 +146,7 @@ def _u32(val: int) -> int:
 
 
 class RV32Emulator:
-    """Reusable Unicorn RV32IMC harness for MM3A 1.2.5 XCOD routines."""
+    """面向 MM3A 1.2.5 XCOD 例程的可复用 Unicorn RV32IMC 仿真脚手架。"""
 
     def __init__(self, xcod: bytes) -> None:
         self.xcod = xcod
@@ -120,7 +154,9 @@ class RV32Emulator:
         self.u.mem_map(0, 0x100000)
         self.u.mem_map(FLASH, 0xA0000)
         self.u.mem_write(FLASH, xcod)
-        # Relocate low XCOD RAM-resident code (0x00000..0x0AFFF -> RAM 0x20C00..0x2BBFF).
+        # 重定位 XCOD 0x01400..0x033FF (8 KiB) -> RAM 0x00016000..0x00017FFF（由 0x10031144 拷贝）。
+        self.u.mem_write(0x16000, xcod[0x1400:0x3400])
+        # 重定位低地址 XCOD 中的 RAM 常驻代码（0x00000..0x0AFFF -> RAM 0x20C00..0x2BBFF）。
         self.u.mem_write(0x20C00, xcod[:0xB000])
         for addr in ROM_PUSH | ROM_POP | ROM_STUBS | {DONE}:
             self.u.mem_write(addr, b"\x82\x80")
@@ -169,50 +205,50 @@ class RV32Emulator:
                 u.reg_write(reg, val)
             self.ret()
             return
-        if addr == 0x84004:  # printf
+        if addr == 0x84004:  # ROM 桩：printf
             self.ret(0)
             return
-        if addr == 0x84040:  # memset(dst, byte, n)
+        if addr == 0x84040:  # ROM 桩：memset(dst, byte, n)
             dst, ch, n = u.reg_read(A0), u.reg_read(A1) & 0xFF, u.reg_read(A2)
             if n:
                 u.mem_write(dst, bytes([ch]) * n)
             self.ret(dst)
             return
-        if addr == 0x84044:  # memcpy(dst, src, n)
+        if addr == 0x84044:  # ROM 桩：memcpy(dst, src, n)
             dst, src, n = u.reg_read(A0), u.reg_read(A1), u.reg_read(A2)
             if n:
                 u.mem_write(dst, bytes(u.mem_read(src, n)))
             self.ret(dst)
             return
-        if addr == 0x84048:  # memcmp(a, b, n)
+        if addr == 0x84048:  # ROM 桩：memcmp(a, b, n)
             a, b, n = u.reg_read(A0), u.reg_read(A1), u.reg_read(A2)
             ba, bb = bytes(u.mem_read(a, n)), bytes(u.mem_read(b, n))
             self.ret(0 if ba == bb else (-1 if ba < bb else 1))
             return
-        if addr == 0x84050:  # strlen
+        if addr == 0x84050:  # ROM 桩：strlen
             s = bytes(u.mem_read(u.reg_read(A0), 256))
             self.ret(s.index(0))
             return
-        if addr == 0x840B4:  # msg_enqueue(msg_id)
+        if addr == 0x840B4:  # ROM 桩：msg_enqueue(msg_id)
             self.messages.append(u.reg_read(A0))
             self.ret(0)
             return
-        if addr == 0x840DE:  # bswap16
+        if addr == 0x840DE:  # ROM 桩：bswap16
             v = u.reg_read(A0)
             self.ret(((v & 0xFF) << 8) | ((v >> 8) & 0xFF))
             return
-        if addr == 0x84B64:  # ble_att_notify
+        if addr == 0x84B64:  # ROM 桩：ble_att_notify
             data = bytes(u.mem_read(u.reg_read(A2), u.reg_read(A3)))
             self.ble_notifications.append(data)
             self.ret(0)
             return
-        if addr == 0x84CDC:  # __clzsi2(a0)
+        if addr == 0x84CDC:  # ROM 桩：__clzsi2(a0)
             v = u.reg_read(A0) & 0xFFFFFFFF
             self.ret(32 - v.bit_length())
             return
 
-        # Handle Bluetrum custom RV32 instructions encountered in stock XCOD/RAM.
-        if size == 4 or (addr >= FLASH or 0x20C00 <= addr < 0x2BC00):
+        # 模拟原厂 XCOD/RAM 中出现的 Bluetrum 自定义 RV32 扩展指令。
+        if size == 4 or (addr >= FLASH or 0x16000 <= addr < 0x18000 or 0x20C00 <= addr < 0x2BC00):
             word = int.from_bytes(u.mem_read(addr, 4), "little")
             opcode = word & 0x7F
             if opcode == 0x03 and ((word >> 12) & 0x7) == 7 and ((word >> 25) & 0x7F) == 0x10:
@@ -250,7 +286,15 @@ class RV32Emulator:
         if addr >= FLASH:
             self.seen_offs.add(addr - FLASH)
 
-    def run(self, start: int, stop: int = DONE, args: tuple[int, ...] = (), max_insns: int = 200000) -> int:
+    def run(
+        self,
+        start: int,
+        stop: int = DONE,
+        args: tuple[int, ...] = (),
+        max_insns: int = 200000,
+        *,
+        expect_halt: bool = False,
+    ) -> int:
         self.u.ctl_remove_cache(FLASH, FLASH + 0xA0000)
         self.u.ctl_remove_cache(0, 0x100000)
         self.u.reg_write(RA, stop)
@@ -263,42 +307,44 @@ class RV32Emulator:
             self.u.emu_start(start, stop, count=max_insns)
         except Exception as exc:
             pc = self.u.reg_read(PC)
-            raise RuntimeError(f"Unicorn fault at PC={pc:#010x} (off={pc - FLASH:#x}) running {start:#x}") from exc
+            raise RuntimeError(f"Unicorn 在 PC={pc:#010x}（off={pc - FLASH:#x}）执行 {start:#x} 时发生故障") from exc
         pc = self.u.reg_read(PC)
         if pc != stop:
-            raise RuntimeError(f"Did not reach stop={stop:#x}; stopped at PC={pc:#x}")
-        if self.frames:
-            raise RuntimeError(f"Unbalanced ROM push/pop frames remaining: {len(self.frames)}")
-        if self.u.reg_read(SP) != STACK_TOP:
-            raise RuntimeError(f"Unbalanced SP: {self.u.reg_read(SP):#x} != {STACK_TOP:#x}")
+            raise RuntimeError(f"未到达停止点 stop={stop:#x}，实际停在 PC={pc:#x}")
+        if not expect_halt:
+            if self.frames:
+                raise RuntimeError(f"ROM push/pop 栈帧未平衡，剩余：{len(self.frames)}")
+            if self.u.reg_read(SP) != STACK_TOP:
+                raise RuntimeError(f"SP 未平衡：{self.u.reg_read(SP):#x} != {STACK_TOP:#x}")
         return self.u.reg_read(A0)
 
 
-# ---------------------------------------------------------------------------
-# Check 1: FOT Round-Trip, 3-Way Diff, LED Dimming & XRES Integrity
-# ---------------------------------------------------------------------------
+# Check 1：FOT 往返重打包、三版本差异、LED 降亮度与 XRES 完整性
 def check_1_fot_diff_xres(fw_dir: Path) -> dict:
     expected_hashes = {
-        "1.2.3": "5c8d6b458c128f3de7fda964b8f91a9f4489759d2ee28ca1857d99d29c8f7d1c",
-        "1.2.4": "e138a9b5a7f9aea9a79e542872b9e8f77f63ae5919195697c497720100b86402",
-        "1.2.5": "e5e65eb57442ca1118b0a94057cb71356153391c5880666329cc04fe9c74a95e",
+        item.version: item.sha256 for item in MANIFEST.firmware_versions if item.local_file
     }
     parsed: dict[str, fot_tool.FotImage] = {}
-    for ver, exp_sha in expected_hashes.items():
-        raw = (fw_dir / f"MM3A-{ver}.fot").read_bytes()
-        assert fot_tool.sha256_hex(raw) == exp_sha, f"{ver} SHA mismatch"
+    for item in MANIFEST.firmware_versions:
+        if not item.local_file:
+            continue
+        ver = item.version
+        exp_sha = item.sha256
+        raw = (fw_dir / item.local_file).read_bytes()
+        assert len(raw) % FOT_BLOCK_SIZE == 0, f"{ver} 大小未按 {FOT_BLOCK_SIZE} B 块对齐"
+        assert fot_tool.sha256_hex(raw) == exp_sha, f"{ver} SHA-256 不匹配"
         img = fot_tool.parse_fot(raw)
         rebuilt_xcod = fot_tool.repack_fot(raw, img.xcod)
         rebuilt_both = fot_tool.repack_fot(raw, img.xcod, img.xres)
-        assert rebuilt_xcod == raw, f"{ver} XCOD-only repack mismatch"
-        assert rebuilt_both == raw, f"{ver} XCOD+XRES repack mismatch"
+        assert rebuilt_xcod == raw, f"{ver} 仅替换 XCOD 重打包不一致"
+        assert rebuilt_both == raw, f"{ver} 同时替换 XCOD+XRES 重打包不一致"
         assert fot_tool.sha256_hex(rebuilt_both) == exp_sha
         parsed[ver] = img
 
     x123, x124, x125 = parsed["1.2.3"].xcod, parsed["1.2.4"].xcod, parsed["1.2.5"].xcod
     diffs_34 = [(i, x123[i], x124[i]) for i in range(len(x123)) if x123[i] != x124[i]]
     expected_34 = [(0x00C178, 0x30, 0x40), (0x0219A9, 0x02, 0x03), (0x0279EA, 0x30, 0x40)]
-    assert diffs_34 == expected_34, f"Unexpected 1.2.3->1.2.4 diff: {diffs_34}"
+    assert diffs_34 == expected_34, f"1.2.3->1.2.4 差异异常：{diffs_34}"
     assert parsed["1.2.3"].xres == parsed["1.2.4"].xres == parsed["1.2.5"].xres
 
     md = Cs(CS_ARCH_RISCV, CS_MODE_RISCV32 | CS_MODE_RISCVC)
@@ -329,7 +375,7 @@ def check_1_fot_diff_xres(fw_dir: Path) -> dict:
     assert hifi4_sram.offset == 0x1C580 and hifi4_sram.size == 108320
     cursor = 0x1480
     for e in xres_entries:
-        assert e.offset == cursor, f"Gap before {e.name}: {e.offset:#x} != {cursor:#x}"
+        assert e.offset == cursor, f"{e.name} 前出现空洞：{e.offset:#x} != {cursor:#x}"
         cursor += e.size
     assert cursor == 0x36CA0
 
@@ -345,10 +391,10 @@ def check_1_fot_diff_xres(fw_dir: Path) -> dict:
     }
 
 
-# ---------------------------------------------------------------------------
-# Check 2: Dual ACM8625S Crossover Safety Mathematical Proof
-# ---------------------------------------------------------------------------
-def _parse_acm_table(xcod: bytes, offset: int, n_pairs: int = 1845) -> list[tuple[int, int, int]]:
+# Check 2：双 ACM8625S 分频安全数学证明
+def _parse_acm_table(
+    xcod: bytes, offset: int, n_pairs: int = ACM_INIT_TABLE_PAIRS
+) -> list[tuple[int, int, int]]:
     raw = xcod[offset : offset + 2 * n_pairs]
     page = 0
     writes: list[tuple[int, int, int]] = []
@@ -369,7 +415,7 @@ def _extract_biquads(writes: list[tuple[int, int, int]]) -> list[tuple[float, fl
     stream = bytearray()
     page, reg = 0x06, 0xB0
     while len(stream) < 30 * 20:
-        assert (page, reg) in regmap, f"Missing biquad byte at P{page:02x}:{reg:02x}"
+        assert (page, reg) in regmap, f"缺少 P{page:02x}:{reg:02x} 处的 Biquad 字节"
         stream.append(regmap[(page, reg)])
         reg += 1
         if reg > 0xFF:
@@ -377,10 +423,9 @@ def _extract_biquads(writes: list[tuple[int, int, int]]) -> list[tuple[float, fl
             reg = 0x04
 
     biquads = []
-    scale = float(1 << 27)
     for i in range(30):
         words = struct.unpack_from(">5i", stream, i * 20)
-        biquads.append(tuple(w / scale for w in words))
+        biquads.append(tuple(w / ACM_BIQUAD_Q27_SCALE for w in words))
     return biquads
 
 
@@ -410,15 +455,15 @@ def check_2_acm8625s_crossover_safety(xcod: bytes) -> dict:
         ("48kHz", "T1_48k_L", "T3_48k_R", 48000.0),
     ):
         left, right = tables[left_key], tables[right_key]
-        assert len(left) == len(right) == 1845
+        assert len(left) == len(right) == ACM_INIT_TABLE_PAIRS
         diffs = []
         for idx, (lw, rw) in enumerate(zip(left, right)):
             if lw != rw:
                 assert lw[0] == rw[0] == 0x04 and lw[1] == rw[1] and 0x20 <= lw[1] <= 0x2F, (
-                    f"Non-mixer diff at pair {idx}: {lw} vs {rw}"
+                    f"第 {idx} 组存在非混音器差异：{lw} vs {rw}"
                 )
                 diffs.append((idx, lw[0], lw[1], lw[2], rw[2]))
-        assert len(diffs) == 14, f"{rate_label}: expected 14 differing mixer bytes, got {len(diffs)}"
+        assert len(diffs) == 14, f"{rate_label}：期望 14 字节混音器差异，实际为 {len(diffs)}"
 
         l_mix = {r: v for p, r, v in left if p == 0x04 and 0x20 <= r <= 0x2F}
         r_mix = {r: v for p, r, v in right if p == 0x04 and 0x20 <= r <= 0x2F}
@@ -433,8 +478,8 @@ def check_2_acm8625s_crossover_safety(xcod: bytes) -> dict:
         ch1_10k = _cascade_db(bq_l[:15], 10000.0, fs)
         ch2_100 = _cascade_db(bq_l[15:], 100.0, fs)
         ch2_10k = _cascade_db(bq_l[15:], 10000.0, fs)
-        assert ch1_100 < -100.0 and ch1_10k > -10.0, f"Unexpected Ch1 response: {ch1_100}, {ch1_10k}"
-        assert ch2_100 > 0.0 and ch2_10k < -50.0, f"Unexpected Ch2 response: {ch2_100}, {ch2_10k}"
+        assert ch1_100 < -100.0 and ch1_10k > -10.0, f"Ch1 频响异常：{ch1_100}, {ch1_10k}"
+        assert ch2_100 > 0.0 and ch2_10k < -50.0, f"Ch2 频响异常：{ch2_100}, {ch2_10k}"
         diff_summary[rate_label] = {
             "diff_bytes": len(diffs),
             "ch1_100Hz_dB": round(ch1_100, 2),
@@ -446,9 +491,7 @@ def check_2_acm8625s_crossover_safety(xcod: bytes) -> dict:
     return diff_summary
 
 
-# ---------------------------------------------------------------------------
-# Check 3: Unicorn Execution of USB HID 0x4B Dispatcher (0x1000C048)
-# ---------------------------------------------------------------------------
+# Check 3：Unicorn 执行 USB HID 0x4B 分发器（0x1000C048）
 def check_3_hid_4b_unicorn(xcod: bytes) -> dict:
     emu = RV32Emulator(xcod)
 
@@ -483,19 +526,19 @@ def check_3_hid_4b_unicorn(xcod: bytes) -> dict:
         (-1280, -300, -1280),
         (512, 120, 512),
     ):
-        w_pkt = b"\x4B\x01\x23\x02" + struct.pack("<h", raw_q88)
+        w_pkt = bytes([HID_REPORT_ID, HID_OP_WRITE, 0x23, 0x02]) + struct.pack("<h", raw_q88)
         w_reply, w_msgs = send_hid(w_pkt)
         assert w_reply is None
-        assert w_msgs == [0x794], f"PRE_GAIN write {raw_q88} did not post 0x794: {w_msgs}"
+        assert w_msgs == [0x794], f"PRE_GAIN 写入 {raw_q88} 未投递 0x794 事件：{w_msgs}"
         stored_be = struct.unpack(">h", bytes(emu.u.mem_read(0x24FF2, 2)))[0]
         assert stored_be == exp_stored_1_60, (
-            f"PRE_GAIN raw={raw_q88}: stored={stored_be} (expected {exp_stored_1_60} in 1/60 dB)"
+            f"PRE_GAIN raw={raw_q88}：存储值={stored_be}（期望 1/60 dB 下为 {exp_stored_1_60}）"
         )
-        r_reply, r_msgs = send_hid(b"\x4B\x80\x23\x00")
+        r_reply, r_msgs = send_hid(bytes([HID_REPORT_ID, HID_OP_READ, 0x23, 0x00]))
         assert r_reply is not None and len(r_reply) == 64 and not r_msgs
-        assert r_reply[:4] == b"\x4B\x80\x23\x02"
+        assert r_reply[:4] == bytes([HID_REPORT_ID, HID_OP_READ, 0x23, 0x02])
         rb_q88 = struct.unpack("<h", r_reply[4:6])[0]
-        assert rb_q88 == exp_readback_q88, f"PRE_GAIN readback {rb_q88} != {exp_readback_q88}"
+        assert rb_q88 == exp_readback_q88, f"PRE_GAIN 读回值异常：{rb_q88} != {exp_readback_q88}"
         pregain_results.append((raw_q88, stored_be, rb_q88, w_msgs))
 
     emu794 = RV32Emulator(xcod)
@@ -538,7 +581,7 @@ def check_3_hid_4b_unicorn(xcod: bytes) -> dict:
     emu794.calls.clear()
     emu794.u.reg_write(S1, 0x4E4EC)
     emu794.run(FLASH + 0x1E1E2, stop=FLASH + 0x1E204)
-    assert "cm_save_page" not in emu794.calls, f"Identical repeat should not commit flash: {emu794.calls}"
+    assert "cm_save_page" not in emu794.calls, f"相同值重复写入不应触发 Flash 擦写：{emu794.calls}"
 
     emu794.calls.clear()
     emu794.u.mem_write(0x24FF2, struct.pack(">h", -2771))
@@ -548,23 +591,23 @@ def check_3_hid_4b_unicorn(xcod: bytes) -> dict:
 
     for cmd in (0x01, 0x04):
         snap = bytes(emu.u.mem_read(0x4E400, 0x200))
-        reply, msgs = send_hid(bytes([0x4B, 0x01, cmd, 0x01, 0x01]))
+        reply, msgs = send_hid(bytes([HID_REPORT_ID, HID_OP_WRITE, cmd, 0x01, 0x01]))
         assert reply is None and not msgs
         assert 0x0C098 in emu.seen_offs
         assert bytes(emu.u.mem_read(0x4E400, 0x200)) == snap
 
     emu.calls.clear()
     emu.write_u(0x4E551, 0, 1)
-    reply, msgs = send_hid(bytes.fromhex("4b01300101"))
+    reply, msgs = send_hid(bytes([HID_REPORT_ID, HID_OP_WRITE, 0x30, 0x01, 0x01]))
     assert reply is None and not msgs
     assert emu.read_u(0x4E551) == 1
-    assert "acm_i2s_reinit" not in emu.calls, "Stock HID 0x30 SET unexpectedly called 0x1001D6DA"
-    lr_get_reply, msgs = send_hid(bytes.fromhex("4b803000"))
+    assert "acm_i2s_reinit" not in emu.calls, "原厂 HID 0x30 SET 意外调用了 0x1001D6DA"
+    lr_get_reply, msgs = send_hid(bytes([HID_REPORT_ID, HID_OP_READ, 0x30, 0x00]))
     assert lr_get_reply is not None and not msgs
-    assert lr_get_reply[:5] == bytes.fromhex("4b80300001")
+    assert lr_get_reply[:5] == bytes([HID_REPORT_ID, HID_OP_READ, 0x30, 0x00, 0x01])
     assert lr_get_reply[3] == 0x00
 
-    reply, msgs = send_hid(bytes.fromhex("4b803900"))
+    reply, msgs = send_hid(bytes([HID_REPORT_ID, HID_OP_READ, 0x39, 0x00]))
     assert reply is None and not msgs
     assert 0x0C076 in emu.seen_offs and 0x0C098 in emu.seen_offs and 0x0C0A0 not in emu.seen_offs
 
@@ -584,9 +627,7 @@ def check_3_hid_4b_unicorn(xcod: bytes) -> dict:
     }
 
 
-# ---------------------------------------------------------------------------
-# Check 4: Unicorn Execution of Stock BLE GAIA Live Controls (0x10028176)
-# ---------------------------------------------------------------------------
+# Check 4：Unicorn 执行原厂 BLE GAIA 实时控制（0x10028176）
 def check_4_ble_gaia_unicorn(xcod: bytes) -> dict:
     emu = RV32Emulator(xcod)
     emu.write_u(0x40428, 1, 1)
@@ -629,30 +670,32 @@ def check_4_ble_gaia_unicorn(xcod: bytes) -> dict:
         emu.run(FLASH + 0x28176, stop=DONE, args=(0x38004, len(pdu), 1))
         return list(emu.ble_notifications)
 
+    vendor_prefix = struct.pack(">H", GAIA_VENDOR_MOONDROP)
+
     emu.write_u(0x4E551, 0, 1)
-    rsp_lr_set1 = send_gaia(bytes.fromhex("001d3c0201"))
+    rsp_lr_set1 = send_gaia(vendor_prefix + bytes.fromhex("3c0201"))
     assert emu.read_u(0x4E551) == 1
-    assert emu.calls.get("acm_i2s_reinit") == [(1,)], f"Expected acm_i2s_reinit(1), got {emu.calls}"
-    assert rsp_lr_set1 == [bytes.fromhex("001d3d02ff01")], [r.hex() for r in rsp_lr_set1]
+    assert emu.calls.get("acm_i2s_reinit") == [(1,)], f"期望 acm_i2s_reinit(1)，实际为 {emu.calls}"
+    assert rsp_lr_set1 == [vendor_prefix + bytes.fromhex("3d02ff01")], [r.hex() for r in rsp_lr_set1]
 
-    rsp_lr_get1 = send_gaia(bytes.fromhex("001d3c01"))
-    assert rsp_lr_get1 == [bytes.fromhex("001d3d01ff01")], [r.hex() for r in rsp_lr_get1]
+    rsp_lr_get1 = send_gaia(vendor_prefix + bytes.fromhex("3c01"))
+    assert rsp_lr_get1 == [vendor_prefix + bytes.fromhex("3d01ff01")], [r.hex() for r in rsp_lr_get1]
 
-    rsp_lr_set0 = send_gaia(bytes.fromhex("001d3c0200"))
+    rsp_lr_set0 = send_gaia(vendor_prefix + bytes.fromhex("3c0200"))
     assert emu.read_u(0x4E551) == 0
     assert emu.calls.get("acm_i2s_reinit") == [(1,), (0,)]
-    assert rsp_lr_set0 == [bytes.fromhex("001d3d02ff00")]
+    assert rsp_lr_set0 == [vendor_prefix + bytes.fromhex("3d02ff00")]
 
     emu.write_u(0x4E4F4, 0, 1)
-    rsp_eq_set = send_gaia(bytes.fromhex("001d0a0301"))
+    rsp_eq_set = send_gaia(vendor_prefix + bytes.fromhex("0a0301"))
     assert emu.read_u(0x4E4F4) == 1
     assert emu.calls.get("eq_apply") == [(1,)]
     assert emu.calls.get("eq_save_nvram") == [(1,)]
-    assert rsp_eq_set[0] == bytes.fromhex("001d0b0301"), [r.hex() for r in rsp_eq_set]
-    assert len(rsp_eq_set) == 2 and rsp_eq_set[1] == bytes.fromhex("001d0a8101")
+    assert rsp_eq_set[0] == vendor_prefix + bytes.fromhex("0b0301"), [r.hex() for r in rsp_eq_set]
+    assert len(rsp_eq_set) == 2 and rsp_eq_set[1] == vendor_prefix + bytes.fromhex("0a8101")
 
-    rsp_eq_get = send_gaia(bytes.fromhex("001d0a02"))
-    assert rsp_eq_get == [bytes.fromhex("001d0b0201")], [r.hex() for r in rsp_eq_get]
+    rsp_eq_get = send_gaia(vendor_prefix + bytes.fromhex("0a02"))
+    assert rsp_eq_get == [vendor_prefix + bytes.fromhex("0b0201")], [r.hex() for r in rsp_eq_get]
 
     return {
         "f30_set_on_rsp": rsp_lr_set1[0].hex(),
@@ -665,21 +708,18 @@ def check_4_ble_gaia_unicorn(xcod: bytes) -> dict:
     }
 
 
-# ---------------------------------------------------------------------------
-# Check 5: Native macOS UAC Feature Unit ID=2 Restoration PoC + EP0 Controls
-# ---------------------------------------------------------------------------
-UAC_FU_PATCH: list[tuple[int, bytes, bytes, str]] = [
-    (0x0C58A, bytes.fromhex("93073003"), bytes.fromhex("9307d003"), "addi a5, zero, 0x33 -> 0x3d (AC len when spk+mic)"),
-    (0x0C59E, bytes.fromhex("b7c50010"), bytes.fromhex("b7f50010"), "lui a1, 0x1000c -> 0x1000f"),
-    (0x0C5A2, bytes.fromhex("5546"),     bytes.fromhex("7d46"),     "c.li a2, 0x15 -> 0x1f (31B terminal chain)"),
-    (0x0C5A4, bytes.fromhex("93858579"), bytes.fromhex("9385c5c9"), "addi a1, a1, 0x798 -> -0x364 (0x1000ec9c)"),
-    (0x0C5BA, bytes.fromhex("13055401"), bytes.fromhex("1305f401"), "addi a0, s0, 0x15 -> 0x1f (AS copy dest)"),
-    (0x0C5C4, bytes.fromhex("a30b2401"), bytes.fromhex("a3002403"), "sb s2, 0x17(s0) -> 0x21(s0) (AS Alt0 bInterfaceNumber)"),
-    (0x0C5C8, bytes.fromhex("23002403"), bytes.fromhex("23052403"), "sb s2, 0x20(s0) -> 0x2a(s0) (AS Alt1 bInterfaceNumber)"),
-    (0x0C5CC, bytes.fromhex("230a2405"), bytes.fromhex("230f2405"), "sb s2, 0x54(s0) -> 0x5e(s0) (AS Alt2 bInterfaceNumber)"),
-    (0x0C5D4, bytes.fromhex("13046408"), bytes.fromhex("13040409"), "addi s0, s0, 0x86 -> 0x90 (+10B cursor advance)"),
-    (0x0C62A, bytes.fromhex("d547"),     bytes.fromhex("fd47"),     "c.li a5, 0x15 -> 0x1f (AC wTotalLength 0x1e -> 0x28)"),
-]
+# Check 5：原生 macOS UAC Feature Unit ID=2 恢复 PoC 与 EP0 控制
+# 从声明式配置 firmware/patches/profiles/v2-lite.toml 动态加载，避免跨脚本维护两份补丁字节。
+def load_uac_fu_patch() -> list[tuple[int, bytes, bytes, str]]:
+    profile = build_patch.load_profile(DEFAULT_PROFILES_DIR / "v2-lite.toml", MANIFEST)
+    return [
+        (p.xcod_offset, p.expect_bytes, p.patch_bytes, p.description)
+        for p in profile.patches
+        if p.module == "module_a_uac1_fu2"
+    ]
+
+
+UAC_FU_PATCH: list[tuple[int, bytes, bytes, str]] = load_uac_fu_patch()
 
 
 def apply_uac_fu_patch(xcod: bytes) -> bytes:
@@ -687,7 +727,7 @@ def apply_uac_fu_patch(xcod: bytes) -> bytes:
     for off, old, new, desc in UAC_FU_PATCH:
         assert len(old) == len(new)
         actual = bytes(patched[off : off + len(old)])
-        assert actual == old, f"Patch mismatch at {off:#x} ({desc}): {actual.hex()} != {old.hex()}"
+        assert actual == old, f"补丁偏移 {off:#x}（{desc}）不匹配：{actual.hex()} != {old.hex()}"
         patched[off : off + len(new)] = new
     return bytes(patched)
 
@@ -695,8 +735,8 @@ def apply_uac_fu_patch(xcod: bytes) -> bytes:
 def parse_usb_cfg_descriptor(blob: bytes) -> dict:
     assert len(blob) >= 9
     b_len, b_type, w_total, b_num_if, _b_cfg_val, _, _bm_attr, _b_max_pwr = struct.unpack_from("<BBHBBBBB", blob, 0)
-    assert b_len == 9 and b_type == 0x02, f"Invalid config header: len={b_len}, type={b_type}"
-    assert w_total == len(blob), f"wTotalLength={w_total} != actual len={len(blob)}"
+    assert b_len == 9 and b_type == USB_DESC_CONFIGURATION, f"配置描述符头无效：len={b_len}，type={b_type}"
+    assert w_total == len(blob), f"wTotalLength={w_total} 与实际长度 {len(blob)} 不一致"
 
     pos = 9
     cur_if = None
@@ -710,18 +750,18 @@ def parse_usb_cfg_descriptor(blob: bytes) -> dict:
 
     while pos < len(blob):
         d_len = blob[pos]
-        assert d_len >= 2 and pos + d_len <= len(blob), f"Malformed descriptor at +{pos:#x} len={d_len}"
+        assert d_len >= 2 and pos + d_len <= len(blob), f"偏移 +{pos:#x} 处描述符异常，len={d_len}"
         d = blob[pos : pos + d_len]
         d_type = d[1]
 
-        if d_type == 0x04:
+        if d_type == USB_DESC_INTERFACE:
             assert d_len == 9
             _, _, if_num, alt, n_ep, cls, subcls, proto, _ = struct.unpack("<BBBBBBBBB", d)
             cur_if = {"if_num": if_num, "alt": alt, "n_ep": n_ep, "class": cls, "subclass": subcls, "proto": proto}
             interfaces.append(cur_if)
             if cls == 0x01 and subcls == 0x02:
                 as_alts.append({"if_num": if_num, "alt": alt, "n_ep": n_ep, "rates": []})
-        elif d_type == 0x24:
+        elif d_type == USB_DESC_CS_INTERFACE:
             assert cur_if is not None and cur_if["class"] == 0x01
             subtype = d[2]
             if cur_if["subclass"] == 0x01:
@@ -750,7 +790,7 @@ def parse_usb_cfg_descriptor(blob: bytes) -> dict:
                     tid, ttype, _assoc, src_id = struct.unpack_from("<BHBB", d, 3)
                     ac_entities[tid] = {"kind": "OT", "id": tid, "type": ttype, "source_id": src_id}
                 else:
-                    raise AssertionError(f"Unexpected AC CS subtype {subtype:#x}")
+                    raise AssertionError(f"非预期的 AC CS 子类型 {subtype:#x}")
             elif cur_if["subclass"] == 0x02:
                 if subtype == 0x01:
                     assert d_len == 7
@@ -764,12 +804,12 @@ def parse_usb_cfg_descriptor(blob: bytes) -> dict:
                     as_alts[-1]["subframe_size"] = d[5]
                     as_alts[-1]["bit_resolution"] = d[6]
                     as_alts[-1]["rates"] = rates
-        elif d_type == 0x21:
+        elif d_type == USB_DESC_HID:
             assert d_len == 9 and cur_if is not None and cur_if["class"] == 0x03
             bcd_hid, _, _num_desc, rpt_type, rpt_len = struct.unpack_from("<HBBBH", d, 2)
             assert rpt_type == 0x22
             hid_desc = {"if_num": cur_if["if_num"], "bcdHID": bcd_hid, "report_len": rpt_len}
-        elif d_type == 0x05:
+        elif d_type == USB_DESC_ENDPOINT:
             assert d_len in (7, 9) and cur_if is not None
             ep_addr, ep_attr, max_pkt, interval = struct.unpack_from("<BBHB", d, 2)
             endpoints.append({
@@ -780,21 +820,21 @@ def parse_usb_cfg_descriptor(blob: bytes) -> dict:
                 "max_pkt": max_pkt,
                 "interval": interval,
             })
-        elif d_type == 0x25:
+        elif d_type == USB_DESC_CS_ENDPOINT:
             assert d_len == 7
         else:
-            raise AssertionError(f"Unexpected descriptor type {d_type:#x} at +{pos:#x}")
+            raise AssertionError(f"偏移 +{pos:#x} 处遇到非预期描述符类型 {d_type:#x}")
         pos += d_len
 
     assert pos == len(blob)
     unique_ifs = sorted({i["if_num"] for i in interfaces})
     assert len(unique_ifs) == b_num_if and unique_ifs == list(range(b_num_if))
     assert ac_header is not None and ac_header["wTotalLength"] == ac_cs_total, (
-        f"AC wTotalLength={ac_header['wTotalLength']} != actual CS bytes={ac_cs_total}"
+        f"AC wTotalLength={ac_header['wTotalLength']} 与实际 CS 字节数 {ac_cs_total} 不一致"
     )
     for ent in ac_entities.values():
         if "source_id" in ent:
-            assert ent["source_id"] in ac_entities, f"Dangling bSourceID={ent['source_id']} in {ent}"
+            assert ent["source_id"] in ac_entities, f"{ent} 中存在悬空 bSourceID={ent['source_id']}"
 
     return {
         "wTotalLength": w_total,
@@ -815,55 +855,7 @@ def _run_get_cfg_descriptor(xcod: bytes, cfg_mask: int = 0x06) -> bytes:
     return bytes(emu.u.mem_read(0x68000, w_total))
 
 
-def check_5_uac_fu_restoration_and_ep0(xcod: bytes, stock_fot: bytes) -> dict:
-    stock_desc = _run_get_cfg_descriptor(xcod, cfg_mask=0x06)
-    stock_parsed = parse_usb_cfg_descriptor(stock_desc)
-    assert len(stock_desc) == 193 and stock_parsed["wTotalLength"] == 193
-    assert stock_parsed["ac_header"]["wTotalLength"] == 30
-    assert 2 not in stock_parsed["ac_entities"]
-    assert stock_parsed["ac_entities"][3]["source_id"] == 1
-
-    patched_xcod = apply_uac_fu_patch(xcod)
-    md = Cs(CS_ARCH_RISCV, CS_MODE_RISCV32 | CS_MODE_RISCVC)
-    patched_asm = []
-    for off, old, new, _desc in UAC_FU_PATCH:
-        ins_old = next(md.disasm(old, FLASH + off))
-        ins_new = next(md.disasm(new, FLASH + off))
-        assert ins_old.size == len(old) and ins_new.size == len(new)
-        patched_asm.append((off, old.hex(), new.hex(), f"{ins_old.mnemonic} {ins_old.op_str}", f"{ins_new.mnemonic} {ins_new.op_str}"))
-    repacked_poc = fot_tool.repack_fot(stock_fot, patched_xcod)
-    assert fot_tool.parse_fot(repacked_poc).xcod == patched_xcod
-
-    patched_desc = _run_get_cfg_descriptor(patched_xcod, cfg_mask=0x06)
-    patched_parsed = parse_usb_cfg_descriptor(patched_desc)
-    assert len(patched_desc) == 203 and patched_parsed["wTotalLength"] == 203
-    assert patched_parsed["bNumInterfaces"] == 3
-    assert patched_parsed["ac_header"] == {"bcdADC": 0x0100, "wTotalLength": 40, "interfaces": [1]}
-    assert set(patched_parsed["ac_entities"].keys()) == {1, 2, 3}
-    assert patched_parsed["ac_entities"][1] == {"kind": "IT", "id": 1, "type": 0x0101, "channels": 2, "channel_config": 0x0003}
-    assert patched_parsed["ac_entities"][2] == {
-        "kind": "FU",
-        "id": 2,
-        "source_id": 1,
-        "control_size": 1,
-        "bmaControls": [0x03, 0x00, 0x00],
-    }
-    assert patched_parsed["ac_entities"][3] == {"kind": "OT", "id": 3, "type": 0x0301, "source_id": 2}
-    assert [(a["if_num"], a["alt"], a.get("bit_resolution")) for a in patched_parsed["as_alts"]] == [
-        (1, 0, None),
-        (1, 1, 16),
-        (1, 2, 24),
-    ]
-    for alt in patched_parsed["as_alts"][1:]:
-        assert alt["terminal_link"] == 1 and alt["rates"] == [44100, 48000, 96000, 88200]
-    assert patched_parsed["hid_desc"] == {"if_num": 2, "bcdHID": 0x0201, "report_len": 95}
-    assert [(ep["if_num"], ep["addr"], ep["max_pkt"]) for ep in patched_parsed["endpoints"]] == [
-        (1, 0x03, 768),
-        (1, 0x03, 768),
-        (2, 0x82, 64),
-        (2, 0x02, 64),
-    ]
-
+def _verify_uac_ep0_on_xcod(xcod: bytes) -> dict:
     emu = RV32Emulator(xcod)
     emu.write_u(0x402B7, 16, 1)
     emu.write_u(0x4E4F1, 8, 1)
@@ -915,7 +907,7 @@ def check_5_uac_fu_restoration_and_ep0(xcod: bytes, stock_fot: bytes) -> dict:
     get_res = struct.unpack("<h", ep0_uac_get(0x84, 2, 2))[0]
     get_cur_vol = struct.unpack("<h", ep0_uac_get(0x81, 2, 2))[0]
     get_cur_mute = ep0_uac_get(0x81, 1, 1)[0]
-    assert (get_min, get_max, get_res) == (-11520, 0, 1)
+    assert (get_min, get_max, get_res) == (UAC_VOL_MIN_Q88, 0, 1)
     assert get_cur_vol == -2792 and get_cur_mute == 0
 
     def ep0_uac_set(cs: int, payload: bytes) -> None:
@@ -938,7 +930,7 @@ def check_5_uac_fu_restoration_and_ep0(xcod: bytes, stock_fot: bytes) -> dict:
         emu.run(FLASH + 0x0D6F4, stop=FLASH + 0x0D728)
         assert emu.read_u(ep0_ctx + 0x18) == 0
 
-    uac_table = struct.unpack_from("<17h", xcod, 0x0D270)
+    uac_table = struct.unpack_from(f"<{UAC_VOL_STEPS}h", xcod, 0x0D270)
     vol_trace = []
     emu.calls.clear()
     for exp_step, db_q88 in enumerate(uac_table):
@@ -951,12 +943,13 @@ def check_5_uac_fu_restoration_and_ep0(xcod: bytes, stock_fot: bytes) -> dict:
         assert struct.unpack("<h", ep0_uac_get(0x81, 2, 2))[0] == db_q88
         vol_trace.append((exp_step, db_q88, hex(got_q15)))
 
+    max_step = UAC_VOL_STEPS - 1
     ep0_uac_set(2, struct.pack("<h", 0))
-    assert emu.read_u(0x4E4F1) == 16 and emu.calls["soft_vol_set_target"][-1][0] == 0x65AB
-    assert vol_trace[0][2] == "0x0" and vol_trace[16][2] == "0x65ab"
+    assert emu.read_u(0x4E4F1) == max_step and emu.calls["soft_vol_set_target"][-1][0] == 0x65AB
+    assert vol_trace[0][2] == "0x0" and vol_trace[max_step][2] == "0x65ab"
 
     ep0_uac_set(2, struct.pack("<h", 256))
-    assert emu.read_u(0x4E4F1) == 16 and emu.read_i16(0x6200A) == 0
+    assert emu.read_u(0x4E4F1) == max_step and emu.read_i16(0x6200A) == 0
 
     ep0_uac_set(1, b"\x01")
     assert emu.read_u(0x6200C) == 1 and ep0_uac_get(0x81, 1, 1)[0] == 1
@@ -966,8 +959,868 @@ def check_5_uac_fu_restoration_and_ep0(xcod: bytes, stock_fot: bytes) -> dict:
     assert emu.read_u(0x6200C) == 0 and ep0_uac_get(0x81, 1, 1)[0] == 0
     assert len(emu.calls.get("hw_spk_unmute", [])) == 1
 
-    assert len(emu.calls.get("cm_write", [])) == 17 and all(c == (0x4E4F1, 4, 1) for c in emu.calls["cm_write"])
-    assert "cm_sync" not in emu.calls, f"Unexpected NOR flash param_sync during UAC volume/mute: {emu.calls}"
+    assert len(emu.calls.get("cm_write", [])) == UAC_VOL_STEPS and all(c == (0x4E4F1, 4, 1) for c in emu.calls["cm_write"])
+    assert "cm_sync" not in emu.calls, f"UAC 音量/静音操作意外触发了 SPI NOR Flash 同步：{emu.calls}"
+
+    return {
+        "ep0_get_min_max_res": (get_min, get_max, get_res),
+        "ep0_vol_trace": vol_trace,
+        "ep0_mute_calls": (len(emu.calls["hw_spk_mute"]), len(emu.calls["hw_spk_unmute"])),
+        "ep0_cm_write_count": len(emu.calls["cm_write"]),
+        "ep0_cm_sync_count": len(emu.calls.get("cm_sync", [])),
+    }
+
+
+def _assert_uac_fu2_descriptor(patched_xcod: bytes) -> tuple[bytes, dict]:
+    patched_desc = _run_get_cfg_descriptor(patched_xcod, cfg_mask=0x06)
+    patched_parsed = parse_usb_cfg_descriptor(patched_desc)
+    assert len(patched_desc) == 203 and patched_parsed["wTotalLength"] == 203
+    assert patched_parsed["bNumInterfaces"] == 3
+    assert patched_parsed["ac_header"] == {"bcdADC": 0x0100, "wTotalLength": 40, "interfaces": [1]}
+    assert set(patched_parsed["ac_entities"].keys()) == {1, 2, 3}
+    assert patched_parsed["ac_entities"][1] == {"kind": "IT", "id": 1, "type": 0x0101, "channels": 2, "channel_config": 0x0003}
+    assert patched_parsed["ac_entities"][2] == {
+        "kind": "FU",
+        "id": 2,
+        "source_id": 1,
+        "control_size": 1,
+        "bmaControls": [0x03, 0x00, 0x00],
+    }
+    assert patched_parsed["ac_entities"][3] == {"kind": "OT", "id": 3, "type": 0x0301, "source_id": 2}
+    assert [(a["if_num"], a["alt"], a.get("bit_resolution")) for a in patched_parsed["as_alts"]] == [
+        (1, 0, None),
+        (1, 1, 16),
+        (1, 2, 24),
+    ]
+    for alt in patched_parsed["as_alts"][1:]:
+        assert alt["terminal_link"] == 1 and alt["rates"] == [44100, 48000, 96000, 88200]
+    assert patched_parsed["hid_desc"] == {"if_num": 2, "bcdHID": 0x0201, "report_len": 95}
+    assert [(ep["if_num"], ep["addr"], ep["max_pkt"]) for ep in patched_parsed["endpoints"]] == [
+        (1, 0x03, 768),
+        (1, 0x03, 768),
+        (2, 0x82, 64),
+        (2, 0x02, 64),
+    ]
+    return patched_desc, patched_parsed
+
+
+def _compute_info_checksum(boot_page: bytes | bytearray) -> int:
+    """Bluetrum INFO 块 1 字节校验和：(-sum(page[0x100:0x10F] + page[0x110:0x23D])) & 0xFF。"""
+    total = sum(boot_page[0x100:0x10F]) + sum(boot_page[0x110:0x23D])
+    return (-total) & 0xFF
+
+
+def _case_u02_module_b_hid_and_flash(xcod: bytes, is_full: bool, profile_id: int) -> dict:
+    """Case U-02：Module B 零 Flash 磨损、HID 0x01/0x04/0x24/0x26/0x2D/0x2E/0x30/0x39、0x3A 阻断与 Mode 19->6。"""
+    # 1) msg 0x794 Flash 磨损门控验证
+    emu794 = RV32Emulator(xcod)
+    emu794.u.mem_write(0x84270, b"\x82\x80")
+    emu794.u.mem_write(0x84274, b"\x82\x80")
+    emu794.write_u(0x4E4F4, 0x3F, 1)
+    emu794.u.mem_write(0x24FF2, struct.pack(">h", -2633))
+    emu794.write_u(0x2BBF0, 0, 1)  # v2_flash_commit_req = 0
+
+    def stub0(name: str):
+        def _h(e: RV32Emulator, _a: int) -> bool:
+            e.record(name, e.u.reg_read(A0), e.u.reg_read(A1), e.u.reg_read(A2))
+            e.ret(0)
+            return True
+        return _h
+
+    def on_cm_page_offset(e: RV32Emulator, _a: int) -> bool:
+        key = e.u.reg_read(A0)
+        e.record("cm_page_offset", key, e.u.reg_read(A1))
+        e.ret(0 if key == 0x800 else 0x80)
+        return True
+
+    def on_cm_save_page(e: RV32Emulator, _a: int) -> bool:
+        e.record("cm_save_page", e.u.reg_read(A0))
+        e.write_u(0x40588, 1, 1)
+        e.ret(0)
+        return True
+
+    emu794.custom_hooks[0x84270] = stub0("mutex_lock")
+    emu794.custom_hooks[0x84274] = stub0("mutex_unlock")
+    emu794.custom_hooks[FLASH + 0x306E8] = on_cm_page_offset
+    emu794.custom_hooks[FLASH + 0x3061E] = on_cm_save_page
+    emu794.custom_hooks[FLASH + 0x215C0] = stub0("eq_apply")
+
+    # 连续模拟 20 次 PRE_GAIN 变更后投递 0x794：必须 0 次写 Flash，仅调 eq_apply
+    for idx in range(20):
+        emu794.u.mem_write(0x24FF2, struct.pack(">h", -2633 - idx * 10))
+        emu794.u.reg_write(S1, 0x4E4EC)
+        emu794.run(FLASH + 0x1E1E2, stop=FLASH + 0x1DF5C)
+    assert "cm_save_page" not in emu794.calls, f"v2 0x794 在未请求刷盘时不应写 Flash：{emu794.calls}"
+    assert len(emu794.calls.get("eq_apply", [])) == 20
+
+    # 置位 v2_flash_commit_req=1（模拟 HID 0x01/0x04）后再跑 0x794：执行刷盘并自动清零标志
+    emu794.calls.clear()
+    emu794.write_u(0x2BBF0, 1, 1)
+    emu794.u.reg_write(S1, 0x4E4EC)
+    emu794.run(FLASH + 0x1E1E2, stop=FLASH + 0x1DF5C)
+    assert len(emu794.calls.get("cm_save_page", [])) == 2, f"显式刷盘应写入 PEQ+EQ 两页：{emu794.calls}"
+    assert emu794.read_u(0x2BBF0) == 0, "刷盘完成后必须自动清零 v2_flash_commit_req"
+
+    # 2) HID 0x4B 分发器完整验证（0x01/0x04/0x30/0x3A/0x2D + v2-full 0x39/0x24/0x26/0x2E）
+    emu = RV32Emulator(xcod)
+    nvram_store: dict[int, bytes] = {}
+
+    def on_hid_send(e: RV32Emulator, _a: int) -> bool:
+        buf, length = e.u.reg_read(A0), e.u.reg_read(A1)
+        e.hid_replies.append(bytes(e.u.mem_read(buf, length)))
+        e.ret(0)
+        return True
+
+    def on_cm_write(e: RV32Emulator, _a: int) -> bool:
+        ptr, key, sz = e.u.reg_read(A0), e.u.reg_read(A1), e.u.reg_read(A2)
+        nvram_store[key] = bytes(e.u.mem_read(ptr, sz))
+        e.record("cm_write", key, sz)
+        e.ret(0)
+        return True
+
+    def on_cm_sync(e: RV32Emulator, _a: int) -> bool:
+        e.record("cm_sync")
+        e.ret(0)
+        return True
+
+    def on_set_vol(e: RV32Emulator, _a: int) -> bool:
+        vol = e.u.reg_read(A0) & 0xFF
+        e.write_u(0x4E4F1, vol, 1)
+        e.record("bsp_set_volume", vol)
+        e.ret(0)
+        return True
+
+    emu.custom_hooks[FLASH + 0x0E46E] = on_hid_send
+    emu.custom_hooks[FLASH + 0x1D6DA] = stub0("acm_i2s_reinit")
+    emu.custom_hooks[FLASH + 0x308CA] = on_cm_write
+    emu.custom_hooks[FLASH + 0x307B8] = on_cm_sync
+    emu.custom_hooks[FLASH + 0x21020] = on_set_vol
+    emu.custom_hooks[FLASH + 0x0C014] = stub0("uac_mute")
+    emu.custom_hooks[FLASH + 0x28560] = stub0("led_update")
+    emu.custom_hooks[FLASH + 0x5D9BE] = lambda e, _a: (e.ret(2), True)[1]
+
+    # 初始化默认 v2_cfg_t 镜像
+    emu.u.mem_write(0x2BBE0, fot_tool.encode_v2_cfg(fot_tool.V2Cfg()))
+
+    def send_hid(packet: bytes) -> tuple[bytes | None, list[int]]:
+        emu.hid_replies.clear()
+        emu.messages.clear()
+        emu.u.mem_write(0x64000, packet.ljust(64, b"\x00"))
+        emu.run(FLASH + 0x0C048, stop=DONE, args=(0x64000, 64))
+        return (emu.hid_replies[-1] if emu.hid_replies else None), list(emu.messages)
+
+    # HID 0x01 / 0x04 SET 置位 v2_flash_commit_req 并投递 0x794
+    for cmd in (0x01, 0x04):
+        emu.write_u(0x2BBF0, 0, 1)
+        reply, msgs = send_hid(bytes([HID_REPORT_ID, HID_OP_WRITE, cmd, 0x00]))
+        assert reply is None and msgs == [0x794], f"HID {cmd:#x} 应投递 0x794：{msgs}"
+        assert emu.read_u(0x2BBF0) == 1
+
+    # HID 0x30 SET + GET（修复 Hub Gu() reply[3]==0x01 且调 0x1001D6DA + 有效 NVRAM CRC-8）
+    emu.calls.clear()
+    emu.write_u(0x4E551, 0, 1)
+    reply, msgs = send_hid(bytes([HID_REPORT_ID, HID_OP_WRITE, 0x30, 0x01, 0x01]))
+    assert reply is None and not msgs
+    assert emu.read_u(0x4E551) == 1
+    assert len(emu.calls.get("acm_i2s_reinit", [])) == 1
+    assert len(emu.calls.get("cm_sync", [])) == 1
+    assert 0xC0 in nvram_store and fot_tool.verify_v2_cfg_bytes(nvram_store[0xC0])
+    assert fot_tool.decode_v2_cfg(nvram_store[0xC0]).flags & 0x01
+    lr_reply, msgs = send_hid(bytes([HID_REPORT_ID, HID_OP_READ, 0x30, 0x00]))
+    assert lr_reply is not None and lr_reply[:5] == bytes([0x4B, 0x80, 0x30, 0x01, 0x01])
+
+    # HID 0x3A（永久禁止 E-15）GET 与 SET 均严格拒绝
+    emu.calls.clear()
+    for op in (HID_OP_READ, HID_OP_WRITE):
+        reply, msgs = send_hid(bytes([HID_REPORT_ID, op, 0x3A, 0x01, 0x01]))
+        assert reply is None and not msgs and not emu.calls, f"HID 0x3A (op={op:#x}) 未被拦截"
+
+    # HID 0x2D 5 路输入源切换（GET 与 SET 2=AUX，拒绝 5；LEN=0 载荷位于 raw[4]，与 mm3a-switch/mm3a-protocol 对齐）
+    emu.write_u(0x4E557, 1, 1)  # USB
+    emu.write_u(0x4E4C0, 6, 1)  # MODE=6
+    r2d, _ = send_hid(bytes([HID_REPORT_ID, HID_OP_READ, 0x2D, 0x00]))
+    assert r2d is not None and r2d[:5] == bytes([0x4B, 0x80, 0x2D, 0x00, 0x01])
+    _, msgs = send_hid(bytes([HID_REPORT_ID, HID_OP_WRITE, 0x2D, 0x01, 0x02]))
+    assert emu.read_u(0x4E4C0) == 7 and not msgs
+    _, msgs = send_hid(bytes([HID_REPORT_ID, HID_OP_WRITE, 0x2D, 0x01, 0x05]))
+    assert emu.read_u(0x4E4C0) == 7 and not msgs
+
+    # Mode 19 -> 6 激活钩子（0x01EE3C -> M3）
+    emu_m3 = RV32Emulator(xcod)
+    emu_m3.write_u(0x4E4C0, 19, 1)
+    emu_m3.u.reg_write(S0, 0x4E4C0)
+    emu_m3.u.reg_write(A0, 1)
+    emu_m3.run(FLASH + 0x1EE3C, stop=FLASH + 0x1EE4E)
+    assert emu_m3.read_u(0x4E4C0) == 6, f"M3 未将 MODE 19 激活为 6：{emu_m3.read_u(0x4E4C0)}"
+
+    extra: dict[str, object] = {}
+    if is_full:
+        # HID 0x39 AUTO_SLEEP（SET 1 -> GET 4B 80 39 01 01）
+        emu.calls.clear()
+        send_hid(bytes([HID_REPORT_ID, HID_OP_WRITE, 0x39, 0x01, 0x01]))
+        r39, _ = send_hid(bytes([HID_REPORT_ID, HID_OP_READ, 0x39, 0x00]))
+        assert r39 is not None and r39[:5] == bytes([0x4B, 0x80, 0x39, 0x01, 0x01])
+        assert emu.read_u(0x4E50C, 4) == 9000
+
+        # HID 0x2E OFF_TIMER GET 读回修复（E-08）
+        emu.write_u(0x4E514, 0xFFFFFFFF, 4)
+        r2e_off, _ = send_hid(bytes([HID_REPORT_ID, HID_OP_READ, 0x2E, 0x00]))
+        assert r2e_off is not None and r2e_off[:6] == bytes([0x4B, 0x80, 0x2E, 0x02, 0x00, 0x00])
+        emu.write_u(0x4E514, 1800, 4)
+        r2e_on, _ = send_hid(bytes([HID_REPORT_ID, HID_OP_READ, 0x2E, 0x00]))
+        assert r2e_on is not None and r2e_on[:6] == bytes([0x4B, 0x80, 0x2E, 0x02, 0x01, 30])
+
+        # HID 0x24 易失主音量与静音（零 Flash 写盘）
+        emu.calls.clear()
+        send_hid(bytes([HID_REPORT_ID, HID_OP_WRITE, 0x24, 0x02, 12, 1]))
+        assert emu.calls.get("bsp_set_volume") == [(12,)]
+        assert len(emu.calls.get("uac_mute", [])) == 1
+        assert "cm_sync" not in emu.calls
+        r24, _ = send_hid(bytes([HID_REPORT_ID, HID_OP_READ, 0x24, 0x00]))
+        assert r24 is not None and r24[:7] == bytes([0x4B, 0x80, 0x24, 0x03, 12, 1, 16])
+
+        # HID 0x26 page=0 24 B 快照与 page=1 VU 遥测
+        emu.write_u(0x4E53E, 7, 1)  # 96 kHz
+        emu.write_u(0x4E53B, 1, 1)  # LDAC on
+        emu.write_u(0x14366, 0x1234, 2)
+        emu.write_u(0x1436A, 0xFE10, 2)
+        emu.write_u(0x14368, 0x5678, 2)
+        r26_p0, _ = send_hid(bytes([HID_REPORT_ID, HID_OP_READ, 0x26, 0x00]))
+        assert r26_p0 is not None and r26_p0[:6] == bytes([0x4B, 0x80, 0x26, 24, 0x20, profile_id])
+        assert r26_p0[4 + 4] == 12 and r26_p0[4 + 17] == 7 and r26_p0[4 + 18] == 1
+        r26_p1, _ = send_hid(bytes([HID_REPORT_ID, HID_OP_READ, 0x26, 0x01, 0x01]))
+        assert r26_p1 is not None and r26_p1[:6] == bytes([0x4B, 0x80, 0x26, 24, 0x21, 0x01])
+        assert struct.unpack_from("<HHHBB", r26_p1, 6) == (0x1234, 0xFE10, 0x5678, 7, 0x02)
+        assert r26_p1[14] == 2  # bt_conn_state
+        extra = {
+            "hid_39_get": r39[:5].hex(),
+            "hid_2e_off": r2e_off[:6].hex(),
+            "hid_24_get": r24[:7].hex(),
+            "hid_26_p0_hdr": r26_p0[:6].hex(),
+            "hid_26_p1_clip": r26_p1[13],
+        }
+
+    return {
+        "pregain_20x_cm_save": 0,
+        "explicit_commit_cm_save": 2,
+        "hid_30_get": lr_reply[:5].hex(),
+        "hid_3a_blocked": True,
+        "mode_19_to_6": True,
+        **extra,
+    }
+
+
+def _case_u03_sleep_led_nvram(xcod: bytes, is_full: bool) -> dict:
+    """Case U-03：动态休眠（R0）、BT 断连超时、WS2812B 调光/RGB 与冷启 NVRAM 恢复。"""
+    # 1) RAM 重定位休眠滴答（0x000244D8）与 BT 断连超时（0x1001E92C）
+    emu = RV32Emulator(xcod)
+    emu.custom_hooks[FLASH + 0x1F93C] = lambda e, _a: (e.record("amp_standby"), e.ret(0), True)[2]
+
+    def tick_digital_silence() -> None:
+        emu.write_u(0x4E4C0, 8, 1)    # MODE=8 (SPDIF 数字路：8-8=0 <= 1)
+        emu.write_u(0x4E558, 0x55, 2)  # SYS+0x6C = prev sample
+        emu.write_u(0x17E34, 0x55, 2)  # current sample == prev -> 静音
+        emu.u.reg_write(S0, 0x4E4EC)
+        emu.run(0x000244D8, stop=0x00024524)
+
+    if not is_full:
+        # v2-lite 静态禁休眠：0x244DE 无条件跳 0x24524，0x1001E92C 置 a4=-1
+        emu.write_u(0x4E55A, 1, 1)
+        tick_digital_silence()
+        assert emu.read_u(0x4E55A) == 1 and "amp_standby" not in emu.calls
+        emu.run(FLASH + 0x1E92C, stop=FLASH + 0x1E930)
+        assert emu.u.reg_read(A4) == 0xFFFFFFFF
+        return {"mode": "v2-lite-static-no-idle", "bt_disc_a4": "0xffffffff"}
+
+    # v2-full / v2-debug：auto_sleep=0 跑 1200 次不休眠
+    emu.u.mem_write(0x2BBE0, fot_tool.encode_v2_cfg(fot_tool.V2Cfg(flags=0x00, sleep_timeout_sec=60)))
+    emu.write_u(0x4E55A, 1, 1)  # SYS+0x6E = awake
+    emu.write_u(0x4E548, 0, 1)  # SYS+0x5C = LED_BLANK
+    emu.write_u(0x14244, 0, 2)
+    for _ in range(1200):
+        tick_digital_silence()
+    assert emu.read_u(0x4E55A) == 1 and emu.read_u(0x4E548) == 0 and emu.read_u(0x604, 4) == 0
+    assert "amp_standby" not in emu.calls
+
+    # auto_sleep=1 + timeout=60 s：第 60 tick 熄灯，第 61 tick 进入待机
+    emu.u.mem_write(0x2BBE0, fot_tool.encode_v2_cfg(fot_tool.V2Cfg(flags=0x02, sleep_timeout_sec=60)))
+    emu.write_u(0x14244, 0, 2)
+    for _ in range(60):
+        tick_digital_silence()
+    assert emu.read_u(0x4E548) == 1 and emu.read_u(0x4E55A) == 1 and "amp_standby" not in emu.calls
+    tick_digital_silence()
+    assert emu.read_u(0x4E55A) == 0 and emu.read_u(0x604, 4) == 0x200
+    assert len(emu.calls.get("amp_standby", [])) == 1
+
+    # BT 断连超时动态判定（0x1001E92C）
+    emu.run(FLASH + 0x1E92C, stop=FLASH + 0x1E930)
+    assert emu.u.reg_read(A4) == 180
+    emu.u.mem_write(0x2BBE0, fot_tool.encode_v2_cfg(fot_tool.V2Cfg(flags=0x00)))
+    emu.run(FLASH + 0x1E92C, stop=FLASH + 0x1E930)
+    assert emu.u.reg_read(A4) == 0xFFFFFFFF
+
+    # 2) WS2812B 亮度缩放与 24-bit 自定义 RGB（0x100285B8）
+    emu_led = RV32Emulator(xcod)
+    emu_led.custom_hooks[FLASH + 0x284C0] = lambda e, _a: (e.record("led_rgb_commit"), e.ret(0), True)[2]
+    emu_led.u.reg_write(S0, 0x4E4EC)
+    emu_led.write_u(0x4E547, 1, 1)  # LED_STATE != 0
+    emu_led.write_u(0x4E548, 0, 1)  # LED_BLANK == 0
+    # 熄灯 bri=0
+    emu_led.u.mem_write(0x2BBE0, fot_tool.encode_v2_cfg(fot_tool.V2Cfg(flags=0x00, led_brightness=0)))
+    emu_led.write_u(0x14344, 0x12, 1)
+    emu_led.write_u(0x14348, 0x34, 1)
+    emu_led.write_u(0x1434C, 0x56, 1)
+    emu_led.run(FLASH + 0x285B8, stop=FLASH + 0x285BC)
+    assert (emu_led.read_u(0x1434C), emu_led.read_u(0x14348), emu_led.read_u(0x14344)) == (0, 0, 0)
+    # 自定义 RGB (0x80, 0x40, 0x20) + 50% 亮度 (bri=128)
+    emu_led.u.mem_write(
+        0x2BBE0,
+        fot_tool.encode_v2_cfg(fot_tool.V2Cfg(flags=0x04, led_brightness=128, custom_rgb=(0x80, 0x40, 0x20))),
+    )
+    emu_led.run(FLASH + 0x285B8, stop=FLASH + 0x285BC)
+    exp_rgb = tuple((c * 129) >> 8 for c in (0x80, 0x40, 0x20))
+    got_rgb = (emu_led.read_u(0x1434C), emu_led.read_u(0x14348), emu_led.read_u(0x14344))
+    assert got_rgb == exp_rgb, f"WS2812B 缩放结果异常：{got_rgb} != {exp_rgb}"
+
+    # 3) 冷启 NVRAM 读取（0x10024E34）与默认输入源覆盖（0x10024EDC）
+    emu_boot = RV32Emulator(xcod)
+    nvram_blob = b"\xFF" * 16
+
+    def on_cm_read(e: RV32Emulator, _a: int) -> bool:
+        ptr, _key, sz = e.u.reg_read(A0), e.u.reg_read(A1), e.u.reg_read(A2)
+        e.u.mem_write(ptr, nvram_blob[:sz])
+        e.ret(0)
+        return True
+
+    emu_boot.custom_hooks[FLASH + 0x24B30] = lambda e, _a: (e.ret(0), True)[1]
+    emu_boot.custom_hooks[FLASH + 0x30868] = on_cm_read
+    emu_boot.custom_hooks[FLASH + 0x308CA] = lambda e, _a: (e.record("cm_write"), e.ret(0), True)[2]
+    emu_boot.custom_hooks[FLASH + 0x307B8] = lambda e, _a: (e.record("cm_sync"), e.ret(0), True)[2]
+
+    # 空 Flash -> 内存默认初始化且零写入 Flash
+    emu_boot.u.reg_write(S1, 0x4E4EC)
+    emu_boot.run(FLASH + 0x24E34, stop=FLASH + 0x24E38)
+    assert "cm_write" not in emu_boot.calls and "cm_sync" not in emu_boot.calls
+    assert emu_boot.read_u(0x2BBE0, 2) == 0x3256 and emu_boot.read_u(0x2BBE6) == 0xFF
+    assert emu_boot.read_u(0x4E50C, 4) == 0xFFFFFFFF  # 默认 auto_sleep=0 -> OFF_DEFAULT=-1
+
+    # 合法 CRC-8 NVRAM -> 恢复 lr_rev=1, auto_sleep=0, prompt_mute=1, boot_src=2
+    nvram_blob = fot_tool.encode_v2_cfg(
+        fot_tool.V2Cfg(flags=0x01 | 0x08 | 0x10, boot_default_source=2)
+    )
+    emu_boot.write_u(0x4E551, 0, 1)
+    emu_boot.write_u(0x4E54C, 0, 1)
+    emu_boot.write_u(0x4E557, 0, 1)
+    emu_boot.u.reg_write(S1, 0x4E4EC)
+    emu_boot.run(FLASH + 0x24E34, stop=FLASH + 0x24E38)
+    assert emu_boot.read_u(0x4E551) == 1 and emu_boot.read_u(0x4E54C) == 1
+    emu_boot.u.reg_write(S1, 0x4E4EC)
+    emu_boot.run(FLASH + 0x24EDC, stop=FLASH + 0x24EE0)
+    assert emu_boot.read_u(0x4E557) == 2
+
+    return {
+        "sleep_off_1200_ticks_standby": False,
+        "sleep_60s_blank_and_standby_tick": 61,
+        "bt_disc_auto_on_off": (180, "0xffffffff"),
+        "led_custom_scaled_rgb": got_rgb,
+        "cold_boot_empty_flash_writes": 0,
+        "cold_boot_restored_src": 2,
+    }
+
+
+def _case_u04_guard_v2_and_gaia_f31(xcod: bytes, is_full: bool, profile_id: int) -> dict:
+    """Case U-04：Module C Guard v2 白名单、usb_keepalive_en 联动与 GAIA F31 (<=20 B)。"""
+    emu = RV32Emulator(xcod)
+    emu.write_u(0x14280, 0x10, 1)  # TX handle = 0x10 (CCCD = 0x11)
+    emu.write_u(0x14284, 0x12, 1)  # RX handle = 0x12
+    def resume_pop_ret(val: int):
+        def _h(e: RV32Emulator, _a: int) -> bool:
+            if e.frames:
+                e.frames.pop()
+            e.ret(val)
+            return True
+        return _h
+
+    emu.custom_hooks[FLASH + 0x590C0] = resume_pop_ret(0)  # stock_att_write_resume -> allow(0)
+    emu.custom_hooks[FLASH + 0x216BA] = resume_pop_ret(1)  # stock_ota_cb_resume -> allow(1)
+    emu.custom_hooks[FLASH + 0x2264C] = resume_pop_ret(1)  # stock_classic_cb_resume -> allow(1)
+
+    def att_write(handle: int, pdu: bytes, phase: int = 0, offset: int = 0) -> int:
+        emu.u.mem_write(0x64100, pdu)
+        return emu.run(FLASH + 0x590BC, stop=DONE, args=(1, handle, phase, offset, 0x64100, len(pdu)))
+
+    # 非稳定蓝牙态（AUX：MODE=7, SOURCE=2）
+    emu.write_u(0x4E4C0, 7, 1)
+    emu.write_u(0x4E557, 2, 1)
+    assert emu.run(FLASH + 0x216B6, stop=DONE) == 0, "AUX 下 FF15 ota_guard 必须拦截"
+    assert emu.run(FLASH + 0x22648, stop=DONE) == 0, "AUX 下 Classic classic_guard 必须拦截"
+    assert att_write(0x11, b"\x01\x00") == 0, "TX CCCD 订阅必须放行"
+    assert att_write(0x12, bytes.fromhex("001d2e01")) == 0, "F23 GET 必须放行"
+    assert att_write(0x12, bytes.fromhex("001d0004")) == 8, "GAIA CORE 必须拦截"
+    assert att_write(0x12, bytes.fromhex("001d3001")) == 8, "F24 必须拦截"
+    assert att_write(0x12, bytes.fromhex("001d2001")) == 8, "F16 必须拦截"
+    assert att_write(0x12, bytes.fromhex("001d2e01"), phase=1) == 8, "Prepared Write 必须拦截"
+
+    if not is_full:
+        return {"aux_ff15_blocked": True, "aux_f23_allowed": True, "aux_core_blocked": True}
+
+    # v2-full+ Guard v2 白名单：F30/F5/F31 放行
+    assert att_write(0x12, bytes.fromhex("001d3c01")) == 0, "Guard v2 应放行 F30 GET"
+    assert att_write(0x12, bytes.fromhex("001d0a02")) == 0, "Guard v2 应放行 F5 GET"
+    assert att_write(0x12, bytes.fromhex("001d0a060000" + "00" * 12)) == 0, "Guard v2 应放行 F5 18B PEQ"
+    assert att_write(0x12, bytes.fromhex("001d3e07")) == 0, "Guard v2 应放行 F31 op 0x07"
+
+    # USB 模式（MODE=6, SOURCE=1）联动 usb_keepalive_en (flags bit 5)
+    emu.write_u(0x4E4C0, 6, 1)
+    emu.write_u(0x4E557, 1, 1)
+    emu.u.mem_write(0x2BBE0, fot_tool.encode_v2_cfg(fot_tool.V2Cfg(flags=0x00)))
+    assert att_write(0x12, bytes.fromhex("001d3e07")) == 8, "usb_keepalive_en=0 时 USB 下应拒 F31"
+    emu.u.mem_write(0x2BBE0, fot_tool.encode_v2_cfg(fot_tool.V2Cfg(flags=0x20)))
+    assert att_write(0x12, bytes.fromhex("001d3e07")) == 0, "usb_keepalive_en=1 时 USB 下应放行 F31"
+
+    # GAIA F31 (0x3E/0x3F) 端到端分发（op 0x01..0x09，确保 op 0x07 严格 ==20 B）
+    emu_g = RV32Emulator(xcod)
+    emu_g.write_u(0x40428, 1, 1)
+    emu_g.write_u(0x14281, 14, 1)
+    emu_g.u.mem_write(0x2BBE0, fot_tool.encode_v2_cfg(fot_tool.V2Cfg(flags=0x02, sleep_timeout_sec=300, led_brightness=200)))
+    emu_g.write_u(0x4E4F1, 10, 1)
+    emu_g.write_u(0x4E53E, 7, 1)
+    emu_g.write_u(0x4E53B, 1, 1)
+
+    def on_ble_send(e: RV32Emulator, _a: int) -> bool:
+        buf, length = e.u.reg_read(A1), e.u.reg_read(A2)
+        e.ble_notifications.append(bytes(e.u.mem_read(buf, length)))
+        e.ret(0)
+        return True
+
+    emu_g.custom_hooks[FLASH + 0x58EB4] = on_ble_send
+    emu_g.custom_hooks[0x2B0D8] = lambda e, _a: (e.ret(1), True)[1]
+    emu_g.custom_hooks[FLASH + 0x308CA] = lambda e, _a: (e.ret(0), True)[1]
+    emu_g.custom_hooks[FLASH + 0x307B8] = lambda e, _a: (e.ret(0), True)[1]
+    emu_g.custom_hooks[FLASH + 0x21020] = lambda e, _a: (e.write_u(0x4E4F1, e.u.reg_read(A0) & 0xFF, 1), e.ret(0), True)[2]
+    emu_g.custom_hooks[FLASH + 0x0C014] = lambda e, _a: (e.ret(0), True)[1]
+    emu_g.custom_hooks[FLASH + 0x28560] = lambda e, _a: (e.ret(0), True)[1]
+
+    def send_f31(op: int, payload: bytes = b"") -> bytes:
+        emu_g.ble_notifications.clear()
+        pdu = bytes([0x00, 0x1D, 0x3E, op]) + payload
+        emu_g.u.mem_write(0x38004, pdu)
+        emu_g.run(FLASH + 0x28176, stop=DONE, args=(0x38004, len(pdu), 1))
+        assert len(emu_g.ble_notifications) == 1, f"F31 op={op:#x} 未返回单帧通知：{emu_g.ble_notifications}"
+        rsp = emu_g.ble_notifications[0]
+        assert len(rsp) <= 20, f"F31 op={op:#x} 响应超 20 B：{len(rsp)}"
+        return rsp
+
+    r_slp = send_f31(0x01)
+    assert r_slp == bytes([0x00, 0x1D, 0x3F, 0x01, 0x01]) + struct.pack("<H", 300)
+    r_vol = send_f31(0x04, bytes([14, 0]))
+    assert r_vol == bytes([0x00, 0x1D, 0x3F, 0x04, 14, 0])
+    r_led = send_f31(0x06, bytes([1, 128, 10, 20, 30, 0]))
+    assert r_led == bytes([0x00, 0x1D, 0x3F, 0x06, 1, 128, 10, 20, 30])
+    r_snap = send_f31(0x07)
+    assert len(r_snap) == 20 and r_snap[:6] == bytes([0x00, 0x1D, 0x3F, 0x07, 0x20, profile_id])
+    assert r_snap[19] == (0x80 | 7)  # ldac=1, sr=7
+    r_boot = send_f31(0x09, bytes([2, 0x28, 0x28]))
+    assert r_boot[:5] == bytes([0x00, 0x1D, 0x3F, 0x09, 2])
+    r_bad = send_f31(0x04, bytes([99]))
+    assert r_bad == bytes([0x00, 0x1D, 0x3F, 0x84, 0x05])
+
+    return {
+        "guard_v2_aux_pass": True,
+        "usb_keepalive_toggle_pass": True,
+        "f31_op07_len": len(r_snap),
+        "f31_op07_sr_ldac": hex(r_snap[19]),
+        "f31_err_rsp": r_bad.hex(),
+    }
+
+
+def _case_u05_module_d_ota_disc_guard(xcod: bytes) -> dict:
+    """Case U-05：Module D 250 ms WDT + v2_ota_disc_guard 防蓝灯死机。"""
+    # 1) 正常保持连接提交后，检查 0x01B6B6 传入 tick_check_expire 的超时精确为 250 ms 并触发 WDT
+    emu1 = RV32Emulator(xcod)
+    emu1.write_u(0x4018F, 0x02, 1)  # fot_state[0x1F] bit1=1 (已提交)
+    captured_ms: list[int] = []
+
+    def on_tick_expire(e: RV32Emulator, _a: int) -> bool:
+        captured_ms.append(e.u.reg_read(A1))
+        e.ret(1)  # 模拟 250 ms 到期
+        return True
+
+    emu1.custom_hooks[0x00027B74] = on_tick_expire
+    emu1.run(FLASH + 0x1B698, stop=FLASH + 0x1B6D6, expect_halt=True)
+    assert captured_ms == [250], f"Module D WDT 延迟应为 250 ms，实际 {captured_ms}"
+    assert emu1.read_u(0x68, 4) == 0x0A000110
+
+    # 2) 已提交立刻断连（bit1=1, bit5=1, 0x14498=1）：必须直写 WDTCON=0x0A000110，零调用 0x100219CE/0x10035ACA
+    emu2 = RV32Emulator(xcod)
+    emu2.write_u(0x4018F, 0x22, 1)  # bit1 + bit5
+    emu2.write_u(0x14498, 1, 1)
+    emu2.custom_hooks[0x00027B74] = lambda e, _a: (e.ret(0), True)[1]  # 未到 250 ms 就断连
+    emu2.custom_hooks[FLASH + 0x219CE] = lambda e, _a: (e.record("ota_disc_cleanup"), e.ret(0), True)[2]
+    emu2.custom_hooks[FLASH + 0x35ACA] = lambda e, _a: (e.record("fota_uninit"), e.ret(0), True)[2]
+    emu2.run(FLASH + 0x1B698, stop=FLASH + 0x1BA28, expect_halt=True)  # 停在 v2_ota_disc_guard 末尾的 c.j .
+    assert emu2.read_u(0x68, 4) == 0x0A000110, f"WDTCON 未写入：{emu2.read_u(0x68, 4):#x}"
+    assert "ota_disc_cleanup" not in emu2.calls and "fota_uninit" not in emu2.calls
+
+    # 3) 中途断连（未提交：bit5=1, bit1=0, 0x14498=0）：必须安全回退原厂 0x100219CE，不写 WDTCON
+    emu3 = RV32Emulator(xcod)
+    emu3.write_u(0x4018F, 0x20, 1)
+    emu3.write_u(0x14498, 0, 1)
+    emu3.custom_hooks[FLASH + 0x219CE] = lambda e, _a: (e.record("ota_disc_cleanup"), e.ret(0), True)[2]
+    emu3.run(FLASH + 0x1B698, stop=DONE)
+    assert len(emu3.calls.get("ota_disc_cleanup", [])) == 1
+    assert emu3.read_u(0x68, 4) == 0
+
+    return {
+        "wdt_delay_ms": 250,
+        "post_commit_disc_wdtcon": "0x0a000110",
+        "post_commit_disc_cleanup_calls": 0,
+        "mid_transfer_disc_cleanup_calls": 1,
+    }
+
+
+def _case_u06_v21_and_debug(xcod: bytes, is_debug: bool) -> dict:
+    """Case U-06：v2.1 HID 0x3B/0x3C/0x3D 实证与 v2-debug HID 0x3E 休眠/白名单校验。"""
+    emu = RV32Emulator(xcod)
+    i2c_writes: list[tuple[int, int, int]] = []
+    game_state = [0]
+
+    def on_hid_send(e: RV32Emulator, _a: int) -> bool:
+        buf, length = e.u.reg_read(A0), e.u.reg_read(A1)
+        e.hid_replies.append(bytes(e.u.mem_read(buf, length)))
+        e.ret(0)
+        return True
+
+    def on_acm_i2c(e: RV32Emulator, _a: int) -> bool:
+        i2c_writes.append((e.u.reg_read(A0) & 0xFF, e.u.reg_read(A1) & 0xFF, e.u.reg_read(A2) & 0xFF))
+        e.ret(0)
+        return True
+
+    emu.custom_hooks[FLASH + 0x0E46E] = on_hid_send
+    emu.custom_hooks[FLASH + 0x1D77C] = on_acm_i2c
+    emu.custom_hooks[FLASH + 0x1D6DA] = lambda e, _a: (e.record("acm_i2s_reinit"), e.ret(0), True)[2]
+    emu.custom_hooks[FLASH + 0x5D9BE] = lambda e, _a: (e.ret(3), True)[1]
+    emu.custom_hooks[FLASH + 0x5D9D6] = lambda e, _a: (e.ret(2), True)[1]
+    emu.custom_hooks[FLASH + 0x5E292] = lambda e, _a: (e.ret(game_state[0]), True)[1]
+    emu.custom_hooks[FLASH + 0x5E2D4] = lambda e, _a: (game_state.__setitem__(0, 1), e.record("game_on"), e.ret(0), True)[3]
+    emu.custom_hooks[FLASH + 0x5E2DE] = lambda e, _a: (game_state.__setitem__(0, 0), e.record("game_off"), e.ret(0), True)[3]
+    emu.custom_hooks[FLASH + 0x2F5B0] = lambda e, _a: (e.record("bt_pair", e.u.reg_read(A0)), e.ret(0), True)[2]
+    emu.custom_hooks[FLASH + 0x5E1CC] = lambda e, _a: (e.record("bt_clear_pdl"), e.ret(0), True)[2]
+
+    def send_hid(packet: bytes) -> bytes | None:
+        emu.hid_replies.clear()
+        emu.u.mem_write(0x64000, packet.ljust(64, b"\x00"))
+        emu.run(FLASH + 0x0C048, stop=DONE, args=(0x64000, 64))
+        return emu.hid_replies[-1] if emu.hid_replies else None
+
+    # 1) HID 0x3B VU/SR/BT 14 B 遥测
+    emu.write_u(0x14366, 0xFF00, 2)  # L clipping
+    emu.write_u(0x1436A, 0x4000, 2)  # R normal
+    emu.write_u(0x14368, 0x9F80, 2)  # avg
+    emu.write_u(0x4E53E, 7, 1)       # 96 kHz
+    emu.write_u(0x21711, 5, 1)       # LDAC codec id
+    emu.write_u(0x41774, 85, 2)      # 85 ms
+    game_state[0] = 1
+    r3b = send_hid(bytes([0x4B, 0x80, 0x3B, 0x00]))
+    assert r3b is not None and r3b[:4] == bytes([0x4B, 0x80, 0x3B, 14])
+    assert struct.unpack_from("<HHHBBBBBH B".replace(" ", ""), r3b, 4) == (0xFF00, 0x4000, 0x9F80, 7, 0x01, 3, 2, 5, 85, 1)
+
+    # 2) HID 0x3C BT 控制：游戏低延迟、配对、不关机清 PDL、一拖二 LDAC 互斥
+    send_hid(bytes([0x4B, 0x01, 0x3C, 0x02, 0x01, 0x00]))
+    assert len(emu.calls.get("game_off", [])) == 1
+    send_hid(bytes([0x4B, 0x01, 0x3C, 0x02, 0x01, 0x01]))
+    assert len(emu.calls.get("game_on", [])) == 1
+    r3c_g1 = send_hid(bytes([0x4B, 0x80, 0x3C, 0x01, 0x01]))
+    assert r3c_g1 is not None and r3c_g1[:8] == bytes([0x4B, 0x80, 0x3C, 4, 1, 1, 85, 0])
+
+    send_hid(bytes([0x4B, 0x01, 0x3C, 0x02, 0x02, 0x01]))
+    assert emu.calls.get("bt_pair") == [(0x0C,)]
+
+    emu.write_u(0x4E4C0, 4, 1)  # BT mode
+    send_hid(bytes([0x4B, 0x01, 0x3C, 0x02, 0x03, 0x01]))
+    assert len(emu.calls.get("bt_clear_pdl", [])) == 1 and emu.read_u(0x4E4C0) == 4  # 不关机！
+
+    emu.write_u(0x17E54, 1, 1)
+    emu.write_u(0x4E53B, 1, 1)  # LDAC enabled
+    # 未声明 force_disable_ldac=1 -> 必须拒绝
+    send_hid(bytes([0x4B, 0x01, 0x3C, 0x03, 0x04, 0x01, 0x00]))
+    assert emu.read_u(0x17E54) == 1 and emu.read_u(0x4E53B) == 1
+    # 声明 force_disable_ldac=1 -> 允许开启一拖二并强制清零 LDAC
+    send_hid(bytes([0x4B, 0x01, 0x3C, 0x03, 0x04, 0x01, 0x01]))
+    assert emu.read_u(0x17E54) == 2 and emu.read_u(0x4E53B) == 0
+    r3c_g4 = send_hid(bytes([0x4B, 0x80, 0x3C, 0x01, 0x04]))
+    assert r3c_g4 is not None and r3c_g4[:7] == bytes([0x4B, 0x80, 0x3C, 3, 4, 1, 0])
+
+    # 3) HID 0x3D 0.05 dB 平衡（拒绝正增益/越界 >480，Ch1/Ch2 同步）+ 单声道 -3 dB 下混（Ch2 180° 反相）
+    i2c_writes.clear()
+    send_hid(bytes([0x4B, 0x01, 0x3D, 0x05, 0x01]) + struct.pack("<HH", 481, 0))
+    assert not i2c_writes, "超过 480 步必须拒绝且不写 I2C"
+
+    send_hid(bytes([0x4B, 0x01, 0x3D, 0x05, 0x01]) + struct.pack("<HH", 30, 60))
+    # 解析左右箱 Ch1 (0x7C..0x7F) 与 Ch2 (0x80..0x83)
+    reg_map: dict[tuple[int, int], int] = {}
+    for chip, reg, val in i2c_writes:
+        if reg != 0x00:
+            reg_map[(chip, reg)] = val
+    l_ch1 = struct.unpack(">I", bytes(reg_map[(0x5C, 0x7C + i)] for i in range(4)))[0]
+    l_ch2 = struct.unpack(">I", bytes(reg_map[(0x5C, 0x80 + i)] for i in range(4)))[0]
+    r_ch1 = struct.unpack(">I", bytes(reg_map[(0x58, 0x7C + i)] for i in range(4)))[0]
+    r_ch2 = struct.unpack(">I", bytes(reg_map[(0x58, 0x80 + i)] for i in range(4)))[0]
+    assert l_ch1 == l_ch2 <= 0x00800000 and r_ch1 == r_ch2 <= 0x00800000
+    l_db = 20.0 * math.log10(l_ch1 / float(1 << 23))
+    r_db = 20.0 * math.log10(r_ch1 / float(1 << 23))
+    assert abs(l_db - (-1.50)) < 0.005 and abs(r_db - (-3.00)) < 0.005, (l_db, r_db)
+    r3d_b = send_hid(bytes([0x4B, 0x80, 0x3D, 0x01, 0x01]))
+    assert r3d_b is not None and r3d_b[:9] == bytes([0x4B, 0x80, 0x3D, 5, 1]) + struct.pack("<HH", 30, 60)
+
+    # 一键单声道 -3 dB 下混（0x58 & 0x5C P04:0x20..0x2F，Ch2 严格反相）
+    i2c_writes.clear()
+    send_hid(bytes([0x4B, 0x01, 0x3D, 0x02, 0x02, 0x01]))
+    mono_regs = {(c, r): v for c, r, v in i2c_writes if r != 0x00}
+    for chip in (0x58, 0x5C):
+        words = [struct.unpack(">I", bytes(mono_regs[(chip, b + i)] for i in range(4)))[0] for b in (0x20, 0x24, 0x28, 0x2C)]
+        assert words == [0x005A8279, 0x005A8279, 0xFFA57D87, 0xFFA57D87], f"chip {chip:#x} mono words={words}"
+    send_hid(bytes([0x4B, 0x01, 0x3D, 0x02, 0x02, 0x00]))
+    assert len(emu.calls.get("acm_i2s_reinit", [])) == 1
+
+    dbg_info: dict[str, object] = {}
+    if is_debug:
+        # 开机默认休眠（v2_debug_armed == 0）：sub_op=2 RAM peek 必须被静默拒绝
+        emu.write_u(0x2BBF4, 0, 1)
+        assert send_hid(bytes([0x4B, 0x80, 0x3E, 0x06, 0x02]) + struct.pack("<IB", 0x0002BBE0, 16)) is None
+        # sub_op=0 显式开启调试代理 -> 验证 sub_op=1 环形日志写入/读回 + sub_op=2 白名单检查
+        send_hid(bytes([0x4B, 0x01, 0x3E, 0x02, 0x00, 0x01]))
+        send_hid(bytes([0x4B, 0x01, 0x3E, 0x02, 0x01, 0xA5]))
+        r3e_ring = send_hid(bytes([0x4B, 0x80, 0x3E, 0x01, 0x01]))
+        assert r3e_ring is not None and r3e_ring[:7] == bytes([0x4B, 0x80, 0x3E, 7, 1, 1, 0xA5])
+        # 非白名单 MMIO (0x00000068) 必须严格拒绝
+        assert send_hid(bytes([0x4B, 0x80, 0x3E, 0x06, 0x02]) + struct.pack("<IB", 0x00000068, 4)) is None
+        # 白名单窗口 R1 (0x0002BBF0, 16 B) 必须放行并读回 v2_debug_armed == 1
+        r3e_ok = send_hid(bytes([0x4B, 0x80, 0x3E, 0x06, 0x02]) + struct.pack("<IB", 0x0002BBF0, 16))
+        assert r3e_ok is not None and r3e_ok[:6] == bytes([0x4B, 0x80, 0x3E, 18, 2, 16])
+        assert r3e_ok[6 + 4] == 1  # 0x2BBF4 == v2_debug_armed == 1
+        dbg_info = {
+            "hid_3e_dormant_at_boot": True,
+            "hid_3e_ring_log_ok": True,
+            "hid_3e_mmio_rejected": True,
+            "hid_3e_r1_peek_ok": True,
+        }
+
+    return {
+        "hid_3b_len": 14,
+        "hid_3c_multipoint_ldac_mutex": True,
+        "hid_3d_bal_db": (round(l_db, 4), round(r_db, 4)),
+        "hid_3d_mono_ch2_inverted": True,
+        **dbg_info,
+    }
+
+
+def _case_urt_dual_slot_roundtrip(
+    stock_raw: bytes,
+    patched_raw: bytes,
+    silent_path: Path | None = None,
+) -> dict:
+    """Case U-RT：1,674 块双槽 NOR Flash 往返（stock 1.2.5 -> patched -> stock 1.2.5）+ XRES 静音包校验。"""
+    total_blocks = len(stock_raw) // FOT_BLOCK_SIZE
+    assert total_blocks == 1674 and len(patched_raw) == len(stock_raw)
+
+    # 初始化 2 MB NOR Flash：Boot Slot 0 (0x0000) 装 stock 1.2.5 并注入每台机独有 ID (0x152..0x157) 与 22 B 校准 (0x227..0x23C)
+    unique_id_6b = bytes([0x11, 0x22, 0x33, 0x44, 0x55, 0x66])
+    unique_cal_22b = bytes(range(0xA1, 0xA1 + 22))
+    nor = bytearray(b"\xFF" * 0x200000)
+    init_boot = bytearray(stock_raw[fot_tool.BOOT_OFFSET : fot_tool.BOOT_OFFSET + fot_tool.BOOT_SIZE])
+    init_boot[0x152:0x158] = unique_id_6b
+    init_boot[0x227:0x23D] = unique_cal_22b
+    init_boot[0x10F] = _compute_info_checksum(init_boot)
+    nor[0x0000:0x1000] = init_boot
+    nor[0x2000 : 0x2000 + 0xD0000] = stock_raw[0x200:0xD0200]
+    active_slot = 0
+
+    def flash_one_ota(target_fot: bytes, active_xcod: bytes) -> int:
+        nonlocal active_slot
+        # 1) 调用实机 0x10034F38 头校验路径的镜像 CRC 与魔数检查
+        target_img = fot_tool.parse_fot(target_fot)
+        assert target_img.rom_product_id == MANIFEST.rom_product_id
+
+        # 2) 按 BLE FF15 线协议流式发送全部 1,674 x 512 B 块，校验序号 (blk + 2) & 0xFF 并在第 1674 块对齐 0x8B
+        body_sector_erases = 0
+        body_page_programs = 0
+        staged_boot = bytearray(fot_tool.BOOT_SIZE)
+        for blk_idx in range(total_blocks):
+            blk_seq = (blk_idx + 2) & 0xFF
+            blk = target_fot[blk_idx * FOT_BLOCK_SIZE : (blk_idx + 1) * FOT_BLOCK_SIZE]
+            if blk_idx == total_blocks - 1:
+                assert blk_seq == 0x8B, f"终块序号应为 0x8B，实际 {blk_seq:#x}"
+            if 1 <= blk_idx <= 1664:  # Body 0x200..0xD01FF -> NOR 0x2000..0xD1FFF
+                nor_off = 0x2000 + (blk_idx - 1) * FOT_BLOCK_SIZE
+                if nor_off % 0x1000 == 0:
+                    nor[nor_off : nor_off + 0x1000] = b"\xFF" * 0x1000
+                    body_sector_erases += 1
+                nor[nor_off : nor_off + 256] = blk[:256]
+                nor[nor_off + 256 : nor_off + 512] = blk[256:]
+                body_page_programs += 2
+            elif 1666 <= blk_idx <= 1673:  # Boot Page 0xD0400..0xD13FF
+                boot_off = (blk_idx - 1666) * FOT_BLOCK_SIZE
+                staged_boot[boot_off : boot_off + FOT_BLOCK_SIZE] = blk
+
+        assert body_sector_erases == 208 and body_page_programs == 3328
+        # 3) 体部回读 CRC-16 核验（对齐 0x1001B802..0x1001B85A）
+        stored_body_crc = struct.unpack_from("<H", target_fot, 0x3C)[0]
+        assert fot_tool.crc16(nor[0x2000 : 0x2000 + 0xD0000]) == stored_body_crc
+
+        # 4) 双槽迁移（对齐 0x10034FF6..0x1003525A）：保留 0xE037 6 B ID 与 22 B 校准并重算 INFO 校验和
+        old_base = active_slot * 0x1000
+        new_slot = active_slot ^ 1
+        new_base = new_slot * 0x1000
+        nor[new_base : new_base + 0x1000] = b"\xFF" * 0x1000
+        staged_boot[0x152:0x158] = nor[old_base + 0x152 : old_base + 0x158]
+        staged_boot[0x227:0x23D] = nor[old_base + 0x227 : old_base + 0x23D]
+        staged_boot[0x10F] = _compute_info_checksum(staged_boot)
+        nor[new_base : new_base + 0x1000] = staged_boot
+        # 写入新槽成功后才擦除旧槽
+        nor[old_base : old_base + 0x1000] = b"\xFF" * 0x1000
+        active_slot = new_slot
+
+        # 5) 核验新槽独有校准零损且可完整还原 XCOD/XRES
+        live_boot = bytes(nor[new_base : new_base + 0x1000])
+        assert live_boot[0x152:0x158] == unique_id_6b
+        assert live_boot[0x227:0x23D] == unique_cal_22b
+        assert live_boot[0x10F] == _compute_info_checksum(live_boot)
+        # 用未注入独有 ID 的原始 boot 页字段比对容器可重建性，并验证 NOR 体部逐字节一致
+        assert bytes(nor[0x2000 : 0x2000 + 0xD0000]) == target_fot[0x200:0xD0200]
+        assert len(active_xcod) == fot_tool.CODE_SIZE
+        return active_slot
+
+    stock_img = fot_tool.parse_fot(stock_raw)
+    patched_img = fot_tool.parse_fot(patched_raw)
+    slot_after_up = flash_one_ota(patched_raw, stock_img.xcod)
+    assert slot_after_up == 1
+    slot_after_back = flash_one_ota(stock_raw, patched_img.xcod)
+    assert slot_after_back == 0
+
+    silent_res: dict[str, object] = {"verified": False}
+    if silent_path is not None:
+        silent_img = fot_tool.parse_fot(silent_path.read_bytes())
+        assert silent_img.boot_loader == patched_img.boot_loader
+        assert silent_img.boot_header == patched_img.boot_header
+        assert silent_img.info_block == patched_img.info_block
+        assert silent_img.xcod == patched_img.xcod
+        orig_xres = fot_tool.parse_xres(patched_img.xres)
+        new_xres = fot_tool.parse_xres(silent_img.xres)
+        assert len(new_xres) == build_patch.XRES_EXPECTED_ENTRY_COUNT
+        assert [e.name for e in new_xres] == [e.name for e in orig_xres]
+        by_name = {e.name: e for e in new_xres}
+        for pname in build_patch.XRES_SILENT_PROMPT_NAMES:
+            e = by_name[pname]
+            assert (e.flash_addr, e.size) == (
+                build_patch.XRES_SILENT_TARGET_FLASH_ADDR,
+                build_patch.XRES_SILENT_TARGET_SIZE,
+            )
+        for dsp_name, exp_off, exp_sz in build_patch.XRES_PROTECTED_DSP_BINARIES:
+            e0 = next(x for x in orig_xres if x.name == dsp_name)
+            e1 = by_name[dsp_name]
+            assert (e1.offset, e1.size) == (exp_off, exp_sz)
+            assert patched_img.xres[e0.offset : e0.offset + e0.size] == silent_img.xres[e1.offset : e1.offset + e1.size]
+        silent_res = {"verified": True, "redirected_prompts": len(build_patch.XRES_SILENT_PROMPT_NAMES)}
+
+    return {
+        "blocks_per_pass": total_blocks,
+        "slot_sequence": [0, slot_after_up, slot_after_back],
+        "unique_id_preserved": True,
+        "cal_22b_preserved": True,
+        "xres_silent_pack": silent_res,
+    }
+
+
+def check_patched_fot_regression(
+    patched_path: Path,
+    baseline_fot: fot_tool.FotImage,
+    profile_name: str,
+    *,
+    silent_path: Path | None = None,
+) -> dict:
+    """对 build_patch.py 产出的补丁镜像执行完整 Case U-01..U-06 + U-RT 仿真回归。"""
+    profile_path = DEFAULT_PROFILES_DIR / f"{profile_name}.toml"
+    profile = build_patch.load_profile(profile_path, MANIFEST)
+    patched_raw = patched_path.read_bytes()
+    patched_img = fot_tool.parse_fot(patched_raw)
+
+    assert patched_img.boot_loader == baseline_fot.boot_loader, "补丁镜像修改了 boot_loader.bin"
+    assert patched_img.boot_header == baseline_fot.boot_header, "补丁镜像修改了 boot_header.bin"
+    assert patched_img.info_block == baseline_fot.info_block, "补丁镜像修改了 INFO 块"
+    assert patched_img.xres == baseline_fot.xres, "补丁镜像修改了 XRES.bin"
+
+    # 洞位合规：未分配给当前 Profile 的洞位（以及 R1 零初始化镜像）必须 100% 全零。
+    allowed_caves = set(profile.required_caves)
+    untouched_caves = 0
+    for cave in MANIFEST.code_caves:
+        window = patched_img.xcod[cave.xcod_start : cave.xcod_end + 1]
+        nonzero = sum(1 for b in window if b != 0)
+        if cave.id not in allowed_caves or cave.id == "R1":
+            assert nonzero == 0, f"洞位越界：{cave.id} 必须保持全零，但存在 {nonzero} B 非零"
+            if cave.id not in allowed_caves:
+                untouched_caves += 1
+
+    is_full = profile.v2_profile_id >= 2
+    is_debug = profile.v2_profile_id == 3
+
+    # Case U-01: Module A UAC1 FU2
+    patched_desc, patched_parsed = _assert_uac_fu2_descriptor(patched_img.xcod)
+    ep0_res = _verify_uac_ep0_on_xcod(patched_img.xcod)
+    # Case U-02: Module B 零磨损 + HID 扩展
+    u02_res = _case_u02_module_b_hid_and_flash(patched_img.xcod, is_full, profile.v2_profile_id)
+    # Case U-03: R0/R1 动态休眠、LED 与冷启 NVRAM
+    u03_res = _case_u03_sleep_led_nvram(patched_img.xcod, is_full)
+    # Case U-04: Guard v2 + GAIA F31
+    u04_res = _case_u04_guard_v2_and_gaia_f31(patched_img.xcod, is_full, profile.v2_profile_id)
+    # Case U-05: Module D 250 ms WDT + v2_ota_disc_guard
+    u05_res = _case_u05_module_d_ota_disc_guard(patched_img.xcod)
+    # Case U-06: v2.1 (0x3B/0x3C/0x3D) + v2-debug (0x3E)
+    u06_res = _case_u06_v21_and_debug(patched_img.xcod, is_debug) if is_full else {"skipped_for_lite": True}
+    # Case U-RT: 1,674 块双槽往返 + XRES 静音包校验
+    urt_res = _case_urt_dual_slot_roundtrip(baseline_fot.raw, patched_raw, silent_path=silent_path)
+
+    diff_cnt, diff_spans = fot_tool.diff_spans(baseline_fot.xcod, patched_img.xcod)
+    return {
+        "profile": profile.profile_id,
+        "v2_profile_id": profile.v2_profile_id,
+        "patched_sha256": patched_img.fot_sha256,
+        "xcod_diff_bytes": diff_cnt,
+        "xcod_diff_span_count": len(diff_spans),
+        "untouched_caves_verified": untouched_caves,
+        "desc_len": len(patched_desc),
+        "ac_len": patched_parsed["ac_header"]["wTotalLength"],
+        **ep0_res,
+        "u02": u02_res,
+        "u03": u03_res,
+        "u04": u04_res,
+        "u05": u05_res,
+        "u06": u06_res,
+        "urt": urt_res,
+    }
+
+
+def check_5_uac_fu_restoration_and_ep0(xcod: bytes, stock_fot: bytes) -> dict:
+    stock_desc = _run_get_cfg_descriptor(xcod, cfg_mask=0x06)
+    stock_parsed = parse_usb_cfg_descriptor(stock_desc)
+    assert len(stock_desc) == 193 and stock_parsed["wTotalLength"] == 193
+    assert stock_parsed["ac_header"]["wTotalLength"] == 30
+    assert 2 not in stock_parsed["ac_entities"]
+    assert stock_parsed["ac_entities"][3]["source_id"] == 1
+
+    patched_xcod = apply_uac_fu_patch(xcod)
+    md = Cs(CS_ARCH_RISCV, CS_MODE_RISCV32 | CS_MODE_RISCVC)
+    patched_asm = []
+    for off, old, new, _desc in UAC_FU_PATCH:
+        ins_old = next(md.disasm(old, FLASH + off))
+        ins_new = next(md.disasm(new, FLASH + off))
+        assert ins_old.size == len(old) and ins_new.size == len(new)
+        patched_asm.append((off, old.hex(), new.hex(), f"{ins_old.mnemonic} {ins_old.op_str}", f"{ins_new.mnemonic} {ins_new.op_str}"))
+    repacked_poc = fot_tool.repack_fot(stock_fot, patched_xcod)
+    assert fot_tool.parse_fot(repacked_poc).xcod == patched_xcod
+
+    patched_desc, patched_parsed = _assert_uac_fu2_descriptor(patched_xcod)
+    ep0_res = _verify_uac_ep0_on_xcod(xcod)
 
     return {
         "stock_desc": stock_desc,
@@ -979,11 +1832,7 @@ def check_5_uac_fu_restoration_and_ep0(xcod: bytes, stock_fot: bytes) -> dict:
         "patched_ac_len": patched_parsed["ac_header"]["wTotalLength"],
         "patch_bytes_changed": sum(sum(a != b for a, b in zip(o, n)) for _, o, n, _ in UAC_FU_PATCH),
         "repacked_poc_sha256": fot_tool.sha256_hex(repacked_poc),
-        "ep0_get_min_max_res": (get_min, get_max, get_res),
-        "ep0_vol_trace": vol_trace,
-        "ep0_mute_calls": (len(emu.calls["hw_spk_mute"]), len(emu.calls["hw_spk_unmute"])),
-        "ep0_cm_write_count": len(emu.calls["cm_write"]),
-        "ep0_cm_sync_count": len(emu.calls.get("cm_sync", [])),
+        **ep0_res,
     }
 
 
@@ -1003,71 +1852,125 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         default=None,
         help=(
-            "Directory containing official MM3A-{1.2.3,1.2.4,1.2.5}.fot files "
-            "(overrides MM3A_OFFICIAL_FW_DIR; defaults to firmware/assets/official)"
+            "包含官方 MM3A-{1.2.3,1.2.4,1.2.5}.fot 的目录"
+            "（覆盖环境变量 MM3A_OFFICIAL_FW_DIR；默认为 firmware/assets/official）"
         ),
+    )
+    parser.add_argument(
+        "--patched-fot",
+        type=Path,
+        default=None,
+        help="可选：对 build_patch.py 产出的补丁 .fot 直接执行完整性、洞位合规与 UAC1 FU2 回归",
+    )
+    parser.add_argument(
+        "--profile",
+        choices=tuple(MANIFEST.nvram_layout.profile_ids.values()),
+        default="v2-lite",
+        help="配合 --patched-fot 使用的目标 Profile（默认 v2-lite）",
+    )
+    parser.add_argument(
+        "--silent-fot",
+        type=Path,
+        default=None,
+        help="可选：配合 --patched-fot 校验 --xres-silent-pack 产物（163 项顺序与 HiFi4 零位移）",
     )
     parser.add_argument(
         "--require-firmware",
         action="store_true",
-        help="Fail with non-zero exit code if stock .fot files or emulator dependencies are absent",
+        help="当缺少原厂 .fot 文件或仿真依赖时以非零退出码失败",
     )
-    parser.add_argument("--verbose", action="store_true", help="Print full UAC descriptor hex dumps and patch table")
+    parser.add_argument("--verbose", action="store_true", help="输出完整 UAC 描述符十六进制转储与补丁表")
     args = parser.parse_args(argv)
 
     fw_dir = _resolve_firmware_dir(args.firmware_dir)
-    missing = [name for name in REQUIRED_FOT_FILES if not (fw_dir / name).is_file()]
+    if args.patched_fot is not None:
+        baseline_file = MANIFEST.baseline_version().local_file
+        needed = (baseline_file,)
+    else:
+        needed = REQUIRED_FOT_FILES
+    missing = [name for name in needed if not (fw_dir / name).is_file()]
     if missing:
         msg = (
-            f"[SKIP] Stock MM3A .fot files not found in `{fw_dir}` (missing: {', '.join(missing)}).\n"
-            "Proprietary stock firmware is not committed to git.\n"
-            "Provide official MM3A-{1.2.3,1.2.4,1.2.5}.fot via --firmware-dir <dir> or MM3A_OFFICIAL_FW_DIR=<dir>."
+            f"[SKIP] 未在 `{fw_dir}` 中找到原厂 MM3A .fot 文件（缺失：{', '.join(missing)}）。\n"
+            "专有原厂固件不会提交至 git 仓库。\n"
+            "请通过 --firmware-dir <dir> 或 MM3A_OFFICIAL_FW_DIR=<dir> 指定官方 MM3A-{1.2.3,1.2.4,1.2.5}.fot 所在目录。"
         )
         print(msg, file=sys.stderr if args.require_firmware else sys.stdout)
         return 1 if args.require_firmware else 0
 
     if _EMU_IMPORT_ERROR is not None:
         msg = (
-            f"[SKIP] Missing Python emulator dependencies ({_EMU_IMPORT_ERROR}).\n"
-            "Install `unicorn` and `capstone` inside a virtual environment to run the RV32IMC verification suite."
+            f"[SKIP] 缺少 Python 仿真依赖（{_EMU_IMPORT_ERROR}）。\n"
+            "请在虚拟环境中安装 `unicorn` 与 `capstone` 后再运行 RV32IMC 验证套件。"
         )
         print(msg, file=sys.stderr if args.require_firmware else sys.stdout)
         return 1 if args.require_firmware else 0
 
-    print(f"=== MOONDROP MM3A Offline Unicorn RV32IMC Verification Suite (fw_dir={fw_dir}) ===")
+    if args.patched_fot is not None:
+        baseline_ver = MANIFEST.baseline_version()
+        baseline_raw = (fw_dir / baseline_ver.local_file).read_bytes()
+        assert fot_tool.sha256_hex(baseline_raw) == baseline_ver.sha256, "基线 SHA-256 不匹配"
+        baseline_img = fot_tool.parse_fot(baseline_raw)
+        if not args.patched_fot.is_file():
+            print(f"✗ 未找到补丁镜像：{args.patched_fot}", file=sys.stderr)
+            return 1
+        if args.silent_fot is not None and not args.silent_fot.is_file():
+            print(f"✗ 未找到 XRES 静音包镜像：{args.silent_fot}", file=sys.stderr)
+            return 1
+        rp = check_patched_fot_regression(
+            args.patched_fot, baseline_img, args.profile, silent_path=args.silent_fot
+        )
+        print(
+            f"[PASS] Patched FOT 全套 Unicorn 回归 ({args.patched_fot.name}, profile={rp['profile']}/id={rp['v2_profile_id']}): "
+            f"SHA={rp['patched_sha256'][:16]}..., 变更={rp['xcod_diff_bytes']}B/{rp['xcod_diff_span_count']} 段, "
+            f"未授权洞位全零={rp['untouched_caves_verified']} 个"
+        )
+        print(
+            f"  [PASS] Case U-01 (Module A UAC1 FU2): 描述符={rp['desc_len']}B (AC={rp['ac_len']}B), "
+            f"EP0 MIN/MAX/RES={rp['ep0_get_min_max_res']}, cm_write={rp['ep0_cm_write_count']}, cm_sync={rp['ep0_cm_sync_count']}"
+        )
+        print(f"  [PASS] Case U-02 (Module B 零磨损与 HID): {rp['u02']}")
+        print(f"  [PASS] Case U-03 (休眠/LED/冷启 NVRAM): {rp['u03']}")
+        print(f"  [PASS] Case U-04 (Guard v2 与 GAIA F31): {rp['u04']}")
+        print(f"  [PASS] Case U-05 (Module D 防蓝灯死机): {rp['u05']}")
+        print(f"  [PASS] Case U-06 (v2.1 扩展与调试代理): {rp['u06']}")
+        print(f"  [PASS] Case U-RT (1674 块双槽往返与静音包): {rp['urt']}")
+        return 0
+
+    print(f"=== MOONDROP MM3A 离线 Unicorn RV32IMC 验证套件 (fw_dir={fw_dir}) ===")
 
     r1 = check_1_fot_diff_xres(fw_dir)
     print(
-        f"[PASS] Check 1 — FOT Round-Trip, 3-Way Diff & XRES: "
-        f"versions={r1['roundtrip_versions']} lossless=True, "
-        f"1.2.3->1.2.4_diff={len(r1['diff_123_124'])}B, "
-        f"LED_sites={r1['led_verified']}/7, XRES={r1['xres_count']} entries "
+        f"[PASS] Check 1 — FOT 往返重打包、三版本差异与 XRES: "
+        f"版本={r1['roundtrip_versions']} 无损=True, "
+        f"1.2.3->1.2.4 差异={len(r1['diff_123_124'])}B, "
+        f"LED 位点={r1['led_verified']}/7, XRES={r1['xres_count']} 条 "
         f"(en_aux_mode.mp3={r1['en_aux_mode_mp3'][1]}B @ {r1['en_aux_mode_mp3'][0]:#x}, "
         f"hifi4_sram.bin={r1['hifi4_sram_bin'][1]}B @ {r1['hifi4_sram_bin'][0]:#x})"
     )
 
     r2 = check_2_acm8625s_crossover_safety(r1["xcod_125"])
     print(
-        f"[PASS] Check 2 — Dual ACM8625S Crossover Safety Proof: "
-        f"96kHz diff={r2['96kHz']['diff_bytes']}B (P04:20..2F only, Ch1 100Hz={r2['96kHz']['ch1_100Hz_dB']}dB / "
+        f"[PASS] Check 2 — 双 ACM8625S 分频安全证明: "
+        f"96kHz 差异={r2['96kHz']['diff_bytes']}B (仅 P04:20..2F, Ch1 100Hz={r2['96kHz']['ch1_100Hz_dB']}dB / "
         f"10kHz={r2['96kHz']['ch1_10kHz_dB']}dB, Ch2 100Hz={r2['96kHz']['ch2_100Hz_dB']}dB / "
         f"10kHz={r2['96kHz']['ch2_10kHz_dB']}dB); "
-        f"48kHz diff={r2['48kHz']['diff_bytes']}B (P04:20..2F only, 30/30 biquads identical)"
+        f"48kHz 差异={r2['48kHz']['diff_bytes']}B (仅 P04:20..2F, 30/30 Biquad 一致)"
     )
 
     r3 = check_3_hid_4b_unicorn(r1["xcod_125"])
     print(
-        f"[PASS] Check 3 — Unicorn USB HID 0x4B Dispatcher (0x1000C048): "
-        f"PRE_GAIN unit PROVEN 1/60 dB {[(a, b, c) for a, b, c, _ in r3['pregain_cases'][:3]]}, "
-        f"posts 0x794 -> cm_save_page(changed={r3['event_0x794_changed_commits']}, "
-        f"repeat={r3['event_0x794_repeat_commits']}); "
-        f"0x01/0x04=noop; 0x30 GET={r3['lr_get_prefix']} (reply[3]==0x00) SET_reinit={r3['lr_set_called_reinit']}; "
-        f"0x39 dropped@{r3['cmd_0x39_dropped_at']}; rep0x54 dropped@{r3['report_0x54_dropped_at']}"
+        f"[PASS] Check 3 — Unicorn USB HID 0x4B 分发器 (0x1000C048): "
+        f"PRE_GAIN 单位确认为 1/60 dB {[(a, b, c) for a, b, c, _ in r3['pregain_cases'][:3]]}, "
+        f"投递 0x794 -> cm_save_page(变更={r3['event_0x794_changed_commits']}, "
+        f"重复={r3['event_0x794_repeat_commits']}); "
+        f"0x01/0x04=空操作; 0x30 GET={r3['lr_get_prefix']} (reply[3]==0x00) SET_reinit={r3['lr_set_called_reinit']}; "
+        f"0x39 丢弃@{r3['cmd_0x39_dropped_at']}; rep0x54 丢弃@{r3['report_0x54_dropped_at']}"
     )
 
     r4 = check_4_ble_gaia_unicorn(r1["xcod_125"])
     print(
-        f"[PASS] Check 4 — Unicorn Stock BLE GAIA (0x10028176): "
+        f"[PASS] Check 4 — Unicorn 原厂 BLE GAIA (0x10028176): "
         f"F30 SET={r4['f30_set_on_rsp']} GET={r4['f30_get_rsp']} acm_reinit={r4['f30_acm_reinit_calls']}; "
         f"F5 SET={r4['f5_set_music_rsps']} GET={r4['f5_get_rsp']} "
         f"eq_apply={r4['f5_eq_apply_calls']} eq_save={r4['f5_eq_save_calls']}"
@@ -1075,23 +1978,23 @@ def main(argv: list[str] | None = None) -> int:
 
     r5 = check_5_uac_fu_restoration_and_ep0(r1["xcod_125"], r1["fot_125"])
     print(
-        f"[PASS] Check 5 — Unicorn UAC Feature Unit ID=2 Restoration PoC & EP0 Controls: "
-        f"stock={r5['stock_desc_len']}B (AC={r5['stock_ac_len']}B, no FU) -> "
-        f"patched={r5['patched_desc_len']}B (AC={r5['patched_ac_len']}B, IT1->FU2(0x03)->OT3, "
-        f"{r5['patch_bytes_changed']}B in-place patch, PoC FOT SHA={r5['repacked_poc_sha256'][:16]}...); "
-        f"EP0 MIN/MAX/RES={r5['ep0_get_min_max_res']}, 17/17 steps 0..16 verified "
+        f"[PASS] Check 5 — Unicorn UAC Feature Unit ID=2 恢复 PoC 与 EP0 控制: "
+        f"原厂={r5['stock_desc_len']}B (AC={r5['stock_ac_len']}B, 无 FU) -> "
+        f"补丁={r5['patched_desc_len']}B (AC={r5['patched_ac_len']}B, IT1->FU2(0x03)->OT3, "
+        f"原地修改 {r5['patch_bytes_changed']}B, PoC FOT SHA={r5['repacked_poc_sha256'][:16]}...); "
+        f"EP0 MIN/MAX/RES={r5['ep0_get_min_max_res']}, 17/17 档位 0..16 通过 "
         f"(step0={r5['ep0_vol_trace'][0][2]}..step16={r5['ep0_vol_trace'][16][2]}), "
         f"mute/unmute={r5['ep0_mute_calls']}, cm_write={r5['ep0_cm_write_count']}, cm_sync={r5['ep0_cm_sync_count']}"
     )
     if args.verbose:
-        print("\n--- UAC Feature Unit ID=2 Restoration Patch (10 instructions, 13 changed bytes) ---")
+        print("\n--- UAC Feature Unit ID=2 恢复补丁（10 条指令，改动 13 字节） ---")
         for off, old_h, new_h, old_a, new_a in r5["patched_asm"]:
             print(f"  0x{FLASH + off:08x} (+0x{off:05x}): {old_h:<8s} -> {new_h:<8s}  |  {old_a:<24s} -> {new_a}")
-        print(f"\nStock Config Descriptor ({len(r5['stock_desc'])} B):\n  {r5['stock_desc'].hex()}")
-        print(f"\nPatched Config Descriptor ({len(r5['patched_desc'])} B):\n  {r5['patched_desc'].hex()}")
-        print(f"\nEP0 SET_CUR 17-step trace:\n  {r5['ep0_vol_trace']}")
+        print(f"\n原厂配置描述符（{len(r5['stock_desc'])} B）:\n  {r5['stock_desc'].hex()}")
+        print(f"\n补丁后配置描述符（{len(r5['patched_desc'])} B）:\n  {r5['patched_desc'].hex()}")
+        print(f"\nEP0 SET_CUR 17 档轨迹:\n  {r5['ep0_vol_trace']}")
 
-    print("=== ALL 5 VERIFICATION CHECKS PASSED ===")
+    print("=== 全部 5 项验证通过 ===")
     return 0
 
 

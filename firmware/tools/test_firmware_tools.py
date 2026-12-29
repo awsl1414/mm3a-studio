@@ -1,0 +1,601 @@
+#!/usr/bin/env python3
+"""MOONDROP MM3A 固件工具链纯离线单元测试套件（零官方二进制依赖）。"""
+from __future__ import annotations
+
+import copy
+import json
+from pathlib import Path
+import struct
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+TOOLS_DIR = Path(__file__).resolve().parent
+REPO_ROOT = TOOLS_DIR.parent.parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+import build_patch  # noqa: E402
+import check_upstream_firmware as upstream  # noqa: E402
+import manifest_loader  # noqa: E402
+import mm3a_fot_tool as fot_tool  # noqa: E402
+import mm3a_unicorn_verify as unicorn_verify  # noqa: E402
+
+
+def build_synthetic_fot(
+    *,
+    xcod: bytes | None = None,
+    xres: bytes | None = None,
+    boot_loader: bytes | None = None,
+    boot_header_extra: bytes = b"",
+    region_flags_override: int = 0,
+) -> bytes:
+    """构造 100% 通过 parse_fot 校验的合成 Bluetrum .fot 容器（用于纯离线回归）。"""
+    xcod_plain = xcod if xcod is not None else bytes(fot_tool.CODE_SIZE)
+    xres_plain = xres if xres is not None else bytes(fot_tool.XRES_SIZE)
+    loader_plain = boot_loader if boot_loader is not None else bytes(3072)
+    assert len(xcod_plain) == fot_tool.CODE_SIZE
+    assert len(xres_plain) == fot_tool.XRES_SIZE
+    assert len(loader_plain) == 3072
+
+    out = bytearray(fot_tool.FOT_SIZE)
+    out[0:4] = fot_tool.FOT_MAGIC
+    struct.pack_into("<I", out, 0x20, fot_tool.ROM_PRODUCT_ID)
+
+    # XCOD 段头 + 扇区 CRC + 加密载荷
+    xcod_magic = bytes(ord(c) | 0x80 for c in "XCOD")
+    xcod_hdr_body = struct.pack(
+        "<4sIIH", xcod_magic, fot_tool.CODE_HEADER_SIZE, fot_tool.CODE_SIZE, 16
+    )
+    out[fot_tool.CODE_HEADER : fot_tool.CODE_HEADER + 14] = xcod_hdr_body
+    struct.pack_into("<H", out, fot_tool.CODE_HEADER + 14, fot_tool.crc16(xcod_hdr_body))
+    for i in range(fot_tool.CODE_SIZE // 512):
+        sector = xcod_plain[i * 512 : (i + 1) * 512]
+        sec_crc = fot_tool.crc16(sector, i + 1)
+        struct.pack_into("<H", out, fot_tool.CODE_HEADER + 16 + 2 * i, sec_crc)
+        pos = fot_tool.CODE_START + i * 512
+        out[pos : pos + 512] = fot_tool.lfsr_crypt(sector, fot_tool.CODE_KEY ^ sec_crc)
+
+    # XRES 段头 + 扇区 CRC + 加密载荷（含 3 个零填充对齐扇区）
+    xres_magic = bytes(ord(c) | 0x80 for c in "XRES")
+    xres_hdr_body = struct.pack(
+        "<4sIIH", xres_magic, fot_tool.XRES_HEADER_SIZE, fot_tool.XRES_SIZE, 16
+    )
+    out[fot_tool.XRES_HEADER : fot_tool.XRES_HEADER + 14] = xres_hdr_body
+    struct.pack_into("<H", out, fot_tool.XRES_HEADER + 14, fot_tool.crc16(xres_hdr_body))
+    for i in range(fot_tool.XRES_SIZE // 512):
+        sector = xres_plain[i * 512 : (i + 1) * 512]
+        sec_crc = fot_tool.crc16(sector, i + 1)
+        struct.pack_into("<H", out, fot_tool.XRES_HEADER + 16 + 2 * i, sec_crc)
+        pos = fot_tool.XRES_START + i * 512
+        out[pos : pos + 512] = fot_tool.lfsr_crypt(sector, fot_tool.XRES_KEY ^ sec_crc)
+    zero_sec = b"\x00" * 512
+    for pad_idx in range(fot_tool.XRES_SIZE // 512, (fot_tool.XRES_SIZE + fot_tool.XRES_PAD_SIZE) // 512):
+        struct.pack_into("<H", out, fot_tool.XRES_HEADER + 16 + 2 * pad_idx, 0)
+        pos = fot_tool.XRES_START + pad_idx * 512
+        out[pos : pos + 512] = fot_tool.lfsr_crypt(zero_sec, fot_tool.XRES_KEY ^ 0)
+
+    # Boot 页
+    boot = bytearray(fot_tool.BOOT_SIZE)
+    boot_hdr = bytearray(64)
+    boot_hdr[4:8] = fot_tool.BOOT_TAG
+    if boot_header_extra:
+        boot_hdr[8 : 8 + len(boot_header_extra)] = boot_header_extra
+    boot_crc = fot_tool.crc16(loader_plain)
+    struct.pack_into("<IIH", boot_hdr, 20, 1024, 3072, boot_crc)
+    struct.pack_into("<H", boot_hdr, 62, fot_tool.crc16(boot_hdr[:62]))
+    boot[0:64] = fot_tool.lfsr_crypt(boot_hdr, fot_tool.BOOT_KEY)
+
+    for off in range(1024, 4096, 512):
+        sector_key = fot_tool.BOOT_KEY ^ (0x10001 * boot_crc) ^ (off // 512 - 1)
+        boot[off : off + 512] = fot_tool.lfsr_crypt(loader_plain[off - 1024 : off - 512], sector_key)
+
+    region_table = bytearray(64)
+    struct.pack_into(
+        "<IIIHBB",
+        region_table,
+        0,
+        fot_tool.CODE_FLASH_ADDR,
+        fot_tool.CODE_SIZE,
+        region_flags_override,
+        fot_tool.crc16(xcod_plain),
+        0,
+        1,
+    )
+    struct.pack_into(
+        "<IIIHBB",
+        region_table,
+        16,
+        fot_tool.XRES_FLASH_ADDR,
+        fot_tool.XRES_SIZE,
+        0,
+        fot_tool.crc16(xres_plain + b"\x00" * fot_tool.XRES_PAD_SIZE),
+        1,
+        1,
+    )
+    table_crc = fot_tool.crc16(region_table)
+    boot[0x40:0x80] = fot_tool.lfsr_crypt(
+        region_table, fot_tool.REGION_TABLE_KEY ^ (0x10001 * table_crc)
+    )
+    struct.pack_into("<H", boot, 0x80, table_crc)
+
+    out[fot_tool.BOOT_OFFSET : fot_tool.BOOT_OFFSET + fot_tool.BOOT_SIZE] = boot
+    struct.pack_into(
+        "<4H",
+        out,
+        0x38,
+        fot_tool.crc16(boot[:512]),
+        fot_tool.crc16(boot[512:1024]),
+        fot_tool.crc16(out[fot_tool.CODE_HEADER : fot_tool.MIRROR_OFFSET]),
+        fot_tool.crc16(boot),
+    )
+    struct.pack_into("<H", out, 0xFE, fot_tool.crc16(out[:0xFE]))
+    out[fot_tool.MIRROR_OFFSET : fot_tool.BOOT_OFFSET] = out[:512]
+    return bytes(out)
+
+
+class TestManifestLoader(unittest.TestCase):
+    def test_real_manifest_valid_and_m4_bounds(self) -> None:
+        mf = manifest_loader.load_manifest()
+        self.assertEqual(mf.schema_version, 1)
+        self.assertEqual(mf.expected_fot_size_bytes, 857088)
+        self.assertEqual(mf.rom_product_id, 0xC6A3A868)
+        self.assertEqual(len(mf.code_caves), 15)
+        m4 = mf.cave_by_id("M4")
+        assert m4 is not None
+        self.assertEqual((m4.xcod_start, m4.xcod_end, m4.size_bytes), (0x01EE80, 0x01EFEB, 364))
+        self.assertEqual(mf.nvram_layout.size_bytes, 16)
+        self.assertEqual(mf.nvram_layout.offset_start, 0xC0)
+        self.assertEqual(mf.nvram_layout.offset_end, 0xCF)
+        self.assertIn(0x3A, mf.forbidden_bytes())
+        self.assertIn(0xF0, mf.forbidden_bytes())
+        self.assertEqual(mf.nvram_layout.profile_ids, {1: "v2-lite", 2: "v2-full", 3: "v2-debug"})
+
+    def test_overlapping_cave_rejected(self) -> None:
+        raw = copy.deepcopy(manifest_loader.load_manifest_raw())
+        raw["codeCaves"][1]["xcodStartHex"] = raw["codeCaves"][0]["xcodEndHex"]
+        errors = manifest_loader.validate_manifest_dict(raw)
+        self.assertTrue(any("重叠" in e for e in errors), errors)
+
+    def test_misaligned_cave_rejected(self) -> None:
+        raw = copy.deepcopy(manifest_loader.load_manifest_raw())
+        raw["codeCaves"][0]["xcodStartHex"] = "0x00AF92"
+        errors = manifest_loader.validate_manifest_dict(raw)
+        self.assertTrue(any("4 字节对齐" in e for e in errors), errors)
+
+    def test_nvram_out_of_free_range_rejected(self) -> None:
+        raw = copy.deepcopy(manifest_loader.load_manifest_raw())
+        raw["nvramLayout"]["offsetStartHex"] = "0xB0"
+        raw["nvramLayout"]["offsetEndHex"] = "0xBF"
+        errors = manifest_loader.validate_manifest_dict(raw)
+        self.assertTrue(any("空闲区" in e for e in errors), errors)
+
+    def test_missing_forbidden_command_rejected(self) -> None:
+        raw = copy.deepcopy(manifest_loader.load_manifest_raw())
+        raw["forbiddenCommands"] = [
+            f for f in raw["forbiddenCommands"] if f["commandHex"] != "0x3A"
+        ]
+        errors = manifest_loader.validate_manifest_dict(raw)
+        self.assertTrue(any("0x3a" in e.lower() for e in errors), errors)
+
+
+class TestV2CfgCodec(unittest.TestCase):
+    def test_crc8_smbus_standard_vector(self) -> None:
+        # 标准 CRC-8/SMBUS 测试向量：b"123456789" -> 0xF4
+        self.assertEqual(fot_tool.crc8_smbus(b"123456789"), 0xF4)
+
+    def test_v2_cfg_default_roundtrip_and_golden_bytes(self) -> None:
+        cfg = fot_tool.V2Cfg()
+        encoded = fot_tool.encode_v2_cfg(cfg)
+        self.assertEqual(len(encoded), 16)
+        self.assertEqual(encoded[:15], bytes.fromhex("563201000000ff0a0a0aff00000000"))
+        self.assertEqual(encoded[15], fot_tool.crc8_smbus(encoded[:15]))
+        self.assertTrue(fot_tool.verify_v2_cfg_bytes(encoded))
+        self.assertEqual(fot_tool.decode_v2_cfg(encoded), cfg)
+
+    def test_v2_cfg_custom_fields_and_tamper_rejection(self) -> None:
+        cfg = fot_tool.V2Cfg(
+            flags=fot_tool.V2_CFG_FLAG_LR_REVERSE
+            | fot_tool.V2_CFG_FLAG_AUTO_SLEEP_ENABLED
+            | fot_tool.V2_CFG_FLAG_USB_KEEPALIVE_EN,
+            sleep_timeout_sec=180,
+            led_brightness=64,
+            custom_rgb=(12, 34, 56),
+            boot_default_source=1,
+        )
+        raw = bytearray(fot_tool.encode_v2_cfg(cfg))
+        decoded = fot_tool.decode_v2_cfg(raw)
+        self.assertEqual(decoded, cfg)
+
+        # 篡改单字节必须被 CRC-8 拒绝
+        raw[4] ^= 0x01
+        self.assertFalse(fot_tool.verify_v2_cfg_bytes(raw))
+        with self.assertRaises(ValueError):
+            fot_tool.decode_v2_cfg(raw)
+
+        # 非法 flags 高位拒绝编码
+        with self.assertRaises(ValueError):
+            fot_tool.encode_v2_cfg(fot_tool.V2Cfg(flags=0x40))
+
+        # 非法 magic 拒绝解码（即使 CRC 正确）
+        bad_magic = bytearray(fot_tool.encode_v2_cfg(cfg))
+        bad_magic[0] = 0x00
+        bad_magic[15] = fot_tool.crc8_smbus(bad_magic[:15])
+        with self.assertRaises(ValueError):
+            fot_tool.decode_v2_cfg(bad_magic)
+
+
+class TestBuildPatchAndProfiles(unittest.TestCase):
+    def setUp(self) -> None:
+        self.manifest = manifest_loader.load_manifest()
+        self.profiles_dir = REPO_ROOT / "firmware" / "patches" / "profiles"
+
+    def test_validate_all_profiles(self) -> None:
+        profiles = build_patch.validate_all_profiles(self.profiles_dir, self.manifest)
+        by_id = {p.profile_id: p for p in profiles}
+        self.assertEqual(set(by_id.keys()), {"v2-lite", "v2-full", "v2-debug"})
+        self.assertEqual(by_id["v2-lite"].v2_profile_id, 1)
+        self.assertEqual(by_id["v2-full"].v2_profile_id, 2)
+        self.assertEqual(by_id["v2-debug"].v2_profile_id, 3)
+        self.assertTrue(by_id["v2-debug"].on_demand_ram_only)
+        # 三份 Profile 均继承或包含 Module A 的 10 条指令（13 字节改动）
+        for pid, prof in by_id.items():
+            changed = sum(
+                sum(a != b for a, b in zip(item.expect_bytes, item.patch_bytes))
+                for item in prof.patches
+            )
+            self.assertEqual(changed, 13, f"{pid} Module A 改动字节数异常")
+            self.assertFalse(prof.allow_wired_ota)
+
+    def test_unicorn_uac_patch_synced_with_v2_lite_toml(self) -> None:
+        prof = build_patch.load_profile(self.profiles_dir / "v2-lite.toml", self.manifest)
+        self.assertEqual(len(unicorn_verify.UAC_FU_PATCH), 10)
+        for (u_off, u_old, u_new, _), p in zip(unicorn_verify.UAC_FU_PATCH, prof.patches):
+            self.assertEqual((u_off, u_old, u_new), (p.xcod_offset, p.expect_bytes, p.patch_bytes))
+
+    def test_forbidden_command_interception(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            bad_allow = Path(td) / "bad_allow.toml"
+            bad_allow.write_text(
+                """
+[profile]
+id = "v2-debug"
+v2_profile_id = 3
+baseline_version = "1.2.5"
+allow_wired_ota = true
+forbidden_commands = ["0x3A", "0xF0"]
+""",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError) as ctx:
+                build_patch.load_profile(bad_allow, self.manifest)
+            self.assertIn("allow_wired_ota", str(ctx.exception))
+
+            bad_cmd = Path(td) / "bad_cmd.toml"
+            bad_cmd.write_text(
+                """
+[profile]
+id = "v2-debug"
+v2_profile_id = 3
+baseline_version = "1.2.5"
+allow_wired_ota = false
+forbidden_commands = ["0x3A", "0xF0"]
+
+[enabled_commands]
+enabled = ["0x3A"]
+""",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError) as ctx2:
+                build_patch.load_profile(bad_cmd, self.manifest)
+            self.assertIn("0x3a", str(ctx2.exception).lower())
+
+            bad_drop = Path(td) / "bad_drop.toml"
+            bad_drop.write_text(
+                """
+[profile]
+id = "v2-lite"
+v2_profile_id = 1
+baseline_version = "1.2.5"
+forbidden_commands = ["0x3A"]
+""",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError) as ctx3:
+                build_patch.load_profile(bad_drop, self.manifest)
+            self.assertIn("0xf0", str(ctx3.exception).lower())
+
+    def _build_synthetic_xres_163(self) -> bytes:
+        """构造符合 163 项目录表规范的合成 XRES.bin（含 7 提示音、en_aux_mode.mp3 与 HiFi4 DSP）。"""
+        xres = bytearray(fot_tool.XRES_SIZE)
+        xres[0 : len(fot_tool.XRES_MAGIC)] = fot_tool.XRES_MAGIC
+        struct.pack_into("<I", xres, fot_tool.XRES_ENTRY_COUNT_OFFSET, build_patch.XRES_EXPECTED_ENTRY_COUNT)
+
+        names = [f"res_{i:03d}.bin" for i in range(build_patch.XRES_EXPECTED_ENTRY_COUNT)]
+        names[6] = build_patch.XRES_SILENT_TARGET_NAME
+        prompt_indices = (15, 17, 24, 25, 37, 39, 40)
+        for idx, pname in zip(prompt_indices, build_patch.XRES_SILENT_PROMPT_NAMES):
+            names[idx] = pname
+        names[161] = "hifi4_iram.bin"
+        names[162] = "hifi4_sram.bin"
+
+        # 填充特征载荷用于校验零位移与内容一致
+        xres[0x03240 : 0x03240 + 160] = b"\xFF\xF3\x30\xC4" + bytes(156)
+        xres[0x1BF60 : 0x1BF60 + 1568] = bytes((i * 7) & 0xFF for i in range(1568))
+        xres[0x1C580 : 0x1C580 + 108320] = bytes((i * 13) & 0xFF for i in range(108320))
+
+        for idx, name in enumerate(names):
+            if idx == 6:
+                off, sz = 0x03240, 160
+            elif idx == 161:
+                off, sz = 0x1BF60, 1568
+            elif idx == 162:
+                off, sz = 0x1C580, 108320
+            else:
+                off, sz = 0x01480 + idx * 16, 16
+            dir_off = fot_tool.XRES_DIR_HEADER_SIZE + idx * fot_tool.XRES_ENTRY_SIZE
+            raw_name = name.encode("ascii").ljust(fot_tool.XRES_ENTRY_NAME_LEN, b"\x00")
+            xres[dir_off : dir_off + fot_tool.XRES_ENTRY_NAME_LEN] = raw_name
+            struct.pack_into(
+                "<II",
+                xres,
+                dir_off + fot_tool.XRES_ENTRY_NAME_LEN,
+                fot_tool.XRES_BASE_ADDR + off,
+                sz,
+            )
+        return bytes(xres)
+
+    def test_build_patch_on_synthetic_fot_and_gates(self) -> None:
+        profile = build_patch.load_profile(self.profiles_dir / "v2-lite.toml", self.manifest)
+        has_llvm = build_patch.llvm_toolchain_available()
+        if not has_llvm:
+            self.skipTest("当前环境未安装 clang/ld.lld，跳过带 RV32IMC 编译的合成构建测试")
+
+        exec_patches = build_patch.resolve_executable_patches(profile, self.manifest, compile_asm=True)
+        xcod = bytearray(fot_tool.CODE_SIZE)
+        for p in exec_patches:
+            xcod[p.xcod_offset : p.xcod_offset + len(p.expect_bytes)] = p.expect_bytes
+        stock_fot = build_synthetic_fot(xcod=bytes(xcod), xres=self._build_synthetic_xres_163())
+
+        rebuilt, audit = build_patch.build_patched_fot(
+            profile, stock_fot, self.manifest, verify_baseline_sha=False
+        )
+        self.assertGreater(audit["totalChangedBytes"], 13)
+        self.assertEqual(audit["appliedPatchCount"], len(exec_patches))
+        self.assertFalse(audit["xresSilentPack"]["enabled"])
+        self.assertTrue(all(audit["immutableRegionsUnchanged"].values()))
+        parsed = fot_tool.parse_fot(rebuilt)
+        for p in exec_patches:
+            self.assertEqual(
+                parsed.xcod[p.xcod_offset : p.xcod_offset + len(p.patch_bytes)],
+                p.patch_bytes,
+            )
+
+        # expect_bytes 不匹配必须阻断
+        bad_xcod = bytearray(xcod)
+        bad_xcod[0x00C58A] ^= 0xFF
+        bad_fot = build_synthetic_fot(xcod=bytes(bad_xcod))
+        with self.assertRaises(ValueError) as ctx:
+            build_patch.build_patched_fot(
+                profile, bad_fot, self.manifest, verify_baseline_sha=False
+            )
+        self.assertIn("原字节不匹配", str(ctx.exception))
+
+        # 洞位非零必须阻断（C3 被占用）
+        dirty_cave_xcod = bytearray(xcod)
+        dirty_cave_xcod[0x01BA08] = 0xAA
+        dirty_cave_fot = build_synthetic_fot(xcod=bytes(dirty_cave_xcod))
+        with self.assertRaises(ValueError) as ctx2:
+            build_patch.build_patched_fot(
+                profile, dirty_cave_fot, self.manifest, verify_baseline_sha=False
+            )
+        self.assertIn("洞位冲突", str(ctx2.exception))
+
+    def test_xres_silent_pack_in_place_and_dsp_protection(self) -> None:
+        orig_xres = self._build_synthetic_xres_163()
+        new_xres, report = build_patch.apply_xres_silent_pack(orig_xres)
+        self.assertTrue(report["enabled"])
+        self.assertEqual(report["entryCount"], 163)
+        self.assertEqual(report["redirectedCount"], 7)
+        self.assertTrue(all(report["protectedDspUnchanged"].values()))
+
+        orig_entries = fot_tool.parse_xres(orig_xres)
+        new_entries = fot_tool.parse_xres(new_xres)
+        self.assertEqual([e.name for e in orig_entries], [e.name for e in new_entries])
+        by_name = {e.name: e for e in new_entries}
+        for pname in build_patch.XRES_SILENT_PROMPT_NAMES:
+            self.assertEqual(
+                (by_name[pname].flash_addr, by_name[pname].size),
+                (build_patch.XRES_SILENT_TARGET_FLASH_ADDR, build_patch.XRES_SILENT_TARGET_SIZE),
+            )
+        # 破坏 hifi4_sram.bin 偏移必须 fail-closed 拒绝
+        bad_xres = bytearray(orig_xres)
+        dir_off = fot_tool.XRES_DIR_HEADER_SIZE + 162 * fot_tool.XRES_ENTRY_SIZE
+        struct.pack_into("<I", bad_xres, dir_off + fot_tool.XRES_ENTRY_NAME_LEN, fot_tool.XRES_BASE_ADDR + 0x1C590)
+        with self.assertRaises(ValueError):
+            build_patch.apply_xres_silent_pack(bytes(bad_xres))
+
+    def test_export_patch_bundle_deterministic_schema(self) -> None:
+        if not build_patch.llvm_toolchain_available():
+            self.skipTest("当前环境未安装 clang/ld.lld，跳过 PatchBundleSpec 导出测试")
+        for pname, expected_id in (("v2-lite", 1), ("v2-full", 2), ("v2-debug", 3)):
+            prof = build_patch.load_profile(self.profiles_dir / f"{pname}.toml", self.manifest)
+            b1 = build_patch.export_patch_bundle(prof, self.manifest, enable_xres_silent_pack=False)
+            b2 = build_patch.export_patch_bundle(prof, self.manifest, enable_xres_silent_pack=False)
+            self.assertEqual(b1, b2, f"{pname} PatchBundleSpec 导出必须确定性一致")
+            self.assertEqual(b1["profileId"], pname)
+            self.assertEqual(b1["v2ProfileId"], expected_id)
+            self.assertEqual(b1["baselineSha256"], self.manifest.baseline_version().sha256)
+            self.assertFalse(b1["enableXresSilentPack"])
+            self.assertGreaterEqual(len(b1["patches"]), 40)
+            for chunk in b1["patches"]:
+                self.assertEqual(len(chunk["expectBytes"]), len(chunk["patchBytes"]))
+                self.assertEqual(bytes(chunk["patchBytes"]).hex(), chunk["patchBytesHex"])
+
+        # CLI 纯导出模式无需 --baseline
+        with tempfile.TemporaryDirectory() as td:
+            out_json = Path(td) / "bundle.json"
+            rc = build_patch.main(
+                [
+                    "--profile",
+                    str(self.profiles_dir / "v2-full.toml"),
+                    "--export-bundle",
+                    str(out_json),
+                    "--xres-silent-pack",
+                ]
+            )
+            self.assertEqual(rc, 0)
+            loaded = json.loads(out_json.read_text(encoding="utf-8"))
+            self.assertEqual(loaded["profileId"], "v2-full")
+            self.assertTrue(loaded["enableXresSilentPack"])
+
+
+class TestUpstreamChecksAndDiff(unittest.TestCase):
+    def setUp(self) -> None:
+        self.manifest_path = REPO_ROOT / "firmware" / "baselines" / "manifest.json"
+        self.manifest = manifest_loader.load_manifest(self.manifest_path)
+
+    def _make_clean_xcod(self) -> bytes:
+        buf = bytearray(fot_tool.CODE_SIZE)
+        for anchor in self.manifest.patch_anchors:
+            buf[anchor.xcod_offset : anchor.xcod_offset + len(anchor.stock_bytes)] = anchor.stock_bytes
+        return bytes(buf)
+
+    def test_diff_fot_blocks_bootloader_and_boot_header(self) -> None:
+        xcod = self._make_clean_xcod()
+        base_fot = build_synthetic_fot(xcod=xcod)
+        changed_loader = bytearray(3072)
+        changed_loader[16] = 0x42
+        loader_fot = build_synthetic_fot(xcod=xcod, boot_loader=bytes(changed_loader))
+        hdr_fot = build_synthetic_fot(xcod=xcod, boot_header_extra=b"\x01")
+        rtable_fot = build_synthetic_fot(xcod=xcod, region_flags_override=1)
+
+        with tempfile.TemporaryDirectory() as td:
+            p_base = Path(td) / "base.fot"
+            p_loader = Path(td) / "loader.fot"
+            p_hdr = Path(td) / "hdr.fot"
+            p_base.write_bytes(base_fot)
+            p_loader.write_bytes(loader_fot)
+            p_hdr.write_bytes(hdr_fot)
+
+            self.assertEqual(upstream.cmd_diff_fot(self.manifest_path, p_base, p_base), 0)
+            self.assertEqual(upstream.cmd_diff_fot(self.manifest_path, p_base, p_loader), 20)
+            self.assertEqual(upstream.cmd_diff_fot(self.manifest_path, p_base, p_hdr), 20)
+            # region_table flags != 0 同时会被 parse_fot 直接拦截，并由掩码函数识别为结构变更
+            with self.assertRaises(ValueError):
+                fot_tool.parse_fot(rtable_fot)
+            fa = fot_tool.parse_fot(base_fot)
+            mutated = bytearray(fa.region_table)
+            mutated[8] = 0x01
+            delta, _ = fot_tool.diff_spans(
+                upstream._mask_region_table_crcs(fa.region_table),
+                upstream._mask_region_table_crcs(bytes(mutated)),
+            )
+            self.assertEqual(delta, 1)
+
+    def test_diff_fot_detects_cave_collision_and_anchor_drift(self) -> None:
+        xcod = self._make_clean_xcod()
+        base_fot = build_synthetic_fot(xcod=xcod)
+
+        dirty_m4 = bytearray(xcod)
+        dirty_m4[0x01EFE0] = 0x55  # 位于修正后的 M4 (0x01EE80..0x01EFEB) 内部
+        m4_fot = build_synthetic_fot(xcod=bytes(dirty_m4))
+
+        drifted = bytearray(xcod)
+        drifted[0x01B6B6] ^= 0x01  # ota_wdt_delay_250ms 锚点
+        drifted_fot = build_synthetic_fot(xcod=bytes(drifted))
+
+        with tempfile.TemporaryDirectory() as td:
+            p_base = Path(td) / "base.fot"
+            p_m4 = Path(td) / "m4.fot"
+            p_drift = Path(td) / "drift.fot"
+            p_base.write_bytes(base_fot)
+            p_m4.write_bytes(m4_fot)
+            p_drift.write_bytes(drifted_fot)
+
+            self.assertEqual(upstream.cmd_diff_fot(self.manifest_path, p_base, p_m4), 1)
+            self.assertEqual(upstream.cmd_diff_fot(self.manifest_path, p_base, p_drift), 1)
+
+    def test_fetch_catalog_empty_list_not_false_green(self) -> None:
+        def fake_empty(_url: str, timeout: int = 15):
+            return {"data": []}
+
+        with mock.patch.object(upstream, "fetch_json", side_effect=fake_empty):
+            rc = upstream.cmd_fetch_catalog(self.manifest_path, timeout=5)
+        self.assertEqual(rc, upstream.EXIT_NETWORK_OR_SCHEMA)
+
+    def test_fetch_catalog_all_endpoints_new_and_replaced(self) -> None:
+        mf = self.manifest
+        known_ota = [
+            {
+                "uuid": item.uuid,
+                "version": item.version,
+                "name": item.catalog_name,
+                "file": item.remote_file,
+                "productUuid": mf.product_uuid,
+            }
+            for item in mf.firmware_versions
+        ]
+        known_ota += [
+            {
+                "uuid": item.uuid,
+                "version": item.version,
+                "name": item.catalog_name,
+                "file": item.remote_file,
+                "productUuid": mf.product_uuid,
+            }
+            for item in mf.rejected_entries
+        ]
+        products = [{"uuid": mf.product_uuid, "freqResponse": "freq-response-file/uWXLfdybbi00Q90ZTYmDL.txt"}]
+
+        def make_fetcher(ota_list: list[dict]):
+            def _fetch(url: str, timeout: int = 15):
+                if url.endswith("products/all"):
+                    return {"data": products}
+                if url.endswith("ota-configs/all"):
+                    return {"data": ota_list}
+                return {"data": []}
+            return _fetch
+
+        # 全部一致 -> 0
+        with mock.patch.object(upstream, "fetch_json", side_effect=make_fetcher(known_ota)):
+            self.assertEqual(upstream.cmd_fetch_catalog(self.manifest_path, timeout=5), 0)
+
+        # 新版本 -> 10
+        ota_with_new = list(known_ota) + [
+            {
+                "uuid": "00000000-0000-0000-0000-000000000001",
+                "version": "1.2.6",
+                "name": "MM3A 1.2.6",
+                "file": "ota-config-file/new.fot",
+                "productUuid": mf.product_uuid,
+            }
+        ]
+        with mock.patch.object(upstream, "fetch_json", side_effect=make_fetcher(ota_with_new)):
+            self.assertEqual(upstream.cmd_fetch_catalog(self.manifest_path, timeout=5), 10)
+
+        # 原地替换 remoteFile -> 10
+        ota_replaced = copy.deepcopy(known_ota)
+        ota_replaced[0]["file"] = "ota-config-file/replaced.fot"
+        with mock.patch.object(upstream, "fetch_json", side_effect=make_fetcher(ota_replaced)):
+            self.assertEqual(upstream.cmd_fetch_catalog(self.manifest_path, timeout=5), 10)
+
+    def test_check_local_empty_dir_and_strict(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            self.assertEqual(upstream.cmd_check_local(self.manifest_path, td, strict=False), 0)
+            self.assertEqual(upstream.cmd_check_local(self.manifest_path, td, strict=True), 1)
+
+            # 参考资产 SHA-256 错误必须失败
+            bad_ref = Path(td) / "MM3A-freq-response.txt"
+            bad_ref.write_text("tampered", encoding="utf-8")
+            self.assertEqual(upstream.cmd_check_local(self.manifest_path, td, strict=False), 1)
+
+    def test_unicorn_require_firmware_fails_when_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            rc = unicorn_verify.main(["--firmware-dir", td, "--require-firmware"])
+            self.assertEqual(rc, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

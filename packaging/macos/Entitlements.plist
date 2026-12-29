@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- 必须禁用 App Sandbox：启用沙盒会导致 IOKit / hidapi 访问 MM3A HID 0x4B 报告 not permitted -->
+  <key>com.apple.security.app-sandbox</key>
+  <false/>
+
+  <!-- 蓝牙权限：访问 BLE GAIA (00001100-...) 与 BLE FF15 OTA (0000FF12-...) -->
+  <key>com.apple.security.device.bluetooth</key>
+  <true/>
+
+  <!-- USB 设备权限：枚举与核验 35D8:012E IOUSBHostDevice 物理祖先并访问 HID 0x4B -->
+  <key>com.apple.security.device.usb</key>
+  <true/>
+
+  <!-- 网络客户端权限：访问水月雨官方社区 API (mitsukiai / cdn-service) -->
+  <key>com.apple.security.network.client</key>
+  <true/>
+
+  <!-- 音频输入权限：供房间声学测量麦克风与 AutoEQ 扫频校准使用 -->
+  <key>com.apple.security.device.audio-input</key>
+  <true/>
+</dict>
+</plist>

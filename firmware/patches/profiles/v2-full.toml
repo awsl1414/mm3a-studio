@@ -1,0 +1,78 @@
+# MOONDROP MM3A 统一自定义固件 v2-full 声明式补丁编排配置
+# 继承 v2-lite.toml（含 Module A 13 B 补丁），扩展动态休眠(R0/R1)、Guard v2(C4)、GAIA F31(C6) 与 v2.1(C8)。
+
+[profile]
+id = "v2-full"
+v2_profile_id = 2
+extends = "v2-lite.toml"
+baseline_version = "1.2.5"
+description = "全平台完整主力档位：v2-lite 全部能力 + 动态休眠/LED/NVRAM/HID 扩展 + Guard v2 + GAIA F31 + v2.1 (0x3B/0x3C/0x3D)"
+status = "executable"
+allow_wired_ota = false
+on_demand_ram_only = false
+forbidden_commands = ["0x3A", "0xF0"]
+
+[modules]
+enabled = [
+  "module_b_dynamic_sleep",
+  "module_b_nvram_v2_cfg",
+  "module_b_hid_ext",
+  "module_c_guard_v2",
+  "module_c_gaia_f31",
+  "module_v21_telemetry_bt_acoustic",
+]
+
+[module_status]
+module_b_dynamic_sleep = "executable"
+module_b_nvram_v2_cfg = "executable"
+module_b_hid_ext = "executable"
+module_c_guard_v2 = "executable"
+module_c_gaia_f31 = "executable"
+module_v21_telemetry_bt_acoustic = "executable"
+
+[caves]
+# 合并父 Profile 后共启用 14 洞位（保留 C7 给 v2-debug）。
+required = ["R0", "C4", "C6", "C8"]
+
+[asm]
+linker_script = "../ld/v2_layout.ld"
+include_dirs = ["../src"]
+defines = ["V2_PROFILE_ID=2", "V2_ENABLE_FULL"]
+sources = [
+  "../src/module_d_ota.S",
+  "../src/module_b_ram_sleep.S",
+  "../src/module_b_core.S",
+  "../src/module_b_shared.S",
+  "../src/module_b_hid.S",
+  "../src/mm3a_switch_guard.S",
+  "../src/mm3a_switch_usb.S",
+  "../src/mm3a_switch_gaia.S",
+  "../src/mm3a_switch_keepalive.S",
+  "../src/module_c_guard_v2.S",
+  "../src/module_c_gaia_f31.S",
+  "../src/module_v21_ext.S",
+]
+
+[anchors]
+planned = [
+  "sleep_tick_gate",
+  "sleep_timeout_digital",
+  "sleep_timeout_analog",
+  "hid_hi_dispatch",
+  "hid_low_dispatch",
+  "hid_jt_24_master_vol",
+  "hid_jt_25_led_ctrl",
+  "hid_jt_26_status_snapshot",
+  "hid_jt_29_boot_cfg",
+  "hid_jt_2a_sleep_tmo",
+  "hid_jt_2e_off_timer_fix",
+  "hid_jt_30_lr_reverse_fix",
+  "msg794_flash_wear_guard",
+  "bt_disconnect_timeout",
+  "boot_nvram_load",
+  "boot_default_source",
+  "gaia_f30_lr_persist",
+  "gaia_dispatch_mux",
+  "spp_gaia_guard",
+  "led_ws2812b_filter",
+]

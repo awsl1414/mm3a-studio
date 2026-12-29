@@ -1,0 +1,1053 @@
+{
+  "openapi": "3.1.2",
+  "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
+  "info": {
+    "title": "MOONDROP Community & Catalog API (MM3A Studio Contract)",
+    "version": "1.11.2-mm3a.1",
+    "summary": "水月雨官方社区（MOONDROP Hub / mitsukiai）与产品 OTA 资源目录（cdn-service）客户端 API-First 契约。",
+    "description": "依据 docs/MOONDROP_COMMUNITY_API.md 静态提取基线（MOONDROP Hub v1.11.2 build 26B1228）建模。URL 构造规则统一为 `{host}api/{version}/{path}`。所有示例与测试夹具严禁包含真实凭据；客户端对 `cdn-service` 返回的 OTA 目录必须执行勘误 E-10 强校验（857,088 B + FOT\\0 + QUEN + 0xC6A3A868），永久拦截误标 `1.2.2` 高通固件。"
+  },
+  "x-mm3a-url-pattern": "{host}api/{version}/{path}",
+  "x-mm3a-token-refresh-policy": {
+    "refreshBeforeExpirySeconds": 300,
+    "requireUnchangedRefreshTokenOnConcurrency": true,
+    "storageRequirement": "系统安全凭据库（Keychain / Credential Manager / Secret Service），严禁明文落盘至日志或普通 JSON"
+  },
+  "x-mm3a-regions": {
+    "cn": {
+      "hubSite": "https://hub.moondroplab.tech/",
+      "communityApiBase": "https://mitsukiai.moondroplab.tech/",
+      "appApiBase": "https://mitsukiai-app.moondroplab.tech/",
+      "catalogApiBase": "https://cdn-service.moondroplab.tech/",
+      "cdnBase": "https://cdn.moondroplab.tech/",
+      "loginMethods": ["email", "phone"],
+      "authApiVersion": "v2"
+    },
+    "global": {
+      "hubSite": "https://hub.moondroplab.com/",
+      "communityApiBase": "https://mitsukiai.moondroplab.tech/",
+      "appApiBase": "https://mitsukiai-app.moondroplab.tech/",
+      "catalogApiBase": "https://cdn-service.moondroplab.tech/",
+      "cdnBase": "https://kaigai.cdn.moondroplab.tech/",
+      "loginMethods": ["email"],
+      "authApiVersion": "v1"
+    },
+    "hmt": {
+      "hubSite": "https://hub.moondroplab.com/",
+      "communityApiBase": "https://mitsukiai.moondroplab.tech/",
+      "appApiBase": "https://mitsukiai-app.moondroplab.tech/",
+      "catalogApiBase": "https://cdn-service.moondroplab.tech/",
+      "cdnBase": "https://kaigai.cdn.moondroplab.tech/",
+      "loginMethods": ["email"],
+      "authApiVersion": "v1"
+    },
+    "jp": {
+      "hubSite": "https://hub.moondrop.co.jp/",
+      "communityApiBase": "https://mitsukiai.moondroplab.tech/",
+      "appApiBase": "https://mitsukiai-app.moondroplab.tech/",
+      "catalogApiBase": "https://cdn-service.moondroplab.tech/",
+      "cdnBase": "https://kaigai.cdn.moondroplab.tech/",
+      "loginMethods": ["email"],
+      "authApiVersion": "v1"
+    }
+  },
+  "servers": [
+    {
+      "url": "https://mitsukiai.moondroplab.tech",
+      "description": "社区与账号生产主站（mitsukiai）"
+    },
+    {
+      "url": "https://mitsukiai-app.moondroplab.tech",
+      "description": "移动 App 侧社区主站"
+    },
+    {
+      "url": "https://cdn-service.moondroplab.tech",
+      "description": "产品元数据与 OTA 固件目录服务（cdn-service）"
+    }
+  ],
+  "tags": [
+    { "name": "Auth", "description": "账号登录、注册、验证码、令牌刷新与退出（mitsukiai）" },
+    { "name": "CommunityPEQ", "description": "社区 PEQ 浏览、上传、点赞收藏与评论（api/v2/）" },
+    { "name": "ReferenceCurves", "description": "官方/社区参考目标曲线与测量频响库" },
+    {
+      "name": "CatalogOTA",
+      "description": "产品元数据与 OTA 固件目录发现（cdn-service，含 E-10 拦截）"
+    }
+  ],
+  "paths": {
+    "/api/v2/account/login": {
+      "post": {
+        "tags": ["Auth"],
+        "operationId": "accountLoginCn",
+        "summary": "中国区账号登录（邮箱/手机号）",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/AccountLoginRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "登录成功并返回访问令牌与刷新令牌",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TokenEnvelopeResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/account/global/login": {
+      "post": {
+        "tags": ["Auth"],
+        "operationId": "accountLoginGlobal",
+        "summary": "国际/港澳台/日本区账号登录（邮箱）",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/AccountLoginRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "登录成功并返回访问令牌与刷新令牌",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TokenEnvelopeResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/account": {
+      "post": {
+        "tags": ["Auth"],
+        "operationId": "accountRegisterCn",
+        "summary": "中国区账号注册",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/GenericPayloadObject" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "注册结果",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiEnvelopeResponse" }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": ["Auth"],
+        "operationId": "accountDelete",
+        "summary": "注销当前账号",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "注销结果",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiEnvelopeResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/account/global": {
+      "post": {
+        "tags": ["Auth"],
+        "operationId": "accountRegisterGlobal",
+        "summary": "国际区账号注册",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/GenericPayloadObject" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "注册结果",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiEnvelopeResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/sms/sendV2": {
+      "post": {
+        "tags": ["Auth"],
+        "operationId": "sendSmsCode",
+        "summary": "发送短信验证码（successCode: 200）",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/GenericPayloadObject" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "发送成功",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiEnvelopeResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/email/send": {
+      "post": {
+        "tags": ["Auth"],
+        "operationId": "sendEmailCode",
+        "summary": "发送邮箱验证码（successCode: 200）",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/GenericPayloadObject" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "发送成功",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiEnvelopeResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/account/mine": {
+      "get": {
+        "tags": ["Auth"],
+        "operationId": "accountMine",
+        "summary": "获取当前登录用户信息",
+        "security": [{ "bearerAuth": [] }, { "legacyTokenHeader": [] }],
+        "responses": {
+          "200": {
+            "description": "当前用户信息",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiEnvelopeResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/account/refresh": {
+      "post": {
+        "tags": ["Auth"],
+        "operationId": "accountRefresh",
+        "summary": "使用 refreshToken 刷新会话令牌（应在过期前 5 分钟触发）",
+        "x-auth-role": "refreshToken",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/AccountRefreshRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "刷新后的新令牌组",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TokenEnvelopeResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/account/logout": {
+      "post": {
+        "tags": ["Auth"],
+        "operationId": "accountLogout",
+        "summary": "退出登录",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "已退出登录",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiEnvelopeResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/account/forgotpass": {
+      "patch": {
+        "tags": ["Auth"],
+        "operationId": "accountForgotPassword",
+        "summary": "找回或重置账号密码",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/GenericPayloadObject" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "密码重置结果",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiEnvelopeResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/account/bindPhone": {
+      "post": {
+        "tags": ["Auth"],
+        "operationId": "accountBindPhone",
+        "summary": "绑定手机号",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/GenericPayloadObject" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "绑定结果",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiEnvelopeResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/peq-configs/all": {
+      "get": {
+        "tags": ["CommunityPEQ"],
+        "operationId": "listPeqConfigs",
+        "summary": "分页浏览或搜索社区 PEQ 配置",
+        "parameters": [
+          { "name": "page", "in": "query", "schema": { "type": "integer", "minimum": 1 } },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "schema": { "type": "integer", "minimum": 1, "maximum": 100 }
+          },
+          { "name": "keyword", "in": "query", "schema": { "type": "string" } },
+          { "name": "model", "in": "query", "schema": { "type": "string" } },
+          { "name": "tagId", "in": "query", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "社区 PEQ 分页列表 `{ list, total }`",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/PeqConfigPageResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/peq-configs/{id}": {
+      "get": {
+        "tags": ["CommunityPEQ"],
+        "operationId": "getPeqConfig",
+        "summary": "获取单条社区 PEQ 详情",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "PEQ 详情",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/CommunityPeqConfig" }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": ["CommunityPEQ"],
+        "operationId": "deletePeqConfig",
+        "summary": "删除我发布的社区 PEQ 配置",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "删除成功",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiEnvelopeResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/peq-configs/mine": {
+      "get": {
+        "tags": ["CommunityPEQ"],
+        "operationId": "listMyPeqConfigs",
+        "summary": "获取当前用户上传的 PEQ 列表",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "我的 PEQ 列表",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/PeqConfigPageResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/peq-configs": {
+      "post": {
+        "tags": ["CommunityPEQ"],
+        "operationId": "createPeqConfig",
+        "summary": "上传并发布新社区 PEQ 配置",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/CommunityPeqConfig" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "发布结果",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiEnvelopeResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/peq-configs/{id}/addLike": {
+      "patch": {
+        "tags": ["CommunityPEQ"],
+        "operationId": "addPeqLike",
+        "summary": "为社区 PEQ 点赞",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "操作成功",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiEnvelopeResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/peq-configs/{id}/cancelLike": {
+      "patch": {
+        "tags": ["CommunityPEQ"],
+        "operationId": "cancelPeqLike",
+        "summary": "取消社区 PEQ 点赞",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "操作成功",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiEnvelopeResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/peq-configs/{id}/addFavorite": {
+      "patch": {
+        "tags": ["CommunityPEQ"],
+        "operationId": "addPeqFavorite",
+        "summary": "收藏社区 PEQ",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "操作成功",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiEnvelopeResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/peq-configs/{id}/cancelFavorite": {
+      "patch": {
+        "tags": ["CommunityPEQ"],
+        "operationId": "cancelPeqFavorite",
+        "summary": "取消收藏社区 PEQ",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "操作成功",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiEnvelopeResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/peq-configs/{id}/addDownloadCount": {
+      "patch": {
+        "tags": ["CommunityPEQ"],
+        "operationId": "addPeqDownloadCount",
+        "summary": "递增社区 PEQ 下载/应用次数",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "操作成功",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiEnvelopeResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/peq-config-favorites/list": {
+      "get": {
+        "tags": ["CommunityPEQ"],
+        "operationId": "listPeqFavorites",
+        "summary": "获取当前用户收藏的社区 PEQ 列表",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "收藏列表",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/PeqConfigPageResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/peq-config-comments/all": {
+      "get": {
+        "tags": ["CommunityPEQ"],
+        "operationId": "listPeqComments",
+        "summary": "获取调音评论列表",
+        "parameters": [
+          { "name": "peqConfigId", "in": "query", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "评论列表",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiEnvelopeResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/peq-config-comments": {
+      "post": {
+        "tags": ["CommunityPEQ"],
+        "operationId": "createPeqComment",
+        "summary": "发表调音评论",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/CommunityCommentCreateRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "发表结果",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiEnvelopeResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/peq-config-tags/list": {
+      "get": {
+        "tags": ["CommunityPEQ"],
+        "operationId": "listPeqTags",
+        "summary": "获取 PEQ 标签列表",
+        "responses": {
+          "200": {
+            "description": "标签列表",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiEnvelopeResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/peq-config-tags/typelist": {
+      "get": {
+        "tags": ["CommunityPEQ"],
+        "operationId": "listPeqTagTypes",
+        "summary": "获取 PEQ 标签分类列表",
+        "responses": {
+          "200": {
+            "description": "标签分类列表",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiEnvelopeResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/headphone-models/list": {
+      "get": {
+        "tags": ["CommunityPEQ"],
+        "operationId": "listDeviceModels",
+        "summary": "获取适用设备型号列表",
+        "responses": {
+          "200": {
+            "description": "设备型号列表",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiEnvelopeResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/file/{type}": {
+      "post": {
+        "tags": ["CommunityPEQ"],
+        "operationId": "uploadCommunityFile",
+        "summary": "上传社区文件（peq-config-file 或 freq-response-file）",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          {
+            "name": "type",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "enum": ["peq-config-file", "freq-response-file"] }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "上传结果",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiEnvelopeResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/refresponse/list": {
+      "get": {
+        "tags": ["ReferenceCurves"],
+        "operationId": "listReferenceResponses",
+        "summary": "获取官方与社区参考/目标频响曲线列表",
+        "responses": {
+          "200": {
+            "description": "参考曲线列表（来源：OFFICIAL/USER/STAR，类型：ORIGINAL/TARGET）",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiEnvelopeResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/refresponse/mine": {
+      "get": {
+        "tags": ["ReferenceCurves"],
+        "operationId": "listMyReferenceResponses",
+        "summary": "获取我的参考曲线",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "我的参考曲线",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiEnvelopeResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/responselib/all": {
+      "get": {
+        "tags": ["ReferenceCurves"],
+        "operationId": "listResponseLibrary",
+        "summary": "获取全部频响库索引",
+        "responses": {
+          "200": {
+            "description": "频响库索引",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiEnvelopeResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/freq-response/mine": {
+      "get": {
+        "tags": ["ReferenceCurves"],
+        "operationId": "listMyFreqResponses",
+        "summary": "获取我的测量频响列表",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "测量频响列表",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiEnvelopeResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/products/all": {
+      "servers": [
+        { "url": "https://cdn-service.moondroplab.tech", "description": "cdn-service 生产目录" }
+      ],
+      "get": {
+        "tags": ["CatalogOTA"],
+        "operationId": "listProducts",
+        "summary": "获取产品元数据目录（MM3A UUID: 7898e618-1559-4bf4-8edc-79924a796906）",
+        "responses": {
+          "200": {
+            "description": "产品元数据列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": { "$ref": "#/components/schemas/ProductCatalogEntry" }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/products/{productUuid}": {
+      "servers": [
+        { "url": "https://cdn-service.moondroplab.tech", "description": "cdn-service 生产目录" }
+      ],
+      "get": {
+        "tags": ["CatalogOTA"],
+        "operationId": "getProductByUuid",
+        "summary": "按产品 UUID 获取单个产品元数据详情（MM3A UUID: 7898e618-1559-4bf4-8edc-79924a796906）",
+        "parameters": [
+          {
+            "name": "productUuid",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "format": "uuid" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "单个产品元数据详情",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ProductCatalogEntry" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ota-configs/all": {
+      "servers": [
+        { "url": "https://cdn-service.moondroplab.tech", "description": "cdn-service 生产目录" }
+      ],
+      "get": {
+        "tags": ["CatalogOTA"],
+        "operationId": "listOtaConfigs",
+        "summary": "获取官方固件升级包清单（客户端必须按勘误 E-10 拦截误标 1.2.2）",
+        "x-mm3a-safety-gate": {
+          "errataRef": "E-10",
+          "expectedFotSizeBytes": 857088,
+          "expectedMagicHex": "464f5400",
+          "expectedBootTag": "QUEN",
+          "expectedRomProductId": "0xC6A3A868",
+          "rejectedEntries": [
+            {
+              "version": "1.2.2",
+              "uuid": "f671071c-2104-4352-86e4-96ced6f3a8f7",
+              "sizeBytes": 1701412,
+              "reason": "官方目录误标的高通 QCC514Xx (MOONDROP littlewhite) 固件，必须 fail-closed 拦截"
+            }
+          ]
+        },
+        "responses": {
+          "200": {
+            "description": "OTA 固件清单（消费前须经过客户端 E-10 过滤门禁）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": { "$ref": "#/components/schemas/OtaReleaseEntry" }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/prompt-tone-otas/all": {
+      "servers": [
+        { "url": "https://cdn-service.moondroplab.tech", "description": "cdn-service 生产目录" }
+      ],
+      "get": {
+        "tags": ["CatalogOTA"],
+        "operationId": "listPromptToneOtas",
+        "summary": "获取提示音包清单（仅元数据发现）",
+        "parameters": [
+          { "name": "productUuid", "in": "query", "schema": { "type": "string" } },
+          { "name": "sku", "in": "query", "schema": { "type": "string" } },
+          { "name": "language", "in": "header", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "提示音包清单",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiEnvelopeResponse" }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT"
+      },
+      "legacyTokenHeader": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "token"
+      }
+    },
+    "schemas": {
+      "GenericPayloadObject": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "ApiEnvelopeResponse": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "code": { "type": "integer" },
+          "message": { "type": "string" },
+          "data": {}
+        }
+      },
+      "AccountLoginRequest": {
+        "type": "object",
+        "required": ["account", "password"],
+        "additionalProperties": false,
+        "properties": {
+          "account": {
+            "type": "string",
+            "minLength": 1,
+            "description": "脱敏占位示例：user@example.invalid"
+          },
+          "password": { "type": "string", "minLength": 1, "format": "password" }
+        }
+      },
+      "AccountRefreshRequest": {
+        "type": "object",
+        "required": ["refreshToken"],
+        "additionalProperties": false,
+        "properties": {
+          "refreshToken": { "type": "string", "minLength": 1 }
+        }
+      },
+      "AccountSessionTokens": {
+        "type": "object",
+        "required": ["accessToken", "refreshToken", "expiresAtUnixSec"],
+        "additionalProperties": true,
+        "properties": {
+          "accessToken": { "type": "string", "minLength": 1 },
+          "refreshToken": { "type": "string", "minLength": 1 },
+          "expiresAtUnixSec": { "type": "integer", "minimum": 0 }
+        }
+      },
+      "TokenEnvelopeResponse": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "code": { "type": "integer" },
+          "message": { "type": "string" },
+          "data": { "$ref": "#/components/schemas/AccountSessionTokens" }
+        }
+      },
+      "CommunityPeqBand": {
+        "type": "object",
+        "required": ["freqHz", "q", "gainDb", "filterType"],
+        "additionalProperties": true,
+        "properties": {
+          "index": { "type": "integer", "minimum": 0, "maximum": 7 },
+          "freqHz": { "type": "number", "minimum": 20, "maximum": 20000 },
+          "q": { "type": "number", "minimum": 0.1, "maximum": 10.0 },
+          "gainDb": { "type": "number", "minimum": -18.0, "maximum": 12.0 },
+          "filterType": {
+            "type": "string",
+            "enum": ["off", "low_shelf", "peak", "high_shelf", "low_pass", "high_pass"]
+          }
+        }
+      },
+      "CommunityPeqConfig": {
+        "type": "object",
+        "required": ["id", "name", "bands"],
+        "additionalProperties": true,
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "description": { "type": ["string", "null"] },
+          "author": { "type": ["string", "null"] },
+          "deviceModel": { "type": ["string", "null"] },
+          "preGainDb": {
+            "type": ["number", "null"],
+            "minimum": -128.0,
+            "maximum": 0.0,
+            "description": "客户端写入 MM3A 前必须强制钳位至 [-128.0, 0.0] dB（勘误 E-07）。"
+          },
+          "bands": {
+            "type": "array",
+            "maxItems": 8,
+            "items": { "$ref": "#/components/schemas/CommunityPeqBand" }
+          },
+          "likeCount": { "type": "integer", "minimum": 0 },
+          "favoriteCount": { "type": "integer", "minimum": 0 },
+          "downloadCount": { "type": "integer", "minimum": 0 }
+        }
+      },
+      "PeqConfigPageResponse": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "list": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/CommunityPeqConfig" }
+          },
+          "total": { "type": "integer", "minimum": 0 }
+        }
+      },
+      "CommunityCommentCreateRequest": {
+        "type": "object",
+        "required": ["peqConfigId", "content"],
+        "additionalProperties": false,
+        "properties": {
+          "peqConfigId": { "type": "string", "minLength": 1 },
+          "content": { "type": "string", "minLength": 1, "maxLength": 1000 }
+        }
+      },
+      "ProductCatalogEntry": {
+        "type": "object",
+        "required": ["uuid", "name"],
+        "additionalProperties": true,
+        "properties": {
+          "uuid": { "type": "string" },
+          "name": { "type": "string" },
+          "model": { "type": ["string", "null"] },
+          "chipType": { "type": ["string", "null"] },
+          "freqResponse": { "type": ["string", "null"] }
+        }
+      },
+      "OtaReleaseEntry": {
+        "type": "object",
+        "required": ["uuid", "version", "file"],
+        "additionalProperties": true,
+        "properties": {
+          "uuid": { "type": "string" },
+          "name": { "type": ["string", "null"] },
+          "version": { "type": "string" },
+          "file": { "type": "string" },
+          "desc": { "type": ["string", "null"] },
+          "sizeBytes": { "type": ["integer", "null"], "minimum": 0 }
+        }
+      }
+    }
+  }
+}

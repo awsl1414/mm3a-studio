@@ -4,7 +4,7 @@ import App from './App.svelte';
 
 const target = document.getElementById('app');
 if (!target) {
-  throw new Error('Missing #app root element');
+  throw new Error('未找到 #app 根元素');
 }
 
 mount(App, { target });

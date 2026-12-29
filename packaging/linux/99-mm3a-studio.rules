@@ -1,0 +1,18 @@
+# MOONDROP MM3A (MD-SP-007) udev 规则 — USB VID 0x35D8 / PID 0x012E
+#
+# 安全约定：
+#   - 精确匹配官方硬件 VID/PID (35d8:012e)，严禁使用通配或 0666 权限。
+#   - 使用 MODE="0660" + TAG+="uaccess"（由 systemd-logind 仅向当前活跃桌面会话授予 ACL）。
+#   - 同时覆盖 hidraw（USB HID Report 0x4B 控制通道）与 usb（USB 拓扑/祖先核验）。
+#
+# 安装与生效：
+#   sudo install -m 0644 99-mm3a-studio.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules
+#   sudo udevadm trigger --subsystem-match=hidraw --subsystem-match=usb
+#   （随后建议重新插拔 MM3A 的 USB-C 数据线）
+
+# USB HID 节点（hidraw）：允许桌面用户通过 mm3a-studio / mm3a-daemon 读写 Report 0x4B
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="35d8", ATTRS{idProduct}=="012e", MODE="0660", TAG+="uaccess"
+
+# USB 设备节点：允许采集物理拓扑信息以执行 Fail-Closed 身份门控
+SUBSYSTEM=="usb", ATTR{idVendor}=="35d8", ATTR{idProduct}=="012e", MODE="0660", TAG+="uaccess"

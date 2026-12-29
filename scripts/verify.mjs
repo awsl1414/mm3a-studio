@@ -1,10 +1,11 @@
 #!/usr/bin/env node
-import { spawn } from 'node:child_process';
-import { existsSync, readdirSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join, relative, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 
-const VALID_ONLY_VALUES = ['all', 'agents', 'spec', 'rust', 'web', 'firmware'];
+const VALID_ONLY_VALUES = ['all', 'agents', 'spec', 'api', 'rust', 'web', 'firmware'];
+const NO_DEFAULT_FEATURE_CRATES = ['mm3a-protocol', 'mm3a-fot', 'mm3a-transport', 'mm3a-community'];
 
 function parseArgs(argv) {
   let only = 'all';
@@ -14,7 +15,7 @@ function parseArgs(argv) {
     if (arg === '--only') {
       const value = argv[i + 1];
       if (!value) {
-        console.error(`Missing value for --only (expected: ${VALID_ONLY_VALUES.join(', ')})`);
+        console.error(`--only 缺少参数值（可选：${VALID_ONLY_VALUES.join(', ')}）`);
         process.exit(2);
       }
       only = value;
@@ -22,13 +23,13 @@ function parseArgs(argv) {
     } else if (arg.startsWith('--only=')) {
       only = arg.slice('--only='.length);
     } else {
-      console.error(`Unknown argument: ${arg}`);
+      console.error(`未知参数：${arg}`);
       process.exit(2);
     }
   }
 
   if (!VALID_ONLY_VALUES.includes(only)) {
-    console.error(`Invalid --only value "${only}" (expected: ${VALID_ONLY_VALUES.join(', ')})`);
+    console.error(`--only 参数值 "${only}" 无效（可选：${VALID_ONLY_VALUES.join(', ')}）`);
     process.exit(2);
   }
 
@@ -43,6 +44,23 @@ function resolveLocalBin(name) {
   return { cmd: 'pnpm', prefixArgs: ['exec', name] };
 }
 
+function resolvePythonBin() {
+  const cwd = process.cwd();
+  const venvCandidates = [
+    resolve(cwd, '.venv', 'bin', 'python3'),
+    resolve(cwd, '.venv', 'bin', 'python'),
+    resolve(cwd, '.venv', 'Scripts', 'python.exe'),
+  ];
+  for (const bin of [...venvCandidates, 'python3', 'python']) {
+    if (bin.includes('/') || bin.includes('\\')) {
+      if (!existsSync(bin)) continue;
+    }
+    const probe = spawnSync(bin, ['--version'], { stdio: 'ignore' });
+    if (probe.status === 0) return bin;
+  }
+  return 'python3';
+}
+
 function findFirmwarePythonFiles() {
   const dir = resolve(process.cwd(), 'firmware', 'tools');
   if (!existsSync(dir)) return [];
@@ -50,6 +68,122 @@ function findFirmwarePythonFiles() {
     .filter((entry) => entry.endsWith('.py'))
     .sort()
     .map((entry) => join('firmware', 'tools', entry));
+}
+
+function collectJsonFiles(rootDir) {
+  if (!existsSync(rootDir)) return [];
+  const results = [];
+  const stack = [rootDir];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      const fullPath = join(current, entry.name);
+      if (entry.isDirectory()) {
+        stack.push(fullPath);
+      } else if (entry.isFile() && entry.name.endsWith('.json')) {
+        results.push(fullPath);
+      }
+    }
+  }
+  return results.sort();
+}
+
+function readStudioPackageScripts(cwd) {
+  const pkgPath = resolve(cwd, 'apps', 'studio', 'package.json');
+  if (!existsSync(pkgPath)) return null;
+  try {
+    const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
+    return pkg.scripts && typeof pkg.scripts === 'object' ? pkg.scripts : {};
+  } catch {
+    return null;
+  }
+}
+
+function detectOfficialFirmwarePath(cwd) {
+  const envDir = process.env.MM3A_OFFICIAL_FW_DIR;
+  const candidates = [];
+  if (envDir) {
+    candidates.push(join(envDir, 'MM3A-1.2.5.fot'));
+  }
+  candidates.push(resolve(cwd, 'firmware', 'assets', 'official', 'MM3A-1.2.5.fot'));
+  for (const path of candidates) {
+    if (existsSync(path)) return path;
+  }
+  return null;
+}
+
+function hasPythonUnicornAndCapstone(pyBin) {
+  const probe = spawnSync(pyBin, ['-c', 'import unicorn, capstone'], { stdio: 'ignore' });
+  return probe.status === 0;
+}
+
+function validateApiSchemas(cwd) {
+  const start = performance.now();
+  const apiDir = resolve(cwd, 'api');
+  const files = collectJsonFiles(apiDir);
+  if (files.length === 0) {
+    return {
+      label: 'API Schema 契约校验（api/**/*.json）',
+      ok: true,
+      skipped: true,
+      skipMessage: '暂未找到 api/**/*.json',
+      durationSec: (performance.now() - start) / 1000,
+    };
+  }
+
+  const errors = [];
+  for (const file of files) {
+    const rel = relative(cwd, file);
+    let doc;
+    try {
+      doc = JSON.parse(readFileSync(file, 'utf8'));
+    } catch (err) {
+      errors.push(`${rel}: JSON 解析失败 (${err instanceof Error ? err.message : String(err)})`);
+      continue;
+    }
+    if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
+      errors.push(`${rel}: 顶层必须是 JSON 对象`);
+      continue;
+    }
+    if (typeof doc.openapi === 'string') {
+      if (!doc.openapi.startsWith('3.1')) {
+        errors.push(`${rel}: OpenAPI 版本必须为 3.1.x（实际 ${doc.openapi}）`);
+      }
+      if (!doc.info || typeof doc.info !== 'object') {
+        errors.push(`${rel}: 缺少 info 对象`);
+      }
+      if (!doc.paths || typeof doc.paths !== 'object') {
+        errors.push(`${rel}: 缺少 paths 对象`);
+      }
+    } else if (typeof doc.$schema === 'string') {
+      if (typeof doc.$id !== 'string' || doc.$id.length === 0) {
+        errors.push(`${rel}: JSON Schema 缺少非空 $id`);
+      }
+      if (typeof doc.title !== 'string' || doc.title.length === 0) {
+        errors.push(`${rel}: JSON Schema 缺少非空 title`);
+      }
+    } else {
+      errors.push(`${rel}: 既非 OpenAPI 3.1 文档也非带 $schema 的 JSON Schema`);
+    }
+  }
+
+  if (errors.length > 0) {
+    return {
+      label: `API Schema 契约校验（${files.length} 个文件）`,
+      failedStep: 'API Schema 基本不变量校验',
+      ok: false,
+      code: 1,
+      stdout: '',
+      stderr: errors.join('\n'),
+      durationSec: (performance.now() - start) / 1000,
+    };
+  }
+
+  return {
+    label: `API Schema 契约校验（${files.length} 个文件）`,
+    ok: true,
+    durationSec: (performance.now() - start) / 1000,
+  };
 }
 
 function runCommand(cmd, args) {
@@ -99,6 +233,9 @@ function runCommand(cmd, args) {
 
 async function runGroup(group) {
   const start = performance.now();
+  if (group.customFn) {
+    return group.customFn();
+  }
   if (group.skipMessage) {
     return {
       label: group.label,
@@ -127,6 +264,7 @@ async function runGroup(group) {
   return {
     label: group.label,
     ok: true,
+    notes: group.notes ?? [],
     durationSec: (performance.now() - start) / 1000,
   };
 }
@@ -135,16 +273,13 @@ function buildGroups({ only }) {
   const cwd = process.cwd();
   const rulesync = resolveLocalBin('rulesync');
   const openspec = resolveLocalBin('openspec');
+  const pyBin = resolvePythonBin();
 
   const agentGroups = [
     {
-      label: 'rulesync doctor & generate --check',
+      label: 'rulesync doctor 与 generate --check',
       steps: [
-        {
-          label: 'rulesync doctor',
-          cmd: rulesync.cmd,
-          args: [...rulesync.prefixArgs, 'doctor'],
-        },
+        { label: 'rulesync doctor', cmd: rulesync.cmd, args: [...rulesync.prefixArgs, 'doctor'] },
         {
           label: 'rulesync generate --check',
           cmd: rulesync.cmd,
@@ -158,11 +293,7 @@ function buildGroups({ only }) {
     {
       label: 'openspec doctor',
       steps: [
-        {
-          label: 'openspec doctor',
-          cmd: openspec.cmd,
-          args: [...openspec.prefixArgs, 'doctor'],
-        },
+        { label: 'openspec doctor', cmd: openspec.cmd, args: [...openspec.prefixArgs, 'doctor'] },
       ],
     },
     {
@@ -187,106 +318,227 @@ function buildGroups({ only }) {
     },
   ];
 
+  const apiGroups = [
+    {
+      label: 'API Schema 契约校验（api/**/*.json）',
+      customFn: () => validateApiSchemas(cwd),
+    },
+  ];
+
   const hasCargoToml = existsSync(resolve(cwd, 'Cargo.toml'));
+  const rustSteps = hasCargoToml
+    ? [
+        { label: 'cargo fmt --check', cmd: 'cargo', args: ['fmt', '--check'] },
+        {
+          label: 'cargo clippy --workspace --all-targets -- -D warnings',
+          cmd: 'cargo',
+          args: ['clippy', '--workspace', '--all-targets', '--', '-D', 'warnings'],
+        },
+        {
+          label: 'cargo clippy --workspace --all-targets --all-features -- -D warnings',
+          cmd: 'cargo',
+          args: [
+            'clippy',
+            '--workspace',
+            '--all-targets',
+            '--all-features',
+            '--',
+            '-D',
+            'warnings',
+          ],
+        },
+        ...NO_DEFAULT_FEATURE_CRATES.map((crate) => ({
+          label: `cargo check -p ${crate} --no-default-features`,
+          cmd: 'cargo',
+          args: ['check', '-p', crate, '--no-default-features'],
+        })),
+        {
+          label: 'cargo test --workspace --all-features',
+          cmd: 'cargo',
+          args: ['test', '--workspace', '--all-features'],
+        },
+      ]
+    : [];
+
   const rustGroups = [
     hasCargoToml
       ? {
-          label: 'rust fmt, clippy & test',
-          steps: [
-            { label: 'cargo fmt --check', cmd: 'cargo', args: ['fmt', '--check'] },
-            {
-              label: 'cargo clippy --workspace --all-targets -- -D warnings',
-              cmd: 'cargo',
-              args: ['clippy', '--workspace', '--all-targets', '--', '-D', 'warnings'],
-            },
-            { label: 'cargo test --workspace', cmd: 'cargo', args: ['test', '--workspace'] },
-          ],
+          label: 'Rust fmt、clippy（含 --all-features）、no-default-features 与 test',
+          steps: rustSteps,
         }
       : {
-          label: 'rust fmt, clippy & test',
-          skipMessage: 'no Cargo.toml yet',
+          label: 'Rust fmt、clippy 与 test',
+          skipMessage: '暂未找到 Cargo.toml',
           steps: [],
         },
   ];
 
-  const hasStudioPackage = existsSync(resolve(cwd, 'apps', 'studio', 'package.json'));
+  const studioScripts = readStudioPackageScripts(cwd);
+  const webSteps = [];
+  const webNotes = [];
+  if (studioScripts) {
+    webSteps.push(
+      { label: 'pnpm exec biome check .', cmd: 'pnpm', args: ['exec', 'biome', 'check', '.'] },
+      {
+        label: 'pnpm --filter @mm3a/studio check',
+        cmd: 'pnpm',
+        args: ['--filter', '@mm3a/studio', 'check'],
+      },
+    );
+    if (studioScripts.test) {
+      webSteps.push({
+        label: 'pnpm --filter @mm3a/studio test',
+        cmd: 'pnpm',
+        args: ['--filter', '@mm3a/studio', 'test'],
+      });
+    } else {
+      webNotes.push(
+        'Vitest 未配置（apps/studio/package.json 无 scripts.test，合入 Batch 2A 后自动启用）',
+      );
+    }
+    webSteps.push({
+      label: 'pnpm --filter @mm3a/studio build',
+      cmd: 'pnpm',
+      args: ['--filter', '@mm3a/studio', 'build'],
+    });
+  }
   const webGroups = [
-    hasStudioPackage
+    studioScripts
       ? {
-          label: 'web biome, check & build',
-          steps: [
-            {
-              label: 'pnpm exec biome check .',
-              cmd: 'pnpm',
-              args: ['exec', 'biome', 'check', '.'],
-            },
-            {
-              label: 'pnpm --filter @mm3a/studio check',
-              cmd: 'pnpm',
-              args: ['--filter', '@mm3a/studio', 'check'],
-            },
-            {
-              label: 'pnpm --filter @mm3a/studio build',
-              cmd: 'pnpm',
-              args: ['--filter', '@mm3a/studio', 'build'],
-            },
-          ],
+          label: 'Web Biome、check、Vitest（条件）与 build',
+          steps: webSteps,
+          notes: webNotes,
         }
       : {
-          label: 'web biome, check & build',
-          skipMessage: 'no apps/studio/package.json yet',
+          label: 'Web Biome、check 与 build',
+          skipMessage: '暂未找到 apps/studio/package.json',
           steps: [],
         },
   ];
 
   const pyFiles = findFirmwarePythonFiles();
+  const hasBaselineChecker = existsSync(
+    resolve(cwd, 'firmware', 'tools', 'check_upstream_firmware.py'),
+  );
+  const hasBuildPatch = existsSync(resolve(cwd, 'firmware', 'tools', 'build_patch.py'));
+  const hasFwTests = existsSync(resolve(cwd, 'firmware', 'tools', 'test_firmware_tools.py'));
+  const hasFotInterop = existsSync(resolve(cwd, 'scripts', 'verify_fot_interop.py'));
+  const hasUnicornVerify = existsSync(resolve(cwd, 'firmware', 'tools', 'mm3a_unicorn_verify.py'));
+
+  const firmwareSteps = [];
+  const firmwareNotes = [];
+  if (pyFiles.length > 0) {
+    firmwareSteps.push({
+      label: `${pyBin} -m py_compile（${pyFiles.length} 个文件）`,
+      cmd: pyBin,
+      args: ['-m', 'py_compile', ...pyFiles],
+    });
+  }
+  if (hasBaselineChecker) {
+    firmwareSteps.push({
+      label: 'check_upstream_firmware.py --check-local',
+      cmd: pyBin,
+      args: ['firmware/tools/check_upstream_firmware.py', '--check-local'],
+    });
+  }
+  if (hasBuildPatch) {
+    firmwareSteps.push({
+      label: 'build_patch.py --validate-profiles',
+      cmd: pyBin,
+      args: ['firmware/tools/build_patch.py', '--validate-profiles'],
+    });
+  }
+  if (hasFwTests) {
+    firmwareSteps.push({
+      label: 'firmware/tools unittest 离线回归',
+      cmd: pyBin,
+      args: ['-m', 'unittest', 'discover', '-s', 'firmware/tools', '-p', 'test_*.py'],
+    });
+  }
+
+  const requireUnicorn = process.env.MM3A_REQUIRE_UNICORN === '1';
+  const officialFw = detectOfficialFirmwarePath(cwd);
+  const unicornReady =
+    hasUnicornVerify && officialFw !== null && hasPythonUnicornAndCapstone(pyBin);
+  if (hasUnicornVerify && (requireUnicorn || unicornReady)) {
+    firmwareSteps.push({
+      label: 'mm3a_unicorn_verify.py --require-firmware',
+      cmd: pyBin,
+      args: ['firmware/tools/mm3a_unicorn_verify.py', '--require-firmware'],
+    });
+  } else if (hasUnicornVerify) {
+    const reasons = [];
+    if (!officialFw) reasons.push('缺少本地官方 MM3A-1.2.5.fot');
+    if (!hasPythonUnicornAndCapstone(pyBin)) reasons.push('缺少 Python unicorn/capstone 模块');
+    firmwareNotes.push(`Unicorn 离线仿真门禁已跳过：${reasons.join('，')}`);
+  }
+
   const firmwareGroups = [
-    pyFiles.length > 0
+    firmwareSteps.length > 0
       ? {
-          label: 'firmware tools py_compile',
-          steps: [
-            {
-              label: `python3 -m py_compile (${pyFiles.length} files)`,
-              cmd: 'python3',
-              args: ['-m', 'py_compile', ...pyFiles],
-            },
-          ],
+          label: '固件工具 py_compile、台账、Profile、单测与 Unicorn（条件）',
+          steps: firmwareSteps,
+          notes: firmwareNotes,
         }
       : {
-          label: 'firmware tools py_compile',
-          skipMessage: 'no firmware/tools/*.py yet',
+          label: '固件工具 py_compile 与基线台账校验',
+          skipMessage: '暂未找到 firmware/tools/*.py',
           steps: [],
         },
   ];
 
-  if (only === 'agents') return agentGroups;
-  if (only === 'spec') return specGroups;
-  if (only === 'rust') return rustGroups;
-  if (only === 'web') return webGroups;
-  if (only === 'firmware') return firmwareGroups;
-  return [...agentGroups, ...specGroups, ...rustGroups, ...webGroups, ...firmwareGroups];
+  // 跨语言互验依赖 mm3a-cli 可执行文件；only=all 时放到并行批次之后避免与 cargo test 争用构建锁。
+  const interopGroups =
+    hasFotInterop && hasCargoToml
+      ? [
+          {
+            label: '跨语言 .fot 与 v2_cfg_t 互验（Python ↔ Rust）',
+            steps: [
+              {
+                label: 'scripts/verify_fot_interop.py',
+                cmd: pyBin,
+                args: ['scripts/verify_fot_interop.py'],
+              },
+            ],
+          },
+        ]
+      : [];
+
+  if (only === 'agents') return { parallel: agentGroups, after: [] };
+  if (only === 'spec') return { parallel: specGroups, after: [] };
+  if (only === 'api') return { parallel: apiGroups, after: [] };
+  if (only === 'rust') return { parallel: rustGroups, after: [] };
+  if (only === 'web') return { parallel: webGroups, after: [] };
+  if (only === 'firmware') return { parallel: firmwareGroups, after: interopGroups };
+  return {
+    parallel: [
+      ...agentGroups,
+      ...specGroups,
+      ...apiGroups,
+      ...rustGroups,
+      ...webGroups,
+      ...firmwareGroups,
+    ],
+    after: interopGroups,
+  };
 }
 
-async function main() {
-  const options = parseArgs(process.argv.slice(2));
-  const groups = buildGroups(options);
-  const totalStart = performance.now();
-
-  const results = await Promise.all(groups.map(runGroup));
-  const totalSec = (performance.now() - totalStart) / 1000;
-
+function reportResults(results) {
   let failedCount = 0;
   let skippedCount = 0;
   for (const res of results) {
     if (res.skipped) {
       skippedCount += 1;
-      console.log(`- ${res.label} (skipped: ${res.skipMessage})`);
+      console.log(`- ${res.label}（已跳过：${res.skipMessage}）`);
     } else if (res.ok) {
       console.log(`✓ ${res.label} (${res.durationSec.toFixed(2)}s)`);
+      for (const note of res.notes ?? []) {
+        console.log(`  - ${note}`);
+      }
     } else {
       failedCount += 1;
       console.error(
-        `✗ ${res.label} (${res.durationSec.toFixed(2)}s) [failed: ${res.failedStep}, exit ${res.code}]`,
+        `✗ ${res.label} (${res.durationSec.toFixed(2)}s) [失败：${res.failedStep}，退出码 ${res.code}]`,
       );
     }
   }
@@ -300,20 +552,52 @@ async function main() {
     if (res.stderr) {
       process.stderr.write(res.stderr.endsWith('\n') ? res.stderr : `${res.stderr}\n`);
     }
-    console.error(`--- end ${res.failedStep} ---`);
+    console.error(`--- 结束 ${res.failedStep} ---`);
   }
+
+  return { failedCount, skippedCount };
+}
+
+async function main() {
+  const options = parseArgs(process.argv.slice(2));
+  const { parallel, after } = buildGroups(options);
+  const totalStart = performance.now();
+
+  const results = await Promise.all(parallel.map(runGroup));
+  const firstFailed = results.some((r) => !r.ok);
+  if (after.length > 0) {
+    if (!firstFailed) {
+      for (const group of after) {
+        results.push(await runGroup(group));
+      }
+    } else {
+      for (const group of after) {
+        results.push({
+          label: group.label,
+          ok: true,
+          skipped: true,
+          skipMessage:
+            '前置并行校验组存在失败，已跳过串行门禁（请修复后复跑；若为干净 worktree 缺 rulesync 产物请先运行 make sync）',
+          durationSec: 0,
+        });
+      }
+    }
+  }
+
+  const totalSec = (performance.now() - totalStart) / 1000;
+  const { failedCount, skippedCount } = reportResults(results);
 
   if (failedCount > 0) {
     console.error(
-      `\nverify failed (${failedCount}/${results.length} failed) in ${totalSec.toFixed(2)}s`,
+      `\n校验失败（${failedCount}/${results.length} 项失败），耗时 ${totalSec.toFixed(2)}s`,
     );
     process.exit(1);
   }
 
   const passedCount = results.length - skippedCount;
-  const skipSuffix = skippedCount > 0 ? `, ${skippedCount} skipped` : '';
+  const skipSuffix = skippedCount > 0 ? `，${skippedCount} 项跳过` : '';
   console.log(
-    `\nverify passed (${passedCount}/${results.length}${skipSuffix}) in ${totalSec.toFixed(2)}s`,
+    `\n校验通过（${passedCount}/${results.length}${skipSuffix}），耗时 ${totalSec.toFixed(2)}s`,
   );
 }
 

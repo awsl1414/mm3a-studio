@@ -2,49 +2,115 @@
 import {
   ArrowLeftRight,
   AudioLines,
+  Bluetooth,
   Gamepad2,
+  PowerOff,
+  ShieldAlert,
   SlidersHorizontal,
+  Trash2,
   Volume2,
   VolumeX,
   Waves,
 } from '@lucide/svelte';
-import { EQ_PRESETS, INPUT_SOURCES } from '../lib/defaults';
-import { studio } from '../lib/studio.svelte';
+import {
+  EQ_PRESETS,
+  INPUT_SOURCES,
+  LR_BALANCE_LIMITS,
+  PEQ_LIMITS,
+  volumeStepToDb,
+} from '../lib/constants';
+import { deviceStore, i18nStore } from '../lib/stores';
+import AcousticAssistantSlot from './AcousticAssistantSlot.svelte';
 import StudioSwitch from './StudioSwitch.svelte';
 import VuMeter from './VuMeter.svelte';
 
+let showPowerOffConfirmModal = $state(false);
+let powerOffRiskChecked = $state(false);
+
+function openPowerOffConfirm(): void {
+  powerOffRiskChecked = false;
+  showPowerOffConfirmModal = true;
+}
+
+function closePowerOffConfirm(): void {
+  showPowerOffConfirmModal = false;
+  powerOffRiskChecked = false;
+}
+
+async function confirmClearBtAndPowerOff(): Promise<void> {
+  if (!powerOffRiskChecked) return;
+  await deviceStore.clearBtPairAndPowerOff(true);
+  closePowerOffConfirm();
+}
+
 function handleVolumeInput(event: Event): void {
   const target = event.currentTarget as HTMLInputElement;
-  void studio.setMasterVolume(Number(target.value));
+  deviceStore.previewMasterVolume(Number(target.value));
+}
+
+function handleVolumeCommit(event: Event): void {
+  const target = event.currentTarget as HTMLInputElement;
+  void deviceStore.commitMasterVolume(Number(target.value));
 }
 
 function handleBalanceInput(event: Event): void {
   const target = event.currentTarget as HTMLInputElement;
-  void studio.setLrBalance(Number(target.value));
+  deviceStore.previewLrBalance(Number(target.value));
 }
+
+function handleBalanceCommit(event: Event): void {
+  const target = event.currentTarget as HTMLInputElement;
+  void deviceStore.setLrBalance(Number(target.value));
+}
+
+let m = $derived(i18nStore.m);
+let activeInputCopy = $derived(m.common.inputs[deviceStore.snapshot.inputSource]);
+let inputSourceItems = $derived(
+  INPUT_SOURCES.map((source) => ({
+    ...source,
+    ...m.common.inputs[source.id],
+  })),
+);
+let displayedVolumeDb = $derived(volumeStepToDb(deviceStore.displayedVolume));
+let displayedVolumePercent = $derived(
+  Math.round(
+    (deviceStore.displayedVolume / Math.max(1, deviceStore.snapshot.masterVolumeMax)) * 100,
+  ),
+);
 </script>
 
 <div class="space-y-4">
-  <!-- 5-Source Hardware Selector -->
+  <div class="md:hidden">
+    <AcousticAssistantSlot />
+  </div>
+
   <section class="rounded-2xl border border-studio-border bg-studio-panel p-4">
     <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
       <div>
-        <h2 class="text-sm font-semibold text-studio-ink">输入源矩阵 · 5 路硬件切换</h2>
-        <p class="text-xs text-studio-muted">面板 LED 色标实时同步：蓝 BT / 白 USB / 绿 AUX / 红光纤 / 黄同轴</p>
+        <div class="flex items-center gap-2">
+          <h2 class="text-sm font-semibold text-studio-ink">{m.console.inputMatrix.title}</h2>
+          {#if !deviceStore.canSwitchInput}
+            <span class="rounded border border-accent-amber/40 bg-accent-amber/10 px-1.5 py-0.5 text-[10px] font-medium text-accent-amber">
+              {m.common.requiresTrack.v2Lite}
+            </span>
+          {/if}
+        </div>
+        <p class="text-xs text-studio-muted">{m.console.inputMatrix.subtitle}</p>
       </div>
       <span class="rounded-lg border border-studio-border bg-studio-bg px-2.5 py-1 font-mono text-xs text-studio-muted">
-        当前：{studio.activeInputMeta.shortLabel} ({studio.activeInputMeta.ledName})
+        {m.console.inputMatrix.currentBadge(deviceStore.activeInputMeta.shortLabel, activeInputCopy.ledName)}
       </span>
     </div>
 
     <div class="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
-      {#each INPUT_SOURCES as source (source.id)}
+      {#each inputSourceItems as source (source.id)}
         <button
           type="button"
-          onclick={() => studio.setInputSource(source.id)}
-          class={`group flex flex-col items-start rounded-xl border p-3 text-left transition-all ${
-            studio.snapshot.inputSource === source.id
-              ? 'border-accent-amber/70 bg-accent-amber/10 shadow-[0_0_20px_rgba(245,158,11,0.12)]'
+          disabled={!deviceStore.canSwitchInput}
+          onclick={() => void deviceStore.setInputSource(source.id)}
+          class={`group flex min-h-11 flex-col items-start rounded-xl border p-3 text-left transition-all disabled:cursor-not-allowed disabled:opacity-50 ${
+            deviceStore.snapshot.inputSource === source.id
+              ? 'border-accent-amber/70 bg-accent-amber/10'
               : 'border-studio-border bg-studio-surface hover:border-studio-muted/50 hover:bg-studio-elevated/60'
           }`}
         >
@@ -61,88 +127,126 @@ function handleBalanceInput(event: Event): void {
     </div>
   </section>
 
-  <!-- Master Gain + Precision Balance + Quick Switches -->
   <div class="grid grid-cols-1 gap-4 lg:grid-cols-12">
     <section class="rounded-2xl border border-studio-border bg-studio-panel p-4 lg:col-span-7">
       <div class="mb-4 flex items-center justify-between gap-2">
         <div class="flex items-center gap-2">
           <Volume2 class="h-4 w-4 text-accent-amber" />
-          <h3 class="text-sm font-semibold text-studio-ink">主输出增益与声像校准</h3>
+          <h3 class="text-sm font-semibold text-studio-ink">{m.console.gainAndImage.title}</h3>
         </div>
         <button
           type="button"
-          onclick={() => studio.toggleMute()}
-          class={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
-            studio.snapshot.muted
+          disabled={deviceStore.flashWearOnPreGain}
+          onclick={() => void deviceStore.toggleMute()}
+          class={`inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+            deviceStore.snapshot.muted
               ? 'border-accent-rose/60 bg-accent-rose/15 text-accent-rose'
               : 'border-studio-border bg-studio-surface text-studio-ink hover:bg-studio-elevated'
           }`}
         >
-          {#if studio.snapshot.muted}
+          {#if deviceStore.snapshot.muted}
             <VolumeX class="h-3.5 w-3.5" />
-            <span>已静音 · 点击恢复</span>
+            <span>{m.console.gainAndImage.mutedAction}</span>
           {:else}
             <Volume2 class="h-3.5 w-3.5" />
-            <span>一键静音</span>
+            <span>{m.console.gainAndImage.muteAction}</span>
           {/if}
         </button>
       </div>
 
+      {#if deviceStore.flashWearOnPreGain}
+        <div
+          role="alert"
+          class="mb-4 rounded-xl border border-accent-rose/50 bg-accent-rose/10 p-3.5 text-xs"
+        >
+          <div class="flex items-start justify-between gap-3">
+            <div class="flex items-start gap-2.5">
+              <ShieldAlert class="mt-0.5 h-4 w-4 shrink-0 text-accent-rose" />
+              <div class="space-y-1">
+                <p class="font-semibold text-studio-ink">
+                  {m.console.gainAndImage.flashGuardTitle}
+                </p>
+                <p class="leading-relaxed text-studio-muted">
+                  {m.console.gainAndImage.flashGuardBody}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onclick={() => (deviceStore.activeSection = 'firmware')}
+              class="shrink-0 rounded-lg bg-accent-amber px-2.5 py-1.5 text-[11px] font-semibold text-studio-on-accent hover:opacity-90"
+            >
+              {m.console.gainAndImage.upgradeToV2Lite}
+            </button>
+          </div>
+        </div>
+      {/if}
+
       <div class="mb-5 rounded-xl border border-studio-border-soft bg-studio-bg/70 p-4">
         <div class="mb-2 flex items-baseline justify-between">
-          <span class="text-xs text-studio-muted">主音量 (ACM8625S 双功放同步)</span>
+          <span class="text-xs text-studio-muted">
+            {m.console.gainAndImage.masterVolumeLabel(PEQ_LIMITS.MASTER_VOL_MAX)}
+          </span>
           <div class="flex items-baseline gap-2 font-mono tabular-nums">
             <span class="text-2xl font-bold text-studio-ink">
-              {studio.snapshot.muted ? 'MUTE' : `${studio.snapshot.masterVolume}%`}
+              {#if deviceStore.flashWearOnPreGain}
+                {m.common.states.locked}
+              {:else if deviceStore.snapshot.muted}
+                {m.common.states.mute}
+              {:else}
+                {displayedVolumePercent}%
+              {/if}
             </span>
             <span class="text-xs text-accent-amber">
-              {studio.snapshot.volumeDb.toFixed(1)} dB
+              {deviceStore.displayedVolume}/{deviceStore.snapshot.masterVolumeMax} · {displayedVolumeDb.toFixed(1)} dB
             </span>
           </div>
         </div>
         <input
           type="range"
           min="0"
-          max="100"
+          max={PEQ_LIMITS.MASTER_VOL_MAX}
           step="1"
-          value={studio.snapshot.masterVolume}
+          disabled={deviceStore.flashWearOnPreGain}
+          value={deviceStore.displayedVolume}
           oninput={handleVolumeInput}
-          aria-label="主音量"
-          class="studio-fader w-full"
+          onchange={handleVolumeCommit}
+          aria-label={m.console.gainAndImage.masterVolumeAriaLabel}
+          class="studio-fader w-full disabled:opacity-35"
         />
         <div class="mt-1.5 flex justify-between font-mono text-[10px] text-studio-subtle tabular-nums">
-          <span>-60.0 dB</span>
-          <span>-30.0 dB</span>
-          <span>-12.0 dB</span>
-          <span>0.0 dB</span>
+          <span>-45.0 dB (0)</span>
+          <span>-33.8 dB (4)</span>
+          <span>-22.5 dB (8)</span>
+          <span>-11.3 dB (12)</span>
+          <span>0.0 dB (16)</span>
         </div>
       </div>
 
-      <!-- 0.05 dB L/R Balance + Mono Downmix -->
       <div class="space-y-3 rounded-xl border border-studio-border-soft bg-studio-bg/70 p-4">
         <div class="flex items-center justify-between gap-2">
           <div class="flex items-center gap-2">
             <SlidersHorizontal class="h-3.5 w-3.5 text-accent-cyan" />
-            <span class="text-xs font-medium text-studio-ink">左右精细平衡 (0.05 dB 步进)</span>
-            {#if !studio.isCustomV2Full}
+            <span class="text-xs font-medium text-studio-ink">{m.console.gainAndImage.lrBalanceLabel}</span>
+            {#if !deviceStore.canControlBalanceAndMono}
               <span class="rounded border border-accent-amber/40 bg-accent-amber/10 px-1.5 py-0.5 text-[10px] text-accent-amber">
-                需 v2-full
+                {m.common.requiresTrack.v2Full}
               </span>
             {/if}
           </div>
           <div class="flex items-center gap-2 font-mono text-xs tabular-nums">
             <span class="text-accent-cyan">
-              {studio.snapshot.lrBalanceDb === 0
-                ? '居中 0.00 dB'
-                : `${studio.snapshot.lrBalanceDb > 0 ? 'R +' : 'L '}${studio.snapshot.lrBalanceDb.toFixed(2)} dB`}
+              {deviceStore.displayedBalanceDb === 0
+                ? m.console.gainAndImage.lrBalanceCenter
+                : `${deviceStore.displayedBalanceDb > 0 ? 'R +' : 'L '}${deviceStore.displayedBalanceDb.toFixed(2)} dB`}
             </span>
-            {#if studio.snapshot.lrBalanceDb !== 0}
+            {#if deviceStore.displayedBalanceDb !== 0 && deviceStore.canControlBalanceAndMono}
               <button
                 type="button"
-                onclick={() => studio.setLrBalance(0)}
+                onclick={() => void deviceStore.setLrBalance(0)}
                 class="rounded border border-studio-border px-1.5 py-0.5 text-[10px] text-studio-muted hover:text-studio-ink"
               >
-                归零
+                {m.console.gainAndImage.lrBalanceReset}
               </button>
             {/if}
           </div>
@@ -150,51 +254,56 @@ function handleBalanceInput(event: Event): void {
 
         <input
           type="range"
-          min="-6"
-          max="6"
-          step="0.05"
-          disabled={!studio.isCustomV2Full}
-          value={studio.snapshot.lrBalanceDb}
+          min={LR_BALANCE_LIMITS.MIN_DB}
+          max={LR_BALANCE_LIMITS.MAX_DB}
+          step={LR_BALANCE_LIMITS.STEP_DB}
+          disabled={!deviceStore.canControlBalanceAndMono}
+          value={deviceStore.displayedBalanceDb}
           oninput={handleBalanceInput}
-          aria-label="左右精细平衡"
+          onchange={handleBalanceCommit}
+          aria-label={m.console.gainAndImage.lrBalanceAriaLabel}
           class="studio-fader w-full disabled:opacity-40"
         />
 
         <div class="flex items-center justify-between border-t border-studio-border-soft pt-3">
           <div>
-            <p class="text-xs font-medium text-studio-ink">单声道监听缩混 (Mono Downmix)</p>
-            <p class="text-[11px] text-studio-muted">快速核对相位抵消与中置结像</p>
+            <p class="text-xs font-medium text-studio-ink">{m.console.gainAndImage.monoDownmixTitle}</p>
+            <p class="text-[11px] text-studio-muted">{m.console.gainAndImage.monoDownmixDesc}</p>
           </div>
           <StudioSwitch
-            checked={studio.snapshot.monoDownmix}
-            disabled={!studio.isCustomV2Full}
-            label="单声道缩混"
-            onChange={() => void studio.toggleMonoDownmix()}
+            checked={deviceStore.snapshot.monoDownmix}
+            disabled={!deviceStore.canControlBalanceAndMono}
+            label={m.console.gainAndImage.monoDownmixAriaLabel}
+            onChange={() => void deviceStore.toggleMonoDownmix()}
           />
         </div>
       </div>
     </section>
 
-    <!-- Quick Mode Controls -->
     <section class="flex flex-col justify-between gap-4 rounded-2xl border border-studio-border bg-studio-panel p-4 lg:col-span-5">
       <div class="space-y-3">
         <div class="flex items-center gap-2">
           <AudioLines class="h-4 w-4 text-accent-amber" />
-          <h3 class="text-sm font-semibold text-studio-ink">快捷声学与链路开关</h3>
+          <h3 class="text-sm font-semibold text-studio-ink">{m.console.quickToggles.title}</h3>
         </div>
 
         <div class="flex items-center justify-between rounded-xl border border-studio-border-soft bg-studio-surface px-3.5 py-3">
           <div class="flex items-center gap-2.5">
             <ArrowLeftRight class="h-4 w-4 text-accent-cyan" />
             <div>
-              <p class="text-xs font-medium text-studio-ink">左右声道互换 (L/R Swap)</p>
-              <p class="text-[11px] text-studio-muted">主箱摆放在桌面左侧时一键翻转</p>
+              <p class="text-xs font-medium text-studio-ink">{m.console.quickToggles.lrSwapTitle}</p>
+              <p class="text-[11px] text-studio-muted">
+                {deviceStore.capabilities.supports_hid_lr_reverse
+                  ? m.console.quickToggles.lrSwapDescHid
+                  : m.console.quickToggles.lrSwapDescBle}
+              </p>
             </div>
           </div>
           <StudioSwitch
-            checked={studio.snapshot.lrReverse}
-            label="左右声道互换"
-            onChange={() => void studio.toggleLrReverse()}
+            checked={deviceStore.snapshot.lrReverse}
+            disabled={!deviceStore.canReverseLr}
+            label={m.console.quickToggles.lrSwapAriaLabel}
+            onChange={() => void deviceStore.toggleLrReverse()}
           />
         </div>
 
@@ -202,31 +311,30 @@ function handleBalanceInput(event: Event): void {
           <div class="flex items-center gap-2.5">
             <Gamepad2 class="h-4 w-4 text-accent-amber" />
             <div>
-              <p class="text-xs font-medium text-studio-ink">60ms 蓝牙游戏低延迟</p>
-              <p class="text-[11px] text-studio-muted">降低无线链路缓冲，音画同步</p>
+              <p class="text-xs font-medium text-studio-ink">{m.console.quickToggles.btGameTitle}</p>
+              <p class="text-[11px] text-studio-muted">{m.console.quickToggles.btGameDesc}</p>
             </div>
           </div>
           <StudioSwitch
-            checked={studio.snapshot.btGameMode}
-            label="60ms 蓝牙游戏模式"
-            onChange={() => void studio.toggleBtGameMode()}
+            checked={deviceStore.snapshot.btGameMode}
+            label={m.console.quickToggles.btGameAriaLabel}
+            onChange={() => void deviceStore.toggleBtGameMode()}
           />
         </div>
       </div>
 
-      <!-- Quick EQ Mode Switcher -->
       <div class="rounded-xl border border-studio-border-soft bg-studio-bg/70 p-3.5">
         <div class="mb-2.5 flex items-center justify-between">
           <div class="flex items-center gap-1.5">
             <Waves class="h-3.5 w-3.5 text-accent-cyan" />
-            <span class="text-xs font-semibold text-studio-ink">快捷 EQ 模式</span>
+            <span class="text-xs font-semibold text-studio-ink">{m.console.quickToggles.quickEqTitle}</span>
           </div>
           <button
             type="button"
-            onclick={() => (studio.activeSection = 'eq_community')}
+            onclick={() => (deviceStore.activeSection = 'eq_community')}
             class="text-[11px] text-accent-amber hover:underline"
           >
-            打开 8 段 PEQ →
+            {m.console.quickToggles.openPeqLink}
           </button>
         </div>
 
@@ -234,14 +342,14 @@ function handleBalanceInput(event: Event): void {
           {#each EQ_PRESETS as preset (preset.id)}
             <button
               type="button"
-              onclick={() => studio.setEqPreset(preset.id)}
+              onclick={() => void deviceStore.setEqPreset(preset.id)}
               class={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
-                studio.snapshot.eqPreset === preset.id
+                deviceStore.snapshot.eqPreset === preset.id
                   ? 'border-accent-cyan/70 bg-accent-cyan/15 text-accent-cyan'
                   : 'border-studio-border bg-studio-surface text-studio-muted hover:text-studio-ink'
               }`}
             >
-              {preset.label}
+              {m.common.eqPresets[preset.id].label}
             </button>
           {/each}
         </div>
@@ -249,6 +357,110 @@ function handleBalanceInput(event: Event): void {
     </section>
   </div>
 
-  <!-- Real-time Stereo VU Meter -->
   <VuMeter />
+
+  <section class="rounded-2xl border border-studio-border bg-studio-panel p-4">
+    <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+      <div class="flex items-center gap-2">
+        <Bluetooth class="h-4 w-4 text-led-bt" />
+        <div>
+          <div class="flex items-center gap-2">
+            <h3 class="text-sm font-semibold text-studio-ink">{m.console.btControls.title}</h3>
+            {#if !deviceStore.canUseBtAdvanced}
+              <span class="rounded border border-accent-amber/40 bg-accent-amber/10 px-1.5 py-0.5 text-[10px] text-accent-amber">
+                {m.common.requiresTrack.v2Full}
+              </span>
+            {/if}
+          </div>
+          <p class="text-xs text-studio-muted">{m.console.btControls.subtitle}</p>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          disabled={!deviceStore.canUseBtAdvanced}
+          onclick={() => void deviceStore.btEnterPairing()}
+          class="inline-flex items-center gap-1.5 rounded-xl border border-studio-border bg-studio-surface px-3 py-1.5 text-xs font-medium text-studio-ink hover:bg-studio-elevated disabled:cursor-not-allowed disabled:opacity-45"
+        >
+          <Bluetooth class="h-3.5 w-3.5 text-led-bt" />
+          <span>{m.console.btControls.enterPairingButton}</span>
+        </button>
+
+        <button
+          type="button"
+          disabled={!deviceStore.canUseBtAdvanced}
+          onclick={() => void deviceStore.btClearPdl()}
+          class="inline-flex items-center gap-1.5 rounded-xl border border-studio-border bg-studio-surface px-3 py-1.5 text-xs font-medium text-studio-muted hover:text-studio-ink disabled:cursor-not-allowed disabled:opacity-45"
+        >
+          <Trash2 class="h-3.5 w-3.5 text-accent-amber" />
+          <span>{m.console.btControls.clearPdlButton}</span>
+        </button>
+
+        <button
+          type="button"
+          onclick={openPowerOffConfirm}
+          class="inline-flex items-center gap-1.5 rounded-xl border border-accent-rose/55 bg-accent-rose/12 px-3 py-1.5 text-xs font-semibold text-accent-rose hover:bg-accent-rose/20"
+        >
+          <PowerOff class="h-3.5 w-3.5" />
+          <span>{m.console.btControls.dangerPowerOffButton}</span>
+          <span class="rounded bg-accent-rose/20 px-1.5 py-0.2 font-mono text-[10px]">
+            {m.console.btControls.dangerBadge}
+          </span>
+        </button>
+      </div>
+    </div>
+  </section>
 </div>
+
+{#if showPowerOffConfirmModal}
+  <div
+    class="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="hid-05-danger-title"
+  >
+    <div class="w-full max-w-md space-y-4 rounded-2xl border border-accent-rose/60 bg-studio-panel p-5 shadow-2xl">
+      <div class="flex items-start gap-3">
+        <ShieldAlert class="mt-0.5 h-5 w-5 shrink-0 text-accent-rose" />
+        <div class="space-y-1.5">
+          <h3 id="hid-05-danger-title" class="text-sm font-bold text-studio-ink">
+            {m.console.btControls.confirmModalTitle}
+          </h3>
+          <p class="text-xs leading-relaxed text-studio-muted">
+            {m.console.btControls.confirmModalBody}
+          </p>
+        </div>
+      </div>
+
+      <label class="flex cursor-pointer items-start gap-2.5 rounded-xl border border-accent-rose/35 bg-accent-rose/8 p-3 text-xs text-studio-ink">
+        <input
+          type="checkbox"
+          checked={powerOffRiskChecked}
+          onchange={(e) => (powerOffRiskChecked = (e.currentTarget as HTMLInputElement).checked)}
+          class="mt-0.5 h-4 w-4 accent-[var(--color-accent-rose)]"
+        />
+        <span>{m.console.btControls.confirmCheckboxLabel}</span>
+      </label>
+
+      <div class="flex items-center justify-end gap-2">
+        <button
+          type="button"
+          onclick={closePowerOffConfirm}
+          class="rounded-xl border border-studio-border bg-studio-surface px-3.5 py-1.5 text-xs font-medium text-studio-muted hover:text-studio-ink"
+        >
+          {m.console.btControls.cancelButton}
+        </button>
+        <button
+          type="button"
+          disabled={!powerOffRiskChecked}
+          onclick={() => void confirmClearBtAndPowerOff()}
+          class="inline-flex items-center gap-1.5 rounded-xl bg-accent-rose px-3.5 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          <PowerOff class="h-3.5 w-3.5" />
+          <span>{m.console.btControls.confirmExecuteButton}</span>
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}

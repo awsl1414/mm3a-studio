@@ -8,13 +8,13 @@
     "build": "vite build",
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json",
+    "test": "vitest run",
     "tauri": "tauri"
   },
   "dependencies": {
     "@lucide/svelte": "^1.96.0",
     "@tauri-apps/api": "^2.13.0",
-    "@tauri-apps/plugin-positioner": "^2.4.0",
-    "bits-ui": "^2.24.3"
+    "bits-ui": "^2.24.4"
   },
   "devDependencies": {
     "@sveltejs/ts-content-mapper": "^0.2.2",
@@ -22,10 +22,12 @@
     "@tailwindcss/vite": "^4.3.5",
     "@tauri-apps/cli": "^2.13.1",
     "@types/node": "^26.6.12",
+    "happy-dom": "^21.0.4",
     "svelte": "^5.63.0",
     "svelte-check": "^4.8.2",
     "tailwindcss": "^4.3.5",
     "typescript": "^7.1.2",
-    "vite": "^8.4.6"
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
   }
 }

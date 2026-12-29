@@ -1,0 +1,61 @@
+# transport-and-core Specification
+
+## Purpose
+
+定义跨平台对象安全传输层（`mm3a-transport`）与双轨核心控制器（`mm3a-core`）的物理身份门控、单拥有者串行并发、代际围栏、纯 BLE 能力探测、PEQ 防爆音写入与异步 OTA 驱动行为规范。
+
+## Requirements
+
+### Requirement: 传输层 Trait 必须对象安全并统一支持 GAIA 与 MTU 协商
+`mm3a-transport` SHALL 提供对象安全的 `HidTransport`、`BleTransport` 与 `GaiaTransport`（统一 BLE + RFCOMM），支持 `Arc<dyn ...>` 热插拔并暴露 `negotiated_mtu() -> usize`；根 `Cargo.toml` 中 `tokio` 默认仅启用 `sync,time`，`mock`/`test-utils`/`schemars` MUST 通过 feature 门控。
+
+#### Scenario: 运行时动态替换多台 MM3A 传输句柄
+- **WHEN** 上层控制器使用 `Arc<dyn HidTransport>` 与 `Arc<dyn BleTransport>` 注册或热切换不同设备实例
+- **THEN** 无需重编译泛型类型即可完成多设备切换与单元测试 Mock 注入
+
+### Requirement: USB 物理身份门控必须拆分为两级 Fail-Closed 校验
+`mm3a-transport` MUST 将 USB 校验拆分为 `verify_usb_device_fail_closed`（所有 HID 读写必过：校验 `35D8:012E`、`Report 0x4B`、非空 `hid_usb_ancestor_path`，`identity() == None` 强制拒绝）与 `verify_audio_output_ancestor_match`（仅桌面音量键拦截要求音频输出与 HID 同祖先）。
+
+#### Scenario: 缺少物理身份的 HID 传输被强制拒绝
+- **WHEN** 一个 `HidTransport` 实例的 `identity()` 返回 `None` 或缺少 Report ID `0x4B` 声明
+- **THEN** `verify_usb_device_fail_closed` MUST 返回 `IdentityRejection` 错误并阻断写入
+
+#### Scenario: 桌面默认音频输出为耳机时仍允许调节 MM3A 灯光与 PEQ
+- **WHEN** 系统默认音频输出不是 MM3A，但 MM3A USB HID 设备已通过 `verify_usb_device_fail_closed`
+- **THEN** 控制器 SHALL 允许主控台读写 PEQ/LED/休眠配置，仅在系统音量键拦截入口拒绝接管音量键
+
+### Requirement: BLE 物理身份门控必须禁止仅凭广播名放行
+`mm3a-transport` MUST 提供 `verify_ble_fail_closed`，校验非空外设标识与目标 MM3A GATT 服务 UUID，禁止仅凭广播名包含 `"MM3A"` 或原厂占位序列号（勘误 E-09）放行控制。
+
+#### Scenario: 仅广播名含 MM3A 但缺少目标 GATT 服务的外设被拒绝
+- **WHEN** 某 BLE 外设广播名为 `"MM3A"` 但未暴露目标 GAIA/FOTA 服务或缺少外设标识
+- **THEN** `verify_ble_fail_closed` MUST 返回 `IdentityRejection` 错误
+
+### Requirement: 单拥有者串行队列、代际围栏与时序基线
+`mm3a-core` 的 `Mm3aController` SHALL 通过单拥有者异步串行队列协调所有硬件 I/O，在每次读写入口强制校验 `ActivationFence` 代际号（`deactivate(old_gen)` MUST 幂等），并由 `ControllerTiming` 维护完整实测时序（查询 50 ms、PEQ 25 ms、预设 150 ms、Flash 提交 200 ms、唤醒稳定 1000 ms、原厂 `PRE_GAIN` 500 ms）。
+
+#### Scenario: 休眠触发代际翻转后旧代际请求立即中止
+- **WHEN** 系统进入休眠递增 `ActivationFence` 代际号后，旧代际句柄尝试发起 HID 写入
+- **THEN** 控制器 MUST 立即拒绝该请求并返回 `CoreError::StaleGeneration`
+
+### Requirement: 支持纯 BLE 能力探测、WebHID 串包检测与写后对账
+`Mm3aController::probe_capabilities()` MUST 支持纯 BLE 通道（面向 iOS 及蓝牙无线模式），通过 `F0 CORE`/`F23`/`F30`/`F31` 判定 `FirmwareTrack`；HID 读回发现 `buf[2] != expected_cmd` MUST 返回显式 WebHID 串包冲突错误；关键写入 MUST 执行读回对账（`PRE_GAIN` 允许 `<= 0.03 dB` 量化容差）。
+
+#### Scenario: 仅连接 BLE 时准确探测 v2-full 能力
+- **WHEN** 在无 USB HID 的 iOS 环境下连接已刷 `v2-full` 的 MM3A 并调用 `probe_capabilities()`
+- **THEN** 控制器 MUST 通过 BLE GAIA 识别为 `FirmwareTrack::CustomV2Full` 并解锁无线控制位图
+
+#### Scenario: 浏览器 WebHID 并发占用触发显式串包告警
+- **WHEN** 发送 `HID 0x0F` GET 后排空读之外收到 `4B 80 23 02 ...` 非预期命令回包
+- **THEN** 控制器 MUST 返回显式串包冲突错误并提示关闭浏览器版 MOONDROP Hub
+
+### Requirement: PEQ 安全写入与异步 BLE FF15 OTA 驱动必须具备故障恢复与不可取消保连
+`apply_peq_bands` MUST 前置校验 `0..=7` 频段完整性、强守原厂 Flash 磨损防护、在异常时自动恢复 `-128.0 dB` 压低前的 `PRE_GAIN`，且 `v2` 保存仅发单次 `0x01`。异步 OTA 驱动 MUST 核验 GAIA `CORE`、蓝牙模式、拔 USB-C、交流供电稳定与 `fsync` 回执，经 `watch` 流上报进度，并在 `90 8B FF` 后通过不可取消守卫保连 `>= 5_000 ms`。
+
+#### Scenario: PEQ 中途写入失败自动恢复 PRE_GAIN
+- **WHEN** `apply_peq_bands` 已将 `PRE_GAIN` 压低至 `-128.0 dB` 并在写入第 4 段时遭遇传输超时
+- **THEN** 控制器 MUST 自动回写进入前的 `PRE_GAIN` 值，再向调用方返回原始传输错误
+
+#### Scenario: OTA 收到终块确认后调用方取消任务仍维持 5 秒保连
+- **WHEN** 异步 OTA 驱动收到 `90 8B FF` 后调用方立即取消外部 Future
+- **THEN** 内部保连守卫 MUST 继续维持 BLE 连接至少 `5,000 ms` 或直到设备主动断连，绝不主动下发 `disconnect()`
