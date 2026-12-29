@@ -1,0 +1,65 @@
+{
+  "$schema": "https://github.com/dyoshikawa/rulesync/releases/latest/download/permissions-schema.json",
+  "permission": {
+    "bash": {
+      "git status": "allow",
+      "git status *": "allow",
+      "git diff": "allow",
+      "git diff *": "allow",
+      "git log *": "allow",
+      "git show *": "allow",
+      "git add *": "allow",
+      "git commit *": "allow",
+      "cargo fmt *": "allow",
+      "cargo check *": "allow",
+      "cargo clippy *": "allow",
+      "cargo test *": "allow",
+      "cargo build *": "allow",
+      "rustfmt *": "allow",
+      "pnpm *": "allow",
+      "node scripts/verify.mjs *": "allow",
+      "node scripts/verify.mjs": "allow",
+      "python3 -m py_compile *": "allow",
+      "make *": "allow",
+      "ls *": "allow",
+      "rm -rf *": "deny",
+      "git switch *": "deny",
+      "git checkout *": "deny",
+      "git push *": "deny"
+    },
+    "edit": {
+      "crates/**": "allow",
+      "apps/**": "allow",
+      "firmware/**": "allow",
+      "api/**": "allow",
+      "docs/**": "allow",
+      "scripts/**": "allow",
+      "openspec/**": "allow",
+      ".rulesync/**": "allow",
+      ".github/**": "allow",
+      "Cargo.toml": "allow",
+      "Cargo.lock": "allow",
+      "rust-toolchain.toml": "allow",
+      "biome.json": "allow",
+      "Makefile": "allow",
+      "README.md": "allow",
+      "package.json": "allow",
+      "pnpm-lock.yaml": "allow",
+      "pnpm-workspace.yaml": "allow",
+      "rulesync.jsonc": "allow",
+      "rulesync.lock": "allow",
+      ".gitignore": "allow",
+      ".worktreeinclude": "allow"
+    },
+    "read": {
+      ".env": "deny",
+      ".env.*": "deny",
+      "credentials/**": "deny",
+      "firmware/assets/**": "deny"
+    }
+  },
+  "codexcli": {
+    "approval_policy": "on-request",
+    "approvals_reviewer": "auto_review"
+  }
+}

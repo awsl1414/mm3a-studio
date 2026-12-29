@@ -1,0 +1,40 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "apps/studio/src-tauri"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+authors = ["mm3a-studio contributors"]
+repository = "https://github.com/awsl1414/mm3a-studio"
+
+[workspace.dependencies]
+mm3a-protocol = { path = "crates/mm3a-protocol" }
+mm3a-fot = { path = "crates/mm3a-fot" }
+mm3a-transport = { path = "crates/mm3a-transport" }
+mm3a-community = { path = "crates/mm3a-community" }
+mm3a-core = { path = "crates/mm3a-core" }
+
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tokio = { version = "1.55.1", features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
+thiserror = "2.0.27"
+sha2 = "0.11.3"
+clap = { version = "4.6.10", features = ["derive"] }
+schemars = "1.2.3"
+reqwest = { version = "0.13.5", features = ["json"] }
+hidapi = "2.6.7"
+btleplug = "0.13.7"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"
+struct_excessive_bools = "allow"

@@ -1,0 +1,73 @@
+# mm3a-studio（MM3A Studio）
+
+面向水月雨 **MOONDROP MM3A（`MD-SP-007`）** 桌面有源音箱的全平台统一控制工作台、水月雨官方社区（`hub.moondroplab.tech`）集成客户端，以及统一自定义固件 `v2` 工程与离线仿真验证平台。
+
+> **核心定位**：单一应用自动探测原厂 `1.2.5` 与自定义固件 `v2-lite` / `v2-full` 真实能力，开箱即用、零强制刷机；在保护 BT8961B 内置 16 Mbit SPI NOR Flash 寿命的前提下，通过内置安全 BLE `FF15` OTA 向导平滑解锁原生 macOS/Windows/Linux 硬件音量、全 5 路输入直切、动态自动休眠与声学扩展。
+
+## 核心能力速览
+
+- **全 5 平台覆盖**：macOS / Windows / Linux（桌面**双窗口**：主控台 Main Studio + 托盘快捷浮窗 Tray Quick Popover）、Android（BLE GATT + USB OTG HID）、iOS（BLE GATT，无需 MFi）。
+- **双轨自适应架构**：自动识别原厂 `1.2.5` 与自定义固件 `v2-lite` / `v2-full`；原厂模式下禁绝高频 `HID 0x23` 音量拖动以防磨损 Flash，并充分调用原厂隐藏的 BLE GAIA 能力（L/R 互换 `F30`、EQ/PEQ `F5`、永久静音提示音 `F14`、Sony LDAC `F16`、远程关机 `F24`）。
+- **5 大核心能力**：
+  1. 分频安全的全 5 路输入 L/R 声道互换；
+  2. 5 路输入源直接切换（BT / USB / AUX / 光纤 / 同轴）及可选开机默认源；
+  3. 直接硬件音量控制（13 B 原地恢复 UAC1 Feature Unit `ID=2` 解锁系统原生音量键 + 易失主音量 + 修复 `0x23` Flash 磨损）；
+  4. 运行时动态自动休眠开关与自定义超时（`HID 0x39` / `0x2A` + GAIA `F31`）；
+  5. 快捷模式、EQ 预设与 8 段自定义 PEQ 切换。
+- **已确认扩展能力**：实时立体声硬件 VU 表与真实采样率徽章、0.05 dB 演播室 L/R 平衡与一键单声道、房间麦克风校准扫频 + AutoEQ + Equalizer APO/REW 导入导出、24-bit WS2812B LED 引擎、永久提示音静音、60/80 ms 蓝牙低延迟游戏模式、Sony LDAC 96 kHz 开关、蓝牙一拖二（Labs 实验门控）、水月雨 Hub 社区调音与账号云同步、一键安全 BLE `FF15` OTA 刷机与回滚向导、免拆机固件调试台、全局快捷键 / 场景自动触发 / 休眠唤醒恢复与独立 `mm3a-cli --json`。
+
+完整功能边界与显式非目标见 [docs/FEATURE_TREE.md](./docs/FEATURE_TREE.md)。
+
+## 技术栈
+
+| 层级                        | 技术选型                                                                                           |
+| --------------------------- | -------------------------------------------------------------------------------------------------- |
+| 核心层（Rust Edition 2024） | `mm3a-protocol`（零 I/O）、`mm3a-fot`、`mm3a-transport`、`mm3a-community`、`mm3a-core`、`mm3a-cli` |
+| 全平台壳层                  | Tauri 2（桌面双窗口 + 托盘 + Android / iOS），内部 IPC 以 **Rust 强类型 DTO** 为唯一真相源         |
+| 前端界面                    | Svelte 5（Runes）+ TypeScript + Vite 8 + Tailwind CSS v4 + `bits-ui` / `shadcn-svelte` + Biome 2.6 |
+| 固件与仿真                  | Bluetrum `BT8961B` RV32IMC 补丁工程 + Python / Unicorn 离线仿真门禁                                |
+| API 契约                    | 外部/跨进程 API（社区 API、守护进程 RPC、`mm3a-cli --json`）采用 **API-First**（`api/`）           |
+| 治理工具                    | `rulesync` 57.x + `OpenSpec 2.x` + `scripts/verify.mjs` 并行门禁                                   |
+
+## 快速开始
+
+> 当前仓库处于治理与基线建设阶段，各代码模块随里程碑逐步落盘；`make verify` 会自动跳过尚未创建清单文件的检查组。
+
+```bash
+# 安装 Node 工具链依赖（rulesync、openspec、biome）
+pnpm install
+
+# 同步多 Agent 规则、技能、命令与钩子（严禁手改生成目录）
+make sync
+
+# 查看所有可用命令
+make help
+
+# 运行一站式并行验证门禁（Agent + OpenSpec + Rust + Web + Firmware）
+make verify
+```
+
+### 按域快速验证
+
+```bash
+node scripts/verify.mjs --only agents     # 仅校验 rulesync 漂移与健康度
+node scripts/verify.mjs --only spec       # 仅校验 OpenSpec 全部严格检查
+node scripts/verify.mjs --only rust       # 仅校验 Cargo workspace (fmt/clippy/test)
+node scripts/verify.mjs --only web        # 仅校验 Biome + svelte-check + build
+node scripts/verify.mjs --only firmware   # 仅校验 firmware/tools/*.py
+```
+
+## 文档地图（单一职责）
+
+- [docs/FEATURE_TREE.md](./docs/FEATURE_TREE.md) — 全 5 平台功能树、双轨能力对比与显式非目标
+- [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) — Monorepo 架构、双轨能力模型、双窗口桌面端、5 端传输与可靠性设计
+- [docs/ROADMAP.md](./docs/ROADMAP.md) — 分阶段演进里程碑与真机验证关口
+- [docs/HARDWARE_PROTOCOL_SPEC.md](./docs/HARDWARE_PROTOCOL_SPEC.md) — 硬件 BOM、`.fot` 容器、HID `0x4B`、UAC1 FU2、BLE GAIA、固件 `v2` 布局与 16 项勘误唯一真相源
+- [docs/MOONDROP_COMMUNITY_API.md](./docs/MOONDROP_COMMUNITY_API.md) — 水月雨官方社区 API 契约与多区域端点清单
+- [api/README.md](./api/README.md) — 外部与跨进程 API-First 契约目录规范
+
+## 安全与免责声明
+
+- 本项目为社区开源工程，与水月雨（MOONDROP）无隶属关系。
+- 仓库内**绝不**分发任何官方专有固件二进制（`*.fot` / `*.bin` / `*.elf`）；所有固件构建均需用户本地提供经 `857,088 B` + ROM Product ID `0xC6A3A868` 严格校验的官方镜像。
+- 刷写自定义固件存在单 Bank `XCOD` 断电变砖物理边界，请严格遵循刷机向导安全 SOP（稳定蓝牙模式、拔除 USB-C 线、交流供电稳定、收到 `90 8B FF` 后保持 BLE 连接 ≥ 5 秒）。

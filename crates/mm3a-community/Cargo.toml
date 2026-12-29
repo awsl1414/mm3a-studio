@@ -1,0 +1,19 @@
+[package]
+name = "mm3a-community"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "API-First MOONDROP Hub catalog, community PEQ, frequency response, and auth client models"
+
+[dependencies]
+mm3a-protocol.workspace = true
+reqwest.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

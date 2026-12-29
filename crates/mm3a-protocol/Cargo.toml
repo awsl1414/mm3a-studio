@@ -1,0 +1,16 @@
+[package]
+name = "mm3a-protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Pure, zero-I/O MOONDROP MM3A (MD-SP-007) USB HID, BLE GAIA, and DSP protocol single source of truth"
+
+[dependencies]
+schemars.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

@@ -135,20 +135,6 @@
       ],
       "skillsPath": "tools/skills"
     },
-    "secondsky/claude-skills": {
-      "requestedRef": "main",
-      "resolvedRef": "2f4f79f84d87bb52fa492874e2584be67ad04196",
-      "resolvedAt": "2026-12-29T02:25:46.158Z",
-      "skills": {
-        "tailwind-v4-shadcn": {
-          "integrity": "sha256-bcae32af55db9c659800e956805b12f8d5a15a224c0cfe50a767677d14af641a"
-        }
-      },
-      "skillSelection": [
-        "tailwind-v4-shadcn"
-      ],
-      "skillsPath": "plugins/tailwind-v4-shadcn/skills"
-    },
     "anthropics/skills": {
       "requestedRef": "main",
       "resolvedRef": "719bc4d770751e89b8937629f83a2f87bcdef070",

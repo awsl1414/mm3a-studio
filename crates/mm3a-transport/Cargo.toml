@@ -1,0 +1,25 @@
+[package]
+name = "mm3a-transport"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Cross-platform async HID/BLE transport traits, fail-closed physical identity matching, and ActivationFence"
+
+[features]
+default = []
+native-hid = ["dep:hidapi"]
+native-ble = ["dep:btleplug"]
+
+[dependencies]
+btleplug = { workspace = true, optional = true }
+hidapi = { workspace = true, optional = true }
+mm3a-protocol.workspace = true
+schemars.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

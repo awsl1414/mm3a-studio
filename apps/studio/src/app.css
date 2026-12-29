@@ -1,0 +1,102 @@
+@import "tailwindcss";
+
+@theme {
+  --color-studio-bg: #0c0d10;
+  --color-studio-surface: #13151b;
+  --color-studio-panel: #191c24;
+  --color-studio-elevated: #212531;
+  --color-studio-border: #2a2f3d;
+  --color-studio-border-soft: #1f232e;
+  --color-studio-ink: #eef1f6;
+  --color-studio-muted: #8f98ab;
+  --color-studio-subtle: #5f677a;
+
+  --color-accent-amber: #f59e0b;
+  --color-accent-cyan: #22d3ee;
+  --color-accent-emerald: #10b981;
+  --color-accent-rose: #f43f5e;
+
+  --color-led-bt: #3b82f6;
+  --color-led-usb: #f8fafc;
+  --color-led-aux: #22c55e;
+  --color-led-opt: #ef4444;
+  --color-led-coax: #eab308;
+
+  --font-sans: "Inter", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+@layer base {
+  html,
+  body {
+    height: 100%;
+    font-family: var(--font-sans);
+    color-scheme: dark;
+  }
+
+  * {
+    border-color: var(--color-studio-border);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom slim studio scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(143, 152, 171, 0.25);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(143, 152, 171, 0.45);
+}
+
+/* Hardware console range fader */
+input[type="range"].studio-fader {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--color-studio-elevated);
+  outline: none;
+}
+
+input[type="range"].studio-fader::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  background: var(--color-studio-ink);
+  border: 2px solid var(--color-accent-amber);
+  cursor: pointer;
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.16);
+  transition:
+    transform 0.12s ease,
+    box-shadow 0.12s ease;
+}
+
+input[type="range"].studio-fader::-webkit-slider-thumb:hover {
+  transform: scale(1.1);
+  box-shadow: 0 0 0 5px rgba(245, 158, 11, 0.26);
+}
+
+input[type="range"].studio-fader::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  background: var(--color-studio-ink);
+  border: 2px solid var(--color-accent-amber);
+  cursor: pointer;
+}

@@ -1,0 +1,23 @@
+[package]
+name = "mm3a-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Unified dual-track MM3A controller with SPI NOR flash-wear guard, safe PEQ ducking, and BLE FF15 OTA engine"
+
+[dependencies]
+mm3a-fot.workspace = true
+mm3a-protocol.workspace = true
+mm3a-transport.workspace = true
+schemars.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true
