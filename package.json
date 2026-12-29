@@ -1,0 +1,26 @@
+{
+  "name": "mm3a-studio-workspace",
+  "version": "0.1.0",
+  "description": "MM3A Studio — All-in-one cross-platform controller (macOS/Windows/Linux/Android/iOS), MOONDROP community client, and custom firmware v2 platform for MOONDROP MM3A desktop speakers",
+  "private": true,
+  "packageManager": "pnpm@12.23.0",
+  "scripts": {
+    "install:skills": "rulesync install",
+    "sync:agents": "rulesync generate && openspec update",
+    "check:agents": "rulesync doctor && rulesync generate --check",
+    "spec:validate": "node scripts/verify.mjs --only spec",
+    "lint": "biome check .",
+    "format": "biome format --write .",
+    "web:dev": "pnpm --filter @mm3a/studio dev",
+    "web:check": "pnpm --filter @mm3a/studio check",
+    "web:build": "pnpm --filter @mm3a/studio build",
+    "tauri:dev": "pnpm --filter @mm3a/studio tauri dev",
+    "tauri:build": "pnpm --filter @mm3a/studio tauri build",
+    "verify": "node scripts/verify.mjs"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.12",
+    "@fission-ai/openspec": "^2.4.2",
+    "rulesync": "^57.0.0"
+  }
+}

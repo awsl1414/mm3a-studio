@@ -1,0 +1,167 @@
+{
+  "lockfileVersion": 1,
+  "sources": {
+    "dyoshikawa/rulesync": {
+      "requestedRef": "main",
+      "resolvedRef": "632603e8aef9e57479343669e7c4055d90a04369",
+      "resolvedAt": "2026-12-29T02:20:44.516Z",
+      "skills": {
+        "rulesync": {
+          "integrity": "sha256-658851f4f3b4c432820cc1ed54bd294a699f171ee28d1da9a3c89e5a3b26a96f"
+        }
+      },
+      "skillSelection": [
+        "rulesync"
+      ],
+      "skillsPath": "skills"
+    },
+    "blader/humanizer": {
+      "requestedRef": "main",
+      "resolvedRef": "897c4c2d4ba6af94e842382c0a1df9fea419e121",
+      "resolvedAt": "2026-12-29T02:20:44.519Z",
+      "skills": {
+        "humanizer": {
+          "integrity": "sha256-427848642776dae2397d8b0c32409132c45769ae70aeca717b3c3a346b50a643"
+        }
+      },
+      "skillSelection": [
+        "*"
+      ],
+      "skillsPath": "skills"
+    },
+    "alibaba/open-code-review": {
+      "requestedRef": "main",
+      "resolvedRef": "fcc59d0f86d7ea7249d9678eb3efa71327c42576",
+      "resolvedAt": "2026-12-29T02:20:44.521Z",
+      "skills": {
+        "open-code-review-delegate": {
+          "integrity": "sha256-81b957e557b05cbbb4b420ae460d03f8654e9e4222896fd8cc43eaf2f6c3e644"
+        }
+      },
+      "skillSelection": [
+        "open-code-review-delegate"
+      ],
+      "skillsPath": "skills"
+    },
+    "obra/superpowers": {
+      "requestedRef": "main",
+      "resolvedRef": "522986dabe61efd8bee711a6ffe30df679cf6195",
+      "resolvedAt": "2026-12-29T02:20:44.532Z",
+      "skills": {
+        "systematic-debugging": {
+          "integrity": "sha256-5b206eca2831a9519b95541c536507968a99bba862a1cf05693276ee09c6fe8e"
+        },
+        "verification-before-completion": {
+          "integrity": "sha256-d8a53168f152b6163bd3447f7d4c20b6b4cddf6bd907f9aa5856b514c032db0e"
+        }
+      },
+      "skillSelection": [
+        "systematic-debugging",
+        "verification-before-completion"
+      ],
+      "skillsPath": "skills"
+    },
+    "github/awesome-copilot": {
+      "requestedRef": "main",
+      "resolvedRef": "72b50b3a8e3730d0d4f715cb8202740894414f74",
+      "resolvedAt": "2026-12-29T02:20:44.533Z",
+      "skills": {
+        "documentation-writer": {
+          "integrity": "sha256-19080a8f9126a54bc8641f3326650a12086adf6ea1943483b27d045b546dde56"
+        },
+        "git-commit": {
+          "integrity": "sha256-b4761118d5ff8ac03501eec31b55dd81657f2d0bd90682b00395c1273ff27fe1"
+        }
+      },
+      "skillSelection": [
+        "documentation-writer",
+        "git-commit"
+      ],
+      "skillsPath": "skills"
+    },
+    "apollographql/skills": {
+      "requestedRef": "main",
+      "resolvedRef": "7bb6475737811c4e20d6cee177d582b091ad44e0",
+      "resolvedAt": "2026-12-29T02:25:46.151Z",
+      "skills": {
+        "rust-best-practices": {
+          "integrity": "sha256-c480828b20b3995af2888a4c7d36eb9bca935de2b1205500476fb6d553bf0e5d"
+        }
+      },
+      "skillSelection": [
+        "rust-best-practices"
+      ],
+      "skillsPath": "skills"
+    },
+    "wshobson/agents#path=plugins/systems-programming/skills": {
+      "requestedRef": "main",
+      "resolvedRef": "6bd882757248cbe78282d8625b61fec169bf3045",
+      "resolvedAt": "2026-12-29T02:25:46.153Z",
+      "skills": {
+        "rust-async-patterns": {
+          "integrity": "sha256-8e3fc683ccd35c8d1c51ebb0047d205deb88dc289a3848d16fa65f4538810f1d"
+        }
+      },
+      "skillSelection": [
+        "rust-async-patterns"
+      ],
+      "skillsPath": "plugins/systems-programming/skills"
+    },
+    "wshobson/agents#path=plugins/backend-development/skills": {
+      "requestedRef": "main",
+      "resolvedRef": "6bd882757248cbe78282d8625b61fec169bf3045",
+      "resolvedAt": "2026-12-29T02:25:46.155Z",
+      "skills": {
+        "api-design-principles": {
+          "integrity": "sha256-dbc1424a2c466264d9545b6001df39ac8087df2925a684c393112855447a4128"
+        }
+      },
+      "skillSelection": [
+        "api-design-principles"
+      ],
+      "skillsPath": "plugins/backend-development/skills"
+    },
+    "sveltejs/ai-tools": {
+      "requestedRef": "main",
+      "resolvedRef": "0b1b4fca5d3000b15ca0c05ae6528b419f3f108b",
+      "resolvedAt": "2026-12-29T02:25:46.157Z",
+      "skills": {
+        "svelte-core-bestpractices": {
+          "integrity": "sha256-2be66092310ab85d84a2cbda1e8acd280cda1e4bbcfc1dd0dd1f58f6100aeec4"
+        }
+      },
+      "skillSelection": [
+        "svelte-core-bestpractices"
+      ],
+      "skillsPath": "tools/skills"
+    },
+    "secondsky/claude-skills": {
+      "requestedRef": "main",
+      "resolvedRef": "2f4f79f84d87bb52fa492874e2584be67ad04196",
+      "resolvedAt": "2026-12-29T02:25:46.158Z",
+      "skills": {
+        "tailwind-v4-shadcn": {
+          "integrity": "sha256-bcae32af55db9c659800e956805b12f8d5a15a224c0cfe50a767677d14af641a"
+        }
+      },
+      "skillSelection": [
+        "tailwind-v4-shadcn"
+      ],
+      "skillsPath": "plugins/tailwind-v4-shadcn/skills"
+    },
+    "anthropics/skills": {
+      "requestedRef": "main",
+      "resolvedRef": "719bc4d770751e89b8937629f83a2f87bcdef070",
+      "resolvedAt": "2026-12-29T02:25:46.160Z",
+      "skills": {
+        "frontend-design": {
+          "integrity": "sha256-7e9c2af00fd5b3144f49ce6fb1b16037b392ab9c2f049423b0b6114d99381ba2"
+        }
+      },
+      "skillSelection": [
+        "frontend-design"
+      ],
+      "skillsPath": "skills"
+    }
+  }
+}

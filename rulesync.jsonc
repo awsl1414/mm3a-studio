@@ -1,0 +1,100 @@
+{
+  "$schema": "https://github.com/dyoshikawa/rulesync/releases/latest/download/config-schema.json",
+  "targets": [
+    "claudecode",
+    "cursor",
+    "antigravity-cli",
+    "codexcli"
+  ],
+  "features": [
+    "rules",
+    "mcp",
+    "commands",
+    "subagents",
+    "skills",
+    "hooks",
+    "permissions"
+  ],
+  "outputRoots": [
+    "."
+  ],
+  "delete": false,
+  "verbose": false,
+  "silent": false,
+  "global": false,
+  "simulateCommands": false,
+  "simulateSubagents": false,
+  "simulateSkills": false,
+  "gitignoreTargetsOnly": true,
+  "sources": [
+    {
+      "source": "dyoshikawa/rulesync",
+      "skills": [
+        "rulesync"
+      ]
+    },
+    {
+      "source": "blader/humanizer"
+    },
+    {
+      "source": "alibaba/open-code-review",
+      "skills": [
+        "open-code-review-delegate"
+      ]
+    },
+    {
+      "source": "obra/superpowers",
+      "skills": [
+        "systematic-debugging",
+        "verification-before-completion"
+      ]
+    },
+    {
+      "source": "github/awesome-copilot",
+      "skills": [
+        "git-commit",
+        "documentation-writer"
+      ]
+    },
+    {
+      "source": "apollographql/skills",
+      "skills": [
+        "rust-best-practices"
+      ]
+    },
+    {
+      "source": "wshobson/agents",
+      "skills": [
+        "rust-async-patterns"
+      ],
+      "path": "plugins/systems-programming/skills"
+    },
+    {
+      "source": "wshobson/agents",
+      "skills": [
+        "api-design-principles"
+      ],
+      "path": "plugins/backend-development/skills"
+    },
+    {
+      "source": "sveltejs/ai-tools",
+      "skills": [
+        "svelte-core-bestpractices"
+      ],
+      "path": "tools/skills"
+    },
+    {
+      "source": "secondsky/claude-skills",
+      "skills": [
+        "tailwind-v4-shadcn"
+      ],
+      "path": "plugins/tailwind-v4-shadcn/skills"
+    },
+    {
+      "source": "anthropics/skills",
+      "skills": [
+        "frontend-design"
+      ]
+    }
+  ]
+}

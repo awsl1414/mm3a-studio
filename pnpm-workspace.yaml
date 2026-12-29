@@ -1,0 +1,4 @@
+packages:
+  - "apps/*"
+minimumReleaseAgeExclude:
+  - rulesync@57.0.0

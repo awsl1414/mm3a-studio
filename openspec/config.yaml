@@ -1,0 +1,36 @@
+schema: spec-driven
+
+context: |
+  语言要求：全部提案、设计、规格与任务文案均使用简体中文；仅保留 OpenSpec 要求的英文结构标题与 SHALL/MUST 关键词，以及准确的英文专有名词（协议、芯片、CLI、代码标识符等）。
+  项目定位：mm3a-studio（MM3A Studio）— 面向水月雨 MOONDROP MM3A (MD-SP-007) 桌面音箱的全平台控制工作台（macOS / Windows / Linux 双窗口主控台+托盘快捷窗 + Android / iOS）、水月雨官方社区（hub.moondroplab.tech）集成客户端、以及统一自定义固件 v2 工程与离线仿真验证平台（单一应用双轨自适应原厂 1.2.5 与自定义固件 v2）。
+  文档职责：README.md（门面与导航）、docs/FEATURE_TREE.md（产品功能树与显式非目标）、docs/ARCHITECTURE.md（Monorepo 架构、双轨能力模型、双窗口与 5 端传输设计）、docs/ROADMAP.md（分阶段里程碑）、docs/HARDWARE_PROTOCOL_SPEC.md（硬件/协议/固件唯一真相源）、docs/MOONDROP_COMMUNITY_API.md（水月雨官方社区 API 契约）。
+  技术栈：Rust Edition 2024 Workspace（mm3a-protocol / mm3a-fot / mm3a-transport / mm3a-community / mm3a-core / mm3a-cli）、Tauri 2（桌面双窗口 + 托盘 + Android/iOS 移动入口）、Svelte 5 (Runes) + TypeScript + Vite 8 + Tailwind CSS v4 + bits-ui / shadcn-svelte + Biome、RV32IMC 固件补丁与 Unicorn 离线仿真门禁、rulesync、OpenSpec 2.x。
+  核心工程原则：
+  - 唯一真相源（Single Source of Truth）：协议帧、设备能力位图、NVRAM 布局、社区 API 模型在 Rust 与 Spec 中仅保留唯一权威定义；
+  - 外部/跨进程 API 采用 API-First 契约先行（MOONDROP 社区客户端、本地守护进程 RPC、CLI --json 输出），Tauri 2 内部 Command/Event 采用 Rust 强类型 DTO 与单向类型同步；
+  - 硬件与刷机安全铁律：严禁在原厂 1.2.5 高频写 HID 0x23 (PRE_GAIN) 磨损内置 SPI NOR Flash；严禁跳过 857,088B + ROM Product ID 0xC6A3A868 校验（拦截官方误标 1.2.2）；OTA 终块 90 8B FF 后主机端必须保持 BLE 连接 >= 5s；单 Bank XCOD 严禁在日常版开放有线 USB 刷机；任何固件改动上真机前必须通过 Unicorn 离线回归；
+  - 禁止使用已弃用及明确即将弃用的内容；禁止在业务架构内堆叠历史兼容兜底代码（双轨自适应是面向真实硬件能力探测的产品特性，而非历史兼容层）。
+  验证门禁：make verify（Agent 同步校验 + OpenSpec 全面校验 + Rust fmt/clippy/test + 前端 svelte-check/biome/build + 固件离线工具校验）。
+skillsScope: project
+
+rules:
+  proposal:
+    - 保持提案简洁，明确写出“目标”和“非目标（Out of Scope）”，严禁引入已确认排除的实验项（如无静音 3ms 热切声道、有线 USB 刷机、18-26 段非对称箱体 EQ、夜间 MB-DRC）除非用户重新授权。
+    - 对照 docs/FEATURE_TREE.md、docs/ARCHITECTURE.md、docs/HARDWARE_PROTOCOL_SPEC.md 与 docs/ROADMAP.md，确保与唯一真相源一致。
+    - 如涉及 Agent 规则或工具链调整，注明需同步修改的 .rulesync/ 文件并运行 make sync。
+  design:
+    - 任何涉及 USB HID / BLE GAIA / UAC1 / NVRAM / OTA 的设计必须严格引用 docs/HARDWARE_PROTOCOL_SPEC.md 的权威裁决（含 E-01..E-16 勘误）。
+    - 涉及固件补丁或刷机流程时，必须写明防变砖边界、Flash 磨损评估、回滚路径与 Unicorn 离线仿真用例。
+    - 涉及对外/跨进程 API（社区 API、守护进程 IPC、CLI JSON）时，必须先定义 Schema 契约再实现。
+  tasks:
+    - 每个任务保持可独立验证，最后一项必须包含 make verify。
+
+operations:
+  apply:
+    guidance:
+      - 实现前逐条核对 Delta Spec 的所有 Scenario 与硬件安全红线。
+      - 完成后运行 make verify 并汇报验证证据。
+  archive:
+    guidance:
+      - 归档前确认 tasks.md 全部勾选且 make verify 通过。
+      - 归档后简要说明 openspec/specs/ 主规格的变更内容。
