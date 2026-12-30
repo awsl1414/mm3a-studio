@@ -1,5 +1,6 @@
 import { DEFAULT_THEME_ID, MASCOT_LIMITS } from './constants';
 import type {
+  AmbientVisualEffect,
   AssistantMood,
   FestivalId,
   MascotExpression,
@@ -20,9 +21,64 @@ export const LATE_NIGHT_END_HOUR = 5;
 export const SECRET_ACOUSTIC_QUOTE_COUNT = 12;
 export const SECRET_KEYWORD_WINDOW_LEN = 12;
 
+/** 核心秘密口令（与共享类型 `SecretKeywordId` 1:1 保持兼容）。 */
 export const SECRET_KEYWORDS: readonly SecretKeywordId[] = ['snow', 'xmas', 'gift', 'sakura'];
 
-/** 全部 15 个国内重点与流行节日列表（按全年时序排列，供设置页预览芯片组直接消费）。 */
+/** 扩展秘密口令（覆盖常驻氛围口令 3 个 + 一次性节日剧场口令 7 个，共 10 个）。 */
+export type ExtendedSecretKeywordId =
+  SecretKeywordId | 'aurora' | 'firework' | 'lantern' | 'moon' | '1024' | 'bubble';
+
+export type SecretKeywordCategory = 'persistent' | 'theater';
+
+export interface SecretKeywordMetadata {
+  readonly id: ExtendedSecretKeywordId;
+  readonly category: SecretKeywordCategory;
+  /** 当 `category === 'persistent'` 时启用的常驻氛围模式。 */
+  readonly persistentEffect?: Exclude<AmbientVisualEffect, 'off'>;
+  /** 当 `category === 'theater'` 时启动的节日剧场（`'active'` 表示当前活跃节日，默认圣诞）。 */
+  readonly theaterFestival?: FestivalId | 'active';
+}
+
+export const ALL_SECRET_KEYWORDS: readonly ExtendedSecretKeywordId[] = [
+  'snow',
+  'sakura',
+  'aurora',
+  'xmas',
+  'gift',
+  'firework',
+  'lantern',
+  'moon',
+  '1024',
+  'bubble',
+];
+
+export const EXTENDED_ONLY_SECRET_KEYWORDS: readonly Exclude<
+  ExtendedSecretKeywordId,
+  SecretKeywordId
+>[] = ['aurora', 'firework', 'lantern', 'moon', '1024', 'bubble'];
+
+export const SECRET_KEYWORD_METADATA: Readonly<
+  Record<ExtendedSecretKeywordId, SecretKeywordMetadata>
+> = {
+  snow: { id: 'snow', category: 'persistent', persistentEffect: 'snowfall' },
+  sakura: { id: 'sakura', category: 'persistent', persistentEffect: 'sakura-petals' },
+  aurora: { id: 'aurora', category: 'persistent', persistentEffect: 'starlight-aurora' },
+  xmas: { id: 'xmas', category: 'theater', theaterFestival: 'christmas' },
+  gift: { id: 'gift', category: 'theater', theaterFestival: 'active' },
+  firework: { id: 'firework', category: 'theater', theaterFestival: 'spring-festival' },
+  lantern: { id: 'lantern', category: 'theater', theaterFestival: 'lantern-festival' },
+  moon: { id: 'moon', category: 'theater', theaterFestival: 'mid-autumn' },
+  '1024': { id: '1024', category: 'theater', theaterFestival: '1024-day' },
+  bubble: { id: 'bubble', category: 'theater', theaterFestival: 'childrens-day' },
+};
+
+const CORE_KEYWORD_SET = new Set<string>(SECRET_KEYWORDS);
+
+export function isCoreSecretKeyword(keyword: ExtendedSecretKeywordId): keyword is SecretKeywordId {
+  return CORE_KEYWORD_SET.has(keyword);
+}
+
+/** 全部 15 个国内重点与流行节日列表（按全年时序排列，供设置页预览与剧场调度消费）。 */
 export const ALL_FESTIVAL_IDS: readonly FestivalId[] = [
   'new-year',
   'spring-festival',
@@ -163,19 +219,16 @@ export function resolveFestivalId(now: Date = new Date()): FestivalId | null {
   return null;
 }
 
-export interface SecretKeywordAdvanceResult {
+export interface SecretKeywordAdvanceResult<T extends string = SecretKeywordId> {
   nextBuffer: string;
-  matched: SecretKeywordId | null;
+  matched: T | null;
 }
 
-/**
- * 秘密键盘口令状态机（12 字符滑动窗口，匹配 `snow` / `xmas` / `gift` / `sakura`）。
- * 命中后立即清空缓冲区防止重复连发；修饰键与导航键不污染窗口。
- */
-export function advanceSecretKeywordBuffer(
+function advanceKeywordList<T extends string>(
   buffer: string,
   key: string,
-): SecretKeywordAdvanceResult {
+  keywords: readonly T[],
+): SecretKeywordAdvanceResult<T> {
   if (key === 'Escape') {
     return { nextBuffer: '', matched: null };
   }
@@ -186,12 +239,39 @@ export function advanceSecretKeywordBuffer(
     return { nextBuffer: buffer.slice(-SECRET_KEYWORD_WINDOW_LEN), matched: null };
   }
   const candidate = (buffer + key.toLowerCase()).slice(-SECRET_KEYWORD_WINDOW_LEN);
-  for (const keyword of SECRET_KEYWORDS) {
+  for (const keyword of keywords) {
     if (candidate.endsWith(keyword)) {
       return { nextBuffer: '', matched: keyword };
     }
   }
   return { nextBuffer: candidate, matched: null };
+}
+
+/**
+ * 核心秘密键盘口令状态机（12 字符滑动窗口，匹配 `snow` / `xmas` / `gift` / `sakura`）。
+ * 命中后立即清空缓冲区防止重复连发；修饰键与导航键不污染窗口。
+ */
+export function advanceSecretKeywordBuffer(
+  buffer: string,
+  key: string,
+): SecretKeywordAdvanceResult<SecretKeywordId> {
+  return advanceKeywordList(buffer, key, SECRET_KEYWORDS);
+}
+
+/** 全量 10 口令状态机（常驻 `snow`/`sakura`/`aurora` + 剧场 `xmas`/`gift`/`firework`/`lantern`/`moon`/`1024`/`bubble`）。 */
+export function advanceExtendedSecretKeywordBuffer(
+  buffer: string,
+  key: string,
+): SecretKeywordAdvanceResult<ExtendedSecretKeywordId> {
+  return advanceKeywordList(buffer, key, ALL_SECRET_KEYWORDS);
+}
+
+/** 仅匹配 6 个新增扩展口令（供画布覆盖层监听，避免与 `ThemeStore` 核心 4 口令重复触发）。 */
+export function advanceExtendedOnlySecretKeywordBuffer(
+  buffer: string,
+  key: string,
+): SecretKeywordAdvanceResult<Exclude<ExtendedSecretKeywordId, SecretKeywordId>> {
+  return advanceKeywordList(buffer, key, EXTENDED_ONLY_SECRET_KEYWORDS);
 }
 
 export const STUDIO_THEMES: Record<StudioThemeId, StudioThemeMeta> = {

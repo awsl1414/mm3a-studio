@@ -22,6 +22,110 @@ const RBJ_HEADROOM_CEIL_EPSILON = 1e-6;
 export const HEADROOM_CLIPPING_THRESHOLD_DB = 0.05;
 const WORKBENCH_DEFAULT_SAMPLE_COUNT = 240;
 const SPARKLINE_DEFAULT_SAMPLE_COUNT = 48;
+const SPARKLINE_CACHE_MAX_ENTRIES = 256;
+const TRIG_LUT_CACHE_MAX_ENTRIES = 32;
+
+/** 预计算对数频率网格的三角函数查表，消除高频重绘时的重复 Math.cos/Math.sin 调用。 */
+export interface LogFreqTrigLut {
+  readonly minFreqHz: number;
+  readonly maxFreqHz: number;
+  readonly sampleCount: number;
+  readonly sampleRateHz: number;
+  readonly freqsHz: Float64Array;
+  readonly cosW: Float64Array;
+  readonly sinW: Float64Array;
+  readonly cos2W: Float64Array;
+  readonly sin2W: Float64Array;
+}
+
+const trigLutCache = new Map<string, LogFreqTrigLut>();
+const miniSparklineCache = new Map<string, MiniSparklineSample>();
+
+/** 获取或构建对数等距频率网格三角查表（按参数签名有界 LRU 缓存）。 */
+export function getLogFreqTrigLut(
+  minFreqHz: number,
+  maxFreqHz: number,
+  sampleCount: number,
+  sampleRateHz: number,
+): LogFreqTrigLut {
+  const safeCount = Math.max(2, Math.floor(sampleCount));
+  const safeRate =
+    Number.isFinite(sampleRateHz) && sampleRateHz > 0
+      ? sampleRateHz
+      : AUDIO_DEFAULTS.SAMPLE_RATE_48K_HZ;
+  const safeMin = Math.max(1, minFreqHz);
+  const safeMax = Math.max(safeMin, maxFreqHz);
+  const key = `${safeMin}:${safeMax}:${safeCount}:${safeRate}`;
+
+  const cached = trigLutCache.get(key);
+  if (cached) {
+    trigLutCache.delete(key);
+    trigLutCache.set(key, cached);
+    return cached;
+  }
+
+  const freqsHz = new Float64Array(safeCount);
+  const cosW = new Float64Array(safeCount);
+  const sinW = new Float64Array(safeCount);
+  const cos2W = new Float64Array(safeCount);
+  const sin2W = new Float64Array(safeCount);
+
+  const logMin = Math.log(safeMin);
+  const logSpan = Math.log(safeMax) - logMin;
+  const twoPiOverFs = (2 * Math.PI) / safeRate;
+  const denom = safeCount - 1;
+
+  for (let i = 0; i < safeCount; i++) {
+    const freq = Math.exp(logMin + (i / denom) * logSpan);
+    freqsHz[i] = freq;
+    const w = twoPiOverFs * freq;
+    cosW[i] = Math.cos(w);
+    sinW[i] = Math.sin(w);
+    cos2W[i] = Math.cos(2 * w);
+    sin2W[i] = Math.sin(2 * w);
+  }
+
+  const lut: LogFreqTrigLut = {
+    minFreqHz: safeMin,
+    maxFreqHz: safeMax,
+    sampleCount: safeCount,
+    sampleRateHz: safeRate,
+    freqsHz,
+    cosW,
+    sinW,
+    cos2W,
+    sin2W,
+  };
+
+  if (trigLutCache.size >= TRIG_LUT_CACHE_MAX_ENTRIES) {
+    const oldestKey = trigLutCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      trigLutCache.delete(oldestKey);
+    }
+  }
+  trigLutCache.set(key, lut);
+  return lut;
+}
+
+function buildBandSignature(band: PeqBandLike): string {
+  return band.enabled === false || band.filter_type === 'Off'
+    ? '0'
+    : `${band.filter_type}:${band.freq_hz}:${band.q}:${band.gain_db}`;
+}
+
+function buildMiniSparklineCacheKey(
+  bands: readonly PeqBandLike[],
+  sampleRateHz: number,
+  sampleCount: number,
+): string {
+  const parts = new Array<string>(bands.length + 2);
+  parts[0] = String(sampleRateHz);
+  parts[1] = String(sampleCount);
+  for (let i = 0; i < bands.length; i++) {
+    parts[i + 2] = buildBandSignature(bands[i]);
+  }
+  return parts.join('|');
+}
 
 const VALID_FILTER_TYPES = new Set<FilterType>([
   'Off',
@@ -155,6 +259,24 @@ export function computeBiquadCoeffs(band: PeqBandLike, sampleRateHz: number): Bi
   };
 }
 
+/** 使用预计算三角值求取单点 Biquad 幅频响应（dB），避免热循环重复 trig 运算。 */
+export function biquadMagnitudeDbFromTrig(
+  coeffs: BiquadCoeffs,
+  cosW: number,
+  sinW: number,
+  cos2W: number,
+  sin2W: number,
+): number {
+  const numRe = coeffs.b0 + coeffs.b1 * cosW + coeffs.b2 * cos2W;
+  const numIm = -coeffs.b1 * sinW - coeffs.b2 * sin2W;
+  const denRe = 1 + coeffs.a1 * cosW + coeffs.a2 * cos2W;
+  const denIm = -coeffs.a1 * sinW - coeffs.a2 * sin2W;
+
+  const numMagSq = numRe * numRe + numIm * numIm;
+  const denMagSq = Math.max(RBJ_MAG_SQ_FLOOR, denRe * denRe + denIm * denIm);
+  return RBJ_DECIBEL_POWER_SCALE * Math.log10(Math.max(RBJ_MAG_SQ_FLOOR, numMagSq / denMagSq));
+}
+
 export function biquadMagnitudeDb(
   coeffs: BiquadCoeffs,
   freqHz: number,
@@ -164,19 +286,146 @@ export function biquadMagnitudeDb(
     return 0;
   }
   const w = (2 * Math.PI * freqHz) / sampleRateHz;
-  const cosW = Math.cos(w);
-  const sinW = Math.sin(w);
-  const cos2W = Math.cos(2 * w);
-  const sin2W = Math.sin(2 * w);
+  return biquadMagnitudeDbFromTrig(
+    coeffs,
+    Math.cos(w),
+    Math.sin(w),
+    Math.cos(2 * w),
+    Math.sin(2 * w),
+  );
+}
 
-  const numRe = coeffs.b0 + coeffs.b1 * cosW + coeffs.b2 * cos2W;
-  const numIm = -coeffs.b1 * sinW - coeffs.b2 * sin2W;
-  const denRe = 1 + coeffs.a1 * cosW + coeffs.a2 * cos2W;
-  const denIm = -coeffs.a1 * sinW - coeffs.a2 * sin2W;
+function isBypassCoeffs(coeffs: BiquadCoeffs): boolean {
+  return (
+    coeffs.b0 === 1 && coeffs.b1 === 0 && coeffs.b2 === 0 && coeffs.a1 === 0 && coeffs.a2 === 0
+  );
+}
 
-  const numMagSq = numRe * numRe + numIm * numIm;
-  const denMagSq = Math.max(RBJ_MAG_SQ_FLOOR, denRe * denRe + denIm * denIm);
-  return RBJ_DECIBEL_POWER_SCALE * Math.log10(Math.max(RBJ_MAG_SQ_FLOOR, numMagSq / denMagSq));
+/**
+ * 18 段 PEQ 单段增量求值缓存：
+ * 拖拽某 1 段时仅重算该段 Biquad 响应并做差分叠加，其余未变更段零三角与零 log10 开销；
+ * 定期重累加防止连续数千帧浮点漂移，保持与全量级联误差严格 < 1e-9 dB。
+ */
+export class PeqBandDeltaCache {
+  private sampleRateHz = 0;
+  private sampleCount = 0;
+  private lut: LogFreqTrigLut | null = null;
+  private bandKeys: string[] = [];
+  private bandResponses: Float64Array[] = [];
+  private totalPeqDb = new Float64Array(0);
+  private incrementalOpsSinceResum = 0;
+  private _lastRecomputedBandCount = 0;
+
+  get lastRecomputedBandCount(): number {
+    return this._lastRecomputedBandCount;
+  }
+
+  update(
+    bands: readonly PeqBandLike[],
+    sampleRateHz: number = AUDIO_DEFAULTS.SAMPLE_RATE_48K_HZ,
+    sampleCount: number = WORKBENCH_DEFAULT_SAMPLE_COUNT,
+  ): {
+    lut: LogFreqTrigLut;
+    totalPeqDb: Float64Array;
+    recomputedBands: number;
+  } {
+    const safeRate =
+      Number.isFinite(sampleRateHz) && sampleRateHz > 0
+        ? sampleRateHz
+        : AUDIO_DEFAULTS.SAMPLE_RATE_48K_HZ;
+    const safeCount = Math.max(16, Math.floor(sampleCount));
+
+    const needsFullRebuild =
+      this.lut === null ||
+      this.sampleRateHz !== safeRate ||
+      this.sampleCount !== safeCount ||
+      this.bandKeys.length !== bands.length;
+
+    if (needsFullRebuild || this.lut === null) {
+      const lut = getLogFreqTrigLut(PEQ_LIMITS.FREQ_MIN, PEQ_LIMITS.FREQ_MAX, safeCount, safeRate);
+      this.lut = lut;
+      this.sampleRateHz = safeRate;
+      this.sampleCount = safeCount;
+      this.bandKeys = new Array<string>(bands.length);
+      this.bandResponses = new Array<Float64Array>(bands.length);
+      this.totalPeqDb = new Float64Array(safeCount);
+      this.incrementalOpsSinceResum = 0;
+
+      const { cosW, sinW, cos2W, sin2W } = lut;
+      for (let b = 0; b < bands.length; b++) {
+        const band = bands[b];
+        this.bandKeys[b] = buildBandSignature(band);
+        const resp = new Float64Array(safeCount);
+        const coeffs = computeBiquadCoeffs(band, safeRate);
+        if (!isBypassCoeffs(coeffs)) {
+          for (let i = 0; i < safeCount; i++) {
+            const db = biquadMagnitudeDbFromTrig(coeffs, cosW[i], sinW[i], cos2W[i], sin2W[i]);
+            resp[i] = db;
+            this.totalPeqDb[i] += db;
+          }
+        }
+        this.bandResponses[b] = resp;
+      }
+
+      this._lastRecomputedBandCount = bands.length;
+      return { lut, totalPeqDb: this.totalPeqDb, recomputedBands: bands.length };
+    }
+
+    const lut = this.lut;
+    const { cosW, sinW, cos2W, sin2W } = lut;
+    let recomputed = 0;
+
+    for (let b = 0; b < bands.length; b++) {
+      const band = bands[b];
+      const nextKey = buildBandSignature(band);
+      if (nextKey === this.bandKeys[b]) {
+        continue;
+      }
+      this.bandKeys[b] = nextKey;
+      recomputed += 1;
+
+      const resp = this.bandResponses[b];
+      const coeffs = computeBiquadCoeffs(band, safeRate);
+      if (isBypassCoeffs(coeffs)) {
+        for (let i = 0; i < safeCount; i++) {
+          this.totalPeqDb[i] -= resp[i];
+          resp[i] = 0;
+        }
+      } else {
+        for (let i = 0; i < safeCount; i++) {
+          const nextDb = biquadMagnitudeDbFromTrig(coeffs, cosW[i], sinW[i], cos2W[i], sin2W[i]);
+          this.totalPeqDb[i] += nextDb - resp[i];
+          resp[i] = nextDb;
+        }
+      }
+    }
+
+    if (recomputed > 0) {
+      this.incrementalOpsSinceResum += recomputed;
+      if (this.incrementalOpsSinceResum >= 128) {
+        this.resumTotal();
+      }
+    }
+
+    this._lastRecomputedBandCount = recomputed;
+    return { lut, totalPeqDb: this.totalPeqDb, recomputedBands: recomputed };
+  }
+
+  getBandResponse(index: number): Float64Array | null {
+    if (index < 0 || index >= this.bandResponses.length) return null;
+    return this.bandResponses[index] ?? null;
+  }
+
+  private resumTotal(): void {
+    this.totalPeqDb.fill(0);
+    for (let b = 0; b < this.bandResponses.length; b++) {
+      const resp = this.bandResponses[b];
+      for (let i = 0; i < this.sampleCount; i++) {
+        this.totalPeqDb[i] += resp[i];
+      }
+    }
+    this.incrementalOpsSinceResum = 0;
+  }
 }
 
 export function cascadeMagnitudeDb(
@@ -226,34 +475,50 @@ export function analyzeHeadroom(
   }
 
   const coeffsList = bands.map((band) => computeBiquadCoeffs(band, sampleRateHz));
+  const activeCoeffs = coeffsList.filter((c) => !isBypassCoeffs(c));
   const nyquistCap = Math.min(sampleRateHz * RBJ_SCAN_NYQUIST_RATIO, PEQ_LIMITS.FREQ_MAX);
-  const logMin = Math.log(PEQ_LIMITS.FREQ_MIN);
-  const logMax = Math.log(Math.max(PEQ_LIMITS.FREQ_MIN, nyquistCap));
+  const lut = getLogFreqTrigLut(
+    PEQ_LIMITS.FREQ_MIN,
+    Math.max(PEQ_LIMITS.FREQ_MIN, nyquistCap),
+    RBJ_SCAN_STEPS + 1,
+    sampleRateHz,
+  );
   let peakBoostDb = 0;
   let peakFreqHz = 1_000;
 
-  for (let i = 0; i <= RBJ_SCAN_STEPS; i++) {
-    const freq = Math.exp(logMin + (i / RBJ_SCAN_STEPS) * (logMax - logMin));
-    let total = 0;
-    for (const c of coeffsList) {
-      total += biquadMagnitudeDb(c, freq, sampleRateHz);
-    }
-    if (total > peakBoostDb) {
-      peakBoostDb = total;
-      peakFreqHz = freq;
-    }
-  }
-
-  for (const band of bands) {
-    if (band.enabled !== false && band.filter_type !== 'Off') {
-      const freq = Math.max(PEQ_LIMITS.FREQ_MIN, Math.min(nyquistCap, band.freq_hz));
+  if (activeCoeffs.length > 0) {
+    const { freqsHz, cosW, sinW, cos2W, sin2W } = lut;
+    for (let i = 0; i < freqsHz.length; i++) {
       let total = 0;
-      for (const c of coeffsList) {
-        total += biquadMagnitudeDb(c, freq, sampleRateHz);
+      const cw = cosW[i];
+      const sw = sinW[i];
+      const c2w = cos2W[i];
+      const s2w = sin2W[i];
+      for (let c = 0; c < activeCoeffs.length; c++) {
+        total += biquadMagnitudeDbFromTrig(activeCoeffs[c], cw, sw, c2w, s2w);
       }
       if (total > peakBoostDb) {
         peakBoostDb = total;
-        peakFreqHz = freq;
+        peakFreqHz = freqsHz[i];
+      }
+    }
+
+    for (const band of bands) {
+      if (band.enabled !== false && band.filter_type !== 'Off') {
+        const freq = Math.max(PEQ_LIMITS.FREQ_MIN, Math.min(nyquistCap, band.freq_hz));
+        const w = (2 * Math.PI * freq) / sampleRateHz;
+        const cw = Math.cos(w);
+        const sw = Math.sin(w);
+        const c2w = Math.cos(2 * w);
+        const s2w = Math.sin(2 * w);
+        let total = 0;
+        for (let c = 0; c < activeCoeffs.length; c++) {
+          total += biquadMagnitudeDbFromTrig(activeCoeffs[c], cw, sw, c2w, s2w);
+        }
+        if (total > peakBoostDb) {
+          peakBoostDb = total;
+          peakFreqHz = freq;
+        }
       }
     }
   }
@@ -285,21 +550,34 @@ export function analyzeSubBassBoostDb(
   if (bands.length === 0 || !Number.isFinite(sampleRateHz) || sampleRateHz <= 0) {
     return 0;
   }
-  const coeffsList = bands.map((band) => computeBiquadCoeffs(band, sampleRateHz));
+  const activeCoeffs = bands
+    .map((band) => computeBiquadCoeffs(band, sampleRateHz))
+    .filter((c) => !isBypassCoeffs(c));
+  if (activeCoeffs.length === 0) {
+    return 0;
+  }
   const nyquistCap = Math.min(sampleRateHz * RBJ_SCAN_NYQUIST_RATIO, RBJ_SUB_BASS_MAX_HZ);
   if (nyquistCap < RBJ_SUB_BASS_MIN_HZ) {
     return 0;
   }
 
-  const logMin = Math.log(RBJ_SUB_BASS_MIN_HZ);
-  const logMax = Math.log(nyquistCap);
+  const lut = getLogFreqTrigLut(
+    RBJ_SUB_BASS_MIN_HZ,
+    nyquistCap,
+    RBJ_SUB_BASS_SCAN_STEPS + 1,
+    sampleRateHz,
+  );
+  const { cosW, sinW, cos2W, sin2W } = lut;
   let maxBoostDb = 0;
 
-  for (let i = 0; i <= RBJ_SUB_BASS_SCAN_STEPS; i++) {
-    const freq = Math.exp(logMin + (i / RBJ_SUB_BASS_SCAN_STEPS) * (logMax - logMin));
+  for (let i = 0; i < lut.freqsHz.length; i++) {
     let total = 0;
-    for (const c of coeffsList) {
-      total += biquadMagnitudeDb(c, freq, sampleRateHz);
+    const cw = cosW[i];
+    const sw = sinW[i];
+    const c2w = cos2W[i];
+    const s2w = sin2W[i];
+    for (let c = 0; c < activeCoeffs.length; c++) {
+      total += biquadMagnitudeDbFromTrig(activeCoeffs[c], cw, sw, c2w, s2w);
     }
     if (total > maxBoostDb) {
       maxBoostDb = total;
@@ -313,9 +591,14 @@ export function analyzeSubBassBoostDb(
       band.freq_hz >= RBJ_SUB_BASS_MIN_HZ &&
       band.freq_hz <= nyquistCap
     ) {
+      const w = (2 * Math.PI * band.freq_hz) / sampleRateHz;
+      const cw = Math.cos(w);
+      const sw = Math.sin(w);
+      const c2w = Math.cos(2 * w);
+      const s2w = Math.sin(2 * w);
       let total = 0;
-      for (const c of coeffsList) {
-        total += biquadMagnitudeDb(c, band.freq_hz, sampleRateHz);
+      for (let c = 0; c < activeCoeffs.length; c++) {
+        total += biquadMagnitudeDbFromTrig(activeCoeffs[c], cw, sw, c2w, s2w);
       }
       if (total > maxBoostDb) {
         maxBoostDb = total;
@@ -419,6 +702,8 @@ export interface EvaluateWorkbenchCurvesOptions {
   normalizeMode: 'absolute' | 'relative';
   normalizeDb: number;
   normalizeHz: number;
+  /** 可选单段增量缓存，传入后拖拽单段仅重算 1 段而非全部 N 段。 */
+  deltaCache?: PeqBandDeltaCache;
 }
 
 export interface EvaluatedWorkbenchCurves {
@@ -434,7 +719,8 @@ export interface EvaluatedWorkbenchCurves {
 /**
  * 一次性求值调音工作台全部曲线（PEQ 响应、原始频响、均衡后频响、目标曲线、暂存对比与选中段响应）。
  * - `absolute` 模式以 `normalizeDb @ normalizeHz` 对齐（对齐官方 `60 dB @ 500 Hz` 视图）；
- * - `relative` 模式以 `0 dB` 为中心展示纯均衡响应。
+ * - `relative` 模式以 `0 dB` 为中心展示纯均衡响应；
+ * - 内部全程复用预计算三角查表，传入 `deltaCache` 时进一步启用单段增量叠加。
  */
 export function evaluateWorkbenchCurves(
   options: EvaluateWorkbenchCurvesOptions,
@@ -468,39 +754,68 @@ export function evaluateWorkbenchCurves(
   const targetAnchor = sortedTarget ? interpolateFrCurveDb(sortedTarget, normHz) : 0;
   const targetOffset = isAbsolute ? normDb - targetAnchor : -targetAnchor;
 
-  const bandCoeffs = options.bands.map((band) => computeBiquadCoeffs(band, sampleRateHz));
-  const stashCoeffs =
-    options.stashBands && options.stashBands.length > 0
-      ? options.stashBands.map((band) => computeBiquadCoeffs(band, sampleRateHz))
-      : null;
   const selectedIdx =
     options.selectedBandIndex !== undefined &&
     options.selectedBandIndex !== null &&
     options.selectedBandIndex >= 0 &&
-    options.selectedBandIndex < bandCoeffs.length
+    options.selectedBandIndex < options.bands.length
       ? options.selectedBandIndex
       : null;
-  const selectedCoeffs = selectedIdx !== null ? bandCoeffs[selectedIdx] : null;
 
-  const logMin = Math.log(PEQ_LIMITS.FREQ_MIN);
-  const logMax = Math.log(PEQ_LIMITS.FREQ_MAX);
+  let lut: LogFreqTrigLut;
+  let cachedTotalPeq: Float64Array | null = null;
+  let cachedSelectedBand: Float64Array | null = null;
+  let activeBandCoeffs: BiquadCoeffs[] | null = null;
+  let selectedCoeffs: BiquadCoeffs | null = null;
 
+  if (options.deltaCache) {
+    const updated = options.deltaCache.update(options.bands, sampleRateHz, sampleCount);
+    lut = updated.lut;
+    cachedTotalPeq = updated.totalPeqDb;
+    if (selectedIdx !== null) {
+      cachedSelectedBand = options.deltaCache.getBandResponse(selectedIdx);
+    }
+  } else {
+    lut = getLogFreqTrigLut(PEQ_LIMITS.FREQ_MIN, PEQ_LIMITS.FREQ_MAX, sampleCount, sampleRateHz);
+    const bandCoeffs = options.bands.map((band) => computeBiquadCoeffs(band, sampleRateHz));
+    activeBandCoeffs = bandCoeffs.filter((c) => !isBypassCoeffs(c));
+    selectedCoeffs = selectedIdx !== null ? bandCoeffs[selectedIdx] : null;
+  }
+
+  const stashCoeffs =
+    options.stashBands && options.stashBands.length > 0
+      ? options.stashBands
+          .map((band) => computeBiquadCoeffs(band, sampleRateHz))
+          .filter((c) => !isBypassCoeffs(c))
+      : null;
+
+  const { freqsHz: lutFreqs, cosW, sinW, cos2W, sin2W } = lut;
   const freqsHz: number[] = new Array(sampleCount);
   const peqDb: number[] = new Array(sampleCount);
   const originalDb: number[] = new Array(sampleCount);
   const equalizedDb: number[] = new Array(sampleCount);
   const targetDb = sortedTarget ? new Array<number>(sampleCount) : undefined;
-  const stashEqualizedDb = stashCoeffs ? new Array<number>(sampleCount) : undefined;
-  const selectedBandDb = selectedCoeffs ? new Array<number>(sampleCount) : undefined;
+  const stashEqualizedDb =
+    options.stashBands && options.stashBands.length > 0
+      ? new Array<number>(sampleCount)
+      : undefined;
+  const selectedBandDb = selectedIdx !== null ? new Array<number>(sampleCount) : undefined;
 
   for (let i = 0; i < sampleCount; i++) {
-    const t = sampleCount > 1 ? i / (sampleCount - 1) : 0;
-    const freq = Math.exp(logMin + t * (logMax - logMin));
+    const freq = lutFreqs[i];
     freqsHz[i] = freq;
+    const cw = cosW[i];
+    const sw = sinW[i];
+    const c2w = cos2W[i];
+    const s2w = sin2W[i];
 
     let peq = 0;
-    for (const c of bandCoeffs) {
-      peq += biquadMagnitudeDb(c, freq, sampleRateHz);
+    if (cachedTotalPeq) {
+      peq = cachedTotalPeq[i];
+    } else if (activeBandCoeffs) {
+      for (let c = 0; c < activeBandCoeffs.length; c++) {
+        peq += biquadMagnitudeDbFromTrig(activeBandCoeffs[c], cw, sw, c2w, s2w);
+      }
     }
     peqDb[i] = peq;
 
@@ -516,16 +831,24 @@ export function evaluateWorkbenchCurves(
       targetDb[i] = interpolateFrCurveDb(sortedTarget, freq) + targetOffset;
     }
 
-    if (stashCoeffs && stashEqualizedDb) {
+    if (stashEqualizedDb) {
       let stashPeq = 0;
-      for (const c of stashCoeffs) {
-        stashPeq += biquadMagnitudeDb(c, freq, sampleRateHz);
+      if (stashCoeffs) {
+        for (let c = 0; c < stashCoeffs.length; c++) {
+          stashPeq += biquadMagnitudeDbFromTrig(stashCoeffs[c], cw, sw, c2w, s2w);
+        }
       }
       stashEqualizedDb[i] = isAbsolute ? orig + stashPeq : stashPeq;
     }
 
-    if (selectedCoeffs && selectedBandDb) {
-      selectedBandDb[i] = biquadMagnitudeDb(selectedCoeffs, freq, sampleRateHz);
+    if (selectedBandDb) {
+      if (cachedSelectedBand) {
+        selectedBandDb[i] = cachedSelectedBand[i];
+      } else if (selectedCoeffs && !isBypassCoeffs(selectedCoeffs)) {
+        selectedBandDb[i] = biquadMagnitudeDbFromTrig(selectedCoeffs, cw, sw, c2w, s2w);
+      } else {
+        selectedBandDb[i] = 0;
+      }
     }
   }
 
@@ -557,9 +880,20 @@ export function sampleMiniSparkline(
     Number.isFinite(sampleRateHz) && sampleRateHz > 0
       ? sampleRateHz
       : AUDIO_DEFAULTS.SAMPLE_RATE_48K_HZ;
-  const coeffsList = bands.map((band) => computeBiquadCoeffs(band, rate));
-  const logMin = Math.log(PEQ_LIMITS.FREQ_MIN);
-  const logMax = Math.log(PEQ_LIMITS.FREQ_MAX);
+
+  const cacheKey = buildMiniSparklineCacheKey(bands, rate, count);
+  const cached = miniSparklineCache.get(cacheKey);
+  if (cached) {
+    miniSparklineCache.delete(cacheKey);
+    miniSparklineCache.set(cacheKey, cached);
+    return cached;
+  }
+
+  const activeCoeffs = bands
+    .map((band) => computeBiquadCoeffs(band, rate))
+    .filter((c) => !isBypassCoeffs(c));
+  const lut = getLogFreqTrigLut(PEQ_LIMITS.FREQ_MIN, PEQ_LIMITS.FREQ_MAX, count, rate);
+  const { cosW, sinW, cos2W, sin2W } = lut;
 
   const points: Array<{ x: number; y: number }> = new Array(count);
   let minDb = Number.POSITIVE_INFINITY;
@@ -567,21 +901,34 @@ export function sampleMiniSparkline(
 
   for (let i = 0; i < count; i++) {
     const x = count > 1 ? i / (count - 1) : 0;
-    const freq = Math.exp(logMin + x * (logMax - logMin));
     let y = 0;
-    for (const c of coeffsList) {
-      y += biquadMagnitudeDb(c, freq, rate);
+    if (activeCoeffs.length > 0) {
+      const cw = cosW[i];
+      const sw = sinW[i];
+      const c2w = cos2W[i];
+      const s2w = sin2W[i];
+      for (let c = 0; c < activeCoeffs.length; c++) {
+        y += biquadMagnitudeDbFromTrig(activeCoeffs[c], cw, sw, c2w, s2w);
+      }
     }
     points[i] = { x, y };
     if (y < minDb) minDb = y;
     if (y > maxDb) maxDb = y;
   }
 
-  return {
+  const sample: MiniSparklineSample = {
     points,
     minDb: Number.isFinite(minDb) ? minDb : 0,
     maxDb: Number.isFinite(maxDb) ? maxDb : 0,
   };
+  if (miniSparklineCache.size >= SPARKLINE_CACHE_MAX_ENTRIES) {
+    const oldestKey = miniSparklineCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      miniSparklineCache.delete(oldestKey);
+    }
+  }
+  miniSparklineCache.set(cacheKey, sample);
+  return sample;
 }
 
 /** 解析 `.csv` / `.txt` / `.frd` 频响测量文本为升序去重的合法 `FrPointDto[]`。 */

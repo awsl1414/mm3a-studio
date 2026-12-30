@@ -1,6 +1,6 @@
 ---
 root: false
-targets: ["cursor", "antigravity-cli", "codexcli"]
+targets: ["antigravity-cli", "claudecode", "cursor"]
 description: "MM3A 逆向知识库检索策略与官方固件持续跟进维护规程"
 globs: ["docs/research/**", "docs/HARDWARE_PROTOCOL_SPEC.md", "firmware/**", "pyproject.toml"]
 ---
@@ -12,12 +12,23 @@ globs: ["docs/research/**", "docs/HARDWARE_PROTOCOL_SPEC.md", "firmware/**", "py
 1. 先读 `docs/HARDWARE_PROTOCOL_SPEC.md` 与 `firmware/baselines/manifest.json`；仅查反汇编/寄存器/ADR/仿真细节时经 `docs/research/README.md` 定向读单份 `reports/01..11`。
 2. `reports/01..11` 只追加不篡改；官方发新版时追加差分报告（如 `12-firmware-1.2.6-diff.md`）并刷新实时规范层。
 
-## 2. 工具链、双盲对抗与跨层真字节闭环
+## 2. 广度优先逆向取证铁律与可复现逆向沉淀规范
+
+- **广度优先逆向取证铁律（改固件字节前的硬门禁）**：定位芯片异常或设计新补丁前，必须先构建多方向**假设排除矩阵**，并行排查以下 6 个维度并用反汇编/实机字节逐项证伪或证实，严禁抓着单一表象盲猜改字节：
+  1. **复位源与冷启门禁**：`LVDCON`/`CRSTPND`/`WDTCON`/`sw_reset_kick`/`sw_reset_source_get`/`power_on_check_do` 与 `info_block` `xcfg_cb` 开机键配置；
+  2. **异常向量与陷阱路径**：`.vector`、`_exception_isr`、看门狗/硬件异常停机点；
+  3. **iCache 锁区与重定位边界**：`lock_code_fota` 锁定区间与 `.com_text` RAM 常驻段，确保刷写后零越界 XIP 取指；
+  4. **SPI-XIP、时钟与外设锁存**：BootROM 读片、`GPIO`/LED 像素锁存、`ACM8625S` I2C 与电源域关断时序；
+  5. **中断屏蔽与 RTOS 线程抢占**：`PICCONCLR`/`PICEN`、RT-Thread 线程优先级表及高优先级线程喂狗/队列竞态；
+  6. **主机线协议与状态机**：BLE 连接参数/监管超时、保连窗口、块确认与写后读回对账。
+- **可复现逆向沉淀规范**：仅将**经反汇编与仿真/实机双重证实**的指令签名、精确虚拟地址/XCOD 偏移、SFR/结构体字段表与官方升级重验清单沉淀至 `docs/research/reports/` 与 `docs/HARDWARE_PROTOCOL_SPEC.md`；严禁提交原始二进制转储、临时反汇编全量文件或未证实猜测。
+
+## 3. 工具链、双盲对抗与跨层真字节闭环
 
 - **唯一源与 6 重门禁**：`manifest.json` 经 `firmware/tools/manifest_loader.py` 与 `mm3a-fot` 编译期嵌入消费（禁硬编码副本）；补丁经 `firmware/patches/profiles/{v2-lite,v2-full,v2-debug}.toml` + `build_patch.py` 过 6 重静态门禁（E-10+SHA-256、禁令、洞位全零无重叠、`expect_bytes`、不可变区零改动、`repack_fot` 回读）。
-- **双盲对抗审计与真字节闭环**：新增固件钩子/洞位/指令须经独立反汇编与 Unicorn 边界故障注入（寄存器活性与 `sp`/`s0..s11` ABI、洞位零引用与档位隔离、`C3` PC 隔离、NVRAM 损坏零写回、I2C 多阶段 NACK 总线释放、状态重初始化一致性、边界笛卡尔积与畸形帧压测）；涉线协议或 NVRAM 结构体必过 **Rust `mm3a-protocol` 真实编码 → Unicorn 编译 `.fot` → Rust 解码** 与 `scripts/verify_fot_interop.py`。
-- **`uv` 仿真**：`uv sync --group sim` 安装 `.venv/`，`scripts/verify.mjs` 自动用 `.venv/bin/python` 跑 6/6 Unicorn 门禁。
+- **双盲对抗审计与真字节闭环**：新增固件钩子/洞位/指令须经独立反汇编与 Unicorn 边界故障注入（寄存器活性与 `sp`/`s0..s11` ABI、洞位零引用与档位隔离、`C3` PC 隔离与正负冷启门禁对抗、NVRAM 损坏零写回、I2C 多阶段 NACK 总线释放、状态重初始化一致性、边界笛卡尔积与畸形帧压测）；涉线协议或 NVRAM 结构体必过 **Rust `mm3a-protocol` 真实编码 → Unicorn 编译 `.fot` → Rust 解码** 与 `scripts/verify_fot_interop.py`。
+- **`uv` 仿真**：`uv sync --group sim` 安装 `.venv/`，`scripts/verify.mjs` 自动用 `.venv/bin/python` 跑 7/7 Unicorn 门禁。
 
-## 3. 官方固件更新闭环
+## 4. 官方固件更新闭环
 
 按 `firmware/baselines/UPSTREAM_UPDATE_SOP.md`：运行 `make firmware-upstream-check`（退出码 `0`=无更新、`10`=新版/原地替换、`2`=异常）；`check_upstream_firmware.py --diff-fot` 检出 `boot_loader`/`boot_header`/`region_table` 变动触发高危阻断 **`20`**（须人工审计）。官方 `.fot` 仅放 gitignored `firmware/assets/official/`（或 `MM3A_OFFICIAL_FW_DIR`），过 E-10 互验（异常入 `rejectedFirmwareEntries`），更新报告/清单/Profile 并过 `mm3a_unicorn_verify.py --require-firmware` + `make verify` 与 OpenSpec 联动。

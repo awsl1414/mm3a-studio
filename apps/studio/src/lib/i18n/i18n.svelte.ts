@@ -16,6 +16,7 @@ export class I18nStore {
 
   private windowKind: StudioWindowKind = 'main';
   private localeChangeHandler?: (next: StudioLocale) => void;
+  private readonly defaultNumberFormatters = new Map<StudioLocale, Intl.NumberFormat>();
 
   setLocaleChangeHandler(handler: ((next: StudioLocale) => void) | undefined): void {
     this.localeChangeHandler = handler;
@@ -60,6 +61,14 @@ export class I18nStore {
   }
 
   formatNumber(value: number, options?: Intl.NumberFormatOptions): string {
+    if (!options) {
+      let formatter = this.defaultNumberFormatters.get(this.locale);
+      if (!formatter) {
+        formatter = new Intl.NumberFormat(this.locale);
+        this.defaultNumberFormatters.set(this.locale, formatter);
+      }
+      return formatter.format(value);
+    }
     return new Intl.NumberFormat(this.locale, options).format(value);
   }
 

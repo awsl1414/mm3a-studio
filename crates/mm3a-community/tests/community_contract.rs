@@ -10,7 +10,7 @@ use mm3a_community::{
     AccountLoginRequest, AccountSessionTokens, CommunityClient, CommunityClientConfig,
     CommunityCommentCreateRequest, CommunityError, CommunityPeqBand, CommunityPeqConfig,
     CommunityRegion, DEFAULT_USER_AGENT, EXPECTED_MM3A_FOT_SIZE_BYTES, MISLABELED_122_SIZE_BYTES,
-    MISLABELED_122_UUID, PeqListQuery,
+    MISLABELED_122_UUID, PeqConfigType, PeqListQuery, PeqOrderType,
 };
 use mm3a_protocol::FilterType;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -181,7 +181,7 @@ async fn peq_and_patch_endpoints_match_openapi_methods_paths_and_headers() {
             | "/api/v2/peq-configs/p1/cancelFavorite"
             | "/api/v2/peq-configs/p1/addDownloadCount",
         ) => StubResponse::json(200, r#"{"code":0,"message":"ok","data":{}}"#),
-        ("GET", t) if t.starts_with("/api/v2/peq-config-comments/all?peqConfigId=p1") => {
+        ("GET", t) if t.starts_with("/api/v2/peq-config-comments/all?peqConfigUuid=p1") => {
             StubResponse::json(200, r#"{"code":0,"data":[]}"#)
         }
         (
@@ -212,6 +212,9 @@ async fn peq_and_patch_endpoints_match_openapi_methods_paths_and_headers() {
             keyword: Some("monitor".to_owned()),
             model: Some("MM3A".to_owned()),
             tag_id: Some("t1".to_owned()),
+            order_type: Some(PeqOrderType::Download),
+            is_desc: Some(true),
+            config_type: Some(PeqConfigType::Star),
         })
         .await
         .expect("list_peq_configs 应成功");
@@ -263,10 +266,7 @@ async fn peq_and_patch_endpoints_match_openapi_methods_paths_and_headers() {
         .await
         .expect("list comments 应成功");
     client
-        .create_peq_comment(&CommunityCommentCreateRequest {
-            peq_config_id: "p1".to_owned(),
-            content: "听感通透".to_owned(),
-        })
+        .create_peq_comment(&CommunityCommentCreateRequest::single("p1", "听感通透", 5))
         .await
         .expect("create comment 应成功");
     client.list_peq_tags().await.expect("tags 应成功");
@@ -338,6 +338,39 @@ async fn peq_and_patch_endpoints_match_openapi_methods_paths_and_headers() {
         )),
         "必须发送驼峰 productUuid：{}",
         list_req.target
+    );
+    assert!(
+        list_req.target.contains("title=monitor"),
+        "必须发送官方 Hub 搜索参数 title：{}",
+        list_req.target
+    );
+    assert!(
+        list_req.target.contains("tagUuid=t1") && !list_req.target.contains("tagId="),
+        "必须发送 tagUuid 而非会返回 400 的 tagId：{}",
+        list_req.target
+    );
+    assert!(
+        list_req.target.contains("orderType=DOWNLOAD") && list_req.target.contains("isDesc=true"),
+        "必须发送服务端排序参数 orderType 与 isDesc：{}",
+        list_req.target
+    );
+    assert!(
+        list_req.target.contains("type=STAR"),
+        "精选过滤必须发送 type=STAR：{}",
+        list_req.target
+    );
+
+    let comment_post = reqs
+        .iter()
+        .find(|r| r.method == "POST" && r.target == "/api/v2/peq-config-comments")
+        .expect("应记录 POST 评论请求");
+    assert!(
+        comment_post.body.contains("\"peqConfigUuid\":\"p1\"")
+            && comment_post.body.contains("\"peqConfigComments\"")
+            && comment_post.body.contains("\"comment\":\"听感通透\"")
+            && comment_post.body.contains("\"score\":5"),
+        "POST 评论体必须符合官方 Hub 契约：{}",
+        comment_post.body
     );
 }
 

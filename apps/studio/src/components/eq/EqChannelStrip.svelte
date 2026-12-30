@@ -8,6 +8,7 @@ import {
 } from '../../lib/stores/eq-workbench.svelte';
 import type { FilterType } from '../../lib/types';
 import { parseStrictPeqFrequency } from '../../lib/validation';
+import { useViewActive } from '../../lib/view-active-context';
 import { LiquidGlassSegment } from '../ui';
 
 type StripViewMode = 'bank1' | 'bank2' | 'dual';
@@ -36,6 +37,7 @@ let stripViewMode = $state<StripViewMode>('bank1');
 let lastSyncedSelectedIndex = -1;
 
 let m = $derived(i18nStore.m);
+const isViewActive = useViewActive();
 
 const GAIN_SPAN = PEQ_LIMITS.GAIN_MAX - PEQ_LIMITS.GAIN_MIN;
 // 0 dB 在 [-18, +12] dB 区间中距顶部百分比 = (12 - 0) / 30 = 40%
@@ -58,9 +60,10 @@ function updateScrollBounds(): void {
 }
 
 $effect(() => {
-  // 频段数量变更时重新评估横向滚动按钮可用状态
+  // 频段数量变更或视图重新切回可见态时评估横向滚动按钮可用状态，隐藏态跳过无效回流
   void eqWorkbenchStore.bands.length;
   void stripViewMode;
+  if (!isViewActive()) return;
   queueMicrotask(updateScrollBounds);
 });
 
@@ -307,8 +310,8 @@ function handleStripViewModeChange(next: StripViewMode): void {
         ariaLabel={m.eq.channel.bankSwitcherAria}
         slotName="eq-channel-bank-switcher"
         accent="cyan"
-        trackClass="h-7 rounded-lg p-0.5 text-[10.5px]"
-        itemClass="flex h-6 items-center justify-center rounded-md px-2.5 font-mono font-medium tabular-nums"
+        trackClass="h-7 rounded-full p-0.5 text-[10.5px] [--lg-seg-track-radius:9999px] [--lg-seg-thumb-radius:9999px]"
+        itemClass="flex h-6 items-center justify-center rounded-full px-2.5 font-mono font-medium tabular-nums"
         onChange={handleStripViewModeChange}
       >
         {#snippet item({ item: entry, active })}
@@ -363,7 +366,7 @@ function handleStripViewModeChange(next: StripViewMode): void {
         role="group"
         aria-label={m.eq.curve.selectBandAriaLabel(item.index + 1, item.band.freq_hz)}
         onfocusin={() => eqWorkbenchStore.selectBand(item.index)}
-        class={`flex flex-col rounded-xl border transition-colors ${
+        class={`flex flex-col rounded-[var(--studio-radius-inner)] border transition-colors ${
           useResponsiveFullGrid
             ? 'w-[124px] flex-none p-2 @[820px]:w-auto @[820px]:min-w-0 @[820px]:p-1.5 @[1060px]:p-2'
             : 'min-w-0 p-1.5 @[1060px]:p-2'
@@ -371,8 +374,8 @@ function handleStripViewModeChange(next: StripViewMode): void {
           item.selected
             ? 'border-accent-cyan/70 bg-studio-surface shadow-sm'
             : item.active
-              ? 'border-studio-border-soft bg-studio-bg/85 hover:border-studio-border'
-              : 'border-studio-border-soft/80 bg-studio-bg/55 text-studio-disabled hover:border-studio-border'
+              ? 'border-[var(--studio-card-border-soft)] bg-studio-bg/85 hover:border-[var(--studio-card-border)]'
+              : 'border-[var(--studio-card-border-soft)] bg-studio-bg/55 text-studio-disabled hover:border-[var(--studio-card-border)]'
         }`}
       >
         <!-- 顶部：色点编号选择 + 单段归零 + 扩展移除 + 独立启停开关 -->
@@ -442,13 +445,13 @@ function handleStripViewModeChange(next: StripViewMode): void {
         </div>
 
         {#if item.extended}
-          <div class="mb-1.5 truncate rounded bg-accent-amber/12 px-1.5 py-0.5 text-center text-[9.5px] font-medium text-accent-amber">
+          <div class="mb-1.5 truncate rounded-full bg-accent-amber/12 px-1.5 py-0.5 text-center text-[9.5px] font-medium text-accent-amber">
             {m.eq.channel.extendedSlotBadge}
           </div>
         {/if}
 
         <!-- 滤波器类型选择器（带迷你形状 SVG） -->
-        <div class="mb-2 flex items-center gap-1 rounded-lg border border-studio-border-soft bg-studio-panel/80 px-1.5 py-1">
+        <div class="mb-2 flex items-center gap-1 rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border-soft)] bg-studio-panel/80 px-1.5 py-1">
           <svg
             viewBox="0 0 16 14"
             class="h-3.5 w-4 shrink-0"
@@ -510,7 +513,7 @@ function handleStripViewModeChange(next: StripViewMode): void {
 
             <!-- 精密金属质感推子帽 -->
             <span
-              class="eq-fader-cap pointer-events-none absolute left-1/2 flex h-3.5 w-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-md border bg-studio-surface shadow-sm"
+              class="eq-fader-cap pointer-events-none absolute left-1/2 flex h-3.5 w-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border bg-studio-surface shadow-sm"
               style={`top:${item.topPct}%;border-color:${item.active ? item.color : 'var(--color-studio-border)'};`}
             >
               <span
@@ -543,7 +546,7 @@ function handleStripViewModeChange(next: StripViewMode): void {
           <!-- Gain (dB) -->
           <div
             title={m.eq.channel.gainLabel}
-            class="flex items-center gap-0.5 rounded-md border border-studio-border-soft bg-studio-panel/75 px-1 py-0.5"
+            class="flex items-center gap-0.5 rounded-[var(--studio-radius-control)] border border-studio-border-soft bg-studio-panel/75 px-1 py-0.5"
           >
             <span
               aria-hidden="true"
@@ -584,7 +587,7 @@ function handleStripViewModeChange(next: StripViewMode): void {
           <!-- Freq (Hz) -->
           <div
             title={m.eq.channel.freqLabel}
-            class="flex items-center gap-0.5 rounded-md border border-studio-border-soft bg-studio-panel/75 px-1 py-0.5"
+            class="flex items-center gap-0.5 rounded-[var(--studio-radius-control)] border border-studio-border-soft bg-studio-panel/75 px-1 py-0.5"
           >
             <span
               aria-hidden="true"
@@ -623,7 +626,7 @@ function handleStripViewModeChange(next: StripViewMode): void {
           <!-- Q -->
           <div
             title={m.eq.channel.qLabel}
-            class="flex items-center gap-0.5 rounded-md border border-studio-border-soft bg-studio-panel/75 px-1 py-0.5"
+            class="flex items-center gap-0.5 rounded-[var(--studio-radius-control)] border border-studio-border-soft bg-studio-panel/75 px-1 py-0.5"
           >
             <span
               aria-hidden="true"

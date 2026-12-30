@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <title>MM3A Driver Waveguide Rings</title>
+  <defs>
+    <!-- Brushed silver-titanium waveguide finish for tweeter -->
+    <linearGradient id="tweeterMetal" x1="512" y1="166" x2="512" y2="330" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f1f5fd" />
+      <stop offset="45%" stop-color="#c3cee4" />
+      <stop offset="100%" stop-color="#7f8da9" />
+    </linearGradient>
+
+    <!-- Brushed silver-titanium surround finish for main woofer -->
+    <linearGradient id="wooferMetal" x1="512" y1="372" x2="512" y2="860" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f8fafc" />
+      <stop offset="38%" stop-color="#dbe4f3" />
+      <stop offset="76%" stop-color="#a8b6cf" />
+      <stop offset="100%" stop-color="#7d8ba6" />
+    </linearGradient>
+
+    <!-- Subtle inner machined bevel highlight -->
+    <linearGradient id="innerChamfer" x1="512" y1="372" x2="512" y2="860" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.55" />
+      <stop offset="50%" stop-color="#cbd5e1" stop-opacity="0.12" />
+      <stop offset="100%" stop-color="#0f172a" stop-opacity="0.35" />
+    </linearGradient>
+  </defs>
+
+  <!-- Upper Tweeter Waveguide Ring: cx=512 cy=248 r_outer=82 r_inner=54 -->
+  <path
+    fill-rule="evenodd"
+    d="M 512 166 A 82 82 0 1 0 512 330 A 82 82 0 1 0 512 166 Z M 512 194 A 54 54 0 1 1 512 302 A 54 54 0 1 1 512 194 Z"
+    fill="url(#tweeterMetal)"
+  />
+
+  <!-- Lower Main Woofer Surround Ring: cx=512 cy=616 r_outer=244 r_inner=194 -->
+  <path
+    fill-rule="evenodd"
+    d="M 512 372 A 244 244 0 1 0 512 860 A 244 244 0 1 0 512 372 Z M 512 422 A 194 194 0 1 1 512 810 A 194 194 0 1 1 512 422 Z"
+    fill="url(#wooferMetal)"
+  />
+
+  <!-- Subtle precision chamfer accent along inner woofer lip -->
+  <circle cx="512" cy="616" r="196" stroke="url(#innerChamfer)" stroke-width="4" />
+</svg>

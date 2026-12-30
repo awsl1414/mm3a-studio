@@ -1,10 +1,17 @@
 <script lang="ts">
-import { onMount } from 'svelte';
+import { Sparkles, X } from '@lucide/svelte';
+import { onMount, untrack } from 'svelte';
 import {
   type AmbientEngineConfig,
   type AmbientEngineState,
+  type AmbientSpriteAtlas,
+  buildAmbientAtlasSignature,
   createAmbientEngineState,
+  createAmbientSpriteAtlas,
+  getActiveTheaterSnapshot,
   hasActiveRenderWork,
+  isTheaterActive,
+  launchTheaterShow,
   MAX_FRAME_DT_SEC,
   type PointerWindState,
   reconfigureAmbientEngine,
@@ -12,8 +19,12 @@ import {
   resizeAmbientEngine,
   spawnBurst,
   stepAmbientEngine,
+  stopTheaterShow,
   syncCanvasRetinaSize,
+  triggerTheaterPropBurst,
 } from '../lib/ambient-effects-engine';
+import { advanceExtendedOnlySecretKeywordBuffer, isEditableEventTarget } from '../lib/easter-eggs';
+import { getPropArtwork, resolveArtworkPaint } from '../lib/easter-eggs/index';
 import { ambientStore, i18nStore, themeStore } from '../lib/stores';
 import type { FallingDropItem, FallingDropKind } from '../lib/stores/ambient.svelte';
 import type { FestivalId } from '../lib/types';
@@ -26,39 +37,48 @@ interface Props {
 let { vuLevel = 0, onDropOpened }: Props = $props();
 
 const POINTER_IDLE_MS = 220;
+const WOBBLE_SNAP_MS = 120;
 
 let containerEl = $state<HTMLDivElement | null>(null);
 let canvasEl = $state<HTMLCanvasElement | null>(null);
-let reducedMotion = $state(false);
 let pageHidden = $state(false);
 let burstActive = $state(false);
+let theaterActive = $state(false);
+let wobblingDropIds = $state<Record<string, boolean>>({});
 let viewportW = $state(typeof window !== 'undefined' ? window.innerWidth : 1220);
 let viewportH = $state(typeof window !== 'undefined' ? window.innerHeight : 780);
 
 let engineState: AmbientEngineState | null = null;
+let spriteAtlas: AmbientSpriteAtlas | null = null;
+let canvasCtx: CanvasRenderingContext2D | null = null;
 let rafId: number | null = null;
 let lastFrameTs = 0;
 let currentDpr = 1;
 let lastPointerTs = 0;
+let extendedKeywordBuffer = '';
+let lastObservedQuoteIndex: number | null = themeStore.secretQuoteIndex;
 let pointerWind: PointerWindState = { x: 0, y: 0, vx: 0, vy: 0, active: false };
+const wobbleTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 let m = $derived(i18nStore.m);
 
-let suppressed = $derived(
-  ambientStore.isEffectivelySuppressed(themeStore.pureMonitorMode, reducedMotion),
-);
+let suppressed = $derived(ambientStore.isEffectivelySuppressed(themeStore.pureMonitorMode));
 
 let baseScheme = $derived.by(() => {
-  // 依赖主题标识、自定义主题表与系统明暗，确保换肤时粒子色板实时同步。
   void themeStore.activeThemeId;
   void themeStore.customThemes;
-  void themeStore.systemScheme;
-  return themeStore.getActivePalette().baseScheme;
+  void themeStore.resolvedScheme;
+  return themeStore.getActivePalette().scheme;
 });
 
 let showCanvas = $derived(
   !suppressed &&
-    (ambientStore.effect !== 'off' || ambientStore.pendingBurst !== null || burstActive),
+    (ambientStore.effect !== 'off' ||
+      ambientStore.pendingBurst !== null ||
+      ambientStore.activeShow !== null ||
+      ambientStore.pendingTheaterCommands.length > 0 ||
+      burstActive ||
+      theaterActive),
 );
 
 let visibleDrops = $derived(
@@ -66,11 +86,63 @@ let visibleDrops = $derived(
     ? []
     : ambientStore.fallingDrops.map((drop) => ({
         drop,
+        artwork: getPropArtwork(drop.artworkId),
         festivalCopy: m.easterEggs.festivals[drop.festivalId],
-        swayOffset: ((drop.driftSeed % 28) - 14).toFixed(1),
+        swayOffset: ((drop.driftSeed % 26) - 13).toFixed(1),
         gid: `amb-${drop.id}`,
+        wobbling: Boolean(wobblingDropIds[drop.id]),
       })),
 );
+
+let cardView = $derived.by(() => {
+  const card = ambientStore.commemorativeCard;
+  if (suppressed || !card) return null;
+  const eggs = m.easterEggs;
+  if (card.source === 'overdrive') {
+    return {
+      badge: eggs.theater.overdriveBadge,
+      title: eggs.moods.secret_overdrive.badge,
+      body: eggs.theater.overdriveBody,
+      meta: null as string | null,
+      accentHex: card.accentHex,
+    };
+  }
+  if (card.source === 'badge' && card.quoteIndex !== null) {
+    const quote = eggs.secretQuotes[card.quoteIndex % eggs.secretQuotes.length];
+    return {
+      badge: eggs.theater.badgeCardTitle,
+      title: `#${String(card.quoteIndex + 1).padStart(2, '0')}`,
+      body: quote,
+      meta: null as string | null,
+      accentHex: card.accentHex,
+    };
+  }
+  if (card.source === 'keyword' && card.keyword) {
+    const festName = card.festivalId ? eggs.festivals[card.festivalId].name : null;
+    return {
+      badge: festName ?? eggs.theater.badgeCardTitle,
+      title: card.keyword.toUpperCase(),
+      body: eggs.theater.keywords[card.keyword],
+      meta: null as string | null,
+      accentHex: card.accentHex,
+    };
+  }
+  if (card.festivalId) {
+    const fest = eggs.festivals[card.festivalId];
+    const body =
+      card.festivalId === 'christmas' && card.openedDropCount > 1
+        ? eggs.giftDrop.surprises[(card.openedDropCount - 2) % eggs.giftDrop.surprises.length]
+        : fest.dropSurprise;
+    return {
+      badge: fest.name,
+      title: fest.dropName,
+      body,
+      meta: eggs.theater.openedCounter(card.openedDropCount),
+      accentHex: card.accentHex,
+    };
+  }
+  return null;
+});
 
 function buildEngineConfig(): AmbientEngineConfig {
   return {
@@ -101,7 +173,7 @@ function stopLoop(): void {
 
 function clearCanvasSurface(): void {
   if (!canvasEl) return;
-  const ctx = canvasEl.getContext('2d');
+  const ctx = canvasCtx ?? canvasEl.getContext('2d');
   if (!ctx) return;
   ctx.save();
   ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -109,13 +181,31 @@ function clearCanvasSurface(): void {
   ctx.restore();
 }
 
+function ensureSpriteAtlas(): AmbientSpriteAtlas | null {
+  if (!engineState) return null;
+  const nextSig = buildAmbientAtlasSignature(
+    engineState.config,
+    currentDpr,
+    engineState.theater.showId,
+  );
+  if (!spriteAtlas || spriteAtlas.signature !== nextSig) {
+    spriteAtlas = createAmbientSpriteAtlas(engineState, currentDpr);
+  }
+  return spriteAtlas;
+}
+
 function syncCanvasDimensions(): void {
   if (!canvasEl) return;
   const w = Math.max(1, viewportW);
   const h = Math.max(1, viewportH);
+  const prevDpr = currentDpr;
   currentDpr = syncCanvasRetinaSize(canvasEl, w, h, 2);
+  canvasCtx = canvasEl.getContext('2d');
   if (engineState) {
     resizeAmbientEngine(engineState, w, h);
+    if (prevDpr !== currentDpr || !spriteAtlas) {
+      ensureSpriteAtlas();
+    }
   }
 }
 
@@ -124,7 +214,6 @@ function tickFrame(now: number): void {
   if (suppressed || pageHidden || !canvasEl || !engineState) {
     return;
   }
-
   const dtSec =
     lastFrameTs > 0 ? Math.min(Math.max((now - lastFrameTs) / 1000, 0), MAX_FRAME_DT_SEC) : 1 / 60;
   lastFrameTs = now;
@@ -141,14 +230,23 @@ function tickFrame(now: number): void {
     pointer: pointerWind.active ? pointerWind : null,
   });
 
-  const ctx = canvasEl.getContext('2d');
+  const ctx = canvasCtx ?? canvasEl.getContext('2d');
   if (ctx) {
-    renderAmbientFrame(ctx, engineState, currentDpr);
+    canvasCtx = ctx;
+    renderAmbientFrame(ctx, engineState, currentDpr, ensureSpriteAtlas());
   }
 
   const hasBursts = engineState.burstParticles.length > 0;
-  if (burstActive !== hasBursts) {
-    burstActive = hasBursts;
+  if (burstActive !== hasBursts) burstActive = hasBursts;
+
+  const hasTheater = isTheaterActive(engineState);
+  if (theaterActive !== hasTheater) {
+    theaterActive = hasTheater;
+    const snap = getActiveTheaterSnapshot(engineState);
+    ambientStore.syncShowActFromEngine(snap?.act ?? null);
+  } else if (hasTheater) {
+    const snap = getActiveTheaterSnapshot(engineState);
+    ambientStore.syncShowActFromEngine(snap?.act ?? null);
   }
 
   if (hasActiveRenderWork(engineState)) {
@@ -160,12 +258,8 @@ function tickFrame(now: number): void {
 }
 
 function startLoop(): void {
-  if (suppressed || pageHidden || typeof requestAnimationFrame !== 'function') {
-    return;
-  }
-  if (!canvasEl || !engineState || !hasActiveRenderWork(engineState)) {
-    return;
-  }
+  if (suppressed || pageHidden || typeof requestAnimationFrame !== 'function') return;
+  if (!canvasEl || !engineState || !hasActiveRenderWork(engineState)) return;
   if (rafId === null) {
     lastFrameTs = 0;
     rafId = requestAnimationFrame(tickFrame);
@@ -181,6 +275,25 @@ function handleVisibilityChange(): void {
   }
 }
 
+function handleWindowKeydown(event: KeyboardEvent): void {
+  if (suppressed || isEditableEventTarget(event.target)) return;
+  const { nextBuffer, matched } = advanceExtendedOnlySecretKeywordBuffer(
+    extendedKeywordBuffer,
+    event.key,
+  );
+  extendedKeywordBuffer = nextBuffer;
+  if (matched) {
+    ambientStore.handleSecretKeyword(matched);
+  }
+}
+
+function finishPropOpen(drop: FallingDropItem, cx: number, cy: number): void {
+  const res = ambientStore.openFallingDrop(drop.id, cx, cy);
+  if (res) {
+    onDropOpened?.(res.festivalId, res.kind);
+  }
+}
+
 function handleDropClick(drop: FallingDropItem, event: MouseEvent): void {
   const target = event.currentTarget as HTMLElement | null;
   const rect = target?.getBoundingClientRect();
@@ -188,13 +301,34 @@ function handleDropClick(drop: FallingDropItem, event: MouseEvent): void {
     event.clientX > 0 ? event.clientX : rect ? rect.left + rect.width * 0.5 : viewportW * 0.5;
   const cy =
     event.clientY > 0 ? event.clientY : rect ? rect.top + rect.height * 0.5 : viewportH * 0.36;
-  const res = ambientStore.openFallingDrop(drop.id, cx, cy);
-  if (res) {
-    onDropOpened?.(res.festivalId, res.kind);
+
+  if (drop.wobbleSnap && !wobblingDropIds[drop.id]) {
+    wobblingDropIds = { ...wobblingDropIds, [drop.id]: true };
+    const timer = setTimeout(() => {
+      wobbleTimers.delete(drop.id);
+      const next = { ...wobblingDropIds };
+      delete next[drop.id];
+      wobblingDropIds = next;
+      finishPropOpen(drop, cx, cy);
+    }, WOBBLE_SNAP_MS);
+    wobbleTimers.set(drop.id, timer);
+    return;
   }
+  finishPropOpen(drop, cx, cy);
 }
 
-// 同步配置（模式、密度、主题明暗、活跃节日）与停机回收。
+function propWrapperStyle(drop: FallingDropItem, swayOffset: string): string {
+  const base = `--drop-duration:${drop.durationMs}ms; --drop-sway:${swayOffset}px;`;
+  if (drop.trajectory === 'glide-arc') {
+    return `${base} top:${drop.startYPct}%; left:0;`;
+  }
+  if (drop.trajectory === 'orbit-spin') {
+    return `${base} top:${drop.startYPct}%; left:${drop.xPct}%;`;
+  }
+  return `${base} left:${drop.xPct}%;`;
+}
+
+// 同步 Layer A 配置与停机回收（完整保留运行中的 Layer B 剧场与礼花）。
 $effect(() => {
   const isSuppressed = suppressed;
   const effect = ambientStore.effect;
@@ -206,13 +340,25 @@ $effect(() => {
   if (isSuppressed) {
     stopLoop();
     engineState = null;
+    spriteAtlas = null;
+    canvasCtx = null;
     burstActive = false;
+    theaterActive = false;
     return;
   }
 
-  if (effect === 'off' && !burstActive && ambientStore.pendingBurst === null) {
+  if (
+    effect === 'off' &&
+    !burstActive &&
+    !theaterActive &&
+    ambientStore.pendingBurst === null &&
+    ambientStore.activeShow === null &&
+    ambientStore.pendingTheaterCommands.length === 0
+  ) {
     stopLoop();
     engineState = null;
+    spriteAtlas = null;
+    canvasCtx = null;
     return;
   }
 
@@ -231,25 +377,58 @@ $effect(() => {
   } else {
     reconfigureAmbientEngine(engineState, nextConfig);
   }
+  spriteAtlas = null;
 
   if (canvasEl) {
     syncCanvasDimensions();
+    ensureSpriteAtlas();
     if (!pageHidden && hasActiveRenderWork(engineState)) {
       startLoop();
     }
   }
 });
 
-// 消费待播星尘烟花爆破（礼盒拆开、Konami 超频解锁、手动礼花预览）。
+// 消费 Layer B 一次性彩蛋剧场指令（启动 3 幕剧场、道具专属爆破、手动停止）。
+$effect(() => {
+  const pendingCount = ambientStore.pendingTheaterCommands.length;
+  if (pendingCount === 0) return;
+  const batch = untrack(() => ambientStore.consumePendingTheaterCommands());
+  if (suppressed) return;
+
+  const state = ensureEngineState();
+  for (const cmd of batch) {
+    if (cmd.kind === 'stop') {
+      stopTheaterShow(state);
+      theaterActive = false;
+    } else if (cmd.kind === 'start' && cmd.showId) {
+      if (launchTheaterShow(state, cmd.showId)) {
+        theaterActive = true;
+        spriteAtlas = null;
+      }
+    } else if (cmd.kind === 'prop-burst' && cmd.showId) {
+      const bx = cmd.x ?? viewportW * 0.5;
+      const by = cmd.y ?? viewportH * 0.4;
+      if (triggerTheaterPropBurst(state, cmd.showId, bx, by)) {
+        theaterActive = true;
+      }
+    }
+  }
+
+  if (canvasEl && hasActiveRenderWork(state) && !pageHidden) {
+    syncCanvasDimensions();
+    ensureSpriteAtlas();
+    startLoop();
+  }
+});
+
+// 消费一次性星尘礼花爆破。
 $effect(() => {
   const pending = ambientStore.pendingBurst;
   if (!pending) return;
-
   if (suppressed) {
     ambientStore.consumePendingBurst(pending.seq);
     return;
   }
-
   const consumed = ambientStore.consumePendingBurst(pending.seq);
   if (!consumed) return;
 
@@ -261,15 +440,24 @@ $effect(() => {
   });
   burstActive = true;
 
-  if (canvasEl) {
+  if (canvasEl && !pageHidden) {
     syncCanvasDimensions();
-    if (!pageHidden) {
-      startLoop();
+    startLoop();
+  }
+});
+
+// 监听品牌徽章五连点，联动触发 3.5s 精密声学涟漪剧场与便签纪念卡。
+$effect(() => {
+  const idx = themeStore.secretQuoteIndex;
+  if (idx !== null && idx !== lastObservedQuoteIndex) {
+    lastObservedQuoteIndex = idx;
+    if (!suppressed) {
+      untrack(() => ambientStore.launchInteractiveShow('badge-ripple', { quoteIndex: idx }));
     }
   }
 });
 
-// 画布挂载后绑定 ResizeObserver 与仅在活跃态生效的 passive pointermove 风场监听。
+// 画布挂载后绑定 ResizeObserver 与仅活跃态生效的 passive pointermove 风场监听。
 $effect(() => {
   const canvas = canvasEl;
   const container = containerEl;
@@ -278,23 +466,23 @@ $effect(() => {
     return;
   }
 
-  const measure = (): void => {
-    const rect = container.getBoundingClientRect();
-    const w = rect.width > 0 ? rect.width : window.innerWidth;
-    const h = rect.height > 0 ? rect.height : window.innerHeight;
-    viewportW = w;
-    viewportH = h;
+  const updateViewport = (w: number, h: number): void => {
+    viewportW = w > 0 ? w : window.innerWidth;
+    viewportH = h > 0 ? h : window.innerHeight;
     syncCanvasDimensions();
   };
 
-  measure();
+  untrack(() => updateViewport(container.clientWidth, container.clientHeight));
   if (engineState && hasActiveRenderWork(engineState) && !pageHidden) {
     startLoop();
   }
 
   let ro: ResizeObserver | null = null;
   if (typeof ResizeObserver !== 'undefined') {
-    ro = new ResizeObserver(measure);
+    ro = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      updateViewport(rect?.width ?? window.innerWidth, rect?.height ?? window.innerHeight);
+    });
     ro.observe(container);
   }
 
@@ -335,26 +523,25 @@ $effect(() => {
 
 onMount(() => {
   pageHidden = typeof document !== 'undefined' && document.hidden;
-  const mq =
-    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-      ? window.matchMedia('(prefers-reduced-motion: reduce)')
-      : null;
-  reducedMotion = mq?.matches ?? false;
-  const onMotionChange = (event: MediaQueryListEvent): void => {
-    reducedMotion = event.matches;
-  };
-  mq?.addEventListener('change', onMotionChange);
+
+  if (!ambientStore.isEffectivelySuppressed(themeStore.pureMonitorMode)) {
+    ambientStore.maybeAutoTriggerTodayFestival();
+  }
 
   return () => {
     stopLoop();
-    mq?.removeEventListener('change', onMotionChange);
+    for (const timer of wobbleTimers.values()) clearTimeout(timer);
+    wobbleTimers.clear();
+    spriteAtlas = null;
+    canvasCtx = null;
   };
 });
 </script>
 
 <svelte:document onvisibilitychange={handleVisibilityChange} />
+<svelte:window onkeydown={handleWindowKeydown} />
 
-{#if showCanvas || visibleDrops.length > 0}
+{#if showCanvas || visibleDrops.length > 0 || cardView !== null}
   <div
     bind:this={containerEl}
     data-testid="ambient-effects-overlay"
@@ -369,270 +556,246 @@ onMount(() => {
       ></canvas>
     {/if}
 
-    {#each visibleDrops as { drop, festivalCopy, swayOffset, gid } (drop.id)}
+    {#each visibleDrops as { drop, artwork, festivalCopy, swayOffset, gid, wobbling } (drop.id)}
       <div
-        class="ambient-drop-fall pointer-events-none absolute top-0"
-        style={`left:${drop.xPct}%; --drop-duration:${drop.durationMs}ms; --drop-sway:${swayOffset}px;`}
+        class={`ambient-prop-track ambient-traj-${drop.trajectory} pointer-events-none absolute`}
+        style={propWrapperStyle(drop, swayOffset)}
       >
         <button
           type="button"
           data-testid="ambient-falling-drop"
           data-drop-kind={drop.kind}
+          data-drop-artwork={drop.artworkId}
+          data-drop-trajectory={drop.trajectory}
           data-drop-festival={drop.festivalId}
           aria-label={`${festivalCopy.dropName} · ${m.easterEggs.giftDrop.ariaLabel}`}
           title={festivalCopy.dropName}
           onclick={(event) => handleDropClick(drop, event)}
-          class="ambient-drop-sway studio-focus-ring pointer-events-auto flex h-12 w-12 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent p-0 select-none"
+          class={`ambient-prop-motion ambient-motion-${drop.trajectory} studio-focus-ring pointer-events-auto flex cursor-pointer items-center justify-center rounded-full border-0 bg-transparent p-0 select-none ${
+            wobbling ? 'ambient-prop-wobble-snap' : ''
+          }`}
+          style={`width:${drop.sizePx}px; height:${drop.sizePx}px;`}
         >
-          <span class="ambient-drop-art block h-11 w-11">
-            {#if drop.kind === 'gift'}
-              <!-- 圣诞丝带礼盒 -->
-              <svg viewBox="0 0 44 44" class="h-full w-full drop-shadow-md" aria-hidden="true">
+          <span class="ambient-prop-art block h-full w-full">
+            <svg viewBox={artwork.viewBox} class="h-full w-full" aria-hidden="true">
+              {#if artwork.linearGradients || artwork.radialGradients}
                 <defs>
-                  <linearGradient id={`${gid}-box`} x1="0%" y1="0%" x2="100%" y2="100%">
-                    <stop offset="0%" stop-color="#fb7185" />
-                    <stop offset="100%" stop-color="#be123c" />
-                  </linearGradient>
-                  <linearGradient id={`${gid}-rib`} x1="0%" y1="0%" x2="100%" y2="100%">
-                    <stop offset="0%" stop-color="#fef08a" />
-                    <stop offset="100%" stop-color="#f59e0b" />
-                  </linearGradient>
+                  {#if artwork.linearGradients}
+                    {#each artwork.linearGradients as grad (grad.idSuffix)}
+                      <linearGradient
+                        id={`${gid}-${grad.idSuffix}`}
+                        x1={grad.x1}
+                        y1={grad.y1}
+                        x2={grad.x2}
+                        y2={grad.y2}
+                      >
+                        {#each grad.stops as stop, sIdx (sIdx)}
+                          <stop
+                            offset={stop.offset}
+                            stop-color={stop.color}
+                            stop-opacity={stop.opacity ?? 1}
+                          />
+                        {/each}
+                      </linearGradient>
+                    {/each}
+                  {/if}
+                  {#if artwork.radialGradients}
+                    {#each artwork.radialGradients as grad (grad.idSuffix)}
+                      <radialGradient
+                        id={`${gid}-${grad.idSuffix}`}
+                        cx={grad.cx}
+                        cy={grad.cy}
+                        r={grad.r}
+                      >
+                        {#each grad.stops as stop, sIdx (sIdx)}
+                          <stop
+                            offset={stop.offset}
+                            stop-color={stop.color}
+                            stop-opacity={stop.opacity ?? 1}
+                          />
+                        {/each}
+                      </radialGradient>
+                    {/each}
+                  {/if}
                 </defs>
-                <rect x="8" y="18" width="28" height="20" rx="4" fill={`url(#${gid}-box)`} />
-                <rect x="6" y="13" width="32" height="7" rx="2.5" fill="#f43f5e" />
-                <rect x="19.5" y="13" width="5" height="25" rx="1" fill={`url(#${gid}-rib)`} />
-                <rect x="8" y="25.5" width="28" height="4" fill={`url(#${gid}-rib)`} opacity="0.92" />
-                <path
-                  d="M22 13 C17 6, 10 8, 13.5 13 C15.5 14.2, 19.5 13.8, 22 13 Z"
-                  fill={`url(#${gid}-rib)`}
-                />
-                <path
-                  d="M22 13 C27 6, 34 8, 30.5 13 C28.5 14.2, 24.5 13.8, 22 13 Z"
-                  fill={`url(#${gid}-rib)`}
-                />
-                <circle cx="22" cy="13.2" r="2.4" fill="#fef9c3" />
-                <rect x="9" y="14.2" width="11" height="1.6" rx="0.8" fill="#ffffff" opacity="0.45" />
-              </svg>
-            {:else if drop.kind === 'red-packet'}
-              <!-- 红金新春福袋 -->
-              <svg viewBox="0 0 44 44" class="h-full w-full drop-shadow-md" aria-hidden="true">
-                <defs>
-                  <linearGradient id={`${gid}-rp`} x1="0%" y1="0%" x2="100%" y2="100%">
-                    <stop offset="0%" stop-color="#ef4444" />
-                    <stop offset="100%" stop-color="#991b1b" />
-                  </linearGradient>
-                  <linearGradient id={`${gid}-gold`} x1="0%" y1="0%" x2="100%" y2="100%">
-                    <stop offset="0%" stop-color="#fef08a" />
-                    <stop offset="100%" stop-color="#d97706" />
-                  </linearGradient>
-                </defs>
-                <rect x="10" y="7" width="24" height="30" rx="4.5" fill={`url(#${gid}-rp)`} />
-                <path d="M10 14 Q22 22 34 14 L34 11.5 Q22 19 10 11.5 Z" fill={`url(#${gid}-gold)`} />
-                <circle cx="22" cy="21" r="5.5" fill={`url(#${gid}-gold)`} />
-                <rect
-                  x="19.3"
-                  y="18.3"
-                  width="5.4"
-                  height="5.4"
-                  rx="0.9"
-                  transform="rotate(45 22 21)"
-                  fill="#b91c1c"
-                />
-                <circle cx="22" cy="21" r="1.4" fill="#fef9c3" />
-                <line x1="22" y1="37" x2="22" y2="41" stroke="#f59e0b" stroke-width="2" stroke-linecap="round" />
-                <rect x="12.5" y="9" width="7" height="1.5" rx="0.75" fill="#ffffff" opacity="0.35" />
-              </svg>
-            {:else if drop.kind === 'lantern'}
-              <!-- 暖橙花灯 -->
-              <svg viewBox="0 0 44 44" class="h-full w-full drop-shadow-md" aria-hidden="true">
-                <defs>
-                  <radialGradient id={`${gid}-lan`} cx="45%" cy="42%" r="60%">
-                    <stop offset="0%" stop-color="#fef08a" />
-                    <stop offset="55%" stop-color="#fb923c" />
-                    <stop offset="100%" stop-color="#dc2626" />
-                  </radialGradient>
-                </defs>
-                <line x1="22" y1="4" x2="22" y2="9.5" stroke="#fbbf24" stroke-width="2" stroke-linecap="round" />
-                <rect x="16" y="8.5" width="12" height="3.2" rx="1.4" fill="#f59e0b" />
-                <ellipse cx="22" cy="21.5" rx="12.5" ry="10.8" fill={`url(#${gid}-lan)`} />
-                <ellipse cx="22" cy="21.5" rx="6.2" ry="10.4" fill="none" stroke="#b91c1c" stroke-width="1" opacity="0.45" />
-                <rect x="16.5" y="31.5" width="11" height="3" rx="1.3" fill="#f59e0b" />
-                <path d="M20 34.5 L19 40.5 M22 34.5 L22 41.5 M24 34.5 L25 40.5" stroke="#fbbf24" stroke-width="1.5" stroke-linecap="round" />
-                <ellipse cx="17.5" cy="17.5" rx="2.4" ry="4" fill="#ffffff" opacity="0.35" />
-              </svg>
-            {:else if drop.kind === 'zongzi'}
-              <!-- 青翠迷你粽 -->
-              <svg viewBox="0 0 44 44" class="h-full w-full drop-shadow-md" aria-hidden="true">
-                <defs>
-                  <linearGradient id={`${gid}-zg`} x1="0%" y1="0%" x2="100%" y2="100%">
-                    <stop offset="0%" stop-color="#6ee7b7" />
-                    <stop offset="55%" stop-color="#10b981" />
-                    <stop offset="100%" stop-color="#047857" />
-                  </linearGradient>
-                </defs>
-                <path
-                  d="M22 7 C25 7, 36 27, 35 32 C34 36, 10 36, 9 32 C8 27, 19 7, 22 7 Z"
-                  fill={`url(#${gid}-zg)`}
-                />
-                <path d="M13 28 Q22 23 32 27" fill="none" stroke="#fef3c7" stroke-width="2" stroke-linecap="round" />
-                <path d="M17 17 Q22 24 27 33" fill="none" stroke="#fef3c7" stroke-width="1.7" stroke-linecap="round" />
-                <circle cx="21.5" cy="24.5" r="2.1" fill="#fde68a" />
-                <path d="M20 12 L15 22" stroke="#d1fae5" stroke-width="1.4" stroke-linecap="round" opacity="0.55" />
-              </svg>
-            {:else if drop.kind === 'mooncake'}
-              <!-- 暖金月饼盒 -->
-              <svg viewBox="0 0 44 44" class="h-full w-full drop-shadow-md" aria-hidden="true">
-                <defs>
-                  <radialGradient id={`${gid}-mc`} cx="40%" cy="35%" r="68%">
-                    <stop offset="0%" stop-color="#fde68a" />
-                    <stop offset="55%" stop-color="#f59e0b" />
-                    <stop offset="100%" stop-color="#b45309" />
-                  </radialGradient>
-                </defs>
-                <circle cx="22" cy="22" r="14.5" fill={`url(#${gid}-mc)`} />
-                <circle cx="22" cy="22" r="14.5" fill="none" stroke="#fef3c7" stroke-width="2.2" stroke-dasharray="4 3" />
-                <circle cx="22" cy="22" r="10" fill="none" stroke="#78350f" stroke-width="1.1" opacity="0.45" />
-                <path
-                  d="M24.5 15.5 A7 7 0 1 0 24.5 28.5 A5.2 5.2 0 1 1 24.5 15.5 Z"
-                  fill="#fef9c3"
-                />
-                <circle cx="26.5" cy="20" r="1.3" fill="#fef9c3" />
-              </svg>
-            {:else if drop.kind === 'candy'}
-              <!-- 糖果纸飞机 / 缤纷星糖 -->
-              <svg viewBox="0 0 44 44" class="h-full w-full drop-shadow-md" aria-hidden="true">
-                <defs>
-                  <linearGradient id={`${gid}-cd`} x1="0%" y1="0%" x2="100%" y2="100%">
-                    <stop offset="0%" stop-color="#f472b6" />
-                    <stop offset="50%" stop-color="#a855f7" />
-                    <stop offset="100%" stop-color="#38bdf8" />
-                  </linearGradient>
-                </defs>
-                <path d="M8 14 L15 20 L11 26 Z" fill="#f9a8d4" />
-                <path d="M36 30 L29 24 L33 18 Z" fill="#7dd3fc" />
-                <ellipse
-                  cx="22"
-                  cy="22"
-                  rx="10.5"
-                  ry="8"
-                  transform="rotate(-24 22 22)"
-                  fill={`url(#${gid}-cd)`}
-                />
-                <path
-                  d="M15 23 Q21 17 28 20"
-                  fill="none"
-                  stroke="#ffffff"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  opacity="0.72"
-                />
-                <circle cx="19" cy="18.5" r="1.6" fill="#fef9c3" opacity="0.85" />
-              </svg>
-            {:else if drop.kind === 'pumpkin'}
-              <!-- 幽紫琥珀南瓜糖 -->
-              <svg viewBox="0 0 44 44" class="h-full w-full drop-shadow-md" aria-hidden="true">
-                <defs>
-                  <linearGradient id={`${gid}-pk`} x1="0%" y1="0%" x2="100%" y2="100%">
-                    <stop offset="0%" stop-color="#fb923c" />
-                    <stop offset="65%" stop-color="#ea580c" />
-                    <stop offset="100%" stop-color="#7c3aed" />
-                  </linearGradient>
-                </defs>
-                <path d="M22 12 C22 8, 25 6.5, 27.5 8" fill="none" stroke="#34d399" stroke-width="2.6" stroke-linecap="round" />
-                <ellipse cx="15" cy="24.5" rx="7.5" ry="10.2" fill={`url(#${gid}-pk)`} />
-                <ellipse cx="29" cy="24.5" rx="7.5" ry="10.2" fill={`url(#${gid}-pk)`} />
-                <ellipse cx="22" cy="24.5" rx="7.6" ry="11.2" fill="#f97316" />
-                <polygon points="16.5,21 19.5,23 16.5,24.2" fill="#fef08a" />
-                <polygon points="27.5,21 24.5,23 27.5,24.2" fill="#fef08a" />
-                <path d="M17.5 28 Q22 31.5 26.5 28" fill="none" stroke="#fef08a" stroke-width="1.8" stroke-linecap="round" />
-              </svg>
-            {:else if drop.kind === 'heart'}
-              <!-- 柔光星尘心笺 -->
-              <svg viewBox="0 0 44 44" class="h-full w-full drop-shadow-md" aria-hidden="true">
-                <defs>
-                  <linearGradient id={`${gid}-ht`} x1="0%" y1="0%" x2="100%" y2="100%">
-                    <stop offset="0%" stop-color="#fbcfe8" />
-                    <stop offset="48%" stop-color="#f472b6" />
-                    <stop offset="100%" stop-color="#db2777" />
-                  </linearGradient>
-                </defs>
-                <path
-                  d="M22 36 C10 27.5, 7 19.5, 11.2 13.5 C14.5 9, 20 10.5, 22 14.8 C24 10.5, 29.5 9, 32.8 13.5 C37 19.5, 34 27.5, 22 36 Z"
-                  fill={`url(#${gid}-ht)`}
-                />
-                <path
-                  d="M14.5 16.5 C15.2 14.2, 17.5 13.4, 19.2 14.4"
-                  fill="none"
-                  stroke="#ffffff"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  opacity="0.65"
-                />
-                <polygon points="33,9 34,11.5 36.5,12.5 34,13.5 33,16 32,13.5 29.5,12.5 32,11.5" fill="#fef08a" />
-              </svg>
-            {:else if drop.kind === 'bubble'}
-              <!-- 彩色音符泡泡 -->
-              <svg viewBox="0 0 44 44" class="h-full w-full drop-shadow-md" aria-hidden="true">
-                <defs>
-                  <radialGradient id={`${gid}-bb`} cx="35%" cy="30%" r="70%">
-                    <stop offset="0%" stop-color="#e0f2fe" stop-opacity="0.92" />
-                    <stop offset="55%" stop-color="#38bdf8" stop-opacity="0.58" />
-                    <stop offset="100%" stop-color="#8b5cf6" stop-opacity="0.82" />
-                  </radialGradient>
-                </defs>
-                <circle cx="22" cy="22" r="14.5" fill={`url(#${gid}-bb)`} stroke="#bae6fd" stroke-width="1.4" />
-                <path d="M13.5 16.5 A9.5 9.5 0 0 1 19 11.5" fill="none" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" opacity="0.82" />
-                <ellipse cx="19.8" cy="27.2" rx="3.2" ry="2.3" transform="rotate(-18 19.8 27.2)" fill="#ffffff" />
-                <path d="M22.4 26.5 V15.5 Q27.5 17 26.5 21" fill="none" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" />
-              </svg>
-            {:else}
-              <!-- 庆典星徽 -->
-              <svg viewBox="0 0 44 44" class="h-full w-full drop-shadow-md" aria-hidden="true">
-                <defs>
-                  <linearGradient id={`${gid}-fw`} x1="0%" y1="0%" x2="100%" y2="100%">
-                    <stop offset="0%" stop-color="#fef08a" />
-                    <stop offset="52%" stop-color="#f59e0b" />
-                    <stop offset="100%" stop-color="#ef4444" />
-                  </linearGradient>
-                </defs>
-                <polygon
-                  points="22,6 25.8,15.8 36.2,16.4 28,23 30.8,33.2 22,27.4 13.2,33.2 16,23 7.8,16.4 18.2,15.8"
-                  fill={`url(#${gid}-fw)`}
-                />
-                <circle cx="22" cy="21" r="4.2" fill="#fef9c3" />
-                <circle cx="35" cy="9.5" r="1.8" fill="#7dd3fc" />
-                <circle cx="9.5" cy="32.5" r="1.5" fill="#f9a8d4" />
-              </svg>
-            {/if}
+              {/if}
+
+              {#each artwork.shapes as shape, idx (idx)}
+                {#if shape.tag === 'rect'}
+                  <rect
+                    x={shape.x}
+                    y={shape.y}
+                    width={shape.width}
+                    height={shape.height}
+                    rx={shape.rx}
+                    fill={resolveArtworkPaint(shape.fill, gid)}
+                    stroke={resolveArtworkPaint(shape.stroke, gid)}
+                    stroke-width={shape.strokeWidth}
+                    opacity={shape.opacity}
+                    transform={shape.transform}
+                  />
+                {:else if shape.tag === 'circle'}
+                  <circle
+                    cx={shape.cx}
+                    cy={shape.cy}
+                    r={shape.r}
+                    fill={resolveArtworkPaint(shape.fill, gid)}
+                    stroke={resolveArtworkPaint(shape.stroke, gid)}
+                    stroke-width={shape.strokeWidth}
+                    stroke-dasharray={shape.strokeDasharray}
+                    opacity={shape.opacity}
+                  />
+                {:else if shape.tag === 'ellipse'}
+                  <ellipse
+                    cx={shape.cx}
+                    cy={shape.cy}
+                    rx={shape.rx}
+                    ry={shape.ry}
+                    fill={resolveArtworkPaint(shape.fill, gid)}
+                    stroke={resolveArtworkPaint(shape.stroke, gid)}
+                    stroke-width={shape.strokeWidth}
+                    opacity={shape.opacity}
+                    transform={shape.transform}
+                  />
+                {:else if shape.tag === 'path'}
+                  <path
+                    d={shape.d}
+                    fill={resolveArtworkPaint(shape.fill, gid)}
+                    stroke={resolveArtworkPaint(shape.stroke, gid)}
+                    stroke-width={shape.strokeWidth}
+                    stroke-linecap={shape.strokeLinecap}
+                    stroke-linejoin={shape.strokeLinejoin}
+                    stroke-dasharray={shape.strokeDasharray}
+                    opacity={shape.opacity}
+                    transform={shape.transform}
+                  />
+                {:else if shape.tag === 'polygon'}
+                  <polygon
+                    points={shape.points}
+                    fill={resolveArtworkPaint(shape.fill, gid)}
+                    stroke={resolveArtworkPaint(shape.stroke, gid)}
+                    stroke-width={shape.strokeWidth}
+                    opacity={shape.opacity}
+                  />
+                {:else if shape.tag === 'line'}
+                  <line
+                    x1={shape.x1}
+                    y1={shape.y1}
+                    x2={shape.x2}
+                    y2={shape.y2}
+                    stroke={resolveArtworkPaint(shape.stroke, gid)}
+                    stroke-width={shape.strokeWidth}
+                    stroke-linecap={shape.strokeLinecap}
+                    opacity={shape.opacity}
+                  />
+                {/if}
+              {/each}
+            </svg>
           </span>
         </button>
       </div>
     {/each}
+
+    {#if cardView}
+      <aside
+        data-testid="easter-egg-commemorative-card"
+        class="ambient-card-enter pointer-events-auto fixed right-5 bottom-5 max-w-xs rounded-[var(--studio-radius-card)] border border-[var(--studio-card-border)] bg-studio-surface/92 p-3.5 shadow-lg backdrop-blur-md"
+        style={`border-color:${cardView.accentHex}55;`}
+      >
+        <div class="flex items-start justify-between gap-2.5">
+          <div class="min-w-0 flex-1">
+            <div class="flex items-center gap-1.5 text-[11px] font-semibold">
+              <Sparkles class="h-3.5 w-3.5 shrink-0" style={`color:${cardView.accentHex};`} />
+              <span style={`color:${cardView.accentHex};`}>{cardView.badge}</span>
+              <span class="text-studio-subtle">·</span>
+              <span class="truncate text-studio-ink">{cardView.title}</span>
+            </div>
+            <p class="mt-1.5 text-xs leading-relaxed text-studio-muted">{cardView.body}</p>
+            {#if cardView.meta}
+              <div class="mt-1.5 text-[10px] font-medium text-studio-subtle">{cardView.meta}</div>
+            {/if}
+          </div>
+          <button
+            type="button"
+            aria-label={m.easterEggs.theater.cardDismissAria}
+            onclick={() => ambientStore.dismissCommemorativeCard()}
+            class="studio-focus-ring flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full border border-transparent text-studio-muted hover:bg-studio-elevated hover:text-studio-ink"
+          >
+            <X class="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </aside>
+    {/if}
   </div>
 {/if}
 
 <style>
-  .ambient-drop-fall {
-    animation: ambient-drop-descent var(--drop-duration, 7800ms) linear forwards;
+  .ambient-prop-track {
     will-change: transform, opacity;
   }
 
-  .ambient-drop-sway {
-    animation: ambient-drop-gentle-sway 2.8s ease-in-out infinite alternate;
+  .ambient-traj-fall-drift,
+  .ambient-traj-float-sway,
+  .ambient-traj-zigzag-dart {
+    top: 0;
+    animation: ambient-traj-descent var(--drop-duration, 7800ms) linear forwards;
+  }
+
+  .ambient-traj-rise-up {
+    bottom: 0;
+    animation: ambient-traj-ascent var(--drop-duration, 8200ms) linear forwards;
+  }
+
+  .ambient-traj-glide-arc {
+    animation: ambient-traj-glide var(--drop-duration, 7400ms) cubic-bezier(0.32, 0.08, 0.68, 0.92)
+      forwards;
+  }
+
+  .ambient-traj-orbit-spin {
+    animation: ambient-traj-orbit var(--drop-duration, 8200ms) ease-in-out forwards;
+  }
+
+  .ambient-motion-fall-drift,
+  .ambient-motion-float-sway,
+  .ambient-motion-rise-up {
+    animation: ambient-gentle-sway 2.8s ease-in-out infinite alternate;
     will-change: transform;
   }
 
-  .ambient-drop-art {
+  .ambient-motion-zigzag-dart {
+    animation: ambient-zigzag-motion 2.1s ease-in-out infinite alternate;
+    will-change: transform;
+  }
+
+  .ambient-motion-orbit-spin {
+    animation: ambient-vinyl-spin 5.4s linear infinite;
+    will-change: transform;
+  }
+
+  .ambient-motion-glide-arc {
+    animation: ambient-wing-bob 1.5s ease-in-out infinite alternate;
+    will-change: transform;
+  }
+
+  .ambient-prop-wobble-snap {
+    animation: ambient-wobble-snap 120ms ease-out forwards;
+  }
+
+  .ambient-prop-art {
     transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   @media (hover: hover) and (pointer: fine) {
-    .ambient-drop-sway:hover .ambient-drop-art {
-      transform: scale(1.14);
+    .ambient-prop-motion:hover .ambient-prop-art {
+      transform: scale(1.16);
     }
   }
 
-  @keyframes ambient-drop-descent {
+  .ambient-card-enter {
+    animation: ambient-card-pop 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  @keyframes ambient-traj-descent {
     0% {
       transform: translate3d(-50%, -68px, 0);
       opacity: 0;
@@ -649,7 +812,66 @@ onMount(() => {
     }
   }
 
-  @keyframes ambient-drop-gentle-sway {
+  @keyframes ambient-traj-ascent {
+    0% {
+      transform: translate3d(-50%, 68px, 0);
+      opacity: 0;
+    }
+    8% {
+      opacity: 1;
+    }
+    88% {
+      opacity: 1;
+    }
+    100% {
+      transform: translate3d(-50%, calc(-100vh - 68px), 0);
+      opacity: 0;
+    }
+  }
+
+  @keyframes ambient-traj-glide {
+    0% {
+      transform: translate3d(-72px, 16px, 0) rotate(-4deg);
+      opacity: 0;
+    }
+    10% {
+      opacity: 1;
+    }
+    50% {
+      transform: translate3d(50vw, -28px, 0) rotate(2deg);
+      opacity: 1;
+    }
+    90% {
+      opacity: 1;
+    }
+    100% {
+      transform: translate3d(calc(100vw + 72px), 18px, 0) rotate(5deg);
+      opacity: 0;
+    }
+  }
+
+  @keyframes ambient-traj-orbit {
+    0% {
+      transform: translate3d(-50%, -32px, 0) scale(0.84);
+      opacity: 0;
+    }
+    12% {
+      opacity: 1;
+    }
+    50% {
+      transform: translate3d(calc(-50% + var(--drop-sway, 16px) * 2), 28vh, 0) scale(1);
+      opacity: 1;
+    }
+    88% {
+      opacity: 1;
+    }
+    100% {
+      transform: translate3d(-50%, 58vh, 0) scale(0.9);
+      opacity: 0;
+    }
+  }
+
+  @keyframes ambient-gentle-sway {
     0% {
       transform: translate3d(calc(var(--drop-sway, 10px) * -1), 0, 0) rotate(-6deg);
     }
@@ -658,10 +880,56 @@ onMount(() => {
     }
   }
 
-  @media (prefers-reduced-motion: reduce) {
-    .ambient-drop-fall,
-    .ambient-drop-sway {
-      animation: none;
+  @keyframes ambient-zigzag-motion {
+    0% {
+      transform: translate3d(calc(var(--drop-sway, 14px) * -1.4), -4px, 0) rotate(-10deg);
+    }
+    50% {
+      transform: translate3d(calc(var(--drop-sway, 14px) * 1.4), 6px, 0) rotate(8deg);
+    }
+    100% {
+      transform: translate3d(calc(var(--drop-sway, 14px) * -1), 0, 0) rotate(-5deg);
+    }
+  }
+
+  @keyframes ambient-vinyl-spin {
+    from {
+      transform: rotate(0deg);
+    }
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  @keyframes ambient-wing-bob {
+    0% {
+      transform: translate3d(0, -6px, 0) rotate(-4deg);
+    }
+    100% {
+      transform: translate3d(0, 6px, 0) rotate(4deg);
+    }
+  }
+
+  @keyframes ambient-wobble-snap {
+    0% {
+      transform: rotate(-14deg) scale(1.08);
+    }
+    45% {
+      transform: rotate(10deg) scale(1.12);
+    }
+    100% {
+      transform: rotate(0deg) scale(1);
+    }
+  }
+
+  @keyframes ambient-card-pop {
+    from {
+      opacity: 0;
+      transform: translate3d(0, 12px, 0) scale(0.96);
+    }
+    to {
+      opacity: 1;
+      transform: translate3d(0, 0, 0) scale(1);
     }
   }
 </style>

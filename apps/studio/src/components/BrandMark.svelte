@@ -20,20 +20,20 @@ let { size = 28, ledHex = 'var(--color-accent-amber)' }: Props = $props();
     y="2"
     width="32"
     height="32"
-    rx="9"
+    rx="8.5"
     fill="var(--color-studio-panel)"
     stroke="var(--color-studio-border)"
-    stroke-width="1.5"
+    stroke-width="1.35"
   />
-  <circle cx="18" cy="21" r="7.5" stroke="var(--color-studio-ink)" stroke-width="1.6" />
+  <circle cx="18" cy="9.75" r="2.15" stroke="var(--color-studio-muted)" stroke-width="1.2" />
+  <circle cx="24.2" cy="9.75" r="1.4" fill={ledHex} />
+  <circle cx="18" cy="21.25" r="6.85" stroke="var(--color-studio-ink)" stroke-width="1.65" />
   <circle
     cx="18"
-    cy="21"
-    r="3"
+    cy="21.25"
+    r="2.9"
     fill="var(--color-studio-elevated)"
     stroke="var(--color-accent-amber)"
-    stroke-width="1.3"
+    stroke-width="1.35"
   />
-  <circle cx="18" cy="9.5" r="2.6" stroke="var(--color-studio-muted)" stroke-width="1.4" />
-  <circle cx="27.5" cy="8.5" r="2.2" fill={ledHex} />
 </svg>

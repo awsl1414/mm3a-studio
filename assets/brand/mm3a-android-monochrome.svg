@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="108" height="108" viewBox="0 0 108 108" fill="none">
+  <title>MM3A Studio Android Material You Monochrome Adaptive Icon</title>
+  <!-- Strictly inside central 60dp safe circle (max radius 29.34dp < 33dp Android 66dp safe zone) -->
+  <!-- Tweeter waveguide annulus: cx=54 cy=32.84 r=6.57 / 4.33 -->
+  <path
+    fill-rule="evenodd"
+    d="M 54 26.27 A 6.57 6.57 0 1 0 54 39.41 A 6.57 6.57 0 1 0 54 26.27 Z M 54 28.51 A 4.33 4.33 0 1 1 54 37.17 A 4.33 4.33 0 1 1 54 28.51 Z"
+    fill="#000000"
+  />
+  <!-- Main woofer surround annulus: cx=54 cy=62.34 r=19.56 / 15.55 -->
+  <path
+    fill-rule="evenodd"
+    d="M 54 42.78 A 19.56 19.56 0 1 0 54 81.90 A 19.56 19.56 0 1 0 54 42.78 Z M 54 46.79 A 15.55 15.55 0 1 1 54 77.89 A 15.55 15.55 0 1 1 54 46.79 Z"
+    fill="#000000"
+  />
+  <!-- Voice-coil core annulus: cx=54 cy=62.34 r=9.30 / 5.61 -->
+  <path
+    fill-rule="evenodd"
+    d="M 54 53.04 A 9.30 9.30 0 1 0 54 71.64 A 9.30 9.30 0 1 0 54 53.04 Z M 54 56.73 A 5.61 5.61 0 1 1 54 67.95 A 5.61 5.61 0 1 1 54 56.73 Z"
+    fill="#000000"
+  />
+  <!-- Precision status LED: cx=69.87 cy=32.84 r=2.89 -->
+  <circle cx="69.87" cy="32.84" r="2.89" fill="#000000" />
+</svg>

@@ -158,34 +158,51 @@ describe('liquid-optics 程序化超椭圆折射贴图、LRU 缓存与 RGB 色�
     expect(moving.rimBrightness).toBeGreaterThan(1.3);
   });
 
-  it('LiquidGlassDefs 与 LiquidGlassSegment 严守 WebKit 零空绘与无 92% 糊白底色不变量', async () => {
+  it('LiquidGlassSegment、LiquidCardSelector 与 GlassSurfaceCard 严守全端 WebGL2 同源折射与零 feDisplacementMap 不变量', async () => {
     const fs = await import('node:fs');
     const path = await import('node:path');
-    const defsSource = fs.readFileSync(
-      path.resolve(import.meta.dirname, '../../components/LiquidGlassDefs.svelte'),
-      'utf8',
-    );
-    // 禁止对 <svg> 滤镜容器设置 width="0" height="0" 或 opacity-0（WebKit 会跳过 feImage 解码）
-    const svgOpenTag = defsSource.match(/<svg[\s\S]*?>/)?.[0] ?? '';
-    expect(svgOpenTag).not.toContain('width="0"');
-    expect(svgOpenTag).not.toContain('height="0"');
-    expect(svgOpenTag).not.toContain('opacity-0');
-    expect(svgOpenTag).toContain('width="1"');
-    expect(svgOpenTag).toContain('height="1"');
 
     const segmentSource = fs.readFileSync(
       path.resolve(import.meta.dirname, '../../components/ui/LiquidGlassSegment.svelte'),
       'utf8',
     );
-    // 禁止使用 92% 实体白块盖死滑移态文字，且必须区分 WebKit 原生清透透镜与 Chromium Portal-Mirror
+    // 全平台统一采用 WebGL2 光学液滴覆层与 3-DOF 果冻物理引擎，禁止遗留 SVG 位移滤镜与克隆镜像层
     expect(segmentSource).not.toContain('var(--color-studio-surface) 92%');
     expect(segmentSource).not.toContain('focus-visible:ring-2');
+    expect(segmentSource).not.toContain('<feDisplacementMap');
+    expect(segmentSource).not.toContain('#mm3a-lens-');
+    expect(segmentSource).not.toContain('lg-seg-mirror');
+    expect(segmentSource).not.toContain('isAppleWebKit');
     expect(segmentSource).toContain('overflow: visible;');
     expect(segmentSource).toContain('data-kbd-focus=');
-    expect(segmentSource).toContain('lg-seg-thumb-webkit-live');
-    expect(segmentSource).toContain('lg-seg-thumb-portal-live');
+    expect(segmentSource).toContain('data-optical-engine=');
+    expect(segmentSource).toContain('LiquidGlassDropletCanvas');
     expect(segmentSource).toContain('createDualClockScheduler');
-    expect(segmentSource).toContain('computeDropletBreakoutScale');
+    expect(segmentSource).toContain('computeRheologyDropletScale');
+    expect(segmentSource).toContain('computeJellyImpactImpulse');
+    expect(segmentSource).toContain('computeDockRubberBandTransform');
+
+    const dropletCanvasSource = fs.readFileSync(
+      path.resolve(import.meta.dirname, '../../components/ui/LiquidGlassDropletCanvas.svelte'),
+      'utf8',
+    );
+    expect(dropletCanvasSource).toContain('data-optical-engine=');
+    expect(dropletCanvasSource).toContain('data-gl-active=');
+    expect(dropletCanvasSource).toContain('data-droplet-alpha=');
+    expect(dropletCanvasSource).toContain('data-dispersion-gain=');
+    expect(dropletCanvasSource).toContain('data-jelly-energy=');
+    expect(dropletCanvasSource).not.toContain('<feDisplacementMap');
+
+    const loupeSource = fs.readFileSync(
+      path.resolve(import.meta.dirname, '../../components/GlassSurfaceCard.svelte'),
+      'utf8',
+    );
+    expect(loupeSource).toContain('glass-optical-loupe-gl');
+    expect(loupeSource).toContain('LiquidGlassGlEngine');
+    expect(loupeSource).toContain('data-optical-engine=');
+    expect(loupeSource).not.toContain('#mm3a-lens-loupe');
+    expect(loupeSource).not.toContain('<feDisplacementMap');
+    expect(loupeSource).not.toContain('isAppleWebKit');
 
     const cardSelectorSource = fs.readFileSync(
       path.resolve(import.meta.dirname, '../../components/ui/LiquidCardSelector.svelte'),
@@ -193,5 +210,6 @@ describe('liquid-optics 程序化超椭圆折射贴图、LRU 缓存与 RGB 色�
     );
     expect(cardSelectorSource).toContain('overflow-visible');
     expect(cardSelectorSource).toContain('data-kbd-focus=');
+    expect(cardSelectorSource).toContain('LIQUID_JELLY_SPRING');
   });
 });

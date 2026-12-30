@@ -14,8 +14,20 @@ import {
   Sparkles,
   X,
 } from '@lucide/svelte';
-import { onMount } from 'svelte';
+import { onMount, untrack } from 'svelte';
 import { FOT_CONSTANTS } from '../../lib/constants';
+import {
+  DEV_LAB_AI_PROTOCOL_LABELS,
+  DEV_LAB_AMBIENT_LABELS,
+  DEV_LAB_DEPARTURE_LABELS,
+  DEV_LAB_NOTIFICATION_LABELS,
+  DEV_LAB_OTA_PHASE_BUTTONS,
+  DEV_LAB_RETURN_LABELS,
+  DEV_LAB_SECRET_REPLAY_BUTTONS,
+  DEV_LAB_TABS,
+  DevLabController,
+  formatDevLabBytes,
+} from '../../lib/controllers/dev-lab-controller.svelte';
 import {
   DEV_AI_PROTOCOLS,
   DEV_AMBIENT_EFFECTS,
@@ -25,22 +37,12 @@ import {
   DEV_NOTIFICATION_CATEGORIES,
   DEV_PLATFORM_PRESETS,
   DEV_TIME_OF_DAY_PRESETS,
-  type DevAiSimulationOutcome,
-  type DevCommunityBoundaryState,
-  type DevHardwareFaultId,
   type DevLabEngine,
-  type DevOtaDryRunPhase,
-  type DevSecretReplayId,
   type DevTransportModeOverride,
   type DevVuWaveformMode,
   devLabEngine as defaultDevLabEngine,
 } from '../../lib/dev/dev-lab-engine.svelte';
-import {
-  MASCOT_DEPARTURE_REASONS,
-  MASCOT_RETURN_REASONS,
-  type MascotDepartureReason,
-  type MascotReturnReason,
-} from '../../lib/mascot-pet-machine';
+import { MASCOT_DEPARTURE_REASONS, MASCOT_RETURN_REASONS } from '../../lib/mascot-pet-machine';
 import {
   aiStore,
   ambientStore,
@@ -51,17 +53,8 @@ import {
   themeStore,
   toastStore,
 } from '../../lib/stores';
-import type {
-  AiRemoteProviderKind,
-  AmbientEffectIntensity,
-  AmbientVisualEffect,
-  NotificationCategory,
-  StudioThemeId,
-} from '../../lib/types';
+import type { AmbientEffectIntensity } from '../../lib/types';
 import { StudioSlider } from '../ui';
-
-type DevLabTabId =
-  'device' | 'time_eggs' | 'mascot' | 'ota' | 'platform' | 'comms' | 'storage' | 'visual';
 
 interface Props {
   open?: boolean;
@@ -77,103 +70,16 @@ let {
   bindDefaultStores = true,
 }: Props = $props();
 
-const TABS: ReadonlyArray<{ id: DevLabTabId; label: string }> = [
-  { id: 'device', label: '设备与信号' },
-  { id: 'time_eggs', label: '时间与彩蛋' },
-  { id: 'mascot', label: '米娅编排' },
-  { id: 'ota', label: 'OTA 演练' },
-  { id: 'platform', label: '5 端平台' },
-  { id: 'comms', label: '通知/AI/社区' },
-  { id: 'storage', label: '存储维护' },
-  { id: 'visual', label: '视觉与体检' },
-];
-
-const DEPARTURE_LABELS: Readonly<Record<MascotDepartureReason, string>> = {
-  user_summon: '主动呼唤离位',
-  music_groove: '音乐律动离位',
-  popover_visit: '拜访托盘浮窗',
-  weather_wonder: '观赏氛围天气',
-  curious_patrol: '好奇巡逻桌宠',
-};
-
-const RETURN_LABELS: Readonly<Record<MascotReturnReason, string>> = {
-  user_recall: '主动召回归位',
-  focus_tuning: '专注调音归位',
-  sleepy_rest: '深夜困倦休息',
-  pure_monitor: '纯净监听收起',
-  drag_home: '拖拽送回侧栏',
-};
-
-const AMBIENT_LABELS: Readonly<Record<AmbientVisualEffect, string>> = {
-  off: '关闭',
-  snowfall: '冬日初雪',
-  'sakura-petals': '樱瓣飘落',
-  'starlight-aurora': '星月极光',
-  'soundwave-fireflies': '声波流萤',
-  'festive-seasonal': '节日限定',
-};
-
-const NOTIFICATION_LABELS: Readonly<Record<NotificationCategory, string>> = {
-  deviceEvents: '设备事件',
-  otaEvents: 'OTA 升级',
-  automationAndPower: '自动化/电源',
-  careGreetings: '时段问候',
-  trayHints: '托盘提示',
-  test: '通用测试',
-};
-
-const AI_PROTOCOL_LABELS: Readonly<Record<AiRemoteProviderKind, string>> = {
-  openai_responses: 'OpenAI Responses',
-  openai_chat_completions: 'OpenAI Chat',
-  anthropic_messages: 'Anthropic Claude',
-  google_gemini: 'Google Gemini',
-};
-
-const OTA_PHASE_BUTTONS: ReadonlyArray<{ id: DevOtaDryRunPhase; label: string }> = [
-  { id: 'idle', label: '空闲' },
-  { id: 'preflight_failed', label: '预检阻断' },
-  { id: 'handshaking', label: '握手阶段' },
-  { id: 'streaming_50', label: '进度 50%' },
-  { id: 'streaming_99', label: '进度 99%' },
-  { id: 'final_ack_90_8b_ff', label: '90 8B FF 终块' },
-  { id: 'post_commit_hold', label: '≥5s 保连倒计时' },
-  { id: 'rollback_failed', label: '断连回滚失败' },
-  { id: 'completed', label: '演练完成' },
-];
-
-const SECRET_REPLAY_BUTTONS: ReadonlyArray<{ id: DevSecretReplayId; label: string }> = [
-  { id: 'konami', label: 'Konami' },
-  { id: 'snow', label: 'snow' },
-  { id: 'xmas', label: 'xmas' },
-  { id: 'sakura', label: 'sakura' },
-  { id: 'gift', label: 'gift' },
-];
-
-let activeTab = $state<DevLabTabId>('device');
-let dateInput = $state<string>('2026-12-25');
-let hourInput = $state<number>(20);
-let minuteInput = $state<number>(0);
-let selectedAiProtocol = $state<AiRemoteProviderKind>('openai_responses');
-let statusLine = $state<string>('非正式环境调试引擎就绪');
-let liveFps = $state<number>(0);
-let viewportWidth = $state<number>(typeof window !== 'undefined' ? window.innerWidth : 0);
-let viewportHeight = $state<number>(typeof window !== 'undefined' ? window.innerHeight : 0);
-
-let vuPercent = $derived(
-  engine.virtualVuLevel !== null ? Math.round(engine.virtualVuLevel * 100) : 0,
-);
-let otaPercent = $derived(
-  Math.min(100, Math.round((engine.otaDryRunBlocksSent / Math.max(1, FOT_CONSTANTS.BLOCKS)) * 100)),
-);
-let effectivePlatform = $derived(engine.platformOverride ?? deviceStore.snapshot.platform);
-let effectiveClockLabel = $derived.by(() => {
-  const d = engine.effectiveNow;
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-});
-
-onMount(() => {
-  if (bindDefaultStores) {
+const ctrl = new DevLabController({
+  getEngine: () => engine,
+  getPlatformSnapshot: () => deviceStore.snapshot.platform,
+  setLinuxUsbPermission: (status) => {
+    deviceStore.linuxUsbPermission = status;
+  },
+  setAppearanceMode: (mode) => themeStore.setAppearanceMode(mode),
+  clearToasts: () => toastStore.clear(),
+  bindDefaultStores: () => {
+    if (!bindDefaultStores) return;
     engine.bindStores({
       deviceStore,
       otaStore,
@@ -184,225 +90,27 @@ onMount(() => {
       toastStore,
       logsStore,
     });
-  }
-  engine.attachGlobalErrorCounters();
-  void engine.triggerAction('storage_maintenance', { mode: 'refresh' });
-
-  return () => {
-    engine.stopVuGenerator();
-  };
+  },
+  onClose: () => onClose?.(),
 });
+
+onMount(() => ctrl.mount());
 
 $effect(() => {
-  if (!open || activeTab !== 'visual' || typeof requestAnimationFrame !== 'function') {
-    liveFps = 0;
-    return;
-  }
-  let rafId = 0;
-  let frames = 0;
-  let lastSample = performance.now();
-
-  const tickFps = (now: number) => {
-    frames += 1;
-    const elapsed = now - lastSample;
-    if (elapsed >= 500) {
-      liveFps = Math.round((frames * 1000) / elapsed);
-      frames = 0;
-      lastSample = now;
-    }
-    rafId = requestAnimationFrame(tickFps);
-  };
-  rafId = requestAnimationFrame(tickFps);
-
+  const isOpen = open;
+  const _tab = ctrl.activeTab;
+  void _tab;
+  untrack(() => ctrl.syncFpsMonitor(isOpen));
   return () => {
-    cancelAnimationFrame(rafId);
+    ctrl.stopFpsMonitor();
   };
 });
-
-function handleWindowKeydown(event: KeyboardEvent): void {
-  if (!open) return;
-  if (event.key === 'Escape') {
-    event.preventDefault();
-    onClose?.();
-  }
-}
-
-function handleWindowResize(): void {
-  if (typeof window === 'undefined') return;
-  viewportWidth = window.innerWidth;
-  viewportHeight = window.innerHeight;
-}
-
-function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
-  if (bytes < 1024) return `${Math.round(bytes)} B`;
-  const kb = bytes / 1024;
-  if (kb < 1024) return `${kb.toFixed(1)} KB`;
-  return `${(kb / 1024).toFixed(2)} MB`;
-}
-
-function handleResetAll(): void {
-  engine.resetAll();
-  statusLine = '已还原全部非生产调试覆写';
-}
-
-function handleTrackPreset(
-  preset: 'stock' | 'v2-lite' | 'v2-full-8' | 'v2-full-18' | 'v2-debug' | 'offline' | 'linux-udev',
-): void {
-  if (preset === 'offline') {
-    engine.applyScenario({ online: false, transportMode: 'disconnected' });
-    statusLine = '已切换：离线 Fail-Closed 态';
-    return;
-  }
-  if (preset === 'linux-udev') {
-    engine.applyScenario({
-      track: 'Stock125',
-      online: false,
-      transportMode: 'disconnected',
-      platformOverride: 'linux',
-    });
-    deviceStore.linuxUsbPermission = {
-      supported: true,
-      state: 'permission_denied',
-      ruleInstalled: false,
-      rulePath: '/etc/udev/rules.d/70-mm3a-studio.rules',
-      deviceDetected: true,
-      hidrawNodes: ['/dev/hidraw3'],
-      pkexecAvailable: true,
-      manualCommand: 'sudo udevadm control --reload-rules && sudo udevadm trigger',
-    };
-    statusLine = '已注入：Linux hidraw 权限拒绝异常态';
-    return;
-  }
-  if (preset === 'stock') {
-    engine.applyScenario({ track: 'Stock125', online: true, peqBandCount: 8 });
-  } else if (preset === 'v2-lite') {
-    engine.applyScenario({ track: 'V2Lite', online: true, peqBandCount: 8 });
-  } else if (preset === 'v2-full-8') {
-    engine.applyScenario({ track: 'V2Full', online: true, peqBandCount: 8 });
-  } else if (preset === 'v2-full-18') {
-    engine.applyScenario({ track: 'V2Full', online: true, peqBandCount: 18 });
-  } else {
-    engine.applyScenario({ track: 'V2Debug', online: true, peqBandCount: 8 });
-  }
-  statusLine = `轨道已切换：${preset}`;
-}
-
-function handleTransportMode(mode: DevTransportModeOverride): void {
-  engine.applyScenario({ transportMode: mode, online: mode !== 'disconnected' });
-  statusLine = `链路已切换：${mode}`;
-}
-
-function handleVuWaveform(mode: DevVuWaveformMode): void {
-  if (mode === 'off') {
-    engine.setVirtualVuLevel(null);
-    statusLine = '虚拟 VU 信号已停止';
-    return;
-  }
-  if (mode === 'manual') {
-    engine.setVirtualVuLevel(engine.virtualVuLevel ?? 0.55);
-    statusLine = '虚拟 VU 切换为手动滑块';
-    return;
-  }
-  engine.startVuGenerator(mode);
-  statusLine = `虚拟 VU 波形发生器运行中：${mode}`;
-}
-
-async function runFault(fault: DevHardwareFaultId): Promise<void> {
-  const res = await engine.triggerAction('hardware_fault', { fault });
-  statusLine = res.summary;
-}
-
-function handleApplyCustomClock(): void {
-  try {
-    engine.setClockDateAndHour(dateInput, hourInput, minuteInput);
-    statusLine = `虚拟时钟已设定：${dateInput} ${String(hourInput).padStart(2, '0')}:${String(minuteInput).padStart(2, '0')}`;
-  } catch (err) {
-    statusLine = err instanceof Error ? err.message : '日期格式无效';
-  }
-}
-
-function handleApplyClockPreset(
-  presetId:
-    | (typeof DEV_FESTIVAL_CLOCK_PRESETS)[number]['id']
-    | (typeof DEV_TIME_OF_DAY_PRESETS)[number]['id'],
-): void {
-  const d = engine.applyClockPreset(presetId);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  dateInput = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-  hourInput = d.getHours();
-  minuteInput = d.getMinutes();
-  statusLine = `时间旅行瞬移：${presetId}`;
-}
-
-async function runAction(
-  action: Parameters<DevLabEngine['triggerAction']>[0],
-  payload?: Record<string, unknown>,
-): Promise<void> {
-  const res = await engine.triggerAction(action, payload);
-  statusLine = res.summary;
-}
-
-function handleAmbientEffect(effect: AmbientVisualEffect): void {
-  engine.applyScenario({ ambientEffect: effect });
-  statusLine = `氛围特效：${AMBIENT_LABELS[effect]}`;
-}
-
-function handleAmbientIntensity(intensity: AmbientEffectIntensity): void {
-  engine.applyScenario({ ambientIntensity: intensity });
-  statusLine = `氛围强度：${intensity}`;
-}
-
-function handleOtaSlider(blocks: number): void {
-  const phase: DevOtaDryRunPhase =
-    blocks <= 0
-      ? 'idle'
-      : blocks >= FOT_CONSTANTS.BLOCKS
-        ? 'final_ack_90_8b_ff'
-        : blocks >= FOT_CONSTANTS.BLOCKS - 25
-          ? 'streaming_99'
-          : 'streaming_50';
-  void runAction('ota_dry_run', { phase, blocksSent: blocks });
-}
-
-function handleAiOutcome(outcome: DevAiSimulationOutcome): void {
-  void runAction('ai_simulate', { outcome, providerKind: selectedAiProtocol });
-}
-
-function handleCommunityBoundary(state: DevCommunityBoundaryState): void {
-  void runAction('community_boundary', { state });
-}
-
-function handleSystemScheme(scheme: 'auto' | 'light' | 'dark'): void {
-  if (scheme === 'auto') {
-    engine.applyScenario({ systemSchemeOverride: null });
-    themeStore.setFollowSystem(true);
-    statusLine = '系统明暗覆写已清除';
-    return;
-  }
-  themeStore.setFollowSystem(true);
-  engine.applyScenario({ systemSchemeOverride: scheme });
-  statusLine = `已模拟系统外观：${scheme}`;
-}
-
-function handleThemeOverride(theme: StudioThemeId): void {
-  engine.applyScenario({ themeOverride: theme });
-  statusLine = `主题覆写：${theme}`;
-}
-
-function handleReducedMotion(mode: 'auto' | 'reduce' | 'full'): void {
-  const next = mode === 'auto' ? null : mode === 'reduce';
-  engine.applyScenario({ reducedMotionOverride: next });
-  statusLine = `减弱动效覆写：${mode}`;
-}
-
-function handleRunInvariants(): void {
-  const report = engine.runRuntimeInvariants();
-  statusLine = `不变量体检完成：${report.status}（${report.passCount}/${report.checks.length}）`;
-}
 </script>
 
-<svelte:window onkeydown={handleWindowKeydown} onresize={handleWindowResize} />
+<svelte:window
+  onkeydown={(e) => ctrl.handleWindowKeydown(e, open)}
+  onresize={() => ctrl.handleWindowResize()}
+/>
 
 {#if engine.safeAreaGridEnabled}
   <div
@@ -441,7 +149,7 @@ function handleRunInvariants(): void {
               </span>
             {/if}
           </div>
-          <p class="truncate font-mono text-[10px] text-studio-muted">{effectiveClockLabel}</p>
+          <p class="truncate font-mono text-[10px] text-studio-muted">{ctrl.effectiveClockLabel}</p>
         </div>
       </div>
 
@@ -449,7 +157,7 @@ function handleRunInvariants(): void {
         <button
           type="button"
           class="inline-flex items-center gap-1 rounded-lg border border-studio-border bg-studio-panel px-2 py-1 text-xs font-medium text-studio-ink transition-colors hover:bg-studio-elevated focus-visible:outline-2 focus-visible:outline-accent-cyan"
-          onclick={handleResetAll}
+          onclick={() => ctrl.resetAll()}
           data-testid="dev-lab-reset-all"
         >
           <RotateCcw class="h-3.5 w-3.5" />
@@ -473,20 +181,20 @@ function handleRunInvariants(): void {
       role="tablist"
       aria-label="Dev Lab Modules"
     >
-      {#each TABS as tab (tab.id)}
+      {#each DEV_LAB_TABS as tab (tab.id)}
         <button
           type="button"
           role="tab"
-          aria-selected={activeTab === tab.id}
+          aria-selected={ctrl.activeTab === tab.id}
           data-testid={`dev-lab-tab-${tab.id}`}
           class={[
             'flex items-center justify-center gap-1 rounded-md px-1.5 py-1.5 text-[11px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-accent-cyan',
-            activeTab === tab.id
+            ctrl.activeTab === tab.id
               ? 'bg-accent-cyan text-studio-on-accent shadow-xs'
               : 'bg-studio-surface/75 text-studio-muted hover:bg-studio-elevated hover:text-studio-ink',
           ]}
           onclick={() => {
-            activeTab = tab.id;
+            ctrl.activeTab = tab.id;
           }}
         >
           {#if tab.id === 'device'}
@@ -512,34 +220,34 @@ function handleRunInvariants(): void {
     </div>
 
     <!-- 抽屉主体 -->
-    <div class="flex-1 space-y-3 overflow-y-auto px-3.5 py-3 text-xs">
+    <div class="flex-1 space-y-3 overflow-x-hidden overflow-y-auto px-3.5 py-3 text-xs">
       <!-- 1. 设备与信号 -->
-      {#if activeTab === 'device'}
+      {#if ctrl.activeTab === 'device'}
         <section class="dev-section">
           <h3 class="dev-section-title">固件轨道与设备态秒切</h3>
           <div class="grid grid-cols-2 gap-1.5">
-            <button type="button" class="dev-chip" onclick={() => handleTrackPreset('stock')}>
+            <button type="button" class="dev-chip" onclick={() => ctrl.applyTrackPreset('stock')}>
               Stock 1.2.5
             </button>
-            <button type="button" class="dev-chip" onclick={() => handleTrackPreset('v2-lite')}>
+            <button type="button" class="dev-chip" onclick={() => ctrl.applyTrackPreset('v2-lite')}>
               v2-lite
             </button>
-            <button type="button" class="dev-chip" onclick={() => handleTrackPreset('v2-full-8')}>
+            <button type="button" class="dev-chip" onclick={() => ctrl.applyTrackPreset('v2-full-8')}>
               v2-full (8段)
             </button>
-            <button type="button" class="dev-chip" onclick={() => handleTrackPreset('v2-full-18')}>
+            <button type="button" class="dev-chip" onclick={() => ctrl.applyTrackPreset('v2-full-18')}>
               v2-full (18段)
             </button>
-            <button type="button" class="dev-chip" onclick={() => handleTrackPreset('v2-debug')}>
+            <button type="button" class="dev-chip" onclick={() => ctrl.applyTrackPreset('v2-debug')}>
               v2-debug
             </button>
-            <button type="button" class="dev-chip" onclick={() => handleTrackPreset('offline')}>
+            <button type="button" class="dev-chip" onclick={() => ctrl.applyTrackPreset('offline')}>
               离线 Fail-Closed
             </button>
             <button
               type="button"
               class="dev-chip col-span-2"
-              onclick={() => handleTrackPreset('linux-udev')}
+              onclick={() => ctrl.applyTrackPreset('linux-udev')}
             >
               异常：Linux hidraw 权限拒绝
             </button>
@@ -553,7 +261,7 @@ function handleRunInvariants(): void {
               <button
                 type="button"
                 class={['dev-chip', { 'dev-chip-active': engine.transportMode === mode }]}
-                onclick={() => handleTransportMode(mode as DevTransportModeOverride)}
+                onclick={() => ctrl.applyTransportMode(mode as DevTransportModeOverride)}
               >
                 {mode === 'dual' ? '双模' : mode === 'disconnected' ? '断开' : mode.toUpperCase()}
               </button>
@@ -564,10 +272,10 @@ function handleRunInvariants(): void {
         <section class="dev-section">
           <div class="flex items-center justify-between">
             <h3 class="dev-section-title">虚拟 VU 电平与波形发生器</h3>
-            <span class="font-mono text-[11px] text-accent-cyan">{vuPercent}%</span>
+            <span class="font-mono text-[11px] text-accent-cyan">{ctrl.vuPercent}%</span>
           </div>
           <StudioSlider
-            value={vuPercent}
+            value={ctrl.vuPercent}
             min={0}
             max={100}
             step={1}
@@ -578,7 +286,7 @@ function handleRunInvariants(): void {
           <div class="h-2 w-full overflow-hidden rounded-full bg-studio-elevated">
             <div
               class="h-full rounded-full bg-accent-cyan transition-[width] duration-75"
-              style:width={`${vuPercent}%`}
+              style:width={`${ctrl.vuPercent}%`}
             ></div>
           </div>
           <div class="grid grid-cols-5 gap-1">
@@ -586,7 +294,7 @@ function handleRunInvariants(): void {
               <button
                 type="button"
                 class={['dev-chip', { 'dev-chip-active': engine.vuWaveformMode === wave }]}
-                onclick={() => handleVuWaveform(wave as DevVuWaveformMode)}
+                onclick={() => ctrl.applyVuWaveform(wave as DevVuWaveformMode)}
               >
                 {wave === 'manual'
                   ? '手动'
@@ -605,33 +313,30 @@ function handleRunInvariants(): void {
         <section class="dev-section">
           <h3 class="dev-section-title">硬件故障注入演练</h3>
           <div class="grid grid-cols-2 gap-1.5">
-            <button type="button" class="dev-chip" onclick={() => void runFault('flash_protection')}>
+            <button type="button" class="dev-chip" onclick={() => void ctrl.runFault('flash_protection')}>
               Flash 保护拦截
             </button>
-            <button type="button" class="dev-chip" onclick={() => void runFault('hid_collision')}>
+            <button type="button" class="dev-chip" onclick={() => void ctrl.runFault('hid_collision')}>
               HID 0x4B 冲突
             </button>
-            <button type="button" class="dev-chip" onclick={() => void runFault('wake_reconnect')}>
+            <button type="button" class="dev-chip" onclick={() => void ctrl.runFault('wake_reconnect')}>
               休眠唤醒重连
             </button>
-            <button type="button" class="dev-chip" onclick={() => void runFault('clear')}>
+            <button type="button" class="dev-chip" onclick={() => void ctrl.runFault('clear')}>
               清除故障状态
             </button>
           </div>
         </section>
 
       <!-- 2. 时间旅行与彩蛋 -->
-      {:else if activeTab === 'time_eggs'}
+      {:else if ctrl.activeTab === 'time_eggs'}
         <section class="dev-section">
           <div class="flex items-center justify-between">
             <h3 class="dev-section-title">虚拟时钟覆写</h3>
             <button
               type="button"
               class="text-[11px] font-medium text-accent-cyan underline-offset-2 hover:underline"
-              onclick={() => {
-                engine.resetClock();
-                statusLine = '已恢复系统实时时钟';
-              }}
+              onclick={() => ctrl.resetClock()}
             >
               恢复实时时钟
             </button>
@@ -639,7 +344,7 @@ function handleRunInvariants(): void {
           <div class="grid grid-cols-[1fr_64px_64px] gap-1.5">
             <input
               type="date"
-              bind:value={dateInput}
+              bind:value={ctrl.dateInput}
               aria-label="虚拟日期"
               class="dev-input"
             />
@@ -647,7 +352,7 @@ function handleRunInvariants(): void {
               type="number"
               min={0}
               max={23}
-              bind:value={hourInput}
+              bind:value={ctrl.hourInput}
               aria-label="虚拟小时"
               class="dev-input font-mono"
             />
@@ -655,7 +360,7 @@ function handleRunInvariants(): void {
               type="number"
               min={0}
               max={59}
-              bind:value={minuteInput}
+              bind:value={ctrl.minuteInput}
               aria-label="虚拟分钟"
               class="dev-input font-mono"
             />
@@ -663,7 +368,7 @@ function handleRunInvariants(): void {
           <button
             type="button"
             class="dev-chip dev-chip-active w-full"
-            onclick={handleApplyCustomClock}
+            onclick={() => ctrl.applyCustomClock()}
           >
             应用虚拟日期与时刻
           </button>
@@ -672,7 +377,7 @@ function handleRunInvariants(): void {
               <button
                 type="button"
                 class={['dev-chip', { 'dev-chip-active': engine.clockPresetId === tod.id }]}
-                onclick={() => handleApplyClockPreset(tod.id)}
+                onclick={() => ctrl.applyClockPreset(tod.id)}
               >
                 {tod.labelZh}
               </button>
@@ -699,7 +404,7 @@ function handleRunInvariants(): void {
                   'dev-chip',
                   { 'dev-chip-active': engine.effectiveFestivalId === fest.id },
                 ]}
-                onclick={() => handleApplyClockPreset(fest.id)}
+                onclick={() => ctrl.applyClockPreset(fest.id)}
               >
                 {fest.labelZh}
               </button>
@@ -709,21 +414,21 @@ function handleRunInvariants(): void {
             <button
               type="button"
               class="dev-chip"
-              onclick={() => void runAction('festival_drop', { count: 5 })}
+              onclick={() => void ctrl.runAction('festival_drop', { count: 5 })}
             >
               礼盒空投
             </button>
             <button
               type="button"
               class="dev-chip"
-              onclick={() => void runAction('festival_drop', { count: 10, burst: true })}
+              onclick={() => void ctrl.runAction('festival_drop', { count: 10, burst: true })}
             >
               礼盒连发
             </button>
             <button
               type="button"
               class="dev-chip"
-              onclick={() => void runAction('fireworks', { variant: 'celebration' })}
+              onclick={() => void ctrl.runAction('fireworks', { variant: 'celebration' })}
             >
               星尘烟花
             </button>
@@ -737,9 +442,9 @@ function handleRunInvariants(): void {
               <button
                 type="button"
                 class={['dev-chip', { 'dev-chip-active': engine.ambientEffect === eff }]}
-                onclick={() => handleAmbientEffect(eff)}
+                onclick={() => ctrl.applyAmbientEffect(eff)}
               >
-                {AMBIENT_LABELS[eff]}
+                {DEV_LAB_AMBIENT_LABELS[eff]}
               </button>
             {/each}
           </div>
@@ -748,7 +453,7 @@ function handleRunInvariants(): void {
               <button
                 type="button"
                 class={['dev-chip', { 'dev-chip-active': engine.ambientIntensity === level }]}
-                onclick={() => handleAmbientIntensity(level as AmbientEffectIntensity)}
+                onclick={() => ctrl.applyAmbientIntensity(level as AmbientEffectIntensity)}
               >
                 {level}
               </button>
@@ -762,24 +467,24 @@ function handleRunInvariants(): void {
             <button
               type="button"
               class="dev-chip"
-              onclick={() => void runAction('vdsf_overdrive', { mode: 'unlock' })}
+              onclick={() => void ctrl.runAction('vdsf_overdrive', { mode: 'unlock' })}
             >
               解锁 VDSF 超频
             </button>
             <button
               type="button"
               class="dev-chip"
-              onclick={() => void runAction('vdsf_overdrive', { mode: 'reset' })}
+              onclick={() => void ctrl.runAction('vdsf_overdrive', { mode: 'reset' })}
             >
               重置 VDSF 解锁态
             </button>
           </div>
           <div class="grid grid-cols-5 gap-1">
-            {#each SECRET_REPLAY_BUTTONS as item (item.id)}
+            {#each DEV_LAB_SECRET_REPLAY_BUTTONS as item (item.id)}
               <button
                 type="button"
                 class="dev-chip font-mono"
-                onclick={() => void runAction('secret_keyword', { keyword: item.id })}
+                onclick={() => void ctrl.runAction('secret_keyword', { keyword: item.id })}
               >
                 {item.label}
               </button>
@@ -788,7 +493,7 @@ function handleRunInvariants(): void {
         </section>
 
       <!-- 3. 米娅桌宠编排 -->
-      {:else if activeTab === 'mascot'}
+      {:else if ctrl.activeTab === 'mascot'}
         <section class="dev-section">
           <h3 class="dev-section-title">5 种离位剧情演出</h3>
           <div class="grid grid-cols-2 gap-1.5">
@@ -796,9 +501,9 @@ function handleRunInvariants(): void {
               <button
                 type="button"
                 class={['dev-chip', { 'dev-chip-active': mascotStore.departureReason === reason }]}
-                onclick={() => void runAction('mascot_departure', { reason })}
+                onclick={() => void ctrl.runAction('mascot_departure', { reason })}
               >
-                {DEPARTURE_LABELS[reason]}
+                {DEV_LAB_DEPARTURE_LABELS[reason]}
               </button>
             {/each}
           </div>
@@ -811,9 +516,9 @@ function handleRunInvariants(): void {
               <button
                 type="button"
                 class={['dev-chip', { 'dev-chip-active': mascotStore.returnReason === reason }]}
-                onclick={() => void runAction('mascot_return', { reason })}
+                onclick={() => void ctrl.runAction('mascot_return', { reason })}
               >
-                {RETURN_LABELS[reason]}
+                {DEV_LAB_RETURN_LABELS[reason]}
               </button>
             {/each}
           </div>
@@ -825,7 +530,7 @@ function handleRunInvariants(): void {
             <button
               type="button"
               class="text-[11px] text-accent-cyan hover:underline"
-              onclick={() => void runAction('mascot_expression', { expression: null, pose: null })}
+              onclick={() => void ctrl.runAction('mascot_expression', { expression: null, pose: null })}
             >
               恢复自动派生
             </button>
@@ -838,7 +543,7 @@ function handleRunInvariants(): void {
                   'dev-chip font-mono text-[10px]',
                   { 'dev-chip-active': engine.mascotExpressionOverride === expr },
                 ]}
-                onclick={() => void runAction('mascot_expression', { expression: expr })}
+                onclick={() => void ctrl.runAction('mascot_expression', { expression: expr })}
               >
                 {expr}
               </button>
@@ -852,7 +557,7 @@ function handleRunInvariants(): void {
                   'dev-chip font-mono text-[10px]',
                   { 'dev-chip-active': engine.mascotPoseOverride === pose },
                 ]}
-                onclick={() => void runAction('mascot_expression', { pose })}
+                onclick={() => void ctrl.runAction('mascot_expression', { pose })}
               >
                 {pose}
               </button>
@@ -861,7 +566,7 @@ function handleRunInvariants(): void {
           <button
             type="button"
             class="dev-chip w-full"
-            onclick={() => void runAction('mascot_expression', { expression: 'happy_tap', tap: true })}
+            onclick={() => void ctrl.runAction('mascot_expression', { expression: 'happy_tap', tap: true })}
           >
             触发摸头开心互动
           </button>
@@ -873,14 +578,14 @@ function handleRunInvariants(): void {
             <button
               type="button"
               class={['dev-chip', { 'dev-chip-active': mascotStore.desktopActive }]}
-              onclick={() => void runAction('mascot_window_toggle', { target: 'pet' })}
+              onclick={() => void ctrl.runAction('mascot_window_toggle', { target: 'pet' })}
             >
               桌宠窗：{mascotStore.desktopActive ? '显示中' : '已隐藏'}
             </button>
             <button
               type="button"
               class={['dev-chip', { 'dev-chip-active': engine.popoverDebugVisible }]}
-              onclick={() => void runAction('mascot_window_toggle', { target: 'popover' })}
+              onclick={() => void ctrl.runAction('mascot_window_toggle', { target: 'popover' })}
             >
               托盘浮窗：{engine.popoverDebugVisible ? '模拟展开' : '模拟收起'}
             </button>
@@ -888,7 +593,7 @@ function handleRunInvariants(): void {
         </section>
 
       <!-- 4. OTA 演练台 -->
-      {:else if activeTab === 'ota'}
+      {:else if ctrl.activeTab === 'ota'}
         <div
           class="flex items-start gap-2 rounded-lg border border-accent-amber/40 bg-accent-amber/10 p-2.5 text-accent-amber"
           role="status"
@@ -906,11 +611,11 @@ function handleRunInvariants(): void {
         <section class="dev-section">
           <h3 class="dev-section-title">Dry-Run 阶段一键瞬移</h3>
           <div class="grid grid-cols-3 gap-1.5">
-            {#each OTA_PHASE_BUTTONS as btn (btn.id)}
+            {#each DEV_LAB_OTA_PHASE_BUTTONS as btn (btn.id)}
               <button
                 type="button"
                 class={['dev-chip', { 'dev-chip-active': engine.otaDryRunPhase === btn.id }]}
-                onclick={() => void runAction('ota_dry_run', { phase: btn.id })}
+                onclick={() => void ctrl.runAction('ota_dry_run', { phase: btn.id })}
               >
                 {btn.label}
               </button>
@@ -922,7 +627,7 @@ function handleRunInvariants(): void {
           <div class="flex items-center justify-between">
             <h3 class="dev-section-title">1,674 块进度滑块</h3>
             <span class="font-mono text-[11px] text-accent-amber">
-              {engine.otaDryRunBlocksSent} / {FOT_CONSTANTS.BLOCKS} ({otaPercent}%)
+              {engine.otaDryRunBlocksSent} / {FOT_CONSTANTS.BLOCKS} ({ctrl.otaPercent}%)
             </span>
           </div>
           <StudioSlider
@@ -932,7 +637,7 @@ function handleRunInvariants(): void {
             step={1}
             ariaLabel="OTA 仿真块进度滑块"
             accentColor="var(--color-accent-amber)"
-            oninput={(val) => handleOtaSlider(val)}
+            oninput={(val) => ctrl.applyOtaSlider(val)}
           />
           <div class="grid grid-cols-2 gap-2 rounded-lg bg-studio-panel p-2 font-mono text-[11px]">
             <div>
@@ -947,17 +652,14 @@ function handleRunInvariants(): void {
         </section>
 
       <!-- 5. 5 端平台与视口 -->
-      {:else if activeTab === 'platform'}
+      {:else if ctrl.activeTab === 'platform'}
         <section class="dev-section">
           <div class="flex items-center justify-between">
             <h3 class="dev-section-title">5 端平台能力覆写</h3>
             <button
               type="button"
               class="text-[11px] text-accent-cyan hover:underline"
-              onclick={() => {
-                engine.applyScenario({ platformOverride: null });
-                statusLine = '已恢复真实宿主平台能力';
-              }}
+              onclick={() => ctrl.applyPlatformPreset(null)}
             >
               恢复宿主平台
             </button>
@@ -972,10 +674,7 @@ function handleRunInvariants(): void {
                     ? 'border-accent-cyan bg-accent-cyan/15 text-studio-ink'
                     : 'border-studio-border bg-studio-panel/75 text-studio-ink hover:bg-studio-elevated',
                 ]}
-                onclick={() => {
-                  engine.applyScenario({ platformOverride: preset.id });
-                  statusLine = `平台能力已覆写：${preset.label}`;
-                }}
+                onclick={() => ctrl.applyPlatformPreset(preset.id, preset.label)}
               >
                 <span class="text-xs font-semibold">{preset.label}</span>
                 <span class="text-[10px] text-studio-muted">{preset.subtitle}</span>
@@ -987,20 +686,20 @@ function handleRunInvariants(): void {
         <section class="dev-section">
           <h3 class="dev-section-title">当前生效能力矩阵与视口</h3>
           <div class="grid grid-cols-2 gap-1.5 rounded-lg bg-studio-panel p-2.5 font-mono text-[11px]">
-            <div>os: <strong>{effectivePlatform.os}</strong></div>
-            <div>mobile: <strong>{effectivePlatform.isMobile ? 'yes' : 'no'}</strong></div>
-            <div>usbHid: <strong>{effectivePlatform.supportsUsbHid ? 'yes' : 'no'}</strong></div>
-            <div>ble: <strong>{effectivePlatform.supportsBle ? 'yes' : 'no'}</strong></div>
-            <div>tray: <strong>{effectivePlatform.supportsTray ? 'yes' : 'no'}</strong></div>
-            <div>hotkeys: <strong>{effectivePlatform.supportsGlobalShortcuts ? 'yes' : 'no'}</strong></div>
+            <div>os: <strong>{ctrl.effectivePlatform.os}</strong></div>
+            <div>mobile: <strong>{ctrl.effectivePlatform.isMobile ? 'yes' : 'no'}</strong></div>
+            <div>usbHid: <strong>{ctrl.effectivePlatform.supportsUsbHid ? 'yes' : 'no'}</strong></div>
+            <div>ble: <strong>{ctrl.effectivePlatform.supportsBle ? 'yes' : 'no'}</strong></div>
+            <div>tray: <strong>{ctrl.effectivePlatform.supportsTray ? 'yes' : 'no'}</strong></div>
+            <div>hotkeys: <strong>{ctrl.effectivePlatform.supportsGlobalShortcuts ? 'yes' : 'no'}</strong></div>
             <div class="col-span-2 border-t border-studio-border-soft pt-1 text-studio-muted">
-              viewport: {viewportWidth} × {viewportHeight} px
+              viewport: {ctrl.viewportWidth} × {ctrl.viewportHeight} px
             </div>
           </div>
         </section>
 
       <!-- 6. 通知 / AI / 社区 -->
-      {:else if activeTab === 'comms'}
+      {:else if ctrl.activeTab === 'comms'}
         <section class="dev-section">
           <h3 class="dev-section-title">系统原生通知各类别试发</h3>
           <div class="grid grid-cols-3 gap-1.5">
@@ -1008,9 +707,9 @@ function handleRunInvariants(): void {
               <button
                 type="button"
                 class="dev-chip"
-                onclick={() => void runAction('system_notification', { category })}
+                onclick={() => void ctrl.runAction('system_notification', { category })}
               >
-                {NOTIFICATION_LABELS[category]}
+                {DEV_LAB_NOTIFICATION_LABELS[category]}
               </button>
             {/each}
           </div>
@@ -1022,7 +721,7 @@ function handleRunInvariants(): void {
             <button
               type="button"
               class="dev-chip"
-              onclick={() => void runAction('toast_stress', { count: 4 })}
+              onclick={() => void ctrl.runAction('toast_stress', { count: 4 })}
             >
               混合连发 4 条
             </button>
@@ -1030,24 +729,21 @@ function handleRunInvariants(): void {
               type="button"
               class="dev-chip"
               onclick={() =>
-                void runAction('toast_stress', { count: 6, tones: ['warning', 'error'] })}
+                void ctrl.runAction('toast_stress', { count: 6, tones: ['warning', 'error'] })}
             >
               告警/错误连发 6 条
             </button>
             <button
               type="button"
               class="dev-chip"
-              onclick={() => void runAction('toast_stress', { count: 3, tones: ['quote'] })}
+              onclick={() => void ctrl.runAction('toast_stress', { count: 3, tones: ['quote'] })}
             >
               声学语录连发
             </button>
             <button
               type="button"
               class="dev-chip"
-              onclick={() => {
-                toastStore.clear();
-                statusLine = '已清空 Toast 队列';
-              }}
+              onclick={() => ctrl.clearToasts()}
             >
               清空 Toast 队列
             </button>
@@ -1060,32 +756,32 @@ function handleRunInvariants(): void {
             {#each DEV_AI_PROTOCOLS as proto (proto)}
               <button
                 type="button"
-                class={['dev-chip text-[11px]', { 'dev-chip-active': selectedAiProtocol === proto }]}
+                class={['dev-chip text-[11px]', { 'dev-chip-active': ctrl.selectedAiProtocol === proto }]}
                 onclick={() => {
-                  selectedAiProtocol = proto;
+                  ctrl.selectedAiProtocol = proto;
                 }}
               >
-                {AI_PROTOCOL_LABELS[proto]}
+                {DEV_LAB_AI_PROTOCOL_LABELS[proto]}
               </button>
             {/each}
           </div>
           <div class="grid grid-cols-3 gap-1.5 pt-1">
-            <button type="button" class="dev-chip" onclick={() => handleAiOutcome('success')}>
+            <button type="button" class="dev-chip" onclick={() => ctrl.applyAiOutcome('success')}>
               成功建议
             </button>
-            <button type="button" class="dev-chip" onclick={() => handleAiOutcome('rate_limit_429')}>
+            <button type="button" class="dev-chip" onclick={() => ctrl.applyAiOutcome('rate_limit_429')}>
               429 限流
             </button>
-            <button type="button" class="dev-chip" onclick={() => handleAiOutcome('timeout')}>
+            <button type="button" class="dev-chip" onclick={() => ctrl.applyAiOutcome('timeout')}>
               请求超时
             </button>
-            <button type="button" class="dev-chip" onclick={() => handleAiOutcome('unauthorized_401')}>
+            <button type="button" class="dev-chip" onclick={() => ctrl.applyAiOutcome('unauthorized_401')}>
               401 鉴权失败
             </button>
             <button
               type="button"
               class="dev-chip col-span-2"
-              onclick={() => handleAiOutcome('offline_fallback')}
+              onclick={() => ctrl.applyAiOutcome('offline_fallback')}
             >
               降级离线规则引擎
             </button>
@@ -1095,26 +791,26 @@ function handleRunInvariants(): void {
         <section class="dev-section">
           <h3 class="dev-section-title">社区边界态注入</h3>
           <div class="grid grid-cols-3 gap-1.5">
-            <button type="button" class="dev-chip" onclick={() => handleCommunityBoundary('ok')}>
+            <button type="button" class="dev-chip" onclick={() => ctrl.applyCommunityBoundary('ok')}>
               正常态
             </button>
-            <button type="button" class="dev-chip" onclick={() => handleCommunityBoundary('api_error')}>
+            <button type="button" class="dev-chip" onclick={() => ctrl.applyCommunityBoundary('api_error')}>
               API 异常
             </button>
-            <button type="button" class="dev-chip" onclick={() => handleCommunityBoundary('empty')}>
+            <button type="button" class="dev-chip" onclick={() => ctrl.applyCommunityBoundary('empty')}>
               空列表
             </button>
             <button
               type="button"
               class="dev-chip"
-              onclick={() => handleCommunityBoundary('rate_limited')}
+              onclick={() => ctrl.applyCommunityBoundary('rate_limited')}
             >
               429 限流
             </button>
             <button
               type="button"
               class="dev-chip col-span-2"
-              onclick={() => handleCommunityBoundary('auth_expired')}
+              onclick={() => ctrl.applyCommunityBoundary('auth_expired')}
             >
               登录会话过期
             </button>
@@ -1122,7 +818,7 @@ function handleRunInvariants(): void {
         </section>
 
       <!-- 7. 存储与维护 -->
-      {:else if activeTab === 'storage'}
+      {:else if ctrl.activeTab === 'storage'}
         <section class="dev-section">
           <div class="flex items-center justify-between">
             <h3 class="dev-section-title">维护操作</h3>
@@ -1143,28 +839,28 @@ function handleRunInvariants(): void {
             <button
               type="button"
               class="dev-chip"
-              onclick={() => void runAction('storage_maintenance', { mode: 'refresh' })}
+              onclick={() => void ctrl.runAction('storage_maintenance', { mode: 'refresh' })}
             >
               刷新维护报告
             </button>
             <button
               type="button"
               class="dev-chip"
-              onclick={() => void runAction('storage_maintenance', { mode: 'run_gc' })}
+              onclick={() => void ctrl.runAction('storage_maintenance', { mode: 'run_gc' })}
             >
               运行常规整理
             </button>
             <button
               type="button"
               class="dev-chip"
-              onclick={() => void runAction('storage_maintenance', { mode: 'aggressive_gc' })}
+              onclick={() => void ctrl.runAction('storage_maintenance', { mode: 'aggressive_gc' })}
             >
               深度清理缓存 GC
             </button>
             <button
               type="button"
               class="dev-chip"
-              onclick={() => void runAction('storage_maintenance', { mode: 'reset_prompts' })}
+              onclick={() => void ctrl.runAction('storage_maintenance', { mode: 'reset_prompts' })}
             >
               重置首次/每日提示
             </button>
@@ -1184,14 +880,14 @@ function handleRunInvariants(): void {
               <div>app_kv_state: <strong>{engine.maintenanceReport.storageStats.appKvState}</strong></div>
               <div>asset_blobs: <strong>{engine.maintenanceReport.storageStats.assetBlobs}</strong></div>
               <div class="col-span-2 border-t border-studio-border-soft pt-1 text-studio-muted">
-                DB {formatBytes(engine.maintenanceReport.storageStats.dbBytes)} · Blobs{' '}
-                {formatBytes(engine.maintenanceReport.storageStats.blobsBytes)} · Cache{' '}
-                {formatBytes(engine.maintenanceReport.storageStats.cacheBytes)}
+                DB {formatDevLabBytes(engine.maintenanceReport.storageStats.dbBytes)} · Blobs{' '}
+                {formatDevLabBytes(engine.maintenanceReport.storageStats.blobsBytes)} · Cache{' '}
+                {formatDevLabBytes(engine.maintenanceReport.storageStats.cacheBytes)}
               </div>
               <div class="col-span-2 text-studio-muted">
                 schema v{engine.maintenanceReport.schemaVersion} · WAL{' '}
                 {engine.maintenanceReport.walCheckpointed ? 'OK' : 'pending'} · freed{' '}
-                {formatBytes(engine.maintenanceReport.bytesFreed)}
+                {formatDevLabBytes(engine.maintenanceReport.bytesFreed)}
               </div>
             </div>
           </section>
@@ -1204,28 +900,51 @@ function handleRunInvariants(): void {
             <h3 class="dev-section-title">系统明暗与主题模拟</h3>
             <span class="inline-flex items-center gap-1 rounded bg-studio-panel px-1.5 py-0.5 font-mono text-[11px] text-accent-emerald">
               <Activity class="h-3 w-3" />
-              {liveFps} FPS
+              {ctrl.liveFps} FPS
             </span>
           </div>
           <div class="grid grid-cols-3 gap-1.5">
             <button
               type="button"
-              class={['dev-chip', { 'dev-chip-active': engine.systemSchemeOverride === null }]}
-              onclick={() => handleSystemScheme('auto')}
+              class={['dev-chip', { 'dev-chip-active': themeStore.appearanceMode === 'light' }]}
+              onclick={() => ctrl.applyAppearanceMode('light')}
+            >
+              浅色模式
+            </button>
+            <button
+              type="button"
+              class={['dev-chip', { 'dev-chip-active': themeStore.appearanceMode === 'dark' }]}
+              onclick={() => ctrl.applyAppearanceMode('dark')}
+            >
+              深色模式
+            </button>
+            <button
+              type="button"
+              class={['dev-chip', { 'dev-chip-active': themeStore.appearanceMode === 'system' }]}
+              onclick={() => ctrl.applyAppearanceMode('system')}
             >
               跟随系统
+            </button>
+          </div>
+          <div class="grid grid-cols-3 gap-1.5">
+            <button
+              type="button"
+              class={['dev-chip', { 'dev-chip-active': engine.systemSchemeOverride === null }]}
+              onclick={() => ctrl.applySystemScheme('auto')}
+            >
+              OS 真实
             </button>
             <button
               type="button"
               class={['dev-chip', { 'dev-chip-active': engine.systemSchemeOverride === 'light' }]}
-              onclick={() => handleSystemScheme('light')}
+              onclick={() => ctrl.applySystemScheme('light')}
             >
               模拟浅色
             </button>
             <button
               type="button"
               class={['dev-chip', { 'dev-chip-active': engine.systemSchemeOverride === 'dark' }]}
-              onclick={() => handleSystemScheme('dark')}
+              onclick={() => ctrl.applySystemScheme('dark')}
             >
               模拟深色
             </button>
@@ -1233,22 +952,28 @@ function handleRunInvariants(): void {
           <div class="grid grid-cols-3 gap-1.5">
             <button
               type="button"
-              class="dev-chip"
-              onclick={() => handleThemeOverride('sakura-sky')}
+              class={['dev-chip', { 'dev-chip-active': themeStore.activeThemeId === 'sakura-sky' }]}
+              onclick={() => ctrl.applyThemeOverride('sakura-sky')}
             >
               樱羽晴空
             </button>
             <button
               type="button"
-              class="dev-chip"
-              onclick={() => handleThemeOverride('starlight-monitor')}
+              class={[
+                'dev-chip',
+                { 'dev-chip-active': themeStore.activeThemeId === 'starlight-monitor' },
+              ]}
+              onclick={() => ctrl.applyThemeOverride('starlight-monitor')}
             >
-              星夜监听
+              星月监听
             </button>
             <button
               type="button"
-              class="dev-chip"
-              onclick={() => handleThemeOverride('vdsf-overdrive')}
+              class={[
+                'dev-chip',
+                { 'dev-chip-active': themeStore.activeThemeId === 'vdsf-overdrive' },
+              ]}
+              onclick={() => ctrl.applyThemeOverride('vdsf-overdrive')}
             >
               VDSF 超频
             </button>
@@ -1261,21 +986,21 @@ function handleRunInvariants(): void {
             <button
               type="button"
               class={['dev-chip', { 'dev-chip-active': engine.reducedMotionOverride === null }]}
-              onclick={() => handleReducedMotion('auto')}
+              onclick={() => ctrl.applyReducedMotion('auto')}
             >
               动效自动
             </button>
             <button
               type="button"
               class={['dev-chip', { 'dev-chip-active': engine.reducedMotionOverride === true }]}
-              onclick={() => handleReducedMotion('reduce')}
+              onclick={() => ctrl.applyReducedMotion('reduce')}
             >
               强制减弱动效
             </button>
             <button
               type="button"
               class={['dev-chip', { 'dev-chip-active': engine.reducedMotionOverride === false }]}
-              onclick={() => handleReducedMotion('full')}
+              onclick={() => ctrl.applyReducedMotion('full')}
             >
               强制完整动效
             </button>
@@ -1283,10 +1008,7 @@ function handleRunInvariants(): void {
           <button
             type="button"
             class={['dev-chip w-full', { 'dev-chip-active': engine.safeAreaGridEnabled }]}
-            onclick={() => {
-              engine.safeAreaGridEnabled = !engine.safeAreaGridEnabled;
-              statusLine = engine.safeAreaGridEnabled ? '安全区网格辅助线已开启' : '安全区网格辅助线已关闭';
-            }}
+            onclick={() => ctrl.toggleSafeAreaGrid()}
           >
             安全区网格辅助线：{engine.safeAreaGridEnabled ? '开启' : '关闭'}
           </button>
@@ -1298,7 +1020,7 @@ function handleRunInvariants(): void {
             <button
               type="button"
               class="dev-chip dev-chip-active"
-              onclick={handleRunInvariants}
+              onclick={() => ctrl.runInvariants()}
               data-testid="dev-lab-run-invariants"
             >
               运行体检
@@ -1350,7 +1072,7 @@ function handleRunInvariants(): void {
     <!-- 底部状态回执条 -->
     <footer class="border-t border-studio-border-soft bg-studio-panel/80 px-3.5 py-2">
       <p class="truncate font-mono text-[11px] text-studio-muted" data-testid="dev-lab-status-line">
-        {statusLine}
+        {ctrl.statusLine}
       </p>
     </footer>
   </aside>

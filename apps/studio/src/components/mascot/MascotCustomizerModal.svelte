@@ -76,17 +76,17 @@ function handleFileChange(event: Event): void {
   maxWidth="lg"
 >
   {#snippet icon()}
-    <div class="flex h-9 w-9 items-center justify-center rounded-xl border border-accent-rose/40 bg-accent-rose/12 text-accent-rose">
+    <div class="flex h-9 w-9 items-center justify-center rounded-[var(--studio-radius-inner)] border border-accent-rose/40 bg-accent-rose/12 text-accent-rose">
       <Sparkles class="h-4 w-4" />
     </div>
   {/snippet}
 
-  <div class="max-h-[65vh] space-y-4 overflow-y-auto pr-1">
+  <div class="max-h-[65vh] space-y-4 overflow-x-hidden overflow-y-auto pr-1">
     <!-- 实时所见即所得互动预览区 -->
-    <div class="rounded-2xl border border-studio-border bg-studio-bg/90 p-3.5">
+    <div class="rounded-[var(--studio-radius-inner)] border border-studio-border bg-studio-bg/90 p-3.5">
       <div class="flex items-center justify-between gap-2">
         <span class="text-[11px] font-semibold text-studio-muted">{copy.previewHeading}</span>
-        <span class="rounded-md bg-accent-rose/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-accent-rose">
+        <span class="rounded-full bg-accent-rose/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-accent-rose">
           {expressionsCopy[effectivePreviewExpression].chip}
         </span>
       </div>
@@ -96,7 +96,7 @@ function handleFileChange(event: Event): void {
           type="button"
           onclick={() => mascotStore.triggerTapReaction()}
           aria-label={m.easterEggs.mascot.slot.tapMascotAriaLabel}
-          class="h-24 w-24 shrink-0 cursor-pointer rounded-2xl border border-accent-rose/35 bg-studio-surface/90 p-1.5 transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-accent-cyan"
+          class="h-24 w-24 shrink-0 cursor-pointer rounded-[var(--studio-radius-inner)] border border-accent-rose/35 bg-studio-surface/90 p-1.5 transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-accent-cyan"
         >
           <MascotCharacter
             variant="portrait"
@@ -133,8 +133,8 @@ function handleFileChange(event: Event): void {
           ariaLabel={copy.previewHeading}
           slotName="mascot-customizer-expressions"
           accent="cyan"
-          trackClass="rounded-xl p-0.5"
-          itemClass="flex items-center justify-center rounded-lg px-2 py-1 text-[10px] font-medium"
+          trackClass="p-1"
+          itemClass="flex items-center justify-center rounded-[var(--studio-radius-control)] px-2 py-1 text-[10px] font-medium"
           onChange={(expr) => (previewExpression = expr)}
         >
           {#snippet item({ item: entry, active })}
@@ -200,7 +200,7 @@ function handleFileChange(event: Event): void {
           value={mascotStore.name}
           oninput={(e) => mascotStore.setName((e.currentTarget as HTMLInputElement).value)}
           placeholder={copy.namePlaceholder}
-          class="w-full rounded-xl border border-studio-border bg-studio-bg px-3 py-2 text-xs text-studio-ink placeholder:text-studio-subtle focus:border-accent-cyan focus:outline-none"
+          class="w-full rounded-[var(--studio-radius-control)] border border-studio-border bg-studio-bg px-3 py-2 text-xs text-studio-ink placeholder:text-studio-subtle focus:border-accent-cyan focus:outline-none"
         />
       </label>
 
@@ -217,13 +217,13 @@ function handleFileChange(event: Event): void {
           value={mascotStore.customGreeting}
           oninput={(e) => mascotStore.setCustomGreeting((e.currentTarget as HTMLInputElement).value)}
           placeholder={copy.customGreetingPlaceholder}
-          class="w-full rounded-xl border border-studio-border bg-studio-bg px-3 py-2 text-xs text-studio-ink placeholder:text-studio-subtle focus:border-accent-cyan focus:outline-none"
+          class="w-full rounded-[var(--studio-radius-control)] border border-studio-border bg-studio-bg px-3 py-2 text-xs text-studio-ink placeholder:text-studio-subtle focus:border-accent-cyan focus:outline-none"
         />
       </label>
     </div>
 
     <!-- 本地自定义立绘上传 -->
-    <div class="rounded-xl border border-studio-border-soft bg-studio-surface p-3">
+    <div class="rounded-[var(--studio-radius-inner)] border border-studio-border-soft bg-studio-surface p-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="min-w-0 flex-1">
           <div class="text-xs font-semibold text-studio-ink">{copy.customAvatarLabel}</div>
@@ -233,7 +233,7 @@ function handleFileChange(event: Event): void {
           <button
             type="button"
             onclick={() => fileInput?.click()}
-            class="inline-flex items-center gap-1.5 rounded-xl border border-studio-border bg-studio-bg px-3 py-1.5 text-xs font-medium text-studio-ink hover:bg-studio-elevated"
+            class="inline-flex items-center gap-1.5 rounded-full border border-studio-border bg-studio-bg px-3 py-1.5 text-xs font-medium text-studio-ink hover:bg-studio-elevated"
           >
             <ImagePlus class="h-3.5 w-3.5 text-accent-cyan" />
             <span>{copy.uploadButton}</span>
@@ -242,7 +242,7 @@ function handleFileChange(event: Event): void {
             <button
               type="button"
               onclick={() => mascotStore.setCustomAvatar(null)}
-              class="inline-flex items-center gap-1 rounded-xl border border-studio-border bg-studio-bg px-2.5 py-1.5 text-xs text-studio-muted hover:text-studio-ink"
+              class="inline-flex items-center gap-1 rounded-full border border-studio-border bg-studio-bg px-2.5 py-1.5 text-xs text-studio-muted hover:text-studio-ink"
             >
               <RotateCcw class="h-3.5 w-3.5" />
               <span>{copy.resetAvatarButton}</span>
@@ -260,7 +260,7 @@ function handleFileChange(event: Event): void {
       />
 
       {#if avatarErrorMessage}
-        <p class="mt-2 rounded-lg border border-accent-rose/40 bg-accent-rose/10 px-2.5 py-1.5 text-[11px] text-accent-rose">
+        <p class="mt-2 rounded-[var(--studio-radius-control)] border border-accent-rose/40 bg-accent-rose/10 px-2.5 py-1.5 text-[11px] text-accent-rose">
           {avatarErrorMessage}
         </p>
       {/if}
@@ -277,7 +277,7 @@ function handleFileChange(event: Event): void {
         slotName="mascot-customizer-size"
         accent="cyan"
         trackClass="gap-1.5 p-1"
-        itemClass="flex flex-col items-center justify-center rounded-lg px-3 py-2 text-center"
+        itemClass="flex flex-col items-center justify-center rounded-[var(--studio-radius-control)] px-3 py-2 text-center"
         onChange={(sz) => mascotStore.setSize(sz)}
       >
         {#snippet item({ item: entry, active })}
@@ -334,7 +334,7 @@ function handleFileChange(event: Event): void {
         </SettingRow>
 
         {#if mascotStore.desktopPetOpen}
-          <div class="rounded-xl border border-studio-border-soft bg-studio-surface px-3.5 py-2.5">
+          <div class="rounded-[var(--studio-radius-inner)] border border-studio-border-soft bg-studio-surface px-3.5 py-2.5">
             <div class="flex items-center justify-between text-xs">
               <span class="font-medium text-studio-ink">{copy.floatingOpacityLabel}</span>
               <span class="font-mono text-xs text-accent-cyan tabular-nums">{opacityPercent}%</span>
@@ -369,7 +369,7 @@ function handleFileChange(event: Event): void {
     <button
       type="button"
       onclick={() => mascotStore.resetDefaults()}
-      class="inline-flex items-center gap-1.5 rounded-xl border border-studio-border bg-studio-surface px-3 py-1.5 text-xs font-medium text-studio-muted hover:text-studio-ink"
+      class="inline-flex items-center gap-1.5 rounded-full border border-studio-border bg-studio-surface px-3 py-1.5 text-xs font-medium text-studio-muted hover:text-studio-ink"
     >
       <RotateCcw class="h-3.5 w-3.5" />
       <span>{copy.resetDefaultsButton}</span>
@@ -378,7 +378,7 @@ function handleFileChange(event: Event): void {
     <button
       type="button"
       onclick={() => mascotStore.closeCustomizer()}
-      class="rounded-xl bg-accent-amber px-4 py-1.5 text-xs font-semibold text-studio-on-accent transition-opacity hover:opacity-90"
+      class="rounded-full bg-accent-amber px-4 py-1.5 text-xs font-semibold text-studio-on-accent transition-opacity hover:opacity-90"
     >
       {copy.doneButton}
     </button>

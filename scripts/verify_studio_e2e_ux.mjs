@@ -363,12 +363,12 @@ async function waitFrames(cdp, count = 4) {
   })`);
 }
 
-async function setViewport(cdp, width, height, dpr) {
+async function setViewport(cdp, width, height, dpr, mobile = false) {
   await cdp.send('Emulation.setDeviceMetricsOverride', {
     width,
     height,
     deviceScaleFactor: dpr,
-    mobile: false,
+    mobile,
   });
   await waitFrames(cdp, 4);
 }
@@ -539,12 +539,13 @@ async function verifySegmentMidflightSlide(
   options,
   { slotName, fromId, toId, axis, screenshotName, scrollSelector = null, minMarginPx = 8 },
 ) {
-  const fromSel = `[data-liquid-segment-slot="${slotName}"] button[data-segment-id="${fromId}"]`;
-  const toSel = `[data-liquid-segment-slot="${slotName}"] button[data-segment-id="${toId}"]`;
-  const thumbSel = `[data-liquid-segment-slot="${slotName}"] .lg-seg-thumb`;
+  const trackSel = `[data-liquid-segment-slot="${slotName}"]`;
+  const fromSel = `${trackSel} button[data-segment-id="${fromId}"]`;
+  const toSel = `${trackSel} button[data-segment-id="${toId}"]`;
+  const thumbSel = `${trackSel} .lg-seg-thumb`;
 
   // 1. 先切回起点并彻底停稳
-  await realClick(cdp, fromSel, { waitMs: 460 });
+  await realClick(cdp, fromSel, { waitMs: 520 });
   if (scrollSelector) {
     await cdp.evaluate(`(() => {
       document.querySelector(${JSON.stringify(scrollSelector)})?.scrollIntoView({
@@ -557,9 +558,10 @@ async function verifySegmentMidflightSlide(
   }
 
   const setup = await cdp.evaluate(`(() => {
+    const track = document.querySelector(${JSON.stringify(trackSel)});
     const thumb = document.querySelector(${JSON.stringify(thumbSel)});
     const targetBtn = document.querySelector(${JSON.stringify(toSel)});
-    if (!thumb || !targetBtn) return null;
+    if (!track || !thumb || !targetBtn) return null;
     const tr = thumb.getBoundingClientRect();
     const br = targetBtn.getBoundingClientRect();
     return {
@@ -567,6 +569,7 @@ async function verifySegmentMidflightSlide(
       endCoord: ${axis === 'horizontal' ? 'br.left' : 'br.top'},
       clickX: Math.round(br.left + br.width * 0.5),
       clickY: Math.round(br.top + br.height * 0.5),
+      initialEngine: track.dataset.opticalEngine || '',
     };
   })()`);
   if (!setup) {
@@ -576,6 +579,63 @@ async function verifySegmentMidflightSlide(
   const lowBound = Math.min(setup.startCoord, setup.endCoord) + minMarginPx;
   const highBound = Math.max(setup.startCoord, setup.endCoord) - minMarginPx;
   const span = Math.abs(setup.endCoord - setup.startCoord);
+
+  // 在页面内挂轻薄 MutationObserver 全帧记录真实 WebGL2 遥测，避免截图回读阻塞导致漏采峰值帧
+  await cdp.evaluate(`(() => {
+    const track = document.querySelector(${JSON.stringify(trackSel)});
+    const thumb = document.querySelector(${JSON.stringify(thumbSel)});
+    if (!track || !thumb) return;
+    if (window.__mm3aMidflightObs) {
+      window.__mm3aMidflightObs.disconnect();
+    }
+    const frames = [];
+    const tStart = performance.now();
+    const recordFrame = () => {
+      const canvas = track.querySelector('canvas[data-liquid-droplet-canvas="1"]');
+      const navContainer = track.closest('nav');
+      let navHorizScrollbarH = 0;
+      let navOverflowXHidden = true;
+      if (navContainer) {
+        const navStyle = getComputedStyle(navContainer);
+        navOverflowXHidden = navStyle.overflowX === 'hidden' || navStyle.overflowX === 'clip';
+        const borderY =
+          (Number.parseFloat(navStyle.borderTopWidth) || 0) +
+          (Number.parseFloat(navStyle.borderBottomWidth) || 0);
+        navHorizScrollbarH = Math.max(
+          0,
+          Math.round(navContainer.offsetHeight - navContainer.clientHeight - borderY),
+        );
+      }
+      const r = thumb.getBoundingClientRect();
+      frames.push({
+        elapsedMs: Math.round(performance.now() - tStart),
+        coord: Math.round((${axis === 'horizontal' ? 'r.left' : 'r.top'}) * 100) / 100,
+        opticalEngine: track.dataset.opticalEngine || '',
+        glActive: track.dataset.glActive || '0',
+        dropletAlpha: Number(track.dataset.dropletAlpha || '0'),
+        scaleX: Number(track.dataset.dropletScaleX || '1'),
+        scaleY: Number(track.dataset.dropletScaleY || '1'),
+        dispersionGain: Number(track.dataset.dispersionGain || '0'),
+        jellyEnergy: Number(track.dataset.jellyEnergy || '0'),
+        glErrors: Number(canvas?.dataset.glErrors || '0'),
+        navHorizScrollbarH,
+        navOverflowXHidden,
+      });
+    };
+    const obs = new MutationObserver(recordFrame);
+    obs.observe(track, {
+      attributes: true,
+      attributeFilter: [
+        'data-gl-active',
+        'data-droplet-alpha',
+        'data-droplet-scale-x',
+        'data-droplet-scale-y',
+        'data-dispersion-gain',
+      ],
+    });
+    window.__mm3aMidflightObs = obs;
+    window.__mm3aMidflightFrames = frames;
+  })()`);
 
   // 2. 派发真实指针点击但不阻塞等待动画结束
   await cdp.send('Input.dispatchMouseEvent', {
@@ -603,21 +663,45 @@ async function verifySegmentMidflightSlide(
     clickCount: 1,
   });
 
-  // 3. 高频采样中段帧并在液滴掠过中间项时定格抓拍 2x Retina 实拍图
+  // 3. 高频采样中段帧并在 WebGL2 液滴掠过中间项时定格抓拍 Retina 实拍图
   const t0 = Date.now();
   const samples = [];
   let capturedShotPath = null;
-  while (Date.now() - t0 < 360) {
-    await delay(10);
+  while (Date.now() - t0 < 400) {
+    await delay(8);
     const snap = await cdp.evaluate(`(() => {
+      const track = document.querySelector(${JSON.stringify(trackSel)});
       const thumb = document.querySelector(${JSON.stringify(thumbSel)});
-      if (!thumb) return null;
+      if (!track || !thumb) return null;
+      const canvas = track.querySelector('canvas[data-liquid-droplet-canvas="1"]');
+      const navContainer = track.closest('nav');
+      let navHorizScrollbarH = 0;
+      let navOverflowXHidden = true;
+      if (navContainer) {
+        const navStyle = getComputedStyle(navContainer);
+        navOverflowXHidden = navStyle.overflowX === 'hidden' || navStyle.overflowX === 'clip';
+        const borderY =
+          (Number.parseFloat(navStyle.borderTopWidth) || 0) +
+          (Number.parseFloat(navStyle.borderBottomWidth) || 0);
+        navHorizScrollbarH = Math.max(
+          0,
+          Math.round(navContainer.offsetHeight - navContainer.clientHeight - borderY),
+        );
+      }
       const r = thumb.getBoundingClientRect();
       return {
         coord: Math.round((${axis === 'horizontal' ? 'r.left' : 'r.top'}) * 100) / 100,
         animating: thumb.dataset.animating === '1',
-        filterId: thumb.dataset.filterId || '',
-        mirrorOpacity: Number(thumb.dataset.mirrorOpacity || '0'),
+        opticalEngine: track.dataset.opticalEngine || '',
+        glActive: track.dataset.glActive || '0',
+        dropletAlpha: Number(track.dataset.dropletAlpha || '0'),
+        scaleX: Number(track.dataset.dropletScaleX || '1'),
+        scaleY: Number(track.dataset.dropletScaleY || '1'),
+        dispersionGain: Number(track.dataset.dispersionGain || '0'),
+        jellyEnergy: Number(track.dataset.jellyEnergy || '0'),
+        glErrors: Number(canvas?.dataset.glErrors || '0'),
+        navHorizScrollbarH,
+        navOverflowXHidden,
       };
     })()`);
     if (!snap) break;
@@ -632,41 +716,117 @@ async function verifySegmentMidflightSlide(
       isMidRange &&
       progress >= 0.14 &&
       progress <= 0.72 &&
-      snap.filterId === 'mm3a-lens-capsule-active' &&
-      snap.mirrorOpacity > 0.4
+      snap.opticalEngine === 'webgl2' &&
+      snap.glActive === '1' &&
+      snap.dropletAlpha > 0.5 &&
+      snap.dispersionGain > 0.5
     ) {
       capturedShotPath = await captureImmediateScreenshot(cdp, options, screenshotName);
     }
 
-    if (elapsedMs > 180 && !snap.animating && capturedShotPath) {
+    if (elapsedMs > 200 && !snap.animating && snap.glActive === '0' && capturedShotPath) {
       break;
     }
   }
 
-  // 等待弹簧完全停稳，保证后续测试与截图干净无残影
-  await delay(320);
+  // 等待 3-DOF 果冻弹簧完全停稳，核验静息 0% GPU 与零重影，并回收全帧遥测
+  await delay(520);
   await waitFrames(cdp, 3);
+  const { settled, observedFrames } = await cdp.evaluate(`(() => {
+    if (window.__mm3aMidflightObs) {
+      window.__mm3aMidflightObs.disconnect();
+      delete window.__mm3aMidflightObs;
+    }
+    const observedFrames = Array.isArray(window.__mm3aMidflightFrames)
+      ? window.__mm3aMidflightFrames
+      : [];
+    delete window.__mm3aMidflightFrames;
+    const track = document.querySelector(${JSON.stringify(trackSel)});
+    const canvas = track?.querySelector('canvas[data-liquid-droplet-canvas="1"]');
+    const navContainer = track?.closest('nav') ?? null;
+    let navHorizScrollbarH = 0;
+    let navOverflowXHidden = true;
+    if (navContainer) {
+      const navStyle = getComputedStyle(navContainer);
+      navOverflowXHidden = navStyle.overflowX === 'hidden' || navStyle.overflowX === 'clip';
+      const borderY =
+        (Number.parseFloat(navStyle.borderTopWidth) || 0) +
+        (Number.parseFloat(navStyle.borderBottomWidth) || 0);
+      navHorizScrollbarH = Math.max(
+        0,
+        Math.round(navContainer.offsetHeight - navContainer.clientHeight - borderY),
+      );
+    }
+    return {
+      observedFrames,
+      settled: {
+        opticalEngine: track?.dataset.opticalEngine || '',
+        glActive: track?.dataset.glActive || '0',
+        dropletAlpha: Number(track?.dataset.dropletAlpha || '0'),
+        glErrors: Number(canvas?.dataset.glErrors || '0'),
+        navHorizScrollbarH,
+        navOverflowXHidden,
+      },
+    };
+  })()`);
 
-  const midRefractSamples = samples.filter(
+  const allSamples = observedFrames.length > 0 ? observedFrames : samples;
+  const midRefractSamples = allSamples.filter(
     (s) =>
       s.coord > lowBound &&
       s.coord < highBound &&
-      s.filterId === 'mm3a-lens-capsule-active' &&
-      s.mirrorOpacity > 0.4,
+      s.opticalEngine === 'webgl2' &&
+      s.glActive === '1' &&
+      s.dropletAlpha > 0.5 &&
+      s.dispersionGain > 0.5,
   );
 
-  // 若因为极快机器首轮错过理想窗但仍有中段样本，至少补抓一次避免漏图
-  const maxMirrorOpacity = samples.reduce((acc, s) => Math.max(acc, s.mirrorOpacity), 0);
+  const activeSamples = allSamples.filter(
+    (s) => s.opticalEngine === 'webgl2' && s.glActive === '1',
+  );
+  const maxDropletAlpha = activeSamples.reduce((acc, s) => Math.max(acc, s.dropletAlpha), 0);
+  const maxDispersionGain = activeSamples.reduce((acc, s) => Math.max(acc, s.dispersionGain), 0);
+  const maxScaleX = activeSamples.reduce((acc, s) => Math.max(acc, s.scaleX), 1);
+  const maxScaleY = activeSamples.reduce((acc, s) => Math.max(acc, s.scaleY), 1);
+  const maxGlErrors = Math.max(
+    settled.glErrors,
+    allSamples.reduce((acc, s) => Math.max(acc, s.glErrors), 0),
+  );
+  const maxNavHorizScrollbarH = Math.max(
+    settled.navHorizScrollbarH ?? 0,
+    allSamples.reduce((acc, s) => Math.max(acc, s.navHorizScrollbarH ?? 0), 0),
+  );
+  const navOverflowXHidden =
+    (settled.navOverflowXHidden ?? true) && allSamples.every((s) => s.navOverflowXHidden !== false);
+  const scalePassed = axis === 'horizontal' ? maxScaleY > 1.12 : maxScaleX > 1.04;
+  const settledPassed =
+    settled.opticalEngine === 'webgl2' &&
+    settled.glActive === '0' &&
+    settled.dropletAlpha === 0 &&
+    maxGlErrors === 0;
+
   return {
     passed:
       midRefractSamples.length >= 1 &&
+      scalePassed &&
+      settledPassed &&
+      navOverflowXHidden &&
+      maxNavHorizScrollbarH === 0 &&
       (!options.saveScreenshots || !screenshotName || Boolean(capturedShotPath)),
     startCoord: Math.round(setup.startCoord * 100) / 100,
     endCoord: Math.round(setup.endCoord * 100) / 100,
     midCount: midRefractSamples.length,
     midCoords: midRefractSamples.slice(0, 4).map((s) => `${s.coord}@${s.elapsedMs}ms`),
-    maxMirrorOpacity: Math.round(maxMirrorOpacity * 100) / 100,
-    filterIds: Array.from(new Set(midRefractSamples.map((s) => s.filterId))),
+    opticalEngine: settled.opticalEngine || setup.initialEngine,
+    maxDropletAlpha: Math.round(maxDropletAlpha * 1000) / 1000,
+    maxDispersionGain: Math.round(maxDispersionGain * 1000) / 1000,
+    maxScaleX: Math.round(maxScaleX * 1000) / 1000,
+    maxScaleY: Math.round(maxScaleY * 1000) / 1000,
+    settledGlActive: settled.glActive,
+    settledDropletAlpha: settled.dropletAlpha,
+    glErrors: maxGlErrors,
+    maxNavHorizScrollbarH,
+    navOverflowXHidden,
     capturedShotPath,
   };
 }
@@ -687,7 +847,10 @@ async function measureMainPageGeometry(cdp) {
     const deviceCard = document.querySelector('[data-testid="studio-device-status"]');
     const main = document.querySelector('[data-testid="studio-main"]');
     const pageContainer = document.querySelector('[data-ui-primitive="page-container"]');
-    const navThumb = document.querySelector('[data-liquid-segment-slot="main-nav-rail"] .lg-seg-thumb');
+    const activeNavBtn = document.querySelector(
+      '[data-testid="studio-sidebar"] button[data-nav-id][data-active="1"]',
+    );
+    const navThumb = activeNavBtn?.closest('[data-liquid-segment-slot]')?.querySelector('.lg-seg-thumb');
     const heading = header ? header.querySelector('h2') : null;
     if (!header || !sidebar || !assistant || !deviceCard || !main) {
       throw new Error('缺少关键布局锚点元素');
@@ -699,14 +862,7 @@ async function measureMainPageGeometry(cdp) {
     const mr = main.getBoundingClientRect();
     const pcr = pageContainer ? pageContainer.getBoundingClientRect() : null;
     const thumbTransform = navThumb ? getComputedStyle(navThumb).transform : '';
-    let thumbTranslateY = null;
-    if (thumbTransform && thumbTransform !== 'none') {
-      const m = thumbTransform.match(/matrix(?:3d)?\\(([^)]+)\\)/);
-      if (m) {
-        const nums = m[1].split(',').map((s) => Number(s.trim()));
-        thumbTranslateY = nums.length === 16 ? nums[13] : nums[5];
-      }
-    }
+    const thumbTranslateY = navThumb ? round2(navThumb.getBoundingClientRect().top - sr.top) : null;
     return {
       heading: (heading?.textContent || '').trim(),
       theme: document.documentElement.dataset.theme || '',
@@ -904,7 +1060,10 @@ async function run() {
       browserPath,
       [
         '--headless=new',
-        '--disable-gpu',
+        '--use-gl=angle',
+        '--use-angle=swiftshader',
+        '--enable-unsafe-swiftshader',
+        '--ignore-gpu-blocklist',
         '--disable-dev-shm-usage',
         '--no-first-run',
         '--no-default-browser-check',
@@ -1057,21 +1216,21 @@ async function run() {
     await saveShot('01-console-dark-1220.png');
 
     const sidebarMidflight = await verifySegmentMidflightSlide(cdp, options, {
-      slotName: 'main-nav-rail',
+      slotName: 'main-nav-listen',
       fromId: 'console',
-      toId: 'settings',
+      toId: 'light_sleep',
       axis: 'vertical',
       screenshotName: '16-midflight-sidebar-vertical.png',
-      minMarginPx: 16,
+      minMarginPx: 12,
     });
     if (sidebarMidflight.capturedShotPath) {
       screenshots.push('16-midflight-sidebar-vertical.png');
     }
     record(
       'Main-1220',
-      'Sidebar vertical LiquidGlassSegment mid-flight slide & refraction (console -> settings)',
+      'Sidebar vertical LiquidGlassSegment mid-flight slide & WebGL2 refraction (console -> light_sleep)',
       sidebarMidflight.passed,
-      `startY=${sidebarMidflight.startCoord} -> mid=[${sidebarMidflight.midCoords.join(', ')}] -> endY=${sidebarMidflight.endCoord}, filter=${sidebarMidflight.filterIds.join('/')}, maxMirror=${sidebarMidflight.maxMirrorOpacity}`,
+      `startY=${sidebarMidflight.startCoord} -> mid=[${sidebarMidflight.midCoords.join(', ')}] -> endY=${sidebarMidflight.endCoord}, engine=${sidebarMidflight.opticalEngine}, alpha=${sidebarMidflight.maxDropletAlpha}, disp=${sidebarMidflight.maxDispersionGain}, scaleX=${sidebarMidflight.maxScaleX}, navBarH=${sidebarMidflight.maxNavHorizScrollbarH}px(overflowXHidden=${sidebarMidflight.navOverflowXHidden}), settled=${sidebarMidflight.settledGlActive}/${sidebarMidflight.settledDropletAlpha}, err=${sidebarMidflight.glErrors}`,
     );
     await realClick(cdp, 'button[data-nav-id="console"]', { waitMs: 260 });
     await scrollMainToTop(cdp);
@@ -1373,12 +1532,12 @@ async function run() {
     }
     record(
       'Settings-Glass',
-      'Horizontal LiquidGlassSegment mid-flight slide & refraction (subtle -> vivid)',
+      'Horizontal LiquidGlassSegment mid-flight slide & WebGL2 refraction (subtle -> vivid)',
       horizMidflight.passed,
-      `startX=${horizMidflight.startCoord} -> mid=[${horizMidflight.midCoords.join(', ')}] -> endX=${horizMidflight.endCoord}, filter=${horizMidflight.filterIds.join('/')}, maxMirror=${horizMidflight.maxMirrorOpacity}`,
+      `startX=${horizMidflight.startCoord} -> mid=[${horizMidflight.midCoords.join(', ')}] -> endX=${horizMidflight.endCoord}, engine=${horizMidflight.opticalEngine}, alpha=${horizMidflight.maxDropletAlpha}, disp=${horizMidflight.maxDispersionGain}, scaleY=${horizMidflight.maxScaleY}, settled=${horizMidflight.settledGlActive}/${horizMidflight.settledDropletAlpha}, err=${horizMidflight.glErrors}`,
     );
 
-    // 3.3 实时光学预览透镜胶囊真实 pointer 拖曳 + #mm3a-lens-loupe SVG 折射滤镜验证
+    // 3.3 实时光学预览透镜胶囊真实 pointer 拖曳 + WebGL2 5 通道色散引擎验证
     const loupeBefore = await cdp.evaluate(`(() => {
       const el = document.querySelector('[data-testid="glass-optical-loupe"]');
       if (!el) throw new Error('未找到 glass-optical-loupe');
@@ -1406,19 +1565,15 @@ async function run() {
 
     const loupeAfter = await cdp.evaluate(`(() => {
       const el = document.querySelector('[data-testid="glass-optical-loupe"]');
+      const glCanvas = document.querySelector('[data-testid="glass-optical-loupe-gl"]');
       const r = el.getBoundingClientRect();
-      const filterEl = document.querySelector('#mm3a-lens-loupe');
-      const feImage = filterEl ? filterEl.querySelector('feImage') : null;
-      const href = feImage ? feImage.getAttribute('href') || '' : '';
-      const mirrorLayer = el.querySelector('[style*="mm3a-lens-loupe"]');
-      const computedFilter = mirrorLayer ? getComputedStyle(mirrorLayer).filter : '';
       return {
         cx: r.left + r.width * 0.5,
         cy: r.top + r.height * 0.5,
         transform: el.style.transform,
-        hasSvgFilter: Boolean(filterEl),
-        hasDataUriMap: href.startsWith('data:image/png;base64,'),
-        mirrorUsesLoupeFilter: computedFilter.includes('mm3a-lens-loupe'),
+        opticalEngine: glCanvas ? glCanvas.dataset.opticalEngine || '' : '',
+        glReady: glCanvas ? glCanvas.dataset.glReady || '0' : '0',
+        glErrors: glCanvas ? glCanvas.dataset.glErrors || '' : '',
       };
     })()`);
 
@@ -1428,12 +1583,12 @@ async function run() {
     );
     record(
       'Settings-Glass',
-      'Optical loupe pointer drag updates transform & #mm3a-lens-loupe active',
+      'Optical loupe pointer drag updates transform & WebGL2 engine ready',
       loupeMoveDist >= 15 &&
-        loupeAfter.hasSvgFilter &&
-        loupeAfter.hasDataUriMap &&
-        loupeAfter.mirrorUsesLoupeFilter,
-      `delta=${Math.round(loupeMoveDist)}px, svgFilter=${loupeAfter.hasSvgFilter}, map=${loupeAfter.hasDataUriMap}, mirrorFilter=${loupeAfter.mirrorUsesLoupeFilter}`,
+        loupeAfter.opticalEngine === 'webgl2' &&
+        loupeAfter.glReady === '1' &&
+        loupeAfter.glErrors === '0',
+      `delta=${Math.round(loupeMoveDist)}px, engine=${loupeAfter.opticalEngine}, glReady=${loupeAfter.glReady}, glErrors=${loupeAfter.glErrors}`,
     );
 
     // 3.4 对 LiquidGlassSegment 派发按住拖动跨选项切换事件（从 vivid 拖向 balanced）
@@ -1470,26 +1625,49 @@ async function run() {
       `midDragActive=${segDragHook.draggingSegments}, committed=${intensityAfterDrag}`,
     );
 
-    // 3.5 followSystem 开关与主题切换（暗 -> 亮 sakura-sky #f5f7fd -> 暗）
-    const followSwitchSelector =
-      'button[role="switch"][aria-label*="跟随系统"], button[role="switch"][aria-label*="Follow System"]';
-    const followBefore = await cdp.evaluate(
-      `document.querySelector(${JSON.stringify(followSwitchSelector)})?.getAttribute('aria-checked')`,
-    );
-    await realClick(cdp, followSwitchSelector, { waitMs: 120 });
-    const followAfterToggle = await cdp.evaluate(
-      `document.querySelector(${JSON.stringify(followSwitchSelector)})?.getAttribute('aria-checked')`,
+    // 3.5 正交外观模式（浅色 / 深色 / 跟随系统）与主题家族独立切换校验
+    const appearanceSegmentSel = '[data-testid="appearance-mode-segment"]';
+    await realClick(cdp, `${appearanceSegmentSel} button[data-segment-id="system"]`, {
+      waitMs: 120,
+    });
+    await realClick(cdp, 'button[data-theme-card-id="starlight-monitor"]', { waitMs: 120 });
+    const systemKeptAfterThemeClick = await cdp.evaluate(
+      `document.querySelector('${appearanceSegmentSel} button[data-segment-id="system"]')?.getAttribute('aria-checked')`,
     );
     record(
       'Settings-Theme',
-      'followSystem switch toggles cleanly',
-      followBefore !== null && followAfterToggle !== null && followBefore !== followAfterToggle,
-      `${followBefore} -> ${followAfterToggle}`,
+      'Switching theme family preserves appearanceMode=system orthogonally',
+      systemKeptAfterThemeClick === 'true',
+      `systemAriaChecked=${systemKeptAfterThemeClick}`,
     );
-    // 测试完跟随系统后立即恢复锁定暗黑主题，避免系统浅色外观影响后续暗黑截图
+
+    await realClick(cdp, `${appearanceSegmentSel} button[data-segment-id="light"]`, {
+      waitMs: 140,
+    });
+    const starlightLightCheck = await cdp.evaluate(`(() => ({
+      theme: document.documentElement.dataset.theme,
+      scheme: document.documentElement.dataset.scheme,
+      bg: getComputedStyle(document.documentElement).getPropertyValue('--color-studio-bg').trim().toLowerCase(),
+    }))()`);
+    record(
+      'Settings-Theme',
+      'starlight-monitor supports dedicated light palette (#f1f4f9) orthogonally',
+      starlightLightCheck.theme === 'starlight-monitor' &&
+        starlightLightCheck.scheme === 'light' &&
+        starlightLightCheck.bg === '#f1f4f9',
+      JSON.stringify(starlightLightCheck),
+    );
+
+    // 恢复锁定深色 + starlight-monitor，确保后续暗黑截图稳定
+    await realClick(cdp, `${appearanceSegmentSel} button[data-segment-id="dark"]`, {
+      waitMs: 140,
+    });
     await realClick(cdp, 'button[data-theme-card-id="starlight-monitor"]', { waitMs: 140 });
 
-    // 3.6 交互 NotificationSettingsCard（切换开关 + 点击授权/测试通知）
+    // 3.6 交互 NotificationSettingsCard（切至「通用与系统」分区：切换开关 + 点击授权/测试通知）
+    await realClick(cdp, '[data-testid="settings-subnav"] button[data-segment-id="general"]', {
+      waitMs: 140,
+    });
     const notifyCardRes = await (async () => {
       const catSwitchSelector =
         'button[role="switch"][aria-label*="设备连接"], button[role="switch"][aria-label*="Device"]';
@@ -1571,7 +1749,10 @@ async function run() {
       `switch=${notifyCardRes.catBefore}->${notifyCardRes.catMid}, perm=${notifyCardRes.permBefore}->${notifyCardRes.permAfter}, feedback="${notifyCardRes.feedbackText.slice(0, 32)}"`,
     );
 
-    // 3.7 交互 AiSettingsCard（切换服务商预设 + 点击连通性测试）
+    // 3.7 交互 AiSettingsCard（切至「AI 助手」分区：切换服务商预设 + 点击连通性测试）
+    await realClick(cdp, '[data-testid="settings-subnav"] button[data-segment-id="ai"]', {
+      waitMs: 140,
+    });
     const aiCardRes = await (async () => {
       const ollamaClicked = await cdp.evaluate(`(() => {
         const buttons = Array.from(document.querySelectorAll('section button'));
@@ -1637,32 +1818,58 @@ async function run() {
       `ollama=${aiCardRes.ollamaClicked}, urlInput=${aiCardRes.hasUrlInput}, banner="${aiCardRes.testBanner.slice(0, 42)}"`,
     );
 
-    // 拍摄暗色设置页（确保处于暗色 starlight-monitor 并定位到玻璃材质光学实验室 + 主题区）
+    // 切回「外观与材质」拍摄暗色设置页（确保处于暗色 starlight-monitor 并定位到玻璃材质光学实验室 + 主题区）
+    await realClick(cdp, '[data-testid="settings-subnav"] button[data-segment-id="appearance"]', {
+      waitMs: 160,
+    });
     await cdp.evaluate(`(() => {
       const lab = document.querySelector('[data-testid="glass-optical-lab"]');
       lab?.scrollIntoView({ block: 'center', behavior: 'instant' });
     })()`);
     await waitFrames(cdp, 4);
-    const settingsDarkCheck = await cdp.evaluate('document.documentElement.dataset.theme');
+    const settingsDarkCheck = await cdp.evaluate(`(() => ({
+      theme: document.documentElement.dataset.theme,
+      scheme: document.documentElement.dataset.scheme,
+    }))()`);
     record(
       'Settings-Theme',
-      'Settings dark glass screenshot captured in starlight-monitor',
-      settingsDarkCheck === 'starlight-monitor',
-      `theme=${settingsDarkCheck}`,
+      'Settings dark glass screenshot captured in starlight-monitor dark',
+      settingsDarkCheck.theme === 'starlight-monitor' && settingsDarkCheck.scheme === 'dark',
+      JSON.stringify(settingsDarkCheck),
     );
     await saveShot('04-settings-glass-dark-1220.png');
 
-    // 切换亮色 sakura-sky 并校验 #f5f7fd，拍摄浅色设置页 & 浅色控制台
-    await realClick(cdp, 'button[data-theme-card-id="sakura-sky"]', { waitMs: 180 });
-    const lightCheck = await cdp.evaluate(`(() => ({
+    // 验证 sakura-sky 深色版（夜樱星岚 #0e0c14），再切换至浅色版（晴空樱白 #f2f2f7）拍摄浅色截图
+    await realClick(cdp, 'button[data-theme-card-id="sakura-sky"]', { waitMs: 160 });
+    const sakuraDarkCheck = await cdp.evaluate(`(() => ({
       theme: document.documentElement.dataset.theme,
+      scheme: document.documentElement.dataset.scheme,
       bg: getComputedStyle(document.documentElement).getPropertyValue('--color-studio-bg').trim().toLowerCase(),
     }))()`);
     record(
       'Settings-Theme',
-      'Switch to sakura-sky light theme (#f5f7fd)',
-      lightCheck.theme === 'sakura-sky' && lightCheck.bg === '#f5f7fd',
-      `theme=${lightCheck.theme}, bg=${lightCheck.bg}`,
+      'sakura-sky dark variant renders deep twilight ink (#0e0c14)',
+      sakuraDarkCheck.theme === 'sakura-sky' &&
+        sakuraDarkCheck.scheme === 'dark' &&
+        sakuraDarkCheck.bg === '#0e0c14',
+      JSON.stringify(sakuraDarkCheck),
+    );
+
+    await realClick(cdp, `${appearanceSegmentSel} button[data-segment-id="light"]`, {
+      waitMs: 180,
+    });
+    const lightCheck = await cdp.evaluate(`(() => ({
+      theme: document.documentElement.dataset.theme,
+      scheme: document.documentElement.dataset.scheme,
+      bg: getComputedStyle(document.documentElement).getPropertyValue('--color-studio-bg').trim().toLowerCase(),
+    }))()`);
+    record(
+      'Settings-Theme',
+      'Switch to sakura-sky light theme (#f2f2f7)',
+      lightCheck.theme === 'sakura-sky' &&
+        lightCheck.scheme === 'light' &&
+        lightCheck.bg === '#f2f2f7',
+      JSON.stringify(lightCheck),
     );
 
     await cdp.evaluate(`(() => {
@@ -1678,16 +1885,22 @@ async function run() {
 
     // 切回暗黑 starlight-monitor
     await realClick(cdp, 'button[data-nav-id="settings"]', { waitMs: 140 });
+    await realClick(cdp, `${appearanceSegmentSel} button[data-segment-id="dark"]`, {
+      waitMs: 160,
+    });
     await realClick(cdp, 'button[data-theme-card-id="starlight-monitor"]', { waitMs: 160 });
     const darkRestored = await cdp.evaluate(`(() => ({
       theme: document.documentElement.dataset.theme,
+      scheme: document.documentElement.dataset.scheme,
       bg: getComputedStyle(document.documentElement).getPropertyValue('--color-studio-bg').trim().toLowerCase(),
     }))()`);
     record(
       'Settings-Theme',
-      'Switch back to starlight-monitor dark theme (#090c13)',
-      darkRestored.theme === 'starlight-monitor' && darkRestored.bg === '#090c13',
-      `theme=${darkRestored.theme}, bg=${darkRestored.bg}`,
+      'Switch back to starlight-monitor dark theme (#0b0c10)',
+      darkRestored.theme === 'starlight-monitor' &&
+        darkRestored.scheme === 'dark' &&
+        darkRestored.bg === '#0b0c10',
+      JSON.stringify(darkRestored),
     );
 
     // =========================================================================
@@ -1736,9 +1949,35 @@ async function run() {
     await scrollMainToTop(cdp);
     await saveShot('06-lighting-vu-1220.png');
 
-    // 4.2 固件升级
+    // 4.2 固件升级（聚焦 3 步向导：轨道卡片 + 离线构建切换 + Step 3 安全确认清单）
     await realClick(cdp, 'button[data-nav-id="firmware"]', { waitMs: 180 });
     await scrollMainToTop(cdp);
+
+    const trackClicks = [];
+    for (const track of ['v2-lite', 'v2-full', 'v2-debug']) {
+      await cdp.evaluate(`(() => {
+        const cards = Array.from(document.querySelectorAll('[data-liquid-segment-slot="firmware-target-tracks"] button[role="radio"]'));
+        const hit = cards.find((b) => (b.textContent || '').toLowerCase().includes(${JSON.stringify(track)}));
+        hit?.click();
+      })()`);
+      await waitFrames(cdp, 3);
+      const selectedTrack = await cdp.evaluate(
+        `document.querySelector('[data-liquid-segment-slot="firmware-target-tracks"] button[aria-checked="true"]')?.textContent || ''`,
+      );
+      trackClicks.push(`${track}=>${selectedTrack.toLowerCase().includes(track) ? track : 'miss'}`);
+    }
+    await realClick(cdp, '[data-testid="firmware-source-mode"] button[data-segment-id="build"]', {
+      waitMs: 120,
+    });
+    const hasOfflineBuilder = await cdp.evaluate(
+      `Boolean(document.querySelector('[data-testid="firmware-offline-builder"]'))`,
+    );
+    await realClick(cdp, '[data-testid="firmware-source-mode"] button[data-segment-id="import"]', {
+      waitMs: 100,
+    });
+    await realClick(cdp, '[data-testid="firmware-wizard-stepper"] button[data-wizard-step="3"]', {
+      waitMs: 140,
+    });
     const fwSafetyInitial = await cdp.evaluate(`(() => {
       const boxes = Array.from(document.querySelectorAll('section input[type="checkbox"]')).filter(
         (cb) => {
@@ -1757,39 +1996,16 @@ async function run() {
       fwSafetyInitial.count === 5 && fwSafetyInitial.checkedCount === 0,
       `count=${fwSafetyInitial.count}, checked=${fwSafetyInitial.checkedCount}`,
     );
-
-    const trackClicks = [];
-    for (const track of ['v2-lite', 'v2-full', 'v2-debug']) {
-      await cdp.evaluate(`(() => {
-        const cards = Array.from(document.querySelectorAll('[data-liquid-segment-slot="firmware-target-tracks"] button[role="radio"]'));
-        const hit = cards.find((b) => (b.textContent || '').toLowerCase().includes(${JSON.stringify(track)}));
-        hit?.click();
-      })()`);
-      await waitFrames(cdp, 3);
-      const activeBuild = await cdp.evaluate(
-        `document.querySelector('[data-liquid-segment-slot="firmware-build-profiles"] button[data-active="1"]')?.dataset.segmentId || ''`,
-      );
-      trackClicks.push(`${track}=>${activeBuild}`);
-    }
-    const buildClicks = [];
-    for (const pid of ['v2-lite', 'v2-debug', 'v2-full']) {
-      await realClick(
-        cdp,
-        `[data-liquid-segment-slot="firmware-build-profiles"] button[data-segment-id="${pid}"]`,
-        { waitMs: 110 },
-      );
-      const activeBuild = await cdp.evaluate(
-        `document.querySelector('[data-liquid-segment-slot="firmware-build-profiles"] button[data-active="1"]')?.dataset.segmentId || ''`,
-      );
-      buildClicks.push(`${pid}=>${activeBuild}`);
-    }
     record(
       'Firmware',
-      'Track cards & offline build profile LiquidGlassSegment clicks',
+      '3-step wizard track cards & offline build mode toggle',
       trackClicks.join(',') === 'v2-lite=>v2-lite,v2-full=>v2-full,v2-debug=>v2-debug' &&
-        buildClicks.join(',') === 'v2-lite=>v2-lite,v2-debug=>v2-debug,v2-full=>v2-full',
-      `tracks=[${trackClicks.join(', ')}]; builds=[${buildClicks.join(', ')}]`,
+        hasOfflineBuilder,
+      `tracks=[${trackClicks.join(', ')}]; offlineBuilder=${hasOfflineBuilder}`,
     );
+    await realClick(cdp, '[data-testid="firmware-wizard-stepper"] button[data-wizard-step="1"]', {
+      waitMs: 100,
+    });
     await scrollMainToTop(cdp);
     await saveShot('07-firmware-1220.png');
 
@@ -1797,10 +2013,13 @@ async function run() {
     await realClick(cdp, 'button[data-nav-id="automation"]', { waitMs: 180 });
     await scrollMainToTop(cdp);
     const autoCheck = await cdp.evaluate(`(() => {
-      const mainText = document.querySelector('[data-testid="studio-main"]')?.textContent || '';
+      const activePage =
+        document.querySelector('[data-ui-primitive="page-container"]') ||
+        document.querySelector('[data-testid="studio-main"]');
+      const mainText = activePage?.textContent || '';
       const hasDuplicateTrayMinimize = mainText.includes('关闭窗口最小化到托盘');
       const hasDuplicateLaunchAtLogin = mainText.includes('开机自动启动');
-      const hotkeySwitches = Array.from(document.querySelectorAll('[data-testid="studio-main"] button[role="switch"]'));
+      const hotkeySwitches = Array.from(activePage?.querySelectorAll('button[role="switch"]') || []);
       return {
         hasDuplicateTrayMinimize,
         hasDuplicateLaunchAtLogin,
@@ -1808,12 +2027,10 @@ async function run() {
       };
     })()`);
 
-    // 点击一个快捷键触发按钮 + 切换一条快捷键开关再恢复 + 模拟前台进程匹配场景
+    // 点击一个快捷键触发按钮 + 模拟前台进程匹配场景 + 校验 CLI 默认折叠
     const autoInteract = await (async () => {
       const triggerBtnOk = await cdp.evaluate(`(() => {
-        const btn = Array.from(document.querySelectorAll('[data-testid="studio-main"] button')).find(
-          (b) => (b.textContent || '').includes('立即执行') || (b.textContent || '').includes('Trigger'),
-        );
+        const btn = document.querySelector('[data-testid="hotkey-trigger-btn"]');
         if (!btn) return false;
         btn.click();
         return true;
@@ -1821,7 +2038,10 @@ async function run() {
       await waitFrames(cdp, 3);
 
       await cdp.evaluate(`(() => {
-        const input = document.querySelector('[data-testid="studio-main"] input[type="text"]');
+        const activePage =
+          document.querySelector('[data-ui-primitive="page-container"]') ||
+          document.querySelector('[data-testid="studio-main"]');
+        const input = activePage?.querySelector('input[type="text"]');
         if (input) {
           input.value = 'foobar2000';
           input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -1829,9 +2049,7 @@ async function run() {
       })()`);
       await waitFrames(cdp, 2);
       const simOk = await cdp.evaluate(`(() => {
-        const btn = Array.from(document.querySelectorAll('[data-testid="studio-main"] button')).find(
-          (b) => (b.textContent || '').includes('模拟') || (b.textContent || '').includes('Simulate'),
-        );
+        const btn = document.querySelector('[data-testid="scene-test-btn"]');
         if (!btn || btn.disabled) return false;
         btn.click();
         return true;
@@ -1866,7 +2084,7 @@ async function run() {
         { waitMs: 100 },
       );
       const rowCount = await cdp.evaluate(
-        `document.querySelectorAll('[data-testid="studio-main"] tbody tr').length`,
+        `document.querySelectorAll('[data-ui-primitive="page-container"] tbody tr').length`,
       );
       busFilters.push(`${bus}:${rowCount}`);
     }
@@ -2163,6 +2381,173 @@ async function run() {
         : 'missing menu',
     );
     await saveShot('13-mascot-bubble-menu-260x280.png', { transparent: true });
+
+    // =========================================================================
+    // Suite 6.5: 移动端 390×844 底栏拖拉中段 WebGL2 折射与 1.4x 膨起实拍
+    // =========================================================================
+    await setViewport(cdp, 390, 844, 3, true);
+    await navigateAndReady(
+      cdp,
+      `${baseUrl}/?mm3a_platform=ios_mobile&theme=sakura-sky&locale=zh-CN`,
+      '[data-testid="mobile-shell"]',
+    );
+    await waitForSelector(
+      cdp,
+      '[data-liquid-segment-slot="mobile-bottom-dock"] button[data-segment-id="console"]',
+      10_000,
+    );
+    await waitFrames(cdp, 4);
+
+    const mobileDockBoxes = await cdp.evaluate(`(() => {
+      const track = document.querySelector('[data-liquid-segment-slot="mobile-bottom-dock"]');
+      const startBtn = track?.querySelector('button[data-segment-id="console"]');
+      const endBtn = track?.querySelector('button[data-segment-id="device_hub"]');
+      if (!track || !startBtn || !endBtn) return null;
+      const sr = startBtn.getBoundingClientRect();
+      const er = endBtn.getBoundingClientRect();
+      return {
+        startX: Math.round(sr.left + sr.width * 0.5),
+        startY: Math.round(sr.top + sr.height * 0.5),
+        endX: Math.round(er.left + er.width * 0.5),
+        endY: Math.round(er.top + er.height * 0.5),
+      };
+    })()`);
+    if (!mobileDockBoxes) {
+      throw new Error('未找到移动端底栏 mobile-bottom-dock 按钮');
+    }
+
+    await cdp.send('Input.dispatchMouseEvent', {
+      type: 'mouseMoved',
+      x: mobileDockBoxes.startX,
+      y: mobileDockBoxes.startY,
+      button: 'none',
+      buttons: 0,
+    });
+    await cdp.send('Input.dispatchMouseEvent', {
+      type: 'mousePressed',
+      x: mobileDockBoxes.startX,
+      y: mobileDockBoxes.startY,
+      button: 'left',
+      buttons: 1,
+      clickCount: 1,
+    });
+    // 按住蓄压使 3-DOF 果冻液滴先垂直膨起突破底栏边界，再平滑跨图标拖拉
+    await delay(90);
+
+    const mobileDragSamples = [];
+    let mobileDockMidShotPath = null;
+    const mobileDragSteps = 10;
+    for (let s = 1; s <= mobileDragSteps; s += 1) {
+      const t = s / mobileDragSteps;
+      const x = Math.round(
+        mobileDockBoxes.startX + (mobileDockBoxes.endX - mobileDockBoxes.startX) * t,
+      );
+      const y = Math.round(
+        mobileDockBoxes.startY + (mobileDockBoxes.endY - mobileDockBoxes.startY) * t,
+      );
+      await cdp.send('Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        x,
+        y,
+        button: 'left',
+        buttons: 1,
+      });
+      await delay(20);
+      const snap = await cdp.evaluate(`(() => {
+        const track = document.querySelector('[data-liquid-segment-slot="mobile-bottom-dock"]');
+        const canvas = track?.querySelector('canvas[data-liquid-droplet-canvas="1"]');
+        if (!track) return null;
+        return {
+          opticalEngine: track.dataset.opticalEngine || '',
+          glActive: track.dataset.glActive || '0',
+          dragging: track.dataset.dragging || '0',
+          dropletAlpha: Number(track.dataset.dropletAlpha || '0'),
+          scaleX: Number(track.dataset.dropletScaleX || '1'),
+          scaleY: Number(track.dataset.dropletScaleY || '1'),
+          dispersionGain: Number(track.dataset.dispersionGain || '0'),
+          jellyEnergy: Number(track.dataset.jellyEnergy || '0'),
+          glErrors: Number(canvas?.dataset.glErrors || '0'),
+        };
+      })()`);
+      if (snap) {
+        mobileDragSamples.push({ step: s, ...snap });
+        if (
+          !mobileDockMidShotPath &&
+          s >= 5 &&
+          snap.opticalEngine === 'webgl2' &&
+          snap.glActive === '1' &&
+          snap.dropletAlpha > 0.5 &&
+          snap.dispersionGain > 0.5
+        ) {
+          mobileDockMidShotPath = await captureImmediateScreenshot(
+            cdp,
+            options,
+            '17-midflight-mobile-dock-drag.png',
+          );
+          if (mobileDockMidShotPath) {
+            screenshots.push('17-midflight-mobile-dock-drag.png');
+          }
+        }
+      }
+    }
+
+    await cdp.send('Input.dispatchMouseEvent', {
+      type: 'mouseReleased',
+      x: mobileDockBoxes.endX,
+      y: mobileDockBoxes.endY,
+      button: 'left',
+      buttons: 0,
+      clickCount: 1,
+    });
+    await delay(560);
+    await waitFrames(cdp, 3);
+
+    const mobileDockSettled = await cdp.evaluate(`(() => {
+      const track = document.querySelector('[data-liquid-segment-slot="mobile-bottom-dock"]');
+      const canvas = track?.querySelector('canvas[data-liquid-droplet-canvas="1"]');
+      const activeBtn = track?.querySelector('button[data-active="1"]');
+      return {
+        opticalEngine: track?.dataset.opticalEngine || '',
+        glActive: track?.dataset.glActive || '0',
+        dropletAlpha: Number(track?.dataset.dropletAlpha || '0'),
+        glErrors: Number(canvas?.dataset.glErrors || '0'),
+        activeId: activeBtn?.dataset.segmentId || '',
+        docScrollWidth: document.documentElement.scrollWidth,
+        docClientWidth: document.documentElement.clientWidth,
+      };
+    })()`);
+
+    const mobileActiveSamples = mobileDragSamples.filter(
+      (s) =>
+        s.opticalEngine === 'webgl2' &&
+        s.glActive === '1' &&
+        s.dropletAlpha > 0.5 &&
+        s.dispersionGain > 0.5,
+    );
+    const mobileMaxScaleY = mobileDragSamples.reduce((acc, s) => Math.max(acc, s.scaleY), 1);
+    const mobileMaxDisp = mobileDragSamples.reduce((acc, s) => Math.max(acc, s.dispersionGain), 0);
+    const mobileMaxAlpha = mobileDragSamples.reduce((acc, s) => Math.max(acc, s.dropletAlpha), 0);
+    const mobileGlErrors = Math.max(
+      mobileDockSettled.glErrors,
+      mobileDragSamples.reduce((acc, s) => Math.max(acc, s.glErrors), 0),
+    );
+    const mobileDockPassed =
+      mobileActiveSamples.length >= 1 &&
+      mobileMaxScaleY >= 1.3 &&
+      mobileDockSettled.opticalEngine === 'webgl2' &&
+      mobileDockSettled.glActive === '0' &&
+      mobileDockSettled.dropletAlpha === 0 &&
+      mobileDockSettled.activeId === 'device_hub' &&
+      mobileDockSettled.docScrollWidth <= mobileDockSettled.docClientWidth &&
+      mobileGlErrors === 0 &&
+      (!options.saveScreenshots || Boolean(mobileDockMidShotPath));
+
+    record(
+      'Mobile-390x844',
+      'Mobile bottom dock drag mid-flight WebGL2 refraction & >=1.30x vertical swell',
+      mobileDockPassed,
+      `activeFrames=${mobileActiveSamples.length}, maxScaleY=${mobileMaxScaleY.toFixed(3)}, maxDisp=${mobileMaxDisp.toFixed(3)}, maxAlpha=${mobileMaxAlpha.toFixed(3)}, active=${mobileDockSettled.activeId}, settled=${mobileDockSettled.glActive}/${mobileDockSettled.dropletAlpha}, overflow=${mobileDockSettled.docScrollWidth}/${mobileDockSettled.docClientWidth}, err=${mobileGlErrors}`,
+    );
 
     // =========================================================================
     // Suite 7: 全局零报错门禁

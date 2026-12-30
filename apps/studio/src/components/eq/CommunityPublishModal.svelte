@@ -70,7 +70,7 @@ async function handleSubmit(): Promise<void> {
   {/snippet}
 
   {#if !deviceStore.communitySession.signedIn}
-    <div class="space-y-3 rounded-xl border border-studio-border-soft bg-studio-bg/80 p-4 text-center">
+    <div class="space-y-3 rounded-[var(--studio-radius-inner)] border border-studio-border-soft bg-studio-bg/80 p-4 text-center">
       <p class="text-xs text-studio-muted">{m.eq.community.publishSignInHint}</p>
       <button
         type="button"
@@ -78,7 +78,7 @@ async function handleSubmit(): Promise<void> {
           onOpenChange(false);
           onRequireSignIn?.();
         }}
-        class="inline-flex items-center gap-1.5 rounded-xl bg-accent-amber px-4 py-2 text-xs font-semibold text-studio-on-accent hover:opacity-92"
+        class="inline-flex items-center gap-1.5 rounded-full bg-accent-amber px-4 py-2 text-xs font-semibold text-studio-on-accent hover:opacity-92"
       >
         {m.eq.community.signInButton}
       </button>
@@ -103,7 +103,7 @@ async function handleSubmit(): Promise<void> {
         <div
           role="alert"
           data-testid="community-publish-8band-limit-banner"
-          class="flex items-start gap-2 rounded-lg border border-accent-rose/45 bg-accent-rose/10 px-2.5 py-2 text-[11px] text-studio-ink"
+          class="flex items-start gap-2 rounded-[var(--studio-radius-control)] border border-accent-rose/45 bg-accent-rose/10 px-2.5 py-2 text-[11px] text-studio-ink"
         >
           <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-rose" />
           <span>
@@ -115,7 +115,7 @@ async function handleSubmit(): Promise<void> {
         </div>
       {:else if hasOmittedInactiveSlots}
         <div
-          class="flex items-start gap-2 rounded-lg border border-accent-cyan/35 bg-accent-cyan/8 px-2.5 py-1.5 text-[11px] text-studio-muted"
+          class="flex items-start gap-2 rounded-[var(--studio-radius-control)] border border-accent-cyan/35 bg-accent-cyan/8 px-2.5 py-1.5 text-[11px] text-studio-muted"
         >
           <Info class="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-cyan" />
           <span>
@@ -133,7 +133,7 @@ async function handleSubmit(): Promise<void> {
           disabled={submitting}
           bind:value={title}
           placeholder={m.eq.community.publishTitlePlaceholder}
-          class="studio-focus-ring studio-disabled-input w-full rounded-xl border border-studio-border bg-studio-bg px-3 py-2 text-xs text-studio-ink placeholder:text-studio-subtle focus:border-accent-cyan/60 focus:outline-none"
+          class="studio-focus-ring studio-disabled-input w-full rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border)] bg-studio-bg px-3 py-2 text-xs text-studio-ink placeholder:text-studio-subtle focus:border-accent-cyan/60 focus:outline-none"
         />
       </div>
 
@@ -143,7 +143,7 @@ async function handleSubmit(): Promise<void> {
           disabled={submitting}
           bind:value={tag}
           placeholder={m.eq.community.publishTagPlaceholder}
-          class="studio-focus-ring studio-disabled-input w-full rounded-xl border border-studio-border bg-studio-bg px-3 py-2 text-xs text-studio-ink placeholder:text-studio-subtle focus:border-accent-cyan/60 focus:outline-none"
+          class="studio-focus-ring studio-disabled-input w-full rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border)] bg-studio-bg px-3 py-2 text-xs text-studio-ink placeholder:text-studio-subtle focus:border-accent-cyan/60 focus:outline-none"
         />
         {#if suggestedTags.length > 0}
           <div class="flex flex-wrap items-center gap-1">
@@ -151,10 +151,10 @@ async function handleSubmit(): Promise<void> {
               <button
                 type="button"
                 onclick={() => (tag = item.title)}
-                class={`rounded-md border px-2 py-0.5 text-[10.5px] transition-colors ${
+                class={`rounded-full border px-2.5 py-0.5 text-[10.5px] transition-colors ${
                   tag === item.title
                     ? 'border-accent-cyan/60 bg-accent-cyan/14 text-accent-cyan'
-                    : 'border-studio-border-soft bg-studio-surface text-studio-muted hover:text-studio-ink'
+                    : 'border-[var(--studio-card-border-soft)] bg-studio-surface text-studio-muted hover:text-studio-ink'
                 }`}
               >
                 {item.title}
@@ -170,7 +170,7 @@ async function handleSubmit(): Promise<void> {
           disabled={submitting}
           bind:value={summary}
           placeholder={m.eq.community.publishSummaryPlaceholder}
-          class="studio-focus-ring studio-disabled-input w-full rounded-xl border border-studio-border bg-studio-bg px-3 py-2 text-xs text-studio-ink placeholder:text-studio-subtle focus:border-accent-cyan/60 focus:outline-none"
+          class="studio-focus-ring studio-disabled-input w-full rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border)] bg-studio-bg px-3 py-2 text-xs text-studio-ink placeholder:text-studio-subtle focus:border-accent-cyan/60 focus:outline-none"
         ></textarea>
       </div>
 
@@ -178,7 +178,7 @@ async function handleSubmit(): Promise<void> {
         <button
           type="submit"
           disabled={submitting || !title.trim() || exceedsCommunityLimit}
-          class="studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-xl border border-transparent bg-accent-cyan px-4 py-2 text-xs font-semibold text-studio-on-accent hover:opacity-92"
+          class="studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-full border border-transparent bg-accent-cyan px-4 py-2 text-xs font-semibold text-studio-on-accent hover:opacity-92"
         >
           <Send class="h-3.5 w-3.5" />
           <span>{m.eq.community.publishSubmitButton}</span>

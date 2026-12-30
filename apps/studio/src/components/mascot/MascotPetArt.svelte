@@ -23,6 +23,7 @@ interface Props {
   gazeY: number;
   dragTiltDeg: number;
   reducedMotion: boolean;
+  paused?: boolean;
   isNightSleep?: boolean;
   ariaLabel: string;
 }
@@ -41,6 +42,7 @@ let {
   gazeY,
   dragTiltDeg,
   reducedMotion,
+  paused = false,
   isNightSleep = false,
   ariaLabel,
 }: Props = $props();
@@ -53,8 +55,9 @@ let clampedVu = $derived(audioReactive ? Math.max(0, Math.min(1, vuLevel)) : 0);
 let activeLed = $derived(ledColorHex || p.defaultLedHex);
 let gx = $derived(clampGazeOffset(gazeX, 2.2));
 let gy = $derived(clampGazeOffset(gazeY, 1.5));
+let motionDisabled = $derived(reducedMotion || paused);
 let clampedTilt = $derived(
-  reducedMotion ? 0 : Math.max(-10, Math.min(10, Number.isFinite(dragTiltDeg) ? dragTiltDeg : 0)),
+  motionDisabled ? 0 : Math.max(-10, Math.min(10, Number.isFinite(dragTiltDeg) ? dragTiltDeg : 0)),
 );
 
 let isWalk = $derived(pose === 'walk');
@@ -83,7 +86,7 @@ let landTimer: ReturnType<typeof setTimeout> | null = null;
 
 $effect(() => {
   const draggingNow = isDrag;
-  if (prevWasDrag && !draggingNow && !reducedMotion) {
+  if (prevWasDrag && !draggingNow && !motionDisabled) {
     justLanded = true;
     if (landTimer) clearTimeout(landTimer);
     landTimer = setTimeout(() => {
@@ -103,9 +106,6 @@ $effect(() => {
 let spriteStageStyle = $derived(
   `transform: rotate(${clampedTilt.toFixed(2)}deg) scaleX(${flipScaleX});`,
 );
-let spriteDockOffsetClass = $derived(
-  isDockTop ? 'translate-y-[6%] scale-[1.03]' : isDockSide ? 'translate-x-[6%] scale-[1.02]' : '',
-);
 </script>
 
 {#if isMiaSprite}
@@ -115,12 +115,15 @@ let spriteDockOffsetClass = $derived(
     data-mascot-renderer="webp"
     data-mascot-pose={pose}
   >
-    <!-- 脚底柔光投影与音频电平脉动光环（贴边探头时隐藏，拎起时淡化收缩） -->
+    <!-- 脚底柔光投影与音频电平脉动光环（贴边探头时隐藏，拎起时仅走合成层 transform/opacity 收缩） -->
     {#if !isDockTop && !isDockSide}
       <div
         aria-hidden="true"
-        class="pointer-events-none absolute bottom-1 left-1/2 -translate-x-1/2 rounded-full transition-[width,height,opacity] duration-200"
-        style={`width: ${isDrag ? '54%' : '76%'}; height: ${isDrag ? '11px' : '16px'}; background: radial-gradient(ellipse at center, ${activeLed}${isOverdrive ? '80' : '4c'} 0%, ${aura.ringSecondary}22 60%, transparent 100%); opacity: ${isDrag ? 0.36 : Math.min(1, 0.72 + clampedVu * 0.28)}; filter: blur(2px);`}
+        class={[
+          'pointer-events-none absolute inset-x-[12%] bottom-1 h-4 origin-center rounded-full transition-[transform,opacity] duration-200',
+          isDrag ? 'scale-x-[0.72] scale-y-[0.7]' : 'scale-100',
+        ]}
+        style={`background: radial-gradient(ellipse at center, ${activeLed}${isOverdrive ? '80' : '4c'} 0%, ${aura.ringSecondary}22 60%, transparent 100%); opacity: ${isDrag ? 0.36 : Math.min(1, 0.72 + clampedVu * 0.28)}; filter: blur(2px);`}
       ></div>
     {/if}
 
@@ -158,20 +161,20 @@ let spriteDockOffsetClass = $derived(
       class="relative h-full w-full origin-center transition-transform duration-150 ease-out will-change-transform"
       style={spriteStageStyle}
     >
-      <!-- 2.5D 姿态物理动效层（呼吸 / 步频弹跳 / 听歌律动 / 拖拽摇摆 / 贴边探头 / 落地果冻回弹） -->
+      <!-- 2.5D 姿态物理动效层（呼吸 / 步频弹跳 / 听歌律动 / 拖拽摇摆 / 贴边探头 / 落地果冻回弹；隐藏休眠时彻底冻结） -->
       <div
         class={[
           'pet-sprite-motion relative flex h-full w-full items-end justify-center will-change-transform',
-          !reducedMotion && isWalk && 'pet-sprite-walk',
-          !reducedMotion && isGroove && 'pet-sprite-groove',
-          !reducedMotion && isDrag && 'pet-sprite-drag',
-          !reducedMotion &&
+          !motionDisabled && isWalk && 'pet-sprite-walk',
+          !motionDisabled && isGroove && 'pet-sprite-groove',
+          !motionDisabled && isDrag && 'pet-sprite-drag',
+          !motionDisabled &&
             (pose === 'idle' || isWave || isGuard || isShush || isSitSleep) &&
             'pet-sprite-breathe',
-          !reducedMotion && isDockTop && 'pet-sprite-dock-top',
-          !reducedMotion && isDockSide && 'pet-sprite-dock-side',
-          !reducedMotion && isHappy && 'pet-sprite-happy',
-          !reducedMotion && justLanded && 'pet-sprite-land',
+          !motionDisabled && isDockTop && 'pet-sprite-dock-top',
+          !motionDisabled && isDockSide && 'pet-sprite-dock-side',
+          !motionDisabled && isHappy && 'pet-sprite-happy',
+          !motionDisabled && justLanded && 'pet-sprite-land',
         ]}
       >
         <img
@@ -179,8 +182,8 @@ let spriteDockOffsetClass = $derived(
           alt={ariaLabel}
           draggable="false"
           decoding="async"
-          class={`pointer-events-none h-full w-full object-contain object-bottom transition-transform duration-150 ${spriteDockOffsetClass}`}
-          style={`filter: drop-shadow(0 5px 11px rgba(8, 13, 28, 0.34)) drop-shadow(0 0 ${Math.round(4 + clampedVu * 10)}px ${activeLed}${clampedVu > 0.08 || isOverdrive ? '55' : '22'});`}
+          class="pointer-events-none h-full w-full object-contain object-bottom"
+          style="filter: drop-shadow(0 4px 10px rgba(8, 13, 28, 0.32));"
         />
       </div>
     </div>
@@ -302,13 +305,13 @@ let spriteDockOffsetClass = $derived(
     <g
       class={[
         'pet-root',
-        !reducedMotion && isWalk && 'pet-walk-bob',
-        !reducedMotion && isGroove && 'pet-groove-bob',
-        !reducedMotion && isDrag && 'pet-drag-sway',
-        !reducedMotion && (pose === 'idle' || isWave || isGuard || isShush) && 'pet-idle-breathe',
-        !reducedMotion && isDockTop && 'pet-dock-peek',
-        !reducedMotion && isDockSide && 'pet-dock-side-peek',
-        !reducedMotion && isHappy && 'pet-happy-bounce',
+        !motionDisabled && isWalk && 'pet-walk-bob',
+        !motionDisabled && isGroove && 'pet-groove-bob',
+        !motionDisabled && isDrag && 'pet-drag-sway',
+        !motionDisabled && (pose === 'idle' || isWave || isGuard || isShush) && 'pet-idle-breathe',
+        !motionDisabled && isDockTop && 'pet-dock-peek',
+        !motionDisabled && isDockSide && 'pet-dock-side-peek',
+        !motionDisabled && isHappy && 'pet-happy-bounce',
       ]}
     >
       {#if isDockTop}
@@ -924,10 +927,14 @@ let spriteDockOffsetClass = $derived(
   }
 
   .pet-sprite-dock-top {
+    /* 锚定在前臂搭沿基线（y=365/420≈86.9%），呼吸微探时双手始终紧贴悬浮窗顶沿不悬空 */
+    transform-origin: 50% 87%;
     animation: pet-dock-peek 3.2s ease-in-out infinite;
   }
 
   .pet-sprite-dock-side {
+    /* 锚定在垂直贴墙切线与扶窗双手交点（x=334/420≈79.5%, y≈48%），镜像翻转后自动对称锚定 */
+    transform-origin: 79.5% 48%;
     animation: pet-dock-side 3.2s ease-in-out infinite;
   }
 
@@ -961,10 +968,12 @@ let spriteDockOffsetClass = $derived(
   }
 
   .pet-dock-peek {
+    transform-origin: 100px 180px;
     animation: pet-dock-peek 3.2s ease-in-out infinite;
   }
 
   .pet-dock-side-peek {
+    transform-origin: 136px 132px;
     animation: pet-dock-side 3.2s ease-in-out infinite;
   }
 
@@ -1079,20 +1088,20 @@ let spriteDockOffsetClass = $derived(
   @keyframes pet-dock-peek {
     0%,
     100% {
-      transform: translateY(0px);
+      transform: scaleY(1) rotate(0deg);
     }
     50% {
-      transform: translateY(-3px);
+      transform: scaleY(1.018) rotate(-0.7deg);
     }
   }
 
   @keyframes pet-dock-side {
     0%,
     100% {
-      transform: translateX(0px);
+      transform: rotate(0deg) scaleY(1);
     }
     50% {
-      transform: translateX(2.5px);
+      transform: rotate(-0.9deg) scaleY(1.014);
     }
   }
 
@@ -1258,35 +1267,35 @@ let spriteDockOffsetClass = $derived(
     }
   }
 
-  @media (prefers-reduced-motion: reduce) {
-    .pet-sprite-breathe,
-    .pet-sprite-walk,
-    .pet-sprite-groove,
-    .pet-sprite-drag,
-    .pet-sprite-dock-top,
-    .pet-sprite-dock-side,
-    .pet-sprite-happy,
-    .pet-sprite-land,
-    .pet-idle-breathe,
-    .pet-walk-bob,
-    .pet-groove-bob,
-    .pet-drag-sway,
-    .pet-dock-peek,
-    .pet-dock-side-peek,
-    .pet-happy-bounce,
-    .twintail-sway,
-    .twintail-walk,
-    .pet-eye-blink,
-    .leg-walk-left,
-    .leg-walk-right,
-    .leg-dangle-left,
-    .leg-dangle-right,
-    .leg-sit-left,
-    .leg-sit-right,
-    .arm-walk-left,
-    .arm-walk-right,
-    .arm-wave {
-      animation: none;
-    }
+  :global(:root[data-motion-style='minimal']) :is(
+      .pet-sprite-breathe,
+      .pet-sprite-walk,
+      .pet-sprite-groove,
+      .pet-sprite-drag,
+      .pet-sprite-dock-top,
+      .pet-sprite-dock-side,
+      .pet-sprite-happy,
+      .pet-sprite-land,
+      .pet-idle-breathe,
+      .pet-walk-bob,
+      .pet-groove-bob,
+      .pet-drag-sway,
+      .pet-dock-peek,
+      .pet-dock-side-peek,
+      .pet-happy-bounce,
+      .twintail-sway,
+      .twintail-walk,
+      .pet-eye-blink,
+      .leg-walk-left,
+      .leg-walk-right,
+      .leg-dangle-left,
+      .leg-dangle-right,
+      .leg-sit-left,
+      .leg-sit-right,
+      .arm-walk-left,
+      .arm-walk-right,
+      .arm-wave
+    ) {
+    animation: none;
   }
 </style>

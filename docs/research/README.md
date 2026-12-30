@@ -17,19 +17,20 @@
 
 需要查某类底层事实时，直接按主题打开对应文件：
 
-| 编号 | 文件                                                                                                 | 涵盖的核心证据与关键词                                                                                                 |
-| :--: | ---------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-|  01  | [01-mm3a-switch-firmware-analysis.md](reports/01-mm3a-switch-firmware-analysis.md)                   | `mm3a-switch v1.1.0` 二进制补丁拆解、代码洞 `M1..M5`、HID `0x2D` / GAIA F23 / USB Mode `19→6`                          |
-|  02  | [02-hid-protocol-and-clients-survey.md](reports/02-hid-protocol-and-clients-survey.md)               | `MM3AControl`、`moondrop-mm3a-tuner`、`mm3a-ctl` 三方客户端对比、HID `0x4B` 协议勘误与踩坑                             |
-|  03  | [03-official-firmware-and-hardware-intel.md](reports/03-official-firmware-and-hardware-intel.md)     | 官方目录 API、`1.2.2` 高通误标陷阱（E-10）、`1.2.3/1.2.4/1.2.5` `.fot` 结构与 BOM 线索                                 |
-|  04  | [04-firmware-hid-uac-gaia-re.md](reports/04-firmware-hid-uac-gaia-re.md)                             | `1.2.5/XCOD` 反汇编：HID `0x4B` 分发表、13 字节 UAC1 Feature Unit `ID=2` 恢复、BLE GAIA `<= 20 B` 截断                 |
-|  05  | [05-firmware-audio-dsp-acm8625s-re.md](reports/05-firmware-audio-dsp-acm8625s-re.md)                 | 双 `ACM8625S`（`0x58` 右主 / `0x5C` 左副）I2C 初始化、2.5 kHz 二分频防烧单元证明、L/R 互换与 `PRE_GAIN` `1/60 dB`      |
-|  06  | [06-firmware-3way-diff-sleep-power-usb-dfu.md](reports/06-firmware-3way-diff-sleep-power-usb-dfu.md) | `1.2.3` vs `1.2.4` vs `1.2.5` 三方全量对比、自动休眠定时器、OTA `90 8B FF` 蓝灯死机根因、单 Bank `XCOD` 与有线刷机风险 |
-|  07  | [07-official-apk-hub-xres-analysis.md](reports/07-official-apk-hub-xres-analysis.md)                 | MOONDROP Hub v1.11.2 Web 前端、MOONDROP Link 2.0 APK（GAIA/OTA/蓝牙编码）、`XRES.bin` 提示音资源                       |
-|  08  | [08-fcc-hardware-teardown-verification.md](reports/08-fcc-hardware-teardown-verification.md)         | FCC `2AY45-MD-SP-007` 内外部拆解图与手册核实：`BT8961B`、双 `ACM8625S`、Z-DIN4 无源副箱线、`CON3`（`G/SDA/SCL`）       |
-|  09  | [09-offline-unicorn-verification.md](reports/09-offline-unicorn-verification.md)                     | 离线 Unicorn RV32IMC + Capstone 5 项自动化仿真证明记录                                                                 |
-|  10  | [10-hifi4-dsp-and-extended-features-re.md](reports/10-hifi4-dsp-and-extended-features-re.md)         | `hifi4_sram.bin`（108 KB）DSP 能力边界、VU 遥测、WS2812B 24-bit RGB、60/80 ms 游戏低延迟、LDAC/多点连接                |
-|  11  | [11-unified-firmware-v2-blueprint.md](reports/11-unified-firmware-v2-blueprint.md)                   | 统一自定义固件 `v2-lite` / `v2-full` / `v2-debug` 完整洞位（`R0/R1/C1..C8`）、NVRAM `v2_cfg_t` 与模块设计蓝图          |
+| 编号 | 文件                                                                                                   | 涵盖的核心证据与关键词                                                                                                                              |
+| :--: | ------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+|  01  | [01-mm3a-switch-firmware-analysis.md](reports/01-mm3a-switch-firmware-analysis.md)                     | `mm3a-switch v1.1.0` 二进制补丁拆解、代码洞 `M1..M5`、HID `0x2D` / GAIA F23 / USB Mode `19→6`                                                       |
+|  02  | [02-hid-protocol-and-clients-survey.md](reports/02-hid-protocol-and-clients-survey.md)                 | `MM3AControl`、`moondrop-mm3a-tuner`、`mm3a-ctl` 三方客户端对比、HID `0x4B` 协议勘误与踩坑                                                          |
+|  03  | [03-official-firmware-and-hardware-intel.md](reports/03-official-firmware-and-hardware-intel.md)       | 官方目录 API、`1.2.2` 高通误标陷阱（E-10）、`1.2.3/1.2.4/1.2.5` `.fot` 结构与 BOM 线索                                                              |
+|  04  | [04-firmware-hid-uac-gaia-re.md](reports/04-firmware-hid-uac-gaia-re.md)                               | `1.2.5/XCOD` 反汇编：HID `0x4B` 分发表、13 字节 UAC1 Feature Unit `ID=2` 恢复、BLE GAIA `<= 20 B` 截断                                              |
+|  05  | [05-firmware-audio-dsp-acm8625s-re.md](reports/05-firmware-audio-dsp-acm8625s-re.md)                   | 双 `ACM8625S`（`0x58` 右主 / `0x5C` 左副）I2C 初始化、2.5 kHz 二分频防烧单元证明、L/R 互换与 `PRE_GAIN` `1/60 dB`                                   |
+|  06  | [06-firmware-3way-diff-sleep-power-usb-dfu.md](reports/06-firmware-3way-diff-sleep-power-usb-dfu.md)   | `1.2.3` vs `1.2.4` vs `1.2.5` 三方全量对比、自动休眠定时器、OTA `90 8B FF` 蓝灯死机根因、单 Bank `XCOD` 与有线刷机风险                              |
+|  07  | [07-official-apk-hub-xres-analysis.md](reports/07-official-apk-hub-xres-analysis.md)                   | MOONDROP Hub v1.11.2 Web 前端、MOONDROP Link 2.0 APK（GAIA/OTA/蓝牙编码）、`XRES.bin` 提示音资源                                                    |
+|  08  | [08-fcc-hardware-teardown-verification.md](reports/08-fcc-hardware-teardown-verification.md)           | FCC `2AY45-MD-SP-007` 内外部拆解图与手册核实：`BT8961B`、双 `ACM8625S`、Z-DIN4 无源副箱线、`CON3`（`G/SDA/SCL`）                                    |
+|  09  | [09-offline-unicorn-verification.md](reports/09-offline-unicorn-verification.md)                       | 离线 Unicorn RV32IMC + Capstone 5 项自动化仿真证明记录                                                                                              |
+|  10  | [10-hifi4-dsp-and-extended-features-re.md](reports/10-hifi4-dsp-and-extended-features-re.md)           | `hifi4_sram.bin`（108 KB）DSP 能力边界、VU 遥测、WS2812B 24-bit RGB、60/80 ms 游戏低延迟、LDAC/多点连接                                             |
+| 10-B | [10-bt8961b-reset-poweron-and-bt-latency-re.md](reports/10-bt8961b-reset-poweron-and-bt-latency-re.md) | `WDTCON` 全表、`"bts"` 抢占喂狗、RAM `sw_reset_kick(4)`、`power_on_check_do` 关机门禁、`xcfg_cb`、真 `0x2B/0x2C` 蓝牙低延迟与 `1.2.6+` 锚点重验清单 |
+|  11  | [11-unified-firmware-v2-blueprint.md](reports/11-unified-firmware-v2-blueprint.md)                     | 统一自定义固件 `v2-lite` / `v2-full` / `v2-debug` 完整洞位（`R0/R1/C1..C8`）、NVRAM `v2_cfg_t` 与模块设计蓝图                                       |
 
 ## 三、中文导读（`guides/`）
 

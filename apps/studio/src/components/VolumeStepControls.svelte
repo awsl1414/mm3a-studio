@@ -73,7 +73,7 @@ let gridColsClass = $derived(
       disabled={!deviceStore.canControlMasterVolume || isStepAtBoundary(delta)}
       onclick={() => void deviceStore.stepMasterVolume(delta)}
       aria-label={ariaLabelForDelta(delta)}
-      class={`studio-btn-glass studio-focus-ring studio-disabled-surface inline-flex items-center justify-center rounded-lg border border-studio-border bg-studio-surface font-mono font-semibold text-studio-ink tabular-nums hover:border-studio-muted/45 hover:bg-studio-elevated ${
+      class={`studio-btn-glass studio-focus-ring studio-disabled-surface inline-flex items-center justify-center rounded-full border border-[var(--studio-card-border)] bg-studio-surface font-mono font-semibold text-studio-ink tabular-nums hover:border-studio-muted/45 hover:bg-studio-elevated ${
         compact ? 'py-1 text-[11px]' : touchFriendly ? 'min-h-12 py-2 text-xs' : 'min-h-8 py-1.5 text-xs'
       }`}
     >
@@ -88,12 +88,12 @@ let gridColsClass = $derived(
       onclick={() => void deviceStore.toggleMute()}
       aria-label={m.common.volumeSteps.muteToggleAriaLabel}
       aria-pressed={deviceStore.snapshot.muted}
-      class={`studio-btn-glass studio-focus-ring studio-disabled-surface inline-flex items-center justify-center rounded-lg border ${
+      class={`studio-btn-glass studio-focus-ring studio-disabled-surface inline-flex items-center justify-center rounded-full border ${
         compact ? 'py-1' : touchFriendly ? 'min-h-12 py-2' : 'min-h-8 py-1.5'
       } ${
         deviceStore.snapshot.muted && deviceStore.canControlMasterVolume
           ? 'border-accent-rose/60 bg-accent-rose/15 text-accent-rose'
-          : 'border-studio-border bg-studio-surface text-studio-muted hover:border-studio-muted/45 hover:bg-studio-elevated hover:text-studio-ink'
+          : 'border-[var(--studio-card-border)] bg-studio-surface text-studio-muted hover:border-studio-muted/45 hover:bg-studio-elevated hover:text-studio-ink'
       }`}
     >
       {#if deviceStore.snapshot.muted}
@@ -110,7 +110,7 @@ let gridColsClass = $derived(
       disabled={!deviceStore.canControlMasterVolume || isStepAtBoundary(delta)}
       onclick={() => void deviceStore.stepMasterVolume(delta)}
       aria-label={ariaLabelForDelta(delta)}
-      class={`studio-btn-glass studio-focus-ring studio-disabled-surface inline-flex items-center justify-center rounded-lg border border-studio-border bg-studio-surface font-mono font-semibold text-studio-ink tabular-nums hover:border-studio-muted/45 hover:bg-studio-elevated ${
+      class={`studio-btn-glass studio-focus-ring studio-disabled-surface inline-flex items-center justify-center rounded-full border border-[var(--studio-card-border)] bg-studio-surface font-mono font-semibold text-studio-ink tabular-nums hover:border-studio-muted/45 hover:bg-studio-elevated ${
         compact ? 'py-1 text-[11px]' : touchFriendly ? 'min-h-12 py-2 text-xs' : 'min-h-8 py-1.5 text-xs'
       }`}
     >

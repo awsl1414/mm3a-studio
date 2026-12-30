@@ -1,4 +1,7 @@
 export { default as AppModal } from './AppModal.svelte';
+export { default as DisclosureSection } from './DisclosureSection.svelte';
+export { default as InfoTip } from './InfoTip.svelte';
+export { default as KeepAliveViewPanel } from './KeepAliveViewPanel.svelte';
 export { default as KeyValueRow } from './KeyValueRow.svelte';
 export { default as LiquidCardSelector } from './LiquidCardSelector.svelte';
 export { default as LiquidGlassSegment } from './LiquidGlassSegment.svelte';

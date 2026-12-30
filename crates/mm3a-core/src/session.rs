@@ -2,8 +2,13 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use mm3a_protocol::constants::{HID_OP_READ, HID_REPORT_ID, HID_REPORT_LEN, HID_STALE_DRAIN_LIMIT};
+use mm3a_protocol::constants::{
+    GAIA_OP_CODE_MASK, GAIA_OP_ERROR_BIT, GAIA_PDU_HEADER_LEN, HID_OP_READ, HID_OP_WRITE,
+    HID_REPORT_ID, HID_REPORT_LEN, HID_STALE_DRAIN_LIMIT,
+};
+use mm3a_protocol::{GaiaFeature, gaia_ops};
 use mm3a_transport::{
     ActivationFence, BleTransport, HidTransport, IdentityRejection, TransportError,
 };
@@ -14,6 +19,8 @@ use crate::error::CoreError;
 
 /// 单次 HID 读默认超时（ms）。
 pub const DEFAULT_HID_READ_TIMEOUT_MS: u64 = 250;
+/// 触发双片 `ACM8625S` I2C 重初始化（1,845 对寄存器写入）的 BLE GAIA 指令专用超时（ms）。
+pub const DEFAULT_BLE_I2C_REINIT_TIMEOUT_MS: u64 = 2_500;
 /// 连续查询指令默认间隔（ms）。
 pub const DEFAULT_QUERY_GAP_MS: u64 = 50;
 /// 多段 `PEQ` 相邻频段写入默认间隔（ms）。
@@ -26,14 +33,111 @@ pub const DEFAULT_FLASH_COMMIT_SETTLE_MS: u64 = 200;
 pub const DEFAULT_OPEN_OR_WAKE_SETTLE_MS: u64 = 1_000;
 /// 原厂 `1.2.5` 上允许的低频 `PEQ` 余量提交（`HID 0x23`）最小间隔（ADR-002）。
 pub const STOCK_PRE_GAIN_MIN_INTERVAL_MS: u64 = 500;
+/// 用户实时交互写入后，后台 3 秒轮询自动退避让路的静默窗口（ms）。
+pub const DEFAULT_USER_OP_BACKOFF_MS: u64 = 1_500;
 /// 离线单测模式下的 HID 读超时（ms）。
 const TEST_HID_READ_TIMEOUT_MS: u64 = 50;
+
+/// 返回当前 Unix 毫秒时间戳（时钟回退时饱和为 0，零 panic）。
+#[inline]
+pub fn current_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|dur| u64::try_from(dur.as_millis()).ok())
+        .unwrap_or(0)
+}
+
+/// 原子用户操作时间戳退避追踪器：防止后台定时轮询与用户高频滑块/控制写入争抢单拥有者会话锁。
+#[derive(Debug, Default)]
+pub struct UserOpBackoff {
+    last_user_op_ms: AtomicU64,
+}
+
+impl UserOpBackoff {
+    pub const fn new() -> Self {
+        Self {
+            last_user_op_ms: AtomicU64::new(0),
+        }
+    }
+
+    /// 记录一次发生在当前时刻的用户控制写入。
+    #[inline]
+    pub fn record_now(&self) {
+        self.record_at(current_unix_ms());
+    }
+
+    /// 使用单调不减语义记录用户控制写入时间戳（防止并发乱序把新时间戳覆盖回旧值）。
+    #[inline]
+    pub fn record_at(&self, now_ms: u64) {
+        self.last_user_op_ms.fetch_max(now_ms, Ordering::AcqRel);
+    }
+
+    /// 读取最近一次用户控制写入时间戳（`0` 表示尚未发生）。
+    #[inline]
+    pub fn last_user_op_ms(&self) -> u64 {
+        self.last_user_op_ms.load(Ordering::Acquire)
+    }
+
+    /// 判断在给定时刻 `now_ms` 下，是否仍处于 `window_ms` 退避窗口内（严格 `< window_ms` 退避）。
+    #[inline]
+    pub fn should_backoff_at(&self, now_ms: u64, window_ms: u64) -> bool {
+        if window_ms == 0 {
+            return false;
+        }
+        let last = self.last_user_op_ms.load(Ordering::Acquire);
+        if last == 0 {
+            return false;
+        }
+        now_ms.saturating_sub(last) < window_ms
+    }
+
+    /// 判断当前时刻后台轮询是否应退避让路。
+    #[inline]
+    pub fn should_backoff(&self, window_ms: u64) -> bool {
+        self.should_backoff_at(current_unix_ms(), window_ms)
+    }
+
+    /// 重置时间戳（仅用于确定性单元测试隔离）。
+    #[cfg(test)]
+    pub fn reset(&self) {
+        self.last_user_op_ms.store(0, Ordering::Release);
+    }
+}
+
+static GLOBAL_USER_OP_BACKOFF: UserOpBackoff = UserOpBackoff::new();
+
+/// 记录一次进程级用户交互写入，令后台 3 秒轮询在 1.5 秒内自动退避。
+#[inline]
+pub fn record_user_control_op() {
+    GLOBAL_USER_OP_BACKOFF.record_now();
+}
+
+/// 读取最近一次用户控制写入的毫秒时间戳。
+#[inline]
+pub fn last_user_control_op_ms() -> u64 {
+    GLOBAL_USER_OP_BACKOFF.last_user_op_ms()
+}
+
+/// 判断后台 3 秒轮询当前是否应因最近 1,500 ms 内的用户控制写入而退避让路。
+#[inline]
+pub fn should_backoff_background_poll() -> bool {
+    GLOBAL_USER_OP_BACKOFF.should_backoff(DEFAULT_USER_OP_BACKOFF_MS)
+}
+
+/// 按自定义窗口判断后台轮询是否应退避让路。
+#[inline]
+pub fn should_backoff_background_poll_within(window_ms: u64) -> bool {
+    GLOBAL_USER_OP_BACKOFF.should_backoff(window_ms)
+}
 
 /// 完整实测控制器时序基线（`50/25/150/200/250/500/1000 ms`），允许离线单测设为 0 ms 延迟。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ControllerTiming {
     /// 单次 HID 读超时（默认 `250 ms`）。
     pub hid_read_timeout_ms: u64,
+    /// 触发双 `ACM8625S` I2C 重初始化的 BLE GAIA 指令超时（默认 `2_500 ms`）。
+    pub ble_i2c_reinit_timeout_ms: u64,
     /// 连续查询指令间隔（默认 `50 ms`）。
     pub query_gap_ms: u64,
     /// 多段 `PEQ` 相邻频段写入间隔（默认 `25 ms`）。
@@ -52,6 +156,7 @@ impl Default for ControllerTiming {
     fn default() -> Self {
         Self {
             hid_read_timeout_ms: DEFAULT_HID_READ_TIMEOUT_MS,
+            ble_i2c_reinit_timeout_ms: DEFAULT_BLE_I2C_REINIT_TIMEOUT_MS,
             query_gap_ms: DEFAULT_QUERY_GAP_MS,
             peq_band_delay_ms: DEFAULT_PEQ_BAND_DELAY_MS,
             eq_preset_settle_ms: DEFAULT_EQ_PRESET_SETTLE_MS,
@@ -67,6 +172,7 @@ impl ControllerTiming {
     pub const fn fast_for_tests() -> Self {
         Self {
             hid_read_timeout_ms: TEST_HID_READ_TIMEOUT_MS,
+            ble_i2c_reinit_timeout_ms: TEST_HID_READ_TIMEOUT_MS,
             query_gap_ms: 0,
             peq_band_delay_ms: 0,
             eq_preset_settle_ms: 0,
@@ -95,6 +201,8 @@ pub(crate) struct SessionManager {
     pub state: Mutex<SessionState>,
     pub fence: ActivationFence,
     pub bound_generation: AtomicU64,
+    #[allow(dead_code)]
+    pub user_op_backoff: UserOpBackoff,
 }
 
 impl SessionManager {
@@ -111,6 +219,7 @@ impl SessionManager {
             }),
             fence,
             bound_generation: AtomicU64::new(initial_gen),
+            user_op_backoff: UserOpBackoff::new(),
         }
     }
 
@@ -174,6 +283,9 @@ pub(crate) async fn hid_exchange_locked(
     timeout_ms: u64,
 ) -> Result<Option<[u8; HID_REPORT_LEN]>, CoreError> {
     verify_hid_identity(hid)?;
+    if request[1] == HID_OP_WRITE {
+        record_user_control_op();
+    }
     let _ = hid.drain_stale_reports(HID_STALE_DRAIN_LIMIT).await?;
     hid.write_report(request).await?;
     let reply = hid.read_report(timeout_ms).await?;
@@ -195,6 +307,7 @@ pub(crate) async fn hid_write_locked(
     request: &[u8; HID_REPORT_LEN],
 ) -> Result<(), CoreError> {
     verify_hid_identity(hid)?;
+    record_user_control_op();
     hid.write_report(request).await?;
     Ok(())
 }
@@ -208,11 +321,45 @@ pub(crate) async fn ble_gaia_write_locked(
     if !ble.is_connected() {
         return Err(CoreError::Transport(TransportError::Disconnected));
     }
+    record_user_control_op();
     ble.write_gaia(pdu).await?;
     Ok(())
 }
 
+/// 判断收到的 BLE GAIA 下行通知是否与当前在途请求的 `(vendor, feature, op[, sub_op])` 匹配。
+///
+/// 用于丢弃前序超时指令迟到的回包或无关异步通知，防止通知队列串包污染后续指令；
+/// 同 `(feature, op)` 的固件错误帧（`op | 0x80`）仍视为匹配并交由上层解码器显式报错。
+pub(crate) fn gaia_response_matches_request(request: &[u8], response: &[u8]) -> bool {
+    if request.len() < GAIA_PDU_HEADER_LEN || response.len() < GAIA_PDU_HEADER_LEN {
+        return false;
+    }
+    if response[0] != request[0] || response[1] != request[1] {
+        return false;
+    }
+    if response[2] != (request[2] | 0x01) {
+        return false;
+    }
+    if (response[3] & GAIA_OP_CODE_MASK) != (request[3] & GAIA_OP_CODE_MASK) {
+        return false;
+    }
+    // F31 op 0x0F 复用 LR_BALANCE (0x01) 与 MONO_DOWNMIX (0x02) 两个子操作码，
+    // 非错误响应需额外核对子操作码，防止两者迟到回包互相串包。
+    if request[2] == GaiaFeature::UnifiedV2.request_byte()
+        && request[3] == gaia_ops::F31_ACOUSTIC_CAL
+        && request.len() >= 5
+        && (response[3] & GAIA_OP_ERROR_BIT) == 0
+    {
+        return response.get(4) == Some(&request[4]);
+    }
+    true
+}
+
 /// 在已持有单拥有者会话锁的前提下执行一次 BLE GAIA 写-读交换。
+///
+/// 1. 写入前先排空最多 `HID_STALE_DRAIN_LIMIT` 条历史残留通知；
+/// 2. 读取响应时在总截止时间 `timeout_ms` 与有界次数内跳过不匹配 `(feature, op)` 的迟到包，
+///    杜绝慢速 I2C 指令迟到 ACK 污染下一条命令。
 pub(crate) async fn ble_gaia_exchange_locked(
     ble: &dyn BleTransport,
     pdu: &[u8],
@@ -226,5 +373,72 @@ pub(crate) async fn ble_gaia_exchange_locked(
         .drain_stale_gaia_notifications(HID_STALE_DRAIN_LIMIT)
         .await?;
     ble.write_gaia(pdu).await?;
-    Ok(ble.read_gaia_notification(timeout_ms).await?)
+
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    for attempt in 0..HID_STALE_DRAIN_LIMIT {
+        let wait_ms = if timeout_ms == 0 {
+            if attempt > 0 {
+                break;
+            }
+            0
+        } else {
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            let remaining = deadline.saturating_duration_since(now);
+            u64::try_from(remaining.as_millis())
+                .unwrap_or(u64::MAX)
+                .max(1)
+        };
+
+        let Some(rsp) = ble.read_gaia_notification(wait_ms).await? else {
+            return Ok(None);
+        };
+        if gaia_response_matches_request(pdu, &rsp) {
+            return Ok(Some(rsp));
+        }
+    }
+    Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn user_op_backoff_yields_within_window_and_resumes_at_boundary() {
+        let backoff = UserOpBackoff::new();
+        assert_eq!(backoff.last_user_op_ms(), 0);
+        assert!(!backoff.should_backoff_at(10_000, DEFAULT_USER_OP_BACKOFF_MS));
+
+        backoff.record_at(10_000);
+        assert_eq!(backoff.last_user_op_ms(), 10_000);
+        assert!(backoff.should_backoff_at(10_000, DEFAULT_USER_OP_BACKOFF_MS));
+        assert!(backoff.should_backoff_at(11_499, DEFAULT_USER_OP_BACKOFF_MS));
+        assert!(!backoff.should_backoff_at(11_500, DEFAULT_USER_OP_BACKOFF_MS));
+        assert!(!backoff.should_backoff_at(12_000, DEFAULT_USER_OP_BACKOFF_MS));
+
+        // 并发乱序写入更旧时间戳时保持单调不倒退。
+        backoff.record_at(9_000);
+        assert_eq!(backoff.last_user_op_ms(), 10_000);
+
+        // 零窗口始终不退避；重置后恢复空闲态。
+        assert!(!backoff.should_backoff_at(10_100, 0));
+        backoff.reset();
+        assert_eq!(backoff.last_user_op_ms(), 0);
+        assert!(!backoff.should_backoff_at(10_100, DEFAULT_USER_OP_BACKOFF_MS));
+    }
+
+    #[test]
+    fn global_user_op_backoff_records_monotonic_timestamp() {
+        let before = last_user_control_op_ms();
+        record_user_control_op();
+        let after = last_user_control_op_ms();
+        assert!(after >= before);
+        assert!(after > 0);
+        assert!(should_backoff_background_poll_within(
+            DEFAULT_USER_OP_BACKOFF_MS
+        ));
+    }
 }

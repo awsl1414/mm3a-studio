@@ -26,10 +26,11 @@ let {
 }: Props = $props();
 
 const CONTAINER_CLASSES: Record<BannerVariant, string> = {
-  offline: 'border-accent-cyan/45 bg-studio-panel',
-  info: 'border-accent-cyan/45 bg-accent-cyan/10',
-  warning: 'border-accent-amber/55 bg-accent-amber/10',
-  danger: 'border-accent-rose/55 bg-accent-rose/10',
+  offline:
+    'studio-section-card border-[var(--studio-card-border)] bg-studio-panel shadow-[var(--studio-card-shadow)]',
+  info: 'border-accent-cyan/40 bg-accent-cyan/10',
+  warning: 'border-accent-amber/45 bg-accent-amber/10',
+  danger: 'border-accent-rose/50 bg-accent-rose/10',
 };
 
 const TITLE_CLASSES: Record<BannerVariant, string> = {
@@ -40,7 +41,11 @@ const TITLE_CLASSES: Record<BannerVariant, string> = {
 };
 
 let resolvedRole = $derived(role ?? (variant === 'danger' ? 'alert' : 'status'));
-let paddingClass = $derived(compact ? 'rounded-xl px-3 py-2.5' : 'rounded-2xl p-4');
+let paddingClass = $derived(
+  compact
+    ? 'rounded-[var(--studio-radius-control)] px-3 py-2.5'
+    : 'rounded-[var(--studio-radius-card)] p-4',
+);
 </script>
 
 <section
@@ -58,7 +63,7 @@ let paddingClass = $derived(compact ? 'rounded-xl px-3 py-2.5' : 'rounded-2xl p-
       {/if}
       <div class="min-w-0 space-y-1">
         {#if title}
-          <p class={`text-sm font-semibold ${TITLE_CLASSES[variant]}`}>{title}</p>
+          <p class={`text-balance text-sm font-semibold ${TITLE_CLASSES[variant]}`}>{title}</p>
         {/if}
         {#if children}
           <div class="text-xs leading-relaxed text-studio-muted">

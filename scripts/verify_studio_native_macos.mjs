@@ -47,10 +47,16 @@ const UI_SELECTORS = {
   glassSubtle: ['柔和', 'Subtle'],
   glassVivid: ['通透', 'Vivid'],
   darkThemeCard: ['星月监听', 'Starlight Monitor'],
-  sendTestNotification: ['发送测试通知', 'Send Test Notification'],
+  settingsGeneralTab: ['通用与系统', 'General'],
+  sendTestNotification: ['发送测试', 'Send Test', '发送测试通知', 'Send Test Notification'],
   notificationFeedback: [
+    '已发送测试通知',
     '已向系统通知中心发送测试通知',
     '未获得系统通知权限',
+    '发送过于频繁',
+    'Test notification sent',
+    'Permission not granted',
+    'Sent too recently',
     'Test notification delivered',
     'Notifications were sent too recently',
   ],
@@ -1209,9 +1215,48 @@ export async function runNativeMacosVerification(options = {}) {
       'native_test_notification',
       '触发系统测试通知并校验零错误与反馈',
       async () => {
-        const notifyBtn = findAxElementByText(currentMainTree, UI_SELECTORS.sendTestNotification);
+        let notifyBtn = queryAxElement(
+          orcaCmd,
+          appSelector,
+          mainWidArgs,
+          UI_SELECTORS.sendTestNotification,
+          { requireInteractive: true },
+        );
         if (!notifyBtn) {
-          throw new Error('未找到「发送测试通知 / Send Test Notification」按钮');
+          await clickRadioAndAssertSelected(
+            orcaCmd,
+            appSelector,
+            mainWidArgs,
+            UI_SELECTORS.settingsGeneralTab,
+            '通用与系统 / General',
+            stepTimeoutMs,
+          );
+          notifyBtn = await pollUntil(
+            async () =>
+              queryAxElement(orcaCmd, appSelector, mainWidArgs, UI_SELECTORS.sendTestNotification, {
+                requireInteractive: true,
+              }),
+            {
+              timeoutMs: stepTimeoutMs,
+              intervalMs: 350,
+              label: '通用与系统分区的发送测试按钮就绪',
+            },
+          ).catch((err) => {
+            const diag = runOrcaComputer(orcaCmd, [
+              'get-app-state',
+              '--app',
+              appSelector,
+              ...mainWidArgs,
+              '--query',
+              '通知',
+              '--no-screenshot',
+            ]);
+            const snippet = (diag?.snapshot?.treeText ?? '').slice(0, 600);
+            throw new Error(`${err.message} | AX(通知): ${snippet}`);
+          });
+        }
+        if (!notifyBtn) {
+          throw new Error('未找到「发送测试 / Send Test」按钮');
         }
         runOrcaComputer(orcaCmd, [
           'click',
@@ -1225,6 +1270,14 @@ export async function runNativeMacosVerification(options = {}) {
 
         const feedback = await pollUntil(
           async () => {
+            const matched = queryAxElement(
+              orcaCmd,
+              appSelector,
+              mainWidArgs,
+              UI_SELECTORS.notificationFeedback,
+              { preferClickable: false, ignoreDisabled: false },
+            );
+            if (matched) return matched;
             const state = runOrcaComputer(orcaCmd, [
               'get-app-state',
               '--app',
@@ -1240,6 +1293,15 @@ export async function runNativeMacosVerification(options = {}) {
           },
           { timeoutMs: stepTimeoutMs, intervalMs: 400, label: '测试通知状态反馈出现' },
         );
+
+        const refreshed = runOrcaComputer(orcaCmd, [
+          'get-app-state',
+          '--app',
+          appSelector,
+          ...mainWidArgs,
+          '--no-screenshot',
+        ]);
+        currentMainTree = refreshed?.snapshot?.treeText ?? currentMainTree;
 
         const errorEvents = await fetchDevBridgeJson(bridgeUrl, '/__mm3a_dev/events?kind=error');
         const errorCount = Array.isArray(errorEvents?.events) ? errorEvents.events.length : 0;

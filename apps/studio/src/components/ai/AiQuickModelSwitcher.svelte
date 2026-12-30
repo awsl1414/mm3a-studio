@@ -97,11 +97,11 @@ function handleManageClick(): void {
   {#if open}
     <div
       role="menu"
-      class="studio-surface-glass studio-glass-floating absolute right-0 z-30 mt-2 w-72 space-y-2 rounded-2xl border border-studio-border bg-studio-panel p-2.5 text-studio-ink shadow-xl sm:w-80"
+      class="studio-surface-glass studio-glass-floating absolute right-0 z-30 mt-2 w-72 space-y-2 rounded-[var(--studio-radius-card)] border border-studio-border bg-studio-panel p-2.5 text-studio-ink shadow-xl sm:w-80"
     >
       {#if pinnedProfile}
         <div
-          class="rounded-xl border border-accent-cyan/35 bg-accent-cyan/10 px-2.5 py-1.5 text-[11px] text-accent-cyan"
+          class="rounded-[var(--studio-radius-inner)] border border-accent-cyan/35 bg-accent-cyan/10 px-2.5 py-1.5 text-[11px] text-accent-cyan"
         >
           {m.switcherPinnedHint(pinnedProfile.name)}
         </div>
@@ -111,7 +111,7 @@ function handleManageClick(): void {
         type="button"
         role="menuitem"
         onclick={() => void selectOffline()}
-        class={`flex w-full items-start justify-between gap-2 rounded-xl border px-2.5 py-2 text-left transition-colors ${
+        class={`flex w-full items-start justify-between gap-2 rounded-[var(--studio-radius-inner)] border px-2.5 py-2 text-left transition-colors ${
           !store.isRemoteActive
             ? 'border-accent-amber/60 bg-accent-amber/12 text-studio-ink'
             : 'border-studio-border-soft bg-studio-surface text-studio-muted hover:border-studio-border hover:text-studio-ink'
@@ -139,10 +139,10 @@ function handleManageClick(): void {
             {m.switcherNoProfilesHint}
           </p>
         {:else}
-          <div class="max-h-56 space-y-1.5 overflow-y-auto pr-0.5">
+          <div class="max-h-56 space-y-1.5 overflow-x-hidden overflow-y-auto pr-0.5">
             {#each store.status.profiles as profile (profile.id)}
               <div
-                class={`rounded-xl border p-2 ${
+                class={`rounded-[var(--studio-radius-inner)] border p-2 ${
                   store.isRemoteActive && store.status.activeProfileId === profile.id
                     ? 'border-accent-cyan/60 bg-accent-cyan/10'
                     : 'border-studio-border-soft bg-studio-surface'
@@ -161,7 +161,7 @@ function handleManageClick(): void {
                     </span>
                   </button>
                   <span
-                    class="shrink-0 rounded-md bg-studio-elevated px-1.5 py-0.5 text-[9px] text-studio-muted"
+                    class="shrink-0 rounded-full bg-studio-elevated px-1.5 py-0.5 text-[9px] text-studio-muted"
                   >
                     {protocols[profile.providerKind]}
                   </span>
@@ -199,7 +199,7 @@ function handleManageClick(): void {
             type="button"
             role="menuitem"
             onclick={handleManageClick}
-            class="studio-focus-ring flex w-full items-center justify-center gap-1.5 rounded-xl border border-studio-border bg-studio-surface px-2.5 py-1.5 text-xs font-medium text-studio-ink transition-colors hover:border-accent-cyan/60"
+            class="studio-focus-ring flex w-full items-center justify-center gap-1.5 rounded-[var(--studio-radius-control)] border border-studio-border bg-studio-surface px-2.5 py-1.5 text-xs font-medium text-studio-ink transition-colors hover:border-accent-cyan/60"
           >
             <Settings2 class="h-3.5 w-3.5 text-accent-cyan" />
             {m.switcherManageButton}

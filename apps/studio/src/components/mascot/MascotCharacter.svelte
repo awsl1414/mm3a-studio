@@ -28,6 +28,7 @@ interface Props {
   gazeY?: number;
   dragTiltDeg?: number;
   reducedMotion?: boolean;
+  paused?: boolean;
   isNightSleep?: boolean;
   ariaLabel?: string;
   class?: string;
@@ -49,6 +50,7 @@ let {
   gazeY = 0,
   dragTiltDeg = 0,
   reducedMotion = false,
+  paused = false,
   isNightSleep = false,
   ariaLabel = 'Acoustic Mascot',
   class: className = 'h-full w-full',
@@ -66,15 +68,19 @@ let clampedVu = $derived(audioReactive ? Math.max(0, Math.min(1, vuLevel)) : 0);
   <div
     class={`relative flex items-center justify-center overflow-hidden ${
       variant === 'pet'
-        ? 'rounded-3xl border bg-studio-surface/70 p-1.5 shadow-lg backdrop-blur-md'
-        : 'rounded-2xl border bg-studio-panel/60 p-0.5'
+        ? 'rounded-[var(--studio-radius-card)] border bg-studio-surface/70 p-1.5 shadow-lg backdrop-blur-md'
+        : 'rounded-[var(--studio-radius-inner)] border bg-studio-panel/60 p-0.5'
     } ${className}`}
     style={`border-color:${effectiveLed}66; box-shadow: 0 0 ${Math.round(8 + clampedVu * 14)}px ${effectiveLed}33;`}
   >
     <img
       src={customAvatar}
       alt={ariaLabel}
-      class={`h-full w-full object-cover ${variant === 'pet' ? 'rounded-2xl' : 'rounded-[14px]'}`}
+      class={`h-full w-full object-cover ${
+        variant === 'pet'
+          ? 'rounded-[var(--studio-radius-inner)]'
+          : 'rounded-[var(--studio-radius-control)]'
+      }`}
       style={variant === 'pet' && facing === 'left' ? 'transform: scaleX(-1);' : undefined}
     />
     <span
@@ -98,6 +104,7 @@ let clampedVu = $derived(audioReactive ? Math.max(0, Math.min(1, vuLevel)) : 0);
       {gazeY}
       {dragTiltDeg}
       {reducedMotion}
+      {paused}
       {isNightSleep}
       {ariaLabel}
     />

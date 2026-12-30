@@ -1681,12 +1681,12 @@ impl InMemoryMockTransport {
             {
                 if let Ok(src) = InputSource::try_from(pdu[4]) {
                     st.source = src;
+                    // 对齐实机固件 mm3a_switch_gaia.S (.Lf23_set)：返回 4 字节空载荷 ACK (00 1D 2F 02)。
                     st.gaia_rx_queue.push_back(vec![
                         GAIA_VENDOR_HI,
                         GAIA_VENDOR_LO,
                         GaiaFeature::AudioResource.response_byte(),
                         gaia_ops::F23_SET_INPUT_SOURCE,
-                        src.as_u8(),
                     ]);
                 }
             }

@@ -15,6 +15,7 @@
     "web:check": "pnpm --filter @mm3a/studio check",
     "web:build": "pnpm --filter @mm3a/studio build",
     "verify:ui-arch": "node scripts/verify_ui_architecture.mjs",
+    "verify:rust-arch": "node scripts/verify_rust_architecture.mjs",
     "ui:e2e:verify": "node scripts/verify_studio_e2e_ux.mjs",
     "verify:ui-native": "node scripts/verify_studio_native_macos.mjs --run-ai-judge",
     "verify:ui-ai-audit": "node scripts/ai_visual_qa_judge.mjs",
@@ -24,6 +25,7 @@
     "studio:tauri:dev:debug": "pnpm --filter @mm3a/studio tauri dev --config src-tauri/tauri.dev.conf.json -- --features dev-debug",
     "tauri:dev": "pnpm --filter @mm3a/studio tauri dev",
     "tauri:build": "pnpm --filter @mm3a/studio tauri build",
+    "tauri:build:dev:dmg": "pnpm --filter @mm3a/studio exec tauri build --target aarch64-apple-darwin --bundles dmg --features dev-debug --config src-tauri/tauri.dev-bundle.conf.json --ci",
     "verify": "node scripts/verify.mjs"
   },
   "devDependencies": {

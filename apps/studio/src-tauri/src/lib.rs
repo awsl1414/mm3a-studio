@@ -9,6 +9,7 @@ mod commands;
 mod dev_debug;
 mod dto;
 mod error;
+mod ios_tabbar;
 mod keyring_backend;
 #[cfg(desktop)]
 mod linux_udev;
@@ -18,6 +19,8 @@ mod mascot;
 mod notifications;
 mod power_events;
 mod prefs_store;
+mod services;
+mod snapshot;
 mod state;
 mod switch_policy;
 #[cfg(test)]
@@ -85,14 +88,17 @@ fn should_open_devtools_from_env() -> bool {
 }
 
 /// 桌面端后台异步管理设备连接：
-/// 优先订阅运行中的 `mm3a-daemon` 事件流；若 daemon 不可达，自动回退进程内原生 USB HID/BLE 发现与热插拔轮询，
-/// 绝不阻塞宿主启动且在 OTA 活动期或手动预览期自动避让。
+/// 优先订阅运行中的 `mm3a-daemon` 事件流并实时维护原子 `daemon_reachable` 缓存；
+/// 若 daemon 不可达，自动回退进程内原生 USB HID/BLE 发现与热插拔轮询，
+/// 绝不阻塞宿主启动且在 OTA 活动期、手动预览期与用户交互 1.5 秒退避窗口内自动避让。
 #[cfg(desktop)]
 fn spawn_host_connection_monitor(app_handle: tauri::AppHandle, daemon: DaemonRpcBackend) {
+    let daemon_reachable = app_handle.state::<StudioState>().daemon_reachable_flag();
     tauri::async_runtime::spawn(async move {
         let app_for_ota = app_handle.clone();
         run_host_connection_loop(
             daemon,
+            Some(daemon_reachable),
             move || app_for_ota.state::<StudioState>().is_ota_active(),
             move |allow_ble_scan| {
                 let app_for_refresh = app_handle.clone();
@@ -114,7 +120,7 @@ fn spawn_host_connection_monitor(app_handle: tauri::AppHandle, daemon: DaemonRpc
     });
 }
 
-/// 移动端后台 BLE 轻量轮询（物理不含 `mm3a-daemon` 与桌面 HID 轮询，OTA 活动期自动避让）。
+/// 移动端后台 BLE 轻量轮询（物理不含 `mm3a-daemon` 与桌面 HID 轮询，OTA 活动期与用户写入退避期自动避让）。
 #[cfg(not(desktop))]
 fn spawn_mobile_ble_monitor(app_handle: tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
@@ -123,7 +129,7 @@ fn spawn_mobile_ble_monitor(app_handle: tauri::AppHandle) {
         loop {
             ticker.tick().await;
             let state = app_handle.state::<StudioState>();
-            if state.is_ota_active() {
+            if state.is_ota_active() || mm3a_core::session::should_backoff_background_poll() {
                 continue;
             }
             let app_emit = app_handle.clone();
@@ -175,32 +181,79 @@ fn resolve_host_storage_paths(app: &tauri::App) -> Option<StoragePaths> {
     }
 }
 
+/// 延迟后台维护与 OS Keychain 懒预热窗口（启动首帧渲染后再执行，避免冷启动卡顿）。
+const STARTUP_BACKGROUND_MAINTENANCE_DELAY_SECS: u64 = 3;
+
 fn open_host_storage_engine(
     paths: Option<&StoragePaths>,
-) -> Result<(Arc<StorageEngine>, MaintenanceReport), Box<dyn std::error::Error>> {
+) -> Result<(Arc<StorageEngine>, Option<MaintenanceReport>), Box<dyn std::error::Error>> {
     if let Some(storage_paths) = paths {
-        match StorageEngine::open_with_maintenance(storage_paths.clone(), env!("CARGO_PKG_VERSION"))
-        {
-            Ok((engine, report)) => return Ok((Arc::new(engine), report)),
-            Err(err) => {
-                eprintln!(
-                    "打开磁盘存储引擎 `{}` 失败，回退至内存存储引擎继续启动：{err}",
-                    storage_paths.db_path().display()
-                );
+        // 冷启动仅执行必要的目录初始化、WAL 配置与 Schema 迁移；全量维护清理交由延迟后台任务完成。
+        match StorageEngine::open(storage_paths.clone()) {
+            Ok(engine) => return Ok((Arc::new(engine), None)),
+            Err(open_err) => {
+                // 仅在常规打开失败（如坏库损坏）时触发带坏库隔离重建的维护管线。
+                match StorageEngine::open_with_maintenance(
+                    storage_paths.clone(),
+                    env!("CARGO_PKG_VERSION"),
+                ) {
+                    Ok((engine, report)) => return Ok((Arc::new(engine), Some(report))),
+                    Err(recover_err) => {
+                        eprintln!(
+                            "打开磁盘存储引擎 `{}` 失败（open: {open_err}; recover: {recover_err}），回退至内存存储引擎继续启动",
+                            storage_paths.db_path().display()
+                        );
+                    }
+                }
             }
         }
     }
     let fallback = StorageEngine::open_in_memory()?;
-    let report = fallback.run_maintenance_now(env!("CARGO_PKG_VERSION"), false)?;
-    Ok((Arc::new(fallback), report))
+    Ok((Arc::new(fallback), None))
+}
+
+/// 启动后延迟 3 秒在后台执行全量存储维护与 OS Keychain 懒预热，确保首帧零阻塞。
+fn spawn_deferred_startup_tasks(
+    app_handle: tauri::AppHandle,
+    storage: Arc<StorageEngine>,
+    ai: Arc<ai::AiRuntimeState>,
+    skip_initial_maintenance: bool,
+) {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(
+            STARTUP_BACKGROUND_MAINTENANCE_DELAY_SECS,
+        ))
+        .await;
+
+        if !skip_initial_maintenance {
+            let engine = Arc::clone(&storage);
+            if let Ok(Ok(report)) = tokio::task::spawn_blocking(move || {
+                engine.run_maintenance_now(env!("CARGO_PKG_VERSION"), false)
+            })
+            .await
+            {
+                let maintenance_state = app_handle.state::<StorageMaintenanceState>();
+                let _ = maintenance_state.update(report);
+            }
+        }
+
+        // 异步预热 AI 密钥库与社区凭据缓存，避免首次交互等待 OS Keychain。
+        let studio_state = app_handle.state::<StudioState>();
+        tokio::join!(ai.warm_up_async(), studio_state.warm_up_community_session());
+    });
 }
 
 #[allow(clippy::too_many_lines)]
 fn setup_studio_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let storage_paths = resolve_host_storage_paths(app);
-    let (storage, initial_maintenance_report) = open_host_storage_engine(storage_paths.as_ref())?;
+    let (storage, recovered_maintenance_report) = open_host_storage_engine(storage_paths.as_ref())?;
+    let skip_initial_maintenance = recovered_maintenance_report.is_some();
+    let maintenance_state = match recovered_maintenance_report {
+        Some(report) => StorageMaintenanceState::new(report),
+        None => StorageMaintenanceState::pending_initial(env!("CARGO_PKG_VERSION")),
+    };
     app.manage(Arc::clone(&storage));
-    app.manage(StorageMaintenanceState::new(initial_maintenance_report));
+    app.manage(maintenance_state);
 
     let pref_store: Arc<dyn PreferenceStore> = match &storage_paths {
         Some(paths) => Arc::new(FilePreferenceStore::new(paths.preferences_path())),
@@ -221,10 +274,19 @@ fn setup_studio_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
     let direct_controller = Arc::new(Mm3aController::new(None, None));
     let allow_preview = cfg!(any(debug_assertions, feature = "dev-debug"));
 
+    // 冷启动仅读取一次持久化应用偏好，复用于原生玻璃初始化与 StudioState，消除重复磁盘读取。
+    let initial_prefs = match pref_store.load() {
+        Ok(loaded) => Some(loaded),
+        Err(err) => {
+            eprintln!("读取持久化应用偏好失败，使用默认偏好继续启动：{err}");
+            None
+        }
+    };
+
     let glass_runtime = liquid_glass::LiquidGlassRuntimeState::default();
-    if let Ok(loaded_prefs) = pref_store.load() {
+    if let Some(loaded_prefs) = initial_prefs.as_ref() {
         let initial_req =
-            liquid_glass::LiquidGlassApplyRequest::from_persisted_preferences(&loaded_prefs);
+            liquid_glass::LiquidGlassApplyRequest::from_persisted_preferences(loaded_prefs);
         let _ = glass_runtime.record_request(&initial_req);
     }
     app.manage(glass_runtime);
@@ -233,16 +295,18 @@ fn setup_studio_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
     let ai_secrets_path = storage_paths
         .as_ref()
         .map(|paths| paths.config_dir.join(ai::AI_SECRETS_FILE_NAME));
-    app.manage(Arc::new(ai::AiRuntimeState::new_with_keyring(
+    let ai_state = Arc::new(ai::AiRuntimeState::new_lazy_with_keyring(
         Arc::clone(&storage),
         os_keyring,
         ai_secrets_path,
-    )));
+    ));
+    app.manage(Arc::clone(&ai_state));
 
     #[cfg(all(desktop, feature = "dev-debug"))]
     let daemon_for_events = if let Some(mock_track) = dev_debug::resolve_env_mock_track() {
-        let studio_state = StudioState::new_with_backends(
+        let studio_state = StudioState::new_with_backends_and_prefs(
             pref_store,
+            initial_prefs,
             credential_store,
             Some(Arc::clone(&direct_controller)),
             None,
@@ -264,8 +328,9 @@ fn setup_studio_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
     } else {
         let daemon_backend = DaemonRpcBackend::new(resolve_daemon_endpoint(), DAEMON_CLIENT_NAME);
         let daemon_clone = daemon_backend.clone();
-        app.manage(StudioState::new_with_backends(
+        app.manage(StudioState::new_with_backends_and_prefs(
             pref_store,
+            initial_prefs,
             credential_store,
             Some(Arc::clone(&direct_controller)),
             Some(daemon_backend),
@@ -280,8 +345,9 @@ fn setup_studio_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
     let daemon_for_events = {
         let daemon_backend = DaemonRpcBackend::new(resolve_daemon_endpoint(), DAEMON_CLIENT_NAME);
         let daemon_clone = daemon_backend.clone();
-        app.manage(StudioState::new_with_backends(
+        app.manage(StudioState::new_with_backends_and_prefs(
             pref_store,
+            initial_prefs,
             credential_store,
             Some(Arc::clone(&direct_controller)),
             Some(daemon_backend),
@@ -294,8 +360,9 @@ fn setup_studio_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
 
     #[cfg(not(desktop))]
     {
-        let studio_state = StudioState::new_mobile_with_backends(
+        let studio_state = StudioState::new_mobile_with_backends_and_prefs(
             pref_store,
+            initial_prefs,
             credential_store,
             Some(Arc::clone(&direct_controller)),
             offline_builds_dir,
@@ -308,6 +375,13 @@ fn setup_studio_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
         }
         app.manage(studio_state);
     }
+
+    spawn_deferred_startup_tasks(
+        app.handle().clone(),
+        Arc::clone(&storage),
+        ai_state,
+        skip_initial_maintenance,
+    );
 
     let power_coordinator = Arc::new(PowerLifecycleCoordinator::with_default_settle(
         Some(direct_controller),
@@ -341,11 +415,17 @@ fn setup_studio_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
             fg_detector,
         );
         tray::setup_desktop_tray(app)?;
+        mascot::schedule_mascot_prewarm(app.handle().clone());
     }
 
     #[cfg(not(desktop))]
     {
         spawn_mobile_ble_monitor(app.handle().clone());
+    }
+
+    #[cfg(target_os = "ios")]
+    if let Err(err) = ios_tabbar::register_event_forwarders(app.handle()) {
+        eprintln!("注册 iOS 原生底栏事件转发失败，回退至 Web 底栏：{err}");
     }
 
     #[cfg(all(desktop, any(debug_assertions, feature = "dev-debug")))]
@@ -362,6 +442,9 @@ fn setup_studio_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
 #[allow(clippy::too_many_lines)]
 pub fn run() {
     let builder = tauri::Builder::default().plugin(tauri_plugin_notification::init());
+
+    #[cfg(target_os = "ios")]
+    let builder = builder.plugin(mm3a_ios_tabbar::init());
 
     #[cfg(desktop)]
     let builder = builder
@@ -408,6 +491,13 @@ pub fn run() {
         commands::get_liquid_glass_capabilities,
         commands::apply_window_liquid_glass,
         commands::get_system_color_scheme,
+        ios_tabbar::get_ios_native_tabbar_capabilities,
+        ios_tabbar::configure_ios_native_tabbar,
+        ios_tabbar::set_ios_native_tabbar_active_tab,
+        ios_tabbar::update_ios_native_tabbar_tabs,
+        ios_tabbar::set_ios_native_tabbar_appearance,
+        ios_tabbar::set_ios_native_tabbar_locked,
+        ios_tabbar::set_ios_native_tabbar_hidden,
         commands::solve_autoeq,
         commands::import_apo_text,
         commands::export_apo_text,
@@ -418,6 +508,7 @@ pub fn run() {
         commands::open_community_web,
         commands::logout_community,
         commands::list_community_presets,
+        commands::record_community_download,
         commands::toggle_community_like,
         commands::toggle_community_favorite,
         commands::list_community_favorites,
@@ -543,6 +634,13 @@ pub fn run() {
         commands::get_liquid_glass_capabilities,
         commands::apply_window_liquid_glass,
         commands::get_system_color_scheme,
+        ios_tabbar::get_ios_native_tabbar_capabilities,
+        ios_tabbar::configure_ios_native_tabbar,
+        ios_tabbar::set_ios_native_tabbar_active_tab,
+        ios_tabbar::update_ios_native_tabbar_tabs,
+        ios_tabbar::set_ios_native_tabbar_appearance,
+        ios_tabbar::set_ios_native_tabbar_locked,
+        ios_tabbar::set_ios_native_tabbar_hidden,
         commands::solve_autoeq,
         commands::import_apo_text,
         commands::export_apo_text,
@@ -553,6 +651,7 @@ pub fn run() {
         commands::open_community_web,
         commands::logout_community,
         commands::list_community_presets,
+        commands::record_community_download,
         commands::toggle_community_like,
         commands::toggle_community_favorite,
         commands::list_community_favorites,
@@ -663,6 +762,13 @@ pub fn run() {
         commands::get_liquid_glass_capabilities,
         commands::apply_window_liquid_glass,
         commands::get_system_color_scheme,
+        ios_tabbar::get_ios_native_tabbar_capabilities,
+        ios_tabbar::configure_ios_native_tabbar,
+        ios_tabbar::set_ios_native_tabbar_active_tab,
+        ios_tabbar::update_ios_native_tabbar_tabs,
+        ios_tabbar::set_ios_native_tabbar_appearance,
+        ios_tabbar::set_ios_native_tabbar_locked,
+        ios_tabbar::set_ios_native_tabbar_hidden,
         commands::solve_autoeq,
         commands::import_apo_text,
         commands::export_apo_text,
@@ -673,6 +779,7 @@ pub fn run() {
         commands::open_community_web,
         commands::logout_community,
         commands::list_community_presets,
+        commands::record_community_download,
         commands::toggle_community_like,
         commands::toggle_community_favorite,
         commands::list_community_favorites,
@@ -774,6 +881,13 @@ pub fn run() {
         commands::get_liquid_glass_capabilities,
         commands::apply_window_liquid_glass,
         commands::get_system_color_scheme,
+        ios_tabbar::get_ios_native_tabbar_capabilities,
+        ios_tabbar::configure_ios_native_tabbar,
+        ios_tabbar::set_ios_native_tabbar_active_tab,
+        ios_tabbar::update_ios_native_tabbar_tabs,
+        ios_tabbar::set_ios_native_tabbar_appearance,
+        ios_tabbar::set_ios_native_tabbar_locked,
+        ios_tabbar::set_ios_native_tabbar_hidden,
         commands::solve_autoeq,
         commands::import_apo_text,
         commands::export_apo_text,
@@ -784,6 +898,7 @@ pub fn run() {
         commands::open_community_web,
         commands::logout_community,
         commands::list_community_presets,
+        commands::record_community_download,
         commands::toggle_community_like,
         commands::toggle_community_favorite,
         commands::list_community_favorites,

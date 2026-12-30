@@ -8,12 +8,14 @@ import {
   dampDragTiltDeg,
   dockEdgeToPoseAndFacing,
   MASCOT_DEPARTURE_REASONS,
+  MASCOT_DOCK_HIT_BOUNDS,
   MASCOT_RETURN_REASONS,
   PET_MACHINE_CONSTANTS,
   resolveDepartureReason,
   resolveReturnReason,
   shouldRunParticleLoop,
   stepPetMachine,
+  trimDockedCharacterHitRect,
 } from '../mascot-pet-machine';
 import {
   diffSnapshotToReaction,
@@ -203,6 +205,88 @@ describe('MascotPetMachine 状态转换、停靠优先级与无障碍降级', ()
     ).next;
     expect(sat.state).toBe('sit_rest');
     expect(sat.pose).toBe('sit_sleep');
+  });
+
+  it('拖离可见悬浮窗后收到 drag_settled 无推荐停靠事件时保持自由态，绝不悬空误切 dock_side', () => {
+    const ctx = makeContext();
+    let s = createInitialPetMachineState(() => 0.5);
+
+    // 1. 先停靠在左侧
+    s = stepPetMachine(
+      s,
+      { type: 'anchor_update', anchor: makeAnchor(1, true, 'left_peek'), dockedText: 'docked' },
+      ctx,
+    ).next;
+    expect(s.state).toBe('docked_popover');
+    expect(s.pose).toBe('dock_side');
+
+    // 2. 拖离副板并松手在空白桌面
+    s = stepPetMachine(s, { type: 'drag_start' }, ctx).next;
+    s = stepPetMachine(
+      s,
+      { type: 'drag_end', dockedToPopover: false, dockEdge: null, nearBottomEdge: false },
+      ctx,
+    ).next;
+    expect(s.state).toBe('idle_stand');
+    expect(s.pose).toBe('idle');
+
+    // 3. 随后收到宿主 DragSettled 锚点事件（popover 仍可见，但 recommendedDock 为 null）
+    const detachedAnchor: MascotAnchorEventDto = {
+      ...makeAnchor(2, true, 'left_peek'),
+      reason: 'drag_settled',
+      recommendedDock: null,
+    };
+    const afterSettle = stepPetMachine(s, { type: 'anchor_update', anchor: detachedAnchor }, ctx);
+    expect(afterSettle.next.state).toBe('idle_stand');
+    expect(afterSettle.next.pose).toBe('idle');
+    expect(afterSettle.next.dockEdge).toBeNull();
+
+    // 4. 若停靠态直接收到无推荐停靠的 drag_settled，应主动释放为 idle_stand
+    const dockedAgain = stepPetMachine(
+      afterSettle.next,
+      { type: 'anchor_update', anchor: makeAnchor(3, true, 'left_peek') },
+      ctx,
+    ).next;
+    expect(dockedAgain.state).toBe('docked_popover');
+    const released = stepPetMachine(
+      dockedAgain,
+      {
+        type: 'anchor_update',
+        anchor: { ...detachedAnchor, seq: 4 },
+      },
+      ctx,
+    ).next;
+    expect(released.state).toBe('idle_stand');
+    expect(released.pose).toBe('idle');
+    expect(released.dockEdge).toBeNull();
+  });
+
+  it('trimDockedCharacterHitRect 在贴边停靠时精确裁剪面向悬浮窗侧留白，零越界吞点击', () => {
+    // 184×184 角色按钮带 ±4 px 扩边后的原始命中矩形
+    const rawCharHit = { x: 34, y: 88, width: 192, height: 192 };
+
+    const leftTrimmed = trimDockedCharacterHitRect(rawCharHit, 'docked_popover', 'left_peek');
+    expect(leftTrimmed.x).toBe(MASCOT_DOCK_HIT_BOUNDS.SIDE_OUTER_MARGIN_PX);
+    expect(leftTrimmed.x + leftTrimmed.width).toBe(MASCOT_DOCK_HIT_BOUNDS.LEFT_SEAM_LOCAL_X);
+
+    const rightTrimmed = trimDockedCharacterHitRect(rawCharHit, 'docked_popover', 'right_peek');
+    expect(rightTrimmed.x).toBe(MASCOT_DOCK_HIT_BOUNDS.RIGHT_SEAM_LOCAL_X);
+    expect(rightTrimmed.x + rightTrimmed.width).toBe(
+      MASCOT_DOCK_HIT_BOUNDS.STAGE_WIDTH - MASCOT_DOCK_HIT_BOUNDS.SIDE_OUTER_MARGIN_PX,
+    );
+
+    const topTrimmed = trimDockedCharacterHitRect(rawCharHit, 'docked_popover', 'top_peek');
+    expect(topTrimmed.y + topTrimmed.height).toBe(MASCOT_DOCK_HIT_BOUNDS.TOP_SEAM_LOCAL_Y);
+
+    // 停靠原地摸头反应期间仍保持裁剪
+    const reactingTrimmed = trimDockedCharacterHitRect(rawCharHit, 'reacting_event', 'left_peek');
+    expect(reactingTrimmed.x + reactingTrimmed.width).toBe(
+      MASCOT_DOCK_HIT_BOUNDS.LEFT_SEAM_LOCAL_X,
+    );
+
+    // 自由态或拖拽中不裁剪
+    expect(trimDockedCharacterHitRect(rawCharHit, 'idle_stand', null)).toEqual(rawCharHit);
+    expect(trimDockedCharacterHitRect(rawCharHit, 'dragging', 'left_peek')).toEqual(rawCharHit);
   });
 
   it('自由漫步、深夜微眠与 prefers-reduced-motion 节能降级符合规范', () => {

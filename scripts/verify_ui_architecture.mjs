@@ -15,9 +15,16 @@
  *  10. no-svelte-deprecated-syntax        (error)   禁止已弃用的 Svelte 4 / Svelte 5.63 旧模板与脚本语法
  *  11. no-deprecated-web-node-api         (error)   禁止已弃用的 Web / Node.js / MediaQueryList 遗留 API
  *  12. no-deprecated-vite-config          (error)   禁止 Vite 8 已弃用的 rollupOptions / esbuildOptions / server.hmr 传输键
- *  13. no-business-localstorage           (error)   禁止 apps/studio/src 除 boot-hint.ts 外的生产源码访问 localStorage/sessionStorage
- *  14. no-uncontrolled-focus-within-ring  (warning) 提示将 :focus-within 可见聚焦环收敛为 :has(:focus-visible)
- *  15. no-ungated-hover-transform         (warning) 提示将 CSS :hover 位移/缩放包裹于 @media (hover: hover)
+ *  13. no-business-localstorage               (error)   禁止 apps/studio/src 除 boot-hint.ts 外的生产源码访问 localStorage/sessionStorage
+ *  14. no-legacy-svg-displacement-portal      (error)   禁止 apps/studio/src/components/ 重新引入 <feDisplacementMap 或 filter: url(#mm3a-lens-
+ *  15. no-direct-tauri-api-outside-transport  (error)   禁止 transport 网关外直接引用 @tauri-apps/api/* 或 __TAURI_INTERNALS__
+ *  16. no-raw-transport-in-ui-components      (error)   禁止 .svelte 视图层直调 .getTransport() 或从 transport 导入 normalizeCommandError
+ *  17. no-gl-sync-stall-in-render-loop        (error)   禁止 WebGL 渲染热路径调用 gl.getError()/readPixels()/finish()
+ *  18. no-svg-blur-filter-in-hot-chart        (error)   禁止高频图表/电平表组件使用 <feGaussianBlur / <feDropShadow
+ *  19. no-untracked-effect-reflow-loop        (error)   禁止 $effect 内未包裹 untrack 的同步布局回流读写循环
+ *  20. no-unbounded-component-bloat           (error)   限制 .svelte <script> 逻辑行数（>320L error / >220L warn，存量严格只减不增）
+ *  21. no-uncontrolled-focus-within-ring      (warning) 提示将 :focus-within 可见聚焦环收敛为 :has(:focus-visible)
+ *  22. no-ungated-hover-transform             (warning) 提示将 CSS :hover 位移/缩放包裹于 @media (hover: hover)
  *
  * 显式白名单注释协议（必须给出明确规则 ID 与括号内非空理由，仅作用于同行或下一行）：
  *   CSS/JS/TS/Rust: /* arch-guard-ignore: <ruleId> (<reason>) *\/ 或 // arch-guard-ignore: <ruleId> (<reason>)
@@ -103,6 +110,45 @@ export const RULE_DEFINITIONS = [
       '禁止 apps/studio/src 生产源码（boot-hint.ts 除外）直接访问 localStorage 或 sessionStorage',
   },
   {
+    id: 'no-legacy-svg-displacement-portal',
+    severity: 'error',
+    summary:
+      '禁止 apps/studio/src/components/ 重新引入 <feDisplacementMap 或 filter: url(#mm3a-lens- 旧 SVG 折射滤镜',
+  },
+  {
+    id: 'no-direct-tauri-api-outside-transport',
+    severity: 'error',
+    summary:
+      '禁止 apps/studio/src 除 lib/transport*.ts、lib/dev/** 与测试外直接引用 @tauri-apps/api/* 或 __TAURI_INTERNALS__',
+  },
+  {
+    id: 'no-raw-transport-in-ui-components',
+    severity: 'error',
+    summary: '禁止 .svelte UI 组件直调 .getTransport() 或从 transport 导入 normalizeCommandError',
+  },
+  {
+    id: 'no-gl-sync-stall-in-render-loop',
+    severity: 'error',
+    summary: '禁止渲染热路径与 rAF 回调内调用 gl.getError()/gl.readPixels()/gl.finish() 同步屏障',
+  },
+  {
+    id: 'no-svg-blur-filter-in-hot-chart',
+    severity: 'error',
+    summary:
+      '禁止高频图表与电平表组件（EqFrequencyChart/VuMeter/MiniCurveSparkline）使用 <feGaussianBlur 或 <feDropShadow',
+  },
+  {
+    id: 'no-untracked-effect-reflow-loop',
+    severity: 'error',
+    summary: '禁止在 .svelte $effect 块内未经 untrack 同步读取布局属性并写回状态触发回流循环',
+  },
+  {
+    id: 'no-unbounded-component-bloat',
+    severity: 'error',
+    summary:
+      '限制单个 .svelte 文件 <script> 行数（>320L error / >220L warn，存量按只减不增上限收敛）',
+  },
+  {
     id: 'no-uncontrolled-focus-within-ring',
     severity: 'warning',
     summary: '建议使用 :has(:focus-visible) 替代未受控的 :focus-within 可见聚焦边框',
@@ -120,12 +166,50 @@ function toPosix(p) {
   return p.split(sep).join('/');
 }
 
-function lineNumberAt(text, index) {
-  let line = 1;
-  for (let i = 0; i < index && i < text.length; i += 1) {
-    if (text.charCodeAt(i) === 10) line += 1;
+// 大文件内多次按偏移反查行号（CSS 规则、Svelte 标签、JS 词法扫描）若每次 O(N) 线性扫描，
+// 在 1,900+ 行 TS/Svelte 上会退化为 O(N^2) 并击穿全仓扫描耗时门禁；用 4 槽 MRU 换行索引表 + 二分降至 O(log L)。
+const LINE_INDEX_CACHE_SIZE = 4;
+const lineIndexCache = [];
+
+function getNewlineOffsets(text) {
+  for (let i = 0; i < lineIndexCache.length; i += 1) {
+    if (lineIndexCache[i].text === text) {
+      if (i > 0) {
+        const hit = lineIndexCache[i];
+        lineIndexCache.splice(i, 1);
+        lineIndexCache.unshift(hit);
+      }
+      return lineIndexCache[0].offsets;
+    }
   }
-  return line;
+  const offsets = [];
+  let pos = text.indexOf('\n');
+  while (pos !== -1) {
+    offsets.push(pos);
+    pos = text.indexOf('\n', pos + 1);
+  }
+  lineIndexCache.unshift({ text, offsets });
+  if (lineIndexCache.length > LINE_INDEX_CACHE_SIZE) {
+    lineIndexCache.pop();
+  }
+  return offsets;
+}
+
+function lineNumberAt(text, index) {
+  const target = Math.min(index, text.length);
+  if (target <= 0) return 1;
+  const offsets = getNewlineOffsets(text);
+  let lo = 0;
+  let hi = offsets.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (offsets[mid] < target) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  return lo + 1;
 }
 
 function lineSnippet(lines, lineNum) {
@@ -850,6 +934,25 @@ function auditCssRules({ rules, keyframes, relFile, lines, suppressions, isSvelt
         });
       }
 
+      // Rule 14: no-legacy-svg-displacement-portal（CSS filter: url(#mm3a-lens-...)）
+      if (
+        relFile.startsWith('apps/studio/src/components/') &&
+        (decl.prop === 'filter' || decl.prop === '-webkit-filter') &&
+        /url\(\s*['"]?#mm3a-lens-/i.test(decl.value)
+      ) {
+        record({
+          ruleId: 'no-legacy-svg-displacement-portal',
+          file: relFile,
+          line: decl.line,
+          snippet: lineSnippet(lines, decl.line),
+          reason:
+            '组件样式重新引用了已下线的 SVG 透镜位移滤镜 `filter: url(#mm3a-lens-...)`，在 WKWebView 中会产生空白光栅化退化',
+          fixHint:
+            '改用全端同源的 WebGL2 液态玻璃折射引擎（`LiquidGlassDropletCanvas` / `LiquidGlassGlEngine`）。',
+          suppressions,
+        });
+      }
+
       // 收集独立变换属性与 transform 声明，用于 Rule 1A/1C
       if (decl.prop === 'translate' && decl.value !== 'none') standaloneProps.add('translate');
       if (decl.prop === 'scale' && decl.value !== 'none') standaloneProps.add('scale');
@@ -1053,7 +1156,7 @@ function auditSvelteFile({ fullPath, relFile, globalClassTransformRules, record 
         reason:
           '承载 `<defs>`/`<filter>` 的 `<svg>` 设置了 `opacity: 0` / `0×0` / `display: none`，WKWebView 会跳过内部 `<feImage>` 解码导致滤镜失效',
         fixHint:
-          '改为 `width="1" height="1"` 并通过 `position: fixed; left: -9999px; top: -9999px; pointer-events: none;` 屏幕外定位隐藏（参考 `LiquidGlassDefs.svelte`）。',
+          '改为 `width="1" height="1"` 并通过 `position: fixed; left: -9999px; top: -9999px; pointer-events: none;` 屏幕外定位隐藏。',
         suppressions,
       });
     }
@@ -1063,6 +1166,7 @@ function auditSvelteFile({ fullPath, relFile, globalClassTransformRules, record 
   const reportedCssCrossConflicts = new Set();
 
   auditSvelteDeprecatedSyntax({ source, masked, tags, relFile, lines, suppressions, record });
+  auditSvelteDecouplingAndPerf({ source, masked, tags, relFile, lines, suppressions, record });
 
   for (const tag of tags) {
     const classText = extractClassAttrText(tag.attrs);
@@ -1095,6 +1199,38 @@ function auditSvelteFile({ fullPath, relFile, globalClassTransformRules, record 
         fixHint: '改用纯 CSS `backdrop-filter: blur(...) saturate(...)`，勿直接传入 SVG 滤镜 URL。',
         suppressions,
       });
+    }
+
+    // Rule 14: no-legacy-svg-displacement-portal（仅约束 apps/studio/src/components/）
+    if (relFile.startsWith('apps/studio/src/components/')) {
+      if (tag.tagName.toLowerCase() === 'fedisplacementmap') {
+        record({
+          ruleId: 'no-legacy-svg-displacement-portal',
+          file: relFile,
+          line: tag.line,
+          snippet: lineSnippet(lines, tag.line),
+          reason:
+            '组件模板重新引入了已下线的 `<feDisplacementMap>` SVG 位移滤镜，会导致 WebKit/WKWebView 光学退化',
+          fixHint:
+            '改用全端同源的 WebGL2 液态玻璃折射引擎（`LiquidGlassDropletCanvas` / `LiquidGlassGlEngine`）。',
+          suppressions,
+        });
+      }
+      if (
+        /(?<![-\w])(?:-webkit-)?filter\s*:\s*[^;}"']*url\(\s*['"]?#mm3a-lens-/i.test(tag.attrs) ||
+        /style:(?:-webkit-)?filter\s*=[\s\S]*?url\(\s*['"]?#mm3a-lens-/i.test(tag.attrs)
+      ) {
+        record({
+          ruleId: 'no-legacy-svg-displacement-portal',
+          file: relFile,
+          line: tag.line,
+          snippet: lineSnippet(lines, tag.line),
+          reason: `元素 \`<${tag.tagName}>\` 内联引用了已下线的 SVG 透镜位移滤镜 \`filter: url(#mm3a-lens-...)\``,
+          fixHint:
+            '改用全端同源的 WebGL2 液态玻璃折射引擎（`LiquidGlassDropletCanvas` / `LiquidGlassGlEngine`）。',
+          suppressions,
+        });
+      }
     }
 
     // Rule 8: inline style color-scheme override
@@ -2577,6 +2713,624 @@ function auditBusinessWebStorage({ rootDir, record }) {
   return candidates.length;
 }
 
+export const COMPONENT_SCRIPT_ERROR_MAX_LINES = 320;
+export const COMPONENT_SCRIPT_WARN_MAX_LINES = 220;
+
+// 存量高复杂度画布/模态组件的 <script> 只减不增收口上限：
+// 禁止任何增量膨胀，后续拆分瘦身后同步下调或移出清单。
+export const COMPONENT_SCRIPT_RATCHET_LIMITS = new Map([
+  ['apps/studio/src/components/AmbientEffectsCanvas.svelte', 550],
+  ['apps/studio/src/components/ui/LiquidGlassDropletCanvas.svelte', 517],
+  ['apps/studio/src/components/VuMeter.svelte', 389],
+  ['apps/studio/src/components/eq/AutoEqApoModal.svelte', 321],
+  ['apps/studio/src/components/eq/EqChannelStrip.svelte', 295],
+  ['apps/studio/src/components/ui/MobileBottomSheet.svelte', 272],
+  ['apps/studio/src/components/eq/EqFrequencyChart.svelte', 270],
+  ['apps/studio/src/components/SettingsView.svelte', 236],
+  ['apps/studio/src/components/eq/MobilePeqWorkbench.svelte', 232],
+]);
+
+const HOT_CHART_SVELTE_PATTERN = /(?:^|\/)(?:EqFrequencyChart|VuMeter|MiniCurveSparkline)\.svelte$/;
+
+const JS_CONTROL_KEYWORDS = new Set([
+  'if',
+  'for',
+  'while',
+  'switch',
+  'catch',
+  'with',
+  'return',
+  'throw',
+  'new',
+  'typeof',
+  'delete',
+  'void',
+  'else',
+  'function',
+  'class',
+  'constructor',
+  'super',
+  'await',
+  'case',
+]);
+
+function findBalancedDelimiter(src, openIdx, openCh, closeCh) {
+  let depth = 0;
+  for (let i = openIdx; i < src.length; i += 1) {
+    const ch = src[i];
+    if (ch === openCh) depth += 1;
+    else if (ch === closeCh) {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function maskRangePreservingNewlines(chars, start, end) {
+  const bound = Math.min(end, chars.length);
+  for (let i = Math.max(0, start); i < bound; i += 1) {
+    if (chars[i] !== '\n') chars[i] = ' ';
+  }
+}
+
+function isTauriApiAllowlistedPath(posixRelPath) {
+  return (
+    isTestOrFixturePath(posixRelPath) ||
+    /^apps\/studio\/src\/lib\/transport[^/]*\.ts$/.test(posixRelPath) ||
+    posixRelPath.startsWith('apps/studio/src/lib/dev/')
+  );
+}
+
+function scanChunkForDirectTauriApi({
+  rawChunk,
+  baseLineOffset,
+  relFile,
+  lines,
+  suppressions,
+  record,
+}) {
+  const noComments = stripJsCommentsAndLiterals(rawChunk, { stripLiterals: false });
+  for (const m of noComments.matchAll(
+    /(?:\b(?:from|import)\s+|\b(?:import|require)\s*\(\s*)['"](@tauri-apps\/api(?:\/[^'"]*)?)['"]/g,
+  )) {
+    const line = baseLineOffset + lineNumberAt(noComments, m.index);
+    record({
+      ruleId: 'no-direct-tauri-api-outside-transport',
+      file: relFile,
+      line,
+      snippet: lineSnippet(lines, line),
+      reason: `禁止在传输网关外直接导入 \`${m[1]}\``,
+      fixHint:
+        '所有 Tauri IPC 与事件订阅必须统一收口到 `apps/studio/src/lib/transport*.ts`，经领域 Store 或 Controller 暴露给上层。',
+      suppressions,
+    });
+  }
+
+  for (const m of noComments.matchAll(/['"]__TAURI_INTERNALS__['"]\s*(?:in\b|\])/g)) {
+    const line = baseLineOffset + lineNumberAt(noComments, m.index);
+    record({
+      ruleId: 'no-direct-tauri-api-outside-transport',
+      file: relFile,
+      line,
+      snippet: lineSnippet(lines, line),
+      reason: '禁止在传输网关外直接探测 `__TAURI_INTERNALS__` 运行时内部标记',
+      fixHint:
+        '通过 `apps/studio/src/lib/transport.ts` 导出的环境检测能力或领域 Store 消费宿主态。',
+      suppressions,
+    });
+  }
+
+  const codeOnly = stripJsCommentsAndLiterals(rawChunk, { stripLiterals: true });
+  for (const m of codeOnly.matchAll(/\b__TAURI_INTERNALS__\b/g)) {
+    const line = baseLineOffset + lineNumberAt(codeOnly, m.index);
+    record({
+      ruleId: 'no-direct-tauri-api-outside-transport',
+      file: relFile,
+      line,
+      snippet: lineSnippet(lines, line),
+      reason: '禁止在传输网关外直接访问 `__TAURI_INTERNALS__`',
+      fixHint: '将运行时探测统一收口至 `apps/studio/src/lib/transport.ts`。',
+      suppressions,
+    });
+  }
+}
+
+/**
+ * 规则 15：禁止除 `lib/transport*.ts`、`lib/dev/**` 与测试外的源码直接引用 `@tauri-apps/api/*` 或 `__TAURI_INTERNALS__`。
+ */
+function auditDirectTauriApiUsage({ rootDir, record }) {
+  const studioSrc = resolve(rootDir, 'apps', 'studio', 'src');
+  const candidates = [];
+  for (const fullPath of collectFiles(studioSrc, new Set(['.ts', '.svelte']))) {
+    const rel = toPosix(relative(rootDir, fullPath));
+    if (isTauriApiAllowlistedPath(rel)) continue;
+    candidates.push(fullPath);
+  }
+
+  for (const fullPath of candidates) {
+    const relFile = toPosix(relative(rootDir, fullPath));
+    const source = readFileSync(fullPath, 'utf8');
+    const lines = source.split('\n');
+    const suppressions = parseSuppressions(source);
+    const ext = extname(fullPath).toLowerCase();
+
+    if (ext === '.svelte') {
+      const scriptBlocks = extractSvelteScriptBlocks(stripHtmlComments(source));
+      for (const blk of scriptBlocks) {
+        scanChunkForDirectTauriApi({
+          rawChunk: blk.content,
+          baseLineOffset: blk.baseLineOffset,
+          relFile,
+          lines,
+          suppressions,
+          record,
+        });
+      }
+      const { masked } = scanSvelteOpenTags(source);
+      for (const expr of extractSvelteTemplateExpressions(masked)) {
+        scanChunkForDirectTauriApi({
+          rawChunk: expr.content,
+          baseLineOffset: expr.baseLineOffset,
+          relFile,
+          lines,
+          suppressions,
+          record,
+        });
+      }
+    } else {
+      scanChunkForDirectTauriApi({
+        rawChunk: source,
+        baseLineOffset: 0,
+        relFile,
+        lines,
+        suppressions,
+        record,
+      });
+    }
+  }
+
+  return candidates.length;
+}
+
+const HOT_RENDER_FN_NAME_PATTERN =
+  /^(?:render|renderFrame|drawFrame|tickFrame|stepFrame|drawScene|paintFrame)$|(?:renderFrame|drawFrame|tickFrame|stepFrame)/i;
+const GL_DRAW_CALL_PATTERN =
+  /\.(?:drawArrays|drawArraysInstanced|drawElements|drawElementsInstanced)\s*\(/;
+const GL_SYNC_STALL_PATTERN =
+  /\b(?:[a-zA-Z_$][a-zA-Z0-9_$]*\.)*_?(?:gl|webgl|gl2|glCtx)\s*(?:\?\.)?\.\s*(getError|readPixels|finish)\s*\(/g;
+
+function findOpeningBraceAfterSignature(codeOnly, startIdx) {
+  let angleDepth = 0;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  for (let i = startIdx; i < codeOnly.length; i += 1) {
+    const ch = codeOnly[i];
+    if (ch === '(') parenDepth += 1;
+    else if (ch === ')') {
+      if (parenDepth === 0) return -1;
+      parenDepth -= 1;
+    } else if (ch === '[') bracketDepth += 1;
+    else if (ch === ']') {
+      if (bracketDepth === 0) return -1;
+      bracketDepth -= 1;
+    } else if (ch === '<') angleDepth += 1;
+    else if (ch === '>') {
+      if (codeOnly[i - 1] !== '=' && angleDepth > 0) {
+        angleDepth -= 1;
+      }
+    } else if (ch === '{' && parenDepth === 0 && bracketDepth === 0 && angleDepth === 0) {
+      return i;
+    } else if (
+      (ch === ';' || ch === '}') &&
+      parenDepth === 0 &&
+      bracketDepth === 0 &&
+      angleDepth === 0
+    ) {
+      return -1;
+    }
+  }
+  return -1;
+}
+
+function findGlHotRenderRanges(codeOnly) {
+  const ranges = [];
+
+  // 1) requestAnimationFrame(...) 回调区间
+  for (const m of codeOnly.matchAll(/\brequestAnimationFrame\s*\(/g)) {
+    const openParen = m.index + m[0].length - 1;
+    const closeParen = findBalancedDelimiter(codeOnly, openParen, '(', ')');
+    if (closeParen !== -1) {
+      ranges.push({ start: openParen, end: closeParen + 1, label: 'requestAnimationFrame' });
+    }
+  }
+
+  // 2) 具名函数声明：function foo(...) { ... }
+  for (const m of codeOnly.matchAll(
+    /\bfunction\s+([a-zA-Z_$][a-zA-Z0-9_$]*)\s*(?:<[^>]*>)?\s*\(/g,
+  )) {
+    const name = m[1];
+    const openParen = m.index + m[0].length - 1;
+    const closeParen = findBalancedDelimiter(codeOnly, openParen, '(', ')');
+    if (closeParen === -1) continue;
+    const openBrace = findOpeningBraceAfterSignature(codeOnly, closeParen + 1);
+    if (openBrace === -1) continue;
+    const closeBrace = findBalancedDelimiter(codeOnly, openBrace, '{', '}');
+    if (closeBrace === -1) continue;
+    const body = codeOnly.slice(openBrace, closeBrace + 1);
+    if (HOT_RENDER_FN_NAME_PATTERN.test(name) || GL_DRAW_CALL_PATTERN.test(body)) {
+      ranges.push({ start: openBrace, end: closeBrace + 1, label: name });
+    }
+  }
+
+  // 3) 变量绑定的箭头函数：const renderFrame = (...) => { ... }
+  for (const m of codeOnly.matchAll(
+    /\b(?:const|let|var)\s+([a-zA-Z_$][a-zA-Z0-9_$]*)\s*(?::[^=;\n]+)?=\s*(?:async\s+)?(?:\([^)]*\)|[a-zA-Z_$][a-zA-Z0-9_$]*)\s*(?::[^{=;\n]+)?=>\s*\{/g,
+  )) {
+    const name = m[1];
+    const openBrace = m.index + m[0].length - 1;
+    const closeBrace = findBalancedDelimiter(codeOnly, openBrace, '{', '}');
+    if (closeBrace === -1) continue;
+    const body = codeOnly.slice(openBrace, closeBrace + 1);
+    if (HOT_RENDER_FN_NAME_PATTERN.test(name) || GL_DRAW_CALL_PATTERN.test(body)) {
+      ranges.push({ start: openBrace, end: closeBrace + 1, label: name });
+    }
+  }
+
+  // 4) 类或对象方法：renderFrame(...) { ... }
+  for (const m of codeOnly.matchAll(
+    /(?:^|[\n;{,])\s*(?:(?:public|private|protected|readonly|static|async)\s+)*([a-zA-Z_$][a-zA-Z0-9_$]*)\s*(?:<[^>]*>)?\s*\(/gm,
+  )) {
+    const name = m[1];
+    if (JS_CONTROL_KEYWORDS.has(name)) continue;
+    const openParen = m.index + m[0].length - 1;
+    const closeParen = findBalancedDelimiter(codeOnly, openParen, '(', ')');
+    if (closeParen === -1) continue;
+    const openBrace = findOpeningBraceAfterSignature(codeOnly, closeParen + 1);
+    if (openBrace === -1) continue;
+    const closeBrace = findBalancedDelimiter(codeOnly, openBrace, '{', '}');
+    if (closeBrace === -1) continue;
+    const body = codeOnly.slice(openBrace, closeBrace + 1);
+    if (HOT_RENDER_FN_NAME_PATTERN.test(name) || GL_DRAW_CALL_PATTERN.test(body)) {
+      ranges.push({ start: openBrace, end: closeBrace + 1, label: name });
+    }
+  }
+
+  return ranges;
+}
+
+function scanChunkForGlSyncStalls({
+  rawChunk,
+  baseLineOffset,
+  relFile,
+  lines,
+  suppressions,
+  record,
+}) {
+  const codeOnly = stripJsCommentsAndLiterals(rawChunk, { stripLiterals: true });
+  GL_SYNC_STALL_PATTERN.lastIndex = 0;
+  const matches = [...codeOnly.matchAll(GL_SYNC_STALL_PATTERN)];
+  if (matches.length === 0) return;
+
+  const hotRanges = findGlHotRenderRanges(codeOnly);
+  if (hotRanges.length === 0) return;
+
+  for (const m of matches) {
+    const hitRange = hotRanges.find((r) => m.index >= r.start && m.index < r.end);
+    if (!hitRange) continue;
+    const apiName = m[1];
+    const line = baseLineOffset + lineNumberAt(codeOnly, m.index);
+    record({
+      ruleId: 'no-gl-sync-stall-in-render-loop',
+      file: relFile,
+      line,
+      snippet: lineSnippet(lines, line),
+      reason: `渲染热路径 \`${hitRange.label}\` 内调用了 \`gl.${apiName}()\`，会在 ANGLE/Metal/WKWebView 中强制触发同步 CPU-GPU 管线屏障`,
+      fixHint:
+        '移除每帧渲染路径中的 `gl.getError()` / `gl.readPixels()` / `gl.finish()`；仅在初始化或诊断测试阶段检查错误。',
+      suppressions,
+    });
+  }
+}
+
+/**
+ * 规则 17：禁止在渲染热路径与 rAF 回调内调用 WebGL 同步屏障 API。
+ */
+function auditGlSyncStalls({ rootDir, record }) {
+  const studioSrc = resolve(rootDir, 'apps', 'studio', 'src');
+  const candidates = [];
+  for (const fullPath of collectFiles(studioSrc, new Set(['.ts', '.js', '.svelte']))) {
+    const rel = toPosix(relative(rootDir, fullPath));
+    if (isTestOrFixturePath(rel)) continue;
+    candidates.push(fullPath);
+  }
+
+  for (const fullPath of candidates) {
+    const relFile = toPosix(relative(rootDir, fullPath));
+    const source = readFileSync(fullPath, 'utf8');
+    const lines = source.split('\n');
+    const suppressions = parseSuppressions(source);
+    const ext = extname(fullPath).toLowerCase();
+
+    if (ext === '.svelte') {
+      const scriptBlocks = extractSvelteScriptBlocks(stripHtmlComments(source));
+      for (const blk of scriptBlocks) {
+        scanChunkForGlSyncStalls({
+          rawChunk: blk.content,
+          baseLineOffset: blk.baseLineOffset,
+          relFile,
+          lines,
+          suppressions,
+          record,
+        });
+      }
+    } else {
+      scanChunkForGlSyncStalls({
+        rawChunk: source,
+        baseLineOffset: 0,
+        relFile,
+        lines,
+        suppressions,
+        record,
+      });
+    }
+  }
+
+  return candidates.length;
+}
+
+const LAYOUT_FORCING_READ_PATTERN =
+  /(?:\.\s*(getBoundingClientRect)\s*\(|\b(getComputedStyle)\s*\(|\.\s*(offsetWidth|scrollWidth)\b)/g;
+
+function maskSafeSubregionsInsideEffect(body) {
+  const chars = [...body];
+
+  // 1) untrack(...) 调用体
+  for (const m of body.matchAll(/\buntrack\s*\(/g)) {
+    const openParen = m.index + m[0].length - 1;
+    const closeParen = findBalancedDelimiter(body, openParen, '(', ')');
+    if (closeParen !== -1) {
+      maskRangePreservingNewlines(chars, m.index, closeParen + 1);
+    }
+  }
+
+  // 2) 异步调度或 Observer/事件监听回调注册（并非 $effect 同步回流）
+  for (const m of body.matchAll(
+    /(?:\b(?:requestAnimationFrame|queueMicrotask|setTimeout|setInterval|addEventListener)\s*\(|\bnew\s+(?:ResizeObserver|IntersectionObserver|MutationObserver)\s*\()/g,
+  )) {
+    const openParen = m.index + m[0].length - 1;
+    const closeParen = findBalancedDelimiter(body, openParen, '(', ')');
+    if (closeParen !== -1) {
+      maskRangePreservingNewlines(chars, openParen, closeParen + 1);
+    }
+  }
+
+  // 3) 清理函数返回：return () => { ... } / return () => expr; / return function(...) { ... }
+  for (const m of body.matchAll(
+    /\breturn\s+(?:async\s+)?(?:\([^)]*\)\s*(?::[^{=;\n]+)?=>|[a-zA-Z_$][a-zA-Z0-9_$]*\s*=>|function\b[^{]*\{)/g,
+  )) {
+    const matched = m[0];
+    if (matched.endsWith('{')) {
+      const openBrace = m.index + matched.length - 1;
+      const closeBrace = findBalancedDelimiter(body, openBrace, '{', '}');
+      if (closeBrace !== -1) {
+        maskRangePreservingNewlines(chars, m.index, closeBrace + 1);
+      }
+      continue;
+    }
+    let cursor = m.index + matched.length;
+    while (cursor < body.length && /\s/.test(body[cursor])) cursor += 1;
+    if (body[cursor] === '{') {
+      const closeBrace = findBalancedDelimiter(body, cursor, '{', '}');
+      if (closeBrace !== -1) {
+        maskRangePreservingNewlines(chars, m.index, closeBrace + 1);
+      }
+    } else {
+      let end = cursor;
+      let parenDepth = 0;
+      let braceDepth = 0;
+      while (end < body.length) {
+        const ch = body[end];
+        if (ch === '(') parenDepth += 1;
+        else if (ch === ')' && parenDepth > 0) parenDepth -= 1;
+        else if (ch === '{') braceDepth += 1;
+        else if (ch === '}' && braceDepth > 0) braceDepth -= 1;
+        else if ((ch === ';' || ch === '\n') && parenDepth === 0 && braceDepth === 0) break;
+        end += 1;
+      }
+      maskRangePreservingNewlines(chars, m.index, end + 1);
+    }
+  }
+
+  return chars.join('');
+}
+
+function hasSyncStateOrDomWrite(maskedEffectBody) {
+  // 抹除局部变量声明初始化 `const/let/var x[: T] =`，保留真正的状态回写与属性赋值
+  const withoutDeclInit = maskedEffectBody.replace(
+    /\b(?:const|let|var)\s+(?:[a-zA-Z_$][a-zA-Z0-9_$]*|\{[^}]*\}|\[[^\]]*\])(?:\s*:\s*[^=;\n]+)?\s*=/g,
+    (m) => m.replace(/[^\n]/g, ' '),
+  );
+  if (/\.style\.(?:setProperty|removeProperty)\s*\(/.test(withoutDeclInit)) return true;
+  if (/(?:\+=|-=|\*=|\/=|%=|\?\?=|\|\|=|&&=)/.test(withoutDeclInit)) return true;
+  return /(?<![=!<>+\-*/%&|^])=(?![=>])/.test(withoutDeclInit);
+}
+
+/**
+ * 规则 16、18、19、20：单个 `.svelte` 文件的解耦与性能守门员。
+ */
+function auditSvelteDecouplingAndPerf({
+  source,
+  masked,
+  tags,
+  relFile,
+  lines,
+  suppressions,
+  record,
+}) {
+  // 规则 18：no-svg-blur-filter-in-hot-chart
+  if (HOT_CHART_SVELTE_PATTERN.test(relFile)) {
+    for (const tag of tags) {
+      const lowerTag = tag.tagName.toLowerCase();
+      if (lowerTag === 'fegaussianblur' || lowerTag === 'fedropshadow') {
+        record({
+          ruleId: 'no-svg-blur-filter-in-hot-chart',
+          file: relFile,
+          line: tag.line,
+          snippet: lineSnippet(lines, tag.line),
+          reason: `高频交互图表组件使用了 \`<${tag.tagName}>\`，会迫使 WebKit/WKWebView 在每帧执行 CPU 离屏高斯模糊重光栅化`,
+          fixHint:
+            '移除高频图表内的 SVG 模糊滤镜，改用 GPU Canvas2D/WebGL2 双线宽半透明描边或预烘焙光晕替代。',
+          suppressions,
+        });
+      }
+    }
+  }
+
+  const scriptBlocks = extractSvelteScriptBlocks(stripHtmlComments(source));
+
+  // 规则 20：no-unbounded-component-bloat
+  let totalScriptLines = 0;
+  for (const blk of scriptBlocks) {
+    const trimmed = blk.content.replace(/^\r?\n/, '').replace(/\r?\n$/, '');
+    if (trimmed.length > 0) {
+      totalScriptLines += trimmed.split('\n').length;
+    }
+  }
+  if (scriptBlocks.length > 0) {
+    const reportLine = scriptBlocks[0].tagLine;
+    const ratchetLimit = COMPONENT_SCRIPT_RATCHET_LIMITS.get(relFile);
+    if (ratchetLimit !== undefined) {
+      if (totalScriptLines > ratchetLimit) {
+        record({
+          ruleId: 'no-unbounded-component-bloat',
+          severity: 'error',
+          file: relFile,
+          line: reportLine,
+          snippet: lineSnippet(lines, reportLine),
+          reason: `组件 \`<script>\` 共 ${totalScriptLines} 行，超出存量只减不增上限 ${ratchetLimit} 行（硬上限 ${COMPONENT_SCRIPT_ERROR_MAX_LINES} 行）`,
+          fixHint:
+            '请勿继续向该组件 `<script>` 堆叠状态与逻辑；将业务逻辑、状态机或渲染控制抽离至 `lib/controllers/*.svelte.ts` / `lib/ui-engines/`。',
+          suppressions,
+        });
+      }
+    } else if (totalScriptLines > COMPONENT_SCRIPT_ERROR_MAX_LINES) {
+      record({
+        ruleId: 'no-unbounded-component-bloat',
+        severity: 'error',
+        file: relFile,
+        line: reportLine,
+        snippet: lineSnippet(lines, reportLine),
+        reason: `组件 \`<script>\` 共 ${totalScriptLines} 行，超出硬上限 ${COMPONENT_SCRIPT_ERROR_MAX_LINES} 行`,
+        fixHint:
+          '将非视图状态编排、表单校验或手势/动画引擎下沉至 `lib/controllers/*.svelte.ts`、领域 Store 或纯 TS Service。',
+        suppressions,
+      });
+    } else if (totalScriptLines > COMPONENT_SCRIPT_WARN_MAX_LINES) {
+      record({
+        ruleId: 'no-unbounded-component-bloat',
+        severity: 'warning',
+        file: relFile,
+        line: reportLine,
+        snippet: lineSnippet(lines, reportLine),
+        reason: `组件 \`<script>\` 共 ${totalScriptLines} 行，超出建议阈值 ${COMPONENT_SCRIPT_WARN_MAX_LINES} 行（硬上限 ${COMPONENT_SCRIPT_ERROR_MAX_LINES} 行）`,
+        fixHint: '尽早将非渲染逻辑抽离至 Controller 或领域 Store，避免组件继续膨胀。',
+        suppressions,
+      });
+    }
+  }
+
+  // 规则 16：no-raw-transport-in-ui-components（模板表达式中的 .getTransport()）
+  for (const expr of extractSvelteTemplateExpressions(masked)) {
+    const codeOnly = stripJsCommentsAndLiterals(expr.content, { stripLiterals: true });
+    for (const m of codeOnly.matchAll(/(?:\?\.|\.)getTransport\s*\(/g)) {
+      const line = expr.baseLineOffset + lineNumberAt(codeOnly, m.index);
+      record({
+        ruleId: 'no-raw-transport-in-ui-components',
+        file: relFile,
+        line,
+        snippet: lineSnippet(lines, line),
+        reason: '禁止在 `.svelte` 模板中穿透调用 `.getTransport()` 直连底层传输层',
+        fixHint: '在对应领域 Store 或 Controller 中封装动作方法供视图调用。',
+        suppressions,
+      });
+    }
+  }
+
+  for (const blk of scriptBlocks) {
+    const noComments = stripJsCommentsAndLiterals(blk.content, { stripLiterals: false });
+    const codeOnly = stripJsCommentsAndLiterals(blk.content, { stripLiterals: true });
+
+    // 规则 16A：.getTransport()
+    for (const m of codeOnly.matchAll(/(?:\?\.|\.)getTransport\s*\(/g)) {
+      const line = blk.baseLineOffset + lineNumberAt(codeOnly, m.index);
+      record({
+        ruleId: 'no-raw-transport-in-ui-components',
+        file: relFile,
+        line,
+        snippet: lineSnippet(lines, line),
+        reason: '禁止在 `.svelte` 视图组件中调用 `.getTransport()` 穿透访问底层 IPC 网关',
+        fixHint:
+          '将该操作收敛到领域 Store 或 `lib/controllers/*.svelte.ts`，保持 UI 与通信层解耦。',
+        suppressions,
+      });
+    }
+
+    // 规则 16B：从 transport 模块导入 normalizeCommandError
+    for (const m of noComments.matchAll(
+      /\bimport\s+(?:type\s+)?\{[\s\S]*?\bnormalizeCommandError\b[\s\S]*?\}\s+from\s+['"][^'"]*transport[^'"]*['"]/g,
+    )) {
+      const tokenOffset = m.index + m[0].indexOf('normalizeCommandError');
+      const line = blk.baseLineOffset + lineNumberAt(noComments, tokenOffset);
+      record({
+        ruleId: 'no-raw-transport-in-ui-components',
+        file: relFile,
+        line,
+        snippet: lineSnippet(lines, line),
+        reason: '禁止在 `.svelte` 视图组件中直接从 transport 模块导入 `normalizeCommandError`',
+        fixHint: '在领域 Store / Controller 层完成错误归一化并暴露结构化错误态给组件渲染。',
+        suppressions,
+      });
+    }
+
+    // 规则 19：no-untracked-effect-reflow-loop
+    for (const m of codeOnly.matchAll(/\$effect(?:\.pre)?\s*\(/g)) {
+      const openParen = m.index + m[0].length - 1;
+      const closeParen = findBalancedDelimiter(codeOnly, openParen, '(', ')');
+      if (closeParen === -1) continue;
+      const callInner = codeOnly.slice(openParen + 1, closeParen);
+      const braceRel = callInner.indexOf('{');
+      if (braceRel === -1) continue;
+      const openBrace = openParen + 1 + braceRel;
+      const closeBrace = findBalancedDelimiter(codeOnly, openBrace, '{', '}');
+      if (closeBrace === -1 || closeBrace > closeParen) continue;
+
+      const effectBody = codeOnly.slice(openBrace + 1, closeBrace);
+      const maskedBody = maskSafeSubregionsInsideEffect(effectBody);
+      LAYOUT_FORCING_READ_PATTERN.lastIndex = 0;
+      const layoutHits = [...maskedBody.matchAll(LAYOUT_FORCING_READ_PATTERN)];
+      if (layoutHits.length === 0) continue;
+      if (!hasSyncStateOrDomWrite(maskedBody)) continue;
+
+      const bodyBaseLineOffset = blk.baseLineOffset + lineNumberAt(codeOnly, openBrace + 1) - 1;
+      for (const hit of layoutHits) {
+        const apiName = hit[1] ?? hit[2] ?? hit[3] ?? 'layout-read';
+        const line = bodyBaseLineOffset + lineNumberAt(maskedBody, hit.index);
+        record({
+          ruleId: 'no-untracked-effect-reflow-loop',
+          file: relFile,
+          line,
+          snippet: lineSnippet(lines, line),
+          reason: `在 \`$effect\` 块内未经 \`untrack()\` 同步读取 \`${apiName}\` 并写回状态/样式，易触发同步强制回流循环`,
+          fixHint:
+            '将布局测量移至 `ResizeObserver` / `onMount` / `requestAnimationFrame`，或显式用 `untrack(() => { ... })` 隔离响应式读写依赖。',
+          suppressions,
+        });
+      }
+    }
+  }
+}
+
 /**
  * 执行全仓 UI 架构静态审计。
  */
@@ -2590,6 +3344,7 @@ export function runArchitectureAudit({ rootDir = DEFAULT_ROOT_DIR, ruleFilter = 
 
   const record = ({
     ruleId,
+    severity,
     file,
     line,
     snippet,
@@ -2609,7 +3364,7 @@ export function runArchitectureAudit({ rootDir = DEFAULT_ROOT_DIR, ruleFilter = 
     const def = RULE_DEFINITIONS.find((r) => r.id === ruleId);
     violations.push({
       ruleId,
-      severity: def?.severity ?? 'error',
+      severity: severity ?? def?.severity ?? 'error',
       file,
       line,
       snippet,
@@ -2667,6 +3422,12 @@ export function runArchitectureAudit({ rootDir = DEFAULT_ROOT_DIR, ruleFilter = 
   // 7. 扫描 apps/studio/src 生产源码禁止私存 localStorage/sessionStorage（规则 13）
   const scannedBusinessWebStorage = auditBusinessWebStorage({ rootDir: absRoot, record });
 
+  // 8. 扫描传输网关外直接引用 @tauri-apps/api/* 或 __TAURI_INTERNALS__（规则 15）
+  const scannedDirectTauriApi = auditDirectTauriApiUsage({ rootDir: absRoot, record });
+
+  // 9. 扫描 WebGL 渲染热路径同步屏障（规则 17）
+  const scannedGlSyncStalls = auditGlSyncStalls({ rootDir: absRoot, record });
+
   // 按严重级别 -> 文件路径 -> 行号稳定排序
   violations.sort((a, b) => {
     if (a.severity !== b.severity) return a.severity === 'error' ? -1 : 1;
@@ -2690,6 +3451,8 @@ export function runArchitectureAudit({ rootDir = DEFAULT_ROOT_DIR, ruleFilter = 
       webNodeApi: scannedWebNodeApi,
       viteConfig: scannedViteConfig,
       businessWebStorage: scannedBusinessWebStorage,
+      directTauriApi: scannedDirectTauriApi,
+      glSyncStalls: scannedGlSyncStalls,
       total:
         cssFiles.length +
         svelteFiles.length +
@@ -2697,7 +3460,9 @@ export function runArchitectureAudit({ rootDir = DEFAULT_ROOT_DIR, ruleFilter = 
         scannedComments +
         scannedWebNodeApi +
         scannedViteConfig +
-        scannedBusinessWebStorage,
+        scannedBusinessWebStorage +
+        scannedDirectTauriApi +
+        scannedGlSyncStalls,
     },
     durationMs,
     rules: RULE_DEFINITIONS,

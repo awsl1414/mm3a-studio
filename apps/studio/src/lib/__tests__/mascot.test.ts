@@ -11,6 +11,7 @@ import {
   MASCOT_SLOT_HEIGHTS,
   MAX_CUSTOM_AVATAR_BYTES,
 } from '../constants';
+import { MascotPetController } from '../controllers/mascot-pet-controller.svelte';
 import { deriveAssistantMood, deriveMascotExpression } from '../easter-eggs';
 import { enUS, I18nStore, zhCN } from '../i18n';
 import { isValidAvatarDataUrl, processAvatarFile } from '../mascot-avatar';
@@ -518,5 +519,20 @@ describe('deriveMascotExpression 10 种实时状态表情派生与优先级验�
 
     store.destroy();
     peer.destroy();
+  });
+
+  it('MascotPetController.syncHostWindowPosition 实时追踪宿主坐标并忽略无效值', () => {
+    const controller = new MascotPetController();
+    controller.syncHostWindowPosition(876, 50);
+    expect(controller.currentWindowPosLogical).toEqual({ x: 876, y: 50 });
+
+    controller.syncHostWindowPosition(120, 560);
+    expect(controller.currentWindowPosLogical).toEqual({ x: 120, y: 560 });
+
+    // 缺省或非有限值不污染现有坐标
+    controller.syncHostWindowPosition(null, 300);
+    expect(controller.currentWindowPosLogical).toEqual({ x: 120, y: 560 });
+    controller.syncHostWindowPosition(Number.NaN, 300);
+    expect(controller.currentWindowPosLogical).toEqual({ x: 120, y: 560 });
   });
 });

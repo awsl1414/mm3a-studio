@@ -1,170 +1,163 @@
 import type { Messages } from '../../types';
 
 export const firmware = {
-  currentVersionLabel: 'Active Device Firmware',
-  versionLine: (version: string) => `MOONDROP MM3A · Firmware ${version}`,
-  bleOnlyWarningBanner:
-    'Wireless Bluetooth Upgrade Only · Unplug USB-C Before Upgrading · Keep Bluetooth Connected >= 5s After Completion',
+  currentVersionLabel: 'Active Firmware',
+  versionLine: (version: string) => `Version ${version}`,
+  bleOnlyWarningBanner: 'Wireless Bluetooth Only · Unplug USB-C · Hold >= 5s After',
   flow: {
-    step1Short: '1. Select or Build Image',
-    step2Short: '2. Verify & Precheck',
-    step3Short: '3. 5 Safety Checks & Upgrade',
+    step1Short: 'Prepare Image',
+    step2Short: 'Precheck',
+    step3Short: 'Confirm & Flash',
+    nextToPreflight: 'Next: Precheck',
+    nextToConfirm: 'Next: Confirm',
+    editStep: 'Edit',
+    sourceImportTab: 'Import .fot',
+    sourceBuildTab: 'Offline Build',
+    summaryNotReady: 'No image selected',
+    summaryPreflightPending: 'Precheck pending',
+    rollbackBuildHint: 'Stock 1.2.5 rollback selected; pick and verify your local official .fot.',
   },
   profiles: {
     'v2-full': {
-      title: 'Custom Firmware v2-full (Recommended)',
-      badge: 'Full Features',
-      summary:
-        'Unlocks OS volume sync, hardware master volume, dynamic auto-sleep, indicator dimming and full wireless controls.',
+      title: 'v2-full',
+      badge: 'Recommended',
+      summary: 'Software volume, LED, sleep and full wireless controls',
     },
     'v2-lite': {
-      title: 'Custom Firmware v2-lite',
+      title: 'v2-lite',
       badge: 'Essentials',
-      summary:
-        'Lightweight enhancement: enables OS volume sync, quick input switching, L/R channel swap and upgrade safeguards.',
+      summary: 'OS volume sync, quick input switch and L/R swap',
     },
     'v2-debug': {
-      title: 'Custom Firmware v2-debug',
-      badge: 'Diagnostics',
-      summary:
-        'Extends v2-full with guarded amplifier bus diagnostics and read-only status snapshots for hardware troubleshooting.',
+      title: 'v2-debug',
+      badge: 'Developer',
+      summary: 'Adds amplifier bus access and diagnostic snapshots',
     },
     'stock-1.2.5': {
-      title: 'Official Stock 1.2.5 (Rollback)',
-      badge: 'Stock Baseline',
-      summary:
-        'Loads a verified local official MM3A-1.2.5.fot file to restore factory firmware over wireless Bluetooth.',
+      title: 'Stock 1.2.5',
+      badge: 'Rollback',
+      summary: 'Restore official factory firmware from local .fot',
     },
   },
   builder: {
-    title: 'Offline Firmware Builder & Stock 1.2.5 Rollback',
-    subtitle:
-      'Builds a verified target .fot file offline from a local official stock 1.2.5 baseline image',
-    baselinePathLabel: 'Local Official MM3A-1.2.5.fot Path',
-    baselinePathPlaceholder: 'e.g. /path/to/MM3A-1.2.5.fot',
+    title: 'Offline Build',
+    subtitle: 'Build a verified target image offline from official 1.2.5 baseline',
+    baselinePathLabel: 'Official MM3A-1.2.5.fot Path',
+    baselinePathPlaceholder: '/path/to/MM3A-1.2.5.fot',
     browseButton: 'Browse...',
     pickBaselineTitle: 'Select Official Baseline MM3A-1.2.5.fot',
     pickImageTitle: 'Select Local .fot Firmware Image',
-    silentPackTitle: 'Include Silent Prompt Tone Pack',
-    silentPackDesc:
-      'Replaces power-on and source-switch voice prompts with silence without altering firmware layout or size',
-    buildButton: (profile: string) => `Build Offline ${profile} Firmware`,
-    buildingButton: 'Building & Verifying...',
-    inspectPathButton: 'Verify Firmware File',
-    rollbackStockButton: 'Switch to Stock 1.2.5 Rollback',
+    silentPackTitle: 'Silent Prompt Pack',
+    silentPackDesc: 'Replace startup and input voice prompts with silence',
+    buildButton: (profile: string) => `Build ${profile}`,
+    buildingButton: 'Building...',
+    inspectPathButton: 'Verify File',
+    rollbackStockButton: 'Stock 1.2.5 Rollback',
     verifiedMeta: (profile: string, size: string, _pid: string, _bootTag: string) =>
-      `Target ${profile} · ${size} bytes · Integrity Verified`,
+      `Verified · ${profile} · ${size} B`,
   },
   preflight: {
-    runButton: 'Run Upgrade Precheck',
+    runButton: 'Run Precheck',
     runningButton: 'Checking...',
-    passedBadge: 'Precheck Passed',
-    blockedBadge: 'Action Required',
+    passedBadge: 'Ready',
+    blockedBadge: 'Action Needed',
     checks: {
       ble_link: {
-        passed: 'Wireless Bluetooth upgrade link ready',
+        passed: 'Bluetooth upgrade link ready',
         failed: 'Bluetooth upgrade link not connected',
       },
       usb_unplugged: {
-        passed: 'USB-C data cable physically disconnected',
-        failed: 'USB-C cable still connected; unplug USB-C before upgrading',
+        passed: 'USB-C cable disconnected',
+        failed: 'USB-C still connected; unplug first',
       },
       gaia_core: {
-        passed: 'Speaker identity verified over Bluetooth (MOONDROP MM3A)',
-        failed: 'Speaker identity not yet verified over Bluetooth',
+        passed: 'Speaker identity verified over Bluetooth',
+        failed: 'Speaker identity not yet verified',
       },
       ac_power: {
-        passed: 'AC power check ready (confirm manually in checklist below)',
-        failed: 'Connect over Bluetooth and confirm stable AC mains supply',
+        passed: 'AC power ready (confirm manually below)',
+        failed: 'Connect Bluetooth and verify AC power',
       },
       fot_gate: {
-        passed: 'Local .fot firmware integrity verification passed',
-        failed: 'Firmware file missing or failed integrity verification',
+        passed: 'Local .fot integrity verified',
+        failed: 'Firmware missing or unverified',
       },
     },
     blockingReasons: {
-      fot_not_verified: 'firmware image is missing or failed integrity verification',
-      daemon_unavailable: 'local device background service is unreachable',
-      ble_not_connected: 'Bluetooth upgrade link is not connected',
-      usb_still_connected: 'USB-C data cable is still connected; unplug USB-C first',
-      gaia_core_unverified: 'Bluetooth speaker identity is not yet verified',
-      not_in_bluetooth_mode: 'speaker is not in Bluetooth input mode',
-      unknown: 'one or more upgrade prerequisites are not satisfied',
+      fot_not_verified: 'firmware image missing or unverified',
+      daemon_unavailable: 'local background service unavailable',
+      ble_not_connected: 'Bluetooth upgrade link not connected',
+      usb_still_connected: 'unplug USB-C data cable first',
+      gaia_core_unverified: 'Bluetooth speaker identity unverified',
+      not_in_bluetooth_mode: 'speaker not in Bluetooth mode',
+      unknown: 'upgrade prerequisites not met; check items above',
     },
   },
   progress: {
-    title: 'Wireless Firmware Transfer & Reboot Hold',
+    title: 'Wireless Upgrade Progress',
     blocksLabel: (sent: number, total: number, percent: number) =>
-      `Progress: ${sent} / ${total} blocks (${percent}%)`,
-    handshakingBanner: 'Starting wireless upgrade session and verifying device version...',
+      `${sent} / ${total} blocks (${percent}%)`,
+    handshakingBanner: 'Starting Bluetooth session and verifying version...',
     streamingBanner: (sent: number, total: number, percent: number) =>
-      `Transferring firmware wirelessly: ${sent} / ${total} blocks (${percent}%). Keep AC power and Bluetooth steady...`,
-    holdTitle: (sec: number) =>
-      `Transfer Complete — Keep Bluetooth Connected for Reboot: ${sec}s Remaining`,
+      `Transferring wirelessly: ${sent} / ${total} blocks (${percent}%). Keep power steady...`,
+    holdTitle: (sec: number) => `Transfer Complete · Keep Connected for Reboot: ${sec}s`,
     holdWarning:
-      'Do not disconnect Bluetooth, close the app or unplug AC power. Wait for the countdown to finish while the speaker verifies and reboots.',
-    completedBanner:
-      'Firmware upgrade and reboot hold finished. Waiting for the speaker to reconnect.',
-    previewSimulatedBanner:
-      'UI preview simulation only: demonstrated the upgrade flow without writing to hardware.',
-    failedBanner: (detail: string) => `Firmware upgrade interrupted or failed: ${detail}`,
+      'Do not disconnect Bluetooth, close the app or unplug power. Wait for automatic reboot.',
+    completedBanner: 'Upgrade finished; waiting for speaker to reconnect.',
+    previewSimulatedBanner: 'Preview simulation complete; no hardware written.',
+    failedBanner: (detail: string) => `Upgrade stopped: ${detail}`,
   },
   step1: {
-    title: 'Step 1: Load and Verify Local .fot Firmware File',
-    chooseFileButton: 'Choose Local .fot File',
-    passedBadge: 'Verification Passed',
-    rejectedBadge: 'Verification Failed',
+    title: 'Prepare Firmware Image',
+    chooseFileButton: 'Choose .fot File',
+    passedBadge: 'Verified',
+    rejectedBadge: 'Rejected',
     emptyPrompt: (expectedSizeFormatted: string, blocksFormatted: string) =>
-      `No firmware selected yet. Choose a local MOONDROP MM3A .fot image (${expectedSizeFormatted} bytes, ${blocksFormatted} blocks); model compatibility and file integrity are verified automatically.`,
+      `Choose a MOONDROP MM3A .fot image (${expectedSizeFormatted} B · ${blocksFormatted} blocks); integrity is verified automatically`,
   },
   step2: {
-    title: 'Step 2: Confirm All 5 Wireless Upgrade Prerequisites',
-    checkedProgress: (checked: number, total: number) => `Confirmed ${checked} / ${total}`,
-    remainingStepsHint: (remaining: number) => `${remaining} more confirmation(s) needed`,
+    title: 'Safety Checklist & Wireless Flash',
+    checkedProgress: (checked: number, total: number) => `${checked} / ${total} confirmed`,
+    remainingStepsHint: (remaining: number) => `${remaining} more needed`,
     safetySteps: [
-      'Speaker is in Bluetooth mode (solid blue indicator) and other apps or browser tabs connected to the speaker are closed',
-      'USB-C data cable is physically unplugged from the rear panel (firmware upgrades run over wireless Bluetooth only)',
-      'Speaker is connected to stable AC mains power and will not lose power during the upgrade (no internal battery; power loss may prevent the speaker from booting)',
-      'A local .fot firmware file is loaded and has passed model and integrity verification',
-      'Understood that after transfer finishes, Bluetooth must remain connected for at least >= 5 seconds without closing the app or cutting power while the speaker verifies and reboots',
+      'Speaker is in Bluetooth mode (solid blue LED) and other host apps are closed',
+      'USB-C data cable is physically unplugged (wireless Bluetooth upgrade only)',
+      'Speaker is connected to stable AC mains power throughout the upgrade',
+      'Local .fot firmware image is loaded and integrity verified',
+      'Keep power and Bluetooth connected for >= 5 seconds after transfer for reboot',
     ] as const,
     singleBankNotice:
-      'Firmware upgrades overwrite device storage in place without wired recovery. Each upgrade starts a fresh session; do not switch host devices or cut power mid-transfer.',
-    startFlashButton: (target: string) => `Start Wireless Bluetooth Upgrade (${target})`,
+      'Upgrades overwrite storage in place with no wired recovery; do not cut power or switch source.',
+    startFlashButton: (target: string) => `Start Wireless Upgrade (${target})`,
   },
   precheckErrors: {
     mislabeled_qualcomm_e10: (actualSizeFormatted: string) =>
-      `Rejected incompatible firmware file (${actualSizeFormatted} bytes): this file is not intended for MOONDROP MM3A`,
+      `Incompatible file (${actualSizeFormatted} B): not a MOONDROP MM3A image`,
     invalid_size: (expectedSizeFormatted: string, actualSizeFormatted: string) =>
-      `Invalid file size: expected ${expectedSizeFormatted} bytes, got ${actualSizeFormatted} bytes`,
-    invalid_magic: 'Invalid firmware format: missing valid MM3A firmware header',
+      `Size mismatch: expected ${expectedSizeFormatted} B, got ${actualSizeFormatted} B`,
+    invalid_magic: 'Invalid format: missing MM3A firmware header',
     invalid_product_id: (actualProductId: string) =>
-      `Firmware model identifier mismatch (file ID: ${actualProductId}); file rejected`,
+      `Model mismatch (${actualProductId}); file rejected`,
   },
   statusNotices: {
     fotValid: (fileName: string, sizeFormatted: string) =>
-      `Firmware verified (${fileName} · ${sizeFormatted} bytes). Confirm all 5 prerequisites below.`,
-    fileReadFailed: 'Failed to read local .fot file. Check file permissions and try again.',
+      `Verified ${fileName} (${sizeFormatted} B)`,
+    fileReadFailed: 'Failed to read .fot file; check permissions and retry',
     patchBuilt: (fileName: string, profile: string, silentSuffix: string) =>
-      `Built and verified offline: ${fileName} (${profile}${silentSuffix}). Run precheck and confirm all 5 prerequisites below.`,
-    silentPackSuffix: ' + Silent Prompts',
-    rollbackSelected:
-      'Switched to Official Stock 1.2.5 Rollback. Load the official 1.2.5 firmware file and confirm all 5 prerequisites.',
-    preflightReady: 'All wireless upgrade prechecks passed. Ready to begin transfer.',
-    preflightBlocked: (reason: string) => `Upgrade precheck failed: ${reason}`,
-    otaHandshaking: (target: string) => `Starting Bluetooth upgrade session (${target})...`,
-    otaStreaming: (target: string) =>
-      `Transferring firmware wirelessly (${target}); do not unplug power or quit the app`,
+      `Built ${fileName} (${profile}${silentSuffix})`,
+    silentPackSuffix: ' + Silent',
+    rollbackSelected: 'Switched to Stock 1.2.5 rollback; load official firmware file',
+    preflightReady: 'All prechecks passed; ready to confirm',
+    preflightBlocked: (reason: string) => `Precheck failed: ${reason}`,
+    otaHandshaking: (target: string) => `Starting Bluetooth upgrade (${target})...`,
+    otaStreaming: (target: string) => `Transferring firmware (${target}); keep power steady`,
     postCommitHoldActive: (sec: number) =>
-      `Transfer complete; keep Bluetooth connected while the speaker reboots (${sec}s remaining)`,
-    otaCompleted: (target: string) =>
-      `Firmware upgrade finished (${target}); waiting for speaker to come back online`,
-    otaFailed: (detail: string) => `Firmware upgrade failed: ${detail}`,
-    previewSimulated: (target: string) =>
-      `Preview simulation finished (${target}); connect a real speaker to run a wireless Bluetooth upgrade`,
-    previewSwitched: (target: string) =>
-      `Preview simulation: completed upgrade walkthrough and switched preview mode to ${target}`,
+      `Transfer complete; keep Bluetooth connected for reboot (${sec}s)`,
+    otaCompleted: (target: string) => `Upgrade finished (${target}); waiting for reconnect`,
+    otaFailed: (detail: string) => `Upgrade failed: ${detail}`,
+    previewSimulated: (target: string) => `Preview simulation complete (${target})`,
+    previewSwitched: (target: string) => `Preview switched to ${target}`,
     readyForBleFlash:
-      'All wireless upgrade prechecks passed. Connect a real MOONDROP MM3A over Bluetooth to start transfer and keep Bluetooth connected for >= 5 seconds after completion.',
+      'Prechecks passed. Connect MM3A over Bluetooth to flash and hold >= 5 seconds after completion.',
   },
 } satisfies Messages['firmware'];

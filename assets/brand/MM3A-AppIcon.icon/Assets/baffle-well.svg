@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <title>MM3A Acoustic Baffle Base</title>
+  <defs>
+    <!-- Subtle overhead sapphire-slate studio lighting on anodized faceplate -->
+    <radialGradient id="baffleSheen" cx="512" cy="280" r="560" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#334268" stop-opacity="0.42" />
+      <stop offset="55%" stop-color="#1b2338" stop-opacity="0.16" />
+      <stop offset="100%" stop-color="#0b0e16" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Tweeter acoustic dome recess -->
+    <radialGradient id="tweeterDome" cx="496" cy="232" r="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2b354e" />
+      <stop offset="55%" stop-color="#121724" />
+      <stop offset="100%" stop-color="#07090f" />
+    </radialGradient>
+
+    <!-- Woofer carbon acoustic cone -->
+    <radialGradient id="wooferCone" cx="484" cy="576" r="228" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1d2436" />
+      <stop offset="52%" stop-color="#0f131f" />
+      <stop offset="86%" stop-color="#080a11" />
+      <stop offset="100%" stop-color="#040509" />
+    </radialGradient>
+
+    <!-- Woofer center dust cap -->
+    <radialGradient id="dustCap" cx="494" cy="596" r="76" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#303b56" />
+      <stop offset="50%" stop-color="#141927" />
+      <stop offset="100%" stop-color="#07090f" />
+    </radialGradient>
+
+    <!-- Subtle cyan ambient glow around status LED -->
+    <radialGradient id="ledHalo" cx="710" cy="248" r="74" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.34" />
+      <stop offset="55%" stop-color="#0ea5e9" stop-opacity="0.10" />
+      <stop offset="100%" stop-color="#0284c7" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+
+  <!-- Overhead studio specular wash -->
+  <rect width="1024" height="1024" fill="url(#baffleSheen)" />
+
+  <!-- Tweeter recessed CNC housing well & silk dome -->
+  <circle cx="512" cy="248" r="98" fill="#06080f" fill-opacity="0.68" />
+  <circle cx="512" cy="248" r="98" stroke="#94a3b8" stroke-opacity="0.16" stroke-width="2" />
+  <circle cx="512" cy="248" r="58" fill="url(#tweeterDome)" />
+  <circle cx="502" cy="236" r="14" fill="#cbd5e1" fill-opacity="0.14" />
+
+  <!-- Woofer recessed CNC housing well & carbon cone -->
+  <circle cx="512" cy="616" r="264" fill="#05070d" fill-opacity="0.76" />
+  <circle cx="512" cy="616" r="264" stroke="#94a3b8" stroke-opacity="0.18" stroke-width="2.5" />
+  <circle cx="512" cy="616" r="204" fill="url(#wooferCone)" />
+
+  <!-- Subtle concentric acoustic cone ribs -->
+  <circle cx="512" cy="616" r="172" stroke="#94a3b8" stroke-opacity="0.10" stroke-width="2" />
+  <circle cx="512" cy="616" r="144" stroke="#94a3b8" stroke-opacity="0.12" stroke-width="2" />
+
+  <!-- Center acoustic dust cap -->
+  <circle cx="512" cy="616" r="74" fill="url(#dustCap)" />
+  <path d="M 468 588 A 52 52 0 0 1 540 572" stroke="#e2e8f0" stroke-opacity="0.22" stroke-width="4" stroke-linecap="round" />
+
+  <!-- Status LED recessed bezel collar & soft studio halo -->
+  <circle cx="710" cy="248" r="74" fill="url(#ledHalo)" />
+  <circle cx="710" cy="248" r="45" fill="#060911" fill-opacity="0.82" />
+  <circle cx="710" cy="248" r="45" stroke="#94a3b8" stroke-opacity="0.18" stroke-width="2" />
+</svg>

@@ -1,6 +1,10 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
+import type {
+  MascotNearHomeSlotEventDto,
+  MascotTransitionPhaseEventDto,
+} from './mascot-pet-machine';
 import type { SwitchPolicyEntry } from './switch-policy';
 import {
   type AiConnectionTestResultDto,
@@ -24,6 +28,7 @@ import {
   type CommunityFavoriteResultDto,
   type CommunityListParams,
   type CommunityLoginRequest,
+  type CommunityPresetPageDto,
   type CommunityPresetRemoteDto,
   type CommunityRegion,
   type CommunityRegisterRequest,
@@ -106,6 +111,8 @@ export const OTA_EXIT_BLOCKED_EVENT_NAME = 'studio://ota-exit-blocked';
 export const MASCOT_ANCHOR_EVENT_NAME = 'mm3a://mascot-anchor';
 export const MASCOT_COMMAND_EVENT_NAME = 'mm3a://mascot-command';
 export const MASCOT_STATE_EVENT_NAME = 'mm3a://mascot-state';
+export const MASCOT_TRANSITION_PHASE_EVENT_NAME = 'mascot://transition-phase';
+export const MASCOT_NEAR_HOME_SLOT_EVENT_NAME = 'mascot://near-home-slot';
 
 const VALID_NAV_SECTIONS = new Set<string>([
   'console',
@@ -211,6 +218,12 @@ export interface StudioTransport {
   subscribeMascotAnchor?(handler: (event: MascotAnchorEventDto) => void): Promise<() => void>;
   subscribeMascotCommand?(handler: (event: MascotCommandEventDto) => void): Promise<() => void>;
   subscribeMascotState?(handler: (state: MascotDesktopStateDto) => void): Promise<() => void>;
+  subscribeMascotTransitionPhase?(
+    handler: (event: MascotTransitionPhaseEventDto) => void,
+  ): Promise<() => void>;
+  subscribeMascotNearHomeSlot?(
+    handler: (event: MascotNearHomeSlotEventDto) => void,
+  ): Promise<() => void>;
   subscribeAiStatus?(handler: (status: AiStatusDto) => void): Promise<() => void>;
   subscribeStorageChanged?(handler: (event: StorageChangedEventDto) => void): Promise<() => void>;
   getStudioSnapshot(): Promise<StudioSnapshotDto>;
@@ -261,7 +274,8 @@ export interface StudioTransport {
   logoutCommunity(): Promise<CommunitySessionDto>;
   listCommunityPresets(
     params?: string | CommunityListParams | null,
-  ): Promise<CommunityPresetRemoteDto[]>;
+  ): Promise<CommunityPresetPageDto>;
+  recordCommunityDownload?(presetId: string): Promise<void>;
   toggleCommunityLike(presetId: string): Promise<{ liked: boolean; likes: number }>;
   toggleCommunityFavorite(presetId: string): Promise<CommunityFavoriteResultDto>;
   listCommunityFavorites(): Promise<CommunityPresetRemoteDto[]>;
@@ -522,6 +536,32 @@ export class TauriStudioTransport implements StudioTransport {
     });
   }
 
+  async subscribeMascotTransitionPhase(
+    handler: (event: MascotTransitionPhaseEventDto) => void,
+  ): Promise<() => void> {
+    if (!isTauriRuntime()) {
+      return () => undefined;
+    }
+    return listen<MascotTransitionPhaseEventDto>(MASCOT_TRANSITION_PHASE_EVENT_NAME, (event) => {
+      if (event.payload) {
+        handler(event.payload);
+      }
+    });
+  }
+
+  async subscribeMascotNearHomeSlot(
+    handler: (event: MascotNearHomeSlotEventDto) => void,
+  ): Promise<() => void> {
+    if (!isTauriRuntime()) {
+      return () => undefined;
+    }
+    return listen<MascotNearHomeSlotEventDto>(MASCOT_NEAR_HOME_SLOT_EVENT_NAME, (event) => {
+      if (event.payload) {
+        handler(event.payload);
+      }
+    });
+  }
+
   async subscribeAiStatus(handler: (status: AiStatusDto) => void): Promise<() => void> {
     if (!isTauriRuntime()) {
       return () => undefined;
@@ -721,15 +761,21 @@ export class TauriStudioTransport implements StudioTransport {
 
   listCommunityPresets(
     params?: string | CommunityListParams | null,
-  ): Promise<CommunityPresetRemoteDto[]> {
+  ): Promise<CommunityPresetPageDto> {
     const normalized: CommunityListParams =
       typeof params === 'string' ? { query: params } : (params ?? {});
-    return invokeChecked<CommunityPresetRemoteDto[]>('list_community_presets', {
+    return invokeChecked<CommunityPresetPageDto>('list_community_presets', {
       query: normalized.query ?? null,
       tagId: normalized.tagId ?? null,
       page: normalized.page ?? null,
       pageSize: normalized.pageSize ?? null,
+      sort: normalized.sort ?? null,
+      featuredOnly: normalized.featuredOnly ?? null,
     });
+  }
+
+  async recordCommunityDownload(presetId: string): Promise<void> {
+    await invokeChecked<void>('record_community_download', { presetId });
   }
 
   toggleCommunityLike(presetId: string): Promise<{ liked: boolean; likes: number }> {

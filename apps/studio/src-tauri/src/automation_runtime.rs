@@ -732,7 +732,40 @@ impl AutomationRuntime {
         }
     }
 
-    /// 整库备份导入后重新从 L2 SQLite 载入自动化规则与快捷键配置。
+    /// 整库备份导入后异步从 L2 SQLite 载入自动化规则与快捷键配置（`spawn_blocking` 卸载 SQLite 读取）。
+    pub async fn reload_from_storage_async(&self) -> Result<AutomationStateDto, CommandError> {
+        let Some(engine) = self.storage.as_ref().map(Arc::clone) else {
+            return self.state();
+        };
+        let loaded = tokio::task::spawn_blocking(move || {
+            load_automation_config_from_storage(engine.as_ref())
+        })
+        .await
+        .map_err(|err| CommandError::internal(format!("异步重载自动化配置任务异常：{err}")))??;
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| CommandError::internal("自动化运行时锁已损坏"))?;
+        let core_rules: Vec<SceneRule> = loaded
+            .scene_rules
+            .iter()
+            .map(SceneRuleDto::to_core_rule)
+            .collect();
+        guard.engine.set_rules(core_rules);
+        guard.status.registered_hotkey_count = loaded.hotkeys.iter().filter(|h| h.enabled).count();
+        guard.status.recommended_cli_commands = build_cli_mappings(&loaded.hotkeys);
+        guard.hotkeys = loaded.hotkeys;
+        guard.scene_rules = loaded.scene_rules;
+        Ok(AutomationStateDto {
+            hotkeys: guard.hotkeys.clone(),
+            scene_rules: guard.scene_rules.clone(),
+            status: guard.status.clone(),
+        })
+    }
+
+    /// 整库备份导入后同步重载（仅供单测使用）。
+    #[cfg(test)]
+    #[allow(dead_code)]
     pub fn reload_from_storage(&self) -> Result<AutomationStateDto, CommandError> {
         let loaded = match self.storage.as_deref() {
             Some(engine) => load_automation_config_from_storage(engine)?,
@@ -791,7 +824,50 @@ impl AutomationRuntime {
             })
     }
 
-    /// 校验、应用并持久化快捷键与场景规则配置。
+    /// 校验、应用并异步持久化快捷键与场景规则配置（`spawn_blocking` 卸载 SQLite 写入，不持锁写盘）。
+    pub async fn sync_config_async(
+        &self,
+        hotkeys: Vec<HotkeyBindingDto>,
+        scene_rules: Vec<SceneRuleDto>,
+    ) -> Result<AutomationStateDto, CommandError> {
+        validate_hotkeys(&hotkeys)?;
+        validate_scene_rules(&scene_rules)?;
+
+        if let Some(storage) = self.storage.as_ref().map(Arc::clone) {
+            let record = AutomationConfigRecord {
+                hotkeys: hotkeys.clone(),
+                scene_rules: scene_rules.clone(),
+            };
+            tokio::task::spawn_blocking(move || {
+                save_automation_config_to_storage(storage.as_ref(), &record)
+            })
+            .await
+            .map_err(|err| {
+                CommandError::internal(format!("异步持久化自动化配置任务异常：{err}"))
+            })??;
+        }
+
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| CommandError::internal("自动化运行时锁已损坏"))?;
+        let core_rules: Vec<SceneRule> =
+            scene_rules.iter().map(SceneRuleDto::to_core_rule).collect();
+        guard.engine.set_rules(core_rules);
+        guard.status.registered_hotkey_count = hotkeys.iter().filter(|h| h.enabled).count();
+        guard.status.recommended_cli_commands = build_cli_mappings(&hotkeys);
+        guard.hotkeys = hotkeys;
+        guard.scene_rules = scene_rules;
+
+        Ok(AutomationStateDto {
+            hotkeys: guard.hotkeys.clone(),
+            scene_rules: guard.scene_rules.clone(),
+            status: guard.status.clone(),
+        })
+    }
+
+    /// 校验、应用并同步持久化快捷键与场景规则配置（仅供单测使用）。
+    #[cfg(test)]
     pub fn sync_config(
         &self,
         hotkeys: Vec<HotkeyBindingDto>,

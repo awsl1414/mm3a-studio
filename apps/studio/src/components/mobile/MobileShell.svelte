@@ -1,6 +1,10 @@
 <script lang="ts">
 import type { Snippet } from 'svelte';
 import type { MobileTabId } from '../../lib/platform-registry';
+import {
+  DEFAULT_NATIVE_IOS_TABBAR_CLEARANCE_OFFSET_PX,
+  nativeIosTabBarStore,
+} from '../../lib/stores/native-ios-tabbar.svelte';
 import type { StudioLocale } from '../../lib/types';
 import MobileBottomDock, { type MobileBottomDockTab } from './MobileBottomDock.svelte';
 import MobileHeader, { type MobileTrackTone } from './MobileHeader.svelte';
@@ -18,11 +22,13 @@ interface Props {
   tabs?: readonly MobileBottomDockTab[];
   dockLocked?: boolean;
   dockLockedNotice?: string;
+  nativeTabBarActive?: boolean;
   onStatusClick?: () => void;
   onLockedTabAttempt?: () => void;
   header?: Snippet;
   subbar?: Snippet;
   dock?: Snippet;
+  mainEl?: HTMLElement | null;
   children: Snippet;
 }
 
@@ -39,20 +45,31 @@ let {
   tabs,
   dockLocked = false,
   dockLockedNotice,
+  nativeTabBarActive,
   onStatusClick,
   onLockedTabAttempt,
   header,
   subbar,
   dock,
+  mainEl = $bindable<HTMLElement | null>(null),
   children,
 }: Props = $props();
 
 let hasSubbar = $derived(Boolean(subbar));
+let isNativeTabBarActive = $derived(nativeTabBarActive ?? nativeIosTabBarStore.active);
+let nativeTabBarClearance = $derived(
+  isNativeTabBarActive
+    ? `${Math.round(nativeIosTabBarStore.heightPt + DEFAULT_NATIVE_IOS_TABBAR_CLEARANCE_OFFSET_PX)}px`
+    : undefined,
+);
 </script>
 
 <div
   data-testid="mobile-shell"
   data-has-subbar={hasSubbar ? '1' : '0'}
+  data-native-ios-tabbar={isNativeTabBarActive ? '1' : '0'}
+  style:--mobile-subbar-h={hasSubbar ? '4.25rem' : '0px'}
+  style:--native-ios-tabbar-clearance={nativeTabBarClearance}
   class="studio-main-canvas relative flex h-[100dvh] w-full flex-col overflow-hidden text-studio-ink"
 >
   {#if header}
@@ -71,19 +88,29 @@ let hasSubbar = $derived(Boolean(subbar));
   {/if}
 
   <main
+    bind:this={mainEl}
     data-testid="mobile-shell-main"
     class="mobile-shell-main min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain"
-    style:--mobile-subbar-h={hasSubbar ? '4.25rem' : '0px'}
   >
     <div class="mobile-shell-content mx-auto w-full max-w-[960px] pt-3">
       {@render children()}
     </div>
   </main>
 
+  <!-- 底部渐进式滚动边缘柔化蒙版：羽化滚入底栏后方的内容文字，消除视觉顶撞 -->
+  <div
+    aria-hidden="true"
+    data-testid="mobile-scroll-edge-bottom"
+    class="mobile-scroll-edge-bottom pointer-events-none fixed inset-x-0 bottom-0 z-30"
+  >
+    <div class="mobile-scroll-edge-bottom-blur"></div>
+    <div class="mobile-scroll-edge-bottom-scrim"></div>
+  </div>
+
   {#if subbar}
     <div
       data-testid="mobile-shell-subbar"
-      class="mobile-shell-subbar-anchor pointer-events-none fixed inset-x-0 z-30 flex justify-center px-3.5"
+      class="mobile-shell-subbar-anchor pointer-events-none fixed inset-x-0 z-[35] flex justify-center px-3.5"
     >
       <div class="pointer-events-auto w-full max-w-[540px]">
         {@render subbar()}
@@ -93,7 +120,7 @@ let hasSubbar = $derived(Boolean(subbar));
 
   {#if dock}
     {@render dock()}
-  {:else}
+  {:else if !isNativeTabBarActive}
     <MobileBottomDock
       {activeTab}
       onChange={onTabChange}
@@ -112,11 +139,87 @@ let hasSubbar = $derived(Boolean(subbar));
     container-name: studio-mobile-main;
     padding-left: max(0.75rem, env(safe-area-inset-left));
     padding-right: max(0.75rem, env(safe-area-inset-right));
-    padding-bottom: calc(5.75rem + var(--mobile-subbar-h, 0px) + env(safe-area-inset-bottom));
+    padding-bottom: calc(6.5rem + var(--mobile-subbar-h, 0px) + env(safe-area-inset-bottom));
+  }
+
+  .mobile-scroll-edge-bottom {
+    height: calc(6.75rem + var(--mobile-subbar-h, 0px) + env(safe-area-inset-bottom));
+  }
+
+  .mobile-scroll-edge-bottom-blur {
+    position: absolute;
+    inset: 0;
+    -webkit-backdrop-filter: blur(14px) saturate(140%);
+    backdrop-filter: blur(14px) saturate(140%);
+    -webkit-mask-image: linear-gradient(
+      to top,
+      #000 0%,
+      #000 42%,
+      rgba(0, 0, 0, 0.45) 72%,
+      transparent 100%
+    );
+    mask-image: linear-gradient(
+      to top,
+      #000 0%,
+      #000 42%,
+      rgba(0, 0, 0, 0.45) 72%,
+      transparent 100%
+    );
+  }
+
+  .mobile-scroll-edge-bottom-scrim {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+      to top,
+      var(--color-studio-bg) 0%,
+      color-mix(in oklab, var(--color-studio-bg) 88%, transparent) 36%,
+      color-mix(in oklab, var(--color-studio-bg) 42%, transparent) 70%,
+      transparent 100%
+    );
+  }
+
+  :global(:root[data-glass='off']) .mobile-scroll-edge-bottom-blur,
+  :global(:root[data-os='linux']) .mobile-scroll-edge-bottom-blur {
+    display: none;
+  }
+
+  @media (prefers-reduced-transparency: reduce) {
+    .mobile-scroll-edge-bottom-blur {
+      display: none;
+    }
   }
 
   .mobile-shell-subbar-anchor {
-    bottom: calc(4.75rem + env(safe-area-inset-bottom));
+    bottom: calc(5.25rem + env(safe-area-inset-bottom));
+  }
+
+  /* 原生 iOS 液态玻璃底栏激活时，释放底部实色遮罩让内容卡片真实滚入原生药丸后方产生 120Hz 折射 */
+  [data-native-ios-tabbar='1'] .mobile-shell-main {
+    padding-bottom: calc(
+      var(--native-ios-tabbar-clearance, 5.75rem) + var(--mobile-subbar-h, 0px) +
+        env(safe-area-inset-bottom)
+    );
+  }
+
+  [data-native-ios-tabbar='1'] .mobile-scroll-edge-bottom {
+    height: calc(3.25rem + env(safe-area-inset-bottom));
+  }
+
+  [data-native-ios-tabbar='1'] .mobile-scroll-edge-bottom-blur {
+    opacity: 0;
+  }
+
+  [data-native-ios-tabbar='1'] .mobile-scroll-edge-bottom-scrim {
+    background: linear-gradient(
+      to top,
+      color-mix(in oklab, var(--color-studio-bg) 16%, transparent) 0%,
+      transparent 100%
+    );
+  }
+
+  [data-native-ios-tabbar='1'] .mobile-shell-subbar-anchor {
+    bottom: calc(var(--native-ios-tabbar-clearance, 5.75rem) + env(safe-area-inset-bottom));
   }
 
   @container studio-mobile-main (min-width: 640px) {

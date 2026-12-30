@@ -12,9 +12,7 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use mm3a_core::{
-    GlassSurfaceMode, StudioPreferences, StudioTheme, ThemeBaseScheme, is_valid_hex_color,
-};
+use mm3a_core::{AppearanceMode, GlassSurfaceMode, StudioPreferences, is_valid_hex_color};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tauri::AppHandle;
@@ -37,7 +35,7 @@ const DEFAULT_INTENSITY: &str = "balanced";
 const DEFAULT_COLOR_SCHEME: &str = "light";
 
 const MAX_CORNER_RADIUS_PX: f64 = 64.0;
-pub const DEFAULT_POPOVER_CORNER_RADIUS_PX: f64 = 20.0;
+pub const DEFAULT_POPOVER_CORNER_RADIUS_PX: f64 = 26.0;
 const MAIN_WINDOW_LABEL_STR: &str = "main";
 const POPOVER_WINDOW_LABEL_STR: &str = "popover";
 const ALLOWED_GLASS_WINDOWS: [&str; 2] = [MAIN_WINDOW_LABEL_STR, POPOVER_WINDOW_LABEL_STR];
@@ -169,44 +167,29 @@ impl LiquidGlassApplyRequest {
         req.enabled = prefs.glass_mode != GlassSurfaceMode::Off;
         prefs.glass_mode.as_str().clone_into(&mut req.mode);
         req.intensity = Some(prefs.glass_intensity.as_str().to_owned());
-        let normalized_sys = if system_scheme == "dark" {
-            "dark"
-        } else {
-            "light"
-        };
+
+        let follow_system = prefs.appearance_mode.is_system();
+        let resolved_scheme = prefs.appearance_mode.resolve_scheme(system_scheme);
+        req.follow_system = follow_system;
+        req.color_scheme = Some(resolved_scheme.to_owned());
+
         let active_custom = prefs
             .active_theme_id
             .as_deref()
             .and_then(|id| prefs.custom_themes.iter().find(|t| t.id == id));
 
-        if let Some(custom) = active_custom {
-            req.follow_system = false;
-            req.color_scheme = Some(
-                match custom.base_scheme {
-                    ThemeBaseScheme::Dark => "dark",
-                    ThemeBaseScheme::Light => "light",
-                }
-                .to_owned(),
-            );
-            if is_valid_hex_color(&custom.tokens.bg) {
-                req.tint_hex = Some(custom.tokens.bg.to_ascii_lowercase());
-            }
-        } else if prefs.theme == StudioTheme::VdsfOverdrive {
-            req.follow_system = false;
-            req.color_scheme = Some("dark".to_owned());
-        } else if prefs.follow_system {
-            req.follow_system = true;
-            req.color_scheme = Some(normalized_sys.to_owned());
-            req.tint_hex = None;
+        if let Some(custom) = active_custom
+            && !follow_system
+        {
+            let variant_tokens = if resolved_scheme == "dark" {
+                &custom.variants.dark
+            } else {
+                &custom.variants.light
+            };
+            req.tint_hex = is_valid_hex_color(&variant_tokens.bg)
+                .then(|| variant_tokens.bg.to_ascii_lowercase());
         } else {
-            req.follow_system = false;
-            req.color_scheme = Some(
-                match prefs.theme {
-                    StudioTheme::SakuraSky => "light",
-                    StudioTheme::StarlightMonitor | StudioTheme::VdsfOverdrive => "dark",
-                }
-                .to_owned(),
-            );
+            req.tint_hex = None;
         }
         req
     }
@@ -284,24 +267,18 @@ impl LiquidGlassRuntimeState {
         ApplyingGuard(&self.applying)
     }
 
-    /// 更新运行时记忆的 `follow_system` 标志（供偏好更新立即同步，避免窗口重建读到旧状态）。
+    /// 更新运行时记忆的外观极性模式（供偏好更新立即同步，避免窗口重建读到旧状态）。
     #[cfg(desktop)]
-    pub fn set_follow_system(&self, follow_system: bool, system_scheme: &str) {
+    pub fn set_appearance_mode(&self, appearance_mode: AppearanceMode, system_scheme: &str) {
         let mut guard = self
             .current_request
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let entry = guard.get_or_insert_with(LiquidGlassApplyRequest::default_native);
+        let follow_system = appearance_mode.is_system();
         entry.follow_system = follow_system;
+        entry.color_scheme = Some(appearance_mode.resolve_scheme(system_scheme).to_owned());
         if follow_system {
-            entry.color_scheme = Some(
-                if system_scheme == "dark" {
-                    "dark"
-                } else {
-                    "light"
-                }
-                .to_owned(),
-            );
             entry.tint_hex = None;
         }
     }
@@ -760,6 +737,64 @@ fn apply_effect_to_macos_window(
     Ok(true)
 }
 
+/// 异步非阻塞版本：在异步上下文调用 macOS 主线程原生玻璃更新时使用 `tokio::sync::oneshot` 等待，
+/// 严禁在 Tokio worker 线程上阻塞调用 `mpsc::Receiver::recv()`。
+#[cfg(target_os = "macos")]
+async fn apply_effect_to_macos_window_async(
+    app: &AppHandle,
+    label: &str,
+    params: &ResolvedWindowGlassParams,
+) -> Result<bool, CommandError> {
+    if !params.eligible || !is_glass_eligible_window(label) {
+        return Ok(false);
+    }
+
+    let Some(window) = app.get_webview_window(label) else {
+        return Ok(false);
+    };
+
+    let target = if params.is_popover {
+        "托盘浮窗"
+    } else {
+        "主窗口"
+    };
+
+    let native_cfg = to_native_config(params);
+    let window_theme = params.window_theme;
+    let apply_on_window = |win: &tauri::WebviewWindow,
+                           theme: Option<tauri::Theme>,
+                           cfg: &mm3a_macos_glass::NativeGlassConfig|
+     -> Result<(), String> {
+        win.set_theme(theme)
+            .map_err(|err| format!("同步系统外观失败：{err}"))?;
+        let ns_win = win
+            .ns_window()
+            .map_err(|err| format!("获取 NSWindow 句柄失败：{err}"))?;
+        mm3a_macos_glass::apply_window_glass(ns_win, cfg).map(|_| ())
+    };
+
+    let apply_result = if mm3a_macos_glass::is_main_thread() {
+        apply_on_window(&window, window_theme, &native_cfg)
+    } else {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let win_clone = window.clone();
+        window
+            .run_on_main_thread(move || {
+                let res = apply_on_window(&win_clone, window_theme, &native_cfg);
+                let _ = tx.send(res);
+            })
+            .map_err(|err| {
+                CommandError::internal(format!("调度{target}主线程玻璃更新失败：{err}"))
+            })?;
+        rx.await
+            .map_err(|_| CommandError::internal(format!("等待{target}主线程玻璃更新结果中断")))?
+    };
+
+    apply_result
+        .map_err(|err| CommandError::internal(format!("设置{target}原生玻璃材质失败：{err}")))?;
+    Ok(true)
+}
+
 /// 判断本次解析出的主窗/浮窗原生玻璃参数是否与运行时已激活配置完全一致，
 /// 避免冷启动前端水合完成后对 `NSGlassEffectView` / `NSWindow.appearance` 触发冗余二次重绘。
 #[cfg(any(target_os = "macos", test))]
@@ -888,20 +923,77 @@ pub fn reapply_window_liquid_glass_for_label(
     }
 }
 
-/// 当持久化视觉偏好变更 `follow_system` 时同步更新运行时记忆，并在开启跟随系统时立即解除窗口外观强钉。
+/// 异步重放单窗口原生玻璃材质（供 `async` Tauri 命令在 Tokio worker 上无阻塞调用）。
 #[cfg(desktop)]
-pub fn sync_follow_system_preference(app: &AppHandle, follow_system: bool) {
+pub async fn reapply_window_liquid_glass_for_label_async(
+    app: &AppHandle,
+    label: &str,
+) -> Result<LiquidGlassCapabilitiesDto, CommandError> {
+    let runtime_state = app.try_state::<LiquidGlassRuntimeState>();
+    let effective = runtime_state.as_deref().map_or_else(
+        LiquidGlassApplyRequest::default_native,
+        LiquidGlassRuntimeState::effective_request,
+    );
+    let system_scheme = detect_system_color_scheme(app);
+    let params = resolve_window_glass_params_with_system_scheme(label, &effective, system_scheme)?;
+
+    #[cfg(target_os = "macos")]
+    {
+        let Some(state) = runtime_state.as_deref() else {
+            return Err(CommandError::internal("原生液态玻璃运行时状态尚未注册"));
+        };
+        let _applying = state.enter_applying();
+        let applied = apply_effect_to_macos_window_async(app, label.trim(), &params).await?;
+        if applied {
+            state.set_active(params.enabled);
+        }
+        Ok(get_capabilities(app, state))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (
+            params.enabled,
+            params.mode.as_str(),
+            params.corner_radius,
+            params.is_popover,
+            params.eligible,
+        );
+        if let Some(state) = runtime_state.as_deref() {
+            state.set_active(false);
+        }
+        Ok(LiquidGlassCapabilitiesDto::non_macos())
+    }
+}
+
+/// 当持久化视觉偏好变更 `appearance_mode` 时异步同步更新运行时记忆，并在跟随系统时立即解除窗口外观强钉。
+#[cfg(desktop)]
+pub async fn sync_appearance_preference_async(app: &AppHandle, appearance_mode: AppearanceMode) {
     let system_scheme = detect_system_color_scheme(app);
     if let Some(state) = app.try_state::<LiquidGlassRuntimeState>() {
-        state.set_follow_system(follow_system, system_scheme);
+        state.set_appearance_mode(appearance_mode, system_scheme);
     }
-    if follow_system {
-        for label in [
-            crate::tray::MAIN_WINDOW_LABEL,
-            crate::tray::POPOVER_WINDOW_LABEL,
-        ] {
-            let _ = reapply_window_liquid_glass_for_label(app, label);
-        }
+    for label in [
+        crate::tray::MAIN_WINDOW_LABEL,
+        crate::tray::POPOVER_WINDOW_LABEL,
+    ] {
+        let _ = reapply_window_liquid_glass_for_label_async(app, label).await;
+    }
+}
+
+/// 当持久化视觉偏好变更 `appearance_mode` 时同步更新运行时记忆（供单测使用）。
+#[cfg(all(desktop, test))]
+#[allow(dead_code)]
+pub fn sync_appearance_preference(app: &AppHandle, appearance_mode: AppearanceMode) {
+    let system_scheme = detect_system_color_scheme(app);
+    if let Some(state) = app.try_state::<LiquidGlassRuntimeState>() {
+        state.set_appearance_mode(appearance_mode, system_scheme);
+    }
+    for label in [
+        crate::tray::MAIN_WINDOW_LABEL,
+        crate::tray::POPOVER_WINDOW_LABEL,
+    ] {
+        let _ = reapply_window_liquid_glass_for_label(app, label);
     }
 }
 
@@ -975,7 +1067,7 @@ mod tests {
             "intensity": "vivid",
             "colorScheme": "light",
             "tintHex": "#F5F7FD",
-            "cornerRadius": 20.0,
+            "cornerRadius": 26.0,
             "followSystem": true
         });
         let full_req: LiquidGlassApplyRequest =
@@ -983,7 +1075,7 @@ mod tests {
         assert_eq!(full_req.intensity.as_deref(), Some("vivid"));
         assert_eq!(full_req.color_scheme.as_deref(), Some("light"));
         assert_eq!(full_req.tint_hex.as_deref(), Some("#F5F7FD"));
-        assert_eq!(full_req.corner_radius, Some(20.0));
+        assert_eq!(full_req.corner_radius, Some(26.0));
         assert!(full_req.follow_system);
     }
 
@@ -1249,7 +1341,7 @@ mod tests {
         assert!(popover_params.eligible);
         assert!(popover_params.enabled);
         assert_eq!(popover_params.mode, "liquid");
-        assert!((popover_params.corner_radius - 20.0).abs() < f64::EPSILON);
+        assert!((popover_params.corner_radius - 26.0).abs() < f64::EPSILON);
         assert!(popover_params.is_popover);
         assert!(popover_params.interactive);
 
@@ -1261,7 +1353,7 @@ mod tests {
         assert!(mascot_params.tint.is_none());
         assert!(!mascot_params.interactive);
 
-        // 缺省 corner_radius 时 popover 必须回退至默认 20 px。
+        // 缺省 corner_radius 时 popover 必须回退至默认 26 px。
         let no_radius = LiquidGlassApplyRequest {
             corner_radius: None,
             ..sample_req("frosted")
@@ -1310,7 +1402,7 @@ mod tests {
             intensity: Some("balanced".to_owned()),
             color_scheme: Some("dark".to_owned()),
             tint_hex: Some("#090c13".to_owned()),
-            corner_radius: Some(20.0),
+            corner_radius: Some(26.0),
             follow_system: true,
         };
         let light_params =
@@ -1339,10 +1431,12 @@ mod tests {
 
     #[test]
     fn persisted_preferences_seed_initial_color_scheme_for_startup() {
-        // 默认偏好 theme = SakuraSky 且 follow_system = true：启动首帧跟随真实 OS 外观，无信号时默认亮色
+        use mm3a_core::StudioTheme;
+
+        // 默认偏好 theme = SakuraSky 且 appearance_mode = System：启动首帧跟随真实 OS 外观，无信号时默认亮色
         let default_prefs = StudioPreferences::default();
         assert_eq!(default_prefs.theme, StudioTheme::SakuraSky);
-        assert!(default_prefs.follow_system);
+        assert_eq!(default_prefs.appearance_mode, AppearanceMode::System);
         let follow_light = LiquidGlassApplyRequest::from_persisted_preferences_with_system_scheme(
             &default_prefs,
             "light",
@@ -1374,26 +1468,45 @@ mod tests {
         assert!(follow_unknown.follow_system);
         assert_eq!(follow_unknown.color_scheme.as_deref(), Some("light"));
 
-        // 手动锁定（follow_system = false）时按持久化主题解析并钉死对应外观
-        let mut manual_prefs = StudioPreferences {
-            follow_system: false,
+        // 正交性校验：任何主题家族均可独立锁定浅色/深色，或继续跟随系统
+        let sakura_dark = StudioPreferences {
+            appearance_mode: AppearanceMode::Dark,
+            theme: StudioTheme::SakuraSky,
+            ..StudioPreferences::default()
+        };
+        let sakura_dark_req =
+            LiquidGlassApplyRequest::from_persisted_preferences_with_system_scheme(
+                &sakura_dark,
+                "light",
+            );
+        assert!(!sakura_dark_req.follow_system);
+        assert_eq!(sakura_dark_req.color_scheme.as_deref(), Some("dark"));
+
+        let starlight_light = StudioPreferences {
+            appearance_mode: AppearanceMode::Light,
             theme: StudioTheme::StarlightMonitor,
             ..StudioPreferences::default()
         };
-        let dark_req = LiquidGlassApplyRequest::from_persisted_preferences_with_system_scheme(
-            &manual_prefs,
-            "light",
-        );
-        assert!(!dark_req.follow_system);
-        assert_eq!(dark_req.color_scheme.as_deref(), Some("dark"));
+        let starlight_light_req =
+            LiquidGlassApplyRequest::from_persisted_preferences_with_system_scheme(
+                &starlight_light,
+                "dark",
+            );
+        assert!(!starlight_light_req.follow_system);
+        assert_eq!(starlight_light_req.color_scheme.as_deref(), Some("light"));
 
-        manual_prefs.theme = StudioTheme::SakuraSky;
-        let light_req = LiquidGlassApplyRequest::from_persisted_preferences_with_system_scheme(
-            &manual_prefs,
-            "dark",
-        );
-        assert!(!light_req.follow_system);
-        assert_eq!(light_req.color_scheme.as_deref(), Some("light"));
+        let overdrive_system = StudioPreferences {
+            appearance_mode: AppearanceMode::System,
+            theme: StudioTheme::VdsfOverdrive,
+            ..StudioPreferences::default()
+        };
+        let overdrive_light_req =
+            LiquidGlassApplyRequest::from_persisted_preferences_with_system_scheme(
+                &overdrive_system,
+                "light",
+            );
+        assert!(overdrive_light_req.follow_system);
+        assert_eq!(overdrive_light_req.color_scheme.as_deref(), Some("light"));
     }
 
     #[cfg(target_os = "macos")]
@@ -1480,11 +1593,16 @@ mod tests {
             .expect("tauri.conf.json 必须声明 main 窗口");
         // Ready-to-Show 约束：冷启动主窗口默认隐藏，待前端首帧水合完成或兜底定时器触发后显示。
         assert_eq!(base_main["visible"], false);
+        // `macOSPrivateApi` 由基础 `tauri.conf.json` 唯一声明，避免与 `tauri.macos.conf.json` 重复漂移。
+        assert_eq!(base_parsed["app"]["macOSPrivateApi"], true);
 
         let raw = include_str!("../tauri.macos.conf.json");
         let parsed: serde_json::Value =
             serde_json::from_str(raw).expect("tauri.macos.conf.json 必须是合法 JSON");
-        assert_eq!(parsed["app"]["macOSPrivateApi"], true);
+        assert!(
+            parsed["app"].get("macOSPrivateApi").is_none(),
+            "tauri.macos.conf.json 不得重复声明基础配置已有的 app.macOSPrivateApi"
+        );
         let windows = parsed["app"]["windows"]
             .as_array()
             .expect("tauri.macos.conf.json 必须包含 app.windows 数组");
@@ -1500,5 +1618,19 @@ mod tests {
         assert_eq!(main["url"], "index.html");
         assert_eq!(main["width"], 1220);
         assert_eq!(main["height"], 780);
+
+        let macos_bundle = &parsed["bundle"]["macOS"];
+        assert_eq!(
+            macos_bundle["entitlements"],
+            "../../../packaging/macos/Entitlements.plist"
+        );
+        assert_eq!(macos_bundle["infoPlist"], "Info.macos.plist");
+        assert_eq!(macos_bundle["minimumSystemVersion"], "14.0");
+
+        let macos_plist = include_str!("../Info.macos.plist");
+        assert!(macos_plist.contains("<key>NSBluetoothAlwaysUsageDescription</key>"));
+        assert!(macos_plist.contains("<key>NSMicrophoneUsageDescription</key>"));
+        assert!(!macos_plist.contains("UIBackgroundModes"));
+        assert!(!macos_plist.contains("UISupportedExternalAccessoryProtocols"));
     }
 }

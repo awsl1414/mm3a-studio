@@ -1,0 +1,339 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans:
+    "SF Pro Display", "Inter", "PingFang SC", "Noto Sans CJK SC", "Source Han Sans SC",
+    "Noto Sans SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  --font-mono:
+    "JetBrains Mono", "SF Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-led-bt: #3b82f6;
+  --color-led-usb: #f8fafc;
+  --color-led-aux: #22c55e;
+  --color-led-opt: #ef4444;
+  --color-led-coax: #eab308;
+}
+
+:root {
+  color-scheme: light;
+
+  /* 统一动效物理曲线令牌（遵循 improve-animations 强 ease-out / ease-in-out） */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+
+  /* 同心圆角层级 */
+  --r-shell: 28px;
+  --r-card: 22px;
+  --r-inner: 14px;
+  --r-control: 10px;
+  --r-pill: 9999px;
+
+  /* 浅色外观（樱羽晴空光学白，WCAG AA+ 验算） */
+  --bg: #f4f5f8;
+  --bg-subtle: #eceef4;
+  --surface: #ffffff;
+  --surface-raised: #ffffff;
+  --surface-glass: rgba(255, 255, 255, 0.78);
+  --surface-code: #10141e;
+  --ink: #10131a;
+  --ink-secondary: #464e60;
+  --ink-muted: #5a6378;
+  --ink-code: #e6edf7;
+
+  --border: rgba(16, 19, 26, 0.1);
+  --border-strong: rgba(16, 19, 26, 0.18);
+  --border-subtle: rgba(16, 19, 26, 0.06);
+
+  --accent: #0062d1;
+  --accent-hover: #0051ae;
+  --accent-soft: rgba(0, 98, 209, 0.09);
+  --accent-ring: rgba(0, 98, 209, 0.28);
+  --on-accent: #ffffff;
+
+  --warm: #c84718;
+  --warm-soft: rgba(200, 71, 24, 0.1);
+  --safe: #047252;
+  --safe-soft: rgba(4, 114, 82, 0.1);
+  --caution: #9a5b00;
+  --caution-soft: rgba(154, 91, 0, 0.1);
+
+  --shadow-card: 0 1px 2px rgba(16, 19, 26, 0.04), 0 12px 32px -18px rgba(16, 19, 26, 0.12);
+  --shadow-stage: 0 24px 64px -24px rgba(16, 19, 26, 0.22), 0 2px 6px rgba(16, 19, 26, 0.06);
+  --grid-line: rgba(16, 19, 26, 0.045);
+  --stage-glow: radial-gradient(
+    65% 60% at 50% 42%,
+    rgba(0, 98, 209, 0.1),
+    rgba(200, 71, 24, 0.04) 48%,
+    transparent 76%
+  );
+}
+
+:root[data-scheme="dark"] {
+  color-scheme: dark;
+
+  /* 深色外观（星月监听声学暗房，对齐 macOS 实机主控台） */
+  --bg: #0b0e14;
+  --bg-subtle: #111620;
+  --surface: #131823;
+  --surface-raised: #19202e;
+  --surface-glass: rgba(17, 22, 32, 0.78);
+  --surface-code: #090c11;
+  --ink: #f2f5fc;
+  --ink-secondary: #a8b2c7;
+  --ink-muted: #8490a8;
+  --ink-code: #e6edf7;
+
+  --border: rgba(255, 255, 255, 0.095);
+  --border-strong: rgba(255, 255, 255, 0.18);
+  --border-subtle: rgba(255, 255, 255, 0.055);
+
+  --accent: #f0a83a;
+  --accent-hover: #f5b95b;
+  --accent-soft: rgba(240, 168, 58, 0.13);
+  --accent-ring: rgba(240, 168, 58, 0.36);
+  --on-accent: #0b0e14;
+
+  --warm: #58beff;
+  --warm-soft: rgba(88, 190, 255, 0.12);
+  --safe: #34d399;
+  --safe-soft: rgba(52, 211, 153, 0.12);
+  --caution: #fbbf24;
+  --caution-soft: rgba(251, 191, 36, 0.12);
+
+  --shadow-card: inset 0 1px 0 0 rgba(255, 255, 255, 0.05), 0 16px 40px -24px rgba(0, 0, 0, 0.75);
+  --shadow-stage: 0 32px 84px -20px rgba(0, 0, 0, 0.8), 0 0 0 1px rgba(255, 255, 255, 0.07);
+  --grid-line: rgba(255, 255, 255, 0.04);
+  --stage-glow: radial-gradient(
+    65% 60% at 50% 42%,
+    rgba(240, 168, 58, 0.12),
+    rgba(88, 190, 255, 0.07) 48%,
+    transparent 76%
+  );
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-scheme]) {
+    color-scheme: dark;
+    --bg: #0b0e14;
+    --bg-subtle: #111620;
+    --surface: #131823;
+    --surface-raised: #19202e;
+    --surface-glass: rgba(17, 22, 32, 0.78);
+    --ink: #f2f5fc;
+    --ink-secondary: #a8b2c7;
+    --ink-muted: #8490a8;
+    --border: rgba(255, 255, 255, 0.095);
+    --accent: #f0a83a;
+    --on-accent: #0b0e14;
+  }
+}
+
+:root[lang="en-US"] {
+  --font-sans:
+    "SF Pro Display", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, system-ui,
+    sans-serif;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  scroll-behavior: smooth;
+  scroll-padding-top: 84px;
+  background-color: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background-color: var(--bg);
+  color: var(--ink);
+  overflow-x: clip;
+  line-height: 1.65;
+}
+
+h1,
+h2,
+h3,
+h4 {
+  text-wrap: balance;
+  letter-spacing: -0.025em;
+}
+
+.font-metrology {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 可点击元素统一焦点与按压物理反馈 */
+button,
+a {
+  -webkit-tap-highlight-color: transparent;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-height: 46px;
+  padding: 0 1.35rem;
+  border-radius: var(--r-pill);
+  background-color: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+  font-size: 0.9375rem;
+  text-decoration: none;
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition:
+    background-color 160ms ease,
+    transform 140ms var(--ease-out),
+    box-shadow 160ms ease;
+}
+
+.btn-primary:active {
+  transform: scale(0.97);
+}
+
+.btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-height: 46px;
+  padding: 0 1.25rem;
+  border-radius: var(--r-pill);
+  background-color: var(--surface);
+  color: var(--ink);
+  font-weight: 500;
+  font-size: 0.9375rem;
+  text-decoration: none;
+  border: 1px solid var(--border-strong);
+  cursor: pointer;
+  transition:
+    background-color 160ms ease,
+    border-color 160ms ease,
+    transform 140ms var(--ease-out);
+}
+
+.btn-secondary:active {
+  transform: scale(0.97);
+}
+
+.pressable {
+  cursor: pointer;
+  transition:
+    background-color 160ms ease,
+    border-color 160ms ease,
+    color 160ms ease,
+    transform 140ms var(--ease-out);
+}
+
+.pressable:active {
+  transform: scale(0.97);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .btn-primary:hover {
+    background-color: var(--accent-hover);
+    box-shadow: 0 8px 24px -10px var(--accent-ring);
+  }
+
+  .btn-secondary:hover {
+    background-color: var(--bg-subtle);
+    border-color: var(--ink-muted);
+  }
+}
+
+.site-card {
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-card);
+  box-shadow: var(--shadow-card);
+}
+
+.acoustic-backdrop {
+  background-image:
+    var(--stage-glow), linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+  background-size:
+    100% 100%,
+    64px 64px,
+    64px 64px;
+  background-position:
+    center top,
+    center top,
+    center top;
+}
+
+/* 单一克制的首屏舞台入场（仅 compositor transform + opacity） */
+@keyframes stage-settle {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.stage-reveal {
+  animation: stage-settle 560ms var(--ease-out) both;
+}
+
+.stage-reveal-delayed {
+  animation: stage-settle 620ms var(--ease-out) 90ms both;
+}
+
+/* 手风琴平滑展开（零高度硬跳） */
+.accordion-panel {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 240ms var(--ease-out);
+}
+
+.accordion-panel[data-open="true"] {
+  grid-template-rows: 1fr;
+}
+
+.accordion-inner {
+  overflow: hidden;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  .stage-reveal,
+  .stage-reveal-delayed {
+    animation: none;
+  }
+
+  .btn-primary,
+  .btn-secondary,
+  .pressable,
+  .accordion-panel {
+    transition-duration: 0.01ms;
+  }
+
+  .btn-primary:active,
+  .btn-secondary:active,
+  .pressable:active {
+    transform: none;
+  }
+}

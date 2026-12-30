@@ -424,7 +424,7 @@ describe('AmbientStore 通用 15 节日掉落引擎与跨窗持久化同步', ()
     vi.useRealTimers();
   });
 
-  it('默认关闭氛围特效，纯净监听模式或系统减弱动态下强制静音停机，预览任意 15 节日不篡改设置', () => {
+  it('默认关闭氛围特效，仅纯净监听模式静音停机，不因 OS reduced-motion 静默关闭，预览任意 15 节日不篡改设置', () => {
     const store = new AmbientStore({
       nowProvider: () => new Date(2026, 11, 25, 10, 0),
       rng: createSeededRng(101),
@@ -440,8 +440,9 @@ describe('AmbientStore 通用 15 节日掉落引擎与跨窗持久化同步', ()
     expect(store.isCanvasActive(false, false)).toBe(true);
     expect(store.isEffectivelySuppressed(true, false)).toBe(true);
     expect(store.isCanvasActive(true, false)).toBe(false);
-    expect(store.isEffectivelySuppressed(false, true)).toBe(true);
-    expect(store.isCanvasActive(false, true)).toBe(false);
+    // 效果优先策略：即使 OS 上报 reducedMotion，用户主动开启的常驻氛围也不静默关闭。
+    expect(store.isEffectivelySuppressed(false, true)).toBe(false);
+    expect(store.isCanvasActive(false, true)).toBe(true);
 
     store.setFestiveEasterEggsEnabled(false);
     expect(store.activeFestival).toBeNull();
@@ -585,8 +586,9 @@ describe('AmbientStore 通用 15 节日掉落引擎与跨窗持久化同步', ()
         target: document.body,
       } as unknown as KeyboardEvent);
     }
-    expect(ambientMain.effect).toBe('festive-seasonal');
-    expect(ambientMain.previewFestivalOverride).toBe('christmas');
+    // 剧场类口令（xmas）仅放映一次性圣诞剧场并投放礼盒，绝不篡改用户已开启的 Layer A 常驻背景模式。
+    expect(ambientMain.effect).toBe('starlight-aurora');
+    expect(ambientMain.activeShow?.showId).toBe('christmas');
     expect(ambientMain.fallingDrops).toHaveLength(5);
 
     ambientMain.destroy();

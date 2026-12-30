@@ -110,7 +110,7 @@ let storeErrorText = $derived(
 >
   {#snippet icon()}
     <div
-      class="flex h-8 w-8 items-center justify-center rounded-xl border border-accent-cyan/40 bg-accent-cyan/12 text-accent-cyan"
+      class="flex h-8 w-8 items-center justify-center rounded-[var(--studio-radius-control)] border border-accent-cyan/40 bg-accent-cyan/12 text-accent-cyan"
     >
       <FileJson class="h-4 w-4" />
     </div>
@@ -128,7 +128,7 @@ let storeErrorText = $derived(
       <button
         type="button"
         onclick={() => fileInputEl?.click()}
-        class="studio-btn-glass studio-focus-ring inline-flex items-center gap-1.5 rounded-lg border border-studio-border bg-studio-surface px-3 py-1.5 text-xs font-medium text-studio-ink hover:border-accent-cyan/60"
+        class="studio-btn-glass studio-focus-ring inline-flex items-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3.5 py-1.5 text-xs font-medium text-studio-ink hover:border-accent-cyan/60"
       >
         <Upload class="h-3.5 w-3.5 text-accent-cyan" />
         {m.pickFileButton}
@@ -141,7 +141,7 @@ let storeErrorText = $derived(
     readonly={mode === 'export'}
     bind:value={jsonText}
     placeholder={m.jsonPlaceholder}
-    class="w-full rounded-xl border border-studio-border bg-studio-elevated p-3 font-mono text-[11px] leading-relaxed text-studio-ink placeholder:font-sans placeholder:text-studio-muted/70 focus:border-accent-cyan focus:outline-none"
+    class="w-full rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border)] bg-studio-elevated p-3 font-mono text-[11px] leading-relaxed text-studio-ink placeholder:font-sans placeholder:text-studio-muted/70 focus:border-accent-cyan focus:outline-none"
   ></textarea>
 
   {#if copiedNotice}
@@ -176,7 +176,7 @@ let storeErrorText = $derived(
       <button
         type="button"
         onclick={() => void handleCopy()}
-        class="studio-btn-glass studio-focus-ring inline-flex items-center gap-1.5 rounded-xl border border-studio-border bg-studio-surface px-3 py-1.5 text-xs font-medium text-studio-ink hover:border-accent-cyan/60"
+        class="studio-btn-glass studio-focus-ring inline-flex items-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3.5 py-1.5 text-xs font-medium text-studio-ink hover:border-accent-cyan/60"
       >
         <Copy class="h-3.5 w-3.5 text-accent-cyan" />
         {m.copyJsonButton}
@@ -184,7 +184,7 @@ let storeErrorText = $derived(
       <button
         type="button"
         onclick={handleDownload}
-        class="studio-btn-primary studio-focus-ring inline-flex items-center gap-1.5 rounded-xl bg-accent-cyan px-3.5 py-1.5 text-xs font-semibold text-studio-on-accent"
+        class="studio-btn-primary studio-focus-ring inline-flex items-center gap-1.5 rounded-full bg-accent-cyan px-4 py-1.5 text-xs font-semibold text-studio-on-accent"
       >
         <Download class="h-3.5 w-3.5" />
         {m.downloadJsonButton}
@@ -194,7 +194,7 @@ let storeErrorText = $derived(
         type="button"
         disabled={store.saving}
         onclick={() => onOpenChange(false)}
-        class="studio-btn-secondary studio-focus-ring studio-disabled-surface rounded-xl border border-studio-border bg-studio-surface px-3 py-1.5 text-xs font-medium text-studio-muted hover:text-studio-ink"
+        class="studio-btn-secondary studio-focus-ring studio-disabled-surface rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3.5 py-1.5 text-xs font-medium text-studio-muted hover:text-studio-ink"
       >
         {m.closeButton}
       </button>
@@ -202,7 +202,7 @@ let storeErrorText = $derived(
         type="button"
         disabled={store.saving}
         onclick={() => void handleImport()}
-        class="studio-btn-primary studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-xl bg-accent-amber px-3.5 py-1.5 text-xs font-semibold text-studio-on-accent"
+        class="studio-btn-primary studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-full bg-accent-amber px-4 py-1.5 text-xs font-semibold text-studio-on-accent"
       >
         <Upload class="h-3.5 w-3.5" />
         {store.saving ? m.importingButton : m.importConfirmButton}

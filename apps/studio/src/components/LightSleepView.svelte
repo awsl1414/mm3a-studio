@@ -3,6 +3,7 @@ import {
   AlertCircle,
   BellOff,
   Bluetooth,
+  Gamepad2,
   Lightbulb,
   MoonStar,
   Palette,
@@ -10,6 +11,8 @@ import {
   ShieldAlert,
   Sparkles,
   Timer,
+  Trash2,
+  Volume2,
 } from '@lucide/svelte';
 import {
   hexToRgb,
@@ -22,6 +25,7 @@ import {
 import { formatCommandError } from '../lib/i18n';
 import { deviceStore, i18nStore } from '../lib/stores';
 import type { InputSource, LedMode } from '../lib/types';
+import DangerPowerOffModal from './DangerPowerOffModal.svelte';
 import PersistencePolicyControl from './PersistencePolicyControl.svelte';
 import StudioSwitch from './StudioSwitch.svelte';
 import {
@@ -56,6 +60,8 @@ let multipointAckRisk = $state(false);
 let multipointDisableLdac = $state(false);
 let multipointSubmitting = $state(false);
 let multipointModalError = $state<string | null>(null);
+
+let showBtResetModal = $state(false);
 
 // oninput 草稿状态，支持平滑实时预览与提交失败时显式回滚
 let draftRgbHex = $state<string | null>(null);
@@ -99,6 +105,11 @@ async function confirmEnableMultipointLabs(): Promise<void> {
   } finally {
     multipointSubmitting = false;
   }
+}
+
+function openBtResetModal(): void {
+  if (!deviceStore.canUseBtAdvanced) return;
+  showBtResetModal = true;
 }
 
 let m = $derived(i18nStore.m);
@@ -209,306 +220,182 @@ async function handleSleepTimeoutCommit(minutes: number): Promise<void> {
 
 <PageContainer>
   <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
-    <SectionCard
-      headingLevel="h2"
-      title={m.lightSleep.led.title}
-      subtitle={m.lightSleep.led.subtitle}
-      class="space-y-4"
-    >
-      {#snippet icon()}
-        <Lightbulb class="mt-0.5 h-4 w-4 text-accent-amber" />
-      {/snippet}
+    <!-- 左列：面板指示灯 + 声音与启动 -->
+    <div class="space-y-4">
+      <SectionCard headingLevel="h2" title={m.lightSleep.led.title} class="space-y-4">
+        {#snippet icon()}
+          <Lightbulb class="mt-0.5 h-4 w-4 text-accent-amber" />
+        {/snippet}
 
-      {#snippet titleBadge()}
-        <PersistencePolicyControl
-          switchId="led_state"
-          disabled={!deviceStore.canControlLedBlackout}
-        />
-      {/snippet}
-
-      {#snippet headerRight()}
-        <div class="flex items-center gap-2">
-          <span class="font-mono text-[11px] uppercase text-studio-subtle tabular-nums">
-            {displayedRgbHex}
-          </span>
-          <div
-            class="h-7 w-7 shrink-0 rounded-full border border-studio-border transition-[background-color,box-shadow,border-color] duration-150"
-            style={`background:${previewLedDotHex}; box-shadow: ${
-              ledBlackout ? 'none' : `0 0 12px ${previewLedDotHex}`
-            };`}
-            title={m.lightSleep.led.previewTooltip}
-          ></div>
-        </div>
-      {/snippet}
-
-      <div class="space-y-3 rounded-xl border border-studio-border-soft bg-studio-bg/70 p-3.5">
-        <SettingRow
-          surface="plain"
-          title={m.lightSleep.led.blackoutTitle}
-          description={m.lightSleep.led.blackoutDesc}
-        >
-          {#snippet badge()}
-            {#if deviceStore.isOnline && !deviceStore.canControlLedBlackout}
-              <span class="rounded border border-accent-amber/40 bg-accent-amber/10 px-1.5 py-0.5 text-[10px] text-accent-amber">
-                {m.common.requiresTrack.v2Full}
-              </span>
-            {/if}
-          {/snippet}
-          {#snippet control()}
-            <StudioSwitch
-              checked={ledBlackout}
-              disabled={!deviceStore.canControlLedBlackout}
-              label={m.lightSleep.led.blackoutAriaLabel}
-              onChange={handleBlackoutToggle}
-            />
-          {/snippet}
-        </SettingRow>
-
-        <div class="border-t border-studio-border-soft pt-3">
-          <div class="mb-1.5 flex items-center justify-between text-xs">
-            <span class="flex items-center gap-1.5 text-studio-muted">
-              {m.lightSleep.led.dimmingLabel}
-              {#if deviceStore.isOnline && !deviceStore.canControlLedRgb}
-                <span class="rounded border border-accent-amber/40 bg-accent-amber/10 px-1.5 py-0.5 text-[10px] text-accent-amber">
-                  {m.common.requiresTrack.v2Full}
-                </span>
-              {/if}
-            </span>
-            <span class="font-mono text-studio-ink tabular-nums">
-              {deviceStore.displayedLedBrightness} / {LED_DEFAULTS.BRIGHTNESS_MAX}
-            </span>
-          </div>
-          <StudioSlider
-            min={LED_DEFAULTS.BRIGHTNESS_MIN}
-            max={LED_DEFAULTS.BRIGHTNESS_MAX}
-            step={1}
-            disabled={!deviceStore.canControlLedRgb}
-            value={deviceStore.displayedLedBrightness}
-            ariaLabel={m.lightSleep.led.brightnessAriaLabel}
-            accentColor={ledBlackout ? 'var(--color-accent-amber)' : previewLedDotHex}
-            onpointerdown={() => deviceStore.beginLedBrightnessDrag()}
-            onpointerup={() => void deviceStore.endLedBrightnessDrag()}
-            onpointercancel={() => void deviceStore.endLedBrightnessDrag()}
-            oninput={handleBrightnessInput}
-            onchange={handleBrightnessCommit}
+        {#snippet titleBadge()}
+          <PersistencePolicyControl
+            switchId="led_state"
+            disabled={!deviceStore.canControlLedBlackout}
           />
-        </div>
+        {/snippet}
 
-        <div class="space-y-2.5 border-t border-studio-border-soft pt-3">
-          <div class="flex items-center justify-between gap-2 text-xs">
-            <span class="inline-flex items-center gap-1.5 font-medium text-studio-ink">
-              <Palette class="h-3.5 w-3.5 text-accent-cyan" />
-              <span>{m.lightSleep.led.modeLabel}</span>
+        {#snippet headerRight()}
+          <div class="flex items-center gap-2">
+            <span class="font-mono text-[11px] uppercase text-studio-subtle tabular-nums">
+              {displayedRgbHex}
             </span>
+            <div
+              class="h-6 w-6 shrink-0 rounded-full border border-studio-border transition-[background-color,box-shadow,border-color] duration-150"
+              style={`background:${previewLedDotHex}; box-shadow: ${
+                ledBlackout ? 'none' : `0 0 10px ${previewLedDotHex}`
+              };`}
+              title={m.lightSleep.led.previewTooltip}
+            ></div>
           </div>
+        {/snippet}
 
-          <LiquidGlassSegment
-            items={LED_MODE_ITEMS}
-            value={deviceStore.snapshot.led.mode}
-            role="radiogroup"
-            ariaLabel={m.lightSleep.led.modeAriaLabel}
-            slotName="led-mode-segment"
-            accent="cyan"
-            disabled={!deviceStore.canControlLedRgb}
-            trackClass="gap-1 p-1"
-            itemClass={isMobileFormFactor
-              ? 'flex min-h-[44px] items-center justify-center rounded-lg px-2 py-2 text-center text-xs font-medium'
-              : 'flex items-center justify-center rounded-lg px-2 py-1.5 text-center text-xs font-medium'}
-            onChange={(next) => handleSelectLedMode(next)}
-          >
-            {#snippet item({ item: opt, active })}
-              <span
-                class={!deviceStore.canControlLedRgb
-                  ? 'text-studio-disabled'
-                  : active
-                    ? 'text-accent-cyan'
-                    : 'text-studio-muted'}
-              >
-                {opt.id === 'stock'
-                  ? m.lightSleep.led.modeStock
-                  : opt.id === 'custom_rgb'
-                    ? m.lightSleep.led.modeCustomRgb
-                    : m.lightSleep.led.modeMusicRhythm}
-              </span>
-            {/snippet}
-          </LiquidGlassSegment>
-
-          {#if deviceStore.snapshot.led.mode === 'vu_rhythm'}
-            <p class="text-[11px] text-studio-muted">{m.lightSleep.led.musicRhythmHint}</p>
-          {/if}
-
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex flex-wrap items-center gap-2">
-              {#each LED_DEFAULTS.SWATCHES as hex (hex)}
-                <button
-                  type="button"
-                  disabled={!deviceStore.canControlLedRgb}
-                  onclick={() => void selectCustomHex(hex)}
-                  aria-label={m.lightSleep.led.selectColorAriaLabel(hex)}
-                  class={`studio-focus-ring rounded-full border-2 transition-transform hover:scale-110 disabled:cursor-not-allowed ${
-                    isMobileFormFactor ? 'h-10 w-10' : 'h-6 w-6'
-                  } ${
-                    (deviceStore.snapshot.led.mode === 'custom_rgb' ||
-                      deviceStore.snapshot.led.mode === 'vu_rhythm') &&
-                    displayedRgbHex === hex
-                      ? 'scale-110 border-studio-ink'
-                      : 'border-studio-border'
-                  }`}
-                  style={`background:${hex};`}
-                ></button>
-              {/each}
-            </div>
-
-            <label
-              class={`inline-flex items-center gap-1.5 rounded-lg border border-studio-border bg-studio-surface px-2.5 text-xs text-studio-muted ${
-                isMobileFormFactor ? 'min-h-[44px] py-2' : 'py-1'
-              }`}
-            >
-              <span>{m.lightSleep.led.rgbLabel}</span>
-              <input
-                type="color"
-                disabled={!deviceStore.canControlLedRgb}
-                value={displayedRgbHex}
-                oninput={handleColorInput}
-                onchange={handleColorCommit}
-                class="h-4 w-5 cursor-pointer bg-transparent disabled:cursor-not-allowed"
-              />
-            </label>
-          </div>
-        </div>
-      </div>
-    </SectionCard>
-
-    <SectionCard
-      headingLevel="h2"
-      title={m.lightSleep.sleepAndLabs.title}
-      subtitle={m.lightSleep.sleepAndLabs.subtitle}
-      class="space-y-4"
-    >
-      {#snippet icon()}
-        <MoonStar class="mt-0.5 h-4 w-4 text-accent-cyan" />
-      {/snippet}
-
-      {#snippet titleBadge()}
-        {#if deviceStore.isOnline && !deviceStore.canControlAutoSleep}
-          <span class="rounded border border-accent-amber/40 bg-accent-amber/10 px-1.5 py-0.5 text-[10px] text-accent-amber">
-            {m.common.requiresTrack.v2Full}
-          </span>
-        {/if}
-      {/snippet}
-
-      <div class="space-y-3 rounded-xl border border-studio-border-soft bg-studio-bg/70 p-3.5">
-        <SettingRow
-          surface="plain"
-          title={m.lightSleep.sleepAndLabs.autoSleepTitle}
-          description={m.lightSleep.sleepAndLabs.autoSleepDesc}
-        >
-          {#snippet badge()}
-            <PersistencePolicyControl
-              switchId="auto_sleep"
-              disabled={!deviceStore.canControlAutoSleep}
-            />
-          {/snippet}
-          {#snippet control()}
-            <StudioSwitch
-              checked={deviceStore.snapshot.sleep.auto_sleep_enabled}
-              disabled={!deviceStore.canControlAutoSleep}
-              label={m.lightSleep.sleepAndLabs.autoSleepAriaLabel}
-              onChange={(checked) => void deviceStore.updateSleep({ auto_sleep_enabled: checked })}
-            />
-          {/snippet}
-        </SettingRow>
-
-        <div>
-          <div class="mb-1.5 flex items-center justify-between text-xs">
-            <span class="text-studio-muted">{m.lightSleep.sleepAndLabs.sleepDurationLabel}</span>
-            <span class="font-mono text-accent-cyan tabular-nums">
-              {deviceStore.snapshot.sleep.auto_sleep_enabled
-                ? m.lightSleep.sleepAndLabs.sleepDurationValue(
-                    displayedSleepMinutes,
-                    displayedSleepSeconds,
-                  )
-                : m.lightSleep.sleepAndLabs.sleepDisabledValue}
-            </span>
-          </div>
-          <StudioSlider
-            min={SLEEP_UI_LIMITS.SLIDER_MIN_MINUTES}
-            max={SLEEP_UI_LIMITS.SLIDER_MAX_MINUTES}
-            step={SLEEP_UI_LIMITS.SLIDER_STEP_MINUTES}
-            disabled={!deviceStore.snapshot.sleep.auto_sleep_enabled || !deviceStore.canControlAutoSleep}
-            value={displayedSleepMinutes}
-            ariaLabel={m.lightSleep.sleepAndLabs.sleepDurationAriaLabel}
-            accentColor="var(--color-accent-cyan)"
-            oninput={handleSleepTimeoutInput}
-            onchange={(val) => void handleSleepTimeoutCommit(val)}
-          />
-        </div>
-
-        <div class="space-y-2 border-t border-studio-border-soft pt-3">
+        <div class="space-y-3 rounded-[var(--studio-radius-inner)] border-0 bg-studio-surface p-3.5">
           <SettingRow
             surface="plain"
-            title={m.lightSleep.sleepAndLabs.offTimerTitle}
-            description={deviceStore.isOnline && !deviceStore.canControlOffTimer
-              ? m.lightSleep.sleepAndLabs.offTimerPureBleDisabledHint
-              : m.lightSleep.sleepAndLabs.offTimerDesc}
+            title={m.lightSleep.led.blackoutTitle}
+            description={m.lightSleep.led.blackoutDesc}
           >
-            {#snippet icon()}
-              <Timer class="h-3.5 w-3.5 text-accent-cyan" />
-            {/snippet}
             {#snippet badge()}
-              <PersistencePolicyControl switchId="off_timer" />
-              {#if deviceStore.isOnline && !deviceStore.canControlOffTimer}
-                <span class="rounded border border-accent-amber/40 bg-accent-amber/10 px-1.5 py-0.5 text-[10px] text-accent-amber">
-                  {m.lightSleep.sleepAndLabs.offTimerUsbOnlyBadge}
+              {#if deviceStore.isOnline && !deviceStore.canControlLedBlackout}
+                <span class="rounded-full border border-accent-amber/40 bg-accent-amber/10 px-2 py-0.5 text-[10px] text-accent-amber">
+                  {m.common.requiresTrack.v2Full}
                 </span>
               {/if}
             {/snippet}
             {#snippet control()}
               <StudioSwitch
-                checked={deviceStore.snapshot.sleep.off_timer_enabled}
-                disabled={!deviceStore.canControlOffTimer}
-                label={m.lightSleep.sleepAndLabs.offTimerAriaLabel}
-                onChange={(checked) =>
-                  void deviceStore.updateOffTimer(
-                    checked,
-                    checked ? Math.max(15, deviceStore.snapshot.sleep.off_timer_minutes || 30) : 0,
-                  )}
+                checked={ledBlackout}
+                disabled={!deviceStore.canControlLedBlackout}
+                label={m.lightSleep.led.blackoutAriaLabel}
+                onChange={handleBlackoutToggle}
               />
             {/snippet}
           </SettingRow>
-          <LiquidGlassSegment
-            items={OFF_TIMER_ITEMS}
-            value={deviceStore.snapshot.sleep.off_timer_enabled
-              ? String(deviceStore.snapshot.sleep.off_timer_minutes)
-              : null}
-            layout="wrap"
-            role="radiogroup"
-            ariaLabel={m.lightSleep.sleepAndLabs.offTimerTitle}
-            slotName="off-timer-presets"
-            accent="cyan"
-            disabled={!deviceStore.canControlOffTimer}
-            trackClass="gap-1 p-1"
-            itemClass={isMobileFormFactor
-              ? 'flex min-h-[44px] items-center justify-center rounded-lg px-2.5 py-2 font-mono text-[11px] tabular-nums'
-              : 'flex items-center justify-center rounded-lg px-2.5 py-1 font-mono text-[11px] tabular-nums'}
-            onChange={(next) => void deviceStore.updateOffTimer(true, Number(next))}
-          >
-            {#snippet item({ item: entry, active })}
-              <span
-                class={!deviceStore.canControlOffTimer
-                  ? 'text-studio-disabled'
-                  : active
-                    ? 'text-accent-cyan'
-                    : 'text-studio-muted'}
-              >
-                {m.lightSleep.sleepAndLabs.offTimerMinutesLabel(Number(entry.id))}
-              </span>
-            {/snippet}
-          </LiquidGlassSegment>
-        </div>
-      </div>
 
-      <div class="space-y-2.5">
+          <div class="border-t border-studio-border-soft pt-3">
+            <div class="mb-1.5 flex items-center justify-between text-xs">
+              <span class="flex items-center gap-1.5 text-studio-muted">
+                {m.lightSleep.led.dimmingLabel}
+                {#if deviceStore.isOnline && !deviceStore.canControlLedRgb}
+                  <span class="rounded-full border border-accent-amber/40 bg-accent-amber/10 px-2 py-0.5 text-[10px] text-accent-amber">
+                    {m.common.requiresTrack.v2Full}
+                  </span>
+                {/if}
+              </span>
+              <span class="font-mono text-studio-ink tabular-nums">
+                {deviceStore.displayedLedBrightness} / {LED_DEFAULTS.BRIGHTNESS_MAX}
+              </span>
+            </div>
+            <StudioSlider
+              min={LED_DEFAULTS.BRIGHTNESS_MIN}
+              max={LED_DEFAULTS.BRIGHTNESS_MAX}
+              step={1}
+              disabled={!deviceStore.canControlLedRgb}
+              value={deviceStore.displayedLedBrightness}
+              ariaLabel={m.lightSleep.led.brightnessAriaLabel}
+              accentColor={ledBlackout ? 'var(--color-accent-amber)' : previewLedDotHex}
+              onpointerdown={() => deviceStore.beginLedBrightnessDrag()}
+              onpointerup={() => void deviceStore.endLedBrightnessDrag()}
+              onpointercancel={() => void deviceStore.endLedBrightnessDrag()}
+              oninput={handleBrightnessInput}
+              onchange={handleBrightnessCommit}
+            />
+          </div>
+
+          <div class="space-y-2.5 border-t border-studio-border-soft pt-3">
+            <div class="flex items-center justify-between gap-2 text-xs">
+              <span class="inline-flex items-center gap-1.5 font-medium text-studio-ink">
+                <Palette class="h-3.5 w-3.5 text-accent-cyan" />
+                <span>{m.lightSleep.led.modeLabel}</span>
+              </span>
+            </div>
+
+            <LiquidGlassSegment
+              items={LED_MODE_ITEMS}
+              value={deviceStore.snapshot.led.mode}
+              role="radiogroup"
+              ariaLabel={m.lightSleep.led.modeAriaLabel}
+              slotName="led-mode-segment"
+              accent="cyan"
+              disabled={!deviceStore.canControlLedRgb}
+              trackClass="gap-1 rounded-full p-1 [--lg-seg-track-radius:9999px] [--lg-seg-thumb-radius:9999px]"
+              itemClass={isMobileFormFactor
+                ? 'flex min-h-[44px] items-center justify-center rounded-full px-2 py-2 text-center text-xs font-medium'
+                : 'flex items-center justify-center rounded-full px-2 py-1.5 text-center text-xs font-medium'}
+              onChange={(next) => handleSelectLedMode(next)}
+            >
+              {#snippet item({ item: opt, active })}
+                <span
+                  class={!deviceStore.canControlLedRgb
+                    ? 'text-studio-disabled'
+                    : active
+                      ? 'text-accent-cyan'
+                      : 'text-studio-muted'}
+                >
+                  {opt.id === 'stock'
+                    ? m.lightSleep.led.modeStock
+                    : opt.id === 'custom_rgb'
+                      ? m.lightSleep.led.modeCustomRgb
+                      : m.lightSleep.led.modeMusicRhythm}
+                </span>
+              {/snippet}
+            </LiquidGlassSegment>
+
+            {#if deviceStore.snapshot.led.mode === 'vu_rhythm'}
+              <p class="text-[11px] text-studio-muted">{m.lightSleep.led.musicRhythmHint}</p>
+            {/if}
+
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-2">
+                {#each LED_DEFAULTS.SWATCHES as hex (hex)}
+                  <button
+                    type="button"
+                    disabled={!deviceStore.canControlLedRgb}
+                    onclick={() => void selectCustomHex(hex)}
+                    aria-label={m.lightSleep.led.selectColorAriaLabel(hex)}
+                    class={`studio-focus-ring rounded-full border-2 transition-transform hover:scale-110 disabled:cursor-not-allowed ${
+                      isMobileFormFactor ? 'h-10 w-10' : 'h-6 w-6'
+                    } ${
+                      (deviceStore.snapshot.led.mode === 'custom_rgb' ||
+                        deviceStore.snapshot.led.mode === 'vu_rhythm') &&
+                      displayedRgbHex === hex
+                        ? 'scale-110 border-studio-ink'
+                        : 'border-studio-border'
+                    }`}
+                    style={`background:${hex};`}
+                  ></button>
+                {/each}
+              </div>
+
+              <label
+                class={`inline-flex items-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-panel px-3 text-xs text-studio-muted ${
+                  isMobileFormFactor ? 'min-h-[44px] py-2' : 'py-1'
+                }`}
+              >
+                <span>{m.lightSleep.led.rgbLabel}</span>
+                <input
+                  type="color"
+                  disabled={!deviceStore.canControlLedRgb}
+                  value={displayedRgbHex}
+                  oninput={handleColorInput}
+                  onchange={handleColorCommit}
+                  class="h-4 w-5 cursor-pointer bg-transparent disabled:cursor-not-allowed"
+                />
+              </label>
+            </div>
+          </div>
+        </div>
+      </SectionCard>
+
+      <SectionCard
+        headingLevel="h2"
+        title={m.lightSleep.sleepAndLabs.soundAndBootTitle}
+        class="space-y-3"
+      >
+        {#snippet icon()}
+          <Volume2 class="mt-0.5 h-4 w-4 text-accent-emerald" />
+        {/snippet}
+
         <SettingRow
           title={m.lightSleep.sleepAndLabs.promptToneTitle}
           description={m.lightSleep.sleepAndLabs.promptToneDesc}
@@ -532,7 +419,7 @@ async function handleSleepTimeoutCommit(minutes: number): Promise<void> {
           {/snippet}
         </SettingRow>
 
-        <div class="rounded-xl border border-studio-border-soft bg-studio-surface p-3">
+        <div class="rounded-[var(--studio-radius-inner)] border-0 bg-studio-surface p-3">
           <div class="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-studio-ink">
             <span class="flex flex-wrap items-center gap-2">
               <Power class="h-3.5 w-3.5 text-accent-emerald" />
@@ -543,7 +430,7 @@ async function handleSleepTimeoutCommit(minutes: number): Promise<void> {
               />
             </span>
             {#if deviceStore.isOnline && !deviceStore.canControlBootConfig}
-              <span class="rounded border border-accent-amber/40 bg-accent-amber/10 px-1.5 py-0.5 text-[10px] text-accent-amber">
+              <span class="rounded-full border border-accent-amber/40 bg-accent-amber/10 px-2 py-0.5 text-[10px] text-accent-amber">
                 {m.common.requiresTrack.v2Full}
               </span>
             {/if}
@@ -558,7 +445,7 @@ async function handleSleepTimeoutCommit(minutes: number): Promise<void> {
             accent="emerald"
             disabled={!deviceStore.canControlBootConfig}
             trackClass="w-full gap-0.5 p-1"
-            itemClass="flex flex-auto items-center justify-center whitespace-nowrap rounded-lg px-2 py-1 text-[11px] font-medium"
+            itemClass="flex flex-auto items-center justify-center whitespace-nowrap rounded-[var(--studio-radius-control)] px-2 py-1 text-[11px] font-medium"
             onChange={(next) =>
               void deviceStore.setBootDefaultInput(next === 'follow_last' ? null : next)}
           >
@@ -577,57 +464,265 @@ async function handleSleepTimeoutCommit(minutes: number): Promise<void> {
             {/snippet}
           </LiquidGlassSegment>
         </div>
+      </SectionCard>
+    </div>
 
-        <div class="grid grid-cols-1 gap-2.5 2xl:grid-cols-2">
-          <SettingRow
-            title={m.lightSleep.sleepAndLabs.ldacTitle}
-            description={deviceStore.snapshot.multipointEnabled
-              ? m.lightSleep.sleepAndLabs.ldacMultipointDisabledHint
-              : m.lightSleep.sleepAndLabs.ldacDesc}
-            class="px-3.5 py-2.5"
-          >
-            {#snippet icon()}
-              <Bluetooth class="h-4 w-4 text-led-bt" />
-            {/snippet}
-            {#snippet control()}
-              <StudioSwitch
-                checked={deviceStore.snapshot.ldacEnabled}
-                disabled={!deviceStore.canToggleLdac}
-                label={m.lightSleep.sleepAndLabs.ldacAriaLabel}
-                onChange={() => void deviceStore.toggleLdac()}
-              />
-            {/snippet}
-          </SettingRow>
+    <!-- 右列：电源与休眠 + 统一蓝牙与无线 -->
+    <div class="space-y-4">
+      <SectionCard headingLevel="h2" title={m.lightSleep.sleepAndLabs.title} class="space-y-3.5">
+        {#snippet icon()}
+          <MoonStar class="mt-0.5 h-4 w-4 text-accent-cyan" />
+        {/snippet}
 
+        {#snippet titleBadge()}
+          {#if deviceStore.isOnline && !deviceStore.canControlAutoSleep}
+            <span class="rounded-full border border-accent-amber/40 bg-accent-amber/10 px-2 py-0.5 text-[10px] text-accent-amber">
+              {m.common.requiresTrack.v2Full}
+            </span>
+          {/if}
+        {/snippet}
+
+        <div class="space-y-3 rounded-[var(--studio-radius-inner)] border-0 bg-studio-surface p-3.5">
           <SettingRow
-            title={m.lightSleep.sleepAndLabs.multipointTitle}
-            description={deviceStore.snapshot.multipointEnabled
-              ? m.lightSleep.sleepAndLabs.multipointActiveBadge
-              : m.lightSleep.sleepAndLabs.multipointDesc}
-            class="px-3.5 py-2.5"
+            surface="plain"
+            title={m.lightSleep.sleepAndLabs.autoSleepTitle}
+            infoTip={m.lightSleep.sleepAndLabs.autoSleepDesc}
           >
-            {#snippet icon()}
-              <Sparkles class="h-4 w-4 text-accent-cyan" />
-            {/snippet}
             {#snippet badge()}
-              {#if deviceStore.isOnline && !deviceStore.canUseBtAdvanced}
-                <span class="rounded border border-accent-amber/40 bg-accent-amber/10 px-1 py-0.5 text-[9px] text-accent-amber">
-                  {m.common.requiresTrack.v2Full}
-                </span>
-              {/if}
+              <PersistencePolicyControl
+                switchId="auto_sleep"
+                disabled={!deviceStore.canControlAutoSleep}
+              />
             {/snippet}
             {#snippet control()}
               <StudioSwitch
-                checked={deviceStore.snapshot.multipointEnabled}
-                disabled={!deviceStore.canUseBtAdvanced}
-                label={m.lightSleep.sleepAndLabs.multipointAriaLabel}
-                onChange={handleMultipointToggle}
+                checked={deviceStore.snapshot.sleep.auto_sleep_enabled}
+                disabled={!deviceStore.canControlAutoSleep}
+                label={m.lightSleep.sleepAndLabs.autoSleepAriaLabel}
+                onChange={(checked) => void deviceStore.updateSleep({ auto_sleep_enabled: checked })}
               />
             {/snippet}
           </SettingRow>
+
+          <div>
+            <div class="mb-1.5 flex items-center justify-between text-xs">
+              <span class="text-studio-muted">{m.lightSleep.sleepAndLabs.sleepDurationLabel}</span>
+              <span class="font-mono text-accent-cyan tabular-nums">
+                {deviceStore.snapshot.sleep.auto_sleep_enabled
+                  ? m.lightSleep.sleepAndLabs.sleepDurationValue(
+                      displayedSleepMinutes,
+                      displayedSleepSeconds,
+                    )
+                  : m.lightSleep.sleepAndLabs.sleepDisabledValue}
+              </span>
+            </div>
+            <StudioSlider
+              min={SLEEP_UI_LIMITS.SLIDER_MIN_MINUTES}
+              max={SLEEP_UI_LIMITS.SLIDER_MAX_MINUTES}
+              step={SLEEP_UI_LIMITS.SLIDER_STEP_MINUTES}
+              disabled={!deviceStore.snapshot.sleep.auto_sleep_enabled || !deviceStore.canControlAutoSleep}
+              value={displayedSleepMinutes}
+              ariaLabel={m.lightSleep.sleepAndLabs.sleepDurationAriaLabel}
+              accentColor="var(--color-accent-cyan)"
+              oninput={handleSleepTimeoutInput}
+              onchange={(val) => void handleSleepTimeoutCommit(val)}
+            />
+          </div>
+
+          <div class="space-y-2 border-t border-studio-border-soft pt-3">
+            <SettingRow
+              surface="plain"
+              title={m.lightSleep.sleepAndLabs.offTimerTitle}
+              infoTip={deviceStore.isOnline && !deviceStore.canControlOffTimer
+                ? m.lightSleep.sleepAndLabs.offTimerPureBleDisabledHint
+                : m.lightSleep.sleepAndLabs.offTimerDesc}
+            >
+              {#snippet icon()}
+                <Timer class="h-3.5 w-3.5 text-accent-cyan" />
+              {/snippet}
+              {#snippet badge()}
+                {#if deviceStore.isOnline && !deviceStore.canControlOffTimer}
+                  <span class="rounded-full border border-accent-amber/40 bg-accent-amber/10 px-2 py-0.5 text-[10px] text-accent-amber">
+                    {m.lightSleep.sleepAndLabs.offTimerUsbOnlyBadge}
+                  </span>
+                {/if}
+              {/snippet}
+              {#snippet control()}
+                <StudioSwitch
+                  checked={deviceStore.snapshot.sleep.off_timer_enabled}
+                  disabled={!deviceStore.canControlOffTimer}
+                  label={m.lightSleep.sleepAndLabs.offTimerAriaLabel}
+                  onChange={(checked) =>
+                    void deviceStore.updateOffTimer(
+                      checked,
+                      checked ? Math.max(15, deviceStore.snapshot.sleep.off_timer_minutes || 30) : 0,
+                    )}
+                />
+              {/snippet}
+            </SettingRow>
+            <LiquidGlassSegment
+              items={OFF_TIMER_ITEMS}
+              value={deviceStore.snapshot.sleep.off_timer_enabled
+                ? String(deviceStore.snapshot.sleep.off_timer_minutes)
+                : null}
+              layout="wrap"
+              role="radiogroup"
+              ariaLabel={m.lightSleep.sleepAndLabs.offTimerTitle}
+              slotName="off-timer-presets"
+              accent="cyan"
+              disabled={!deviceStore.canControlOffTimer}
+              trackClass="gap-1 p-1"
+              itemClass={isMobileFormFactor
+                ? 'flex min-h-[44px] items-center justify-center rounded-[var(--studio-radius-control)] px-2.5 py-2 font-mono text-[11px] tabular-nums'
+                : 'flex items-center justify-center rounded-[var(--studio-radius-control)] px-2.5 py-1 font-mono text-[11px] tabular-nums'}
+              onChange={(next) => void deviceStore.updateOffTimer(true, Number(next))}
+            >
+              {#snippet item({ item: entry, active })}
+                <span
+                  class={!deviceStore.canControlOffTimer
+                    ? 'text-studio-disabled'
+                    : active
+                      ? 'text-accent-cyan'
+                      : 'text-studio-muted'}
+                >
+                  {m.lightSleep.sleepAndLabs.offTimerMinutesLabel(Number(entry.id))}
+                </span>
+              {/snippet}
+            </LiquidGlassSegment>
+          </div>
         </div>
-      </div>
-    </SectionCard>
+      </SectionCard>
+
+      <SectionCard
+        headingLevel="h2"
+        title={m.lightSleep.sleepAndLabs.wirelessTitle}
+        testId="device-wireless-card"
+        class="space-y-2.5"
+      >
+        {#snippet icon()}
+          <Bluetooth class="mt-0.5 h-4 w-4 text-led-bt" />
+        {/snippet}
+
+        <SettingRow
+          title={m.lightSleep.sleepAndLabs.btGameTitle}
+          description={m.lightSleep.sleepAndLabs.btGameDesc}
+          infoTip={m.lightSleep.sleepAndLabs.btGameInfoTip}
+        >
+          {#snippet icon()}
+            <Gamepad2 class="h-4 w-4 text-accent-cyan" />
+          {/snippet}
+          {#snippet badge()}
+            {#if deviceStore.isOnline && !deviceStore.canControlBtGameMode}
+              <span class="rounded-full border border-accent-amber/40 bg-accent-amber/10 px-1.5 py-0.5 text-[9px] text-accent-amber">
+                {m.common.requiresTrack.v2Full}
+              </span>
+            {/if}
+          {/snippet}
+          {#snippet control()}
+            <StudioSwitch
+              checked={deviceStore.snapshot.btGameMode}
+              disabled={!deviceStore.canControlBtGameMode}
+              label={m.lightSleep.sleepAndLabs.btGameAriaLabel}
+              onChange={() => void deviceStore.toggleBtGameMode()}
+            />
+          {/snippet}
+        </SettingRow>
+
+        <SettingRow
+          title={m.lightSleep.sleepAndLabs.ldacTitle}
+          description={deviceStore.snapshot.multipointEnabled
+            ? m.lightSleep.sleepAndLabs.ldacMultipointDisabledHint
+            : m.lightSleep.sleepAndLabs.ldacDesc}
+        >
+          {#snippet icon()}
+            <Bluetooth class="h-4 w-4 text-led-bt" />
+          {/snippet}
+          {#snippet control()}
+            <StudioSwitch
+              checked={deviceStore.snapshot.ldacEnabled}
+              disabled={!deviceStore.canToggleLdac}
+              label={m.lightSleep.sleepAndLabs.ldacAriaLabel}
+              onChange={() => void deviceStore.toggleLdac()}
+            />
+          {/snippet}
+        </SettingRow>
+
+        <SettingRow
+          title={m.lightSleep.sleepAndLabs.multipointTitle}
+          description={deviceStore.snapshot.multipointEnabled
+            ? m.lightSleep.sleepAndLabs.multipointActiveBadge
+            : m.lightSleep.sleepAndLabs.multipointDesc}
+        >
+          {#snippet icon()}
+            <Sparkles class="h-4 w-4 text-accent-cyan" />
+          {/snippet}
+          {#snippet badge()}
+            <span class="rounded-full border border-accent-cyan/35 bg-accent-cyan/10 px-1.5 py-0.5 text-[9px] font-medium text-accent-cyan">
+              {m.lightSleep.sleepAndLabs.multipointLabsBadge}
+            </span>
+            {#if deviceStore.isOnline && !deviceStore.canUseBtAdvanced}
+              <span class="rounded-full border border-accent-amber/40 bg-accent-amber/10 px-1.5 py-0.5 text-[9px] text-accent-amber">
+                {m.common.requiresTrack.v2Full}
+              </span>
+            {/if}
+          {/snippet}
+          {#snippet control()}
+            <StudioSwitch
+              checked={deviceStore.snapshot.multipointEnabled}
+              disabled={!deviceStore.canUseBtAdvanced}
+              label={m.lightSleep.sleepAndLabs.multipointAriaLabel}
+              onChange={handleMultipointToggle}
+            />
+          {/snippet}
+        </SettingRow>
+
+        <div class="space-y-2 border-t border-studio-border-soft pt-3">
+          <div class="flex items-center justify-between text-xs font-medium text-studio-muted">
+            <span>{m.lightSleep.sleepAndLabs.btMaintenanceLabel}</span>
+            {#if deviceStore.isOnline && !deviceStore.canUseBtAdvanced}
+              <span class="rounded-full border border-accent-amber/40 bg-accent-amber/10 px-2 py-0.5 text-[10px] text-accent-amber">
+                {m.common.requiresTrack.v2Full}
+              </span>
+            {/if}
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="device-bt-pairing-btn"
+              disabled={!deviceStore.canUseBtAdvanced}
+              onclick={() => void deviceStore.btEnterPairing()}
+              class="studio-btn-secondary studio-focus-ring studio-disabled-surface inline-flex flex-1 items-center justify-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3 py-1.5 text-xs font-medium text-studio-ink hover:bg-studio-elevated"
+            >
+              <Bluetooth class="h-3.5 w-3.5 text-led-bt" />
+              <span>{m.lightSleep.sleepAndLabs.btEnterPairingButton}</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="device-bt-clear-pdl-btn"
+              disabled={!deviceStore.canUseBtAdvanced}
+              onclick={() => void deviceStore.btClearPdl()}
+              class="studio-btn-secondary studio-focus-ring studio-disabled-surface inline-flex flex-1 items-center justify-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3 py-1.5 text-xs font-medium text-studio-ink hover:bg-studio-elevated"
+            >
+              <Trash2 class="h-3.5 w-3.5 text-studio-muted" />
+              <span>{m.lightSleep.sleepAndLabs.btClearPdlButton}</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="device-bt-reset-poweroff-btn"
+              disabled={!deviceStore.canUseBtAdvanced}
+              onclick={openBtResetModal}
+              class="studio-btn-danger studio-focus-ring studio-disabled-surface inline-flex flex-1 items-center justify-center gap-1.5 rounded-full border border-accent-rose/45 bg-accent-rose/10 px-3 py-1.5 text-xs font-medium text-accent-rose hover:bg-accent-rose/20"
+            >
+              <Power class="h-3.5 w-3.5" />
+              <span>{m.lightSleep.sleepAndLabs.btResetPowerOffButton}</span>
+            </button>
+          </div>
+        </div>
+      </SectionCard>
+    </div>
   </div>
 </PageContainer>
 
@@ -644,7 +739,7 @@ async function handleSleepTimeoutCommit(minutes: number): Promise<void> {
   {/snippet}
 
   <div class="space-y-2">
-    <label class="flex cursor-pointer items-start gap-2.5 rounded-xl border border-studio-border bg-studio-surface p-3 text-xs text-studio-ink">
+    <label class="flex cursor-pointer items-start gap-2.5 rounded-[var(--studio-radius-inner)] border-0 bg-studio-surface p-3 text-xs text-studio-ink">
       <input
         type="checkbox"
         disabled={multipointSubmitting}
@@ -655,7 +750,7 @@ async function handleSleepTimeoutCommit(minutes: number): Promise<void> {
       <span>{m.lightSleep.sleepAndLabs.multipointAckRiskLabel}</span>
     </label>
 
-    <label class="flex cursor-pointer items-start gap-2.5 rounded-xl border border-studio-border bg-studio-surface p-3 text-xs text-studio-ink">
+    <label class="flex cursor-pointer items-start gap-2.5 rounded-[var(--studio-radius-inner)] border-0 bg-studio-surface p-3 text-xs text-studio-ink">
       <input
         type="checkbox"
         disabled={multipointSubmitting}
@@ -671,7 +766,7 @@ async function handleSleepTimeoutCommit(minutes: number): Promise<void> {
   {#if multipointModalError}
     <div
       role="alert"
-      class="flex items-start gap-2 rounded-xl border border-accent-rose/55 bg-accent-rose/12 px-3 py-2 text-xs text-accent-rose"
+      class="flex items-start gap-2 rounded-[var(--studio-radius-inner)] border border-accent-rose/55 bg-accent-rose/12 px-3 py-2 text-xs text-accent-rose"
     >
       <AlertCircle class="mt-0.5 h-4 w-4 shrink-0" />
       <span>{multipointModalError}</span>
@@ -683,7 +778,7 @@ async function handleSleepTimeoutCommit(minutes: number): Promise<void> {
       type="button"
       disabled={multipointSubmitting}
       onclick={() => handleMultipointOpenChange(false)}
-      class="studio-btn-secondary studio-focus-ring studio-disabled-surface rounded-xl border border-studio-border bg-studio-surface px-3.5 py-1.5 text-xs font-medium text-studio-muted hover:text-studio-ink"
+      class="studio-btn-secondary studio-focus-ring studio-disabled-surface rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-4 py-1.5 text-xs font-medium text-studio-muted hover:text-studio-ink"
     >
       {m.lightSleep.sleepAndLabs.multipointCancel}
     </button>
@@ -691,9 +786,14 @@ async function handleSleepTimeoutCommit(minutes: number): Promise<void> {
       type="button"
       disabled={!multipointAckRisk || !multipointDisableLdac || multipointSubmitting}
       onclick={() => void confirmEnableMultipointLabs()}
-      class="studio-btn-primary studio-focus-ring studio-disabled-accent rounded-xl border border-transparent bg-accent-amber px-3.5 py-1.5 text-xs font-semibold text-studio-on-accent"
+      class="studio-btn-primary studio-focus-ring studio-disabled-accent rounded-full border border-transparent bg-accent-amber px-4 py-1.5 text-xs font-semibold text-studio-on-accent"
     >
       {m.lightSleep.sleepAndLabs.multipointConfirmEnable}
     </button>
   {/snippet}
 </AppModal>
+
+<DangerPowerOffModal
+  open={showBtResetModal}
+  onOpenChange={(next) => (showBtResetModal = next)}
+/>

@@ -567,8 +567,8 @@ fn file_preference_store_persists_locale_and_theme_across_restart() {
         let (_, saved) = state
             .set_visual_preferences(VisualPreferencesDto {
                 theme: StudioTheme::StarlightMonitor,
+                appearance_mode: mm3a_core::AppearanceMode::Dark,
                 locale: StudioLocale::EnUs,
-                follow_system: false,
                 overdrive_unlocked: false,
                 pure_monitor_mode: true,
                 minimize_to_tray: false,
@@ -582,7 +582,7 @@ fn file_preference_store_persists_locale_and_theme_across_restart() {
             .unwrap();
         assert_eq!(saved.locale, StudioLocale::EnUs);
         assert_eq!(saved.theme, StudioTheme::StarlightMonitor);
-        assert!(!saved.follow_system);
+        assert_eq!(saved.appearance_mode, mm3a_core::AppearanceMode::Dark);
         assert_eq!(saved.ambient_effect, AmbientVisualEffect::StarlightAurora);
         assert_eq!(
             saved.ambient_effect_intensity,
@@ -599,7 +599,10 @@ fn file_preference_store_persists_locale_and_theme_across_restart() {
         assert_eq!(reloaded.locale(), StudioLocale::EnUs);
         assert_eq!(snap.preferences.locale, StudioLocale::EnUs);
         assert_eq!(snap.preferences.theme, StudioTheme::StarlightMonitor);
-        assert!(!snap.preferences.follow_system);
+        assert_eq!(
+            snap.preferences.appearance_mode,
+            mm3a_core::AppearanceMode::Dark
+        );
         assert!(snap.preferences.pure_monitor_mode);
         assert!(!snap.preferences.minimize_to_tray);
         assert!(snap.preferences.launch_at_login);
@@ -631,6 +634,7 @@ fn visual_preferences_dto_defaults_locale_for_legacy_json() {
     let parsed: VisualPreferencesDto = serde_json::from_str(legacy).unwrap();
     assert_eq!(parsed.locale, StudioLocale::ZhCn);
     assert_eq!(parsed.theme, StudioTheme::SakuraSky);
+    assert_eq!(parsed.appearance_mode, mm3a_core::AppearanceMode::System);
     assert_eq!(parsed.notifications, NotificationPreferences::default());
     assert!(parsed.notifications.enabled);
     assert!(parsed.notifications.categories.care_greetings);
@@ -1852,9 +1856,9 @@ fn build_offline_patch_fot_enforces_stock_125_baseline_and_uses_full_builtin_bun
     let lite_bundle = mm3a_fot::builtin_patch_bundle("v2-lite", false).unwrap();
     let full_bundle = mm3a_fot::builtin_patch_bundle("v2-full", false).unwrap();
     let debug_bundle = mm3a_fot::builtin_patch_bundle("v2-debug", false).unwrap();
-    assert_eq!(lite_bundle.patches.len(), 40);
-    assert_eq!(full_bundle.patches.len(), 74);
-    assert_eq!(debug_bundle.patches.len(), 79);
+    assert_eq!(lite_bundle.patches.len(), 41);
+    assert_eq!(full_bundle.patches.len(), 75);
+    assert_eq!(debug_bundle.patches.len(), 80);
 
     let tmp_dir = unique_temp_dir("m3-baseline-lock");
     std::fs::create_dir_all(&tmp_dir).unwrap();
@@ -1898,7 +1902,7 @@ fn build_offline_patch_fot_enforces_stock_125_baseline_and_uses_full_builtin_bun
         assert_eq!(built.sha256, expected_sha);
         assert_eq!(
             built.sha256,
-            "291a9f57aa382a31a786f88478977add7f2bca28c53dd3090ddd3fe69e3fcddd"
+            "1c895cb748b977ed4249d1307f2081187ed31e19dad3f14ce3946e5848744489"
         );
     }
 
@@ -3062,11 +3066,14 @@ async fn community_list_presets_fetches_cdn_peq_files_clamps_caches_and_skips_br
     );
 
     // 首次拉取：应过滤 MM3A_PRODUCT_UUID、下载并钳位 diamond.txt，同时安全跳过 404 与 >8 段预设。
-    let presets = state
-        .list_community_presets(None, None, None, None)
+    let page = state
+        .list_community_presets(None, None, None, None, None, None)
         .await
         .unwrap();
+    let presets = &page.items;
     assert_eq!(presets.len(), 1);
+    assert_eq!(page.page, 1);
+    assert!(page.total >= 1);
     let p = &presets[0];
     assert_eq!(p.id, "5e6ed30b-13cb-481a-8342-f850904fbd41");
     assert_eq!(p.title, "钻石桌面调音 Diamond Desktop");
@@ -3090,11 +3097,11 @@ async fn community_list_presets_fetches_cdn_peq_files_clamps_caches_and_skips_br
     assert_eq!(peq_file_hits.load(Ordering::SeqCst), 1);
 
     // 二次刷新：diamond.txt 应命中内存缓存，零重复下载。
-    let presets_again = state
-        .list_community_presets(None, None, None, None)
+    let page_again = state
+        .list_community_presets(None, None, None, None, None, None)
         .await
         .unwrap();
-    assert_eq!(presets_again.len(), 1);
+    assert_eq!(page_again.items.len(), 1);
     assert_eq!(peq_file_hits.load(Ordering::SeqCst), 1);
 
     let targets = recorded_targets.lock().unwrap();
@@ -3104,6 +3111,8 @@ async fn community_list_presets_fetches_cdn_peq_files_clamps_caches_and_skips_br
         .unwrap();
     assert!(list_target.contains("pageIndex=1"));
     assert!(list_target.contains(&format!("productUuid={MM3A_PRODUCT_UUID}")));
+    assert!(list_target.contains("orderType=DOWNLOAD"));
+    assert!(list_target.contains("isDesc=true"));
 }
 
 #[test]
@@ -3853,17 +3862,22 @@ async fn community_extended_profile_avatars_favorites_my_presets_tags_and_fr_cat
         Some("data:image/png;base64,iVBORw0KGgoAAQ==")
     );
 
-    // 2. 拉取列表（含 tagId / page / pageSize），校验作者头像预取与异常头像静默降级
-    let presets = state
+    // 2. 拉取列表（含 tagUuid / page / pageSize / sort / featuredOnly），校验作者头像预取与异常头像静默降级
+    let page = state
         .list_community_presets(
             Some("Vocal".to_owned()),
             Some("tag-vocal".to_owned()),
             Some(2),
             Some(25),
+            Some("likes".to_owned()),
+            Some(true),
         )
         .await
         .unwrap();
+    let presets = &page.items;
     assert_eq!(presets.len(), 2);
+    assert_eq!(page.page, 2);
+    assert_eq!(page.page_size, 25);
     assert_eq!(presets[0].tags, vec!["人声", "监听"]);
     assert_eq!(presets[0].favorites_count, 9);
     assert_eq!(presets[0].comments_count, 4);
@@ -3889,8 +3903,11 @@ async fn community_extended_profile_avatars_favorites_my_presets_tags_and_fr_cat
         .clone();
     assert!(list_q.contains("pageIndex=2"));
     assert!(list_q.contains("pageSize=25"));
-    assert!(list_q.contains("tagId=tag-vocal"));
-    assert!(list_q.contains("keyword=Vocal"));
+    assert!(list_q.contains("tagUuid=tag-vocal"));
+    assert!(list_q.contains("title=Vocal"));
+    assert!(list_q.contains("orderType=LIKE"));
+    assert!(list_q.contains("isDesc=true"));
+    assert!(list_q.contains("type=STAR"));
 
     // 3. 头像缓存命中：再次直接拉取同一路径不得产生重复网络请求
     let hits_before = avatar_hits.load(Ordering::SeqCst);
@@ -5271,33 +5288,30 @@ async fn community_comments_e2e_list_auth_guard_and_post_increments_count() {
                         br#"[{"id":"0","frequency":"155","gain":"-2.5","q":"2.0","filter":"0"}]"#
                             .to_vec(),
                     ),
-                    ("GET", "/api/v2/peq-config-comments/all?peqConfigId=preset-cmt-1") => (
+                    ("GET", "/api/v2/peq-config-comments/all?peqConfigUuid=preset-cmt-1") => (
                         200,
                         "OK",
                         "application/json",
                         r#"{
                                 "code": 0,
-                                "data": {
-                                    "records": [
-                                        {
-                                            "id": "cmt-101",
-                                            "peqConfigId": "preset-cmt-1",
-                                            "user": {
-                                                "nickname": "NearfieldPro",
-                                                "profilepic": "profilepic/author_a.png"
-                                            },
-                                            "content": "155 Hz 收敛之后桌面结像非常干净",
-                                            "createdAt": "2026-03-01T10:00:00Z"
-                                        },
-                                        {
-                                            "id": "cmt-102",
-                                            "authorName": "NightListener",
-                                            "avatarUrl": "profilepic/evil.svg",
-                                            "content": "小音量听人声也很舒服",
-                                            "createdAtMs": 1772362800000
-                                        }
-                                    ]
-                                }
+                                "data": [
+                                    {
+                                        "uuid": "cmt-101",
+                                        "peqConfigUuid": "preset-cmt-1",
+                                        "nickname": "NearfieldPro",
+                                        "profilepic": "profilepic/author_a.png",
+                                        "comment": "155 Hz 收敛之后桌面结像非常干净",
+                                        "score": 5,
+                                        "createTime": "2026-03-01T10:00:00Z"
+                                    },
+                                    {
+                                        "id": "cmt-102",
+                                        "authorName": "NightListener",
+                                        "avatarUrl": "profilepic/evil.svg",
+                                        "content": "小音量听人声也很舒服",
+                                        "createdAtMs": 1772362800000
+                                    }
+                                ]
                             }"#
                         .as_bytes()
                         .to_vec(),
@@ -5387,12 +5401,12 @@ async fn community_comments_e2e_list_auth_guard_and_post_increments_count() {
         .await
         .expect("登录应成功");
 
-    let presets = state
-        .list_community_presets(None, None, None, None)
+    let page = state
+        .list_community_presets(None, None, None, None, None, None)
         .await
         .expect("拉取预设列表应成功");
-    assert_eq!(presets.len(), 1);
-    assert_eq!(presets[0].comments_count, 4);
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].comments_count, 4);
     assert_eq!(state.cached_preset_comments_count("preset-cmt-1"), Some(4));
 
     // 5. 空白与超长（>500 字符）评论必须被拒绝
@@ -5425,7 +5439,8 @@ async fn community_comments_e2e_list_auth_guard_and_post_increments_count() {
     assert_eq!(state.cached_preset_comments_count("preset-cmt-1"), Some(5));
 
     let sent_payload = posted_bodies.lock().unwrap().first().cloned().unwrap();
-    assert!(sent_payload.contains("preset-cmt-1"));
+    assert!(sent_payload.contains("\"peqConfigUuid\":\"preset-cmt-1\""));
+    assert!(sent_payload.contains("\"peqConfigComments\""));
     assert!(sent_payload.contains("近场人声分离度很棒"));
 }
 
@@ -5806,4 +5821,182 @@ fn storage_maintenance_state_caches_and_refreshes_report() {
         .update(updated.clone())
         .expect("update cached report");
     assert_eq!(holder.snapshot().expect("read updated report"), updated);
+}
+
+#[cfg(desktop)]
+#[tokio::test]
+async fn cached_daemon_reachable_routes_without_ping_and_falls_back_on_rpc_failure() {
+    let missing_path = unique_temp_dir("cached-daemon-fallback").join("missing.sock");
+    let unreachable_daemon =
+        mm3a_daemon::DaemonRpcBackend::new(missing_path, "mm3a-studio-cached-route-test");
+
+    let usb_mock = Arc::new(mm3a_transport::InMemoryMockTransport::new(
+        FirmwareTrack::V2Full,
+    ));
+    let ctrl = Arc::new(mm3a_core::Mm3aController::with_timing(
+        Some(usb_mock),
+        None,
+        mm3a_core::ControllerTiming::fast_for_tests(),
+    ));
+    let state = StudioState::new_with_backends(
+        Arc::new(mm3a_core::InMemoryPreferenceStore::default()),
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        Some(Arc::clone(&ctrl)),
+        Some(unreachable_daemon),
+        unique_temp_dir("cached-route-out"),
+        false,
+        false,
+    );
+
+    // 1. 初始探测将 daemon_reachable 缓存为 false，随后高频写入直接路由至进程内控制器（零 ping）。
+    let snap = state.refresh_snapshot_async().await.unwrap();
+    assert!(snap.connected);
+    assert_eq!(snap.transport_mode, "usb_hid");
+    assert!(!state.is_daemon_reachable());
+
+    let vol_direct = state.set_master_volume_async(10, false).await.unwrap();
+    assert_eq!(vol_direct.master_volume, 10);
+    assert!(!state.is_daemon_reachable());
+
+    // 2. 模拟 daemon 曾在线后突然崩溃（daemon_reachable=true 但 socket 不可达）：
+    //    写命令必须立即清零 daemon_reachable 并透明回退至进程内 Mm3aController 成功落效。
+    state.set_daemon_reachable(true);
+    assert!(state.is_daemon_reachable());
+
+    let vol_fallback = state.set_master_volume_async(14, false).await.unwrap();
+    assert_eq!(vol_fallback.master_volume, 14);
+    assert!(
+        !state.is_daemon_reachable(),
+        "守护进程 RPC 失败后必须立即清零 daemon_reachable 原子缓存"
+    );
+}
+
+#[tokio::test]
+async fn preference_persistence_never_holds_snapshot_lock_and_serializes_concurrent_writes() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Condvar, Mutex};
+
+    struct BlockingGatePreferenceStore {
+        saved: Mutex<mm3a_core::StudioPreferences>,
+        save_count: AtomicUsize,
+        gate_enabled: AtomicBool,
+        entered: (Mutex<bool>, Condvar),
+        released: (Mutex<bool>, Condvar),
+    }
+
+    impl BlockingGatePreferenceStore {
+        fn new() -> Self {
+            Self {
+                saved: Mutex::new(mm3a_core::StudioPreferences::default()),
+                save_count: AtomicUsize::new(0),
+                gate_enabled: AtomicBool::new(true),
+                entered: (Mutex::new(false), Condvar::new()),
+                released: (Mutex::new(false), Condvar::new()),
+            }
+        }
+
+        fn wait_until_save_entered(&self) {
+            let (lock, cvar) = &self.entered;
+            let mut started = lock.lock().expect("entered lock");
+            while !*started {
+                started = cvar.wait(started).expect("entered wait");
+            }
+        }
+
+        fn release_save(&self) {
+            self.gate_enabled.store(false, Ordering::Release);
+            let (lock, cvar) = &self.released;
+            let mut done = lock.lock().expect("released lock");
+            *done = true;
+            cvar.notify_all();
+        }
+    }
+
+    impl mm3a_core::PreferenceStore for BlockingGatePreferenceStore {
+        fn load(&self) -> Result<mm3a_core::StudioPreferences, mm3a_core::PreferenceError> {
+            Ok(self.saved.lock().expect("saved lock").clone())
+        }
+
+        fn save(
+            &self,
+            prefs: &mm3a_core::StudioPreferences,
+        ) -> Result<(), mm3a_core::PreferenceError> {
+            if self.gate_enabled.load(Ordering::Acquire) {
+                {
+                    let (lock, cvar) = &self.entered;
+                    let mut started = lock.lock().expect("entered lock");
+                    *started = true;
+                    cvar.notify_all();
+                }
+                let (lock, cvar) = &self.released;
+                let mut done = lock.lock().expect("released lock");
+                while !*done {
+                    done = cvar.wait(done).expect("released wait");
+                }
+            }
+            *self.saved.lock().expect("saved lock") = prefs.clone();
+            self.save_count.fetch_add(1, Ordering::AcqRel);
+            Ok(())
+        }
+    }
+
+    let store = Arc::new(BlockingGatePreferenceStore::new());
+    let state = Arc::new(StudioState::with_preference_store(
+        Arc::clone(&store) as Arc<dyn mm3a_core::PreferenceStore>
+    ));
+
+    let state_writer = Arc::clone(&state);
+    let writer_task =
+        tokio::spawn(async move { state_writer.set_minimize_to_tray_async(false).await });
+
+    // 等待阻塞写盘进入 save() 后，验证 snapshot() 纯内存读绝不被阻塞。
+    let store_for_wait = Arc::clone(&store);
+    tokio::task::spawn_blocking(move || store_for_wait.wait_until_save_entered())
+        .await
+        .expect("wait entered");
+
+    let read_started = std::time::Instant::now();
+    let concurrent_snap = state
+        .snapshot()
+        .expect("snapshot read must succeed while save() is blocked on disk");
+    assert!(
+        read_started.elapsed() < std::time::Duration::from_millis(50),
+        "持锁落盘回归：snapshot() 在 save() 阻塞期间被卡住 {:?}",
+        read_started.elapsed()
+    );
+    assert!(
+        concurrent_snap.preferences.minimize_to_tray,
+        "磁盘写未完成前内存快照不应提前翻面"
+    );
+
+    // 放行写盘并并发再发第二次偏好写入，验证 pref_write_lock 正确串行化且无丢失更新。
+    let state_second = Arc::clone(&state);
+    let second_task = tokio::spawn(async move {
+        let mut next_prefs = state_second.snapshot().expect("snap").preferences;
+        next_prefs.pure_monitor_mode = true;
+        state_second.set_visual_preferences_async(next_prefs).await
+    });
+
+    store.release_save();
+    let (snap1, prefs1) = writer_task.await.expect("writer join").expect("writer ok");
+    let (snap2, prefs2) = second_task.await.expect("second join").expect("second ok");
+
+    assert!(!prefs1.minimize_to_tray);
+    assert!(prefs2.pure_monitor_mode);
+    assert!(snap2.revision > snap1.revision);
+    assert_eq!(store.save_count.load(Ordering::Acquire), 2);
+}
+
+#[tokio::test]
+async fn user_control_write_triggers_background_poll_backoff_window() {
+    let state = StudioState::with_track(FirmwareTrack::V2Full);
+    let before_ms = mm3a_core::session::last_user_control_op_ms();
+
+    let updated = state.set_master_volume_async(9, false).await.unwrap();
+    assert_eq!(updated.master_volume, 9);
+
+    let after_ms = mm3a_core::session::last_user_control_op_ms();
+    assert!(after_ms >= before_ms);
+    assert!(after_ms > 0);
+    assert!(mm3a_core::session::should_backoff_background_poll());
 }

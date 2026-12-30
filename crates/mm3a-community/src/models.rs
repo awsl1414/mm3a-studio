@@ -138,7 +138,7 @@ pub fn endpoint_catalog() -> Vec<EndpointDescriptor> {
             CDN_SERVICE_BASE_URL,
             "/api/v2/peq-configs/all",
             false,
-            "分页浏览或搜索社区 PEQ 配置（参数 pageIndex/pageSize/productUuid/keyword/tagId）。",
+            "分页浏览或搜索社区 PEQ 配置（参数 pageIndex/pageSize/productUuid/title/tagUuid/orderType/isDesc/type）。",
         ),
         endpoint(
             "peq_config_detail",
@@ -390,9 +390,58 @@ pub struct PeqConfigPageResponse {
     pub total: u64,
 }
 
-/// `GET /api/v2/peq-configs/all` 分页与筛选参数。
+/// `GET /api/v2/peq-configs/all` 服务端排序维度（对齐官方 Hub `orderType` 枚举）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum PeqOrderType {
+    Like,
+    Download,
+    Favorite,
+    Rating,
+    Comment,
+}
+
+impl PeqOrderType {
+    #[must_use]
+    pub const fn as_query_str(self) -> &'static str {
+        match self {
+            Self::Like => "LIKE",
+            Self::Download => "DOWNLOAD",
+            Self::Favorite => "FAVORITE",
+            Self::Rating => "RATING",
+            Self::Comment => "COMMENT",
+        }
+    }
+}
+
+/// `GET /api/v2/peq-configs/all` 预设来源/精选过滤类型（对齐官方 Hub `type` 查询参数）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum PeqConfigType {
+    Star,
+    Official,
+    User,
+    Private,
+}
+
+impl PeqConfigType {
+    #[must_use]
+    pub const fn as_query_str(self) -> &'static str {
+        match self {
+            Self::Star => "STAR",
+            Self::Official => "OFFICIAL",
+            Self::User => "USER",
+            Self::Private => "PRIVATE",
+        }
+    }
+}
+
+/// `GET /api/v2/peq-configs/all` 分页、排序与筛选参数。
 ///
-/// 线上 `cdn-service` 实际接收 `pageIndex`、`pageSize`、驼峰 `productUuid`、`keyword` 与 `tagId`；
+/// 线上 `cdn-service` 实际接收 `pageIndex`、`pageSize`、驼峰 `productUuid`、`title`、
+/// `tagUuid`、`orderType`、`isDesc` 与 `type`；
 /// `model` 字段支持直接传入产品 UUID 或 `"MM3A"` / `"MD-SP-007"` 别名，由客户端自动映射至 `productUuid`。
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -401,12 +450,18 @@ pub struct PeqListQuery {
     pub page: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page_size: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none", alias = "title")]
     pub keyword: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", alias = "productUuid")]
     pub model: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none", alias = "tagUuid")]
     pub tag_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub order_type: Option<PeqOrderType>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_desc: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none", rename = "type")]
+    pub config_type: Option<PeqConfigType>,
 }
 
 impl PeqListQuery {
@@ -439,6 +494,21 @@ impl PeqListQuery {
         self.keyword = keyword
             .map(|k| k.trim().to_owned())
             .filter(|k| !k.is_empty());
+        self
+    }
+
+    /// 设置服务端排序字段与方向（对应 `orderType` 与 `isDesc`）。
+    #[must_use]
+    pub const fn with_order(mut self, order_type: PeqOrderType, is_desc: bool) -> Self {
+        self.order_type = Some(order_type);
+        self.is_desc = Some(is_desc);
+        self
+    }
+
+    /// 设置预设类型过滤（如 `PeqConfigType::Star` 对应 `type=STAR` 精选）。
+    #[must_use]
+    pub const fn with_config_type(mut self, config_type: PeqConfigType) -> Self {
+        self.config_type = Some(config_type);
         self
     }
 
@@ -1844,6 +1914,10 @@ struct RawCommunityComment {
     config_id: Option<FlexId>,
     #[serde(default, rename = "configId")]
     config_id_camel: Option<FlexId>,
+    #[serde(default, rename = "peqConfigUuid")]
+    peq_config_uuid_camel: Option<FlexId>,
+    #[serde(default)]
+    peq_config_uuid: Option<FlexId>,
     #[serde(default, rename = "peqConfigId")]
     peq_config_id_camel: Option<FlexId>,
     #[serde(default)]
@@ -2073,6 +2147,8 @@ impl<'de> Deserialize<'de> for CommunityComment {
         let config_id = first_non_empty([
             raw.config_id.map(|v| v.0),
             raw.config_id_camel.map(|v| v.0),
+            raw.peq_config_uuid_camel.map(|v| v.0),
+            raw.peq_config_uuid.map(|v| v.0),
             raw.peq_config_id_camel.map(|v| v.0),
             raw.peq_config_id.map(|v| v.0),
         ])
@@ -2145,13 +2221,38 @@ impl<'de> Deserialize<'de> for CommunityComment {
     }
 }
 
+/// 单条调音评论提交条目（对应 `POST /api/v2/peq-config-comments` 的 `peqConfigComments` 元素）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct CommunityCommentItemPayload {
+    pub comment: String,
+    pub score: u8,
+}
+
 /// 发表调音评论请求载荷（`POST /api/v2/peq-config-comments`）。
+///
+/// 线上 `cdn-service` 严格校验 `{ peqConfigUuid, peqConfigComments: [{ comment, score }] }`。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct CommunityCommentCreateRequest {
-    pub peq_config_id: String,
-    pub content: String,
+    pub peq_config_uuid: String,
+    pub peq_config_comments: Vec<CommunityCommentItemPayload>,
+}
+
+impl CommunityCommentCreateRequest {
+    /// 构造单条评论请求（默认评分按官方 Hub 规范限制在 `1..=5`）。
+    #[must_use]
+    pub fn single(peq_config_uuid: impl Into<String>, comment: impl Into<String>, score: u8) -> Self {
+        Self {
+            peq_config_uuid: peq_config_uuid.into(),
+            peq_config_comments: vec![CommunityCommentItemPayload {
+                comment: comment.into(),
+                score: score.clamp(1, 5),
+            }],
+        }
+    }
 }
 
 /// 社区互动变更载荷（点赞、收藏或评论）。
@@ -2380,7 +2481,10 @@ pub fn try_export_schemas() -> Result<BTreeMap<String, serde_json::Value>, Commu
         serialize_schema::<PeqConfigPageResponse>("PeqConfigPageResponse")?,
         serialize_schema::<CommunityConfigTag>("CommunityConfigTag")?,
         serialize_schema::<CommunityComment>("CommunityComment")?,
+        serialize_schema::<CommunityCommentItemPayload>("CommunityCommentItemPayload")?,
         serialize_schema::<CommunityCommentCreateRequest>("CommunityCommentCreateRequest")?,
+        serialize_schema::<PeqOrderType>("PeqOrderType")?,
+        serialize_schema::<PeqConfigType>("PeqConfigType")?,
         serialize_schema::<CommunityEngagementAction>("CommunityEngagementAction")?,
         serialize_schema::<FrequencyResponseCurve>("FrequencyResponseCurve")?,
         serialize_schema::<ReferenceResponseEntry>("ReferenceResponseEntry")?,

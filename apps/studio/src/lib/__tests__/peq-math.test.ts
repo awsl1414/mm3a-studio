@@ -11,11 +11,16 @@ import {
   analyzeSubBassBoostDb,
   BYPASS_COEFFS,
   biquadMagnitudeDb,
+  biquadMagnitudeDbFromTrig,
   cascadeMagnitudeDb,
   computeBiquadCoeffs,
+  evaluateWorkbenchCurves,
+  getLogFreqTrigLut,
   interpolateFrCurveDb,
   isValidPeqBand,
+  PeqBandDeltaCache,
   recommendedPreGainDb,
+  sampleMiniSparkline,
   sortBandsByFrequency,
 } from '../peq-math';
 import type { PeqBand, WorkspacePeqBand } from '../types';
@@ -275,6 +280,172 @@ describe('MM3A 官方基准频响校准与 13 套声学预设唯一真相源', (
       // 中等音量区返回 none
       expect(evaluateVolumeAdaptationAdvice(10, createFlatPeqBands(), 0)).toBe('none');
       expect(evaluateVolumeAdaptationAdvice(10, lateNight.bands, lateNight.preGainDb)).toBe('none');
+    }
+  });
+
+  it('sampleMiniSparkline 对相同参数签名命中模块级记忆化缓存，变更参数后精确重算', () => {
+    const preset = MM3A_CURATED_PRESETS[0];
+    const first = sampleMiniSparkline(preset.bands, 48_000, 48);
+    const second = sampleMiniSparkline(
+      preset.bands.map((b) => ({ ...b })),
+      48_000,
+      48,
+    );
+    expect(second).toBe(first);
+
+    const differentRate = sampleMiniSparkline(preset.bands, 96_000, 48);
+    expect(differentRate).not.toBe(first);
+    expect(differentRate.points).toHaveLength(48);
+  });
+});
+
+describe('三角查表 LUT 与 18 段 PEQ 单段增量求值缓存（PeqBandDeltaCache）', () => {
+  function make18Bands(): WorkspacePeqBand[] {
+    const freqs = [
+      25, 40, 63, 100, 160, 250, 400, 630, 1_000, 1_600, 2_500, 3_200, 4_000, 5_600, 8_000, 10_000,
+      12_500, 16_000,
+    ];
+    return freqs.map((freq, idx) => ({
+      id: `b-${idx}`,
+      index: idx,
+      freq_hz: freq,
+      q: 1.2 + (idx % 4) * 0.35,
+      gain_db: idx % 2 === 0 ? 2.5 - idx * 0.1 : -1.8 + idx * 0.08,
+      filter_type: idx === 0 ? 'LowShelf' : idx === 17 ? 'HighShelf' : 'Peaking',
+      enabled: true,
+    }));
+  }
+
+  it('getLogFreqTrigLut 复用缓存且与直接三角计算严格一致', () => {
+    const lutA = getLogFreqTrigLut(20, 20_000, 196, 48_000);
+    const lutB = getLogFreqTrigLut(20, 20_000, 196, 48_000);
+    expect(lutB).toBe(lutA);
+    expect(lutA.freqsHz).toHaveLength(196);
+
+    const coeffs = computeBiquadCoeffs(
+      { index: 0, freq_hz: 1_000, q: 1.4, gain_db: 4.5, filter_type: 'Peaking' },
+      48_000,
+    );
+    for (let i = 0; i < lutA.freqsHz.length; i += 19) {
+      const viaLut = biquadMagnitudeDbFromTrig(
+        coeffs,
+        lutA.cosW[i],
+        lutA.sinW[i],
+        lutA.cos2W[i],
+        lutA.sin2W[i],
+      );
+      const direct = biquadMagnitudeDb(coeffs, lutA.freqsHz[i], 48_000);
+      expect(Math.abs(viaLut - direct)).toBeLessThan(1e-12);
+    }
+  });
+
+  it('拖拽 18 段中的单段仅重算 1 段（94% 减算）且与全量计算误差严格 < 1e-9 dB', () => {
+    const cache = new PeqBandDeltaCache();
+    let bands = make18Bands();
+
+    const full0 = evaluateWorkbenchCurves({
+      bands,
+      originalFrPoints: MM3A_BASELINE_FR_POINTS,
+      selectedBandIndex: 7,
+      sampleRateHz: 48_000,
+      sampleCount: 196,
+      normalizeMode: 'absolute',
+      normalizeDb: 60,
+      normalizeHz: 500,
+    });
+    const inc0 = evaluateWorkbenchCurves({
+      bands,
+      originalFrPoints: MM3A_BASELINE_FR_POINTS,
+      selectedBandIndex: 7,
+      sampleRateHz: 48_000,
+      sampleCount: 196,
+      normalizeMode: 'absolute',
+      normalizeDb: 60,
+      normalizeHz: 500,
+      deltaCache: cache,
+    });
+    expect(cache.lastRecomputedBandCount).toBe(18);
+    for (let i = 0; i < 196; i++) {
+      expect(Math.abs(inc0.peqDb[i] - full0.peqDb[i])).toBeLessThan(1e-9);
+      expect(Math.abs(inc0.equalizedDb[i] - full0.equalizedDb[i])).toBeLessThan(1e-9);
+      expect(
+        Math.abs((inc0.selectedBandDb?.[i] ?? 0) - (full0.selectedBandDb?.[i] ?? 0)),
+      ).toBeLessThan(1e-9);
+    }
+
+    // 连续 160 帧仅拖拽第 7 段（跨越定期重累加阈值 128，验证无浮点累积漂移）
+    for (let frame = 1; frame <= 160; frame++) {
+      bands = bands.map((b, idx) =>
+        idx === 7
+          ? {
+              ...b,
+              freq_hz: 500 + frame * 12,
+              gain_db: -6 + (frame % 25) * 0.5,
+              q: 0.7 + (frame % 10) * 0.2,
+            }
+          : b,
+      );
+      const inc = evaluateWorkbenchCurves({
+        bands,
+        originalFrPoints: MM3A_BASELINE_FR_POINTS,
+        selectedBandIndex: 7,
+        sampleRateHz: 48_000,
+        sampleCount: 196,
+        normalizeMode: 'absolute',
+        normalizeDb: 60,
+        normalizeHz: 500,
+        deltaCache: cache,
+      });
+      expect(cache.lastRecomputedBandCount).toBe(1);
+
+      if (frame === 1 || frame === 64 || frame === 128 || frame === 160) {
+        const full = evaluateWorkbenchCurves({
+          bands,
+          originalFrPoints: MM3A_BASELINE_FR_POINTS,
+          selectedBandIndex: 7,
+          sampleRateHz: 48_000,
+          sampleCount: 196,
+          normalizeMode: 'absolute',
+          normalizeDb: 60,
+          normalizeHz: 500,
+        });
+        for (let i = 0; i < 196; i++) {
+          expect(Math.abs(inc.peqDb[i] - full.peqDb[i])).toBeLessThan(1e-9);
+          expect(Math.abs(inc.equalizedDb[i] - full.equalizedDb[i])).toBeLessThan(1e-9);
+          expect(
+            Math.abs((inc.selectedBandDb?.[i] ?? 0) - (full.selectedBandDb?.[i] ?? 0)),
+          ).toBeLessThan(1e-9);
+        }
+      }
+    }
+
+    // 禁用该段与重新启用同样仅重算 1 段且结果与全量一致
+    bands = bands.map((b, idx) => (idx === 7 ? { ...b, enabled: false } : b));
+    const incDisabled = evaluateWorkbenchCurves({
+      bands,
+      originalFrPoints: MM3A_BASELINE_FR_POINTS,
+      selectedBandIndex: 7,
+      sampleRateHz: 48_000,
+      sampleCount: 196,
+      normalizeMode: 'relative',
+      normalizeDb: 60,
+      normalizeHz: 500,
+      deltaCache: cache,
+    });
+    expect(cache.lastRecomputedBandCount).toBe(1);
+    const fullDisabled = evaluateWorkbenchCurves({
+      bands,
+      originalFrPoints: MM3A_BASELINE_FR_POINTS,
+      selectedBandIndex: 7,
+      sampleRateHz: 48_000,
+      sampleCount: 196,
+      normalizeMode: 'relative',
+      normalizeDb: 60,
+      normalizeHz: 500,
+    });
+    for (let i = 0; i < 196; i++) {
+      expect(Math.abs(incDisabled.peqDb[i] - fullDisabled.peqDb[i])).toBeLessThan(1e-9);
+      expect(incDisabled.selectedBandDb?.[i]).toBe(0);
     }
   });
 });

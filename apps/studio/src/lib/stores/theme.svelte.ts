@@ -3,7 +3,9 @@ import {
   BUILTIN_THEME_PALETTES,
   COMMUNITY_REGIONS,
   createDefaultNotificationPreferences,
+  DEFAULT_APPEARANCE_MODE,
   DEFAULT_THEME_ID,
+  deriveComplementaryPalette,
 } from '../constants';
 import {
   advanceKonamiProgress,
@@ -32,15 +34,18 @@ import {
   type ActionNotice,
   type AmbientEffectIntensity,
   type AmbientVisualEffect,
+  type AppearanceMode,
   type AssistantMood,
   type AvatarErrorCode,
   type CommunityRegion,
   type CustomThemeDefinition,
   type CustomThemeTokens,
+  type CustomThemeVariants,
   type GlassIntensity,
   type GlassSurfaceMode,
   isAmbientEffectIntensity,
   isAmbientVisualEffect,
+  isAppearanceMode,
   isCustomThemeDefinition,
   isCustomThemeTokens,
   isNotificationPreferencesDto,
@@ -117,8 +122,62 @@ function isCommunityRegion(raw: string | null): raw is CommunityRegion {
   return raw !== null && (COMMUNITY_REGIONS as readonly string[]).includes(raw);
 }
 
-function baseThemeForScheme(scheme: ThemeBaseScheme): StudioThemeId {
-  return scheme === 'light' ? 'sakura-sky' : 'starlight-monitor';
+function normalizeTokensLower(tokens: CustomThemeTokens): CustomThemeTokens {
+  return {
+    bg: tokens.bg.toLowerCase(),
+    surface: tokens.surface.toLowerCase(),
+    panel: tokens.panel.toLowerCase(),
+    elevated: tokens.elevated.toLowerCase(),
+    border: tokens.border.toLowerCase(),
+    ink: tokens.ink.toLowerCase(),
+    muted: tokens.muted.toLowerCase(),
+    accentCyan: tokens.accentCyan.toLowerCase(),
+    accentRose: tokens.accentRose.toLowerCase(),
+    accentAmber: tokens.accentAmber.toLowerCase(),
+  };
+}
+
+function cloneCustomThemeVariants(variants: CustomThemeVariants): CustomThemeVariants {
+  return {
+    light: { ...variants.light },
+    dark: { ...variants.dark },
+  };
+}
+
+function normalizeStoredCustomTheme(raw: unknown): CustomThemeDefinition | null {
+  if (isCustomThemeDefinition(raw)) {
+    return {
+      id: raw.id,
+      name: raw.name,
+      variants: {
+        light: normalizeTokensLower(raw.variants.light),
+        dark: normalizeTokensLower(raw.variants.dark),
+      },
+    };
+  }
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (
+    typeof obj.id !== 'string' ||
+    !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(obj.id) ||
+    isValidThemeId(obj.id)
+  ) {
+    return null;
+  }
+  const cleanName = typeof obj.name === 'string' ? obj.name.trim() : '';
+  if (cleanName.length < 1 || cleanName.length > 32) return null;
+  if (
+    (obj.baseScheme === 'light' || obj.baseScheme === 'dark') &&
+    isCustomThemeTokens(obj.tokens)
+  ) {
+    const clean = normalizeTokensLower(obj.tokens);
+    const variants: CustomThemeVariants =
+      obj.baseScheme === 'light'
+        ? { light: clean, dark: deriveComplementaryPalette(clean, 'dark') }
+        : { light: deriveComplementaryPalette(clean, 'light'), dark: clean };
+    return { id: obj.id, name: cleanName, variants };
+  }
+  return null;
 }
 
 function slugifyThemeId(name: string, existingIds: ReadonlySet<string>): string {
@@ -138,22 +197,14 @@ function slugifyThemeId(name: string, existingIds: ReadonlySet<string>): string 
   return `${base}-${idx}`;
 }
 
-function validateThemeFields(
-  name: string,
-  baseScheme: unknown,
+function validateTokenObject(
   tokens: unknown,
+  prefix: string,
 ):
-  | { ok: true; cleanName: string; scheme: ThemeBaseScheme; cleanTokens: CustomThemeTokens }
+  | { ok: true; cleanTokens: CustomThemeTokens }
   | { ok: false; errorCode: CustomThemeValidationErrorCode; invalidField?: string } {
-  const cleanName = typeof name === 'string' ? name.trim() : '';
-  if (cleanName.length < 1 || cleanName.length > 32) {
-    return { ok: false, errorCode: 'invalid_name' };
-  }
-  if (baseScheme !== 'dark' && baseScheme !== 'light') {
-    return { ok: false, errorCode: 'invalid_base_scheme' };
-  }
   if (typeof tokens !== 'object' || tokens === null || Array.isArray(tokens)) {
-    return { ok: false, errorCode: 'invalid_token', invalidField: 'tokens' };
+    return { ok: false, errorCode: 'invalid_token', invalidField: prefix };
   }
   const record = tokens as Record<string, unknown>;
   for (const [key] of TOKEN_TO_CSS_VAR) {
@@ -162,23 +213,38 @@ function validateThemeFields(
     }
   }
   if (!isCustomThemeTokens(tokens)) {
-    return { ok: false, errorCode: 'invalid_token' };
+    return { ok: false, errorCode: 'invalid_token', invalidField: prefix };
   }
   return {
     ok: true,
+    cleanTokens: normalizeTokensLower(tokens),
+  };
+}
+
+function validateDualThemeFields(
+  name: string,
+  variants: unknown,
+):
+  | { ok: true; cleanName: string; cleanVariants: CustomThemeVariants }
+  | { ok: false; errorCode: CustomThemeValidationErrorCode; invalidField?: string } {
+  const cleanName = typeof name === 'string' ? name.trim() : '';
+  if (cleanName.length < 1 || cleanName.length > 32) {
+    return { ok: false, errorCode: 'invalid_name' };
+  }
+  if (typeof variants !== 'object' || variants === null || Array.isArray(variants)) {
+    return { ok: false, errorCode: 'invalid_token', invalidField: 'variants' };
+  }
+  const rec = variants as Record<string, unknown>;
+  const lightCheck = validateTokenObject(rec.light, 'light');
+  if (!lightCheck.ok) return lightCheck;
+  const darkCheck = validateTokenObject(rec.dark, 'dark');
+  if (!darkCheck.ok) return darkCheck;
+  return {
+    ok: true,
     cleanName,
-    scheme: baseScheme,
-    cleanTokens: {
-      bg: tokens.bg.toLowerCase(),
-      surface: tokens.surface.toLowerCase(),
-      panel: tokens.panel.toLowerCase(),
-      elevated: tokens.elevated.toLowerCase(),
-      border: tokens.border.toLowerCase(),
-      ink: tokens.ink.toLowerCase(),
-      muted: tokens.muted.toLowerCase(),
-      accentCyan: tokens.accentCyan.toLowerCase(),
-      accentRose: tokens.accentRose.toLowerCase(),
-      accentAmber: tokens.accentAmber.toLowerCase(),
+    cleanVariants: {
+      light: lightCheck.cleanTokens,
+      dark: darkCheck.cleanTokens,
     },
   };
 }
@@ -208,7 +274,7 @@ function cloneNotificationPrefs(prefs: NotificationPreferencesDto): Notification
 export class ThemeStore {
   theme = $state<StudioThemeId>(DEFAULT_THEME_ID);
   activeThemeId = $state<string>(DEFAULT_THEME_ID);
-  followSystem = $state<boolean>(true);
+  appearanceMode = $state<AppearanceMode>(DEFAULT_APPEARANCE_MODE);
   systemScheme = $state<ThemeBaseScheme>(detectSystemColorScheme());
   customThemes = $state<CustomThemeDefinition[]>([]);
   locale = $state<StudioLocale>(DEFAULT_LOCALE);
@@ -231,9 +297,8 @@ export class ThemeStore {
   secretQuoteIndex = $state<number | null>(null);
   temporalGreetingId = $state<TemporalGreetingId | null>(resolveTemporalGreetingId());
 
-  private previewOverride: { baseScheme: ThemeBaseScheme; tokens: CustomThemeTokens } | null = null;
+  private previewOverride: { scheme: ThemeBaseScheme; tokens: CustomThemeTokens } | null = null;
   private transport: StudioTransport | null = null;
-  private windowKind: StudioWindowKind = 'main';
   private unlistenPrefs: (() => void) | null = null;
   private unlistenSystemTheme: (() => void) | null = null;
   private unlistenStorageChanged: (() => void) | null = null;
@@ -262,6 +327,9 @@ export class ThemeStore {
   private readonly useHostSystemColorScheme: () => boolean;
 
   themeMeta = $derived(STUDIO_THEMES[this.theme]);
+  resolvedScheme = $derived<ThemeBaseScheme>(
+    this.appearanceMode === 'system' ? this.systemScheme : this.appearanceMode,
+  );
   activeCustomTheme = $derived(
     this.customThemes.find((item) => item.id === this.activeThemeId) ?? null,
   );
@@ -298,17 +366,17 @@ export class ThemeStore {
     });
   }
 
-  getActivePalette(): { baseScheme: ThemeBaseScheme; tokens: CustomThemeTokens } {
+  getActivePalette(): { scheme: ThemeBaseScheme; tokens: CustomThemeTokens } {
+    const scheme = this.resolvedScheme;
     if (this.activeCustomTheme) {
       return {
-        baseScheme: this.activeCustomTheme.baseScheme,
-        tokens: { ...this.activeCustomTheme.tokens },
+        scheme,
+        tokens: { ...this.activeCustomTheme.variants[scheme] },
       };
     }
-    const preset = BUILTIN_THEME_PALETTES[this.theme];
     return {
-      baseScheme: preset.baseScheme,
-      tokens: { ...preset.tokens },
+      scheme,
+      tokens: { ...BUILTIN_THEME_PALETTES[this.theme][scheme] },
     };
   }
 
@@ -319,15 +387,19 @@ export class ThemeStore {
     const customSource =
       this.previewOverride ??
       (this.activeCustomTheme
-        ? { baseScheme: this.activeCustomTheme.baseScheme, tokens: this.activeCustomTheme.tokens }
+        ? {
+            scheme: this.resolvedScheme,
+            tokens: this.activeCustomTheme.variants[this.resolvedScheme],
+          }
         : null);
 
     if (customSource && isCustomThemeTokens(customSource.tokens)) {
-      const baseTheme = baseThemeForScheme(customSource.baseScheme);
-      const isLight = customSource.baseScheme === 'light';
-      root.dataset.theme = baseTheme;
+      const scheme = customSource.scheme;
+      const isLight = scheme === 'light';
+      root.dataset.theme = this.theme;
+      root.dataset.scheme = scheme;
       root.classList.toggle('dark', !isLight);
-      root.style.colorScheme = isLight ? 'light' : 'dark';
+      root.style.colorScheme = scheme;
       for (const [key, cssVar] of TOKEN_TO_CSS_VAR) {
         const color = customSource.tokens[key];
         if (isValidHexColor(color)) {
@@ -342,7 +414,7 @@ export class ThemeStore {
           ? `color-mix(in oklab, ${customSource.tokens.muted} 88%, ${customSource.tokens.panel})`
           : `color-mix(in oklab, ${customSource.tokens.muted} 82%, ${customSource.tokens.panel})`,
       );
-      root.style.setProperty('--color-studio-on-accent', isLight ? '#ffffff' : '#090c13');
+      root.style.setProperty('--color-studio-on-accent', isLight ? '#ffffff' : '#0b0c10');
       this.onThemeApplied?.();
       return;
     }
@@ -350,17 +422,19 @@ export class ThemeStore {
     for (const cssVar of ALL_MANAGED_CSS_VARS) {
       root.style.removeProperty(cssVar);
     }
+    const scheme = this.resolvedScheme;
+    const isLight = scheme === 'light';
     root.dataset.theme = this.theme;
-    const isLight = this.theme === 'sakura-sky';
+    root.dataset.scheme = scheme;
     root.classList.toggle('dark', !isLight);
-    root.style.colorScheme = isLight ? 'light' : 'dark';
+    root.style.colorScheme = scheme;
     this.onThemeApplied?.();
   }
 
   /** 在设置页主题工坊中启用实时所见即所得预览（未点击保存时不落盘）。 */
-  previewCustomTheme(baseScheme: ThemeBaseScheme, tokens: CustomThemeTokens): void {
+  previewCustomTheme(scheme: ThemeBaseScheme, tokens: CustomThemeTokens): void {
     if (!isCustomThemeTokens(tokens)) return;
-    this.previewOverride = { baseScheme, tokens: { ...tokens } };
+    this.previewOverride = { scheme, tokens: { ...tokens } };
     this.applyDocumentTheme();
   }
 
@@ -377,7 +451,7 @@ export class ThemeStore {
   private writeLocalPreferencesCache(): void {
     writeBootHint({
       theme: this.theme,
-      followSystem: this.followSystem,
+      appearanceMode: this.appearanceMode,
       locale: this.locale,
       glassMode: this.glassMode,
       glassIntensity: this.glassIntensity,
@@ -390,7 +464,10 @@ export class ThemeStore {
       .storageSetKvEntry(
         KV_KEY_CUSTOM_THEMES,
         'theme',
-        this.customThemes.map((item) => ({ ...item, tokens: { ...item.tokens } })),
+        this.customThemes.map((item) => ({
+          ...item,
+          variants: cloneCustomThemeVariants(item.variants),
+        })),
       )
       .catch((err) => {
         const normalized = normalizeCommandError(err);
@@ -402,15 +479,12 @@ export class ThemeStore {
       });
   }
 
-  private applyResolvedScheme(
+  private applySystemSchemeUpdate(
     scheme: ThemeBaseScheme,
     persistHost = false,
     immediateGlass = false,
   ): void {
     this.systemScheme = scheme;
-    const resolved = baseThemeForScheme(scheme);
-    this.theme = resolved;
-    this.activeThemeId = resolved;
     this.writeLocalPreferencesCache();
     this.applyDocumentTheme();
     if (immediateGlass) {
@@ -431,7 +505,7 @@ export class ThemeStore {
 
   /**
    * 主动向 Tauri 宿主查询操作系统真实外观（macOS 经 NSUserDefaults 读取，免疫 NSWindow.appearance 污染），
-   * 并在当前处于跟随系统模式时同步更新 DOM 与双层玻璃。
+   * 并在当前处于跟随系统模式时仅更新极性（绝不篡改当前主题家族）。
    */
   async syncSystemColorSchemeFromHost(
     options: { persistHost?: boolean; immediateGlass?: boolean } = {},
@@ -441,8 +515,8 @@ export class ThemeStore {
     const transport = this.transport;
     if (!this.canUseHostSystemColorScheme(transport) || !transport?.getSystemColorScheme) {
       const fallback = detectSystemColorScheme();
-      if (this.followSystem) {
-        this.applyResolvedScheme(fallback, persistHost, immediateGlass);
+      if (this.appearanceMode === 'system') {
+        this.applySystemSchemeUpdate(fallback, persistHost, immediateGlass);
       } else {
         this.systemScheme = fallback;
       }
@@ -457,8 +531,8 @@ export class ThemeStore {
       }
       this.hostSystemSchemeAuthoritative = true;
       this.systemScheme = scheme;
-      if (this.followSystem) {
-        this.applyResolvedScheme(scheme, persistHost, immediateGlass);
+      if (this.appearanceMode === 'system') {
+        this.applySystemSchemeUpdate(scheme, persistHost, immediateGlass);
       }
       return scheme;
     } catch (err) {
@@ -468,8 +542,8 @@ export class ThemeStore {
       const normalized = normalizeCommandError(err);
       this.logs.push('WARN', 'THEME', `getSystemColorScheme failed: ${normalized.message}`);
       const fallback = detectSystemColorScheme();
-      if (this.followSystem) {
-        this.applyResolvedScheme(fallback, persistHost, immediateGlass);
+      if (this.appearanceMode === 'system') {
+        this.applySystemSchemeUpdate(fallback, persistHost, immediateGlass);
       }
       return fallback;
     }
@@ -481,19 +555,19 @@ export class ThemeStore {
     if (!this.removeSystemSchemeListener && typeof window.matchMedia === 'function') {
       const darkMedia = window.matchMedia(SYSTEM_DARK_MEDIA_QUERY);
       const handleMediaChange = () => {
-        // 手动锁定主题时，macOS NSWindow.setAppearance 会污染 WKWebView matchMedia，
-        // 仅在 followSystem 开启时响应系统外观变化。
-        if (!this.followSystem) {
+        // 手动锁定浅色/深色时，macOS NSWindow.setAppearance 会污染 WKWebView matchMedia，
+        // 仅在 appearanceMode === 'system' 时响应系统外观变化。
+        if (this.appearanceMode !== 'system') {
           return;
         }
         if (this.canUseHostSystemColorScheme()) {
           void this.syncSystemColorSchemeFromHost({
-            persistHost: this.windowKind === 'main',
+            persistHost: false,
             immediateGlass: true,
           });
           return;
         }
-        this.applyResolvedScheme(detectSystemColorScheme(), this.windowKind === 'main');
+        this.applySystemSchemeUpdate(detectSystemColorScheme(), false, true);
       };
       if (typeof darkMedia.addEventListener === 'function') {
         darkMedia.addEventListener('change', handleMediaChange);
@@ -503,18 +577,20 @@ export class ThemeStore {
     }
   }
 
-  setFollowSystem(enabled: boolean): void {
+  /** 正交切换外观极性（浅色 / 深色 / 跟随系统），严格保持当前主题家族不变。 */
+  setAppearanceMode(mode: AppearanceMode): void {
+    if (!isAppearanceMode(mode)) return;
     this.previewOverride = null;
-    this.followSystem = enabled;
-    if (enabled) {
+    this.appearanceMode = mode;
+    if (mode === 'system') {
       if (this.canUseHostSystemColorScheme()) {
         this.writeLocalPreferencesCache();
-        // 先立即通知原生玻璃解除 window.set_theme(None)，同时以宿主真实 OS 外观解析主题并持久化。
+        this.applyDocumentTheme();
         this.onThemeApplied?.(true);
         void this.syncSystemColorSchemeFromHost({ persistHost: true, immediateGlass: true });
         return;
       }
-      this.applyResolvedScheme(detectSystemColorScheme(), true, true);
+      this.applySystemSchemeUpdate(detectSystemColorScheme(), true, true);
       return;
     }
     this.systemSchemeSyncSeq += 1;
@@ -525,22 +601,18 @@ export class ThemeStore {
   }
 
   hydrateFromStorage(windowKind: StudioWindowKind = 'main'): void {
-    this.windowKind = windowKind;
     const hint = readBootHint();
-    this.followSystem = hint?.followSystem ?? true;
+    this.appearanceMode = hint?.appearanceMode ?? DEFAULT_APPEARANCE_MODE;
     this.systemScheme = detectSystemColorScheme();
-    if (this.followSystem) {
-      const resolved = baseThemeForScheme(this.systemScheme);
-      this.theme = resolved;
-      this.activeThemeId = resolved;
-    } else if (hint && isValidThemeId(hint.theme)) {
+    if (hint && isValidThemeId(hint.theme)) {
       if (hint.theme === 'vdsf-overdrive') {
         this.overdriveUnlocked = true;
       }
       this.theme = hint.theme;
       this.activeThemeId = hint.theme;
     } else {
-      this.activeThemeId = this.theme;
+      this.theme = DEFAULT_THEME_ID;
+      this.activeThemeId = DEFAULT_THEME_ID;
     }
 
     if (hint && isStudioLocale(hint.locale)) {
@@ -556,57 +628,44 @@ export class ThemeStore {
   }
 
   applyPreferences(prefs: VisualPreferencesDto): void {
-    const prevFollow = this.followSystem;
+    const prevAppearanceMode = this.appearanceMode;
     this.overdriveUnlocked = prefs.overdriveUnlocked || this.overdriveUnlocked;
     if (Array.isArray(prefs.customThemes) && prefs.customThemes.length > 0) {
-      this.customThemes = prefs.customThemes.filter(isCustomThemeDefinition);
+      this.customThemes = prefs.customThemes
+        .map(normalizeStoredCustomTheme)
+        .filter((item): item is CustomThemeDefinition => item !== null);
     } else if (Array.isArray(prefs.customThemes) && this.customThemes.length === 0) {
       this.customThemes = [];
     }
 
-    if (typeof prefs.followSystem === 'boolean') {
-      this.followSystem = prefs.followSystem;
+    if (isAppearanceMode(prefs.appearanceMode)) {
+      this.appearanceMode = prefs.appearanceMode;
     }
 
-    const requestedActiveId = prefs.activeThemeId;
-    const requestsCustomTheme = Boolean(
-      requestedActiveId && this.customThemes.some((item) => item.id === requestedActiveId),
-    );
-    const requestsOverdrive =
-      (requestedActiveId === 'vdsf-overdrive' || prefs.theme === 'vdsf-overdrive') &&
-      this.overdriveUnlocked;
+    const baseBuiltin =
+      prefs.theme === 'vdsf-overdrive' && !this.overdriveUnlocked ? DEFAULT_THEME_ID : prefs.theme;
+    this.theme = baseBuiltin;
 
-    if (this.followSystem && !requestsCustomTheme && !requestsOverdrive) {
+    const requestedActiveId = prefs.activeThemeId;
+    if (requestedActiveId && this.customThemes.some((item) => item.id === requestedActiveId)) {
+      this.activeThemeId = requestedActiveId;
+    } else if (
+      requestedActiveId &&
+      isValidThemeId(requestedActiveId) &&
+      (requestedActiveId !== 'vdsf-overdrive' || this.overdriveUnlocked)
+    ) {
+      this.activeThemeId = requestedActiveId;
+      this.theme = requestedActiveId;
+    } else {
+      this.activeThemeId = baseBuiltin;
+    }
+
+    if (this.appearanceMode === 'system') {
       if (!this.hostSystemSchemeAuthoritative) {
         this.systemScheme = detectSystemColorScheme();
       }
-      const resolved = baseThemeForScheme(this.systemScheme);
-      this.theme = resolved;
-      this.activeThemeId = resolved;
-      if (!prevFollow && this.canUseHostSystemColorScheme()) {
+      if (prevAppearanceMode !== 'system' && this.canUseHostSystemColorScheme()) {
         void this.syncSystemColorSchemeFromHost({ persistHost: false, immediateGlass: true });
-      }
-    } else {
-      if (requestsCustomTheme || requestsOverdrive) {
-        this.followSystem = false;
-      }
-      const baseBuiltin =
-        prefs.theme === 'vdsf-overdrive' && !this.overdriveUnlocked
-          ? DEFAULT_THEME_ID
-          : prefs.theme;
-      this.theme = baseBuiltin;
-
-      if (requestedActiveId && this.customThemes.some((item) => item.id === requestedActiveId)) {
-        this.activeThemeId = requestedActiveId;
-      } else if (
-        requestedActiveId &&
-        isValidThemeId(requestedActiveId) &&
-        (requestedActiveId !== 'vdsf-overdrive' || this.overdriveUnlocked)
-      ) {
-        this.activeThemeId = requestedActiveId;
-        this.theme = requestedActiveId;
-      } else {
-        this.activeThemeId = baseBuiltin;
       }
     }
 
@@ -647,12 +706,12 @@ export class ThemeStore {
     const isCustomActive = this.customThemes.some((item) => item.id === this.activeThemeId);
     return {
       theme: this.theme,
+      appearanceMode: this.appearanceMode,
       locale: this.locale,
-      followSystem: this.followSystem,
       activeThemeId: isCustomActive ? this.activeThemeId : this.theme,
       customThemes: this.customThemes.map((item) => ({
         ...item,
-        tokens: { ...item.tokens },
+        variants: cloneCustomThemeVariants(item.variants),
       })),
       overdriveUnlocked: this.overdriveUnlocked,
       pureMonitorMode: this.pureMonitorMode,
@@ -709,7 +768,9 @@ export class ThemeStore {
           .then((entries) => {
             const found = entries.find((e) => e.key === KV_KEY_CUSTOM_THEMES);
             if (found && Array.isArray(found.value)) {
-              this.customThemes = found.value.filter(isCustomThemeDefinition);
+              this.customThemes = found.value
+                .map(normalizeStoredCustomTheme)
+                .filter((item): item is CustomThemeDefinition => item !== null);
               this.applyDocumentTheme();
             }
           })
@@ -763,9 +824,9 @@ export class ThemeStore {
         ? transport
             .subscribeSystemThemeChanged((scheme) => {
               if (gen !== this.initGeneration) return;
-              if (!this.followSystem) return;
+              if (this.appearanceMode !== 'system') return;
               this.hostSystemSchemeAuthoritative = true;
-              this.applyResolvedScheme(scheme, this.windowKind === 'main', true);
+              this.applySystemSchemeUpdate(scheme, false, true);
             })
             .catch((err) => {
               const normalized = normalizeCommandError(err);
@@ -868,11 +929,10 @@ export class ThemeStore {
     }
   }
 
-  /** 统一主题选择入口：支持任意内置主题 ID 或用户自定义主题 ID（手动选择自动退出跟随系统模式）。 */
+  /** 统一主题家族选择入口：支持任意内置或自定义主题 ID，严格保持 `appearanceMode` 正交不变。 */
   selectTheme(id: string): boolean {
     this.previewOverride = null;
     if (isValidThemeId(id)) {
-      this.followSystem = false;
       this.theme = id;
       this.activeThemeId = id;
       if (id === 'vdsf-overdrive') {
@@ -885,8 +945,6 @@ export class ThemeStore {
     }
     const found = this.customThemes.find((item) => item.id === id);
     if (!found) return false;
-    this.followSystem = false;
-    this.theme = baseThemeForScheme(found.baseScheme);
     this.activeThemeId = found.id;
     this.writeLocalPreferencesCache();
     this.applyDocumentTheme();
@@ -909,23 +967,19 @@ export class ThemeStore {
 
   createCustomTheme(input: {
     name: string;
-    baseScheme: ThemeBaseScheme;
-    tokens: CustomThemeTokens;
+    variants: CustomThemeVariants;
   }): CustomThemeMutationResult {
-    const checked = validateThemeFields(input.name, input.baseScheme, input.tokens);
+    const checked = validateDualThemeFields(input.name, input.variants);
     if (!checked.ok) return checked;
 
     const existingIds = new Set(this.customThemes.map((item) => item.id));
     const created: CustomThemeDefinition = {
       id: slugifyThemeId(checked.cleanName, existingIds),
       name: checked.cleanName,
-      baseScheme: checked.scheme,
-      tokens: checked.cleanTokens,
+      variants: checked.cleanVariants,
     };
     this.previewOverride = null;
-    this.followSystem = false;
     this.customThemes = [...this.customThemes, created];
-    this.theme = baseThemeForScheme(created.baseScheme);
     this.activeThemeId = created.id;
     this.writeLocalPreferencesCache();
     this.applyDocumentTheme();
@@ -940,24 +994,19 @@ export class ThemeStore {
     if (idx < 0) {
       return this.createCustomTheme({
         name: def.name,
-        baseScheme: def.baseScheme,
-        tokens: def.tokens,
+        variants: def.variants,
       });
     }
-    const checked = validateThemeFields(def.name, def.baseScheme, def.tokens);
+    const checked = validateDualThemeFields(def.name, def.variants);
     if (!checked.ok) return checked;
 
     const updated: CustomThemeDefinition = {
       id: def.id,
       name: checked.cleanName,
-      baseScheme: checked.scheme,
-      tokens: checked.cleanTokens,
+      variants: checked.cleanVariants,
     };
     this.previewOverride = null;
     this.customThemes = this.customThemes.map((item, i) => (i === idx ? updated : item));
-    if (this.activeThemeId === updated.id) {
-      this.theme = baseThemeForScheme(updated.baseScheme);
-    }
     this.writeLocalPreferencesCache();
     this.applyDocumentTheme();
     this.onNotice?.({ kind: 'custom_theme_saved', name: updated.name });
@@ -972,9 +1021,7 @@ export class ThemeStore {
     this.previewOverride = null;
     this.customThemes = this.customThemes.filter((item) => item.id !== id);
     if (this.activeThemeId === id) {
-      const fallback = baseThemeForScheme(target.baseScheme);
-      this.theme = fallback;
-      this.activeThemeId = fallback;
+      this.activeThemeId = this.theme;
     }
     this.writeLocalPreferencesCache();
     this.applyDocumentTheme();
@@ -988,11 +1035,10 @@ export class ThemeStore {
     const target = this.customThemes.find((item) => item.id === id);
     if (!target) return null;
     const payload = {
-      schemaVersion: '1.0.0',
+      schemaVersion: '2.0.0',
       id: target.id,
       name: target.name,
-      baseScheme: target.baseScheme,
-      tokens: target.tokens,
+      variants: cloneCustomThemeVariants(target.variants),
     };
     this.onNotice?.({ kind: 'custom_theme_exported', name: target.name });
     return JSON.stringify(payload, null, 2);
@@ -1009,11 +1055,32 @@ export class ThemeStore {
       return { ok: false, errorCode: 'invalid_json' };
     }
     const obj = parsed as Record<string, unknown>;
-    const checked = validateThemeFields(
-      typeof obj.name === 'string' ? obj.name : '',
-      obj.baseScheme,
-      obj.tokens,
-    );
+    const rawName = typeof obj.name === 'string' ? obj.name : '';
+
+    let variantsCandidate: unknown;
+    if (obj.variants !== undefined) {
+      variantsCandidate = obj.variants;
+    } else if (obj.tokens !== undefined) {
+      if (obj.baseScheme !== 'light' && obj.baseScheme !== 'dark') {
+        return { ok: false, errorCode: 'invalid_base_scheme' };
+      }
+      const singleCheck = validateTokenObject(obj.tokens, 'tokens');
+      if (!singleCheck.ok) return singleCheck;
+      variantsCandidate =
+        obj.baseScheme === 'light'
+          ? {
+              light: singleCheck.cleanTokens,
+              dark: deriveComplementaryPalette(singleCheck.cleanTokens, 'dark'),
+            }
+          : {
+              light: deriveComplementaryPalette(singleCheck.cleanTokens, 'light'),
+              dark: singleCheck.cleanTokens,
+            };
+    } else {
+      return { ok: false, errorCode: 'invalid_token', invalidField: 'variants' };
+    }
+
+    const checked = validateDualThemeFields(rawName, variantsCandidate);
     if (!checked.ok) return checked;
 
     const existingIds = new Set(this.customThemes.map((item) => item.id));
@@ -1027,13 +1094,10 @@ export class ThemeStore {
     const imported: CustomThemeDefinition = {
       id: candidateId,
       name: checked.cleanName,
-      baseScheme: checked.scheme,
-      tokens: checked.cleanTokens,
+      variants: checked.cleanVariants,
     };
     this.previewOverride = null;
-    this.followSystem = false;
     this.customThemes = [...this.customThemes, imported];
-    this.theme = baseThemeForScheme(imported.baseScheme);
     this.activeThemeId = imported.id;
     this.writeLocalPreferencesCache();
     this.applyDocumentTheme();

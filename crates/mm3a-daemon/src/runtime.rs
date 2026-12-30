@@ -42,6 +42,8 @@ pub struct DaemonRuntime {
     event_tx: broadcast::Sender<RpcEvent>,
     ota_status: Arc<Mutex<OtaSessionStatus>>,
     automation: Mutex<AutomationEngine>,
+    /// 最近一次实机读回成功的状态快照，仅用于在瞬时读回失败时保留真实来源/版本基线。
+    last_snapshot: Mutex<Option<DeviceSnapshot>>,
     /// 串行化全部写请求（含 `expectedRevision` 校验、硬件写入与 `bump_revision()`），彻底消除并发写竞态。
     write_lock: AsyncMutex<()>,
 }
@@ -74,6 +76,7 @@ impl DaemonRuntime {
             event_tx,
             ota_status: Arc::new(Mutex::new(OtaSessionStatus::default())),
             automation: Mutex::new(AutomationEngine::new(Vec::new())),
+            last_snapshot: Mutex::new(None),
             write_lock: AsyncMutex::new(()),
         }
     }
@@ -462,21 +465,98 @@ impl DaemonRuntime {
     async fn read_snapshot_best_effort(&self) -> Result<DeviceSnapshot, CoreError> {
         let caps = self.controller.capabilities();
         let fw = firmware_label(caps.track);
-        self.controller.read_device_snapshot(fw).await
+        let snap = self.controller.read_device_snapshot(fw).await?;
+        *self
+            .last_snapshot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(snap.clone());
+        Ok(snap)
     }
 
-    async fn build_mutation_response(
+    async fn fallback_snapshot_for_track(&self, track: FirmwareTrack) -> DeviceSnapshot {
+        let cached = self
+            .last_snapshot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(snap) = cached
+            && snap.track == track
+        {
+            return snap;
+        }
+        let (has_hid, has_ble) = self.controller.transport_status().await;
+        let fw = self
+            .controller
+            .probed_firmware_version()
+            .unwrap_or_else(|| firmware_label(track).to_owned());
+        let mut snap = conservative_stock_snapshot(track, &fw);
+        if !has_hid && has_ble {
+            snap.source = InputSource::Bluetooth;
+            snap.internal_mode = InputSource::Bluetooth.internal_mode();
+        }
+        snap
+    }
+
+    async fn read_post_mutation_snapshot(
+        &self,
+        expected_eq_preset: Option<EqPreset>,
+    ) -> DeviceSnapshot {
+        let track = self.controller.track();
+        let settle_ms = self.controller.timing().eq_preset_settle_ms;
+        let first = self.read_snapshot_best_effort().await;
+        let needs_retry = match (&first, expected_eq_preset) {
+            (Err(_), _) => true,
+            (Ok(snap), Some(expected)) => {
+                let caps = self.controller.capabilities();
+                let (_, has_ble) = self.controller.transport_status().await;
+                let supports_live_eq_readback =
+                    caps.supports_hid_snapshot || caps.supports_ble_gaia_f31 || has_ble;
+                supports_live_eq_readback && snap.eq_preset != expected
+            }
+            (Ok(_), None) => false,
+        };
+
+        let mut snapshot = if needs_retry {
+            if settle_ms > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(settle_ms)).await;
+            }
+            match self.read_snapshot_best_effort().await {
+                Ok(s) => s,
+                Err(_) => match first {
+                    Ok(s) => s,
+                    Err(_) => self.fallback_snapshot_for_track(track).await,
+                },
+            }
+        } else if let Ok(s) = first {
+            s
+        } else {
+            self.fallback_snapshot_for_track(track).await
+        };
+
+        // 若当前为纯 USB 原厂/v2-lite（硬件无 HID 读回 EQ 预设能力）或两次读回仍瞬时失败，
+        // 至少确保已成功下发的预设同步反映在当次响应快照中，避免返回静态默认值 Monitor。
+        if let Some(expected) = expected_eq_preset {
+            let caps = self.controller.capabilities();
+            let (_, has_ble) = self.controller.transport_status().await;
+            let has_live_eq_readback =
+                caps.supports_hid_snapshot || caps.supports_ble_gaia_f31 || has_ble;
+            if !has_live_eq_readback || snapshot.eq_preset != expected {
+                snapshot.eq_preset = expected;
+            }
+        }
+        snapshot
+    }
+
+    async fn build_mutation_response_with_expected_preset(
         &self,
         id: RequestId,
         action: &str,
         frame_hex: String,
+        expected_eq_preset: Option<EqPreset>,
     ) -> RpcResponse {
         let rev = self.bump_revision();
         let track = self.controller.track();
-        let snapshot = match self.read_snapshot_best_effort().await {
-            Ok(s) => s,
-            Err(_) => conservative_stock_snapshot(track, firmware_label(track)),
-        };
+        let snapshot = self.read_post_mutation_snapshot(expected_eq_preset).await;
         if let Ok(snap_val) = serde_json::to_value(&snapshot) {
             self.publish_event(EventTopic::DeviceSnapshotUpdated, rev, snap_val);
         }
@@ -494,8 +574,25 @@ impl DaemonRuntime {
         )
     }
 
+    async fn build_mutation_response(
+        &self,
+        id: RequestId,
+        action: &str,
+        frame_hex: String,
+    ) -> RpcResponse {
+        self.build_mutation_response_with_expected_preset(id, action, frame_hex, None)
+            .await
+    }
+
     async fn handle_device_list(&self, id: RequestId, rev: u64) -> RpcResponse {
+        let _ = self.controller.prune_disconnected_ble().await;
         let (has_hid, has_ble) = self.controller.transport_status().await;
+        if (has_hid || has_ble)
+            && self.controller.needs_capability_probe()
+            && !self.is_ota_in_progress()
+        {
+            let _ = self.controller.probe_capabilities().await;
+        }
         let caps = self.controller.capabilities();
         let devices = if has_hid || has_ble {
             vec![json!({
@@ -743,8 +840,13 @@ impl DaemonRuntime {
             hid::encode_eq_active_write(parsed.preset).map_or_default(|f| bytes_to_hex(&f[..5]));
         match self.controller.set_eq_preset(parsed.preset).await {
             Ok(()) => {
-                self.build_mutation_response(id, "set_eq_preset", frame_hex)
-                    .await
+                self.build_mutation_response_with_expected_preset(
+                    id,
+                    "set_eq_preset",
+                    frame_hex,
+                    Some(parsed.preset),
+                )
+                .await
             }
             Err(err) => RpcResponse::err(id, self.current_revision(), map_core_error(err)),
         }
@@ -1668,6 +1770,10 @@ impl DaemonRuntime {
             let outcome = controller
                 .flash_fot_ble(&fot_bytes, ctx, &cfg, Some(progress_tx))
                 .await;
+            if outcome.is_ok() {
+                // OTA 刷写完成后设备即将重启至新固件轨道，显式卸载旧 BLE 句柄触发重连复探。
+                controller.detach_ble().await;
+            }
             let mut st = ota_status
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);

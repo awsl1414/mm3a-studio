@@ -36,7 +36,7 @@ function borderClassForTone(tone: ToastTone): string {
     case 'success':
       return 'border-accent-emerald/45';
     case 'info':
-      return 'border-studio-border';
+      return 'border-[var(--studio-card-border)]';
   }
 }
 
@@ -70,7 +70,7 @@ let visibleToasts = $derived(
         onmouseleave={() => toastStore.resume(item.id)}
         onfocusin={() => toastStore.pause(item.id)}
         onfocusout={() => toastStore.resume(item.id)}
-        class={`studio-surface-glass studio-glass-floating pointer-events-auto flex w-full items-start justify-between gap-2.5 rounded-2xl border bg-studio-surface/94 px-3.5 py-2.5 text-xs text-studio-ink shadow-xl backdrop-blur-md transition-[transform,opacity,border-color,box-shadow] duration-200 ${borderClassForTone(item.tone)}`}
+        class={`studio-surface-glass studio-glass-floating pointer-events-auto flex w-full items-start justify-between gap-2.5 rounded-[var(--studio-radius-card)] border bg-studio-surface/94 px-3.5 py-2.5 text-xs text-studio-ink shadow-xl backdrop-blur-md transition-[transform,opacity,border-color,box-shadow] duration-200 ${borderClassForTone(item.tone)}`}
       >
         <div class="flex min-w-0 flex-1 items-start gap-2">
           {#if item.tone === 'error'}
@@ -92,7 +92,7 @@ let visibleToasts = $derived(
           type="button"
           onclick={() => handleDismiss(item)}
           aria-label={m.common.actions.dismissToastAriaLabel}
-          class="shrink-0 rounded-lg p-0.5 text-studio-subtle transition-colors hover:bg-studio-panel/60 hover:text-studio-ink"
+          class="shrink-0 rounded-full p-0.5 text-studio-subtle transition-colors hover:bg-studio-panel/60 hover:text-studio-ink"
         >
           <X class="h-3.5 w-3.5" />
         </button>

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BOOT_HINT_STORAGE_KEY, readBootHint } from '../boot-hint';
+import { BUILTIN_THEME_PALETTES } from '../constants';
 import { I18nStore } from '../i18n';
 import { MockStudioTransport } from '../mock-transport';
 import {
@@ -183,6 +184,7 @@ describe('GlassStore 正交液态玻璃状态、持久化与原生降级边界',
     expect(store.capabilities.active).toBe(true);
     expect(document.documentElement.dataset.nativeGlass).toBe('1');
     expect(appliedCalls).toHaveLength(1);
+    expect(DEFAULT_POPOVER_CORNER_RADIUS_PX).toBe(26);
     expect(appliedCalls[0]).toEqual({
       enabled: true,
       mode: 'liquid',
@@ -206,8 +208,9 @@ describe('GlassStore 正交液态玻璃状态、持久化与原生降级边界',
     });
 
     // 主题明暗切换后自动防抖同步 light + 新背景着色
+    const sakuraBg = BUILTIN_THEME_PALETTES['sakura-sky'].light.bg;
     currentScheme = 'light';
-    currentTint = '#f5f7fd';
+    currentTint = sakuraBg;
     store.notifyThemeChanged();
     await vi.advanceTimersByTimeAsync(60);
     expect(appliedCalls).toHaveLength(3);
@@ -215,7 +218,7 @@ describe('GlassStore 正交液态玻璃状态、持久化与原生降级边界',
       mode: 'liquid',
       intensity: 'vivid',
       colorScheme: 'light',
-      tintHex: '#f5f7fd',
+      tintHex: sakuraBg,
     });
 
     // 重复通知相同主题状态应被签名去重，不发冗余 IPC
@@ -293,9 +296,9 @@ describe('GlassStore 正交液态玻璃状态、持久化与原生降级边界',
       getThemeContext: () => {
         const palette = theme.getActivePalette();
         return {
-          colorScheme: palette.baseScheme,
+          colorScheme: palette.scheme,
           tintHex: palette.tokens.bg,
-          followSystem: theme.followSystem,
+          followSystem: theme.appearanceMode === 'system',
         };
       },
     });
@@ -325,43 +328,60 @@ describe('GlassStore 正交液态玻璃状态、持久化与原生降级边界',
     });
 
     try {
+      const sakuraLightBg = BUILTIN_THEME_PALETTES['sakura-sky'].light.bg;
+      const sakuraDarkBg = BUILTIN_THEME_PALETTES['sakura-sky'].dark.bg;
+      const starlightDarkBg = BUILTIN_THEME_PALETTES['starlight-monitor'].dark.bg;
+
       theme.hydrateFromStorage('main');
       await glass.attachTransport(macosTransport);
       expect(appliedCalls).toHaveLength(1);
       expect(appliedCalls[0]).toMatchObject({
         colorScheme: 'light',
-        tintHex: '#f5f7fd',
+        tintHex: sakuraLightBg,
         followSystem: true,
       });
 
-      // OS 切换至暗色：ThemeStore 自动切 starlight-monitor 并联动同步原生玻璃（保持 followSystem: true）
+      // OS 切换至暗色：保持 sakura-sky 主题家族不变，极性自动切为 dark 并联动同步原生玻璃（保持 followSystem: true）
       mockDark = true;
       for (const cb of listeners) cb();
       await vi.advanceTimersByTimeAsync(60);
-      expect(theme.theme).toBe('starlight-monitor');
+      expect(theme.theme).toBe('sakura-sky');
+      expect(theme.resolvedScheme).toBe('dark');
       expect(appliedCalls).toHaveLength(2);
       expect(appliedCalls[1]).toMatchObject({
         colorScheme: 'dark',
-        tintHex: '#090c13',
+        tintHex: sakuraDarkBg,
         followSystem: true,
       });
 
-      // 手动切回樱羽晴空：followSystem 转为 false 并同步原生玻璃 Aqua
-      theme.selectTheme('sakura-sky');
+      // 切换主题家族至 starlight-monitor：appearanceMode 仍保持 system（followSystem: true）
+      theme.selectTheme('starlight-monitor');
       await vi.advanceTimersByTimeAsync(60);
+      expect(theme.appearanceMode).toBe('system');
       expect(appliedCalls).toHaveLength(3);
       expect(appliedCalls[2]).toMatchObject({
+        colorScheme: 'dark',
+        tintHex: starlightDarkBg,
+        followSystem: true,
+      });
+
+      // 手动锁定浅色：followSystem 转为 false 并同步原生玻璃 Aqua，保持 starlight-monitor 不变
+      theme.setAppearanceMode('light');
+      await vi.advanceTimersByTimeAsync(60);
+      expect(theme.theme).toBe('starlight-monitor');
+      expect(appliedCalls).toHaveLength(4);
+      expect(appliedCalls[3]).toMatchObject({
         colorScheme: 'light',
-        tintHex: '#f5f7fd',
+        tintHex: BUILTIN_THEME_PALETTES['starlight-monitor'].light.bg,
         followSystem: false,
       });
 
-      // 从手动浅色切回跟随系统（OS 仍为浅色）：即便 colorScheme 未变，followSystem 变化也必须触发一次原生解钉同步
+      // 从手动浅色切回跟随系统（OS 为浅色）：即便 colorScheme 未变，followSystem 变化也必须触发一次原生解钉同步
       mockDark = false;
-      theme.setFollowSystem(true);
+      theme.setAppearanceMode('system');
       await vi.advanceTimersByTimeAsync(60);
-      expect(appliedCalls).toHaveLength(4);
-      expect(appliedCalls[3]).toMatchObject({
+      expect(appliedCalls).toHaveLength(5);
+      expect(appliedCalls[4]).toMatchObject({
         colorScheme: 'light',
         followSystem: true,
       });
@@ -390,7 +410,7 @@ describe('GlassStore 正交液态玻璃状态、持久化与原生降级边界',
         logs: new LogsStore(),
         getThemeContext: () => ({
           colorScheme: 'light',
-          tintHex: '#f5f7fd',
+          tintHex: BUILTIN_THEME_PALETTES['sakura-sky'].light.bg,
           followSystem: true,
         }),
       });

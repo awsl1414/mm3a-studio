@@ -166,11 +166,10 @@ v2_apply_led:
     andi a4, a4, ~V2_FLAG_LED_MODE_MASK
     c.beqz a5, 10f
     c.addi a5, -1
-    c.beqz a5, 11f
-    ori  a4, a4, V2_FLAG_LED_VU_RHYTHM
-    c.j  10f
-11:
-    ori  a4, a4, V2_FLAG_LED_CUSTOM_RGB
+    c.slli a5, 2
+    c.li a3, V2_FLAG_LED_CUSTOM_RGB
+    sll  a3, a3, a5                    /* mode=1 -> 0x04<<0 (RGB), mode=2 -> 0x04<<4 (0x40 VU) */
+    c.or a4, a3
 10:
     sb   a4, V2_CFG_FLAGS_OFF(a2)
     lbu  a4, 1(s0)
@@ -541,18 +540,20 @@ v2_fill_vu_14b:
     lui  a5, 0x21
     lbu  a4, 0x711(a5)
     sb   a4, 10(s0)
-    lui  a5, 0x41
-    lhu  a4, 0x774(a5)
-    sb   a4, 11(s0)
-    c.srli a4, 8
-    sb   a4, 12(s0)
+    jal  ra, stock_bt_latency_get
+    sb   a0, 11(s0)
+    c.srli a0, 8
+    sb   a0, 12(s0)
     jal  ra, stock_bt_game_get
     sb   a0, 13(s0)
     jalr zero, tp, 0xbe
 
 .section .cave_c14, "ax"
 
-/* 共享 BT 游戏模式控制：a0=en(0/1), a1=persist(0/1) -> a0=0/1 */
+/* 共享 BT 游戏模式控制：a0=en(0/1), a1=persist(0/1) -> a0=0/1
+ * 向高优先级 "bts" 投递真控制消息 BT_CTL_LOW_LATENCY_EN(0x2B) / DIS(0x2C)，
+ * 随后做有界同步轮询（至多 10 × 2 ms = 20 ms），确保 F31 op 0x0B / HID 0x3C 立即读回更新后的状态与 0x40ACC。
+ */
 .globl v2_apply_bt_game_mode
 v2_apply_bt_game_mode:
     c.li a4, 2
@@ -560,13 +561,21 @@ v2_apply_bt_game_mode:
     bgeu a1, a4, .Lc9_ret1
     jalr t0, tp, 0x7a                  /* push ra, s0, s1 */
     c.mv s0, a0
-    c.mv s1, a1
-    c.beqz s0, 1f
-    jal  ra, stock_bt_game_enable
-    c.j  2f
-1:
-    jal  ra, stock_bt_game_disable
-2:
+    addi s1, a1, 20                    /* 低位存 persist(0/1)，高位计数 10 次退避轮询 */
+    addi a0, zero, 0x2C
+    c.sub a0, s0                       /* s0=1 -> 0x2B (LOW_LATENCY_EN), s0=0 -> 0x2C (LOW_LATENCY_DIS) */
+    jal  ra, stock_bt_send_msg
+.Lgm_poll:
+    jal  ra, stock_bt_game_get
+    beq  a0, s0, .Lgm_synced
+    c.addi s1, -2
+    bltz s1, .Lgm_synced
+    c.li a0, 2
+    lui  t0, %hi(stock_rt_thread_mdelay)
+    jalr ra, %lo(stock_rt_thread_mdelay)(t0)
+    c.j  .Lgm_poll
+.Lgm_synced:
+    c.andi s1, 1
     c.beqz s1, 3f
     lui  a5, V2_RAM_HI
     lbu  a4, V2_VOL_EXT_FLAGS_OFF(a5)
@@ -755,11 +764,10 @@ v2_gaia_f31_v21_dispatch:
 .Lf_gm_rd:
     jal  ra, stock_bt_game_get
     sb   a0, 8(sp)
-    lui  a5, 0x41
-    lhu  a4, 0x774(a5)
-    sb   a4, 9(sp)
-    c.srli a4, 8
-    sb   a4, 10(sp)
+    jal  ra, stock_bt_latency_get
+    sb   a0, 9(sp)
+    c.srli a0, 8
+    sb   a0, 10(sp)
     c.li a1, 3
     j    v2_gaia_f31_send
 

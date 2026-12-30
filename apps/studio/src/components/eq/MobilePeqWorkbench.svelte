@@ -1,37 +1,12 @@
 <script module lang="ts">
-import type { WorkspacePeqBand } from '../../lib/types';
-
-export const MOBILE_PEQ_BAND_TEMPLATES = [3, 5, 8, 10, 12, 16, 18] as const;
-export type MobilePeqBandTemplateCount = (typeof MOBILE_PEQ_BAND_TEMPLATES)[number];
-
-/** 3/5/8/10/12/16/18 段对数分布中心频点表（25 Hz – 16 kHz）。 */
-export const MOBILE_PEQ_TEMPLATE_FREQS_HZ: Readonly<
-  Record<MobilePeqBandTemplateCount, readonly number[]>
-> = {
-  3: [100, 1_000, 8_000],
-  5: [62, 250, 1_000, 4_000, 12_000],
-  8: [62, 125, 250, 500, 1_000, 2_500, 6_000, 12_000],
-  10: [32, 64, 125, 250, 500, 1_000, 2_000, 4_000, 8_000, 16_000],
-  12: [32, 55, 95, 160, 280, 480, 820, 1_400, 2_500, 4_500, 8_000, 14_000],
-  16: [32, 62, 90, 125, 180, 250, 360, 500, 750, 1_000, 1_600, 2_500, 4_000, 6_000, 10_000, 16_000],
-  18: [
-    25, 32, 45, 62, 90, 125, 180, 250, 360, 500, 750, 1_000, 1_600, 2_500, 4_000, 6_000, 10_000,
-    16_000,
-  ],
-} as const;
-
-export function buildBandTemplate(count: MobilePeqBandTemplateCount): WorkspacePeqBand[] {
-  const freqs = MOBILE_PEQ_TEMPLATE_FREQS_HZ[count];
-  return freqs.map((freq_hz, index) => ({
-    id: `mobile-tpl-${count}-${index}`,
-    index,
-    freq_hz,
-    q: 1.0,
-    gain_db: 0.0,
-    filter_type: 'Peaking',
-    enabled: true,
-  }));
-}
+export {
+  buildBandTemplate,
+  MOBILE_PEQ_BAND_TEMPLATES,
+  MOBILE_PEQ_TEMPLATE_FREQS_HZ,
+  type MobilePeqBandTemplateCount,
+  type MobilePeqToolTab,
+  type MobilePeqTopMode,
+} from '../../lib/controllers/peq-workbench-actions';
 </script>
 
 <script lang="ts">
@@ -51,25 +26,37 @@ import {
   Sparkles,
   Trash2,
   Wand2,
+  X,
 } from '@lucide/svelte';
 import type { Snippet } from 'svelte';
 import { clampPreGainDb, EQ_PRESETS, PEQ_LIMITS } from '../../lib/constants';
+import {
+  createMobilePeqActions,
+  formatCompactPillGain,
+  formatMobileFreq,
+  getMobilePeqWorkbenchCopy,
+  MOBILE_PEQ_BAND_TEMPLATES,
+  MOBILE_PEQ_TOOL_TAB_ITEMS,
+  MOBILE_PEQ_TOP_MODE_ITEMS,
+  type MobilePeqBandTemplateCount,
+  type MobilePeqToolTab,
+  type MobilePeqTopMode,
+  resolveCuratedPresetDisplayName,
+  scrollBandPillIntoView,
+} from '../../lib/controllers/peq-workbench-actions';
 import { MM3A_CURATED_PRESETS } from '../../lib/mm3a-peq-presets';
 import { analyzeHeadroom } from '../../lib/peq-math';
-import { aiStore, deviceStore, eqWorkbenchStore, i18nStore } from '../../lib/stores';
+import { aiStore, communityStore, deviceStore, eqWorkbenchStore, i18nStore } from '../../lib/stores';
 import { buildAcousticContextFromSnapshot } from '../../lib/stores/ai.svelte';
 import type { WorkbenchBandPatch } from '../../lib/stores/eq-workbench.svelte';
-import type { CommunityPresetRemoteDto, EqPreset, StudioLocale } from '../../lib/types';
+import type { StudioLocale, WorkspacePeqBand } from '../../lib/types';
 import { LiquidGlassSegment, StudioSlider } from '../ui';
 import MobileBottomSheet from '../ui/MobileBottomSheet.svelte';
-import AiPeqAssistantPanel, { type AiPeqPreviewPayload } from './AiPeqAssistantPanel.svelte';
+import AiPeqAssistantPanel from './AiPeqAssistantPanel.svelte';
 import CommunityGallery from './CommunityGallery.svelte';
 import EqFrequencyChart, { BAND_NODE_COLORS } from './EqFrequencyChart.svelte';
 import EqTargetLibraryPanel from './EqTargetLibraryPanel.svelte';
-import MobileBandInspector, { formatMobileFreq } from './MobileBandInspector.svelte';
-
-export type MobilePeqTopMode = 'workbench' | 'community';
-export type MobilePeqToolTab = 'presets' | 'ai' | 'stashes' | 'targets';
+import MobileBandInspector from './MobileBandInspector.svelte';
 
 interface Props {
   bands?: readonly WorkspacePeqBand[];
@@ -104,47 +91,7 @@ interface Props {
   community?: Snippet;
 }
 
-const TOP_MODE_ITEMS: ReadonlyArray<{ id: MobilePeqTopMode }> = [
-  { id: 'workbench' },
-  { id: 'community' },
-];
-
-const TOOL_TAB_ITEMS: ReadonlyArray<{ id: MobilePeqToolTab }> = [
-  { id: 'presets' },
-  { id: 'ai' },
-  { id: 'stashes' },
-  { id: 'targets' },
-];
-
-let {
-  bands,
-  preGainDb,
-  selectedBandIndex,
-  maxBands,
-  hardwareBandLimit,
-  dirty,
-  canEditPeq,
-  abActive,
-  locale,
-  initialMode = 'workbench',
-  onModeChange,
-  onSelectBand,
-  onUpdateBand,
-  onToggleBandEnabled,
-  onResetBand,
-  onRemoveBand,
-  onAddBand,
-  onApplyBandCountTemplate,
-  onPreGainChange,
-  onToggleAb,
-  onWriteToDevice,
-  onOpenAutoEq,
-  onOpenApo,
-  onOpenPublish,
-  onOpenSettings,
-  chart,
-  community,
-}: Props = $props();
+let props: Props = $props();
 
 let activeMode = $state<MobilePeqTopMode>('workbench');
 let modeInitialized = false;
@@ -161,326 +108,126 @@ let pillButtonEls = $state<Array<HTMLButtonElement | null>>([]);
 $effect(() => {
   if (!modeInitialized) {
     modeInitialized = true;
-    activeMode = initialMode;
+    activeMode = props.initialMode ?? 'workbench';
   }
 });
 
-let resolvedLocale = $derived<StudioLocale>(locale ?? i18nStore.locale);
-let isEn = $derived(resolvedLocale === 'en-US');
-let resolvedBands = $derived<readonly WorkspacePeqBand[]>(bands ?? eqWorkbenchStore.bands);
-let resolvedPreGainDb = $derived<number>(clampPreGainDb(preGainDb ?? eqWorkbenchStore.preGainDb));
+let resolvedLocale = $derived<StudioLocale>(props.locale ?? i18nStore.locale);
+let copy = $derived(getMobilePeqWorkbenchCopy(resolvedLocale));
+let resolvedBands = $derived<readonly WorkspacePeqBand[]>(props.bands ?? eqWorkbenchStore.bands);
+let resolvedPreGainDb = $derived<number>(
+  clampPreGainDb(props.preGainDb ?? eqWorkbenchStore.preGainDb),
+);
 let resolvedSelectedIndex = $derived.by(() => {
-  const raw = selectedBandIndex ?? eqWorkbenchStore.selectedBandIndex;
-  if (resolvedBands.length === 0) return 0;
-  return Math.max(0, Math.min(resolvedBands.length - 1, raw));
+  const raw = props.selectedBandIndex ?? eqWorkbenchStore.selectedBandIndex;
+  return resolvedBands.length === 0 ? 0 : Math.max(0, Math.min(resolvedBands.length - 1, raw));
 });
 let selectedBand = $derived<WorkspacePeqBand | null>(resolvedBands[resolvedSelectedIndex] ?? null);
 let resolvedMaxBands = $derived<number>(
-  maxBands ?? (bands ? 18 : PEQ_LIMITS.WORKBENCH_MAX_BANDS),
+  props.maxBands ?? (props.bands ? 18 : PEQ_LIMITS.WORKBENCH_MAX_BANDS),
 );
 let resolvedHardwareLimit = $derived<number>(
-  hardwareBandLimit ?? eqWorkbenchStore.hardwareBandLimit,
+  props.hardwareBandLimit ?? eqWorkbenchStore.hardwareBandLimit,
 );
-let resolvedDirty = $derived<boolean>(dirty ?? eqWorkbenchStore.dirty);
-let resolvedCanEdit = $derived<boolean>(canEditPeq ?? deviceStore.canEditPeq);
+let resolvedDirty = $derived<boolean>(props.dirty ?? eqWorkbenchStore.dirty);
+let resolvedCanEdit = $derived<boolean>(props.canEditPeq ?? deviceStore.canWritePeqHardware);
 let resolvedAbActive = $derived<boolean>(
-  abActive ??
+  props.abActive ??
     (eqWorkbenchStore.globalBypass ||
       eqWorkbenchStore.deviceCompareMode ||
       eqWorkbenchStore.abActiveStashId !== null),
 );
 let headroom = $derived(
-  analyzeHeadroom(
-    resolvedBands,
-    resolvedPreGainDb,
-    deviceStore.snapshot.stream.sampleRateHz,
-  ),
+  analyzeHeadroom(resolvedBands, resolvedPreGainDb, deviceStore.snapshot.stream.sampleRateHz),
 );
 let canAddMoreBands = $derived(resolvedBands.length < resolvedMaxBands);
 let aiAcousticContext = $derived(
   buildAcousticContextFromSnapshot(deviceStore.snapshot, resolvedLocale),
 );
 
-let copy = $derived.by(() =>
-  isEn
-    ? {
-        modeAria: 'Tuning mode switcher',
-        tabWorkbench: 'Workbench',
-        tabCommunity: 'Community',
-        bandCountLabel: (n: number) => `${n}B`,
-        bandCountAria: 'Choose band count template',
-        addBandAria: 'Add EQ band',
-        bandOverviewTitle: 'Band Matrix',
-        quickPresetsTitle: 'Quick Presets',
-        abShort: 'A/B',
-        abAria: 'Toggle A/B comparison',
-        headroomPrefix: 'Pre',
-        headroomAria: 'Adjust pre-gain headroom',
-        toolsLabel: 'Tools',
-        toolsAria: 'Open EQ tools drawer',
-        writeLabel: 'Write',
-        writeAria: 'Write EQ to speaker',
-        templateSheetTitle: 'Band Count Templates',
-        templateSheetSubtitle: 'Switch between 3 to 18 logarithmically spaced bands',
-        templateBandsText: (n: number) => `${n} Bands`,
-        templateLimitNote: (limit: number) =>
-          `Current speaker profile writes up to ${limit} bands; extra bands stay in local preview`,
-        headroomSheetTitle: 'Pre-Gain Headroom',
-        headroomSheetSubtitle: 'Attenuate output up to 0.0 dB to prevent digital clipping',
-        headroomCurrentLabel: 'Current Pre-Gain',
-        headroomPeakBoost: 'Peak Boost',
-        headroomNetPeak: 'Net Peak',
-        headroomApplySuggested: (db: string) => `Apply Recommended ${db} dB`,
-        headroomSafeStatus: 'Headroom safe',
-        headroomClipStatus: 'Peak above 0 dB',
-        writeModeLabel: 'Save Mode',
-        writeModeTemp: 'Temporary',
-        writeModePersist: 'Persistent',
-        toolsSheetTitle: 'EQ Tools',
-        toolPresets: 'Presets',
-        toolAi: 'AI Assistant',
-        toolStashes: 'Stashes',
-        toolTargets: 'Targets & AutoEQ',
-        hardwarePresetsHeading: 'Built-in Speaker Presets',
-        curatedPresetsHeading: 'MM3A Curated Presets',
-        stashPlaceholder: (n: number) => `Stash #${n}`,
-        stashSave: 'Save Snapshot',
-        stashEmpty: 'No stashed curves yet',
-        stashLoad: 'Load',
-        stashCompare: 'Compare',
-        stashDelete: 'Delete',
-        openAutoEqBtn: 'Open AutoEQ Solver',
-        openApoBtn: 'Import / Export APO',
-        openPublishBtn: 'Share to Community',
-        resetFlatBtn: 'Reset Flat',
-      }
-    : {
-        modeAria: '调音台与官方社区切换',
-        tabWorkbench: '调音台',
-        tabCommunity: '官方社区',
-        bandCountLabel: (n: number) => `${n}段`,
-        bandCountAria: '选择频段数量模板',
-        addBandAria: '新增均衡频段',
-        bandOverviewTitle: '全频段概览',
-        quickPresetsTitle: '精选预设',
-        abShort: 'A/B',
-        abAria: '切换 A/B 对比',
-        headroomPrefix: '余量',
-        headroomAria: '调节前置衰减余量与防削波',
-        toolsLabel: '工具',
-        toolsAria: '打开调音工具抽屉',
-        writeLabel: '写入音箱',
-        writeAria: '将当前均衡写入音箱',
-        templateSheetTitle: '频段数量模板',
-        templateSheetSubtitle: '支持 3 至 18 段对数分布频点快速切换',
-        templateBandsText: (n: number) => `${n} 段`,
-        templateLimitNote: (limit: number) =>
-          `当前音箱硬件上限为 ${limit} 段，超出部分仅保留于本地预览与导出`,
-        headroomSheetTitle: '前置余量防削波',
-        headroomSheetSubtitle: '仅支持 0.0 dB 及以下衰减，防止多段提升引发削波失真',
-        headroomCurrentLabel: '当前前置余量',
-        headroomPeakBoost: '最大提升峰值',
-        headroomNetPeak: '合成输出峰值',
-        headroomApplySuggested: (db: string) => `一键对齐防削波 ${db} dB`,
-        headroomSafeStatus: '余量安全',
-        headroomClipStatus: '峰值高于 0 dB',
-        writeModeLabel: '写入策略',
-        writeModeTemp: '临时生效',
-        writeModePersist: '持久保存',
-        toolsSheetTitle: '调音工具箱',
-        toolPresets: '预设库',
-        toolAi: 'AI 调音',
-        toolStashes: '暂存对比',
-        toolTargets: '目标与 AutoEQ',
-        hardwarePresetsHeading: '音箱内置预设',
-        curatedPresetsHeading: 'MM3A 专属精选预设',
-        stashPlaceholder: (n: number) => `暂存曲线 #${n}`,
-        stashSave: '暂存当前',
-        stashEmpty: '暂无暂存曲线，点击上方按钮保存当前调音用于对比',
-        stashLoad: '载入',
-        stashCompare: '对比',
-        stashDelete: '删除',
-        openAutoEqBtn: '打开 AutoEQ 求解',
-        openApoBtn: 'APO 导入与导出',
-        openPublishBtn: '发布至社区',
-        resetFlatBtn: '全部归零',
-      },
-);
-
 $effect(() => {
-  const idx = resolvedSelectedIndex;
-  const pill = pillButtonEls[idx];
-  if (pill && typeof pill.scrollIntoView === 'function') {
-    const prefersReduced =
-      typeof window !== 'undefined' &&
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    try {
-      pill.scrollIntoView({
-        inline: 'center',
-        block: 'nearest',
-        behavior: prefersReduced ? 'auto' : 'smooth',
-      });
-    } catch {
-      // 忽略部分虚拟 DOM 环境的 scrollIntoView 参数差异
-    }
-  }
+  scrollBandPillIntoView(pillButtonEls[resolvedSelectedIndex]);
 });
 
 function switchMode(next: MobilePeqTopMode): void {
   activeMode = next;
-  onModeChange?.(next);
+  props.onModeChange?.(next);
 }
 
-function selectBand(index: number): void {
-  if (onSelectBand) {
-    onSelectBand(index);
-  } else {
-    eqWorkbenchStore.selectBand(index);
-  }
-}
-
-function updateBand(index: number, patch: WorkbenchBandPatch, recordHistory = true): void {
-  if (onUpdateBand) {
-    onUpdateBand(index, patch, recordHistory);
-  } else {
-    eqWorkbenchStore.updateBand(index, patch, recordHistory);
-  }
-}
-
-function toggleBandEnabled(index: number): void {
-  if (onToggleBandEnabled) {
-    onToggleBandEnabled(index);
-  } else {
-    eqWorkbenchStore.toggleBandEnabled(index);
-  }
-}
-
-function resetBand(index: number): void {
-  if (onResetBand) {
-    onResetBand(index);
-  } else {
-    eqWorkbenchStore.resetBand(index);
-  }
-}
-
-function removeBand(index: number): void {
-  if (onRemoveBand) {
-    onRemoveBand(index);
-  } else {
-    eqWorkbenchStore.removeBand(index);
-  }
-}
-
-function addBand(): void {
-  if (!canAddMoreBands) return;
-  if (onAddBand) {
-    onAddBand();
-  } else {
-    eqWorkbenchStore.addBand();
-  }
-}
-
-function applyBandTemplate(count: MobilePeqBandTemplateCount): void {
-  const nextBands = buildBandTemplate(count);
-  if (onApplyBandCountTemplate) {
-    onApplyBandCountTemplate(count, nextBands);
-  } else {
-    eqWorkbenchStore.loadExternalPreset(nextBands, 0, copy.templateBandsText(count));
-  }
-  templateSheetOpen = false;
-}
-
-function handlePreGainUpdate(nextDb: number, recordHistory: boolean): void {
-  const safe = Math.round(clampPreGainDb(nextDb) * 10) / 10;
-  if (onPreGainChange) {
-    onPreGainChange(safe, recordHistory);
-  } else {
-    eqWorkbenchStore.setPreGain(safe, recordHistory);
-  }
-}
-
-function handleToggleAb(): void {
-  if (onToggleAb) {
-    onToggleAb();
-    return;
-  }
-  if (eqWorkbenchStore.stashes.length > 0) {
-    eqWorkbenchStore.toggleAbCompare();
-  } else {
-    eqWorkbenchStore.toggleDeviceVsDraftCompare();
-  }
-}
-
-async function handleWrite(): Promise<void> {
-  if (writing || !resolvedCanEdit) return;
-  writing = true;
-  try {
-    if (onWriteToDevice) {
-      await onWriteToDevice(writePersist);
-    } else {
-      await eqWorkbenchStore.writeToDevice(writePersist);
-    }
-  } finally {
-    writing = false;
-  }
-}
-
-function handleLoadCuratedPreset(presetId: string): void {
-  eqWorkbenchStore.loadCuratedPreset(presetId);
-  toolsSheetOpen = false;
-}
-
-async function handleSelectHardwarePreset(presetId: EqPreset): Promise<void> {
-  if (!deviceStore.canSwitchEqPreset) return;
-  await deviceStore.setEqPreset(presetId);
-  eqWorkbenchStore.syncFromDevice(
-    deviceStore.snapshot.peqBands,
-    deviceStore.snapshot.preGainDb,
-    true,
-  );
-  toolsSheetOpen = false;
-}
-
-function handleSaveStash(): void {
-  const name = stashNameInput.trim() || copy.stashPlaceholder(eqWorkbenchStore.stashes.length + 1);
-  eqWorkbenchStore.saveCurrentToStash(name);
-  stashNameInput = '';
-}
-
-function handlePreviewCommunityPreset(preset: CommunityPresetRemoteDto): void {
-  eqWorkbenchStore.loadExternalPreset(preset.bands, preset.preGainDb, preset.title);
-  switchMode('workbench');
-}
-
-async function handleWriteCommunityPreset(preset: CommunityPresetRemoteDto): Promise<void> {
-  const ok = await deviceStore.applyRemoteCommunityPreset(preset);
-  if (ok) {
-    eqWorkbenchStore.syncFromDevice(
-      deviceStore.snapshot.peqBands,
-      deviceStore.snapshot.preGainDb,
-      true,
-    );
-  }
-}
-
-function handleLoadAiPreview(payload: AiPeqPreviewPayload): void {
-  eqWorkbenchStore.loadExternalPreset(payload.bands, payload.preGainDb, payload.summary);
-  toolsSheetOpen = false;
-}
-
-function formatCompactPillGain(gainDb: number): string {
-  const safe = Math.abs(gainDb) < 0.05 ? 0 : gainDb;
-  const sign = safe > 0 ? '+' : '';
-  return `${sign}${safe.toFixed(1)}`;
-}
+const actions = createMobilePeqActions(
+  {
+    selectBand: (i) => eqWorkbenchStore.selectBand(i),
+    updateBand: (i, p, h) => eqWorkbenchStore.updateBand(i, p, h),
+    toggleBandEnabled: (i) => eqWorkbenchStore.toggleBandEnabled(i),
+    resetBand: (i) => eqWorkbenchStore.resetBand(i),
+    removeBand: (i) => eqWorkbenchStore.removeBand(i),
+    addBand: () => eqWorkbenchStore.addBand(),
+    loadExternalPreset: (b, g, s, meta) => eqWorkbenchStore.loadExternalPreset(b, g, s, meta),
+    setPreGain: (db, h) => eqWorkbenchStore.setPreGain(db, h),
+    getStashCount: () => eqWorkbenchStore.stashes.length,
+    toggleAbCompare: () => eqWorkbenchStore.toggleAbCompare(),
+    toggleDeviceVsDraftCompare: () => eqWorkbenchStore.toggleDeviceVsDraftCompare(),
+    writeToDevice: (p) => eqWorkbenchStore.writeToDevice(p),
+    loadCuratedPreset: (id) => eqWorkbenchStore.loadCuratedPreset(id),
+    saveCurrentToStash: (n) => eqWorkbenchStore.saveCurrentToStash(n),
+    syncFromDevice: (b, g, f) => eqWorkbenchStore.syncFromDevice(b, g, f),
+    getCanSwitchEqPreset: () => deviceStore.canSwitchEqPreset,
+    setEqPreset: (id) => deviceStore.setEqPreset(id),
+    getDevicePeqSnapshot: () => ({
+      bands: deviceStore.snapshot.peqBands,
+      preGainDb: deviceStore.snapshot.preGainDb,
+    }),
+    applyRemoteCommunityPreset: (p) => communityStore.applyRemotePreset(p),
+  },
+  {
+    getCanAddMoreBands: () => canAddMoreBands,
+    getCanEdit: () => resolvedCanEdit,
+    getWritePersist: () => writePersist,
+    getTemplateLabel: (c) => copy.templateBandsText(c),
+    getDefaultStashName: (n) => copy.stashPlaceholder(n),
+    onSelectBand: (i) => (props.onSelectBand ? props.onSelectBand(i) : eqWorkbenchStore.selectBand(i)),
+    onUpdateBand: (i, p, h) =>
+      props.onUpdateBand ? props.onUpdateBand(i, p, h) : eqWorkbenchStore.updateBand(i, p, h),
+    onToggleBandEnabled: (i) =>
+      props.onToggleBandEnabled
+        ? props.onToggleBandEnabled(i)
+        : eqWorkbenchStore.toggleBandEnabled(i),
+    onResetBand: (i) => (props.onResetBand ? props.onResetBand(i) : eqWorkbenchStore.resetBand(i)),
+    onRemoveBand: (i) => (props.onRemoveBand ? props.onRemoveBand(i) : eqWorkbenchStore.removeBand(i)),
+    onAddBand: () => (props.onAddBand ? props.onAddBand() : eqWorkbenchStore.addBand()),
+    onApplyBandCountTemplate: (c, next) =>
+      props.onApplyBandCountTemplate
+        ? props.onApplyBandCountTemplate(c, next)
+        : eqWorkbenchStore.loadExternalPreset(next, 0, copy.templateBandsText(c)),
+    onPreGainChange: (db, h) =>
+      props.onPreGainChange ? props.onPreGainChange(db, h) : eqWorkbenchStore.setPreGain(db, h),
+    onToggleAb: () =>
+      props.onToggleAb
+        ? props.onToggleAb()
+        : eqWorkbenchStore.stashes.length > 0
+          ? eqWorkbenchStore.toggleAbCompare()
+          : eqWorkbenchStore.toggleDeviceVsDraftCompare(),
+    onWriteToDevice: async (p) => {
+      if (props.onWriteToDevice) {
+        await props.onWriteToDevice(p);
+      } else {
+        await eqWorkbenchStore.writeToDevice(p);
+      }
+      return true;
+    },
+    closeTemplateSheet: () => (templateSheetOpen = false),
+    closeToolsSheet: () => (toolsSheetOpen = false),
+    switchToWorkbenchMode: () => switchMode('workbench'),
+    setWriting: (v) => (writing = v),
+    getWriting: () => writing,
+  },
+);
 
 function getCuratedPresetName(presetId: string): string {
-  const items = i18nStore.m.eq.curatedPresets.items as Record<
-    string,
-    { name: string; summary: string }
-  >;
-  return items[presetId]?.name ?? presetId;
+  return resolveCuratedPresetDisplayName(
+    presetId,
+    i18nStore.m.eq.curatedPresets.items as Record<string, { name: string; summary: string }>,
+  );
 }
 </script>
 
@@ -492,16 +239,16 @@ function getCuratedPresetName(presetId: string): string {
   <!-- 顶部 调音台 | 官方社区 分段切换（避免多屏竖向堆叠） -->
   <div data-testid="mobile-peq-mode-segment" class="w-full">
     <LiquidGlassSegment
-      items={TOP_MODE_ITEMS}
+      items={MOBILE_PEQ_TOP_MODE_ITEMS}
       value={activeMode}
       layout="equal"
       role="tablist"
       ariaLabel={copy.modeAria}
       slotName="mobile-peq-top-mode"
       accent="cyan"
-      class="w-full [--lg-seg-thumb-radius:12px]"
+      class="w-full [--lg-seg-track-radius:9999px] [--lg-seg-thumb-radius:9999px]"
       trackClass="p-1"
-      itemClass="flex min-h-[44px] items-center justify-center rounded-xl px-3 text-xs font-semibold"
+      itemClass="flex min-h-[44px] items-center justify-center rounded-full px-3 text-xs font-semibold"
       onChange={switchMode}
     >
       {#snippet item({ item: entry, active })}
@@ -514,26 +261,59 @@ function getCuratedPresetName(presetId: string): string {
 
   {#if activeMode === 'community'}
     <div data-testid="mobile-peq-community-panel" class="min-w-0">
-      {#if community}
-        {@render community()}
+      {#if props.community}
+        {@render props.community()}
       {:else}
         <CommunityGallery
           {publishModalOpen}
           onPublishModalChange={(next) => (publishModalOpen = next)}
-          onPreviewPreset={handlePreviewCommunityPreset}
-          onWritePreset={(preset) => void handleWriteCommunityPreset(preset)}
+          onPreviewPreset={actions.previewCommunityPreset}
+          onWritePreset={actions.writeCommunityPreset}
         />
       {/if}
     </div>
   {:else}
+    {#if eqWorkbenchStore.previewSourceLabel}
+      <div
+        data-testid="mobile-peq-preview-banner"
+        class="flex items-start justify-between gap-2 rounded-[var(--studio-radius-inner)] border border-accent-cyan/40 bg-accent-cyan/10 px-3 py-2 text-xs"
+      >
+        <div class="flex min-w-0 flex-1 items-start gap-2">
+          <Sparkles class="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-cyan" aria-hidden="true" />
+          <div class="min-w-0 flex-1">
+            <p
+              class="line-clamp-2 break-words font-semibold leading-snug text-studio-ink"
+              title={eqWorkbenchStore.previewSourceLabel}
+            >
+              {eqWorkbenchStore.previewSourceLabel}
+            </p>
+            {#if eqWorkbenchStore.previewSourceMeta?.author}
+              <p class="truncate text-[10.5px] text-studio-muted">
+                {eqWorkbenchStore.previewSourceMeta.author}
+              </p>
+            {/if}
+          </div>
+        </div>
+        <button
+          type="button"
+          aria-label={i18nStore.m.eq.workbench.clearPreviewSource}
+          title={i18nStore.m.eq.workbench.clearPreviewSource}
+          onclick={() => eqWorkbenchStore.clearPreviewSource()}
+          class="studio-focus-ring inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-accent-cyan hover:bg-accent-cyan/20"
+        >
+          <X class="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+      </div>
+    {/if}
+
     <!-- 吸顶频响画布槽（旗舰屏 220–240px，360px 底线 210px） -->
     <div
       data-testid="mobile-peq-chart-sticky"
-      class="mobile-peq-chart-sticky sticky top-0 z-20 overflow-hidden rounded-2xl border border-studio-border/80 bg-studio-panel/95 shadow-sm backdrop-blur-md"
+      class="mobile-peq-chart-sticky sticky top-0 z-20 overflow-hidden rounded-[var(--studio-radius-card)] border border-[var(--studio-card-border)] bg-studio-panel/95 shadow-[var(--studio-card-shadow)] backdrop-blur-md"
     >
       <div class="mobile-peq-chart-frame flex w-full flex-col">
-        {#if chart}
-          {@render chart()}
+        {#if props.chart}
+          {@render props.chart()}
         {:else}
           <EqFrequencyChart touchMode={true} />
         {/if}
@@ -543,14 +323,14 @@ function getCuratedPresetName(presetId: string): string {
     <!-- 横向 scroll-snap 频段胶囊轨（左：段数模板；中：彩色频段胶囊；右：+ 加段） -->
     <div
       data-testid="mobile-peq-band-pills"
-      class="flex h-12 min-w-0 items-center gap-1.5 rounded-2xl border border-studio-border-soft bg-studio-surface/90 px-1.5"
+      class="flex h-12 min-w-0 items-center gap-1.5 rounded-[var(--studio-radius-card)] border border-[var(--studio-card-border)] bg-studio-panel px-1.5 shadow-[var(--studio-card-shadow)]"
     >
       <button
         type="button"
         data-testid="mobile-peq-template-trigger"
         aria-label={copy.bandCountAria}
         onclick={() => (templateSheetOpen = true)}
-        class="studio-btn-secondary studio-focus-ring inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-xl border border-studio-border bg-studio-panel px-2.5 font-mono text-xs font-semibold text-studio-ink tabular-nums"
+        class="studio-btn-secondary studio-focus-ring inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border)] bg-studio-surface px-2.5 font-mono text-xs font-semibold text-studio-ink tabular-nums"
       >
         <span>{copy.bandCountLabel(resolvedBands.length)}</span>
         <ChevronDown class="h-3.5 w-3.5 text-studio-subtle" aria-hidden="true" />
@@ -568,14 +348,14 @@ function getCuratedPresetName(presetId: string): string {
             role="option"
             aria-selected={idx === resolvedSelectedIndex}
             data-band-pill={idx}
-            onclick={() => selectBand(idx)}
+            onclick={() => actions.selectBand(idx)}
             class={[
-              'studio-focus-ring inline-flex min-h-[40px] shrink-0 snap-center items-center gap-1.5 rounded-xl border px-2.5 font-mono text-[11px] whitespace-nowrap tabular-nums transition-colors',
+              'studio-focus-ring inline-flex min-h-[40px] shrink-0 snap-center items-center gap-1.5 rounded-[var(--studio-radius-control)] border px-2.5 font-mono text-[11px] whitespace-nowrap tabular-nums transition-colors',
               idx === resolvedSelectedIndex
                 ? 'border-accent-cyan/70 bg-accent-cyan/14 font-semibold text-studio-ink'
                 : !band.enabled || band.filter_type === 'Off'
                   ? 'border-dashed border-studio-border bg-studio-bg/60 text-studio-muted'
-                  : 'border-studio-border bg-studio-panel text-studio-ink hover:border-accent-cyan/40',
+                  : 'border-transparent bg-studio-surface text-studio-ink hover:border-accent-cyan/40',
             ]}
           >
             <span
@@ -603,8 +383,8 @@ function getCuratedPresetName(presetId: string): string {
         data-testid="mobile-peq-add-band"
         disabled={!canAddMoreBands}
         aria-label={copy.addBandAria}
-        onclick={addBand}
-        class="studio-btn-secondary studio-focus-ring studio-disabled-surface inline-flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-xl border border-studio-border bg-studio-panel text-studio-ink transition-colors hover:border-accent-cyan/50 hover:text-accent-cyan"
+        onclick={actions.addBand}
+        class="studio-btn-secondary studio-focus-ring studio-disabled-surface inline-flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border)] bg-studio-surface text-studio-ink transition-colors hover:border-accent-cyan/50 hover:text-accent-cyan"
       >
         <Plus class="h-4 w-4" aria-hidden="true" />
       </button>
@@ -621,17 +401,17 @@ function getCuratedPresetName(presetId: string): string {
             locale={resolvedLocale}
             onDragStart={() => eqWorkbenchStore.beginDragHistory()}
             onUpdate={(patch, recordHistory) =>
-              updateBand(resolvedSelectedIndex, patch, recordHistory)}
-            onToggleEnabled={() => toggleBandEnabled(resolvedSelectedIndex)}
-            onReset={() => resetBand(resolvedSelectedIndex)}
-            onRemove={() => removeBand(resolvedSelectedIndex)}
+              actions.updateBand(resolvedSelectedIndex, patch, recordHistory)}
+            onToggleEnabled={() => actions.toggleBandEnabled(resolvedSelectedIndex)}
+            onReset={() => actions.resetBand(resolvedSelectedIndex)}
+            onRemove={() => actions.removeBand(resolvedSelectedIndex)}
           />
         </div>
       {/if}
 
       <!-- 平板右侧面板（>= 640px 自动展现频段概览矩阵与快捷精选预设） -->
       <aside class="mobile-peq-tablet-panel hidden min-w-0 space-y-3">
-        <div class="rounded-2xl border border-studio-border/80 bg-studio-panel p-3.5">
+        <div class="rounded-[var(--studio-radius-card)] border border-[var(--studio-card-border)] bg-studio-panel p-3.5 shadow-[var(--studio-card-shadow)]">
           <div class="mb-2.5 flex items-center justify-between gap-2">
             <h3 class="text-xs font-bold tracking-tight text-studio-ink">
               {copy.bandOverviewTitle}
@@ -644,12 +424,12 @@ function getCuratedPresetName(presetId: string): string {
             {#each resolvedBands as band, idx (band.id)}
               <button
                 type="button"
-                onclick={() => selectBand(idx)}
+                onclick={() => actions.selectBand(idx)}
                 class={[
-                  'studio-focus-ring flex min-h-[44px] flex-col items-start justify-center rounded-xl border px-2.5 py-1.5 text-left font-mono text-[11px] tabular-nums transition-colors',
+                  'studio-focus-ring flex min-h-[44px] flex-col items-start justify-center rounded-[var(--studio-radius-inner)] border px-2.5 py-1.5 text-left font-mono text-[11px] tabular-nums transition-colors',
                   idx === resolvedSelectedIndex
                     ? 'border-accent-cyan/70 bg-accent-cyan/14 text-studio-ink'
-                    : 'border-studio-border-soft bg-studio-surface text-studio-muted hover:text-studio-ink',
+                    : 'border-transparent bg-studio-surface text-studio-muted hover:text-studio-ink',
                 ]}
               >
                 <span class="flex items-center gap-1.5 font-semibold text-studio-ink">
@@ -668,7 +448,7 @@ function getCuratedPresetName(presetId: string): string {
           </div>
         </div>
 
-        <div class="rounded-2xl border border-studio-border/80 bg-studio-panel p-3.5">
+        <div class="rounded-[var(--studio-radius-card)] border border-[var(--studio-card-border)] bg-studio-panel p-3.5 shadow-[var(--studio-card-shadow)]">
           <h3 class="mb-2 text-xs font-bold tracking-tight text-studio-ink">
             {copy.quickPresetsTitle}
           </h3>
@@ -676,10 +456,13 @@ function getCuratedPresetName(presetId: string): string {
             {#each MM3A_CURATED_PRESETS.slice(0, 4) as preset (preset.id)}
               <button
                 type="button"
-                onclick={() => handleLoadCuratedPreset(preset.id)}
-                class="studio-focus-ring flex min-h-[44px] flex-col items-start justify-center rounded-xl border border-studio-border-soft bg-studio-surface px-2.5 py-1.5 text-left transition-colors hover:border-accent-cyan/50"
+                onclick={() => actions.loadCuratedPreset(preset.id)}
+                class="studio-focus-ring flex min-h-[44px] flex-col items-start justify-center rounded-[var(--studio-radius-inner)] border border-transparent bg-studio-surface px-2.5 py-1.5 text-left transition-colors hover:border-accent-cyan/50"
               >
-                <span class="w-full truncate text-xs font-semibold text-studio-ink">
+                <span
+                  class="line-clamp-2 w-full break-words text-xs font-semibold leading-snug text-studio-ink"
+                  title={getCuratedPresetName(preset.id)}
+                >
                   {getCuratedPresetName(preset.id)}
                 </span>
                 <span class="font-mono text-[10px] text-studio-muted tabular-nums">
@@ -695,19 +478,19 @@ function getCuratedPresetName(presetId: string): string {
     <!-- 吸底 56px 高频操作条：A/B 对比 · Pre-Gain 防削波胶囊 · 工具抽屉 · 写入音箱 -->
     <div
       data-testid="mobile-peq-action-bar"
-      class="studio-surface-glass flex min-h-[56px] items-center justify-between gap-1.5 rounded-2xl border border-studio-border/85 bg-studio-surface/95 px-2 py-1.5 shadow-sm"
+      class="studio-surface-glass flex min-h-[56px] items-center justify-between gap-1.5 rounded-[var(--studio-radius-card)] border border-[var(--studio-card-border)] bg-studio-panel/95 px-2 py-1.5 shadow-[var(--studio-card-shadow)]"
     >
       <button
         type="button"
         data-testid="mobile-peq-ab-btn"
         aria-pressed={resolvedAbActive}
         aria-label={copy.abAria}
-        onclick={handleToggleAb}
+        onclick={actions.toggleAb}
         class={[
-          'studio-focus-ring inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1 rounded-xl border px-2.5 text-xs font-semibold transition-colors',
+          'studio-focus-ring inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1 rounded-full border px-3 text-xs font-semibold transition-colors',
           resolvedAbActive
             ? 'border-accent-amber/65 bg-accent-amber/15 text-accent-amber'
-            : 'border-studio-border bg-studio-panel text-studio-ink hover:border-accent-amber/40',
+            : 'border-[var(--studio-card-border)] bg-studio-surface text-studio-ink hover:border-accent-amber/40',
         ]}
       >
         <ArrowLeftRight class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -721,7 +504,7 @@ function getCuratedPresetName(presetId: string): string {
         aria-label={copy.headroomAria}
         onclick={() => (headroomSheetOpen = true)}
         class={[
-          'studio-focus-ring inline-flex min-h-[44px] min-w-0 flex-1 items-center justify-center gap-1 rounded-xl border px-2 font-mono text-xs font-semibold tabular-nums transition-colors',
+          'studio-focus-ring inline-flex min-h-[44px] min-w-0 flex-1 items-center justify-center gap-1 rounded-full border px-2.5 font-mono text-xs font-semibold tabular-nums transition-colors',
           headroom.isClipping
             ? 'border-accent-rose/65 bg-accent-rose/14 text-accent-rose'
             : 'border-accent-emerald/45 bg-accent-emerald/10 text-accent-emerald',
@@ -742,7 +525,7 @@ function getCuratedPresetName(presetId: string): string {
         data-testid="mobile-peq-tools-btn"
         aria-label={copy.toolsAria}
         onclick={() => (toolsSheetOpen = true)}
-        class="studio-focus-ring inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1 rounded-xl border border-studio-border bg-studio-panel px-2.5 text-xs font-semibold text-studio-ink transition-colors hover:border-accent-cyan/45"
+        class="studio-focus-ring inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3 text-xs font-semibold text-studio-ink transition-colors hover:border-accent-cyan/45"
       >
         <MoreHorizontal class="h-4 w-4 shrink-0" aria-hidden="true" />
         <span>{copy.toolsLabel}</span>
@@ -753,8 +536,8 @@ function getCuratedPresetName(presetId: string): string {
         data-testid="mobile-peq-write-btn"
         disabled={!resolvedCanEdit || writing}
         aria-label={copy.writeAria}
-        onclick={() => void handleWrite()}
-        class="studio-btn-primary studio-focus-ring studio-disabled-accent relative inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1.5 rounded-xl border border-transparent bg-accent-amber px-3.5 text-xs font-semibold text-studio-on-accent"
+        onclick={() => void actions.writeToDevice()}
+        class="studio-btn-primary studio-focus-ring studio-disabled-accent relative inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1.5 rounded-full border border-transparent bg-accent-amber px-3.5 text-xs font-semibold text-studio-on-accent"
       >
         {#if resolvedDirty && !writing}
           <span
@@ -790,12 +573,12 @@ function getCuratedPresetName(presetId: string): string {
       <button
         type="button"
         data-template-count={count}
-        onclick={() => applyBandTemplate(count)}
+        onclick={() => actions.applyBandTemplate(count)}
         class={[
-          'studio-focus-ring flex min-h-[48px] flex-col items-center justify-center rounded-xl border font-mono text-xs font-semibold tabular-nums transition-colors',
+          'studio-focus-ring flex min-h-[48px] flex-col items-center justify-center rounded-[var(--studio-radius-control)] border font-mono text-xs font-semibold tabular-nums transition-colors',
           resolvedBands.length === count
             ? 'border-accent-cyan/70 bg-accent-cyan/15 text-accent-cyan'
-            : 'border-studio-border bg-studio-surface text-studio-ink hover:border-accent-cyan/45',
+            : 'border-transparent bg-studio-surface text-studio-ink hover:border-accent-cyan/45',
         ]}
       >
         <span>{copy.templateBandsText(count)}</span>
@@ -803,7 +586,7 @@ function getCuratedPresetName(presetId: string): string {
     {/each}
   </div>
 
-  <p class="rounded-xl border border-studio-border-soft bg-studio-surface/80 px-3 py-2 text-xs text-studio-muted">
+  <p class="rounded-[var(--studio-radius-inner)] border-0 bg-studio-surface px-3 py-2 text-xs text-studio-muted">
     {copy.templateLimitNote(resolvedHardwareLimit)}
   </p>
 </MobileBottomSheet>
@@ -826,19 +609,19 @@ function getCuratedPresetName(presetId: string): string {
 
   <div class="space-y-3">
     <div class="grid grid-cols-3 gap-2">
-      <div class="rounded-xl border border-studio-border-soft bg-studio-surface p-2.5">
+      <div class="rounded-[var(--studio-radius-inner)] border-0 bg-studio-surface p-2.5">
         <div class="text-[10.5px] text-studio-muted">{copy.headroomCurrentLabel}</div>
         <div class="mt-0.5 font-mono text-sm font-bold text-studio-ink tabular-nums">
           {resolvedPreGainDb.toFixed(1)} dB
         </div>
       </div>
-      <div class="rounded-xl border border-studio-border-soft bg-studio-surface p-2.5">
+      <div class="rounded-[var(--studio-radius-inner)] border-0 bg-studio-surface p-2.5">
         <div class="text-[10.5px] text-studio-muted">{copy.headroomPeakBoost}</div>
         <div class="mt-0.5 font-mono text-sm font-bold text-studio-ink tabular-nums">
           +{headroom.peakBoostDb.toFixed(1)} dB
         </div>
       </div>
-      <div class="rounded-xl border border-studio-border-soft bg-studio-surface p-2.5">
+      <div class="rounded-[var(--studio-radius-inner)] border-0 bg-studio-surface p-2.5">
         <div class="text-[10.5px] text-studio-muted">{copy.headroomNetPeak}</div>
         <div
           class={`mt-0.5 font-mono text-sm font-bold tabular-nums ${
@@ -850,7 +633,7 @@ function getCuratedPresetName(presetId: string): string {
       </div>
     </div>
 
-    <div class="rounded-xl border border-studio-border-soft bg-studio-surface p-3">
+    <div class="rounded-[var(--studio-radius-inner)] border-0 bg-studio-surface p-3">
       <div class="mb-2 flex items-center justify-between text-xs">
         <span class="font-semibold text-studio-ink">{copy.headroomCurrentLabel}</span>
         <span
@@ -870,22 +653,22 @@ function getCuratedPresetName(presetId: string): string {
         step={0.1}
         ariaLabel={copy.headroomAria}
         accentColor={headroom.isClipping ? 'var(--color-accent-rose)' : 'var(--color-accent-emerald)'}
-        oninput={(val) => handlePreGainUpdate(val, false)}
-        onchange={(val) => handlePreGainUpdate(val, true)}
+        oninput={(val) => actions.updatePreGain(val, false)}
+        onchange={(val) => actions.updatePreGain(val, true)}
       />
     </div>
 
     <button
       type="button"
       data-testid="mobile-peq-apply-suggested-pregain"
-      onclick={() => handlePreGainUpdate(headroom.suggestedPreGainDb, true)}
-      class="studio-focus-ring flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl border border-accent-cyan/50 bg-accent-cyan/12 px-3 text-xs font-semibold text-accent-cyan transition-colors hover:bg-accent-cyan/20"
+      onclick={() => actions.updatePreGain(headroom.suggestedPreGainDb, true)}
+      class="studio-focus-ring flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-full border border-accent-cyan/50 bg-accent-cyan/12 px-3 text-xs font-semibold text-accent-cyan transition-colors hover:bg-accent-cyan/20"
     >
       <ShieldCheck class="h-4 w-4" aria-hidden="true" />
       <span>{copy.headroomApplySuggested(headroom.suggestedPreGainDb.toFixed(1))}</span>
     </button>
 
-    <div class="flex items-center justify-between rounded-xl border border-studio-border-soft bg-studio-surface px-3 py-2">
+    <div class="flex items-center justify-between rounded-[var(--studio-radius-inner)] border-0 bg-studio-surface px-3 py-2">
       <span class="text-xs font-semibold text-studio-ink">{copy.writeModeLabel}</span>
       <div class="flex items-center gap-1.5">
         <button
@@ -893,10 +676,10 @@ function getCuratedPresetName(presetId: string): string {
           aria-pressed={!writePersist}
           onclick={() => (writePersist = false)}
           class={[
-            'studio-focus-ring min-h-[36px] rounded-lg border px-2.5 text-xs font-semibold transition-colors',
+            'studio-focus-ring min-h-[36px] rounded-full border px-3 text-xs font-semibold transition-colors',
             !writePersist
               ? 'border-accent-cyan/60 bg-accent-cyan/15 text-accent-cyan'
-              : 'border-studio-border bg-studio-panel text-studio-muted',
+              : 'border-[var(--studio-card-border)] bg-studio-panel text-studio-muted',
           ]}
         >
           {copy.writeModeTemp}
@@ -906,10 +689,10 @@ function getCuratedPresetName(presetId: string): string {
           aria-pressed={writePersist}
           onclick={() => (writePersist = true)}
           class={[
-            'studio-focus-ring min-h-[36px] rounded-lg border px-2.5 text-xs font-semibold transition-colors',
+            'studio-focus-ring min-h-[36px] rounded-full border px-3 text-xs font-semibold transition-colors',
             writePersist
               ? 'border-accent-amber/60 bg-accent-amber/15 text-accent-amber'
-              : 'border-studio-border bg-studio-panel text-studio-muted',
+              : 'border-[var(--studio-card-border)] bg-studio-panel text-studio-muted',
           ]}
         >
           {copy.writeModePersist}
@@ -932,15 +715,15 @@ function getCuratedPresetName(presetId: string): string {
   {/snippet}
 
   <LiquidGlassSegment
-    items={TOOL_TAB_ITEMS}
+    items={MOBILE_PEQ_TOOL_TAB_ITEMS}
     value={activeToolTab}
     layout="equal"
     role="tablist"
     ariaLabel={copy.toolsSheetTitle}
     slotName="mobile-peq-tool-tabs"
     accent="cyan"
-    class="w-full"
-    itemClass="flex min-h-[40px] items-center justify-center rounded-lg px-1.5 text-[11px] font-semibold"
+    class="w-full [--lg-seg-track-radius:9999px] [--lg-seg-thumb-radius:9999px]"
+    itemClass="flex min-h-[40px] items-center justify-center rounded-full px-1.5 text-[11px] font-semibold"
     onChange={(next) => (activeToolTab = next)}
   >
     {#snippet item({ item: entry, active })}
@@ -967,7 +750,7 @@ function getCuratedPresetName(presetId: string): string {
               eqWorkbenchStore.resetFlat();
               toolsSheetOpen = false;
             }}
-            class="studio-focus-ring inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-studio-border bg-studio-surface px-2.5 text-xs font-medium text-studio-muted hover:text-studio-ink"
+            class="studio-focus-ring inline-flex min-h-[36px] items-center gap-1 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3 text-xs font-medium text-studio-muted hover:text-studio-ink"
           >
             <RotateCcw class="h-3.5 w-3.5" aria-hidden="true" />
             <span>{copy.resetFlatBtn}</span>
@@ -978,8 +761,8 @@ function getCuratedPresetName(presetId: string): string {
             <button
               type="button"
               disabled={!deviceStore.canSwitchEqPreset}
-              onclick={() => void handleSelectHardwarePreset(hwPreset.id)}
-              class="studio-focus-ring studio-disabled-surface min-h-[44px] rounded-xl border border-studio-border bg-studio-surface px-3 text-left text-xs font-semibold text-studio-ink transition-colors hover:border-accent-cyan/45"
+              onclick={() => void actions.selectHardwarePreset(hwPreset.id)}
+              class="studio-focus-ring studio-disabled-surface min-h-[44px] rounded-[var(--studio-radius-inner)] border border-transparent bg-studio-surface px-3 text-left text-xs font-semibold text-studio-ink transition-colors hover:border-accent-cyan/45"
             >
               {i18nStore.m.common.eqPresets[hwPreset.id].label}
             </button>
@@ -993,15 +776,18 @@ function getCuratedPresetName(presetId: string): string {
           {#each MM3A_CURATED_PRESETS as preset (preset.id)}
             <button
               type="button"
-              onclick={() => handleLoadCuratedPreset(preset.id)}
+              onclick={() => actions.loadCuratedPreset(preset.id)}
               class={[
-                'studio-focus-ring flex min-h-[48px] items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition-colors',
+                'studio-focus-ring flex min-h-[48px] items-center justify-between gap-2 rounded-[var(--studio-radius-inner)] border px-3 py-2 text-left transition-colors',
                 eqWorkbenchStore.activeCuratedPresetId === preset.id
                   ? 'border-accent-cyan/65 bg-accent-cyan/12'
-                  : 'border-studio-border-soft bg-studio-surface hover:border-accent-cyan/45',
+                  : 'border-transparent bg-studio-surface hover:border-accent-cyan/45',
               ]}
             >
-              <span class="truncate text-xs font-semibold text-studio-ink">
+              <span
+                class="line-clamp-2 min-w-0 flex-1 break-words text-xs font-semibold leading-snug text-studio-ink"
+                title={getCuratedPresetName(preset.id)}
+              >
                 {getCuratedPresetName(preset.id)}
               </span>
               <span class="shrink-0 font-mono text-[10.5px] text-studio-muted tabular-nums">
@@ -1019,10 +805,10 @@ function getCuratedPresetName(presetId: string): string {
         context={aiAcousticContext}
         currentBands={resolvedBands}
         defaultExpanded={true}
-        onLoadPreview={handleLoadAiPreview}
+        onLoadPreview={actions.loadAiPreview}
         onOpenSettings={() => {
           toolsSheetOpen = false;
-          onOpenSettings?.();
+          props.onOpenSettings?.();
         }}
       />
     </div>
@@ -1031,7 +817,8 @@ function getCuratedPresetName(presetId: string): string {
       <form
         onsubmit={(e) => {
           e.preventDefault();
-          handleSaveStash();
+          actions.saveStash(stashNameInput);
+          stashNameInput = '';
         }}
         class="flex items-center gap-2"
       >
@@ -1039,11 +826,11 @@ function getCuratedPresetName(presetId: string): string {
           type="text"
           bind:value={stashNameInput}
           placeholder={copy.stashPlaceholder(eqWorkbenchStore.stashes.length + 1)}
-          class="studio-focus-ring min-h-[44px] min-w-0 flex-1 rounded-xl border border-studio-border bg-studio-bg px-3 text-xs text-studio-ink placeholder:text-studio-subtle"
+          class="studio-focus-ring min-h-[44px] min-w-0 flex-1 rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border)] bg-studio-bg px-3 text-xs text-studio-ink placeholder:text-studio-subtle"
         />
         <button
           type="submit"
-          class="studio-focus-ring inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl bg-accent-cyan px-3 text-xs font-semibold text-studio-on-accent"
+          class="studio-focus-ring inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-full bg-accent-cyan px-3.5 text-xs font-semibold text-studio-on-accent"
         >
           <Bookmark class="h-3.5 w-3.5" aria-hidden="true" />
           <span>{copy.stashSave}</span>
@@ -1051,15 +838,20 @@ function getCuratedPresetName(presetId: string): string {
       </form>
 
       {#if eqWorkbenchStore.stashes.length === 0}
-        <p class="rounded-xl border border-studio-border-soft bg-studio-surface/75 p-4 text-center text-xs text-studio-muted">
+        <p class="rounded-[var(--studio-radius-inner)] border-0 bg-studio-surface p-4 text-center text-xs text-studio-muted">
           {copy.stashEmpty}
         </p>
       {:else}
         <div class="space-y-2">
           {#each eqWorkbenchStore.stashes as slot (slot.id)}
-            <div class="flex items-center justify-between gap-2 rounded-xl border border-studio-border-soft bg-studio-surface p-2.5">
+            <div class="flex items-center justify-between gap-2 rounded-[var(--studio-radius-inner)] border-0 bg-studio-surface p-2.5">
               <div class="min-w-0">
-                <div class="truncate text-xs font-semibold text-studio-ink">{slot.name}</div>
+                <div
+                  class="line-clamp-2 break-words text-xs font-semibold leading-snug text-studio-ink"
+                  title={slot.name}
+                >
+                  {slot.name}
+                </div>
                 <div class="font-mono text-[10.5px] text-studio-muted tabular-nums">
                   {copy.bandCountLabel(slot.bands.length)} · {slot.preGainDb.toFixed(1)} dB
                 </div>
@@ -1071,14 +863,14 @@ function getCuratedPresetName(presetId: string): string {
                     eqWorkbenchStore.loadStash(slot.id);
                     toolsSheetOpen = false;
                   }}
-                  class="studio-focus-ring min-h-[36px] rounded-lg border border-studio-border bg-studio-panel px-2.5 text-xs font-medium text-studio-ink"
+                  class="studio-focus-ring min-h-[36px] rounded-full border border-[var(--studio-card-border)] bg-studio-panel px-3 text-xs font-medium text-studio-ink"
                 >
                   {copy.stashLoad}
                 </button>
                 <button
                   type="button"
                   onclick={() => eqWorkbenchStore.toggleCompareStash(slot.id)}
-                  class="studio-focus-ring min-h-[36px] rounded-lg border border-studio-border bg-studio-panel px-2.5 text-xs font-medium text-studio-muted hover:text-studio-ink"
+                  class="studio-focus-ring min-h-[36px] rounded-full border border-[var(--studio-card-border)] bg-studio-panel px-3 text-xs font-medium text-studio-muted hover:text-studio-ink"
                 >
                   {copy.stashCompare}
                 </button>
@@ -1086,7 +878,7 @@ function getCuratedPresetName(presetId: string): string {
                   type="button"
                   aria-label={copy.stashDelete}
                   onclick={() => eqWorkbenchStore.deleteStash(slot.id)}
-                  class="studio-focus-ring inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg border border-studio-border bg-studio-panel text-studio-muted hover:text-accent-rose"
+                  class="studio-focus-ring inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-full border border-[var(--studio-card-border)] bg-studio-panel text-studio-muted hover:text-accent-rose"
                 >
                   <Trash2 class="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
@@ -1099,40 +891,40 @@ function getCuratedPresetName(presetId: string): string {
   {:else}
     <div class="space-y-3" data-testid="mobile-peq-tools-targets">
       <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
-        {#if onOpenAutoEq}
+        {#if props.onOpenAutoEq}
           <button
             type="button"
             onclick={() => {
               toolsSheetOpen = false;
-              onOpenAutoEq();
+              props.onOpenAutoEq?.();
             }}
-            class="studio-focus-ring inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-studio-border bg-studio-surface px-3 text-xs font-semibold text-studio-ink"
+            class="studio-focus-ring inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3.5 text-xs font-semibold text-studio-ink"
           >
             <Wand2 class="h-4 w-4 text-accent-amber" aria-hidden="true" />
             <span>{copy.openAutoEqBtn}</span>
           </button>
         {/if}
-        {#if onOpenApo}
+        {#if props.onOpenApo}
           <button
             type="button"
             onclick={() => {
               toolsSheetOpen = false;
-              onOpenApo();
+              props.onOpenApo?.();
             }}
-            class="studio-focus-ring inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-studio-border bg-studio-surface px-3 text-xs font-semibold text-studio-ink"
+            class="studio-focus-ring inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3.5 text-xs font-semibold text-studio-ink"
           >
             <FileUp class="h-4 w-4 text-accent-cyan" aria-hidden="true" />
             <span>{copy.openApoBtn}</span>
           </button>
         {/if}
-        {#if onOpenPublish}
+        {#if props.onOpenPublish}
           <button
             type="button"
             onclick={() => {
               toolsSheetOpen = false;
-              onOpenPublish();
+              props.onOpenPublish?.();
             }}
-            class="studio-focus-ring inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-studio-border bg-studio-surface px-3 text-xs font-semibold text-studio-ink"
+            class="studio-focus-ring inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3.5 text-xs font-semibold text-studio-ink"
           >
             <Sparkles class="h-4 w-4 text-accent-rose" aria-hidden="true" />
             <span>{copy.openPublishBtn}</span>

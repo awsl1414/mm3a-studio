@@ -13,7 +13,7 @@ use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use mm3a_ai::{
@@ -357,8 +357,10 @@ impl LayeredAiSecretStore {
 pub struct AiRuntimeState {
     orchestrator: AiOrchestrator,
     storage: Arc<StorageEngine>,
-    secret_store: LayeredAiSecretStore,
-    io_lock: Mutex<()>,
+    secret_store: Arc<LayeredAiSecretStore>,
+    io_lock: Arc<Mutex<()>>,
+    load_lock: tokio::sync::Mutex<()>,
+    loaded: AtomicBool,
 }
 
 impl fmt::Debug for AiRuntimeState {
@@ -366,6 +368,7 @@ impl fmt::Debug for AiRuntimeState {
         f.debug_struct("AiRuntimeState")
             .field("orchestrator", &self.orchestrator)
             .field("secret_store", &self.secret_store)
+            .field("loaded", &self.loaded.load(Ordering::Acquire))
             .finish_non_exhaustive()
     }
 }
@@ -377,13 +380,14 @@ impl AiRuntimeState {
         Self::new_with_keyring(storage, Arc::new(UnavailableKeyringBackend), secrets_path)
     }
 
-    /// 以可注入系统钥匙串 + 受限回退文件创建运行时状态（桌面宿主生产入口与 Mock 钥匙串单测入口）。
+    /// 以可注入系统钥匙串 + 受限回退文件创建运行时状态（立即同步载入，供测试与需要即时就绪的场景使用）。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn new_with_keyring(
         storage: Arc<StorageEngine>,
         keyring: Arc<dyn KeyringBackend>,
         fallback_secrets_path: Option<PathBuf>,
     ) -> Self {
-        let secret_store = LayeredAiSecretStore::new(keyring, fallback_secrets_path);
+        let secret_store = Arc::new(LayeredAiSecretStore::new(keyring, fallback_secrets_path));
         let initial_cfg = load_split_config(&storage, &secret_store).unwrap_or_else(|err| {
             eprintln!("读取 AI 配置失败，回退至默认离线规则引擎：{err}");
             AiConfig::default()
@@ -393,7 +397,26 @@ impl AiRuntimeState {
             orchestrator: AiOrchestrator::new(initial_cfg),
             storage,
             secret_store,
-            io_lock: Mutex::new(()),
+            io_lock: Arc::new(Mutex::new(())),
+            load_lock: tokio::sync::Mutex::new(()),
+            loaded: AtomicBool::new(true),
+        }
+    }
+
+    /// 懒加载构造入口：冷启动期间不触碰 SQLite 与 OS Keychain，由后台延迟预热或首次异步访问时按需加载。
+    pub fn new_lazy_with_keyring(
+        storage: Arc<StorageEngine>,
+        keyring: Arc<dyn KeyringBackend>,
+        fallback_secrets_path: Option<PathBuf>,
+    ) -> Self {
+        let secret_store = Arc::new(LayeredAiSecretStore::new(keyring, fallback_secrets_path));
+        Self {
+            orchestrator: AiOrchestrator::new(AiConfig::default()),
+            storage,
+            secret_store,
+            io_lock: Arc::new(Mutex::new(())),
+            load_lock: tokio::sync::Mutex::new(()),
+            loaded: AtomicBool::new(false),
         }
     }
 
@@ -402,61 +425,205 @@ impl AiRuntimeState {
         status
     }
 
+    /// 确保 L2 SQLite 与 L4 密钥库已完成异步载入（`spawn_blocking` 卸载，绝不阻塞主线程或 Tokio worker）。
+    pub async fn ensure_loaded_async(&self) {
+        if self.loaded.load(Ordering::Acquire) {
+            return;
+        }
+        let _guard = self.load_lock.lock().await;
+        if self.loaded.load(Ordering::Acquire) {
+            return;
+        }
+        let storage = Arc::clone(&self.storage);
+        let secret_store = Arc::clone(&self.secret_store);
+        let io_lock = Arc::clone(&self.io_lock);
+        let loaded = tokio::task::spawn_blocking(move || {
+            let _io_guard = io_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            load_split_config(&storage, &secret_store)
+        })
+        .await;
+        match loaded {
+            Ok(Ok(cfg)) => {
+                if let Err(err) = self.orchestrator.update_config(cfg) {
+                    eprintln!("更新 AI 运行时配置失败，保持默认离线规则引擎：{err}");
+                }
+            }
+            Ok(Err(err)) => {
+                eprintln!("异步读取 AI 配置失败，保持默认离线规则引擎：{err}");
+            }
+            Err(err) => {
+                eprintln!("异步载入 AI 配置任务异常：{err}");
+            }
+        }
+        self.loaded.store(true, Ordering::Release);
+    }
+
+    /// 供冷启动延迟后台任务预热 OS Keychain 与 L2 AI 配置，避免首帧等待系统钥匙串响应。
+    pub async fn warm_up_async(&self) {
+        self.ensure_loaded_async().await;
+    }
+
     pub fn status(&self) -> AiStatusDto {
         self.decorate_status(self.orchestrator.status())
     }
 
-    /// 整库备份导入后重新从 L2 SQLite 刷新非敏感配置，同时保留 L4 本地密钥映射。
-    pub fn reload_from_storage(&self) -> Result<AiStatusDto, CommandError> {
-        let _guard = self
-            .io_lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let loaded = load_split_config(&self.storage, &self.secret_store)
-            .map_err(|msg| CommandError::internal(format!("重新加载 AI 配置失败：{msg}")))?;
+    pub async fn status_async(&self) -> AiStatusDto {
+        self.ensure_loaded_async().await;
+        self.status()
+    }
+
+    /// 整库备份导入后重新从 L2 SQLite 刷新非敏感配置，同时保留 L4 本地密钥映射（异步卸载阻塞 I/O）。
+    pub async fn reload_from_storage_async(&self) -> Result<AiStatusDto, CommandError> {
+        let storage = Arc::clone(&self.storage);
+        let secret_store = Arc::clone(&self.secret_store);
+        let io_lock = Arc::clone(&self.io_lock);
+        let loaded = tokio::task::spawn_blocking(move || {
+            let _guard = io_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            load_split_config(&storage, &secret_store)
+        })
+        .await
+        .map_err(|err| CommandError::internal(format!("异步重载 AI 配置任务异常：{err}")))?
+        .map_err(|msg| CommandError::internal(format!("重新加载 AI 配置失败：{msg}")))?;
         let status = self
             .orchestrator
             .update_config(loaded)
             .map_err(ai_error_to_command_error)?;
+        self.loaded.store(true, Ordering::Release);
         Ok(self.decorate_status(status))
     }
 
+    pub async fn save_config_async(
+        &self,
+        req: SaveAiConfigRequest,
+    ) -> Result<AiStatusDto, CommandError> {
+        self.ensure_loaded_async().await;
+        let status = self
+            .orchestrator
+            .save_hub_settings(req)
+            .map_err(ai_error_to_command_error)?;
+        self.persist_current_async().await?;
+        Ok(self.decorate_status(status))
+    }
+
+    pub async fn upsert_profile_async(
+        &self,
+        req: UpsertAiProfileRequest,
+    ) -> Result<AiStatusDto, CommandError> {
+        self.ensure_loaded_async().await;
+        let status = self
+            .orchestrator
+            .upsert_profile(req)
+            .map_err(ai_error_to_command_error)?;
+        self.persist_current_async().await?;
+        Ok(self.decorate_status(status))
+    }
+
+    pub async fn delete_profile_async(
+        &self,
+        profile_id: &str,
+    ) -> Result<AiStatusDto, CommandError> {
+        self.ensure_loaded_async().await;
+        let status = self
+            .orchestrator
+            .delete_profile(profile_id)
+            .map_err(ai_error_to_command_error)?;
+        self.persist_current_async().await?;
+        Ok(self.decorate_status(status))
+    }
+
+    pub async fn duplicate_profile_async(
+        &self,
+        profile_id: &str,
+    ) -> Result<AiStatusDto, CommandError> {
+        self.ensure_loaded_async().await;
+        let status = self
+            .orchestrator
+            .duplicate_profile(profile_id)
+            .map_err(ai_error_to_command_error)?;
+        self.persist_current_async().await?;
+        Ok(self.decorate_status(status))
+    }
+
+    pub async fn activate_profile_async(
+        &self,
+        profile_id: Option<&str>,
+        model: Option<&str>,
+    ) -> Result<AiStatusDto, CommandError> {
+        self.ensure_loaded_async().await;
+        let status = self
+            .orchestrator
+            .activate_profile(profile_id, model)
+            .map_err(ai_error_to_command_error)?;
+        self.persist_current_async().await?;
+        Ok(self.decorate_status(status))
+    }
+
+    pub async fn export_profiles_json_async(&self) -> Result<String, CommandError> {
+        self.ensure_loaded_async().await;
+        self.orchestrator
+            .export_profiles_json()
+            .map_err(ai_error_to_command_error)
+    }
+
+    pub async fn import_profiles_json_async(
+        &self,
+        json_text: &str,
+    ) -> Result<AiImportProfilesResult, CommandError> {
+        self.ensure_loaded_async().await;
+        let mut result = self
+            .orchestrator
+            .import_profiles_json(json_text)
+            .map_err(ai_error_to_command_error)?;
+        self.persist_current_async().await?;
+        result.status = self.decorate_status(result.status);
+        Ok(result)
+    }
+
+    #[cfg(test)]
     pub fn save_config(&self, req: SaveAiConfigRequest) -> Result<AiStatusDto, CommandError> {
         let status = self
             .orchestrator
             .save_hub_settings(req)
             .map_err(ai_error_to_command_error)?;
-        self.persist_current()?;
+        self.persist_current_blocking()?;
         Ok(self.decorate_status(status))
     }
 
+    #[cfg(test)]
     pub fn upsert_profile(&self, req: UpsertAiProfileRequest) -> Result<AiStatusDto, CommandError> {
         let status = self
             .orchestrator
             .upsert_profile(req)
             .map_err(ai_error_to_command_error)?;
-        self.persist_current()?;
+        self.persist_current_blocking()?;
         Ok(self.decorate_status(status))
     }
 
+    #[cfg(test)]
     pub fn delete_profile(&self, profile_id: &str) -> Result<AiStatusDto, CommandError> {
         let status = self
             .orchestrator
             .delete_profile(profile_id)
             .map_err(ai_error_to_command_error)?;
-        self.persist_current()?;
+        self.persist_current_blocking()?;
         Ok(self.decorate_status(status))
     }
 
+    #[cfg(test)]
     pub fn duplicate_profile(&self, profile_id: &str) -> Result<AiStatusDto, CommandError> {
         let status = self
             .orchestrator
             .duplicate_profile(profile_id)
             .map_err(ai_error_to_command_error)?;
-        self.persist_current()?;
+        self.persist_current_blocking()?;
         Ok(self.decorate_status(status))
     }
 
+    #[cfg(test)]
     pub fn activate_profile(
         &self,
         profile_id: Option<&str>,
@@ -466,16 +633,18 @@ impl AiRuntimeState {
             .orchestrator
             .activate_profile(profile_id, model)
             .map_err(ai_error_to_command_error)?;
-        self.persist_current()?;
+        self.persist_current_blocking()?;
         Ok(self.decorate_status(status))
     }
 
+    #[cfg(test)]
     pub fn export_profiles_json(&self) -> Result<String, CommandError> {
         self.orchestrator
             .export_profiles_json()
             .map_err(ai_error_to_command_error)
     }
 
+    #[cfg(test)]
     pub fn import_profiles_json(
         &self,
         json_text: &str,
@@ -484,7 +653,7 @@ impl AiRuntimeState {
             .orchestrator
             .import_profiles_json(json_text)
             .map_err(ai_error_to_command_error)?;
-        self.persist_current()?;
+        self.persist_current_blocking()?;
         result.status = self.decorate_status(result.status);
         Ok(result)
     }
@@ -493,16 +662,17 @@ impl AiRuntimeState {
         &self,
         req: Option<&TestAiConnectionRequest>,
     ) -> Result<(AiConnectionTestResult, Option<AiStatusDto>), CommandError> {
+        self.ensure_loaded_async().await;
         match self.orchestrator.test_connection_with(req).await {
             Ok((res, updated_status)) => {
                 if updated_status.is_some() {
-                    self.persist_current()?;
+                    self.persist_current_async().await?;
                 }
                 Ok((res, updated_status.map(|s| self.decorate_status(s))))
             }
             Err(err) => {
                 if req.and_then(|r| r.draft.as_ref()).is_none() {
-                    let _ = self.persist_current();
+                    let _ = self.persist_current_async().await;
                 }
                 Err(ai_error_to_command_error(err))
             }
@@ -513,6 +683,7 @@ impl AiRuntimeState {
         &self,
         req: &FetchAiModelsRequest,
     ) -> Result<AiModelDiscoveryResult, CommandError> {
+        self.ensure_loaded_async().await;
         self.orchestrator
             .fetch_provider_models(req)
             .await
@@ -523,6 +694,7 @@ impl AiRuntimeState {
         &self,
         req: &AiMascotRequest,
     ) -> Result<AiMascotReply, CommandError> {
+        self.ensure_loaded_async().await;
         self.orchestrator
             .mascot_interact(req)
             .await
@@ -530,6 +702,7 @@ impl AiRuntimeState {
     }
 
     pub async fn suggest_peq(&self, req: &AiPeqRequest) -> Result<AiPeqSuggestion, CommandError> {
+        self.ensure_loaded_async().await;
         self.orchestrator
             .suggest_peq(req)
             .await
@@ -540,30 +713,51 @@ impl AiRuntimeState {
         &self,
         req: &AiDiagnosticRequest,
     ) -> Result<AiDiagnosticAdvice, CommandError> {
+        self.ensure_loaded_async().await;
         self.orchestrator
             .diagnose_issue(req)
             .await
             .map_err(ai_error_to_command_error)
     }
 
-    fn persist_current(&self) -> Result<(), CommandError> {
+    async fn persist_current_async(&self) -> Result<(), CommandError> {
         let cfg = self.orchestrator.config();
-        let _guard = self
-            .io_lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-        // 1. L2 SQLite：仅写入严格脱敏的非敏感元数据，绝不接触明文 API Key。
-        let providers_payload = PersistedAiProvidersConfig::from_config(&cfg);
-        let value = serde_json::to_value(&providers_payload)
-            .map_err(|err| CommandError::internal(format!("序列化 AI 配置失败：{err}")))?;
-        self.storage
-            .set_kv(AI_PROVIDERS_KV_KEY, KvNamespace::Ai, &value, now_unix_ms())?;
-
-        // 2. L4 纵深隔离密钥存储：优先系统钥匙串，不可用时回退至 `config_dir/ai-secrets.json`（0o600）。
-        self.secret_store.save(&cfg)?;
-        Ok(())
+        let storage = Arc::clone(&self.storage);
+        let secret_store = Arc::clone(&self.secret_store);
+        let io_lock = Arc::clone(&self.io_lock);
+        tokio::task::spawn_blocking(move || {
+            persist_config_blocking(&cfg, &storage, &secret_store, &io_lock)
+        })
+        .await
+        .map_err(|err| CommandError::internal(format!("异步持久化 AI 配置任务异常：{err}")))?
     }
+
+    #[cfg(test)]
+    fn persist_current_blocking(&self) -> Result<(), CommandError> {
+        let cfg = self.orchestrator.config();
+        persist_config_blocking(&cfg, &self.storage, &self.secret_store, &self.io_lock)
+    }
+}
+
+fn persist_config_blocking(
+    cfg: &AiConfig,
+    storage: &StorageEngine,
+    secret_store: &LayeredAiSecretStore,
+    io_lock: &Mutex<()>,
+) -> Result<(), CommandError> {
+    let _guard = io_lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+    // 1. L2 SQLite：仅写入严格脱敏的非敏感元数据，绝不接触明文 API Key。
+    let providers_payload = PersistedAiProvidersConfig::from_config(cfg);
+    let value = serde_json::to_value(&providers_payload)
+        .map_err(|err| CommandError::internal(format!("序列化 AI 配置失败：{err}")))?;
+    storage.set_kv(AI_PROVIDERS_KV_KEY, KvNamespace::Ai, &value, now_unix_ms())?;
+
+    // 2. L4 纵深隔离密钥存储：优先系统钥匙串，不可用时回退至 `config_dir/ai-secrets.json`（0o600）。
+    secret_store.save(cfg)?;
+    Ok(())
 }
 
 /// 将 `mm3a_ai::AiError` 映射为前端可识别的结构化 `CommandError`（绝不暴露明文 API Key）。

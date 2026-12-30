@@ -628,6 +628,7 @@ async function run() {
 
     for (const locale of LOCALES) {
       await clickSelector(cdp, 'button[data-nav-id="settings"]');
+      await clickSelector(cdp, '[data-testid="settings-subnav"] button[data-segment-id="general"]');
       await clickSelector(cdp, `button[data-locale-id="${locale}"]`);
       const activeLang = await cdp.evaluate('document.documentElement.lang');
       if (activeLang !== locale) {
@@ -660,10 +661,14 @@ async function run() {
         if (geom.pillLabelTruncated) {
           failures.push(`[1220×780 ${locale}/${pageId}] 顶栏状态胶囊文案发生截断`);
         }
-        const expectedHidden = pageId === 'firmware' ? '1' : '0';
-        if (geom.pillChevronHidden !== expectedHidden) {
+        if (geom.sidebarWidth !== 224) {
           failures.push(
-            `[1220×780 ${locale}/${pageId}] 顶栏状态胶囊指示槽显隐状态异常: 期望 data-hidden="${expectedHidden}"，实际 "${geom.pillChevronHidden}"`,
+            `[1220×780 ${locale}/${pageId}] 侧栏宽度非 224px: 实际 ${geom.sidebarWidth}px`,
+          );
+        }
+        if (geom.headerHeight !== 52) {
+          failures.push(
+            `[1220×780 ${locale}/${pageId}] 顶栏高度非 52px: 实际 ${geom.headerHeight}px`,
           );
         }
 
@@ -714,10 +719,11 @@ async function run() {
       }
     }
 
-    // 校验跨固件轨道切换（含最长文案 v2-debug）及 console ↔ firmware 点击切换时胶囊 x/y/w/h Δ = 0 px
+    // 校验跨固件轨道切换及 ConnectionPill 详情弹窗跳转固件页时胶囊 x/y/w/h Δ = 0 px
     const pillRectKeys = ['pillX', 'pillY', 'pillWidth', 'pillHeight'];
     for (const locale of LOCALES) {
       await clickSelector(cdp, 'button[data-nav-id="settings"]');
+      await clickSelector(cdp, '[data-testid="settings-subnav"] button[data-segment-id="general"]');
       await clickSelector(cdp, `button[data-locale-id="${locale}"]`);
       await clickSelector(cdp, 'button[data-nav-id="console"]');
       const previewTrackCount = await cdp.evaluate(
@@ -749,30 +755,45 @@ async function run() {
         await waitFrames(cdp, 3);
       }
       await clickSelector(cdp, '[data-testid="topbar-firmware-pill"]');
+      await waitForSelector(cdp, '[data-testid="connection-detail-popover"]', 3_000);
+      await clickSelector(cdp, '[data-testid="connection-popover-firmware-btn"]');
       const afterPillClickGeom = await measureMainPageGeometry(cdp);
       for (const key of pillRectKeys) {
         if (afterPillClickGeom[key] !== baseline[key]) {
           failures.push(
-            `[1220×780 ${locale}/pill-click->firmware] 点击顶栏胶囊进入固件页后 ${key} 偏移: ${baseline[key]} -> ${afterPillClickGeom[key]}`,
+            `[1220×780 ${locale}/pill-click->firmware] 通过连接胶囊进入固件页后 ${key} 偏移: ${baseline[key]} -> ${afterPillClickGeom[key]}`,
           );
         }
       }
     }
 
-    // Settings 主题切换（sakura-sky）+ 自定义主题实时预览（--color-studio-bg）校验
+    // Settings 正交外观模式（light）+ 主题切换（sakura-sky）+ 自定义主题弹窗实时预览（--color-studio-bg）校验
     await clickSelector(cdp, 'button[data-nav-id="settings"]');
+    await clickSelector(
+      cdp,
+      '[data-testid="settings-subnav"] button[data-segment-id="appearance"]',
+    );
+    await clickSelector(
+      cdp,
+      '[data-testid="appearance-mode-segment"] button[data-segment-id="light"]',
+    );
     await clickSelector(cdp, 'button[data-theme-card-id="sakura-sky"]');
     const sakuraCheck = await cdp.evaluate(`(() => {
       const style = getComputedStyle(document.documentElement);
       return {
         theme: document.documentElement.dataset.theme,
+        scheme: document.documentElement.dataset.scheme,
         bg: style.getPropertyValue('--color-studio-bg').trim().toLowerCase(),
       };
     })()`);
     const sakuraGeom = await measureMainPageGeometry(cdp);
-    if (sakuraCheck.theme !== 'sakura-sky' || sakuraCheck.bg !== '#f5f7fd') {
+    if (
+      sakuraCheck.theme !== 'sakura-sky' ||
+      sakuraCheck.scheme !== 'light' ||
+      sakuraCheck.bg !== '#f2f2f7'
+    ) {
       failures.push(
-        `[Settings 亮色主题校验失败] 期望 sakura-sky/#f5f7fd，实际 ${JSON.stringify(sakuraCheck)}`,
+        `[Settings 亮色主题校验失败] 期望 sakura-sky/light/#f2f2f7，实际 ${JSON.stringify(sakuraCheck)}`,
       );
     }
     if (
@@ -824,9 +845,24 @@ async function run() {
       }
     }
 
-    // 恢复默认暗色主题与中文，进入最小视口测试
+    // 关闭主题编辑器弹窗并恢复默认暗色主题与中文，进入最小视口测试
+    await cdp.evaluate(`(() => {
+      const modal = document.querySelector('[data-ui-primitive="app-modal"]');
+      const closeBtn = modal?.querySelector('button[aria-label]');
+      closeBtn?.click();
+    })()`);
+    await waitFrames(cdp, 3);
+    await clickSelector(
+      cdp,
+      '[data-testid="appearance-mode-segment"] button[data-segment-id="dark"]',
+    );
     await clickSelector(cdp, 'button[data-theme-card-id="starlight-monitor"]');
+    await clickSelector(cdp, '[data-testid="settings-subnav"] button[data-segment-id="general"]');
     await clickSelector(cdp, 'button[data-locale-id="zh-CN"]');
+    await clickSelector(
+      cdp,
+      '[data-testid="settings-subnav"] button[data-segment-id="appearance"]',
+    );
 
     // =========================================================================
     // 检查 2：920×620 最小窗口视口（全 7 页零横向溢出 + 顶栏单行胶囊 Δ = 0 px）
@@ -999,7 +1035,7 @@ async function run() {
           [
             'Sakura Sky (light)',
             `theme=${sakuraCheck.theme}, --color-studio-bg=${sakuraCheck.bg}`,
-            sakuraCheck.theme === 'sakura-sky' && sakuraCheck.bg === '#f5f7fd' ? 'PASS' : 'FAIL',
+            sakuraCheck.theme === 'sakura-sky' && sakuraCheck.bg === '#f2f2f7' ? 'PASS' : 'FAIL',
           ],
           [
             'Custom Theme Live Preview',

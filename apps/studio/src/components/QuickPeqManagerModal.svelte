@@ -206,9 +206,9 @@ function jumpToCommunityFavorites(): void {
     <Waves class="h-5 w-5 text-accent-cyan" />
   {/snippet}
 
-  <div class="max-h-[68vh] space-y-4 overflow-y-auto pr-1">
+  <div class="max-h-[68vh] space-y-4 overflow-x-hidden overflow-y-auto pr-1">
     <!-- 添加来源切换 -->
-    <div class="space-y-3 rounded-xl border border-studio-border-soft bg-studio-bg/75 p-3">
+    <div class="space-y-3 rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border-soft)] bg-studio-bg/75 p-3">
       <LiquidGlassSegment
         items={SOURCE_TABS}
         value={activeTab}
@@ -217,8 +217,8 @@ function jumpToCommunityFavorites(): void {
         ariaLabel={m.console.quickPeq.modalTitle}
         slotName="quick-peq-source-tabs"
         accent="cyan"
-        trackClass="w-full rounded-xl p-0.5"
-        itemClass="flex items-center justify-center rounded-lg px-2 py-1.5 text-xs font-medium"
+        trackClass="w-full rounded-full p-0.5 [--lg-seg-track-radius:9999px] [--lg-seg-thumb-radius:9999px]"
+        itemClass="flex items-center justify-center rounded-full px-2 py-1.5 text-xs font-medium"
         onChange={(next) => {
           activeTab = next;
           formError = null;
@@ -253,13 +253,13 @@ function jumpToCommunityFavorites(): void {
               placeholder={m.console.quickPeq.namePlaceholder}
               aria-label={m.console.quickPeq.namePlaceholder}
               data-testid="quick-peq-name-input"
-              class="studio-focus-ring min-w-[180px] flex-1 rounded-xl border border-studio-border bg-studio-surface px-3 py-2 text-xs text-studio-ink placeholder:text-studio-subtle focus:border-accent-cyan/60 focus:outline-none"
+              class="studio-focus-ring min-w-[180px] flex-1 rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border)] bg-studio-surface px-3 py-2 text-xs text-studio-ink placeholder:text-studio-subtle focus:border-accent-cyan/60 focus:outline-none"
             />
             <button
               type="submit"
               disabled={!quickPeqStore.canAddMore}
               data-testid="quick-peq-save-draft-btn"
-              class="studio-btn-primary studio-focus-ring studio-disabled-surface inline-flex items-center gap-1.5 rounded-xl bg-accent-amber px-3.5 py-2 text-xs font-semibold text-studio-on-accent"
+              class="studio-btn-primary studio-focus-ring studio-disabled-surface inline-flex items-center gap-1.5 rounded-full bg-accent-amber px-4 py-2 text-xs font-semibold text-studio-on-accent"
             >
               <Plus class="h-3.5 w-3.5" />
               <span>{m.console.quickPeq.saveCurrentButton}</span>
@@ -267,10 +267,10 @@ function jumpToCommunityFavorites(): void {
           </div>
         </form>
       {:else if activeTab === 'curated'}
-        <div class="max-h-48 space-y-1.5 overflow-y-auto pr-1">
+        <div class="max-h-48 space-y-1.5 overflow-x-hidden overflow-y-auto pr-1">
           {#each curatedRows as { preset, pinned, displayName } (preset.id)}
             <div
-              class="flex items-center justify-between gap-2 rounded-xl border border-studio-border-soft bg-studio-surface/85 px-3 py-2"
+              class="flex items-center justify-between gap-2 rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border-soft)] bg-studio-surface/85 px-3 py-2"
             >
               <div class="min-w-0 flex-1">
                 <div class="flex items-center gap-1.5">
@@ -290,10 +290,10 @@ function jumpToCommunityFavorites(): void {
                 type="button"
                 disabled={!pinned && !quickPeqStore.canAddMore}
                 onclick={() => handleToggleCurated(preset)}
-                class={`studio-focus-ring studio-disabled-surface inline-flex shrink-0 items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                class={`studio-focus-ring studio-disabled-surface inline-flex shrink-0 items-center gap-1 rounded-full border px-3 py-1 text-[11px] font-medium transition-colors ${
                   pinned
                     ? 'border-accent-cyan/50 bg-accent-cyan/14 text-accent-cyan hover:bg-accent-cyan/22'
-                    : 'border-studio-border bg-studio-bg text-studio-ink hover:border-accent-amber/50 hover:text-accent-amber'
+                    : 'border-[var(--studio-card-border)] bg-studio-bg text-studio-ink hover:border-accent-amber/50 hover:text-accent-amber'
                 }`}
               >
                 {#if pinned}
@@ -309,31 +309,37 @@ function jumpToCommunityFavorites(): void {
         </div>
       {:else}
         {#if favoritePresets.length === 0}
-          <div class="space-y-2.5 rounded-xl border border-dashed border-studio-border px-3 py-4 text-center">
+          <div class="space-y-2.5 rounded-[var(--studio-radius-inner)] border border-dashed border-[var(--studio-card-border)] px-3 py-4 text-center">
             <p class="text-xs text-studio-muted">{m.console.quickPeq.favoritesEmptyHint}</p>
             <button
               type="button"
               onclick={jumpToCommunityFavorites}
-              class="studio-btn-secondary studio-focus-ring inline-flex items-center gap-1.5 rounded-xl border border-studio-border bg-studio-surface px-3 py-1.5 text-xs font-medium text-studio-ink hover:bg-studio-elevated"
+              class="studio-btn-secondary studio-focus-ring inline-flex items-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3.5 py-1.5 text-xs font-medium text-studio-ink hover:bg-studio-elevated"
             >
               <Star class="h-3.5 w-3.5 text-accent-amber" />
               <span>{m.console.quickPeq.goToCommunityFavorites}</span>
             </button>
           </div>
         {:else}
-          <div class="max-h-48 space-y-1.5 overflow-y-auto pr-1">
+          <div class="max-h-48 space-y-1.5 overflow-x-hidden overflow-y-auto pr-1">
             {#each favoriteRows as { preset, pinned, activeBandCount } (preset.id)}
               <div
-                class="flex items-center justify-between gap-2 rounded-xl border border-studio-border-soft bg-studio-surface/85 px-3 py-2"
+                class="flex items-center justify-between gap-2 rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border-soft)] bg-studio-surface/85 px-3 py-2"
               >
                 <div class="min-w-0 flex-1">
-                  <div class="flex items-center gap-1.5">
-                    <Star class="h-3 w-3 shrink-0 text-accent-amber" fill="currentColor" />
-                    <span class="truncate text-xs font-medium text-studio-ink" title={preset.title}>
+                  <div class="flex items-start gap-1.5">
+                    <Star class="mt-0.5 h-3 w-3 shrink-0 text-accent-amber" fill="currentColor" />
+                    <span
+                      class="line-clamp-2 break-words text-xs font-medium leading-snug text-studio-ink"
+                      title={preset.title}
+                    >
                       {preset.title}
                     </span>
                   </div>
-                  <p class="mt-0.5 truncate text-[10.5px] text-studio-subtle">
+                  <p
+                    class="mt-0.5 truncate text-[10.5px] text-studio-subtle"
+                    title={preset.author}
+                  >
                     {preset.author} · {m.console.quickPeq.bandSummary(
                       activeBandCount,
                       preset.preGainDb.toFixed(1),
@@ -344,10 +350,10 @@ function jumpToCommunityFavorites(): void {
                   type="button"
                   disabled={!pinned && !quickPeqStore.canAddMore}
                   onclick={() => handleToggleFavorite(preset)}
-                  class={`studio-focus-ring studio-disabled-surface inline-flex shrink-0 items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                  class={`studio-focus-ring studio-disabled-surface inline-flex shrink-0 items-center gap-1 rounded-full border px-3 py-1 text-[11px] font-medium transition-colors ${
                     pinned
                       ? 'border-accent-cyan/50 bg-accent-cyan/14 text-accent-cyan hover:bg-accent-cyan/22'
-                      : 'border-studio-border bg-studio-bg text-studio-ink hover:border-accent-amber/50 hover:text-accent-amber'
+                      : 'border-[var(--studio-card-border)] bg-studio-bg text-studio-ink hover:border-accent-amber/50 hover:text-accent-amber'
                   }`}
                 >
                   {#if pinned}
@@ -367,7 +373,7 @@ function jumpToCommunityFavorites(): void {
       {#if formError}
         <div
           role="alert"
-          class="flex items-center gap-1.5 rounded-lg border border-accent-rose/45 bg-accent-rose/10 px-2.5 py-1.5 text-[11px] text-accent-rose"
+          class="flex items-center gap-1.5 rounded-[var(--studio-radius-control)] border border-accent-rose/45 bg-accent-rose/10 px-2.5 py-1.5 text-[11px] text-accent-rose"
         >
           <AlertCircle class="h-3.5 w-3.5 shrink-0" />
           <span>{formError}</span>
@@ -384,7 +390,7 @@ function jumpToCommunityFavorites(): void {
       </div>
 
       {#if quickPeqStore.profiles.length === 0}
-        <div class="rounded-xl border border-dashed border-studio-border-soft bg-studio-bg/50 px-3 py-5 text-center text-xs text-studio-muted">
+        <div class="rounded-[var(--studio-radius-inner)] border border-dashed border-[var(--studio-card-border-soft)] bg-studio-bg/50 px-3 py-5 text-center text-xs text-studio-muted">
           {m.console.quickPeq.savedListEmpty}
         </div>
       {:else}
@@ -392,7 +398,7 @@ function jumpToCommunityFavorites(): void {
           {#each quickPeqStore.profiles as profile, idx (profile.id)}
             <div
               data-testid="quick-peq-saved-row"
-              class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-studio-border bg-studio-surface/90 px-3 py-2"
+              class="flex flex-wrap items-center justify-between gap-2 rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border)] bg-studio-surface/90 px-3 py-2"
             >
               {#if editingId === profile.id}
                 <form
@@ -407,12 +413,12 @@ function jumpToCommunityFavorites(): void {
                     maxlength={QUICK_PEQ_NAME_MAX_LEN}
                     bind:value={editingName}
                     aria-label={m.console.quickPeq.renameAria}
-                    class="studio-focus-ring min-w-0 flex-1 rounded-lg border border-accent-cyan/60 bg-studio-bg px-2.5 py-1 text-xs text-studio-ink focus:outline-none"
+                    class="studio-focus-ring min-w-0 flex-1 rounded-[var(--studio-radius-control)] border border-accent-cyan/60 bg-studio-bg px-2.5 py-1 text-xs text-studio-ink focus:outline-none"
                   />
                   <button
                     type="submit"
                     aria-label={m.console.quickPeq.renameConfirmAria}
-                    class="studio-focus-ring rounded-lg border border-accent-cyan/50 bg-accent-cyan/15 p-1 text-accent-cyan hover:bg-accent-cyan/25"
+                    class="studio-focus-ring rounded-full border border-accent-cyan/50 bg-accent-cyan/15 p-1 text-accent-cyan hover:bg-accent-cyan/25"
                   >
                     <Check class="h-3.5 w-3.5" />
                   </button>
@@ -420,19 +426,22 @@ function jumpToCommunityFavorites(): void {
                     type="button"
                     aria-label={m.console.quickPeq.renameCancelAria}
                     onclick={cancelRename}
-                    class="studio-focus-ring rounded-lg border border-studio-border bg-studio-bg p-1 text-studio-muted hover:text-studio-ink"
+                    class="studio-focus-ring rounded-full border border-[var(--studio-card-border)] bg-studio-bg p-1 text-studio-muted hover:text-studio-ink"
                   >
                     <X class="h-3.5 w-3.5" />
                   </button>
                 </form>
               {:else}
                 <div class="min-w-0 flex-1">
-                  <div class="flex items-center gap-1.5">
-                    <span class="truncate text-xs font-semibold text-studio-ink" title={profile.name}>
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <span
+                      class="line-clamp-2 break-words text-xs font-semibold leading-snug text-studio-ink"
+                      title={profile.name}
+                    >
                       {profile.name}
                     </span>
                     <span
-                      class="shrink-0 rounded border border-studio-border-soft bg-studio-bg px-1.5 py-0.5 text-[9.5px] font-medium text-studio-subtle"
+                      class="shrink-0 rounded-full border border-[var(--studio-card-border-soft)] bg-studio-bg px-2 py-0.5 text-[9.5px] font-medium text-studio-subtle"
                     >
                       {m.console.quickPeq.sourceBadges[profile.sourceKind]}
                     </span>
@@ -452,7 +461,7 @@ function jumpToCommunityFavorites(): void {
                       onApplyProfile(profile);
                       onOpenChange(false);
                     }}
-                    class="studio-focus-ring rounded-lg border border-accent-cyan/45 bg-accent-cyan/14 px-2 py-1 text-[11px] font-medium text-accent-cyan transition-colors hover:bg-accent-cyan/24"
+                    class="studio-focus-ring rounded-full border border-accent-cyan/45 bg-accent-cyan/14 px-2.5 py-1 text-[11px] font-medium text-accent-cyan transition-colors hover:bg-accent-cyan/24"
                   >
                     {m.console.quickPeq.applyNowButton}
                   </button>
@@ -463,7 +472,7 @@ function jumpToCommunityFavorites(): void {
                     aria-label={m.console.quickPeq.moveUpAria}
                     title={m.console.quickPeq.moveUpAria}
                     onclick={() => quickPeqStore.moveUp(profile.id)}
-                    class="studio-focus-ring studio-disabled-surface rounded-lg border border-studio-border-soft bg-studio-bg p-1 text-studio-muted transition-colors hover:text-studio-ink"
+                    class="studio-focus-ring studio-disabled-surface rounded-full border border-[var(--studio-card-border-soft)] bg-studio-bg p-1 text-studio-muted transition-colors hover:text-studio-ink"
                   >
                     <ArrowUp class="h-3.5 w-3.5" />
                   </button>
@@ -474,7 +483,7 @@ function jumpToCommunityFavorites(): void {
                     aria-label={m.console.quickPeq.moveDownAria}
                     title={m.console.quickPeq.moveDownAria}
                     onclick={() => quickPeqStore.moveDown(profile.id)}
-                    class="studio-focus-ring studio-disabled-surface rounded-lg border border-studio-border-soft bg-studio-bg p-1 text-studio-muted transition-colors hover:text-studio-ink"
+                    class="studio-focus-ring studio-disabled-surface rounded-full border border-[var(--studio-card-border-soft)] bg-studio-bg p-1 text-studio-muted transition-colors hover:text-studio-ink"
                   >
                     <ArrowDown class="h-3.5 w-3.5" />
                   </button>
@@ -484,7 +493,7 @@ function jumpToCommunityFavorites(): void {
                     aria-label={m.console.quickPeq.renameAria}
                     title={m.console.quickPeq.renameAria}
                     onclick={() => startRename(profile)}
-                    class="studio-focus-ring rounded-lg border border-studio-border-soft bg-studio-bg p-1 text-studio-muted transition-colors hover:text-studio-ink"
+                    class="studio-focus-ring rounded-full border border-[var(--studio-card-border-soft)] bg-studio-bg p-1 text-studio-muted transition-colors hover:text-studio-ink"
                   >
                     <Pencil class="h-3.5 w-3.5" />
                   </button>
@@ -497,7 +506,7 @@ function jumpToCommunityFavorites(): void {
                       onEditInWorkbench(profile);
                       onOpenChange(false);
                     }}
-                    class="studio-focus-ring rounded-lg border border-studio-border-soft bg-studio-bg p-1 text-studio-muted transition-colors hover:border-accent-amber/45 hover:text-accent-amber"
+                    class="studio-focus-ring rounded-full border border-[var(--studio-card-border-soft)] bg-studio-bg p-1 text-studio-muted transition-colors hover:border-accent-amber/45 hover:text-accent-amber"
                   >
                     <SlidersHorizontal class="h-3.5 w-3.5" />
                   </button>
@@ -507,7 +516,7 @@ function jumpToCommunityFavorites(): void {
                     aria-label={m.console.quickPeq.deleteAria}
                     title={m.console.quickPeq.deleteAria}
                     onclick={() => quickPeqStore.remove(profile.id)}
-                    class="studio-focus-ring rounded-lg border border-studio-border-soft bg-studio-bg p-1 text-studio-subtle transition-colors hover:border-accent-rose/45 hover:bg-accent-rose/12 hover:text-accent-rose"
+                    class="studio-focus-ring rounded-full border border-[var(--studio-card-border-soft)] bg-studio-bg p-1 text-studio-subtle transition-colors hover:border-accent-rose/45 hover:bg-accent-rose/12 hover:text-accent-rose"
                   >
                     <Trash2 class="h-3.5 w-3.5" />
                   </button>
@@ -521,7 +530,7 @@ function jumpToCommunityFavorites(): void {
       {#if editError}
         <div
           role="alert"
-          class="flex items-center gap-1.5 rounded-lg border border-accent-rose/45 bg-accent-rose/10 px-2.5 py-1.5 text-[11px] text-accent-rose"
+          class="flex items-center gap-1.5 rounded-[var(--studio-radius-control)] border border-accent-rose/45 bg-accent-rose/10 px-2.5 py-1.5 text-[11px] text-accent-rose"
         >
           <AlertCircle class="h-3.5 w-3.5 shrink-0" />
           <span>{editError}</span>
@@ -534,7 +543,7 @@ function jumpToCommunityFavorites(): void {
     <button
       type="button"
       onclick={() => onOpenChange(false)}
-      class="studio-btn-secondary studio-focus-ring rounded-xl border border-studio-border bg-studio-surface px-4 py-1.5 text-xs font-medium text-studio-ink hover:bg-studio-elevated"
+      class="studio-btn-secondary studio-focus-ring rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-4 py-1.5 text-xs font-medium text-studio-ink hover:bg-studio-elevated"
     >
       {m.console.quickPeq.closeButton}
     </button>

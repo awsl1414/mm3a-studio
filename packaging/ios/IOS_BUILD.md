@@ -22,7 +22,7 @@ rustup target add aarch64-apple-ios aarch64-apple-ios-sim
 # 1) 核查 Xcode / Rust iOS 目标 / 已连接设备（xcrun devicectl）
 scripts/ios-personal-dev.sh --check-only
 
-# 2) 初始化 Tauri 2 iOS 工程、安全合并 Info.mm3a-overlay.plist，并打开 Xcode 选择 Personal Team
+# 2) 初始化 Tauri 2 iOS 工程、安全合并 apps/studio/src-tauri/Info.ios.plist，并打开 Xcode 选择 Personal Team
 scripts/ios-personal-dev.sh --init --bundle-id com.<yourname>.mm3a-studio --open-xcode
 
 # 3) 配置好 Team ID 后直接命令行启动真机调试
@@ -42,11 +42,11 @@ scripts/ios-personal-dev.sh --team-id <PERSONAL_TEAM_ID> --bundle-id com.<yourna
 | 首次真机运行信任 | iOS 16+ 默认拦截开发证书与未开开发者模式      | 开启 **设置 → 隐私与安全性 → 开发者模式**，并在 **通用 → VPN 与设备管理** 信任个人证书 |
 | 后台蓝牙与零 MFi | **完全支持** `bluetooth-central` 纯 BLE       | 不需要付费账号或 MFi，禁止添加 `ExternalAccessory`                                     |
 
-## 3. `Info.plist` 叠加片段核验
+## 3. `Info.plist` 单一真相源核验
 
-`scripts/ios-personal-dev.sh` 会自动将 `packaging/ios/Info.mm3a-overlay.plist` 安全合并至 `apps/studio/src-tauri/gen/ios/**/Info.plist` 并强校验：
+`apps/studio/src-tauri/Info.ios.plist` 为 iOS 权限配置的唯一真相源（由 `tauri.ios.conf.json` 的 `bundle.iOS.infoPlist` 直接引用）；`scripts/ios-personal-dev.sh` 亦直接读取同一文件合并至 `apps/studio/src-tauri/gen/apple/**/Info.plist` 并强校验：
 
-- `NSBluetoothAlwaysUsageDescription`：说明 BLE GATT `1100` / `FF12` 连接用途；
+- `NSBluetoothAlwaysUsageDescription`：面向用户的消费级蓝牙用途说明（用于连接水月雨 MM3A 音响进行调音、状态同步与无线固件升级，不含底层工程术语）；
 - `NSMicrophoneUsageDescription`：仅在用户启动房间校准 / AutoEQ 时请求麦克风；
 - `UIBackgroundModes` 含 `bluetooth-central`：保障 BLE `FF15` OTA 及收到终块 `90 8B FF` 后 **≥ 5 秒保连守卫** 不被切后台中断；
 - **零 MFi 门禁**：若检测到 `UISupportedExternalAccessoryProtocols` 立即报错中止。
@@ -82,11 +82,18 @@ iOS 端完全由 `PlatformCapabilities` + `DeviceCapabilities` 驱动 UI 可用�
 
 已实测验证环境：macOS `27.3.1 (26C91)` + Xcode `27.3 (27C47)` + `iOS 27.3 (24C64)` Simulator Runtime（`iPhoneSimulator27.3.sdk`、`Apple Swift 6.4.4`、`Apple clang 21.0.0`），Tauri 2.13 生成目录为 `apps/studio/src-tauri/gen/apple/`。
 
-### 关键工具链变化（`DeviceHub.app` 取代 `Simulator.app`）
+### 关键工具链变化（`DeviceHub.app`、`devicectl`、`ictool` 与 `exportOptionsPlist`）
 
-1. **`Simulator.app` 已被移除**：Xcode 27.3 不再提供 `/Applications/Xcode.app/Contents/Developer/Applications/Simulator.app`，新模拟器宿主为 **`/Applications/Xcode.app/Contents/Applications/DeviceHub.app`**（`CFBundleIdentifier = com.apple.dt.Devices`，展示名 `DeviceHub`，URL Scheme `devices://`）。
-2. **禁止硬编码 `open -a Simulator`**：全部模拟器控制统一使用 `xcrun simctl`（`boot` / `install` / `launch` / `terminate` / `io booted screenshot` / `ui booted appearance light|dark` / `spawn booted log show`）；如需唤起 GUI 窗口，优先检测 `/Applications/Xcode.app/Contents/Applications/DeviceHub.app`，仅在旧 Xcode 环境下再回退 `Simulator.app`。
-3. **无签名独立模拟器构建命令**（自动使用 `tauri.ios.conf.json` 的 `MM3A_BUILD_TARGET=mobile` 单入口构建，0 字节桌宠/托盘/DevLab）：
+1. **`Simulator.app` 已被移除**：Xcode 27.3 不再提供 `/Applications/Xcode.app/Contents/Developer/Applications/Simulator.app`（`Developer/Applications/` 目录已不存在），新模拟器宿主为 **`/Applications/Xcode.app/Contents/Applications/DeviceHub.app`**（`CFBundleIdentifier = com.apple.dt.Devices`，展示名 `DeviceHub`，URL Scheme `devices://`，可执行入口 `DevicesTrampoline` 无 CLI `--help`）。
+2. **禁止硬编码 `open -a Simulator` 或直接传参调 `DevicesTrampoline`**：全部模拟器与真机控制统一使用 `xcrun simctl`（`boot` / `install` / `launch` / `terminate` / `io booted screenshot` / `ui booted appearance light|dark` / `spawn booted log show`）与 `xcrun devicectl`（`699.4`，支持 `--omit-deprecated-fields-in-json` 与 `--json-output -` 将纯净 JSON 输出至 stdout）；如需唤起 GUI 窗口，优先检测 `/Applications/Xcode.app/Contents/Applications/DeviceHub.app`，仅在旧 Xcode 环境下再回退 `Simulator.app`。
+3. **两份同名 `ictool` 区分**：`Xcode.app/Contents/Developer/usr/bin/ictool` 实为 Interface Builder / `actool` shim（不接受 `--help`）；真正的 Icon Composer `.icon` 导出工具位于 `/Applications/Xcode.app/Contents/Applications/Icon Composer.app/Contents/Executables/ictool`（支持 `--export-image` 与 `--design-generation 26|27`）。
+4. **`xcodebuild -exportOptionsPlist` 新 `method` 值**：导出 IPA 时须使用新值 `app-store-connect`、`release-testing`、`debugging`（替代已弃用的 `app-store`、`ad-hoc`、`development`）。
+5. **macOS `27.3.1` 宿主机 `hdiutil` 已弃用**：宿主机打包/挂载磁盘镜像脚本统一使用 `diskutil image attach` / `diskutil eject` / `diskutil image create` / `diskutil image create from`，禁止新增 `hdiutil` 调用。
+6. **`iPhoneOS27.3.sdk` 关键 API 与权限基线**：
+   - **Liquid Glass 与滚动边缘**：`UIGlassEffect`（`Regular`/`Clear`、`interactive`、`tintColor`）、`UIGlassContainerEffect`、`UIScrollEdgeEffect` 与 `UIScrollEdgeElementContainerInteraction` 均为 `ios(26.0)`；`UINavigationController.barContainerBehavior` 与 `UIPasteboardOptionConcealed` 为 `ios(27.3)` 新增。
+   - **WebKit**：`WKWebView.obscuredContentInsets`（`ios(26.0)`）用于告知 Web 内容被原生悬浮控件遮挡的安全边距，自动调整 `fixed`/`sticky` 布局。
+   - **CoreBluetooth**：`NSBluetoothAlwaysUsageDescription` 无弃用或新增替代键；`ios(27.0)` 新增的 `Channel Sounding` 测距 API 仅面向蓝牙 6.0 测距（`API_UNAVAILABLE(macos)`），MM3A 当前不启用。
+7. **无签名独立模拟器构建命令**（自动使用 `tauri.ios.conf.json` 的 `MM3A_BUILD_TARGET=mobile` 单入口构建，0 字节桌宠/托盘/DevLab）：
 
 ```bash
 # 依赖前提：brew install xcodegen cocoapods libimobiledevice
@@ -100,7 +107,7 @@ make ios-sim-build
 make ios-sim-install
 ```
 
-4. **构建注意项**：
+8. **构建注意项**：
    - 首次交叉编译 `tauri` iOS 静态库时，SwiftPM 会从 GitHub 拉取 `swift-rs`；若直连超时，请为当前 Shell 导出 `http_proxy` / `https_proxy` 后重试。
    - 不要单独直接执行裸 `xcodebuild build` 绕过 `tauri ios build`：Tauri 2 的 `Build Rust Code` 脚本阶段需要 `tauri ios build` 托管的 `.tauri/cli-options-server.json`。
    - `apps/studio/src-tauri/gen/apple/build/` 与 `Externals/` 已在 `.gitignore` 中忽略，严禁提交任何 `.app` / `.a` / 截图产物入库。

@@ -171,6 +171,16 @@ export interface CommunityListParams {
   tagId?: string | null;
   page?: number | null;
   pageSize?: number | null;
+  sort?: CommunitySortMode | null;
+  featuredOnly?: boolean | null;
+}
+
+export interface CommunityPresetPageDto {
+  items: CommunityPresetRemoteDto[];
+  total: number;
+  page: number;
+  pageSize: number;
+  hasMore: boolean;
 }
 
 export type CommunityScope = 'all' | 'featured' | 'favorites' | 'mine';
@@ -454,6 +464,8 @@ export type SecretKeywordId = 'snow' | 'xmas' | 'gift' | 'sakura';
 
 export type ThemeBaseScheme = 'dark' | 'light';
 
+export type AppearanceMode = 'light' | 'dark' | 'system';
+
 export interface CustomThemeTokens {
   bg: string;
   surface: string;
@@ -467,11 +479,15 @@ export interface CustomThemeTokens {
   accentAmber: string;
 }
 
+export interface CustomThemeVariants {
+  light: CustomThemeTokens;
+  dark: CustomThemeTokens;
+}
+
 export interface CustomThemeDefinition {
   id: string;
   name: string;
-  baseScheme: ThemeBaseScheme;
-  tokens: CustomThemeTokens;
+  variants: CustomThemeVariants;
 }
 
 export type LinuxUsbPermissionState =
@@ -589,8 +605,8 @@ export interface ToastItem {
 
 export interface VisualPreferencesDto {
   theme: StudioThemeId;
+  appearanceMode: AppearanceMode;
   locale: StudioLocale;
-  followSystem: boolean;
   activeThemeId: string | null;
   customThemes: CustomThemeDefinition[];
   overdriveUnlocked: boolean;
@@ -908,7 +924,8 @@ export type ActionNotice =
   | { kind: 'custom_theme_exported'; name: string }
   | { kind: 'linux_usb_authorized' }
   | { kind: 'linux_usb_auth_cancelled' }
-  | { kind: 'manual_command_copied' };
+  | { kind: 'manual_command_copied' }
+  | { kind: 'ota_navigation_locked' };
 
 export interface StudioThemeMeta {
   id: StudioThemeId;
@@ -1003,7 +1020,6 @@ const VALID_AMBIENT_EFFECTS = new Set<string>([
   'festive-seasonal',
 ]);
 const VALID_AMBIENT_INTENSITIES = new Set<string>(['subtle', 'balanced', 'vivid']);
-const VALID_THEME_BASE_SCHEMES = new Set<string>(['dark', 'light']);
 const VALID_LINUX_USB_STATES = new Set<string>([
   'not_applicable',
   'authorized',
@@ -1034,6 +1050,17 @@ export function isCustomThemeTokens(value: unknown): value is CustomThemeTokens 
   return keys.every((k) => isValidHexColor(value[k]));
 }
 
+const VALID_APPEARANCE_MODES = new Set<string>(['light', 'dark', 'system']);
+
+export function isAppearanceMode(value: unknown): value is AppearanceMode {
+  return typeof value === 'string' && VALID_APPEARANCE_MODES.has(value);
+}
+
+export function isCustomThemeVariants(value: unknown): value is CustomThemeVariants {
+  if (!isRecord(value)) return false;
+  return isCustomThemeTokens(value.light) && isCustomThemeTokens(value.dark);
+}
+
 export function isCustomThemeDefinition(value: unknown): value is CustomThemeDefinition {
   if (!isRecord(value)) return false;
   if (
@@ -1046,10 +1073,7 @@ export function isCustomThemeDefinition(value: unknown): value is CustomThemeDef
   if (typeof value.name !== 'string') return false;
   const trimmedName = value.name.trim();
   if (trimmedName.length < 1 || trimmedName.length > 32) return false;
-  if (typeof value.baseScheme !== 'string' || !VALID_THEME_BASE_SCHEMES.has(value.baseScheme)) {
-    return false;
-  }
-  return isCustomThemeTokens(value.tokens);
+  return isCustomThemeVariants(value.variants);
 }
 
 export function isLinuxUsbPermissionStatusDto(
@@ -1180,8 +1204,8 @@ export function isVisualPreferencesDto(value: unknown): value is VisualPreferenc
   return (
     typeof value.theme === 'string' &&
     VALID_THEMES.has(value.theme) &&
+    isAppearanceMode(value.appearanceMode) &&
     isStudioLocale(value.locale) &&
-    typeof value.followSystem === 'boolean' &&
     (value.activeThemeId === null ||
       value.activeThemeId === undefined ||
       typeof value.activeThemeId === 'string') &&

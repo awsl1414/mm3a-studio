@@ -1,3 +1,6 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { dirname, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { readBootHint } from '../boot-hint';
 import { enUS, formatCommandError, I18nStore, zhCN } from '../i18n';
@@ -863,8 +866,8 @@ describe('终端用户 UI 文案专业度与防内部工程泄漏门禁', () => 
 
   it('eq 命名空间移除硬编码 8 段局限并完整覆盖新版工作台与社区画廊键及渲染门禁', () => {
     const dynamicEqStrings = [
-      zhCN.eq.title,
-      zhCN.eq.applyAtomicButton,
+      zhCN.eq.workbench.title,
+      zhCN.eq.rail.write,
       zhCN.eq.curve.svgAriaLabel,
       zhCN.eq.autoeq.title,
       zhCN.eq.autoeq.subtitle,
@@ -872,10 +875,9 @@ describe('终端用户 UI 文案专业度与防内部工程泄漏门禁', () => 
       zhCN.eq.apo.subtitle,
       zhCN.eq.apo.exportButton,
       zhCN.eq.apo.textareaPlaceholder,
-      zhCN.eq.community.subtitle,
       zhCN.eq.community.publishToggleButton,
-      enUS.eq.title,
-      enUS.eq.applyAtomicButton,
+      enUS.eq.workbench.title,
+      enUS.eq.rail.write,
       enUS.eq.curve.svgAriaLabel,
       enUS.eq.autoeq.title,
       enUS.eq.autoeq.subtitle,
@@ -883,7 +885,6 @@ describe('终端用户 UI 文案专业度与防内部工程泄漏门禁', () => 
       enUS.eq.apo.subtitle,
       enUS.eq.apo.exportButton,
       enUS.eq.apo.textareaPlaceholder,
-      enUS.eq.community.subtitle,
       enUS.eq.community.publishToggleButton,
     ];
     for (const text of dynamicEqStrings) {
@@ -908,7 +909,6 @@ describe('终端用户 UI 文案专业度与防内部工程泄漏门禁', () => 
     ]);
 
     const renderedPairs = [
-      { zh: zhCN.eq.workbench.title(12), en: enUS.eq.workbench.title(12), expectToken: '12' },
       {
         zh: zhCN.eq.workbench.autoHeadroom('-3.5'),
         en: enUS.eq.workbench.autoHeadroom('-3.5'),
@@ -1126,5 +1126,140 @@ describe('终端用户 UI 文案专业度与防内部工程泄漏门禁', () => 
         expect(rendered, `${key} 命中 [${rule.label}]: ${rendered}`).not.toMatch(rule.pattern);
       }
     }
+  });
+
+  it('纯蓝牙平台离线摘要文案不含 USB-C 提示且与标准双通道文案区分', () => {
+    expect(zhCN.common.firmwareBadge.offlineSummary).toContain('USB-C');
+    expect(zhCN.common.firmwareBadge.offlineSummary).toContain('蓝牙');
+    expect(zhCN.common.firmwareBadge.offlineSummaryBleOnly).toContain('蓝牙');
+    expect(zhCN.common.firmwareBadge.offlineSummaryBleOnly).not.toContain('USB-C');
+
+    expect(enUS.common.firmwareBadge.offlineSummary).toContain('USB-C');
+    expect(enUS.common.firmwareBadge.offlineSummary).toContain('Bluetooth');
+    expect(enUS.common.firmwareBadge.offlineSummaryBleOnly).toContain('Bluetooth');
+    expect(enUS.common.firmwareBadge.offlineSummaryBleOnly).not.toContain('USB-C');
+  });
+
+  it('壳层导航、移动端 4-Tab 单一词源与高频槽位满足精炼字数预算', () => {
+    // 移动端 4-Tab 与桌面导航命名一致
+    expect(zhCN.common.nav.light_sleep.label).toBe('设备偏好');
+    expect(enUS.common.nav.light_sleep.label).toBe('Device');
+    expect(zhCN.common.mobileTabs).toEqual({
+      console: '主控',
+      eq_community: '调音',
+      device_hub: '设备',
+      settings: '设置',
+    });
+    expect(enUS.common.mobileTabs).toEqual({
+      console: 'Console',
+      eq_community: 'EQ',
+      device_hub: 'Device',
+      settings: 'Settings',
+    });
+
+    // 输入源卡片短描述严格防截断（中文 <= 8 字）
+    for (const [id, entry] of Object.entries(zhCN.common.inputs)) {
+      expect(
+        Array.from(entry.description).length,
+        `zhCN.common.inputs.${id}.description 过长: ${entry.description}`,
+      ).toBeLessThanOrEqual(8);
+    }
+
+    // 导航 L0 槽位字数预算（桌面 <= 6 字，移动 <= 3 字）
+    for (const [id, entry] of Object.entries(zhCN.common.nav)) {
+      expect(
+        Array.from(entry.label).length,
+        `zhCN.common.nav.${id}.label 超过 6 字上限: ${entry.label}`,
+      ).toBeLessThanOrEqual(6);
+      expect(
+        Array.from(entry.mobileLabel).length,
+        `zhCN.common.nav.${id}.mobileLabel 超过 3 字上限: ${entry.mobileLabel}`,
+      ).toBeLessThanOrEqual(3);
+    }
+    for (const [id, label] of Object.entries(zhCN.common.mobileTabs)) {
+      expect(
+        Array.from(label).length,
+        `zhCN.common.mobileTabs.${id} 超过 3 字上限: ${label}`,
+      ).toBeLessThanOrEqual(3);
+    }
+
+    // 移动端 PEQ 精调标签保持纯中文无中英混排
+    expect(zhCN.eq.mobile.inspector.gainLabel).toBe('增益');
+    expect(zhCN.eq.mobile.inspector.freqLabel).toBe('频率');
+    expect(zhCN.eq.mobile.inspector.qLabel).toBe('Q 值');
+
+    // 设置 4 分区子导航键完整
+    expect(Object.keys(zhCN.settings.tabs).sort()).toEqual([
+      'ai',
+      'appearance',
+      'ariaLabel',
+      'companion',
+      'general',
+    ]);
+    expect(Object.keys(enUS.settings.tabs).sort()).toEqual([
+      'ai',
+      'appearance',
+      'ariaLabel',
+      'companion',
+      'general',
+    ]);
+  });
+
+  it('全仓零错别字（「挡位」「星夜监听」）且生产 .svelte 零内联 en-US 业务文案分支', () => {
+    // 1. zhCN 全字典零「挡位」错别字
+    const zhLeaves = collectLeaves(zhCN, 'zhCN');
+    const dangweiViolations: string[] = [];
+    for (const [key, entry] of zhLeaves.entries()) {
+      const rendered =
+        entry.kind === 'string'
+          ? entry.value
+          : entry.kind === 'function'
+            ? entry.fn(...Array.from({ length: entry.arity }, (_, idx) => `val${idx + 1}`))
+            : null;
+      if (rendered?.includes('挡位')) {
+        dangweiViolations.push(`${key}: ${rendered}`);
+      }
+    }
+    expect(dangweiViolations).toEqual([]);
+
+    // 2. 扫描 apps/studio/src/ 全仓源码，禁止「星夜监听」错别字及生产 .svelte 内联 en-US 文案分支
+    const srcRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+    const allFiles: string[] = [];
+    const stack = [srcRoot];
+    while (stack.length > 0) {
+      const dir = stack.pop();
+      if (!dir) continue;
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) {
+          stack.push(full);
+        } else if (entry.isFile() && /\.(?:ts|svelte)$/.test(entry.name)) {
+          allFiles.push(full);
+        }
+      }
+    }
+
+    const starlightTypoFiles: string[] = [];
+    const inlineLocaleSvelteViolations: string[] = [];
+    const inlineLocalePattern = /\b(?:resolvedLocale|locale)\s*===\s*['"]en-US['"]|\bisEn\s*\?/;
+
+    for (const file of allFiles) {
+      const rel = relative(srcRoot, file).replace(/\\/g, '/');
+      if (rel === 'lib/__tests__/i18n.test.ts') continue;
+      const content = readFileSync(file, 'utf8');
+
+      if (content.includes('星夜监听')) {
+        starlightTypoFiles.push(rel);
+      }
+
+      if (file.endsWith('.svelte') && rel !== 'components/dev/DevLabDrawer.svelte') {
+        if (inlineLocalePattern.test(content)) {
+          inlineLocaleSvelteViolations.push(rel);
+        }
+      }
+    }
+
+    expect(starlightTypoFiles).toEqual([]);
+    expect(inlineLocaleSvelteViolations).toEqual([]);
   });
 });

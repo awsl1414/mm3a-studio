@@ -14,7 +14,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use mm3a_community::{
     AccountEmailRegisterRequest, AccountLoginRequest, CommunityClient, CommunityClientConfig,
     CommunityCommentCreateRequest, CommunityPeqBand, CommunityPeqConfig, CommunityRegion,
-    CredentialStore, PeqListQuery, mask_account_hint, sanitize_community_peq_for_mm3a,
+    CredentialStore, PeqConfigType, PeqListQuery, PeqOrderType, mask_account_hint,
+    sanitize_community_peq_for_mm3a,
 };
 use mm3a_core::{
     ACM8625S_ADDR_MASTER_RIGHT, ACM8625S_ADDR_SLAVE_LEFT, is_allowed_acm_addr,
@@ -36,10 +37,10 @@ use serde_json::{Value, json};
 use crate::dto::{
     ApoImportResult, AutoEqSolveRequest, AutoEqSolveResult, BuildPatchFotRequest,
     CommunityAuthMode, CommunityCommentDto, CommunityFavoriteResultDto, CommunityLikeResultDto,
-    CommunityLoginRequest, CommunityPresetRemoteDto, CommunityRegionDto, CommunityRegisterRequest,
-    CommunityRegisterResultDto, CommunitySessionDto, CommunityTagDto, DetectedFotProfile,
-    FrPointDto, I2cRegisterSnapshotDto, OfficialFrCatalogDto, PatchFotInspectDto,
-    PublishPresetRequest, ReferenceCurveCatalogItemDto,
+    CommunityLoginRequest, CommunityPresetPageDto, CommunityPresetRemoteDto, CommunityRegionDto,
+    CommunityRegisterRequest, CommunityRegisterResultDto, CommunitySessionDto, CommunityTagDto,
+    DetectedFotProfile, FrPointDto, I2cRegisterSnapshotDto, OfficialFrCatalogDto,
+    PatchFotInspectDto, PublishPresetRequest, ReferenceCurveCatalogItemDto,
 };
 use crate::error::CommandError;
 
@@ -50,7 +51,7 @@ const DEFAULT_PEQ_EXT_FREQS_HZ: [u16; PEQ_BAND_COUNT_MAX] = [
 ];
 const AUTOEQ_MIN_POINTS: usize = 2;
 const AUTOEQ_MIN_MAX_BOOST_DB: f32 = 0.0;
-const COMMUNITY_DEFAULT_PAGE_SIZE: u32 = 40;
+const COMMUNITY_DEFAULT_PAGE_SIZE: u32 = 20;
 const COMMUNITY_MAX_PAGE_SIZE: u32 = 100;
 const COMMUNITY_COMMENT_MAX_CHARS: usize = 500;
 const COMMUNITY_PEQ_FILE_MAX_CONCURRENCY: usize = 6;
@@ -716,12 +717,12 @@ impl CommunityBridge {
         credential_store: Arc<dyn CredentialStore>,
         api_base_override: Option<String>,
     ) -> Self {
-        let initial_session = restore_session_from_store(credential_store.as_ref());
+        // 冷启动阶段不阻塞探测 OS Keyring，由首次会话读取或延迟后台任务在 spawn_blocking 中恢复。
         Self {
             credential_store,
             api_base_override,
             cache: Mutex::new(CommunityCache {
-                session: initial_session,
+                session: CommunitySessionDto::default(),
                 presets: Vec::new(),
                 favorites: Vec::new(),
                 peq_files: HashMap::new(),
@@ -748,22 +749,38 @@ impl CommunityBridge {
             .map_err(|_| CommandError::internal("社区会话缓存锁已损坏"))
     }
 
-    /// 同步读取当前本地缓存的社区会话（必要时从持久化 `CredentialStore` 恢复）。
-    fn get_cached_session(&self) -> Result<CommunitySessionDto, CommandError> {
-        let mut cache = self.lock_cache()?;
-        if !cache.session.signed_in {
-            let restored = restore_session_from_store(self.credential_store.as_ref());
-            if restored.signed_in {
-                cache.session = restored;
+    /// 异步读取本地缓存的社区会话；未命中时先释放 `cache` 互斥锁，再在 `spawn_blocking` 中访问 OS Keyring 恢复。
+    async fn get_cached_session(&self) -> Result<CommunitySessionDto, CommandError> {
+        {
+            let cache = self.lock_cache()?;
+            if cache.session.signed_in {
+                return Ok(cache.session.clone());
             }
         }
+        let store = Arc::clone(&self.credential_store);
+        let restored =
+            tokio::task::spawn_blocking(move || restore_session_from_store(store.as_ref()))
+                .await
+                .map_err(|err| {
+                    CommandError::internal(format!("异步恢复社区会话任务异常：{err}"))
+                })?;
+
+        let mut cache = self.lock_cache()?;
+        if !cache.session.signed_in && restored.signed_in {
+            cache.session = restored;
+        }
         Ok(cache.session.clone())
+    }
+
+    /// 供冷启动延迟后台任务预热 OS Keychain 社区凭据缓存，避免阻塞启动首帧。
+    pub async fn warm_up_session(&self) {
+        let _ = self.get_cached_session().await;
     }
 
     /// 读取当前社区会话状态；已登录时尝试调用 `/api/v2/account/mine` 丰富账号资料并代理拉取头像，
     /// 网络失败时不破坏既有登录态，安全降级返回本地持久化字段。
     pub async fn get_session(&self) -> Result<CommunitySessionDto, CommandError> {
-        let mut session = self.get_cached_session()?;
+        let mut session = self.get_cached_session().await?;
         if !session.signed_in {
             return Ok(session);
         }
@@ -935,7 +952,7 @@ impl CommunityBridge {
         Ok(signed_out)
     }
 
-    /// 搜索并拉取 MM3A 社区 PEQ 列表，并发下载静态 CDN PEQ `.txt` 文件与作者头像，
+    /// 搜索并按服务端维度排序拉取 MM3A 社区 PEQ 分页列表，并发下载静态 CDN PEQ `.txt` 文件与作者头像，
     /// 并经 `sanitize_community_peq_for_mm3a` 钳位至安全范围（勘误 E-07）。
     pub async fn list_presets(
         &self,
@@ -943,7 +960,9 @@ impl CommunityBridge {
         tag_id: Option<String>,
         page: Option<u32>,
         page_size: Option<u32>,
-    ) -> Result<Vec<CommunityPresetRemoteDto>, CommandError> {
+        sort: Option<String>,
+        featured_only: Option<bool>,
+    ) -> Result<CommunityPresetPageDto, CommandError> {
         let region = self.lock_cache()?.session.region;
         let client = self.build_client(region)?;
         let keyword = query.map(|q| q.trim().to_owned()).filter(|q| !q.is_empty());
@@ -954,32 +973,90 @@ impl CommunityBridge {
         let page_limit = page_size
             .unwrap_or(COMMUNITY_DEFAULT_PAGE_SIZE)
             .clamp(1, COMMUNITY_MAX_PAGE_SIZE);
+        let order_type = map_sort_mode_to_order_type(sort.as_deref());
+        let config_type = if featured_only.unwrap_or(false) {
+            Some(PeqConfigType::Star)
+        } else {
+            None
+        };
 
         let mut mm3a_query = PeqListQuery::for_mm3a()
             .with_page(page_index, page_limit)
-            .with_keyword(keyword.clone());
+            .with_keyword(keyword.clone())
+            .with_order(order_type, true);
         mm3a_query.tag_id.clone_from(&normalized_tag_id);
+        mm3a_query.config_type = config_type;
         let mut page_resp = client.list_peq_configs(&mm3a_query).await?;
 
         // 若第 1 页带关键词在 MM3A 范围内未命中，尝试回退全站关键词搜索（后续仍按 <=8 段硬件上限与 E-07 门禁过滤）。
         if page_resp.list.is_empty() && page_index == 1 && keyword.is_some() {
             let mut fallback_query = PeqListQuery::default()
                 .with_page(page_index, page_limit)
-                .with_keyword(keyword);
+                .with_keyword(keyword)
+                .with_order(order_type, true);
             fallback_query.tag_id = normalized_tag_id;
+            fallback_query.config_type = config_type;
             if let Ok(fallback) = client.list_peq_configs(&fallback_query).await {
                 page_resp = fallback;
             }
         }
 
+        let raw_list_len = page_resp.list.len();
         let presets = self
             .hydrate_peq_list(&client, &page_resp.list, region, false)
             .await?;
+        let total = page_resp.total.max(presets.len() as u64);
+        let loaded_up_to = u64::from(page_index).saturating_mul(u64::from(page_limit));
+        let has_more = raw_list_len > 0 && loaded_up_to < total;
+
         {
             let mut cache = self.lock_cache()?;
-            cache.presets.clone_from(&presets);
+            if page_index == 1 {
+                cache.presets.clone_from(&presets);
+            } else {
+                let existing: HashSet<String> =
+                    cache.presets.iter().map(|item| item.id.clone()).collect();
+                for item in &presets {
+                    if !existing.contains(&item.id) {
+                        cache.presets.push(item.clone());
+                    }
+                }
+            }
         }
-        Ok(presets)
+        Ok(CommunityPresetPageDto {
+            items: presets,
+            total,
+            page: page_index,
+            page_size: page_limit,
+            has_more,
+        })
+    }
+
+    /// 递增社区 PEQ 下载/应用次数（`PATCH /api/v2/peq-configs/{id}/addDownloadCount`）。
+    pub async fn record_download(&self, preset_id: &str) -> Result<(), CommandError> {
+        let trimmed_id = preset_id.trim();
+        if trimmed_id.is_empty() {
+            return Err(CommandError::invalid_args(
+                "社区调音预设 ID 不能为空",
+                Some(json!({ "reason": "community_preset_not_found" })),
+            ));
+        }
+        let region = self.lock_cache()?.session.region;
+        let client = self.build_client(region)?;
+        let _ = client.add_peq_download_count(trimmed_id).await?;
+        {
+            let mut cache = self.lock_cache()?;
+            let cache = &mut *cache;
+            for entry in cache
+                .presets
+                .iter_mut()
+                .chain(cache.favorites.iter_mut())
+                .filter(|p| p.id == trimmed_id)
+            {
+                entry.downloads = entry.downloads.saturating_add(1);
+            }
+        }
+        Ok(())
     }
 
     async fn hydrate_peq_list(
@@ -1232,7 +1309,7 @@ impl CommunityBridge {
         &self,
         action_hint: &str,
     ) -> Result<(CommunitySessionDto, CommunityClient), CommandError> {
-        let session = self.get_cached_session()?;
+        let session = self.get_cached_session().await?;
         if !session.signed_in {
             return Err(CommandError::invalid_args(
                 format!("请先登录水月雨官方社区账号后再执行{action_hint}"),
@@ -1340,13 +1417,18 @@ impl CommunityBridge {
             client.add_peq_favorite(trimmed_id).await?
         };
         let next_favorited = !currently_favorited;
-        let updated_favorites = extract_favorite_count(&response_val).unwrap_or_else(|| {
+        let raw_favorites = extract_favorite_count(&response_val).unwrap_or_else(|| {
             if next_favorited {
                 current_favorites.saturating_add(1)
             } else {
                 current_favorites.saturating_sub(1)
             }
         });
+        let updated_favorites = if next_favorited {
+            raw_favorites.max(1)
+        } else {
+            raw_favorites
+        };
 
         {
             let mut cache = self.lock_cache()?;
@@ -1559,10 +1641,7 @@ impl CommunityBridge {
             ));
         }
 
-        let req = CommunityCommentCreateRequest {
-            peq_config_id: trimmed_id.to_owned(),
-            content: trimmed_content.to_owned(),
-        };
+        let req = CommunityCommentCreateRequest::single(trimmed_id, trimmed_content, 5);
         let created = client.create_peq_comment_typed(&req).await?;
 
         let now_ms = current_unix_ms();
@@ -1870,6 +1949,16 @@ impl CommunityBridge {
             }
         }
         Ok(dto)
+    }
+}
+
+fn map_sort_mode_to_order_type(sort: Option<&str>) -> PeqOrderType {
+    match sort.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("likes" | "like") => PeqOrderType::Like,
+        Some("favorites" | "favorite") => PeqOrderType::Favorite,
+        Some("comments" | "comment") => PeqOrderType::Comment,
+        Some("recommended" | "rating") => PeqOrderType::Rating,
+        _ => PeqOrderType::Download,
     }
 }
 

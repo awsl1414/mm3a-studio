@@ -38,7 +38,7 @@ import {
   resolveSettingsCards,
   SETTINGS_CARD_REGISTRY,
 } from '../platform-registry';
-import { deviceStore, eqWorkbenchStore, i18nStore } from '../stores';
+import { deviceStore, eqWorkbenchStore, glassStore, i18nStore } from '../stores';
 import type { WorkspacePeqBand } from '../types';
 
 function makeRawSnippet(html: string) {
@@ -428,6 +428,342 @@ describe('移动端外壳与抽屉组件渲染与交互', () => {
     expect(
       host.querySelectorAll('[data-testid="mobile-bottom-nav"] button[data-mobile-tab]'),
     ).toHaveLength(4);
+    expect(host.querySelector('[data-testid="mobile-scroll-edge-bottom"]')).not.toBeNull();
+  });
+
+  it('MobileBottomDock 采用纯圆药丸、支持拖拽掠过高亮与越界外框橡胶变形及还原', () => {
+    vi.useFakeTimers();
+    const tabOrder = ['console', 'eq_community', 'device_hub', 'settings'];
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.dataset.liquidSegmentSlot === 'mobile-bottom-dock') {
+          return {
+            left: 0,
+            top: 0,
+            width: 348,
+            height: 52,
+            right: 348,
+            bottom: 52,
+            x: 0,
+            y: 0,
+            toJSON: () => ({}),
+          } as DOMRect;
+        }
+        const segId = this.dataset.segmentId;
+        const idx = segId ? tabOrder.indexOf(segId) : -1;
+        if (idx >= 0) {
+          const left = idx * 88;
+          return {
+            left,
+            top: 0,
+            width: 84,
+            height: 52,
+            right: left + 84,
+            bottom: 52,
+            x: left,
+            y: 0,
+            toJSON: () => ({}),
+          } as DOMRect;
+        }
+        return {
+          left: 0,
+          top: 0,
+          width: 0,
+          height: 0,
+          right: 0,
+          bottom: 0,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        } as DOMRect;
+      });
+
+    try {
+      glassStore.applyFromPreferences('liquid', 'balanced');
+      const onChange = vi.fn();
+      instance = mount(MobileBottomDock, {
+        target: host,
+        props: {
+          activeTab: 'console',
+          onChange,
+          locked: false,
+        },
+      });
+      flushSync();
+
+      const nav = host.querySelector<HTMLElement>('[data-testid="mobile-bottom-nav"]');
+      const track = nav?.querySelector<HTMLElement>(
+        '[data-liquid-segment-slot="mobile-bottom-dock"]',
+      );
+      const tabButtons = Array.from(
+        nav?.querySelectorAll<HTMLButtonElement>('button[data-mobile-tab]') ?? [],
+      );
+
+      expect(nav).not.toBeNull();
+      expect(track).not.toBeNull();
+      expect(nav?.classList.contains('rounded-full')).toBe(true);
+      expect(track?.dataset.variant).toBe('dock');
+      expect(tabButtons).toHaveLength(4);
+      for (const btn of tabButtons) {
+        expect(btn.classList.contains('rounded-full')).toBe(true);
+      }
+
+      // 按住第一枚 Tab 并向右拖至第三枚 Tab，验证 preview 实时亮蓝高亮
+      track?.dispatchEvent(
+        new PointerEvent('pointerdown', {
+          pointerId: 1,
+          button: 0,
+          clientX: 42,
+          clientY: 26,
+          bubbles: true,
+        }),
+      );
+      vi.advanceTimersByTime(16);
+      track?.dispatchEvent(
+        new PointerEvent('pointermove', {
+          pointerId: 1,
+          button: 0,
+          clientX: 218,
+          clientY: 26,
+          bubbles: true,
+        }),
+      );
+      flushSync();
+
+      const thirdTab = tabButtons[2];
+      const thirdInner = thirdTab?.querySelector<HTMLElement>('[data-highlighted]');
+      expect(thirdTab?.dataset.preview).toBe('1');
+      expect(thirdInner?.dataset.highlighted).toBe('1');
+      expect(thirdInner?.classList.contains('text-accent-cyan')).toBe(true);
+
+      // 继续向左拖过边界，验证外框胶囊触发橡胶形变与右侧锚点
+      vi.advanceTimersByTime(16);
+      track?.dispatchEvent(
+        new PointerEvent('pointermove', {
+          pointerId: 1,
+          button: 0,
+          clientX: -90,
+          clientY: 26,
+          bubbles: true,
+        }),
+      );
+      vi.advanceTimersByTime(80);
+      flushSync();
+
+      expect(nav?.dataset.deformed).toBe('1');
+      expect(nav?.style.transform).toContain('translate3d(');
+      expect(nav?.style.transform).toContain('scaleX(');
+      expect(nav?.style.transformOrigin).toBe('100% 50%');
+
+      // 松手后等待弹簧收敛，验证外框变形完全归零还原
+      track?.dispatchEvent(
+        new PointerEvent('pointerup', {
+          pointerId: 1,
+          button: 0,
+          clientX: -90,
+          clientY: 26,
+          bubbles: true,
+        }),
+      );
+      vi.advanceTimersByTime(2200);
+      flushSync();
+
+      expect(nav?.dataset.deformed).toBe('0');
+      expect(nav?.style.transform).toBe('');
+    } finally {
+      rectSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('MobileBottomSheet 支持向上橡胶阻尼、速度阈值关闭、未达阈值回弹与 closeDisabled 保护', () => {
+    vi.useFakeTimers();
+    try {
+      const onOpenChange = vi.fn();
+      instance = mount(MobileBottomSheet, {
+        target: host,
+        props: {
+          open: true,
+          onOpenChange,
+          title: '连接状态',
+          closeDisabled: false,
+          children: makeRawSnippet('<p>Sheet Body</p>'),
+        },
+      });
+      flushSync();
+
+      const sheet = document.body.querySelector<HTMLElement>('[data-testid="mobile-bottom-sheet"]');
+      const dragRegion = document.body.querySelector<HTMLElement>(
+        '[data-testid="mobile-bottom-sheet-drag-region"]',
+      );
+      expect(sheet).not.toBeNull();
+      expect(dragRegion).not.toBeNull();
+
+      // 1. 向上拖动施加橡胶阻尼且不触发关闭
+      dragRegion?.dispatchEvent(
+        new PointerEvent('pointerdown', {
+          pointerId: 10,
+          button: 0,
+          clientY: 300,
+          bubbles: true,
+        }),
+      );
+      vi.advanceTimersByTime(20);
+      dragRegion?.dispatchEvent(
+        new PointerEvent('pointermove', {
+          pointerId: 10,
+          button: 0,
+          clientY: 200,
+          bubbles: true,
+        }),
+      );
+      flushSync();
+
+      const upwardOffset = Number(sheet?.dataset.dragOffset ?? '0');
+      expect(upwardOffset).toBeLessThan(0);
+      expect(upwardOffset).toBeGreaterThan(-10);
+      expect(onOpenChange).not.toHaveBeenCalled();
+
+      // 松手后启动弹簧回弹并归零
+      dragRegion?.dispatchEvent(
+        new PointerEvent('pointerup', {
+          pointerId: 10,
+          button: 0,
+          clientY: 200,
+          bubbles: true,
+        }),
+      );
+      flushSync();
+      expect(sheet?.dataset.rebounding).toBe('1');
+
+      vi.advanceTimersByTime(1200);
+      flushSync();
+      expect(sheet?.dataset.rebounding).toBe('0');
+      expect(Number(sheet?.dataset.dragOffset ?? '0')).toBe(0);
+
+      // 2. 向下缓慢短距离拖动（< 88px 且速度低）不关闭，触发弹簧回弹并收敛至 0
+      dragRegion?.dispatchEvent(
+        new PointerEvent('pointerdown', {
+          pointerId: 11,
+          button: 0,
+          clientY: 200,
+          bubbles: true,
+        }),
+      );
+      vi.advanceTimersByTime(300);
+      dragRegion?.dispatchEvent(
+        new PointerEvent('pointermove', {
+          pointerId: 11,
+          button: 0,
+          clientY: 245,
+          bubbles: true,
+        }),
+      );
+      flushSync();
+      expect(Number(sheet?.dataset.dragOffset ?? '0')).toBe(45);
+
+      dragRegion?.dispatchEvent(
+        new PointerEvent('pointerup', {
+          pointerId: 11,
+          button: 0,
+          clientY: 245,
+          bubbles: true,
+        }),
+      );
+      flushSync();
+      expect(onOpenChange).not.toHaveBeenCalled();
+      expect(sheet?.dataset.rebounding).toBe('1');
+
+      vi.advanceTimersByTime(1200);
+      flushSync();
+      expect(sheet?.dataset.rebounding).toBe('0');
+      expect(Number(sheet?.dataset.dragOffset ?? '0')).toBe(0);
+
+      // 3. 向下快速轻扫达到速度阈值（>= 32px 且 vy >= 520 px/s）触发关闭
+      dragRegion?.dispatchEvent(
+        new PointerEvent('pointerdown', {
+          pointerId: 12,
+          button: 0,
+          clientY: 200,
+          bubbles: true,
+        }),
+      );
+      vi.advanceTimersByTime(40);
+      dragRegion?.dispatchEvent(
+        new PointerEvent('pointermove', {
+          pointerId: 12,
+          button: 0,
+          clientY: 242,
+          bubbles: true,
+        }),
+      );
+      flushSync();
+      dragRegion?.dispatchEvent(
+        new PointerEvent('pointerup', {
+          pointerId: 12,
+          button: 0,
+          clientY: 242,
+          bubbles: true,
+        }),
+      );
+      flushSync();
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+
+      // 4. closeDisabled=true 时严格拦截下拉手势与关闭
+      void unmount(instance);
+      onOpenChange.mockClear();
+      instance = mount(MobileBottomSheet, {
+        target: host,
+        props: {
+          open: true,
+          onOpenChange,
+          title: '固件升级中',
+          closeDisabled: true,
+          children: makeRawSnippet('<p>Locked</p>'),
+        },
+      });
+      flushSync();
+
+      const lockedSheet = document.body.querySelector<HTMLElement>(
+        '[data-testid="mobile-bottom-sheet"]',
+      );
+      const lockedDragRegion = document.body.querySelector<HTMLElement>(
+        '[data-testid="mobile-bottom-sheet-drag-region"]',
+      );
+      lockedDragRegion?.dispatchEvent(
+        new PointerEvent('pointerdown', {
+          pointerId: 13,
+          button: 0,
+          clientY: 200,
+          bubbles: true,
+        }),
+      );
+      vi.advanceTimersByTime(30);
+      lockedDragRegion?.dispatchEvent(
+        new PointerEvent('pointermove', {
+          pointerId: 13,
+          button: 0,
+          clientY: 360,
+          bubbles: true,
+        }),
+      );
+      lockedDragRegion?.dispatchEvent(
+        new PointerEvent('pointerup', {
+          pointerId: 13,
+          button: 0,
+          clientY: 360,
+          bubbles: true,
+        }),
+      );
+      flushSync();
+
+      expect(lockedSheet?.dataset.dragging).toBe('0');
+      expect(Number(lockedSheet?.dataset.dragOffset ?? '0')).toBe(0);
+      expect(onOpenChange).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('MobileBottomSheet 渲染内容并在 closeDisabled 锁定时拒绝关闭', () => {

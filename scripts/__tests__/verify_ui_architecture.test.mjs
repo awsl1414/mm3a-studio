@@ -7,6 +7,9 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
+  COMPONENT_SCRIPT_ERROR_MAX_LINES,
+  COMPONENT_SCRIPT_RATCHET_LIMITS,
+  COMPONENT_SCRIPT_WARN_MAX_LINES,
   extractCommentLines,
   matchProcessTaskIdInComment,
   parseSuppressions,
@@ -35,7 +38,7 @@ function withTempProject(files, fn) {
   }
 }
 
-test('RULE_DEFINITIONS 包含全部 13 条 error 架构红线与 2 条 warning 护栏', () => {
+test('RULE_DEFINITIONS 包含全部 20 条 error 架构红线与 2 条 warning 护栏', () => {
   const ids = new Set(RULE_DEFINITIONS.map((r) => r.id));
   const requiredErrors = [
     'tw4-double-transform',
@@ -51,6 +54,13 @@ test('RULE_DEFINITIONS 包含全部 13 条 error 架构红线与 2 条 warning �
     'no-deprecated-web-node-api',
     'no-deprecated-vite-config',
     'no-business-localstorage',
+    'no-legacy-svg-displacement-portal',
+    'no-direct-tauri-api-outside-transport',
+    'no-raw-transport-in-ui-components',
+    'no-gl-sync-stall-in-render-loop',
+    'no-svg-blur-filter-in-hot-chart',
+    'no-untracked-effect-reflow-loop',
+    'no-unbounded-component-bloat',
   ];
   for (const id of requiredErrors) {
     const def = RULE_DEFINITIONS.find((r) => r.id === id);
@@ -973,6 +983,474 @@ export function leak() {
           'apps/studio/src/lib/bad-store.ts:4',
         ],
       );
+    },
+  );
+});
+
+// ============================================================================
+// Rule 14 (error): no-legacy-svg-displacement-portal
+// ============================================================================
+
+test('no-legacy-svg-displacement-portal: 拦截 components 内的 <feDisplacementMap 与 filter: url(#mm3a-lens-*)，放行普通 SVG 滤镜、注释与非 components 目录', () => {
+  withTempProject(
+    {
+      'apps/studio/src/components/GoodOptics.svelte': `
+<!-- 注释中的 <feDisplacementMap /> 与 filter: url(#mm3a-lens-capsule) 不应误报 -->
+<svg width="1" height="1" aria-hidden="true">
+  <defs>
+    <filter id="mm3a-soft-glow">
+      <feGaussianBlur stdDeviation="2" />
+    </filter>
+  </defs>
+</svg>
+<div class="good-glow" style="filter: url(#mm3a-soft-glow);">OK</div>
+<style>
+  /* filter: url(#mm3a-lens-capsule) */
+  .good-glow {
+    filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.2));
+  }
+</style>
+`,
+      'apps/studio/src/components/BadLegacyPortal.svelte': `
+<svg width="1" height="1" aria-hidden="true">
+  <defs>
+    <filter id="mm3a-lens-capsule">
+      <feDisplacementMap in="SourceGraphic" scale="12" />
+    </filter>
+  </defs>
+</svg>
+<div style="filter: url(#mm3a-lens-capsule);">Inline</div>
+<div style:filter={'url(#mm3a-lens-loupe)'}>Directive</div>
+<div class="legacy-css">Css</div>
+<style>
+  .legacy-css {
+    filter: url(#mm3a-lens-capsule-active);
+  }
+</style>
+`,
+      'apps/studio/src/lib/outside-components.css': `
+.outside {
+  filter: url(#mm3a-lens-capsule);
+}
+`,
+    },
+    (rootDir) => {
+      const report = runArchitectureAudit({
+        rootDir,
+        ruleFilter: new Set(['no-legacy-svg-displacement-portal']),
+      });
+      const goodHits = report.violations.filter((v) => v.file.endsWith('GoodOptics.svelte'));
+      assert.deepEqual(goodHits, [], `合法组件与注释不应触发误报：${JSON.stringify(goodHits)}`);
+      const outsideHits = report.violations.filter((v) =>
+        v.file.endsWith('outside-components.css'),
+      );
+      assert.deepEqual(
+        outsideHits,
+        [],
+        `非 components 目录不应被该规则误报：${JSON.stringify(outsideHits)}`,
+      );
+
+      const badHits = report.violations.filter((v) => v.file.endsWith('BadLegacyPortal.svelte'));
+      assert.equal(badHits.length, 4, `应命中 4 处违规，实际：${JSON.stringify(badHits)}`);
+      assert.deepEqual(
+        badHits.map((v) => v.line),
+        [5, 9, 10, 14],
+      );
+    },
+  );
+});
+
+// ============================================================================
+// Rule 15 (error): no-direct-tauri-api-outside-transport
+// ============================================================================
+
+test('no-direct-tauri-api-outside-transport: 拦截网关外直接引用 @tauri-apps/api/* 与 __TAURI_INTERNALS__，放行 transport*.ts、lib/dev/** 与测试', () => {
+  withTempProject(
+    {
+      'apps/studio/src/lib/transport.ts': `
+import { invoke } from '@tauri-apps/api/core';
+export const hasHost = () => typeof window.__TAURI_INTERNALS__ !== 'undefined';
+export const callHost = () => invoke('ping');
+`,
+      'apps/studio/src/lib/transport-ios-tabbar.ts': `
+import { listen } from '@tauri-apps/api/event';
+export const sub = () => listen('tab', () => {});
+`,
+      'apps/studio/src/lib/dev/dev-probe.ts': `
+import { getCurrentWindow } from '@tauri-apps/api/window';
+export const probe = () => getCurrentWindow();
+`,
+      'apps/studio/src/lib/__tests__/host.test.ts': `
+import { invoke } from '@tauri-apps/api/core';
+window.__TAURI_INTERNALS__ = {};
+void invoke;
+`,
+      'apps/studio/src/lib/stores/good.ts': `
+// 注释里的 @tauri-apps/api/core 与 __TAURI_INTERNALS__ 不应误报
+export const docNote = '@tauri-apps/api/core';
+`,
+      'apps/studio/src/lib/stores/bad-store.ts': `
+import { invoke } from '@tauri-apps/api/core';
+export function leaked() {
+  if ('__TAURI_INTERNALS__' in window) {
+    return invoke('bad');
+  }
+  return window.__TAURI_INTERNALS__;
+}
+`,
+      'apps/studio/src/components/BadView.svelte': `
+<script lang="ts">
+  import { listen } from '@tauri-apps/api/event';
+  const dyn = () => import('@tauri-apps/api/window');
+  void listen;
+  void dyn;
+</script>
+<div>{Boolean(window.__TAURI_INTERNALS__)}</div>
+`,
+    },
+    (rootDir) => {
+      const report = runArchitectureAudit({
+        rootDir,
+        ruleFilter: new Set(['no-direct-tauri-api-outside-transport']),
+      });
+      const goodFiles = new Set([
+        'apps/studio/src/lib/transport.ts',
+        'apps/studio/src/lib/transport-ios-tabbar.ts',
+        'apps/studio/src/lib/dev/dev-probe.ts',
+        'apps/studio/src/lib/__tests__/host.test.ts',
+        'apps/studio/src/lib/stores/good.ts',
+      ]);
+      const unexpected = report.violations.filter((v) => goodFiles.has(v.file));
+      assert.deepEqual(unexpected, [], `白名单路径不应误报：${JSON.stringify(unexpected)}`);
+
+      assert.equal(report.summary.errors, 6);
+      assert.deepEqual(
+        report.violations.map((v) => `${v.file}:${v.line}`),
+        [
+          'apps/studio/src/components/BadView.svelte:3',
+          'apps/studio/src/components/BadView.svelte:4',
+          'apps/studio/src/components/BadView.svelte:8',
+          'apps/studio/src/lib/stores/bad-store.ts:2',
+          'apps/studio/src/lib/stores/bad-store.ts:4',
+          'apps/studio/src/lib/stores/bad-store.ts:7',
+        ],
+      );
+    },
+  );
+});
+
+// ============================================================================
+// Rule 16 (error): no-raw-transport-in-ui-components
+// ============================================================================
+
+test('no-raw-transport-in-ui-components: 拦截 .svelte 中 .getTransport() 与从 transport 导入 normalizeCommandError，放行 TS Store 与干净组件', () => {
+  withTempProject(
+    {
+      'apps/studio/src/lib/stores/ota.svelte.ts': `
+import { normalizeCommandError } from '../transport';
+export function run(store: { getTransport: () => unknown }) {
+  void normalizeCommandError;
+  return store.getTransport();
+}
+`,
+      'apps/studio/src/components/GoodView.svelte': `
+<script lang="ts">
+  // 注释中提到 .getTransport() 和 normalizeCommandError 不应误报
+  const hint = 'deviceStore.getTransport()';
+</script>
+<div>{hint}</div>
+`,
+      'apps/studio/src/components/BadView.svelte': `
+<script lang="ts">
+  import {
+    normalizeCommandError,
+  } from '../lib/transport';
+  function fire(store: { getTransport: () => { ping: () => void } }) {
+    store.getTransport().ping();
+  }
+  void normalizeCommandError;
+  void fire;
+</script>
+<button type="button" onclick={() => deviceStore?.getTransport()}>Bad</button>
+`,
+    },
+    (rootDir) => {
+      const report = runArchitectureAudit({
+        rootDir,
+        ruleFilter: new Set(['no-raw-transport-in-ui-components']),
+      });
+      assert.equal(report.summary.errors, 3);
+      assert.deepEqual(
+        report.violations.map((v) => `${v.file}:${v.line}`),
+        [
+          'apps/studio/src/components/BadView.svelte:4',
+          'apps/studio/src/components/BadView.svelte:7',
+          'apps/studio/src/components/BadView.svelte:12',
+        ],
+      );
+    },
+  );
+});
+
+// ============================================================================
+// Rule 17 (error): no-gl-sync-stall-in-render-loop
+// ============================================================================
+
+test('no-gl-sync-stall-in-render-loop: 拦截渲染热路径与 rAF 内的 gl.getError/readPixels/finish，放行冷初始化与注释', () => {
+  withTempProject(
+    {
+      'apps/studio/src/lib/good-gl.ts': `
+export function initShaderContext(gl: WebGL2RenderingContext) {
+  // 冷启动初始化允许检查一次错误
+  return gl.getError();
+}
+export function renderFrame(gl: WebGL2RenderingContext) {
+  // 严禁在热路径调用 gl.getError() / gl.finish() / gl.readPixels()
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
+`,
+      'apps/studio/src/lib/bad-gl.ts': `
+export class BadGlEngine {
+  renderFrame(gl: WebGL2RenderingContext) {
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    if (gl.getError() !== 0) return false;
+    return true;
+  }
+
+  paintCustomPass(gl: WebGL2RenderingContext, out: Uint8Array) {
+    gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0);
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, out);
+  }
+}
+
+export const tickFrame = (gl: WebGL2RenderingContext) => {
+  gl.finish();
+};
+
+export function scheduleBad(gl: WebGL2RenderingContext) {
+  requestAnimationFrame(() => {
+    gl.getError();
+  });
+}
+`,
+    },
+    (rootDir) => {
+      const report = runArchitectureAudit({
+        rootDir,
+        ruleFilter: new Set(['no-gl-sync-stall-in-render-loop']),
+      });
+      const goodHits = report.violations.filter((v) => v.file.endsWith('good-gl.ts'));
+      assert.deepEqual(goodHits, [], `冷初始化与注释不应误报：${JSON.stringify(goodHits)}`);
+
+      const badHits = report.violations.filter((v) => v.file.endsWith('bad-gl.ts'));
+      assert.equal(
+        badHits.length,
+        4,
+        `应命中 4 处 WebGL 热路径同步屏障：${JSON.stringify(badHits)}`,
+      );
+      assert.deepEqual(
+        badHits.map((v) => v.line),
+        [5, 11, 16, 21],
+      );
+    },
+  );
+});
+
+// ============================================================================
+// Rule 18 (error): no-svg-blur-filter-in-hot-chart
+// ============================================================================
+
+test('no-svg-blur-filter-in-hot-chart: 拦截高频图表/电平表中的 <feGaussianBlur / <feDropShadow，放行注释与普通非热路径组件', () => {
+  withTempProject(
+    {
+      'apps/studio/src/components/eq/EqFrequencyChart.svelte': `
+<!-- <feGaussianBlur stdDeviation="2.4" /> -->
+<svg viewBox="0 0 100 50">
+  <defs>
+    <filter id="glow">
+      <feGaussianBlur stdDeviation="2.4" />
+    </filter>
+  </defs>
+</svg>
+`,
+      'apps/studio/src/components/VuMeter.svelte': `
+<svg viewBox="0 0 100 20">
+  <defs>
+    <filter id="shadow">
+      <feDropShadow dx="0" dy="1" stdDeviation="2" />
+    </filter>
+  </defs>
+</svg>
+`,
+      'apps/studio/src/components/eq/MiniCurveSparkline.svelte': `
+<svg viewBox="0 0 60 20"><polyline points="0,10 60,10" /></svg>
+`,
+      'apps/studio/src/components/DecorativeBadge.svelte': `
+<svg viewBox="0 0 24 24">
+  <defs><filter id="ok"><feGaussianBlur stdDeviation="1" /></filter></defs>
+</svg>
+`,
+    },
+    (rootDir) => {
+      const report = runArchitectureAudit({
+        rootDir,
+        ruleFilter: new Set(['no-svg-blur-filter-in-hot-chart']),
+      });
+      assert.equal(report.summary.errors, 2);
+      assert.deepEqual(
+        report.violations.map((v) => `${v.file}:${v.line}`),
+        [
+          'apps/studio/src/components/eq/EqFrequencyChart.svelte:6',
+          'apps/studio/src/components/VuMeter.svelte:5',
+        ],
+      );
+    },
+  );
+});
+
+// ============================================================================
+// Rule 19 (error): no-untracked-effect-reflow-loop
+// ============================================================================
+
+test('no-untracked-effect-reflow-loop: 拦截 $effect 内未 untrack 的同步布局回流读写，放行 untrack、清理函数、Observer 与只读检查', () => {
+  withTempProject(
+    {
+      'apps/studio/src/components/GoodEffect.svelte': `
+<script lang="ts">
+  import { untrack } from 'svelte';
+  let el: HTMLElement | null = null;
+  let width = $state(0);
+  let theme = $state('dark');
+
+  $effect(() => {
+    void theme;
+    untrack(() => {
+      if (!el) return;
+      width = el.getBoundingClientRect().width;
+    });
+  });
+
+  $effect(() => {
+    if (!el) return;
+    const ro = new ResizeObserver(() => {
+      width = el?.offsetWidth ?? 0;
+    });
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+      width = el?.scrollWidth ?? 0;
+    };
+  });
+
+  $effect(() => {
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    console.debug(rect.width);
+  });
+</script>
+`,
+      'apps/studio/src/components/BadEffect.svelte': `
+<script lang="ts">
+  let el: HTMLElement | null = null;
+  let boxW = $state(0);
+  let canScroll = $state(false);
+  let accent = $state('');
+
+  $effect(() => {
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    boxW = rect.width;
+  });
+
+  $effect(() => {
+    if (!el) return;
+    canScroll = el.scrollWidth > el.clientWidth;
+  });
+
+  $effect.pre(() => {
+    if (!el) return;
+    const w = el.offsetWidth;
+    el.style.setProperty('--box-w', \`\${w}px\`);
+  });
+
+  $effect(() => {
+    if (!el) return;
+    accent = getComputedStyle(el).color;
+  });
+</script>
+`,
+    },
+    (rootDir) => {
+      const report = runArchitectureAudit({
+        rootDir,
+        ruleFilter: new Set(['no-untracked-effect-reflow-loop']),
+      });
+      const goodHits = report.violations.filter((v) => v.file.endsWith('GoodEffect.svelte'));
+      assert.deepEqual(
+        goodHits,
+        [],
+        `合法 untrack/cleanup/observer/只读场景不应误报：${JSON.stringify(goodHits)}`,
+      );
+
+      const badHits = report.violations.filter((v) => v.file.endsWith('BadEffect.svelte'));
+      assert.equal(
+        badHits.length,
+        4,
+        `应拦截 4 处未受控 $effect 回流循环：${JSON.stringify(badHits)}`,
+      );
+      assert.deepEqual(
+        badHits.map((v) => v.line),
+        [10, 16, 21, 27],
+      );
+    },
+  );
+});
+
+// ============================================================================
+// Rule 20 (error/warning): no-unbounded-component-bloat
+// ============================================================================
+
+test('no-unbounded-component-bloat: 新组件 >320L 报错、>220L 警告、<=220L 放行；存量白名单只减不增', () => {
+  const makeScript = (lineCount) =>
+    `<script lang="ts">\n${Array.from({ length: lineCount }, (_, idx) => `  const v${idx} = ${idx};`).join('\n')}\n</script>\n<div />\n`;
+
+  const [ratchetFile, ratchetLimit] = [...COMPONENT_SCRIPT_RATCHET_LIMITS.entries()][0];
+
+  withTempProject(
+    {
+      'apps/studio/src/components/Lean.svelte': makeScript(COMPONENT_SCRIPT_WARN_MAX_LINES),
+      'apps/studio/src/components/Mid.svelte': makeScript(COMPONENT_SCRIPT_WARN_MAX_LINES + 5),
+      'apps/studio/src/components/Huge.svelte': makeScript(COMPONENT_SCRIPT_ERROR_MAX_LINES + 1),
+      [ratchetFile]: makeScript(ratchetLimit),
+    },
+    (rootDir) => {
+      const report = runArchitectureAudit({
+        rootDir,
+        ruleFilter: new Set(['no-unbounded-component-bloat']),
+      });
+      assert.equal(report.summary.errors, 1);
+      assert.equal(report.summary.warnings, 1);
+      assert.equal(report.violations[0].file, 'apps/studio/src/components/Huge.svelte');
+      assert.equal(report.violations[0].severity, 'error');
+      assert.equal(report.violations[1].file, 'apps/studio/src/components/Mid.svelte');
+      assert.equal(report.violations[1].severity, 'warning');
+    },
+  );
+
+  // 验证存量文件哪怕多长 1 行也会立刻触发硬报错
+  withTempProject(
+    {
+      [ratchetFile]: makeScript(ratchetLimit + 1),
+    },
+    (rootDir) => {
+      const report = runArchitectureAudit({
+        rootDir,
+        ruleFilter: new Set(['no-unbounded-component-bloat']),
+      });
+      assert.equal(report.summary.errors, 1);
+      assert.equal(report.violations[0].file, ratchetFile);
+      assert.equal(report.violations[0].severity, 'error');
     },
   );
 });

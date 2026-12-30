@@ -50,6 +50,7 @@ tauri-plugin-positioner = { version = "2.4.0", features = ["tray-icon"] }
 tauri-plugin-single-instance = "2.5.5"
 
 [target.'cfg(target_os = "ios")'.dependencies]
+mm3a-ios-tabbar = { path = "vendor/mm3a-ios-tabbar" }
 mm3a-transport = { workspace = true, default-features = false, features = ["native-ble"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

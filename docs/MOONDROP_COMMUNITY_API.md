@@ -61,37 +61,41 @@
 
 ## 三、社区 PEQ 调音与互动 API（`cdn-service` `api/v2/` + 静态 CDN `.txt`）
 
-| 方法     | 路径                                | 用途                                                                                         |
-| -------- | ----------------------------------- | -------------------------------------------------------------------------------------------- |
-| `GET`    | `peq-configs/all`                   | 分页浏览/搜索社区 PEQ（查询参数 `pageIndex`、`pageSize`、`productUuid`、`keyword`、`tagId`） |
-| `GET`    | `peq-configs/{id}`                  | 获取单条 PEQ 详情（返回 `{"code":0,"desc":"success","data":{...}}`，含数值 `id` 与 `uuid`）  |
-| `GET`    | `peq-configs/mine`                  | 获取我上传的 PEQ 列表                                                                        |
-| `POST`   | `peq-configs`                       | 上传/发布新 PEQ 配置                                                                         |
-| `DELETE` | `peq-configs/{id}`                  | 删除我的 PEQ 配置                                                                            |
-| `PATCH`  | `peq-configs/{id}/addLike`          | 点赞                                                                                         |
-| `PATCH`  | `peq-configs/{id}/cancelLike`       | 取消点赞                                                                                     |
-| `PATCH`  | `peq-configs/{id}/addFavorite`      | 收藏                                                                                         |
-| `PATCH`  | `peq-configs/{id}/cancelFavorite`   | 取消收藏                                                                                     |
-| `PATCH`  | `peq-configs/{id}/addDownloadCount` | 记录下载/应用次数                                                                            |
-| `GET`    | `peq-config-favorites/list`         | 获取我的收藏列表                                                                             |
-| `GET`    | `peq-config-comments/all`           | 获取调音评论列表                                                                             |
-| `POST`   | `peq-config-comments`               | 发表调音评论                                                                                 |
-| `GET`    | `peq-config-tags/list`              | 获取标签列表                                                                                 |
-| `GET`    | `peq-config-tags/typelist`          | 获取标签分类列表                                                                             |
-| `GET`    | `headphone-models/list`             | 获取适用设备型号列表                                                                         |
-| `POST`   | `/file/{type}`                      | 上传文件（`type`: `peq-config-file` 或 `freq-response-file`）                                |
+| 方法     | 路径                                | 用途                                                                                                                         |
+| -------- | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `GET`    | `peq-configs/all`                   | 分页浏览/排序/搜索社区 PEQ（参数 `pageIndex`、`pageSize`、`productUuid`、`title`、`tagUuid`、`orderType`、`isDesc`、`type`） |
+| `GET`    | `peq-configs/{id}`                  | 获取单条 PEQ 详情（返回 `{"code":0,"desc":"success","data":{...}}`，含数值 `id` 与 `uuid`）                                  |
+| `GET`    | `peq-configs/mine`                  | 获取我上传的 PEQ 列表                                                                                                        |
+| `POST`   | `peq-configs`                       | 上传/发布新 PEQ 配置                                                                                                         |
+| `DELETE` | `peq-configs/{id}`                  | 删除我的 PEQ 配置                                                                                                            |
+| `PATCH`  | `peq-configs/{id}/addLike`          | 点赞                                                                                                                         |
+| `PATCH`  | `peq-configs/{id}/cancelLike`       | 取消点赞                                                                                                                     |
+| `PATCH`  | `peq-configs/{id}/addFavorite`      | 收藏                                                                                                                         |
+| `PATCH`  | `peq-configs/{id}/cancelFavorite`   | 取消收藏                                                                                                                     |
+| `PATCH`  | `peq-configs/{id}/addDownloadCount` | 记录下载/应用次数                                                                                                            |
+| `GET`    | `peq-config-favorites/list`         | 获取我的收藏列表                                                                                                             |
+| `GET`    | `peq-config-comments/all`           | 获取调音评论列表（查询参数 `peqConfigUuid`，禁传 `peqConfigId` 或分页参数）                                                  |
+| `POST`   | `peq-config-comments`               | 发表调音评论（载荷 `{ peqConfigUuid, peqConfigComments: [{ comment, score }] }`）                                            |
+| `GET`    | `peq-config-tags/list`              | 获取标签列表                                                                                                                 |
+| `GET`    | `peq-config-tags/typelist`          | 获取标签分类列表                                                                                                             |
+| `GET`    | `headphone-models/list`             | 获取适用设备型号列表                                                                                                         |
+| `POST`   | `/file/{type}`                      | 上传文件（`type`: `peq-config-file` 或 `freq-response-file`）                                                                |
 
 ### 线上真实查询参数与载荷契约（已实测验证）
 
 1. **查询参数（`GET /api/v2/peq-configs/all`）**：
    - 分页参数必须使用 **`pageIndex`**（1-based）与 `pageSize`；发送 `page` 会触发 `HTTP 400 Bad Request`。
    - 产品过滤参数必须使用驼峰 **`productUuid`**（MM3A 为 `7898e618-1559-4bf4-8edc-79924a796906`）；发送全小写 `productuuid` 会触发 `HTTP 400`。
-   - 关键词搜索参数为 `keyword`，标签过滤参数为 `tagId`。
-2. **列表响应信封与字符串数字字段**：
+   - 关键词搜索参数为 **`title`**（服务端同时兼容 `keyword`）；标签过滤参数必须为 **`tagUuid`**（发送 `tagId` 会触发 `HTTP 400`）。
+   - 服务端排序参数为 **`orderType`**（枚举 `DOWNLOAD`、`LIKE`、`FAVORITE`、`RATING`、`COMMENT`）配合 **`isDesc`**（`true` / `false`）；精选过滤参数为 **`type=STAR`**（官方预设为 `type=OFFICIAL`）。
+2. **评论查询与发表契约（`peq-config-comments`）**：
+   - 拉取评论：`GET /api/v2/peq-config-comments/all?peqConfigUuid=<uuid>`（必须使用 `peqConfigUuid` 且不得附带 `pageIndex`/`pageSize`，否则返回 `HTTP 400`）；评论条目包含 `uuid`、`nickname`、`profilepic`、`comment`、`score`、`createTime`。
+   - 发表评论：`POST /api/v2/peq-config-comments`，JSON 请求体为 `{"peqConfigUuid": "<uuid>", "peqConfigComments": [{"comment": "<text>", "score": 5}]}`。
+3. **列表响应信封与字符串数字字段**：
    - 线上响应包裹在 `{"code": 0, "desc": "success", "data": {"list": [...], "total": ...}}` 中（客户端同时兼容直接 `{"list": [...], "total": ...}` 响应）。
    - `like`、`dislike`、`favorite`、`downloadcount`、`comment_count` 在线上以**数字字符串**返回（如 `"0"`），反序列化器必须同时兼容整数与数字字符串。
    - 列表项同时可能出现 `productuuid` 与 `productUuid`、`tags`（`[{uuid, name}]` 或字符串数组）与 `newTags`（`[{uuid, title, type}]`），详情接口同时返回整数 `id` 与字符串 `uuid`，客户端须无冲突兼容解析。
-3. **静态 CDN PEQ 文件载荷（`peq-config-file/*.txt`）**：
+4. **静态 CDN PEQ 文件载荷（`peq-config-file/*.txt`）**：
    - 列表项本身**不含内联 `bands` 数组**，PEQ 频段存放在静态 CDN 路径 `file`（如 `peq-config-file/e5Wl1D_eLNcmxdsFzG9WF.txt`）中，客户端按区域拼接 `https://cdn.moondroplab.tech/<file>`（海外区 `https://kaigai.cdn.moondroplab.tech/<file>`）下载（须执行防 SSRF 与防路径穿越校验）。
    - 文件内容为 JSON 数组，元素形如 `{"id":"0","frequency":"185","gain":"-4.796875","q":"0.7109375","filter":"4"}`（数值字段兼容数字与数字字符串）。
    - `filter` 数值映射与官方 Hub 前端 `ai` 表及 MM3A 固件 `XCOD+0x97AFC` 内部字节完全一致：

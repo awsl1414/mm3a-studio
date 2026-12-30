@@ -1,0 +1,5 @@
+# 项目统一使用 Temurin 21 构建 Android（Gradle 9 / AGP 9 必需）。
+# Gradle 版本由项目内 gradlew 锁定，Android SDK/NDK 共享宿主机默认目录（macOS 为 ~/Library/Android/sdk），
+# Rust 工具链由 rustup 管理，均不在此重复声明以避免双份冲突。
+[tools]
+java = "temurin-21"

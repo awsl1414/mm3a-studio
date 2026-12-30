@@ -1,6 +1,5 @@
 # Rulesync generated root instructions & MCP config
 AGENTS.md
-CLAUDE.md
 .mcp.json
 
 # Generated AI tool directories (rules, subagents, commands, skills, hooks, permissions, OpenSpec skills)
@@ -20,3 +19,6 @@ CLAUDE.md
 .env.local
 rulesync.local.jsonc
 .rulesync.local/
+
+# 注意：切勿在此复制 .venv/ 或 firmware/assets/official/（体积大且易漂移）；
+# 两者由 scripts/worktree-setup.sh 在子 worktree 中通过符号链接零耗时复用主仓资产。

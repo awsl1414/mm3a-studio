@@ -1,11 +1,14 @@
 <script lang="ts">
 import type { Snippet } from 'svelte';
+import InfoTip from './InfoTip.svelte';
 
 type RowSurface = 'card' | 'subtle' | 'plain';
 
 interface Props {
   title: string;
   description?: string;
+  infoTip?: string;
+  infoTipTitle?: string;
   surface?: RowSurface;
   class?: string;
   icon?: Snippet;
@@ -16,6 +19,8 @@ interface Props {
 let {
   title,
   description,
+  infoTip,
+  infoTipTitle,
   surface = 'card',
   class: className = '',
   icon,
@@ -24,8 +29,9 @@ let {
 }: Props = $props();
 
 const SURFACE_CLASSES: Record<RowSurface, string> = {
-  card: 'rounded-xl border border-studio-border-soft bg-studio-surface px-3.5 py-2.5',
-  subtle: 'rounded-xl border border-studio-border-soft bg-studio-bg/75 px-3.5 py-2.5',
+  card: 'rounded-[var(--studio-radius-inner)] border border-transparent bg-studio-surface px-3.5 py-2.5',
+  subtle:
+    'rounded-[var(--studio-radius-inner)] border border-transparent bg-studio-surface/75 px-3.5 py-2.5',
   plain: '',
 };
 </script>
@@ -41,8 +47,11 @@ const SURFACE_CLASSES: Record<RowSurface, string> = {
       </div>
     {/if}
     <div class="min-w-0 flex-1">
-      <div class={`flex flex-wrap items-center gap-1.5 ${badge ? 'min-h-[36px]' : ''}`}>
+      <div class={`flex flex-wrap items-center gap-1.5 ${badge ? 'min-h-[32px]' : ''}`}>
         <p class="text-xs font-medium text-studio-ink">{title}</p>
+        {#if infoTip}
+          <InfoTip text={infoTip} title={infoTipTitle ?? title} />
+        {/if}
         {#if badge}
           {@render badge()}
         {/if}

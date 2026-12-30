@@ -19,7 +19,6 @@ import {
 } from '@lucide/svelte';
 import { onMount } from 'svelte';
 import BrandMark from './components/BrandMark.svelte';
-import LiquidGlassDefs from './components/LiquidGlassDefs.svelte';
 import { LiquidGlassSegment, StudioSlider } from './components/ui';
 import VolumeStepControls from './components/VolumeStepControls.svelte';
 import {
@@ -112,13 +111,12 @@ let activeTrayEqPreset = $derived(
 </script>
 
 <svelte:window onkeydown={handleKeydown} />
-<LiquidGlassDefs />
 
 <div class="h-screen w-screen overflow-hidden bg-transparent">
   <div
     data-testid="tray-popover-card"
     class={`studio-tray-surface flex h-full w-full flex-col justify-between overflow-hidden px-3.5 py-3 text-studio-ink ${
-      isLinux ? 'rounded-none' : 'rounded-[20px]'
+      isLinux ? 'rounded-none' : 'rounded-[var(--studio-radius-sheet)]'
     }`}
   >
     <header
@@ -165,10 +163,10 @@ let activeTrayEqPreset = $derived(
             ? m.common.tray.pinTooltip
             : m.common.tray.unpinTooltip}
           aria-pressed={themeStore.popoverPinned}
-          class={`studio-btn-glass studio-focus-ring rounded-lg border p-1.5 ${
+          class={`studio-btn-glass studio-focus-ring rounded-full border p-1.5 ${
             themeStore.popoverPinned
               ? 'border-accent-amber/60 bg-accent-amber/15 text-accent-amber'
-              : 'border-studio-border/80 bg-studio-bg/85 text-studio-muted hover:border-studio-muted/45 hover:text-studio-ink'
+              : 'border-[var(--studio-card-border)] bg-studio-bg/85 text-studio-muted hover:border-studio-muted/45 hover:text-studio-ink'
           }`}
         >
           {#if themeStore.popoverPinned}
@@ -184,7 +182,7 @@ let activeTrayEqPreset = $derived(
           onclick={() => void deviceStore.hideTrayWindow()}
           title={m.common.actions.closeTrayAriaLabel}
           aria-label={m.common.actions.closeTrayAriaLabel}
-          class="studio-btn-glass studio-focus-ring rounded-lg border border-studio-border/80 bg-studio-bg/85 p-1.5 text-studio-muted hover:border-studio-muted/45 hover:text-studio-ink"
+          class="studio-btn-glass studio-focus-ring rounded-full border border-[var(--studio-card-border)] bg-studio-bg/85 p-1.5 text-studio-muted hover:border-studio-muted/45 hover:text-studio-ink"
         >
           <X class="h-3.5 w-3.5" />
         </button>
@@ -194,7 +192,7 @@ let activeTrayEqPreset = $derived(
     {#if deviceStore.hardwareError && formattedError}
       <div
         role="alert"
-        class="mt-2 flex shrink-0 items-start justify-between gap-2 rounded-xl border border-accent-rose/50 bg-accent-rose/12 px-2.5 py-1.5 text-[11px] text-studio-ink"
+        class="mt-2 flex shrink-0 items-start justify-between gap-2 rounded-[var(--studio-radius-inner)] border border-accent-rose/50 bg-accent-rose/12 px-2.5 py-1.5 text-[11px] text-studio-ink"
       >
         <div class="flex min-w-0 items-start gap-1.5">
           <AlertCircle class="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-rose" />
@@ -204,26 +202,24 @@ let activeTrayEqPreset = $derived(
           type="button"
           onclick={() => deviceStore.clearError()}
           aria-label={m.common.actions.closeErrorAriaLabel}
-          class="studio-focus-ring shrink-0 rounded p-0.5 text-studio-subtle hover:text-studio-ink"
+          class="studio-focus-ring shrink-0 rounded-full p-0.5 text-studio-subtle hover:text-studio-ink"
         >
           <X class="h-3 w-3" />
         </button>
       </div>
     {/if}
 
-    <div class="min-h-0 flex-1 space-y-3 overflow-y-auto py-3 pr-0.5">
+    <div class="min-h-0 flex-1 space-y-3 overflow-x-hidden overflow-y-auto py-3 pr-0.5">
       <section>
         <div class="mb-1.5 flex items-center justify-between text-[10.5px] text-studio-subtle">
           <span class="font-medium">{m.common.tray.inputSwitchTitle}</span>
-          <span class="font-mono text-studio-muted">
-            {#if !deviceStore.isOnline}
-              {m.common.connection.disconnected}
-            {:else if deviceStore.canSwitchInput}
-              {m.common.inputs[deviceStore.snapshot.inputSource].label}
-            {:else}
-              {m.common.requiresTrack.v2Lite}
-            {/if}
-          </span>
+          {#if deviceStore.isOnline}
+            <span class="font-mono text-studio-muted">
+              {deviceStore.canSwitchInput
+                ? m.common.inputs[deviceStore.snapshot.inputSource].label
+                : m.common.requiresTrack.v2Lite}
+            </span>
+          {/if}
         </div>
         <LiquidGlassSegment
           items={trayInputItems}
@@ -234,7 +230,7 @@ let activeTrayEqPreset = $derived(
           accent="amber"
           disabled={!deviceStore.canSwitchInput}
           trackClass="gap-1 p-1"
-          itemClass="flex flex-col items-center justify-center gap-1 rounded-lg py-1.5 text-center"
+          itemClass="flex flex-col items-center justify-center gap-1 py-1.5 text-center"
           onChange={(next) => void deviceStore.setInputSource(next)}
         >
           {#snippet item({ item: entry, active })}
@@ -256,7 +252,7 @@ let activeTrayEqPreset = $derived(
         </LiquidGlassSegment>
       </section>
 
-      <section class="rounded-xl border border-studio-border-soft bg-studio-panel/88 p-2.5">
+      <section class="rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border)] bg-studio-panel/88 p-2.5">
         {#if !deviceStore.isOnline}
           <div class="space-y-2 text-[11px] text-studio-muted">
             <div class="flex items-start gap-2">
@@ -273,7 +269,7 @@ let activeTrayEqPreset = $derived(
                 <button
                   type="button"
                   onclick={() => void deviceStore.focusMainWindowTab('settings')}
-                  class="studio-btn-primary studio-focus-ring inline-flex items-center gap-1.5 rounded-lg bg-accent-amber px-2.5 py-1 text-[11px] font-semibold text-studio-on-accent"
+                  class="studio-btn-primary studio-focus-ring inline-flex items-center gap-1.5 rounded-full bg-accent-amber px-2.5 py-1 text-[11px] font-semibold text-studio-on-accent"
                 >
                   <ShieldCheck class="h-3 w-3" />
                   <span>{m.common.tray.authorizeUsbButton}</span>
@@ -282,7 +278,7 @@ let activeTrayEqPreset = $derived(
               <button
                 type="button"
                 onclick={() => void deviceStore.refreshSnapshot()}
-                class="studio-btn-secondary studio-focus-ring inline-flex items-center gap-1.5 rounded-lg border border-studio-border bg-studio-surface px-2.5 py-1 text-[11px] font-medium text-studio-ink hover:border-studio-muted/45 hover:bg-studio-elevated"
+                class="studio-btn-secondary studio-focus-ring inline-flex items-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-2.5 py-1 text-[11px] font-medium text-studio-ink hover:border-studio-muted/45 hover:bg-studio-elevated"
               >
                 <RefreshCw class="h-3 w-3 text-accent-cyan" />
                 <span>{m.common.actions.retryConnect}</span>
@@ -290,14 +286,32 @@ let activeTrayEqPreset = $derived(
             </div>
           </div>
         {:else if deviceStore.showStockFlashGuard}
-          <div class="flex items-start gap-2 text-[11px] text-accent-rose">
-            <ShieldAlert class="mt-0.5 h-3.5 w-3.5 shrink-0" />
-            <span class="leading-relaxed">{m.common.tray.flashGuardShort}</span>
+          <div class="flex items-center justify-between gap-2 text-[11px] text-accent-rose">
+            <div class="flex min-w-0 items-start gap-1.5">
+              <ShieldAlert class="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span class="leading-snug">{m.common.tray.flashGuardShort}</span>
+            </div>
+            <button
+              type="button"
+              onclick={() => void deviceStore.focusMainWindowTab('firmware')}
+              class="studio-focus-ring shrink-0 rounded-full border border-accent-rose/35 bg-accent-rose/10 px-2 py-0.5 text-[10px] font-semibold text-accent-rose hover:bg-accent-rose/20"
+            >
+              {m.common.actions.upgradeNow}
+            </button>
           </div>
         {:else if deviceStore.isV2LiteUacVolumeOnly}
-          <div class="flex items-start gap-2 text-[11px] text-accent-cyan">
-            <Volume2 class="mt-0.5 h-3.5 w-3.5 shrink-0" />
-            <span class="leading-relaxed">{m.common.tray.v2LiteUacHint}</span>
+          <div class="flex items-center justify-between gap-2 text-[11px] text-accent-cyan">
+            <div class="flex min-w-0 items-start gap-1.5">
+              <Volume2 class="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span class="leading-snug">{m.common.tray.v2LiteUacHint}</span>
+            </div>
+            <button
+              type="button"
+              onclick={() => void deviceStore.focusMainWindowTab('firmware')}
+              class="studio-focus-ring shrink-0 rounded-full border border-accent-cyan/35 bg-accent-cyan/10 px-2 py-0.5 text-[10px] font-semibold text-accent-cyan hover:bg-accent-cyan/20"
+            >
+              {m.common.actions.upgradeNow}
+            </button>
           </div>
         {:else}
           <div class="mb-2 flex items-center justify-between gap-1.5">
@@ -306,10 +320,10 @@ let activeTrayEqPreset = $derived(
                 type="button"
                 disabled={!deviceStore.canControlMasterVolume}
                 onclick={() => void deviceStore.toggleMute()}
-                class={`studio-btn-glass studio-focus-ring studio-disabled-surface inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium ${
+                class={`studio-btn-glass studio-focus-ring studio-disabled-surface inline-flex items-center gap-1 rounded-full border px-2 py-1 text-[11px] font-medium ${
                   deviceStore.snapshot.muted
                     ? 'border-accent-rose/60 bg-accent-rose/15 text-accent-rose'
-                    : 'border-studio-border bg-studio-surface text-studio-ink hover:bg-studio-elevated'
+                    : 'border-[var(--studio-card-border)] bg-studio-surface text-studio-ink hover:bg-studio-elevated'
                 }`}
               >
                 {#if deviceStore.snapshot.muted}
@@ -330,7 +344,7 @@ let activeTrayEqPreset = $derived(
                   deviceStore.setVolumeControlMode(
                     deviceStore.volumeControlMode === 'absolute' ? 'relative' : 'absolute',
                   )}
-                class="studio-btn-glass studio-focus-ring studio-disabled-surface inline-flex shrink-0 items-center rounded-md border border-studio-border-soft bg-studio-bg/80 px-1.5 py-0.5 text-[10px] font-medium text-studio-muted hover:text-studio-ink"
+                class="studio-btn-glass studio-focus-ring studio-disabled-surface inline-flex shrink-0 items-center rounded-full border border-[var(--studio-card-border)] bg-studio-bg/80 px-2 py-0.5 text-[10px] font-medium text-studio-muted hover:text-studio-ink"
               >
                 {deviceStore.volumeControlMode === 'absolute'
                   ? m.common.tray.modeAbsoluteBadge
@@ -378,12 +392,12 @@ let activeTrayEqPreset = $derived(
           disabled={!deviceStore.canReverseLr}
           aria-pressed={deviceStore.snapshot.lrReverse && deviceStore.canReverseLr}
           onclick={() => void deviceStore.toggleLrReverse()}
-          class={`studio-btn-glass studio-focus-ring flex items-center justify-between rounded-xl border px-2.5 py-2 text-[11px] font-medium ${
+          class={`studio-btn-glass studio-focus-ring flex items-center justify-between rounded-[var(--studio-radius-inner)] border px-2.5 py-2 text-[11px] font-medium ${
             !deviceStore.canReverseLr
-              ? 'cursor-not-allowed border-studio-border-soft bg-studio-panel/65 text-studio-disabled'
+              ? 'cursor-not-allowed border-[var(--studio-card-border-soft)] bg-studio-panel/65 text-studio-disabled'
               : deviceStore.snapshot.lrReverse
                 ? 'border-accent-cyan/60 bg-accent-cyan/15 text-accent-cyan'
-                : 'border-studio-border/80 bg-studio-panel text-studio-ink hover:border-studio-muted/45 hover:bg-studio-elevated/70'
+                : 'border-[var(--studio-card-border)] bg-studio-panel text-studio-ink hover:border-studio-muted/45 hover:bg-studio-elevated/70'
           }`}
         >
           <span class="inline-flex items-center gap-1.5 truncate">
@@ -407,12 +421,12 @@ let activeTrayEqPreset = $derived(
             void deviceStore.updateSleep({
               auto_sleep_enabled: !deviceStore.snapshot.sleep.auto_sleep_enabled,
             })}
-          class={`studio-btn-glass studio-focus-ring flex items-center justify-between rounded-xl border px-2.5 py-2 text-[11px] font-medium ${
+          class={`studio-btn-glass studio-focus-ring flex items-center justify-between rounded-[var(--studio-radius-inner)] border px-2.5 py-2 text-[11px] font-medium ${
             !deviceStore.canControlAutoSleep
-              ? 'cursor-not-allowed border-studio-border-soft bg-studio-panel/65 text-studio-disabled'
+              ? 'cursor-not-allowed border-[var(--studio-card-border-soft)] bg-studio-panel/65 text-studio-disabled'
               : deviceStore.snapshot.sleep.auto_sleep_enabled
                 ? 'border-accent-emerald/60 bg-accent-emerald/15 text-accent-emerald'
-                : 'border-studio-border/80 bg-studio-panel text-studio-ink hover:border-studio-muted/45 hover:bg-studio-elevated/70'
+                : 'border-[var(--studio-card-border)] bg-studio-panel text-studio-ink hover:border-studio-muted/45 hover:bg-studio-elevated/70'
           }`}
         >
           <span class="inline-flex items-center gap-1.5 truncate">
@@ -442,12 +456,12 @@ let activeTrayEqPreset = $derived(
                 : LED_DEFAULTS.DEFAULT_BRIGHTNESS,
               custom_rgb_enabled: false,
             })}
-          class={`studio-btn-glass studio-focus-ring flex items-center justify-between rounded-xl border px-2.5 py-2 text-[11px] font-medium ${
+          class={`studio-btn-glass studio-focus-ring flex items-center justify-between rounded-[var(--studio-radius-inner)] border px-2.5 py-2 text-[11px] font-medium ${
             !deviceStore.canControlLedBlackout
-              ? 'cursor-not-allowed border-studio-border-soft bg-studio-panel/65 text-studio-disabled'
+              ? 'cursor-not-allowed border-[var(--studio-card-border-soft)] bg-studio-panel/65 text-studio-disabled'
               : ledLit
                 ? 'border-accent-amber/60 bg-accent-amber/15 text-accent-amber'
-                : 'border-studio-border/80 bg-studio-panel text-studio-ink hover:border-studio-muted/45 hover:bg-studio-elevated/70'
+                : 'border-[var(--studio-card-border)] bg-studio-panel text-studio-ink hover:border-studio-muted/45 hover:bg-studio-elevated/70'
           }`}
         >
           <span class="inline-flex items-center gap-1.5 truncate">
@@ -468,12 +482,12 @@ let activeTrayEqPreset = $derived(
           disabled={!deviceStore.canControlBtGameMode}
           aria-pressed={deviceStore.snapshot.btGameMode && deviceStore.canControlBtGameMode}
           onclick={() => void deviceStore.toggleBtGameMode()}
-          class={`studio-btn-glass studio-focus-ring flex items-center justify-between rounded-xl border px-2.5 py-2 text-[11px] font-medium ${
+          class={`studio-btn-glass studio-focus-ring flex items-center justify-between rounded-[var(--studio-radius-inner)] border px-2.5 py-2 text-[11px] font-medium ${
             !deviceStore.canControlBtGameMode
-              ? 'cursor-not-allowed border-studio-border-soft bg-studio-panel/65 text-studio-disabled'
+              ? 'cursor-not-allowed border-[var(--studio-card-border-soft)] bg-studio-panel/65 text-studio-disabled'
               : deviceStore.snapshot.btGameMode
                 ? 'border-accent-cyan/60 bg-accent-cyan/15 text-accent-cyan'
-                : 'border-studio-border/80 bg-studio-panel text-studio-ink hover:border-studio-muted/45 hover:bg-studio-elevated/70'
+                : 'border-[var(--studio-card-border)] bg-studio-panel text-studio-ink hover:border-studio-muted/45 hover:bg-studio-elevated/70'
           }`}
         >
           <span class="inline-flex items-center gap-1.5 truncate">
@@ -502,8 +516,8 @@ let activeTrayEqPreset = $derived(
           slotName="tray-eq-presets"
           accent="cyan"
           disabled={!deviceStore.canSwitchEqPreset}
-          trackClass="gap-1 p-1"
-          itemClass="flex items-center justify-center truncate rounded-lg px-2 py-1.5 text-center text-[11px] font-medium"
+          trackClass="gap-1 rounded-full p-1 [--lg-seg-track-radius:9999px] [--lg-seg-thumb-radius:9999px]"
+          itemClass="flex items-center justify-center truncate rounded-full px-2 py-1.5 text-center text-[11px] font-medium"
           onChange={(next) => void deviceStore.setEqPreset(next)}
         >
           {#snippet item({ item: entry, active })}
@@ -527,7 +541,7 @@ let activeTrayEqPreset = $derived(
       <button
         type="button"
         onclick={() => void deviceStore.openMainWindow()}
-        class="studio-btn-primary studio-focus-ring flex w-full items-center justify-center gap-2 rounded-xl bg-accent-amber px-3 py-2 text-xs font-semibold text-studio-on-accent"
+        class="studio-btn-primary studio-focus-ring flex w-full items-center justify-center gap-2 rounded-full bg-accent-amber px-3 py-2 text-xs font-semibold text-studio-on-accent"
       >
         <ExternalLink class="h-3.5 w-3.5" />
         <span>{m.common.tray.openMainConsole}</span>

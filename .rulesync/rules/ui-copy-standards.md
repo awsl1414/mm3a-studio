@@ -1,6 +1,6 @@
 ---
 root: false
-targets: ["cursor", "antigravity-cli", "codexcli"]
+targets: ["antigravity-cli", "claudecode", "cursor"]
 description: "终端产品文案专业度与内部工程心智防泄漏规范（禁止防御性自证、恐吓黑话与底层代号外泄）"
 globs: ["apps/studio/**", "crates/mm3a-cli/**", "docs/VISUAL_DESIGN_AND_EASTER_EGGS.md"]
 ---

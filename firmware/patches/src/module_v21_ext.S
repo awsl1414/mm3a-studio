@@ -301,9 +301,8 @@ v2_hid_3c_bt_ctrl:
 1:
     jal  ra, stock_bt_game_get
     sb   a0, 5(sp)
-    lui  a5, 0x41
-    lhu  a4, 0x774(a5)
-    sh   a4, 6(sp)
+    jal  ra, stock_bt_latency_get
+    sh   a0, 6(sp)
     c.li a1, 4
     c.j  .L3x_snd
 #endif

@@ -37,6 +37,20 @@ export const MIA_PET_SPRITES: Record<MascotPose, string> = {
   wave_bye: petHappyTap,
 };
 
+/** 首次跃出入场必需的关键 2 帧（挥手起跳 + 站立待机），在显窗握手前优先异步解码。 */
+export const MIA_ENTRANCE_SPRITES: readonly string[] = [petHappyTap, petIdle];
+
+/** 其余 7 张姿态精灵：在入场动画落稳后的空闲切片中按需逐张解码，避免首次召唤阻塞主线程。 */
+export const MIA_DEFERRED_PET_SPRITES: readonly string[] = [
+  petListen,
+  petDockTop,
+  petDockSide,
+  petDrag,
+  petMuteShush,
+  petGuardFocus,
+  petSitSleep,
+];
+
 /** 依据当前姿态、情绪与点击反馈解析米娅侧栏立绘帧。 */
 export function resolveMiaPortraitSprite(
   pose: MascotPose,

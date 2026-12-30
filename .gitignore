@@ -71,7 +71,7 @@ firmware/out/
 *.elf
 *.o
 __pycache__/
-.venv/
+.venv
 
 # Tauri mobile generated native build artifacts
 apps/studio/src-tauri/gen/android/app/build/
@@ -80,6 +80,9 @@ apps/studio/src-tauri/gen/android/local.properties
 apps/studio/src-tauri/gen/android/app/src/main/jniLibs/
 apps/studio/src-tauri/gen/android/app/src/main/assets/
 apps/studio/src-tauri/gen/apple/build/
+apps/studio/src-tauri/vendor/mm3a-ios-tabbar/.tauri/
+apps/studio/src-tauri/vendor/mm3a-ios-tabbar/ios/.build/
+apps/studio/src-tauri/vendor/mm3a-ios-tabbar/ios/.swiftpm/
 *.apk
 *.aab
 *.keystore

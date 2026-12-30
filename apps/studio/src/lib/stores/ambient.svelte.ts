@@ -1,10 +1,23 @@
 import type { BurstVariant } from '../ambient-effects-engine';
 import {
-  advanceSecretKeywordBuffer,
+  advanceExtendedSecretKeywordBuffer,
+  type ExtendedSecretKeywordId,
+  isCoreSecretKeyword,
   isEditableEventTarget,
   resolveFestivalId,
   SECRET_ACOUSTIC_QUOTE_COUNT,
+  SECRET_KEYWORD_METADATA,
 } from '../easter-eggs';
+import {
+  easterEggShowRegistry,
+  type InteractiveShowId,
+  type LegacyDropKind,
+  type PropArtworkId,
+  type PropTrajectory,
+  type ShowAct,
+  type ShowCategory,
+  type ShowId,
+} from '../easter-eggs/index';
 import type {
   AmbientEffectIntensity,
   AmbientVisualEffect,
@@ -14,26 +27,21 @@ import type {
 import type { LogsStore } from './logs.svelte';
 import type { ThemeStore } from './theme.svelte';
 
-export type FallingDropKind =
-  | 'gift'
-  | 'red-packet'
-  | 'lantern'
-  | 'zongzi'
-  | 'mooncake'
-  | 'candy'
-  | 'pumpkin'
-  | 'heart'
-  | 'bubble'
-  | 'firework-tag';
+export type FallingDropKind = LegacyDropKind;
 
 export interface FallingDropItem {
   id: string;
   festivalId: FestivalId;
   kind: FallingDropKind;
+  artworkId: PropArtworkId;
+  trajectory: PropTrajectory;
+  sizePx: number;
   xPct: number;
+  startYPct: number;
   driftSeed: number;
   durationMs: number;
   quoteIndex: number;
+  wobbleSnap?: boolean;
 }
 
 export interface PendingAmbientBurst {
@@ -44,10 +52,42 @@ export interface PendingAmbientBurst {
   festival?: FestivalId | null;
 }
 
+export interface ActiveShowState {
+  seq: number;
+  showId: ShowId;
+  festivalId: FestivalId | null;
+  category: ShowCategory;
+  act: ShowAct;
+  durationMs: number;
+  accentHex: string;
+  triggerSource: 'manual' | 'keyword' | 'auto-daily' | 'interactive';
+}
+
+export interface PendingTheaterCommand {
+  seq: number;
+  kind: 'start' | 'stop' | 'prop-burst';
+  showId?: ShowId;
+  x?: number;
+  y?: number;
+}
+
+export interface CommemorativeCardState {
+  seq: number;
+  source: 'prop' | 'badge' | 'keyword' | 'overdrive';
+  showId: ShowId | null;
+  festivalId: FestivalId | null;
+  artworkId: PropArtworkId | null;
+  quoteIndex: number | null;
+  keyword: ExtendedSecretKeywordId | null;
+  openedDropCount: number;
+  accentHex: string;
+}
+
 export interface OpenedDropResult {
   dropId: string;
   festivalId: FestivalId;
   kind: FallingDropKind;
+  artworkId: PropArtworkId;
   quoteIndex: number;
   openedDropCount: number;
   triggerMascotHappy: true;
@@ -60,42 +100,43 @@ export interface AmbientStoreOptions {
   rng?: () => number;
   onDropOpened?: (result: OpenedDropResult) => void;
   onSecretKeyword?: (keyword: SecretKeywordId) => void;
+  onExtendedSecretKeyword?: (keyword: ExtendedSecretKeywordId) => void;
 }
-
-const FESTIVAL_DROP_KINDS: Readonly<Record<FestivalId, readonly FallingDropKind[]>> = {
-  'new-year': ['firework-tag', 'gift'],
-  'spring-festival': ['red-packet', 'lantern', 'firework-tag'],
-  'lantern-festival': ['lantern', 'firework-tag'],
-  valentines: ['heart', 'candy', 'gift'],
-  'april-fools': ['bubble', 'candy'],
-  'labor-day': ['bubble', 'firework-tag'],
-  '520-day': ['heart', 'gift'],
-  'childrens-day': ['candy', 'bubble', 'gift'],
-  'dragon-boat': ['zongzi'],
-  qixi: ['heart', 'lantern'],
-  'mid-autumn': ['mooncake', 'lantern'],
-  'national-day': ['firework-tag', 'lantern'],
-  '1024-day': ['bubble', 'firework-tag'],
-  halloween: ['pumpkin', 'candy'],
-  christmas: ['gift', 'candy'],
-};
 
 const DEFAULT_DROP_SHOWER_COUNT = 5;
 const MAX_ACTIVE_FALLING_DROPS = 12;
-const DROP_DURATION_MIN_MS = 6_600;
-const DROP_DURATION_MAX_MS = 9_600;
 const DROP_EXPIRY_GRACE_MS = 450;
+const CARD_AUTO_DISMISS_MS = 5_200;
 
-/** 返回指定节日对应的可点击飘落物造型池。 */
+function formatNaturalDayKey(now: Date, festivalId: FestivalId): string {
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}:${festivalId}`;
+}
+
+/** 返回指定节日对应的兼容掉落物类型池（单一真相源委托给剧场插件注册表）。 */
 export function dropKindsForFestival(festivalId: FestivalId): readonly FallingDropKind[] {
-  return FESTIVAL_DROP_KINDS[festivalId];
+  const plugin = easterEggShowRegistry.getFestival(festivalId);
+  if (!plugin || plugin.propPool.length === 0) {
+    return ['gift'];
+  }
+  const seen = new Set<FallingDropKind>();
+  const list: FallingDropKind[] = [];
+  for (const spec of plugin.propPool) {
+    if (!seen.has(spec.legacyKind)) {
+      seen.add(spec.legacyKind);
+      list.push(spec.legacyKind);
+    }
+  }
+  return list;
 }
 
 /**
- * 全局氛围视觉特效、15 节日通用掉落彩蛋互动与一次性星尘烟花响应式 Store：
- * - 持久化字段（`effect`、`intensity`、`festiveEasterEggsEnabled`）与 `ThemeStore` 单一归口同步，
- *   经 `studio://preferences-updated` 跨窗口实时一致；
- * - 严格默认关闭（`effect = 'off'`），纯净监听模式或系统减弱动态下自动静音停机。
+ * 双层分离的氛围背景（Layer A）与一次性彩蛋剧场（Layer B）响应式 Store：
+ * - Layer A 持久化字段（`effect`、`intensity`、`festiveEasterEggsEnabled`）与 `ThemeStore` 单一归口同步；
+ * - Layer B 一次性剧场状态（`activeShow`、`fallingDrops`、`commemorativeCard`）独立运行并具备有限时长自动停机，
+ *   播放任意节日剧场或剧场口令时**绝不修改**用户 Layer A 常驻 `effect` 设置。
  */
 export class AmbientStore {
   private localEffect = $state<AmbientVisualEffect>('off');
@@ -108,7 +149,14 @@ export class AmbientStore {
   openedDropCount = $state<number>(0);
   lastOpenedDrop = $state<OpenedDropResult | null>(null);
   pendingBurst = $state<PendingAmbientBurst | null>(null);
-  lastSecretKeyword = $state<SecretKeywordId | null>(null);
+  lastSecretKeyword = $state<ExtendedSecretKeywordId | null>(null);
+
+  /** Layer B：当前活跃的一次性彩蛋剧场状态（结束后自动归 `null`）。 */
+  activeShow = $state<ActiveShowState | null>(null);
+  /** 待画布消费的剧场指令队列。 */
+  pendingTheaterCommands = $state<PendingTheaterCommand[]>([]);
+  /** 非阻塞浮动纪念卡 / 声学冷知识卡状态（自动淡出或手动关闭）。 */
+  commemorativeCard = $state<CommemorativeCardState | null>(null);
 
   private readonly themeStore?: ThemeStore;
   private readonly logs?: LogsStore;
@@ -116,12 +164,19 @@ export class AmbientStore {
   private readonly rng: () => number;
   private readonly onDropOpened?: (result: OpenedDropResult) => void;
   private readonly onSecretKeywordCallback?: (keyword: SecretKeywordId) => void;
+  private readonly onExtendedSecretKeywordCallback?: (keyword: ExtendedSecretKeywordId) => void;
 
   private dropIdSeq = 0;
   private quoteCursor = 0;
   private burstSeq = 0;
+  private showSeq = 0;
+  private theaterCmdSeq = 0;
+  private cardSeq = 0;
   private secretKeywordBuffer = '';
   private dropExpiryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private showExpiryTimer: ReturnType<typeof setTimeout> | null = null;
+  private cardExpiryTimer: ReturnType<typeof setTimeout> | null = null;
+  private autoTriggeredDayKeys = new Set<string>();
 
   detectedFestival = $derived<FestivalId | null>(resolveFestivalId(this.clockNow));
   activeFestival = $derived<FestivalId | null>(
@@ -135,6 +190,7 @@ export class AmbientStore {
     this.rng = options.rng ?? Math.random;
     this.onDropOpened = options.onDropOpened;
     this.onSecretKeywordCallback = options.onSecretKeyword;
+    this.onExtendedSecretKeywordCallback = options.onExtendedSecretKeyword;
     this.clockNow = this.nowProvider();
   }
 
@@ -176,11 +232,11 @@ export class AmbientStore {
       this.localFestiveEasterEggsEnabled = enabled;
     }
     if (!enabled && this.previewFestivalOverride === null) {
-      this.clearFallingDrops();
+      this.stopActiveShow();
     }
   }
 
-  /** 在设置页一键切换预览任意 15 个节日，不篡改持久化设置。 */
+  /** 在设置页切换预览任意 15 个节日，不篡改持久化设置。 */
   setPreviewFestivalOverride(festival: FestivalId | null): void {
     this.previewFestivalOverride = festival;
   }
@@ -190,76 +246,171 @@ export class AmbientStore {
   }
 
   /**
-   * 触发一场指定节日（或当前活跃节日，默认圣诞）的可点击掉落彩蛋雨（默认 5 个），
-   * 水平分层分布防扎堆并自带落地到期回收。
+   * 仅在自然日首次进入且当天为 15 经典节日之一时自动放映 1 次该节日剧场，
+   * 绝不修改用户的 Layer A 常驻 `effect`。
+   */
+  maybeAutoTriggerTodayFestival(now?: Date): boolean {
+    if (!this.festiveEasterEggsEnabled) return false;
+    const current = now ?? this.nowProvider();
+    this.clockNow = current;
+    const todayFestival = resolveFestivalId(current);
+    if (!todayFestival) return false;
+    const dayKey = formatNaturalDayKey(current, todayFestival);
+    if (this.autoTriggeredDayKeys.has(dayKey)) return false;
+    this.autoTriggeredDayKeys.add(dayKey);
+    this.launchFestivalShow(todayFestival, { triggerSource: 'auto-daily', propCount: 4 });
+    return true;
+  }
+
+  /**
+   * 启动一场完整的 3 幕有限时长节日彩蛋剧场（Layer B）并投放专属互动道具，
+   * 绝不更改用户已选择的 Layer A 常驻氛围 `effect`。
+   */
+  launchFestivalShow(
+    festivalId: FestivalId,
+    options?: {
+      propCount?: number;
+      triggerSource?: 'manual' | 'keyword' | 'auto-daily';
+    },
+  ): FallingDropItem[] {
+    const plugin = easterEggShowRegistry.getFestival(festivalId);
+    const durationMs = Math.round((plugin?.durationSec ?? 12.5) * 1000);
+    const seq = ++this.showSeq;
+
+    this.clearShowExpiryTimer();
+    this.activeShow = {
+      seq,
+      showId: festivalId,
+      festivalId,
+      category: 'festival',
+      act: 'opening',
+      durationMs,
+      accentHex: plugin?.accentHex ?? '#38bdf8',
+      triggerSource: options?.triggerSource ?? 'manual',
+    };
+    this.enqueueTheaterCommand({ kind: 'start', showId: festivalId });
+
+    this.showExpiryTimer = setTimeout(() => {
+      if (this.activeShow?.seq === seq) {
+        this.activeShow = null;
+      }
+      this.showExpiryTimer = null;
+    }, durationMs + 350);
+
+    const props = this.spawnShowProps(festivalId, options?.propCount ?? DEFAULT_DROP_SHOWER_COUNT);
+    this.logs?.push(
+      'INFO',
+      'EASTER_EGG',
+      `Festival theater launched (${festivalId}, ${durationMs}ms, props=${props.length})`,
+    );
+    return props;
+  }
+
+  /** 启动非节日一次性互动彩蛋剧场（如 Konami `overdrive` 或品牌徽章 5 连点 `badge-ripple`）。 */
+  launchInteractiveShow(
+    showId: InteractiveShowId,
+    options?: { quoteIndex?: number },
+  ): ActiveShowState | null {
+    const plugin = easterEggShowRegistry.get(showId);
+    if (!plugin) return null;
+    const durationMs = Math.round(plugin.durationSec * 1000);
+    const seq = ++this.showSeq;
+
+    this.clearShowExpiryTimer();
+    const nextShow: ActiveShowState = {
+      seq,
+      showId,
+      festivalId: null,
+      category: 'interactive',
+      act: 'opening',
+      durationMs,
+      accentHex: plugin.accentHex,
+      triggerSource: 'interactive',
+    };
+    this.activeShow = nextShow;
+    this.enqueueTheaterCommand({ kind: 'start', showId });
+
+    this.showExpiryTimer = setTimeout(() => {
+      if (this.activeShow?.seq === seq) {
+        this.activeShow = null;
+      }
+      this.showExpiryTimer = null;
+    }, durationMs + 350);
+
+    if (showId === 'badge-ripple' && options?.quoteIndex !== undefined) {
+      this.showCommemorativeCard({
+        source: 'badge',
+        showId,
+        festivalId: null,
+        artworkId: null,
+        quoteIndex: options.quoteIndex,
+        keyword: null,
+        accentHex: plugin.accentHex,
+      });
+    } else if (showId === 'overdrive') {
+      this.showCommemorativeCard({
+        source: 'overdrive',
+        showId,
+        festivalId: null,
+        artworkId: null,
+        quoteIndex: null,
+        keyword: null,
+        accentHex: plugin.accentHex,
+      });
+    }
+
+    return nextShow;
+  }
+
+  /** 立即中止当前 Layer B 剧场并清空所有未点击互动道具，绝不影响 Layer A 常驻氛围。 */
+  stopActiveShow(): void {
+    this.clearShowExpiryTimer();
+    this.activeShow = null;
+    this.clearFallingDrops();
+    this.enqueueTheaterCommand({ kind: 'stop' });
+  }
+
+  /** 由画布帧循环同步当前剧场幕次与自然谢幕状态。 */
+  syncShowActFromEngine(act: ShowAct | null): void {
+    if (!this.activeShow) return;
+    if (act === null || act === 'idle') {
+      this.clearShowExpiryTimer();
+      this.activeShow = null;
+      return;
+    }
+    if (this.activeShow.act !== act) {
+      this.activeShow = { ...this.activeShow, act };
+    }
+  }
+
+  consumePendingTheaterCommands(): PendingTheaterCommand[] {
+    if (this.pendingTheaterCommands.length === 0) return [];
+    const batch = this.pendingTheaterCommands;
+    this.pendingTheaterCommands = [];
+    return batch;
+  }
+
+  /**
+   * 兼容入口：触发指定节日（或当前活跃节日，默认圣诞）的完整剧场演出与可点击互动道具，
+   * 保持与历史 `triggerFestivalDropShower` 返回值完全一致。
    */
   triggerFestivalDropShower(
     festivalId?: FestivalId,
     count: number = DEFAULT_DROP_SHOWER_COUNT,
   ): FallingDropItem[] {
     const targetFestival: FestivalId = festivalId ?? this.activeFestival ?? 'christmas';
-    const kindPool = FESTIVAL_DROP_KINDS[targetFestival];
-    const safeCount = Math.max(1, Math.min(MAX_ACTIVE_FALLING_DROPS, Math.round(count)));
-    const created: FallingDropItem[] = [];
-    const spanStart = 12;
-    const spanWidth = 76;
-    const kindStartOffset = this.dropIdSeq;
-
-    for (let i = 0; i < safeCount; i++) {
-      const slotWidth = spanWidth / safeCount;
-      const jitter = (this.rng() - 0.5) * slotWidth * 0.65;
-      const rawX = spanStart + slotWidth * (i + 0.5) + jitter;
-      const xPct = Math.round(Math.max(8, Math.min(92, rawX)) * 10) / 10;
-      const kind = kindPool[(kindStartOffset + i) % kindPool.length];
-      const durationMs = Math.round(
-        DROP_DURATION_MIN_MS + this.rng() * (DROP_DURATION_MAX_MS - DROP_DURATION_MIN_MS),
-      );
-      const quoteIndex = this.quoteCursor % SECRET_ACOUSTIC_QUOTE_COUNT;
-      this.quoteCursor += 1;
-
-      const id = `drop-${++this.dropIdSeq}`;
-      const item: FallingDropItem = {
-        id,
-        festivalId: targetFestival,
-        kind,
-        xPct,
-        driftSeed: Math.round(this.rng() * 10_000) / 1_000,
-        durationMs,
-        quoteIndex,
-      };
-      created.push(item);
-
-      const timer = setTimeout(() => {
-        this.dismissFallingDrop(id);
-      }, durationMs + DROP_EXPIRY_GRACE_MS);
-      this.dropExpiryTimers.set(id, timer);
-    }
-
-    const combined = [...this.fallingDrops, ...created];
-    while (combined.length > MAX_ACTIVE_FALLING_DROPS) {
-      const evicted = combined.shift();
-      if (evicted) {
-        this.clearDropTimer(evicted.id);
-      }
-    }
-    this.fallingDrops = combined;
-    this.logs?.push(
-      'INFO',
-      'EASTER_EGG',
-      `Festival drop shower spawned (${targetFestival} x${created.length})`,
-    );
-    return created;
+    return this.launchFestivalShow(targetFestival, {
+      propCount: count,
+      triggerSource: 'manual',
+    });
   }
 
-  /** 语义便捷入口：一键触发圣诞礼物盒飘落。 */
+  /** 语义便捷入口：一键触发圣诞节剧场与礼盒互动。 */
   triggerChristmasGiftShower(count: number = DEFAULT_DROP_SHOWER_COUNT): FallingDropItem[] {
     return this.triggerFestivalDropShower('christmas', count);
   }
 
-  /**
-   * 拆开任意节日飘落彩蛋：移出队列、更新开启计数、在点击坐标触发该节日专属配色星尘爆破，
-   * 并回调该节日专属惊喜文案与助教开心反馈。
-   */
+  /** 拆开/点亮任意节日互动道具：触发专属剧场点击爆破、更新计数、弹出非阻塞纪念卡并通知助教。 */
   openFallingDrop(dropId: string, screenX?: number, screenY?: number): OpenedDropResult | null {
     const idx = this.fallingDrops.findIndex((item) => item.id === dropId);
     if (idx < 0) {
@@ -272,11 +423,29 @@ export class AmbientStore {
 
     const variant: BurstVariant = target.festivalId === 'christmas' ? 'gift' : 'festival';
     this.triggerCelebrationBurst(screenX, screenY, variant, target.festivalId);
+    this.enqueueTheaterCommand({
+      kind: 'prop-burst',
+      showId: target.festivalId,
+      x: screenX,
+      y: screenY,
+    });
+
+    const plugin = easterEggShowRegistry.getFestival(target.festivalId);
+    this.showCommemorativeCard({
+      source: 'prop',
+      showId: target.festivalId,
+      festivalId: target.festivalId,
+      artworkId: target.artworkId,
+      quoteIndex: target.quoteIndex,
+      keyword: null,
+      accentHex: plugin?.accentHex ?? '#38bdf8',
+    });
 
     const result: OpenedDropResult = {
       dropId,
       festivalId: target.festivalId,
       kind: target.kind,
+      artworkId: target.artworkId,
       quoteIndex: target.quoteIndex,
       openedDropCount: this.openedDropCount,
       triggerMascotHappy: true,
@@ -286,7 +455,7 @@ export class AmbientStore {
     this.logs?.push(
       'INFO',
       'EASTER_EGG',
-      `Opened drop ${dropId} (${target.festivalId}/${target.kind}) -> quote #${target.quoteIndex + 1}`,
+      `Opened prop ${dropId} (${target.festivalId}/${target.artworkId}) -> quote #${target.quoteIndex + 1}`,
     );
     return result;
   }
@@ -306,7 +475,12 @@ export class AmbientStore {
     this.fallingDrops = [];
   }
 
-  /** 触发一次性全屏星尘礼花爆破（支持按节日定制星尘色板）。 */
+  dismissCommemorativeCard(): void {
+    this.clearCardExpiryTimer();
+    this.commemorativeCard = null;
+  }
+
+  /** 触发一次性星尘礼花爆破；若 `variant === 'overdrive'` 同步拉起 2.2s VDSF 全息频谱剧场。 */
   triggerCelebrationBurst(
     x?: number,
     y?: number,
@@ -321,6 +495,9 @@ export class AmbientStore {
       festival,
     };
     this.pendingBurst = next;
+    if (variant === 'overdrive') {
+      this.launchInteractiveShow('overdrive');
+    }
     return next;
   }
 
@@ -334,57 +511,82 @@ export class AmbientStore {
     return current;
   }
 
-  /** 纯净监听模式或系统减弱动态开启时，强制静音停机氛围层与节日掉落互动。 */
-  isEffectivelySuppressed(pureMonitorMode: boolean, reducedMotion: boolean): boolean {
-    return pureMonitorMode || reducedMotion;
+  /** 仅纯净监听模式静音停机双层特效与互动道具；遵循效果优先原则，绝不因 OS reduced-motion 静默降级。 */
+  isEffectivelySuppressed(pureMonitorMode: boolean, _reducedMotion = false): boolean {
+    return pureMonitorMode;
   }
 
-  /** 判定全屏 Canvas 覆盖层是否应当挂载（默认关闭态严格为 `false`，达成 0 Canvas / 0 RAF）。 */
-  isCanvasActive(pureMonitorMode: boolean, reducedMotion: boolean): boolean {
-    if (this.isEffectivelySuppressed(pureMonitorMode, reducedMotion)) {
+  /** 判定全屏 Canvas 是否应当挂载（常驻关闭且无活跃剧场/礼花时严格返回 `false`，0 Canvas / 0 RAF）。 */
+  isCanvasActive(pureMonitorMode: boolean, _reducedMotion = false): boolean {
+    if (this.isEffectivelySuppressed(pureMonitorMode)) {
       return false;
     }
-    return this.effect !== 'off' || this.pendingBurst !== null;
+    return this.effect !== 'off' || this.pendingBurst !== null || this.activeShow !== null;
   }
 
-  handleSecretKeyword(keyword: SecretKeywordId): void {
+  /**
+   * 分类响应全部 10 个秘密口令：
+   * - 常驻类（`snow` / `sakura` / `aurora`）：启用对应 Layer A 常驻背景 + 2s 柔光微风欢迎礼花；
+   * - 剧场类（`xmas` / `gift` / `firework` / `lantern` / `moon` / `1024` / `bubble`）：
+   *   仅触发 1 场 8–12s Layer B 节日剧场，**绝不修改**用户 Layer A 常驻 `effect`！
+   */
+  handleSecretKeyword(keyword: ExtendedSecretKeywordId): void {
     this.lastSecretKeyword = keyword;
-    switch (keyword) {
-      case 'snow':
-        this.setEffect('snowfall');
-        this.triggerCelebrationBurst(undefined, undefined, 'celebration');
-        break;
-      case 'sakura':
-        this.setEffect('sakura-petals');
-        this.triggerCelebrationBurst(undefined, undefined, 'celebration');
-        break;
-      case 'xmas':
-        this.setPreviewFestivalOverride('christmas');
-        this.setEffect('festive-seasonal');
-        this.triggerChristmasGiftShower();
-        this.triggerCelebrationBurst(undefined, undefined, 'gift', 'christmas');
-        break;
-      case 'gift': {
-        const target = this.activeFestival ?? 'christmas';
-        this.triggerFestivalDropShower(target);
-        this.triggerCelebrationBurst(
-          undefined,
-          undefined,
-          target === 'christmas' ? 'gift' : 'festival',
-          target,
-        );
-        break;
-      }
+    const meta = SECRET_KEYWORD_METADATA[keyword];
+
+    if (meta.category === 'persistent' && meta.persistentEffect) {
+      this.setEffect(meta.persistentEffect);
+      this.triggerCelebrationBurst(undefined, undefined, 'celebration');
+    } else if (meta.category === 'theater') {
+      const targetFestival: FestivalId =
+        meta.theaterFestival === 'active'
+          ? (this.activeFestival ?? 'christmas')
+          : (meta.theaterFestival ?? 'christmas');
+      this.launchFestivalShow(targetFestival, { triggerSource: 'keyword' });
+      this.triggerCelebrationBurst(
+        undefined,
+        undefined,
+        targetFestival === 'christmas' ? 'gift' : 'festival',
+        targetFestival,
+      );
     }
-    this.onSecretKeywordCallback?.(keyword);
-    this.logs?.push('INFO', 'EASTER_EGG', `Secret keyword activated: ${keyword}`);
+
+    if (isCoreSecretKeyword(keyword)) {
+      this.onSecretKeywordCallback?.(keyword);
+    } else {
+      const targetFestival =
+        meta.category === 'theater' && meta.theaterFestival && meta.theaterFestival !== 'active'
+          ? meta.theaterFestival
+          : null;
+      const accent = targetFestival
+        ? (easterEggShowRegistry.getFestival(targetFestival)?.accentHex ?? '#38bdf8')
+        : '#38bdf8';
+      this.showCommemorativeCard({
+        source: 'keyword',
+        showId: targetFestival,
+        festivalId: targetFestival,
+        artworkId: null,
+        quoteIndex: null,
+        keyword,
+        accentHex: accent,
+      });
+    }
+    this.onExtendedSecretKeywordCallback?.(keyword);
+    this.logs?.push(
+      'INFO',
+      'EASTER_EGG',
+      `Secret keyword activated (${meta.category}): ${keyword}`,
+    );
   }
 
-  handleGlobalKeydown = (event: KeyboardEvent): SecretKeywordId | null => {
+  handleGlobalKeydown = (event: KeyboardEvent): ExtendedSecretKeywordId | null => {
     if (isEditableEventTarget(event.target)) {
       return null;
     }
-    const { nextBuffer, matched } = advanceSecretKeywordBuffer(this.secretKeywordBuffer, event.key);
+    const { nextBuffer, matched } = advanceExtendedSecretKeywordBuffer(
+      this.secretKeywordBuffer,
+      event.key,
+    );
     this.secretKeywordBuffer = nextBuffer;
     if (matched) {
       this.handleSecretKeyword(matched);
@@ -394,8 +596,105 @@ export class AmbientStore {
 
   destroy(): void {
     this.clearFallingDrops();
+    this.clearShowExpiryTimer();
+    this.clearCardExpiryTimer();
+    this.activeShow = null;
+    this.pendingTheaterCommands = [];
     this.pendingBurst = null;
+    this.commemorativeCard = null;
     this.secretKeywordBuffer = '';
+  }
+
+  private spawnShowProps(festivalId: FestivalId, count: number): FallingDropItem[] {
+    const plugin = easterEggShowRegistry.getFestival(festivalId);
+    const propPool = plugin?.propPool ?? [];
+    if (propPool.length === 0) return [];
+
+    const safeCount = Math.max(1, Math.min(MAX_ACTIVE_FALLING_DROPS, Math.round(count)));
+    const created: FallingDropItem[] = [];
+    const spanStart = 12;
+    const spanWidth = 76;
+    const startOffset = this.dropIdSeq;
+
+    for (let i = 0; i < safeCount; i++) {
+      const spec = propPool[(startOffset + i) % propPool.length];
+      const slotWidth = spanWidth / safeCount;
+      const jitter = (this.rng() - 0.5) * slotWidth * 0.65;
+      const rawX = spanStart + slotWidth * (i + 0.5) + jitter;
+      const xPct = Math.round(Math.max(8, Math.min(92, rawX)) * 10) / 10;
+      const startYPct =
+        spec.trajectory === 'glide-arc'
+          ? Math.round((14 + (i % 3) * 14 + this.rng() * 8) * 10) / 10
+          : spec.trajectory === 'orbit-spin'
+            ? Math.round((20 + (i % 3) * 18 + this.rng() * 10) * 10) / 10
+            : 0;
+      const durationMs = Math.round(
+        spec.minDurationMs + this.rng() * (spec.maxDurationMs - spec.minDurationMs),
+      );
+      const quoteIndex = this.quoteCursor % SECRET_ACOUSTIC_QUOTE_COUNT;
+      this.quoteCursor += 1;
+
+      const id = `drop-${++this.dropIdSeq}`;
+      const item: FallingDropItem = {
+        id,
+        festivalId,
+        kind: spec.legacyKind,
+        artworkId: spec.artworkId,
+        trajectory: spec.trajectory,
+        sizePx: spec.sizePx,
+        xPct,
+        startYPct,
+        driftSeed: Math.round(this.rng() * 10_000) / 1_000,
+        durationMs,
+        quoteIndex,
+        wobbleSnap: spec.wobbleSnapOnClick,
+      };
+      created.push(item);
+
+      const timer = setTimeout(() => {
+        this.dismissFallingDrop(id);
+      }, durationMs + DROP_EXPIRY_GRACE_MS);
+      this.dropExpiryTimers.set(id, timer);
+    }
+
+    const combined = [...this.fallingDrops, ...created];
+    while (combined.length > MAX_ACTIVE_FALLING_DROPS) {
+      const evicted = combined.shift();
+      if (evicted) {
+        this.clearDropTimer(evicted.id);
+      }
+    }
+    this.fallingDrops = combined;
+    return created;
+  }
+
+  private enqueueTheaterCommand(cmd: Omit<PendingTheaterCommand, 'seq'>): void {
+    const next: PendingTheaterCommand = { ...cmd, seq: ++this.theaterCmdSeq };
+    this.pendingTheaterCommands = [...this.pendingTheaterCommands.slice(-11), next];
+  }
+
+  private showCommemorativeCard(input: {
+    source: CommemorativeCardState['source'];
+    showId: ShowId | null;
+    festivalId: FestivalId | null;
+    artworkId: PropArtworkId | null;
+    quoteIndex: number | null;
+    keyword: ExtendedSecretKeywordId | null;
+    accentHex: string;
+  }): void {
+    this.clearCardExpiryTimer();
+    const seq = ++this.cardSeq;
+    this.commemorativeCard = {
+      seq,
+      ...input,
+      openedDropCount: this.openedDropCount,
+    };
+    this.cardExpiryTimer = setTimeout(() => {
+      if (this.commemorativeCard?.seq === seq) {
+        this.commemorativeCard = null;
+      }
+      this.cardExpiryTimer = null;
+    }, CARD_AUTO_DISMISS_MS);
   }
 
   private clearDropTimer(dropId: string): void {
@@ -403,6 +702,20 @@ export class AmbientStore {
     if (timer !== undefined) {
       clearTimeout(timer);
       this.dropExpiryTimers.delete(dropId);
+    }
+  }
+
+  private clearShowExpiryTimer(): void {
+    if (this.showExpiryTimer !== null) {
+      clearTimeout(this.showExpiryTimer);
+      this.showExpiryTimer = null;
+    }
+  }
+
+  private clearCardExpiryTimer(): void {
+    if (this.cardExpiryTimer !== null) {
+      clearTimeout(this.cardExpiryTimer);
+      this.cardExpiryTimer = null;
     }
   }
 }

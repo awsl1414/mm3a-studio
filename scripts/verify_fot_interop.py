@@ -389,7 +389,10 @@ def verify_rust_protocol_vs_unicorn_firmware(cli_bin: Path, official: Path) -> N
         emu_hid.write_u(0x14368, 0x9F80, 2)
         emu_hid.write_u(0x4E53E, 10, 1)  # 96 kHz
         emu_hid.write_u(0x21711, 5, 1)   # LDAC
-        emu_hid.write_u(0x41774, 85, 2)  # 85 ms
+        emu_hid.write_u(0x142A2, 0, 1)   # 非 TWS 单机
+        emu_hid.write_u(0x17EC4, 85, 2)  # 互验目标低延迟 85 ms（写入 0x40ACC，0x41774 留 280）
+        emu_hid.write_u(0x40ACC, 280, 2)
+        emu_hid.write_u(0x41774, 280, 2)
         emu_hid.write_u(0x17E54, 1, 1)
         emu_hid.write_u(0x4E53B, 1, 1)
 
@@ -570,7 +573,10 @@ def verify_rust_protocol_vs_unicorn_firmware(cli_bin: Path, official: Path) -> N
         emu_ble.write_u(0x14368, 0x9000, 2)
         emu_ble.write_u(0x4E53E, 10, 1)
         emu_ble.write_u(0x21711, 5, 1)
-        emu_ble.write_u(0x41774, 65, 2)
+        emu_ble.write_u(0x142A2, 0, 1)   # 非 TWS 单机
+        emu_ble.write_u(0x17EC4, 65, 2)  # 互验目标低延迟 65 ms（走真 0x40ACC，0x41774 留 280）
+        emu_ble.write_u(0x40ACC, 65, 2)
+        emu_ble.write_u(0x41774, 280, 2)
         emu_ble.write_u(0x17E54, 1, 1)
         emu_ble.write_u(0x4E53B, 1, 1)
 

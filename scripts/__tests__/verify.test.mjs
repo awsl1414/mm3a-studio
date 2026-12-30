@@ -1,0 +1,178 @@
+#!/usr/bin/env node
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readlinkSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import {
+  detectOfficialFirmwarePath,
+  resolveMainWorktreeRoot,
+  resolvePythonBin,
+} from '../verify.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const SETUP_SCRIPT = path.resolve(__dirname, '..', 'worktree-setup.sh');
+
+function runGit(cwd, args) {
+  const res = spawnSync('git', args, { cwd, encoding: 'utf8' });
+  assert.equal(
+    res.status,
+    0,
+    `git ${args.join(' ')} failed in ${cwd}: ${res.stderr || res.stdout}`,
+  );
+  return res.stdout.trim();
+}
+
+function withTempWorktreePair(fn) {
+  const base = mkdtempSync(path.join(os.tmpdir(), 'mm3a-worktree-setup-'));
+  const mainRoot = path.join(base, 'main');
+  const childRoot = path.join(base, 'child');
+  mkdirSync(mainRoot, { recursive: true });
+  try {
+    runGit(mainRoot, ['init', '-b', 'main']);
+    runGit(mainRoot, ['config', 'user.email', 'test@example.com']);
+    runGit(mainRoot, ['config', 'user.name', 'Test User']);
+    writeFileSync(path.join(mainRoot, 'README.md'), 'root\n', 'utf8');
+    runGit(mainRoot, ['add', 'README.md']);
+    runGit(mainRoot, ['commit', '-m', 'init']);
+    runGit(mainRoot, ['worktree', 'add', '-b', 'feat/child', childRoot]);
+    return fn({
+      base: realpathSync(base),
+      mainRoot: realpathSync(mainRoot),
+      childRoot: realpathSync(childRoot),
+    });
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+}
+
+function createFakePython(rootDir) {
+  const binDir = path.join(rootDir, '.venv', 'bin');
+  mkdirSync(binDir, { recursive: true });
+  const pyPath = path.join(binDir, 'python3');
+  writeFileSync(pyPath, '#!/bin/sh\necho "Python 3.12.0"\n', 'utf8');
+  chmodSync(pyPath, 0o755);
+  return pyPath;
+}
+
+test('resolveMainWorktreeRoot: 非 git 仓库返回 null，主仓返回 null，子 worktree 返回主仓真实路径', () => {
+  const nonGitDir = mkdtempSync(path.join(os.tmpdir(), 'mm3a-non-git-'));
+  try {
+    assert.equal(resolveMainWorktreeRoot(nonGitDir), null);
+  } finally {
+    rmSync(nonGitDir, { recursive: true, force: true });
+  }
+
+  withTempWorktreePair(({ mainRoot, childRoot }) => {
+    assert.equal(resolveMainWorktreeRoot(mainRoot), null);
+    assert.equal(resolveMainWorktreeRoot(childRoot), mainRoot);
+  });
+});
+
+test('resolvePythonBin: 优先子 worktree .venv，缺失时回退主仓 .venv', () => {
+  withTempWorktreePair(({ mainRoot, childRoot }) => {
+    const mainPy = createFakePython(mainRoot);
+    assert.equal(resolvePythonBin(childRoot), mainPy);
+
+    const childPy = createFakePython(childRoot);
+    assert.equal(resolvePythonBin(childRoot), childPy);
+  });
+});
+
+test('detectOfficialFirmwarePath: 按 env -> 子 worktree -> 主仓顺序查找 MM3A-1.2.5.fot', () => {
+  const prevEnv = process.env.MM3A_OFFICIAL_FW_DIR;
+  try {
+    delete process.env.MM3A_OFFICIAL_FW_DIR;
+    withTempWorktreePair(({ base, mainRoot, childRoot }) => {
+      assert.equal(detectOfficialFirmwarePath(childRoot), null);
+
+      const mainFw = path.join(mainRoot, 'firmware', 'assets', 'official', 'MM3A-1.2.5.fot');
+      mkdirSync(path.dirname(mainFw), { recursive: true });
+      writeFileSync(mainFw, 'main-fw', 'utf8');
+      assert.equal(detectOfficialFirmwarePath(childRoot), mainFw);
+
+      const childFw = path.join(childRoot, 'firmware', 'assets', 'official', 'MM3A-1.2.5.fot');
+      mkdirSync(path.dirname(childFw), { recursive: true });
+      writeFileSync(childFw, 'child-fw', 'utf8');
+      assert.equal(detectOfficialFirmwarePath(childRoot), childFw);
+
+      const envDir = path.join(base, 'env-fw');
+      const envFw = path.join(envDir, 'MM3A-1.2.5.fot');
+      mkdirSync(envDir, { recursive: true });
+      writeFileSync(envFw, 'env-fw', 'utf8');
+      process.env.MM3A_OFFICIAL_FW_DIR = envDir;
+      assert.equal(detectOfficialFirmwarePath(childRoot), envFw);
+    });
+  } finally {
+    if (prevEnv === undefined) {
+      delete process.env.MM3A_OFFICIAL_FW_DIR;
+    } else {
+      process.env.MM3A_OFFICIAL_FW_DIR = prevEnv;
+    }
+  }
+});
+
+test('worktree-setup.sh --links-only: 幂等建链、复制生成目录且剔除冗余 CLAUDE.md、主仓安全跳过', () => {
+  withTempWorktreePair(({ mainRoot, childRoot }) => {
+    createFakePython(mainRoot);
+    const mainFwDir = path.join(mainRoot, 'firmware', 'assets', 'official');
+    mkdirSync(mainFwDir, { recursive: true });
+    writeFileSync(path.join(mainFwDir, 'MM3A-1.2.5.fot'), 'fw', 'utf8');
+
+    for (const dir of ['.agents', '.claude', '.codex', '.cursor']) {
+      const target = path.join(mainRoot, dir);
+      mkdirSync(target, { recursive: true });
+      writeFileSync(path.join(target, 'sample.md'), `${dir}\n`, 'utf8');
+    }
+    writeFileSync(path.join(mainRoot, '.claude', 'CLAUDE.md'), 'stale\n', 'utf8');
+
+    // 首次执行：建链并复制生成目录。
+    const first = spawnSync('bash', [SETUP_SCRIPT, '--links-only'], {
+      cwd: childRoot,
+      encoding: 'utf8',
+    });
+    assert.equal(first.status, 0, first.stderr || first.stdout);
+
+    assert.equal(lstatSync(path.join(childRoot, '.venv')).isSymbolicLink(), true);
+    assert.equal(readlinkSync(path.join(childRoot, '.venv')), path.join(mainRoot, '.venv'));
+
+    const childFwLink = path.join(childRoot, 'firmware', 'assets', 'official');
+    assert.equal(lstatSync(childFwLink).isSymbolicLink(), true);
+    assert.equal(readlinkSync(childFwLink), mainFwDir);
+
+    for (const dir of ['.agents', '.claude', '.codex', '.cursor']) {
+      assert.equal(existsSync(path.join(childRoot, dir, 'sample.md')), true);
+    }
+    assert.equal(existsSync(path.join(childRoot, '.claude', 'CLAUDE.md')), false);
+
+    // 重复执行：完全幂等，符号链接保持不变。
+    const second = spawnSync('bash', [SETUP_SCRIPT, '--links-only'], {
+      cwd: childRoot,
+      encoding: 'utf8',
+    });
+    assert.equal(second.status, 0, second.stderr || second.stdout);
+    assert.match(second.stdout, /\[skip\] \.venv 已存在符号链接/);
+    assert.match(second.stdout, /\[skip\] firmware\/assets\/official 已存在符号链接/);
+    assert.equal(readlinkSync(path.join(childRoot, '.venv')), path.join(mainRoot, '.venv'));
+
+    // 主仓执行：安全退出且不创建自环。
+    const onMain = spawnSync('bash', [SETUP_SCRIPT, '--links-only'], {
+      cwd: mainRoot,
+      encoding: 'utf8',
+    });
+    assert.equal(onMain.status, 0, onMain.stderr || onMain.stdout);
+    assert.equal(lstatSync(path.join(mainRoot, '.venv')).isSymbolicLink(), false);
+  });
+});

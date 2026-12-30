@@ -153,12 +153,12 @@ function formatGain(gainDb: number): string {
 
 <section
   data-ui-primitive="ai-peq-assistant"
-  class="rounded-2xl border border-studio-border bg-studio-panel p-3.5 transition-colors"
+  class="rounded-[var(--studio-radius-card)] border border-[var(--studio-card-border)] bg-studio-panel p-3.5 transition-colors"
 >
   <div class="flex flex-wrap items-center justify-between gap-2.5">
     <div class="flex min-w-0 items-center gap-2.5">
       <div
-        class="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-accent-cyan/40 bg-accent-cyan/12 text-accent-cyan"
+        class="flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--studio-radius-control)] border border-accent-cyan/40 bg-accent-cyan/12 text-accent-cyan"
       >
         <Sparkles class="h-4 w-4" />
       </div>
@@ -194,7 +194,7 @@ function formatGain(gainDb: number): string {
         onclick={() => {
           expanded = !expanded;
         }}
-        class="studio-btn-glass studio-focus-ring inline-flex shrink-0 items-center gap-1.5 rounded-full border border-studio-border bg-studio-surface px-3 py-1.5 text-xs font-medium text-studio-ink hover:border-accent-cyan/60"
+        class="studio-btn-glass studio-focus-ring inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3 py-1.5 text-xs font-medium text-studio-ink hover:border-accent-cyan/60"
       >
         <Wand2 class="h-3.5 w-3.5 text-accent-cyan" />
         <span>{expanded ? m.collapseButton : m.expandButton}</span>
@@ -232,13 +232,13 @@ function formatGain(gainDb: number): string {
                   void handleGenerate();
                 }
               }}
-              class="min-w-0 flex-1 rounded-xl border border-studio-border bg-studio-elevated px-3 py-2 text-xs text-studio-ink placeholder:text-studio-muted/70 focus:border-accent-cyan focus:outline-none"
+              class="min-w-0 flex-1 rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border)] bg-studio-elevated px-3 py-2 text-xs text-studio-ink placeholder:text-studio-muted/70 focus:border-accent-cyan focus:outline-none"
             />
             <button
               type="button"
               disabled={store.peqBusy}
               onclick={() => void handleGenerate()}
-              class="studio-btn-primary studio-focus-ring studio-disabled-accent inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-accent-amber px-4 py-2 text-xs font-semibold text-studio-on-accent"
+              class="studio-btn-primary studio-focus-ring studio-disabled-accent inline-flex shrink-0 items-center justify-center gap-1.5 rounded-full bg-accent-amber px-4 py-2 text-xs font-semibold text-studio-on-accent"
             >
               <Sparkles class="h-3.5 w-3.5" />
               {store.peqBusy
@@ -276,7 +276,7 @@ function formatGain(gainDb: number): string {
         {/if}
 
         {#if suggestion}
-          <div class="space-y-3 rounded-xl border border-studio-border-soft bg-studio-surface p-3.5">
+          <div class="space-y-3 rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border-soft)] bg-studio-surface p-3.5">
             {#if suggestion.fallbackReason}
               <StatusBanner variant="warning" compact title={m.fallbackBannerTitle}>
                 {#snippet icon()}
@@ -293,19 +293,19 @@ function formatGain(gainDb: number): string {
               </div>
               <div class="flex shrink-0 flex-wrap items-center gap-1.5">
                 <span
-                  class="rounded-lg border border-accent-cyan/40 bg-accent-cyan/10 px-2 py-1 text-[11px] font-medium text-accent-cyan"
+                  class="rounded-full border border-accent-cyan/40 bg-accent-cyan/10 px-2.5 py-0.5 text-[11px] font-medium text-accent-cyan"
                 >
                   {m.preGainLabel}: {suggestion.recommendedPreGainDb.toFixed(1)} dB
                 </span>
                 <span
-                  class="rounded-lg border border-studio-border-soft bg-studio-elevated px-2 py-1 text-[11px] text-studio-muted"
+                  class="rounded-full border border-[var(--studio-card-border-soft)] bg-studio-elevated px-2.5 py-0.5 text-[11px] text-studio-muted"
                 >
                   {m.bandCountLabel(String(suggestion.bands.length))}
                 </span>
               </div>
             </div>
 
-            <div class="max-h-72 overflow-auto rounded-lg border border-studio-border-soft bg-studio-bg/60">
+            <div class="max-h-72 overflow-auto rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border-soft)] bg-studio-bg/60">
               <table class="w-full text-left text-[11px]">
                 <thead class="border-b border-studio-border-soft text-studio-muted">
                   <tr>
@@ -349,7 +349,7 @@ function formatGain(gainDb: number): string {
                 <button
                   type="button"
                   onclick={handleLoadPreview}
-                  class="studio-btn-primary studio-focus-ring inline-flex items-center gap-1.5 rounded-xl bg-accent-cyan px-3.5 py-2 text-xs font-semibold text-studio-on-accent"
+                  class="studio-btn-primary studio-focus-ring inline-flex items-center gap-1.5 rounded-full bg-accent-cyan px-4 py-2 text-xs font-semibold text-studio-on-accent"
                 >
                   <SlidersHorizontal class="h-3.5 w-3.5" />
                   {m.loadPreviewButton}
@@ -360,7 +360,7 @@ function formatGain(gainDb: number): string {
                     store.clearPeqSuggestion();
                     previewLoaded = false;
                   }}
-                  class="studio-btn-secondary studio-focus-ring rounded-xl border border-studio-border bg-studio-elevated px-3 py-2 text-xs font-medium text-studio-muted hover:text-studio-ink"
+                  class="studio-btn-secondary studio-focus-ring rounded-full border border-[var(--studio-card-border)] bg-studio-elevated px-3.5 py-2 text-xs font-medium text-studio-muted hover:text-studio-ink"
                 >
                   {m.clearSuggestionButton}
                 </button>

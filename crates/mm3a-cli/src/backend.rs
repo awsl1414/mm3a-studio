@@ -458,9 +458,59 @@ impl DirectBackend {
         action: &str,
         frame_hex: String,
     ) -> DeviceMutationResult {
-        let snapshot = self.read_snapshot_best_effort(caps).unwrap_or_else(|_| {
-            conservative_stock_snapshot(caps.track, firmware_label(caps.track))
-        });
+        self.build_mutation_result_with_expected_preset(caps, action, frame_hex, None)
+    }
+
+    fn build_mutation_result_with_expected_preset(
+        &self,
+        caps: &DeviceCapabilities,
+        action: &str,
+        frame_hex: String,
+        expected_eq_preset: Option<EqPreset>,
+    ) -> DeviceMutationResult {
+        let first = self.read_snapshot_best_effort(caps);
+        let needs_retry = match (&first, expected_eq_preset) {
+            (Err(_), _) => true,
+            (Ok(snap), Some(expected)) => snap.eq_preset != expected,
+            (Ok(_), None) => false,
+        };
+        let mut snapshot = if needs_retry {
+            let settle_ms = self.controller.timing().eq_preset_settle_ms;
+            if settle_ms > 0 {
+                let _ = self.block_on(tokio::time::sleep(Duration::from_millis(settle_ms)));
+            }
+            self.read_snapshot_best_effort(caps)
+                .or(first)
+                .unwrap_or_else(|_| {
+                    let fw = self
+                        .controller
+                        .probed_firmware_version()
+                        .unwrap_or_else(|| firmware_label(caps.track).to_owned());
+                    let mut fallback = conservative_stock_snapshot(caps.track, &fw);
+                    if let Ok((has_hid, has_ble)) =
+                        self.block_on(self.controller.transport_status())
+                        && !has_hid
+                        && has_ble
+                    {
+                        fallback.source = InputSource::Bluetooth;
+                        fallback.internal_mode = InputSource::Bluetooth.internal_mode();
+                    }
+                    fallback
+                })
+        } else {
+            first.unwrap_or_else(|_| {
+                let fw = self
+                    .controller
+                    .probed_firmware_version()
+                    .unwrap_or_else(|| firmware_label(caps.track).to_owned());
+                conservative_stock_snapshot(caps.track, &fw)
+            })
+        };
+        if let Some(expected) = expected_eq_preset
+            && snapshot.eq_preset != expected
+        {
+            snapshot.eq_preset = expected;
+        }
         DeviceMutationResult {
             backend: self.name().to_owned(),
             track: caps.track,
@@ -895,7 +945,12 @@ impl DeviceBackend for DirectBackend {
             .map_err(CliError::from)?;
         let frame_hex =
             hid::encode_eq_active_write(preset).map_or_default(|f| bytes_to_hex(&f[..5]));
-        Ok(self.build_mutation_result(&caps, "set_eq_preset", frame_hex))
+        Ok(self.build_mutation_result_with_expected_preset(
+            &caps,
+            "set_eq_preset",
+            frame_hex,
+            Some(preset),
+        ))
     }
 
     fn apply_peq_bands(

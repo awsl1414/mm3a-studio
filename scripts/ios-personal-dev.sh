@@ -8,8 +8,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 STUDIO_DIR="${REPO_ROOT}/apps/studio"
-IOS_GEN_DIR="${STUDIO_DIR}/src-tauri/gen/ios"
-IOS_OVERLAY_PLIST="${REPO_ROOT}/packaging/ios/Info.mm3a-overlay.plist"
+IOS_GEN_DIR="${STUDIO_DIR}/src-tauri/gen/apple"
+IOS_INFO_PLIST="${STUDIO_DIR}/src-tauri/Info.ios.plist"
 
 CHECK_ONLY=0
 DO_INIT=0
@@ -25,7 +25,7 @@ usage() {
 
 选项:
   --check-only             仅核查 macOS Xcode / Rust iOS 目标 / 已连接实体机
-  --init                   初始化 Tauri 2 iOS 工程并合并 Info.mm3a-overlay.plist
+  --init                   初始化 Tauri 2 iOS 工程并合并 Info.ios.plist
   --team-id <TEAM_ID>      Xcode Personal Team ID（或设置 APPLE_DEVELOPMENT_TEAM）
   --bundle-id <id>         自定义唯一 Bundle ID（免费 Personal Team 若默认 ID 冲突必填）
   --device <name_or_udid>  指定目标 iPhone/iPad
@@ -95,7 +95,7 @@ check_ios_env() {
   fi
 
   if command -v rustup >/dev/null 2>&1; then
-    if rustup target list --installed | grep -qx "aarch64-apple-ios"; then
+    if grep -qx "aarch64-apple-ios" < <(rustup target list --installed); then
       log_info "  [OK] rustup target 已安装: aarch64-apple-ios"
     else
       log_err "  [缺] rustup target 未安装: aarch64-apple-ios（执行: rustup target add aarch64-apple-ios）"
@@ -124,8 +124,13 @@ merge_ios_overlay_plist() {
     exit 1
   fi
 
-  log_info "合并纯 BLE GATT 权限键至: ${target_plist}"
-  python3 - "${IOS_OVERLAY_PLIST}" "${target_plist}" <<'PY'
+  if [[ ! -f "${IOS_INFO_PLIST}" ]]; then
+    log_err "未找到 iOS Info.plist 单一真相源: ${IOS_INFO_PLIST}"
+    exit 1
+  fi
+
+  log_info "合并纯 BLE 权限键至: ${target_plist}"
+  python3 - "${IOS_INFO_PLIST}" "${target_plist}" <<'PY'
 import plistlib
 import sys
 from pathlib import Path
@@ -138,7 +143,7 @@ with overlay_path.open("rb") as f:
 with target_path.open("rb") as f:
     target = plistlib.load(f)
 
-for key in ("NSBluetoothAlwaysUsageDescription", "NSMicrophoneUsageDescription"):
+for key in ("CFBundleDisplayName", "NSBluetoothAlwaysUsageDescription", "NSMicrophoneUsageDescription"):
     if key in overlay:
         target[key] = overlay[key]
 

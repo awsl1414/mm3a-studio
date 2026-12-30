@@ -240,18 +240,56 @@ async fn is_any_mm3a_hid_present() -> Option<bool> {
     None
 }
 
-/// 按当前传输挂载态增量刷新真实 USB HID / BLE 连接，返回挂载状态是否发生变化。
+/// 通过通用发现源执行一次断连清理、重连挂载与能力轨道复探，返回连接态或固件轨道是否发生变化。
 ///
-/// - 物理 USB 拔出时立即卸载 `hid` 句柄，确保 `device.list` 返回 `hidConnected: false` 且允许安全 BLE OTA；
-/// - 断开态或半连接态时按需重扫并挂载新接入的原生传输句柄，无设备时严格保持 Fail-Closed。
+/// 供离线热插拔重连测试与真实硬件热插拔轮询共用，确保设备重启切换轨道（如 `1.2.5 -> v2-lite -> v2-full`）
+/// 后无需等待手动 `device.probe` 即可立即刷新最新轨道。
+pub async fn refresh_transports_with_source(
+    controller: &Arc<Mm3aController>,
+    source: Arc<dyn DeviceDiscoverySource>,
+) -> bool {
+    let (had_hid, had_ble) = controller.transport_status().await;
+    let prev_track = controller.track();
+
+    let _ = controller.prune_disconnected_ble().await;
+    let (cur_hid, cur_ble) = controller.transport_status().await;
+
+    if !cur_hid && !cur_ble {
+        let coordinator = ReconnectCoordinator::new(
+            Arc::clone(controller),
+            source,
+            ReconnectPolicy {
+                wake_settle_ms: 0,
+                max_attempts: 1,
+                ..ReconnectPolicy::default()
+            },
+        );
+        let _ = coordinator.scan_and_attach_once().await;
+    }
+
+    let (after_hid, after_ble) = controller.transport_status().await;
+    let transport_changed = after_hid != had_hid || after_ble != had_ble;
+    if (after_hid || after_ble) && (transport_changed || controller.needs_capability_probe()) {
+        let _ = controller.probe_capabilities().await;
+    }
+
+    transport_changed || controller.track() != prev_track
+}
+
+/// 按当前传输挂载态增量刷新真实 USB HID / BLE 连接，返回挂载状态或固件轨道是否发生变化。
+///
+/// - 物理 USB 拔出或 BLE 链路断开时立即清理失效句柄，确保 `device.list` 返回真实连接态且允许安全 BLE OTA；
+/// - 断开态或半连接态时按需重扫并挂载新接入的原生传输句柄，挂载后立即复探能力轨道消除重启后旧轨道滞后。
 pub async fn refresh_native_transports(
     controller: &Arc<Mm3aController>,
     source: &NativeDiscoverySource,
     allow_ble_scan: bool,
 ) -> bool {
     let (had_hid, had_ble) = controller.transport_status().await;
+    let prev_track = controller.track();
 
-    // 1. 仅用非侵入式枚举检测已挂载 USB HID 是否被物理拔出。
+    // 1. 清理已断开的 BLE 句柄，并用非侵入式枚举检测已挂载 USB HID 是否被物理拔出。
+    let _ = controller.prune_disconnected_ble().await;
     if had_hid && is_any_mm3a_hid_present().await == Some(false) {
         controller.detach_hid().await;
     }
@@ -295,16 +333,17 @@ pub async fn refresh_native_transports(
                 .next()
         {
             controller.attach_ble(first.transport).await;
+            let _ = controller.probe_capabilities().await;
         }
     }
 
     let (after_hid, after_ble) = controller.transport_status().await;
-    let changed = after_hid != had_hid || after_ble != had_ble;
-    if changed && after_ble && !after_hid {
-        // USB 拔出后若 BLE 仍在线，复探一次能力保持轨道状态一致。
+    let transport_changed = after_hid != had_hid || after_ble != had_ble;
+    if (after_hid || after_ble) && (transport_changed || controller.needs_capability_probe()) {
+        // 拓扑变化或首次挂载探针瞬时失败后立即补探，确保 device.list 反映真实固件轨道。
         let _ = controller.probe_capabilities().await;
     }
-    changed
+    transport_changed || controller.track() != prev_track
 }
 
 #[cfg(test)]
@@ -355,5 +394,83 @@ mod tests {
         assert_eq!(ble_only[0].info.transport_kind, DiscoveryTransportKind::Ble);
         assert!(ble_only[0].hid.is_none());
         assert!(ble_only[0].ble.is_some());
+    }
+
+    #[tokio::test]
+    async fn hotplug_reconnect_immediately_refreshes_upgraded_firmware_track() {
+        use std::sync::Mutex as StdMutex;
+
+        use mm3a_core::ControllerTiming;
+
+        struct DynamicTrackSource {
+            next_ble: StdMutex<Option<Arc<InMemoryMockTransport>>>,
+        }
+
+        impl DeviceDiscoverySource for DynamicTrackSource {
+            fn scan_devices(&self) -> BoxFuture<'_, Result<Vec<DiscoveredTransports>, CoreError>> {
+                let maybe = self
+                    .next_ble
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
+                Box::pin(async move {
+                    let Some(ble) = maybe else {
+                        return Ok(Vec::new());
+                    };
+                    Ok(vec![DiscoveredTransports {
+                        info: DiscoveredDeviceInfo {
+                            unit_key: "ble-id:mock-mm3a".to_owned(),
+                            transport_kind: DiscoveryTransportKind::Ble,
+                            advertised_name: Some("MOONDROP MM3A".to_owned()),
+                            hid_available: false,
+                            ble_available: true,
+                        },
+                        hid: None,
+                        ble: Some(ble),
+                    }])
+                })
+            }
+        }
+
+        // 1. 初始连接 Stock125 纯 BLE 设备。
+        let stock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::Stock125));
+        let ctrl = Arc::new(Mm3aController::with_timing(
+            None,
+            Some(stock.clone()),
+            ControllerTiming::fast_for_tests(),
+        ));
+        assert_eq!(
+            ctrl.probe_capabilities().await.unwrap().track,
+            FirmwareTrack::Stock125
+        );
+
+        // 2. 模拟 OTA 重启：旧 Stock125 断开，重启后设备上线为 V2Lite。
+        BleTransport::disconnect(&*stock).await.unwrap();
+        let lite = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Lite));
+        let source = Arc::new(DynamicTrackSource {
+            next_ble: StdMutex::new(Some(lite.clone())),
+        });
+        assert!(refresh_transports_with_source(&ctrl, source.clone()).await);
+        assert_eq!(ctrl.track(), FirmwareTrack::V2Lite);
+        assert!(!ctrl.needs_capability_probe());
+
+        // 3. 模拟再次重启至 V2Full，且首次探针瞬时超时：挂载后标记 capabilities_stale，
+        //    下一轮热插拔刷新立即补探并升级至 V2Full（18 段 PEQ）。
+        BleTransport::disconnect(&*lite).await.unwrap();
+        let full = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full));
+        full.set_ble_gaia_timeout(true);
+        *source
+            .next_ble
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(full.clone());
+
+        let _ = refresh_transports_with_source(&ctrl, source.clone()).await;
+        assert!(ctrl.needs_capability_probe());
+
+        full.set_ble_gaia_timeout(false);
+        assert!(refresh_transports_with_source(&ctrl, source).await);
+        assert_eq!(ctrl.track(), FirmwareTrack::V2Full);
+        assert_eq!(ctrl.capabilities().max_peq_bands, 18);
+        assert!(!ctrl.needs_capability_probe());
     }
 }

@@ -36,6 +36,10 @@ import {
   isDevScenarioId,
   type MockOtaPhase,
 } from './dev/scenarios';
+import type {
+  MascotNearHomeSlotEventDto,
+  MascotTransitionPhaseEventDto,
+} from './mascot-pet-machine';
 import { cascadeMagnitudeDb, interpolateFrCurveDb, recommendedPreGainDb } from './peq-math';
 import { PLATFORM_CAPABILITY_MATRIX } from './platform-registry';
 import { DEFAULT_AI_PROVIDER_PRESETS, OFFLINE_RULE_MODEL_ID } from './stores/ai.svelte';
@@ -72,6 +76,7 @@ import type {
   CommunityFavoriteResultDto,
   CommunityListParams,
   CommunityLoginRequest,
+  CommunityPresetPageDto,
   CommunityPresetRemoteDto,
   CommunityRegion,
   CommunityRegisterRequest,
@@ -506,6 +511,10 @@ export class MockStudioTransport implements StudioTransport {
   private mascotStateListeners = new Set<(state: MascotDesktopStateDto) => void>();
   private mascotAnchorListeners = new Set<(event: MascotAnchorEventDto) => void>();
   private mascotCommandListeners = new Set<(event: MascotCommandEventDto) => void>();
+  private mascotTransitionPhaseListeners = new Set<
+    (event: MascotTransitionPhaseEventDto) => void
+  >();
+  private mascotNearHomeSlotListeners = new Set<(event: MascotNearHomeSlotEventDto) => void>();
   private aiStatusListeners = new Set<(status: AiStatusDto) => void>();
   private storageChangedListeners = new Set<(event: StorageChangedEventDto) => void>();
   private storagePeqProfiles = new Map<string, StoragePeqProfileDto>();
@@ -1813,7 +1822,14 @@ export class MockStudioTransport implements StudioTransport {
     await this.beforeRpcCall('setVisualPreferences');
     const nextPrefs: VisualPreferencesDto = {
       ...preferences,
-      customThemes: preferences.customThemes.map((t) => ({ ...t, tokens: { ...t.tokens } })),
+      appearanceMode: preferences.appearanceMode ?? 'system',
+      customThemes: preferences.customThemes.map((t) => ({
+        ...t,
+        variants: {
+          light: { ...t.variants.light },
+          dark: { ...t.variants.dark },
+        },
+      })),
       overdriveUnlocked: preferences.overdriveUnlocked || preferences.theme === 'vdsf-overdrive',
       notifications: preferences.notifications
         ? {
@@ -2252,7 +2268,7 @@ export class MockStudioTransport implements StudioTransport {
 
   async listCommunityPresets(
     params?: string | CommunityListParams | null,
-  ): Promise<CommunityPresetRemoteDto[]> {
+  ): Promise<CommunityPresetPageDto> {
     await this.beforeRpcCall('listCommunityPresets');
     const normalizedParams: CommunityListParams =
       typeof params === 'string' ? { query: params } : (params ?? {});
@@ -2265,7 +2281,10 @@ export class MockStudioTransport implements StudioTransport {
       : undefined;
     const tagMatchValue = (matchedTagMeta?.title ?? rawTag).toLowerCase();
 
-    let filtered = this.communityPresets;
+    let filtered = [...this.communityPresets];
+    if (normalizedParams.featuredOnly) {
+      filtered = filtered.filter((item) => item.isFeatured || item.verified);
+    }
     if (normalizedQuery) {
       filtered = filtered.filter(
         (item) =>
@@ -2284,18 +2303,65 @@ export class MockStudioTransport implements StudioTransport {
       );
     }
 
-    if (
+    const sortMode = normalizedParams.sort ?? 'downloads';
+    filtered.sort((a, b) => {
+      switch (sortMode) {
+        case 'likes':
+          return b.likes - a.likes || b.downloads - a.downloads;
+        case 'favorites':
+          return b.favoritesCount - a.favoritesCount || b.likes - a.likes;
+        case 'comments':
+          return b.commentsCount - a.commentsCount || b.likes - a.likes;
+        case 'recommended': {
+          const scoreA =
+            (a.isFeatured ? 4000 : 0) +
+            (a.verified ? 1500 : 0) +
+            a.likes * 2 +
+            a.favoritesCount * 3 +
+            a.downloads * 0.05;
+          const scoreB =
+            (b.isFeatured ? 4000 : 0) +
+            (b.verified ? 1500 : 0) +
+            b.likes * 2 +
+            b.favoritesCount * 3 +
+            b.downloads * 0.05;
+          return scoreB - scoreA;
+        }
+        default:
+          return b.downloads - a.downloads || b.likes - a.likes;
+      }
+    });
+
+    const total = filtered.length;
+    const page =
       normalizedParams.page !== undefined &&
       normalizedParams.page !== null &&
+      normalizedParams.page >= 1
+        ? normalizedParams.page
+        : 1;
+    const pageSize =
       normalizedParams.pageSize !== undefined &&
       normalizedParams.pageSize !== null &&
-      normalizedParams.page >= 1 &&
       normalizedParams.pageSize >= 1
-    ) {
-      const start = (normalizedParams.page - 1) * normalizedParams.pageSize;
-      filtered = filtered.slice(start, start + normalizedParams.pageSize);
+        ? normalizedParams.pageSize
+        : 20;
+    const start = (page - 1) * pageSize;
+    const slice = filtered.slice(start, start + pageSize);
+    return {
+      items: slice.map((item) => structuredClone(item)),
+      total,
+      page,
+      pageSize,
+      hasMore: start + slice.length < total,
+    };
+  }
+
+  async recordCommunityDownload(presetId: string): Promise<void> {
+    await this.beforeRpcCall('recordCommunityDownload');
+    const target = this.communityPresets.find((item) => item.id === presetId);
+    if (target) {
+      target.downloads += 1;
     }
-    return filtered.map((item) => structuredClone(item));
   }
 
   async toggleCommunityLike(presetId: string): Promise<{ liked: boolean; likes: number }> {
@@ -3337,6 +3403,38 @@ export class MockStudioTransport implements StudioTransport {
     return () => {
       this.mascotStateListeners.delete(handler);
     };
+  }
+
+  async subscribeMascotTransitionPhase(
+    handler: (event: MascotTransitionPhaseEventDto) => void,
+  ): Promise<() => void> {
+    this.mascotTransitionPhaseListeners.add(handler);
+    return () => {
+      this.mascotTransitionPhaseListeners.delete(handler);
+    };
+  }
+
+  async subscribeMascotNearHomeSlot(
+    handler: (event: MascotNearHomeSlotEventDto) => void,
+  ): Promise<() => void> {
+    this.mascotNearHomeSlotListeners.add(handler);
+    return () => {
+      this.mascotNearHomeSlotListeners.delete(handler);
+    };
+  }
+
+  emitMascotTransitionPhase(event: MascotTransitionPhaseEventDto): void {
+    const copy = { ...event };
+    for (const listener of this.mascotTransitionPhaseListeners) {
+      listener(copy);
+    }
+  }
+
+  emitMascotNearHomeSlot(event: MascotNearHomeSlotEventDto): void {
+    const copy = { ...event };
+    for (const listener of this.mascotNearHomeSlotListeners) {
+      listener(copy);
+    }
   }
 
   private emitMascotState(): MascotDesktopStateDto {

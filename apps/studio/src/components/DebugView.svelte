@@ -11,11 +11,18 @@ import {
 } from '@lucide/svelte';
 import { onMount } from 'svelte';
 import { decodeBtCodecLabel, I2C_LIMITS } from '../lib/constants';
-import { deviceStore, i18nStore, logsStore } from '../lib/stores';
+import { debugStore, deviceStore, i18nStore, logsStore } from '../lib/stores';
 import type { I2cRegisterSnapshot } from '../lib/types';
 import { parseStrictHexByte } from '../lib/validation';
 import PersistencePolicyControl from './PersistencePolicyControl.svelte';
-import { KeyValueRow, LiquidGlassSegment, PageContainer, SectionCard, StatusBanner } from './ui';
+import {
+  InfoTip,
+  KeyValueRow,
+  LiquidGlassSegment,
+  PageContainer,
+  SectionCard,
+  StatusBanner,
+} from './ui';
 
 type DebugBusFilter = 'all' | '0x58' | '0x5C';
 type DebugTargetBus = '0x58' | '0x5C';
@@ -48,7 +55,7 @@ let i2cValidationError = $state<string | null>(null);
 let m = $derived(i18nStore.m);
 
 onMount(() => {
-  if (import.meta.env.DEV && deviceStore.isPreviewMode) {
+  if ((import.meta.env.DEV || __MM3A_DEV_BUNDLE__) && deviceStore.isPreviewMode) {
     void import('../lib/defaults').then(({ DEV_MOCK_I2C_REGISTERS }) => {
       previewRegisters = DEV_MOCK_I2C_REGISTERS;
     });
@@ -56,7 +63,7 @@ onMount(() => {
 });
 
 let effectiveRegisters = $derived(
-  deviceStore.debugRegisters.length > 0 ? deviceStore.debugRegisters : previewRegisters,
+  debugStore.registers.length > 0 ? debugStore.registers : previewRegisters,
 );
 
 let visibleRegisters = $derived(
@@ -83,7 +90,7 @@ async function handleReadI2c(): Promise<void> {
     return;
   }
   i2cValidationError = null;
-  const entry = await deviceStore.readAcmI2cRegister(selectedBus, page, reg);
+  const entry = await debugStore.readAcmI2cRegister(selectedBus, page, reg);
   if (entry) {
     i2cValHex = entry.valueHex;
   }
@@ -106,11 +113,11 @@ async function handleWriteI2c(): Promise<void> {
     return;
   }
   i2cValidationError = null;
-  await deviceStore.writeAcmI2cRegister(selectedBus, page, reg, value);
+  await debugStore.writeAcmI2cRegister(selectedBus, page, reg, value);
 }
 
 async function handleCaptureRam(): Promise<void> {
-  await deviceStore.readDebugRamSnapshot();
+  await debugStore.readRamSnapshot();
 }
 
 function levelBadgeClass(level: string): string {
@@ -135,32 +142,17 @@ function ringEventLabel(name: string): string {
 </script>
 
 <PageContainer>
-  <!-- 双 ACM8625S 分频安全红线横幅（始终可见） -->
-  <StatusBanner variant="danger" title={m.debug.ampBus.crossoverWarningTitle}>
-    {#snippet icon()}
-      <ShieldAlert class="mt-0.5 h-5 w-5 text-accent-rose" />
-    {/snippet}
-    <p class="text-studio-ink">{m.debug.ampBus.crossoverWarningBody}</p>
-  </StatusBanner>
-
   {#if !deviceStore.isDebugTrack}
-    <StatusBanner variant="warning" title={m.debug.ampBus.requiresDebugTitle}>
+    <StatusBanner variant="warning" compact title={m.debug.ampBus.requiresDebugTitle}>
       {#snippet icon()}
         <Wrench class="mt-0.5 h-4 w-4 text-accent-amber" />
       {/snippet}
-
-      <div class="space-y-1">
-        <span class="inline-block rounded border border-accent-amber/45 bg-accent-amber/15 px-1.5 py-0.5 font-mono text-[10px] text-accent-amber">
-          {m.common.requiresTrack.v2Debug}
-        </span>
-        <p>{m.debug.ampBus.requiresDebugBody}</p>
-      </div>
-
+      <p>{m.debug.ampBus.requiresDebugBody}</p>
       {#snippet action()}
         <button
           type="button"
           onclick={() => (deviceStore.activeSection = 'firmware')}
-          class="studio-btn-primary studio-focus-ring shrink-0 rounded-xl bg-accent-amber px-3.5 py-2 text-xs font-semibold text-studio-on-accent"
+          class="studio-btn-primary studio-focus-ring shrink-0 rounded-full bg-accent-amber px-3.5 py-1.5 text-xs font-semibold text-studio-on-accent"
         >
           {m.debug.ampBus.goToFirmwareButton}
         </button>
@@ -192,8 +184,8 @@ function ringEventLabel(name: string): string {
             ariaLabel={m.debug.ampBus.busLabel}
             slotName="debug-bus-filter"
             accent="cyan"
-            trackClass="rounded-lg p-0.5 font-mono text-[11px]"
-            itemClass="flex items-center justify-center rounded-md px-2 py-1"
+            trackClass="rounded-full p-0.5 font-mono text-[11px] [--lg-seg-track-radius:9999px] [--lg-seg-thumb-radius:9999px]"
+            itemClass="flex items-center justify-center rounded-full px-2 py-1"
             onChange={(bus) => (filterBus = bus)}
           >
             {#snippet item({ item: entry, active })}
@@ -206,17 +198,23 @@ function ringEventLabel(name: string): string {
       {/snippet}
 
       <!-- 受控双 ACM8625S I2C 读写表单（仅 v2-debug 启用，使用 Segmented Control 替代原生 GTK <select>） -->
-      <div class="space-y-3 rounded-xl border border-studio-border-soft bg-studio-bg/75 p-3.5">
+      <div class="space-y-3 rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border-soft)] bg-studio-bg/75 p-3.5">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex flex-wrap items-center gap-1.5">
             <span class="text-xs font-semibold text-studio-ink">{m.debug.ampBus.i2cFormTitle}</span>
             <PersistencePolicyControl switchId="debug_proxy" />
           </div>
-          {#if !deviceStore.isDebugTrack}
-            <span class="rounded border border-accent-amber/40 bg-accent-amber/10 px-1.5 py-0.5 text-[10px] text-accent-amber">
-              {m.common.requiresTrack.v2Debug}
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="inline-flex items-center gap-1 rounded-full border border-accent-rose/45 bg-accent-rose/10 px-2 py-0.5 text-[10px] font-medium text-accent-rose">
+              <ShieldAlert class="h-3 w-3 shrink-0" />
+              <span>{m.debug.ampBus.crossoverBadge}</span>
             </span>
-          {/if}
+            <InfoTip
+              text={m.debug.ampBus.crossoverWarningBody}
+              title={m.debug.ampBus.crossoverWarningTitle}
+              testId="debug-crossover-tip"
+            />
+          </div>
         </div>
 
         <div class="space-y-2.5">
@@ -232,8 +230,8 @@ function ringEventLabel(name: string): string {
               slotName="debug-i2c-target-bus"
               accent="cyan"
               disabled={!deviceStore.isDebugTrack}
-              trackClass="gap-1.5 p-1"
-              itemClass="flex items-center rounded-lg px-3 py-1.5 text-left font-mono text-xs"
+              trackClass="gap-1.5 rounded-full p-1 [--lg-seg-track-radius:9999px] [--lg-seg-thumb-radius:9999px]"
+              itemClass="flex items-center rounded-full px-3 py-1.5 text-left font-mono text-xs"
               onChange={(bus) => (selectedBus = bus)}
             >
               {#snippet item({ item: entry, active })}
@@ -265,7 +263,7 @@ function ringEventLabel(name: string): string {
                 disabled={!deviceStore.isDebugTrack}
                 bind:value={i2cPageHex}
                 oninput={() => (i2cValidationError = null)}
-                class="studio-focus-ring studio-disabled-input w-full rounded-lg border border-studio-border bg-studio-surface px-2.5 py-1.5 font-mono text-xs text-studio-ink"
+                class="studio-focus-ring studio-disabled-input w-full rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border)] bg-studio-surface px-2.5 py-1.5 font-mono text-xs text-studio-ink"
               />
             </div>
 
@@ -279,7 +277,7 @@ function ringEventLabel(name: string): string {
                 disabled={!deviceStore.isDebugTrack}
                 bind:value={i2cRegHex}
                 oninput={() => (i2cValidationError = null)}
-                class="studio-focus-ring studio-disabled-input w-full rounded-lg border border-studio-border bg-studio-surface px-2.5 py-1.5 font-mono text-xs text-studio-ink"
+                class="studio-focus-ring studio-disabled-input w-full rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border)] bg-studio-surface px-2.5 py-1.5 font-mono text-xs text-studio-ink"
               />
             </div>
 
@@ -293,7 +291,7 @@ function ringEventLabel(name: string): string {
                 disabled={!deviceStore.isDebugTrack}
                 bind:value={i2cValHex}
                 oninput={() => (i2cValidationError = null)}
-                class="studio-focus-ring studio-disabled-input w-full rounded-lg border border-studio-border bg-studio-surface px-2.5 py-1.5 font-mono text-xs text-studio-ink"
+                class="studio-focus-ring studio-disabled-input w-full rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border)] bg-studio-surface px-2.5 py-1.5 font-mono text-xs text-studio-ink"
               />
             </div>
           </div>
@@ -302,7 +300,7 @@ function ringEventLabel(name: string): string {
         {#if i2cValidationError}
           <p
             role="alert"
-            class="rounded-lg border border-accent-rose/50 bg-accent-rose/10 px-2.5 py-1.5 text-xs text-accent-rose"
+            class="rounded-[var(--studio-radius-control)] border border-accent-rose/50 bg-accent-rose/10 px-2.5 py-1.5 text-xs text-accent-rose"
           >
             {i2cValidationError}
           </p>
@@ -313,7 +311,7 @@ function ringEventLabel(name: string): string {
             type="button"
             disabled={!deviceStore.isDebugTrack}
             onclick={() => void handleReadI2c()}
-            class="studio-btn-glass studio-focus-ring studio-disabled-surface rounded-xl border border-accent-cyan/50 bg-accent-cyan/12 px-3 py-1.5 text-xs font-medium text-accent-cyan hover:bg-accent-cyan/20"
+            class="studio-btn-glass studio-focus-ring studio-disabled-surface rounded-full border border-accent-cyan/50 bg-accent-cyan/12 px-3.5 py-1.5 text-xs font-medium text-accent-cyan hover:bg-accent-cyan/20"
           >
             {m.debug.ampBus.readButton}
           </button>
@@ -321,7 +319,7 @@ function ringEventLabel(name: string): string {
             type="button"
             disabled={!deviceStore.isDebugTrack}
             onclick={() => void handleWriteI2c()}
-            class="studio-btn-glass studio-focus-ring studio-disabled-surface rounded-xl border border-accent-amber/55 bg-accent-amber/15 px-3 py-1.5 text-xs font-semibold text-accent-amber hover:bg-accent-amber/25"
+            class="studio-btn-glass studio-focus-ring studio-disabled-surface rounded-full border border-accent-amber/55 bg-accent-amber/15 px-3.5 py-1.5 text-xs font-semibold text-accent-amber hover:bg-accent-amber/25"
           >
             {m.debug.ampBus.writeButton}
           </button>
@@ -329,7 +327,7 @@ function ringEventLabel(name: string): string {
       </div>
 
       {#if visibleRegisters.length > 0}
-        <div class="overflow-x-auto rounded-xl border border-studio-border-soft">
+        <div class="overflow-x-auto rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border-soft)]">
           <table class="w-full text-left font-mono text-xs">
             <thead class="bg-studio-bg text-[11px] text-studio-subtle">
               <tr>
@@ -356,10 +354,9 @@ function ringEventLabel(name: string): string {
           </table>
         </div>
       {:else}
-        <div class="rounded-xl border border-studio-border-soft bg-studio-bg/75 p-4 text-xs leading-relaxed text-studio-muted">
-          <p class="font-medium text-studio-ink">{m.debug.ampBus.lockedTopologyTitle}</p>
-          <p class="mt-1">{m.debug.ampBus.lockedTopologyBody}</p>
-        </div>
+        <p class="rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border-soft)] bg-studio-bg/75 px-3.5 py-3 text-center text-xs text-studio-muted">
+          {m.debug.ampBus.emptyRegistersHint}
+        </p>
       {/if}
     </SectionCard>
 
@@ -369,14 +366,14 @@ function ringEventLabel(name: string): string {
       {/snippet}
 
       {#snippet headerRight()}
-        <span class="shrink-0 rounded border border-studio-border bg-studio-bg px-2 py-0.5 font-mono text-[10px] text-studio-muted tabular-nums">
+        <span class="shrink-0 rounded-full border border-[var(--studio-card-border)] bg-studio-bg px-2.5 py-0.5 font-mono text-[10px] text-studio-muted tabular-nums">
           {m.debug.hidSummary.revisionBadge(deviceStore.snapshot.revision)}
         </span>
       {/snippet}
 
       <div
         data-testid="debug-kv-summary"
-        class="space-y-2 overflow-x-auto rounded-xl border border-studio-border-soft bg-studio-bg/75 p-3"
+        class="space-y-2 overflow-x-auto rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border-soft)] bg-studio-bg/75 p-3"
       >
         <KeyValueRow
           label={m.debug.hidSummary.usbVidPid}
@@ -418,7 +415,7 @@ function ringEventLabel(name: string): string {
       <button
         type="button"
         onclick={() => void deviceStore.refreshSnapshot()}
-        class="studio-btn-secondary studio-focus-ring flex w-full items-center justify-center gap-2 rounded-xl border border-studio-border bg-studio-surface px-3 py-2 text-xs font-medium text-studio-ink hover:bg-studio-elevated"
+        class="studio-btn-secondary studio-focus-ring flex w-full items-center justify-center gap-2 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3 py-2 text-xs font-medium text-studio-ink hover:bg-studio-elevated"
       >
         <RefreshCw class="h-3.5 w-3.5 text-accent-cyan" />
         <span>{m.debug.hidSummary.readbackButton}</span>
@@ -435,66 +432,66 @@ function ringEventLabel(name: string): string {
             type="button"
             disabled={!deviceStore.isDebugTrack}
             onclick={() => void handleCaptureRam()}
-            class="studio-btn-glass studio-focus-ring studio-disabled-surface rounded-lg border border-accent-cyan/45 bg-accent-cyan/10 px-2.5 py-1 text-[11px] font-medium text-accent-cyan hover:bg-accent-cyan/20"
+            class="studio-btn-glass studio-focus-ring studio-disabled-surface rounded-full border border-accent-cyan/45 bg-accent-cyan/10 px-3 py-1 text-[11px] font-medium text-accent-cyan hover:bg-accent-cyan/20"
           >
             {m.debug.ampBus.captureRamButton}
           </button>
         </div>
 
-        {#if deviceStore.debugRamSnapshot}
-          <div class="space-y-1.5 overflow-x-auto rounded-xl border border-studio-border-soft bg-studio-bg/75 p-2.5 font-mono text-[11px]">
+        {#if debugStore.ramSnapshot}
+          <div class="space-y-1.5 overflow-x-auto rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border-soft)] bg-studio-bg/75 p-2.5 font-mono text-[11px]">
             <KeyValueRow
               label={m.debug.ampBus.ramFields.capturedAt}
-              value={deviceStore.debugRamSnapshot.capturedAt}
+              value={debugStore.ramSnapshot.capturedAt}
             />
             <KeyValueRow
               label={m.debug.ampBus.ramFields.crc8}
-              value={deviceStore.debugRamSnapshot.v2CfgCrc8Hex}
+              value={debugStore.ramSnapshot.v2CfgCrc8Hex}
               tone="emerald"
             />
             <KeyValueRow
               label={m.debug.ampBus.ramFields.flags}
-              value={deviceStore.debugRamSnapshot.v2FlagsHex}
+              value={debugStore.ramSnapshot.v2FlagsHex}
               tone="amber"
             />
             <div>
               <span class="text-studio-subtle">{m.debug.ampBus.ramFields.nvramHex}</span>
               <p class="mt-0.5 break-all rounded bg-studio-surface p-1.5 text-[10px] text-studio-ink">
-                {deviceStore.debugRamSnapshot.nvramPage0Hex}
+                {debugStore.ramSnapshot.nvramPage0Hex}
               </p>
             </div>
             <KeyValueRow
               label={m.debug.ampBus.ramFields.btTelemetry}
               value={m.debug.ampBus.ramBtTelemetryLine(
-                decodeBtCodecLabel(deviceStore.debugRamSnapshot.btCodecCode) ?? '-',
-                deviceStore.debugRamSnapshot.btLatencyMs !== null
-                  ? String(deviceStore.debugRamSnapshot.btLatencyMs)
+                decodeBtCodecLabel(debugStore.ramSnapshot.btCodecCode) ?? '-',
+                debugStore.ramSnapshot.btLatencyMs !== null
+                  ? String(debugStore.ramSnapshot.btLatencyMs)
                   : '-',
-                deviceStore.debugRamSnapshot.btLinkCount ?? 0,
+                debugStore.ramSnapshot.btLinkCount ?? 0,
               )}
               tone="cyan"
             />
-            {#if deviceStore.debugRamSnapshot.ringLogHex}
+            {#if debugStore.ramSnapshot.ringLogHex}
               <div class="space-y-1.5 border-t border-studio-border-soft pt-2">
                 <div class="flex items-center justify-between gap-2">
                   <span class="text-studio-subtle">{m.debug.ampBus.ramFields.ringLogRaw}</span>
-                  {#if deviceStore.debugRamSnapshot.ringLogHead !== undefined && deviceStore.debugRamSnapshot.ringLogHead !== null}
-                    <span class="rounded border border-studio-border bg-studio-surface px-1.5 py-0.5 text-[10px] text-studio-muted">
-                      {m.debug.ampBus.ramFields.ringLogHead(deviceStore.debugRamSnapshot.ringLogHead)}
+                  {#if debugStore.ramSnapshot.ringLogHead !== undefined && debugStore.ramSnapshot.ringLogHead !== null}
+                    <span class="rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-2 py-0.5 text-[10px] text-studio-muted">
+                      {m.debug.ampBus.ramFields.ringLogHead(debugStore.ramSnapshot.ringLogHead)}
                     </span>
                   {/if}
                 </div>
-                <p class="break-all rounded bg-studio-surface p-1.5 text-[10px] text-studio-ink">
-                  {deviceStore.debugRamSnapshot.ringLogHex}
+                <p class="break-all rounded-[var(--studio-radius-control)] bg-studio-surface p-1.5 text-[10px] text-studio-ink">
+                  {debugStore.ramSnapshot.ringLogHex}
                 </p>
-                {#if deviceStore.debugRamSnapshot.ringLogEvents && deviceStore.debugRamSnapshot.ringLogEvents.length > 0}
+                {#if debugStore.ramSnapshot.ringLogEvents && debugStore.ramSnapshot.ringLogEvents.length > 0}
                   <span class="block text-studio-subtle">{m.debug.ampBus.ramFields.ringLogEvents}</span>
                   <div class="space-y-1">
-                    {#each deviceStore.debugRamSnapshot.ringLogEvents as evt (`slot-${evt.slot}`)}
-                      <div class="flex items-center justify-between gap-2 rounded bg-studio-surface px-2 py-1 text-[10px]">
+                    {#each debugStore.ramSnapshot.ringLogEvents as evt (`slot-${evt.slot}`)}
+                      <div class="flex items-center justify-between gap-2 rounded-[var(--studio-radius-control)] bg-studio-surface px-2 py-1 text-[10px]">
                         <div class="flex items-center gap-1.5">
                           <span class="text-studio-subtle">#{evt.slot}</span>
-                          <span class={`rounded border px-1 py-0.5 uppercase ${ringCategoryBadgeClass(evt.category)}`}>
+                          <span class={`rounded-full border px-1.5 py-0.5 uppercase ${ringCategoryBadgeClass(evt.category)}`}>
                             {evt.category}
                           </span>
                           <span class="font-sans text-studio-ink">{ringEventLabel(evt.name)}</span>
@@ -508,7 +505,7 @@ function ringEventLabel(name: string): string {
             {/if}
           </div>
         {:else}
-          <p class="rounded-xl border border-studio-border-soft bg-studio-bg/75 p-2.5 text-[11px] text-studio-muted">
+          <p class="rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border-soft)] bg-studio-bg/75 p-2.5 text-[11px] text-studio-muted">
             {m.debug.ampBus.ramEmptyHint}
           </p>
         {/if}
@@ -530,8 +527,8 @@ function ringEventLabel(name: string): string {
         ariaLabel={m.debug.logs.title}
         slotName="debug-log-level-filter"
         accent="cyan"
-        trackClass="rounded-lg p-0.5 font-mono text-[10.5px]"
-        itemClass="flex items-center justify-center rounded-md px-2 py-0.5"
+        trackClass="rounded-full p-0.5 font-mono text-[10.5px] [--lg-seg-track-radius:9999px] [--lg-seg-thumb-radius:9999px]"
+        itemClass="flex items-center justify-center rounded-full px-2 py-0.5"
         onChange={(level) => (logLevelFilter = level)}
       >
         {#snippet item({ item: entry, active })}
@@ -544,21 +541,21 @@ function ringEventLabel(name: string): string {
       <button
         type="button"
         onclick={() => logsStore.clear()}
-        class="studio-btn-secondary studio-focus-ring inline-flex items-center gap-1.5 rounded-lg border border-studio-border bg-studio-surface px-2.5 py-1 text-xs text-studio-muted hover:border-studio-muted/45 hover:text-studio-ink"
+        class="studio-btn-secondary studio-focus-ring inline-flex items-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3 py-1 text-xs text-studio-muted hover:border-studio-muted/45 hover:text-studio-ink"
       >
         <Trash2 class="h-3.5 w-3.5" />
         <span>{m.debug.logs.clearButton}</span>
       </button>
     {/snippet}
 
-    <div class="max-h-64 space-y-1.5 overflow-y-auto rounded-xl border border-studio-border-soft bg-studio-bg p-3 font-mono text-xs">
+    <div class="max-h-64 space-y-1.5 overflow-x-hidden overflow-y-auto rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border-soft)] bg-studio-bg p-3 font-mono text-xs">
       {#if filteredLogEntries.length === 0}
         <p class="py-6 text-center text-studio-subtle">{m.debug.logs.emptyPrompt}</p>
       {:else}
         {#each filteredLogEntries as entry (entry.id)}
           <div class="flex flex-wrap items-baseline gap-2 leading-relaxed">
             <span class="text-studio-subtle tabular-nums">{entry.timestamp}</span>
-            <span class={`rounded border px-1.5 py-0.5 text-[10px] ${levelBadgeClass(entry.level)}`}>
+            <span class={`rounded-full border px-1.5 py-0.5 text-[10px] ${levelBadgeClass(entry.level)}`}>
               {entry.level}
             </span>
             <span class="text-accent-cyan">[{entry.source}]</span>

@@ -45,8 +45,8 @@ function selectMode(mode: SwitchPersistenceMode): void {
     slotName={`persistence-${switchId}`}
     accent={activeMode === 'persistent' ? 'amber' : 'cyan'}
     {disabled}
-    trackClass="shrink-0 rounded-lg p-0.5 text-[10px]"
-    itemClass="flex items-center justify-center rounded-md px-2 py-0.5 font-medium"
+    trackClass="shrink-0 rounded-full p-0.5 text-[10px] [--lg-seg-track-radius:9999px] [--lg-seg-thumb-radius:9999px]"
+    itemClass="flex items-center justify-center rounded-full px-2 py-0.5 font-medium"
     onChange={selectMode}
   >
     {#snippet item({ item: entry, active })}
@@ -68,14 +68,14 @@ function selectMode(mode: SwitchPersistenceMode): void {
 {:else if policyEntry.policy === 'temporary_only'}
   <span
     title={m.common.persistence.temporaryOnlyTooltip}
-    class="inline-flex shrink-0 items-center rounded-md border border-accent-cyan/35 bg-accent-cyan/10 px-2 py-0.5 text-[10px] font-medium text-accent-cyan"
+    class="inline-flex shrink-0 items-center rounded-full border border-accent-cyan/35 bg-accent-cyan/10 px-2 py-0.5 text-[10px] font-medium text-accent-cyan"
   >
     {m.common.persistence.temporaryOnlyBadge}
   </span>
 {:else}
   <span
     title={m.common.persistence.persistentOnlyTooltip}
-    class="inline-flex shrink-0 items-center rounded-md border border-accent-emerald/35 bg-accent-emerald/10 px-2 py-0.5 text-[10px] font-medium text-accent-emerald"
+    class="inline-flex shrink-0 items-center rounded-full border border-accent-emerald/35 bg-accent-emerald/10 px-2 py-0.5 text-[10px] font-medium text-accent-emerald"
   >
     {m.common.persistence.persistentOnlyBadge}
   </span>

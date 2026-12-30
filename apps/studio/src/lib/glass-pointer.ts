@@ -1,6 +1,6 @@
 /**
  * 为液态玻璃浮层、胶囊与顶栏提供轻量级指针高光坐标与动态掠光倾角更新
- * （遵循 `prefers-reduced-motion` 与当前材质模式）。
+ * （按用户显式选择的 `data-motion-style` 与当前材质模式驱动，绝不因 OS reduced-motion 静默降级）。
  */
 export function attachGlassPointerSpecular(node: HTMLElement): () => void {
   if (typeof window === 'undefined') {
@@ -12,9 +12,8 @@ export function attachGlassPointerSpecular(node: HTMLElement): () => void {
   let pendingY = 0;
   let pendingAngle = 142;
 
-  const isMotionReduced = (): boolean =>
-    typeof window.matchMedia === 'function' &&
-    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const isMotionMinimal = (): boolean =>
+    typeof document !== 'undefined' && document.documentElement.dataset.motionStyle === 'minimal';
 
   const isLiquidActive = (): boolean =>
     typeof document !== 'undefined' && document.documentElement.dataset.glass === 'liquid';
@@ -27,7 +26,7 @@ export function attachGlassPointerSpecular(node: HTMLElement): () => void {
   };
 
   const handlePointerMove = (event: PointerEvent): void => {
-    if (!isLiquidActive() || isMotionReduced()) return;
+    if (!isLiquidActive() || isMotionMinimal()) return;
     const rect = node.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
     const ratioX = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));

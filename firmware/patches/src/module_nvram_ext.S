@@ -24,6 +24,7 @@
 v2_cfg_ext_boot_load:
     jalr t0, tp, 0x84                  /* push ra, s0 */
     c.addi sp, -16
+    lui  s0, V2_RAM_HI
     c.mv a0, sp
     li   a1, V2_NVRAM_EXT_KEY
     c.li a2, V2_NVRAM_SIZE
@@ -49,7 +50,6 @@ v2_cfg_ext_boot_load:
     lbu  a4, 15(sp)
     bne  a0, a4, .Lext_def
 
-    lui  s0, V2_RAM_HI
     lbu  a4, 3(sp)
     sb   a4, V2_VOL_EXT_FLAGS_OFF(s0)
     lhu  a5, 4(sp)
@@ -67,7 +67,6 @@ v2_cfg_ext_boot_load:
     c.j  .Lext_done
 
 .Lext_def:
-    lui  s0, V2_RAM_HI
     sb   zero, V2_VOL_EXT_FLAGS_OFF(s0)
     sh   zero, V2_VOL_L_TRIM_OFF(s0)
     sh   zero, V2_VOL_R_TRIM_OFF(s0)
@@ -129,7 +128,8 @@ v2_bt_cfg_post_init:
     lbu  a4, V2_VOL_EXT_FLAGS_OFF(a4)
     c.andi a4, V2_EXT_FLAG_BT_GAME
     c.beqz a4, 1f
-    jal  ra, stock_bt_game_enable
+    addi a0, zero, 0x2B                /* BT_CTL_LOW_LATENCY_EN */
+    jal  ra, stock_bt_send_msg
 1:
     jalr zero, tp, 0xc2
 

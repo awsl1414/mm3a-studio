@@ -993,14 +993,12 @@ let spriteParallaxTransform = $derived(
     }
   }
 
-  @media (prefers-reduced-motion: reduce) {
-    .mia-sparkle-twinkle,
-    .portrait-breathe,
-    .portrait-groove,
-    .portrait-pop,
-    .hair-sway,
-    .eye-blink {
-      animation: none;
-    }
+  :global(:root[data-motion-style='minimal']) .mia-sparkle-twinkle,
+  :global(:root[data-motion-style='minimal']) .portrait-breathe,
+  :global(:root[data-motion-style='minimal']) .portrait-groove,
+  :global(:root[data-motion-style='minimal']) .portrait-pop,
+  :global(:root[data-motion-style='minimal']) .hair-sway,
+  :global(:root[data-motion-style='minimal']) .eye-blink {
+    animation: none;
   }
 </style>

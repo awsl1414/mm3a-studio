@@ -993,6 +993,7 @@ async function collectFallbackDomReport(cdp) {
       title: document.title,
       lang: docEl.lang,
       theme: docEl.dataset.theme || '',
+      scheme: docEl.dataset.scheme || '',
       docScrollWidth,
       docClientWidth,
       docScrollHeight,

@@ -3,13 +3,27 @@ import { normalizeCommandError } from '../transport';
 import { AiStore, aiStore } from './ai.svelte';
 import { AmbientStore } from './ambient.svelte';
 import { AutomationStore } from './automation.svelte';
+import { CommunityStore } from './community.svelte';
+import { DebugStore } from './debug.svelte';
 import { DeviceStore } from './device.svelte';
 import { EqWorkbenchStore } from './eq-workbench.svelte';
 import { GlassStore } from './glass.svelte';
+import { LinuxUsbStore } from './linux-usb.svelte';
 import { LogsStore } from './logs.svelte';
 import { MascotStore } from './mascot.svelte';
+import {
+  BUILTIN_MOTION_STYLE_IDS,
+  type BuiltinMotionStyleId,
+  DEFAULT_MOTION_STYLE_ID,
+  type KineticMotionSpec,
+  MotionStore,
+  type MotionStyleId,
+  motionStore,
+} from './motion.svelte';
+import { NotificationsStore } from './notifications.svelte';
 import { OtaStore } from './ota.svelte';
 import { QuickPeqStore } from './quick-peq.svelte';
+import { StorageBackupStore } from './storage-backup.svelte';
 import { ThemeStore } from './theme.svelte';
 import { ToastStore } from './toast.svelte';
 
@@ -18,14 +32,26 @@ export {
   AmbientStore,
   AutomationStore,
   aiStore,
+  BUILTIN_MOTION_STYLE_IDS,
+  type BuiltinMotionStyleId,
+  CommunityStore,
+  DEFAULT_MOTION_STYLE_ID,
+  DebugStore,
   DeviceStore,
   EqWorkbenchStore,
   GlassStore,
   i18nStore,
+  type KineticMotionSpec,
+  LinuxUsbStore,
   LogsStore,
   MascotStore,
+  MotionStore,
+  type MotionStyleId,
+  motionStore,
+  NotificationsStore,
   OtaStore,
   QuickPeqStore,
+  StorageBackupStore,
   ThemeStore,
   ToastStore,
 };
@@ -33,6 +59,41 @@ export {
 export const logsStore = new LogsStore();
 export const toastStore = new ToastStore();
 export const otaStore = new OtaStore();
+export const storageBackupStore = new StorageBackupStore();
+export const notificationsStore = new NotificationsStore();
+
+export const communityStore = new CommunityStore({
+  logs: logsStore,
+  onNotice: (notice) => deviceStore.notify(notice),
+  getDefaultPeqPayload: () => ({
+    bands: deviceStore.snapshot.peqBands,
+    preGainDb: deviceStore.snapshot.preGainDb,
+  }),
+  getSampleRateHz: () => deviceStore.snapshot.stream.sampleRateHz,
+  shouldPersistPeqProfile: () =>
+    deviceStore.getSwitchPersistenceMode('peq_profile') === 'persistent',
+  applyPeqBandsToDevice: (bands, preGainDb, persist, title, presetId) =>
+    deviceStore.applyRemoteCommunityPeqBands(bands, preGainDb, persist, title, presetId),
+});
+
+export const debugStore = new DebugStore({
+  logs: logsStore,
+  onError: (err) => deviceStore.reportError(err),
+  onSuccessClearError: () => deviceStore.clearError(),
+  onNotice: (notice) => deviceStore.notify(notice),
+});
+
+export const linuxUsbStore = new LinuxUsbStore({
+  logs: logsStore,
+  isLinuxOs: () => deviceStore.extendedPlatform.os === 'linux',
+  onError: (err) => deviceStore.reportError(err),
+  onNotice: (notice) => deviceStore.notify(notice),
+  onAuthorized: async () => {
+    deviceStore.clearError();
+    await deviceStore.refreshSnapshot();
+  },
+});
+
 export const quickPeqStore = new QuickPeqStore({
   getHardwareBandLimit: () => deviceStore.snapshot.capabilities.max_peq_bands,
 });
@@ -64,9 +125,9 @@ export const glassStore = new GlassStore({
   getThemeContext: () => {
     const palette = themeStore.getActivePalette();
     return {
-      colorScheme: palette.baseScheme,
+      colorScheme: palette.scheme,
       tintHex: palette.tokens.bg,
-      followSystem: themeStore.followSystem,
+      followSystem: themeStore.appearanceMode === 'system',
     };
   },
 });
@@ -115,6 +176,9 @@ let lastSyncedEqPreset: string | null = null;
 export const deviceStore = new DeviceStore({
   logs: logsStore,
   toast: toastStore,
+  community: communityStore,
+  debug: debugStore,
+  linuxUsb: linuxUsbStore,
   onPreferencesSynced: (prefs) => {
     if (skipInitialPreviewSync && deviceStore.isPreviewMode) {
       return;
@@ -144,7 +208,7 @@ export const eqWorkbenchStore = new EqWorkbenchStore({
 });
 
 /**
- * 在 `App.svelte` / `TrayApp.svelte` 的 `onMount` 中统一启动（杜绝在 `$effect` 中因主题/语言变化反复重连）。
+ * 在 `App.svelte` / `TrayApp.svelte` / `MascotPetApp.svelte` 的 `onMount` 中统一启动（杜绝在 `$effect` 中因主题/语言变化反复重连）。
  *
  * 存储优先级策略：
  * - 首帧先从极薄 `boot-hint` 防闪烁绘制；
@@ -170,6 +234,10 @@ export async function mountStudioStores(windowKind: StudioWindowKind = 'main'): 
   }
 
   if (transport) {
+    otaStore.attachTransport(transport);
+    storageBackupStore.attachTransport(transport);
+    notificationsStore.attachTransport(transport);
+
     const isNativePreviewOverride = transport.isPreview && hasStoredPrefs;
 
     const isMobileRuntime = __MM3A_MOBILE_BUILD__ || deviceStore.extendedPlatform.isMobile;
@@ -226,7 +294,7 @@ export async function mountStudioStores(windowKind: StudioWindowKind = 'main'): 
       });
     }
 
-    if (import.meta.env.DEV) {
+    if (import.meta.env.DEV || __MM3A_DEV_BUNDLE__) {
       void (async () => {
         try {
           if (transport.isPreview) {
@@ -281,6 +349,8 @@ export function unmountStudioStores(): void {
   glassStore.destroy();
   automationStore.destroy();
   otaStore.destroy();
+  storageBackupStore.destroy();
+  notificationsStore.destroy();
   toastStore.destroy();
   quickPeqStore.destroy();
   eqWorkbenchStore.destroy();

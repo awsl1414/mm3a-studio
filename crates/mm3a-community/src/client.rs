@@ -508,7 +508,8 @@ impl CommunityClient {
 
     /// 分页浏览或搜索社区 PEQ 配置（`GET /api/v2/peq-configs/all`）。
     ///
-    /// 严格按线上契约发送 `pageIndex`、`pageSize`、驼峰 `productUuid`、`keyword` 与 `tagId`，
+    /// 严格按线上契约发送 `pageIndex`、`pageSize`、驼峰 `productUuid`、`title`、`tagUuid`、
+    /// `orderType`、`isDesc` 与 `type`，
     /// 并同时兼容信封格式 `{"code":0,"desc":"success","data":{"list":[...],"total":...}}`
     /// 与直接 `{"list":[...],"total":...}` 响应。
     pub async fn list_peq_configs(
@@ -532,15 +533,25 @@ impl CommunityClient {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            params.push(("keyword", keyword.to_owned()));
+            params.push(("title", keyword.to_owned()));
         }
-        if let Some(tag_id) = query
+        if let Some(tag_uuid) = query
             .tag_id
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            params.push(("tagId", tag_id.to_owned()));
+            params.push(("tagUuid", tag_uuid.to_owned()));
+        }
+        if let Some(order_type) = query.order_type {
+            params.push(("orderType", order_type.as_query_str().to_owned()));
+            let desc = query.is_desc.unwrap_or(true);
+            params.push(("isDesc", if desc { "true" } else { "false" }.to_owned()));
+        } else if let Some(desc) = query.is_desc {
+            params.push(("isDesc", if desc { "true" } else { "false" }.to_owned()));
+        }
+        if let Some(config_type) = query.config_type {
+            params.push(("type", config_type.as_query_str().to_owned()));
         }
         let url = append_query_params(&self.community_configs_all_url(), &params);
         let resp = self.send_json_request(self.http.get(url), label).await?;
@@ -682,31 +693,31 @@ impl CommunityClient {
         decode_peq_page_response(resp, label).await
     }
 
-    /// 获取调音评论列表（`GET /api/v2/peq-config-comments/all?peqConfigId=...`）。
-    pub async fn list_peq_comments(&self, peq_config_id: &str) -> Result<Value, CommunityError> {
+    /// 获取调音评论列表（`GET /api/v2/peq-config-comments/all?peqConfigUuid=...`）。
+    pub async fn list_peq_comments(&self, peq_config_uuid: &str) -> Result<Value, CommunityError> {
         let label = "GET api/v2/peq-config-comments/all";
         let base_url = self.community_url("v2", "peq-config-comments/all");
-        let url = append_query_params(&base_url, &[("peqConfigId", peq_config_id.to_owned())]);
+        let url = append_query_params(&base_url, &[("peqConfigUuid", peq_config_uuid.to_owned())]);
         self.send_for_value(self.http.get(url), label).await
     }
 
-    /// 获取强类型调音评论列表（`GET /api/v2/peq-config-comments/all?peqConfigId=...`）。
+    /// 获取强类型调音评论列表（`GET /api/v2/peq-config-comments/all?peqConfigUuid=...`）。
     ///
     /// 兼容直接数组、`{ code, data: [...] }` 及 `{ code, data: { list | rows | records: [...] } }` 分页信封。
     pub async fn list_peq_comments_typed(
         &self,
-        peq_config_id: &str,
+        peq_config_uuid: &str,
     ) -> Result<Vec<CommunityComment>, CommunityError> {
-        let trimmed_id = peq_config_id.trim();
+        let trimmed_id = peq_config_uuid.trim();
         if trimmed_id.is_empty() {
             return Err(CommunityError::InvalidPathSegment {
-                param: "peqConfigId",
+                param: "peqConfigUuid",
                 reason: "不能为空".to_owned(),
             });
         }
         let label = "GET api/v2/peq-config-comments/all";
         let base_url = self.community_url("v2", "peq-config-comments/all");
-        let url = append_query_params(&base_url, &[("peqConfigId", trimmed_id.to_owned())]);
+        let url = append_query_params(&base_url, &[("peqConfigUuid", trimmed_id.to_owned())]);
         let resp = self.send_json_request(self.http.get(url), label).await?;
         let mut comments: Vec<CommunityComment> =
             decode_envelope_or_direct_list(resp, label).await?;
@@ -1935,11 +1946,11 @@ mod comment_envelope_tests {
         let empty_err = client
             .list_peq_comments_typed("   ")
             .await
-            .expect_err("空 peqConfigId 必须拒绝");
+            .expect_err("空 peqConfigUuid 必须拒绝");
         assert!(matches!(
             empty_err,
             CommunityError::InvalidPathSegment {
-                param: "peqConfigId",
+                param: "peqConfigUuid",
                 ..
             }
         ));

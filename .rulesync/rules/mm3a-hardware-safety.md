@@ -1,6 +1,6 @@
 ---
 root: false
-targets: ["cursor", "antigravity-cli", "codexcli"]
+targets: ["antigravity-cli", "claudecode", "cursor"]
 description: "MM3A 硬件协议、Flash 寿命、OTA 防变砖与勘误铁律（不可违背）"
 globs: ["crates/**", "firmware/**", "docs/HARDWARE_PROTOCOL_SPEC.md", "api/**", "apps/studio/**"]
 ---

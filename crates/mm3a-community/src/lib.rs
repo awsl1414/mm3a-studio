@@ -36,13 +36,14 @@ pub use error::CommunityError;
 #[cfg(feature = "schemars")]
 pub use models::try_export_schemas;
 pub use models::{
-    ApiEnvelopeResponse, CommunityComment, CommunityCommentCreateRequest, CommunityConfigTag,
-    CommunityEngagementAction, CommunityFileType, CommunityPeqBand, CommunityPeqConfig,
-    EXPECTED_MM3A_FOT_SIZE_BYTES, EndpointDescriptor, FrequencyResponseCurve,
-    FrequencyResponsePoint, MISLABELED_122_FILE_MARKER, MISLABELED_122_SIZE_BYTES,
-    MISLABELED_122_UUID, OFFICIAL_SPEAKER_TARGET_CURVES, OtaCatalogFilterReport, OtaReleaseEntry,
-    PeqConfigPageResponse, PeqListQuery, ProductCatalogEntry, ReferenceResponseEntry,
-    SpeakerTargetCurveId, SpeakerTargetCurveMeta, endpoint_catalog, filter_mm3a_ota_releases,
+    ApiEnvelopeResponse, CommunityComment, CommunityCommentCreateRequest,
+    CommunityCommentItemPayload, CommunityConfigTag, CommunityEngagementAction, CommunityFileType,
+    CommunityPeqBand, CommunityPeqConfig, EXPECTED_MM3A_FOT_SIZE_BYTES, EndpointDescriptor,
+    FrequencyResponseCurve, FrequencyResponsePoint, MISLABELED_122_FILE_MARKER,
+    MISLABELED_122_SIZE_BYTES, MISLABELED_122_UUID, OFFICIAL_SPEAKER_TARGET_CURVES,
+    OtaCatalogFilterReport, OtaReleaseEntry, PeqConfigPageResponse, PeqConfigType, PeqListQuery,
+    PeqOrderType, ProductCatalogEntry, ReferenceResponseEntry, SpeakerTargetCurveId,
+    SpeakerTargetCurveMeta, endpoint_catalog, filter_mm3a_ota_releases,
     official_speaker_target_curves, parse_peq_file_json,
 };
 pub use region::{

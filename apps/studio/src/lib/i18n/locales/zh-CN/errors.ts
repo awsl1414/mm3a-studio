@@ -34,9 +34,9 @@ export const errors = {
   },
   byReason: {
     flash_wear_guard:
-      '原厂 1.2.5 固件下为保护音箱内置存储，暂不开放高频软件音量调节。请使用音箱旋钮调节，或升级至 v2 固件解锁。',
+      '原厂 1.2.5 模式保护内置存储，暂不支持软件调音量，请用音箱旋钮或升级 v2 固件。',
     unsupported_capability: (featureLabel: string, currentTrack: string, requiredTrack: string) =>
-      `当前固件（${currentTrack}）不支持「${featureLabel}」，请升级至 ${requiredTrack} 后使用。`,
+      `当前固件（${currentTrack}）不支持「${featureLabel}」，升级至 ${requiredTrack} 可用。`,
     peq_band_index_out_of_range: (index: string, bandCount: string) =>
       `均衡频段编号超出范围：有效范围为 0..${bandCount}，当前为 ${index}。`,
     peq_freq_out_of_range: (freqHz: string, minHz: string, maxHz: string) =>
@@ -59,9 +59,9 @@ export const errors = {
     forbidden_command: (cmd: string) => `安全策略已阻止受限指令 ${cmd}，该操作不在允许范围内。`,
     lr_balance_out_of_range: (balanceDb: string, minDb: string, maxDb: string) =>
       `左右精细平衡需在 [${minDb}, +${maxDb}] dB 之间，当前为 ${balanceDb} dB。`,
-    hid_not_connected: 'USB 控制通道未连接，请检查数据线连接后重试。',
-    ble_not_connected: '蓝牙外设未连接，请确认音箱蓝牙已开启并处于连接范围内。',
-    no_transport: '尚未检测到可用的 USB 或蓝牙连接，请接通音箱后重试。',
+    hid_not_connected: 'USB 未连接，请检查数据线后重试。',
+    ble_not_connected: '蓝牙未连接，请确认音箱蓝牙已开启并在范围内。',
+    no_transport: '未检测到 USB 或蓝牙连接，请接通音箱后重试。',
     mislabeled_qualcomm_e10: (sizeFormatted: string) =>
       `已拒绝不匹配的固件文件（${sizeFormatted} 字节）：该文件并非 MOONDROP MM3A 专用固件，无法加载。`,
     invalid_size: (actualFormatted: string, expectedFormatted: string) =>
@@ -81,17 +81,13 @@ export const errors = {
       `设备状态核对不一致（字段 ${field}：预期 ${expected}，实际 ${actual}），请刷新后重试。`,
     ble_timeout: (operation: string, timeoutMs: string) =>
       `等待蓝牙操作 ${operation} 响应超时（${timeoutMs} ms），请靠近设备后重试。`,
-    ota_preflight_failed:
-      '无线蓝牙升级前置检查未通过，请确认音箱处于蓝牙模式、已拔除 USB-C 数据线且交流供电稳定。',
+    ota_preflight_failed: '无线升级预检未通过，请确认蓝牙模式、已拔除 USB-C 且交流供电稳定。',
     ota_target_profile_mismatch: (selectedProfile: string, detectedProfile: string) =>
-      `所选升级目标（${selectedProfile}）与已加载固件文件（${detectedProfile}）不一致，已取消升级以防刷错版本。`,
-    usb_still_connected:
-      '检测到 USB-C 数据线仍处于连接状态，请先物理拔除 USB-C 数据线并保持仅蓝牙连接后再开始升级。',
-    not_in_bluetooth_mode:
-      '音箱当前未处于蓝牙输入模式，请先切换至蓝牙模式（面板蓝灯常亮）后再开始无线升级。',
-    multipoint_ldac_mutex:
-      '开启蓝牙一拖二前请先勾选实验功能确认，并允许系统自动关闭 Sony LDAC 以保持双链路稳定。',
-    dangerous_confirm_required: '清除蓝牙配对并关机属于高风险操作，请先完成二次确认后再执行。',
+      `目标版本（${selectedProfile}）与固件文件（${detectedProfile}）不一致，已取消升级。`,
+    usb_still_connected: '检测到 USB-C 仍连接，请先物理拔除 USB-C 仅保留蓝牙连接后再升级。',
+    not_in_bluetooth_mode: '音箱未处于蓝牙模式，请切至蓝牙（蓝灯常亮）后再升级。',
+    multipoint_ldac_mutex: '开启蓝牙一拖二前请先确认实验提示并允许自动关闭 Sony LDAC。',
+    dangerous_confirm_required: '清除蓝牙配对并关机为高风险操作，请先完成二次确认。',
     acm_i2c_debug_guard: '功放调试安全策略已拦截越界地址或受保护的音频分频寄存器写入。',
     acm8625s_i2c_nack: '功放寄存器写入未收到硬件确认响应，操作未生效。请检查设备连接状态后重试。',
     ble_guard_non_bt_rejected:

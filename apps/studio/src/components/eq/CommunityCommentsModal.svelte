@@ -3,12 +3,14 @@ import {
   AlertCircle,
   BadgeCheck,
   Check,
+  Download,
   Loader2,
   LogIn,
   MessageSquare,
   RefreshCw,
   Send,
   Sliders,
+  Sparkles,
 } from '@lucide/svelte';
 import { formatCommandError } from '../../lib/i18n';
 import { deviceStore, i18nStore } from '../../lib/stores';
@@ -22,12 +24,22 @@ const COMMENT_MAX_CHARS = 500;
 interface Props {
   open: boolean;
   preset: CommunityPresetRemoteDto | null;
+  writing?: boolean;
   onOpenChange: (open: boolean) => void;
   onPreviewPreset: (preset: CommunityPresetRemoteDto) => void;
+  onWritePreset?: (preset: CommunityPresetRemoteDto) => void;
   onRequireSignIn: () => void;
 }
 
-let { open, preset, onOpenChange, onPreviewPreset, onRequireSignIn }: Props = $props();
+let {
+  open,
+  preset,
+  writing = false,
+  onOpenChange,
+  onPreviewPreset,
+  onWritePreset,
+  onRequireSignIn,
+}: Props = $props();
 
 let comments = $state.raw<CommunityCommentDto[]>([]);
 let loading = $state(false);
@@ -60,6 +72,18 @@ let dateFormatter = $derived(
     dateStyle: 'medium',
     timeStyle: 'short',
   }),
+);
+let activeTags = $derived.by(() => {
+  if (!activePreset) return [];
+  if (activePreset.tags && activePreset.tags.length > 0) return activePreset.tags;
+  return activePreset.tag ? [activePreset.tag] : [];
+});
+let formattedDownloads = $derived(
+  activePreset
+    ? m.eq.community
+        .downloadsLabel(activePreset.downloads)
+        .replace(String(activePreset.downloads), i18nStore.formatNumber(activePreset.downloads))
+    : '',
 );
 let loadErrorMessage = $derived(
   loadError ? formatCommandError(loadError, m, i18nStore.locale) : '',
@@ -156,8 +180,8 @@ function handleComposerKeydown(event: KeyboardEvent): void {
 
   {#if activePreset}
     <div data-testid="community-comments-modal" class="space-y-3.5">
-      <!-- 顶部预设摘要：作者、迷你频响曲线与一键载入调音台预览 -->
-      <div class="space-y-2.5 rounded-xl border border-studio-border-soft bg-studio-bg/75 p-3">
+      <!-- 顶部预设完整信息：完整标题、完整说明、全部标签、迷你频响曲线与预览/写入按钮 -->
+      <div class="space-y-2.5 rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border-soft)] bg-studio-bg/75 p-3">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex min-w-0 items-center gap-2">
             <DefaultAvatar
@@ -167,25 +191,36 @@ function handleComposerKeydown(event: KeyboardEvent): void {
             />
             <div class="min-w-0">
               <div class="flex items-center gap-1">
-                <span class="truncate text-xs font-semibold text-studio-ink">
+                <span
+                  class="truncate text-xs font-semibold text-studio-ink"
+                  title={activePreset.author}
+                >
                   {activePreset.author}
                 </span>
                 {#if activePreset.verified}
                   <BadgeCheck class="h-3.5 w-3.5 shrink-0 text-accent-amber" />
                 {/if}
+                {#if activePreset.isFeatured}
+                  <span
+                    class="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-accent-amber/40 bg-accent-amber/12 px-1.5 py-0.5 text-[9.5px] font-semibold text-accent-amber"
+                  >
+                    <Sparkles class="h-2.5 w-2.5" />
+                    {m.eq.community.scopeFeatured}
+                  </span>
+                {/if}
               </div>
               <span class="block font-mono text-[10.5px] text-studio-subtle tabular-nums">
-                {m.eq.community.comments.countBadge(displayedCount)}
+                {formattedDownloads} · {m.eq.community.comments.countBadge(displayedCount)}
               </span>
             </div>
           </div>
 
-          <div class="flex shrink-0 items-center gap-1.5">
+          <div class="flex shrink-0 flex-wrap items-center gap-1.5">
             <button
               type="button"
               data-testid="comments-modal-preview-btn"
               onclick={handleQuickPreview}
-              class="studio-btn-glass studio-focus-ring inline-flex items-center gap-1.5 rounded-xl border border-accent-cyan/50 bg-accent-cyan/14 px-2.5 py-1.5 text-xs font-semibold text-accent-cyan transition-colors hover:bg-accent-cyan/24"
+              class="studio-btn-glass studio-focus-ring inline-flex items-center gap-1.5 rounded-full border border-accent-cyan/50 bg-accent-cyan/14 px-3 py-1.5 text-xs font-semibold text-accent-cyan transition-colors hover:bg-accent-cyan/24"
             >
               {#if previewFeedback}
                 <Check class="h-3.5 w-3.5 shrink-0" />
@@ -196,18 +231,64 @@ function handleComposerKeydown(event: KeyboardEvent): void {
               {/if}
             </button>
 
+            {#if onWritePreset}
+              <button
+                type="button"
+                data-testid="comments-modal-write-btn"
+                disabled={!deviceStore.canWritePeqHardware || writing}
+                title={deviceStore.canWritePeqHardware
+                  ? m.eq.community.comments.writeButton
+                  : m.eq.community.writeUnavailableHint}
+                onclick={() => onWritePreset(activePreset)}
+                class={`studio-focus-ring studio-disabled-surface inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                  deviceStore.canWritePeqHardware
+                    ? 'border-accent-amber/50 bg-accent-amber/14 text-accent-amber hover:bg-accent-amber/24'
+                    : 'border-[var(--studio-card-border)] bg-studio-surface text-studio-muted'
+                }`}
+              >
+                {#if writing}
+                  <Loader2 class="h-3.5 w-3.5 shrink-0 animate-spin" />
+                  <span>{m.eq.community.writingToDevice}</span>
+                {:else}
+                  <Download class="h-3.5 w-3.5 shrink-0" />
+                  <span>{m.eq.community.comments.writeButton}</span>
+                {/if}
+              </button>
+            {/if}
+
             <button
               type="button"
               disabled={loading}
               aria-label={m.eq.community.comments.refreshButton}
               title={m.eq.community.comments.refreshButton}
               onclick={() => void fetchComments(activePreset.id)}
-              class="studio-btn-secondary studio-focus-ring studio-disabled-surface inline-flex items-center justify-center rounded-xl border border-studio-border bg-studio-surface p-1.5 text-studio-muted transition-colors hover:border-studio-muted/45 hover:text-studio-ink"
+              class="studio-btn-secondary studio-focus-ring studio-disabled-surface inline-flex items-center justify-center rounded-full border border-[var(--studio-card-border)] bg-studio-surface p-1.5 text-studio-muted transition-colors hover:border-studio-muted/45 hover:text-studio-ink"
             >
               <RefreshCw class={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
             </button>
           </div>
         </div>
+
+        {#if activePreset.summary.trim().length > 0}
+          <div class="max-h-28 overflow-x-hidden overflow-y-auto rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border-soft)] bg-studio-surface/70 px-2.5 py-2">
+            <p class="whitespace-pre-wrap break-words text-xs leading-relaxed text-studio-ink/90">
+              {activePreset.summary}
+            </p>
+          </div>
+        {/if}
+
+        {#if activeTags.length > 0}
+          <div class="flex flex-wrap items-center gap-1.5">
+            {#each activeTags as tag (tag)}
+              <span
+                title={tag}
+                class="max-w-full break-words rounded-full border border-accent-cyan/30 bg-accent-cyan/10 px-2 py-0.5 text-[10px] font-medium text-accent-cyan"
+              >
+                {tag}
+              </span>
+            {/each}
+          </div>
+        {/if}
 
         <MiniCurveSparkline
           bands={activePreset.bands}
@@ -235,7 +316,7 @@ function handleComposerKeydown(event: KeyboardEvent): void {
               <button
                 type="button"
                 onclick={() => void fetchComments(activePreset.id)}
-                class="studio-focus-ring rounded-lg border border-accent-rose/50 bg-accent-rose/15 px-2.5 py-1 text-[11px] font-medium text-accent-rose transition-colors hover:bg-accent-rose/25"
+                class="studio-focus-ring rounded-full border border-accent-rose/50 bg-accent-rose/15 px-3 py-1 text-[11px] font-medium text-accent-rose transition-colors hover:bg-accent-rose/25"
               >
                 {m.eq.community.comments.retryButton}
               </button>
@@ -245,7 +326,7 @@ function handleComposerKeydown(event: KeyboardEvent): void {
 
         <div
           data-testid="community-comments-list"
-          class="max-h-[260px] space-y-2 overflow-y-auto pr-1"
+          class="max-h-[260px] space-y-2 overflow-x-hidden overflow-y-auto pr-1"
         >
           {#if loading && comments.length === 0}
             <div class="space-y-2" aria-busy="true">
@@ -254,10 +335,10 @@ function handleComposerKeydown(event: KeyboardEvent): void {
                 <span>{m.eq.community.comments.loading}</span>
               </div>
               {#each [1, 2, 3] as idx (idx)}
-                <div class="animate-pulse space-y-2 rounded-xl border border-studio-border-soft bg-studio-surface/70 p-3">
+                <div class="animate-pulse space-y-2 rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border-soft)] bg-studio-surface/70 p-3">
                   <div class="flex items-center justify-between gap-2">
                     <div class="flex items-center gap-2">
-                      <div class="h-6 w-6 rounded-lg bg-studio-elevated"></div>
+                      <div class="h-6 w-6 rounded-full bg-studio-elevated"></div>
                       <div class="h-3 w-24 rounded bg-studio-elevated"></div>
                     </div>
                     <div class="h-2.5 w-20 rounded bg-studio-elevated/80"></div>
@@ -267,7 +348,7 @@ function handleComposerKeydown(event: KeyboardEvent): void {
               {/each}
             </div>
           {:else if !loadError && comments.length === 0}
-            <div class="space-y-1.5 rounded-xl border border-studio-border-soft bg-studio-bg/60 px-4 py-6 text-center">
+            <div class="space-y-1.5 rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border-soft)] bg-studio-bg/60 px-4 py-6 text-center">
               <MessageSquare class="mx-auto h-5 w-5 text-studio-subtle" />
               <p class="text-xs font-medium text-studio-ink">
                 {m.eq.community.comments.emptyTitle}
@@ -280,7 +361,7 @@ function handleComposerKeydown(event: KeyboardEvent): void {
             {#each comments as item (item.id)}
               <article
                 data-testid="community-comment-item"
-                class="space-y-1.5 rounded-xl border border-studio-border-soft bg-studio-surface/85 p-3"
+                class="space-y-1.5 rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border-soft)] bg-studio-surface/85 p-3"
               >
                 <div class="flex items-center justify-between gap-2">
                   <div class="flex min-w-0 items-center gap-2">
@@ -340,7 +421,7 @@ function handleComposerKeydown(event: KeyboardEvent): void {
               bind:value={draft}
               onkeydown={handleComposerKeydown}
               placeholder={m.eq.community.comments.composerPlaceholder}
-              class="studio-focus-ring studio-disabled-input w-full resize-none rounded-xl border border-studio-border bg-studio-bg px-3 py-2 text-xs leading-relaxed text-studio-ink placeholder:text-studio-subtle focus:border-accent-cyan/60 focus:outline-none"
+              class="studio-focus-ring studio-disabled-input w-full resize-none rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border)] bg-studio-bg px-3 py-2 text-xs leading-relaxed text-studio-ink placeholder:text-studio-subtle focus:border-accent-cyan/60 focus:outline-none"
             ></textarea>
 
             <div class="flex flex-wrap items-center justify-between gap-2">
@@ -355,7 +436,7 @@ function handleComposerKeydown(event: KeyboardEvent): void {
                 type="submit"
                 data-testid="community-comment-submit-btn"
                 disabled={!canSubmit}
-                class="studio-btn-primary studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-xl border border-transparent bg-accent-cyan px-3.5 py-1.5 text-xs font-semibold text-studio-on-accent"
+                class="studio-btn-primary studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-full border border-transparent bg-accent-cyan px-4 py-1.5 text-xs font-semibold text-studio-on-accent"
               >
                 {#if submitting}
                   <Loader2 class="h-3.5 w-3.5 animate-spin" />
@@ -370,7 +451,7 @@ function handleComposerKeydown(event: KeyboardEvent): void {
         {:else}
           <div
             data-testid="community-comment-guest-banner"
-            class="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-studio-border-soft bg-studio-bg/75 px-3.5 py-2.5"
+            class="flex flex-wrap items-center justify-between gap-2.5 rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border-soft)] bg-studio-bg/75 px-3.5 py-2.5"
           >
             <p class="min-w-0 flex-1 text-xs leading-relaxed text-studio-muted">
               {m.eq.community.comments.guestNotice}
@@ -379,7 +460,7 @@ function handleComposerKeydown(event: KeyboardEvent): void {
               type="button"
               data-testid="community-comment-signin-btn"
               onclick={onRequireSignIn}
-              class="studio-btn-primary studio-focus-ring inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-accent-amber px-3.5 py-1.5 text-xs font-semibold text-studio-on-accent"
+              class="studio-btn-primary studio-focus-ring inline-flex shrink-0 items-center gap-1.5 rounded-full bg-accent-amber px-4 py-1.5 text-xs font-semibold text-studio-on-accent"
             >
               <LogIn class="h-3.5 w-3.5" />
               <span>{m.eq.community.comments.guestSignInButton}</span>

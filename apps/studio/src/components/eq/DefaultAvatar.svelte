@@ -117,7 +117,7 @@ function handleImgError(): void {
 
 <div
   style={`width:${size}px;height:${size}px;`}
-  class={`relative inline-flex shrink-0 items-center justify-center overflow-hidden rounded-2xl bg-studio-elevated select-none ${
+  class={`relative inline-flex shrink-0 items-center justify-center overflow-hidden rounded-[var(--studio-radius-inner)] bg-studio-elevated select-none ${
     ring
       ? 'ring-2 ring-accent-cyan/45 ring-offset-2 ring-offset-studio-panel shadow-sm'
       : 'border border-studio-border'

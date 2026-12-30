@@ -2,23 +2,23 @@
 @import "./lib/liquid-glass.css";
 
 @theme {
-  /* 默认亮色「樱羽晴空」3 层景深令牌（冷启动首帧零暗色闪烁，全表面 WCAG AA 验算） */
-  --color-studio-bg: #f5f7fd;
-  --color-studio-surface: #ffffff;
-  --color-studio-panel: #ecf1fa;
-  --color-studio-elevated: #e0e8f6;
-  --color-studio-border: #cad4e8;
-  --color-studio-border-soft: #dfe6f3;
-  --color-studio-ink: #141b2d;
-  --color-studio-muted: #3f4d6b;
-  --color-studio-subtle: #505e7d;
-  --color-studio-disabled: #505e7d;
+  /* 默认亮色「樱羽晴空」Apple 分组画布 3 层景深令牌（冷启动首帧零暗色闪烁，全表面 WCAG AA 验算） */
+  --color-studio-bg: #f2f2f7;
+  --color-studio-surface: #f5f6fa;
+  --color-studio-panel: #ffffff;
+  --color-studio-elevated: #e5e7ef;
+  --color-studio-border: #d5d9e4;
+  --color-studio-border-soft: #e8ebf2;
+  --color-studio-ink: #111318;
+  --color-studio-muted: #4a5162;
+  --color-studio-subtle: #5c6478;
+  --color-studio-disabled: #5c6478;
   --color-studio-on-accent: #ffffff;
 
-  --color-accent-amber: #b45309;
-  --color-accent-cyan: #0369a1;
-  --color-accent-emerald: #047857;
-  --color-accent-rose: #e11d48;
+  --color-accent-amber: #c83e14;
+  --color-accent-cyan: #0062d1;
+  --color-accent-emerald: #047252;
+  --color-accent-rose: #d9305e;
 
   --color-led-bt: #3b82f6;
   --color-led-usb: #f8fafc;
@@ -40,17 +40,39 @@
   --ease-out-strong: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out-strong: cubic-bezier(0.77, 0, 0.175, 1);
   --ease-spring-pop: cubic-bezier(0.34, 1.4, 0.64, 1);
-  --eq-curve-original: #d97706;
+  /* 5 级同心圆角语义令牌（桌面默认；移动形态与窄视口自动切换为连续大圆角） */
+  --studio-radius-sheet: 26px;
+  --studio-radius-card: 22px;
+  --studio-radius-inner: 16px;
+  --studio-radius-control: 12px;
+  --studio-radius-pill: 9999px;
+  --eq-curve-original: #d96b12;
   --eq-curve-equalized: var(--color-accent-cyan);
   --eq-curve-peq: var(--color-studio-muted);
   --eq-curve-target: var(--color-accent-emerald);
   --eq-curve-stash: #7c3aed;
-  --studio-card-border: color-mix(in oklab, var(--color-studio-border) 82%, transparent);
-  --studio-card-border-soft: color-mix(in oklab, var(--color-studio-border-soft) 92%, transparent);
-  --studio-card-shadow:
-    0 1px 0 0 color-mix(in oklab, #ffffff 80%, transparent) inset,
-    0 8px 20px -16px color-mix(in oklab, var(--color-studio-ink) 18%, transparent);
-  --studio-tray-bg: color-mix(in oklab, var(--color-studio-surface) 96%, transparent);
+  --studio-card-border: color-mix(in oklab, var(--color-studio-ink) 6.5%, transparent);
+  --studio-card-border-soft: color-mix(in oklab, var(--color-studio-ink) 5%, transparent);
+  --studio-card-shadow: 0 1px 2px rgba(17, 19, 24, 0.03), 0 8px 24px -16px rgba(17, 19, 24, 0.09);
+  --studio-tray-bg: color-mix(in oklab, #f2f2f7 95%, transparent);
+}
+
+:root[data-form-factor="mobile"] {
+  --studio-radius-sheet: 34px;
+  --studio-radius-card: 26px;
+  --studio-radius-inner: 18px;
+  --studio-radius-control: 14px;
+  --studio-radius-pill: 9999px;
+}
+
+@media (max-width: 767px) {
+  :root:not([data-form-factor="desktop"]) {
+    --studio-radius-sheet: 34px;
+    --studio-radius-card: 26px;
+    --studio-radius-inner: 18px;
+    --studio-radius-control: 14px;
+    --studio-radius-pill: 9999px;
+  }
 }
 
 :root[lang="en-US"] {
@@ -65,91 +87,154 @@
     sans-serif;
 }
 
-/* 暗色系统冷启动零闪烁预对齐（仅在脚本尚未写入 data-theme 前生效） */
+/* 暗色系统冷启动零闪烁预对齐（仅在脚本尚未写入 data-scheme 前生效） */
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme]) {
+  :root:not([data-scheme]) {
     color-scheme: dark;
-    --color-studio-bg: #090c13;
-    --color-studio-surface: #101520;
-    --color-studio-panel: #161d2c;
-    --color-studio-elevated: #202a3e;
-    --color-studio-border: #2e3a54;
-    --color-studio-border-soft: #1d2536;
-    --color-studio-ink: #edf2fb;
-    --color-studio-muted: #b3bed6;
-    --color-studio-subtle: #96a5c2;
-    --color-studio-disabled: #8594b2;
-    --color-studio-on-accent: #090c13;
+    --color-studio-bg: #0e0c14;
+    --color-studio-surface: #231f30;
+    --color-studio-panel: #191622;
+    --color-studio-elevated: #2e293f;
+    --color-studio-border: #3d3652;
+    --color-studio-border-soft: #2a2539;
+    --color-studio-ink: #f7f3fa;
+    --color-studio-muted: #c4bad4;
+    --color-studio-subtle: #a599ba;
+    --color-studio-disabled: #9a8eb0;
+    --color-studio-on-accent: #0e0c14;
 
-    --color-accent-amber: #f0a83a;
-    --color-accent-cyan: #54bbf0;
-    --color-accent-emerald: #34c98e;
-    --color-accent-rose: #ee74a0;
+    --color-accent-amber: #f59e4b;
+    --color-accent-cyan: #67d5f7;
+    --color-accent-emerald: #34d399;
+    --color-accent-rose: #f4729b;
 
-    --eq-curve-original: #f0a83a;
+    --eq-curve-original: #f59e4b;
     --eq-curve-stash: #c084fc;
-    --studio-card-border: color-mix(in oklab, var(--color-studio-border) 76%, transparent);
-    --studio-card-border-soft: color-mix(
-      in oklab,
-      var(--color-studio-border-soft) 88%,
-      transparent
-    );
+    --studio-card-border: color-mix(in oklab, #ffffff 8.5%, transparent);
+    --studio-card-border-soft: color-mix(in oklab, #ffffff 6%, transparent);
     --studio-card-shadow:
-      0 1px 0 0 color-mix(in oklab, #ffffff 4%, transparent) inset,
-      0 10px 24px -18px color-mix(in oklab, #02040a 72%, transparent);
-    --studio-tray-bg: color-mix(in oklab, var(--color-studio-surface) 95%, transparent);
+      inset 0 1px 0 0 rgba(255, 255, 255, 0.06), 0 10px 26px -16px rgba(0, 0, 0, 0.65);
+    --studio-tray-bg: color-mix(in oklab, #14111d 95%, transparent);
   }
 }
 
-:root[data-theme="sakura-sky"] {
+/* ==========================================================================
+ * 正交双维度配色矩阵：Theme Family (`data-theme`) × Appearance Polarity (`data-scheme`)
+ * 3 内置主题家族 × 浅色/深色双版本（6 套独立精调语义色卡，WCAG AA+ 验算）
+ * ========================================================================== */
+
+/* 1a. 樱羽晴空 · 晴空樱白（sakura-sky × light） */
+:root[data-theme="sakura-sky"][data-scheme="light"] {
   color-scheme: light;
-  --color-studio-bg: #f5f7fd;
-  --color-studio-surface: #ffffff;
-  --color-studio-panel: #ecf1fa;
-  --color-studio-elevated: #e0e8f6;
-  --color-studio-border: #cad4e8;
-  --color-studio-border-soft: #dfe6f3;
-  --color-studio-ink: #141b2d;
-  --color-studio-muted: #3f4d6b;
-  --color-studio-subtle: #505e7d;
-  --color-studio-disabled: #505e7d;
+  --color-studio-bg: #f2f2f7;
+  --color-studio-surface: #f5f6fa;
+  --color-studio-panel: #ffffff;
+  --color-studio-elevated: #e5e7ef;
+  --color-studio-border: #d5d9e4;
+  --color-studio-border-soft: #e8ebf2;
+  --color-studio-ink: #111318;
+  --color-studio-muted: #4a5162;
+  --color-studio-subtle: #5c6478;
+  --color-studio-disabled: #5c6478;
   --color-studio-on-accent: #ffffff;
 
-  --color-accent-amber: #b45309;
-  --color-accent-cyan: #0369a1;
+  --color-accent-amber: #c83e14;
+  --color-accent-cyan: #0062d1;
+  --color-accent-emerald: #047252;
+  --color-accent-rose: #d9305e;
+
+  --eq-curve-original: #d96b12;
+  --eq-curve-equalized: var(--color-accent-cyan);
+  --eq-curve-peq: var(--color-studio-muted);
+  --eq-curve-target: var(--color-accent-emerald);
+  --eq-curve-stash: #7c3aed;
+  --studio-card-border: color-mix(in oklab, var(--color-studio-ink) 6.5%, transparent);
+  --studio-card-border-soft: color-mix(in oklab, var(--color-studio-ink) 5%, transparent);
+  --studio-card-shadow: 0 1px 2px rgba(17, 19, 24, 0.03), 0 8px 24px -16px rgba(17, 19, 24, 0.09);
+  --studio-tray-bg: color-mix(in oklab, #f2f2f7 95%, transparent);
+}
+
+/* 1b. 樱羽晴空 · 夜樱星岚（sakura-sky × dark） */
+:root[data-theme="sakura-sky"][data-scheme="dark"] {
+  color-scheme: dark;
+  --color-studio-bg: #0e0c14;
+  --color-studio-surface: #231f30;
+  --color-studio-panel: #191622;
+  --color-studio-elevated: #2e293f;
+  --color-studio-border: #3d3652;
+  --color-studio-border-soft: #2a2539;
+  --color-studio-ink: #f7f3fa;
+  --color-studio-muted: #c4bad4;
+  --color-studio-subtle: #a599ba;
+  --color-studio-disabled: #9a8eb0;
+  --color-studio-on-accent: #0e0c14;
+
+  --color-accent-amber: #f59e4b;
+  --color-accent-cyan: #67d5f7;
+  --color-accent-emerald: #34d399;
+  --color-accent-rose: #f4729b;
+
+  --eq-curve-original: #f59e4b;
+  --eq-curve-equalized: var(--color-accent-cyan);
+  --eq-curve-peq: var(--color-studio-muted);
+  --eq-curve-target: var(--color-accent-emerald);
+  --eq-curve-stash: #d8b4fe;
+  --studio-card-border: color-mix(in oklab, #ffffff 8.5%, transparent);
+  --studio-card-border-soft: color-mix(in oklab, #ffffff 6%, transparent);
+  --studio-card-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.06), 0 10px 26px -16px rgba(4, 2, 10, 0.68);
+  --studio-tray-bg: color-mix(in oklab, #14111d 95%, transparent);
+}
+
+/* 2a. 星月监听 · 晨星监听（starlight-monitor × light） */
+:root[data-theme="starlight-monitor"][data-scheme="light"] {
+  color-scheme: light;
+  --color-studio-bg: #f1f4f9;
+  --color-studio-surface: #eef2f7;
+  --color-studio-panel: #ffffff;
+  --color-studio-elevated: #e2e8f2;
+  --color-studio-border: #cfd8e6;
+  --color-studio-border-soft: #e3e9f2;
+  --color-studio-ink: #0f172a;
+  --color-studio-muted: #475569;
+  --color-studio-subtle: #59677c;
+  --color-studio-disabled: #59677c;
+  --color-studio-on-accent: #ffffff;
+
+  --color-accent-amber: #d97706;
+  --color-accent-cyan: #155eef;
   --color-accent-emerald: #047857;
-  --color-accent-rose: #e11d48;
+  --color-accent-rose: #0284c7;
 
   --eq-curve-original: #d97706;
   --eq-curve-equalized: var(--color-accent-cyan);
   --eq-curve-peq: var(--color-studio-muted);
   --eq-curve-target: var(--color-accent-emerald);
-  --eq-curve-stash: #7c3aed;
-  --studio-card-border: color-mix(in oklab, var(--color-studio-border) 82%, transparent);
-  --studio-card-border-soft: color-mix(in oklab, var(--color-studio-border-soft) 92%, transparent);
-  --studio-card-shadow:
-    0 1px 0 0 color-mix(in oklab, #ffffff 80%, transparent) inset,
-    0 8px 20px -16px color-mix(in oklab, var(--color-studio-ink) 18%, transparent);
-  --studio-tray-bg: color-mix(in oklab, var(--color-studio-surface) 96%, transparent);
+  --eq-curve-stash: #4f46e5;
+  --studio-card-border: color-mix(in oklab, var(--color-studio-ink) 7%, transparent);
+  --studio-card-border-soft: color-mix(in oklab, var(--color-studio-ink) 5%, transparent);
+  --studio-card-shadow: 0 1px 2px rgba(15, 23, 42, 0.03), 0 8px 24px -16px rgba(15, 23, 42, 0.09);
+  --studio-tray-bg: color-mix(in oklab, #f1f4f9 95%, transparent);
 }
 
-:root[data-theme="starlight-monitor"] {
+/* 2b. 星月监听 · 星月暗房（starlight-monitor × dark） */
+:root[data-theme="starlight-monitor"][data-scheme="dark"] {
   color-scheme: dark;
-  --color-studio-bg: #090c13;
-  --color-studio-surface: #101520;
-  --color-studio-panel: #161d2c;
-  --color-studio-elevated: #202a3e;
-  --color-studio-border: #2e3a54;
-  --color-studio-border-soft: #1d2536;
-  --color-studio-ink: #edf2fb;
-  --color-studio-muted: #b3bed6;
-  --color-studio-subtle: #96a5c2;
-  --color-studio-disabled: #8594b2;
-  --color-studio-on-accent: #090c13;
+  --color-studio-bg: #0b0c10;
+  --color-studio-surface: #22252f;
+  --color-studio-panel: #181a21;
+  --color-studio-elevated: #2e3240;
+  --color-studio-border: #363b4b;
+  --color-studio-border-soft: #262a36;
+  --color-studio-ink: #f3f5fa;
+  --color-studio-muted: #b4bcd0;
+  --color-studio-subtle: #96a0b8;
+  --color-studio-disabled: #919bb3;
+  --color-studio-on-accent: #0b0c10;
 
   --color-accent-amber: #f0a83a;
   --color-accent-cyan: #54bbf0;
-  --color-accent-emerald: #34c98e;
+  --color-accent-emerald: #34d399;
   --color-accent-rose: #ee74a0;
 
   --eq-curve-original: #f0a83a;
@@ -157,44 +242,74 @@
   --eq-curve-peq: var(--color-studio-muted);
   --eq-curve-target: var(--color-accent-emerald);
   --eq-curve-stash: #c084fc;
-  --studio-card-border: color-mix(in oklab, var(--color-studio-border) 76%, transparent);
-  --studio-card-border-soft: color-mix(in oklab, var(--color-studio-border-soft) 88%, transparent);
+  --studio-card-border: color-mix(in oklab, #ffffff 8.5%, transparent);
+  --studio-card-border-soft: color-mix(in oklab, #ffffff 6%, transparent);
   --studio-card-shadow:
-    0 1px 0 0 color-mix(in oklab, #ffffff 4%, transparent) inset,
-    0 10px 24px -18px color-mix(in oklab, #02040a 72%, transparent);
-  --studio-tray-bg: color-mix(in oklab, var(--color-studio-surface) 95%, transparent);
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.06), 0 10px 26px -16px rgba(0, 0, 0, 0.65);
+  --studio-tray-bg: color-mix(in oklab, #111318 95%, transparent);
 }
 
-:root[data-theme="vdsf-overdrive"] {
-  color-scheme: dark;
-  --color-studio-bg: #0a0714;
-  --color-studio-surface: #120d22;
-  --color-studio-panel: #19122f;
-  --color-studio-elevated: #241a43;
-  --color-studio-border: #3d2c6f;
-  --color-studio-border-soft: #261b48;
-  --color-studio-ink: #f6f1ff;
-  --color-studio-muted: #c4b5e6;
-  --color-studio-subtle: #a998d1;
-  --color-studio-disabled: #9180bc;
-  --color-studio-on-accent: #0a0714;
+/* 3a. VDSF 超频 · 白昼超频（vdsf-overdrive × light） */
+:root[data-theme="vdsf-overdrive"][data-scheme="light"] {
+  color-scheme: light;
+  --color-studio-bg: #f4f1fb;
+  --color-studio-surface: #ede8f8;
+  --color-studio-panel: #ffffff;
+  --color-studio-elevated: #e2daf4;
+  --color-studio-border: #cfc4ea;
+  --color-studio-border-soft: #e3dcf4;
+  --color-studio-ink: #161029;
+  --color-studio-muted: #4e436b;
+  --color-studio-subtle: #605382;
+  --color-studio-disabled: #605382;
+  --color-studio-on-accent: #ffffff;
 
-  --color-accent-amber: #e879f9;
+  --color-accent-amber: #9333ea;
+  --color-accent-cyan: #0891b2;
+  --color-accent-emerald: #047857;
+  --color-accent-rose: #e11d48;
+
+  --eq-curve-original: #ea580c;
+  --eq-curve-equalized: var(--color-accent-cyan);
+  --eq-curve-peq: var(--color-studio-muted);
+  --eq-curve-target: var(--color-accent-emerald);
+  --eq-curve-stash: var(--color-accent-amber);
+  --studio-card-border: color-mix(in oklab, var(--color-studio-ink) 7%, transparent);
+  --studio-card-border-soft: color-mix(in oklab, var(--color-studio-ink) 5%, transparent);
+  --studio-card-shadow: 0 1px 2px rgba(22, 16, 41, 0.03), 0 8px 24px -16px rgba(147, 51, 234, 0.14);
+  --studio-tray-bg: color-mix(in oklab, #f4f1fb 95%, transparent);
+}
+
+/* 3b. VDSF 超频 · 暗夜超频（vdsf-overdrive × dark） */
+:root[data-theme="vdsf-overdrive"][data-scheme="dark"] {
+  color-scheme: dark;
+  --color-studio-bg: #0c081a;
+  --color-studio-surface: #231b3d;
+  --color-studio-panel: #17122b;
+  --color-studio-elevated: #2f2552;
+  --color-studio-border: #433573;
+  --color-studio-border-soft: #2c224d;
+  --color-studio-ink: #f7f3ff;
+  --color-studio-muted: #c8baeb;
+  --color-studio-subtle: #ab9bd6;
+  --color-studio-disabled: #9a8ac8;
+  --color-studio-on-accent: #0c081a;
+
+  --color-accent-amber: #fbbf24;
   --color-accent-cyan: #22d3ee;
   --color-accent-emerald: #34d399;
-  --color-accent-rose: #fb7185;
+  --color-accent-rose: #e879f9;
 
   --eq-curve-original: #fb923c;
   --eq-curve-equalized: var(--color-accent-cyan);
   --eq-curve-peq: var(--color-studio-muted);
   --eq-curve-target: var(--color-accent-emerald);
-  --eq-curve-stash: var(--color-accent-amber);
-  --studio-card-border: color-mix(in oklab, var(--color-studio-border) 74%, transparent);
-  --studio-card-border-soft: color-mix(in oklab, var(--color-studio-border-soft) 88%, transparent);
+  --eq-curve-stash: var(--color-accent-rose);
+  --studio-card-border: color-mix(in oklab, #ffffff 9%, transparent);
+  --studio-card-border-soft: color-mix(in oklab, #ffffff 6%, transparent);
   --studio-card-shadow:
-    0 1px 0 0 color-mix(in oklab, #ffffff 5%, transparent) inset,
-    0 12px 26px -18px color-mix(in oklab, #03010a 76%, transparent);
-  --studio-tray-bg: color-mix(in oklab, var(--color-studio-surface) 95%, transparent);
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.06), 0 12px 28px -16px rgba(3, 1, 10, 0.72);
+  --studio-tray-bg: color-mix(in oklab, #0f0b1d 95%, transparent);
 }
 
 @layer base {
@@ -278,8 +393,7 @@
   box-shadow: inset 0 1px 0 0 color-mix(in oklab, #ffffff 78%, transparent);
 }
 
-:root[data-theme="starlight-monitor"] .studio-tray-surface,
-:root[data-theme="vdsf-overdrive"] .studio-tray-surface {
+:root[data-scheme="dark"] .studio-tray-surface {
   box-shadow: inset 0 1px 0 0 color-mix(in oklab, #ffffff 10%, transparent);
 }
 
@@ -434,8 +548,17 @@
 
 @keyframes studio-view-in {
   from {
-    opacity: 0.88;
-    transform: translate3d(0, 4px, 0);
+    opacity: 0.92;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes mobile-tab-in {
+  from {
+    opacity: 0.9;
+    transform: translate3d(0, 3px, 0);
   }
   to {
     opacity: 1;
@@ -452,8 +575,13 @@
   animation: studio-modal-in 220ms var(--ease-out-strong) both;
 }
 
-.studio-view-enter {
-  animation: studio-view-in 150ms var(--ease-out-strong) both;
+.studio-view-enter,
+.studio-view-panel-active {
+  animation: studio-view-in 90ms var(--ease-out-strong) both;
+}
+
+.mobile-tab-enter {
+  animation: mobile-tab-in 130ms var(--ease-out-strong) both;
 }
 
 /* iOS 26 / macOS 26 液态果冻开关（挂于全局以稳定匹配 bits-ui Switch.Root / Switch.Thumb） */
@@ -462,6 +590,14 @@
   transition-duration: 180ms;
   transition-timing-function: var(--ease-out-strong);
   box-shadow: inset 0 1px 2px color-mix(in oklab, #02040a 24%, transparent);
+}
+
+/* 亮色外观未选中轨道采用纯净冷灰且去除硬描边，对齐 iOS 26/27 开关观感 */
+:root[data-scheme="light"] .studio-jelly-switch[data-state="unchecked"]:not(:disabled),
+:root:not([data-scheme]) .studio-jelly-switch[data-state="unchecked"]:not(:disabled) {
+  border-color: transparent;
+  background-color: color-mix(in oklab, #787880 24%, var(--color-studio-panel));
+  box-shadow: inset 0 1px 2px color-mix(in oklab, #02040a 10%, transparent);
 }
 
 .studio-jelly-switch[data-state="checked"]:not(:disabled) {
@@ -498,19 +634,21 @@
   transform: translate3d(16px, 0, 0) scaleX(1.22) scaleY(0.92);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .studio-jelly-switch,
-  .studio-jelly-switch .studio-jelly-thumb {
-    transition-duration: 0.01ms;
-  }
+:root[data-motion-style="minimal"] .studio-jelly-switch,
+:root[data-motion-style="minimal"] .studio-jelly-switch .studio-jelly-thumb {
+  transition-duration: 0.01ms;
+}
 
-  .studio-jelly-switch[data-jelly="1"]:not(:disabled) .studio-jelly-thumb {
-    transform: translate3d(0, 0, 0) scale(1);
-  }
+:root[data-motion-style="minimal"]
+  .studio-jelly-switch[data-jelly="1"]:not(:disabled)
+  .studio-jelly-thumb {
+  transform: translate3d(0, 0, 0) scale(1);
+}
 
-  .studio-jelly-switch[data-jelly="1"]:not(:disabled) .studio-jelly-thumb[data-state="checked"] {
-    transform: translate3d(16px, 0, 0) scale(1);
-  }
+:root[data-motion-style="minimal"]
+  .studio-jelly-switch[data-jelly="1"]:not(:disabled)
+  .studio-jelly-thumb[data-state="checked"] {
+  transform: translate3d(16px, 0, 0) scale(1);
 }
 
 /* 统一键盘焦点环与语义禁用态原语 */
@@ -564,23 +702,23 @@
 
 .studio-liquid-card[data-selected="true"][data-accent="amber"] {
   box-shadow:
-    inset 0 1px 0 0 color-mix(in oklab, #ffffff 28%, var(--color-accent-amber)),
-    0 0 0 1px color-mix(in oklab, var(--color-accent-amber) 34%, transparent),
-    0 8px 18px -14px color-mix(in oklab, var(--color-accent-amber) 55%, transparent);
+    inset 0 1px 0 0 color-mix(in oklab, #ffffff 34%, var(--color-accent-amber)),
+    0 0 0 1.5px color-mix(in oklab, var(--color-accent-amber) 56%, transparent),
+    0 10px 24px -14px color-mix(in oklab, var(--color-accent-amber) 38%, transparent);
 }
 
 .studio-liquid-card[data-selected="true"][data-accent="cyan"] {
   box-shadow:
-    inset 0 1px 0 0 color-mix(in oklab, #ffffff 28%, var(--color-accent-cyan)),
-    0 0 0 1px color-mix(in oklab, var(--color-accent-cyan) 34%, transparent),
-    0 8px 18px -14px color-mix(in oklab, var(--color-accent-cyan) 55%, transparent);
+    inset 0 1px 0 0 color-mix(in oklab, #ffffff 34%, var(--color-accent-cyan)),
+    0 0 0 1.5px color-mix(in oklab, var(--color-accent-cyan) 56%, transparent),
+    0 10px 24px -14px color-mix(in oklab, var(--color-accent-cyan) 38%, transparent);
 }
 
 .studio-liquid-card[data-selected="true"][data-accent="emerald"] {
   box-shadow:
-    inset 0 1px 0 0 color-mix(in oklab, #ffffff 28%, var(--color-accent-emerald)),
-    0 0 0 1px color-mix(in oklab, var(--color-accent-emerald) 34%, transparent),
-    0 8px 18px -14px color-mix(in oklab, var(--color-accent-emerald) 55%, transparent);
+    inset 0 1px 0 0 color-mix(in oklab, #ffffff 34%, var(--color-accent-emerald)),
+    0 0 0 1.5px color-mix(in oklab, var(--color-accent-emerald) 56%, transparent),
+    0 10px 24px -14px color-mix(in oklab, var(--color-accent-emerald) 38%, transparent);
 }
 
 @keyframes studio-check-pop {
@@ -598,23 +736,24 @@
   animation: studio-check-pop 220ms var(--ease-spring-pop);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms;
-    animation-iteration-count: 1;
-    transition-duration: 0.01ms;
-    scroll-behavior: auto;
-  }
+/* 仅在用户显式选择精简瞬切（data-motion-style="minimal"）时收起全局 CSS 过渡与动效 */
+:root[data-motion-style="minimal"] *,
+:root[data-motion-style="minimal"] *::before,
+:root[data-motion-style="minimal"] *::after {
+  animation-duration: 0.01ms;
+  animation-iteration-count: 1;
+  transition-duration: 0.01ms;
+  scroll-behavior: auto;
+}
 
-  .vdsf-overdrive-ribbon,
-  .studio-view-enter,
-  .studio-modal-panel,
-  .studio-modal-overlay,
-  .studio-check-pop {
-    animation: none;
-  }
+:root[data-motion-style="minimal"] .vdsf-overdrive-ribbon,
+:root[data-motion-style="minimal"] .studio-view-enter,
+:root[data-motion-style="minimal"] .studio-view-panel-active,
+:root[data-motion-style="minimal"] .mobile-tab-enter,
+:root[data-motion-style="minimal"] .studio-modal-panel,
+:root[data-motion-style="minimal"] .studio-modal-overlay,
+:root[data-motion-style="minimal"] .studio-check-pop {
+  animation: none;
 }
 
 ::-webkit-scrollbar {
@@ -667,20 +806,20 @@ input[type="range"].studio-fader::-moz-range-track {
 input[type="range"].studio-fader::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 17px;
-  height: 17px;
-  margin-top: -5.5px;
+  width: 18px;
+  height: 18px;
+  margin-top: -6px;
   border-radius: 9999px;
   background: radial-gradient(
     circle at 34% 28%,
-    color-mix(in oklab, #ffffff 82%, var(--color-studio-surface)) 0%,
+    color-mix(in oklab, #ffffff 88%, var(--color-studio-surface)) 0%,
     var(--color-studio-surface) 58%,
     color-mix(in oklab, var(--slider-accent) 18%, var(--color-studio-surface)) 100%
   );
   border: 2px solid var(--slider-accent);
   cursor: pointer;
   box-shadow:
-    inset 0 1px 1px 0 color-mix(in oklab, #ffffff 68%, transparent),
+    inset 0 1px 1.5px 0 color-mix(in oklab, #ffffff 74%, transparent),
     0 2px 6px -2px color-mix(in oklab, #02040a 52%, transparent),
     0 0 0 3px color-mix(in oklab, var(--slider-accent) 22%, transparent);
   transition:
@@ -702,9 +841,9 @@ input[type="range"].studio-fader:disabled::-webkit-slider-thumb {
 
 @media (hover: hover) and (pointer: fine) {
   input[type="range"].studio-fader:not(:disabled)::-webkit-slider-thumb:hover {
-    transform: scale(1.15);
+    transform: scale(1.16);
     box-shadow:
-      inset 0 1.5px 1.5px 0 color-mix(in oklab, #ffffff 82%, transparent),
+      inset 0 1.5px 1.5px 0 color-mix(in oklab, #ffffff 86%, transparent),
       0 4px 10px -2px color-mix(in oklab, #02040a 56%, transparent),
       0 0 0 5px color-mix(in oklab, var(--slider-accent) 34%, transparent);
   }
@@ -712,27 +851,27 @@ input[type="range"].studio-fader:disabled::-webkit-slider-thumb {
 
 [data-ui-primitive="studio-slider"][data-dragging="true"]
   input[type="range"].studio-fader:not(:disabled)::-webkit-slider-thumb {
-  transform: scale(1.15);
+  transform: scale(1.16);
   box-shadow:
-    inset 0 1.5px 2px 0 color-mix(in oklab, #ffffff 90%, transparent),
+    inset 0 1.5px 2px 0 color-mix(in oklab, #ffffff 92%, transparent),
     0 5px 14px -3px color-mix(in oklab, #02040a 62%, transparent),
     0 0 0 6px color-mix(in oklab, var(--slider-accent) 42%, transparent);
 }
 
 input[type="range"].studio-fader::-moz-range-thumb {
-  width: 17px;
-  height: 17px;
+  width: 18px;
+  height: 18px;
   border-radius: 9999px;
   background: radial-gradient(
     circle at 34% 28%,
-    color-mix(in oklab, #ffffff 82%, var(--color-studio-surface)) 0%,
+    color-mix(in oklab, #ffffff 88%, var(--color-studio-surface)) 0%,
     var(--color-studio-surface) 58%,
     color-mix(in oklab, var(--slider-accent) 18%, var(--color-studio-surface)) 100%
   );
   border: 2px solid var(--slider-accent);
   cursor: pointer;
   box-shadow:
-    inset 0 1px 1px 0 color-mix(in oklab, #ffffff 68%, transparent),
+    inset 0 1px 1.5px 0 color-mix(in oklab, #ffffff 74%, transparent),
     0 0 0 3px color-mix(in oklab, var(--slider-accent) 22%, transparent);
   transition:
     transform 140ms var(--ease-out-strong),
@@ -747,10 +886,23 @@ input[type="range"].studio-fader:disabled::-moz-range-thumb {
 
 [data-ui-primitive="studio-slider"][data-dragging="true"]
   input[type="range"].studio-fader:not(:disabled)::-moz-range-thumb {
-  transform: scale(1.15);
+  transform: scale(1.16);
   box-shadow:
-    inset 0 1.5px 2px 0 color-mix(in oklab, #ffffff 90%, transparent),
+    inset 0 1.5px 2px 0 color-mix(in oklab, #ffffff 92%, transparent),
     0 0 0 6px color-mix(in oklab, var(--slider-accent) 42%, transparent);
+}
+
+@media (pointer: coarse) {
+  input[type="range"].studio-fader::-webkit-slider-thumb {
+    width: 22px;
+    height: 22px;
+    margin-top: -8px;
+  }
+
+  input[type="range"].studio-fader::-moz-range-thumb {
+    width: 22px;
+    height: 22px;
+  }
 }
 
 /* ==========================================================================
@@ -882,19 +1034,24 @@ input[type="range"].eq-v-fader-input::-moz-range-thumb {
     transform 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .eq-pop-active,
-  .eq-dirty-dot {
-    animation: none;
-  }
+/* 社区预设卡片离屏布局/绘制跳过：确保切回调音与社区时屏外卡片零布局与零光栅化开销 */
+[data-testid="community-preset-card"] {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 310px;
+  contain: layout style paint;
+}
 
-  .eq-strip-scroll {
-    scroll-behavior: auto;
-  }
+:root[data-motion-style="minimal"] .eq-pop-active,
+:root[data-motion-style="minimal"] .eq-dirty-dot {
+  animation: none;
+}
 
-  .eq-fader-cap,
-  .eq-chart-node,
-  .eq-target-drawer {
-    transition: none;
-  }
+:root[data-motion-style="minimal"] .eq-strip-scroll {
+  scroll-behavior: auto;
+}
+
+:root[data-motion-style="minimal"] .eq-fader-cap,
+:root[data-motion-style="minimal"] .eq-chart-node,
+:root[data-motion-style="minimal"] .eq-target-drawer {
+  transition: none;
 }

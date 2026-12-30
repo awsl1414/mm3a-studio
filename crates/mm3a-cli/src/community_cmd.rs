@@ -219,7 +219,7 @@ pub fn cmd_list(
         page_size,
         keyword: query,
         model: Some("MM3A".to_owned()),
-        tag_id: None,
+        ..PeqListQuery::default()
     };
     let resp = run_async(client.list_peq_configs(&list_query))??;
     let count = resp.list.len();

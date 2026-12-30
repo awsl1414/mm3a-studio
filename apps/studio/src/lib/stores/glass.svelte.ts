@@ -21,7 +21,7 @@ export const GLASS_INTENSITIES: readonly GlassIntensity[] = ['subtle', 'balanced
 
 export const DEFAULT_GLASS_MODE: GlassSurfaceMode = 'liquid';
 export const DEFAULT_GLASS_INTENSITY: GlassIntensity = 'balanced';
-export const DEFAULT_POPOVER_CORNER_RADIUS_PX = 20;
+export const DEFAULT_POPOVER_CORNER_RADIUS_PX = 26;
 const THEME_SYNC_DEBOUNCE_MS = 40;
 
 export const DEFAULT_WEB_GLASS_CAPABILITIES: Readonly<LiquidGlassCapabilitiesDto> = {
@@ -68,10 +68,11 @@ function inferDocumentThemeContext(): GlassThemeContext {
   }
   const root = document.documentElement;
   const isDark =
-    root.dataset.theme === 'starlight-monitor' ||
-    root.dataset.theme === 'vdsf-overdrive' ||
-    root.style.colorScheme === 'dark' ||
-    root.classList.contains('dark');
+    root.dataset.scheme === 'dark'
+      ? true
+      : root.dataset.scheme === 'light'
+        ? false
+        : root.style.colorScheme === 'dark' || root.classList.contains('dark');
   const rawBg = root.style.getPropertyValue('--color-studio-bg').trim();
   return {
     colorScheme: isDark ? 'dark' : 'light',
@@ -183,7 +184,7 @@ export class GlassStore {
     });
     this.themeObserver.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ['data-theme', 'class', 'style'],
+      attributeFilter: ['data-theme', 'data-scheme', 'class', 'style'],
     });
   }
 

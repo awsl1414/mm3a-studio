@@ -439,10 +439,58 @@ mod tests {
                 op: 0x02
             })
         ));
+        assert!(matches!(
+            gaia::decode_f23_set_input_source_response(&[0x00, 0x1D, 0x2F, 0x82, 0x07]),
+            Err(ProtocolError::GaiaOperationInProgress {
+                feature: 0x2E,
+                op: 0x02
+            })
+        ));
+        assert!(matches!(
+            gaia::decode_f23_set_input_source_response(&[0x00, 0x1D, 0x2F, 0x82, 0x05]),
+            Err(ProtocolError::GaiaDeviceError {
+                feature: 0x2E,
+                op: 0x02,
+                code: 0x05
+            })
+        ));
+        // F23 GET 必须携带 1 字节合法输入源载荷，拒绝空载荷或 SET 操作码。
         assert_eq!(
             gaia::decode_f23_input_source_response(&[0x00, 0x1D, 0x2F, 0x01, 0x03]).unwrap(),
             InputSource::Optical
         );
+        assert!(matches!(
+            gaia::decode_f23_input_source_response(&[0x00, 0x1D, 0x2F, 0x01]),
+            Err(ProtocolError::InvalidGaiaPdu { .. })
+        ));
+        assert!(matches!(
+            gaia::decode_f23_input_source_response(&[0x00, 0x1D, 0x2F, 0x02, 0x03]),
+            Err(ProtocolError::InvalidGaiaPdu { .. })
+        ));
+        // F23 SET 接受实机 4 字节空载荷 ACK 与可选 1 字节回显，仍严格拒绝非法源值与多字节畸形载荷。
+        assert_eq!(
+            gaia::decode_f23_set_input_source_response(&[0x00, 0x1D, 0x2F, 0x02]).unwrap(),
+            None
+        );
+        assert_eq!(
+            gaia::decode_f23_set_input_source_response(&[0x00, 0x1D, 0x2F, 0x02, 0x02]).unwrap(),
+            Some(InputSource::Aux)
+        );
+        assert!(matches!(
+            gaia::decode_f23_set_input_source_response(&[0x00, 0x1D, 0x2F, 0x02, 0x05]),
+            Err(ProtocolError::InvalidEnumValue {
+                kind: "InputSource",
+                value: 0x05
+            })
+        ));
+        assert!(matches!(
+            gaia::decode_f23_set_input_source_response(&[0x00, 0x1D, 0x2F, 0x02, 0x02, 0x00]),
+            Err(ProtocolError::InvalidGaiaPdu { .. })
+        ));
+        assert!(matches!(
+            gaia::decode_f23_set_input_source_response(&[0x00, 0x1D, 0x2F, 0x01, 0x02]),
+            Err(ProtocolError::InvalidGaiaPdu { .. })
+        ));
 
         // F31 op 0x01..0x09 响应解码
         assert_eq!(

@@ -204,7 +204,124 @@ pub fn request_permission(app: &AppHandle) -> Result<NotificationPermissionDto, 
         .map_err(|err| CommandError::internal(format!("请求系统通知权限失败：{err}")))
 }
 
-/// 统一单通道系统通知派发入口（供 Tauri Command 与 Rust 后台事件共用）。
+/// 异步查询当前操作系统的原生通知权限状态（`spawn_blocking` 卸载，避免阻塞主线程）。
+pub async fn permission_state_async(app: AppHandle) -> NotificationPermissionDto {
+    tokio::task::spawn_blocking(move || permission_state(&app))
+        .await
+        .unwrap_or(NotificationPermissionDto::Unsupported)
+}
+
+/// 异步请求操作系统原生通知权限（`spawn_blocking` 卸载跨平台弹窗/IPC 阻塞）。
+pub async fn request_permission_async(
+    app: AppHandle,
+) -> Result<NotificationPermissionDto, CommandError> {
+    tokio::task::spawn_blocking(move || request_permission(&app))
+        .await
+        .map_err(|err| CommandError::internal(format!("异步请求系统通知权限任务异常：{err}")))?
+}
+
+/// 异步统一单通道系统通知派发入口（`spawn_blocking` 卸载系统通知发送，锁外异步持久化问候去重键）。
+pub async fn dispatch_async(
+    app: &AppHandle,
+    state: &StudioState,
+    req: &SendSystemNotificationRequest,
+) -> NotificationDispatchResultDto {
+    let app_for_perm = app.clone();
+    let permission = permission_state_async(app_for_perm).await;
+    let prefs = state.notification_preferences();
+    let now = Instant::now();
+
+    let Some(runtime) = app.try_state::<NotificationRuntimeState>() else {
+        return NotificationDispatchResultDto {
+            sent: false,
+            permission: NotificationPermissionDto::Unsupported,
+            skip_reason: Some(NotificationSkipReasonDto::Unsupported),
+            error_message: Some("Notification runtime state is not initialized".to_owned()),
+        };
+    };
+
+    if let Err(skip_reason) = evaluate_dispatch_gate(&prefs, &runtime, req, permission, now) {
+        return NotificationDispatchResultDto {
+            sent: false,
+            permission,
+            skip_reason: Some(skip_reason),
+            error_message: None,
+        };
+    }
+
+    let title = req.title.trim().to_owned();
+    let body = req.body.trim().to_owned();
+    if title.is_empty() || body.is_empty() {
+        return NotificationDispatchResultDto {
+            sent: false,
+            permission,
+            skip_reason: Some(NotificationSkipReasonDto::PluginError),
+            error_message: Some("Notification title and body must not be empty".to_owned()),
+        };
+    }
+
+    let app_for_show = app.clone();
+    let show_res = tokio::task::spawn_blocking(move || {
+        app_for_show
+            .notification()
+            .builder()
+            .title(&title)
+            .body(&body)
+            .show()
+            .map_err(|err| err.to_string())
+    })
+    .await;
+
+    match show_res {
+        Ok(Ok(())) => {
+            if let Some(cooldown_ms) = req.cooldown_ms
+                && cooldown_ms > 0
+            {
+                let cooldown_key = req
+                    .dedupe_key
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| req.category.key());
+                runtime.record_cooldown(cooldown_key, now);
+            }
+
+            if req.category == NotificationCategoryDto::CareGreetings
+                && let Some(key) = req
+                    .dedupe_key
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                && let Ok(Some((snap, updated_prefs))) =
+                    state.record_greeting_notice_key_async(key).await
+            {
+                broadcast_snapshot(app, &snap);
+                broadcast_preferences(app, &updated_prefs);
+            }
+
+            NotificationDispatchResultDto {
+                sent: true,
+                permission,
+                skip_reason: None,
+                error_message: None,
+            }
+        }
+        Ok(Err(err)) => NotificationDispatchResultDto {
+            sent: false,
+            permission,
+            skip_reason: Some(NotificationSkipReasonDto::PluginError),
+            error_message: Some(err),
+        },
+        Err(err) => NotificationDispatchResultDto {
+            sent: false,
+            permission,
+            skip_reason: Some(NotificationSkipReasonDto::PluginError),
+            error_message: Some(err.to_string()),
+        },
+    }
+}
+
+/// 统一单通道系统通知派发入口（供同步后台边沿事件回调共用）。
 pub fn dispatch(
     app: &AppHandle,
     state: &StudioState,
@@ -334,11 +451,11 @@ pub fn notify_device_connection_changed(
     let (title, body) = match (state.locale(), connected) {
         (StudioLocale::ZhCn, true) => (
             "MM3A 已连接".to_owned(),
-            format!("已连接到 {name}，可随时调节音量与声学配置"),
+            format!("已连接 {name}，音量与调音控制就绪"),
         ),
         (StudioLocale::ZhCn, false) => (
-            "MM3A 已断开连接".to_owned(),
-            format!("与 {name} 的连接已断开，重新接入后将自动恢复"),
+            "MM3A 已断开".to_owned(),
+            format!("与 {name} 断开连接，重新接入后自动恢复"),
         ),
         (StudioLocale::EnUs, true) => (
             "MM3A Connected".to_owned(),
@@ -371,22 +488,21 @@ pub fn notify_ota_phase_changed(
         "completed" => match locale {
             StudioLocale::ZhCn => (
                 "固件升级已完成".to_owned(),
-                "MM3A 无线固件升级已完成，设备将自动恢复正常使用".to_owned(),
+                "MM3A 无线固件升级完成，音箱将自动恢复使用".to_owned(),
             ),
             StudioLocale::EnUs => (
                 "Firmware Update Complete".to_owned(),
-                "MM3A wireless firmware update finished and the speaker is ready to use".to_owned(),
+                "MM3A wireless update finished and the speaker is ready".to_owned(),
             ),
         },
         "failed" => match locale {
             StudioLocale::ZhCn => (
                 "固件升级未完成".to_owned(),
-                "无线固件升级已中断，请保持供电稳定并在固件与升级页面查看详情".to_owned(),
+                "无线升级已中断，请保持供电并在固件升级页查看详情".to_owned(),
             ),
             StudioLocale::EnUs => (
                 "Firmware Update Incomplete".to_owned(),
-                "The wireless firmware update stopped early. Keep power steady and review Firmware status"
-                    .to_owned(),
+                "Wireless update stopped early; keep power steady and check Firmware".to_owned(),
             ),
         },
         "post_commit_hold" => {

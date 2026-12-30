@@ -1,15 +1,17 @@
 <script lang="ts">
-import { Check, Moon, Palette, Sun, X } from '@lucide/svelte';
+import { Check, Moon, Sparkles, Sun } from '@lucide/svelte';
 import { onDestroy } from 'svelte';
 import {
   BUILTIN_THEME_PALETTES,
   CUSTOM_THEME_TOKEN_KEYS,
   DEFAULT_THEME_ID,
+  deriveComplementaryPalette,
 } from '../lib/constants';
 import { i18nStore, themeStore } from '../lib/stores';
 import {
   type CustomThemeDefinition,
   type CustomThemeTokens,
+  type CustomThemeVariants,
   isCustomThemeTokens,
   isValidHexColor,
   type StudioThemeId,
@@ -17,7 +19,7 @@ import {
 } from '../lib/types';
 import { LiquidGlassSegment } from './ui';
 
-const BASE_SCHEME_ITEMS: ReadonlyArray<{ id: ThemeBaseScheme }> = [{ id: 'dark' }, { id: 'light' }];
+const VARIANT_ITEMS: ReadonlyArray<{ id: ThemeBaseScheme }> = [{ id: 'light' }, { id: 'dark' }];
 
 interface Props {
   editingTheme: CustomThemeDefinition | null;
@@ -28,8 +30,11 @@ interface Props {
 let { editingTheme, onSaved, onCancel }: Props = $props();
 
 let name = $state('');
-let baseScheme = $state<ThemeBaseScheme>('light');
-let tokens = $state<CustomThemeTokens>({ ...BUILTIN_THEME_PALETTES[DEFAULT_THEME_ID].tokens });
+let editingScheme = $state<ThemeBaseScheme>('light');
+let variants = $state<CustomThemeVariants>({
+  light: { ...BUILTIN_THEME_PALETTES[DEFAULT_THEME_ID].light },
+  dark: { ...BUILTIN_THEME_PALETTES[DEFAULT_THEME_ID].dark },
+});
 let validationError = $state<string | null>(null);
 let initializedForId = $state<string | null | undefined>(undefined);
 
@@ -37,24 +42,38 @@ $effect(() => {
   const targetKey = editingTheme?.id ?? null;
   if (initializedForId === targetKey) return;
   initializedForId = targetKey;
+  editingScheme = themeStore.resolvedScheme;
   if (editingTheme) {
     name = editingTheme.name;
-    baseScheme = editingTheme.baseScheme;
-    tokens = { ...editingTheme.tokens };
+    variants = {
+      light: { ...editingTheme.variants.light },
+      dark: { ...editingTheme.variants.dark },
+    };
   } else {
-    const active = themeStore.getActivePalette();
+    const activeCustom = themeStore.activeCustomTheme;
     name = '';
-    baseScheme = active.baseScheme;
-    tokens = { ...active.tokens };
+    if (activeCustom) {
+      variants = {
+        light: { ...activeCustom.variants.light },
+        dark: { ...activeCustom.variants.dark },
+      };
+    } else {
+      const builtin = BUILTIN_THEME_PALETTES[themeStore.theme];
+      variants = {
+        light: { ...builtin.light },
+        dark: { ...builtin.dark },
+      };
+    }
   }
   validationError = null;
 });
 
 let m = $derived(i18nStore.m);
 let editorCopy = $derived(m.settings.themes.editor);
+let activeTokens = $derived(variants[editingScheme]);
 let tokenEntries = $derived(
   CUSTOM_THEME_TOKEN_KEYS.map((key) => {
-    const value = tokens[key];
+    const value = activeTokens[key];
     return {
       key,
       label: editorCopy.tokenNames[key],
@@ -65,8 +84,9 @@ let tokenEntries = $derived(
 );
 
 function syncLivePreview(): void {
-  if (isCustomThemeTokens(tokens)) {
-    themeStore.previewCustomTheme(baseScheme, tokens);
+  const current = variants[editingScheme];
+  if (isCustomThemeTokens(current)) {
+    themeStore.previewCustomTheme(editingScheme, current);
   }
 }
 
@@ -80,15 +100,31 @@ onDestroy(() => {
 
 function cloneBuiltin(id: StudioThemeId): void {
   const palette = BUILTIN_THEME_PALETTES[id];
-  baseScheme = palette.baseScheme;
-  tokens = { ...palette.tokens };
+  variants = {
+    light: { ...palette.light },
+    dark: { ...palette.dark },
+  };
+  validationError = null;
+}
+
+function deriveOppositeVariant(): void {
+  const sourceScheme: ThemeBaseScheme = editingScheme === 'light' ? 'dark' : 'light';
+  const source = variants[sourceScheme];
+  if (!isCustomThemeTokens(source)) return;
+  variants = {
+    ...variants,
+    [editingScheme]: deriveComplementaryPalette(source, editingScheme),
+  };
   validationError = null;
 }
 
 function setTokenValue(key: keyof CustomThemeTokens, value: string): void {
-  tokens = {
-    ...tokens,
-    [key]: value,
+  variants = {
+    ...variants,
+    [editingScheme]: {
+      ...variants[editingScheme],
+      [key]: value,
+    },
   };
   validationError = null;
 }
@@ -119,13 +155,11 @@ function handleSave(): void {
     ? themeStore.updateCustomTheme({
         id: editingTheme.id,
         name,
-        baseScheme,
-        tokens,
+        variants,
       })
     : themeStore.createCustomTheme({
         name,
-        baseScheme,
-        tokens,
+        variants,
       });
 
   if (!result.ok) {
@@ -142,27 +176,7 @@ function handleCancel(): void {
 }
 </script>
 
-<div class="space-y-4 rounded-2xl border border-accent-cyan/45 bg-studio-bg/90 p-4">
-  <div class="flex flex-wrap items-center justify-between gap-2 border-b border-studio-border-soft pb-3">
-    <div class="flex items-center gap-2">
-      <Palette class="h-4 w-4 text-accent-cyan" />
-      <h4 class="text-sm font-semibold text-studio-ink">
-        {editingTheme ? editorCopy.editTitle : editorCopy.createTitle}
-      </h4>
-      <span class="rounded-md border border-accent-cyan/40 bg-accent-cyan/12 px-2 py-0.5 text-[10px] font-medium text-accent-cyan">
-        {editorCopy.livePreviewBadge}
-      </span>
-    </div>
-
-    <button
-      type="button"
-      onclick={handleCancel}
-      aria-label={editorCopy.cancelButton}
-      class="rounded-lg p-1 text-studio-subtle transition-colors hover:bg-studio-panel hover:text-studio-ink"
-    >
-      <X class="h-4 w-4" />
-    </button>
-  </div>
+<div class="max-h-[65vh] space-y-4 overflow-x-hidden overflow-y-auto pr-1">
 
   <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
     <div>
@@ -176,35 +190,35 @@ function handleCancel(): void {
         bind:value={name}
         oninput={() => (validationError = null)}
         placeholder={editorCopy.namePlaceholder}
-        class="w-full rounded-xl border border-studio-border bg-studio-surface px-3 py-2 text-xs text-studio-ink placeholder:text-studio-subtle"
+        class="w-full rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border)] bg-studio-surface px-3 py-2 text-xs text-studio-ink placeholder:text-studio-subtle"
       />
     </div>
 
     <div>
       <span class="mb-1 block text-xs font-medium text-studio-muted">
-        {editorCopy.baseSchemeLabel}
+        {editorCopy.variantLabel}
       </span>
       <LiquidGlassSegment
-        items={BASE_SCHEME_ITEMS}
-        value={baseScheme}
+        items={VARIANT_ITEMS}
+        value={editingScheme}
         role="radiogroup"
-        ariaLabel={editorCopy.baseSchemeLabel}
-        slotName="custom-theme-base-scheme"
-        accent={baseScheme === 'light' ? 'amber' : 'cyan'}
-        trackClass="gap-1.5 p-1"
-        itemClass="flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
-        onChange={(next) => (baseScheme = next)}
+        ariaLabel={editorCopy.variantLabel}
+        slotName="custom-theme-variant-scheme"
+        accent={editingScheme === 'light' ? 'amber' : 'cyan'}
+        trackClass="gap-1.5 rounded-full p-1 [--lg-seg-track-radius:9999px] [--lg-seg-thumb-radius:9999px]"
+        itemClass="flex items-center justify-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium"
+        onChange={(next) => (editingScheme = next)}
       >
         {#snippet item({ item: entry, active })}
-          {#if entry.id === 'dark'}
-            <Moon class={`h-3.5 w-3.5 ${active ? 'text-accent-cyan' : 'text-studio-muted'}`} />
-            <span class={active ? 'text-accent-cyan' : 'text-studio-muted'}>
-              {m.settings.themes.darkSchemeLabel}
-            </span>
-          {:else}
+          {#if entry.id === 'light'}
             <Sun class={`h-3.5 w-3.5 ${active ? 'text-accent-amber' : 'text-studio-muted'}`} />
             <span class={active ? 'text-accent-amber' : 'text-studio-muted'}>
-              {m.settings.themes.lightSchemeLabel}
+              {editorCopy.lightVariantLabel}
+            </span>
+          {:else}
+            <Moon class={`h-3.5 w-3.5 ${active ? 'text-accent-cyan' : 'text-studio-muted'}`} />
+            <span class={active ? 'text-accent-cyan' : 'text-studio-muted'}>
+              {editorCopy.darkVariantLabel}
             </span>
           {/if}
         {/snippet}
@@ -212,41 +226,57 @@ function handleCancel(): void {
     </div>
   </div>
 
-  <div class="flex flex-wrap items-center gap-2">
-    <span class="text-[11px] text-studio-muted">{editorCopy.cloneFromLabel}:</span>
-    <button
-      type="button"
-      onclick={() => cloneBuiltin('starlight-monitor')}
-      class="rounded-lg border border-studio-border bg-studio-surface px-2.5 py-1 text-[11px] text-studio-ink hover:bg-studio-elevated"
-    >
-      {m.common.theme.items['starlight-monitor'].label}
-    </button>
-    <button
-      type="button"
-      onclick={() => cloneBuiltin('sakura-sky')}
-      class="rounded-lg border border-studio-border bg-studio-surface px-2.5 py-1 text-[11px] text-studio-ink hover:bg-studio-elevated"
-    >
-      {m.common.theme.items['sakura-sky'].label}
-    </button>
-    {#if themeStore.overdriveUnlocked}
+  <div class="flex flex-wrap items-center justify-between gap-2">
+    <div class="flex flex-wrap items-center gap-2">
+      <span class="text-[11px] text-studio-muted">{editorCopy.cloneFromLabel}:</span>
       <button
         type="button"
-        onclick={() => cloneBuiltin('vdsf-overdrive')}
-        class="rounded-lg border border-studio-border bg-studio-surface px-2.5 py-1 text-[11px] text-studio-ink hover:bg-studio-elevated"
+        onclick={() => cloneBuiltin('sakura-sky')}
+        class="rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3 py-1 text-[11px] text-studio-ink hover:bg-studio-elevated"
       >
-        {m.common.theme.items['vdsf-overdrive'].label}
+        {m.common.theme.items['sakura-sky'].label}
       </button>
-    {/if}
+      <button
+        type="button"
+        onclick={() => cloneBuiltin('starlight-monitor')}
+        class="rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3 py-1 text-[11px] text-studio-ink hover:bg-studio-elevated"
+      >
+        {m.common.theme.items['starlight-monitor'].label}
+      </button>
+      {#if themeStore.overdriveUnlocked}
+        <button
+          type="button"
+          onclick={() => cloneBuiltin('vdsf-overdrive')}
+          class="rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3 py-1 text-[11px] text-studio-ink hover:bg-studio-elevated"
+        >
+          {m.common.theme.items['vdsf-overdrive'].label}
+        </button>
+      {/if}
+    </div>
+
+    <button
+      type="button"
+      data-testid="custom-theme-auto-derive-btn"
+      onclick={deriveOppositeVariant}
+      class="inline-flex items-center gap-1 rounded-full border border-accent-cyan/40 bg-accent-cyan/10 px-3 py-1 text-[11px] font-medium text-accent-cyan hover:bg-accent-cyan/20"
+    >
+      <Sparkles class="h-3 w-3" />
+      <span>
+        {editingScheme === 'light'
+          ? editorCopy.autoDeriveFromDark
+          : editorCopy.autoDeriveFromLight}
+      </span>
+    </button>
   </div>
 
   <div class="space-y-2">
     <span class="block text-xs font-medium text-studio-muted">{editorCopy.tokensLabel}</span>
-    <div class="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
+    <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
       {#each tokenEntries as entry (entry.key)}
         <div
-          class={`rounded-xl border p-2.5 ${
+          class={`rounded-[var(--studio-radius-inner)] border p-2.5 ${
             entry.valid
-              ? 'border-studio-border-soft bg-studio-surface'
+              ? 'border-[var(--studio-card-border-soft)] bg-studio-surface'
               : 'border-accent-rose/70 bg-accent-rose/10'
           }`}
         >
@@ -262,7 +292,7 @@ function handleCancel(): void {
               value={entry.valid ? entry.value : '#000000'}
               oninput={(e) => setTokenValue(entry.key, (e.currentTarget as HTMLInputElement).value)}
               aria-label={entry.label}
-              class="h-7 w-7 shrink-0 cursor-pointer rounded-md border border-studio-border bg-transparent p-0"
+              class="h-7 w-7 shrink-0 cursor-pointer rounded-full border border-[var(--studio-card-border)] bg-transparent p-0"
             />
             <input
               id={`theme-token-${entry.key}`}
@@ -270,7 +300,7 @@ function handleCancel(): void {
               maxlength="7"
               value={entry.value}
               oninput={(e) => setTokenValue(entry.key, (e.currentTarget as HTMLInputElement).value)}
-              class="min-w-0 flex-1 rounded-lg border border-studio-border bg-studio-bg px-2 py-1 font-mono text-[11px] text-studio-ink"
+              class="min-w-0 flex-1 rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border)] bg-studio-bg px-2 py-1 font-mono text-[11px] text-studio-ink"
             />
           </div>
         </div>
@@ -281,7 +311,7 @@ function handleCancel(): void {
   {#if validationError}
     <p
       role="alert"
-      class="rounded-xl border border-accent-rose/55 bg-accent-rose/10 px-3 py-2 text-xs text-accent-rose"
+      class="rounded-[var(--studio-radius-inner)] border border-accent-rose/55 bg-accent-rose/10 px-3 py-2 text-xs text-accent-rose"
     >
       {validationError}
     </p>
@@ -291,14 +321,14 @@ function handleCancel(): void {
     <button
       type="button"
       onclick={handleCancel}
-      class="rounded-xl border border-studio-border bg-studio-surface px-3.5 py-2 text-xs font-medium text-studio-muted hover:text-studio-ink"
+      class="rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-4 py-2 text-xs font-medium text-studio-muted hover:text-studio-ink"
     >
       {editorCopy.cancelButton}
     </button>
     <button
       type="button"
       onclick={handleSave}
-      class="inline-flex items-center gap-1.5 rounded-xl bg-accent-amber px-4 py-2 text-xs font-semibold text-studio-on-accent transition-opacity hover:opacity-90"
+      class="inline-flex items-center gap-1.5 rounded-full bg-accent-amber px-4 py-2 text-xs font-semibold text-studio-on-accent transition-opacity hover:opacity-90"
     >
       <Check class="h-3.5 w-3.5" />
       <span>{editorCopy.saveButton}</span>

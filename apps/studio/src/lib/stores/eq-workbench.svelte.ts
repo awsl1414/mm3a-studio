@@ -37,6 +37,7 @@ const DEFAULT_NORMALIZE_DB = 60;
 const DEFAULT_NORMALIZE_HZ = 500;
 const MIN_NORMALIZE_DB = 20;
 const MAX_NORMALIZE_DB = 120;
+const OFFICIAL_FR_CATALOG_TTL_MS = 5 * 60 * 1_000;
 
 export interface WorkbenchCurveVisibility {
   original: boolean;
@@ -78,6 +79,13 @@ interface HistorySnapshot {
   preGainDb: number;
   selectedBandIndex: number;
   activeCuratedPresetId: string | null;
+}
+
+export interface PreviewSourceMeta {
+  title: string;
+  author?: string | null;
+  summary?: string | null;
+  presetId?: string | null;
 }
 
 export interface EqWorkbenchStoreOptions {
@@ -232,6 +240,7 @@ export class EqWorkbenchStore {
   preGainDb = $state(0);
   selectedBandIndex = $state(0);
   previewSourceLabel = $state<string | null>(null);
+  previewSourceMeta = $state<PreviewSourceMeta | null>(null);
   globalBypass = $state<boolean>(false);
   deviceCompareMode = $state<boolean>(false);
   activeCuratedPresetId = $state<string | null>(null);
@@ -267,6 +276,7 @@ export class EqWorkbenchStore {
   private hasSyncedOnce = false;
   private abDraftBackup: { preGainDb: number; bands: WorkspacePeqBand[] } | null = null;
   private catalogFetchPromise: Promise<void> | null = null;
+  private officialCatalogLoadedAt: number | null = null;
   private attachedTransport: StudioTransport | null = null;
   private unlistenStorageChanged: (() => void) | null = null;
   private storageSyncGen = 0;
@@ -513,6 +523,7 @@ export class EqWorkbenchStore {
     this.selectedBandIndex = 0;
     this.activeCuratedPresetId = null;
     this.previewSourceLabel = null;
+    this.previewSourceMeta = null;
     this.globalBypass = false;
     return true;
   }
@@ -648,6 +659,7 @@ export class EqWorkbenchStore {
     this.selectedBandIndex = 0;
     this.activeCuratedPresetId = preset.id;
     this.previewSourceLabel = null;
+    this.previewSourceMeta = null;
     this.globalBypass = false;
     return true;
   }
@@ -730,6 +742,7 @@ export class EqWorkbenchStore {
     this.preGainDb = 0;
     this.selectedBandIndex = 0;
     this.previewSourceLabel = null;
+    this.previewSourceMeta = null;
     this.activeCuratedPresetId = null;
   }
 
@@ -805,6 +818,7 @@ export class EqWorkbenchStore {
     this.preGainDb = clampPreGainDb(target.preGainDb);
     this.selectedBandIndex = 0;
     this.previewSourceLabel = target.name;
+    this.previewSourceMeta = { title: target.name };
     this.activeCuratedPresetId = null;
     return true;
   }
@@ -891,9 +905,16 @@ export class EqWorkbenchStore {
     };
   }
 
-  async loadOfficialFrCatalog(): Promise<void> {
+  async loadOfficialFrCatalog(options?: { force?: boolean }): Promise<void> {
     if (this.catalogFetchPromise) {
       return this.catalogFetchPromise;
+    }
+    if (
+      options?.force === false &&
+      this.officialCatalogLoadedAt !== null &&
+      Date.now() - this.officialCatalogLoadedAt < OFFICIAL_FR_CATALOG_TTL_MS
+    ) {
+      return;
     }
     const transport = this.getTransport?.() ?? null;
     if (!transport) return;
@@ -919,6 +940,7 @@ export class EqWorkbenchStore {
             points: existingPointsById.get(id) ?? [],
           };
         });
+        this.officialCatalogLoadedAt = Date.now();
       } catch (err) {
         const normalized = normalizeCommandError(err);
         this.logs?.push('WARN', 'FR_CATALOG', `${normalized.code}: ${normalized.message}`);
@@ -999,6 +1021,7 @@ export class EqWorkbenchStore {
     bands: readonly PeqBand[],
     preGainDb: number,
     sourceLabel: string | null = null,
+    meta?: Partial<PreviewSourceMeta>,
   ): void {
     if (bands.length === 0) return;
     this.clearAbOverlayOnEdit();
@@ -1007,11 +1030,20 @@ export class EqWorkbenchStore {
     this.preGainDb = Math.round(clampPreGainDb(preGainDb) * 100) / 100;
     this.selectedBandIndex = 0;
     this.previewSourceLabel = sourceLabel;
+    this.previewSourceMeta = sourceLabel
+      ? {
+          title: meta?.title ?? sourceLabel,
+          author: meta?.author ?? null,
+          summary: meta?.summary ?? null,
+          presetId: meta?.presetId ?? null,
+        }
+      : null;
     this.activeCuratedPresetId = null;
   }
 
   clearPreviewSource(): void {
     this.previewSourceLabel = null;
+    this.previewSourceMeta = null;
   }
 
   syncFromDevice(bands: readonly PeqBand[], preGainDb: number, force = false): void {
@@ -1031,6 +1063,7 @@ export class EqWorkbenchStore {
       this.selectedBandIndex = Math.max(0, Math.min(this.bands.length - 1, this.selectedBandIndex));
       if (force) {
         this.previewSourceLabel = null;
+        this.previewSourceMeta = null;
       }
     }
   }
@@ -1133,6 +1166,7 @@ export class EqWorkbenchStore {
       this.baselineBands = cloneWorkspaceBands(this.bands);
       this.baselinePreGainDb = payload.preGainDb;
       this.previewSourceLabel = null;
+      this.previewSourceMeta = null;
     }
     return ok;
   }

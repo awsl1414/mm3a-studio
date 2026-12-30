@@ -136,8 +136,8 @@ export function createMockSnapshot(track: FirmwareTrack = 'V2Full'): StudioSnaps
     },
     preferences: {
       theme: DEFAULT_THEME_ID,
+      appearanceMode: 'system',
       locale: DEFAULT_LOCALE,
-      followSystem: true,
       activeThemeId: null,
       customThemes: [],
       overdriveUnlocked: false,

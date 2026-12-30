@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <title>MM3A Amber Voice Coil Core</title>
+  <defs>
+    <!-- Warm acoustic amber-copper voice-coil core -->
+    <linearGradient id="amberCopper" x1="512" y1="500" x2="512" y2="732" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fde047" />
+      <stop offset="22%" stop-color="#fbbf24" />
+      <stop offset="62%" stop-color="#f59e0b" />
+      <stop offset="100%" stop-color="#ea580c" />
+    </linearGradient>
+
+    <linearGradient id="coilInnerRim" x1="512" y1="546" x2="512" y2="686" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fef3c7" stop-opacity="0.7" />
+      <stop offset="100%" stop-color="#9a3412" stop-opacity="0.55" />
+    </linearGradient>
+  </defs>
+
+  <!-- Sculpted Amber-Copper Voice-Coil Ring: cx=512 cy=616 r_outer=116 r_inner=70 -->
+  <path
+    fill-rule="evenodd"
+    d="M 512 500 A 116 116 0 1 0 512 732 A 116 116 0 1 0 512 500 Z M 512 546 A 70 70 0 1 1 512 686 A 70 70 0 1 1 512 546 Z"
+    fill="url(#amberCopper)"
+  />
+  <circle cx="512" cy="616" r="72" stroke="url(#coilInnerRim)" stroke-width="3.5" />
+</svg>

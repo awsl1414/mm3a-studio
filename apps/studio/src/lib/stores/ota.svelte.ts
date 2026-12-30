@@ -8,6 +8,7 @@ import type {
   PatchFotInspectDto,
   PatchProfileId,
 } from '../types';
+import { LatestRequestGate } from '../utils/latest-request-gate';
 
 export type { OtaTargetProfile };
 
@@ -136,8 +137,19 @@ export class OtaStore {
     lastError: null,
   });
 
+  private transport: StudioTransport | null = null;
   private holdTimer: ReturnType<typeof setInterval> | null = null;
   private holdEndsAtMs: number | null = null;
+  private readonly inspectGate = new LatestRequestGate();
+  private readonly preflightGate = new LatestRequestGate();
+
+  attachTransport(transport: StudioTransport | null): void {
+    this.transport = transport;
+  }
+
+  private resolveTransport(explicit?: StudioTransport | null): StudioTransport | null {
+    return explicit ?? this.transport;
+  }
 
   checkedCount = $derived(this.checklist.filter(Boolean).length);
   allChecked = $derived(this.checklist.every(Boolean));
@@ -300,13 +312,76 @@ export class OtaStore {
     return result;
   }
 
+  async pickBaselineFot(title: string): Promise<string | null> {
+    if (this.isOtaActive || this.isFlashing) return null;
+    const transport = this.transport;
+    if (!transport) return null;
+    try {
+      const picked = await transport.pickFotFile(title);
+      if (picked) {
+        this.baselineFotPath = picked;
+      }
+      return picked;
+    } catch (err) {
+      this.lastError = normalizeCommandError(err);
+      return null;
+    }
+  }
+
+  /**
+   * 桌面真机走原生文件选择器并立即执行全扇区校验；浏览器预览态返回 `'use_file_input'` 交由 `<input type="file">` 兜底。
+   */
+  async pickAndInspectFot(
+    title: string,
+  ): Promise<'picked' | 'cancelled' | 'use_file_input' | 'error'> {
+    if (this.isOtaActive || this.isFlashing) return 'cancelled';
+    const transport = this.transport;
+    if (!transport || transport.isPreview) {
+      return 'use_file_input';
+    }
+    try {
+      const picked = await transport.pickFotFile(title);
+      if (!picked) return 'cancelled';
+      await this.inspectFotPath(picked);
+      return 'picked';
+    } catch (err) {
+      this.lastError = normalizeCommandError(err);
+      return 'error';
+    }
+  }
+
+  async inspectFotFile(file: File): Promise<FotPrecheckResult | null> {
+    if (this.isOtaActive || this.isFlashing) return null;
+    try {
+      const buffer = await file.arrayBuffer();
+      return this.inspectFotBytes(file.name, buffer);
+    } catch {
+      this.clearFot();
+      this.setStatusNotice({ kind: 'file_read_failed' });
+      return null;
+    }
+  }
+
+  inspectFotPath(path: string): Promise<PatchFotInspectDto | null>;
+  inspectFotPath(transport: StudioTransport, path: string): Promise<PatchFotInspectDto | null>;
   async inspectFotPath(
-    transport: StudioTransport,
-    path: string,
+    transportOrPath: StudioTransport | string,
+    maybePath?: string,
   ): Promise<PatchFotInspectDto | null> {
+    const transport =
+      typeof transportOrPath === 'string'
+        ? this.resolveTransport()
+        : this.resolveTransport(transportOrPath);
+    const path = typeof transportOrPath === 'string' ? transportOrPath : (maybePath ?? '');
+    if (!transport || !path.trim()) return null;
+
+    const ticket = this.inspectGate.next();
     this.lastError = null;
     try {
       const inspected = await transport.inspectFotFile(path);
+      if (!this.inspectGate.isLatest(ticket)) {
+        return inspected;
+      }
       this.inspectedPatch = inspected;
       this.fotCheck = {
         valid: inspected.valid,
@@ -322,18 +397,44 @@ export class OtaStore {
       };
       return inspected;
     } catch (err) {
-      this.lastError = normalizeCommandError(err);
-      this.inspectedPatch = null;
+      if (this.inspectGate.isLatest(ticket)) {
+        this.lastError = normalizeCommandError(err);
+        this.inspectedPatch = null;
+      }
       return null;
+    } finally {
+      this.inspectGate.settle(ticket);
     }
   }
 
-  async buildOfflinePatch(
+  buildOfflinePatch(
+    profile: PatchProfileId,
+    baselinePath: string,
+    xresSilentPack: boolean,
+  ): Promise<PatchFotInspectDto | null>;
+  buildOfflinePatch(
     transport: StudioTransport,
     profile: PatchProfileId,
     baselinePath: string,
     xresSilentPack: boolean,
+  ): Promise<PatchFotInspectDto | null>;
+  async buildOfflinePatch(
+    transportOrProfile: StudioTransport | PatchProfileId,
+    profileOrBaseline: PatchProfileId | string,
+    baselineOrSilent: string | boolean,
+    maybeSilent?: boolean,
   ): Promise<PatchFotInspectDto | null> {
+    const isImplicitTransport = typeof transportOrProfile === 'string';
+    const transport = isImplicitTransport
+      ? this.resolveTransport()
+      : this.resolveTransport(transportOrProfile);
+    const profile = (
+      isImplicitTransport ? transportOrProfile : profileOrBaseline
+    ) as PatchProfileId;
+    const baselinePath = (isImplicitTransport ? profileOrBaseline : baselineOrSilent) as string;
+    const xresSilentPack = Boolean(isImplicitTransport ? baselineOrSilent : maybeSilent);
+
+    if (!transport) return null;
     this.isBuildingPatch = true;
     this.lastError = null;
     try {
@@ -342,6 +443,8 @@ export class OtaStore {
         baselineFotPath: baselinePath,
         xresSilentPack,
       });
+      this.inspectGate.invalidate();
+      this.preflightGate.invalidate();
       this.selectedTarget = profile;
       this.baselineFotPath = baselinePath;
       this.xresSilentPack = xresSilentPack;
@@ -368,22 +471,32 @@ export class OtaStore {
     }
   }
 
-  async runPreflight(transport: StudioTransport): Promise<OtaPreflightDto | null> {
-    if (!this.activeFotPath) return null;
+  async runPreflight(explicitTransport?: StudioTransport): Promise<OtaPreflightDto | null> {
+    const transport = this.resolveTransport(explicitTransport);
+    if (!transport || !this.activeFotPath) return null;
+    const ticket = this.preflightGate.next();
     this.isRunningPreflight = true;
     this.lastError = null;
     try {
       const report = await transport.runOtaPreflight(this.activeFotPath);
+      if (!this.preflightGate.isLatest(ticket)) {
+        return report;
+      }
       this.preflight = report;
       this.statusNotice = report.ready
         ? { kind: 'preflight_ready' }
         : { kind: 'preflight_blocked', reason: report.blockingReason ?? 'unknown' };
       return report;
     } catch (err) {
-      this.lastError = normalizeCommandError(err);
+      if (this.preflightGate.isLatest(ticket)) {
+        this.lastError = normalizeCommandError(err);
+      }
       return null;
     } finally {
-      this.isRunningPreflight = false;
+      if (this.preflightGate.isLatest(ticket)) {
+        this.isRunningPreflight = false;
+      }
+      this.preflightGate.settle(ticket);
     }
   }
 
@@ -391,8 +504,9 @@ export class OtaStore {
    * 启动受安全门禁保护的 BLE FF15 OTA 传输；强制 5 项清单全勾选，
    * 并在收到 90 8B FF 终块确认后锁定不可中断的 >= 5 秒保连倒计时。
    */
-  async startBleFf15Ota(transport: StudioTransport): Promise<OtaStatusDto | null> {
-    if (!this.canStartFlash) return null;
+  async startBleFf15Ota(explicitTransport?: StudioTransport): Promise<OtaStatusDto | null> {
+    const transport = this.resolveTransport(explicitTransport);
+    if (!transport || !this.canStartFlash) return null;
     const checklistTuple: readonly [boolean, boolean, boolean, boolean, boolean] = [
       Boolean(this.checklist[0]),
       Boolean(this.checklist[1]),
@@ -534,7 +648,11 @@ export class OtaStore {
   }
 
   destroy(): void {
+    this.inspectGate.invalidate();
+    this.preflightGate.invalidate();
+    this.isRunningPreflight = false;
     this.stopHoldTimerOnly();
+    this.transport = null;
   }
 
   clearFot(): void {

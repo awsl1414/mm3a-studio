@@ -5,7 +5,7 @@
 	api-validate rust-fmt rust-clippy rust-test \
 	web-dev web-check web-build ui-arch-verify ui-geometry-verify ui-mobile-geometry-verify ui-e2e-verify ui-native-verify ui-ai-audit studio-dist-purity \
 	studio-debug-scenarios studio-debug-inspect studio-debug-matrix studio-tauri-dev-debug \
-	lint format tauri-dev tauri-build ios-sim-check ios-sim-build ios-sim-install install-udev \
+	lint format tauri-dev tauri-build tauri-build-dev-dmg ios-sim-check ios-sim-build ios-sim-install install-udev \
 	firmware-check firmware-test firmware-baseline-check firmware-upstream-check fot-interop verify clean clean-artifacts
 
 CHANGE ?=
@@ -132,6 +132,9 @@ tauri-dev: ensure-deps ## 启动 Tauri 2 桌面开发模式
 
 tauri-build: ensure-deps ## 构建 Tauri 2 桌面安装包
 	pnpm run tauri:build
+
+tauri-build-dev-dmg: ensure-deps ## 构建 macOS arm64 开发版 DMG（含 dev-debug 后端与 DevLab 前端调试台）
+	pnpm run tauri:build:dev:dmg
 
 ios-sim-check: ## 校验 Rust aarch64-apple-ios-sim 交叉编译
 	cargo check --manifest-path apps/studio/src-tauri/Cargo.toml --target aarch64-apple-ios-sim

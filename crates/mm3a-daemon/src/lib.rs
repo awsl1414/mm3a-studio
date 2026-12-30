@@ -14,6 +14,7 @@ pub mod server;
 pub use client::{DaemonClient, DaemonRpcBackend};
 pub use discovery::{
     DEFAULT_NATIVE_BLE_SCAN_TIMEOUT, NativeDiscoverySource, refresh_native_transports,
+    refresh_transports_with_source,
 };
 pub use protocol::{
     DAEMON_NAME, DAEMON_RPC_SCHEMA_VERSION, DAEMON_VERSION, DEFAULT_EVENT_CHANNEL_CAPACITY,

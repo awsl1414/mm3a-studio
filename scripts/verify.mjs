@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
+import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { dirname, join, relative, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { fileURLToPath } from 'node:url';
 
 const VALID_ONLY_VALUES = ['all', 'agents', 'spec', 'api', 'rust', 'web', 'firmware'];
 const NO_DEFAULT_FEATURE_CRATES = ['mm3a-protocol', 'mm3a-fot', 'mm3a-transport', 'mm3a-community'];
+export const AGENTS_MD_MAX_BYTES = 6500;
 const PYTHON_DEPRECATION_ERROR_FLAGS = [
   '-W',
   'error::DeprecationWarning',
@@ -60,13 +62,48 @@ function resolveLocalBin(name) {
   return { cmd: 'pnpm', prefixArgs: ['exec', name] };
 }
 
-function resolvePythonBin() {
-  const cwd = process.cwd();
-  const venvCandidates = [
-    resolve(cwd, '.venv', 'bin', 'python3'),
-    resolve(cwd, '.venv', 'bin', 'python'),
-    resolve(cwd, '.venv', 'Scripts', 'python.exe'),
+function tryRealpath(targetPath) {
+  try {
+    return realpathSync(targetPath);
+  } catch {
+    return resolve(targetPath);
+  }
+}
+
+export function resolveMainWorktreeRoot(cwd = process.cwd()) {
+  const probe = spawnSync('git', ['rev-parse', '--git-common-dir'], {
+    cwd,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  if (probe.status !== 0) return null;
+
+  const rawCommonDir = probe.stdout.trim();
+  if (!rawCommonDir) return null;
+
+  const commonDirAbs = tryRealpath(resolve(cwd, rawCommonDir));
+  const commonParts = commonDirAbs.split(/[\\/]/);
+  if (commonParts[commonParts.length - 1] !== '.git') return null;
+
+  const mainRoot = dirname(commonDirAbs);
+  if (tryRealpath(mainRoot) === tryRealpath(cwd)) return null;
+  return mainRoot;
+}
+
+function venvPythonCandidates(root) {
+  return [
+    resolve(root, '.venv', 'bin', 'python3'),
+    resolve(root, '.venv', 'bin', 'python'),
+    resolve(root, '.venv', 'Scripts', 'python.exe'),
   ];
+}
+
+export function resolvePythonBin(cwd = process.cwd()) {
+  const venvCandidates = [...venvPythonCandidates(cwd)];
+  const mainRoot = resolveMainWorktreeRoot(cwd);
+  if (mainRoot) {
+    venvCandidates.push(...venvPythonCandidates(mainRoot));
+  }
   for (const bin of [...venvCandidates, 'python3', 'python']) {
     if (bin.includes('/') || bin.includes('\\')) {
       if (!existsSync(bin)) continue;
@@ -115,13 +152,17 @@ function readStudioPackageScripts(cwd) {
   }
 }
 
-function detectOfficialFirmwarePath(cwd) {
+export function detectOfficialFirmwarePath(cwd = process.cwd()) {
   const envDir = process.env.MM3A_OFFICIAL_FW_DIR;
   const candidates = [];
   if (envDir) {
     candidates.push(join(envDir, 'MM3A-1.2.5.fot'));
   }
   candidates.push(resolve(cwd, 'firmware', 'assets', 'official', 'MM3A-1.2.5.fot'));
+  const mainRoot = resolveMainWorktreeRoot(cwd);
+  if (mainRoot) {
+    candidates.push(resolve(mainRoot, 'firmware', 'assets', 'official', 'MM3A-1.2.5.fot'));
+  }
   for (const path of candidates) {
     if (existsSync(path)) return path;
   }
@@ -131,6 +172,51 @@ function detectOfficialFirmwarePath(cwd) {
 function hasPythonUnicornAndCapstone(pyBin) {
   const probe = spawnSync(pyBin, ['-c', 'import unicorn, capstone'], { stdio: 'ignore' });
   return probe.status === 0;
+}
+
+export function validateAgentsMdBudget(cwd) {
+  const start = performance.now();
+  const agentsPath = resolve(cwd, 'AGENTS.md');
+  const claudePath = resolve(cwd, 'CLAUDE.md');
+  const errors = [];
+
+  if (existsSync(claudePath)) {
+    errors.push(
+      '检测到多余的根级 CLAUDE.md：Claude Code 直接共享根 AGENTS.md，禁止生成冗余 CLAUDE.md（请删除并核对 .rulesync/ 配置）。',
+    );
+  }
+
+  let byteNote = null;
+  if (existsSync(agentsPath)) {
+    const content = readFileSync(agentsPath, 'utf8');
+    const byteLen = Buffer.byteLength(content, 'utf8');
+    if (byteLen > AGENTS_MD_MAX_BYTES) {
+      errors.push(
+        `AGENTS.md 字节数超限：当前 ${byteLen} B > Layer-1 预算上限 ${AGENTS_MD_MAX_BYTES} B（请精简 .rulesync/rules/overview.md 并运行 make sync）。`,
+      );
+    } else {
+      byteNote = `AGENTS.md = ${byteLen} B / ${AGENTS_MD_MAX_BYTES} B，且无冗余 CLAUDE.md`;
+    }
+  }
+
+  if (errors.length > 0) {
+    return {
+      label: 'AGENTS.md Layer-1 字节预算与零冗余 CLAUDE.md 校验',
+      failedStep: 'agents-md-byte-budget',
+      ok: false,
+      code: 1,
+      stdout: '',
+      stderr: errors.join('\n'),
+      durationSec: (performance.now() - start) / 1000,
+    };
+  }
+
+  return {
+    label: 'AGENTS.md Layer-1 字节预算与零冗余 CLAUDE.md 校验',
+    ok: true,
+    notes: byteNote ? [byteNote] : ['AGENTS.md 暂未生成，已确认无冗余 CLAUDE.md'],
+    durationSec: (performance.now() - start) / 1000,
+  };
 }
 
 function validateApiSchemas(cwd) {
@@ -263,6 +349,21 @@ async function runGroup(group) {
   }
 
   for (const step of group.steps) {
+    if (typeof step.customFn === 'function') {
+      const customResult = await step.customFn();
+      if (!customResult.ok) {
+        return {
+          label: group.label,
+          failedStep: customResult.failedStep ?? step.label,
+          ok: false,
+          code: customResult.code ?? 1,
+          stdout: customResult.stdout ?? '',
+          stderr: customResult.stderr ?? '',
+          durationSec: (performance.now() - start) / 1000,
+        };
+      }
+      continue;
+    }
     const result = await runCommand(step.cmd, step.args);
     if (!result.ok) {
       return {
@@ -303,7 +404,7 @@ function buildGroups({ only }) {
   const cwd = process.cwd();
   const rulesync = resolveLocalBin('rulesync');
   const openspec = resolveLocalBin('openspec');
-  const pyBin = resolvePythonBin();
+  const pyBin = resolvePythonBin(cwd);
 
   const agentGroups = [
     {
@@ -316,6 +417,10 @@ function buildGroups({ only }) {
           args: [...rulesync.prefixArgs, 'generate', '--check'],
         },
       ],
+    },
+    {
+      label: 'AGENTS.md Layer-1 字节预算与零冗余 CLAUDE.md 校验',
+      customFn: () => validateAgentsMdBudget(cwd),
     },
   ];
 
@@ -358,6 +463,11 @@ function buildGroups({ only }) {
   const hasCargoToml = existsSync(resolve(cwd, 'Cargo.toml'));
   const rustSteps = hasCargoToml
     ? [
+        {
+          label: 'node scripts/verify_rust_architecture.mjs',
+          cmd: 'node',
+          args: ['scripts/verify_rust_architecture.mjs'],
+        },
         { label: 'cargo fmt --check', cmd: 'cargo', args: ['fmt', '--check'] },
         {
           label: 'cargo clippy --workspace --all-targets -- -D warnings',
@@ -419,9 +529,23 @@ function buildGroups({ only }) {
         args: ['scripts/verify_ui_architecture.mjs'],
       },
       {
-        label: 'node --test scripts/__tests__/verify_ui_architecture.test.mjs',
+        label: 'node scripts/verify_rust_architecture.mjs',
         cmd: 'node',
-        args: ['--test', 'scripts/__tests__/verify_ui_architecture.test.mjs'],
+        args: ['scripts/verify_rust_architecture.mjs'],
+      },
+      {
+        label: 'agents-md-byte-budget',
+        customFn: () => validateAgentsMdBudget(cwd),
+      },
+      {
+        label:
+          'node --test scripts/__tests__/verify_ui_architecture.test.mjs scripts/__tests__/verify_rust_architecture.test.mjs',
+        cmd: 'node',
+        args: [
+          '--test',
+          'scripts/__tests__/verify_ui_architecture.test.mjs',
+          'scripts/__tests__/verify_rust_architecture.test.mjs',
+        ],
       },
       {
         label: 'pnpm --filter @mm3a/studio check',
@@ -679,4 +803,8 @@ async function main() {
   );
 }
 
-main();
+const isEntrypoint =
+  process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
+if (isEntrypoint) {
+  main();
+}

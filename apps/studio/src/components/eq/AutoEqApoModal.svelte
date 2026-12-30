@@ -30,6 +30,10 @@ import type {
   AutoEqTargetCurve,
   CommandError,
 } from '../../lib/types';
+import {
+  acousticDspClient,
+  WORKER_FR_PARSE_THRESHOLD_BYTES,
+} from '../../lib/workers/acoustic-dsp-client';
 import RoomSweepPanel from '../RoomSweepPanel.svelte';
 import { AppModal, LiquidGlassSegment, StudioSlider } from '../ui';
 import MiniCurveSparkline from './MiniCurveSparkline.svelte';
@@ -72,6 +76,10 @@ let useWorkbenchTarget = $state(false);
 let autoEqMaxBoostDb = $state<number>(AUTOEQ_LIMITS.DEFAULT_MAX_BOOST_DB);
 let autoEqSolving = $state(false);
 let autoEqSolution = $state<AutoEqSolveResult | null>(null);
+let parsedMeasurementCount = $state(0);
+let frParseRequestSeq = 0;
+
+const FR_PARSE_DEBOUNCE_MS = 180;
 
 // Equalizer APO / REW 状态
 let apoText = $state('');
@@ -112,6 +120,41 @@ $effect(() => {
   };
 });
 
+// 大体积 FR CSV（> 16 KB）采用 180 ms 防抖 + Web Worker + 请求序号防乱序解析，避免输入期主线程阻塞
+$effect(() => {
+  const text = autoEqMeasurementText;
+  const seq = ++frParseRequestSeq;
+
+  if (!text.trim()) {
+    parsedMeasurementCount = 0;
+    return;
+  }
+
+  if (text.length <= WORKER_FR_PARSE_THRESHOLD_BYTES) {
+    parsedMeasurementCount = parseFrequencyResponseText(text).length;
+    return;
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    void acousticDspClient
+      .parseFrequencyResponse(text, { signal: controller.signal })
+      .then((res) => {
+        if (seq === frParseRequestSeq) {
+          parsedMeasurementCount = res.count;
+        }
+      })
+      .catch(() => {
+        // 过期请求被新输入主动取消时忽略，由最新一次解析结果覆盖
+      });
+  }, FR_PARSE_DEBOUNCE_MS);
+
+  return () => {
+    clearTimeout(timer);
+    controller.abort();
+  };
+});
+
 let m = $derived(i18nStore.m);
 let targetCurveItems = $derived<ReadonlyArray<{ id: TargetCurveOptionId }>>([
   ...AUTOEQ_TARGET_CURVES.map((curve) => ({ id: curve as TargetCurveOptionId })),
@@ -120,7 +163,6 @@ let targetCurveItems = $derived<ReadonlyArray<{ id: TargetCurveOptionId }>>([
 let activeTargetCurveOption = $derived<TargetCurveOptionId>(
   useWorkbenchTarget && eqWorkbenchStore.activeTargetPoints ? '__workbench__' : autoEqTargetCurve,
 );
-let parsedMeasurementCount = $derived(parseFrequencyResponseText(autoEqMeasurementText).length);
 let formattedModalError = $derived(
   modalError ? formatCommandError(modalError, m, i18nStore.locale) : null,
 );
@@ -304,8 +346,8 @@ async function handleCopyApoText(): Promise<void> {
     ariaLabel={activeTab === 'autoeq' ? m.eq.autoeq.title : m.eq.apo.title}
     slotName="autoeq-apo-tabs"
     accent={activeTab === 'autoeq' ? 'amber' : 'cyan'}
-    trackClass="rounded-xl p-0.5 text-xs"
-    itemClass="flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 font-medium"
+    trackClass="rounded-full p-0.5 text-xs [--lg-seg-track-radius:9999px] [--lg-seg-thumb-radius:9999px]"
+    itemClass="flex items-center justify-center gap-1.5 rounded-full px-3.5 py-1.5 font-medium"
     onChange={(next) => {
       activeTab = next;
       modalError = null;
@@ -327,7 +369,7 @@ async function handleCopyApoText(): Promise<void> {
   {#if modalError && formattedModalError}
     <div
       role="alert"
-      class="flex items-start justify-between gap-2 rounded-xl border border-accent-rose/55 bg-accent-rose/12 px-3 py-2 text-xs text-studio-ink"
+      class="flex items-start justify-between gap-2 rounded-[var(--studio-radius-inner)] border border-accent-rose/55 bg-accent-rose/12 px-3 py-2 text-xs text-studio-ink"
     >
       <div class="flex min-w-0 items-start gap-2">
         <AlertCircle class="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-rose" />
@@ -337,7 +379,7 @@ async function handleCopyApoText(): Promise<void> {
         type="button"
         onclick={() => (modalError = null)}
         aria-label={m.common.actions.closeErrorAriaLabel}
-        class="shrink-0 rounded p-0.5 text-studio-subtle transition-colors hover:text-studio-ink"
+        class="shrink-0 rounded-full p-0.5 text-studio-subtle transition-colors hover:text-studio-ink"
       >
         <X class="h-3.5 w-3.5" />
       </button>
@@ -361,14 +403,14 @@ async function handleCopyApoText(): Promise<void> {
           <button
             type="button"
             onclick={() => (autoEqMeasurementText = SAMPLE_ROOM_FR_CSV)}
-            class="rounded-lg border border-studio-border bg-studio-surface px-2.5 py-1 text-[11px] font-medium text-studio-muted transition-colors hover:text-studio-ink"
+            class="rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3 py-1 text-[11px] font-medium text-studio-muted transition-colors hover:text-studio-ink"
           >
             {m.eq.autoeq.loadSampleButton}
           </button>
           <button
             type="button"
             onclick={openFrFilePicker}
-            class="inline-flex items-center gap-1 rounded-lg border border-studio-border bg-studio-surface px-2.5 py-1 text-[11px] font-medium text-studio-ink transition-colors hover:bg-studio-elevated"
+            class="inline-flex items-center gap-1 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3 py-1 text-[11px] font-medium text-studio-ink transition-colors hover:bg-studio-elevated"
           >
             <FileUp class="h-3 w-3 text-accent-cyan" />
             <span>{m.eq.autoeq.importFileButton}</span>
@@ -388,10 +430,10 @@ async function handleCopyApoText(): Promise<void> {
         rows="4"
         bind:value={autoEqMeasurementText}
         placeholder={m.eq.autoeq.measurementPlaceholder}
-        class="w-full rounded-xl border border-studio-border bg-studio-bg px-3 py-2 font-mono text-xs text-studio-ink placeholder:text-studio-subtle focus:border-accent-cyan/60 focus:outline-none"
+        class="w-full rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border)] bg-studio-bg px-3 py-2 font-mono text-xs text-studio-ink placeholder:text-studio-subtle focus:border-accent-cyan/60 focus:outline-none"
       ></textarea>
 
-      <div class="space-y-2.5 rounded-xl border border-studio-border-soft bg-studio-bg/75 p-3">
+      <div class="space-y-2.5 rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border-soft)] bg-studio-bg/75 p-3">
         <div class="flex flex-wrap items-center gap-2">
           <span class="text-xs text-studio-muted">{m.eq.autoeq.targetCurveLabel}:</span>
           <LiquidGlassSegment
@@ -402,8 +444,8 @@ async function handleCopyApoText(): Promise<void> {
             ariaLabel={m.eq.autoeq.targetCurveLabel}
             slotName="autoeq-target-curves"
             accent={useWorkbenchTarget ? 'emerald' : 'amber'}
-            trackClass="rounded-xl p-0.5"
-            itemClass="flex items-center justify-center rounded-lg px-2.5 py-1 text-[11px] font-medium"
+            trackClass="rounded-[var(--studio-radius-control)] p-0.5"
+            itemClass="flex items-center justify-center rounded-[var(--studio-radius-control)] px-2.5 py-1 text-[11px] font-medium"
             onChange={(next) => {
               if (next === '__workbench__') {
                 useWorkbenchTarget = true;
@@ -440,8 +482,8 @@ async function handleCopyApoText(): Promise<void> {
             ariaLabel={m.eq.autoeq.freqRangeLabel}
             slotName="autoeq-freq-range"
             accent="cyan"
-            trackClass="rounded-xl p-0.5"
-            itemClass="flex items-center justify-center rounded-lg px-2.5 py-1 text-[11px] font-medium"
+            trackClass="rounded-[var(--studio-radius-control)] p-0.5"
+            itemClass="flex items-center justify-center rounded-[var(--studio-radius-control)] px-2.5 py-1 text-[11px] font-medium"
             onChange={(next) => (autoEqFreqRange = next)}
           >
             {#snippet item({ item: entry, active })}
@@ -470,12 +512,12 @@ async function handleCopyApoText(): Promise<void> {
                   ? m.eq.workbench.bandPresets.lockedTooltip(preset.count)
                   : undefined}
                 onclick={() => (autoEqBandCount = preset.count)}
-                class={`studio-focus-ring inline-flex h-6 items-center gap-1 rounded-lg border px-2 font-mono text-[10.5px] font-medium tabular-nums transition-colors ${
+                class={`studio-focus-ring inline-flex h-6 items-center gap-1 rounded-full border px-2.5 font-mono text-[10.5px] font-medium tabular-nums transition-colors ${
                   preset.count > hardwareBandLimit
-                    ? 'cursor-not-allowed border-studio-border-soft bg-studio-bg/60 text-studio-disabled'
+                    ? 'cursor-not-allowed border-[var(--studio-card-border-soft)] bg-studio-bg/60 text-studio-disabled'
                     : autoEqBandCount === preset.count
                       ? 'border-accent-amber/65 bg-accent-amber/16 text-accent-amber'
-                      : 'border-studio-border-soft bg-studio-surface text-studio-muted hover:border-accent-amber/45 hover:text-studio-ink'
+                      : 'border-[var(--studio-card-border-soft)] bg-studio-surface text-studio-muted hover:border-accent-amber/45 hover:text-studio-ink'
                 }`}
               >
                 {#if preset.count > hardwareBandLimit}
@@ -509,7 +551,7 @@ async function handleCopyApoText(): Promise<void> {
       </div>
 
       {#if autoEqSolution}
-        <div class="space-y-2 rounded-xl border border-accent-emerald/45 bg-accent-emerald/10 p-3 text-xs">
+        <div class="space-y-2 rounded-[var(--studio-radius-inner)] border border-accent-emerald/45 bg-accent-emerald/10 p-3 text-xs">
           <p class="font-mono text-accent-emerald tabular-nums">
             {m.eq.autoeq.rmsComparison(
               autoEqSolution.rmsErrorBeforeDb.toFixed(2),
@@ -529,7 +571,7 @@ async function handleCopyApoText(): Promise<void> {
             <button
               type="button"
               onclick={loadAutoEqIntoWorkbench}
-              class="rounded-lg border border-accent-cyan/50 bg-accent-cyan/12 px-3 py-1.5 text-xs font-medium text-accent-cyan transition-colors hover:bg-accent-cyan/22"
+              class="rounded-full border border-accent-cyan/50 bg-accent-cyan/12 px-3.5 py-1.5 text-xs font-medium text-accent-cyan transition-colors hover:bg-accent-cyan/22"
             >
               {m.eq.community.previewInWorkbench}
             </button>
@@ -537,7 +579,7 @@ async function handleCopyApoText(): Promise<void> {
               type="button"
               disabled={!deviceStore.canEditPeq}
               onclick={() => void handleApplyAutoEq()}
-              class="studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-lg border border-transparent bg-accent-emerald px-3 py-1.5 text-xs font-semibold text-studio-on-accent transition-opacity hover:opacity-90"
+              class="studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-full border border-transparent bg-accent-emerald px-3.5 py-1.5 text-xs font-semibold text-studio-on-accent transition-opacity hover:opacity-90"
             >
               <ShieldCheck class="h-3.5 w-3.5" />
               <span>{m.eq.autoeq.applySolutionButton}</span>
@@ -551,7 +593,7 @@ async function handleCopyApoText(): Promise<void> {
           type="button"
           disabled={autoEqSolving || !autoEqMeasurementText.trim()}
           onclick={() => void handleSolveAutoEq()}
-          class="studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-xl border border-transparent bg-accent-amber px-4 py-2 text-xs font-semibold text-studio-on-accent transition-opacity hover:opacity-90"
+          class="studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-full border border-transparent bg-accent-amber px-4 py-2 text-xs font-semibold text-studio-on-accent transition-opacity hover:opacity-90"
         >
           <Wand2 class="h-3.5 w-3.5" />
           <span>{autoEqSolving ? m.eq.autoeq.solvingButton : m.eq.autoeq.solveButton}</span>
@@ -568,14 +610,14 @@ async function handleCopyApoText(): Promise<void> {
           <button
             type="button"
             onclick={() => (apoText = SAMPLE_APO_TEXT)}
-            class="rounded-lg border border-studio-border bg-studio-surface px-2.5 py-1 text-[11px] font-medium text-studio-muted transition-colors hover:text-studio-ink"
+            class="rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3 py-1 text-[11px] font-medium text-studio-muted transition-colors hover:text-studio-ink"
           >
             {m.eq.apo.loadSampleButton}
           </button>
           <button
             type="button"
             onclick={handleExportApo}
-            class="inline-flex items-center gap-1 rounded-lg border border-studio-border bg-studio-surface px-2.5 py-1 text-[11px] font-medium text-studio-ink transition-colors hover:bg-studio-elevated"
+            class="inline-flex items-center gap-1 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3 py-1 text-[11px] font-medium text-studio-ink transition-colors hover:bg-studio-elevated"
           >
             <FileDown class="h-3.5 w-3.5 text-accent-cyan" />
             <span>{m.eq.apo.exportButton}</span>
@@ -584,7 +626,7 @@ async function handleCopyApoText(): Promise<void> {
             <button
               type="button"
               onclick={() => void handleCopyApoText()}
-              class="inline-flex items-center gap-1 rounded-lg border border-studio-border bg-studio-surface px-2.5 py-1 text-[11px] text-studio-muted transition-colors hover:text-studio-ink"
+              class="inline-flex items-center gap-1 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3 py-1 text-[11px] text-studio-muted transition-colors hover:text-studio-ink"
             >
               {#if apoCopied}
                 <Check class="h-3.5 w-3.5 text-accent-emerald" />
@@ -603,11 +645,11 @@ async function handleCopyApoText(): Promise<void> {
         bind:value={apoText}
         placeholder={m.eq.apo.textareaPlaceholder}
         aria-label={m.eq.apo.textareaAriaLabel}
-        class="w-full rounded-xl border border-studio-border bg-studio-bg px-3 py-2 font-mono text-xs text-studio-ink placeholder:text-studio-subtle focus:border-accent-cyan/60 focus:outline-none"
+        class="w-full rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border)] bg-studio-bg px-3 py-2 font-mono text-xs text-studio-ink placeholder:text-studio-subtle focus:border-accent-cyan/60 focus:outline-none"
       ></textarea>
 
       {#if apoPreview}
-        <div class="space-y-2 rounded-xl border border-accent-cyan/45 bg-accent-cyan/10 p-3 text-xs">
+        <div class="space-y-2 rounded-[var(--studio-radius-inner)] border border-accent-cyan/45 bg-accent-cyan/10 p-3 text-xs">
           <p class="font-mono text-accent-cyan tabular-nums">
             {m.eq.apo.previewSummary(
               apoPreview.activeBandCount,
@@ -633,7 +675,7 @@ async function handleCopyApoText(): Promise<void> {
             <button
               type="button"
               onclick={loadApoIntoWorkbench}
-              class="rounded-lg border border-accent-cyan/50 bg-studio-surface px-3 py-1.5 text-xs font-medium text-accent-cyan transition-colors hover:bg-studio-elevated"
+              class="rounded-full border border-accent-cyan/50 bg-studio-surface px-3.5 py-1.5 text-xs font-medium text-accent-cyan transition-colors hover:bg-studio-elevated"
             >
               {m.eq.community.previewInWorkbench}
             </button>
@@ -641,7 +683,7 @@ async function handleCopyApoText(): Promise<void> {
               type="button"
               disabled={!deviceStore.canEditPeq}
               onclick={() => void handleApplyApoPreview()}
-              class="studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-lg border border-transparent bg-accent-cyan px-3 py-1.5 text-xs font-semibold text-studio-on-accent transition-opacity hover:opacity-90"
+              class="studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-full border border-transparent bg-accent-cyan px-3.5 py-1.5 text-xs font-semibold text-studio-on-accent transition-opacity hover:opacity-90"
             >
               <ShieldCheck class="h-3.5 w-3.5" />
               <span>{m.eq.apo.applyPreviewButton}</span>
@@ -655,7 +697,7 @@ async function handleCopyApoText(): Promise<void> {
           type="button"
           disabled={!apoText.trim()}
           onclick={() => void handleImportApo()}
-          class="studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-xl border border-transparent bg-accent-amber px-4 py-2 text-xs font-semibold text-studio-on-accent transition-opacity hover:opacity-90"
+          class="studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-full border border-transparent bg-accent-amber px-4 py-2 text-xs font-semibold text-studio-on-accent transition-opacity hover:opacity-90"
         >
           <FileUp class="h-3.5 w-3.5" />
           <span>{m.eq.apo.importButton}</span>

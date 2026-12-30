@@ -100,7 +100,7 @@ function cancelSweep(): void {
 }
 </script>
 
-<div class="space-y-2.5 rounded-xl border border-studio-border-soft bg-studio-bg/75 p-3">
+<div class="space-y-2.5 rounded-[var(--studio-radius-inner)] border border-studio-border-soft bg-studio-bg/75 p-3">
   <div class="flex flex-wrap items-start justify-between gap-2">
     <div class="min-w-0 flex-1">
       <div class="flex items-center gap-1.5">
@@ -116,7 +116,7 @@ function cancelSweep(): void {
       <button
         type="button"
         onclick={cancelSweep}
-        class="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-accent-rose/55 bg-accent-rose/12 px-2.5 py-1.5 text-[11px] font-semibold text-accent-rose hover:bg-accent-rose/20"
+        class="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-accent-rose/55 bg-accent-rose/12 px-2.5 py-1.5 text-[11px] font-semibold text-accent-rose hover:bg-accent-rose/20"
       >
         <Square class="h-3 w-3" />
         <span>{m.eq.autoeq.roomSweep.cancelButton}</span>
@@ -125,7 +125,7 @@ function cancelSweep(): void {
       <button
         type="button"
         onclick={() => void startSweep()}
-        class="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-accent-cyan/50 bg-accent-cyan/12 px-2.5 py-1.5 text-[11px] font-semibold text-accent-cyan hover:bg-accent-cyan/20"
+        class="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-accent-cyan/50 bg-accent-cyan/12 px-2.5 py-1.5 text-[11px] font-semibold text-accent-cyan hover:bg-accent-cyan/20"
       >
         <Mic class="h-3 w-3" />
         <span>{m.eq.autoeq.roomSweep.startButton}</span>
@@ -146,7 +146,7 @@ function cancelSweep(): void {
   {/if}
 
   {#if lastResult}
-    <div class="space-y-1 rounded-lg border border-studio-border-soft bg-studio-surface/70 px-2.5 py-2 text-[11px]">
+    <div class="space-y-1 rounded-[var(--studio-radius-control)] border border-studio-border-soft bg-studio-surface/70 px-2.5 py-2 text-[11px]">
       <p class="font-mono text-accent-cyan tabular-nums">
         {m.eq.autoeq.roomSweep.metricsLine(
           lastResult.points.length,
@@ -167,7 +167,7 @@ function cancelSweep(): void {
   {#if sweepError}
     <p
       role="alert"
-      class="rounded-lg border border-accent-rose/45 bg-accent-rose/10 px-2.5 py-1.5 text-[11px] text-accent-rose"
+      class="rounded-[var(--studio-radius-control)] border border-accent-rose/45 bg-accent-rose/10 px-2.5 py-1.5 text-[11px] text-accent-rose"
     >
       {sweepError}
     </p>

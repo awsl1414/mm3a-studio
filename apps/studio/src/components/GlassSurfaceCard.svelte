@@ -1,34 +1,52 @@
 <script lang="ts">
-import { Sparkles } from '@lucide/svelte';
-import { onMount } from 'svelte';
+import { Sparkles, Waves } from '@lucide/svelte';
+import { onMount, untrack } from 'svelte';
 import { attachGlassPointerSpecular } from '../lib/glass-pointer';
-import { resolveOpticalFilterParams } from '../lib/liquid-optics';
+import { LiquidGlassGlEngine } from '../lib/liquid-glass-gl';
 import {
-  applyRubberBand,
-  createDualClockScheduler,
-  isAppleWebKitUserAgent,
-  isSpringSettled,
-  LIQUID_DRAG_SPRING,
-  LIQUID_POSITION_SPRING,
-  MAX_NON_DRAG_ANIMATION_MS,
-  stepSpring1D,
-} from '../lib/spring-physics';
-import { glassStore, i18nStore } from '../lib/stores';
+  BUILTIN_MOTION_STYLE_IDS,
+  type BuiltinMotionStyleId,
+  glassStore,
+  i18nStore,
+  motionStore,
+  themeStore,
+} from '../lib/stores';
 import { GLASS_INTENSITIES, GLASS_MODES } from '../lib/stores/glass.svelte';
 import type { GlassIntensity, GlassSurfaceMode } from '../lib/types';
+import {
+  GlassLabController,
+  LOUPE_H,
+  LOUPE_W,
+} from '../lib/ui-engines/glass-lab-controller.svelte';
+import { isBuiltinMotionStyleId } from '../lib/visual/motion-registry';
+import InfoTip from './ui/InfoTip.svelte';
 import LiquidGlassSegment from './ui/LiquidGlassSegment.svelte';
 
 interface Props {
   embedded?: boolean;
+  /** 视图保活可见信号：隐藏时仅停调度器与标记 GL 槽空闲，绝不销毁上下文。 */
+  active?: boolean;
 }
 
-let { embedded = false }: Props = $props();
+let { embedded = false, active = true }: Props = $props();
 
 let m = $derived(i18nStore.m);
 let copy = $derived(m.common.glassSurface);
+let motionCopy = $derived(m.common.motionKinetics);
 
 const modeItems = GLASS_MODES.map((id) => ({ id }));
 const intensityItems = GLASS_INTENSITIES.map((id) => ({ id }));
+const motionItems = BUILTIN_MOTION_STYLE_IDS.map((id) => ({ id }));
+
+let stageEl = $state<HTMLDivElement | null>(null);
+let glCanvasEl = $state<HTMLCanvasElement | null>(null);
+
+const lab = new GlassLabController({
+  getActive: () => active,
+  getStageEl: () => stageEl,
+  getGlCanvasEl: () => glCanvasEl,
+  createGlEngine: (canvas, opts) => new LiquidGlassGlEngine(canvas, opts),
+});
 
 let engineLabel = $derived.by(() => {
   if (glassStore.mode === 'off') {
@@ -44,186 +62,19 @@ let engineLabel = $derived.by(() => {
   return copy.engines.webOptical;
 });
 
-// 交互式光学实验室：可自由按住拖曳的真实折射液态玻璃透镜胶囊
-const LOUPE_W = 148;
-const LOUPE_H = 66;
-const LOUPE_MARGIN = 10;
+function motionStyleCopy(id: BuiltinMotionStyleId) {
+  if (id === 'elastic-wrap') return motionCopy.styles.elasticWrap;
+  if (id === 'smooth') return motionCopy.styles.smooth;
+  return motionCopy.styles.minimal;
+}
 
-let stageEl = $state<HTMLDivElement | null>(null);
-let stageW = $state(280);
-let stageH = $state(148);
-let loupeX = $state(74);
-let loupeY = $state(40);
-let loupeDragging = $state(false);
-let reducedMotion = $state(false);
-
-let springX = { value: 74, velocity: 0 };
-let springY = { value: 40, velocity: 0 };
-let targetX = 74;
-let targetY = 40;
-let dragPointerId: number | null = null;
-let grabOffsetX = LOUPE_W * 0.5;
-let grabOffsetY = LOUPE_H * 0.5;
-
-const isAppleWebKit =
-  typeof navigator !== 'undefined' && isAppleWebKitUserAgent(navigator.userAgent);
-
-let loupeOptics = $derived(
-  resolveOpticalFilterParams({
-    mode: glassStore.mode,
-    intensity: glassStore.intensity,
-    motion: loupeDragging ? 1 : 0.45,
-    variant: 'loupe',
-    reducedMotion,
-  }),
-);
-let useSvgLoupeMirror = $derived(loupeOptics.enabled && !isAppleWebKit);
-
-const loupeScheduler = createDualClockScheduler({
-  onStep(dt, _source, elapsedMs) {
-    if (!loupeDragging && elapsedMs >= MAX_NON_DRAG_ANIMATION_MS) {
-      springX = { value: targetX, velocity: 0 };
-      springY = { value: targetY, velocity: 0 };
-      loupeX = targetX;
-      loupeY = targetY;
-      return false;
-    }
-    const cfg = loupeDragging ? LIQUID_DRAG_SPRING : LIQUID_POSITION_SPRING;
-    springX = stepSpring1D(springX, targetX, dt, cfg);
-    springY = stepSpring1D(springY, targetY, dt, cfg);
-    loupeX = springX.value;
-    loupeY = springY.value;
-
-    const settled =
-      !loupeDragging &&
-      isSpringSettled(springX.value, targetX, springX.velocity) &&
-      isSpringSettled(springY.value, targetY, springY.velocity);
-    if (settled) {
-      loupeX = targetX;
-      loupeY = targetY;
-      return false;
-    }
-    return true;
-  },
+let effectiveMotionBadge = $derived.by(() => {
+  const id = motionStore.effectiveStyleId;
+  if (isBuiltinMotionStyleId(id)) {
+    return motionStyleCopy(id).label;
+  }
+  return motionCopy.styles.elasticWrap.label;
 });
-
-function getStageBounds(): { minX: number; maxX: number; minY: number; maxY: number } {
-  return {
-    minX: LOUPE_MARGIN,
-    maxX: Math.max(LOUPE_MARGIN, stageW - LOUPE_W - LOUPE_MARGIN),
-    minY: LOUPE_MARGIN,
-    maxY: Math.max(LOUPE_MARGIN, stageH - LOUPE_H - LOUPE_MARGIN),
-  };
-}
-
-function centerLoupe(instant = false): void {
-  const b = getStageBounds();
-  targetX = b.minX + (b.maxX - b.minX) * 0.58;
-  targetY = b.minY + (b.maxY - b.minY) * 0.5;
-  if (instant || reducedMotion) {
-    stopLoupeRaf();
-    springX = { value: targetX, velocity: 0 };
-    springY = { value: targetY, velocity: 0 };
-    loupeX = targetX;
-    loupeY = targetY;
-    return;
-  }
-  ensureLoupeRaf();
-}
-
-function stopLoupeRaf(): void {
-  loupeScheduler.stop();
-}
-
-function ensureLoupeRaf(): void {
-  if (typeof window === 'undefined') return;
-  if (loupeScheduler.isRunning()) {
-    loupeScheduler.resetClockOrigin();
-  } else {
-    loupeScheduler.start();
-  }
-}
-
-function handleVisibilityChange(): void {
-  if (loupeScheduler.isRunning()) {
-    loupeScheduler.nudge();
-  }
-}
-
-function handleLoupePointerDown(event: PointerEvent): void {
-  if (event.button !== 0 || !stageEl) return;
-  const box = stageEl.getBoundingClientRect();
-  const relX = event.clientX - box.left;
-  const relY = event.clientY - box.top;
-  grabOffsetX = relX - springX.value;
-  grabOffsetY = relY - springY.value;
-  dragPointerId = event.pointerId;
-  loupeDragging = true;
-  try {
-    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
-  } catch {
-    // 静默兼容无 pointer capture 环境
-  }
-  ensureLoupeRaf();
-}
-
-function handleLoupePointerMove(event: PointerEvent): void {
-  if (!loupeDragging || event.pointerId !== dragPointerId || !stageEl) return;
-  const box = stageEl.getBoundingClientRect();
-  const desiredX = event.clientX - box.left - grabOffsetX;
-  const desiredY = event.clientY - box.top - grabOffsetY;
-  const b = getStageBounds();
-
-  if (desiredX < b.minX) {
-    targetX = b.minX + applyRubberBand(desiredX - b.minX);
-  } else if (desiredX > b.maxX) {
-    targetX = b.maxX + applyRubberBand(desiredX - b.maxX);
-  } else {
-    targetX = desiredX;
-  }
-
-  if (desiredY < b.minY) {
-    targetY = b.minY + applyRubberBand(desiredY - b.minY);
-  } else if (desiredY > b.maxY) {
-    targetY = b.maxY + applyRubberBand(desiredY - b.maxY);
-  } else {
-    targetY = desiredY;
-  }
-
-  if (reducedMotion) {
-    loupeX = Math.max(b.minX, Math.min(b.maxX, desiredX));
-    loupeY = Math.max(b.minY, Math.min(b.maxY, desiredY));
-    springX = { value: loupeX, velocity: 0 };
-    springY = { value: loupeY, velocity: 0 };
-    return;
-  }
-  ensureLoupeRaf();
-}
-
-function handleLoupePointerUp(event: PointerEvent): void {
-  if (!loupeDragging || event.pointerId !== dragPointerId) return;
-  loupeDragging = false;
-  dragPointerId = null;
-  try {
-    const el = event.currentTarget as HTMLElement;
-    if (el.hasPointerCapture(event.pointerId)) {
-      el.releasePointerCapture(event.pointerId);
-    }
-  } catch {
-    // 忽略已释放指针异常
-  }
-  const b = getStageBounds();
-  targetX = Math.max(b.minX, Math.min(b.maxX, targetX));
-  targetY = Math.max(b.minY, Math.min(b.maxY, targetY));
-  if (reducedMotion) {
-    loupeX = targetX;
-    loupeY = targetY;
-    springX = { value: targetX, velocity: 0 };
-    springY = { value: targetY, velocity: 0 };
-  } else {
-    ensureLoupeRaf();
-  }
-}
 
 function handleModeChange(next: GlassSurfaceMode): void {
   glassStore.setMode(next);
@@ -233,59 +84,45 @@ function handleIntensityChange(next: GlassIntensity): void {
   glassStore.setIntensity(next);
 }
 
-onMount(() => {
-  const mq =
-    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-      ? window.matchMedia('(prefers-reduced-motion: reduce)')
-      : null;
-  reducedMotion = mq?.matches ?? false;
-  const onMotionChange = (e: MediaQueryListEvent): void => {
-    reducedMotion = e.matches;
-  };
-  mq?.addEventListener('change', onMotionChange);
+function handleMotionStyleChange(next: BuiltinMotionStyleId): void {
+  motionStore.setStyle(next);
+}
 
-  const measureStage = (): void => {
-    if (!stageEl) return;
-    const rect = stageEl.getBoundingClientRect();
-    if (rect.width > 0 && rect.height > 0) {
-      stageW = rect.width;
-      stageH = rect.height;
-      const b = getStageBounds();
-      if (!loupeDragging) {
-        const clampedX = Math.max(b.minX, Math.min(b.maxX, springX.value));
-        const clampedY = Math.max(b.minY, Math.min(b.maxY, springY.value));
-        springX.value = clampedX;
-        springY.value = clampedY;
-        targetX = clampedX;
-        targetY = clampedY;
-        loupeX = clampedX;
-        loupeY = clampedY;
-      }
-    }
-  };
-
-  measureStage();
-  centerLoupe(true);
-
-  let ro: ResizeObserver | null = null;
-  if (typeof ResizeObserver !== 'undefined' && stageEl) {
-    ro = new ResizeObserver(measureStage);
-    ro.observe(stageEl);
-  }
-
-  return () => {
-    stopLoupeRaf();
-    ro?.disconnect();
-    mq?.removeEventListener('change', onMotionChange);
-  };
+$effect(() => {
+  const isActive = active;
+  const allow = lab.allowWebGlLoupe;
+  untrack(() => {
+    lab.syncActiveEffect(isActive, allow);
+  });
 });
+
+$effect(() => {
+  const _themeId = themeStore.activeThemeId;
+  const _theme = themeStore.theme;
+  const _scheme = themeStore.resolvedScheme;
+  const _locale = i18nStore.locale;
+  const _mode = glassStore.mode;
+  const _intensity = glassStore.intensity;
+  const allow = lab.allowWebGlLoupe;
+  void _themeId;
+  void _theme;
+  void _scheme;
+  void _locale;
+  void _mode;
+  void _intensity;
+  untrack(() => {
+    lab.syncSceneDirtyEffect(allow);
+  });
+});
+
+onMount(() => lab.mount());
 </script>
 
-<svelte:document onvisibilitychange={handleVisibilityChange} />
+<svelte:document onvisibilitychange={() => lab.handleVisibilityChange()} />
 
 {#snippet opticalScene()}
-  <div class="relative h-full w-full select-none">
-    <!-- 声学对数坐标网格与 VDSF 频响曲线（高对比彩色高频纹理，直观放大 Snell 折射折弯） -->
+  <div data-optical-scene-root="1" class="relative h-full w-full select-none">
+    <!-- 声学对数坐标网格与 VDSF 频响曲线（高对比彩色高频纹理，直观放大 Snell 折射与 5 通道色散） -->
     <svg
       class="h-full w-full"
       viewBox="0 0 320 156"
@@ -304,7 +141,6 @@ onMount(() => {
         </linearGradient>
       </defs>
 
-      <!-- 精密网格线 -->
       <g stroke="var(--color-studio-border)" stroke-opacity="0.55" stroke-width="0.75">
         <line x1="0" y1="26" x2="320" y2="26" />
         <line x1="0" y1="52" x2="320" y2="52" />
@@ -319,7 +155,6 @@ onMount(() => {
         <line x1="296" y1="0" x2="296" y2="156" />
       </g>
 
-      <!-- 彩色高频参考波纹 + VDSF 目标频响曲线 -->
       <path
         d="M0 108 C 44 96, 76 62, 118 68 C 162 74, 198 42, 240 50 C 274 56, 298 86, 320 96 L 320 156 L 0 156 Z"
         fill="url(#mm3a-opt-fill)"
@@ -348,7 +183,6 @@ onMount(() => {
       />
     </svg>
 
-    <!-- 清晰声学标尺文字层（穿透透镜边缘时可直观观察 Snell 弯曲与中心锐度） -->
     <div
       class="pointer-events-none absolute inset-x-3 top-2.5 flex items-center justify-between font-mono text-[10px] font-semibold tracking-wider text-studio-ink/90"
     >
@@ -370,16 +204,14 @@ onMount(() => {
 <section
   class={embedded
     ? 'space-y-4 border-t border-studio-border-soft pt-4'
-    : 'space-y-4 rounded-2xl border border-studio-border bg-studio-panel p-4'}
+    : 'studio-section-card space-y-4 rounded-[var(--studio-radius-card)] border border-[var(--studio-card-border)] bg-studio-panel p-4'}
   aria-label={copy.title}
 >
-  <div class="flex flex-wrap items-start justify-between gap-2">
-    <div class="flex items-start gap-2">
-      <Sparkles class="mt-0.5 h-4 w-4 shrink-0 text-accent-cyan" />
-      <div>
-        <h3 class="text-sm font-semibold text-studio-ink">{copy.title}</h3>
-        <p class="mt-0.5 text-xs text-studio-muted">{copy.subtitle}</p>
-      </div>
+  <div class="flex flex-wrap items-center justify-between gap-2">
+    <div class="flex items-center gap-2">
+      <Sparkles class="h-4 w-4 shrink-0 text-accent-cyan" />
+      <h3 class="text-sm font-semibold text-studio-ink">{copy.title}</h3>
+      <InfoTip text={copy.accessibilityTip} title={copy.title} />
     </div>
 
     <span
@@ -405,8 +237,9 @@ onMount(() => {
           ariaLabel={copy.modeLabel}
           slotName="glass-surface-mode"
           accent="cyan"
+          class="[--lg-seg-track-radius:var(--studio-radius-inner)] [--lg-seg-thumb-radius:calc(var(--studio-radius-inner)-4px)]"
           trackClass="gap-1.5 p-1"
-          itemClass="flex flex-col items-start px-3 py-2"
+          itemClass="flex flex-col items-start px-2.5 py-2"
           onChange={handleModeChange}
         >
           {#snippet item({ item: entry, active })}
@@ -415,7 +248,7 @@ onMount(() => {
             >
               {copy.modes[entry.id].label}
             </span>
-            <span class="mt-0.5 line-clamp-2 text-[10px] leading-snug text-studio-subtle">
+            <span class="mt-0.5 line-clamp-2 text-[10.5px] leading-[1.35] text-studio-subtle">
               {copy.modes[entry.id].desc}
             </span>
           {/snippet}
@@ -432,8 +265,9 @@ onMount(() => {
           slotName="glass-surface-intensity"
           accent="cyan"
           disabled={glassStore.mode === 'off'}
-          trackClass="gap-1 p-1"
-          itemClass="flex items-center justify-center px-3 py-1.5 text-center"
+          class="[--lg-seg-track-radius:9999px] [--lg-seg-thumb-radius:9999px]"
+          trackClass="gap-1 rounded-full p-1"
+          itemClass="flex items-center justify-center rounded-full px-3 py-1.5 text-center"
           onChange={handleIntensityChange}
         >
           {#snippet item({ item: entry, active })}
@@ -453,7 +287,7 @@ onMount(() => {
       </div>
     </div>
 
-    <!-- 交互式光学实验室：高频 VDSF 频谱画布 + 可自由按住拖曳的真实折射液态玻璃透镜胶囊 -->
+    <!-- 交互式光学实验室：高频 VDSF 频谱画布 + 全端同源 WebGL2 5 通道色散可拖曳透镜 -->
     <div class="flex flex-col justify-between gap-1.5 lg:col-span-5">
       <div class="flex items-center justify-between gap-2 text-xs font-medium text-studio-muted">
         <span>{copy.previewLabel}</span>
@@ -465,11 +299,23 @@ onMount(() => {
       <div
         bind:this={stageEl}
         data-testid="glass-optical-lab"
-        class="relative min-h-36 flex-1 overflow-hidden rounded-xl border border-studio-border-soft bg-studio-bg"
+        class="relative min-h-36 flex-1 overflow-hidden rounded-[var(--studio-radius-inner)] border-0 bg-studio-bg"
       >
         {@render opticalScene()}
 
-        <!-- 可鼠标/触控直接按住自由拖曳的真实折射液态玻璃透镜胶囊（双击居中） -->
+        {#key lab.canvasKey}
+          <canvas
+            bind:this={glCanvasEl}
+            aria-hidden="true"
+            data-testid="glass-optical-loupe-gl"
+            data-optical-engine={lab.effectiveOpticalEngine}
+            data-gl-ready={lab.glReady ? '1' : '0'}
+            data-gl-errors={String(lab.glErrors)}
+            style:display={lab.isWebGlLoupeActive ? 'block' : 'none'}
+            class="lg-lab-gl-canvas pointer-events-none absolute inset-0 h-full w-full"
+          ></canvas>
+        {/key}
+
         <div
           {@attach attachGlassPointerSpecular}
           role="slider"
@@ -477,74 +323,30 @@ onMount(() => {
           aria-label={copy.previewSampleTitle}
           aria-valuemin={0}
           aria-valuemax={100}
-          aria-valuenow={Math.round((loupeX / Math.max(stageW - LOUPE_W, 1)) * 100)}
+          aria-valuenow={Math.round((lab.loupeX / Math.max(lab.stageW - LOUPE_W, 1)) * 100)}
           data-testid="glass-optical-loupe"
-          class={`lg-lab-loupe absolute top-0 left-0 select-none overflow-hidden rounded-[22px] ${
-            loupeDragging ? 'cursor-grabbing' : 'cursor-grab'
+          data-optical-engine={lab.effectiveOpticalEngine}
+          class={`lg-lab-loupe absolute top-0 left-0 select-none overflow-hidden rounded-full ${
+            lab.loupeDragging ? 'cursor-grabbing' : 'cursor-grab'
           } ${
-            glassStore.mode === 'liquid'
-              ? isAppleWebKit
-                ? 'lg-lab-loupe-liquid lg-lab-loupe-webkit'
-                : 'lg-lab-loupe-liquid'
-              : glassStore.mode === 'frosted'
-                ? 'lg-lab-loupe-frosted'
-                : 'lg-lab-loupe-off'
+            lab.materialSpec.supportsRefraction
+              ? lab.isWebGlLoupeActive
+                ? 'lg-lab-loupe-gl-host'
+                : 'lg-lab-loupe-liquid lg-lab-loupe-fallback'
+              : lab.materialSpec.loupeClass
           }`}
           style:width={`${LOUPE_W}px`}
           style:height={`${LOUPE_H}px`}
-          style:transform={`translate3d(${loupeX.toFixed(2)}px, ${loupeY.toFixed(2)}px, 0) scale(${loupeDragging && glassStore.mode === 'liquid' ? 1.04 : 1})`}
-          onpointerdown={handleLoupePointerDown}
-          onpointermove={handleLoupePointerMove}
-          onpointerup={handleLoupePointerUp}
-          onpointercancel={handleLoupePointerUp}
-          ondblclick={() => centerLoupe(false)}
-          onkeydown={(e) => {
-            const b = getStageBounds();
-            const step = 14;
-            if (e.key === 'ArrowLeft') {
-              e.preventDefault();
-              targetX = Math.max(b.minX, targetX - step);
-              ensureLoupeRaf();
-            } else if (e.key === 'ArrowRight') {
-              e.preventDefault();
-              targetX = Math.min(b.maxX, targetX + step);
-              ensureLoupeRaf();
-            } else if (e.key === 'ArrowUp') {
-              e.preventDefault();
-              targetY = Math.max(b.minY, targetY - step);
-              ensureLoupeRaf();
-            } else if (e.key === 'ArrowDown') {
-              e.preventDefault();
-              targetY = Math.min(b.maxY, targetY + step);
-              ensureLoupeRaf();
-            } else if (e.key === 'Home') {
-              e.preventDefault();
-              centerLoupe(false);
-            }
-          }}
+          style:transform={`translate3d(${lab.loupeX.toFixed(2)}px, ${lab.loupeY.toFixed(2)}px, 0) scaleX(${lab.loupeScaleX.toFixed(4)}) scaleY(${lab.loupeScaleY.toFixed(4)})`}
+          onpointerdown={(e) => lab.handleLoupePointerDown(e)}
+          onpointermove={(e) => lab.handleLoupePointerMove(e)}
+          onpointerup={(e) => lab.handleLoupePointerUp(e)}
+          onpointercancel={(e) => lab.handleLoupePointerUp(e)}
+          ondblclick={() => lab.centerLoupe(false)}
+          onkeydown={(e) => lab.handleLoupeKeydown(e)}
         >
-          {#if useSvgLoupeMirror}
-            <!-- Chromium Portal-Mirror 真实折射层：外层透镜视口 1:1 挂 #mm3a-lens-loupe，内层反向锁定场景坐标 -->
-            <div
-              aria-hidden="true"
-              class="pointer-events-none absolute inset-0 overflow-hidden rounded-[inherit]"
-              style:filter="url(#mm3a-lens-loupe)"
-            >
-              <div
-                class="pointer-events-none absolute top-0 left-0"
-                style:width={`${stageW}px`}
-                style:height={`${stageH}px`}
-                style:transform-origin={`${(loupeX + LOUPE_W * 0.5).toFixed(2)}px ${(loupeY + LOUPE_H * 0.5).toFixed(2)}px`}
-                style:transform={`translate3d(${(-loupeX).toFixed(2)}px, ${(-loupeY).toFixed(2)}px, 0) scale(${loupeOptics.magnification})`}
-              >
-                {@render opticalScene()}
-              </div>
-            </div>
-          {/if}
-
-          <!-- 通透无遮挡光学玻璃透镜：保持中央折射视窗 100% 清晰，仅在边缘落极简高对比微标签 -->
           <div
-            class="pointer-events-none relative z-10 flex h-full w-full flex-col justify-between p-2"
+            class="pointer-events-none relative z-10 flex h-full w-full flex-col justify-between px-4 py-2"
           >
             <div class="flex items-center justify-end">
               <span
@@ -567,12 +369,70 @@ onMount(() => {
       </p>
     </div>
   </div>
+
+  <!-- 正交独立模块：交互动效风格（关闭玻璃材质后仍完整保留弹性包裹与物理反馈） -->
+  <div class="space-y-2.5 border-t border-studio-border-soft pt-3.5">
+    <div class="flex flex-wrap items-start justify-between gap-2">
+      <div class="flex items-start gap-2">
+        <Waves class="mt-0.5 h-4 w-4 shrink-0 text-accent-cyan" />
+        <div>
+          <h4 class="text-xs font-semibold text-studio-ink">{motionCopy.title}</h4>
+          <p class="mt-0.5 text-[11px] text-studio-muted">{motionCopy.subtitle}</p>
+        </div>
+      </div>
+
+      <span
+        data-testid="motion-kinetics-badge"
+        class="inline-flex items-center gap-1.5 rounded-full border border-studio-border bg-studio-surface px-2.5 py-0.5 text-[10.5px] font-medium text-studio-muted"
+      >
+        <span class="h-1.5 w-1.5 rounded-full bg-accent-cyan"></span>
+        <span>{motionStore.reducedMotion ? motionCopy.reducedMotionActive : effectiveMotionBadge}</span>
+      </span>
+    </div>
+
+    <LiquidGlassSegment
+      items={motionItems}
+      value={motionStore.styleId as BuiltinMotionStyleId}
+      role="radiogroup"
+      ariaLabel={motionCopy.title}
+      slotName="motion-kinetics-style"
+      accent="cyan"
+      class="[--lg-seg-track-radius:var(--studio-radius-inner)] [--lg-seg-thumb-radius:calc(var(--studio-radius-inner)-4px)]"
+      trackClass="gap-1.5 p-1"
+      itemClass="flex flex-col items-start px-2.5 py-2"
+      onChange={handleMotionStyleChange}
+    >
+      {#snippet item({ item: entry, active })}
+        <span class={`text-xs font-semibold ${active ? 'text-studio-ink' : 'text-studio-muted'}`}>
+          {motionStyleCopy(entry.id).label}
+        </span>
+        <span class="mt-0.5 line-clamp-2 text-[10.5px] leading-[1.35] text-studio-subtle">
+          {motionStyleCopy(entry.id).desc}
+        </span>
+      {/snippet}
+    </LiquidGlassSegment>
+  </div>
 </section>
 
 <style>
+  .lg-lab-gl-canvas {
+    z-index: 15;
+    contain: strict;
+  }
+
   .lg-lab-loupe {
+    z-index: 20;
     touch-action: none;
     will-change: transform;
+  }
+
+  .lg-lab-loupe-gl-host {
+    background-color: transparent;
+    background-image: radial-gradient(
+      160px circle at var(--lg-pointer-x, 28%) var(--lg-pointer-y, 12%),
+      color-mix(in oklab, #ffffff var(--lg-pointer-alpha, 12%), transparent),
+      transparent 66%
+    );
   }
 
   .lg-lab-loupe-liquid {
@@ -593,13 +453,13 @@ onMount(() => {
       0 0 0 1px color-mix(in oklab, #ffffff 28%, var(--color-studio-border));
   }
 
-  .lg-lab-loupe-webkit {
+  .lg-lab-loupe-fallback {
     background-color: color-mix(in oklab, var(--color-studio-panel) 10%, transparent);
     -webkit-backdrop-filter: blur(1.5px) saturate(210%) contrast(1.06) brightness(1.04);
     backdrop-filter: blur(1.5px) saturate(210%) contrast(1.06) brightness(1.04);
   }
 
-  :global(:root[data-os='linux']) .lg-lab-loupe-webkit {
+  :global(:root[data-os='linux']) .lg-lab-loupe-fallback {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
@@ -610,14 +470,16 @@ onMount(() => {
     backdrop-filter: blur(12px) saturate(130%);
     box-shadow:
       0 10px 24px -10px color-mix(in oklab, #02040a 48%, transparent),
-      inset 0 1px 0 0 color-mix(in oklab, #ffffff 16%, transparent),
+      inset 0 1px 0 0 color-mix(in oklab, #ffffff 18%, transparent),
       0 0 0 1px var(--color-studio-border);
   }
 
   .lg-lab-loupe-off {
     background-color: var(--color-studio-panel);
     box-shadow:
-      0 8px 20px -10px color-mix(in oklab, #02040a 45%, transparent),
+      inset 0 1px 0 0 color-mix(in oklab, #ffffff 24%, transparent),
+      0 6px 18px -8px color-mix(in oklab, #02040a 36%, transparent),
+      0 1px 3px color-mix(in oklab, #02040a 14%, transparent),
       0 0 0 1px var(--color-studio-border);
   }
 </style>

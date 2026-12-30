@@ -227,7 +227,7 @@ export type VolumeStepDelta = (typeof VOLUME_STEP_DELTAS)[number];
 export const VOLUME_STEP_DELTAS_EXTENDED = [-3, -2, -1, 1, 2, 3] as const;
 export type ExtendedVolumeStepDelta = (typeof VOLUME_STEP_DELTAS_EXTENDED)[number];
 
-/** 主控台绝对音量模式的快捷目标挡位（百分比与硬件步进 0..=16 精确对应）。 */
+/** 主控台绝对音量模式的快捷目标档位（百分比与硬件步进 0..=16 精确对应）。 */
 export const ABSOLUTE_VOLUME_QUICK_TARGETS = [
   { percent: 25, step: 4 },
   { percent: 50, step: 8 },
@@ -351,60 +351,188 @@ export const COMMUNITY_WEB_URLS: Readonly<Record<CommunityRegion, string>> = {
   kr: 'https://hub.moondroplab.com/',
 };
 
-/** 默认内置主题标识（冷启动在无系统偏好信号或浅色系统下统一为亮色 `sakura-sky`）。 */
+/** 默认内置主题家族标识（与 `DEFAULT_APPEARANCE_MODE` 正交，默认「樱羽晴空」）。 */
 export const DEFAULT_THEME_ID: StudioThemeId = 'sakura-sky';
 
-/** 内置主题语义色卡真相源（与 `app.css` 保持一致，供设置页色块预览与自定义主题克隆起点）。 */
+/** 默认外观极性模式（默认跟随系统明暗）。 */
+export const DEFAULT_APPEARANCE_MODE = 'system' as const;
+
+/** 内置 3 主题家族 × 浅色/深色双极性语义色卡真相源（与 `app.css` 1:1 对齐）。 */
 export const BUILTIN_THEME_PALETTES: Record<
   StudioThemeId,
-  { baseScheme: ThemeBaseScheme; tokens: CustomThemeTokens }
+  Record<ThemeBaseScheme, CustomThemeTokens>
 > = {
+  'sakura-sky': {
+    light: {
+      bg: '#f2f2f7',
+      surface: '#f5f6fa',
+      panel: '#ffffff',
+      elevated: '#e5e7ef',
+      border: '#d5d9e4',
+      ink: '#111318',
+      muted: '#4a5162',
+      accentCyan: '#0062d1',
+      accentRose: '#d9305e',
+      accentAmber: '#c83e14',
+    },
+    dark: {
+      bg: '#0e0c14',
+      surface: '#231f30',
+      panel: '#191622',
+      elevated: '#2e293f',
+      border: '#3d3652',
+      ink: '#f7f3fa',
+      muted: '#c4bad4',
+      accentCyan: '#67d5f7',
+      accentRose: '#f4729b',
+      accentAmber: '#f59e4b',
+    },
+  },
   'starlight-monitor': {
-    baseScheme: 'dark',
-    tokens: {
-      bg: '#090c13',
-      surface: '#101520',
-      panel: '#161d2c',
-      elevated: '#202a3e',
-      border: '#2e3a54',
-      ink: '#edf2fb',
-      muted: '#b3bed6',
+    light: {
+      bg: '#f1f4f9',
+      surface: '#eef2f7',
+      panel: '#ffffff',
+      elevated: '#e2e8f2',
+      border: '#cfd8e6',
+      ink: '#0f172a',
+      muted: '#475569',
+      accentCyan: '#155eef',
+      accentRose: '#0284c7',
+      accentAmber: '#d97706',
+    },
+    dark: {
+      bg: '#0b0c10',
+      surface: '#22252f',
+      panel: '#181a21',
+      elevated: '#2e3240',
+      border: '#363b4b',
+      ink: '#f3f5fa',
+      muted: '#b4bcd0',
       accentCyan: '#54bbf0',
       accentRose: '#ee74a0',
       accentAmber: '#f0a83a',
     },
   },
-  'sakura-sky': {
-    baseScheme: 'light',
-    tokens: {
-      bg: '#f5f7fd',
-      surface: '#ffffff',
-      panel: '#ecf1fa',
-      elevated: '#e0e8f6',
-      border: '#cad4e8',
-      ink: '#141b2d',
-      muted: '#3f4d6b',
-      accentCyan: '#0369a1',
-      accentRose: '#e11d48',
-      accentAmber: '#b45309',
-    },
-  },
   'vdsf-overdrive': {
-    baseScheme: 'dark',
-    tokens: {
-      bg: '#0a0714',
-      surface: '#120d22',
-      panel: '#19122f',
-      elevated: '#241a43',
-      border: '#3d2c6f',
-      ink: '#f6f1ff',
-      muted: '#c4b5e6',
+    light: {
+      bg: '#f4f1fb',
+      surface: '#ede8f8',
+      panel: '#ffffff',
+      elevated: '#e2daf4',
+      border: '#cfc4ea',
+      ink: '#161029',
+      muted: '#4e436b',
+      accentCyan: '#0891b2',
+      accentRose: '#e11d48',
+      accentAmber: '#9333ea',
+    },
+    dark: {
+      bg: '#0c081a',
+      surface: '#231b3d',
+      panel: '#17122b',
+      elevated: '#2f2552',
+      border: '#433573',
+      ink: '#f7f3ff',
+      muted: '#c8baeb',
       accentCyan: '#22d3ee',
-      accentRose: '#fb7185',
-      accentAmber: '#e879f9',
+      accentRose: '#e879f9',
+      accentAmber: '#fbbf24',
     },
   },
 };
+
+function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const l = (max + min) / 2;
+  if (max === min) return [0, 0, l];
+  const d = max - min;
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h = 0;
+  if (max === rn) h = (gn - bn) / d + (gn < bn ? 6 : 0);
+  else if (max === gn) h = (bn - rn) / d + 2;
+  else h = (rn - gn) / d + 4;
+  return [h / 6, s, l];
+}
+
+function hslToRgb(h: number, s: number, l: number): [number, number, number] {
+  if (s === 0) {
+    const v = l * 255;
+    return [v, v, v];
+  }
+  const hue2rgb = (p: number, q: number, tInput: number) => {
+    let t = tInput;
+    if (t < 0) t += 1;
+    if (t > 1) t -= 1;
+    if (t < 1 / 6) return p + (q - p) * 6 * t;
+    if (t < 1 / 2) return q;
+    if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+    return p;
+  };
+  const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+  const p = 2 * l - q;
+  return [hue2rgb(p, q, h + 1 / 3) * 255, hue2rgb(p, q, h) * 255, hue2rgb(p, q, h - 1 / 3) * 255];
+}
+
+function adaptAccentForScheme(hex: string, targetScheme: ThemeBaseScheme): string {
+  const [h, s, l] = rgbToHsl(...hexToRgb(hex));
+  const nextS = Math.min(0.92, Math.max(0.45, s));
+  const nextL =
+    targetScheme === 'dark'
+      ? Math.min(0.76, Math.max(0.58, l < 0.5 ? 1 - l * 0.65 : l))
+      : Math.min(0.48, Math.max(0.32, l > 0.5 ? 1 - l * 0.82 : l));
+  const [r, g, b] = hslToRgb(h, nextS, nextL);
+  return rgbToHex(r, g, b);
+}
+
+function mixHex(baseHex: string, tintHex: string, tintRatio: number): string {
+  const [br, bg, bb] = hexToRgb(baseHex);
+  const [tr, tg, tb] = hexToRgb(tintHex);
+  const inv = 1 - tintRatio;
+  return rgbToHex(br * inv + tr * tintRatio, bg * inv + tg * tintRatio, bb * inv + tb * tintRatio);
+}
+
+/**
+ * 一键由当前极性色卡派生互补极性色卡：
+ * 保留源主题的色相氛围与强调色家族，同时为目标极性自动校准画布景深与 WCAG AA+ 对比度。
+ */
+export function deriveComplementaryPalette(
+  source: CustomThemeTokens,
+  targetScheme: ThemeBaseScheme,
+): CustomThemeTokens {
+  const seed = BUILTIN_THEME_PALETTES['starlight-monitor'][targetScheme];
+  const tintAnchor = source.accentCyan;
+  if (targetScheme === 'dark') {
+    return {
+      bg: mixHex(seed.bg, tintAnchor, 0.05),
+      surface: mixHex(seed.surface, tintAnchor, 0.07),
+      panel: mixHex(seed.panel, tintAnchor, 0.06),
+      elevated: mixHex(seed.elevated, tintAnchor, 0.08),
+      border: mixHex(seed.border, tintAnchor, 0.1),
+      ink: seed.ink,
+      muted: seed.muted,
+      accentCyan: adaptAccentForScheme(source.accentCyan, 'dark'),
+      accentRose: adaptAccentForScheme(source.accentRose, 'dark'),
+      accentAmber: adaptAccentForScheme(source.accentAmber, 'dark'),
+    };
+  }
+  return {
+    bg: mixHex(seed.bg, tintAnchor, 0.04),
+    surface: mixHex(seed.surface, tintAnchor, 0.05),
+    panel: '#ffffff',
+    elevated: mixHex(seed.elevated, tintAnchor, 0.06),
+    border: mixHex(seed.border, tintAnchor, 0.08),
+    ink: seed.ink,
+    muted: seed.muted,
+    accentCyan: adaptAccentForScheme(source.accentCyan, 'light'),
+    accentRose: adaptAccentForScheme(source.accentRose, 'light'),
+    accentAmber: adaptAccentForScheme(source.accentAmber, 'light'),
+  };
+}
 
 export const CUSTOM_THEME_TOKEN_KEYS: ReadonlyArray<keyof CustomThemeTokens> = [
   'bg',
@@ -962,8 +1090,8 @@ export function createDisconnectedSnapshot(): StudioSnapshotDto {
     },
     preferences: {
       theme: DEFAULT_THEME_ID,
+      appearanceMode: DEFAULT_APPEARANCE_MODE,
       locale: DEFAULT_LOCALE,
-      followSystem: true,
       activeThemeId: null,
       customThemes: [],
       overdriveUnlocked: false,

@@ -102,5 +102,7 @@ export function formatActionNotice(notice: ActionNotice, m: Messages): string {
       return n.linuxUsbAuthCancelled;
     case 'manual_command_copied':
       return n.manualCommandCopied;
+    case 'ota_navigation_locked':
+      return n.otaNavigationLocked;
   }
 }

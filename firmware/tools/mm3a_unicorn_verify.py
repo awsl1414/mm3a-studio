@@ -13,8 +13,8 @@
   Case U-02: Module B 零 Flash 磨损门控 + HID 0x01/0x04/0x24/0x26/0x2D/0x2E/0x30/0x39 + 0x3A 阻断 + Mode 19->6
   Case U-03: R0/R1 动态休眠、BT 断连超时、WS2812B LED 缩放/RGB、冷启 NVRAM 读取与默认源恢复
   Case U-04: Module C Guard v2 白名单、usb_keepalive_en 联动与 GAIA F31 (op 0x01..0x09, <=20 B)
-  Case U-05: Module D 250 ms WDT + v2_ota_disc_guard（提交后断连直写 WDTCON=0x0A000110，零调用 0x100219CE/0x10035ACA）
-  Case U-06: v2.1 扩展 HID 0x3B/0x3C/0x3D（VU/游戏低延迟/配对/清 PDL/一拖二 LDAC 互斥/0.05 dB 平衡/单声道反相）及 v2-debug 0x3E
+  Case U-05: Module D 250 ms + .hook_01b6ca 关中断 + RAM sw_reset_kick(4) + power_on_check_do 正负对抗 + v2_ota_disc_guard
+  Case U-06: v2.1 扩展 HID 0x3B/0x3C/0x3D（真 0x2B/0x2C 派发、真 0x10055106 非 TWS 延迟、有界同步轮询与 v2-debug 0x3E）
   Case U-RT: 1,674 块双槽 NOR Flash 往返（1.2.5 -> v2 -> 1.2.5，保 0xE037 6 B ID 与 22 B 校准）+ XRES 静音包校验
 
 通过以下方式指定官方原厂固件目录：
@@ -131,6 +131,7 @@ ROM_PUSH_REGS: dict[int, tuple[int, ...]] = {
     0x847FC: (RA, S0, S1, S2, S3, S4, S5, S6, S7, S8),
     0x847F8: (RA, S0, S1, S2, S3, S4, S5, S6, S7, S8, S9, S10),
     0x847E0: (RA, S0, S1, S2, S3, S4, S5, S6, S7, S8, S9),
+    0x847DC: (RA, S0, S1, S2, S3, S4, S5, S6, S7, S8, S9),
     0x847C0: (RA, S0, S1, S2, S3, S4, S5, S6, S7, S8, S9, S10),
     0x847A0: CALLEE_SAVED,
 }
@@ -339,6 +340,31 @@ class RV32Emulator:
                 val = self.read_i16(ptr)
                 u.reg_write(A3, _u32(val))
                 u.reg_write(A4, _u32(ptr - 2))
+                u.reg_write(PC, addr + 4)
+                return
+            # Bluetrum 自定义位域清零/置位指令（经 1.2.5 反汇编实证：sw_reset_kick / sw_reset_source_get / power_on_check_do）：
+            #   0xca873733: a4 &= ~(0x1F << 8)   [RAM 0x0002887C sw_reset_kick]
+            #   0xc2c74733: a4 |= BIT(12)        [RAM 0x00028884 sw_reset_kick]
+            #   0xca87b7b3: a5 &= ~(0x1F << 8)   [0x100361C2 / 0x1002514C / 0x100252EA]
+            #   0xc387b7b3: a5 &= ~BIT(24)       [0x1002515C power_on_check_do RTCCON13]
+            if word == 0xCA873733:
+                u.reg_write(A4, _u32(u.reg_read(A4) & ~0x1F00))
+                self.record("bluetrum_bitop", addr, word)
+                u.reg_write(PC, addr + 4)
+                return
+            if word == 0xC2C74733:
+                u.reg_write(A4, _u32(u.reg_read(A4) | 0x1000))
+                self.record("bluetrum_bitop", addr, word)
+                u.reg_write(PC, addr + 4)
+                return
+            if word == 0xCA87B7B3:
+                u.reg_write(A5, _u32(u.reg_read(A5) & ~0x1F00))
+                self.record("bluetrum_bitop", addr, word)
+                u.reg_write(PC, addr + 4)
+                return
+            if word == 0xC387B7B3:
+                u.reg_write(A5, _u32(u.reg_read(A5) & ~(1 << 24)))
+                self.record("bluetrum_bitop", addr, word)
                 u.reg_write(PC, addr + 4)
                 return
 
@@ -1760,88 +1786,451 @@ def _case_u04_guard_v2_and_gaia_f31(xcod: bytes, is_full: bool, profile_id: int)
     }
 
 
-def _case_u05_module_d_ota_disc_guard(xcod: bytes) -> dict:
-    """Case U-05：Module D 250 ms WDT + v2_ota_disc_guard 防蓝灯死机。"""
-    # 1) 正常保持连接提交后，检查 0x01B6B6 传入 tick_check_expire 的超时精确为 250 ms 并触发 WDT
-    emu1 = RV32Emulator(xcod)
-    emu1.write_u(0x4018F, 0x02, 1)  # fot_state[0x1F] bit1=1 (已提交)
-    captured_ms: list[int] = []
+def _attach_real_bt_dispatch(emu: RV32Emulator, state: dict[str, object]) -> None:
+    """挂接真实 BT8961B XCOD 蓝牙消息分发表（0x10095388 / 0x100952B4 -> 0x1005B69C/A2 -> 0x10054D30）。
 
-    def on_tick_expire(e: RV32Emulator, _a: int) -> bool:
-        captured_ms.append(e.u.reg_read(A1))
-        e.ret(1)  # 模拟 250 ms 到期
+    - 严禁 mock stock_bt_game_get (0x1005E292) 或 stock_bt_latency_get (0x10055106)：二者全程执行真实原厂指令；
+    - 严禁再走已废弃的空桩 0x1005E2D4 / 0x1005E2DE（若任何代码误调即断言失败）；
+    - 支持 state["bt_delay_polls"] 控制 "bts" 线程抢占延迟（0=立即完成，N>0=第 N 次 mdelay(2) 后完成，<0=模拟 bts 卡死）。
+    """
+    state.setdefault("bt_delay_polls", 0)
+    state.setdefault("pending_bt_msg", None)
+    state.setdefault("pending_bt_polls", 0)
+
+    # 非 TWS 单机默认态（MM3A 实机开机态：0x142A2=0, 0x41328 bit20=0, 0x40ACC=280, 0x41774=280）
+    emu.write_u(0x142A2, 0, 1)
+    emu.write_u(0x41328, 0, 4)
+    emu.write_u(0x40ACC, 280, 2)
+    emu.write_u(0x41774, 280, 2)
+    emu.write_u(0x4135C, 0, 1)
+    emu.write_u(0x41740, 0, 2)
+
+    def _dispatch_real_bt_msg(e: RV32Emulator, msg: int) -> bool:
+        ogf = (msg >> 24) & 0xFF
+        handler = e.read_u(FLASH + 0x95388 + ogf * 4, 4)
+        e.record("bt_real_dispatch", msg, handler)
+        e.u.reg_write(A0, msg & 0x00FFFFFF)
+        e.u.reg_write(PC, handler)
         return True
 
-    emu1.custom_hooks[0x00027B74] = on_tick_expire
-    emu1.run(FLASH + 0x1B698, stop=FLASH + 0x1B6D6, expect_halt=True)
-    assert captured_ms == [250], f"Module D WDT 延迟应为 250 ms，实际 {captured_ms}"
-    assert emu1.read_u(0x68, 4) == 0x0A000110
+    def on_bt_special_table_lookup(e: RV32Emulator, _a: int) -> bool:
+        """0x1005BEE0 精确语义：扫描 XCOD 0x100950F0 (25 × 8 B)，规避 0x1005BEF0 单条 Bluetrum 私有变址加载指令。"""
+        target = e.u.reg_read(A0) & 0xFFFFFFFF
+        base = FLASH + 0x950F0
+        for idx in range(0x19):
+            key = e.read_u(base + idx * 8, 4)
+            if key == target:
+                e.ret(e.read_u(base + idx * 8 + 4, 1))
+                return True
+        e.ret(0xFF)
+        return True
 
-    # 2) 已提交立刻断连（bit1=1, bit5=1, 0x14498=1）：必须直写 WDTCON=0x0A000110，零调用 0x100219CE/0x10035ACA
-    # 通过动态内存写钩子 + 指令钩子检测 WDTCON 写入与自旋停机，彻底消除硬编码停机地址。
-    c3_cave = MANIFEST.cave_by_id("C3")
-    assert c3_cave is not None
-    c3_va_start = FLASH + c3_cave.xcod_start
-    c3_va_end = FLASH + c3_cave.xcod_end + 1
+    def on_bt_send_msg(e: RV32Emulator, _a: int) -> bool:
+        msg = e.u.reg_read(A0) & 0xFFFFFFFF
+        e.record("bt_send_msg", msg)
+        if msg == 0x0C:
+            e.record("bt_pair", msg)
+            e.ret(0)
+            return True
+        delay = int(state.get("bt_delay_polls", 0))
+        if delay == 0:
+            return _dispatch_real_bt_msg(e, msg)
+        if delay > 0:
+            state["pending_bt_msg"] = msg
+            state["pending_bt_polls"] = delay
+        e.ret(0)
+        return True
 
-    emu2 = RV32Emulator(xcod)
-    emu2.write_u(0x4018F, 0x22, 1)  # bit1 + bit5
-    emu2.write_u(0x14498, 1, 1)
-    emu2.custom_hooks[0x00027B74] = lambda e, _a: (e.ret(0), True)[1]  # 未到 250 ms 就断连
-    emu2.custom_hooks[FLASH + 0x219CE] = lambda e, _a: (e.record("ota_disc_cleanup"), e.ret(0), True)[2]
-    emu2.custom_hooks[FLASH + 0x35ACA] = lambda e, _a: (e.record("fota_uninit"), e.ret(0), True)[2]
+    def on_rt_thread_mdelay(e: RV32Emulator, _a: int) -> bool:
+        ms = e.u.reg_read(A0) & 0xFFFFFFFF
+        e.record("rt_thread_mdelay", ms)
+        pending = state.get("pending_bt_msg")
+        rem = int(state.get("pending_bt_polls", 0))
+        if pending is not None and rem > 0:
+            rem -= 1
+            state["pending_bt_polls"] = rem
+            if rem == 0:
+                state["pending_bt_msg"] = None
+                return _dispatch_real_bt_msg(e, int(pending))
+        e.ret(0)
+        return True
 
-    wdt_writes: list[tuple[int, int, int, int]] = []
+    def on_dead_game_stub(_e: RV32Emulator, addr: int) -> bool:
+        raise AssertionError(f"严禁再调用已失效的空桩蓝牙游戏模式函数：{addr:#x}")
+
+    emu.custom_hooks[FLASH + 0x5BEE0] = on_bt_special_table_lookup
+    emu.custom_hooks[FLASH + 0x54C7C] = lambda e, _a: (e.record("bt_a2dp_reconfig", e.u.reg_read(A0)), e.ret(0), True)[2]
+    emu.custom_hooks[FLASH + 0x53384] = lambda e, _a: (e.record("bt_dsp_sync", e.u.reg_read(A0)), e.ret(0), True)[2]
+    emu.custom_hooks[FLASH + 0x2F5B0] = on_bt_send_msg
+    emu.custom_hooks[0x00026FE0] = on_rt_thread_mdelay
+    emu.custom_hooks[FLASH + 0x5E2D4] = on_dead_game_stub
+    emu.custom_hooks[FLASH + 0x5E2DE] = on_dead_game_stub
+
+
+STOCK_SW_RESET_KICK_BYTES = bytes.fromhex(
+    "9307003c98432205333787ca98c398433347c7c298c39843598d88c38280"
+)
+SW_RESET_KICK_RAM_START = 0x00028874
+SW_RESET_KICK_RAM_END = SW_RESET_KICK_RAM_START + len(STOCK_SW_RESET_KICK_BYTES)
+
+
+def _run_ota_reset_with_bts_hazard(
+    xcod: bytes,
+    *,
+    flag: int,
+    committed: int,
+    elapsed_ms: int,
+    expect_halt: bool,
+    initial_lvdcon: int = 0x00001F01,
+) -> dict:
+    """在仿真高优先级 RT-Thread "bts" (prio 24) 抢占喂狗威胁下执行 bsp_fot_flag_do (0x1001B698)。
+
+    完整追踪 PICCONCLR(0x430)、PICEN(0x444)、LVDCON(0x3C0)、WDTCON(0x68) 的精确写序，
+    并校验进入 .hook_01b6ca 后全程零越界 XIP 取指（仅允许 lock_code_fota + RAM sw_reset_kick）。
+    """
+    lock_fota_start = FLASH + 0x1B200
+    lock_fota_end = FLASH + 0x1BC00
+
+    emu = RV32Emulator(xcod)
+    emu.write_u(0x4018F, flag, 1)
+    emu.write_u(0x14498, committed, 1)
+    emu.write_u(0x430, 0, 4)              # PICCONCLR 初始 0（全局中断开启）
+    emu.write_u(0x444, 0xFFFFFFFF, 4)     # PICEN 初始全 1（32 路 IRQ 全开）
+    emu.write_u(0x68, 0, 4)               # WDTCON 初始 0
+    emu.write_u(0x3C0, initial_lvdcon, 4) # LVDCON 哨兵初值（验证 bits[12:8] 清零 -> BIT(12) -> 4<<8）
+
+    captured_ms: list[int] = []
+    sfr_events: list[tuple[int, int, int]] = []
     halt_pcs: list[int] = []
+    sw_reset_entries: list[tuple[int, int]] = []
+    post_mask_bad_pcs: list[int] = []
+    global_int_enabled = [True]
+    picen_val = [0xFFFFFFFF]
+    wdt_armed = [False]
+    sw_reset_armed = [False]
+    entered_reset_seq = [False]
+    bts_feeds = [0]
+    outcome = ["returned"]
 
-    def on_wdtcon_write(u: Uc, _access: int, address: int, size: int, value: int, _user) -> None:
-        wdt_writes.append((u.reg_read(PC), address, size, value & 0xFFFFFFFF))
+    def on_tick_expire(e: RV32Emulator, _a: int) -> bool:
+        delay_ms = e.u.reg_read(A1) & 0xFFFFFFFF
+        captured_ms.append(delay_ms)
+        e.ret(1 if elapsed_ms >= delay_ms else 0)
+        return True
 
-    def on_post_wdt_halt(u: Uc, addr: int, size: int, _user) -> None:
-        if not wdt_writes:
+    def on_sfr_write(u: Uc, _access: int, address: int, size: int, value: int, _user) -> None:
+        val = value & 0xFFFFFFFF
+        assert size == 4, f"SFR 0x{address:x} 写入宽度异常：{size}"
+        sfr_events.append((u.reg_read(PC), address, val))
+        if address == 0x430 and (val & 1):
+            global_int_enabled[0] = False
+        elif address == 0x444:
+            picen_val[0] = val
+        elif address == 0x68 and val == 0x0A000110:
+            wdt_armed[0] = True
+        elif address == 0x3C0 and (val & 0x1F00) == 0x1400:
+            sw_reset_armed[0] = True
+
+    def on_trace_code(u: Uc, addr: int, size: int, _user) -> None:
+        if addr == FLASH + 0x1B6CA:
+            entered_reset_seq[0] = True
+        if addr == SW_RESET_KICK_RAM_START:
+            sw_reset_entries.append((u.reg_read(A0) & 0xFFFFFFFF, u.reg_read(RA) & 0xFFFFFFFF))
+        if entered_reset_seq[0]:
+            in_lock_fota = lock_fota_start <= addr < lock_fota_end
+            in_sw_reset_ram = SW_RESET_KICK_RAM_START <= addr < SW_RESET_KICK_RAM_END
+            if not (in_lock_fota or in_sw_reset_ram):
+                post_mask_bad_pcs.append(addr)
+
+        if not (wdt_armed[0] or sw_reset_armed[0]):
+            return
+        if not (lock_fota_start <= addr < lock_fota_end):
             return
         insn_bytes = bytes(u.mem_read(addr, size))
         is_self_loop = (size == 2 and insn_bytes == b"\x01\xa0") or (
             size == 4 and insn_bytes == b"\x6f\x00\x00\x00"
         )
-        if is_self_loop:
+        if not is_self_loop:
+            return
+        # 若未关全局中断或未屏蔽全部外设 IRQ，模拟 prio 24 "bts" 抢占 prio 26 "mai" 并执行 WDTCON = 0x0A 喂狗！
+        if global_int_enabled[0] or picen_val[0] != 0:
+            u.mem_write(0x68, (0x0A).to_bytes(4, "little"))
+            bts_feeds[0] += 1
+            if bts_feeds[0] >= 5:
+                outcome[0] = "hung_by_bts_wdt_feed"
+                emu.stopped_by_hook = True
+                u.emu_stop()
+        else:
             halt_pcs.append(addr)
-            emu2.stopped_by_hook = True
+            outcome[0] = "clean_sw_reset_kick" if sw_reset_armed[0] else "clean_wdt_reset"
+            emu.stopped_by_hook = True
             u.emu_stop()
 
-    emu2.u.hook_add(UC_HOOK_MEM_WRITE, on_wdtcon_write, begin=0x68, end=0x6B)
-    emu2.u.hook_add(UC_HOOK_CODE, on_post_wdt_halt, begin=c3_va_start, end=c3_va_end - 1)
-    emu2.run(FLASH + 0x1B698, stop=DONE, expect_halt=True)
-    assert len(wdt_writes) == 1, f"WDTCON 写入次数异常：{wdt_writes}"
-    wdt_pc, wdt_addr, wdt_size, wdt_val = wdt_writes[0]
-    assert c3_va_start <= wdt_pc < c3_va_end, f"WDTCON 写指令越出 C3 iCache 锁定区：{wdt_pc:#x}"
-    assert (wdt_addr, wdt_size, wdt_val) == (0x68, 4, 0x0A000110), wdt_writes[0]
-    assert emu2.read_u(0x68, 4) == 0x0A000110, f"WDTCON 未写入：{emu2.read_u(0x68, 4):#x}"
-    assert len(halt_pcs) == 1 and c3_va_start <= halt_pcs[0] < c3_va_end, f"未在 C3 内进入 WDT 停机自旋：{halt_pcs}"
-    assert "ota_disc_cleanup" not in emu2.calls and "fota_uninit" not in emu2.calls
+    emu.custom_hooks[0x00027B74] = on_tick_expire
+    emu.custom_hooks[FLASH + 0x219CE] = lambda e, _a: (e.record("ota_disc_cleanup"), e.ret(0), True)[2]
+    emu.custom_hooks[FLASH + 0x35ACA] = lambda e, _a: (e.record("fota_uninit"), e.ret(0), True)[2]
+    emu.u.hook_add(UC_HOOK_MEM_WRITE, on_sfr_write, begin=0x68, end=0x6B)
+    emu.u.hook_add(UC_HOOK_MEM_WRITE, on_sfr_write, begin=0x3C0, end=0x3C3)
+    emu.u.hook_add(UC_HOOK_MEM_WRITE, on_sfr_write, begin=0x430, end=0x433)
+    emu.u.hook_add(UC_HOOK_MEM_WRITE, on_sfr_write, begin=0x444, end=0x447)
+    emu.u.hook_add(UC_HOOK_CODE, on_trace_code)
 
-    # 3) 中途断连（未提交：bit5=1, bit1=0, 0x14498=0）：必须安全回退原厂 0x100219CE，不写 WDTCON
-    emu3 = RV32Emulator(xcod)
-    emu3.write_u(0x4018F, 0x20, 1)
-    emu3.write_u(0x14498, 0, 1)
-    emu3.custom_hooks[FLASH + 0x219CE] = lambda e, _a: (e.record("ota_disc_cleanup"), e.ret(0), True)[2]
-    emu3.run(FLASH + 0x1B698, stop=DONE)
-    assert len(emu3.calls.get("ota_disc_cleanup", [])) == 1
-    assert emu3.read_u(0x68, 4) == 0
+    emu.run(FLASH + 0x1B698, stop=DONE, expect_halt=expect_halt)
+    return {
+        "emu": emu,
+        "captured_ms": captured_ms,
+        "sfr_events": sfr_events,
+        "halt_pcs": halt_pcs,
+        "sw_reset_entries": sw_reset_entries,
+        "post_mask_bad_pcs": post_mask_bad_pcs,
+        "bts_feeds": bts_feeds[0],
+        "outcome": outcome[0],
+    }
+
+
+def _verify_post_reset_power_on_check_do(
+    xcod: bytes,
+    info_block: bytes | None = None,
+) -> dict:
+    """运行真实原厂 sw_reset_source_get (0x100361A2) + power_on_check_do (0x1002510A) 复现正/负两条冷启链。
+
+    - 负例（旧 WDT_RST(): LVDCON = BIT(16)）：证明 sw_reset_source_get() == 0，
+      且在 MM3A 真实 xcfg_cb（0xBB=0x21, 0x14..17=0x80182C2C）+ wko_pwrkey_en=1 下
+      power_on_check_do() 必调 sfunc_pwrdown(1) (0x1001F85C)，100% 复现 Round-2 蓝灯关机！
+    - 正例（新 sw_reset_kick(4): LVDCON = BIT(24) | (4<<8)）：证明 sw_reset_source_get() == 4，
+      且 power_on_check_do() 在 0x1002519A 直跳 0x100252DE 干净返回，绝不调用 sfunc_pwrdown(1)！
+    """
+    xcfg_cb = bytearray(0x130)
+    if info_block is not None and len(info_block) >= 16 + 0xBC:
+        raw_xcfg = info_block[16:]
+        xcfg_cb[: min(len(xcfg_cb), len(raw_xcfg))] = raw_xcfg[: len(xcfg_cb)]
+    else:
+        xcfg_cb[0x01] = 0xE6
+        xcfg_cb[0x14:0x18] = struct.pack("<I", 0x80182C2C)
+        xcfg_cb[0xBB] = 0x21
+    assert xcfg_cb[0xBB] == 0x21, f"MM3A xcfg_cb[0xBB] 必须为 0x21 (user_pwrkey_en=1)，实际 {xcfg_cb[0xBB]:#x}"
+    assert struct.unpack_from("<I", xcfg_cb, 0x14)[0] == 0x80182C2C, "MM3A xcfg_cb[0x14..17] 必须为 0x80182C2C (2000ms)"
+
+    def _run_boot_case(lvdcon_boot: int, *, expect_pwrdown: bool) -> dict:
+        emu = RV32Emulator(xcod)
+        # 写入真实 xcfg_cb (0x402A8) 与 sys_cb (0x4E4EC) 关键状态（对齐 0x100274D2..0x100274E2）
+        emu.u.mem_write(0x402A8, bytes(xcfg_cb))
+        emu.write_u(0x4E529, 1, 1)  # sys_cb.wko_pwrkey_en = 1 (xcfg_cb[0xBB] & 0x20 != 0)
+        emu.write_u(0x4E52A, 0, 1)  # sys_cb.adkey_pwrkey_en = 0
+        emu.write_u(0x4E571, 0, 1)  # sys_cb.poweron_flag = 0
+        emu.write_u(0x3C0, lvdcon_boot, 4)
+        emu.write_u(0x3C4, 0, 4)
+
+        # 阶段 1：执行真实原厂 sw_reset_source_get() (0x100361A2)
+        sw_rst_flag = emu.run(FLASH + 0x361A2, stop=DONE, seed_sentinels=True) & 0xFF
+        crstpnd_after_src = emu.read_u(0x3C4, 4)
+        # 按 0x100248BE 真实写入 sys_cb.sw_rst_flag (0x4E52C)
+        emu.write_u(0x4E52C, sw_rst_flag, 1)
+
+        # 阶段 2：执行真实原厂 power_on_check_do() (0x1002510A)，旋钮未按（所有按键扫描返回 0）
+        reached_direct_boot = [False]
+        pwrdown_args: list[int] = []
+        observed_press_time_ms: list[int] = []
+
+        def on_sfunc_pwrdown(e: RV32Emulator, _a: int) -> bool:
+            arg = e.u.reg_read(A0) & 0xFFFFFFFF
+            pwrdown_args.append(arg)
+            e.record("sfunc_pwrdown", arg)
+            e.stopped_by_hook = True
+            e.u.emu_stop()
+            return True
+
+        def on_poc_trace(u: Uc, addr: int, _size: int, _user) -> None:
+            if addr == FLASH + 0x252DE:
+                reached_direct_boot[0] = True
+            elif addr == FLASH + 0x25238:
+                observed_press_time_ms.append(u.reg_read(S1) & 0xFFFFFFFF)
+
+        emu.custom_hooks[0x000280F0] = lambda e, _a: (e.record("pwrkey_pressed"), e.ret(0), True)[2]
+        emu.custom_hooks[0x00026FE0] = lambda e, _a: (e.record("rt_thread_mdelay", e.u.reg_read(A0)), e.ret(0), True)[2]
+        emu.custom_hooks[0x00024A12] = lambda e, _a: (e.record("key_scan_helper"), e.ret(0), True)[2]
+        emu.custom_hooks[FLASH + 0x234EE] = lambda e, _a: (e.record("bsp_key_pwr_scan"), e.ret(0), True)[2]
+        emu.custom_hooks[FLASH + 0x35886] = lambda e, _a: (e.record("unlock_code_charge"), e.ret(0), True)[2]
+        emu.custom_hooks[FLASH + 0x1DBF4] = lambda e, _a: (e.record("bsp_saradc_exit"), e.ret(0), True)[2]
+        emu.custom_hooks[FLASH + 0x1F85C] = on_sfunc_pwrdown
+        emu.u.hook_add(UC_HOOK_CODE, on_poc_trace, begin=FLASH + 0x2510A, end=FLASH + 0x252F6)
+
+        emu.run(FLASH + 0x2510A, stop=DONE, expect_halt=expect_pwrdown, seed_sentinels=True)
+        return {
+            "sw_rst_flag": sw_rst_flag,
+            "crstpnd_after_src": crstpnd_after_src,
+            "reached_direct_boot": reached_direct_boot[0],
+            "pwrdown_args": pwrdown_args,
+            "press_time_ms": observed_press_time_ms,
+            "calls": emu.calls,
+        }
+
+    # 负例：旧 WDT_RST() 仅置 LVDCON[16] -> sw_rst_flag=0 -> power_on_check_do 必调 sfunc_pwrdown(1)
+    neg = _run_boot_case(1 << 16, expect_pwrdown=True)
+    assert neg["sw_rst_flag"] == 0, f"WDT 复位下 sw_reset_source_get 应返回 0，实际 {neg['sw_rst_flag']}"
+    assert not neg["reached_direct_boot"], "WDT 复位负例不得误跳 0x100252DE 免按键直开"
+    assert neg["press_time_ms"] == [2000], f"MM3A PWRON_PRESS_TIME 应为 2000 ms，实际 {neg['press_time_ms']}"
+    assert len(neg["calls"].get("unlock_code_charge", [])) == 1
+    assert len(neg["calls"].get("bsp_saradc_exit", [])) == 1
+    assert neg["pwrdown_args"] == [1], f"WDT 复位负例必须调用 sfunc_pwrdown(1)，实际 {neg['pwrdown_args']}"
+
+    # 正例：新 sw_reset_kick(4) 置 LVDCON[24] | (4<<8) -> sw_rst_flag=4 -> 直跳 0x100252DE 免按键冷启
+    pos = _run_boot_case((1 << 24) | (4 << 8), expect_pwrdown=False)
+    assert pos["sw_rst_flag"] == 4, f"sw_reset_kick(4) 后 sw_reset_source_get 应返回 4，实际 {pos['sw_rst_flag']}"
+    assert pos["crstpnd_after_src"] == (1 << 24), f"应清除 CRSTPND BIT(24)，实际 {pos['crstpnd_after_src']:#x}"
+    assert pos["reached_direct_boot"], "sw_reset_kick(4) 正例必须直达 0x100252DE 免按键开机"
+    assert pos["pwrdown_args"] == [], f"sw_reset_kick(4) 正例严禁调用 sfunc_pwrdown：{pos['pwrdown_args']}"
+    assert "bsp_key_pwr_scan" not in pos["calls"]
+
+    return {
+        "wdt_neg_sw_rst_flag": neg["sw_rst_flag"],
+        "wdt_neg_press_time_ms": neg["press_time_ms"][0],
+        "wdt_neg_sfunc_pwrdown_arg": neg["pwrdown_args"][0],
+        "sw_pos_sw_rst_flag": pos["sw_rst_flag"],
+        "sw_pos_direct_boot_0x100252de": pos["reached_direct_boot"],
+        "sw_pos_sfunc_pwrdown_calls": len(pos["pwrdown_args"]),
+    }
+
+
+def _case_u05_module_d_ota_disc_guard(
+    xcod: bytes,
+    stock_xcod: bytes | None = None,
+    info_block: bytes | None = None,
+) -> dict:
+    """Case U-05：Module D 250 ms + .hook_01b6ca 关中断 + RAM sw_reset_kick(4) + power_on_check_do 正负对抗证明。"""
+    lock_fota_start = FLASH + 0x1B200
+    lock_fota_end = FLASH + 0x1BC00
+    initial_lvdcon = 0x00001F01
+    expected_sfr_seq = [
+        (0x430, 1),          # PICCONCLR = 1 (关全局中断)
+        (0x444, 0),          # PICEN = 0 (屏蔽全部 32 路外设 IRQ)
+        (0x3C0, 0x00000001), # sw_reset_kick Write #1: LVDCON &= ~0x1F00
+        (0x3C0, 0x00001001), # sw_reset_kick Write #2: LVDCON |= BIT(12)
+        (0x3C0, 0x00001401), # sw_reset_kick Write #3: LVDCON |= (4 << 8)
+    ]
+
+    # 校验镜像内 XCOD 0x07C74 -> RAM 0x00028874 的原厂 sw_reset_kick 精确字节未遭篡改
+    actual_sw_reset = xcod[0x07C74 : 0x07C74 + len(STOCK_SW_RESET_KICK_BYTES)]
+    assert actual_sw_reset == STOCK_SW_RESET_KICK_BYTES, (
+        f"XCOD 0x07C74 sw_reset_kick 字节异常：{actual_sw_reset.hex()}"
+    )
+
+    def _assert_clean_masked_sw_reset(res: dict, label: str) -> None:
+        emu: RV32Emulator = res["emu"]
+        seq = [(addr, val) for _pc, addr, val in res["sfr_events"]]
+        assert seq == expected_sfr_seq, f"{label} SFR 写序列错误：{seq}（期望 {expected_sfr_seq}）"
+        assert res["post_mask_bad_pcs"] == [], (
+            f"{label} 关中断后发生越界 XIP/RAM 取指：{[hex(p) for p in res['post_mask_bad_pcs'][:8]]}"
+        )
+        assert len(res["sw_reset_entries"]) == 1, f"{label} 未精确调用一次 RAM sw_reset_kick：{res['sw_reset_entries']}"
+        arg_a0, ret_ra = res["sw_reset_entries"][0]
+        assert arg_a0 == 4, f"{label} sw_reset_kick 参数 a0 必须为 4 (SW_RST_FLAG)，实际 {arg_a0}"
+        assert lock_fota_start <= ret_ra < lock_fota_end, (
+            f"{label} sw_reset_kick 返回地址不在 lock_code_fota 内：{ret_ra:#x}"
+        )
+        # 确认真实执行了原厂 0x0002887C (0xca873733) 与 0x00028884 (0xc2c74733) 两条位操作指令
+        assert emu.calls.get("bluetrum_bitop") == [
+            (0x0002887C, 0xCA873733),
+            (0x00028884, 0xC2C74733),
+        ], f"{label} sw_reset_kick 未完整执行原厂位操作：{emu.calls.get('bluetrum_bitop')}"
+        for pc, addr, _val in res["sfr_events"]:
+            if addr in (0x430, 0x444):
+                assert lock_fota_start <= pc < lock_fota_end, (
+                    f"{label} 中断屏蔽指令 0x{addr:x} 越出 lock_code_fota：{pc:#x}"
+                )
+            elif addr == 0x3C0:
+                assert SW_RESET_KICK_RAM_START <= pc < SW_RESET_KICK_RAM_END, (
+                    f"{label} LVDCON 写指令越出 RAM sw_reset_kick：{pc:#x}"
+                )
+        assert res["outcome"] == "clean_sw_reset_kick" and res["bts_feeds"] == 0, (
+            f"{label} 关中断软复位失败：outcome={res['outcome']} bts_feeds={res['bts_feeds']}"
+        )
+        assert len(res["halt_pcs"]) == 1 and lock_fota_start <= res["halt_pcs"][0] < lock_fota_end, (
+            f"{label} 最终停机自旋 PC 越出 lock_code_fota：{res['halt_pcs']}"
+        )
+        assert emu.read_u(0x430, 4) == 1
+        assert emu.read_u(0x444, 4) == 0
+        assert emu.read_u(0x3C0, 4) == 0x00001401
+        assert emu.read_u(0x68, 4) == 0, f"{label} 不应再触发 WDT_RST 写入 0x68"
+        assert "ota_disc_cleanup" not in emu.calls and "fota_uninit" not in emu.calls
+
+    # 0) 硅片根因复现（原厂 1.2.5 未补丁 0x1001B6CA）：未关中断写 WDTCON=0x0A000110，被 bts 持续喂狗至 0x0A 假死
+    stock_reproduced = False
+    if stock_xcod is not None:
+        r_stock = _run_ota_reset_with_bts_hazard(
+            stock_xcod, flag=0x02, committed=1, elapsed_ms=3000, expect_halt=True
+        )
+        assert r_stock["captured_ms"] == [3000], f"原厂 1.2.5 延迟应为 3000 ms，实际 {r_stock['captured_ms']}"
+        assert [(a, v) for _pc, a, v in r_stock["sfr_events"]] == [(0x68, 0x0A000110)]
+        assert r_stock["outcome"] == "hung_by_bts_wdt_feed" and r_stock["bts_feeds"] >= 5
+        assert r_stock["emu"].read_u(0x68, 4) == 0x0A, "原厂 1.2.5 在 bts 抢占下 WDTCON 应被持续清为 0x0A"
+        stock_reproduced = True
+
+    # 1a) 边界：tick = 249 ms 尚未到期，绝不触发复位或写任何 SFR
+    r_249 = _run_ota_reset_with_bts_hazard(
+        xcod, flag=0x02, committed=1, elapsed_ms=249, expect_halt=False, initial_lvdcon=initial_lvdcon
+    )
+    assert r_249["captured_ms"] == [250], f"Module D 延迟应为 250 ms，实际 {r_249['captured_ms']}"
+    assert r_249["sfr_events"] == [] and r_249["outcome"] == "returned"
+    assert r_249["emu"].read_u(0x3C0, 4) == initial_lvdcon and r_249["emu"].read_u(0x444, 4) == 0xFFFFFFFF
+
+    # 1b) 路径 1（250 ms 计时到期自动重启）：严格 PICCONCLR=1 -> PICEN=0 -> RAM sw_reset_kick(4) 3 次写 LVDCON
+    r_250 = _run_ota_reset_with_bts_hazard(
+        xcod, flag=0x02, committed=1, elapsed_ms=250, expect_halt=True, initial_lvdcon=initial_lvdcon
+    )
+    assert r_250["captured_ms"] == [250]
+    _assert_clean_masked_sw_reset(r_250, "Path1(250ms)")
+
+    # 2) 路径 2（已提交后提前断连，覆盖全部 3 种 OR 边界组合）：统一跳 0x1001B6CA 关中断调用 sw_reset_kick(4)
+    for label, flg, cmt in (
+        ("Path2(flag=0x22,committed=1)", 0x22, 1),
+        ("Path2(flag=0x21,committed=1)", 0x21, 1),
+        ("Path2(flag=0x22,committed=0)", 0x22, 0),
+    ):
+        r_disc = _run_ota_reset_with_bts_hazard(
+            xcod, flag=flg, committed=cmt, elapsed_ms=10, expect_halt=True, initial_lvdcon=initial_lvdcon
+        )
+        _assert_clean_masked_sw_reset(r_disc, label)
+
+    # 3) 路径 3（未提交中途断连：flag bit1=0 & committed=0）：零写 SFR、安全回退原厂 0x100219CE
+    r_mid = _run_ota_reset_with_bts_hazard(
+        xcod, flag=0x20, committed=0, elapsed_ms=0, expect_halt=False, initial_lvdcon=initial_lvdcon
+    )
+    assert r_mid["sfr_events"] == [], f"未提交中途断连严禁写 SFR：{r_mid['sfr_events']}"
+    assert r_mid["emu"].read_u(0x430, 4) == 0 and r_mid["emu"].read_u(0x444, 4) == 0xFFFFFFFF
+    assert r_mid["emu"].read_u(0x3C0, 4) == initial_lvdcon and r_mid["emu"].read_u(0x68, 4) == 0
+    assert r_mid["sw_reset_entries"] == []
+    assert len(r_mid["emu"].calls.get("ota_disc_cleanup", [])) == 1
+
+    # 4) 复位后真实冷启门禁证明：sw_reset_source_get(0x100361A2) + power_on_check_do(0x1002510A) 负例 vs 正例
+    boot_proof = _verify_post_reset_power_on_check_do(
+        stock_xcod if stock_xcod is not None else xcod,
+        info_block=info_block,
+    )
 
     return {
         "wdt_delay_ms": 250,
-        "post_commit_disc_wdtcon": "0x0a000110",
+        "stock_bts_hang_reproduced": stock_reproduced,
+        "sw_reset_kick_ram_va": hex(SW_RESET_KICK_RAM_START),
+        "sfr_reset_sequence": [
+            "0x430=1",
+            "0x444=0",
+            "0x3c0&=~0x1f00",
+            "0x3c0|=0x1000",
+            "0x3c0|=0x0400",
+        ],
+        "post_commit_disc_combos_verified": 3,
         "post_commit_disc_cleanup_calls": 0,
         "mid_transfer_disc_cleanup_calls": 1,
+        "power_on_check_proof": boot_proof,
     }
 
 
 def _case_u06_v21_and_debug(xcod: bytes, is_debug: bool) -> dict:
-    """Case U-06：v2.1 HID 0x3B/0x3C/0x3D 实证与 v2-debug HID 0x3E 休眠/白名单校验。"""
+    """Case U-06：v2.1 HID 0x3B/0x3C/0x3D 实证（真 0x2B/0x2C 派发与真 0x10055106 非 TWS 延迟）及 v2-debug HID 0x3E。"""
     emu = RV32Emulator(xcod)
     i2c_writes: list[tuple[int, int, int]] = []
-    game_state = [0]
+    bt_state: dict[str, object] = {}
 
     def on_hid_send(e: RV32Emulator, _a: int) -> bool:
         buf, length = e.u.reg_read(A0), e.u.reg_read(A1)
@@ -1863,12 +2252,9 @@ def _case_u06_v21_and_debug(xcod: bytes, is_debug: bool) -> dict:
     emu.custom_hooks[FLASH + 0x307B8] = lambda e, _a: (e.record("cm_sync"), e.ret(0), True)[2]
     emu.custom_hooks[FLASH + 0x5D9BE] = lambda e, _a: (e.ret(3), True)[1]
     emu.custom_hooks[FLASH + 0x5D9D6] = lambda e, _a: (e.ret(2), True)[1]
-    emu.custom_hooks[FLASH + 0x5E292] = lambda e, _a: (e.ret(game_state[0]), True)[1]
-    emu.custom_hooks[FLASH + 0x5E2D4] = lambda e, _a: (game_state.__setitem__(0, 1), e.record("game_on"), e.ret(0), True)[3]
-    emu.custom_hooks[FLASH + 0x5E2DE] = lambda e, _a: (game_state.__setitem__(0, 0), e.record("game_off"), e.ret(0), True)[3]
     emu.custom_hooks[FLASH + 0x5E66C] = lambda e, _a: (e.record("bt_multipoint_apply"), e.ret(0), True)[2]
-    emu.custom_hooks[FLASH + 0x2F5B0] = lambda e, _a: (e.record("bt_pair", e.u.reg_read(A0)), e.ret(0), True)[2]
     emu.custom_hooks[FLASH + 0x5E1CC] = lambda e, _a: (e.record("bt_clear_pdl"), e.ret(0), True)[2]
+    _attach_real_bt_dispatch(emu, bt_state)
 
     def send_hid(packet: bytes) -> bytes | None:
         emu.hid_replies.clear()
@@ -1876,26 +2262,63 @@ def _case_u06_v21_and_debug(xcod: bytes, is_debug: bool) -> dict:
         emu.run(FLASH + 0x0C048, stop=DONE, args=(0x64000, 64), seed_sentinels=True)
         return emu.hid_replies[-1] if emu.hid_replies else None
 
-    # 1) HID 0x3B VU/SR/BT 14 B 遥测（修正 SYS+0x52 96 kHz = 10）
+    # 1) 非 TWS (0x142A2=0) + SBC (0x21711=0) 与 AAC (0x21711=2) 真原厂 0x2B/0x2C -> 0x10054D30 & 0x10055106 端到端证明
     emu.write_u(0x14366, 0xFF00, 2)  # L clipping
     emu.write_u(0x1436A, 0x4000, 2)  # R normal
     emu.write_u(0x14368, 0x9F80, 2)  # avg
     emu.write_u(0x4E53E, 10, 1)      # 96 kHz (SYS52_RATE_96K = 10)
-    emu.write_u(0x21711, 5, 1)       # LDAC codec id
-    emu.write_u(0x41774, 85, 2)      # 85 ms
-    game_state[0] = 1
-    r3b = send_hid(bytes([0x4B, 0x80, 0x3B, 0x00]))
-    assert r3b is not None and r3b[:4] == bytes([0x4B, 0x80, 0x3B, 14])
-    assert struct.unpack_from("<HHHBBBBBH B".replace(" ", ""), r3b, 4) == (0xFF00, 0x4000, 0x9F80, 10, 0x01, 3, 2, 5, 85, 1)
+    emu.write_u(0x21711, 0, 1)       # SBC codec id = 0
+    assert emu.read_u(0x17EC4, 2) == 60 and emu.read_u(0x17EC6, 2) == 280
+    assert emu.read_u(0x41774, 2) == 280
 
-    # 2) HID 0x3C BT 控制：游戏低延迟、配对、不关机清 PDL、一拖二 LDAC 互斥
-    send_hid(bytes([0x4B, 0x01, 0x3C, 0x02, 0x01, 0x00]))
-    assert len(emu.calls.get("game_off", [])) == 1
+    # SBC 开启游戏模式 -> 投递 0x2B -> 真 0x10054D30 写 0x40ACC=60, 0x41328 bit20=1，0x41774 仍为 280
+    emu.calls.clear()
     send_hid(bytes([0x4B, 0x01, 0x3C, 0x02, 0x01, 0x01]))
-    assert len(emu.calls.get("game_on", [])) == 1
-    r3c_g1 = send_hid(bytes([0x4B, 0x80, 0x3C, 0x01, 0x01]))
-    assert r3c_g1 is not None and r3c_g1[:8] == bytes([0x4B, 0x80, 0x3C, 4, 1, 1, 85, 0])
+    assert emu.calls.get("bt_send_msg") == [(0x2B,)]
+    assert emu.read_u(0x40ACC, 2) == 60 and emu.read_u(0x41774, 2) == 280
+    r3b_sbc = send_hid(bytes([0x4B, 0x80, 0x3B, 0x00]))
+    assert r3b_sbc is not None and r3b_sbc[:4] == bytes([0x4B, 0x80, 0x3B, 14])
+    assert struct.unpack_from("<HHHBBBBBH B".replace(" ", ""), r3b_sbc, 4) == (0xFF00, 0x4000, 0x9F80, 10, 0x01, 3, 2, 0, 60, 1)
+    r3c_sbc = send_hid(bytes([0x4B, 0x80, 0x3C, 0x01, 0x01]))
+    assert r3c_sbc is not None and r3c_sbc[:8] == bytes([0x4B, 0x80, 0x3C, 4, 1, 1, 60, 0])
 
+    # 关闭游戏模式 -> 投递 0x2C -> 真 0x10054D30 恢复 0x40ACC=280, game_get=0
+    emu.calls.clear()
+    send_hid(bytes([0x4B, 0x01, 0x3C, 0x02, 0x01, 0x00]))
+    assert emu.calls.get("bt_send_msg") == [(0x2C,)]
+    assert emu.read_u(0x40ACC, 2) == 280
+    r3c_off = send_hid(bytes([0x4B, 0x80, 0x3C, 0x01, 0x01]))
+    assert r3c_off is not None and r3c_off[:8] == bytes([0x4B, 0x80, 0x3C, 4, 1, 0]) + struct.pack("<H", 280)
+
+    # AAC (0x21711=2) 开启游戏模式 + 模拟 bts 延迟 3 次 mdelay(2) 后才完成抢占 -> 精确收 80 ms (60+20)
+    emu.write_u(0x21711, 2, 1)       # AAC codec id = 2
+    bt_state["bt_delay_polls"] = 3
+    emu.calls.clear()
+    send_hid(bytes([0x4B, 0x01, 0x3C, 0x02, 0x01, 0x01]))
+    assert emu.calls.get("bt_send_msg") == [(0x2B,)]
+    assert emu.calls.get("rt_thread_mdelay") == [(2,), (2,), (2,)], f"应精确轮询 3 次 mdelay(2)：{emu.calls.get('rt_thread_mdelay')}"
+    assert emu.read_u(0x40ACC, 2) == 80 and emu.read_u(0x41774, 2) == 280
+    r3b_aac = send_hid(bytes([0x4B, 0x80, 0x3B, 0x00]))
+    assert r3b_aac is not None and struct.unpack_from("<HHHBBBBBHB", r3b_aac, 4) == (0xFF00, 0x4000, 0x9F80, 10, 0x01, 3, 2, 2, 80, 1)
+    r3c_aac = send_hid(bytes([0x4B, 0x80, 0x3C, 0x01, 0x01]))
+    assert r3c_aac is not None and r3c_aac[:8] == bytes([0x4B, 0x80, 0x3C, 4, 1, 1, 80, 0])
+
+    # 模拟 bts 卡死永不更新 -> 必须在 <= 10 次 mdelay(2) 内安全收敛返回，绝不死循环
+    bt_state["bt_delay_polls"] = -1
+    emu.calls.clear()
+    send_hid(bytes([0x4B, 0x01, 0x3C, 0x02, 0x01, 0x00]))
+    assert emu.calls.get("bt_send_msg") == [(0x2C,)]
+    assert emu.calls.get("rt_thread_mdelay") == [(2,)] * 10, f"bts 卡死时必须严格上限 10 次 mdelay(2)：{emu.calls.get('rt_thread_mdelay')}"
+    bt_state["bt_delay_polls"] = 0
+
+    # HID 0x3C sub 1 非法布尔参数 (2, 0xFF) 必须拒收且零状态变更
+    for bad_en, bad_p in ((2, 0), (0xFF, 0), (1, 2), (0, 0xFF)):
+        emu.calls.clear()
+        send_hid(bytes([0x4B, 0x01, 0x3C, 0x03, 0x01, bad_en, bad_p]))
+        assert "bt_send_msg" not in emu.calls and "cm_sync" not in emu.calls
+
+    # 2) HID 0x3C 配对、不关机清 PDL、一拖二 LDAC 互斥
+    emu.calls.clear()
     send_hid(bytes([0x4B, 0x01, 0x3C, 0x02, 0x02, 0x01]))
     assert emu.calls.get("bt_pair") == [(0x0C,)]
 
@@ -1992,7 +2415,6 @@ def create_v2_harness(xcod: bytes) -> tuple[RV32Emulator, dict[str, object]]:
         },
         "events": [],
         "i2c_writes": [],
-        "game_mode": 0,
         "acm_regs": {0x58: {}, 0x5C: {}},
         "acm_page": {0x58: 0, 0x5C: 0},
         "i2c_bus": {
@@ -2171,19 +2593,6 @@ def create_v2_harness(xcod: bytes) -> tuple[RV32Emulator, dict[str, object]]:
     emu.custom_hooks[FLASH + 0x1D462] = on_i2c_send_nack
     emu.custom_hooks[FLASH + 0x5D9BE] = lambda e, _a: (e.ret(3), True)[1]
     emu.custom_hooks[FLASH + 0x5D9D6] = lambda e, _a: (e.ret(2), True)[1]
-    emu.custom_hooks[FLASH + 0x5E292] = lambda e, _a: (e.ret(state["game_mode"]), True)[1]
-    emu.custom_hooks[FLASH + 0x5E2D4] = lambda e, _a: (
-        state.__setitem__("game_mode", 1),
-        e.record("game_on"),
-        e.ret(0),
-        True,
-    )[3]
-    emu.custom_hooks[FLASH + 0x5E2DE] = lambda e, _a: (
-        state.__setitem__("game_mode", 0),
-        e.record("game_off"),
-        e.ret(0),
-        True,
-    )[3]
     emu.custom_hooks[FLASH + 0x5E386] = lambda e, _a: (e.record("bt_stack_init"), e.ret(1), True)[2]
     emu.custom_hooks[FLASH + 0x5E66C] = lambda e, _a: (
         state["events"].append(("bt_multipoint_apply",)),
@@ -2191,8 +2600,8 @@ def create_v2_harness(xcod: bytes) -> tuple[RV32Emulator, dict[str, object]]:
         e.ret(0),
         True,
     )[3]
-    emu.custom_hooks[FLASH + 0x2F5B0] = lambda e, _a: (e.record("bt_pair", e.u.reg_read(A0)), e.ret(0), True)[2]
     emu.custom_hooks[FLASH + 0x5E1CC] = lambda e, _a: (e.record("bt_clear_pdl"), e.ret(0), True)[2]
+    _attach_real_bt_dispatch(emu, state)
     return emu, state
 
 
@@ -2284,7 +2693,14 @@ def _case_u07_adversarial_boundary_matrix(
         # 模拟 0x10024DE2 已从 NVRAM 0xF7 加载 SYS+0x4F
         emu.write_u(0x4E53B, state["nvram"].get(0xF7, b"\x01")[0], 1)
         emu.write_u(0x17E54, 1, 1)
-        state["game_mode"] = 0
+        # 重置 BT 低延迟运行态至开机默认非 TWS 态（bit20=0, 0x40ACC=280, 0x41774=280）
+        emu.write_u(0x142A2, 0, 1)
+        emu.write_u(0x41328, 0, 4)
+        emu.write_u(0x40ACC, 280, 2)
+        emu.write_u(0x41774, 280, 2)
+        state["bt_delay_polls"] = 0
+        state["pending_bt_msg"] = None
+        state["pending_bt_polls"] = 0
         # 1) boot_nvram_load (0x10024E34)
         emu.u.reg_write(S1, 0x4E4EC)
         emu.run(FLASH + 0x24E34, stop=FLASH + 0x24E38, check_callee_saved=True)
@@ -2516,16 +2932,25 @@ def _case_u07_adversarial_boundary_matrix(
     persist_cases += 2
 
     # B6) HID 0x3C sub 1 / F31 op 0x0B BT_GAME_MODE: 默认 persist=0，显式 persist=1 落 v2_cfg_ext.ext_flags.bit1
+    # 全程走真 0x2B/0x2C -> 0x1005C46C -> 0x1005B69C/A2 -> 0x10054D30 & 0x1005E292/0x10055106
+    emu_p.write_u(0x21711, 2, 1)  # AAC (80 ms)
     emu_p.calls.clear()
     _hid(emu_p, bytes([0x4B, 0x01, 0x3C, 0x02, 0x01, 0x01]))
-    assert st_p["game_mode"] == 1 and "cm_sync" not in emu_p.calls
+    assert ((emu_p.read_u(0x41328, 4) >> 20) & 1) == 1 and emu_p.read_u(0x40ACC, 2) == 80
+    assert emu_p.calls.get("bt_send_msg") == [(0x2B,)] and "cm_sync" not in emu_p.calls
+    emu_p.calls.clear()
     _cold_boot(emu_p, st_p)
-    assert st_p["game_mode"] == 0 and (emu_p.read_u(0x2BBF1) & 0x02) == 0
+    assert ((emu_p.read_u(0x41328, 4) >> 20) & 1) == 0 and emu_p.read_u(0x40ACC, 2) == 280
+    assert (emu_p.read_u(0x2BBF1) & 0x02) == 0 and "bt_send_msg" not in emu_p.calls
     emu_p.calls.clear()
     _f31(emu_p, 0x0B, bytes([1, 1]))
     assert len(emu_p.calls.get("cm_sync", [])) == 1 and (emu_p.read_u(0x2BBF1) & 0x02) == 0x02
+    assert emu_p.calls.get("bt_send_msg") == [(0x2B,)] and emu_p.read_u(0x40ACC, 2) == 80
+    emu_p.calls.clear()
     _cold_boot(emu_p, st_p)
-    assert st_p["game_mode"] == 1 and (emu_p.read_u(0x2BBF1) & 0x02) == 0x02
+    assert emu_p.calls.get("bt_send_msg") == [(0x2B,)]
+    assert ((emu_p.read_u(0x41328, 4) >> 20) & 1) == 1 and emu_p.read_u(0x40ACC, 2) == 80
+    assert (emu_p.read_u(0x2BBF1) & 0x02) == 0x02
     persist_cases += 2
 
     # B7) HID 0x3C sub 4 / F31 op 0x0E BT_MULTIPOINT_LABS: 默认 persist=1，显式 persist=0 零写盘；
@@ -2557,7 +2982,7 @@ def _case_u07_adversarial_boundary_matrix(
     assert [ev[0] for ev in st_p["events"] if ev[0] in ("gaia_send", "bt_multipoint_apply")] == ["gaia_send"]
     # 模拟持久化 multipoint=1 后官方 App 重新写 SYS+0x4F=1 再重入 bt_cfg_init (0x10021EF6..0x10021F06)
     _cold_boot(emu_p, st_p)
-    assert emu_p.read_u(0x17E54) == 2 and emu_p.read_u(0x4E53B) == 0 and st_p["game_mode"] == 1
+    assert emu_p.read_u(0x17E54) == 2 and emu_p.read_u(0x4E53B) == 0 and ((emu_p.read_u(0x41328, 4) >> 20) & 1) == 1
     emu_p.write_u(0x4E53B, 1, 1)
     emu_p.write_u(0x17E4E, 0x0045, 2)
     emu_p.write_u(0x402A8 + 0x48, 0x00, 1)
@@ -2617,7 +3042,7 @@ def _case_u07_adversarial_boundary_matrix(
         _cold_boot(emu_p, st_p)
         assert "cm_write" not in emu_p.calls and "cm_sync" not in emu_p.calls, f"损坏冷启意外写盘：{emu_p.calls}"
         assert emu_p.read_u(0x2BBF1) == 0 and emu_p.read_u(0x2BBF6, 2) == 0 and emu_p.read_u(0x2BBF8, 2) == 0
-        assert emu_p.read_u(0x17E54) == 1 and st_p["game_mode"] == 0
+        assert emu_p.read_u(0x17E54) == 1 and ((emu_p.read_u(0x41328, 4) >> 20) & 1) == 0
         if c0_blob != bytes(good_c0):
             assert emu_p.read_u(0x2BBE0, 2) == 0x3256 and emu_p.read_u(0x2BBE3) == 0
         corruption_cases += 1
@@ -2726,21 +3151,41 @@ def _case_u07_adversarial_boundary_matrix(
     emu_g.write_u(0x1436A, 0x3000, 2)
     emu_g.write_u(0x14368, 0x9000, 2)
     emu_g.write_u(0x4E53E, 10, 1)  # 96 kHz
-    emu_g.write_u(0x21711, 5, 1)   # LDAC
-    emu_g.write_u(0x41774, 65, 2)  # 65 ms
+    emu_g.write_u(0x21711, 0, 1)   # SBC (60 ms low-latency / 280 ms normal)
+    emu_g.write_u(0x40ACC, 280, 2)
+    emu_g.write_u(0x41774, 280, 2)
     emu_g.write_u(0x17E54, 1, 1)
     emu_g.write_u(0x4E53B, 1, 1)
 
-    # op 0x0A (18 B)
+    # op 0x0A (18 B) — 初始关闭态读 280 ms
     r_0a = _f31(emu_g, 0x0A)
     assert len(r_0a) == 18 and r_0a[:4] == bytes([0x00, 0x1D, 0x3F, 0x0A])
-    assert struct.unpack_from("<HHHBBBBBHB", r_0a, 4) == (0xFE80, 0x3000, 0x9000, 10, 1, 3, 2, 5, 65, 0)
-    # op 0x0B GET/SET (7 B)
+    assert struct.unpack_from("<HHHBBBBBHB", r_0a, 4) == (0xFE80, 0x3000, 0x9000, 10, 1, 3, 2, 0, 280, 0)
+    # op 0x0B GET/SET (7 B)：SBC on -> 60 ms（0x41774 仍 280），off -> 280 ms；AAC on -> 80 ms（含延迟 3 次轮询与卡死上限 10 次）
     r_0b_s = _f31(emu_g, 0x0B, bytes([1]))
-    assert len(r_0b_s) == 7 and r_0b_s == bytes([0x00, 0x1D, 0x3F, 0x0B, 1, 65, 0])
-    r_0b_g = _f31(emu_g, 0x0B)
-    assert r_0b_g == r_0b_s
+    assert len(r_0b_s) == 7 and r_0b_s == bytes([0x00, 0x1D, 0x3F, 0x0B, 1]) + struct.pack("<H", 60)
+    assert emu_g.read_u(0x40ACC, 2) == 60 and emu_g.read_u(0x41774, 2) == 280
+    assert struct.unpack_from("<HHHBBBBBHB", _f31(emu_g, 0x0A), 4)[8:] == (60, 1)
+    assert _f31(emu_g, 0x0B) == r_0b_s
+    r_0b_off = _f31(emu_g, 0x0B, bytes([0]))
+    assert r_0b_off == bytes([0x00, 0x1D, 0x3F, 0x0B, 0]) + struct.pack("<H", 280)
+    emu_g.write_u(0x21711, 2, 1)   # AAC (+20 ms -> 80 ms)
+    st_g["bt_delay_polls"] = 3
+    emu_g.calls.clear()
+    r_0b_aac = _f31(emu_g, 0x0B, bytes([1]))
+    assert r_0b_aac == bytes([0x00, 0x1D, 0x3F, 0x0B, 1]) + struct.pack("<H", 80)
+    assert emu_g.calls.get("rt_thread_mdelay") == [(2,), (2,), (2,)]
+    assert struct.unpack_from("<HHHBBBBBHB", _f31(emu_g, 0x0A), 4)[7:] == (2, 80, 1)
+    assert emu_g.read_u(0x41774, 2) == 280
+    # op 0x0B 非法布尔值 (2 / 0xFF) 必须回 0x8B 0x05 且零状态变更
+    st_g["bt_delay_polls"] = 0
+    for bad_gm in (bytes([2]), bytes([0xFF]), bytes([1, 2]), bytes([0, 0xFF])):
+        emu_g.calls.clear()
+        assert _f31(emu_g, 0x0B, bad_gm) == bytes([0x00, 0x1D, 0x3F, 0x8B, 0x05])
+        assert "bt_send_msg" not in emu_g.calls and "cm_sync" not in emu_g.calls
+    assert emu_g.read_u(0x40ACC, 2) == 80 and ((emu_g.read_u(0x41328, 4) >> 20) & 1) == 1
     # op 0x0C SET [0x01] (5 B) & 非法参数拒收
+    emu_g.calls.clear()
     r_0c = _f31(emu_g, 0x0C, bytes([1]))
     assert len(r_0c) == 5 and r_0c == bytes([0x00, 0x1D, 0x3F, 0x0C, 1]) and emu_g.calls.get("bt_pair") == [(0x0C,)]
     assert _f31(emu_g, 0x0C, bytes([0])) == bytes([0x00, 0x1D, 0x3F, 0x8C, 0x05])
@@ -3330,8 +3775,10 @@ def check_patched_fot_regression(
     u03_res = _case_u03_sleep_led_nvram(patched_img.xcod, is_full)
     # Case U-04: Guard v2 + GAIA F31
     u04_res = _case_u04_guard_v2_and_gaia_f31(patched_img.xcod, is_full, profile.v2_profile_id)
-    # Case U-05: Module D 250 ms WDT + v2_ota_disc_guard
-    u05_res = _case_u05_module_d_ota_disc_guard(patched_img.xcod)
+    # Case U-05: Module D 250 ms + .hook_01b6ca 关中断 + RAM sw_reset_kick(4) + power_on_check_do 正负对抗
+    u05_res = _case_u05_module_d_ota_disc_guard(
+        patched_img.xcod, baseline_fot.xcod, baseline_fot.info_block
+    )
     # Case U-06: v2.1 (0x3B/0x3C/0x3D) + v2-debug (0x3E)
     u06_res = _case_u06_v21_and_debug(patched_img.xcod, is_debug) if is_full else {"skipped_for_lite": True}
     # Case U-07: 全边界、对抗性与 SP/s0..s11 不变量矩阵
@@ -3558,7 +4005,7 @@ def check_7_peq_18band_end_to_end(xcod_125: bytes, fot_125: bytes) -> dict:
     c3_cave = MANIFEST.cave_by_id("C3")
     assert c3_cave is not None
     allowed_fota_offs = set(range(c3_cave.xcod_start, c3_cave.xcod_end + 1))
-    for aid in ("ota_wdt_delay_250ms", "ota_disc_guard"):
+    for aid in ("ota_wdt_delay_250ms", "ota_wdt_hard_reset", "ota_disc_guard"):
         anc = MANIFEST.anchor_by_id(aid)
         assert anc is not None
         allowed_fota_offs.update(range(anc.xcod_offset, anc.xcod_offset + anc.length_bytes))

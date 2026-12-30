@@ -430,6 +430,17 @@ pub struct CommunityPresetRemoteDto {
     pub created_at: Option<String>,
 }
 
+/// `list_community_presets` 分页响应 DTO（含服务端总数与翻页游标信息）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommunityPresetPageDto {
+    pub items: Vec<CommunityPresetRemoteDto>,
+    pub total: u64,
+    pub page: u32,
+    pub page_size: u32,
+    pub has_more: bool,
+}
+
 /// `toggle_community_like` 响应 DTO。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

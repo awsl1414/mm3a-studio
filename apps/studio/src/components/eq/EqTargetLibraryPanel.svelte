@@ -89,7 +89,7 @@ function curveLabel(key: 'original' | 'equalized' | 'peqOnly' | 'target' | 'stas
 {#if open}
   <aside
     data-testid="eq-target-panel"
-    class="eq-target-drawer flex w-full shrink-0 flex-col gap-3 rounded-xl border border-studio-border/80 bg-studio-surface/92 p-3 lg:w-52 xl:w-56 2xl:w-60"
+    class="eq-target-drawer flex w-full shrink-0 flex-col gap-3 rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border)] bg-studio-surface/92 p-3 lg:w-52 xl:w-56 2xl:w-60"
   >
     <div class="flex items-center justify-between gap-2">
       <h3 class="truncate text-xs font-semibold text-studio-ink">
@@ -98,7 +98,7 @@ function curveLabel(key: 'original' | 'equalized' | 'peqOnly' | 'target' | 'stas
       <button
         type="button"
         onclick={triggerUpload}
-        class="inline-flex shrink-0 items-center gap-1 rounded-lg border border-studio-border bg-studio-bg px-2 py-1 text-[10.5px] font-medium text-studio-ink transition-colors hover:border-accent-cyan/50 hover:text-accent-cyan"
+        class="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--studio-card-border)] bg-studio-bg px-2.5 py-1 text-[10.5px] font-medium text-studio-ink transition-colors hover:border-accent-cyan/50 hover:text-accent-cyan"
       >
         <FileUp class="h-3 w-3 text-accent-cyan" />
         <span>{m.eq.targetLibrary.uploadButton}</span>
@@ -120,17 +120,17 @@ function curveLabel(key: 'original' | 'equalized' | 'peqOnly' | 'target' | 'stas
         type="search"
         bind:value={searchQuery}
         placeholder={m.eq.targetLibrary.searchPlaceholder}
-        class="w-full rounded-lg border border-studio-border bg-studio-bg py-1.5 pr-2.5 pl-7 text-[11px] text-studio-ink placeholder:text-studio-subtle focus:border-accent-cyan/60 focus:outline-none"
+        class="w-full rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border)] bg-studio-bg py-1.5 pr-2.5 pl-7 text-[11px] text-studio-ink placeholder:text-studio-subtle focus:border-accent-cyan/60 focus:outline-none"
       />
     </div>
 
     {#if uploadError}
-      <p role="alert" class="rounded-lg bg-accent-rose/12 px-2 py-1 text-[10.5px] text-accent-rose">
+      <p role="alert" class="rounded-[var(--studio-radius-control)] bg-accent-rose/12 px-2 py-1 text-[10.5px] text-accent-rose">
         {uploadError}
       </p>
     {/if}
 
-    <div class="max-h-56 space-y-2.5 overflow-y-auto pr-0.5 lg:max-h-[268px]">
+    <div class="max-h-56 space-y-2.5 overflow-x-hidden overflow-y-auto pr-0.5 lg:max-h-[268px]">
       <!-- 声学参考 -->
       {#if standardItems.length > 0}
         <div class="space-y-1">
@@ -140,14 +140,15 @@ function curveLabel(key: 'original' | 'equalized' | 'peqOnly' | 'target' | 'stas
           {#each standardItems as item (item.id)}
             <button
               type="button"
+              title={item.name}
               onclick={() => toggleTarget(item.id)}
-              class={`flex w-full items-center justify-between gap-2 rounded-lg border px-2 py-1.5 text-left text-[11px] transition-colors ${
+              class={`flex w-full items-center justify-between gap-2 rounded-[var(--studio-radius-control)] border px-2 py-1.5 text-left text-[11px] transition-colors ${
                 eqWorkbenchStore.selectedTargetId === item.id
                   ? 'border-accent-emerald/55 bg-accent-emerald/12 font-medium text-accent-emerald'
                   : 'border-transparent bg-studio-bg/60 text-studio-muted hover:bg-studio-elevated hover:text-studio-ink'
               }`}
             >
-              <span class="truncate">{item.name}</span>
+              <span class="line-clamp-2 min-w-0 flex-1 break-words leading-snug">{item.name}</span>
               {#if eqWorkbenchStore.selectedTargetId === item.id}
                 <Check class="h-3 w-3 shrink-0" />
               {/if}
@@ -170,14 +171,15 @@ function curveLabel(key: 'original' | 'equalized' | 'peqOnly' | 'target' | 'stas
           {#each officialItems as item (item.id)}
             <button
               type="button"
+              title={item.name}
               onclick={() => toggleTarget(item.id)}
-              class={`flex w-full items-center justify-between gap-2 rounded-lg border px-2 py-1.5 text-left text-[11px] transition-colors ${
+              class={`flex w-full items-center justify-between gap-2 rounded-[var(--studio-radius-control)] border px-2 py-1.5 text-left text-[11px] transition-colors ${
                 eqWorkbenchStore.selectedTargetId === item.id
                   ? 'border-accent-emerald/55 bg-accent-emerald/12 font-medium text-accent-emerald'
                   : 'border-transparent bg-studio-bg/60 text-studio-muted hover:bg-studio-elevated hover:text-studio-ink'
               }`}
             >
-              <span class="truncate">{item.name}</span>
+              <span class="line-clamp-2 min-w-0 flex-1 break-words leading-snug">{item.name}</span>
               {#if eqWorkbenchStore.selectedTargetId === item.id}
                 <Check class="h-3 w-3 shrink-0" />
               {/if}
@@ -194,7 +196,7 @@ function curveLabel(key: 'original' | 'equalized' | 'peqOnly' | 'target' | 'stas
           </div>
           {#each customItems as item (item.id)}
             <div
-              class={`flex items-center gap-1 rounded-lg border pr-1 transition-colors ${
+              class={`flex items-center gap-1 rounded-[var(--studio-radius-control)] border pr-1 transition-colors ${
                 eqWorkbenchStore.selectedTargetId === item.id
                   ? 'border-accent-emerald/55 bg-accent-emerald/12'
                   : 'border-transparent bg-studio-bg/60 hover:bg-studio-elevated'
@@ -202,6 +204,7 @@ function curveLabel(key: 'original' | 'equalized' | 'peqOnly' | 'target' | 'stas
             >
               <button
                 type="button"
+                title={item.name}
                 onclick={() => toggleTarget(item.id)}
                 class={`flex min-w-0 flex-1 items-center justify-between gap-1.5 px-2 py-1.5 text-left text-[11px] ${
                   eqWorkbenchStore.selectedTargetId === item.id
@@ -209,7 +212,7 @@ function curveLabel(key: 'original' | 'equalized' | 'peqOnly' | 'target' | 'stas
                     : 'text-studio-muted hover:text-studio-ink'
                 }`}
               >
-                <span class="truncate">{item.name}</span>
+                <span class="line-clamp-2 min-w-0 flex-1 break-words leading-snug">{item.name}</span>
                 {#if eqWorkbenchStore.selectedTargetId === item.id}
                   <Check class="h-3 w-3 shrink-0" />
                 {/if}
@@ -218,7 +221,7 @@ function curveLabel(key: 'original' | 'equalized' | 'peqOnly' | 'target' | 'stas
                 type="button"
                 onclick={() => eqWorkbenchStore.removeCustomTarget(item.id)}
                 aria-label={`${m.eq.rail.stashDelete} ${item.name}`}
-                class="rounded p-1 text-studio-subtle hover:bg-studio-surface hover:text-accent-rose"
+                class="rounded-full p-1 text-studio-subtle hover:bg-studio-surface hover:text-accent-rose"
               >
                 <Trash2 class="h-3 w-3" />
               </button>
@@ -228,7 +231,7 @@ function curveLabel(key: 'original' | 'equalized' | 'peqOnly' | 'target' | 'stas
       {/if}
 
       {#if !eqWorkbenchStore.officialCatalogLoading && totalVisibleCount === 0}
-        <p class="rounded-lg border border-studio-border-soft bg-studio-bg/60 p-2.5 text-center text-[11px] leading-relaxed text-studio-subtle">
+        <p class="rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border-soft)] bg-studio-bg/60 p-2.5 text-center text-[11px] leading-relaxed text-studio-subtle">
           {m.eq.targetLibrary.emptyTargets}
         </p>
       {/if}
@@ -244,9 +247,9 @@ function curveLabel(key: 'original' | 'equalized' | 'peqOnly' | 'target' | 'stas
           <button
             type="button"
             onclick={() => eqWorkbenchStore.toggleCurveVisibility(item.key)}
-            class={`studio-focus-ring flex items-center justify-between gap-2 rounded-lg border px-2 py-1 text-[11px] transition-colors ${
+            class={`studio-focus-ring flex items-center justify-between gap-2 rounded-[var(--studio-radius-control)] border px-2 py-1 text-[11px] transition-colors ${
               eqWorkbenchStore.curveVisibility[item.key]
-                ? 'border-studio-border/80 bg-studio-bg text-studio-ink'
+                ? 'border-[var(--studio-card-border)] bg-studio-bg text-studio-ink'
                 : 'border-transparent bg-studio-bg/50 text-studio-disabled hover:text-studio-muted'
             }`}
           >

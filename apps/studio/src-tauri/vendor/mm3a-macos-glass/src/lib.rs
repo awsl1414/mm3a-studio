@@ -18,6 +18,7 @@ use objc2_app_kit::{
 };
 use objc2_core_foundation::CGFloat;
 use objc2_foundation::{NSInteger, NSNumber, NSString, NSUserDefaults, ns_string};
+use objc2_quartz_core::kCACornerCurveContinuous;
 
 const MANAGED_GLASS_VIEW_ID: &str = "mm3a.studio.nativeGlassView";
 const MANAGED_GLASS_BACKDROP_ID: &str = "mm3a.studio.nativeGlassBackdrop";
@@ -56,7 +57,11 @@ pub struct NativeGlassConfig {
     pub style: NativeGlassStyle,
     pub corner_radius: f64,
     pub tint: Option<RgbaTint>,
-    /// macOS 27+ `effectIsInteractive`（仅对交互式浮窗如 `popover` 开启）。
+    /// macOS 27.0+ `effectIsInteractive`（默认 `NO`，仅对交互式浮窗如 `popover` 开启）。
+    ///
+    /// 结构边界：`NSGlassEffectView` 的交互反馈面向托管在其 `contentView` 内的原生 `AppKit` 控件，
+    /// 而本桥接层为保证 z-order 确定性与双层防直透将 `WKWebView` 保留为同级上层兄弟视图，
+    /// 因此 Web DOM 控件不会自动继承 `AppKit` `contentView` 级指针反馈，此为有意取舍。
     pub interactive: bool,
     pub is_popover: bool,
     /// 关闭玻璃材质时恢复的窗口实色背景（sRGB，alpha 固定为 1.0）。
@@ -189,6 +194,13 @@ unsafe fn apply_ns_glass_effect(
 
     let corner_radius: CGFloat = config.corner_radius.max(0.0);
     let _: () = unsafe { msg_send![&*glass_view, setCornerRadius: corner_radius] };
+    if corner_radius > 0.0 {
+        // 同步超椭圆连续曲率，消除玻璃视图层与 Apple 26/27 原生浮窗圆角的曲率微差。
+        glass_view.setWantsLayer(true);
+        if let Some(layer) = glass_view.layer() {
+            layer.setCornerCurve(unsafe { kCACornerCurveContinuous });
+        }
+    }
 
     let tint_color = config.tint.map(srgb_color);
     let tint_ptr: *const NSColor = tint_color
@@ -196,13 +208,20 @@ unsafe fn apply_ns_glass_effect(
         .map_or(std::ptr::null(), std::ptr::from_ref);
     let _: () = unsafe { msg_send![&*glass_view, setTintColor: tint_ptr] };
 
-    // macOS 27+ 交互态玻璃属性（按运行时 selector 检测启用）。
+    // macOS 27.0+ `effectIsInteractive`（按运行时 selector 探测启用，macOS 26.x 上安全跳过）。
+    // 注意：`glass_view` 不托管 `WKWebView` 作为其 `contentView`，仅在支持交互态玻璃的浮窗上启用该标记；
+    // 若后续需要原生 AppKit 控件级悬停/按压折射反馈，需由独立原生宿主视图承载，而非破坏 sibling 层级。
     let supports_interactive: bool =
         unsafe { msg_send![&*glass_view, respondsToSelector: sel!(setEffectIsInteractive:)] };
     if supports_interactive {
         let _: () = unsafe { msg_send![&*glass_view, setEffectIsInteractive: config.interactive] };
     }
 
+    // 视图层级不变量：`NSGlassEffectView` 官方头文件仅保证 `contentView` 位于玻璃效果内，
+    // 对任意直接 subview 不保证与玻璃或内容视图之间的 z-order。
+    // 因此禁止将 `WKWebView` 塞入 `glass_view` 内部，而是把 `glass_view` 作为 `WKWebView` 的下层
+    // sibling 插入 `NSWindow.contentView`，并在其更下方叠放 `NSVisualEffectView` 基底以实现确定性
+    // z-order 与双层防直透（避免窗后终端代码或高对比文字清晰穿透）。
     if unsafe { glass_view.superview() }.is_none() {
         content_view.addSubview_positioned_relativeTo(
             &glass_view,
@@ -211,10 +230,21 @@ unsafe fn apply_ns_glass_effect(
         );
     }
 
-    // 双层原生防直透光学基底：在 NSGlassEffectView 下方叠加可控 NSVisualEffectView，
-    // 确保窗后终端代码/高对比文字被柔化为均匀氛围色晕，绝不允许清晰文字直透。
+    // 双层原生防直透光学基底：置于 `glass_view` 下方，与上层 `WKWebView` 共同构成三层确定性栈。
     apply_backdrop_visual_effect(mtm, content_view, &glass_view, config);
     Ok(())
+}
+
+fn apply_vev_continuous_corners(vev: &NSVisualEffectView, corner_radius: f64) {
+    if corner_radius <= 0.0 {
+        return;
+    }
+    vev.setWantsLayer(true);
+    if let Some(layer) = vev.layer() {
+        layer.setCornerRadius(corner_radius);
+        layer.setCornerCurve(unsafe { kCACornerCurveContinuous });
+        layer.setMasksToBounds(true);
+    }
 }
 
 fn apply_backdrop_visual_effect(
@@ -240,13 +270,7 @@ fn apply_backdrop_visual_effect(
         NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
     );
 
-    if config.corner_radius > 0.0 {
-        vev.setWantsLayer(true);
-        if let Some(layer) = vev.layer() {
-            layer.setCornerRadius(config.corner_radius);
-            layer.setMasksToBounds(true);
-        }
-    }
+    apply_vev_continuous_corners(&vev, config.corner_radius);
 
     content_view.addSubview_positioned_relativeTo(
         &vev,
@@ -293,13 +317,7 @@ fn apply_visual_effect_fallback(
         NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
     );
 
-    if config.corner_radius > 0.0 {
-        vev.setWantsLayer(true);
-        if let Some(layer) = vev.layer() {
-            layer.setCornerRadius(config.corner_radius);
-            layer.setMasksToBounds(true);
-        }
-    }
+    apply_vev_continuous_corners(&vev, config.corner_radius);
 
     content_view.addSubview_positioned_relativeTo(&vev, NSWindowOrderingMode::Below, None);
 }

@@ -37,9 +37,9 @@ export const errors = {
   },
   byReason: {
     flash_wear_guard:
-      'To protect internal storage on stock 1.2.5 firmware, high-frequency software volume control is disabled. Use the speaker knob or upgrade to v2 firmware.',
+      'Stock 1.2.5 protects internal storage; use the speaker knob or upgrade to v2 for software volume.',
     unsupported_capability: (featureLabel: string, currentTrack: string, requiredTrack: string) =>
-      `Current firmware (${currentTrack}) does not support "${featureLabel}". Upgrade to ${requiredTrack} to use it.`,
+      `Current firmware (${currentTrack}) does not support "${featureLabel}". Upgrade to ${requiredTrack}.`,
     peq_band_index_out_of_range: (index: string, bandCount: string) =>
       `PEQ band index out of range: expected 0..${bandCount}, got ${index}.`,
     peq_freq_out_of_range: (freqHz: string, minHz: string, maxHz: string) =>
@@ -63,10 +63,9 @@ export const errors = {
       `Safety policy blocked restricted command ${cmd}; this action is not permitted.`,
     lr_balance_out_of_range: (balanceDb: string, minDb: string, maxDb: string) =>
       `Fine L/R balance must stay within [${minDb}, +${maxDb}] dB, got ${balanceDb} dB.`,
-    hid_not_connected: 'USB control link is not connected. Check the cable and try again.',
-    ble_not_connected:
-      'Bluetooth device is not connected. Confirm Bluetooth is enabled and within range.',
-    no_transport: 'No active USB or Bluetooth connection detected. Connect the speaker and retry.',
+    hid_not_connected: 'USB link disconnected. Check the cable and retry.',
+    ble_not_connected: 'Bluetooth disconnected. Confirm Bluetooth is enabled and in range.',
+    no_transport: 'No USB or Bluetooth connection detected. Connect the speaker and retry.',
     mislabeled_qualcomm_e10: (sizeFormatted: string) =>
       `Rejected incompatible firmware file (${sizeFormatted} bytes): this file is not intended for MOONDROP MM3A.`,
     invalid_size: (actualFormatted: string, expectedFormatted: string) =>
@@ -87,17 +86,15 @@ export const errors = {
     ble_timeout: (operation: string, timeoutMs: string) =>
       `Timed out waiting for Bluetooth ${operation} response (${timeoutMs} ms). Move closer and try again.`,
     ota_preflight_failed:
-      'Wireless Bluetooth upgrade precheck failed. Verify Bluetooth mode, unplugged USB-C cable and stable AC power.',
+      'Wireless upgrade precheck failed. Verify Bluetooth mode, unplugged USB-C and steady AC power.',
     ota_target_profile_mismatch: (selectedProfile: string, detectedProfile: string) =>
-      `Selected upgrade target (${selectedProfile}) does not match the loaded firmware file (${detectedProfile}); upgrade canceled.`,
-    usb_still_connected:
-      'USB-C data cable is still connected. Unplug the USB-C cable and keep only Bluetooth connected before upgrading.',
+      `Target (${selectedProfile}) does not match loaded firmware (${detectedProfile}); canceled.`,
+    usb_still_connected: 'USB-C cable still connected. Unplug USB-C before wireless upgrade.',
     not_in_bluetooth_mode:
-      'Speaker is not in Bluetooth input mode. Switch to Bluetooth mode (solid blue indicator) before starting a wireless upgrade.',
-    multipoint_ldac_mutex:
-      'Please confirm the experimental notice and allow disabling Sony LDAC before enabling Bluetooth Multipoint.',
+      'Speaker is not in Bluetooth mode. Switch to Bluetooth (solid blue LED) first.',
+    multipoint_ldac_mutex: 'Confirm the experimental notice and allow disabling Sony LDAC first.',
     dangerous_confirm_required:
-      'Clearing Bluetooth pairings and powering off is a high-risk action; complete confirmation before continuing.',
+      'Complete confirmation before clearing Bluetooth pairings and powering off.',
     acm_i2c_debug_guard:
       'Amplifier diagnostics guard blocked an out-of-range address or protected crossover register write.',
     acm8625s_i2c_nack:

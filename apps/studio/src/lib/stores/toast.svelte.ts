@@ -97,7 +97,9 @@ export class ToastStore {
 
   pushNotice(notice: ActionNotice): string {
     const isWarning =
-      notice.kind === 'community_preset_failed' || notice.kind === 'linux_usb_auth_cancelled';
+      notice.kind === 'community_preset_failed' ||
+      notice.kind === 'linux_usb_auth_cancelled' ||
+      notice.kind === 'ota_navigation_locked';
     return this.push({
       tone: isWarning ? 'warning' : 'success',
       content: { kind: 'notice', notice },

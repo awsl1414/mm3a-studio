@@ -773,7 +773,14 @@ describe('DeviceStore 初始化竞态、revision 去重、错误处理与 Flash 
       store.setCommunityTag(vdsfTag.title);
       expect(store.communitySelectedTag).toBe(vdsfTag.uuid);
       await store.searchCommunityPresets();
-      expect(listSpy).toHaveBeenLastCalledWith({ query: null, tagId: vdsfTag.uuid });
+      expect(listSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          query: null,
+          tagId: vdsfTag.uuid,
+          page: 1,
+          sort: 'downloads',
+        }),
+      );
       expect(store.sortedCommunityPresets.length).toBeGreaterThan(0);
       expect(
         store.sortedCommunityPresets.every(
@@ -964,10 +971,22 @@ describe('DeviceStore 初始化竞态、revision 去重、错误处理与 Flash 
     expect(bleStore.lastError?.details?.reason).toBe('hid_not_connected');
   });
 
-  it('W8-D: 社区预设写入失败仅发 1 条错误 Toast、尊重 peq_profile 持久化策略并准确派生 canWritePeqHardware', async () => {
-    // 1. 离线态与纯 BLE 态：canWritePeqHardware 为 false，在线纯 BLE 仍允许本地预览编辑（canEditPeq 为 true）
+  it('BLE GAIA 与 USB 均支持社区预设硬件写入、失败仅发 1 条错误 Toast、递增下载量并支持服务端排序与分页', async () => {
+    // 1. 离线态 canWritePeqHardware 为 false；在线 BLE GAIA (v2-full & Stock125) 均具备真实 F5 PEQ 写入能力 -> true
     const offlineStore = new DeviceStore({ logs: new LogsStore() });
     expect(offlineStore.canWritePeqHardware).toBe(false);
+
+    const stockBleBase = new MockStudioTransport('Stock125');
+    const stockBleSnap = createMockSnapshot('Stock125');
+    stockBleSnap.transportMode = 'ble_gaia';
+    stockBleSnap.canControlOffTimer = false;
+    const stockBleTransport = delegateTransport(stockBleBase, {
+      getStudioSnapshot: async () => stockBleSnap,
+    });
+    const stockBleStore = new DeviceStore({ transport: stockBleTransport, logs: new LogsStore() });
+    await stockBleStore.init();
+    expect(stockBleStore.canWritePeqHardware).toBe(true);
+    stockBleStore.destroy();
 
     const bleBase = new MockStudioTransport('V2Full');
     const bleSnap = createMockSnapshot('V2Full');
@@ -977,10 +996,10 @@ describe('DeviceStore 初始化竞态、revision 去重、错误处理与 Flash 
       getStudioSnapshot: async () => bleSnap,
       applyPeqBands: async () => {
         throw {
-          code: 'DEVICE_NOT_FOUND',
-          message: 'USB HID control channel is not connected',
+          code: 'TRANSPORT_IO',
+          message: 'BLE GAIA PEQ write timed out',
           recoverable: true,
-          details: { reason: 'hid_not_connected' },
+          details: { reason: 'ble_timeout' },
         };
       },
     });
@@ -991,7 +1010,7 @@ describe('DeviceStore 初始化竞态、revision 去重、错误处理与 Flash 
     await bleStore.loadCommunityState();
 
     expect(bleStore.canEditPeq).toBe(true);
-    expect(bleStore.canWritePeqHardware).toBe(false);
+    expect(bleStore.canWritePeqHardware).toBe(true);
 
     // 底层 applyPeqBands 报错时仅产生 1 条 error Toast，绝不再追加第二条 community_preset_failed warning Toast
     const remotePreset = bleStore.communityPresets[0];
@@ -1005,10 +1024,12 @@ describe('DeviceStore 初始化竞态、revision 去重、错误处理与 Flash 
       expect(bleStore.lastActionNotice).toBeNull();
     }
 
-    // 2. USB / 预览在线态：canWritePeqHardware 为 true，且严格尊重 peq_profile 临时/持久策略
+    // 2. USB / 预览在线态：严格尊重 peq_profile 临时/持久策略，并在写入成功后上报下载计数
     toast.clear();
     const usbTransport = new MockStudioTransport('V2Full');
     const applySpy = vi.spyOn(usbTransport, 'applyPeqBands');
+    const recordDlSpy = vi.spyOn(usbTransport, 'recordCommunityDownload');
+    const listSpy = vi.spyOn(usbTransport, 'listCommunityPresets');
     const usbStore = new DeviceStore({ transport: usbTransport, logs: new LogsStore(), toast });
     await usbStore.init();
     await usbStore.loadCommunityState();
@@ -1018,9 +1039,12 @@ describe('DeviceStore 初始化竞态、revision 去重、错误处理与 Flash 
 
     const preset = usbStore.communityPresets[0];
     if (preset) {
+      const downloadsBefore = preset.downloads;
       const tempOk = await usbStore.applyRemoteCommunityPreset(preset);
       expect(tempOk).toBe(true);
       expect(applySpy).toHaveBeenLastCalledWith(preset.bands, expect.any(Number), false);
+      expect(recordDlSpy).toHaveBeenCalledWith(preset.id);
+      expect(usbStore.communityPresets[0].downloads).toBe(downloadsBefore + 1);
 
       expect(usbStore.setSwitchPersistenceMode('peq_profile', 'persistent')).toBe(true);
       const persistOk = await usbStore.applyRemoteCommunityPreset(preset);
@@ -1028,15 +1052,49 @@ describe('DeviceStore 初始化竞态、revision 去重、错误处理与 Flash 
       expect(applySpy).toHaveBeenLastCalledWith(preset.bands, expect.any(Number), true);
     }
 
+    // 3. 切换排序维度与精选范围时，重新向服务端传递 sort 与 featuredOnly 参数
+    usbStore.setCommunitySort('likes');
+    await Promise.resolve();
+    expect(listSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sort: 'likes', page: 1, featuredOnly: null }),
+    );
+    usbStore.setCommunityScope('featured');
+    await Promise.resolve();
+    expect(listSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sort: 'likes', page: 1, featuredOnly: true }),
+    );
+
+    // 4. 收藏成功即使服务端返回 0 也不出现「★ 0」矛盾态
+    const zeroFavTransport = delegateTransport(new MockStudioTransport('V2Full'), {
+      toggleCommunityFavorite: async () => ({ favorited: true, favoritesCount: 0 }),
+    });
+    const favStore = new DeviceStore({ transport: zeroFavTransport, logs: new LogsStore() });
+    await favStore.init();
+    await favStore.loginCommunity({
+      region: 'cn',
+      authMode: 'password',
+      account: 'fav_tester',
+      secret: 'Pass123456',
+    });
+    await favStore.loadCommunityState();
+    const targetFav = favStore.communityPresets[0];
+    if (targetFav) {
+      await favStore.toggleCommunityFavorite(targetFav.id);
+      expect(favStore.communityPresets[0].favorited).toBe(true);
+      expect(favStore.communityPresets[0].favoritesCount).toBeGreaterThanOrEqual(1);
+    }
+
     toast.destroy();
+    favStore.destroy();
     bleStore.destroy();
     usbStore.destroy();
   });
 
-  it('W8-E: 社区默认按下载量排序、切到收藏拉取远端 listCommunityFavorites 且取消收藏即时移出', async () => {
+  it('社区默认按下载量排序、切到收藏拉取远端 listCommunityFavorites 且取消收藏即时移出', async () => {
     window.localStorage.clear();
     const base = new MockStudioTransport('V2Full', { enableBroadcastChannel: false });
-    const firstPagePresets = await base.listCommunityPresets();
+    const firstPage = await base.listCommunityPresets();
+    const firstPagePresets = firstPage.items;
     const extraRemoteFavorite = {
       ...firstPagePresets[0],
       id: 'remote-fav-page-2-only',

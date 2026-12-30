@@ -1,4 +1,3 @@
-import { listen } from '@tauri-apps/api/event';
 import { MASCOT_LIMITS, MASCOT_PERSONA_IDS, MASCOT_SIZES } from '../constants';
 import { isValidAvatarDataUrl } from '../mascot-avatar';
 import {
@@ -10,12 +9,20 @@ import {
   type MascotTransitionPhase,
   type MascotTransitionPhaseEventDto,
 } from '../mascot-pet-machine';
-import { isTauriRuntime, type StudioTransport } from '../transport';
+import {
+  isTauriRuntime,
+  MASCOT_NEAR_HOME_SLOT_EVENT_NAME,
+  MASCOT_TRANSITION_PHASE_EVENT_NAME,
+  type StudioTransport,
+} from '../transport';
 import type {
   AvatarErrorCode,
+  MascotAnchorEventDto,
+  MascotCommandEventDto,
   MascotConfig,
   MascotDesktopStateDto,
   MascotDockEdge,
+  MascotHitRectDto,
   MascotPersonaId,
   MascotSize,
   MascotSpawnAnchorDto,
@@ -26,8 +33,8 @@ type PersistedMascotConfig = Omit<MascotConfig, 'floatingCompanion' | 'floatingP
 
 export const MASCOT_CONFIG_KV_KEY = 'mascot.config';
 export const MASCOT_STORY_KV_KEY = 'mascot.story';
-export const MASCOT_TRANSITION_PHASE_EVENT = 'mascot://transition-phase';
-export const MASCOT_NEAR_HOME_SLOT_EVENT = 'mascot://near-home-slot';
+export const MASCOT_TRANSITION_PHASE_EVENT = MASCOT_TRANSITION_PHASE_EVENT_NAME;
+export const MASCOT_NEAR_HOME_SLOT_EVENT = MASCOT_NEAR_HOME_SLOT_EVENT_NAME;
 
 const ASSISTANT_AVATAR_BLOB_ID = 'assistant-avatar';
 const LANDED_NOTICE_DURATION_MS = 3_200;
@@ -161,6 +168,10 @@ export class MascotStore {
 
   get desktopActive(): boolean {
     return this.desktopState.active && !this.pureMonitorMode;
+  }
+
+  get desktopReady(): boolean {
+    return this.desktopState.ready;
   }
 
   get desktopPetOpen(): boolean {
@@ -382,7 +393,6 @@ export class MascotStore {
     }
     this.transport = transport;
 
-    const tauri = isTauriRuntime();
     const [unsubState, unsubStorage, unsubTransition, unsubNearSlot] = await Promise.all([
       transport.subscribeMascotState
         ? transport.subscribeMascotState((next) => {
@@ -402,20 +412,16 @@ export class MascotStore {
             }
           })
         : Promise.resolve(null),
-      tauri
-        ? listen<MascotTransitionPhaseEventDto>(MASCOT_TRANSITION_PHASE_EVENT, (event) => {
+      transport.subscribeMascotTransitionPhase
+        ? transport.subscribeMascotTransitionPhase((payload) => {
             if (gen !== this.syncGeneration) return;
-            if (event.payload) {
-              this.handleTransitionPhaseEvent(event.payload);
-            }
+            this.handleTransitionPhaseEvent(payload);
           })
         : Promise.resolve(null),
-      tauri
-        ? listen<MascotNearHomeSlotEventDto>(MASCOT_NEAR_HOME_SLOT_EVENT, (event) => {
+      transport.subscribeMascotNearHomeSlot
+        ? transport.subscribeMascotNearHomeSlot((payload) => {
             if (gen !== this.syncGeneration) return;
-            if (event.payload) {
-              this.handleNearHomeSlotEvent(event.payload);
-            }
+            this.handleNearHomeSlotEvent(payload);
           })
         : Promise.resolve(null),
     ]);
@@ -496,12 +502,19 @@ export class MascotStore {
     this.transitionPhase = 'flying_out';
 
     if (this.transport?.summonDesktopMascot) {
-      const next = await this.transport.summonDesktopMascot(anchor ?? null);
-      this.syncDesktopStateFromHost(next);
-      if (!isTauriRuntime()) {
-        this.handleTransitionPhaseEvent({ phase: 'landed', reason: this.departureReason });
+      try {
+        const next = await this.transport.summonDesktopMascot(anchor ?? null);
+        this.syncDesktopStateFromHost(next);
+        if (!isTauriRuntime()) {
+          this.handleTransitionPhaseEvent({ phase: 'landed', reason: this.departureReason });
+        }
+        return next;
+      } catch (err) {
+        if (this.transitionPhase === 'flying_out') {
+          this.transitionPhase = 'idle';
+        }
+        throw err;
       }
-      return next;
     }
     const fallback: MascotDesktopStateDto = {
       ...this.desktopState,
@@ -523,12 +536,19 @@ export class MascotStore {
     this.transitionPhase = 'returning';
 
     if (this.transport?.recallDesktopMascot) {
-      const next = await this.transport.recallDesktopMascot();
-      this.syncDesktopStateFromHost(next);
-      if (!isTauriRuntime()) {
-        this.handleTransitionPhaseEvent({ phase: 'docked_home', reason });
+      try {
+        const next = await this.transport.recallDesktopMascot();
+        this.syncDesktopStateFromHost(next);
+        if (!isTauriRuntime()) {
+          this.handleTransitionPhaseEvent({ phase: 'docked_home', reason });
+        }
+        return next;
+      } catch (err) {
+        if (this.transitionPhase === 'returning') {
+          this.transitionPhase = 'idle';
+        }
+        throw err;
       }
-      return next;
     }
     const fallback: MascotDesktopStateDto = {
       ...this.desktopState,
@@ -572,6 +592,77 @@ export class MascotStore {
 
   toggleDesktopRoaming(): void {
     this.setDesktopRoaming(!this.desktopRoaming);
+  }
+
+  /** 供桌宠独立窗口控制器订阅宿主事件，无需视图层穿透获取底层 transport。 */
+  subscribePetHostEvents(handlers: {
+    onAnchor?: (event: MascotAnchorEventDto) => void;
+    onCommand?: (event: MascotCommandEventDto) => void;
+    onTransitionPhase?: (event: MascotTransitionPhaseEventDto) => void;
+    onNearHomeSlot?: (event: MascotNearHomeSlotEventDto) => void;
+  }): Promise<() => void> {
+    const transport = this.transport;
+    if (!transport) {
+      return Promise.resolve(() => undefined);
+    }
+    return Promise.all([
+      handlers.onAnchor && transport.subscribeMascotAnchor
+        ? transport.subscribeMascotAnchor(handlers.onAnchor)
+        : Promise.resolve(null),
+      handlers.onCommand && transport.subscribeMascotCommand
+        ? transport.subscribeMascotCommand(handlers.onCommand)
+        : Promise.resolve(null),
+      handlers.onTransitionPhase && transport.subscribeMascotTransitionPhase
+        ? transport.subscribeMascotTransitionPhase(handlers.onTransitionPhase)
+        : Promise.resolve(null),
+      handlers.onNearHomeSlot && transport.subscribeMascotNearHomeSlot
+        ? transport.subscribeMascotNearHomeSlot(handlers.onNearHomeSlot)
+        : Promise.resolve(null),
+    ]).then((unsubs) => () => {
+      for (const unsub of unsubs) {
+        unsub?.();
+      }
+    });
+  }
+
+  setHitRegions(regions: MascotHitRectDto[]): Promise<void> {
+    return this.transport?.setMascotHitRegions
+      ? this.transport.setMascotHitRegions(regions)
+      : Promise.resolve();
+  }
+
+  moveDesktop(logicalX: number, logicalY: number): Promise<void> {
+    return this.transport?.moveDesktopMascot
+      ? this.transport.moveDesktopMascot(logicalX, logicalY)
+      : Promise.resolve();
+  }
+
+  async setDragState(
+    dragging: boolean,
+    dropLogicalX?: number | null,
+    dropLogicalY?: number | null,
+  ): Promise<MascotDesktopStateDto | null> {
+    if (!this.transport?.setMascotDragState) return null;
+    const settled = await this.transport.setMascotDragState(dragging, dropLogicalX, dropLogicalY);
+    this.syncDesktopStateFromHost(settled);
+    return settled;
+  }
+
+  async notifyPetWindowReady(): Promise<MascotDesktopStateDto | null> {
+    if (!this.transport?.notifyMascotReady) return null;
+    const hostState = await this.transport.notifyMascotReady();
+    this.syncDesktopStateFromHost(hostState);
+    return hostState;
+  }
+
+  toggleTrayPopoverWindow(): Promise<boolean> {
+    return this.transport?.toggleTrayPopoverWindow
+      ? this.transport.toggleTrayPopoverWindow()
+      : Promise.resolve(false);
+  }
+
+  openMainWindow(): Promise<void> {
+    return this.transport ? this.transport.openMainWindow() : Promise.resolve();
   }
 
   private applyConfigObject(cfg: PersistedMascotConfig): void {

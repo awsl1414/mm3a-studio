@@ -722,16 +722,18 @@ pub fn f23_set_input_source(source: InputSource) -> Vec<u8> {
     )
 }
 
-/// 解码 `F23` 输入源 GET/SET 响应，支持识别 `0x07 IN_PROGRESS` 与其他错误码。
-pub fn decode_f23_input_source_response(bytes: &[u8]) -> Result<InputSource, ProtocolError> {
-    let pdu = GaiaPdu::decode_ble(bytes)?;
-    if pdu.feature_byte != GaiaFeature::AudioResource.response_byte() || pdu.payload.is_empty() {
+fn check_f23_error_and_header(pdu: &GaiaPdu) -> Result<(), ProtocolError> {
+    if pdu.feature_byte != GaiaFeature::AudioResource.response_byte() {
         return Err(ProtocolError::InvalidGaiaPdu {
             reason: "非预期的 F23 输入源响应".to_owned(),
         });
     }
     if (pdu.op & GAIA_OP_ERROR_BIT) != 0 {
-        let code = pdu.payload[0];
+        let Some(&code) = pdu.payload.first() else {
+            return Err(ProtocolError::InvalidGaiaPdu {
+                reason: "F23 错误响应缺少错误码载荷".to_owned(),
+            });
+        };
         let base_op = pdu.op & GAIA_OP_CODE_MASK;
         if code == GAIA_ERR_IN_PROGRESS {
             return Err(ProtocolError::GaiaOperationInProgress {
@@ -745,12 +747,52 @@ pub fn decode_f23_input_source_response(bytes: &[u8]) -> Result<InputSource, Pro
             code,
         });
     }
-    if pdu.op != gaia_ops::F23_GET_INPUT_SOURCE && pdu.op != gaia_ops::F23_SET_INPUT_SOURCE {
+    Ok(())
+}
+
+/// 解码 `F23 GET` 输入源响应（必须携带 1 字节合法输入源载荷），支持识别 `0x07 IN_PROGRESS` 与其他错误码。
+pub fn decode_f23_input_source_response(bytes: &[u8]) -> Result<InputSource, ProtocolError> {
+    let pdu = GaiaPdu::decode_ble(bytes)?;
+    check_f23_error_and_header(&pdu)?;
+    if pdu.op != gaia_ops::F23_GET_INPUT_SOURCE {
         return Err(ProtocolError::InvalidGaiaPdu {
-            reason: format!("非预期的 F23 操作码 0x{:02X}", pdu.op),
+            reason: format!("非预期的 F23 GET 操作码 0x{:02X}", pdu.op),
+        });
+    }
+    if pdu.payload.len() != 1 {
+        return Err(ProtocolError::InvalidGaiaPdu {
+            reason: format!(
+                "F23 GET 响应载荷长度非法（期望 1 字节，实际 {} 字节）",
+                pdu.payload.len()
+            ),
         });
     }
     InputSource::try_from(pdu.payload[0])
+}
+
+/// 解码 `F23 SET` 输入源响应：
+/// 实机固件（`mm3a_switch_gaia.S` `.Lf23_set`）返回 4 字节空载荷 ACK（`00 1D 2F 02`），
+/// 同时兼容可选 1 字节回显源载荷并严格拒绝非法源枚举值与多字节畸形包。
+pub fn decode_f23_set_input_source_response(
+    bytes: &[u8],
+) -> Result<Option<InputSource>, ProtocolError> {
+    let pdu = GaiaPdu::decode_ble(bytes)?;
+    check_f23_error_and_header(&pdu)?;
+    if pdu.op != gaia_ops::F23_SET_INPUT_SOURCE {
+        return Err(ProtocolError::InvalidGaiaPdu {
+            reason: format!("非预期的 F23 SET 操作码 0x{:02X}", pdu.op),
+        });
+    }
+    match pdu.payload.as_slice() {
+        [] => Ok(None),
+        [src] => Ok(Some(InputSource::try_from(*src)?)),
+        _ => Err(ProtocolError::InvalidGaiaPdu {
+            reason: format!(
+                "F23 SET 响应载荷长度非法（期望 0 或 1 字节，实际 {} 字节）",
+                pdu.payload.len()
+            ),
+        }),
+    }
 }
 
 pub fn f24_power_off() -> Vec<u8> {

@@ -620,10 +620,17 @@ fn select_gaia_write_type(properties: CharPropFlags) -> WriteType {
     }
 }
 
-/// 识别跨平台 BLE GATT 协议栈（BlueZ / `CoreBluetooth` / WinRT）返回的 ATT `0x08`（Insufficient Authorization）。
+/// 识别跨平台 BLE GATT 协议栈（BlueZ / `CoreBluetooth` / WinRT）在 `GAIA_RX (1101)` 写入时返回的
+/// Guard v2 非蓝牙背景态 ATT 安全拒绝（ATT `0x08` Insufficient Authorization 及 macOS 上偶尔伴随的
+/// ATT `0x05`/`0x0F` Encryption/Authentication 提示）。
+///
+/// 仅用于已建立连接后的特征写入错误映射，避免误匹配系统级蓝牙隐私权限拒绝文案。
 fn is_att_insufficient_authorization_error(raw_message: &str) -> bool {
     let lower = raw_message.to_ascii_lowercase();
     lower.contains("insufficient authorization")
+        || lower.contains("authorization is insufficient")
+        || lower.contains("insufficient encryption")
+        || lower.contains("encryption is insufficient")
         || lower.contains("not authorized")
         || lower.contains("notauthorized")
         || lower.contains("att error 0x08")
@@ -674,11 +681,14 @@ mod tests {
             "org.bluez.Error.NotAuthorized: Insufficient Authorization",
             "GATT write failed: ATT error 0x08",
             "CBATTErrorDomain: Writing is not authorized (code 8)",
+            "Runtime Error: Authorization is insufficient.",
+            "Runtime Error: Encryption is insufficient.",
+            "GATT write failed: Insufficient Encryption",
             "WinRT GattCommunicationStatus: status: 0x08",
         ] {
             assert!(
                 is_att_insufficient_authorization_error(sample),
-                "应识别 ATT 0x08 文案：{sample}"
+                "应识别 ATT 0x08/macOS CoreBluetooth 拒绝文案：{sample}"
             );
             let mapped = map_gaia_write_error(&btleplug::Error::Other(sample.into()));
             assert!(matches!(
@@ -689,8 +699,20 @@ mod tests {
                 }
             ));
         }
-        let other = map_gaia_write_error(&btleplug::Error::Other("device disconnected".into()));
-        assert!(matches!(other, TransportError::Io { .. }));
+        // 系统级蓝牙权限拒绝或常规链路错误不得误判为 Guard v2 ATT 0x08。
+        for non_guard in [
+            "device disconnected",
+            "Bluetooth permission denied",
+            "The user has denied Bluetooth access",
+            "characteristic not found",
+        ] {
+            assert!(
+                !is_att_insufficient_authorization_error(non_guard),
+                "不得误判非 ATT Guard 错误：{non_guard}"
+            );
+            let mapped = map_gaia_write_error(&btleplug::Error::Other(non_guard.into()));
+            assert!(matches!(mapped, TransportError::Io { .. }));
+        }
     }
 
     #[test]

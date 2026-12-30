@@ -26,6 +26,10 @@ description: mm3a-studio 的 macOS 26/27 官方级双层防直透液态玻璃架
    - `LIQUID_POSITION_SPRING`（`stiffness: 250, damping: 21`, `ζ ≈ 0.66`, 240Hz 子步积分）提供 ~340–420ms 丝滑液态轨迹与轻柔回弹；`frosted` 走临界阻尼无过冲；`off` 走 160ms `var(--ease-out-strong)` 平滑位移；
    - 滑移/拖动中段启用 Portal-Mirror 透镜层（`z-index: 20` + `pointer-events: none`）、`#mm3a-lens-capsule-active`（`scale 20..26`，3 通道 RGB 棱镜色散 `R=1.14x / G=1.0x / B=0.86x`）、`lensScale 1.09..1.13` 与液滴体积膨起 `1.08..1.13`；
    - 弹簧收敛至静息态后立即回落 `z-index: 2` 且 `mirrorOpacity = 0`，保障静止态文字 100% 锐利零重影。
+3. **光学落地连续性与零降级泄露（Zero Optical Cliff & Zero Fallback Leak）**：
+   - GPU 着色器落地收尾须引入平滑光学包络（`settleEnv`），将折射位移、穹顶曲率、色散、边缘轮廓与投影连续归零至静息态，严禁在阈值处硬切归零产生跳变断崖；
+   - 非 WebGL2 降级 CSS 态（如彩色内描边与重投影）须严格限定在显式降级类名下，严禁在 GPU 淡出窗口泄露为生硬「第三中间态」；
+   - 表面光学材质与交互动效物理严格正交：关闭材质（`off`）仅禁用模糊、透明与折射，弹性拉伸包裹、磁吸悬停与转场物理收敛由独立动效策略轴或 `prefers-reduced-motion` 控制。
 
 ## 3. 全应用动效规范（对齐 `improve-animations`）
 

@@ -127,8 +127,8 @@
     },
     "preferences": {
       "theme": "sakura-sky",
+      "appearanceMode": "system",
       "locale": "zh-CN",
-      "followSystem": true,
       "activeThemeId": null,
       "customThemes": [],
       "overdriveUnlocked": false,
@@ -388,8 +388,8 @@
   ],
   "samplePreferences": {
     "theme": "sakura-sky",
+    "appearanceMode": "system",
     "locale": "zh-CN",
-    "followSystem": true,
     "activeThemeId": null,
     "customThemes": [],
     "overdriveUnlocked": false,

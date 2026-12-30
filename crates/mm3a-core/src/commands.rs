@@ -37,6 +37,12 @@ use crate::session::{
     hid_exchange_locked, hid_write_locked,
 };
 
+fn ble_i2c_reinit_timeout_ms(timing: ControllerTiming) -> u64 {
+    timing
+        .ble_i2c_reinit_timeout_ms
+        .max(ble_mandatory_read_timeout_ms(timing.hid_read_timeout_ms))
+}
+
 fn bytes_to_hex(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     for b in bytes {
@@ -434,11 +440,13 @@ pub(crate) async fn set_lr_reverse_with_persistence_locked(
         });
     }
     let pdu = gaia::f30_set_lr_reverse(reversed);
-    let rsp = ble_gaia_exchange_locked(ble, &pdu, timing.hid_read_timeout_ms)
+    // F30 SET 会触发双 ACM8625S 1,845 对 I2C 寄存器重刷，物理耗时常超过 250 ms。
+    let timeout_ms = ble_i2c_reinit_timeout_ms(timing);
+    let rsp = ble_gaia_exchange_locked(ble, &pdu, timeout_ms)
         .await?
         .ok_or(CoreError::BleResponseTimeout {
             operation: "GAIA F30 LR_REVERSE",
-            timeout_ms: timing.hid_read_timeout_ms,
+            timeout_ms,
         })?;
     let actual = gaia::decode_f30_lr_reverse_response(&rsp)?;
     if actual != reversed {
@@ -484,13 +492,14 @@ pub(crate) async fn set_input_source_locked(
         && let Some(ble) = state.ble.as_deref()
     {
         let pdu = gaia::f23_set_input_source(source);
-        let rsp = ble_gaia_exchange_locked(ble, &pdu, timing.hid_read_timeout_ms)
+        let timeout_ms = ble_mandatory_read_timeout_ms(timing.hid_read_timeout_ms);
+        let rsp = ble_gaia_exchange_locked(ble, &pdu, timeout_ms)
             .await?
             .ok_or(CoreError::BleResponseTimeout {
                 operation: "GAIA F23 INPUT_SOURCE",
-                timeout_ms: timing.hid_read_timeout_ms,
+                timeout_ms,
             })?;
-        let _ = gaia::decode_f23_input_source_response(&rsp)?;
+        let _ = gaia::decode_f23_set_input_source_response(&rsp)?;
         return Ok(());
     }
     Err(CoreError::UnsupportedByFirmwareTrack {
@@ -515,13 +524,18 @@ pub(crate) async fn set_eq_preset_locked(
     }
     let ble = state.ble.as_deref().ok_or(CoreError::BleNotConnected)?;
     let pdu = gaia::f5_set_eq_preset(preset);
-    let rsp = ble_gaia_exchange_locked(ble, &pdu, timing.hid_read_timeout_ms)
+    let timeout_ms = ble_mandatory_read_timeout_ms(timing.hid_read_timeout_ms);
+    let rsp = ble_gaia_exchange_locked(ble, &pdu, timeout_ms)
         .await?
         .ok_or(CoreError::BleResponseTimeout {
             operation: "GAIA F5 EQ_PRESET",
-            timeout_ms: timing.hid_read_timeout_ms,
+            timeout_ms,
         })?;
     gaia::decode_f5_set_eq_preset_ack_response(&rsp)?;
+    // 固件切 EQ 预设后需短暂窗口完成 DSP 系数重装，避免紧随其后的快照读回落入旧值或超时。
+    if timing.eq_preset_settle_ms > 0 {
+        tokio::time::sleep(Duration::from_millis(timing.eq_preset_settle_ms)).await;
+    }
     Ok(())
 }
 
@@ -548,19 +562,19 @@ pub(crate) async fn read_v2_snapshot_locked(
         return Ok(hid::decode_status_snapshot_response(&rsp, fw_version)?);
     }
     let ble = state.ble.as_deref().ok_or(CoreError::BleNotConnected)?;
+    let timeout_ms = ble_mandatory_read_timeout_ms(timing.hid_read_timeout_ms);
     let req = gaia::f31_get_compact_snapshot();
-    let rsp = ble_gaia_exchange_locked(ble, &req, timing.hid_read_timeout_ms)
+    let rsp = ble_gaia_exchange_locked(ble, &req, timeout_ms)
         .await?
         .ok_or(CoreError::BleResponseTimeout {
             operation: "GAIA F31 op 0x07 紧凑快照",
-            timeout_ms: timing.hid_read_timeout_ms,
+            timeout_ms,
         })?;
     let mut snap = gaia::decode_f31_compact_snapshot_response(&rsp, fw_version)?;
     // BLE ATT 20 B 紧凑快照无法容纳 sleep_timeout_sec 与 boot_default_source，
     // 顺序追加 F31 op 0x01（自动休眠超时）与 op 0x08（开机默认输入源/提示音静音）真机回读。
     let sleep_req = gaia::f31_get_auto_sleep();
-    if let Ok(Some(sleep_rsp)) =
-        ble_gaia_exchange_locked(ble, &sleep_req, timing.hid_read_timeout_ms).await
+    if let Ok(Some(sleep_rsp)) = ble_gaia_exchange_locked(ble, &sleep_req, timeout_ms).await
         && let Ok((auto_sleep_enabled, timeout_sec)) =
             gaia::decode_f31_auto_sleep_response(&sleep_rsp)
     {
@@ -568,8 +582,7 @@ pub(crate) async fn read_v2_snapshot_locked(
         snap.sleep.timeout_sec = timeout_sec;
     }
     let boot_req = gaia::f31_get_boot_config();
-    if let Ok(Some(boot_rsp)) =
-        ble_gaia_exchange_locked(ble, &boot_req, timing.hid_read_timeout_ms).await
+    if let Ok(Some(boot_rsp)) = ble_gaia_exchange_locked(ble, &boot_req, timeout_ms).await
         && let Ok(boot_cfg) = gaia::decode_f31_boot_config_response(&boot_rsp)
     {
         snap.boot_default_source = boot_cfg.boot_default_source;
@@ -578,8 +591,103 @@ pub(crate) async fn read_v2_snapshot_locked(
     Ok(snap)
 }
 
+async fn populate_stock_or_lite_ble_snapshot(
+    ble: &dyn mm3a_transport::BleTransport,
+    caps: &DeviceCapabilities,
+    timeout_ms: u64,
+    snap: &mut DeviceSnapshot,
+) -> Result<bool, CoreError> {
+    let mut ble_read_lr_reverse = false;
+    let mut lite_non_bt_bg = false;
+
+    if caps.supports_ble_gaia_f23
+        && let Some(rsp) =
+            ble_gaia_exchange_locked(ble, &gaia::f23_get_input_source(), timeout_ms).await?
+    {
+        match gaia::decode_f23_input_source_response(&rsp) {
+            Ok(src) => {
+                snap.source = src;
+                snap.internal_mode = src.internal_mode();
+                if caps.track == FirmwareTrack::V2Lite && src != InputSource::Bluetooth {
+                    lite_non_bt_bg = true;
+                }
+            }
+            Err(ProtocolError::GaiaOperationInProgress { .. })
+                if caps.track == FirmwareTrack::V2Lite =>
+            {
+                // 切源过渡窗口中固件 M1 同样拦截非 F23 指令，避免触发级联失败。
+                lite_non_bt_bg = true;
+            }
+            Err(_) => {}
+        }
+    }
+
+    if lite_non_bt_bg {
+        return Ok(false);
+    }
+
+    let allow_guard_grace = caps.track == FirmwareTrack::V2Lite;
+    let queries: [(bool, Vec<u8>); 5] = [
+        (
+            snap.firmware_version.is_empty() || snap.firmware_version == "unknown",
+            gaia::f0_get_firmware_version(),
+        ),
+        (true, gaia::f5_get_eq_preset()),
+        (true, gaia::f30_get_lr_reverse()),
+        (true, gaia::f14_get_prompt_tone()),
+        (true, gaia::f16_get_ldac()),
+    ];
+
+    for (idx, (should_run, req)) in queries.into_iter().enumerate() {
+        if !should_run {
+            continue;
+        }
+        let rsp = match ble_gaia_exchange_locked(ble, &req, timeout_ms).await {
+            Ok(Some(rsp)) => rsp,
+            Ok(None) => continue,
+            Err(err) if allow_guard_grace && err.is_ble_guard_non_bt_rejected() => break,
+            Err(err) => return Err(err),
+        };
+        match idx {
+            0 => {
+                if let Ok(ver) = gaia::decode_f0_firmware_version_response(&rsp) {
+                    snap.firmware_version = ver;
+                }
+            }
+            1 => {
+                if let Ok(preset) = gaia::decode_f5_eq_preset_response(&rsp) {
+                    snap.eq_preset = preset;
+                }
+            }
+            2 => {
+                if let Ok(lr) = gaia::decode_f30_lr_reverse_response(&rsp) {
+                    snap.lr_reverse = lr;
+                    ble_read_lr_reverse = true;
+                }
+            }
+            3 => {
+                if let Ok((enabled, _, _)) = gaia::decode_f14_prompt_tone_response(&rsp) {
+                    snap.prompt_tone_muted = !enabled;
+                }
+            }
+            4 => {
+                if let Ok(ldac) = gaia::decode_f16_ldac_response(&rsp) {
+                    snap.ldac_hires = ldac;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    Ok(ble_read_lr_reverse)
+}
+
 /// 在不支持 `HID 0x26` / `GAIA F31` 原子快照的固件轨道（`Stock125` / `V2Lite`）上，
 /// 仅使用 100% 只读指令（BLE `F0`/`F5`/`F14`/`F16`/`F30` 及 `v2-lite` `F23`/`HID 0x30`）组合采集真实设备快照。
+///
+/// 在 `v2-lite` 非蓝牙背景态下，固件 `M1` 守卫仅放行 `F23` 并拦截其余 GAIA 指令（ATT `0x08`）；
+/// 因此优先读取 `F23` 判定真实输入源，一旦确认处于非蓝牙背景态或收到 `M1` 拒绝即优雅跳过非 `F23` 查询，
+/// 避免级联快照硬失败。
 pub(crate) async fn read_stock_or_lite_snapshot_locked(
     state: &SessionState,
     caps: &DeviceCapabilities,
@@ -626,53 +734,16 @@ pub(crate) async fn read_stock_or_lite_snapshot_locked(
         vu: None,
     };
 
-    if let Some(ble) = state.ble.as_deref().filter(|ble| ble.is_connected()) {
-        let timeout_ms = ble_mandatory_read_timeout_ms(timing.hid_read_timeout_ms);
+    let ble_read_lr_reverse =
+        if let Some(ble) = state.ble.as_deref().filter(|ble| ble.is_connected()) {
+            let timeout_ms = ble_mandatory_read_timeout_ms(timing.hid_read_timeout_ms);
+            populate_stock_or_lite_ble_snapshot(ble, caps, timeout_ms, &mut snap).await?
+        } else {
+            false
+        };
 
-        if (snap.firmware_version.is_empty() || snap.firmware_version == "unknown")
-            && let Some(rsp) =
-                ble_gaia_exchange_locked(ble, &gaia::f0_get_firmware_version(), timeout_ms).await?
-            && let Ok(ver) = gaia::decode_f0_firmware_version_response(&rsp)
-        {
-            snap.firmware_version = ver;
-        }
-
-        if let Some(rsp) =
-            ble_gaia_exchange_locked(ble, &gaia::f5_get_eq_preset(), timeout_ms).await?
-            && let Ok(preset) = gaia::decode_f5_eq_preset_response(&rsp)
-        {
-            snap.eq_preset = preset;
-        }
-
-        if let Some(rsp) =
-            ble_gaia_exchange_locked(ble, &gaia::f30_get_lr_reverse(), timeout_ms).await?
-            && let Ok(lr) = gaia::decode_f30_lr_reverse_response(&rsp)
-        {
-            snap.lr_reverse = lr;
-        }
-
-        if let Some(rsp) =
-            ble_gaia_exchange_locked(ble, &gaia::f14_get_prompt_tone(), timeout_ms).await?
-            && let Ok((enabled, _, _)) = gaia::decode_f14_prompt_tone_response(&rsp)
-        {
-            snap.prompt_tone_muted = !enabled;
-        }
-
-        if let Some(rsp) = ble_gaia_exchange_locked(ble, &gaia::f16_get_ldac(), timeout_ms).await?
-            && let Ok(ldac) = gaia::decode_f16_ldac_response(&rsp)
-        {
-            snap.ldac_hires = ldac;
-        }
-
-        if caps.supports_ble_gaia_f23
-            && let Some(rsp) =
-                ble_gaia_exchange_locked(ble, &gaia::f23_get_input_source(), timeout_ms).await?
-            && let Ok(src) = gaia::decode_f23_input_source_response(&rsp)
-        {
-            snap.source = src;
-            snap.internal_mode = src.internal_mode();
-        }
-    } else if let Some(hid) = state.hid.as_deref()
+    if !ble_read_lr_reverse
+        && let Some(hid) = state.hid.as_deref()
         && caps.supports_hid_lr_reverse
         && let Ok(lr_req) = hid::encode_hid_read(HidCommand::LrReverse, &[])
         && let Some(lr_rsp) = hid_exchange_locked(hid, &lr_req, timing.hid_read_timeout_ms).await?
@@ -727,12 +798,13 @@ pub(crate) async fn read_vu_telemetry_locked(
         .ble
         .as_deref()
         .ok_or(CoreError::NoTransportConnected)?;
+    let timeout_ms = ble_mandatory_read_timeout_ms(timing.hid_read_timeout_ms);
     let req = gaia::f31_get_vu_telemetry();
-    let rsp = ble_gaia_exchange_locked(ble, &req, timing.hid_read_timeout_ms)
+    let rsp = ble_gaia_exchange_locked(ble, &req, timeout_ms)
         .await?
         .ok_or(CoreError::BleResponseTimeout {
             operation: "GAIA F31 op 0x0A VU_TELEMETRY",
-            timeout_ms: timing.hid_read_timeout_ms,
+            timeout_ms,
         })?;
     Ok(gaia::decode_f31_vu_telemetry_response(&rsp)?)
 }
@@ -759,12 +831,13 @@ pub(crate) async fn read_boot_config_locked(
         return Ok(hid::decode_boot_config_response(&rsp)?);
     }
     let ble = state.ble.as_deref().ok_or(CoreError::BleNotConnected)?;
+    let timeout_ms = ble_mandatory_read_timeout_ms(timing.hid_read_timeout_ms);
     let pdu = gaia::f31_get_boot_config();
-    let rsp = ble_gaia_exchange_locked(ble, &pdu, timing.hid_read_timeout_ms)
+    let rsp = ble_gaia_exchange_locked(ble, &pdu, timeout_ms)
         .await?
         .ok_or(CoreError::BleResponseTimeout {
             operation: "GAIA F31 BOOT_CONFIG",
-            timeout_ms: timing.hid_read_timeout_ms,
+            timeout_ms,
         })?;
     Ok(gaia::decode_f31_boot_config_response(&rsp)?)
 }
@@ -807,12 +880,13 @@ pub(crate) async fn apply_volume_command_locked(
         return Ok((vol, muted));
     }
     let ble = state.ble.as_deref().ok_or(CoreError::BleNotConnected)?;
+    let timeout_ms = ble_mandatory_read_timeout_ms(timing.hid_read_timeout_ms);
     let pdu = gaia::f31_set_master_vol_command(cmd)?;
-    let rsp = ble_gaia_exchange_locked(ble, &pdu, timing.hid_read_timeout_ms)
+    let rsp = ble_gaia_exchange_locked(ble, &pdu, timeout_ms)
         .await?
         .ok_or(CoreError::BleResponseTimeout {
             operation: "GAIA F31 op 0x04 MASTER_VOL",
-            timeout_ms: timing.hid_read_timeout_ms,
+            timeout_ms,
         })?;
     let (vol, muted, _max) = gaia::decode_f31_master_vol_response(&rsp)?;
     Ok((vol, muted))
@@ -852,12 +926,13 @@ pub(crate) async fn set_led_config_locked(
         return hid_write_locked(hid, &frame).await;
     }
     let ble = state.ble.as_deref().ok_or(CoreError::BleNotConnected)?;
+    let timeout_ms = ble_mandatory_read_timeout_ms(timing.hid_read_timeout_ms);
     let pdu = gaia::f31_set_led_ctrl(cfg)?;
-    let rsp = ble_gaia_exchange_locked(ble, &pdu, timing.hid_read_timeout_ms)
+    let rsp = ble_gaia_exchange_locked(ble, &pdu, timeout_ms)
         .await?
         .ok_or(CoreError::BleResponseTimeout {
             operation: "GAIA F31 LED_CTRL",
-            timeout_ms: timing.hid_read_timeout_ms,
+            timeout_ms,
         })?;
     let _ = gaia::decode_f31_led_ctrl_response(&rsp)?;
     Ok(())
@@ -884,20 +959,21 @@ pub(crate) async fn set_auto_sleep_with_persistence_locked(
         return hid_write_locked(hid, &frame).await;
     }
     let ble = state.ble.as_deref().ok_or(CoreError::BleNotConnected)?;
+    let timeout_ms = ble_mandatory_read_timeout_ms(timing.hid_read_timeout_ms);
     let get_pdu = gaia::f31_get_auto_sleep();
-    let get_rsp = ble_gaia_exchange_locked(ble, &get_pdu, timing.hid_read_timeout_ms)
+    let get_rsp = ble_gaia_exchange_locked(ble, &get_pdu, timeout_ms)
         .await?
         .ok_or(CoreError::BleResponseTimeout {
             operation: "GAIA F31 op 0x01 AUTO_SLEEP",
-            timeout_ms: timing.hid_read_timeout_ms,
+            timeout_ms,
         })?;
     let (_, current_timeout) = gaia::decode_f31_auto_sleep_response(&get_rsp)?;
     let pdu = gaia::f31_set_auto_sleep_with_persistence(enabled, current_timeout, resolved)?;
-    let rsp = ble_gaia_exchange_locked(ble, &pdu, timing.hid_read_timeout_ms)
+    let rsp = ble_gaia_exchange_locked(ble, &pdu, timeout_ms)
         .await?
         .ok_or(CoreError::BleResponseTimeout {
             operation: "GAIA F31 AUTO_SLEEP",
-            timeout_ms: timing.hid_read_timeout_ms,
+            timeout_ms,
         })?;
     let _ = gaia::decode_f31_auto_sleep_response(&rsp)?;
     Ok(())
@@ -941,23 +1017,24 @@ pub(crate) async fn set_sleep_timeout_with_persistence_locked(
         return hid_write_locked(hid, &frame).await;
     }
     let ble = state.ble.as_deref().ok_or(CoreError::BleNotConnected)?;
+    let timeout_ms = ble_mandatory_read_timeout_ms(timing.hid_read_timeout_ms);
     // 纯 BLE 路径先读取当前开关状态，避免 GAIA F31 op 0x02 意外改写 auto_sleep_enabled。
     let get_pdu = gaia::f31_get_auto_sleep();
-    let get_rsp = ble_gaia_exchange_locked(ble, &get_pdu, timing.hid_read_timeout_ms)
+    let get_rsp = ble_gaia_exchange_locked(ble, &get_pdu, timeout_ms)
         .await?
         .ok_or(CoreError::BleResponseTimeout {
             operation: "GAIA F31 op 0x01 AUTO_SLEEP",
-            timeout_ms: timing.hid_read_timeout_ms,
+            timeout_ms,
         })?;
     let (current_enabled, _) = gaia::decode_f31_auto_sleep_response(&get_rsp)?;
 
     let set_pdu =
         gaia::f31_set_auto_sleep_with_persistence(current_enabled, timeout_sec, resolved)?;
-    let set_rsp = ble_gaia_exchange_locked(ble, &set_pdu, timing.hid_read_timeout_ms)
+    let set_rsp = ble_gaia_exchange_locked(ble, &set_pdu, timeout_ms)
         .await?
         .ok_or(CoreError::BleResponseTimeout {
             operation: "GAIA F31 op 0x02 SLEEP_TIMEOUT",
-            timeout_ms: timing.hid_read_timeout_ms,
+            timeout_ms,
         })?;
     let _ = gaia::decode_f31_auto_sleep_response(&set_rsp)?;
     Ok(())
@@ -1025,17 +1102,18 @@ pub(crate) async fn set_boot_config_with_persistence_locked(
         return Ok(hid::decode_boot_config_response(&rsp)?);
     }
     let ble = state.ble.as_deref().ok_or(CoreError::BleNotConnected)?;
+    let timeout_ms = ble_mandatory_read_timeout_ms(timing.hid_read_timeout_ms);
     let pdu = gaia::f31_set_boot_config_with_persistence(
         boot_default_source,
         flags_mask,
         flags_val,
         resolved,
     )?;
-    let rsp = ble_gaia_exchange_locked(ble, &pdu, timing.hid_read_timeout_ms)
+    let rsp = ble_gaia_exchange_locked(ble, &pdu, timeout_ms)
         .await?
         .ok_or(CoreError::BleResponseTimeout {
             operation: "GAIA F31 op 0x09 BOOT_CONFIG",
-            timeout_ms: timing.hid_read_timeout_ms,
+            timeout_ms,
         })?;
     Ok(gaia::decode_f31_boot_config_response(&rsp)?)
 }
@@ -1255,12 +1333,13 @@ pub(crate) async fn read_lr_balance_locked(
         .ble
         .as_deref()
         .ok_or(CoreError::NoTransportConnected)?;
+    let timeout_ms = ble_mandatory_read_timeout_ms(timing.hid_read_timeout_ms);
     let req = gaia::f31_get_lr_balance();
-    let rsp = ble_gaia_exchange_locked(ble, &req, timing.hid_read_timeout_ms)
+    let rsp = ble_gaia_exchange_locked(ble, &req, timeout_ms)
         .await?
         .ok_or(CoreError::BleResponseTimeout {
             operation: "GAIA F31 op 0x0F LR_BALANCE",
-            timeout_ms: timing.hid_read_timeout_ms,
+            timeout_ms,
         })?;
     Ok(gaia::decode_f31_lr_balance_response(&rsp)?)
 }
@@ -1291,12 +1370,14 @@ pub(crate) async fn set_lr_balance_with_persistence_locked(
         .ble
         .as_deref()
         .ok_or(CoreError::NoTransportConnected)?;
+    // F31 op 0x0F LR_BALANCE 写后会经 I2C 重写双片 ACM8625S 衰减寄存器，配置专用长超时。
+    let timeout_ms = ble_i2c_reinit_timeout_ms(timing);
     let pdu = gaia::f31_set_lr_balance_with_persistence(left_db, right_db, resolved)?;
-    let rsp = ble_gaia_exchange_locked(ble, &pdu, timing.hid_read_timeout_ms)
+    let rsp = ble_gaia_exchange_locked(ble, &pdu, timeout_ms)
         .await?
         .ok_or(CoreError::BleResponseTimeout {
             operation: "GAIA F31 op 0x0F LR_BALANCE",
-            timeout_ms: timing.hid_read_timeout_ms,
+            timeout_ms,
         })?;
     Ok(gaia::decode_f31_lr_balance_response(&rsp)?)
 }
@@ -1331,12 +1412,14 @@ pub(crate) async fn set_mono_downmix_locked(
         .ble
         .as_deref()
         .ok_or(CoreError::NoTransportConnected)?;
+    // 关闭单声道下混会触发 v2_acm_reinit_with_bal 重刷双片 ACM8625S 全部 1,845 对 I2C 寄存器。
+    let timeout_ms = ble_i2c_reinit_timeout_ms(timing);
     let pdu = gaia::f31_set_mono_downmix(enabled)?;
-    let rsp = ble_gaia_exchange_locked(ble, &pdu, timing.hid_read_timeout_ms)
+    let rsp = ble_gaia_exchange_locked(ble, &pdu, timeout_ms)
         .await?
         .ok_or(CoreError::BleResponseTimeout {
             operation: "GAIA F31 op 0x0F MONO_DOWNMIX",
-            timeout_ms: timing.hid_read_timeout_ms,
+            timeout_ms,
         })?;
     let actual = gaia::decode_f31_mono_downmix_response(&rsp)?;
     if actual != enabled {
@@ -1382,12 +1465,13 @@ pub(crate) async fn set_bt_game_mode_with_persistence_locked(
         .ble
         .as_deref()
         .ok_or(CoreError::NoTransportConnected)?;
+    let timeout_ms = ble_mandatory_read_timeout_ms(timing.hid_read_timeout_ms);
     let pdu = gaia::f31_set_bt_game_mode_with_persistence(enabled, resolved)?;
-    let rsp = ble_gaia_exchange_locked(ble, &pdu, timing.hid_read_timeout_ms)
+    let rsp = ble_gaia_exchange_locked(ble, &pdu, timeout_ms)
         .await?
         .ok_or(CoreError::BleResponseTimeout {
             operation: "GAIA F31 op 0x0B BT_GAME_MODE",
-            timeout_ms: timing.hid_read_timeout_ms,
+            timeout_ms,
         })?;
     let (actual, latency_ms) = gaia::decode_f31_bt_game_mode_response(&rsp)?;
     if actual != enabled {
@@ -1434,12 +1518,13 @@ pub(crate) async fn bt_enter_pairing_locked(
         .ble
         .as_deref()
         .ok_or(CoreError::NoTransportConnected)?;
+    let timeout_ms = ble_mandatory_read_timeout_ms(timing.hid_read_timeout_ms);
     let pdu = gaia::f31_bt_enter_pairing()?;
-    let rsp = ble_gaia_exchange_locked(ble, &pdu, timing.hid_read_timeout_ms)
+    let rsp = ble_gaia_exchange_locked(ble, &pdu, timeout_ms)
         .await?
         .ok_or(CoreError::BleResponseTimeout {
             operation: "GAIA F31 op 0x0C BT_ENTER_PAIRING",
-            timeout_ms: timing.hid_read_timeout_ms,
+            timeout_ms,
         })?;
     gaia::decode_f31_ack_response(&rsp, gaia_ops::F31_BT_ENTER_PAIRING)?;
     Ok(())
@@ -1463,12 +1548,13 @@ pub(crate) async fn bt_clear_pdl_locked(
         .ble
         .as_deref()
         .ok_or(CoreError::NoTransportConnected)?;
+    let timeout_ms = ble_mandatory_read_timeout_ms(timing.hid_read_timeout_ms);
     let pdu = gaia::f31_bt_clear_pdl()?;
-    let rsp = ble_gaia_exchange_locked(ble, &pdu, timing.hid_read_timeout_ms)
+    let rsp = ble_gaia_exchange_locked(ble, &pdu, timeout_ms)
         .await?
         .ok_or(CoreError::BleResponseTimeout {
             operation: "GAIA F31 op 0x0D BT_CLEAR_PDL",
-            timeout_ms: timing.hid_read_timeout_ms,
+            timeout_ms,
         })?;
     gaia::decode_f31_ack_response(&rsp, gaia_ops::F31_BT_CLEAR_PDL)?;
     Ok(())
@@ -1500,11 +1586,12 @@ async fn resolve_ldac_enabled_fail_closed(
     }
     // 2. 其次查 BLE GAIA F31 op 0x0E ([multipoint_en, ldac_forced_off])；
     //    若遇 Guard v2 非蓝牙背景态拒绝（ATT 0x08），严禁静默吞错。
+    let ble_timeout_ms = ble_mandatory_read_timeout_ms(timing.hid_read_timeout_ms);
     if let Some(ble) = state.ble.as_deref()
         && caps.supports_ble_gaia_f31
     {
         let req = gaia::f31_get_bt_multipoint_labs();
-        match ble_gaia_exchange_locked(ble, &req, timing.hid_read_timeout_ms).await {
+        match ble_gaia_exchange_locked(ble, &req, ble_timeout_ms).await {
             Ok(Some(rsp)) => {
                 if let Ok((_mp, ldac_forced_off)) =
                     gaia::decode_f31_bt_multipoint_labs_response(&rsp)
@@ -1528,7 +1615,7 @@ async fn resolve_ldac_enabled_fail_closed(
         && caps.supports_ble_gaia_f16
     {
         let req = gaia::f16_get_ldac();
-        if let Ok(Some(rsp)) = ble_gaia_exchange_locked(ble, &req, timing.hid_read_timeout_ms).await
+        if let Ok(Some(rsp)) = ble_gaia_exchange_locked(ble, &req, ble_timeout_ms).await
             && let Ok(on) = gaia::decode_f16_ldac_response(&rsp)
         {
             state.ldac_enabled = Some(on);
@@ -1600,11 +1687,12 @@ pub(crate) async fn set_multipoint_labs_with_persistence_locked(
             force_disable_ldac,
             resolved,
         )?;
-        let rsp = ble_gaia_exchange_locked(ble, &pdu, timing.hid_read_timeout_ms)
+        let timeout_ms = ble_mandatory_read_timeout_ms(timing.hid_read_timeout_ms);
+        let rsp = ble_gaia_exchange_locked(ble, &pdu, timeout_ms)
             .await?
             .ok_or(CoreError::BleResponseTimeout {
                 operation: "GAIA F31 op 0x0E BT_MULTIPOINT_LABS",
-                timeout_ms: timing.hid_read_timeout_ms,
+                timeout_ms,
             })?;
         gaia::decode_f31_bt_multipoint_labs_response(&rsp)?
     };

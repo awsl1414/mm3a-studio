@@ -37,6 +37,7 @@ import {
   QuickPeqStore,
 } from '../stores/quick-peq.svelte';
 import type { AiPeqBandProposalDto, PeqBand, WorkspacePeqBand } from '../types';
+import { useViewActive } from '../view-active-context';
 
 function makeLocalStorageStub(): Storage {
   const data = new Map<string, string>();
@@ -873,5 +874,37 @@ describe('18 段硬件 PEQ 能力发现、MM3A 段数预设、Bank 分组与社�
     expect(allowed.bands).toHaveLength(8);
     expect(allowed.bands.filter((b) => b.filter_type !== 'Off')).toHaveLength(7);
     expect(allowed.bands[7].filter_type).toBe('Off');
+  });
+
+  it('视图激活上下文在孤立单测下回退为激活态，且官方目录与社区刷新支持 TTL 防重打', async () => {
+    const isActive = useViewActive();
+    expect(isActive()).toBe(true);
+
+    const transport = new MockStudioTransport('V2Full', { enableBroadcastChannel: false });
+    const frSpy = vi.spyOn(transport, 'fetchOfficialFrCatalog');
+    const presetsSpy = vi.spyOn(transport, 'listCommunityPresets');
+    const logs = new LogsStore();
+    const deviceStore = new DeviceStore({ transport, logs });
+    await deviceStore.init();
+
+    const wb = new EqWorkbenchStore({
+      getTransport: () => deviceStore.getTransport(),
+      getSampleRateHz: () => deviceStore.snapshot.stream.sampleRateHz,
+      logs,
+    });
+
+    await wb.loadOfficialFrCatalog({ force: false });
+    await wb.loadOfficialFrCatalog({ force: false });
+    expect(frSpy).toHaveBeenCalledTimes(1);
+    await wb.loadOfficialFrCatalog();
+    expect(frSpy).toHaveBeenCalledTimes(2);
+
+    await deviceStore.refreshCommunityAll({ force: false });
+    await deviceStore.refreshCommunityAll({ force: false });
+    expect(presetsSpy).toHaveBeenCalledTimes(1);
+    await deviceStore.refreshCommunityAll();
+    expect(presetsSpy).toHaveBeenCalledTimes(2);
+
+    deviceStore.destroy();
   });
 });

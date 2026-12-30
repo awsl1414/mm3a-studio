@@ -3,6 +3,7 @@ import { X } from '@lucide/svelte';
 import { Dialog } from 'bits-ui';
 import type { Snippet } from 'svelte';
 import { deviceStore, i18nStore } from '../../lib/stores';
+import { nativeIosTabBarStore } from '../../lib/stores/native-ios-tabbar.svelte';
 import MobileBottomSheet from './MobileBottomSheet.svelte';
 
 type ModalTone = 'default' | 'danger';
@@ -37,8 +38,8 @@ let {
 }: Props = $props();
 
 const TONE_CLASSES: Record<ModalTone, string> = {
-  default: 'border-accent-amber/55 ring-1 ring-accent-amber/25',
-  danger: 'border-accent-rose/60 ring-1 ring-accent-rose/45',
+  default: 'border-[var(--studio-card-border)] shadow-[var(--studio-card-shadow)]',
+  danger: 'border-accent-rose/55 ring-1 ring-accent-rose/35',
 };
 
 const MAX_WIDTH_CLASSES: Record<ModalMaxWidth, string> = {
@@ -51,6 +52,15 @@ let resolvedCloseLabel = $derived(
   closeAriaLabel ?? i18nStore.m.common.actions.closeDialogAriaLabel,
 );
 let isMobileFormFactor = $derived(deviceStore.extendedPlatform.formFactor === 'mobile');
+
+// 移动端分支已由 MobileBottomSheet 负责避让；此处仅覆盖非移动分支，确保每层弹窗精确对称入栈一次
+$effect(() => {
+  if (!open || isMobileFormFactor) return;
+  nativeIosTabBarStore.pushModalSuppression();
+  return () => {
+    nativeIosTabBarStore.popModalSuppression();
+  };
+});
 
 function handleOpenChange(nextOpen: boolean): void {
   if (closeDisabled && !nextOpen) return;
@@ -75,12 +85,12 @@ function handleOpenChange(nextOpen: boolean): void {
 {:else}
 <Dialog.Root {open} onOpenChange={handleOpenChange}>
   <Dialog.Portal>
-    <Dialog.Overlay class="studio-modal-overlay fixed inset-0 z-50 bg-black/70 backdrop-blur-sm" />
+    <Dialog.Overlay class="studio-modal-overlay fixed inset-0 z-50 bg-black/55 backdrop-blur-sm" />
     <Dialog.Content
       data-ui-primitive="app-modal"
       escapeKeydownBehavior={closeDisabled ? 'ignore' : 'close'}
       interactOutsideBehavior={closeDisabled ? 'ignore' : 'close'}
-      class={`studio-modal-panel studio-surface-glass studio-glass-floating fixed top-1/2 left-1/2 z-50 w-[calc(100vw-2rem)] ${MAX_WIDTH_CLASSES[maxWidth]} -translate-x-1/2 -translate-y-1/2 space-y-4 rounded-2xl border ${TONE_CLASSES[tone]} bg-studio-panel p-5 text-studio-ink shadow-2xl outline-none`}
+      class={`studio-modal-panel studio-surface-glass studio-glass-floating fixed top-1/2 left-1/2 z-50 w-[calc(100vw-2rem)] ${MAX_WIDTH_CLASSES[maxWidth]} -translate-x-1/2 -translate-y-1/2 space-y-4 rounded-[var(--studio-radius-sheet)] border ${TONE_CLASSES[tone]} bg-studio-panel p-5 text-studio-ink shadow-2xl outline-none`}
     >
       <div class="flex items-start justify-between gap-3">
         <div class="flex min-w-0 items-start gap-3">
@@ -90,11 +100,11 @@ function handleOpenChange(nextOpen: boolean): void {
             </div>
           {/if}
           <div class="min-w-0 space-y-1.5">
-            <Dialog.Title class="text-sm font-bold text-studio-ink">
+            <Dialog.Title class="break-words text-sm font-bold text-studio-ink">
               {title}
             </Dialog.Title>
             {#if subtitle}
-              <Dialog.Description class="text-xs leading-relaxed text-studio-muted">
+              <Dialog.Description class="break-words text-xs leading-relaxed text-studio-muted">
                 {subtitle}
               </Dialog.Description>
             {/if}
@@ -104,7 +114,7 @@ function handleOpenChange(nextOpen: boolean): void {
         <Dialog.Close
           disabled={closeDisabled}
           aria-label={resolvedCloseLabel}
-          class="studio-focus-ring studio-disabled-surface shrink-0 rounded-lg p-1 text-studio-subtle transition-colors hover:bg-studio-surface hover:text-studio-ink"
+          class="studio-focus-ring studio-disabled-surface shrink-0 cursor-pointer rounded-full p-1.5 text-studio-subtle transition-colors hover:bg-studio-surface hover:text-studio-ink"
         >
           <X class="h-4 w-4" />
         </Dialog.Close>

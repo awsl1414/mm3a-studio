@@ -14,7 +14,7 @@
 - `com.apple.security.network.client = true`：用于访问水月雨官方社区 API（`mitsukiai.moondroplab.tech` / `cdn-service.moondroplab.tech`）。
 - `com.apple.security.device.audio-input = true`：用于房间声学测量麦克风扫频与 AutoEQ 计算。
 
-> 在 `Info.plist` 中还应配置面向用户的用途说明（`NSBluetoothAlwaysUsageDescription` 与 `NSMicrophoneUsageDescription`），确保首次授权弹窗文案清晰可理解。
+> 在 `apps/studio/src-tauri/Info.macos.plist` 中统一维护面向用户的权限用途说明（`NSBluetoothAlwaysUsageDescription` 与 `NSMicrophoneUsageDescription`），由 `tauri.macos.conf.json` 显式引入，确保首次授权弹窗文案清晰可理解且不污染 iOS / Android 构建。
 
 ## 2. 普通免费 Apple ID 本地签名流程（推荐）
 
@@ -57,22 +57,44 @@ codesign -d --entitlements :- "MM3A Studio.app"
 
 确认输出包含 `com.apple.security.app-sandbox = false`、`device.bluetooth = true` 与 `device.usb = true`。
 
-### Tauri 2 配置参考
+### Tauri 2 配置参考（`apps/studio/src-tauri/tauri.macos.conf.json`）
 
-在 `apps/studio/src-tauri/tauri.conf.json` 的 `bundle.macOS` 段可指定：
+macOS 专属打包配置统一收口在 `apps/studio/src-tauri/tauri.macos.conf.json`（`app.macOSPrivateApi: true` 由基础 `tauri.conf.json` 单一声明，不重复填写）：
 
 ```json
 {
   "bundle": {
     "macOS": {
       "entitlements": "../../../packaging/macos/Entitlements.plist",
-      "minimumSystemVersion": "12.0"
+      "infoPlist": "Info.macos.plist",
+      "minimumSystemVersion": "14.0"
     }
   }
 }
 ```
 
-## 3. 休眠 / 唤醒 `IOKit` 重连与 `ActivationFence` 核查清单
+> **为什么使用 `Info.macos.plist` 而非裸 `Info.plist`**：Tauri 2.13 在构建 iOS 时会自动查找与配置文件同目录的 `Info.plist` 与 `Info.ios.plist`。将 macOS 权限叠加片段命名为 `Info.macos.plist` 并由 `tauri.macos.conf.json` 的 `bundle.macOS.infoPlist` 显式指向，可与 `tauri.ios.conf.json`（`Info.ios.plist`）完全隔离。
+
+## 3. macOS 27.3 / Xcode 27.3 工具链与 SDK 基线备忘
+
+本机实测基线：macOS `27.3.1 (26C91)`、Xcode `27.3 (27C47)`、`MacOSX27.3.sdk`、`Apple Swift 6.4.4`、`Apple clang 21.0.0`、`xcrun devicectl 699.4`、`xcrun notarytool 1.1.4 (43)`。
+
+1. **`hdiutil` 弃用与 `diskutil image` 替代**：macOS `27.3.1` 下 `hdiutil attach` / `detach` / `create` / `convert` 均已标记为 deprecated。所有新建镜像脚本或手工打包统一采用现代替代命令：
+   - 挂载：`diskutil image attach <image>`
+   - 卸载：`diskutil eject <device>`
+   - 新建空白镜像：`diskutil image create`
+   - 从目录/镜像转换打包：`diskutil image create from <source> <dest>`（默认格式 `ULFO`，支持 `ASIF` / `RAW` / `UDRO` / `UDSB` / `UDZO` / `ULFO` / `ULMO` 及 `--encrypt` AES-256）。
+2. **`DeviceHub.app` 取代 `Simulator.app`**：Xcode 27.3 已移除 `Developer/Applications/Simulator.app`，模拟器宿主迁移至 `/Applications/Xcode.app/Contents/Applications/DeviceHub.app`（`com.apple.dt.Devices`，URL Scheme `devices://`，入口 `DevicesTrampoline` 无 CLI `--help`）；全部自动化控制统一走 `xcrun simctl` 与 `xcrun devicectl`（支持 `--omit-deprecated-fields-in-json` 与 `--json-output -`）。
+3. **两份同名 `ictool` 区分**：
+   - `/Applications/Xcode.app/Contents/Developer/usr/bin/ictool`：Interface Builder / `actool` shim，不接受 `--help`；
+   - `/Applications/Xcode.app/Contents/Applications/Icon Composer.app/Contents/Executables/ictool`：真正的 Icon Composer `.icon` 导出 CLI，支持 `--export-image` 与 `--design-generation 26|27`。
+4. **`xcodebuild -exportOptionsPlist` 新 `method` 值**：使用 `app-store-connect`、`release-testing`、`debugging`（替代已弃用的 `app-store`、`ad-hoc`、`development`）。
+5. **`MacOSX27.3.sdk` 原生 API 与权限基线**：
+   - **Liquid Glass**：`NSGlassEffectView` / `NSGlassEffectContainerView`（`macos(26.0)`，仅公开 `Regular` / `Clear` 样式），`effectIsInteractive` 为 `macos(27.0)` 新增（默认 `NO`）；`NSWindow.disablesDirectTouchSystemGestures` 为 `macos(27.3)` 新增。`mm3a-macos-glass` 将 `glass_view` 作为 `WKWebView` 的下层 sibling 并叠加 `NSVisualEffectView` 基底，严格遵循 `NSGlassEffectView` 仅保证 `contentView` z-order 的契约并防止窗后文字直透。
+   - **WebKit**：`WKWebView.obscuredContentInsets`（`macos(26.0)`）、`WKWebView.refreshController`（`macos(27.0)`）、`WKWebView.qualifiedServerTrust`（`macos(27.3)`）。
+   - **CoreBluetooth & IOKit**：`NSBluetoothAlwaysUsageDescription` 无变更（`CoreBluetooth` `Channel Sounding` 为 `ios(27.0)` 且 `API_UNAVAILABLE(macos)`）；非沙盒 + `com.apple.security.device.usb` + `com.apple.security.device.bluetooth` 仍是 `IOKit` 直连 `0x35D8:0x012E` `HID 0x4B` 的唯一正确方案。
+
+## 4. 休眠 / 唤醒 `IOKit` 重连与 `ActivationFence` 核查清单
 
 `HID 0x4B` 无事务序号且休眠会导致 USB 枚举句柄失效，发布前须在实体 Mac 上核查以下项目：
 

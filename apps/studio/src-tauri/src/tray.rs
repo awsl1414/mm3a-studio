@@ -84,8 +84,8 @@ pub struct TrayStrings {
 pub const fn tray_strings(locale: StudioLocale) -> TrayStrings {
     match locale {
         StudioLocale::ZhCn => TrayStrings {
-            open_popover_label: "打开快捷控制浮窗",
-            open_main_label: "展开主控台",
+            open_popover_label: "快捷控制",
+            open_main_label: "打开主控台",
             quit_label: "退出 MM3A Studio",
             tooltip: "MM3A Studio — 水月雨有源监听中枢",
             main_window_title: "MM3A Studio — 水月雨有源监听中枢",
@@ -622,6 +622,9 @@ fn setup_popover_window(
         WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
             crate::mascot::on_popover_geometry_changed(&app_for_blur);
         }
+        WindowEvent::Focused(true) => {
+            crate::mascot::on_popover_focused(&app_for_blur);
+        }
         WindowEvent::Focused(false) => {
             // 若用户正在点击或拖拽独立桌宠窗口，严禁误关托盘悬浮窗。
             if crate::mascot::is_mascot_protecting_popover_focus(&app_for_blur) {
@@ -663,12 +666,15 @@ pub fn setup_desktop_tray(app: &mut App) -> tauri::Result<()> {
     setup_popover_window(app, strings.popover_window_title, initial_pinned, &tracker)?;
 
     let menu = build_tray_menu(app.handle(), strings)?;
-    let tray_icon = tauri::include_image!("icons/tray-icon.png");
-
     let tracker_for_menu = Arc::clone(&tracker);
     let tracker_for_click = Arc::clone(&tracker);
-    TrayIconBuilder::with_id(TRAY_ICON_ID)
-        .icon(tray_icon)
+    let tray_builder = TrayIconBuilder::with_id(TRAY_ICON_ID);
+    #[cfg(target_os = "macos")]
+    let tray_builder =
+        tray_builder.icon_templated(tauri::include_image!("icons/tray-icon-macos-template.png"));
+    #[cfg(not(target_os = "macos"))]
+    let tray_builder = tray_builder.icon(tauri::include_image!("icons/tray-icon.png"));
+    tray_builder
         .tooltip(strings.tooltip)
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -787,5 +793,78 @@ mod tests {
         ready.reset_for_new_window(false);
         ready.mark_shown();
         assert_eq!(ready.claim_initial_show(), None);
+    }
+
+    #[test]
+    fn desktop_window_capabilities_grant_start_dragging_and_keep_default_mobile_safe() {
+        fn parse_cap(raw: &str, name: &str) -> serde_json::Value {
+            serde_json::from_str(raw)
+                .unwrap_or_else(|err| panic!("解析 capability `{name}` 失败：{err}"))
+        }
+
+        fn string_list<'a>(cap: &'a serde_json::Value, field: &str) -> Vec<&'a str> {
+            cap.get(field)
+                .and_then(serde_json::Value::as_array)
+                .map_or_default(|items| {
+                    items
+                        .iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .collect::<Vec<_>>()
+                })
+        }
+
+        let default_cap = parse_cap(include_str!("../capabilities/default.json"), "default.json");
+        let desktop_main_cap = parse_cap(
+            include_str!("../capabilities/desktop-main.json"),
+            "desktop-main.json",
+        );
+        let tray_cap = parse_cap(include_str!("../capabilities/tray.json"), "tray.json");
+        let mascot_cap = parse_cap(include_str!("../capabilities/mascot.json"), "mascot.json");
+
+        // 所有桌面窗口（main / popover / mascot）必须显式授予窗口拖拽权限，且限定在桌面平台。
+        let desktop_caps = [
+            ("desktop-main.json", MAIN_WINDOW_LABEL, &desktop_main_cap),
+            ("tray.json", POPOVER_WINDOW_LABEL, &tray_cap),
+            ("mascot.json", "mascot", &mascot_cap),
+        ];
+        for (file, expected_window, cap) in desktop_caps {
+            let windows = string_list(cap, "windows");
+            let platforms = string_list(cap, "platforms");
+            let permissions = string_list(cap, "permissions");
+
+            assert!(
+                windows.contains(&expected_window),
+                "{file} 的 windows 必须包含 `{expected_window}`"
+            );
+            assert!(
+                permissions.contains(&"core:window:allow-start-dragging"),
+                "{file} 必须授予 `core:window:allow-start-dragging`"
+            );
+            assert!(
+                !platforms.is_empty()
+                    && platforms
+                        .iter()
+                        .all(|p| matches!(*p, "linux" | "macOS" | "windows")),
+                "{file} 必须限定在桌面平台（linux/macOS/windows），实际为：{platforms:?}"
+            );
+        }
+
+        // default.json 同时覆盖桌面与移动端，严禁混入仅桌面端可用的窗口权限。
+        let default_windows = string_list(&default_cap, "windows");
+        let default_permissions = string_list(&default_cap, "permissions");
+        assert!(default_windows.contains(&MAIN_WINDOW_LABEL));
+        assert!(default_permissions.contains(&"core:default"));
+        assert!(
+            !default_permissions.contains(&"core:window:allow-start-dragging"),
+            "default.json 供移动端共用，禁止混入桌面专属 `core:window:allow-start-dragging`"
+        );
+        assert!(
+            !default_permissions.contains(&"core:window:allow-toggle-maximize"),
+            "default.json 供移动端共用，禁止混入桌面专属 `core:window:allow-toggle-maximize`"
+        );
+        assert!(
+            !default_permissions.contains(&"core:window:allow-set-ignore-cursor-events"),
+            "default.json 供移动端共用，禁止混入桌面专属 `core:window:allow-set-ignore-cursor-events`"
+        );
     }
 }

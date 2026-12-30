@@ -1,7 +1,7 @@
 import type { MascotFacing, MascotPose } from '../components/mascot/mascot-art-palettes';
 import { MASCOT_LIMITS } from './constants';
 import { LATE_NIGHT_END_HOUR, LATE_NIGHT_START_HOUR } from './easter-eggs';
-import type { MascotAnchorEventDto, MascotDockEdge, NavSection } from './types';
+import type { MascotAnchorEventDto, MascotDockEdge, MascotHitRectDto, NavSection } from './types';
 
 export type MascotPetStateId =
   | 'entering_desktop'
@@ -82,6 +82,59 @@ export const PET_MACHINE_CONSTANTS = {
   FUN_INTERACTION_MS: 3_200,
   MAX_DRAG_TILT_DEG: 10,
 } as const;
+
+/**
+ * 与 Rust `mascot.rs` 单源对齐的贴边穿透裁剪边界（260×280 逻辑舞台坐标系）：
+ * 贴靠 `popover` 时将角色 `HitRect` 严格收束在悬浮窗外沿切线处，杜绝透明留白拦截副板按钮点击。
+ */
+export const MASCOT_DOCK_HIT_BOUNDS = {
+  STAGE_WIDTH: 260,
+  STAGE_HEIGHT: 280,
+  LEFT_SEAM_LOCAL_X: 184,
+  RIGHT_SEAM_LOCAL_X: 76,
+  TOP_SEAM_LOCAL_Y: 248,
+  SIDE_OUTER_MARGIN_PX: 54,
+} as const;
+
+export function trimDockedCharacterHitRect(
+  rect: MascotHitRectDto,
+  state: MascotPetStateId,
+  dockEdge: MascotDockEdge | null,
+): MascotHitRectDto {
+  if (dockEdge === null || state === 'dragging') {
+    return rect;
+  }
+  const isParkedOnPopover =
+    state === 'docked_popover' || state === 'reacting_event' || state === 'ota_escort';
+  if (!isParkedOnPopover) {
+    return rect;
+  }
+
+  let left = rect.x;
+  const top = rect.y;
+  let right = rect.x + rect.width;
+  let bottom = rect.y + rect.height;
+
+  if (dockEdge === 'left_peek') {
+    left = Math.max(left, MASCOT_DOCK_HIT_BOUNDS.SIDE_OUTER_MARGIN_PX);
+    right = Math.min(right, MASCOT_DOCK_HIT_BOUNDS.LEFT_SEAM_LOCAL_X);
+  } else if (dockEdge === 'right_peek') {
+    left = Math.max(left, MASCOT_DOCK_HIT_BOUNDS.RIGHT_SEAM_LOCAL_X);
+    right = Math.min(
+      right,
+      MASCOT_DOCK_HIT_BOUNDS.STAGE_WIDTH - MASCOT_DOCK_HIT_BOUNDS.SIDE_OUTER_MARGIN_PX,
+    );
+  } else if (dockEdge === 'top_peek') {
+    bottom = Math.min(bottom, MASCOT_DOCK_HIT_BOUNDS.TOP_SEAM_LOCAL_Y);
+  }
+
+  return {
+    x: left,
+    y: top,
+    width: Math.max(0, right - left),
+    height: Math.max(0, bottom - top),
+  };
+}
 
 const ACTIVE_OTA_PHASES = new Set<string>(['handshaking', 'streaming', 'post_commit_hold']);
 
@@ -490,6 +543,13 @@ export function stepPetMachine(
     return {
       next: {
         ...prev,
+        state: 'idle_stand',
+        pose: 'idle',
+        dragTiltDeg: 0,
+        roamRemainingPx: 0,
+        dockEdge: null,
+        isNightSleep: false,
+        sparkleHopActive: false,
         transitionPhase: 'docked_home',
       },
       roamDeltaX: 0,
@@ -645,6 +705,27 @@ export function stepPetMachine(
         },
         roamDeltaX: 0,
         emitBubble: newlyDocked ? (event.dockedText ?? null) : null,
+      };
+    }
+
+    if (
+      popoverVisible &&
+      !event.anchor.recommendedDock &&
+      prev.state === 'docked_popover' &&
+      (event.anchor.reason === 'drag_settled' || !ctx.dockPopoverEnabled)
+    ) {
+      return {
+        next: {
+          ...baseUpdated,
+          state: 'idle_stand',
+          pose: 'idle',
+          dockEdge: null,
+          roamRemainingPx: 0,
+          isNightSleep: false,
+          sparkleHopActive: false,
+        },
+        roamDeltaX: 0,
+        emitBubble: null,
       };
     }
 

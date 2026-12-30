@@ -168,7 +168,7 @@
       "runtimeVaEndHex": "0x1001BBFF",
       "sizeBytes": 504,
       "region": "xip_icache_locked_fota",
-      "purpose": "位于 lock_code_fota 锁定区间 [0x1001B200, 0x1001BC00) 内：承载 v2_ota_disc_guard 防蓝灯死机复位守卫"
+      "purpose": "位于 lock_code_fota 锁定区间 [0x1001B200, 0x1001BC00) 内：承载 v2_ota_disc_guard 与 v2_ota_sw_reset (sw_reset_kick(4)) 防蓝灯关机/假死复位守卫"
     },
     {
       "id": "C10",
@@ -194,7 +194,7 @@
       "runtimeVaEndHex": "0x1001C1FF",
       "sizeBytes": 336,
       "region": "xip_text",
-      "purpose": "v2-debug 专属：UAC1 EP0 GET(0x1000DA08)/SET(0x1000DCE4) 武装实时追踪入环日志及 P04/大端调试助手（v2-lite/v2-full 严格全零，严禁有线刷机，E-15）"
+      "purpose": "v2-debug 专属：UAC1 EP0 GET(0x1000DA08)/SET(0x1000DCE4) 武装实时追踪入环日志、P04/大端调试助手与公共 5 B 环形日志追加助手 v2_dbg_ring_push（v2-lite/v2-full 严格全零，严禁有线刷机，E-15）"
     },
     {
       "id": "M1",
@@ -324,7 +324,7 @@
       "runtimeVaEndHex": "0x1003EBFF",
       "sizeBytes": 360,
       "region": "xip_text",
-      "purpose": "v2_copy_bytes、HID 与 GAIA F31 共用的 BT 游戏模式/一拖二写入器与 0.05 dB L/R 平衡写入器（v2-debug 尾部附加 v2_dbg_ring_push）"
+      "purpose": "v2_copy_bytes、HID 与 GAIA F31 共用的 BT 游戏模式(0x2B/0x2C + 有界同步轮询)/一拖二写入器与 0.05 dB L/R 平衡写入器"
     },
     {
       "id": "C11",
@@ -779,6 +779,15 @@
       "lengthBytes": 6,
       "stockBytesHex": "8565938585bb",
       "purpose": "将 90 8B FF 提交后看门狗复位等待由 3000 ms 缩短至 250 ms"
+    },
+    {
+      "id": "ota_wdt_hard_reset",
+      "module": "Module D",
+      "xcodOffsetHex": "0x01B6CA",
+      "runtimeVaHex": "0x1001B6CA",
+      "lengthBytes": 14,
+      "stockBytesHex": "b707000a938707112324f00601a0",
+      "purpose": "先写 PICCONCLR=1 (0x430) 关全局中断并写 PICEN=0 (0x444) 屏蔽全部 32 路 IRQ，再跳入 C3 v2_ota_sw_reset 调用 RAM 常驻 sw_reset_kick(4) (0x00028874) 触发 LVDCON[24]=1 + sw_rst_flag=4 硬复位，绕过 MM3A power_on_check_do 关机门禁实现免按键冷启"
     },
     {
       "id": "ota_disc_guard",

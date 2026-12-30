@@ -723,13 +723,24 @@ pub struct DevApplyScenarioResultDto {
     pub snapshot: StudioSnapshotDto,
 }
 
-/// 采集 L1/L2/L3 脱敏存储健康状态与 L4 密钥后端类型（物理上永不读取或输出明文密钥）。
+/// 采集 L1/L2/L3 脱敏存储健康状态与 L4 密钥后端类型（同步便捷入口，仅供单测使用）。
+#[cfg(test)]
 pub fn inspect_storage_health(
     storage: &StorageEngine,
     maintenance: &StorageMaintenanceState,
     ai: &AiRuntimeState,
 ) -> Result<DevStorageHealthDto, CommandError> {
-    let mut maintenance_report = maintenance.snapshot()?;
+    let maintenance_report = maintenance.snapshot()?;
+    let secret_storage_backend = ai.status().secret_storage_backend;
+    inspect_storage_health_with_snapshot(storage, maintenance_report, secret_storage_backend)
+}
+
+/// 基于已预取的维护快照与密钥后端枚举，在阻塞线程池采集 SQLite 行数与磁盘占用统计。
+pub(crate) fn inspect_storage_health_with_snapshot(
+    storage: &StorageEngine,
+    mut maintenance_report: mm3a_storage::MaintenanceReport,
+    secret_storage_backend: AiSecretStorageBackend,
+) -> Result<DevStorageHealthDto, CommandError> {
     let stats = storage.collect_storage_stats()?;
     maintenance_report.storage_stats = stats.clone();
 
@@ -739,7 +750,6 @@ pub fn inspect_storage_health(
         .map_or(0, |meta| meta.len());
     let l1_budget_bytes = u64::try_from(MAX_PREFERENCES_JSON_BYTES).unwrap_or(3_072);
     let l1_within_budget = l1_preferences_bytes <= l1_budget_bytes;
-    let secret_storage_backend = ai.status().secret_storage_backend;
 
     Ok(DevStorageHealthDto {
         maintenance_report,
@@ -1175,12 +1185,11 @@ pub async fn dev_inject_mock_fault(
 }
 
 #[tauri::command]
-pub fn dev_build_synthetic_fot(
+pub async fn dev_build_synthetic_fot(
     state: State<'_, StudioState>,
     file_name: Option<String>,
 ) -> Result<DevSyntheticFotDto, CommandError> {
-    let result = state.dev_build_synthetic_fot(file_name.as_deref())?;
-    Ok(result)
+    state.dev_build_synthetic_fot_async(file_name).await
 }
 
 #[tauri::command]
@@ -1253,13 +1262,24 @@ pub fn dev_control_window(
 }
 
 #[tauri::command]
-pub fn dev_inspect_storage_health(
+pub async fn dev_inspect_storage_health(
     state: State<'_, StudioState>,
     storage: State<'_, Arc<StorageEngine>>,
     maintenance: State<'_, StorageMaintenanceState>,
     ai: State<'_, Arc<AiRuntimeState>>,
 ) -> Result<DevStorageHealthDto, CommandError> {
-    let report = inspect_storage_health(&storage, &maintenance, &ai)?;
+    let maintenance_report = maintenance.snapshot()?;
+    let secret_storage_backend = ai.status_async().await.secret_storage_backend;
+    let storage_clone = Arc::clone(&storage);
+    let report = tokio::task::spawn_blocking(move || {
+        inspect_storage_health_with_snapshot(
+            storage_clone.as_ref(),
+            maintenance_report,
+            secret_storage_backend,
+        )
+    })
+    .await
+    .map_err(|err| CommandError::internal(format!("异步检查存储健康任务异常：{err}")))??;
     state.record_dev_trace(
         "dev",
         "dev_inspect_storage_health",
@@ -1464,5 +1484,30 @@ mod tests {
         assert_eq!(macos_conf["app"]["windows"][0]["transparent"], true);
         assert_eq!(macos_conf["app"]["windows"][0]["titleBarStyle"], "Overlay");
         assert_eq!(macos_conf["app"]["windows"][0]["hiddenTitle"], true);
+    }
+
+    #[test]
+    fn tauri_dev_bundle_conf_preserves_macos_glass_and_strict_csp() {
+        let bundle_conf: Value =
+            serde_json::from_str(include_str!("../tauri.dev-bundle.conf.json"))
+                .expect("valid dev bundle conf");
+
+        // 严禁定义 app.windows 数组，避免 JSON Merge Patch 擦除 macOS 透明与 Overlay 标题栏。
+        assert!(
+            bundle_conf["app"].get("windows").is_none(),
+            "tauri.dev-bundle.conf.json must not override app.windows"
+        );
+        let before_build = bundle_conf["build"]["beforeBuildCommand"]
+            .as_str()
+            .expect("beforeBuildCommand must be string");
+        assert!(
+            before_build.contains("MM3A_DEV_BUNDLE=1"),
+            "dev bundle config must opt into MM3A_DEV_BUNDLE=1"
+        );
+        let csp = bundle_conf["app"]["security"]["csp"]
+            .as_str()
+            .expect("strict CSP must be present");
+        assert!(csp.contains("default-src 'self'"));
+        assert!(!csp.contains("unsafe-eval"));
     }
 }

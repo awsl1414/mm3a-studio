@@ -604,7 +604,32 @@ Idx Name              Size     VMA      Type
             self.assertEqual(b1["v2ProfileId"], expected_id)
             self.assertEqual(b1["baselineSha256"], self.manifest.baseline_version().sha256)
             self.assertFalse(b1["enableXresSilentPack"])
-            self.assertGreaterEqual(len(b1["patches"]), 40)
+            self.assertGreaterEqual(len(b1["patches"]), 41)
+            anchors = {chunk["anchor"]: chunk for chunk in b1["patches"] if chunk.get("anchor")}
+            self.assertIn("ota_wdt_hard_reset", anchors, f"{pname} 缺少 .hook_01b6ca 硬复位钩子")
+            hard_rst = anchors["ota_wdt_hard_reset"]
+            self.assertEqual(hard_rst["xcodOffset"], 0x01B6CA)
+            self.assertEqual(len(hard_rst["patchBytes"]), 14)
+            # 必须严格以 c.li a4,1 (0547) + sw a4,0x430(zero) (2328e042) + sw zero,0x444(zero) (23220044) 开头
+            self.assertTrue(
+                hard_rst["patchBytesHex"].startswith("05472328e04223220044"),
+                f"{pname} .hook_01b6ca 未按 PICCONCLR=1 -> PICEN=0 顺序关中断：{hard_rst['patchBytesHex']}",
+            )
+            c3_chunks = [chunk for chunk in b1["patches"] if chunk.get("cave") == "C3"]
+            c3_total = sum(len(chunk["patchBytes"]) for chunk in c3_chunks)
+            expected_c3 = 36 if pname == "v2-lite" else 502
+            self.assertEqual(
+                c3_total,
+                expected_c3,
+                f"{pname} Cave C3 字节占用应为 {expected_c3}/504 B，实际 {c3_total}",
+            )
+            c3_hex = "".join(chunk["patchBytesHex"] for chunk in c3_chunks)
+            # 12 B v2_ota_sw_reset: c.li a0,4 (1145) + lui a5,0x29 (b7970200) + jalr ra,a5,-0x78c (e7804787) + c.j . (01a0)
+            self.assertIn(
+                "1145b7970200e780478701a0",
+                c3_hex,
+                f"{pname} Cave C3 缺少 12 B RAM sw_reset_kick(4) 序列",
+            )
             for chunk in b1["patches"]:
                 self.assertEqual(len(chunk["expectBytes"]), len(chunk["patchBytes"]))
                 self.assertEqual(bytes(chunk["patchBytes"]).hex(), chunk["patchBytesHex"])
@@ -688,16 +713,23 @@ class TestUpstreamChecksAndDiff(unittest.TestCase):
         drifted[0x01B6B6] ^= 0x01  # ota_wdt_delay_250ms 锚点
         drifted_fot = build_synthetic_fot(xcod=bytes(drifted))
 
+        drifted_rst = bytearray(xcod)
+        drifted_rst[0x01B6CA] ^= 0x01  # ota_wdt_hard_reset 锚点
+        drifted_rst_fot = build_synthetic_fot(xcod=bytes(drifted_rst))
+
         with tempfile.TemporaryDirectory() as td:
             p_base = Path(td) / "base.fot"
             p_m4 = Path(td) / "m4.fot"
             p_drift = Path(td) / "drift.fot"
+            p_drift_rst = Path(td) / "drift_rst.fot"
             p_base.write_bytes(base_fot)
             p_m4.write_bytes(m4_fot)
             p_drift.write_bytes(drifted_fot)
+            p_drift_rst.write_bytes(drifted_rst_fot)
 
             self.assertEqual(upstream.cmd_diff_fot(self.manifest_path, p_base, p_m4), 1)
             self.assertEqual(upstream.cmd_diff_fot(self.manifest_path, p_base, p_drift), 1)
+            self.assertEqual(upstream.cmd_diff_fot(self.manifest_path, p_base, p_drift_rst), 1)
 
     def test_fetch_catalog_empty_list_not_false_green(self) -> None:
         def fake_empty(_url: str, timeout: int = 15):

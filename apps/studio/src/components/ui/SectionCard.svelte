@@ -1,5 +1,6 @@
 <script lang="ts">
 import type { Snippet } from 'svelte';
+import InfoTip from './InfoTip.svelte';
 
 type CardTone = 'default' | 'elevated' | 'subtle' | 'danger' | 'accent';
 type CardPadding = 'md' | 'sm';
@@ -7,6 +8,8 @@ type CardPadding = 'md' | 'sm';
 interface Props {
   title?: string;
   subtitle?: string;
+  infoTip?: string;
+  infoTipTitle?: string;
   headingLevel?: 'h2' | 'h3';
   tone?: CardTone;
   padding?: CardPadding;
@@ -21,6 +24,8 @@ interface Props {
 let {
   title,
   subtitle,
+  infoTip,
+  infoTipTitle,
   headingLevel = 'h3',
   tone = 'default',
   padding = 'md',
@@ -45,14 +50,16 @@ const PADDING_CLASSES: Record<CardPadding, string> = {
   sm: 'p-3.5',
 };
 
-let hasHeader = $derived(Boolean(title || subtitle || icon || titleBadge || headerRight));
+let hasHeader = $derived(
+  Boolean(title || subtitle || infoTip || icon || titleBadge || headerRight),
+);
 </script>
 
 <section
   data-ui-primitive="section-card"
   data-card-tone={tone}
   data-testid={testId}
-  class={`space-y-3.5 rounded-2xl border ${TONE_CLASSES[tone]} ${PADDING_CLASSES[padding]} ${className}`.trim()}
+  class={`space-y-3.5 rounded-[var(--studio-radius-card)] border ${TONE_CLASSES[tone]} ${PADDING_CLASSES[padding]} ${className}`.trim()}
 >
   {#if hasHeader}
     <div class="flex flex-wrap items-start justify-between gap-2.5">
@@ -62,16 +69,19 @@ let hasHeader = $derived(Boolean(title || subtitle || icon || titleBadge || head
             {@render icon()}
           </div>
         {/if}
-        {#if title || subtitle || titleBadge}
+        {#if title || subtitle || infoTip || titleBadge}
           <div class="min-w-0">
-            {#if title || titleBadge}
-              <div class="flex flex-wrap items-center gap-2">
+            {#if title || infoTip || titleBadge}
+              <div class="flex flex-wrap items-center gap-1.5">
                 {#if title}
                   {#if headingLevel === 'h2'}
                     <h2 class="text-sm font-semibold tracking-tight text-studio-ink">{title}</h2>
                   {:else}
                     <h3 class="text-sm font-semibold tracking-tight text-studio-ink">{title}</h3>
                   {/if}
+                {/if}
+                {#if infoTip}
+                  <InfoTip text={infoTip} title={infoTipTitle ?? title} />
                 {/if}
                 {#if titleBadge}
                   {@render titleBadge()}

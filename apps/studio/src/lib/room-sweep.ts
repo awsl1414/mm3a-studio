@@ -12,6 +12,7 @@
 
 import { computeBiquadCoeffs } from './peq-math';
 import type { PeqBand } from './types';
+import { acousticDspClient } from './workers/acoustic-dsp-client';
 
 export interface LogSweepConfig {
   sampleRateHz: number;
@@ -667,7 +668,11 @@ export async function captureRoomLogSweep(
       offset += chunk.length;
     }
 
-    const analysis = analyzeLogSweepRecording(merged, signals, options?.analysisOptions);
+    const analysis = await acousticDspClient.analyzeRoomSweep(merged, signals, {
+      analysisOptions: options?.analysisOptions,
+      signal: options?.signal,
+      transferInputs: true,
+    });
     options?.onProgress?.('completed', 1.0);
     return analysis;
   } finally {

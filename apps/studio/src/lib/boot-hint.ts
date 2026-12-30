@@ -1,5 +1,11 @@
 import { DEFAULT_LOCALE, isStudioLocale, type StudioLocale } from './i18n/types';
-import type { GlassIntensity, GlassSurfaceMode, StudioThemeId } from './types';
+import {
+  type AppearanceMode,
+  type GlassIntensity,
+  type GlassSurfaceMode,
+  isAppearanceMode,
+  type StudioThemeId,
+} from './types';
 
 /** 全前端唯一允许写入 `window.localStorage` 的极薄冷启防闪烁键（严控 < 256 B，绝不存放业务真相源）。 */
 export const BOOT_HINT_STORAGE_KEY = 'mm3a-studio:boot-hint';
@@ -8,7 +14,7 @@ const MAX_BOOT_HINT_BYTES = 256;
 
 export interface BootHintCache {
   theme: StudioThemeId;
-  followSystem: boolean;
+  appearanceMode: AppearanceMode;
   locale: StudioLocale;
   glassMode: GlassSurfaceMode;
   glassIntensity: GlassIntensity;
@@ -16,7 +22,7 @@ export interface BootHintCache {
 
 const DEFAULT_BOOT_HINT: Readonly<BootHintCache> = {
   theme: 'sakura-sky',
-  followSystem: true,
+  appearanceMode: 'system',
   locale: DEFAULT_LOCALE,
   glassMode: 'liquid',
   glassIntensity: 'balanced',
@@ -44,8 +50,9 @@ export function readBootHint(): BootHintCache | null {
     const rec = parsed as Record<string, unknown>;
     return {
       theme: isBootThemeId(rec.theme) ? rec.theme : DEFAULT_BOOT_HINT.theme,
-      followSystem:
-        typeof rec.followSystem === 'boolean' ? rec.followSystem : DEFAULT_BOOT_HINT.followSystem,
+      appearanceMode: isAppearanceMode(rec.appearanceMode)
+        ? rec.appearanceMode
+        : DEFAULT_BOOT_HINT.appearanceMode,
       locale: isStudioLocale(rec.locale) ? rec.locale : DEFAULT_BOOT_HINT.locale,
       glassMode: isBootGlassMode(rec.glassMode) ? rec.glassMode : DEFAULT_BOOT_HINT.glassMode,
       glassIntensity: isBootGlassIntensity(rec.glassIntensity)
@@ -63,8 +70,9 @@ export function writeBootHint(patch: Partial<BootHintCache>): void {
     const current = readBootHint() ?? DEFAULT_BOOT_HINT;
     const next: BootHintCache = {
       theme: isBootThemeId(patch.theme) ? patch.theme : current.theme,
-      followSystem:
-        typeof patch.followSystem === 'boolean' ? patch.followSystem : current.followSystem,
+      appearanceMode: isAppearanceMode(patch.appearanceMode)
+        ? patch.appearanceMode
+        : current.appearanceMode,
       locale: isStudioLocale(patch.locale) ? patch.locale : current.locale,
       glassMode: isBootGlassMode(patch.glassMode) ? patch.glassMode : current.glassMode,
       glassIntensity: isBootGlassIntensity(patch.glassIntensity)

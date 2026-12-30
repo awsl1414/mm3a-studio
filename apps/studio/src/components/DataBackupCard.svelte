@@ -5,15 +5,13 @@ import {
   Download,
   FileUp,
   RefreshCw,
-  ShieldCheck,
   Sparkles,
   Upload,
 } from '@lucide/svelte';
 import { onMount } from 'svelte';
 import { formatCommandError } from '../lib/i18n';
-import { deviceStore, i18nStore } from '../lib/stores';
-import { normalizeCommandError } from '../lib/transport';
-import type { MaintenanceReportDto, StorageImportMode, StorageImportReportDto } from '../lib/types';
+import { i18nStore, storageBackupStore } from '../lib/stores';
+import type { StorageImportMode, StorageImportReportDto } from '../lib/types';
 import { KeyValueRow, LiquidGlassSegment, SectionCard, SettingRow } from './ui';
 
 const IMPORT_MODE_ITEMS: ReadonlyArray<{ id: StorageImportMode }> = [
@@ -24,17 +22,15 @@ const IMPORT_MODE_ITEMS: ReadonlyArray<{ id: StorageImportMode }> = [
 let importMode = $state<StorageImportMode>('merge_keep_newer');
 let pasteOpen = $state(false);
 let pasteText = $state('');
-let busyExport = $state(false);
-let busyImport = $state(false);
-let busyMaintenance = $state(false);
-let maintenanceReport = $state.raw<MaintenanceReportDto | null>(null);
-let feedbackMessage = $state<string | null>(null);
-let errorMessage = $state<string | null>(null);
 let fileInput: HTMLInputElement | null = null;
 
 let m = $derived(i18nStore.m);
 let copy = $derived(m.settings.backup);
 let maintenanceCopy = $derived(copy.maintenance);
+let maintenanceReport = $derived(storageBackupStore.maintenanceReport);
+let busyExport = $derived(storageBackupStore.busyExport);
+let busyImport = $derived(storageBackupStore.busyImport);
+let busyMaintenance = $derived(storageBackupStore.busyMaintenance);
 
 let totalStorageBytes = $derived(
   maintenanceReport
@@ -93,44 +89,6 @@ function formatBytes(bytes: number): string {
   return `${mb < 10 ? mb.toFixed(2) : mb.toFixed(1)} MB`;
 }
 
-async function refreshMaintenanceReport(): Promise<void> {
-  const transport = deviceStore.getTransport();
-  if (!transport?.storageGetMaintenanceReport) return;
-  try {
-    maintenanceReport = await transport.storageGetMaintenanceReport();
-  } catch (err) {
-    errorMessage = formatCommandError(normalizeCommandError(err), m, i18nStore.locale);
-  }
-}
-
-onMount(() => {
-  let disposed = false;
-  let unlisten: (() => void) | null = null;
-
-  void refreshMaintenanceReport();
-  const transport = deviceStore.getTransport();
-  if (transport?.subscribeStorageChanged) {
-    void transport
-      .subscribeStorageChanged(() => {
-        if (!disposed) {
-          void refreshMaintenanceReport();
-        }
-      })
-      .then((cleanup) => {
-        if (disposed) {
-          cleanup();
-        } else {
-          unlisten = cleanup;
-        }
-      });
-  }
-
-  return () => {
-    disposed = true;
-    unlisten?.();
-  };
-});
-
 function formatReportSummary(report: StorageImportReportDto): string {
   const parts: string[] = [];
   if (report.peqProfilesApplied > 0) {
@@ -151,83 +109,48 @@ function formatReportSummary(report: StorageImportReportDto): string {
   return parts.length > 0 ? parts.join(' · ') : copy.summaryParts.empty;
 }
 
-function triggerJsonDownload(jsonText: string): string {
-  const dateStamp = new Date().toISOString().slice(0, 10);
-  const fileName = `mm3a-studio-backup-${dateStamp}.json`;
-  if (typeof document !== 'undefined' && typeof URL !== 'undefined') {
-    const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = fileName;
-    link.style.display = 'none';
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1_000);
+let feedbackMessage = $derived.by(() => {
+  const fb = storageBackupStore.feedback;
+  if (!fb) return null;
+  switch (fb.kind) {
+    case 'export_success':
+      return copy.exportSuccess(fb.fileName);
+    case 'import_success':
+      return copy.importSuccess(formatReportSummary(fb.report));
+    case 'maintenance_cleaned':
+      return fb.bytesFreed > 0
+        ? maintenanceCopy.cleanSuccessFreed(formatBytes(fb.bytesFreed))
+        : maintenanceCopy.cleanSuccessCompact;
+    case 'empty_input':
+      return null;
   }
-  return fileName;
-}
+});
+
+let errorMessage = $derived.by(() => {
+  if (storageBackupStore.feedback?.kind === 'empty_input') {
+    return copy.emptyInputError;
+  }
+  return storageBackupStore.lastError
+    ? formatCommandError(storageBackupStore.lastError, m, i18nStore.locale)
+    : null;
+});
+
+onMount(() => storageBackupStore.watchMaintenanceReport());
 
 async function handleExport(): Promise<void> {
-  const transport = deviceStore.getTransport();
-  if (!transport?.storageExportBundleJson || busyExport) return;
-  busyExport = true;
-  feedbackMessage = null;
-  errorMessage = null;
-  try {
-    const jsonText = await transport.storageExportBundleJson();
-    const fileName = triggerJsonDownload(jsonText);
-    feedbackMessage = copy.exportSuccess(fileName);
-  } catch (err) {
-    errorMessage = formatCommandError(normalizeCommandError(err), m, i18nStore.locale);
-  } finally {
-    busyExport = false;
-  }
+  await storageBackupStore.exportBundle();
 }
 
 async function runImport(rawJson: string): Promise<void> {
-  const trimmed = rawJson.trim();
-  if (!trimmed) {
-    errorMessage = copy.emptyInputError;
-    return;
-  }
-  const transport = deviceStore.getTransport();
-  if (!transport?.storageImportBundleJson || busyImport) return;
-  busyImport = true;
-  feedbackMessage = null;
-  errorMessage = null;
-  try {
-    const report = await transport.storageImportBundleJson(trimmed, importMode);
-    feedbackMessage = copy.importSuccess(formatReportSummary(report));
+  const report = await storageBackupStore.importBundle(rawJson, importMode);
+  if (report) {
     pasteText = '';
     pasteOpen = false;
-    await refreshMaintenanceReport();
-  } catch (err) {
-    errorMessage = formatCommandError(normalizeCommandError(err), m, i18nStore.locale);
-  } finally {
-    busyImport = false;
   }
 }
 
 async function handleRunMaintenance(): Promise<void> {
-  const transport = deviceStore.getTransport();
-  if (!transport?.storageRunMaintenanceNow || busyMaintenance) return;
-  busyMaintenance = true;
-  feedbackMessage = null;
-  errorMessage = null;
-  try {
-    const report = await transport.storageRunMaintenanceNow(true);
-    maintenanceReport = report;
-    feedbackMessage =
-      report.bytesFreed > 0
-        ? maintenanceCopy.cleanSuccessFreed(formatBytes(report.bytesFreed))
-        : maintenanceCopy.cleanSuccessCompact;
-  } catch (err) {
-    errorMessage = formatCommandError(normalizeCommandError(err), m, i18nStore.locale);
-  } finally {
-    busyMaintenance = false;
-  }
+  await storageBackupStore.runMaintenance(true);
 }
 
 function handleBackupFileChange(event: Event): void {
@@ -244,29 +167,22 @@ function handleBackupFileChange(event: Event): void {
 <SectionCard
   headingLevel="h2"
   title={copy.title}
-  subtitle={copy.subtitle}
+  infoTip={copy.privacyNote}
   class="space-y-4"
   testId="data-backup-card"
 >
   {#snippet icon()}
     <div
-      class="flex h-9 w-9 items-center justify-center rounded-xl border border-accent-cyan/35 bg-accent-cyan/10 text-accent-cyan"
+      class="flex h-8 w-8 items-center justify-center rounded-[var(--studio-radius-inner)] border border-accent-cyan/35 bg-accent-cyan/10 text-accent-cyan"
     >
       <DatabaseBackup class="h-4 w-4" />
     </div>
   {/snippet}
 
-  <div
-    class="flex items-start gap-2.5 rounded-xl border border-accent-cyan/25 bg-accent-cyan/8 px-3.5 py-2.5 text-xs text-studio-ink"
-  >
-    <ShieldCheck class="mt-0.5 h-4 w-4 shrink-0 text-accent-cyan" />
-    <p class="leading-relaxed text-studio-muted">{copy.privacyNote}</p>
-  </div>
-
   <!-- 存储健康与缓存整理 -->
   <div
     data-testid="storage-maintenance-panel"
-    class="space-y-3 rounded-xl border border-studio-border-soft bg-studio-surface p-3.5"
+    class="space-y-3 rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border-soft)] bg-studio-surface p-3.5"
   >
     <SettingRow
       surface="plain"
@@ -279,7 +195,7 @@ function handleBackupFileChange(event: Event): void {
           data-testid="storage-maintenance-run-btn"
           disabled={busyMaintenance}
           onclick={() => void handleRunMaintenance()}
-          class="studio-btn-secondary studio-focus-ring inline-flex items-center gap-1.5 rounded-xl border border-studio-border bg-studio-bg px-3 py-1.5 text-xs font-medium text-studio-ink hover:bg-studio-elevated"
+          class="studio-btn-secondary studio-focus-ring inline-flex items-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-bg px-3.5 py-1.5 text-xs font-medium text-studio-ink hover:bg-studio-elevated"
         >
           {#if busyMaintenance}
             <RefreshCw class="h-3.5 w-3.5 text-accent-cyan motion-safe:animate-spin" />
@@ -294,7 +210,7 @@ function handleBackupFileChange(event: Event): void {
     </SettingRow>
 
     {#if maintenanceReport}
-      <div class="space-y-2 rounded-lg border border-studio-border-soft/70 bg-studio-bg/60 px-3 py-2.5">
+      <div class="space-y-2 rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border-soft)] bg-studio-bg/60 px-3 py-2.5">
         <div class="flex items-center justify-between gap-2 text-[11px]">
           <span class="shrink-0 whitespace-nowrap text-studio-subtle">
             {maintenanceCopy.healthLabel}
@@ -349,7 +265,7 @@ function handleBackupFileChange(event: Event): void {
         data-testid="backup-export-btn"
         disabled={busyExport}
         onclick={() => void handleExport()}
-        class="studio-btn-primary studio-focus-ring inline-flex items-center gap-1.5 rounded-xl bg-accent-cyan px-3.5 py-1.5 text-xs font-semibold text-studio-on-accent"
+        class="studio-btn-primary studio-focus-ring inline-flex items-center gap-1.5 rounded-full bg-accent-cyan px-4 py-1.5 text-xs font-semibold text-studio-on-accent"
       >
         <Download class="h-3.5 w-3.5" />
         <span>{busyExport ? copy.exportingButton : copy.exportButton}</span>
@@ -358,7 +274,7 @@ function handleBackupFileChange(event: Event): void {
   </SettingRow>
 
   <!-- 恢复策略与导入入口 -->
-  <div class="space-y-3 rounded-xl border border-studio-border-soft bg-studio-surface p-3.5">
+  <div class="space-y-3 rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border-soft)] bg-studio-surface p-3.5">
     <SettingRow surface="plain" title={copy.importTitle} description={copy.importDesc}>
       {#snippet control()}
         <button
@@ -366,7 +282,7 @@ function handleBackupFileChange(event: Event): void {
           data-testid="backup-pick-file-btn"
           disabled={busyImport}
           onclick={() => fileInput?.click()}
-          class="studio-btn-secondary studio-focus-ring inline-flex items-center gap-1.5 rounded-xl border border-studio-border bg-studio-bg px-3 py-1.5 text-xs font-medium text-studio-ink hover:bg-studio-elevated"
+          class="studio-btn-secondary studio-focus-ring inline-flex items-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-bg px-3.5 py-1.5 text-xs font-medium text-studio-ink hover:bg-studio-elevated"
         >
           <FileUp class="h-3.5 w-3.5 text-accent-cyan" />
           <span>{busyImport ? copy.importingButton : copy.pickFileButton}</span>
@@ -377,9 +293,9 @@ function handleBackupFileChange(event: Event): void {
           disabled={busyImport}
           onclick={() => {
             pasteOpen = !pasteOpen;
-            errorMessage = null;
+            storageBackupStore.clearError();
           }}
-          class="studio-btn-secondary studio-focus-ring inline-flex items-center gap-1.5 rounded-xl border border-studio-border bg-studio-bg px-3 py-1.5 text-xs font-medium text-studio-muted hover:text-studio-ink"
+          class="studio-btn-secondary studio-focus-ring inline-flex items-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-bg px-3.5 py-1.5 text-xs font-medium text-studio-muted hover:text-studio-ink"
         >
           <Upload class="h-3.5 w-3.5 text-accent-amber" />
           <span>{copy.pasteToggleButton}</span>
@@ -407,8 +323,8 @@ function handleBackupFileChange(event: Event): void {
         ariaLabel={copy.modeLabel}
         slotName="settings-backup-import-mode"
         accent="cyan"
-        trackClass="gap-1 p-1"
-        itemClass="rounded-lg px-3 py-1.5 text-xs font-medium"
+        trackClass="gap-1 rounded-full p-1 [--lg-seg-track-radius:9999px] [--lg-seg-thumb-radius:9999px]"
+        itemClass="rounded-full px-3 py-1.5 text-xs font-medium"
         onChange={(mode) => {
           importMode = mode;
         }}
@@ -422,24 +338,24 @@ function handleBackupFileChange(event: Event): void {
     </div>
 
     {#if pasteOpen}
-      <div class="space-y-2.5 rounded-xl border border-accent-cyan/35 bg-studio-bg/90 p-3">
+      <div class="space-y-2.5 rounded-[var(--studio-radius-inner)] border border-accent-cyan/35 bg-studio-bg/90 p-3">
         <textarea
           rows="4"
           bind:value={pasteText}
           oninput={() => {
-            errorMessage = null;
+            storageBackupStore.clearFeedback();
           }}
           placeholder={copy.pastePlaceholder}
-          class="w-full rounded-xl border border-studio-border bg-studio-surface p-2.5 font-mono text-xs text-studio-ink placeholder:text-studio-subtle"
+          class="w-full rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border)] bg-studio-surface p-2.5 font-mono text-xs text-studio-ink placeholder:text-studio-subtle"
         ></textarea>
         <div class="flex items-center justify-end gap-2">
           <button
             type="button"
             onclick={() => {
               pasteOpen = false;
-              errorMessage = null;
+              storageBackupStore.clearFeedback();
             }}
-            class="studio-btn-secondary studio-focus-ring rounded-xl border border-studio-border bg-studio-surface px-3 py-1.5 text-xs text-studio-muted hover:text-studio-ink"
+            class="studio-btn-secondary studio-focus-ring rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3.5 py-1.5 text-xs text-studio-muted hover:text-studio-ink"
           >
             {copy.cancelButton}
           </button>
@@ -448,7 +364,7 @@ function handleBackupFileChange(event: Event): void {
             data-testid="backup-import-confirm-btn"
             disabled={busyImport}
             onclick={() => void runImport(pasteText)}
-            class="studio-btn-primary studio-focus-ring rounded-xl bg-accent-amber px-3.5 py-1.5 text-xs font-semibold text-studio-on-accent"
+            class="studio-btn-primary studio-focus-ring rounded-full bg-accent-amber px-4 py-1.5 text-xs font-semibold text-studio-on-accent"
           >
             {busyImport ? copy.importingButton : copy.importConfirmButton}
           </button>
@@ -461,7 +377,7 @@ function handleBackupFileChange(event: Event): void {
     <div
       role="status"
       data-testid="backup-feedback-banner"
-      class="flex items-center gap-2 rounded-xl border border-accent-cyan/40 bg-accent-cyan/10 px-3 py-2 text-xs text-studio-ink"
+      class="flex items-center gap-2 rounded-[var(--studio-radius-inner)] border border-accent-cyan/40 bg-accent-cyan/10 px-3 py-2 text-xs text-studio-ink"
     >
       <Check class="h-3.5 w-3.5 shrink-0 text-accent-cyan" />
       <span>{feedbackMessage}</span>
@@ -471,7 +387,7 @@ function handleBackupFileChange(event: Event): void {
   {#if errorMessage}
     <p
       role="alert"
-      class="rounded-xl border border-accent-rose/50 bg-accent-rose/10 px-3 py-2 text-xs text-accent-rose"
+      class="rounded-[var(--studio-radius-inner)] border border-accent-rose/50 bg-accent-rose/10 px-3 py-2 text-xs text-accent-rose"
     >
       {errorMessage}
     </p>

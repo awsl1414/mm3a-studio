@@ -1,6 +1,6 @@
 ---
 root: false
-targets: ["cursor", "antigravity-cli", "codexcli"]
+targets: ["antigravity-cli", "claudecode", "cursor"]
 description: "OpenSpec 2.x 规格驱动迭代与归档规范"
 globs: ["openspec/**"]
 ---

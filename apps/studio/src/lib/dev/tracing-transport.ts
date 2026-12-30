@@ -1,3 +1,7 @@
+import type {
+  MascotNearHomeSlotEventDto,
+  MascotTransitionPhaseEventDto,
+} from '../mascot-pet-machine';
 import { type SwitchPolicyEntry, switchPolicyTableForTrack } from '../switch-policy';
 import {
   AI_STATUS_EVENT_NAME,
@@ -33,6 +37,7 @@ import type {
   CommunityFavoriteResultDto,
   CommunityListParams,
   CommunityLoginRequest,
+  CommunityPresetPageDto,
   CommunityPresetRemoteDto,
   CommunityRegion,
   CommunityRegisterRequest,
@@ -715,9 +720,17 @@ export class TracingStudioTransport implements StudioTransport {
 
   listCommunityPresets(
     params?: string | CommunityListParams | null,
-  ): Promise<CommunityPresetRemoteDto[]> {
+  ): Promise<CommunityPresetPageDto> {
     return this.traceCall('listCommunityPresets', [params ?? null], () =>
       this.inner.listCommunityPresets(params),
+    );
+  }
+
+  recordCommunityDownload(presetId: string): Promise<void> {
+    return this.traceCall('recordCommunityDownload', [presetId], () =>
+      this.inner.recordCommunityDownload
+        ? this.inner.recordCommunityDownload(presetId)
+        : Promise.resolve(),
     );
   }
 
@@ -922,6 +935,18 @@ export class TracingStudioTransport implements StudioTransport {
 
   subscribeMascotState(handler: (state: MascotDesktopStateDto) => void): Promise<() => void> {
     return this.inner.subscribeMascotState?.(handler) ?? Promise.resolve(() => undefined);
+  }
+
+  subscribeMascotTransitionPhase(
+    handler: (event: MascotTransitionPhaseEventDto) => void,
+  ): Promise<() => void> {
+    return this.inner.subscribeMascotTransitionPhase?.(handler) ?? Promise.resolve(() => undefined);
+  }
+
+  subscribeMascotNearHomeSlot(
+    handler: (event: MascotNearHomeSlotEventDto) => void,
+  ): Promise<() => void> {
+    return this.inner.subscribeMascotNearHomeSlot?.(handler) ?? Promise.resolve(() => undefined);
   }
 
   summonDesktopMascot(anchor?: MascotSpawnAnchorDto | null): Promise<MascotDesktopStateDto> {

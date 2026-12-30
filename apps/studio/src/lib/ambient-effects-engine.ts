@@ -1,128 +1,63 @@
+import {
+  type AmbientEffectMode,
+  type AmbientEngineConfig,
+  type AmbientModePlugin,
+  type AmbientParticle,
+  type AmbientParticleKind,
+  type AmbientSpawnContext,
+  type AuroraMeteor,
+  type AuroraRibbon,
+  ambientModeRegistry,
+  clampNumber,
+  INTENSITY_PROFILES,
+  type IntensityProfile,
+  type PointerWindState,
+  pickItem,
+  type RandomSource,
+  randRange,
+} from './ambient';
+import {
+  createEmptyTheaterStage,
+  defaultEasterEggDirector,
+  easterEggShowRegistry,
+  type ShowAct,
+  type ShowId,
+  type TheaterSpriteBlitter,
+  type TheaterSpriteKind,
+  type TheaterStageState,
+} from './easter-eggs/index';
 import type {
   AmbientEffectIntensity,
   AmbientVisualEffect,
   FestivalId,
-  StudioThemeId,
   ThemeBaseScheme,
 } from './types';
 
-export type AmbientEffectMode = Exclude<AmbientVisualEffect, 'off'>;
+export type {
+  AmbientEffectMode,
+  AmbientEngineConfig,
+  AmbientParticle,
+  AmbientParticleKind,
+  AuroraMeteor,
+  AuroraRibbon,
+  IntensityProfile,
+  PointerWindState,
+  RandomSource,
+};
+export { INTENSITY_PROFILES };
 
 export type BurstVariant = 'gift' | 'overdrive' | 'celebration' | 'festival';
-
-export type AmbientParticleKind =
-  | 'snow-bokeh'
-  | 'snow-fluff'
-  | 'snow-crystal'
-  | 'sakura-petal'
-  | 'sakura-dust'
-  | 'aurora-star'
-  | 'firefly-orb'
-  | 'music-note'
-  | 'festive-star'
-  | 'lantern-glow'
-  | 'sky-lantern'
-  | 'gold-confetti'
-  | 'champagne-ribbon'
-  | 'crimson-gold-ribbon'
-  | 'soft-heart'
-  | 'playful-bubble'
-  | 'paper-plane'
-  | 'fresh-leaf'
-  | 'bamboo-leaf'
-  | 'galaxy-spark'
-  | 'osmanthus-petal'
-  | 'matrix-glyph'
-  | 'ember-spark';
-
 export type BurstParticleShape = 'star' | 'confetti' | 'spark' | 'ring';
-
-export interface IntensityProfile {
-  readonly densityScale: number;
-  readonly maxAlpha: number;
-  readonly speedScale: number;
-}
-
-/** 严控粒子密度与不透明度上限，确保任何档位下氛围层均通透克制、绝不遮挡正文阅读。 */
-export const INTENSITY_PROFILES: Readonly<Record<AmbientEffectIntensity, IntensityProfile>> = {
-  subtle: { densityScale: 0.55, maxAlpha: 0.42, speedScale: 0.86 },
-  balanced: { densityScale: 1.0, maxAlpha: 0.68, speedScale: 1.0 },
-  vivid: { densityScale: 1.42, maxAlpha: 0.84, speedScale: 1.12 },
-};
 
 export const BURST_PARTICLE_MIN = 28;
 export const BURST_PARTICLE_MAX = 42;
 export const BURST_MAX_LIFETIME_SEC = 1.6;
 export const MAX_FRAME_DT_SEC = 0.05;
 
-export interface AmbientEngineConfig {
-  effect: AmbientVisualEffect;
-  intensity: AmbientEffectIntensity;
-  scheme: ThemeBaseScheme;
-  themeId?: StudioThemeId;
-  festival: FestivalId | null;
-  width: number;
-  height: number;
-}
-
-export interface PointerWindState {
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  active: boolean;
-}
-
 export interface AmbientFrameInput {
   dtSec: number;
   vuLevel?: number;
   pointer?: PointerWindState | null;
-}
-
-export interface AmbientParticle {
-  kind: AmbientParticleKind;
-  /** 景深层级：0 = 远景柔焦，1 = 中景主层，2 = 近景精致前景 */
-  layer: 0 | 1 | 2;
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  size: number;
-  baseAlpha: number;
-  alpha: number;
-  rotation: number;
-  rotationSpeed: number;
-  swayAmp: number;
-  swayFreq: number;
-  phase: number;
-  flipPhase: number;
-  flipSpeed: number;
-  color: string;
-  secondaryColor: string;
-  glyph?: string;
-  noteStyle?: 'eighth' | 'beamed';
-}
-
-export interface AuroraRibbon {
-  yRatio: number;
-  amplitude: number;
-  thickness: number;
-  wavelength: number;
-  speed: number;
-  phase: number;
-  alpha: number;
-  stops: readonly [string, string, string];
-}
-
-export interface AuroraMeteor {
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  length: number;
-  age: number;
-  maxAge: number;
-  color: string;
 }
 
 export interface BurstParticle {
@@ -153,11 +88,17 @@ export interface AmbientEngineState {
   meteors: AuroraMeteor[];
   meteorCooldownSec: number;
   burstParticles: BurstParticle[];
+  /** Layer B：一次性彩蛋剧场舞台态（与 Layer A 常驻氛围完全隔离）。 */
+  theater: TheaterStageState;
 }
 
-export type RandomSource = () => number;
-
-const MATRIX_GLYPHS = ['0', '1', '01', '10', '96k', '24b', 'dB', 'Hz'] as const;
+export interface ActiveTheaterSnapshot {
+  readonly showId: ShowId;
+  readonly act: ShowAct;
+  readonly elapsedSec: number;
+  readonly durationSec: number;
+  readonly progress: number;
+}
 
 const BURST_DEFAULT_COUNTS: Readonly<Record<BurstVariant, number>> = {
   gift: 36,
@@ -165,20 +106,6 @@ const BURST_DEFAULT_COUNTS: Readonly<Record<BurstVariant, number>> = {
   celebration: 34,
   festival: 34,
 };
-
-function clamp(value: number, min: number, max: number): number {
-  if (!Number.isFinite(value)) return min;
-  return Math.max(min, Math.min(max, value));
-}
-
-function randRange(rng: RandomSource, min: number, max: number): number {
-  return min + (max - min) * rng();
-}
-
-function pick<T>(rng: RandomSource, list: readonly T[]): T {
-  const idx = Math.min(list.length - 1, Math.floor(rng() * list.length));
-  return list[idx];
-}
 
 function normalizeDimensions(width: number, height: number): { width: number; height: number } {
   return {
@@ -190,108 +117,21 @@ function normalizeDimensions(width: number, height: number): { width: number; he
 function areaDensityFactor(width: number, height: number): number {
   const area = width * height;
   const baseline = 1100 * 720;
-  return clamp(Math.sqrt(area / baseline), 0.45, 1.35);
+  return clampNumber(Math.sqrt(area / baseline), 0.45, 1.35);
 }
 
-function snowPalette(scheme: ThemeBaseScheme): readonly string[] {
-  return scheme === 'light'
-    ? ['#5c98cd', '#78add9', '#6b8fae', '#88b6dc']
-    : ['#e8f5ff', '#cfe8ff', '#b8deff', '#ffffff'];
-}
-
-function sakuraPalette(scheme: ThemeBaseScheme): readonly [string, string][] {
-  return scheme === 'light'
-    ? [
-        ['#f472b6', '#fbcfe8'],
-        ['#ec4899', '#f9a8d4'],
-        ['#fb7185', '#fecdd3'],
-      ]
-    : [
-        ['#fbcfe8', '#f472b6'],
-        ['#fde2f3', '#ec4899'],
-        ['#fecdd3', '#fb7185'],
-      ];
-}
-
-function fireflyPalette(scheme: ThemeBaseScheme): readonly [string, string][] {
-  return scheme === 'light'
-    ? [
-        ['#0284c7', '#38bdf8'],
-        ['#7c3aed', '#a78bfa'],
-        ['#d97706', '#fbbf24'],
-      ]
-    : [
-        ['#7dd3fc', '#38bdf8'],
-        ['#c4b5fd', '#a78bfa'],
-        ['#fde68a', '#f59e0b'],
-      ];
-}
-
-/** 按全部 15 个经典节日返回专属星尘爆破配色，确保明暗双色系下均通透醒目。 */
+/** 按全部 15 个经典节日返回专属星尘爆破配色（统一委托剧场插件单一真相源）。 */
 export function festivalBurstPalette(
   festival: FestivalId,
   scheme: ThemeBaseScheme,
 ): readonly string[] {
-  const light = scheme === 'light';
-  switch (festival) {
-    case 'new-year':
-      return light
-        ? ['#d97706', '#ca8a04', '#0284c7', '#f59e0b']
-        : ['#fde68a', '#fbbf24', '#7dd3fc', '#fef3c7'];
-    case 'spring-festival':
-      return light
-        ? ['#dc2626', '#d97706', '#ea580c', '#f59e0b']
-        : ['#f87171', '#fde047', '#fb923c', '#fbbf24'];
-    case 'lantern-festival':
-      return light
-        ? ['#ea580c', '#d97706', '#e11d48', '#f59e0b']
-        : ['#fdba74', '#fde047', '#fb7185', '#fb923c'];
-    case 'valentines':
-    case '520-day':
-      return light
-        ? ['#db2777', '#e11d48', '#ec4899', '#a855f7']
-        : ['#f9a8d4', '#fda4af', '#f472b6', '#e879f9'];
-    case 'april-fools':
-      return light
-        ? ['#0ea5e9', '#ec4899', '#8b5cf6', '#10b981', '#f59e0b']
-        : ['#7dd3fc', '#f9a8d4', '#c4b5fd', '#6ee7b7', '#fde047'];
-    case 'labor-day':
-      return light
-        ? ['#16a34a', '#059669', '#d97706', '#0284c7']
-        : ['#86efac', '#34d399', '#fde68a', '#7dd3fc'];
-    case 'childrens-day':
-      return light
-        ? ['#0284c7', '#ec4899', '#f59e0b', '#10b981', '#8b5cf6']
-        : ['#7dd3fc', '#f9a8d4', '#fde047', '#6ee7b7', '#c4b5fd'];
-    case 'dragon-boat':
-      return light
-        ? ['#059669', '#15803d', '#0d9488', '#d97706']
-        : ['#34d399', '#86efac', '#5eead4', '#fde68a'];
-    case 'qixi':
-      return light
-        ? ['#6366f1', '#7c3aed', '#db2777', '#0284c7']
-        : ['#a5b4fc', '#c4b5fd', '#f9a8d4', '#7dd3fc'];
-    case 'mid-autumn':
-      return light
-        ? ['#d97706', '#ca8a04', '#b45309', '#f59e0b']
-        : ['#fde68a', '#fbbf24', '#fef3c7', '#fcd34d'];
-    case 'national-day':
-      return light
-        ? ['#dc2626', '#b91c1c', '#d97706', '#f59e0b']
-        : ['#f87171', '#ef4444', '#fde047', '#fbbf24'];
-    case '1024-day':
-      return light
-        ? ['#0284c7', '#0891b2', '#2563eb', '#0d9488']
-        : ['#38bdf8', '#22d3ee', '#67e8f9', '#5eead4'];
-    case 'halloween':
-      return light
-        ? ['#7c3aed', '#ea580c', '#9333ea', '#d97706']
-        : ['#c084fc', '#fb923c', '#a855f7', '#fbbf24'];
-    case 'christmas':
-      return light
-        ? ['#e11d48', '#d97706', '#059669', '#0284c7', '#f59e0b']
-        : ['#fb7185', '#fde047', '#34d399', '#7dd3fc', '#f59e0b'];
+  const plugin = easterEggShowRegistry.getFestival(festival);
+  if (plugin) {
+    return plugin.burstPalette(scheme);
   }
+  return scheme === 'light'
+    ? ['#dc2626', '#d97706', '#ec4899', '#0284c7']
+    : ['#f87171', '#fcd34d', '#f9a8d4', '#7dd3fc'];
 }
 
 function burstPalette(
@@ -306,9 +146,14 @@ function burstPalette(
     case 'gift':
       return festivalBurstPalette('christmas', scheme);
     case 'overdrive':
-      return scheme === 'light'
-        ? ['#0284c7', '#7c3aed', '#db2777', '#d97706', '#2563eb']
-        : ['#38bdf8', '#c084fc', '#f472b6', '#fbbf24', '#67e8f9'];
+      return (
+        easterEggShowRegistry.get('overdrive')?.burstPalette(scheme) ?? [
+          '#38bdf8',
+          '#c084fc',
+          '#f472b6',
+          '#fde047',
+        ]
+      );
     case 'festival':
       return scheme === 'light'
         ? ['#dc2626', '#d97706', '#ec4899', '#0284c7', '#f59e0b']
@@ -320,699 +165,6 @@ function burstPalette(
   }
 }
 
-function createSnowParticle(
-  rng: RandomSource,
-  width: number,
-  height: number,
-  scheme: ThemeBaseScheme,
-  maxAlpha: number,
-  initial: boolean,
-): AmbientParticle {
-  const roll = rng();
-  const layer: 0 | 1 | 2 = roll < 0.42 ? 0 : roll < 0.78 ? 1 : 2;
-  const kind: AmbientParticleKind =
-    layer === 0 ? 'snow-bokeh' : layer === 1 ? 'snow-fluff' : 'snow-crystal';
-  const colors = snowPalette(scheme);
-  const color = pick(rng, colors);
-  const secondary = scheme === 'light' ? '#93c5fd' : '#7dd3fc';
-
-  const size =
-    layer === 0
-      ? randRange(rng, 2.2, 4.4)
-      : layer === 1
-        ? randRange(rng, 3.2, 5.8)
-        : randRange(rng, 5.4, 9.6);
-  const vy =
-    layer === 0
-      ? randRange(rng, 14, 26)
-      : layer === 1
-        ? randRange(rng, 26, 44)
-        : randRange(rng, 40, 68);
-  const baseAlpha =
-    (layer === 0
-      ? randRange(rng, 0.24, 0.44)
-      : layer === 1
-        ? randRange(rng, 0.42, 0.68)
-        : randRange(rng, 0.56, 0.86)) * maxAlpha;
-
-  return {
-    kind,
-    layer,
-    x: randRange(rng, -20, width + 20),
-    y: initial ? randRange(rng, -20, height + 20) : randRange(rng, -42, -8),
-    vx: randRange(rng, -7, 10),
-    vy,
-    size,
-    baseAlpha,
-    alpha: baseAlpha,
-    rotation: randRange(rng, 0, Math.PI * 2),
-    rotationSpeed: layer === 2 ? randRange(rng, -0.65, 0.65) : randRange(rng, -0.2, 0.2),
-    swayAmp: layer === 0 ? randRange(rng, 8, 16) : randRange(rng, 14, 30),
-    swayFreq: randRange(rng, 0.55, 1.35),
-    phase: randRange(rng, 0, Math.PI * 2),
-    flipPhase: 0,
-    flipSpeed: 0,
-    color,
-    secondaryColor: secondary,
-  };
-}
-
-function createSakuraParticle(
-  rng: RandomSource,
-  width: number,
-  height: number,
-  scheme: ThemeBaseScheme,
-  maxAlpha: number,
-  initial: boolean,
-): AmbientParticle {
-  const isDust = rng() < 0.28;
-  const layer: 0 | 1 | 2 = isDust ? 0 : rng() < 0.55 ? 1 : 2;
-  const [primary, secondary] = pick(rng, sakuraPalette(scheme));
-  const baseAlpha =
-    (isDust
-      ? randRange(rng, 0.28, 0.5)
-      : layer === 1
-        ? randRange(rng, 0.52, 0.78)
-        : randRange(rng, 0.68, 0.92)) * maxAlpha;
-
-  return {
-    kind: isDust ? 'sakura-dust' : 'sakura-petal',
-    layer,
-    x: initial ? randRange(rng, -30, width + 30) : randRange(rng, -width * 0.22, width * 0.95),
-    y: initial ? randRange(rng, -20, height + 20) : randRange(rng, -40, -10),
-    vx: isDust ? randRange(rng, 10, 22) : randRange(rng, 18, 42),
-    vy: isDust ? randRange(rng, 12, 24) : randRange(rng, 24, 52),
-    size: isDust
-      ? randRange(rng, 1.8, 3.6)
-      : layer === 1
-        ? randRange(rng, 5.5, 8.8)
-        : randRange(rng, 8.5, 13.0),
-    baseAlpha,
-    alpha: baseAlpha,
-    rotation: randRange(rng, 0, Math.PI * 2),
-    rotationSpeed: randRange(rng, -1.1, 1.1),
-    swayAmp: randRange(rng, 14, 34),
-    swayFreq: randRange(rng, 0.7, 1.5),
-    phase: randRange(rng, 0, Math.PI * 2),
-    flipPhase: randRange(rng, 0, Math.PI * 2),
-    flipSpeed: randRange(rng, 1.2, 2.8),
-    color: primary,
-    secondaryColor: secondary,
-  };
-}
-
-function createAuroraRibbons(scheme: ThemeBaseScheme, maxAlpha: number): AuroraRibbon[] {
-  const alphaBoost = scheme === 'light' ? 0.55 : 0.9;
-  const base = maxAlpha * 0.34 * alphaBoost;
-  if (scheme === 'light') {
-    return [
-      {
-        yRatio: 0.17,
-        amplitude: 28,
-        thickness: 118,
-        wavelength: 0.0042,
-        speed: 0.32,
-        phase: 0.4,
-        alpha: base,
-        stops: ['#0ea5e9', '#8b5cf6', '#f59e0b'],
-      },
-      {
-        yRatio: 0.28,
-        amplitude: 34,
-        thickness: 96,
-        wavelength: 0.0054,
-        speed: -0.24,
-        phase: 2.1,
-        alpha: base * 0.82,
-        stops: ['#38bdf8', '#c084fc', '#fb7185'],
-      },
-    ];
-  }
-  return [
-    {
-      yRatio: 0.16,
-      amplitude: 30,
-      thickness: 128,
-      wavelength: 0.004,
-      speed: 0.34,
-      phase: 0.2,
-      alpha: base,
-      stops: ['#38bdf8', '#a78bfa', '#fbbf24'],
-    },
-    {
-      yRatio: 0.27,
-      amplitude: 36,
-      thickness: 108,
-      wavelength: 0.0052,
-      speed: -0.26,
-      phase: 1.9,
-      alpha: base * 0.86,
-      stops: ['#22d3ee', '#818cf8', '#f472b6'],
-    },
-    {
-      yRatio: 0.11,
-      amplitude: 22,
-      thickness: 84,
-      wavelength: 0.0066,
-      speed: 0.2,
-      phase: 3.7,
-      alpha: base * 0.62,
-      stops: ['#67e8f9', '#c4b5fd', '#fde68a'],
-    },
-  ];
-}
-
-function createAuroraStar(
-  rng: RandomSource,
-  width: number,
-  height: number,
-  scheme: ThemeBaseScheme,
-  maxAlpha: number,
-): AmbientParticle {
-  const layer: 0 | 1 | 2 = rng() < 0.55 ? 0 : rng() < 0.88 ? 1 : 2;
-  const palette =
-    scheme === 'light'
-      ? ['#0284c7', '#7c3aed', '#d97706']
-      : ['#e0f2fe', '#c4b5fd', '#fde68a', '#ffffff'];
-  const baseAlpha = randRange(rng, 0.32, 0.82) * maxAlpha;
-  return {
-    kind: 'aurora-star',
-    layer,
-    x: randRange(rng, 10, width - 10),
-    y: randRange(rng, 8, height * 0.78),
-    vx: randRange(rng, -2.5, 2.5),
-    vy: randRange(rng, -1.8, 1.8),
-    size: layer === 2 ? randRange(rng, 3.2, 5.2) : randRange(rng, 1.3, 2.8),
-    baseAlpha,
-    alpha: baseAlpha,
-    rotation: randRange(rng, 0, Math.PI),
-    rotationSpeed: randRange(rng, -0.25, 0.25),
-    swayAmp: 0,
-    swayFreq: randRange(rng, 0.9, 2.3),
-    phase: randRange(rng, 0, Math.PI * 2),
-    flipPhase: 0,
-    flipSpeed: 0,
-    color: pick(rng, palette),
-    secondaryColor: scheme === 'light' ? '#38bdf8' : '#7dd3fc',
-  };
-}
-
-function createFireflyParticle(
-  rng: RandomSource,
-  width: number,
-  height: number,
-  scheme: ThemeBaseScheme,
-  maxAlpha: number,
-  initial: boolean,
-): AmbientParticle {
-  const isNote = rng() < 0.36;
-  const layer: 0 | 1 | 2 = isNote ? (rng() < 0.5 ? 1 : 2) : rng() < 0.5 ? 0 : 1;
-  const [primary, secondary] = pick(rng, fireflyPalette(scheme));
-  const baseAlpha = (isNote ? randRange(rng, 0.44, 0.74) : randRange(rng, 0.36, 0.68)) * maxAlpha;
-
-  return {
-    kind: isNote ? 'music-note' : 'firefly-orb',
-    layer,
-    x: randRange(rng, 18, width - 18),
-    y: initial ? randRange(rng, 16, height + 24) : randRange(rng, height + 10, height + 48),
-    vx: randRange(rng, -6, 6),
-    vy: isNote ? -randRange(rng, 18, 34) : -randRange(rng, 12, 28),
-    size: isNote ? randRange(rng, 7.5, 11.5) : randRange(rng, 2.6, 5.8),
-    baseAlpha,
-    alpha: baseAlpha,
-    rotation: randRange(rng, -0.22, 0.22),
-    rotationSpeed: randRange(rng, -0.22, 0.22),
-    swayAmp: randRange(rng, 10, 26),
-    swayFreq: randRange(rng, 0.75, 1.65),
-    phase: randRange(rng, 0, Math.PI * 2),
-    flipPhase: 0,
-    flipSpeed: 0,
-    color: primary,
-    secondaryColor: secondary,
-    noteStyle: rng() < 0.55 ? 'eighth' : 'beamed',
-  };
-}
-
-function createFestiveParticle(
-  rng: RandomSource,
-  width: number,
-  height: number,
-  scheme: ThemeBaseScheme,
-  festival: FestivalId | null,
-  maxAlpha: number,
-  initial: boolean,
-): AmbientParticle {
-  switch (festival) {
-    case 'christmas': {
-      if (rng() < 0.68) {
-        return createSnowParticle(rng, width, height, scheme, maxAlpha, initial);
-      }
-      const color = scheme === 'light' ? '#d97706' : '#fde047';
-      const baseAlpha = randRange(rng, 0.45, 0.85) * maxAlpha;
-      return {
-        kind: 'festive-star',
-        layer: rng() < 0.5 ? 1 : 2,
-        x: randRange(rng, 16, width - 16),
-        y: initial ? randRange(rng, 16, height - 16) : randRange(rng, -24, height * 0.6),
-        vx: randRange(rng, -5, 5),
-        vy: randRange(rng, 6, 16),
-        size: randRange(rng, 3.6, 7.0),
-        baseAlpha,
-        alpha: baseAlpha,
-        rotation: randRange(rng, 0, Math.PI),
-        rotationSpeed: randRange(rng, -0.45, 0.45),
-        swayAmp: randRange(rng, 6, 14),
-        swayFreq: randRange(rng, 1.0, 2.2),
-        phase: randRange(rng, 0, Math.PI * 2),
-        flipPhase: 0,
-        flipSpeed: 0,
-        color,
-        secondaryColor: '#f59e0b',
-      };
-    }
-
-    case 'spring-festival': {
-      const isLantern = rng() < 0.42;
-      const color = isLantern
-        ? scheme === 'light'
-          ? '#dc2626'
-          : '#f87171'
-        : scheme === 'light'
-          ? '#d97706'
-          : '#fbbf24';
-      const baseAlpha = randRange(rng, 0.42, 0.82) * maxAlpha;
-      return {
-        kind: isLantern ? 'lantern-glow' : 'gold-confetti',
-        layer: isLantern ? 0 : rng() < 0.5 ? 1 : 2,
-        x: randRange(rng, 12, width - 12),
-        y: initial
-          ? randRange(rng, -20, height + 20)
-          : isLantern
-            ? randRange(rng, height + 12, height + 44)
-            : randRange(rng, -36, -8),
-        vx: randRange(rng, -10, 12),
-        vy: isLantern ? -randRange(rng, 10, 22) : randRange(rng, 22, 46),
-        size: isLantern ? randRange(rng, 6.5, 13.5) : randRange(rng, 4.2, 7.4),
-        baseAlpha,
-        alpha: baseAlpha,
-        rotation: randRange(rng, 0, Math.PI * 2),
-        rotationSpeed: randRange(rng, -1.5, 1.5),
-        swayAmp: randRange(rng, 10, 24),
-        swayFreq: randRange(rng, 0.7, 1.5),
-        phase: randRange(rng, 0, Math.PI * 2),
-        flipPhase: randRange(rng, 0, Math.PI * 2),
-        flipSpeed: randRange(rng, 1.5, 3.2),
-        color,
-        secondaryColor: '#fde047',
-      };
-    }
-
-    case 'lantern-festival': {
-      const isSkyLantern = rng() < 0.52;
-      const color = isSkyLantern
-        ? scheme === 'light'
-          ? '#ea580c'
-          : '#fb923c'
-        : scheme === 'light'
-          ? '#d97706'
-          : '#fde047';
-      const baseAlpha = randRange(rng, 0.44, 0.84) * maxAlpha;
-      return {
-        kind: isSkyLantern ? 'sky-lantern' : 'lantern-glow',
-        layer: isSkyLantern ? (rng() < 0.5 ? 1 : 2) : 0,
-        x: randRange(rng, 18, width - 18),
-        y: initial ? randRange(rng, 0, height + 24) : randRange(rng, height + 16, height + 54),
-        vx: randRange(rng, -6, 8),
-        vy: -randRange(rng, 14, 30),
-        size: isSkyLantern ? randRange(rng, 6.5, 11.5) : randRange(rng, 3.5, 8.0),
-        baseAlpha,
-        alpha: baseAlpha,
-        rotation: randRange(rng, -0.14, 0.14),
-        rotationSpeed: randRange(rng, -0.18, 0.18),
-        swayAmp: randRange(rng, 10, 22),
-        swayFreq: randRange(rng, 0.65, 1.35),
-        phase: randRange(rng, 0, Math.PI * 2),
-        flipPhase: 0,
-        flipSpeed: 0,
-        color,
-        secondaryColor: '#fef08a',
-      };
-    }
-
-    case 'new-year': {
-      const isRibbon = rng() < 0.65;
-      const colors =
-        scheme === 'light'
-          ? ['#d97706', '#ca8a04', '#b45309', '#0284c7']
-          : ['#fde68a', '#fbbf24', '#fef3c7', '#7dd3fc'];
-      const baseAlpha = randRange(rng, 0.48, 0.84) * maxAlpha;
-      return {
-        kind: isRibbon ? 'champagne-ribbon' : 'festive-star',
-        layer: isRibbon ? (rng() < 0.5 ? 1 : 2) : 0,
-        x: randRange(rng, -10, width + 10),
-        y: initial ? randRange(rng, -20, height + 20) : randRange(rng, -40, -10),
-        vx: randRange(rng, -12, 16),
-        vy: isRibbon ? randRange(rng, 26, 52) : randRange(rng, 12, 24),
-        size: isRibbon ? randRange(rng, 5.5, 10.5) : randRange(rng, 3.0, 5.6),
-        baseAlpha,
-        alpha: baseAlpha,
-        rotation: randRange(rng, 0, Math.PI * 2),
-        rotationSpeed: randRange(rng, -1.8, 1.8),
-        swayAmp: randRange(rng, 14, 30),
-        swayFreq: randRange(rng, 0.8, 1.7),
-        phase: randRange(rng, 0, Math.PI * 2),
-        flipPhase: randRange(rng, 0, Math.PI * 2),
-        flipSpeed: randRange(rng, 1.8, 3.6),
-        color: pick(rng, colors),
-        secondaryColor: '#f59e0b',
-      };
-    }
-
-    case 'valentines':
-    case '520-day': {
-      const isHeart = rng() < 0.62;
-      const [primary, secondary] = pick(rng, sakuraPalette(scheme));
-      const baseAlpha = randRange(rng, 0.42, 0.78) * maxAlpha;
-      return {
-        kind: isHeart ? 'soft-heart' : 'sakura-dust',
-        layer: isHeart ? (rng() < 0.5 ? 1 : 2) : 0,
-        x: randRange(rng, 16, width - 16),
-        y: initial ? randRange(rng, 0, height + 24) : randRange(rng, height + 10, height + 44),
-        vx: randRange(rng, -8, 8),
-        vy: -randRange(rng, 16, 36),
-        size: isHeart ? randRange(rng, 5.5, 10.2) : randRange(rng, 2.0, 4.0),
-        baseAlpha,
-        alpha: baseAlpha,
-        rotation: randRange(rng, -0.35, 0.35),
-        rotationSpeed: randRange(rng, -0.4, 0.4),
-        swayAmp: randRange(rng, 12, 26),
-        swayFreq: randRange(rng, 0.8, 1.5),
-        phase: randRange(rng, 0, Math.PI * 2),
-        flipPhase: 0,
-        flipSpeed: 0,
-        color: primary,
-        secondaryColor: secondary,
-      };
-    }
-
-    case 'april-fools': {
-      const isBubble = rng() < 0.58;
-      const palette =
-        scheme === 'light'
-          ? ['#0ea5e9', '#ec4899', '#8b5cf6', '#10b981', '#f59e0b']
-          : ['#7dd3fc', '#f9a8d4', '#c4b5fd', '#6ee7b7', '#fde047'];
-      const color = pick(rng, palette);
-      const baseAlpha = randRange(rng, 0.42, 0.78) * maxAlpha;
-      return {
-        kind: isBubble ? 'playful-bubble' : 'music-note',
-        layer: rng() < 0.5 ? 1 : 2,
-        x: randRange(rng, 16, width - 16),
-        y: initial ? randRange(rng, 0, height + 20) : randRange(rng, height + 10, height + 44),
-        vx: randRange(rng, -12, 12),
-        vy: -randRange(rng, 20, 42),
-        size: isBubble ? randRange(rng, 5.0, 11.0) : randRange(rng, 7.5, 11.0),
-        baseAlpha,
-        alpha: baseAlpha,
-        rotation: randRange(rng, -0.3, 0.3),
-        rotationSpeed: randRange(rng, -0.6, 0.6),
-        swayAmp: randRange(rng, 14, 30),
-        swayFreq: randRange(rng, 1.0, 2.0),
-        phase: randRange(rng, 0, Math.PI * 2),
-        flipPhase: 0,
-        flipSpeed: 0,
-        color,
-        secondaryColor: '#ffffff',
-        noteStyle: rng() < 0.5 ? 'eighth' : 'beamed',
-      };
-    }
-
-    case 'labor-day': {
-      const isLeaf = rng() < 0.68;
-      const leafColors =
-        scheme === 'light' ? ['#16a34a', '#059669', '#65a30d'] : ['#86efac', '#4ade80', '#bef264'];
-      const baseAlpha = randRange(rng, 0.44, 0.8) * maxAlpha;
-      return {
-        kind: isLeaf ? 'fresh-leaf' : 'festive-star',
-        layer: isLeaf ? (rng() < 0.5 ? 1 : 2) : 0,
-        x: initial ? randRange(rng, -20, width + 20) : randRange(rng, -width * 0.15, width * 0.9),
-        y: initial ? randRange(rng, -20, height + 20) : randRange(rng, -36, -8),
-        vx: isLeaf ? randRange(rng, 14, 32) : randRange(rng, -4, 8),
-        vy: isLeaf ? randRange(rng, 18, 38) : randRange(rng, 8, 16),
-        size: isLeaf ? randRange(rng, 6.0, 10.5) : randRange(rng, 2.6, 5.2),
-        baseAlpha,
-        alpha: baseAlpha,
-        rotation: randRange(rng, 0, Math.PI * 2),
-        rotationSpeed: randRange(rng, -0.85, 0.85),
-        swayAmp: randRange(rng, 14, 28),
-        swayFreq: randRange(rng, 0.7, 1.4),
-        phase: randRange(rng, 0, Math.PI * 2),
-        flipPhase: randRange(rng, 0, Math.PI * 2),
-        flipSpeed: randRange(rng, 1.0, 2.4),
-        color: isLeaf ? pick(rng, leafColors) : scheme === 'light' ? '#d97706' : '#fde68a',
-        secondaryColor: isLeaf ? '#bbf7d0' : '#f59e0b',
-      };
-    }
-
-    case 'childrens-day': {
-      const isPlane = rng() < 0.42;
-      const candyPalette =
-        scheme === 'light'
-          ? ['#0284c7', '#ec4899', '#f59e0b', '#10b981', '#8b5cf6']
-          : ['#7dd3fc', '#f9a8d4', '#fde047', '#6ee7b7', '#c4b5fd'];
-      const color = pick(rng, candyPalette);
-      const baseAlpha = randRange(rng, 0.46, 0.82) * maxAlpha;
-      return {
-        kind: isPlane ? 'paper-plane' : 'playful-bubble',
-        layer: isPlane ? 2 : rng() < 0.5 ? 0 : 1,
-        x: initial
-          ? randRange(rng, 0, width)
-          : isPlane
-            ? randRange(rng, -40, -10)
-            : randRange(rng, 16, width - 16),
-        y: initial
-          ? randRange(rng, 12, height - 12)
-          : isPlane
-            ? randRange(rng, height * 0.12, height * 0.82)
-            : randRange(rng, height + 10, height + 44),
-        vx: isPlane ? randRange(rng, 44, 82) : randRange(rng, -10, 10),
-        vy: isPlane ? -randRange(rng, 6, 18) : -randRange(rng, 18, 38),
-        size: isPlane ? randRange(rng, 8.5, 13.0) : randRange(rng, 5.2, 11.2),
-        baseAlpha,
-        alpha: baseAlpha,
-        rotation: isPlane ? -0.18 : 0,
-        rotationSpeed: isPlane ? 0 : randRange(rng, -0.35, 0.35),
-        swayAmp: isPlane ? 10 : randRange(rng, 12, 26),
-        swayFreq: randRange(rng, 0.8, 1.6),
-        phase: randRange(rng, 0, Math.PI * 2),
-        flipPhase: 0,
-        flipSpeed: 0,
-        color,
-        secondaryColor: '#ffffff',
-      };
-    }
-
-    case 'dragon-boat': {
-      const isBamboo = rng() < 0.72;
-      const jadeColors =
-        scheme === 'light' ? ['#059669', '#15803d', '#0d9488'] : ['#34d399', '#6ee7b7', '#5eead4'];
-      const baseAlpha = randRange(rng, 0.44, 0.82) * maxAlpha;
-      return {
-        kind: isBamboo ? 'bamboo-leaf' : 'sakura-dust',
-        layer: isBamboo ? (rng() < 0.5 ? 1 : 2) : 0,
-        x: initial ? randRange(rng, -24, width + 24) : randRange(rng, -width * 0.2, width * 0.9),
-        y: initial ? randRange(rng, -20, height + 20) : randRange(rng, -36, -8),
-        vx: isBamboo ? randRange(rng, 22, 46) : randRange(rng, 10, 22),
-        vy: isBamboo ? randRange(rng, 20, 40) : randRange(rng, 10, 22),
-        size: isBamboo ? randRange(rng, 8.5, 14.5) : randRange(rng, 2.0, 3.8),
-        baseAlpha,
-        alpha: baseAlpha,
-        rotation: randRange(rng, -0.4, 0.9),
-        rotationSpeed: randRange(rng, -0.65, 0.65),
-        swayAmp: randRange(rng, 14, 30),
-        swayFreq: randRange(rng, 0.65, 1.35),
-        phase: randRange(rng, 0, Math.PI * 2),
-        flipPhase: randRange(rng, 0, Math.PI * 2),
-        flipSpeed: randRange(rng, 0.9, 2.2),
-        color: pick(rng, jadeColors),
-        secondaryColor: '#a7f3d0',
-      };
-    }
-
-    case 'qixi': {
-      const palette =
-        scheme === 'light'
-          ? ['#6366f1', '#7c3aed', '#db2777', '#0284c7']
-          : ['#a5b4fc', '#c4b5fd', '#f9a8d4', '#7dd3fc'];
-      const baseAlpha = randRange(rng, 0.44, 0.86) * maxAlpha;
-      // 银河星桥斜向流光分布，微弱斜向右上方漂流。
-      const t = rng();
-      const riverX = initial ? t * width : randRange(rng, -30, width * 0.8);
-      const riverCenterY = height * (0.72 - t * 0.46);
-      const riverY = initial
-        ? clamp(riverCenterY + randRange(rng, -height * 0.22, height * 0.22), 10, height - 10)
-        : randRange(rng, height * 0.35, height + 20);
-      return {
-        kind: 'galaxy-spark',
-        layer: rng() < 0.4 ? 0 : rng() < 0.8 ? 1 : 2,
-        x: riverX,
-        y: riverY,
-        vx: randRange(rng, 14, 30),
-        vy: -randRange(rng, 8, 20),
-        size: randRange(rng, 2.2, 6.0),
-        baseAlpha,
-        alpha: baseAlpha,
-        rotation: randRange(rng, 0, Math.PI),
-        rotationSpeed: randRange(rng, -0.45, 0.45),
-        swayAmp: randRange(rng, 6, 16),
-        swayFreq: randRange(rng, 1.0, 2.3),
-        phase: randRange(rng, 0, Math.PI * 2),
-        flipPhase: 0,
-        flipSpeed: 0,
-        color: pick(rng, palette),
-        secondaryColor: '#e0e7ff',
-      };
-    }
-
-    case 'mid-autumn': {
-      const isPetal = rng() < 0.7;
-      const colors =
-        scheme === 'light' ? ['#d97706', '#ca8a04', '#ea580c'] : ['#fde68a', '#fbbf24', '#fcd34d'];
-      const baseAlpha = randRange(rng, 0.46, 0.82) * maxAlpha;
-      return {
-        kind: isPetal ? 'osmanthus-petal' : 'festive-star',
-        layer: isPetal ? (rng() < 0.5 ? 1 : 2) : 0,
-        x: randRange(rng, -20, width + 20),
-        y: initial ? randRange(rng, -20, height + 20) : randRange(rng, -36, -8),
-        vx: randRange(rng, 10, 26),
-        vy: randRange(rng, 18, 38),
-        size: isPetal ? randRange(rng, 4.2, 7.2) : randRange(rng, 2.5, 4.8),
-        baseAlpha,
-        alpha: baseAlpha,
-        rotation: randRange(rng, 0, Math.PI * 2),
-        rotationSpeed: randRange(rng, -0.9, 0.9),
-        swayAmp: randRange(rng, 12, 26),
-        swayFreq: randRange(rng, 0.7, 1.4),
-        phase: randRange(rng, 0, Math.PI * 2),
-        flipPhase: randRange(rng, 0, Math.PI * 2),
-        flipSpeed: randRange(rng, 1.0, 2.4),
-        color: pick(rng, colors),
-        secondaryColor: '#fef3c7',
-      };
-    }
-
-    case 'national-day': {
-      const isRibbon = rng() < 0.68;
-      const colors =
-        scheme === 'light'
-          ? ['#dc2626', '#d97706', '#ef4444', '#f59e0b']
-          : ['#f87171', '#fde047', '#fb7185', '#fbbf24'];
-      const baseAlpha = randRange(rng, 0.46, 0.84) * maxAlpha;
-      return {
-        kind: isRibbon ? 'crimson-gold-ribbon' : 'festive-star',
-        layer: isRibbon ? (rng() < 0.5 ? 1 : 2) : 0,
-        x: randRange(rng, -12, width + 12),
-        y: initial ? randRange(rng, -20, height + 20) : randRange(rng, -40, -10),
-        vx: randRange(rng, -12, 18),
-        vy: isRibbon ? randRange(rng, 24, 50) : randRange(rng, 10, 22),
-        size: isRibbon ? randRange(rng, 5.8, 10.8) : randRange(rng, 3.2, 6.0),
-        baseAlpha,
-        alpha: baseAlpha,
-        rotation: randRange(rng, 0, Math.PI * 2),
-        rotationSpeed: randRange(rng, -1.7, 1.7),
-        swayAmp: randRange(rng, 14, 30),
-        swayFreq: randRange(rng, 0.85, 1.75),
-        phase: randRange(rng, 0, Math.PI * 2),
-        flipPhase: randRange(rng, 0, Math.PI * 2),
-        flipSpeed: randRange(rng, 1.7, 3.4),
-        color: pick(rng, colors),
-        secondaryColor: '#fde047',
-      };
-    }
-
-    case '1024-day': {
-      const colors =
-        scheme === 'light' ? ['#0284c7', '#0891b2', '#2563eb'] : ['#38bdf8', '#22d3ee', '#67e8f9'];
-      const baseAlpha = randRange(rng, 0.28, 0.58) * maxAlpha;
-      return {
-        kind: 'matrix-glyph',
-        layer: rng() < 0.55 ? 0 : 1,
-        x: randRange(rng, 14, width - 14),
-        y: initial ? randRange(rng, -20, height + 20) : randRange(rng, -32, -8),
-        vx: 0,
-        vy: randRange(rng, 22, 48),
-        size: randRange(rng, 10, 13.5),
-        baseAlpha,
-        alpha: baseAlpha,
-        rotation: 0,
-        rotationSpeed: 0,
-        swayAmp: 0,
-        swayFreq: randRange(rng, 0.8, 1.8),
-        phase: randRange(rng, 0, Math.PI * 2),
-        flipPhase: 0,
-        flipSpeed: 0,
-        color: pick(rng, colors),
-        secondaryColor: '#0ea5e9',
-        glyph: pick(rng, MATRIX_GLYPHS),
-      };
-    }
-
-    case 'halloween': {
-      const colors =
-        scheme === 'light'
-          ? ['#7c3aed', '#ea580c', '#9333ea', '#d97706']
-          : ['#c084fc', '#fb923c', '#a855f7', '#fbbf24'];
-      const baseAlpha = randRange(rng, 0.42, 0.8) * maxAlpha;
-      return {
-        kind: 'ember-spark',
-        layer: rng() < 0.45 ? 0 : rng() < 0.8 ? 1 : 2,
-        x: randRange(rng, 16, width - 16),
-        y: initial ? randRange(rng, 0, height + 20) : randRange(rng, height + 10, height + 40),
-        vx: randRange(rng, -10, 10),
-        vy: -randRange(rng, 18, 40),
-        size: randRange(rng, 2.8, 6.2),
-        baseAlpha,
-        alpha: baseAlpha,
-        rotation: randRange(rng, 0, Math.PI),
-        rotationSpeed: randRange(rng, -0.8, 0.8),
-        swayAmp: randRange(rng, 12, 26),
-        swayFreq: randRange(rng, 0.9, 1.9),
-        phase: randRange(rng, 0, Math.PI * 2),
-        flipPhase: 0,
-        flipSpeed: 0,
-        color: pick(rng, colors),
-        secondaryColor: '#f97316',
-      };
-    }
-
-    case null: {
-      if (rng() < 0.72) {
-        return createSnowParticle(rng, width, height, scheme, maxAlpha, initial);
-      }
-      const baseAlpha = randRange(rng, 0.36, 0.72) * maxAlpha;
-      return {
-        kind: 'festive-star',
-        layer: rng() < 0.6 ? 0 : 1,
-        x: randRange(rng, 16, width - 16),
-        y: initial ? randRange(rng, 16, height - 16) : randRange(rng, -24, height * 0.5),
-        vx: randRange(rng, -4, 4),
-        vy: randRange(rng, 6, 15),
-        size: randRange(rng, 3.0, 5.6),
-        baseAlpha,
-        alpha: baseAlpha,
-        rotation: randRange(rng, 0, Math.PI),
-        rotationSpeed: randRange(rng, -0.35, 0.35),
-        swayAmp: randRange(rng, 6, 12),
-        swayFreq: randRange(rng, 0.8, 1.8),
-        phase: randRange(rng, 0, Math.PI * 2),
-        flipPhase: 0,
-        flipSpeed: 0,
-        color: scheme === 'light' ? '#d97706' : '#fde68a',
-        secondaryColor: '#f59e0b',
-      };
-    }
-  }
-}
-
 function targetParticleCount(
   effect: AmbientVisualEffect,
   intensity: AmbientEffectIntensity,
@@ -1020,19 +172,14 @@ function targetParticleCount(
   height: number,
 ): number {
   if (effect === 'off') return 0;
+  const plugin = ambientModeRegistry.get(effect);
+  if (!plugin) return 0;
   const profile = INTENSITY_PROFILES[intensity];
   const areaScale = areaDensityFactor(width, height);
-  const baseByEffect: Record<AmbientEffectMode, number> = {
-    snowfall: 56,
-    'sakura-petals': 38,
-    'starlight-aurora': 44,
-    'soundwave-fireflies': 34,
-    'festive-seasonal': 46,
-  };
-  return Math.max(8, Math.round(baseByEffect[effect] * profile.densityScale * areaScale));
+  return Math.max(8, Math.round(plugin.baseParticleCount * profile.densityScale * areaScale));
 }
 
-function populateAmbientParticles(
+function populatePersistentLayer(
   config: AmbientEngineConfig,
   rng: RandomSource,
 ): { particles: AmbientParticle[]; ribbons: AuroraRibbon[] } {
@@ -1040,40 +187,32 @@ function populateAmbientParticles(
   if (effect === 'off') {
     return { particles: [], ribbons: [] };
   }
+  const plugin = ambientModeRegistry.get(effect);
+  if (!plugin) {
+    return { particles: [], ribbons: [] };
+  }
   const profile = INTENSITY_PROFILES[intensity];
   const count = targetParticleCount(effect, intensity, width, height);
+  const spawnCtx: AmbientSpawnContext = {
+    width,
+    height,
+    scheme,
+    festival,
+    maxAlpha: profile.maxAlpha,
+    rng,
+  };
+
   const particles: AmbientParticle[] = [];
-
   for (let i = 0; i < count; i++) {
-    switch (effect) {
-      case 'snowfall':
-        particles.push(createSnowParticle(rng, width, height, scheme, profile.maxAlpha, true));
-        break;
-      case 'sakura-petals':
-        particles.push(createSakuraParticle(rng, width, height, scheme, profile.maxAlpha, true));
-        break;
-      case 'starlight-aurora':
-        particles.push(createAuroraStar(rng, width, height, scheme, profile.maxAlpha));
-        break;
-      case 'soundwave-fireflies':
-        particles.push(createFireflyParticle(rng, width, height, scheme, profile.maxAlpha, true));
-        break;
-      case 'festive-seasonal':
-        particles.push(
-          createFestiveParticle(rng, width, height, scheme, festival, profile.maxAlpha, true),
-        );
-        break;
-    }
+    particles.push(plugin.createParticle(spawnCtx, true));
   }
-
   particles.sort((a, b) => a.layer - b.layer);
 
-  const ribbons =
-    effect === 'starlight-aurora' ? createAuroraRibbons(scheme, profile.maxAlpha) : [];
+  const ribbons = plugin.createRibbons ? plugin.createRibbons(spawnCtx) : [];
   return { particles, ribbons };
 }
 
-/** 创建氛围物理引擎初始状态；`effect === 'off'` 时严格分配 0 个常驻粒子。 */
+/** 创建氛围与剧场双层引擎初始状态；`effect === 'off'` 时严格分配 0 个常驻粒子。 */
 export function createAmbientEngineState(
   rawConfig: AmbientEngineConfig,
   rng: RandomSource = Math.random,
@@ -1084,7 +223,7 @@ export function createAmbientEngineState(
     width: dims.width,
     height: dims.height,
   };
-  const { particles, ribbons } = populateAmbientParticles(config, rng);
+  const { particles, ribbons } = populatePersistentLayer(config, rng);
   return {
     config,
     elapsedSec: 0,
@@ -1094,10 +233,11 @@ export function createAmbientEngineState(
     meteors: [],
     meteorCooldownSec: randRange(rng, 2.4, 5.2),
     burstParticles: [],
+    theater: createEmptyTheaterStage(),
   };
 }
 
-/** 更新特效配置（保留尚未衰减完毕的一次性礼花爆破粒子，避免切模式截断烟花）。 */
+/** 更新 Layer A 常驻配置（完整保留正在播放的 Layer B 剧场与一次性礼花，零互相干扰）。 */
 export function reconfigureAmbientEngine(
   state: AmbientEngineState,
   nextRawConfig: AmbientEngineConfig,
@@ -1109,7 +249,7 @@ export function reconfigureAmbientEngine(
     width: dims.width,
     height: dims.height,
   };
-  const { particles, ribbons } = populateAmbientParticles(nextConfig, rng);
+  const { particles, ribbons } = populatePersistentLayer(nextConfig, rng);
   state.config = nextConfig;
   state.particles = particles;
   state.ribbons = ribbons;
@@ -1118,7 +258,7 @@ export function reconfigureAmbientEngine(
   return state;
 }
 
-/** 窗口尺寸变化时平滑重投影现有粒子与极光尺寸，避免画面闪跳。 */
+/** 窗口尺寸变化时平滑重投影现有粒子并调整目标密度，避免画面闪跳。 */
 export function resizeAmbientEngine(
   state: AmbientEngineState,
   width: number,
@@ -1147,84 +287,95 @@ export function resizeAmbientEngine(
     dims.width,
     dims.height,
   );
+  const plugin: AmbientModePlugin | null =
+    state.config.effect !== 'off' ? ambientModeRegistry.get(state.config.effect) : null;
   const profile = INTENSITY_PROFILES[state.config.intensity];
+  const spawnCtx: AmbientSpawnContext = {
+    width: dims.width,
+    height: dims.height,
+    scheme: state.config.scheme,
+    festival: state.config.festival,
+    maxAlpha: profile.maxAlpha,
+    rng,
+  };
+
   while (state.particles.length > desired) {
     state.particles.pop();
   }
-  while (state.particles.length < desired && state.config.effect !== 'off') {
-    switch (state.config.effect) {
-      case 'snowfall':
-        state.particles.push(
-          createSnowParticle(
-            rng,
-            dims.width,
-            dims.height,
-            state.config.scheme,
-            profile.maxAlpha,
-            true,
-          ),
-        );
-        break;
-      case 'sakura-petals':
-        state.particles.push(
-          createSakuraParticle(
-            rng,
-            dims.width,
-            dims.height,
-            state.config.scheme,
-            profile.maxAlpha,
-            true,
-          ),
-        );
-        break;
-      case 'starlight-aurora':
-        state.particles.push(
-          createAuroraStar(rng, dims.width, dims.height, state.config.scheme, profile.maxAlpha),
-        );
-        break;
-      case 'soundwave-fireflies':
-        state.particles.push(
-          createFireflyParticle(
-            rng,
-            dims.width,
-            dims.height,
-            state.config.scheme,
-            profile.maxAlpha,
-            true,
-          ),
-        );
-        break;
-      case 'festive-seasonal':
-        state.particles.push(
-          createFestiveParticle(
-            rng,
-            dims.width,
-            dims.height,
-            state.config.scheme,
-            state.config.festival,
-            profile.maxAlpha,
-            true,
-          ),
-        );
-        break;
-    }
+  while (state.particles.length < desired && plugin) {
+    state.particles.push(plugin.createParticle(spawnCtx, true));
   }
   state.particles.sort((a, b) => a.layer - b.layer);
 }
 
-/** 判定当前引擎是否需要挂载动画循环（全关且无活跃烟花时严格返回 `false` 达成 0 RAF / 0% CPU）。 */
+/** 在 Layer B 启动一场有限时长的彩蛋剧场演出，绝不修改 Layer A `config.effect`。 */
+export function launchTheaterShow(
+  state: AmbientEngineState,
+  showId: ShowId,
+  rng: RandomSource = Math.random,
+): boolean {
+  const plugin = defaultEasterEggDirector.startShow(state.theater, showId, {
+    width: state.config.width,
+    height: state.config.height,
+    scheme: state.config.scheme,
+    rng,
+  });
+  return plugin !== null;
+}
+
+/** 立即停止当前 Layer B 彩蛋剧场并清空剧场粒子，绝不影响 Layer A 常驻氛围。 */
+export function stopTheaterShow(state: AmbientEngineState): void {
+  defaultEasterEggDirector.stopShow(state.theater);
+}
+
+/** 在点击坐标触发指定剧场的专属道具点击庆祝爆破。 */
+export function triggerTheaterPropBurst(
+  state: AmbientEngineState,
+  showId: ShowId,
+  x: number,
+  y: number,
+  rng: RandomSource = Math.random,
+): boolean {
+  return defaultEasterEggDirector.triggerPropClickBurst(state.theater, showId, x, y, {
+    width: state.config.width,
+    height: state.config.height,
+    scheme: state.config.scheme,
+    rng,
+  });
+}
+
+export function isTheaterActive(state: AmbientEngineState): boolean {
+  return defaultEasterEggDirector.isActive(state.theater);
+}
+
+export function getActiveTheaterSnapshot(state: AmbientEngineState): ActiveTheaterSnapshot | null {
+  if (!state.theater.showId || state.theater.act === 'idle' || state.theater.durationSec <= 0) {
+    return null;
+  }
+  return {
+    showId: state.theater.showId,
+    act: state.theater.act,
+    elapsedSec: state.theater.elapsedSec,
+    durationSec: state.theater.durationSec,
+    progress: clampNumber(state.theater.elapsedSec / state.theater.durationSec, 0, 1),
+  };
+}
+
+/** 判定双层引擎是否仍有渲染任务（全关且无活跃剧场/礼花时严格返回 `false`，达成 0 RAF / 0% CPU）。 */
 export function hasActiveRenderWork(state: AmbientEngineState): boolean {
-  return state.config.effect !== 'off' || state.burstParticles.length > 0;
+  return (
+    state.config.effect !== 'off' ||
+    state.burstParticles.length > 0 ||
+    defaultEasterEggDirector.isActive(state.theater)
+  );
 }
 
 export function resolveBurstCount(variant: BurstVariant, requested?: number): number {
   const raw = requested ?? BURST_DEFAULT_COUNTS[variant];
-  return Math.round(clamp(raw, BURST_PARTICLE_MIN, BURST_PARTICLE_MAX));
+  return Math.round(clampNumber(raw, BURST_PARTICLE_MIN, BURST_PARTICLE_MAX));
 }
 
-/**
- * 在指定视口坐标绽放一次性璀璨星尘彩屑（28–42 颗，含重力与空气阻尼，1.6 秒内自动淡出归零）。
- */
+/** 在指定视口坐标绽放一次性璀璨星尘彩屑（28–42 颗，含重力阻尼，1.6 秒内自动归零）。 */
 export function spawnBurst(
   state: AmbientEngineState,
   x: number,
@@ -1244,7 +395,7 @@ export function spawnBurst(
     const speed = randRange(rng, 110, 320);
     const vx = Math.cos(baseAngle) * speed;
     const vy = Math.sin(baseAngle) * speed - randRange(rng, 55, 130);
-    const shape = pick(rng, shapes);
+    const shape = pickItem(rng, shapes);
     const maxAge = randRange(rng, 1.05, BURST_MAX_LIFETIME_SEC - 0.02);
 
     const particle: BurstParticle = {
@@ -1263,7 +414,7 @@ export function spawnBurst(
       alpha: 0.95,
       drag: randRange(rng, 2.2, 3.4),
       gravity: shape === 'spark' ? 250 : 340,
-      color: pick(rng, colors),
+      color: pickItem(rng, colors),
     };
     spawned.push(particle);
     state.burstParticles.push(particle);
@@ -1272,90 +423,13 @@ export function spawnBurst(
   return spawned;
 }
 
-function spawnMeteor(state: AmbientEngineState, rng: RandomSource): void {
-  const { width, height, scheme } = state.config;
-  const fromLeft = rng() < 0.72;
-  const x = fromLeft
-    ? randRange(rng, width * 0.05, width * 0.65)
-    : randRange(rng, width * 0.35, width * 0.95);
-  const y = randRange(rng, height * 0.03, height * 0.28);
-  const speed = randRange(rng, 420, 620);
-  const angle = fromLeft ? randRange(rng, 0.38, 0.58) : Math.PI - randRange(rng, 0.38, 0.58);
-  state.meteors.push({
-    x,
-    y,
-    vx: Math.cos(angle) * speed,
-    vy: Math.sin(angle) * speed,
-    length: randRange(rng, 68, 128),
-    age: 0,
-    maxAge: randRange(rng, 0.55, 0.95),
-    color: scheme === 'light' ? '#0284c7' : '#e0f2fe',
-  });
-}
-
-function respawnParticleAtEdge(
-  p: AmbientParticle,
-  config: AmbientEngineConfig,
-  rng: RandomSource,
-): void {
-  const { width, height } = config;
-  if (p.kind === 'paper-plane') {
-    p.x = randRange(rng, -42, -12);
-    p.y = randRange(rng, height * 0.14, height * 0.84);
-    return;
-  }
-
-  if (p.kind === 'galaxy-spark') {
-    p.x = randRange(rng, -24, width * 0.65);
-    p.y = randRange(rng, height * 0.32, height + 20);
-    return;
-  }
-
-  const rising =
-    p.kind === 'firefly-orb' ||
-    p.kind === 'music-note' ||
-    p.kind === 'lantern-glow' ||
-    p.kind === 'sky-lantern' ||
-    p.kind === 'soft-heart' ||
-    p.kind === 'playful-bubble' ||
-    p.kind === 'ember-spark';
-
-  if (rising) {
-    p.x = randRange(rng, 16, width - 16);
-    p.y = randRange(rng, height + 10, height + 40);
-    return;
-  }
-
-  if (
-    p.kind === 'sakura-petal' ||
-    p.kind === 'sakura-dust' ||
-    p.kind === 'osmanthus-petal' ||
-    p.kind === 'fresh-leaf' ||
-    p.kind === 'bamboo-leaf'
-  ) {
-    if (rng() < 0.32) {
-      p.x = randRange(rng, -24, -8);
-      p.y = randRange(rng, -10, height * 0.65);
-    } else {
-      p.x = randRange(rng, -width * 0.15, width * 0.95);
-      p.y = randRange(rng, -34, -8);
-    }
-    return;
-  }
-
-  p.x = randRange(rng, -16, width + 16);
-  p.y = randRange(rng, -36, -8);
-}
-
-/**
- * 纯物理帧步进函数（100% 脱离 DOM，可在 Node/Vitest 下精确验证轨迹、风场、VU 响应与烟花衰减）。
- */
+/** 双层纯物理帧步进函数（Layer A 委托常驻插件注册表，Layer B 委托彩蛋剧场导演）。 */
 export function stepAmbientEngine(
   state: AmbientEngineState,
   input: AmbientFrameInput,
   rng: RandomSource = Math.random,
 ): void {
-  const dt = clamp(input.dtSec, 0, MAX_FRAME_DT_SEC);
+  const dt = clampNumber(input.dtSec, 0, MAX_FRAME_DT_SEC);
   if (dt <= 0) return;
 
   state.elapsedSec += dt;
@@ -1363,35 +437,21 @@ export function stepAmbientEngine(
   const { width, height } = config;
   const profile = INTENSITY_PROFILES[config.intensity];
 
-  const targetVu = clamp(input.vuLevel ?? 0, 0, 1);
+  const targetVu = clampNumber(input.vuLevel ?? 0, 0, 1);
   const vuBlend = targetVu > state.smoothedVu ? 1 - Math.exp(-dt * 12) : 1 - Math.exp(-dt * 4.5);
   state.smoothedVu += (targetVu - state.smoothedVu) * vuBlend;
 
   const pointer = input.pointer?.active ? input.pointer : null;
 
+  // Layer A：常驻氛围层步进
   if (config.effect !== 'off') {
+    const plugin = ambientModeRegistry.get(config.effect);
     for (const ribbon of state.ribbons) {
       ribbon.phase += ribbon.speed * profile.speedScale * dt;
     }
+    plugin?.stepExtras?.(state, dt, rng);
 
-    if (config.effect === 'starlight-aurora') {
-      state.meteorCooldownSec -= dt;
-      if (state.meteorCooldownSec <= 0 && state.meteors.length < 2) {
-        spawnMeteor(state, rng);
-        state.meteorCooldownSec = randRange(rng, 3.6, 8.2);
-      }
-      for (let i = state.meteors.length - 1; i >= 0; i--) {
-        const m = state.meteors[i];
-        m.age += dt;
-        m.x += m.vx * dt;
-        m.y += m.vy * dt;
-        if (m.age >= m.maxAge || m.x < -160 || m.x > width + 160 || m.y > height + 160) {
-          state.meteors.splice(i, 1);
-        }
-      }
-    }
-
-    const vuBoost = config.effect === 'soundwave-fireflies' ? state.smoothedVu : 0;
+    const vuBoost = plugin?.vuReactive ? state.smoothedVu : 0;
 
     for (const p of state.particles) {
       p.phase += p.swayFreq * dt;
@@ -1404,7 +464,7 @@ export function stepAmbientEngine(
         p.x += p.vx * dt;
         p.y += p.vy * dt;
         const twinkle = 0.42 + 0.58 * (0.5 + 0.5 * Math.sin(p.phase * 1.4));
-        p.alpha = clamp(p.baseAlpha * twinkle, 0, profile.maxAlpha);
+        p.alpha = clampNumber(p.baseAlpha * twinkle, 0, profile.maxAlpha);
         if (p.x < 4) p.x = width - 4;
         if (p.x > width - 4) p.x = 4;
         if (p.y < 4) p.y = height * 0.76;
@@ -1415,7 +475,6 @@ export function stepAmbientEngine(
       const depthFactor = p.layer === 0 ? 0.65 : p.layer === 1 ? 1.0 : 1.28;
       const swayVx = Math.cos(p.phase) * p.swayAmp;
 
-      // 鼠标轻柔拂风力场：指针掠过附近 150 px 时施加柔和顺风与侧向扰动。
       let windFx = 0;
       let windFy = 0;
       if (pointer) {
@@ -1426,8 +485,8 @@ export function stepAmbientEngine(
         if (distSq > 1 && distSq < radius * radius) {
           const dist = Math.sqrt(distSq);
           const falloff = (1 - dist / radius) * depthFactor;
-          windFx = clamp(pointer.vx * 0.22 + (dx / dist) * 28, -90, 90) * falloff;
-          windFy = clamp(pointer.vy * 0.14 + (dy / dist) * 16, -55, 55) * falloff;
+          windFx = clampNumber(pointer.vx * 0.22 + (dx / dist) * 28, -90, 90) * falloff;
+          windFy = clampNumber(pointer.vy * 0.14 + (dy / dist) * 16, -55, 55) * falloff;
         }
       }
 
@@ -1438,27 +497,38 @@ export function stepAmbientEngine(
       if (p.kind === 'firefly-orb' || p.kind === 'music-note') {
         const pulse = 0.68 + 0.32 * Math.sin(p.phase * 1.5);
         const vuGlow = 0.78 + vuBoost * 0.52;
-        p.alpha = clamp(p.baseAlpha * pulse * vuGlow, 0, profile.maxAlpha);
+        p.alpha = clampNumber(p.baseAlpha * pulse * vuGlow, 0, profile.maxAlpha);
       } else if (
         p.kind === 'festive-star' ||
         p.kind === 'ember-spark' ||
         p.kind === 'galaxy-spark'
       ) {
         const shimmer = 0.55 + 0.45 * Math.sin(p.phase * 1.8);
-        p.alpha = clamp(p.baseAlpha * shimmer, 0, profile.maxAlpha);
+        p.alpha = clampNumber(p.baseAlpha * shimmer, 0, profile.maxAlpha);
       } else {
-        p.alpha = clamp(p.baseAlpha, 0, profile.maxAlpha);
+        p.alpha = clampNumber(p.baseAlpha, 0, profile.maxAlpha);
       }
 
       const outBottom = p.vy >= 0 && p.y > height + 36;
       const outTop = p.vy < 0 && p.y < -42;
       const outHorizontal = p.x < -56 || p.x > width + 56;
       if (outBottom || outTop || outHorizontal) {
-        respawnParticleAtEdge(p, config, rng);
+        if (plugin?.respawnParticle) {
+          plugin.respawnParticle(p, config, rng);
+        } else {
+          p.x = randRange(rng, -16, width + 16);
+          p.y = randRange(rng, -36, -8);
+        }
       }
     }
   }
 
+  // Layer B：一次性彩蛋剧场三幕步进
+  if (defaultEasterEggDirector.isActive(state.theater)) {
+    defaultEasterEggDirector.step(state.theater, { width, height, scheme: config.scheme, rng }, dt);
+  }
+
+  // 一次性礼花爆破衰减
   for (let i = state.burstParticles.length - 1; i >= 0; i--) {
     const bp = state.burstParticles[i];
     bp.age += dt;
@@ -1475,11 +545,11 @@ export function stepAmbientEngine(
     bp.flipPhase += bp.flipSpeed * dt;
 
     const progress = bp.age / bp.maxAge;
-    bp.alpha = clamp((1 - progress) * (1 - progress * 0.35), 0, 0.96);
+    bp.alpha = clampNumber((1 - progress) * (1 - progress * 0.35), 0, 0.96);
   }
 }
 
-/** 同步 2× Retina Canvas 物理像素尺寸，防止高分屏模糊并限制最高 DPR 为 2 保持流畅。 */
+/** 同步 2× Retina Canvas 物理像素尺寸，限制最高 DPR 为 2 保持高刷流畅。 */
 export function syncCanvasRetinaSize(
   canvas: HTMLCanvasElement,
   width: number,
@@ -1492,13 +562,17 @@ export function syncCanvasRetinaSize(
     typeof window !== 'undefined' && Number.isFinite(window.devicePixelRatio)
       ? window.devicePixelRatio
       : 1;
-  const dpr = clamp(rawDpr, 1, maxDpr);
+  const dpr = clampNumber(rawDpr, 1, maxDpr);
   const backingW = Math.round(safeW * dpr);
   const backingH = Math.round(safeH * dpr);
   if (canvas.width !== backingW) canvas.width = backingW;
   if (canvas.height !== backingH) canvas.height = backingH;
   return dpr;
 }
+
+/* -------------------------------------------------------------------------- */
+/* 预烘焙几何绘制原语（仅在离屏 Atlas 烘焙阶段执行，主循环零渐变/零 fillText）   */
+/* -------------------------------------------------------------------------- */
 
 function drawFourPointStar(ctx: CanvasRenderingContext2D, r: number): void {
   const inner = r * 0.28;
@@ -1514,26 +588,27 @@ function drawFourPointStar(ctx: CanvasRenderingContext2D, r: number): void {
   ctx.closePath();
 }
 
-function drawSnowCrystal(ctx: CanvasRenderingContext2D, p: AmbientParticle): void {
-  const r = p.size;
-  ctx.strokeStyle = p.color;
+function drawSnowCrystal(
+  ctx: CanvasRenderingContext2D,
+  r: number,
+  color: string,
+  secondaryColor: string,
+): void {
+  ctx.strokeStyle = color;
   ctx.lineWidth = Math.max(0.85, r * 0.13);
   ctx.lineCap = 'round';
-
   for (let arm = 0; arm < 6; arm++) {
     ctx.save();
     ctx.rotate((Math.PI / 3) * arm);
     ctx.beginPath();
     ctx.moveTo(0, 0);
     ctx.lineTo(0, -r);
-
     const b1 = r * 0.48;
     const bl1 = r * 0.28;
     ctx.moveTo(0, -b1);
     ctx.lineTo(-bl1, -b1 - bl1 * 0.72);
     ctx.moveTo(0, -b1);
     ctx.lineTo(bl1, -b1 - bl1 * 0.72);
-
     const b2 = r * 0.74;
     const bl2 = r * 0.19;
     ctx.moveTo(0, -b2);
@@ -1543,23 +618,22 @@ function drawSnowCrystal(ctx: CanvasRenderingContext2D, p: AmbientParticle): voi
     ctx.stroke();
     ctx.restore();
   }
-
-  ctx.fillStyle = p.secondaryColor;
+  ctx.fillStyle = secondaryColor;
   ctx.beginPath();
   ctx.arc(0, 0, Math.max(0.9, r * 0.14), 0, Math.PI * 2);
   ctx.fill();
 }
 
-function drawSakuraPetal(ctx: CanvasRenderingContext2D, p: AmbientParticle): void {
-  const r = p.size;
-  const flipScale = 0.28 + 0.72 * Math.abs(Math.cos(p.flipPhase));
-  ctx.scale(1, flipScale);
-
+function drawSakuraPetalShape(
+  ctx: CanvasRenderingContext2D,
+  r: number,
+  color: string,
+  secondaryColor: string,
+): void {
   const grad = ctx.createLinearGradient(0, -r, 0, r);
-  grad.addColorStop(0, p.secondaryColor);
-  grad.addColorStop(1, p.color);
+  grad.addColorStop(0, secondaryColor);
+  grad.addColorStop(1, color);
   ctx.fillStyle = grad;
-
   ctx.beginPath();
   ctx.moveTo(0, r * 0.92);
   ctx.bezierCurveTo(-r * 0.88, r * 0.32, -r * 0.82, -r * 0.72, -r * 0.24, -r * 0.92);
@@ -1570,40 +644,34 @@ function drawSakuraPetal(ctx: CanvasRenderingContext2D, p: AmbientParticle): voi
   ctx.fill();
 }
 
-function drawMusicNote(ctx: CanvasRenderingContext2D, p: AmbientParticle): void {
-  const s = p.size;
-  ctx.fillStyle = p.color;
-  ctx.strokeStyle = p.color;
+function drawMusicNoteShape(
+  ctx: CanvasRenderingContext2D,
+  s: number,
+  color: string,
+  noteStyle?: 'eighth' | 'beamed',
+): void {
+  ctx.fillStyle = color;
+  ctx.strokeStyle = color;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
-
-  if (p.noteStyle === 'beamed') {
+  if (noteStyle === 'beamed') {
     ctx.lineWidth = Math.max(1.2, s * 0.15);
     ctx.beginPath();
     ctx.ellipse(-s * 0.38, s * 0.34, s * 0.25, s * 0.18, -0.35, 0, Math.PI * 2);
     ctx.ellipse(s * 0.32, s * 0.2, s * 0.25, s * 0.18, -0.35, 0, Math.PI * 2);
     ctx.fill();
-
     ctx.beginPath();
     ctx.moveTo(-s * 0.16, s * 0.28);
     ctx.lineTo(-s * 0.16, -s * 0.56);
     ctx.lineTo(s * 0.54, -s * 0.72);
     ctx.lineTo(s * 0.54, s * 0.14);
     ctx.stroke();
-
-    ctx.lineWidth = Math.max(1.8, s * 0.2);
-    ctx.beginPath();
-    ctx.moveTo(-s * 0.16, -s * 0.56);
-    ctx.lineTo(s * 0.54, -s * 0.72);
-    ctx.stroke();
     return;
   }
-
   ctx.lineWidth = Math.max(1.2, s * 0.15);
   ctx.beginPath();
   ctx.ellipse(-s * 0.12, s * 0.34, s * 0.27, s * 0.19, -0.35, 0, Math.PI * 2);
   ctx.fill();
-
   ctx.beginPath();
   ctx.moveTo(s * 0.1, s * 0.26);
   ctx.lineTo(s * 0.1, -s * 0.64);
@@ -1611,13 +679,17 @@ function drawMusicNote(ctx: CanvasRenderingContext2D, p: AmbientParticle): void 
   ctx.stroke();
 }
 
-function drawSoftHeart(ctx: CanvasRenderingContext2D, p: AmbientParticle): void {
-  const s = p.size * 0.55;
+function drawSoftHeartShape(
+  ctx: CanvasRenderingContext2D,
+  size: number,
+  color: string,
+  secondaryColor: string,
+): void {
+  const s = size * 0.55;
   const grad = ctx.createLinearGradient(0, -s, 0, s);
-  grad.addColorStop(0, p.secondaryColor);
-  grad.addColorStop(1, p.color);
+  grad.addColorStop(0, secondaryColor);
+  grad.addColorStop(1, color);
   ctx.fillStyle = grad;
-
   ctx.beginPath();
   ctx.moveTo(0, s * 0.95);
   ctx.bezierCurveTo(-s * 1.35, s * 0.15, -s * 1.15, -s * 1.05, 0, -s * 0.32);
@@ -1626,11 +698,15 @@ function drawSoftHeart(ctx: CanvasRenderingContext2D, p: AmbientParticle): void 
   ctx.fill();
 }
 
-function drawSkyLantern(ctx: CanvasRenderingContext2D, p: AmbientParticle): void {
-  const s = p.size;
+function drawSkyLanternShape(
+  ctx: CanvasRenderingContext2D,
+  s: number,
+  color: string,
+  secondaryColor: string,
+): void {
   const glow = ctx.createRadialGradient(0, s * 0.1, 0, 0, 0, s * 1.9);
-  glow.addColorStop(0, p.secondaryColor);
-  glow.addColorStop(0.55, p.color);
+  glow.addColorStop(0, secondaryColor);
+  glow.addColorStop(0.55, color);
   glow.addColorStop(1, 'rgba(255,255,255,0)');
   ctx.fillStyle = glow;
   ctx.beginPath();
@@ -1638,8 +714,8 @@ function drawSkyLantern(ctx: CanvasRenderingContext2D, p: AmbientParticle): void
   ctx.fill();
 
   const body = ctx.createLinearGradient(0, -s * 0.72, 0, s * 0.65);
-  body.addColorStop(0, p.color);
-  body.addColorStop(1, p.secondaryColor);
+  body.addColorStop(0, color);
+  body.addColorStop(1, secondaryColor);
   ctx.fillStyle = body;
   ctx.beginPath();
   ctx.moveTo(-s * 0.42, -s * 0.64);
@@ -1650,18 +726,21 @@ function drawSkyLantern(ctx: CanvasRenderingContext2D, p: AmbientParticle): void
   ctx.fill();
 }
 
-function drawPaperPlane(ctx: CanvasRenderingContext2D, p: AmbientParticle): void {
-  const s = p.size;
-  ctx.fillStyle = p.color;
+function drawPaperPlaneShape(
+  ctx: CanvasRenderingContext2D,
+  s: number,
+  color: string,
+  secondaryColor: string,
+): void {
+  ctx.fillStyle = color;
   ctx.beginPath();
   ctx.moveTo(s, 0);
   ctx.lineTo(-s * 0.85, -s * 0.55);
   ctx.lineTo(-s * 0.45, 0.04 * s);
   ctx.closePath();
   ctx.fill();
-
-  ctx.fillStyle = p.secondaryColor;
-  ctx.globalAlpha = p.alpha * 0.72;
+  ctx.fillStyle = secondaryColor;
+  ctx.globalAlpha = 0.78;
   ctx.beginPath();
   ctx.moveTo(s, 0);
   ctx.lineTo(-s * 0.45, 0.04 * s);
@@ -1670,25 +749,25 @@ function drawPaperPlane(ctx: CanvasRenderingContext2D, p: AmbientParticle): void
   ctx.fill();
 }
 
-function drawLeaf(ctx: CanvasRenderingContext2D, p: AmbientParticle, slender: boolean): void {
-  const r = p.size;
-  const flipScale = 0.35 + 0.65 * Math.abs(Math.cos(p.flipPhase));
-  ctx.scale(1, flipScale);
-
+function drawLeafShape(
+  ctx: CanvasRenderingContext2D,
+  r: number,
+  color: string,
+  secondaryColor: string,
+  slender: boolean,
+): void {
   const widthFactor = slender ? 0.24 : 0.44;
   const grad = ctx.createLinearGradient(-r, 0, r, 0);
-  grad.addColorStop(0, p.color);
-  grad.addColorStop(1, p.secondaryColor);
+  grad.addColorStop(0, color);
+  grad.addColorStop(1, secondaryColor);
   ctx.fillStyle = grad;
-
   ctx.beginPath();
   ctx.moveTo(-r, 0);
   ctx.quadraticCurveTo(0, -r * widthFactor * 2, r, 0);
   ctx.quadraticCurveTo(0, r * widthFactor * 2, -r, 0);
   ctx.closePath();
   ctx.fill();
-
-  ctx.strokeStyle = p.secondaryColor;
+  ctx.strokeStyle = secondaryColor;
   ctx.lineWidth = Math.max(0.7, r * 0.08);
   ctx.beginPath();
   ctx.moveTo(-r * 0.85, 0);
@@ -1696,11 +775,13 @@ function drawLeaf(ctx: CanvasRenderingContext2D, p: AmbientParticle, slender: bo
   ctx.stroke();
 }
 
-function drawOsmanthusPetal(ctx: CanvasRenderingContext2D, p: AmbientParticle): void {
-  const r = p.size;
-  const flipScale = 0.45 + 0.55 * Math.abs(Math.cos(p.flipPhase));
-  ctx.scale(1, flipScale);
-  ctx.fillStyle = p.color;
+function drawOsmanthusShape(
+  ctx: CanvasRenderingContext2D,
+  r: number,
+  color: string,
+  secondaryColor: string,
+): void {
+  ctx.fillStyle = color;
   for (let i = 0; i < 4; i++) {
     ctx.save();
     ctx.rotate((Math.PI / 2) * i);
@@ -1709,103 +790,341 @@ function drawOsmanthusPetal(ctx: CanvasRenderingContext2D, p: AmbientParticle): 
     ctx.fill();
     ctx.restore();
   }
-  ctx.fillStyle = p.secondaryColor;
+  ctx.fillStyle = secondaryColor;
   ctx.beginPath();
   ctx.arc(0, 0, r * 0.18, 0, Math.PI * 2);
   ctx.fill();
 }
 
-function drawAuroraRibbons(
+function drawTheaterSpriteToAtlasCell(
   ctx: CanvasRenderingContext2D,
-  ribbons: readonly AuroraRibbon[],
+  kind: TheaterSpriteKind,
+  color: string,
+  secondaryColor: string,
+  canonicalSize: number,
+  glyph?: string,
+): void {
+  const r = canonicalSize;
+  switch (kind) {
+    case 'firework-spark':
+    case 'willow-ember':
+    case 'candle-bokeh':
+    case 'fairy-bulb':
+    case 'neon-spark': {
+      const halo = kind === 'fairy-bulb' || kind === 'candle-bokeh' ? r * 2.1 : r * 1.65;
+      const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, halo);
+      grad.addColorStop(0, '#ffffff');
+      grad.addColorStop(0.28, color);
+      grad.addColorStop(0.65, secondaryColor);
+      grad.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(0, 0, halo, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+
+    case 'full-moon-disc': {
+      const halo = r * 2.3;
+      const glow = ctx.createRadialGradient(0, 0, r * 0.7, 0, 0, halo);
+      glow.addColorStop(0, color);
+      glow.addColorStop(0.55, secondaryColor);
+      glow.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(0, 0, halo, 0, Math.PI * 2);
+      ctx.fill();
+
+      const disc = ctx.createRadialGradient(-r * 0.35, -r * 0.35, r * 0.1, 0, 0, r * 1.15);
+      disc.addColorStop(0, '#fffbeb');
+      disc.addColorStop(0.6, color);
+      disc.addColorStop(1, secondaryColor);
+      ctx.fillStyle = disc;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 1.12, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+
+    case 'mist-puff': {
+      const halo = r * 2.35;
+      const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, halo);
+      grad.addColorStop(0, color);
+      grad.addColorStop(0.5, secondaryColor);
+      grad.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, halo, halo * 0.56, 0, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+
+    case 'sunbeam-ray': {
+      const grad = ctx.createLinearGradient(0, -r * 2.2, 0, r * 2.2);
+      grad.addColorStop(0, color);
+      grad.addColorStop(0.5, secondaryColor);
+      grad.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.55, -r * 2.2);
+      ctx.lineTo(r * 0.55, -r * 2.2);
+      ctx.lineTo(r * 1.45, r * 2.2);
+      ctx.lineTo(-r * 1.45, r * 2.2);
+      ctx.closePath();
+      ctx.fill();
+      break;
+    }
+
+    case 'ingot-glint': {
+      const grad = ctx.createLinearGradient(-r, -r * 0.4, r, r * 0.6);
+      grad.addColorStop(0, '#fef9c3');
+      grad.addColorStop(0.5, color);
+      grad.addColorStop(1, secondaryColor);
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.95, 0);
+      ctx.quadraticCurveTo(0, r * 0.72, r * 0.95, 0);
+      ctx.lineTo(r * 0.58, r * 0.68);
+      ctx.lineTo(-r * 0.58, r * 0.68);
+      ctx.closePath();
+      ctx.fill();
+      ctx.beginPath();
+      ctx.ellipse(0, -r * 0.08, r * 0.44, r * 0.28, 0, Math.PI, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+
+    case 'kongming-mini':
+      drawSkyLanternShape(ctx, r, color, secondaryColor);
+      break;
+
+    case 'osmanthus-bloom':
+      drawOsmanthusShape(ctx, r, color, secondaryColor);
+      break;
+
+    case 'magpie-feather':
+      drawLeafShape(ctx, r, color, secondaryColor, true);
+      break;
+
+    case 'bamboo-sweep':
+      drawLeafShape(ctx, r, color, secondaryColor, true);
+      break;
+
+    case 'snow-crystal-bright':
+      drawSnowCrystal(ctx, r, color, secondaryColor);
+      break;
+
+    case 'bat-silhouette': {
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(0, -r * 0.25);
+      ctx.quadraticCurveTo(-r * 0.55, -r * 0.95, -r * 1.25, -r * 0.15);
+      ctx.quadraticCurveTo(-r * 0.7, r * 0.15, -r * 0.3, r * 0.45);
+      ctx.lineTo(0, r * 0.18);
+      ctx.lineTo(r * 0.3, r * 0.45);
+      ctx.quadraticCurveTo(r * 0.7, r * 0.15, r * 1.25, -r * 0.15);
+      ctx.quadraticCurveTo(r * 0.55, -r * 0.95, 0, -r * 0.25);
+      ctx.closePath();
+      ctx.fill();
+      break;
+    }
+
+    case 'spirit-flame': {
+      const grad = ctx.createRadialGradient(0, r * 0.15, 0, 0, 0, r * 1.4);
+      grad.addColorStop(0, '#fef08a');
+      grad.addColorStop(0.45, color);
+      grad.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(0, -r * 1.25);
+      ctx.bezierCurveTo(r * 0.9, -r * 0.2, r * 0.7, r * 0.9, 0, r * 0.95);
+      ctx.bezierCurveTo(-r * 0.7, r * 0.9, -r * 0.9, -r * 0.2, 0, -r * 1.25);
+      ctx.closePath();
+      ctx.fill();
+      break;
+    }
+
+    case 'champagne-bubble': {
+      const grad = ctx.createRadialGradient(-r * 0.3, -r * 0.3, 0, 0, 0, r);
+      grad.addColorStop(0, '#ffffff');
+      grad.addColorStop(0.5, color);
+      grad.addColorStop(1, secondaryColor);
+      ctx.fillStyle = grad;
+      ctx.globalAlpha = 0.78;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.92, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+
+    case 'maple-leaf': {
+      const grad = ctx.createLinearGradient(0, -r, 0, r);
+      grad.addColorStop(0, secondaryColor);
+      grad.addColorStop(1, color);
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(0, -r);
+      ctx.lineTo(r * 0.24, -r * 0.32);
+      ctx.lineTo(r * 0.85, -r * 0.48);
+      ctx.lineTo(r * 0.48, r * 0.08);
+      ctx.lineTo(r * 0.92, r * 0.3);
+      ctx.lineTo(r * 0.24, r * 0.52);
+      ctx.lineTo(0, r * 0.95);
+      ctx.lineTo(-r * 0.24, r * 0.52);
+      ctx.lineTo(-r * 0.92, r * 0.3);
+      ctx.lineTo(-r * 0.48, r * 0.08);
+      ctx.lineTo(-r * 0.85, -r * 0.48);
+      ctx.lineTo(-r * 0.24, -r * 0.32);
+      ctx.closePath();
+      ctx.fill();
+      break;
+    }
+
+    case 'rose-petal': {
+      const grad = ctx.createLinearGradient(-r, -r, r, r);
+      grad.addColorStop(0, secondaryColor);
+      grad.addColorStop(1, color);
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(0, r * 0.95);
+      ctx.bezierCurveTo(-r * 0.95, r * 0.35, -r * 0.8, -r * 0.85, 0, -r * 0.92);
+      ctx.bezierCurveTo(r * 0.8, -r * 0.85, r * 0.95, r * 0.35, 0, r * 0.95);
+      ctx.closePath();
+      ctx.fill();
+      break;
+    }
+
+    case 'heart-prism-shard':
+      drawSoftHeartShape(ctx, r * 1.1, color, secondaryColor);
+      break;
+
+    case 'vinyl-note':
+      drawMusicNoteShape(ctx, r, color, 'eighth');
+      break;
+
+    case 'rainbow-bubble': {
+      const grad = ctx.createRadialGradient(-r * 0.35, -r * 0.35, 0, 0, 0, r);
+      grad.addColorStop(0, 'rgba(255,255,255,0.85)');
+      grad.addColorStop(0.55, color);
+      grad.addColorStop(0.85, secondaryColor);
+      grad.addColorStop(1, 'rgba(255,255,255,0.2)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.96, 0, Math.PI * 2);
+      ctx.stroke();
+      break;
+    }
+
+    case 'tiny-plane':
+      drawPaperPlaneShape(ctx, r, color, secondaryColor);
+      break;
+
+    case 'matrix-token':
+      ctx.fillStyle = color;
+      ctx.font = `600 ${Math.round(r)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(glyph ?? '01', 0, 0);
+      break;
+
+    case 'confetti-ribbon':
+      ctx.fillStyle = color;
+      ctx.fillRect(-r * 0.8, -r * 0.32, r * 1.6, r * 0.64);
+      break;
+
+    case 'four-star':
+      ctx.fillStyle = color;
+      drawFourPointStar(ctx, r);
+      ctx.fill();
+      break;
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* 统一离屏 Sprite Atlas（同时承载 Layer A 常驻精灵 + Layer B 剧场精灵 + 礼花）  */
+/* -------------------------------------------------------------------------- */
+
+const ATLAS_CELL_LOGICAL_SIZE = 64;
+const ATLAS_COLS = 16;
+const ATLAS_ROWS = 12;
+const ATLAS_MAX_CELLS = ATLAS_COLS * ATLAS_ROWS;
+const ATLAS_CANONICAL_SIZE = 12;
+
+export interface SpriteAtlasCell {
+  readonly sx: number;
+  readonly sy: number;
+  readonly sw: number;
+  readonly sh: number;
+  readonly logicalSize: number;
+  readonly canonicalSize: number;
+}
+
+export interface SpriteAtlasSurface {
+  width: number;
+  height: number;
+  getContext: (
+    contextId: '2d',
+  ) => CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
+}
+
+export type SpriteAtlasSurfaceFactory = (
   width: number,
   height: number,
-): void {
-  const segments = 24;
-  for (const ribbon of ribbons) {
-    const baseY = height * ribbon.yRatio;
-    const grad = ctx.createLinearGradient(
-      0,
-      baseY - ribbon.thickness,
-      width,
-      baseY + ribbon.thickness,
-    );
-    grad.addColorStop(0, ribbon.stops[0]);
-    grad.addColorStop(0.5, ribbon.stops[1]);
-    grad.addColorStop(1, ribbon.stops[2]);
+) => SpriteAtlasSurface | null;
 
-    ctx.save();
-    ctx.globalAlpha = ribbon.alpha;
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-
-    for (let i = 0; i <= segments; i++) {
-      const x = (width * i) / segments;
-      const wave =
-        Math.sin(x * ribbon.wavelength + ribbon.phase) * ribbon.amplitude +
-        Math.cos(x * ribbon.wavelength * 0.55 - ribbon.phase * 0.7) * (ribbon.amplitude * 0.45);
-      const y = baseY + wave - ribbon.thickness * 0.5;
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
+function defaultSpriteSurfaceFactory(width: number, height: number): SpriteAtlasSurface | null {
+  if (typeof OffscreenCanvas !== 'undefined') {
+    try {
+      const offscreen = new OffscreenCanvas(width, height);
+      if (offscreen.getContext('2d')) {
+        return offscreen as unknown as SpriteAtlasSurface;
+      }
+    } catch {
+      // 回退至标准 HTMLCanvasElement
     }
-
-    for (let i = segments; i >= 0; i--) {
-      const x = (width * i) / segments;
-      const wave =
-        Math.sin(x * ribbon.wavelength + ribbon.phase) * ribbon.amplitude +
-        Math.cos(x * ribbon.wavelength * 0.55 - ribbon.phase * 0.7) * (ribbon.amplitude * 0.45);
-      const y = baseY + wave + ribbon.thickness * 0.5;
-      ctx.lineTo(x, y);
-    }
-
-    ctx.closePath();
-    ctx.fill();
-    ctx.restore();
   }
+  if (typeof document !== 'undefined') {
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      if (canvas.getContext('2d')) {
+        return canvas;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
 
-function drawMeteors(ctx: CanvasRenderingContext2D, meteors: readonly AuroraMeteor[]): void {
-  for (const m of meteors) {
-    const speed = Math.hypot(m.vx, m.vy) || 1;
-    const nx = m.vx / speed;
-    const ny = m.vy / speed;
-    const tailX = m.x - nx * m.length;
-    const tailY = m.y - ny * m.length;
-    const progress = m.age / m.maxAge;
-    const alpha = Math.sin(clamp(progress, 0, 1) * Math.PI) * 0.82;
-
-    const grad = ctx.createLinearGradient(m.x, m.y, tailX, tailY);
-    grad.addColorStop(0, m.color);
-    grad.addColorStop(1, 'rgba(255,255,255,0)');
-
-    ctx.save();
-    ctx.globalAlpha = alpha;
-    ctx.strokeStyle = grad;
-    ctx.lineWidth = 1.8;
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.moveTo(m.x, m.y);
-    ctx.lineTo(tailX, tailY);
-    ctx.stroke();
-
-    ctx.fillStyle = m.color;
-    ctx.beginPath();
-    ctx.arc(m.x, m.y, 1.9, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  }
+function particleSpriteKey(p: AmbientParticle): string {
+  return `${p.kind}|${p.color}|${p.secondaryColor}|${p.glyph ?? ''}|${p.noteStyle ?? ''}`;
 }
 
-function drawAmbientParticle(
+function theaterSpriteKey(
+  kind: TheaterSpriteKind,
+  color: string,
+  secondaryColor: string,
+  glyph?: string,
+): string {
+  return `theater|${kind}|${color}|${secondaryColor}|${glyph ?? ''}`;
+}
+
+function burstSpriteKey(shape: BurstParticleShape, color: string): string {
+  return `burst|${shape}|${color}`;
+}
+
+function drawParticleToAtlasCell(
   ctx: CanvasRenderingContext2D,
   p: AmbientParticle,
-  vuBoost: number,
+  canonicalSize: number,
 ): void {
-  ctx.save();
-  ctx.translate(p.x, p.y);
-  ctx.rotate(p.rotation);
-  ctx.globalAlpha = p.alpha;
-
   switch (p.kind) {
     case 'snow-bokeh':
     case 'snow-fluff':
@@ -1813,11 +1132,10 @@ function drawAmbientParticle(
     case 'lantern-glow':
     case 'firefly-orb':
     case 'ember-spark': {
-      const radius = p.kind === 'firefly-orb' ? p.size * (1 + vuBoost * 0.45) : p.size;
       const halo =
         p.kind === 'snow-bokeh' || p.kind === 'lantern-glow' || p.kind === 'firefly-orb'
-          ? radius * 2.2
-          : radius * 1.45;
+          ? canonicalSize * 2.2
+          : canonicalSize * 1.45;
       const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, halo);
       grad.addColorStop(0, p.color);
       grad.addColorStop(0.5, p.secondaryColor);
@@ -1828,157 +1146,630 @@ function drawAmbientParticle(
       ctx.fill();
       break;
     }
-
     case 'sky-lantern':
-      drawSkyLantern(ctx, p);
+      drawSkyLanternShape(ctx, canonicalSize, p.color, p.secondaryColor);
       break;
-
     case 'snow-crystal':
-      drawSnowCrystal(ctx, p);
+      drawSnowCrystal(ctx, canonicalSize, p.color, p.secondaryColor);
       break;
-
     case 'sakura-petal':
-      drawSakuraPetal(ctx, p);
+      drawSakuraPetalShape(ctx, canonicalSize, p.color, p.secondaryColor);
       break;
-
     case 'aurora-star':
     case 'festive-star':
     case 'galaxy-spark':
       ctx.fillStyle = p.color;
-      drawFourPointStar(ctx, p.size);
+      drawFourPointStar(ctx, canonicalSize);
       ctx.fill();
       break;
-
     case 'music-note':
-      drawMusicNote(ctx, p);
+      drawMusicNoteShape(ctx, canonicalSize, p.color, p.noteStyle);
       break;
-
     case 'gold-confetti':
     case 'champagne-ribbon':
     case 'crimson-gold-ribbon': {
-      const scaleY = 0.25 + 0.75 * Math.abs(Math.cos(p.flipPhase));
-      ctx.scale(1, scaleY);
       ctx.fillStyle = p.color;
       const isRibbon = p.kind === 'champagne-ribbon' || p.kind === 'crimson-gold-ribbon';
-      const w = isRibbon ? p.size * 1.55 : p.size;
-      const h = isRibbon ? p.size * 0.46 : p.size * 0.62;
+      const w = isRibbon ? canonicalSize * 1.55 : canonicalSize;
+      const h = isRibbon ? canonicalSize * 0.46 : canonicalSize * 0.62;
       ctx.fillRect(-w * 0.5, -h * 0.5, w, h);
       break;
     }
-
     case 'soft-heart':
-      drawSoftHeart(ctx, p);
+      drawSoftHeartShape(ctx, canonicalSize, p.color, p.secondaryColor);
       break;
-
     case 'playful-bubble':
       ctx.strokeStyle = p.color;
-      ctx.lineWidth = 1.25;
+      ctx.lineWidth = 1.4;
       ctx.beginPath();
-      ctx.arc(0, 0, p.size, 0, Math.PI * 2);
+      ctx.arc(0, 0, canonicalSize, 0, Math.PI * 2);
       ctx.stroke();
       ctx.fillStyle = p.secondaryColor;
-      ctx.globalAlpha = p.alpha * 0.55;
+      ctx.globalAlpha = 0.55;
       ctx.beginPath();
-      ctx.arc(-p.size * 0.32, -p.size * 0.32, p.size * 0.22, 0, Math.PI * 2);
+      ctx.arc(-canonicalSize * 0.32, -canonicalSize * 0.32, canonicalSize * 0.22, 0, Math.PI * 2);
       ctx.fill();
       break;
-
     case 'paper-plane':
-      drawPaperPlane(ctx, p);
+      drawPaperPlaneShape(ctx, canonicalSize, p.color, p.secondaryColor);
       break;
-
     case 'fresh-leaf':
-      drawLeaf(ctx, p, false);
+      drawLeafShape(ctx, canonicalSize, p.color, p.secondaryColor, false);
       break;
-
     case 'bamboo-leaf':
-      drawLeaf(ctx, p, true);
+      drawLeafShape(ctx, canonicalSize, p.color, p.secondaryColor, true);
       break;
-
     case 'osmanthus-petal':
-      drawOsmanthusPetal(ctx, p);
+      drawOsmanthusShape(ctx, canonicalSize, p.color, p.secondaryColor);
       break;
-
     case 'matrix-glyph':
       ctx.fillStyle = p.color;
-      ctx.font = `600 ${Math.round(p.size)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+      ctx.font = `600 ${Math.round(canonicalSize)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(p.glyph ?? '01', 0, 0);
       break;
   }
+}
 
+function drawBurstToAtlasCell(
+  ctx: CanvasRenderingContext2D,
+  shape: BurstParticleShape,
+  color: string,
+  canonicalSize: number,
+): void {
+  switch (shape) {
+    case 'star':
+      ctx.fillStyle = color;
+      drawFourPointStar(ctx, canonicalSize);
+      ctx.fill();
+      break;
+    case 'confetti':
+      ctx.fillStyle = color;
+      ctx.fillRect(
+        -canonicalSize * 0.65,
+        -canonicalSize * 0.34,
+        canonicalSize * 1.3,
+        canonicalSize * 0.68,
+      );
+      break;
+    case 'spark':
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(0, 0, canonicalSize * 0.45, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    case 'ring':
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2.0;
+      ctx.beginPath();
+      ctx.arc(0, 0, canonicalSize * 0.62, 0, Math.PI * 2);
+      ctx.stroke();
+      break;
+  }
+}
+
+/**
+ * 双层共享离屏纹理图集管理器：
+ * 一次性预烘焙 Layer A 粒子、Layer B 15 节日专属精灵（满月/光束/灯串/花瓣/蝙蝠/数字雨）与礼花，
+ * 渲染主循环 100% 走 `ctx.drawImage`，零逐帧渐变分配与零文字光栅化 GC。
+ */
+export class AmbientSpriteAtlas implements TheaterSpriteBlitter {
+  readonly dpr: number;
+  readonly surface: SpriteAtlasSurface;
+  readonly signature: string;
+  private readonly ctx: CanvasRenderingContext2D;
+  private readonly cells = new Map<string, SpriteAtlasCell>();
+  private readonly ribbonGradients = new Map<string, CanvasGradient>();
+  private ribbonGradientOwnerCtx: CanvasRenderingContext2D | null = null;
+  private nextSlot = 0;
+
+  constructor(
+    dpr: number,
+    signature: string,
+    surface: SpriteAtlasSurface,
+    ctx: CanvasRenderingContext2D,
+  ) {
+    this.dpr = dpr;
+    this.signature = signature;
+    this.surface = surface;
+    this.ctx = ctx;
+  }
+
+  get bakedCount(): number {
+    return this.cells.size;
+  }
+
+  private allocateCell(
+    key: string,
+    drawFn: (ctx: CanvasRenderingContext2D) => void,
+  ): SpriteAtlasCell | null {
+    const existing = this.cells.get(key);
+    if (existing) return existing;
+    if (this.nextSlot >= ATLAS_MAX_CELLS) return null;
+
+    const slot = this.nextSlot;
+    this.nextSlot += 1;
+    const col = slot % ATLAS_COLS;
+    const row = Math.floor(slot / ATLAS_COLS);
+    const cellPx = Math.round(ATLAS_CELL_LOGICAL_SIZE * this.dpr);
+    const sx = col * cellPx;
+    const sy = row * cellPx;
+
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, sx, sy);
+    ctx.clearRect(0, 0, ATLAS_CELL_LOGICAL_SIZE, ATLAS_CELL_LOGICAL_SIZE);
+    ctx.translate(ATLAS_CELL_LOGICAL_SIZE * 0.5, ATLAS_CELL_LOGICAL_SIZE * 0.5);
+    drawFn(ctx);
+    ctx.restore();
+
+    const cell: SpriteAtlasCell = {
+      sx,
+      sy,
+      sw: cellPx,
+      sh: cellPx,
+      logicalSize: ATLAS_CELL_LOGICAL_SIZE,
+      canonicalSize: ATLAS_CANONICAL_SIZE,
+    };
+    this.cells.set(key, cell);
+    return cell;
+  }
+
+  getParticleSprite(p: AmbientParticle): SpriteAtlasCell | null {
+    return this.allocateCell(particleSpriteKey(p), (ctx) =>
+      drawParticleToAtlasCell(ctx, p, ATLAS_CANONICAL_SIZE),
+    );
+  }
+
+  getTheaterSprite(
+    kind: TheaterSpriteKind,
+    color: string,
+    secondaryColor: string,
+    glyph?: string,
+  ): SpriteAtlasCell | null {
+    return this.allocateCell(theaterSpriteKey(kind, color, secondaryColor, glyph), (ctx) =>
+      drawTheaterSpriteToAtlasCell(ctx, kind, color, secondaryColor, ATLAS_CANONICAL_SIZE, glyph),
+    );
+  }
+
+  blitTheaterSprite(
+    ctx: CanvasRenderingContext2D,
+    kind: TheaterSpriteKind,
+    x: number,
+    y: number,
+    size: number,
+    alpha: number,
+    color: string,
+    secondaryColor: string,
+    options?: { rotation?: number; scaleY?: number; glyph?: string },
+  ): boolean {
+    if (typeof ctx.drawImage !== 'function') return false;
+    const cell = this.getTheaterSprite(kind, color, secondaryColor, options?.glyph);
+    if (!cell) return false;
+    const drawExtent = cell.logicalSize * (size / cell.canonicalSize);
+    const half = drawExtent * 0.5;
+    ctx.save();
+    ctx.translate(x, y);
+    if (options?.rotation) ctx.rotate(options.rotation);
+    if (options?.scaleY !== undefined) ctx.scale(1, options.scaleY);
+    ctx.globalAlpha = clampNumber(alpha, 0, 1);
+    ctx.drawImage(
+      this.surface as CanvasImageSource,
+      cell.sx,
+      cell.sy,
+      cell.sw,
+      cell.sh,
+      -half,
+      -half,
+      drawExtent,
+      drawExtent,
+    );
+    ctx.restore();
+    return true;
+  }
+
+  getBurstSprite(shape: BurstParticleShape, color: string): SpriteAtlasCell | null {
+    return this.allocateCell(burstSpriteKey(shape, color), (ctx) =>
+      drawBurstToAtlasCell(ctx, shape, color, ATLAS_CANONICAL_SIZE),
+    );
+  }
+
+  getMeteorSprite(color: string): SpriteAtlasCell | null {
+    return this.allocateCell(`meteor|${color}`, (ctx) => {
+      const halfSpan = ATLAS_CELL_LOGICAL_SIZE * 0.44;
+      const headX = halfSpan - 3;
+      const tailX = -halfSpan;
+      const grad = ctx.createLinearGradient(headX, 0, tailX, 0);
+      grad.addColorStop(0, color);
+      grad.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.strokeStyle = grad;
+      ctx.lineWidth = 2.0;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(headX, 0);
+      ctx.lineTo(tailX, 0);
+      ctx.stroke();
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(headX, 0, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    });
+  }
+
+  prebakeForState(state: AmbientEngineState): void {
+    for (const p of state.particles) {
+      this.getParticleSprite(p);
+    }
+    if (state.config.effect === 'starlight-aurora') {
+      const meteorColor = state.config.scheme === 'light' ? '#0284c7' : '#e0f2fe';
+      this.getMeteorSprite(meteorColor);
+    }
+    for (const bp of state.burstParticles) {
+      this.getBurstSprite(bp.shape, bp.color);
+    }
+    if (state.theater.showId) {
+      const plugin = easterEggShowRegistry.get(state.theater.showId);
+      if (plugin) {
+        for (const seed of plugin.getAtlasSeedSprites(state.config.scheme)) {
+          this.getTheaterSprite(seed.kind, seed.color, seed.secondaryColor, seed.glyph);
+        }
+      }
+      for (const tp of state.theater.particles) {
+        this.getTheaterSprite(tp.kind, tp.color, tp.secondaryColor, tp.glyph);
+      }
+    }
+  }
+
+  getOrCreateRibbonGradient(
+    ctx: CanvasRenderingContext2D,
+    ribbonIndex: number,
+    ribbon: AuroraRibbon,
+    width: number,
+    baseY: number,
+  ): CanvasGradient {
+    if (this.ribbonGradientOwnerCtx !== ctx) {
+      this.ribbonGradients.clear();
+      this.ribbonGradientOwnerCtx = ctx;
+    }
+    const key = `${ribbonIndex}|${Math.round(width)}|${Math.round(baseY)}|${ribbon.thickness}|${ribbon.stops.join(',')}`;
+    const cached = this.ribbonGradients.get(key);
+    if (cached) return cached;
+    const grad = ctx.createLinearGradient(
+      0,
+      baseY - ribbon.thickness,
+      width,
+      baseY + ribbon.thickness,
+    );
+    grad.addColorStop(0, ribbon.stops[0]);
+    grad.addColorStop(0.5, ribbon.stops[1]);
+    grad.addColorStop(1, ribbon.stops[2]);
+    if (this.ribbonGradients.size >= 16) {
+      this.ribbonGradients.clear();
+    }
+    this.ribbonGradients.set(key, grad);
+    return grad;
+  }
+}
+
+export function buildAmbientAtlasSignature(
+  config: AmbientEngineConfig,
+  dpr: number,
+  showId: ShowId | null = null,
+): string {
+  return `${config.effect}|${config.scheme}|${config.festival ?? 'none'}|${showId ?? 'none'}|${dpr.toFixed(2)}`;
+}
+
+export function createAmbientSpriteAtlas(
+  state: AmbientEngineState,
+  dpr = 1,
+  surfaceFactory: SpriteAtlasSurfaceFactory = defaultSpriteSurfaceFactory,
+): AmbientSpriteAtlas | null {
+  const safeDpr = clampNumber(dpr, 1, 2);
+  const cellPx = Math.round(ATLAS_CELL_LOGICAL_SIZE * safeDpr);
+  const surface = surfaceFactory(ATLAS_COLS * cellPx, ATLAS_ROWS * cellPx);
+  if (!surface) return null;
+  const ctx = surface.getContext('2d') as CanvasRenderingContext2D | null;
+  if (!ctx) return null;
+
+  const atlas = new AmbientSpriteAtlas(
+    safeDpr,
+    buildAmbientAtlasSignature(state.config, safeDpr, state.theater.showId),
+    surface,
+    ctx,
+  );
+  atlas.prebakeForState(state);
+  return atlas;
+}
+
+const stateAtlasCache = new WeakMap<AmbientEngineState, AmbientSpriteAtlas | null>();
+
+function resolveAtlasForFrame(
+  ctx: CanvasRenderingContext2D,
+  state: AmbientEngineState,
+  dpr: number,
+  providedAtlas?: AmbientSpriteAtlas | null,
+): AmbientSpriteAtlas | null {
+  if (typeof ctx.drawImage !== 'function') {
+    return null;
+  }
+  const expectedSig = buildAmbientAtlasSignature(
+    state.config,
+    clampNumber(dpr, 1, 2),
+    state.theater.showId,
+  );
+  if (providedAtlas && providedAtlas.signature === expectedSig) {
+    return providedAtlas;
+  }
+  const cached = stateAtlasCache.get(state);
+  if (cached && cached.signature === expectedSig) {
+    return cached;
+  }
+  const created = createAmbientSpriteAtlas(state, dpr);
+  stateAtlasCache.set(state, created);
+  return created;
+}
+
+function drawAuroraRibbons(
+  ctx: CanvasRenderingContext2D,
+  ribbons: readonly AuroraRibbon[],
+  width: number,
+  height: number,
+  atlas?: AmbientSpriteAtlas | null,
+): void {
+  const segments = 24;
+  for (let rIdx = 0; rIdx < ribbons.length; rIdx++) {
+    const ribbon = ribbons[rIdx];
+    const baseY = height * ribbon.yRatio;
+    const grad = atlas
+      ? atlas.getOrCreateRibbonGradient(ctx, rIdx, ribbon, width, baseY)
+      : (() => {
+          const g = ctx.createLinearGradient(
+            0,
+            baseY - ribbon.thickness,
+            width,
+            baseY + ribbon.thickness,
+          );
+          g.addColorStop(0, ribbon.stops[0]);
+          g.addColorStop(0.5, ribbon.stops[1]);
+          g.addColorStop(1, ribbon.stops[2]);
+          return g;
+        })();
+
+    ctx.save();
+    ctx.globalAlpha = ribbon.alpha;
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    for (let i = 0; i <= segments; i++) {
+      const x = (width * i) / segments;
+      const wave =
+        Math.sin(x * ribbon.wavelength + ribbon.phase) * ribbon.amplitude +
+        Math.cos(x * ribbon.wavelength * 0.55 - ribbon.phase * 0.7) * (ribbon.amplitude * 0.45);
+      const y = baseY + wave - ribbon.thickness * 0.5;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    for (let i = segments; i >= 0; i--) {
+      const x = (width * i) / segments;
+      const wave =
+        Math.sin(x * ribbon.wavelength + ribbon.phase) * ribbon.amplitude +
+        Math.cos(x * ribbon.wavelength * 0.55 - ribbon.phase * 0.7) * (ribbon.amplitude * 0.45);
+      ctx.lineTo(x, baseY + wave + ribbon.thickness * 0.5);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+function drawMeteors(
+  ctx: CanvasRenderingContext2D,
+  meteors: readonly AuroraMeteor[],
+  atlas?: AmbientSpriteAtlas | null,
+): void {
+  const canBlit = Boolean(atlas && typeof ctx.drawImage === 'function');
+  for (const m of meteors) {
+    const speed = Math.hypot(m.vx, m.vy) || 1;
+    const nx = m.vx / speed;
+    const ny = m.vy / speed;
+    const progress = m.age / m.maxAge;
+    const alpha = Math.sin(clampNumber(progress, 0, 1) * Math.PI) * 0.82;
+
+    if (canBlit && atlas) {
+      const cell = atlas.getMeteorSprite(m.color);
+      if (cell) {
+        const angle = Math.atan2(ny, nx);
+        const drawW = m.length + 8;
+        const drawH = 12;
+        ctx.save();
+        ctx.translate(m.x, m.y);
+        ctx.rotate(angle);
+        ctx.globalAlpha = alpha;
+        ctx.drawImage(
+          atlas.surface as CanvasImageSource,
+          cell.sx,
+          cell.sy,
+          cell.sw,
+          cell.sh,
+          -m.length,
+          -drawH * 0.5,
+          drawW,
+          drawH,
+        );
+        ctx.restore();
+        continue;
+      }
+    }
+
+    const tailX = m.x - nx * m.length;
+    const tailY = m.y - ny * m.length;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.strokeStyle = m.color;
+    ctx.lineWidth = 1.8;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(m.x, m.y);
+    ctx.lineTo(tailX, tailY);
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+function particleUsesVerticalFlip(kind: AmbientParticleKind): boolean {
+  return (
+    kind === 'sakura-petal' ||
+    kind === 'fresh-leaf' ||
+    kind === 'bamboo-leaf' ||
+    kind === 'osmanthus-petal' ||
+    kind === 'gold-confetti' ||
+    kind === 'champagne-ribbon' ||
+    kind === 'crimson-gold-ribbon'
+  );
+}
+
+function resolveParticleFlipScale(p: AmbientParticle): number {
+  const absCos = Math.abs(Math.cos(p.flipPhase));
+  switch (p.kind) {
+    case 'sakura-petal':
+      return 0.28 + 0.72 * absCos;
+    case 'fresh-leaf':
+    case 'bamboo-leaf':
+      return 0.35 + 0.65 * absCos;
+    case 'osmanthus-petal':
+      return 0.45 + 0.55 * absCos;
+    default:
+      return 0.25 + 0.75 * absCos;
+  }
+}
+
+function drawAmbientParticle(
+  ctx: CanvasRenderingContext2D,
+  p: AmbientParticle,
+  vuBoost: number,
+  atlas?: AmbientSpriteAtlas | null,
+): void {
+  if (atlas) {
+    const cell = atlas.getParticleSprite(p);
+    if (cell) {
+      const effectiveSize = p.kind === 'firefly-orb' ? p.size * (1 + vuBoost * 0.45) : p.size;
+      const drawExtent = cell.logicalSize * (effectiveSize / cell.canonicalSize);
+      const half = drawExtent * 0.5;
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      if (p.rotation !== 0) ctx.rotate(p.rotation);
+      if (particleUsesVerticalFlip(p.kind)) ctx.scale(1, resolveParticleFlipScale(p));
+      ctx.globalAlpha = p.alpha;
+      ctx.drawImage(
+        atlas.surface as CanvasImageSource,
+        cell.sx,
+        cell.sy,
+        cell.sw,
+        cell.sh,
+        -half,
+        -half,
+        drawExtent,
+        drawExtent,
+      );
+      ctx.restore();
+      return;
+    }
+  }
+
+  // 无离屏贴图能力时的轻量几何回退（零逐帧新建渐变与文字）
+  ctx.save();
+  ctx.translate(p.x, p.y);
+  ctx.rotate(p.rotation);
+  ctx.globalAlpha = p.alpha;
+  ctx.fillStyle = p.color;
+  ctx.beginPath();
+  ctx.arc(0, 0, Math.max(1.5, p.size * 0.55), 0, Math.PI * 2);
+  ctx.fill();
   ctx.restore();
 }
 
 function drawBurstParticles(
   ctx: CanvasRenderingContext2D,
   burstParticles: readonly BurstParticle[],
+  atlas?: AmbientSpriteAtlas | null,
 ): void {
   for (const bp of burstParticles) {
+    if (atlas) {
+      const cell = atlas.getBurstSprite(bp.shape, bp.color);
+      if (cell) {
+        const drawExtent = cell.logicalSize * (bp.size / cell.canonicalSize);
+        const half = drawExtent * 0.5;
+        ctx.save();
+        ctx.translate(bp.x, bp.y);
+        ctx.rotate(bp.rotation);
+        if (bp.shape === 'confetti') {
+          ctx.scale(1, 0.25 + 0.75 * Math.abs(Math.cos(bp.flipPhase)));
+        }
+        ctx.globalAlpha = bp.alpha;
+        ctx.drawImage(
+          atlas.surface as CanvasImageSource,
+          cell.sx,
+          cell.sy,
+          cell.sw,
+          cell.sh,
+          -half,
+          -half,
+          drawExtent,
+          drawExtent,
+        );
+        ctx.restore();
+        continue;
+      }
+    }
+
     ctx.save();
     ctx.translate(bp.x, bp.y);
     ctx.rotate(bp.rotation);
     ctx.globalAlpha = bp.alpha;
-
-    switch (bp.shape) {
-      case 'star':
-        ctx.fillStyle = bp.color;
-        drawFourPointStar(ctx, bp.size);
-        ctx.fill();
-        break;
-      case 'confetti': {
-        const flip = 0.25 + 0.75 * Math.abs(Math.cos(bp.flipPhase));
-        ctx.scale(1, flip);
-        ctx.fillStyle = bp.color;
-        ctx.fillRect(-bp.size * 0.65, -bp.size * 0.34, bp.size * 1.3, bp.size * 0.68);
-        break;
-      }
-      case 'spark':
-        ctx.fillStyle = bp.color;
-        ctx.beginPath();
-        ctx.arc(0, 0, bp.size * 0.45, 0, Math.PI * 2);
-        ctx.fill();
-        break;
-      case 'ring':
-        ctx.strokeStyle = bp.color;
-        ctx.lineWidth = 1.4;
-        ctx.beginPath();
-        ctx.arc(0, 0, bp.size * 0.62, 0, Math.PI * 2);
-        ctx.stroke();
-        break;
-    }
-
+    ctx.fillStyle = bp.color;
+    ctx.beginPath();
+    ctx.arc(0, 0, Math.max(1.5, bp.size * 0.48), 0, Math.PI * 2);
+    ctx.fill();
     ctx.restore();
   }
 }
 
-/** 将当前氛围物理帧绘制到 2× Retina Canvas 2D 上下文。 */
+/** 渲染单帧：按序合成 Layer A 常驻背景层 + Layer B 彩蛋剧场层 + 一次性星尘礼花（纯 Atlas 贴图零逐帧渐变）。 */
 export function renderAmbientFrame(
   ctx: CanvasRenderingContext2D,
   state: AmbientEngineState,
   dpr = 1,
+  providedAtlas?: AmbientSpriteAtlas | null,
 ): void {
-  const { width, height, effect } = state.config;
+  const { width, height, effect, scheme } = state.config;
+  const atlas = resolveAtlasForFrame(ctx, state, dpr, providedAtlas);
   ctx.save();
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, width, height);
 
+  // Layer A：常驻氛围背景层
   if (effect !== 'off') {
     if (state.ribbons.length > 0) {
-      drawAuroraRibbons(ctx, state.ribbons, width, height);
+      drawAuroraRibbons(ctx, state.ribbons, width, height, atlas);
     }
     if (state.meteors.length > 0) {
-      drawMeteors(ctx, state.meteors);
+      drawMeteors(ctx, state.meteors, atlas);
     }
-    const vuBoost = effect === 'soundwave-fireflies' ? state.smoothedVu : 0;
+    const plugin = ambientModeRegistry.get(effect);
+    const vuBoost = plugin?.vuReactive ? state.smoothedVu : 0;
     for (const p of state.particles) {
-      drawAmbientParticle(ctx, p, vuBoost);
+      drawAmbientParticle(ctx, p, vuBoost, atlas);
     }
   }
 
+  // Layer B：一次性节日/互动彩蛋剧场层
+  if (defaultEasterEggDirector.isActive(state.theater)) {
+    defaultEasterEggDirector.render(ctx, state.theater, atlas, width, height, scheme);
+  }
+
+  // 一次性星尘礼花爆破
   if (state.burstParticles.length > 0) {
-    drawBurstParticles(ctx, state.burstParticles);
+    drawBurstParticles(ctx, state.burstParticles, atlas);
   }
 
   ctx.restore();

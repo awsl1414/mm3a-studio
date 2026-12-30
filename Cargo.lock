@@ -2538,6 +2538,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "mm3a-ios-tabbar"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-plugin",
+]
+
+[[package]]
 name = "mm3a-macos-glass"
 version = "0.1.0"
 dependencies = [
@@ -2580,6 +2590,7 @@ dependencies = [
  "mm3a-core",
  "mm3a-daemon",
  "mm3a-fot",
+ "mm3a-ios-tabbar",
  "mm3a-macos-glass",
  "mm3a-protocol",
  "mm3a-storage",

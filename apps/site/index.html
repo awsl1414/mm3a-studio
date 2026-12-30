@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>MM3A Studio — 为 MOONDROP MM3A 打造的跨平台声学监听工作台</title>
+    <meta
+      name="description"
+      content="MM3A Studio 是面向水月雨 MOONDROP MM3A (MD-SP-007) 桌面有源监听音箱的开源跨平台控制工作台、社区客户端与自定义固件 v2 安全无线升级平台，覆盖 macOS、Windows、Linux、Android、iOS 与 CLI。"
+    />
+    <meta name="theme-color" content="#f4f5f8" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0b0e14" media="(prefers-color-scheme: dark)" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="MM3A Studio — 跨平台声学监听工作台与固件进化平台" />
+    <meta
+      property="og:description"
+      content="全 5 端原生覆盖、18 段 120fps 参数均衡、五路硬件切源、MOONDROP Hub 社区直连与 BLE FF15 安全无线固件升级。独立开源社区项目。"
+    />
+    <meta property="og:image" content="./media/macos-console-dark.webp" />
+    <meta property="og:url" content="https://github.com/awsl1414/mm3a-studio" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="MM3A Studio — MOONDROP MM3A 跨平台声学监听工作台" />
+    <meta
+      name="twitter:description"
+      content="macOS / Windows / Linux / Android / iOS / CLI 全端覆盖，18 段 PEQ、安全 BLE OTA 与原厂 Flash 寿命保护。"
+    />
+    <meta name="twitter:image" content="./media/macos-console-dark.webp" />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <script>
+      (() => {
+        try {
+          const savedMode = localStorage.getItem('mm3a-site-appearance');
+          const mode =
+            savedMode === 'light' || savedMode === 'dark' || savedMode === 'system'
+              ? savedMode
+              : 'system';
+          const systemDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+          const resolved = mode === 'system' ? (systemDark ? 'dark' : 'light') : mode;
+          const root = document.documentElement;
+          root.dataset.appearance = mode;
+          root.dataset.scheme = resolved;
+
+          const savedLocale = localStorage.getItem('mm3a-site-locale');
+          if (savedLocale === 'en-US' || savedLocale === 'zh-CN') {
+            root.lang = savedLocale;
+          } else if (
+            typeof navigator !== 'undefined' &&
+            navigator.language &&
+            !navigator.language.toLowerCase().startsWith('zh')
+          ) {
+            root.lang = 'en-US';
+          }
+        } catch {
+          // 存储受限时安全回退至媒体查询
+        }
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-/// 应用视觉主题标识（对齐 `docs/VISUAL_DESIGN_AND_EASTER_EGGS.md`）。
+/// 应用视觉主题家族标识（对齐 `docs/VISUAL_DESIGN_AND_EASTER_EGGS.md`，每个家族均含浅色/深色双变体）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
@@ -14,6 +14,45 @@ pub enum StudioTheme {
     #[default]
     SakuraSky,
     VdsfOverdrive,
+}
+
+/// 应用外观极性模式（与主题风格家族完全正交：浅色 / 深色 / 跟随系统，默认 `system`）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(rename_all = "kebab-case")]
+pub enum AppearanceMode {
+    Light,
+    Dark,
+    #[default]
+    System,
+}
+
+impl AppearanceMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Light => "light",
+            Self::Dark => "dark",
+            Self::System => "system",
+        }
+    }
+
+    pub const fn is_system(self) -> bool {
+        matches!(self, Self::System)
+    }
+
+    pub fn resolve_scheme(self, system_scheme: &str) -> &'static str {
+        match self {
+            Self::Light => "light",
+            Self::Dark => "dark",
+            Self::System => {
+                if system_scheme == "dark" {
+                    "dark"
+                } else {
+                    "light"
+                }
+            }
+        }
+    }
 }
 
 /// 全屏氛围视觉特效模式（严格默认关闭，关闭时不启动动画循环）。
@@ -154,22 +193,145 @@ impl CustomThemeTokens {
     }
 }
 
-/// 用户可扩展自定义主题定义（跨双窗口同步并持久化）。
+/// 用户自定义主题双极性色卡变体（同时提供浅色版与深色版，正交响应系统/手动外观切换）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct CustomThemeVariants {
+    pub light: CustomThemeTokens,
+    pub dark: CustomThemeTokens,
+}
+
+impl CustomThemeVariants {
+    pub fn validate(&self) -> Result<(), String> {
+        self.light
+            .validate()
+            .map_err(|err| format!("浅色变体校验失败：{err}"))?;
+        self.dark
+            .validate()
+            .map_err(|err| format!("深色变体校验失败：{err}"))
+    }
+
+    pub fn for_scheme(&self, scheme: ThemeBaseScheme) -> &CustomThemeTokens {
+        match scheme {
+            ThemeBaseScheme::Light => &self.light,
+            ThemeBaseScheme::Dark => &self.dark,
+        }
+    }
+}
+
+fn default_fallback_tokens(scheme: ThemeBaseScheme) -> CustomThemeTokens {
+    match scheme {
+        ThemeBaseScheme::Light => CustomThemeTokens {
+            bg: "#f2f2f7".to_owned(),
+            surface: "#f5f6fa".to_owned(),
+            panel: "#ffffff".to_owned(),
+            elevated: "#e5e7ef".to_owned(),
+            border: "#d5d9e4".to_owned(),
+            ink: "#111318".to_owned(),
+            muted: "#4a5162".to_owned(),
+            accent_cyan: "#0062d1".to_owned(),
+            accent_rose: "#d9305e".to_owned(),
+            accent_amber: "#c83e14".to_owned(),
+        },
+        ThemeBaseScheme::Dark => CustomThemeTokens {
+            bg: "#0e0c14".to_owned(),
+            surface: "#231f30".to_owned(),
+            panel: "#191622".to_owned(),
+            elevated: "#2e293f".to_owned(),
+            border: "#3d3652".to_owned(),
+            ink: "#f7f3fa".to_owned(),
+            muted: "#c4bad4".to_owned(),
+            accent_cyan: "#67d5f7".to_owned(),
+            accent_rose: "#f4729b".to_owned(),
+            accent_amber: "#f59e4b".to_owned(),
+        },
+    }
+}
+
+/// 基于单极性色卡派生互补极性色卡（保留用户主强调色家族，确保基础画布与文字具备安全对比度）。
+pub fn derive_complementary_custom_tokens(
+    source: &CustomThemeTokens,
+    target_scheme: ThemeBaseScheme,
+) -> CustomThemeTokens {
+    let mut base = default_fallback_tokens(target_scheme);
+    if is_valid_hex_color(&source.accent_cyan) {
+        base.accent_cyan = source.accent_cyan.to_ascii_lowercase();
+    }
+    if is_valid_hex_color(&source.accent_rose) {
+        base.accent_rose = source.accent_rose.to_ascii_lowercase();
+    }
+    if is_valid_hex_color(&source.accent_amber) {
+        base.accent_amber = source.accent_amber.to_ascii_lowercase();
+    }
+    base
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum CustomThemeDefinitionWire {
+    Dual {
+        id: String,
+        name: String,
+        variants: Box<CustomThemeVariants>,
+    },
+    SingleDiskMigration {
+        id: String,
+        name: String,
+        #[serde(default, rename = "baseScheme")]
+        base_scheme: ThemeBaseScheme,
+        tokens: Box<CustomThemeTokens>,
+    },
+}
+
+/// 用户可扩展自定义主题定义（双极性 `variants.{light, dark}`，跨双窗口同步并持久化）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct CustomThemeDefinition {
     pub id: String,
     pub name: String,
-    #[serde(default)]
-    pub base_scheme: ThemeBaseScheme,
-    pub tokens: CustomThemeTokens,
+    pub variants: CustomThemeVariants,
+}
+
+impl<'de> Deserialize<'de> for CustomThemeDefinition {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        match CustomThemeDefinitionWire::deserialize(deserializer)? {
+            CustomThemeDefinitionWire::Dual { id, name, variants } => Ok(Self {
+                id,
+                name,
+                variants: *variants,
+            }),
+            CustomThemeDefinitionWire::SingleDiskMigration {
+                id,
+                name,
+                base_scheme,
+                tokens,
+            } => {
+                let tokens = *tokens;
+                let variants = match base_scheme {
+                    ThemeBaseScheme::Light => CustomThemeVariants {
+                        dark: derive_complementary_custom_tokens(&tokens, ThemeBaseScheme::Dark),
+                        light: tokens,
+                    },
+                    ThemeBaseScheme::Dark => CustomThemeVariants {
+                        light: derive_complementary_custom_tokens(&tokens, ThemeBaseScheme::Light),
+                        dark: tokens,
+                    },
+                };
+                Ok(Self { id, name, variants })
+            }
+        }
+    }
 }
 
 const RESERVED_BUILTIN_THEME_IDS: &[&str] = &["starlight-monitor", "sakura-sky", "vdsf-overdrive"];
 
 impl CustomThemeDefinition {
-    /// 校验自定义主题 ID、名称长度（1..=32 字符）及全部颜色令牌合法性。
+    /// 校验自定义主题 ID、名称长度（1..=32 字符）及浅色/深色两套颜色令牌合法性。
     pub fn validate(&self) -> Result<(), String> {
         let id = self.id.trim();
         if id.is_empty()
@@ -188,7 +350,7 @@ impl CustomThemeDefinition {
                 "自定义主题名称长度须在 1..=32 个字符内，实际为 {name_len}"
             ));
         }
-        self.tokens.validate()
+        self.variants.validate()
     }
 }
 
@@ -257,9 +419,9 @@ impl Default for NotificationPreferences {
 pub struct StudioPreferences {
     pub theme: StudioTheme,
     #[serde(default)]
+    pub appearance_mode: AppearanceMode,
+    #[serde(default)]
     pub locale: StudioLocale,
-    #[serde(default = "default_true")]
-    pub follow_system: bool,
     #[serde(default)]
     pub active_theme_id: Option<String>,
     #[serde(default)]
@@ -290,8 +452,8 @@ impl Default for StudioPreferences {
     fn default() -> Self {
         Self {
             theme: StudioTheme::default(),
+            appearance_mode: AppearanceMode::default(),
             locale: StudioLocale::default(),
-            follow_system: true,
             active_theme_id: None,
             custom_themes: Vec::new(),
             pure_monitor_mode: false,
@@ -360,12 +522,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_theme_is_sakura_sky_with_follow_system_enabled() {
+    fn default_theme_is_sakura_sky_with_appearance_mode_system() {
         assert_eq!(StudioTheme::default(), StudioTheme::SakuraSky);
+        assert_eq!(AppearanceMode::default(), AppearanceMode::System);
         let prefs = StudioPreferences::default();
         assert_eq!(prefs.theme, StudioTheme::SakuraSky);
-        assert!(prefs.follow_system);
+        assert_eq!(prefs.appearance_mode, AppearanceMode::System);
         assert_eq!(prefs.active_theme_id, None);
+    }
+
+    #[test]
+    fn appearance_mode_serializes_kebab_case_and_resolves_schemes() {
+        assert_eq!(
+            serde_json::to_string(&AppearanceMode::Light).unwrap(),
+            "\"light\""
+        );
+        assert_eq!(
+            serde_json::to_string(&AppearanceMode::Dark).unwrap(),
+            "\"dark\""
+        );
+        assert_eq!(
+            serde_json::to_string(&AppearanceMode::System).unwrap(),
+            "\"system\""
+        );
+        assert_eq!(AppearanceMode::Light.resolve_scheme("dark"), "light");
+        assert_eq!(AppearanceMode::Dark.resolve_scheme("light"), "dark");
+        assert_eq!(AppearanceMode::System.resolve_scheme("dark"), "dark");
+        assert_eq!(AppearanceMode::System.resolve_scheme("light"), "light");
+        assert_eq!(AppearanceMode::System.resolve_scheme(""), "light");
     }
 
     #[test]
@@ -387,9 +571,10 @@ mod tests {
             StudioLocale::EnUs
         );
 
-        // 旧版偏好 JSON 缺少 locale 字段时，必须向后兼容默认回落至 StudioLocale::ZhCn。
+        // 旧版偏好 JSON 缺少 locale / appearance_mode 字段时，必须向后兼容默认回落至 StudioLocale::ZhCn 与 AppearanceMode::System。
         let legacy_json = r#"{
             "theme": "sakura-sky",
+            "follow_system": false,
             "pure_monitor_mode": true,
             "minimize_to_tray": false,
             "launch_at_login": true,
@@ -397,7 +582,7 @@ mod tests {
         }"#;
         let parsed: StudioPreferences = serde_json::from_str(legacy_json).unwrap();
         assert_eq!(parsed.locale, StudioLocale::ZhCn);
-        assert!(parsed.follow_system);
+        assert_eq!(parsed.appearance_mode, AppearanceMode::System);
         assert_eq!(parsed.theme, StudioTheme::SakuraSky);
         assert!(parsed.pure_monitor_mode);
         assert_eq!(parsed.active_theme_id, None);
@@ -447,6 +632,28 @@ mod tests {
         }
     }
 
+    fn sample_light_tokens() -> CustomThemeTokens {
+        CustomThemeTokens {
+            bg: "#f1f4f9".to_owned(),
+            surface: "#eef2f7".to_owned(),
+            panel: "#ffffff".to_owned(),
+            elevated: "#e2e8f2".to_owned(),
+            border: "#cfd8e6".to_owned(),
+            ink: "#0f172a".to_owned(),
+            muted: "#475569".to_owned(),
+            accent_cyan: "#155eef".to_owned(),
+            accent_rose: "#0284c7".to_owned(),
+            accent_amber: "#d97706".to_owned(),
+        }
+    }
+
+    fn sample_variants() -> CustomThemeVariants {
+        CustomThemeVariants {
+            light: sample_light_tokens(),
+            dark: sample_tokens(),
+        }
+    }
+
     #[test]
     fn hex_color_and_custom_theme_validation_rejects_css_injection() {
         assert!(is_valid_hex_color("#00ffAA"));
@@ -459,8 +666,7 @@ mod tests {
         let valid = CustomThemeDefinition {
             id: "custom-midnight-blue".to_owned(),
             name: "午夜蓝".to_owned(),
-            base_scheme: ThemeBaseScheme::Dark,
-            tokens: sample_tokens(),
+            variants: sample_variants(),
         };
         assert!(valid.validate().is_ok());
 
@@ -476,30 +682,58 @@ mod tests {
         too_long_name.name = "a".repeat(33);
         assert!(too_long_name.validate().is_err());
 
-        let mut bad_token = valid;
-        bad_token.tokens.accent_cyan = "url(javascript:alert(1))".to_owned();
+        let mut bad_token = valid.clone();
+        bad_token.variants.dark.accent_cyan = "url(javascript:alert(1))".to_owned();
         assert!(bad_token.validate().is_err());
+
+        let mut bad_light_token = valid;
+        bad_light_token.variants.light.bg = "javascript:alert(1)".to_owned();
+        assert!(bad_light_token.validate().is_err());
     }
 
     #[test]
-    fn custom_themes_and_popover_prefs_roundtrip_serde() {
+    fn custom_themes_and_popover_prefs_roundtrip_serde_and_migrate_single_variant() {
         let prefs = StudioPreferences {
+            appearance_mode: AppearanceMode::Dark,
             active_theme_id: Some("custom-nord".to_owned()),
             custom_themes: vec![CustomThemeDefinition {
                 id: "custom-nord".to_owned(),
                 name: "Nord Studio".to_owned(),
-                base_scheme: ThemeBaseScheme::Dark,
-                tokens: sample_tokens(),
+                variants: sample_variants(),
             }],
             popover_pinned: false,
             popover_auto_hide_on_blur: true,
             ..StudioPreferences::default()
         };
         let encoded = serde_json::to_string(&prefs).unwrap();
+        assert!(encoded.contains("\"appearance_mode\":\"dark\""));
         assert!(encoded.contains("\"accentCyan\":\"#38bdf8\""));
-        assert!(encoded.contains("\"baseScheme\":\"dark\""));
+        assert!(encoded.contains("\"variants\":{\"light\":"));
         let decoded: StudioPreferences = serde_json::from_str(&encoded).unwrap();
         assert_eq!(decoded, prefs);
+
+        // 旧版单极性自定义主题磁盘数据可平滑迁移为双极性 variants.{light, dark}
+        let legacy_single = r##"{
+            "id": "custom-old",
+            "name": "旧版暗色",
+            "baseScheme": "dark",
+            "tokens": {
+                "bg": "#0b0e17",
+                "surface": "#121726",
+                "panel": "#181f33",
+                "elevated": "#222b45",
+                "border": "#2c3756",
+                "ink": "#eef2ff",
+                "muted": "#98a6c7",
+                "accentCyan": "#38bdf8",
+                "accentRose": "#f472b6",
+                "accentAmber": "#f59e0b"
+            }
+        }"##;
+        let migrated: CustomThemeDefinition = serde_json::from_str(legacy_single).unwrap();
+        assert!(migrated.validate().is_ok());
+        assert_eq!(migrated.variants.dark.bg, "#0b0e17");
+        assert_eq!(migrated.variants.light.accent_cyan, "#38bdf8");
     }
 
     #[test]

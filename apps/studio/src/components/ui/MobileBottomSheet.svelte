@@ -1,8 +1,17 @@
 <script lang="ts">
 import { X } from '@lucide/svelte';
 import { Dialog } from 'bits-ui';
-import type { Snippet } from 'svelte';
-import { i18nStore } from '../../lib/stores';
+import { onMount, type Snippet } from 'svelte';
+import {
+  applyRubberBand,
+  createDualClockScheduler,
+  isSpringSettled,
+  MAX_NON_DRAG_ANIMATION_MS,
+  type SpringConfig,
+  stepSpring1D,
+} from '../../lib/spring-physics';
+import { i18nStore, motionStore } from '../../lib/stores';
+import { nativeIosTabBarStore } from '../../lib/stores/native-ios-tabbar.svelte';
 
 type SheetTone = 'default' | 'danger';
 type SheetMaxWidth = 'sm' | 'md' | 'lg';
@@ -24,8 +33,12 @@ interface Props {
 }
 
 const DISMISS_DISTANCE_PX = 88;
-const DISMISS_FAST_DISTANCE_PX = 40;
-const DISMISS_VELOCITY_PX_PER_MS = 0.45;
+const DISMISS_FAST_DISTANCE_PX = 32;
+const DISMISS_VELOCITY_PX_PER_SEC = 520;
+const REBOUND_SPRING: Readonly<SpringConfig> = {
+  stiffness: 340,
+  damping: 28,
+};
 
 let {
   open,
@@ -44,8 +57,8 @@ let {
 }: Props = $props();
 
 const TONE_CLASSES: Record<SheetTone, string> = {
-  default: 'border-studio-border/80 ring-1 ring-accent-cyan/15',
-  danger: 'border-accent-rose/60 ring-1 ring-accent-rose/40',
+  default: 'border-[var(--studio-card-border)]',
+  danger: 'border-accent-rose/55',
 };
 
 const TABLET_MAX_WIDTH_CLASSES: Record<SheetMaxWidth, string> = {
@@ -56,31 +69,92 @@ const TABLET_MAX_WIDTH_CLASSES: Record<SheetMaxWidth, string> = {
 
 let dragOffsetY = $state(0);
 let isDragging = $state(false);
+let isRebounding = $state(false);
+let isInstantMotion = $derived(motionStore.effectiveSpec.indicatorStrategy === 'instant');
 
 let activePointerId: number | null = null;
 let dragStartY = 0;
-let dragStartTs = 0;
+let dragStartOffsetY = 0;
+let lastPointerY = 0;
+let lastPointerTs = 0;
+let pointerVelocityY = 0;
+let hasVelocitySample = false;
+let springY = { value: 0, velocity: 0 };
+
+let overlayOpacity = $derived(dragOffsetY > 0 ? Math.max(0.18, 1 - dragOffsetY / 360) : 1);
 
 let resolvedCloseLabel = $derived(
   closeAriaLabel ?? i18nStore.m.common.actions.closeDialogAriaLabel,
 );
 
 let resolvedDragLabel = $derived(
-  dragHandleAriaLabel ??
-    (i18nStore.locale === 'en-US' ? 'Swipe down to close panel' : '向下轻扫关闭面板'),
+  dragHandleAriaLabel ?? i18nStore.m.common.mobile.swipeDownCloseAriaLabel,
 );
 
+const reboundScheduler = createDualClockScheduler({
+  onStep(dt, _source, elapsedMs) {
+    if (elapsedMs >= MAX_NON_DRAG_ANIMATION_MS) {
+      springY = { value: 0, velocity: 0 };
+      dragOffsetY = 0;
+      isRebounding = false;
+      return false;
+    }
+
+    springY = stepSpring1D(springY, 0, dt, REBOUND_SPRING);
+    dragOffsetY = Math.round(springY.value * 100) / 100;
+
+    if (isSpringSettled(springY.value, 0, springY.velocity)) {
+      springY = { value: 0, velocity: 0 };
+      dragOffsetY = 0;
+      isRebounding = false;
+      return false;
+    }
+    return true;
+  },
+});
+
+function stopRebound(): void {
+  reboundScheduler.stop();
+  isRebounding = false;
+}
+
+function resetDragState(): void {
+  stopRebound();
+  activePointerId = null;
+  isDragging = false;
+  dragOffsetY = 0;
+  dragStartOffsetY = 0;
+  pointerVelocityY = 0;
+  hasVelocitySample = false;
+  springY = { value: 0, velocity: 0 };
+}
+
 $effect(() => {
-  if (!open) {
+  if (!open || closeDisabled) {
     resetDragState();
   }
 });
 
-function resetDragState(): void {
-  activePointerId = null;
-  isDragging = false;
-  dragOffsetY = 0;
-}
+// 弹窗/底部 Sheet 展开期间通过引用计数自动收起原生 iOS 底栏，避免液态药丸浮于面板之上
+$effect(() => {
+  if (!open) return;
+  nativeIosTabBarStore.pushModalSuppression();
+  return () => {
+    nativeIosTabBarStore.popModalSuppression();
+  };
+});
+
+$effect(() => {
+  if (isInstantMotion && isRebounding) {
+    resetDragState();
+  }
+});
+
+onMount(() => {
+  return () => {
+    stopRebound();
+  };
+});
 
 function handleOpenChange(nextOpen: boolean): void {
   if (closeDisabled && !nextOpen) return;
@@ -92,11 +166,27 @@ function handleOpenChange(nextOpen: boolean): void {
 
 function handleDragPointerDown(event: PointerEvent): void {
   if (closeDisabled || event.button !== 0) return;
+  const eventTarget = event.target;
+  if (
+    eventTarget instanceof Element &&
+    eventTarget.closest('button, a, input, select, textarea, [data-no-sheet-drag]')
+  ) {
+    return;
+  }
+
+  // 允许在弹簧回弹中途无缝接管手势，零跳变续拉
+  if (isRebounding) {
+    stopRebound();
+  }
+
   activePointerId = event.pointerId;
   dragStartY = event.clientY;
-  dragStartTs = performance.now();
+  dragStartOffsetY = dragOffsetY;
+  lastPointerY = event.clientY;
+  lastPointerTs = performance.now();
+  pointerVelocityY = 0;
+  hasVelocitySample = false;
   isDragging = true;
-  dragOffsetY = 0;
 
   const target = event.currentTarget;
   if (target instanceof HTMLElement) {
@@ -114,8 +204,20 @@ function handleDragPointerMove(event: PointerEvent): void {
     resetDragState();
     return;
   }
-  const dy = event.clientY - dragStartY;
-  dragOffsetY = dy > 0 ? Math.round(dy) : 0;
+
+  const now = performance.now();
+  const dtSec = Math.max((now - lastPointerTs) / 1000, 1 / 240);
+  const instantVy = (event.clientY - lastPointerY) / dtSec;
+  pointerVelocityY = hasVelocitySample ? pointerVelocityY * 0.55 + instantVy * 0.45 : instantVy;
+  hasVelocitySample = true;
+  lastPointerY = event.clientY;
+  lastPointerTs = now;
+
+  const rawDy = dragStartOffsetY + (event.clientY - dragStartY);
+  dragOffsetY =
+    rawDy < 0
+      ? Math.round(applyRubberBand(rawDy, 0.14, 48) * 100) / 100
+      : Math.round(rawDy * 100) / 100;
 }
 
 function finishDragGesture(event: PointerEvent, cancelled: boolean): void {
@@ -132,93 +234,118 @@ function finishDragGesture(event: PointerEvent, cancelled: boolean): void {
   }
 
   const finalDistance = dragOffsetY;
-  const elapsedMs = Math.max(1, performance.now() - dragStartTs);
-  const velocity = finalDistance / elapsedMs;
+  const finalVelocity = pointerVelocityY;
   const shouldDismiss =
     !cancelled &&
     !closeDisabled &&
     (finalDistance >= DISMISS_DISTANCE_PX ||
-      (finalDistance >= DISMISS_FAST_DISTANCE_PX && velocity >= DISMISS_VELOCITY_PX_PER_MS));
+      (finalDistance >= DISMISS_FAST_DISTANCE_PX && finalVelocity >= DISMISS_VELOCITY_PX_PER_SEC));
 
-  resetDragState();
+  isDragging = false;
+  activePointerId = null;
+  hasVelocitySample = false;
+
   if (shouldDismiss) {
+    resetDragState();
     onOpenChange(false);
+    return;
   }
+
+  if (isInstantMotion || (Math.abs(finalDistance) < 0.05 && Math.abs(finalVelocity) < 0.5)) {
+    resetDragState();
+    return;
+  }
+
+  springY = {
+    value: finalDistance,
+    velocity: Math.max(-2400, Math.min(2400, finalVelocity)),
+  };
+  isRebounding = true;
+  reboundScheduler.start();
 }
 </script>
 
 <Dialog.Root {open} onOpenChange={handleOpenChange}>
   <Dialog.Portal>
     <Dialog.Overlay
-      class="mobile-sheet-overlay fixed inset-0 z-50 bg-black/60 backdrop-blur-sm"
+      data-testid={`${testId}-overlay`}
+      style={overlayOpacity < 1 ? `opacity: ${overlayOpacity.toFixed(3)};` : undefined}
+      class="mobile-sheet-overlay fixed inset-0 z-50 backdrop-blur-sm"
     />
     <Dialog.Content
       data-ui-primitive="mobile-bottom-sheet"
       data-testid={testId}
       data-dragging={isDragging ? '1' : '0'}
+      data-rebounding={isRebounding ? '1' : '0'}
+      data-drag-offset={dragOffsetY.toFixed(2)}
       data-close-disabled={closeDisabled ? '1' : '0'}
       escapeKeydownBehavior={closeDisabled ? 'ignore' : 'close'}
       interactOutsideBehavior={closeDisabled ? 'ignore' : 'close'}
-      style={dragOffsetY > 0 ? `transform: translate3d(0, ${dragOffsetY}px, 0);` : undefined}
+      style={dragOffsetY !== 0 ? `transform: translate3d(0, ${dragOffsetY}px, 0);` : undefined}
       class={[
-        'mobile-sheet-panel studio-surface-glass studio-glass-floating fixed inset-x-0 bottom-0 z-50 flex max-h-[90dvh] w-full flex-col overflow-hidden rounded-t-[24px] border bg-studio-panel text-studio-ink shadow-2xl outline-none',
-        'sm:inset-0 sm:m-auto sm:h-fit sm:max-h-[85dvh] sm:w-[calc(100vw-2rem)] sm:rounded-2xl',
+        'mobile-sheet-panel fixed inset-x-0 bottom-0 z-50 flex max-h-[90dvh] w-full flex-col overflow-hidden rounded-t-[var(--studio-radius-sheet)] border bg-studio-panel text-studio-ink shadow-2xl outline-none',
+        'sm:inset-0 sm:m-auto sm:h-fit sm:max-h-[85dvh] sm:w-[calc(100vw-2rem)] sm:rounded-[var(--studio-radius-card)]',
         TABLET_MAX_WIDTH_CLASSES[maxWidth],
         TONE_CLASSES[tone],
       ]}
     >
-      <!-- 顶部 36x4 拖拽指示条（仅手机态显现，遵守 closeDisabled 安全锁） -->
+      <!-- 顶部拖拽指示条 + 整个标题栏联合抓取区（自动放行关闭按钮） -->
       <div
-        data-testid={`${testId}-drag-handle`}
-        aria-label={resolvedDragLabel}
+        data-testid={`${testId}-drag-region`}
         role="presentation"
         onpointerdown={handleDragPointerDown}
         onpointermove={handleDragPointerMove}
         onpointerup={(e) => finishDragGesture(e, false)}
         onpointercancel={(e) => finishDragGesture(e, true)}
-        class={`mobile-sheet-handle flex shrink-0 items-center justify-center pt-2.5 pb-1 sm:hidden ${
+        class={`mobile-sheet-drag-region shrink-0 ${
           closeDisabled ? 'cursor-default' : 'cursor-grab active:cursor-grabbing'
         }`}
       >
-        <span
-          aria-hidden="true"
-          class="h-1 w-9 rounded-full bg-studio-subtle/60"
-        ></span>
-      </div>
-
-      <!-- 标题栏 -->
-      <div class="flex shrink-0 items-start justify-between gap-3 px-4 pt-2 pb-3 sm:px-5 sm:pt-4">
-        <div class="flex min-w-0 items-start gap-2.5">
-          {#if icon}
-            <div class="mt-0.5 shrink-0">
-              {@render icon()}
-            </div>
-          {/if}
-          <div class="min-w-0 space-y-1">
-            <Dialog.Title class="text-sm font-bold tracking-tight text-studio-ink">
-              {title}
-            </Dialog.Title>
-            {#if subtitle}
-              <Dialog.Description class="text-xs leading-relaxed text-studio-muted">
-                {subtitle}
-              </Dialog.Description>
-            {/if}
-          </div>
+        <div
+          data-testid={`${testId}-drag-handle`}
+          aria-label={resolvedDragLabel}
+          role="presentation"
+          class="flex items-center justify-center pt-2.5 pb-1 sm:hidden"
+        >
+          <span
+            aria-hidden="true"
+            class="h-[5px] w-9 rounded-full bg-studio-ink/18"
+          ></span>
         </div>
 
-        <Dialog.Close
-          disabled={closeDisabled}
-          aria-label={resolvedCloseLabel}
-          data-testid={`${testId}-close`}
-          class="studio-focus-ring studio-disabled-surface inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-studio-subtle transition-colors hover:bg-studio-surface hover:text-studio-ink"
-        >
-          <X class="h-4 w-4" />
-        </Dialog.Close>
+        <div class="flex items-start justify-between gap-3 px-4 pt-2 pb-3 sm:px-5 sm:pt-4">
+          <div class="flex min-w-0 items-start gap-2.5">
+            {#if icon}
+              <div class="mt-0.5 shrink-0">
+                {@render icon()}
+              </div>
+            {/if}
+            <div class="min-w-0 space-y-1">
+              <Dialog.Title class="text-[15px] font-bold tracking-tight text-studio-ink">
+                {title}
+              </Dialog.Title>
+              {#if subtitle}
+                <Dialog.Description class="text-xs leading-relaxed text-studio-muted">
+                  {subtitle}
+                </Dialog.Description>
+              {/if}
+            </div>
+          </div>
+
+          <Dialog.Close
+            disabled={closeDisabled}
+            aria-label={resolvedCloseLabel}
+            data-testid={`${testId}-close`}
+            class="studio-focus-ring studio-disabled-surface inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-studio-surface text-studio-subtle transition-colors duration-150 hover:bg-studio-elevated hover:text-studio-ink"
+          >
+            <X class="h-4 w-4" />
+          </Dialog.Close>
+        </div>
       </div>
 
       <!-- 可滚动主体内容区（阻断穿透滚动） -->
       <div
-        class={`min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 sm:px-5 ${
+        class={`min-h-0 flex-1 space-y-3 overflow-x-hidden overflow-y-auto overscroll-contain px-4 sm:px-5 ${
           footer ? 'pb-3' : 'mobile-sheet-safe-bottom'
         }`}
       >
@@ -227,7 +354,7 @@ function finishDragGesture(event: PointerEvent, cancelled: boolean): void {
 
       {#if footer}
         <div
-          class="mobile-sheet-safe-bottom flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-studio-border-soft/80 bg-studio-surface/70 px-4 pt-3 sm:px-5"
+          class="mobile-sheet-safe-bottom flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-[var(--studio-card-border-soft)] bg-studio-surface/70 px-4 pt-3 sm:px-5"
         >
           {@render footer()}
         </div>
@@ -237,27 +364,73 @@ function finishDragGesture(event: PointerEvent, cancelled: boolean): void {
 </Dialog.Root>
 
 <style>
-  .mobile-sheet-handle {
+  @keyframes mobile-sheet-enter {
+    from {
+      opacity: 0;
+      transform: translate3d(0, 28px, 0) scale(0.985);
+    }
+    to {
+      opacity: 1;
+      transform: translate3d(0, 0, 0) scale(1);
+    }
+  }
+
+  .mobile-sheet-drag-region {
     touch-action: none;
   }
 
-  :global(.mobile-sheet-panel) {
-    transition-property: transform, opacity;
-    transition-duration: 200ms;
+  :global(.mobile-sheet-overlay) {
+    background-color: rgba(0, 0, 0, 0.45);
+    transition-property: opacity;
+    transition-duration: 180ms;
     transition-timing-function: var(--ease-out-strong);
   }
 
-  :global(.mobile-sheet-panel[data-dragging='1']) {
-    transition-duration: 0ms;
+  :global(:root[data-scheme='dark'] .mobile-sheet-overlay) {
+    background-color: rgba(0, 0, 0, 0.62);
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :global(:root:not([data-scheme]) .mobile-sheet-overlay) {
+      background-color: rgba(0, 0, 0, 0.62);
+    }
+  }
+
+  :global(.mobile-sheet-panel) {
+    animation: mobile-sheet-enter 240ms var(--ease-out-strong);
+    box-shadow:
+      inset 0 1px 0 0 rgba(255, 255, 255, 0.85),
+      0 22px 48px -12px rgba(17, 19, 24, 0.24);
+  }
+
+  :global(:root[data-scheme='dark'] .mobile-sheet-panel) {
+    box-shadow:
+      inset 0 1px 0 0 rgba(255, 255, 255, 0.16),
+      0 24px 54px -12px rgba(0, 0, 0, 0.72);
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :global(:root:not([data-scheme]) .mobile-sheet-panel) {
+      box-shadow:
+        inset 0 1px 0 0 rgba(255, 255, 255, 0.16),
+        0 24px 54px -12px rgba(0, 0, 0, 0.72);
+    }
+  }
+
+  :global(.mobile-sheet-panel[data-dragging='1']),
+  :global(.mobile-sheet-panel[data-rebounding='1']) {
+    animation: none;
   }
 
   .mobile-sheet-safe-bottom {
     padding-bottom: max(1rem, env(safe-area-inset-bottom));
   }
 
-  @media (prefers-reduced-motion: reduce) {
-    :global(.mobile-sheet-panel) {
-      transition-duration: 0ms;
-    }
+  :global(:root[data-motion-style='minimal'] .mobile-sheet-panel) {
+    animation: none;
+  }
+
+  :global(:root[data-motion-style='minimal'] .mobile-sheet-overlay) {
+    transition-duration: 0ms;
   }
 </style>

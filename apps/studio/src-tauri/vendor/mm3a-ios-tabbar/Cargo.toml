@@ -1,0 +1,30 @@
+[package]
+name = "mm3a-ios-tabbar"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+links = "mm3a-ios-tabbar"
+description = "Isolated Tauri 2 iOS 26/27 native UITabBarController Liquid Glass plugin for MM3A Studio"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+serde_json = "1.0"
+tauri = { version = "2.13.1", default-features = false, features = ["wry"] }
+
+[build-dependencies]
+tauri-plugin = { version = "2.8.1", features = ["build"] }
+
+[lints.rust]
+deprecated = "deny"
+deprecated_in_future = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"
+struct_excessive_bools = "allow"

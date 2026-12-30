@@ -1,6 +1,6 @@
 {
+  "$schema": "https://schema.tauri.app/config/2",
   "app": {
-    "macOSPrivateApi": true,
     "windows": [
       {
         "label": "main",
@@ -18,5 +18,12 @@
         "hiddenTitle": true
       }
     ]
+  },
+  "bundle": {
+    "macOS": {
+      "entitlements": "../../../packaging/macos/Entitlements.plist",
+      "infoPlist": "Info.macos.plist",
+      "minimumSystemVersion": "14.0"
+    }
   }
 }

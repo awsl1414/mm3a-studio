@@ -1,20 +1,32 @@
 import { describe, expect, it } from 'vitest';
 import {
   applyRubberBand,
+  computeCoupledDropletScale,
+  computeDockRubberBandTransform,
   computeDropletBreakoutScale,
   computeFrameDtSec,
+  computeJellyImpactImpulse,
+  computeJellyTargetStrain,
   computeProximityLensBoost,
+  computeRheologyDropletScale,
   computeStretchSquash,
   createDualClockScheduler,
   FROSTED_POSITION_SPRING,
+  IDENTITY_TRACK_RUBBER_TRANSFORM,
   isAppleWebKitUserAgent,
+  isJellySpringSettled,
   isSpringSettled,
+  JELLY_STRAIN_MAX,
+  JELLY_STRAIN_MIN,
+  LIQUID_JELLY_SPRING,
   LIQUID_LIFT_SPRING,
   LIQUID_POSITION_SPRING,
+  LIQUID_TRACK_RUBBER_SPRING,
   MAX_FRAME_DT_SEC,
   MIN_FRAME_DT_SEC,
   projectInertiaPosition,
   resolveNearestEnabledIndex,
+  stepJellySpring1D,
   stepSpring1D,
 } from '../spring-physics';
 
@@ -321,5 +333,246 @@ describe('spring-physics 60/120Hz 帧率无关物理弹簧、体积守恒拉伸�
       lift = stepSpring1D(lift, 0, 1 / 60, LIQUID_LIFT_SPRING);
     }
     expect(lift).toEqual({ value: 0, velocity: 0 });
+  });
+
+  it('computeCoupledDropletScale 准确耦合按压膨起与速度表面张力拉伸守恒，并在非液态/降动效退化为 1:1', () => {
+    // dock 变体按压静驻（targetLift = 0.86, v = 0）呈现圆润水滴膨起
+    const dockPressed = computeCoupledDropletScale(0.86, 0, 'horizontal', 'liquid', 'dock');
+    expect(dockPressed.scaleX).toBeCloseTo(1.1161, 3);
+    expect(dockPressed.scaleY).toBeCloseTo(1.1677, 3);
+    expect(dockPressed.opticalEnergy).toBeCloseTo(0.86, 3);
+
+    // 水平高速拖拉时顺速度轴拉长、垂直轴轻收，且相对静驻膨起满足表面张力平方根守恒
+    const dockHold = computeCoupledDropletScale(1, 0, 'horizontal', 'liquid', 'dock');
+    const dockSwipe = computeCoupledDropletScale(1, 1100, 'horizontal', 'liquid', 'dock');
+    expect(dockSwipe.scaleX).toBeGreaterThan(dockHold.scaleX);
+    expect(dockSwipe.scaleY).toBeLessThan(dockHold.scaleY);
+    expect(dockSwipe.scaleX).toBeLessThanOrEqual(1.26);
+    expect(dockSwipe.scaleY).toBeGreaterThanOrEqual(0.96);
+    const relStretchX = dockSwipe.scaleX / dockHold.scaleX;
+    const relSquashY = dockSwipe.scaleY / dockHold.scaleY;
+    expect(relStretchX * relSquashY * relSquashY).toBeCloseTo(1, 3);
+
+    // 桌面 control 变体与纵向侧栏映射守住各自上限
+    const controlHold = computeCoupledDropletScale(0.86, 0, 'horizontal', 'liquid', 'control');
+    expect(controlHold.scaleX).toBeCloseTo(1.0705, 3);
+    expect(controlHold.scaleY).toBeGreaterThan(1.15);
+
+    const vertSwipe = computeCoupledDropletScale(1, -1800, 'vertical', 'liquid', 'control');
+    expect(vertSwipe.scaleY).toBeLessThanOrEqual(1.2);
+    expect(vertSwipe.scaleX).toBeLessThan(
+      computeCoupledDropletScale(1, 0, 'vertical', 'liquid', 'control').scaleX,
+    );
+
+    // frosted / off / reducedMotion / 静息态严格退化
+    expect(computeCoupledDropletScale(1, 1200, 'horizontal', 'frosted', 'dock')).toEqual({
+      scaleX: 1,
+      scaleY: 1,
+      opticalEnergy: 0,
+    });
+    expect(computeCoupledDropletScale(1, 1200, 'horizontal', 'off', 'dock')).toEqual({
+      scaleX: 1,
+      scaleY: 1,
+      opticalEnergy: 0,
+    });
+    expect(computeCoupledDropletScale(1, 1200, 'horizontal', 'liquid', 'dock', true)).toEqual({
+      scaleX: 1,
+      scaleY: 1,
+      opticalEnergy: 0,
+    });
+    expect(computeCoupledDropletScale(0, 0, 'horizontal', 'liquid', 'dock')).toEqual({
+      scaleX: 1,
+      scaleY: 1,
+      opticalEnergy: 0,
+    });
+  });
+
+  it('computeDockRubberBandTransform 在正负越界时输出渐进阻尼位移、微拉长与对侧锚点，并由弹簧平稳回弹', () => {
+    const pullLeft = computeDockRubberBandTransform(-80, 'horizontal', 'liquid');
+    expect(pullLeft.translateX).toBeLessThan(0);
+    expect(pullLeft.translateX).toBeGreaterThan(-6.8);
+    expect(pullLeft.translateY).toBe(0);
+    expect(pullLeft.scaleX).toBeGreaterThan(1);
+    expect(pullLeft.scaleX).toBeLessThanOrEqual(1.028);
+    expect(pullLeft.scaleY).toBeLessThan(1);
+    expect(pullLeft.scaleX * pullLeft.scaleY * pullLeft.scaleY).toBeCloseTo(1, 3);
+    expect(pullLeft.origin).toBe('100% 50%');
+
+    const pullRight = computeDockRubberBandTransform(80, 'horizontal', 'liquid');
+    expect(pullRight.translateX).toBeCloseTo(-pullLeft.translateX, 4);
+    expect(pullRight.scaleX).toBeCloseTo(pullLeft.scaleX, 4);
+    expect(pullRight.scaleY).toBeCloseTo(pullLeft.scaleY, 4);
+    expect(pullRight.origin).toBe('0% 50%');
+
+    // 极端大过拉严格钳位于约 ±6.72px 与 1.028 拉伸上限
+    const extremeRight = computeDockRubberBandTransform(5000, 'horizontal', 'liquid');
+    expect(extremeRight.translateX).toBeLessThan(6.8);
+    expect(extremeRight.scaleX).toBeLessThanOrEqual(1.028);
+
+    // 纵向轨道对称支持上下越界锚定对侧
+    const pullUp = computeDockRubberBandTransform(-60, 'vertical', 'liquid');
+    expect(pullUp.translateX).toBe(0);
+    expect(pullUp.translateY).toBeLessThan(0);
+    expect(pullUp.scaleY).toBeGreaterThan(1);
+    expect(pullUp.scaleX).toBeLessThan(1);
+    expect(pullUp.origin).toBe('50% 100%');
+
+    const pullDown = computeDockRubberBandTransform(60, 'vertical', 'liquid');
+    expect(pullDown.translateY).toBeCloseTo(-pullUp.translateY, 4);
+    expect(pullDown.origin).toBe('50% 0%');
+
+    // frosted / off / reducedMotion / 零越界恒等退化
+    expect(computeDockRubberBandTransform(80, 'horizontal', 'frosted')).toEqual(
+      IDENTITY_TRACK_RUBBER_TRANSFORM,
+    );
+    expect(computeDockRubberBandTransform(80, 'horizontal', 'off')).toEqual(
+      IDENTITY_TRACK_RUBBER_TRANSFORM,
+    );
+    expect(computeDockRubberBandTransform(80, 'horizontal', 'liquid', true)).toEqual(
+      IDENTITY_TRACK_RUBBER_TRANSFORM,
+    );
+    expect(computeDockRubberBandTransform(0, 'horizontal', 'liquid')).toEqual(
+      IDENTITY_TRACK_RUBBER_TRANSFORM,
+    );
+
+    // LIQUID_TRACK_RUBBER_SPRING 柔韧回弹并在 1s 内归零
+    let rubber = { value: -60, velocity: 0 };
+    for (let i = 0; i < 65; i += 1) {
+      rubber = stepSpring1D(rubber, 0, 1 / 60, LIQUID_TRACK_RUBBER_SPRING);
+    }
+    expect(rubber).toEqual({ value: 0, velocity: 0 });
+  });
+
+  it('LIQUID_JELLY_SPRING 阻尼比满足欠阻尼果冻区间，60Hz/120Hz 子步一致，撞击反弹 1–1.5 周期并在 700ms 内收敛', () => {
+    const zeta = LIQUID_JELLY_SPRING.damping / (2 * Math.sqrt(LIQUID_JELLY_SPRING.stiffness));
+    expect(zeta).toBeGreaterThanOrEqual(0.4);
+    expect(zeta).toBeLessThanOrEqual(0.48);
+
+    // 60Hz 与 120Hz 子步积分高度一致
+    let j60 = { value: 0.16, velocity: -3.2 };
+    for (let i = 0; i < 18; i += 1) {
+      j60 = stepJellySpring1D(j60, 0, 1 / 60, LIQUID_JELLY_SPRING);
+    }
+    let j120 = { value: 0.16, velocity: -3.2 };
+    for (let i = 0; i < 36; i += 1) {
+      j120 = stepJellySpring1D(j120, 0, 1 / 120, LIQUID_JELLY_SPRING);
+    }
+    expect(Math.abs(j60.value - j120.value)).toBeLessThan(0.002);
+    expect(Math.abs(j60.velocity - j120.velocity)).toBeLessThan(0.05);
+
+    // 模拟高速甩动后急停注入负向撞击脉冲：观察 1–1.5 周期反弹并在 < 700ms 收敛
+    const impulse = computeJellyImpactImpulse(1350, 0, 1 / 60, 'liquid', false, true);
+    expect(impulse).toBeLessThan(-2.5);
+    expect(impulse).toBeGreaterThanOrEqual(-4.8);
+
+    let state = { value: 0.18, velocity: impulse };
+    let minVal = state.value;
+    let positiveReboundAfterMin = false;
+    let zeroCrossings = 0;
+    let settledMs = -1;
+    let prevVal = state.value;
+
+    for (let frame = 1; frame <= 84; frame += 1) {
+      state = stepJellySpring1D(state, 0, 1 / 120, LIQUID_JELLY_SPRING);
+      if (state.value < minVal) {
+        minVal = state.value;
+      }
+      if (minVal < -0.04 && state.value > 0.008) {
+        positiveReboundAfterMin = true;
+      }
+      if (prevVal !== 0 && state.value !== 0 && Math.sign(prevVal) !== Math.sign(state.value)) {
+        zeroCrossings += 1;
+      }
+      prevVal = state.value;
+      if (settledMs < 0 && isJellySpringSettled(state.value, 0, state.velocity)) {
+        settledMs = (frame / 120) * 1000;
+      }
+    }
+
+    expect(minVal).toBeLessThan(-0.06);
+    expect(minVal).toBeGreaterThanOrEqual(JELLY_STRAIN_MIN);
+    expect(positiveReboundAfterMin).toBe(true);
+    expect(zeroCrossings).toBeGreaterThanOrEqual(2);
+    expect(zeroCrossings).toBeLessThanOrEqual(4);
+    expect(settledMs).toBeGreaterThan(220);
+    expect(settledMs).toBeLessThan(700);
+    expect(state).toEqual({ value: 0, velocity: 0 });
+  });
+
+  it('computeRheologyDropletScale 准确复刻持握 1.44x 膨起、高速甩动 1.36x 拉长与急停果冻反弹，非液态严格退化', () => {
+    // 1. dock 按压持握（lift = 1.0, v = 0, j = 0）：scaleY ≈ 1.44, scaleX ≈ 1.16
+    const dockHold = computeRheologyDropletScale(1, 0, 0, 'horizontal', 'liquid', 'dock');
+    expect(dockHold.scaleX).toBeCloseTo(1.16, 2);
+    expect(dockHold.scaleY).toBeCloseTo(1.44, 2);
+    expect(dockHold.opticalEnergy).toBe(1);
+    expect(dockHold.jellyEnergy).toBe(0);
+
+    // 2. dock 高速横甩（v = 1450 px/s, j = 0.22）：scaleX ≈ 1.36, scaleY ≈ 1.10–1.13
+    const flingTarget = computeJellyTargetStrain(1450, 'horizontal', 'liquid', 'dock');
+    expect(flingTarget).toBeCloseTo(0.22, 3);
+    const dockFling = computeRheologyDropletScale(
+      1,
+      1450,
+      flingTarget,
+      'horizontal',
+      'liquid',
+      'dock',
+    );
+    expect(dockFling.scaleX).toBeGreaterThanOrEqual(1.34);
+    expect(dockFling.scaleX).toBeLessThanOrEqual(1.38);
+    expect(dockFling.scaleY).toBeGreaterThanOrEqual(1.08);
+    expect(dockFling.scaleY).toBeLessThanOrEqual(1.16);
+    expect(dockFling.jellyEnergy).toBeGreaterThan(0.9);
+
+    // 3. dock 急停撞击反弹峰值（j = -0.09, lift = 1.05）：scaleY ≈ 1.48–1.50, scaleX ≈ 1.07–1.11
+    const dockBounce = computeRheologyDropletScale(1.05, 0, -0.09, 'horizontal', 'liquid', 'dock');
+    expect(dockBounce.scaleY).toBeGreaterThanOrEqual(1.46);
+    expect(dockBounce.scaleY).toBeLessThanOrEqual(1.5);
+    expect(dockBounce.scaleX).toBeGreaterThanOrEqual(1.06);
+    expect(dockBounce.scaleX).toBeLessThanOrEqual(1.12);
+    expect(dockBounce.jellyEnergy).toBeGreaterThan(0.5);
+
+    // 4. 桌面 control 水平与纵向侧栏映射守住各自区间
+    const ctrlHold = computeRheologyDropletScale(1, 0, 0, 'horizontal', 'liquid', 'control');
+    expect(ctrlHold.scaleX).toBeCloseTo(1.11, 2);
+    expect(ctrlHold.scaleY).toBeCloseTo(1.3, 2);
+
+    const railHold = computeRheologyDropletScale(1, 0, 0, 'vertical', 'liquid', 'control');
+    expect(railHold.scaleX).toBeCloseTo(1.08, 2);
+    expect(railHold.scaleY).toBeCloseTo(1.22, 2);
+
+    const railFling = computeRheologyDropletScale(1, 1450, 0.14, 'vertical', 'liquid', 'control');
+    expect(railFling.scaleY).toBeGreaterThanOrEqual(1.32);
+    expect(railFling.scaleX).toBeLessThan(railHold.scaleX);
+
+    // 极端应变严格钳位不发散
+    const extreme = computeRheologyDropletScale(
+      2,
+      5000,
+      JELLY_STRAIN_MAX * 5,
+      'horizontal',
+      'liquid',
+      'dock',
+    );
+    expect(extreme.scaleX).toBeLessThanOrEqual(1.38);
+    expect(extreme.scaleY).toBeLessThanOrEqual(1.5);
+
+    // frosted / off / reducedMotion 严格退化为 1:1 且 jellyEnergy === 0
+    for (const [mode, reduced] of [
+      ['frosted', false],
+      ['off', false],
+      ['liquid', true],
+    ] as const) {
+      expect(
+        computeRheologyDropletScale(1, 1450, 0.22, 'horizontal', mode, 'dock', reduced),
+      ).toEqual({
+        scaleX: 1,
+        scaleY: 1,
+        opticalEnergy: 0,
+        jellyEnergy: 0,
+      });
+      expect(computeJellyTargetStrain(1450, 'horizontal', mode, 'dock', reduced)).toBe(0);
+      expect(computeJellyImpactImpulse(1450, 0, 1 / 60, mode, reduced, true)).toBe(0);
+    }
   });
 });

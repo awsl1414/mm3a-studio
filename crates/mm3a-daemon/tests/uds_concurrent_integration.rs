@@ -681,3 +681,88 @@ async fn uds_volume_command_persistence_modes_and_debug_agent_0x3e_endpoints() {
     let _ = shutdown_tx.send(true);
     handle.await.unwrap().unwrap();
 }
+
+#[tokio::test]
+async fn peq_preset_returns_refreshed_snapshot_and_device_list_auto_probes_after_hotplug() {
+    use mm3a_protocol::{EqPreset, PeqBand};
+    use mm3a_transport::BleTransport;
+
+    let sock = unique_socket_path("peq-preset-hotplug");
+    let ble_mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full));
+    // 模拟真实纯 BLE 连接且处于蓝牙输入源。
+    BleTransport::write_gaia(
+        &*ble_mock,
+        &mm3a_protocol::gaia::f23_set_input_source(InputSource::Bluetooth),
+    )
+    .await
+    .unwrap();
+    let _ = BleTransport::read_gaia_notification(&*ble_mock, 50).await;
+
+    let ctrl = Arc::new(Mm3aController::with_timing(
+        None,
+        Some(ble_mock.clone()),
+        ControllerTiming::fast_for_tests(),
+    ));
+    ctrl.probe_capabilities().await.unwrap();
+    let runtime = Arc::new(DaemonRuntime::with_controller(
+        DaemonConfig {
+            endpoint: sock.clone(),
+            max_clients: 8,
+        },
+        ctrl,
+    ));
+    let server = DaemonServer::new(Arc::clone(&runtime));
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let handle = tokio::spawn(async move { server.serve_until(shutdown_rx).await });
+    for _ in 0..50 {
+        if DaemonClient::connect(&sock, "probe").await.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let backend = DaemonRpcBackend::new(&sock, "test-peq-preset");
+
+    // 1. 先经 BLE 写入 PEQ（使硬件处于 CustomPeq），再切回 Music 预设。
+    let _ = backend
+        .call_value(
+            RpcMethod::PeqApplyBands,
+            json!({
+                "bands": [PeqBand::flat(0, 100)],
+                "sampleRateHz": 48000.0,
+                "persist": false,
+            }),
+            None,
+        )
+        .await
+        .unwrap();
+
+    let (_, preset_res) = backend.set_eq_preset(EqPreset::Music, None).await.unwrap();
+    assert_eq!(preset_res["applied"], json!(true));
+    let snap: mm3a_protocol::DeviceSnapshot =
+        serde_json::from_value(preset_res["snapshot"].clone()).unwrap();
+    assert_eq!(snap.eq_preset, EqPreset::Music);
+    assert_eq!(snap.source, InputSource::Bluetooth);
+    assert_eq!(snap.track, FirmwareTrack::V2Full);
+    assert_eq!(snap.firmware_version, "1.2.5-v2-full");
+
+    // 2. 模拟热插拔重连（先挂载新设备但尚未手动调用 device.probe）：
+    //    device.list 必须立即自动触发轨道探测并返回真实 V2Lite 而非滞后旧轨道。
+    let lite_mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Lite));
+    runtime.controller().attach_ble(lite_mock).await;
+    assert!(runtime.controller().needs_capability_probe());
+
+    let (_, list_res) = backend
+        .call_value(RpcMethod::DeviceList, json!({}), None)
+        .await
+        .unwrap();
+    assert_eq!(list_res["devices"].as_array().unwrap().len(), 1);
+    assert_eq!(list_res["devices"][0]["track"], json!("V2Lite"));
+    let caps: mm3a_protocol::DeviceCapabilities =
+        serde_json::from_value(list_res["devices"][0]["capabilities"].clone()).unwrap();
+    assert!(caps.supports_ble_gaia_f23);
+    assert!(!caps.supports_ble_gaia_f31);
+
+    let _ = shutdown_tx.send(true);
+    handle.await.unwrap().unwrap();
+}

@@ -7,6 +7,7 @@ import { createStudioDevDebugPlugin } from './vite-dev-debug.ts';
 const host = process.env.TAURI_DEV_HOST;
 const platformEnv = (process.env.TAURI_ENV_PLATFORM ?? '').trim().toLowerCase();
 const explicitTarget = (process.env.MM3A_BUILD_TARGET ?? '').trim().toLowerCase();
+const isDevBundle = (process.env.MM3A_DEV_BUNDLE ?? '').trim() === '1';
 const isMobileBuild =
   explicitTarget === 'mobile' || platformEnv === 'android' || platformEnv === 'ios';
 
@@ -23,6 +24,7 @@ const rolldownInput: Record<string, string> = isMobileBuild
 export default defineConfig(({ command }) => ({
   define: {
     __MM3A_MOBILE_BUILD__: JSON.stringify(isMobileBuild),
+    __MM3A_DEV_BUNDLE__: JSON.stringify(isDevBundle),
   },
   plugins: [
     tailwindcss(),
@@ -69,22 +71,32 @@ export default defineConfig(({ command }) => ({
             {
               name: 'lucide-icons',
               test: /node_modules[\\/]@lucide[\\/]svelte/,
-              priority: 30,
+              priority: 35,
             },
             {
               name: 'vendor',
               test: /node_modules/,
-              priority: 25,
+              priority: 30,
             },
             {
               name: 'studio-locales',
               test: /src[\\/]lib[\\/]i18n[\\/]locales/,
-              priority: 20,
+              priority: 28,
             },
             {
               name: 'studio-stores',
               test: /src[\\/]lib[\\/]stores[\\/]/,
-              priority: 15,
+              priority: 25,
+            },
+            {
+              name: 'studio-lib',
+              test: /src[\\/]lib[\\/]/,
+              priority: 24,
+            },
+            {
+              name: 'studio-ui',
+              test: /src[\\/]components[\\/]ui[\\/]/,
+              priority: 22,
             },
             {
               name: 'eq-community',
@@ -94,13 +106,18 @@ export default defineConfig(({ command }) => ({
             ...(!isMobileBuild
               ? [
                   {
+                    name: 'desktop-mascot-art',
+                    test: /src[\\/](?:components[\\/]mascot[\\/](?:MascotPetArt|MascotPortraitArt|MascotCharacter|mia-sprites|mascot-art-palettes)|assets[\\/]mascot[\\/])/,
+                    priority: 19,
+                  },
+                  {
                     name: 'desktop-mascot',
-                    test: /src[\\/](?:components[\\/]mascot[\\/]|assets[\\/]mascot[\\/]|components[\\/]AcousticAssistantSlot)/,
+                    test: /src[\\/](?:components[\\/]mascot[\\/]|components[\\/]AcousticAssistantSlot)/,
                     priority: 18,
                   },
                   {
                     name: 'desktop-ambient',
-                    test: /src[\\/](?:components[\\/]AmbientEffects|lib[\\/]ambient-effects-engine)/,
+                    test: /src[\\/](?:components[\\/]AmbientEffects|lib[\\/](?:ambient|easter-eggs)[\\/]|lib[\\/]ambient-effects-engine)/,
                     priority: 17,
                   },
                   {

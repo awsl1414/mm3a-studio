@@ -4,17 +4,23 @@
 
 ## 1. 环境与工具链要求
 
-| 组件 | 推荐版本 / 路径 | 说明 |
-| --- | --- | --- |
-| OpenJDK | 21（`/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home`） | Gradle 9 / AGP 9 必需 |
-| Android SDK Root (`ANDROID_HOME`) | `/opt/homebrew/share/android-commandlinetools` | 通过 `brew install --cask android-commandlinetools` 安装 |
-| Android Platform / Build-Tools | `platforms/android-37.0`、`build-tools/37.0.0`（可并存 `android-36`/`36.0.0`） | 与 `app/build.gradle.kts` 的 `compileSdk = 37` / `targetSdk = 37` 对齐 |
-| Android NDK (`NDK_HOME`) | `ndk/28.2.13676358`（NDK r28c LTS） | 支持现代 16 KB 页对齐与 `rusqlite` bundled C 静态编译 |
-| Rust Target | `aarch64-linux-android`（可选配 `armv7-linux-androideabi`、`x86_64-linux-android`、`i686-linux-android`） | 现代 Android 手机主架构为 `arm64-v8a` |
+| 组件                              | 推荐版本 / 路径                                                                                           | 说明                                                                                                                                      |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| OpenJDK                           | 21（仓库根目录 `mise.toml` 声明 `java = "temurin-21"`）                                                   | 由 `mise` 统一托管并通过 `mise activate` 注入 `JAVA_HOME`，满足 Gradle 9 / AGP 9 要求                                                     |
+| Android SDK Root (`ANDROID_HOME`) | `~/Library/Android/sdk`                                                                                   | macOS 官方共享根目录，与 Android Studio 及 `sdkmanager` / `android` CLI 共享                                                              |
+| Android Platform / Build-Tools    | `platforms/android-37.0`、`build-tools/37.0.0`（可并存 `android-36`/`36.0.0`）                            | 与 `app/build.gradle.kts` 的 `compileSdk = 37` / `targetSdk = 37` 对齐                                                                    |
+| Android NDK (`NDK_HOME`)          | `ndk/28.2.13676358`（NDK r28c LTS）                                                                       | 由 Shell 按 `$ANDROID_HOME/ndk/*` 动态选取最新版并导出 `NDK_HOME` / `ANDROID_NDK_HOME`，支持 16 KB 页对齐与 `rusqlite` bundled C 静态编译 |
+| Rust Target                       | `aarch64-linux-android`（可选配 `armv7-linux-androideabi`、`x86_64-linux-android`、`i686-linux-android`） | 现代 Android 手机主架构为 `arm64-v8a`，由 `rustup` 管理                                                                                   |
 
-使用 Android CLI 安装 SDK 组件（避免使用已弃用的 `sdkmanager`）：
+在仓库根目录安装项目声明的 JDK 21，并使用 Android CLI 将 SDK 组件安装到共享目录 `~/Library/Android/sdk`（避免使用已弃用的 `sdkmanager`）：
 
 ```bash
+# 安装根目录 mise.toml 声明的 Temurin 21
+mise install
+
+export ANDROID_HOME="$HOME/Library/Android/sdk"
+export ANDROID_SDK_ROOT="$ANDROID_HOME"
+
 android sdk --sdk="$ANDROID_HOME" install \
   platform-tools \
   platforms/android-37.0 \
@@ -36,8 +42,10 @@ export JAVA_TOOL_OPTIONS="-Dhttp.proxyHost=<proxy-host> -Dhttp.proxyPort=<port> 
 `apps/studio/src-tauri/tauri.android.conf.json` 会自动将前端构建切换为 `MM3A_BUILD_TARGET=mobile pnpm build`，物理裁剪桌面桌宠 WebP 图集、`tray.html`、`mascot.html` 及开发态调试工具。
 
 ```bash
-export ANDROID_HOME=/opt/homebrew/share/android-commandlinetools
-export NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+# JAVA_HOME 由 `mise activate` 根据根目录 mise.toml 自动注入（temurin-21）
+export ANDROID_HOME="$HOME/Library/Android/sdk"
+export ANDROID_SDK_ROOT="$ANDROID_HOME"
+export NDK_HOME="$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
 export ANDROID_NDK_HOME="$NDK_HOME"
 TOOLCHAIN="$NDK_HOME/toolchains/llvm/prebuilt/darwin-x86_64/bin"
 export CC_aarch64_linux_android="$TOOLCHAIN/aarch64-linux-android24-clang"

@@ -3,6 +3,7 @@
 /* RAM 重定位休眠路径（XCOD 0x03400..0x0AFFF -> RAM 0x00024000..0x0002BBFF） */
 stock_sleep_resume         = 0x000244E2;
 stock_sleep_exit           = 0x00024524;
+stock_rt_thread_mdelay     = 0x00026FE0;
 stock_ble_link_ready       = 0x0002B0D8;
 
 /* USB HID 0x4B 分发器与 UAC 音量/静音 */
@@ -63,19 +64,19 @@ stock_gaia_dispatch_resume = 0x100281B4;
 stock_led_rgb_commit       = 0x100284C0;
 stock_led_update           = 0x10028560;
 stock_bt_enter_pairing     = 0x1002F5B0;
+stock_bt_send_msg          = 0x1002F5B0;
 stock_cm_sync              = 0x100307B8;
 stock_cm_read              = 0x10030868;
 stock_cm_write             = 0x100308CA;
 stock_peq_flat_10bands     = 0x10093088;
 
 /* BLE ATT 与蓝牙栈 v2.1 控制接口 */
+stock_bt_latency_get       = 0x10055106;
 stock_att_write_resume     = 0x100590C0;
 stock_bt_conn_state        = 0x1005D9BE;
 stock_bt_link_count        = 0x1005D9D6;
 stock_bt_clear_pdl         = 0x1005E1CC;
 stock_bt_game_get          = 0x1005E292;
-stock_bt_game_enable       = 0x1005E2D4;
-stock_bt_game_disable      = 0x1005E2DE;
 stock_bt_stack_init        = 0x1005E386;
 stock_audio_suspend        = 0x1005E4FA;
 stock_bt_multipoint_apply  = 0x1005E66C;
