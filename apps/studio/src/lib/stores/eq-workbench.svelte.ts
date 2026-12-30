@@ -282,14 +282,11 @@ export class EqWorkbenchStore {
   private readonly logs?: LogsStore;
 
   hardwareBandLimit = $derived.by<number>(() => {
-    const raw = this.getHardwareBandLimit?.();
-    if (typeof raw === 'number' && Number.isFinite(raw)) {
-      return Math.max(
-        PEQ_LIMITS.BAND_COUNT,
-        Math.min(PEQ_LIMITS.WORKBENCH_MAX_BANDS, Math.round(raw)),
-      );
-    }
-    return PEQ_LIMITS.BAND_COUNT;
+    const raw = this.getHardwareBandLimit?.() ?? PEQ_LIMITS.BAND_COUNT;
+    return Math.max(
+      PEQ_LIMITS.BAND_COUNT,
+      Math.min(PEQ_LIMITS.WORKBENCH_MAX_BANDS, Math.round(raw)),
+    );
   });
   activeBandsCount = $derived<number>(
     this.bands.filter((band) => band.enabled && band.filter_type !== 'Off').length,

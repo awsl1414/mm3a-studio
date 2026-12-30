@@ -1,0 +1,10 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "build": {
+    "beforeDevCommand": "MM3A_BUILD_TARGET=mobile pnpm dev",
+    "beforeBuildCommand": "MM3A_BUILD_TARGET=mobile pnpm build"
+  },
+  "app": {
+    "macOSPrivateApi": true
+  }
+}

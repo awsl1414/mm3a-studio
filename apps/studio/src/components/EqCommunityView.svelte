@@ -28,6 +28,7 @@ import EqChannelStrip from './eq/EqChannelStrip.svelte';
 import EqFrequencyChart from './eq/EqFrequencyChart.svelte';
 import EqTargetLibraryPanel from './eq/EqTargetLibraryPanel.svelte';
 import Mm3aPresetDrawer from './eq/Mm3aPresetDrawer.svelte';
+import MobilePeqWorkbench from './eq/MobilePeqWorkbench.svelte';
 import { LiquidGlassSegment, PageContainer } from './ui';
 
 let workbenchEl: HTMLElement | null = $state(null);
@@ -40,6 +41,7 @@ let publishModalOpen = $state(false);
 const normalizeModeItems = [{ id: 'absolute' as const }, { id: 'relative' as const }];
 
 let m = $derived(i18nStore.m);
+let isMobileFormFactor = $derived(deviceStore.extendedPlatform.formFactor === 'mobile');
 
 let bandPresetOptions = $derived(
   MM3A_BAND_COUNT_PRESETS.map((preset) => {
@@ -186,7 +188,14 @@ function openAutoEqModal(tab: 'autoeq' | 'apo'): void {
 <svelte:window bind:innerWidth={viewportWidth} onkeydown={handleWorkbenchKeydown} />
 
 <PageContainer>
-  <!-- 专业声学参数均衡调音台 -->
+  {#if isMobileFormFactor}
+    <MobilePeqWorkbench
+      onOpenAutoEq={() => openAutoEqModal('autoeq')}
+      onOpenApo={() => openAutoEqModal('apo')}
+      onOpenSettings={() => (deviceStore.activeSection = 'settings')}
+    />
+  {:else}
+    <!-- 专业声学参数均衡调音台 -->
   <section
     bind:this={workbenchEl}
     data-testid="eq-workbench"
@@ -555,6 +564,7 @@ function openAutoEqModal(tab: 'autoeq' | 'apo'): void {
     onPreviewPreset={handlePreviewCommunityPreset}
     onWritePreset={(preset) => void handleWriteCommunityPreset(preset)}
   />
+  {/if}
 
   <!-- AutoEQ 与 Equalizer APO / REW 双向导入导出弹窗 -->
   <AutoEqApoModal

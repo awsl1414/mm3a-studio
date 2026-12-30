@@ -141,6 +141,7 @@ export class AutomationStore {
 
   private transport: StudioTransport | null = null;
   private unlistenAutomation: (() => void) | null = null;
+  private syncGeneration = 0;
   private readonly onError?: (err: CommandError) => void;
   private readonly onNotice?: (notice: ActionNotice) => void;
 
@@ -150,22 +151,32 @@ export class AutomationStore {
   }
 
   async attachTransport(transport: StudioTransport): Promise<void> {
+    const gen = ++this.syncGeneration;
     this.teardownListener();
     this.transport = transport;
     if (transport.subscribeAutomation) {
-      this.unlistenAutomation = await transport.subscribeAutomation((incoming) => {
+      const unsub = await transport.subscribeAutomation((incoming) => {
+        if (gen !== this.syncGeneration) return;
         this.applyState(incoming);
       });
+      if (gen !== this.syncGeneration) {
+        unsub();
+        return;
+      }
+      this.unlistenAutomation = unsub;
     }
     try {
       const initial = await transport.getAutomationState();
+      if (gen !== this.syncGeneration) return;
       this.applyState(initial);
     } catch (err) {
+      if (gen !== this.syncGeneration) return;
       this.onError?.(normalizeCommandError(err));
     }
   }
 
   destroy(): void {
+    this.syncGeneration += 1;
     this.teardownListener();
     this.transport = null;
   }

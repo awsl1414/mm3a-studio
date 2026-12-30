@@ -102,6 +102,7 @@ async function confirmEnableMultipointLabs(): Promise<void> {
 }
 
 let m = $derived(i18nStore.m);
+let isMobileFormFactor = $derived(deviceStore.extendedPlatform.formFactor === 'mobile');
 let ledBlackout = $derived(deviceStore.displayedLedBrightness === LED_DEFAULTS.BRIGHTNESS_MIN);
 let committedRgbHex = $derived(
   rgbToHex(deviceStore.snapshot.led.r, deviceStore.snapshot.led.g, deviceStore.snapshot.led.b),
@@ -310,7 +311,9 @@ async function handleSleepTimeoutCommit(minutes: number): Promise<void> {
             accent="cyan"
             disabled={!deviceStore.canControlLedRgb}
             trackClass="gap-1 p-1"
-            itemClass="flex items-center justify-center rounded-lg px-2 py-1.5 text-center text-xs font-medium"
+            itemClass={isMobileFormFactor
+              ? 'flex min-h-[44px] items-center justify-center rounded-lg px-2 py-2 text-center text-xs font-medium'
+              : 'flex items-center justify-center rounded-lg px-2 py-1.5 text-center text-xs font-medium'}
             onChange={(next) => handleSelectLedMode(next)}
           >
             {#snippet item({ item: opt, active })}
@@ -335,14 +338,16 @@ async function handleSleepTimeoutCommit(minutes: number): Promise<void> {
           {/if}
 
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex items-center gap-2">
+            <div class="flex flex-wrap items-center gap-2">
               {#each LED_DEFAULTS.SWATCHES as hex (hex)}
                 <button
                   type="button"
                   disabled={!deviceStore.canControlLedRgb}
                   onclick={() => void selectCustomHex(hex)}
                   aria-label={m.lightSleep.led.selectColorAriaLabel(hex)}
-                  class={`studio-focus-ring h-6 w-6 rounded-full border-2 transition-transform hover:scale-110 disabled:cursor-not-allowed ${
+                  class={`studio-focus-ring rounded-full border-2 transition-transform hover:scale-110 disabled:cursor-not-allowed ${
+                    isMobileFormFactor ? 'h-10 w-10' : 'h-6 w-6'
+                  } ${
                     (deviceStore.snapshot.led.mode === 'custom_rgb' ||
                       deviceStore.snapshot.led.mode === 'vu_rhythm') &&
                     displayedRgbHex === hex
@@ -354,7 +359,11 @@ async function handleSleepTimeoutCommit(minutes: number): Promise<void> {
               {/each}
             </div>
 
-            <label class="inline-flex items-center gap-1.5 rounded-lg border border-studio-border bg-studio-surface px-2.5 py-1 text-xs text-studio-muted">
+            <label
+              class={`inline-flex items-center gap-1.5 rounded-lg border border-studio-border bg-studio-surface px-2.5 text-xs text-studio-muted ${
+                isMobileFormFactor ? 'min-h-[44px] py-2' : 'py-1'
+              }`}
+            >
               <span>{m.lightSleep.led.rgbLabel}</span>
               <input
                 type="color"
@@ -479,7 +488,9 @@ async function handleSleepTimeoutCommit(minutes: number): Promise<void> {
             accent="cyan"
             disabled={!deviceStore.canControlOffTimer}
             trackClass="gap-1 p-1"
-            itemClass="flex items-center justify-center rounded-lg px-2.5 py-1 font-mono text-[11px] tabular-nums"
+            itemClass={isMobileFormFactor
+              ? 'flex min-h-[44px] items-center justify-center rounded-lg px-2.5 py-2 font-mono text-[11px] tabular-nums'
+              : 'flex items-center justify-center rounded-lg px-2.5 py-1 font-mono text-[11px] tabular-nums'}
             onChange={(next) => void deviceStore.updateOffTimer(true, Number(next))}
           >
             {#snippet item({ item: entry, active })}

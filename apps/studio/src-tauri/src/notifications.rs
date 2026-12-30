@@ -309,7 +309,7 @@ pub fn observe_snapshot_transitions(app: &AppHandle, snapshot: &StudioSnapshotDt
 fn is_main_window_focused(app: &AppHandle) -> bool {
     #[cfg(desktop)]
     {
-        app.get_webview_window(crate::tray::MAIN_WINDOW_LABEL)
+        app.get_webview_window(crate::MAIN_WINDOW_LABEL)
             .is_some_and(|w| w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false))
     }
     #[cfg(not(desktop))]

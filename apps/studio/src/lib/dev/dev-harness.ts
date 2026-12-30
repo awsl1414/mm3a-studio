@@ -1,5 +1,6 @@
 import { type I18nStore, isStudioLocale, type StudioLocale, type StudioWindowKind } from '../i18n';
 import { MockStudioTransport } from '../mock-transport';
+import { type ExtendedPlatformCapabilities, parsePreviewPlatformQuery } from '../platform-registry';
 import type { AutomationStore } from '../stores/automation.svelte';
 import type { DeviceStore } from '../stores/device.svelte';
 import type { EqWorkbenchStore } from '../stores/eq-workbench.svelte';
@@ -118,6 +119,10 @@ export interface StudioDevHarnessApi {
   navigate(section: string): { ok: boolean; activeSection: NavSection };
   setLocale(locale: 'zh-CN' | 'en-US'): { ok: boolean; locale: StudioLocale };
   setTheme(themeId: string): { ok: boolean; themeId: string; theme: StudioThemeId };
+  setPlatform(platform: string | null): {
+    ok: boolean;
+    platform: ExtendedPlatformCapabilities;
+  };
   getTrace(options?: TraceQueryOptions): TraceEntry[];
   clearTrace(): void;
   getErrors(): DevCapturedError[];
@@ -576,6 +581,22 @@ export function installStudioDevHarness(context: StudioDevHarnessContext): Studi
     return { ok, themeId: themeStore.activeThemeId, theme: themeStore.theme };
   };
 
+  const setPlatform = (
+    platform: string | null,
+  ): { ok: boolean; platform: ExtendedPlatformCapabilities } => {
+    if (platform === null || platform.trim() === '') {
+      deviceStore.setPreviewPlatformOverride(null);
+      return { ok: true, platform: deviceStore.extendedPlatform };
+    }
+    const resolved = parsePreviewPlatformQuery(`?mm3a_platform=${encodeURIComponent(platform)}`);
+    if (!resolved) {
+      return { ok: false, platform: deviceStore.extendedPlatform };
+    }
+    deviceStore.setPreviewPlatformOverride(resolved);
+    tracing?.getBridgeClient().reportState(getState());
+    return { ok: true, platform: deviceStore.extendedPlatform };
+  };
+
   const setLatency = (ms: number): void => {
     if (tracing) {
       tracing.setLatency(ms);
@@ -608,6 +629,9 @@ export function installStudioDevHarness(context: StudioDevHarnessContext): Studi
     if (query.theme) {
       setTheme(query.theme);
     }
+    if (query.platform) {
+      setPlatform(query.platform);
+    }
     if (query.view) {
       navigate(query.view);
     }
@@ -637,6 +661,7 @@ export function installStudioDevHarness(context: StudioDevHarnessContext): Studi
     navigate,
     setLocale,
     setTheme,
+    setPlatform,
 
     getTrace(options?: TraceQueryOptions): TraceEntry[] {
       return tracing ? tracing.getTrace(options) : [];

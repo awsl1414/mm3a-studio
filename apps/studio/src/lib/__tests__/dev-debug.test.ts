@@ -552,9 +552,11 @@ describe('window.__MM3A_DEV__ 运行时调试句柄、11 场景切换与 DOM 巡
     expect(console.warn).toBe(origWarn);
   });
 
-  it('mountStudioStores 在 DEV 环境自动挂载并在 unmountStudioStores 彻底卸载 __MM3A_DEV__', async () => {
+  it('mountStudioStores 在 DEV 环境后台自动挂载并在 unmountStudioStores 彻底卸载 __MM3A_DEV__', async () => {
     await mountStudioStores('main');
-    expect(window.__MM3A_DEV__).toBeDefined();
+    await vi.waitFor(() => {
+      expect(window.__MM3A_DEV__).toBeDefined();
+    });
     expect(window.__MM3A_DEV__?.isPreview).toBe(true);
     await window.__MM3A_DEV__?.ready();
 

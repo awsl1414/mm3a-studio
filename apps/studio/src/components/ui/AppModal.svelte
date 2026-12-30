@@ -2,7 +2,8 @@
 import { X } from '@lucide/svelte';
 import { Dialog } from 'bits-ui';
 import type { Snippet } from 'svelte';
-import { i18nStore } from '../../lib/stores';
+import { deviceStore, i18nStore } from '../../lib/stores';
+import MobileBottomSheet from './MobileBottomSheet.svelte';
 
 type ModalTone = 'default' | 'danger';
 type ModalMaxWidth = 'sm' | 'md' | 'lg';
@@ -49,6 +50,7 @@ const MAX_WIDTH_CLASSES: Record<ModalMaxWidth, string> = {
 let resolvedCloseLabel = $derived(
   closeAriaLabel ?? i18nStore.m.common.actions.closeDialogAriaLabel,
 );
+let isMobileFormFactor = $derived(deviceStore.extendedPlatform.formFactor === 'mobile');
 
 function handleOpenChange(nextOpen: boolean): void {
   if (closeDisabled && !nextOpen) return;
@@ -56,6 +58,21 @@ function handleOpenChange(nextOpen: boolean): void {
 }
 </script>
 
+{#if isMobileFormFactor}
+  <MobileBottomSheet
+    {open}
+    onOpenChange={handleOpenChange}
+    {title}
+    {subtitle}
+    {tone}
+    {maxWidth}
+    {closeDisabled}
+    closeAriaLabel={resolvedCloseLabel}
+    {icon}
+    {children}
+    {footer}
+  />
+{:else}
 <Dialog.Root {open} onOpenChange={handleOpenChange}>
   <Dialog.Portal>
     <Dialog.Overlay class="studio-modal-overlay fixed inset-0 z-50 bg-black/70 backdrop-blur-sm" />
@@ -105,3 +122,4 @@ function handleOpenChange(nextOpen: boolean): void {
     </Dialog.Content>
   </Dialog.Portal>
 </Dialog.Root>
+{/if}

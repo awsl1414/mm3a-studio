@@ -18,6 +18,7 @@ import {
   Waves,
   WifiOff,
 } from '@lucide/svelte';
+import type { Component } from 'svelte';
 import {
   ABSOLUTE_VOLUME_QUICK_TARGETS,
   clampPreGainDb,
@@ -31,8 +32,6 @@ import { formatCommandError } from '../lib/i18n';
 import { recommendedPreGainDb } from '../lib/peq-math';
 import { deviceStore, eqWorkbenchStore, i18nStore, quickPeqStore } from '../lib/stores';
 import { isQuickPeqMatchingHardware, type QuickPeqProfile } from '../lib/stores/quick-peq.svelte';
-import AcousticAssistantSlot from './AcousticAssistantSlot.svelte';
-import LinuxUsbAuthCard from './LinuxUsbAuthCard.svelte';
 import PersistencePolicyControl from './PersistencePolicyControl.svelte';
 import QuickPeqManagerModal from './QuickPeqManagerModal.svelte';
 import StudioSwitch from './StudioSwitch.svelte';
@@ -59,6 +58,31 @@ let powerOffModalError = $state<string | null>(null);
 let showQuickPeqManagerModal = $state(false);
 let quickPeqModalInitialTab = $state<'workbench' | 'curated' | 'favorites'>('workbench');
 let applyingQuickPeqId = $state<string | null>(null);
+
+let LazyAcousticAssistantSlot = $state.raw<Component<{
+  bubblePlacement?: 'top' | 'bottom';
+}> | null>(null);
+let LazyLinuxUsbAuthCard = $state.raw<Component<{
+  variant?: 'inline' | 'card';
+  onRetry?: () => void;
+}> | null>(null);
+
+let resolvedPlatform = $derived(deviceStore.extendedPlatform);
+let isMobileFormFactor = $derived(resolvedPlatform.formFactor === 'mobile');
+
+$effect(() => {
+  if (__MM3A_MOBILE_BUILD__) return;
+  if (resolvedPlatform.supportsDesktopMascot && !LazyAcousticAssistantSlot) {
+    void import('./AcousticAssistantSlot.svelte').then((mod) => {
+      LazyAcousticAssistantSlot = mod.default;
+    });
+  }
+  if (resolvedPlatform.os === 'linux' && !resolvedPlatform.isMobile && !LazyLinuxUsbAuthCard) {
+    void import('./LinuxUsbAuthCard.svelte').then((mod) => {
+      LazyLinuxUsbAuthCard = mod.default;
+    });
+  }
+});
 
 function openQuickPeqManager(tab: 'workbench' | 'curated' | 'favorites' = 'workbench'): void {
   quickPeqModalInitialTab = tab;
@@ -200,13 +224,15 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
 </script>
 
 <PageContainer>
-  <div class="md:hidden">
-    <AcousticAssistantSlot bubblePlacement="bottom" />
-  </div>
+  {#if !__MM3A_MOBILE_BUILD__ && resolvedPlatform.supportsDesktopMascot && LazyAcousticAssistantSlot}
+    <div class="md:hidden">
+      <LazyAcousticAssistantSlot bubblePlacement="bottom" />
+    </div>
+  {/if}
 
   {#if deviceStore.hydrated && !deviceStore.isOnline}
-    {#if linuxUsbDenied}
-      <LinuxUsbAuthCard variant="inline" onRetry={() => void deviceStore.refreshSnapshot()} />
+    {#if !__MM3A_MOBILE_BUILD__ && linuxUsbDenied && LazyLinuxUsbAuthCard}
+      <LazyLinuxUsbAuthCard variant="inline" onRetry={() => void deviceStore.refreshSnapshot()} />
     {:else}
       <StatusBanner variant="offline" title={m.console.offlineGuide.title}>
         {#snippet icon()}
@@ -215,7 +241,11 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
           </div>
         {/snippet}
 
-        <p>{m.console.offlineGuide.body}</p>
+        <p>
+          {resolvedPlatform.supportsUsbHid
+            ? m.console.offlineGuide.body
+            : m.console.offlineGuide.bodyBleOnly}
+        </p>
 
         {#snippet action()}
           {#if linuxUsbRuleMissing}
@@ -268,8 +298,10 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
       value={deviceStore.isOnline ? deviceStore.snapshot.inputSource : null}
       disabled={!deviceStore.canSwitchInput}
       accent="amber"
-      columnsClass="grid-cols-2 sm:grid-cols-3 lg:grid-cols-5"
-      cardClass="items-start p-3 text-left"
+      columnsClass={isMobileFormFactor ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-5'}
+      cardClass={isMobileFormFactor
+        ? 'min-h-[60px] items-start p-3.5 text-left'
+        : 'items-start p-3 text-left'}
       ariaLabel={m.console.inputMatrix.title}
       slotName="console-input-matrix"
       onSelect={(_, source) => void deviceStore.setInputSource(source.id)}
@@ -488,17 +520,17 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
             class="mt-3 grid grid-cols-4 gap-1.5"
           >
             {#each ABSOLUTE_VOLUME_QUICK_TARGETS as target (target.step)}
-              {const isActiveTarget = $derived(
-                deviceStore.canControlMasterVolume && deviceStore.displayedVolume === target.step,
-              )}
               <button
                 type="button"
                 disabled={!deviceStore.canControlMasterVolume}
                 aria-label={m.console.gainAndImage.absolutePresetAriaLabel(target.percent, target.step)}
-                aria-pressed={isActiveTarget}
+                aria-pressed={deviceStore.canControlMasterVolume &&
+                  deviceStore.displayedVolume === target.step}
                 onclick={() => void deviceStore.commitMasterVolume(target.step)}
-                class={`studio-btn-glass studio-focus-ring studio-disabled-surface inline-flex min-h-8 items-center justify-center rounded-lg border font-mono text-xs font-semibold tabular-nums ${
-                  isActiveTarget
+                class={`studio-btn-glass studio-focus-ring studio-disabled-surface inline-flex items-center justify-center rounded-lg border font-mono text-xs font-semibold tabular-nums ${
+                  isMobileFormFactor ? 'min-h-11' : 'min-h-8'
+                } ${
+                  deviceStore.canControlMasterVolume && deviceStore.displayedVolume === target.step
                     ? 'border-accent-amber/60 bg-accent-amber/15 text-accent-amber'
                     : 'border-studio-border bg-studio-surface text-studio-ink hover:border-studio-muted/45 hover:bg-studio-elevated'
                 }`}
@@ -507,6 +539,12 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
               </button>
             {/each}
           </div>
+
+          {#if isMobileFormFactor}
+            <div class="mt-3">
+              <VolumeStepControls showMuteButton touchFriendly />
+            </div>
+          {/if}
 
           <p class="mt-2.5 text-[11px] leading-relaxed text-studio-subtle">
             {m.console.gainAndImage.absoluteModeHint}
@@ -533,7 +571,7 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
           </div>
 
           <div class="mt-3">
-            <VolumeStepControls extended showMuteButton />
+            <VolumeStepControls extended={!isMobileFormFactor} showMuteButton touchFriendly={isMobileFormFactor} />
           </div>
 
           <SettingRow
@@ -779,11 +817,17 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
               {m.console.quickPeq.emptyHint}
             </p>
           {:else}
-            <div class="grid grid-cols-2 gap-1.5">
+            <div
+              class={isMobileFormFactor
+                ? 'flex snap-x snap-proximity gap-2 overflow-x-auto overscroll-x-contain pb-1'
+                : 'grid grid-cols-2 gap-1.5'}
+            >
               {#each quickPeqRows as { profile, active, pending } (profile.id)}
                 <div
                   data-testid="console-quick-peq-item"
                   class={`flex min-w-0 items-center rounded-lg border transition-colors ${
+                    isMobileFormFactor ? 'min-h-[44px] shrink-0 snap-center' : ''
+                  } ${
                     active
                       ? 'border-accent-cyan/55 bg-accent-cyan/14 text-accent-cyan'
                       : 'border-studio-border bg-studio-surface/90 text-studio-ink hover:border-studio-muted/50'

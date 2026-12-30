@@ -77,3 +77,30 @@ iOS 端完全由 `PlatformCapabilities` + `DeviceCapabilities` 驱动 UI 可用�
 - [ ] `FF15` OTA 刷机期间禁用自动锁屏并在 `90 8B FF` 后保持连接 **≥ 5 秒**。
 - [ ] 界面正确适配灵动岛与底部 Home Indicator 的 `env(safe-area-inset-*)` 安全区。
 - [ ] 在普通免费 Personal Team 账号下可独立完成真机安装、启动、调试与 7 天重签。
+
+## 6. iOS Simulator 构建与 macOS 27.3 / Xcode 27.3 工具链变更说明
+
+已实测验证环境：macOS `27.3.1 (26C91)` + Xcode `27.3 (27C47)` + `iOS 27.3 (24C64)` Simulator Runtime（`iPhoneSimulator27.3.sdk`、`Apple Swift 6.4.4`、`Apple clang 21.0.0`），Tauri 2.13 生成目录为 `apps/studio/src-tauri/gen/apple/`。
+
+### 关键工具链变化（`DeviceHub.app` 取代 `Simulator.app`）
+
+1. **`Simulator.app` 已被移除**：Xcode 27.3 不再提供 `/Applications/Xcode.app/Contents/Developer/Applications/Simulator.app`，新模拟器宿主为 **`/Applications/Xcode.app/Contents/Applications/DeviceHub.app`**（`CFBundleIdentifier = com.apple.dt.Devices`，展示名 `DeviceHub`，URL Scheme `devices://`）。
+2. **禁止硬编码 `open -a Simulator`**：全部模拟器控制统一使用 `xcrun simctl`（`boot` / `install` / `launch` / `terminate` / `io booted screenshot` / `ui booted appearance light|dark` / `spawn booted log show`）；如需唤起 GUI 窗口，优先检测 `/Applications/Xcode.app/Contents/Applications/DeviceHub.app`，仅在旧 Xcode 环境下再回退 `Simulator.app`。
+3. **无签名独立模拟器构建命令**（自动使用 `tauri.ios.conf.json` 的 `MM3A_BUILD_TARGET=mobile` 单入口构建，0 字节桌宠/托盘/DevLab）：
+
+```bash
+# 依赖前提：brew install xcodegen cocoapods libimobiledevice
+# 1) Rust iOS 模拟器交叉编译检查
+make ios-sim-check
+
+# 2) 构建独立 Release iOS Simulator .app（无需 Apple 开发者证书）
+make ios-sim-build
+
+# 3) 安装并启动至已开机模拟器（自动检测 booted 设备并安全唤起 DeviceHub.app）
+make ios-sim-install
+```
+
+4. **构建注意项**：
+   - 首次交叉编译 `tauri` iOS 静态库时，SwiftPM 会从 GitHub 拉取 `swift-rs`；若直连超时，请为当前 Shell 导出 `http_proxy` / `https_proxy` 后重试。
+   - 不要单独直接执行裸 `xcodebuild build` 绕过 `tauri ios build`：Tauri 2 的 `Build Rust Code` 脚本阶段需要 `tauri ios build` 托管的 `.tauri/cli-options-server.json`。
+   - `apps/studio/src-tauri/gen/apple/build/` 与 `Externals/` 已在 `.gitignore` 中忽略，严禁提交任何 `.app` / `.a` / 截图产物入库。

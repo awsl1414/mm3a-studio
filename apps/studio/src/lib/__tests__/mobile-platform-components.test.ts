@@ -1,5 +1,6 @@
 import { createRawSnippet, flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import EqFrequencyChart from '../../components/eq/EqFrequencyChart.svelte';
 import MobileBandInspector, {
   formatMobileFreq,
   freqToLogSliderRatio,
@@ -20,6 +21,7 @@ import MobilePeqWorkbench, {
 import MobileBottomDock from '../../components/mobile/MobileBottomDock.svelte';
 import MobileHeader from '../../components/mobile/MobileHeader.svelte';
 import MobileShell from '../../components/mobile/MobileShell.svelte';
+import AppModal from '../../components/ui/AppModal.svelte';
 import MobileBottomSheet from '../../components/ui/MobileBottomSheet.svelte';
 import { createDisconnectedSnapshot } from '../constants';
 import {
@@ -29,6 +31,7 @@ import {
   mapMobileTabToNavSection,
   mapNavSectionToMobileTab,
   PLATFORM_CAPABILITY_MATRIX,
+  parsePreviewPlatformQuery,
   resolveDesktopNav,
   resolveExtendedPlatformCapabilities,
   resolveMobileTabs,
@@ -684,5 +687,142 @@ describe('MobileBandInspector 与 MobilePeqWorkbench 触控交互', () => {
     flushSync();
     expect(host.querySelector('[data-testid="mock-community"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="mobile-peq-chart-sticky"]')).toBeNull();
+  });
+
+  it('parsePreviewPlatformQuery 正确解析 ios_mobile / android_mobile / tablet 与非法参数', () => {
+    expect(parsePreviewPlatformQuery('?mm3a_platform=ios_mobile')).toEqual(
+      PLATFORM_CAPABILITY_MATRIX.ios,
+    );
+    expect(parsePreviewPlatformQuery('?mm3a_platform=android_mobile')).toEqual(
+      PLATFORM_CAPABILITY_MATRIX.android,
+    );
+    expect(parsePreviewPlatformQuery('?mm3a_platform=tablet')?.formFactor).toBe('mobile');
+    expect(parsePreviewPlatformQuery('?mm3a_platform=unknown')).toBeNull();
+    expect(parsePreviewPlatformQuery('')).toBeNull();
+  });
+
+  it('EqFrequencyChart 触控模式提供 r=22 命中圆、+44px 触控 HUD 与双指捏合调 Q 单次入 Undo 栈', () => {
+    eqWorkbenchStore.resetFlat();
+    eqWorkbenchStore.selectBand(0);
+    const initialQ = eqWorkbenchStore.bands[0]?.q ?? 1.0;
+
+    instance = mount(EqFrequencyChart, {
+      target: host,
+      props: {
+        touchMode: true,
+      },
+    });
+    flushSync();
+
+    const hitCircles = host.querySelectorAll<SVGCircleElement>('circle[data-touch-hit-target]');
+    expect(hitCircles.length).toBe(eqWorkbenchStore.bands.length);
+    expect(hitCircles[0]?.getAttribute('r')).toBe('22');
+
+    const svg = host.querySelector<SVGSVGElement>('[data-testid="eq-chart-svg"]');
+    expect(svg).not.toBeNull();
+    if (svg) {
+      svg.getBoundingClientRect = () =>
+        ({
+          left: 0,
+          top: 0,
+          width: 420,
+          height: 210,
+          right: 420,
+          bottom: 210,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        }) as DOMRect;
+    }
+
+    // 触控按下节点 0 应显示防指腹遮挡悬浮 HUD
+    const band0Circle = host.querySelector<SVGCircleElement>('circle[data-touch-hit-target="0"]');
+    const firstNode = band0Circle?.parentElement;
+    expect(firstNode).not.toBeNull();
+    firstNode?.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        pointerId: 1,
+        pointerType: 'touch',
+        clientX: 40,
+        clientY: 110,
+        bubbles: true,
+      }),
+    );
+    flushSync();
+    expect(host.querySelector('[data-testid="eq-touch-drag-hud"]')).not.toBeNull();
+
+    const activeIdx = eqWorkbenchStore.selectedBandIndex;
+    const baseQ = eqWorkbenchStore.bands[activeIdx]?.q ?? initialQ;
+
+    // 第二指按下进入双指捏合调 Q，捏合变窄增大 Q 值，松手单次进入 Undo 栈
+    svg?.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        pointerId: 2,
+        pointerType: 'touch',
+        clientX: 240,
+        clientY: 110,
+        bubbles: true,
+      }),
+    );
+    flushSync();
+    expect(
+      host.querySelector('[data-testid="eq-touch-drag-hud"]')?.getAttribute('data-pinching'),
+    ).toBe('1');
+
+    svg?.dispatchEvent(
+      new PointerEvent('pointermove', {
+        pointerId: 2,
+        pointerType: 'touch',
+        clientX: 140,
+        clientY: 110,
+        bubbles: true,
+      }),
+    );
+    flushSync();
+
+    const pinchedQ = eqWorkbenchStore.bands[activeIdx]?.q ?? baseQ;
+    expect(pinchedQ).toBeGreaterThan(baseQ);
+
+    svg?.dispatchEvent(
+      new PointerEvent('pointerup', { pointerId: 2, pointerType: 'touch', bubbles: true }),
+    );
+    svg?.dispatchEvent(
+      new PointerEvent('pointerup', { pointerId: 1, pointerType: 'touch', bubbles: true }),
+    );
+    flushSync();
+
+    expect(host.querySelector('[data-testid="eq-touch-drag-hud"]')).toBeNull();
+    expect(eqWorkbenchStore.canUndo).toBe(true);
+    eqWorkbenchStore.undo();
+    expect(eqWorkbenchStore.bands[activeIdx]?.q).toBeCloseTo(baseQ, 2);
+  });
+
+  it('AppModal 在移动端形态下自动切换为贴底 MobileBottomSheet 并保留 closeDisabled 锁', () => {
+    const prevSnapshot = deviceStore.snapshot;
+    deviceStore.snapshot = {
+      ...prevSnapshot,
+      platform: { ...PLATFORM_CAPABILITY_MATRIX.ios },
+    };
+
+    const onOpenChange = vi.fn();
+    try {
+      instance = mount(AppModal, {
+        target: host,
+        props: {
+          open: true,
+          onOpenChange,
+          title: '危险操作确认',
+          closeDisabled: true,
+          children: makeRawSnippet('<p>Locked content</p>'),
+        },
+      });
+      flushSync();
+
+      const sheet = document.body.querySelector('[data-ui-primitive="mobile-bottom-sheet"]');
+      expect(sheet).not.toBeNull();
+      expect(sheet?.getAttribute('data-close-disabled')).toBe('1');
+    } finally {
+      deviceStore.snapshot = prevSnapshot;
+    }
   });
 });

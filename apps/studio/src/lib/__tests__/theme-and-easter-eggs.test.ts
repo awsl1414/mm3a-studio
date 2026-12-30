@@ -541,4 +541,63 @@ describe('ThemeStore 与 Konami / 主题彩蛋边界', () => {
     store.destroy();
     restored.destroy();
   });
+
+  it('移动端禁调桌面 getSystemColorScheme 桩值，跟随 WebView prefers-color-scheme 实时切换亮暗色', async () => {
+    const originalMatchMedia = window.matchMedia;
+    let isDark = true;
+    const listeners = new Set<() => void>();
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: (query: string) => ({
+        matches: query === '(prefers-color-scheme: dark)' ? isDark : !isDark,
+        media: query,
+        addEventListener: (_evt: string, cb: () => void) => {
+          listeners.add(cb);
+        },
+        removeEventListener: (_evt: string, cb: () => void) => {
+          listeners.delete(cb);
+        },
+      }),
+    });
+
+    let hostQueryCount = 0;
+    const base = new MockStudioTransport('V2Full', { enableBroadcastChannel: false });
+    const mobileTransport: StudioTransport = Object.assign(Object.create(base) as StudioTransport, {
+      getSystemColorScheme: async () => {
+        hostQueryCount += 1;
+        return 'light' as ThemeBaseScheme;
+      },
+    });
+
+    const store = new ThemeStore({
+      logs: new LogsStore(),
+      i18n: new I18nStore(),
+      useHostSystemColorScheme: () => false,
+    });
+    try {
+      store.hydrateFromStorage('main');
+      await store.attachTransport(mobileTransport);
+      // 移动端绝不被 Rust 非 macOS 桩返回的 'light' 覆盖，保持系统暗色星月监听。
+      expect(hostQueryCount).toBe(0);
+      expect(store.followSystem).toBe(true);
+      expect(store.systemScheme).toBe('dark');
+      expect(store.theme).toBe('starlight-monitor');
+      expect(document.documentElement.dataset.theme).toBe('starlight-monitor');
+
+      // 系统切回浅色后，matchMedia change 实时切换至樱羽晴空。
+      isDark = false;
+      for (const cb of listeners) cb();
+      expect(store.systemScheme).toBe('light');
+      expect(store.theme).toBe('sakura-sky');
+      expect(document.documentElement.dataset.theme).toBe('sakura-sky');
+    } finally {
+      store.destroy();
+      Object.defineProperty(window, 'matchMedia', {
+        configurable: true,
+        writable: true,
+        value: originalMatchMedia,
+      });
+    }
+  });
 });

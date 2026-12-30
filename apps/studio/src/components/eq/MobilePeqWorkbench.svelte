@@ -531,11 +531,11 @@ function getCuratedPresetName(presetId: string): string {
       data-testid="mobile-peq-chart-sticky"
       class="mobile-peq-chart-sticky sticky top-0 z-20 overflow-hidden rounded-2xl border border-studio-border/80 bg-studio-panel/95 shadow-sm backdrop-blur-md"
     >
-      <div class="mobile-peq-chart-frame w-full">
+      <div class="mobile-peq-chart-frame flex w-full flex-col">
         {#if chart}
           {@render chart()}
         {:else}
-          <EqFrequencyChart />
+          <EqFrequencyChart touchMode={true} />
         {/if}
       </div>
     </div>

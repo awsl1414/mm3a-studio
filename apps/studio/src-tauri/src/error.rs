@@ -5,6 +5,7 @@
 
 use mm3a_community::CommunityError;
 use mm3a_core::{CoreError, OtaError};
+#[cfg(desktop)]
 use mm3a_daemon::{DaemonError, RpcErrorCode};
 use mm3a_fot::FotError;
 use mm3a_protocol::{FirmwareTrack, ProtocolError};
@@ -138,7 +139,7 @@ impl CommandError {
         }
     }
 
-    #[cfg(not(desktop))]
+    #[cfg(any(not(desktop), test))]
     pub fn unsupported_platform_capability(
         feature: &'static str,
         reason: &'static str,
@@ -174,6 +175,7 @@ impl CommandError {
     }
 }
 
+#[cfg(desktop)]
 impl From<RpcErrorCode> for ErrorCode {
     fn from(code: RpcErrorCode) -> Self {
         match code {
@@ -261,6 +263,7 @@ pub fn normalize_core_feature_key(feature: &str) -> &'static str {
     }
 }
 
+#[cfg(desktop)]
 impl From<DaemonError> for CommandError {
     fn from(err: DaemonError) -> Self {
         match err {

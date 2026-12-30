@@ -24,9 +24,9 @@ description: 面向 Agent 开发、排查、截图与回归 apps/studio 前端 U
   - `make ui-native-verify`（原生 macOS 三窗实拍验证 + CoreGraphics 窗口硬断言 + AI 混合评审）
   - `make ui-ai-audit ARGS="--dir <dir>"`（AI 混合视觉评审与 Agent 审查包生成）
 
-## 2. 零依赖 CDP 探针（`scripts/studio-debug.mjs`）
+## 2. 零依赖 CDP 探针与 Agent 一线调试 CLI（`scripts/studio-debug.mjs`）
 
-`node scripts/studio-debug.mjs`（或 `pnpm run studio:debug -- ...`）直接通过 Node 原生 WebSocket 与 CDP 驱动本地无头浏览器或连接运行中的调试端口，支持 5 个子命令：
+`node scripts/studio-debug.mjs`（或 `pnpm run studio:debug -- ...`）直接通过 Node 原生 WebSocket / HTTP 驱动无头浏览器或连接 Vite Dev Bridge，全部 JSON 输出均经强脱敏过滤（屏蔽 `apiKey` / `token` / `password` / `Bearer ` / `sk-*` / `AIzaSy*`），支持 10 个子命令：
 
 ```bash
 # 1. 列出全部标准预设场景
@@ -44,16 +44,33 @@ node scripts/studio-debug.mjs inspect \
   --fail-on-error
 
 # 3. 在目标页面上下文执行表达式（配合 window.__MM3A_DEV__）
-node scripts/studio-debug.mjs eval --scenario stock-125 "window.__MM3A_DEV__.getState()"
+node scripts/studio-debug.mjs eval --scenario stock-125 --expr "window.__MM3A_DEV__.getState()"
 
 # 4. 批量跑场景/语言/主题/视图矩阵并汇总错误
 node scripts/studio-debug.mjs matrix --fail-on-error
 
-# 5. 终端实时订阅 Vite Dev Bridge 事件流（零干扰观测运行中的浏览器或 Tauri Dev 窗口）
+# 5. 终端实时查询或清空 Vite Dev Bridge（/__mm3a_dev/*）
 node scripts/studio-debug.mjs tail
+
+# 6. 下发复合测试场景预设（v2full-18band / ios-mobile / christmas-egg / ota-hold-5s 或任意 JSON）
+node scripts/studio-debug.mjs scenario v2full-18band
+node scripts/studio-debug.mjs scenario '{"track":"V2Full","peqBandCount":18,"platformOverride":"ios-mobile"}'
+
+# 7. 下发一次性不可立即触发事件（节日礼盒/米娅离位/OTA 阶段瞬移/存储维护/通知/唤醒重连）
+node scripts/studio-debug.mjs trigger festival_drop '{"festivalId":"christmas","count":6}'
+node scripts/studio-debug.mjs trigger ota_dry_run '{"phase":"post_commit_hold"}'
+
+# 8. 运行时不变量门禁（0 错误 / 0 溢出 / localStorage 仅 boot-hint / 0 密钥泄漏；失败返回非 0 退出码）
+node scripts/studio-debug.mjs invariants
+
+# 9. 查看 L1/L2/L3 脱敏存储统计与维护报告（可选 --mode refresh|run_gc|aggressive_gc|reset_prompts）
+node scripts/studio-debug.mjs inspect-storage --mode run_gc
+
+# 10. 计算最近两次追踪快照的结构化 JSON diff（无需通读完整快照）
+node scripts/studio-debug.mjs diff-snapshot
 ```
 
-常用参数：`--scenario`、`--window popover`、`--locale`、`--theme`、`--view`、`--viewport`、`--screenshot`、`--fail-on-error`。
+常用参数：`--url`、`--window`、`--via <bridge|cdp>`、`--scenario`、`--locale`、`--theme`、`--view`、`--viewport`、`--screenshot`、`--fail-on-error`、`--mode`。
 
 ## 3. 11 个标准预设场景与 URL Query 参数
 
@@ -91,18 +108,19 @@ node scripts/studio-debug.mjs tail
 - **故障注入与延迟模拟**：`injectError`、`clearInjectedErrors`、`setLatency`
 - **并发/事件/硬件状态模拟**：`emitStaleSnapshot`、`emitNavigate`、`setLinuxUsbPermission`、`triggerOtaPhase`
 
-## 5. Vite Dev Bridge 与双窗观测总线
+## 5. 双通道调试台（人工 `⌘⇧D` Dev Lab + Vite Dev Bridge 观测总线）
 
-开发服务器内建以下桥接端点与双窗口同步通道：
+调试能力严格限定于非正式环境（`import.meta.env.DEV` 动态导入 + Vite `apply: 'serve'` 插件），包含双通道：
 
-- **HTTP 端点（`/__mm3a_dev/*`）**：
-  - `GET /__mm3a_dev/health`：桥接健康状态探测
-  - `GET /__mm3a_dev/events`：查看已记录的事件与追踪流
-  - `GET /__mm3a_dev/state`：读取当前上报的应用状态快照
-  - `GET /__mm3a_dev/contract`：获取内部 IPC / 调试契约摘要
-  - `POST /__mm3a_dev/clear`：清空桥接缓存的事件与状态记录
-- **双窗口同步通道**：`BroadcastChannel('mm3a-studio-dev-bus')`（用于在 `main` 与 `popover` 之间同步调试观测事件）
-- 配合 `node scripts/studio-debug.mjs tail` 可在不抢焦点、不修改页面的前提下实时查看浏览器或 Tauri Dev 窗口的事件输出。
+- **人工交互通道（`⌘⇧D` / `Ctrl+Shift+D` 呼出 `DevLabDrawer`）**：8 模块调试抽屉，由 `devLabEngine` 驱动，覆盖设备/轨道/18 段 PEQ/虚拟 VU、跨平台预设（macOS/Windows/Linux/iOS/Android/Tablet）、虚拟时钟与 15 节日彩蛋、氛围特效、米娅表情/离位演出、OTA 干跑阶段瞬移、AI/社区边界与存储维护 GC，以及运行时不变量体检。
+- **Agent 结构化调试桥（`/__mm3a_debug/*`，仅限回环同源且全量强脱敏）**：
+  - `POST /__mm3a_debug/scenario`：下发复合场景预设或 JSON 载荷，返回结构化回执与前后状态 diff
+  - `POST /__mm3a_debug/trigger`：下发一次性事件触发（`festival_drop` / `mascot_departure` / `ota_dry_run` / `storage_maintenance` / `system_notification` / `hardware_fault` 等）
+  - `GET /__mm3a_debug/invariants`：拉取运行时不变量体检报告（支持前端 `POST` 上报与桥接遥测兜底）
+  - `GET /__mm3a_debug/diff-snapshot`：基于最近两次追踪快照自动计算结构化字段 diff
+- **遥测观测端点（`/__mm3a_dev/*`）与双窗总线**：
+  - `GET /__mm3a_dev/health`、`GET /__mm3a_dev/events`、`GET /__mm3a_dev/state`、`GET /__mm3a_dev/contract`、`POST /__mm3a_dev/clear`
+  - `BroadcastChannel('mm3a-studio-dev-bus')` 用于在 `main` 与 `popover` 之间同步调试观测事件，配合 `node scripts/studio-debug.mjs tail` 零干扰观测。
 
 ## 6. Tauri 2 Rust 后端 `dev-debug` 特性联调
 
@@ -146,15 +164,11 @@ cargo ... --features dev-debug
 
 ## 8. 不可违背的红线
 
-- **生产包纯净度硬门禁**：严禁将 Mock、Dev Harness 或调试日志带入生产 `apps/studio/dist/`。`scripts/verify_dist_purity.mjs`（已接入 `scripts/verify.mjs` 的 `web` 验证组）会拦截以下禁用标识符及非调试构建下的 `.map` 文件：
-  - `MockStudioTransport`
-  - `DEV_MOCK_DEBUG_LOGS`
-  - `DEV_MOCK_I2C_REGISTERS`
-  - `__MM3A_DEV__`
-  - `mm3a-studio-dev-bus`
-  - `/__mm3a_dev/`
-  - `TracingStudioTransport`
-  - `installStudioDevHarness`
+- **生产包纯净度硬门禁（调试功能仅限非正式环境）**：严禁将 Mock、Dev Harness、Dev Lab 或调试日志带入生产 `apps/studio/dist/`。`scripts/verify_dist_purity.mjs`（已接入 `scripts/verify.mjs` 的 `web` 验证组）会断层扫描所有 `.js`/`.mjs`/`.html`/`.css` 产物，拦截以下禁用符号及非调试构建下的 `.map` 文件：
+  - `MockStudioTransport`、`TracingStudioTransport`、`installStudioDevHarness`
+  - `DEV_MOCK_DEBUG_LOGS`、`DEV_MOCK_I2C_REGISTERS`、`DEV_LAB_OTA_DRY_RUN`
+  - `__MM3A_DEV__`、`mm3a-studio-dev-bus`、`/__mm3a_dev/`、`__mm3a_debug`
+  - `DevLabDrawer`、`dev-lab-engine`、`devLabEngine`、`applyScenario`、`runRuntimeInvariants`
 - **禁止放宽生产安全策略**：严禁修改生产 `tauri.conf.json` 的 CSP（如置为 `null` 或引入 `unsafe-eval`）。
 - **禁止绕过硬件安全护栏**：调试模式与故障注入同样不得绕过 Flash 磨损锁止（原厂 `1.2.5`）、E-10 固件校验、BLE `FF15` 终块 ≥5 s 保连守卫及 `MSC 0xF0` / `HID 0x3A` 封锁。
 - **严禁底层代号外泄至用户 UI**：调试场景名、芯片型号、内部协议寄存器与勘误代号仅限开发工具与调试视图，不得泄漏到面向普通用户的界面文案。

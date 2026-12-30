@@ -7,6 +7,7 @@
 use mm3a_community::{CommunityError, KeyringBackend};
 
 /// 环境变量开关：显式禁用系统钥匙串（用于无头容器、CI 或隔离回归环境强制走 `0o600` 隔离文件）。
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 const DISABLE_OS_KEYRING_ENV: &str = "MM3A_DISABLE_OS_KEYRING";
 
 /// 基于系统原生凭据库的 [`KeyringBackend`] 实现。
@@ -18,6 +19,7 @@ impl OsKeyringBackend {
         Self
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn is_disabled_by_env() -> bool {
         std::env::var(DISABLE_OS_KEYRING_ENV).is_ok_and(|raw| {
             let trimmed = raw.trim();

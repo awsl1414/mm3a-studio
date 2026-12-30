@@ -16,6 +16,7 @@ import {
   Trash2,
   Upload,
 } from '@lucide/svelte';
+import type { Component } from 'svelte';
 import {
   BUILTIN_THEME_PALETTES,
   COMMUNITY_REGIONS,
@@ -25,15 +26,18 @@ import {
 } from '../lib/constants';
 import { SUPPORTED_LOCALES } from '../lib/i18n';
 import { handleAvatarFileInputEvent } from '../lib/mascot-avatar';
+import { resolveSettingsCards } from '../lib/platform-registry';
 import { deviceStore, i18nStore, mascotStore, otaStore, themeStore } from '../lib/stores';
-import type { CustomThemeDefinition, StudioThemeId } from '../lib/types';
+import type {
+  CustomThemeDefinition,
+  MascotExpression,
+  MascotPersonaId,
+  StudioThemeId,
+} from '../lib/types';
 import AiSettingsCard from './AiSettingsCard.svelte';
-import AmbientEffectsCard from './AmbientEffectsCard.svelte';
 import CustomThemeEditor from './CustomThemeEditor.svelte';
 import DataBackupCard from './DataBackupCard.svelte';
 import GlassSurfaceCard from './GlassSurfaceCard.svelte';
-import LinuxUsbAuthCard from './LinuxUsbAuthCard.svelte';
-import MascotCharacter from './mascot/MascotCharacter.svelte';
 import NotificationSettingsCard from './NotificationSettingsCard.svelte';
 import StudioSwitch from './StudioSwitch.svelte';
 import {
@@ -50,9 +54,53 @@ let editingTheme = $state<CustomThemeDefinition | null>(null);
 let importOpen = $state(false);
 let importJsonText = $state('');
 let importError = $state<string | null>(null);
-let avatarInput: HTMLInputElement | null = null;
+let avatarInput = $state<HTMLInputElement | null>(null);
 
 const mascotSizeItems = MASCOT_SIZES.map((sz) => ({ id: sz }));
+
+let LazyAmbientEffectsCard = $state.raw<Component | null>(null);
+let LazyLinuxUsbAuthCard = $state.raw<Component<{ variant?: 'inline' | 'card' }> | null>(null);
+let LazyMascotCharacter = $state.raw<Component<{
+  persona: MascotPersonaId;
+  expression: MascotExpression;
+  customAvatar?: string | null;
+  vuLevel?: number;
+  audioReactive?: boolean;
+  tapped?: boolean;
+  ariaLabel?: string;
+}> | null>(null);
+
+let resolvedPlatform = $derived(deviceStore.extendedPlatform);
+let visibleSettingsCardIds = $derived(
+  new Set(
+    resolveSettingsCards({
+      platform: resolvedPlatform,
+      device: deviceStore.capabilities,
+      connected: deviceStore.isOnline,
+      mascotDesktopSupported: true,
+      linuxUsbSupported: Boolean(deviceStore.linuxUsbPermission?.supported),
+    }).map((card) => card.id),
+  ),
+);
+
+$effect(() => {
+  if (__MM3A_MOBILE_BUILD__) return;
+  if (visibleSettingsCardIds.has('ambient_effects') && !LazyAmbientEffectsCard) {
+    void import('./AmbientEffectsCard.svelte').then((mod) => {
+      LazyAmbientEffectsCard = mod.default;
+    });
+  }
+  if (visibleSettingsCardIds.has('linux_usb_auth') && !LazyLinuxUsbAuthCard) {
+    void import('./LinuxUsbAuthCard.svelte').then((mod) => {
+      LazyLinuxUsbAuthCard = mod.default;
+    });
+  }
+  if (visibleSettingsCardIds.has('desktop_mascot') && !LazyMascotCharacter) {
+    void import('./mascot/MascotCharacter.svelte').then((mod) => {
+      LazyMascotCharacter = mod.default;
+    });
+  }
+});
 
 let m = $derived(i18nStore.m);
 let copy = $derived(m.settings);
@@ -473,11 +521,19 @@ function handleAvatarSelected(event: Event): void {
     <GlassSurfaceCard embedded />
   </SectionCard>
 
-  <!-- 氛围外观特效与节日彩蛋 -->
-  <AmbientEffectsCard />
+  <!-- 氛围外观特效与节日彩蛋（按平台能力注册表裁剪） -->
+  {#if !__MM3A_MOBILE_BUILD__ && visibleSettingsCardIds.has('ambient_effects') && LazyAmbientEffectsCard}
+    <div data-settings-card="ambient_effects" class="contents">
+      <LazyAmbientEffectsCard />
+    </div>
+  {/if}
 
-  <!-- 分区 3：Linux USB 设备授权（仅 Linux 展示） -->
-  <LinuxUsbAuthCard variant="card" />
+  <!-- 分区 3：Linux USB 设备授权（仅 Linux 桌面展示） -->
+  {#if !__MM3A_MOBILE_BUILD__ && visibleSettingsCardIds.has('linux_usb_auth') && LazyLinuxUsbAuthCard}
+    <div data-settings-card="linux_usb_auth" class="contents">
+      <LazyLinuxUsbAuthCard variant="card" />
+    </div>
+  {/if}
 
   <!-- 分区 3：系统通知与提示管理 -->
   <NotificationSettingsCard />
@@ -545,8 +601,9 @@ function handleAvatarSelected(event: Event): void {
       </LiquidCardSelector>
     </SectionCard>
 
-    <!-- 分区 4：窗口、托盘与系统集成（仅桌面端展示） -->
-    {#if !deviceStore.platform.isMobile}
+    <!-- 分区 4：窗口、托盘与系统集成（按平台能力注册表裁剪） -->
+    {#if visibleSettingsCardIds.has('window_and_tray')}
+      <div data-settings-card="window_and_tray" class="contents">
       <SectionCard title={copy.windowAndTray.title} subtitle={copy.windowAndTray.subtitle}>
         {#snippet icon()}
           <div class="flex h-9 w-9 items-center justify-center rounded-xl border border-accent-emerald/35 bg-accent-emerald/10 text-accent-emerald">
@@ -608,9 +665,12 @@ function handleAvatarSelected(event: Event): void {
           </SettingRow>
         </div>
       </SectionCard>
+      </div>
     {/if}
 
-    <!-- 分区 5：声学助教与纯净监听 -->
+    <!-- 分区 5：声学助教与纯净监听（按平台能力注册表裁剪） -->
+    {#if !__MM3A_MOBILE_BUILD__ && visibleSettingsCardIds.has('desktop_mascot')}
+    <div data-settings-card="desktop_mascot" class="contents">
     <SectionCard title={copy.assistant.title} subtitle={copy.assistant.subtitle}>
       {#snippet icon()}
         <div class="flex h-9 w-9 items-center justify-center rounded-xl border border-accent-rose/35 bg-accent-rose/10 text-accent-rose">
@@ -638,15 +698,17 @@ function handleAvatarSelected(event: Event): void {
             aria-label={mascotCopy.slot.tapMascotAriaLabel}
             class="h-16 w-16 shrink-0 cursor-pointer rounded-full transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-accent-cyan"
           >
-            <MascotCharacter
-              persona={mascotStore.persona}
-              expression={mascotExpression}
-              customAvatar={mascotStore.customAvatar}
-              vuLevel={0.45}
-              audioReactive={mascotStore.audioReactive}
-              tapped={mascotStore.tapActive}
-              ariaLabel={mascotDisplayName}
-            />
+            {#if LazyMascotCharacter}
+              <LazyMascotCharacter
+                persona={mascotStore.persona}
+                expression={mascotExpression}
+                customAvatar={mascotStore.customAvatar}
+                vuLevel={0.45}
+                audioReactive={mascotStore.audioReactive}
+                tapped={mascotStore.tapActive}
+                ariaLabel={mascotDisplayName}
+              />
+            {/if}
           </button>
           <div class="min-w-0 flex-1 space-y-1">
             <div class="flex flex-wrap items-center gap-1.5">
@@ -689,12 +751,14 @@ function handleAvatarSelected(event: Event): void {
           >
             {#snippet renderItem(card)}
               <div class="h-12 w-12">
-                <MascotCharacter
-                  persona={card.pid}
-                  expression="calm"
-                  audioReactive={false}
-                  ariaLabel={card.copy.name}
-                />
+                {#if LazyMascotCharacter}
+                  <LazyMascotCharacter
+                    persona={card.pid}
+                    expression="calm"
+                    audioReactive={false}
+                    ariaLabel={card.copy.name}
+                  />
+                {/if}
               </div>
               <span class="mt-1 truncate text-[11px] font-semibold text-studio-ink">
                 {card.copy.shortName}
@@ -832,7 +896,7 @@ function handleAvatarSelected(event: Event): void {
             {/snippet}
           </SettingRow>
 
-          {#if !deviceStore.platform.isMobile && mascotStore.desktopState.supported}
+          {#if resolvedPlatform.supportsDesktopMascot && mascotStore.desktopState.supported}
             <SettingRow
               title={copy.assistant.floatingCompanionTitle}
               description={copy.assistant.floatingCompanionDesc}
@@ -890,6 +954,8 @@ function handleAvatarSelected(event: Event): void {
         </div>
       </div>
     </SectionCard>
+    </div>
+    {/if}
   </div>
 
   <!-- 分区 7：AI 声学辅助与桌宠对话配置 -->

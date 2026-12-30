@@ -337,7 +337,10 @@ async function measureMainPageGeometry(cdp) {
     const assistant = document.querySelector('[data-testid="studio-assistant-slot"]');
     const deviceCard = document.querySelector('[data-testid="studio-device-status"]');
     const main = document.querySelector('[data-testid="studio-main"]');
-    if (!header || !sidebar || !assistant || !deviceCard || !main) {
+    const pill = document.querySelector('[data-testid="topbar-firmware-pill"]');
+    const pillLabel = pill?.querySelector('[data-testid="topbar-firmware-label"]');
+    const pillChevronSlot = pill?.querySelector('[data-testid="topbar-firmware-chevron-slot"]');
+    if (!header || !sidebar || !assistant || !deviceCard || !main || !pill) {
       throw new Error('缺少关键布局锚点元素');
     }
     const hr = header.getBoundingClientRect();
@@ -345,6 +348,7 @@ async function measureMainPageGeometry(cdp) {
     const ar = assistant.getBoundingClientRect();
     const dr = deviceCard.getBoundingClientRect();
     const mr = main.getBoundingClientRect();
+    const pr = pill.getBoundingClientRect();
 
     const headerControls = Array.from(header.querySelectorAll('button, a, select')).map((el) => ({
       text: (el.textContent || '').trim(),
@@ -374,6 +378,13 @@ async function measureMainPageGeometry(cdp) {
       deviceCardTop: round2(dr.top),
       deviceCardHeight: round2(dr.height),
       mainWidth: round2(mr.width),
+      pillX: round2(pr.x),
+      pillY: round2(pr.y),
+      pillWidth: round2(pr.width),
+      pillHeight: round2(pr.height),
+      pillChevronSlotMounted: Boolean(pillChevronSlot),
+      pillChevronHidden: pillChevronSlot?.getAttribute('data-hidden') ?? '',
+      pillLabelTruncated: pillLabel ? pillLabel.scrollWidth > pillLabel.clientWidth : false,
       docScrollWidth: document.documentElement.scrollWidth,
       docClientWidth: document.documentElement.clientWidth,
       mainScrollWidth: main.scrollWidth,
@@ -643,6 +654,18 @@ async function run() {
             `[1220×780 ${locale}/${pageId}] 主窗顶栏违规包含语言/主题按钮: ${JSON.stringify(geom.forbiddenHeaderControl)}`,
           );
         }
+        if (!geom.pillChevronSlotMounted) {
+          failures.push(`[1220×780 ${locale}/${pageId}] 顶栏状态胶囊右侧指示槽意外卸载`);
+        }
+        if (geom.pillLabelTruncated) {
+          failures.push(`[1220×780 ${locale}/${pageId}] 顶栏状态胶囊文案发生截断`);
+        }
+        const expectedHidden = pageId === 'firmware' ? '1' : '0';
+        if (geom.pillChevronHidden !== expectedHidden) {
+          failures.push(
+            `[1220×780 ${locale}/${pageId}] 顶栏状态胶囊指示槽显隐状态异常: 期望 data-hidden="${expectedHidden}"，实际 "${geom.pillChevronHidden}"`,
+          );
+        }
 
         if (pageId === 'debug') {
           const kvRows = await measureDebugKeyValueRows(cdp);
@@ -670,6 +693,10 @@ async function run() {
       'deviceCardTop',
       'deviceCardHeight',
       'mainWidth',
+      'pillX',
+      'pillY',
+      'pillWidth',
+      'pillHeight',
     ];
     const baseline = desktopMeasurements[0];
     const deltas = {};
@@ -684,6 +711,51 @@ async function run() {
         failures.push(
           `[1220×780 14 视图零跳变失败] ${key} 最大偏移 Δ = ${maxDelta} px（严格要求 === 0 px）`,
         );
+      }
+    }
+
+    // 校验跨固件轨道切换（含最长文案 v2-debug）及 console ↔ firmware 点击切换时胶囊 x/y/w/h Δ = 0 px
+    const pillRectKeys = ['pillX', 'pillY', 'pillWidth', 'pillHeight'];
+    for (const locale of LOCALES) {
+      await clickSelector(cdp, 'button[data-nav-id="settings"]');
+      await clickSelector(cdp, `button[data-locale-id="${locale}"]`);
+      await clickSelector(cdp, 'button[data-nav-id="console"]');
+      const previewTrackCount = await cdp.evaluate(
+        `document.querySelectorAll('[data-liquid-segment-slot="firmware-preview-tracks"] [role="radio"]').length`,
+      );
+      for (let idx = 0; idx < previewTrackCount; idx += 1) {
+        await cdp.evaluate(`(() => {
+          const radios = document.querySelectorAll('[data-liquid-segment-slot="firmware-preview-tracks"] [role="radio"]');
+          radios[${idx}]?.click();
+        })()`);
+        await waitFrames(cdp, 3);
+        const trackGeom = await measureMainPageGeometry(cdp);
+        if (trackGeom.pillLabelTruncated) {
+          failures.push(`[1220×780 ${locale}/track#${idx}] 顶栏状态胶囊轨道文案发生截断`);
+        }
+        for (const key of pillRectKeys) {
+          if (trackGeom[key] !== baseline[key]) {
+            failures.push(
+              `[1220×780 ${locale}/track#${idx}] 切换固件轨道后 ${key} 偏移: ${baseline[key]} -> ${trackGeom[key]}`,
+            );
+          }
+        }
+      }
+      if (previewTrackCount > 0) {
+        await cdp.evaluate(`(() => {
+          const radios = document.querySelectorAll('[data-liquid-segment-slot="firmware-preview-tracks"] [role="radio"]');
+          radios[0]?.click();
+        })()`);
+        await waitFrames(cdp, 3);
+      }
+      await clickSelector(cdp, '[data-testid="topbar-firmware-pill"]');
+      const afterPillClickGeom = await measureMainPageGeometry(cdp);
+      for (const key of pillRectKeys) {
+        if (afterPillClickGeom[key] !== baseline[key]) {
+          failures.push(
+            `[1220×780 ${locale}/pill-click->firmware] 点击顶栏胶囊进入固件页后 ${key} 偏移: ${baseline[key]} -> ${afterPillClickGeom[key]}`,
+          );
+        }
       }
     }
 
@@ -757,25 +829,45 @@ async function run() {
     await clickSelector(cdp, 'button[data-locale-id="zh-CN"]');
 
     // =========================================================================
-    // 检查 2：920×620 最小窗口视口（全 7 页零横向溢出）
+    // 检查 2：920×620 最小窗口视口（全 7 页零横向溢出 + 顶栏单行胶囊 Δ = 0 px）
     // =========================================================================
     await setViewport(cdp, MIN_VIEWPORT.width, MIN_VIEWPORT.height);
     const minViewportRows = [];
+    let minBaseline = null;
     for (const pageId of NAV_PAGES) {
       await clickSelector(cdp, `button[data-nav-id="${pageId}"]`);
       const geom = await measureMainPageGeometry(cdp);
+      if (!minBaseline) minBaseline = geom;
       const overflow =
         geom.docScrollWidth > geom.docClientWidth || geom.mainScrollWidth > geom.mainClientWidth;
+      const headerWrapped = geom.headerHeight !== baseline.headerHeight;
+      const pillShifted = ['pillX', 'pillY', 'pillWidth', 'pillHeight'].some(
+        (k) => geom[k] !== minBaseline[k],
+      );
       minViewportRows.push({
         pageId,
         doc: `${geom.docScrollWidth}/${geom.docClientWidth}`,
         main: `${geom.mainScrollWidth}/${geom.mainClientWidth}`,
-        status: overflow ? 'FAIL' : 'PASS',
+        pill: `${geom.pillX},${geom.pillY} (${geom.pillWidth}×${geom.pillHeight})`,
+        headerH: `${geom.headerHeight}px`,
+        status: overflow || headerWrapped || pillShifted ? 'FAIL' : 'PASS',
       });
       if (overflow) {
         failures.push(
           `[920×620 ${pageId}] 出现横向溢出: doc=${geom.docScrollWidth}/${geom.docClientWidth}, main=${geom.mainScrollWidth}/${geom.mainClientWidth}`,
         );
+      }
+      if (headerWrapped) {
+        failures.push(
+          `[920×620 ${pageId}] 桌面顶栏发生折行跳变: headerHeight=${geom.headerHeight}px（期望与标准视口一致 ${baseline.headerHeight}px）`,
+        );
+      }
+      for (const key of ['pillX', 'pillY', 'pillWidth', 'pillHeight']) {
+        if (geom[key] !== minBaseline[key]) {
+          failures.push(
+            `[920×620 ${pageId}] 顶栏胶囊发生跳变: ${key} ${minBaseline[key]} -> ${geom[key]}`,
+          );
+        }
       }
     }
 
@@ -865,6 +957,7 @@ async function run() {
           'Dev Top',
           'Dev H',
           'Main W',
+          'Pill Rect (x,y w×h)',
           'Overflow',
         ],
         desktopMeasurements.map((r) => [
@@ -877,6 +970,7 @@ async function run() {
           `${r.deviceCardTop}px`,
           `${r.deviceCardHeight}px`,
           `${r.mainWidth}px`,
+          `${r.pillX},${r.pillY} ${r.pillWidth}×${r.pillHeight}`,
           r.docScrollWidth > r.docClientWidth || r.mainScrollWidth > r.mainClientWidth
             ? 'OVERFLOW'
             : '0',
@@ -916,11 +1010,11 @@ async function run() {
       ),
     );
 
-    console.log('\n=== 检查 2：920×620 最小窗口视口（全 7 页零横向溢出） ===');
+    console.log('\n=== 检查 2：920×620 最小窗口视口（全 7 页零横向溢出 + 顶栏胶囊 Δ = 0 px） ===');
     console.log(
       formatTable(
-        ['Page', 'Doc scroll/client', 'Main scroll/client', 'Result'],
-        minViewportRows.map((r) => [r.pageId, r.doc, r.main, r.status]),
+        ['Page', 'Doc scroll/client', 'Main scroll/client', 'Header H', 'Pill Rect', 'Result'],
+        minViewportRows.map((r) => [r.pageId, r.doc, r.main, r.headerH, r.pill, r.status]),
       ),
     );
 

@@ -180,6 +180,7 @@ export interface DevQueryOptions {
   locale?: StudioLocale;
   theme?: StudioThemeId;
   view?: NavSection;
+  platform?: string;
   latencyMs: number;
   bridgeEnabled: boolean;
 }
@@ -197,6 +198,7 @@ export function parseDevQuery(search?: string): DevQueryOptions {
   const rawLocale = params.get('locale')?.trim();
   const rawTheme = params.get('theme')?.trim();
   const rawView = params.get('view')?.trim();
+  const rawPlatform = (params.get('mm3a_platform') ?? params.get('platform'))?.trim().toLowerCase();
   const rawLatency = params.get('latency')?.trim();
   const rawBridge = params.get('bridge')?.trim().toLowerCase();
 
@@ -216,6 +218,7 @@ export function parseDevQuery(search?: string): DevQueryOptions {
     locale: isStudioLocale(rawLocale) ? rawLocale : undefined,
     theme: isValidDevTheme(rawTheme) ? rawTheme : undefined,
     view: isValidNavView(rawView) ? rawView : undefined,
+    platform: rawPlatform || undefined,
     latencyMs,
     bridgeEnabled,
   };

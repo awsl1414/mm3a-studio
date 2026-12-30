@@ -1,5 +1,5 @@
-import { resolveHardwarePeqLimit } from '../constants';
 import { i18nStore, type StudioWindowKind } from '../i18n';
+import { normalizeCommandError } from '../transport';
 import { AiStore, aiStore } from './ai.svelte';
 import { AmbientStore } from './ambient.svelte';
 import { AutomationStore } from './automation.svelte';
@@ -34,7 +34,7 @@ export const logsStore = new LogsStore();
 export const toastStore = new ToastStore();
 export const otaStore = new OtaStore();
 export const quickPeqStore = new QuickPeqStore({
-  getHardwareBandLimit: () => resolveHardwarePeqLimit(deviceStore.snapshot),
+  getHardwareBandLimit: () => deviceStore.snapshot.capabilities.max_peq_bands,
 });
 export const automationStore = new AutomationStore({
   onError: (err) => {
@@ -47,6 +47,8 @@ export const automationStore = new AutomationStore({
 export const themeStore = new ThemeStore({
   logs: logsStore,
   i18n: i18nStore,
+  useHostSystemColorScheme: () =>
+    !__MM3A_MOBILE_BUILD__ && deviceStore.extendedPlatform.formFactor !== 'mobile',
   onNotice: (notice) => deviceStore.notify(notice),
   onSecretQuote: (index) => toastStore.pushSecretQuote(index),
   onThemeApplied: (immediate) => glassStore.notifyThemeChanged(immediate),
@@ -135,7 +137,7 @@ export const deviceStore = new DeviceStore({
 export const eqWorkbenchStore = new EqWorkbenchStore({
   getTransport: () => deviceStore.getTransport(),
   getSampleRateHz: () => deviceStore.snapshot.stream.sampleRateHz,
-  getHardwareBandLimit: () => resolveHardwarePeqLimit(deviceStore.snapshot),
+  getHardwareBandLimit: () => deviceStore.snapshot.capabilities.max_peq_bands,
   applyToDevice: (bands, preGainDb, persist) =>
     deviceStore.applyPeqBands(bands, preGainDb, persist),
   logs: logsStore,
@@ -169,58 +171,98 @@ export async function mountStudioStores(windowKind: StudioWindowKind = 'main'): 
 
   if (transport) {
     const isNativePreviewOverride = transport.isPreview && hasStoredPrefs;
-    await themeStore.attachTransport(transport);
+
+    const isMobileRuntime = __MM3A_MOBILE_BUILD__ || deviceStore.extendedPlatform.isMobile;
+
+    // 关键路径仅单轮并发拉取当前窗口首帧可见 Store，避免串行瀑布流击穿原生主窗 Ready-to-Show 兜底阈值。
+    const criticalTasks: Promise<unknown>[] = [themeStore.attachTransport(transport)];
     // 独立透明桌宠窗口（mascot）绝不参与原生窗口液态玻璃同步，避免破坏透明穿透。
     if (windowKind !== 'mascot') {
-      await glassStore.attachTransport(transport);
+      criticalTasks.push(glassStore.attachTransport(transport));
     }
-    await automationStore.attachTransport(transport);
-    await mascotStore.attachTransport(transport);
-    await quickPeqStore.attachTransport(transport);
-    await eqWorkbenchStore.attachTransport(transport);
-    await aiStore.attachTransport(transport);
+    if (!isMobileRuntime) {
+      criticalTasks.push(mascotStore.attachTransport(transport));
+    }
+    if (windowKind === 'main') {
+      criticalTasks.push(quickPeqStore.attachTransport(transport));
+    }
+
+    await Promise.all(criticalTasks);
     if (gen !== mountGeneration) {
       return;
     }
+
     if (isNativePreviewOverride) {
       await themeStore.persistPreferencesToHost();
     } else {
       themeStore.applyPreferences(deviceStore.snapshot.preferences);
     }
+    if (gen !== mountGeneration) {
+      return;
+    }
 
-    // 仅由主窗口在启动挂载后触发一次深夜伴听/节日问候系统通知检查（自然日去重，非阻塞）。
+    // 亮窗后后台并发水合非首屏必需 Store（快捷键、调音工作台、AI 助手），绝不阻塞首帧 Ready-to-Show。
     if (windowKind === 'main') {
       void themeStore.maybeDispatchTemporalGreeting(transport, i18nStore.m);
+      const deferredTasks: Promise<unknown>[] = [
+        eqWorkbenchStore.attachTransport(transport),
+        aiStore.attachTransport(transport),
+      ];
+      if (!isMobileRuntime) {
+        deferredTasks.push(automationStore.attachTransport(transport));
+      }
+      void Promise.allSettled(deferredTasks).then(() => {
+        if (gen !== mountGeneration) {
+          automationStore.destroy();
+          eqWorkbenchStore.destroy();
+          aiStore.destroy();
+        }
+      });
+    } else if (windowKind === 'popover') {
+      void automationStore.attachTransport(transport).then(() => {
+        if (gen !== mountGeneration) {
+          automationStore.destroy();
+        }
+      });
     }
 
     if (import.meta.env.DEV) {
-      if (transport.isPreview) {
-        const { DEV_MOCK_DEBUG_LOGS } = await import('../defaults');
-        if (gen !== mountGeneration) {
-          return;
-        }
-        logsStore.seed(DEV_MOCK_DEBUG_LOGS);
-      }
+      void (async () => {
+        try {
+          if (transport.isPreview) {
+            const { DEV_MOCK_DEBUG_LOGS } = await import('../defaults');
+            if (gen !== mountGeneration) {
+              return;
+            }
+            logsStore.seed(DEV_MOCK_DEBUG_LOGS);
+          }
 
-      const { installStudioDevHarness } = await import('../dev');
-      if (gen !== mountGeneration) {
-        return;
-      }
-      const handle = installStudioDevHarness({
-        windowKind,
-        transport,
-        deviceStore,
-        otaStore,
-        themeStore,
-        logsStore,
-        automationStore,
-        i18nStore,
-        glassStore,
-        mascotStore,
-        eqWorkbenchStore,
-      });
-      devHarnessCleanup = () => handle.destroy();
-      await handle.api.ready();
+          const { installStudioDevHarness } = await import('../dev');
+          if (gen !== mountGeneration) {
+            return;
+          }
+          const handle = installStudioDevHarness({
+            windowKind,
+            transport,
+            deviceStore,
+            otaStore,
+            themeStore,
+            logsStore,
+            automationStore,
+            i18nStore,
+            glassStore,
+            mascotStore,
+            eqWorkbenchStore,
+          });
+          devHarnessCleanup = () => handle.destroy();
+          await handle.api.ready();
+        } catch (err) {
+          if (gen === mountGeneration) {
+            const normalized = normalizeCommandError(err);
+            logsStore.push('WARN', 'DEV', `${normalized.code}: ${normalized.message}`);
+          }
+        }
+      })();
     }
   }
 }

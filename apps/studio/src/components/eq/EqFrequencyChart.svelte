@@ -11,6 +11,13 @@ import { deviceStore, eqWorkbenchStore, i18nStore } from '../../lib/stores';
 import type { FilterType } from '../../lib/types';
 import { LiquidGlassSegment } from '../ui';
 
+interface Props {
+  touchMode?: boolean;
+  chartHeightPx?: number;
+}
+
+let { touchMode, chartHeightPx }: Props = $props();
+
 type YRangeOption = '6' | '12' | '18' | '24';
 
 const Y_RANGE_ITEMS: ReadonlyArray<{ id: YRangeOption }> = [
@@ -62,6 +69,8 @@ const ACOUSTIC_ZONES: ReadonlyArray<{ key: ZoneKey; minHz: number; maxHz: number
 let svgEl: SVGSVGElement | null = $state(null);
 let yRangeSpan = $state<YRangeOption>('18');
 let draggingIndex = $state<number | null>(null);
+let isTouchDrag = $state(false);
+let pinchingBandIndex = $state<number | null>(null);
 let hoveredBandIndex = $state<number | null>(null);
 let wheelReadoutBandIndex = $state<number | null>(null);
 let activeZoneKey = $state<ZoneKey | null>(null);
@@ -73,10 +82,18 @@ let hoverPoint = $state<{
   peqDb: number;
 } | null>(null);
 
-// 拖拽起点锚点（非响应式，避免 pointermove 期间重复触发无关订阅）
+// 拖拽起点锚点与多指捏合状态（非响应式，避免 pointermove 期间重复触发无关订阅）
 let dragStartBandGain = 0;
 let dragStartPlotDb = 0;
+let gestureHistoryStarted = false;
+let pinchStartDist = 0;
+let pinchStartQ = 1.0;
+const activePointers = new Map<number, { x: number; y: number }>();
 let wheelReadoutTimer: ReturnType<typeof setTimeout> | null = null;
+
+let effectiveTouchMode = $derived(
+  touchMode ?? deviceStore.extendedPlatform.formFactor === 'mobile',
+);
 
 $effect(() => {
   return () => {
@@ -312,10 +329,32 @@ let bandHandles = $derived.by(() => {
   return raw.sort((a, b) => a.paintOrder - b.paintOrder || a.index - b.index);
 });
 
-let activeInspectIndex = $derived(draggingIndex ?? wheelReadoutBandIndex ?? hoveredBandIndex);
+let activeInspectIndex = $derived(
+  pinchingBandIndex ?? draggingIndex ?? wheelReadoutBandIndex ?? hoveredBandIndex,
+);
 let activeInspectBand = $derived(
   activeInspectIndex !== null ? (eqWorkbenchStore.bands[activeInspectIndex] ?? null) : null,
 );
+
+let touchHudState = $derived.by(() => {
+  const idx = pinchingBandIndex ?? (isTouchDrag ? draggingIndex : null);
+  if (idx === null) return null;
+  const handle = bandHandles.find((h) => h.index === idx);
+  const band = eqWorkbenchStore.bands[idx];
+  if (!handle || !band) return null;
+  const leftPercent = Math.max(12, Math.min(88, (handle.cx / SVG_W) * 100));
+  const topPercent = Math.max(6, Math.min(92, (handle.cy / SVG_H) * 100));
+  const flipBelow = topPercent < 28;
+  return {
+    index: idx,
+    band,
+    color: handle.color,
+    leftPercent,
+    topPercent,
+    flipBelow,
+    pinching: pinchingBandIndex !== null,
+  };
+});
 
 function clientToSvgCoords(clientX: number, clientY: number): { x: number; y: number } | null {
   if (!svgEl) return null;
@@ -327,7 +366,77 @@ function clientToSvgCoords(clientX: number, clientY: number): { x: number; y: nu
   };
 }
 
+/**
+ * 密集 18 段触控命中择优：按真实屏幕像素欧氏距离选取最近节点，已选中节点享 +4px 权重优势。
+ */
+function pickNearestTouchBandIndex(clientX: number, clientY: number, fallbackIndex: number): number {
+  if (!svgEl) return fallbackIndex;
+  const rect = svgEl.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return fallbackIndex;
+
+  let bestIndex = fallbackIndex;
+  let bestScore = Number.POSITIVE_INFINITY;
+  for (const pt of bandHandles) {
+    const px = rect.left + (pt.cx / SVG_W) * rect.width;
+    const py = rect.top + (pt.cy / SVG_H) * rect.height;
+    const dist = Math.hypot(clientX - px, clientY - py);
+    const score = pt.selected ? dist - 4 : dist;
+    if (dist <= 32 && score < bestScore) {
+      bestScore = score;
+      bestIndex = pt.index;
+    }
+  }
+  return bestIndex;
+}
+
+function getTwoPointerDistance(): number {
+  const iter = activePointers.values();
+  const first = iter.next().value;
+  const second = iter.next().value;
+  if (!first || !second) return 0;
+  return Math.hypot(second.x - first.x, second.y - first.y);
+}
+
+function beginPinchGesture(): void {
+  const targetIdx = draggingIndex ?? eqWorkbenchStore.selectedBandIndex;
+  const band = eqWorkbenchStore.bands[targetIdx];
+  if (!band) return;
+  const dist = getTwoPointerDistance();
+  if (dist < 4) return;
+  draggingIndex = null;
+  isTouchDrag = true;
+  pinchingBandIndex = targetIdx;
+  pinchStartDist = dist;
+  pinchStartQ = band.q;
+  if (!gestureHistoryStarted) {
+    eqWorkbenchStore.beginDragHistory();
+    gestureHistoryStarted = true;
+  }
+}
+
+function handleSvgPointerDown(event: PointerEvent): void {
+  activePointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+  if (activePointers.size === 2) {
+    beginPinchGesture();
+  }
+}
+
 function handleSvgPointerMove(event: PointerEvent): void {
+  if (activePointers.has(event.pointerId)) {
+    activePointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+  }
+
+  if (pinchingBandIndex !== null && activePointers.size >= 2) {
+    const curDist = Math.max(8, getTwoPointerDistance());
+    const ratio = pinchStartDist / curDist;
+    const nextQ = Math.max(
+      PEQ_LIMITS.Q_MIN,
+      Math.min(PEQ_LIMITS.Q_MAX, Math.round(pinchStartQ * ratio * 100) / 100),
+    );
+    eqWorkbenchStore.updateBand(pinchingBandIndex, { q: nextQ }, false);
+    return;
+  }
+
   const coords = clientToSvgCoords(event.clientX, event.clientY);
   if (!coords) return;
 
@@ -346,6 +455,7 @@ function handleSvgPointerMove(event: PointerEvent): void {
   }
 
   if (
+    event.pointerType !== 'touch' &&
     coords.x >= PAD_L &&
     coords.x <= SVG_W - PAD_R &&
     coords.y >= PAD_T &&
@@ -400,24 +510,46 @@ function handleSvgDoubleClick(event: MouseEvent): void {
 
 function handleNodePointerDown(index: number, event: PointerEvent): void {
   event.stopPropagation();
+  activePointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+  if (activePointers.size === 2) {
+    beginPinchGesture();
+    return;
+  }
+
+  const isTouch = event.pointerType === 'touch';
+  const resolvedIndex = isTouch
+    ? pickNearestTouchBandIndex(event.clientX, event.clientY, index)
+    : index;
   const coords = clientToSvgCoords(event.clientX, event.clientY);
-  const band = eqWorkbenchStore.bands[index];
-  eqWorkbenchStore.selectBand(index);
+  const band = eqWorkbenchStore.bands[resolvedIndex];
+  eqWorkbenchStore.selectBand(resolvedIndex);
   eqWorkbenchStore.beginDragHistory();
+  gestureHistoryStarted = true;
   dragStartBandGain = band?.gain_db ?? 0;
   dragStartPlotDb = coords ? yToPlotDb(coords.y) : yDomain.ref;
-  draggingIndex = index;
-  (event.currentTarget as Element | null)?.setPointerCapture?.(event.pointerId);
+  draggingIndex = resolvedIndex;
+  isTouchDrag = isTouch;
+  try {
+    (event.currentTarget as Element | null)?.setPointerCapture?.(event.pointerId);
+  } catch {
+    // 测试环境不支持 pointer capture 时静默降级
+  }
 }
 
 function handleSvgPointerUp(event: PointerEvent): void {
-  if (draggingIndex !== null) {
+  activePointers.delete(event.pointerId);
+  if (activePointers.size < 2) {
+    pinchingBandIndex = null;
+  }
+  if (activePointers.size === 0) {
     draggingIndex = null;
-    try {
-      (event.currentTarget as Element | null)?.releasePointerCapture?.(event.pointerId);
-    } catch {
-      // ignore if capture was already released
-    }
+    isTouchDrag = false;
+    gestureHistoryStarted = false;
+  }
+  try {
+    (event.currentTarget as Element | null)?.releasePointerCapture?.(event.pointerId);
+  } catch {
+    // ignore if capture was already released
   }
 }
 
@@ -500,10 +632,17 @@ let yTickLayout = $derived(
 let isViewingStash = $derived(eqWorkbenchStore.abActiveStashId !== null);
 </script>
 
-<div class="relative flex flex-1 flex-col overflow-hidden rounded-xl border border-studio-border/80 bg-studio-bg/92">
+<div
+  data-touch-mode={effectiveTouchMode ? '1' : '0'}
+  class={`relative flex flex-1 flex-col overflow-hidden bg-studio-bg/92 ${
+    effectiveTouchMode ? 'h-full' : 'rounded-xl border border-studio-border/80'
+  }`}
+>
   <!-- 画布顶部精炼工具条：防削波警示条 / 状态微标 + 纵轴量程缩放 -->
   <div
-    class="flex flex-wrap items-center justify-between gap-2 border-b border-studio-border-soft/80 bg-studio-surface/75 px-2.5 py-1.5"
+    class={`flex flex-wrap items-center justify-between gap-2 border-b border-studio-border-soft/80 bg-studio-surface/75 ${
+      effectiveTouchMode ? 'px-2 py-1' : 'px-2.5 py-1.5'
+    }`}
   >
     <div class="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
       {#if isEffectiveClipping}
@@ -539,7 +678,7 @@ let isViewingStash = $derived(eqWorkbenchStore.abActiveStashId !== null);
         >
           {m.eq.proToolbar.compareDevice}
         </span>
-      {:else}
+      {:else if !effectiveTouchMode}
         <span class="truncate text-[10.5px] text-studio-subtle">
           {m.eq.proToolbar.doubleClickHint}
         </span>
@@ -547,9 +686,11 @@ let isViewingStash = $derived(eqWorkbenchStore.abActiveStashId !== null);
     </div>
 
     <div class="flex shrink-0 items-center gap-1.5">
-      <span class="text-[10px] font-medium text-studio-subtle">
-        {m.eq.proToolbar.yRangeLabel}
-      </span>
+      {#if !effectiveTouchMode}
+        <span class="text-[10px] font-medium text-studio-subtle">
+          {m.eq.proToolbar.yRangeLabel}
+        </span>
+      {/if}
       <LiquidGlassSegment
         items={Y_RANGE_ITEMS}
         value={yRangeSpan}
@@ -571,14 +712,18 @@ let isViewingStash = $derived(eqWorkbenchStore.abActiveStashId !== null);
     </div>
   </div>
 
-  <div class="relative flex flex-1 flex-col">
+  <div class="relative flex min-h-0 flex-1 flex-col">
     <svg
       bind:this={svgEl}
       data-testid="eq-chart-svg"
       viewBox={`0 0 ${SVG_W} ${SVG_H}`}
-      class="block aspect-[840/310] max-h-[420px] min-h-[256px] w-full flex-1 select-none touch-none"
+      style={chartHeightPx ? `height: ${chartHeightPx}px;` : undefined}
+      class={effectiveTouchMode
+        ? 'eq-chart-svg block h-full min-h-[168px] w-full flex-1 select-none touch-none'
+        : 'eq-chart-svg block aspect-[840/310] max-h-[420px] min-h-[256px] w-full flex-1 select-none touch-none'}
       role="img"
       aria-label={m.eq.curve.svgAriaLabel}
+      onpointerdown={handleSvgPointerDown}
       onpointermove={handleSvgPointerMove}
       onpointerleave={handleSvgPointerLeave}
       onpointerup={handleSvgPointerUp}
@@ -924,6 +1069,16 @@ let isViewingStash = $derived(eqWorkbenchStore.abActiveStashId !== null);
           onkeydown={(e) => handleNodeKeyDown(pt.index, e)}
           class="eq-chart-node cursor-grab outline-none active:cursor-grabbing"
         >
+          <!-- 透明 44px 触控命中圆（r=22），保证手机指腹精准拾取频段节点 -->
+          <circle
+            data-touch-hit-target={pt.index}
+            cx={pt.cx}
+            cy={pt.cy}
+            r="22"
+            fill="transparent"
+            stroke="none"
+          />
+
           {#if pt.selected || draggingIndex === pt.index}
             <circle
               cx={pt.cx}
@@ -963,8 +1118,31 @@ let isViewingStash = $derived(eqWorkbenchStore.abActiveStashId !== null);
       {/each}
     </svg>
 
-    <!-- 右上角悬浮精密读数胶囊（滚轮调 Q / 拖拽 / 悬停节点即时展示 Freq / Gain / Q / FilterType，绝对定位零抖动） -->
-    {#if activeInspectBand && activeInspectIndex !== null}
+    <!-- 触控拖拽/双指捏合调 Q 悬浮玻璃 HUD（位于节点正上方 +44px，躲开指腹遮挡） -->
+    {#if touchHudState}
+      <div
+        data-testid="eq-touch-drag-hud"
+        data-pinching={touchHudState.pinching ? '1' : '0'}
+        style={`left: ${touchHudState.leftPercent}%; top: ${touchHudState.topPercent}%; transform: translate(-50%, ${
+          touchHudState.flipBelow ? '24px' : 'calc(-100% - 44px)'
+        });`}
+        class="studio-surface-glass studio-glass-floating pointer-events-none absolute z-30 flex items-center gap-1.5 rounded-full border border-accent-cyan/55 bg-studio-panel/95 px-2.5 py-1 font-mono text-[10.5px] whitespace-nowrap text-studio-ink shadow-lg backdrop-blur-xl tabular-nums"
+      >
+        <span
+          class="h-2 w-2 shrink-0 rounded-full"
+          style={`background:${touchHudState.color};`}
+        ></span>
+        <span class="font-semibold">#{touchHudState.index + 1}</span>
+        <span class="text-studio-muted">{formatReadoutFreq(touchHudState.band.freq_hz)}</span>
+        <span class="text-accent-amber">
+          {touchHudState.band.gain_db >= 0 ? '+' : ''}{touchHudState.band.gain_db.toFixed(1)} dB
+        </span>
+        <span class={touchHudState.pinching ? 'font-bold text-accent-cyan' : 'text-accent-cyan'}>
+          Q {touchHudState.band.q.toFixed(2)}
+        </span>
+      </div>
+    {:else if activeInspectBand && activeInspectIndex !== null}
+      <!-- 右上角悬浮精密读数胶囊（滚轮调 Q / 鼠标拖拽 / 悬停节点即时展示 Freq / Gain / Q / FilterType，绝对定位零抖动） -->
       <div
         data-testid="eq-band-readout"
         class="pointer-events-none absolute top-9 right-3 flex items-center gap-2 rounded-lg border border-accent-cyan/45 bg-studio-surface/95 px-2.5 py-1 font-mono text-[10.5px] text-studio-ink shadow-sm tabular-nums"
@@ -1083,3 +1261,10 @@ let isViewingStash = $derived(eqWorkbenchStore.abActiveStashId !== null);
     </div>
   </div>
 </div>
+
+<style>
+  .eq-chart-svg,
+  .eq-chart-node {
+    touch-action: none;
+  }
+</style>

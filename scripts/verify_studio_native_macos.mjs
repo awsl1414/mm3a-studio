@@ -55,7 +55,12 @@ const UI_SELECTORS = {
     'Notifications were sent too recently',
   ],
   stepOutMascot: ['走出程序，开启桌面桌宠陪伴', 'Step onto desktop as an interactive companion'],
-  recallMascot: ['召回中枢', 'Recall to Hub'],
+  recallMascot: [
+    '吹哨召回',
+    'Call Back',
+    '将桌面伙伴召回主控台侧栏',
+    'Recall desktop companion back to the sidebar',
+  ],
   mascotStage: ['桌面声学伙伴交互舞台', 'Desktop acoustic companion stage'],
 };
 

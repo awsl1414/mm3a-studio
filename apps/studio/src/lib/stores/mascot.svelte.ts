@@ -134,6 +134,7 @@ export class MascotStore {
   private standaloneAvatarError = $state<AvatarErrorCode | null>(null);
   private readonly themeStore: ThemeStore | null;
   private transport: StudioTransport | null = null;
+  private syncGeneration = 0;
   private unlistenState: (() => void) | null = null;
   private unlistenTransitionPhase: (() => void) | null = null;
   private unlistenNearHomeSlot: (() => void) | null = null;
@@ -243,33 +244,45 @@ export class MascotStore {
   async reloadFromStorage(scope: 'all' | 'kv' | 'avatar' = 'all'): Promise<void> {
     const transport = this.transport;
     if (!transport) return;
+    const tasks: Promise<void>[] = [];
     if ((scope === 'all' || scope === 'kv') && transport.storageGetKvNamespace) {
-      try {
-        const entries = await transport.storageGetKvNamespace('mascot');
-        const cfgEntry = entries.find((e) => e.key === MASCOT_CONFIG_KV_KEY);
-        if (cfgEntry) {
-          this.applyRawConfig(cfgEntry.value);
-        }
-        const storyEntry = entries.find((e) => e.key === MASCOT_STORY_KV_KEY);
-        if (storyEntry) {
-          this.applyRawStory(storyEntry.value);
-        }
-      } catch {
-        // 保持当前内存态，不阻断桌宠渲染。
-      }
+      tasks.push(
+        transport
+          .storageGetKvNamespace('mascot')
+          .then((entries) => {
+            const cfgEntry = entries.find((e) => e.key === MASCOT_CONFIG_KV_KEY);
+            if (cfgEntry) {
+              this.applyRawConfig(cfgEntry.value);
+            }
+            const storyEntry = entries.find((e) => e.key === MASCOT_STORY_KV_KEY);
+            if (storyEntry) {
+              this.applyRawStory(storyEntry.value);
+            }
+          })
+          .catch(() => {
+            // 保持当前内存态，不阻断桌宠渲染。
+          }),
+      );
     }
     if ((scope === 'all' || scope === 'avatar') && transport.storageGetAssetBlobDataUrl) {
-      try {
-        const dataUrl = await transport.storageGetAssetBlobDataUrl('assistant_avatar');
-        const validAvatar = dataUrl && isValidAvatarDataUrl(dataUrl) ? dataUrl : null;
-        if (this.themeStore) {
-          this.themeStore.customAssistantAvatar = validAvatar;
-        } else {
-          this.standaloneAvatar = validAvatar;
-        }
-      } catch {
-        // 保持当前头像状态。
-      }
+      tasks.push(
+        transport
+          .storageGetAssetBlobDataUrl('assistant_avatar')
+          .then((dataUrl) => {
+            const validAvatar = dataUrl && isValidAvatarDataUrl(dataUrl) ? dataUrl : null;
+            if (this.themeStore) {
+              this.themeStore.customAssistantAvatar = validAvatar;
+            } else {
+              this.standaloneAvatar = validAvatar;
+            }
+          })
+          .catch(() => {
+            // 保持当前头像状态。
+          }),
+      );
+    }
+    if (tasks.length > 0) {
+      await Promise.all(tasks);
     }
   }
 
@@ -350,6 +363,7 @@ export class MascotStore {
   }
 
   async attachTransport(transport: StudioTransport): Promise<void> {
+    const gen = ++this.syncGeneration;
     if (this.unlistenState) {
       this.unlistenState();
       this.unlistenState = null;
@@ -367,49 +381,71 @@ export class MascotStore {
       this.unlistenStorageChanged = null;
     }
     this.transport = transport;
-    if (transport.subscribeMascotState) {
-      this.unlistenState = await transport.subscribeMascotState((next) => {
-        this.syncDesktopStateFromHost(next);
-      });
+
+    const tauri = isTauriRuntime();
+    const [unsubState, unsubStorage, unsubTransition, unsubNearSlot] = await Promise.all([
+      transport.subscribeMascotState
+        ? transport.subscribeMascotState((next) => {
+            if (gen !== this.syncGeneration) return;
+            this.syncDesktopStateFromHost(next);
+          })
+        : Promise.resolve(null),
+      transport.subscribeStorageChanged
+        ? transport.subscribeStorageChanged((event) => {
+            if (gen !== this.syncGeneration) return;
+            if (event.domain === 'all') {
+              void this.reloadFromStorage('all');
+            } else if (event.domain === 'kv_state' && event.namespace === 'mascot') {
+              void this.reloadFromStorage('kv');
+            } else if (event.domain === 'asset_blobs' && event.purpose === 'assistant_avatar') {
+              void this.reloadFromStorage('avatar');
+            }
+          })
+        : Promise.resolve(null),
+      tauri
+        ? listen<MascotTransitionPhaseEventDto>(MASCOT_TRANSITION_PHASE_EVENT, (event) => {
+            if (gen !== this.syncGeneration) return;
+            if (event.payload) {
+              this.handleTransitionPhaseEvent(event.payload);
+            }
+          })
+        : Promise.resolve(null),
+      tauri
+        ? listen<MascotNearHomeSlotEventDto>(MASCOT_NEAR_HOME_SLOT_EVENT, (event) => {
+            if (gen !== this.syncGeneration) return;
+            if (event.payload) {
+              this.handleNearHomeSlotEvent(event.payload);
+            }
+          })
+        : Promise.resolve(null),
+    ]);
+
+    if (gen !== this.syncGeneration) {
+      unsubState?.();
+      unsubStorage?.();
+      unsubTransition?.();
+      unsubNearSlot?.();
+      return;
     }
-    if (transport.subscribeStorageChanged) {
-      this.unlistenStorageChanged = await transport.subscribeStorageChanged((event) => {
-        if (event.domain === 'all') {
-          void this.reloadFromStorage('all');
-        } else if (event.domain === 'kv_state' && event.namespace === 'mascot') {
-          void this.reloadFromStorage('kv');
-        } else if (event.domain === 'asset_blobs' && event.purpose === 'assistant_avatar') {
-          void this.reloadFromStorage('avatar');
-        }
-      });
-    }
-    if (isTauriRuntime()) {
-      this.unlistenTransitionPhase = await listen<MascotTransitionPhaseEventDto>(
-        MASCOT_TRANSITION_PHASE_EVENT,
-        (event) => {
-          if (event.payload) {
-            this.handleTransitionPhaseEvent(event.payload);
-          }
-        },
-      );
-      this.unlistenNearHomeSlot = await listen<MascotNearHomeSlotEventDto>(
-        MASCOT_NEAR_HOME_SLOT_EVENT,
-        (event) => {
-          if (event.payload) {
-            this.handleNearHomeSlotEvent(event.payload);
-          }
-        },
-      );
-    }
-    await this.reloadFromStorage('all');
-    if (transport.getDesktopMascotState) {
-      try {
-        const current = await transport.getDesktopMascotState();
-        this.syncDesktopStateFromHost(current);
-      } catch {
-        // 移动端或不支持桌宠的宿主环境保持默认未激活态。
-      }
-    }
+    this.unlistenState = unsubState;
+    this.unlistenStorageChanged = unsubStorage;
+    this.unlistenTransitionPhase = unsubTransition;
+    this.unlistenNearHomeSlot = unsubNearSlot;
+
+    await Promise.all([
+      this.reloadFromStorage('all'),
+      transport.getDesktopMascotState
+        ? transport
+            .getDesktopMascotState()
+            .then((current) => {
+              if (gen !== this.syncGeneration) return;
+              this.syncDesktopStateFromHost(current);
+            })
+            .catch(() => {
+              // 移动端或不支持桌宠的宿主环境保持默认未激活态。
+            })
+        : Promise.resolve(),
+    ]);
   }
 
   syncDesktopStateFromHost(next: MascotDesktopStateDto): void {
@@ -679,6 +715,7 @@ export class MascotStore {
   }
 
   destroy(): void {
+    this.syncGeneration += 1;
     if (this.tapTimer) {
       clearTimeout(this.tapTimer);
       this.tapTimer = null;

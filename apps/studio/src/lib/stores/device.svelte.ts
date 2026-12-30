@@ -13,6 +13,11 @@ import {
 import { deriveAssistantMood, deriveMascotExpression } from '../easter-eggs';
 import { recommendedPreGainDb } from '../peq-math';
 import {
+  type ExtendedPlatformCapabilities,
+  parsePreviewPlatformQuery,
+  resolveExtendedPlatformCapabilities,
+} from '../platform-registry';
+import {
   canUsePersistenceMode,
   createDefaultSwitchPersistenceModes,
   policyEntryForTrack,
@@ -238,6 +243,23 @@ export class DeviceStore {
   });
   capabilities = $derived<DeviceCapabilities>(this.snapshot.capabilities);
   platform = $derived<PlatformCapabilities>(this.snapshot.platform);
+  extendedPlatform = $derived<ExtendedPlatformCapabilities>(
+    __MM3A_MOBILE_BUILD__
+      ? resolveExtendedPlatformCapabilities({
+          ...this.snapshot.platform,
+          formFactor: 'mobile',
+          isMobile: true,
+          supportsTray: false,
+          supportsDesktopMascot: false,
+          supportsGlobalShortcuts: false,
+          supportsDaemonCli: false,
+          supportsNativeGlass: false,
+          supportsAmbientParticles: false,
+          supportsDebugWorkbench: false,
+          supportsOfflineFirmwareBuild: false,
+        })
+      : resolveExtendedPlatformCapabilities(this.snapshot.platform),
+  );
   flashWearOnPreGain = $derived(this.snapshot.capabilities.has_stock_pre_gain_flash_wear_bug);
   showStockFlashGuard = $derived(
     this.isOnline && this.snapshot.capabilities.has_stock_pre_gain_flash_wear_bug,
@@ -487,6 +509,9 @@ export class DeviceStore {
     this.onPreferencesSynced = options.onPreferencesSynced;
     this.onOtaStatusSynced = options.onOtaStatusSynced;
     this.onSnapshotSynced = options.onSnapshotSynced;
+    if (this.previewPlatformOverride) {
+      this.snapshot = this.decorateSnapshotWithPreviewPlatform(this.snapshot);
+    }
   }
 
   resolveAssistantMood(theme: StudioThemeId = DEFAULT_THEME_ID, now?: Date): AssistantMood {
@@ -551,87 +576,75 @@ export class DeviceStore {
       this.transport = transport;
       this.isPreviewMode = transport.isPreview;
 
-      if (transport.subscribeStorageChanged) {
-        const unsubStorage = await transport.subscribeStorageChanged((event) => {
-          if (gen !== this.initGeneration) return;
-          if (event.domain === 'all') {
-            void this.reloadFromStorage('all');
-          } else if (event.domain === 'kv_state' && event.namespace === 'console') {
-            void this.reloadFromStorage('console');
-          } else if (
-            event.domain === 'community_favorites' ||
-            (event.domain === 'kv_state' && event.namespace === 'community')
-          ) {
-            void this.reloadFromStorage('favorites');
-          }
-        });
-        if (gen !== this.initGeneration) {
-          unsubStorage();
-          return null;
-        }
-        this.unlistenStorageChanged = unsubStorage;
-      }
+      // 先并发注册全部宿主事件订阅再拉取首帧快照，确保不错过事件且避免多轮串行 IPC 往返。
+      const [unsubStorage, unsubSnapshot, unsubNav, unsubPower, unsubOtaBlocked] =
+        await Promise.all([
+          transport.subscribeStorageChanged
+            ? transport.subscribeStorageChanged((event) => {
+                if (gen !== this.initGeneration) return;
+                if (event.domain === 'all') {
+                  void this.reloadFromStorage('all');
+                } else if (event.domain === 'kv_state' && event.namespace === 'console') {
+                  void this.reloadFromStorage('console');
+                } else if (
+                  event.domain === 'community_favorites' ||
+                  (event.domain === 'kv_state' && event.namespace === 'community')
+                ) {
+                  void this.reloadFromStorage('favorites');
+                }
+              })
+            : Promise.resolve(null),
+          transport.subscribeSnapshot((incoming) => {
+            if (gen !== this.initGeneration) return;
+            this.applySnapshot(incoming);
+          }),
+          transport.subscribeNavigate((tab) => {
+            if (gen !== this.initGeneration) return;
+            this.activeSection = tab;
+          }),
+          transport.subscribePowerLifecycle
+            ? transport.subscribePowerLifecycle((status) => {
+                if (gen !== this.initGeneration) return;
+                this.powerLifecycle = status;
+              })
+            : Promise.resolve(null),
+          transport.subscribeOtaExitBlocked
+            ? transport.subscribeOtaExitBlocked((evt) => {
+                if (gen !== this.initGeneration) return;
+                this.lastOtaExitBlockedEvent = evt;
+                this.activeSection = 'firmware';
+                this.toast?.pushOtaExitBlocked(evt.holdRemainingMs);
+                this.logs.push(
+                  'WARN',
+                  'OTA_GUARD',
+                  `Exit blocked during OTA phase=${evt.phase} (${evt.blocksSent}/${evt.totalBlocks}, holdRemainingMs=${evt.holdRemainingMs})`,
+                );
+              })
+            : Promise.resolve(null),
+        ]);
 
-      const unsub = await transport.subscribeSnapshot((incoming) => {
-        if (gen !== this.initGeneration) return;
-        this.applySnapshot(incoming);
-      });
       if (gen !== this.initGeneration) {
-        unsub();
-        return null;
-      }
-      this.unlistenSnapshot = unsub;
-
-      const unsubNav = await transport.subscribeNavigate((tab) => {
-        if (gen !== this.initGeneration) return;
-        this.activeSection = tab;
-      });
-      if (gen !== this.initGeneration) {
+        unsubStorage?.();
+        unsubSnapshot();
         unsubNav();
+        unsubPower?.();
+        unsubOtaBlocked?.();
         return null;
       }
+      this.unlistenStorageChanged = unsubStorage;
+      this.unlistenSnapshot = unsubSnapshot;
       this.unlistenNavigate = unsubNav;
+      this.unlistenPower = unsubPower;
+      this.unlistenOtaExitBlocked = unsubOtaBlocked;
 
-      if (transport.subscribePowerLifecycle) {
-        const unsubPower = await transport.subscribePowerLifecycle((status) => {
-          if (gen !== this.initGeneration) return;
-          this.powerLifecycle = status;
-        });
-        if (gen !== this.initGeneration) {
-          unsubPower();
-          return null;
-        }
-        this.unlistenPower = unsubPower;
-      }
-
-      if (transport.subscribeOtaExitBlocked) {
-        const unsubOtaBlocked = await transport.subscribeOtaExitBlocked((evt) => {
-          if (gen !== this.initGeneration) return;
-          this.lastOtaExitBlockedEvent = evt;
-          this.activeSection = 'firmware';
-          this.toast?.pushOtaExitBlocked(evt.holdRemainingMs);
-          this.logs.push(
-            'WARN',
-            'OTA_GUARD',
-            `Exit blocked during OTA phase=${evt.phase} (${evt.blocksSent}/${evt.totalBlocks}, holdRemainingMs=${evt.holdRemainingMs})`,
-          );
-        });
-        if (gen !== this.initGeneration) {
-          unsubOtaBlocked();
-          return null;
-        }
-        this.unlistenOtaExitBlocked = unsubOtaBlocked;
-      }
-
-      const initial = await transport.getStudioSnapshot();
+      const [initial] = await Promise.all([
+        transport.getStudioSnapshot(),
+        this.reloadFromStorage('all'),
+      ]);
       if (gen !== this.initGeneration) {
         return null;
       }
       this.applySnapshot(initial);
-      await this.reloadFromStorage('all');
-      if (gen !== this.initGeneration) {
-        return null;
-      }
       void this.refreshLinuxUsbPermission();
       void transport
         .getPowerLifecycleStatus()
@@ -712,56 +725,81 @@ export class DeviceStore {
   async reloadFromStorage(scope: 'all' | 'console' | 'favorites' = 'all'): Promise<void> {
     const transport = this.transport;
     if (!transport) return;
+    const tasks: Promise<void>[] = [];
+
     if ((scope === 'all' || scope === 'console') && transport.storageGetKvNamespace) {
-      try {
-        const entries = await transport.storageGetKvNamespace('console');
-        const modeEntry = entries.find((e) => e.key === KV_KEY_VOLUME_CONTROL_MODE);
-        if (modeEntry) {
-          this.volumeControlMode = modeEntry.value === 'relative' ? 'relative' : 'absolute';
-        }
-        const unmuteEntry = entries.find((e) => e.key === KV_KEY_VOLUME_UNMUTE_ON_UP);
-        if (unmuteEntry && typeof unmuteEntry.value === 'boolean') {
-          this.volumeUnmuteOnUp = unmuteEntry.value;
-        }
-      } catch (err) {
-        const normalized = normalizeCommandError(err);
-        this.logs.push('WARN', 'STORAGE', `reload console prefs failed: ${normalized.message}`);
-      }
-    }
-    if (scope === 'all' || scope === 'favorites') {
-      const mergedIds = new Set<string>();
-      if (transport.storageListCommunityFavorites) {
-        try {
-          const cached = await transport.storageListCommunityFavorites();
-          for (const entry of cached) {
-            mergedIds.add(entry.presetId);
-          }
-        } catch (err) {
-          const normalized = normalizeCommandError(err);
-          this.logs.push('WARN', 'STORAGE', `reload favorite cache failed: ${normalized.message}`);
-        }
-      }
-      if (transport.storageGetKvNamespace) {
-        try {
-          const entries = await transport.storageGetKvNamespace('community');
-          const idsEntry = entries.find((e) => e.key === KV_KEY_LOCAL_FAVORITE_IDS);
-          if (idsEntry && Array.isArray(idsEntry.value)) {
-            for (const item of idsEntry.value) {
-              if (typeof item === 'string' && item.length > 0) {
-                mergedIds.add(item);
-              }
+      tasks.push(
+        transport
+          .storageGetKvNamespace('console')
+          .then((entries) => {
+            const modeEntry = entries.find((e) => e.key === KV_KEY_VOLUME_CONTROL_MODE);
+            if (modeEntry) {
+              this.volumeControlMode = modeEntry.value === 'relative' ? 'relative' : 'absolute';
             }
-          }
-        } catch (err) {
-          const normalized = normalizeCommandError(err);
-          this.logs.push(
-            'WARN',
-            'STORAGE',
-            `reload local favorite ids failed: ${normalized.message}`,
-          );
-        }
-      }
-      this.localFavoriteIds = Array.from(mergedIds);
+            const unmuteEntry = entries.find((e) => e.key === KV_KEY_VOLUME_UNMUTE_ON_UP);
+            if (unmuteEntry && typeof unmuteEntry.value === 'boolean') {
+              this.volumeUnmuteOnUp = unmuteEntry.value;
+            }
+          })
+          .catch((err) => {
+            const normalized = normalizeCommandError(err);
+            this.logs.push('WARN', 'STORAGE', `reload console prefs failed: ${normalized.message}`);
+          }),
+      );
+    }
+
+    if (scope === 'all' || scope === 'favorites') {
+      tasks.push(
+        (async () => {
+          const mergedIds = new Set<string>();
+          await Promise.all([
+            transport.storageListCommunityFavorites
+              ? transport
+                  .storageListCommunityFavorites()
+                  .then((cached) => {
+                    for (const entry of cached) {
+                      mergedIds.add(entry.presetId);
+                    }
+                  })
+                  .catch((err) => {
+                    const normalized = normalizeCommandError(err);
+                    this.logs.push(
+                      'WARN',
+                      'STORAGE',
+                      `reload favorite cache failed: ${normalized.message}`,
+                    );
+                  })
+              : Promise.resolve(),
+            transport.storageGetKvNamespace
+              ? transport
+                  .storageGetKvNamespace('community')
+                  .then((entries) => {
+                    const idsEntry = entries.find((e) => e.key === KV_KEY_LOCAL_FAVORITE_IDS);
+                    if (idsEntry && Array.isArray(idsEntry.value)) {
+                      for (const item of idsEntry.value) {
+                        if (typeof item === 'string' && item.length > 0) {
+                          mergedIds.add(item);
+                        }
+                      }
+                    }
+                  })
+                  .catch((err) => {
+                    const normalized = normalizeCommandError(err);
+                    this.logs.push(
+                      'WARN',
+                      'STORAGE',
+                      `reload local favorite ids failed: ${normalized.message}`,
+                    );
+                  })
+              : Promise.resolve(),
+          ]);
+          this.localFavoriteIds = Array.from(mergedIds);
+        })(),
+      );
+    }
+
+    if (tasks.length > 0) {
+      await Promise.all(tasks);
     }
   }
 
@@ -837,15 +875,47 @@ export class DeviceStore {
     );
   }
 
+  private previewPlatformOverride: ExtendedPlatformCapabilities | null =
+    import.meta.env.DEV || !isTauriRuntime() ? parsePreviewPlatformQuery() : null;
+
+  private decorateSnapshotWithPreviewPlatform(incoming: StudioSnapshotDto): StudioSnapshotDto {
+    if (!this.previewPlatformOverride || (!import.meta.env.DEV && isTauriRuntime())) {
+      return incoming;
+    }
+    const override = this.previewPlatformOverride;
+    return {
+      ...incoming,
+      platform: { ...override },
+      ...(override.supportsUsbHid
+        ? {}
+        : {
+            canControlOffTimer: false,
+            transportMode: incoming.connected ? 'preview_ble_gatt' : incoming.transportMode,
+          }),
+    };
+  }
+
+  setPreviewPlatformOverride(override: ExtendedPlatformCapabilities | null): void {
+    if (!import.meta.env.DEV && isTauriRuntime()) return;
+    this.previewPlatformOverride = override ? { ...override } : null;
+    if (override) {
+      this.snapshot = this.decorateSnapshotWithPreviewPlatform({
+        ...this.snapshot,
+        revision: this.snapshot.revision + 1,
+      });
+    }
+  }
+
   /** 单调 revision 门控：仅接受 revision >= 当前值的快照，丢弃乱序旧包。 */
   applySnapshot(incoming: StudioSnapshotDto): boolean {
     if (this.snapshot.revision > 0 && incoming.revision < this.snapshot.revision) {
       return false;
     }
-    this.snapshot = incoming;
-    this.onPreferencesSynced?.(incoming.preferences);
-    this.onOtaStatusSynced?.(incoming.ota);
-    this.onSnapshotSynced?.(incoming);
+    const effective = this.decorateSnapshotWithPreviewPlatform(incoming);
+    this.snapshot = effective;
+    this.onPreferencesSynced?.(effective.preferences);
+    this.onOtaStatusSynced?.(effective.ota);
+    this.onSnapshotSynced?.(effective);
     return true;
   }
 
@@ -924,7 +994,7 @@ export class DeviceStore {
   }
 
   async refreshLinuxUsbPermission(): Promise<LinuxUsbPermissionStatusDto | null> {
-    if (!this.transport) return null;
+    if (!this.transport || this.extendedPlatform.os !== 'linux') return null;
     try {
       const status = await this.transport.getLinuxUsbPermissionStatus();
       this.linuxUsbPermission = status;

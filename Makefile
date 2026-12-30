@@ -3,9 +3,9 @@
 .PHONY: help ensure-deps install skills-install skill-add sync check \
 	spec-list spec-specs spec-status spec-doctor spec-context spec-validate spec-view spec-new spec-archive \
 	api-validate rust-fmt rust-clippy rust-test \
-	web-dev web-check web-build ui-arch-verify ui-geometry-verify ui-e2e-verify ui-native-verify ui-ai-audit studio-dist-purity \
+	web-dev web-check web-build ui-arch-verify ui-geometry-verify ui-mobile-geometry-verify ui-e2e-verify ui-native-verify ui-ai-audit studio-dist-purity \
 	studio-debug-scenarios studio-debug-inspect studio-debug-matrix studio-tauri-dev-debug \
-	lint format tauri-dev tauri-build install-udev \
+	lint format tauri-dev tauri-build ios-sim-check ios-sim-build ios-sim-install install-udev \
 	firmware-check firmware-test firmware-baseline-check firmware-upstream-check fot-interop verify clean clean-artifacts
 
 CHANGE ?=
@@ -100,6 +100,9 @@ ui-arch-verify: ensure-deps ## 运行 Tailwind v4 / WKWebView / 原生玻璃静�
 ui-geometry-verify: ensure-deps ## 运行全 7 页 + 托盘浮窗真实浏览器 0 px 跳变与防溢出几何门禁
 	node scripts/verify_studio_ui_geometry.mjs
 
+ui-mobile-geometry-verify: ensure-deps ## 运行现代旗舰手机优先 5 视口移动几何与单入口零桌宠裁剪门禁
+	node scripts/verify_studio_mobile_geometry.mjs
+
 ui-e2e-verify: ensure-deps ## 运行端到端实操点击 + 多分辨率视觉/动效/对比度自动化测试套件
 	node scripts/verify_studio_e2e_ux.mjs $(ARGS)
 
@@ -129,6 +132,25 @@ tauri-dev: ensure-deps ## 启动 Tauri 2 桌面开发模式
 
 tauri-build: ensure-deps ## 构建 Tauri 2 桌面安装包
 	pnpm run tauri:build
+
+ios-sim-check: ## 校验 Rust aarch64-apple-ios-sim 交叉编译
+	cargo check --manifest-path apps/studio/src-tauri/Cargo.toml --target aarch64-apple-ios-sim
+
+ios-sim-build: ensure-deps ## 构建免签名独立 iOS Simulator .app（mobile 单入口零桌宠裁剪）
+	pnpm --filter @mm3a/studio exec tauri ios build --target aarch64-sim --no-sign --ci
+	node scripts/verify_dist_purity.mjs --target mobile
+
+ios-sim-install: ## 安装并启动 iOS Simulator .app 至已开机模拟器（兼容 Xcode 27.3 DeviceHub.app）
+	@APP_PATH="apps/studio/src-tauri/gen/apple/build/arm64-sim/MM3A Studio.app"; \
+	test -d "$$APP_PATH" || (echo "未找到 $$APP_PATH，请先运行 make ios-sim-build" && exit 1); \
+	if [ -d "/Applications/Xcode.app/Contents/Applications/DeviceHub.app" ]; then \
+		open "/Applications/Xcode.app/Contents/Applications/DeviceHub.app"; \
+	elif [ -d "/Applications/Xcode.app/Contents/Developer/Applications/Simulator.app" ]; then \
+		open "/Applications/Xcode.app/Contents/Developer/Applications/Simulator.app"; \
+	fi; \
+	xcrun simctl terminate booted com.mm3a.studio 2>/dev/null || true; \
+	xcrun simctl install booted "$$APP_PATH"; \
+	xcrun simctl launch booted com.mm3a.studio
 
 install-udev: ## 安装 Linux USB udev 规则（35d8:012e，0660 + uaccess）并即时重载
 	./packaging/linux/install-udev.sh

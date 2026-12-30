@@ -204,31 +204,19 @@ export const BAND_NODE_COLORS = [
   '#f59e0b',
 ] as const;
 
-export type HardwarePeqLimitSnapshot = Pick<StudioSnapshotDto, 'firmwareTrack' | 'capabilities'>;
+export type HardwarePeqLimitSnapshot = Pick<StudioSnapshotDto, 'capabilities'>;
 
 /**
- * 统一解析设备真实支持的最大 PEQ 段数（8 或 18）。
- * 优先消费能力对象中的 `max_peq_bands`，缺失时按固件轨道回退，禁止在视图层分散硬编码。
+ * 直接消费设备能力对象中的原生 `capabilities.max_peq_bands`（8 或 18）。
  */
 export function resolveHardwarePeqLimit(
   snapshot: HardwarePeqLimitSnapshot | null | undefined,
 ): number {
   if (!snapshot) return PEQ_LIMITS.BAND_COUNT;
-  const caps = snapshot.capabilities as DeviceCapabilities & { max_peq_bands?: unknown };
-  if (
-    caps &&
-    'max_peq_bands' in caps &&
-    typeof caps.max_peq_bands === 'number' &&
-    Number.isFinite(caps.max_peq_bands)
-  ) {
-    return Math.max(
-      PEQ_LIMITS.BAND_COUNT,
-      Math.min(PEQ_LIMITS.EXTENDED_BAND_COUNT, Math.round(caps.max_peq_bands)),
-    );
-  }
-  return snapshot.firmwareTrack === 'V2Full' || snapshot.firmwareTrack === 'V2Debug'
-    ? PEQ_LIMITS.EXTENDED_BAND_COUNT
-    : PEQ_LIMITS.BAND_COUNT;
+  return Math.max(
+    PEQ_LIMITS.BAND_COUNT,
+    Math.min(PEQ_LIMITS.EXTENDED_BAND_COUNT, Math.round(snapshot.capabilities.max_peq_bands)),
+  );
 }
 
 /** 相对主音量快捷步进增量集合（托盘浮窗与全局快捷键共用）。 */
@@ -897,11 +885,18 @@ export function createDisconnectedSnapshot(): StudioSnapshotDto {
     capabilities: capabilitiesForTrack('Stock125'),
     platform: {
       os: inferInitialPlatformOs(),
+      formFactor: 'desktop',
       isMobile: false,
-      supportsTray: false,
       supportsUsbHid: false,
       supportsBle: true,
+      supportsTray: false,
+      supportsDesktopMascot: false,
       supportsGlobalShortcuts: false,
+      supportsDaemonCli: false,
+      supportsNativeGlass: false,
+      supportsAmbientParticles: false,
+      supportsDebugWorkbench: false,
+      supportsOfflineFirmwareBuild: false,
     },
     inputSource: 'Usb',
     masterVolume: 0,

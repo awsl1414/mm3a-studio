@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import fixture from '../__fixtures__/studio-contract.fixture.json';
 import { capabilitiesForTrack, FOT_CONSTANTS, PEQ_LIMITS } from '../constants';
+import { PLATFORM_CAPABILITY_MATRIX } from '../platform-registry';
 import { switchPolicyTableForTrack } from '../switch-policy';
 import {
   isAiStatusDto,
@@ -10,6 +11,7 @@ import {
   isDeviceCapabilities,
   isMaintenanceReportDto,
   isNotificationPreferencesDto,
+  isPlatformCapabilities,
   isStudioSnapshotDto,
   isVisualPreferencesDto,
 } from '../types';
@@ -118,6 +120,16 @@ describe('Rust ↔ TypeScript IPC 契约夹具防漂移校验', () => {
     expect(fixture.sampleAiStatus.profiles).toHaveLength(1);
     expect(fixture.sampleAiStatus.profiles[0].apiKeyMask).toBe('****9876');
     expect(JSON.stringify(fixture.sampleAiStatus)).not.toContain('sk-contract-sample');
+  });
+
+  it('13 字段 PlatformCapabilities 夹具（桌面 Linux + 移动 iOS/Android）与真值矩阵完全一致', () => {
+    expect(isPlatformCapabilities(fixture.sampleSnapshot.platform)).toBe(true);
+    expect(isPlatformCapabilities(fixture.mobileIosPlatform)).toBe(true);
+    expect(isPlatformCapabilities(fixture.mobileAndroidPlatform)).toBe(true);
+
+    expect(fixture.sampleSnapshot.platform).toEqual(PLATFORM_CAPABILITY_MATRIX.linux);
+    expect(fixture.mobileIosPlatform).toEqual(PLATFORM_CAPABILITY_MATRIX.ios);
+    expect(fixture.mobileAndroidPlatform).toEqual(PLATFORM_CAPABILITY_MATRIX.android);
   });
 
   it('sampleMaintenanceReport 通过严格 TS 类型守卫且字段与 Rust MaintenanceReport 一致', () => {

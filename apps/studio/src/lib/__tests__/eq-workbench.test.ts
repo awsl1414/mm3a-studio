@@ -36,7 +36,7 @@ import {
   normalizeQuickPeqBands,
   QuickPeqStore,
 } from '../stores/quick-peq.svelte';
-import type { AiPeqBandProposalDto, DeviceCapabilities, PeqBand, WorkspacePeqBand } from '../types';
+import type { AiPeqBandProposalDto, PeqBand, WorkspacePeqBand } from '../types';
 
 function makeLocalStorageStub(): Storage {
   const data = new Map<string, string>();
@@ -667,30 +667,20 @@ describe('18 段硬件 PEQ 能力发现、MM3A 段数预设、Bank 分组与社�
     vi.stubGlobal('localStorage', makeLocalStorageStub());
   });
 
-  it('resolveHardwarePeqLimit 优先消费 capabilities.max_peq_bands（8 与 18），缺失时按轨道回退', () => {
+  it('resolveHardwarePeqLimit 直接消费原生 capabilities.max_peq_bands（8 与 18，零轨道猜测兜底）', () => {
     const v2FullCaps = capabilitiesForTrack('V2Full');
     const stockCaps = capabilitiesForTrack('Stock125');
     const v2LiteCaps = capabilitiesForTrack('V2Lite');
     const v2DebugCaps = capabilitiesForTrack('V2Debug');
 
-    // 真实能力字段显式注入 8（兼容旧版 v2-full）与 18
-    const capsWith8 = { ...v2FullCaps, max_peq_bands: 8 } as DeviceCapabilities & {
-      max_peq_bands: number;
-    };
-    const capsWith18 = { ...v2FullCaps, max_peq_bands: 18 } as DeviceCapabilities & {
-      max_peq_bands: number;
-    };
-    expect(resolveHardwarePeqLimit({ firmwareTrack: 'V2Full', capabilities: capsWith8 })).toBe(8);
-    expect(resolveHardwarePeqLimit({ firmwareTrack: 'V2Full', capabilities: capsWith18 })).toBe(18);
-    expect(resolveHardwarePeqLimit({ firmwareTrack: 'Stock125', capabilities: capsWith8 })).toBe(8);
-
-    // 缺省能力字段按固件轨道安全回退
-    expect(resolveHardwarePeqLimit({ firmwareTrack: 'Stock125', capabilities: stockCaps })).toBe(8);
-    expect(resolveHardwarePeqLimit({ firmwareTrack: 'V2Lite', capabilities: v2LiteCaps })).toBe(8);
-    expect(resolveHardwarePeqLimit({ firmwareTrack: 'V2Full', capabilities: v2FullCaps })).toBe(18);
-    expect(resolveHardwarePeqLimit({ firmwareTrack: 'V2Debug', capabilities: v2DebugCaps })).toBe(
+    expect(resolveHardwarePeqLimit({ capabilities: { ...v2FullCaps, max_peq_bands: 8 } })).toBe(8);
+    expect(resolveHardwarePeqLimit({ capabilities: { ...v2FullCaps, max_peq_bands: 18 } })).toBe(
       18,
     );
+    expect(resolveHardwarePeqLimit({ capabilities: stockCaps })).toBe(8);
+    expect(resolveHardwarePeqLimit({ capabilities: v2LiteCaps })).toBe(8);
+    expect(resolveHardwarePeqLimit({ capabilities: v2FullCaps })).toBe(18);
+    expect(resolveHardwarePeqLimit({ capabilities: v2DebugCaps })).toBe(18);
     expect(resolveHardwarePeqLimit(null)).toBe(8);
   });
 

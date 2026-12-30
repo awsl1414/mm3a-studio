@@ -86,7 +86,7 @@ let hasHeader = $derived(Boolean(title || subtitle || icon || titleBadge || head
       </div>
 
       {#if headerRight}
-        <div class="flex shrink-0 flex-wrap items-center gap-2">
+        <div class="flex max-w-full min-w-0 shrink-0 flex-wrap items-center gap-2">
           {@render headerRight()}
         </div>
       {/if}

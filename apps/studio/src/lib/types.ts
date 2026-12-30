@@ -69,13 +69,23 @@ export interface DeviceCapabilities {
   has_stock_off_timer_readback_bug: boolean;
 }
 
+export type PlatformFormFactor = 'desktop' | 'mobile';
+
+/** 全 5 端平台能力向量（与 `apps/studio/src-tauri/src/dto.rs::PlatformCapabilities` 13 字段 1:1 对齐）。 */
 export interface PlatformCapabilities {
   os: string;
+  formFactor: PlatformFormFactor;
   isMobile: boolean;
-  supportsTray: boolean;
   supportsUsbHid: boolean;
   supportsBle: boolean;
+  supportsTray: boolean;
+  supportsDesktopMascot: boolean;
   supportsGlobalShortcuts: boolean;
+  supportsDaemonCli: boolean;
+  supportsNativeGlass: boolean;
+  supportsAmbientParticles: boolean;
+  supportsDebugWorkbench: boolean;
+  supportsOfflineFirmwareBuild: boolean;
 }
 
 /** 与 `crates/mm3a-protocol/src/types.rs::PeqBand` 字段 1:1 对齐。 */
@@ -1263,6 +1273,31 @@ export function isDebugRamSnapshotDto(value: unknown): value is DebugRamSnapshot
   return true;
 }
 
+export function isPlatformCapabilities(value: unknown): value is PlatformCapabilities {
+  if (!isRecord(value)) return false;
+  if (
+    typeof value.os !== 'string' ||
+    (value.formFactor !== 'desktop' && value.formFactor !== 'mobile') ||
+    typeof value.isMobile !== 'boolean' ||
+    value.isMobile !== (value.formFactor === 'mobile')
+  ) {
+    return false;
+  }
+  const boolKeys = [
+    'supportsUsbHid',
+    'supportsBle',
+    'supportsTray',
+    'supportsDesktopMascot',
+    'supportsGlobalShortcuts',
+    'supportsDaemonCli',
+    'supportsNativeGlass',
+    'supportsAmbientParticles',
+    'supportsDebugWorkbench',
+    'supportsOfflineFirmwareBuild',
+  ] as const;
+  return boolKeys.every((k) => typeof value[k] === 'boolean');
+}
+
 export function isStudioSnapshotDto(value: unknown): value is StudioSnapshotDto {
   if (!isRecord(value)) return false;
   if (
@@ -1275,13 +1310,7 @@ export function isStudioSnapshotDto(value: unknown): value is StudioSnapshotDto 
     typeof value.firmwareTrack !== 'string' ||
     !VALID_FIRMWARE_TRACKS.has(value.firmwareTrack) ||
     !isDeviceCapabilities(value.capabilities) ||
-    !isRecord(value.platform) ||
-    typeof value.platform.os !== 'string' ||
-    typeof value.platform.isMobile !== 'boolean' ||
-    typeof value.platform.supportsTray !== 'boolean' ||
-    typeof value.platform.supportsUsbHid !== 'boolean' ||
-    typeof value.platform.supportsBle !== 'boolean' ||
-    typeof value.platform.supportsGlobalShortcuts !== 'boolean' ||
+    !isPlatformCapabilities(value.platform) ||
     typeof value.inputSource !== 'string' ||
     !VALID_INPUT_SOURCES.has(value.inputSource) ||
     typeof value.masterVolume !== 'number' ||

@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use mm3a_ai::AiSecretStorageBackend;
 use mm3a_core::{ControllerTiming, Mm3aController};
 use mm3a_fot::inspect_fot;
 use mm3a_fot::test_fixtures::build_default_synthetic_fot;
@@ -27,14 +28,17 @@ use mm3a_protocol::constants::{
     FOT_BLOCKS, HID_OP_READ, HID_REPORT_ID, HID_REPORT_LEN, OTA_DATA_SEQ_START,
     OTA_MIN_POST_COMMIT_HOLD_MS, PEQ_BAND_COUNT_MAX,
 };
+use mm3a_storage::{MaintenanceReport, StorageEngine};
 use mm3a_transport::{BleTransport, HidTransport, InMemoryMockTransport};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tauri::{AppHandle, State};
 
+use crate::ai::AiRuntimeState;
 use crate::commands;
 use crate::error::CommandError;
-use crate::state::{StudioSnapshotDto, StudioState};
+use crate::prefs_store::MAX_PREFERENCES_JSON_BYTES;
+use crate::state::{StorageMaintenanceState, StudioSnapshotDto, StudioState};
 
 /// 有界环形追踪缓冲默认上限（500 条）。
 pub const DEV_TRACE_CAPACITY: usize = 500;
@@ -244,13 +248,33 @@ pub struct DevMockSession {
 }
 
 impl DevMockSession {
-    pub fn new(track: FirmwareTrack) -> Self {
+    pub fn with_transport_mode(
+        track: FirmwareTrack,
+        transport_mode: DevScenarioTransportMode,
+        online: bool,
+    ) -> Self {
         let transport = Arc::new(InMemoryMockTransport::new(track));
-        let hid: Arc<dyn HidTransport> = Arc::clone(&transport) as Arc<dyn HidTransport>;
-        let ble: Arc<dyn BleTransport> = Arc::clone(&transport) as Arc<dyn BleTransport>;
+        let hid: Option<Arc<dyn HidTransport>> = if online
+            && matches!(
+                transport_mode,
+                DevScenarioTransportMode::UsbHid | DevScenarioTransportMode::UsbAndBle
+            ) {
+            Some(Arc::clone(&transport) as Arc<dyn HidTransport>)
+        } else {
+            None
+        };
+        let ble: Option<Arc<dyn BleTransport>> = if online
+            && matches!(
+                transport_mode,
+                DevScenarioTransportMode::BleGatt | DevScenarioTransportMode::UsbAndBle
+            ) {
+            Some(Arc::clone(&transport) as Arc<dyn BleTransport>)
+        } else {
+            None
+        };
         let controller = Arc::new(Mm3aController::with_timing(
-            Some(hid),
-            Some(ble),
+            hid,
+            ble,
             ControllerTiming::fast_for_tests(),
         ));
         Self {
@@ -412,7 +436,16 @@ impl DevDebugState {
     }
 
     pub fn install_mock_track(&self, track: FirmwareTrack) -> Arc<Mm3aController> {
-        let session = DevMockSession::new(track);
+        self.install_mock_scenario(track, DevScenarioTransportMode::UsbAndBle, true)
+    }
+
+    pub fn install_mock_scenario(
+        &self,
+        track: FirmwareTrack,
+        transport_mode: DevScenarioTransportMode,
+        online: bool,
+    ) -> Arc<Mm3aController> {
+        let session = DevMockSession::with_transport_mode(track, transport_mode, online);
         let ctrl = Arc::clone(&session.controller);
         let mut guard = self
             .mock_session
@@ -620,6 +653,115 @@ pub struct DevWindowControlResultDto {
     pub windows: Vec<DevWindowStateDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<StudioSnapshotDto>,
+}
+
+/// L2 SQLite 业务表脱敏行数摘要（物理上不含任何凭据或明文内容）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DevL2TableCountsDto {
+    pub peq_profiles: u64,
+    pub custom_target_curves: u64,
+    pub room_measurements: u64,
+    pub community_favorites_cache: u64,
+    pub ai_conversations: u64,
+    pub ai_messages: u64,
+    pub app_kv_state: u64,
+    pub asset_blobs: u64,
+}
+
+/// `dev_inspect_storage_health` 返回的四层分级存储脱敏健康快照（永不返回明文 API Key / Token）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DevStorageHealthDto {
+    pub maintenance_report: MaintenanceReport,
+    pub l1_preferences_bytes: u64,
+    pub l1_budget_bytes: u64,
+    pub l1_within_budget: bool,
+    pub l2_db_bytes: u64,
+    pub l2_table_counts: DevL2TableCountsDto,
+    pub l3_blobs_bytes: u64,
+    pub l3_cache_bytes: u64,
+    pub secret_storage_backend: AiSecretStorageBackend,
+    pub redacted: bool,
+}
+
+const fn default_scenario_transport_mode() -> DevScenarioTransportMode {
+    DevScenarioTransportMode::UsbAndBle
+}
+
+const fn default_scenario_online() -> bool {
+    true
+}
+
+/// `dev_apply_scenario` 支持的传输拓扑枚举。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DevScenarioTransportMode {
+    UsbHid,
+    BleGatt,
+    UsbAndBle,
+}
+
+/// `dev_apply_scenario` 请求载荷：一次性切换 Mock 固件轨道、传输模式与在线态。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DevApplyScenarioRequest {
+    pub track: FirmwareTrack,
+    #[serde(default = "default_scenario_transport_mode")]
+    pub transport_mode: DevScenarioTransportMode,
+    #[serde(default = "default_scenario_online")]
+    pub online: bool,
+}
+
+/// `dev_apply_scenario` 响应载荷。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DevApplyScenarioResultDto {
+    pub track: FirmwareTrack,
+    pub transport_mode: DevScenarioTransportMode,
+    pub online: bool,
+    pub snapshot: StudioSnapshotDto,
+}
+
+/// 采集 L1/L2/L3 脱敏存储健康状态与 L4 密钥后端类型（物理上永不读取或输出明文密钥）。
+pub fn inspect_storage_health(
+    storage: &StorageEngine,
+    maintenance: &StorageMaintenanceState,
+    ai: &AiRuntimeState,
+) -> Result<DevStorageHealthDto, CommandError> {
+    let mut maintenance_report = maintenance.snapshot()?;
+    let stats = storage.collect_storage_stats()?;
+    maintenance_report.storage_stats = stats.clone();
+
+    let l1_preferences_bytes = storage
+        .paths()
+        .and_then(|paths| fs::metadata(paths.preferences_path()).ok())
+        .map_or(0, |meta| meta.len());
+    let l1_budget_bytes = u64::try_from(MAX_PREFERENCES_JSON_BYTES).unwrap_or(3_072);
+    let l1_within_budget = l1_preferences_bytes <= l1_budget_bytes;
+    let secret_storage_backend = ai.status().secret_storage_backend;
+
+    Ok(DevStorageHealthDto {
+        maintenance_report,
+        l1_preferences_bytes,
+        l1_budget_bytes,
+        l1_within_budget,
+        l2_db_bytes: stats.db_bytes,
+        l2_table_counts: DevL2TableCountsDto {
+            peq_profiles: stats.peq_profiles,
+            custom_target_curves: stats.custom_target_curves,
+            room_measurements: stats.room_measurements,
+            community_favorites_cache: stats.community_favorites_cache,
+            ai_conversations: stats.ai_conversations,
+            ai_messages: stats.ai_messages,
+            app_kv_state: stats.app_kv_state,
+            asset_blobs: stats.asset_blobs,
+        },
+        l3_blobs_bytes: stats.blobs_bytes,
+        l3_cache_bytes: stats.cache_bytes,
+        secret_storage_backend,
+        redacted: true,
+    })
 }
 
 // ============================================================================
@@ -981,7 +1123,7 @@ pub fn apply_mock_ota_phase(
 }
 
 // ============================================================================
-// 7 个 Dev-Only Tauri Commands（未启用 `dev-debug` 时完全不编译不注册）
+// 9 个 Dev-Only Tauri Commands（未启用 `dev-debug` 时完全不编译不注册）
 // ============================================================================
 
 #[tauri::command]
@@ -1110,9 +1252,154 @@ pub fn dev_control_window(
     }
 }
 
+#[tauri::command]
+pub fn dev_inspect_storage_health(
+    state: State<'_, StudioState>,
+    storage: State<'_, Arc<StorageEngine>>,
+    maintenance: State<'_, StorageMaintenanceState>,
+    ai: State<'_, Arc<AiRuntimeState>>,
+) -> Result<DevStorageHealthDto, CommandError> {
+    let report = inspect_storage_health(&storage, &maintenance, &ai)?;
+    state.record_dev_trace(
+        "dev",
+        "dev_inspect_storage_health",
+        true,
+        None,
+        None,
+        None,
+        json!({
+            "l1PreferencesBytes": report.l1_preferences_bytes,
+            "l1WithinBudget": report.l1_within_budget,
+            "l2DbBytes": report.l2_db_bytes,
+            "l3BlobsBytes": report.l3_blobs_bytes,
+            "l3CacheBytes": report.l3_cache_bytes,
+            "secretStorageBackend": report.secret_storage_backend,
+            "dbIntegrityOk": report.maintenance_report.db_integrity_ok,
+        }),
+    );
+    Ok(report)
+}
+
+#[tauri::command]
+pub async fn dev_apply_scenario(
+    app: AppHandle,
+    state: State<'_, StudioState>,
+    request: DevApplyScenarioRequest,
+) -> Result<DevApplyScenarioResultDto, CommandError> {
+    let result = state.dev_apply_scenario_async(request).await?;
+    commands::broadcast_snapshot(&app, &result.snapshot);
+    Ok(result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dev_inspect_storage_health_reports_tiered_stats_without_leaking_secrets() {
+        let storage = Arc::new(StorageEngine::open_in_memory().expect("in-memory storage"));
+        let initial_report = storage
+            .run_maintenance_now(env!("CARGO_PKG_VERSION"), false)
+            .expect("initial maintenance report");
+        let maintenance = StorageMaintenanceState::new(initial_report);
+        let secret_marker = "sk-top-secret-never-leak-987654321";
+
+        let tmp_dir =
+            std::env::temp_dir().join(format!("mm3a-dev-health-test-{}", std::process::id()));
+        let _ = fs::create_dir_all(&tmp_dir);
+        let secrets_path = tmp_dir.join("ai-secrets.json");
+        let ai = AiRuntimeState::new_with_keyring(
+            Arc::clone(&storage),
+            Arc::new(mm3a_community::UnavailableKeyringBackend),
+            Some(secrets_path),
+        );
+        let _ = ai
+            .upsert_profile(mm3a_ai::UpsertAiProfileRequest {
+                id: Some("dev-health-profile".to_owned()),
+                name: "Test Provider".to_owned(),
+                provider_kind: mm3a_ai::AiProviderKind::OpenAiResponses,
+                base_url: "https://api.openai.com/v1".to_owned(),
+                model: "gpt-5-mini".to_owned(),
+                available_models: vec!["gpt-5-mini".to_owned()],
+                timeout_ms: mm3a_ai::DEFAULT_AI_TIMEOUT_MS,
+                api_key: Some(secret_marker.to_owned()),
+                clear_api_key: false,
+                set_active: true,
+            })
+            .expect("save ai profile with secret");
+
+        let health =
+            inspect_storage_health(&storage, &maintenance, &ai).expect("inspect storage health");
+        assert!(health.redacted);
+        assert!(health.maintenance_report.db_integrity_ok);
+        assert!(health.l1_within_budget);
+        assert_eq!(
+            health.secret_storage_backend,
+            AiSecretStorageBackend::IsolatedFile
+        );
+        assert!(health.l2_table_counts.app_kv_state >= 1);
+
+        let serialized = serde_json::to_string(&health).expect("serialize health");
+        assert!(!serialized.contains(secret_marker));
+        assert!(!serialized.contains("sk-top-secret"));
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn dev_apply_scenario_switches_track_transport_and_online_state() {
+        let state = StudioState::default();
+
+        let usb_full = state
+            .dev_apply_scenario_async(DevApplyScenarioRequest {
+                track: FirmwareTrack::V2Full,
+                transport_mode: DevScenarioTransportMode::UsbHid,
+                online: true,
+            })
+            .await
+            .expect("usb_hid v2-full scenario");
+        assert!(usb_full.snapshot.connected);
+        assert_eq!(usb_full.snapshot.firmware_track, FirmwareTrack::V2Full);
+        assert_eq!(usb_full.snapshot.transport_mode, "usb_hid");
+        assert_eq!(usb_full.snapshot.capabilities.max_peq_bands, 18);
+
+        let ble_lite = state
+            .dev_apply_scenario_async(DevApplyScenarioRequest {
+                track: FirmwareTrack::V2Lite,
+                transport_mode: DevScenarioTransportMode::BleGatt,
+                online: true,
+            })
+            .await
+            .expect("ble_gatt v2-lite scenario");
+        assert!(ble_lite.snapshot.connected);
+        assert_eq!(ble_lite.snapshot.firmware_track, FirmwareTrack::V2Lite);
+        assert_eq!(ble_lite.snapshot.transport_mode, "ble_gaia");
+        assert_eq!(ble_lite.snapshot.capabilities.max_peq_bands, 8);
+        assert!(!ble_lite.snapshot.can_control_off_timer);
+
+        let dual_debug = state
+            .dev_apply_scenario_async(DevApplyScenarioRequest {
+                track: FirmwareTrack::V2Debug,
+                transport_mode: DevScenarioTransportMode::UsbAndBle,
+                online: true,
+            })
+            .await
+            .expect("usb_and_ble v2-debug scenario");
+        assert!(dual_debug.snapshot.connected);
+        assert_eq!(dual_debug.snapshot.firmware_track, FirmwareTrack::V2Debug);
+        assert_eq!(dual_debug.snapshot.transport_mode, "usb_hid+ble_gaia");
+
+        let offline_stock = state
+            .dev_apply_scenario_async(DevApplyScenarioRequest {
+                track: FirmwareTrack::Stock125,
+                transport_mode: DevScenarioTransportMode::UsbAndBle,
+                online: false,
+            })
+            .await
+            .expect("offline scenario");
+        assert!(!offline_stock.online);
+        assert!(!offline_stock.snapshot.connected);
+        assert_eq!(offline_stock.snapshot.transport_mode, "disconnected");
+    }
 
     #[test]
     fn dev_window_control_request_supports_mascot_and_three_window_actions() {

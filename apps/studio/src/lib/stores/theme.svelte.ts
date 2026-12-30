@@ -259,6 +259,7 @@ export class ThemeStore {
   ) => void;
   private readonly onKonamiUnlocked?: () => void;
   private readonly onSecretKeyword?: (keyword: SecretKeywordId) => void;
+  private readonly useHostSystemColorScheme: () => boolean;
 
   themeMeta = $derived(STUDIO_THEMES[this.theme]);
   activeCustomTheme = $derived(
@@ -268,6 +269,7 @@ export class ThemeStore {
   constructor(options: {
     logs: LogsStore;
     i18n?: I18nStore;
+    useHostSystemColorScheme?: () => boolean;
     onNotice?: (notice: ActionNotice) => void;
     onSecretQuote?: (index: number) => void;
     onThemeApplied?: (immediate?: boolean) => void;
@@ -277,6 +279,9 @@ export class ThemeStore {
   }) {
     this.logs = options.logs;
     this.i18n = options.i18n ?? defaultI18nStore;
+    this.useHostSystemColorScheme =
+      options.useHostSystemColorScheme ??
+      (() => !(typeof __MM3A_MOBILE_BUILD__ !== 'undefined' && __MM3A_MOBILE_BUILD__));
     this.onNotice = options.onNotice;
     this.onSecretQuote = options.onSecretQuote;
     this.onThemeApplied = options.onThemeApplied;
@@ -417,6 +422,14 @@ export class ThemeStore {
   }
 
   /**
+   * 仅桌面端向 Tauri 宿主查询 OS 外观（macOS 经 NSUserDefaults 规避 NSWindow.appearance 污染）；
+   * 移动端 WebView 原生 `matchMedia('(prefers-color-scheme: dark)')` 即为系统真实明暗真值。
+   */
+  private canUseHostSystemColorScheme(transport: StudioTransport | null = this.transport): boolean {
+    return Boolean(transport?.getSystemColorScheme && this.useHostSystemColorScheme());
+  }
+
+  /**
    * 主动向 Tauri 宿主查询操作系统真实外观（macOS 经 NSUserDefaults 读取，免疫 NSWindow.appearance 污染），
    * 并在当前处于跟随系统模式时同步更新 DOM 与双层玻璃。
    */
@@ -426,7 +439,7 @@ export class ThemeStore {
     const persistHost = options.persistHost ?? false;
     const immediateGlass = options.immediateGlass ?? false;
     const transport = this.transport;
-    if (!transport?.getSystemColorScheme) {
+    if (!this.canUseHostSystemColorScheme(transport) || !transport?.getSystemColorScheme) {
       const fallback = detectSystemColorScheme();
       if (this.followSystem) {
         this.applyResolvedScheme(fallback, persistHost, immediateGlass);
@@ -473,7 +486,7 @@ export class ThemeStore {
         if (!this.followSystem) {
           return;
         }
-        if (this.transport?.getSystemColorScheme) {
+        if (this.canUseHostSystemColorScheme()) {
           void this.syncSystemColorSchemeFromHost({
             persistHost: this.windowKind === 'main',
             immediateGlass: true,
@@ -494,7 +507,7 @@ export class ThemeStore {
     this.previewOverride = null;
     this.followSystem = enabled;
     if (enabled) {
-      if (this.transport?.getSystemColorScheme) {
+      if (this.canUseHostSystemColorScheme()) {
         this.writeLocalPreferencesCache();
         // 先立即通知原生玻璃解除 window.set_theme(None)，同时以宿主真实 OS 外观解析主题并持久化。
         this.onThemeApplied?.(true);
@@ -570,7 +583,7 @@ export class ThemeStore {
       const resolved = baseThemeForScheme(this.systemScheme);
       this.theme = resolved;
       this.activeThemeId = resolved;
-      if (!prevFollow && this.transport?.getSystemColorScheme) {
+      if (!prevFollow && this.canUseHostSystemColorScheme()) {
         void this.syncSystemColorSchemeFromHost({ persistHost: false, immediateGlass: true });
       }
     } else {
@@ -668,39 +681,63 @@ export class ThemeStore {
   async reloadFromStorage(scope: 'all' | 'community' | 'theme' | 'avatar' = 'all'): Promise<void> {
     const transport = this.transport;
     if (!transport) return;
+    const tasks: Promise<void>[] = [];
     if ((scope === 'all' || scope === 'community') && transport.storageGetKvNamespace) {
-      try {
-        const entries = await transport.storageGetKvNamespace('community');
-        const found = entries.find((e) => e.key === KV_KEY_COMMUNITY_DEFAULT_REGION);
-        if (found && typeof found.value === 'string' && isCommunityRegion(found.value)) {
-          this.communityDefaultRegion = found.value;
-        }
-      } catch (err) {
-        const normalized = normalizeCommandError(err);
-        this.logs.push('WARN', 'THEME', `reload community region failed: ${normalized.message}`);
-      }
+      tasks.push(
+        transport
+          .storageGetKvNamespace('community')
+          .then((entries) => {
+            const found = entries.find((e) => e.key === KV_KEY_COMMUNITY_DEFAULT_REGION);
+            if (found && typeof found.value === 'string' && isCommunityRegion(found.value)) {
+              this.communityDefaultRegion = found.value;
+            }
+          })
+          .catch((err) => {
+            const normalized = normalizeCommandError(err);
+            this.logs.push(
+              'WARN',
+              'THEME',
+              `reload community region failed: ${normalized.message}`,
+            );
+          }),
+      );
     }
     if ((scope === 'all' || scope === 'theme') && transport.storageGetKvNamespace) {
-      try {
-        const entries = await transport.storageGetKvNamespace('theme');
-        const found = entries.find((e) => e.key === KV_KEY_CUSTOM_THEMES);
-        if (found && Array.isArray(found.value)) {
-          this.customThemes = found.value.filter(isCustomThemeDefinition);
-          this.applyDocumentTheme();
-        }
-      } catch (err) {
-        const normalized = normalizeCommandError(err);
-        this.logs.push('WARN', 'THEME', `reload custom themes failed: ${normalized.message}`);
-      }
+      tasks.push(
+        transport
+          .storageGetKvNamespace('theme')
+          .then((entries) => {
+            const found = entries.find((e) => e.key === KV_KEY_CUSTOM_THEMES);
+            if (found && Array.isArray(found.value)) {
+              this.customThemes = found.value.filter(isCustomThemeDefinition);
+              this.applyDocumentTheme();
+            }
+          })
+          .catch((err) => {
+            const normalized = normalizeCommandError(err);
+            this.logs.push('WARN', 'THEME', `reload custom themes failed: ${normalized.message}`);
+          }),
+      );
     }
     if ((scope === 'all' || scope === 'avatar') && transport.storageGetAssetBlobDataUrl) {
-      try {
-        const dataUrl = await transport.storageGetAssetBlobDataUrl('assistant_avatar');
-        this.customAssistantAvatar = dataUrl && isValidAvatarDataUrl(dataUrl) ? dataUrl : null;
-      } catch (err) {
-        const normalized = normalizeCommandError(err);
-        this.logs.push('WARN', 'THEME', `reload assistant avatar failed: ${normalized.message}`);
-      }
+      tasks.push(
+        transport
+          .storageGetAssetBlobDataUrl('assistant_avatar')
+          .then((dataUrl) => {
+            this.customAssistantAvatar = dataUrl && isValidAvatarDataUrl(dataUrl) ? dataUrl : null;
+          })
+          .catch((err) => {
+            const normalized = normalizeCommandError(err);
+            this.logs.push(
+              'WARN',
+              'THEME',
+              `reload assistant avatar failed: ${normalized.message}`,
+            );
+          }),
+      );
+    }
+    if (tasks.length > 0) {
+      await Promise.all(tasks);
     }
   }
 
@@ -708,77 +745,81 @@ export class ThemeStore {
     const gen = ++this.initGeneration;
     this.teardown();
     this.transport = transport;
-    try {
-      const unsub = await transport.subscribePreferences((prefs) => {
-        if (gen !== this.initGeneration) return;
-        // 避免快速连点主题/语言期间被前一次未落定的宿主广播回滚闪回。
-        if (this.prefsWritesInFlight > 0) return;
-        this.applyPreferences(prefs);
-      });
-      if (gen !== this.initGeneration) {
-        unsub();
-        return;
-      }
-      this.unlistenPrefs = unsub;
-    } catch (err) {
-      const normalized = normalizeCommandError(err);
-      this.logs.push('WARN', 'PREFS', `subscribePreferences failed: ${normalized.message}`);
-    }
 
-    if (transport.subscribeSystemThemeChanged) {
-      try {
-        const unsubSysTheme = await transport.subscribeSystemThemeChanged((scheme) => {
+    const [unsubPrefs, unsubSysTheme, unsubStorage] = await Promise.all([
+      transport
+        .subscribePreferences((prefs) => {
           if (gen !== this.initGeneration) return;
-          if (!this.followSystem) return;
-          this.hostSystemSchemeAuthoritative = true;
-          this.applyResolvedScheme(scheme, this.windowKind === 'main', true);
-        });
-        if (gen !== this.initGeneration) {
-          unsubSysTheme();
-          return;
-        }
-        this.unlistenSystemTheme = unsubSysTheme;
-      } catch (err) {
-        const normalized = normalizeCommandError(err);
-        this.logs.push(
-          'WARN',
-          'THEME',
-          `subscribeSystemThemeChanged failed: ${normalized.message}`,
-        );
-      }
-    }
+          // 避免快速连点主题/语言期间被前一次未落定的宿主广播回滚闪回。
+          if (this.prefsWritesInFlight > 0) return;
+          this.applyPreferences(prefs);
+        })
+        .catch((err) => {
+          const normalized = normalizeCommandError(err);
+          this.logs.push('WARN', 'PREFS', `subscribePreferences failed: ${normalized.message}`);
+          return null;
+        }),
+      transport.subscribeSystemThemeChanged
+        ? transport
+            .subscribeSystemThemeChanged((scheme) => {
+              if (gen !== this.initGeneration) return;
+              if (!this.followSystem) return;
+              this.hostSystemSchemeAuthoritative = true;
+              this.applyResolvedScheme(scheme, this.windowKind === 'main', true);
+            })
+            .catch((err) => {
+              const normalized = normalizeCommandError(err);
+              this.logs.push(
+                'WARN',
+                'THEME',
+                `subscribeSystemThemeChanged failed: ${normalized.message}`,
+              );
+              return null;
+            })
+        : Promise.resolve(null),
+      transport.subscribeStorageChanged
+        ? transport
+            .subscribeStorageChanged((event) => {
+              if (gen !== this.initGeneration) return;
+              if (event.domain === 'all') {
+                void this.reloadFromStorage('all');
+              } else if (event.domain === 'kv_state' && event.namespace === 'community') {
+                void this.reloadFromStorage('community');
+              } else if (event.domain === 'kv_state' && event.namespace === 'theme') {
+                void this.reloadFromStorage('theme');
+              } else if (event.domain === 'asset_blobs' && event.purpose === 'assistant_avatar') {
+                void this.reloadFromStorage('avatar');
+              }
+            })
+            .catch((err) => {
+              const normalized = normalizeCommandError(err);
+              this.logs.push(
+                'WARN',
+                'THEME',
+                `subscribeStorageChanged failed: ${normalized.message}`,
+              );
+              return null;
+            })
+        : Promise.resolve(null),
+    ]);
 
-    if (transport.subscribeStorageChanged) {
-      try {
-        const unsubStorage = await transport.subscribeStorageChanged((event) => {
-          if (gen !== this.initGeneration) return;
-          if (event.domain === 'all') {
-            void this.reloadFromStorage('all');
-          } else if (event.domain === 'kv_state' && event.namespace === 'community') {
-            void this.reloadFromStorage('community');
-          } else if (event.domain === 'kv_state' && event.namespace === 'theme') {
-            void this.reloadFromStorage('theme');
-          } else if (event.domain === 'asset_blobs' && event.purpose === 'assistant_avatar') {
-            void this.reloadFromStorage('avatar');
-          }
-        });
-        if (gen !== this.initGeneration) {
-          unsubStorage();
-          return;
-        }
-        this.unlistenStorageChanged = unsubStorage;
-      } catch (err) {
-        const normalized = normalizeCommandError(err);
-        this.logs.push('WARN', 'THEME', `subscribeStorageChanged failed: ${normalized.message}`);
-      }
+    if (gen !== this.initGeneration) {
+      unsubPrefs?.();
+      unsubSysTheme?.();
+      unsubStorage?.();
+      return;
     }
+    this.unlistenPrefs = unsubPrefs;
+    this.unlistenSystemTheme = unsubSysTheme;
+    this.unlistenStorageChanged = unsubStorage;
 
-    await this.reloadFromStorage('all');
-    if (gen !== this.initGeneration) return;
-
-    if (transport.getSystemColorScheme) {
-      await this.syncSystemColorSchemeFromHost({ persistHost: false, immediateGlass: false });
+    const hydrationTasks: Promise<unknown>[] = [this.reloadFromStorage('all')];
+    if (this.canUseHostSystemColorScheme(transport)) {
+      hydrationTasks.push(
+        this.syncSystemColorSchemeFromHost({ persistHost: false, immediateGlass: false }),
+      );
     }
+    await Promise.all(hydrationTasks);
   }
 
   destroy(): void {

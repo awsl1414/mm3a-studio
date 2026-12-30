@@ -17,7 +17,9 @@ use mm3a_core::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
+#[cfg(desktop)]
+use tauri::Manager;
 
 use crate::error::CommandError;
 
@@ -104,7 +106,7 @@ pub fn detect_system_color_scheme(app: &AppHandle) -> &'static str {
         let _ = app;
         system_color_scheme_str()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(desktop, not(target_os = "macos")))]
     {
         for label in ALLOWED_GLASS_WINDOWS {
             if let Some(window) = app.get_webview_window(label)
@@ -116,6 +118,11 @@ pub fn detect_system_color_scheme(app: &AppHandle) -> &'static str {
                 };
             }
         }
+        DEFAULT_COLOR_SCHEME
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = app;
         DEFAULT_COLOR_SCHEME
     }
 }
@@ -839,6 +846,7 @@ pub fn apply_window_glass(
 }
 
 /// 按当前运行时记忆的液态玻璃配置，为指定窗口标签重放原生材质（供启动初始化与主窗口关闭重建后调用）。
+#[cfg(desktop)]
 pub fn reapply_window_liquid_glass_for_label(
     app: &AppHandle,
     label: &str,

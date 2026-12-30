@@ -37,6 +37,7 @@ import {
   type MockOtaPhase,
 } from './dev/scenarios';
 import { cascadeMagnitudeDb, interpolateFrCurveDb, recommendedPreGainDb } from './peq-math';
+import { PLATFORM_CAPABILITY_MATRIX } from './platform-registry';
 import { DEFAULT_AI_PROVIDER_PRESETS, OFFLINE_RULE_MODEL_ID } from './stores/ai.svelte';
 import {
   canUsePersistenceMode,
@@ -982,7 +983,7 @@ export class MockStudioTransport implements StudioTransport {
         next.transportMode = 'disconnected';
         next.canControlOffTimer = false;
         next.firmwareVersion = '';
-        next.platform = { ...next.platform, os: 'linux' };
+        next.platform = { ...PLATFORM_CAPABILITY_MATRIX.linux };
         next.stream = {
           transport: 'OFFLINE',
           bitDepth: AUDIO_DEFAULTS.BIT_DEPTH,

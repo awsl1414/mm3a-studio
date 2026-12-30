@@ -377,6 +377,13 @@ async function navigateAndReady(cdp, url, readySelector) {
   await cdp.send('Page.navigate', { url });
   await waitForSelector(cdp, readySelector, 15_000);
   await cdp.evaluate(`(async () => {
+    const deadline = Date.now() + 5000;
+    while (
+      (!window.__MM3A_DEV__ || typeof window.__MM3A_DEV__.ready !== 'function') &&
+      Date.now() < deadline
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
     if (window.__MM3A_DEV__ && typeof window.__MM3A_DEV__.ready === 'function') {
       await window.__MM3A_DEV__.ready();
     }

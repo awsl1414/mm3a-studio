@@ -51,7 +51,7 @@ function openFirmwareSection(): void {
 }
 </script>
 
-<div class="flex max-w-full flex-wrap items-center gap-2 lg:flex-nowrap">
+<div class="flex max-w-full flex-wrap items-center gap-2 md:flex-nowrap">
   <button
     type="button"
     data-testid="topbar-firmware-pill"
@@ -62,14 +62,12 @@ function openFirmwareSection(): void {
     title={pillTooltip}
     onclick={openFirmwareSection}
     class={[
-      'firmware-status-pill studio-glass-pill studio-focus-ring inline-flex h-8 max-w-full min-w-0 items-center gap-2 rounded-full border px-3 text-xs font-medium text-studio-ink',
-      isFirmwareSection
-        ? 'cursor-default'
-        : 'cursor-pointer active:scale-[0.98] motion-reduce:active:scale-100',
+      'firmware-status-pill studio-glass-pill studio-focus-ring inline-flex h-8 w-[252px] max-w-full shrink-0 items-center justify-between gap-1.5 rounded-full border px-2.5 text-xs font-medium text-studio-ink',
+      isFirmwareSection ? 'cursor-default' : 'cursor-pointer',
     ]}
   >
     <span
-      class={`firmware-status-icon inline-flex shrink-0 items-center justify-center ${
+      class={`firmware-status-icon inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center ${
         statusTone === 'offline'
           ? 'text-studio-muted'
           : statusTone === 'custom'
@@ -87,30 +85,38 @@ function openFirmwareSection(): void {
       {/if}
     </span>
 
-    <span class="truncate leading-none">
+    <span
+      data-testid="topbar-firmware-label"
+      class="min-w-0 flex-1 truncate text-center leading-none"
+    >
       {pillLabel}
     </span>
 
-    {#if !isFirmwareSection}
-      <ChevronRight
-        class="firmware-status-chevron h-[13px] w-[13px] shrink-0 text-studio-subtle"
-        aria-hidden="true"
-      />
-    {/if}
+    <span
+      data-testid="topbar-firmware-chevron-slot"
+      data-hidden={isFirmwareSection ? '1' : '0'}
+      aria-hidden="true"
+      class={[
+        'firmware-status-chevron-slot inline-flex h-[13px] w-[13px] shrink-0 items-center justify-center',
+        isFirmwareSection ? 'opacity-0' : 'opacity-100',
+      ]}
+    >
+      <ChevronRight class="firmware-status-chevron h-[13px] w-[13px] text-studio-subtle" />
+    </span>
   </button>
 
   {#if deviceStore.isPreviewMode}
     <LiquidGlassSegment
       items={previewTrackItems}
       value={deviceStore.snapshot.firmwareTrack}
-      layout="fit"
+      layout="equal"
       role="radiogroup"
       ariaLabel={m.common.firmwareBadge.previewGroupAriaLabel}
       slotName="firmware-preview-tracks"
       accent={deviceStore.snapshot.firmwareTrack === 'Stock125' ? 'amber' : 'cyan'}
       class="[--lg-seg-thumb-radius:9999px] [--lg-seg-track-padding:0.125rem] [--lg-seg-track-radius:9999px]"
-      trackClass="h-8 shrink-0 rounded-full p-0.5 text-[11px]"
-      itemClass="flex h-full items-center justify-center rounded-full px-2.5 py-1 font-medium"
+      trackClass="h-8 w-[288px] shrink-0 rounded-full p-0.5 text-[11px]"
+      itemClass="flex h-full items-center justify-center rounded-full px-1.5 py-1 font-medium whitespace-nowrap"
       onChange={(track) => {
         if (!deviceStore.hydrated) return;
         void deviceStore.switchFirmwareTrackPreview(track);
@@ -134,7 +140,7 @@ function openFirmwareSection(): void {
 <style>
   .firmware-status-pill {
     --pill-base: var(--lg-bg-pill);
-    transition-property: background-color, border-color, color, transform, scale, opacity;
+    transition-property: background-color, border-color, color, opacity;
     transition-duration: 160ms;
     transition-timing-function: var(--ease-out-strong);
   }
@@ -155,8 +161,14 @@ function openFirmwareSection(): void {
     filter: drop-shadow(0 0 6px color-mix(in oklab, var(--color-accent-cyan) 36%, transparent));
   }
 
+  .firmware-status-chevron-slot {
+    transition-property: opacity;
+    transition-duration: 160ms;
+    transition-timing-function: var(--ease-out-strong);
+  }
+
   .firmware-status-chevron {
-    transition-property: color, opacity;
+    transition-property: color;
     transition-duration: 160ms;
     transition-timing-function: var(--ease-out-strong);
   }
@@ -174,6 +186,11 @@ function openFirmwareSection(): void {
   .firmware-status-pill[data-current='1'][data-tone='offline'] {
     border-color: color-mix(in oklab, var(--color-studio-muted) 32%, var(--lg-border-edge));
     background-color: color-mix(in oklab, var(--color-studio-elevated) 24%, var(--pill-base));
+  }
+
+  .firmware-status-pill[data-current='0']:active {
+    border-color: color-mix(in oklab, var(--lg-specular-tint) 30%, var(--lg-border-edge));
+    background-color: color-mix(in oklab, var(--lg-specular-tint) 16%, var(--pill-base));
   }
 
   @media (hover: hover) and (pointer: fine) {

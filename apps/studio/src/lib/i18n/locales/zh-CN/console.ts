@@ -2,6 +2,7 @@ export const consoleMessages = {
   offlineGuide: {
     title: '未检测到 MOONDROP MM3A 音箱 · 等待连接',
     body: '当前未连接音箱，设备控制已锁定为只读状态。请接通电源并通过 USB-C 或蓝牙连接音箱后重试。',
+    bodyBleOnly: '当前未连接音箱，设备控制已锁定为只读状态。请接通电源并通过蓝牙连接音箱后重试。',
     linuxDeniedTitle: '已检测到通过 USB 连接的 MOONDROP MM3A，需要授予设备访问权限',
     linuxDeniedBody:
       '点击右侧按钮通过系统授权弹窗一键完成配置，授权后音箱将自动连接，无需重启软件。',

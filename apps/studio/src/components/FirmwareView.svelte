@@ -39,6 +39,8 @@ const buildProfileItems = PATCH_PROFILE_IDS.map((pid) => ({ id: pid }));
 let fotFileInput: HTMLInputElement | null = null;
 let selectedBuildProfile = $state<PatchProfileId>('v2-full');
 let m = $derived(i18nStore.m);
+let resolvedPlatform = $derived(deviceStore.extendedPlatform);
+let isMobileFormFactor = $derived(resolvedPlatform.formFactor === 'mobile');
 
 let isOtaLocked = $derived(otaStore.isOtaActive || otaStore.isFlashing);
 let remainingSafetyChecks = $derived(
@@ -354,7 +356,9 @@ async function handleStartOta(): Promise<void> {
     {/snippet}
   </LiquidCardSelector>
 
-  <!-- 离线 .fot 补丁构建与官方 1.2.5 回滚工作台 -->
+  <!-- 离线 .fot 补丁构建与官方 1.2.5 回滚工作台（仅支持离线构建的桌面端呈现） -->
+  {#if resolvedPlatform.supportsOfflineFirmwareBuild}
+  <div data-testid="firmware-offline-builder">
   <SectionCard title={m.firmware.builder.title} subtitle={m.firmware.builder.subtitle}>
     {#snippet icon()}
       <Hammer class="mt-0.5 h-4 w-4 text-accent-amber" />
@@ -473,6 +477,8 @@ async function handleStartOta(): Promise<void> {
       </div>
     </div>
   </SectionCard>
+  </div>
+  {/if}
 
   <!-- 第一步：镜像校验与刷前预检 -->
   <SectionCard title={m.firmware.step1.title}>
@@ -485,7 +491,9 @@ async function handleStartOta(): Promise<void> {
         type="button"
         disabled={isOtaLocked}
         onclick={() => void openFotPicker()}
-        class="studio-btn-secondary studio-focus-ring studio-disabled-surface inline-flex items-center gap-1.5 rounded-xl border border-studio-border bg-studio-surface px-3 py-1.5 text-xs font-medium text-studio-ink hover:bg-studio-elevated"
+        class={`studio-btn-secondary studio-focus-ring studio-disabled-surface inline-flex items-center gap-1.5 rounded-xl border border-studio-border bg-studio-surface px-3 text-xs font-medium text-studio-ink hover:bg-studio-elevated ${
+          isMobileFormFactor ? 'min-h-[44px] py-2' : 'py-1.5'
+        }`}
       >
         <Bluetooth class="h-3.5 w-3.5 text-accent-cyan" />
         <span>{m.firmware.step1.chooseFileButton}</span>
@@ -495,7 +503,9 @@ async function handleStartOta(): Promise<void> {
         type="button"
         disabled={isOtaLocked || !otaStore.fotValidated || otaStore.isRunningPreflight}
         onclick={() => void handleRunPreflight()}
-        class="studio-btn-glass studio-focus-ring studio-disabled-surface inline-flex items-center gap-1.5 rounded-xl border border-accent-emerald/50 bg-accent-emerald/12 px-3 py-1.5 text-xs font-medium text-accent-emerald hover:bg-accent-emerald/20"
+        class={`studio-btn-glass studio-focus-ring studio-disabled-surface inline-flex items-center gap-1.5 rounded-xl border border-accent-emerald/50 bg-accent-emerald/12 px-3 text-xs font-medium text-accent-emerald hover:bg-accent-emerald/20 ${
+          isMobileFormFactor ? 'min-h-[44px] py-2' : 'py-1.5'
+        }`}
       >
         <ShieldCheck class="h-3.5 w-3.5" />
         <span>
@@ -613,7 +623,10 @@ async function handleStartOta(): Promise<void> {
     <div class="space-y-2">
       {#each m.firmware.step2.safetySteps as step, idx (idx)}
         <label
-          class={`flex items-start gap-3 rounded-xl border border-studio-border-soft px-3.5 py-2.5 transition-colors ${
+          data-testid={`firmware-safety-step-${idx}`}
+          class={`flex items-start gap-3 rounded-xl border border-studio-border-soft px-3.5 transition-colors ${
+            isMobileFormFactor ? 'min-h-[48px] items-center py-3' : 'py-2.5'
+          } ${
             isOtaLocked
               ? 'cursor-not-allowed bg-studio-surface/65 text-studio-disabled'
               : 'cursor-pointer bg-studio-surface text-studio-ink hover:border-studio-border'
@@ -737,7 +750,9 @@ async function handleStartOta(): Promise<void> {
           type="button"
           disabled={!otaStore.canStartFlash}
           onclick={() => void handleStartOta()}
-          class="studio-btn-primary studio-focus-ring studio-disabled-accent inline-flex items-center gap-2 rounded-xl border border-transparent bg-accent-amber px-4 py-2 text-xs font-semibold text-studio-on-accent"
+          class={`studio-btn-primary studio-focus-ring studio-disabled-accent inline-flex items-center justify-center gap-2 rounded-xl border border-transparent bg-accent-amber px-4 text-xs font-semibold text-studio-on-accent ${
+            isMobileFormFactor ? 'min-h-[48px] w-full py-2.5' : 'py-2'
+          }`}
         >
           <UploadCloud class="h-4 w-4" />
           <span>{m.firmware.step2.startFlashButton(otaStore.selectedTarget)}</span>

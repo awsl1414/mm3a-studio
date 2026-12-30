@@ -34,11 +34,18 @@
     },
     "platform": {
       "os": "linux",
+      "formFactor": "desktop",
       "isMobile": false,
-      "supportsTray": true,
       "supportsUsbHid": true,
       "supportsBle": true,
-      "supportsGlobalShortcuts": true
+      "supportsTray": true,
+      "supportsDesktopMascot": true,
+      "supportsGlobalShortcuts": true,
+      "supportsDaemonCli": true,
+      "supportsNativeGlass": false,
+      "supportsAmbientParticles": true,
+      "supportsDebugWorkbench": true,
+      "supportsOfflineFirmwareBuild": true
     },
     "inputSource": "Usb",
     "masterVolume": 12,
@@ -149,6 +156,36 @@
       "glassMode": "liquid",
       "glassIntensity": "balanced"
     }
+  },
+  "mobileIosPlatform": {
+    "os": "ios",
+    "formFactor": "mobile",
+    "isMobile": true,
+    "supportsUsbHid": false,
+    "supportsBle": true,
+    "supportsTray": false,
+    "supportsDesktopMascot": false,
+    "supportsGlobalShortcuts": false,
+    "supportsDaemonCli": false,
+    "supportsNativeGlass": false,
+    "supportsAmbientParticles": false,
+    "supportsDebugWorkbench": false,
+    "supportsOfflineFirmwareBuild": false
+  },
+  "mobileAndroidPlatform": {
+    "os": "android",
+    "formFactor": "mobile",
+    "isMobile": true,
+    "supportsUsbHid": true,
+    "supportsBle": true,
+    "supportsTray": false,
+    "supportsDesktopMascot": false,
+    "supportsGlobalShortcuts": false,
+    "supportsDaemonCli": false,
+    "supportsNativeGlass": false,
+    "supportsAmbientParticles": false,
+    "supportsDebugWorkbench": false,
+    "supportsOfflineFirmwareBuild": false
   },
   "stockCapabilities": {
     "track": "Stock125",

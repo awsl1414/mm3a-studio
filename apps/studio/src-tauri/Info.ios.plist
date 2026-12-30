@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDisplayName</key>
+	<string>MM3A Studio</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>MM3A Studio 需要使用蓝牙以连接水月雨 MM3A 音响，进行实时调音、状态同步与蓝牙无线固件升级。</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>MM3A Studio 仅在您主动启动房间声学校准与 AutoEQ 扫频时使用麦克风采集频响数据。</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>bluetooth-central</string>
+	</array>
+</dict>
+</plist>

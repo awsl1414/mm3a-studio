@@ -12,9 +12,15 @@ interface Props {
   compact?: boolean;
   showMuteButton?: boolean;
   extended?: boolean;
+  touchFriendly?: boolean;
 }
 
-let { compact = false, showMuteButton = true, extended = false }: Props = $props();
+let {
+  compact = false,
+  showMuteButton = true,
+  extended = false,
+  touchFriendly = false,
+}: Props = $props();
 
 let m = $derived(i18nStore.m);
 
@@ -68,7 +74,7 @@ let gridColsClass = $derived(
       onclick={() => void deviceStore.stepMasterVolume(delta)}
       aria-label={ariaLabelForDelta(delta)}
       class={`studio-btn-glass studio-focus-ring studio-disabled-surface inline-flex items-center justify-center rounded-lg border border-studio-border bg-studio-surface font-mono font-semibold text-studio-ink tabular-nums hover:border-studio-muted/45 hover:bg-studio-elevated ${
-        compact ? 'py-1 text-[11px]' : 'min-h-8 py-1.5 text-xs'
+        compact ? 'py-1 text-[11px]' : touchFriendly ? 'min-h-12 py-2 text-xs' : 'min-h-8 py-1.5 text-xs'
       }`}
     >
       {delta}
@@ -83,7 +89,7 @@ let gridColsClass = $derived(
       aria-label={m.common.volumeSteps.muteToggleAriaLabel}
       aria-pressed={deviceStore.snapshot.muted}
       class={`studio-btn-glass studio-focus-ring studio-disabled-surface inline-flex items-center justify-center rounded-lg border ${
-        compact ? 'py-1' : 'min-h-8 py-1.5'
+        compact ? 'py-1' : touchFriendly ? 'min-h-12 py-2' : 'min-h-8 py-1.5'
       } ${
         deviceStore.snapshot.muted && deviceStore.canControlMasterVolume
           ? 'border-accent-rose/60 bg-accent-rose/15 text-accent-rose'
@@ -105,7 +111,7 @@ let gridColsClass = $derived(
       onclick={() => void deviceStore.stepMasterVolume(delta)}
       aria-label={ariaLabelForDelta(delta)}
       class={`studio-btn-glass studio-focus-ring studio-disabled-surface inline-flex items-center justify-center rounded-lg border border-studio-border bg-studio-surface font-mono font-semibold text-studio-ink tabular-nums hover:border-studio-muted/45 hover:bg-studio-elevated ${
-        compact ? 'py-1 text-[11px]' : 'min-h-8 py-1.5 text-xs'
+        compact ? 'py-1 text-[11px]' : touchFriendly ? 'min-h-12 py-2 text-xs' : 'min-h-8 py-1.5 text-xs'
       }`}
     >
       +{delta}

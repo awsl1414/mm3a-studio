@@ -1,26 +1,21 @@
-import type { DeviceCapabilities, NavSection, PlatformCapabilities } from './types';
+import type {
+  DeviceCapabilities,
+  NavSection,
+  PlatformCapabilities,
+  PlatformFormFactor,
+} from './types';
 
-export type PlatformFormFactor = 'desktop' | 'mobile';
+export type { PlatformCapabilities, PlatformFormFactor };
 
 export type KnownPlatformOs = 'macos' | 'windows' | 'linux' | 'android' | 'ios';
 
 /**
- * 全 5 端平台能力契约（13 字段单一真值模型）。
+ * 全 5 端平台能力契约（直接复用 `types.ts` 原生 13 字段 `PlatformCapabilities` 单一真值模型）。
  * 上层导航、设置卡片裁剪与外壳路由必须显式消费能力位，禁止散落 `os === ...` 或 `!isMobile` 补丁判断。
  */
-export interface ExtendedPlatformCapabilities extends PlatformCapabilities {
-  formFactor: PlatformFormFactor;
-  supportsDesktopMascot: boolean;
-  supportsDaemonCli: boolean;
-  supportsNativeGlass: boolean;
-  supportsAmbientParticles: boolean;
-  supportsDebugWorkbench: boolean;
-  supportsOfflineFirmwareBuild: boolean;
-}
+export type ExtendedPlatformCapabilities = PlatformCapabilities;
 
-export type PartialPlatformCapabilitiesInput = Partial<
-  PlatformCapabilities & ExtendedPlatformCapabilities
->;
+export type PartialPlatformCapabilitiesInput = Partial<PlatformCapabilities>;
 
 /** 全 5 端权威平台能力真值矩阵（macOS / Windows / Linux / Android / iOS）。 */
 export const PLATFORM_CAPABILITY_MATRIX: Readonly<
@@ -427,4 +422,33 @@ export function mapMobileTabToNavSection(
     default:
       return 'console';
   }
+}
+
+export type PreviewPlatformPreset = 'ios_mobile' | 'android_mobile' | 'tablet';
+
+/**
+ * 解析非生产/预览环境 URL 查询参数（`?mm3a_platform=ios_mobile|android_mobile|tablet`），
+ * 用于自动化移动视口几何验收与人工跨形态联调；原生生产构建严禁调用。
+ */
+export function parsePreviewPlatformQuery(search?: string): ExtendedPlatformCapabilities | null {
+  const raw =
+    search !== undefined ? search : typeof window !== 'undefined' ? window.location.search : '';
+  if (!raw) return null;
+  const params = new URLSearchParams(raw);
+  const token = (params.get('mm3a_platform') ?? params.get('platform') ?? '').trim().toLowerCase();
+  if (!token) return null;
+
+  if (token === 'ios_mobile' || token === 'ios-mobile' || token === 'ios') {
+    return { ...PLATFORM_CAPABILITY_MATRIX.ios };
+  }
+  if (token === 'android_mobile' || token === 'android-mobile' || token === 'android') {
+    return { ...PLATFORM_CAPABILITY_MATRIX.android };
+  }
+  if (token === 'tablet') {
+    return { ...PLATFORM_CAPABILITY_MATRIX.ios };
+  }
+  if (token === 'macos' || token === 'windows' || token === 'linux') {
+    return { ...PLATFORM_CAPABILITY_MATRIX[token] };
+  }
+  return null;
 }

@@ -26,7 +26,163 @@ const DEFAULT_DEV_BRIDGE_URL = 'http://127.0.0.1:1420';
 const DEFAULT_MAIN_VIEWPORT = { width: 1220, height: 780 };
 const DEFAULT_POPOVER_VIEWPORT = { width: 360, height: 520 };
 const VALID_WINDOWS = new Set(['main', 'popover']);
+const VALID_BRIDGE_WINDOWS = new Set(['main', 'popover', 'mascot']);
 const VALID_TAIL_MODES = new Set(['health', 'events', 'state', 'clear']);
+const VALID_STORAGE_MODES = new Set(['refresh', 'run_gc', 'aggressive_gc', 'reset_prompts']);
+const BOOT_HINT_STORAGE_KEY = 'mm3a-studio:boot-hint';
+const REDACTED_VALUE = '[REDACTED]';
+
+const EXACT_REDACTED_KEYS = new Set([
+  'secret',
+  'password',
+  'passwd',
+  'code',
+  'token',
+  'authorization',
+  'access_token',
+  'accesstoken',
+  'refresh_token',
+  'refreshtoken',
+  'client_secret',
+  'clientsecret',
+  'id_token',
+  'idtoken',
+  'api_key',
+  'apikey',
+  'auth_token',
+  'authtoken',
+  'bearer',
+  'credential',
+  'credentials',
+  'private_key',
+  'privatekey',
+  'cookie',
+  'set-cookie',
+  'otp',
+  'pin',
+  'verifycode',
+  'verify_code',
+  'emailcode',
+  'email_code',
+]);
+
+const SAFE_DIAGNOSTIC_CODE_KEYS = new Set([
+  'errorcode',
+  'error_code',
+  'statuscode',
+  'status_code',
+  'exitcode',
+  'exit_code',
+  'apicode',
+  'api_code',
+  'avatarerrorcode',
+  'avatar_error_code',
+  'activesourcecode',
+  'active_source_code',
+  'btstatecode',
+  'bt_state_code',
+  'btcodeccode',
+  'bt_codec_code',
+]);
+
+const SENSITIVE_KEY_PATTERN =
+  /(?:api[_-]?key|private[_-]?key|secret|password|passwd|token|authorization|bearer|credential)/i;
+const SENSITIVE_SUFFIX_PATTERN = /(secret|password|passwd|token|code)$/i;
+const SECRET_TEXT_PATTERNS = [
+  /\bBearer\s+[^\s'",;\]}]+/gi,
+  /\bsk-proj-[A-Za-z0-9_-]{6,}/g,
+  /\bsk-ant-[A-Za-z0-9_-]{6,}/g,
+  /\bsk-[A-Za-z0-9_-]{6,}/g,
+  /\bAIzaSy[A-Za-z0-9_-]{6,}/g,
+  /\bgh[pousr]_[A-Za-z0-9]{10,}/g,
+];
+
+export const DEV_LAB_SCENARIO_PRESETS = Object.freeze({
+  'v2full-18band': Object.freeze({
+    track: 'V2Full',
+    transportMode: 'usb',
+    online: true,
+    peqBandCount: 18,
+  }),
+  'ios-mobile': Object.freeze({
+    track: 'V2Full',
+    transportMode: 'ble',
+    online: true,
+    platformOverride: 'ios-mobile',
+  }),
+  'android-mobile': Object.freeze({
+    track: 'V2Full',
+    transportMode: 'ble',
+    online: true,
+    platformOverride: 'android-mobile',
+  }),
+  'christmas-egg': Object.freeze({
+    track: 'V2Full',
+    online: true,
+    festivalId: 'christmas',
+    clockPresetId: 'christmas',
+    ambientEffect: 'festive-seasonal',
+    ambientIntensity: 'vivid',
+  }),
+  'ota-hold-5s': Object.freeze({
+    track: 'V2Full',
+    transportMode: 'ble',
+    online: true,
+    otaDryRunPhase: 'post_commit_hold',
+  }),
+  'stock-125': Object.freeze({
+    track: 'Stock125',
+    transportMode: 'usb',
+    online: true,
+    peqBandCount: 8,
+  }),
+  'v2-lite': Object.freeze({
+    track: 'V2Lite',
+    transportMode: 'usb',
+    online: true,
+    peqBandCount: 8,
+  }),
+  'v2-debug': Object.freeze({
+    track: 'V2Debug',
+    transportMode: 'usb',
+    online: true,
+    peqBandCount: 18,
+  }),
+  offline: Object.freeze({
+    online: false,
+    transportMode: 'disconnected',
+  }),
+  'overdrive-vu': Object.freeze({
+    track: 'V2Full',
+    transportMode: 'usb',
+    online: true,
+    themeOverride: 'vdsf-overdrive',
+    virtualVuLevel: 0.78,
+    ambientEffect: 'soundwave-fireflies',
+  }),
+});
+
+export const VALID_TRIGGER_ACTIONS = new Set([
+  'festival_drop',
+  'fireworks',
+  'mascot_departure',
+  'mascot_return',
+  'mascot_expression',
+  'mascot_window_toggle',
+  'secret_keyword',
+  'vdsf_overdrive',
+  'system_notification',
+  'toast_stress',
+  'hardware_fault',
+  'ota_dry_run',
+  'ai_simulate',
+  'community_boundary',
+  'storage_maintenance',
+  'wake_reconnect',
+  'flash_protection',
+  'hid_collision',
+  'storage_gc',
+]);
 
 export const SCENARIOS = [
   {
@@ -175,8 +331,147 @@ function logVerbose(enabled, message) {
   }
 }
 
+function isPlainObject(value) {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+const STRUCTURED_ERROR_CODE_PATTERN = /^[A-Z][A-Z0-9_]{2,}$/;
+
+function isStructuredErrorCodeEntry(key, parentObj) {
+  if (!parentObj || key !== 'code') return false;
+  return (
+    typeof parentObj.code === 'string' &&
+    typeof parentObj.message === 'string' &&
+    STRUCTURED_ERROR_CODE_PATTERN.test(parentObj.code)
+  );
+}
+
+function shouldRedactKey(key, parentObj) {
+  const normalized = String(key).trim().toLowerCase();
+  if (!normalized) return false;
+  if (isStructuredErrorCodeEntry(normalized, parentObj)) return false;
+  if (EXACT_REDACTED_KEYS.has(normalized)) return true;
+  if (SAFE_DIAGNOSTIC_CODE_KEYS.has(normalized)) return false;
+  if (SENSITIVE_KEY_PATTERN.test(normalized)) return true;
+  return SENSITIVE_SUFFIX_PATTERN.test(normalized);
+}
+
+function scrubSecretText(text) {
+  let out = text;
+  for (const regex of SECRET_TEXT_PATTERNS) {
+    regex.lastIndex = 0;
+    out = out.replace(regex, REDACTED_VALUE);
+  }
+  return out;
+}
+
+/** 递归清洗对象键名与字符串中的敏感凭据，确保 CLI 输出永不泄漏明文密钥。 */
+export function redactSensitivePayload(value, seen = new WeakSet(), depth = 0) {
+  if (depth > 32) return '[MAX_DEPTH]';
+  if (typeof value === 'string') return scrubSecretText(value);
+  if (value === null || typeof value !== 'object') return value;
+  if (seen.has(value)) return '[CIRCULAR]';
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => redactSensitivePayload(item, seen, depth + 1));
+    }
+    const out = {};
+    for (const [key, entry] of Object.entries(value)) {
+      out[key] = shouldRedactKey(key, value)
+        ? REDACTED_VALUE
+        : redactSensitivePayload(entry, seen, depth + 1);
+    }
+    return out;
+  } finally {
+    seen.delete(value);
+  }
+}
+
+/** 计算两个脱敏 JSON 值之间的结构化字段级 diff（支持嵌套对象与数组索引路径）。 */
+export function computeJsonDiff(before, after, options = {}) {
+  const maxEntries = Math.max(1, options.maxEntries ?? 200);
+  const maxDepth = Math.max(1, options.maxDepth ?? 12);
+  const safeBefore = redactSensitivePayload(before);
+  const safeAfter = redactSensitivePayload(after);
+
+  const entries = [];
+  let truncated = false;
+
+  const push = (entry) => {
+    if (entries.length >= maxEntries) {
+      truncated = true;
+      return;
+    }
+    entries.push(entry);
+  };
+
+  const walk = (left, right, currentPath, depth) => {
+    if (truncated || Object.is(left, right)) return;
+    if (depth >= maxDepth) {
+      if (JSON.stringify(left) !== JSON.stringify(right)) {
+        push({ path: currentPath || '$', kind: 'changed', before: left, after: right });
+      }
+      return;
+    }
+    if (Array.isArray(left) && Array.isArray(right)) {
+      const len = Math.max(left.length, right.length);
+      for (let i = 0; i < len && !truncated; i += 1) {
+        const itemPath = currentPath ? `${currentPath}[${i}]` : `[${i}]`;
+        if (i >= left.length) {
+          push({ path: itemPath, kind: 'added', after: right[i] });
+        } else if (i >= right.length) {
+          push({ path: itemPath, kind: 'removed', before: left[i] });
+        } else {
+          walk(left[i], right[i], itemPath, depth + 1);
+        }
+      }
+      return;
+    }
+    if (isPlainObject(left) && isPlainObject(right)) {
+      const keys = Array.from(new Set([...Object.keys(left), ...Object.keys(right)])).sort();
+      for (const key of keys) {
+        if (truncated) break;
+        const childPath = currentPath ? `${currentPath}.${key}` : key;
+        const inLeft = Object.hasOwn(left, key);
+        const inRight = Object.hasOwn(right, key);
+        if (!inLeft && inRight) {
+          push({ path: childPath, kind: 'added', after: right[key] });
+        } else if (inLeft && !inRight) {
+          push({ path: childPath, kind: 'removed', before: left[key] });
+        } else {
+          walk(left[key], right[key], childPath, depth + 1);
+        }
+      }
+      return;
+    }
+    push({ path: currentPath || '$', kind: 'changed', before: left, after: right });
+  };
+
+  walk(safeBefore, safeAfter, '', 0);
+
+  let added = 0;
+  let removed = 0;
+  let changed = 0;
+  for (const entry of entries) {
+    if (entry.kind === 'added') added += 1;
+    else if (entry.kind === 'removed') removed += 1;
+    else changed += 1;
+  }
+
+  return {
+    totalChanges: entries.length,
+    added,
+    removed,
+    changed,
+    truncated,
+    changedPaths: entries.map((e) => e.path),
+    entries,
+  };
+}
+
 function writeJson(payload) {
-  process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
+  process.stdout.write(`${JSON.stringify(redactSensitivePayload(payload), null, 2)}\n`);
 }
 
 function getFreePort() {
@@ -244,24 +539,39 @@ function detectBrowserBinary() {
   return null;
 }
 
-function httpRequest(urlString, { method = 'GET', timeoutMs = 5_000 } = {}) {
+function httpRequest(
+  urlString,
+  { method = 'GET', headers = {}, body = undefined, timeoutMs = 5_000 } = {},
+) {
   return new Promise((resolve, reject) => {
     const parsed = new URL(urlString);
     const client = parsed.protocol === 'https:' ? https : http;
-    const req = client.request(parsed, { method }, (res) => {
-      let body = '';
+    const reqHeaders = { ...headers };
+    let rawBody = null;
+    if (body !== undefined && body !== null) {
+      rawBody = typeof body === 'string' ? body : JSON.stringify(body);
+      if (!reqHeaders['Content-Type'] && !reqHeaders['content-type']) {
+        reqHeaders['Content-Type'] = 'application/json; charset=utf-8';
+      }
+      reqHeaders['Content-Length'] = Buffer.byteLength(rawBody);
+    }
+    const req = client.request(parsed, { method, headers: reqHeaders }, (res) => {
+      let respBody = '';
       res.setEncoding('utf8');
       res.on('data', (chunk) => {
-        body += chunk;
+        respBody += chunk;
       });
       res.on('end', () => {
-        resolve({ statusCode: res.statusCode ?? 0, body });
+        resolve({ statusCode: res.statusCode ?? 0, body: respBody });
       });
     });
     req.on('error', reject);
     req.setTimeout(timeoutMs, () => {
       req.destroy(new CliError('HTTP_TIMEOUT', `HTTP ${method} timeout: ${urlString}`));
     });
+    if (rawBody !== null) {
+      req.write(rawBody);
+    }
     req.end();
   });
 }
@@ -364,16 +674,28 @@ export function buildScenarioUrl(baseUrl, options = {}) {
 export function parseCliArgs(argv) {
   const command = argv[0];
   if (!command || command === '--help' || command === '-h') {
-    return { command: 'help', options: {} };
+    return { command: 'help', options: {}, positionals: [] };
   }
 
   const options = {};
+  const positionals = [];
+  const positionalLimits = {
+    scenario: 1,
+    trigger: 2,
+    eval: 1,
+  };
+  const maxPositionals = positionalLimits[command] ?? 0;
+
   const booleanFlags = new Set(['full-page', 'fail-on-error', 'verbose', 'no-popover']);
   const valueFlags = new Set([
     'url',
     'window',
     'scenario',
     'scenarios',
+    'preset',
+    'action',
+    'payload',
+    'via',
     'track',
     'locale',
     'locales',
@@ -397,6 +719,10 @@ export function parseCliArgs(argv) {
   for (let i = 1; i < argv.length; i++) {
     const token = argv[i];
     if (!token.startsWith('--')) {
+      if (positionals.length < maxPositionals) {
+        positionals.push(token);
+        continue;
+      }
       throw new CliError('INVALID_ARG', `Unexpected positional argument: ${token}`);
     }
     const stripped = token.slice(2);
@@ -437,7 +763,7 @@ export function parseCliArgs(argv) {
     options[toCamel(key)] = value;
   }
 
-  return { command, options };
+  return { command, options, positionals };
 }
 
 function parseNonNegativeIntOption(raw, name, fallback = undefined) {
@@ -1269,23 +1595,534 @@ export async function runTail(options = {}) {
   };
 }
 
+async function bridgeJsonRequest(
+  baseUrl,
+  endpointPath,
+  { method = 'GET', query = null, body = undefined, timeoutMs = 5_000 } = {},
+) {
+  let base;
+  try {
+    base = new URL(baseUrl ?? DEFAULT_DEV_BRIDGE_URL);
+  } catch {
+    throw new CliError('INVALID_URL', `Invalid dev bridge URL: ${baseUrl}`);
+  }
+  const target = new URL(endpointPath, base.origin);
+  if (query) {
+    target.search = query.toString();
+  }
+
+  let response;
+  try {
+    response = await httpRequest(target.toString(), { method, body, timeoutMs });
+  } catch (err) {
+    throw new CliError(
+      'DEV_BRIDGE_UNREACHABLE',
+      `Failed to connect to dev bridge at ${target.toString()}: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(response.body);
+  } catch {
+    throw new CliError(
+      'INVALID_BRIDGE_RESPONSE',
+      `Dev bridge returned non-JSON response (HTTP ${response.statusCode})`,
+    );
+  }
+
+  return {
+    statusCode: response.statusCode,
+    payload: redactSensitivePayload(parsed),
+  };
+}
+
+function validateBridgeWindow(windowKind) {
+  if (windowKind === undefined || windowKind === null || windowKind === '') {
+    return undefined;
+  }
+  if (!VALID_BRIDGE_WINDOWS.has(windowKind)) {
+    throw new CliError(
+      'INVALID_WINDOW',
+      `Invalid window "${windowKind}", expected main, popover, or mascot`,
+    );
+  }
+  return windowKind;
+}
+
+/** 解析快捷场景预设名或任意 JSON 对象为标准下发载荷。 */
+export function resolveScenarioInput(rawInput) {
+  if (isPlainObject(rawInput)) {
+    return { preset: null, scenario: redactSensitivePayload(rawInput) };
+  }
+  const text = String(rawInput ?? '').trim();
+  if (!text) {
+    throw new CliError(
+      'MISSING_ARG',
+      `scenario requires a preset name (${Object.keys(DEV_LAB_SCENARIO_PRESETS).join(', ')}) or JSON payload`,
+    );
+  }
+  if (text.startsWith('{')) {
+    let parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      throw new CliError('INVALID_JSON', `Invalid scenario JSON payload: ${text}`);
+    }
+    if (!isPlainObject(parsed)) {
+      throw new CliError('INVALID_SCENARIO', 'Scenario JSON must be an object');
+    }
+    return { preset: null, scenario: redactSensitivePayload(parsed) };
+  }
+  const presetSpec = DEV_LAB_SCENARIO_PRESETS[text];
+  if (!presetSpec) {
+    throw new CliError(
+      'UNKNOWN_SCENARIO_PRESET',
+      `Unknown scenario preset "${text}". Available: ${Object.keys(DEV_LAB_SCENARIO_PRESETS).join(', ')}`,
+    );
+  }
+  return { preset: text, scenario: { ...presetSpec } };
+}
+
+export async function runScenario(options = {}) {
+  const windowKind = validateBridgeWindow(options.window) ?? 'main';
+  const rawInput = options.target ?? options.preset ?? options.scenario;
+  const { preset, scenario } = resolveScenarioInput(rawInput);
+
+  if (options.via === 'cdp') {
+    const cdpWindow = windowKind === 'popover' ? 'popover' : 'main';
+    const viewport = parseViewport(options.viewport, cdpWindow);
+    return withBrowserSession(
+      { url: options.url, initialViewport: viewport, verbose: Boolean(options.verbose) },
+      async ({ cdp, baseUrl }) => {
+        const targetUrl = buildScenarioUrl(baseUrl, { window: cdpWindow });
+        await setViewport(cdp, viewport.width, viewport.height);
+        await cdp.send('Page.navigate', { url: targetUrl });
+        await waitForPageReady(cdp);
+
+        const scenarioJson = JSON.stringify(scenario);
+        const applied = await cdp.evaluate(`(async () => {
+          if (typeof window.__MM3A_DEV_LAB__?.applyScenario === 'function') {
+            return window.__MM3A_DEV_LAB__.applyScenario(${scenarioJson});
+          }
+          return null;
+        })()`);
+        return {
+          exitCode: applied?.ok === false ? 1 : 0,
+          payload: redactSensitivePayload({
+            ok: applied?.ok !== false,
+            via: 'cdp',
+            windowKind: cdpWindow,
+            preset,
+            scenario,
+            result: applied,
+          }),
+        };
+      },
+    );
+  }
+
+  const { statusCode, payload } = await bridgeJsonRequest(options.url, '/__mm3a_debug/scenario', {
+    method: 'POST',
+    body: {
+      windowKind,
+      ...(preset ? { preset } : {}),
+      scenario,
+    },
+  });
+  const ok = statusCode >= 200 && statusCode < 300 && payload?.ok !== false;
+  return { exitCode: ok ? 0 : 1, payload };
+}
+
+export async function runTrigger(options = {}) {
+  const windowKind = validateBridgeWindow(options.window) ?? 'main';
+  const rawAction = String(options.action ?? '').trim();
+  if (!rawAction) {
+    throw new CliError(
+      'MISSING_ACTION',
+      `trigger requires <action>. Allowed: ${Array.from(VALID_TRIGGER_ACTIONS).join(', ')}`,
+    );
+  }
+  const normalizedAction = rawAction.toLowerCase().replace(/-/g, '_');
+  if (!VALID_TRIGGER_ACTIONS.has(normalizedAction)) {
+    throw new CliError(
+      'INVALID_TRIGGER_ACTION',
+      `Unknown trigger action "${rawAction}". Allowed: ${Array.from(VALID_TRIGGER_ACTIONS).join(', ')}`,
+    );
+  }
+
+  let parsedPayload = {};
+  if (options.payload !== undefined && options.payload !== null && options.payload !== '') {
+    if (isPlainObject(options.payload)) {
+      parsedPayload = options.payload;
+    } else {
+      try {
+        const obj = JSON.parse(String(options.payload));
+        if (!isPlainObject(obj)) {
+          throw new CliError('INVALID_PAYLOAD', 'Trigger payload JSON must be an object');
+        }
+        parsedPayload = obj;
+      } catch (err) {
+        if (err instanceof CliError) throw err;
+        throw new CliError('INVALID_JSON', `Invalid trigger payload JSON: ${options.payload}`);
+      }
+    }
+  }
+
+  const safePayload = redactSensitivePayload(parsedPayload);
+
+  if (options.via === 'cdp') {
+    const cdpWindow = windowKind === 'popover' ? 'popover' : 'main';
+    const viewport = parseViewport(options.viewport, cdpWindow);
+    return withBrowserSession(
+      { url: options.url, initialViewport: viewport, verbose: Boolean(options.verbose) },
+      async ({ cdp, baseUrl }) => {
+        const targetUrl = buildScenarioUrl(baseUrl, { window: cdpWindow });
+        await setViewport(cdp, viewport.width, viewport.height);
+        await cdp.send('Page.navigate', { url: targetUrl });
+        await waitForPageReady(cdp);
+
+        const actionJson = JSON.stringify(normalizedAction);
+        const payloadJson = JSON.stringify(safePayload);
+        const result = await cdp.evaluate(`(async () => {
+          if (typeof window.__MM3A_DEV_LAB__?.triggerAction === 'function') {
+            return await window.__MM3A_DEV_LAB__.triggerAction(${actionJson}, ${payloadJson});
+          }
+          return null;
+        })()`);
+        return {
+          exitCode: result?.ok === false ? 1 : 0,
+          payload: redactSensitivePayload({
+            ok: result?.ok !== false,
+            via: 'cdp',
+            windowKind: cdpWindow,
+            action: normalizedAction,
+            payload: safePayload,
+            result,
+          }),
+        };
+      },
+    );
+  }
+
+  const { statusCode, payload } = await bridgeJsonRequest(options.url, '/__mm3a_debug/trigger', {
+    method: 'POST',
+    body: {
+      windowKind,
+      action: normalizedAction,
+      payload: safePayload,
+    },
+  });
+  const ok = statusCode >= 200 && statusCode < 300 && payload?.ok !== false;
+  return { exitCode: ok ? 0 : 1, payload };
+}
+
+export async function runInvariants(options = {}) {
+  const windowKind = validateBridgeWindow(options.window);
+
+  if (options.via === 'cdp') {
+    const cdpWindow = windowKind === 'popover' ? 'popover' : 'main';
+    const viewport = parseViewport(options.viewport, cdpWindow);
+    return withBrowserSession(
+      { url: options.url, initialViewport: viewport, verbose: Boolean(options.verbose) },
+      async ({ cdp, baseUrl }) => {
+        const targetUrl = buildScenarioUrl(baseUrl, { ...options, window: cdpWindow });
+        const collectors = attachErrorCollectors(cdp);
+        try {
+          await setViewport(cdp, viewport.width, viewport.height);
+          await cdp.send('Page.navigate', { url: targetUrl });
+          await waitForPageReady(cdp);
+
+          const runtimeReport = await cdp.evaluate(`(() => {
+            if (typeof window.__MM3A_DEV_LAB__?.runRuntimeInvariants === 'function') {
+              return window.__MM3A_DEV_LAB__.runRuntimeInvariants();
+            }
+            const allowedKey = ${JSON.stringify(BOOT_HINT_STORAGE_KEY)};
+            const storageKeys = [];
+            try {
+              for (let i = 0; i < window.localStorage.length; i += 1) {
+                const k = window.localStorage.key(i);
+                if (k !== null) storageKeys.push(k);
+              }
+            } catch {
+              // ignore storage access restrictions
+            }
+            const unexpectedKeys = storageKeys.filter((k) => k !== allowedKey);
+            const scrollWidth = document.documentElement.scrollWidth;
+            const innerWidth = window.innerWidth;
+            const overflowPx = Math.max(0, scrollWidth - innerWidth);
+            const bodyText = document.body?.textContent ?? '';
+            const leakRegex = /\\b(?:Bearer\\s+[^\\s'",;\\]}]+|sk-(?:proj-|ant-)?[A-Za-z0-9_-]{6,}|AIzaSy[A-Za-z0-9_-]{6,})/;
+            const hasSecretLeak = leakRegex.test(bodyText);
+            return {
+              checkedAt: new Date().toISOString(),
+              source: 'cdp-dom',
+              checks: [
+                {
+                  id: 'horizontal_overflow',
+                  status: overflowPx === 0 ? 'PASS' : 'FAIL',
+                  message: overflowPx === 0 ? 'No horizontal overflow' : 'Horizontal overflow +' + overflowPx + 'px',
+                  details: { innerWidth, scrollWidth, overflowPx },
+                },
+                {
+                  id: 'local_storage_audit',
+                  status: unexpectedKeys.length === 0 ? 'PASS' : 'FAIL',
+                  message: unexpectedKeys.length === 0 ? 'localStorage allowlist OK' : 'Unexpected keys: ' + unexpectedKeys.join(', '),
+                  details: { allowedKey, foundKeys: storageKeys, unexpectedKeys },
+                },
+                {
+                  id: 'secret_leak_audit',
+                  status: hasSecretLeak ? 'FAIL' : 'PASS',
+                  message: hasSecretLeak ? 'Plaintext secret pattern found in DOM' : 'Zero plaintext secret patterns in DOM',
+                  details: { hasSecretLeak },
+                },
+              ],
+            };
+          })()`);
+
+          const errCount = collectors.consoleErrors.length + collectors.pageErrors.length;
+          const checks = Array.isArray(runtimeReport?.checks) ? [...runtimeReport.checks] : [];
+          if (!checks.some((c) => c.id === 'console_and_rejection_errors')) {
+            checks.unshift({
+              id: 'console_and_rejection_errors',
+              status: errCount === 0 ? 'PASS' : 'FAIL',
+              message:
+                errCount === 0
+                  ? '0 console or page errors detected'
+                  : `Detected ${errCount} console/page error(s)`,
+              details: {
+                errorCount: errCount,
+                consoleErrors: collectors.consoleErrors,
+                pageErrors: collectors.pageErrors,
+              },
+            });
+          }
+          const failCount = checks.filter((c) => c.status === 'FAIL').length;
+          const passCount = checks.length - failCount;
+          const ok = failCount === 0 && errCount === 0;
+          return {
+            exitCode: ok ? 0 : 1,
+            payload: redactSensitivePayload({
+              ok,
+              status: ok ? 'PASS' : 'FAIL',
+              source: runtimeReport?.source ?? 'runtime',
+              windowKind: cdpWindow,
+              checkedAt: runtimeReport?.checkedAt ?? new Date().toISOString(),
+              passCount,
+              failCount,
+              checks,
+            }),
+          };
+        } finally {
+          collectors.detach();
+        }
+      },
+    );
+  }
+
+  const query = new URLSearchParams();
+  if (windowKind) query.set('window', windowKind);
+  const { statusCode, payload } = await bridgeJsonRequest(options.url, '/__mm3a_debug/invariants', {
+    method: 'GET',
+    query,
+  });
+  const ok =
+    statusCode >= 200 &&
+    statusCode < 300 &&
+    payload?.ok === true &&
+    payload?.status !== 'FAIL' &&
+    (typeof payload?.failCount !== 'number' || payload.failCount === 0);
+  return { exitCode: ok ? 0 : 1, payload };
+}
+
+export async function runInspectStorage(options = {}) {
+  const windowKind = validateBridgeWindow(options.window) ?? 'main';
+  const mode = options.mode ?? 'refresh';
+  if (!VALID_STORAGE_MODES.has(mode)) {
+    throw new CliError(
+      'INVALID_MODE',
+      `Invalid storage mode "${mode}", expected refresh, run_gc, aggressive_gc, or reset_prompts`,
+    );
+  }
+
+  if (options.via === 'cdp') {
+    const cdpWindow = windowKind === 'popover' ? 'popover' : 'main';
+    const viewport = parseViewport(options.viewport, cdpWindow);
+    return withBrowserSession(
+      { url: options.url, initialViewport: viewport, verbose: Boolean(options.verbose) },
+      async ({ cdp, baseUrl }) => {
+        const targetUrl = buildScenarioUrl(baseUrl, { ...options, window: cdpWindow });
+        await setViewport(cdp, viewport.width, viewport.height);
+        await cdp.send('Page.navigate', { url: targetUrl });
+        await waitForPageReady(cdp);
+
+        const inspected = await cdp.evaluate(`(async () => {
+          const allowedKey = ${JSON.stringify(BOOT_HINT_STORAGE_KEY)};
+          const keys = [];
+          let totalBytes = 0;
+          try {
+            for (let i = 0; i < window.localStorage.length; i += 1) {
+              const k = window.localStorage.key(i);
+              if (k !== null) {
+                keys.push(k);
+                const val = window.localStorage.getItem(k) ?? '';
+                totalBytes += k.length + val.length;
+              }
+            }
+          } catch {
+            // ignore storage access restrictions
+          }
+          let maintenance = null;
+          if (typeof window.__MM3A_DEV_LAB__?.triggerAction === 'function') {
+            maintenance = await window.__MM3A_DEV_LAB__.triggerAction('storage_maintenance', {
+              mode: ${JSON.stringify(mode)},
+            });
+          }
+          const state = typeof window.__MM3A_DEV__?.getState === 'function'
+            ? await window.__MM3A_DEV__.getState()
+            : null;
+          return {
+            allowedKey,
+            keys,
+            totalBytes,
+            preferences: state?.preferences ?? null,
+            maintenance,
+          };
+        })()`);
+
+        const unexpectedKeys = (inspected?.keys ?? []).filter((k) => k !== BOOT_HINT_STORAGE_KEY);
+        return {
+          exitCode: 0,
+          payload: redactSensitivePayload({
+            ok: true,
+            via: 'cdp',
+            windowKind: cdpWindow,
+            mode,
+            storage: {
+              l1BootHint: {
+                allowedKey: BOOT_HINT_STORAGE_KEY,
+                foundKeys: inspected?.keys ?? [],
+                unexpectedKeys,
+                approxBytes: inspected?.totalBytes ?? 0,
+                hygieneOk: unexpectedKeys.length === 0,
+              },
+              l2Preferences: inspected?.preferences ?? null,
+              l3CacheAndMaintenance: inspected?.maintenance?.data ?? {
+                mode,
+                status: 'unavailable',
+              },
+            },
+            redacted: true,
+          }),
+        };
+      },
+    );
+  }
+
+  const stateQuery = new URLSearchParams();
+  stateQuery.set('window', windowKind);
+  const stateRes = await bridgeJsonRequest(options.url, '/__mm3a_dev/state', {
+    method: 'GET',
+    query: stateQuery,
+  });
+
+  let triggerReceipt = null;
+  if (mode !== 'refresh') {
+    const trigRes = await bridgeJsonRequest(options.url, '/__mm3a_debug/trigger', {
+      method: 'POST',
+      body: {
+        windowKind,
+        action: 'storage_maintenance',
+        payload: { mode },
+      },
+    });
+    triggerReceipt = trigRes.payload;
+  }
+
+  const windowEntry = stateRes.payload?.states?.[windowKind] ?? null;
+  const rawState = isPlainObject(windowEntry?.state) ? windowEntry.state : {};
+  const foundKeys = Array.isArray(rawState.localStorageKeys)
+    ? rawState.localStorageKeys.filter((k) => typeof k === 'string')
+    : [];
+  const unexpectedKeys = foundKeys.filter((k) => k !== BOOT_HINT_STORAGE_KEY);
+  const maintenanceReport = isPlainObject(rawState.maintenanceReport)
+    ? rawState.maintenanceReport
+    : isPlainObject(rawState.storage)
+      ? rawState.storage
+      : null;
+
+  const ok = stateRes.statusCode >= 200 && stateRes.statusCode < 300;
+  return {
+    exitCode: ok ? 0 : 1,
+    payload: redactSensitivePayload({
+      ok,
+      via: 'bridge',
+      windowKind,
+      mode,
+      updatedAt: windowEntry?.updatedAt ?? null,
+      storage: {
+        l1BootHint: {
+          allowedKey: BOOT_HINT_STORAGE_KEY,
+          foundKeys,
+          unexpectedKeys,
+          hygieneOk: unexpectedKeys.length === 0,
+        },
+        l2Preferences: isPlainObject(rawState.preferences) ? rawState.preferences : null,
+        l3CacheAndMaintenance: {
+          mode,
+          report: maintenanceReport,
+          triggerReceipt,
+        },
+      },
+      redacted: true,
+    }),
+  };
+}
+
+export async function runDiffSnapshot(options = {}) {
+  const windowKind = validateBridgeWindow(options.window);
+  const query = new URLSearchParams();
+  if (windowKind) query.set('window', windowKind);
+  const { statusCode, payload } = await bridgeJsonRequest(
+    options.url,
+    '/__mm3a_debug/diff-snapshot',
+    {
+      method: 'GET',
+      query,
+    },
+  );
+  const ok = statusCode >= 200 && statusCode < 300 && payload?.ok !== false;
+  return { exitCode: ok ? 0 : 1, payload };
+}
+
 function getHelpPayload() {
   return {
     ok: true,
-    usage: 'node scripts/studio-debug.mjs <scenarios|inspect|eval|matrix|tail> [options]',
+    usage:
+      'node scripts/studio-debug.mjs <scenarios|inspect|eval|matrix|tail|scenario|trigger|invariants|inspect-storage|diff-snapshot> [options]',
     commands: {
       scenarios: 'List all 11 preset scenario IDs, purposes, and recommended query parameters.',
       inspect: 'Open a scenario/window in headless Chrome and dump state, DOM, trace, and errors.',
       eval: 'Evaluate an async JS expression (--expr or --expr-file) inside a ready scenario page.',
       matrix: 'Batch-inspect a scenario/locale matrix plus popover window in one browser session.',
       tail: 'Query or clear the running Vite dev bridge (/__mm3a_dev/*).',
+      scenario:
+        'Apply a composite Dev Lab preset (v2full-18band, ios-mobile, christmas-egg, ota-hold-5s, ...) or JSON payload.',
+      trigger:
+        'Dispatch a one-shot Dev Lab action (festival_drop, mascot_departure, ota_dry_run, storage_maintenance, ...).',
+      invariants:
+        'Fetch or run runtime invariants audit (exits non-zero on failure for CI/Agent gating).',
+      'inspect-storage':
+        'Return sanitized L1/L2/L3 storage hygiene statistics and maintenance report.',
+      'diff-snapshot':
+        'Compute structured JSON diff between the last two recorded window snapshots.',
     },
   };
 }
 
 async function main() {
   try {
-    const { command, options } = parseCliArgs(process.argv.slice(2));
+    const { command, options, positionals } = parseCliArgs(process.argv.slice(2));
     if (command === 'help') {
       writeJson(getHelpPayload());
       return;
@@ -1301,7 +2138,11 @@ async function main() {
       return;
     }
     if (command === 'eval') {
-      const { exitCode, payload } = await runEval(options);
+      const evalOptions =
+        !options.expr && !options.exprFile && positionals[0]
+          ? { ...options, expr: positionals[0] }
+          : options;
+      const { exitCode, payload } = await runEval(evalOptions);
       writeJson(payload);
       process.exitCode = exitCode;
       return;
@@ -1314,6 +2155,43 @@ async function main() {
     }
     if (command === 'tail') {
       const { exitCode, payload } = await runTail(options);
+      writeJson(payload);
+      process.exitCode = exitCode;
+      return;
+    }
+    if (command === 'scenario') {
+      const { exitCode, payload } = await runScenario({
+        ...options,
+        target: options.preset ?? options.scenario ?? positionals[0],
+      });
+      writeJson(payload);
+      process.exitCode = exitCode;
+      return;
+    }
+    if (command === 'trigger') {
+      const { exitCode, payload } = await runTrigger({
+        ...options,
+        action: options.action ?? positionals[0],
+        payload: options.payload ?? positionals[1],
+      });
+      writeJson(payload);
+      process.exitCode = exitCode;
+      return;
+    }
+    if (command === 'invariants') {
+      const { exitCode, payload } = await runInvariants(options);
+      writeJson(payload);
+      process.exitCode = exitCode;
+      return;
+    }
+    if (command === 'inspect-storage') {
+      const { exitCode, payload } = await runInspectStorage(options);
+      writeJson(payload);
+      process.exitCode = exitCode;
+      return;
+    }
+    if (command === 'diff-snapshot') {
+      const { exitCode, payload } = await runDiffSnapshot(options);
       writeJson(payload);
       process.exitCode = exitCode;
       return;

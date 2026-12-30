@@ -4,6 +4,8 @@ export const consoleMessages = {
   offlineGuide: {
     title: 'MOONDROP MM3A Offline · Waiting for Connection',
     body: 'Device controls are locked in read-only mode while disconnected. Power on your speaker, connect via USB-C or Bluetooth, and retry.',
+    bodyBleOnly:
+      'Device controls are locked in read-only mode while disconnected. Power on your speaker, connect via Bluetooth, and retry.',
     linuxDeniedTitle: 'MOONDROP MM3A Detected via USB · Device Access Permission Required',
     linuxDeniedBody:
       'Authorize USB access with one click via the system prompt to connect your speaker automatically without restarting.',

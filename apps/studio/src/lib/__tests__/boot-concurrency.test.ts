@@ -1,0 +1,211 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { MockStudioTransport } from '../mock-transport';
+import {
+  aiStore,
+  automationStore,
+  deviceStore,
+  eqWorkbenchStore,
+  glassStore,
+  mascotStore,
+  mountStudioStores,
+  quickPeqStore,
+  themeStore,
+  unmountStudioStores,
+} from '../stores';
+
+interface Deferred<T = void> {
+  promise: Promise<T>;
+  resolve: (value: T | PromiseLike<T>) => void;
+}
+
+function createDeferred<T = void>(): Deferred<T> {
+  let resolveFn: ((value: T | PromiseLike<T>) => void) | null = null;
+  const promise = new Promise<T>((resolve) => {
+    resolveFn = resolve;
+  });
+  return {
+    promise,
+    resolve: (value: T | PromiseLike<T>) => {
+      resolveFn?.(value);
+    },
+  };
+}
+
+describe('冷启动首帧并发水合与非关键路径解耦', () => {
+  afterEach(() => {
+    unmountStudioStores();
+    vi.restoreAllMocks();
+  });
+
+  it('main 窗口关键路径 Store 并发启动，且绝不等待慢速后台 Store 完成后才 resolve', async () => {
+    const transport = new MockStudioTransport();
+    vi.spyOn(deviceStore, 'init').mockResolvedValue(transport);
+
+    const events: string[] = [];
+    const themeGate = createDeferred<void>();
+    const glassGate = createDeferred<void>();
+    const mascotGate = createDeferred<void>();
+    const quickPeqGate = createDeferred<void>();
+
+    const automationGate = createDeferred<void>();
+    const eqWorkbenchGate = createDeferred<void>();
+    const aiGate = createDeferred<null>();
+
+    vi.spyOn(themeStore, 'attachTransport').mockImplementation(() => {
+      events.push('start:theme');
+      return themeGate.promise.then(() => {
+        events.push('done:theme');
+      });
+    });
+    vi.spyOn(glassStore, 'attachTransport').mockImplementation(() => {
+      events.push('start:glass');
+      return glassGate.promise.then(() => {
+        events.push('done:glass');
+      });
+    });
+    vi.spyOn(mascotStore, 'attachTransport').mockImplementation(() => {
+      events.push('start:mascot');
+      return mascotGate.promise.then(() => {
+        events.push('done:mascot');
+      });
+    });
+    vi.spyOn(quickPeqStore, 'attachTransport').mockImplementation(() => {
+      events.push('start:quickPeq');
+      return quickPeqGate.promise.then(() => {
+        events.push('done:quickPeq');
+      });
+    });
+
+    vi.spyOn(automationStore, 'attachTransport').mockImplementation(() => {
+      events.push('start:automation');
+      return automationGate.promise.then(() => {
+        events.push('done:automation');
+      });
+    });
+    vi.spyOn(eqWorkbenchStore, 'attachTransport').mockImplementation(() => {
+      events.push('start:eqWorkbench');
+      return eqWorkbenchGate.promise.then(() => {
+        events.push('done:eqWorkbench');
+      });
+    });
+    vi.spyOn(aiStore, 'attachTransport').mockImplementation(() => {
+      events.push('start:ai');
+      return aiGate.promise.then((res) => {
+        events.push('done:ai');
+        return res;
+      });
+    });
+
+    let mountResolved = false;
+    const mountPromise = mountStudioStores('main').then(() => {
+      mountResolved = true;
+    });
+
+    // 等微任务推进后，4 个首帧关键 Store 必须已全部同时进入执行态（真并发，而非串行瀑布）。
+    await vi.waitFor(() => {
+      expect(events).toEqual(['start:theme', 'start:glass', 'start:mascot', 'start:quickPeq']);
+    });
+    expect(mountResolved).toBe(false);
+
+    // 逆序完成 4 个关键 Store，验证 mountStudioStores 立刻 resolve，不阻塞于慢速非关键 Store。
+    quickPeqGate.resolve();
+    mascotGate.resolve();
+    glassGate.resolve();
+    themeGate.resolve();
+
+    await mountPromise;
+    expect(mountResolved).toBe(true);
+
+    // 非首屏 Store 已在后台并发启动，此时均尚未 resolve，但主挂载已经完成。
+    expect(events).toContain('start:automation');
+    expect(events).toContain('start:eqWorkbench');
+    expect(events).toContain('start:ai');
+    expect(events).not.toContain('done:automation');
+    expect(events).not.toContain('done:eqWorkbench');
+    expect(events).not.toContain('done:ai');
+
+    // 释放后台 Store，确认其正常收尾。
+    automationGate.resolve();
+    eqWorkbenchGate.resolve();
+    aiGate.resolve(null);
+    await vi.waitFor(() => {
+      expect(events).toContain('done:automation');
+      expect(events).toContain('done:eqWorkbench');
+      expect(events).toContain('done:ai');
+    });
+  });
+
+  it('popover 与 mascot 窗口仅按各自最小关键路径并发水合', async () => {
+    const transport = new MockStudioTransport();
+    vi.spyOn(deviceStore, 'init').mockResolvedValue(transport);
+
+    const glassSpy = vi.spyOn(glassStore, 'attachTransport').mockResolvedValue(undefined);
+    const themeSpy = vi.spyOn(themeStore, 'attachTransport').mockResolvedValue(undefined);
+    const mascotSpy = vi.spyOn(mascotStore, 'attachTransport').mockResolvedValue(undefined);
+    const quickPeqSpy = vi.spyOn(quickPeqStore, 'attachTransport').mockResolvedValue(undefined);
+    const eqSpy = vi.spyOn(eqWorkbenchStore, 'attachTransport').mockResolvedValue(undefined);
+    const aiSpy = vi.spyOn(aiStore, 'attachTransport').mockResolvedValue(null);
+    const automationGate = createDeferred<void>();
+    const automationSpy = vi
+      .spyOn(automationStore, 'attachTransport')
+      .mockReturnValue(automationGate.promise);
+
+    await mountStudioStores('popover');
+    expect(themeSpy).toHaveBeenCalledTimes(1);
+    expect(glassSpy).toHaveBeenCalledTimes(1);
+    expect(mascotSpy).toHaveBeenCalledTimes(1);
+    expect(quickPeqSpy).not.toHaveBeenCalled();
+    expect(eqSpy).not.toHaveBeenCalled();
+    expect(aiSpy).not.toHaveBeenCalled();
+    expect(automationSpy).toHaveBeenCalledTimes(1);
+    automationGate.resolve();
+
+    vi.clearAllMocks();
+    vi.spyOn(deviceStore, 'init').mockResolvedValue(transport);
+    await mountStudioStores('mascot');
+    expect(themeSpy).toHaveBeenCalledTimes(1);
+    expect(mascotSpy).toHaveBeenCalledTimes(1);
+    expect(glassSpy).not.toHaveBeenCalled();
+    expect(quickPeqSpy).not.toHaveBeenCalled();
+    expect(eqSpy).not.toHaveBeenCalled();
+    expect(aiSpy).not.toHaveBeenCalled();
+    expect(automationSpy).not.toHaveBeenCalled();
+  });
+
+  it('后台非关键 Store 在 unmountStudioStores 之后才返回时会安全清理且不残留挂载态', async () => {
+    const transport = new MockStudioTransport();
+    vi.spyOn(deviceStore, 'init').mockResolvedValue(transport);
+    vi.spyOn(themeStore, 'attachTransport').mockResolvedValue(undefined);
+    vi.spyOn(glassStore, 'attachTransport').mockResolvedValue(undefined);
+    vi.spyOn(mascotStore, 'attachTransport').mockResolvedValue(undefined);
+    vi.spyOn(quickPeqStore, 'attachTransport').mockResolvedValue(undefined);
+
+    const automationGate = createDeferred<void>();
+    const eqGate = createDeferred<void>();
+    const aiGate = createDeferred<null>();
+    vi.spyOn(automationStore, 'attachTransport').mockReturnValue(automationGate.promise);
+    vi.spyOn(eqWorkbenchStore, 'attachTransport').mockReturnValue(eqGate.promise);
+    vi.spyOn(aiStore, 'attachTransport').mockReturnValue(aiGate.promise);
+
+    const autoDestroySpy = vi.spyOn(automationStore, 'destroy');
+    const eqDestroySpy = vi.spyOn(eqWorkbenchStore, 'destroy');
+    const aiDestroySpy = vi.spyOn(aiStore, 'destroy');
+
+    await mountStudioStores('main');
+    unmountStudioStores();
+
+    const beforeAuto = autoDestroySpy.mock.calls.length;
+    const beforeEq = eqDestroySpy.mock.calls.length;
+    const beforeAi = aiDestroySpy.mock.calls.length;
+
+    automationGate.resolve();
+    eqGate.resolve();
+    aiGate.resolve(null);
+
+    await vi.waitFor(() => {
+      expect(autoDestroySpy.mock.calls.length).toBeGreaterThan(beforeAuto);
+      expect(eqDestroySpy.mock.calls.length).toBeGreaterThan(beforeEq);
+      expect(aiDestroySpy.mock.calls.length).toBeGreaterThan(beforeAi);
+    });
+  });
+});

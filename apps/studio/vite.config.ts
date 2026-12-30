@@ -5,8 +5,25 @@ import { defineConfig } from 'vite';
 import { createStudioDevDebugPlugin } from './vite-dev-debug.ts';
 
 const host = process.env.TAURI_DEV_HOST;
+const platformEnv = (process.env.TAURI_ENV_PLATFORM ?? '').trim().toLowerCase();
+const explicitTarget = (process.env.MM3A_BUILD_TARGET ?? '').trim().toLowerCase();
+const isMobileBuild =
+  explicitTarget === 'mobile' || platformEnv === 'android' || platformEnv === 'ios';
+
+const rolldownInput: Record<string, string> = isMobileBuild
+  ? {
+      main: resolve(import.meta.dirname, 'index.html'),
+    }
+  : {
+      main: resolve(import.meta.dirname, 'index.html'),
+      tray: resolve(import.meta.dirname, 'tray.html'),
+      mascot: resolve(import.meta.dirname, 'mascot.html'),
+    };
 
 export default defineConfig(({ command }) => ({
+  define: {
+    __MM3A_MOBILE_BUILD__: JSON.stringify(isMobileBuild),
+  },
   plugins: [
     tailwindcss(),
     svelte({
@@ -41,15 +58,11 @@ export default defineConfig(({ command }) => ({
   },
   envPrefix: ['VITE_', 'TAURI_ENV_*'],
   build: {
-    target: process.env.TAURI_ENV_PLATFORM === 'windows' ? 'chrome111' : 'safari16.4',
+    target: platformEnv === 'windows' || platformEnv === 'android' ? 'chrome111' : 'safari16.4',
     minify: !process.env.TAURI_ENV_DEBUG,
     sourcemap: Boolean(process.env.TAURI_ENV_DEBUG),
     rolldownOptions: {
-      input: {
-        main: resolve(import.meta.dirname, 'index.html'),
-        tray: resolve(import.meta.dirname, 'tray.html'),
-        mascot: resolve(import.meta.dirname, 'mascot.html'),
-      },
+      input: rolldownInput,
       output: {
         codeSplitting: {
           groups: [
@@ -78,6 +91,25 @@ export default defineConfig(({ command }) => ({
               test: /src[\\/]components[\\/](?:eq[\\/]|EqCommunityView\.svelte)/,
               priority: 10,
             },
+            ...(!isMobileBuild
+              ? [
+                  {
+                    name: 'desktop-mascot',
+                    test: /src[\\/](?:components[\\/]mascot[\\/]|assets[\\/]mascot[\\/]|components[\\/]AcousticAssistantSlot)/,
+                    priority: 18,
+                  },
+                  {
+                    name: 'desktop-ambient',
+                    test: /src[\\/](?:components[\\/]AmbientEffects|lib[\\/]ambient-effects-engine)/,
+                    priority: 17,
+                  },
+                  {
+                    name: 'desktop-tools',
+                    test: /src[\\/]components[\\/](?:AutomationView|DebugView)\.svelte/,
+                    priority: 16,
+                  },
+                ]
+              : []),
           ],
         },
       },

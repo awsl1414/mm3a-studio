@@ -16,8 +16,167 @@ use mm3a_protocol::{
 use mm3a_storage::{BlobPurpose, KvNamespace, MaintenanceReport};
 use serde::{Deserialize, Serialize};
 
+#[cfg(desktop)]
 use crate::automation_runtime::{HotkeyBindingDto, SceneRuleDto};
 use crate::switch_policy::{SwitchControlId, SwitchPersistenceMode};
+
+/// 运行平台形态因子（驱动桌面双窗/三窗外壳与移动端自适应外壳）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PlatformFormFactor {
+    Desktop,
+    Mobile,
+}
+
+/// 全 5 端平台能力向量（13 字段单源契约，供桌面与 Android/iOS 移动端按能力裁剪界面）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlatformCapabilities {
+    pub os: String,
+    pub form_factor: PlatformFormFactor,
+    pub is_mobile: bool,
+    pub supports_usb_hid: bool,
+    pub supports_ble: bool,
+    pub supports_tray: bool,
+    pub supports_desktop_mascot: bool,
+    pub supports_global_shortcuts: bool,
+    pub supports_daemon_cli: bool,
+    pub supports_native_glass: bool,
+    pub supports_ambient_particles: bool,
+    pub supports_debug_workbench: bool,
+    pub supports_offline_firmware_build: bool,
+}
+
+impl PlatformCapabilities {
+    /// 按规范化 OS 标识返回全 5 端权威平台能力真值（macOS / Windows / Linux / Android / iOS）。
+    pub fn for_os(os: &str) -> Self {
+        match os {
+            "macos" => Self {
+                os: "macos".to_owned(),
+                form_factor: PlatformFormFactor::Desktop,
+                is_mobile: false,
+                supports_usb_hid: true,
+                supports_ble: true,
+                supports_tray: true,
+                supports_desktop_mascot: true,
+                supports_global_shortcuts: true,
+                supports_daemon_cli: true,
+                supports_native_glass: true,
+                supports_ambient_particles: true,
+                supports_debug_workbench: true,
+                supports_offline_firmware_build: true,
+            },
+            "windows" => Self {
+                os: "windows".to_owned(),
+                form_factor: PlatformFormFactor::Desktop,
+                is_mobile: false,
+                supports_usb_hid: true,
+                supports_ble: true,
+                supports_tray: true,
+                supports_desktop_mascot: true,
+                supports_global_shortcuts: true,
+                supports_daemon_cli: true,
+                supports_native_glass: false,
+                supports_ambient_particles: true,
+                supports_debug_workbench: true,
+                supports_offline_firmware_build: true,
+            },
+            "linux" => Self {
+                os: "linux".to_owned(),
+                form_factor: PlatformFormFactor::Desktop,
+                is_mobile: false,
+                supports_usb_hid: true,
+                supports_ble: true,
+                supports_tray: true,
+                supports_desktop_mascot: true,
+                supports_global_shortcuts: true,
+                supports_daemon_cli: true,
+                supports_native_glass: false,
+                supports_ambient_particles: true,
+                supports_debug_workbench: true,
+                supports_offline_firmware_build: true,
+            },
+            "android" => Self {
+                os: "android".to_owned(),
+                form_factor: PlatformFormFactor::Mobile,
+                is_mobile: true,
+                supports_usb_hid: true,
+                supports_ble: true,
+                supports_tray: false,
+                supports_desktop_mascot: false,
+                supports_global_shortcuts: false,
+                supports_daemon_cli: false,
+                supports_native_glass: false,
+                supports_ambient_particles: false,
+                supports_debug_workbench: false,
+                supports_offline_firmware_build: false,
+            },
+            "ios" => Self {
+                os: "ios".to_owned(),
+                form_factor: PlatformFormFactor::Mobile,
+                is_mobile: true,
+                supports_usb_hid: false,
+                supports_ble: true,
+                supports_tray: false,
+                supports_desktop_mascot: false,
+                supports_global_shortcuts: false,
+                supports_daemon_cli: false,
+                supports_native_glass: false,
+                supports_ambient_particles: false,
+                supports_debug_workbench: false,
+                supports_offline_firmware_build: false,
+            },
+            other => Self {
+                os: other.to_owned(),
+                form_factor: PlatformFormFactor::Desktop,
+                is_mobile: false,
+                supports_usb_hid: false,
+                supports_ble: false,
+                supports_tray: false,
+                supports_desktop_mascot: false,
+                supports_global_shortcuts: false,
+                supports_daemon_cli: false,
+                supports_native_glass: false,
+                supports_ambient_particles: false,
+                supports_debug_workbench: false,
+                supports_offline_firmware_build: false,
+            },
+        }
+    }
+
+    pub fn current() -> Self {
+        #[cfg(target_os = "macos")]
+        {
+            Self::for_os("macos")
+        }
+        #[cfg(target_os = "windows")]
+        {
+            Self::for_os("windows")
+        }
+        #[cfg(target_os = "linux")]
+        {
+            Self::for_os("linux")
+        }
+        #[cfg(target_os = "android")]
+        {
+            Self::for_os("android")
+        }
+        #[cfg(target_os = "ios")]
+        {
+            Self::for_os("ios")
+        }
+        #[cfg(not(any(
+            target_os = "macos",
+            target_os = "windows",
+            target_os = "linux",
+            target_os = "android",
+            target_os = "ios"
+        )))]
+        {
+            Self::for_os(std::env::consts::OS)
+        }
+    }
+}
 
 /// `AutoEQ` 内置 4 组目标参考曲线（对齐 `TargetCurveProfile`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -595,6 +754,7 @@ pub struct SwitchPersistenceRequest {
 }
 
 /// `sync_automation_config` 请求载荷。
+#[cfg(desktop)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncAutomationConfigRequest {
@@ -603,6 +763,7 @@ pub struct SyncAutomationConfigRequest {
 }
 
 /// `evaluate_foreground_app` 请求载荷。
+#[cfg(desktop)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EvaluateForegroundAppRequest {

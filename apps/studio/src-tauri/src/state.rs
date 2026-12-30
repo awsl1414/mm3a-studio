@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use mm3a_community::{CredentialStore, InMemoryCredentialStore};
@@ -18,6 +19,7 @@ use mm3a_core::{
     OtaPreFlightContext, OtaProgress, OtaState, PreGainWritePurpose, PreferenceStore,
     RamSnapshotRegion, StudioLocale, StudioPreferences, StudioTheme,
 };
+#[cfg(desktop)]
 use mm3a_daemon::{
     DaemonRpcBackend, EventTopic, NativeDiscoverySource, OtaSessionStatus, RpcMethod,
     refresh_native_transports,
@@ -41,12 +43,14 @@ use mm3a_protocol::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+#[cfg(desktop)]
+use crate::bridge::build_offline_patch_fot_command;
 use crate::bridge::{
-    CommunityBridge, build_offline_patch_fot_command, current_iso8601_utc,
-    default_offline_builds_dir, export_apo_text_command, format_acm_register_snapshot,
-    import_apo_text_command, inspect_fot_file_command, solve_autoeq_command,
-    validate_acm_single_read, validate_acm_single_write,
+    CommunityBridge, current_iso8601_utc, default_offline_builds_dir, export_apo_text_command,
+    format_acm_register_snapshot, import_apo_text_command, inspect_fot_file_command,
+    solve_autoeq_command, validate_acm_single_read, validate_acm_single_write,
 };
+pub use crate::dto::PlatformCapabilities;
 use crate::dto::{
     ApoImportResult, AutoEqSolveRequest, AutoEqSolveResult, BuildPatchFotRequest,
     CommunityCommentDto, CommunityFavoriteResultDto, CommunityLikeResultDto, CommunityLoginRequest,
@@ -72,14 +76,20 @@ const SAMPLE_RATE_96K_HZ: u32 = 96_000;
 const PRE_GAIN_ROUNDING_SCALE: f32 = 100.0;
 const LR_BALANCE_STEPS_PER_DB: f32 = 1.0 / LR_BALANCE_STEP_DB;
 const OTA_SAFETY_CHECKLIST_LEN: usize = 5;
+#[cfg(desktop)]
 const OTA_TRACKER_POLL_INTERVAL_MS: u64 = 120;
+#[cfg(desktop)]
 const OTA_TRACKER_MAX_CONSECUTIVE_ERRORS: u8 = 5;
-#[cfg(test)]
+#[cfg(all(desktop, test))]
 const DAEMON_RECONNECT_INITIAL_MS: u64 = 1_000;
-#[cfg(test)]
+#[cfg(all(desktop, test))]
 const DAEMON_RECONNECT_MAX_MS: u64 = 10_000;
+#[cfg(desktop)]
 const DIRECT_DISCOVERY_POLL_INTERVAL_MS: u64 = 3_000;
+#[cfg(desktop)]
 const DIRECT_DISCOVERY_BLE_SCAN_EVERY_TICKS: u64 = 3;
+/// 首帧快照遇到后台在途快速 USB 探测时的最大有界等待窗口（慢速 BLE 扫描期直接 0 ms 跳过）。
+const INITIAL_USB_DISCOVERY_WAIT_MS: u64 = 250;
 const ENV_DISABLE_NATIVE_DISCOVERY: &str = "MM3A_DISABLE_NATIVE_DISCOVERY";
 #[cfg(any(debug_assertions, feature = "dev-debug"))]
 const ENV_COMMUNITY_API_BASE: &str = "MM3A_COMMUNITY_API_BASE";
@@ -118,8 +128,17 @@ fn is_native_discovery_disabled_by_env() -> bool {
     })
 }
 
-enum ActiveBackend<'a> {
-    Daemon(&'a DaemonRpcBackend),
+struct BleScanFlagGuard<'a>(&'a AtomicBool);
+
+impl Drop for BleScanFlagGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+enum ActiveBackend {
+    #[cfg(desktop)]
+    Daemon(DaemonRpcBackend),
     Controller(Arc<Mm3aController>),
     Preview,
     None,
@@ -132,56 +151,6 @@ pub fn is_ota_phase_active(phase: &str) -> bool {
 
 /// 快照异步变更广播回调（生产路径由 Tauri `AppHandle::emit("studio://snapshot-updated", ...)` 注入）。
 pub type SnapshotNotifier = Arc<dyn Fn(&StudioSnapshotDto) + Send + Sync>;
-
-/// 运行平台能力矩阵（供桌面双窗与 Android/iOS 移动端按能力裁剪界面）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PlatformCapabilities {
-    pub os: String,
-    pub is_mobile: bool,
-    pub supports_tray: bool,
-    pub supports_usb_hid: bool,
-    pub supports_ble: bool,
-    pub supports_global_shortcuts: bool,
-}
-
-impl PlatformCapabilities {
-    pub fn current() -> Self {
-        #[cfg(target_os = "macos")]
-        let (os, is_mobile, supports_tray, supports_usb_hid, supports_ble, shortcuts) =
-            ("macos", false, true, true, true, true);
-        #[cfg(target_os = "windows")]
-        let (os, is_mobile, supports_tray, supports_usb_hid, supports_ble, shortcuts) =
-            ("windows", false, true, true, true, true);
-        #[cfg(target_os = "linux")]
-        let (os, is_mobile, supports_tray, supports_usb_hid, supports_ble, shortcuts) =
-            ("linux", false, true, true, true, true);
-        #[cfg(target_os = "android")]
-        let (os, is_mobile, supports_tray, supports_usb_hid, supports_ble, shortcuts) =
-            ("android", true, false, true, true, false);
-        #[cfg(target_os = "ios")]
-        let (os, is_mobile, supports_tray, supports_usb_hid, supports_ble, shortcuts) =
-            ("ios", true, false, false, true, false);
-        #[cfg(not(any(
-            target_os = "macos",
-            target_os = "windows",
-            target_os = "linux",
-            target_os = "android",
-            target_os = "ios"
-        )))]
-        let (os, is_mobile, supports_tray, supports_usb_hid, supports_ble, shortcuts) =
-            (std::env::consts::OS, false, false, false, false, false);
-
-        Self {
-            os: os.to_owned(),
-            is_mobile,
-            supports_tray,
-            supports_usb_hid,
-            supports_ble,
-            supports_global_shortcuts: shortcuts,
-        }
-    }
-}
 
 /// 面向前端的只读 OTA 刷机进度投影。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -688,14 +657,7 @@ impl StudioSnapshotDto {
     /// 供 Rust 与前端 Vitest 跨语言契约夹具测试使用的确定性样本（与平台无关）。
     #[cfg(test)]
     pub fn canonical_contract_sample() -> Self {
-        let platform = PlatformCapabilities {
-            os: "linux".to_owned(),
-            is_mobile: false,
-            supports_tray: true,
-            supports_usb_hid: true,
-            supports_ble: true,
-            supports_global_shortcuts: true,
-        };
+        let platform = PlatformCapabilities::for_os("linux");
         let mut snap = Self::for_track(FirmwareTrack::V2Full, platform);
         snap.vu = Some(StereoVuTelemetry {
             left_peak: 14_200,
@@ -865,11 +827,13 @@ pub struct StudioState {
     pref_store: Arc<dyn PreferenceStore>,
     community: CommunityBridge,
     controller: Option<Arc<Mm3aController>>,
+    #[cfg(desktop)]
     daemon_backend: Option<DaemonRpcBackend>,
     offline_builds_dir: PathBuf,
     allow_preview: bool,
     enable_native_discovery: bool,
     discovery_lock: tokio::sync::Mutex<()>,
+    ble_scan_in_progress: AtomicBool,
     preview_active: Mutex<bool>,
     debug_registers: Mutex<Vec<I2cRegisterSnapshotDto>>,
     #[cfg(feature = "dev-debug")]
@@ -885,18 +849,33 @@ impl Default for StudioState {
 impl StudioState {
     /// 保守 Fail-Closed 初始化（默认未连接设备、`Stock125`、`disconnected`）。
     pub fn with_preference_store(pref_store: Arc<dyn PreferenceStore>) -> Self {
-        Self::new_with_backends(
-            pref_store,
-            Arc::new(InMemoryCredentialStore::new()),
-            None,
-            None,
-            default_offline_builds_dir(None),
-            cfg!(debug_assertions),
-            false,
-        )
+        #[cfg(desktop)]
+        {
+            Self::new_with_backends(
+                pref_store,
+                Arc::new(InMemoryCredentialStore::new()),
+                None,
+                None,
+                default_offline_builds_dir(None),
+                cfg!(debug_assertions),
+                false,
+            )
+        }
+        #[cfg(not(desktop))]
+        {
+            Self::new_mobile_with_backends(
+                pref_store,
+                Arc::new(InMemoryCredentialStore::new()),
+                None,
+                default_offline_builds_dir(None),
+                cfg!(debug_assertions),
+                false,
+            )
+        }
     }
 
-    /// 完整宿主装配入口（可显式控制是否启用进程内原生 USB HID/BLE 自动发现与热插拔挂载）。
+    /// 桌面端完整宿主装配入口（可显式控制是否启用进程内原生 USB HID/BLE 自动发现与热插拔挂载）。
+    #[cfg(desktop)]
     #[allow(clippy::too_many_arguments)]
     pub fn new_with_backends(
         pref_store: Arc<dyn PreferenceStore>,
@@ -930,6 +909,48 @@ impl StudioState {
             allow_preview,
             enable_native_discovery,
             discovery_lock: tokio::sync::Mutex::new(()),
+            ble_scan_in_progress: AtomicBool::new(false),
+            preview_active: Mutex::new(false),
+            debug_registers: Mutex::new(Vec::new()),
+            #[cfg(feature = "dev-debug")]
+            dev_debug: crate::dev_debug::DevDebugState::new(),
+        }
+    }
+
+    /// 移动端宿主装配入口（物理不包含 `mm3a-daemon` 客户端）。
+    #[cfg(not(desktop))]
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_mobile_with_backends(
+        pref_store: Arc<dyn PreferenceStore>,
+        credential_store: Arc<dyn CredentialStore>,
+        controller: Option<Arc<Mm3aController>>,
+        offline_builds_dir: PathBuf,
+        allow_preview: bool,
+        enable_native_discovery: bool,
+    ) -> Self {
+        let mut snap = StudioSnapshotDto::disconnected(PlatformCapabilities::current());
+        match pref_store.load() {
+            Ok(loaded) => {
+                snap.preferences = VisualPreferencesDto::from_studio_preferences(&loaded);
+            }
+            Err(err) => {
+                eprintln!("读取持久化应用偏好失败，使用默认偏好继续启动：{err}");
+            }
+        }
+        let community = match resolve_dev_community_api_base() {
+            Some(api_base) => CommunityBridge::with_api_base(credential_store, Some(api_base)),
+            None => CommunityBridge::new(credential_store),
+        };
+        Self {
+            inner: Arc::new(Mutex::new(snap)),
+            pref_store,
+            community,
+            controller,
+            offline_builds_dir,
+            allow_preview,
+            enable_native_discovery,
+            discovery_lock: tokio::sync::Mutex::new(()),
+            ble_scan_in_progress: AtomicBool::new(false),
             preview_active: Mutex::new(false),
             debug_registers: Mutex::new(Vec::new()),
             #[cfg(feature = "dev-debug")]
@@ -938,7 +959,7 @@ impl StudioState {
     }
 
     /// 显式生产模式构造器（永久关闭开发预览开关，默认关闭宿主机物理 USB 扫描以便测试隔离）。
-    #[cfg(test)]
+    #[cfg(all(desktop, test))]
     pub fn production(
         pref_store: Arc<dyn PreferenceStore>,
         credential_store: Arc<dyn CredentialStore>,
@@ -977,11 +998,13 @@ impl StudioState {
             pref_store,
             community: CommunityBridge::new(Arc::new(InMemoryCredentialStore::new())),
             controller: None,
+            #[cfg(desktop)]
             daemon_backend: None,
             offline_builds_dir: default_offline_builds_dir(None),
             allow_preview: true,
             enable_native_discovery: false,
             discovery_lock: tokio::sync::Mutex::new(()),
+            ble_scan_in_progress: AtomicBool::new(false),
             preview_active: Mutex::new(true),
             debug_registers: Mutex::new(Vec::new()),
             #[cfg(feature = "dev-debug")]
@@ -1001,15 +1024,29 @@ impl StudioState {
             pref_store: Arc::new(InMemoryPreferenceStore::default()),
             community: CommunityBridge::with_api_base(credential_store, Some(api_base)),
             controller: None,
+            #[cfg(desktop)]
             daemon_backend: None,
             offline_builds_dir: default_offline_builds_dir(None),
             allow_preview: false,
             enable_native_discovery: false,
             discovery_lock: tokio::sync::Mutex::new(()),
+            ble_scan_in_progress: AtomicBool::new(false),
             preview_active: Mutex::new(false),
             debug_registers: Mutex::new(Vec::new()),
             #[cfg(feature = "dev-debug")]
             dev_debug: crate::dev_debug::DevDebugState::new(),
+        }
+    }
+
+    #[allow(clippy::unused_self)]
+    const fn has_daemon_backend(&self) -> bool {
+        #[cfg(desktop)]
+        {
+            self.daemon_backend.is_some()
+        }
+        #[cfg(not(desktop))]
+        {
+            false
         }
     }
 
@@ -1058,7 +1095,7 @@ impl StudioState {
     /// 3. `daemon_backend` 不可达时自动回退至已挂载真实传输的进程内单拥有者 `Mm3aController`；
     /// 4. 仅配置 `daemon_backend` 且无进程内控制器时保留返回 `DAEMON_UNAVAILABLE`；
     /// 5. 进程内控制器存在但当前未挂载任何真实传输时返回 `None`，统一交由 Fail-Closed 离线门控报 `DEVICE_NOT_FOUND`。
-    async fn resolve_active_backend(&self) -> ActiveBackend<'_> {
+    async fn resolve_active_backend(&self) -> ActiveBackend {
         if self.is_preview_active() {
             return ActiveBackend::Preview;
         }
@@ -1070,10 +1107,11 @@ impl StudioState {
             }
             return ActiveBackend::None;
         }
+        #[cfg(desktop)]
         if let Some(daemon) = &self.daemon_backend {
             if daemon.ping().await.is_ok() {
                 self.release_controller_transports().await;
-                return ActiveBackend::Daemon(daemon);
+                return ActiveBackend::Daemon(daemon.clone());
             }
             if let Some(ctrl) = &self.controller {
                 let (has_hid, has_ble) = ctrl.transport_status().await;
@@ -1082,7 +1120,7 @@ impl StudioState {
                 }
                 return ActiveBackend::None;
             }
-            return ActiveBackend::Daemon(daemon);
+            return ActiveBackend::Daemon(daemon.clone());
         }
         if let Some(ctrl) = &self.controller {
             let (has_hid, has_ble) = ctrl.transport_status().await;
@@ -1101,8 +1139,15 @@ impl StudioState {
     ) {
         if self.native_discovery_enabled() && !self.is_ota_active() {
             let _guard = self.discovery_lock.lock().await;
-            let source = NativeDiscoverySource::default();
-            let _ = refresh_native_transports(ctrl, &source, allow_ble_scan).await;
+            #[cfg(desktop)]
+            {
+                let source = NativeDiscoverySource::default();
+                let _ = refresh_native_transports(ctrl, &source, allow_ble_scan).await;
+            }
+            #[cfg(not(desktop))]
+            {
+                let _ = (ctrl, allow_ble_scan);
+            }
         }
     }
 
@@ -1159,7 +1204,7 @@ impl StudioState {
         if snap.connected || self.is_preview_active() {
             return Ok(());
         }
-        if self.daemon_backend.is_some() && self.controller.is_none() {
+        if self.has_daemon_backend() && self.controller.is_none() {
             return Err(CommandError::daemon_unavailable(
                 "未连接 MM3A 硬件且本地 mm3a-daemon 守护进程不可达",
                 Some(json!({ "reason": "daemon_unavailable" })),
@@ -1188,11 +1233,36 @@ impl StudioState {
         allow_ble_scan: bool,
     ) -> Result<StudioSnapshotDto, CommandError> {
         if allow_native_discovery && !self.is_ota_active() {
-            // 若后台发现任务（例如 BLE 扫描）正持有 discovery_lock，则直接跳过重复探测并立即返回当前最新态，
-            // 避免阻塞首屏快照水合；扫描完成后会经 studio://snapshot-updated 推送设备连接态。
-            if let Ok(_guard) = self.discovery_lock.try_lock() {
-                let source = NativeDiscoverySource::default();
-                let _ = refresh_native_transports(ctrl, &source, allow_ble_scan).await;
+            // 仅在慢速 BLE 扫描占用发现锁时立即跳过；若仅是启动瞬间的快速 USB 探测在途，
+            // 短时有界等待其完成可避免首帧快照抢跑返回假离线并在数十毫秒后触发整页重排。
+            let acquired_guard =
+                if !allow_ble_scan && !self.ble_scan_in_progress.load(Ordering::Acquire) {
+                    tokio::time::timeout(
+                        std::time::Duration::from_millis(INITIAL_USB_DISCOVERY_WAIT_MS),
+                        self.discovery_lock.lock(),
+                    )
+                    .await
+                    .ok()
+                } else {
+                    self.discovery_lock.try_lock().ok()
+                };
+
+            if let Some(_guard) = acquired_guard {
+                let _ble_guard = if allow_ble_scan {
+                    self.ble_scan_in_progress.store(true, Ordering::Release);
+                    Some(BleScanFlagGuard(&self.ble_scan_in_progress))
+                } else {
+                    None
+                };
+                #[cfg(desktop)]
+                {
+                    let source = NativeDiscoverySource::default();
+                    let _ = refresh_native_transports(ctrl, &source, allow_ble_scan).await;
+                }
+                #[cfg(not(desktop))]
+                {
+                    let _ = allow_ble_scan;
+                }
             }
         }
         let (has_hid, has_ble) = ctrl.transport_status().await;
@@ -1274,7 +1344,8 @@ impl StudioState {
                 .await;
         }
 
-        // 1. 优先尝试运行中的本地 mm3a-daemon（与 mm3a-cli 共享单拥有者）。
+        // 1. 桌面端优先尝试运行中的本地 mm3a-daemon（与 mm3a-cli 共享单拥有者）。
+        #[cfg(desktop)]
         if let Some(daemon) = &self.daemon_backend {
             if daemon.ping().await.is_ok() {
                 self.release_controller_transports().await;
@@ -1352,7 +1423,7 @@ impl StudioState {
         &self,
         on_snapshot_updated: Option<&SnapshotNotifier>,
     ) -> Result<StudioSnapshotDto, CommandError> {
-        if (self.daemon_backend.is_some()
+        if (self.has_daemon_backend()
             || self.controller.is_some()
             || self.has_dev_mock_controller())
             && self.is_preview_active()
@@ -1403,7 +1474,6 @@ impl StudioState {
             .map_or(true, |g| g.preferences.minimize_to_tray)
     }
 
-    #[cfg(desktop)]
     pub fn auto_reconnect_on_wake(&self) -> bool {
         self.inner
             .lock()
@@ -1946,6 +2016,7 @@ impl StudioState {
         input_source: InputSource,
     ) -> Result<StudioSnapshotDto, CommandError> {
         match self.resolve_active_backend().await {
+            #[cfg(desktop)]
             ActiveBackend::Daemon(daemon) => {
                 daemon.set_input_source(input_source, None).await?;
                 self.mutate(|snap| {
@@ -1986,6 +2057,7 @@ impl StudioState {
         let persistent_cmd =
             VolumeCommand::absolute(volume, MuteAction::Unchanged, PersistenceMode::Persistent);
         match self.resolve_active_backend().await {
+            #[cfg(desktop)]
             ActiveBackend::Daemon(daemon) => {
                 if persist {
                     let (_, res) = daemon.apply_volume_command(persistent_cmd, None).await?;
@@ -2045,6 +2117,7 @@ impl StudioState {
     pub async fn set_mute_async(&self, muted: bool) -> Result<StudioSnapshotDto, CommandError> {
         let cmd = VolumeCommand::MuteOnly(MuteAction::from_opt_bool(Some(muted)));
         match self.resolve_active_backend().await {
+            #[cfg(desktop)]
             ActiveBackend::Daemon(daemon) => {
                 let (_, res) = daemon.apply_volume_command(cmd, None).await?;
                 let applied_vol =
@@ -2093,6 +2166,7 @@ impl StudioState {
             ));
         }
         match self.resolve_active_backend().await {
+            #[cfg(desktop)]
             ActiveBackend::Daemon(daemon) => {
                 let cmd = VolumeCommand::relative_step(delta, unmute_on_up);
                 let (_, res) = daemon.apply_volume_command(cmd, None).await?;
@@ -2150,10 +2224,12 @@ impl StudioState {
 
     /// 硬件原子静音翻转（`HID 0x24 [0xFF, 2]` / `GAIA F31 op 0x04`，绝不携带宿主缓存音量覆写硬件档位）。
     pub async fn toggle_mute_async(&self) -> Result<StudioSnapshotDto, CommandError> {
-        let cmd = VolumeCommand::MuteOnly(MuteAction::Toggle);
         match self.resolve_active_backend().await {
+            #[cfg(desktop)]
             ActiveBackend::Daemon(daemon) => {
-                let (_, res) = daemon.apply_volume_command(cmd, None).await?;
+                let (_, res) = daemon
+                    .apply_volume_command(VolumeCommand::MuteOnly(MuteAction::Toggle), None)
+                    .await?;
                 let applied_vol =
                     require_daemon_rpc_u8(&res, "device.apply_volume_command", "volume")?;
                 let applied_muted =
@@ -2216,6 +2292,7 @@ impl StudioState {
         let (left_att, right_att) = signed_balance_to_attenuation_pair(stepped);
         let persist = persistence.as_persist_bool();
         match self.resolve_active_backend().await {
+            #[cfg(desktop)]
             ActiveBackend::Daemon(daemon) => {
                 daemon
                     .set_lr_balance(left_att, right_att, persist, None)
@@ -2254,6 +2331,7 @@ impl StudioState {
         }
         let effective_minutes = if enabled { minutes } else { 0 };
         match self.resolve_active_backend().await {
+            #[cfg(desktop)]
             ActiveBackend::Daemon(daemon) => {
                 daemon
                     .set_off_timer(enabled, effective_minutes, None)
@@ -2365,6 +2443,7 @@ impl StudioState {
     ) -> Result<StudioSnapshotDto, CommandError> {
         let proto_mode = persistence.into_protocol();
         match self.resolve_active_backend().await {
+            #[cfg(desktop)]
             ActiveBackend::Daemon(daemon) => {
                 daemon
                     .set_lr_reverse_with_persistence(reversed, proto_mode, None)
@@ -2420,6 +2499,7 @@ impl StudioState {
         }
         let proto_mode = persistence.into_protocol();
         match self.resolve_active_backend().await {
+            #[cfg(desktop)]
             ActiveBackend::Daemon(daemon) => {
                 daemon
                     .set_auto_sleep_with_persistence(
@@ -2459,6 +2539,7 @@ impl StudioState {
         preset: EqPreset,
     ) -> Result<StudioSnapshotDto, CommandError> {
         match self.resolve_active_backend().await {
+            #[cfg(desktop)]
             ActiveBackend::Daemon(daemon) => {
                 daemon.set_eq_preset(preset, None).await?;
                 self.mutate(|snap| {
@@ -2502,7 +2583,7 @@ impl StudioState {
         validate_peq_band_with_limit(&band, max_bands)?;
         if !self.is_preview_active()
             && (self.controller.is_some()
-                || self.daemon_backend.is_some()
+                || self.has_daemon_backend()
                 || self.has_dev_mock_controller())
         {
             let mut next_bands = self.lock()?.peq_bands.clone();
@@ -2537,6 +2618,7 @@ impl StudioState {
         let sample_rate_hz = f64::from(self.lock()?.stream.sample_rate_hz.max(1));
 
         match self.resolve_active_backend().await {
+            #[cfg(desktop)]
             ActiveBackend::Daemon(daemon) => {
                 let (_, result_val) = daemon
                     .call_value(
@@ -2605,6 +2687,7 @@ impl StudioState {
     ) -> Result<StudioSnapshotDto, CommandError> {
         let valid = validate_pre_gain_db(pre_gain_db)?;
         match self.resolve_active_backend().await {
+            #[cfg(desktop)]
             ActiveBackend::Daemon(daemon) => {
                 daemon
                     .set_pre_gain(valid, PreGainWritePurpose::PeqHeadroom, None)
@@ -2633,6 +2716,7 @@ impl StudioState {
     ) -> Result<StudioSnapshotDto, CommandError> {
         let led = led.normalized();
         match self.resolve_active_backend().await {
+            #[cfg(desktop)]
             ActiveBackend::Daemon(daemon) => {
                 daemon.set_led_config(&led, None).await?;
                 self.mutate(|snap| {
@@ -2675,6 +2759,7 @@ impl StudioState {
         let stepped = (balance_db * LR_BALANCE_STEPS_PER_DB).round() / LR_BALANCE_STEPS_PER_DB;
         let (left_att, right_att) = signed_balance_to_attenuation_pair(stepped);
         match self.resolve_active_backend().await {
+            #[cfg(desktop)]
             ActiveBackend::Daemon(daemon) => {
                 daemon
                     .set_lr_balance(left_att, right_att, true, None)
@@ -2701,6 +2786,7 @@ impl StudioState {
         enabled: bool,
     ) -> Result<StudioSnapshotDto, CommandError> {
         match self.resolve_active_backend().await {
+            #[cfg(desktop)]
             ActiveBackend::Daemon(daemon) => {
                 daemon.set_mono_downmix(enabled, None).await?;
                 self.mutate(|snap| {
@@ -2735,6 +2821,7 @@ impl StudioState {
     ) -> Result<StudioSnapshotDto, CommandError> {
         let proto_mode = persistence.into_protocol();
         match self.resolve_active_backend().await {
+            #[cfg(desktop)]
             ActiveBackend::Daemon(daemon) => {
                 let (_, res) = daemon
                     .set_bt_game_mode_with_persistence(enabled, proto_mode, None)
@@ -2784,6 +2871,7 @@ impl StudioState {
     ) -> Result<StudioSnapshotDto, CommandError> {
         let proto_mode = persistence.into_protocol();
         match self.resolve_active_backend().await {
+            #[cfg(desktop)]
             ActiveBackend::Daemon(daemon) => {
                 daemon
                     .set_prompt_tone_with_persistence(muted, 0, proto_mode, None)
@@ -2831,6 +2919,7 @@ impl StudioState {
             0
         };
         match self.resolve_active_backend().await {
+            #[cfg(desktop)]
             ActiveBackend::Daemon(daemon) => {
                 daemon
                     .call_value(
@@ -2877,6 +2966,7 @@ impl StudioState {
         enabled: bool,
     ) -> Result<StudioSnapshotDto, CommandError> {
         match self.resolve_active_backend().await {
+            #[cfg(desktop)]
             ActiveBackend::Daemon(daemon) => {
                 daemon
                     .call_value(
@@ -3076,7 +3166,19 @@ impl StudioState {
         &self,
         req: &BuildPatchFotRequest,
     ) -> Result<PatchFotInspectDto, CommandError> {
-        build_offline_patch_fot_command(req, &self.offline_builds_dir)
+        #[cfg(desktop)]
+        {
+            build_offline_patch_fot_command(req, &self.offline_builds_dir)
+        }
+        #[cfg(not(desktop))]
+        {
+            let _ = (self, req);
+            Err(CommandError::unsupported_platform_capability(
+                "offline_firmware_build",
+                "unsupported_platform",
+                "当前移动平台不支持离线 .fot 补丁构建，请导入已校验的固件镜像进行 BLE OTA 升级",
+            ))
+        }
     }
 
     #[allow(clippy::too_many_lines)]
@@ -3113,28 +3215,39 @@ impl StudioState {
                 if let Some(mock_ctrl) = dev_mock_ctrl {
                     let (has_hid, has_ble) = mock_ctrl.transport_status().await;
                     (has_ble, !has_hid, has_ble, false)
-                } else if let Some(daemon) = &self.daemon_backend
-                    && (daemon.ping().await.is_ok() || self.controller.is_none())
-                {
-                    self.release_controller_transports().await;
-                    match query_daemon_transport_status(daemon).await {
-                        Ok((hid_connected, ble_connected)) => {
-                            (ble_connected, !hid_connected, ble_connected, false)
-                        }
-                        Err(_) => (false, false, false, true),
-                    }
-                } else if let Some(ctrl) = &self.controller {
-                    self.refresh_in_process_controller_if_enabled(ctrl, false)
-                        .await;
-                    let (_, has_ble_after_usb) = ctrl.transport_status().await;
-                    if !has_ble_after_usb {
-                        self.refresh_in_process_controller_if_enabled(ctrl, true)
-                            .await;
-                    }
-                    let (has_hid, has_ble) = ctrl.transport_status().await;
-                    (has_ble, !has_hid, has_ble, false)
                 } else {
-                    (false, true, false, false)
+                    #[cfg(desktop)]
+                    let daemon_result = if let Some(daemon) = &self.daemon_backend
+                        && (daemon.ping().await.is_ok() || self.controller.is_none())
+                    {
+                        self.release_controller_transports().await;
+                        Some(match query_daemon_transport_status(daemon).await {
+                            Ok((hid_connected, ble_connected)) => {
+                                (ble_connected, !hid_connected, ble_connected, false)
+                            }
+                            Err(_) => (false, false, false, true),
+                        })
+                    } else {
+                        None
+                    };
+                    #[cfg(not(desktop))]
+                    let daemon_result: Option<(bool, bool, bool, bool)> = None;
+
+                    if let Some(res) = daemon_result {
+                        res
+                    } else if let Some(ctrl) = &self.controller {
+                        self.refresh_in_process_controller_if_enabled(ctrl, false)
+                            .await;
+                        let (_, has_ble_after_usb) = ctrl.transport_status().await;
+                        if !has_ble_after_usb {
+                            self.refresh_in_process_controller_if_enabled(ctrl, true)
+                                .await;
+                        }
+                        let (has_hid, has_ble) = ctrl.transport_status().await;
+                        (has_ble, !has_hid, has_ble, false)
+                    } else {
+                        (false, true, false, false)
+                    }
                 }
             };
 
@@ -3288,6 +3401,7 @@ impl StudioState {
         }
 
         match self.resolve_active_backend().await {
+            #[cfg(desktop)]
             ActiveBackend::Daemon(daemon) => {
                 let preflight = self.run_ota_preflight(trimmed_path).await?;
                 if preflight.blocking_reason.as_deref() == Some("daemon_unavailable") {
@@ -3358,8 +3472,11 @@ impl StudioState {
             ActiveBackend::Controller(ctrl) => {
                 if self.native_discovery_enabled() && !self.is_ota_active() {
                     let _guard = self.discovery_lock.lock().await;
-                    let source = NativeDiscoverySource::default();
-                    let _ = refresh_native_transports(&ctrl, &source, false).await;
+                    #[cfg(desktop)]
+                    {
+                        let source = NativeDiscoverySource::default();
+                        let _ = refresh_native_transports(&ctrl, &source, false).await;
+                    }
                 }
                 let (has_hid, has_ble) = ctrl.transport_status().await;
                 if !has_ble {
@@ -3469,6 +3586,7 @@ impl StudioState {
 
     pub async fn bt_enter_pairing_async(&self) -> Result<StudioSnapshotDto, CommandError> {
         match self.resolve_active_backend().await {
+            #[cfg(desktop)]
             ActiveBackend::Daemon(daemon) => {
                 daemon
                     .call_value(RpcMethod::DeviceBtEnterPairing, json!({}), None)
@@ -3511,6 +3629,7 @@ impl StudioState {
 
     pub async fn bt_clear_pdl_async(&self) -> Result<StudioSnapshotDto, CommandError> {
         match self.resolve_active_backend().await {
+            #[cfg(desktop)]
             ActiveBackend::Daemon(daemon) => {
                 daemon
                     .call_value(RpcMethod::DeviceBtClearPdl, json!({}), None)
@@ -3569,6 +3688,7 @@ impl StudioState {
         }
 
         match self.resolve_active_backend().await {
+            #[cfg(desktop)]
             ActiveBackend::Daemon(daemon) => {
                 daemon.clear_bt_pair_and_power_off(true, None).await?;
                 self.mutate(|snap| {
@@ -3644,6 +3764,7 @@ impl StudioState {
 
         let proto_mode = persistence.into_protocol();
         match self.resolve_active_backend().await {
+            #[cfg(desktop)]
             ActiveBackend::Daemon(daemon) => {
                 daemon
                     .set_multipoint_labs_with_persistence(
@@ -3726,6 +3847,7 @@ impl StudioState {
         let addr = validate_acm_single_read(bus_address, page, reg)?;
 
         match self.resolve_active_backend().await {
+            #[cfg(desktop)]
             ActiveBackend::Daemon(daemon) => {
                 let res = daemon
                     .debug_acm_i2c_read(AcmI2cReadRequest {
@@ -3815,6 +3937,7 @@ impl StudioState {
         let addr = validate_acm_single_write(bus_address, page, reg, value)?;
 
         match self.resolve_active_backend().await {
+            #[cfg(desktop)]
             ActiveBackend::Daemon(daemon) => {
                 let req = AcmI2cWriteRequest {
                     chip_addr: addr,
@@ -3861,6 +3984,7 @@ impl StudioState {
 
     pub async fn read_debug_ram_snapshot_async(&self) -> Result<DebugRamSnapshotDto, CommandError> {
         match self.resolve_active_backend().await {
+            #[cfg(desktop)]
             ActiveBackend::Daemon(daemon) => {
                 let snap = self.lock()?.clone();
                 if snap.connected && snap.firmware_track != FirmwareTrack::V2Debug {
@@ -4182,12 +4306,84 @@ impl StudioState {
         refreshed
     }
 
+    /// 一次性应用复合开发测试场景（固件轨道 + 传输模式 + 在线态），返回最新脱敏快照。
+    pub async fn dev_apply_scenario_async(
+        &self,
+        request: crate::dev_debug::DevApplyScenarioRequest,
+    ) -> Result<crate::dev_debug::DevApplyScenarioResultDto, CommandError> {
+        let started = std::time::Instant::now();
+        let _ = self.dev_debug.install_mock_scenario(
+            request.track,
+            request.transport_mode,
+            request.online,
+        );
+        {
+            let mut preview_guard = self
+                .preview_active
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *preview_guard = false;
+        }
+        {
+            let mut snap_guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            snap_guard.vu = None;
+        }
+        let refreshed = self.refresh_snapshot_with_ble_scan(false).await;
+        let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        match &refreshed {
+            Ok(snap) => {
+                self.record_dev_trace(
+                    "dev",
+                    "dev_apply_scenario",
+                    true,
+                    Some(duration_ms),
+                    Some(snap.revision),
+                    None,
+                    json!({
+                        "track": request.track,
+                        "transportMode": request.transport_mode,
+                        "online": request.online,
+                        "connected": snap.connected,
+                        "resolvedTransportMode": snap.transport_mode,
+                    }),
+                );
+            }
+            Err(err) => {
+                self.record_dev_trace(
+                    "dev",
+                    "dev_apply_scenario",
+                    false,
+                    Some(duration_ms),
+                    None,
+                    Some(format!("{:?}", err.code)),
+                    json!({
+                        "track": request.track,
+                        "transportMode": request.transport_mode,
+                        "online": request.online,
+                        "details": err.details,
+                    }),
+                );
+            }
+        }
+        let snapshot = refreshed?;
+        Ok(crate::dev_debug::DevApplyScenarioResultDto {
+            track: request.track,
+            transport_mode: request.transport_mode,
+            online: request.online,
+            snapshot,
+        })
+    }
+
     /// 返回单次全量开发诊断快照（聚合后端路由、Mock 轨道、状态快照、窗口列表、TX 计数与 trace 总数）。
     pub async fn dev_dump_diagnostics_async(
         &self,
         windows: Vec<crate::dev_debug::DevWindowStateDto>,
     ) -> Result<crate::dev_debug::DevDiagnosticsDumpDto, CommandError> {
         let active_backend = match self.resolve_active_backend().await {
+            #[cfg(desktop)]
             ActiveBackend::Daemon(_) => "daemon",
             ActiveBackend::Controller(_) => "controller",
             ActiveBackend::Preview => "preview",
@@ -4197,10 +4393,13 @@ impl StudioState {
         let snapshot = self.snapshot()?;
         let preview_active = self.is_preview_active();
         let is_ota_active = is_ota_phase_active(&snapshot.ota.phase);
+        #[cfg(desktop)]
         let daemon_endpoint = self
             .daemon_backend
             .as_ref()
             .map(|d| d.endpoint().display().to_string());
+        #[cfg(not(desktop))]
+        let daemon_endpoint: Option<String> = None;
         let controller_session_generation = self
             .dev_debug
             .mock_controller()
@@ -4300,6 +4499,7 @@ fn format_spaced_upper_hex(bytes: &[u8]) -> String {
 }
 
 /// 严格提取守护进程 RPC 响应中的必填 `u8` 字段；缺失或类型错误时 Fail-Closed 返回 `ProtocolError`。
+#[cfg(desktop)]
 pub(crate) fn require_daemon_rpc_u8(
     res: &Value,
     method: &'static str,
@@ -4321,6 +4521,7 @@ pub(crate) fn require_daemon_rpc_u8(
 }
 
 /// 严格提取守护进程 RPC 响应中的必填 `u16` 字段；缺失或类型错误时 Fail-Closed 返回 `ProtocolError`。
+#[cfg(desktop)]
 pub(crate) fn require_daemon_rpc_u16(
     res: &Value,
     method: &'static str,
@@ -4342,6 +4543,7 @@ pub(crate) fn require_daemon_rpc_u16(
 }
 
 /// 严格提取守护进程 RPC 响应中的必填有限 `f32` 字段；缺失、非数字或非有限数时 Fail-Closed 返回 `ProtocolError`。
+#[cfg(desktop)]
 pub(crate) fn require_daemon_rpc_f32(
     res: &Value,
     method: &'static str,
@@ -4366,6 +4568,7 @@ pub(crate) fn require_daemon_rpc_f32(
 }
 
 /// 严格提取守护进程 RPC 响应中的必填 `bool` 字段；缺失或类型错误时 Fail-Closed 返回 `ProtocolError`。
+#[cfg(desktop)]
 pub(crate) fn require_daemon_rpc_bool(
     res: &Value,
     method: &'static str,
@@ -4384,6 +4587,7 @@ pub(crate) fn require_daemon_rpc_bool(
 }
 
 /// 经 `device.list` RPC 查询守护进程真实传输链路连接态，返回 `(hid_connected, ble_connected)`。
+#[cfg(desktop)]
 async fn query_daemon_transport_status(
     daemon: &DaemonRpcBackend,
 ) -> Result<(bool, bool), CommandError> {
@@ -4444,6 +4648,7 @@ fn map_ota_progress_to_dto(progress: &OtaProgress) -> OtaStatusDto {
     }
 }
 
+#[cfg(desktop)]
 fn map_daemon_ota_session_to_dto(session: &OtaSessionStatus) -> (OtaStatusDto, bool) {
     if session.in_progress {
         if let Some(progress) = &session.progress {
@@ -4528,6 +4733,7 @@ fn apply_ota_status_and_notify(
 
 /// 后台追踪守护进程真实 OTA 进度：独立子任务转发 `ota.progress` 事件（避免 `select!` 取消半帧读取），
 /// 并以低开销定时轮询 `ota.status` 兜底捕获终态（`completed` / `failed` / `idle`）。
+#[cfg(desktop)]
 fn spawn_daemon_ota_progress_tracker(
     daemon: DaemonRpcBackend,
     inner: Arc<Mutex<StudioSnapshotDto>>,
@@ -4636,7 +4842,7 @@ fn spawn_daemon_ota_progress_tracker(
 }
 
 /// 后台持久订阅 `mm3a-daemon` 热插拔与快照变更事件（失败指数退避重连，绝不阻塞宿主启动）。
-#[cfg(test)]
+#[cfg(all(desktop, test))]
 pub async fn run_daemon_event_loop<F, Fut>(
     daemon: DaemonRpcBackend,
     mut on_refresh: F,
@@ -4721,6 +4927,7 @@ pub async fn run_daemon_event_loop<F, Fut>(
 /// - 首次探测优先连接运行中的 `mm3a-daemon`；不可达时立刻执行一次无 BLE 阻塞的快速 USB HID 探测（< 1 s 内点亮真机），
 ///   若仍未连接再补做一次 BLE 扫描；
 /// - 守护进程离线期间每 3 秒（跳过 OTA 活动期）轮询 USB HID 与周期性 BLE 热插拔，状态变化时由回调广播快照。
+#[cfg(desktop)]
 pub async fn run_host_connection_loop<F, Fut, G>(
     daemon: DaemonRpcBackend,
     is_ota_active: G,

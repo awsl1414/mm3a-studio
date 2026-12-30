@@ -16,7 +16,8 @@ use serde::{Deserialize, Serialize};
 use crate::dto::{
     AiStatusDto, CommunityRegionDto, CommunityRegisterResultDto, DebugRamSnapshotDto,
     DebugRingEventDto, MaintenanceReportDto, NotificationCategoryDto, NotificationPermissionDto,
-    NotificationSkipReasonDto, SendSystemNotificationRequest,
+    NotificationSkipReasonDto, PlatformCapabilities, PlatformFormFactor,
+    SendSystemNotificationRequest,
 };
 use crate::error::{CommandError, ErrorCode};
 use crate::notifications::{
@@ -41,6 +42,8 @@ use crate::tray::{
 struct StudioContractFixture {
     schema_version: String,
     sample_snapshot: StudioSnapshotDto,
+    mobile_ios_platform: PlatformCapabilities,
+    mobile_android_platform: PlatformCapabilities,
     stock_capabilities: DeviceCapabilities,
     v2_lite_capabilities: DeviceCapabilities,
     v2_full_capabilities: DeviceCapabilities,
@@ -63,6 +66,8 @@ fn canonical_contract_fixture() -> StudioContractFixture {
     StudioContractFixture {
         schema_version: "1.0.0".to_owned(),
         sample_snapshot: StudioSnapshotDto::canonical_contract_sample(),
+        mobile_ios_platform: PlatformCapabilities::for_os("ios"),
+        mobile_android_platform: PlatformCapabilities::for_os("android"),
         stock_capabilities: DeviceCapabilities::for_track(FirmwareTrack::Stock125),
         v2_lite_capabilities: DeviceCapabilities::for_track(FirmwareTrack::V2Lite),
         v2_full_capabilities: DeviceCapabilities::for_track(FirmwareTrack::V2Full),
@@ -222,6 +227,98 @@ fn contract_fixture_matches_rust_dto_serialization_exactly() {
     let roundtrip: StudioContractFixture =
         serde_json::from_str(raw).expect("契约夹具必须可完整反序列化为 Rust 强类型 DTO");
     assert_eq!(roundtrip, expected);
+}
+
+#[test]
+fn platform_capabilities_five_platform_truth_table_is_exact() {
+    let macos = PlatformCapabilities::for_os("macos");
+    assert_eq!(macos.os, "macos");
+    assert_eq!(macos.form_factor, PlatformFormFactor::Desktop);
+    assert!(!macos.is_mobile);
+    assert!(macos.supports_usb_hid);
+    assert!(macos.supports_ble);
+    assert!(macos.supports_tray);
+    assert!(macos.supports_desktop_mascot);
+    assert!(macos.supports_global_shortcuts);
+    assert!(macos.supports_daemon_cli);
+    assert!(macos.supports_native_glass);
+    assert!(macos.supports_ambient_particles);
+    assert!(macos.supports_debug_workbench);
+    assert!(macos.supports_offline_firmware_build);
+
+    for os in ["windows", "linux"] {
+        let caps = PlatformCapabilities::for_os(os);
+        assert_eq!(caps.os, os);
+        assert_eq!(caps.form_factor, PlatformFormFactor::Desktop);
+        assert!(!caps.is_mobile);
+        assert!(caps.supports_usb_hid);
+        assert!(caps.supports_ble);
+        assert!(caps.supports_tray);
+        assert!(caps.supports_desktop_mascot);
+        assert!(caps.supports_global_shortcuts);
+        assert!(caps.supports_daemon_cli);
+        assert!(!caps.supports_native_glass);
+        assert!(caps.supports_ambient_particles);
+        assert!(caps.supports_debug_workbench);
+        assert!(caps.supports_offline_firmware_build);
+    }
+
+    let android = PlatformCapabilities::for_os("android");
+    assert_eq!(android.os, "android");
+    assert_eq!(android.form_factor, PlatformFormFactor::Mobile);
+    assert!(android.is_mobile);
+    assert!(android.supports_usb_hid);
+    assert!(android.supports_ble);
+    assert!(!android.supports_tray);
+    assert!(!android.supports_desktop_mascot);
+    assert!(!android.supports_global_shortcuts);
+    assert!(!android.supports_daemon_cli);
+    assert!(!android.supports_native_glass);
+    assert!(!android.supports_ambient_particles);
+    assert!(!android.supports_debug_workbench);
+    assert!(!android.supports_offline_firmware_build);
+
+    let ios = PlatformCapabilities::for_os("ios");
+    assert_eq!(ios.os, "ios");
+    assert_eq!(ios.form_factor, PlatformFormFactor::Mobile);
+    assert!(ios.is_mobile);
+    assert!(!ios.supports_usb_hid);
+    assert!(ios.supports_ble);
+    assert!(!ios.supports_tray);
+    assert!(!ios.supports_desktop_mascot);
+    assert!(!ios.supports_global_shortcuts);
+    assert!(!ios.supports_daemon_cli);
+    assert!(!ios.supports_native_glass);
+    assert!(!ios.supports_ambient_particles);
+    assert!(!ios.supports_debug_workbench);
+    assert!(!ios.supports_offline_firmware_build);
+
+    for os in ["macos", "windows", "linux", "android", "ios"] {
+        let caps = PlatformCapabilities::for_os(os);
+        assert_eq!(
+            caps.is_mobile,
+            caps.form_factor == PlatformFormFactor::Mobile
+        );
+        let serialized = serde_json::to_value(&caps).expect("serialize PlatformCapabilities");
+        let obj = serialized
+            .as_object()
+            .expect("PlatformCapabilities must serialize as JSON object");
+        assert_eq!(obj.len(), 13);
+        let reparsed: PlatformCapabilities =
+            serde_json::from_value(serialized).expect("deserialize PlatformCapabilities");
+        assert_eq!(reparsed, caps);
+    }
+
+    let current = PlatformCapabilities::current();
+    assert_eq!(current, PlatformCapabilities::for_os(std::env::consts::OS));
+
+    let mobile_err = CommandError::unsupported_platform_capability(
+        "offline_firmware_build",
+        "unsupported_platform",
+        "当前移动平台不支持离线固件构建",
+    );
+    assert_eq!(mobile_err.code, ErrorCode::UnsupportedCapability);
+    assert_eq!(error_reason(&mobile_err), Some("unsupported_platform"));
 }
 
 #[test]

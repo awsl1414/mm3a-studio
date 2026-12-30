@@ -45,6 +45,7 @@ pub enum PowerEventSource {
     LinuxLogindDbus,
     MacOsPowerLog,
     WindowsPowerEvents,
+    MobileAppLifecycle,
     WallClockJumpFallback,
     InjectedTest,
 }
@@ -662,6 +663,58 @@ $handler = [Microsoft.Win32.PowerModeChangedEventHandler]{
                         });
                     }
                 }
+            }
+        });
+    }
+}
+
+#[cfg(not(desktop))]
+pub mod mobile {
+    use std::sync::Arc;
+
+    use tauri::{AppHandle, Emitter, Manager, RunEvent};
+
+    use super::{POWER_LIFECYCLE_EVENT, PowerEventSource, PowerLifecycleCoordinator};
+    use crate::commands::broadcast_snapshot;
+    use crate::state::{SnapshotNotifier, StudioState};
+
+    /// 移动端前后台生命周期钩子：应用从后台恢复时刷新 `ActivationFence` 并异步重连 BLE。
+    pub fn handle_mobile_run_event(app: &AppHandle, event: &RunEvent) {
+        if !matches!(event, RunEvent::Resumed) {
+            return;
+        }
+        let Some(coord) = app.try_state::<Arc<PowerLifecycleCoordinator>>() else {
+            return;
+        };
+        let coord = Arc::clone(&coord);
+        let auto_reconnect = app
+            .try_state::<StudioState>()
+            .is_none_or(|st| st.auto_reconnect_on_wake());
+        let app_for_wake = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let outcome = coord
+                .handle_wake_async(
+                    PowerEventSource::MobileAppLifecycle,
+                    auto_reconnect,
+                    |_new_gen| {
+                        let app_refresh = app_for_wake.clone();
+                        async move {
+                            if let Some(st) = app_refresh.try_state::<StudioState>() {
+                                let app_emit = app_refresh.clone();
+                                let notifier: SnapshotNotifier = Arc::new(move |snap| {
+                                    broadcast_snapshot(&app_emit, snap);
+                                });
+                                let _ = st
+                                    .refresh_snapshot_with_notifier_and_ble(Some(&notifier), true)
+                                    .await;
+                            }
+                        }
+                    },
+                )
+                .await;
+            if matches!(outcome, super::WakeRecoveryOutcome::Recovered { .. }) {
+                let status = coord.status();
+                let _ = app_for_wake.emit(POWER_LIFECYCLE_EVENT, &status);
             }
         });
     }

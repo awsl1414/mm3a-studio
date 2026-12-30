@@ -19,24 +19,29 @@ use mm3a_storage::{
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::ai::AiRuntimeState;
+#[cfg(desktop)]
 use crate::automation_runtime::{
     AUTOMATION_EVENT, AutomationRuntime, AutomationStateDto, HotkeyAction,
 };
 use crate::bridge::open_community_web_command;
 use crate::dto::{
     AiImportProfilesResultDto, AiModelDiscoveryResultDto, AiStatusDto, ApoImportResult,
-    AutoEqSolveRequest, AutoEqSolveResult, BuildPatchFotRequest, CommunityCommentDto,
-    CommunityFavoriteResultDto, CommunityLikeResultDto, CommunityLoginRequest,
-    CommunityPresetRemoteDto, CommunityRegionDto, CommunityRegisterRequest,
-    CommunityRegisterResultDto, CommunitySessionDto, CommunityTagDto, DebugRamSnapshotDto,
-    EvaluateForegroundAppRequest, FetchAiModelsRequestDto, FrPointDto, I2cRegisterSnapshotDto,
-    MaintenanceReportDto, NotificationDispatchResultDto, NotificationPermissionDto,
-    OfficialFrCatalogDto, OtaPreflightDto, PatchFotInspectDto, PublishPresetRequest,
-    SaveAiConfigRequest, SendSystemNotificationRequest, StartBleOtaRequest,
+    AutoEqSolveRequest, AutoEqSolveResult, CommunityCommentDto, CommunityFavoriteResultDto,
+    CommunityLikeResultDto, CommunityLoginRequest, CommunityPresetRemoteDto, CommunityRegionDto,
+    CommunityRegisterRequest, CommunityRegisterResultDto, CommunitySessionDto, CommunityTagDto,
+    FetchAiModelsRequestDto, FrPointDto, MaintenanceReportDto, NotificationDispatchResultDto,
+    NotificationPermissionDto, OfficialFrCatalogDto, OtaPreflightDto, PatchFotInspectDto,
+    PublishPresetRequest, SaveAiConfigRequest, SendSystemNotificationRequest, StartBleOtaRequest,
     StorageChangedDomainDto, StorageChangedEventDto, SwitchPersistenceRequest,
-    SyncAutomationConfigRequest, TestAiConnectionRequestDto, UpsertAiProfileRequestDto,
+    TestAiConnectionRequestDto, UpsertAiProfileRequestDto,
+};
+#[cfg(desktop)]
+use crate::dto::{
+    BuildPatchFotRequest, DebugRamSnapshotDto, EvaluateForegroundAppRequest,
+    I2cRegisterSnapshotDto, SyncAutomationConfigRequest,
 };
 use crate::error::CommandError;
+#[cfg(desktop)]
 use crate::linux_udev::{
     LinuxUsbAuthResultDto, LinuxUsbPermissionStatusDto, inspect_linux_usb_permission,
     install_linux_udev_rules_blocking,
@@ -531,52 +536,33 @@ pub fn set_firmware_track_preview(
     Ok(snapshot)
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 pub fn open_main_window(app: AppHandle) -> Result<(), CommandError> {
-    #[cfg(desktop)]
-    {
-        crate::tray::focus_main_window(&app)?;
-        Ok(())
-    }
-    #[cfg(not(desktop))]
-    {
-        let _ = app;
-        Ok(())
-    }
+    crate::tray::focus_main_window(&app)?;
+    Ok(())
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 pub fn notify_main_window_ready(app: AppHandle) -> bool {
-    #[cfg(desktop)]
-    {
-        crate::tray::notify_main_window_ready(&app)
-    }
-    #[cfg(not(desktop))]
-    {
-        let _ = app;
-        false
-    }
+    crate::tray::notify_main_window_ready(&app)
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 pub fn focus_main_window_tab(app: AppHandle, tab: Option<String>) -> Result<(), CommandError> {
-    #[cfg(desktop)]
-    {
-        crate::tray::focus_main_window_tab(&app, tab.as_deref())?;
-        Ok(())
-    }
-    #[cfg(not(desktop))]
-    {
-        let _ = (app, tab);
-        Ok(())
-    }
+    crate::tray::focus_main_window_tab(&app, tab.as_deref())?;
+    Ok(())
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 pub fn get_linux_usb_permission_status() -> LinuxUsbPermissionStatusDto {
     inspect_linux_usb_permission()
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 pub async fn install_linux_udev_rules(
     app: AppHandle,
@@ -602,17 +588,10 @@ pub async fn install_linux_udev_rules(
     Ok(result)
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 pub fn hide_tray_window(app: AppHandle) -> Result<(), CommandError> {
-    #[cfg(desktop)]
-    {
-        crate::tray::hide_popover_window(&app)
-    }
-    #[cfg(not(desktop))]
-    {
-        let _ = app;
-        Ok(())
-    }
+    crate::tray::hide_popover_window(&app)
 }
 
 // ============================================================================
@@ -826,6 +805,7 @@ pub async fn publish_community_preset(
     state.publish_community_preset(req).await
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 pub fn build_offline_patch_fot(
     state: State<'_, StudioState>,
@@ -834,49 +814,38 @@ pub fn build_offline_patch_fot(
     state.build_offline_patch_fot(&req)
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 pub async fn pick_fot_file(
     app: AppHandle,
     title: Option<String>,
 ) -> Result<Option<String>, CommandError> {
-    #[cfg(desktop)]
-    {
-        use tauri_plugin_dialog::DialogExt;
+    use tauri_plugin_dialog::DialogExt;
 
-        let picked = tokio::task::spawn_blocking(move || {
-            let mut dialog = app
-                .dialog()
-                .file()
-                .add_filter("MOONDROP Firmware (.fot)", &["fot"]);
-            if let Some(custom_title) = title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                dialog = dialog.set_title(custom_title);
-            }
-            dialog.blocking_pick_file()
-        })
-        .await
-        .map_err(|err| CommandError::internal(format!("原生固件文件选择对话框任务异常：{err}")))?;
-
-        match picked {
-            None => Ok(None),
-            Some(file_path) => {
-                let path_buf = file_path.into_path().map_err(|err| {
-                    CommandError::invalid_args(
-                        format!("所选固件路径无法解析为本地文件系统路径：{err}"),
-                        Some(serde_json::json!({ "reason": "fot_io_error" })),
-                    )
-                })?;
-                Ok(Some(path_buf.to_string_lossy().into_owned()))
-            }
+    let picked = tokio::task::spawn_blocking(move || {
+        let mut dialog = app
+            .dialog()
+            .file()
+            .add_filter("MOONDROP Firmware (.fot)", &["fot"]);
+        if let Some(custom_title) = title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            dialog = dialog.set_title(custom_title);
         }
-    }
-    #[cfg(not(desktop))]
-    {
-        let _ = (app, title);
-        Err(CommandError::unsupported_platform_capability(
-            "native_file_picker",
-            "native_file_picker_unsupported",
-            "当前运行平台不支持桌面原生 .fot 文件选择对话框",
-        ))
+        dialog.blocking_pick_file()
+    })
+    .await
+    .map_err(|err| CommandError::internal(format!("原生固件文件选择对话框任务异常：{err}")))?;
+
+    match picked {
+        None => Ok(None),
+        Some(file_path) => {
+            let path_buf = file_path.into_path().map_err(|err| {
+                CommandError::invalid_args(
+                    format!("所选固件路径无法解析为本地文件系统路径：{err}"),
+                    Some(serde_json::json!({ "reason": "fot_io_error" })),
+                )
+            })?;
+            Ok(Some(path_buf.to_string_lossy().into_owned()))
+        }
     }
 }
 
@@ -998,6 +967,7 @@ pub async fn set_multipoint_labs(
     Ok(snapshot)
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 pub async fn read_acm_i2c_register(
     state: State<'_, StudioState>,
@@ -1019,6 +989,7 @@ pub async fn read_acm_i2c_register(
     res
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 pub async fn write_acm_i2c_register(
     state: State<'_, StudioState>,
@@ -1041,6 +1012,7 @@ pub async fn write_acm_i2c_register(
     res
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 pub async fn read_debug_ram_snapshot(
     state: State<'_, StudioState>,
@@ -1147,6 +1119,7 @@ pub fn get_power_lifecycle_status(
     power.status()
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 pub fn get_automation_state(
     automation: State<'_, Arc<AutomationRuntime>>,
@@ -1154,6 +1127,7 @@ pub fn get_automation_state(
     automation.state()
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 pub fn sync_automation_config(
     app: AppHandle,
@@ -1177,6 +1151,7 @@ pub fn sync_automation_config(
     Ok(next_state)
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 pub async fn trigger_hotkey_action(
     app: AppHandle,
@@ -1186,7 +1161,6 @@ pub async fn trigger_hotkey_action(
 ) -> Result<StudioSnapshotDto, CommandError> {
     let started = trace_clock();
     if action == HotkeyAction::OpenTray {
-        #[cfg(desktop)]
         crate::tray::show_popover_window(&app)?;
     }
     let res = automation.execute_hotkey_action(&state, action).await;
@@ -1199,6 +1173,7 @@ pub async fn trigger_hotkey_action(
     Ok(snapshot)
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 pub async fn evaluate_foreground_app(
     app: AppHandle,
@@ -1575,73 +1550,37 @@ pub async fn ai_diagnose_issue(
 // 桌面端独立透明桌宠窗口（mascot）控制与悬浮窗停靠联动
 // ============================================================================
 
+#[cfg(desktop)]
 #[tauri::command]
 pub fn summon_desktop_mascot(
     app: AppHandle,
     anchor: Option<crate::mascot::MascotSpawnAnchorDto>,
 ) -> Result<crate::mascot::MascotDesktopStateDto, CommandError> {
-    #[cfg(desktop)]
-    {
-        crate::mascot::summon_desktop_mascot(&app, anchor)
-    }
-    #[cfg(not(desktop))]
-    {
-        let _ = (app, anchor);
-        Ok(crate::mascot::MascotDesktopStateDto {
-            supported: false,
-            ..crate::mascot::MascotDesktopStateDto::default()
-        })
-    }
+    crate::mascot::summon_desktop_mascot(&app, anchor)
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 pub fn recall_desktop_mascot(app: AppHandle) -> crate::mascot::MascotDesktopStateDto {
-    #[cfg(desktop)]
-    {
-        crate::mascot::recall_desktop_mascot(&app)
-    }
-    #[cfg(not(desktop))]
-    {
-        let _ = app;
-        crate::mascot::MascotDesktopStateDto {
-            supported: false,
-            ..crate::mascot::MascotDesktopStateDto::default()
-        }
-    }
+    crate::mascot::recall_desktop_mascot(&app)
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 pub fn get_desktop_mascot_state(app: AppHandle) -> crate::mascot::MascotDesktopStateDto {
-    #[cfg(desktop)]
-    {
-        crate::mascot::get_desktop_mascot_state(&app)
-    }
-    #[cfg(not(desktop))]
-    {
-        let _ = app;
-        crate::mascot::MascotDesktopStateDto {
-            supported: false,
-            ..crate::mascot::MascotDesktopStateDto::default()
-        }
-    }
+    crate::mascot::get_desktop_mascot_state(&app)
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 pub fn set_mascot_hit_regions(
     app: AppHandle,
     regions: Vec<crate::mascot::MascotHitRectDto>,
 ) -> Result<(), CommandError> {
-    #[cfg(desktop)]
-    {
-        crate::mascot::set_mascot_hit_regions(&app, regions)
-    }
-    #[cfg(not(desktop))]
-    {
-        let _ = (app, regions);
-        Ok(())
-    }
+    crate::mascot::set_mascot_hit_regions(&app, regions)
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 pub fn set_mascot_drag_state(
     app: AppHandle,
@@ -1649,83 +1588,38 @@ pub fn set_mascot_drag_state(
     drop_logical_x: Option<f64>,
     drop_logical_y: Option<f64>,
 ) -> crate::mascot::MascotDesktopStateDto {
-    #[cfg(desktop)]
-    {
-        crate::mascot::set_mascot_drag_state(&app, dragging, drop_logical_x, drop_logical_y)
-    }
-    #[cfg(not(desktop))]
-    {
-        let _ = (app, dragging, drop_logical_x, drop_logical_y);
-        crate::mascot::MascotDesktopStateDto {
-            supported: false,
-            ..crate::mascot::MascotDesktopStateDto::default()
-        }
-    }
+    crate::mascot::set_mascot_drag_state(&app, dragging, drop_logical_x, drop_logical_y)
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 pub fn move_desktop_mascot(
     app: AppHandle,
     logical_x: f64,
     logical_y: f64,
 ) -> Result<(), CommandError> {
-    #[cfg(desktop)]
-    {
-        crate::mascot::move_desktop_mascot(&app, logical_x, logical_y)
-    }
-    #[cfg(not(desktop))]
-    {
-        let _ = (app, logical_x, logical_y);
-        Ok(())
-    }
+    crate::mascot::move_desktop_mascot(&app, logical_x, logical_y)
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 pub fn set_mascot_dock_preference(
     app: AppHandle,
     dock_popover: bool,
 ) -> crate::mascot::MascotDesktopStateDto {
-    #[cfg(desktop)]
-    {
-        crate::mascot::set_mascot_dock_preference(&app, dock_popover)
-    }
-    #[cfg(not(desktop))]
-    {
-        let _ = (app, dock_popover);
-        crate::mascot::MascotDesktopStateDto {
-            supported: false,
-            ..crate::mascot::MascotDesktopStateDto::default()
-        }
-    }
+    crate::mascot::set_mascot_dock_preference(&app, dock_popover)
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 pub fn notify_mascot_ready(app: AppHandle) -> crate::mascot::MascotDesktopStateDto {
-    #[cfg(desktop)]
-    {
-        crate::mascot::notify_mascot_ready(&app)
-    }
-    #[cfg(not(desktop))]
-    {
-        let _ = app;
-        crate::mascot::MascotDesktopStateDto {
-            supported: false,
-            ..crate::mascot::MascotDesktopStateDto::default()
-        }
-    }
+    crate::mascot::notify_mascot_ready(&app)
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 pub fn toggle_tray_popover_window(app: AppHandle) -> Result<bool, CommandError> {
-    #[cfg(desktop)]
-    {
-        crate::tray::toggle_popover_window(&app)
-    }
-    #[cfg(not(desktop))]
-    {
-        let _ = app;
-        Ok(false)
-    }
+    crate::tray::toggle_popover_window(&app)
 }
 
 // ============================================================================
@@ -2243,7 +2137,6 @@ pub fn storage_import_bundle_json(
     state: State<'_, StudioState>,
     storage: State<'_, Arc<StorageEngine>>,
     ai: State<'_, Arc<AiRuntimeState>>,
-    automation: State<'_, Arc<AutomationRuntime>>,
     json: String,
     mode: Option<ImportMode>,
 ) -> Result<ImportReport, CommandError> {
@@ -2266,7 +2159,10 @@ pub fn storage_import_bundle_json(
     if let Ok(ai_status) = ai.reload_from_storage() {
         let _ = app.emit(AI_STATUS_EVENT, &ai_status);
     }
-    if let Ok(auto_state) = automation.reload_from_storage() {
+    #[cfg(desktop)]
+    if let Some(automation) = app.try_state::<Arc<AutomationRuntime>>()
+        && let Ok(auto_state) = automation.reload_from_storage()
+    {
         let _ = app.emit(AUTOMATION_EVENT, &auto_state);
     }
 
