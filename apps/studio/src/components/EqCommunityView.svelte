@@ -1,914 +1,410 @@
 <script lang="ts">
 import {
-  BadgeCheck,
-  Check,
-  Copy,
-  Download,
-  FileDown,
-  FileUp,
-  Globe,
-  Heart,
-  LogOut,
+  Info,
+  Minus,
+  PanelLeft,
+  Plus,
+  Redo2,
   RotateCcw,
-  Search,
-  Send,
-  ShieldCheck,
   Sliders,
   Sparkles,
-  UserCheck,
-  Wand2,
+  Undo2,
+  X,
 } from '@lucide/svelte';
-import { onMount } from 'svelte';
-import {
-  AUTOEQ_LIMITS,
-  AUTOEQ_TARGET_CURVES,
-  COMMUNITY_REGIONS,
-  EQ_PRESETS,
-  FILTER_TYPE_OPTIONS,
-  PEQ_LIMITS,
-  PRE_GAIN_SLIDER_MIN_DB,
-  SAMPLE_APO_TEXT,
-  SAMPLE_ROOM_FR_CSV,
-} from '../lib/constants';
-import { recommendedPreGainDb } from '../lib/peq-math';
-import { deviceStore, i18nStore } from '../lib/stores';
-import type {
-  ApoImportResult,
-  AutoEqSolveResult,
-  AutoEqTargetCurve,
-  CommunityAuthMode,
-  CommunityRegion,
-  FilterType,
-} from '../lib/types';
-import PeqCurve from './PeqCurve.svelte';
+import { onMount, untrack } from 'svelte';
+import { PEQ_LIMITS } from '../lib/constants';
+import { aiStore, deviceStore, eqWorkbenchStore, i18nStore } from '../lib/stores';
+import { buildAcousticContextFromSnapshot } from '../lib/stores/ai.svelte';
+import type { CommunityPresetRemoteDto } from '../lib/types';
+import AiPeqAssistantPanel, { type AiPeqPreviewPayload } from './eq/AiPeqAssistantPanel.svelte';
+import AutoEqApoModal from './eq/AutoEqApoModal.svelte';
+import CommunityGallery from './eq/CommunityGallery.svelte';
+import EqActionRail from './eq/EqActionRail.svelte';
+import EqChannelStrip from './eq/EqChannelStrip.svelte';
+import EqFrequencyChart from './eq/EqFrequencyChart.svelte';
+import EqTargetLibraryPanel from './eq/EqTargetLibraryPanel.svelte';
+import { LiquidGlassSegment, PageContainer } from './ui';
 
-let selectedBandIndex = $state(1);
+let workbenchEl: HTMLElement | null = $state(null);
+let viewportWidth = $state(typeof window !== 'undefined' ? window.innerWidth : 1220);
+let targetPanelUserOverride = $state<boolean | null>(null);
+let autoEqApoOpen = $state(false);
+let autoEqApoTab = $state<'autoeq' | 'apo'>('autoeq');
+let publishModalOpen = $state(false);
 
-// AutoEQ 房间校准状态
-let frFileInput: HTMLInputElement | null = null;
-let autoEqMeasurementText = $state('');
-let autoEqTargetCurve = $state<AutoEqTargetCurve>('monitor');
-let autoEqMaxBoostDb = $state<number>(AUTOEQ_LIMITS.DEFAULT_MAX_BOOST_DB);
-let autoEqSolving = $state(false);
-let autoEqSolution = $state<AutoEqSolveResult | null>(null);
-
-// Equalizer APO / REW 双向导入导出状态
-let apoText = $state('');
-let apoPreview = $state<ApoImportResult | null>(null);
-let apoCopied = $state(false);
-
-// 水月雨 Hub 社区账号与互动状态
-let showLoginPanel = $state(false);
-let loginRegion = $state<CommunityRegion>('cn');
-let loginAuthMode = $state<CommunityAuthMode>('password');
-let loginAccount = $state('');
-let loginSecret = $state('');
-let searchQuery = $state('');
-let showPublishPanel = $state(false);
-let publishTitle = $state('');
-let publishSummary = $state('');
-let publishTag = $state('');
+const normalizeModeItems = [{ id: 'absolute' as const }, { id: 'relative' as const }];
 
 let m = $derived(i18nStore.m);
 
-let selectedBand = $derived(
-  deviceStore.snapshot.peqBands[selectedBandIndex] ?? deviceStore.snapshot.peqBands[0],
+let aiAcousticContext = $derived(
+  buildAcousticContextFromSnapshot(deviceStore.snapshot, i18nStore.locale),
 );
 
-let suggestedHeadroom = $derived(
-  recommendedPreGainDb(deviceStore.snapshot.peqBands, deviceStore.snapshot.stream.sampleRateHz),
+// 窄屏自动收起左侧目标库面板以保证主频响图通透宽阔，同时尊重用户手动开关状态
+let targetPanelOpen = $derived(
+  targetPanelUserOverride !== null ? targetPanelUserOverride : viewportWidth >= 1280,
 );
 
 onMount(() => {
-  void deviceStore.loadCommunityState();
-});
-
-function updateBandGain(event: Event): void {
-  const value = Number((event.currentTarget as HTMLInputElement).value);
-  void deviceStore.updatePeqBand({ ...selectedBand, gain_db: value });
-}
-
-function updateBandQ(event: Event): void {
-  const value = Number((event.currentTarget as HTMLInputElement).value);
-  void deviceStore.updatePeqBand({ ...selectedBand, q: value });
-}
-
-function updateBandFreq(event: Event): void {
-  const raw = Math.round(Number((event.currentTarget as HTMLInputElement).value));
-  const clamped = Math.max(PEQ_LIMITS.FREQ_MIN, Math.min(PEQ_LIMITS.FREQ_MAX, raw));
-  void deviceStore.updatePeqBand({ ...selectedBand, freq_hz: clamped });
-}
-
-function updateBandFilterType(filterType: FilterType): void {
-  void deviceStore.updatePeqBand({ ...selectedBand, filter_type: filterType });
-}
-
-function handlePreGainInput(event: Event): void {
-  const value = Number((event.currentTarget as HTMLInputElement).value);
-  void deviceStore.setPreGainDb(value);
-}
-
-function applyAutoHeadroom(): void {
-  void deviceStore.setPreGainDb(suggestedHeadroom);
-}
-
-function applyAtomicBatch(): void {
-  void deviceStore.applyPeqBands(
+  eqWorkbenchStore.syncFromDevice(
     deviceStore.snapshot.peqBands,
     deviceStore.snapshot.preGainDb,
-    true,
+    false,
+  );
+  void eqWorkbenchStore.loadOfficialFrCatalog();
+  void deviceStore.refreshCommunityAll();
+});
+
+$effect(() => {
+  // 仅追踪设备快照中的 bands 与 preGainDb，untrack 内部写入避免与 dirty/baselineBands 形成循环
+  const bands = deviceStore.snapshot.peqBands;
+  const preGainDb = deviceStore.snapshot.preGainDb;
+  untrack(() => {
+    eqWorkbenchStore.syncFromDevice(bands, preGainDb, false);
+  });
+});
+
+function toggleTargetPanel(): void {
+  targetPanelUserOverride = !targetPanelOpen;
+}
+
+function stepPreGain(delta: number): void {
+  const next = Math.max(
+    PEQ_LIMITS.PRE_GAIN_MIN,
+    Math.min(PEQ_LIMITS.PRE_GAIN_MAX, Math.round((eqWorkbenchStore.preGainDb + delta) * 10) / 10),
+  );
+  eqWorkbenchStore.setPreGain(next, true);
+}
+
+function handleNormalizeDbChange(event: Event): void {
+  const val = Number((event.currentTarget as HTMLInputElement).value);
+  if (!Number.isFinite(val)) return;
+  eqWorkbenchStore.setNormalizeDb(Math.max(30, Math.min(110, Math.round(val))));
+}
+
+function handleNormalizeHzChange(event: Event): void {
+  const val = Number((event.currentTarget as HTMLInputElement).value);
+  if (!Number.isFinite(val)) return;
+  eqWorkbenchStore.setNormalizeHz(
+    Math.max(PEQ_LIMITS.FREQ_MIN, Math.min(PEQ_LIMITS.FREQ_MAX, Math.round(val))),
   );
 }
 
-function openFrFilePicker(): void {
-  frFileInput?.click();
+function handlePreviewCommunityPreset(preset: CommunityPresetRemoteDto): void {
+  eqWorkbenchStore.loadExternalPreset(preset.bands, preset.preGainDb, preset.title);
+  workbenchEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
-async function handleFrFileSelected(event: Event): Promise<void> {
-  const input = event.currentTarget as HTMLInputElement;
-  const file = input.files?.[0];
-  if (!file) return;
-  try {
-    autoEqMeasurementText = await file.text();
-  } catch (err) {
-    deviceStore.lastError = {
-      code: 'INTERNAL_ERROR',
-      message: err instanceof Error ? err.message : 'Failed to read measurement file',
-      recoverable: true,
-    };
-  }
-  input.value = '';
+function handleLoadAiPeqPreview(payload: AiPeqPreviewPayload): void {
+  // 仅载入调音台预览供实时对比与 A-B 试听，绝不自动写入硬件 Flash
+  eqWorkbenchStore.loadExternalPreset(payload.bands, payload.preGainDb, payload.summary);
+  workbenchEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
-async function handleSolveAutoEq(): Promise<void> {
-  autoEqSolving = true;
-  try {
-    const result = await deviceStore.solveAutoEq({
-      measurementText: autoEqMeasurementText,
-      targetCurve: autoEqTargetCurve,
-      maxBoostDb: autoEqMaxBoostDb,
-      sampleRateHz: deviceStore.snapshot.stream.sampleRateHz,
-    });
-    if (result) {
-      autoEqSolution = result;
-    }
-  } finally {
-    autoEqSolving = false;
-  }
-}
-
-async function handleApplyAutoEq(): Promise<void> {
-  if (!autoEqSolution) return;
-  await deviceStore.applyAutoEqSolution(autoEqSolution);
-}
-
-async function handleImportApo(): Promise<void> {
-  const result = await deviceStore.importApoText(apoText);
-  if (result) {
-    apoPreview = result;
-  }
-}
-
-async function handleApplyApoPreview(): Promise<void> {
-  if (!apoPreview) return;
-  await deviceStore.applyPeqBands(apoPreview.bands, apoPreview.safePreGainDb, true);
-}
-
-async function handleExportApo(): Promise<void> {
-  const exported = await deviceStore.exportCurrentApoText();
-  if (exported !== null) {
-    apoText = exported;
-    apoPreview = null;
-  }
-}
-
-async function handleCopyApoText(): Promise<void> {
-  if (!apoText.trim() || typeof navigator === 'undefined' || !navigator.clipboard) return;
-  try {
-    await navigator.clipboard.writeText(apoText);
-    apoCopied = true;
-    setTimeout(() => {
-      apoCopied = false;
-    }, 1_500);
-  } catch (err) {
-    deviceStore.lastError = {
-      code: 'INTERNAL_ERROR',
-      message: err instanceof Error ? err.message : 'Clipboard write failed',
-      recoverable: true,
-    };
-  }
-}
-
-async function handleCommunityLogin(): Promise<void> {
-  const secretToSend = loginSecret;
-  // 立即清空本地表单中的敏感凭据，杜绝残留于内存响应式状态。
-  loginSecret = '';
-  const ok = await deviceStore.loginCommunity({
-    region: loginRegion,
-    authMode: loginAuthMode,
-    account: loginAccount,
-    secret: secretToSend,
-  });
+async function handleWriteCommunityPreset(preset: CommunityPresetRemoteDto): Promise<void> {
+  const ok = await deviceStore.applyRemoteCommunityPreset(preset);
   if (ok) {
-    showLoginPanel = false;
-    await deviceStore.searchCommunityPresets(searchQuery);
+    eqWorkbenchStore.syncFromDevice(
+      deviceStore.snapshot.peqBands,
+      deviceStore.snapshot.preGainDb,
+      true,
+    );
   }
 }
 
-async function handleCommunityLogout(): Promise<void> {
-  await deviceStore.logoutCommunity();
-}
-
-async function handleSearchPresets(): Promise<void> {
-  await deviceStore.searchCommunityPresets(searchQuery);
-}
-
-async function handlePublishPreset(): Promise<void> {
-  const created = await deviceStore.publishCurrentPeqToCommunity({
-    title: publishTitle,
-    summary: publishSummary,
-    tag: publishTag,
-    region: deviceStore.communitySession.region,
-  });
-  if (created) {
-    publishTitle = '';
-    publishSummary = '';
-    publishTag = '';
-    showPublishPanel = false;
-  }
+function openAutoEqModal(tab: 'autoeq' | 'apo'): void {
+  autoEqApoTab = tab;
+  autoEqApoOpen = true;
 }
 </script>
 
-<div class="space-y-4">
-  <section class="rounded-2xl border border-studio-border bg-studio-panel p-4">
-    <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
-      <div>
-        <div class="flex items-center gap-2">
-          <Sliders class="h-4 w-4 text-accent-cyan" />
-          <h2 class="text-sm font-semibold text-studio-ink">{m.eq.title}</h2>
-        </div>
-        <p class="text-xs text-studio-muted">{m.eq.subtitle}</p>
-      </div>
+<svelte:window bind:innerWidth={viewportWidth} />
 
-      <div class="flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          onclick={applyAtomicBatch}
-          class="inline-flex items-center gap-1.5 rounded-lg border border-accent-cyan/50 bg-accent-cyan/12 px-3 py-1.5 text-xs font-medium text-accent-cyan hover:bg-accent-cyan/20"
+<PageContainer>
+  <!-- 专业声学参数均衡调音台 -->
+  <section
+    bind:this={workbenchEl}
+    data-testid="eq-workbench"
+    class="studio-section-card min-w-0 space-y-3.5 rounded-2xl border bg-studio-panel p-4 sm:p-5"
+  >
+    <!-- 顶部主标题与核心工具行 -->
+    <div class="flex flex-wrap items-center justify-between gap-2.5">
+      <div class="flex min-w-0 items-center gap-2.5">
+        <div
+          class="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-accent-cyan/35 bg-accent-cyan/12 text-accent-cyan"
         >
-          <ShieldCheck class="h-3.5 w-3.5" />
-          <span>{m.eq.applyAtomicButton}</span>
-        </button>
-        <button
-          type="button"
-          onclick={() => void deviceStore.setEqPreset('Monitor')}
-          class="inline-flex items-center gap-1.5 rounded-lg border border-studio-border bg-studio-surface px-3 py-1.5 text-xs font-medium text-studio-muted hover:text-studio-ink"
-        >
-          <RotateCcw class="h-3.5 w-3.5" />
-          <span>{m.eq.resetFlatButton}</span>
-        </button>
-      </div>
-    </div>
-
-    <PeqCurve
-      bands={deviceStore.snapshot.peqBands}
-      preGainDb={deviceStore.snapshot.preGainDb}
-      sampleRateHz={deviceStore.snapshot.stream.sampleRateHz}
-      selectedIndex={selectedBandIndex}
-      onSelect={(idx) => (selectedBandIndex = idx)}
-    />
-
-    <div class="mt-3 rounded-xl border border-studio-border-soft bg-studio-bg/75 p-3.5">
-      <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
-        <div class="flex items-center gap-2">
-          <span class="text-xs font-semibold text-studio-ink">{m.eq.preGain.title}</span>
-          <span class="font-mono text-xs text-accent-amber tabular-nums">
-            {deviceStore.snapshot.preGainDb.toFixed(1)} dB
-          </span>
+          <Sliders class="h-4 w-4" />
         </div>
-        <div class="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onclick={applyAutoHeadroom}
-            class="rounded-lg border border-accent-cyan/40 bg-accent-cyan/10 px-2 py-1 font-mono text-[11px] text-accent-cyan hover:bg-accent-cyan/20"
-          >
-            {m.eq.preGain.autoRecommend(suggestedHeadroom.toFixed(1))}
-          </button>
-          <button
-            type="button"
-            onclick={() => void deviceStore.setPreGainDb(0)}
-            class="rounded-lg border border-studio-border bg-studio-surface px-2 py-1 font-mono text-[11px] text-studio-muted hover:text-studio-ink"
-          >
-            {m.eq.preGain.zeroDb}
-          </button>
-          <button
-            type="button"
-            onclick={() => void deviceStore.setPreGainDb(PEQ_LIMITS.PRE_GAIN_MIN)}
-            class="rounded-lg border border-accent-rose/40 bg-accent-rose/10 px-2 py-1 font-mono text-[11px] text-accent-rose hover:bg-accent-rose/20"
-          >
-            {m.eq.preGain.muteFloor}
-          </button>
+        <div class="min-w-0">
+          <div class="flex flex-wrap items-center gap-2">
+            <h2 class="truncate text-sm font-bold tracking-tight text-studio-ink">
+              {m.eq.workbench.title(eqWorkbenchStore.bands.length)}
+            </h2>
+
+            {#if eqWorkbenchStore.dirty}
+              <span
+                class="inline-flex items-center gap-1.5 rounded-full border border-accent-amber/45 bg-accent-amber/12 px-2 py-0.5 text-[10px] font-semibold text-accent-amber"
+              >
+                <span class="eq-dirty-dot h-1.5 w-1.5 rounded-full bg-accent-amber"></span>
+                {m.eq.workbench.dirtyBadge}
+              </span>
+            {/if}
+
+            {#if eqWorkbenchStore.previewSourceLabel}
+              <span
+                class="inline-flex max-w-full items-center gap-1 rounded-full border border-accent-cyan/45 bg-accent-cyan/12 py-0.5 pr-1 pl-2 text-[10.5px] font-medium text-accent-cyan"
+              >
+                <Sparkles class="h-3 w-3 shrink-0" />
+                <span class="truncate">
+                  {m.eq.workbench.previewingSource(eqWorkbenchStore.previewSourceLabel)}
+                </span>
+                <button
+                  type="button"
+                  title={m.eq.workbench.clearPreviewSource}
+                  aria-label={m.eq.workbench.clearPreviewSource}
+                  onclick={() => eqWorkbenchStore.clearPreviewSource()}
+                  class="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full hover:bg-accent-cyan/25"
+                >
+                  <X class="h-2.5 w-2.5" />
+                </button>
+              </span>
+            {/if}
+          </div>
+          <p class="truncate text-[11px] text-studio-muted">{m.eq.workbench.subtitle}</p>
         </div>
       </div>
-      <input
-        type="range"
-        min={PRE_GAIN_SLIDER_MIN_DB}
-        max={PEQ_LIMITS.PRE_GAIN_MAX}
-        step="0.5"
-        value={Math.max(PRE_GAIN_SLIDER_MIN_DB, deviceStore.snapshot.preGainDb)}
-        onchange={handlePreGainInput}
-        aria-label={m.eq.preGain.sliderAriaLabel}
-        class="studio-fader w-full"
-      />
-      <p class="mt-1.5 text-[11px] text-studio-subtle">{m.eq.preGain.warning}</p>
-    </div>
 
-    <div class="mt-3 grid grid-cols-4 gap-2 sm:grid-cols-8">
-      {#each deviceStore.snapshot.peqBands as band (band.index)}
+      <!-- 右上快捷控制按钮组 -->
+      <div class="flex shrink-0 flex-wrap items-center gap-1.5">
         <button
           type="button"
-          onclick={() => (selectedBandIndex = band.index)}
-          class={`rounded-xl border px-2 py-2 text-center transition-colors ${
-            band.index === selectedBandIndex
-              ? 'border-accent-amber bg-accent-amber/12 text-studio-ink'
+          onclick={toggleTargetPanel}
+          aria-pressed={targetPanelOpen}
+          class={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+            targetPanelOpen
+              ? 'border-accent-cyan/60 bg-accent-cyan/14 text-accent-cyan'
               : 'border-studio-border bg-studio-surface text-studio-muted hover:text-studio-ink'
           }`}
         >
-          <div class="font-mono text-[10px] text-studio-subtle">
-            {band.freq_hz >= 1_000 ? `${(band.freq_hz / 1_000).toFixed(1).replace(/\.0$/, '')}kHz` : `${band.freq_hz}Hz`}
-          </div>
-          <div class="mt-0.5 font-mono text-xs font-semibold tabular-nums">
-            {band.filter_type === 'Off'
-              ? m.common.states.off
-              : band.gain_db > 0
-                ? `+${band.gain_db.toFixed(1)}`
-                : band.gain_db.toFixed(1)}
-          </div>
+          <PanelLeft class="h-3.5 w-3.5" />
+          <span>{m.eq.workbench.toggleTargetPanel}</span>
         </button>
-      {/each}
+
+        <div class="inline-flex items-center rounded-xl border border-studio-border/80 bg-studio-surface p-0.5">
+          <button
+            type="button"
+            disabled={!eqWorkbenchStore.canUndo}
+            title={m.eq.workbench.undo}
+            aria-label={m.eq.workbench.undo}
+            onclick={() => eqWorkbenchStore.undo()}
+            class="studio-focus-ring inline-flex h-7 w-7 items-center justify-center rounded-lg text-studio-muted transition-colors hover:bg-studio-elevated hover:text-studio-ink disabled:cursor-not-allowed disabled:text-studio-disabled"
+          >
+            <Undo2 class="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            disabled={!eqWorkbenchStore.canRedo}
+            title={m.eq.workbench.redo}
+            aria-label={m.eq.workbench.redo}
+            onclick={() => eqWorkbenchStore.redo()}
+            class="studio-focus-ring inline-flex h-7 w-7 items-center justify-center rounded-lg text-studio-muted transition-colors hover:bg-studio-elevated hover:text-studio-ink disabled:cursor-not-allowed disabled:text-studio-disabled"
+          >
+            <Redo2 class="h-3.5 w-3.5" />
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onclick={() => eqWorkbenchStore.addBand()}
+          class="inline-flex items-center gap-1 rounded-xl border border-accent-cyan/50 bg-accent-cyan/12 px-2.5 py-1.5 text-xs font-medium text-accent-cyan transition-colors hover:bg-accent-cyan/22"
+        >
+          <Plus class="h-3.5 w-3.5" />
+          <span>{m.eq.workbench.addBand}</span>
+        </button>
+      </div>
     </div>
 
-    {#if selectedBand}
-      <div class="mt-3 space-y-3 rounded-xl border border-studio-border-soft bg-studio-bg/75 p-3.5">
-        <div class="grid grid-cols-1 gap-3 md:grid-cols-3">
-          <div>
-            <div class="mb-1.5 flex items-center justify-between text-xs">
-              <span class="text-studio-muted">{m.eq.bandEditor.gainLabel(selectedBand.index + 1)}</span>
-              <span class="font-mono text-accent-amber tabular-nums">
-                {selectedBand.gain_db > 0 ? '+' : ''}{selectedBand.gain_db.toFixed(1)} dB
-              </span>
-            </div>
-            <input
-              type="range"
-              min={PEQ_LIMITS.GAIN_MIN}
-              max={PEQ_LIMITS.GAIN_MAX}
-              step="0.2"
-              value={selectedBand.gain_db}
-              onchange={updateBandGain}
-              aria-label={m.eq.bandEditor.gainAriaLabel}
-              class="studio-fader w-full"
-            />
-          </div>
+    <!-- 顶部精密声学参数条：视图标准化 + 预增益步进 + 自动防削波 + 段数计数 -->
+    <div
+      class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-studio-border-soft bg-studio-bg/78 px-2.5 py-2"
+    >
+      <!-- 视图标准化切换 -->
+      <div class="flex flex-wrap items-center gap-1.5">
+        <span class="text-[11px] font-medium text-studio-subtle">
+          {m.eq.workbench.normalizeLabel}
+        </span>
 
-          <div>
-            <div class="mb-1.5 flex items-center justify-between text-xs">
-              <span class="text-studio-muted">
-                {m.eq.bandEditor.qLabel(PEQ_LIMITS.Q_MIN, PEQ_LIMITS.Q_MAX)}
-              </span>
-              <span class="font-mono text-accent-cyan tabular-nums">{selectedBand.q.toFixed(2)}</span>
-            </div>
-            <input
-              type="range"
-              min={PEQ_LIMITS.Q_MIN}
-              max={PEQ_LIMITS.Q_MAX}
-              step="0.1"
-              value={selectedBand.q}
-              onchange={updateBandQ}
-              aria-label={m.eq.bandEditor.qAriaLabel}
-              class="studio-fader w-full"
-            />
-          </div>
+        <LiquidGlassSegment
+          items={normalizeModeItems}
+          value={eqWorkbenchStore.normalizeMode}
+          layout="fit"
+          role="radiogroup"
+          ariaLabel={m.eq.workbench.normalizeLabel}
+          slotName="eq-normalize-mode"
+          accent="cyan"
+          trackClass="rounded-lg p-0.5 text-[10.5px]"
+          itemClass="flex items-center justify-center rounded-md px-2 py-0.5 font-medium"
+          onChange={(next) => eqWorkbenchStore.setNormalizeMode(next)}
+        >
+          {#snippet item({ item: entry, active })}
+            <span class={active ? 'text-accent-cyan' : 'text-studio-muted'}>
+              {entry.id === 'absolute'
+                ? m.eq.workbench.normalizeModeAbsolute
+                : m.eq.workbench.normalizeModeRelative}
+            </span>
+          {/snippet}
+        </LiquidGlassSegment>
 
-          <div>
-            <div class="mb-1.5 flex items-center justify-between text-xs">
-              <span class="text-studio-muted">
-                {m.eq.bandEditor.freqLabel(PEQ_LIMITS.FREQ_MIN, PEQ_LIMITS.FREQ_MAX)}
-              </span>
-              <span class="font-mono text-studio-ink tabular-nums">{selectedBand.freq_hz} Hz</span>
-            </div>
+        {#if eqWorkbenchStore.normalizeMode === 'absolute'}
+          <div class="flex items-center gap-1 font-mono text-[10.5px] text-studio-muted tabular-nums">
+            <input
+              type="number"
+              min="30"
+              max="110"
+              step="1"
+              value={eqWorkbenchStore.normalizeDb}
+              onchange={handleNormalizeDbChange}
+              aria-label="Normalize dB"
+              class="w-11 rounded-md border border-studio-border bg-studio-surface px-1.5 py-0.5 text-center text-studio-ink focus:border-accent-cyan/60 focus:outline-none"
+            />
+            <span>dB @</span>
             <input
               type="number"
               min={PEQ_LIMITS.FREQ_MIN}
               max={PEQ_LIMITS.FREQ_MAX}
-              step="1"
-              value={selectedBand.freq_hz}
-              onchange={updateBandFreq}
-              aria-label={m.eq.bandEditor.freqAriaLabel}
-              class="w-full rounded-lg border border-studio-border bg-studio-surface px-2.5 py-1 font-mono text-xs text-studio-ink"
+              step="50"
+              value={eqWorkbenchStore.normalizeHz}
+              onchange={handleNormalizeHzChange}
+              aria-label="Normalize Hz"
+              class="w-14 rounded-md border border-studio-border bg-studio-surface px-1.5 py-0.5 text-center text-studio-ink focus:border-accent-cyan/60 focus:outline-none"
             />
-          </div>
-        </div>
-
-        <div class="flex flex-wrap items-center gap-1.5 border-t border-studio-border-soft pt-2.5">
-          <span class="text-xs text-studio-muted">{m.eq.bandEditor.filterTypeLabel}</span>
-          {#each FILTER_TYPE_OPTIONS as opt (opt.id)}
+            <span>Hz</span>
             <button
               type="button"
-              onclick={() => updateBandFilterType(opt.id)}
-              class={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors ${
-                selectedBand.filter_type === opt.id
-                  ? 'border-accent-amber/70 bg-accent-amber/15 text-accent-amber'
-                  : 'border-studio-border bg-studio-surface text-studio-muted hover:text-studio-ink'
-              }`}
+              title={m.eq.workbench.normalizeReset}
+              aria-label={m.eq.workbench.normalizeReset}
+              onclick={() => eqWorkbenchStore.resetNormalize()}
+              class="inline-flex h-5 w-5 items-center justify-center rounded text-studio-subtle hover:bg-studio-elevated hover:text-studio-ink"
             >
-              {m.eq.filterTypes[opt.id]}
-            </button>
-          {/each}
-        </div>
-      </div>
-    {/if}
-
-    <div class="mt-3 flex flex-wrap items-center gap-2">
-      <span class="text-xs text-studio-muted">{m.eq.builtInPresetsLabel}</span>
-      {#each EQ_PRESETS as preset (preset.id)}
-        <button
-          type="button"
-          onclick={() => void deviceStore.setEqPreset(preset.id)}
-          class={`rounded-lg border px-2.5 py-1 text-xs transition-colors ${
-            deviceStore.snapshot.eqPreset === preset.id
-              ? 'border-accent-cyan/70 bg-accent-cyan/15 text-accent-cyan'
-              : 'border-studio-border bg-studio-surface text-studio-muted hover:text-studio-ink'
-          }`}
-        >
-          {m.common.eqPresets[preset.id].label}
-        </button>
-      {/each}
-    </div>
-  </section>
-
-  <!-- 房间校准 AutoEQ 与 Equalizer APO / REW 双向导入导出 -->
-  <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
-    <section class="rounded-2xl border border-studio-border bg-studio-panel p-4 space-y-3">
-      <div class="flex flex-wrap items-start justify-between gap-2">
-        <div>
-          <div class="flex items-center gap-2">
-            <Wand2 class="h-4 w-4 text-accent-amber" />
-            <h3 class="text-sm font-semibold text-studio-ink">{m.eq.autoeq.title}</h3>
-          </div>
-          <p class="mt-0.5 text-xs text-studio-muted">{m.eq.autoeq.subtitle}</p>
-        </div>
-
-        <div class="flex items-center gap-1.5">
-          <button
-            type="button"
-            onclick={() => (autoEqMeasurementText = SAMPLE_ROOM_FR_CSV)}
-            class="rounded-lg border border-studio-border bg-studio-surface px-2.5 py-1 text-[11px] font-medium text-studio-muted hover:text-studio-ink"
-          >
-            {m.eq.autoeq.loadSampleButton}
-          </button>
-          <button
-            type="button"
-            onclick={openFrFilePicker}
-            class="inline-flex items-center gap-1 rounded-lg border border-studio-border bg-studio-surface px-2.5 py-1 text-[11px] font-medium text-studio-ink hover:bg-studio-elevated"
-          >
-            <FileUp class="h-3 w-3 text-accent-cyan" />
-            <span>{m.eq.autoeq.importFileButton}</span>
-          </button>
-        </div>
-      </div>
-
-      <input
-        bind:this={frFileInput}
-        type="file"
-        accept=".csv,.txt,.frd"
-        onchange={handleFrFileSelected}
-        class="hidden"
-      />
-
-      <div>
-        <label for="autoeq-fr-input" class="mb-1 block text-[11px] text-studio-muted">
-          {m.eq.autoeq.measurementLabel}
-        </label>
-        <textarea
-          id="autoeq-fr-input"
-          rows="4"
-          bind:value={autoEqMeasurementText}
-          placeholder={m.eq.autoeq.measurementPlaceholder}
-          class="w-full rounded-xl border border-studio-border bg-studio-bg px-3 py-2 font-mono text-xs text-studio-ink placeholder:text-studio-subtle"
-        ></textarea>
-      </div>
-
-      <div class="space-y-2 rounded-xl border border-studio-border-soft bg-studio-bg/70 p-3">
-        <div class="flex flex-wrap items-center gap-1.5">
-          <span class="text-xs text-studio-muted">{m.eq.autoeq.targetCurveLabel}:</span>
-          {#each AUTOEQ_TARGET_CURVES as curve (curve)}
-            <button
-              type="button"
-              onclick={() => (autoEqTargetCurve = curve)}
-              class={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors ${
-                autoEqTargetCurve === curve
-                  ? 'border-accent-amber/70 bg-accent-amber/15 text-accent-amber'
-                  : 'border-studio-border bg-studio-surface text-studio-muted hover:text-studio-ink'
-              }`}
-            >
-              {m.eq.autoeq.targetCurves[curve]}
-            </button>
-          {/each}
-        </div>
-
-        <div>
-          <div class="mb-1 flex items-center justify-between text-xs">
-            <span class="text-studio-muted">
-              {m.eq.autoeq.maxBoostLabel(autoEqMaxBoostDb.toFixed(1))}
-            </span>
-          </div>
-          <input
-            type="range"
-            min={AUTOEQ_LIMITS.MIN_MAX_BOOST_DB}
-            max={AUTOEQ_LIMITS.MAX_MAX_BOOST_DB}
-            step={AUTOEQ_LIMITS.STEP_DB}
-            bind:value={autoEqMaxBoostDb}
-            aria-label={m.eq.autoeq.maxBoostAriaLabel}
-            class="studio-fader w-full"
-          />
-        </div>
-      </div>
-
-      {#if autoEqSolution}
-        <div class="rounded-xl border border-accent-emerald/40 bg-accent-emerald/10 p-3 text-xs space-y-2">
-          <p class="font-mono text-accent-emerald">
-            {m.eq.autoeq.rmsComparison(
-              autoEqSolution.rmsErrorBeforeDb.toFixed(2),
-              autoEqSolution.rmsErrorAfterDb.toFixed(2),
-              autoEqSolution.recommendedPreGainDb.toFixed(1),
-              autoEqSolution.pointCount,
-            )}
-          </p>
-          <div class="flex justify-end">
-            <button
-              type="button"
-              onclick={() => void handleApplyAutoEq()}
-              class="inline-flex items-center gap-1.5 rounded-lg bg-accent-emerald px-3 py-1.5 text-xs font-semibold text-studio-bg hover:opacity-90"
-            >
-              <ShieldCheck class="h-3.5 w-3.5" />
-              <span>{m.eq.autoeq.applySolutionButton}</span>
+              <RotateCcw class="h-3 w-3" />
             </button>
           </div>
-        </div>
-      {/if}
-
-      <div class="flex justify-end">
-        <button
-          type="button"
-          disabled={autoEqSolving || !autoEqMeasurementText.trim()}
-          onclick={() => void handleSolveAutoEq()}
-          class="inline-flex items-center gap-1.5 rounded-xl bg-accent-amber px-3.5 py-2 text-xs font-semibold text-studio-on-accent hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
-        >
-          <Wand2 class="h-3.5 w-3.5" />
-          <span>{autoEqSolving ? m.eq.autoeq.solvingButton : m.eq.autoeq.solveButton}</span>
-        </button>
-      </div>
-    </section>
-
-    <section class="rounded-2xl border border-studio-border bg-studio-panel p-4 space-y-3">
-      <div class="flex flex-wrap items-start justify-between gap-2">
-        <div>
-          <div class="flex items-center gap-2">
-            <FileUp class="h-4 w-4 text-accent-cyan" />
-            <h3 class="text-sm font-semibold text-studio-ink">{m.eq.apo.title}</h3>
-          </div>
-          <p class="mt-0.5 text-xs text-studio-muted">{m.eq.apo.subtitle}</p>
-        </div>
-
-        <button
-          type="button"
-          onclick={() => (apoText = SAMPLE_APO_TEXT)}
-          class="rounded-lg border border-studio-border bg-studio-surface px-2.5 py-1 text-[11px] font-medium text-studio-muted hover:text-studio-ink"
-        >
-          {m.eq.apo.loadSampleButton}
-        </button>
-      </div>
-
-      <textarea
-        rows="6"
-        bind:value={apoText}
-        placeholder={m.eq.apo.textareaPlaceholder}
-        aria-label={m.eq.apo.textareaAriaLabel}
-        class="w-full rounded-xl border border-studio-border bg-studio-bg px-3 py-2 font-mono text-xs text-studio-ink placeholder:text-studio-subtle"
-      ></textarea>
-
-      {#if apoPreview}
-        <div class="space-y-2 rounded-xl border border-accent-cyan/40 bg-accent-cyan/10 p-3 text-xs">
-          <p class="font-mono text-accent-cyan">
-            {m.eq.apo.previewSummary(apoPreview.activeBandCount, apoPreview.safePreGainDb.toFixed(1))}
-          </p>
-          {#if apoPreview.clampedPositivePreamp && apoPreview.rawPreampDb !== null}
-            <p class="text-[11px] text-accent-amber">
-              {m.eq.apo.clampedPositiveNotice(
-                apoPreview.rawPreampDb.toFixed(1),
-                apoPreview.safePreGainDb.toFixed(1),
-              )}
-            </p>
-          {/if}
-          <div class="flex justify-end">
-            <button
-              type="button"
-              onclick={() => void handleApplyApoPreview()}
-              class="inline-flex items-center gap-1.5 rounded-lg bg-accent-cyan px-3 py-1.5 text-xs font-semibold text-studio-bg hover:opacity-90"
-            >
-              <ShieldCheck class="h-3.5 w-3.5" />
-              <span>{m.eq.apo.applyPreviewButton}</span>
-            </button>
-          </div>
-        </div>
-      {/if}
-
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="flex items-center gap-2">
-          <button
-            type="button"
-            onclick={() => void handleExportApo()}
-            class="inline-flex items-center gap-1.5 rounded-xl border border-studio-border bg-studio-surface px-3 py-1.5 text-xs font-medium text-studio-ink hover:bg-studio-elevated"
-          >
-            <FileDown class="h-3.5 w-3.5 text-accent-cyan" />
-            <span>{m.eq.apo.exportButton}</span>
-          </button>
-
-          {#if apoText.trim()}
-            <button
-              type="button"
-              onclick={() => void handleCopyApoText()}
-              class="inline-flex items-center gap-1 rounded-xl border border-studio-border bg-studio-surface px-2.5 py-1.5 text-xs text-studio-muted hover:text-studio-ink"
-            >
-              {#if apoCopied}
-                <Check class="h-3.5 w-3.5 text-accent-emerald" />
-                <span class="text-accent-emerald">{m.eq.apo.copiedBadge}</span>
-              {:else}
-                <Copy class="h-3.5 w-3.5" />
-                <span>{m.eq.apo.copyButton}</span>
-              {/if}
-            </button>
-          {/if}
-        </div>
-
-        <button
-          type="button"
-          disabled={!apoText.trim()}
-          onclick={() => void handleImportApo()}
-          class="inline-flex items-center gap-1.5 rounded-xl bg-accent-amber px-3.5 py-1.5 text-xs font-semibold text-studio-on-accent hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
-        >
-          <FileUp class="h-3.5 w-3.5" />
-          <span>{m.eq.apo.importButton}</span>
-        </button>
-      </div>
-    </section>
-  </div>
-
-  <!-- 水月雨官方调音社区 -->
-  <section class="rounded-2xl border border-studio-border bg-studio-panel p-4 space-y-4">
-    <div class="flex flex-wrap items-center justify-between gap-3">
-      <div>
-        <div class="flex items-center gap-2">
-          <Globe class="h-4 w-4 text-accent-amber" />
-          <h3 class="text-sm font-semibold text-studio-ink">{m.eq.community.title}</h3>
-        </div>
-        <p class="font-mono text-[11px] text-studio-muted">{m.eq.community.subtitle}</p>
-      </div>
-
-      <div class="flex flex-wrap items-center gap-2">
-        {#if deviceStore.communitySession.signedIn}
-          <span class="inline-flex items-center gap-1.5 rounded-xl border border-accent-emerald/50 bg-accent-emerald/10 px-3 py-1.5 text-xs font-medium text-accent-emerald">
-            <UserCheck class="h-3.5 w-3.5" />
-            <span>
-              {m.eq.community.syncedAccount(
-                deviceStore.hubAccountName ?? 'MM3A',
-                m.eq.community.regions[deviceStore.communitySession.region],
-              )}
-            </span>
-          </span>
-          <button
-            type="button"
-            onclick={() => (showPublishPanel = !showPublishPanel)}
-            class="inline-flex items-center gap-1.5 rounded-xl border border-accent-cyan/50 bg-accent-cyan/12 px-3 py-1.5 text-xs font-medium text-accent-cyan hover:bg-accent-cyan/20"
-          >
-            <Send class="h-3.5 w-3.5" />
-            <span>{m.eq.community.publishToggleButton}</span>
-          </button>
-          <button
-            type="button"
-            onclick={() => void handleCommunityLogout()}
-            class="inline-flex items-center gap-1 rounded-xl border border-studio-border bg-studio-surface px-2.5 py-1.5 text-xs text-studio-muted hover:text-studio-ink"
-          >
-            <LogOut class="h-3.5 w-3.5" />
-            <span>{m.eq.community.signOutButton}</span>
-          </button>
-        {:else}
-          <button
-            type="button"
-            onclick={() => (showLoginPanel = !showLoginPanel)}
-            class="inline-flex items-center gap-2 rounded-xl border border-accent-amber/50 bg-accent-amber/10 px-3 py-1.5 text-xs font-medium text-accent-amber hover:bg-accent-amber/20"
-          >
-            <UserCheck class="h-3.5 w-3.5" />
-            <span>{m.eq.community.signInButton}</span>
-          </button>
         {/if}
       </div>
-    </div>
 
-    {#if showLoginPanel && !deviceStore.communitySession.signedIn}
-      <div class="space-y-3 rounded-xl border border-studio-border bg-studio-bg/80 p-3.5">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div class="flex flex-wrap items-center gap-1.5">
-            <span class="text-xs text-studio-muted">{m.eq.community.regionLabel}:</span>
-            {#each COMMUNITY_REGIONS as region (region)}
-              <button
-                type="button"
-                onclick={() => (loginRegion = region)}
-                class={`rounded-lg border px-2 py-1 text-[11px] font-medium ${
-                  loginRegion === region
-                    ? 'border-accent-amber/70 bg-accent-amber/15 text-accent-amber'
-                    : 'border-studio-border bg-studio-surface text-studio-muted hover:text-studio-ink'
-                }`}
-              >
-                {m.eq.community.regions[region]}
-              </button>
-            {/each}
-          </div>
-
-          <div class="inline-flex rounded-lg border border-studio-border bg-studio-surface p-0.5 text-[11px]">
+      <!-- 预增益精细步进 + 自动防削波 + 段数计数 -->
+      <div class="flex flex-wrap items-center gap-2">
+        <div class="flex items-center gap-1.5">
+          <span class="text-[11px] font-medium text-studio-subtle">
+            {m.eq.workbench.preGainShort}
+          </span>
+          <div class="inline-flex items-center rounded-lg border border-studio-border bg-studio-surface px-0.5 py-0.5">
             <button
               type="button"
-              onclick={() => (loginAuthMode = 'password')}
-              class={`rounded-md px-2 py-1 ${
-                loginAuthMode === 'password'
-                  ? 'bg-accent-cyan/20 text-accent-cyan'
-                  : 'text-studio-muted'
-              }`}
+              aria-label={`-${m.eq.workbench.preGainShort}`}
+              onclick={() => stepPreGain(-0.5)}
+              class="inline-flex h-5 w-5 items-center justify-center rounded text-studio-subtle hover:bg-studio-elevated hover:text-studio-ink"
             >
-              {m.eq.community.authModePassword}
+              <Minus class="h-3 w-3" />
             </button>
+            <span class="min-w-[54px] px-1 text-center font-mono text-[11px] font-semibold text-accent-amber tabular-nums">
+              {eqWorkbenchStore.preGainDb.toFixed(1)} dB
+            </span>
             <button
               type="button"
-              onclick={() => (loginAuthMode = 'code')}
-              class={`rounded-md px-2 py-1 ${
-                loginAuthMode === 'code'
-                  ? 'bg-accent-cyan/20 text-accent-cyan'
-                  : 'text-studio-muted'
-              }`}
+              disabled={eqWorkbenchStore.preGainDb >= PEQ_LIMITS.PRE_GAIN_MAX}
+              aria-label={`+${m.eq.workbench.preGainShort}`}
+              onclick={() => stepPreGain(0.5)}
+              class="studio-focus-ring inline-flex h-5 w-5 items-center justify-center rounded text-studio-subtle hover:bg-studio-elevated hover:text-studio-ink disabled:cursor-not-allowed disabled:text-studio-disabled"
             >
-              {m.eq.community.authModeCode}
+              <Plus class="h-3 w-3" />
             </button>
           </div>
-        </div>
 
-        <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
-          <input
-            type="text"
-            bind:value={loginAccount}
-            placeholder={m.eq.community.accountPlaceholder}
-            class="rounded-xl border border-studio-border bg-studio-surface px-3 py-1.5 text-xs text-studio-ink placeholder:text-studio-subtle"
-          />
-          <input
-            type={loginAuthMode === 'password' ? 'password' : 'text'}
-            bind:value={loginSecret}
-            placeholder={loginAuthMode === 'password'
-              ? m.eq.community.passwordPlaceholder
-              : m.eq.community.codePlaceholder}
-            class="rounded-xl border border-studio-border bg-studio-surface px-3 py-1.5 text-xs text-studio-ink placeholder:text-studio-subtle"
-          />
           <button
             type="button"
-            disabled={!loginAccount.trim() || !loginSecret.trim()}
-            onclick={() => void handleCommunityLogin()}
-            class="rounded-xl bg-accent-amber px-3 py-1.5 text-xs font-semibold text-studio-on-accent hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
+            onclick={() => eqWorkbenchStore.applyRecommendedPreGain()}
+            class="rounded-lg border border-accent-cyan/40 bg-accent-cyan/10 px-2 py-1 font-mono text-[10.5px] font-medium text-accent-cyan tabular-nums transition-colors hover:bg-accent-cyan/20"
           >
-            {m.eq.community.submitLoginButton}
+            {m.eq.workbench.autoHeadroom(eqWorkbenchStore.suggestedPreGainDb.toFixed(1))}
           </button>
         </div>
-      </div>
-    {/if}
 
-    {#if showPublishPanel && deviceStore.communitySession.signedIn}
-      <div class="space-y-2.5 rounded-xl border border-accent-cyan/40 bg-studio-bg/80 p-3.5">
-        <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
-          <input
-            type="text"
-            bind:value={publishTitle}
-            placeholder={m.eq.community.publishTitlePlaceholder}
-            class="rounded-xl border border-studio-border bg-studio-surface px-3 py-1.5 text-xs text-studio-ink placeholder:text-studio-subtle sm:col-span-2"
-          />
-          <input
-            type="text"
-            bind:value={publishTag}
-            placeholder={m.eq.community.publishTagPlaceholder}
-            class="rounded-xl border border-studio-border bg-studio-surface px-3 py-1.5 text-xs text-studio-ink placeholder:text-studio-subtle"
-          />
-        </div>
-        <div class="flex flex-wrap items-center gap-2">
-          <input
-            type="text"
-            bind:value={publishSummary}
-            placeholder={m.eq.community.publishSummaryPlaceholder}
-            class="flex-1 rounded-xl border border-studio-border bg-studio-surface px-3 py-1.5 text-xs text-studio-ink placeholder:text-studio-subtle"
-          />
-          <button
-            type="button"
-            disabled={!publishTitle.trim()}
-            onclick={() => void handlePublishPreset()}
-            class="inline-flex items-center gap-1.5 rounded-xl bg-accent-cyan px-3.5 py-1.5 text-xs font-semibold text-studio-bg hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
-          >
-            <Send class="h-3.5 w-3.5" />
-            <span>{m.eq.community.publishSubmitButton}</span>
-          </button>
-        </div>
+        <span
+          class="rounded-lg border border-studio-border-soft bg-studio-surface px-2 py-1 font-mono text-[10.5px] text-studio-muted tabular-nums"
+        >
+          {m.eq.workbench.bandCounter(
+            eqWorkbenchStore.activeBandsCount,
+            eqWorkbenchStore.bands.length,
+            eqWorkbenchStore.hardwareBandLimit,
+          )}
+        </span>
       </div>
-    {/if}
-
-    <div class="flex flex-wrap items-center gap-2">
-      <div class="relative flex-1 min-w-[200px]">
-        <Search class="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-studio-subtle" />
-        <input
-          type="search"
-          bind:value={searchQuery}
-          onkeydown={(e) => {
-            if (e.key === 'Enter') void handleSearchPresets();
-          }}
-          placeholder={m.eq.community.searchPlaceholder}
-          class="w-full rounded-xl border border-studio-border bg-studio-bg py-1.5 pr-3 pl-8 text-xs text-studio-ink placeholder:text-studio-subtle"
-        />
-      </div>
-      <button
-        type="button"
-        onclick={() => void handleSearchPresets()}
-        class="rounded-xl border border-studio-border bg-studio-surface px-3 py-1.5 text-xs font-medium text-studio-ink hover:bg-studio-elevated"
-      >
-        {m.eq.community.searchButton}
-      </button>
-      <button
-        type="button"
-        onclick={() => void deviceStore.loadCommunityState(searchQuery)}
-        class="rounded-xl border border-studio-border bg-studio-surface px-3 py-1.5 text-xs font-medium text-studio-muted hover:text-studio-ink"
-      >
-        {m.eq.community.refreshButton}
-      </button>
     </div>
 
-    {#if deviceStore.communityPresets.length === 0}
-      <p class="rounded-xl border border-studio-border-soft bg-studio-bg/70 p-4 text-center text-xs text-studio-muted">
-        {m.eq.community.emptyPresets}
-      </p>
-    {:else}
-      <div class="grid grid-cols-1 gap-3 md:grid-cols-3">
-        {#each deviceStore.communityPresets as item (item.id)}
-          <article class="flex flex-col justify-between rounded-xl border border-studio-border bg-studio-surface p-3.5">
-            <div>
-              <div class="mb-2 flex items-center justify-between gap-2">
-                <div class="flex items-center gap-1.5">
-                  <span class="inline-flex items-center gap-1 rounded-md border border-accent-cyan/30 bg-accent-cyan/10 px-2 py-0.5 text-[10px] font-medium text-accent-cyan">
-                    <Sparkles class="h-3 w-3" />
-                    {item.tag}
-                  </span>
-                  <span class="rounded border border-studio-border bg-studio-bg px-1.5 py-0.5 font-mono text-[9px] uppercase text-studio-subtle">
-                    {item.region}
-                  </span>
-                </div>
-                {#if item.verified}
-                  <BadgeCheck class="h-4 w-4 text-accent-amber" />
-                {/if}
-              </div>
-              <h4 class="text-sm font-semibold text-studio-ink">{item.title}</h4>
-              <p class="mt-1 text-xs leading-relaxed text-studio-muted">{item.summary}</p>
-            </div>
+    <!-- 客观轻量状态提示（原厂标准模式 / 超过设备有效段数） -->
+    {#if deviceStore.showStockFlashGuard || eqWorkbenchStore.exceedsHardwareLimit}
+      <div class="space-y-1.5">
+        {#if deviceStore.showStockFlashGuard}
+          <div class="flex items-start gap-2 rounded-xl border border-studio-border-soft bg-studio-bg/70 px-3 py-2 text-[11px] text-studio-muted">
+            <Info class="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-amber" />
+            <span>{m.eq.workbench.stockNotice}</span>
+          </div>
+        {/if}
 
-            <div class="mt-4 flex items-center justify-between border-t border-studio-border-soft pt-3">
-              <div class="flex items-center gap-2.5 font-mono text-[11px] text-studio-subtle tabular-nums">
-                <span class="truncate max-w-[100px]">{item.author}</span>
-                <button
-                  type="button"
-                  aria-label={m.eq.community.likeAriaLabel(item.title)}
-                  onclick={() => void deviceStore.toggleCommunityLike(item.id)}
-                  class={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 transition-colors ${
-                    item.liked
-                      ? 'bg-accent-rose/15 text-accent-rose'
-                      : 'hover:bg-studio-elevated hover:text-studio-ink'
-                  }`}
-                >
-                  <Heart class="h-3 w-3" />
-                  {i18nStore.formatNumber(item.likes)}
-                </button>
-              </div>
-              <button
-                type="button"
-                onclick={() => void deviceStore.applyRemoteCommunityPreset(item)}
-                class="inline-flex items-center gap-1 rounded-lg bg-accent-amber/15 px-2.5 py-1 text-xs font-medium text-accent-amber hover:bg-accent-amber/25"
-              >
-                <Download class="h-3 w-3" />
-                {m.eq.community.applyButton}
-              </button>
-            </div>
-          </article>
-        {/each}
+        {#if eqWorkbenchStore.exceedsHardwareLimit}
+          <div class="flex items-start gap-2 rounded-xl border border-accent-amber/35 bg-accent-amber/8 px-3 py-2 text-[11px] text-accent-amber">
+            <Info class="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span>
+              {m.eq.workbench.overflowHint(
+                eqWorkbenchStore.bands.length,
+                eqWorkbenchStore.hardwareBandLimit,
+              )}
+            </span>
+          </div>
+        {/if}
       </div>
     {/if}
+
+    <!-- 主工作台上排：左目标库（可折叠） + 中主频响图 + 右紧凑操作柱 -->
+    <div class="flex min-w-0 flex-col gap-3 lg:flex-row lg:items-stretch">
+      <EqTargetLibraryPanel open={targetPanelOpen} />
+
+      <div class="flex min-w-0 flex-1 flex-col">
+        <EqFrequencyChart />
+      </div>
+
+      <EqActionRail
+        onOpenAutoEq={() => openAutoEqModal('autoeq')}
+        onOpenApo={() => openAutoEqModal('apo')}
+        onOpenPublish={() => (publishModalOpen = true)}
+      />
+    </div>
+
+    <!-- 全宽 8 段参数推子台：宽屏/全屏 8 列完整展开无裁切无横滚，窄屏平滑回退横向滚动 -->
+    <EqChannelStrip />
+
+    <!-- AI 听感调音助手（只读建议，载入调音台预览，绝不自动写硬件 Flash） -->
+    <AiPeqAssistantPanel
+      store={aiStore}
+      context={aiAcousticContext}
+      currentBands={eqWorkbenchStore.bands}
+      onLoadPreview={handleLoadAiPeqPreview}
+    />
   </section>
-</div>
+
+  <!-- 水月雨官方调音社区画廊 -->
+  <CommunityGallery
+    {publishModalOpen}
+    onPublishModalChange={(open) => (publishModalOpen = open)}
+    onPreviewPreset={handlePreviewCommunityPreset}
+    onWritePreset={(preset) => void handleWriteCommunityPreset(preset)}
+  />
+
+  <!-- AutoEQ 与 Equalizer APO / REW 双向导入导出弹窗 -->
+  <AutoEqApoModal
+    open={autoEqApoOpen}
+    initialTab={autoEqApoTab}
+    onOpenChange={(open) => (autoEqApoOpen = open)}
+  />
+</PageContainer>

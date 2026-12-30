@@ -113,21 +113,19 @@ describe('强类型 i18n 双语字典防漏翻、零中文残留与安全红线�
     }
   });
 
-  it('中英双语 BLE FF15 OTA 5 步安全清单均准确包含关键红线且无有线刷机误导', () => {
+  it('中英双语无线蓝牙升级 5 步安全清单均准确包含关键红线且无有线刷机误导', () => {
     const zhJoined = zhCN.firmware.step2.safetySteps.join(' ');
-    expect(zhJoined).toContain('BLE FF15');
+    expect(zhJoined).toContain('无线蓝牙');
     expect(zhJoined).toContain('USB-C');
     expect(zhJoined).toContain('拔除');
-    expect(zhJoined).toContain('90 8B FF');
-    expect(zhJoined).toMatch(/≥\s*5/);
+    expect(zhJoined).toMatch(/至少\s*5\s*秒/);
     expect(zhJoined).not.toContain('USB-C 数据线直连');
 
     const enJoined = enUS.firmware.step2.safetySteps.join(' ');
-    expect(enJoined).toContain('BLE FF15');
+    expect(enJoined.toLowerCase()).toContain('wireless bluetooth');
     expect(enJoined).toContain('USB-C');
     expect(enJoined.toLowerCase()).toContain('unplugged');
-    expect(enJoined).toContain('90 8B FF');
-    expect(enJoined).toMatch(/>=\s*5/);
+    expect(enJoined).toMatch(/>=\s*5\s*seconds/);
     expect(enJoined.toLowerCase()).not.toContain('connect usb-c to flash');
   });
 
@@ -249,6 +247,40 @@ describe('强类型 i18n 双语字典防漏翻、零中文残留与安全红线�
         message: 'raw',
         recoverable: true,
         details: { reason: 'ble_not_connected' },
+      },
+      {
+        code: 'TRANSPORT_IO',
+        message: 'raw',
+        recoverable: true,
+        details: { reason: 'ble_guard_non_bt_rejected', attErrorCode: '0x08' },
+      },
+      {
+        code: 'TRANSPORT_IO',
+        message: 'raw',
+        recoverable: true,
+        details: { reason: 'acm8625s_i2c_nack' },
+      },
+      {
+        code: 'UNSUPPORTED_CAPABILITY',
+        message: 'raw',
+        recoverable: true,
+        details: {
+          reason: 'lr_reverse_temporary_requires_usb',
+          feature: 'lr_reverse_temporary',
+          currentTrack: 'V2Full',
+          requiredTrack: 'V2Full',
+        },
+      },
+      {
+        code: 'UNSUPPORTED_CAPABILITY',
+        message: 'raw',
+        recoverable: true,
+        details: {
+          reason: 'hid_debug_requires_usb',
+          feature: 'debug_ram_snapshot',
+          currentTrack: 'V2Debug',
+          requiredTrack: 'V2Debug',
+        },
       },
       {
         code: 'DEVICE_NOT_FOUND',
@@ -373,6 +405,206 @@ describe('强类型 i18n 双语字典防漏翻、零中文残留与安全红线�
         recoverable: true,
         details: { reason: 'community_auth_required' },
       },
+      {
+        code: 'OTA_PREFLIGHT_FAILED',
+        message: 'raw',
+        recoverable: true,
+        details: {
+          reason: 'ota_target_profile_mismatch',
+          selectedProfile: 'v2-full',
+          detectedProfile: 'v2-lite',
+        },
+      },
+      {
+        code: 'OTA_PREFLIGHT_FAILED',
+        message: 'raw',
+        recoverable: true,
+        details: { reason: 'usb_still_connected' },
+      },
+      {
+        code: 'INVALID_ARGS',
+        message: 'raw',
+        recoverable: true,
+        details: { reason: 'community_code_login_unsupported' },
+      },
+      {
+        code: 'INVALID_ARGS',
+        message: 'raw',
+        recoverable: true,
+        details: { reason: 'acm_i2c_debug_guard' },
+      },
+      {
+        code: 'FOT_VALIDATION_FAILED',
+        message: 'raw',
+        recoverable: true,
+        details: { reason: 'baseline_version_mismatch' },
+      },
+      {
+        code: 'DAEMON_UNAVAILABLE',
+        message: 'raw',
+        recoverable: true,
+        details: { reason: 'daemon_unavailable' },
+      },
+      {
+        code: 'FOT_VALIDATION_FAILED',
+        message: 'raw',
+        recoverable: true,
+        details: { reason: 'fot_io_error' },
+      },
+      {
+        code: 'FOT_VALIDATION_FAILED',
+        message: 'raw',
+        recoverable: true,
+        details: { reason: 'fot_validation_failed' },
+      },
+      {
+        code: 'UNSUPPORTED_CAPABILITY',
+        message: 'raw',
+        recoverable: true,
+        details: {
+          reason: 'unsupported_capability',
+          feature: 'master_volume',
+          currentTrack: 'V2Lite',
+          requiredTrack: 'V2Full',
+        },
+      },
+      {
+        code: 'UNSUPPORTED_CAPABILITY',
+        message: 'raw',
+        recoverable: true,
+        details: {
+          reason: 'unsupported_capability',
+          feature: 'bt_game_mode',
+          currentTrack: 'V2Lite',
+          requiredTrack: 'V2Full',
+        },
+      },
+      {
+        code: 'INVALID_ARGS',
+        message: 'raw',
+        recoverable: true,
+        details: { reason: 'linux_pkexec_unavailable' },
+      },
+      {
+        code: 'TRANSPORT_IO',
+        message: 'raw',
+        recoverable: true,
+        details: { reason: 'linux_udev_install_failed' },
+      },
+      {
+        code: 'INVALID_ARGS',
+        message: 'raw',
+        recoverable: true,
+        details: { reason: 'invalid_custom_theme' },
+      },
+      {
+        code: 'TRANSPORT_IO',
+        message: 'raw',
+        recoverable: true,
+        details: { reason: 'community_rate_limited', status: 429, retryAfterSecs: 30 },
+      },
+      {
+        code: 'TRANSPORT_IO',
+        message: 'raw',
+        recoverable: true,
+        details: { reason: 'community_rate_limited', status: 429 },
+      },
+      {
+        code: 'TRANSPORT_IO',
+        message: 'raw',
+        recoverable: true,
+        details: { reason: 'community_server_error', status: 503 },
+      },
+      {
+        code: 'PROTOCOL_ERROR',
+        message: 'raw',
+        recoverable: true,
+        details: { reason: 'community_not_found', status: 404 },
+      },
+      {
+        code: 'PROTOCOL_ERROR',
+        message: 'raw',
+        recoverable: true,
+        details: { reason: 'community_forbidden', status: 403 },
+      },
+      {
+        code: 'PROTOCOL_ERROR',
+        message: 'raw',
+        recoverable: true,
+        details: { reason: 'community_http_status', status: 418 },
+      },
+      {
+        code: 'PROTOCOL_ERROR',
+        message: 'raw',
+        recoverable: true,
+        details: { reason: 'community_decode_error' },
+      },
+      {
+        code: 'PROTOCOL_ERROR',
+        message: 'raw',
+        recoverable: true,
+        details: { reason: 'community_api_error', apiCode: 10042 },
+      },
+      {
+        code: 'INVALID_ARGS',
+        message: 'raw',
+        recoverable: true,
+        details: { reason: 'community_invalid_credentials', apiCode: 1001 },
+      },
+      {
+        code: 'INVALID_ARGS',
+        message: 'raw',
+        recoverable: true,
+        details: { reason: 'community_username_exists', apiCode: 1002 },
+      },
+      {
+        code: 'INVALID_ARGS',
+        message: 'raw',
+        recoverable: true,
+        details: { reason: 'community_email_exists', apiCode: 1003 },
+      },
+      {
+        code: 'INVALID_ARGS',
+        message: 'raw',
+        recoverable: true,
+        details: { reason: 'community_account_disabled', apiCode: 1005 },
+      },
+      {
+        code: 'INVALID_ARGS',
+        message: 'raw',
+        recoverable: true,
+        details: { reason: 'community_code_expired', apiCode: 1007 },
+      },
+      {
+        code: 'INVALID_ARGS',
+        message: 'raw',
+        recoverable: true,
+        details: { reason: 'community_code_invalid', apiCode: 1008 },
+      },
+      {
+        code: 'INVALID_ARGS',
+        message: 'raw',
+        recoverable: true,
+        details: { reason: 'community_account_not_found', apiCode: 6001 },
+      },
+      {
+        code: 'INVALID_ARGS',
+        message: 'raw',
+        recoverable: true,
+        details: { reason: 'community_phone_not_bound', apiCode: 6002 },
+      },
+      {
+        code: 'INVALID_ARGS',
+        message: 'raw',
+        recoverable: true,
+        details: { reason: 'community_phone_password_unsupported' },
+      },
+      {
+        code: 'TRANSPORT_IO',
+        message: 'raw',
+        recoverable: true,
+        details: { reason: 'community_open_web_failed' },
+      },
     ];
 
     for (const err of structuredCases) {
@@ -383,6 +615,57 @@ describe('强类型 i18n 双语字典防漏翻、零中文残留与安全红线�
       expect(enText).not.toMatch(CJK_REGEX);
       expect(zhText).not.toBe(enText);
     }
+
+    // 显式断言 7 类水月雨社区细化错误原因码不会混淆为网络超时，且正确包含上下文数值
+    const rateLimitedRetryZh = formatCommandError(
+      {
+        code: 'TRANSPORT_IO',
+        message: '429',
+        recoverable: true,
+        details: { reason: 'community_rate_limited', retryAfterSecs: 45 },
+      },
+      zhCN,
+      'zh-CN',
+    );
+    expect(rateLimitedRetryZh).toContain('45');
+    expect(rateLimitedRetryZh).not.toContain('超时');
+
+    const serverErrEn = formatCommandError(
+      {
+        code: 'TRANSPORT_IO',
+        message: '502',
+        recoverable: true,
+        details: { reason: 'community_server_error', status: 502 },
+      },
+      enUS,
+      'en-US',
+    );
+    expect(serverErrEn).toContain('502');
+    expect(serverErrEn.toLowerCase()).not.toContain('timed out');
+
+    const notFoundZh = formatCommandError(
+      {
+        code: 'PROTOCOL_ERROR',
+        message: '404',
+        recoverable: true,
+        details: { reason: 'community_not_found', status: 404 },
+      },
+      zhCN,
+      'zh-CN',
+    );
+    expect(notFoundZh).not.toContain('超时');
+
+    const apiErrEn = formatCommandError(
+      {
+        code: 'PROTOCOL_ERROR',
+        message: 'api err',
+        recoverable: true,
+        details: { reason: 'community_api_error', apiCode: 4001 },
+      },
+      enUS,
+      'en-US',
+    );
+    expect(apiErrEn).toContain('4,001');
   });
 
   it('I18nStore 正确同步 <html lang>、双窗口 document.title、localStorage 与数字格式化', () => {
@@ -401,5 +684,254 @@ describe('强类型 i18n 双语字典防漏翻、零中文残留与安全红线�
 
     store.applyDocumentLocale('popover');
     expect(document.title).toBe(enUS.common.popoverWindowTitle);
+  });
+
+  it('离线待机助教文案在双语下均不含误导性原厂 1.2.5 Flash 护盘提示', () => {
+    expect(zhCN.easterEggs.moods.calm.badge).not.toContain('GUARD');
+    expect(zhCN.easterEggs.assistantSlot.offlineStandbyLine).toContain('MM3A');
+    expect(zhCN.easterEggs.assistantSlot.offlineStandbyLine).not.toContain('Flash');
+    expect(zhCN.easterEggs.assistantSlot.offlineStandbyLine).not.toContain('护盘');
+
+    expect(enUS.easterEggs.moods.calm.badge).not.toContain('GUARD');
+    expect(enUS.easterEggs.assistantSlot.offlineStandbyLine).toContain('MM3A');
+    expect(enUS.easterEggs.assistantSlot.offlineStandbyLine).not.toContain('Flash');
+    expect(enUS.easterEggs.assistantSlot.offlineStandbyLine).not.toMatch(CJK_REGEX);
+  });
+});
+
+/**
+ * 面向普通终端用户的非调试命名空间列表（排除显式开发者硬件调试页 `debug`）。
+ */
+const CONSUMER_NAMESPACES = [
+  'common',
+  'console',
+  'eq',
+  'lightSleep',
+  'firmware',
+  'automation',
+  'ai',
+  'settings',
+  'errors',
+  'easterEggs',
+] as const;
+
+/**
+ * 依据 `.rulesync/rules/ui-copy-standards.md` 建立的禁用文案模式表，
+ * 防止防御性自证口号、恐吓黑话、感叹号情绪文案与底层工程/逆向代号回流到普通界面。
+ */
+const FORBIDDEN_CONSUMER_COPY_PATTERNS: ReadonlyArray<{
+  label: string;
+  pattern: RegExp;
+}> = [
+  // 1. 防御性「自证清白 / 立军令状」式文案
+  { label: '防御性自证（绝不乱写）', pattern: /绝不乱写/ },
+  { label: '防御性自证（绝不会）', pattern: /绝不会/ },
+  { label: '防御性自证（绝不落盘）', pattern: /绝不落盘/ },
+  { label: '防御性自证（稳稳拦截）', pattern: /稳稳拦截/ },
+  { label: '防御性自证（零 Flash 写入）', pattern: /零\s*Flash\s*写入/i },
+  { label: '防御性自证（zero reckless）', pattern: /zero\s+reckless/i },
+  { label: '防御性自证（never recklessly）', pattern: /never\s+recklessly/i },
+  { label: '防御性自证（保护单元第一名）', pattern: /保护单元第一名/ },
+
+  // 2. 恐吓性 / 网络黑话 / 情绪化感叹号
+  { label: '网络黑话（护盘）', pattern: /护盘/ },
+  { label: '恐吓黑话（蓝灯死机）', pattern: /蓝灯死机/ },
+  { label: '恐吓黑话（必变砖）', pattern: /必变砖/ },
+  { label: '工程硬词（硬锁止）', pattern: /硬锁止/ },
+  { label: '恐吓黑话（blue-LED lockup）', pattern: /blue-LED\s+lockup/i },
+  { label: '恐吓黑话（brick）', pattern: /\bbrick(?:ed|ing|s)?\b/i },
+  { label: '情绪化感叹号', pattern: /[!！]/ },
+
+  // 3. 内部工程与逆向代号泄漏
+  { label: '内部存储代号（SPI NOR）', pattern: /SPI\s*NOR/i },
+  { label: '内部文档编号（ADR-xxx）', pattern: /ADR-\d+/i },
+  { label: '内部勘误编号（勘误 E-xx）', pattern: /勘误\s*E-\d+/ },
+  { label: '内部勘误编号（Erratum E-xx）', pattern: /Erratum\s*E-\d+/i },
+  { label: '内部架构术语（Fail-Closed）', pattern: /fail-closed/i },
+  { label: '底层协议号（HID 0x..）', pattern: /HID\s*0x[0-9A-Fa-f]+/i },
+  { label: '底层协议号（GAIA F..）', pattern: /GAIA\s*F\d+/i },
+  { label: '底层通道号（BLE FF15）', pattern: /BLE\s*FF15/i },
+  { label: '固件魔数（0xC6A3A868）', pattern: /0xC6A3A868/i },
+  { label: '会话令牌（0xFFFFFFFF）', pattern: /0xFFFFFFFF/i },
+  { label: '协议确认帧（90 8B FF）', pattern: /90\s*8B\s*FF/i },
+  { label: '灯珠芯片型号（WS2812B）', pattern: /WS2812B/i },
+  { label: '蓝牙芯片型号（BT8961B）', pattern: /BT8961B/i },
+  { label: '功放芯片型号（ACM8625S）', pattern: /ACM8625S/i },
+  { label: '高通容器头（APPUHDR5）', pattern: /APPUHDR5/i },
+  { label: '固件分区段名（XCOD）', pattern: /\bXCOD\b/i },
+  { label: '底层音频单元（UAC1 FU2）', pattern: /UAC\s*1(?:\.0)?\s*FU2/i },
+  { label: '原始 USB ID（35D8:012E）', pattern: /35D8:012E/i },
+  { label: '内部 Crate 名（mm3a-core）', pattern: /mm3a-core/i },
+  { label: '内部进程名（mm3a-daemon）', pattern: /mm3a-daemon/i },
+];
+
+describe('终端用户 UI 文案专业度与防内部工程泄漏门禁', () => {
+  it('zhCN 与 enUS 全部非 debug 命名空间零命中禁用模式', () => {
+    const locales = [
+      { name: 'zhCN', dict: zhCN },
+      { name: 'enUS', dict: enUS },
+    ] as const;
+
+    const violations: string[] = [];
+
+    for (const { name, dict } of locales) {
+      for (const ns of CONSUMER_NAMESPACES) {
+        const leaves = collectLeaves(dict[ns], `${name}.${ns}`);
+        for (const [key, entry] of leaves.entries()) {
+          let text: string;
+          if (entry.kind === 'string') {
+            text = entry.value;
+          } else if (entry.kind === 'function') {
+            const sampleArgs = Array.from({ length: entry.arity }, (_, idx) => `sample${idx + 1}`);
+            text = entry.fn(...sampleArgs);
+          } else {
+            continue;
+          }
+
+          for (const rule of FORBIDDEN_CONSUMER_COPY_PATTERNS) {
+            if (rule.pattern.test(text)) {
+              violations.push(`${key} 命中 [${rule.label}]: ${text}`);
+            }
+          }
+        }
+      }
+    }
+
+    expect(violations).toEqual([]);
+  });
+
+  it('eq 命名空间移除硬编码 8 段局限并完整覆盖新版工作台与社区画廊键及渲染门禁', () => {
+    const dynamicEqStrings = [
+      zhCN.eq.title,
+      zhCN.eq.applyAtomicButton,
+      zhCN.eq.curve.svgAriaLabel,
+      zhCN.eq.autoeq.title,
+      zhCN.eq.autoeq.subtitle,
+      zhCN.eq.autoeq.solveButton,
+      zhCN.eq.apo.subtitle,
+      zhCN.eq.apo.exportButton,
+      zhCN.eq.apo.textareaPlaceholder,
+      zhCN.eq.community.subtitle,
+      zhCN.eq.community.publishToggleButton,
+      enUS.eq.title,
+      enUS.eq.applyAtomicButton,
+      enUS.eq.curve.svgAriaLabel,
+      enUS.eq.autoeq.title,
+      enUS.eq.autoeq.subtitle,
+      enUS.eq.autoeq.solveButton,
+      enUS.eq.apo.subtitle,
+      enUS.eq.apo.exportButton,
+      enUS.eq.apo.textareaPlaceholder,
+      enUS.eq.community.subtitle,
+      enUS.eq.community.publishToggleButton,
+    ];
+    for (const text of dynamicEqStrings) {
+      expect(text).not.toMatch(/8\s*段|8-band/i);
+    }
+
+    expect(Object.keys(zhCN.eq.workbench.zones).sort()).toEqual([
+      'air',
+      'bass',
+      'lowMid',
+      'mid',
+      'subBass',
+      'treble',
+      'upperMid',
+    ]);
+    expect(Object.keys(zhCN.eq.community.sortOptions).sort()).toEqual([
+      'comments',
+      'downloads',
+      'favorites',
+      'likes',
+      'recommended',
+    ]);
+
+    const renderedPairs = [
+      { zh: zhCN.eq.workbench.title(12), en: enUS.eq.workbench.title(12), expectToken: '12' },
+      {
+        zh: zhCN.eq.workbench.autoHeadroom('-3.5'),
+        en: enUS.eq.workbench.autoHeadroom('-3.5'),
+        expectToken: '-3.5',
+      },
+      {
+        zh: zhCN.eq.workbench.bandCounter(8, 10, 8),
+        en: enUS.eq.workbench.bandCounter(8, 10, 8),
+        expectToken: '10',
+      },
+      {
+        zh: zhCN.eq.workbench.overflowHint(12, 8),
+        en: enUS.eq.workbench.overflowHint(12, 8),
+        expectToken: '12',
+      },
+      {
+        zh: zhCN.eq.workbench.previewingSource('VDSF'),
+        en: enUS.eq.workbench.previewingSource('VDSF'),
+        expectToken: 'VDSF',
+      },
+      {
+        zh: zhCN.eq.channel.enabledAria(10),
+        en: enUS.eq.channel.enabledAria(10),
+        expectToken: '10',
+      },
+      {
+        zh: zhCN.eq.rail.stashDefaultName(3),
+        en: enUS.eq.rail.stashDefaultName(3),
+        expectToken: '3',
+      },
+      {
+        zh: zhCN.eq.community.accountStatPublished(14),
+        en: enUS.eq.community.accountStatPublished(14),
+        expectToken: '14',
+      },
+      {
+        zh: zhCN.eq.community.accountStatFavorites(6),
+        en: enUS.eq.community.accountStatFavorites(6),
+        expectToken: '6',
+      },
+      {
+        zh: zhCN.eq.community.bandCountTag(10),
+        en: enUS.eq.community.bandCountTag(10),
+        expectToken: '10',
+      },
+      {
+        zh: zhCN.eq.community.preGainTag('-4.0'),
+        en: enUS.eq.community.preGainTag('-4.0'),
+        expectToken: '-4.0',
+      },
+      {
+        zh: zhCN.eq.community.downloadsLabel(128),
+        en: enUS.eq.community.downloadsLabel(128),
+        expectToken: '128',
+      },
+      {
+        zh: zhCN.eq.community.commentsLabel(9),
+        en: enUS.eq.community.commentsLabel(9),
+        expectToken: '9',
+      },
+    ];
+
+    for (const pair of renderedPairs) {
+      expect(pair.zh).toContain(pair.expectToken);
+      expect(pair.en).toContain(pair.expectToken);
+      expect(pair.en).not.toMatch(CJK_REGEX);
+      for (const rule of FORBIDDEN_CONSUMER_COPY_PATTERNS) {
+        expect(pair.zh, `zh 命中 [${rule.label}]: ${pair.zh}`).not.toMatch(rule.pattern);
+        expect(pair.en, `en 命中 [${rule.label}]: ${pair.en}`).not.toMatch(rule.pattern);
+      }
+    }
+
+    const eqNewSections = [
+      zhCN.eq.workbench,
+      zhCN.eq.targetLibrary,
+      zhCN.eq.channel,
+      zhCN.eq.rail,
+      enUS.eq.workbench,
+      enUS.eq.targetLibrary,
+      enUS.eq.channel,
+      enUS.eq.rail,
+    ];
+    for (const section of eqNewSections) {
+      expect(Object.keys(section).length).toBeGreaterThan(0);
+    }
   });
 });

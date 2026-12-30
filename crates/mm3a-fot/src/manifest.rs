@@ -1,6 +1,6 @@
 //! 编译期嵌入并消费 `firmware/baselines/manifest.json` 唯一真相源。
 //!
-//! 杜绝在 Rust 代码中硬编码官方版本 SHA-256、ROM Product ID、15 个代码洞或禁用命令副本。
+//! 杜绝在 Rust 代码中硬编码官方版本 SHA-256、ROM Product ID、代码洞布局或禁用命令副本。
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -83,6 +83,18 @@ pub struct NvramLayoutSpec {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct NvramExtLayoutSpec {
+    pub struct_name: String,
+    pub nvram_page: u8,
+    pub offset_start_hex: String,
+    pub offset_end_hex: String,
+    pub size_bytes: usize,
+    pub magic_hex: String,
+    pub schema_ver: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BaselineManifest {
     pub schema_version: u32,
     pub current_patch_baseline: String,
@@ -91,6 +103,7 @@ pub struct BaselineManifest {
     pub rejected_firmware_entries: Vec<RejectedFirmwareEntry>,
     pub code_caves: Vec<CodeCaveSpec>,
     pub nvram_layout: NvramLayoutSpec,
+    pub nvram_layout_ext: NvramExtLayoutSpec,
     pub forbidden_commands: Vec<ForbiddenCommandSpec>,
 }
 
@@ -175,6 +188,17 @@ fn load_and_verify_manifest() -> Result<BaselineManifest, FotError> {
             reason: format!(
                 "codeCaves 数量异常：期望 {EXPECTED_CODE_CAVE_COUNT} 个洞位，实际为 {}",
                 manifest.code_caves.len()
+            ),
+        });
+    }
+
+    if manifest.nvram_layout_ext.size_bytes != 16
+        || parse_hex_u32(&manifest.nvram_layout_ext.magic_hex)? != 0x4532
+    {
+        return Err(FotError::ManifestError {
+            reason: format!(
+                "nvramLayoutExt 校验失败：size={} magic={}",
+                manifest.nvram_layout_ext.size_bytes, manifest.nvram_layout_ext.magic_hex
             ),
         });
     }

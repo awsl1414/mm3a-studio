@@ -15,8 +15,8 @@ use btleplug::api::{
 use btleplug::platform::{Adapter, Manager, Peripheral};
 use futures_core::Stream;
 use mm3a_protocol::constants::{
-    BLE_GAIA_MAX_RX_LEN, GAIA_RX_CHAR_UUID, GAIA_SERVICE_UUID, GAIA_TX_CHAR_UUID, OTA_RX_CHAR_UUID,
-    OTA_SERVICE_UUID, OTA_TX_CHAR_UUID,
+    BLE_ATT_ERR_INSUFFICIENT_AUTH, BLE_GAIA_MAX_RX_LEN, GAIA_RX_CHAR_UUID, GAIA_SERVICE_UUID,
+    GAIA_TX_CHAR_UUID, OTA_RX_CHAR_UUID, OTA_SERVICE_UUID, OTA_TX_CHAR_UUID,
 };
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 use tokio::task::JoinHandle;
@@ -205,29 +205,31 @@ impl NativeBleTransport {
         let ota_rx = find_char(OTA_RX_CHAR_UUID);
         let ota_tx = find_char(OTA_TX_CHAR_UUID);
 
-        let mut notif_stream =
-            peripheral
-                .notifications()
-                .await
-                .map_err(|err| TransportError::Io {
+        let mut notif_stream = match peripheral.notifications().await {
+            Ok(stream) => stream,
+            Err(err) => {
+                let _ = peripheral.disconnect().await;
+                return Err(TransportError::Io {
                     message: format!("获取 BLE 通知流失败：{err}"),
-                })?;
+                });
+            }
+        };
 
-        if let Some(ref ch) = gaia_tx {
-            peripheral
-                .subscribe(ch)
-                .await
-                .map_err(|err| TransportError::Io {
-                    message: format!("订阅 BLE GAIA TX (1102) 通知失败：{err}"),
-                })?;
+        if let Some(ref ch) = gaia_tx
+            && let Err(err) = peripheral.subscribe(ch).await
+        {
+            let _ = peripheral.disconnect().await;
+            return Err(TransportError::Io {
+                message: format!("订阅 BLE GAIA TX (1102) 通知失败：{err}"),
+            });
         }
-        if let Some(ref ch) = ota_tx {
-            peripheral
-                .subscribe(ch)
-                .await
-                .map_err(|err| TransportError::Io {
-                    message: format!("订阅 BLE OTA TX (FF14) 通知失败：{err}"),
-                })?;
+        if let Some(ref ch) = ota_tx
+            && let Err(err) = peripheral.subscribe(ch).await
+        {
+            let _ = peripheral.disconnect().await;
+            return Err(TransportError::Io {
+                message: format!("订阅 BLE OTA TX (FF14) 通知失败：{err}"),
+            });
         }
 
         let (gaia_tx_sender, gaia_rx_receiver) = mpsc::channel(BLE_NOTIFICATION_QUEUE_CAPACITY);
@@ -343,20 +345,11 @@ impl GaiaTransport for NativeBleTransport {
                     message: "当前 BLE 外设未暴露 GAIA RX (1101) 特征".to_owned(),
                 });
             };
-            let write_type = if ch
-                .properties
-                .contains(CharPropFlags::WRITE_WITHOUT_RESPONSE)
-            {
-                WriteType::WithoutResponse
-            } else {
-                WriteType::WithResponse
-            };
+            let write_type = select_gaia_write_type(ch.properties);
             self.peripheral
                 .write(ch, pdu, write_type)
                 .await
-                .map_err(|err| TransportError::Io {
-                    message: format!("写入 BLE GAIA RX (1101) 失败：{err}"),
-                })
+                .map_err(|err| map_gaia_write_error(&err))
         })
     }
 
@@ -445,5 +438,88 @@ impl BleTransport for NativeBleTransport {
                     message: format!("断开 BLE 连接失败：{err}"),
                 })
         })
+    }
+}
+
+/// 当特征支持 `WRITE` 时优先选用 `WriteType::WithResponse`，确保固件 Guard v2 的 ATT `0x08` 拒绝能被宿主感知。
+fn select_gaia_write_type(properties: CharPropFlags) -> WriteType {
+    if properties.contains(CharPropFlags::WRITE) {
+        WriteType::WithResponse
+    } else {
+        WriteType::WithoutResponse
+    }
+}
+
+/// 识别跨平台 BLE GATT 协议栈（BlueZ / `CoreBluetooth` / WinRT）返回的 ATT `0x08`（Insufficient Authorization）。
+fn is_att_insufficient_authorization_error(raw_message: &str) -> bool {
+    let lower = raw_message.to_ascii_lowercase();
+    lower.contains("insufficient authorization")
+        || lower.contains("not authorized")
+        || lower.contains("notauthorized")
+        || lower.contains("att error 0x08")
+        || lower.contains("att 0x08")
+        || lower.contains("att_err=0x08")
+        || lower.contains("status: 0x08")
+        || lower.contains("code: 0x08")
+        || lower.contains("code 8")
+}
+
+fn map_gaia_write_error(err: &btleplug::Error) -> TransportError {
+    let raw = err.to_string();
+    if is_att_insufficient_authorization_error(&raw) {
+        return TransportError::BleAttRejected {
+            att_error_code: BLE_ATT_ERR_INSUFFICIENT_AUTH,
+            operation: "GAIA_RX_1101",
+            hint: "设备当前处于非蓝牙输入源背景态，固件 Guard v2 拒绝经 BLE 执行蓝牙控制操作（ATT 0x08）；请先切换至蓝牙输入源或通过 USB-C 执行",
+        };
+    }
+    TransportError::Io {
+        message: format!("写入 BLE GAIA RX (1101) 失败：{raw}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gaia_write_prefers_with_response_when_write_property_is_present() {
+        assert_eq!(
+            select_gaia_write_type(CharPropFlags::WRITE | CharPropFlags::WRITE_WITHOUT_RESPONSE),
+            WriteType::WithResponse
+        );
+        assert_eq!(
+            select_gaia_write_type(CharPropFlags::WRITE),
+            WriteType::WithResponse
+        );
+        assert_eq!(
+            select_gaia_write_type(CharPropFlags::WRITE_WITHOUT_RESPONSE),
+            WriteType::WithoutResponse
+        );
+    }
+
+    #[test]
+    fn maps_att_0x08_errors_to_ble_att_rejected() {
+        for sample in [
+            "org.bluez.Error.NotAuthorized: Insufficient Authorization",
+            "GATT write failed: ATT error 0x08",
+            "CBATTErrorDomain: Writing is not authorized (code 8)",
+            "WinRT GattCommunicationStatus: status: 0x08",
+        ] {
+            assert!(
+                is_att_insufficient_authorization_error(sample),
+                "应识别 ATT 0x08 文案：{sample}"
+            );
+            let mapped = map_gaia_write_error(&btleplug::Error::Other(sample.into()));
+            assert!(matches!(
+                mapped,
+                TransportError::BleAttRejected {
+                    att_error_code: BLE_ATT_ERR_INSUFFICIENT_AUTH,
+                    ..
+                }
+            ));
+        }
+        let other = map_gaia_write_error(&btleplug::Error::Other("device disconnected".into()));
+        assert!(matches!(other, TransportError::Io { .. }));
     }
 }

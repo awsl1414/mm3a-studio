@@ -1,6 +1,18 @@
 import { isStudioLocale, type StudioLocale } from './i18n/types';
+import type {
+  SwitchControlId,
+  SwitchPersistenceMode,
+  SwitchPersistencePolicy,
+  SwitchPolicyEntry,
+} from './switch-policy';
 
-export type { StudioLocale };
+export type {
+  StudioLocale,
+  SwitchControlId,
+  SwitchPersistenceMode,
+  SwitchPersistencePolicy,
+  SwitchPolicyEntry,
+};
 
 export type InputSource = 'Bluetooth' | 'Usb' | 'Aux' | 'Optical' | 'Coax';
 
@@ -74,8 +86,12 @@ export interface PeqBand {
   filter_type: FilterType;
 }
 
+/** 与 `crates/mm3a-protocol/src/types.rs::LedMode` 对齐。 */
+export type LedMode = 'stock' | 'custom_rgb' | 'vu_rhythm';
+
 /** 与 `crates/mm3a-protocol/src/types.rs::LedConfig` 字段 1:1 对齐。 */
 export interface LedConfig {
+  mode: LedMode;
   custom_rgb_enabled: boolean;
   brightness: number;
   r: number;
@@ -115,11 +131,69 @@ export interface StereoVuTelemetry {
 
 export type AutoEqTargetCurve = 'hifi' | 'monitor' | 'movie' | 'vocal';
 
+export interface FrPointDto {
+  freqHz: number;
+  splDb: number;
+}
+
+export interface CommunityTagDto {
+  uuid: string;
+  title: string;
+  tagType?: string | null;
+}
+
+export interface ReferenceCurveCatalogItemDto {
+  uuid: string;
+  name: string;
+  file: string;
+  tags: string[];
+  sourceType: string;
+}
+
+export interface OfficialFrCatalogDto {
+  mm3aOriginalPoints: FrPointDto[];
+  referenceCurves: ReferenceCurveCatalogItemDto[];
+}
+
+export interface CommunityListParams {
+  query?: string | null;
+  tagId?: string | null;
+  page?: number | null;
+  pageSize?: number | null;
+}
+
+export type CommunityScope = 'all' | 'featured' | 'favorites' | 'mine';
+
+export type CommunitySortMode = 'recommended' | 'likes' | 'favorites' | 'downloads' | 'comments';
+
+export type WorkspacePeqBand = PeqBand & {
+  id: string;
+  enabled: boolean;
+};
+
+export interface StashedEqPreset {
+  id: string;
+  name: string;
+  createdAt: string;
+  preGainDb: number;
+  bands: WorkspacePeqBand[];
+}
+
+export interface TargetCurveItem {
+  id: string;
+  name: string;
+  group: 'standard' | 'official' | 'mine';
+  points: FrPointDto[];
+  file?: string;
+  tags?: string[];
+}
+
 export interface AutoEqSolveRequest {
   measurementText: string;
   targetCurve: AutoEqTargetCurve;
   maxBoostDb: number;
   sampleRateHz?: number;
+  customTargetPoints?: FrPointDto[] | null;
 }
 
 export interface AutoEqSolveResult {
@@ -149,6 +223,14 @@ export interface CommunitySessionDto {
   accountHint: string | null;
   nickname: string | null;
   expiresAtEpochSec: number | null;
+  username?: string | null;
+  userUuid?: string | null;
+  email?: string | null;
+  bio?: string | null;
+  avatarUrl?: string | null;
+  avatarDataUrl?: string | null;
+  publishedCount?: number | null;
+  favoritesCount?: number | null;
 }
 
 export interface CommunityLoginRequest {
@@ -159,19 +241,48 @@ export interface CommunityLoginRequest {
   secret: string;
 }
 
+export interface CommunityRegisterRequest {
+  region: CommunityRegion;
+  username: string;
+  email: string;
+  /** 登录密码（6–12 字符）；严禁写入日志或持久化 Store。 */
+  password: string;
+  /** 邮箱验证码；严禁写入日志或持久化 Store。 */
+  code: string;
+}
+
+export interface CommunityRegisterResultDto {
+  region: CommunityRegion;
+  username: string;
+  emailHint: string;
+}
+
 export interface CommunityPresetRemoteDto {
   id: string;
   title: string;
   summary: string;
   tag: string;
+  tags: string[];
   author: string;
   region: CommunityRegion;
   downloads: number;
   likes: number;
   liked: boolean;
+  favoritesCount: number;
+  favorited: boolean;
+  commentsCount: number;
+  isFeatured: boolean;
   verified: boolean;
   bands: PeqBand[];
   preGainDb: number;
+  authorAvatarUrl?: string | null;
+  authorAvatarDataUrl?: string | null;
+  createdAt?: string | null;
+}
+
+export interface CommunityFavoriteResultDto {
+  favorited: boolean;
+  favoritesCount: number;
 }
 
 export interface PublishPresetRequest {
@@ -232,6 +343,14 @@ export interface StartBleOtaRequest {
   safetyChecklist: readonly [boolean, boolean, boolean, boolean, boolean];
 }
 
+export interface DebugRingEventDto {
+  slot: number;
+  rawByte: number;
+  rawHex: string;
+  category: string;
+  name: string;
+}
+
 export interface DebugRamSnapshotDto {
   capturedAt: string;
   firmwareTrack: FirmwareTrack;
@@ -245,6 +364,10 @@ export interface DebugRamSnapshotDto {
   btLinkCount: number | null;
   sampleRateHz: number | null;
   registers: I2cRegisterSnapshot[];
+  ringLogHead?: number | null;
+  ringLogHex?: string | null;
+  ringLogEvents?: DebugRingEventDto[] | null;
+  regionsRawHex?: Record<string, string> | null;
 }
 
 export interface AudioStreamInfoDto {
@@ -278,14 +401,153 @@ export interface DiagnosticSummaryDto {
 
 export type StudioThemeId = 'starlight-monitor' | 'sakura-sky' | 'vdsf-overdrive';
 
+export type ThemeBaseScheme = 'dark' | 'light';
+
+export interface CustomThemeTokens {
+  bg: string;
+  surface: string;
+  panel: string;
+  elevated: string;
+  border: string;
+  ink: string;
+  muted: string;
+  accentCyan: string;
+  accentRose: string;
+  accentAmber: string;
+}
+
+export interface CustomThemeDefinition {
+  id: string;
+  name: string;
+  baseScheme: ThemeBaseScheme;
+  tokens: CustomThemeTokens;
+}
+
+export type LinuxUsbPermissionState =
+  'not_applicable' | 'authorized' | 'permission_denied' | 'rule_missing';
+
+export interface LinuxUsbPermissionStatusDto {
+  supported: boolean;
+  state: LinuxUsbPermissionState;
+  ruleInstalled: boolean;
+  rulePath: string | null;
+  deviceDetected: boolean;
+  hidrawNodes: string[];
+  pkexecAvailable: boolean;
+  manualCommand: string;
+}
+
+export interface LinuxUsbAuthResultDto {
+  authorized: boolean;
+  cancelled: boolean;
+  status: LinuxUsbPermissionStatusDto;
+  message: string | null;
+}
+
+export type GlassSurfaceMode = 'off' | 'frosted' | 'liquid';
+
+export type GlassIntensity = 'subtle' | 'balanced' | 'vivid';
+
+export interface LiquidGlassCapabilitiesDto {
+  nativeSupported: boolean;
+  active: boolean;
+  backend: string;
+  platform: string;
+}
+
+export interface LiquidGlassApplyRequest {
+  enabled: boolean;
+  mode: GlassSurfaceMode;
+  intensity?: GlassIntensity;
+  colorScheme?: ThemeBaseScheme;
+  tintHex?: string | null;
+  cornerRadius?: number | null;
+}
+
+export type NotificationCategory =
+  'deviceEvents' | 'otaEvents' | 'automationAndPower' | 'careGreetings' | 'trayHints' | 'test';
+
+export type NotificationPermission = 'granted' | 'denied' | 'prompt' | 'unsupported';
+
+export type NotificationSkipReason =
+  | 'disabledByUser'
+  | 'categoryDisabled'
+  | 'permissionDenied'
+  | 'cooldownSuppressed'
+  | 'alreadyShownToday'
+  | 'unsupported'
+  | 'pluginError';
+
+export interface NotificationCategoryPreferencesDto {
+  deviceEvents: boolean;
+  otaEvents: boolean;
+  automationAndPower: boolean;
+  careGreetings: boolean;
+  trayHints: boolean;
+}
+
+export interface NotificationPreferencesDto {
+  enabled: boolean;
+  categories: NotificationCategoryPreferencesDto;
+  trayMinimizeHintShown: boolean;
+  lastGreetingNoticeKey: string | null;
+}
+
+export interface SendSystemNotificationRequest {
+  category: NotificationCategory;
+  title: string;
+  body: string;
+  dedupeKey?: string | null;
+  cooldownMs?: number | null;
+}
+
+export interface NotificationDispatchResultDto {
+  sent: boolean;
+  permission: NotificationPermission;
+  skipReason: NotificationSkipReason | null;
+  errorMessage: string | null;
+}
+
+export interface OtaExitBlockedEventDto {
+  reason: string;
+  phase: string;
+  blocksSent: number;
+  totalBlocks: number;
+  holdRemainingMs: number;
+  minPostCommitHoldMs: number;
+}
+
+export type ToastTone = 'info' | 'success' | 'warning' | 'error' | 'quote';
+
+export type ToastContent =
+  | { kind: 'notice'; notice: ActionNotice }
+  | { kind: 'error'; error: CommandError }
+  | { kind: 'secret_quote'; index: number }
+  | { kind: 'ota_exit_blocked'; holdRemainingMs: number }
+  | { kind: 'raw'; text: string };
+
+export interface ToastItem {
+  id: string;
+  tone: ToastTone;
+  content: ToastContent;
+  durationMs: number;
+  dedupeKey?: string;
+  createdAt: number;
+}
+
 export interface VisualPreferencesDto {
   theme: StudioThemeId;
   locale: StudioLocale;
+  activeThemeId: string | null;
+  customThemes: CustomThemeDefinition[];
   overdriveUnlocked: boolean;
   pureMonitorMode: boolean;
   minimizeToTray: boolean;
   launchAtLogin: boolean;
   autoReconnectOnWake: boolean;
+  popoverPinned: boolean;
+  popoverAutoHideOnBlur: boolean;
+  notifications: NotificationPreferencesDto;
 }
 
 /** 与 `apps/studio/src-tauri/src/state.rs::StudioSnapshotDto` 严格 1:1 对齐。 */
@@ -293,6 +555,7 @@ export interface StudioSnapshotDto {
   revision: number;
   connected: boolean;
   transportMode: string;
+  canControlOffTimer: boolean;
   deviceName: string;
   firmwareVersion: string;
   firmwareTrack: FirmwareTrack;
@@ -324,7 +587,7 @@ export interface StudioSnapshotDto {
 }
 
 export type NavSection =
-  'console' | 'eq_community' | 'light_sleep' | 'firmware' | 'debug' | 'automation';
+  'console' | 'eq_community' | 'light_sleep' | 'firmware' | 'automation' | 'settings' | 'debug';
 
 export type AssistantMood =
   | 'calm'
@@ -334,6 +597,109 @@ export type AssistantMood =
   | 'ota_escort'
   | 'night_owl'
   | 'secret_overdrive';
+
+export type MascotPersonaId = 'mia' | 'haru' | 'luna';
+
+export type MascotSize = 'compact' | 'balanced' | 'showcase';
+
+export type MascotExpression = AssistantMood | 'listening' | 'muted' | 'happy_tap';
+
+export interface MascotFloatingPosition {
+  x: number;
+  y: number;
+}
+
+export interface MascotConfig {
+  name: string;
+  persona: MascotPersonaId;
+  size: MascotSize;
+  audioReactive: boolean;
+  interactiveBubble: boolean;
+  floatingCompanion: boolean;
+  floatingOpacity: number;
+  customGreeting: string;
+  floatingPosition: MascotFloatingPosition | null;
+  desktopRoaming?: boolean;
+  desktopDockPopover?: boolean;
+}
+
+export type MascotDockEdge = 'top_peek' | 'left_peek' | 'right_peek' | 'bottom_peek';
+
+export interface MascotLogicalRectDto {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface MascotSpawnAnchorDto {
+  slotX: number;
+  slotY: number;
+  slotWidth: number;
+  slotHeight: number;
+  reducedMotion?: boolean;
+}
+
+export interface MascotHitRectDto {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface WindowAnchorRectDto {
+  visible: boolean;
+  logicalX: number;
+  logicalY: number;
+  logicalWidth: number;
+  logicalHeight: number;
+  scaleFactor: number;
+}
+
+export interface PopoverDockPoseDto {
+  edge: MascotDockEdge;
+  logicalX: number;
+  logicalY: number;
+  facing: 'left' | 'right';
+}
+
+export type MascotAnchorReason =
+  | 'popover_shown'
+  | 'popover_moved'
+  | 'popover_hidden'
+  | 'main_shown'
+  | 'main_hidden'
+  | 'main_moved'
+  | 'drag_settled'
+  | 'sync';
+
+export interface MascotAnchorEventDto {
+  seq: number;
+  reason: MascotAnchorReason;
+  popover: WindowAnchorRectDto;
+  main: WindowAnchorRectDto;
+  workArea: MascotLogicalRectDto;
+  recommendedDock: PopoverDockPoseDto | null;
+}
+
+export interface MascotCommandEventDto {
+  action: 'hop_out' | 'return_home' | 'sync_pose';
+  targetLogicalX?: number | null;
+  targetLogicalY?: number | null;
+  reducedMotion?: boolean;
+}
+
+export interface MascotDesktopStateDto {
+  supported: boolean;
+  active: boolean;
+  ready: boolean;
+  dockedToPopover: boolean;
+  dockEdge: MascotDockEdge | null;
+  dockPopoverEnabled: boolean;
+  isWayland: boolean;
+  logicalX: number | null;
+  logicalY: number | null;
+}
 
 export type TemporalGreetingId =
   'april-fools' | '520-day' | '1024-day' | 'christmas' | 'late-night';
@@ -350,23 +716,114 @@ export type CommunityPresetId =
   'hub-vdsf-nearfield' | 'hub-late-night-loudness' | 'hub-anime-vocal';
 
 export type HotkeyActionKey =
-  'toggleMute' | 'switchUsb' | 'switchBluetooth' | 'toggleLedBlackout' | 'openTray';
+  | 'volumeStepDown2'
+  | 'volumeStepDown1'
+  | 'volumeStepUp1'
+  | 'volumeStepUp2'
+  | 'toggleMute'
+  | 'switchUsb'
+  | 'switchBluetooth'
+  | 'toggleLedBlackout'
+  | 'openTray';
+
+export type ShortcutBackendMode =
+  'native_active' | 'wayland_portal_fallback' | 'unsupported_mobile';
+
+export type ForegroundMonitorMode = 'active_polling' | 'wayland_limited' | 'unsupported_mobile';
+
+export interface HotkeyCliMappingDto {
+  actionKey: HotkeyActionKey;
+  shortcut: string;
+  cliCommand: string;
+}
+
+export interface AutomationRuntimeStatusDto {
+  shortcutBackend: ShortcutBackendMode;
+  foregroundMonitorMode: ForegroundMonitorMode;
+  isWayland: boolean;
+  waylandCompositor: string | null;
+  schedulerRunning: boolean;
+  registeredHotkeyCount: number;
+  activeSceneRuleId: string | null;
+  lastForegroundProcess: string | null;
+  lastTriggeredRuleId: string | null;
+  lastTriggeredAppName: string | null;
+  lastTriggeredAt: string | null;
+  lastHotkeyAction: HotkeyActionKey | null;
+  degradationReason: string | null;
+  recommendedCliCommands: HotkeyCliMappingDto[];
+}
+
+export interface AutomationStateDto {
+  hotkeys: HotkeyBinding[];
+  sceneRules: AppSceneRule[];
+  status: AutomationRuntimeStatusDto;
+}
+
+export type PowerEventKind = 'will_sleep' | 'did_wake';
+
+export type PowerEventSource =
+  | 'linux_logind_dbus'
+  | 'macos_power_log'
+  | 'windows_power_events'
+  | 'wall_clock_jump_fallback'
+  | 'injected_test';
+
+export interface PowerLifecycleStatusDto {
+  backend: string;
+  monitoringActive: boolean;
+  isSuspended: boolean;
+  currentGeneration: number;
+  wakeSettleMs: number;
+  sleepCount: number;
+  wakeCount: number;
+  lastEvent: PowerEventKind | null;
+  lastEventSource: PowerEventSource | null;
+  lastEventAt: string | null;
+}
+
+export type SwitchActionPayload =
+  | { switchId: 'lr_reverse'; reversed: boolean }
+  | { switchId: 'auto_sleep'; sleep: SleepConfig }
+  | { switchId: 'led_state'; led: LedConfig }
+  | { switchId: 'lr_balance'; balanceDb: number }
+  | { switchId: 'prompt_tone_muted'; muted: boolean }
+  | { switchId: 'bt_game_mode'; enabled: boolean }
+  | { switchId: 'mono_downmix'; enabled: boolean }
+  | { switchId: 'off_timer'; enabled: boolean; minutes: number }
+  | { switchId: 'boot_default_input'; bootDefaultSource: InputSource | null }
+  | {
+      switchId: 'multipoint_labs';
+      enabled: boolean;
+      acknowledgeLabsRisk: boolean;
+      disableLdacAutomatically: boolean;
+    };
+
+export interface SwitchPersistenceRequest {
+  action: SwitchActionPayload;
+  persistence?: SwitchPersistenceMode;
+}
 
 export type ActionNotice =
   | { kind: 'snapshot_refreshed' }
   | { kind: 'input_switched'; input: InputSource }
+  | { kind: 'volume_stepped'; delta: number; volume: number }
   | { kind: 'mute_changed'; muted: boolean }
   | { kind: 'lr_reverse_changed'; reversed: boolean }
   | { kind: 'mono_downmix_changed'; enabled: boolean }
   | { kind: 'bt_game_mode_changed'; enabled: boolean }
+  | { kind: 'off_timer_changed'; enabled: boolean; minutes: number }
   | { kind: 'eq_preset_applied'; preset: EqPreset }
   | { kind: 'community_preset_applied'; presetId: CommunityPresetId }
   | { kind: 'community_remote_preset_applied'; title: string }
   | { kind: 'community_preset_failed' }
   | { kind: 'community_signed_in'; region: CommunityRegion }
   | { kind: 'community_signed_out' }
+  | { kind: 'community_registered'; username: string }
+  | { kind: 'community_web_opened' }
   | { kind: 'community_preset_published'; title: string }
   | { kind: 'autoeq_applied'; targetCurve: AutoEqTargetCurve }
+  | { kind: 'room_sweep_completed'; pointCount: number }
   | { kind: 'apo_imported'; bandCount: number }
   | { kind: 'apo_exported' }
   | { kind: 'bt_pairing_entered' }
@@ -377,11 +834,23 @@ export type ActionNotice =
   | { kind: 'i2c_register_written'; busAddress: '0x58' | '0x5C'; regHex: string }
   | { kind: 'debug_ram_snapshot_captured' }
   | { kind: 'boot_default_input_changed'; source: InputSource | null }
+  | { kind: 'automation_saved' }
+  | { kind: 'hotkey_triggered'; action: HotkeyActionKey }
+  | { kind: 'scene_rule_triggered'; appName: string }
   | { kind: 'firmware_preview_switched'; track: FirmwareTrack }
   | { kind: 'theme_changed'; theme: StudioThemeId }
+  | { kind: 'glass_mode_changed'; mode: GlassSurfaceMode }
+  | { kind: 'glass_intensity_changed'; intensity: GlassIntensity }
   | { kind: 'locale_changed'; locale: StudioLocale }
   | { kind: 'pure_monitor_changed'; enabled: boolean }
-  | { kind: 'avatar_updated'; custom: boolean };
+  | { kind: 'avatar_updated'; custom: boolean }
+  | { kind: 'custom_theme_saved'; name: string }
+  | { kind: 'custom_theme_deleted'; name: string }
+  | { kind: 'custom_theme_imported'; name: string }
+  | { kind: 'custom_theme_exported'; name: string }
+  | { kind: 'linux_usb_authorized' }
+  | { kind: 'linux_usb_auth_cancelled' }
+  | { kind: 'manual_command_copied' };
 
 export interface StudioThemeMeta {
   id: StudioThemeId;
@@ -441,6 +910,9 @@ export interface AppSceneRule {
   inputSource: InputSource;
   eqPreset: EqPreset;
   btGameMode: boolean;
+  audioOutputHint?: string | null;
+  priority?: number;
+  cooldownMs?: number;
   enabled: boolean;
 }
 
@@ -464,6 +936,86 @@ const VALID_FILTER_TYPES = new Set<string>([
 ]);
 const VALID_FIRMWARE_TRACKS = new Set<string>(['Stock125', 'V2Lite', 'V2Full', 'V2Debug']);
 const VALID_THEMES = new Set<string>(['starlight-monitor', 'sakura-sky', 'vdsf-overdrive']);
+const VALID_THEME_BASE_SCHEMES = new Set<string>(['dark', 'light']);
+const VALID_LINUX_USB_STATES = new Set<string>([
+  'not_applicable',
+  'authorized',
+  'permission_denied',
+  'rule_missing',
+]);
+export const HEX_COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/;
+const CUSTOM_THEME_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+export function isValidHexColor(value: unknown): value is string {
+  return typeof value === 'string' && HEX_COLOR_PATTERN.test(value);
+}
+
+export function isCustomThemeTokens(value: unknown): value is CustomThemeTokens {
+  if (!isRecord(value)) return false;
+  const keys: ReadonlyArray<keyof CustomThemeTokens> = [
+    'bg',
+    'surface',
+    'panel',
+    'elevated',
+    'border',
+    'ink',
+    'muted',
+    'accentCyan',
+    'accentRose',
+    'accentAmber',
+  ];
+  return keys.every((k) => isValidHexColor(value[k]));
+}
+
+export function isCustomThemeDefinition(value: unknown): value is CustomThemeDefinition {
+  if (!isRecord(value)) return false;
+  if (
+    typeof value.id !== 'string' ||
+    !CUSTOM_THEME_ID_PATTERN.test(value.id) ||
+    VALID_THEMES.has(value.id)
+  ) {
+    return false;
+  }
+  if (typeof value.name !== 'string') return false;
+  const trimmedName = value.name.trim();
+  if (trimmedName.length < 1 || trimmedName.length > 32) return false;
+  if (typeof value.baseScheme !== 'string' || !VALID_THEME_BASE_SCHEMES.has(value.baseScheme)) {
+    return false;
+  }
+  return isCustomThemeTokens(value.tokens);
+}
+
+export function isLinuxUsbPermissionStatusDto(
+  value: unknown,
+): value is LinuxUsbPermissionStatusDto {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.supported === 'boolean' &&
+    typeof value.state === 'string' &&
+    VALID_LINUX_USB_STATES.has(value.state) &&
+    typeof value.ruleInstalled === 'boolean' &&
+    (value.rulePath === null || typeof value.rulePath === 'string') &&
+    typeof value.deviceDetected === 'boolean' &&
+    Array.isArray(value.hidrawNodes) &&
+    value.hidrawNodes.every((n) => typeof n === 'string') &&
+    typeof value.pkexecAvailable === 'boolean' &&
+    typeof value.manualCommand === 'string'
+  );
+}
+const VALID_COMMUNITY_REGIONS = new Set<string>(['cn', 'en', 'jp', 'kr']);
+
+export function isCommunityRegisterResultDto(value: unknown): value is CommunityRegisterResultDto {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.region === 'string' &&
+    VALID_COMMUNITY_REGIONS.has(value.region) &&
+    typeof value.username === 'string' &&
+    value.username.length > 0 &&
+    typeof value.emailHint === 'string' &&
+    value.emailHint.length > 0
+  );
+}
+
 const VALID_ERROR_CODES = new Set<string>([
   'INVALID_ARGS',
   'DEVICE_NOT_FOUND',
@@ -522,17 +1074,43 @@ export function isDeviceCapabilities(value: unknown): value is DeviceCapabilitie
   return boolKeys.every((k) => typeof value[k] === 'boolean');
 }
 
+export function isNotificationPreferencesDto(value: unknown): value is NotificationPreferencesDto {
+  if (!isRecord(value)) return false;
+  if (typeof value.enabled !== 'boolean') return false;
+  if (!isRecord(value.categories)) return false;
+  const cat = value.categories;
+  return (
+    typeof cat.deviceEvents === 'boolean' &&
+    typeof cat.otaEvents === 'boolean' &&
+    typeof cat.automationAndPower === 'boolean' &&
+    typeof cat.careGreetings === 'boolean' &&
+    typeof cat.trayHints === 'boolean' &&
+    typeof value.trayMinimizeHintShown === 'boolean' &&
+    (value.lastGreetingNoticeKey === null ||
+      value.lastGreetingNoticeKey === undefined ||
+      typeof value.lastGreetingNoticeKey === 'string')
+  );
+}
+
 export function isVisualPreferencesDto(value: unknown): value is VisualPreferencesDto {
   if (!isRecord(value)) return false;
   return (
     typeof value.theme === 'string' &&
     VALID_THEMES.has(value.theme) &&
     isStudioLocale(value.locale) &&
+    (value.activeThemeId === null ||
+      value.activeThemeId === undefined ||
+      typeof value.activeThemeId === 'string') &&
+    Array.isArray(value.customThemes) &&
+    value.customThemes.every(isCustomThemeDefinition) &&
     typeof value.overdriveUnlocked === 'boolean' &&
     typeof value.pureMonitorMode === 'boolean' &&
     typeof value.minimizeToTray === 'boolean' &&
     typeof value.launchAtLogin === 'boolean' &&
-    typeof value.autoReconnectOnWake === 'boolean'
+    typeof value.autoReconnectOnWake === 'boolean' &&
+    typeof value.popoverPinned === 'boolean' &&
+    typeof value.popoverAutoHideOnBlur === 'boolean' &&
+    isNotificationPreferencesDto(value.notifications)
   );
 }
 
@@ -548,12 +1126,69 @@ export function isPeqBand(value: unknown): value is PeqBand {
   );
 }
 
+export function isDebugRamSnapshotDto(value: unknown): value is DebugRamSnapshotDto {
+  if (!isRecord(value)) return false;
+  if (
+    typeof value.capturedAt !== 'string' ||
+    typeof value.firmwareTrack !== 'string' ||
+    !VALID_FIRMWARE_TRACKS.has(value.firmwareTrack) ||
+    typeof value.nvramPage0Hex !== 'string' ||
+    typeof value.v2CfgCrc8Hex !== 'string' ||
+    typeof value.v2FlagsHex !== 'string' ||
+    typeof value.activeSourceCode !== 'number' ||
+    (value.btStateCode !== null && typeof value.btStateCode !== 'number') ||
+    (value.btCodecCode !== null && typeof value.btCodecCode !== 'number') ||
+    (value.btLatencyMs !== null && typeof value.btLatencyMs !== 'number') ||
+    (value.btLinkCount !== null && typeof value.btLinkCount !== 'number') ||
+    (value.sampleRateHz !== null && typeof value.sampleRateHz !== 'number') ||
+    !Array.isArray(value.registers)
+  ) {
+    return false;
+  }
+  if (
+    value.ringLogHead !== undefined &&
+    value.ringLogHead !== null &&
+    typeof value.ringLogHead !== 'number'
+  ) {
+    return false;
+  }
+  if (
+    value.ringLogHex !== undefined &&
+    value.ringLogHex !== null &&
+    typeof value.ringLogHex !== 'string'
+  ) {
+    return false;
+  }
+  if (value.ringLogEvents !== undefined && value.ringLogEvents !== null) {
+    if (!Array.isArray(value.ringLogEvents)) return false;
+    if (
+      !value.ringLogEvents.every(
+        (evt) =>
+          isRecord(evt) &&
+          typeof evt.slot === 'number' &&
+          typeof evt.rawByte === 'number' &&
+          typeof evt.rawHex === 'string' &&
+          typeof evt.category === 'string' &&
+          typeof evt.name === 'string',
+      )
+    ) {
+      return false;
+    }
+  }
+  if (value.regionsRawHex !== undefined && value.regionsRawHex !== null) {
+    if (!isRecord(value.regionsRawHex)) return false;
+    if (!Object.values(value.regionsRawHex).every((v) => typeof v === 'string')) return false;
+  }
+  return true;
+}
+
 export function isStudioSnapshotDto(value: unknown): value is StudioSnapshotDto {
   if (!isRecord(value)) return false;
   if (
     typeof value.revision !== 'number' ||
     typeof value.connected !== 'boolean' ||
     typeof value.transportMode !== 'string' ||
+    typeof value.canControlOffTimer !== 'boolean' ||
     typeof value.deviceName !== 'string' ||
     typeof value.firmwareVersion !== 'string' ||
     typeof value.firmwareTrack !== 'string' ||
@@ -582,6 +1217,9 @@ export function isStudioSnapshotDto(value: unknown): value is StudioSnapshotDto 
     !value.peqBands.every(isPeqBand) ||
     typeof value.preGainDb !== 'number' ||
     !isRecord(value.led) ||
+    (value.led.mode !== 'stock' &&
+      value.led.mode !== 'custom_rgb' &&
+      value.led.mode !== 'vu_rhythm') ||
     typeof value.led.custom_rgb_enabled !== 'boolean' ||
     typeof value.led.brightness !== 'number' ||
     !isRecord(value.sleep) ||
@@ -603,4 +1241,127 @@ export function isStudioSnapshotDto(value: unknown): value is StudioSnapshotDto 
     return false;
   }
   return true;
+}
+
+// ============================================================================
+// AI 基座（mm3a-ai）只读建议与配置契约 DTO（严禁携带明文 API Key 回传）
+// ============================================================================
+
+export type AiProviderKind = 'openai_compatible' | 'anthropic' | 'offline_rule';
+
+export type AiReplySource = 'remote_llm' | 'local_rule_fallback';
+
+export type AiMascotMood = 'calm' | 'happy' | 'focused' | 'curious' | 'sleepy' | 'playful';
+
+export type AiMascotPose = 'idle' | 'wave' | 'listen' | 'nod' | 'sleep' | 'sparkle' | 'note';
+
+export type AiMascotInteractionKind = 'greeting' | 'pat' | 'chat' | 'state_change';
+
+export interface AiProviderPresetDto {
+  id: string;
+  label: string;
+  providerKind: AiProviderKind;
+  defaultBaseUrl: string;
+  defaultModel: string;
+  requiresApiKey: boolean;
+  isLocal: boolean;
+}
+
+export interface AiStatusDto {
+  enabled: boolean;
+  providerKind: AiProviderKind;
+  baseUrl: string;
+  model: string;
+  timeoutMs: number;
+  enableMascotChat: boolean;
+  enablePeqAssistant: boolean;
+  enableDiagnostics: boolean;
+  hasApiKey: boolean;
+  apiKeyMask?: string | null;
+  providerPresets: AiProviderPresetDto[];
+}
+
+export interface SaveAiConfigRequest {
+  enabled: boolean;
+  providerKind: AiProviderKind;
+  baseUrl: string;
+  model: string;
+  timeoutMs: number;
+  enableMascotChat: boolean;
+  enablePeqAssistant: boolean;
+  enableDiagnostics: boolean;
+  apiKey?: string | null;
+  clearApiKey?: boolean;
+}
+
+export interface AiAcousticContextDto {
+  connected: boolean;
+  inputSource: string;
+  masterVolume: number;
+  muted: boolean;
+  eqPreset: string;
+  firmwareTrack: string;
+  locale: string;
+  localHour: number;
+  currentPeqSummary?: string | null;
+}
+
+export interface AiMascotRequestDto {
+  interaction?: AiMascotInteractionKind;
+  userMessage?: string | null;
+  recentLines?: string[];
+  context: AiAcousticContextDto;
+  allowFallback?: boolean;
+}
+
+export interface AiMascotReplyDto {
+  text: string;
+  mood: AiMascotMood;
+  suggestedPose: AiMascotPose;
+  source: AiReplySource;
+  fallbackReason?: string | null;
+}
+
+export interface AiPeqBandProposalDto {
+  index: number;
+  freqHz: number;
+  q: number;
+  gainDb: number;
+  filterType: FilterType;
+  purpose?: string | null;
+}
+
+export interface AiPeqRequestDto {
+  prompt: string;
+  context: AiAcousticContextDto;
+  allowFallback?: boolean;
+}
+
+export interface AiPeqSuggestionDto {
+  summary: string;
+  rationale: string;
+  bands: AiPeqBandProposalDto[];
+  recommendedPreGainDb: number;
+  source: AiReplySource;
+  fallbackReason?: string | null;
+}
+
+export interface AiDiagnosticRequestDto {
+  symptom: string;
+  context: AiAcousticContextDto;
+  allowFallback?: boolean;
+}
+
+export interface AiDiagnosticAdviceDto {
+  summary: string;
+  steps: string[];
+  source: AiReplySource;
+  fallbackReason?: string | null;
+}
+
+export interface AiConnectionTestResultDto {
+  ok: boolean;
+  latencyMs: number;
+  modelEcho?: string | null;
+  message: string;
 }

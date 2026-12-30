@@ -12,16 +12,18 @@ use mm3a_core::{
     PreGainWritePurpose, RamSnapshotRegion, RamSnapshotResult,
 };
 use mm3a_protocol::{
-    DeviceCapabilities, DeviceSnapshot, EqPreset, FirmwareTrack, FrPoint, InputSource, LedConfig,
-    PeqBand, StereoVuTelemetry, TargetCurveProfile,
+    DebugAgentStatus, DeviceCapabilities, DeviceSnapshot, EqPreset, FirmwareTrack, FrPoint,
+    InputSource, LedConfig, PeqBand, PersistenceMode, StereoVuTelemetry, TargetCurveProfile,
+    VolumeCommand,
 };
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 
 use crate::protocol::{
     DaemonError, DaemonHealth, DaemonStatus, EventTopic, MAX_NDJSON_LINE_BYTES, OtaSessionStatus,
     RequestId, RpcEvent, RpcMethod, RpcRequest, RpcResponse, ServerFrame,
 };
+use crate::server::{ReadLineStatus, read_bounded_line};
 
 trait AsyncDuplexStream: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> AsyncDuplexStream for T {}
@@ -157,23 +159,30 @@ impl DaemonClient {
     }
 
     async fn read_next_frame(&mut self) -> Result<Option<ServerFrame>, DaemonError> {
-        let mut line = String::new();
+        let mut buf = Vec::with_capacity(1024);
         loop {
-            line.clear();
-            let n = self.reader.read_line(&mut line).await?;
-            if n == 0 {
-                return Ok(None);
+            buf.clear();
+            match read_bounded_line(&mut self.reader, &mut buf, MAX_NDJSON_LINE_BYTES).await? {
+                ReadLineStatus::Eof => return Ok(None),
+                ReadLineStatus::TooLarge => {
+                    return Err(DaemonError::LineTooLarge {
+                        max_bytes: MAX_NDJSON_LINE_BYTES,
+                    });
+                }
+                ReadLineStatus::Line => {
+                    let text = std::str::from_utf8(&buf).map_err(|err| {
+                        DaemonError::Io(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            format!("响应包含非法 UTF-8 字节：{err}"),
+                        ))
+                    })?;
+                    let trimmed = text.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    return ServerFrame::parse_ndjson_line(trimmed).map(Some);
+                }
             }
-            if n > MAX_NDJSON_LINE_BYTES {
-                return Err(DaemonError::LineTooLarge {
-                    max_bytes: MAX_NDJSON_LINE_BYTES,
-                });
-            }
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            return ServerFrame::parse_ndjson_line(trimmed).map(Some);
         }
     }
 }
@@ -298,6 +307,37 @@ impl DaemonRpcBackend {
         .await
     }
 
+    pub async fn apply_volume_command(
+        &self,
+        cmd: VolumeCommand,
+        expected_revision: Option<u64>,
+    ) -> Result<(u64, Value), DaemonError> {
+        self.call_value(
+            RpcMethod::DeviceApplyVolumeCommand,
+            serde_json::to_value(cmd)?,
+            expected_revision,
+        )
+        .await
+    }
+
+    pub async fn step_pre_gain(
+        &self,
+        delta_db: f32,
+        purpose: PreGainWritePurpose,
+        expected_revision: Option<u64>,
+    ) -> Result<(u64, Value), DaemonError> {
+        let purpose_str = match purpose {
+            PreGainWritePurpose::InteractiveVolume => "volume",
+            PreGainWritePurpose::PeqHeadroom => "peq_headroom",
+        };
+        self.call_value(
+            RpcMethod::DeviceStepPreGain,
+            json!({ "deltaDb": delta_db, "purpose": purpose_str }),
+            expected_revision,
+        )
+        .await
+    }
+
     pub async fn set_eq_preset(
         &self,
         preset: EqPreset,
@@ -342,6 +382,20 @@ impl DaemonRpcBackend {
         .await
     }
 
+    pub async fn set_lr_reverse_with_persistence(
+        &self,
+        reversed: bool,
+        persistence: PersistenceMode,
+        expected_revision: Option<u64>,
+    ) -> Result<(u64, Value), DaemonError> {
+        self.call_value(
+            RpcMethod::DeviceSetLrReverse,
+            json!({ "reversed": reversed, "persistence": persistence }),
+            expected_revision,
+        )
+        .await
+    }
+
     pub async fn set_lr_balance(
         &self,
         left_attenuation_db: f32,
@@ -355,6 +409,7 @@ impl DaemonRpcBackend {
                 "leftAttenuationDb": left_attenuation_db,
                 "rightAttenuationDb": right_attenuation_db,
                 "persist": persist,
+                "persistence": PersistenceMode::from_bool(persist),
             }),
             expected_revision,
         )
@@ -387,6 +442,71 @@ impl DaemonRpcBackend {
         .await
     }
 
+    pub async fn set_auto_sleep(
+        &self,
+        enabled: bool,
+        timeout_sec: Option<u16>,
+        expected_revision: Option<u64>,
+    ) -> Result<(u64, Value), DaemonError> {
+        let params = match timeout_sec {
+            Some(tmo) => json!({ "enabled": enabled, "timeoutSec": tmo }),
+            None => json!({ "enabled": enabled }),
+        };
+        self.call_value(RpcMethod::DeviceSetAutoSleep, params, expected_revision)
+            .await
+    }
+
+    pub async fn set_auto_sleep_with_persistence(
+        &self,
+        enabled: bool,
+        timeout_sec: Option<u16>,
+        persistence: PersistenceMode,
+        expected_revision: Option<u64>,
+    ) -> Result<(u64, Value), DaemonError> {
+        let params = match timeout_sec {
+            Some(tmo) => {
+                json!({ "enabled": enabled, "timeoutSec": tmo, "persistence": persistence })
+            }
+            None => json!({ "enabled": enabled, "persistence": persistence }),
+        };
+        self.call_value(RpcMethod::DeviceSetAutoSleep, params, expected_revision)
+            .await
+    }
+
+    /// 设置纯 RAM 临时定时关机（`HID 0x2E`，零 NVRAM 写入，绝不借道 `device.set_auto_sleep`）。
+    pub async fn set_off_timer(
+        &self,
+        enabled: bool,
+        minutes: u8,
+        expected_revision: Option<u64>,
+    ) -> Result<(u64, Value), DaemonError> {
+        self.call_value(
+            RpcMethod::DeviceSetOffTimer,
+            json!({ "enabled": enabled, "minutes": minutes }),
+            expected_revision,
+        )
+        .await
+    }
+
+    pub async fn set_prompt_tone_with_persistence(
+        &self,
+        muted: bool,
+        volume: u8,
+        persistence: PersistenceMode,
+        expected_revision: Option<u64>,
+    ) -> Result<(u64, Value), DaemonError> {
+        self.call_value(
+            RpcMethod::DeviceSetPromptTone,
+            json!({
+                "muted": muted,
+                "volume": volume,
+                "persistence": persistence,
+            }),
+            expected_revision,
+        )
+        .await
+    }
+
     pub async fn set_bt_game_mode(
         &self,
         enabled: bool,
@@ -395,6 +515,20 @@ impl DaemonRpcBackend {
         self.call_value(
             RpcMethod::DeviceSetBtGameMode,
             json!({ "enabled": enabled }),
+            expected_revision,
+        )
+        .await
+    }
+
+    pub async fn set_bt_game_mode_with_persistence(
+        &self,
+        enabled: bool,
+        persistence: PersistenceMode,
+        expected_revision: Option<u64>,
+    ) -> Result<(u64, Value), DaemonError> {
+        self.call_value(
+            RpcMethod::DeviceSetBtGameMode,
+            json!({ "enabled": enabled, "persistence": persistence }),
             expected_revision,
         )
         .await
@@ -413,6 +547,27 @@ impl DaemonRpcBackend {
                 "enabled": enabled,
                 "acknowledgeLabsRisk": acknowledge_labs_risk,
                 "disableLdacAutomatically": disable_ldac_automatically,
+            }),
+            expected_revision,
+        )
+        .await
+    }
+
+    pub async fn set_multipoint_labs_with_persistence(
+        &self,
+        enabled: bool,
+        acknowledge_labs_risk: bool,
+        disable_ldac_automatically: bool,
+        persistence: PersistenceMode,
+        expected_revision: Option<u64>,
+    ) -> Result<(u64, Value), DaemonError> {
+        self.call_value(
+            RpcMethod::DeviceSetMultipointLabs,
+            json!({
+                "enabled": enabled,
+                "acknowledgeLabsRisk": acknowledge_labs_risk,
+                "disableLdacAutomatically": disable_ldac_automatically,
+                "persistence": persistence,
             }),
             expected_revision,
         )
@@ -489,6 +644,46 @@ impl DaemonRpcBackend {
             .call_value(RpcMethod::OtaStatus, json!({}), None)
             .await?;
         Ok(serde_json::from_value(val)?)
+    }
+
+    pub async fn debug_agent_status(&self) -> Result<DebugAgentStatus, DaemonError> {
+        let (_, val) = self
+            .call_value(RpcMethod::DebugAgentStatus, json!({}), None)
+            .await?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub async fn debug_agent_arm(
+        &self,
+        armed: bool,
+        expected_revision: Option<u64>,
+    ) -> Result<(u64, DebugAgentStatus), DaemonError> {
+        let (rev, val) = self
+            .call_value(
+                RpcMethod::DebugAgentArm,
+                json!({ "armed": armed }),
+                expected_revision,
+            )
+            .await?;
+        Ok((rev, serde_json::from_value(val)?))
+    }
+
+    pub async fn debug_ring_log(&self) -> Result<Value, DaemonError> {
+        let (_, val) = self
+            .call_value(RpcMethod::DebugRingLog, json!({}), None)
+            .await?;
+        Ok(val)
+    }
+
+    pub async fn debug_ram_peek(&self, addr: u32, len: u8) -> Result<Value, DaemonError> {
+        let (_, val) = self
+            .call_value(
+                RpcMethod::DebugRamPeek,
+                json!({ "addr": addr, "len": len }),
+                None,
+            )
+            .await?;
+        Ok(val)
     }
 
     pub async fn debug_acm_i2c_read(

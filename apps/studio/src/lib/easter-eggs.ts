@@ -1,5 +1,7 @@
+import { MASCOT_LIMITS } from './constants';
 import type {
   AssistantMood,
+  MascotExpression,
   NavSection,
   StudioSnapshotDto,
   StudioThemeId,
@@ -95,6 +97,77 @@ export function deriveAssistantMood(params: {
     return 'night_owl';
   }
   if (snapshot.monoDownmix || snapshot.lrReverse || snapshot.btGameMode) {
+    return 'monitoring';
+  }
+  return 'calm';
+}
+
+const ACTIVE_OTA_PHASES = new Set<string>(['handshaking', 'streaming', 'post_commit_hold']);
+
+/**
+ * 融合设备在线状态、静音、VU 活跃度、OTA 阶段、页面上下文、原厂保护、深夜时段与点击抚摸反应，
+ * 派生 10 种可视化看板娘表情，同时 100% 兼容原有 `deriveAssistantMood`。
+ */
+export function deriveMascotExpression(params: {
+  baseMood: AssistantMood;
+  snapshot: StudioSnapshotDto;
+  activeSection: NavSection;
+  theme?: StudioThemeId;
+  otaPhase?: string;
+  vuLevel?: number;
+  audioReactive?: boolean;
+  tapped?: boolean;
+  now?: Date;
+}): MascotExpression {
+  const {
+    baseMood,
+    snapshot,
+    activeSection,
+    theme = 'starlight-monitor',
+    otaPhase,
+    vuLevel = 0,
+    audioReactive = true,
+    tapped = false,
+    now,
+  } = params;
+
+  if (tapped) {
+    return 'happy_tap';
+  }
+  if (theme === 'vdsf-overdrive' || baseMood === 'secret_overdrive') {
+    return 'secret_overdrive';
+  }
+  const effectiveOtaPhase = otaPhase ?? snapshot.ota.phase;
+  if (ACTIVE_OTA_PHASES.has(effectiveOtaPhase) || activeSection === 'firmware') {
+    return 'ota_escort';
+  }
+  if (snapshot.connected && snapshot.muted) {
+    return 'muted';
+  }
+  if (snapshot.connected && snapshot.capabilities.has_stock_pre_gain_flash_wear_bug) {
+    return 'guarding_flash';
+  }
+  if (snapshot.connected && activeSection === 'eq_community') {
+    return 'tuning';
+  }
+  if (
+    snapshot.connected &&
+    audioReactive &&
+    vuLevel >= MASCOT_LIMITS.VU_ACTIVE_THRESHOLD &&
+    snapshot.masterVolume > 0
+  ) {
+    return 'listening';
+  }
+  if (baseMood === 'night_owl') {
+    return 'night_owl';
+  }
+  if (now) {
+    const hour = now.getHours();
+    if (snapshot.connected && hour >= LATE_NIGHT_START_HOUR && hour < LATE_NIGHT_END_HOUR) {
+      return 'night_owl';
+    }
+  }
+  if (baseMood === 'monitoring') {
     return 'monitoring';
   }
   return 'calm';

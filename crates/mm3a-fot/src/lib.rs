@@ -58,10 +58,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn manifest_ssot_loads_all_15_code_caves_and_official_hashes() {
+    fn manifest_ssot_loads_all_code_caves_and_official_hashes() {
         let manifest = baseline_manifest().unwrap();
         assert_eq!(manifest.current_patch_baseline, "1.2.5");
-        assert_eq!(manifest.code_caves.len(), 15);
+        assert_eq!(manifest.code_caves.len(), EXPECTED_CODE_CAVE_COUNT);
         assert_eq!(manifest.forbidden_commands.len(), 2);
         assert_eq!(
             known_official_version(

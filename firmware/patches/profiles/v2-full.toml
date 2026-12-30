@@ -1,12 +1,13 @@
 # MOONDROP MM3A 统一自定义固件 v2-full 声明式补丁编排配置
-# 继承 v2-lite.toml（含 Module A 13 B 补丁），扩展动态休眠(R0/R1)、Guard v2(C4)、GAIA F31(C6) 与 v2.1(C8)。
+# 继承 v2-lite.toml（含 Module A 13 B 补丁），扩展动态休眠(R0/R1)、Guard v2(C4)、
+# GAIA F31(C6/C9)、NVRAM Ext/统一音量(C11) 与 v2.1(C8)。
 
 [profile]
 id = "v2-full"
 v2_profile_id = 2
 extends = "v2-lite.toml"
 baseline_version = "1.2.5"
-description = "全平台完整主力档位：v2-lite 全部能力 + 动态休眠/LED/NVRAM/HID 扩展 + Guard v2 + GAIA F31 + v2.1 (0x3B/0x3C/0x3D)"
+description = "全平台完整主力档位：v2-lite 全部能力 + 动态休眠/LED/NVRAM+Ext/统一音量/临时与持久控制 + Guard v2 + GAIA F31 (0x01..0x0F) + v2.1 (0x3B/0x3C/0x3D)"
 status = "executable"
 allow_wired_ota = false
 on_demand_ram_only = false
@@ -16,6 +17,7 @@ forbidden_commands = ["0x3A", "0xF0"]
 enabled = [
   "module_b_dynamic_sleep",
   "module_b_nvram_v2_cfg",
+  "module_b_nvram_v2_cfg_ext",
   "module_b_hid_ext",
   "module_c_guard_v2",
   "module_c_gaia_f31",
@@ -25,14 +27,15 @@ enabled = [
 [module_status]
 module_b_dynamic_sleep = "executable"
 module_b_nvram_v2_cfg = "executable"
+module_b_nvram_v2_cfg_ext = "executable"
 module_b_hid_ext = "executable"
 module_c_guard_v2 = "executable"
 module_c_gaia_f31 = "executable"
 module_v21_telemetry_bt_acoustic = "executable"
 
 [caves]
-# 合并父 Profile 后共启用 14 洞位（保留 C7 给 v2-debug）。
-required = ["R0", "C4", "C6", "C8"]
+# 合并父 Profile 后共启用 19 洞位（严格保留 C7/C10 100% 全零给 v2-debug）。
+required = ["R0", "C4", "C6", "C8", "C9", "C11", "C12", "C13", "C14"]
 
 [asm]
 linker_script = "../ld/v2_layout.ld"
@@ -42,6 +45,7 @@ sources = [
   "../src/module_d_ota.S",
   "../src/module_b_ram_sleep.S",
   "../src/module_b_core.S",
+  "../src/module_nvram_ext.S",
   "../src/module_b_shared.S",
   "../src/module_b_hid.S",
   "../src/mm3a_switch_guard.S",
@@ -69,7 +73,11 @@ planned = [
   "hid_jt_30_lr_reverse_fix",
   "msg794_flash_wear_guard",
   "bt_disconnect_timeout",
+  "bt_cfg_multipoint_override",
+  "bt_cfg_post_stack_init",
+  "sr_acm_i2s_reinit",
   "boot_nvram_load",
+  "boot_acm_i2s_reinit",
   "boot_default_source",
   "gaia_f30_lr_persist",
   "gaia_dispatch_mux",

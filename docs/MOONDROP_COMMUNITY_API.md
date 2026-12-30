@@ -6,9 +6,9 @@
 ## 一、服务域名、URL 构造与多区域配置
 
 - **URL 拼接规则**：`{host}api/{version}/{path}`，默认 `version = "v1"`，多数社区与账号接口通过 `meta: { apiVersion: "v2" }` 切换至 `api/v2/`。
-- **核心服务域名**：
-  - **社区与账号 API（Production）**：`https://mitsukiai.moondroplab.tech/`（App 侧默认 `https://mitsukiai-app.moondroplab.tech/`）
-  - **产品 / OTA 资源服务**：`https://cdn-service.moondroplab.tech/`（预发环境 `https://cdn-service-dev.moondroplab.tech/`）
+- **核心服务域名（线上实测核对）**：
+  - **社区、账号、参考曲线与产品 / OTA 资源主站（Production）**：`https://cdn-service.moondroplab.tech/`（预发环境 `https://cdn-service-dev.moondroplab.tech/`）。官方 Web Hub 生产代码将 `/api/v2/account/*`、`/api/v2/peq-configs/*`、`/api/v2/peq-config-tags/*`、`/api/v2/refresponse/*` 与 `/api/v1/products/*`、`/api/v1/ota-configs/all` 统一路由至该域名；`https://mitsukiai.moondroplab.tech/` 对 `/api/v2/peq-configs/all` 返回 HTTP 404（仅保留作历史/AI 域名参考）。
+  - **静态资源 CDN（PEQ 配置文件 / 固件 / 频响文本）**：中国区 `https://cdn.moondroplab.tech/`，海外/港澳台/日本区 `https://kaigai.cdn.moondroplab.tech/`。
 - **区域配置矩阵**：
 
 | 区域                            | Hub 站点               | CDN 资源基址                           | 登录方式         | 认证 API 版本 |
@@ -19,7 +19,7 @@
 
 ---
 
-## 二、认证与账号体系（`mitsukiai`）
+## 二、认证与账号体系（`cdn-service`）
 
 | 方法     | 路径                           | API 版本                         | 用途                             |
 | -------- | ------------------------------ | -------------------------------- | -------------------------------- |
@@ -35,33 +35,72 @@
 | `POST`   | `/account/bindPhone`           | `v2`                             | 绑定手机号                       |
 | `DELETE` | `/account`                     | `v2`                             | 注销账号                         |
 
-- **认证请求头**：支持 `Authorization: Bearer <token>`（以及旧路径兼容 `token`）。
+- **登录请求体与响应契约（线上实测 + 官方 Hub `LoginDialog` 核对）**：
+  - 服务端对请求体开启严格字段白名单校验，**禁止**发送通用 `account` 字段（否则返回 `HTTP 400 Bad Request`）。
+  - **密码登录仅支持 `{ email, password }`（邮箱）或 `{ username, password }`（用户名）**；线上实测只要请求体携带 `phone` 字段，服务端就会强制走短信验证码校验路径，发送 `{ phone, password }` 永远返回 `{"code":1008,"desc":"账号验证码错误"}`。若用户输入中国大陆 11 位手机号，客户端先按 `{ username, password }` 尝试（兼容纯数字用户名），收到 `code: 6001` 时返回专用提示引导改用绑定邮箱/用户名或前往官方网页使用短信验证码登录（短信发送 `/api/v1/sms/sendV2` 受 Geetest v4 人机验证门控，桌面端严禁绕过）。
+  - **应用内邮箱注册（对齐官方 Hub `RegisterDialog`，无人机验证）**：
+    1. 发送邮箱验证码：`POST /api/v1/email/send`，JSON `{ "email": "user@example.invalid" }`（HTTP 200 信封 `code: 0` 或 `code: 200`）；
+    2. 提交注册：`POST /api/v2/account`（中国区）或 `POST /api/v2/account/global`（国际/港澳台/日本区），JSON `{ "username": "demo_listener", "email": "user@example.invalid", "password": "...", "code": "..." }`；
+    3. 字段校验边界：`username` 3–32 字符、`email` 合法邮箱（≤180 字符）、`password` 6–12 字符、`code` 非空。
+  - 成功响应 `data` 返回 `token`、`refreshToken`、`accessTokenExpiresIn`（相对过期秒数，客户端转换为绝对 Unix 时间戳；兼容旧夹具 `accessToken` + `expiresAtUnixSec`），并可能附带 `username` / `nickname`。
+  - **官方全量认证业务错误码（HTTP 200 信封）**：
+    - `1001`：账号或密码不正确
+    - `1002`：用户名已被占用
+    - `1003`：该邮箱已注册
+    - `1005`：当前账号已被停用
+    - `1007`：验证码已过期，请重新获取
+    - `1008`：验证码不正确
+    - `6001`：未找到该账号
+    - `6002`：当前账号尚未绑定手机号
+    - `6004` / `6005`：登录状态已过期，请重新登录
+- **认证请求头**：官方 `cdn-service` 生产请求使用 `token: <token>`，客户端同时携带 `Authorization: Bearer <token>` 与 `token: <token>`。
 - **提前刷新窗口**：官方客户端在 `tokenExpiresAt - 5 min` 时触发刷新，且校验并发刷新期间 `refreshToken` 未变更。
 - **安全约束**：桌面与移动端必须将 Token 存入系统安全凭据库（Keychain / Credential Manager / Secret Service），严禁明文落盘至日志或普通 JSON 配置。
 
 ---
 
-## 三、社区 PEQ 调音与互动 API（`api/v2/`）
+## 三、社区 PEQ 调音与互动 API（`cdn-service` `api/v2/` + 静态 CDN `.txt`）
 
-| 方法     | 路径                                | 用途                                                          |
-| -------- | ----------------------------------- | ------------------------------------------------------------- |
-| `GET`    | `peq-configs/all`                   | 分页浏览/搜索社区 PEQ（返回 `{ list, total }`）               |
-| `GET`    | `peq-configs/{id}`                  | 获取单条 PEQ 详情                                             |
-| `GET`    | `peq-configs/mine`                  | 获取我上传的 PEQ 列表                                         |
-| `POST`   | `peq-configs`                       | 上传/发布新 PEQ 配置                                          |
-| `DELETE` | `peq-configs/{id}`                  | 删除我的 PEQ 配置                                             |
-| `PATCH`  | `peq-configs/{id}/addLike`          | 点赞                                                          |
-| `PATCH`  | `peq-configs/{id}/cancelLike`       | 取消点赞                                                      |
-| `PATCH`  | `peq-configs/{id}/addFavorite`      | 收藏                                                          |
-| `PATCH`  | `peq-configs/{id}/cancelFavorite`   | 取消收藏                                                      |
-| `PATCH`  | `peq-configs/{id}/addDownloadCount` | 记录下载/应用次数                                             |
-| `GET`    | `peq-config-favorites/list`         | 获取我的收藏列表                                              |
-| `GET`    | `peq-config-comments/all`           | 获取调音评论列表                                              |
-| `POST`   | `peq-config-comments`               | 发表调音评论                                                  |
-| `GET`    | `peq-config-tags/list`              | 获取标签列表                                                  |
-| `GET`    | `peq-config-tags/typelist`          | 获取标签分类列表                                              |
-| `GET`    | `headphone-models/list`             | 获取适用设备型号列表                                          |
-| `POST`   | `/file/{type}`                      | 上传文件（`type`: `peq-config-file` 或 `freq-response-file`） |
+| 方法     | 路径                                | 用途                                                                                         |
+| -------- | ----------------------------------- | -------------------------------------------------------------------------------------------- |
+| `GET`    | `peq-configs/all`                   | 分页浏览/搜索社区 PEQ（查询参数 `pageIndex`、`pageSize`、`productUuid`、`keyword`、`tagId`） |
+| `GET`    | `peq-configs/{id}`                  | 获取单条 PEQ 详情（返回 `{"code":0,"desc":"success","data":{...}}`，含数值 `id` 与 `uuid`）  |
+| `GET`    | `peq-configs/mine`                  | 获取我上传的 PEQ 列表                                                                        |
+| `POST`   | `peq-configs`                       | 上传/发布新 PEQ 配置                                                                         |
+| `DELETE` | `peq-configs/{id}`                  | 删除我的 PEQ 配置                                                                            |
+| `PATCH`  | `peq-configs/{id}/addLike`          | 点赞                                                                                         |
+| `PATCH`  | `peq-configs/{id}/cancelLike`       | 取消点赞                                                                                     |
+| `PATCH`  | `peq-configs/{id}/addFavorite`      | 收藏                                                                                         |
+| `PATCH`  | `peq-configs/{id}/cancelFavorite`   | 取消收藏                                                                                     |
+| `PATCH`  | `peq-configs/{id}/addDownloadCount` | 记录下载/应用次数                                                                            |
+| `GET`    | `peq-config-favorites/list`         | 获取我的收藏列表                                                                             |
+| `GET`    | `peq-config-comments/all`           | 获取调音评论列表                                                                             |
+| `POST`   | `peq-config-comments`               | 发表调音评论                                                                                 |
+| `GET`    | `peq-config-tags/list`              | 获取标签列表                                                                                 |
+| `GET`    | `peq-config-tags/typelist`          | 获取标签分类列表                                                                             |
+| `GET`    | `headphone-models/list`             | 获取适用设备型号列表                                                                         |
+| `POST`   | `/file/{type}`                      | 上传文件（`type`: `peq-config-file` 或 `freq-response-file`）                                |
+
+### 线上真实查询参数与载荷契约（已实测验证）
+
+1. **查询参数（`GET /api/v2/peq-configs/all`）**：
+   - 分页参数必须使用 **`pageIndex`**（1-based）与 `pageSize`；发送 `page` 会触发 `HTTP 400 Bad Request`。
+   - 产品过滤参数必须使用驼峰 **`productUuid`**（MM3A 为 `7898e618-1559-4bf4-8edc-79924a796906`）；发送全小写 `productuuid` 会触发 `HTTP 400`。
+   - 关键词搜索参数为 `keyword`，标签过滤参数为 `tagId`。
+2. **列表响应信封与字符串数字字段**：
+   - 线上响应包裹在 `{"code": 0, "desc": "success", "data": {"list": [...], "total": ...}}` 中（客户端同时兼容直接 `{"list": [...], "total": ...}` 响应）。
+   - `like`、`dislike`、`favorite`、`downloadcount`、`comment_count` 在线上以**数字字符串**返回（如 `"0"`），反序列化器必须同时兼容整数与数字字符串。
+   - 列表项同时可能出现 `productuuid` 与 `productUuid`、`tags`（`[{uuid, name}]` 或字符串数组）与 `newTags`（`[{uuid, title, type}]`），详情接口同时返回整数 `id` 与字符串 `uuid`，客户端须无冲突兼容解析。
+3. **静态 CDN PEQ 文件载荷（`peq-config-file/*.txt`）**：
+   - 列表项本身**不含内联 `bands` 数组**，PEQ 频段存放在静态 CDN 路径 `file`（如 `peq-config-file/e5Wl1D_eLNcmxdsFzG9WF.txt`）中，客户端按区域拼接 `https://cdn.moondroplab.tech/<file>`（海外区 `https://kaigai.cdn.moondroplab.tech/<file>`）下载（须执行防 SSRF 与防路径穿越校验）。
+   - 文件内容为 JSON 数组，元素形如 `{"id":"0","frequency":"185","gain":"-4.796875","q":"0.7109375","filter":"4"}`（数值字段兼容数字与数字字符串）。
+   - `filter` 数值映射与官方 Hub 前端 `ai` 表及 MM3A 固件 `XCOD+0x97AFC` 内部字节完全一致：
+     - `0` = `Peaking`
+     - `1` = `LowPass`
+     - `2` = `HighPass`
+     - `3` = `LowShelf`
+     - `4` = `HighShelf`
+     - `255` / `"off"` = `Off`
 
 > **安全应用约束**：从社区拉取的 PEQ 写入 MM3A 前，**必须**在客户端执行本地安全钳位（`PRE_GAIN ∈ [-128.0, 0.0]` dB、频段参数范围校验、原厂模式下避免高频自动写盘），并遵循 `duckPreGainOnEqWrite` 防爆音流程。
 

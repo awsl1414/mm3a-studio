@@ -3,20 +3,29 @@ import type {
   AutoEqTargetCurve,
   CommunityPreset,
   CommunityRegion,
+  CustomThemeTokens,
   DeviceCapabilities,
   EqPresetMeta,
   FilterType,
   FirmwareTrack,
+  FrPointDto,
   InputSource,
   InputSourceMeta,
+  MascotPersonaId,
+  MascotSize,
+  NotificationPreferencesDto,
   PatchProfileId,
   PeqBand,
   StudioSnapshotDto,
+  StudioThemeId,
+  TargetCurveItem,
+  ThemeBaseScheme,
 } from './types';
 
 /** 与 `crates/mm3a-protocol/src/constants.rs` 严格对齐的声学与硬件物理边界常量。 */
 export const PEQ_LIMITS = {
   BAND_COUNT: 8,
+  WORKBENCH_MAX_BANDS: 16,
   FREQ_MIN: 20,
   FREQ_MAX: 20_000,
   Q_MIN: 0.1,
@@ -28,6 +37,17 @@ export const PEQ_LIMITS = {
   MASTER_VOL_MAX: 16,
   MASTER_VOL_RANGE_DB: 45.0,
 } as const;
+
+/** 相对主音量快捷步进增量集合（主控台、托盘浮窗与全局快捷键共用）。 */
+export const VOLUME_STEP_DELTAS = [-2, -1, 1, 2] as const;
+export type VolumeStepDelta = (typeof VOLUME_STEP_DELTAS)[number];
+
+/** 倒计时关机可选预设时长（分钟，强制仅临时生效）。 */
+export const OFF_TIMER_PRESET_MINUTES = [15, 30, 60, 90, 120] as const;
+
+export function computeSteppedVolume(currentStep: number, delta: number): number {
+  return Math.max(0, Math.min(PEQ_LIMITS.MASTER_VOL_MAX, Math.round(currentStep + delta)));
+}
 
 export const PRE_GAIN_SLIDER_MIN_DB = -24;
 
@@ -65,6 +85,38 @@ export const UI_THROTTLE_MS = {
   LED_BRIGHTNESS: 60,
 } as const;
 
+/** 应用内轻薄微反馈胶囊自动消失时长与堆叠上限（唯一常量源）。 */
+export const TOAST_TIMING_MS = {
+  INFO: 2_800,
+  SUCCESS: 2_800,
+  WARNING: 4_000,
+  ERROR: 4_000,
+  QUOTE: 5_500,
+} as const;
+
+export const TOAST_MAX_VISIBLE = 2;
+
+export const NOTIFICATION_COOLDOWN_MS = {
+  DEVICE_CONNECTION: 10_000,
+  OTA_EXIT_BLOCKED: 3_000,
+  AUTOMATION_AND_POWER: 3_000,
+} as const;
+
+export function createDefaultNotificationPreferences(): NotificationPreferencesDto {
+  return {
+    enabled: true,
+    categories: {
+      deviceEvents: true,
+      otaEvents: true,
+      automationAndPower: true,
+      careGreetings: true,
+      trayHints: true,
+    },
+    trayMinimizeHintShown: false,
+    lastGreetingNoticeKey: null,
+  };
+}
+
 export const FOT_CONSTANTS = {
   EXPECTED_SIZE: 857_088,
   BLOCKS: 1_674,
@@ -95,6 +147,95 @@ export const AUTOEQ_TARGET_CURVES: readonly AutoEqTargetCurve[] = [
 ];
 
 export const COMMUNITY_REGIONS: readonly CommunityRegion[] = ['cn', 'en', 'jp', 'kr'];
+
+/** 与 `crates/mm3a-community/src/auth.rs` 对齐的官方 Hub 邮箱注册字段边界。 */
+export const COMMUNITY_REGISTER_LIMITS = {
+  USERNAME_MIN: 3,
+  USERNAME_MAX: 32,
+  EMAIL_MAX: 180,
+  PASSWORD_MIN: 6,
+  PASSWORD_MAX: 12,
+  EMAIL_CODE_COOLDOWN_SEC: 60,
+} as const;
+
+/** 与 `apps/studio/src-tauri/src/dto.rs` 白名单完全一致的官方社区网页地址。 */
+export const COMMUNITY_WEB_URLS: Readonly<Record<CommunityRegion, string>> = {
+  cn: 'https://hub.moondroplab.tech/',
+  en: 'https://hub.moondroplab.com/',
+  jp: 'https://hub.moondrop.co.jp/',
+  kr: 'https://hub.moondroplab.com/',
+};
+
+export const BUILTIN_THEME_IDS: readonly StudioThemeId[] = [
+  'starlight-monitor',
+  'sakura-sky',
+  'vdsf-overdrive',
+];
+
+/** 内置主题语义色卡真相源（与 `app.css` 保持一致，供设置页色块预览与自定义主题克隆起点）。 */
+export const BUILTIN_THEME_PALETTES: Record<
+  StudioThemeId,
+  { baseScheme: ThemeBaseScheme; tokens: CustomThemeTokens }
+> = {
+  'starlight-monitor': {
+    baseScheme: 'dark',
+    tokens: {
+      bg: '#090c13',
+      surface: '#101520',
+      panel: '#161d2c',
+      elevated: '#202a3e',
+      border: '#2e3a54',
+      ink: '#edf2fb',
+      muted: '#b3bed6',
+      accentCyan: '#54bbf0',
+      accentRose: '#ee74a0',
+      accentAmber: '#f0a83a',
+    },
+  },
+  'sakura-sky': {
+    baseScheme: 'light',
+    tokens: {
+      bg: '#f5f7fd',
+      surface: '#ffffff',
+      panel: '#ecf1fa',
+      elevated: '#e0e8f6',
+      border: '#cad4e8',
+      ink: '#141b2d',
+      muted: '#3f4d6b',
+      accentCyan: '#0369a1',
+      accentRose: '#e11d48',
+      accentAmber: '#b45309',
+    },
+  },
+  'vdsf-overdrive': {
+    baseScheme: 'dark',
+    tokens: {
+      bg: '#0a0714',
+      surface: '#120d22',
+      panel: '#19122f',
+      elevated: '#241a43',
+      border: '#3d2c6f',
+      ink: '#f6f1ff',
+      muted: '#c4b5e6',
+      accentCyan: '#22d3ee',
+      accentRose: '#fb7185',
+      accentAmber: '#e879f9',
+    },
+  },
+};
+
+export const CUSTOM_THEME_TOKEN_KEYS: ReadonlyArray<keyof CustomThemeTokens> = [
+  'bg',
+  'surface',
+  'panel',
+  'elevated',
+  'border',
+  'ink',
+  'muted',
+  'accentCyan',
+  'accentRose',
+  'accentAmber',
+];
 
 export const PATCH_PROFILE_IDS: readonly PatchProfileId[] = ['v2-lite', 'v2-full', 'v2-debug'];
 
@@ -156,6 +297,29 @@ export const SAMPLE_APO_TEXT = [
 /** 限制本地自定义头像体积（1.5 MB），避免超出浏览器 localStorage 配额。 */
 export const MAX_CUSTOM_AVATAR_BYTES = 1_500_000;
 
+export const MASCOT_PERSONA_IDS: readonly MascotPersonaId[] = ['mia', 'haru', 'luna'];
+
+export const MASCOT_SIZES: readonly MascotSize[] = ['compact', 'balanced', 'showcase'];
+
+/** 看板娘各尺寸档位的严格固定像素高度，确保跨 7 页 × 双语 × 主题 0 px 跳变。 */
+export const MASCOT_SLOT_HEIGHTS: Readonly<Record<MascotSize | 'collapsed', number>> = {
+  compact: 108,
+  balanced: 132,
+  showcase: 152,
+  collapsed: 62,
+};
+
+export const MASCOT_LIMITS = {
+  NAME_MAX_LEN: 16,
+  CUSTOM_GREETING_MAX_LEN: 48,
+  FLOATING_OPACITY_MIN: 0.65,
+  FLOATING_OPACITY_MAX: 1.0,
+  DEFAULT_FLOATING_OPACITY: 0.95,
+  TAP_REACTION_MS: 1_800,
+  VU_ACTIVE_THRESHOLD: 0.08,
+  FLOATING_SIZE_PX: 76,
+} as const;
+
 export const VU_METER_CONFIG = {
   SEGMENTS: 24,
   PEAK_SCALE: 32_768,
@@ -171,6 +335,122 @@ export const VU_METER_CONFIG = {
 } as const;
 
 export const DEFAULT_PEQ_FREQS_HZ = [62, 125, 250, 500, 1_000, 2_500, 6_000, 12_000] as const;
+
+/** 16 段可扩展调音台默认频点表（20 Hz–20 kHz 对数均匀分布）。 */
+export const EXTENDED_PEQ_DEFAULT_FREQS_HZ = [
+  32, 62, 90, 125, 180, 250, 360, 500, 750, 1_000, 1_600, 2_500, 4_000, 6_000, 10_000, 16_000,
+] as const;
+
+/**
+ * MM3A 近场有源监听默认基准原始频响（48 点对数采样，以 60 dB @ 500 Hz 对齐）。
+ * 在线拉取官方真实 MM3A FR 前或离线环境下作为优雅默认基线。
+ */
+export const MM3A_BASELINE_FR_POINTS: readonly FrPointDto[] = [
+  { freqHz: 20, splDb: 45.2 },
+  { freqHz: 24, splDb: 47.6 },
+  { freqHz: 28, splDb: 49.8 },
+  { freqHz: 32, splDb: 52.0 },
+  { freqHz: 38, splDb: 54.6 },
+  { freqHz: 44, splDb: 56.9 },
+  { freqHz: 50, splDb: 58.6 },
+  { freqHz: 56, splDb: 59.5 },
+  { freqHz: 63, splDb: 60.1 },
+  { freqHz: 72, splDb: 60.4 },
+  { freqHz: 82, splDb: 60.5 },
+  { freqHz: 95, splDb: 60.6 },
+  { freqHz: 110, splDb: 60.7 },
+  { freqHz: 130, splDb: 60.9 },
+  { freqHz: 155, splDb: 60.8 },
+  { freqHz: 180, splDb: 60.4 },
+  { freqHz: 210, splDb: 59.8 },
+  { freqHz: 250, splDb: 59.6 },
+  { freqHz: 300, splDb: 59.8 },
+  { freqHz: 360, splDb: 59.9 },
+  { freqHz: 430, splDb: 60.0 },
+  { freqHz: 500, splDb: 60.0 },
+  { freqHz: 600, splDb: 60.1 },
+  { freqHz: 720, splDb: 60.1 },
+  { freqHz: 860, splDb: 60.0 },
+  { freqHz: 1_000, splDb: 60.0 },
+  { freqHz: 1_200, splDb: 59.9 },
+  { freqHz: 1_450, splDb: 59.8 },
+  { freqHz: 1_750, splDb: 59.7 },
+  { freqHz: 2_100, splDb: 59.6 },
+  { freqHz: 2_500, splDb: 59.5 },
+  { freqHz: 3_000, splDb: 59.8 },
+  { freqHz: 3_600, splDb: 60.1 },
+  { freqHz: 4_300, splDb: 60.2 },
+  { freqHz: 5_100, splDb: 60.0 },
+  { freqHz: 6_000, splDb: 59.9 },
+  { freqHz: 7_200, splDb: 60.1 },
+  { freqHz: 8_500, splDb: 60.3 },
+  { freqHz: 10_000, splDb: 60.1 },
+  { freqHz: 11_500, splDb: 59.9 },
+  { freqHz: 13_000, splDb: 59.7 },
+  { freqHz: 14_500, splDb: 59.5 },
+  { freqHz: 16_000, splDb: 59.3 },
+  { freqHz: 17_200, splDb: 59.1 },
+  { freqHz: 18_200, splDb: 58.9 },
+  { freqHz: 19_000, splDb: 58.6 },
+  { freqHz: 19_500, splDb: 58.4 },
+  { freqHz: 20_000, splDb: 58.2 },
+] as const;
+
+const STANDARD_TARGET_FREQS_HZ = [
+  20, 30, 45, 63, 90, 125, 180, 250, 360, 500, 750, 1_000, 1_500, 2_000, 2_500, 3_200, 4_000, 5_000,
+  6_300, 8_000, 10_000, 12_500, 16_000, 20_000,
+] as const;
+
+function buildTargetPoints(offsets: readonly number[]): FrPointDto[] {
+  return STANDARD_TARGET_FREQS_HZ.map((freqHz, idx) => ({
+    freqHz,
+    splDb: 60.0 + (offsets[idx] ?? 0),
+  }));
+}
+
+/** 4 条内置标准目标参考频响（以 60 dB @ 500 Hz 对齐）。 */
+export const STANDARD_TARGET_CURVES: readonly TargetCurveItem[] = [
+  {
+    id: 'std-vdsf-monitor',
+    name: 'VDSF Monitor',
+    group: 'standard',
+    tags: ['Monitor', 'VDSF', 'Flat'],
+    points: buildTargetPoints([
+      -2.0, -1.0, -0.3, 0.2, 0.2, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.1, 0.1, 0.0, 0.0,
+      -0.1, -0.2, -0.4, -0.6, -0.9, -1.2,
+    ]),
+  },
+  {
+    id: 'std-hifi',
+    name: 'Hi-Fi 音乐',
+    group: 'standard',
+    tags: ['Hi-Fi', 'Music'],
+    points: buildTargetPoints([
+      1.6, 2.0, 2.1, 1.9, 1.5, 1.0, 0.5, 0.2, 0.0, 0.0, 0.0, 0.1, 0.2, 0.3, 0.3, 0.2, 0.0, -0.2,
+      -0.4, -0.6, -0.7, -0.8, -1.0, -1.2,
+    ]),
+  },
+  {
+    id: 'std-cinema',
+    name: 'Cinema 影音',
+    group: 'standard',
+    tags: ['Cinema', 'Movie'],
+    points: buildTargetPoints([
+      2.6, 3.3, 3.4, 3.0, 2.2, 1.3, 0.5, 0.0, -0.2, 0.0, 0.3, 0.8, 1.1, 1.2, 1.2, 1.0, 0.8, 0.5,
+      0.3, 0.2, 0.1, 0.0, -0.3, -0.6,
+    ]),
+  },
+  {
+    id: 'std-vocal',
+    name: 'Vocal 人声',
+    group: 'standard',
+    tags: ['Vocal', 'Pop'],
+    points: buildTargetPoints([
+      -2.2, -1.8, -1.6, -1.4, -1.1, -0.8, -0.5, -0.3, -0.1, 0.0, 0.3, 0.7, 1.3, 1.7, 1.9, 1.7, 1.2,
+      0.5, -0.2, -0.4, -0.3, -0.2, -0.4, -0.8,
+    ]),
+  },
+] as const;
 
 export const AUDIO_DEFAULTS = {
   BIT_DEPTH: 24,
@@ -401,6 +681,7 @@ export function createDisconnectedSnapshot(): StudioSnapshotDto {
     revision: 0,
     connected: false,
     transportMode: 'disconnected',
+    canControlOffTimer: false,
     deviceName: 'MOONDROP MM3A',
     firmwareVersion: '',
     firmwareTrack: 'Stock125',
@@ -426,6 +707,7 @@ export function createDisconnectedSnapshot(): StudioSnapshotDto {
     peqBands: createFlatPeqBands(),
     preGainDb: 0.0,
     led: {
+      mode: 'stock',
       custom_rgb_enabled: false,
       brightness: LED_DEFAULTS.DEFAULT_BRIGHTNESS,
       r: LED_DEFAULTS.DEFAULT_RGB[0],
@@ -477,11 +759,16 @@ export function createDisconnectedSnapshot(): StudioSnapshotDto {
     preferences: {
       theme: 'starlight-monitor',
       locale: DEFAULT_LOCALE,
+      activeThemeId: null,
+      customThemes: [],
       overdriveUnlocked: false,
       pureMonitorMode: false,
       minimizeToTray: true,
       launchAtLogin: false,
       autoReconnectOnWake: true,
+      popoverPinned: true,
+      popoverAutoHideOnBlur: false,
+      notifications: createDefaultNotificationPreferences(),
     },
   };
 }

@@ -187,6 +187,103 @@ pub fn normalize_windows_setupapi_usb_ancestor(hid_path: &str) -> Option<String>
     Some(format!("win-usb:{base_hw_id}#{instance_id}"))
 }
 
+/// 从 macOS `IOKit` 音频设备路径或 `CoreAudio` UID 提取物理 `IOUSBHostDevice` 祖先路径摘要，
+/// 使其与 [`normalize_macos_iokit_usb_ancestor`] 对同一物理设备产生一致的规范前缀。
+pub fn normalize_macos_audio_iokit_usb_ancestor(audio_path: &str) -> Option<String> {
+    let trimmed = audio_path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    for marker in [
+        "/IOUSBHostInterface",
+        "/AppleUSBAudioDevice",
+        "/AppleUSBAudioEngine",
+        "/IOAudioEngine",
+    ] {
+        if let Some(idx) = trimmed.find(marker) {
+            let prefix = trimmed[..idx].trim_end_matches('/');
+            if !prefix.is_empty() {
+                return Some(prefix.to_owned());
+            }
+        }
+    }
+    // 处理形如 `AppleUSBAudioEngine:MOONDROP:MM3A:14200000:1` 的 CoreAudio UID 定位串。
+    if let Some(rest) = trimmed.strip_prefix("AppleUSBAudioEngine:") {
+        let segments: Vec<&str> = rest.split(':').filter(|s| !s.is_empty()).collect();
+        if segments.len() >= 3 {
+            let location_id = segments[segments.len().saturating_sub(2)];
+            if !location_id.is_empty() {
+                return Some(format!(
+                    "macos-usb-audio:{}",
+                    location_id.to_ascii_lowercase()
+                ));
+            }
+        }
+    }
+    normalize_macos_iokit_usb_ancestor(trimmed)
+}
+
+/// 从 Windows `SetupAPI` / `WASAPI` 音频端点设备路径（如 `\\?\usb#vid_35d8&pid_012e&mi_00#7&...#{...}`）
+/// 剥离接口号与 GUID 后缀，使其与 [`normalize_windows_setupapi_usb_ancestor`] 对同一物理设备对齐。
+pub fn normalize_windows_audio_setupapi_usb_ancestor(endpoint_path: &str) -> Option<String> {
+    let trimmed = endpoint_path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    // 排除非 USB 总线音频端点（如板载 HDAUDIO / SWD 虚拟设备）。
+    let stripped = lower.strip_prefix(r"\\?\").unwrap_or(&lower);
+    let bus = stripped.split('#').next()?.trim();
+    if !matches!(bus, "usb" | "hid" | "usbaudio") {
+        return None;
+    }
+    normalize_windows_setupapi_usb_ancestor(trimmed)
+}
+
+/// 比较归一化后的 HID 与音频输出物理 USB 祖先路径是否指向同一物理设备（Fail-Closed）。
+pub fn audio_ancestors_match(hid_ancestor: &str, audio_ancestor: &str) -> bool {
+    let hid = hid_ancestor.trim();
+    let audio = audio_ancestor.trim();
+    !hid.is_empty() && !audio.is_empty() && hid == audio
+}
+
+/// 在指定 `sysfs` 声卡目录（默认 `/sys/class/sound`）下扫描 `card*/device`，
+/// 纯安全解析与 `hid_ancestor` 共享同一物理 USB 祖先节点的音频输出设备路径。
+pub fn probe_linux_audio_usb_ancestor_in_root(
+    sound_class_root: &Path,
+    hid_ancestor: &str,
+) -> Option<String> {
+    let expected = normalize_linux_sysfs_usb_ancestor(hid_ancestor)?;
+    let entries = std::fs::read_dir(sound_class_root).ok()?;
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            continue;
+        };
+        if !name.starts_with("card") || name.contains('-') {
+            continue;
+        }
+        let dev_link = entry.path().join("device");
+        let Ok(canonical) = std::fs::canonicalize(&dev_link) else {
+            continue;
+        };
+        let Some(canon_str) = canonical.to_str() else {
+            continue;
+        };
+        if let Some(audio_ancestor) = normalize_linux_sysfs_usb_ancestor(canon_str)
+            && audio_ancestors_match(&expected, &audio_ancestor)
+        {
+            return Some(audio_ancestor);
+        }
+    }
+    None
+}
+
+/// 在 Linux `/sys/class/sound/card*/device` 中探测与当前 HID 物理 USB 祖先一致的声卡祖先路径。
+pub fn resolve_linux_audio_usb_ancestor(hid_ancestor: &str) -> Option<String> {
+    probe_linux_audio_usb_ancestor_in_root(Path::new("/sys/class/sound"), hid_ancestor)
+}
+
 /// 按当前操作系统解析 HID 设备路径对应的物理 USB 祖先路径（Fail-Closed：缺失或非法时返回 `None`）。
 pub fn resolve_hid_usb_ancestor_path(hid_path: &str) -> Option<String> {
     let trimmed = hid_path.trim();
@@ -283,11 +380,19 @@ pub fn discover_mm3a_hid_devices() -> Result<Vec<DiscoveredHidDevice>, Transport
             continue;
         }
 
+        let hid_ancestor = resolve_hid_usb_ancestor_path(&path);
+        #[cfg(target_os = "linux")]
+        let audio_ancestor = hid_ancestor
+            .as_deref()
+            .and_then(resolve_linux_audio_usb_ancestor);
+        #[cfg(not(target_os = "linux"))]
+        let audio_ancestor = None;
+
         let identity = PhysicalDeviceIdentity {
             usb_vid: Some(info.vendor_id()),
             usb_pid: Some(info.product_id()),
-            hid_usb_ancestor_path: resolve_hid_usb_ancestor_path(&path),
-            audio_usb_ancestor_path: None,
+            hid_usb_ancestor_path: hid_ancestor,
+            audio_usb_ancestor_path: audio_ancestor,
             hid_has_report_4b: true,
             usb_serial: info.serial_number().map(str::to_owned),
             ble_address: None,

@@ -21,15 +21,17 @@ use crate::constants::{
 use crate::error::ProtocolError;
 use crate::hid::{
     decode_lr_balance_attenuation_steps, decode_vu_telemetry_v21_payload,
-    encode_lr_balance_attenuation_steps, validate_peq_band,
+    encode_lr_balance_attenuation_steps, encode_volume_command_payload, validate_peq_band,
 };
 use crate::nvram::{
-    V2_FLAG_AUTO_SLEEP, V2_FLAG_LED_CUSTOM_RGB, V2_FLAG_PROMPT_TONE_MUTED, V2_FLAG_USB_KEEPALIVE,
+    V2_FLAG_AUTO_SLEEP, V2_FLAG_LED_MODE_MASK, V2_FLAG_PROMPT_TONE_MUTED, V2_FLAG_USB_KEEPALIVE,
+    V2_FLAG_VALID_MASK,
 };
 use crate::pregain::{encode_pre_gain_sixtieth_strict, sixtieth_db_to_db};
 use crate::types::{
     BootConfig, DeviceSnapshot, EqPreset, FilterType, FirmwareTrack, InputSource, LedConfig,
-    PeqBand, SleepConfig, StereoVuTelemetry, sample_rate_from_sys52,
+    LedMode, PeqBand, PersistenceMode, SleepConfig, StereoVuTelemetry, VolumeCommand,
+    sample_rate_from_sys52,
 };
 
 const VENDOR_HI: u8 = (GAIA_VENDOR_ID >> 8) as u8;
@@ -275,6 +277,26 @@ fn fixed_request_1(feature: GaiaFeature, op: u8, arg0: u8) -> Vec<u8> {
     vec![VENDOR_HI, VENDOR_LO, feature.request_byte(), op, arg0]
 }
 
+/// 统一校验 GAIA 响应操作码的错误标志位（`bit 7 = 0x80`），映射为强类型设备错误。
+fn check_gaia_error_bit(pdu: &GaiaPdu, feature: GaiaFeature) -> Result<(), ProtocolError> {
+    if (pdu.op & GAIA_OP_ERROR_BIT) != 0 {
+        let base_op = pdu.op & GAIA_OP_CODE_MASK;
+        let code = pdu.payload.first().copied().unwrap_or(0xFF);
+        if code == GAIA_ERR_IN_PROGRESS {
+            return Err(ProtocolError::GaiaOperationInProgress {
+                feature: feature.request_byte(),
+                op: base_op,
+            });
+        }
+        return Err(ProtocolError::GaiaDeviceError {
+            feature: feature.request_byte(),
+            op: base_op,
+            code,
+        });
+    }
+    Ok(())
+}
+
 pub fn f0_get_device_name() -> Vec<u8> {
     fixed_request(GaiaFeature::Core, gaia_ops::F0_GET_DEVICE_NAME)
 }
@@ -473,15 +495,38 @@ pub fn decode_f5_peq_all_response(
 
 pub fn decode_f5_eq_preset_response(bytes: &[u8]) -> Result<EqPreset, ProtocolError> {
     let pdu = GaiaPdu::decode_ble(bytes)?;
-    if pdu.feature_byte != GaiaFeature::Eq.response_byte()
-        || pdu.op != gaia_ops::F5_GET_EQ_PRESET
-        || pdu.payload.is_empty()
-    {
+    if pdu.feature_byte != GaiaFeature::Eq.response_byte() {
+        return Err(ProtocolError::InvalidGaiaPdu {
+            reason: "非预期的 F5 GET EQ 预设响应".to_owned(),
+        });
+    }
+    check_gaia_error_bit(&pdu, GaiaFeature::Eq)?;
+    if pdu.op != gaia_ops::F5_GET_EQ_PRESET || pdu.payload.is_empty() {
         return Err(ProtocolError::InvalidGaiaPdu {
             reason: "非预期的 F5 GET EQ 预设响应".to_owned(),
         });
     }
     EqPreset::try_from(pdu.payload[0])
+}
+
+/// 校验 `BLE GAIA F5` `0x0A03` 切换 EQ 预设写响应（识别 `op & 0x80` 设备错误位，绝不静默吞错）。
+pub fn decode_f5_set_eq_preset_ack_response(bytes: &[u8]) -> Result<(), ProtocolError> {
+    let pdu = GaiaPdu::decode_ble(bytes)?;
+    if pdu.feature_byte != GaiaFeature::Eq.response_byte() {
+        return Err(ProtocolError::InvalidGaiaPdu {
+            reason: format!(
+                "非预期的 F5 SET EQ 预设响应功能字节 0x{:02X}",
+                pdu.feature_byte
+            ),
+        });
+    }
+    check_gaia_error_bit(&pdu, GaiaFeature::Eq)?;
+    if pdu.op != gaia_ops::F5_SET_EQ_PRESET {
+        return Err(ProtocolError::InvalidGaiaPdu {
+            reason: format!("非预期的 F5 SET EQ 预设响应操作码 0x{:02X}", pdu.op),
+        });
+    }
+    Ok(())
 }
 
 pub fn f14_get_prompt_tone() -> Vec<u8> {
@@ -651,11 +696,66 @@ pub fn f31_set_auto_sleep(
     .encode_ble()
 }
 
+/// 编码 `GAIA F31 op 0x02` 自动休眠写入帧并显式指定持久性（`[en, tmo_lo, tmo_hi, persist]`）。
+pub fn f31_set_auto_sleep_with_persistence(
+    enabled: bool,
+    timeout_sec: u16,
+    persistence: PersistenceMode,
+) -> Result<Vec<u8>, ProtocolError> {
+    if timeout_sec != 0 && !(SLEEP_TIMEOUT_MIN_SEC..=SLEEP_TIMEOUT_MAX_SEC).contains(&timeout_sec) {
+        return Err(ProtocolError::InvalidParameter {
+            field: "timeout_sec",
+            reason: format!(
+                "期望 0 或 {SLEEP_TIMEOUT_MIN_SEC}..={SLEEP_TIMEOUT_MAX_SEC}，实际为 {timeout_sec}"
+            ),
+        });
+    }
+    let tmo = timeout_sec.to_le_bytes();
+    GaiaPdu::request(
+        GaiaFeature::UnifiedV2,
+        gaia_ops::F31_SET_AUTO_SLEEP,
+        [u8::from(enabled), tmo[0], tmo[1], persistence.as_u8()],
+    )
+    .encode_ble()
+}
+
+/// 校验 `GAIA F31` 触发型命令（如 `op 0x0C` 进入配对、`op 0x0D` 清 PDL）的 5 字节 ACK 响应。
+///
+/// 严格校验 `00 1D 3F <expected_op> 01`；若设备置位 `op & 0x80` 返回错误（如 `00 1D 3F 8C 05`），
+/// 立即映射为强类型 [`ProtocolError::GaiaDeviceError`]。
+pub fn decode_f31_ack_response(bytes: &[u8], expected_op: u8) -> Result<(), ProtocolError> {
+    let pdu = GaiaPdu::decode_ble(bytes)?;
+    if pdu.feature_byte != GaiaFeature::UnifiedV2.response_byte() {
+        return Err(ProtocolError::InvalidGaiaPdu {
+            reason: format!(
+                "非预期的 F31 ACK 响应功能字节 0x{:02X}（期望 0x{:02X}）",
+                pdu.feature_byte,
+                GaiaFeature::UnifiedV2.response_byte()
+            ),
+        });
+    }
+    check_gaia_error_bit(&pdu, GaiaFeature::UnifiedV2)?;
+    if pdu.op != expected_op || pdu.payload.as_slice() != [HID_BT_CTRL_ACTION_CONFIRM] {
+        return Err(ProtocolError::InvalidGaiaPdu {
+            reason: format!(
+                "非预期的 F31 op 0x{expected_op:02X} ACK 响应（实际 op=0x{:02X}, payload={:?}）",
+                pdu.op, pdu.payload
+            ),
+        });
+    }
+    Ok(())
+}
+
 /// 解码 F31 `op 0x01/0x02` 自动休眠响应（`00 1D 3F <01|02> <en> <tmo_lo> <tmo_hi>`）。
 pub fn decode_f31_auto_sleep_response(bytes: &[u8]) -> Result<(bool, u16), ProtocolError> {
     let pdu = GaiaPdu::decode_ble(bytes)?;
-    if pdu.feature_byte != GaiaFeature::UnifiedV2.response_byte()
-        || (pdu.op != gaia_ops::F31_GET_AUTO_SLEEP && pdu.op != gaia_ops::F31_SET_AUTO_SLEEP)
+    if pdu.feature_byte != GaiaFeature::UnifiedV2.response_byte() {
+        return Err(ProtocolError::InvalidGaiaPdu {
+            reason: "非预期的 F31 自动休眠响应".to_owned(),
+        });
+    }
+    check_gaia_error_bit(&pdu, GaiaFeature::UnifiedV2)?;
+    if (pdu.op != gaia_ops::F31_GET_AUTO_SLEEP && pdu.op != gaia_ops::F31_SET_AUTO_SLEEP)
         || pdu.payload.len() != usize::from(HID_SLEEP_TIMEOUT_RSP_LEN)
     {
         return Err(ProtocolError::InvalidGaiaPdu {
@@ -691,6 +791,17 @@ pub fn f31_set_master_vol(volume: u8, mute: Option<bool>) -> Result<Vec<u8>, Pro
     .encode_ble()
 }
 
+/// 使用强类型 [`VolumeCommand`] 编码 `GAIA F31 op 0x04` 写入帧（支持绝对/相对/仅静音翻转与持久性）。
+pub fn f31_set_master_vol_command(cmd: VolumeCommand) -> Result<Vec<u8>, ProtocolError> {
+    let payload = encode_volume_command_payload(cmd)?;
+    GaiaPdu::request(
+        GaiaFeature::UnifiedV2,
+        gaia_ops::F31_SET_MASTER_VOL,
+        payload,
+    )
+    .encode_ble()
+}
+
 /// 解码 F31 `op 0x03/0x04` 主音量响应（`op 0x03` 返回 `[vol, mute, max]`，`op 0x04` 返回 `[vol, mute]`）。
 pub fn decode_f31_master_vol_response(bytes: &[u8]) -> Result<(u8, bool, u8), ProtocolError> {
     let pdu = GaiaPdu::decode_ble(bytes)?;
@@ -699,6 +810,7 @@ pub fn decode_f31_master_vol_response(bytes: &[u8]) -> Result<(u8, bool, u8), Pr
             reason: "非预期的 F31 主音量响应".to_owned(),
         });
     }
+    check_gaia_error_bit(&pdu, GaiaFeature::UnifiedV2)?;
     let (vol, mute, max) = match (pdu.op, pdu.payload.as_slice()) {
         (gaia_ops::F31_GET_MASTER_VOL, [v, m, max]) => (*v, *m != 0, *max),
         (gaia_ops::F31_SET_MASTER_VOL, [v, m]) => (*v, *m != 0, MASTER_VOL_MAX),
@@ -722,11 +834,12 @@ pub fn f31_get_led_ctrl() -> Vec<u8> {
 }
 
 pub fn f31_set_led_ctrl(cfg: &LedConfig) -> Result<Vec<u8>, ProtocolError> {
+    let mode = cfg.effective_mode();
     GaiaPdu::request(
         GaiaFeature::UnifiedV2,
         gaia_ops::F31_SET_LED_CTRL,
         [
-            u8::from(cfg.custom_rgb_enabled),
+            mode.as_u8(),
             cfg.brightness,
             cfg.r,
             cfg.g,
@@ -740,22 +853,26 @@ pub fn f31_set_led_ctrl(cfg: &LedConfig) -> Result<Vec<u8>, ProtocolError> {
 /// 解码 F31 `op 0x05/0x06` LED 控制响应（`00 1D 3F <05|06> <mode> <bri> <R> <G> <B>`）。
 pub fn decode_f31_led_ctrl_response(bytes: &[u8]) -> Result<LedConfig, ProtocolError> {
     let pdu = GaiaPdu::decode_ble(bytes)?;
-    if pdu.feature_byte != GaiaFeature::UnifiedV2.response_byte()
-        || (pdu.op != gaia_ops::F31_GET_LED_CTRL && pdu.op != gaia_ops::F31_SET_LED_CTRL)
+    if pdu.feature_byte != GaiaFeature::UnifiedV2.response_byte() {
+        return Err(ProtocolError::InvalidGaiaPdu {
+            reason: "非预期的 F31 LED 控制响应".to_owned(),
+        });
+    }
+    check_gaia_error_bit(&pdu, GaiaFeature::UnifiedV2)?;
+    if (pdu.op != gaia_ops::F31_GET_LED_CTRL && pdu.op != gaia_ops::F31_SET_LED_CTRL)
         || pdu.payload.len() != usize::from(HID_LED_CTRL_RSP_LEN)
     {
         return Err(ProtocolError::InvalidGaiaPdu {
             reason: "非预期的 F31 LED 控制响应".to_owned(),
         });
     }
-    Ok(LedConfig {
-        custom_rgb_enabled: pdu.payload[0] != 0,
-        brightness: pdu.payload[1],
-        r: pdu.payload[2],
-        g: pdu.payload[3],
-        b: pdu.payload[4],
-        persist: true,
-    })
+    let mode = LedMode::try_from(pdu.payload[0])?;
+    Ok(LedConfig::from_mode(
+        mode,
+        pdu.payload[1],
+        [pdu.payload[2], pdu.payload[3], pdu.payload[4]],
+        true,
+    ))
 }
 
 pub fn f31_get_compact_snapshot() -> Vec<u8> {
@@ -771,8 +888,13 @@ pub fn decode_f31_compact_snapshot_response(
     firmware_version: impl Into<String>,
 ) -> Result<DeviceSnapshot, ProtocolError> {
     let pdu = GaiaPdu::decode_ble(bytes)?;
-    if pdu.feature_byte != GaiaFeature::UnifiedV2.response_byte()
-        || pdu.op != gaia_ops::F31_GET_COMPACT_SNAPSHOT
+    if pdu.feature_byte != GaiaFeature::UnifiedV2.response_byte() {
+        return Err(ProtocolError::InvalidGaiaPdu {
+            reason: "非预期的 F31 op 0x07 紧凑快照响应".to_owned(),
+        });
+    }
+    check_gaia_error_bit(&pdu, GaiaFeature::UnifiedV2)?;
+    if pdu.op != gaia_ops::F31_GET_COMPACT_SNAPSHOT
         || pdu.payload.len() != GAIA_F31_COMPACT_SNAPSHOT_PAYLOAD_LEN
     {
         return Err(ProtocolError::InvalidGaiaPdu {
@@ -817,6 +939,7 @@ pub fn decode_f31_compact_snapshot_response(
     let pre_gain_60th = i16::from_be_bytes([p[7], p[8]]);
     let lr_reverse = p[9] != 0;
     let v2_flags = p[10];
+    let led_mode = LedMode::from_v2_flags(v2_flags)?;
     let sr_ldac = p[15];
     let sample_rate_hz = sample_rate_from_sys52(sr_ldac & COMPACT_SR_CODE_MASK);
     let ldac_hires = (sr_ldac & COMPACT_LDAC_HIRES_BIT) != 0;
@@ -831,14 +954,7 @@ pub fn decode_f31_compact_snapshot_response(
         eq_preset,
         pre_gain_db: sixtieth_db_to_db(pre_gain_60th),
         lr_reverse,
-        led: LedConfig {
-            custom_rgb_enabled: (v2_flags & V2_FLAG_LED_CUSTOM_RGB) != 0,
-            brightness: p[11],
-            r: p[12],
-            g: p[13],
-            b: p[14],
-            persist: true,
-        },
+        led: LedConfig::from_mode(led_mode, p[11], [p[12], p[13], p[14]], true),
         led_state: None,
         sleep: SleepConfig {
             auto_sleep_enabled: (v2_flags & V2_FLAG_AUTO_SLEEP) != 0,
@@ -866,6 +982,21 @@ pub fn f31_set_boot_config(
     flags_mask: Option<u8>,
     flags_val: Option<u8>,
 ) -> Result<Vec<u8>, ProtocolError> {
+    if ((flags_mask.unwrap_or(0) | flags_val.unwrap_or(0)) & !V2_FLAG_VALID_MASK) != 0 {
+        return Err(ProtocolError::InvalidParameter {
+            field: "boot_config.flags",
+            reason: "boot_config 禁止设置保留标志位 bit7 (0x80)".to_owned(),
+        });
+    }
+    if let (Some(mask), Some(val)) = (flags_mask, flags_val)
+        && (mask & val & V2_FLAG_LED_MODE_MASK) == V2_FLAG_LED_MODE_MASK
+    {
+        return Err(ProtocolError::InvalidParameter {
+            field: "boot_config.flags",
+            reason: "禁止同时置位 V2_FLAG_LED_CUSTOM_RGB (0x04) 与 V2_FLAG_LED_VU_RHYTHM (0x40)"
+                .to_owned(),
+        });
+    }
     let src = boot_default_source.map_or(BOOT_SOURCE_FOLLOW_LAST, InputSource::as_u8);
     let mut payload = vec![src];
     if let (Some(mask), Some(val)) = (flags_mask, flags_val) {
@@ -880,11 +1011,45 @@ pub fn f31_set_boot_config(
     .encode_ble()
 }
 
+/// 编码 `GAIA F31 op 0x09` 启动配置写入帧并显式指定持久性（`[src, flags_mask, flags_val, persist]`）。
+pub fn f31_set_boot_config_with_persistence(
+    boot_default_source: Option<InputSource>,
+    flags_mask: u8,
+    flags_val: u8,
+    persistence: PersistenceMode,
+) -> Result<Vec<u8>, ProtocolError> {
+    if ((flags_mask | flags_val) & !V2_FLAG_VALID_MASK) != 0 {
+        return Err(ProtocolError::InvalidParameter {
+            field: "boot_config.flags",
+            reason: "boot_config 禁止设置保留标志位 bit7 (0x80)".to_owned(),
+        });
+    }
+    if (flags_mask & flags_val & V2_FLAG_LED_MODE_MASK) == V2_FLAG_LED_MODE_MASK {
+        return Err(ProtocolError::InvalidParameter {
+            field: "boot_config.flags",
+            reason: "禁止同时置位 V2_FLAG_LED_CUSTOM_RGB (0x04) 与 V2_FLAG_LED_VU_RHYTHM (0x40)"
+                .to_owned(),
+        });
+    }
+    let src = boot_default_source.map_or(BOOT_SOURCE_FOLLOW_LAST, InputSource::as_u8);
+    GaiaPdu::request(
+        GaiaFeature::UnifiedV2,
+        gaia_ops::F31_SET_BOOT_CONFIG,
+        [src, flags_mask, flags_val, persistence.as_u8()],
+    )
+    .encode_ble()
+}
+
 /// 解码 F31 `op 0x08/0x09` 启动配置响应（`00 1D 3F <08|09> <boot_src> <v2_flags> <prompt_mute>`）。
 pub fn decode_f31_boot_config_response(bytes: &[u8]) -> Result<BootConfig, ProtocolError> {
     let pdu = GaiaPdu::decode_ble(bytes)?;
-    if pdu.feature_byte != GaiaFeature::UnifiedV2.response_byte()
-        || (pdu.op != gaia_ops::F31_GET_BOOT_CONFIG && pdu.op != gaia_ops::F31_SET_BOOT_CONFIG)
+    if pdu.feature_byte != GaiaFeature::UnifiedV2.response_byte() {
+        return Err(ProtocolError::InvalidGaiaPdu {
+            reason: "非预期的 F31 启动配置响应".to_owned(),
+        });
+    }
+    check_gaia_error_bit(&pdu, GaiaFeature::UnifiedV2)?;
+    if (pdu.op != gaia_ops::F31_GET_BOOT_CONFIG && pdu.op != gaia_ops::F31_SET_BOOT_CONFIG)
         || pdu.payload.len() != usize::from(HID_BOOT_CONFIG_RSP_LEN)
     {
         return Err(ProtocolError::InvalidGaiaPdu {
@@ -911,8 +1076,13 @@ pub fn f31_get_vu_telemetry() -> Vec<u8> {
 /// 解码 `v2.1` `GAIA F31 op 0x0A` 遥测响应（`4 B` 头 + `14 B` 载荷 = `18 B <= 20 B`）。
 pub fn decode_f31_vu_telemetry_response(bytes: &[u8]) -> Result<StereoVuTelemetry, ProtocolError> {
     let pdu = GaiaPdu::decode_ble(bytes)?;
-    if pdu.feature_byte != GaiaFeature::UnifiedV2.response_byte()
-        || pdu.op != gaia_ops::F31_GET_VU_TELEMETRY
+    if pdu.feature_byte != GaiaFeature::UnifiedV2.response_byte() {
+        return Err(ProtocolError::InvalidGaiaPdu {
+            reason: "非预期的 F31 op 0x0A VU 遥测响应".to_owned(),
+        });
+    }
+    check_gaia_error_bit(&pdu, GaiaFeature::UnifiedV2)?;
+    if pdu.op != gaia_ops::F31_GET_VU_TELEMETRY
         || pdu.payload.len() != usize::from(HID_VU_TELEMETRY_V21_RSP_LEN)
     {
         return Err(ProtocolError::InvalidGaiaPdu {
@@ -937,13 +1107,29 @@ pub fn f31_set_bt_game_mode(enabled: bool) -> Result<Vec<u8>, ProtocolError> {
     .encode_ble()
 }
 
+/// 编码 `v2.1` `GAIA F31 op 0x0B` 蓝牙游戏低延迟模式写入请求并显式指定持久性（`[en, persist]`）。
+pub fn f31_set_bt_game_mode_with_persistence(
+    enabled: bool,
+    persistence: PersistenceMode,
+) -> Result<Vec<u8>, ProtocolError> {
+    GaiaPdu::request(
+        GaiaFeature::UnifiedV2,
+        gaia_ops::F31_BT_GAME_MODE,
+        [u8::from(enabled), persistence.as_u8()],
+    )
+    .encode_ble()
+}
+
 /// 解码 `v2.1` `GAIA F31 op 0x0B` 蓝牙游戏低延迟模式响应（`[en, latency_ms_lo, latency_ms_hi]`）。
 pub fn decode_f31_bt_game_mode_response(bytes: &[u8]) -> Result<(bool, u16), ProtocolError> {
     let pdu = GaiaPdu::decode_ble(bytes)?;
-    if pdu.feature_byte != GaiaFeature::UnifiedV2.response_byte()
-        || pdu.op != gaia_ops::F31_BT_GAME_MODE
-        || pdu.payload.len() != 3
-    {
+    if pdu.feature_byte != GaiaFeature::UnifiedV2.response_byte() {
+        return Err(ProtocolError::InvalidGaiaPdu {
+            reason: "非预期的 F31 op 0x0B 蓝牙游戏模式响应".to_owned(),
+        });
+    }
+    check_gaia_error_bit(&pdu, GaiaFeature::UnifiedV2)?;
+    if pdu.op != gaia_ops::F31_BT_GAME_MODE || pdu.payload.len() != 3 {
         return Err(ProtocolError::InvalidGaiaPdu {
             reason: "非预期的 F31 op 0x0B 蓝牙游戏模式响应".to_owned(),
         });
@@ -1003,13 +1189,41 @@ pub fn f31_set_bt_multipoint_labs(
     .encode_ble()
 }
 
+/// 编码 `v2.1` `GAIA F31 op 0x0E` 蓝牙一拖二 Labs 写入请求并显式指定持久性（`[en, force, persist]`）。
+pub fn f31_set_bt_multipoint_labs_with_persistence(
+    enabled: bool,
+    force_disable_ldac: bool,
+    persistence: PersistenceMode,
+) -> Result<Vec<u8>, ProtocolError> {
+    if enabled && !force_disable_ldac {
+        return Err(ProtocolError::InvalidParameter {
+            field: "force_disable_ldac",
+            reason: "开启蓝牙一拖二 Labs 时必须设置 force_disable_ldac=true，防止双 A2DP 与 LDAC 并发缓冲溢出"
+                .to_owned(),
+        });
+    }
+    GaiaPdu::request(
+        GaiaFeature::UnifiedV2,
+        gaia_ops::F31_BT_MULTIPOINT_LABS,
+        [
+            u8::from(enabled),
+            u8::from(force_disable_ldac),
+            persistence.as_u8(),
+        ],
+    )
+    .encode_ble()
+}
+
 /// 解码 `v2.1` `GAIA F31 op 0x0E` 蓝牙一拖二 Labs 响应（`[en, ldac_forced_off]`）。
 pub fn decode_f31_bt_multipoint_labs_response(bytes: &[u8]) -> Result<(bool, bool), ProtocolError> {
     let pdu = GaiaPdu::decode_ble(bytes)?;
-    if pdu.feature_byte != GaiaFeature::UnifiedV2.response_byte()
-        || pdu.op != gaia_ops::F31_BT_MULTIPOINT_LABS
-        || pdu.payload.len() != 2
-    {
+    if pdu.feature_byte != GaiaFeature::UnifiedV2.response_byte() {
+        return Err(ProtocolError::InvalidGaiaPdu {
+            reason: "非预期的 F31 op 0x0E 蓝牙一拖二 Labs 响应".to_owned(),
+        });
+    }
+    check_gaia_error_bit(&pdu, GaiaFeature::UnifiedV2)?;
+    if pdu.op != gaia_ops::F31_BT_MULTIPOINT_LABS || pdu.payload.len() != 2 {
         return Err(ProtocolError::InvalidGaiaPdu {
             reason: "非预期的 F31 op 0x0E 蓝牙一拖二 Labs 响应".to_owned(),
         });
@@ -1042,6 +1256,19 @@ pub fn f31_set_lr_balance(
     right_attenuation_db: f32,
     persist: bool,
 ) -> Result<Vec<u8>, ProtocolError> {
+    f31_set_lr_balance_with_persistence(
+        left_attenuation_db,
+        right_attenuation_db,
+        PersistenceMode::from_bool(persist),
+    )
+}
+
+/// 使用强类型 [`PersistenceMode`] 编码 `GAIA F31 op 0x0F sub_op = 0x01` L/R 平衡写入请求。
+pub fn f31_set_lr_balance_with_persistence(
+    left_attenuation_db: f32,
+    right_attenuation_db: f32,
+    persistence: PersistenceMode,
+) -> Result<Vec<u8>, ProtocolError> {
     let left_steps =
         encode_lr_balance_attenuation_steps("left_attenuation_db", left_attenuation_db)?;
     let right_steps =
@@ -1057,7 +1284,7 @@ pub fn f31_set_lr_balance(
             l[1],
             r[0],
             r[1],
-            u8::from(persist),
+            persistence.as_u8(),
         ],
     )
     .encode_ble()
@@ -1066,8 +1293,13 @@ pub fn f31_set_lr_balance(
 /// 解码 `v2.1` `GAIA F31 op 0x0F`（`sub_op = 0x01`）L/R 平衡响应。
 pub fn decode_f31_lr_balance_response(bytes: &[u8]) -> Result<(f32, f32), ProtocolError> {
     let pdu = GaiaPdu::decode_ble(bytes)?;
-    if pdu.feature_byte != GaiaFeature::UnifiedV2.response_byte()
-        || pdu.op != gaia_ops::F31_ACOUSTIC_CAL
+    if pdu.feature_byte != GaiaFeature::UnifiedV2.response_byte() {
+        return Err(ProtocolError::InvalidGaiaPdu {
+            reason: "非预期的 F31 op 0x0F L/R 平衡响应".to_owned(),
+        });
+    }
+    check_gaia_error_bit(&pdu, GaiaFeature::UnifiedV2)?;
+    if pdu.op != gaia_ops::F31_ACOUSTIC_CAL
         || pdu.payload.len() != usize::from(HID_LR_BALANCE_RSP_LEN)
         || pdu.payload[0] != HID_ACOUSTIC_SUBOP_LR_BALANCE
     {
@@ -1104,8 +1336,13 @@ pub fn f31_set_mono_downmix(enabled: bool) -> Result<Vec<u8>, ProtocolError> {
 /// 解码 `v2.1` `GAIA F31 op 0x0F`（`sub_op = 0x02`）一键单声道下混响应。
 pub fn decode_f31_mono_downmix_response(bytes: &[u8]) -> Result<bool, ProtocolError> {
     let pdu = GaiaPdu::decode_ble(bytes)?;
-    if pdu.feature_byte != GaiaFeature::UnifiedV2.response_byte()
-        || pdu.op != gaia_ops::F31_ACOUSTIC_CAL
+    if pdu.feature_byte != GaiaFeature::UnifiedV2.response_byte() {
+        return Err(ProtocolError::InvalidGaiaPdu {
+            reason: "非预期的 F31 op 0x0F 一键单声道下混响应".to_owned(),
+        });
+    }
+    check_gaia_error_bit(&pdu, GaiaFeature::UnifiedV2)?;
+    if pdu.op != gaia_ops::F31_ACOUSTIC_CAL
         || pdu.payload.len() != usize::from(HID_MONO_DOWNMIX_RSP_LEN)
         || pdu.payload[0] != HID_ACOUSTIC_SUBOP_MONO_DOWNMIX
     {

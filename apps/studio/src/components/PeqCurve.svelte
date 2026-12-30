@@ -87,13 +87,16 @@ let fillPath = $derived.by(() => {
 });
 
 let bandPoints = $derived(
-  bands.map((band) => ({
-    band,
-    cx: freqToX(band.freq_hz),
-    cy: dbToY(band.filter_type === 'Off' ? 0 : band.gain_db),
-    active: band.index === selectedIndex,
-    enabled: band.filter_type !== 'Off',
-  })),
+  bands.map((band) => {
+    const totalAtBandFreq = cascadeMagnitudeDb(bands, band.freq_hz, sampleRateHz) + preGainDb;
+    return {
+      band,
+      cx: freqToX(band.freq_hz),
+      cy: dbToY(totalAtBandFreq),
+      active: band.index === selectedIndex,
+      enabled: band.filter_type !== 'Off',
+    };
+  }),
 );
 </script>
 

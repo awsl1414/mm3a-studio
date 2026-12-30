@@ -19,13 +19,13 @@
 
 ## 权限、签名与产物索引
 
-| 平台目录               | 关键配置文件                                                                    | 核心权限 / 签名要点                                                                                                           |
-| ---------------------- | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| [linux/](./linux/)     | `99-mm3a-studio.rules`、`mm3a-daemon.service`、`WAYLAND_HOTKEYS.md`             | `udev` 精确匹配 `35d8:012e`（`MODE="0660", TAG+="uaccess"`）；systemd 用户单元 `UMask=0077`；Wayland 经 Portal/CLI 绑定快捷键 |
-| [macos/](./macos/)     | `Entitlements.plist`、`SIGNING_AND_NOTARIZATION.md`                             | **禁用 App Sandbox**；固定 Developer ID 签名证书（禁 ad-hoc 防止 TCC `cdhash` 失效）；Hardened Runtime + 公证                 |
-| [windows/](./windows/) | `README.md`                                                                     | 免驱 HID/UAC 1.0 + WinRT BLE + WebView2 运行时说明 + NSIS/MSI 打包流程                                                        |
-| [android/](./android/) | `AndroidManifest.mm3a-overlay.xml`、`usb_device_filter.xml`、`ANDROID_BUILD.md` | API 31+ `BLUETOOTH_SCAN`（`neverForLocation`）+ `BLUETOOTH_CONNECT` + `android.hardware.usb.host`（`13784:302`）              |
-| [ios/](./ios/)         | `Info.mm3a-overlay.plist`、`IOS_BUILD.md`                                       | `NSBluetoothAlwaysUsageDescription` + 纯 BLE GATT；零 MFi、无 `ExternalAccessory`                                             |
+| 平台目录               | 关键配置文件                                                                               | 核心权限 / 签名要点                                                                                                                                                  |
+| ---------------------- | ------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [linux/](./linux/)     | `70-mm3a-studio.rules`、`mm3a-daemon.service`、`WAYLAND_HOTKEYS.md`                        | `udev` 精确匹配 `35d8:012e`（`MODE="0660", TAG+="uaccess"`，前缀 `< 73` 早于 `73-seat-late.rules`）；systemd 用户单元 `UMask=0077`；Wayland 经 Portal/CLI 绑定快捷键 |
+| [macos/](./macos/)     | `Entitlements.plist`、`SIGNING_AND_NOTARIZATION.md`                                        | **禁用 App Sandbox**；免费 Personal Team 固定 `Apple Development` 本地签名（免付费公证；公开发布才需 Developer ID）                                                  |
+| [windows/](./windows/) | `README.md`                                                                                | 免驱 HID/UAC 1.0 + WinRT BLE + WebView2 运行时说明 + NSIS/MSI 打包流程                                                                                               |
+| [android/](./android/) | `AndroidManifest.mm3a-overlay.xml`、`usb_device_filter.xml`、`kotlin/`、`ANDROID_BUILD.md` | API 31+ `BLUETOOTH_SCAN`（`neverForLocation`）+ `BLUETOOTH_CONNECT` + `UsbManager` HID `0x4B` Kotlin 桥接（`13784:302`）                                             |
+| [ios/](./ios/)         | `Info.mm3a-overlay.plist`、`IOS_BUILD.md`                                                  | `NSBluetoothAlwaysUsageDescription` + 纯 BLE GATT；零 MFi、无 `ExternalAccessory`、支持免费 Personal Team 调试                                                       |
 
 ## 常用构建与配置校验命令
 
@@ -40,7 +40,7 @@ cargo build --release -p mm3a-daemon -p mm3a-cli
 python3 -c "import xml.etree.ElementTree as ET, glob; [ET.parse(f) for f in sorted(glob.glob('packaging/**/*.[px][lm][ls]*', recursive=True))]"
 
 # Linux 安装 udev 规则与用户级守护进程（需管理员权限安装 udev）
-sudo install -m 0644 packaging/linux/99-mm3a-studio.rules /etc/udev/rules.d/
+sudo install -m 0644 packaging/linux/70-mm3a-studio.rules /etc/udev/rules.d/
 sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=hidraw --subsystem-match=usb
 install -Dm 0644 packaging/linux/mm3a-daemon.service ~/.config/systemd/user/mm3a-daemon.service
 systemctl --user daemon-reload && systemctl --user enable --now mm3a-daemon.service

@@ -63,13 +63,14 @@ mm3a-studio/
 │   └── cli-json/                # envelope.schema.json 与 error-codes.schema.json
 ├── apps/
 │   └── studio/                  # @mm3a/studio: Tauri 2 + Svelte 5 + Vite 8 + Tailwind v4
-│       ├── src/                 # 桌面双窗口（main / popover）与移动端自适应视图
-│       └── src-tauri/           # Rust DTO Command/Event 胶水、托盘、系统生命周期、签名配置
+│       ├── src/                 # 桌面三窗口（main / popover / mascot）与移动端自适应视图
+│       └── src-tauri/           # Rust DTO Command/Event、mm3a-macos-glass、单通道通知、托盘与桌宠
 ├── crates/
 │   ├── mm3a-protocol/           # 无 I/O 纯协议、v2_cfg_t 与声学数学库
 │   ├── mm3a-fot/                # .fot 容器验证/补丁/重打包 + mm3a-fot::ota sans-I/O FF15 状态机
 │   ├── mm3a-transport/          # 对象安全 HID/BLE/GAIA 抽象、两级身份门控与 ActivationFence
 │   ├── mm3a-community/          # 对齐 OpenAPI 3.1 的官方社区 API 客户端与认证刷新（rustls）
+│   ├── mm3a-ai/                 # 只读 AI 声学助手（OpenAI-Compatible/Anthropic/离线规则 + AiPeqGuard）
 │   ├── mm3a-core/               # 单拥有者异步串行队列、能力探测、PEQ 恢复与异步 OTA 驱动
 │   ├── mm3a-daemon/             # 本地单拥有者守护进程（Unix Socket 0600 / Windows Named Pipe NDJSON RPC）
 │   └── mm3a-cli/                # 独立 CLI 客户端（DeviceBackend + 稳定 --json 信封）
@@ -119,13 +120,14 @@ mm3a-studio/
 
 ## 五、全 5 平台传输与桌面双窗口设计
 
-### 5.1 桌面双窗口（macOS / Windows / Linux）
+### 5.1 桌面三窗口（macOS / Windows / Linux）
 
-> **窗口标签统一说明**：桌面端 Tauri 配置中的窗口 ID 固定为 `main` 与 `popover`，文档中统一称作「**Main Studio 主控台窗口**（`main`）」与「**Tray Quick Popover 托盘快捷浮窗**（`popover`）」。
+> **窗口标签统一说明**：桌面端 Tauri 配置中的窗口 ID 固定为 `main`、`popover` 与按需创建的 `mascot`，分别对应「**Main Studio 主控台窗口**（`main`）」、「**Tray Quick Popover 托盘快捷浮窗**（`popover`）」与「**独立透明桌面桌宠窗口**（`mascot`）」。
 
-- **`main`（Main Studio）**：完整工作台（控制台、8 段 PEQ & 房间校准、实时 VU 与声学设置、社区调音浏览器、安全 OTA 向导、免拆机调试台、自动化与偏好设置）。
-- **`popover`（Tray Quick Popover）**：轻量化托盘快捷浮窗，常驻渲染高频操作（输入源直切、主音量与静音、L/R 互换、EQ 预设切换、LED 开关/全黑、休眠开关、远程关机与设备连接态）。
-- 两个窗口共享同一 Rust `mm3a-core` 实例与单拥有者设备队列，通过 Tauri Event 广播增量快照，绝不各自持有独立 HID/BLE 句柄。
+- **`main`（Main Studio）**：完整工作台（控制台、8 段 PEQ & 房间校准 & AI 只读调音助手、实时 VU 与声学设置、社区调音浏览器、安全 OTA 向导、免拆机调试台、自动化、系统通知与偏好设置）。
+- **`popover`（Tray Quick Popover）**：轻量化托盘快捷浮窗，常驻渲染高频操作（输入源直切、主音量与静音、L/R 互换、EQ 预设切换、LED 开关/全黑、休眠开关与设备连接态）。
+- **`mascot`（独立透明桌宠窗口）**：260×280 逻辑像素无边框透明置顶窗口，支持零 `unsafe` 透明区鼠标穿透、四向停靠托盘浮窗、硬件实时联动与可选 AI 情境短气泡；macOS 原生液态玻璃（`mm3a-macos-glass`）仅作用于 `main` 与 `popover`，严禁作用于 `mascot`。
+- 三个窗口共享同一 Rust `mm3a-core` 实例与单拥有者设备队列，通过 Tauri Event 广播增量快照，绝不各自持有独立 HID/BLE 句柄；系统通知统一走 Rust 单通道 `tauri-plugin-notification`。
 
 ### 5.2 各平台传输与系统集成要点
 
@@ -133,7 +135,7 @@ mm3a-studio/
 
 - **macOS**（[packaging/macos/](../packaging/macos/)）：禁用 App Sandbox（否则 IOKit HID 报 `not permitted`）；使用固定签名证书（禁用 ad-hoc，避免 TCC `cdhash` 变更失效）；使用 `CoreAudio` + `IOKit` `IOUSBHostDevice` 祖先核验；监听 `NSWorkspace` 休眠/唤醒通知；守护进程端点 `$XDG_RUNTIME_DIR/mm3a-daemon.sock`（缺省回退 `/tmp/mm3a-daemon.sock`，`0600`）。
 - **Windows**（[packaging/windows/](../packaging/windows/)）：使用 `hidapi` (`windows-native`) + `btleplug`；通过 `WASAPI` `IMMDeviceEnumerator` + `PKEY_Device_ContainerId` / `SetupAPI` 关联默认输出与 `VID_35D8&PID_012E` HID 节点；守护进程端点 `\\.\pipe\mm3a-daemon`。
-- **Linux**（[packaging/linux/](../packaging/linux/)）：使用 `hidapi` (`linux-native-basic-udev`) + BlueZ；打包附带 `udev` 规则 `99-mm3a-studio.rules`（`ATTRS{idVendor}=="35d8", ATTRS{idProduct}=="012e", MODE="0660", TAG+="uaccess"`）与 systemd 用户级单元 `mm3a-daemon.service`；PipeWire/ALSA `sysfs` `syspath` 匹配；Wayland 全局快捷键经 XDG Desktop Portal `GlobalShortcuts` 或 `mm3a-cli` 接入。
+- **Linux**（[packaging/linux/](../packaging/linux/)）：使用 `hidapi` (`linux-native-basic-udev`) + BlueZ；打包附带 `udev` 规则 `70-mm3a-studio.rules`（`ATTRS{idVendor}=="35d8", ATTRS{idProduct}=="012e", MODE="0660", TAG+="uaccess"`；前缀必须 `< 73` 以便早于 systemd `/usr/lib/udev/rules.d/73-seat-late.rules` 执行使 `uaccess` 生效）与 systemd 用户级单元 `mm3a-daemon.service`；PipeWire/ALSA `sysfs` `syspath` 匹配；Wayland 全局快捷键经 XDG Desktop Portal `GlobalShortcuts` 或 `mm3a-cli` 接入。
 - **Android**（[packaging/android/](../packaging/android/)）：支持 BLE GATT（`00001100` / `0000FF12`，API 31+ `neverForLocation`）与 USB OTG HID（`0x4B`，过滤器 `13784:302`），通过权限声明与动态授权管理。
 - **iOS**（[packaging/ios/](../packaging/ios/)）：仅走 **BLE GATT**（CoreBluetooth），无需 Apple MFi 认证，不申请 `ExternalAccessory` 或有线 HID 权限；仍可完整覆盖 L/R、预设/PEQ、提示音静音、LDAC、输入直切（`v2`）、休眠/LED（`v2-full`）与安全 `FF15` OTA 向导。
 

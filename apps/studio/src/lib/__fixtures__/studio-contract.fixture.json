@@ -4,6 +4,7 @@
     "revision": 1,
     "connected": true,
     "transportMode": "usb_hid",
+    "canControlOffTimer": true,
     "deviceName": "MOONDROP MM3A",
     "firmwareVersion": "1.2.5-v2-full",
     "firmwareTrack": "V2Full",
@@ -60,6 +61,7 @@
     ],
     "preGainDb": 0.0,
     "led": {
+      "mode": "stock",
       "custom_rgb_enabled": false,
       "brightness": 168,
       "r": 248,
@@ -118,11 +120,27 @@
     "preferences": {
       "theme": "starlight-monitor",
       "locale": "zh-CN",
+      "activeThemeId": null,
+      "customThemes": [],
       "overdriveUnlocked": false,
       "pureMonitorMode": false,
       "minimizeToTray": true,
       "launchAtLogin": false,
-      "autoReconnectOnWake": true
+      "autoReconnectOnWake": true,
+      "popoverPinned": true,
+      "popoverAutoHideOnBlur": false,
+      "notifications": {
+        "enabled": true,
+        "categories": {
+          "deviceEvents": true,
+          "otaEvents": true,
+          "automationAndPower": true,
+          "careGreetings": true,
+          "trayHints": true
+        },
+        "trayMinimizeHintShown": false,
+        "lastGreetingNoticeKey": null
+      }
     }
   },
   "stockCapabilities": {
@@ -217,6 +235,62 @@
     "has_stock_pre_gain_flash_wear_bug": false,
     "has_stock_off_timer_readback_bug": false
   },
+  "stockSwitchPolicies": [
+    { "id": "lr_reverse", "policy": "persistent_only", "defaultMode": "persistent" },
+    { "id": "auto_sleep", "policy": "dual_mode", "defaultMode": "persistent" },
+    { "id": "led_state", "policy": "dual_mode", "defaultMode": "persistent" },
+    { "id": "lr_balance", "policy": "dual_mode", "defaultMode": "persistent" },
+    { "id": "prompt_tone_muted", "policy": "persistent_only", "defaultMode": "persistent" },
+    { "id": "peq_profile", "policy": "dual_mode", "defaultMode": "persistent" },
+    { "id": "bt_game_mode", "policy": "dual_mode", "defaultMode": "temporary" },
+    { "id": "mono_downmix", "policy": "temporary_only", "defaultMode": "temporary" },
+    { "id": "off_timer", "policy": "temporary_only", "defaultMode": "temporary" },
+    { "id": "debug_proxy", "policy": "temporary_only", "defaultMode": "temporary" },
+    { "id": "boot_default_input", "policy": "dual_mode", "defaultMode": "persistent" },
+    { "id": "multipoint_labs", "policy": "dual_mode", "defaultMode": "persistent" }
+  ],
+  "v2LiteSwitchPolicies": [
+    { "id": "lr_reverse", "policy": "persistent_only", "defaultMode": "persistent" },
+    { "id": "auto_sleep", "policy": "dual_mode", "defaultMode": "persistent" },
+    { "id": "led_state", "policy": "dual_mode", "defaultMode": "persistent" },
+    { "id": "lr_balance", "policy": "dual_mode", "defaultMode": "persistent" },
+    { "id": "prompt_tone_muted", "policy": "persistent_only", "defaultMode": "persistent" },
+    { "id": "peq_profile", "policy": "dual_mode", "defaultMode": "persistent" },
+    { "id": "bt_game_mode", "policy": "dual_mode", "defaultMode": "temporary" },
+    { "id": "mono_downmix", "policy": "temporary_only", "defaultMode": "temporary" },
+    { "id": "off_timer", "policy": "temporary_only", "defaultMode": "temporary" },
+    { "id": "debug_proxy", "policy": "temporary_only", "defaultMode": "temporary" },
+    { "id": "boot_default_input", "policy": "dual_mode", "defaultMode": "persistent" },
+    { "id": "multipoint_labs", "policy": "dual_mode", "defaultMode": "persistent" }
+  ],
+  "v2FullSwitchPolicies": [
+    { "id": "lr_reverse", "policy": "dual_mode", "defaultMode": "persistent" },
+    { "id": "auto_sleep", "policy": "dual_mode", "defaultMode": "persistent" },
+    { "id": "led_state", "policy": "dual_mode", "defaultMode": "persistent" },
+    { "id": "lr_balance", "policy": "dual_mode", "defaultMode": "persistent" },
+    { "id": "prompt_tone_muted", "policy": "dual_mode", "defaultMode": "persistent" },
+    { "id": "peq_profile", "policy": "dual_mode", "defaultMode": "persistent" },
+    { "id": "bt_game_mode", "policy": "dual_mode", "defaultMode": "temporary" },
+    { "id": "mono_downmix", "policy": "temporary_only", "defaultMode": "temporary" },
+    { "id": "off_timer", "policy": "temporary_only", "defaultMode": "temporary" },
+    { "id": "debug_proxy", "policy": "temporary_only", "defaultMode": "temporary" },
+    { "id": "boot_default_input", "policy": "dual_mode", "defaultMode": "persistent" },
+    { "id": "multipoint_labs", "policy": "dual_mode", "defaultMode": "persistent" }
+  ],
+  "v2DebugSwitchPolicies": [
+    { "id": "lr_reverse", "policy": "dual_mode", "defaultMode": "persistent" },
+    { "id": "auto_sleep", "policy": "dual_mode", "defaultMode": "persistent" },
+    { "id": "led_state", "policy": "dual_mode", "defaultMode": "persistent" },
+    { "id": "lr_balance", "policy": "dual_mode", "defaultMode": "persistent" },
+    { "id": "prompt_tone_muted", "policy": "dual_mode", "defaultMode": "persistent" },
+    { "id": "peq_profile", "policy": "dual_mode", "defaultMode": "persistent" },
+    { "id": "bt_game_mode", "policy": "dual_mode", "defaultMode": "temporary" },
+    { "id": "mono_downmix", "policy": "temporary_only", "defaultMode": "temporary" },
+    { "id": "off_timer", "policy": "temporary_only", "defaultMode": "temporary" },
+    { "id": "debug_proxy", "policy": "temporary_only", "defaultMode": "temporary" },
+    { "id": "boot_default_input", "policy": "dual_mode", "defaultMode": "persistent" },
+    { "id": "multipoint_labs", "policy": "dual_mode", "defaultMode": "persistent" }
+  ],
   "sampleErrors": [
     {
       "code": "FLASH_PROTECTION_BLOCKED",
@@ -250,15 +324,76 @@
         "preGainDb": 3.0,
         "reason": "pre_gain_out_of_range"
       }
+    },
+    {
+      "code": "INVALID_ARGS",
+      "message": "水月雨官方社区暂不支持「手机号 + 密码」登录，请改用绑定的邮箱或用户名登录，或前往官方网页使用手机验证码登录",
+      "recoverable": true,
+      "details": {
+        "reason": "community_phone_password_unsupported"
+      }
     }
   ],
   "samplePreferences": {
     "theme": "starlight-monitor",
     "locale": "zh-CN",
+    "activeThemeId": null,
+    "customThemes": [],
     "overdriveUnlocked": false,
     "pureMonitorMode": false,
     "minimizeToTray": true,
     "launchAtLogin": false,
-    "autoReconnectOnWake": true
+    "autoReconnectOnWake": true,
+    "popoverPinned": true,
+    "popoverAutoHideOnBlur": false,
+    "notifications": {
+      "enabled": true,
+      "categories": {
+        "deviceEvents": true,
+        "otaEvents": true,
+        "automationAndPower": true,
+        "careGreetings": true,
+        "trayHints": true
+      },
+      "trayMinimizeHintShown": false,
+      "lastGreetingNoticeKey": null
+    }
+  },
+  "communityAuthCommands": [
+    "community_send_email_code",
+    "community_register",
+    "open_community_web"
+  ],
+  "sampleCommunityRegisterResult": {
+    "region": "cn",
+    "username": "demo_listener",
+    "emailHint": "us***@example.invalid"
+  },
+  "sampleDebugRamSnapshot": {
+    "capturedAt": "2026-01-01T00:00:00Z",
+    "firmwareTrack": "V2Debug",
+    "nvramPage0Hex": "56 32 01 3A B0 04 A8 F8 FA FC 01 00 00 00 00 4D",
+    "v2CfgCrc8Hex": "0x4D",
+    "v2FlagsHex": "0x3A",
+    "activeSourceCode": 1,
+    "btStateCode": 0,
+    "btCodecCode": 1,
+    "btLatencyMs": 60,
+    "btLinkCount": 1,
+    "sampleRateHz": 96000,
+    "registers": [],
+    "ringLogHead": 2,
+    "ringLogHex": "02 E1 D1 00 00 00",
+    "ringLogEvents": [
+      { "slot": 2, "rawByte": 0, "rawHex": "0x00", "category": "empty", "name": "EMPTY" },
+      { "slot": 3, "rawByte": 0, "rawHex": "0x00", "category": "empty", "name": "EMPTY" },
+      { "slot": 4, "rawByte": 0, "rawHex": "0x00", "category": "empty", "name": "EMPTY" },
+      { "slot": 0, "rawByte": 225, "rawHex": "0xE1", "category": "agent", "name": "ARM" },
+      { "slot": 1, "rawByte": 209, "rawHex": "0xD1", "category": "i2c", "name": "I2C_WRITE" }
+    ],
+    "regionsRawHex": {
+      "ring_log": "02 E1 D1 00 00 00",
+      "v2_cfg_ram": "56 32 01 3A B0 04 A8 F8 FA FC 01 00 00 00 00 4D"
+    }
   }
 }

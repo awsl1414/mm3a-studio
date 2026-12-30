@@ -381,10 +381,92 @@ def _mask_region_table_crcs(table: bytes) -> bytes:
     return bytes(buf)
 
 
+CRITICAL_PARSE_ERROR_MARKERS = (
+    "region_table",
+    "引导布局",
+    "Boot Header",
+    "Boot Loader",
+)
+
+
+def _precheck_raw_boot_and_region_layout(
+    old_fot: fot_tool.FotImage,
+    new_raw: bytes,
+) -> tuple[list[str], list[str]]:
+    """在 parse_fot 全量解包前预对比 boot_header 与 region_table 布局结构，防止分区表变更触发未归类异常。"""
+    critical_changed: list[str] = []
+    details: list[str] = []
+    if len(new_raw) != fot_tool.FOT_SIZE or new_raw[: len(fot_tool.FOT_MAGIC)] != fot_tool.FOT_MAGIC:
+        return critical_changed, details
+
+    new_boot_page = new_raw[fot_tool.BOOT_OFFSET : fot_tool.BOOT_OFFSET + fot_tool.BOOT_SIZE]
+    new_boot_header = fot_tool.lfsr_crypt(
+        new_boot_page[: fot_tool.BOOT_HEADER_SIZE], fot_tool.BOOT_KEY
+    )
+    bh_delta, bh_spans = fot_tool.diff_spans(old_fot.boot_header, new_boot_header)
+    if bh_delta > 0:
+        critical_changed.append("boot_header")
+        details.append(
+            f"  - {'boot_header':<14} {len(old_fot.boot_header):>7} B -> {len(new_boot_header):>7} B  "
+            f"[变更 {bh_delta} B，区间：{_format_spans(bh_spans)}] [高危阻断]"
+        )
+
+    try:
+        new_region_table = fot_tool.decode_region_table(new_boot_page)
+    except ValueError:
+        return critical_changed, details
+
+    struct_delta, struct_spans = fot_tool.diff_spans(
+        _mask_region_table_crcs(old_fot.region_table),
+        _mask_region_table_crcs(new_region_table),
+    )
+    if struct_delta > 0:
+        critical_changed.append("region_table(layout)")
+        details.append(
+            f"  - {'region_table':<14} {len(old_fot.region_table):>7} B -> {len(new_region_table):>7} B  "
+            f"[结构变更 {struct_delta} B，区间：{_format_spans(struct_spans)}] [高危阻断]"
+        )
+    return critical_changed, details
+
+
 def cmd_diff_fot(manifest_path: Path, old_path: Path, new_path: Path) -> int:
     manifest = manifest_loader.load_manifest(manifest_path, repo_root=REPO_ROOT)
-    old_fot = fot_tool.parse_fot(old_path.read_bytes())
-    new_fot = fot_tool.parse_fot(new_path.read_bytes())
+    try:
+        old_raw = old_path.read_bytes()
+        old_fot = fot_tool.parse_fot(old_raw)
+    except (OSError, ValueError) as exc:
+        print(f"✗ 解析旧基线固件 {old_path} 失败：{exc}", file=sys.stderr)
+        return EXIT_CHECK_OR_CONFLICT
+
+    try:
+        new_raw = new_path.read_bytes()
+    except OSError as exc:
+        print(f"✗ 读取新固件 {new_path} 失败：{exc}", file=sys.stderr)
+        return EXIT_CHECK_OR_CONFLICT
+
+    pre_critical, pre_details = _precheck_raw_boot_and_region_layout(old_fot, new_raw)
+    try:
+        new_fot = fot_tool.parse_fot(new_raw)
+    except ValueError as exc:
+        err_msg = str(exc)
+        if not pre_critical and any(marker in err_msg for marker in CRITICAL_PARSE_ERROR_MARKERS):
+            pre_critical.append("region_table(layout)" if "region_table" in err_msg else "boot_layout")
+        if pre_critical:
+            print(f"旧基线：{old_path.name}  SHA-256={old_fot.fot_sha256}")
+            print(f"新固件：{new_path.name}  SHA-256={fot_tool.sha256_hex(new_raw)}")
+            if pre_details:
+                print("\n分区字节差异与偏移区间（原始头部/分区表预检）：")
+                for line in pre_details:
+                    print(line)
+            print(
+                f"\n✗ 高危阻断：关键引导/分区表区发生字节变动（{', '.join(pre_critical)}），"
+                f"parse_fot 报告：{err_msg}\n"
+                "  因 BT8961B 为单 Bank 原地覆写且无救砖代码，严禁直接迁移补丁，返回退出码 20。",
+                file=sys.stderr,
+            )
+            return EXIT_CRITICAL_BOOT_DIFF
+        print(f"✗ 解析新固件 {new_path.name} 失败：{err_msg}", file=sys.stderr)
+        return EXIT_CHECK_OR_CONFLICT
 
     print(f"旧基线：{old_path.name}  SHA-256={old_fot.fot_sha256}")
     print(f"新固件：{new_path.name}  SHA-256={new_fot.fot_sha256}")

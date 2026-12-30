@@ -21,12 +21,13 @@ FOT_BLOCK_SIZE = 512
 XCOD_XIP_BASE_VA = 0x10000000
 # Bluetrum BT8961B XCOD 净载荷长度（0x97E00 = 622,080 B）。
 XCOD_PAYLOAD_SIZE = 0x97E00
-# 统一固件 v2 NVRAM 记录（v2_cfg_t）布局与校验常量。
+# 统一固件 v2 NVRAM 记录（v2_cfg_t & v2_cfg_ext）布局与校验常量。
 V2_NVRAM_SIZE = 16
 V2_NVRAM_MAGIC = 0x3256
+V2_NVRAM_EXT_MAGIC = 0x4532
 V2_NVRAM_CRC8_POLY = 0x07
 V2_NVRAM_CRC_OFFSET = V2_NVRAM_SIZE - 1
-# NVRAM Page 0 经逆向确认的完全空闲区间（包含 v2_cfg_t 16 B 与 v2.1 预留 18 B）。
+# NVRAM Page 0 经逆向确认的完全空闲区间（包含 v2_cfg_t 16 B 与 v2_cfg_ext 16 B）。
 NVRAM_PAGE0_FREE_START = 0xB4
 NVRAM_PAGE0_FREE_END = 0xE1
 # 永久禁止的危险命令（E-15）。
@@ -34,7 +35,7 @@ REQUIRED_FORBIDDEN_COMMANDS: tuple[tuple[str, int], ...] = (
     ("usb_hid_0x4b", 0x3A),
     ("usb_msc_scsi", 0xF0),
 )
-EXPECTED_CAVE_COUNT = 15
+EXPECTED_CAVE_COUNT = 22
 EXPECTED_PROFILE_IDS: dict[int, str] = {
     1: "v2-lite",
     2: "v2-full",
@@ -139,6 +140,24 @@ class NvramLayout:
 
 
 @dataclass(frozen=True)
+class NvramExtLayout:
+    struct_name: str
+    nvram_page: int
+    offset_start: int
+    offset_end: int
+    size_bytes: int
+    magic: int
+    magic_ascii: str
+    schema_ver: int
+    crc_algorithm: str
+    crc_poly: int
+    crc_init: int
+    crc_stored_offset: int
+    fields: tuple[NvramField, ...]
+    flag_bits: dict[str, str]
+
+
+@dataclass(frozen=True)
 class PatchAnchor:
     id: str
     module: str
@@ -188,6 +207,7 @@ class FirmwareManifest:
     rejected_entries: tuple[RejectedFirmwareEntry, ...]
     code_caves: tuple[CodeCave, ...]
     nvram_layout: NvramLayout
+    nvram_layout_ext: NvramExtLayout
     patch_anchors: tuple[PatchAnchor, ...]
     forbidden_commands: tuple[ForbiddenCommand, ...]
     reference_assets: tuple[ReferenceAsset, ...]
@@ -335,7 +355,7 @@ def validate_manifest_dict(
         if not isinstance(sha, str) or not SHA256_RE.match(sha):
             errors.append(f"rejectedFirmwareEntries({item.get('version')}) sha256 格式非法：{sha!r}")
 
-    # codeCaves 检查：15 个洞位、4 字节起始对齐、尺寸一致、严格递增互不重叠
+    # codeCaves 检查：与 EXPECTED_CAVE_COUNT 一致、4 字节起始对齐、尺寸一致、严格递增互不重叠
     caves_raw = manifest.get("codeCaves")
     if not isinstance(caves_raw, list) or not caves_raw:
         errors.append("codeCaves 必须为非空数组")
@@ -462,6 +482,81 @@ def validate_manifest_dict(
                     )
         except (KeyError, ValueError, TypeError) as exc:
             errors.append(f"nvramLayout 字段非法：{exc}")
+
+    # nvramLayoutExt 检查（Page 0 0xD0..0xDF，16 B，magic 0x4532，与 nvramLayout 互不重叠）
+    nvram_ext = manifest.get("nvramLayoutExt")
+    if not isinstance(nvram_ext, dict):
+        errors.append("缺少 nvramLayoutExt 对象")
+    else:
+        try:
+            ext_start = parse_hex_int(nvram_ext["offsetStartHex"], "nvramLayoutExt.offsetStartHex")
+            ext_end = parse_hex_int(nvram_ext["offsetEndHex"], "nvramLayoutExt.offsetEndHex")
+            ext_size = nvram_ext.get("sizeBytes")
+            if ext_size != V2_NVRAM_SIZE:
+                errors.append(
+                    f"nvramLayoutExt.sizeBytes 必须为 {V2_NVRAM_SIZE}，实际为 {ext_size!r}"
+                )
+            if ext_end - ext_start + 1 != ext_size:
+                errors.append(
+                    f"nvramLayoutExt 偏移区间长度与 sizeBytes({ext_size}) 不一致"
+                )
+            if ext_start < NVRAM_PAGE0_FREE_START or ext_end > NVRAM_PAGE0_FREE_END:
+                errors.append(
+                    f"nvramLayoutExt 区间 {ext_start:#x}..{ext_end:#x} 超出 Page 0 空闲区 "
+                    f"{NVRAM_PAGE0_FREE_START:#x}..{NVRAM_PAGE0_FREE_END:#x}"
+                )
+            if isinstance(nvram, dict) and "offsetStartHex" in nvram and "offsetEndHex" in nvram:
+                base_s = parse_hex_int(nvram["offsetStartHex"])
+                base_e = parse_hex_int(nvram["offsetEndHex"])
+                if not (ext_end < base_s or ext_start > base_e):
+                    errors.append(
+                        f"nvramLayoutExt ({ext_start:#x}..{ext_end:#x}) 与 nvramLayout ({base_s:#x}..{base_e:#x}) 重叠"
+                    )
+            ext_magic = parse_hex_int(nvram_ext["magicHex"], "nvramLayoutExt.magicHex")
+            if ext_magic != V2_NVRAM_EXT_MAGIC:
+                errors.append(
+                    f"nvramLayoutExt.magicHex 必须为 {V2_NVRAM_EXT_MAGIC:#06x}，实际为 {ext_magic:#x}"
+                )
+            ext_ck = nvram_ext.get("checksum", {})
+            if ext_ck.get("algorithm") != "CRC-8/SMBUS":
+                errors.append("nvramLayoutExt.checksum.algorithm 必须为 CRC-8/SMBUS")
+            if (
+                parse_hex_int(ext_ck.get("polyHex"), "nvramLayoutExt.checksum.polyHex")
+                != V2_NVRAM_CRC8_POLY
+            ):
+                errors.append(
+                    f"nvramLayoutExt.checksum.polyHex 必须为 {V2_NVRAM_CRC8_POLY:#04x}"
+                )
+            if (
+                parse_hex_int(
+                    ext_ck.get("storedAtOffsetHex"), "nvramLayoutExt.checksum.storedAtOffsetHex"
+                )
+                != V2_NVRAM_CRC_OFFSET
+            ):
+                errors.append(
+                    f"nvramLayoutExt.checksum.storedAtOffsetHex 必须为 {V2_NVRAM_CRC_OFFSET:#04x}"
+                )
+            ext_fields = nvram_ext.get("fields", [])
+            ext_covered = [False] * V2_NVRAM_SIZE
+            for f in ext_fields:
+                f_off = parse_hex_int(
+                    f["offsetHex"], f"nvramLayoutExt.fields[{f.get('name')}].offsetHex"
+                )
+                f_sz = f["sizeBytes"]
+                if not isinstance(f_sz, int) or f_sz <= 0 or f_off + f_sz > V2_NVRAM_SIZE:
+                    errors.append(f"nvramLayoutExt 字段 {f.get('name')} 越界：{f_off:#x}+{f_sz}")
+                    continue
+                for pos in range(f_off, f_off + f_sz):
+                    if ext_covered[pos]:
+                        errors.append(f"nvramLayoutExt 字段偏移 {pos:#x} 存在重叠")
+                    ext_covered[pos] = True
+            if not all(ext_covered):
+                missing = [f"{i:#x}" for i, ok in enumerate(ext_covered) if not ok]
+                errors.append(
+                    f"nvramLayoutExt.fields 未完整覆盖 {V2_NVRAM_SIZE} B，缺失偏移：{', '.join(missing)}"
+                )
+        except (KeyError, ValueError, TypeError) as exc:
+            errors.append(f"nvramLayoutExt 字段非法：{exc}")
 
     # patchAnchors 检查
     anchors = manifest.get("patchAnchors")
@@ -603,6 +698,34 @@ def _build_manifest_object(raw: dict[str, Any], path: Path) -> FirmwareManifest:
         profile_ids={int(k): str(v) for k, v in nv.get("profileIds", {}).items()},
     )
 
+    nv_ext = raw["nvramLayoutExt"]
+    ck_ext = nv_ext["checksum"]
+    nvram_layout_ext = NvramExtLayout(
+        struct_name=str(nv_ext["structName"]),
+        nvram_page=int(nv_ext["nvramPage"]),
+        offset_start=parse_hex_int(nv_ext["offsetStartHex"]),
+        offset_end=parse_hex_int(nv_ext["offsetEndHex"]),
+        size_bytes=int(nv_ext["sizeBytes"]),
+        magic=parse_hex_int(nv_ext["magicHex"]),
+        magic_ascii=str(nv_ext.get("magicAscii", "2E")),
+        schema_ver=int(nv_ext["schemaVer"]),
+        crc_algorithm=str(ck_ext["algorithm"]),
+        crc_poly=parse_hex_int(ck_ext["polyHex"]),
+        crc_init=parse_hex_int(ck_ext["initHex"]),
+        crc_stored_offset=parse_hex_int(ck_ext["storedAtOffsetHex"]),
+        fields=tuple(
+            NvramField(
+                offset=parse_hex_int(f["offsetHex"]),
+                size_bytes=int(f["sizeBytes"]),
+                field_type=str(f["type"]),
+                name=str(f["name"]),
+                default=f.get("default"),
+            )
+            for f in nv_ext["fields"]
+        ),
+        flag_bits={str(k): str(v) for k, v in nv_ext.get("flagBits", {}).items()},
+    )
+
     anchors = tuple(
         PatchAnchor(
             id=str(item["id"]),
@@ -658,6 +781,7 @@ def _build_manifest_object(raw: dict[str, Any], path: Path) -> FirmwareManifest:
         rejected_entries=rejected,
         code_caves=caves,
         nvram_layout=nvram_layout,
+        nvram_layout_ext=nvram_layout_ext,
         patch_anchors=anchors,
         forbidden_commands=forbidden,
         reference_assets=ref_assets,

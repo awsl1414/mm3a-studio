@@ -1,7 +1,7 @@
 /* Module B/C 共享写入器（洞位 C5：0x1001CB28..0x1001CBFF，216 B）
- * - v2_gaia_f30_lr_hook (0x027D42) / v2_set_lr_reverse：恒调 0x1001D6DA 保分频安全
- * - v2_hid_30_lr_fix (HID JT 0x00C0F4)：修复 LEN=1 通过 Hub Gu()
- * - v2_set_auto_sleep（v2-full+）：实时刷新休眠定时器
+ * - v2_gaia_f30_lr_hook (0x027D42) / v2_set_lr_reverse(rev, persist)：恒调 reinit 保分频安全
+ * - v2_hid_30_lr_fix (HID JT 0x00C0F4)：修复 LEN=1 通过 Hub Gu()，v2-full+ 支持 [rev, persist?]
+ * - v2_set_auto_sleep(en, persist)（v2-full+）：实时刷新休眠定时器，支持 persist=0 零写盘
  */
 #include "v2_common.inc"
 
@@ -16,7 +16,8 @@
 .globl v2_gaia_f30_lr_hook
 v2_gaia_f30_lr_hook:
     lbu  a0, 0x65(s0)
-    /* 顺流进入 v2_set_lr_reverse */
+    c.li a1, 1
+    /* 顺流进入 v2_set_lr_reverse(a0=rev, a1=persist) */
 
 .globl v2_set_lr_reverse
 v2_set_lr_reverse:
@@ -24,18 +25,27 @@ v2_set_lr_reverse:
     c.andi a0, 1
     lui  a5, SYS_HI
     sb   a0, LR_REV_LO(a5)
+    c.mv a2, a1
     c.li a1, ~V2_FLAG_LR_REVERSE
-    jal  ra, .Lupd_flag_sync
+    jal  ra, .Lupd_flag_opt_sync
+#ifdef V2_ENABLE_FULL
+    jal  ra, v2_acm_reinit_with_bal
+#else
     jal  ra, stock_acm_i2s_reinit
+#endif
     jalr zero, tp, 0xc2
 
-.Lupd_flag_sync:
+/* 内部助手：a0=new_bit, a1=clear_mask, a2=persist(0=仅RAM/1=刷盘) */
+.Lupd_flag_opt_sync:
     lui  a4, V2_RAM_HI
     lbu  a3, V2_CFG_FLAGS_OFF(a4)
     c.and a3, a1
     c.or a3, a0
     sb   a3, V2_CFG_FLAGS_OFF(a4)
+    c.beqz a2, 1f
     j    v2_cfg_save_sync
+1:
+    ret
 
 .globl v2_hid_30_lr_fix
 v2_hid_30_lr_fix:
@@ -44,9 +54,16 @@ v2_hid_30_lr_fix:
     jal  ra, v2_hid_op
     c.bnez a5, 1f
     c.beqz a1, 2f
-    lbu  a0, 0(a0)
+    lbu  a3, 0(a0)
     c.li a4, 2
-    bgeu a0, a4, 2f
+    bgeu a3, a4, 2f
+    c.li a5, 1                         /* 默认 persist=1 */
+    bltu a1, a4, 3f
+    lbu  a5, 1(a0)
+    bgeu a5, a4, 2f
+3:
+    c.mv a0, a3
+    c.mv a1, a5
     jal  ra, v2_set_lr_reverse
 2:
     j    stock_hid_return
@@ -56,6 +73,7 @@ v2_hid_30_lr_fix:
     sb   a4, 0(a0)
     j    stock_hid_send
 #else
+    jal  ra, v2_hid_chk_s2
     lbu  a5, 1(s0)
     li   a4, 0x80
     beq  a5, a4, .Lh30_get
@@ -66,6 +84,7 @@ v2_hid_30_lr_fix:
     lbu  a0, 4(s0)
     c.li a4, 2
     bgeu a0, a4, .Lh30_ret
+    c.li a1, 1
     jal  ra, v2_set_lr_reverse
 .Lh30_ret:
     j    stock_hid_return
@@ -79,14 +98,16 @@ v2_hid_30_lr_fix:
 #endif
 
 #ifdef V2_ENABLE_FULL
+/* v2_set_auto_sleep(a0=en, a1=persist) */
 .globl v2_set_auto_sleep
 v2_set_auto_sleep:
     jalr t0, tp, 0x84                  /* ROM push ra, s0 */
     c.andi a0, 1
     c.mv s0, a0
+    c.mv a2, a1
     c.slli a0, 1
     c.li a1, ~V2_FLAG_AUTO_SLEEP
-    jal  ra, .Lupd_flag_sync
+    jal  ra, .Lupd_flag_opt_sync
 
     lui  a4, SYS_HI
     c.lui a3, 0x14
@@ -108,24 +129,35 @@ v2_set_auto_sleep:
 .Lslp_done:
     jalr zero, tp, 0xbe
 
-/* 短读助手放于 C5 尾端（a2=1: sleep 3B; a2=2: led 5B） */
+.section .cave_c13_rd, "ax"
+/* 短读助手：v2_read_sleep_3b ([auto_sleep, tmo_lo, tmo_hi]) 与 v2_read_led_5b ([mode(0/1/2), bri, r, g, b]) */
 .globl v2_read_sleep_3b
 v2_read_sleep_3b:
-    c.li a2, 1
-    c.j  .Lrd_cfg_bit
-.globl v2_read_led_5b
-v2_read_led_5b:
-    c.li a2, 2
-.Lrd_cfg_bit:
     lui  a1, V2_RAM_HI
     lbu  a4, V2_CFG_FLAGS_OFF(a1)
-    srl  a4, a4, a2
+    c.srli a4, 1
     c.andi a4, 1
+    addi a1, a1, V2_CFG_SLEEP_TMO_OFF
+    c.li a2, 2
+    c.j  .Lrd_cfg_tail
+
+.globl v2_read_led_5b
+v2_read_led_5b:
+    lui  a1, V2_RAM_HI
+    lbu  a4, V2_CFG_FLAGS_OFF(a1)
+    andi a5, a4, V2_FLAG_LED_VU_RHYTHM
+    c.bnez a5, 1f
+    c.srli a4, 2
+    c.andi a4, 1
+    c.j  2f
+1:
+    c.li a4, 2
+2:
+    addi a1, a1, V2_CFG_LED_BRI_OFF
+    c.li a2, 4
+.Lrd_cfg_tail:
     sb   a4, 0(a0)
     c.addi a0, 1
-    c.slli a2, 1
-    addi a1, a1, V2_CFG_SLEEP_TMO_OFF - 2
-    c.add a1, a2
     j    v2_copy_bytes
 #else
 /* v2-lite F23 校验（放于 C5 闲置空间，保持 M1 <= 252 B） */

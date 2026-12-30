@@ -74,6 +74,7 @@ python3 scripts/verify_fot_interop.py     # 独立运行 Python ↔ Rust .fot �
 - `firmware/baselines/manifest.json` + [firmware/baselines/UPSTREAM_UPDATE_SOP.md](./firmware/baselines/UPSTREAM_UPDATE_SOP.md) — 官方固件更新探测、15 个代码洞/NVRAM/锚点/禁令台账与补丁持续迁移规程
 - [docs/REAL_DEVICE_VERIFICATION_SOP.md](./docs/REAL_DEVICE_VERIFICATION_SOP.md) — 实体 MM3A 音箱 Phase 0 / Phase 1 / Phase 2 真机物理验证 SOP、双向回滚流程与签收记录表
 - [packaging/README.md](./packaging/README.md) — 全 5 平台（Linux `udev`/Wayland、macOS 非沙盒签名、Windows、Android OTG/BLE、iOS 纯 BLE 零 MFi）系统集成与打包配置入口
+  - **Linux USB 权限免手动配置**：`.deb` / `.rpm` / Arch `PKGBUILD` 安装包会自动内置并重载 `70-mm3a-studio.rules`（`35d8:012e`，`0660` + `uaccess`）；未走安装包时可通过应用内一键授权或执行 `make install-udev`（`packaging/linux/install-udev.sh`）完成授权。
 - [api/README.md](./api/README.md) — 外部与跨进程 API-First 契约目录规范（`moondrop-community` / `cli-json` / `daemon-rpc`）
 
 ## 安全与免责声明

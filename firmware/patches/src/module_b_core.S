@@ -35,21 +35,6 @@ v2_msg794_guard:
     jal  ra, stock_eq_apply
     j    stock_msg794_done
 
-#ifdef V2_ENABLE_FULL
-/* 2. BT 断连 180 s 超时动态判定 */
-.globl v2_bt_disc_timeout
-v2_bt_disc_timeout:
-    lui  a4, V2_RAM_HI
-    lbu  a4, V2_CFG_FLAGS_OFF(a4)
-    c.andi a4, V2_FLAG_AUTO_SLEEP
-    c.beqz a4, 1f
-    addi a4, zero, 180
-    ret
-1:
-    c.li a4, -1
-    ret
-#endif
-
 /* 3. CRC-8/SMBUS (poly 0x07, init 0x00): a0=buf, a1=len -> a0=crc8 */
 .globl v2_crc8
 v2_crc8:
@@ -87,7 +72,7 @@ v2_cfg_save_sync:
     sb   a4, 2(s0)
     c.mv a0, s0
     c.li a1, 15
-    jal  ra, v2_crc8
+    c.jal v2_crc8
     sb   a0, 15(s0)
     c.mv a0, s0
     li   a1, V2_NVRAM_KEY
@@ -122,9 +107,19 @@ v2_cfg_boot_load:
     c.bnez a4, .Lboot_def
     c.mv a0, s0
     c.li a1, 15
-    jal  ra, v2_crc8
+    c.jal v2_crc8
     lbu  a4, 15(s0)
+#ifdef V2_ENABLE_FULL
+    bne  a0, a4, .Lboot_def
+    lbu  a4, 3(s0)
+    andi a5, a4, ~V2_FLAG_VALID_MASK
+    c.bnez a5, .Lboot_def
+    andi a5, a4, V2_FLAG_LED_MODE_MASK
+    addi a5, a5, -V2_FLAG_LED_MODE_MASK
+    c.bnez a5, .Lboot_apply
+#else
     beq  a0, a4, .Lboot_apply
+#endif
 
 .Lboot_def:
     li   a4, 0x00013256
@@ -150,10 +145,70 @@ v2_cfg_boot_load:
     c.li a5, 1
     sb   a5, 0x60(s1)
 2:
+    jal  ra, v2_cfg_ext_boot_load
 #endif
     jalr zero, tp, 0xbe
 
 #ifdef V2_ENABLE_FULL
+/* 7. WS2812B 亮度缩放、自定义 24-bit RGB (mode=1) 与音乐 VU 律动 (mode=2) 过滤（钩子 0x0285B8）
+ * 在调用 stock_led_rgb_commit 前保存原始 0x14344/0x14348/0x1434C 至 16 B 对齐栈帧，
+ * 返回后立即写回未缩放原值，防止常亮灯态每 5 拍重装期间原地反复缩放造成指数衰减频闪。
+ */
+.globl v2_led_filter_commit
+v2_led_filter_commit:
+    c.addi sp, -16
+    c.swsp ra, 12(sp)
+    c.lui a5, 0x14
+    addi a5, a5, 0x344                 /* a5 = &B(0x14344), +4=G, +8=R, +0x24=VU_AVG(0x14368) */
+    lbu  a3, 0(a5)
+    c.swsp a3, 0(sp)
+    lbu  a3, 4(a5)
+    c.swsp a3, 4(sp)
+    lbu  a3, 8(a5)
+    c.swsp a3, 8(sp)
+    c.mv a0, a5
+    c.li a1, 4
+    lui  t0, V2_RAM_HI
+    lbu  a4, V2_CFG_LED_BRI_OFF(t0)
+    c.beqz a4, .Lled_do                /* bri=0 强制输出 (0,0,0)，夜间全黑绝不被音乐打破 */
+    c.addi a4, 1                       /* bri=1..255 -> 2..256；(x*256)>>8 == x */
+    lbu  t1, 0x5c(s0)
+    bnez t1, .Lled_do
+    lbu  t1, 0x5b(s0)
+    beqz t1, .Lled_do
+    lbu  t1, V2_CFG_FLAGS_OFF(t0)
+    andi t2, t1, V2_FLAG_LED_MODE_MASK /* bit2(CUSTOM_RGB) | bit6(VU_RHYTHM) */
+    beqz t2, .Lled_do
+    addi a0, t0, V2_CFG_RGB_B_OFF      /* mode=1/2 均取用户 24-bit RGB（B->G->R） */
+    c.li a1, -1
+    andi t1, t1, V2_FLAG_LED_VU_RHYTHM
+    beqz t1, .Lled_do
+    jal  ra, v2_led_vu_scale
+.Lled_do:
+    c.li a2, 3
+1:
+    lbu  a3, 0(a0)
+    mul  a3, a3, a4
+    c.srli a3, 8
+    sb   a3, 0(a5)
+    c.add a0, a1
+    c.addi a5, 4
+    c.addi a2, -1
+    c.bnez a2, 1b
+    jal  ra, stock_led_rgb_commit
+    c.lui a5, 0x14
+    addi a5, a5, 0x344
+    c.lwsp a3, 0(sp)
+    sb   a3, 0(a5)
+    c.lwsp a3, 4(sp)
+    sb   a3, 4(a5)
+    c.lwsp a3, 8(sp)
+    sb   a3, 8(a5)
+    c.lwsp ra, 12(sp)
+    c.addi16sp sp, 16
+    ret
+
+.section .cave_c12_led, "ax"
 /* 6. 开机默认输入源覆盖（钩子 0x024EDC） */
 .globl v2_boot_src_override
 v2_boot_src_override:
@@ -170,39 +225,30 @@ v2_boot_src_override:
     lbu  a5, 0x6b(s1)
     ret
 
-/* 7. WS2812B 亮度缩放与 24-bit RGB 过滤（钩子 0x0285B8） */
-.globl v2_led_filter_commit
-v2_led_filter_commit:
-    lui  t0, V2_RAM_HI
-    c.lui a5, 0x14
-    addi a5, a5, 0x344                 /* a5 = &B(0x14344), +4=G, +8=R */
-    lbu  a4, V2_CFG_FLAGS_OFF(t0)
-    c.andi a4, V2_FLAG_LED_CUSTOM_RGB
-    c.beqz a4, .Lled_scl
-    lbu  a4, 0x5c(s0)
-    c.bnez a4, .Lled_scl
-    lbu  a4, 0x5b(s0)
-    c.beqz a4, .Lled_scl
-    lbu  a3, V2_CFG_RGB_B_OFF(t0)
-    sb   a3, 0(a5)
-    lbu  a3, V2_CFG_RGB_G_OFF(t0)
-    sb   a3, 4(a5)
-    lbu  a3, V2_CFG_RGB_R_OFF(t0)
-    sb   a3, 8(a5)
-.Lled_scl:
-    lbu  a4, V2_CFG_LED_BRI_OFF(t0)
-    li   a3, 0xFF
-    beq  a4, a3, .Lled_go
-    c.addi a4, 1
-    c.li a2, 3
+/* 7b. WS2812B 音乐 VU 律动纯整数缩放因子（a5=&0x14344, a4=bri+1 -> a4=eff_scale） */
+.globl v2_led_vu_scale
+v2_led_vu_scale:
+    lhu  t1, 0x24(a5)                  /* *(u16*)0x14368 (HiFi4 实时综合 VU) */
+    srli t1, t1, 8                     /* vu8 = vu16 >> 8 (0..255) */
+    li   t2, 240
+    mul  t1, t1, t2
+    srli t1, t1, 8
+    addi t1, t1, 17                    /* mod + 1 = 16 + ((vu8 * 240) >> 8) + 1 (17..256) */
+    mul  a4, a4, t1
+    c.srli a4, 8                       /* eff_scale = ((bri + 1) * (mod + 1)) >> 8 */
+    ret
+
+.section .cave_c1_helpers, "ax"
+/* 2. BT 断连 180 s 超时动态判定（腾挪至 C1 尾部，保持 C2 充裕余量） */
+.globl v2_bt_disc_timeout
+v2_bt_disc_timeout:
+    lui  a4, V2_RAM_HI
+    lbu  a4, V2_CFG_FLAGS_OFF(a4)
+    c.andi a4, V2_FLAG_AUTO_SLEEP
+    c.beqz a4, 1f
+    addi a4, zero, 180
+    ret
 1:
-    lbu  a3, 0(a5)
-    mul  a3, a3, a4
-    c.srli a3, 8
-    sb   a3, 0(a5)
-    c.addi a5, 4
-    c.addi a2, -1
-    c.bnez a2, 1b
-.Lled_go:
-    j    stock_led_rgb_commit
+    c.li a4, -1
+    ret
 #endif

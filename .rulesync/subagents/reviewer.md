@@ -17,7 +17,9 @@ claudecode:
    - BLE `FF15` OTA 是否严格遵循 Auth 无回复、`91 00 01 -> 91 00 01 40 00`、9 B Start → 14 B 回复、MTU 钳位、`seq` 从 `2` 起算、`blk_seq = (idx+2)&0xFF`、`90 8B FF` 后不可取消 ≥ 5 s 保连、GAIA `CORE` + 交流电 + `fsync` 回执，且前端 5 项清单默认全未勾选；
    - BLE GAIA `F5` (`0x0A06`) 是否含 `pregain_be16` 与 `XCOD+0x97AFC` 映射，20 B 仅限入站 BLE RX 不限 TX/RFCOMM；
    - `HID 0x3A` / `MSC 0xF0` 是否全链路硬封锁，`HID 0x05` 是否禁通用 `RawHid` 旁路并二次确认；
-   - 是否按 Sony LDAC（非 LHDC）、UAC 1.0（非 UAC 2.0）、`0x58` 右主箱 / `0x5C` 左副箱标注与实现。
+   - 是否按 Sony LDAC（非 LHDC）、UAC 1.0（非 UAC 2.0）、`0x58` 右主箱 / `0x5C` 左副箱标注与实现；
+   - **双盲对抗审计与跨层真字节闭环**：新增固件钩子/洞位/指令是否通过独立反汇编与 Unicorn 穷尽边界测试（`sp`/`s0..s11` ABI、洞位隔离、`C3` 锁定区、NVRAM 损坏零写回、I2C 多阶段 NACK 总线释放、状态重初始化一致性、边界笛卡尔积与畸形帧压测）；涉及线协议或 NVRAM 结构体时，是否通过 **Rust `mm3a-protocol` 真实编码 → Unicorn 编译 `.fot` → Rust 解码** 真字节闭环与 `verify_fot_interop.py` 跨语言互验；
+   - **固件能力优先、明确实际边界与双层纵深护栏**：上层是否按 `DeviceCapabilities` 与 `switch_persistence_policy_for_track` 严守持久/临时三层隔离并如实透出能力（绝不在 `v2-lite` 伪装临时模式、绝不用缓存伪造 `HID 0x3E` RAM、绝不借道会磨损 Flash 的命令、明确实际边界零盲猜兜底）；`v2-debug` `ACM8625S` I2C 写入是否双层同构拦截 `reg==0`/保护页/Q9.23 约束并在写后核验 `HID 0x3E sub 1` 环日志。
 3. **SSOT、架构、i18n 与无魔术数字合规**：
    - `mm3a-protocol` 零 I/O；`HidTransport`/`BleTransport`/`GaiaTransport` 对象安全；两级 Fail-Closed 身份门控拒绝 `None`；单拥有者串行队列 + `ActivationFence`；
    - `src-tauri` 直接复用核心 crates、无平行状态模型、严格 CSP 与最小 capabilities、`tray-icon` 桌面条件编译、`studio-contract.fixture.json` 双向对齐；

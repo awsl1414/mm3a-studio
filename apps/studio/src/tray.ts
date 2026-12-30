@@ -1,6 +1,10 @@
 import { mount } from 'svelte';
 import './app.css';
+import { glassStore, themeStore } from './lib/stores';
 import TrayApp from './TrayApp.svelte';
+
+themeStore.hydrateFromStorage('popover');
+glassStore.hydrateFromStorage();
 
 const target = document.getElementById('tray-app');
 if (!target) {

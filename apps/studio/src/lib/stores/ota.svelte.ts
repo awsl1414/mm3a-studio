@@ -44,8 +44,11 @@ export type OtaStatusNotice =
   | { kind: 'rollback_selected' }
   | { kind: 'preflight_ready' }
   | { kind: 'preflight_blocked'; reason: string }
+  | { kind: 'ota_in_progress'; phase: 'handshaking' | 'streaming'; target: OtaTargetProfile }
   | { kind: 'post_commit_hold_active'; remainingSec: number }
   | { kind: 'ota_completed'; target: OtaTargetProfile }
+  | { kind: 'ota_failed'; message: string }
+  | { kind: 'preview_simulated'; target: OtaTargetProfile }
   | { kind: 'preview_switched'; target: OtaTargetProfile }
   | { kind: 'ready_for_ble_flash' };
 
@@ -146,6 +149,9 @@ export class OtaStore {
         ? this.fotCheck.fileName
         : '',
   );
+  isOtaActive = $derived(
+    ['handshaking', 'streaming', 'post_commit_hold'].includes(this.otaProgress.phase),
+  );
   isPostCommitHolding = $derived(
     this.otaProgress.phase === 'post_commit_hold' || this.otaProgress.holdRemainingMs > 0,
   );
@@ -157,25 +163,33 @@ export class OtaStore {
   );
   holdRemainingSec = $derived(Math.ceil(this.otaProgress.holdRemainingMs / 1_000));
   canStartFlash = $derived(
-    this.allChecked && this.fotValidated && !this.isFlashing && !this.isPostCommitHolding,
+    this.allChecked &&
+      this.fotValidated &&
+      !this.isFlashing &&
+      !this.isPostCommitHolding &&
+      !this.isOtaActive,
   );
 
   selectTarget(target: OtaTargetProfile): void {
+    if (this.isOtaActive || this.isFlashing) return;
     this.selectedTarget = target;
   }
 
   selectRollbackStock125(): void {
+    if (this.isOtaActive || this.isFlashing) return;
     this.selectedTarget = 'stock-1.2.5';
     this.xresSilentPack = false;
     this.statusNotice = { kind: 'rollback_selected' };
   }
 
   toggleStep(index: number): void {
+    if (this.isOtaActive || this.isFlashing) return;
     if (index < 0 || index >= this.checklist.length) return;
     this.checklist = this.checklist.map((val, i) => (i === index ? !val : val));
   }
 
   resetChecklist(): void {
+    if (this.isOtaActive || this.isFlashing) return;
     this.checklist = Array.from({ length: OTA_SAFETY_STEP_COUNT }, () => false);
   }
 
@@ -184,19 +198,89 @@ export class OtaStore {
   }
 
   syncOtaStatus(status: OtaStatusDto): void {
+    const prevPhase = this.otaProgress.phase;
     const enforcedMinHold = Math.max(
       FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
       status.minPostCommitHoldMs,
     );
+
+    if (
+      status.phase === 'completed' ||
+      status.phase === 'failed' ||
+      status.phase === 'idle' ||
+      status.phase === 'preview_simulated'
+    ) {
+      this.stopHoldTimerOnly();
+      this.otaProgress = {
+        ...status,
+        minPostCommitHoldMs: enforcedMinHold,
+        holdRemainingMs: 0,
+      };
+      if (status.phase === 'completed') {
+        this.statusNotice = { kind: 'ota_completed', target: this.selectedTarget };
+      } else if (status.phase === 'failed') {
+        this.statusNotice = {
+          kind: 'ota_failed',
+          message: status.lastError ?? 'BLE FF15 OTA failed',
+        };
+      } else if (status.phase === 'preview_simulated') {
+        this.statusNotice = { kind: 'preview_simulated', target: this.selectedTarget };
+      } else if (
+        prevPhase === 'post_commit_hold' ||
+        prevPhase === 'handshaking' ||
+        prevPhase === 'streaming'
+      ) {
+        this.statusNotice = null;
+      }
+      return;
+    }
+
+    if (status.phase === 'handshaking' || status.phase === 'streaming') {
+      this.stopHoldTimerOnly();
+      this.otaProgress = {
+        ...status,
+        minPostCommitHoldMs: enforcedMinHold,
+        holdRemainingMs: 0,
+      };
+      this.statusNotice = {
+        kind: 'ota_in_progress',
+        phase: status.phase,
+        target: this.selectedTarget,
+      };
+      return;
+    }
+
+    if (status.phase === 'post_commit_hold') {
+      const incomingMs = status.holdRemainingMs > 0 ? status.holdRemainingMs : enforcedMinHold;
+      if (this.holdEndsAtMs === null) {
+        this.otaProgress = {
+          ...status,
+          minPostCommitHoldMs: enforcedMinHold,
+          holdRemainingMs: incomingMs,
+        };
+        this.startOrShrinkHoldCountdown(incomingMs);
+      } else {
+        const localRemaining = Math.max(0, this.holdEndsAtMs - Date.now());
+        const effectiveMs =
+          status.holdRemainingMs > 0 && status.holdRemainingMs < localRemaining
+            ? status.holdRemainingMs
+            : localRemaining;
+        this.otaProgress = {
+          ...status,
+          minPostCommitHoldMs: enforcedMinHold,
+          holdRemainingMs: effectiveMs,
+        };
+        if (status.holdRemainingMs > 0 && status.holdRemainingMs < localRemaining) {
+          this.startOrShrinkHoldCountdown(status.holdRemainingMs);
+        }
+      }
+      return;
+    }
+
     this.otaProgress = {
       ...status,
       minPostCommitHoldMs: enforcedMinHold,
     };
-    if (status.phase === 'post_commit_hold' && status.holdRemainingMs > 0) {
-      this.ensurePostCommitHoldCountdown(
-        Math.max(FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS, status.holdRemainingMs),
-      );
-    }
   }
 
   inspectFotBytes(fileName: string, buffer: ArrayBuffer): FotPrecheckResult {
@@ -324,22 +408,62 @@ export class OtaStore {
         targetProfile: this.selectedTarget,
         safetyChecklist: checklistTuple,
       });
-      const holdMs = Math.max(
+      const enforcedMinHold = Math.max(
         FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
-        status.holdRemainingMs || status.minPostCommitHoldMs,
+        status.minPostCommitHoldMs,
       );
-      this.otaProgress = {
-        ...status,
-        minPostCommitHoldMs: Math.max(
+      if (status.phase === 'post_commit_hold') {
+        const holdMs = Math.max(
           FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
-          status.minPostCommitHoldMs,
-        ),
-        holdRemainingMs: status.phase === 'post_commit_hold' ? holdMs : status.holdRemainingMs,
-      };
-      if (this.otaProgress.phase === 'post_commit_hold') {
-        this.ensurePostCommitHoldCountdown(holdMs);
-      } else {
+          status.holdRemainingMs || enforcedMinHold,
+        );
+        this.otaProgress = {
+          ...status,
+          minPostCommitHoldMs: enforcedMinHold,
+          holdRemainingMs: holdMs,
+        };
+        this.startOrShrinkHoldCountdown(holdMs);
+      } else if (status.phase === 'handshaking' || status.phase === 'streaming') {
+        this.stopHoldTimerOnly();
+        this.otaProgress = {
+          ...status,
+          minPostCommitHoldMs: enforcedMinHold,
+          holdRemainingMs: 0,
+        };
+        this.statusNotice = {
+          kind: 'ota_in_progress',
+          phase: status.phase,
+          target: this.selectedTarget,
+        };
+      } else if (status.phase === 'preview_simulated') {
+        this.stopHoldTimerOnly();
+        this.otaProgress = {
+          ...status,
+          minPostCommitHoldMs: enforcedMinHold,
+          holdRemainingMs: 0,
+        };
+        this.statusNotice = { kind: 'preview_simulated', target: this.selectedTarget };
+      } else if (status.phase === 'completed') {
+        this.stopHoldTimerOnly();
+        this.otaProgress = {
+          ...status,
+          minPostCommitHoldMs: enforcedMinHold,
+          holdRemainingMs: 0,
+        };
         this.statusNotice = { kind: 'ota_completed', target: this.selectedTarget };
+      } else if (status.phase === 'failed') {
+        this.stopHoldTimerOnly();
+        this.otaProgress = {
+          ...status,
+          minPostCommitHoldMs: enforcedMinHold,
+          holdRemainingMs: 0,
+        };
+        this.statusNotice = {
+          kind: 'ota_failed',
+          message: status.lastError ?? 'BLE FF15 OTA failed',
+        };
+      } else {
+        this.syncOtaStatus(status);
       }
       return this.otaProgress;
     } catch (err) {
@@ -350,19 +474,25 @@ export class OtaStore {
     }
   }
 
-  /** 不可取消的 >= 5 秒保连倒计时（90 8B FF 终块确认防蓝灯死机红线）。 */
-  private ensurePostCommitHoldCountdown(durationMs: number): void {
-    const safeDurationMs = Math.max(FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS, durationMs);
+  /**
+   * 不可取消的 >= 5 秒保连倒计时（90 8B FF 终块确认防蓝灯死机红线）。
+   * 若本地已启动倒计时，仅允许按更短剩余时间同步，绝不因重复快照重置回 5 秒。
+   */
+  private startOrShrinkHoldCountdown(durationMs: number): void {
+    const safeDurationMs = Math.max(0, durationMs);
     const now = Date.now();
     const targetEnd = now + safeDurationMs;
-    if (this.holdEndsAtMs !== null && this.holdEndsAtMs >= targetEnd) {
+    if (this.holdEndsAtMs !== null && targetEnd >= this.holdEndsAtMs) {
       return;
     }
     this.holdEndsAtMs = targetEnd;
     this.otaProgress = {
       ...this.otaProgress,
       phase: 'post_commit_hold',
-      minPostCommitHoldMs: FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+      minPostCommitHoldMs: Math.max(
+        FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+        this.otaProgress.minPostCommitHoldMs,
+      ),
       holdRemainingMs: safeDurationMs,
     };
     this.statusNotice = {
@@ -408,6 +538,7 @@ export class OtaStore {
   }
 
   clearFot(): void {
+    if (this.isOtaActive || this.isFlashing) return;
     this.fotCheck = null;
     this.inspectedPatch = null;
     this.preflight = null;

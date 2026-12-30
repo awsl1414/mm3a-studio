@@ -17,11 +17,12 @@ use mm3a_protocol::constants::{
 };
 use mm3a_protocol::{
     AutoEqOptions, DeviceSnapshot, EqPreset, FirmwareTrack, FrPoint, InputSource, LedConfig,
-    PeqBand, ProtocolError, SleepConfig, TargetCurveProfile, gaia, hid,
+    MuteAction, PeqBand, PersistenceMode, ProtocolError, SleepConfig, SwitchFeature,
+    TargetCurveProfile, VolumeCommand, gaia, hid, switch_persistence_policy,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{Mutex as AsyncMutex, broadcast, watch};
 
 use crate::protocol::{
     DAEMON_NAME, DAEMON_RPC_SCHEMA_VERSION, DAEMON_VERSION, DEFAULT_EVENT_CHANNEL_CAPACITY,
@@ -41,6 +42,8 @@ pub struct DaemonRuntime {
     event_tx: broadcast::Sender<RpcEvent>,
     ota_status: Arc<Mutex<OtaSessionStatus>>,
     automation: Mutex<AutomationEngine>,
+    /// 串行化全部写请求（含 `expectedRevision` 校验、硬件写入与 `bump_revision()`），彻底消除并发写竞态。
+    write_lock: AsyncMutex<()>,
 }
 
 impl std::fmt::Debug for DaemonRuntime {
@@ -71,6 +74,7 @@ impl DaemonRuntime {
             event_tx,
             ota_status: Arc::new(Mutex::new(OtaSessionStatus::default())),
             automation: Mutex::new(AutomationEngine::new(Vec::new())),
+            write_lock: AsyncMutex::new(()),
         }
     }
 
@@ -80,6 +84,13 @@ impl DaemonRuntime {
 
     pub fn controller(&self) -> &Arc<Mm3aController> {
         &self.controller
+    }
+
+    pub fn is_ota_in_progress(&self) -> bool {
+        self.ota_status
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .in_progress
     }
 
     pub fn current_revision(&self) -> u64 {
@@ -121,6 +132,7 @@ impl DaemonRuntime {
             engine.evaluate_foreground_process(process_name)
         };
         if let Some(ref act) = action {
+            let _write_guard = self.write_lock.lock().await;
             apply_scene_action(&self.controller, act).await?;
             let rev = self.bump_revision();
             if let Ok(payload) = serde_json::to_value(act) {
@@ -239,13 +251,102 @@ impl DaemonRuntime {
     }
 
     /// 异步分发全部 `api/daemon-rpc/rpc.schema.json` 方法。
+    ///
+    /// 所有写方法均在 `write_lock` 持锁期内原子完成「读当前 revision → 校验 `expectedRevision` → 执行控制器写入 → `bump_revision()`」。
     #[allow(clippy::too_many_lines)]
     pub async fn dispatch_request_async(&self, request: &RpcRequest) -> RpcResponse {
-        if let Some(err_rsp) = self.validate_request_envelope(request) {
+        if let Some(err_rsp) = self.validate_request_header(request) {
+            return err_rsp;
+        }
+        let id = request.id.clone();
+
+        if is_mutating_method(request.method) {
+            let _write_guard = self.write_lock.lock().await;
+            if let Some(err_rsp) = self.validate_expected_revision(request) {
+                return err_rsp;
+            }
+            return match request.method {
+                RpcMethod::DeviceProbe => self.handle_device_probe(id).await,
+                RpcMethod::DeviceSetInputSource => {
+                    self.handle_set_input_source(id, &request.params).await
+                }
+                RpcMethod::DeviceSetMasterVolume => {
+                    self.handle_set_master_volume(id, &request.params).await
+                }
+                RpcMethod::DeviceApplyVolumeCommand => {
+                    self.handle_apply_volume_command(id, &request.params).await
+                }
+                RpcMethod::DeviceSetMute => self.handle_set_mute(id, &request.params).await,
+                RpcMethod::DeviceSetEqPreset => {
+                    self.handle_set_eq_preset(id, &request.params).await
+                }
+                RpcMethod::DeviceApplyPeqBands | RpcMethod::PeqApplyBands => {
+                    self.handle_apply_peq_bands(id, &request.params).await
+                }
+                RpcMethod::DeviceSetPreGain => self.handle_set_pre_gain(id, &request.params).await,
+                RpcMethod::DeviceStepPreGain => {
+                    self.handle_step_pre_gain(id, &request.params).await
+                }
+                RpcMethod::DeviceSetLrReverse => {
+                    self.handle_set_lr_reverse(id, &request.params).await
+                }
+                RpcMethod::DeviceSetLrBalance => {
+                    self.handle_set_lr_balance(id, &request.params).await
+                }
+                RpcMethod::DeviceSetMonoDownmix => {
+                    self.handle_set_mono_downmix(id, &request.params).await
+                }
+                RpcMethod::DeviceSetAutoSleep => {
+                    self.handle_set_auto_sleep(id, &request.params).await
+                }
+                RpcMethod::DeviceSetOffTimer => {
+                    self.handle_set_off_timer(id, &request.params).await
+                }
+                RpcMethod::DeviceSetLedConfig => {
+                    self.handle_set_led_config(id, &request.params).await
+                }
+                RpcMethod::DeviceSetBootConfig => {
+                    self.handle_set_boot_config(id, &request.params).await
+                }
+                RpcMethod::DeviceSetPromptTone => {
+                    self.handle_set_prompt_tone(id, &request.params).await
+                }
+                RpcMethod::DeviceSetLdac => self.handle_set_ldac(id, &request.params).await,
+                RpcMethod::DeviceSetBtGameMode => {
+                    self.handle_set_bt_game_mode(id, &request.params).await
+                }
+                RpcMethod::DeviceBtEnterPairing => self.handle_bt_enter_pairing(id).await,
+                RpcMethod::DeviceBtClearPdl => self.handle_bt_clear_pdl(id).await,
+                RpcMethod::DeviceSetMultipointLabs => {
+                    self.handle_set_multipoint_labs(id, &request.params).await
+                }
+                RpcMethod::DevicePowerOff => self.handle_power_off(id).await,
+                RpcMethod::DeviceClearBtPairAndPowerOff => {
+                    self.handle_clear_bt_pair_and_power_off(id, &request.params)
+                        .await
+                }
+                RpcMethod::OtaStart => self.handle_ota_start(id, &request.params).await,
+                RpcMethod::DebugAgentArm => self.handle_debug_agent_arm(id, &request.params).await,
+                RpcMethod::DebugAcmI2cWrite => {
+                    self.handle_debug_acm_i2c_write(id, &request.params).await
+                }
+                _ => RpcResponse::err(
+                    id,
+                    self.current_revision(),
+                    RpcErrorObject {
+                        code: RpcErrorCode::InternalError,
+                        message: "内部路由分类不一致".to_owned(),
+                        recoverable: false,
+                        details: None,
+                    },
+                ),
+            };
+        }
+
+        if let Some(err_rsp) = self.validate_expected_revision(request) {
             return err_rsp;
         }
         let rev = self.current_revision();
-        let id = request.id.clone();
 
         match request.method {
             RpcMethod::DaemonPing => RpcResponse::ok(
@@ -260,58 +361,17 @@ impl DaemonRuntime {
             RpcMethod::DaemonHealth => serialize_ok(id, rev, self.health()),
             RpcMethod::DaemonStatus => serialize_ok(id, rev, self.status()),
             RpcMethod::DeviceList => self.handle_device_list(id, rev).await,
-            RpcMethod::DeviceProbe => self.handle_device_probe(id).await,
             RpcMethod::DeviceSnapshot => self.handle_device_snapshot(id, rev).await,
             RpcMethod::DeviceReadVuTelemetry => self.handle_read_vu(id, rev).await,
-            RpcMethod::DeviceSetInputSource => {
-                self.handle_set_input_source(id, &request.params).await
-            }
-            RpcMethod::DeviceSetMasterVolume => {
-                self.handle_set_master_volume(id, &request.params).await
-            }
-            RpcMethod::DeviceSetMute => self.handle_set_mute(id, &request.params).await,
-            RpcMethod::DeviceSetEqPreset => self.handle_set_eq_preset(id, &request.params).await,
-            RpcMethod::DeviceApplyPeqBands | RpcMethod::PeqApplyBands => {
-                self.handle_apply_peq_bands(id, &request.params).await
-            }
-            RpcMethod::DeviceSetPreGain => self.handle_set_pre_gain(id, &request.params).await,
-            RpcMethod::DeviceSetLrReverse => self.handle_set_lr_reverse(id, &request.params).await,
-            RpcMethod::DeviceSetLrBalance => self.handle_set_lr_balance(id, &request.params).await,
-            RpcMethod::DeviceSetMonoDownmix => {
-                self.handle_set_mono_downmix(id, &request.params).await
-            }
-            RpcMethod::DeviceSetAutoSleep => self.handle_set_auto_sleep(id, &request.params).await,
-            RpcMethod::DeviceSetLedConfig => self.handle_set_led_config(id, &request.params).await,
-            RpcMethod::DeviceSetBootConfig => {
-                self.handle_set_boot_config(id, &request.params).await
-            }
-            RpcMethod::DeviceSetPromptTone => {
-                self.handle_set_prompt_tone(id, &request.params).await
-            }
-            RpcMethod::DeviceSetLdac => self.handle_set_ldac(id, &request.params).await,
-            RpcMethod::DeviceSetBtGameMode => {
-                self.handle_set_bt_game_mode(id, &request.params).await
-            }
-            RpcMethod::DeviceBtEnterPairing => self.handle_bt_enter_pairing(id).await,
-            RpcMethod::DeviceBtClearPdl => self.handle_bt_clear_pdl(id).await,
-            RpcMethod::DeviceSetMultipointLabs => {
-                self.handle_set_multipoint_labs(id, &request.params).await
-            }
-            RpcMethod::DevicePowerOff => self.handle_power_off(id).await,
-            RpcMethod::DeviceClearBtPairAndPowerOff => {
-                self.handle_clear_bt_pair_and_power_off(id, &request.params)
-                    .await
-            }
             RpcMethod::PeqSolveAutoEq => self.handle_solve_autoeq(id, rev, &request.params),
             RpcMethod::PeqImportApo => self.handle_import_apo(id, rev, &request.params),
             RpcMethod::PeqExportApo => self.handle_export_apo(id, rev, &request.params),
-            RpcMethod::OtaPreflight => handle_ota_preflight(id, rev, &request.params),
-            RpcMethod::OtaStart => self.handle_ota_start(id, &request.params),
+            RpcMethod::OtaPreflight => self.handle_ota_preflight(id, rev, &request.params).await,
             RpcMethod::OtaStatus => self.handle_ota_status(id, rev),
+            RpcMethod::DebugAgentStatus => self.handle_debug_agent_status(id).await,
+            RpcMethod::DebugRingLog => self.handle_debug_ring_log(id).await,
+            RpcMethod::DebugRamPeek => self.handle_debug_ram_peek(id, &request.params).await,
             RpcMethod::DebugAcmI2cRead => self.handle_debug_acm_i2c_read(id, &request.params).await,
-            RpcMethod::DebugAcmI2cWrite => {
-                self.handle_debug_acm_i2c_write(id, &request.params).await
-            }
             RpcMethod::DebugRamSnapshot => {
                 self.handle_debug_ram_snapshot(id, &request.params).await
             }
@@ -329,10 +389,25 @@ impl DaemonRuntime {
                 };
                 RpcResponse::ok(id, rev, json!({ "unsubscribed": true, "topics": topics }))
             }
+            _ => RpcResponse::err(
+                id,
+                rev,
+                RpcErrorObject {
+                    code: RpcErrorCode::InternalError,
+                    message: "内部路由分类不一致".to_owned(),
+                    recoverable: false,
+                    details: None,
+                },
+            ),
         }
     }
 
     fn validate_request_envelope(&self, request: &RpcRequest) -> Option<RpcResponse> {
+        self.validate_request_header(request)
+            .or_else(|| self.validate_expected_revision(request))
+    }
+
+    fn validate_request_header(&self, request: &RpcRequest) -> Option<RpcResponse> {
         let rev = self.current_revision();
         if request.schema_version != DAEMON_RPC_SCHEMA_VERSION {
             return Some(RpcResponse::err(
@@ -364,6 +439,11 @@ impl DaemonRuntime {
                 },
             ));
         }
+        None
+    }
+
+    fn validate_expected_revision(&self, request: &RpcRequest) -> Option<RpcResponse> {
+        let rev = self.current_revision();
         if let Some(expected) = request.expected_revision
             && expected != rev
         {
@@ -506,25 +586,98 @@ impl DaemonRuntime {
 
     async fn handle_set_master_volume(&self, id: RequestId, params: &Value) -> RpcResponse {
         #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
         struct Params {
-            volume: u8,
+            #[serde(default)]
+            volume: Option<u8>,
+            #[serde(default)]
+            delta: Option<i8>,
+            #[serde(default = "default_true")]
+            unmute_on_up: bool,
             #[serde(default)]
             mute: Option<bool>,
+            #[serde(default)]
+            mute_action: Option<MuteAction>,
+            #[serde(default)]
+            persistence: Option<PersistenceMode>,
         }
         let parsed: Params = match parse_params(params) {
             Ok(p) => p,
             Err(err) => return RpcResponse::err(id, self.current_revision(), err),
         };
-        let frame_hex = hid::encode_master_vol_write(parsed.volume, parsed.mute)
-            .map_or_default(|f| bytes_to_hex(&f[..6]));
-        match self
-            .controller
-            .set_master_volume(parsed.volume, parsed.mute)
+        let cmd = if let Some(delta) = parsed.delta {
+            if parsed.volume.is_some() {
+                return RpcResponse::err(
+                    id,
+                    self.current_revision(),
+                    invalid_args_error("volume 与 delta 不能同时指定"),
+                );
+            }
+            VolumeCommand::RelativeStep {
+                delta,
+                unmute_on_up: parsed.unmute_on_up,
+            }
+        } else if let Some(level) = parsed.volume {
+            let persistence = match switch_persistence_policy(SwitchFeature::MasterVolume)
+                .resolve(parsed.persistence)
+            {
+                Ok(m) => m,
+                Err(err) => {
+                    return RpcResponse::err(
+                        id,
+                        self.current_revision(),
+                        map_core_error(CoreError::Protocol(err)),
+                    );
+                }
+            };
+            let mute = parsed
+                .mute_action
+                .unwrap_or_else(|| MuteAction::from_opt_bool(parsed.mute));
+            VolumeCommand::Absolute {
+                level,
+                mute,
+                persistence,
+            }
+        } else if let Some(action) = parsed.mute_action {
+            VolumeCommand::MuteOnly(action)
+        } else if let Some(muted) = parsed.mute {
+            VolumeCommand::MuteOnly(MuteAction::from_opt_bool(Some(muted)))
+        } else {
+            return RpcResponse::err(
+                id,
+                self.current_revision(),
+                invalid_args_error("必须提供 volume、delta、mute 或 muteAction 之一"),
+            );
+        };
+        self.execute_volume_command(id, "set_master_volume", cmd)
             .await
-        {
-            Ok(()) => {
-                self.build_mutation_response(id, "set_master_volume", frame_hex)
-                    .await
+    }
+
+    async fn handle_apply_volume_command(&self, id: RequestId, params: &Value) -> RpcResponse {
+        let cmd: VolumeCommand = match parse_params(params) {
+            Ok(c) => c,
+            Err(err) => return RpcResponse::err(id, self.current_revision(), err),
+        };
+        self.execute_volume_command(id, "apply_volume_command", cmd)
+            .await
+    }
+
+    async fn execute_volume_command(
+        &self,
+        id: RequestId,
+        action: &str,
+        cmd: VolumeCommand,
+    ) -> RpcResponse {
+        let frame_hex = hid::encode_master_vol_command(cmd)
+            .map_or_default(|f| bytes_to_hex(&f[..4 + usize::from(f[3])]));
+        match self.controller.apply_volume_command(cmd).await {
+            Ok((volume, muted)) => {
+                let mut rsp = self.build_mutation_response(id, action, frame_hex).await;
+                if let Some(obj) = rsp.result.as_mut().and_then(Value::as_object_mut) {
+                    obj.insert("volume".to_owned(), json!(volume));
+                    obj.insert("muted".to_owned(), json!(muted));
+                }
+                rsp
             }
             Err(err) => RpcResponse::err(id, self.current_revision(), map_core_error(err)),
         }
@@ -532,35 +685,54 @@ impl DaemonRuntime {
 
     async fn handle_set_mute(&self, id: RequestId, params: &Value) -> RpcResponse {
         #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
         struct Params {
-            muted: bool,
+            #[serde(default)]
+            muted: Option<bool>,
+            #[serde(default)]
+            action: Option<MuteAction>,
             #[serde(default)]
             volume: Option<u8>,
+            #[serde(default)]
+            persistence: Option<PersistenceMode>,
         }
         let parsed: Params = match parse_params(params) {
             Ok(p) => p,
             Err(err) => return RpcResponse::err(id, self.current_revision(), err),
         };
-        let volume = match parsed.volume {
-            Some(v) => v,
-            None => self
-                .read_snapshot_best_effort()
-                .await
-                .map_or(10, |s| s.master_volume),
-        };
-        let frame_hex = hid::encode_master_vol_write(volume, Some(parsed.muted))
-            .map_or_default(|f| bytes_to_hex(&f[..6]));
-        match self
-            .controller
-            .set_master_volume(volume, Some(parsed.muted))
-            .await
-        {
-            Ok(()) => {
-                self.build_mutation_response(id, "set_mute", frame_hex)
-                    .await
+        let mute_action = match (parsed.action, parsed.muted) {
+            (Some(act), _) => act,
+            (None, Some(m)) => MuteAction::from_opt_bool(Some(m)),
+            (None, None) => {
+                return RpcResponse::err(
+                    id,
+                    self.current_revision(),
+                    invalid_args_error("device.set_mute 需要提供 muted 或 action"),
+                );
             }
-            Err(err) => RpcResponse::err(id, self.current_revision(), map_core_error(err)),
-        }
+        };
+        let cmd = if let Some(level) = parsed.volume {
+            let persistence = match switch_persistence_policy(SwitchFeature::MasterVolume)
+                .resolve(parsed.persistence)
+            {
+                Ok(m) => m,
+                Err(err) => {
+                    return RpcResponse::err(
+                        id,
+                        self.current_revision(),
+                        map_core_error(CoreError::Protocol(err)),
+                    );
+                }
+            };
+            VolumeCommand::Absolute {
+                level,
+                mute: mute_action,
+                persistence,
+            }
+        } else {
+            VolumeCommand::MuteOnly(mute_action)
+        };
+        self.execute_volume_command(id, "set_mute", cmd).await
     }
 
     async fn handle_set_eq_preset(&self, id: RequestId, params: &Value) -> RpcResponse {
@@ -658,22 +830,85 @@ impl DaemonRuntime {
         }
     }
 
-    async fn handle_set_lr_reverse(&self, id: RequestId, params: &Value) -> RpcResponse {
+    async fn handle_step_pre_gain(&self, id: RequestId, params: &Value) -> RpcResponse {
         #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
         struct Params {
-            reversed: bool,
+            delta_db: f32,
+            #[serde(default)]
+            purpose: Option<String>,
         }
         let parsed: Params = match parse_params(params) {
             Ok(p) => p,
             Err(err) => return RpcResponse::err(id, self.current_revision(), err),
         };
+        let purpose = match parsed.purpose.as_deref().unwrap_or("peq_headroom") {
+            "volume" | "interactive_volume" => PreGainWritePurpose::InteractiveVolume,
+            "peq_headroom" | "peqHeadroom" => PreGainWritePurpose::PeqHeadroom,
+            other => {
+                return RpcResponse::err(
+                    id,
+                    self.current_revision(),
+                    invalid_args_error(format!(
+                        "未知的 pre_gain purpose `{other}`（仅支持 `volume` 或 `peq_headroom`）"
+                    )),
+                );
+            }
+        };
+        match self
+            .controller
+            .step_pre_gain_db(parsed.delta_db, purpose)
+            .await
+        {
+            Ok(next_db) => {
+                let frame_hex =
+                    hid::encode_pre_gain_write(next_db).map_or_default(|f| bytes_to_hex(&f[..6]));
+                let mut rsp = self
+                    .build_mutation_response(id, "step_pre_gain", frame_hex)
+                    .await;
+                if let Some(obj) = rsp.result.as_mut().and_then(Value::as_object_mut) {
+                    obj.insert("preGainDb".to_owned(), json!(next_db));
+                }
+                rsp
+            }
+            Err(err) => RpcResponse::err(id, self.current_revision(), map_core_error(err)),
+        }
+    }
+
+    async fn handle_set_lr_reverse(&self, id: RequestId, params: &Value) -> RpcResponse {
+        #[derive(Deserialize)]
+        struct Params {
+            reversed: bool,
+            #[serde(default)]
+            persistence: Option<PersistenceMode>,
+        }
+        let parsed: Params = match parse_params(params) {
+            Ok(p) => p,
+            Err(err) => return RpcResponse::err(id, self.current_revision(), err),
+        };
+        let persistence =
+            match switch_persistence_policy(SwitchFeature::LrReverse).resolve(parsed.persistence) {
+                Ok(m) => m,
+                Err(err) => {
+                    return RpcResponse::err(
+                        id,
+                        self.current_revision(),
+                        map_core_error(CoreError::Protocol(err)),
+                    );
+                }
+            };
         let caps = self.controller.capabilities();
         let frame_hex = if caps.supports_hid_lr_reverse {
-            hid::encode_lr_reverse_write(parsed.reversed).map_or_default(|f| bytes_to_hex(&f[..5]))
+            hid::encode_lr_reverse_write_with_persistence(parsed.reversed, persistence)
+                .map_or_default(|f| bytes_to_hex(&f[..6]))
         } else {
             bytes_to_hex(&gaia::f30_set_lr_reverse(parsed.reversed))
         };
-        match self.controller.set_lr_reverse(parsed.reversed).await {
+        match self
+            .controller
+            .set_lr_reverse_with_persistence(parsed.reversed, persistence)
+            .await
+        {
             Ok(()) => {
                 self.build_mutation_response(id, "set_lr_reverse", frame_hex)
                     .await
@@ -690,17 +925,22 @@ impl DaemonRuntime {
             right_attenuation_db: f32,
             #[serde(default = "default_true")]
             persist: bool,
+            #[serde(default)]
+            persistence: Option<PersistenceMode>,
         }
         let parsed: Params = match parse_params(params) {
             Ok(p) => p,
             Err(err) => return RpcResponse::err(id, self.current_revision(), err),
         };
+        let persistence = parsed
+            .persistence
+            .unwrap_or_else(|| PersistenceMode::from_bool(parsed.persist));
         match self
             .controller
-            .set_lr_balance(
+            .set_lr_balance_with_persistence(
                 parsed.left_attenuation_db,
                 parsed.right_attenuation_db,
-                parsed.persist,
+                persistence,
             )
             .await
         {
@@ -718,7 +958,8 @@ impl DaemonRuntime {
                         "applied": true,
                         "leftAttenuationDb": left_db,
                         "rightAttenuationDb": right_db,
-                        "persist": parsed.persist,
+                        "persist": persistence.as_bool(),
+                        "persistence": persistence,
                     }),
                 )
             }
@@ -751,27 +992,124 @@ impl DaemonRuntime {
 
     async fn handle_set_auto_sleep(&self, id: RequestId, params: &Value) -> RpcResponse {
         #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
         struct Params {
             enabled: bool,
+            #[serde(default)]
+            timeout_sec: Option<u16>,
+            #[serde(default)]
+            persistence: Option<PersistenceMode>,
         }
         let parsed: Params = match parse_params(params) {
             Ok(p) => p,
             Err(err) => return RpcResponse::err(id, self.current_revision(), err),
         };
-        let frame_hex =
-            hid::encode_auto_sleep_write(parsed.enabled).map_or_default(|f| bytes_to_hex(&f[..5]));
-        match self.controller.set_auto_sleep(parsed.enabled).await {
+        let persistence =
+            match switch_persistence_policy(SwitchFeature::AutoSleep).resolve(parsed.persistence) {
+                Ok(m) => m,
+                Err(err) => {
+                    return RpcResponse::err(
+                        id,
+                        self.current_revision(),
+                        map_core_error(CoreError::Protocol(err)),
+                    );
+                }
+            };
+        let timeout_frame_hex = if let Some(tmo) = parsed.timeout_sec {
+            match hid::encode_sleep_timeout_write_with_persistence(tmo, persistence) {
+                Ok(f) => Some(bytes_to_hex(&f[..7])),
+                Err(err) => {
+                    return RpcResponse::err(
+                        id,
+                        self.current_revision(),
+                        map_core_error(CoreError::Protocol(err)),
+                    );
+                }
+            }
+        } else {
+            None
+        };
+        let frame_hex = hid::encode_auto_sleep_write_with_persistence(parsed.enabled, persistence)
+            .map_or_default(|f| bytes_to_hex(&f[..6]));
+        if let Err(err) = self
+            .controller
+            .set_auto_sleep_with_persistence(parsed.enabled, persistence)
+            .await
+        {
+            return RpcResponse::err(id, self.current_revision(), map_core_error(err));
+        }
+        if let Some(tmo) = parsed.timeout_sec
+            && let Err(err) = self
+                .controller
+                .set_sleep_timeout_with_persistence(tmo, persistence)
+                .await
+        {
+            return RpcResponse::err(id, self.current_revision(), map_core_error(err));
+        }
+        let mut rsp = self
+            .build_mutation_response(id, "set_auto_sleep", frame_hex)
+            .await;
+        if let Some(obj) = rsp.result.as_mut().and_then(Value::as_object_mut) {
+            obj.insert("persistence".to_owned(), json!(persistence));
+            if let Some(tmo) = parsed.timeout_sec {
+                obj.insert("timeoutSec".to_owned(), json!(tmo));
+                if let Some(hex) = timeout_frame_hex {
+                    obj.insert("timeoutFrameHex".to_owned(), json!(hex));
+                }
+                obj.insert("timeoutAppliedViaHid".to_owned(), json!(true));
+            }
+        }
+        rsp
+    }
+
+    async fn handle_set_off_timer(&self, id: RequestId, params: &Value) -> RpcResponse {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            enabled: bool,
+            #[serde(default)]
+            minutes: u8,
+        }
+        let parsed: Params = match parse_params(params) {
+            Ok(p) => p,
+            Err(err) => return RpcResponse::err(id, self.current_revision(), err),
+        };
+        let frame_hex = match hid::encode_off_timer_write(parsed.enabled, parsed.minutes) {
+            Ok(f) => bytes_to_hex(&f[..6]),
+            Err(err) => {
+                return RpcResponse::err(
+                    id,
+                    self.current_revision(),
+                    map_core_error(CoreError::Protocol(err)),
+                );
+            }
+        };
+        match self
+            .controller
+            .set_off_timer(parsed.enabled, parsed.minutes)
+            .await
+        {
             Ok(()) => {
-                self.build_mutation_response(id, "set_auto_sleep", frame_hex)
-                    .await
+                let mut rsp = self
+                    .build_mutation_response(id, "set_off_timer", frame_hex)
+                    .await;
+                if let Some(obj) = rsp.result.as_mut().and_then(Value::as_object_mut) {
+                    obj.insert("enabled".to_owned(), json!(parsed.enabled));
+                    obj.insert(
+                        "minutes".to_owned(),
+                        json!(if parsed.enabled { parsed.minutes } else { 0 }),
+                    );
+                    obj.insert("persistence".to_owned(), json!(PersistenceMode::Temporary));
+                }
+                rsp
             }
             Err(err) => RpcResponse::err(id, self.current_revision(), map_core_error(err)),
         }
     }
 
     async fn handle_set_led_config(&self, id: RequestId, params: &Value) -> RpcResponse {
-        let cfg: LedConfig = match parse_params(params) {
-            Ok(c) => c,
+        let cfg: LedConfig = match parse_params::<LedConfig>(params) {
+            Ok(c) => c.normalized(),
             Err(err) => return RpcResponse::err(id, self.current_revision(), err),
         };
         let frame_hex = hid::encode_led_ctrl_write(&cfg).map_or_default(|f| bytes_to_hex(&f[..10]));
@@ -794,17 +1132,32 @@ impl DaemonRuntime {
             flags_mask: u8,
             #[serde(default)]
             flags_val: u8,
+            #[serde(default)]
+            persistence: Option<PersistenceMode>,
         }
         let parsed: Params = match parse_params(params) {
             Ok(p) => p,
             Err(err) => return RpcResponse::err(id, self.current_revision(), err),
         };
+        let persistence = match switch_persistence_policy(SwitchFeature::BootConfig)
+            .resolve(parsed.persistence)
+        {
+            Ok(m) => m,
+            Err(err) => {
+                return RpcResponse::err(
+                    id,
+                    self.current_revision(),
+                    map_core_error(CoreError::Protocol(err)),
+                );
+            }
+        };
         match self
             .controller
-            .set_boot_config(
+            .set_boot_config_with_persistence(
                 parsed.boot_default_source,
                 parsed.flags_mask,
                 parsed.flags_val,
+                persistence,
             )
             .await
         {
@@ -822,16 +1175,26 @@ impl DaemonRuntime {
             muted: bool,
             #[serde(default = "default_prompt_volume")]
             volume: u8,
+            #[serde(default)]
+            persistence: Option<PersistenceMode>,
         }
         let parsed: Params = match parse_params(params) {
             Ok(p) => p,
             Err(err) => return RpcResponse::err(id, self.current_revision(), err),
         };
-        match self
-            .controller
-            .set_prompt_tone(parsed.muted, parsed.volume)
-            .await
-        {
+        let res = match parsed.persistence {
+            Some(mode) => {
+                self.controller
+                    .set_prompt_tone_with_persistence(parsed.muted, parsed.volume, mode)
+                    .await
+            }
+            None => {
+                self.controller
+                    .set_prompt_tone(parsed.muted, parsed.volume)
+                    .await
+            }
+        };
+        match res {
             Ok(()) => {
                 let rev = self.bump_revision();
                 RpcResponse::ok(
@@ -841,6 +1204,7 @@ impl DaemonRuntime {
                         "applied": true,
                         "muted": parsed.muted,
                         "volume": parsed.volume,
+                        "persistence": parsed.persistence,
                     }),
                 )
             }
@@ -874,12 +1238,30 @@ impl DaemonRuntime {
         #[derive(Deserialize)]
         struct Params {
             enabled: bool,
+            #[serde(default)]
+            persistence: Option<PersistenceMode>,
         }
         let parsed: Params = match parse_params(params) {
             Ok(p) => p,
             Err(err) => return RpcResponse::err(id, self.current_revision(), err),
         };
-        match self.controller.set_bt_game_mode(parsed.enabled).await {
+        let persistence = match switch_persistence_policy(SwitchFeature::BtGameMode)
+            .resolve(parsed.persistence)
+        {
+            Ok(m) => m,
+            Err(err) => {
+                return RpcResponse::err(
+                    id,
+                    self.current_revision(),
+                    map_core_error(CoreError::Protocol(err)),
+                );
+            }
+        };
+        match self
+            .controller
+            .set_bt_game_mode_with_persistence(parsed.enabled, persistence)
+            .await
+        {
             Ok((enabled, latency_ms)) => {
                 let rev = self.bump_revision();
                 RpcResponse::ok(
@@ -889,6 +1271,7 @@ impl DaemonRuntime {
                         "applied": true,
                         "enabled": enabled,
                         "latencyMs": latency_ms,
+                        "persistence": persistence,
                     }),
                 )
             }
@@ -924,17 +1307,32 @@ impl DaemonRuntime {
             acknowledge_labs_risk: bool,
             #[serde(default = "default_true")]
             disable_ldac_automatically: bool,
+            #[serde(default)]
+            persistence: Option<PersistenceMode>,
         }
         let parsed: Params = match parse_params(params) {
             Ok(p) => p,
             Err(err) => return RpcResponse::err(id, self.current_revision(), err),
         };
+        let persistence = match switch_persistence_policy(SwitchFeature::MultipointLabs)
+            .resolve(parsed.persistence)
+        {
+            Ok(m) => m,
+            Err(err) => {
+                return RpcResponse::err(
+                    id,
+                    self.current_revision(),
+                    map_core_error(CoreError::Protocol(err)),
+                );
+            }
+        };
         match self
             .controller
-            .set_multipoint_labs(
+            .set_multipoint_labs_with_persistence(
                 parsed.enabled,
                 parsed.acknowledge_labs_risk,
                 parsed.disable_ldac_automatically,
+                persistence,
             )
             .await
         {
@@ -947,6 +1345,7 @@ impl DaemonRuntime {
                         "applied": true,
                         "enabled": enabled,
                         "ldacDisabled": ldac_forced_off,
+                        "persistence": persistence,
                     }),
                 )
             }
@@ -1110,30 +1509,99 @@ impl DaemonRuntime {
         }
     }
 
-    #[allow(clippy::too_many_lines)]
-    fn handle_ota_start(&self, id: RequestId, params: &Value) -> RpcResponse {
-        let rev = self.current_revision();
+    async fn check_ota_transport_preflight(&self) -> Result<(), RpcErrorObject> {
+        let (hid_connected, ble_connected) = self.controller.transport_status().await;
+        if hid_connected {
+            return Err(RpcErrorObject {
+                code: RpcErrorCode::OtaPreflightFailed,
+                message: "OTA 预检失败：检测到 USB HID 仍处于连接状态，无线刷写前必须拔掉 USB-C 数据线（ADR-005）"
+                    .to_owned(),
+                recoverable: true,
+                details: Some(json!({
+                    "reason": "usb_still_connected",
+                    "hidConnected": true,
+                    "bleConnected": ble_connected,
+                })),
+            });
+        }
+        if !ble_connected {
+            return Err(RpcErrorObject {
+                code: RpcErrorCode::OtaPreflightFailed,
+                message: "OTA 预检失败：BLE 连接不可用，无法执行无线 FF15 OTA 刷写".to_owned(),
+                recoverable: true,
+                details: Some(json!({
+                    "reason": "ble_not_connected",
+                    "hidConnected": false,
+                    "bleConnected": false,
+                })),
+            });
+        }
+        Ok(())
+    }
+
+    async fn handle_ota_preflight(&self, id: RequestId, rev: u64, params: &Value) -> RpcResponse {
         let parsed: OtaParams = match parse_params(params) {
             Ok(p) => p,
             Err(err) => return RpcResponse::err(id, rev, err),
         };
-        {
-            let st = self
-                .ota_status
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if st.in_progress {
+        if let Err(err) = self.check_ota_transport_preflight().await {
+            return RpcResponse::err(id, rev, err);
+        }
+        let fot_bytes = match std::fs::read(&parsed.fot_path) {
+            Ok(bytes) => bytes,
+            Err(err) => {
                 return RpcResponse::err(
                     id,
                     rev,
                     RpcErrorObject {
-                        code: RpcErrorCode::OtaPreflightFailed,
-                        message: "已有正在进行中的 BLE FF15 OTA 刷写会话，禁止并发刷写".to_owned(),
+                        code: RpcErrorCode::FotValidationFailed,
+                        message: format!(
+                            "读取 .fot 文件 `{}` 失败：{err}",
+                            parsed.fot_path.display()
+                        ),
                         recoverable: true,
                         details: None,
                     },
                 );
             }
+        };
+        let (ctx, cfg) = parsed.into_core_args();
+        match validate_ota_preflight(&fot_bytes, &ctx, &cfg) {
+            Ok(inspection) => RpcResponse::ok(
+                id,
+                rev,
+                json!({
+                    "valid": true,
+                    "inspection": inspection,
+                }),
+            ),
+            Err(err) => RpcResponse::err(id, rev, map_ota_error(err)),
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
+    async fn handle_ota_start(&self, id: RequestId, params: &Value) -> RpcResponse {
+        let rev = self.current_revision();
+        let parsed: OtaParams = match parse_params(params) {
+            Ok(p) => p,
+            Err(err) => return RpcResponse::err(id, rev, err),
+        };
+        // 单次持锁原子预占 in_progress=true，消除并发两次 ota.start 的 TOCTOU 竞态；
+        // 后续任意前置检查失败或取消均经 RAII Drop 自动回滚 in_progress=false。
+        let Some(mut in_progress_guard) = OtaInProgressGuard::try_acquire(&self.ota_status) else {
+            return RpcResponse::err(
+                id,
+                rev,
+                RpcErrorObject {
+                    code: RpcErrorCode::OtaPreflightFailed,
+                    message: "已有正在进行中的 BLE FF15 OTA 刷写会话，禁止并发刷写".to_owned(),
+                    recoverable: true,
+                    details: Some(json!({ "reason": "ota_already_in_progress" })),
+                },
+            );
+        };
+        if let Err(err) = self.check_ota_transport_preflight().await {
+            return RpcResponse::err(id, rev, err);
         }
         let fot_bytes = match std::fs::read(&parsed.fot_path) {
             Ok(bytes) => bytes,
@@ -1164,10 +1632,10 @@ impl DaemonRuntime {
                 .ota_status
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            st.in_progress = true;
             st.progress = Some(OtaProgress::default());
             st.last_error = None;
         }
+        in_progress_guard.disarm();
 
         let controller = Arc::clone(&self.controller);
         let ota_status = Arc::clone(&self.ota_status);
@@ -1239,6 +1707,93 @@ impl DaemonRuntime {
         serialize_ok(id, rev, snapshot)
     }
 
+    async fn handle_debug_agent_status(&self, id: RequestId) -> RpcResponse {
+        match self.controller.debug_agent_status().await {
+            Ok(status) => serialize_ok(id, self.current_revision(), status),
+            Err(err) => RpcResponse::err(id, self.current_revision(), map_core_error(err)),
+        }
+    }
+
+    async fn handle_debug_agent_arm(&self, id: RequestId, params: &Value) -> RpcResponse {
+        #[derive(Deserialize)]
+        struct Params {
+            armed: bool,
+        }
+        let parsed: Params = match parse_params(params) {
+            Ok(p) => p,
+            Err(err) => return RpcResponse::err(id, self.current_revision(), err),
+        };
+        match self.controller.debug_agent_arm(parsed.armed).await {
+            Ok(status) => {
+                let rev = self.bump_revision();
+                serialize_ok(id, rev, status)
+            }
+            Err(err) => RpcResponse::err(id, self.current_revision(), map_core_error(err)),
+        }
+    }
+
+    async fn handle_debug_ring_log(&self, id: RequestId) -> RpcResponse {
+        match self.controller.debug_agent_ring_log().await {
+            Ok(ring) => {
+                let decoded_events: Vec<Value> = ring
+                    .chronological_entries()
+                    .into_iter()
+                    .map(|(slot, raw, evt)| {
+                        json!({
+                            "slot": slot,
+                            "rawByte": raw,
+                            "rawHex": format!("0x{raw:02X}"),
+                            "category": evt.category(),
+                            "name": evt.code_name(),
+                            "event": evt,
+                        })
+                    })
+                    .collect();
+                RpcResponse::ok(
+                    id,
+                    self.current_revision(),
+                    json!({
+                        "head": ring.head,
+                        "entries": ring.entries,
+                        "entriesHex": bytes_to_hex(&ring.entries),
+                        "decodedEvents": decoded_events,
+                    }),
+                )
+            }
+            Err(err) => RpcResponse::err(id, self.current_revision(), map_core_error(err)),
+        }
+    }
+
+    async fn handle_debug_ram_peek(&self, id: RequestId, params: &Value) -> RpcResponse {
+        #[derive(Deserialize)]
+        struct Params {
+            addr: u32,
+            len: u8,
+        }
+        let parsed: Params = match parse_params(params) {
+            Ok(p) => p,
+            Err(err) => return RpcResponse::err(id, self.current_revision(), err),
+        };
+        match self
+            .controller
+            .debug_agent_ram_peek(parsed.addr, parsed.len)
+            .await
+        {
+            Ok(bytes) => RpcResponse::ok(
+                id,
+                self.current_revision(),
+                json!({
+                    "addr": parsed.addr,
+                    "addrHex": format!("0x{:08X}", parsed.addr),
+                    "len": bytes.len(),
+                    "data": bytes,
+                    "rawHex": bytes_to_hex(&bytes),
+                }),
+            ),
+            Err(err) => RpcResponse::err(id, self.current_revision(), map_core_error(err)),
+        }
+    }
+
     async fn handle_debug_acm_i2c_read(&self, id: RequestId, params: &Value) -> RpcResponse {
         let req: AcmI2cReadRequest = match parse_params(params) {
             Ok(r) => r,
@@ -1285,6 +1840,78 @@ impl DaemonRuntime {
     }
 }
 
+struct OtaInProgressGuard {
+    status: Arc<Mutex<OtaSessionStatus>>,
+    armed: bool,
+}
+
+impl OtaInProgressGuard {
+    fn try_acquire(status: &Arc<Mutex<OtaSessionStatus>>) -> Option<Self> {
+        let mut st = status
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if st.in_progress {
+            return None;
+        }
+        st.in_progress = true;
+        drop(st);
+        Some(Self {
+            status: Arc::clone(status),
+            armed: true,
+        })
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for OtaInProgressGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let mut st = self
+                .status
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            st.in_progress = false;
+        }
+    }
+}
+
+const fn is_mutating_method(method: RpcMethod) -> bool {
+    matches!(
+        method,
+        RpcMethod::DeviceProbe
+            | RpcMethod::DeviceSetInputSource
+            | RpcMethod::DeviceSetMasterVolume
+            | RpcMethod::DeviceApplyVolumeCommand
+            | RpcMethod::DeviceSetMute
+            | RpcMethod::DeviceSetEqPreset
+            | RpcMethod::DeviceApplyPeqBands
+            | RpcMethod::PeqApplyBands
+            | RpcMethod::DeviceSetPreGain
+            | RpcMethod::DeviceStepPreGain
+            | RpcMethod::DeviceSetLrReverse
+            | RpcMethod::DeviceSetLrBalance
+            | RpcMethod::DeviceSetMonoDownmix
+            | RpcMethod::DeviceSetAutoSleep
+            | RpcMethod::DeviceSetOffTimer
+            | RpcMethod::DeviceSetLedConfig
+            | RpcMethod::DeviceSetBootConfig
+            | RpcMethod::DeviceSetPromptTone
+            | RpcMethod::DeviceSetLdac
+            | RpcMethod::DeviceSetBtGameMode
+            | RpcMethod::DeviceBtEnterPairing
+            | RpcMethod::DeviceBtClearPdl
+            | RpcMethod::DeviceSetMultipointLabs
+            | RpcMethod::DevicePowerOff
+            | RpcMethod::DeviceClearBtPairAndPowerOff
+            | RpcMethod::OtaStart
+            | RpcMethod::DebugAgentArm
+            | RpcMethod::DebugAcmI2cWrite
+    )
+}
+
 fn serialize_ok<T: serde::Serialize>(id: RequestId, rev: u64, val: T) -> RpcResponse {
     match serde_json::to_value(val) {
         Ok(v) => RpcResponse::ok(id, rev, v),
@@ -1298,40 +1925,6 @@ fn serialize_ok<T: serde::Serialize>(id: RequestId, rev: u64, val: T) -> RpcResp
                 details: None,
             },
         ),
-    }
-}
-
-fn handle_ota_preflight(id: RequestId, rev: u64, params: &Value) -> RpcResponse {
-    let parsed: OtaParams = match parse_params(params) {
-        Ok(p) => p,
-        Err(err) => return RpcResponse::err(id, rev, err),
-    };
-    let fot_bytes = match std::fs::read(&parsed.fot_path) {
-        Ok(bytes) => bytes,
-        Err(err) => {
-            return RpcResponse::err(
-                id,
-                rev,
-                RpcErrorObject {
-                    code: RpcErrorCode::FotValidationFailed,
-                    message: format!("读取 .fot 文件 `{}` 失败：{err}", parsed.fot_path.display()),
-                    recoverable: true,
-                    details: None,
-                },
-            );
-        }
-    };
-    let (ctx, cfg) = parsed.into_core_args();
-    match validate_ota_preflight(&fot_bytes, &ctx, &cfg) {
-        Ok(inspection) => RpcResponse::ok(
-            id,
-            rev,
-            json!({
-                "valid": true,
-                "inspection": inspection,
-            }),
-        ),
-        Err(err) => RpcResponse::err(id, rev, map_ota_error(err)),
     }
 }
 
@@ -1457,6 +2050,25 @@ pub fn map_core_error(err: CoreError) -> RpcErrorObject {
             message,
             recoverable: true,
             details: Some(json!({ "reason": "acm8625s_debug_guard_blocked" })),
+        };
+    }
+    if err.is_acm_i2c_nack() {
+        return RpcErrorObject {
+            code: RpcErrorCode::TransportIo,
+            message,
+            recoverable: true,
+            details: Some(json!({ "reason": "acm8625s_i2c_nack" })),
+        };
+    }
+    if err.is_ble_guard_non_bt_rejected() {
+        return RpcErrorObject {
+            code: RpcErrorCode::TransportIo,
+            message,
+            recoverable: true,
+            details: Some(json!({
+                "reason": "ble_guard_non_bt_rejected",
+                "attErrorCode": "0x08",
+            })),
         };
     }
     match err {

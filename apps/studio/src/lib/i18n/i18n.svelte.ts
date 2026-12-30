@@ -4,7 +4,7 @@ import { DEFAULT_LOCALE, isStudioLocale, type Messages, type StudioLocale } from
 
 export const LOCALE_STORAGE_KEY = 'mm3a-studio:locale';
 
-export type StudioWindowKind = 'main' | 'popover';
+export type StudioWindowKind = 'main' | 'popover' | 'mascot';
 
 const LOCALE_MESSAGES: Record<StudioLocale, Messages> = {
   'zh-CN': zhCN,
@@ -91,7 +91,9 @@ export class I18nStore {
     document.title =
       windowKind === 'popover'
         ? messages.common.popoverWindowTitle
-        : messages.common.mainWindowTitle;
+        : windowKind === 'mascot'
+          ? messages.common.mascotWindowTitle
+          : messages.common.mainWindowTitle;
   }
 }
 

@@ -12,49 +12,90 @@ let leftLevel = $state(0);
 let rightLevel = $state(0);
 let leftPeak = $state(0);
 let rightPeak = $state(0);
+let reducedMotion = $state(false);
 
 function normalizePeak(raw: number): number {
   return Math.max(0, Math.min(1, raw / VU_METER_CONFIG.PEAK_SCALE));
 }
 
+function updateLiveFromSnapshot(): void {
+  const snap = deviceStore.snapshot;
+  if (!snap.connected || snap.muted || snap.masterVolume === 0) {
+    leftLevel = 0;
+    rightLevel = 0;
+    leftPeak = 0;
+    rightPeak = 0;
+    return;
+  }
+
+  if (snap.vu) {
+    const nextL = normalizePeak(snap.vu.left_peak);
+    const nextR = normalizePeak(snap.vu.right_peak);
+    leftLevel = nextL;
+    rightLevel = nextR;
+    leftPeak = reducedMotion
+      ? nextL
+      : nextL >= leftPeak
+        ? nextL
+        : Math.max(nextL, leftPeak - VU_METER_CONFIG.PEAK_DECAY_LIVE);
+    rightPeak = reducedMotion
+      ? nextR
+      : nextR >= rightPeak
+        ? nextR
+        : Math.max(nextR, rightPeak - VU_METER_CONFIG.PEAK_DECAY_LIVE);
+    return;
+  }
+
+  // 生产模式下 snap.vu === null 绝不播放假波形，保持静默占位。
+  if (!deviceStore.isPreviewMode) {
+    leftLevel = 0;
+    rightLevel = 0;
+    leftPeak = 0;
+    rightPeak = 0;
+    return;
+  }
+
+  if (reducedMotion) {
+    const staticLevel = (snap.masterVolume / Math.max(1, snap.masterVolumeMax)) * 0.65;
+    leftLevel = staticLevel;
+    rightLevel = staticLevel;
+    leftPeak = staticLevel;
+    rightPeak = staticLevel;
+  }
+}
+
+/**
+ * 响应快照与 reduced-motion 变化，保证无定时器状态下（生产真机推送或 prefers-reduced-motion）
+ * 电平读数仍随 snapshot.vu / muted / connected 实时刷新。
+ */
+$effect(() => {
+  void deviceStore.snapshot;
+  void deviceStore.isPreviewMode;
+  void reducedMotion;
+  if (!deviceStore.isPreviewMode || reducedMotion) {
+    updateLiveFromSnapshot();
+  }
+});
+
 onMount(() => {
-  const reducedMotion =
+  reducedMotion =
     typeof window !== 'undefined' &&
     typeof window.matchMedia === 'function' &&
     window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   let phase = 0;
 
-  const sampleOnce = () => {
+  const samplePreviewTick = () => {
     const snap = deviceStore.snapshot;
+    if (!deviceStore.isPreviewMode || reducedMotion) {
+      updateLiveFromSnapshot();
+      return;
+    }
     if (!snap.connected || snap.muted || snap.masterVolume === 0) {
       leftLevel = 0;
       rightLevel = 0;
       leftPeak = Math.max(0, leftPeak - VU_METER_CONFIG.PEAK_DECAY_SILENT);
       rightPeak = Math.max(0, rightPeak - VU_METER_CONFIG.PEAK_DECAY_SILENT);
-      return;
-    }
-
-    if (snap.vu && !deviceStore.isPreviewMode) {
-      const nextL = normalizePeak(snap.vu.left_peak);
-      const nextR = normalizePeak(snap.vu.right_peak);
-      leftLevel = nextL;
-      rightLevel = nextR;
-      leftPeak =
-        nextL >= leftPeak ? nextL : Math.max(nextL, leftPeak - VU_METER_CONFIG.PEAK_DECAY_LIVE);
-      rightPeak =
-        nextR >= rightPeak ? nextR : Math.max(nextR, rightPeak - VU_METER_CONFIG.PEAK_DECAY_LIVE);
-      return;
-    }
-
-    if (reducedMotion) {
-      const staticLevel = snap.vu
-        ? normalizePeak(snap.vu.average_peak)
-        : (snap.masterVolume / Math.max(1, snap.masterVolumeMax)) * 0.65;
-      leftLevel = staticLevel;
-      rightLevel = staticLevel;
-      leftPeak = staticLevel;
-      rightPeak = staticLevel;
       return;
     }
 
@@ -78,15 +119,15 @@ onMount(() => {
       nextR >= rightPeak ? nextR : Math.max(nextR, rightPeak - VU_METER_CONFIG.PEAK_DECAY_PREVIEW);
   };
 
-  sampleOnce();
-  if (reducedMotion) {
+  samplePreviewTick();
+  if (reducedMotion || !deviceStore.isPreviewMode) {
     return;
   }
 
   let timer: number | null = null;
   const startTimer = () => {
     if (timer !== null) return;
-    timer = window.setInterval(sampleOnce, VU_METER_CONFIG.POLL_INTERVAL_MS);
+    timer = window.setInterval(samplePreviewTick, VU_METER_CONFIG.POLL_INTERVAL_MS);
   };
   const stopTimer = () => {
     if (timer !== null) {
@@ -99,7 +140,7 @@ onMount(() => {
     if (document.hidden) {
       stopTimer();
     } else {
-      sampleOnce();
+      samplePreviewTick();
       startTimer();
     }
   };
@@ -129,6 +170,10 @@ function segmentClass(index: number, level: number, peak: number): string {
 }
 
 let m = $derived(i18nStore.m);
+let isStaticPlaceholder = $derived(
+  !deviceStore.isPreviewMode &&
+    (!deviceStore.snapshot.connected || deviceStore.snapshot.vu === null),
+);
 let sampleRateKhz = $derived(
   (deviceStore.snapshot.stream.sampleRateHz / 1_000).toFixed(1).replace(/\.0$/, ''),
 );
@@ -149,7 +194,7 @@ let rightDb = $derived(
 );
 </script>
 
-<section class="rounded-2xl border border-studio-border bg-studio-panel p-4">
+<section class="studio-section-card rounded-2xl border bg-studio-panel p-4 sm:p-5">
   <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
     <div class="flex items-center gap-2">
       <Radio class="h-4 w-4 text-accent-cyan" />
@@ -191,9 +236,17 @@ let rightDb = $derived(
     </div>
   </div>
 
+  {#if isStaticPlaceholder}
+    <p class="mb-2.5 rounded-lg border border-studio-border-soft bg-studio-bg/70 px-3 py-1.5 text-[11px] text-studio-muted">
+      {deviceStore.snapshot.connected
+        ? m.console.vuMeter.unavailableV2Full
+        : m.console.vuMeter.unavailableOffline}
+    </p>
+  {/if}
+
   <div class="space-y-2.5">
     <div class="flex items-center gap-3">
-      <span class="w-6 font-mono text-xs font-semibold text-studio-muted">
+      <span class="w-9 shrink-0 font-mono text-xs font-semibold text-studio-muted">
         {deviceStore.snapshot.lrReverse ? 'R→L' : 'L'}
       </span>
       <div class="grid flex-1 grid-cols-24 gap-1">
@@ -201,13 +254,13 @@ let rightDb = $derived(
           <div class={`h-2.5 rounded-[2px] transition-colors duration-75 ${segmentClass(idx, leftLevel, leftPeak)}`}></div>
         {/each}
       </div>
-      <span class="w-12 text-right font-mono text-[11px] text-studio-muted tabular-nums">
+      <span class="w-12 shrink-0 text-right font-mono text-[11px] text-studio-muted tabular-nums">
         {leftDb} dB
       </span>
     </div>
 
     <div class="flex items-center gap-3">
-      <span class="w-6 font-mono text-xs font-semibold text-studio-muted">
+      <span class="w-9 shrink-0 font-mono text-xs font-semibold text-studio-muted">
         {deviceStore.snapshot.lrReverse ? 'L→R' : 'R'}
       </span>
       <div class="grid flex-1 grid-cols-24 gap-1">
@@ -215,13 +268,13 @@ let rightDb = $derived(
           <div class={`h-2.5 rounded-[2px] transition-colors duration-75 ${segmentClass(idx, rightLevel, rightPeak)}`}></div>
         {/each}
       </div>
-      <span class="w-12 text-right font-mono text-[11px] text-studio-muted tabular-nums">
+      <span class="w-12 shrink-0 text-right font-mono text-[11px] text-studio-muted tabular-nums">
         {rightDb} dB
       </span>
     </div>
   </div>
 
-  <div class="mt-2 flex items-center justify-between pl-9 pr-15 font-mono text-[10px] text-studio-subtle tabular-nums">
+  <div class="mt-2 flex items-center justify-between pl-12 pr-15 font-mono text-[10px] text-studio-subtle tabular-nums">
     <span>-48</span>
     <span>-30</span>
     <span>-18</span>

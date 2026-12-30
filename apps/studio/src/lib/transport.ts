@@ -1,29 +1,67 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import type { SwitchPolicyEntry } from './switch-policy';
 import {
+  type AiConnectionTestResultDto,
+  type AiDiagnosticAdviceDto,
+  type AiDiagnosticRequestDto,
+  type AiMascotReplyDto,
+  type AiMascotRequestDto,
+  type AiPeqRequestDto,
+  type AiPeqSuggestionDto,
+  type AiStatusDto,
   type ApoImportResult,
+  type AppSceneRule,
   type AutoEqSolveRequest,
   type AutoEqSolveResult,
+  type AutomationStateDto,
   type BuildPatchFotRequest,
   type CommandError,
+  type CommunityFavoriteResultDto,
+  type CommunityListParams,
   type CommunityLoginRequest,
   type CommunityPresetRemoteDto,
+  type CommunityRegion,
+  type CommunityRegisterRequest,
+  type CommunityRegisterResultDto,
   type CommunitySessionDto,
+  type CommunityTagDto,
   type DebugRamSnapshotDto,
   type EqPreset,
   type FirmwareTrack,
+  type FrPointDto,
+  type HotkeyActionKey,
+  type HotkeyBinding,
   type I2cRegisterSnapshot,
   type InputSource,
   isCommandError,
   type LedConfig,
+  type LinuxUsbAuthResultDto,
+  type LinuxUsbPermissionStatusDto,
+  type LiquidGlassApplyRequest,
+  type LiquidGlassCapabilitiesDto,
+  type MascotAnchorEventDto,
+  type MascotCommandEventDto,
+  type MascotDesktopStateDto,
+  type MascotHitRectDto,
+  type MascotSpawnAnchorDto,
+  type NavSection,
+  type NotificationDispatchResultDto,
+  type NotificationPermission,
+  type OfficialFrCatalogDto,
+  type OtaExitBlockedEventDto,
   type OtaPreflightDto,
   type OtaStatusDto,
   type PatchFotInspectDto,
   type PeqBand,
+  type PowerLifecycleStatusDto,
   type PublishPresetRequest,
+  type SaveAiConfigRequest,
+  type SendSystemNotificationRequest,
   type SleepConfig,
   type StartBleOtaRequest,
   type StudioSnapshotDto,
+  type SwitchPersistenceRequest,
   type VisualPreferencesDto,
 } from './types';
 
@@ -35,6 +73,27 @@ declare global {
 
 export const SNAPSHOT_EVENT_NAME = 'studio://snapshot-updated';
 export const PREFERENCES_EVENT_NAME = 'studio://preferences-updated';
+export const NAVIGATE_EVENT_NAME = 'studio://navigate';
+export const AUTOMATION_EVENT_NAME = 'studio://automation-event';
+export const POWER_EVENT_NAME = 'studio://power-event';
+export const OTA_EXIT_BLOCKED_EVENT_NAME = 'studio://ota-exit-blocked';
+export const MASCOT_ANCHOR_EVENT_NAME = 'mm3a://mascot-anchor';
+export const MASCOT_COMMAND_EVENT_NAME = 'mm3a://mascot-command';
+export const MASCOT_STATE_EVENT_NAME = 'mm3a://mascot-state';
+
+const VALID_NAV_SECTIONS = new Set<string>([
+  'console',
+  'eq_community',
+  'light_sleep',
+  'firmware',
+  'automation',
+  'settings',
+  'debug',
+]);
+
+function isNavSection(value: unknown): value is NavSection {
+  return typeof value === 'string' && VALID_NAV_SECTIONS.has(value);
+}
 
 export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && typeof window.__TAURI_INTERNALS__ !== 'undefined';
@@ -82,10 +141,21 @@ export interface StudioTransport {
   readonly isPreview: boolean;
   subscribeSnapshot(handler: (snapshot: StudioSnapshotDto) => void): Promise<() => void>;
   subscribePreferences(handler: (prefs: VisualPreferencesDto) => void): Promise<() => void>;
+  subscribeNavigate(handler: (tab: NavSection) => void): Promise<() => void>;
+  subscribeAutomation?(handler: (state: AutomationStateDto) => void): Promise<() => void>;
+  subscribePowerLifecycle?(handler: (status: PowerLifecycleStatusDto) => void): Promise<() => void>;
+  subscribeOtaExitBlocked?(handler: (event: OtaExitBlockedEventDto) => void): Promise<() => void>;
+  subscribeMascotAnchor?(handler: (event: MascotAnchorEventDto) => void): Promise<() => void>;
+  subscribeMascotCommand?(handler: (event: MascotCommandEventDto) => void): Promise<() => void>;
+  subscribeMascotState?(handler: (state: MascotDesktopStateDto) => void): Promise<() => void>;
   getStudioSnapshot(): Promise<StudioSnapshotDto>;
   setInputSource(inputSource: InputSource): Promise<StudioSnapshotDto>;
   setMasterVolume(volume: number): Promise<StudioSnapshotDto>;
+  stepMasterVolume(delta: number): Promise<StudioSnapshotDto>;
   setMute(muted: boolean): Promise<StudioSnapshotDto>;
+  toggleMute(): Promise<StudioSnapshotDto>;
+  getSwitchPolicyTable(track?: FirmwareTrack): Promise<SwitchPolicyEntry[]>;
+  setSwitchWithPersistence(req: SwitchPersistenceRequest): Promise<StudioSnapshotDto>;
   setLrReverse(reversed: boolean): Promise<StudioSnapshotDto>;
   setAutoSleep(sleep: SleepConfig): Promise<StudioSnapshotDto>;
   setEqPreset(preset: EqPreset): Promise<StudioSnapshotDto>;
@@ -104,7 +174,12 @@ export interface StudioTransport {
   setVisualPreferences(preferences: VisualPreferencesDto): Promise<VisualPreferencesDto>;
   setFirmwareTrackPreview?(track: FirmwareTrack): Promise<StudioSnapshotDto>;
   openMainWindow(): Promise<void>;
+  focusMainWindowTab(tab?: NavSection): Promise<void>;
   hideTrayWindow(): Promise<void>;
+  getLinuxUsbPermissionStatus(): Promise<LinuxUsbPermissionStatusDto>;
+  installLinuxUdevRules(): Promise<LinuxUsbAuthResultDto>;
+  getLiquidGlassCapabilities?(): Promise<LiquidGlassCapabilitiesDto>;
+  applyWindowLiquidGlass?(req: LiquidGlassApplyRequest): Promise<LiquidGlassCapabilitiesDto>;
 
   // AutoEQ 与 Equalizer APO / REW
   solveAutoEq(req: AutoEqSolveRequest): Promise<AutoEqSolveResult>;
@@ -114,12 +189,26 @@ export interface StudioTransport {
   // 水月雨官方社区账号与互动（mm3a-community）
   getCommunitySession(): Promise<CommunitySessionDto>;
   loginCommunity(req: CommunityLoginRequest): Promise<CommunitySessionDto>;
+  communitySendEmailCode(region: CommunityRegion, email: string): Promise<void>;
+  communityRegister(request: CommunityRegisterRequest): Promise<CommunityRegisterResultDto>;
+  openCommunityWeb(region: CommunityRegion): Promise<string>;
   logoutCommunity(): Promise<CommunitySessionDto>;
-  listCommunityPresets(query?: string): Promise<CommunityPresetRemoteDto[]>;
+  listCommunityPresets(
+    params?: string | CommunityListParams | null,
+  ): Promise<CommunityPresetRemoteDto[]>;
   toggleCommunityLike(presetId: string): Promise<{ liked: boolean; likes: number }>;
+  toggleCommunityFavorite(presetId: string): Promise<CommunityFavoriteResultDto>;
+  listCommunityFavorites(): Promise<CommunityPresetRemoteDto[]>;
+  listMyCommunityPresets(): Promise<CommunityPresetRemoteDto[]>;
+  deleteCommunityPreset(presetId: string): Promise<void>;
+  listCommunityTags(): Promise<CommunityTagDto[]>;
+  fetchCommunityAvatar(avatarPath: string): Promise<string | null>;
+  fetchOfficialFrCatalog(): Promise<OfficialFrCatalogDto>;
+  fetchReferenceCurvePoints(filePath: string): Promise<FrPointDto[]>;
   publishCommunityPreset(req: PublishPresetRequest): Promise<CommunityPresetRemoteDto>;
 
   // 安全 BLE FF15 离线构建、刷机与回滚向导
+  pickFotFile(title?: string): Promise<string | null>;
   buildOfflinePatchFot(req: BuildPatchFotRequest): Promise<PatchFotInspectDto>;
   inspectFotFile(path: string): Promise<PatchFotInspectDto>;
   runOtaPreflight(fotPath: string): Promise<OtaPreflightDto>;
@@ -146,6 +235,49 @@ export interface StudioTransport {
     value: number,
   ): Promise<I2cRegisterSnapshot>;
   readDebugRamSnapshot(): Promise<DebugRamSnapshotDto>;
+
+  // 电源生命周期与桌面自动化调度器
+  getPowerLifecycleStatus(): Promise<PowerLifecycleStatusDto>;
+  getAutomationState(): Promise<AutomationStateDto>;
+  syncAutomationConfig(
+    hotkeys: HotkeyBinding[],
+    sceneRules: AppSceneRule[],
+  ): Promise<AutomationStateDto>;
+  triggerHotkeyAction(action: HotkeyActionKey): Promise<StudioSnapshotDto>;
+  evaluateForegroundApp(
+    processName: string,
+    audioOutput?: string | null,
+  ): Promise<AutomationStateDto>;
+
+  // 原生系统通知单通道（权限查询 / 申请 / 受控派发）
+  getNotificationPermission(): Promise<NotificationPermission>;
+  requestNotificationPermission(): Promise<NotificationPermission>;
+  sendSystemNotification(
+    req: SendSystemNotificationRequest,
+  ): Promise<NotificationDispatchResultDto>;
+
+  // 独立透明桌面桌宠窗口与托盘悬浮窗停靠联动
+  summonDesktopMascot?(anchor?: MascotSpawnAnchorDto | null): Promise<MascotDesktopStateDto>;
+  recallDesktopMascot?(): Promise<MascotDesktopStateDto>;
+  getDesktopMascotState?(): Promise<MascotDesktopStateDto>;
+  setMascotHitRegions?(regions: MascotHitRectDto[]): Promise<void>;
+  setMascotDragState?(
+    dragging: boolean,
+    dropLogicalX?: number | null,
+    dropLogicalY?: number | null,
+  ): Promise<MascotDesktopStateDto>;
+  moveDesktopMascot?(logicalX: number, logicalY: number): Promise<void>;
+  setMascotDockPreference?(dockPopover: boolean): Promise<MascotDesktopStateDto>;
+  notifyMascotReady?(): Promise<MascotDesktopStateDto>;
+  toggleTrayPopoverWindow?(): Promise<boolean>;
+
+  // AI 基座（只读建议与受控配置）
+  getAiStatus?(): Promise<AiStatusDto>;
+  saveAiConfig?(req: SaveAiConfigRequest): Promise<AiStatusDto>;
+  testAiConnection?(): Promise<AiConnectionTestResultDto>;
+  aiMascotInteract?(req: AiMascotRequestDto): Promise<AiMascotReplyDto>;
+  aiSuggestPeq?(req: AiPeqRequestDto): Promise<AiPeqSuggestionDto>;
+  aiDiagnoseIssue?(req: AiDiagnosticRequestDto): Promise<AiDiagnosticAdviceDto>;
 }
 
 async function invokeChecked<T>(command: string, args?: Record<string, unknown>): Promise<T> {
@@ -177,6 +309,77 @@ export class TauriStudioTransport implements StudioTransport {
     });
   }
 
+  async subscribeNavigate(handler: (tab: NavSection) => void): Promise<() => void> {
+    if (!isTauriRuntime()) {
+      return () => undefined;
+    }
+    return listen<{ tab?: unknown }>(NAVIGATE_EVENT_NAME, (event) => {
+      if (isNavSection(event.payload?.tab)) {
+        handler(event.payload.tab);
+      }
+    });
+  }
+
+  async subscribeAutomation(handler: (state: AutomationStateDto) => void): Promise<() => void> {
+    if (!isTauriRuntime()) {
+      return () => undefined;
+    }
+    return listen<AutomationStateDto>(AUTOMATION_EVENT_NAME, (event) => {
+      handler(event.payload);
+    });
+  }
+
+  async subscribePowerLifecycle(
+    handler: (status: PowerLifecycleStatusDto) => void,
+  ): Promise<() => void> {
+    if (!isTauriRuntime()) {
+      return () => undefined;
+    }
+    return listen<PowerLifecycleStatusDto>(POWER_EVENT_NAME, (event) => {
+      handler(event.payload);
+    });
+  }
+
+  async subscribeOtaExitBlocked(
+    handler: (event: OtaExitBlockedEventDto) => void,
+  ): Promise<() => void> {
+    if (!isTauriRuntime()) {
+      return () => undefined;
+    }
+    return listen<OtaExitBlockedEventDto>(OTA_EXIT_BLOCKED_EVENT_NAME, (event) => {
+      handler(event.payload);
+    });
+  }
+
+  async subscribeMascotAnchor(handler: (event: MascotAnchorEventDto) => void): Promise<() => void> {
+    if (!isTauriRuntime()) {
+      return () => undefined;
+    }
+    return listen<MascotAnchorEventDto>(MASCOT_ANCHOR_EVENT_NAME, (event) => {
+      handler(event.payload);
+    });
+  }
+
+  async subscribeMascotCommand(
+    handler: (event: MascotCommandEventDto) => void,
+  ): Promise<() => void> {
+    if (!isTauriRuntime()) {
+      return () => undefined;
+    }
+    return listen<MascotCommandEventDto>(MASCOT_COMMAND_EVENT_NAME, (event) => {
+      handler(event.payload);
+    });
+  }
+
+  async subscribeMascotState(handler: (state: MascotDesktopStateDto) => void): Promise<() => void> {
+    if (!isTauriRuntime()) {
+      return () => undefined;
+    }
+    return listen<MascotDesktopStateDto>(MASCOT_STATE_EVENT_NAME, (event) => {
+      handler(event.payload);
+    });
+  }
+
   getStudioSnapshot(): Promise<StudioSnapshotDto> {
     return invokeChecked<StudioSnapshotDto>('get_studio_snapshot');
   }
@@ -189,8 +392,26 @@ export class TauriStudioTransport implements StudioTransport {
     return invokeChecked<StudioSnapshotDto>('set_master_volume', { volume });
   }
 
+  stepMasterVolume(delta: number): Promise<StudioSnapshotDto> {
+    return invokeChecked<StudioSnapshotDto>('step_master_volume', { delta });
+  }
+
   setMute(muted: boolean): Promise<StudioSnapshotDto> {
     return invokeChecked<StudioSnapshotDto>('set_mute', { muted });
+  }
+
+  toggleMute(): Promise<StudioSnapshotDto> {
+    return invokeChecked<StudioSnapshotDto>('toggle_mute');
+  }
+
+  getSwitchPolicyTable(track?: FirmwareTrack): Promise<SwitchPolicyEntry[]> {
+    return invokeChecked<SwitchPolicyEntry[]>('get_switch_policy_table', {
+      track: track ?? null,
+    });
+  }
+
+  setSwitchWithPersistence(req: SwitchPersistenceRequest): Promise<StudioSnapshotDto> {
+    return invokeChecked<StudioSnapshotDto>('set_switch_with_persistence', { req });
   }
 
   setLrReverse(reversed: boolean): Promise<StudioSnapshotDto> {
@@ -265,8 +486,28 @@ export class TauriStudioTransport implements StudioTransport {
     return invokeChecked<void>('open_main_window');
   }
 
+  focusMainWindowTab(tab?: NavSection): Promise<void> {
+    return invokeChecked<void>('focus_main_window_tab', { tab: tab ?? null });
+  }
+
   hideTrayWindow(): Promise<void> {
     return invokeChecked<void>('hide_tray_window');
+  }
+
+  getLinuxUsbPermissionStatus(): Promise<LinuxUsbPermissionStatusDto> {
+    return invokeChecked<LinuxUsbPermissionStatusDto>('get_linux_usb_permission_status');
+  }
+
+  installLinuxUdevRules(): Promise<LinuxUsbAuthResultDto> {
+    return invokeChecked<LinuxUsbAuthResultDto>('install_linux_udev_rules');
+  }
+
+  getLiquidGlassCapabilities(): Promise<LiquidGlassCapabilitiesDto> {
+    return invokeChecked<LiquidGlassCapabilitiesDto>('get_liquid_glass_capabilities');
+  }
+
+  applyWindowLiquidGlass(req: LiquidGlassApplyRequest): Promise<LiquidGlassCapabilitiesDto> {
+    return invokeChecked<LiquidGlassCapabilitiesDto>('apply_window_liquid_glass', { req });
   }
 
   solveAutoEq(req: AutoEqSolveRequest): Promise<AutoEqSolveResult> {
@@ -289,13 +530,32 @@ export class TauriStudioTransport implements StudioTransport {
     return invokeChecked<CommunitySessionDto>('login_community', { req });
   }
 
+  communitySendEmailCode(region: CommunityRegion, email: string): Promise<void> {
+    return invokeChecked<void>('community_send_email_code', { region, email });
+  }
+
+  communityRegister(request: CommunityRegisterRequest): Promise<CommunityRegisterResultDto> {
+    return invokeChecked<CommunityRegisterResultDto>('community_register', { request });
+  }
+
+  openCommunityWeb(region: CommunityRegion): Promise<string> {
+    return invokeChecked<string>('open_community_web', { region });
+  }
+
   logoutCommunity(): Promise<CommunitySessionDto> {
     return invokeChecked<CommunitySessionDto>('logout_community');
   }
 
-  listCommunityPresets(query?: string): Promise<CommunityPresetRemoteDto[]> {
+  listCommunityPresets(
+    params?: string | CommunityListParams | null,
+  ): Promise<CommunityPresetRemoteDto[]> {
+    const normalized: CommunityListParams =
+      typeof params === 'string' ? { query: params } : (params ?? {});
     return invokeChecked<CommunityPresetRemoteDto[]>('list_community_presets', {
-      query: query ?? null,
+      query: normalized.query ?? null,
+      tagId: normalized.tagId ?? null,
+      page: normalized.page ?? null,
+      pageSize: normalized.pageSize ?? null,
     });
   }
 
@@ -303,8 +563,44 @@ export class TauriStudioTransport implements StudioTransport {
     return invokeChecked<{ liked: boolean; likes: number }>('toggle_community_like', { presetId });
   }
 
+  toggleCommunityFavorite(presetId: string): Promise<CommunityFavoriteResultDto> {
+    return invokeChecked<CommunityFavoriteResultDto>('toggle_community_favorite', { presetId });
+  }
+
+  listCommunityFavorites(): Promise<CommunityPresetRemoteDto[]> {
+    return invokeChecked<CommunityPresetRemoteDto[]>('list_community_favorites');
+  }
+
+  listMyCommunityPresets(): Promise<CommunityPresetRemoteDto[]> {
+    return invokeChecked<CommunityPresetRemoteDto[]>('list_my_community_presets');
+  }
+
+  async deleteCommunityPreset(presetId: string): Promise<void> {
+    await invokeChecked<void>('delete_community_preset', { presetId });
+  }
+
+  listCommunityTags(): Promise<CommunityTagDto[]> {
+    return invokeChecked<CommunityTagDto[]>('list_community_tags');
+  }
+
+  fetchCommunityAvatar(avatarPath: string): Promise<string | null> {
+    return invokeChecked<string | null>('fetch_community_avatar', { pathOrUrl: avatarPath });
+  }
+
+  fetchOfficialFrCatalog(): Promise<OfficialFrCatalogDto> {
+    return invokeChecked<OfficialFrCatalogDto>('fetch_official_fr_catalog');
+  }
+
+  fetchReferenceCurvePoints(filePath: string): Promise<FrPointDto[]> {
+    return invokeChecked<FrPointDto[]>('fetch_reference_curve_points', { filePath });
+  }
+
   publishCommunityPreset(req: PublishPresetRequest): Promise<CommunityPresetRemoteDto> {
     return invokeChecked<CommunityPresetRemoteDto>('publish_community_preset', { req });
+  }
+
+  pickFotFile(title?: string): Promise<string | null> {
+    return invokeChecked<string | null>('pick_fot_file', { title: title ?? null });
   }
 
   buildOfflinePatchFot(req: BuildPatchFotRequest): Promise<PatchFotInspectDto> {
@@ -375,5 +671,119 @@ export class TauriStudioTransport implements StudioTransport {
 
   readDebugRamSnapshot(): Promise<DebugRamSnapshotDto> {
     return invokeChecked<DebugRamSnapshotDto>('read_debug_ram_snapshot');
+  }
+
+  getPowerLifecycleStatus(): Promise<PowerLifecycleStatusDto> {
+    return invokeChecked<PowerLifecycleStatusDto>('get_power_lifecycle_status');
+  }
+
+  getAutomationState(): Promise<AutomationStateDto> {
+    return invokeChecked<AutomationStateDto>('get_automation_state');
+  }
+
+  syncAutomationConfig(
+    hotkeys: HotkeyBinding[],
+    sceneRules: AppSceneRule[],
+  ): Promise<AutomationStateDto> {
+    return invokeChecked<AutomationStateDto>('sync_automation_config', {
+      req: { hotkeys, sceneRules },
+    });
+  }
+
+  triggerHotkeyAction(action: HotkeyActionKey): Promise<StudioSnapshotDto> {
+    return invokeChecked<StudioSnapshotDto>('trigger_hotkey_action', { action });
+  }
+
+  evaluateForegroundApp(
+    processName: string,
+    audioOutput?: string | null,
+  ): Promise<AutomationStateDto> {
+    return invokeChecked<AutomationStateDto>('evaluate_foreground_app', {
+      req: { processName, audioOutput: audioOutput ?? null },
+    });
+  }
+
+  getNotificationPermission(): Promise<NotificationPermission> {
+    return invokeChecked<NotificationPermission>('get_notification_permission');
+  }
+
+  requestNotificationPermission(): Promise<NotificationPermission> {
+    return invokeChecked<NotificationPermission>('request_notification_permission');
+  }
+
+  sendSystemNotification(
+    req: SendSystemNotificationRequest,
+  ): Promise<NotificationDispatchResultDto> {
+    return invokeChecked<NotificationDispatchResultDto>('send_system_notification', { req });
+  }
+
+  summonDesktopMascot(anchor?: MascotSpawnAnchorDto | null): Promise<MascotDesktopStateDto> {
+    return invokeChecked<MascotDesktopStateDto>('summon_desktop_mascot', {
+      anchor: anchor ?? null,
+    });
+  }
+
+  recallDesktopMascot(): Promise<MascotDesktopStateDto> {
+    return invokeChecked<MascotDesktopStateDto>('recall_desktop_mascot');
+  }
+
+  getDesktopMascotState(): Promise<MascotDesktopStateDto> {
+    return invokeChecked<MascotDesktopStateDto>('get_desktop_mascot_state');
+  }
+
+  setMascotHitRegions(regions: MascotHitRectDto[]): Promise<void> {
+    return invokeChecked<void>('set_mascot_hit_regions', { regions });
+  }
+
+  setMascotDragState(
+    dragging: boolean,
+    dropLogicalX?: number | null,
+    dropLogicalY?: number | null,
+  ): Promise<MascotDesktopStateDto> {
+    return invokeChecked<MascotDesktopStateDto>('set_mascot_drag_state', {
+      dragging,
+      dropLogicalX: dropLogicalX ?? null,
+      dropLogicalY: dropLogicalY ?? null,
+    });
+  }
+
+  moveDesktopMascot(logicalX: number, logicalY: number): Promise<void> {
+    return invokeChecked<void>('move_desktop_mascot', { logicalX, logicalY });
+  }
+
+  setMascotDockPreference(dockPopover: boolean): Promise<MascotDesktopStateDto> {
+    return invokeChecked<MascotDesktopStateDto>('set_mascot_dock_preference', { dockPopover });
+  }
+
+  notifyMascotReady(): Promise<MascotDesktopStateDto> {
+    return invokeChecked<MascotDesktopStateDto>('notify_mascot_ready');
+  }
+
+  toggleTrayPopoverWindow(): Promise<boolean> {
+    return invokeChecked<boolean>('toggle_tray_popover_window');
+  }
+
+  getAiStatus(): Promise<AiStatusDto> {
+    return invokeChecked<AiStatusDto>('get_ai_status');
+  }
+
+  saveAiConfig(req: SaveAiConfigRequest): Promise<AiStatusDto> {
+    return invokeChecked<AiStatusDto>('save_ai_config', { req });
+  }
+
+  testAiConnection(): Promise<AiConnectionTestResultDto> {
+    return invokeChecked<AiConnectionTestResultDto>('test_ai_connection');
+  }
+
+  aiMascotInteract(req: AiMascotRequestDto): Promise<AiMascotReplyDto> {
+    return invokeChecked<AiMascotReplyDto>('ai_mascot_interact', { req });
+  }
+
+  aiSuggestPeq(req: AiPeqRequestDto): Promise<AiPeqSuggestionDto> {
+    return invokeChecked<AiPeqSuggestionDto>('ai_suggest_peq', { req });
+  }
+
+  aiDiagnoseIssue(req: AiDiagnosticRequestDto): Promise<AiDiagnosticAdviceDto> {
+    return invokeChecked<AiDiagnosticAdviceDto>('ai_diagnose_issue', { req });
   }
 }

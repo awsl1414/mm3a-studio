@@ -8,7 +8,7 @@ repository.workspace = true
 description = "MOONDROP MM3A 本地单拥有者守护进程（Unix Domain Socket / Windows Named Pipe NDJSON JSON-RPC 2.0）"
 
 [features]
-default = ["mock"]
+default = ["mock", "native-hid", "native-ble"]
 mock = ["mm3a-transport/mock"]
 native-hid = ["mm3a-transport/native-hid"]
 native-ble = ["mm3a-transport/native-ble"]

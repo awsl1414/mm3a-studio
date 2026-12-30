@@ -14,6 +14,7 @@ mm3a-protocol = { path = "crates/mm3a-protocol" }
 mm3a-fot = { path = "crates/mm3a-fot" }
 mm3a-transport = { path = "crates/mm3a-transport" }
 mm3a-community = { path = "crates/mm3a-community" }
+mm3a-ai = { path = "crates/mm3a-ai" }
 mm3a-core = { path = "crates/mm3a-core" }
 mm3a-daemon = { path = "crates/mm3a-daemon" }
 

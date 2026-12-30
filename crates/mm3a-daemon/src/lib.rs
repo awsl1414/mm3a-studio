@@ -6,11 +6,15 @@
 //! 乐观并发 `expectedRevision` 校验、安全护栏拦截与 `events.subscribe` 实时事件广播。
 
 pub mod client;
+pub mod discovery;
 pub mod protocol;
 pub mod runtime;
 pub mod server;
 
 pub use client::{DaemonClient, DaemonRpcBackend};
+pub use discovery::{
+    DEFAULT_NATIVE_BLE_SCAN_TIMEOUT, NativeDiscoverySource, refresh_native_transports,
+};
 pub use protocol::{
     DAEMON_NAME, DAEMON_RPC_SCHEMA_VERSION, DAEMON_VERSION, DEFAULT_EVENT_CHANNEL_CAPACITY,
     DaemonConfig, DaemonError, DaemonHealth, DaemonStatus, EventTopic, MAX_NDJSON_LINE_BYTES,

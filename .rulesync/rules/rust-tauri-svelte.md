@@ -9,47 +9,29 @@ globs: ["Cargo.toml", "crates/**", "apps/**", "biome.json"]
 
 ## 1. Rust Workspace（Edition 2024）
 
-- **分层边界**：
-  - `mm3a-protocol`：纯协议与 DSP 数学层（**零 I/O**），唯一承载 HID `0x4B`、BLE GAIA `F0..F31`、NVRAM `v2_cfg_t`（CRC-8/SMBUS）、`Q8.8 ↔ 1/60 dB`、24 B 快照、RBJ Biquad 与全部硬件/声学物理常量。
-  - `mm3a-fot`：`.fot` 容器解析/校验/重打包、嵌入校验 `manifest.json`、容器偏移布局常量（`layout.rs`）与零 I/O `BleFf15OtaMachine` 状态机。
-  - `mm3a-transport`：跨平台对象安全传输抽象（`HidTransport` / `BleTransport` / `GaiaTransport`，均须可 `Arc<dyn ...>`，禁止用 RPITIT 锁死多设备/热插拔/Daemon 托管）与两级 Fail-Closed 物理/BLE 身份门控（`identity() == None` 必拒）。
-  - `mm3a-community`：水月雨官方社区 OpenAPI 3.1 客户端（四区域矩阵、`rustls` + 可选 `client` feature、300 s 提前自动刷新并发 CAS、全凭据结构脱敏 `Debug`、本地 PEQ 安全钳位与 E-10 误标过滤）。
-  - `mm3a-core`：非泛型单拥有者串行队列 `Mm3aController`、全 I/O `ActivationFence` 强检、USB/纯 BLE 双轨探测、写后对账、持久化偏好模型（含 `StudioLocale`）与异步 OTA 驱动（`watch` 进度流 + 不可取消 ≥5 s 保连守卫）。
-  - `mm3a-cli`：命令行客户端（全局 `--json` 对齐 `api/cli-json/` `1.0.0` 信封与 11 个稳定错误码/退出码，通过 `DeviceBackend` 兼容直连、`mm3a-daemon` RPC 与 Mock）。
-- **特性收窄与代码质量**：
-  - 根 `Cargo.toml` 强制 `unsafe_code = "forbid"` 与 `clippy::pedantic = "warn"`；`tokio` 默认仅开 `["sync", "time"]`，`reqwest` 锁 `rustls` 并归入可选 `client` feature，`mock`/`schemars`/`test-utils` 均须 feature-gated。
-  - 每次改动须通过 `cargo fmt --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo clippy --workspace --all-targets --all-features -- -D warnings`、4 核心 crate `--no-default-features` 编译及 `cargo test --workspace --all-features`。
-  - **生产代码零 Panic / 零吞错**：`crates/*/src` 与 `apps/studio/src-tauri/src` 生产路径（剔除 `#[cfg(test)]`）**严禁使用 `unwrap()`、`expect()`、`panic!`**；禁止 `.catch(() => default)` 或字符串匹配错误分类（跨 crate 错误识别必须走强类型枚举/辅助方法）。
+- **8 Crate**：
+  - `mm3a-protocol`（零 I/O）：HID `0x4B`、GAIA `F0..F31`、`v2_cfg_t`/`v2_cfg_ext`（CRC-8）、策略表、原子音量/静音、`Q8.8 ↔ 1/60 dB`、24 B 快照、RBJ Biquad 与常量。
+  - `mm3a-fot`：`.fot` 解析/校验/重打包、编译期校验 `manifest.json`、`layout.rs` 与无 I/O `BleFf15OtaMachine`。
+  - `mm3a-transport`：对象安全 Trait（`HidTransport`/`BleTransport`/`GaiaTransport` 可 `Arc<dyn ...>`，禁 RPITIT）与两级 Fail-Closed 门控。
+  - `mm3a-community`：OpenAPI 3.1（四区域、`rustls` 可选 `client` feature、300 s CAS、凭据脱敏、PEQ 钳位、E-10 过滤）。
+  - `mm3a-ai`：OpenAI/Anthropic/离线规则、`AiPeqGuard` 与脱敏 `AiSecretKey`（只读建议，绝不写硬件）。
+  - `mm3a-core`：单拥有者 `Mm3aController`、`ActivationFence`、探测、写后对账、偏好（`StudioLocale`/通知）、`debug_guard.rs` 与 OTA（≥5 s 不可取消保连）。
+  - `mm3a-daemon`：单拥有者本地 RPC（UDS `0600`/Named Pipe，对齐 `api/daemon-rpc/rpc.schema.json`），托管会话/事件/`set_off_timer`/原子音量。
+  - `mm3a-cli`：`--json` 对齐 `api/cli-json/` `1.0.0` 信封与 11 错误码，`DeviceBackend` 兼容直连/`mm3a-daemon`/Mock。
+- **质量与特性**：`unsafe_code="forbid"`、`clippy::pedantic="warn"`；`tokio` 默认仅 `["sync","time"]`，`client`/`mock`/`schemars`/`test-utils` 均 feature-gated；生产路径（含 `src-tauri`）禁 `unwrap()`/`expect()`/`panic!` 与字符串匹配错误分类；须过 `cargo fmt --check`、`clippy --all-targets`（默认与 `--all-features`, `-D warnings`）、4 核心 crate `--no-default-features` 与 `cargo test --workspace --all-features`。
 
-## 2. Tauri 2 全 5 平台与内部 IPC
+## 2. Tauri 2 全 5 平台与 IPC
 
-- **内部 IPC 契约**：`apps/studio/src-tauri` 必须直接复用 `mm3a-protocol`、`mm3a-core`、`mm3a-fot` 的权威类型，严禁重写平行状态模型；对外 `StudioSnapshotDto` 必含单调递增 `revision: u64`、`capabilities: DeviceCapabilities`、`platform: PlatformCapabilities`；所有 Command 统一返回结构化 `Result<T, CommandError>`；通过 `studio-contract.fixture.json` 在 Rust 单测与前端 Vitest 双向校验防漂移（**不引入 `tauri-specta` RC**）。
-- **双窗口与持久化约束**：
-  - 桌面端维护 `main` 与 `popover` 两个窗口，共享同一 Rust 核心状态源与磁盘持久化 `PreferenceStore`（`app_config_dir`），通过 Tauri Event 同步设备快照与视觉/语言偏好；
-  - `main` 窗口拦截 `WindowEvent::CloseRequested`（开启最小化到托盘时 `prevent_close()` + `hide()`），`popover` 窗口对 `Focused(false)` 做防抖（180 ms）消除托盘点击竞态；
-  - `tray-icon` 及桌面专属插件必须放在 `[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]`，避免阻塞移动端编译。
-- **安全与平台约束**：
-  - `tauri.conf.json` 严禁 `"csp": null`，必须配置无 `unsafe-eval` 的严格 CSP；`capabilities/` 严格遵循最小权限原则，禁止残留未使用的插件或权限。
-  - **macOS**：禁用 App Sandbox；使用固定签名证书；订阅休眠/唤醒事件并确保 `deactivate(oldGen)` 幂等。
-  - **Linux**：发行包内置 `udev` 规则（`35d8:012e`, `MODE="0660", TAG+="uaccess"`）；Wayland 全局快捷键经 XDG Desktop Portal 或 `mm3a-cli` 接入。
-  - **Android / iOS**：复用 `mm3a-protocol`/`mm3a-core`/`mm3a-community`；Android 支持 BLE + USB OTG HID，iOS 仅走纯 BLE GATT（无需 MFi）。
+- `apps/studio/src-tauri` 直接复用核心 crate 类型，**禁平行状态/策略表或缓存伪造 `HID 0x3E` RAM 十六进制**；`StudioSnapshotDto` 必含单调 `revision: u64`、`capabilities`、`platform`；Command 返 `Result<T, CommandError>`；用 `studio-contract.fixture.json` 双向测试（不用 `tauri-specta` RC）。
+- 桌面三窗 `main`+`popover`+透明穿透 `mascot` 共享 Rust 状态与 `PreferenceStore`（`mm3a-macos-glass` 仅作用 `main`/`popover` 绝不碰 `mascot`；单通道 `tauri-plugin-notification`；`tray-icon` 限非移动 `cfg`）；`tauri.conf.json` 禁 `"csp": null` 及 `unsafe-eval`，`capabilities/` 最小权限；macOS 禁 App Sandbox、唤醒 `deactivate(oldGen)` 幂等；Linux 内置 `udev`（`35d8:012e`, `0660`, `uaccess`）+ Wayland Portal/CLI；Android BLE+OTG，iOS 纯 BLE。
 
-## 3. Svelte 5 + Vite 8 + Tailwind CSS v4 + Vitest + Biome
+## 3. Svelte 5、共享原语与几何门禁
 
-- **Svelte 5 Runes、多 Store 与 DI**：
-  - 统一使用 `$state` / `$state.raw`、`$derived`、`$effect`、`$props` 与 snippet；禁止 `export let`、`$: `、`createEventDispatcher` 或 legacy slot。
-  - 前端状态按职责拆分为独立 Store（`device`、`theme`、`ota`、`automation`、`logs`、`i18n`），并通过 `StudioTransport` 注入隔离 `TauriStudioTransport`（生产）与 `MockStudioTransport`（仅 `import.meta.env.DEV` / 测试），**严禁 Mock 代码或调试日志进入生产 `dist` 包**。
-  - 初始化必须使用 `onMount`（严禁在 `$effect` 内同步读取主题/偏好导致切换偏好时销毁重建 IPC 监听），且严格**先订阅 Tauri Event 再拉取初始快照**，按单调 `revision` 丢弃乱序旧快照；异步调用必须带完整错误处理，绝不静默丢弃。
-  - 控件可用态必须 100% 由 `capabilities.*` 驱动，严禁硬编码固件版本号字符串分支；高频滑块须做节流/松手提交分离。
-- **格式化、测试与静态检查**：遵循根目录 `biome.json`（2 空格缩进、行宽 100、单引号），提交前通过 `pnpm exec biome check .`、`pnpm --filter @mm3a/studio check`、`pnpm --filter @mm3a/studio test`（Vitest）与 `pnpm --filter @mm3a/studio build`。
-- **注释规范**：只写解释"为什么"、协议约束、踩坑与不变量的注释，禁止过程性或复述函数名的噪音注释。
+- 仅用 Runes（`$state`/`$state.raw`/`$derived`/`$effect`/`$props`/snippet，禁 `export let`/`$:`/`createEventDispatcher`/legacy slot）；多 Store 经 `StudioTransport` 隔离生产与 Mock（**禁 Mock/调试日志入生产 `dist`**）；`onMount` **先订阅 Tauri Event 再拉取初始快照**，按 `revision` 丢弃乱序包；控件 100% 由 `capabilities.*` 驱动（禁版本字符串分支），滑块节流/松手分离。
+- 主视图与卡片复用 `apps/studio/src/components/ui/`（`PageContainer`/`SectionCard`/`SettingRow`/`KeyValueRow`/`StatusBanner`/`AppModal`/`LiquidGlassSegment`/`LiquidCardSelector`/`StudioSlider`/`ToastStack`），禁手写样板；布局/导航/主题/浮窗改动必过 `make ui-geometry-verify`（Headless Chromium 检 7 页×双语 0 px 跳变、`KeyValueRow` 零折行、920×620、360×520 与 260×280 桌宠零溢出）。
+- 遵循 `biome.json`（2 空格、100 列、单引号），提交前过 `biome check .`、`svelte-check`、Vitest、`build`；注释只写原因、约束与不变量。
 
-## 4. 国际化（i18n）与无魔术数字铁律
+## 4. i18n 与 SSOT 常量
 
-- **i18n 文案与错误分层**：
-  - `apps/studio/src/` 中所有面向用户的展示文案（标题、标签、提示、`aria-label`、安全清单、助教台词与彩蛋）必须统一收口在 `src/lib/i18n/locales/` 强类型字典中，**严禁在组件或 Store 中散落硬编码自然语言文案**；Store 仅保存枚举/ID/结构化错误码，不得缓存预渲染译文。
-  - Rust 后端与底层 crates 不内置前端展示文案；Tauri `CommandError` 必须通过稳定 `code` + 结构化 `details.reason` 与上下文参数交由前端本地化渲染；桌面原生托盘菜单与窗口标题必须随 `StudioLocale` 同步刷新。
-  - 所有语言包必须通过 `i18n.test.ts` 的全键集合严格对齐、插值函数 arity 一致、英文包零意外残留汉字及双语 OTA 安全红线回归校验。
-- **禁止魔术数字（Single Source of Truth）**：
-  - 严禁在业务代码、编解码器、容器解析、状态校验或 UI 组件中裸写协议字节码、帧偏移、容器结构偏移、声学/硬件边界、超时/防抖/限流阈值或跨层重复数值。
-  - 协议与硬件边界常量唯一归口 `crates/mm3a-protocol/src/constants.rs`，`.fot`/XRES 容器布局常量唯一归口 `crates/mm3a-fot/src/layout.rs`，前端 UI 边界与阈值唯一归口 `apps/studio/src/lib/constants.ts`，Python 固件工具公共常量唯一归口 `firmware/tools/manifest_loader.py`（及各工具顶部具名常量）。
+- 用户文案（含 `aria-label`/清单/彩蛋）归口 `apps/studio/src/lib/i18n/locales/`，Store 禁缓存译文；Rust 仅返 `code`+`details`，托盘/标题随 `StudioLocale` 刷新；过 `i18n.test.ts` 全键/arity/零汉字/文案门禁。
+- 常量唯一归口：`crates/mm3a-protocol/src/constants.rs`、`crates/mm3a-fot/src/layout.rs`、`apps/studio/src/lib/constants.ts`、`firmware/tools/manifest_loader.py`。

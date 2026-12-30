@@ -139,16 +139,11 @@ mod tests {
     fn sample_config(pre_gain_db: f32, bands: Vec<CommunityPeqBand>) -> CommunityPeqConfig {
         CommunityPeqConfig {
             id: "peq-test".to_owned(),
-            product_uuid: String::new(),
             title: "测试调音".to_owned(),
-            description: String::new(),
             author_name: "tester".to_owned(),
-            tags: Vec::new(),
             pre_gain_db,
             bands,
-            likes_count: 0,
-            favorites_count: 0,
-            comments_count: 0,
+            ..CommunityPeqConfig::default()
         }
     }
 

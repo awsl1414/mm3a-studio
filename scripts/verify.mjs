@@ -396,16 +396,23 @@ function buildGroups({ only }) {
         'Vitest 未配置（apps/studio/package.json 无 scripts.test，合入 Batch 2A 后自动启用）',
       );
     }
-    webSteps.push({
-      label: 'pnpm --filter @mm3a/studio build',
-      cmd: 'pnpm',
-      args: ['--filter', '@mm3a/studio', 'build'],
-    });
+    webSteps.push(
+      {
+        label: 'pnpm --filter @mm3a/studio build',
+        cmd: 'pnpm',
+        args: ['--filter', '@mm3a/studio', 'build'],
+      },
+      {
+        label: 'node scripts/verify_dist_purity.mjs',
+        cmd: 'node',
+        args: ['scripts/verify_dist_purity.mjs'],
+      },
+    );
   }
   const webGroups = [
     studioScripts
       ? {
-          label: 'Web Biome、check、Vitest（条件）与 build',
+          label: 'Web Biome、check、Vitest（条件）、build 与产物纯净度',
           steps: webSteps,
           notes: webNotes,
         }
@@ -492,7 +499,7 @@ function buildGroups({ only }) {
     hasFotInterop && hasCargoToml
       ? [
           {
-            label: '跨语言 .fot 与 v2_cfg_t 互验（Python ↔ Rust）',
+            label: '跨层 .fot、v2_cfg_t/ext 与 Rust↔Unicorn 真字节互验',
             steps: [
               {
                 label: 'scripts/verify_fot_interop.py',

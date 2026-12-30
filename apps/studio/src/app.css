@@ -1,22 +1,24 @@
 @import "tailwindcss";
+@import "./lib/liquid-glass.css";
 
 @theme {
-  /* 默认「星月监听」轻二次元精密暗色语义令牌 */
-  --color-studio-bg: #0b0e17;
-  --color-studio-surface: #121726;
-  --color-studio-panel: #181f33;
-  --color-studio-elevated: #222b45;
-  --color-studio-border: #2c3756;
-  --color-studio-border-soft: #1f2740;
-  --color-studio-ink: #eef2ff;
-  --color-studio-muted: #98a6c7;
-  --color-studio-subtle: #667599;
-  --color-studio-on-accent: #0b0e17;
+  /* 默认「星月监听」护眼沉静石墨深空 3 层景深令牌（全表面 WCAG AA 验算） */
+  --color-studio-bg: #090c13;
+  --color-studio-surface: #101520;
+  --color-studio-panel: #161d2c;
+  --color-studio-elevated: #202a3e;
+  --color-studio-border: #2e3a54;
+  --color-studio-border-soft: #1d2536;
+  --color-studio-ink: #edf2fb;
+  --color-studio-muted: #b3bed6;
+  --color-studio-subtle: #96a5c2;
+  --color-studio-disabled: #8594b2;
+  --color-studio-on-accent: #090c13;
 
-  --color-accent-amber: #f59e0b;
-  --color-accent-cyan: #38bdf8;
-  --color-accent-emerald: #10b981;
-  --color-accent-rose: #f472b6;
+  --color-accent-amber: #f0a83a;
+  --color-accent-cyan: #54bbf0;
+  --color-accent-emerald: #34c98e;
+  --color-accent-rose: #ee74a0;
 
   --color-led-bt: #3b82f6;
   --color-led-usb: #f8fafc;
@@ -24,12 +26,27 @@
   --color-led-opt: #ef4444;
   --color-led-coax: #eab308;
 
-  --font-sans: "Inter", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-sans:
+    "Inter", "Noto Sans CJK SC", "Source Han Sans SC", "WenQuanYi Micro Hei", "PingFang SC",
+    "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono:
+    "JetBrains Mono", "Fira Code", "Noto Sans Mono", "DejaVu Sans Mono", ui-monospace,
+    SFMono-Regular, Menlo, monospace;
 }
 
 :root {
   color-scheme: dark;
+  --eq-curve-original: #f0a83a;
+  --eq-curve-equalized: var(--color-accent-cyan);
+  --eq-curve-peq: var(--color-studio-muted);
+  --eq-curve-target: var(--color-accent-emerald);
+  --eq-curve-stash: #c084fc;
+  --studio-card-border: color-mix(in oklab, var(--color-studio-border) 76%, transparent);
+  --studio-card-border-soft: color-mix(in oklab, var(--color-studio-border-soft) 88%, transparent);
+  --studio-card-shadow:
+    0 1px 0 0 color-mix(in oklab, #ffffff 4%, transparent) inset,
+    0 10px 24px -18px color-mix(in oklab, #02040a 72%, transparent);
+  --studio-tray-bg: color-mix(in oklab, var(--color-studio-surface) 95%, transparent);
 }
 
 :root[lang="en-US"] {
@@ -39,45 +56,73 @@
 
 /* 预留日文字体回退栈（未来开放 ja-JP 时即刻生效） */
 :root[lang="ja-JP"] {
-  --font-sans: "Inter", "Hiragino Sans", "Noto Sans JP", "Yu Gothic UI", system-ui, sans-serif;
+  --font-sans:
+    "Inter", "Noto Sans CJK JP", "Hiragino Sans", "Noto Sans JP", "Yu Gothic UI", system-ui,
+    sans-serif;
 }
 
 :root[data-theme="sakura-sky"] {
   color-scheme: light;
   --color-studio-bg: #f5f7fd;
   --color-studio-surface: #ffffff;
-  --color-studio-panel: #eef2fb;
-  --color-studio-elevated: #e3eaf9;
-  --color-studio-border: #d0daf0;
-  --color-studio-border-soft: #e4eaf7;
-  --color-studio-ink: #1b2238;
-  --color-studio-muted: #566487;
-  --color-studio-subtle: #66759b;
+  --color-studio-panel: #ecf1fa;
+  --color-studio-elevated: #e0e8f6;
+  --color-studio-border: #cad4e8;
+  --color-studio-border-soft: #dfe6f3;
+  --color-studio-ink: #141b2d;
+  --color-studio-muted: #3f4d6b;
+  --color-studio-subtle: #505e7d;
+  --color-studio-disabled: #505e7d;
   --color-studio-on-accent: #ffffff;
 
-  --color-accent-amber: #db2777;
-  --color-accent-cyan: #0284c7;
-  --color-accent-emerald: #059669;
+  --color-accent-amber: #b45309;
+  --color-accent-cyan: #0369a1;
+  --color-accent-emerald: #047857;
   --color-accent-rose: #e11d48;
+
+  --eq-curve-original: #d97706;
+  --eq-curve-equalized: var(--color-accent-cyan);
+  --eq-curve-peq: var(--color-studio-muted);
+  --eq-curve-target: var(--color-accent-emerald);
+  --eq-curve-stash: #7c3aed;
+  --studio-card-border: color-mix(in oklab, var(--color-studio-border) 82%, transparent);
+  --studio-card-border-soft: color-mix(in oklab, var(--color-studio-border-soft) 92%, transparent);
+  --studio-card-shadow:
+    0 1px 0 0 color-mix(in oklab, #ffffff 80%, transparent) inset,
+    0 8px 20px -16px color-mix(in oklab, var(--color-studio-ink) 18%, transparent);
+  --studio-tray-bg: color-mix(in oklab, var(--color-studio-surface) 96%, transparent);
 }
 
 :root[data-theme="vdsf-overdrive"] {
   color-scheme: dark;
-  --color-studio-bg: #0c0819;
-  --color-studio-surface: #150f29;
-  --color-studio-panel: #1d1538;
-  --color-studio-elevated: #291e4f;
-  --color-studio-border: #43307a;
-  --color-studio-border-soft: #2b1f52;
-  --color-studio-ink: #f7f2ff;
-  --color-studio-muted: #b9a7de;
-  --color-studio-subtle: #826eb0;
-  --color-studio-on-accent: #0c0819;
+  --color-studio-bg: #0a0714;
+  --color-studio-surface: #120d22;
+  --color-studio-panel: #19122f;
+  --color-studio-elevated: #241a43;
+  --color-studio-border: #3d2c6f;
+  --color-studio-border-soft: #261b48;
+  --color-studio-ink: #f6f1ff;
+  --color-studio-muted: #c4b5e6;
+  --color-studio-subtle: #a998d1;
+  --color-studio-disabled: #9180bc;
+  --color-studio-on-accent: #0a0714;
 
   --color-accent-amber: #e879f9;
   --color-accent-cyan: #22d3ee;
   --color-accent-emerald: #34d399;
   --color-accent-rose: #fb7185;
+
+  --eq-curve-original: #fb923c;
+  --eq-curve-equalized: var(--color-accent-cyan);
+  --eq-curve-peq: var(--color-studio-muted);
+  --eq-curve-target: var(--color-accent-emerald);
+  --eq-curve-stash: var(--color-accent-amber);
+  --studio-card-border: color-mix(in oklab, var(--color-studio-border) 74%, transparent);
+  --studio-card-border-soft: color-mix(in oklab, var(--color-studio-border-soft) 88%, transparent);
+  --studio-card-shadow:
+    0 1px 0 0 color-mix(in oklab, #ffffff 5%, transparent) inset,
+    0 12px 26px -18px color-mix(in oklab, #03010a 76%, transparent);
+  --studio-tray-bg: color-mix(in oklab, var(--color-studio-surface) 95%, transparent);
 }
 
 @layer base {
@@ -94,6 +139,10 @@
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+.studio-scroll-stable {
+  scrollbar-gutter: stable;
 }
 
 .safe-top {
@@ -132,7 +181,129 @@
     var(--color-accent-cyan)
   );
   background-size: 200% 100%;
-  animation: vdsf-ribbon-flow 4s linear infinite;
+  opacity: 0.78;
+  animation: vdsf-ribbon-flow 8s linear infinite;
+}
+
+/* ==========================================================================
+ * 统一骨架层景深、高对比托盘浮窗表面与语义禁用态（零低透明度灰糊）
+ * ========================================================================== */
+
+.studio-section-card {
+  border-color: var(--studio-card-border);
+  box-shadow: var(--studio-card-shadow);
+}
+
+.studio-section-card-subtle {
+  border-color: var(--studio-card-border-soft);
+}
+
+/* 托盘快捷浮窗专用高对比防雾表面（95%+ 实底，避免浅色壁纸透白导致文字对比度崩塌） */
+.studio-tray-surface {
+  background-color: var(--studio-tray-bg);
+  -webkit-backdrop-filter: blur(18px) saturate(145%);
+  backdrop-filter: blur(18px) saturate(145%);
+  box-shadow: inset 0 1px 0 0 color-mix(in oklab, #ffffff 10%, transparent);
+}
+
+:root[data-theme="sakura-sky"] .studio-tray-surface {
+  box-shadow: inset 0 1px 0 0 color-mix(in oklab, #ffffff 78%, transparent);
+}
+
+/* 原生 macOS 液态玻璃生效时移除冗余 CSS backdrop-filter，杜绝双重模糊雾化，同时维持高对比实底 */
+:root[data-native-glass="1"] .studio-tray-surface {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+:root[data-glass="off"] .studio-tray-surface {
+  background-color: var(--color-studio-surface);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: none;
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .studio-tray-surface {
+    background-color: var(--color-studio-surface);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+/* macOS Overlay 标题栏交通灯自然顶距（仅桌面侧栏顶部生效，跨 14 视图固定高度 Δ = 0 px） */
+:root[data-os="macos"] .studio-macos-brand-offset {
+  padding-top: 2rem;
+}
+
+/* 统一键盘焦点环与语义禁用态原语 */
+.studio-focus-ring:focus-visible {
+  outline: 2px solid var(--color-accent-cyan);
+  outline-offset: 2px;
+}
+
+.studio-disabled-surface:disabled {
+  cursor: not-allowed;
+  border-color: var(--color-studio-border-soft);
+  background-color: color-mix(in oklab, var(--color-studio-surface) 74%, var(--color-studio-bg));
+  color: var(--color-studio-disabled);
+}
+
+.studio-disabled-accent:disabled {
+  cursor: not-allowed;
+  border-color: var(--color-studio-border);
+  background-color: var(--color-studio-elevated);
+  color: var(--color-studio-disabled);
+}
+
+.studio-disabled-input:disabled {
+  cursor: not-allowed;
+  border-style: dashed;
+  border-color: var(--color-studio-border);
+  background-color: color-mix(in oklab, var(--color-studio-bg) 82%, var(--color-studio-surface));
+  color: var(--color-studio-disabled);
+}
+
+/* LiquidCardSelector 激活微光环（严禁改 border-width，保证零布局位移） */
+.studio-liquid-card {
+  transition:
+    background-color 180ms ease,
+    border-color 180ms ease,
+    box-shadow 180ms ease,
+    color 180ms ease;
+}
+
+.studio-liquid-card[data-selected="true"][data-accent="amber"] {
+  box-shadow:
+    0 0 0 1px color-mix(in oklab, var(--color-accent-amber) 34%, transparent),
+    0 8px 18px -14px color-mix(in oklab, var(--color-accent-amber) 55%, transparent);
+}
+
+.studio-liquid-card[data-selected="true"][data-accent="cyan"] {
+  box-shadow:
+    0 0 0 1px color-mix(in oklab, var(--color-accent-cyan) 34%, transparent),
+    0 8px 18px -14px color-mix(in oklab, var(--color-accent-cyan) 55%, transparent);
+}
+
+.studio-liquid-card[data-selected="true"][data-accent="emerald"] {
+  box-shadow:
+    0 0 0 1px color-mix(in oklab, var(--color-accent-emerald) 34%, transparent),
+    0 8px 18px -14px color-mix(in oklab, var(--color-accent-emerald) 55%, transparent);
+}
+
+@keyframes studio-check-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.75);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.studio-check-pop {
+  animation: studio-check-pop 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -169,12 +340,32 @@
 }
 
 input[type="range"].studio-fader {
+  --slider-accent: var(--color-accent-amber);
+  --slider-track: var(--color-studio-elevated);
+  --slider-fill-bg: var(--slider-track);
   -webkit-appearance: none;
   appearance: none;
   height: 6px;
   border-radius: 9999px;
-  background: var(--color-studio-elevated);
+  background: var(--slider-fill-bg);
   outline: none;
+}
+
+input[type="range"].studio-fader:focus-visible {
+  outline: 2px solid var(--color-accent-cyan);
+  outline-offset: 4px;
+}
+
+input[type="range"].studio-fader::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 9999px;
+  background: transparent;
+}
+
+input[type="range"].studio-fader::-moz-range-track {
+  height: 6px;
+  border-radius: 9999px;
+  background: transparent;
 }
 
 input[type="range"].studio-fader::-webkit-slider-thumb {
@@ -182,25 +373,32 @@ input[type="range"].studio-fader::-webkit-slider-thumb {
   appearance: none;
   width: 16px;
   height: 16px;
+  margin-top: -5px;
   border-radius: 9999px;
   background: var(--color-studio-surface);
-  border: 2px solid var(--color-accent-amber);
+  border: 2px solid var(--slider-accent);
   cursor: pointer;
-  box-shadow: 0 0 0 3px color-mix(in oklab, var(--color-accent-amber) 20%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--slider-accent) 22%, transparent);
   transition:
     transform 0.12s ease,
-    box-shadow 0.12s ease;
+    box-shadow 0.12s ease,
+    border-color 0.12s ease;
+}
+
+input[type="range"].studio-fader:disabled {
+  cursor: not-allowed;
 }
 
 input[type="range"].studio-fader:disabled::-webkit-slider-thumb {
   cursor: not-allowed;
-  border-color: var(--color-studio-border);
+  background: var(--color-studio-panel);
+  border-color: var(--color-studio-disabled);
   box-shadow: none;
 }
 
 input[type="range"].studio-fader:not(:disabled)::-webkit-slider-thumb:hover {
   transform: scale(1.1);
-  box-shadow: 0 0 0 5px color-mix(in oklab, var(--color-accent-amber) 30%, transparent);
+  box-shadow: 0 0 0 5px color-mix(in oklab, var(--slider-accent) 30%, transparent);
 }
 
 input[type="range"].studio-fader::-moz-range-thumb {
@@ -208,6 +406,150 @@ input[type="range"].studio-fader::-moz-range-thumb {
   height: 16px;
   border-radius: 9999px;
   background: var(--color-studio-surface);
-  border: 2px solid var(--color-accent-amber);
+  border: 2px solid var(--slider-accent);
   cursor: pointer;
+}
+
+input[type="range"].studio-fader:disabled::-moz-range-thumb {
+  cursor: not-allowed;
+  background: var(--color-studio-panel);
+  border-color: var(--color-studio-disabled);
+}
+
+/* ==========================================================================
+ * 专业声学调音台与官方社区画廊专属样式（100% 语义变量驱动，适配全主题）
+ * ========================================================================== */
+
+@keyframes eq-pop {
+  0% {
+    transform: scale(1);
+  }
+  38% {
+    transform: scale(1.28);
+  }
+  72% {
+    transform: scale(0.92);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes eq-dirty-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+    box-shadow: 0 0 0 0 color-mix(in oklab, var(--color-accent-amber) 55%, transparent);
+  }
+  50% {
+    opacity: 0.72;
+    transform: scale(1.16);
+    box-shadow: 0 0 0 5px color-mix(in oklab, var(--color-accent-amber) 0%, transparent);
+  }
+}
+
+.eq-pop-active {
+  animation: eq-pop 340ms cubic-bezier(0.22, 1.28, 0.36, 1);
+}
+
+.eq-dirty-dot {
+  animation: eq-dirty-pulse 2s ease-in-out infinite;
+}
+
+.eq-strip-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in oklab, var(--color-studio-muted) 34%, transparent) transparent;
+  scroll-behavior: smooth;
+}
+
+.eq-strip-scroll::-webkit-scrollbar {
+  height: 5px;
+}
+
+.eq-strip-scroll::-webkit-scrollbar-thumb {
+  background: color-mix(in oklab, var(--color-studio-muted) 32%, transparent);
+  border-radius: 9999px;
+}
+
+.eq-strip-scroll::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in oklab, var(--color-accent-cyan) 56%, transparent);
+}
+
+/* 竖向推子原生可访问输入覆盖层（视觉由自定义精准刻度轨道渲染，键盘/鼠标/触控全部原生准确） */
+input[type="range"].eq-v-fader-input {
+  -webkit-appearance: none;
+  appearance: none;
+  writing-mode: vertical-lr;
+  direction: rtl;
+  background: transparent;
+  cursor: ns-resize;
+  outline: none;
+}
+
+input[type="range"].eq-v-fader-input:disabled {
+  cursor: not-allowed;
+}
+
+input[type="range"].eq-v-fader-input::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 28px;
+  height: 20px;
+  background: transparent;
+  border: 0;
+}
+
+input[type="range"].eq-v-fader-input::-moz-range-thumb {
+  width: 28px;
+  height: 20px;
+  background: transparent;
+  border: 0;
+}
+
+.eq-fader-cap {
+  transition:
+    transform 120ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    box-shadow 140ms ease,
+    border-color 140ms ease;
+}
+
+.eq-fader-slot:hover .eq-fader-cap,
+.eq-fader-slot:focus-within .eq-fader-cap {
+  transform: translate(-50%, -50%) scale(1.08);
+  box-shadow: 0 0 0 4px color-mix(in oklab, var(--color-accent-cyan) 24%, transparent);
+}
+
+.eq-fader-slot:focus-within .eq-fader-track-ring {
+  outline: 2px solid var(--color-accent-cyan);
+  outline-offset: 2px;
+}
+
+.eq-chart-node {
+  transition:
+    opacity 180ms ease,
+    filter 180ms ease;
+}
+
+.eq-target-drawer {
+  transition:
+    opacity 200ms ease,
+    transform 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .eq-pop-active,
+  .eq-dirty-dot {
+    animation: none;
+  }
+
+  .eq-strip-scroll {
+    scroll-behavior: auto;
+  }
+
+  .eq-fader-cap,
+  .eq-chart-node,
+  .eq-target-drawer {
+    transition: none;
+  }
 }

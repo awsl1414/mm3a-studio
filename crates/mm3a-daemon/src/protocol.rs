@@ -28,7 +28,10 @@ pub const DEFAULT_EVENT_CHANNEL_CAPACITY: usize = 256;
 /// 返回平台默认的单拥有者守护进程跨进程通信端点路径。
 ///
 /// 与 `mm3a-cli` 的 `default_daemon_endpoint` 保持唯一约定：
-/// - Unix（Linux / macOS）：`$XDG_RUNTIME_DIR/mm3a-daemon.sock`（缺省回退 `/tmp/mm3a-daemon.sock`）；
+/// - Unix（Linux / macOS）：优先 `$XDG_RUNTIME_DIR/mm3a-daemon.sock`；
+///   无 `XDG_RUNTIME_DIR` 时回退至 `$HOME/.cache/mm3a-studio/mm3a-daemon.sock`
+///   （若 `$HOME` 亦缺失则回退至用户专属 `/tmp/mm3a-studio-<uid>/mm3a-daemon.sock`），
+///   避免多用户共享 `/tmp` 目录预占风险；
 /// - Windows：`\\.\pipe\mm3a-daemon`。
 pub fn default_daemon_endpoint() -> PathBuf {
     #[cfg(unix)]
@@ -38,12 +41,42 @@ pub fn default_daemon_endpoint() -> PathBuf {
         {
             return PathBuf::from(dir).join("mm3a-daemon.sock");
         }
-        PathBuf::from("/tmp/mm3a-daemon.sock")
+        if let Some(home) = std::env::var_os("HOME")
+            && !home.is_empty()
+        {
+            return PathBuf::from(home)
+                .join(".cache")
+                .join("mm3a-studio")
+                .join("mm3a-daemon.sock");
+        }
+        PathBuf::from("/tmp")
+            .join(format!("mm3a-studio-{}", fallback_unix_user_tag()))
+            .join("mm3a-daemon.sock")
     }
     #[cfg(not(unix))]
     {
         PathBuf::from(r"\\.\pipe\mm3a-daemon")
     }
+}
+
+#[cfg(unix)]
+fn fallback_unix_user_tag() -> String {
+    use std::os::unix::fs::MetadataExt;
+
+    if let Ok(meta) = std::fs::metadata("/proc/self") {
+        return meta.uid().to_string();
+    }
+    if let Some(user) = std::env::var_os("USER") {
+        let sanitized: String = user
+            .to_string_lossy()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .collect();
+        if !sanitized.is_empty() {
+            return sanitized;
+        }
+    }
+    std::process::id().to_string()
 }
 
 /// 守护进程启动配置。
@@ -124,6 +157,8 @@ pub enum RpcMethod {
     DeviceSetInputSource,
     #[serde(rename = "device.set_master_volume")]
     DeviceSetMasterVolume,
+    #[serde(rename = "device.apply_volume_command")]
+    DeviceApplyVolumeCommand,
     #[serde(rename = "device.set_mute")]
     DeviceSetMute,
     #[serde(rename = "device.set_eq_preset")]
@@ -132,6 +167,8 @@ pub enum RpcMethod {
     DeviceApplyPeqBands,
     #[serde(rename = "device.set_pre_gain")]
     DeviceSetPreGain,
+    #[serde(rename = "device.step_pre_gain")]
+    DeviceStepPreGain,
     #[serde(rename = "device.set_lr_reverse")]
     DeviceSetLrReverse,
     #[serde(rename = "device.set_lr_balance")]
@@ -140,6 +177,8 @@ pub enum RpcMethod {
     DeviceSetMonoDownmix,
     #[serde(rename = "device.set_auto_sleep")]
     DeviceSetAutoSleep,
+    #[serde(rename = "device.set_off_timer")]
+    DeviceSetOffTimer,
     #[serde(rename = "device.set_led_config")]
     DeviceSetLedConfig,
     #[serde(rename = "device.set_boot_config")]
@@ -174,6 +213,14 @@ pub enum RpcMethod {
     OtaStart,
     #[serde(rename = "ota.status")]
     OtaStatus,
+    #[serde(rename = "debug.agent_status")]
+    DebugAgentStatus,
+    #[serde(rename = "debug.agent_arm")]
+    DebugAgentArm,
+    #[serde(rename = "debug.ring_log")]
+    DebugRingLog,
+    #[serde(rename = "debug.ram_peek")]
+    DebugRamPeek,
     #[serde(rename = "debug.acm_i2c_read")]
     DebugAcmI2cRead,
     #[serde(rename = "debug.acm_i2c_write")]
@@ -199,14 +246,17 @@ impl RpcMethod {
             Self::DeviceReadVuTelemetry => "device.read_vu_telemetry",
             Self::DeviceSetInputSource => "device.set_input_source",
             Self::DeviceSetMasterVolume => "device.set_master_volume",
+            Self::DeviceApplyVolumeCommand => "device.apply_volume_command",
             Self::DeviceSetMute => "device.set_mute",
             Self::DeviceSetEqPreset => "device.set_eq_preset",
             Self::DeviceApplyPeqBands => "device.apply_peq_bands",
             Self::DeviceSetPreGain => "device.set_pre_gain",
+            Self::DeviceStepPreGain => "device.step_pre_gain",
             Self::DeviceSetLrReverse => "device.set_lr_reverse",
             Self::DeviceSetLrBalance => "device.set_lr_balance",
             Self::DeviceSetMonoDownmix => "device.set_mono_downmix",
             Self::DeviceSetAutoSleep => "device.set_auto_sleep",
+            Self::DeviceSetOffTimer => "device.set_off_timer",
             Self::DeviceSetLedConfig => "device.set_led_config",
             Self::DeviceSetBootConfig => "device.set_boot_config",
             Self::DeviceSetPromptTone => "device.set_prompt_tone",
@@ -224,6 +274,10 @@ impl RpcMethod {
             Self::OtaPreflight => "ota.preflight",
             Self::OtaStart => "ota.start",
             Self::OtaStatus => "ota.status",
+            Self::DebugAgentStatus => "debug.agent_status",
+            Self::DebugAgentArm => "debug.agent_arm",
+            Self::DebugRingLog => "debug.ring_log",
+            Self::DebugRamPeek => "debug.ram_peek",
             Self::DebugAcmI2cRead => "debug.acm_i2c_read",
             Self::DebugAcmI2cWrite => "debug.acm_i2c_write",
             Self::DebugRamSnapshot => "debug.ram_snapshot",

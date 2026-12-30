@@ -10,11 +10,32 @@ import {
   Wrench,
 } from '@lucide/svelte';
 import { onMount } from 'svelte';
-import { I2C_LIMITS } from '../lib/constants';
+import { decodeBtCodecLabel, I2C_LIMITS } from '../lib/constants';
 import { deviceStore, i18nStore, logsStore } from '../lib/stores';
 import type { I2cRegisterSnapshot } from '../lib/types';
+import { parseStrictHexByte } from '../lib/validation';
+import PersistencePolicyControl from './PersistencePolicyControl.svelte';
+import { KeyValueRow, LiquidGlassSegment, PageContainer, SectionCard, StatusBanner } from './ui';
+
+type DebugBusFilter = 'all' | '0x58' | '0x5C';
+type DebugTargetBus = '0x58' | '0x5C';
+type DebugLogLevelFilter = 'ALL' | 'INFO' | 'WARN' | 'I2C' | 'USB';
+
+const BUS_FILTER_ITEMS: ReadonlyArray<{ id: DebugBusFilter }> = [
+  { id: 'all' },
+  ...I2C_LIMITS.BUS_ADDRESSES.map((bus) => ({ id: bus as DebugBusFilter })),
+];
+const TARGET_BUS_ITEMS: ReadonlyArray<{ id: DebugTargetBus }> = [{ id: '0x58' }, { id: '0x5C' }];
+const LOG_LEVEL_ITEMS: ReadonlyArray<{ id: DebugLogLevelFilter }> = [
+  { id: 'ALL' },
+  { id: 'INFO' },
+  { id: 'WARN' },
+  { id: 'I2C' },
+  { id: 'USB' },
+];
 
 let filterBus = $state<'all' | '0x58' | '0x5C'>('all');
+let logLevelFilter = $state<'ALL' | 'INFO' | 'WARN' | 'I2C' | 'USB'>('ALL');
 let previewRegisters = $state<readonly I2cRegisterSnapshot[]>([]);
 
 // 受控双 ACM8625S I2C 表单状态
@@ -22,6 +43,7 @@ let selectedBus = $state<'0x58' | '0x5C'>('0x58');
 let i2cPageHex = $state('0x04');
 let i2cRegHex = $state('0x07');
 let i2cValHex = $state('0x48');
+let i2cValidationError = $state<string | null>(null);
 
 let m = $derived(i18nStore.m);
 
@@ -43,16 +65,24 @@ let visibleRegisters = $derived(
     : effectiveRegisters.filter((item) => item.busAddress === filterBus),
 );
 
-function parseHexByte(raw: string): number {
-  const cleaned = raw.trim().replace(/^0x/i, '');
-  const parsed = Number.parseInt(cleaned, 16);
-  if (!Number.isFinite(parsed)) return -1;
-  return parsed;
-}
+let filteredLogEntries = $derived(
+  logLevelFilter === 'ALL'
+    ? logsStore.entries
+    : logsStore.entries.filter((entry) => entry.level === logLevelFilter),
+);
 
 async function handleReadI2c(): Promise<void> {
-  const page = parseHexByte(i2cPageHex);
-  const reg = parseHexByte(i2cRegHex);
+  const page = parseStrictHexByte(i2cPageHex);
+  if (page === null) {
+    i2cValidationError = m.debug.ampBus.invalidHexError(m.debug.ampBus.pageLabel);
+    return;
+  }
+  const reg = parseStrictHexByte(i2cRegHex);
+  if (reg === null) {
+    i2cValidationError = m.debug.ampBus.invalidHexError(m.debug.ampBus.regLabel);
+    return;
+  }
+  i2cValidationError = null;
   const entry = await deviceStore.readAcmI2cRegister(selectedBus, page, reg);
   if (entry) {
     i2cValHex = entry.valueHex;
@@ -60,9 +90,22 @@ async function handleReadI2c(): Promise<void> {
 }
 
 async function handleWriteI2c(): Promise<void> {
-  const page = parseHexByte(i2cPageHex);
-  const reg = parseHexByte(i2cRegHex);
-  const value = parseHexByte(i2cValHex);
+  const page = parseStrictHexByte(i2cPageHex);
+  if (page === null) {
+    i2cValidationError = m.debug.ampBus.invalidHexError(m.debug.ampBus.pageLabel);
+    return;
+  }
+  const reg = parseStrictHexByte(i2cRegHex);
+  if (reg === null) {
+    i2cValidationError = m.debug.ampBus.invalidHexError(m.debug.ampBus.regLabel);
+    return;
+  }
+  const value = parseStrictHexByte(i2cValHex);
+  if (value === null) {
+    i2cValidationError = m.debug.ampBus.invalidHexError(m.debug.ampBus.valueLabel);
+    return;
+  }
+  i2cValidationError = null;
   await deviceStore.writeAcmI2cRegister(selectedBus, page, reg, value);
 }
 
@@ -76,35 +119,44 @@ function levelBadgeClass(level: string): string {
   if (level === 'USB') return 'bg-accent-emerald/15 text-accent-emerald border-accent-emerald/40';
   return 'bg-studio-elevated text-studio-muted border-studio-border';
 }
+
+function ringCategoryBadgeClass(category: string): string {
+  if (category === 'ep0')
+    return 'bg-accent-emerald/15 text-accent-emerald border-accent-emerald/40';
+  if (category === 'i2c') return 'bg-accent-cyan/15 text-accent-cyan border-accent-cyan/40';
+  if (category === 'agent') return 'bg-accent-amber/15 text-accent-amber border-accent-amber/40';
+  return 'bg-studio-elevated text-studio-muted border-studio-border';
+}
+
+function ringEventLabel(name: string): string {
+  const dict = m.debug.ampBus.ringEventNames as Record<string, string>;
+  return dict[name] ?? name;
+}
 </script>
 
-<div class="space-y-4">
+<PageContainer>
   <!-- 双 ACM8625S 分频安全红线横幅（始终可见） -->
-  <div
-    role="alert"
-    class="flex items-start gap-3 rounded-2xl border border-accent-rose/55 bg-accent-rose/10 p-4 text-xs"
-  >
-    <ShieldAlert class="mt-0.5 h-5 w-5 shrink-0 text-accent-rose" />
-    <div class="space-y-1">
-      <p class="font-bold text-accent-rose">{m.debug.ampBus.crossoverWarningTitle}</p>
-      <p class="leading-relaxed text-studio-ink">{m.debug.ampBus.crossoverWarningBody}</p>
-    </div>
-  </div>
+  <StatusBanner variant="danger" title={m.debug.ampBus.crossoverWarningTitle}>
+    {#snippet icon()}
+      <ShieldAlert class="mt-0.5 h-5 w-5 text-accent-rose" />
+    {/snippet}
+    <p class="text-studio-ink">{m.debug.ampBus.crossoverWarningBody}</p>
+  </StatusBanner>
 
   {#if !deviceStore.isDebugTrack}
-    <section class="rounded-2xl border border-accent-amber/50 bg-accent-amber/10 p-4 text-xs">
-      <div class="flex flex-wrap items-center justify-between gap-3">
-        <div class="space-y-1">
-          <div class="flex items-center gap-2">
-            <Wrench class="h-4 w-4 text-accent-amber" />
-            <h3 class="text-sm font-semibold text-studio-ink">{m.debug.ampBus.requiresDebugTitle}</h3>
-            <span class="rounded border border-accent-amber/45 bg-accent-amber/15 px-1.5 py-0.5 font-mono text-[10px] text-accent-amber">
-              {m.common.requiresTrack.v2Debug}
-            </span>
-          </div>
-          <p class="leading-relaxed text-studio-muted">{m.debug.ampBus.requiresDebugBody}</p>
-        </div>
+    <StatusBanner variant="warning" title={m.debug.ampBus.requiresDebugTitle}>
+      {#snippet icon()}
+        <Wrench class="mt-0.5 h-4 w-4 text-accent-amber" />
+      {/snippet}
 
+      <div class="space-y-1">
+        <span class="inline-block rounded border border-accent-amber/45 bg-accent-amber/15 px-1.5 py-0.5 font-mono text-[10px] text-accent-amber">
+          {m.common.requiresTrack.v2Debug}
+        </span>
+        <p>{m.debug.ampBus.requiresDebugBody}</p>
+      </div>
+
+      {#snippet action()}
         <button
           type="button"
           onclick={() => (deviceStore.activeSection = 'firmware')}
@@ -112,49 +164,54 @@ function levelBadgeClass(level: string): string {
         >
           {m.debug.ampBus.goToFirmwareButton}
         </button>
-      </div>
-    </section>
+      {/snippet}
+    </StatusBanner>
   {/if}
 
   <div class="grid grid-cols-1 gap-4 lg:grid-cols-12">
-    <section class="rounded-2xl border border-studio-border bg-studio-panel p-4 lg:col-span-8 space-y-4">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="flex items-center gap-2">
-          <Cpu class="h-4 w-4 text-accent-cyan" />
-          <div>
-            <h2 class="text-sm font-semibold text-studio-ink">{m.debug.ampBus.title}</h2>
-            <p class="text-[11px] text-studio-muted">
-              {m.debug.ampBus.mappingSubtitle(
-                deviceStore.snapshot.diagnostics.ampRightMasterAddr,
-                deviceStore.snapshot.diagnostics.ampLeftSlaveAddr,
-              )}
-            </p>
-          </div>
-        </div>
+    <SectionCard
+      headingLevel="h2"
+      title={m.debug.ampBus.title}
+      subtitle={m.debug.ampBus.mappingSubtitle(
+        deviceStore.snapshot.diagnostics.ampRightMasterAddr,
+        deviceStore.snapshot.diagnostics.ampLeftSlaveAddr,
+      )}
+      class="space-y-4 lg:col-span-7"
+    >
+      {#snippet icon()}
+        <Cpu class="mt-0.5 h-4 w-4 text-accent-cyan" />
+      {/snippet}
 
+      {#snippet headerRight()}
         {#if effectiveRegisters.length > 0}
-          <div class="inline-flex rounded-lg border border-studio-border bg-studio-bg p-0.5 font-mono text-[11px]">
-            {#each ['all', ...I2C_LIMITS.BUS_ADDRESSES] as bus (bus)}
-              <button
-                type="button"
-                onclick={() => (filterBus = bus as 'all' | '0x58' | '0x5C')}
-                class={`rounded-md px-2 py-1 ${
-                  filterBus === bus
-                    ? 'bg-accent-cyan/20 text-accent-cyan'
-                    : 'text-studio-muted hover:text-studio-ink'
-                }`}
-              >
-                {bus === 'all' ? m.debug.ampBus.filterAll : bus}
-              </button>
-            {/each}
-          </div>
+          <LiquidGlassSegment
+            items={BUS_FILTER_ITEMS}
+            value={filterBus}
+            layout="fit"
+            role="radiogroup"
+            ariaLabel={m.debug.ampBus.busLabel}
+            slotName="debug-bus-filter"
+            accent="cyan"
+            trackClass="rounded-lg p-0.5 font-mono text-[11px]"
+            itemClass="flex items-center justify-center rounded-md px-2 py-1"
+            onChange={(bus) => (filterBus = bus)}
+          >
+            {#snippet item({ item: entry, active })}
+              <span class={active ? 'text-accent-cyan' : 'text-studio-muted'}>
+                {entry.id === 'all' ? m.debug.ampBus.filterAll : entry.id}
+              </span>
+            {/snippet}
+          </LiquidGlassSegment>
         {/if}
-      </div>
+      {/snippet}
 
-      <!-- 受控双 ACM8625S I2C 读写表单（仅 v2-debug 启用） -->
+      <!-- 受控双 ACM8625S I2C 读写表单（仅 v2-debug 启用，使用 Segmented Control 替代原生 GTK <select>） -->
       <div class="space-y-3 rounded-xl border border-studio-border-soft bg-studio-bg/75 p-3.5">
-        <div class="flex items-center justify-between gap-2">
-          <span class="text-xs font-semibold text-studio-ink">{m.debug.ampBus.i2cFormTitle}</span>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="text-xs font-semibold text-studio-ink">{m.debug.ampBus.i2cFormTitle}</span>
+            <PersistencePolicyControl switchId="debug_proxy" />
+          </div>
           {#if !deviceStore.isDebugTrack}
             <span class="rounded border border-accent-amber/40 bg-accent-amber/10 px-1.5 py-0.5 text-[10px] text-accent-amber">
               {m.common.requiresTrack.v2Debug}
@@ -162,68 +219,101 @@ function levelBadgeClass(level: string): string {
           {/if}
         </div>
 
-        <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-4">
+        <div class="space-y-2.5">
           <div>
-            <label for="i2c-bus-select" class="mb-1 block text-[11px] text-studio-muted">
+            <span class="mb-1 block text-[11px] text-studio-muted">
               {m.debug.ampBus.busLabel}
-            </label>
-            <select
-              id="i2c-bus-select"
+            </span>
+            <LiquidGlassSegment
+              items={TARGET_BUS_ITEMS}
+              value={selectedBus}
+              role="radiogroup"
+              ariaLabel={m.debug.ampBus.busLabel}
+              slotName="debug-i2c-target-bus"
+              accent="cyan"
               disabled={!deviceStore.isDebugTrack}
-              bind:value={selectedBus}
-              class="w-full rounded-lg border border-studio-border bg-studio-surface px-2.5 py-1.5 font-mono text-xs text-studio-ink disabled:opacity-45"
+              trackClass="gap-1.5 p-1"
+              itemClass="flex items-center rounded-lg px-3 py-1.5 text-left font-mono text-xs"
+              onChange={(bus) => (selectedBus = bus)}
             >
-              <option value="0x58">{m.debug.ampBus.busRightMaster}</option>
-              <option value="0x5C">{m.debug.ampBus.busLeftSlave}</option>
-            </select>
+              {#snippet item({ item: entry, active })}
+                <span
+                  class={`truncate ${
+                    !deviceStore.isDebugTrack
+                      ? 'font-semibold text-studio-disabled'
+                      : active
+                        ? 'font-semibold text-accent-cyan'
+                        : 'text-studio-muted'
+                  }`}
+                >
+                  {entry.id === '0x58'
+                    ? m.debug.ampBus.busRightMaster
+                    : m.debug.ampBus.busLeftSlave}
+                </span>
+              {/snippet}
+            </LiquidGlassSegment>
           </div>
 
-          <div>
-            <label for="i2c-page-input" class="mb-1 block text-[11px] text-studio-muted">
-              {m.debug.ampBus.pageLabel}
-            </label>
-            <input
-              id="i2c-page-input"
-              type="text"
-              disabled={!deviceStore.isDebugTrack}
-              bind:value={i2cPageHex}
-              class="w-full rounded-lg border border-studio-border bg-studio-surface px-2.5 py-1.5 font-mono text-xs text-studio-ink disabled:opacity-45"
-            />
-          </div>
+          <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+            <div>
+              <label for="i2c-page-input" class="mb-1 block text-[11px] text-studio-muted">
+                {m.debug.ampBus.pageLabel}
+              </label>
+              <input
+                id="i2c-page-input"
+                type="text"
+                disabled={!deviceStore.isDebugTrack}
+                bind:value={i2cPageHex}
+                oninput={() => (i2cValidationError = null)}
+                class="studio-focus-ring studio-disabled-input w-full rounded-lg border border-studio-border bg-studio-surface px-2.5 py-1.5 font-mono text-xs text-studio-ink"
+              />
+            </div>
 
-          <div>
-            <label for="i2c-reg-input" class="mb-1 block text-[11px] text-studio-muted">
-              {m.debug.ampBus.regLabel}
-            </label>
-            <input
-              id="i2c-reg-input"
-              type="text"
-              disabled={!deviceStore.isDebugTrack}
-              bind:value={i2cRegHex}
-              class="w-full rounded-lg border border-studio-border bg-studio-surface px-2.5 py-1.5 font-mono text-xs text-studio-ink disabled:opacity-45"
-            />
-          </div>
+            <div>
+              <label for="i2c-reg-input" class="mb-1 block text-[11px] text-studio-muted">
+                {m.debug.ampBus.regLabel}
+              </label>
+              <input
+                id="i2c-reg-input"
+                type="text"
+                disabled={!deviceStore.isDebugTrack}
+                bind:value={i2cRegHex}
+                oninput={() => (i2cValidationError = null)}
+                class="studio-focus-ring studio-disabled-input w-full rounded-lg border border-studio-border bg-studio-surface px-2.5 py-1.5 font-mono text-xs text-studio-ink"
+              />
+            </div>
 
-          <div>
-            <label for="i2c-val-input" class="mb-1 block text-[11px] text-studio-muted">
-              {m.debug.ampBus.valueLabel}
-            </label>
-            <input
-              id="i2c-val-input"
-              type="text"
-              disabled={!deviceStore.isDebugTrack}
-              bind:value={i2cValHex}
-              class="w-full rounded-lg border border-studio-border bg-studio-surface px-2.5 py-1.5 font-mono text-xs text-studio-ink disabled:opacity-45"
-            />
+            <div>
+              <label for="i2c-val-input" class="mb-1 block text-[11px] text-studio-muted">
+                {m.debug.ampBus.valueLabel}
+              </label>
+              <input
+                id="i2c-val-input"
+                type="text"
+                disabled={!deviceStore.isDebugTrack}
+                bind:value={i2cValHex}
+                oninput={() => (i2cValidationError = null)}
+                class="studio-focus-ring studio-disabled-input w-full rounded-lg border border-studio-border bg-studio-surface px-2.5 py-1.5 font-mono text-xs text-studio-ink"
+              />
+            </div>
           </div>
         </div>
+
+        {#if i2cValidationError}
+          <p
+            role="alert"
+            class="rounded-lg border border-accent-rose/50 bg-accent-rose/10 px-2.5 py-1.5 text-xs text-accent-rose"
+          >
+            {i2cValidationError}
+          </p>
+        {/if}
 
         <div class="flex flex-wrap items-center justify-end gap-2">
           <button
             type="button"
             disabled={!deviceStore.isDebugTrack}
             onclick={() => void handleReadI2c()}
-            class="rounded-xl border border-accent-cyan/50 bg-accent-cyan/12 px-3 py-1.5 text-xs font-medium text-accent-cyan hover:bg-accent-cyan/20 disabled:cursor-not-allowed disabled:opacity-45"
+            class="studio-focus-ring studio-disabled-surface rounded-xl border border-accent-cyan/50 bg-accent-cyan/12 px-3 py-1.5 text-xs font-medium text-accent-cyan hover:bg-accent-cyan/20"
           >
             {m.debug.ampBus.readButton}
           </button>
@@ -231,7 +321,7 @@ function levelBadgeClass(level: string): string {
             type="button"
             disabled={!deviceStore.isDebugTrack}
             onclick={() => void handleWriteI2c()}
-            class="rounded-xl border border-accent-amber/55 bg-accent-amber/15 px-3 py-1.5 text-xs font-semibold text-accent-amber hover:bg-accent-amber/25 disabled:cursor-not-allowed disabled:opacity-45"
+            class="studio-focus-ring studio-disabled-surface rounded-xl border border-accent-amber/55 bg-accent-amber/15 px-3 py-1.5 text-xs font-semibold text-accent-amber hover:bg-accent-amber/25"
           >
             {m.debug.ampBus.writeButton}
           </button>
@@ -271,56 +361,58 @@ function levelBadgeClass(level: string): string {
           <p class="mt-1">{m.debug.ampBus.lockedTopologyBody}</p>
         </div>
       {/if}
-    </section>
+    </SectionCard>
 
-    <section class="rounded-2xl border border-studio-border bg-studio-panel p-4 lg:col-span-4 space-y-3">
-      <div class="flex items-center justify-between">
-        <div class="flex items-center gap-2">
-          <Activity class="h-4 w-4 text-accent-amber" />
-          <h3 class="text-sm font-semibold text-studio-ink">{m.debug.hidSummary.title}</h3>
-        </div>
-        <span class="rounded border border-studio-border bg-studio-bg px-2 py-0.5 font-mono text-[10px] text-studio-muted">
-          rev #{deviceStore.snapshot.revision}
+    <SectionCard title={m.debug.hidSummary.title} class="lg:col-span-5">
+      {#snippet icon()}
+        <Activity class="mt-0.5 h-4 w-4 text-accent-amber" />
+      {/snippet}
+
+      {#snippet headerRight()}
+        <span class="shrink-0 rounded border border-studio-border bg-studio-bg px-2 py-0.5 font-mono text-[10px] text-studio-muted tabular-nums">
+          {m.debug.hidSummary.revisionBadge(deviceStore.snapshot.revision)}
         </span>
-      </div>
+      {/snippet}
 
-      <div class="space-y-2 rounded-xl border border-studio-border-soft bg-studio-bg/75 p-3 font-mono text-xs">
-        <div class="flex justify-between">
-          <span class="text-studio-subtle">{m.debug.hidSummary.usbVidPid}</span>
-          <span class="text-studio-ink">{deviceStore.snapshot.diagnostics.usbVidPid}</span>
-        </div>
-        <div class="flex justify-between">
-          <span class="text-studio-subtle">{m.debug.hidSummary.hidReportIdLen}</span>
-          <span class="text-accent-cyan">
-            {deviceStore.snapshot.diagnostics.hidReportId} · {deviceStore.snapshot.diagnostics.hidReportLen} Bytes
-          </span>
-        </div>
-        <div class="flex justify-between">
-          <span class="text-studio-subtle">{m.debug.hidSummary.rightMasterAmp}</span>
-          <span class="text-studio-ink">ACM8625S @ {deviceStore.snapshot.diagnostics.ampRightMasterAddr}</span>
-        </div>
-        <div class="flex justify-between">
-          <span class="text-studio-subtle">{m.debug.hidSummary.leftSlaveAmp}</span>
-          <span class="text-studio-ink">ACM8625S @ {deviceStore.snapshot.diagnostics.ampLeftSlaveAddr}</span>
-        </div>
-        <div class="flex justify-between">
-          <span class="text-studio-subtle">{m.debug.hidSummary.nvramOffset}</span>
-          <span class="text-studio-ink">Page 0 {deviceStore.snapshot.diagnostics.nvramPage0V2Offset}</span>
-        </div>
-        <div class="flex justify-between">
-          <span class="text-studio-subtle">{m.debug.hidSummary.fotContainerPid}</span>
-          <span class="text-studio-ink">
-            {i18nStore.formatNumber(deviceStore.snapshot.diagnostics.fotExpectedSize)} B · {deviceStore.snapshot.diagnostics.romProductId}
-          </span>
-        </div>
-        <div class="flex justify-between">
-          <span class="text-studio-subtle">{m.debug.hidSummary.flashGuardLabel}</span>
-          <span class={deviceStore.flashWearOnPreGain ? 'text-accent-amber' : 'text-accent-emerald'}>
-            {deviceStore.flashWearOnPreGain
-              ? m.debug.hidSummary.flashGuardLocked
-              : m.debug.hidSummary.flashGuardZeroWear}
-          </span>
-        </div>
+      <div
+        data-testid="debug-kv-summary"
+        class="space-y-2 overflow-x-auto rounded-xl border border-studio-border-soft bg-studio-bg/75 p-3"
+      >
+        <KeyValueRow
+          label={m.debug.hidSummary.usbVidPid}
+          value={deviceStore.snapshot.diagnostics.usbVidPid}
+        />
+        <KeyValueRow
+          label={m.debug.hidSummary.hidReportIdLen}
+          value={m.debug.hidSummary.hidReportValue(
+            deviceStore.snapshot.diagnostics.hidReportId,
+            deviceStore.snapshot.diagnostics.hidReportLen,
+          )}
+          tone="cyan"
+        />
+        <KeyValueRow
+          label={m.debug.hidSummary.rightMasterAmp}
+          value={`ACM8625S @ ${deviceStore.snapshot.diagnostics.ampRightMasterAddr}`}
+        />
+        <KeyValueRow
+          label={m.debug.hidSummary.leftSlaveAmp}
+          value={`ACM8625S @ ${deviceStore.snapshot.diagnostics.ampLeftSlaveAddr}`}
+        />
+        <KeyValueRow
+          label={m.debug.hidSummary.nvramOffset}
+          value={m.debug.hidSummary.nvramValue(deviceStore.snapshot.diagnostics.nvramPage0V2Offset)}
+        />
+        <KeyValueRow
+          label={m.debug.hidSummary.fotContainerPid}
+          value={`${i18nStore.formatNumber(deviceStore.snapshot.diagnostics.fotExpectedSize)} B · ${deviceStore.snapshot.diagnostics.romProductId}`}
+        />
+        <KeyValueRow
+          label={m.debug.hidSummary.flashGuardLabel}
+          value={deviceStore.flashWearOnPreGain
+            ? m.debug.hidSummary.flashGuardLocked
+            : m.debug.hidSummary.flashGuardZeroWear}
+          tone={deviceStore.flashWearOnPreGain ? 'amber' : 'emerald'}
+        />
       </div>
 
       <button
@@ -343,38 +435,77 @@ function levelBadgeClass(level: string): string {
             type="button"
             disabled={!deviceStore.isDebugTrack}
             onclick={() => void handleCaptureRam()}
-            class="rounded-lg border border-accent-cyan/45 bg-accent-cyan/10 px-2.5 py-1 text-[11px] font-medium text-accent-cyan hover:bg-accent-cyan/20 disabled:cursor-not-allowed disabled:opacity-45"
+            class="studio-focus-ring studio-disabled-surface rounded-lg border border-accent-cyan/45 bg-accent-cyan/10 px-2.5 py-1 text-[11px] font-medium text-accent-cyan hover:bg-accent-cyan/20"
           >
             {m.debug.ampBus.captureRamButton}
           </button>
         </div>
 
         {#if deviceStore.debugRamSnapshot}
-          <div class="space-y-1.5 rounded-xl border border-studio-border-soft bg-studio-bg/75 p-2.5 font-mono text-[11px]">
-            <div class="flex justify-between gap-2">
-              <span class="text-studio-subtle">{m.debug.ampBus.ramFields.capturedAt}</span>
-              <span class="truncate text-studio-ink">{deviceStore.debugRamSnapshot.capturedAt}</span>
-            </div>
-            <div class="flex justify-between gap-2">
-              <span class="text-studio-subtle">{m.debug.ampBus.ramFields.crc8}</span>
-              <span class="text-accent-emerald">{deviceStore.debugRamSnapshot.v2CfgCrc8Hex}</span>
-            </div>
-            <div class="flex justify-between gap-2">
-              <span class="text-studio-subtle">{m.debug.ampBus.ramFields.flags}</span>
-              <span class="text-accent-amber">{deviceStore.debugRamSnapshot.v2FlagsHex}</span>
-            </div>
+          <div class="space-y-1.5 overflow-x-auto rounded-xl border border-studio-border-soft bg-studio-bg/75 p-2.5 font-mono text-[11px]">
+            <KeyValueRow
+              label={m.debug.ampBus.ramFields.capturedAt}
+              value={deviceStore.debugRamSnapshot.capturedAt}
+            />
+            <KeyValueRow
+              label={m.debug.ampBus.ramFields.crc8}
+              value={deviceStore.debugRamSnapshot.v2CfgCrc8Hex}
+              tone="emerald"
+            />
+            <KeyValueRow
+              label={m.debug.ampBus.ramFields.flags}
+              value={deviceStore.debugRamSnapshot.v2FlagsHex}
+              tone="amber"
+            />
             <div>
               <span class="text-studio-subtle">{m.debug.ampBus.ramFields.nvramHex}</span>
               <p class="mt-0.5 break-all rounded bg-studio-surface p-1.5 text-[10px] text-studio-ink">
                 {deviceStore.debugRamSnapshot.nvramPage0Hex}
               </p>
             </div>
-            <div class="flex justify-between gap-2">
-              <span class="text-studio-subtle">{m.debug.ampBus.ramFields.btTelemetry}</span>
-              <span class="text-accent-cyan">
-                codec={deviceStore.debugRamSnapshot.btCodecCode ?? '-'} · {deviceStore.debugRamSnapshot.btLatencyMs ?? '-'}ms · links={deviceStore.debugRamSnapshot.btLinkCount ?? 0}
-              </span>
-            </div>
+            <KeyValueRow
+              label={m.debug.ampBus.ramFields.btTelemetry}
+              value={m.debug.ampBus.ramBtTelemetryLine(
+                decodeBtCodecLabel(deviceStore.debugRamSnapshot.btCodecCode) ?? '-',
+                deviceStore.debugRamSnapshot.btLatencyMs !== null
+                  ? String(deviceStore.debugRamSnapshot.btLatencyMs)
+                  : '-',
+                deviceStore.debugRamSnapshot.btLinkCount ?? 0,
+              )}
+              tone="cyan"
+            />
+            {#if deviceStore.debugRamSnapshot.ringLogHex}
+              <div class="space-y-1.5 border-t border-studio-border-soft pt-2">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-studio-subtle">{m.debug.ampBus.ramFields.ringLogRaw}</span>
+                  {#if deviceStore.debugRamSnapshot.ringLogHead !== undefined && deviceStore.debugRamSnapshot.ringLogHead !== null}
+                    <span class="rounded border border-studio-border bg-studio-surface px-1.5 py-0.5 text-[10px] text-studio-muted">
+                      {m.debug.ampBus.ramFields.ringLogHead(deviceStore.debugRamSnapshot.ringLogHead)}
+                    </span>
+                  {/if}
+                </div>
+                <p class="break-all rounded bg-studio-surface p-1.5 text-[10px] text-studio-ink">
+                  {deviceStore.debugRamSnapshot.ringLogHex}
+                </p>
+                {#if deviceStore.debugRamSnapshot.ringLogEvents && deviceStore.debugRamSnapshot.ringLogEvents.length > 0}
+                  <span class="block text-studio-subtle">{m.debug.ampBus.ramFields.ringLogEvents}</span>
+                  <div class="space-y-1">
+                    {#each deviceStore.debugRamSnapshot.ringLogEvents as evt (`slot-${evt.slot}`)}
+                      <div class="flex items-center justify-between gap-2 rounded bg-studio-surface px-2 py-1 text-[10px]">
+                        <div class="flex items-center gap-1.5">
+                          <span class="text-studio-subtle">#{evt.slot}</span>
+                          <span class={`rounded border px-1 py-0.5 uppercase ${ringCategoryBadgeClass(evt.category)}`}>
+                            {evt.category}
+                          </span>
+                          <span class="font-sans text-studio-ink">{ringEventLabel(evt.name)}</span>
+                        </div>
+                        <span class="text-studio-muted">{evt.rawHex}</span>
+                      </div>
+                    {/each}
+                  </div>
+                {/if}
+              </div>
+            {/if}
           </div>
         {:else}
           <p class="rounded-xl border border-studio-border-soft bg-studio-bg/75 p-2.5 text-[11px] text-studio-muted">
@@ -382,34 +513,52 @@ function levelBadgeClass(level: string): string {
           </p>
         {/if}
       </div>
-    </section>
+    </SectionCard>
   </div>
 
-  <section class="rounded-2xl border border-studio-border bg-studio-panel p-4">
-    <div class="mb-3 flex items-center justify-between gap-2">
-      <div class="flex items-center gap-2">
-        <Terminal class="h-4 w-4 text-accent-emerald" />
-        <h3 class="text-sm font-semibold text-studio-ink">{m.debug.logs.title}</h3>
-      </div>
+  <SectionCard title={m.debug.logs.title}>
+    {#snippet icon()}
+      <Terminal class="mt-0.5 h-4 w-4 text-accent-emerald" />
+    {/snippet}
+
+    {#snippet headerRight()}
+      <LiquidGlassSegment
+        items={LOG_LEVEL_ITEMS}
+        value={logLevelFilter}
+        layout="fit"
+        role="radiogroup"
+        ariaLabel={m.debug.logs.title}
+        slotName="debug-log-level-filter"
+        accent="cyan"
+        trackClass="rounded-lg p-0.5 font-mono text-[10.5px]"
+        itemClass="flex items-center justify-center rounded-md px-2 py-0.5"
+        onChange={(level) => (logLevelFilter = level)}
+      >
+        {#snippet item({ item: entry, active })}
+          <span class={active ? 'text-accent-cyan' : 'text-studio-muted'}>
+            {entry.id === 'ALL' ? m.debug.logs.filterAll : entry.id}
+          </span>
+        {/snippet}
+      </LiquidGlassSegment>
 
       <button
         type="button"
         onclick={() => logsStore.clear()}
-        class="inline-flex items-center gap-1.5 rounded-lg border border-studio-border bg-studio-surface px-2.5 py-1 text-xs text-studio-muted hover:text-studio-ink"
+        class="studio-focus-ring inline-flex items-center gap-1.5 rounded-lg border border-studio-border bg-studio-surface px-2.5 py-1 text-xs text-studio-muted transition-colors hover:border-studio-muted/45 hover:text-studio-ink"
       >
         <Trash2 class="h-3.5 w-3.5" />
         <span>{m.debug.logs.clearButton}</span>
       </button>
-    </div>
+    {/snippet}
 
     <div class="max-h-64 space-y-1.5 overflow-y-auto rounded-xl border border-studio-border-soft bg-studio-bg p-3 font-mono text-xs">
-      {#if logsStore.entries.length === 0}
+      {#if filteredLogEntries.length === 0}
         <p class="py-6 text-center text-studio-subtle">{m.debug.logs.emptyPrompt}</p>
       {:else}
-        {#each logsStore.entries as entry (entry.id)}
+        {#each filteredLogEntries as entry (entry.id)}
           <div class="flex flex-wrap items-baseline gap-2 leading-relaxed">
             <span class="text-studio-subtle tabular-nums">{entry.timestamp}</span>
-            <span class={`rounded border px-1.5 py-0.2 text-[10px] ${levelBadgeClass(entry.level)}`}>
+            <span class={`rounded border px-1.5 py-0.5 text-[10px] ${levelBadgeClass(entry.level)}`}>
               {entry.level}
             </span>
             <span class="text-accent-cyan">[{entry.source}]</span>
@@ -418,5 +567,5 @@ function levelBadgeClass(level: string): string {
         {/each}
       {/if}
     </div>
-  </section>
-</div>
+  </SectionCard>
+</PageContainer>

@@ -1,42 +1,75 @@
 //! 桌面端双窗口（`main` + `popover`）生命周期与系统托盘交互管理。
 //!
 //! 关键不变量：
-//! 1. `main` 窗口在 `minimize_to_tray == true` 时拦截 `CloseRequested` 并隐藏，避免误退进程；
-//! 2. 若 `main` 已被真实关闭，`focus_main_window` 自动重建并重新绑定拦截器；
-//! 3. `popover`（系统托盘快捷浮窗，原 `"tray"` 窗口统一命名）使用 180 ms 防抖消除点击托盘图标时
-//!    先 `Focused(false)` 隐藏又立刻重开的跨平台竞态；
-//! 4. 语言切换时单次事件循环内同步重建托盘菜单、Tooltip 以及 `main` / `popover` 原生窗口标题。
+//! 1. OTA 活动期（`handshaking` / `streaming` / `post_commit_hold` ≥5 s 保连期）内，
+//!    `CloseRequested` 与托盘退出均严禁退出或关闭主窗，而是拉起聚焦主控台并广播阻断提示事件；
+//! 2. `main` 窗口在非 OTA 且 `minimize_to_tray == true` 时拦截 `CloseRequested` 并隐藏；
+//! 3. Linux `AppIndicator` 环境下托盘右键菜单显式提供「打开快捷控制浮窗」，保障 `popover` 必达；
+//! 4. Linux Wayland 会话避免 `Position::TrayCenter` 漂移至 `(0,0)`，改用 `TopRight`/居中回退并将
+//!    失焦防抖放宽至 320 ms；Linux 禁用无边框透明以规避 `WebKitGTK` 黑角渲染缺陷；
+//! 5. 语言切换时单次事件循环内同步重建托盘菜单、Tooltip 以及 `main` / `popover` 原生窗口标题。
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use mm3a_core::StudioLocale;
+use serde_json::json;
 use tauri::{
-    App, AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
+    App, AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
 use tauri_plugin_positioner::{Position, WindowExt};
 
+use crate::commands::SNAPSHOT_EVENT;
 use crate::error::CommandError;
 use crate::state::StudioState;
 
 pub const MAIN_WINDOW_LABEL: &str = "main";
 pub const POPOVER_WINDOW_LABEL: &str = "popover";
+/// 刷机或 ≥5 s 保连期间拦截关闭/退出时向双窗口广播的状态提示事件名。
+pub const OTA_EXIT_BLOCKED_EVENT: &str = "studio://ota-exit-blocked";
+/// 从托盘快捷浮窗定向导航主控台目标页签的事件名。
+pub const NAVIGATE_EVENT: &str = "studio://navigate";
+
 const TRAY_ICON_ID: &str = "mm3a-studio-tray";
+const MENU_OPEN_POPOVER: &str = "open-popover";
 const MENU_OPEN_MAIN: &str = "open-main";
 const MENU_QUIT: &str = "quit-app";
 
 const MAIN_WINDOW_DEFAULT_SIZE: (f64, f64) = (1220.0, 780.0);
 const MAIN_WINDOW_MIN_SIZE: (f64, f64) = (920.0, 620.0);
-const POPOVER_WINDOW_SIZE: (f64, f64) = (340.0, 480.0);
+/// 扩大托盘浮窗尺寸至 360×520，避免英文及夜间问候态裁剪底部按钮。
+pub const POPOVER_WINDOW_SIZE: (f64, f64) = (360.0, 520.0);
 
-/// `Focused(false)` 与托盘图标点击去重防抖窗口（180 ms）。
+/// X11 / macOS / Windows 下的 `Focused(false)` 与托盘点击去重防抖窗口（180 ms）。
 pub const POPOVER_BLUR_DEBOUNCE: Duration = Duration::from_millis(180);
+/// Linux Wayland 合成器下适当放宽失焦防抖至 320 ms，防止弹出或菜单切换瞬态失焦误关浮窗。
+pub const POPOVER_BLUR_DEBOUNCE_WAYLAND: Duration = Duration::from_millis(320);
+
+/// 检测当前是否处于 Linux Wayland 会话。
+pub fn is_wayland_session() -> bool {
+    cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some()
+}
+
+/// 按是否处于 Wayland 会话返回浮窗失焦防抖时长。
+pub const fn popover_blur_debounce(is_wayland: bool) -> Duration {
+    if is_wayland {
+        POPOVER_BLUR_DEBOUNCE_WAYLAND
+    } else {
+        POPOVER_BLUR_DEBOUNCE
+    }
+}
+
+/// Linux 下关闭无边框透明以避免 `WebKitGTK` 在部分合成器上出现黑角，其余桌面平台维持透明。
+pub const fn popover_window_transparent() -> bool {
+    !cfg!(target_os = "linux")
+}
 
 /// 原生桌面系统托盘与双窗口本地化文案集。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TrayStrings {
+    pub open_popover_label: &'static str,
     pub open_main_label: &'static str,
     pub quit_label: &'static str,
     pub tooltip: &'static str,
@@ -48,6 +81,7 @@ pub struct TrayStrings {
 pub const fn tray_strings(locale: StudioLocale) -> TrayStrings {
     match locale {
         StudioLocale::ZhCn => TrayStrings {
+            open_popover_label: "打开快捷控制浮窗",
             open_main_label: "展开主控台",
             quit_label: "退出 MM3A Studio",
             tooltip: "MM3A Studio — 水月雨有源监听中枢",
@@ -55,6 +89,7 @@ pub const fn tray_strings(locale: StudioLocale) -> TrayStrings {
             popover_window_title: "MM3A 快捷控制",
         },
         StudioLocale::EnUs => TrayStrings {
+            open_popover_label: "Quick Control",
             open_main_label: "Open Main Console",
             quit_label: "Quit MM3A Studio",
             tooltip: "MM3A Studio — MOONDROP Active Monitor Hub",
@@ -64,9 +99,60 @@ pub const fn tray_strings(locale: StudioLocale) -> TrayStrings {
     }
 }
 
+/// 主窗关闭或托盘退出动作的纯逻辑决策结果（便于离线单测覆盖 OTA 防误退守卫）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseOrQuitDecision {
+    /// OTA 活动期或 ≥5 s 保连期：禁止退出/关闭，拉起主窗并提示。
+    BlockForActiveOta,
+    /// 非 OTA 且勾选最小化到托盘：隐藏主窗驻留托盘。
+    HideMainToTray,
+    /// 允许正常关闭主窗。
+    AllowClose,
+    /// 允许正常退出进程。
+    ExitApp,
+}
+
+/// 统一裁决 `CloseRequested` 与 `MENU_QUIT` 的行为，确保 OTA 期间绝不误退。
+pub const fn decide_close_or_quit(
+    ota_active: bool,
+    minimize_to_tray: bool,
+    is_quit: bool,
+) -> CloseOrQuitDecision {
+    if ota_active {
+        return CloseOrQuitDecision::BlockForActiveOta;
+    }
+    if is_quit {
+        return CloseOrQuitDecision::ExitApp;
+    }
+    if minimize_to_tray {
+        CloseOrQuitDecision::HideMainToTray
+    } else {
+        CloseOrQuitDecision::AllowClose
+    }
+}
+
 fn current_locale(app: &AppHandle) -> StudioLocale {
     app.try_state::<StudioState>()
         .map_or_else(StudioLocale::default, |st| st.locale())
+}
+
+fn build_tray_menu(app: &AppHandle, strings: TrayStrings) -> tauri::Result<Menu<tauri::Wry>> {
+    let open_popover_item = MenuItem::with_id(
+        app,
+        MENU_OPEN_POPOVER,
+        strings.open_popover_label,
+        true,
+        None::<&str>,
+    )?;
+    let open_main_item = MenuItem::with_id(
+        app,
+        MENU_OPEN_MAIN,
+        strings.open_main_label,
+        true,
+        None::<&str>,
+    )?;
+    let quit_item = MenuItem::with_id(app, MENU_QUIT, strings.quit_label, true, None::<&str>)?;
+    Menu::with_items(app, &[&open_popover_item, &open_main_item, &quit_item])
 }
 
 /// 实时同步原生托盘菜单、Tooltip 与 `main` / `popover` 双窗口标题至目标语言。
@@ -74,17 +160,7 @@ pub fn sync_desktop_locale(app: &AppHandle, locale: StudioLocale) {
     let strings = tray_strings(locale);
 
     if let Some(tray) = app.tray_by_id(TRAY_ICON_ID) {
-        if let (Ok(open_item), Ok(quit_item)) = (
-            MenuItem::with_id(
-                app,
-                MENU_OPEN_MAIN,
-                strings.open_main_label,
-                true,
-                None::<&str>,
-            ),
-            MenuItem::with_id(app, MENU_QUIT, strings.quit_label, true, None::<&str>),
-        ) && let Ok(menu) = Menu::with_items(app, &[&open_item, &quit_item])
-        {
+        if let Ok(menu) = build_tray_menu(app, strings) {
             let _ = tray.set_menu(Some(menu));
         }
         let _ = tray.set_tooltip(Some(strings.tooltip));
@@ -97,20 +173,42 @@ pub fn sync_desktop_locale(app: &AppHandle, locale: StudioLocale) {
     if let Some(popover_window) = app.get_webview_window(POPOVER_WINDOW_LABEL) {
         let _ = popover_window.set_title(strings.popover_window_title);
     }
+
+    crate::mascot::sync_mascot_window_locale(app, locale);
 }
 
 /// 纯逻辑防抖追踪器：隔离时间判断，便于离线单元测试验证两类竞态。
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct PopoverToggleTracker {
+    blur_debounce: Duration,
     last_blur_hide_at: Option<Instant>,
     last_toggle_show_at: Option<Instant>,
 }
 
+impl Default for PopoverToggleTracker {
+    fn default() -> Self {
+        Self::with_debounce(POPOVER_BLUR_DEBOUNCE)
+    }
+}
+
 impl PopoverToggleTracker {
-    /// 处理 `WindowEvent::Focused(false)`：若刚刚由托盘点击展示（< 180 ms），忽略瞬态失焦。
+    pub const fn with_debounce(blur_debounce: Duration) -> Self {
+        Self {
+            blur_debounce,
+            last_blur_hide_at: None,
+            last_toggle_show_at: None,
+        }
+    }
+
+    /// 菜单显式触发打开浮窗时记录展示时刻，防止菜单收起引发的瞬态失焦立即隐藏浮窗。
+    pub fn mark_shown(&mut self, now: Instant) {
+        self.last_toggle_show_at = Some(now);
+    }
+
+    /// 处理 `WindowEvent::Focused(false)`：若刚刚由托盘点击或菜单展示（< debounce），忽略瞬态失焦。
     pub fn should_hide_on_blur(&mut self, now: Instant) -> bool {
         if let Some(shown_at) = self.last_toggle_show_at
-            && now.saturating_duration_since(shown_at) < POPOVER_BLUR_DEBOUNCE
+            && now.saturating_duration_since(shown_at) < self.blur_debounce
         {
             return false;
         }
@@ -118,7 +216,7 @@ impl PopoverToggleTracker {
         true
     }
 
-    /// 处理托盘左键点击：若窗口当前可见则隐藏；若不可见但刚因点击托盘触发失焦隐藏（< 180 ms），
+    /// 处理托盘左键点击：若窗口当前可见则隐藏；若不可见但刚因点击托盘触发失焦隐藏（< debounce），
     /// 则视本次点击为关闭意图，不再立即弹出。
     pub fn decide_on_tray_click(&mut self, currently_visible: bool, now: Instant) -> PopoverAction {
         if currently_visible {
@@ -126,7 +224,7 @@ impl PopoverToggleTracker {
             return PopoverAction::Hide;
         }
         if let Some(hidden_at) = self.last_blur_hide_at
-            && now.saturating_duration_since(hidden_at) < POPOVER_BLUR_DEBOUNCE
+            && now.saturating_duration_since(hidden_at) < self.blur_debounce
         {
             return PopoverAction::Ignore;
         }
@@ -142,20 +240,116 @@ pub enum PopoverAction {
     Ignore,
 }
 
+/// 统一裁决托盘浮窗失焦事件是否允许隐藏：
+/// 仅当用户在设置中显式开启「点击外部自动收起」且当前未处于「置顶钉住」态时，才走防抖隐藏。
+pub fn decide_popover_blur_hide(
+    auto_hide_on_blur: bool,
+    pinned: bool,
+    tracker: &mut PopoverToggleTracker,
+    now: Instant,
+) -> bool {
+    if !auto_hide_on_blur || pinned {
+        return false;
+    }
+    tracker.should_hide_on_blur(now)
+}
+
+/// 实时同步托盘浮窗的置顶状态（`always_on_top`）。
+pub fn sync_popover_window_prefs(app: &AppHandle, pinned: bool) {
+    if let Some(popover) = app.get_webview_window(POPOVER_WINDOW_LABEL) {
+        let _ = popover.set_always_on_top(pinned);
+    }
+}
+
+fn current_popover_prefs(app: &AppHandle) -> (bool, bool) {
+    app.try_state::<StudioState>().map_or((true, false), |st| {
+        (st.popover_pinned(), st.popover_auto_hide_on_blur())
+    })
+}
+
+fn notify_ota_exit_blocked(app: &AppHandle) {
+    let _ = focus_main_window(app);
+    if let Some(st) = app.try_state::<StudioState>() {
+        let ota = st.ota_status();
+        let _ = app.emit(
+            OTA_EXIT_BLOCKED_EVENT,
+            json!({
+                "reason": "ota_in_progress",
+                "phase": ota.phase,
+                "blocksSent": ota.blocks_sent,
+                "totalBlocks": ota.total_blocks,
+                "holdRemainingMs": ota.hold_remaining_ms,
+                "minPostCommitHoldMs": ota.min_post_commit_hold_ms,
+            }),
+        );
+        if let Ok(snap) = st.snapshot() {
+            let _ = app.emit(SNAPSHOT_EVENT, &snap);
+        }
+        crate::notifications::notify_ota_exit_blocked(app, &st);
+    }
+}
+
 fn attach_main_close_interceptor(app: &AppHandle, main_window: &WebviewWindow) {
     let main_for_close = main_window.clone();
     let app_for_close = app.clone();
     main_window.on_window_event(move |event| {
         if let WindowEvent::CloseRequested { api, .. } = event {
-            let should_hide = app_for_close
+            let (ota_active, minimize_to_tray) = app_for_close
                 .try_state::<StudioState>()
-                .is_none_or(|st| st.minimize_to_tray());
-            if should_hide {
-                api.prevent_close();
-                let _ = main_for_close.hide();
+                .map_or((false, true), |st| {
+                    (st.is_ota_active(), st.minimize_to_tray())
+                });
+            match decide_close_or_quit(ota_active, minimize_to_tray, false) {
+                CloseOrQuitDecision::BlockForActiveOta => {
+                    api.prevent_close();
+                    notify_ota_exit_blocked(&app_for_close);
+                }
+                CloseOrQuitDecision::HideMainToTray => {
+                    api.prevent_close();
+                    let _ = main_for_close.hide();
+                    if let Some(st) = app_for_close.try_state::<StudioState>() {
+                        crate::notifications::notify_first_minimize_to_tray(&app_for_close, &st);
+                    }
+                }
+                CloseOrQuitDecision::AllowClose | CloseOrQuitDecision::ExitApp => {
+                    crate::mascot::destroy_mascot_window(&app_for_close);
+                    if let Some(popover) = app_for_close.get_webview_window(POPOVER_WINDOW_LABEL) {
+                        let _ = popover.hide();
+                        let _ = popover.destroy();
+                    }
+                }
             }
         }
     });
+}
+
+/// 开发调试模式下托管的托盘浮窗防抖追踪器（供 `dev_control_window(ShowPopover)` 复用）。
+#[cfg(feature = "dev-debug")]
+struct ManagedPopoverTracker(Arc<Mutex<PopoverToggleTracker>>);
+
+/// 供快捷键（`OpenTray`）及开发调试钩子显式拉起托盘快捷控制浮窗（同步置顶偏好并按当前会话安全定位）。
+pub fn show_popover_window(app: &AppHandle) -> Result<(), CommandError> {
+    let Some(window) = app.get_webview_window(POPOVER_WINDOW_LABEL) else {
+        return Err(CommandError::internal("托盘快捷控制浮窗尚未初始化"));
+    };
+    let (pinned, _) = current_popover_prefs(app);
+    #[cfg(feature = "dev-debug")]
+    if let Some(managed) = app.try_state::<ManagedPopoverTracker>() {
+        let mut guard = managed
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.mark_shown(Instant::now());
+    }
+    let _ = window.set_always_on_top(pinned);
+    position_popover_window(&window, is_wayland_session());
+    window
+        .show()
+        .map_err(|err| CommandError::internal(format!("显示托盘浮窗失败：{err}")))?;
+    let _ = window.unminimize();
+    let _ = window.set_focus();
+    crate::mascot::on_popover_visibility_changed(app, true);
+    Ok(())
 }
 
 pub fn hide_popover_window(app: &AppHandle) -> Result<(), CommandError> {
@@ -163,11 +357,32 @@ pub fn hide_popover_window(app: &AppHandle) -> Result<(), CommandError> {
         popover
             .hide()
             .map_err(|err| CommandError::internal(format!("隐藏托盘浮窗失败：{err}")))?;
+        crate::mascot::on_popover_visibility_changed(app, false);
     }
     Ok(())
 }
 
+/// 供桌面桌宠双击或右键菜单一键唤出/收起托盘快捷控制浮窗。
+pub fn toggle_popover_window(app: &AppHandle) -> Result<bool, CommandError> {
+    let Some(popover) = app.get_webview_window(POPOVER_WINDOW_LABEL) else {
+        return Err(CommandError::internal("托盘快捷控制浮窗尚未初始化"));
+    };
+    let visible = popover.is_visible().unwrap_or(false);
+    if visible {
+        hide_popover_window(app)?;
+        Ok(false)
+    } else {
+        show_popover_window(app)?;
+        Ok(true)
+    }
+}
+
 pub fn focus_main_window(app: &AppHandle) -> Result<(), CommandError> {
+    focus_main_window_tab(app, None)
+}
+
+/// 拉起并聚焦主控台窗口，可选广播 `studio://navigate` 事件直达指定页签（如 `settings` / `console`）。
+pub fn focus_main_window_tab(app: &AppHandle, tab: Option<&str>) -> Result<(), CommandError> {
     let strings = tray_strings(current_locale(app));
     if let Some(main) = app.get_webview_window(MAIN_WINDOW_LABEL) {
         let _ = main.set_title(strings.main_window_title);
@@ -176,24 +391,72 @@ pub fn focus_main_window(app: &AppHandle) -> Result<(), CommandError> {
         let _ = main.set_focus();
     } else {
         // 当用户曾关闭驻留托盘并关闭主窗口时，允许从托盘安全重建主控台窗口。
-        let rebuilt =
+        let builder =
             WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::App("index.html".into()))
                 .title(strings.main_window_title)
                 .inner_size(MAIN_WINDOW_DEFAULT_SIZE.0, MAIN_WINDOW_DEFAULT_SIZE.1)
                 .min_inner_size(MAIN_WINDOW_MIN_SIZE.0, MAIN_WINDOW_MIN_SIZE.1)
                 .center()
                 .resizable(true)
-                .visible(true)
-                .build()
-                .map_err(|err| CommandError::internal(format!("重建主控台窗口失败：{err}")))?;
+                .visible(true);
+        #[cfg(target_os = "macos")]
+        let builder = builder.transparent(true);
+        let rebuilt = builder
+            .build()
+            .map_err(|err| CommandError::internal(format!("重建主控台窗口失败：{err}")))?;
         attach_main_close_interceptor(app, &rebuilt);
+        if let Err(err) =
+            crate::liquid_glass::reapply_window_liquid_glass_for_label(app, MAIN_WINDOW_LABEL)
+        {
+            eprintln!("重建主控台窗口后重放原生液态玻璃失败：{}", err.message);
+        }
         let _ = rebuilt.set_focus();
+    }
+    if let Some(target_tab) = tab.map(str::trim).filter(|t| !t.is_empty()) {
+        let _ = app.emit(NAVIGATE_EVENT, json!({ "tab": target_tab }));
     }
     let _ = hide_popover_window(app);
     Ok(())
 }
 
-fn toggle_tray_popover(app: &AppHandle, tracker: &Arc<Mutex<PopoverToggleTracker>>) {
+fn position_popover_window(window: &WebviewWindow, is_wayland: bool) {
+    if is_wayland {
+        // Wayland 不向客户端暴露托盘绝对坐标，TrayCenter 会漂移到 (0,0)，改用 TopRight 并居中兜底。
+        if window.move_window(Position::TopRight).is_err() {
+            let _ = window.center();
+        }
+    } else if window.move_window(Position::TrayCenter).is_err() {
+        let _ = window.center();
+    }
+}
+
+fn show_tray_popover(
+    app: &AppHandle,
+    tracker: &Arc<Mutex<PopoverToggleTracker>>,
+    is_wayland: bool,
+) {
+    if let Some(window) = app.get_webview_window(POPOVER_WINDOW_LABEL) {
+        let (pinned, _) = current_popover_prefs(app);
+        {
+            let mut guard = tracker
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.mark_shown(Instant::now());
+        }
+        let _ = window.set_always_on_top(pinned);
+        position_popover_window(&window, is_wayland);
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+        crate::mascot::on_popover_visibility_changed(app, true);
+    }
+}
+
+fn toggle_tray_popover(
+    app: &AppHandle,
+    tracker: &Arc<Mutex<PopoverToggleTracker>>,
+    is_wayland: bool,
+) {
     if let Some(window) = app.get_webview_window(POPOVER_WINDOW_LABEL) {
         let currently_visible = window.is_visible().unwrap_or(false);
         let action = {
@@ -204,12 +467,16 @@ fn toggle_tray_popover(app: &AppHandle, tracker: &Arc<Mutex<PopoverToggleTracker
         };
         match action {
             PopoverAction::Show => {
-                let _ = window.move_window(Position::TrayCenter);
+                let (pinned, _) = current_popover_prefs(app);
+                let _ = window.set_always_on_top(pinned);
+                position_popover_window(&window, is_wayland);
                 let _ = window.show();
                 let _ = window.set_focus();
+                crate::mascot::on_popover_visibility_changed(app, true);
             }
             PopoverAction::Hide => {
                 let _ = window.hide();
+                crate::mascot::on_popover_visibility_changed(app, false);
             }
             PopoverAction::Ignore => {}
         }
@@ -218,13 +485,19 @@ fn toggle_tray_popover(app: &AppHandle, tracker: &Arc<Mutex<PopoverToggleTracker
 
 pub fn setup_desktop_tray(app: &mut App) -> tauri::Result<()> {
     let strings = tray_strings(current_locale(app.handle()));
+    let (initial_pinned, _) = current_popover_prefs(app.handle());
+    let is_wayland = is_wayland_session();
 
     if let Some(main_window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
         let _ = main_window.set_title(strings.main_window_title);
         attach_main_close_interceptor(app.handle(), &main_window);
     }
 
-    let tracker = Arc::new(Mutex::new(PopoverToggleTracker::default()));
+    let tracker = Arc::new(Mutex::new(PopoverToggleTracker::with_debounce(
+        popover_blur_debounce(is_wayland),
+    )));
+    #[cfg(feature = "dev-debug")]
+    app.manage(ManagedPopoverTracker(Arc::clone(&tracker)));
 
     // 桌面端预热隐藏的无边框浮窗（popover）以消除首次呼出托盘的启动延迟；移动端不构建此模块。
     let popover_window = WebviewWindowBuilder::new(
@@ -236,51 +509,69 @@ pub fn setup_desktop_tray(app: &mut App) -> tauri::Result<()> {
     .inner_size(POPOVER_WINDOW_SIZE.0, POPOVER_WINDOW_SIZE.1)
     .resizable(false)
     .decorations(false)
-    .transparent(true)
-    .always_on_top(true)
+    .transparent(popover_window_transparent())
+    .always_on_top(initial_pinned)
     .skip_taskbar(true)
     .visible(false)
     .build()?;
 
     let popover_for_blur = popover_window.clone();
+    let app_for_blur = app.handle().clone();
     let tracker_for_blur = Arc::clone(&tracker);
-    popover_window.on_window_event(move |event| {
-        if let WindowEvent::Focused(false) = event {
+    popover_window.on_window_event(move |event| match event {
+        WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+            crate::mascot::on_popover_geometry_changed(&app_for_blur);
+        }
+        WindowEvent::Focused(false) => {
+            // 若用户正在点击或拖拽独立桌宠窗口，严禁误关托盘悬浮窗。
+            if crate::mascot::is_mascot_protecting_popover_focus(&app_for_blur) {
+                return;
+            }
+            let (pinned, auto_hide_on_blur) = current_popover_prefs(&app_for_blur);
             let should_hide = {
                 let mut guard = tracker_for_blur
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                guard.should_hide_on_blur(Instant::now())
+                decide_popover_blur_hide(auto_hide_on_blur, pinned, &mut guard, Instant::now())
             };
             if should_hide {
                 let _ = popover_for_blur.hide();
+                crate::mascot::on_popover_visibility_changed(&app_for_blur, false);
             }
         }
+        _ => {}
     });
 
-    let open_item = MenuItem::with_id(
-        app,
-        MENU_OPEN_MAIN,
-        strings.open_main_label,
-        true,
-        None::<&str>,
-    )?;
-    let quit_item = MenuItem::with_id(app, MENU_QUIT, strings.quit_label, true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open_item, &quit_item])?;
-
+    let menu = build_tray_menu(app.handle(), strings)?;
     let tray_icon = tauri::include_image!("icons/tray-icon.png");
 
+    let tracker_for_menu = Arc::clone(&tracker);
     let tracker_for_click = Arc::clone(&tracker);
     TrayIconBuilder::with_id(TRAY_ICON_ID)
         .icon(tray_icon)
         .tooltip(strings.tooltip)
         .menu(&menu)
         .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| match event.id.as_ref() {
+        .on_menu_event(move |app, event| match event.id.as_ref() {
+            MENU_OPEN_POPOVER => {
+                show_tray_popover(app, &tracker_for_menu, is_wayland);
+            }
             MENU_OPEN_MAIN => {
                 let _ = focus_main_window(app);
             }
-            MENU_QUIT => app.exit(0),
+            MENU_QUIT => {
+                let ota_active = app
+                    .try_state::<StudioState>()
+                    .is_some_and(|st| st.is_ota_active());
+                match decide_close_or_quit(ota_active, false, true) {
+                    CloseOrQuitDecision::BlockForActiveOta => notify_ota_exit_blocked(app),
+                    CloseOrQuitDecision::ExitApp => {
+                        crate::mascot::destroy_mascot_window(app);
+                        app.exit(0);
+                    }
+                    CloseOrQuitDecision::HideMainToTray | CloseOrQuitDecision::AllowClose => {}
+                }
+            }
             _ => {}
         })
         .on_tray_icon_event(move |tray, event| {
@@ -291,10 +582,70 @@ pub fn setup_desktop_tray(app: &mut App) -> tauri::Result<()> {
                 ..
             } = event
             {
-                toggle_tray_popover(tray.app_handle(), &tracker_for_click);
+                toggle_tray_popover(tray.app_handle(), &tracker_for_click, is_wayland);
             }
         })
         .build(app)?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn popover_never_hides_on_blur_by_default_or_when_pinned() {
+        let t0 = Instant::now();
+        let after_debounce = t0 + Duration::from_millis(600);
+
+        // 默认策略（auto_hide_on_blur = false, pinned = true）：绝不因失焦隐藏。
+        let mut tracker = PopoverToggleTracker::default();
+        tracker.mark_shown(t0);
+        assert!(!decide_popover_blur_hide(
+            false,
+            true,
+            &mut tracker,
+            after_debounce
+        ));
+
+        // 即使取消置顶但未开启自动收起（auto_hide_on_blur = false, pinned = false）：仍不隐藏。
+        assert!(!decide_popover_blur_hide(
+            false,
+            false,
+            &mut tracker,
+            after_debounce
+        ));
+
+        // 开启自动收起但仍处于钉住状态（auto_hide_on_blur = true, pinned = true）：仍不隐藏。
+        assert!(!decide_popover_blur_hide(
+            true,
+            true,
+            &mut tracker,
+            after_debounce
+        ));
+    }
+
+    #[test]
+    fn popover_auto_hides_on_blur_only_when_enabled_unpinned_and_past_debounce() {
+        let t0 = Instant::now();
+        let mut tracker = PopoverToggleTracker::with_debounce(POPOVER_BLUR_DEBOUNCE);
+        tracker.mark_shown(t0);
+
+        // 防抖窗内（50 ms < 180 ms）拒绝误隐藏。
+        assert!(!decide_popover_blur_hide(
+            true,
+            false,
+            &mut tracker,
+            t0 + Duration::from_millis(50)
+        ));
+
+        // 超出防抖窗且未置顶 + 已开启自动收起 -> 允许隐藏。
+        assert!(decide_popover_blur_hide(
+            true,
+            false,
+            &mut tracker,
+            t0 + Duration::from_millis(250)
+        ));
+    }
 }

@@ -23,6 +23,20 @@ pub enum TransportError {
     #[error("设备身份校验失败：{0}")]
     IdentityRejected(#[from] IdentityRejection),
 
+    #[error(
+        "ACM8625S I2C 写入收到硬件 NACK（chip=0x{chip_addr:02X}, page=0x{page:02X}, reg=0x{reg:02X}，固件环日志事件 0xDE）"
+    )]
+    AcmI2cNack { chip_addr: u8, page: u8, reg: u8 },
+
+    #[error(
+        "BLE GATT 写入被固件 Guard v2 拒绝（ATT 0x{att_error_code:02X}，操作 `{operation}`）：{hint}"
+    )]
+    BleAttRejected {
+        att_error_code: u8,
+        operation: &'static str,
+        hint: &'static str,
+    },
+
     #[error("传输 I/O 错误：{message}")]
     Io { message: String },
 }

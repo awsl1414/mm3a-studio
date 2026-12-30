@@ -2,15 +2,15 @@
 
 use serde::{Deserialize, Serialize};
 
-/// 官方公共产品与 OTA 元数据目录服务基址（`cdn-service`）。
+/// 官方公共产品、社区 PEQ、账号认证与 OTA 元数据生产服务基址（`cdn-service`）。
 pub const CDN_SERVICE_BASE_URL: &str = "https://cdn-service.moondroplab.tech";
-/// 中国区静态资源 CDN 基址。
+/// 中国区静态资源 CDN 基址（PEQ `.txt` 配置文件 / 固件 / 频响曲线）。
 pub const CDN_STATIC_BASE_URL: &str = "https://cdn.moondroplab.tech";
 /// 海外/港澳台/日本区静态资源 CDN 基址。
 pub const CDN_OVERSEAS_STATIC_BASE_URL: &str = "https://kaigai.cdn.moondroplab.tech";
-/// 社区与账号生产主站基址（`mitsukiai`）。
+/// 历史/AI 服务域名（`mitsukiai`，`/api/v2/peq-configs/*` 返回 404，保留常量以兼容旧调用方）。
 pub const MITSUKIAI_BASE_URL: &str = "https://mitsukiai.moondroplab.tech";
-/// 移动 App 侧社区主站基址（`mitsukiai-app`）。
+/// 移动 App 侧历史/AI 服务域名（`mitsukiai-app`）。
 pub const MITSUKIAI_APP_BASE_URL: &str = "https://mitsukiai-app.moondroplab.tech";
 /// 中国区 Web Hub 站点地址。
 pub const HUB_WEB_BASE_URL: &str = "https://hub.moondroplab.tech";
@@ -69,12 +69,12 @@ impl CommunityRegion {
         }
     }
 
-    /// 区域对应的社区与账号 API 生产主站（带尾斜杠）。
+    /// 区域对应的社区与账号 API 生产主站（带尾斜杠，线上实测由 `cdn-service` 统一承载）。
     pub const fn community_api_base(self) -> &'static str {
-        "https://mitsukiai.moondroplab.tech/"
+        "https://cdn-service.moondroplab.tech/"
     }
 
-    /// 区域对应的移动 App 侧社区 API 主站（带尾斜杠）。
+    /// 区域对应的移动 App 侧历史/AI API 主站（带尾斜杠）。
     pub const fn app_api_base(self) -> &'static str {
         "https://mitsukiai-app.moondroplab.tech/"
     }
@@ -90,6 +90,11 @@ impl CommunityRegion {
             Self::Cn => "https://cdn.moondroplab.tech/",
             Self::Global | Self::Hmt | Self::Jp => "https://kaigai.cdn.moondroplab.tech/",
         }
+    }
+
+    /// 区域对应的静态资源 CDN 基址（`cdn_base` 语义别名，供 PEQ `.txt` 与固件下载使用）。
+    pub const fn cdn_static_base(self) -> &'static str {
+        self.cdn_base()
     }
 
     /// 区域允许的登录方式。
@@ -201,11 +206,12 @@ mod tests {
         for (region, expected_hub, expected_cdn, expected_auth_ver, expected_login_path) in cases {
             assert_eq!(region.hub_site(), expected_hub);
             assert_eq!(region.cdn_base(), expected_cdn);
+            assert_eq!(region.cdn_static_base(), expected_cdn);
             assert_eq!(region.auth_api_version(), expected_auth_ver);
             assert_eq!(region.login_path(), expected_login_path);
             assert_eq!(
                 region.community_api_url("v2", region.login_path()),
-                format!("https://mitsukiai.moondroplab.tech/api/v2/{expected_login_path}")
+                format!("https://cdn-service.moondroplab.tech/api/v2/{expected_login_path}")
             );
             assert_eq!(
                 region.catalog_api_url("v1", "/ota-configs/all"),

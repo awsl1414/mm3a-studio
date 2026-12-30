@@ -467,11 +467,6 @@ pub async fn run_ble_ota_with_progress(
         sent: FOT_BLOCKS,
         total: FOT_BLOCKS,
     });
-
-    // 收到 90 8B FF：立即更新回执为 commit_confirmed 并 fsync。
-    "commit_confirmed".clone_into(&mut receipt.state);
-    write_and_fsync_receipt(&receipt_path, &receipt)?;
-
     history.push(OtaState::HoldingPostCommit {
         hold_ms: required_hold_ms,
     });
@@ -485,9 +480,9 @@ pub async fn run_ble_ota_with_progress(
         required_hold_ms,
     );
 
-    // 启动独立不可取消的 >= 5_000 ms 保连守卫任务：
-    // 即使外层调用方取消/drop 本 Future，该任务仍会持有 Arc<dyn BleTransport> 完整走完保连期，
-    // 绝不提前主动调用 disconnect()，彻底消除原厂 1.2.5 蓝灯死机风险（ADR-005）。
+    // 收到 90 8B FF 后必须先启动独立不可取消的 >= 5_000 ms 保连守卫任务，再执行回执落盘：
+    // 即使回执写盘异常或外层调用方取消/drop 本 Future，该任务仍会持有 Arc<dyn BleTransport>
+    // 完整走完保连期，绝不提前主动调用 disconnect()，彻底消除原厂 1.2.5 蓝灯死机风险（ADR-005）。
     let guard_ble = Arc::clone(&ble);
     let guard_progress = progress_tx.clone();
     let hold_guard = tokio::spawn(async move {
@@ -519,8 +514,13 @@ pub async fn run_ble_ota_with_progress(
         }
     });
 
+    // 保连守卫已生效后再更新回执为 commit_confirmed 并 fsync；若写盘失败仍先等满保连期再报错。
+    "commit_confirmed".clone_into(&mut receipt.state);
+    let receipt_result = write_and_fsync_receipt(&receipt_path, &receipt);
+
     // 等待保连守卫结束；即便本 .await 被取消，hold_guard 仍独立运行直至保连期满。
     let _ = hold_guard.await;
+    receipt_result?;
 
     history.push(OtaState::Completed {
         blocks_written: FOT_BLOCKS,

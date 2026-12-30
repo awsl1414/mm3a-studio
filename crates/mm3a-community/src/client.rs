@@ -1,4 +1,5 @@
-//! 面向 `mitsukiai` 与 `cdn-service` 的 API-First 异步 HTTP 客户端。
+//! 面向 `cdn-service.moondroplab.tech`（社区 PEQ / 账号 / 产品 / OTA 目录）与静态 CDN
+//! （`cdn.moondroplab.tech` / `kaigai.cdn.moondroplab.tech`）的 API-First 异步 HTTP 客户端。
 //!
 //! 对齐 `api/moondrop-community/openapi.json`：
 //! - 统一使用 `{host}api/{version}/{path}` URL 构造；
@@ -10,20 +11,23 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mm3a_protocol::constants::MM3A_PRODUCT_UUID;
-use reqwest::{Method, RequestBuilder, Response, StatusCode};
+use reqwest::{Method, RequestBuilder, Response, StatusCode, Url};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::auth::{
-    AccountLoginRequest, AccountRefreshRequest, AccountSessionTokens, AuthSessionManager,
-    BindPhoneRequest, ForgotPasswordRequest,
+    AccountEmailRegisterRequest, AccountLoginRequest, AccountLoginResponse, AccountRefreshRequest,
+    AccountSessionTokens, AuthSessionManager, BindPhoneRequest, DEFAULT_TOKEN_TTL_SECS,
+    ForgotPasswordRequest, WireLoginPayload, is_mainland_cn_phone, validate_email_for_code,
 };
 use crate::credentials::{CredentialStore, mask_account_hint};
 use crate::error::CommunityError;
 use crate::models::{
-    ApiEnvelopeResponse, CommunityCommentCreateRequest, CommunityFileType, CommunityPeqConfig,
-    FrequencyResponseCurve, OtaCatalogFilterReport, OtaReleaseEntry, PeqConfigPageResponse,
-    PeqListQuery, ProductCatalogEntry, SpeakerTargetCurveId, filter_mm3a_ota_releases,
+    ApiEnvelopeResponse, CommunityAccountProfile, CommunityCommentCreateRequest, CommunityFileType,
+    CommunityPeqBand, CommunityPeqConfig, CommunityTagItem, FrequencyResponseCurve,
+    OtaCatalogFilterReport, OtaReleaseEntry, PeqConfigPageResponse, PeqListQuery,
+    ProductCatalogEntry, ReferenceCurveCatalogItem, SpeakerTargetCurveId, filter_mm3a_ota_releases,
+    parse_peq_file_json,
 };
 use crate::region::{CommunityRegion, build_api_url, resolve_cdn_url};
 use crate::sanitizer::{SanitizedPeq, sanitize_community_peq_for_mm3a};
@@ -36,6 +40,23 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(20);
 pub const DEFAULT_USER_AGENT: &str = concat!("mm3a-studio/", env!("CARGO_PKG_VERSION"));
 /// HTTP 非 JSON 报错响应体摘录最大字符数。
 const MAX_ERROR_BODY_PREVIEW_CHARS: usize = 240;
+/// 单个社区 PEQ `.txt` 配置文件下载字节上限（256 KiB，防止异常响应耗尽内存）。
+const MAX_PEQ_FILE_BYTES: usize = 256 * 1024;
+/// 单个社区头像图片下载字节上限（512 KiB，防内存耗尽与超大资源注入）。
+const MAX_AVATAR_BYTES: usize = 512 * 1024;
+/// 单个频响 TSV 文本下载字节上限（2 MiB）。
+const MAX_FR_TSV_BYTES: usize = 2 * 1024 * 1024;
+/// 允许直接下载静态 PEQ 文件的官方 CDN 域名白名单（防 SSRF）。
+const ALLOWED_OFFICIAL_CDN_HOSTS: [&str; 2] =
+    ["cdn.moondroplab.tech", "kaigai.cdn.moondroplab.tech"];
+/// 允许代理下载头像与频响静态资源的官方域名白名单（强制 HTTPS 默认端口 443，防 SSRF）。
+const ALLOWED_OFFICIAL_MEDIA_HOSTS: [&str; 3] = [
+    "cdn.moondroplab.tech",
+    "kaigai.cdn.moondroplab.tech",
+    "cdn-service.moondroplab.tech",
+];
+/// HTTP 重定向允许的最大跳数（配合逐跳白名单校验防 Blind SSRF 与重定向死循环）。
+const MAX_REDIRECT_HOPS: usize = 5;
 /// 社区接口信封表示业务成功的状态码集合（`0` 与 `200`）。
 const API_SUCCESS_CODES: [i64; 2] = [0, 200];
 
@@ -125,15 +146,6 @@ impl CommunityClient {
 
     /// 使用完整配置构建客户端。
     pub fn with_config(config: CommunityClientConfig) -> Result<Self, CommunityError> {
-        let http = reqwest::Client::builder()
-            .connect_timeout(config.connect_timeout)
-            .timeout(config.timeout)
-            .user_agent(&config.user_agent)
-            .build()
-            .map_err(|err| CommunityError::ClientBuild {
-                message: err.to_string(),
-            })?;
-
         let region = config.region;
         let catalog_service_base = config
             .catalog_api_base
@@ -144,6 +156,22 @@ impl CommunityClient {
         let cdn_base = config
             .cdn_base
             .unwrap_or_else(|| region.cdn_base().to_owned());
+
+        let redirect_policy = build_ssrf_safe_redirect_policy(&[
+            cdn_base.as_str(),
+            mitsukiai_base.as_str(),
+            catalog_service_base.as_str(),
+        ]);
+
+        let http = reqwest::Client::builder()
+            .connect_timeout(config.connect_timeout)
+            .timeout(config.timeout)
+            .user_agent(&config.user_agent)
+            .redirect(redirect_policy)
+            .build()
+            .map_err(|err| CommunityError::ClientBuild {
+                message: err.to_string(),
+            })?;
 
         let auth = if let Some(store) = config.credential_store {
             Arc::new(AuthSessionManager::with_credential_store(region, store))
@@ -183,6 +211,11 @@ impl CommunityClient {
 
     /// 返回当前区域对应的静态 CDN 基址。
     pub fn cdn_base(&self) -> &str {
+        &self.cdn_base
+    }
+
+    /// 返回当前区域对应的静态 CDN 基址（`cdn_base` 语义别名）。
+    pub fn cdn_static_base(&self) -> &str {
         &self.cdn_base
     }
 
@@ -251,26 +284,102 @@ impl CommunityClient {
         self.community_url("v2", "peq-config-tags/list")
     }
 
-    // ---- 认证与账号（mitsukiai）----
+    // ---- 认证与账号（cdn-service）----
 
     /// 按当前区域调用 `POST /api/v2/account/login` 或 `POST /api/v2/account/global/login`，
     /// 并在成功后将令牌与脱敏账号提示写入绑定的 `CredentialStore`。
+    ///
+    /// 严格按官方 Hub 生产行为：邮箱发送 `{ email, password }`，非邮箱发送 `{ username, password }`
+    /// （严禁发送 `{ phone, password }`，否则服务端会强制走短信验证码路径并返回 `1008`）。
+    /// 若用户输入中国大陆 11 位手机号且服务端返回 `6001`（账号不存在），则返回专用错误
+    /// [`CommunityError::PhonePasswordUnsupported`]。
     pub async fn login(
         &self,
         req: &AccountLoginRequest,
     ) -> Result<AccountSessionTokens, CommunityError> {
+        self.login_with_profile(req).await.map(|res| res.tokens)
+    }
+
+    /// 登录并返回令牌及服务端响应中可选的用户昵称/用户名。
+    pub async fn login_with_profile(
+        &self,
+        req: &AccountLoginRequest,
+    ) -> Result<AccountLoginResponse, CommunityError> {
         let path = self.region.login_path();
         let label = format!("POST api/v2/{path}");
         let url = self.community_url("v2", path);
-        let resp = self
-            .send_json_request(self.http.post(url).json(req), &label)
-            .await?;
-        let env: ApiEnvelopeResponse<AccountSessionTokens> = decode_json(resp, &label).await?;
-        let tokens = unwrap_envelope(env, &label)?;
+        let wire = req.to_wire_payload(self.region);
+        let trimmed_account = req.account.trim();
+
+        let outcome = match self.post_login_wire(&url, &wire, &label).await {
+            Ok(outcome) => outcome,
+            Err(CommunityError::ApiError { code: 6001, .. })
+                if is_mainland_cn_phone(trimmed_account) =>
+            {
+                return Err(CommunityError::PhonePasswordUnsupported);
+            }
+            Err(err) => return Err(err),
+        };
+
+        let display_name = outcome.display_name().map(str::to_owned);
         self.auth
-            .persist_session(tokens.clone(), Some(mask_account_hint(&req.account)))
+            .persist_session_with_profile(
+                outcome.tokens.clone(),
+                Some(mask_account_hint(trimmed_account)),
+                display_name,
+                outcome.user_uuid.clone(),
+                outcome.email.clone(),
+                outcome.profile_pic.clone(),
+            )
             .await?;
-        Ok(tokens)
+        Ok(outcome)
+    }
+
+    async fn post_login_wire(
+        &self,
+        url: &str,
+        wire: &WireLoginPayload,
+        label: &str,
+    ) -> Result<AccountLoginResponse, CommunityError> {
+        let resp = self
+            .send_json_request(self.http.post(url).json(wire), label)
+            .await?;
+        let env: ApiEnvelopeResponse<WireSessionTokens> = decode_json(resp, label).await?;
+        let raw_tokens = unwrap_envelope(env, label)?;
+        raw_tokens.into_login_response(None, label)
+    }
+
+    /// 发送注册用邮箱验证码（`POST /api/v1/email/send`，无 CAPTCHA，兼容 `code: 0 | 200`）。
+    pub async fn send_email_verification_code(&self, email: &str) -> Result<(), CommunityError> {
+        let normalized_email = validate_email_for_code(email)?;
+        let label = "POST api/v1/email/send";
+        let url = self.community_url("v1", "email/send");
+        let payload = serde_json::json!({ "email": normalized_email });
+        let resp = self
+            .send_json_request(self.http.post(url).json(&payload), label)
+            .await?;
+        let env: ApiEnvelopeResponse<Value> = decode_json(resp, label).await?;
+        let _ = unwrap_envelope_allow_empty_data(env, label)?;
+        Ok(())
+    }
+
+    /// 使用邮箱验证码注册水月雨官方社区账号（`POST /api/v2/account` 或 `/api/v2/account/global`）。
+    ///
+    /// 发送前按官方 Hub `RegisterDialog` 严格校验字段边界（`username` 3–32、`email` 合法且 ≤180、
+    /// `password` 6–12、`code` 非空），并解包信封错误码（精确透传 `1002`/`1003`/`1007`/`1008`/`6002` 等）。
+    pub async fn register_with_email(
+        &self,
+        req: &AccountEmailRegisterRequest,
+    ) -> Result<Value, CommunityError> {
+        let validated = req.validate()?;
+        let path = self.region.register_path();
+        let label = format!("POST api/v2/{path}");
+        let url = self.community_url("v2", path);
+        let resp = self
+            .send_json_request(self.http.post(url).json(&validated), &label)
+            .await?;
+        let env: ApiEnvelopeResponse<Value> = decode_json(resp, &label).await?;
+        unwrap_envelope_allow_empty_data(env, &label)
     }
 
     /// 按当前区域调用 `POST /api/v2/account` 或 `POST /api/v2/account/global`。
@@ -306,6 +415,15 @@ impl CommunityClient {
         self.send_for_value(builder, label).await
     }
 
+    /// 获取当前登录用户的强类型账号资料（`GET /api/v2/account/mine`）。
+    pub async fn get_account_profile(&self) -> Result<CommunityAccountProfile, CommunityError> {
+        let label = "GET api/v2/account/mine";
+        let url = self.community_url("v2", "account/mine");
+        let builder = self.auth_request(Method::GET, url).await?;
+        let resp = self.send_json_request(builder, label).await?;
+        decode_envelope_or_direct(resp, label).await
+    }
+
     /// 显式使用指定 `refresh_token` 刷新会话，并按 CAS 更新本地状态。
     pub async fn refresh_tokens(
         &self,
@@ -334,8 +452,9 @@ impl CommunityClient {
         let resp = self
             .send_json_request(self.http.post(url).json(&body), label)
             .await?;
-        let env: ApiEnvelopeResponse<AccountSessionTokens> = decode_json(resp, label).await?;
-        unwrap_envelope(env, label)
+        let env: ApiEnvelopeResponse<WireSessionTokens> = decode_json(resp, label).await?;
+        let raw_tokens = unwrap_envelope(env, label)?;
+        raw_tokens.into_session_tokens(Some(refresh_token), label)
     }
 
     /// 退出登录、清空内存令牌并同步删除 `CredentialStore` 中的持久化凭据（`POST /api/v2/account/logout`）。
@@ -388,6 +507,10 @@ impl CommunityClient {
     // ---- 社区 PEQ 与互动（api/v2/）----
 
     /// 分页浏览或搜索社区 PEQ 配置（`GET /api/v2/peq-configs/all`）。
+    ///
+    /// 严格按线上契约发送 `pageIndex`、`pageSize`、驼峰 `productUuid`、`keyword` 与 `tagId`，
+    /// 并同时兼容信封格式 `{"code":0,"desc":"success","data":{"list":[...],"total":...}}`
+    /// 与直接 `{"list":[...],"total":...}` 响应。
     pub async fn list_peq_configs(
         &self,
         query: &PeqListQuery,
@@ -395,41 +518,86 @@ impl CommunityClient {
         let label = "GET api/v2/peq-configs/all";
         let mut params = Vec::new();
         if let Some(page) = query.page {
-            params.push(("page", page.to_string()));
+            params.push(("pageIndex", page.to_string()));
         }
         if let Some(page_size) = query.page_size {
             params.push(("pageSize", page_size.to_string()));
         }
-        if let Some(keyword) = &query.keyword {
-            params.push(("keyword", keyword.clone()));
+        if let Some(product_uuid) = query.resolved_product_uuid() {
+            params.push(("productUuid", product_uuid));
         }
-        if let Some(model) = &query.model {
-            params.push(("model", model.clone()));
+        if let Some(keyword) = query
+            .keyword
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            params.push(("keyword", keyword.to_owned()));
         }
-        if let Some(tag_id) = &query.tag_id {
-            params.push(("tagId", tag_id.clone()));
+        if let Some(tag_id) = query
+            .tag_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            params.push(("tagId", tag_id.to_owned()));
         }
         let url = append_query_params(&self.community_configs_all_url(), &params);
         let resp = self.send_json_request(self.http.get(url), label).await?;
-        decode_json(resp, label).await
+        decode_peq_page_response(resp, label).await
     }
 
-    /// 获取单条社区 PEQ 详情（`GET /api/v2/peq-configs/{id}`）。
+    /// 从静态 CDN 安全下载并解析社区 PEQ 配置文件（如 `peq-config-file/<id>.txt`）。
+    ///
+    /// 安全门禁：
+    /// - 拒绝空路径、控制字符、查询串/片段、反斜杠、`..` 路径穿越与百分号编码绕过；
+    /// - 若传入完整 URL，仅放行官方 CDN 域名（`cdn.moondroplab.tech` / `kaigai.cdn.moondroplab.tech`）
+    ///   或与当前客户端 `cdn_base` 严格同源的地址（防 SSRF）；
+    /// - 限制单文件大小上限 256 KiB。
+    pub async fn fetch_peq_file(
+        &self,
+        file_path: &str,
+    ) -> Result<Vec<CommunityPeqBand>, CommunityError> {
+        let label = "GET cdn/peq-config-file";
+        let url = validate_and_resolve_cdn_file_url(&self.cdn_base, file_path)?;
+        let resp = self.send_json_request(self.http.get(url), label).await?;
+        let allowed_bases = [
+            self.cdn_base.as_str(),
+            self.mitsukiai_base.as_str(),
+            self.catalog_service_base.as_str(),
+        ];
+        // 防御重定向绕过：二次校验最终落地 URL 主机、协议与端口仍在白名单内。
+        validate_media_url_host(resp.url(), &allowed_bases, "file")?;
+        let bytes = read_bounded_response_bytes(resp, MAX_PEQ_FILE_BYTES, "peq_file").await?;
+        let text = std::str::from_utf8(&bytes).map_err(|err| CommunityError::Decode {
+            endpoint: label.to_owned(),
+            message: format!("PEQ 配置文件非合法 UTF-8 文本：{err}"),
+        })?;
+        parse_peq_file_json(text)
+    }
+
+    /// 获取单条社区 PEQ 详情（`GET /api/v2/peq-configs/{id}`），兼容信封与直出格式。
     pub async fn get_peq_config(&self, id: &str) -> Result<CommunityPeqConfig, CommunityError> {
-        validate_path_segment("id", id)?;
+        let id = validate_path_segment("id", id)?;
         let label = "GET api/v2/peq-configs/{id}";
         let resp = self
             .send_json_request(self.http.get(self.community_config_detail_url(id)), label)
             .await?;
-        decode_json(resp, label).await
+        decode_envelope_or_direct(resp, label).await
     }
 
-    /// 一键拉取社区 PEQ 详情并立即经 [`sanitize_community_peq_for_mm3a`] 执行勘误 E-07 安全钳位转换。
+    /// 一键拉取社区 PEQ 详情（若未内联 `bands` 且存在 `file` 则自动下载静态 CDN 文件）
+    /// 并立即经 [`sanitize_community_peq_for_mm3a`] 执行勘误 E-07 安全钳位转换。
     pub async fn fetch_and_sanitize_peq_config(
         &self,
         id: &str,
     ) -> Result<(CommunityPeqConfig, SanitizedPeq), CommunityError> {
-        let config = self.get_peq_config(id).await?;
+        let mut config = self.get_peq_config(id).await?;
+        if config.bands.is_empty()
+            && let Some(file_path) = config.file.clone()
+        {
+            config.bands = self.fetch_peq_file(&file_path).await?;
+        }
         let sanitized = sanitize_community_peq_for_mm3a(&config)?;
         Ok((config, sanitized))
     }
@@ -440,7 +608,7 @@ impl CommunityClient {
         let url = self.community_url("v2", "peq-configs/mine");
         let builder = self.auth_request(Method::GET, url).await?;
         let resp = self.send_json_request(builder, label).await?;
-        decode_json(resp, label).await
+        decode_peq_page_response(resp, label).await
     }
 
     /// 上传并发布新社区 PEQ 配置（`POST /api/v2/peq-configs`）。
@@ -456,7 +624,7 @@ impl CommunityClient {
 
     /// 删除我发布的社区 PEQ 配置（`DELETE /api/v2/peq-configs/{id}`）。
     pub async fn delete_peq_config(&self, id: &str) -> Result<Value, CommunityError> {
-        validate_path_segment("id", id)?;
+        let id = validate_path_segment("id", id)?;
         let label = "DELETE api/v2/peq-configs/{id}";
         let url = self.community_config_detail_url(id);
         let builder = self.auth_request(Method::DELETE, url).await?;
@@ -494,7 +662,7 @@ impl CommunityClient {
         action: &str,
         auth_required: bool,
     ) -> Result<Value, CommunityError> {
-        validate_path_segment("id", id)?;
+        let id = validate_path_segment("id", id)?;
         let label = format!("PATCH api/v2/peq-configs/{{id}}/{action}");
         let url = self.community_url("v2", &format!("peq-configs/{id}/{action}"));
         let builder = if auth_required {
@@ -511,7 +679,7 @@ impl CommunityClient {
         let url = self.community_url("v2", "peq-config-favorites/list");
         let builder = self.auth_request(Method::GET, url).await?;
         let resp = self.send_json_request(builder, label).await?;
-        decode_json(resp, label).await
+        decode_peq_page_response(resp, label).await
     }
 
     /// 获取调音评论列表（`GET /api/v2/peq-config-comments/all?peqConfigId=...`）。
@@ -540,6 +708,15 @@ impl CommunityClient {
             .await
     }
 
+    /// 获取强类型社区 PEQ 标签列表（`GET /api/v2/peq-config-tags/list`）。
+    pub async fn list_peq_tag_items(&self) -> Result<Vec<CommunityTagItem>, CommunityError> {
+        let label = "GET api/v2/peq-config-tags/list";
+        let resp = self
+            .send_json_request(self.http.get(self.community_tags_url()), label)
+            .await?;
+        decode_envelope_or_direct_list(resp, label).await
+    }
+
     /// 获取 PEQ 标签分类列表（`GET /api/v2/peq-config-tags/typelist`）。
     pub async fn list_peq_tag_types(&self) -> Result<Value, CommunityError> {
         let label = "GET api/v2/peq-config-tags/typelist";
@@ -566,6 +743,42 @@ impl CommunityClient {
         let label = "GET api/v2/refresponse/list";
         let url = self.community_url("v2", "refresponse/list");
         self.send_for_value(self.http.get(url), label).await
+    }
+
+    /// 获取强类型参考频响曲线目录（`GET /api/v2/refresponse/list`）。
+    pub async fn list_reference_curve_items(
+        &self,
+    ) -> Result<Vec<ReferenceCurveCatalogItem>, CommunityError> {
+        let label = "GET api/v2/refresponse/list";
+        let url = self.community_url("v2", "refresponse/list");
+        let resp = self.send_json_request(self.http.get(url), label).await?;
+        decode_envelope_or_direct_list(resp, label).await
+    }
+
+    /// 经 SSRF 白名单、512 KiB 体积上限与图片魔数检测代理拉取社区头像，并编码为 `data:<mime>;base64,...`。
+    ///
+    /// 仅识别 PNG / JPEG / WebP / GIF 二进制魔数，坚决拒绝 HTML / SVG 等可能携带脚本的内容。
+    pub async fn fetch_avatar_data_url(&self, path_or_url: &str) -> Result<String, CommunityError> {
+        let label = "GET cdn/avatar";
+        let allowed_bases = [
+            self.cdn_base.as_str(),
+            self.mitsukiai_base.as_str(),
+            self.catalog_service_base.as_str(),
+        ];
+        let target_url =
+            validate_and_resolve_media_url(&self.cdn_base, &allowed_bases, path_or_url, "avatar")?;
+        let resp = self
+            .send_json_request(self.http.get(target_url), label)
+            .await?;
+        // 重定向防绕过：二次校验最终落地 URL 主机与协议仍在白名单内。
+        validate_media_url_host(resp.url(), &allowed_bases, "avatar")?;
+        let bytes = read_bounded_response_bytes(resp, MAX_AVATAR_BYTES, label).await?;
+        let mime = detect_safe_image_mime(&bytes).ok_or_else(|| CommunityError::Decode {
+            endpoint: label.to_owned(),
+            message: "头像资源未通过 PNG/JPEG/WebP/GIF 图片魔数校验".to_owned(),
+        })?;
+        let encoded = encode_base64(&bytes);
+        Ok(format!("data:{mime};base64,{encoded}"))
     }
 
     /// 获取我的参考曲线（`GET /api/v2/refresponse/mine`）。
@@ -599,13 +812,21 @@ impl CommunityClient {
         product_uuid: Option<String>,
     ) -> Result<FrequencyResponseCurve, CommunityError> {
         let label = "GET frequency-response-tsv";
-        let url = resolve_cdn_url(&self.cdn_base, url_or_path);
+        let allowed_bases = [
+            self.cdn_base.as_str(),
+            self.mitsukiai_base.as_str(),
+            self.catalog_service_base.as_str(),
+        ];
+        let url =
+            validate_and_resolve_media_url(&self.cdn_base, &allowed_bases, url_or_path, "file")?;
         let resp = self.send_json_request(self.http.get(url), label).await?;
-        let text = resp
-            .text()
-            .await
-            .map_err(|err| map_reqwest_error(err, label))?;
-        FrequencyResponseCurve::parse_tsv(name, product_uuid, &text)
+        validate_media_url_host(resp.url(), &allowed_bases, "file")?;
+        let bytes = read_bounded_response_bytes(resp, MAX_FR_TSV_BYTES, label).await?;
+        let text = std::str::from_utf8(&bytes).map_err(|err| CommunityError::Decode {
+            endpoint: label.to_owned(),
+            message: format!("频响曲线文件非合法 UTF-8 文本：{err}"),
+        })?;
+        FrequencyResponseCurve::parse_tsv(name, product_uuid, text)
     }
 
     /// 按官方 4 组音箱校准目标曲线标识（`hifi` / `monitor` / `movie` / `vocal`）拉取并解析 TSV 曲线。
@@ -637,7 +858,7 @@ impl CommunityClient {
         let resp = self
             .send_json_request(self.http.get(self.mm3a_product_url()), label)
             .await?;
-        decode_json(resp, label).await
+        decode_envelope_or_direct(resp, label).await
     }
 
     /// 拉取并强制执行勘误 E-10 过滤的 OTA 固件清单（`GET /api/v1/ota-configs/all`）。
@@ -682,7 +903,12 @@ impl CommunityClient {
     ) -> Result<RequestBuilder, CommunityError> {
         let now = current_unix_sec();
         let token = self.ensure_valid_access_token(now).await?;
-        Ok(self.http.request(method, url).bearer_auth(token))
+        // 官方 cdn-service 使用 `token` 请求头鉴权，同时携带标准 `Authorization: Bearer`。
+        Ok(self
+            .http
+            .request(method, url)
+            .bearer_auth(&token)
+            .header("token", &token))
     }
 
     async fn send_for_value(
@@ -726,22 +952,28 @@ impl CommunityClient {
     }
 }
 
-/// 验证并拒绝包含路径分隔符或遍历片段的动态路径参数。
-fn validate_path_segment(param: &'static str, value: &str) -> Result<(), CommunityError> {
+/// 验证并拒绝包含路径分隔符、百分号编码、首尾/内部空白、控制字符或遍历片段的动态路径参数。
+fn validate_path_segment<'a>(
+    param: &'static str,
+    value: &'a str,
+) -> Result<&'a str, CommunityError> {
     let trimmed = value.trim();
-    if trimmed.is_empty()
+    if trimmed != value
+        || trimmed.is_empty()
         || trimmed.contains('/')
         || trimmed.contains('\\')
         || trimmed.contains('?')
         || trimmed.contains('#')
+        || trimmed.contains('%')
         || trimmed.contains("..")
+        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
     {
         return Err(CommunityError::InvalidPathSegment {
             param,
-            reason: "参数为空或包含非法路径字符".to_owned(),
+            reason: "参数为空、含首尾空白或包含非法路径/编码字符".to_owned(),
         });
     }
-    Ok(())
+    Ok(trimmed)
 }
 
 /// 按 RFC 3986 对查询参数键值进行百分号编码并拼接至 URL。
@@ -794,6 +1026,16 @@ fn map_reqwest_error(err: reqwest::Error, endpoint: &str) -> CommunityError {
             endpoint: endpoint.to_owned(),
             message: err.without_url().to_string(),
         }
+    } else if err.is_redirect() {
+        let detail = if let Some(src) = std::error::Error::source(&err) {
+            src.to_string()
+        } else {
+            err.without_url().to_string()
+        };
+        CommunityError::Transport {
+            endpoint: endpoint.to_owned(),
+            message: format!("重定向被安全策略拦截：{detail}"),
+        }
     } else {
         CommunityError::Transport {
             endpoint: endpoint.to_owned(),
@@ -840,12 +1082,304 @@ fn map_status_error(
     }
 }
 
-fn extract_error_message(body_text: &str, status: StatusCode) -> String {
-    if let Ok(val) = serde_json::from_str::<Value>(body_text)
-        && let Some(msg) = val.get("message").and_then(Value::as_str)
-        && !msg.trim().is_empty()
+/// 校验并解析静态 CDN PEQ 文件路径，防御 SSRF 与路径穿越攻击。
+fn validate_and_resolve_cdn_file_url(
+    cdn_base: &str,
+    file_path: &str,
+) -> Result<String, CommunityError> {
+    let trimmed = file_path.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if trimmed.is_empty()
+        || trimmed != file_path
+        || trimmed.starts_with("//")
+        || trimmed.contains('\\')
+        || trimmed.contains('?')
+        || trimmed.contains('#')
+        || trimmed.contains("..")
+        || lower.contains("%2e")
+        || lower.contains("%2f")
+        || lower.contains("%5c")
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
     {
-        return msg.to_owned();
+        return Err(CommunityError::InvalidPathSegment {
+            param: "file",
+            reason: "PEQ 文件路径包含非法字符、空白或路径穿越片段".to_owned(),
+        });
+    }
+
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        let parsed = Url::parse(trimmed).map_err(|_| CommunityError::InvalidPathSegment {
+            param: "file",
+            reason: "PEQ 文件 URL 格式非法".to_owned(),
+        })?;
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            return Err(CommunityError::InvalidPathSegment {
+                param: "file",
+                reason: "PEQ 文件 URL 不允许携带内嵌凭据".to_owned(),
+            });
+        }
+        let host = parsed
+            .host_str()
+            .ok_or_else(|| CommunityError::InvalidPathSegment {
+                param: "file",
+                reason: "PEQ 文件 URL 缺少主机名".to_owned(),
+            })?;
+        let is_official_cdn = parsed.scheme() == "https"
+            && (parsed.port().is_none() || parsed.port() == Some(443))
+            && ALLOWED_OFFICIAL_CDN_HOSTS
+                .iter()
+                .any(|allowed| host.eq_ignore_ascii_case(allowed));
+        let matches_configured_cdn = Url::parse(cdn_base).is_ok_and(|base| {
+            let scheme_allowed =
+                parsed.scheme() == "https" || (parsed.scheme() == "http" && is_loopback_host(host));
+            scheme_allowed
+                && base.scheme() == parsed.scheme()
+                && base
+                    .host_str()
+                    .is_some_and(|bh| bh.eq_ignore_ascii_case(host))
+                && base.port_or_known_default() == parsed.port_or_known_default()
+        });
+        if !is_official_cdn && !matches_configured_cdn {
+            return Err(CommunityError::InvalidPathSegment {
+                param: "file",
+                reason: format!("拒绝非官方 CDN 主机 `{host}`（防 SSRF）"),
+            });
+        }
+        return Ok(parsed.to_string());
+    }
+
+    let relative = trimmed.trim_start_matches('/');
+    if relative.is_empty() {
+        return Err(CommunityError::InvalidPathSegment {
+            param: "file",
+            reason: "PEQ 文件相对路径不能为空".to_owned(),
+        });
+    }
+    for (idx, seg) in relative.split('/').enumerate() {
+        if seg.is_empty() || seg == "." || seg == ".." || (idx == 0 && seg.contains(':')) {
+            return Err(CommunityError::InvalidPathSegment {
+                param: "file",
+                reason: "PEQ 文件相对路径包含非法路径段或协议前缀".to_owned(),
+            });
+        }
+    }
+    Ok(resolve_cdn_url(cdn_base, relative))
+}
+
+/// 校验并解析静态媒体资源路径（头像 / 频响曲线），强制 SSRF 白名单与路径穿越拦截。
+fn validate_and_resolve_media_url(
+    cdn_base: &str,
+    allowed_bases: &[&str],
+    path_or_url: &str,
+    param: &'static str,
+) -> Result<Url, CommunityError> {
+    let trimmed = path_or_url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if trimmed.is_empty()
+        || trimmed.starts_with("//")
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+        || lower.contains("%2e")
+        || lower.contains("%2f")
+        || lower.contains("%5c")
+        || trimmed.chars().any(char::is_control)
+    {
+        return Err(CommunityError::InvalidPathSegment {
+            param,
+            reason: "静态资源路径为空或包含非法字符/路径穿越片段".to_owned(),
+        });
+    }
+
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        let parsed = Url::parse(trimmed).map_err(|_| CommunityError::InvalidPathSegment {
+            param,
+            reason: "静态资源 URL 格式非法".to_owned(),
+        })?;
+        validate_media_url_host(&parsed, allowed_bases, param)?;
+        return Ok(parsed);
+    }
+
+    let path_without_query = trimmed.split(['?', '#']).next().unwrap_or(trimmed);
+    let relative = path_without_query.trim_start_matches('/');
+    if relative.is_empty() {
+        return Err(CommunityError::InvalidPathSegment {
+            param,
+            reason: "静态资源相对路径不能为空".to_owned(),
+        });
+    }
+    for (idx, seg) in relative.split('/').enumerate() {
+        if seg.is_empty() || seg == "." || seg == ".." || (idx == 0 && seg.contains(':')) {
+            return Err(CommunityError::InvalidPathSegment {
+                param,
+                reason: "静态资源相对路径包含非法路径段或协议前缀".to_owned(),
+            });
+        }
+    }
+
+    let resolved = resolve_cdn_url(cdn_base, trimmed.trim_start_matches('/'));
+    let parsed = Url::parse(&resolved).map_err(|_| CommunityError::InvalidPathSegment {
+        param,
+        reason: "无法解析拼接后的静态资源 URL".to_owned(),
+    })?;
+    validate_media_url_host(&parsed, allowed_bases, param)?;
+    Ok(parsed)
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let normalized = host.trim_matches(|ch| ch == '[' || ch == ']');
+    normalized.eq_ignore_ascii_case("localhost") || normalized == "127.0.0.1" || normalized == "::1"
+}
+
+/// 构造逐跳校验白名单的 HTTP 重定向策略：在发起下一跳请求前即拦截任何非白名单主机/端口（防 Blind SSRF）。
+fn build_ssrf_safe_redirect_policy(allowed_bases: &[&str]) -> reqwest::redirect::Policy {
+    let parsed_bases: Vec<Url> = allowed_bases
+        .iter()
+        .filter_map(|raw| Url::parse(raw).ok())
+        .collect();
+    reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() > MAX_REDIRECT_HOPS {
+            return attempt.error(format!(
+                "HTTP 重定向次数超过安全上限（最多 {MAX_REDIRECT_HOPS} 跳）"
+            ));
+        }
+        if let Err(reason) = validate_parsed_url_against_whitelist(attempt.url(), &parsed_bases) {
+            return attempt.error(reason);
+        }
+        attempt.follow()
+    })
+}
+
+fn validate_parsed_url_against_whitelist(
+    parsed: &Url,
+    allowed_bases: &[Url],
+) -> Result<(), String> {
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("静态资源 URL 不允许携带内嵌凭据".to_owned());
+    }
+    let Some(host) = parsed.host_str() else {
+        return Err("静态资源 URL 缺少主机名".to_owned());
+    };
+    let scheme = parsed.scheme();
+    if scheme != "https" && scheme != "http" {
+        return Err(format!("拒绝非 HTTP(S) 协议 `{scheme}`"));
+    }
+
+    let is_official_https = scheme == "https"
+        && (parsed.port().is_none() || parsed.port() == Some(443))
+        && ALLOWED_OFFICIAL_MEDIA_HOSTS
+            .iter()
+            .any(|allowed| host.eq_ignore_ascii_case(allowed));
+    let matches_configured_base = allowed_bases.iter().any(|base| {
+        let scheme_allowed = scheme == "https" || (scheme == "http" && is_loopback_host(host));
+        scheme_allowed
+            && base.scheme() == scheme
+            && base
+                .host_str()
+                .is_some_and(|bh| bh.eq_ignore_ascii_case(host))
+            && base.port_or_known_default() == parsed.port_or_known_default()
+    });
+
+    if !is_official_https && !matches_configured_base {
+        return Err(format!("拒绝非白名单主机或端口 `{host}`（防 SSRF）"));
+    }
+    Ok(())
+}
+
+fn validate_media_url_host(
+    parsed: &Url,
+    allowed_bases: &[&str],
+    param: &'static str,
+) -> Result<(), CommunityError> {
+    let parsed_bases: Vec<Url> = allowed_bases
+        .iter()
+        .filter_map(|raw| Url::parse(raw).ok())
+        .collect();
+    validate_parsed_url_against_whitelist(parsed, &parsed_bases)
+        .map_err(|reason| CommunityError::InvalidPathSegment { param, reason })
+}
+
+/// 分块流式读取响应体并严格执行上限，避免恶意超大响应耗尽内存。
+async fn read_bounded_response_bytes(
+    mut resp: Response,
+    max_bytes: usize,
+    endpoint: &str,
+) -> Result<Vec<u8>, CommunityError> {
+    if let Some(len) = resp.content_length()
+        && len > max_bytes as u64
+    {
+        return Err(CommunityError::Decode {
+            endpoint: endpoint.to_owned(),
+            message: format!("响应体积 {len} B 超过安全上限 {max_bytes} B"),
+        });
+    }
+    let mut out = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|err| map_reqwest_error(err, endpoint))?
+    {
+        if out.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(CommunityError::Decode {
+                endpoint: endpoint.to_owned(),
+                message: format!("响应体积超过安全上限 {max_bytes} B"),
+            });
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
+/// 仅通过二进制文件头魔数识别安全位图格式（坚决拒绝 SVG / HTML 防止 XSS）。
+fn detect_safe_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() >= 8 && bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return Some("image/png");
+    }
+    if bytes.len() >= 3 && bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Some("image/jpeg");
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    if bytes.len() >= 6 && (bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")) {
+        return Some("image/gif");
+    }
+    None
+}
+
+/// 零依赖纯 Rust 标准 RFC 4648 Base64 编码器（无 `unsafe`）。
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(chunk.get(1).copied().unwrap_or(0));
+        let b2 = u32::from(chunk.get(2).copied().unwrap_or(0));
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(char::from(TABLE[((triple >> 18) & 0x3F) as usize]));
+        out.push(char::from(TABLE[((triple >> 12) & 0x3F) as usize]));
+        if chunk.len() > 1 {
+            out.push(char::from(TABLE[((triple >> 6) & 0x3F) as usize]));
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(char::from(TABLE[(triple & 0x3F) as usize]));
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+fn extract_error_message(body_text: &str, status: StatusCode) -> String {
+    if let Ok(val) = serde_json::from_str::<Value>(body_text) {
+        for key in ["message", "desc", "detail"] {
+            if let Some(msg) = val.get(key).and_then(Value::as_str)
+                && !msg.trim().is_empty()
+            {
+                return msg.to_owned();
+            }
+        }
     }
     let trimmed = body_text.trim();
     if trimmed.is_empty() {
@@ -870,20 +1404,331 @@ async fn decode_json<T: DeserializeOwned>(
         })
 }
 
+/// 解码兼容线上信封 `{ code, desc, data }` 与直接 JSON 对象的响应。
+async fn decode_envelope_or_direct<T: DeserializeOwned>(
+    resp: Response,
+    endpoint: &str,
+) -> Result<T, CommunityError> {
+    let val: Value = decode_json(resp, endpoint).await?;
+    extract_envelope_payload(val, endpoint)
+}
+
+/// 解码兼容 `{ code, data: [...] }`、`{ code, data: { list: [...] } }` 与直接 `[...]` 的列表响应。
+async fn decode_envelope_or_direct_list<T: DeserializeOwned>(
+    resp: Response,
+    endpoint: &str,
+) -> Result<Vec<T>, CommunityError> {
+    let val: Value = decode_json(resp, endpoint).await?;
+    let payload: Value = extract_envelope_payload(val, endpoint)?;
+    if payload.is_array() {
+        return serde_json::from_value(payload).map_err(|err| CommunityError::Decode {
+            endpoint: endpoint.to_owned(),
+            message: err.to_string(),
+        });
+    }
+    if let Some(list) = payload.get("list").filter(|v| v.is_array()).cloned() {
+        return serde_json::from_value(list).map_err(|err| CommunityError::Decode {
+            endpoint: endpoint.to_owned(),
+            message: err.to_string(),
+        });
+    }
+    Err(CommunityError::Decode {
+        endpoint: endpoint.to_owned(),
+        message: "响应载荷既非 JSON 数组也未包含 list 数组".to_owned(),
+    })
+}
+
+/// 解码兼容线上分页信封 `{ code, desc, data: { list, total } }`、列表信封 `{ code, data: [...] }`
+/// 与直接 `{ list, total }` 的 PEQ 分页响应。
+async fn decode_peq_page_response(
+    resp: Response,
+    endpoint: &str,
+) -> Result<PeqConfigPageResponse, CommunityError> {
+    let val: Value = decode_json(resp, endpoint).await?;
+    let payload: Value = extract_envelope_payload(val, endpoint)?;
+    if payload.is_array() {
+        let list: Vec<CommunityPeqConfig> =
+            serde_json::from_value(payload).map_err(|err| CommunityError::Decode {
+                endpoint: endpoint.to_owned(),
+                message: err.to_string(),
+            })?;
+        let total = list.len() as u64;
+        return Ok(PeqConfigPageResponse { list, total });
+    }
+    serde_json::from_value(payload).map_err(|err| CommunityError::Decode {
+        endpoint: endpoint.to_owned(),
+        message: err.to_string(),
+    })
+}
+
+fn extract_envelope_payload<T: DeserializeOwned>(
+    val: Value,
+    endpoint: &str,
+) -> Result<T, CommunityError> {
+    if let Some(obj) = val.as_object()
+        && obj.contains_key("data")
+        && (obj.contains_key("code") || obj.contains_key("desc") || obj.contains_key("message"))
+    {
+        if let Some(code) = obj.get("code").and_then(Value::as_i64)
+            && !API_SUCCESS_CODES.contains(&code)
+        {
+            let message = obj
+                .get("message")
+                .or_else(|| obj.get("desc"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("服务端返回业务错误")
+                .to_owned();
+            return Err(CommunityError::ApiError {
+                endpoint: endpoint.to_owned(),
+                code,
+                message,
+            });
+        }
+        let data = obj
+            .get("data")
+            .cloned()
+            .filter(|v| !v.is_null())
+            .ok_or_else(|| CommunityError::Decode {
+                endpoint: endpoint.to_owned(),
+                message: "响应信封缺少非空 data 字段".to_owned(),
+            })?;
+        return serde_json::from_value(data).map_err(|err| CommunityError::Decode {
+            endpoint: endpoint.to_owned(),
+            message: err.to_string(),
+        });
+    }
+
+    serde_json::from_value(val).map_err(|err| CommunityError::Decode {
+        endpoint: endpoint.to_owned(),
+        message: err.to_string(),
+    })
+}
+
+/// 兼容线上 `cdn-service` 返回的 `{ token, refreshToken, accessTokenExpiresIn, username, nickname, profilepic, userUuid, email }`
+/// 与内部契约 `{ accessToken, refreshToken, expiresAtUnixSec }` 的登录/刷新载荷解码器。
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireSessionTokens {
+    #[serde(default, alias = "token", alias = "access_token")]
+    access_token: Option<String>,
+    #[serde(default, alias = "refresh_token")]
+    refresh_token: Option<String>,
+    #[serde(default, alias = "expires_at_unix_sec")]
+    expires_at_unix_sec: Option<Value>,
+    #[serde(
+        default,
+        alias = "access_token_expires_in",
+        alias = "expiresIn",
+        alias = "expires_in"
+    )]
+    access_token_expires_in: Option<Value>,
+    #[serde(default, alias = "user_name", alias = "userName")]
+    username: Option<String>,
+    #[serde(default, alias = "nick_name", alias = "nickName")]
+    nickname: Option<String>,
+    #[serde(
+        default,
+        alias = "profilepic",
+        alias = "profile_pic",
+        alias = "avatar",
+        alias = "avatarUrl",
+        alias = "headImg"
+    )]
+    profile_pic: Option<String>,
+    #[serde(default, alias = "useruuid", alias = "user_uuid", alias = "uuid")]
+    user_uuid: Option<String>,
+    #[serde(default, alias = "mail")]
+    email: Option<String>,
+    #[serde(default)]
+    user: Option<Value>,
+}
+
+fn extract_trimmed_nested_field(user: Option<&Value>, keys: &[&str]) -> Option<String> {
+    let obj = user?;
+    for key in keys {
+        if let Some(val) = obj.get(*key) {
+            if let Some(s) = val.as_str() {
+                let trimmed = s.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_owned());
+                }
+            } else if let Some(n) = val.as_u64() {
+                return Some(n.to_string());
+            } else if let Some(n) = val.as_i64() {
+                return Some(n.to_string());
+            }
+        }
+    }
+    None
+}
+
+impl WireSessionTokens {
+    fn into_session_tokens(
+        self,
+        fallback_refresh_token: Option<&str>,
+        endpoint: &str,
+    ) -> Result<AccountSessionTokens, CommunityError> {
+        self.into_login_response(fallback_refresh_token, endpoint)
+            .map(|r| r.tokens)
+    }
+
+    fn into_login_response(
+        self,
+        fallback_refresh_token: Option<&str>,
+        endpoint: &str,
+    ) -> Result<AccountLoginResponse, CommunityError> {
+        let access_token = self
+            .access_token
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| CommunityError::Decode {
+                endpoint: endpoint.to_owned(),
+                message: "响应缺少非空 token / accessToken 字段".to_owned(),
+            })?;
+        let refresh_token = self
+            .refresh_token
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| fallback_refresh_token.map(str::to_owned))
+            .ok_or_else(|| CommunityError::Decode {
+                endpoint: endpoint.to_owned(),
+                message: "响应缺少非空 refreshToken 字段".to_owned(),
+            })?;
+
+        let expires_at_unix_sec = if let Some(abs) = self
+            .expires_at_unix_sec
+            .as_ref()
+            .and_then(parse_flexible_u64)
+        {
+            abs
+        } else if let Some(ttl) = self
+            .access_token_expires_in
+            .as_ref()
+            .and_then(parse_flexible_u64)
+        {
+            current_unix_sec().saturating_add(ttl)
+        } else {
+            current_unix_sec().saturating_add(DEFAULT_TOKEN_TTL_SECS)
+        };
+
+        let user_ref = self.user.as_ref();
+        let nickname = self
+            .nickname
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                extract_trimmed_nested_field(user_ref, &["nickname", "nickName", "nick_name"])
+            });
+        let username = self
+            .username
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                extract_trimmed_nested_field(user_ref, &["username", "userName", "user_name"])
+            });
+        let profile_pic = self
+            .profile_pic
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                extract_trimmed_nested_field(
+                    user_ref,
+                    &[
+                        "profilepic",
+                        "profilePic",
+                        "profile_pic",
+                        "avatar",
+                        "avatarUrl",
+                        "headImg",
+                    ],
+                )
+            });
+        let user_uuid = self
+            .user_uuid
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                extract_trimmed_nested_field(
+                    user_ref,
+                    &["userUuid", "useruuid", "user_uuid", "uuid", "id"],
+                )
+            });
+        let email = self
+            .email
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| extract_trimmed_nested_field(user_ref, &["email", "mail"]));
+
+        Ok(AccountLoginResponse {
+            tokens: AccountSessionTokens {
+                access_token,
+                refresh_token,
+                expires_at_unix_sec,
+            },
+            username,
+            nickname,
+            profile_pic,
+            user_uuid,
+            email,
+        })
+    }
+}
+
+fn parse_flexible_u64(val: &Value) -> Option<u64> {
+    if let Some(n) = val.as_u64() {
+        return Some(n);
+    }
+    if let Some(s) = val.as_str() {
+        return s.trim().parse::<u64>().ok();
+    }
+    None
+}
+
 fn unwrap_envelope<T>(env: ApiEnvelopeResponse<T>, endpoint: &str) -> Result<T, CommunityError> {
     if let Some(code) = env.code
         && !API_SUCCESS_CODES.contains(&code)
     {
+        let message = env
+            .display_message()
+            .unwrap_or("服务端返回业务错误")
+            .to_owned();
         return Err(CommunityError::ApiError {
             endpoint: endpoint.to_owned(),
             code,
-            message: env
-                .message
-                .unwrap_or_else(|| "服务端返回业务错误".to_owned()),
+            message,
         });
     }
     env.data.ok_or_else(|| CommunityError::Decode {
         endpoint: endpoint.to_owned(),
         message: "响应信封缺少 data 字段".to_owned(),
     })
+}
+
+fn unwrap_envelope_allow_empty_data(
+    env: ApiEnvelopeResponse<Value>,
+    endpoint: &str,
+) -> Result<Value, CommunityError> {
+    if let Some(code) = env.code
+        && !API_SUCCESS_CODES.contains(&code)
+    {
+        let message = env
+            .display_message()
+            .unwrap_or("服务端返回业务错误")
+            .to_owned();
+        return Err(CommunityError::ApiError {
+            endpoint: endpoint.to_owned(),
+            code,
+            message,
+        });
+    }
+    Ok(env.data.unwrap_or(Value::Null))
 }

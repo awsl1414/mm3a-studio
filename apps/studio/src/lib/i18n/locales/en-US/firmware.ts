@@ -2,123 +2,142 @@ import type { Messages } from '../../types';
 
 export const firmware = {
   currentVersionLabel: 'Active Device Firmware',
-  versionLine: (version: string, btChip: string, rightAddr: string, leftAddr: string) =>
-    `Version ${version} · ${btChip} · Dual ACM8625S (${rightAddr} R / ${leftAddr} L)`,
+  versionLine: (version: string) => `MOONDROP MM3A · Firmware ${version}`,
   bleOnlyWarningBanner:
-    'BLE FF15 Wireless OTA Only · Wired USB Flashing Forbidden · Hold BLE >= 5s After 90 8B FF',
+    'Wireless Bluetooth Upgrade Only · Unplug USB-C Before Upgrading · Keep Bluetooth Connected >= 5s After Completion',
+  flow: {
+    step1Short: '1. Select or Build Image',
+    step2Short: '2. Verify & Precheck',
+    step3Short: '3. 5 Safety Checks & Upgrade',
+  },
   profiles: {
     'v2-full': {
       title: 'Custom Firmware v2-full (Recommended)',
-      badge: 'Full Unlock',
+      badge: 'Full Features',
       summary:
-        'Unlocks zero-wear UAC 1.0 FU2 volume, dynamic auto-sleep, 24-bit WS2812B dimming, atomic snapshot & BLE GAIA F31.',
+        'Unlocks OS volume sync, hardware master volume, dynamic auto-sleep, indicator dimming and full wireless controls.',
     },
     'v2-lite': {
       title: 'Custom Firmware v2-lite',
-      badge: 'Core Fixes',
+      badge: 'Essentials',
       summary:
-        'Minimal patch set: fixes UAC 1.0 FU2 volume and HID 0x23 Flash wear, unlocks HID 0x2D/0x30 and OTA blue-LED guard.',
+        'Lightweight enhancement: enables OS volume sync, quick input switching, L/R channel swap and upgrade safeguards.',
     },
     'v2-debug': {
       title: 'Custom Firmware v2-debug',
       badge: 'Diagnostics',
       summary:
-        'Extends v2-full with guarded Dual ACM8625S I2C access and read-only RAM/NVRAM snapshots (wired 0x3A stays permanently blocked).',
+        'Extends v2-full with guarded amplifier bus diagnostics and read-only status snapshots for hardware troubleshooting.',
     },
     'stock-1.2.5': {
-      title: 'Official Stock 1.2.5 (Safe Rollback)',
+      title: 'Official Stock 1.2.5 (Rollback)',
       badge: 'Stock Baseline',
       summary:
-        'Loads a local SHA-256 verified official MM3A-1.2.5.fot image over BLE FF15 (blocks mislabeled Qualcomm 1.2.2).',
+        'Loads a verified local official MM3A-1.2.5.fot file to restore factory firmware over wireless Bluetooth.',
     },
   },
   builder: {
-    title: 'Offline .fot Patch Builder & Stock 1.2.5 Rollback',
+    title: 'Offline Firmware Builder & Stock 1.2.5 Rollback',
     subtitle:
-      'Builds target .fot offline from a verified local 857,088 B stock baseline passing all 6 static safety gates',
-    baselinePathLabel: 'Local Stock MM3A-1.2.5.fot Path',
-    baselinePathPlaceholder: 'e.g. /path/to/MM3A-1.2.5.fot (mislabeled 1.2.2 is blocked)',
-    silentPackTitle: 'Inject Silent Prompt Tone Pack (Zero-Shift XRES Redirect)',
+      'Builds a verified target .fot file offline from a local official stock 1.2.5 baseline image',
+    baselinePathLabel: 'Local Official MM3A-1.2.5.fot Path',
+    baselinePathPlaceholder: 'e.g. /path/to/MM3A-1.2.5.fot',
+    browseButton: 'Browse...',
+    pickBaselineTitle: 'Select Official Baseline MM3A-1.2.5.fot',
+    pickImageTitle: 'Select Local .fot Firmware Image',
+    silentPackTitle: 'Include Silent Prompt Tone Pack',
     silentPackDesc:
-      'Redirects power-on and input voice prompts to silence without shifting XCOD offsets or .fot size',
-    buildButton: (profile: string) => `Build Offline ${profile} .fot`,
+      'Replaces power-on and source-switch voice prompts with silence without altering firmware layout or size',
+    buildButton: (profile: string) => `Build Offline ${profile} Firmware`,
     buildingButton: 'Building & Verifying...',
-    inspectPathButton: 'Verify Path .fot',
+    inspectPathButton: 'Verify Firmware File',
     rollbackStockButton: 'Switch to Stock 1.2.5 Rollback',
-    verifiedMeta: (profile: string, size: string, pid: string, bootTag: string) =>
-      `Profile=${profile} · ${size} B · BootTag=${bootTag} · PID=${pid} · CRC-16 OK`,
+    verifiedMeta: (profile: string, size: string, _pid: string, _bootTag: string) =>
+      `Target ${profile} · ${size} bytes · Integrity Verified`,
   },
   preflight: {
-    runButton: 'Run BLE FF15 Preflight',
+    runButton: 'Run Upgrade Precheck',
     runningButton: 'Checking...',
-    passedBadge: 'Preflight Passed',
-    blockedBadge: 'Preflight Blocked',
+    passedBadge: 'Precheck Passed',
+    blockedBadge: 'Action Required',
   },
   progress: {
-    title: 'BLE FF15 Block Transfer & Post-Commit Hold Guard',
+    title: 'Wireless Firmware Transfer & Reboot Hold',
     blocksLabel: (sent: number, total: number, percent: number) =>
-      `Blocks: ${sent} / ${total} (${percent}%)`,
+      `Progress: ${sent} / ${total} blocks (${percent}%)`,
+    handshakingBanner: 'Starting wireless upgrade session and verifying device version...',
+    streamingBanner: (sent: number, total: number, percent: number) =>
+      `Transferring firmware wirelessly: ${sent} / ${total} blocks (${percent}%). Keep AC power and Bluetooth steady...`,
     holdTitle: (sec: number) =>
-      `Final ACK 90 8B FF Received — Mandatory Hold Guard: ${sec}s Remaining`,
+      `Transfer Complete — Keep Bluetooth Connected for Reboot: ${sec}s Remaining`,
     holdWarning:
-      'DO NOT disconnect BLE, close the app or unplug AC power! The host is running a non-cancellable >= 5s hold guard while the speaker verifies and reboots (prevents blue-LED lockup).',
+      'Do not disconnect Bluetooth, close the app or unplug AC power. Wait for the countdown to finish while the speaker verifies and reboots.',
     completedBanner:
-      'BLE FF15 flashing and >= 5s hold guard finished safely. Waiting for speaker reboot.',
+      'Firmware upgrade and reboot hold finished. Waiting for the speaker to reconnect.',
+    previewSimulatedBanner:
+      'UI preview simulation only: demonstrated the upgrade flow without writing to hardware.',
+    failedBanner: (detail: string) => `Firmware upgrade interrupted or failed: ${detail}`,
   },
   step1: {
-    title: 'Step 1: Load and Verify Local .fot Image',
+    title: 'Step 1: Load and Verify Local .fot Firmware File',
     chooseFileButton: 'Choose Local .fot File',
-    passedBadge: '4-Gate Precheck Passed',
-    rejectedBadge: 'Blocked (Fail-Closed)',
+    passedBadge: 'Verification Passed',
+    rejectedBadge: 'Verification Failed',
     emptyPrompt: (
       expectedSizeFormatted: string,
       blocksFormatted: string,
-      qualcommSizeFormatted: string,
+      _qualcommSizeFormatted: string,
     ) =>
-      `No image selected yet. Enforces exact size ${expectedSizeFormatted} B (${blocksFormatted} x 512 B), FOT\\0 magic and ROM Product ID 0xC6A3A868, automatically blocking the ${qualcommSizeFormatted} B mislabeled Qualcomm 1.2.2 binary.`,
+      `No firmware selected yet. Choose a local MOONDROP MM3A .fot image (${expectedSizeFormatted} bytes, ${blocksFormatted} blocks); model compatibility and file integrity are verified automatically.`,
   },
   step2: {
-    title: 'Step 2: Confirm All 5 BLE FF15 OTA Safety Prerequisites (Unchecked by Default)',
+    title: 'Step 2: Confirm All 5 Wireless Upgrade Prerequisites',
     checkedProgress: (checked: number, total: number) => `Confirmed ${checked} / ${total}`,
+    remainingStepsHint: (remaining: number) => `${remaining} more confirmation(s) needed`,
     safetySteps: [
-      'Speaker is in stable Bluetooth mode (solid blue LED) and all other BLE or browser WebHID sessions are closed',
-      'Physically unplugged the USB-C data cable from the rear panel (wired USB flashing is permanently disabled; wireless BLE FF15 only)',
-      'Confirmed stable AC mains power (MOONDROP MM3A has no battery and single-bank XCOD overwrite will brick on power loss)',
-      'Loaded a local .fot image passing all 4 gates (857,088 B / FOT\\0 / 0xC6A3A868 / mislabeled 1.2.2 rejected)',
-      'Understood that after final commit ACK 90 8B FF, the host MUST keep the BLE link open for >= 5 seconds without disconnecting (prevents blue-LED lockup)',
+      'Speaker is in Bluetooth mode (solid blue indicator) and other apps or browser tabs connected to the speaker are closed',
+      'USB-C data cable is physically unplugged from the rear panel (firmware upgrades run over wireless Bluetooth only)',
+      'Speaker is connected to stable AC mains power and will not lose power during the upgrade (no internal battery; power loss may prevent the speaker from booting)',
+      'A local .fot firmware file is loaded and has passed model and integrity verification',
+      'Understood that after transfer finishes, Bluetooth must remain connected for at least >= 5 seconds without closing the app or cutting power while the speaker verifies and reboots',
     ] as const,
     singleBankNotice:
-      'Single-bank XCOD has no wired recovery port; desktop always uses fresh session token 0xFFFFFFFF and forbids cross-host resume (E-13).',
-    startFlashButton: (target: string) => `Start Safe BLE FF15 Flash (${target})`,
+      'Firmware upgrades overwrite device storage in place without wired recovery. Each upgrade starts a fresh session; do not switch host devices or cut power mid-transfer.',
+    startFlashButton: (target: string) => `Start Wireless Bluetooth Upgrade (${target})`,
   },
   precheckErrors: {
     mislabeled_qualcomm_e10: (actualSizeFormatted: string) =>
-      `Blocked mislabeled Qualcomm image (${actualSizeFormatted} B, Erratum E-10): this binary belongs to MOONDROP littlewhite and MUST NOT be flashed to MOONDROP MM3A`,
+      `Rejected incompatible firmware file (${actualSizeFormatted} bytes): this file is not intended for MOONDROP MM3A`,
     invalid_size: (expectedSizeFormatted: string, actualSizeFormatted: string) =>
-      `Invalid file size: expected exact ${expectedSizeFormatted} bytes (1,674 x 512 B), got ${actualSizeFormatted} bytes`,
-    invalid_magic: 'Header magic validation failed: missing Bluetrum FOT\\0 signature',
+      `Invalid file size: expected ${expectedSizeFormatted} bytes, got ${actualSizeFormatted} bytes`,
+    invalid_magic: 'Invalid firmware format: missing valid MM3A firmware header',
     invalid_product_id: (actualProductId: string) =>
-      `ROM Product ID mismatch: expected 0xC6A3A868, got ${actualProductId}`,
+      `Firmware model identifier mismatch (file ID: ${actualProductId}); file rejected`,
   },
   statusNotices: {
     fotValid: (fileName: string, sizeFormatted: string) =>
-      `Container precheck passed (${fileName} · ${sizeFormatted} B · 0xC6A3A868). Confirm all 5 safety checks below.`,
+      `Firmware verified (${fileName} · ${sizeFormatted} bytes). Confirm all 5 prerequisites below.`,
     fileReadFailed: 'Failed to read local .fot file. Check file permissions and try again.',
     patchBuilt: (fileName: string, profile: string, silentSuffix: string) =>
-      `Built and verified offline: ${fileName} (${profile}${silentSuffix}). Run preflight and confirm all 5 safety checks below.`,
-    silentPackSuffix: ' + XRES Silent Pack',
+      `Built and verified offline: ${fileName} (${profile}${silentSuffix}). Run precheck and confirm all 5 prerequisites below.`,
+    silentPackSuffix: ' + Silent Prompts',
     rollbackSelected:
-      'Switched to Official Stock 1.2.5 Rollback path. Load the 857,088 B stock image and confirm all 5 checklist items.',
-    preflightReady:
-      'All BLE FF15 preflight checks passed (GAIA F0 CORE / BT mode / USB-C unplugged / AC mains / .fot gates).',
-    preflightBlocked: (reason: string) => `BLE FF15 preflight blocked flashing: ${reason}`,
+      'Switched to Official Stock 1.2.5 Rollback. Load the official 1.2.5 firmware file and confirm all 5 prerequisites.',
+    preflightReady: 'All wireless upgrade prechecks passed. Ready to begin transfer.',
+    preflightBlocked: (reason: string) => `Upgrade precheck failed: ${reason}`,
+    otaHandshaking: (target: string) => `Starting Bluetooth upgrade session (${target})...`,
+    otaStreaming: (target: string) =>
+      `Transferring firmware wirelessly (${target}); do not unplug power or quit the app`,
     postCommitHoldActive: (sec: number) =>
-      `Final commit ACK 90 8B FF received; non-cancellable >= 5s BLE hold guard active (${sec}s remaining)`,
+      `Transfer complete; keep Bluetooth connected while the speaker reboots (${sec}s remaining)`,
     otaCompleted: (target: string) =>
-      `BLE FF15 flashing complete (${target}) and >= 5s hold guard finished safely`,
+      `Firmware upgrade finished (${target}); waiting for speaker to come back online`,
+    otaFailed: (detail: string) => `Firmware upgrade failed: ${detail}`,
+    previewSimulated: (target: string) =>
+      `Preview simulation finished (${target}); connect a real speaker to run a wireless Bluetooth upgrade`,
     previewSwitched: (target: string) =>
-      `Preview simulation: validated BLE FF15 flow and switched preview track to ${target} (real hardware flashing runs through mm3a-core BLE).`,
+      `Preview simulation: completed upgrade walkthrough and switched preview mode to ${target}`,
     readyForBleFlash:
-      'All BLE FF15 safety prechecks passed. Connect a real MOONDROP MM3A BLE peripheral to stream 1,674 blocks and hold >= 5s after 90 8B FF.',
+      'All wireless upgrade prechecks passed. Connect a real MOONDROP MM3A over Bluetooth to start transfer and keep Bluetooth connected for >= 5 seconds after completion.',
   },
 } satisfies Messages['firmware'];

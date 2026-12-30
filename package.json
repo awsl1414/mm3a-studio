@@ -14,6 +14,10 @@
     "web:dev": "pnpm --filter @mm3a/studio dev",
     "web:check": "pnpm --filter @mm3a/studio check",
     "web:build": "pnpm --filter @mm3a/studio build",
+    "verify:dist-purity": "node scripts/verify_dist_purity.mjs",
+    "studio:debug": "node scripts/studio-debug.mjs",
+    "studio:debug:matrix": "node scripts/studio-debug.mjs matrix",
+    "studio:tauri:dev:debug": "pnpm --filter @mm3a/studio tauri dev --config src-tauri/tauri.dev.conf.json -- --features dev-debug",
     "tauri:dev": "pnpm --filter @mm3a/studio tauri dev",
     "tauri:build": "pnpm --filter @mm3a/studio tauri build",
     "verify": "node scripts/verify.mjs"

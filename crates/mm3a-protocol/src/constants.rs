@@ -33,8 +33,18 @@ pub const MSC_CMD_FORBIDDEN_SCSI_OTA: u8 = 0xF0;
 pub const HID_CMD_BT_CLEAR_POWEROFF: u8 = 0x05;
 /// 原厂 `HID 0x05` 固定载荷字节（触发清蓝牙配对并进入关机 `MODE = 12`）。
 pub const HID_BT_CLEAR_POWEROFF_PAYLOAD: u8 = 0x04;
+/// `HID 0x24` / `GAIA F31 op 0x04` 写主音量时表示相对步进模式的哨兵字节（`0xFE`）。
+pub const HID_MASTER_VOL_RELATIVE_SENTINEL: u8 = 0xFE;
+/// `HID 0x24` / `GAIA F31 op 0x04` 写主音量时表示仅修改静音态（不改音量）的哨兵字节（`0xFF`）。
+pub const HID_MASTER_VOL_MUTE_ONLY_SENTINEL: u8 = 0xFF;
 /// `HID 0x24` / `GAIA F31` 写主音量时表示保持当前静音态不变的哨兵值。
 pub const HID_MASTER_VOL_MUTE_UNCHANGED: u8 = 0xFF;
+/// `HID 0x24` / `GAIA F31` 写主音量时表示翻转当前静音态的操作码（`2`）。
+pub const HID_MASTER_VOL_MUTE_TOGGLE: u8 = 0x02;
+/// `VolumeCommand::RelativeStep` 允许的最小相对步进（`-16`）。
+pub const MASTER_VOL_DELTA_MIN: i8 = -16;
+/// `VolumeCommand::RelativeStep` 允许的最大相对步进（`+16`）。
+pub const MASTER_VOL_DELTA_MAX: i8 = 16;
 /// 开机默认输入源哨兵值：沿用关机前的最后输入源。
 pub const BOOT_SOURCE_FOLLOW_LAST: u8 = 0xFF;
 
@@ -85,16 +95,73 @@ pub const HID_BT_CTRL_SUBOP_MULTIPOINT_LABS: u8 = 0x04;
 pub const HID_BT_CTRL_ACTION_CONFIRM: u8 = 0x01;
 /// `HID 0x3C` 游戏模式读取响应标准载荷长度（`[0x01, en, lat_lo, lat_hi]`）。
 pub const HID_BT_CTRL_GAME_MODE_RSP_LEN: u8 = 4;
-/// `HID 0x3C` 蓝牙一拖二 Labs 读取响应标准载荷长度（`[0x04, en, force_disable_ldac]`）。
+/// `HID 0x3C` 蓝牙一拖二 Labs 读取响应标准载荷长度（`[0x04, multipoint_en, ldac_en]`）。
 pub const HID_BT_CTRL_MULTIPOINT_RSP_LEN: u8 = 3;
 /// `HID 0x3D` / `GAIA F31 op 0x0F`（`v2.1 ACOUSTIC_CAL`）子操作码：0.05 dB L/R 平衡衰减微调。
 pub const HID_ACOUSTIC_SUBOP_LR_BALANCE: u8 = 0x01;
 /// `HID 0x3D` / `GAIA F31 op 0x0F`（`v2.1 ACOUSTIC_CAL`）子操作码：一键单声道 `-3 dB` 下混。
 pub const HID_ACOUSTIC_SUBOP_MONO_DOWNMIX: u8 = 0x02;
+/// `v2-debug` `HID 0x3D` 受控诊断 I2C 读/写子操作码（绝不占用 `0x3A`/`0x05`）。
+pub const HID_DEBUG_SUBOP_ACM_I2C_READ: u8 = 0x80;
+pub const HID_DEBUG_SUBOP_ACM_I2C_WRITE: u8 = 0x81;
+/// 主/右箱 `ACM8625S` 8 位 I2C 写地址（丝印 `MX3-000`）。
+pub const ACM8625S_ADDR_MASTER_RIGHT: u8 = 0x58;
+/// 副/左箱 `ACM8625S` 8 位 I2C 写地址（驱动 Z-DIN4 无源左箱）。
+pub const ACM8625S_ADDR_SLAVE_LEFT: u8 = 0x5C;
+/// `ACM8625S` 合法页号上限（`0x00..=0x0F`）。
+pub const ACM8625S_MAX_PAGE: u8 = 0x0F;
+/// `ACM8625S` 单次受控 I2C 读写字节上限。
+pub const ACM8625S_MAX_IO_LEN: usize = 16;
 /// `HID 0x3D` L/R 平衡读取响应标准载荷长度（`[0x01, l_lo, l_hi, r_lo, r_hi]`）。
 pub const HID_LR_BALANCE_RSP_LEN: u8 = 5;
 /// `HID 0x3D` 一键单声道下混读取响应标准载荷长度（`[0x02, en]`）。
 pub const HID_MONO_DOWNMIX_RSP_LEN: u8 = 2;
+/// `v2-debug` `HID 0x3E`（`DEBUG_AGENT`）子操作码：查询或武装/解除调试代理（`v2_debug_armed`）。
+pub const HID_DEBUG_AGENT_SUBOP_ARM: u8 = 0x00;
+/// `v2-debug` `HID 0x3E`（`DEBUG_AGENT`）子操作码：读取或写入 5 字节诊断环形日志。
+pub const HID_DEBUG_AGENT_SUBOP_RING_LOG: u8 = 0x01;
+/// `v2-debug` `HID 0x3E`（`DEBUG_AGENT`）子操作码：只读白名单 RAM 窥探（1..=16 字节）。
+pub const HID_DEBUG_AGENT_SUBOP_RAM_PEEK: u8 = 0x02;
+/// `HID 0x3E sub_op 0` 状态读取响应标准载荷长度（`[0x00, armed, ring_head]`）。
+pub const HID_DEBUG_AGENT_ARM_RSP_LEN: u8 = 3;
+/// `HID 0x3E sub_op 1` 环形诊断日志有效条目数（`0x2BBFB..0x2BBFF`，5 B）。
+pub const HID_DEBUG_AGENT_RING_LOG_LEN: usize = 5;
+/// `HID 0x3E sub_op 1` 环形日志读取响应标准载荷长度（`[0x01, head, b0..b4]`）。
+pub const HID_DEBUG_AGENT_RING_LOG_RSP_LEN: u8 = 7;
+/// `HID 0x3E sub_op 2` 单次只读白名单 RAM 窥探最小字节数。
+pub const HID_DEBUG_AGENT_PEEK_MIN_LEN: u8 = 1;
+/// `HID 0x3E sub_op 2` 单次只读白名单 RAM 窥探最大字节数。
+pub const HID_DEBUG_AGENT_PEEK_MAX_LEN: u8 = 16;
+/// `v2-debug` `HID 0x3E` / `0x3D` / UAC1 EP0 自动环形诊断日志事件码（严格对齐 `v2_common.inc`）。
+pub const V2_DBG_EVT_EP0_SET_MUTE: u8 = 0xC1;
+pub const V2_DBG_EVT_EP0_SET_VOL: u8 = 0xC2;
+pub const V2_DBG_EVT_EP0_GET_CUR: u8 = 0xC3;
+pub const V2_DBG_EVT_EP0_GET_RANGE: u8 = 0xC4;
+pub const V2_DBG_EVT_EP0_OTHER: u8 = 0xCE;
+pub const V2_DBG_EVT_DISARM: u8 = 0xE0;
+pub const V2_DBG_EVT_ARM: u8 = 0xE1;
+pub const V2_DBG_EVT_PEEK: u8 = 0xE2;
+pub const V2_DBG_EVT_I2C_READ: u8 = 0xD0;
+pub const V2_DBG_EVT_I2C_WRITE: u8 = 0xD1;
+pub const V2_DBG_EVT_I2C_NACK: u8 = 0xDE;
+pub const V2_DBG_EVT_I2C_BLOCK: u8 = 0xDF;
+
+/// BLE GATT ATT 错误码：Guard v2 在非蓝牙背景态拒绝操作（`Insufficient Authorization`）。
+pub const BLE_ATT_ERR_INSUFFICIENT_AUTH: u8 = 0x08;
+
+/// `BLE GAIA` 通用设备错误码：不支持的命令（`COMMAND_NOT_SUPPORTED`）。
+pub const GAIA_ERR_NOT_SUPPORTED: u8 = 0x01;
+/// `BLE GAIA` 通用设备错误码：非法参数（`INVALID_PARAMETER`）。
+pub const GAIA_ERR_INVALID_PARAMETER: u8 = 0x05;
+
+/// `v2-debug` 固件 `HID 0x3E sub_op 2` 唯一允许的 4 个只读安全 RAM 窗口 `[start, end_exclusive)`。
+/// 严格对齐 `firmware/patches/src/module_debug.S` `.Lpeek_win_tbl`。
+pub const DEBUG_RAM_PEEK_WHITELIST_WINDOWS: [(u32, u32); 4] = [
+    (0x0002_BBE0, 0x0002_BC00), // R1 v2 RAM 镜像与易失控制块
+    (0x0004_E4C0, 0x0004_E5C0), // MODE / SYS / SOURCE
+    (0x0001_4240, 0x0001_4500), // VU / ATT / OTA 标志
+    (0x0004_1700, 0x0004_1800), // BT 延迟与 A2DP 遥测
+];
 
 /// BLE GAIA GATT 服务 UUID（`00001100-...`）。
 pub const GAIA_SERVICE_UUID: &str = "00001100-d102-11e1-9b23-00025b00a5a5";
@@ -325,12 +392,24 @@ pub const ROM_PRODUCT_ID: u32 = 0xC6A3_A868;
 /// ROM Product ID 的兼容别名，保持单一常量来源。
 pub const FOT_ROM_PRODUCT_ID: u32 = ROM_PRODUCT_ID;
 
+/// 原厂 NVRAM Page 0 `0x04` 硬件主音量持久键（`HID 0x24` / `F31 op 0x04` `persist=1` 落点）。
+pub const V2_VOL_NVRAM_KEY: u8 = 0x04;
+/// 原厂 NVRAM Page 0 `0xF7` Sony LDAC 开关持久键。
+pub const V2_LDAC_NVRAM_KEY: u8 = 0xF7;
 /// 统一固件 `v2` NVRAM Page 0 `0xC0..0xCF`（`v2_cfg_t`）魔数（ASCII `"V2"` 小端 `0x3256`）。
 pub const V2_NVRAM_MAGIC: u16 = 0x3256;
 /// `v2_cfg_t` 结构版本号。
 pub const V2_NVRAM_SCHEMA_VER: u8 = 1;
 /// `v2_cfg_t` 精确字节长度。
 pub const V2_NVRAM_SIZE: usize = 16;
+/// 统一固件 `v2.1` 扩展 NVRAM Page 0 `0xD0..0xDF`（`v2_cfg_ext`）键值偏移。
+pub const V2_NVRAM_EXT_KEY: u8 = 0xD0;
+/// `v2_cfg_ext` 魔数（ASCII `"2E"` 小端 `0x4532`）。
+pub const V2_NVRAM_EXT_MAGIC: u16 = 0x4532;
+/// `v2_cfg_ext` 结构版本号。
+pub const V2_NVRAM_EXT_SCHEMA_VER: u8 = 1;
+/// `v2_cfg_ext` 精确字节长度。
+pub const V2_NVRAM_EXT_SIZE: usize = 16;
 /// `v2_cfg_t` CRC-8/SMBUS 多项式（`0x07`）。
 pub const CRC8_SMBUS_POLY: u8 = 0x07;
 

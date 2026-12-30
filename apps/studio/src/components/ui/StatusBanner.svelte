@@ -1,0 +1,77 @@
+<script lang="ts">
+import type { Snippet } from 'svelte';
+
+type BannerVariant = 'offline' | 'info' | 'warning' | 'danger';
+
+interface Props {
+  variant: BannerVariant;
+  role?: 'status' | 'alert' | 'note';
+  title?: string;
+  compact?: boolean;
+  class?: string;
+  icon?: Snippet;
+  action?: Snippet;
+  children?: Snippet;
+}
+
+let {
+  variant,
+  role,
+  title,
+  compact = false,
+  class: className = '',
+  icon,
+  action,
+  children,
+}: Props = $props();
+
+const CONTAINER_CLASSES: Record<BannerVariant, string> = {
+  offline: 'border-accent-cyan/45 bg-studio-panel',
+  info: 'border-accent-cyan/45 bg-accent-cyan/10',
+  warning: 'border-accent-amber/55 bg-accent-amber/10',
+  danger: 'border-accent-rose/55 bg-accent-rose/10',
+};
+
+const TITLE_CLASSES: Record<BannerVariant, string> = {
+  offline: 'text-studio-ink',
+  info: 'text-studio-ink',
+  warning: 'text-studio-ink',
+  danger: 'text-accent-rose',
+};
+
+let resolvedRole = $derived(role ?? (variant === 'danger' ? 'alert' : 'status'));
+let paddingClass = $derived(compact ? 'rounded-xl px-3 py-2.5' : 'rounded-2xl p-4');
+</script>
+
+<section
+  data-ui-primitive="status-banner"
+  data-banner-variant={variant}
+  role={resolvedRole}
+  class={`border text-xs ${CONTAINER_CLASSES[variant]} ${paddingClass} ${className}`.trim()}
+>
+  <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+    <div class="flex min-w-0 items-start gap-3">
+      {#if icon}
+        <div class="shrink-0">
+          {@render icon()}
+        </div>
+      {/if}
+      <div class="min-w-0 space-y-1">
+        {#if title}
+          <p class={`text-sm font-semibold ${TITLE_CLASSES[variant]}`}>{title}</p>
+        {/if}
+        {#if children}
+          <div class="text-xs leading-relaxed text-studio-muted">
+            {@render children()}
+          </div>
+        {/if}
+      </div>
+    </div>
+
+    {#if action}
+      <div class="flex shrink-0 flex-wrap items-center gap-2 self-start sm:self-center">
+        {@render action()}
+      </div>
+    {/if}
+  </div>
+</section>

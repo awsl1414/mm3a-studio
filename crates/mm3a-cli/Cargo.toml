@@ -8,8 +8,10 @@ repository.workspace = true
 description = "水月雨 MM3A 离线固件检查、JSON Schema 导出与协议参考命令行工具"
 
 [features]
-default = ["mock"]
+default = ["mock", "native-hid", "native-ble"]
 mock = ["mm3a-transport/mock"]
+native-hid = ["mm3a-transport/native-hid"]
+native-ble = ["mm3a-transport/native-ble"]
 
 [dependencies]
 clap.workspace = true

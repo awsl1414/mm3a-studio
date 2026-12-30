@@ -1,0 +1,342 @@
+<script lang="ts">
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  SlidersHorizontal,
+  Sparkles,
+  Wand2,
+} from '@lucide/svelte';
+import { formatCommandError, i18nStore } from '../../lib/i18n';
+import {
+  type AiStore,
+  aiStore,
+  summarizePeqBandsForAi,
+  toPreviewPeqBands,
+} from '../../lib/stores/ai.svelte';
+import type { AiAcousticContextDto, PeqBand } from '../../lib/types';
+import StatusBanner from '../ui/StatusBanner.svelte';
+
+export interface AiPeqPreviewPayload {
+  bands: PeqBand[];
+  preGainDb: number;
+  summary: string;
+}
+
+interface Props {
+  store?: AiStore;
+  context?: AiAcousticContextDto;
+  currentBands?: readonly PeqBand[];
+  defaultExpanded?: boolean;
+  onLoadPreview?: (payload: AiPeqPreviewPayload) => void;
+}
+
+let {
+  store = aiStore,
+  context,
+  currentBands,
+  defaultExpanded = false,
+  onLoadPreview,
+}: Props = $props();
+
+let expanded = $state(false);
+let expandedInitialized = false;
+let promptText = $state('');
+let localValidationError = $state<string | null>(null);
+let previewLoaded = $state(false);
+
+$effect(() => {
+  if (!expandedInitialized) {
+    expandedInitialized = true;
+    expanded = defaultExpanded;
+  }
+});
+
+let m = $derived(i18nStore.m.ai.peqAssistant);
+let currentPeqSummary = $derived(summarizePeqBandsForAi(currentBands));
+let isEnabled = $derived(store.status.enablePeqAssistant);
+let suggestion = $derived(store.lastPeqSuggestion);
+
+let effectiveContext = $derived.by<AiAcousticContextDto>(() => {
+  if (context) {
+    return {
+      ...context,
+      currentPeqSummary: context.currentPeqSummary ?? currentPeqSummary,
+    };
+  }
+  return {
+    connected: false,
+    inputSource: 'Usb',
+    masterVolume: 10,
+    muted: false,
+    eqPreset: 'CustomPeq',
+    firmwareTrack: 'V2Full',
+    locale: i18nStore.locale,
+    localHour: new Date().getHours(),
+    currentPeqSummary,
+  };
+});
+
+let errorText = $derived(
+  localValidationError ??
+    (store.lastError ? formatCommandError(store.lastError, i18nStore.m, i18nStore.locale) : null),
+);
+
+function selectQuickTag(tagPrompt: string): void {
+  promptText = tagPrompt;
+  localValidationError = null;
+  previewLoaded = false;
+}
+
+async function handleGenerate(): Promise<void> {
+  const trimmed = promptText.trim();
+  if (!trimmed) {
+    localValidationError = m.emptyPromptError;
+    return;
+  }
+  localValidationError = null;
+  previewLoaded = false;
+  await store.suggestPeq({
+    prompt: trimmed,
+    context: effectiveContext,
+    allowFallback: true,
+  });
+}
+
+function handleLoadPreview(): void {
+  if (!suggestion) return;
+  const bands = toPreviewPeqBands(suggestion.bands);
+  const safePreGain = Math.min(0, suggestion.recommendedPreGainDb);
+  onLoadPreview?.({
+    bands,
+    preGainDb: Object.is(safePreGain, -0) ? 0 : safePreGain,
+    summary: suggestion.summary,
+  });
+  previewLoaded = true;
+}
+
+function formatGain(gainDb: number): string {
+  const sign = gainDb > 0 ? '+' : '';
+  return `${sign}${gainDb.toFixed(1)} dB`;
+}
+</script>
+
+<section
+  data-ui-primitive="ai-peq-assistant"
+  class="rounded-2xl border border-studio-border bg-studio-panel p-3.5 transition-colors"
+>
+  <div class="flex flex-wrap items-center justify-between gap-2.5">
+    <div class="flex min-w-0 items-center gap-2.5">
+      <div
+        class="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-accent-cyan/40 bg-accent-cyan/12 text-accent-cyan"
+      >
+        <Sparkles class="h-4 w-4" />
+      </div>
+      <div class="min-w-0">
+        <div class="flex flex-wrap items-center gap-2">
+          <h3 class="text-sm font-semibold text-studio-ink">{m.title}</h3>
+          {#if suggestion}
+            <span
+              class={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                suggestion.source === 'remote_llm'
+                  ? 'border border-accent-cyan/40 bg-accent-cyan/12 text-accent-cyan'
+                  : 'border border-accent-amber/40 bg-accent-amber/12 text-accent-amber'
+              }`}
+            >
+              {suggestion.source === 'remote_llm' ? m.sourceRemoteBadge : m.sourceOfflineBadge}
+            </span>
+          {/if}
+        </div>
+        <p class="mt-0.5 text-xs text-studio-muted">{m.subtitle}</p>
+      </div>
+    </div>
+
+    <button
+      type="button"
+      aria-expanded={expanded}
+      onclick={() => {
+        expanded = !expanded;
+      }}
+      class="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-studio-border bg-studio-surface px-3 py-1.5 text-xs font-medium text-studio-ink transition-colors hover:border-accent-cyan/60"
+    >
+      <Wand2 class="h-3.5 w-3.5 text-accent-cyan" />
+      <span>{expanded ? m.collapseButton : m.expandButton}</span>
+      {#if expanded}
+        <ChevronUp class="h-3.5 w-3.5 text-studio-muted" />
+      {:else}
+        <ChevronDown class="h-3.5 w-3.5 text-studio-muted" />
+      {/if}
+    </button>
+  </div>
+
+  {#if expanded}
+    <div class="mt-3.5 space-y-3 border-t border-studio-border-soft pt-3.5">
+      {#if !isEnabled}
+        <StatusBanner variant="warning" compact>
+          {m.disabledNotice}
+        </StatusBanner>
+      {:else}
+        <div class="space-y-2">
+          <label for="ai-peq-prompt-input" class="block text-[11px] font-medium text-studio-muted">
+            {m.promptLabel}
+          </label>
+          <div class="flex flex-col gap-2 sm:flex-row">
+            <input
+              id="ai-peq-prompt-input"
+              type="text"
+              bind:value={promptText}
+              placeholder={m.promptPlaceholder}
+              onkeydown={(e) => {
+                if (e.key === 'Enter' && !store.peqBusy) {
+                  e.preventDefault();
+                  void handleGenerate();
+                }
+              }}
+              class="min-w-0 flex-1 rounded-xl border border-studio-border bg-studio-elevated px-3 py-2 text-xs text-studio-ink placeholder:text-studio-muted/70 focus:border-accent-cyan focus:outline-none"
+            />
+            <button
+              type="button"
+              disabled={store.peqBusy}
+              onclick={() => void handleGenerate()}
+              class="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-accent-amber px-4 py-2 text-xs font-semibold text-studio-on-accent transition-opacity hover:opacity-90 disabled:opacity-50"
+            >
+              <Sparkles class="h-3.5 w-3.5" />
+              {store.peqBusy ? m.generatingButton : m.generateButton}
+            </button>
+          </div>
+          {#if currentPeqSummary}
+            <p class="text-[11px] text-studio-muted">{m.refineHint}</p>
+          {/if}
+        </div>
+
+        <div class="space-y-1.5">
+          <p class="text-[11px] font-medium text-studio-muted">{m.quickTagsLabel}</p>
+          <div class="flex flex-wrap gap-1.5">
+            {#each Object.entries(m.quickTags) as [tagId, tag] (tagId)}
+              <button
+                type="button"
+                onclick={() => selectQuickTag(tag.prompt)}
+                class="rounded-full border border-studio-border-soft bg-studio-surface px-2.5 py-1 text-[11px] font-medium text-studio-muted transition-colors hover:border-accent-cyan/60 hover:text-studio-ink"
+              >
+                {tag.label}
+              </button>
+            {/each}
+          </div>
+        </div>
+
+        {#if errorText}
+          <StatusBanner variant="danger" compact>
+            {#snippet icon()}
+              <AlertTriangle class="mt-0.5 h-4 w-4 text-accent-rose" />
+            {/snippet}
+            {errorText}
+          </StatusBanner>
+        {/if}
+
+        {#if suggestion}
+          <div class="space-y-3 rounded-xl border border-studio-border-soft bg-studio-surface p-3.5">
+            {#if suggestion.fallbackReason}
+              <StatusBanner variant="warning" compact title={m.fallbackBannerTitle}>
+                {#snippet icon()}
+                  <AlertTriangle class="mt-0.5 h-4 w-4 text-accent-amber" />
+                {/snippet}
+                {m.fallbackBannerPrefix}{suggestion.fallbackReason}
+              </StatusBanner>
+            {/if}
+
+            <div class="flex flex-wrap items-start justify-between gap-2">
+              <div class="min-w-0 space-y-1">
+                <p class="text-xs font-semibold text-studio-ink">{suggestion.summary}</p>
+                <p class="text-[11px] leading-relaxed text-studio-muted">{suggestion.rationale}</p>
+              </div>
+              <div class="flex shrink-0 flex-wrap items-center gap-1.5">
+                <span
+                  class="rounded-lg border border-accent-cyan/40 bg-accent-cyan/10 px-2 py-1 text-[11px] font-medium text-accent-cyan"
+                >
+                  {m.preGainLabel}: {suggestion.recommendedPreGainDb.toFixed(1)} dB
+                </span>
+                <span
+                  class="rounded-lg border border-studio-border-soft bg-studio-elevated px-2 py-1 text-[11px] text-studio-muted"
+                >
+                  {m.bandCountLabel(String(suggestion.bands.length))}
+                </span>
+              </div>
+            </div>
+
+            <div class="overflow-x-auto rounded-lg border border-studio-border-soft bg-studio-bg/60">
+              <table class="w-full text-left text-[11px]">
+                <thead class="border-b border-studio-border-soft text-studio-muted">
+                  <tr>
+                    <th class="px-2.5 py-1.5 font-medium">{m.tableHeaders.band}</th>
+                    <th class="px-2.5 py-1.5 font-medium">{m.tableHeaders.type}</th>
+                    <th class="px-2.5 py-1.5 font-medium">{m.tableHeaders.freq}</th>
+                    <th class="px-2.5 py-1.5 font-medium">{m.tableHeaders.gain}</th>
+                    <th class="px-2.5 py-1.5 font-medium">{m.tableHeaders.q}</th>
+                    <th class="px-2.5 py-1.5 font-medium">{m.tableHeaders.purpose}</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-studio-border-soft/60 text-studio-ink">
+                  {#each suggestion.bands as band (band.index)}
+                    <tr>
+                      <td class="px-2.5 py-1.5 font-mono text-studio-muted">#{band.index + 1}</td>
+                      <td class="px-2.5 py-1.5">{band.filterType}</td>
+                      <td class="px-2.5 py-1.5 font-mono">{band.freqHz} Hz</td>
+                      <td
+                        class={`px-2.5 py-1.5 font-mono font-medium ${
+                          band.gainDb > 0
+                            ? 'text-accent-amber'
+                            : band.gainDb < 0
+                              ? 'text-accent-cyan'
+                              : 'text-studio-muted'
+                        }`}
+                      >
+                        {formatGain(band.gainDb)}
+                      </td>
+                      <td class="px-2.5 py-1.5 font-mono text-studio-muted">
+                        {band.q.toFixed(2)}
+                      </td>
+                      <td class="px-2.5 py-1.5 text-studio-muted">{band.purpose ?? '—'}</td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            </div>
+
+            <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+              <div class="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onclick={handleLoadPreview}
+                  class="inline-flex items-center gap-1.5 rounded-xl bg-accent-cyan px-3.5 py-2 text-xs font-semibold text-studio-on-accent transition-opacity hover:opacity-90"
+                >
+                  <SlidersHorizontal class="h-3.5 w-3.5" />
+                  {m.loadPreviewButton}
+                </button>
+                <button
+                  type="button"
+                  onclick={() => {
+                    store.clearPeqSuggestion();
+                    previewLoaded = false;
+                  }}
+                  class="rounded-xl border border-studio-border bg-studio-elevated px-3 py-2 text-xs font-medium text-studio-muted transition-colors hover:text-studio-ink"
+                >
+                  {m.clearSuggestionButton}
+                </button>
+              </div>
+            </div>
+
+            {#if previewLoaded}
+              <StatusBanner variant="info" compact>
+                {#snippet icon()}
+                  <CheckCircle2 class="mt-0.5 h-4 w-4 text-accent-cyan" />
+                {/snippet}
+                {m.previewLoadedNotice}
+              </StatusBanner>
+            {/if}
+          </div>
+        {/if}
+      {/if}
+    </div>
+  {/if}
+</section>

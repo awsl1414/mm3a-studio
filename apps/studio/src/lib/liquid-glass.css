@@ -1,0 +1,636 @@
+/*
+ * MM3A Studio — 跨平台 Liquid Glass 光学材质引擎
+ *
+ * 正交属性：
+ * - `html[data-glass="off" | "frosted" | "liquid"]`（默认 `liquid`）
+ * - `html[data-glass-intensity="subtle" | "balanced" | "vivid"]`（默认 `balanced`）
+ * - `html[data-native-glass="0" | "1"]`（macOS 原生 NSGlassEffectView 激活态协同）
+ * - `html[data-os="linux"]`（规避 WebKitGTK 重度 blur 与黑角，保留多层次液态镜面光感）
+ *
+ * 光学原则：
+ * 1. 所有色彩从 `--color-studio-*` 与 `--color-accent-*` 经 `color-mix(in oklab, ...)` 派生；
+ * 2. 原生玻璃激活态（`data-native-glass="1"`）严格遵循「柔和 / 均衡 / 通透」三档阶梯，
+ *    并关闭窗体外壳与托盘浮窗冗余 CSS `backdrop-filter` 根绝双重模糊灰雾；
+ * 3. 双层菲涅耳镜面边（外 1px 冰晶亮边 + 内 2px 凹陷折射暗沟 + 动态掠光）；
+ * 4. 专用高对比度玻璃前景文字令牌（`--lg-ink-*`）保障 WCAG AA+ 清晰度。
+ */
+
+:root {
+  /* 默认均衡强度光学参数（balanced · Web 引擎基线） */
+  --lg-blur: 20px;
+  --lg-blur-floating: 24px;
+  --lg-saturate: 185%;
+  --lg-brightness: 1.04;
+  --lg-shell-mix: 100%;
+  --lg-sidebar-mix: 100%;
+  --lg-popover-mix: 84%;
+  --lg-surface-mix: 76%;
+  --lg-chrome-mix: 80%;
+  --lg-floating-mix: 82%;
+  --lg-pill-mix: 70%;
+  --lg-top-rim-alpha: 42%;
+  --lg-edge-rim-alpha: 22%;
+  --lg-recess-groove-alpha: 38%;
+  --lg-inner-glow-alpha: 18%;
+  --lg-specular-alpha: 18%;
+  --lg-pointer-alpha: 16%;
+  --lg-light-angle: 142deg;
+
+  /* 玻璃前景高对比度文字令牌（Dark 基线，WCAG AA+） */
+  --lg-ink-primary: #f8faff;
+  --lg-ink-label: #cbd5f0;
+  --lg-ink-disabled: #b8c4de;
+  --lg-ink-shadow: 0 1px 2px rgba(2, 4, 10, 0.46);
+
+  --lg-specular-tint: #ffffff;
+  --lg-caustic-tint: var(--color-accent-cyan);
+  --lg-prism-tint: var(--color-accent-rose);
+
+  --lg-bg: color-mix(in oklab, var(--color-studio-surface) var(--lg-surface-mix), transparent);
+  --lg-bg-chrome: color-mix(
+    in oklab,
+    var(--color-studio-surface) var(--lg-chrome-mix),
+    transparent
+  );
+  --lg-bg-elevated: color-mix(
+    in oklab,
+    var(--color-studio-panel) var(--lg-floating-mix),
+    transparent
+  );
+  --lg-bg-pill: color-mix(in oklab, var(--color-studio-elevated) var(--lg-pill-mix), transparent);
+
+  /* 双层菲涅耳高光边：冰晶外高光 + 凹陷折射暗沟 */
+  --lg-border-top: color-mix(
+    in oklab,
+    var(--lg-specular-tint) var(--lg-top-rim-alpha),
+    var(--color-studio-border)
+  );
+  --lg-border-edge: color-mix(
+    in oklab,
+    var(--lg-specular-tint) var(--lg-edge-rim-alpha),
+    var(--color-studio-border)
+  );
+  --lg-border-bottom: color-mix(in oklab, #02040a 54%, var(--color-studio-border));
+  --lg-recess-groove: color-mix(in oklab, #02040a var(--lg-recess-groove-alpha), transparent);
+  --lg-inner-glow: color-mix(
+    in oklab,
+    var(--lg-caustic-tint) var(--lg-inner-glow-alpha),
+    transparent
+  );
+  --lg-specular: linear-gradient(
+    var(--lg-light-angle),
+    color-mix(in oklab, var(--lg-specular-tint) var(--lg-specular-alpha), transparent) 0%,
+    color-mix(in oklab, var(--lg-caustic-tint) 7%, transparent) 32%,
+    transparent 62%,
+    color-mix(in oklab, var(--lg-prism-tint) 6%, transparent) 100%
+  );
+  --lg-fresnel-inset:
+    inset 0 1px 0 0 var(--lg-border-top),
+    inset 1px 0 0 0 var(--lg-border-edge),
+    inset 0 2px 4px -2px var(--lg-recess-groove),
+    inset 0 -1px 0 0 var(--lg-border-bottom),
+    inset 0 14px 26px -18px var(--lg-inner-glow);
+  --lg-shadow:
+    0 14px 36px -12px color-mix(in oklab, #02040a 56%, transparent),
+    0 4px 12px -2px color-mix(in oklab, #02040a 32%, transparent);
+  --lg-shadow-floating:
+    0 24px 52px -14px color-mix(in oklab, #02040a 64%, transparent),
+    0 8px 20px -6px color-mix(in oklab, #02040a 38%, transparent);
+  --lg-pointer-x: 24%;
+  --lg-pointer-y: 0%;
+}
+
+/* 亮色「樱羽晴空」主题：清透日光水滴高光 + 深墨高对比文字令牌 */
+:root[data-theme="sakura-sky"] {
+  --lg-brightness: 1.02;
+  --lg-top-rim-alpha: 82%;
+  --lg-edge-rim-alpha: 50%;
+  --lg-recess-groove-alpha: 12%;
+  --lg-inner-glow-alpha: 14%;
+  --lg-specular-alpha: 44%;
+  --lg-pointer-alpha: 26%;
+  --lg-ink-primary: #0f172a;
+  --lg-ink-label: #334155;
+  --lg-ink-disabled: #475569;
+  --lg-ink-shadow: 0 1px 1px rgba(255, 255, 255, 0.72);
+  --lg-caustic-tint: var(--color-accent-cyan);
+  --lg-prism-tint: var(--color-accent-rose);
+  --lg-border-bottom: color-mix(in oklab, var(--color-studio-border) 78%, transparent);
+  --lg-recess-groove: color-mix(
+    in oklab,
+    var(--color-studio-ink) var(--lg-recess-groove-alpha),
+    transparent
+  );
+  --lg-shadow:
+    0 12px 30px -12px color-mix(in oklab, var(--color-studio-ink) 16%, transparent),
+    0 3px 10px -2px color-mix(in oklab, var(--color-studio-ink) 8%, transparent);
+  --lg-shadow-floating:
+    0 22px 46px -14px color-mix(in oklab, var(--color-studio-ink) 20%, transparent),
+    0 8px 18px -6px color-mix(in oklab, var(--color-studio-ink) 10%, transparent);
+}
+
+/* 隐藏主题「VDSF 星月超频」：星霓棱镜边缘折光 */
+:root[data-theme="vdsf-overdrive"] {
+  --lg-caustic-tint: var(--color-accent-cyan);
+  --lg-prism-tint: var(--color-accent-amber);
+  --lg-top-rim-alpha: 46%;
+  --lg-inner-glow-alpha: 24%;
+}
+
+/* ============================================================================
+ * 光感强度档位（Web 基线）：柔和 / 均衡 / 通透
+ * ============================================================================ */
+
+:root[data-glass-intensity="subtle"] {
+  --lg-blur: 14px;
+  --lg-blur-floating: 16px;
+  --lg-saturate: 145%;
+  --lg-brightness: 1.01;
+  --lg-popover-mix: 92%;
+  --lg-surface-mix: 89%;
+  --lg-chrome-mix: 91%;
+  --lg-floating-mix: 92%;
+  --lg-pill-mix: 86%;
+  --lg-top-rim-alpha: 24%;
+  --lg-edge-rim-alpha: 13%;
+  --lg-recess-groove-alpha: 24%;
+  --lg-inner-glow-alpha: 10%;
+  --lg-specular-alpha: 10%;
+  --lg-pointer-alpha: 8%;
+}
+
+:root[data-theme="sakura-sky"][data-glass-intensity="subtle"] {
+  --lg-top-rim-alpha: 58%;
+  --lg-specular-alpha: 26%;
+  --lg-pointer-alpha: 14%;
+}
+
+:root[data-glass-intensity="vivid"] {
+  --lg-blur: 28px;
+  --lg-blur-floating: 32px;
+  --lg-saturate: 220%;
+  --lg-brightness: 1.08;
+  --lg-popover-mix: 68%;
+  --lg-surface-mix: 62%;
+  --lg-chrome-mix: 66%;
+  --lg-floating-mix: 68%;
+  --lg-pill-mix: 56%;
+  --lg-top-rim-alpha: 58%;
+  --lg-edge-rim-alpha: 30%;
+  --lg-recess-groove-alpha: 44%;
+  --lg-inner-glow-alpha: 26%;
+  --lg-specular-alpha: 26%;
+  --lg-pointer-alpha: 24%;
+}
+
+:root[data-theme="sakura-sky"][data-glass-intensity="vivid"] {
+  --lg-top-rim-alpha: 94%;
+  --lg-specular-alpha: 58%;
+  --lg-pointer-alpha: 34%;
+}
+
+/* ============================================================================
+ * macOS 原生 NSGlassEffectView 激活协同（三档强度显式拉开，修复特异性锁死 Bug）
+ * ============================================================================ */
+
+:root[data-native-glass="1"][data-glass="liquid"],
+:root[data-native-glass="1"][data-glass="liquid"][data-glass-intensity="balanced"] {
+  --lg-shell-mix: 32%;
+  --lg-sidebar-mix: 28%;
+  --lg-popover-mix: 16%;
+  --lg-surface-mix: 52%;
+  --lg-chrome-mix: 36%;
+  --lg-floating-mix: 18%;
+  --lg-pill-mix: 46%;
+}
+
+:root[data-native-glass="1"][data-glass="liquid"][data-glass-intensity="subtle"] {
+  --lg-shell-mix: 52%;
+  --lg-sidebar-mix: 48%;
+  --lg-popover-mix: 28%;
+  --lg-surface-mix: 68%;
+  --lg-chrome-mix: 56%;
+  --lg-floating-mix: 30%;
+  --lg-pill-mix: 62%;
+}
+
+:root[data-native-glass="1"][data-glass="liquid"][data-glass-intensity="vivid"] {
+  --lg-shell-mix: 16%;
+  --lg-sidebar-mix: 14%;
+  --lg-popover-mix: 8%;
+  --lg-surface-mix: 38%;
+  --lg-chrome-mix: 20%;
+  --lg-floating-mix: 10%;
+  --lg-pill-mix: 34%;
+}
+
+/* 亮色主题在 macOS 原生玻璃下的日光通透梯度 */
+:root[data-native-glass="1"][data-theme="sakura-sky"][data-glass="liquid"],
+:root[data-native-glass="1"][data-theme="sakura-sky"][data-glass="liquid"][data-glass-intensity="balanced"] {
+  --lg-shell-mix: 30%;
+  --lg-sidebar-mix: 26%;
+  --lg-popover-mix: 14%;
+  --lg-surface-mix: 50%;
+  --lg-chrome-mix: 34%;
+  --lg-floating-mix: 16%;
+}
+
+:root[data-native-glass="1"][data-theme="sakura-sky"][data-glass="liquid"][data-glass-intensity="subtle"] {
+  --lg-shell-mix: 50%;
+  --lg-sidebar-mix: 46%;
+  --lg-popover-mix: 26%;
+  --lg-surface-mix: 66%;
+  --lg-chrome-mix: 54%;
+  --lg-floating-mix: 28%;
+}
+
+:root[data-native-glass="1"][data-theme="sakura-sky"][data-glass="liquid"][data-glass-intensity="vivid"] {
+  --lg-shell-mix: 14%;
+  --lg-sidebar-mix: 12%;
+  --lg-popover-mix: 6%;
+  --lg-surface-mix: 34%;
+  --lg-chrome-mix: 18%;
+  --lg-floating-mix: 8%;
+}
+
+:root[data-native-glass="1"][data-glass="frosted"] {
+  --lg-shell-mix: 66%;
+  --lg-sidebar-mix: 62%;
+  --lg-popover-mix: 54%;
+  --lg-surface-mix: 78%;
+  --lg-chrome-mix: 70%;
+  --lg-floating-mix: 58%;
+}
+
+/* 玻璃高对比文字辅助类（供托盘浮窗与高透光卡片显式复用） */
+.lg-text-primary {
+  color: var(--lg-ink-primary);
+  text-shadow: var(--lg-ink-shadow);
+}
+
+.lg-text-label {
+  color: var(--lg-ink-label);
+  text-shadow: var(--lg-ink-shadow);
+}
+
+.lg-text-disabled {
+  color: var(--lg-ink-disabled);
+}
+
+/* ============================================================================
+ * 1. 液态玻璃模式（data-glass="liquid"，默认）
+ * ============================================================================ */
+
+:root:not([data-glass]) .studio-surface-glass,
+:root[data-glass="liquid"] .studio-surface-glass {
+  background-color: var(--lg-bg);
+  background-image: var(--lg-specular);
+  -webkit-backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-saturate))
+    brightness(var(--lg-brightness));
+  backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-saturate))
+    brightness(var(--lg-brightness));
+  border-color: var(--lg-border-edge);
+  box-shadow: var(--lg-fresnel-inset);
+}
+
+:root:not([data-glass]) .studio-glass-chrome,
+:root[data-glass="liquid"] .studio-glass-chrome {
+  background-color: var(--lg-bg-chrome);
+  background-image:
+    radial-gradient(
+      420px circle at var(--lg-pointer-x) var(--lg-pointer-y),
+      color-mix(in oklab, var(--lg-specular-tint) var(--lg-pointer-alpha), transparent),
+      transparent 68%
+    ),
+    var(--lg-specular);
+  -webkit-backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-saturate))
+    brightness(var(--lg-brightness));
+  backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-saturate))
+    brightness(var(--lg-brightness));
+  border-color: var(--lg-border-edge);
+  box-shadow: var(--lg-fresnel-inset);
+}
+
+:root:not([data-glass]) .studio-glass-floating,
+:root[data-glass="liquid"] .studio-glass-floating {
+  background-color: var(--lg-bg-elevated);
+  background-image:
+    radial-gradient(
+      260px circle at var(--lg-pointer-x) var(--lg-pointer-y),
+      color-mix(in oklab, var(--lg-specular-tint) var(--lg-pointer-alpha), transparent),
+      transparent 72%
+    ),
+    var(--lg-specular);
+  -webkit-backdrop-filter: blur(var(--lg-blur-floating)) saturate(var(--lg-saturate))
+    brightness(var(--lg-brightness));
+  backdrop-filter: blur(var(--lg-blur-floating)) saturate(var(--lg-saturate))
+    brightness(var(--lg-brightness));
+  border-color: var(--lg-border-top);
+  box-shadow: var(--lg-shadow-floating), var(--lg-fresnel-inset);
+}
+
+:root:not([data-glass]) .studio-glass-pill,
+:root[data-glass="liquid"] .studio-glass-pill {
+  background-color: var(--lg-bg-pill);
+  background-image: linear-gradient(
+    180deg,
+    color-mix(in oklab, var(--lg-specular-tint) var(--lg-specular-alpha), transparent) 0%,
+    transparent 58%
+  );
+  border-color: var(--lg-border-edge);
+  box-shadow:
+    inset 0 1px 0 0 var(--lg-border-top),
+    inset 0 2px 3px -2px var(--lg-recess-groove),
+    0 2px 10px -4px color-mix(in oklab, #02040a 35%, transparent);
+  transition:
+    border-color 180ms ease,
+    box-shadow 180ms ease,
+    background-color 180ms ease;
+}
+
+/* 装饰性玻璃折射棱边微件（仅用于光学预览层，绝不包住正文） */
+:root:not([data-glass]) .studio-glass-refract-rim,
+:root[data-glass="liquid"] .studio-glass-refract-rim {
+  filter: url(#mm3a-liquid-refract);
+}
+
+/* ============================================================================
+ * 2. 经典磨砂模式（data-glass="frosted"）
+ * ============================================================================ */
+
+:root[data-glass="frosted"] .studio-surface-glass,
+:root[data-glass="frosted"] .studio-glass-chrome {
+  background-color: color-mix(in oklab, var(--color-studio-surface) 88%, transparent);
+  background-image: none;
+  -webkit-backdrop-filter: blur(14px) saturate(130%);
+  backdrop-filter: blur(14px) saturate(130%);
+  border-color: var(--color-studio-border);
+  box-shadow: inset 0 1px 0 0 color-mix(in oklab, var(--lg-specular-tint) 12%, transparent);
+}
+
+:root[data-glass="frosted"] .studio-glass-floating {
+  background-color: color-mix(in oklab, var(--color-studio-panel) 92%, transparent);
+  background-image: none;
+  -webkit-backdrop-filter: blur(16px) saturate(135%);
+  backdrop-filter: blur(16px) saturate(135%);
+  border-color: var(--color-studio-border);
+  box-shadow:
+    var(--lg-shadow),
+    inset 0 1px 0 0 color-mix(in oklab, var(--lg-specular-tint) 14%, transparent);
+}
+
+:root[data-glass="frosted"] .studio-glass-pill {
+  background-color: color-mix(in oklab, var(--color-studio-bg) 88%, transparent);
+  background-image: none;
+  border-color: var(--color-studio-border);
+  box-shadow: none;
+}
+
+/* ============================================================================
+ * 3. 关闭玻璃材质（data-glass="off"）：纯净实色
+ * ============================================================================ */
+
+:root[data-glass="off"] .studio-surface-glass,
+:root[data-glass="off"] .studio-glass-chrome {
+  background-color: var(--color-studio-surface);
+  background-image: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border-color: var(--color-studio-border);
+  box-shadow: none;
+}
+
+:root[data-glass="off"] .studio-glass-floating {
+  background-color: var(--color-studio-panel);
+  background-image: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border-color: var(--color-studio-border);
+  box-shadow: var(--lg-shadow);
+}
+
+:root[data-glass="off"] .studio-glass-pill {
+  background-color: var(--color-studio-bg);
+  background-image: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border-color: var(--color-studio-border);
+  box-shadow: none;
+}
+
+/* ============================================================================
+ * 4. Linux WebKitGTK / Wayland 专属光学调校
+ * 关闭重度 backdrop-filter 避免黑角与掉帧，保留多层光学渐变、1px 镜面高光线与柔光立体层次
+ * ============================================================================ */
+
+:root[data-os="linux"] .backdrop-blur-sm,
+:root[data-os="linux"] .backdrop-blur-md,
+:root[data-os="linux"] .backdrop-blur-xl,
+:root[data-os="linux"] .studio-surface-glass,
+:root[data-os="linux"] .studio-glass-chrome,
+:root[data-os="linux"] .studio-glass-floating,
+:root[data-os="linux"] .studio-glass-pill {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+:root[data-os="linux"]:not([data-glass]) .studio-surface-glass,
+:root[data-os="linux"][data-glass="liquid"] .studio-surface-glass,
+:root[data-os="linux"]:not([data-glass]) .studio-glass-chrome,
+:root[data-os="linux"][data-glass="liquid"] .studio-glass-chrome {
+  background-color: var(--color-studio-surface);
+  background-image:
+    radial-gradient(
+      380px circle at var(--lg-pointer-x) var(--lg-pointer-y),
+      color-mix(in oklab, var(--lg-specular-tint) var(--lg-pointer-alpha), transparent),
+      transparent 70%
+    ),
+    linear-gradient(
+      var(--lg-light-angle),
+      color-mix(in oklab, var(--lg-specular-tint) var(--lg-specular-alpha), transparent) 0%,
+      color-mix(in oklab, var(--lg-caustic-tint) 7%, transparent) 38%,
+      transparent 68%,
+      color-mix(in oklab, var(--lg-prism-tint) 6%, transparent) 100%
+    );
+  border-color: var(--lg-border-edge);
+  box-shadow: var(--lg-fresnel-inset);
+}
+
+:root[data-os="linux"]:not([data-glass]) .studio-glass-floating,
+:root[data-os="linux"][data-glass="liquid"] .studio-glass-floating {
+  /* 保持外缘实色底座防 WebKitGTK 透明黑角，叠加清透液态镜面光层 */
+  background-color: var(--color-studio-surface);
+  background-image:
+    radial-gradient(
+      260px circle at var(--lg-pointer-x) var(--lg-pointer-y),
+      color-mix(in oklab, var(--lg-specular-tint) var(--lg-pointer-alpha), transparent),
+      transparent 72%
+    ),
+    linear-gradient(
+      var(--lg-light-angle),
+      color-mix(in oklab, var(--lg-specular-tint) var(--lg-specular-alpha), transparent) 0%,
+      color-mix(in oklab, var(--color-studio-elevated) 28%, transparent) 46%,
+      color-mix(in oklab, var(--lg-caustic-tint) 8%, transparent) 100%
+    );
+  border-color: var(--lg-border-top);
+  box-shadow: var(--lg-shadow-floating), var(--lg-fresnel-inset);
+}
+
+:root[data-os="linux"][data-glass="frosted"] .studio-surface-glass,
+:root[data-os="linux"][data-glass="frosted"] .studio-glass-chrome {
+  background-color: var(--color-studio-surface);
+  background-image: linear-gradient(
+    180deg,
+    color-mix(in oklab, var(--lg-specular-tint) 6%, transparent) 0%,
+    transparent 45%
+  );
+  border-color: var(--color-studio-border);
+}
+
+:root[data-os="linux"][data-glass="frosted"] .studio-glass-floating {
+  background-color: var(--color-studio-panel);
+  background-image: linear-gradient(
+    180deg,
+    color-mix(in oklab, var(--lg-specular-tint) 7%, transparent) 0%,
+    transparent 45%
+  );
+  border-color: var(--color-studio-border);
+}
+
+/* 悬停高光放在基础药丸规则之后，保持 CSS 特异性单调递增 */
+:root:not([data-glass]) .studio-glass-pill:hover,
+:root[data-glass="liquid"] .studio-glass-pill:hover {
+  border-color: var(--lg-border-top);
+  box-shadow:
+    inset 0 1px 0 0 var(--lg-border-top),
+    0 0 0 1px color-mix(in oklab, var(--lg-caustic-tint) 22%, transparent),
+    0 4px 14px -4px color-mix(in oklab, #02040a 40%, transparent);
+}
+
+/* ============================================================================
+ * 5. macOS 26/27 原生 NSGlassEffectView 透出与防双重模糊死灰雾规则
+ * 底层 NSGlassEffectView 已执行唯一一次高质量 GPU 背景折射模糊，
+ * Web 侧窗体外壳、侧栏与托盘外壳必须关闭冗余 CSS backdrop-filter。
+ * ============================================================================ */
+
+:root[data-native-glass="1"]:not([data-glass="off"]),
+:root[data-native-glass="1"]:not([data-glass="off"]) body {
+  background-color: transparent;
+}
+
+:root[data-native-glass="1"]:not([data-glass="off"]) .studio-window-shell {
+  background-color: color-mix(in oklab, var(--color-studio-bg) var(--lg-shell-mix), transparent);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+:root[data-native-glass="1"]:not([data-glass="off"]) .studio-sidebar-shell {
+  background-color: color-mix(
+    in oklab,
+    var(--color-studio-surface) var(--lg-sidebar-mix),
+    transparent
+  );
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+:root[data-native-glass="1"]:not([data-glass="off"]) .studio-glass-chrome,
+:root[data-native-glass="1"]:not([data-glass="off"]) .tray-popover-shell,
+:root[data-native-glass="1"]:not([data-glass="off"]) [data-testid="tray-popover-card"] {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+:root[data-native-glass="1"]:not([data-glass="off"]) .tray-popover-shell,
+:root[data-native-glass="1"]:not([data-glass="off"]) [data-testid="tray-popover-card"] {
+  background-color: color-mix(in oklab, var(--color-studio-bg) var(--lg-popover-mix), transparent);
+}
+
+/* ============================================================================
+ * 6. 无障碍强降级：prefers-reduced-transparency & prefers-reduced-motion
+ * 使用与上面同级或更高选择器特异性，无需 !important 即可彻底回退为高对比度实色
+ * ============================================================================ */
+
+@media (prefers-reduced-transparency: reduce) {
+  :root[data-native-glass="1"]:not([data-glass="off"]) .studio-window-shell,
+  :root[data-native-glass="1"]:not([data-glass="off"]) .tray-popover-shell,
+  :root[data-native-glass="1"]:not([data-glass="off"]) [data-testid="tray-popover-card"] {
+    background-color: var(--color-studio-bg);
+  }
+
+  :root[data-native-glass="1"]:not([data-glass="off"]) .studio-sidebar-shell {
+    background-color: var(--color-studio-surface);
+  }
+
+  :root[data-glass] .studio-surface-glass,
+  :root[data-glass] .studio-glass-chrome,
+  :root:not([data-glass]) .studio-surface-glass,
+  :root:not([data-glass]) .studio-glass-chrome,
+  :root[data-os][data-glass] .studio-surface-glass,
+  :root[data-os][data-glass] .studio-glass-chrome {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    background-color: var(--color-studio-surface);
+    background-image: none;
+    border-color: var(--color-studio-border);
+    box-shadow: none;
+  }
+
+  :root[data-glass] .studio-glass-floating,
+  :root:not([data-glass]) .studio-glass-floating,
+  :root[data-os][data-glass] .studio-glass-floating {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    background-color: var(--color-studio-panel);
+    background-image: none;
+    border-color: var(--color-studio-border);
+    box-shadow: var(--lg-shadow);
+  }
+
+  :root[data-glass] .studio-glass-pill,
+  :root:not([data-glass]) .studio-glass-pill,
+  :root[data-os][data-glass] .studio-glass-pill,
+  :root[data-glass] .studio-glass-pill:hover,
+  :root:not([data-glass]) .studio-glass-pill:hover {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    background-color: var(--color-studio-bg);
+    background-image: none;
+    border-color: var(--color-studio-border);
+    box-shadow: none;
+  }
+
+  :root .backdrop-blur-sm,
+  :root .backdrop-blur-md,
+  :root .backdrop-blur-xl {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+
+  :root[data-glass] .studio-glass-refract-rim,
+  :root:not([data-glass]) .studio-glass-refract-rim {
+    filter: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root,
+  :root[data-theme],
+  :root[data-glass-intensity],
+  :root[data-theme][data-glass-intensity] {
+    --lg-pointer-alpha: 0%;
+  }
+
+  :root[data-glass] .studio-glass-pill,
+  :root:not([data-glass]) .studio-glass-pill,
+  :root[data-glass] .studio-surface-glass,
+  :root[data-glass] .studio-glass-chrome,
+  :root[data-glass] .studio-glass-floating {
+    transition: none;
+  }
+
+  :root[data-glass] .studio-glass-refract-rim,
+  :root:not([data-glass]) .studio-glass-refract-rim {
+    filter: none;
+  }
+}

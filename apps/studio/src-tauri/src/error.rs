@@ -95,6 +95,15 @@ impl CommandError {
         }
     }
 
+    pub fn protocol_error(message: impl Into<String>, details: Option<Value>) -> Self {
+        Self {
+            code: ErrorCode::ProtocolError,
+            message: message.into(),
+            recoverable: true,
+            details,
+        }
+    }
+
     pub fn flash_protection_blocked(action: &'static str, reason: impl Into<String>) -> Self {
         Self {
             code: ErrorCode::FlashProtectionBlocked,
@@ -125,6 +134,23 @@ impl CommandError {
                 "feature": feature,
                 "requiredTrack": required_track,
                 "currentTrack": current_track,
+            })),
+        }
+    }
+
+    #[cfg(not(desktop))]
+    pub fn unsupported_platform_capability(
+        feature: &'static str,
+        reason: &'static str,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            code: ErrorCode::UnsupportedCapability,
+            message: message.into(),
+            recoverable: true,
+            details: Some(json!({
+                "reason": reason,
+                "feature": feature,
             })),
         }
     }
@@ -166,6 +192,75 @@ impl From<RpcErrorCode> for ErrorCode {
     }
 }
 
+/// 将 `mm3a-core` 上报的固件能力描述规范化为前端 `m.errors.features` 英文键，杜绝 `en-US` 漏出中文。
+pub fn normalize_core_feature_key(feature: &str) -> &'static str {
+    let trimmed = feature.trim();
+    match trimmed {
+        "input_source_switch" => return "input_source_switch",
+        "lr_reverse" => return "lr_reverse",
+        "lr_reverse_temporary" => return "lr_reverse_temporary",
+        "auto_sleep" => return "auto_sleep",
+        "led_rgb_dimming" => return "led_rgb_dimming",
+        "lr_balance" => return "lr_balance",
+        "mono_downmix" => return "mono_downmix",
+        "boot_default_input" => return "boot_default_input",
+        "bt_advanced_ctrl" => return "bt_advanced_ctrl",
+        "bt_multipoint_labs" => return "bt_multipoint_labs",
+        "acm_i2c_debug" => return "acm_i2c_debug",
+        "hid_debug_only" | "debug_ram_snapshot" => return "debug_ram_snapshot",
+        "master_volume" => return "master_volume",
+        "vu_telemetry" => return "vu_telemetry",
+        "ldac_hires" => return "ldac_hires",
+        "native_file_picker" => return "native_file_picker",
+        _ => {}
+    }
+
+    if trimmed.starts_with("lr_reverse_temporary") {
+        return "lr_reverse_temporary";
+    }
+    if trimmed.contains("开机") || trimmed.contains("0x29") || trimmed.contains("BOOT_CONFIG") {
+        "boot_default_input"
+    } else if trimmed.contains("输入源") || trimmed.contains("0x2D") || trimmed.contains("F23") {
+        "input_source_switch"
+    } else if (trimmed.contains("左右") && trimmed.contains("互换"))
+        || trimmed.contains("0x30")
+        || trimmed.contains("F30")
+    {
+        "lr_reverse"
+    } else if trimmed.contains("休眠") || trimmed.contains("0x39") {
+        "auto_sleep"
+    } else if trimmed.contains("WS2812B") || trimmed.contains("RGB") || trimmed.contains("0x25") {
+        "led_rgb_dimming"
+    } else if trimmed.contains("平衡") {
+        "lr_balance"
+    } else if trimmed.contains("单声道") || trimmed.contains("下混") {
+        "mono_downmix"
+    } else if trimmed.contains("一拖二")
+        || trimmed.contains("Multipoint")
+        || trimmed.contains("op 0x0E")
+    {
+        "bt_multipoint_labs"
+    } else if trimmed.contains("配对")
+        || trimmed.contains("PDL")
+        || trimmed.contains("游戏模式")
+        || trimmed.contains("0x3C")
+    {
+        "bt_advanced_ctrl"
+    } else if trimmed.contains("I2C") || trimmed.contains("ACM8625S") {
+        "acm_i2c_debug"
+    } else if trimmed.contains("RAM") || trimmed.contains("快照") {
+        "debug_ram_snapshot"
+    } else if trimmed.contains("主音量") || trimmed.contains("0x24") {
+        "master_volume"
+    } else if trimmed.contains("VU") || trimmed.contains("遥测") || trimmed.contains("0x3B") {
+        "vu_telemetry"
+    } else if trimmed.contains("LDAC") || trimmed.contains("F16") {
+        "ldac_hires"
+    } else {
+        "firmware_feature"
+    }
+}
+
 impl From<DaemonError> for CommandError {
     fn from(err: DaemonError) -> Self {
         match err {
@@ -173,13 +268,25 @@ impl From<DaemonError> for CommandError {
                 code,
                 message,
                 recoverable,
-                details,
-            } => Self {
-                code: code.into(),
-                message,
-                recoverable,
-                details,
-            },
+                mut details,
+            } => {
+                if code == RpcErrorCode::UnsupportedCapability
+                    && let Some(Value::Object(ref mut map)) = details
+                {
+                    if let Some(raw_feature) = map.get("feature").and_then(Value::as_str) {
+                        let normalized = normalize_core_feature_key(raw_feature);
+                        map.insert("feature".to_owned(), Value::String(normalized.to_owned()));
+                    }
+                    map.entry("reason".to_owned())
+                        .or_insert_with(|| Value::String("unsupported_capability".to_owned()));
+                }
+                Self {
+                    code: code.into(),
+                    message,
+                    recoverable,
+                    details,
+                }
+            }
             DaemonError::Io(io_err) => Self::daemon_unavailable(
                 format!("无法连接本地 mm3a-daemon 守护进程：{io_err}"),
                 Some(json!({ "reason": "daemon_unavailable" })),
@@ -198,38 +305,134 @@ impl From<DaemonError> for CommandError {
 }
 
 impl From<CommunityError> for CommandError {
+    #[allow(clippy::too_many_lines)]
     fn from(err: CommunityError) -> Self {
         let message = err.to_string();
         match err {
-            CommunityError::AuthRequired { .. } | CommunityError::Unauthorized { .. } => {
-                Self::invalid_args(
-                    message,
-                    Some(json!({ "reason": "community_auth_required" })),
-                )
-            }
+            CommunityError::AuthRequired { .. }
+            | CommunityError::Unauthorized { .. }
+            | CommunityError::RefreshTokenChanged => Self::invalid_args(
+                message,
+                Some(json!({ "reason": "community_auth_required" })),
+            ),
+            CommunityError::PhonePasswordUnsupported => Self::invalid_args(
+                message,
+                Some(json!({ "reason": "community_phone_password_unsupported" })),
+            ),
+            CommunityError::InvalidAuthInput { field, reason } => Self::invalid_args(
+                message,
+                Some(json!({
+                    "reason": "community_invalid_args",
+                    "field": field,
+                    "detail": reason,
+                })),
+            ),
             CommunityError::InvalidCommunityPeq { .. }
             | CommunityError::InvalidPathSegment { .. }
             | CommunityError::InvalidFrequencyResponse { .. } => {
                 Self::invalid_args(message, Some(json!({ "reason": "community_invalid_args" })))
             }
-            CommunityError::Timeout { .. }
-            | CommunityError::Transport { .. }
-            | CommunityError::RateLimited { .. }
-            | CommunityError::ServerError { .. }
-            | CommunityError::HttpStatus { .. }
-            | CommunityError::Forbidden { .. }
-            | CommunityError::NotFound { .. }
-            | CommunityError::Decode { .. }
-            | CommunityError::ApiError { .. }
-            | CommunityError::RefreshTokenChanged => Self::transport_io(
+            CommunityError::Timeout { endpoint } | CommunityError::Transport { endpoint, .. } => {
+                Self::transport_io(
+                    message,
+                    Some(json!({
+                        "reason": "community_network_error",
+                        "endpoint": endpoint,
+                    })),
+                )
+            }
+            CommunityError::RateLimited {
+                endpoint,
+                retry_after_secs,
+                ..
+            } => Self::transport_io(
                 message,
-                Some(json!({ "reason": "community_network_error" })),
+                Some(json!({
+                    "reason": "community_rate_limited",
+                    "endpoint": endpoint,
+                    "status": 429,
+                    "retryAfterSecs": retry_after_secs,
+                })),
             ),
+            CommunityError::ServerError {
+                endpoint, status, ..
+            } => Self::transport_io(
+                message,
+                Some(json!({
+                    "reason": "community_server_error",
+                    "endpoint": endpoint,
+                    "status": status,
+                })),
+            ),
+            CommunityError::NotFound { endpoint, .. } => Self::with_details(
+                ErrorCode::ProtocolError,
+                message,
+                json!({
+                    "reason": "community_not_found",
+                    "endpoint": endpoint,
+                    "status": 404,
+                }),
+            ),
+            CommunityError::Forbidden { endpoint, .. } => Self::with_details(
+                ErrorCode::ProtocolError,
+                message,
+                json!({
+                    "reason": "community_forbidden",
+                    "endpoint": endpoint,
+                    "status": 403,
+                }),
+            ),
+            CommunityError::HttpStatus {
+                endpoint, status, ..
+            } => Self::with_details(
+                ErrorCode::ProtocolError,
+                message,
+                json!({
+                    "reason": "community_http_status",
+                    "endpoint": endpoint,
+                    "status": status,
+                }),
+            ),
+            CommunityError::Decode { endpoint, .. } => Self::with_details(
+                ErrorCode::ProtocolError,
+                message,
+                json!({
+                    "reason": "community_decode_error",
+                    "endpoint": endpoint,
+                }),
+            ),
+            CommunityError::ApiError { endpoint, code, .. } => {
+                let (err_code, reason) = map_community_api_code(code);
+                Self::with_details(
+                    err_code,
+                    message,
+                    json!({
+                        "reason": reason,
+                        "endpoint": endpoint,
+                        "apiCode": code,
+                    }),
+                )
+            }
             CommunityError::CredentialStore { .. }
             | CommunityError::CredentialStoreUnavailable { .. }
             | CommunityError::ClientBuild { .. }
             | CommunityError::SchemaSerialization { .. } => Self::internal(message),
         }
+    }
+}
+
+const fn map_community_api_code(code: i64) -> (ErrorCode, &'static str) {
+    match code {
+        1001 => (ErrorCode::InvalidArgs, "community_invalid_credentials"),
+        1002 => (ErrorCode::InvalidArgs, "community_username_exists"),
+        1003 => (ErrorCode::InvalidArgs, "community_email_exists"),
+        1005 => (ErrorCode::InvalidArgs, "community_account_disabled"),
+        1007 => (ErrorCode::InvalidArgs, "community_code_expired"),
+        1008 => (ErrorCode::InvalidArgs, "community_code_invalid"),
+        6001 => (ErrorCode::InvalidArgs, "community_account_not_found"),
+        6002 => (ErrorCode::InvalidArgs, "community_phone_not_bound"),
+        6004 | 6005 => (ErrorCode::InvalidArgs, "community_auth_required"),
+        _ => (ErrorCode::ProtocolError, "community_api_error"),
     }
 }
 
@@ -414,6 +617,18 @@ impl From<CoreError> for CommandError {
         if err.is_debug_guard_violation() {
             return Self::invalid_args(message, Some(json!({ "reason": "acm_i2c_debug_guard" })));
         }
+        if err.is_acm_i2c_nack() {
+            return Self::transport_io(message, Some(json!({ "reason": "acm8625s_i2c_nack" })));
+        }
+        if err.is_ble_guard_non_bt_rejected() {
+            return Self::transport_io(
+                message,
+                Some(json!({
+                    "reason": "ble_guard_non_bt_rejected",
+                    "attErrorCode": "0x08",
+                })),
+            );
+        }
         match err {
             CoreError::HidNotConnected => Self::with_details(
                 ErrorCode::DeviceNotFound,
@@ -437,7 +652,39 @@ impl From<CoreError> for CommandError {
                 feature,
                 required,
                 current,
-            } => Self::unsupported_capability(feature, required, current),
+            } => {
+                if feature.starts_with("lr_reverse_temporary")
+                    && (feature.contains("纯 BLE") || feature.contains("USB HID"))
+                {
+                    Self::with_details(
+                        ErrorCode::UnsupportedCapability,
+                        message,
+                        json!({
+                            "reason": "lr_reverse_temporary_requires_usb",
+                            "feature": "lr_reverse_temporary",
+                            "requiredTrack": required,
+                            "currentTrack": current,
+                        }),
+                    )
+                } else if feature == "hid_debug_only" {
+                    Self::with_details(
+                        ErrorCode::UnsupportedCapability,
+                        message,
+                        json!({
+                            "reason": "hid_debug_requires_usb",
+                            "feature": "debug_ram_snapshot",
+                            "requiredTrack": required,
+                            "currentTrack": current,
+                        }),
+                    )
+                } else {
+                    Self::unsupported_capability(
+                        normalize_core_feature_key(feature),
+                        required,
+                        current,
+                    )
+                }
+            }
             CoreError::InvalidPeqBandCount { actual } => Self::invalid_args(
                 message,
                 Some(json!({

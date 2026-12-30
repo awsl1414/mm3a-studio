@@ -18,8 +18,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use mm3a_core::{
-    ACM8625S_ADDR_MASTER_RIGHT, AcmI2cWriteRequest, ControllerTiming, Mm3aController,
-    PreGainWritePurpose, RamSnapshotRegion,
+    ACM8625S_ADDR_MASTER_RIGHT, AcmI2cReadRequest, AcmI2cWriteRequest, ControllerTiming,
+    Mm3aController, PreGainWritePurpose, RamSnapshotRegion,
 };
 use mm3a_daemon::{
     DaemonClient, DaemonConfig, DaemonError, DaemonRpcBackend, DaemonRuntime, DaemonServer,
@@ -252,6 +252,27 @@ async fn stock125_flash_wear_guard_and_autoeq_apo_over_uds() {
         }
     ));
 
+    // 原厂 Stock125 下 set_master_volume 与 set_mute 同样必须统一返回 FLASH_PROTECTION_BLOCKED。
+    let vol_err = backend.set_master_volume(10, None, None).await.unwrap_err();
+    assert!(matches!(
+        vol_err,
+        DaemonError::Rpc {
+            code: RpcErrorCode::FlashProtectionBlocked,
+            ..
+        }
+    ));
+    let mute_err = backend
+        .call_value(RpcMethod::DeviceSetMute, json!({ "muted": true }), None)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        mute_err,
+        DaemonError::Rpc {
+            code: RpcErrorCode::FlashProtectionBlocked,
+            ..
+        }
+    ));
+
     let v21_err = backend
         .set_lr_balance(-1.0, 0.0, true, None)
         .await
@@ -329,17 +350,29 @@ async fn v2debug_acm_crossover_guard_and_ram_snapshot_over_uds() {
         })
     ));
 
-    // 合法的 Page 0x04: 0x7C..0x83 同步 0 dB 平衡写入必须放行并审计。
+    // 合法的 Page 0x04: 0x7C..0x83 同步 0 dB 平衡写入必须放行并审计，且可经 debug.acm_i2c_read 读回。
+    let good_data = vec![0x00, 0x80, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00];
     let good_req = AcmI2cWriteRequest {
         chip_addr: ACM8625S_ADDR_MASTER_RIGHT,
         page: 0x04,
         reg: 0x7C,
-        data: vec![0x00, 0x80, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00],
+        data: good_data.clone(),
         acknowledge_crossover_guard: true,
     };
     let (_new_rev, wr) = backend.debug_acm_i2c_write(&good_req, None).await.unwrap();
     assert_eq!(wr.bytes_written, 8);
     assert!(wr.audited);
+
+    let rd = backend
+        .debug_acm_i2c_read(AcmI2cReadRequest {
+            chip_addr: ACM8625S_ADDR_MASTER_RIGHT,
+            page: 0x04,
+            reg: 0x7C,
+            len: 8,
+        })
+        .await
+        .unwrap();
+    assert_eq!(rd.data, good_data);
 
     let ram = backend
         .debug_ram_snapshot(&[RamSnapshotRegion::SysState, RamSnapshotRegion::VuMeters])
@@ -356,4 +389,295 @@ async fn v2debug_acm_crossover_guard_and_ram_snapshot_over_uds() {
 
     let _ = debug_tx.send(true);
     debug_handle.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn device_list_reports_exact_hid_and_ble_connected_flags() {
+    let sock = unique_socket_path("devlist");
+    let (shutdown_tx, handle, runtime) = spawn_daemon(sock.clone(), FirmwareTrack::V2Full).await;
+    let backend = DaemonRpcBackend::new(&sock, "test-devlist-client");
+
+    // 1. USB HID + BLE 同时在线。
+    let (_, list_dual) = backend
+        .call_value(RpcMethod::DeviceList, json!({}), None)
+        .await
+        .unwrap();
+    assert_eq!(list_dual["devices"].as_array().unwrap().len(), 1);
+    assert_eq!(list_dual["devices"][0]["hidConnected"], json!(true));
+    assert_eq!(list_dual["devices"][0]["bleConnected"], json!(true));
+
+    // 2. 模拟物理拔出 USB-C 线，仅剩 BLE 在线（满足安全 OTA 前置条件）。
+    runtime.controller().detach_hid().await;
+    let (_, list_ble) = backend
+        .call_value(RpcMethod::DeviceList, json!({}), None)
+        .await
+        .unwrap();
+    assert_eq!(list_ble["devices"].as_array().unwrap().len(), 1);
+    assert_eq!(list_ble["devices"][0]["hidConnected"], json!(false));
+    assert_eq!(list_ble["devices"][0]["bleConnected"], json!(true));
+
+    // 3. 全部断开时返回空列表（Fail-Closed）。
+    runtime.controller().detach_ble().await;
+    let (_, list_empty) = backend
+        .call_value(RpcMethod::DeviceList, json!({}), None)
+        .await
+        .unwrap();
+    assert_eq!(list_empty["devices"].as_array().unwrap().len(), 0);
+
+    let _ = shutdown_tx.send(true);
+    handle.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn concurrent_dual_writes_same_expected_revision_allow_one_and_reject_one_with_conflict() {
+    let sock = unique_socket_path("concurrent-rev");
+    let (shutdown_tx, handle, _runtime) = spawn_daemon(sock.clone(), FirmwareTrack::V2Full).await;
+
+    let mut client_a = DaemonClient::connect(&sock, "client-a").await.unwrap();
+    let mut client_b = DaemonClient::connect(&sock, "client-b").await.unwrap();
+    let base_rev = client_a
+        .call(RpcMethod::DaemonPing, json!({}), None)
+        .await
+        .unwrap()
+        .revision;
+
+    // 两个客户端携带完全相同的 expectedRevision 并发发起写请求：
+    // write_lock 必须保证恰好 1 个成功推进 revision，另 1 个失败并报 revision_conflict。
+    let (rsp_a, rsp_b) = tokio::join!(
+        client_a.call(
+            RpcMethod::DeviceSetMasterVolume,
+            json!({ "volume": 11, "mute": false }),
+            Some(base_rev),
+        ),
+        client_b.call(
+            RpcMethod::DeviceSetMasterVolume,
+            json!({ "volume": 14, "mute": false }),
+            Some(base_rev),
+        ),
+    );
+    let rsp_a = rsp_a.unwrap();
+    let rsp_b = rsp_b.unwrap();
+
+    let (ok_rsp, err_rsp) = match (rsp_a.ok, rsp_b.ok) {
+        (true, false) => (rsp_a, rsp_b),
+        (false, true) => (rsp_b, rsp_a),
+        other => panic!("并发双写同 expectedRevision 必须恰好 1 成功 1 失败，实际为 {other:?}"),
+    };
+    assert_eq!(ok_rsp.revision, base_rev + 1);
+    let err = err_rsp.error.expect("失败响应必含 error 对象");
+    assert_eq!(err.code, RpcErrorCode::InvalidArgs);
+    assert_eq!(
+        err.details.as_ref().and_then(|d| d.get("reason")),
+        Some(&json!("revision_conflict"))
+    );
+
+    drop(client_a);
+    drop(client_b);
+    let _ = shutdown_tx.send(true);
+    handle.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn ota_preflight_and_start_synchronously_reject_hid_attached_even_when_usb_disconnected_claimed()
+ {
+    let sock = unique_socket_path("ota-hid-guard");
+    let (shutdown_tx, handle, runtime) = spawn_daemon(sock.clone(), FirmwareTrack::Stock125).await;
+
+    let fot_path =
+        std::env::temp_dir().join(format!("mm3a-d-ota-guard-{}.fot", std::process::id()));
+    let receipt_path = std::env::temp_dir().join(format!(
+        "mm3a-d-ota-guard-receipt-{}.json",
+        std::process::id()
+    ));
+    std::fs::write(&fot_path, mm3a_fot::build_default_synthetic_fot()).unwrap();
+
+    let mut client = DaemonClient::connect(&sock, "ota-guard-test")
+        .await
+        .unwrap();
+    let params = json!({
+        "fotPath": fot_path,
+        "currentSource": "Bluetooth",
+        "usbCableDisconnected": true,
+        "acPowerStable": true,
+        "receiptPath": receipt_path,
+    });
+
+    // 1. HID 句柄仍在线时，即使请求伪报 usbCableDisconnected=true，ota.preflight 与 ota.start 都必须立即同步拒绝！
+    let preflight_rsp = client
+        .call(RpcMethod::OtaPreflight, params.clone(), None)
+        .await
+        .unwrap();
+    assert!(!preflight_rsp.ok);
+    let pf_err = preflight_rsp.error.unwrap();
+    assert_eq!(pf_err.code, RpcErrorCode::OtaPreflightFailed);
+    assert_eq!(
+        pf_err.details.as_ref().and_then(|d| d.get("reason")),
+        Some(&json!("usb_still_connected"))
+    );
+
+    let start_rsp = client
+        .call(RpcMethod::OtaStart, params.clone(), None)
+        .await
+        .unwrap();
+    assert!(!start_rsp.ok);
+    let st_err = start_rsp.error.unwrap();
+    assert_eq!(st_err.code, RpcErrorCode::OtaPreflightFailed);
+    assert_eq!(
+        st_err.details.as_ref().and_then(|d| d.get("reason")),
+        Some(&json!("usb_still_connected"))
+    );
+    // 失败后 RAII 守卫必须回滚 in_progress=false，不残留锁死状态。
+    assert!(!runtime.is_ota_in_progress());
+
+    // 2. 拔除 HID 但同时也断开 BLE 时，同样必须同步报 OTA_PREFLIGHT_FAILED (ble_not_connected)。
+    runtime.controller().detach_hid().await;
+    runtime.controller().detach_ble().await;
+    let no_ble_pf = client
+        .call(RpcMethod::OtaPreflight, params.clone(), None)
+        .await
+        .unwrap();
+    assert!(!no_ble_pf.ok);
+    let no_ble_err = no_ble_pf.error.unwrap();
+    assert_eq!(no_ble_err.code, RpcErrorCode::OtaPreflightFailed);
+    assert_eq!(
+        no_ble_err.details.as_ref().and_then(|d| d.get("reason")),
+        Some(&json!("ble_not_connected"))
+    );
+
+    let _ = std::fs::remove_file(&fot_path);
+    let _ = std::fs::remove_file(&receipt_path);
+    drop(client);
+    let _ = shutdown_tx.send(true);
+    handle.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn uds_parent_dir_is_0700_and_sleep_timeout_dispatches_to_hardware() {
+    let id = SOCKET_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let parent_dir =
+        std::env::temp_dir().join(format!("mm3a-d-private-{}-{id}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&parent_dir);
+    let sock = parent_dir.join("mm3a-daemon.sock");
+
+    let (shutdown_tx, handle, _runtime) = spawn_daemon(sock.clone(), FirmwareTrack::V2Full).await;
+    let dir_mode = std::fs::metadata(&parent_dir).unwrap().permissions().mode() & 0o777;
+    assert_eq!(
+        dir_mode, 0o700,
+        "自建 UDS 父目录必须为 0700，实际为 {dir_mode:o}"
+    );
+
+    let backend = DaemonRpcBackend::new(&sock, "test-sleep-client");
+    let (_, res) = backend.set_auto_sleep(true, Some(900), None).await.unwrap();
+    assert_eq!(res["timeoutSec"], json!(900));
+    assert_eq!(res["timeoutAppliedViaHid"], json!(true));
+    assert_eq!(res["snapshot"]["sleep"]["auto_sleep_enabled"], json!(true));
+    assert_eq!(res["snapshot"]["sleep"]["timeout_sec"], json!(900));
+
+    let (_, snap) = backend.snapshot().await.unwrap();
+    assert_eq!(snap.sleep.timeout_sec, 900);
+
+    let _ = shutdown_tx.send(true);
+    handle.await.unwrap().unwrap();
+    let _ = std::fs::remove_dir_all(&parent_dir);
+}
+
+#[tokio::test]
+async fn uds_volume_command_persistence_modes_and_debug_agent_0x3e_endpoints() {
+    use mm3a_protocol::{PersistenceMode, VolumeCommand};
+
+    let sock = unique_socket_path("v2debug-w3");
+    let (shutdown_tx, handle, _runtime) = spawn_daemon(sock.clone(), FirmwareTrack::V2Debug).await;
+    let backend = DaemonRpcBackend::new(&sock, "test-w3-client");
+
+    // 1. 强类型 VolumeCommand（相对步进 + 静音翻转 + 持久绝对值）
+    let (_, step_res) = backend
+        .apply_volume_command(VolumeCommand::relative_step(3, true), None)
+        .await
+        .unwrap();
+    assert_eq!(step_res["volume"], json!(13));
+    assert_eq!(step_res["muted"], json!(false));
+
+    let (_, toggle_res) = backend
+        .apply_volume_command(VolumeCommand::toggle_mute(), None)
+        .await
+        .unwrap();
+    assert_eq!(toggle_res["muted"], json!(true));
+
+    // delta = 17 越界必须拒绝
+    let bad_step = backend
+        .apply_volume_command(VolumeCommand::relative_step(17, true), None)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        bad_step,
+        DaemonError::Rpc {
+            code: RpcErrorCode::InvalidArgs,
+            ..
+        }
+    ));
+
+    // 2. 双模式开关显式 temporary / persistent
+    let (_, lr_tmp) = backend
+        .set_lr_reverse_with_persistence(true, PersistenceMode::Temporary, None)
+        .await
+        .unwrap();
+    assert_eq!(lr_tmp["applied"], json!(true));
+    let (_, gm_persist) = backend
+        .set_bt_game_mode_with_persistence(true, PersistenceMode::Persistent, None)
+        .await
+        .unwrap();
+    assert_eq!(gm_persist["persistence"], json!("persistent"));
+
+    // 3. step_pre_gain 零磨损钳位
+    let (_, pg_res) = backend
+        .step_pre_gain(-2.5, PreGainWritePurpose::InteractiveVolume, None)
+        .await
+        .unwrap();
+    assert!((pg_res["preGainDb"].as_f64().unwrap() - (-2.5)).abs() < 0.05);
+
+    // 4. HID 0x3E 调试代理未武装拦截 -> 武装 -> ring_log / ram_peek / ram_snapshot(rawHex)
+    assert!(!backend.debug_agent_status().await.unwrap().armed);
+    assert!(backend.debug_ram_peek(0x0002_BBE0, 16).await.is_err());
+
+    let (_, armed_st) = backend.debug_agent_arm(true, None).await.unwrap();
+    assert!(armed_st.armed);
+
+    let ring = backend.debug_ring_log().await.unwrap();
+    assert_eq!(ring["entriesHex"].as_str().unwrap().len(), 10);
+
+    let peek = backend.debug_ram_peek(0x0002_BBE0, 16).await.unwrap();
+    assert_eq!(peek["len"], json!(16));
+    assert!(peek["rawHex"].as_str().unwrap().starts_with("5632"));
+
+    // 5. D-04: 独立 device.set_off_timer RPC（纯 RAM HID 0x2E，拒绝启用时 minutes=0）
+    let (_, off_res) = backend.set_off_timer(true, 30, None).await.unwrap();
+    assert_eq!(off_res["action"], json!("set_off_timer"));
+    assert_eq!(off_res["enabled"], json!(true));
+    assert_eq!(off_res["minutes"], json!(30));
+    assert_eq!(off_res["persistence"], json!("temporary"));
+    assert_eq!(off_res["transportFrameHex"], json!("4b012e02011e"));
+
+    let bad_off = backend.set_off_timer(true, 0, None).await.unwrap_err();
+    assert!(matches!(
+        bad_off,
+        DaemonError::Rpc {
+            code: RpcErrorCode::InvalidArgs,
+            ..
+        }
+    ));
+
+    // 6. D-17: device.set_prompt_tone 支持可选 persistence
+    let (_, pt_tmp) = backend
+        .set_prompt_tone_with_persistence(true, 0, PersistenceMode::Temporary, None)
+        .await
+        .unwrap();
+    assert_eq!(pt_tmp["muted"], json!(true));
+    assert_eq!(pt_tmp["persistence"], json!("temporary"));
+
+    let ram = backend.debug_ram_snapshot(&[]).await.unwrap();
+    assert_eq!(ram.regions.len(), 5);
+    assert!(ram.regions.iter().all(|r| r.raw_hex.is_some()));
+
+    let _ = shutdown_tx.send(true);
+    handle.await.unwrap().unwrap();
 }

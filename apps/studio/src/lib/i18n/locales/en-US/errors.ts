@@ -2,36 +2,44 @@ import type { Messages } from '../../types';
 
 export const errors = {
   byCode: {
-    INVALID_ARGS: 'Parameter is outside the protocol boundary',
-    DEVICE_NOT_FOUND: 'No connected MOONDROP MM3A device found',
-    IDENTITY_REJECTED: 'Fail-Closed device identity verification failed; access rejected',
-    FLASH_PROTECTION_BLOCKED: 'ADR-002 SPI NOR Flash wear guard blocked high-frequency write',
-    UNSUPPORTED_CAPABILITY: 'Feature is not supported by the active firmware track',
-    PROTOCOL_ERROR: 'Device protocol validation error',
-    FOT_VALIDATION_FAILED: '.fot firmware container safety verification failed',
-    OTA_PREFLIGHT_FAILED: 'BLE FF15 OTA preflight safety check failed',
-    TRANSPORT_IO: 'Device transport I/O error or timeout',
-    DAEMON_UNAVAILABLE: 'Local mm3a-daemon service is unavailable',
-    INTERNAL_ERROR: 'Internal application state or IPC error',
+    INVALID_ARGS: 'Input parameter is outside the valid range',
+    DEVICE_NOT_FOUND: 'No connected MOONDROP MM3A speaker found',
+    IDENTITY_REJECTED: 'Device identity check failed; connection declined',
+    FLASH_PROTECTION_BLOCKED:
+      'Internal storage protection is active on stock firmware; high-frequency adjustment is disabled',
+    UNSUPPORTED_CAPABILITY: 'This feature is not supported by the current firmware version',
+    PROTOCOL_ERROR: 'Unexpected device response; action canceled',
+    FOT_VALIDATION_FAILED: 'Firmware file verification failed; confirm the file is valid for MM3A',
+    OTA_PREFLIGHT_FAILED: 'Wireless Bluetooth upgrade precheck failed',
+    TRANSPORT_IO: 'Device connection error or timeout',
+    DAEMON_UNAVAILABLE: 'Local background device service is unavailable',
+    INTERNAL_ERROR: 'Internal application error; refresh and try again',
   },
   features: {
     input_source_switch: 'Input source switching',
+    master_volume: 'In-app hardware master volume',
     lr_reverse: 'L/R channel swap',
+    lr_reverse_temporary: 'Temporary L/R channel swap',
     auto_sleep: 'Dynamic auto sleep',
-    led_rgb_dimming: '24-bit WS2812B dimming & custom RGB',
+    led_rgb_dimming: 'Front indicator dimming & custom RGB',
+    led_blackout: 'Night indicator blackout',
     lr_balance: 'Fine L/R balance',
     mono_downmix: 'Mono monitor downmix',
-    boot_default_input: 'Power-on default input persistence',
-    bt_advanced_ctrl: 'v2.1 Bluetooth pairing & PDL controls',
-    bt_multipoint_labs: 'Bluetooth Multipoint Labs toggle',
-    acm_i2c_debug: 'Guarded Dual ACM8625S I2C debug',
-    debug_ram_snapshot: 'Read-only RAM / NVRAM diagnostic snapshot',
+    boot_default_input: 'Power-on default input setting',
+    bt_game_mode: '60ms Bluetooth low-latency game mode',
+    bt_advanced_ctrl: 'Bluetooth pairing & history management',
+    bt_multipoint_labs: 'Bluetooth Multipoint toggle',
+    vu_telemetry: 'Live stereo level & Bluetooth status metering',
+    prompt_tone: 'Prompt tone mute control',
+    ldac: 'Sony LDAC high-bitrate toggle',
+    acm_i2c_debug: 'Amplifier register diagnostics',
+    debug_ram_snapshot: 'Read-only status diagnostic snapshot',
   },
   byReason: {
     flash_wear_guard:
-      'High-frequency HID 0x23 (PRE_GAIN) writes on stock 1.2.5 wear out the non-replaceable internal SPI NOR Flash (ADR-002). Upgrade to v2-lite / v2-full.',
+      'To protect internal storage on stock 1.2.5 firmware, high-frequency software volume control is disabled. Use the speaker knob or upgrade to v2 firmware.',
     unsupported_capability: (featureLabel: string, currentTrack: string, requiredTrack: string) =>
-      `Active firmware track (${currentTrack}) does not support "${featureLabel}". Upgrade to ${requiredTrack}.`,
+      `Current firmware (${currentTrack}) does not support "${featureLabel}". Upgrade to ${requiredTrack} to use it.`,
     peq_band_index_out_of_range: (index: string, bandCount: string) =>
       `PEQ band index out of range: expected 0..${bandCount}, got ${index}.`,
     peq_freq_out_of_range: (freqHz: string, minHz: string, maxHz: string) =>
@@ -41,56 +49,150 @@ export const errors = {
     peq_gain_out_of_range: (gainDb: string, minDb: string, maxDb: string) =>
       `PEQ band gain out of range: must be within ${minDb} to ${maxDb} dB, got ${gainDb} dB.`,
     pre_gain_out_of_range: (preGainDb: string, minDb: string, maxDb: string) =>
-      `PRE_GAIN must stay strictly within [${minDb}, ${maxDb}] dB (positive gain forbidden by Erratum E-07), got ${preGainDb} dB.`,
+      `Pre-gain headroom must be within [${minDb}, ${maxDb}] dB (positive boost is disabled to prevent clipping), got ${preGainDb} dB.`,
     master_volume_out_of_range: (volume: string, max: string) =>
       `Master volume step out of range: must be within 0–${max}, got ${volume}.`,
     auto_sleep_timeout_out_of_range: (timeoutSec: string, minSec: string, maxSec: string) =>
       `Auto-sleep timeout must be 0 (stock default) or ${minSec}–${maxSec} seconds, got ${timeoutSec}s.`,
     peq_band_count_invalid: (actualCount: string, expectedCount: string) =>
-      `Atomic PEQ batch write requires exactly ${expectedCount} bands, got ${actualCount}.`,
+      `Batch EQ update requires exactly ${expectedCount} bands, got ${actualCount}.`,
     peq_band_index_duplicate: (duplicateIndex: string) =>
       `Duplicate PEQ band index detected: Band #${duplicateIndex}. Indices 0..7 must be unique.`,
-    peq_bands_invalid: (detail: string) => `PEQ band set validation failed: ${detail}`,
+    peq_bands_invalid: (detail: string) => `PEQ band validation failed: ${detail}`,
     forbidden_command: (cmd: string) =>
-      `Security guardrail permanently blocked forbidden command ${cmd} (wired OTA or unconfirmed dangerous bypass).`,
+      `Safety policy blocked restricted command ${cmd}; this action is not permitted.`,
     lr_balance_out_of_range: (balanceDb: string, minDb: string, maxDb: string) =>
       `Fine L/R balance must stay within [${minDb}, +${maxDb}] dB, got ${balanceDb} dB.`,
-    hid_not_connected: 'USB HID 0x4B device is not connected. Check the cable and try again.',
+    hid_not_connected: 'USB control link is not connected. Check the cable and try again.',
     ble_not_connected:
-      'BLE GATT peripheral is not connected. Ensure Bluetooth is active and in range.',
-    no_transport:
-      'No active transport (USB HID or BLE) is attached yet. Waiting for device connection.',
+      'Bluetooth device is not connected. Confirm Bluetooth is enabled and within range.',
+    no_transport: 'No active USB or Bluetooth connection detected. Connect the speaker and retry.',
     mislabeled_qualcomm_e10: (sizeFormatted: string) =>
-      `Blocked mislabeled Qualcomm APPUHDR5 binary (${sizeFormatted} B, Erratum E-10: not a Bluetrum MM3A image).`,
+      `Rejected incompatible firmware file (${sizeFormatted} bytes): this file is not intended for MOONDROP MM3A.`,
     invalid_size: (actualFormatted: string, expectedFormatted: string) =>
-      `Invalid .fot container size: got ${actualFormatted} B, expected exact ${expectedFormatted} B.`,
-    invalid_magic: 'Invalid .fot header magic (missing Bluetrum FOT\\0 signature).',
+      `Firmware file size mismatch: got ${actualFormatted} bytes, expected ${expectedFormatted} bytes.`,
+    invalid_magic: 'Invalid firmware format: missing valid MM3A firmware header.',
     invalid_product_id: (actualPid: string, expectedPid: string) =>
-      `ROM Product ID mismatch: got ${actualPid}, expected MM3A ${expectedPid}.`,
-    crc_mismatch: 'Firmware container or frame CRC check failed. Re-download and verify integrity.',
+      `Firmware model identifier mismatch: got ${actualPid}, expected ${expectedPid}.`,
+    crc_mismatch: 'Firmware integrity check failed. Re-download the file and verify integrity.',
     manifest_rejected: (version: string) =>
-      `Firmware entry (version ${version}) matched the security baseline blocklist and was rejected.`,
-    identity_rejected:
-      'Device VID/PID or BLE service signature failed Fail-Closed verification; access denied.',
+      `Firmware version ${version} is marked incompatible and was rejected.`,
+    identity_rejected: 'Connected device did not pass MOONDROP MM3A identity verification.',
     stale_generation: (expected: string, current: string) =>
-      `Device session generation expired (expected ${expected}, current ${current}). Reconnect to continue.`,
+      `Device session expired (expected ${expected}, current ${current}). Reconnect and try again.`,
     hid_command_collision: (expectedCmd: string, actualCmd: string) =>
-      `USB HID 0x4B response collision (expected ${expectedCmd}, got ${actualCmd}). Close browser WebHID or other controllers and retry.`,
+      `USB control response conflict (expected ${expectedCmd}, got ${actualCmd}). Close other apps or browser tabs controlling the speaker and retry.`,
     readback_mismatch: (field: string, expected: string, actual: string) =>
-      `Post-write readback mismatch on field ${field}: expected ${expected}, got ${actual}.`,
+      `Device state verification mismatch on ${field}: expected ${expected}, got ${actual}. Refresh and retry.`,
     ble_timeout: (operation: string, timeoutMs: string) =>
-      `Timed out waiting for BLE ${operation} response (${timeoutMs} ms).`,
+      `Timed out waiting for Bluetooth ${operation} response (${timeoutMs} ms). Move closer and try again.`,
     ota_preflight_failed:
-      'BLE FF15 OTA preflight failed. Verify Bluetooth mode, unplugged USB-C cable and stable AC power.',
+      'Wireless Bluetooth upgrade precheck failed. Verify Bluetooth mode, unplugged USB-C cable and stable AC power.',
+    ota_target_profile_mismatch: (selectedProfile: string, detectedProfile: string) =>
+      `Selected upgrade target (${selectedProfile}) does not match the loaded firmware file (${detectedProfile}); upgrade canceled.`,
+    usb_still_connected:
+      'USB-C data cable is still connected. Unplug the USB-C cable and keep only Bluetooth connected before upgrading.',
     multipoint_ldac_mutex:
-      'Enabling Bluetooth Multipoint Labs requires acknowledging Labs risk and automatically disabling Sony LDAC to prevent A2DP buffer overflow.',
+      'Please confirm the experimental notice and allow disabling Sony LDAC before enabling Bluetooth Multipoint.',
     dangerous_confirm_required:
-      'High-risk command HID 0x05 clears Bluetooth pairings and immediately powers off the speaker (Erratum E-11); explicit double confirmation is required.',
+      'Clearing Bluetooth pairings and powering off is a high-risk action; complete confirmation before continuing.',
+    acm_i2c_debug_guard:
+      'Amplifier diagnostics guard blocked an out-of-range address or protected crossover register write.',
+    acm8625s_i2c_nack:
+      'Amplifier register write did not receive hardware acknowledgement and was not applied. Check the device connection and try again.',
+    ble_guard_non_bt_rejected:
+      'Bluetooth wireless control is unavailable while the speaker is on a non-Bluetooth input. Switch to Bluetooth input or connect via USB-C and try again.',
+    lr_reverse_temporary_requires_usb:
+      'Over Bluetooth only, L/R channel swap supports persistent saving only. Connect via USB-C to use session-only mode.',
+    hid_debug_requires_usb:
+      'Diagnostic RAM snapshots and register debugging require a USB-C connection and are unavailable over Bluetooth only.',
+    invalid_i2c_byte: (field: string, value: string) =>
+      `Invalid register byte for ${field} (${value}); enter a hex value within 0x00–0xFF.`,
+    baseline_version_mismatch:
+      'Selected baseline file does not match the official MM3A 1.2.5 baseline. Choose the correct factory firmware.',
+    fot_io_error:
+      'Failed to read or write the local firmware file. Check the path, file permissions and disk space.',
+    fot_validation_failed: 'Firmware file integrity or checksum verification failed.',
+    daemon_unavailable:
+      'Local background device service is not running or unreachable. Check the service status and retry.',
+    daemon_rpc_protocol_error:
+      'Received an unexpected response from the local background service. Restart the service or refresh.',
+    revision_conflict: 'Device state changed concurrently. Refresh the latest status and retry.',
     autoeq_insufficient_points:
       'AutoEQ requires at least 2 valid (freq Hz, SPL dB) measurement points. Check your CSV / REW data.',
+    autoeq_invalid_max_boost: 'AutoEQ max boost cap is out of range (must be within 0.0–12.0 dB).',
     apo_empty_document: 'No valid Equalizer APO / REW Filter or Preamp lines found in text.',
-    community_credentials_required: 'Account and password or verification code are required.',
-    community_auth_required: 'Sign in to MOONDROP Hub before publishing a preset.',
+    apo_parse_error:
+      'Failed to parse Equalizer APO / REW syntax. Check frequency, gain and Q values.',
+    apo_unsupported_filter: (filterType: string) =>
+      `Equalizer APO text contains an unsupported MM3A filter type: ${filterType}.`,
+    community_credentials_required: 'Enter your email or username and password.',
+    community_auth_required:
+      'Your MOONDROP Hub session has expired or is not signed in. Please sign in again.',
+    community_invalid_credentials:
+      'Incorrect account or password. Check your credentials and try again.',
+    community_username_exists:
+      'This username is already taken. Choose another username and try again.',
+    community_email_exists:
+      'This email address is already registered. Sign in with it or use another email.',
+    community_account_disabled:
+      'This MOONDROP Hub account is disabled. Contact support for assistance.',
+    community_code_expired:
+      'The verification code has expired. Request a new email verification code and try again.',
+    community_code_invalid:
+      'The verification code is incorrect. Check the code in your email and try again.',
+    community_account_not_found:
+      'Account not found. Check your input, selected service region, or register a new account.',
+    community_phone_not_bound:
+      'This account does not have a phone number bound yet. Open MOONDROP Hub Web to bind one.',
+    community_phone_password_unsupported:
+      'MOONDROP Hub does not support signing in with a phone number and password. Use your bound email or username, or open MOONDROP Hub Web for SMS code sign-in.',
+    community_open_web_failed:
+      'Unable to launch the system browser automatically. Please visit MOONDROP Hub Web manually.',
+    community_code_login_unsupported:
+      'SMS code sign-in is not available in the desktop app. Use password sign-in or open MOONDROP Hub Web.',
+    community_invalid_args:
+      'Community request arguments are incomplete or exceed allowed field limits.',
+    community_network_error:
+      'Failed to reach MOONDROP Hub or request timed out. Check your network or selected region.',
+    community_rate_limited: 'MOONDROP Hub rate limit reached. Please wait a moment and try again.',
+    community_rate_limited_retry: (seconds: string) =>
+      `MOONDROP Hub rate limit reached. Please try again in ${seconds} seconds.`,
+    community_server_error: (status: string) =>
+      `MOONDROP Hub service is temporarily unavailable (HTTP ${status}). Try again later or switch service region.`,
+    community_not_found:
+      'The requested MOONDROP Hub item or endpoint was not found. Refresh the list or check for an app update.',
+    community_forbidden:
+      'Access was denied by MOONDROP Hub. Check your account permissions or selected service region.',
+    community_http_status: (status: string) =>
+      `MOONDROP Hub returned an unexpected response status (HTTP ${status}). Check your request and try again.`,
+    community_decode_error:
+      'Unable to read the response format from MOONDROP Hub. Try again later or check for an app update.',
+    community_api_error: (apiCode: string) =>
+      `MOONDROP Hub rejected the request (error code ${apiCode}). Review your input or try again later.`,
+    community_preset_not_found: 'The requested community preset no longer exists.',
+    community_title_required: 'Enter a preset title before publishing.',
+    preview_disabled_in_production: 'Preview firmware switching is unavailable in release builds.',
+    volume_step_delta_invalid: (delta: string, maxDelta: string) =>
+      `Volume step delta ${delta} is out of range (must be a non-zero integer within ±${maxDelta}).`,
+    switch_persistence_temporary_only:
+      'This control is session-only and cannot be saved persistently on the speaker.',
+    switch_persistence_persistent_only:
+      'This control currently only supports persistent saving on the speaker.',
+    hotkey_shortcut_empty: 'Enabled shortcut bindings cannot have an empty key combination.',
+    hotkey_shortcut_conflict: (shortcut: string) =>
+      `Shortcut ${shortcut} conflicts with another enabled action. Choose a unique combination.`,
+    scene_rule_process_hint_empty:
+      'Enabled auto-scene rules must include a foreground process keyword.',
+    transport_io: 'USB or Bluetooth communication failed; the device may have disconnected.',
+    protocol_error: 'Device returned unexpected data; action canceled. Refresh and try again.',
+    internal_error: 'Internal application error occurred. Inspect logs and refresh connection.',
+    linux_pkexec_unavailable:
+      'No graphical system authorization agent was found. Copy the fallback terminal command in Settings to complete setup.',
+    linux_udev_install_failed:
+      'Failed to install Linux USB access rules. Try copying the fallback terminal command in Settings.',
+    invalid_custom_theme:
+      'Custom theme contains an invalid name or color value. Check all #RRGGBB hex colors and try again.',
   },
   fallbackWithDetail: (baseMessage: string, technicalDetail: string) =>
     `${baseMessage} (${technicalDetail})`,

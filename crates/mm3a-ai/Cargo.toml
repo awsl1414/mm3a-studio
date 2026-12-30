@@ -1,0 +1,28 @@
+[package]
+name = "mm3a-ai"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "MM3A Studio 可扩展 AI 基座（多服务商协议、离线确定性引擎与硬件安全防火墙）"
+
+[features]
+default = ["client", "schemars"]
+client = ["dep:reqwest", "dep:tokio"]
+schemars = ["dep:schemars"]
+
+[dependencies]
+mm3a-protocol.workspace = true
+reqwest = { workspace = true, optional = true }
+schemars = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, optional = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "io-util"] }
+
+[lints]
+workspace = true

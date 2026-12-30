@@ -6,12 +6,15 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 use clap::{Parser, ValueEnum};
-use mm3a_core::Mm3aController;
+use mm3a_core::{Mm3aController, ReconnectCoordinator, ReconnectOutcome, ReconnectPolicy};
 use mm3a_daemon::{
-    DAEMON_NAME, DAEMON_VERSION, DaemonConfig, DaemonRuntime, DaemonServer, default_daemon_endpoint,
+    DAEMON_NAME, DAEMON_VERSION, DaemonConfig, DaemonRuntime, DaemonServer, EventTopic,
+    NativeDiscoverySource, default_daemon_endpoint, refresh_native_transports,
 };
+use serde_json::json;
 use tokio::sync::watch;
 
 /// 显式离线仿真模式可选固件轨道（仅 `--mock-track` 显式指定时启用）。
@@ -67,7 +70,7 @@ async fn main() -> ExitCode {
         max_clients: args.max_clients.max(1),
     };
 
-    let controller = match build_controller(args.mock_track).await {
+    let controller = match build_controller(args.mock_track, args.print_health).await {
         Ok(ctrl) => ctrl,
         Err(msg) => {
             eprintln!("{msg}");
@@ -96,6 +99,10 @@ async fn main() -> ExitCode {
         let _ = shutdown_tx.send(true);
     });
 
+    if args.mock_track.is_none() {
+        spawn_native_hotplug_watcher(Arc::clone(&runtime), shutdown_rx.clone());
+    }
+
     let server = DaemonServer::new(runtime);
     match server.serve_until(shutdown_rx).await {
         Ok(()) => ExitCode::SUCCESS,
@@ -106,7 +113,10 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn build_controller(mock_track: Option<MockTrackArg>) -> Result<Arc<Mm3aController>, String> {
+async fn build_controller(
+    mock_track: Option<MockTrackArg>,
+    skip_native_probe: bool,
+) -> Result<Arc<Mm3aController>, String> {
     if let Some(track_arg) = mock_track {
         #[cfg(feature = "mock")]
         {
@@ -125,8 +135,98 @@ async fn build_controller(mock_track: Option<MockTrackArg>) -> Result<Arc<Mm3aCo
         }
     }
 
-    // 默认 Fail-Closed 真实设备待机模式：未发现并核验物理设备前绝不伪造已连接或解锁 v2 能力。
-    Ok(Arc::new(Mm3aController::new(None, None)))
+    // 默认 Fail-Closed 真实设备模式：启动时主动探测一次物理 USB HID / BLE 设备，
+    // 未发现或未通过两级身份校验时保持未连接态，绝不伪造已连接。
+    let ctrl = Arc::new(Mm3aController::new(None, None));
+    if !skip_native_probe {
+        let source = Arc::new(NativeDiscoverySource::default());
+        let coordinator = ReconnectCoordinator::new(
+            Arc::clone(&ctrl),
+            source,
+            ReconnectPolicy {
+                wake_settle_ms: 0,
+                max_attempts: 1,
+                ..ReconnectPolicy::default()
+            },
+        );
+        match coordinator.scan_and_attach_once().await {
+            Ok(Some(ReconnectOutcome::Connected {
+                unit_key,
+                capabilities,
+                ..
+            })) => {
+                eprintln!(
+                    "[mm3a-daemon] 已挂载真实 MM3A 设备：{unit_key}（轨道 {:?}）",
+                    capabilities.track
+                );
+            }
+            Ok(_) => {}
+            Err(err) => {
+                eprintln!("[mm3a-daemon] 启动原生设备探测未挂载设备（保持 Fail-Closed）：{err}");
+            }
+        }
+    }
+    Ok(ctrl)
+}
+
+/// 在真实硬件模式下周期性刷新 USB HID / BLE 连接态，确保实机插拔与 OTA 前 USB 断开及时反映到 `device.list`。
+fn spawn_native_hotplug_watcher(
+    runtime: Arc<DaemonRuntime>,
+    mut shutdown_rx: watch::Receiver<bool>,
+) {
+    tokio::spawn(async move {
+        const POLL_INTERVAL: Duration = Duration::from_secs(3);
+        const BLE_SCAN_EVERY_TICKS: u64 = 3;
+
+        let source = NativeDiscoverySource::default();
+        let mut ticker = tokio::time::interval(POLL_INTERVAL);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // 首次 tick 立即返回；启动前已完成首轮探测，跳过首拍。
+        ticker.tick().await;
+        let mut tick_count: u64 = 0;
+
+        loop {
+            tokio::select! {
+                _ = shutdown_rx.changed() => {
+                    if *shutdown_rx.borrow() {
+                        break;
+                    }
+                }
+                _ = ticker.tick() => {
+                    if *shutdown_rx.borrow() {
+                        break;
+                    }
+                    if runtime.is_ota_in_progress() {
+                        continue;
+                    }
+                    tick_count = tick_count.wrapping_add(1);
+                    let allow_ble_scan = tick_count.is_multiple_of(BLE_SCAN_EVERY_TICKS);
+                    let changed = refresh_native_transports(
+                        runtime.controller(),
+                        &source,
+                        allow_ble_scan,
+                    )
+                    .await;
+                    if changed {
+                        let (hid_connected, ble_connected) =
+                            runtime.controller().transport_status().await;
+                        let track = runtime.controller().track();
+                        let rev = runtime.bump_revision();
+                        runtime.publish_event(
+                            EventTopic::DeviceConnectionChanged,
+                            rev,
+                            json!({
+                                "connected": hid_connected || ble_connected,
+                                "hidConnected": hid_connected,
+                                "bleConnected": ble_connected,
+                                "track": track,
+                            }),
+                        );
+                    }
+                }
+            }
+        }
+    });
 }
 
 async fn wait_for_shutdown_signal() {

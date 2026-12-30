@@ -1,13 +1,15 @@
-/* Module C — GAIA Feature 31 (0x3E/0x3F, 严格 <=20 B) 与共享状态读写助手
+/* Module C — GAIA Feature 31 (0x3E/0x3F, op 0x01..0x0F, 严格 <=20 B) 与共享状态读写助手
  * - .cave_c2_helpers：短读助手 v2_read_boot_3b
- * - .cave_c3_helpers：共享写入助手与 F5 校验（紧跟 iCache 锁定 v2_ota_disc_guard 之后）
- * - .cave_c6：状态快照（查表紧凑版）+ GAIA F31 主分发器 + 短读助手
+ * - .cave_c3_helpers：Guard v2 F5 校验与共享配置写入器（sleep_tmo/led/boot，支持 persist=0/1）
+ * - .cave_c4_copy：紧凑字节拷贝 v2_copy_bytes
+ * - .cave_c6：状态快照（查表紧凑版）+ GAIA F31 op 0x01..0x09 分发器
+ * - .cave_c9：GAIA F31 op 0x0A..0x0F 分发器 + HID/GAIA 共用 BT/声学/VU 控制助手
  */
 #include "v2_common.inc"
 
 #ifdef V2_ENABLE_FULL
 
-.section .cave_c2_helpers, "ax"
+.section .cave_c13_rd, "ax"
 
 .globl v2_read_boot_3b
 v2_read_boot_3b:
@@ -23,14 +25,15 @@ v2_read_boot_3b:
 
 .section .cave_c3_helpers, "ax"
 
-/* Guard v2 F5 (0x0A) 白名单校验 */
+/* Guard v2 F5 (0x0A) 白名单校验：仅允许 op 1..=5 与 op 6(PEQ)，拒绝 op==0 */
 .globl v2_bg_allowlist_f5
 v2_bg_allowlist_f5:
     addi t3, t4, -6
     beqz t3, .Lf5_peq
     addi t3, t4, -3
     beqz t3, .Lf5_5b
-    sltiu t3, t4, 6
+    addi t3, t4, -1
+    sltiu t3, t3, 5
     beqz t3, .Lf5_no
     li   t3, 4
     j    .Lf5_len
@@ -54,9 +57,9 @@ v2_bg_allowlist_f5:
     li   t3, 1
     jr   t1
 
-.section .cave_c4_copy, "ax"
+.section .cave_c14, "ax"
 
-/* 紧凑字节拷贝辅助（18 B，放于 C4 尾部空闲区）：a0=dst, a1=src, a2=count */
+/* 紧凑字节拷贝辅助（18 B）：a0=dst, a1=src, a2=count */
 .globl v2_copy_bytes
 v2_copy_bytes:
     lbu  a4, 0(a1)
@@ -69,31 +72,53 @@ v2_copy_bytes:
 
 .section .cave_c3_helpers, "ax"
 
-/* v2_apply_sleep_tmo_buf(a0=buf_ptr, a1=len) -> a0=0/1 */
-.globl v2_apply_sleep_tmo_buf
-v2_apply_sleep_tmo_buf:
-    jalr t0, tp, 0x8c
+/* v2_set_sleep_tmo_ram(a0=buf_ptr, a1=len) -> a0=0/1（仅校验并写入 RAM，不触发刷盘） */
+.globl v2_set_sleep_tmo_ram
+v2_set_sleep_tmo_ram:
     c.li a4, 2
-    bltu a1, a4, .Lret1_c2
-    lbu  a4, 0(a0)
-    lbu  a5, 1(a0)
-    c.slli a5, 8
-    or   a0, a4, a5
-    c.beqz a0, 1f
-    li   a4, 60
-    bltu a0, a4, .Lret1_c2
-    li   a4, 0xFFFF
-    beq  a0, a4, .Lret1_c2
+    bltu a1, a4, .Lret1_leaf
+    lbu  a5, 0(a0)
+    lbu  a4, 1(a0)
+    c.slli a4, 8
+    c.or a5, a4
+    c.beqz a5, 1f
+    addi a4, a5, -60
+    c.lui a2, 0x10
+    addi a2, a2, -61                   /* 0xFFFF - 60 = 0xFFC3；合法范围 0 或 60..65534 */
+    bgeu a4, a2, .Lret1_leaf
 1:
     lui  a2, V2_RAM_HI
-    sh   a0, V2_CFG_SLEEP_TMO_OFF(a2)
-.Lsave_ret0:
-    jal  ra, v2_cfg_save_sync
+    sh   a5, V2_CFG_SLEEP_TMO_OFF(a2)
     c.li a0, 0
-    jalr zero, tp, 0xc2
-.Lret1_c2:
+    ret
+.Lret1_leaf:
     c.li a0, 1
-    jalr zero, tp, 0xc2
+    ret
+
+/* v2_apply_sleep_tmo_buf(a0=buf_ptr, a1=len) -> a0=0/1（支持 [lo, hi] 默认 persist=1 或 [lo, hi, persist]） */
+.globl v2_apply_sleep_tmo_buf
+v2_apply_sleep_tmo_buf:
+    jalr t0, tp, 0x84                  /* push ra, s0 */
+    c.li s0, 1                         /* 默认 persist=1 */
+    c.li a4, 3
+    bltu a1, a4, 1f
+    lbu  s0, 2(a0)
+    c.li a4, 2
+    bgeu s0, a4, .Lret1_be
+1:
+    c.jal v2_set_sleep_tmo_ram
+    c.bnez a0, .Lpop_be
+    c.beqz s0, .Lret0_be
+    jal  ra, v2_cfg_save_sync
+.Lret0_be:
+    c.li a0, 0
+.Lpop_be:
+    jalr zero, tp, 0xbe
+.Lret1_be:
+    c.li a0, 1
+    c.j  .Lpop_be
+
+.section .cave_c13_rd, "ax"
 
 /* v2_read_vol_3b(a0=dst): [vol, mute, 16]（出口保留 a3=SYS_HI<<12） */
 .globl v2_read_vol_3b
@@ -111,32 +136,9 @@ v2_read_vol_3b:
     sb   a4, 2(a0)
     ret
 
-/* v2_apply_vol(a0=payload_ptr, a1=len) -> a0=0/1 */
-.globl v2_apply_vol
-v2_apply_vol:
-    jalr t0, tp, 0x7a
-    c.mv s0, a0
-    c.mv s1, a1
-    c.beqz s1, .Lret1_ba
-    lbu  a0, 0(s0)
-    c.li a4, 17
-    bgeu a0, a4, .Lret1_ba
-    jal  ra, stock_bsp_set_volume
-    c.li a4, 2
-    bltu s1, a4, .Lret0_ba
-    lbu  a0, 1(s0)
-    bgeu a0, a4, .Lret0_ba
-    lui  a5, 0x62
-    sb   a0, 0x00c(a5)
-    jal  ra, stock_uac_mute
-.Lret0_ba:
-    c.li a0, 0
-    jalr zero, tp, 0xba
-.Lret1_ba:
-    c.li a0, 1
-    jalr zero, tp, 0xba
+.section .cave_c3_helpers, "ax"
 
-/* v2_apply_led(a0=payload_ptr, a1=len) -> a0=0/1 */
+/* v2_apply_led(a0=payload_ptr, a1=len) -> a0=0/1（mode ∈ {0,1,2}，严格校验 persist<2 后再修改状态） */
 .globl v2_apply_led
 v2_apply_led:
     jalr t0, tp, 0x7a
@@ -145,67 +147,99 @@ v2_apply_led:
     c.li a4, 2
     bltu s1, a4, .Lret1_ba
     lbu  a5, 0(s0)
-    bgeu a5, a4, .Lret1_ba
+    c.li a3, 3
+    bgeu a5, a3, .Lret1_ba
+    c.li a3, 6
+    bltu s1, a3, 1f
+    lbu  a3, 5(s0)
+    bgeu a3, a4, .Lret1_ba
+1:
     lui  a2, V2_RAM_HI
     lbu  a4, V2_CFG_FLAGS_OFF(a2)
-    c.andi a4, ~V2_FLAG_LED_CUSTOM_RGB
-    c.slli a5, 2
-    c.or a4, a5
+    andi a4, a4, ~V2_FLAG_LED_MODE_MASK
+    c.beqz a5, 10f
+    c.addi a5, -1
+    c.beqz a5, 11f
+    ori  a4, a4, V2_FLAG_LED_VU_RHYTHM
+    c.j  10f
+11:
+    ori  a4, a4, V2_FLAG_LED_CUSTOM_RGB
+10:
     sb   a4, V2_CFG_FLAGS_OFF(a2)
     lbu  a4, 1(s0)
     sb   a4, V2_CFG_LED_BRI_OFF(a2)
     c.li a4, 5
-    bltu s1, a4, 1f
+    bltu s1, a4, 2f
     addi a0, a2, V2_CFG_RGB_R_OFF
     addi a1, s0, 2
     c.li a2, 3
     jal  ra, v2_copy_bytes
-1:
+2:
     jal  ra, stock_led_update
     c.li a4, 6
-    bltu s1, a4, 2f
+    bltu s1, a4, 3f
     lbu  a4, 5(s0)
     c.beqz a4, .Lret0_ba
-2:
+3:
     jal  ra, v2_cfg_save_sync
-    c.j  .Lret0_ba
+.Lret0_ba:
+    c.li a0, 0
+.Lpop_ba:
+    jalr zero, tp, 0xba
+.Lret1_ba:
+    c.li a0, 1
+    c.j  .Lpop_ba
 
-/* v2_apply_boot(a0=payload_ptr, a1=len) -> a0=0/1 */
+/* v2_apply_boot(a0=payload_ptr, a1=len) -> a0=0/1（LEN=1..3 默认 persist=1；LEN>=4 第 4 字节支持 persist=0/1） */
 .globl v2_apply_boot
 v2_apply_boot:
-    jalr t0, tp, 0x8c
-    c.beqz a1, .Lret1_c2
+    jalr t0, tp, 0x84                  /* push ra, s0 */
+    c.beqz a1, .Lret1_be
     lbu  a5, 0(a0)
     li   a3, 0xFF
     beq  a5, a3, 1f
     c.li a4, 5
-    bgeu a5, a4, .Lret1_c2
+    bgeu a5, a4, .Lret1_be
 1:
+    c.li s0, 1                         /* 默认 persist=1 */
+    c.li a4, 4
+    bltu a1, a4, 2f
+    lbu  s0, 3(a0)
+    c.li a4, 2
+    bgeu s0, a4, .Lret1_be
+2:
     lui  a2, V2_RAM_HI
-    sb   a5, V2_CFG_BOOT_SRC_OFF(a2)
     lbu  a4, V2_CFG_FLAGS_OFF(a2)
     c.andi a4, ~V2_FLAG_BOOT_OVR
-    beq  a5, a3, 2f
+    beq  a5, a3, 3f
     ori  a4, a4, V2_FLAG_BOOT_OVR
-2:
-    c.li a3, 3
-    bltu a1, a3, 3f
-    lbu  a3, 1(a0)
-    andi a3, a3, V2_FLAG_VALID_MASK
-    lbu  a5, 2(a0)
-    c.and a5, a3
-    not  a3, a3
-    c.and a4, a3
-    c.or a4, a5
 3:
+    c.li a3, 3
+    bltu a1, a3, 4f
+    /* 保留位 bit7 (0x80) 必须在写 RAM/NVRAM 前零副作用拒收，严禁静默掩码 */
+    lb   a3, 1(a0)
+    bltz a3, .Lret1_be
+    lb   t0, 2(a0)
+    bltz t0, .Lret1_be
+    xor  t0, t0, a4
+    and  t0, t0, a3
+    xor  a4, a4, t0
+    /* 互斥校验：(flags & 0x44) == 0x44 必须在写 RAM/NVRAM 前零副作用拒收 */
+    andi t0, a4, V2_FLAG_LED_MODE_MASK
+    addi t0, t0, -V2_FLAG_LED_MODE_MASK
+    beqz t0, .Lret1_be
+4:
+    sb   a5, V2_CFG_BOOT_SRC_OFF(a2)
     sb   a4, V2_CFG_FLAGS_OFF(a2)
     c.srli a4, 3
     c.andi a4, 1
     lui  a3, SYS_HI
     sb   a4, PROMPT_MUTE_LO(a3)
-    c.j  .Lsave_ret0
+    c.beqz s0, .Lret0_be
+    jal  ra, v2_cfg_save_sync
+    c.j  .Lret0_be
 
-.section .cave_c6, "ax"
+.section .cave_c13, "ax"
 
 /* v2_fill_status_snapshot(a0=dst, a1=compact): 查表紧凑版 */
 .globl v2_fill_status_snapshot
@@ -247,7 +281,6 @@ v2_fill_status_snapshot:
     addi a1, a2, V2_CFG_SLEEP_TMO_OFF
     c.li a2, 6
     jal  ra, v2_copy_bytes
-    /* v2_copy_bytes 结束后 a1 正好指向 V2_CFG_BOOT_SRC (0x2BBEA) */
     lbu  a4, 0(a1)
     sb   a4, 20(s0)
     c.lui a5, 0x14
@@ -272,8 +305,9 @@ v2_fill_status_snapshot:
     .byte 0x97, 2, 0x00, 3, 0x34, 6, 0x91, 9
     .byte 0x7E, 17, 0x7B, 18, 0x8C, 19, 0x87, 21, 0x9A, 22
 
+.section .cave_c6, "ax"
 .balign 2
-/* ===== GAIA Feature 31 (0x3E/0x3F) 统一控制面分发器 ===== */
+/* ===== GAIA Feature 31 (0x3E/0x3F) 统一控制面分发器（op 0x01..0x0F）===== */
 .globl v2_gaia_f31_mux
 v2_gaia_f31_mux:
     li   a4, 0x3E
@@ -290,21 +324,27 @@ v2_gaia_f31_mux:
     lbu  a4, 1(s0)
     addi a4, a4, -0x1D
     c.bnez a4, .Lf31_done
-    lbu  a5, 3(s0)
-    slli a3, a5, 24
-    c.addi a5, -1
-    c.li a4, 9
-    bgeu a5, a4, .Lf31_done
+    /* 丢弃通知位（bit 7 置位，如 0x80..0xFF） */
+    lb   a5, 3(s0)
+    bltz a5, .Lf31_done
 
     c.addi sp, -32
     li   a4, 0x000004FF
     c.swsp a4, 0(sp)
+    slli a3, a5, 24
     li   a4, 0x003F1D00
     c.or a4, a3
     c.swsp a4, 4(sp)
 
+    c.addi a5, -1
+    c.li a4, 15
+    bgeu a5, a4, .Lf_err_unsup
+
     addi a0, s0, 4
     addi a1, s1, -4
+    c.li a4, 9
+    bgeu a5, a4, .Lf_to_v21
+
     c.beqz a5, .Lf_gslp
     c.addi a5, -1
     c.beqz a5, .Lf_sslp
@@ -322,69 +362,108 @@ v2_gaia_f31_mux:
     c.beqz a5, .Lf_gbt
 
     jal  ra, v2_apply_boot
-    c.bnez a0, .Lf_err
+    c.bnez a0, v2_gaia_f31_err_param
+    c.j  .Lf_rbt
 .Lf_gbt:
+    c.bnez a1, v2_gaia_f31_err_param
+.Lf_rbt:
     addi a0, sp, 8
     jal  ra, v2_read_boot_3b
     c.j  .Lf_send3
 
+.Lf_to_v21:
+    j    v2_gaia_f31_v21_dispatch
+
 .Lf_svol:
     jal  ra, v2_apply_vol
-    c.bnez a0, .Lf_err
+    c.bnez a0, v2_gaia_f31_err_param
     c.li a1, 2
     c.j  1f
 .Lf_gvol:
+    c.bnez a1, v2_gaia_f31_err_param
     c.li a1, 3
 1:
-    /* v2_read_vol_3b 仅改写 a3/a4/a5，原样保留 a1 响应长度 */
     addi a0, sp, 8
     jal  ra, v2_read_vol_3b
-    c.j  .Lf_send
+    c.j  v2_gaia_f31_send
 
 .Lf_sled:
     jal  ra, v2_apply_led
-    c.bnez a0, .Lf_err
+    c.bnez a0, v2_gaia_f31_err_param
+    c.j  .Lf_rled
 .Lf_gled:
+    c.bnez a1, v2_gaia_f31_err_param
+.Lf_rled:
     addi a0, sp, 8
     jal  ra, v2_read_led_5b
     c.li a1, 5
-    c.j  .Lf_send
+    c.j  v2_gaia_f31_send
 
 .Lf_snap:
+    c.bnez a1, v2_gaia_f31_err_param
     addi a0, sp, 8
     c.li a1, 1
     jal  ra, v2_fill_status_snapshot
     c.li a1, 16
-    c.j  .Lf_send
+    c.j  v2_gaia_f31_send
 
+/* op 0x02 SET_SLEEP：[en](1) / [en, persist](2) / [en, tmo_lo, tmo_hi](3) / [en, tmo_lo, tmo_hi, persist](4) */
 .Lf_sslp:
-    c.beqz a1, .Lf_err
+    c.beqz a1, v2_gaia_f31_err_param
+    c.li a4, 5
+    bgeu a1, a4, v2_gaia_f31_err_param
     lbu  a3, 0(a0)
     c.li a4, 2
-    bgeu a3, a4, .Lf_err
+    bgeu a3, a4, v2_gaia_f31_err_param
+    c.li a5, 1                         /* 默认 persist=1 */
+    beq  a1, a4, .Lss_p2
+    c.li a4, 4
+    beq  a1, a4, .Lss_p4
+    c.j  .Lss_chk_tmo
+.Lss_p2:
+    lbu  a5, 1(a0)
+    c.j  .Lss_chk_p
+.Lss_p4:
+    lbu  a5, 3(a0)
+.Lss_chk_p:
+    c.li a4, 2
+    bgeu a5, a4, v2_gaia_f31_err_param
+.Lss_chk_tmo:
+    sb   a5, 28(sp)                    /* 暂存 persist */
     c.li a4, 3
-    bltu a1, a4, 1f
+    bltu a1, a4, 2f
     c.addi a0, 1
-    jal  ra, v2_apply_sleep_tmo_buf
-    c.bnez a0, .Lf_err
-1:
+    c.li a1, 2
+    jal  ra, v2_set_sleep_tmo_ram
+    c.bnez a0, v2_gaia_f31_err_param
+2:
     lbu  a0, 4(s0)
+    lbu  a1, 28(sp)
     jal  ra, v2_set_auto_sleep
+    c.j  .Lf_rslp
 .Lf_gslp:
+    c.bnez a1, v2_gaia_f31_err_param
+.Lf_rslp:
     addi a0, sp, 8
     jal  ra, v2_read_sleep_3b
 .Lf_send3:
     c.li a1, 3
-    c.j  .Lf_send
+    c.j  v2_gaia_f31_send
 
-.Lf_err:
+.Lf_err_unsup:
+    c.li a2, 1                         /* COMMAND_NOT_SUPPORTED */
+    c.j  .Lf_err_code
+.globl v2_gaia_f31_err_param
+v2_gaia_f31_err_param:
+    c.li a2, 5                         /* INVALID_PARAMETER */
+.Lf_err_code:
     lbu  a4, 7(sp)
     ori  a4, a4, 0x80
     sb   a4, 7(sp)
-    c.li a4, 5
-    sb   a4, 8(sp)
+    sb   a2, 8(sp)
     c.li a1, 1
-.Lf_send:
+.globl v2_gaia_f31_send
+v2_gaia_f31_send:
     sb   a1, 3(sp)
     c.addi a1, 8
     c.mv a0, sp
@@ -392,4 +471,307 @@ v2_gaia_f31_mux:
     c.addi16sp sp, 32
 .Lf31_done:
     j    stock_gaia_done
+
+/* GAIA F31 op 0x0E SET 专用尾部：先发 ACK 回复再调 0x1005E66C（对齐原厂 GAIA F16 时序） */
+.globl v2_gaia_f31_send_then_mp
+v2_gaia_f31_send_then_mp:
+    sb   a1, 3(sp)
+    c.addi a1, 8
+    c.mv a0, sp
+    jal  ra, stock_gaia_send
+    c.addi16sp sp, 32
+    jal  ra, stock_bt_multipoint_apply
+    c.j  .Lf31_done
+
+.section .cave_c9, "ax"
+
+/* ===== 洞位 C9（0x1004422C..0x100443FF，468 B）：GAIA F31 op 0x0A..0x0F 与共享控制助手 ===== */
+
+/* 共享 14 B VU + BT 遥测填充器（HID 0x3B 与 GAIA F31 op 0x0A 共用） */
+.globl v2_fill_vu_14b
+v2_fill_vu_14b:
+    jalr t0, tp, 0x84                  /* push ra, s0 */
+    c.mv s0, a0
+    jal  ra, v2_fill_vu_core
+    jal  ra, stock_bt_conn_state
+    sb   a0, 8(s0)
+    jal  ra, stock_bt_link_count
+    sb   a0, 9(s0)
+    lui  a5, 0x21
+    lbu  a4, 0x711(a5)
+    sb   a4, 10(s0)
+    lui  a5, 0x41
+    lhu  a4, 0x774(a5)
+    sb   a4, 11(s0)
+    c.srli a4, 8
+    sb   a4, 12(s0)
+    jal  ra, stock_bt_game_get
+    sb   a0, 13(s0)
+    jalr zero, tp, 0xbe
+
+.section .cave_c14, "ax"
+
+/* 共享 BT 游戏模式控制：a0=en(0/1), a1=persist(0/1) -> a0=0/1 */
+.globl v2_apply_bt_game_mode
+v2_apply_bt_game_mode:
+    c.li a4, 2
+    bgeu a0, a4, .Lc9_ret1
+    bgeu a1, a4, .Lc9_ret1
+    jalr t0, tp, 0x7a                  /* push ra, s0, s1 */
+    c.mv s0, a0
+    c.mv s1, a1
+    c.beqz s0, 1f
+    jal  ra, stock_bt_game_enable
+    c.j  2f
+1:
+    jal  ra, stock_bt_game_disable
+2:
+    c.beqz s1, 3f
+    lui  a5, V2_RAM_HI
+    lbu  a4, V2_VOL_EXT_FLAGS_OFF(a5)
+    c.andi a4, ~V2_EXT_FLAG_BT_GAME
+    c.slli s0, 1
+    c.or a4, s0
+    sb   a4, V2_VOL_EXT_FLAGS_OFF(a5)
+    jal  ra, v2_cfg_ext_save_sync
+3:
+    c.li a0, 0
+    jalr zero, tp, 0xba
+
+/* 共享 BT 一拖二 Labs 控制：a0=en, a1=force_disable_ldac, a2=persist -> a0=0/1
+ * 仅更新 RAM/LDAC 能力位 0x17E4E bit6/NVRAM，不主动调 stock_bt_multipoint_apply（由调用方按时序调用）。
+ */
+.globl v2_apply_bt_multipoint
+v2_apply_bt_multipoint:
+    c.li a4, 2
+    bgeu a0, a4, .Lc9_ret1
+    bgeu a1, a4, .Lc9_ret1
+    bgeu a2, a4, .Lc9_ret1
+    c.beqz a0, 1f
+    c.beqz a1, .Lc9_ret1
+1:
+    jalr t0, tp, 0x7a                  /* push ra, s0, s1 */
+    c.mv s0, a0
+    c.mv s1, a2
+    c.beqz s0, 2f
+    lui  a4, SYS_HI
+    sb   zero, LDAC_EN_LO(a4)
+    c.beqz s1, 2f
+    addi a0, a4, LDAC_EN_LO
+    li   a1, V2_LDAC_NVRAM_KEY
+    c.li a2, 1
+    jal  ra, stock_cm_write
+2:
+    addi a4, s0, 1
+    c.lui a5, 0x18
+    sb   a4, -0x1ac(a5)                /* *(u8*)0x17E54 = en + 1 */
+    c.beqz s0, 22f
+    lhu  a4, -0x1b2(a5)
+    andi a4, a4, -0x41                 /* 同步清除 A2DP LDAC 能力位 0x17E4E bit6 */
+    sh   a4, -0x1b2(a5)
+22:
+    c.beqz s1, 3f
+    lui  a5, V2_RAM_HI
+    lbu  a4, V2_VOL_EXT_FLAGS_OFF(a5)
+    c.andi a4, ~V2_EXT_FLAG_MULTIPOINT
+    c.or a4, s0
+    sb   a4, V2_VOL_EXT_FLAGS_OFF(a5)
+    jal  ra, v2_cfg_ext_save_sync
+3:
+    c.li a0, 0
+    jalr zero, tp, 0xba
+
+.Lc9_ret1:
+    c.li a0, 1
+    ret
+
+.section .cave_c14_bal, "ax"
+
+/* 共享 L/R 0.05 dB 平衡控制：a0=left_steps, a1=right_steps, a2=persist -> a0=0/1 */
+.globl v2_apply_lr_balance
+v2_apply_lr_balance:
+    li   a4, ACM_MAX_BALANCE_STEPS
+    bltu a4, a0, .Lc11_ret1
+    bltu a4, a1, .Lc11_ret1
+    c.li a4, 2
+    bgeu a2, a4, .Lc11_ret1
+    jalr t0, tp, 0x6e                  /* push ra, s0, s1, s2 */
+    c.mv s0, a0
+    c.mv s1, a1
+    c.mv s2, a2
+    lui  a4, V2_RAM_HI
+    sh   s0, V2_VOL_L_TRIM_OFF(a4)
+    sh   s1, V2_VOL_R_TRIM_OFF(a4)
+    li   a0, ACM_LEFT_ADDR
+    c.mv a1, s0
+    jal  ra, v2_acm_apply_bal_chip
+    li   a0, ACM_RIGHT_ADDR
+    c.mv a1, s1
+    jal  ra, v2_acm_apply_bal_chip
+    beqz s2, 1f
+    jal  ra, v2_cfg_ext_save_sync
+1:
+    c.li a0, 0
+    jalr zero, tp, 0xb6
+.Lc11_ret1:
+    c.li a0, 1
+    ret
+
+.section .cave_c9, "ax"
+
+/* GAIA F31 op 0x0A..0x0F 分发入口（a5 = op - 1 ∈ 9..14, a0=payload, a1=len） */
+.globl v2_gaia_f31_v21_dispatch
+v2_gaia_f31_v21_dispatch:
+    addi a5, a5, -9
+    c.beqz a5, .Lf_vu                  /* op 0x0A */
+    c.addi a5, -1
+    c.beqz a5, .Lf_gm                  /* op 0x0B */
+    c.addi a5, -1
+    c.beqz a5, .Lf_pair                /* op 0x0C */
+    c.addi a5, -1
+    c.beqz a5, .Lf_pdl                 /* op 0x0D */
+    c.addi a5, -1
+    c.beqz a5, .Lf_mp                  /* op 0x0E */
+
+    /* op 0x0F: ACOUSTIC_CAL (sub 0x01=LR_BALANCE, sub 0x02=MONO_DOWNMIX) */
+    c.beqz a1, .Lf_err_j
+    lbu  a3, 0(a0)
+    sb   a3, 8(sp)
+    c.addi a3, -1
+    c.beqz a3, .Lf_bal
+    c.addi a3, -1
+    c.bnez a3, .Lf_err_j
+    /* sub 0x02: MONO_DOWNMIX */
+    c.li a4, 1
+    beq  a1, a4, .Lf_mono_rd
+    c.li a4, 2
+    bne  a1, a4, .Lf_err_j
+    lbu  a0, 1(a0)
+    jal  ra, v2_apply_mono_downmix
+    c.bnez a0, .Lf_err_j
+.Lf_mono_rd:
+    lui  a4, V2_RAM_HI
+    lbu  a4, V2_VOL_MONO_EN_OFF(a4)
+    sb   a4, 9(sp)
+    c.li a1, 2
+    j    v2_gaia_f31_send
+
+.Lf_bal:
+    /* sub 0x01: LR_BALANCE (len=1 GET, len=5 SET persist=0, len=6 SET persist) */
+    c.li a4, 1
+    beq  a1, a4, .Lf_bal_rd
+    c.li a4, 5
+    bltu a1, a4, .Lf_err_j
+    c.li a3, 7
+    bgeu a1, a3, .Lf_err_j
+    c.li a2, 0                         /* 默认 persist=0 */
+    beq  a1, a4, 1f
+    lbu  a2, 5(a0)
+1:
+    lbu  a4, 1(a0)
+    lbu  a5, 2(a0)
+    c.slli a5, 8
+    c.or a4, a5
+    lbu  a1, 3(a0)
+    lbu  a5, 4(a0)
+    c.slli a5, 8
+    c.or a1, a5
+    c.mv a0, a4
+    jal  ra, v2_apply_lr_balance
+    c.bnez a0, .Lf_err_j
+.Lf_bal_rd:
+    addi a0, sp, 9
+    lui  a1, V2_RAM_HI
+    addi a1, a1, V2_VOL_L_TRIM_OFF
+    c.li a2, 4
+    jal  ra, v2_copy_bytes
+    c.li a1, 5
+    j    v2_gaia_f31_send
+
+.Lf_vu:
+    c.bnez a1, .Lf_err_j
+    addi a0, sp, 8
+    c.jal v2_fill_vu_14b
+    c.li a1, 14
+    j    v2_gaia_f31_send
+
+.Lf_gm:
+    c.beqz a1, .Lf_gm_rd
+    c.li a4, 3
+    bgeu a1, a4, .Lf_err_j
+    c.li a4, 1
+    c.li a3, 0                         /* 默认 persist=0 */
+    beq  a1, a4, 1f
+    lbu  a3, 1(a0)
+1:
+    lbu  a0, 0(a0)
+    c.mv a1, a3
+    jal  ra, v2_apply_bt_game_mode
+    c.bnez a0, .Lf_err_j
+.Lf_gm_rd:
+    jal  ra, stock_bt_game_get
+    sb   a0, 8(sp)
+    lui  a5, 0x41
+    lhu  a4, 0x774(a5)
+    sb   a4, 9(sp)
+    c.srli a4, 8
+    sb   a4, 10(sp)
+    c.li a1, 3
+    j    v2_gaia_f31_send
+
+.Lf_pair:
+    c.li a4, 1
+    bne  a1, a4, .Lf_err_j
+    lbu  a3, 0(a0)
+    bne  a3, a4, .Lf_err_j
+    c.li a0, 0x0C
+    jal  ra, stock_bt_enter_pairing
+    c.j  .Lf_ack1
+
+.Lf_pdl:
+    c.li a4, 1
+    bne  a1, a4, .Lf_err_j
+    lbu  a3, 0(a0)
+    bne  a3, a4, .Lf_err_j
+    jal  ra, stock_bt_clear_pdl
+.Lf_ack1:
+    c.li a4, 1
+    sb   a4, 8(sp)
+    c.li a1, 1
+    j    v2_gaia_f31_send
+
+.Lf_mp:
+    c.beqz a1, .Lf_mp_rd
+    c.li a4, 2
+    bltu a1, a4, .Lf_err_j
+    c.li a3, 4
+    bgeu a1, a3, .Lf_err_j
+    c.li a2, 1                         /* 默认 persist=1 */
+    beq  a1, a4, 1f
+    lbu  a2, 2(a0)
+1:
+    lbu  a1, 1(a0)
+    lbu  a0, 0(a0)
+    jal  ra, v2_apply_bt_multipoint
+    c.bnez a0, .Lf_err_j
+.Lf_mp_rd:
+    c.lui a5, 0x18
+    lbu  a4, -0x1ac(a5)
+    c.addi a4, -1
+    snez a4, a4
+    sb   a4, 8(sp)
+    lui  a5, SYS_HI
+    lbu  a4, LDAC_EN_LO(a5)
+    seqz a4, a4                        /* GAIA F31 op 0x0E 字节 5 = ldac_forced_off */
+    sb   a4, 9(sp)
+    c.li a1, 2
+    c.li a4, 4
+    beq  s1, a4, .Lf_mp_get_snd
+    j    v2_gaia_f31_send_then_mp
+.Lf_mp_get_snd:
+    j    v2_gaia_f31_send
+
+.Lf_err_j:
+    j    v2_gaia_f31_err_param
+
 #endif

@@ -129,7 +129,7 @@
       "runtimeVaEndHex": "0x10019BFF",
       "sizeBytes": 492,
       "region": "xip_text",
-      "purpose": "v2_msg794_guard、v2_bt_disc_timeout、v2_cfg_boot_load、v2_boot_src_override、v2_led_filter_commit 与 v2_cfg_save_sync + CRC-8"
+      "purpose": "v2_msg794_guard、v2_bt_disc_timeout、v2_cfg_boot_load、v2_boot_src_override、v2_led_filter_commit 与 v2_cfg_save_sync + CRC-8（v2-debug 尾部附加 v2_dbg_be32）"
     },
     {
       "id": "C7",
@@ -156,6 +156,32 @@
       "sizeBytes": 504,
       "region": "xip_icache_locked_fota",
       "purpose": "位于 lock_code_fota 锁定区间 [0x1001B200, 0x1001BC00) 内：承载 v2_ota_disc_guard 防蓝灯死机复位守卫"
+    },
+    {
+      "id": "C10",
+      "label": "C10 (v2-debug ACM8625S 真 I2C 读写与硬护栏)",
+      "owner": "v2-debug",
+      "module": "v2-debug ACM8625S I2C RW",
+      "xcodStartHex": "0x01BC44",
+      "xcodEndHex": "0x01BDFF",
+      "runtimeVaStartHex": "0x1001BC44",
+      "runtimeVaEndHex": "0x1001BDFF",
+      "sizeBytes": 444,
+      "region": "xip_text",
+      "purpose": "v2-debug 专属：HID 0x3D sub 0x80/0x81 真位操作 I2C 读写、固件硬安全护栏与自动环形日志（严禁用于有线刷机，E-15）"
+    },
+    {
+      "id": "C15",
+      "label": "C15 (v2-debug UAC1 EP0 实时追踪与校验助手)",
+      "owner": "v2-debug",
+      "module": "v2-debug UAC1 EP0 Trace",
+      "xcodStartHex": "0x01C0B0",
+      "xcodEndHex": "0x01C1FF",
+      "runtimeVaStartHex": "0x1001C0B0",
+      "runtimeVaEndHex": "0x1001C1FF",
+      "sizeBytes": 336,
+      "region": "xip_text",
+      "purpose": "v2-debug 专属：UAC1 EP0 GET(0x1000DA08)/SET(0x1000DCE4) 武装实时追踪入环日志及 P04/大端调试助手（v2-lite/v2-full 严格全零，严禁有线刷机，E-15）"
     },
     {
       "id": "M1",
@@ -249,17 +275,82 @@
       "purpose": "is_background、ka_mode、ka_exit 与 ka_tick 背景 BLE 保活"
     },
     {
+      "id": "C14",
+      "label": "C14 (v2-full BT/平衡控制与拷贝助手)",
+      "owner": "v2-full",
+      "module": "Module v2.1 Shared Writers",
+      "xcodStartHex": "0x03EA98",
+      "xcodEndHex": "0x03EBFF",
+      "runtimeVaStartHex": "0x1003EA98",
+      "runtimeVaEndHex": "0x1003EBFF",
+      "sizeBytes": 360,
+      "region": "xip_text",
+      "purpose": "v2_copy_bytes、HID 与 GAIA F31 共用的 BT 游戏模式/一拖二写入器与 0.05 dB L/R 平衡写入器（v2-debug 尾部附加 v2_dbg_ring_push）"
+    },
+    {
+      "id": "C11",
+      "label": "C11 (v2-full NVRAM Ext/冷启恢复与 reinit 重放)",
+      "owner": "v2-full",
+      "module": "Module NVRAM Ext & Reinit",
+      "xcodStartHex": "0x04194C",
+      "xcodEndHex": "0x041AFF",
+      "runtimeVaStartHex": "0x1004194C",
+      "runtimeVaEndHex": "0x10041AFF",
+      "sizeBytes": 436,
+      "region": "xip_text",
+      "purpose": "v2_cfg_ext (0xD0..0xDF) 编解码/CRC-8/冷启恢复、BT 配置/栈后钩子（含 LDAC bit6 清除）与 reinit 后平衡/单声道重应用（v2-debug 尾部附加 P04 护栏分派）"
+    },
+    {
       "id": "C8",
-      "label": "C8 (v2.1/v2-debug 声学预留)",
-      "owner": "v2-debug",
-      "module": "v2.1/v2-debug Reserve 2",
+      "label": "C8 (v2.1 声学与蓝牙 HID 分发)",
+      "owner": "v2-full",
+      "module": "Module v2.1 Acoustic & BT",
       "xcodStartHex": "0x04271C",
       "xcodEndHex": "0x0428FF",
       "runtimeVaStartHex": "0x1004271C",
       "runtimeVaEndHex": "0x100428FF",
       "sizeBytes": 484,
       "region": "xip_text",
-      "purpose": "预留给 v2.1 0.05 dB 平衡/单声道与诊断扩展（严禁用于未验证的 3 ms 热切混音）"
+      "purpose": "v2.1 0.05 dB 平衡/防爆音单声道与 HID 0x3C/0x3D 调度（严禁用于未验证的 3 ms 热切混音）"
+    },
+    {
+      "id": "C9",
+      "label": "C9 (v2-full GAIA F31 op 0x0A..0x0F 与 VU 遥测)",
+      "owner": "v2-full",
+      "module": "Module C GAIA F31 v2.1",
+      "xcodStartHex": "0x04422C",
+      "xcodEndHex": "0x0443FF",
+      "runtimeVaStartHex": "0x1004422C",
+      "runtimeVaEndHex": "0x100443FF",
+      "sizeBytes": 468,
+      "region": "xip_text",
+      "purpose": "BLE/SPP GAIA F31 op 0x0A..0x0F (<=20 B) 与共享 VU 遥测填充"
+    },
+    {
+      "id": "C13",
+      "label": "C13 (v2-full 状态快照与公共读助手)",
+      "owner": "v2-full",
+      "module": "Module B/C Snapshot & Readers",
+      "xcodStartHex": "0x063ABC",
+      "xcodEndHex": "0x063BFF",
+      "runtimeVaStartHex": "0x10063ABC",
+      "runtimeVaEndHex": "0x10063BFF",
+      "sizeBytes": 324,
+      "region": "xip_text",
+      "purpose": "v2_fill_status_snapshot 与共享配置读助手（v2_read_boot_3b/v2_read_vol_3b/v2_read_sleep_3b/v2_read_led_5b）"
+    },
+    {
+      "id": "C12",
+      "label": "C12 (v2-full 统一音量与原子静音引擎)",
+      "owner": "v2-full",
+      "module": "Module B/C Unified Vol Engine",
+      "xcodStartHex": "0x064C5C",
+      "xcodEndHex": "0x064DFF",
+      "runtimeVaStartHex": "0x10064C5C",
+      "runtimeVaEndHex": "0x10064DFF",
+      "sizeBytes": 420,
+      "region": "xip_text",
+      "purpose": "统一 v2_apply_mute / v2_apply_vol（绝对/相对步进/原子静音翻转；v2-debug 尾部附加 P04 Q9.23 混音器与平衡原子校验）"
     },
     {
       "id": "C6",
@@ -359,12 +450,79 @@
       "bit2": "led_custom_rgb_en",
       "bit3": "prompt_tone_muted",
       "bit4": "boot_source_override",
-      "bit5": "usb_keepalive_en"
+      "bit5": "usb_keepalive_en",
+      "bit6": "led_vu_rhythm_en"
     },
     "profileIds": {
       "1": "v2-lite",
       "2": "v2-full",
       "3": "v2-debug"
+    }
+  },
+  "nvramLayoutExt": {
+    "structName": "v2_cfg_ext",
+    "nvramPage": 0,
+    "offsetStartHex": "0xD0",
+    "offsetEndHex": "0xDF",
+    "sizeBytes": 16,
+    "magicHex": "0x4532",
+    "magicAscii": "2E",
+    "schemaVer": 1,
+    "checksum": {
+      "algorithm": "CRC-8/SMBUS",
+      "polyHex": "0x07",
+      "initHex": "0x00",
+      "coveredOffsetRange": "0x00..0x0E",
+      "storedAtOffsetHex": "0x0F"
+    },
+    "fields": [
+      {
+        "offsetHex": "0x00",
+        "sizeBytes": 2,
+        "type": "u16_le",
+        "name": "magic",
+        "default": "0x4532"
+      },
+      {
+        "offsetHex": "0x02",
+        "sizeBytes": 1,
+        "type": "u8",
+        "name": "schema_ver",
+        "default": "0x01"
+      },
+      {
+        "offsetHex": "0x03",
+        "sizeBytes": 1,
+        "type": "u8_bitfield",
+        "name": "ext_flags",
+        "default": "0x00"
+      },
+      {
+        "offsetHex": "0x04",
+        "sizeBytes": 2,
+        "type": "u16_le",
+        "name": "left_trim_steps",
+        "default": "0"
+      },
+      {
+        "offsetHex": "0x06",
+        "sizeBytes": 2,
+        "type": "u16_le",
+        "name": "right_trim_steps",
+        "default": "0"
+      },
+      {
+        "offsetHex": "0x08",
+        "sizeBytes": 7,
+        "type": "u8[7]",
+        "name": "reserved",
+        "default": "[0, 0, 0, 0, 0, 0, 0]"
+      },
+      { "offsetHex": "0x0F", "sizeBytes": 1, "type": "u8", "name": "crc8", "default": "computed" }
+    ],
+    "flagBits": {
+      "bit0": "multipoint_labs_en",
+      "bit1": "bt_game_mode_en"
     }
   },
   "patchAnchors": [
@@ -495,6 +653,24 @@
       "purpose": "13 B 原地补丁区间（0x00C58A..0x00C62A），恢复 UAC1 Feature Unit ID=2（0x1000EC9C，193 B -> 203 B，勘误 E-03）"
     },
     {
+      "id": "ep0_uac_get_trace",
+      "module": "v2-debug",
+      "xcodOffsetHex": "0x00DA08",
+      "runtimeVaHex": "0x1000DA08",
+      "lengthBytes": 4,
+      "stockBytesHex": "03453402",
+      "purpose": "v2-debug 专属：UAC1 Class-Interface EP0 GET (0x81..0x84/OTHER) 武装实时追踪钩子（未武装零开销）"
+    },
+    {
+      "id": "ep0_uac_set_trace",
+      "module": "v2-debug",
+      "xcodOffsetHex": "0x00DCE4",
+      "runtimeVaHex": "0x1000DCE4",
+      "lengthBytes": 4,
+      "stockBytesHex": "83576402",
+      "purpose": "v2-debug 专属：UAC1 Class-Interface EP0 SET_CUR (Mute/Vol/OTHER) 武装实时追踪钩子（未武装零开销）"
+    },
+    {
       "id": "ota_wdt_delay_250ms",
       "module": "Module D",
       "xcodOffsetHex": "0x01B6B6",
@@ -585,6 +761,24 @@
       "purpose": "BLE 入队白名单校验（queue_guard）"
     },
     {
+      "id": "bt_cfg_multipoint_override",
+      "module": "Module NVRAM Ext",
+      "xcodOffsetHex": "0x021F02",
+      "runtimeVaHex": "0x10021F02",
+      "lengthBytes": 4,
+      "stockBytesHex": "230af7e4",
+      "purpose": "BT 配置初始化覆盖 *(u8*)0x17E54=2 并强制 SYS+0x4F=0（解决 0x10021EF6 晚于 0x10024E34 覆盖问题）"
+    },
+    {
+      "id": "bt_cfg_post_stack_init",
+      "module": "Module NVRAM Ext",
+      "xcodOffsetHex": "0x021F52",
+      "runtimeVaHex": "0x10021F52",
+      "lengthBytes": 4,
+      "stockBytesHex": "efc04343",
+      "purpose": "BT 栈初始化 (0x1005E386) 返回后按 v2_cfg_ext.ext_flags.bit1 恢复游戏低延迟模式"
+    },
+    {
       "id": "classic_tunnel_guard",
       "module": "mm3a-switch",
       "xcodOffsetHex": "0x022648",
@@ -594,13 +788,31 @@
       "purpose": "非稳定蓝牙模式下封锁 Classic SPP/Vendor 隧道（classic_guard）"
     },
     {
+      "id": "sr_acm_i2s_reinit",
+      "module": "Module NVRAM Ext",
+      "xcodOffsetHex": "0x0237C0",
+      "runtimeVaHex": "0x100237C0",
+      "lengthBytes": 4,
+      "stockBytesHex": "ef90bff1",
+      "purpose": "采样率切换调用 stock_acm_i2s_reinit 后自动重应用非零 L/R 平衡衰减"
+    },
+    {
       "id": "boot_nvram_load",
       "module": "Module B",
       "xcodOffsetHex": "0x024E34",
       "runtimeVaHex": "0x10024E34",
       "lengthBytes": 4,
       "stockBytesHex": "eff0dfcf",
-      "purpose": "开机加载 NVRAM Page 0 0xC0..0xCF 并恢复 L/R、自动休眠与开机提示音静音"
+      "purpose": "开机加载 NVRAM Page 0 0xC0..0xCF 与 0xD0..0xDF 并恢复配置"
+    },
+    {
+      "id": "boot_acm_i2s_reinit",
+      "module": "Module NVRAM Ext",
+      "xcodOffsetHex": "0x024E82",
+      "runtimeVaHex": "0x10024E82",
+      "lengthBytes": 4,
+      "stockBytesHex": "ef809f85",
+      "purpose": "开机功放初始化调用 stock_acm_i2s_reinit 后自动重应用非零 L/R 平衡衰减"
     },
     {
       "id": "boot_default_source",
@@ -645,7 +857,7 @@
       "runtimeVaHex": "0x100285B8",
       "lengthBytes": 4,
       "stockBytesHex": "eff09ff0",
-      "purpose": "WS2812B 提交前单点拦截：应用 0..255 亮度缩放与自定义 24-bit RGB"
+      "purpose": "WS2812B 提交前单点拦截：应用 0..255 亮度缩放、自定义 24-bit RGB（mode=1）与音乐 VU 律动（mode=2）"
     },
     {
       "id": "ble_att_guard",

@@ -56,6 +56,14 @@ pub enum CommunityError {
         message: String,
     },
 
+    #[error(
+        "水月雨官方社区暂不支持「手机号 + 密码」登录，请改用绑定的邮箱或用户名登录，或前往官方网页使用手机验证码登录"
+    )]
+    PhonePasswordUnsupported,
+
+    #[error("账号认证参数 `{field}` 无效：{reason}")]
+    InvalidAuthInput { field: &'static str, reason: String },
+
     #[error("无效的请求路径参数 `{param}`：{reason}")]
     InvalidPathSegment { param: &'static str, reason: String },
 

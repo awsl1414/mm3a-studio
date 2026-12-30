@@ -15,17 +15,25 @@ rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-and
 pnpm --filter @mm3a/studio tauri android init
 ```
 
-## 2. 合并权限与 USB OTG 过滤器
+## 2. 合并权限、USB OTG 过滤器与 Kotlin 原生桥接
 
 1. 复制 `packaging/android/usb_device_filter.xml` 至：
    `apps/studio/src-tauri/gen/android/app/src/main/res/xml/usb_device_filter.xml`
    （精确匹配 **VID `0x35D8` = `13784`** / **PID `0x012E` = `302`**）。
-2. 参考 `packaging/android/AndroidManifest.mm3a-overlay.xml` 合并下列配置至 `gen/android/app/src/main/AndroidManifest.xml`：
+2. 复制 `packaging/android/kotlin/com/mm3a/studio/` 下全部 Kotlin 桥接源码至：
+   `apps/studio/src-tauri/gen/android/app/src/main/java/com/mm3a/studio/`
+   - `usb/Mm3aUsbConstants.kt`：与 Rust `mm3a-protocol::constants` 对齐的常量与占位 SN 判定（勘误 E-09）；
+   - `usb/HidReportDescriptorParser.kt`：USB HID 1.11 Short/Long Item 报告描述符解析器（精确校验 Report ID `0x4B`，Fail-Closed 拒绝畸形/截断或载荷巧合匹配）；
+   - `usb/Mm3aUsbHidBridge.kt`：`UsbManager` 枚举、`FLAG_MUTABLE` + 显式包名授权广播（兼容 Android 14+）、`GET_DESCRIPTOR` (`0x2200`) 二次验签、单拥有者串行锁、64 B 中断收发、64 次短超时排空（规避 Android `bulkTransfer` `timeout=0` 无限阻塞陷阱）以及 `HID 0x3A` / 未确认 `0x05` 拦截；
+   - `permissions/Mm3aBluetoothPermissionHelper.kt`：基于 `ActivityResultContracts.RequestMultiplePermissions` 的 Android 12+ 蓝牙权限状态机（仅申请 `BLUETOOTH_SCAN` `neverForLocation` 与 `BLUETOOTH_CONNECT`，含永久拒绝跳转设置页）。
+3. 参考 `packaging/android/AndroidManifest.mm3a-overlay.xml` 合并下列配置至 `gen/android/app/src/main/AndroidManifest.xml`：
    - API 31+：`BLUETOOTH_SCAN`（带 `android:usesPermissionFlags="neverForLocation"`，不索取多余定位权限）与 `BLUETOOTH_CONNECT`；
    - API ≤ 30：`BLUETOOTH` 与 `BLUETOOTH_ADMIN`（带 `android:maxSdkVersion="30"`）；
    - `android.hardware.usb.host` 与 `android.hardware.bluetooth_le`（均为 `required="false"`）；
    - `MainActivity` 的 `USB_DEVICE_ATTACHED` `intent-filter` 与 `@xml/usb_device_filter` `meta-data`；
    - `INTERNET`（社区 API）与可选 `RECORD_AUDIO`（房间声学测量 AutoEQ）。
+
+> 上述 `usb_device_filter.xml` 与 Kotlin 文件可由 `scripts/android-dev-build.sh --init` 自动同步至 `gen/android/`。
 
 ## 3. 运行时权限与硬件通道流程
 
@@ -40,13 +48,23 @@ pnpm --filter @mm3a/studio tauri android init
    - Android 默认 `token = 0xFFFFFFFF` 全新会话，禁止与官方 Link APK SPP 续传混用（勘误 E-13）；
    - 收到终块 `90 8B FF` 后必须保持 BLE 连接 **≥ 5 秒**。
 
-## 4. 构建命令
+## 4. 一键交叉构建与无线 ADB 安装
 
 ```bash
-# 开发调试（真机 USB 调试）
-pnpm --filter @mm3a/studio tauri android dev
+# 仅核查 ANDROID_HOME / NDK / JDK / Rust target / adb 环境
+scripts/android-dev-build.sh --check-only
 
-# 生成发布签名 APK / AAB
+# 首次初始化 Tauri Android 工程并同步 USB/Kotlin 桥接文件 + 构建 debug APK
+scripts/android-dev-build.sh --init --build-only
+
+# Android 11+ 无线调试配对并连接安装（替换实际手机 IP 与端口）
+scripts/android-dev-build.sh --pair 192.168.x.x:37123 123456 --wireless 192.168.x.x:41234 --launch
+
+# 仅连接已有无线调试端口并覆盖安装（adb install -r）
+scripts/android-dev-build.sh --wireless 192.168.x.x:5555 --launch
+
+# 直接通过手动 Tauri 命令构建
+pnpm --filter @mm3a/studio tauri android dev
 pnpm --filter @mm3a/studio tauri android build --apk
 pnpm --filter @mm3a/studio tauri android build --aab
 ```

@@ -62,11 +62,22 @@ pub struct SceneAction {
 impl SceneAction {
     /// 判断动作与另一动作的硬件目标状态是否完全一致（用于重复状态抑制）。
     pub const fn same_target_state(&self, other: &Self) -> bool {
-        self.rule_id.len() == other.rule_id.len()
-            && matches!(
-                (self.input_source, other.input_source),
-                (None, None) | (Some(_), Some(_))
-            )
+        let same_input = match (self.input_source, other.input_source) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.as_u8() == b.as_u8(),
+            _ => false,
+        };
+        let same_eq = match (self.eq_preset, other.eq_preset) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.as_u8() == b.as_u8(),
+            _ => false,
+        };
+        let same_game = match (self.bt_game_mode, other.bt_game_mode) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a == b,
+            _ => false,
+        };
+        same_input && same_eq && same_game
     }
 
     fn effective_state_key(&self) -> (Option<InputSource>, Option<EqPreset>, Option<bool>) {
@@ -421,5 +432,48 @@ mod tests {
             .expect("满 300 ms 防抖后应触发高优先级规则");
         assert_eq!(fired.rule_id, "high-prio-mm3a");
         assert_eq!(fired.eq_preset, Some(EqPreset::Cinema));
+    }
+
+    #[test]
+    fn same_target_state_compares_all_hardware_fields_ignoring_rule_id() {
+        let base = SceneAction {
+            rule_id: "short".to_owned(),
+            app_name: "App A".to_owned(),
+            matched_process: "a.exe".to_owned(),
+            input_source: Some(InputSource::Usb),
+            eq_preset: Some(EqPreset::Game),
+            bt_game_mode: Some(true),
+        };
+        let same_state_different_id = SceneAction {
+            rule_id: "much-longer-rule-identifier".to_owned(),
+            app_name: "App B".to_owned(),
+            matched_process: "b.exe".to_owned(),
+            ..base.clone()
+        };
+        assert!(base.same_target_state(&same_state_different_id));
+
+        let diff_source = SceneAction {
+            input_source: Some(InputSource::Optical),
+            ..base.clone()
+        };
+        assert!(!base.same_target_state(&diff_source));
+
+        let diff_eq = SceneAction {
+            eq_preset: Some(EqPreset::Music),
+            ..base.clone()
+        };
+        assert!(!base.same_target_state(&diff_eq));
+
+        let diff_game_mode = SceneAction {
+            bt_game_mode: Some(false),
+            ..base.clone()
+        };
+        assert!(!base.same_target_state(&diff_game_mode));
+
+        let none_game_mode = SceneAction {
+            bt_game_mode: None,
+            ..base.clone()
+        };
+        assert!(!base.same_target_state(&none_game_mode));
     }
 }

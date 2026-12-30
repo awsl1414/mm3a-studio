@@ -9,19 +9,35 @@ import {
   rgbToHex,
   UI_THROTTLE_MS,
 } from '../constants';
+import { deriveAssistantMood, deriveMascotExpression } from '../easter-eggs';
 import { recommendedPreGainDb } from '../peq-math';
+import {
+  canUsePersistenceMode,
+  createDefaultSwitchPersistenceModes,
+  resolveSwitchPersistenceMode,
+  type SwitchControlId,
+  type SwitchPersistenceMode,
+} from '../switch-policy';
 import { normalizeCommandError, type StudioTransport } from '../transport';
 import { resolveStudioTransport } from '../transport-factory';
 import type {
   ActionNotice,
   ApoImportResult,
+  AssistantMood,
   AutoEqSolveRequest,
   AutoEqSolveResult,
   CommandError,
+  CommunityListParams,
   CommunityLoginRequest,
   CommunityPreset,
   CommunityPresetRemoteDto,
+  CommunityRegion,
+  CommunityRegisterRequest,
+  CommunityRegisterResultDto,
+  CommunityScope,
   CommunitySessionDto,
+  CommunitySortMode,
+  CommunityTagDto,
   DebugRamSnapshotDto,
   DeviceCapabilities,
   EqPreset,
@@ -29,22 +45,56 @@ import type {
   I2cRegisterSnapshot,
   InputSource,
   LedConfig,
+  LinuxUsbAuthResultDto,
+  LinuxUsbPermissionStatusDto,
+  MascotExpression,
   NavSection,
+  OtaExitBlockedEventDto,
   OtaStatusDto,
   PeqBand,
   PlatformCapabilities,
+  PowerLifecycleStatusDto,
   PublishPresetRequest,
   SleepConfig,
   StudioSnapshotDto,
+  StudioThemeId,
+  SwitchActionPayload,
   VisualPreferencesDto,
 } from '../types';
 import type { LogsStore } from './logs.svelte';
+import type { ToastStore } from './toast.svelte';
+
+const COMMUNITY_FAVORITES_STORAGE_KEY = 'mm3a-studio:community-favorites';
+
+function loadLocalFavoriteIds(): string[] {
+  if (typeof localStorage === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(COMMUNITY_FAVORITES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((item): item is string => typeof item === 'string' && item.length > 0);
+  } catch {
+    return [];
+  }
+}
+
+function saveLocalFavoriteIds(ids: readonly string[]): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(COMMUNITY_FAVORITES_STORAGE_KEY, JSON.stringify(ids));
+  } catch {
+    // 忽略受限存储环境的写入限制，保持内存态可用。
+  }
+}
 
 export interface DeviceStoreOptions {
   transport?: StudioTransport;
   logs: LogsStore;
+  toast?: ToastStore;
   onPreferencesSynced?: (prefs: VisualPreferencesDto) => void;
   onOtaStatusSynced?: (ota: OtaStatusDto) => void;
+  onSnapshotSynced?: (snapshot: StudioSnapshotDto) => void;
 }
 
 export class DeviceStore {
@@ -63,6 +113,18 @@ export class DeviceStore {
   });
   communityPresets = $state<CommunityPresetRemoteDto[]>([]);
   communityLoading = $state(false);
+  communityAuthError = $state<CommandError | null>(null);
+  communityError = $state<CommandError | null>(null);
+  communityScope = $state<CommunityScope>('all');
+  communitySort = $state<CommunitySortMode>('recommended');
+  communitySelectedTag = $state<string | null>(null);
+  communitySearchQuery = $state('');
+  communityTags = $state<CommunityTagDto[]>([]);
+  localFavoriteIds = $state<string[]>(loadLocalFavoriteIds());
+  private myCommunityPresets = $state<CommunityPresetRemoteDto[]>([]);
+  private hasLoadedMyPresets = false;
+  linuxUsbPermission = $state<LinuxUsbPermissionStatusDto | null>(null);
+  linuxUsbAuthorizing = $state(false);
   debugRamSnapshot = $state<DebugRamSnapshotDto | null>(null);
   debugRegisters = $state<I2cRegisterSnapshot[]>([]);
 
@@ -71,41 +133,238 @@ export class DeviceStore {
   pendingBalanceDb = $state<number | null>(null);
   pendingLedBrightness = $state<number | null>(null);
 
+  /** 单一策略表驱动的各开关「临时生效 vs 持久保存」当前选择状态。 */
+  switchPersistenceModes = $state<Record<SwitchControlId, SwitchPersistenceMode>>(
+    createDefaultSwitchPersistenceModes(),
+  );
+  powerLifecycle = $state<PowerLifecycleStatusDto | null>(null);
+  lastOtaExitBlockedEvent = $state<OtaExitBlockedEventDto | null>(null);
+
   private transport: StudioTransport | null;
   private readonly injectedTransport: StudioTransport | null;
   private readonly logs: LogsStore;
+  private readonly toast?: ToastStore;
   private readonly onPreferencesSynced?: (prefs: VisualPreferencesDto) => void;
   private readonly onOtaStatusSynced?: (ota: OtaStatusDto) => void;
+  private readonly onSnapshotSynced?: (snapshot: StudioSnapshotDto) => void;
   private unlistenSnapshot: (() => void) | null = null;
+  private unlistenNavigate: (() => void) | null = null;
+  private unlistenPower: (() => void) | null = null;
+  private unlistenOtaExitBlocked: (() => void) | null = null;
   private initGeneration = 0;
-  private volumeThrottleTimer: ReturnType<typeof setTimeout> | null = null;
-  private balanceThrottleTimer: ReturnType<typeof setTimeout> | null = null;
-  private ledThrottleTimer: ReturnType<typeof setTimeout> | null = null;
+  private errorSeq = 0;
 
+  // 三组高频滑块（主音量 / 左右平衡 / LED 亮度）的 single-flight + seq + 拖动指针锁
+  private volumeThrottleTimer: ReturnType<typeof setTimeout> | null = null;
+  private volumeSeq = 0;
+  private volumeLastDispatchedSeq = 0;
+  private volumeDragging = false;
+  private volumeInFlight = false;
+  private volumeQueued: { value: number; seq: number } | null = null;
+  private volumeFlushPromise: Promise<boolean> | null = null;
+
+  private balanceThrottleTimer: ReturnType<typeof setTimeout> | null = null;
+  private balanceSeq = 0;
+  private balanceLastDispatchedSeq = 0;
+  private balanceDragging = false;
+  private balanceInFlight = false;
+  private balanceQueued: { value: number; seq: number } | null = null;
+  private balanceFlushPromise: Promise<boolean> | null = null;
+
+  private ledThrottleTimer: ReturnType<typeof setTimeout> | null = null;
+  private ledSeq = 0;
+  private ledLastDispatchedSeq = 0;
+  private ledDragging = false;
+  private ledInFlight = false;
+  private ledQueued: { value: number; seq: number } | null = null;
+  private ledFlushPromise: Promise<boolean> | null = null;
+
+  isOnline = $derived(this.snapshot.connected);
+  /**
+   * 仅反映音箱真实硬件连接/传输异常，严禁被社区 HTTP 错误（`community_*` / `scope === 'community'`）
+   * 或非硬件操作错误误污染左下角硬件状态灯。
+   */
+  hardwareError = $derived.by<CommandError | null>(() => {
+    const err = this.lastError;
+    if (!err) return null;
+    const reason = typeof err.details?.reason === 'string' ? err.details.reason : '';
+    const scope = typeof err.details?.scope === 'string' ? err.details.scope : '';
+    if (scope === 'community' || reason.startsWith('community_')) {
+      return null;
+    }
+    return err;
+  });
   capabilities = $derived<DeviceCapabilities>(this.snapshot.capabilities);
   platform = $derived<PlatformCapabilities>(this.snapshot.platform);
   flashWearOnPreGain = $derived(this.snapshot.capabilities.has_stock_pre_gain_flash_wear_bug);
-  canSwitchInput = $derived(
-    this.snapshot.capabilities.supports_hid_input_switch ||
-      this.snapshot.capabilities.supports_ble_gaia_f23,
+  showStockFlashGuard = $derived(
+    this.isOnline && this.snapshot.capabilities.has_stock_pre_gain_flash_wear_bug,
   );
-  canControlMasterVolume = $derived(!this.snapshot.capabilities.has_stock_pre_gain_flash_wear_bug);
-  canControlAutoSleep = $derived(this.snapshot.capabilities.supports_hid_auto_sleep);
-  canControlLedRgb = $derived(this.snapshot.capabilities.supports_hid_led_rgb);
-  canControlBootConfig = $derived(this.snapshot.capabilities.supports_hid_boot_config);
-  canControlBalanceAndMono = $derived(this.snapshot.capabilities.supports_hid_master_vol);
+  canSwitchInput = $derived(
+    this.isOnline &&
+      (this.snapshot.capabilities.supports_hid_input_switch ||
+        this.snapshot.capabilities.supports_ble_gaia_f23),
+  );
+  /** 仅 V2Full+ 具备应用内易失主音量（HID 0x24 / BLE F31）；V2Lite 使用零磨损系统 UAC1 FU2。 */
+  canControlMasterVolume = $derived(
+    this.isOnline &&
+      !this.snapshot.capabilities.has_stock_pre_gain_flash_wear_bug &&
+      (this.snapshot.capabilities.supports_hid_master_vol ||
+        this.snapshot.capabilities.supports_ble_gaia_f31),
+  );
+  isV2LiteUacVolumeOnly = $derived(
+    this.isOnline &&
+      !this.snapshot.capabilities.has_stock_pre_gain_flash_wear_bug &&
+      this.snapshot.capabilities.supports_uac_master_vol &&
+      !this.snapshot.capabilities.supports_hid_master_vol &&
+      !this.snapshot.capabilities.supports_ble_gaia_f31,
+  );
+  canControlAutoSleep = $derived(
+    this.isOnline &&
+      (this.snapshot.capabilities.supports_hid_auto_sleep ||
+        this.snapshot.capabilities.supports_ble_gaia_f31),
+  );
+  /** OffTimer（HID 0x2E）仅支持 USB HID 链路，纯 BLE 下确定性禁用，绝不借用 canControlAutoSleep。 */
+  canControlOffTimer = $derived(
+    this.isOnline &&
+      this.snapshot.canControlOffTimer &&
+      this.snapshot.transportMode !== 'ble_gaia' &&
+      this.snapshot.transportMode !== 'ble_gatt' &&
+      this.snapshot.transportMode !== 'preview_ble_gatt',
+  );
+  /** 在线但无 USB HID 链路（纯 BLE）：用于如实约束纯 BLE 仅支持持久模式的开关（如 lr_reverse）。 */
+  isPureBleConnection = $derived(this.isOnline && !this.canControlOffTimer);
+  canControlLedRgb = $derived(
+    this.isOnline &&
+      (this.snapshot.capabilities.supports_hid_led_rgb ||
+        this.snapshot.capabilities.supports_ble_gaia_f31),
+  );
+  canControlLedBlackout = $derived(
+    this.isOnline &&
+      (this.snapshot.capabilities.supports_hid_led_rgb ||
+        this.snapshot.capabilities.supports_ble_gaia_f31),
+  );
+  canControlBtGameMode = $derived(
+    this.isOnline &&
+      (this.snapshot.capabilities.supports_hid_led_rgb ||
+        this.snapshot.capabilities.supports_ble_gaia_f31),
+  );
+  canControlBootConfig = $derived(
+    this.isOnline &&
+      (this.snapshot.capabilities.supports_hid_boot_config ||
+        this.snapshot.capabilities.supports_ble_gaia_f31),
+  );
+  canControlBalanceAndMono = $derived(
+    this.isOnline &&
+      (this.snapshot.capabilities.supports_hid_master_vol ||
+        this.snapshot.capabilities.supports_ble_gaia_f31),
+  );
   canReverseLr = $derived(
-    this.snapshot.capabilities.supports_hid_lr_reverse ||
-      this.snapshot.capabilities.supports_ble_gaia_f30,
+    this.isOnline &&
+      (this.snapshot.capabilities.supports_hid_lr_reverse ||
+        this.snapshot.capabilities.supports_ble_gaia_f30),
   );
   canUseBtAdvanced = $derived(
-    this.snapshot.capabilities.supports_hid_snapshot ||
-      this.snapshot.capabilities.supports_ble_gaia_f31,
+    this.isOnline &&
+      (this.snapshot.capabilities.supports_hid_snapshot ||
+        this.snapshot.capabilities.supports_ble_gaia_f31),
   );
-  isDebugTrack = $derived(this.snapshot.firmwareTrack === 'V2Debug');
+  canEditPeq = $derived(this.isOnline);
+  canSwitchEqPreset = $derived(this.isOnline);
+  canTogglePromptTone = $derived(this.isOnline);
+  canToggleLdac = $derived(this.isOnline && !this.snapshot.multipointEnabled);
+  canTriggerDangerPowerOff = $derived(this.isOnline);
+  isDebugTrack = $derived(this.isOnline && this.snapshot.firmwareTrack === 'V2Debug');
   telemetryCodecLabel = $derived(decodeBtCodecLabel(this.snapshot.vu?.bt_codec));
   hubSignedIn = $derived(this.communitySession.signedIn);
-  hubAccountName = $derived(this.communitySession.accountHint ?? this.communitySession.nickname);
+  hubAccountName = $derived(this.communitySession.nickname ?? this.communitySession.accountHint);
+  sortedCommunityPresets = $derived.by<CommunityPresetRemoteDto[]>(() => {
+    const scope = this.communityScope;
+    let source: CommunityPresetRemoteDto[];
+
+    if (scope === 'mine') {
+      if (!this.communitySession.signedIn) {
+        return [];
+      }
+      if (this.hasLoadedMyPresets) {
+        source = [...this.myCommunityPresets];
+      } else {
+        const nick = this.communitySession.nickname;
+        const uname = this.communitySession.username;
+        source = this.communityPresets.filter(
+          (item) =>
+            (nick !== null && item.author === nick) ||
+            (uname !== null && uname !== undefined && item.author === uname),
+        );
+      }
+    } else if (scope === 'featured') {
+      source = this.communityPresets.filter((item) => item.isFeatured || item.verified);
+    } else if (scope === 'favorites') {
+      source = this.communityPresets.filter((item) => this.isPresetFavorited(item.id));
+    } else {
+      source = [...this.communityPresets];
+    }
+
+    const selectedTag = this.communitySelectedTag?.trim() ?? '';
+    if (selectedTag) {
+      const matchedTag = this.communityTags.find(
+        (tag) => tag.uuid === selectedTag || tag.title.toLowerCase() === selectedTag.toLowerCase(),
+      );
+      const tagNeedles = new Set<string>([selectedTag.toLowerCase()]);
+      if (matchedTag) {
+        tagNeedles.add(matchedTag.uuid.toLowerCase());
+        tagNeedles.add(matchedTag.title.toLowerCase());
+      }
+      source = source.filter(
+        (item) =>
+          tagNeedles.has(item.tag.toLowerCase()) ||
+          item.tags.some((t) => tagNeedles.has(t.toLowerCase())),
+      );
+    }
+
+    const search = this.communitySearchQuery.trim().toLowerCase();
+    if (search) {
+      source = source.filter(
+        (item) =>
+          item.title.toLowerCase().includes(search) ||
+          item.summary.toLowerCase().includes(search) ||
+          item.author.toLowerCase().includes(search) ||
+          item.tag.toLowerCase().includes(search) ||
+          item.tags.some((t) => t.toLowerCase().includes(search)),
+      );
+    }
+
+    const sortMode = this.communitySort;
+    source.sort((a, b) => {
+      switch (sortMode) {
+        case 'likes':
+          return b.likes - a.likes || b.downloads - a.downloads;
+        case 'favorites':
+          return b.favoritesCount - a.favoritesCount || b.likes - a.likes;
+        case 'downloads':
+          return b.downloads - a.downloads || b.likes - a.likes;
+        case 'comments':
+          return b.commentsCount - a.commentsCount || b.likes - a.likes;
+        default: {
+          const scoreA =
+            (a.isFeatured ? 4000 : 0) +
+            (a.verified ? 1500 : 0) +
+            a.likes * 2 +
+            a.favoritesCount * 3 +
+            a.downloads * 0.05;
+          const scoreB =
+            (b.isFeatured ? 4000 : 0) +
+            (b.verified ? 1500 : 0) +
+            b.likes * 2 +
+            b.favoritesCount * 3 +
+            b.downloads * 0.05;
+          return scoreB - scoreA;
+        }
+      }
+    });
+
+    return source;
+  });
   activeInputMeta = $derived(INPUT_SOURCE_MAP[this.snapshot.inputSource]);
   displayedVolume = $derived(this.pendingVolume ?? this.snapshot.masterVolume);
   displayedBalanceDb = $derived(this.pendingBalanceDb ?? this.snapshot.lrBalanceDb);
@@ -113,17 +372,61 @@ export class DeviceStore {
   effectiveLedHex = $derived(
     this.displayedLedBrightness === 0
       ? 'var(--color-studio-elevated)'
-      : this.snapshot.led.custom_rgb_enabled
+      : this.snapshot.led.mode === 'custom_rgb' || this.snapshot.led.mode === 'vu_rhythm'
         ? rgbToHex(this.snapshot.led.r, this.snapshot.led.g, this.snapshot.led.b)
         : INPUT_SOURCE_MAP[this.snapshot.inputSource].ledColorHex,
   );
+  /** 离线默认轨虽为保守 Stock125，但未连音箱时绝不误报 `'guarding_flash'`，统一回落待机 `'calm'`。 */
+  assistantMood = $derived<AssistantMood>(this.resolveAssistantMood('starlight-monitor'));
 
   constructor(options: DeviceStoreOptions) {
     this.injectedTransport = options.transport ?? null;
     this.transport = options.transport ?? null;
     this.logs = options.logs;
+    this.toast = options.toast;
     this.onPreferencesSynced = options.onPreferencesSynced;
     this.onOtaStatusSynced = options.onOtaStatusSynced;
+    this.onSnapshotSynced = options.onSnapshotSynced;
+  }
+
+  resolveAssistantMood(theme: StudioThemeId = 'starlight-monitor', now?: Date): AssistantMood {
+    if (theme === 'vdsf-overdrive') {
+      return 'secret_overdrive';
+    }
+    if (!this.isOnline) {
+      return 'calm';
+    }
+    return deriveAssistantMood({
+      theme,
+      activeSection: this.activeSection,
+      snapshot: this.snapshot,
+      now,
+    });
+  }
+
+  resolveMascotExpression(
+    options: {
+      theme?: StudioThemeId;
+      otaPhase?: string;
+      vuLevel?: number;
+      audioReactive?: boolean;
+      tapped?: boolean;
+      now?: Date;
+    } = {},
+  ): MascotExpression {
+    const theme = options.theme ?? 'starlight-monitor';
+    const baseMood = this.resolveAssistantMood(theme, options.now);
+    return deriveMascotExpression({
+      baseMood,
+      snapshot: this.snapshot,
+      activeSection: this.activeSection,
+      theme,
+      otaPhase: options.otaPhase,
+      vuLevel: options.vuLevel,
+      audioReactive: options.audioReactive,
+      tapped: options.tapped,
+      now: options.now,
+    });
   }
 
   getTransport(): StudioTransport | null {
@@ -158,11 +461,64 @@ export class DeviceStore {
       }
       this.unlistenSnapshot = unsub;
 
+      const unsubNav = await transport.subscribeNavigate((tab) => {
+        if (gen !== this.initGeneration) return;
+        this.activeSection = tab;
+      });
+      if (gen !== this.initGeneration) {
+        unsubNav();
+        return null;
+      }
+      this.unlistenNavigate = unsubNav;
+
+      if (transport.subscribePowerLifecycle) {
+        const unsubPower = await transport.subscribePowerLifecycle((status) => {
+          if (gen !== this.initGeneration) return;
+          this.powerLifecycle = status;
+        });
+        if (gen !== this.initGeneration) {
+          unsubPower();
+          return null;
+        }
+        this.unlistenPower = unsubPower;
+      }
+
+      if (transport.subscribeOtaExitBlocked) {
+        const unsubOtaBlocked = await transport.subscribeOtaExitBlocked((evt) => {
+          if (gen !== this.initGeneration) return;
+          this.lastOtaExitBlockedEvent = evt;
+          this.activeSection = 'firmware';
+          this.toast?.pushOtaExitBlocked(evt.holdRemainingMs);
+          this.logs.push(
+            'WARN',
+            'OTA_GUARD',
+            `Exit blocked during OTA phase=${evt.phase} (${evt.blocksSent}/${evt.totalBlocks}, holdRemainingMs=${evt.holdRemainingMs})`,
+          );
+        });
+        if (gen !== this.initGeneration) {
+          unsubOtaBlocked();
+          return null;
+        }
+        this.unlistenOtaExitBlocked = unsubOtaBlocked;
+      }
+
       const initial = await transport.getStudioSnapshot();
       if (gen !== this.initGeneration) {
         return null;
       }
       this.applySnapshot(initial);
+      void this.refreshLinuxUsbPermission();
+      void transport
+        .getPowerLifecycleStatus()
+        .then((status) => {
+          if (gen === this.initGeneration) {
+            this.powerLifecycle = status;
+          }
+        })
+        .catch((err) => {
+          const normalized = normalizeCommandError(err);
+          this.logs.push('WARN', 'POWER', `${normalized.code}: ${normalized.message}`);
+        });
       return transport;
     } catch (err) {
       if (gen === this.initGeneration) {
@@ -181,6 +537,12 @@ export class DeviceStore {
   destroy(): void {
     this.initGeneration += 1;
     this.teardownListenerOnly();
+    this.volumeDragging = false;
+    this.balanceDragging = false;
+    this.ledDragging = false;
+    this.volumeQueued = null;
+    this.balanceQueued = null;
+    this.ledQueued = null;
     if (this.volumeThrottleTimer) {
       clearTimeout(this.volumeThrottleTimer);
       this.volumeThrottleTimer = null;
@@ -200,6 +562,18 @@ export class DeviceStore {
       this.unlistenSnapshot();
       this.unlistenSnapshot = null;
     }
+    if (this.unlistenNavigate) {
+      this.unlistenNavigate();
+      this.unlistenNavigate = null;
+    }
+    if (this.unlistenPower) {
+      this.unlistenPower();
+      this.unlistenPower = null;
+    }
+    if (this.unlistenOtaExitBlocked) {
+      this.unlistenOtaExitBlocked();
+      this.unlistenOtaExitBlocked = null;
+    }
   }
 
   /** 单调 revision 门控：仅接受 revision >= 当前值的快照，丢弃乱序旧包。 */
@@ -210,6 +584,7 @@ export class DeviceStore {
     this.snapshot = incoming;
     this.onPreferencesSynced?.(incoming.preferences);
     this.onOtaStatusSynced?.(incoming.ota);
+    this.onSnapshotSynced?.(incoming);
     return true;
   }
 
@@ -217,8 +592,27 @@ export class DeviceStore {
     this.lastError = null;
   }
 
+  clearCommunityAuthError(): void {
+    this.communityAuthError = null;
+  }
+
+  reportError(err: CommandError): void {
+    this.recordError(err);
+  }
+
+  private recordError(err: CommandError): void {
+    this.errorSeq += 1;
+    this.lastError = err;
+    this.toast?.pushError(err);
+  }
+
   notify(notice: ActionNotice): void {
     this.lastActionNotice = notice;
+    // 所见即所得的界面玻璃材质切换直接反映在页面上，不叠发冗余微反馈胶囊。
+    if (notice.kind === 'glass_mode_changed' || notice.kind === 'glass_intensity_changed') {
+      return;
+    }
+    this.toast?.pushNotice(notice);
   }
 
   private async runCommand(
@@ -227,23 +621,26 @@ export class DeviceStore {
     onSuccess?: (snap: StudioSnapshotDto) => void,
   ): Promise<boolean> {
     if (!this.transport) {
-      this.lastError = {
+      this.recordError({
         code: 'DEVICE_NOT_FOUND',
         message: 'Transport is not initialized yet',
         recoverable: true,
         details: { reason: 'no_transport' },
-      };
+      });
       return false;
     }
+    const startErrorSeq = this.errorSeq;
     try {
-      this.lastError = null;
       const updated = await action(this.transport);
+      if (this.errorSeq === startErrorSeq) {
+        this.lastError = null;
+      }
       this.applySnapshot(updated);
       onSuccess?.(updated);
       return true;
     } catch (err) {
       const normalized = normalizeCommandError(err);
-      this.lastError = normalized;
+      this.recordError(normalized);
       this.logs.push('WARN', logSource, `${normalized.code}: ${normalized.message}`);
       return false;
     }
@@ -262,6 +659,51 @@ export class DeviceStore {
         this.notify({ kind: 'snapshot_refreshed' });
       },
     );
+    void this.refreshLinuxUsbPermission();
+  }
+
+  async refreshLinuxUsbPermission(): Promise<LinuxUsbPermissionStatusDto | null> {
+    if (!this.transport) return null;
+    try {
+      const status = await this.transport.getLinuxUsbPermissionStatus();
+      this.linuxUsbPermission = status;
+      return status;
+    } catch (err) {
+      const normalized = normalizeCommandError(err);
+      this.logs.push('WARN', 'LINUX_UDEV', `${normalized.code}: ${normalized.message}`);
+      return null;
+    }
+  }
+
+  async installLinuxUdevRules(): Promise<LinuxUsbAuthResultDto | null> {
+    if (!this.transport || this.linuxUsbAuthorizing) return null;
+    this.linuxUsbAuthorizing = true;
+    try {
+      const result = await this.transport.installLinuxUdevRules();
+      this.linuxUsbPermission = result.status;
+      if (result.cancelled) {
+        this.notify({ kind: 'linux_usb_auth_cancelled' });
+      } else if (result.authorized) {
+        this.lastError = null;
+        this.notify({ kind: 'linux_usb_authorized' });
+        await this.refreshSnapshot();
+      } else if (result.message) {
+        this.recordError({
+          code: 'TRANSPORT_IO',
+          message: result.message,
+          recoverable: true,
+          details: { reason: 'linux_udev_install_failed' },
+        });
+      }
+      return result;
+    } catch (err) {
+      const normalized = normalizeCommandError(err);
+      this.recordError(normalized);
+      this.logs.push('WARN', 'LINUX_UDEV', `${normalized.code}: ${normalized.message}`);
+      return null;
+    } finally {
+      this.linuxUsbAuthorizing = false;
+    }
   }
 
   async setInputSource(input: InputSource): Promise<void> {
@@ -276,11 +718,105 @@ export class DeviceStore {
     );
   }
 
-  async setMasterVolume(volume: number): Promise<void> {
+  beginVolumeDrag(): void {
+    if (!this.canControlMasterVolume) return;
+    this.volumeDragging = true;
+  }
+
+  async endVolumeDrag(commitValue?: number): Promise<void> {
+    this.volumeDragging = false;
+    if (commitValue !== undefined) {
+      await this.commitMasterVolume(commitValue);
+      return;
+    }
+    if (this.volumeThrottleTimer) {
+      clearTimeout(this.volumeThrottleTimer);
+      this.volumeThrottleTimer = null;
+      if (this.pendingVolume !== null) {
+        await this.dispatchVolumeSingleFlight(this.pendingVolume, this.volumeSeq);
+      }
+      return;
+    }
+    if (this.volumeInFlight) {
+      if (this.pendingVolume !== null && this.volumeSeq > this.volumeLastDispatchedSeq) {
+        this.volumeQueued = { value: this.pendingVolume, seq: this.volumeSeq };
+      }
+      await this.volumeFlushPromise;
+      return;
+    }
+    if (this.pendingVolume !== null) {
+      if (this.volumeLastDispatchedSeq < this.volumeSeq) {
+        await this.dispatchVolumeSingleFlight(this.pendingVolume, this.volumeSeq);
+      } else {
+        this.pendingVolume = null;
+      }
+    }
+  }
+
+  private dispatchVolumeSingleFlight(value: number, seq: number): Promise<boolean> {
+    if (this.volumeInFlight) {
+      this.volumeQueued = { value, seq };
+      return this.volumeFlushPromise ?? Promise.resolve(true);
+    }
+    this.volumeInFlight = true;
+    const promise = (async (): Promise<boolean> => {
+      let lastOk = true;
+      let next: { value: number; seq: number } | null = { value, seq };
+      try {
+        while (next) {
+          const current = next;
+          this.volumeQueued = null;
+          this.volumeLastDispatchedSeq = current.seq;
+          lastOk = await this.runCommand(
+            'MASTER_VOL',
+            (t) => t.setMasterVolume(current.value),
+            (snap) => {
+              this.logs.push(
+                'I2C',
+                'ACM8625S',
+                `MasterVol=${snap.masterVolume}/${snap.masterVolumeMax} (${snap.volumeDb.toFixed(1)} dB)`,
+              );
+            },
+          );
+          if (this.volumeQueued) {
+            next = this.volumeQueued;
+          } else if (
+            this.volumeSeq > current.seq &&
+            this.pendingVolume !== null &&
+            !this.volumeThrottleTimer
+          ) {
+            next = { value: this.pendingVolume, seq: this.volumeSeq };
+          } else {
+            next = null;
+          }
+        }
+      } finally {
+        this.volumeInFlight = false;
+        this.volumeFlushPromise = null;
+        if (
+          this.volumeLastDispatchedSeq === this.volumeSeq &&
+          !this.volumeDragging &&
+          !this.volumeThrottleTimer
+        ) {
+          this.pendingVolume = null;
+        }
+      }
+      return lastOk;
+    })();
+    this.volumeFlushPromise = promise;
+    return promise;
+  }
+
+  async setMasterVolume(volume: number): Promise<boolean> {
+    if (this.volumeThrottleTimer) {
+      clearTimeout(this.volumeThrottleTimer);
+      this.volumeThrottleTimer = null;
+    }
     const clamped = Math.round(Math.max(0, Math.min(PEQ_LIMITS.MASTER_VOL_MAX, volume)));
     if (this.flashWearOnPreGain) {
+      this.volumeDragging = false;
       this.pendingVolume = null;
-      this.lastError = {
+      const err: CommandError = {
         code: 'FLASH_PROTECTION_BLOCKED',
         message: 'Stock 1.2.5 high-frequency HID 0x23 write blocked (ADR-002)',
         recoverable: true,
@@ -291,110 +827,317 @@ export class DeviceStore {
           adr: 'ADR-002',
         },
       };
-      this.logs.push('WARN', 'ADR-002', this.lastError.message);
-      return;
+      this.recordError(err);
+      this.logs.push('WARN', 'ADR-002', err.message);
+      return false;
     }
-    const ok = await this.runCommand(
-      'MASTER_VOL',
-      (t) => t.setMasterVolume(clamped),
-      (snap) => {
-        this.logs.push(
-          'I2C',
-          'ACM8625S',
-          `MasterVol=${snap.masterVolume}/${snap.masterVolumeMax} (${snap.volumeDb.toFixed(1)} dB)`,
-        );
-      },
-    );
-    if (ok || this.lastError) {
-      this.pendingVolume = null;
-    }
+    this.pendingVolume = clamped;
+    const seq = ++this.volumeSeq;
+    return this.dispatchVolumeSingleFlight(clamped, seq);
   }
 
-  /** 高频拖动滑块时节流下发，并在松手调用 commitMasterVolume 确保最终值精准落位。 */
+  /** 高频拖动滑块时节流下发，并通过 seq + 指针锁 + single-flight 队列防止回跳。 */
   previewMasterVolume(volume: number): void {
-    if (this.flashWearOnPreGain) return;
+    if (!this.canControlMasterVolume) return;
     const clamped = Math.round(Math.max(0, Math.min(PEQ_LIMITS.MASTER_VOL_MAX, volume)));
     this.pendingVolume = clamped;
+    this.volumeSeq += 1;
     if (this.volumeThrottleTimer) return;
     this.volumeThrottleTimer = setTimeout(() => {
       this.volumeThrottleTimer = null;
-      const target = this.pendingVolume;
-      if (target !== null) {
-        void this.setMasterVolume(target);
+      if (this.pendingVolume !== null) {
+        void this.dispatchVolumeSingleFlight(this.pendingVolume, this.volumeSeq);
       }
     }, UI_THROTTLE_MS.VOLUME);
   }
 
-  async commitMasterVolume(volume: number): Promise<void> {
+  async commitMasterVolume(volume: number): Promise<boolean> {
+    this.volumeDragging = false;
+    return this.setMasterVolume(volume);
+  }
+
+  /** 相对主音量步进（支持 -2 / -1 / +1 / +2），同步遵循 ADR-002 防磨损拦截与单调 revision 更新。 */
+  async stepMasterVolume(delta: number): Promise<boolean> {
     if (this.volumeThrottleTimer) {
       clearTimeout(this.volumeThrottleTimer);
       this.volumeThrottleTimer = null;
     }
-    await this.setMasterVolume(volume);
+    this.volumeDragging = false;
+    if (this.flashWearOnPreGain) {
+      this.pendingVolume = null;
+      const err: CommandError = {
+        code: 'FLASH_PROTECTION_BLOCKED',
+        message: 'Stock 1.2.5 high-frequency HID 0x23 write blocked (ADR-002)',
+        recoverable: true,
+        details: {
+          reason: 'flash_wear_guard',
+          action: 'step_master_volume',
+          requiredTrack: 'V2Lite',
+          adr: 'ADR-002',
+        },
+      };
+      this.recordError(err);
+      this.logs.push('WARN', 'ADR-002', err.message);
+      return false;
+    }
+    this.pendingVolume = null;
+    return this.runCommand(
+      'MASTER_VOL_STEP',
+      (t) => t.stepMasterVolume(delta),
+      (snap) => {
+        this.logs.push(
+          'I2C',
+          'ACM8625S',
+          `MasterVol step(${delta > 0 ? `+${delta}` : delta}) -> ${snap.masterVolume}/${snap.masterVolumeMax} (${snap.volumeDb.toFixed(1)} dB)`,
+        );
+        this.notify({ kind: 'volume_stepped', delta, volume: snap.masterVolume });
+      },
+    );
   }
 
-  async toggleMute(): Promise<void> {
-    const next = !this.snapshot.muted;
-    await this.runCommand(
+  async toggleMute(): Promise<boolean> {
+    if (this.flashWearOnPreGain) {
+      const err: CommandError = {
+        code: 'FLASH_PROTECTION_BLOCKED',
+        message: 'Stock 1.2.5 mute via HID 0x23 write blocked (ADR-002)',
+        recoverable: true,
+        details: {
+          reason: 'flash_wear_guard',
+          action: 'set_mute',
+          requiredTrack: 'V2Lite',
+          adr: 'ADR-002',
+        },
+      };
+      this.recordError(err);
+      this.logs.push('WARN', 'ADR-002', err.message);
+      return false;
+    }
+    return this.runCommand(
       'SOFT_MUTE',
-      (t) => t.setMute(next),
-      () => {
-        this.logs.push('I2C', 'ACM8625S', next ? 'SOFT_MUTE=1 (0x58/0x5C)' : 'SOFT_MUTE=0');
-        this.notify({ kind: 'mute_changed', muted: next });
+      (t) => t.toggleMute(),
+      (snap) => {
+        this.logs.push('I2C', 'ACM8625S', snap.muted ? 'SOFT_MUTE=1 (0x58/0x5C)' : 'SOFT_MUTE=0');
+        this.notify({ kind: 'mute_changed', muted: snap.muted });
+      },
+    );
+  }
+
+  getSwitchPersistenceMode(id: SwitchControlId): SwitchPersistenceMode {
+    return resolveSwitchPersistenceMode(
+      id,
+      this.switchPersistenceModes[id],
+      this.snapshot.firmwareTrack,
+      { pureBle: this.isPureBleConnection },
+    );
+  }
+
+  setSwitchPersistenceMode(id: SwitchControlId, mode: SwitchPersistenceMode): boolean {
+    if (
+      !canUsePersistenceMode(id, mode, this.snapshot.firmwareTrack, {
+        pureBle: this.isPureBleConnection,
+      })
+    ) {
+      return false;
+    }
+    this.switchPersistenceModes = {
+      ...this.switchPersistenceModes,
+      [id]: mode,
+    };
+    return true;
+  }
+
+  async applySwitchWithPersistence(
+    action: SwitchActionPayload,
+    explicitMode?: SwitchPersistenceMode,
+  ): Promise<boolean> {
+    const mode = explicitMode ?? this.getSwitchPersistenceMode(action.switchId);
+    return this.runCommand(
+      'SWITCH_POLICY',
+      (t) => t.setSwitchWithPersistence({ action, persistence: mode }),
+      (snap) => {
+        this.logs.push(
+          'INFO',
+          'SWITCH_POLICY',
+          `${action.switchId} mode=${mode} rev=${snap.revision}`,
+        );
+      },
+    );
+  }
+
+  async updateOffTimer(enabled: boolean, minutes: number): Promise<boolean> {
+    const safeMinutes = enabled ? Math.max(1, Math.min(255, Math.round(minutes))) : 0;
+    return this.runCommand(
+      'OFF_TIMER',
+      (t) =>
+        t.setSwitchWithPersistence({
+          action: { switchId: 'off_timer', enabled, minutes: safeMinutes },
+          persistence: 'temporary',
+        }),
+      (snap) => {
+        this.logs.push(
+          'USB',
+          'OFF_TIMER',
+          `OFF_TIMER enabled=${snap.sleep.off_timer_enabled} minutes=${snap.sleep.off_timer_minutes} (temporary)`,
+        );
+        this.notify({
+          kind: 'off_timer_changed',
+          enabled: snap.sleep.off_timer_enabled,
+          minutes: snap.sleep.off_timer_minutes,
+        });
       },
     );
   }
 
   async toggleLrReverse(): Promise<void> {
     const next = !this.snapshot.lrReverse;
+    const mode = this.getSwitchPersistenceMode('lr_reverse');
     await this.runCommand(
       'LR_REVERSE',
-      (t) => t.setLrReverse(next),
+      (t) =>
+        t.setSwitchWithPersistence({
+          action: { switchId: 'lr_reverse', reversed: next },
+          persistence: mode,
+        }),
       () => {
-        this.logs.push('I2C', 'ACM8625S', `LR_SWAP=${next ? '1' : '0'}`);
+        this.logs.push('I2C', 'ACM8625S', `LR_SWAP=${next ? '1' : '0'} (${mode})`);
         this.notify({ kind: 'lr_reverse_changed', reversed: next });
       },
     );
   }
 
+  beginBalanceDrag(): void {
+    if (!this.canControlBalanceAndMono) return;
+    this.balanceDragging = true;
+  }
+
+  async endBalanceDrag(commitValue?: number): Promise<void> {
+    this.balanceDragging = false;
+    if (commitValue !== undefined) {
+      await this.setLrBalance(commitValue);
+      return;
+    }
+    if (this.balanceThrottleTimer) {
+      clearTimeout(this.balanceThrottleTimer);
+      this.balanceThrottleTimer = null;
+      if (this.pendingBalanceDb !== null) {
+        await this.dispatchBalanceSingleFlight(this.pendingBalanceDb, this.balanceSeq);
+      }
+      return;
+    }
+    if (this.balanceInFlight) {
+      if (this.pendingBalanceDb !== null && this.balanceSeq > this.balanceLastDispatchedSeq) {
+        this.balanceQueued = { value: this.pendingBalanceDb, seq: this.balanceSeq };
+      }
+      await this.balanceFlushPromise;
+      return;
+    }
+    if (this.pendingBalanceDb !== null) {
+      if (this.balanceLastDispatchedSeq < this.balanceSeq) {
+        await this.dispatchBalanceSingleFlight(this.pendingBalanceDb, this.balanceSeq);
+      } else {
+        this.pendingBalanceDb = null;
+      }
+    }
+  }
+
+  private dispatchBalanceSingleFlight(value: number, seq: number): Promise<boolean> {
+    if (this.balanceInFlight) {
+      this.balanceQueued = { value, seq };
+      return this.balanceFlushPromise ?? Promise.resolve(true);
+    }
+    this.balanceInFlight = true;
+    const promise = (async (): Promise<boolean> => {
+      let lastOk = true;
+      let next: { value: number; seq: number } | null = { value, seq };
+      try {
+        while (next) {
+          const current = next;
+          this.balanceQueued = null;
+          this.balanceLastDispatchedSeq = current.seq;
+          const balanceMode = this.getSwitchPersistenceMode('lr_balance');
+          lastOk = await this.runCommand(
+            'FINE_TRIM',
+            (t) =>
+              t.setSwitchWithPersistence({
+                action: { switchId: 'lr_balance', balanceDb: current.value },
+                persistence: balanceMode,
+              }),
+            (snap) => {
+              this.logs.push(
+                'I2C',
+                'FINE_TRIM',
+                `LR_BALANCE=${snap.lrBalanceDb.toFixed(2)} dB (${balanceMode})`,
+              );
+            },
+          );
+          if (this.balanceQueued) {
+            next = this.balanceQueued;
+          } else if (
+            this.balanceSeq > current.seq &&
+            this.pendingBalanceDb !== null &&
+            !this.balanceThrottleTimer
+          ) {
+            next = { value: this.pendingBalanceDb, seq: this.balanceSeq };
+          } else {
+            next = null;
+          }
+        }
+      } finally {
+        this.balanceInFlight = false;
+        this.balanceFlushPromise = null;
+        if (
+          this.balanceLastDispatchedSeq === this.balanceSeq &&
+          !this.balanceDragging &&
+          !this.balanceThrottleTimer
+        ) {
+          this.pendingBalanceDb = null;
+        }
+      }
+      return lastOk;
+    })();
+    this.balanceFlushPromise = promise;
+    return promise;
+  }
+
   previewLrBalance(balanceDb: number): void {
     if (!this.canControlBalanceAndMono) return;
-    this.pendingBalanceDb =
+    const quantized =
       Math.round(balanceDb * LR_BALANCE_LIMITS.STEPS_PER_DB) / LR_BALANCE_LIMITS.STEPS_PER_DB;
+    this.pendingBalanceDb = quantized;
+    this.balanceSeq += 1;
     if (this.balanceThrottleTimer) return;
     this.balanceThrottleTimer = setTimeout(() => {
       this.balanceThrottleTimer = null;
-      const target = this.pendingBalanceDb;
-      if (target !== null) {
-        void this.setLrBalance(target);
+      if (this.pendingBalanceDb !== null) {
+        void this.dispatchBalanceSingleFlight(this.pendingBalanceDb, this.balanceSeq);
       }
     }, UI_THROTTLE_MS.BALANCE);
   }
 
-  async setLrBalance(balanceDb: number): Promise<void> {
+  async setLrBalance(balanceDb: number): Promise<boolean> {
+    this.balanceDragging = false;
     if (this.balanceThrottleTimer) {
       clearTimeout(this.balanceThrottleTimer);
       this.balanceThrottleTimer = null;
     }
-    const ok = await this.runCommand(
-      'FINE_TRIM',
-      (t) => t.setLrBalance(balanceDb),
-      (snap) => {
-        this.logs.push('I2C', 'FINE_TRIM', `LR_BALANCE=${snap.lrBalanceDb.toFixed(2)} dB`);
-      },
-    );
-    if (ok || this.lastError) {
-      this.pendingBalanceDb = null;
-    }
+    const quantized =
+      Math.round(balanceDb * LR_BALANCE_LIMITS.STEPS_PER_DB) / LR_BALANCE_LIMITS.STEPS_PER_DB;
+    this.pendingBalanceDb = quantized;
+    const seq = ++this.balanceSeq;
+    return this.dispatchBalanceSingleFlight(quantized, seq);
   }
 
   async toggleMonoDownmix(): Promise<void> {
     const next = !this.snapshot.monoDownmix;
     await this.runCommand(
       'DSP_MIXER',
-      (t) => t.setMonoDownmix(next),
+      (t) =>
+        t.setSwitchWithPersistence({
+          action: { switchId: 'mono_downmix', enabled: next },
+          persistence: 'temporary',
+        }),
       () => {
-        this.logs.push('I2C', 'DSP_MIXER', `MONO_DOWNMIX=${next ? 'ON' : 'OFF'}`);
+        this.logs.push('I2C', 'DSP_MIXER', `MONO_DOWNMIX=${next ? 'ON' : 'OFF'} (temporary)`);
         this.notify({ kind: 'mono_downmix_changed', enabled: next });
       },
     );
@@ -402,11 +1145,16 @@ export class DeviceStore {
 
   async toggleBtGameMode(): Promise<void> {
     const next = !this.snapshot.btGameMode;
+    const mode = this.getSwitchPersistenceMode('bt_game_mode');
     await this.runCommand(
       'BT_LATENCY',
-      (t) => t.setBtGameMode(next),
+      (t) =>
+        t.setSwitchWithPersistence({
+          action: { switchId: 'bt_game_mode', enabled: next },
+          persistence: mode,
+        }),
       () => {
-        this.logs.push('USB', 'BT_LATENCY', `BT_GAME_60MS=${next ? 'ON' : 'OFF'}`);
+        this.logs.push('USB', 'BT_LATENCY', `BT_GAME_60MS=${next ? 'ON' : 'OFF'} (${mode})`);
         this.notify({ kind: 'bt_game_mode_changed', enabled: next });
       },
     );
@@ -423,8 +1171,8 @@ export class DeviceStore {
     );
   }
 
-  async updatePeqBand(band: PeqBand): Promise<void> {
-    await this.runCommand(
+  async updatePeqBand(band: PeqBand): Promise<boolean> {
+    return this.runCommand(
       'PEQ_BIQUAD',
       (t) => t.setPeqBand(band),
       () => {
@@ -437,9 +1185,9 @@ export class DeviceStore {
     );
   }
 
-  async setPreGainDb(preGainDb: number): Promise<void> {
+  async setPreGainDb(preGainDb: number): Promise<boolean> {
     const clamped = clampPreGainDb(preGainDb);
-    await this.runCommand(
+    return this.runCommand(
       'PRE_GAIN',
       (t) => t.setPreGainDb(clamped),
       (snap) => {
@@ -448,9 +1196,9 @@ export class DeviceStore {
     );
   }
 
-  async applyPeqBands(bands: PeqBand[], preGainDb: number, persist = true): Promise<void> {
+  async applyPeqBands(bands: PeqBand[], preGainDb: number, persist = true): Promise<boolean> {
     const clamped = clampPreGainDb(preGainDb);
-    await this.runCommand(
+    return this.runCommand(
       'PEQ_ATOMIC',
       (t) => t.applyPeqBands(bands, clamped, persist),
       (snap) => {
@@ -487,60 +1235,200 @@ export class DeviceStore {
     }
   }
 
+  beginLedBrightnessDrag(): void {
+    if (!this.canControlLedRgb) return;
+    this.ledDragging = true;
+  }
+
+  async endLedBrightnessDrag(commitValue?: number): Promise<void> {
+    this.ledDragging = false;
+    if (commitValue !== undefined) {
+      await this.commitLedBrightness(commitValue);
+      return;
+    }
+    if (this.ledThrottleTimer) {
+      clearTimeout(this.ledThrottleTimer);
+      this.ledThrottleTimer = null;
+      if (this.pendingLedBrightness !== null) {
+        await this.dispatchLedBrightnessSingleFlight(this.pendingLedBrightness, this.ledSeq);
+      }
+      return;
+    }
+    if (this.ledInFlight) {
+      if (this.pendingLedBrightness !== null && this.ledSeq > this.ledLastDispatchedSeq) {
+        this.ledQueued = { value: this.pendingLedBrightness, seq: this.ledSeq };
+      }
+      await this.ledFlushPromise;
+      return;
+    }
+    if (this.pendingLedBrightness !== null) {
+      if (this.ledLastDispatchedSeq < this.ledSeq) {
+        await this.dispatchLedBrightnessSingleFlight(this.pendingLedBrightness, this.ledSeq);
+      } else {
+        this.pendingLedBrightness = null;
+      }
+    }
+  }
+
+  private dispatchLedBrightnessSingleFlight(value: number, seq: number): Promise<boolean> {
+    if (this.ledInFlight) {
+      this.ledQueued = { value, seq };
+      return this.ledFlushPromise ?? Promise.resolve(true);
+    }
+    this.ledInFlight = true;
+    const promise = (async (): Promise<boolean> => {
+      let lastOk = true;
+      let next: { value: number; seq: number } | null = { value, seq };
+      try {
+        while (next) {
+          const current = next;
+          this.ledQueued = null;
+          this.ledLastDispatchedSeq = current.seq;
+          const ledMode = this.getSwitchPersistenceMode('led_state');
+          const nextLed: LedConfig = {
+            ...this.snapshot.led,
+            brightness: current.value,
+            persist: ledMode === 'persistent',
+          };
+          lastOk = await this.runCommand(
+            'WS2812B',
+            (t) =>
+              t.setSwitchWithPersistence({
+                action: { switchId: 'led_state', led: nextLed },
+                persistence: ledMode,
+              }),
+            (snap) => {
+              this.logs.push(
+                'INFO',
+                'WS2812B',
+                `LED brightness=${snap.led.brightness}/${LED_DEFAULTS.BRIGHTNESS_MAX} customRGB=${snap.led.custom_rgb_enabled} (${rgbToHex(snap.led.r, snap.led.g, snap.led.b)}, ${ledMode})`,
+              );
+            },
+          );
+          if (this.ledQueued) {
+            next = this.ledQueued;
+          } else if (
+            this.ledSeq > current.seq &&
+            this.pendingLedBrightness !== null &&
+            !this.ledThrottleTimer
+          ) {
+            next = { value: this.pendingLedBrightness, seq: this.ledSeq };
+          } else {
+            next = null;
+          }
+        }
+      } finally {
+        this.ledInFlight = false;
+        this.ledFlushPromise = null;
+        if (
+          this.ledLastDispatchedSeq === this.ledSeq &&
+          !this.ledDragging &&
+          !this.ledThrottleTimer
+        ) {
+          this.pendingLedBrightness = null;
+        }
+      }
+      return lastOk;
+    })();
+    this.ledFlushPromise = promise;
+    return promise;
+  }
+
   previewLedBrightness(brightness: number): void {
     if (!this.canControlLedRgb) return;
     const clamped = Math.round(
       Math.max(LED_DEFAULTS.BRIGHTNESS_MIN, Math.min(LED_DEFAULTS.BRIGHTNESS_MAX, brightness)),
     );
     this.pendingLedBrightness = clamped;
+    this.ledSeq += 1;
     if (this.ledThrottleTimer) return;
     this.ledThrottleTimer = setTimeout(() => {
       this.ledThrottleTimer = null;
-      const target = this.pendingLedBrightness;
-      if (target !== null) {
-        void this.updateLed({ brightness: target });
+      if (this.pendingLedBrightness !== null) {
+        void this.dispatchLedBrightnessSingleFlight(this.pendingLedBrightness, this.ledSeq);
       }
     }, UI_THROTTLE_MS.LED_BRIGHTNESS);
   }
 
-  async updateLed(partial: Partial<LedConfig>): Promise<void> {
+  async commitLedBrightness(brightness: number): Promise<boolean> {
+    this.ledDragging = false;
     if (this.ledThrottleTimer) {
       clearTimeout(this.ledThrottleTimer);
       this.ledThrottleTimer = null;
     }
+    const clamped = Math.round(
+      Math.max(LED_DEFAULTS.BRIGHTNESS_MIN, Math.min(LED_DEFAULTS.BRIGHTNESS_MAX, brightness)),
+    );
+    this.pendingLedBrightness = clamped;
+    const seq = ++this.ledSeq;
+    return this.dispatchLedBrightnessSingleFlight(clamped, seq);
+  }
+
+  async updateLed(partial: Partial<LedConfig>): Promise<boolean> {
+    if (partial.brightness !== undefined) {
+      this.ledDragging = false;
+      this.ledQueued = null;
+      this.ledSeq += 1;
+      this.ledLastDispatchedSeq = this.ledSeq;
+      if (this.ledThrottleTimer) {
+        clearTimeout(this.ledThrottleTimer);
+        this.ledThrottleTimer = null;
+      }
+    }
+    const ledPersistMode = this.getSwitchPersistenceMode('led_state');
+    const resolvedLedMode =
+      partial.mode ??
+      (partial.custom_rgb_enabled !== undefined
+        ? partial.custom_rgb_enabled
+          ? 'custom_rgb'
+          : 'stock'
+        : this.snapshot.led.mode);
     const next: LedConfig = {
       ...this.snapshot.led,
       ...partial,
+      mode: resolvedLedMode,
+      custom_rgb_enabled: resolvedLedMode === 'custom_rgb',
+      persist: partial.persist ?? ledPersistMode === 'persistent',
     };
     const ok = await this.runCommand(
       'WS2812B',
-      (t) => t.setLedState(next),
+      (t) =>
+        t.setSwitchWithPersistence({
+          action: { switchId: 'led_state', led: next },
+          persistence: ledPersistMode,
+        }),
       (snap) => {
         this.logs.push(
           'INFO',
           'WS2812B',
-          `LED brightness=${snap.led.brightness}/${LED_DEFAULTS.BRIGHTNESS_MAX} customRGB=${snap.led.custom_rgb_enabled} (${rgbToHex(snap.led.r, snap.led.g, snap.led.b)})`,
+          `LED mode=${snap.led.mode} brightness=${snap.led.brightness}/${LED_DEFAULTS.BRIGHTNESS_MAX} (${rgbToHex(snap.led.r, snap.led.g, snap.led.b)}, ${ledPersistMode})`,
         );
       },
     );
-    if (ok || this.lastError) {
+    if (partial.brightness !== undefined && !this.ledDragging && !this.ledInFlight) {
       this.pendingLedBrightness = null;
     }
+    return ok;
   }
 
-  async updateSleep(partial: Partial<SleepConfig>): Promise<void> {
+  async updateSleep(partial: Partial<SleepConfig>): Promise<boolean> {
+    const sleepMode = this.getSwitchPersistenceMode('auto_sleep');
     const next: SleepConfig = {
       ...this.snapshot.sleep,
       ...partial,
     };
-    await this.runCommand(
+    return this.runCommand(
       'POWER_MGR',
-      (t) => t.setAutoSleep(next),
+      (t) =>
+        t.setSwitchWithPersistence({
+          action: { switchId: 'auto_sleep', sleep: next },
+          persistence: sleepMode,
+        }),
       (snap) => {
         this.logs.push(
           'USB',
           'POWER_MGR',
-          `AUTO_SLEEP enabled=${snap.sleep.auto_sleep_enabled} timeout=${snap.sleep.timeout_sec}s`,
+          `AUTO_SLEEP enabled=${snap.sleep.auto_sleep_enabled} timeout=${snap.sleep.timeout_sec}s (${sleepMode})`,
         );
       },
     );
@@ -548,21 +1436,31 @@ export class DeviceStore {
 
   async togglePromptToneMuted(): Promise<void> {
     const next = !this.snapshot.promptToneMuted;
+    const mode = this.getSwitchPersistenceMode('prompt_tone_muted');
     await this.runCommand(
       'PROMPT_TONE',
-      (t) => t.setPromptToneMuted(next),
+      (t) =>
+        t.setSwitchWithPersistence({
+          action: { switchId: 'prompt_tone_muted', muted: next },
+          persistence: mode,
+        }),
       () => {
-        this.logs.push('USB', 'PROMPT_TONE', `PROMPT_TONE_MUTED=${next}`);
+        this.logs.push('USB', 'PROMPT_TONE', `PROMPT_TONE_MUTED=${next} (${mode})`);
       },
     );
   }
 
   async setBootDefaultInput(source: InputSource | null): Promise<void> {
+    const mode = this.getSwitchPersistenceMode('boot_default_input');
     await this.runCommand(
       'BOOT_CFG',
-      (t) => t.setBootDefaultInput(source),
+      (t) =>
+        t.setSwitchWithPersistence({
+          action: { switchId: 'boot_default_input', bootDefaultSource: source },
+          persistence: mode,
+        }),
       () => {
-        this.logs.push('USB', 'NVRAM', `BOOT_DEFAULT_INPUT=${source ?? 'FOLLOW_LAST'}`);
+        this.logs.push('USB', 'NVRAM', `BOOT_DEFAULT_INPUT=${source ?? 'FOLLOW_LAST'} (${mode})`);
         this.notify({ kind: 'boot_default_input_changed', source });
       },
     );
@@ -609,20 +1507,24 @@ export class DeviceStore {
     action: (transport: StudioTransport) => Promise<T>,
   ): Promise<T | null> {
     if (!this.transport) {
-      this.lastError = {
+      this.recordError({
         code: 'DEVICE_NOT_FOUND',
         message: 'Transport is not initialized yet',
         recoverable: true,
         details: { reason: 'no_transport' },
-      };
+      });
       return null;
     }
+    const startErrorSeq = this.errorSeq;
     try {
-      this.lastError = null;
-      return await action(this.transport);
+      const result = await action(this.transport);
+      if (this.errorSeq === startErrorSeq) {
+        this.lastError = null;
+      }
+      return result;
     } catch (err) {
       const normalized = normalizeCommandError(err);
-      this.lastError = normalized;
+      this.recordError(normalized);
       this.logs.push('WARN', logSource, `${normalized.code}: ${normalized.message}`);
       return null;
     }
@@ -680,19 +1582,221 @@ export class DeviceStore {
     return text;
   }
 
+  private tagCommunityError(err: CommandError): CommandError {
+    return {
+      ...err,
+      details: {
+        ...err.details,
+        scope: 'community',
+      },
+    };
+  }
+
+  private async runCommunityQuery<T>(
+    action: (transport: StudioTransport) => Promise<T>,
+  ): Promise<T | null> {
+    if (!this.transport) {
+      const err = this.tagCommunityError({
+        code: 'DEVICE_NOT_FOUND',
+        message: 'Transport is not initialized yet',
+        recoverable: true,
+        details: { reason: 'no_transport' },
+      });
+      this.communityError = err;
+      return null;
+    }
+    const startErrorSeq = this.errorSeq;
+    try {
+      const result = await action(this.transport);
+      if (this.errorSeq === startErrorSeq) {
+        this.communityError = null;
+      }
+      return result;
+    } catch (err) {
+      const normalized = this.tagCommunityError(normalizeCommandError(err));
+      this.communityError = normalized;
+      this.logs.push('WARN', 'MOONDROP_HUB', `${normalized.code}: ${normalized.message}`);
+      return null;
+    }
+  }
+
+  isPresetFavorited(presetId: string): boolean {
+    if (this.communitySession.signedIn) {
+      const found = this.communityPresets.find((item) => item.id === presetId);
+      if (found) {
+        return found.favorited;
+      }
+    }
+    return this.localFavoriteIds.includes(presetId);
+  }
+
+  setCommunityScope(scope: CommunityScope): void {
+    this.communityScope = scope;
+    if (scope === 'mine' && this.communitySession.signedIn && this.transport) {
+      void this.loadMyCommunityPresets();
+    } else if (scope === 'favorites' && this.communitySession.signedIn && this.transport) {
+      void this.syncRemoteFavorites();
+    }
+  }
+
+  setCommunitySort(sort: CommunitySortMode): void {
+    this.communitySort = sort;
+  }
+
+  private resolveSelectedTagId(): string | null {
+    const raw = this.communitySelectedTag?.trim() ?? '';
+    if (!raw) return null;
+    const matched = this.communityTags.find(
+      (item) => item.uuid === raw || item.title.toLowerCase() === raw.toLowerCase(),
+    );
+    return matched ? matched.uuid : raw;
+  }
+
+  setCommunityTag(tag: string | null): void {
+    const trimmed = tag?.trim() ?? '';
+    if (!trimmed) {
+      this.communitySelectedTag = null;
+      return;
+    }
+    const matched = this.communityTags.find(
+      (item) => item.uuid === trimmed || item.title.toLowerCase() === trimmed.toLowerCase(),
+    );
+    this.communitySelectedTag = matched ? matched.uuid : trimmed;
+  }
+
+  private async loadMyCommunityPresets(): Promise<void> {
+    const mine = await this.runCommunityQuery((t) => t.listMyCommunityPresets());
+    if (mine) {
+      this.myCommunityPresets = mine;
+      this.hasLoadedMyPresets = true;
+    }
+  }
+
+  private async syncRemoteFavorites(): Promise<void> {
+    const favs = await this.runCommunityQuery((t) => t.listCommunityFavorites());
+    if (!favs) return;
+    const favIdSet = new Set(favs.map((item) => item.id));
+    this.communityPresets = this.communityPresets.map((item) =>
+      favIdSet.has(item.id) !== item.favorited
+        ? { ...item, favorited: favIdSet.has(item.id) }
+        : item,
+    );
+    const existingIds = new Set(this.communityPresets.map((item) => item.id));
+    const missingFavs = favs.filter((item) => !existingIds.has(item.id));
+    if (missingFavs.length > 0) {
+      this.communityPresets = [...this.communityPresets, ...missingFavs];
+    }
+  }
+
+  async loadCommunityTags(): Promise<CommunityTagDto[]> {
+    const tags = await this.runCommunityQuery((t) => t.listCommunityTags());
+    if (tags) {
+      this.communityTags = tags;
+      return tags;
+    }
+    return this.communityTags;
+  }
+
   async loadCommunityState(query?: string): Promise<void> {
     if (!this.transport) return;
+    if (query !== undefined) {
+      this.communitySearchQuery = query;
+    }
     this.communityLoading = true;
+    const startErrorSeq = this.errorSeq;
+    const transport = this.transport;
     try {
-      const [session, presets] = await Promise.all([
-        this.runTransportQuery('MOONDROP_HUB', (t) => t.getCommunitySession()),
-        this.runTransportQuery('MOONDROP_HUB', (t) => t.listCommunityPresets(query)),
+      const [sessionRes, presetsRes] = await Promise.allSettled([
+        transport.getCommunitySession(),
+        transport.listCommunityPresets(query),
       ]);
-      if (session) {
-        this.communitySession = session;
+      let batchError: CommandError | null = null;
+      if (sessionRes.status === 'fulfilled') {
+        this.communitySession = sessionRes.value;
+      } else {
+        batchError = this.tagCommunityError(normalizeCommandError(sessionRes.reason));
+        this.logs.push('WARN', 'MOONDROP_HUB', `${batchError.code}: ${batchError.message}`);
       }
-      if (presets) {
-        this.communityPresets = presets;
+      if (presetsRes.status === 'fulfilled') {
+        this.communityPresets = presetsRes.value;
+      } else {
+        const err = this.tagCommunityError(normalizeCommandError(presetsRes.reason));
+        this.logs.push('WARN', 'MOONDROP_HUB', `${err.code}: ${err.message}`);
+        batchError = batchError ?? err;
+      }
+      if (batchError) {
+        this.communityError = batchError;
+      } else if (this.errorSeq === startErrorSeq) {
+        this.communityError = null;
+      }
+    } finally {
+      this.communityLoading = false;
+    }
+  }
+
+  async refreshCommunityAll(): Promise<void> {
+    if (!this.transport) return;
+    this.communityLoading = true;
+    const startErrorSeq = this.errorSeq;
+    const transport = this.transport;
+    const listParams: CommunityListParams = {
+      query: this.communitySearchQuery.trim() || null,
+      tagId: this.resolveSelectedTagId(),
+    };
+    try {
+      const [sessionRes, presetsRes, tagsRes] = await Promise.allSettled([
+        transport.getCommunitySession(),
+        transport.listCommunityPresets(listParams),
+        transport.listCommunityTags(),
+      ]);
+      let batchError: CommandError | null = null;
+      if (sessionRes.status === 'fulfilled') {
+        this.communitySession = sessionRes.value;
+      } else {
+        batchError = this.tagCommunityError(normalizeCommandError(sessionRes.reason));
+        this.logs.push('WARN', 'MOONDROP_HUB', `${batchError.code}: ${batchError.message}`);
+      }
+      if (presetsRes.status === 'fulfilled') {
+        this.communityPresets = presetsRes.value;
+      } else {
+        const err = this.tagCommunityError(normalizeCommandError(presetsRes.reason));
+        this.logs.push('WARN', 'MOONDROP_HUB', `${err.code}: ${err.message}`);
+        batchError = batchError ?? err;
+      }
+      if (tagsRes.status === 'fulfilled') {
+        this.communityTags = tagsRes.value;
+      } else {
+        const err = this.tagCommunityError(normalizeCommandError(tagsRes.reason));
+        this.logs.push('WARN', 'MOONDROP_HUB', `${err.code}: ${err.message}`);
+        batchError = batchError ?? err;
+      }
+
+      if (this.communitySession.signedIn) {
+        const [mineRes, favsRes] = await Promise.allSettled([
+          transport.listMyCommunityPresets(),
+          transport.listCommunityFavorites(),
+        ]);
+        if (mineRes.status === 'fulfilled') {
+          this.myCommunityPresets = mineRes.value;
+          this.hasLoadedMyPresets = true;
+        }
+        if (favsRes.status === 'fulfilled') {
+          const favIds = new Set(favsRes.value.map((item) => item.id));
+          this.communityPresets = this.communityPresets.map((item) =>
+            favIds.has(item.id) !== item.favorited
+              ? { ...item, favorited: favIds.has(item.id) }
+              : item,
+          );
+        }
+      } else {
+        this.myCommunityPresets = [];
+        this.hasLoadedMyPresets = false;
+      }
+
+      if (batchError) {
+        this.communityError = batchError;
+      } else if (this.errorSeq === startErrorSeq) {
+        this.communityError = null;
       }
     } finally {
       this.communityLoading = false;
@@ -700,10 +1804,19 @@ export class DeviceStore {
   }
 
   async searchCommunityPresets(query?: string): Promise<void> {
+    if (query !== undefined) {
+      this.communitySearchQuery = query;
+    }
+    const effectiveQuery = this.communitySearchQuery.trim() || null;
+    const effectiveTagId = this.resolveSelectedTagId();
     this.communityLoading = true;
     try {
-      const presets = await this.runTransportQuery('MOONDROP_HUB', (t) =>
-        t.listCommunityPresets(query),
+      const presets = await this.runCommunityQuery((t) =>
+        t.listCommunityPresets(
+          effectiveTagId
+            ? { query: effectiveQuery, tagId: effectiveTagId }
+            : (effectiveQuery ?? undefined),
+        ),
       );
       if (presets) {
         this.communityPresets = presets;
@@ -713,10 +1826,35 @@ export class DeviceStore {
     }
   }
 
+  private async runCommunityAuthAction<T>(
+    action: (transport: StudioTransport) => Promise<T>,
+  ): Promise<T | null> {
+    if (!this.transport) {
+      const err = this.tagCommunityError({
+        code: 'DEVICE_NOT_FOUND',
+        message: 'Transport is not initialized yet',
+        recoverable: true,
+        details: { reason: 'no_transport' },
+      });
+      this.communityAuthError = err;
+      return null;
+    }
+    this.communityAuthError = null;
+    try {
+      return await action(this.transport);
+    } catch (err) {
+      const normalized = this.tagCommunityError(normalizeCommandError(err));
+      this.communityAuthError = normalized;
+      this.logs.push('WARN', 'MOONDROP_HUB', `${normalized.code}: ${normalized.message}`);
+      return null;
+    }
+  }
+
   async loginCommunity(req: CommunityLoginRequest): Promise<boolean> {
-    const session = await this.runTransportQuery('MOONDROP_HUB', (t) => t.loginCommunity(req));
+    const session = await this.runCommunityAuthAction((t) => t.loginCommunity(req));
     if (!session) return false;
     this.communitySession = session;
+    this.communityAuthError = null;
     // 严禁在日志中输出明文密码、验证码或 Token。
     this.logs.push(
       'INFO',
@@ -727,39 +1865,169 @@ export class DeviceStore {
     return true;
   }
 
+  async sendCommunityEmailCode(region: CommunityRegion, email: string): Promise<boolean> {
+    const res = await this.runCommunityAuthAction(async (t) => {
+      await t.communitySendEmailCode(region, email);
+      return true;
+    });
+    if (!res) return false;
+    this.logs.push('INFO', 'MOONDROP_HUB', `Email verification code sent (region=${region})`);
+    return true;
+  }
+
+  async registerCommunity(
+    request: CommunityRegisterRequest,
+  ): Promise<CommunityRegisterResultDto | null> {
+    const result = await this.runCommunityAuthAction((t) => t.communityRegister(request));
+    if (!result) return null;
+    this.communityAuthError = null;
+    // 严禁在日志中输出明文密码、验证码或完整邮箱。
+    this.logs.push(
+      'INFO',
+      'MOONDROP_HUB',
+      `Account registered (region=${result.region}, username=${result.username})`,
+    );
+    this.notify({ kind: 'community_registered', username: result.username });
+    return result;
+  }
+
+  async openCommunityWeb(region: CommunityRegion): Promise<string | null> {
+    const url = await this.runCommunityAuthAction((t) => t.openCommunityWeb(region));
+    if (!url) return null;
+    this.logs.push('INFO', 'MOONDROP_HUB', `Opened official web portal (${url})`);
+    this.notify({ kind: 'community_web_opened' });
+    return url;
+  }
+
   async logoutCommunity(): Promise<boolean> {
-    const session = await this.runTransportQuery('MOONDROP_HUB', (t) => t.logoutCommunity());
+    const session = await this.runCommunityQuery((t) => t.logoutCommunity());
     if (!session) return false;
     this.communitySession = session;
+    this.communityAuthError = null;
+    this.myCommunityPresets = [];
+    this.hasLoadedMyPresets = false;
     this.logs.push('INFO', 'MOONDROP_HUB', 'Signed out of MOONDROP Hub');
     this.notify({ kind: 'community_signed_out' });
     return true;
   }
 
   async toggleCommunityLike(presetId: string): Promise<boolean> {
-    const result = await this.runTransportQuery('MOONDROP_HUB', (t) =>
-      t.toggleCommunityLike(presetId),
-    );
+    const result = await this.runCommunityQuery((t) => t.toggleCommunityLike(presetId));
     if (!result) return false;
     this.communityPresets = this.communityPresets.map((item) =>
+      item.id === presetId ? { ...item, liked: result.liked, likes: result.likes } : item,
+    );
+    this.myCommunityPresets = this.myCommunityPresets.map((item) =>
       item.id === presetId ? { ...item, liked: result.liked, likes: result.likes } : item,
     );
     return true;
   }
 
+  async toggleCommunityFavorite(presetId: string): Promise<boolean> {
+    if (this.communitySession.signedIn && this.transport) {
+      const result = await this.runCommunityQuery((t) => t.toggleCommunityFavorite(presetId));
+      if (!result) return false;
+      const prevItem =
+        this.communityPresets.find((item) => item.id === presetId) ??
+        this.myCommunityPresets.find((item) => item.id === presetId);
+      const prevFavorited = prevItem
+        ? prevItem.favorited
+        : this.localFavoriteIds.includes(presetId);
+
+      // 仅原地合并 favorited 与 favoritesCount，绝不用部分响应整对象覆盖完整预设。
+      this.communityPresets = this.communityPresets.map((item) =>
+        item.id === presetId
+          ? { ...item, favorited: result.favorited, favoritesCount: result.favoritesCount }
+          : item,
+      );
+      this.myCommunityPresets = this.myCommunityPresets.map((item) =>
+        item.id === presetId
+          ? { ...item, favorited: result.favorited, favoritesCount: result.favoritesCount }
+          : item,
+      );
+      const nextLocal = result.favorited
+        ? Array.from(new Set([...this.localFavoriteIds, presetId]))
+        : this.localFavoriteIds.filter((id) => id !== presetId);
+      this.localFavoriteIds = nextLocal;
+      saveLocalFavoriteIds(nextLocal);
+
+      const knownFavCount = this.communityPresets.filter((item) => item.favorited).length;
+      const currentSessionCount = this.communitySession.favoritesCount;
+      let nextSessionFavCount: number;
+      if (typeof currentSessionCount === 'number') {
+        if (result.favorited && !prevFavorited) {
+          nextSessionFavCount = currentSessionCount + 1;
+        } else if (!result.favorited && prevFavorited) {
+          nextSessionFavCount = Math.max(0, currentSessionCount - 1);
+        } else {
+          nextSessionFavCount = Math.max(currentSessionCount, knownFavCount);
+        }
+      } else {
+        nextSessionFavCount = knownFavCount;
+      }
+      this.communitySession = { ...this.communitySession, favoritesCount: nextSessionFavCount };
+      return true;
+    }
+
+    const exists = this.localFavoriteIds.includes(presetId);
+    const nextLocal = exists
+      ? this.localFavoriteIds.filter((id) => id !== presetId)
+      : [...this.localFavoriteIds, presetId];
+    this.localFavoriteIds = nextLocal;
+    saveLocalFavoriteIds(nextLocal);
+    this.communityPresets = this.communityPresets.map((item) =>
+      item.id === presetId
+        ? {
+            ...item,
+            favorited: !exists,
+            favoritesCount: Math.max(0, item.favoritesCount + (exists ? -1 : 1)),
+          }
+        : item,
+    );
+    return true;
+  }
+
+  async deleteMyCommunityPreset(presetId: string): Promise<boolean> {
+    const ok = await this.runCommunityQuery(async (t) => {
+      await t.deleteCommunityPreset(presetId);
+      return true;
+    });
+    if (!ok) return false;
+    this.communityPresets = this.communityPresets.filter((item) => item.id !== presetId);
+    this.myCommunityPresets = this.myCommunityPresets.filter((item) => item.id !== presetId);
+    if (this.communitySession.signedIn) {
+      const currentCount = this.communitySession.publishedCount ?? this.myCommunityPresets.length;
+      this.communitySession = {
+        ...this.communitySession,
+        publishedCount: Math.max(0, currentCount - 1),
+      };
+    }
+    this.logs.push('INFO', 'MOONDROP_HUB', `Deleted community preset "${presetId}"`);
+    return true;
+  }
+
   async publishCurrentPeqToCommunity(
     req: Omit<PublishPresetRequest, 'bands' | 'preGainDb'>,
+    overridePayload?: { bands: PeqBand[]; preGainDb: number },
   ): Promise<CommunityPresetRemoteDto | null> {
+    const sourceBands = overridePayload?.bands ?? this.snapshot.peqBands;
+    const sourcePreGainDb = overridePayload?.preGainDb ?? this.snapshot.preGainDb;
     const payload: PublishPresetRequest = {
       ...req,
-      bands: this.snapshot.peqBands.map((b) => ({ ...b })),
-      preGainDb: clampPreGainDb(this.snapshot.preGainDb),
+      bands: sourceBands.map((b) => ({ ...b })),
+      preGainDb: clampPreGainDb(sourcePreGainDb),
     };
-    const published = await this.runTransportQuery('MOONDROP_HUB', (t) =>
-      t.publishCommunityPreset(payload),
-    );
+    const published = await this.runCommunityQuery((t) => t.publishCommunityPreset(payload));
     if (!published) return null;
     this.communityPresets = [published, ...this.communityPresets];
+    this.myCommunityPresets = [published, ...this.myCommunityPresets];
+    if (this.communitySession.signedIn) {
+      const currentCount = this.communitySession.publishedCount ?? 0;
+      this.communitySession = {
+        ...this.communitySession,
+        publishedCount: currentCount + 1,
+      };
+    }
     this.logs.push(
       'INFO',
       'MOONDROP_HUB',
@@ -836,14 +2104,24 @@ export class DeviceStore {
     acknowledgeLabsRisk: boolean,
     disableLdacAutomatically: boolean,
   ): Promise<boolean> {
+    const mode = this.getSwitchPersistenceMode('multipoint_labs');
     return this.runCommand(
       'BT_MULTIPOINT',
-      (t) => t.setMultipointLabs(enabled, acknowledgeLabsRisk, disableLdacAutomatically),
+      (t) =>
+        t.setSwitchWithPersistence({
+          action: {
+            switchId: 'multipoint_labs',
+            enabled,
+            acknowledgeLabsRisk,
+            disableLdacAutomatically,
+          },
+          persistence: mode,
+        }),
       (snap) => {
         this.logs.push(
           'USB',
           'BT_MULTIPOINT',
-          `BT_MULTIPOINT_LABS=${snap.multipointEnabled ? 'ON' : 'OFF'} (LDAC=${snap.ldacEnabled ? 'ON' : 'OFF'})`,
+          `BT_MULTIPOINT_LABS=${snap.multipointEnabled ? 'ON' : 'OFF'} (LDAC=${snap.ldacEnabled ? 'ON' : 'OFF'}, ${mode})`,
         );
         this.notify({ kind: 'multipoint_labs_changed', enabled: snap.multipointEnabled });
       },
@@ -922,7 +2200,16 @@ export class DeviceStore {
     try {
       await this.transport.openMainWindow();
     } catch (err) {
-      this.lastError = normalizeCommandError(err);
+      this.recordError(normalizeCommandError(err));
+    }
+  }
+
+  async focusMainWindowTab(tab?: NavSection): Promise<void> {
+    if (!this.transport) return;
+    try {
+      await this.transport.focusMainWindowTab(tab);
+    } catch (err) {
+      this.recordError(normalizeCommandError(err));
     }
   }
 
@@ -931,7 +2218,7 @@ export class DeviceStore {
     try {
       await this.transport.hideTrayWindow();
     } catch (err) {
-      this.lastError = normalizeCommandError(err);
+      this.recordError(normalizeCommandError(err));
     }
   }
 }

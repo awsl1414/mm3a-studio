@@ -211,6 +211,7 @@ impl From<ProtocolError> for CliError {
 }
 
 impl From<CoreError> for CliError {
+    #[allow(clippy::too_many_lines)]
     fn from(err: CoreError) -> Self {
         let is_identity = err.is_identity_rejected();
         let is_multipoint_conflict = err.is_multipoint_ldac_conflict();
@@ -233,6 +234,21 @@ impl From<CoreError> for CliError {
             return Self::invalid_args(
                 err.to_string(),
                 Some(json!({ "reason": "acm8625s_debug_guard_blocked" })),
+            );
+        }
+        if err.is_acm_i2c_nack() {
+            return Self::transport_io(
+                err.to_string(),
+                Some(json!({ "reason": "acm8625s_i2c_nack" })),
+            );
+        }
+        if err.is_ble_guard_non_bt_rejected() {
+            return Self::transport_io(
+                err.to_string(),
+                Some(json!({
+                    "reason": "ble_guard_non_bt_rejected",
+                    "attErrorCode": "0x08",
+                })),
             );
         }
         match err {
@@ -369,5 +385,34 @@ impl From<CommunityError> for CliError {
             }
             other => Self::internal_error(other.to_string()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_ble_guard_att_0x08_and_acm_i2c_nack_structurally() {
+        let guard: CliError = CoreError::ble_guard_non_bt_rejected("F31_OP_0C").into();
+        assert_eq!(guard.code, CliErrorCode::TransportIo);
+        assert_eq!(
+            guard
+                .details
+                .as_ref()
+                .and_then(|d| d.get("reason"))
+                .and_then(Value::as_str),
+            Some("ble_guard_non_bt_rejected")
+        );
+
+        let nack: CliError = CoreError::acm_i2c_nack(0x58, 0x00, 0x07).into();
+        assert_eq!(nack.code, CliErrorCode::TransportIo);
+        assert_eq!(
+            nack.details
+                .as_ref()
+                .and_then(|d| d.get("reason"))
+                .and_then(Value::as_str),
+            Some("acm8625s_i2c_nack")
+        );
     }
 }

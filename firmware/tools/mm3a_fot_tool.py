@@ -28,6 +28,7 @@ from manifest_loader import (  # noqa: E402
     FOT_BLOCK_SIZE,
     V2_NVRAM_CRC8_POLY,
     V2_NVRAM_CRC_OFFSET,
+    V2_NVRAM_EXT_MAGIC,
     V2_NVRAM_MAGIC,
     V2_NVRAM_SIZE,
     XCOD_PAYLOAD_SIZE,
@@ -62,6 +63,7 @@ XRES_KEY = 0x00000000
 XRES_BASE_ADDR = 0x11000000
 XRES_DIR_HEADER_SIZE = 0x20
 XRES_ENTRY_COUNT_OFFSET = 0x1C
+XRES_EXPECTED_ENTRY_COUNT = 163
 XRES_ENTRY_SIZE = 32
 XRES_ENTRY_NAME_LEN = 24
 XRES_ENTRY_SIZE_OFFSET = 28
@@ -104,7 +106,9 @@ V2_CFG_FLAG_LED_CUSTOM_RGB_EN = 1 << 2
 V2_CFG_FLAG_PROMPT_TONE_MUTED = 1 << 3
 V2_CFG_FLAG_BOOT_SOURCE_OVERRIDE = 1 << 4
 V2_CFG_FLAG_USB_KEEPALIVE_EN = 1 << 5
-V2_CFG_FLAG_VALID_MASK = 0x3F
+V2_CFG_FLAG_LED_VU_RHYTHM_EN = 1 << 6
+V2_CFG_FLAG_LED_MODE_MASK = V2_CFG_FLAG_LED_CUSTOM_RGB_EN | V2_CFG_FLAG_LED_VU_RHYTHM_EN
+V2_CFG_FLAG_VALID_MASK = 0x7F
 V2_CFG_DEFAULT_RGB: tuple[int, int, int] = (10, 10, 10)
 VALID_BOOT_SOURCES = frozenset({0, 1, 2, 3, 4, 0xFF})
 
@@ -171,6 +175,10 @@ def encode_v2_cfg(cfg: V2Cfg) -> bytes:
         )
     if not (0 <= cfg.flags <= 0xFF) or (cfg.flags & ~V2_CFG_FLAG_VALID_MASK):
         raise ValueError(f"v2_cfg_t flags 包含未定义位：{cfg.flags:#04x}")
+    if (cfg.flags & V2_CFG_FLAG_LED_MODE_MASK) == V2_CFG_FLAG_LED_MODE_MASK:
+        raise ValueError(
+            f"v2_cfg_t flags 违反互斥不变式（CUSTOM_RGB 与 VU_RHYTHM 不可同时置位）：{cfg.flags:#04x}"
+        )
     if not (0 <= cfg.sleep_timeout_sec <= 0xFFFF):
         raise ValueError(f"v2_cfg_t sleep_timeout_sec 越界：{cfg.sleep_timeout_sec}")
     if not (0 <= cfg.led_brightness <= 0xFF):
@@ -226,6 +234,10 @@ def decode_v2_cfg(data: bytes | bytearray | memoryview) -> V2Cfg:
         )
     if flags & ~V2_CFG_FLAG_VALID_MASK:
         raise ValueError(f"v2_cfg_t flags 包含未定义位：{flags:#04x}")
+    if (flags & V2_CFG_FLAG_LED_MODE_MASK) == V2_CFG_FLAG_LED_MODE_MASK:
+        raise ValueError(
+            f"v2_cfg_t flags 违反互斥不变式（CUSTOM_RGB 与 VU_RHYTHM 不可同时置位）：{flags:#04x}"
+        )
     if boot_src not in VALID_BOOT_SOURCES:
         raise ValueError(f"v2_cfg_t boot_default_source 非法：{boot_src:#04x}")
     return V2Cfg(
@@ -244,6 +256,107 @@ def verify_v2_cfg_bytes(data: bytes | bytearray | memoryview) -> bool:
     """无异常检查 16 B 数据是否为合法 v2_cfg_t 记录。"""
     try:
         decode_v2_cfg(data)
+    except ValueError:
+        return False
+    return True
+
+
+# v2_cfg_ext flags 与边界定义（Page 0 0xD0..0xDF，16 B，magic 0x4532 "2E"）。
+V2_EXT_FLAG_MULTIPOINT_LABS = 1 << 0
+V2_EXT_FLAG_BT_GAME_MODE = 1 << 1
+V2_EXT_FLAG_VALID_MASK = 0x03
+ACM_MAX_BALANCE_STEPS = 480
+
+
+@dataclass(frozen=True)
+class V2CfgExt:
+    """统一固件 v2 扩展 NVRAM 配置结构 v2_cfg_ext（Page 0 0xD0..0xDF，16 字节）。"""
+
+    ext_flags: int = 0
+    left_trim_steps: int = 0
+    right_trim_steps: int = 0
+    reserved: bytes = b"\x00" * 7
+    magic: int = V2_NVRAM_EXT_MAGIC
+    schema_ver: int = MANIFEST.nvram_layout_ext.schema_ver
+
+
+def encode_v2_cfg_ext(cfg: V2CfgExt) -> bytes:
+    """编码 v2_cfg_ext 为 16 字节小端镜像并附加末尾 CRC-8/SMBUS。"""
+    ext = MANIFEST.nvram_layout_ext
+    if cfg.magic != V2_NVRAM_EXT_MAGIC:
+        raise ValueError(
+            f"v2_cfg_ext magic 必须为 {V2_NVRAM_EXT_MAGIC:#06x}，实际为 {cfg.magic:#06x}"
+        )
+    if cfg.schema_ver != ext.schema_ver:
+        raise ValueError(
+            f"v2_cfg_ext schema_ver 必须为 {ext.schema_ver}，实际为 {cfg.schema_ver}"
+        )
+    if not (0 <= cfg.ext_flags <= 0xFF) or (cfg.ext_flags & ~V2_EXT_FLAG_VALID_MASK):
+        raise ValueError(f"v2_cfg_ext ext_flags 包含未定义位：{cfg.ext_flags:#04x}")
+    if not (0 <= cfg.left_trim_steps <= ACM_MAX_BALANCE_STEPS):
+        raise ValueError(f"v2_cfg_ext left_trim_steps 越界：{cfg.left_trim_steps}")
+    if not (0 <= cfg.right_trim_steps <= ACM_MAX_BALANCE_STEPS):
+        raise ValueError(f"v2_cfg_ext right_trim_steps 越界：{cfg.right_trim_steps}")
+    if len(cfg.reserved) != 7:
+        raise ValueError(f"v2_cfg_ext reserved 必须为 7 字节，实际为 {len(cfg.reserved)}")
+
+    payload = struct.pack(
+        "<HBBHH7s",
+        cfg.magic,
+        cfg.schema_ver,
+        cfg.ext_flags,
+        cfg.left_trim_steps,
+        cfg.right_trim_steps,
+        cfg.reserved,
+    )
+    assert len(payload) == V2_NVRAM_CRC_OFFSET
+    checksum = crc8_smbus(payload)
+    return payload + bytes((checksum,))
+
+
+def decode_v2_cfg_ext(data: bytes | bytearray | memoryview) -> V2CfgExt:
+    """严格解码并校验 16 字节 v2_cfg_ext NVRAM 记录。"""
+    raw = bytes(data)
+    ext = MANIFEST.nvram_layout_ext
+    if len(raw) != V2_NVRAM_SIZE:
+        raise ValueError(f"v2_cfg_ext 长度必须为 {V2_NVRAM_SIZE} B，实际为 {len(raw)} B")
+    stored_crc = raw[V2_NVRAM_CRC_OFFSET]
+    calc_crc = crc8_smbus(raw[:V2_NVRAM_CRC_OFFSET])
+    if stored_crc != calc_crc:
+        raise ValueError(
+            f"v2_cfg_ext CRC-8/SMBUS 校验失败：存储值={stored_crc:#04x}，计算值={calc_crc:#04x}"
+        )
+    magic, schema_ver, ext_flags, left_trim, right_trim, reserved = struct.unpack(
+        "<HBBHH7s", raw[:V2_NVRAM_CRC_OFFSET]
+    )
+    if magic != V2_NVRAM_EXT_MAGIC:
+        raise ValueError(
+            f"v2_cfg_ext magic 不匹配：存储值={magic:#06x}，期望={V2_NVRAM_EXT_MAGIC:#06x}"
+        )
+    if schema_ver != ext.schema_ver:
+        raise ValueError(
+            f"v2_cfg_ext schema_ver 不匹配：存储值={schema_ver}，期望={ext.schema_ver}"
+        )
+    if ext_flags & ~V2_EXT_FLAG_VALID_MASK:
+        raise ValueError(f"v2_cfg_ext ext_flags 包含未定义位：{ext_flags:#04x}")
+    if left_trim > ACM_MAX_BALANCE_STEPS or right_trim > ACM_MAX_BALANCE_STEPS:
+        raise ValueError(
+            f"v2_cfg_ext 平衡步数越界：left={left_trim}, right={right_trim}（上限 {ACM_MAX_BALANCE_STEPS}）"
+        )
+    return V2CfgExt(
+        ext_flags=ext_flags,
+        left_trim_steps=left_trim,
+        right_trim_steps=right_trim,
+        reserved=reserved,
+        magic=magic,
+        schema_ver=schema_ver,
+    )
+
+
+def verify_v2_cfg_ext_bytes(data: bytes | bytearray | memoryview) -> bool:
+    """无异常检查 16 B 数据是否为合法 v2_cfg_ext 记录。"""
+    try:
+        decode_v2_cfg_ext(data)
     except ValueError:
         return False
     return True
@@ -553,8 +666,18 @@ def parse_xres(xres: bytes) -> list[XresEntry]:
 
 
 def _cmd_inspect(args: argparse.Namespace) -> int:
-    data = args.fot.read_bytes()
-    img = parse_fot(data)
+    try:
+        data = args.fot.read_bytes()
+        img = parse_fot(data)
+        xres_entries = parse_xres(img.xres)
+        if len(xres_entries) != XRES_EXPECTED_ENTRY_COUNT:
+            raise ValueError(
+                f"XRES 目录项数异常：{len(xres_entries)}（期望 {XRES_EXPECTED_ENTRY_COUNT}）"
+            )
+    except (OSError, ValueError) as exc:
+        print(f"✗ 校验失败（{args.fot}）：{exc}", file=sys.stderr)
+        return 1
+
     known = KNOWN_FOT_HASHES.get(img.fot_sha256, "自定义/未知版本")
     print(f"文件:           {args.fot}")
     print(
@@ -567,7 +690,10 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
         f"Boot Tag:       "
         f"{img.boot_header[BOOT_HDR_TAG_OFFSET : BOOT_HDR_TAG_OFFSET + len(BOOT_TAG)].decode('ascii', errors='replace')}"
     )
-    print("完整性校验:     通过（header、mirror、INFO 4xCRC、boot_header、boot_loader、region_table、XCOD、XRES）")
+    print(
+        f"完整性校验:     通过（header、mirror、INFO 4xCRC、boot_header、boot_loader、"
+        f"region_table、XCOD、XRES、XRES 目录 {len(xres_entries)} 项）"
+    )
     print("\n分区信息:")
     for r in img.regions:
         sec_bytes = img.xcod if r.name == "XCOD" else img.xres

@@ -1,17 +1,22 @@
 //! 设备控制命令实现：含原厂 Flash 磨损防护、写后读回对账、PEQ 防爆音自动恢复与纯 BLE 路由。
 
+use std::fmt::Write as _;
 use std::time::Duration;
 
 use mm3a_protocol::constants::{
-    HID_OP_READ, HID_REPORT_LEN, HID_SNAPSHOT_PAGE_STATUS, HID_SNAPSHOT_PAGE_VU, PEQ_BAND_COUNT,
-    PRE_GAIN_MAX_DB, PRE_GAIN_MIN_DB,
+    HID_DEBUG_AGENT_PEEK_MAX_LEN, HID_DEBUG_AGENT_RING_LOG_LEN, HID_OP_READ, HID_REPORT_LEN,
+    HID_SNAPSHOT_PAGE_STATUS, HID_SNAPSHOT_PAGE_VU, PEQ_BAND_COUNT, PRE_GAIN_MAX_DB,
+    PRE_GAIN_MIN_DB, V2_DBG_EVT_I2C_BLOCK, V2_DBG_EVT_I2C_NACK, V2_DBG_EVT_I2C_WRITE,
 };
 use mm3a_protocol::{
     ApoPeqDocument, AutoEqOptions, AutoEqSolution, BootConfig, DangerousActionConfirm,
-    DebugCommand, DeviceCapabilities, DeviceSnapshot, EqPreset, FirmwareTrack, FrPoint, HidCommand,
-    InputSource, LedConfig, PeqBand, ProtocolError, StereoVuTelemetry, TargetCurveProfile,
-    clamp_pre_gain_db, encode_pre_gain_q88_strict, format_apo_text, gaia, hid, parse_apo_text,
-    pre_gain_readback_matches, q88_to_db, recommended_pre_gain_db, solve_autoeq,
+    DebugAgentStatus, DebugCommand, DebugRingLog, DeviceCapabilities, DeviceSnapshot, EqPreset,
+    FirmwareTrack, FrPoint, HidCommand, InputSource, LedConfig, MuteAction, PeqBand,
+    PersistenceMode, ProtocolError, StereoVuTelemetry, SwitchFeature, TargetCurveProfile,
+    V2_FLAG_PROMPT_TONE_MUTED, VolumeCommand, clamp_pre_gain_db, encode_pre_gain_q88_strict,
+    format_apo_text, gaia, gaia_ops, hid, parse_apo_text, pre_gain_readback_matches, q88_to_db,
+    recommended_pre_gain_db, solve_autoeq, switch_persistence_policy,
+    switch_persistence_policy_for_track,
 };
 use mm3a_transport::{HidTransport, TransportError};
 use serde::{Deserialize, Serialize};
@@ -30,8 +35,13 @@ use crate::session::{
     hid_exchange_locked, hid_write_locked,
 };
 
-/// Sony LDAC A2DP 编码 SEID 标识（与 `mm3a-protocol` / 固件 `0x3B` 一致）。
-const BT_CODEC_LDAC_SEID: u8 = 5;
+fn bytes_to_hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
 
 /// 原厂 `HID 0x05`（清空蓝牙配对表并立即关机，勘误 E-11）显式二次确认凭证。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,6 +149,34 @@ pub(crate) async fn set_pre_gain_db_locked(
     write_pre_gain_and_reconcile(hid, db, timing).await
 }
 
+/// 相对步进 `HID 0x23 PRE_GAIN`（原厂 `1.2.5` 严格守住 Flash 磨损防护，`v2` 零磨损且钳位 `[-128.0, 0.0] dB`）。
+pub(crate) async fn step_pre_gain_db_locked(
+    state: &mut SessionState,
+    caps: &DeviceCapabilities,
+    timing: ControllerTiming,
+    delta_db: f32,
+    purpose: PreGainWritePurpose,
+) -> Result<f32, CoreError> {
+    if !delta_db.is_finite() {
+        return Err(CoreError::Protocol(ProtocolError::NonFiniteValue {
+            field: "delta_db",
+        }));
+    }
+    check_and_record_stock_wear_guard(state, caps, purpose, timing)?;
+    let hid = state.hid.as_deref().ok_or(CoreError::HidNotConnected)?;
+
+    let read_req = hid::encode_hid_read(HidCommand::PreGain, &[])?;
+    let rsp = hid_exchange_locked(hid, &read_req, timing.hid_read_timeout_ms)
+        .await?
+        .ok_or(CoreError::Transport(TransportError::Timeout {
+            timeout_ms: timing.hid_read_timeout_ms,
+        }))?;
+    let current_db = q88_to_db(hid::decode_pre_gain_response(&rsp)?);
+    let next_db = clamp_pre_gain_db(current_db + delta_db).clamp(PRE_GAIN_MIN_DB, PRE_GAIN_MAX_DB);
+    write_pre_gain_and_reconcile(hid, next_db, timing).await?;
+    Ok(next_db)
+}
+
 /// 按官方 `duckPreGainOnEqWrite` 防爆音规程写入 8 段 `PEQ`：
 /// 1. 前置校验精确 8 段且索引唯一覆盖 `0..=7`（顺序校验），并预编码全部帧；
 /// 2. 在 `Stock125` 下强守磨损限频；
@@ -221,7 +259,13 @@ pub(crate) async fn apply_peq_bands_locked(
     }
 
     let headroom_db = recommended_pre_gain_db(bands, sample_rate_hz);
-    write_pre_gain_and_reconcile(hid, headroom_db, timing).await?;
+    if let Err(err) = write_pre_gain_and_reconcile(hid, headroom_db, timing).await {
+        // 写回余量或读回对账失败时同样恢复进入前的 PRE_GAIN，绝不遗留 -128 dB 静音态。
+        if let Ok(restore_prev) = hid::encode_pre_gain_write(prev_pre_gain_db) {
+            let _ = hid_write_locked(hid, &restore_prev).await;
+        }
+        return Err(err);
+    }
 
     if persist && caps.supports_explicit_flash_save {
         let save_eq = hid::encode_hid_write(HidCommand::EqSaveFlash, &[])?;
@@ -234,16 +278,26 @@ pub(crate) async fn apply_peq_bands_locked(
     Ok(headroom_db)
 }
 
-pub(crate) async fn set_lr_reverse_locked(
+pub(crate) async fn set_lr_reverse_with_persistence_locked(
     state: &SessionState,
     caps: &DeviceCapabilities,
     timing: ControllerTiming,
     reversed: bool,
+    persistence: PersistenceMode,
 ) -> Result<(), CoreError> {
+    let track_policy = switch_persistence_policy_for_track(SwitchFeature::LrReverse, caps.track);
+    if !track_policy.supports(persistence) {
+        return Err(CoreError::UnsupportedByFirmwareTrack {
+            feature: "lr_reverse_temporary",
+            required: FirmwareTrack::V2Full,
+            current: caps.track,
+        });
+    }
+    let resolved = track_policy.resolve(Some(persistence))?;
     if caps.supports_hid_lr_reverse
         && let Some(hid) = state.hid.as_deref()
     {
-        let frame = hid::encode_lr_reverse_write(reversed)?;
+        let frame = hid::encode_lr_reverse_write_with_persistence(reversed, resolved)?;
         hid_write_locked(hid, &frame).await?;
         let read_req = hid::encode_hid_read(HidCommand::LrReverse, &[])?;
         let rsp = hid_exchange_locked(hid, &read_req, timing.hid_read_timeout_ms)
@@ -263,6 +317,15 @@ pub(crate) async fn set_lr_reverse_locked(
     }
 
     let ble = state.ble.as_deref().ok_or(CoreError::BleNotConnected)?;
+    // 固件真相源（module_b_shared.S::v2_gaia_f30_lr_hook）：纯 BLE GAIA F30 硬编码 persist=1 写 NVRAM，
+    // 不存在临时 L/R 反转原语，严禁静默落入持久写盘。
+    if resolved == PersistenceMode::Temporary {
+        return Err(CoreError::UnsupportedByFirmwareTrack {
+            feature: "lr_reverse_temporary (纯 BLE GAIA F30 仅支持持久模式，临时模式需 USB HID 0x30)",
+            required: FirmwareTrack::V2Full,
+            current: caps.track,
+        });
+    }
     let pdu = gaia::f30_set_lr_reverse(reversed);
     let rsp = ble_gaia_exchange_locked(ble, &pdu, timing.hid_read_timeout_ms)
         .await?
@@ -279,6 +342,22 @@ pub(crate) async fn set_lr_reverse_locked(
         });
     }
     Ok(())
+}
+
+pub(crate) async fn set_lr_reverse_locked(
+    state: &SessionState,
+    caps: &DeviceCapabilities,
+    timing: ControllerTiming,
+    reversed: bool,
+) -> Result<(), CoreError> {
+    set_lr_reverse_with_persistence_locked(
+        state,
+        caps,
+        timing,
+        reversed,
+        switch_persistence_policy(SwitchFeature::LrReverse).default_mode(),
+    )
+    .await
 }
 
 pub(crate) async fn set_input_source_locked(
@@ -308,7 +387,7 @@ pub(crate) async fn set_input_source_locked(
         return Ok(());
     }
     Err(CoreError::UnsupportedByFirmwareTrack {
-        feature: "输入源直切（HID 0x2D / GAIA F23）",
+        feature: "input_source",
         required: FirmwareTrack::V2Lite,
         current: caps.track,
     })
@@ -329,12 +408,13 @@ pub(crate) async fn set_eq_preset_locked(
     }
     let ble = state.ble.as_deref().ok_or(CoreError::BleNotConnected)?;
     let pdu = gaia::f5_set_eq_preset(preset);
-    let _ = ble_gaia_exchange_locked(ble, &pdu, timing.hid_read_timeout_ms)
+    let rsp = ble_gaia_exchange_locked(ble, &pdu, timing.hid_read_timeout_ms)
         .await?
         .ok_or(CoreError::BleResponseTimeout {
             operation: "GAIA F5 EQ_PRESET",
             timeout_ms: timing.hid_read_timeout_ms,
         })?;
+    gaia::decode_f5_set_eq_preset_ack_response(&rsp)?;
     Ok(())
 }
 
@@ -346,7 +426,7 @@ pub(crate) async fn read_v2_snapshot_locked(
 ) -> Result<DeviceSnapshot, CoreError> {
     if !caps.supports_hid_snapshot && !caps.supports_ble_gaia_f31 {
         return Err(CoreError::UnsupportedByFirmwareTrack {
-            feature: "v2 原子状态快照（HID 0x26 / GAIA F31 op 0x07）",
+            feature: "status_snapshot",
             required: FirmwareTrack::V2Full,
             current: caps.track,
         });
@@ -368,39 +448,49 @@ pub(crate) async fn read_v2_snapshot_locked(
             operation: "GAIA F31 op 0x07 紧凑快照",
             timeout_ms: timing.hid_read_timeout_ms,
         })?;
-    Ok(gaia::decode_f31_compact_snapshot_response(
-        &rsp, fw_version,
-    )?)
+    let mut snap = gaia::decode_f31_compact_snapshot_response(&rsp, fw_version)?;
+    // BLE ATT 20 B 紧凑快照无法容纳 sleep_timeout_sec 与 boot_default_source，
+    // 顺序追加 F31 op 0x01（自动休眠超时）与 op 0x08（开机默认输入源/提示音静音）真机回读。
+    let sleep_req = gaia::f31_get_auto_sleep();
+    if let Ok(Some(sleep_rsp)) =
+        ble_gaia_exchange_locked(ble, &sleep_req, timing.hid_read_timeout_ms).await
+        && let Ok((auto_sleep_enabled, timeout_sec)) =
+            gaia::decode_f31_auto_sleep_response(&sleep_rsp)
+    {
+        snap.sleep.auto_sleep_enabled = auto_sleep_enabled;
+        snap.sleep.timeout_sec = timeout_sec;
+    }
+    let boot_req = gaia::f31_get_boot_config();
+    if let Ok(Some(boot_rsp)) =
+        ble_gaia_exchange_locked(ble, &boot_req, timing.hid_read_timeout_ms).await
+        && let Ok(boot_cfg) = gaia::decode_f31_boot_config_response(&boot_rsp)
+    {
+        snap.boot_default_source = boot_cfg.boot_default_source;
+        snap.prompt_tone_muted = boot_cfg.prompt_tone_muted;
+    }
+    Ok(snap)
 }
 
 pub(crate) async fn read_vu_telemetry_locked(
-    state: &mut SessionState,
+    state: &SessionState,
     caps: &DeviceCapabilities,
     timing: ControllerTiming,
 ) -> Result<StereoVuTelemetry, CoreError> {
     if !caps.supports_hid_snapshot && !caps.supports_ble_gaia_f31 {
         return Err(CoreError::UnsupportedByFirmwareTrack {
-            feature: "实时立体声 VU 与蓝牙遥测（HID 0x3B / HID 0x26 / GAIA F31 op 0x0A）",
+            feature: "vu_telemetry",
             required: FirmwareTrack::V2Full,
             current: caps.track,
         });
     }
     if let Some(hid) = state.hid.as_deref() {
-        // 优先查询 v2.1 HID 0x3B（含 bt_codec / bt_latency_ms / bt_game_mode / bt_link_count）。
+        // 优先查询 v2.1 HID 0x3B（只读遥测，严禁用活跃流 bt_codec 或 bt_link_count 污染配置态开关）。
         let v21_req = hid::encode_vu_telemetry_v21_read()?;
         if let Some(v21_rsp) =
             hid_exchange_locked(hid, &v21_req, timing.hid_read_timeout_ms).await?
         {
             match hid::decode_vu_telemetry_v21_response(&v21_rsp) {
-                Ok(vu) => {
-                    if let Some(codec) = vu.bt_codec {
-                        state.ldac_enabled = Some(codec == BT_CODEC_LDAC_SEID);
-                    }
-                    if let Some(links) = vu.bt_link_count {
-                        state.multipoint_labs_enabled = links >= 2;
-                    }
-                    return Ok(vu);
-                }
+                Ok(vu) => return Ok(vu),
                 Err(ProtocolError::HidResponseMismatch {
                     expected_cmd,
                     actual_cmd,
@@ -420,22 +510,18 @@ pub(crate) async fn read_vu_telemetry_locked(
         return Ok(hid::decode_vu_telemetry_response(&rsp)?);
     }
 
-    let ble = state.ble.as_deref().ok_or(CoreError::BleNotConnected)?;
+    let ble = state
+        .ble
+        .as_deref()
+        .ok_or(CoreError::NoTransportConnected)?;
     let req = gaia::f31_get_vu_telemetry();
     let rsp = ble_gaia_exchange_locked(ble, &req, timing.hid_read_timeout_ms)
         .await?
         .ok_or(CoreError::BleResponseTimeout {
-            operation: "GAIA F31 op 0x0A VU 遥测",
+            operation: "GAIA F31 op 0x0A VU_TELEMETRY",
             timeout_ms: timing.hid_read_timeout_ms,
         })?;
-    let vu = gaia::decode_f31_vu_telemetry_response(&rsp)?;
-    if let Some(codec) = vu.bt_codec {
-        state.ldac_enabled = Some(codec == BT_CODEC_LDAC_SEID);
-    }
-    if let Some(links) = vu.bt_link_count {
-        state.multipoint_labs_enabled = links >= 2;
-    }
-    Ok(vu)
+    Ok(gaia::decode_f31_vu_telemetry_response(&rsp)?)
 }
 
 pub(crate) async fn read_boot_config_locked(
@@ -445,7 +531,7 @@ pub(crate) async fn read_boot_config_locked(
 ) -> Result<BootConfig, CoreError> {
     if !caps.supports_hid_boot_config && !caps.supports_ble_gaia_f31 {
         return Err(CoreError::UnsupportedByFirmwareTrack {
-            feature: "开机配置（HID 0x29 / GAIA F31）",
+            feature: "boot_config",
             required: FirmwareTrack::V2Full,
             current: caps.track,
         });
@@ -470,6 +556,55 @@ pub(crate) async fn read_boot_config_locked(
     Ok(gaia::decode_f31_boot_config_response(&rsp)?)
 }
 
+fn check_master_volume_capability(caps: &DeviceCapabilities) -> Result<(), CoreError> {
+    if !caps.supports_hid_master_vol && !caps.supports_ble_gaia_f31 {
+        if caps.has_stock_pre_gain_flash_wear_bug && !caps.supports_uac_master_vol {
+            return Err(CoreError::FlashWearGuardBlocked {
+                reason: "原厂 1.2.5 无易失硬件主音量（HID 0x24 / UAC FU2），经 HID 0x23 调音会立即触发 cm_save_page 擦写内置 SPI NOR Flash（ADR-002 / E-06）",
+            });
+        }
+        return Err(CoreError::UnsupportedByFirmwareTrack {
+            feature: "master_vol",
+            required: FirmwareTrack::V2Full,
+            current: caps.track,
+        });
+    }
+    Ok(())
+}
+
+/// 通过强类型 [`VolumeCommand`] 统一执行绝对设定、相对步进（`-16..=16`）或仅静音翻转（USB `HID 0x24` / BLE `F31 op 0x04`）。
+pub(crate) async fn apply_volume_command_locked(
+    state: &SessionState,
+    caps: &DeviceCapabilities,
+    timing: ControllerTiming,
+    cmd: VolumeCommand,
+) -> Result<(u8, bool), CoreError> {
+    cmd.validate()?;
+    check_master_volume_capability(caps)?;
+    if let Some(hid) = state.hid.as_deref() {
+        let frame = hid::encode_master_vol_command(cmd)?;
+        hid_write_locked(hid, &frame).await?;
+        let req = hid::encode_hid_read(HidCommand::MasterVol, &[])?;
+        let rsp = hid_exchange_locked(hid, &req, timing.hid_read_timeout_ms)
+            .await?
+            .ok_or(CoreError::Transport(TransportError::Timeout {
+                timeout_ms: timing.hid_read_timeout_ms,
+            }))?;
+        let (vol, muted, _max) = hid::decode_master_vol_response(&rsp)?;
+        return Ok((vol, muted));
+    }
+    let ble = state.ble.as_deref().ok_or(CoreError::BleNotConnected)?;
+    let pdu = gaia::f31_set_master_vol_command(cmd)?;
+    let rsp = ble_gaia_exchange_locked(ble, &pdu, timing.hid_read_timeout_ms)
+        .await?
+        .ok_or(CoreError::BleResponseTimeout {
+            operation: "GAIA F31 op 0x04 MASTER_VOL",
+            timeout_ms: timing.hid_read_timeout_ms,
+        })?;
+    let (vol, muted, _max) = gaia::decode_f31_master_vol_response(&rsp)?;
+    Ok((vol, muted))
+}
+
 pub(crate) async fn set_master_volume_locked(
     state: &SessionState,
     caps: &DeviceCapabilities,
@@ -477,26 +612,12 @@ pub(crate) async fn set_master_volume_locked(
     volume: u8,
     mute: Option<bool>,
 ) -> Result<(), CoreError> {
-    if !caps.supports_hid_master_vol && !caps.supports_ble_gaia_f31 {
-        return Err(CoreError::UnsupportedByFirmwareTrack {
-            feature: "易失硬件主音量（HID 0x24 / GAIA F31）",
-            required: FirmwareTrack::V2Full,
-            current: caps.track,
-        });
-    }
-    if let Some(hid) = state.hid.as_deref() {
-        let frame = hid::encode_master_vol_write(volume, mute)?;
-        return hid_write_locked(hid, &frame).await;
-    }
-    let ble = state.ble.as_deref().ok_or(CoreError::BleNotConnected)?;
-    let pdu = gaia::f31_set_master_vol(volume, mute)?;
-    let rsp = ble_gaia_exchange_locked(ble, &pdu, timing.hid_read_timeout_ms)
-        .await?
-        .ok_or(CoreError::BleResponseTimeout {
-            operation: "GAIA F31 MASTER_VOL",
-            timeout_ms: timing.hid_read_timeout_ms,
-        })?;
-    let _ = gaia::decode_f31_master_vol_response(&rsp)?;
+    let cmd = VolumeCommand::Absolute {
+        level: volume,
+        mute: MuteAction::from_opt_bool(mute),
+        persistence: switch_persistence_policy(SwitchFeature::MasterVolume).default_mode(),
+    };
+    let _ = apply_volume_command_locked(state, caps, timing, cmd).await?;
     Ok(())
 }
 
@@ -508,7 +629,7 @@ pub(crate) async fn set_led_config_locked(
 ) -> Result<(), CoreError> {
     if !caps.supports_hid_led_rgb && !caps.supports_ble_gaia_f31 {
         return Err(CoreError::UnsupportedByFirmwareTrack {
-            feature: "WS2812B 调光与自定义 RGB（HID 0x25 / GAIA F31）",
+            feature: "led_rgb",
             required: FirmwareTrack::V2Full,
             current: caps.track,
         });
@@ -529,25 +650,36 @@ pub(crate) async fn set_led_config_locked(
     Ok(())
 }
 
-pub(crate) async fn set_auto_sleep_locked(
+pub(crate) async fn set_auto_sleep_with_persistence_locked(
     state: &SessionState,
     caps: &DeviceCapabilities,
     timing: ControllerTiming,
     enabled: bool,
+    persistence: PersistenceMode,
 ) -> Result<(), CoreError> {
+    let resolved =
+        switch_persistence_policy(SwitchFeature::AutoSleep).resolve(Some(persistence))?;
     if !caps.supports_hid_auto_sleep && !caps.supports_ble_gaia_f31 {
         return Err(CoreError::UnsupportedByFirmwareTrack {
-            feature: "动态自动休眠（HID 0x39 / GAIA F31）",
+            feature: "auto_sleep",
             required: FirmwareTrack::V2Full,
             current: caps.track,
         });
     }
     if let Some(hid) = state.hid.as_deref() {
-        let frame = hid::encode_auto_sleep_write(enabled)?;
+        let frame = hid::encode_auto_sleep_write_with_persistence(enabled, resolved)?;
         return hid_write_locked(hid, &frame).await;
     }
     let ble = state.ble.as_deref().ok_or(CoreError::BleNotConnected)?;
-    let pdu = gaia::f31_set_auto_sleep(enabled, None)?;
+    let get_pdu = gaia::f31_get_auto_sleep();
+    let get_rsp = ble_gaia_exchange_locked(ble, &get_pdu, timing.hid_read_timeout_ms)
+        .await?
+        .ok_or(CoreError::BleResponseTimeout {
+            operation: "GAIA F31 op 0x01 AUTO_SLEEP",
+            timeout_ms: timing.hid_read_timeout_ms,
+        })?;
+    let (_, current_timeout) = gaia::decode_f31_auto_sleep_response(&get_rsp)?;
+    let pdu = gaia::f31_set_auto_sleep_with_persistence(enabled, current_timeout, resolved)?;
     let rsp = ble_gaia_exchange_locked(ble, &pdu, timing.hid_read_timeout_ms)
         .await?
         .ok_or(CoreError::BleResponseTimeout {
@@ -556,6 +688,83 @@ pub(crate) async fn set_auto_sleep_locked(
         })?;
     let _ = gaia::decode_f31_auto_sleep_response(&rsp)?;
     Ok(())
+}
+
+pub(crate) async fn set_auto_sleep_locked(
+    state: &SessionState,
+    caps: &DeviceCapabilities,
+    timing: ControllerTiming,
+    enabled: bool,
+) -> Result<(), CoreError> {
+    set_auto_sleep_with_persistence_locked(
+        state,
+        caps,
+        timing,
+        enabled,
+        switch_persistence_policy(SwitchFeature::AutoSleep).default_mode(),
+    )
+    .await
+}
+
+/// 设置 `v2-full` 自动休眠超时秒数并显式指定持久性模式（USB `HID 0x2A`，纯 BLE `GAIA F31 op 0x02`）。
+pub(crate) async fn set_sleep_timeout_with_persistence_locked(
+    state: &SessionState,
+    caps: &DeviceCapabilities,
+    timing: ControllerTiming,
+    timeout_sec: u16,
+    persistence: PersistenceMode,
+) -> Result<(), CoreError> {
+    let resolved =
+        switch_persistence_policy(SwitchFeature::SleepTimeout).resolve(Some(persistence))?;
+    if !caps.supports_hid_auto_sleep && !caps.supports_ble_gaia_f31 {
+        return Err(CoreError::UnsupportedByFirmwareTrack {
+            feature: "auto_sleep",
+            required: FirmwareTrack::V2Full,
+            current: caps.track,
+        });
+    }
+    let frame = hid::encode_sleep_timeout_write_with_persistence(timeout_sec, resolved)?;
+    if let Some(hid) = state.hid.as_deref() {
+        return hid_write_locked(hid, &frame).await;
+    }
+    let ble = state.ble.as_deref().ok_or(CoreError::BleNotConnected)?;
+    // 纯 BLE 路径先读取当前开关状态，避免 GAIA F31 op 0x02 意外改写 auto_sleep_enabled。
+    let get_pdu = gaia::f31_get_auto_sleep();
+    let get_rsp = ble_gaia_exchange_locked(ble, &get_pdu, timing.hid_read_timeout_ms)
+        .await?
+        .ok_or(CoreError::BleResponseTimeout {
+            operation: "GAIA F31 op 0x01 AUTO_SLEEP",
+            timeout_ms: timing.hid_read_timeout_ms,
+        })?;
+    let (current_enabled, _) = gaia::decode_f31_auto_sleep_response(&get_rsp)?;
+
+    let set_pdu =
+        gaia::f31_set_auto_sleep_with_persistence(current_enabled, timeout_sec, resolved)?;
+    let set_rsp = ble_gaia_exchange_locked(ble, &set_pdu, timing.hid_read_timeout_ms)
+        .await?
+        .ok_or(CoreError::BleResponseTimeout {
+            operation: "GAIA F31 op 0x02 SLEEP_TIMEOUT",
+            timeout_ms: timing.hid_read_timeout_ms,
+        })?;
+    let _ = gaia::decode_f31_auto_sleep_response(&set_rsp)?;
+    Ok(())
+}
+
+/// 设置 `v2-full` 自动休眠超时秒数（默认持久）。
+pub(crate) async fn set_sleep_timeout_locked(
+    state: &SessionState,
+    caps: &DeviceCapabilities,
+    timing: ControllerTiming,
+    timeout_sec: u16,
+) -> Result<(), CoreError> {
+    set_sleep_timeout_with_persistence_locked(
+        state,
+        caps,
+        timing,
+        timeout_sec,
+        switch_persistence_policy(SwitchFeature::SleepTimeout).default_mode(),
+    )
+    .await
 }
 
 pub(crate) async fn execute_debug_hid_locked(
@@ -568,23 +777,31 @@ pub(crate) async fn execute_debug_hid_locked(
     hid_exchange_locked(hid, &frame, timing.hid_read_timeout_ms).await
 }
 
-pub(crate) async fn set_boot_config_locked(
+pub(crate) async fn set_boot_config_with_persistence_locked(
     state: &SessionState,
     caps: &DeviceCapabilities,
     timing: ControllerTiming,
     boot_default_source: Option<InputSource>,
     flags_mask: u8,
     flags_val: u8,
+    persistence: PersistenceMode,
 ) -> Result<BootConfig, CoreError> {
+    let resolved =
+        switch_persistence_policy(SwitchFeature::BootConfig).resolve(Some(persistence))?;
     if !caps.supports_hid_boot_config && !caps.supports_ble_gaia_f31 {
         return Err(CoreError::UnsupportedByFirmwareTrack {
-            feature: "开机默认输入源与持久化标志位（HID 0x29 / GAIA F31 op 0x09）",
+            feature: "boot_config",
             required: FirmwareTrack::V2Full,
             current: caps.track,
         });
     }
     if let Some(hid) = state.hid.as_deref() {
-        let frame = hid::encode_boot_config_write(boot_default_source, flags_mask, flags_val)?;
+        let frame = hid::encode_boot_config_write_with_persistence(
+            boot_default_source,
+            flags_mask,
+            flags_val,
+            resolved,
+        )?;
         hid_write_locked(hid, &frame).await?;
         let req = hid::encode_boot_config_read()?;
         let rsp = hid_exchange_locked(hid, &req, timing.hid_read_timeout_ms)
@@ -595,7 +812,12 @@ pub(crate) async fn set_boot_config_locked(
         return Ok(hid::decode_boot_config_response(&rsp)?);
     }
     let ble = state.ble.as_deref().ok_or(CoreError::BleNotConnected)?;
-    let pdu = gaia::f31_set_boot_config(boot_default_source, Some(flags_mask), Some(flags_val))?;
+    let pdu = gaia::f31_set_boot_config_with_persistence(
+        boot_default_source,
+        flags_mask,
+        flags_val,
+        resolved,
+    )?;
     let rsp = ble_gaia_exchange_locked(ble, &pdu, timing.hid_read_timeout_ms)
         .await?
         .ok_or(CoreError::BleResponseTimeout {
@@ -603,6 +825,26 @@ pub(crate) async fn set_boot_config_locked(
             timeout_ms: timing.hid_read_timeout_ms,
         })?;
     Ok(gaia::decode_f31_boot_config_response(&rsp)?)
+}
+
+pub(crate) async fn set_boot_config_locked(
+    state: &SessionState,
+    caps: &DeviceCapabilities,
+    timing: ControllerTiming,
+    boot_default_source: Option<InputSource>,
+    flags_mask: u8,
+    flags_val: u8,
+) -> Result<BootConfig, CoreError> {
+    set_boot_config_with_persistence_locked(
+        state,
+        caps,
+        timing,
+        boot_default_source,
+        flags_mask,
+        flags_val,
+        switch_persistence_policy(SwitchFeature::BootConfig).default_mode(),
+    )
+    .await
 }
 
 pub(crate) async fn set_prompt_tone_locked(
@@ -619,6 +861,75 @@ pub(crate) async fn set_prompt_tone_locked(
     // 勘误 E-12：BLE GAIA F14 极性与 HID 0x2B 相反（enabled = !muted）。
     let pdu = gaia::f14_set_prompt_tone(!muted, volume, 0)?;
     ble_gaia_write_locked(ble, &pdu).await
+}
+
+/// 按固件真实能力设置提示音静音与持久性（D-17）：
+/// - `v2-full+`：通过 `boot_config`（`V2_FLAG_PROMPT_TONE_MUTED`, `persist = 0|1`）同步更新 `SYS+0x60` 与 NVRAM，
+///   USB 路径额外同步 `HID 0x2B` 运行态音量（零 Flash 磨损），纯 BLE 仅在 `Persistent` 时同步 `F14` 音量；
+/// - `Stock125` / `V2Lite`：无 `boot_config` 双模式，USB `HID 0x2B` 仅临时、BLE `F14` 仅持久，不匹配时返回 `UnsupportedByFirmwareTrack`。
+pub(crate) async fn set_prompt_tone_with_persistence_locked(
+    state: &SessionState,
+    caps: &DeviceCapabilities,
+    timing: ControllerTiming,
+    muted: bool,
+    volume: u8,
+    persistence: PersistenceMode,
+) -> Result<(), CoreError> {
+    if state.hid.is_none() && state.ble.is_none() {
+        return Err(CoreError::NoTransportConnected);
+    }
+    if caps.supports_hid_boot_config || caps.supports_ble_gaia_f31 {
+        let cur_boot = read_boot_config_locked(state, caps, timing).await?;
+        let flag_val = if muted { V2_FLAG_PROMPT_TONE_MUTED } else { 0 };
+        let _ = set_boot_config_with_persistence_locked(
+            state,
+            caps,
+            timing,
+            cur_boot.boot_default_source,
+            V2_FLAG_PROMPT_TONE_MUTED,
+            flag_val,
+            persistence,
+        )
+        .await?;
+        if let Some(hid) = state.hid.as_deref() {
+            // HID 0x2B 仅改运行态 RAM 音量，零 Flash 磨损。
+            let frame = hid::encode_prompt_tone_write_stock_hid(muted, volume)?;
+            hid_write_locked(hid, &frame).await?;
+        } else if persistence == PersistenceMode::Persistent
+            && let Some(ble) = state.ble.as_deref()
+        {
+            let pdu = gaia::f14_set_prompt_tone(!muted, volume, 0)?;
+            ble_gaia_write_locked(ble, &pdu).await?;
+        }
+        return Ok(());
+    }
+
+    match persistence {
+        PersistenceMode::Temporary => {
+            if let Some(hid) = state.hid.as_deref() {
+                let frame = hid::encode_prompt_tone_write_stock_hid(muted, volume)?;
+                hid_write_locked(hid, &frame).await
+            } else {
+                Err(CoreError::UnsupportedByFirmwareTrack {
+                    feature: "prompt_tone_temporary",
+                    required: FirmwareTrack::V2Full,
+                    current: caps.track,
+                })
+            }
+        }
+        PersistenceMode::Persistent => {
+            if let Some(ble) = state.ble.as_deref() {
+                let pdu = gaia::f14_set_prompt_tone(!muted, volume, 0)?;
+                ble_gaia_write_locked(ble, &pdu).await
+            } else {
+                Err(CoreError::UnsupportedByFirmwareTrack {
+                    feature: "prompt_tone_persistent",
+                    required: FirmwareTrack::V2Full,
+                    current: caps.track,
+                })
+            }
+        }
+    }
 }
 
 pub(crate) async fn set_off_timer_locked(
@@ -643,7 +954,7 @@ pub(crate) async fn set_ldac_locked(
     }
     if !caps.supports_ble_gaia_f16 {
         return Err(CoreError::UnsupportedByFirmwareTrack {
-            feature: "Sony LDAC 96 kHz 开关（GAIA F16）",
+            feature: "ldac",
             required: FirmwareTrack::Stock125,
             current: caps.track,
         });
@@ -695,15 +1006,29 @@ fn require_v2_full_capability(
     Ok(())
 }
 
+fn require_hid_for_debug<'a>(
+    state: &'a SessionState,
+    caps: &DeviceCapabilities,
+) -> Result<&'a dyn HidTransport, CoreError> {
+    if let Some(hid) = state.hid.as_deref() {
+        return Ok(hid);
+    }
+    if state.ble.is_some() {
+        return Err(CoreError::UnsupportedByFirmwareTrack {
+            feature: "hid_debug_only",
+            required: FirmwareTrack::V2Debug,
+            current: caps.track,
+        });
+    }
+    Err(CoreError::HidNotConnected)
+}
+
 pub(crate) async fn read_lr_balance_locked(
     state: &SessionState,
     caps: &DeviceCapabilities,
     timing: ControllerTiming,
 ) -> Result<(f32, f32), CoreError> {
-    require_v2_full_capability(
-        caps,
-        "0.05 dB L/R 声道平衡衰减（HID 0x3D / GAIA F31 op 0x0F）",
-    )?;
+    require_v2_full_capability(caps, "lr_balance")?;
     if let Some(hid) = state.hid.as_deref() {
         let req = hid::encode_lr_balance_read()?;
         let rsp = hid_exchange_locked(hid, &req, timing.hid_read_timeout_ms)
@@ -713,31 +1038,33 @@ pub(crate) async fn read_lr_balance_locked(
             }))?;
         return Ok(hid::decode_lr_balance_response(&rsp)?);
     }
-    let ble = state.ble.as_deref().ok_or(CoreError::BleNotConnected)?;
+    let ble = state
+        .ble
+        .as_deref()
+        .ok_or(CoreError::NoTransportConnected)?;
     let req = gaia::f31_get_lr_balance();
     let rsp = ble_gaia_exchange_locked(ble, &req, timing.hid_read_timeout_ms)
         .await?
         .ok_or(CoreError::BleResponseTimeout {
-            operation: "GAIA F31 op 0x0F L/R 平衡读取",
+            operation: "GAIA F31 op 0x0F LR_BALANCE",
             timeout_ms: timing.hid_read_timeout_ms,
         })?;
     Ok(gaia::decode_f31_lr_balance_response(&rsp)?)
 }
 
-pub(crate) async fn set_lr_balance_locked(
+pub(crate) async fn set_lr_balance_with_persistence_locked(
     state: &SessionState,
     caps: &DeviceCapabilities,
     timing: ControllerTiming,
     left_db: f32,
     right_db: f32,
-    persist: bool,
+    persistence: PersistenceMode,
 ) -> Result<(f32, f32), CoreError> {
-    require_v2_full_capability(
-        caps,
-        "0.05 dB L/R 声道平衡衰减（HID 0x3D / GAIA F31 op 0x0F）",
-    )?;
+    require_v2_full_capability(caps, "lr_balance")?;
+    let resolved =
+        switch_persistence_policy(SwitchFeature::LrBalance).resolve(Some(persistence))?;
     if let Some(hid) = state.hid.as_deref() {
-        let frame = hid::encode_lr_balance_write(left_db, right_db, persist)?;
+        let frame = hid::encode_lr_balance_write_with_persistence(left_db, right_db, resolved)?;
         hid_write_locked(hid, &frame).await?;
         let req = hid::encode_lr_balance_read()?;
         let rsp = hid_exchange_locked(hid, &req, timing.hid_read_timeout_ms)
@@ -747,12 +1074,15 @@ pub(crate) async fn set_lr_balance_locked(
             }))?;
         return Ok(hid::decode_lr_balance_response(&rsp)?);
     }
-    let ble = state.ble.as_deref().ok_or(CoreError::BleNotConnected)?;
-    let pdu = gaia::f31_set_lr_balance(left_db, right_db, persist)?;
+    let ble = state
+        .ble
+        .as_deref()
+        .ok_or(CoreError::NoTransportConnected)?;
+    let pdu = gaia::f31_set_lr_balance_with_persistence(left_db, right_db, resolved)?;
     let rsp = ble_gaia_exchange_locked(ble, &pdu, timing.hid_read_timeout_ms)
         .await?
         .ok_or(CoreError::BleResponseTimeout {
-            operation: "GAIA F31 op 0x0F L/R 平衡写入",
+            operation: "GAIA F31 op 0x0F LR_BALANCE",
             timeout_ms: timing.hid_read_timeout_ms,
         })?;
     Ok(gaia::decode_f31_lr_balance_response(&rsp)?)
@@ -764,7 +1094,7 @@ pub(crate) async fn set_mono_downmix_locked(
     timing: ControllerTiming,
     enabled: bool,
 ) -> Result<bool, CoreError> {
-    require_v2_full_capability(caps, "一键单声道 -3 dB 下混（HID 0x3D / GAIA F31 op 0x0F）")?;
+    require_v2_full_capability(caps, "mono_downmix")?;
     if let Some(hid) = state.hid.as_deref() {
         let frame = hid::encode_mono_downmix_write(enabled)?;
         hid_write_locked(hid, &frame).await?;
@@ -784,26 +1114,40 @@ pub(crate) async fn set_mono_downmix_locked(
         }
         return Ok(actual);
     }
-    let ble = state.ble.as_deref().ok_or(CoreError::BleNotConnected)?;
+    let ble = state
+        .ble
+        .as_deref()
+        .ok_or(CoreError::NoTransportConnected)?;
     let pdu = gaia::f31_set_mono_downmix(enabled)?;
     let rsp = ble_gaia_exchange_locked(ble, &pdu, timing.hid_read_timeout_ms)
         .await?
         .ok_or(CoreError::BleResponseTimeout {
-            operation: "GAIA F31 op 0x0F 一键单声道下混",
+            operation: "GAIA F31 op 0x0F MONO_DOWNMIX",
             timeout_ms: timing.hid_read_timeout_ms,
         })?;
-    Ok(gaia::decode_f31_mono_downmix_response(&rsp)?)
+    let actual = gaia::decode_f31_mono_downmix_response(&rsp)?;
+    if actual != enabled {
+        return Err(CoreError::ReadbackVerificationFailed {
+            field: "GAIA F31 op 0x0F MONO_DOWNMIX",
+            expected: enabled.to_string(),
+            actual: actual.to_string(),
+        });
+    }
+    Ok(actual)
 }
 
-pub(crate) async fn set_bt_game_mode_locked(
+pub(crate) async fn set_bt_game_mode_with_persistence_locked(
     state: &SessionState,
     caps: &DeviceCapabilities,
     timing: ControllerTiming,
     enabled: bool,
+    persistence: PersistenceMode,
 ) -> Result<(bool, u16), CoreError> {
-    require_v2_full_capability(caps, "蓝牙低延迟游戏模式（HID 0x3C / GAIA F31 op 0x0B）")?;
+    require_v2_full_capability(caps, "bt_game_mode")?;
+    let resolved =
+        switch_persistence_policy(SwitchFeature::BtGameMode).resolve(Some(persistence))?;
     if let Some(hid) = state.hid.as_deref() {
-        let frame = hid::encode_bt_game_mode_write(enabled)?;
+        let frame = hid::encode_bt_game_mode_write_with_persistence(enabled, resolved)?;
         hid_write_locked(hid, &frame).await?;
         let req = hid::encode_bt_game_mode_read()?;
         let rsp = hid_exchange_locked(hid, &req, timing.hid_read_timeout_ms)
@@ -821,62 +1165,108 @@ pub(crate) async fn set_bt_game_mode_locked(
         }
         return Ok((actual, latency_ms));
     }
-    let ble = state.ble.as_deref().ok_or(CoreError::BleNotConnected)?;
-    let pdu = gaia::f31_set_bt_game_mode(enabled)?;
+    let ble = state
+        .ble
+        .as_deref()
+        .ok_or(CoreError::NoTransportConnected)?;
+    let pdu = gaia::f31_set_bt_game_mode_with_persistence(enabled, resolved)?;
     let rsp = ble_gaia_exchange_locked(ble, &pdu, timing.hid_read_timeout_ms)
         .await?
         .ok_or(CoreError::BleResponseTimeout {
-            operation: "GAIA F31 op 0x0B 蓝牙游戏模式",
+            operation: "GAIA F31 op 0x0B BT_GAME_MODE",
             timeout_ms: timing.hid_read_timeout_ms,
         })?;
-    Ok(gaia::decode_f31_bt_game_mode_response(&rsp)?)
+    let (actual, latency_ms) = gaia::decode_f31_bt_game_mode_response(&rsp)?;
+    if actual != enabled {
+        return Err(CoreError::ReadbackVerificationFailed {
+            field: "GAIA F31 op 0x0B BT_GAME_MODE",
+            expected: enabled.to_string(),
+            actual: actual.to_string(),
+        });
+    }
+    Ok((actual, latency_ms))
 }
 
+pub(crate) async fn set_bt_game_mode_locked(
+    state: &SessionState,
+    caps: &DeviceCapabilities,
+    timing: ControllerTiming,
+    enabled: bool,
+) -> Result<(bool, u16), CoreError> {
+    set_bt_game_mode_with_persistence_locked(
+        state,
+        caps,
+        timing,
+        enabled,
+        switch_persistence_policy(SwitchFeature::BtGameMode).default_mode(),
+    )
+    .await
+}
+
+/// 远程进入蓝牙配对模式（USB `HID 0x3C sub 2` / 纯 BLE `GAIA F31 op 0x0C`）。
+///
+/// 注意（D-13 Guard v2 约束）：在非蓝牙输入源背景态下，纯 BLE `F31 op 0x0C` 会被固件 Guard v2
+/// 拒绝（ATT `0x08`）；调用方需先切换至蓝牙输入源，或改经 USB `HID 0x3C` 执行。
 pub(crate) async fn bt_enter_pairing_locked(
     state: &SessionState,
     caps: &DeviceCapabilities,
     timing: ControllerTiming,
 ) -> Result<(), CoreError> {
-    require_v2_full_capability(caps, "远程进入蓝牙配对（HID 0x3C / GAIA F31 op 0x0C）")?;
+    require_v2_full_capability(caps, "bt_advanced_ctrl")?;
     if let Some(hid) = state.hid.as_deref() {
         let frame = hid::encode_bt_enter_pairing()?;
         return hid_write_locked(hid, &frame).await;
     }
-    let ble = state.ble.as_deref().ok_or(CoreError::BleNotConnected)?;
+    let ble = state
+        .ble
+        .as_deref()
+        .ok_or(CoreError::NoTransportConnected)?;
     let pdu = gaia::f31_bt_enter_pairing()?;
-    let _ = ble_gaia_exchange_locked(ble, &pdu, timing.hid_read_timeout_ms)
+    let rsp = ble_gaia_exchange_locked(ble, &pdu, timing.hid_read_timeout_ms)
         .await?
         .ok_or(CoreError::BleResponseTimeout {
-            operation: "GAIA F31 op 0x0C 远程进入蓝牙配对",
+            operation: "GAIA F31 op 0x0C BT_ENTER_PAIRING",
             timeout_ms: timing.hid_read_timeout_ms,
         })?;
+    gaia::decode_f31_ack_response(&rsp, gaia_ops::F31_BT_ENTER_PAIRING)?;
     Ok(())
 }
 
+/// 不关机清除蓝牙配对表 PDL（USB `HID 0x3C sub 3` / 纯 BLE `GAIA F31 op 0x0D`）。
+///
+/// 注意（D-13 Guard v2 约束）：在非蓝牙输入源背景态下，纯 BLE `F31 op 0x0D` 会被固件 Guard v2
+/// 拒绝（ATT `0x08`）；调用方需先切换至蓝牙输入源，或改经 USB `HID 0x3C` 执行。
 pub(crate) async fn bt_clear_pdl_locked(
     state: &SessionState,
     caps: &DeviceCapabilities,
     timing: ControllerTiming,
 ) -> Result<(), CoreError> {
-    require_v2_full_capability(
-        caps,
-        "不关机清除蓝牙配对表 PDL（HID 0x3C / GAIA F31 op 0x0D）",
-    )?;
+    require_v2_full_capability(caps, "bt_advanced_ctrl")?;
     if let Some(hid) = state.hid.as_deref() {
         let frame = hid::encode_bt_clear_pdl()?;
         return hid_write_locked(hid, &frame).await;
     }
-    let ble = state.ble.as_deref().ok_or(CoreError::BleNotConnected)?;
+    let ble = state
+        .ble
+        .as_deref()
+        .ok_or(CoreError::NoTransportConnected)?;
     let pdu = gaia::f31_bt_clear_pdl()?;
-    let _ = ble_gaia_exchange_locked(ble, &pdu, timing.hid_read_timeout_ms)
+    let rsp = ble_gaia_exchange_locked(ble, &pdu, timing.hid_read_timeout_ms)
         .await?
         .ok_or(CoreError::BleResponseTimeout {
-            operation: "GAIA F31 op 0x0D 清除蓝牙配对表 PDL",
+            operation: "GAIA F31 op 0x0D BT_CLEAR_PDL",
             timeout_ms: timing.hid_read_timeout_ms,
         })?;
+    gaia::decode_f31_ack_response(&rsp, gaia_ops::F31_BT_CLEAR_PDL)?;
     Ok(())
 }
 
+/// Fail-Closed 查询设备真实 LDAC 配置开关状态：
+/// 严禁根据活跃音频流 `vu.bt_codec` 推断，依次优先查询 `HID 0x3C sub 4`、`GAIA F31 op 0x0E`、
+/// `HID 0x26` / `GAIA F31 op 0x07` 的 `ldac_hires` 及 `GAIA F16 GET`，无法确认时 Fail-Closed 返回 `true`。
+///
+/// 注意（D-13 Guard v2 约束）：若纯 BLE 路径查询 `F31 op 0x0E` 收到 Guard v2 非蓝牙背景态拒绝
+/// （ATT `0x08`），绝不静默吞错，直接向上透传强类型错误提示切换至蓝牙输入源或改走 USB `HID 0x3C`。
 async fn resolve_ldac_enabled_fail_closed(
     state: &mut SessionState,
     caps: &DeviceCapabilities,
@@ -885,30 +1275,72 @@ async fn resolve_ldac_enabled_fail_closed(
     if let Some(known) = state.ldac_enabled {
         return Ok(known);
     }
-    // 尝试从实时遥测或快照探测 LDAC 状态；无法确认时按 Fail-Closed 默认视为已开启。
-    if let Ok(vu) = read_vu_telemetry_locked(state, caps, timing).await
-        && let Some(codec) = vu.bt_codec
+    // 1. 优先查 USB HID 0x3C sub 4 ([0x04, multipoint_en, ldac_en])。
+    if let Some(hid) = state.hid.as_deref()
+        && let Ok(req) = hid::encode_bt_multipoint_labs_read()
+        && let Ok(Some(rsp)) = hid_exchange_locked(hid, &req, timing.hid_read_timeout_ms).await
+        && let Ok((_mp, ldac_forced_off)) = hid::decode_bt_multipoint_labs_response(&rsp)
     {
-        let on = codec == BT_CODEC_LDAC_SEID;
-        state.ldac_enabled = Some(on);
-        return Ok(on);
+        let ldac_on = !ldac_forced_off;
+        state.ldac_enabled = Some(ldac_on);
+        return Ok(ldac_on);
     }
+    // 2. 其次查 BLE GAIA F31 op 0x0E ([multipoint_en, ldac_forced_off])；
+    //    若遇 Guard v2 非蓝牙背景态拒绝（ATT 0x08），严禁静默吞错。
+    if let Some(ble) = state.ble.as_deref()
+        && caps.supports_ble_gaia_f31
+    {
+        let req = gaia::f31_get_bt_multipoint_labs();
+        match ble_gaia_exchange_locked(ble, &req, timing.hid_read_timeout_ms).await {
+            Ok(Some(rsp)) => {
+                if let Ok((_mp, ldac_forced_off)) =
+                    gaia::decode_f31_bt_multipoint_labs_response(&rsp)
+                {
+                    let ldac_on = !ldac_forced_off;
+                    state.ldac_enabled = Some(ldac_on);
+                    return Ok(ldac_on);
+                }
+            }
+            Err(err) if err.is_ble_guard_non_bt_rejected() => return Err(err),
+            _ => {}
+        }
+    }
+    // 3. 再次查 HID 0x26 / BLE F31 op 0x07 原子快照的 ldac_hires 字段。
     if let Ok(snap) = read_v2_snapshot_locked(state, caps, timing, "unknown").await {
         state.ldac_enabled = Some(snap.ldac_hires);
         return Ok(snap.ldac_hires);
     }
+    // 4. 若仅 BLE 在线且支持 F16，尝试读取 F16 LDAC 配置态。
+    if let Some(ble) = state.ble.as_deref()
+        && caps.supports_ble_gaia_f16
+    {
+        let req = gaia::f16_get_ldac();
+        if let Ok(Some(rsp)) = ble_gaia_exchange_locked(ble, &req, timing.hid_read_timeout_ms).await
+            && let Ok(on) = gaia::decode_f16_ldac_response(&rsp)
+        {
+            state.ldac_enabled = Some(on);
+            return Ok(on);
+        }
+    }
+    // 无法确认时按 Fail-Closed 默认视为 LDAC 已开启。
     Ok(true)
 }
 
-pub(crate) async fn set_multipoint_labs_locked(
+pub(crate) async fn set_multipoint_labs_with_persistence_locked(
     state: &mut SessionState,
     caps: &DeviceCapabilities,
     timing: ControllerTiming,
     enabled: bool,
     acknowledge_labs_risk: bool,
     disable_ldac_automatically: bool,
+    persistence: PersistenceMode,
 ) -> Result<(bool, bool), CoreError> {
-    require_v2_full_capability(caps, "蓝牙一拖二 Labs（HID 0x3C / GAIA F31 op 0x0E）")?;
+    require_v2_full_capability(caps, "bt_multipoint_labs")?;
+    let resolved =
+        switch_persistence_policy(SwitchFeature::MultipointLabs).resolve(Some(persistence))?;
+    if state.hid.is_none() && state.ble.is_none() {
+        return Err(CoreError::NoTransportConnected);
+    }
 
     if enabled {
         if !acknowledge_labs_risk {
@@ -932,7 +1364,11 @@ pub(crate) async fn set_multipoint_labs_locked(
     let force_disable_ldac = enabled;
 
     let result = if let Some(hid) = state.hid.as_deref() {
-        let frame = hid::encode_bt_multipoint_labs_write(enabled, force_disable_ldac)?;
+        let frame = hid::encode_bt_multipoint_labs_write_with_persistence(
+            enabled,
+            force_disable_ldac,
+            resolved,
+        )?;
         hid_write_locked(hid, &frame).await?;
         let req = hid::encode_bt_multipoint_labs_read()?;
         let rsp = hid_exchange_locked(hid, &req, timing.hid_read_timeout_ms)
@@ -942,12 +1378,19 @@ pub(crate) async fn set_multipoint_labs_locked(
             }))?;
         hid::decode_bt_multipoint_labs_response(&rsp)?
     } else {
-        let ble = state.ble.as_deref().ok_or(CoreError::BleNotConnected)?;
-        let pdu = gaia::f31_set_bt_multipoint_labs(enabled, force_disable_ldac)?;
+        let ble = state
+            .ble
+            .as_deref()
+            .ok_or(CoreError::NoTransportConnected)?;
+        let pdu = gaia::f31_set_bt_multipoint_labs_with_persistence(
+            enabled,
+            force_disable_ldac,
+            resolved,
+        )?;
         let rsp = ble_gaia_exchange_locked(ble, &pdu, timing.hid_read_timeout_ms)
             .await?
             .ok_or(CoreError::BleResponseTimeout {
-                operation: "GAIA F31 op 0x0E 蓝牙一拖二 Labs",
+                operation: "GAIA F31 op 0x0E BT_MULTIPOINT_LABS",
                 timeout_ms: timing.hid_read_timeout_ms,
             })?;
         gaia::decode_f31_bt_multipoint_labs_response(&rsp)?
@@ -958,6 +1401,26 @@ pub(crate) async fn set_multipoint_labs_locked(
         state.ldac_enabled = Some(false);
     }
     Ok(result)
+}
+
+pub(crate) async fn set_multipoint_labs_locked(
+    state: &mut SessionState,
+    caps: &DeviceCapabilities,
+    timing: ControllerTiming,
+    enabled: bool,
+    acknowledge_labs_risk: bool,
+    disable_ldac_automatically: bool,
+) -> Result<(bool, bool), CoreError> {
+    set_multipoint_labs_with_persistence_locked(
+        state,
+        caps,
+        timing,
+        enabled,
+        acknowledge_labs_risk,
+        disable_ldac_automatically,
+        switch_persistence_policy(SwitchFeature::MultipointLabs).default_mode(),
+    )
+    .await
 }
 
 /// 委托 `mm3a_protocol::autoeq` 求解安全 8 段 PEQ，并二次确保 `PRE_GAIN <= 0.0 dB`。
@@ -1035,16 +1498,147 @@ fn require_v2_debug_capability(
     Ok(())
 }
 
+async fn read_debug_agent_status_hid(
+    hid: &dyn HidTransport,
+    timing: ControllerTiming,
+) -> Result<DebugAgentStatus, CoreError> {
+    let req = hid::encode_debug_agent_arm_read()?;
+    let rsp = hid_exchange_locked(hid, &req, timing.hid_read_timeout_ms)
+        .await?
+        .ok_or(CoreError::Transport(TransportError::Timeout {
+            timeout_ms: timing.hid_read_timeout_ms,
+        }))?;
+    Ok(hid::decode_debug_agent_arm_response(&rsp)?)
+}
+
+async fn ensure_debug_agent_armed_hid(
+    hid: &dyn HidTransport,
+    timing: ControllerTiming,
+) -> Result<DebugAgentStatus, CoreError> {
+    let status = read_debug_agent_status_hid(hid, timing).await?;
+    if status.armed {
+        return Ok(status);
+    }
+    let arm_frame = hid::encode_debug_agent_arm_write(true)?;
+    hid_write_locked(hid, &arm_frame).await?;
+    let after = read_debug_agent_status_hid(hid, timing).await?;
+    if !after.armed {
+        return Err(CoreError::ReadbackVerificationFailed {
+            field: "HID 0x3E DEBUG_AGENT_ARM",
+            expected: "true".to_owned(),
+            actual: "false".to_owned(),
+        });
+    }
+    Ok(after)
+}
+
+pub(crate) async fn debug_agent_status_locked(
+    state: &SessionState,
+    caps: &DeviceCapabilities,
+    timing: ControllerTiming,
+) -> Result<DebugAgentStatus, CoreError> {
+    require_v2_debug_capability(caps, "debug_agent")?;
+    let hid = require_hid_for_debug(state, caps)?;
+    read_debug_agent_status_hid(hid, timing).await
+}
+
+pub(crate) async fn debug_agent_arm_locked(
+    state: &SessionState,
+    caps: &DeviceCapabilities,
+    timing: ControllerTiming,
+    armed: bool,
+) -> Result<DebugAgentStatus, CoreError> {
+    require_v2_debug_capability(caps, "debug_agent")?;
+    let hid = require_hid_for_debug(state, caps)?;
+    let frame = hid::encode_debug_agent_arm_write(armed)?;
+    hid_write_locked(hid, &frame).await?;
+    let status = read_debug_agent_status_hid(hid, timing).await?;
+    if status.armed != armed {
+        return Err(CoreError::ReadbackVerificationFailed {
+            field: "HID 0x3E DEBUG_AGENT_ARM",
+            expected: armed.to_string(),
+            actual: status.armed.to_string(),
+        });
+    }
+    Ok(status)
+}
+
+pub(crate) async fn debug_agent_ring_log_locked(
+    state: &SessionState,
+    caps: &DeviceCapabilities,
+    timing: ControllerTiming,
+) -> Result<DebugRingLog, CoreError> {
+    require_v2_debug_capability(caps, "debug_agent")?;
+    let hid = require_hid_for_debug(state, caps)?;
+    let req = hid::encode_debug_agent_ring_log_read()?;
+    let rsp = hid_exchange_locked(hid, &req, timing.hid_read_timeout_ms)
+        .await?
+        .ok_or(CoreError::debug_guard_violation(
+            "HID 0x3E 调试代理处于休眠态（未武装）或读取环形日志无响应，请先经 HID 0x3E sub 0 武装",
+        ))?;
+    Ok(hid::decode_debug_agent_ring_log_response(&rsp)?)
+}
+
+pub(crate) async fn debug_agent_ram_peek_locked(
+    state: &SessionState,
+    caps: &DeviceCapabilities,
+    timing: ControllerTiming,
+    addr: u32,
+    len: u8,
+) -> Result<Vec<u8>, CoreError> {
+    require_v2_debug_capability(caps, "debug_agent")?;
+    let hid = require_hid_for_debug(state, caps)?;
+    let req = hid::encode_debug_agent_ram_peek(addr, len)?;
+    let rsp = hid_exchange_locked(hid, &req, timing.hid_read_timeout_ms)
+        .await?
+        .ok_or(CoreError::debug_guard_violation(
+            "HID 0x3E 调试代理处于休眠态（未武装）或地址被固件白名单拒绝",
+        ))?;
+    Ok(hid::decode_debug_agent_ram_peek_response(&rsp, len)?)
+}
+
+async fn peek_window_bytes_hid(
+    hid: &dyn HidTransport,
+    timing: ControllerTiming,
+    base_addr: u32,
+    size_bytes: usize,
+) -> Result<Vec<u8>, CoreError> {
+    let mut out = Vec::with_capacity(size_bytes);
+    let max_chunk = usize::from(HID_DEBUG_AGENT_PEEK_MAX_LEN);
+    let mut offset = 0_usize;
+    while offset < size_bytes {
+        let remaining = size_bytes - offset;
+        let chunk_len = remaining.min(max_chunk);
+        #[allow(clippy::cast_possible_truncation)]
+        let chunk_len_u8 = chunk_len as u8;
+        #[allow(clippy::cast_possible_truncation)]
+        let addr = base_addr.saturating_add(offset as u32);
+        let req = hid::encode_debug_agent_ram_peek(addr, chunk_len_u8)?;
+        let rsp = hid_exchange_locked(hid, &req, timing.hid_read_timeout_ms)
+            .await?
+            .ok_or(CoreError::Transport(TransportError::Timeout {
+                timeout_ms: timing.hid_read_timeout_ms,
+            }))?;
+        let bytes = hid::decode_debug_agent_ram_peek_response(&rsp, chunk_len_u8)?;
+        out.extend_from_slice(&bytes);
+        offset += chunk_len;
+    }
+    Ok(out)
+}
+
 pub(crate) async fn debug_acm_i2c_read_locked(
     state: &SessionState,
     caps: &DeviceCapabilities,
     timing: ControllerTiming,
     req: AcmI2cReadRequest,
 ) -> Result<AcmI2cReadResult, CoreError> {
-    require_v2_debug_capability(caps, "免拆机调试台受控 ACM8625S I2C 读取")?;
+    require_v2_debug_capability(caps, "acm_i2c_debug")?;
     validate_acm_i2c_read(req.chip_addr, req.page, req.reg, usize::from(req.len))?;
 
-    let hid = state.hid.as_deref().ok_or(CoreError::HidNotConnected)?;
+    let hid = require_hid_for_debug(state, caps)?;
+    // 先经 HID 0x3E sub 0 确认/激活调试代理武装。
+    let _ = ensure_debug_agent_armed_hid(hid, timing).await?;
+
     let frame = hid::encode_hid_read(
         HidCommand::AcousticCalib,
         &[
@@ -1085,12 +1679,17 @@ pub(crate) async fn debug_acm_i2c_read_locked(
 pub(crate) async fn debug_acm_i2c_write_locked(
     state: &SessionState,
     caps: &DeviceCapabilities,
+    timing: ControllerTiming,
     req: &AcmI2cWriteRequest,
 ) -> Result<AcmI2cWriteResult, CoreError> {
-    require_v2_debug_capability(caps, "免拆机调试台受控 ACM8625S I2C 写入")?;
+    require_v2_debug_capability(caps, "acm_i2c_debug")?;
     validate_acm_i2c_write_request(req)?;
 
-    let hid = state.hid.as_deref().ok_or(CoreError::HidNotConnected)?;
+    let hid = require_hid_for_debug(state, caps)?;
+    // 先经 HID 0x3E sub 0 确认/激活调试代理武装，并记录写前环日志游标。
+    let arm_status = ensure_debug_agent_armed_hid(hid, timing).await?;
+    let head_before = arm_status.ring_head;
+
     let mut payload = Vec::with_capacity(5 + req.data.len());
     payload.push(HID_DEBUG_SUBOP_ACM_I2C_WRITE);
     payload.push(req.chip_addr);
@@ -1103,83 +1702,157 @@ pub(crate) async fn debug_acm_i2c_write_locked(
     let frame = hid::encode_hid_write(HidCommand::AcousticCalib, &payload)?;
     hid_write_locked(hid, &frame).await?;
 
-    Ok(AcmI2cWriteResult {
-        chip_addr: req.chip_addr,
-        page: req.page,
-        reg: req.reg,
-        bytes_written: req.data.len(),
-        audited: true,
-    })
+    // D-08 写后闭环核验：读取 HID 0x3E sub 1 校验最新环日志事件（0xD1 成功 / 0xDE NACK / 0xDF 固件护栏拦截）。
+    let ring_req = hid::encode_debug_agent_ring_log_read()?;
+    let ring_rsp = hid_exchange_locked(hid, &ring_req, timing.hid_read_timeout_ms)
+        .await?
+        .ok_or(CoreError::Transport(TransportError::Timeout {
+            timeout_ms: timing.hid_read_timeout_ms,
+        }))?;
+    let ring = hid::decode_debug_agent_ring_log_response(&ring_rsp)?;
+    if ring.head == head_before {
+        return Err(CoreError::debug_guard_violation(
+            "ACM8625S I2C 写入未产生固件环日志记录（调试代理可能已被解除武装），拒绝上报成功",
+        ));
+    }
+    let latest_idx =
+        (usize::from(ring.head) + HID_DEBUG_AGENT_RING_LOG_LEN - 1) % HID_DEBUG_AGENT_RING_LOG_LEN;
+    match ring.entries[latest_idx] {
+        V2_DBG_EVT_I2C_WRITE => Ok(AcmI2cWriteResult {
+            chip_addr: req.chip_addr,
+            page: req.page,
+            reg: req.reg,
+            bytes_written: req.data.len(),
+            audited: true,
+        }),
+        V2_DBG_EVT_I2C_NACK => Err(CoreError::acm_i2c_nack(req.chip_addr, req.page, req.reg)),
+        V2_DBG_EVT_I2C_BLOCK => Err(CoreError::debug_guard_violation(format!(
+            "固件 C10 硬安全护栏拦截了 ACM8625S I2C 写入（环日志事件 0xDF，chip=0x{:02X}, page=0x{:02X}, reg=0x{:02X}）",
+            req.chip_addr, req.page, req.reg
+        ))),
+        other => Err(CoreError::ReadbackVerificationFailed {
+            field: "HID 0x3E RING_LOG",
+            expected: format!("0x{V2_DBG_EVT_I2C_WRITE:02X}"),
+            actual: format!("0x{other:02X}"),
+        }),
+    }
 }
 
+#[allow(clippy::too_many_lines)]
 pub(crate) async fn debug_ram_snapshot_locked(
-    state: &mut SessionState,
+    state: &SessionState,
     caps: &DeviceCapabilities,
     timing: ControllerTiming,
     regions: &[RamSnapshotRegion],
 ) -> Result<RamSnapshotResult, CoreError> {
-    require_v2_debug_capability(caps, "免拆机调试台只读白名单 RAM 快照")?;
-    if state.hid.is_none() && state.ble.is_none() {
-        return Err(CoreError::NoTransportConnected);
-    }
+    require_v2_debug_capability(caps, "debug_ram_snapshot")?;
+    let hid = require_hid_for_debug(state, caps)?;
 
     let selected = normalize_ram_snapshot_regions(regions);
     let snapshot = read_v2_snapshot_locked(state, caps, timing, "v2-debug").await?;
     let vu = read_vu_telemetry_locked(state, caps, timing).await?;
 
-    let entries = selected
-        .into_iter()
-        .map(|region| {
-            let (base_addr, size_bytes) = region.memory_window();
-            let summary = match region {
-                RamSnapshotRegion::V2CfgRam => json!({
-                    "autoSleepEnabled": snapshot.sleep.auto_sleep_enabled,
-                    "sleepTimeoutSec": snapshot.sleep.timeout_sec,
-                    "lrReverse": snapshot.lr_reverse,
-                    "ledBrightness": snapshot.led.brightness,
-                    "ledCustomRgbEnabled": snapshot.led.custom_rgb_enabled,
-                    "usbKeepaliveEnabled": snapshot.usb_keepalive_enabled,
-                }),
-                RamSnapshotRegion::SysState => json!({
-                    "source": snapshot.source,
-                    "internalMode": snapshot.internal_mode,
-                    "masterVolume": snapshot.master_volume,
-                    "muted": snapshot.muted,
-                    "eqPreset": snapshot.eq_preset,
-                    "preGainDb": snapshot.pre_gain_db,
-                    "sampleRateHz": snapshot.sample_rate_hz,
-                    "awake": snapshot.awake,
-                }),
-                RamSnapshotRegion::VuMeters => json!({
-                    "leftPeak": vu.left_peak,
-                    "rightPeak": vu.right_peak,
-                    "averagePeak": vu.average_peak,
-                    "clipping": vu.clipping,
-                    "sampleRateHz": vu.sample_rate_hz,
-                }),
-                RamSnapshotRegion::BtTelemetry => json!({
-                    "btState": vu.bt_state,
-                    "btCodec": vu.bt_codec,
-                    "btLatencyMs": vu.bt_latency_ms,
-                    "btGameMode": vu.bt_game_mode,
-                    "btLinkCount": vu.bt_link_count,
-                    "ldacHires": snapshot.ldac_hires,
-                    "multipointLabsEnabled": state.multipoint_labs_enabled,
-                }),
-                RamSnapshotRegion::RingLog => json!({
-                    "activeBootSlot": snapshot.active_boot_slot,
-                    "ledState": snapshot.led_state,
-                    "track": snapshot.track,
-                }),
-            };
-            RamSnapshotEntry {
-                region,
-                base_addr,
-                size_bytes,
-                summary,
+    let _ = ensure_debug_agent_armed_hid(hid, timing).await?;
+
+    // D-02 关键时序保护：若请求包含 RingLog，必须在任何 HID 0x3E sub 2 RAM peek 之前优先读取，
+    // 防止 sub 2 自动推入的 0xE2 冲刷掉前序 5 B 环形日志，随后再按原请求顺序回填 entries。
+    let pre_read_ring_log = if selected.contains(&RamSnapshotRegion::RingLog) {
+        let req = hid::encode_debug_agent_ring_log_read()?;
+        let rsp = hid_exchange_locked(hid, &req, timing.hid_read_timeout_ms)
+            .await?
+            .ok_or(CoreError::Transport(TransportError::Timeout {
+                timeout_ms: timing.hid_read_timeout_ms,
+            }))?;
+        let ring = hid::decode_debug_agent_ring_log_response(&rsp)?;
+        let mut raw = Vec::with_capacity(1 + ring.entries.len());
+        raw.push(ring.head);
+        raw.extend_from_slice(&ring.entries);
+        Some((bytes_to_hex(&raw), ring))
+    } else {
+        None
+    };
+
+    let mut entries = Vec::with_capacity(selected.len());
+    for region in selected {
+        let (base_addr, size_bytes) = region.memory_window();
+        let (raw_hex, ring_log_opt) = if region == RamSnapshotRegion::RingLog {
+            match pre_read_ring_log {
+                Some((ref hex, ring)) => (Some(hex.clone()), Some(ring)),
+                None => (None, None),
             }
-        })
-        .collect();
+        } else {
+            let raw = peek_window_bytes_hid(hid, timing, base_addr, size_bytes).await?;
+            (Some(bytes_to_hex(&raw)), None)
+        };
+
+        let summary = match region {
+            RamSnapshotRegion::V2CfgRam => json!({
+                "autoSleepEnabled": snapshot.sleep.auto_sleep_enabled,
+                "sleepTimeoutSec": snapshot.sleep.timeout_sec,
+                "lrReverse": snapshot.lr_reverse,
+                "ledMode": snapshot.led.effective_mode(),
+                "ledBrightness": snapshot.led.brightness,
+                "ledCustomRgbEnabled": snapshot.led.custom_rgb_enabled,
+                "usbKeepaliveEnabled": snapshot.usb_keepalive_enabled,
+            }),
+            RamSnapshotRegion::SysState => json!({
+                "source": snapshot.source,
+                "internalMode": snapshot.internal_mode,
+                "masterVolume": snapshot.master_volume,
+                "muted": snapshot.muted,
+                "eqPreset": snapshot.eq_preset,
+                "preGainDb": snapshot.pre_gain_db,
+                "sampleRateHz": snapshot.sample_rate_hz,
+                "awake": snapshot.awake,
+            }),
+            RamSnapshotRegion::VuMeters => json!({
+                "leftPeak": vu.left_peak,
+                "rightPeak": vu.right_peak,
+                "averagePeak": vu.average_peak,
+                "clipping": vu.clipping,
+                "sampleRateHz": vu.sample_rate_hz,
+            }),
+            RamSnapshotRegion::BtTelemetry => json!({
+                "btState": vu.bt_state,
+                "btCodec": vu.bt_codec,
+                "btLatencyMs": vu.bt_latency_ms,
+                "btGameMode": vu.bt_game_mode,
+                "btLinkCount": vu.bt_link_count,
+                "ldacHires": snapshot.ldac_hires,
+                "multipointLabsEnabled": state.multipoint_labs_enabled,
+            }),
+            RamSnapshotRegion::RingLog => json!({
+                "activeBootSlot": snapshot.active_boot_slot,
+                "ledState": snapshot.led_state,
+                "track": snapshot.track,
+                "ringHead": ring_log_opt.map(|r| r.head),
+                "ringEntriesHex": ring_log_opt.map(|r| bytes_to_hex(&r.entries)),
+                "ringEvents": ring_log_opt.map(|r| {
+                    r.chronological_entries()
+                        .into_iter()
+                        .map(|(slot, raw, evt)| {
+                            json!({
+                                "slot": slot,
+                                "rawByte": raw,
+                                "rawHex": format!("0x{raw:02X}"),
+                                "category": evt.category(),
+                                "name": evt.code_name(),
+                                "event": evt,
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                }),
+            }),
+        };
+
+        entries.push(RamSnapshotEntry {
+            region,
+            base_addr,
+            size_bytes,
+            summary,
+            raw_hex,
+        });
+    }
 
     Ok(RamSnapshotResult {
         track: caps.track,

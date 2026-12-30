@@ -1,6 +1,6 @@
-//! API-First 水月雨 Hub（`hub.moondroplab.tech`）、公共 CDN 目录
-//! （`cdn-service.moondroplab.tech`）与社区 `PEQ`（`mitsukiai.moondroplab.tech`）
-//! 的强类型 DTO、多区域配置、鉴权刷新管理器、PEQ 安全钳位器与异步 HTTP 客户端。
+//! API-First 水月雨 Hub（`hub.moondroplab.tech`）、社区 PEQ / 账号 / 产品 OTA 服务
+//! （`cdn-service.moondroplab.tech`）与静态 CDN（`cdn.moondroplab.tech`）的
+//! 强类型 DTO、多区域配置、鉴权刷新管理器、PEQ 安全钳位器与异步 HTTP 客户端。
 
 pub mod auth;
 #[cfg(feature = "client")]
@@ -14,8 +14,12 @@ pub mod sanitizer;
 #[cfg(feature = "client")]
 pub use auth::AuthSessionManager;
 pub use auth::{
-    AccountLoginRequest, AccountRefreshRequest, AccountSessionTokens, BindPhoneRequest,
-    ForgotPasswordRequest, REDACTED_MARKER, TOKEN_REFRESH_LEAD_SECS, VerificationCodeRequest,
+    AccountEmailRegisterRequest, AccountLoginRequest, AccountLoginResponse, AccountRefreshRequest,
+    AccountSessionTokens, BindPhoneRequest, DEFAULT_TOKEN_TTL_SECS, ForgotPasswordRequest,
+    REDACTED_MARKER, REGISTER_EMAIL_MAX_CHARS, REGISTER_PASSWORD_MAX_CHARS,
+    REGISTER_PASSWORD_MIN_CHARS, REGISTER_USERNAME_MAX_CHARS, REGISTER_USERNAME_MIN_CHARS,
+    TOKEN_REFRESH_LEAD_SECS, VerificationCodeRequest, WireLoginPayload, is_email_address,
+    is_mainland_cn_phone, validate_email_for_code,
 };
 #[cfg(feature = "client")]
 pub use client::{
@@ -37,7 +41,7 @@ pub use models::{
     MISLABELED_122_UUID, OFFICIAL_SPEAKER_TARGET_CURVES, OtaCatalogFilterReport, OtaReleaseEntry,
     PeqConfigPageResponse, PeqListQuery, ProductCatalogEntry, ReferenceResponseEntry,
     SpeakerTargetCurveId, SpeakerTargetCurveMeta, endpoint_catalog, filter_mm3a_ota_releases,
-    official_speaker_target_curves,
+    official_speaker_target_curves, parse_peq_file_json,
 };
 #[cfg(feature = "schemars")]
 pub use models::{export_schemas, try_export_schemas};

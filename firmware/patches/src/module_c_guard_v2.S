@@ -1,5 +1,6 @@
 /* Module C — Guard v2 白名单（洞位 C4：0x1001C960..0x1001C9FF，160 B）
  * 仅改写 t3/t4，a4=buf, a5=len，通过 jr t1 返回 t3=0 放行 / t3=1 拒绝。
+ * 非稳定 BT 背景态放行 F23/F30/F5 及 F31 op 0x01..0x0B 与 0x0F，严格拒绝 0x0C/0x0D/0x0E。
  */
 #include "v2_common.inc"
 
@@ -24,7 +25,7 @@ v2_bg_packet_allowlist:
     beqz t3, .Lf30
     addi t3, t3, -0x02                 /* F31 (0x3E) */
     beqz t3, .Lf31
-    addi t3, t3, 0x34                  /* F5 (0x0A) -> 转发至 C2 尾部的 F5 校验 */
+    addi t3, t3, 0x34                  /* F5 (0x0A) -> 转发至 C3 尾部的 F5 校验 */
     beqz t3, .Lto_f5
 .Ldeny:
     li   t3, 1
@@ -55,9 +56,14 @@ v2_bg_packet_allowlist:
 .Lf31:
     sltiu t3, a5, 13
     beqz t3, .Ldeny
-    addi t3, t4, -1
-    sltiu t3, t3, 9
+    addi t3, t4, -0x0F                 /* op 0x0F (ACOUSTIC_CAL) 放行 */
+    beqz t3, .Lallow
+    addi t3, t4, -1                    /* op 0x01..0x0B 放行，0x0C/0x0D/0x0E 严格拒绝 */
+    sltiu t3, t3, 11
 .Lxori_ret:
     xori t3, t3, 1
+    jr   t1
+.Lallow:
+    li   t3, 0
     jr   t1
 #endif

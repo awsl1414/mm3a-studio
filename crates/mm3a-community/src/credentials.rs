@@ -39,6 +39,14 @@ pub struct StoredRegionCredentials {
     pub region: CommunityRegion,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_hint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nickname: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_uuid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_path: Option<String>,
     pub tokens: AccountSessionTokens,
     pub saved_at_unix_sec: u64,
 }
@@ -50,9 +58,36 @@ impl StoredRegionCredentials {
         account_hint: Option<String>,
         tokens: AccountSessionTokens,
     ) -> Self {
+        Self::with_nickname(region, account_hint, None, tokens)
+    }
+
+    /// 以当前系统 Unix 时间戳构造包含展示昵称的待持久化凭据记录。
+    pub fn with_nickname(
+        region: CommunityRegion,
+        account_hint: Option<String>,
+        nickname: Option<String>,
+        tokens: AccountSessionTokens,
+    ) -> Self {
+        Self::with_profile(region, account_hint, nickname, None, None, None, tokens)
+    }
+
+    /// 以当前系统 Unix 时间戳构造包含完整账号资料元数据的待持久化凭据记录。
+    pub fn with_profile(
+        region: CommunityRegion,
+        account_hint: Option<String>,
+        nickname: Option<String>,
+        user_uuid: Option<String>,
+        email: Option<String>,
+        avatar_path: Option<String>,
+        tokens: AccountSessionTokens,
+    ) -> Self {
         Self {
             region,
             account_hint,
+            nickname,
+            user_uuid,
+            email,
+            avatar_path,
             tokens,
             saved_at_unix_sec: current_unix_sec(),
         }
@@ -62,9 +97,14 @@ impl StoredRegionCredentials {
 impl fmt::Debug for StoredRegionCredentials {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // AccountSessionTokens::fmt 已对 access_token/refresh_token 输出 [REDACTED]。
+        let masked_email = self.email.as_deref().map(mask_account_hint);
         f.debug_struct("StoredRegionCredentials")
             .field("region", &self.region)
             .field("account_hint", &self.account_hint)
+            .field("nickname", &self.nickname)
+            .field("user_uuid", &self.user_uuid)
+            .field("email", &masked_email)
+            .field("avatar_path", &self.avatar_path)
             .field("tokens", &self.tokens)
             .field("saved_at_unix_sec", &self.saved_at_unix_sec)
             .finish()
@@ -818,6 +858,10 @@ mod tests {
         StoredRegionCredentials {
             region,
             account_hint: Some("us***@example.invalid".to_owned()),
+            nickname: None,
+            user_uuid: None,
+            email: None,
+            avatar_path: None,
             tokens: AccountSessionTokens {
                 access_token: format!("acc_secret_{suffix}"),
                 refresh_token: format!("ref_secret_{suffix}"),

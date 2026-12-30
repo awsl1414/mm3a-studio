@@ -14,7 +14,13 @@ stock_hid_send             = 0x1000C17E;
 stock_hid_09_handler       = 0x1000C1AC;
 stock_hid_2e_write         = 0x1000C446;
 
-/* 双 ACM8625S I2C 与重初始化 */
+/* 双 ACM8625S 位操作 I2C 原语、写寄存器、静音与重初始化 */
+stock_i2c_wait_ack         = 0x1001D3F8;
+stock_i2c_send_nack        = 0x1001D462;
+stock_i2c_start            = 0x1001D4C4;
+stock_i2c_stop             = 0x1001D53C;
+stock_i2c_write_byte       = 0x1001D58E;
+stock_i2c_read_byte        = 0x1001D61C;
 stock_acm_i2s_reinit       = 0x1001D6DA;
 stock_acm_i2c_write_reg    = 0x1001D77C;
 stock_acm_mute             = 0x1001D92C;
@@ -60,5 +66,7 @@ stock_bt_clear_pdl         = 0x1005E1CC;
 stock_bt_game_get          = 0x1005E292;
 stock_bt_game_enable       = 0x1005E2D4;
 stock_bt_game_disable      = 0x1005E2DE;
+stock_bt_stack_init        = 0x1005E386;
 stock_audio_suspend        = 0x1005E4FA;
+stock_bt_multipoint_apply  = 0x1005E66C;
 stock_advertise_guarded    = 0x1005E9A4;

@@ -1,0 +1,55 @@
+# Maintainer: mm3a-studio contributors <https://github.com/awsl1414/mm3a-studio>
+
+pkgname=mm3a-studio
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='MOONDROP MM3A (MD-SP-007) desktop studio, single-owner daemon, and CLI'
+arch=('x86_64' 'aarch64')
+url='https://github.com/awsl1414/mm3a-studio'
+license=('MIT')
+depends=(
+  'bluez-libs'
+  'gtk3'
+  'hidapi'
+  'libayatana-appindicator'
+  'systemd-libs'
+  'webkit2gtk-4.1'
+)
+makedepends=(
+  'cargo'
+  'nodejs'
+  'pkgconf'
+  'pnpm'
+)
+install=mm3a-studio.install
+# 发布正式版本时请运行 updpkgsums 更新 sha256sums
+source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
+sha256sums=('SKIP')
+
+prepare() {
+  cd "${srcdir}/${pkgname}-${pkgver}"
+  pnpm install --frozen-lockfile
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "${srcdir}/${pkgname}-${pkgver}"
+  # 通过 tauri build --no-bundle 构建带 custom-protocol 的桌面主程序，避免指向 devUrl。
+  pnpm --filter @mm3a/studio exec tauri build --no-bundle
+  cargo build --release --locked -p mm3a-daemon -p mm3a-cli
+}
+
+package() {
+  cd "${srcdir}/${pkgname}-${pkgver}"
+
+  install -Dm755 "target/release/mm3a-studio" "${pkgdir}/usr/bin/mm3a-studio"
+  install -Dm755 "target/release/mm3a-daemon" "${pkgdir}/usr/bin/mm3a-daemon"
+  install -Dm755 "target/release/mm3a-cli" "${pkgdir}/usr/bin/mm3a-cli"
+
+  install -Dm644 "packaging/linux/70-mm3a-studio.rules" "${pkgdir}/usr/lib/udev/rules.d/70-mm3a-studio.rules"
+  install -Dm644 "packaging/linux/mm3a-daemon.service" "${pkgdir}/usr/lib/systemd/user/mm3a-daemon.service"
+
+  if [[ -f "LICENSE" ]]; then
+    install -Dm644 "LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  fi
+}

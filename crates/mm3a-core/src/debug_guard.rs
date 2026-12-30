@@ -8,19 +8,14 @@
 //! 5. 永久封锁末级热保护与振幅保护 DRC/AGL 参数区（`Page 0x04: 0x8C..0xFF`、`Page 0x05: 0x04..0xFF`、`Page 0x06: 0x04..0x6F`、`Page 0x09: 0x78..Page 0x0A: 0x77`、`Page 0x0C: 0xD4..Page 0x0E: 0x27`）及模拟功放解锁/超限增益寄存器。
 
 use mm3a_protocol::FirmwareTrack;
+pub use mm3a_protocol::constants::{
+    ACM8625S_ADDR_MASTER_RIGHT, ACM8625S_ADDR_SLAVE_LEFT, ACM8625S_MAX_IO_LEN, ACM8625S_MAX_PAGE,
+    HID_DEBUG_SUBOP_ACM_I2C_READ, HID_DEBUG_SUBOP_ACM_I2C_WRITE,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::CoreError;
-
-/// 主/右箱 `ACM8625S` 8 位 I2C 写地址（丝印 `MX3-000`）。
-pub const ACM8625S_ADDR_MASTER_RIGHT: u8 = 0x58;
-/// 副/左箱 `ACM8625S` 8 位 I2C 写地址（驱动 Z-DIN4 无源左箱）。
-pub const ACM8625S_ADDR_SLAVE_LEFT: u8 = 0x5C;
-/// 合法页号上限（`0x00..=0x0F`）。
-pub const ACM8625S_MAX_PAGE: u8 = 0x0F;
-/// 单次受控 I2C 读写字节上限。
-pub const ACM8625S_MAX_IO_LEN: usize = 16;
 
 /// 控制与电源/模拟增益页。
 pub const ACM8625S_PAGE_CTRL: u8 = 0x00;
@@ -90,10 +85,6 @@ pub const ACM8625S_REG_P0A_DRC_SPLIT_END: u8 = 0x77;
 pub const ACM8625S_REG_P0C_DRC_START: u8 = 0xD4;
 pub const ACM8625S_REG_P0E_DRC_END: u8 = 0x27;
 
-/// `v2-debug` `HID 0x3D` 受控诊断 I2C 读/写子操作码（绝不占用 `0x3A`/`0x05`）。
-pub const HID_DEBUG_SUBOP_ACM_I2C_READ: u8 = 0x80;
-pub const HID_DEBUG_SUBOP_ACM_I2C_WRITE: u8 = 0x81;
-
 /// 受控 `ACM8625S` I2C 读取请求。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -162,14 +153,14 @@ impl RamSnapshotRegion {
         Self::RingLog,
     ];
 
-    /// 返回该诊断区在 BT8961B 地址空间的只读基址与长度（用于审计展示）。
+    /// 返回该诊断区在 BT8961B 地址空间的真实只读基址与长度（严格对齐 `module_debug.S` 白名单窗口）。
     pub const fn memory_window(self) -> (u32, usize) {
         match self {
-            Self::V2CfgRam => (0x0002_BB90, 16),
+            Self::V2CfgRam => (0x0002_BBE0, 16),
             Self::SysState => (0x0004_E4EC, 128),
             Self::VuMeters => (0x0001_4366, 8),
-            Self::BtTelemetry => (0x0001_7E50, 32),
-            Self::RingLog => (0x0001_B038, 64),
+            Self::BtTelemetry => (0x0004_1770, 16),
+            Self::RingLog => (0x0002_BBFA, 6),
         }
     }
 }
@@ -183,6 +174,9 @@ pub struct RamSnapshotEntry {
     pub base_addr: u32,
     pub size_bytes: usize,
     pub summary: Value,
+    /// USB `HID 0x3E` 直接从硬件读取到的十六进制原始 RAM / 环形日志字节（纯 BLE 拓扑为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_hex: Option<String>,
 }
 
 /// `debug_ram_snapshot` 诊断输出结果。
@@ -229,10 +223,25 @@ pub fn validate_acm_i2c_read(addr: u8, page: u8, reg: u8, len: usize) -> Result<
 pub fn validate_acm_i2c_write(addr: u8, page: u8, reg: u8, value: &[u8]) -> Result<(), CoreError> {
     validate_acm_i2c_read(addr, page, reg, value.len())?;
 
+    // 0. 永久封锁所有页的全局页切换寄存器 reg == 0x00（W7 P0-1）：
+    // 防止主机在单次多字节 I2C 写事务中借 [target_page, v1, v2] 切入受保护页绕过跨页护栏。
+    if reg == 0x00 {
+        return Err(CoreError::debug_guard_violation(format!(
+            "禁止写入 ACM8625S 全局页切换寄存器 Page 0x{page:02X}:0x00，防止单次写事务跨页切入受保护区绕过护栏"
+        )));
+    }
+
     let start = usize::from(reg);
     let end_exclusive = start + value.len();
 
-    // 1. 永久保护 2.5 kHz 四阶主动分频 Biquad 系数区与写入锁存（防烧毁高音单元）。
+    // 1. 永久保护 2.5 kHz 四阶主动分频 Biquad 系数区、末级 DRC 保护页（整页封锁 Page 0x05..=0x09，
+    // 与固件 C10 硬安全护栏 100% 对齐）与写入锁存（Page 0x01:0x02）。
+    if (ACM8625S_PAGE_DRC..=ACM8625S_PAGE_BQ_END).contains(&page) {
+        return Err(CoreError::debug_guard_violation(format!(
+            "禁止写入 ACM8625S 保护页 Page 0x{page:02X}:0x{reg:02X}（固件 C10 整页封锁 Page 0x05..=0x09，以保护 2.5 kHz 主动分频 Biquad 与末级 DRC）"
+        )));
+    }
+
     if page == ACM8625S_PAGE_LATCH
         && range_overlaps(
             start,
@@ -246,28 +255,8 @@ pub fn validate_acm_i2c_write(addr: u8, page: u8, reg: u8, value: &[u8]) -> Resu
         ));
     }
 
-    if (page == ACM8625S_PAGE_BQ_START && end_exclusive > usize::from(ACM8625S_REG_P06_BQ_START))
-        || page == ACM8625S_PAGE_BQ_MID_A
-        || page == ACM8625S_PAGE_BQ_MID_B
-        || (page == ACM8625S_PAGE_BQ_END && start <= usize::from(ACM8625S_REG_P09_BQ_END))
-    {
-        return Err(CoreError::debug_guard_violation(format!(
-            "禁止写入 2.5 kHz 四阶主动分频 Biquad 保护区（Page 0x{page:02X}:0x{reg:02X}），防止低频能量烧毁高音单元"
-        )));
-    }
-
-    // 2. 永久保护末级热/振幅保护 DRC、AGL 与 DRC 分频滤波器区（含 Page 0x05: 0x4C/0x74/0x9C）。
+    // 2. 永久保护其余页的末级热/振幅保护 DRC、AGL 与 DRC 分频滤波器区。
     if (page == ACM8625S_PAGE_MIXER && end_exclusive > usize::from(ACM8625S_REG_P04_DRC_START))
-        || (page == ACM8625S_PAGE_DRC && end_exclusive > usize::from(ACM8625S_REG_P05_DRC_START))
-        || (page == ACM8625S_PAGE_BQ_START
-            && range_overlaps(
-                start,
-                end_exclusive,
-                usize::from(ACM8625S_REG_P06_DRC_START),
-                usize::from(ACM8625S_REG_P06_DRC_END) + 1,
-            ))
-        || (page == ACM8625S_PAGE_BQ_END
-            && end_exclusive > usize::from(ACM8625S_REG_P09_DRC_SPLIT_START))
         || (page == ACM8625S_PAGE_DRC_SPLIT_END
             && start <= usize::from(ACM8625S_REG_P0A_DRC_SPLIT_END))
         || (page == ACM8625S_PAGE_DRC_TAIL_START
@@ -439,12 +428,35 @@ mod tests {
 
     #[test]
     fn blocks_crossover_biquads_and_drc_protection_writes() {
-        // 2.5 kHz 分频 Biquad 区（Pages 0x06..0x09）与锁存位（P01:02）必须全部拦截。
+        // 0. W7 P0-1：全局页切换寄存器 reg == 0x00 在所有 Page 下必须永久拦截，防止跨页绕过。
+        for page in [0x00_u8, 0x01, 0x04, 0x0F] {
+            let err = validate_acm_i2c_write(0x58, page, 0x00, &[0x05, 0xAA, 0xBB]).unwrap_err();
+            assert!(
+                err.is_debug_guard_violation(),
+                "Page 0x{page:02X}:0x00 必须被永久拦截"
+            );
+        }
+
+        // 2.5 kHz 分频 Biquad 与 DRC 页（整页封锁 Page 0x05..=0x09，对齐固件 C10）与锁存位（P01:02）必须全部拦截。
         assert!(validate_acm_i2c_write(0x58, 0x01, 0x02, &[0x0C]).is_err());
-        assert!(validate_acm_i2c_write(0x58, 0x06, 0xB0, &[0x08, 0x00, 0x00, 0x00]).is_err());
-        assert!(validate_acm_i2c_write(0x58, 0x07, 0x10, &[0x00; 4]).is_err());
-        assert!(validate_acm_i2c_write(0x5C, 0x08, 0x40, &[0x00; 4]).is_err());
-        assert!(validate_acm_i2c_write(0x5C, 0x09, 0x10, &[0x00; 4]).is_err());
+        for (page, reg) in [
+            (0x05, 0x00),
+            (0x05, 0x03),
+            (0x06, 0x00),
+            (0x06, 0x70),
+            (0x06, 0xB0),
+            (0x07, 0x10),
+            (0x08, 0x40),
+            (0x09, 0x10),
+            (0x09, 0x14),
+            (0x09, 0x77),
+        ] {
+            let err = validate_acm_i2c_write(0x58, page, reg, &[0x00; 4]).unwrap_err();
+            assert!(
+                err.is_debug_guard_violation(),
+                "Page 0x{page:02X}:0x{reg:02X} 必须被整页拦截"
+            );
+        }
 
         // Page 0x05 保护 DRC 阈值寄存器（0x4C / 0x74 / 0x9C）必须拦截。
         for reg in ACM8625S_DRC_THRESHOLD_REGS {

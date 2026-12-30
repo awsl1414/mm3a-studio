@@ -39,4 +39,4 @@
 
 - [x] 4.1 落地全 5 平台系统集成与打包配置：Linux `99-mm3a-studio.rules` (`udev`) 与 Wayland 快捷键指南、macOS 非沙盒 `Entitlements.plist` 与固定签名指引、Windows 打包配置、Android（BLE + USB OTG HID）与 iOS（纯 BLE GATT，零 MFi）Tauri 2 Mobile 配置。
 - [x] 4.2 编写实体 MM3A 音箱 Phase 0 / Phase 1 / Phase 2 真机物理验证 SOP 与回滚核验记录表（严格区分离线仿真闭环与实机硬件签收）。
-- [ ] 4.3 全量执行 `make sync && make verify`（9 组门禁含 Unicorn 与 Python↔Rust 互验）全绿后，方可按规范归档 OpenSpec 变更。
+- [x] 4.3 全量执行 `make sync && make verify`（9 组门禁含 Unicorn 与 Python↔Rust 互验）全绿后，方可按规范归档 OpenSpec 变更。

@@ -3,13 +3,16 @@
 .PHONY: help ensure-deps install skills-install skill-add sync check \
 	spec-list spec-specs spec-status spec-doctor spec-context spec-validate spec-view spec-new spec-archive \
 	api-validate rust-fmt rust-clippy rust-test \
-	web-dev web-check web-build lint format tauri-dev tauri-build \
+	web-dev web-check web-build ui-geometry-verify studio-dist-purity \
+	studio-debug-scenarios studio-debug-inspect studio-debug-matrix studio-tauri-dev-debug \
+	lint format tauri-dev tauri-build install-udev \
 	firmware-check firmware-test firmware-baseline-check firmware-upstream-check fot-interop verify clean clean-artifacts
 
 CHANGE ?=
 NAME   ?=
 SOURCE ?=
 SKILL  ?=
+ARGS   ?=
 
 help: ## 显示常用操作列表
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
@@ -91,11 +94,32 @@ web-check: ensure-deps ## 运行 @mm3a/studio 类型与 Svelte 5 检查
 web-build: ensure-deps ## 构建 @mm3a/studio 前端生产包
 	pnpm run web:build
 
+ui-geometry-verify: ensure-deps ## 运行全 7 页 + 托盘浮窗真实浏览器 0 px 跳变与防溢出几何门禁
+	node scripts/verify_studio_ui_geometry.mjs
+
+studio-dist-purity: ## 校验 apps/studio/dist 生产包不含 Mock/调试代码与非调试 sourcemap
+	node scripts/verify_dist_purity.mjs
+
+studio-debug-scenarios: ## 列出 Studio 标准调试预设场景
+	node scripts/studio-debug.mjs scenarios
+
+studio-debug-inspect: ensure-deps ## 检查 Studio 页面状态与 DOM（可传 ARGS="..."）
+	node scripts/studio-debug.mjs inspect $(ARGS)
+
+studio-debug-matrix: ensure-deps ## 运行 Studio 多场景/主题/语言调试矩阵（可传 ARGS="..."）
+	node scripts/studio-debug.mjs matrix $(ARGS)
+
+studio-tauri-dev-debug: ensure-deps ## 启动带 dev-debug 特性的 Tauri 2 桌面联调模式
+	pnpm run studio:tauri:dev:debug
+
 tauri-dev: ensure-deps ## 启动 Tauri 2 桌面开发模式
 	pnpm run tauri:dev
 
 tauri-build: ensure-deps ## 构建 Tauri 2 桌面安装包
 	pnpm run tauri:build
+
+install-udev: ## 安装 Linux USB udev 规则（35d8:012e，0660 + uaccess）并即时重载
+	./packaging/linux/install-udev.sh
 
 firmware-check: ## 语法校验 firmware/tools/*.py 工具脚本与本地固件基线台账
 	@if ls firmware/tools/*.py >/dev/null 2>&1; then python3 -m py_compile firmware/tools/*.py && python3 firmware/tools/check_upstream_firmware.py --check-local && python3 firmware/tools/build_patch.py --validate-profiles; else echo "skip firmware-check (no firmware/tools/*.py yet)"; fi

@@ -12,27 +12,32 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use clap::{ArgAction, Parser, Subcommand, ValueEnum};
-use mm3a_core::{ClearBtPairConfirmation, OtaConfig, OtaReport};
+use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
+use mm3a_core::{
+    AcmI2cReadRequest, AcmI2cWriteRequest, ClearBtPairConfirmation, OtaConfig, OtaReport,
+    RamSnapshotRegion,
+};
 use mm3a_fot::patcher::{PatchBundleSpec, apply_patch_bundle};
 use mm3a_fot::{FotInspection, baseline_manifest, inspect_fot};
 use mm3a_protocol::constants::{
-    AUTOEQ_DEFAULT_MAX_BOOST_DB, AUTOEQ_DEFAULT_SAMPLE_RATE_HZ, LED_BRIGHTNESS_MAX, MASTER_VOL_MAX,
-    PEQ_BAND_COUNT, V2_NVRAM_SCHEMA_VER,
+    AUTOEQ_DEFAULT_MAX_BOOST_DB, AUTOEQ_DEFAULT_SAMPLE_RATE_HZ, LED_BRIGHTNESS_MAX,
+    MASTER_VOL_DELTA_MAX, MASTER_VOL_DELTA_MIN, MASTER_VOL_MAX, PEQ_BAND_COUNT,
+    V2_NVRAM_EXT_SCHEMA_VER, V2_NVRAM_SCHEMA_VER,
 };
 use mm3a_protocol::{
     ApoPeqDocument, AutoEqOptions, DeviceCapabilities, DeviceSnapshot, FilterType, FrPoint,
-    InputSource, LedConfig, PeqBand, ProtocolInfo, TargetCurveProfile,
-    V2_FLAG_BOOT_SOURCE_OVERRIDE, V2_FLAG_PROMPT_TONE_MUTED, V2_NVRAM_CRC_OFFSET, V2NvramConfig,
-    crc8_smbus, format_apo_text, parse_apo_text, solve_autoeq,
+    InputSource, LedConfig, MuteAction, PeqBand, PersistenceMode, ProtocolInfo, SwitchFeature,
+    TargetCurveProfile, V2_FLAG_BOOT_SOURCE_OVERRIDE, V2_FLAG_PROMPT_TONE_MUTED,
+    V2_NVRAM_CRC_OFFSET, V2_NVRAM_EXT_CRC_OFFSET, V2NvramConfig, V2NvramExtConfig, VolumeCommand,
+    crc8_smbus, format_apo_text, parse_apo_text, solve_autoeq, switch_persistence_policy,
 };
 use schemars::schema_for;
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::backend::{
-    BackendMode, DaemonRpcBackend, EqPresetArg, MockTrackArg, PreGainPurposeArg, SourceArg,
-    ToggleArg, create_backend, resolve_daemon_endpoint,
+    BackendMode, DaemonRpcBackend, EqPresetArg, MockTrackArg, MuteArg, PreGainPurposeArg,
+    SourceArg, ToggleArg, create_backend, resolve_daemon_endpoint,
 };
 use crate::community_cmd::RegionArg;
 use crate::envelope::{print_json_err, print_json_ok};
@@ -40,6 +45,137 @@ use crate::error::{CliError, CliErrorCode};
 
 /// `fot build-synthetic-test` 默认 `XCOD` 明文填充字节。
 const DEFAULT_SYNTHETIC_XCOD_FILL: u8 = 0xA5;
+
+/// 复用的双模式开关持久性命令行参数（`--persist` 与 `--temporary` 互斥，未指定时按全局策略表取默认值）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Args)]
+struct PersistenceFlags {
+    /// 写入并同步落盘至设备 NVRAM（断电重启保留）
+    #[arg(long, conflicts_with = "temporary")]
+    persist: bool,
+    /// 仅写入设备 RAM（零 Flash 磨损，断电重启恢复）
+    #[arg(long, conflicts_with = "persist")]
+    temporary: bool,
+}
+
+impl PersistenceFlags {
+    fn resolve(self, feature: SwitchFeature) -> Result<PersistenceMode, CliError> {
+        let requested = if self.persist {
+            Some(PersistenceMode::Persistent)
+        } else if self.temporary {
+            Some(PersistenceMode::Temporary)
+        } else {
+            None
+        };
+        switch_persistence_policy(feature)
+            .resolve(requested)
+            .map_err(CliError::from)
+    }
+}
+
+/// `device led --mode` 允许的 WS2812B 指示灯模式选项。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum LedModeArg {
+    #[value(name = "stock")]
+    Stock,
+    #[value(name = "custom-rgb", alias = "custom_rgb")]
+    CustomRgb,
+    #[value(name = "vu-rhythm", alias = "vu_rhythm")]
+    VuRhythm,
+}
+
+impl LedModeArg {
+    const fn to_led_mode(self) -> mm3a_protocol::LedMode {
+        match self {
+            Self::Stock => mm3a_protocol::LedMode::Stock,
+            Self::CustomRgb => mm3a_protocol::LedMode::CustomRgb,
+            Self::VuRhythm => mm3a_protocol::LedMode::VuRhythm,
+        }
+    }
+}
+
+/// `device debug ram-snapshot --regions` 允许的只读白名单 RAM 区域选项。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum RamRegionArg {
+    #[value(name = "v2_cfg_ram", alias = "v2-cfg-ram")]
+    V2CfgRam,
+    #[value(name = "sys_state", alias = "sys-state")]
+    SysState,
+    #[value(name = "vu_meters", alias = "vu-meters")]
+    VuMeters,
+    #[value(name = "bt_telemetry", alias = "bt-telemetry")]
+    BtTelemetry,
+    #[value(name = "ring_log", alias = "ring-log")]
+    RingLog,
+}
+
+impl From<RamRegionArg> for RamSnapshotRegion {
+    fn from(value: RamRegionArg) -> Self {
+        match value {
+            RamRegionArg::V2CfgRam => Self::V2CfgRam,
+            RamRegionArg::SysState => Self::SysState,
+            RamRegionArg::VuMeters => Self::VuMeters,
+            RamRegionArg::BtTelemetry => Self::BtTelemetry,
+            RamRegionArg::RingLog => Self::RingLog,
+        }
+    }
+}
+
+/// `device debug` 受控免拆机诊断子命令（要求 `v2-debug` 轨道并遵守分频/白名单护栏）。
+#[derive(Debug, Subcommand)]
+enum DeviceDebugCommands {
+    /// 查询 `HID 0x3E sub 0` 调试代理武装状态
+    Status,
+    /// 显式武装或解除 `HID 0x3E sub 0` 调试代理
+    Arm {
+        #[arg(value_enum)]
+        state: ToggleArg,
+    },
+    /// 读取 `HID 0x3E sub 1` 5 字节诊断环形日志
+    RingLog,
+    /// 通过 `HID 0x3E sub 2` 读取只读白名单 RAM 窗口（1..=16 B）
+    RamPeek {
+        /// BT8961B RAM 基址（支持 `0x` 十六进制或十进制）
+        #[arg(long, value_parser = parse_hex_or_dec_u32)]
+        addr: u32,
+        /// 读取长度（1..=16 字节）
+        #[arg(long, value_parser = clap::value_parser!(u8).range(1..=16))]
+        len: u8,
+    },
+    /// 读取全部或指定只读白名单 RAM 诊断快照（附硬件 `rawHex`）
+    RamSnapshot {
+        /// 逗号分隔或重复传入的区域列表（省略时读取全部 5 个区域）
+        #[arg(long, value_enum, value_delimiter = ',')]
+        regions: Vec<RamRegionArg>,
+    },
+    /// 受控 `ACM8625S` I2C 只读查询（仅限 `0x58` / `0x5C`）
+    AcmRead {
+        /// 芯片 8 位写地址（`0x58` 主右箱或 `0x5C` 副左箱）
+        #[arg(long, value_parser = parse_hex_or_dec_u8)]
+        chip: u8,
+        #[arg(long, value_parser = parse_hex_or_dec_u8)]
+        page: u8,
+        #[arg(long, value_parser = parse_hex_or_dec_u8)]
+        reg: u8,
+        #[arg(long, value_parser = clap::value_parser!(u8).range(1..=16))]
+        len: u8,
+    },
+    /// 受控 `ACM8625S` I2C 写入（强制通过分频/相位/DRC 安全护栏并显式确认）
+    AcmWrite {
+        /// 芯片 8 位写地址（`0x58` 主右箱或 `0x5C` 副左箱）
+        #[arg(long, value_parser = parse_hex_or_dec_u8)]
+        chip: u8,
+        #[arg(long, value_parser = parse_hex_or_dec_u8)]
+        page: u8,
+        #[arg(long, value_parser = parse_hex_or_dec_u8)]
+        reg: u8,
+        /// 写入字节的十六进制串（1..=16 字节）
+        #[arg(long)]
+        data: String,
+        /// 显式确认接受 2.5 kHz 分频相位与 DRC 保护护栏
+        #[arg(long)]
+        acknowledge_crossover_guard: bool,
+    },
+}
 
 /// `device boot-config --default-input` 选项（含 `none` 表示沿用关机前输入源）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -219,6 +355,23 @@ enum ProtocolCommands {
         /// 16 字节十六进制字符串（可带 `0x` 前缀或空白分隔）
         hex: String,
     },
+    /// 将参数编码为 16 字节 `v2_cfg_ext` 扩展 NVRAM 记录（Page 0 `0xD0..0xDF`，含 CRC-8/SMBUS `poly 0x07`）
+    NvramExtEncode {
+        /// 扩展标志位（`bit0=multipoint_labs_en`, `bit1=bt_game_mode_en`，仅允许 `0x00..=0x03`）
+        #[arg(long, default_value_t = 0, value_parser = parse_hex_or_dec_u8)]
+        ext_flags: u8,
+        /// 左箱衰减步数（`0..=480`，每步 `0.05 dB`）
+        #[arg(long, default_value_t = 0)]
+        left_trim_steps: u16,
+        /// 右箱衰减步数（`0..=480`，每步 `0.05 dB`）
+        #[arg(long, default_value_t = 0)]
+        right_trim_steps: u16,
+    },
+    /// 解码并校验 16 字节（32 位十六进制字符）`v2_cfg_ext` 扩展 NVRAM 记录
+    NvramExtDecode {
+        /// 16 字节十六进制字符串（可带 `0x` 前缀或空白分隔）
+        hex: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -241,31 +394,52 @@ enum DeviceCommands {
         #[arg(value_enum)]
         source: SourceArg,
     },
-    /// 调节易失硬件主音量（`0..=16`；原厂 `1.2.5` 受 Flash 保护拦截）
+    /// 调节硬件主音量（支持位置参数或 `--set <0..16>` / `--delta <-16..16>` / `--mute on|off|toggle` + `--persist|--temporary`）
     Volume {
+        /// 兼容位置参数：直接设定绝对主音量档位（`0..=16`）
         #[arg(value_parser = clap::value_parser!(u8).range(0..=i64::from(MASTER_VOL_MAX)))]
-        volume: u8,
+        volume: Option<u8>,
+        /// 设定绝对主音量档位（`0..=16`）
+        #[arg(long, conflicts_with_all = ["volume", "delta"], value_parser = clap::value_parser!(u8).range(0..=i64::from(MASTER_VOL_MAX)))]
+        set: Option<u8>,
+        /// 相对步进主音量（`-16..=16`，零 Flash 磨损）
+        #[arg(long, allow_hyphen_values = true, conflicts_with_all = ["volume", "set", "mute", "persist"])]
+        delta: Option<i8>,
+        /// 步进调大音量时保持静音（默认调大自动取消静音）
+        #[arg(long)]
+        keep_muted_on_up: bool,
+        /// 静音动作（`on` / `off` / `toggle`）
+        #[arg(long, value_enum)]
+        mute: Option<MuteArg>,
+        #[command(flatten)]
+        persistence: PersistenceFlags,
     },
-    /// 切换静音状态（原厂 `1.2.5` 受 Flash 保护拦截）
+    /// 切换静音状态（支持 `on` / `off` / `toggle`；原厂 `1.2.5` 受 Flash 保护拦截）
     Mute {
         #[arg(value_enum)]
-        state: ToggleArg,
+        state: MuteArg,
     },
     /// 调节 `v2-full` 易失硬件主音量（`0..=16`，兼容历史别名）
     SetVolume {
         volume: u8,
         #[arg(long)]
         mute: Option<bool>,
+        #[command(flatten)]
+        persistence: PersistenceFlags,
     },
     /// 切换硬件安全左右声道互换
     LrReverse {
         #[arg(value_enum)]
         state: ToggleArg,
+        #[command(flatten)]
+        persistence: PersistenceFlags,
     },
     /// 切换硬件安全左右声道互换（兼容历史别名）
     SetLr {
         #[arg(value_enum)]
         state: ToggleArg,
+        #[command(flatten)]
+        persistence: PersistenceFlags,
     },
     /// 设置 `v2.1` 0.05 dB 左右声道衰减平衡（严格 `[-24.0, 0.0] dB`）
     LrBalance {
@@ -273,9 +447,8 @@ enum DeviceCommands {
         left_db: f32,
         #[arg(long, allow_hyphen_values = true)]
         right_db: f32,
-        /// 持久化至设备 NVRAM
-        #[arg(long)]
-        persist: bool,
+        #[command(flatten)]
+        persistence: PersistenceFlags,
     },
     /// 开关 `v2.1` 一键单声道 `-3 dB` 下混
     MonoDownmix {
@@ -297,24 +470,31 @@ enum DeviceCommands {
         enabled: bool,
         #[arg(long)]
         timeout_sec: u16,
+        #[command(flatten)]
+        persistence: PersistenceFlags,
     },
     /// 开关 `v2-full` 动态自动休眠（兼容历史别名）
     SetAutoSleep {
         #[arg(value_enum)]
         state: ToggleArg,
+        #[command(flatten)]
+        persistence: PersistenceFlags,
     },
-    /// 配置 WS2812B 调光与自定义 24-bit RGB
+    /// 配置 WS2812B 调光、自定义 24-bit RGB 与音乐 VU 律动模式（`mode = stock | custom-rgb | vu-rhythm`）
     Led {
+        /// 灯效模式：`stock`（原厂状态色）/ `custom-rgb`（自定义 24-bit RGB）/ `vu-rhythm`（音乐 VU 律动）
+        #[arg(long, value_enum, conflicts_with = "custom_rgb")]
+        mode: Option<LedModeArg>,
+        /// 兼容旧参数：`true` 等价于 `--mode custom-rgb`，`false` 等价于 `--mode stock`
         #[arg(long, action = ArgAction::Set)]
-        custom_rgb: bool,
+        custom_rgb: Option<bool>,
         #[arg(long)]
         brightness: u8,
-        /// 自定义 RGB，格式 `R,G,B`
-        #[arg(long)]
+        /// 自定义/律动 RGB，格式 `R,G,B`
+        #[arg(long, default_value = "10,10,10")]
         rgb: String,
-        /// 持久化至设备 NVRAM
-        #[arg(long)]
-        persist: bool,
+        #[command(flatten)]
+        persistence: PersistenceFlags,
     },
     /// 配置开机默认输入源与提示音静音标志
     BootConfig {
@@ -323,6 +503,8 @@ enum DeviceCommands {
         default_input: Option<DefaultInputArg>,
         #[arg(long, action = ArgAction::Set)]
         prompt_tone_muted: Option<bool>,
+        #[command(flatten)]
+        persistence: PersistenceFlags,
     },
     /// 开关 Sony LDAC 96 kHz（受一拖二 Labs 互斥保护）
     Ldac {
@@ -333,6 +515,8 @@ enum DeviceCommands {
     BtGameMode {
         #[arg(value_enum)]
         state: ToggleArg,
+        #[command(flatten)]
+        persistence: PersistenceFlags,
     },
     /// 触发远程进入蓝牙配对模式
     BtPair,
@@ -348,6 +532,8 @@ enum DeviceCommands {
         /// 保持 LDAC 开启（启用一拖二时将被互斥护栏拒绝）
         #[arg(long)]
         keep_ldac: bool,
+        #[command(flatten)]
+        persistence: PersistenceFlags,
     },
     /// 立即关机
     PowerOff,
@@ -356,6 +542,11 @@ enum DeviceCommands {
         /// 显式确认清空全部蓝牙配对记录并立即关机
         #[arg(long)]
         confirm_clear_and_power_off: bool,
+    },
+    /// `v2-debug` 只读与受控硬件诊断代理子命令
+    Debug {
+        #[command(subcommand)]
+        action: DeviceDebugCommands,
     },
 }
 
@@ -474,6 +665,20 @@ fn parse_hex_or_dec_u8(raw: &str) -> Result<u8, String> {
         trimmed
             .parse::<u8>()
             .map_err(|err| format!("无效的字节数值 `{raw}`：{err}"))
+    }
+}
+
+fn parse_hex_or_dec_u32(raw: &str) -> Result<u32, String> {
+    let trimmed = raw.trim();
+    if let Some(hex) = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+    {
+        u32::from_str_radix(hex, 16).map_err(|err| format!("无效的十六进制地址 `{raw}`：{err}"))
+    } else {
+        trimmed
+            .parse::<u32>()
+            .map_err(|err| format!("无效的无符号整数 `{raw}`：{err}"))
     }
 }
 
@@ -602,6 +807,8 @@ fn command_name(cmd: &Commands) -> &'static str {
             ProtocolCommands::Info => "protocol.info",
             ProtocolCommands::NvramEncode { .. } => "protocol.nvram-encode",
             ProtocolCommands::NvramDecode { .. } => "protocol.nvram-decode",
+            ProtocolCommands::NvramExtEncode { .. } => "protocol.nvram-ext-encode",
+            ProtocolCommands::NvramExtDecode { .. } => "protocol.nvram-ext-decode",
         },
         Commands::Device { action } => device_command_name(action),
         Commands::Peq { action } => match action {
@@ -653,6 +860,15 @@ const fn device_command_name(action: &DeviceCommands) -> &'static str {
         DeviceCommands::MultipointLabs { .. } => "device.multipoint-labs",
         DeviceCommands::PowerOff => "device.power-off",
         DeviceCommands::ClearBtPair { .. } => "device.clear-bt-pair",
+        DeviceCommands::Debug { action } => match action {
+            DeviceDebugCommands::Status => "device.debug.status",
+            DeviceDebugCommands::Arm { .. } => "device.debug.arm",
+            DeviceDebugCommands::RingLog => "device.debug.ring-log",
+            DeviceDebugCommands::RamPeek { .. } => "device.debug.ram-peek",
+            DeviceDebugCommands::RamSnapshot { .. } => "device.debug.ram-snapshot",
+            DeviceDebugCommands::AcmRead { .. } => "device.debug.acm-read",
+            DeviceDebugCommands::AcmWrite { .. } => "device.debug.acm-write",
+        },
     }
 }
 
@@ -1015,6 +1231,54 @@ fn cmd_protocol_nvram_decode(raw_hex: &str) -> Result<(Value, String), CliError>
     Ok((data, text))
 }
 
+fn cmd_protocol_nvram_ext_encode(
+    ext_flags: u8,
+    left_trim_steps: u16,
+    right_trim_steps: u16,
+) -> Result<(Value, String), CliError> {
+    let cfg = V2NvramExtConfig {
+        schema_ver: V2_NVRAM_EXT_SCHEMA_VER,
+        ext_flags,
+        left_trim_steps,
+        right_trim_steps,
+        reserved: [0; 7],
+    };
+    let encoded = cfg.encode()?;
+    let hex = bytes_to_hex(&encoded);
+    let data = json!({
+        "hex": hex,
+        "sizeBytes": encoded.len(),
+        "crc8SmbusHex": format!("0x{:02X}", encoded[V2_NVRAM_EXT_CRC_OFFSET]),
+        "crc8Verify": crc8_smbus(&encoded[..V2_NVRAM_EXT_CRC_OFFSET]) == encoded[V2_NVRAM_EXT_CRC_OFFSET],
+        "config": cfg,
+    });
+    let text = format!("{hex}  (crc8=0x{:02X})", encoded[V2_NVRAM_EXT_CRC_OFFSET]);
+    Ok((data, text))
+}
+
+fn cmd_protocol_nvram_ext_decode(raw_hex: &str) -> Result<(Value, String), CliError> {
+    let bytes = parse_hex_bytes(raw_hex)?;
+    let cfg = V2NvramExtConfig::decode(&bytes)?;
+    let data = json!({
+        "hex": bytes_to_hex(&bytes),
+        "sizeBytes": bytes.len(),
+        "crc8SmbusHex": format!("0x{:02X}", bytes[V2_NVRAM_EXT_CRC_OFFSET]),
+        "integrityOk": true,
+        "config": cfg,
+    });
+    let text = format!(
+        "v2_cfg_ext 有效：schema={} ext_flags=0x{:02X} left_trim={} ({:.2} dB) right_trim={} ({:.2} dB) crc8=0x{:02X}",
+        cfg.schema_ver,
+        cfg.ext_flags,
+        cfg.left_trim_steps,
+        cfg.left_attenuation_db(),
+        cfg.right_trim_steps,
+        cfg.right_attenuation_db(),
+        bytes[V2_NVRAM_EXT_CRC_OFFSET],
+    );
+    Ok((data, text))
+}
+
 #[allow(clippy::too_many_lines)]
 fn run_device_command(
     backend: BackendMode,
@@ -1107,13 +1371,55 @@ fn run_device_command(
                 .map_err(|err| CliError::internal_error(err.to_string()))?;
             Ok((val, text))
         }
-        DeviceCommands::Volume { volume } => {
+        DeviceCommands::Volume {
+            volume,
+            set,
+            delta,
+            keep_muted_on_up,
+            mute,
+            persistence,
+        } => {
+            let cmd = if let Some(d) = delta {
+                if !(MASTER_VOL_DELTA_MIN..=MASTER_VOL_DELTA_MAX).contains(d) {
+                    return Err(CliError::invalid_args(
+                        format!(
+                            "相对音量步进 delta 超出允许范围 {MASTER_VOL_DELTA_MIN}..={MASTER_VOL_DELTA_MAX}（实际为 {d}）"
+                        ),
+                        Some(json!({ "field": "delta", "value": d })),
+                    ));
+                }
+                VolumeCommand::RelativeStep {
+                    delta: *d,
+                    unmute_on_up: !*keep_muted_on_up,
+                }
+            } else if let Some(level) = set.or(*volume) {
+                let mode = persistence.resolve(SwitchFeature::MasterVolume)?;
+                let mute_action = mute.map_or(MuteAction::Unchanged, MuteAction::from);
+                VolumeCommand::Absolute {
+                    level,
+                    mute: mute_action,
+                    persistence: mode,
+                }
+            } else if let Some(mute_arg) = mute {
+                if persistence.persist {
+                    return Err(CliError::invalid_args(
+                        "仅静音切换（--mute）为易失操作，不能同时指定 --persist；请配合 --set <0..16> 使用",
+                        None,
+                    ));
+                }
+                VolumeCommand::MuteOnly(MuteAction::from(*mute_arg))
+            } else {
+                return Err(CliError::invalid_args(
+                    "必须指定 <0..16>、--set <0..16>、--delta <-16..16> 或 --mute <on|off|toggle> 之一",
+                    None,
+                ));
+            };
             let res = dev
-                .set_volume(*volume, None)
+                .apply_volume_command(cmd)
                 .map_err(map_stock_volume_flash_guard)?;
             let text = format!(
-                "已设置主音量：{}/{MASTER_VOL_MAX}（帧 {}）",
-                res.snapshot.master_volume, res.transport_frame_hex
+                "已调节主音量：{}/{MASTER_VOL_MAX} 静音={}（帧 {}）",
+                res.snapshot.master_volume, res.snapshot.muted, res.transport_frame_hex
             );
             let val = serde_json::to_value(res)
                 .map_err(|err| CliError::internal_error(err.to_string()))?;
@@ -1121,7 +1427,7 @@ fn run_device_command(
         }
         DeviceCommands::Mute { state } => {
             let res = dev
-                .set_mute(state.as_bool())
+                .apply_volume_command(VolumeCommand::MuteOnly(MuteAction::from(*state)))
                 .map_err(map_stock_volume_flash_guard)?;
             let text = format!(
                 "已设置静音：{}（帧 {}）",
@@ -1131,8 +1437,20 @@ fn run_device_command(
                 .map_err(|err| CliError::internal_error(err.to_string()))?;
             Ok((val, text))
         }
-        DeviceCommands::SetVolume { volume, mute } => {
-            let res = dev.set_volume(*volume, *mute)?;
+        DeviceCommands::SetVolume {
+            volume,
+            mute,
+            persistence,
+        } => {
+            let mode = persistence.resolve(SwitchFeature::MasterVolume)?;
+            let cmd = VolumeCommand::Absolute {
+                level: *volume,
+                mute: MuteAction::from_opt_bool(*mute),
+                persistence: mode,
+            };
+            let res = dev
+                .apply_volume_command(cmd)
+                .map_err(map_stock_volume_flash_guard)?;
             let text = format!(
                 "已设置主音量：{}/{MASTER_VOL_MAX} 静音={}（帧 {}）",
                 res.snapshot.master_volume, res.snapshot.muted, res.transport_frame_hex
@@ -1141,10 +1459,12 @@ fn run_device_command(
                 .map_err(|err| CliError::internal_error(err.to_string()))?;
             Ok((val, text))
         }
-        DeviceCommands::LrReverse { state } | DeviceCommands::SetLr { state } => {
-            let res = dev.set_lr(state.as_bool())?;
+        DeviceCommands::LrReverse { state, persistence }
+        | DeviceCommands::SetLr { state, persistence } => {
+            let mode = persistence.resolve(SwitchFeature::LrReverse)?;
+            let res = dev.set_lr_with_persistence(state.as_bool(), mode)?;
             let text = format!(
-                "已设置 L/R 互换：{}（帧 {}）",
+                "已设置 L/R 互换：{} persistence={mode:?}（帧 {}）",
                 res.snapshot.lr_reverse, res.transport_frame_hex
             );
             let val = serde_json::to_value(res)
@@ -1154,11 +1474,12 @@ fn run_device_command(
         DeviceCommands::LrBalance {
             left_db,
             right_db,
-            persist,
+            persistence,
         } => {
-            let val = dev.set_lr_balance(*left_db, *right_db, *persist)?;
+            let mode = persistence.resolve(SwitchFeature::LrBalance)?;
+            let val = dev.set_lr_balance(*left_db, *right_db, mode.as_bool())?;
             let text = format!(
-                "已设置 L/R 平衡衰减：L={left_db:.2} dB R={right_db:.2} dB persist={persist}"
+                "已设置 L/R 平衡衰减：L={left_db:.2} dB R={right_db:.2} dB persistence={mode:?}"
             );
             Ok((val, text))
         }
@@ -1180,15 +1501,20 @@ fn run_device_command(
         DeviceCommands::Sleep {
             enabled,
             timeout_sec,
+            persistence,
         } => {
-            let val = dev.set_sleep(*enabled, *timeout_sec)?;
-            let text = format!("已设置自动休眠：enabled={enabled} timeout={timeout_sec}s");
+            let mode = persistence.resolve(SwitchFeature::AutoSleep)?;
+            let val = dev.set_sleep_with_persistence(*enabled, *timeout_sec, mode)?;
+            let text = format!(
+                "已设置自动休眠：enabled={enabled} timeout={timeout_sec}s persistence={mode:?}"
+            );
             Ok((val, text))
         }
-        DeviceCommands::SetAutoSleep { state } => {
-            let res = dev.set_auto_sleep(state.as_bool())?;
+        DeviceCommands::SetAutoSleep { state, persistence } => {
+            let mode = persistence.resolve(SwitchFeature::AutoSleep)?;
+            let res = dev.set_auto_sleep_with_persistence(state.as_bool(), mode)?;
             let text = format!(
-                "已设置动态自动休眠：{}（帧 {}）",
+                "已设置动态自动休眠：{} persistence={mode:?}（帧 {}）",
                 res.snapshot.sleep.auto_sleep_enabled, res.transport_frame_hex
             );
             let val = serde_json::to_value(res)
@@ -1196,30 +1522,33 @@ fn run_device_command(
             Ok((val, text))
         }
         DeviceCommands::Led {
+            mode: led_mode_arg,
             custom_rgb,
             brightness,
             rgb,
-            persist,
+            persistence,
         } => {
+            let persist_mode = persistence.resolve(SwitchFeature::LedConfig)?;
             let [r, g, b] = parse_rgb(rgb)?;
-            let cfg = LedConfig {
-                custom_rgb_enabled: *custom_rgb,
-                brightness: *brightness,
-                r,
-                g,
-                b,
-                persist: *persist,
+            let led_mode = match (led_mode_arg, custom_rgb) {
+                (Some(arg), _) => arg.to_led_mode(),
+                (None, Some(true)) => mm3a_protocol::LedMode::CustomRgb,
+                (None, Some(false) | None) => mm3a_protocol::LedMode::Stock,
             };
+            let cfg =
+                LedConfig::from_mode(led_mode, *brightness, [r, g, b], persist_mode.as_bool());
             let val = dev.set_led_config(cfg)?;
             let text = format!(
-                "已设置 LED：custom_rgb={custom_rgb} brightness={brightness} rgb=({r},{g},{b}) persist={persist}"
+                "已设置 LED：mode={led_mode:?} brightness={brightness} rgb=({r},{g},{b}) persistence={persist_mode:?}"
             );
             Ok((val, text))
         }
         DeviceCommands::BootConfig {
             default_input,
             prompt_tone_muted,
+            persistence,
         } => {
+            let mode = persistence.resolve(SwitchFeature::BootConfig)?;
             let mut flags_mask = 0_u8;
             let mut flags_val = 0_u8;
             let mut boot_source = None;
@@ -1242,9 +1571,10 @@ fn run_device_command(
                     None,
                 ));
             }
-            let cfg = dev.set_boot_config(boot_source, flags_mask, flags_val)?;
+            let cfg =
+                dev.set_boot_config_with_persistence(boot_source, flags_mask, flags_val, mode)?;
             let text = format!(
-                "已更新开机配置：boot_default_source={:?} prompt_tone_muted={} flags=0x{:02X}",
+                "已更新开机配置：boot_default_source={:?} prompt_tone_muted={} flags=0x{:02X} persistence={mode:?}",
                 cfg.boot_default_source, cfg.prompt_tone_muted, cfg.v2_flags
             );
             let val = serde_json::to_value(cfg)
@@ -1256,9 +1586,13 @@ fn run_device_command(
             let text = format!("已设置 Sony LDAC：{}", state.as_bool());
             Ok((val, text))
         }
-        DeviceCommands::BtGameMode { state } => {
-            let val = dev.set_bt_game_mode(state.as_bool())?;
-            let text = format!("已设置蓝牙低延迟游戏模式：{}", state.as_bool());
+        DeviceCommands::BtGameMode { state, persistence } => {
+            let mode = persistence.resolve(SwitchFeature::BtGameMode)?;
+            let val = dev.set_bt_game_mode_with_persistence(state.as_bool(), mode)?;
+            let text = format!(
+                "已设置蓝牙低延迟游戏模式：{} persistence={mode:?}",
+                state.as_bool()
+            );
             Ok((val, text))
         }
         DeviceCommands::BtPair => {
@@ -1273,11 +1607,17 @@ fn run_device_command(
             state,
             acknowledge_labs_risk,
             keep_ldac,
+            persistence,
         } => {
-            let val =
-                dev.set_multipoint_labs(state.as_bool(), *acknowledge_labs_risk, !keep_ldac)?;
+            let mode = persistence.resolve(SwitchFeature::MultipointLabs)?;
+            let val = dev.set_multipoint_labs_with_persistence(
+                state.as_bool(),
+                *acknowledge_labs_risk,
+                !keep_ldac,
+                mode,
+            )?;
             let text = format!(
-                "已设置蓝牙一拖二 Labs：{}（keep_ldac={keep_ldac}）",
+                "已设置蓝牙一拖二 Labs：{}（keep_ldac={keep_ldac} persistence={mode:?}）",
                 state.as_bool()
             );
             Ok((val, text))
@@ -1293,6 +1633,85 @@ fn run_device_command(
             let val = dev.clear_bt_pair_and_power_off(confirm)?;
             Ok((val, "已执行清空蓝牙配对表并关机（HID 0x05）".to_owned()))
         }
+        DeviceCommands::Debug { action } => match action {
+            DeviceDebugCommands::Status => {
+                let val = dev.debug_agent_status()?;
+                let text = format!(
+                    "HID 0x3E 调试代理：armed={} ring_head={}",
+                    val["armed"], val["ringHead"]
+                );
+                Ok((val, text))
+            }
+            DeviceDebugCommands::Arm { state } => {
+                let val = dev.debug_agent_arm(state.as_bool())?;
+                let text = format!("已更新 HID 0x3E 调试代理武装状态：armed={}", val["armed"]);
+                Ok((val, text))
+            }
+            DeviceDebugCommands::RingLog => {
+                let val = dev.debug_ring_log()?;
+                let text = format!(
+                    "HID 0x3E 环形日志：head={} entries={}",
+                    val["head"], val["entriesHex"]
+                );
+                Ok((val, text))
+            }
+            DeviceDebugCommands::RamPeek { addr, len } => {
+                let val = dev.debug_ram_peek(*addr, *len)?;
+                let text = format!(
+                    "RAM Peek 0x{addr:08X} ({len} B)：{}",
+                    val["rawHex"].as_str().unwrap_or_default()
+                );
+                Ok((val, text))
+            }
+            DeviceDebugCommands::RamSnapshot { regions } => {
+                let mapped: Vec<RamSnapshotRegion> = regions
+                    .iter()
+                    .copied()
+                    .map(RamSnapshotRegion::from)
+                    .collect();
+                let val = dev.debug_ram_snapshot(&mapped)?;
+                let count = val["regions"].as_array().map_or(0, Vec::len);
+                let text = format!("已采集 {count} 个只读白名单 RAM 诊断区域快照");
+                Ok((val, text))
+            }
+            DeviceDebugCommands::AcmRead {
+                chip,
+                page,
+                reg,
+                len,
+            } => {
+                let val = dev.debug_acm_i2c_read(AcmI2cReadRequest {
+                    chip_addr: *chip,
+                    page: *page,
+                    reg: *reg,
+                    len: *len,
+                })?;
+                let text =
+                    format!("ACM8625S 0x{chip:02X} P{page:02X}:0x{reg:02X} ({len} B) 读取成功");
+                Ok((val, text))
+            }
+            DeviceDebugCommands::AcmWrite {
+                chip,
+                page,
+                reg,
+                data,
+                acknowledge_crossover_guard,
+            } => {
+                let bytes = parse_hex_bytes(data)?;
+                let val = dev.debug_acm_i2c_write(&AcmI2cWriteRequest {
+                    chip_addr: *chip,
+                    page: *page,
+                    reg: *reg,
+                    data: bytes,
+                    acknowledge_crossover_guard: *acknowledge_crossover_guard,
+                })?;
+                let text = format!(
+                    "ACM8625S 0x{chip:02X} P{page:02X}:0x{reg:02X} 写入成功（{} B）",
+                    val["bytesWritten"]
+                );
+                Ok((val, text))
+            }
+        },
     }
 }
 
@@ -1350,7 +1769,11 @@ fn run_peq_command(
             let solution = solve_autoeq(&curve, target_profile, &options)?;
             let apply_result = if *apply {
                 let mut dev = create_backend(backend, daemon_endpoint, mock_track)?;
-                Some(dev.apply_peq_bands(&solution.bands, *sample_rate_hz, true)?)
+                let mut full_bands = solution.bands.clone();
+                for idx in full_bands.len()..PEQ_BAND_COUNT {
+                    full_bands.push(PeqBand::off(u8::try_from(idx).unwrap_or(0)));
+                }
+                Some(dev.apply_peq_bands(&full_bands, *sample_rate_hz, true)?)
             } else {
                 None
             };
@@ -1511,6 +1934,12 @@ fn run_command(cli: &Cli) -> Result<(Value, String), CliError> {
                 *boot_source,
             ),
             ProtocolCommands::NvramDecode { hex } => cmd_protocol_nvram_decode(hex),
+            ProtocolCommands::NvramExtEncode {
+                ext_flags,
+                left_trim_steps,
+                right_trim_steps,
+            } => cmd_protocol_nvram_ext_encode(*ext_flags, *left_trim_steps, *right_trim_steps),
+            ProtocolCommands::NvramExtDecode { hex } => cmd_protocol_nvram_ext_decode(hex),
         },
         Commands::Device { action } => run_device_command(
             cli.backend,

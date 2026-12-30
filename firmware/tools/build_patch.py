@@ -68,6 +68,13 @@ SECTION_TO_CAVE_ID: dict[str, str] = {
     ".cave_c6": "C6",
     ".cave_c7": "C7",
     ".cave_c8": "C8",
+    ".cave_c9": "C9",
+    ".cave_c10": "C10",
+    ".cave_c11": "C11",
+    ".cave_c12": "C12",
+    ".cave_c13": "C13",
+    ".cave_c14": "C14",
+    ".cave_c15": "C15",
     ".cave_m1": "M1",
     ".cave_m2": "M2",
     ".cave_m3": "M3",
@@ -213,6 +220,36 @@ def _vma_to_xcod_offset(vma: int) -> int:
     return off
 
 
+ALLOC_SECTION_TYPES = frozenset({"TEXT", "DATA", "BSS"})
+
+
+def _parse_objdump_alloc_sections(stdout: str) -> list[tuple[str, int, int]]:
+    """解析 llvm-objdump -h 输出中的全部非空 ALLOC（代码/数据/BSS）段，禁止白名单静默丢弃孤儿段。"""
+    lines = stdout.splitlines()
+    sections: list[tuple[str, int, int]] = []
+    idx = 0
+    while idx < len(lines):
+        parts = lines[idx].split()
+        if len(parts) >= 5 and parts[0].isdigit():
+            sec_name = parts[1]
+            try:
+                sec_size = int(parts[2], 16)
+                sec_vma = int(parts[3], 16)
+            except ValueError:
+                idx += 1
+                continue
+            is_alloc = any(tok in ALLOC_SECTION_TYPES for tok in parts[4:])
+            if not is_alloc and idx + 1 < len(lines):
+                next_tokens = {tok.strip(",") for tok in lines[idx + 1].split()}
+                if "ALLOC" in next_tokens:
+                    is_alloc = True
+                    idx += 1
+            if is_alloc and sec_size > 0:
+                sections.append((sec_name, sec_size, sec_vma))
+        idx += 1
+    return sections
+
+
 def compile_asm_patches(
     profile: ResolvedProfile,
     manifest: manifest_loader.FirmwareManifest,
@@ -271,17 +308,14 @@ def compile_asm_patches(
             text=True,
             check=True,
         )
-        sections: list[tuple[str, int, int]] = []
-        for line in hdr_res.stdout.splitlines():
-            parts = line.split()
-            if len(parts) >= 5 and (parts[1].startswith(".cave_") or parts[1].startswith(".hook_")):
-                sec_name = parts[1]
-                sec_size = int(parts[2], 16)
-                sec_vma = int(parts[3], 16)
-                if sec_size > 0:
-                    sections.append((sec_name, sec_size, sec_vma))
+        sections = _parse_objdump_alloc_sections(hdr_res.stdout)
 
         for sec_name, sec_size, sec_vma in sections:
+            if sec_name not in SECTION_TO_CAVE_ID and not sec_name.startswith(".hook_"):
+                raise ValueError(
+                    f"未识别的非空代码/数据段（疑似遗漏 .section 的孤儿段）："
+                    f"{sec_name} @ 0x{sec_vma:08X}（{sec_size} B）"
+                )
             bin_path = td_path / f"{sec_name.lstrip('.')}.bin"
             objcopy_res = subprocess.run(
                 ["llvm-objcopy", "-O", "binary", "-j", sec_name, str(elf_path), str(bin_path)],

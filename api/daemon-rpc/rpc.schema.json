@@ -33,14 +33,17 @@
         "device.read_vu_telemetry",
         "device.set_input_source",
         "device.set_master_volume",
+        "device.apply_volume_command",
         "device.set_mute",
         "device.set_eq_preset",
         "device.apply_peq_bands",
         "device.set_pre_gain",
+        "device.step_pre_gain",
         "device.set_lr_reverse",
         "device.set_lr_balance",
         "device.set_mono_downmix",
         "device.set_auto_sleep",
+        "device.set_off_timer",
         "device.set_led_config",
         "device.set_boot_config",
         "device.set_prompt_tone",
@@ -58,6 +61,10 @@
         "ota.preflight",
         "ota.start",
         "ota.status",
+        "debug.agent_status",
+        "debug.agent_arm",
+        "debug.ring_log",
+        "debug.ram_peek",
         "debug.acm_i2c_read",
         "debug.acm_i2c_write",
         "debug.ram_snapshot",
@@ -76,6 +83,134 @@
         "automation.rule_triggered",
         "daemon.warning"
       ]
+    },
+    "PersistenceMode": {
+      "type": "string",
+      "enum": ["temporary", "persistent"],
+      "description": "配置项写入持久性模式：temporary 仅写 RAM 零 Flash 磨损，persistent 同步落盘 NVRAM。"
+    },
+    "LedMode": {
+      "type": "string",
+      "enum": ["stock", "custom_rgb", "vu_rhythm"],
+      "description": "WS2812B 指示灯模式：stock(mode=0 原厂状态色)、custom_rgb(mode=1 自定义 24-bit RGB)、vu_rhythm(mode=2 HiFi4 音乐 VU 律动)。"
+    },
+    "LedConfigParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["brightness", "r", "g", "b", "persist"],
+      "properties": {
+        "mode": { "$ref": "#/$defs/LedMode" },
+        "custom_rgb_enabled": {
+          "type": "boolean",
+          "description": "向后兼容镜像（mode == custom_rgb）。"
+        },
+        "brightness": { "type": "integer", "minimum": 0, "maximum": 255 },
+        "r": { "type": "integer", "minimum": 0, "maximum": 255 },
+        "g": { "type": "integer", "minimum": 0, "maximum": 255 },
+        "b": { "type": "integer", "minimum": 0, "maximum": 255 },
+        "persist": { "type": "boolean" }
+      }
+    },
+    "DebugRingEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["slot", "rawByte", "rawHex", "category", "name"],
+      "properties": {
+        "slot": { "type": "integer", "minimum": 0, "maximum": 4 },
+        "rawByte": { "type": "integer", "minimum": 0, "maximum": 255 },
+        "rawHex": { "type": "string", "pattern": "^0x[0-9A-F]{2}$" },
+        "category": { "type": "string", "enum": ["empty", "ep0", "i2c", "agent", "custom"] },
+        "name": { "type": "string" }
+      }
+    },
+    "MuteAction": {
+      "type": "string",
+      "enum": ["unmute", "mute", "toggle", "unchanged"],
+      "description": "主音量静音动作枚举（对齐 HID 0x24 / GAIA F31 op 0x04 线协议）。"
+    },
+    "VolumeCommandParams": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "level", "mute", "persistence"],
+          "properties": {
+            "kind": { "const": "absolute" },
+            "level": { "type": "integer", "minimum": 0, "maximum": 16 },
+            "mute": { "$ref": "#/$defs/MuteAction" },
+            "persistence": { "$ref": "#/$defs/PersistenceMode" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "delta", "unmute_on_up"],
+          "properties": {
+            "kind": { "const": "relative_step" },
+            "delta": { "type": "integer", "minimum": -16, "maximum": 16 },
+            "unmute_on_up": { "type": "boolean" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "action"],
+          "properties": {
+            "kind": { "const": "mute_only" },
+            "action": {
+              "type": "string",
+              "enum": ["unmute", "mute", "toggle"]
+            }
+          }
+        }
+      ]
+    },
+    "OffTimerParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "minutes"],
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "启用或关闭纯 RAM 临时定时关机（HID 0x2E，零 NVRAM 写入）。"
+        },
+        "minutes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 254,
+          "description": "启用时为 1..=254 分钟；禁用时忽略或传 0。"
+        }
+      }
+    },
+    "StepPreGainParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["deltaDb"],
+      "properties": {
+        "deltaDb": { "type": "number", "minimum": -128.0, "maximum": 128.0 },
+        "purpose": {
+          "type": "string",
+          "enum": ["volume", "peq_headroom"],
+          "default": "peq_headroom"
+        }
+      }
+    },
+    "DebugAgentArmParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["armed"],
+      "properties": {
+        "armed": { "type": "boolean" }
+      }
+    },
+    "DebugRamPeekParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["addr", "len"],
+      "properties": {
+        "addr": { "type": "integer", "minimum": 0 },
+        "len": { "type": "integer", "minimum": 1, "maximum": 16 }
+      }
     },
     "LrBalanceParams": {
       "type": "object",
@@ -97,6 +232,9 @@
         "persist": {
           "type": "boolean",
           "default": true
+        },
+        "persistence": {
+          "$ref": "#/$defs/PersistenceMode"
         }
       }
     },
@@ -119,6 +257,9 @@
         "enabled": {
           "type": "boolean",
           "description": "true 为 60/80 ms 低延迟游戏模式，false 为 280 ms 音乐模式。"
+        },
+        "persistence": {
+          "$ref": "#/$defs/PersistenceMode"
         }
       }
     },
@@ -137,6 +278,9 @@
         "disableLdacAutomatically": {
           "type": "boolean",
           "default": true
+        },
+        "persistence": {
+          "$ref": "#/$defs/PersistenceMode"
         }
       }
     },

@@ -4,5 +4,5 @@
   "description": "桌面端托盘快捷控制浮窗（popover）的最小权限集",
   "platforms": ["linux", "macOS", "windows"],
   "windows": ["popover"],
-  "permissions": ["core:default"]
+  "permissions": ["core:default", "core:window:allow-start-dragging"]
 }

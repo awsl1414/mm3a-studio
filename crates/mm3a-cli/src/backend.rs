@@ -3,22 +3,37 @@
 use std::fmt::Write as _;
 use std::future::Future;
 use std::path::PathBuf;
+#[cfg(any(feature = "native-hid", feature = "native-ble"))]
+use std::sync::Arc;
+#[cfg(feature = "native-ble")]
+use std::time::Duration;
 
 use clap::ValueEnum;
-use mm3a_core::{ClearBtPairConfirmation, Mm3aController, PreGainWritePurpose};
+use mm3a_core::{
+    AcmI2cReadRequest, AcmI2cWriteRequest, ClearBtPairConfirmation, Mm3aController,
+    PreGainWritePurpose, RamSnapshotRegion, validate_acm_i2c_read, validate_acm_i2c_write_request,
+};
 use mm3a_daemon::{DaemonRpcBackend as InnerDaemonRpcBackend, default_daemon_endpoint};
 #[cfg(feature = "mock")]
-use mm3a_protocol::constants::{HID_REPORT_LEN, MASTER_VOL_MAX, PEQ_BAND_COUNT};
-use mm3a_protocol::hid;
+use mm3a_protocol::constants::{
+    HID_DEBUG_AGENT_RING_LOG_LEN, HID_REPORT_LEN, MASTER_VOL_MAX, PEQ_BAND_COUNT,
+};
 use mm3a_protocol::{
     BootConfig, DeviceCapabilities, DeviceSnapshot, EqPreset, FirmwareTrack, InputSource,
-    LedConfig, PeqBand, StereoVuTelemetry,
+    LedConfig, MuteAction, PeqBand, PersistenceMode, SleepConfig, StereoVuTelemetry, VolumeCommand,
+    gaia, hid,
 };
+#[cfg(test)]
+use mm3a_protocol::{SwitchFeature, switch_persistence_policy};
 #[cfg(feature = "mock")]
 use mm3a_protocol::{
-    SleepConfig, V2_FLAG_AUTO_SLEEP, V2_FLAG_BOOT_SOURCE_OVERRIDE, V2_FLAG_PROMPT_TONE_MUTED,
-    encode_pre_gain_q88_strict, gaia, recommended_pre_gain_db,
+    V2_FLAG_AUTO_SLEEP, V2_FLAG_BOOT_SOURCE_OVERRIDE, V2_FLAG_PROMPT_TONE_MUTED,
+    encode_pre_gain_q88_strict, recommended_pre_gain_db,
 };
+#[cfg(feature = "native-ble")]
+use mm3a_transport::BleTransport;
+#[cfg(feature = "native-hid")]
+use mm3a_transport::HidTransport;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -146,6 +161,24 @@ impl ToggleArg {
     }
 }
 
+/// 静音状态 CLI 参数（支持 `on` / `off` / `toggle`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum MuteArg {
+    On,
+    Off,
+    Toggle,
+}
+
+impl From<MuteArg> for MuteAction {
+    fn from(value: MuteArg) -> Self {
+        match value {
+            MuteArg::On => Self::Mute,
+            MuteArg::Off => Self::Unmute,
+            MuteArg::Toggle => Self::Toggle,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceProbeResult {
@@ -194,7 +227,18 @@ pub trait DeviceBackend {
     fn snapshot(&mut self) -> Result<DeviceSnapshot, CliError>;
     fn read_vu_telemetry(&mut self) -> Result<StereoVuTelemetry, CliError>;
     fn set_source(&mut self, source: InputSource) -> Result<DeviceMutationResult, CliError>;
-    fn set_lr(&mut self, reversed: bool) -> Result<DeviceMutationResult, CliError>;
+    #[cfg(test)]
+    fn set_lr(&mut self, reversed: bool) -> Result<DeviceMutationResult, CliError> {
+        self.set_lr_with_persistence(
+            reversed,
+            switch_persistence_policy(SwitchFeature::LrReverse).default_mode(),
+        )
+    }
+    fn set_lr_with_persistence(
+        &mut self,
+        reversed: bool,
+        persistence: PersistenceMode,
+    ) -> Result<DeviceMutationResult, CliError>;
     fn set_lr_balance(
         &mut self,
         left_db: f32,
@@ -207,30 +251,90 @@ pub trait DeviceBackend {
         db: f32,
         purpose: PreGainPurposeArg,
     ) -> Result<DeviceMutationResult, CliError>;
+    fn apply_volume_command(
+        &mut self,
+        cmd: VolumeCommand,
+    ) -> Result<DeviceMutationResult, CliError>;
+    #[cfg(test)]
     fn set_volume(
         &mut self,
         volume: u8,
         mute: Option<bool>,
+    ) -> Result<DeviceMutationResult, CliError> {
+        self.apply_volume_command(VolumeCommand::Absolute {
+            level: volume,
+            mute: MuteAction::from_opt_bool(mute),
+            persistence: switch_persistence_policy(SwitchFeature::MasterVolume).default_mode(),
+        })
+    }
+    #[cfg(test)]
+    fn set_mute(&mut self, muted: bool) -> Result<DeviceMutationResult, CliError> {
+        self.apply_volume_command(VolumeCommand::MuteOnly(MuteAction::from_opt_bool(Some(
+            muted,
+        ))))
+    }
+    #[cfg(test)]
+    fn set_auto_sleep(&mut self, enabled: bool) -> Result<DeviceMutationResult, CliError> {
+        self.set_auto_sleep_with_persistence(
+            enabled,
+            switch_persistence_policy(SwitchFeature::AutoSleep).default_mode(),
+        )
+    }
+    fn set_auto_sleep_with_persistence(
+        &mut self,
+        enabled: bool,
+        persistence: PersistenceMode,
     ) -> Result<DeviceMutationResult, CliError>;
-    fn set_mute(&mut self, muted: bool) -> Result<DeviceMutationResult, CliError>;
-    fn set_auto_sleep(&mut self, enabled: bool) -> Result<DeviceMutationResult, CliError>;
-    fn set_sleep(&mut self, enabled: bool, timeout_sec: u16) -> Result<Value, CliError>;
+    #[cfg(test)]
+    fn set_sleep(&mut self, enabled: bool, timeout_sec: u16) -> Result<Value, CliError> {
+        self.set_sleep_with_persistence(
+            enabled,
+            timeout_sec,
+            switch_persistence_policy(SwitchFeature::AutoSleep).default_mode(),
+        )
+    }
+    fn set_sleep_with_persistence(
+        &mut self,
+        enabled: bool,
+        timeout_sec: u16,
+        persistence: PersistenceMode,
+    ) -> Result<Value, CliError>;
     fn set_led_config(&mut self, cfg: LedConfig) -> Result<Value, CliError>;
-    fn set_boot_config(
+    fn set_boot_config_with_persistence(
         &mut self,
         boot_default_source: Option<InputSource>,
         flags_mask: u8,
         flags_val: u8,
+        persistence: PersistenceMode,
     ) -> Result<BootConfig, CliError>;
     fn set_ldac(&mut self, enabled: bool) -> Result<Value, CliError>;
-    fn set_bt_game_mode(&mut self, enabled: bool) -> Result<Value, CliError>;
+    fn set_bt_game_mode_with_persistence(
+        &mut self,
+        enabled: bool,
+        persistence: PersistenceMode,
+    ) -> Result<Value, CliError>;
     fn bt_enter_pairing(&mut self) -> Result<Value, CliError>;
     fn bt_clear_pdl(&mut self) -> Result<Value, CliError>;
+    #[cfg(test)]
     fn set_multipoint_labs(
         &mut self,
         enabled: bool,
         acknowledge_labs_risk: bool,
         disable_ldac_automatically: bool,
+    ) -> Result<Value, CliError> {
+        self.set_multipoint_labs_with_persistence(
+            enabled,
+            acknowledge_labs_risk,
+            disable_ldac_automatically,
+            switch_persistence_policy(SwitchFeature::MultipointLabs).default_mode(),
+        )
+    }
+    fn set_multipoint_labs_with_persistence(
+        &mut self,
+        enabled: bool,
+        acknowledge_labs_risk: bool,
+        disable_ldac_automatically: bool,
+        persistence: PersistenceMode,
     ) -> Result<Value, CliError>;
     fn power_off(&mut self) -> Result<Value, CliError>;
     fn clear_bt_pair_and_power_off(
@@ -244,6 +348,13 @@ pub trait DeviceBackend {
         sample_rate_hz: f64,
         persist: bool,
     ) -> Result<Value, CliError>;
+    fn debug_agent_status(&mut self) -> Result<Value, CliError>;
+    fn debug_agent_arm(&mut self, armed: bool) -> Result<Value, CliError>;
+    fn debug_ring_log(&mut self) -> Result<Value, CliError>;
+    fn debug_ram_peek(&mut self, addr: u32, len: u8) -> Result<Value, CliError>;
+    fn debug_ram_snapshot(&mut self, regions: &[RamSnapshotRegion]) -> Result<Value, CliError>;
+    fn debug_acm_i2c_read(&mut self, req: AcmI2cReadRequest) -> Result<Value, CliError>;
+    fn debug_acm_i2c_write(&mut self, req: &AcmI2cWriteRequest) -> Result<Value, CliError>;
 }
 
 /// 返回平台默认的本地单拥有者守护进程端点路径。
@@ -251,22 +362,190 @@ pub fn resolve_daemon_endpoint(override_path: Option<PathBuf>) -> PathBuf {
     override_path.unwrap_or_else(default_daemon_endpoint)
 }
 
+/// 原生 BLE 扫描短超时（ms），避免无蓝牙硬件或离线环境下长期阻塞。
+#[cfg(feature = "native-ble")]
+const DIRECT_BLE_SCAN_TIMEOUT: Duration = Duration::from_millis(1_500);
+
 /// 直接调用 `mm3a-core::Mm3aController` 的本地后端实现。
 ///
-/// 未挂载原生设备句柄时严格按 Fail-Closed 返回 `DEVICE_NOT_FOUND`（退出码 `3`），绝不静默回落 Mock。
+/// 主动通过原生 USB HID / BLE GATT 发现器并经 ADR-007 两级 Fail-Closed 身份门控挂载真实设备；
+/// 未发现合法设备时严格返回 `DEVICE_NOT_FOUND`（退出码 `3`），绝不静默回落 Mock。
 pub struct DirectBackend {
     controller: Mm3aController,
 }
 
 impl DirectBackend {
-    pub fn new() -> Self {
-        Self {
-            controller: Mm3aController::new(None, None),
+    /// 使用调用方提供的控制器构建直连后端（供测试注入确定性 `InMemoryMockTransport`）。
+    pub const fn with_controller(controller: Mm3aController) -> Self {
+        Self { controller }
+    }
+
+    /// 主动发现并连接真实 MM3A USB HID / BLE 设备；无合法设备时 Fail-Closed 返回 `DEVICE_NOT_FOUND`。
+    pub fn connect_native() -> Result<Self, CliError> {
+        // 离线契约测试与无硬件仿真场景显式跳过原生 USB/BLE 扫描，避免真机在位时误连。
+        if native_discovery_disabled() {
+            return Err(CliError::device_not_found(
+                "已通过 MM3A_DISABLE_NATIVE_DISCOVERY 禁用原生 USB HID / BLE 设备发现",
+                None,
+            ));
         }
+        let hid = discover_first_native_hid();
+        let ble = discover_first_native_ble();
+        if hid.is_none() && ble.is_none() {
+            return Err(CliError::device_not_found(
+                "未发现通过 Fail-Closed 身份校验的 MM3A USB HID / BLE 设备",
+                None,
+            ));
+        }
+        Ok(Self::with_controller(Mm3aController::new(hid, ble)))
+    }
+
+    /// 尝试连接真实 MM3A 设备；若当前无设备在线，保留未挂载句柄并在调用时返回 `DEVICE_NOT_FOUND`。
+    pub fn new() -> Self {
+        Self::connect_native()
+            .unwrap_or_else(|_| Self::with_controller(Mm3aController::new(None, None)))
     }
 
     fn require_device_probe(&self) -> Result<DeviceCapabilities, CliError> {
         run_async(self.controller.probe_capabilities())?.map_err(CliError::from)
+    }
+
+    fn read_snapshot_best_effort(
+        &self,
+        caps: &DeviceCapabilities,
+    ) -> Result<DeviceSnapshot, CliError> {
+        let fw = firmware_label(caps.track);
+        if caps.supports_hid_snapshot || caps.supports_ble_gaia_f31 {
+            return run_async(self.controller.read_v2_snapshot(fw))?.map_err(CliError::from);
+        }
+        Ok(conservative_stock_snapshot(caps.track, fw))
+    }
+
+    fn build_mutation_result(
+        &self,
+        caps: &DeviceCapabilities,
+        action: &str,
+        frame_hex: String,
+    ) -> DeviceMutationResult {
+        let snapshot = self.read_snapshot_best_effort(caps).unwrap_or_else(|_| {
+            conservative_stock_snapshot(caps.track, firmware_label(caps.track))
+        });
+        DeviceMutationResult {
+            backend: self.name().to_owned(),
+            track: caps.track,
+            action: action.to_owned(),
+            applied: true,
+            transport_frame_hex: frame_hex,
+            snapshot,
+        }
+    }
+}
+
+fn native_discovery_disabled() -> bool {
+    matches!(
+        std::env::var_os("MM3A_DISABLE_NATIVE_DISCOVERY")
+            .as_deref()
+            .and_then(std::ffi::OsStr::to_str),
+        Some("1" | "true")
+    )
+}
+
+#[cfg(feature = "native-hid")]
+fn discover_first_native_hid() -> Option<Arc<dyn HidTransport>> {
+    let devices = mm3a_transport::native_hid::discover_mm3a_hid_devices().ok()?;
+    for dev in devices {
+        if dev.identity.verify_usb_device_fail_closed().is_err() {
+            continue;
+        }
+        if let Ok(transport) = mm3a_transport::native_hid::NativeHidTransport::open_discovered(&dev)
+        {
+            return Some(Arc::new(transport));
+        }
+    }
+    None
+}
+
+#[cfg(not(feature = "native-hid"))]
+fn discover_first_native_hid() -> Option<std::sync::Arc<dyn mm3a_transport::HidTransport>> {
+    None
+}
+
+#[cfg(feature = "native-ble")]
+fn discover_first_native_ble() -> Option<Arc<dyn BleTransport>> {
+    run_async(async {
+        let scan_total = DIRECT_BLE_SCAN_TIMEOUT.saturating_add(Duration::from_secs(2));
+        let Ok(Ok(peripherals)) = tokio::time::timeout(
+            scan_total,
+            mm3a_transport::native_ble::scan_mm3a_ble_peripherals(DIRECT_BLE_SCAN_TIMEOUT),
+        )
+        .await
+        else {
+            return None;
+        };
+
+        for item in peripherals {
+            if item.identity.verify_ble_fail_closed().is_err() {
+                continue;
+            }
+            if let Ok(Ok(transport)) = tokio::time::timeout(
+                Duration::from_secs(3),
+                mm3a_transport::native_ble::NativeBleTransport::connect(
+                    item.peripheral,
+                    item.identity.advertised_name.clone(),
+                ),
+            )
+            .await
+            {
+                return Some(Arc::new(transport) as Arc<dyn BleTransport>);
+            }
+        }
+        None
+    })
+    .ok()
+    .flatten()
+}
+
+#[cfg(not(feature = "native-ble"))]
+fn discover_first_native_ble() -> Option<std::sync::Arc<dyn mm3a_transport::BleTransport>> {
+    None
+}
+
+const fn firmware_label(track: FirmwareTrack) -> &'static str {
+    match track {
+        FirmwareTrack::Stock125 => "1.2.5",
+        FirmwareTrack::V2Lite => "1.2.5-v2-lite",
+        FirmwareTrack::V2Full => "1.2.5-v2-full",
+        FirmwareTrack::V2Debug => "1.2.5-v2-debug",
+    }
+}
+
+fn conservative_stock_snapshot(track: FirmwareTrack, fw_version: &str) -> DeviceSnapshot {
+    DeviceSnapshot {
+        track,
+        firmware_version: fw_version.to_owned(),
+        source: InputSource::Usb,
+        internal_mode: InputSource::Usb.internal_mode(),
+        master_volume: 10,
+        muted: false,
+        eq_preset: EqPreset::Monitor,
+        pre_gain_db: 0.0,
+        lr_reverse: false,
+        led: LedConfig::default(),
+        led_state: None,
+        sleep: SleepConfig {
+            auto_sleep_enabled: false,
+            timeout_sec: 0,
+            off_timer_enabled: false,
+            off_timer_minutes: 0,
+        },
+        sample_rate_hz: None,
+        ldac_hires: false,
+        prompt_tone_muted: false,
+        boot_default_source: None,
+        usb_keepalive_enabled: false,
+        awake: true,
+        active_boot_slot: None,
+        vu: None,
     }
 }
 
@@ -291,8 +570,8 @@ impl DeviceBackend for DirectBackend {
     }
 
     fn snapshot(&mut self) -> Result<DeviceSnapshot, CliError> {
-        let _ = self.require_device_probe()?;
-        run_async(self.controller.read_v2_snapshot("unknown"))?.map_err(CliError::from)
+        let caps = self.require_device_probe()?;
+        self.read_snapshot_best_effort(&caps)
     }
 
     fn read_vu_telemetry(&mut self) -> Result<StereoVuTelemetry, CliError> {
@@ -301,15 +580,31 @@ impl DeviceBackend for DirectBackend {
     }
 
     fn set_source(&mut self, source: InputSource) -> Result<DeviceMutationResult, CliError> {
-        let _ = self.require_device_probe()?;
+        let caps = self.require_device_probe()?;
         run_async(self.controller.set_input_source(source))?.map_err(CliError::from)?;
-        Err(CliError::internal_error("未预期的直连写入完成态"))
+        let frame_hex =
+            hid::encode_input_source_write(source).map_or_default(|f| bytes_to_hex(&f[..6]));
+        Ok(self.build_mutation_result(&caps, "set_source", frame_hex))
     }
 
-    fn set_lr(&mut self, reversed: bool) -> Result<DeviceMutationResult, CliError> {
-        let _ = self.require_device_probe()?;
-        run_async(self.controller.set_lr_reverse(reversed))?.map_err(CliError::from)?;
-        Err(CliError::internal_error("未预期的直连写入完成态"))
+    fn set_lr_with_persistence(
+        &mut self,
+        reversed: bool,
+        persistence: PersistenceMode,
+    ) -> Result<DeviceMutationResult, CliError> {
+        let caps = self.require_device_probe()?;
+        run_async(
+            self.controller
+                .set_lr_reverse_with_persistence(reversed, persistence),
+        )?
+        .map_err(CliError::from)?;
+        let frame_hex = if caps.supports_hid_lr_reverse {
+            hid::encode_lr_reverse_write_with_persistence(reversed, persistence)
+                .map_or_default(|f| bytes_to_hex(&f[..6]))
+        } else {
+            bytes_to_hex(&gaia::f30_set_lr_reverse(reversed))
+        };
+        Ok(self.build_mutation_result(&caps, "set_lr", frame_hex))
     }
 
     fn set_lr_balance(
@@ -327,6 +622,7 @@ impl DeviceBackend for DirectBackend {
             "leftAttenuationDb": l,
             "rightAttenuationDb": r,
             "persist": persist,
+            "persistence": PersistenceMode::from_bool(persist),
         }))
     }
 
@@ -342,42 +638,71 @@ impl DeviceBackend for DirectBackend {
         db: f32,
         purpose: PreGainPurposeArg,
     ) -> Result<DeviceMutationResult, CliError> {
-        let _ = self.require_device_probe()?;
+        let caps = self.require_device_probe()?;
         run_async(self.controller.set_pre_gain_db(db, purpose.into()))?.map_err(CliError::from)?;
-        Err(CliError::internal_error("未预期的直连写入完成态"))
+        let frame_hex = hid::encode_pre_gain_write(db).map_or_default(|f| bytes_to_hex(&f[..6]));
+        Ok(self.build_mutation_result(&caps, "set_pre_gain", frame_hex))
     }
 
-    fn set_volume(
+    fn apply_volume_command(
         &mut self,
-        volume: u8,
-        mute: Option<bool>,
+        cmd: VolumeCommand,
     ) -> Result<DeviceMutationResult, CliError> {
-        let _ = self.require_device_probe()?;
-        run_async(self.controller.set_master_volume(volume, mute))?.map_err(CliError::from)?;
-        Err(CliError::internal_error("未预期的直连写入完成态"))
+        let caps = self.require_device_probe()?;
+        let _ = run_async(self.controller.apply_volume_command(cmd))?.map_err(CliError::from)?;
+        let frame_hex = hid::encode_master_vol_command(cmd)
+            .map_or_default(|f| bytes_to_hex(&f[..4 + usize::from(f[3])]));
+        let action = match cmd {
+            VolumeCommand::MuteOnly(_) => "set_mute",
+            VolumeCommand::Absolute { .. } | VolumeCommand::RelativeStep { .. } => "set_volume",
+        };
+        Ok(self.build_mutation_result(&caps, action, frame_hex))
     }
 
-    fn set_mute(&mut self, muted: bool) -> Result<DeviceMutationResult, CliError> {
-        let snap = self.snapshot()?;
-        self.set_volume(snap.master_volume, Some(muted))
+    fn set_auto_sleep_with_persistence(
+        &mut self,
+        enabled: bool,
+        persistence: PersistenceMode,
+    ) -> Result<DeviceMutationResult, CliError> {
+        let caps = self.require_device_probe()?;
+        run_async(
+            self.controller
+                .set_auto_sleep_with_persistence(enabled, persistence),
+        )?
+        .map_err(CliError::from)?;
+        let frame_hex = hid::encode_auto_sleep_write_with_persistence(enabled, persistence)
+            .map_or_default(|f| bytes_to_hex(&f[..6]));
+        Ok(self.build_mutation_result(&caps, "set_auto_sleep", frame_hex))
     }
 
-    fn set_auto_sleep(&mut self, enabled: bool) -> Result<DeviceMutationResult, CliError> {
-        let _ = self.require_device_probe()?;
-        run_async(self.controller.set_auto_sleep(enabled))?.map_err(CliError::from)?;
-        Err(CliError::internal_error("未预期的直连写入完成态"))
-    }
-
-    fn set_sleep(&mut self, enabled: bool, timeout_sec: u16) -> Result<Value, CliError> {
-        let frame = hid::encode_sleep_timeout_write(timeout_sec)?;
-        let _ = self.require_device_probe()?;
-        run_async(self.controller.set_auto_sleep(enabled))?.map_err(CliError::from)?;
+    fn set_sleep_with_persistence(
+        &mut self,
+        enabled: bool,
+        timeout_sec: u16,
+        persistence: PersistenceMode,
+    ) -> Result<Value, CliError> {
+        let frame = hid::encode_sleep_timeout_write_with_persistence(timeout_sec, persistence)?;
+        let caps = self.require_device_probe()?;
+        run_async(
+            self.controller
+                .set_auto_sleep_with_persistence(enabled, persistence),
+        )?
+        .map_err(CliError::from)?;
+        run_async(
+            self.controller
+                .set_sleep_timeout_with_persistence(timeout_sec, persistence),
+        )?
+        .map_err(CliError::from)?;
+        let snapshot = self.read_snapshot_best_effort(&caps)?;
         Ok(json!({
             "backend": self.name(),
             "applied": true,
             "enabled": enabled,
             "timeoutSec": timeout_sec,
-            "timeoutFrameHex": bytes_to_hex(&frame[..6]),
+            "persistence": persistence,
+            "timeoutFrameHex": bytes_to_hex(&frame[..7]),
+            "timeoutAppliedViaHid": true,
+            "snapshot": snapshot,
         }))
     }
 
@@ -387,17 +712,20 @@ impl DeviceBackend for DirectBackend {
         Ok(json!({ "backend": self.name(), "applied": true, "led": cfg }))
     }
 
-    fn set_boot_config(
+    fn set_boot_config_with_persistence(
         &mut self,
         boot_default_source: Option<InputSource>,
         flags_mask: u8,
         flags_val: u8,
+        persistence: PersistenceMode,
     ) -> Result<BootConfig, CliError> {
         let _ = self.require_device_probe()?;
-        run_async(
-            self.controller
-                .set_boot_config(boot_default_source, flags_mask, flags_val),
-        )?
+        run_async(self.controller.set_boot_config_with_persistence(
+            boot_default_source,
+            flags_mask,
+            flags_val,
+            persistence,
+        ))?
         .map_err(CliError::from)
     }
 
@@ -407,15 +735,23 @@ impl DeviceBackend for DirectBackend {
         Ok(json!({ "backend": self.name(), "applied": true, "enabled": enabled }))
     }
 
-    fn set_bt_game_mode(&mut self, enabled: bool) -> Result<Value, CliError> {
+    fn set_bt_game_mode_with_persistence(
+        &mut self,
+        enabled: bool,
+        persistence: PersistenceMode,
+    ) -> Result<Value, CliError> {
         let _ = self.require_device_probe()?;
-        let (actual, latency_ms) =
-            run_async(self.controller.set_bt_game_mode(enabled))?.map_err(CliError::from)?;
+        let (actual, latency_ms) = run_async(
+            self.controller
+                .set_bt_game_mode_with_persistence(enabled, persistence),
+        )?
+        .map_err(CliError::from)?;
         Ok(json!({
             "backend": self.name(),
             "applied": true,
             "enabled": actual,
             "latencyMs": latency_ms,
+            "persistence": persistence,
         }))
     }
 
@@ -431,24 +767,28 @@ impl DeviceBackend for DirectBackend {
         Ok(json!({ "backend": self.name(), "cleared": true }))
     }
 
-    fn set_multipoint_labs(
+    fn set_multipoint_labs_with_persistence(
         &mut self,
         enabled: bool,
         acknowledge_labs_risk: bool,
         disable_ldac_automatically: bool,
+        persistence: PersistenceMode,
     ) -> Result<Value, CliError> {
         let _ = self.require_device_probe()?;
-        let (actual, ldac_disabled) = run_async(self.controller.set_multipoint_labs(
-            enabled,
-            acknowledge_labs_risk,
-            disable_ldac_automatically,
-        ))?
-        .map_err(CliError::from)?;
+        let (actual, ldac_disabled) =
+            run_async(self.controller.set_multipoint_labs_with_persistence(
+                enabled,
+                acknowledge_labs_risk,
+                disable_ldac_automatically,
+                persistence,
+            ))?
+            .map_err(CliError::from)?;
         Ok(json!({
             "backend": self.name(),
             "applied": true,
             "enabled": actual,
             "ldacDisabled": ldac_disabled,
+            "persistence": persistence,
         }))
     }
 
@@ -482,9 +822,11 @@ impl DeviceBackend for DirectBackend {
     }
 
     fn set_eq_preset(&mut self, preset: EqPreset) -> Result<DeviceMutationResult, CliError> {
-        let _ = self.require_device_probe()?;
+        let caps = self.require_device_probe()?;
         run_async(self.controller.set_eq_preset(preset))?.map_err(CliError::from)?;
-        Err(CliError::internal_error("未预期的直连写入完成态"))
+        let frame_hex =
+            hid::encode_eq_active_write(preset).map_or_default(|f| bytes_to_hex(&f[..5]));
+        Ok(self.build_mutation_result(&caps, "set_eq_preset", frame_hex))
     }
 
     fn apply_peq_bands(
@@ -506,6 +848,85 @@ impl DeviceBackend for DirectBackend {
             "headroomDb": headroom_db,
             "persist": persist,
         }))
+    }
+
+    fn debug_agent_status(&mut self) -> Result<Value, CliError> {
+        let _ = self.require_device_probe()?;
+        let status = run_async(self.controller.debug_agent_status())?.map_err(CliError::from)?;
+        Ok(json!({
+            "backend": self.name(),
+            "armed": status.armed,
+            "ringHead": status.ring_head,
+        }))
+    }
+
+    fn debug_agent_arm(&mut self, armed: bool) -> Result<Value, CliError> {
+        let _ = self.require_device_probe()?;
+        let status = run_async(self.controller.debug_agent_arm(armed))?.map_err(CliError::from)?;
+        Ok(json!({
+            "backend": self.name(),
+            "armed": status.armed,
+            "ringHead": status.ring_head,
+        }))
+    }
+
+    fn debug_ring_log(&mut self) -> Result<Value, CliError> {
+        let _ = self.require_device_probe()?;
+        let ring = run_async(self.controller.debug_agent_ring_log())?.map_err(CliError::from)?;
+        let decoded_events: Vec<Value> = ring
+            .chronological_entries()
+            .into_iter()
+            .map(|(slot, raw, evt)| {
+                json!({
+                    "slot": slot,
+                    "rawByte": raw,
+                    "rawHex": format!("0x{raw:02X}"),
+                    "category": evt.category(),
+                    "name": evt.code_name(),
+                    "event": evt,
+                })
+            })
+            .collect();
+        Ok(json!({
+            "backend": self.name(),
+            "head": ring.head,
+            "entries": ring.entries,
+            "entriesHex": bytes_to_hex(&ring.entries),
+            "decodedEvents": decoded_events,
+        }))
+    }
+
+    fn debug_ram_peek(&mut self, addr: u32, len: u8) -> Result<Value, CliError> {
+        let _ = self.require_device_probe()?;
+        let data =
+            run_async(self.controller.debug_agent_ram_peek(addr, len))?.map_err(CliError::from)?;
+        Ok(json!({
+            "backend": self.name(),
+            "addr": addr,
+            "addrHex": format!("0x{addr:08X}"),
+            "len": data.len(),
+            "data": data,
+            "rawHex": bytes_to_hex(&data),
+        }))
+    }
+
+    fn debug_ram_snapshot(&mut self, regions: &[RamSnapshotRegion]) -> Result<Value, CliError> {
+        let _ = self.require_device_probe()?;
+        let snap =
+            run_async(self.controller.debug_ram_snapshot(regions))?.map_err(CliError::from)?;
+        serde_json::to_value(snap).map_err(|err| CliError::internal_error(err.to_string()))
+    }
+
+    fn debug_acm_i2c_read(&mut self, req: AcmI2cReadRequest) -> Result<Value, CliError> {
+        let _ = self.require_device_probe()?;
+        let res = run_async(self.controller.debug_acm_i2c_read(req))?.map_err(CliError::from)?;
+        serde_json::to_value(res).map_err(|err| CliError::internal_error(err.to_string()))
+    }
+
+    fn debug_acm_i2c_write(&mut self, req: &AcmI2cWriteRequest) -> Result<Value, CliError> {
+        let _ = self.require_device_probe()?;
+        let res = run_async(self.controller.debug_acm_i2c_write(req))?.map_err(CliError::from)?;
+        serde_json::to_value(res).map_err(|err| CliError::internal_error(err.to_string()))
     }
 }
 
@@ -581,9 +1002,17 @@ impl DeviceBackend for DaemonRpcBackend {
         })
     }
 
-    fn set_lr(&mut self, reversed: bool) -> Result<DeviceMutationResult, CliError> {
-        let (_, val) =
-            run_async(self.inner.set_lr_reverse(reversed, None))?.map_err(CliError::from)?;
+    fn set_lr_with_persistence(
+        &mut self,
+        reversed: bool,
+        persistence: PersistenceMode,
+    ) -> Result<DeviceMutationResult, CliError> {
+        let (_, val) = run_async(self.inner.set_lr_reverse_with_persistence(
+            reversed,
+            persistence,
+            None,
+        ))?
+        .map_err(CliError::from)?;
         serde_json::from_value(val).map_err(|err| {
             CliError::protocol_error(format!("解析 device.set_lr_reverse 结果失败：{err}"), None)
         })
@@ -621,37 +1050,29 @@ impl DeviceBackend for DaemonRpcBackend {
         })
     }
 
-    fn set_volume(
+    fn apply_volume_command(
         &mut self,
-        volume: u8,
-        mute: Option<bool>,
+        cmd: VolumeCommand,
     ) -> Result<DeviceMutationResult, CliError> {
         let (_, val) =
-            run_async(self.inner.set_master_volume(volume, mute, None))?.map_err(CliError::from)?;
+            run_async(self.inner.apply_volume_command(cmd, None))?.map_err(CliError::from)?;
         serde_json::from_value(val).map_err(|err| {
             CliError::protocol_error(
-                format!("解析 device.set_master_volume 结果失败：{err}"),
+                format!("解析 device.apply_volume_command 结果失败：{err}"),
                 None,
             )
         })
     }
 
-    fn set_mute(&mut self, muted: bool) -> Result<DeviceMutationResult, CliError> {
-        let (_, val) = run_async(self.inner.call_value(
-            mm3a_daemon::RpcMethod::DeviceSetMute,
-            json!({ "muted": muted }),
+    fn set_auto_sleep_with_persistence(
+        &mut self,
+        enabled: bool,
+        persistence: PersistenceMode,
+    ) -> Result<DeviceMutationResult, CliError> {
+        let (_, val) = run_async(self.inner.set_auto_sleep_with_persistence(
+            enabled,
             None,
-        ))?
-        .map_err(CliError::from)?;
-        serde_json::from_value(val).map_err(|err| {
-            CliError::protocol_error(format!("解析 device.set_mute 结果失败：{err}"), None)
-        })
-    }
-
-    fn set_auto_sleep(&mut self, enabled: bool) -> Result<DeviceMutationResult, CliError> {
-        let (_, val) = run_async(self.inner.call_value(
-            mm3a_daemon::RpcMethod::DeviceSetAutoSleep,
-            json!({ "enabled": enabled }),
+            persistence,
             None,
         ))?
         .map_err(CliError::from)?;
@@ -660,22 +1081,30 @@ impl DeviceBackend for DaemonRpcBackend {
         })
     }
 
-    fn set_sleep(&mut self, enabled: bool, timeout_sec: u16) -> Result<Value, CliError> {
-        let frame = hid::encode_sleep_timeout_write(timeout_sec)?;
-        let (revision, mut val) = run_async(self.inner.call_value(
-            mm3a_daemon::RpcMethod::DeviceSetAutoSleep,
-            json!({ "enabled": enabled }),
+    fn set_sleep_with_persistence(
+        &mut self,
+        enabled: bool,
+        timeout_sec: u16,
+        persistence: PersistenceMode,
+    ) -> Result<Value, CliError> {
+        let frame = hid::encode_sleep_timeout_write_with_persistence(timeout_sec, persistence)?;
+        let (revision, mut val) = run_async(self.inner.set_auto_sleep_with_persistence(
+            enabled,
+            Some(timeout_sec),
+            persistence,
             None,
         ))?
         .map_err(CliError::from)?;
         if let Some(obj) = val.as_object_mut() {
             obj.insert("revision".to_owned(), json!(revision));
+            obj.insert("enabled".to_owned(), json!(enabled));
             obj.insert("timeoutSec".to_owned(), json!(timeout_sec));
+            obj.insert("persistence".to_owned(), json!(persistence));
             obj.insert(
                 "timeoutFrameHex".to_owned(),
-                json!(bytes_to_hex(&frame[..6])),
+                json!(bytes_to_hex(&frame[..7])),
             );
-            obj.insert("timeoutAppliedViaHid".to_owned(), json!(false));
+            obj.insert("timeoutAppliedViaHid".to_owned(), json!(true));
         }
         Ok(val)
     }
@@ -687,11 +1116,12 @@ impl DeviceBackend for DaemonRpcBackend {
         Ok(val)
     }
 
-    fn set_boot_config(
+    fn set_boot_config_with_persistence(
         &mut self,
         boot_default_source: Option<InputSource>,
         flags_mask: u8,
         flags_val: u8,
+        persistence: PersistenceMode,
     ) -> Result<BootConfig, CliError> {
         let (_, val) = run_async(self.inner.call_value(
             mm3a_daemon::RpcMethod::DeviceSetBootConfig,
@@ -699,6 +1129,7 @@ impl DeviceBackend for DaemonRpcBackend {
                 "bootDefaultSource": boot_default_source,
                 "flagsMask": flags_mask,
                 "flagsVal": flags_val,
+                "persistence": persistence,
             }),
             None,
         ))?
@@ -719,9 +1150,17 @@ impl DeviceBackend for DaemonRpcBackend {
         Ok(val)
     }
 
-    fn set_bt_game_mode(&mut self, enabled: bool) -> Result<Value, CliError> {
-        let (revision, mut val) =
-            run_async(self.inner.set_bt_game_mode(enabled, None))?.map_err(CliError::from)?;
+    fn set_bt_game_mode_with_persistence(
+        &mut self,
+        enabled: bool,
+        persistence: PersistenceMode,
+    ) -> Result<Value, CliError> {
+        let (revision, mut val) = run_async(self.inner.set_bt_game_mode_with_persistence(
+            enabled,
+            persistence,
+            None,
+        ))?
+        .map_err(CliError::from)?;
         attach_backend_rev(&mut val, self.name(), revision);
         Ok(val)
     }
@@ -748,16 +1187,18 @@ impl DeviceBackend for DaemonRpcBackend {
         Ok(val)
     }
 
-    fn set_multipoint_labs(
+    fn set_multipoint_labs_with_persistence(
         &mut self,
         enabled: bool,
         acknowledge_labs_risk: bool,
         disable_ldac_automatically: bool,
+        persistence: PersistenceMode,
     ) -> Result<Value, CliError> {
-        let (revision, mut val) = run_async(self.inner.set_multipoint_labs(
+        let (revision, mut val) = run_async(self.inner.set_multipoint_labs_with_persistence(
             enabled,
             acknowledge_labs_risk,
             disable_ldac_automatically,
+            persistence,
             None,
         ))?
         .map_err(CliError::from)?;
@@ -815,6 +1256,60 @@ impl DeviceBackend for DaemonRpcBackend {
         attach_backend_rev(&mut val, self.name(), revision);
         Ok(val)
     }
+
+    fn debug_agent_status(&mut self) -> Result<Value, CliError> {
+        let status = run_async(self.inner.debug_agent_status())?.map_err(CliError::from)?;
+        let mut val = serde_json::to_value(status)
+            .map_err(|err| CliError::internal_error(err.to_string()))?;
+        if let Some(obj) = val.as_object_mut() {
+            obj.insert("backend".to_owned(), json!(self.name()));
+        }
+        Ok(val)
+    }
+
+    fn debug_agent_arm(&mut self, armed: bool) -> Result<Value, CliError> {
+        let (rev, status) =
+            run_async(self.inner.debug_agent_arm(armed, None))?.map_err(CliError::from)?;
+        let mut val = serde_json::to_value(status)
+            .map_err(|err| CliError::internal_error(err.to_string()))?;
+        attach_backend_rev(&mut val, self.name(), rev);
+        Ok(val)
+    }
+
+    fn debug_ring_log(&mut self) -> Result<Value, CliError> {
+        let mut val = run_async(self.inner.debug_ring_log())?.map_err(CliError::from)?;
+        if let Some(obj) = val.as_object_mut() {
+            obj.insert("backend".to_owned(), json!(self.name()));
+        }
+        Ok(val)
+    }
+
+    fn debug_ram_peek(&mut self, addr: u32, len: u8) -> Result<Value, CliError> {
+        let mut val = run_async(self.inner.debug_ram_peek(addr, len))?.map_err(CliError::from)?;
+        if let Some(obj) = val.as_object_mut() {
+            obj.insert("backend".to_owned(), json!(self.name()));
+        }
+        Ok(val)
+    }
+
+    fn debug_ram_snapshot(&mut self, regions: &[RamSnapshotRegion]) -> Result<Value, CliError> {
+        let snap = run_async(self.inner.debug_ram_snapshot(regions))?.map_err(CliError::from)?;
+        serde_json::to_value(snap).map_err(|err| CliError::internal_error(err.to_string()))
+    }
+
+    fn debug_acm_i2c_read(&mut self, req: AcmI2cReadRequest) -> Result<Value, CliError> {
+        let res = run_async(self.inner.debug_acm_i2c_read(req))?.map_err(CliError::from)?;
+        serde_json::to_value(res).map_err(|err| CliError::internal_error(err.to_string()))
+    }
+
+    fn debug_acm_i2c_write(&mut self, req: &AcmI2cWriteRequest) -> Result<Value, CliError> {
+        let (rev, res) =
+            run_async(self.inner.debug_acm_i2c_write(req, None))?.map_err(CliError::from)?;
+        let mut val =
+            serde_json::to_value(res).map_err(|err| CliError::internal_error(err.to_string()))?;
+        attach_backend_rev(&mut val, self.name(), rev);
+        Ok(val)
+    }
 }
 
 fn attach_backend_rev(val: &mut Value, backend: &str, revision: u64) {
@@ -853,6 +1348,10 @@ pub struct MockBackend {
     mono_downmix: bool,
     bt_game_mode: bool,
     multipoint_labs_enabled: bool,
+    debug_armed: bool,
+    debug_ring_head: u8,
+    debug_ring_log: [u8; HID_DEBUG_AGENT_RING_LOG_LEN],
+    acm_i2c_regs: std::collections::BTreeMap<(u8, u8, u8), u8>,
 }
 
 #[cfg(feature = "mock")]
@@ -906,7 +1405,25 @@ impl MockBackend {
             mono_downmix: false,
             bt_game_mode: false,
             multipoint_labs_enabled: false,
+            debug_armed: false,
+            debug_ring_head: 0,
+            debug_ring_log: [0; HID_DEBUG_AGENT_RING_LOG_LEN],
+            acm_i2c_regs: std::collections::BTreeMap::new(),
         }
+    }
+
+    fn require_v2_debug(&self, feature: &str) -> Result<(), CliError> {
+        if self.capabilities.track != FirmwareTrack::V2Debug {
+            return Err(CliError::unsupported_capability(
+                format!("{feature} 需要自定义诊断固件 v2-debug"),
+                Some(json!({
+                    "currentTrack": track_label(self.capabilities.track),
+                    "requiredTrack": "custom_v2_debug",
+                    "feature": feature,
+                })),
+            ));
+        }
+        Ok(())
     }
 
     fn require_v2_full(&self, feature: &str) -> Result<(), CliError> {
@@ -999,10 +1516,14 @@ impl DeviceBackend for MockBackend {
         })
     }
 
-    fn set_lr(&mut self, reversed: bool) -> Result<DeviceMutationResult, CliError> {
+    fn set_lr_with_persistence(
+        &mut self,
+        reversed: bool,
+        persistence: PersistenceMode,
+    ) -> Result<DeviceMutationResult, CliError> {
         let frame_hex = if self.capabilities.supports_hid_lr_reverse {
-            let frame = hid::encode_lr_reverse_write(reversed)?;
-            bytes_to_hex(&frame[..5])
+            let frame = hid::encode_lr_reverse_write_with_persistence(reversed, persistence)?;
+            bytes_to_hex(&frame[..6])
         } else {
             let pdu = gaia::f30_set_lr_reverse(reversed);
             bytes_to_hex(&pdu)
@@ -1025,7 +1546,8 @@ impl DeviceBackend for MockBackend {
         persist: bool,
     ) -> Result<Value, CliError> {
         self.require_v2_full("lr_balance")?;
-        let frame = hid::encode_lr_balance_write(left_db, right_db, persist)?;
+        let persistence = PersistenceMode::from_bool(persist);
+        let frame = hid::encode_lr_balance_write_with_persistence(left_db, right_db, persistence)?;
         self.lr_balance_db = (left_db, right_db);
         Ok(json!({
             "backend": self.name(),
@@ -1033,6 +1555,7 @@ impl DeviceBackend for MockBackend {
             "leftAttenuationDb": self.lr_balance_db.0,
             "rightAttenuationDb": self.lr_balance_db.1,
             "persist": persist,
+            "persistence": persistence,
             "transportFrameHex": bytes_to_hex(&frame[..10]),
         }))
     }
@@ -1080,12 +1603,24 @@ impl DeviceBackend for MockBackend {
         })
     }
 
-    fn set_volume(
+    fn apply_volume_command(
         &mut self,
-        volume: u8,
-        mute: Option<bool>,
+        cmd: VolumeCommand,
     ) -> Result<DeviceMutationResult, CliError> {
+        cmd.validate()?;
         if !self.capabilities.supports_hid_master_vol && !self.capabilities.supports_ble_gaia_f31 {
+            if self.capabilities.has_stock_pre_gain_flash_wear_bug
+                && !self.capabilities.supports_uac_master_vol
+            {
+                return Err(CliError::flash_protection_blocked(
+                    "原厂 1.2.5 无易失硬件主音量（HID 0x24 / UAC FU2），经 HID 0x23 调音会立即擦写内置 SPI NOR Flash（ADR-002 / E-06）",
+                    Some(json!({
+                        "currentTrack": track_label(self.capabilities.track),
+                        "recommendedTrack": "custom_v2_lite",
+                        "errataRef": "E-06",
+                    })),
+                ));
+            }
             return Err(CliError::unsupported_capability(
                 "易失硬件主音量（HID 0x24 / GAIA F31）需要自定义固件 v2-full",
                 Some(json!({
@@ -1095,26 +1630,57 @@ impl DeviceBackend for MockBackend {
                 })),
             ));
         }
-        let frame = hid::encode_master_vol_write(volume, mute)?;
-        self.snapshot.master_volume = volume.min(MASTER_VOL_MAX);
-        if let Some(m) = mute {
-            self.snapshot.muted = m;
+        let frame = hid::encode_master_vol_command(cmd)?;
+        match cmd {
+            VolumeCommand::Absolute { level, mute, .. } => {
+                self.snapshot.master_volume = level.min(MASTER_VOL_MAX);
+                match mute {
+                    MuteAction::Unmute => self.snapshot.muted = false,
+                    MuteAction::Mute => self.snapshot.muted = true,
+                    MuteAction::Toggle => self.snapshot.muted = !self.snapshot.muted,
+                    MuteAction::Unchanged => {}
+                }
+            }
+            VolumeCommand::RelativeStep {
+                delta,
+                unmute_on_up,
+            } => {
+                let next = (i16::from(self.snapshot.master_volume) + i16::from(delta))
+                    .clamp(0, i16::from(MASTER_VOL_MAX));
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                {
+                    self.snapshot.master_volume = next as u8;
+                }
+                if delta > 0 && unmute_on_up {
+                    self.snapshot.muted = false;
+                }
+            }
+            VolumeCommand::MuteOnly(action) => match action {
+                MuteAction::Unmute => self.snapshot.muted = false,
+                MuteAction::Mute => self.snapshot.muted = true,
+                MuteAction::Toggle => self.snapshot.muted = !self.snapshot.muted,
+                MuteAction::Unchanged => {}
+            },
         }
+        let action = match cmd {
+            VolumeCommand::MuteOnly(_) => "set_mute",
+            VolumeCommand::Absolute { .. } | VolumeCommand::RelativeStep { .. } => "set_volume",
+        };
         Ok(DeviceMutationResult {
             backend: self.name().to_owned(),
             track: self.capabilities.track,
-            action: "set_volume".to_owned(),
+            action: action.to_owned(),
             applied: true,
-            transport_frame_hex: bytes_to_hex(&frame[..6]),
+            transport_frame_hex: bytes_to_hex(&frame[..4 + usize::from(frame[3])]),
             snapshot: self.snapshot.clone(),
         })
     }
 
-    fn set_mute(&mut self, muted: bool) -> Result<DeviceMutationResult, CliError> {
-        self.set_volume(self.snapshot.master_volume, Some(muted))
-    }
-
-    fn set_auto_sleep(&mut self, enabled: bool) -> Result<DeviceMutationResult, CliError> {
+    fn set_auto_sleep_with_persistence(
+        &mut self,
+        enabled: bool,
+        persistence: PersistenceMode,
+    ) -> Result<DeviceMutationResult, CliError> {
         if !self.capabilities.supports_hid_auto_sleep && !self.capabilities.supports_ble_gaia_f31 {
             return Err(CliError::unsupported_capability(
                 "动态自动休眠（HID 0x39 / GAIA F31）需要自定义固件 v2-full",
@@ -1125,29 +1691,35 @@ impl DeviceBackend for MockBackend {
                 })),
             ));
         }
-        let frame = hid::encode_auto_sleep_write(enabled)?;
+        let frame = hid::encode_auto_sleep_write_with_persistence(enabled, persistence)?;
         self.snapshot.sleep.auto_sleep_enabled = enabled;
         Ok(DeviceMutationResult {
             backend: self.name().to_owned(),
             track: self.capabilities.track,
             action: "set_auto_sleep".to_owned(),
             applied: true,
-            transport_frame_hex: bytes_to_hex(&frame[..5]),
+            transport_frame_hex: bytes_to_hex(&frame[..6]),
             snapshot: self.snapshot.clone(),
         })
     }
 
-    fn set_sleep(&mut self, enabled: bool, timeout_sec: u16) -> Result<Value, CliError> {
-        let frame = hid::encode_sleep_timeout_write(timeout_sec)?;
-        let res = self.set_auto_sleep(enabled)?;
+    fn set_sleep_with_persistence(
+        &mut self,
+        enabled: bool,
+        timeout_sec: u16,
+        persistence: PersistenceMode,
+    ) -> Result<Value, CliError> {
+        let frame = hid::encode_sleep_timeout_write_with_persistence(timeout_sec, persistence)?;
+        let res = self.set_auto_sleep_with_persistence(enabled, persistence)?;
         self.snapshot.sleep.timeout_sec = timeout_sec;
         Ok(json!({
             "backend": self.name(),
             "applied": true,
             "enabled": enabled,
             "timeoutSec": timeout_sec,
+            "persistence": persistence,
             "transportFrameHex": res.transport_frame_hex,
-            "timeoutFrameHex": bytes_to_hex(&frame[..6]),
+            "timeoutFrameHex": bytes_to_hex(&frame[..7]),
             "timeoutAppliedViaHid": true,
             "snapshot": self.snapshot,
         }))
@@ -1155,6 +1727,7 @@ impl DeviceBackend for MockBackend {
 
     fn set_led_config(&mut self, cfg: LedConfig) -> Result<Value, CliError> {
         self.require_v2_full("led_ctrl")?;
+        let cfg = cfg.normalized();
         let frame = hid::encode_led_ctrl_write(&cfg)?;
         self.snapshot.led = cfg;
         Ok(json!({
@@ -1165,14 +1738,20 @@ impl DeviceBackend for MockBackend {
         }))
     }
 
-    fn set_boot_config(
+    fn set_boot_config_with_persistence(
         &mut self,
         boot_default_source: Option<InputSource>,
         flags_mask: u8,
         flags_val: u8,
+        persistence: PersistenceMode,
     ) -> Result<BootConfig, CliError> {
         self.require_v2_full("boot_config")?;
-        let _ = hid::encode_boot_config_write(boot_default_source, flags_mask, flags_val)?;
+        let _ = hid::encode_boot_config_write_with_persistence(
+            boot_default_source,
+            flags_mask,
+            flags_val,
+            persistence,
+        )?;
         self.v2_flags = (self.v2_flags & !flags_mask) | (flags_val & flags_mask);
         if (flags_mask & V2_FLAG_BOOT_SOURCE_OVERRIDE) != 0 {
             self.snapshot.boot_default_source =
@@ -1208,9 +1787,13 @@ impl DeviceBackend for MockBackend {
         }))
     }
 
-    fn set_bt_game_mode(&mut self, enabled: bool) -> Result<Value, CliError> {
+    fn set_bt_game_mode_with_persistence(
+        &mut self,
+        enabled: bool,
+        persistence: PersistenceMode,
+    ) -> Result<Value, CliError> {
         self.require_v2_full("bt_game_mode")?;
-        let frame = hid::encode_bt_game_mode_write(enabled)?;
+        let frame = hid::encode_bt_game_mode_write_with_persistence(enabled, persistence)?;
         self.bt_game_mode = enabled;
         let latency_ms = if enabled {
             local_consts::BT_GAME_MODE_LATENCY_MS
@@ -1222,7 +1805,8 @@ impl DeviceBackend for MockBackend {
             "applied": true,
             "enabled": enabled,
             "latencyMs": latency_ms,
-            "transportFrameHex": bytes_to_hex(&frame[..6]),
+            "persistence": persistence,
+            "transportFrameHex": bytes_to_hex(&frame[..7]),
         }))
     }
 
@@ -1246,11 +1830,12 @@ impl DeviceBackend for MockBackend {
         }))
     }
 
-    fn set_multipoint_labs(
+    fn set_multipoint_labs_with_persistence(
         &mut self,
         enabled: bool,
         acknowledge_labs_risk: bool,
         disable_ldac_automatically: bool,
+        persistence: PersistenceMode,
     ) -> Result<Value, CliError> {
         self.require_v2_full("multipoint_labs")?;
         if enabled && !acknowledge_labs_risk {
@@ -1265,19 +1850,25 @@ impl DeviceBackend for MockBackend {
                 Some(json!({ "reason": "multipoint_ldac_conflict" })),
             ));
         }
-        let frame =
-            hid::encode_bt_multipoint_labs_write(enabled, enabled && disable_ldac_automatically)?;
-        let ldac_disabled = enabled && disable_ldac_automatically && self.snapshot.ldac_hires;
-        if ldac_disabled {
+        // 与 mm3a-core 保持一致：启用一拖二时线协议强制携带 force_disable_ldac=true。
+        let force_disable_ldac = enabled;
+        let frame = hid::encode_bt_multipoint_labs_write_with_persistence(
+            enabled,
+            force_disable_ldac,
+            persistence,
+        )?;
+        if enabled {
             self.snapshot.ldac_hires = false;
         }
+        let ldac_disabled = !self.snapshot.ldac_hires;
         self.multipoint_labs_enabled = enabled;
         Ok(json!({
             "backend": self.name(),
             "applied": true,
             "enabled": enabled,
             "ldacDisabled": ldac_disabled,
-            "transportFrameHex": bytes_to_hex(&frame[..7]),
+            "persistence": persistence,
+            "transportFrameHex": bytes_to_hex(&frame[..8]),
         }))
     }
 
@@ -1354,6 +1945,152 @@ impl DeviceBackend for MockBackend {
             "persist": persist,
         }))
     }
+
+    fn debug_agent_status(&mut self) -> Result<Value, CliError> {
+        self.require_v2_debug("debug_agent")?;
+        Ok(json!({
+            "backend": self.name(),
+            "armed": self.debug_armed,
+            "ringHead": self.debug_ring_head,
+        }))
+    }
+
+    fn debug_agent_arm(&mut self, armed: bool) -> Result<Value, CliError> {
+        self.require_v2_debug("debug_agent")?;
+        let frame = hid::encode_debug_agent_arm_write(armed)?;
+        self.debug_armed = armed;
+        Ok(json!({
+            "backend": self.name(),
+            "armed": self.debug_armed,
+            "ringHead": self.debug_ring_head,
+            "transportFrameHex": bytes_to_hex(&frame[..6]),
+        }))
+    }
+
+    fn debug_ring_log(&mut self) -> Result<Value, CliError> {
+        self.require_v2_debug("debug_agent")?;
+        if !self.debug_armed {
+            return Err(CliError::invalid_args(
+                "HID 0x3E 调试代理未武装，请先执行 `device debug arm on`",
+                Some(json!({ "reason": "debug_agent_not_armed" })),
+            ));
+        }
+        let ring = mm3a_protocol::DebugRingLog {
+            head: self.debug_ring_head,
+            entries: self.debug_ring_log,
+        };
+        let decoded_events: Vec<Value> = ring
+            .chronological_entries()
+            .into_iter()
+            .map(|(slot, raw, evt)| {
+                json!({
+                    "slot": slot,
+                    "rawByte": raw,
+                    "rawHex": format!("0x{raw:02X}"),
+                    "category": evt.category(),
+                    "name": evt.code_name(),
+                    "event": evt,
+                })
+            })
+            .collect();
+        Ok(json!({
+            "backend": self.name(),
+            "head": ring.head,
+            "entries": ring.entries,
+            "entriesHex": bytes_to_hex(&ring.entries),
+            "decodedEvents": decoded_events,
+        }))
+    }
+
+    fn debug_ram_peek(&mut self, addr: u32, len: u8) -> Result<Value, CliError> {
+        self.require_v2_debug("debug_agent")?;
+        let _ = hid::encode_debug_agent_ram_peek(addr, len)?;
+        if !self.debug_armed {
+            return Err(CliError::invalid_args(
+                "HID 0x3E 调试代理未武装，请先执行 `device debug arm on`",
+                Some(json!({ "reason": "debug_agent_not_armed" })),
+            ));
+        }
+        let data = vec![0_u8; usize::from(len)];
+        Ok(json!({
+            "backend": self.name(),
+            "addr": addr,
+            "addrHex": format!("0x{addr:08X}"),
+            "len": data.len(),
+            "data": data,
+            "rawHex": bytes_to_hex(&data),
+        }))
+    }
+
+    fn debug_ram_snapshot(&mut self, regions: &[RamSnapshotRegion]) -> Result<Value, CliError> {
+        self.require_v2_debug("debug_ram_snapshot")?;
+        let selected: Vec<RamSnapshotRegion> = if regions.is_empty() {
+            RamSnapshotRegion::ALL.to_vec()
+        } else {
+            regions.to_vec()
+        };
+        let entries: Vec<Value> = selected
+            .into_iter()
+            .map(|region| {
+                let (base_addr, size_bytes) = region.memory_window();
+                let raw = vec![0_u8; size_bytes];
+                json!({
+                    "region": region,
+                    "baseAddr": base_addr,
+                    "sizeBytes": size_bytes,
+                    "summary": { "track": self.capabilities.track },
+                    "rawHex": bytes_to_hex(&raw),
+                })
+            })
+            .collect();
+        Ok(json!({
+            "backend": self.name(),
+            "track": self.capabilities.track,
+            "regions": entries,
+        }))
+    }
+
+    fn debug_acm_i2c_read(&mut self, req: AcmI2cReadRequest) -> Result<Value, CliError> {
+        self.require_v2_debug("acm_i2c_debug")?;
+        validate_acm_i2c_read(req.chip_addr, req.page, req.reg, usize::from(req.len))?;
+        self.debug_armed = true;
+        let data: Vec<u8> = (0..usize::from(req.len))
+            .map(|i| {
+                #[allow(clippy::cast_possible_truncation)]
+                let r = req.reg.wrapping_add(i as u8);
+                self.acm_i2c_regs
+                    .get(&(req.chip_addr, req.page, r))
+                    .copied()
+                    .unwrap_or(0)
+            })
+            .collect();
+        Ok(json!({
+            "backend": self.name(),
+            "chipAddr": req.chip_addr,
+            "page": req.page,
+            "reg": req.reg,
+            "data": data,
+        }))
+    }
+
+    fn debug_acm_i2c_write(&mut self, req: &AcmI2cWriteRequest) -> Result<Value, CliError> {
+        self.require_v2_debug("acm_i2c_debug")?;
+        validate_acm_i2c_write_request(req)?;
+        self.debug_armed = true;
+        for (i, &byte) in req.data.iter().enumerate() {
+            #[allow(clippy::cast_possible_truncation)]
+            let r = req.reg.wrapping_add(i as u8);
+            self.acm_i2c_regs.insert((req.chip_addr, req.page, r), byte);
+        }
+        Ok(json!({
+            "backend": self.name(),
+            "chipAddr": req.chip_addr,
+            "page": req.page,
+            "reg": req.reg,
+            "bytesWritten": req.data.len(),
+            "audited": true,
+        }))
+    }
 }
 
 /// 根据 `--backend` 与可选参数实例化对应后端；`auto` 仅探测运行中的守护进程或回退直连，严禁静默回落 Mock。
@@ -1366,7 +2103,7 @@ pub fn create_backend(
 ) -> Result<Box<dyn DeviceBackend>, CliError> {
     let endpoint = resolve_daemon_endpoint(daemon_endpoint);
     match mode {
-        BackendMode::Direct => Ok(Box::new(DirectBackend::new())),
+        BackendMode::Direct => Ok(Box::new(DirectBackend::connect_native()?)),
         BackendMode::Daemon => Ok(Box::new(DaemonRpcBackend::new(endpoint))),
         BackendMode::Mock => {
             #[cfg(feature = "mock")]
@@ -1387,8 +2124,123 @@ pub fn create_backend(
             if daemon.ping().is_ok() {
                 Ok(Box::new(daemon))
             } else {
-                Ok(Box::new(DirectBackend::new()))
+                Ok(Box::new(DirectBackend::connect_native()?))
             }
         }
+    }
+}
+
+#[cfg(all(test, feature = "mock"))]
+mod tests {
+    use std::sync::Arc;
+
+    use mm3a_core::{ControllerTiming, Mm3aController};
+    use mm3a_protocol::{EqPreset, FirmwareTrack, InputSource};
+    use mm3a_transport::InMemoryMockTransport;
+
+    use super::*;
+    use crate::error::CliErrorCode;
+
+    #[test]
+    fn direct_backend_all_mutation_methods_succeed_with_mock_controller() {
+        let mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full));
+        let ctrl = Mm3aController::with_timing(
+            Some(mock.clone()),
+            Some(mock),
+            ControllerTiming::fast_for_tests(),
+        );
+        let mut backend = DirectBackend::with_controller(ctrl);
+
+        let src = backend.set_source(InputSource::Optical).unwrap();
+        assert_eq!(src.backend, "direct");
+        assert_eq!(src.track, FirmwareTrack::V2Full);
+        assert_eq!(src.action, "set_source");
+        assert!(src.applied);
+        assert_ne!(src.transport_frame_hex, "");
+        assert_eq!(src.snapshot.source, InputSource::Optical);
+
+        let lr = backend.set_lr(true).unwrap();
+        assert_eq!(lr.action, "set_lr");
+        assert!(lr.applied);
+        assert_ne!(lr.transport_frame_hex, "");
+        assert!(lr.snapshot.lr_reverse);
+
+        let pg = backend
+            .set_pre_gain(-4.5, PreGainPurposeArg::PeqHeadroom)
+            .unwrap();
+        assert_eq!(pg.action, "set_pre_gain");
+        assert!(pg.applied);
+        assert_ne!(pg.transport_frame_hex, "");
+        assert!((pg.snapshot.pre_gain_db - (-4.5)).abs() < 0.05);
+
+        let vol = backend.set_volume(13, Some(false)).unwrap();
+        assert_eq!(vol.action, "set_volume");
+        assert!(vol.applied);
+        assert_ne!(vol.transport_frame_hex, "");
+        assert_eq!(vol.snapshot.master_volume, 13);
+        assert!(!vol.snapshot.muted);
+
+        let mute = backend.set_mute(true).unwrap();
+        assert_eq!(mute.action, "set_mute");
+        assert!(mute.applied);
+        assert_ne!(mute.transport_frame_hex, "");
+        assert!(mute.snapshot.muted);
+
+        let sleep = backend.set_auto_sleep(true).unwrap();
+        assert_eq!(sleep.action, "set_auto_sleep");
+        assert!(sleep.applied);
+        assert_ne!(sleep.transport_frame_hex, "");
+        assert!(sleep.snapshot.sleep.auto_sleep_enabled);
+
+        let sleep_tmo = backend.set_sleep(true, 900).unwrap();
+        assert_eq!(sleep_tmo["timeoutSec"], 900);
+        assert_eq!(sleep_tmo["timeoutAppliedViaHid"], true);
+        assert_eq!(sleep_tmo["snapshot"]["sleep"]["timeout_sec"], 900);
+
+        let eq = backend.set_eq_preset(EqPreset::Music).unwrap();
+        assert_eq!(eq.action, "set_eq_preset");
+        assert!(eq.applied);
+        assert_ne!(eq.transport_frame_hex, "");
+        assert_eq!(eq.snapshot.eq_preset, EqPreset::Music);
+
+        // 验证 MockBackend::set_multipoint_labs 当 LDAC 已关闭且 disable_ldac_automatically=false 时仍传 force_disable_ldac=true 成功。
+        let mut mock_be = MockBackend::new(FirmwareTrack::V2Full);
+        mock_be.set_ldac(false).unwrap();
+        let mp = mock_be.set_multipoint_labs(true, true, false).unwrap();
+        assert_eq!(mp["enabled"], true);
+        assert_eq!(mp["ldacDisabled"], true);
+    }
+
+    #[test]
+    fn direct_backend_stock125_enforces_flash_guard_and_disconnected_is_fail_closed() {
+        let stock_mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::Stock125));
+        let stock_ctrl = Mm3aController::with_timing(
+            Some(stock_mock.clone()),
+            Some(stock_mock),
+            ControllerTiming::fast_for_tests(),
+        );
+        let mut stock_backend = DirectBackend::with_controller(stock_ctrl);
+
+        let vol_err = stock_backend.set_volume(10, None).unwrap_err();
+        assert_eq!(vol_err.code, CliErrorCode::FlashProtectionBlocked);
+
+        let mute_err = stock_backend.set_mute(true).unwrap_err();
+        assert_eq!(mute_err.code, CliErrorCode::FlashProtectionBlocked);
+
+        let pg_err = stock_backend
+            .set_pre_gain(-6.0, PreGainPurposeArg::Volume)
+            .unwrap_err();
+        assert_eq!(pg_err.code, CliErrorCode::FlashProtectionBlocked);
+
+        // 原厂支持的 EQ 预设与 BLE F30 声道互换仍应返回 Ok(DeviceMutationResult)。
+        let eq = stock_backend.set_eq_preset(EqPreset::Cinema).unwrap();
+        assert!(eq.applied);
+        let lr = stock_backend.set_lr(true).unwrap();
+        assert!(lr.applied);
+
+        // 无传输句柄时严格 Fail-Closed 返回 DEVICE_NOT_FOUND。
+        let mut empty_backend = DirectBackend::with_controller(Mm3aController::new(None, None));
+        let err = empty_backend.probe().unwrap_err();
+        assert_eq!(err.code, CliErrorCode::DeviceNotFound);
     }
 }

@@ -7,9 +7,7 @@ use mm3a_protocol::{FilterType, PeqBand};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::error::CommunityError;
-use crate::region::{
-    CDN_SERVICE_BASE_URL, CDN_STATIC_BASE_URL, MITSUKIAI_BASE_URL, resolve_cdn_url,
-};
+use crate::region::{CDN_SERVICE_BASE_URL, CDN_STATIC_BASE_URL, resolve_cdn_url};
 
 /// 合法 MM3A Bluetrum `.fot` 固件容器的精确字节大小（`857,088 B`，勘误 E-10）。
 pub const EXPECTED_MM3A_FOT_SIZE_BYTES: u64 = FOT_CONTAINER_SIZE as u64;
@@ -36,11 +34,11 @@ pub struct EndpointDescriptor {
 #[allow(clippy::too_many_lines)]
 pub fn endpoint_catalog() -> Vec<EndpointDescriptor> {
     vec![
-        // Auth（mitsukiai）
+        // Auth（cdn-service）
         endpoint(
             "account_login_cn",
             "POST",
-            MITSUKIAI_BASE_URL,
+            CDN_SERVICE_BASE_URL,
             "/api/v2/account/login",
             false,
             "中国区账号登录（邮箱/手机号）。",
@@ -48,7 +46,7 @@ pub fn endpoint_catalog() -> Vec<EndpointDescriptor> {
         endpoint(
             "account_login_global",
             "POST",
-            MITSUKIAI_BASE_URL,
+            CDN_SERVICE_BASE_URL,
             "/api/v2/account/global/login",
             false,
             "国际/港澳台/日本区账号登录（邮箱）。",
@@ -56,7 +54,7 @@ pub fn endpoint_catalog() -> Vec<EndpointDescriptor> {
         endpoint(
             "account_register_cn",
             "POST",
-            MITSUKIAI_BASE_URL,
+            CDN_SERVICE_BASE_URL,
             "/api/v2/account",
             false,
             "中国区账号注册。",
@@ -64,7 +62,7 @@ pub fn endpoint_catalog() -> Vec<EndpointDescriptor> {
         endpoint(
             "account_delete",
             "DELETE",
-            MITSUKIAI_BASE_URL,
+            CDN_SERVICE_BASE_URL,
             "/api/v2/account",
             true,
             "注销当前账号。",
@@ -72,7 +70,7 @@ pub fn endpoint_catalog() -> Vec<EndpointDescriptor> {
         endpoint(
             "account_register_global",
             "POST",
-            MITSUKIAI_BASE_URL,
+            CDN_SERVICE_BASE_URL,
             "/api/v2/account/global",
             false,
             "国际区账号注册。",
@@ -80,7 +78,7 @@ pub fn endpoint_catalog() -> Vec<EndpointDescriptor> {
         endpoint(
             "sms_send_v2",
             "POST",
-            MITSUKIAI_BASE_URL,
+            CDN_SERVICE_BASE_URL,
             "/api/v1/sms/sendV2",
             false,
             "发送短信验证码（successCode: 200）。",
@@ -88,7 +86,7 @@ pub fn endpoint_catalog() -> Vec<EndpointDescriptor> {
         endpoint(
             "email_send",
             "POST",
-            MITSUKIAI_BASE_URL,
+            CDN_SERVICE_BASE_URL,
             "/api/v1/email/send",
             false,
             "发送邮箱验证码（successCode: 200）。",
@@ -96,7 +94,7 @@ pub fn endpoint_catalog() -> Vec<EndpointDescriptor> {
         endpoint(
             "account_mine",
             "GET",
-            MITSUKIAI_BASE_URL,
+            CDN_SERVICE_BASE_URL,
             "/api/v2/account/mine",
             true,
             "获取当前登录用户信息。",
@@ -104,7 +102,7 @@ pub fn endpoint_catalog() -> Vec<EndpointDescriptor> {
         endpoint(
             "account_refresh",
             "POST",
-            MITSUKIAI_BASE_URL,
+            CDN_SERVICE_BASE_URL,
             "/api/v2/account/refresh",
             true,
             "使用 refreshToken 刷新会话令牌（应在过期前 5 分钟触发）。",
@@ -112,7 +110,7 @@ pub fn endpoint_catalog() -> Vec<EndpointDescriptor> {
         endpoint(
             "account_logout",
             "POST",
-            MITSUKIAI_BASE_URL,
+            CDN_SERVICE_BASE_URL,
             "/api/v2/account/logout",
             true,
             "退出登录。",
@@ -120,7 +118,7 @@ pub fn endpoint_catalog() -> Vec<EndpointDescriptor> {
         endpoint(
             "account_forgot_password",
             "PATCH",
-            MITSUKIAI_BASE_URL,
+            CDN_SERVICE_BASE_URL,
             "/api/v2/account/forgotpass",
             false,
             "找回或重置账号密码。",
@@ -128,24 +126,24 @@ pub fn endpoint_catalog() -> Vec<EndpointDescriptor> {
         endpoint(
             "account_bind_phone",
             "POST",
-            MITSUKIAI_BASE_URL,
+            CDN_SERVICE_BASE_URL,
             "/api/v2/account/bindPhone",
             true,
             "绑定手机号。",
         ),
-        // CommunityPEQ（api/v2/）
+        // CommunityPEQ（cdn-service api/v2/）
         endpoint(
             "peq_configs_all",
             "GET",
-            MITSUKIAI_BASE_URL,
+            CDN_SERVICE_BASE_URL,
             "/api/v2/peq-configs/all",
             false,
-            "分页浏览或搜索社区 PEQ 配置。",
+            "分页浏览或搜索社区 PEQ 配置（参数 pageIndex/pageSize/productUuid/keyword/tagId）。",
         ),
         endpoint(
             "peq_config_detail",
             "GET",
-            MITSUKIAI_BASE_URL,
+            CDN_SERVICE_BASE_URL,
             "/api/v2/peq-configs/{id}",
             false,
             "获取单条社区 PEQ 详情。",
@@ -153,7 +151,7 @@ pub fn endpoint_catalog() -> Vec<EndpointDescriptor> {
         endpoint(
             "peq_configs_mine",
             "GET",
-            MITSUKIAI_BASE_URL,
+            CDN_SERVICE_BASE_URL,
             "/api/v2/peq-configs/mine",
             true,
             "获取当前用户上传的 PEQ 列表。",
@@ -161,7 +159,7 @@ pub fn endpoint_catalog() -> Vec<EndpointDescriptor> {
         endpoint(
             "peq_config_create",
             "POST",
-            MITSUKIAI_BASE_URL,
+            CDN_SERVICE_BASE_URL,
             "/api/v2/peq-configs",
             true,
             "上传并发布新社区 PEQ 配置。",
@@ -169,7 +167,7 @@ pub fn endpoint_catalog() -> Vec<EndpointDescriptor> {
         endpoint(
             "peq_config_delete",
             "DELETE",
-            MITSUKIAI_BASE_URL,
+            CDN_SERVICE_BASE_URL,
             "/api/v2/peq-configs/{id}",
             true,
             "删除我发布的社区 PEQ 配置。",
@@ -177,7 +175,7 @@ pub fn endpoint_catalog() -> Vec<EndpointDescriptor> {
         endpoint(
             "peq_config_add_like",
             "PATCH",
-            MITSUKIAI_BASE_URL,
+            CDN_SERVICE_BASE_URL,
             "/api/v2/peq-configs/{id}/addLike",
             true,
             "为社区 PEQ 点赞。",
@@ -185,7 +183,7 @@ pub fn endpoint_catalog() -> Vec<EndpointDescriptor> {
         endpoint(
             "peq_config_cancel_like",
             "PATCH",
-            MITSUKIAI_BASE_URL,
+            CDN_SERVICE_BASE_URL,
             "/api/v2/peq-configs/{id}/cancelLike",
             true,
             "取消社区 PEQ 点赞。",
@@ -193,7 +191,7 @@ pub fn endpoint_catalog() -> Vec<EndpointDescriptor> {
         endpoint(
             "peq_config_add_favorite",
             "PATCH",
-            MITSUKIAI_BASE_URL,
+            CDN_SERVICE_BASE_URL,
             "/api/v2/peq-configs/{id}/addFavorite",
             true,
             "收藏社区 PEQ。",
@@ -201,7 +199,7 @@ pub fn endpoint_catalog() -> Vec<EndpointDescriptor> {
         endpoint(
             "peq_config_cancel_favorite",
             "PATCH",
-            MITSUKIAI_BASE_URL,
+            CDN_SERVICE_BASE_URL,
             "/api/v2/peq-configs/{id}/cancelFavorite",
             true,
             "取消收藏社区 PEQ。",
@@ -209,7 +207,7 @@ pub fn endpoint_catalog() -> Vec<EndpointDescriptor> {
         endpoint(
             "peq_config_add_download_count",
             "PATCH",
-            MITSUKIAI_BASE_URL,
+            CDN_SERVICE_BASE_URL,
             "/api/v2/peq-configs/{id}/addDownloadCount",
             false,
             "递增社区 PEQ 下载/应用次数。",
@@ -217,7 +215,7 @@ pub fn endpoint_catalog() -> Vec<EndpointDescriptor> {
         endpoint(
             "peq_config_favorites_list",
             "GET",
-            MITSUKIAI_BASE_URL,
+            CDN_SERVICE_BASE_URL,
             "/api/v2/peq-config-favorites/list",
             true,
             "获取当前用户收藏的社区 PEQ 列表。",
@@ -225,7 +223,7 @@ pub fn endpoint_catalog() -> Vec<EndpointDescriptor> {
         endpoint(
             "peq_config_comments_all",
             "GET",
-            MITSUKIAI_BASE_URL,
+            CDN_SERVICE_BASE_URL,
             "/api/v2/peq-config-comments/all",
             false,
             "获取调音评论列表。",
@@ -233,7 +231,7 @@ pub fn endpoint_catalog() -> Vec<EndpointDescriptor> {
         endpoint(
             "peq_config_comment_create",
             "POST",
-            MITSUKIAI_BASE_URL,
+            CDN_SERVICE_BASE_URL,
             "/api/v2/peq-config-comments",
             true,
             "发表调音评论。",
@@ -241,7 +239,7 @@ pub fn endpoint_catalog() -> Vec<EndpointDescriptor> {
         endpoint(
             "peq_config_tags_list",
             "GET",
-            MITSUKIAI_BASE_URL,
+            CDN_SERVICE_BASE_URL,
             "/api/v2/peq-config-tags/list",
             false,
             "获取 PEQ 标签列表。",
@@ -249,7 +247,7 @@ pub fn endpoint_catalog() -> Vec<EndpointDescriptor> {
         endpoint(
             "peq_config_tags_typelist",
             "GET",
-            MITSUKIAI_BASE_URL,
+            CDN_SERVICE_BASE_URL,
             "/api/v2/peq-config-tags/typelist",
             false,
             "获取 PEQ 标签分类列表。",
@@ -257,7 +255,7 @@ pub fn endpoint_catalog() -> Vec<EndpointDescriptor> {
         endpoint(
             "headphone_models_list",
             "GET",
-            MITSUKIAI_BASE_URL,
+            CDN_SERVICE_BASE_URL,
             "/api/v2/headphone-models/list",
             false,
             "获取适用设备型号列表。",
@@ -265,7 +263,7 @@ pub fn endpoint_catalog() -> Vec<EndpointDescriptor> {
         endpoint(
             "community_file_upload",
             "POST",
-            MITSUKIAI_BASE_URL,
+            CDN_SERVICE_BASE_URL,
             "/api/v2/file/{type}",
             true,
             "上传社区文件（peq-config-file 或 freq-response-file）。",
@@ -274,7 +272,7 @@ pub fn endpoint_catalog() -> Vec<EndpointDescriptor> {
         endpoint(
             "ref_response_list",
             "GET",
-            MITSUKIAI_BASE_URL,
+            CDN_SERVICE_BASE_URL,
             "/api/v2/refresponse/list",
             false,
             "获取官方与社区参考/目标频响曲线列表。",
@@ -282,7 +280,7 @@ pub fn endpoint_catalog() -> Vec<EndpointDescriptor> {
         endpoint(
             "ref_response_mine",
             "GET",
-            MITSUKIAI_BASE_URL,
+            CDN_SERVICE_BASE_URL,
             "/api/v2/refresponse/mine",
             true,
             "获取我的参考曲线。",
@@ -290,7 +288,7 @@ pub fn endpoint_catalog() -> Vec<EndpointDescriptor> {
         endpoint(
             "response_lib_all",
             "GET",
-            MITSUKIAI_BASE_URL,
+            CDN_SERVICE_BASE_URL,
             "/api/v1/responselib/all",
             false,
             "获取全部频响库索引。",
@@ -298,7 +296,7 @@ pub fn endpoint_catalog() -> Vec<EndpointDescriptor> {
         endpoint(
             "freq_response_mine",
             "GET",
-            MITSUKIAI_BASE_URL,
+            CDN_SERVICE_BASE_URL,
             "/api/v2/freq-response/mine",
             true,
             "获取我的测量频响列表。",
@@ -357,7 +355,7 @@ fn endpoint(
     }
 }
 
-/// 社区与认证接口通用的响应信封（`{ code, message, data }`）。
+/// 社区与认证接口通用的响应信封（`{ code, desc, message, data }`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
@@ -366,34 +364,99 @@ pub struct ApiEnvelopeResponse<T> {
     pub code: Option<i64>,
     #[serde(default)]
     pub message: Option<String>,
+    #[serde(default)]
+    pub desc: Option<String>,
     pub data: Option<T>,
 }
 
-/// 社区 PEQ 分页响应（`{ list, total }`）。
+impl<T> ApiEnvelopeResponse<T> {
+    /// 返回信封中的业务提示信息（优先 `message`，回退 `desc`）。
+    pub fn display_message(&self) -> Option<&str> {
+        self.message
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| self.desc.as_deref().filter(|s| !s.trim().is_empty()))
+    }
+}
+
+/// 社区 PEQ 分页响应（`{ list, total }`，兼容字符串或数字 `total`）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct PeqConfigPageResponse {
     #[serde(default)]
     pub list: Vec<CommunityPeqConfig>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_flexible_u64_default")]
     pub total: u64,
 }
 
 /// `GET /api/v2/peq-configs/all` 分页与筛选参数。
+///
+/// 线上 `cdn-service` 实际接收 `pageIndex`、`pageSize`、驼峰 `productUuid`、`keyword` 与 `tagId`；
+/// `model` 字段支持直接传入产品 UUID 或 `"MM3A"` / `"MD-SP-007"` 别名，由客户端自动映射至 `productUuid`。
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PeqListQuery {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none", alias = "pageIndex")]
     pub page: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page_size: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keyword: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none", alias = "productUuid")]
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tag_id: Option<String>,
+}
+
+impl PeqListQuery {
+    /// 构造默认针对 MM3A（`MM3A_PRODUCT_UUID`）的社区查询。
+    #[must_use]
+    pub fn for_mm3a() -> Self {
+        Self::for_product_uuid(MM3A_PRODUCT_UUID)
+    }
+
+    /// 构造指定 `productUuid` 的社区查询。
+    #[must_use]
+    pub fn for_product_uuid(product_uuid: impl Into<String>) -> Self {
+        Self {
+            model: Some(product_uuid.into()),
+            ..Self::default()
+        }
+    }
+
+    /// 设置 `pageIndex`（1-based）与 `pageSize`。
+    #[must_use]
+    pub const fn with_page(mut self, page_index: u32, page_size: u32) -> Self {
+        self.page = Some(page_index);
+        self.page_size = Some(page_size);
+        self
+    }
+
+    /// 设置搜索关键词（空白字符串自动归一化为 `None`）。
+    #[must_use]
+    pub fn with_keyword(mut self, keyword: Option<String>) -> Self {
+        self.keyword = keyword
+            .map(|k| k.trim().to_owned())
+            .filter(|k| !k.is_empty());
+        self
+    }
+
+    /// 解析用于线上 `productUuid` 查询参数的值：将 `"MM3A"` / `"MD-SP-007"` 归一化为真实 MM3A UUID。
+    #[must_use]
+    pub fn resolved_product_uuid(&self) -> Option<String> {
+        let trimmed = self.model.as_deref()?.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if trimmed.eq_ignore_ascii_case("mm3a")
+            || trimmed.eq_ignore_ascii_case("md-sp-007")
+            || trimmed.eq_ignore_ascii_case("moondrop mm3a")
+        {
+            return Some(MM3A_PRODUCT_UUID.to_owned());
+        }
+        Some(trimmed.to_owned())
+    }
 }
 
 /// `POST /api/v2/file/{type}` 允许上传的社区文件类别。
@@ -545,39 +608,483 @@ pub fn filter_mm3a_ota_releases(entries: Vec<OtaReleaseEntry>) -> OtaCatalogFilt
     }
 }
 
-/// 兼容 `OpenAPI` `snake_case`（如 `low_shelf`、`peak`）与协议枚举名的反序列化器。
-fn deserialize_community_filter_type<'de, D>(deserializer: D) -> Result<FilterType, D::Error>
+/// 兼容整数、非负浮点或数字字符串（如线上 `"0"`）的 `u64` 反序列化包装器。
+#[derive(Debug, Clone, Copy)]
+struct FlexU64(u64);
+
+impl<'de> Deserialize<'de> for FlexU64 {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct Visitor;
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = FlexU64;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("无符号整数或数字字符串")
+            }
+
+            fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
+                Ok(FlexU64(v))
+            }
+
+            fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                u64::try_from(v)
+                    .map(FlexU64)
+                    .map_err(|_| E::custom(format!("计数字段不能为负数：{v}")))
+            }
+
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                let trimmed = v.trim();
+                if trimmed.is_empty() {
+                    return Ok(FlexU64(0));
+                }
+                trimmed
+                    .parse::<u64>()
+                    .map(FlexU64)
+                    .map_err(|_| E::custom(format!("无效的无符号整数字段：`{v}`")))
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+fn deserialize_flexible_u64_default<'de, D>(deserializer: D) -> Result<u64, D::Error>
 where
     D: Deserializer<'de>,
 {
-    let raw = String::deserialize(deserializer)?;
-    match raw.as_str() {
-        "off" | "Off" | "OFF" => Ok(FilterType::Off),
-        "low_shelf" | "LowShelf" | "LOW_SHELF" | "lowShelf" => Ok(FilterType::LowShelf),
-        "peak" | "peaking" | "Peak" | "Peaking" | "PEAKING" => Ok(FilterType::Peaking),
-        "high_shelf" | "HighShelf" | "HIGH_SHELF" | "highShelf" => Ok(FilterType::HighShelf),
-        "low_pass" | "LowPass" | "LOW_PASS" | "lowPass" => Ok(FilterType::LowPass),
-        "high_pass" | "HighPass" | "HIGH_PASS" | "highPass" => Ok(FilterType::HighPass),
-        other => Err(serde::de::Error::custom(format!(
-            "未知的社区滤波器类型：`{other}`"
-        ))),
+    Ok(Option::<FlexU64>::deserialize(deserializer)?.map_or(0, |v| v.0))
+}
+
+/// 兼容数字或数字字符串的 `f32` 反序列化包装器（拒绝 `NaN`/`Inf` 以外的非法文本）。
+#[derive(Debug, Clone, Copy)]
+struct FlexF32(f32);
+
+impl<'de> Deserialize<'de> for FlexF32 {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct Visitor;
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = FlexF32;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("浮点数或数字字符串")
+            }
+
+            fn visit_f64<E>(self, v: f64) -> Result<Self::Value, E> {
+                #[allow(clippy::cast_possible_truncation)]
+                Ok(FlexF32(v as f32))
+            }
+
+            fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
+                #[allow(clippy::cast_precision_loss)]
+                Ok(FlexF32(v as f32))
+            }
+
+            fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
+                #[allow(clippy::cast_precision_loss)]
+                Ok(FlexF32(v as f32))
+            }
+
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                v.trim()
+                    .parse::<f32>()
+                    .map(FlexF32)
+                    .map_err(|_| E::custom(format!("无效的浮点数值：`{v}`")))
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+/// 兼容整数、浮点或数字字符串的频率（Hz，`u16`）反序列化包装器。
+#[derive(Debug, Clone, Copy)]
+struct FlexFreqHz(u16);
+
+impl<'de> Deserialize<'de> for FlexFreqHz {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        fn from_f64<E: serde::de::Error>(v: f64) -> Result<FlexFreqHz, E> {
+            if !v.is_finite() || v < 0.0 || v > f64::from(u16::MAX) {
+                return Err(E::custom(format!("频率值超出 u16 合法范围：{v}")));
+            }
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            Ok(FlexFreqHz(v.round() as u16))
+        }
+
+        struct Visitor;
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = FlexFreqHz;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("频率数值或数字字符串")
+            }
+
+            fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                u16::try_from(v)
+                    .map(FlexFreqHz)
+                    .map_err(|_| E::custom(format!("频率值超出 u16 范围：{v}")))
+            }
+
+            fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                u16::try_from(v)
+                    .map(FlexFreqHz)
+                    .map_err(|_| E::custom(format!("频率值超出 u16 范围：{v}")))
+            }
+
+            fn visit_f64<E>(self, v: f64) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                from_f64(v)
+            }
+
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                let trimmed = v.trim();
+                if let Ok(u) = trimmed.parse::<u16>() {
+                    return Ok(FlexFreqHz(u));
+                }
+                let f = trimmed
+                    .parse::<f64>()
+                    .map_err(|_| E::custom(format!("无效的频率字符串：`{v}`")))?;
+                from_f64(f)
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+/// 兼容整数、浮点或数字字符串的 `f64` 反序列化包装器。
+#[derive(Debug, Clone, Copy)]
+struct FlexF64(f64);
+
+impl<'de> Deserialize<'de> for FlexF64 {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct Visitor;
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = FlexF64;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("浮点数或数字字符串")
+            }
+
+            fn visit_f64<E>(self, v: f64) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                if v.is_finite() {
+                    Ok(FlexF64(v))
+                } else {
+                    Err(E::custom("浮点数值必须为有限数"))
+                }
+            }
+
+            fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
+                #[allow(clippy::cast_precision_loss)]
+                Ok(FlexF64(v as f64))
+            }
+
+            fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
+                #[allow(clippy::cast_precision_loss)]
+                Ok(FlexF64(v as f64))
+            }
+
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                let trimmed = v.trim();
+                if trimmed.is_empty() {
+                    return Ok(FlexF64(0.0));
+                }
+                let parsed = trimmed
+                    .parse::<f64>()
+                    .map_err(|_| E::custom(format!("无效的浮点数值：`{v}`")))?;
+                if parsed.is_finite() {
+                    Ok(FlexF64(parsed))
+                } else {
+                    Err(E::custom("浮点数值必须为有限数"))
+                }
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+/// 兼容整数或数字字符串的 `i32` 反序列化包装器。
+#[derive(Debug, Clone, Copy)]
+struct FlexI32(i32);
+
+impl<'de> Deserialize<'de> for FlexI32 {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct Visitor;
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = FlexI32;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("有符号整数或数字字符串")
+            }
+
+            fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                i32::try_from(v)
+                    .map(FlexI32)
+                    .map_err(|_| E::custom(format!("整数值超出 i32 范围：{v}")))
+            }
+
+            fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                i32::try_from(v)
+                    .map(FlexI32)
+                    .map_err(|_| E::custom(format!("整数值超出 i32 范围：{v}")))
+            }
+
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                let trimmed = v.trim();
+                if trimmed.is_empty() {
+                    return Ok(FlexI32(0));
+                }
+                trimmed
+                    .parse::<i32>()
+                    .map(FlexI32)
+                    .map_err(|_| E::custom(format!("无效的有符号整数字段：`{v}`")))
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+/// 兼容字符串或整数 ID（如详情接口返回整数 `id: 225565`）。
+#[derive(Debug, Clone)]
+struct FlexId(String);
+
+impl<'de> Deserialize<'de> for FlexId {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct Visitor;
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = FlexId;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("字符串或整数 ID")
+            }
+
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(FlexId(v.to_owned()))
+            }
+
+            fn visit_string<E>(self, v: String) -> Result<Self::Value, E> {
+                Ok(FlexId(v))
+            }
+
+            fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
+                Ok(FlexId(v.to_string()))
+            }
+
+            fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
+                Ok(FlexId(v.to_string()))
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+/// 将官方 Hub `peq-config-file/*.txt` 数值编码（与官方 JS `ai` 表及固件 `XCOD+0x97AFC`
+/// 内部字节完全一致）或文本枚举名解析为 [`FilterType`]。
+///
+/// 数值映射：`0=Peaking, 1=LowPass, 2=HighPass, 3=LowShelf, 4=HighShelf, 255/-1=Off`。
+fn parse_community_filter_code(code: i64) -> Option<FilterType> {
+    match code {
+        0 => Some(FilterType::Peaking),
+        1 => Some(FilterType::LowPass),
+        2 => Some(FilterType::HighPass),
+        3 => Some(FilterType::LowShelf),
+        4 => Some(FilterType::HighShelf),
+        -1 | 255 => Some(FilterType::Off),
+        _ => None,
+    }
+}
+
+fn parse_community_filter_str(raw: &str) -> Option<FilterType> {
+    let trimmed = raw.trim();
+    if let Ok(code) = trimmed.parse::<i64>() {
+        return parse_community_filter_code(code);
+    }
+    match trimmed.to_ascii_lowercase().as_str() {
+        "off" | "disabled" => Some(FilterType::Off),
+        "low_shelf" | "lowshelf" | "low_shelf_2" | "lsq" => Some(FilterType::LowShelf),
+        "peak" | "peaking" | "pk" => Some(FilterType::Peaking),
+        "high_shelf" | "highshelf" | "high_shelf_2" | "hsq" => Some(FilterType::HighShelf),
+        "low_pass" | "lowpass" | "low_pass_2" | "lpq" => Some(FilterType::LowPass),
+        "high_pass" | "highpass" | "high_pass_2" | "hpq" => Some(FilterType::HighPass),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct FlexFilterType(FilterType);
+
+impl<'de> Deserialize<'de> for FlexFilterType {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct Visitor;
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = FlexFilterType;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("滤波器类型枚举字符串或数字编码（0..=4 / 255）")
+            }
+
+            fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                parse_community_filter_code(v)
+                    .map(FlexFilterType)
+                    .ok_or_else(|| E::custom(format!("未知的社区滤波器数值编码：`{v}`")))
+            }
+
+            fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                i64::try_from(v)
+                    .ok()
+                    .and_then(parse_community_filter_code)
+                    .map(FlexFilterType)
+                    .ok_or_else(|| E::custom(format!("未知的社区滤波器数值编码：`{v}`")))
+            }
+
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                parse_community_filter_str(v)
+                    .map(FlexFilterType)
+                    .ok_or_else(|| E::custom(format!("未知的社区滤波器类型：`{v}`")))
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
     }
 }
 
 /// 社区分享配置中的单个 `PEQ` 频段。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+///
+/// 反序列化同时兼容：
+/// - `OpenAPI` / 内联结构：`{ freqHz, q, gainDb, filterType }`；
+/// - 线上静态 CDN `.txt` 文件结构：`{ id, frequency, q, gain, filter }`（支持数字字符串）。
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct CommunityPeqBand {
-    #[serde(alias = "freqHz")]
     pub freq_hz: u16,
     pub q: f32,
-    #[serde(alias = "gainDb")]
     pub gain_db: f32,
-    #[serde(
-        alias = "filterType",
-        deserialize_with = "deserialize_community_filter_type"
-    )]
     pub filter_type: FilterType,
+}
+
+#[derive(Deserialize)]
+struct RawCommunityPeqBand {
+    #[serde(default)]
+    freq_hz: Option<FlexFreqHz>,
+    #[serde(default, rename = "freqHz")]
+    freq_hz_camel: Option<FlexFreqHz>,
+    #[serde(default)]
+    frequency: Option<FlexFreqHz>,
+    #[serde(default)]
+    q: Option<FlexF32>,
+    #[serde(default)]
+    gain_db: Option<FlexF32>,
+    #[serde(default, rename = "gainDb")]
+    gain_db_camel: Option<FlexF32>,
+    #[serde(default)]
+    gain: Option<FlexF32>,
+    #[serde(default)]
+    filter_type: Option<FlexFilterType>,
+    #[serde(default, rename = "filterType")]
+    filter_type_camel: Option<FlexFilterType>,
+    #[serde(default)]
+    filter: Option<FlexFilterType>,
+}
+
+impl<'de> Deserialize<'de> for CommunityPeqBand {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = RawCommunityPeqBand::deserialize(deserializer)?;
+        let freq_hz = raw
+            .freq_hz
+            .or(raw.freq_hz_camel)
+            .or(raw.frequency)
+            .ok_or_else(|| serde::de::Error::missing_field("freqHz / frequency"))?
+            .0;
+        let q = raw.q.ok_or_else(|| serde::de::Error::missing_field("q"))?.0;
+        let gain_db = raw
+            .gain_db
+            .or(raw.gain_db_camel)
+            .or(raw.gain)
+            .ok_or_else(|| serde::de::Error::missing_field("gainDb / gain"))?
+            .0;
+        let filter_type = raw
+            .filter_type
+            .or(raw.filter_type_camel)
+            .or(raw.filter)
+            .ok_or_else(|| serde::de::Error::missing_field("filterType / filter"))?
+            .0;
+        Ok(Self {
+            freq_hz,
+            q,
+            gain_db,
+            filter_type,
+        })
+    }
 }
 
 impl CommunityPeqBand {
@@ -592,31 +1099,646 @@ impl CommunityPeqBand {
     }
 }
 
+/// 解析官方静态 CDN `peq-config-file/*.txt` JSON 文本为 `Vec<CommunityPeqBand>`。
+///
+/// 兼容顶层数组（线上实测格式：`[{"id":"0","frequency":"185","gain":"-4.8","q":"0.71","filter":"4"}, ...]`）
+/// 以及包裹在 `{ "bands": [...] }` / `{ "data": [...] }` 内的对象格式。
+pub fn parse_peq_file_json(text: &str) -> Result<Vec<CommunityPeqBand>, CommunityError> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err(CommunityError::Decode {
+            endpoint: "GET peq-config-file".to_owned(),
+            message: "PEQ 配置文件内容为空".to_owned(),
+        });
+    }
+    let val: serde_json::Value =
+        serde_json::from_str(trimmed).map_err(|err| CommunityError::Decode {
+            endpoint: "GET peq-config-file".to_owned(),
+            message: format!("PEQ 配置文件 JSON 解析失败：{err}"),
+        })?;
+
+    let bands_val = if val.is_array() {
+        val
+    } else if let Some(arr) = val.get("bands").filter(|v| v.is_array()) {
+        arr.clone()
+    } else if let Some(arr) = val.get("data").filter(|v| v.is_array()) {
+        arr.clone()
+    } else {
+        return Err(CommunityError::Decode {
+            endpoint: "GET peq-config-file".to_owned(),
+            message: "PEQ 配置文件顶层既非 JSON 数组也未包含 bands 数组".to_owned(),
+        });
+    };
+
+    serde_json::from_value(bands_val).map_err(|err| CommunityError::Decode {
+        endpoint: "GET peq-config-file".to_owned(),
+        message: format!("PEQ 频段条目反序列化失败：{err}"),
+    })
+}
+
+/// 兼容纯字符串标签与线上对象标签（`{ uuid, name }` / `{ uuid, title, type }`）。
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawTagItem {
+    Plain(String),
+    Object {
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        name: Option<String>,
+    },
+}
+
+impl RawTagItem {
+    fn into_label(self) -> Option<String> {
+        let label = match self {
+            Self::Plain(s) => Some(s),
+            Self::Object { title, name } => title
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| name.filter(|s| !s.trim().is_empty())),
+        }?;
+        let trimmed = label.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_owned())
+        }
+    }
+}
+
 /// 社区分享的 `PEQ` 配置（`api/v2/peq-configs/...`）。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct CommunityPeqConfig {
     pub id: String,
-    #[serde(default, alias = "deviceModel", alias = "productUuid")]
     pub product_uuid: String,
-    #[serde(alias = "name")]
     pub title: String,
-    #[serde(default)]
     pub description: String,
-    #[serde(default, alias = "author", alias = "authorName")]
     pub author_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_avatar: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_uuid: Option<String>,
+    pub tags: Vec<String>,
+    pub pre_gain_db: f32,
+    pub bands: Vec<CommunityPeqBand>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    pub likes_count: u64,
+    pub favorites_count: u64,
+    pub downloads_count: u64,
+    pub comments_count: u64,
+    #[serde(default)]
+    pub score: f64,
+    #[serde(default)]
+    pub score_count: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+    pub is_liked: bool,
+    pub is_favorited: bool,
+    pub is_featured: bool,
+}
+
+#[derive(Deserialize)]
+struct RawCommunityPeqConfig {
+    #[serde(default)]
+    uuid: Option<String>,
+    #[serde(default)]
+    id: Option<FlexId>,
+    #[serde(default)]
+    product_uuid: Option<String>,
+    #[serde(default, rename = "productUuid")]
+    product_uuid_camel: Option<String>,
+    #[serde(default)]
+    productuuid: Option<String>,
+    #[serde(default, rename = "deviceModel")]
+    device_model: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    desc: Option<String>,
+    #[serde(default)]
+    author_name: Option<String>,
+    #[serde(default, rename = "authorName")]
+    author_name_camel: Option<String>,
+    #[serde(default)]
+    author: Option<String>,
+    #[serde(default)]
+    username: Option<String>,
+    #[serde(default)]
+    profilepic: Option<String>,
+    #[serde(default, rename = "profilePic")]
+    profile_pic_camel: Option<String>,
+    #[serde(default, rename = "authorAvatar")]
+    author_avatar_camel: Option<String>,
+    #[serde(default)]
+    author_avatar: Option<String>,
+    #[serde(default)]
+    avatar: Option<String>,
+    #[serde(default, rename = "userUuid")]
+    user_uuid_camel: Option<String>,
+    #[serde(default)]
+    useruuid: Option<String>,
+    #[serde(default, rename = "authorUuid")]
+    author_uuid_camel: Option<String>,
+    #[serde(default)]
+    author_uuid: Option<String>,
+    #[serde(default)]
+    tags: Option<Vec<RawTagItem>>,
+    #[serde(default, rename = "newTags")]
+    new_tags: Option<Vec<RawTagItem>>,
+    #[serde(default)]
+    pre_gain_db: Option<FlexF32>,
+    #[serde(default, rename = "preGainDb")]
+    pre_gain_db_camel: Option<FlexF32>,
+    #[serde(default)]
+    pregain: Option<FlexF32>,
+    #[serde(default)]
+    bands: Option<Vec<CommunityPeqBand>>,
+    #[serde(default)]
+    file: Option<String>,
+    #[serde(default)]
+    likes_count: Option<FlexU64>,
+    #[serde(default, rename = "likesCount")]
+    likes_count_camel: Option<FlexU64>,
+    #[serde(default, rename = "likeCount")]
+    like_count_camel: Option<FlexU64>,
+    #[serde(default)]
+    like: Option<FlexU64>,
+    #[serde(default)]
+    favorites_count: Option<FlexU64>,
+    #[serde(default, rename = "favoritesCount")]
+    favorites_count_camel: Option<FlexU64>,
+    #[serde(default, rename = "favoriteCount")]
+    favorite_count_camel: Option<FlexU64>,
+    #[serde(default)]
+    favorite: Option<FlexU64>,
+    #[serde(default)]
+    downloads_count: Option<FlexU64>,
+    #[serde(default, rename = "downloadsCount")]
+    downloads_count_camel: Option<FlexU64>,
+    #[serde(default, rename = "downloadCount")]
+    download_count_camel: Option<FlexU64>,
+    #[serde(default)]
+    downloadcount: Option<FlexU64>,
+    #[serde(default)]
+    comments_count: Option<FlexU64>,
+    #[serde(default, rename = "commentsCount")]
+    comments_count_camel: Option<FlexU64>,
+    #[serde(default, rename = "commentCount")]
+    comment_count_camel: Option<FlexU64>,
+    #[serde(default)]
+    comment_count: Option<FlexU64>,
+    #[serde(default)]
+    score: Option<FlexF64>,
+    #[serde(default)]
+    score_count: Option<FlexU64>,
+    #[serde(default, rename = "scoreCount")]
+    score_count_camel: Option<FlexU64>,
+    #[serde(default, rename = "createdAt")]
+    created_at_camel: Option<String>,
+    #[serde(default, rename = "createTime")]
+    create_time_camel: Option<String>,
+    #[serde(default, rename = "updatedAt")]
+    updated_at_camel: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    is_liked: Option<bool>,
+    #[serde(default, rename = "isLiked")]
+    is_liked_camel: Option<bool>,
+    #[serde(default)]
+    is_favorited: Option<bool>,
+    #[serde(default, rename = "isFavorited")]
+    is_favorited_camel: Option<bool>,
+    #[serde(default)]
+    is_featured: Option<bool>,
+    #[serde(default, rename = "isFeatured")]
+    is_featured_camel: Option<bool>,
+    #[serde(default, rename = "type")]
+    item_type: Option<String>,
+}
+
+fn first_non_empty(candidates: impl IntoIterator<Item = Option<String>>) -> Option<String> {
+    candidates
+        .into_iter()
+        .flatten()
+        .map(|s| s.trim().to_owned())
+        .find(|s| !s.is_empty())
+}
+
+impl<'de> Deserialize<'de> for CommunityPeqConfig {
+    #[allow(clippy::too_many_lines)]
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = RawCommunityPeqConfig::deserialize(deserializer)?;
+        let id = first_non_empty([raw.uuid, raw.id.map(|v| v.0)])
+            .ok_or_else(|| serde::de::Error::missing_field("uuid / id"))?;
+        let product_uuid = first_non_empty([
+            raw.product_uuid_camel,
+            raw.product_uuid,
+            raw.productuuid,
+            raw.device_model,
+        ])
+        .unwrap_or_default();
+        let title = first_non_empty([raw.title, raw.name]).unwrap_or_default();
+        let description = first_non_empty([raw.description, raw.desc]).unwrap_or_default();
+        let author_name = first_non_empty([
+            raw.author_name,
+            raw.author_name_camel,
+            raw.author,
+            raw.username,
+        ])
+        .unwrap_or_default();
+        let author_avatar = first_non_empty([
+            raw.profilepic,
+            raw.profile_pic_camel,
+            raw.author_avatar_camel,
+            raw.author_avatar,
+            raw.avatar,
+        ]);
+        let author_uuid = first_non_empty([
+            raw.user_uuid_camel,
+            raw.useruuid,
+            raw.author_uuid_camel,
+            raw.author_uuid,
+        ]);
+
+        let new_tag_labels: Vec<String> = raw
+            .new_tags
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(RawTagItem::into_label)
+            .collect();
+        let tags = if new_tag_labels.is_empty() {
+            raw.tags
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(RawTagItem::into_label)
+                .collect()
+        } else {
+            new_tag_labels
+        };
+
+        let pre_gain_db = raw
+            .pre_gain_db
+            .or(raw.pre_gain_db_camel)
+            .or(raw.pregain)
+            .map_or(0.0, |v| v.0);
+        let file = raw
+            .file
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+
+        let likes_count = raw
+            .likes_count
+            .or(raw.likes_count_camel)
+            .or(raw.like_count_camel)
+            .or(raw.like)
+            .map_or(0, |v| v.0);
+        let favorites_count = raw
+            .favorites_count
+            .or(raw.favorites_count_camel)
+            .or(raw.favorite_count_camel)
+            .or(raw.favorite)
+            .map_or(0, |v| v.0);
+        let downloads_count = raw
+            .downloads_count
+            .or(raw.downloads_count_camel)
+            .or(raw.download_count_camel)
+            .or(raw.downloadcount)
+            .map_or(0, |v| v.0);
+        let comments_count = raw
+            .comments_count
+            .or(raw.comments_count_camel)
+            .or(raw.comment_count_camel)
+            .or(raw.comment_count)
+            .map_or(0, |v| v.0);
+        let score = raw.score.map_or(0.0, |v| v.0);
+        let score_count = raw.score_count.or(raw.score_count_camel).map_or(0, |v| v.0);
+        let created_at = first_non_empty([
+            raw.created_at_camel,
+            raw.create_time_camel,
+            raw.updated_at_camel,
+            raw.created_at,
+        ]);
+
+        let is_liked = raw.is_liked.or(raw.is_liked_camel).unwrap_or(false);
+        let is_favorited = raw.is_favorited.or(raw.is_favorited_camel).unwrap_or(false);
+        let is_official = raw
+            .item_type
+            .as_deref()
+            .is_some_and(|t| t.eq_ignore_ascii_case("official"));
+        let is_featured = raw.is_featured.or(raw.is_featured_camel).unwrap_or(false) || is_official;
+
+        Ok(Self {
+            id,
+            product_uuid,
+            title,
+            description,
+            author_name,
+            author_avatar,
+            author_uuid,
+            tags,
+            pre_gain_db,
+            bands: raw.bands.unwrap_or_default(),
+            file,
+            likes_count,
+            favorites_count,
+            downloads_count,
+            comments_count,
+            score,
+            score_count,
+            created_at,
+            is_liked,
+            is_favorited,
+            is_featured,
+        })
+    }
+}
+
+/// `/api/v2/account/mine` 返回的当前登录用户资料（宽容兼容多别名字段）。
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct CommunityAccountProfile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_uuid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nickname: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phone: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_pic: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bio: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawCommunityAccountProfile {
+    #[serde(default, rename = "userUuid")]
+    user_uuid_camel: Option<String>,
+    #[serde(default)]
+    useruuid: Option<String>,
+    #[serde(default)]
+    user_uuid: Option<String>,
+    #[serde(default)]
+    uuid: Option<String>,
+    #[serde(default)]
+    id: Option<FlexId>,
+    #[serde(default)]
+    username: Option<String>,
+    #[serde(default, rename = "userName")]
+    user_name_camel: Option<String>,
+    #[serde(default)]
+    user_name: Option<String>,
+    #[serde(default)]
+    nickname: Option<String>,
+    #[serde(default, rename = "nickName")]
+    nick_name_camel: Option<String>,
+    #[serde(default)]
+    nick_name: Option<String>,
+    #[serde(default)]
+    email: Option<String>,
+    #[serde(default)]
+    mail: Option<String>,
+    #[serde(default)]
+    phone: Option<String>,
+    #[serde(default)]
+    mobile: Option<String>,
+    #[serde(default, rename = "phoneNumber")]
+    phone_number: Option<String>,
+    #[serde(default)]
+    profilepic: Option<String>,
+    #[serde(default, rename = "profilePic")]
+    profile_pic_camel: Option<String>,
+    #[serde(default)]
+    profile_pic: Option<String>,
+    #[serde(default)]
+    avatar: Option<String>,
+    #[serde(default, rename = "avatarUrl")]
+    avatar_url: Option<String>,
+    #[serde(default, rename = "headImg")]
+    head_img: Option<String>,
+    #[serde(default)]
+    headimg: Option<String>,
+    #[serde(default)]
+    bio: Option<String>,
+    #[serde(default)]
+    desc: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    signature: Option<String>,
+    #[serde(default)]
+    user: Option<Box<Self>>,
+}
+
+impl RawCommunityAccountProfile {
+    fn into_profile(self) -> CommunityAccountProfile {
+        let nested = self.user.map(|u| u.into_profile());
+        let nested_ref = nested.as_ref();
+        CommunityAccountProfile {
+            user_uuid: first_non_empty([
+                self.user_uuid_camel,
+                self.useruuid,
+                self.user_uuid,
+                self.uuid,
+                self.id.map(|v| v.0),
+                nested_ref.and_then(|n| n.user_uuid.clone()),
+            ]),
+            username: first_non_empty([
+                self.username,
+                self.user_name_camel,
+                self.user_name,
+                nested_ref.and_then(|n| n.username.clone()),
+            ]),
+            nickname: first_non_empty([
+                self.nickname,
+                self.nick_name_camel,
+                self.nick_name,
+                nested_ref.and_then(|n| n.nickname.clone()),
+            ]),
+            email: first_non_empty([
+                self.email,
+                self.mail,
+                nested_ref.and_then(|n| n.email.clone()),
+            ]),
+            phone: first_non_empty([
+                self.phone,
+                self.mobile,
+                self.phone_number,
+                nested_ref.and_then(|n| n.phone.clone()),
+            ]),
+            profile_pic: first_non_empty([
+                self.profilepic,
+                self.profile_pic_camel,
+                self.profile_pic,
+                self.avatar,
+                self.avatar_url,
+                self.head_img,
+                self.headimg,
+                nested_ref.and_then(|n| n.profile_pic.clone()),
+            ]),
+            bio: first_non_empty([
+                self.bio,
+                self.desc,
+                self.description,
+                self.signature,
+                nested_ref.and_then(|n| n.bio.clone()),
+            ]),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for CommunityAccountProfile {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = RawCommunityAccountProfile::deserialize(deserializer)?;
+        Ok(raw.into_profile())
+    }
+}
+
+/// 线上 `/api/v2/peq-config-tags/list` 返回的强类型标签条目（对齐 `{uuid, title, type, icon, sortOrder}`）。
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct CommunityTagItem {
+    pub uuid: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub sort_order: i32,
+}
+
+#[derive(Deserialize)]
+struct RawCommunityTagItem {
+    #[serde(default)]
+    uuid: Option<String>,
+    #[serde(default)]
+    id: Option<FlexId>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default, rename = "type")]
+    item_type: Option<String>,
+    #[serde(default, rename = "tagType")]
+    tag_type_camel: Option<String>,
+    #[serde(default)]
+    tag_type: Option<String>,
+    #[serde(default)]
+    icon: Option<String>,
+    #[serde(default, rename = "sortOrder")]
+    sort_order_camel: Option<FlexI32>,
+    #[serde(default)]
+    sort_order: Option<FlexI32>,
+}
+
+impl<'de> Deserialize<'de> for CommunityTagItem {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = RawCommunityTagItem::deserialize(deserializer)?;
+        let uuid = first_non_empty([raw.uuid, raw.id.map(|v| v.0)])
+            .ok_or_else(|| serde::de::Error::missing_field("uuid / id"))?;
+        let title = first_non_empty([raw.title, raw.name])
+            .ok_or_else(|| serde::de::Error::missing_field("title / name"))?;
+        let tag_type = first_non_empty([raw.item_type, raw.tag_type_camel, raw.tag_type]);
+        let icon = first_non_empty([raw.icon]);
+        let sort_order = raw.sort_order_camel.or(raw.sort_order).map_or(0, |v| v.0);
+        Ok(Self {
+            uuid,
+            title,
+            tag_type,
+            icon,
+            sort_order,
+        })
+    }
+}
+
+/// 线上 `/api/v2/refresponse/list` 返回的强类型参考曲线目录条目（对齐 `{uuid, name, file, tags, type}`）。
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ReferenceCurveCatalogItem {
+    pub uuid: String,
+    pub name: String,
+    pub file: String,
     #[serde(default)]
     pub tags: Vec<String>,
-    #[serde(default, alias = "preGainDb")]
-    pub pre_gain_db: f32,
     #[serde(default)]
-    pub bands: Vec<CommunityPeqBand>,
-    #[serde(default, alias = "likeCount", alias = "likesCount")]
-    pub likes_count: u64,
-    #[serde(default, alias = "favoriteCount", alias = "favoritesCount")]
-    pub favorites_count: u64,
-    #[serde(default, alias = "commentsCount")]
-    pub comments_count: u64,
+    pub source_type: String,
+}
+
+#[derive(Deserialize)]
+struct RawReferenceCurveCatalogItem {
+    #[serde(default)]
+    uuid: Option<String>,
+    #[serde(default)]
+    id: Option<FlexId>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    file: Option<String>,
+    #[serde(default, rename = "fileUrl")]
+    file_url: Option<String>,
+    #[serde(default)]
+    tags: Option<Vec<RawTagItem>>,
+    #[serde(default, rename = "type")]
+    item_type: Option<String>,
+    #[serde(default, rename = "sourceType")]
+    source_type_camel: Option<String>,
+    #[serde(default)]
+    source_type: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for ReferenceCurveCatalogItem {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = RawReferenceCurveCatalogItem::deserialize(deserializer)?;
+        let uuid = first_non_empty([raw.uuid, raw.id.map(|v| v.0)])
+            .ok_or_else(|| serde::de::Error::missing_field("uuid / id"))?;
+        let name = first_non_empty([raw.name, raw.title])
+            .ok_or_else(|| serde::de::Error::missing_field("name / title"))?;
+        let file = first_non_empty([raw.file, raw.file_url])
+            .ok_or_else(|| serde::de::Error::missing_field("file"))?;
+        let tags = raw
+            .tags
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(RawTagItem::into_label)
+            .collect();
+        let source_type = first_non_empty([raw.item_type, raw.source_type_camel, raw.source_type])
+            .unwrap_or_default();
+        Ok(Self {
+            uuid,
+            name,
+            file,
+            tags,
+            source_type,
+        })
+    }
 }
 
 /// `/api/v2/peq-config-tags/list` 返回的社区调音标签。
@@ -872,6 +1994,9 @@ pub fn try_export_schemas() -> Result<BTreeMap<String, serde_json::Value>, Commu
         serialize_schema::<OtaReleaseEntry>("OtaReleaseEntry")?,
         serialize_schema::<OtaCatalogFilterReport>("OtaCatalogFilterReport")?,
         serialize_schema::<CommunityPeqConfig>("CommunityPeqConfig")?,
+        serialize_schema::<CommunityAccountProfile>("CommunityAccountProfile")?,
+        serialize_schema::<CommunityTagItem>("CommunityTagItem")?,
+        serialize_schema::<ReferenceCurveCatalogItem>("ReferenceCurveCatalogItem")?,
         serialize_schema::<PeqConfigPageResponse>("PeqConfigPageResponse")?,
         serialize_schema::<CommunityConfigTag>("CommunityConfigTag")?,
         serialize_schema::<CommunityComment>("CommunityComment")?,
@@ -1026,6 +2151,87 @@ mod tests {
         assert_eq!(parsed.likes_count, 12);
         assert_eq!(parsed.bands[0].filter_type, FilterType::LowShelf);
         assert_eq!(parsed.bands[1].filter_type, FilterType::Peaking);
+    }
+
+    #[test]
+    fn deserializes_live_cdn_service_peq_config_and_txt_file_bands() {
+        let live_item_json = r#"{
+            "id": 225565,
+            "uuid": "5e6ed30b-13cb-481a-8342-f850904fbd41",
+            "title": "钻石桌面调音 Diamond Desktop",
+            "file": "peq-config-file/e5Wl1D_eLNcmxdsFzG9WF.txt",
+            "desc": "Cut-only desktop EQ",
+            "like": "17",
+            "dislike": "0",
+            "favorite": "9",
+            "downloadcount": "42",
+            "comment_count": "3",
+            "productuuid": "7898e618-1559-4bf4-8edc-79924a796906",
+            "productUuid": "7898e618-1559-4bf4-8edc-79924a796906",
+            "username": "thomasc",
+            "type": "USER",
+            "isFeatured": false,
+            "isLiked": true,
+            "isFavorited": false,
+            "tags": [{"uuid": "t1", "name": "流行音乐"}],
+            "newTags": [{"uuid": "nt1", "title": "摇滚音乐", "type": "music"}]
+        }"#;
+
+        let item: CommunityPeqConfig =
+            serde_json::from_str(live_item_json).expect("应无冲突反序列化线上真实列表/详情项");
+        assert_eq!(item.id, "5e6ed30b-13cb-481a-8342-f850904fbd41");
+        assert_eq!(item.product_uuid, MM3A_PRODUCT_UUID);
+        assert_eq!(item.title, "钻石桌面调音 Diamond Desktop");
+        assert_eq!(item.description, "Cut-only desktop EQ");
+        assert_eq!(item.author_name, "thomasc");
+        assert_eq!(
+            item.file.as_deref(),
+            Some("peq-config-file/e5Wl1D_eLNcmxdsFzG9WF.txt")
+        );
+        assert_eq!(item.likes_count, 17);
+        assert_eq!(item.favorites_count, 9);
+        assert_eq!(item.downloads_count, 42);
+        assert_eq!(item.comments_count, 3);
+        assert!(item.is_liked);
+        assert!(!item.is_favorited);
+        assert!(!item.is_featured);
+        assert_eq!(item.tags, vec!["摇滚音乐".to_owned()]);
+        assert_eq!(item.bands, []);
+
+        // 验证静态 CDN .txt 文件全量数值/字符串 filter 映射（严格对齐官方 Hub JS ai 表与 XCOD+0x97AFC）。
+        let txt_json = r#"[
+            {"id":"0","frequency":"185","gain":"-4.796875","q":"0.7109375","filter":"0"},
+            {"id":"1","frequency":"80","gain":"0","q":"0.707","filter":"1"},
+            {"id":"2","frequency":"12000","gain":"0","q":"0.707","filter":"2"},
+            {"id":"3","frequency":"100","gain":"-2.5","q":"0.8","filter":"3"},
+            {"id":"4","frequency":"8500","gain":"1.5","q":"0.9","filter":"4"},
+            {"id":"5","frequency":1000,"gain":0,"q":1.0,"filter":255}
+        ]"#;
+        let bands = parse_peq_file_json(txt_json).expect("应成功解析 CDN PEQ .txt 文件");
+        assert_eq!(bands.len(), 6);
+        assert_eq!(bands[0].freq_hz, 185);
+        assert!((bands[0].gain_db - (-4.796_875)).abs() < 1e-5);
+        assert!((bands[0].q - 0.710_937_5).abs() < 1e-5);
+        assert_eq!(bands[0].filter_type, FilterType::Peaking);
+        assert_eq!(bands[1].filter_type, FilterType::LowPass);
+        assert_eq!(bands[2].filter_type, FilterType::HighPass);
+        assert_eq!(bands[3].filter_type, FilterType::LowShelf);
+        assert_eq!(bands[4].filter_type, FilterType::HighShelf);
+        assert_eq!(bands[5].filter_type, FilterType::Off);
+
+        // 验证 PeqListQuery 别名解析
+        assert_eq!(
+            PeqListQuery::for_mm3a().resolved_product_uuid().as_deref(),
+            Some(MM3A_PRODUCT_UUID)
+        );
+        let by_model = PeqListQuery {
+            model: Some("MM3A".to_owned()),
+            ..PeqListQuery::default()
+        };
+        assert_eq!(
+            by_model.resolved_product_uuid().as_deref(),
+            Some(MM3A_PRODUCT_UUID)
+        );
     }
 
     #[cfg(feature = "schemars")]

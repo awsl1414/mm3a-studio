@@ -233,7 +233,10 @@ fn fot_inspect_rejects_mislabeled_122_and_accepts_synthetic_fot() {
         .unwrap();
     let mf_env = parse_and_validate_envelope(&mf_out);
     assert_eq!(mf_env["ok"], true);
-    assert_eq!(mf_env["data"]["codeCaveCount"], 15);
+    assert_eq!(
+        mf_env["data"]["codeCaveCount"],
+        mm3a_fot::EXPECTED_CODE_CAVE_COUNT
+    );
     assert_eq!(mf_env["data"]["forbiddenCommandCount"], 2);
 }
 
@@ -398,13 +401,19 @@ fn device_daemon_unavailable_direct_not_found_and_invalid_args() {
     assert_eq!(daemon_out.status.code(), Some(11));
 
     let direct_out = bin()
+        .env("MM3A_DISABLE_NATIVE_DISCOVERY", "1")
         .args(["device", "--backend", "direct", "snapshot", "--json"])
         .output()
         .unwrap();
     let direct_env = parse_and_validate_envelope(&direct_out);
-    assert_eq!(direct_env["ok"], false);
-    assert_eq!(direct_env["error"]["code"], "DEVICE_NOT_FOUND");
-    assert_eq!(direct_out.status.code(), Some(3));
+    if direct_env["ok"] == true {
+        // 宿主机恰好连接了真机 MM3A：验证返回合法设备快照信封（离线未连接场景由 backend 单测确定性覆盖）。
+        assert_eq!(direct_env["command"], "device.snapshot");
+        assert!(direct_env["data"]["firmware_version"].is_string());
+    } else {
+        assert_eq!(direct_env["error"]["code"], "DEVICE_NOT_FOUND");
+        assert_eq!(direct_out.status.code(), Some(3));
+    }
 
     let bad_args_out = bin()
         .args(["--json", "device", "--backend", "invalid-mode", "snapshot"])
@@ -492,4 +501,270 @@ fn schema_export_includes_v2_nvram_config() {
     assert!(out_dir.join("V2NvramConfig.schema.json").exists());
     assert!(out_dir.join("index.json").exists());
     let _ = fs::remove_dir_all(&out_dir);
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn cli_volume_delta_mute_toggle_persistence_flags_and_debug_subcommands() {
+    // 1. device volume --set / --delta / --mute toggle / --persist / --temporary
+    for (args, expected_vol, expected_mute) in [
+        (
+            vec![
+                "device",
+                "--backend",
+                "mock",
+                "--mock-track",
+                "v2full",
+                "volume",
+                "--set",
+                "14",
+                "--persist",
+                "--json",
+            ],
+            14,
+            false,
+        ),
+        (
+            vec![
+                "device",
+                "--backend",
+                "mock",
+                "--mock-track",
+                "v2full",
+                "volume",
+                "--delta",
+                "-3",
+                "--json",
+            ],
+            7,
+            false,
+        ),
+        (
+            vec![
+                "device",
+                "--backend",
+                "mock",
+                "--mock-track",
+                "v2full",
+                "volume",
+                "--mute",
+                "toggle",
+                "--json",
+            ],
+            10,
+            true,
+        ),
+    ] {
+        let out = bin().args(args).output().unwrap();
+        let env = parse_and_validate_envelope(&out);
+        assert_eq!(env["ok"], true);
+        assert_eq!(env["command"], "device.volume");
+        assert_eq!(env["data"]["snapshot"]["master_volume"], expected_vol);
+        assert_eq!(env["data"]["snapshot"]["muted"], expected_mute);
+    }
+
+    // delta = 17 越界必须返回 INVALID_ARGS (2)
+    let bad_delta = bin()
+        .args([
+            "device",
+            "--backend",
+            "mock",
+            "--mock-track",
+            "v2full",
+            "volume",
+            "--delta",
+            "17",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    let bad_delta_env = parse_and_validate_envelope(&bad_delta);
+    assert_eq!(bad_delta_env["ok"], false);
+    assert_eq!(bad_delta_env["error"]["code"], "INVALID_ARGS");
+    assert_eq!(bad_delta.status.code(), Some(2));
+
+    // 2. 双模式开关 --temporary / --persist
+    for args in [
+        vec![
+            "device",
+            "--backend",
+            "mock",
+            "--mock-track",
+            "v2full",
+            "lr-reverse",
+            "on",
+            "--temporary",
+            "--json",
+        ],
+        vec![
+            "device",
+            "--backend",
+            "mock",
+            "--mock-track",
+            "v2full",
+            "bt-game-mode",
+            "on",
+            "--persist",
+            "--json",
+        ],
+        vec![
+            "device",
+            "--backend",
+            "mock",
+            "--mock-track",
+            "v2full",
+            "sleep",
+            "--enabled",
+            "true",
+            "--timeout-sec",
+            "300",
+            "--temporary",
+            "--json",
+        ],
+    ] {
+        let out = bin().args(args).output().unwrap();
+        let env = parse_and_validate_envelope(&out);
+        assert_eq!(env["ok"], true);
+    }
+
+    // 3. device debug 子命令（v2debug 放行，v2full 拒绝 UNSUPPORTED_CAPABILITY (6)）
+    let dbg_status = bin()
+        .args([
+            "device",
+            "--backend",
+            "mock",
+            "--mock-track",
+            "v2debug",
+            "debug",
+            "status",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    let dbg_status_env = parse_and_validate_envelope(&dbg_status);
+    assert_eq!(dbg_status_env["ok"], true);
+    assert_eq!(dbg_status_env["command"], "device.debug.status");
+    assert_eq!(dbg_status_env["data"]["armed"], false);
+
+    let dbg_arm = bin()
+        .args([
+            "device",
+            "--backend",
+            "mock",
+            "--mock-track",
+            "v2debug",
+            "debug",
+            "arm",
+            "on",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    let dbg_arm_env = parse_and_validate_envelope(&dbg_arm);
+    assert_eq!(dbg_arm_env["ok"], true);
+    assert_eq!(dbg_arm_env["data"]["armed"], true);
+
+    let dbg_snap = bin()
+        .args([
+            "device",
+            "--backend",
+            "mock",
+            "--mock-track",
+            "v2debug",
+            "debug",
+            "ram-snapshot",
+            "--regions",
+            "v2_cfg_ram,ring_log",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    let dbg_snap_env = parse_and_validate_envelope(&dbg_snap);
+    assert_eq!(dbg_snap_env["ok"], true);
+    assert_eq!(dbg_snap_env["data"]["regions"].as_array().unwrap().len(), 2);
+
+    // v2full 不允许 debug 命令 -> UNSUPPORTED_CAPABILITY (6)
+    let dbg_reject = bin()
+        .args([
+            "device",
+            "--backend",
+            "mock",
+            "--mock-track",
+            "v2full",
+            "debug",
+            "status",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    let dbg_reject_env = parse_and_validate_envelope(&dbg_reject);
+    assert_eq!(dbg_reject_env["ok"], false);
+    assert_eq!(dbg_reject_env["error"]["code"], "UNSUPPORTED_CAPABILITY");
+    assert_eq!(dbg_reject.status.code(), Some(6));
+}
+
+#[test]
+fn protocol_nvram_ext_encode_and_decode_align_with_w2_layout() {
+    // 1. 正常编码与往返解码（D-01 / D-16：magic=0x4532 "2E" LE, bit0=multipoint, bit1=bt_game, 7 B reserved=0）
+    let enc = bin()
+        .args([
+            "protocol",
+            "nvram-ext-encode",
+            "--ext-flags",
+            "0x03",
+            "--left-trim-steps",
+            "25",
+            "--right-trim-steps",
+            "480",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    let enc_env = parse_and_validate_envelope(&enc);
+    assert_eq!(enc_env["ok"], true);
+    assert_eq!(enc_env["command"], "protocol.nvram-ext-encode");
+    assert_eq!(enc_env["data"]["sizeBytes"], 16);
+    assert_eq!(enc_env["data"]["crc8Verify"], true);
+    let hex = enc_env["data"]["hex"].as_str().unwrap();
+    assert_eq!(hex.len(), 32);
+    // 32 45 (magic) | 01 (ver) | 03 (flags) | 19 00 (25 LE) | e0 01 (480 LE) | 00*7 (reserved)
+    assert!(hex.starts_with("324501031900e00100000000000000"));
+
+    let dec = bin()
+        .args(["protocol", "nvram-ext-decode", hex, "--json"])
+        .output()
+        .unwrap();
+    let dec_env = parse_and_validate_envelope(&dec);
+    assert_eq!(dec_env["ok"], true);
+    assert_eq!(dec_env["command"], "protocol.nvram-ext-decode");
+    assert_eq!(dec_env["data"]["integrityOk"], true);
+    assert_eq!(dec_env["data"]["config"]["ext_flags"], 3);
+    assert_eq!(dec_env["data"]["config"]["left_trim_steps"], 25);
+    assert_eq!(dec_env["data"]["config"]["right_trim_steps"], 480);
+
+    // 2. 未定义高位 bit2..7（如 0x04）必须被 encode 拒绝
+    let bad_flags = bin()
+        .args([
+            "protocol",
+            "nvram-ext-encode",
+            "--ext-flags",
+            "0x04",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    let bad_flags_env = parse_and_validate_envelope(&bad_flags);
+    assert_eq!(bad_flags_env["ok"], false);
+    assert_eq!(bad_flags_env["error"]["code"], "INVALID_ARGS");
+
+    // 3. 篡改 CRC 必须被 decode 拒绝
+    let last_byte = u8::from_str_radix(&hex[30..32], 16).unwrap() ^ 0xFF;
+    let bad_hex = format!("{}{last_byte:02x}", &hex[..30]);
+    let bad_crc = bin()
+        .args(["protocol", "nvram-ext-decode", &bad_hex, "--json"])
+        .output()
+        .unwrap();
+    let bad_crc_env = parse_and_validate_envelope(&bad_crc);
+    assert_eq!(bad_crc_env["ok"], false);
+    assert_eq!(bad_crc_env["error"]["code"], "PROTOCOL_ERROR");
 }

@@ -24,9 +24,11 @@ pub use error::ProtocolError;
 pub use gaia::{GaiaFeature, GaiaPdu, gaia_ops};
 pub use hid::{HidCommand, HidResponse};
 pub use nvram::{
-    V2_FLAG_AUTO_SLEEP, V2_FLAG_BOOT_SOURCE_OVERRIDE, V2_FLAG_LED_CUSTOM_RGB, V2_FLAG_LR_REVERSE,
-    V2_FLAG_PROMPT_TONE_MUTED, V2_FLAG_USB_KEEPALIVE, V2_NVRAM_CRC_OFFSET, V2NvramConfig,
-    crc8_smbus,
+    V2_EXT_FLAG_BT_GAME_MODE, V2_EXT_FLAG_MULTIPOINT_LABS, V2_EXT_FLAG_VALID_MASK,
+    V2_FLAG_AUTO_SLEEP, V2_FLAG_BOOT_SOURCE_OVERRIDE, V2_FLAG_LED_CUSTOM_RGB,
+    V2_FLAG_LED_MODE_MASK, V2_FLAG_LED_VU_RHYTHM, V2_FLAG_LR_REVERSE, V2_FLAG_PROMPT_TONE_MUTED,
+    V2_FLAG_USB_KEEPALIVE, V2_FLAG_VALID_MASK, V2_NVRAM_CRC_OFFSET, V2_NVRAM_EXT_CRC_OFFSET,
+    V2NvramConfig, V2NvramExtConfig, crc8_smbus, validate_v2_flags,
 };
 pub use pregain::{
     canonical_pre_gain_readback_q88, clamp_pre_gain_db, encode_pre_gain_q88_clamped,
@@ -34,9 +36,12 @@ pub use pregain::{
     q88_to_db, q88_to_sixtieth_db, sixtieth_db_to_db, sixtieth_db_to_q88, validate_pre_gain_q88,
 };
 pub use types::{
-    BootConfig, DangerousActionConfirm, DebugCommand, DeviceCapabilities, DeviceSnapshot, EqPreset,
-    FILTER_TYPE_TO_INTERNAL_LUT, FilterType, FirmwareTrack, InputSource, LedConfig, PeqBand,
-    SleepConfig, StereoVuTelemetry, sample_rate_from_sys52,
+    BootConfig, DangerousActionConfirm, DebugAgentStatus, DebugCommand, DebugRingEvent,
+    DebugRingLog, DeviceCapabilities, DeviceSnapshot, EqPreset, FILTER_TYPE_TO_INTERNAL_LUT,
+    FilterType, FirmwareTrack, InputSource, LedConfig, LedMode, MuteAction, PeqBand,
+    PersistenceMode, SleepConfig, StereoVuTelemetry, SwitchFeature, SwitchPersistencePolicy,
+    VolumeCommand, sample_rate_from_sys52, switch_persistence_policy,
+    switch_persistence_policy_for_track,
 };
 
 #[cfg(test)]
@@ -525,6 +530,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn v21_hid_0x3b_0x3c_0x3d_roundtrip_and_guards() {
         // 1. HID 0x3B VU_TELEMETRY (14 B 响应)
         let vu_req = hid::encode_vu_telemetry_v21_read().unwrap();
@@ -590,6 +596,21 @@ mod tests {
             &hid::encode_bt_multipoint_labs_write(false, false).unwrap()[..7],
             &[0x4B, 0x01, 0x3C, 0x03, 0x04, 0x00, 0x00]
         );
+        // 冻结固件线协议 [0x04, multipoint_en, ldac_en]：ldac_en=0 -> ldac_forced_off=true；ldac_en=1 -> ldac_forced_off=false。
+        let mut mp_on_ldac_off = [0_u8; HID_REPORT_LEN];
+        mp_on_ldac_off[..7].copy_from_slice(&[0x4B, 0x80, 0x3C, 0x03, 0x04, 0x01, 0x00]);
+        assert_eq!(
+            hid::decode_bt_multipoint_labs_response(&mp_on_ldac_off).unwrap(),
+            (true, true)
+        );
+        let mut mp_off_ldac_on = [0_u8; HID_REPORT_LEN];
+        mp_off_ldac_on[..7].copy_from_slice(&[0x4B, 0x80, 0x3C, 0x03, 0x04, 0x00, 0x01]);
+        assert_eq!(
+            hid::decode_bt_multipoint_labs_response(&mp_off_ldac_on).unwrap(),
+            (false, false)
+        );
+        assert_eq!(PeqBand::off(5).filter_type, FilterType::Off);
+        assert_eq!(PeqBand::off(5).index, 5);
 
         // 3. HID 0x3D ACOUSTIC_CAL (0x01 0.05 dB 平衡仅衰减 + 0x02 单声道下混)
         assert!(matches!(
@@ -832,5 +853,705 @@ Filter 8: ON None
                 ..
             })
         ));
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn persistence_policy_table_and_volume_command_boundary_validation() {
+        // 1. 策略表默认、能力轨道感知与冲突校验（D-17）
+        assert_eq!(
+            switch_persistence_policy(SwitchFeature::MasterVolume),
+            SwitchPersistencePolicy::DualMode {
+                default_mode: PersistenceMode::Temporary
+            }
+        );
+        assert_eq!(
+            switch_persistence_policy(SwitchFeature::LrReverse),
+            SwitchPersistencePolicy::DualMode {
+                default_mode: PersistenceMode::Persistent
+            }
+        );
+        assert_eq!(
+            switch_persistence_policy_for_track(SwitchFeature::LrReverse, FirmwareTrack::V2Lite),
+            SwitchPersistencePolicy::PersistentOnly
+        );
+        assert_eq!(
+            switch_persistence_policy_for_track(SwitchFeature::LrReverse, FirmwareTrack::Stock125),
+            SwitchPersistencePolicy::PersistentOnly
+        );
+        assert_eq!(
+            switch_persistence_policy_for_track(SwitchFeature::LrReverse, FirmwareTrack::V2Full),
+            SwitchPersistencePolicy::DualMode {
+                default_mode: PersistenceMode::Persistent
+            }
+        );
+        assert_eq!(
+            switch_persistence_policy_for_track(
+                SwitchFeature::PromptToneMuted,
+                FirmwareTrack::V2Full
+            ),
+            SwitchPersistencePolicy::DualMode {
+                default_mode: PersistenceMode::Persistent
+            }
+        );
+        assert_eq!(
+            switch_persistence_policy_for_track(
+                SwitchFeature::PromptToneMuted,
+                FirmwareTrack::V2Lite
+            ),
+            SwitchPersistencePolicy::PersistentOnly
+        );
+        assert_eq!(
+            switch_persistence_policy(SwitchFeature::MonoDownmix),
+            SwitchPersistencePolicy::TemporaryOnly
+        );
+        assert_eq!(
+            switch_persistence_policy(SwitchFeature::Ldac),
+            SwitchPersistencePolicy::PersistentOnly
+        );
+        assert_eq!(
+            switch_persistence_policy(SwitchFeature::MasterVolume)
+                .resolve(None)
+                .unwrap(),
+            PersistenceMode::Temporary
+        );
+        assert_eq!(
+            switch_persistence_policy(SwitchFeature::MasterVolume)
+                .resolve(Some(PersistenceMode::Persistent))
+                .unwrap(),
+            PersistenceMode::Persistent
+        );
+        assert!(
+            switch_persistence_policy(SwitchFeature::MonoDownmix)
+                .resolve(Some(PersistenceMode::Persistent))
+                .is_err()
+        );
+        assert!(
+            switch_persistence_policy(SwitchFeature::Ldac)
+                .resolve(Some(PersistenceMode::Temporary))
+                .is_err()
+        );
+
+        // 2. VolumeCommand 边界：delta = ±16 合法，±17 拒绝；level = 0/16 合法，17 拒绝
+        for delta in [-16_i8, -1, 0, 1, 16] {
+            let cmd = VolumeCommand::RelativeStep {
+                delta,
+                unmute_on_up: true,
+            };
+            let hid_frame = hid::encode_master_vol_command(cmd).unwrap();
+            assert_eq!(&hid_frame[..4], &[0x4B, 0x01, 0x24, 0x03]);
+            assert_eq!(hid_frame[4], 0xFE);
+            assert_eq!(hid_frame[5], delta.to_ne_bytes()[0]);
+            assert_eq!(hid_frame[6], 1);
+            assert_eq!(
+                hid::decode_volume_command_payload(&hid_frame[4..7]).unwrap(),
+                cmd
+            );
+
+            let f31 = gaia::f31_set_master_vol_command(cmd).unwrap();
+            assert!(f31.len() <= BLE_GAIA_MAX_RX_LEN);
+            assert_eq!(&f31[..4], &[0x00, 0x1D, 0x3E, 0x04]);
+            assert_eq!(hid::decode_volume_command_payload(&f31[4..]).unwrap(), cmd);
+        }
+        for bad_delta in [-17_i8, 17, i8::MIN, i8::MAX] {
+            assert!(matches!(
+                hid::encode_master_vol_command(VolumeCommand::RelativeStep {
+                    delta: bad_delta,
+                    unmute_on_up: true
+                }),
+                Err(ProtocolError::InvalidParameter { field: "delta", .. })
+            ));
+            assert!(matches!(
+                gaia::f31_set_master_vol_command(VolumeCommand::RelativeStep {
+                    delta: bad_delta,
+                    unmute_on_up: false
+                }),
+                Err(ProtocolError::InvalidParameter { field: "delta", .. })
+            ));
+        }
+
+        // Absolute + persist=0/1 与 level=17 越界拒绝
+        for persistence in [PersistenceMode::Temporary, PersistenceMode::Persistent] {
+            let cmd = VolumeCommand::Absolute {
+                level: 16,
+                mute: MuteAction::Toggle,
+                persistence,
+            };
+            let f = hid::encode_master_vol_command(cmd).unwrap();
+            assert_eq!(
+                &f[..7],
+                &[0x4B, 0x01, 0x24, 0x03, 16, 2, persistence.as_u8()]
+            );
+            assert_eq!(hid::decode_volume_command_payload(&f[4..7]).unwrap(), cmd);
+        }
+        assert!(matches!(
+            hid::encode_master_vol_command(VolumeCommand::Absolute {
+                level: 17,
+                mute: MuteAction::Unchanged,
+                persistence: PersistenceMode::Temporary,
+            }),
+            Err(ProtocolError::InvalidParameter {
+                field: "volume",
+                ..
+            })
+        ));
+
+        // MuteOnly(0xFF) 仅允许 Unmute(0)/Mute(1)/Toggle(2)，严格拒绝 Unchanged(0xFF)（D-06）
+        let mute_toggle = VolumeCommand::MuteOnly(MuteAction::Toggle);
+        let mf = hid::encode_master_vol_command(mute_toggle).unwrap();
+        assert_eq!(&mf[..6], &[0x4B, 0x01, 0x24, 0x02, 0xFF, 0x02]);
+        assert_eq!(
+            hid::decode_volume_command_payload(&mf[4..6]).unwrap(),
+            mute_toggle
+        );
+        assert!(matches!(
+            VolumeCommand::MuteOnly(MuteAction::Unchanged).validate(),
+            Err(ProtocolError::InvalidParameter { field: "mute", .. })
+        ));
+        assert!(matches!(
+            hid::encode_master_vol_command(VolumeCommand::MuteOnly(MuteAction::Unchanged)),
+            Err(ProtocolError::InvalidParameter { field: "mute", .. })
+        ));
+        assert!(matches!(
+            gaia::f31_set_master_vol_command(VolumeCommand::MuteOnly(MuteAction::Unchanged)),
+            Err(ProtocolError::InvalidParameter { field: "mute", .. })
+        ));
+        assert!(matches!(
+            hid::decode_volume_command_payload(&[0xFF, 0xFF]),
+            Err(ProtocolError::InvalidParameter { field: "mute", .. })
+        ));
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn dual_mode_switch_encoders_and_v2_nvram_ext_config_roundtrip_and_tamper_rejection() {
+        // 1. 全部双模式开关 persist=0/1 线字节对齐
+        for mode in [PersistenceMode::Temporary, PersistenceMode::Persistent] {
+            let p = mode.as_u8();
+            assert_eq!(
+                &hid::encode_lr_reverse_write_with_persistence(true, mode).unwrap()[..6],
+                &[0x4B, 0x01, 0x30, 0x02, 0x01, p]
+            );
+            assert_eq!(
+                &hid::encode_auto_sleep_write_with_persistence(true, mode).unwrap()[..6],
+                &[0x4B, 0x01, 0x39, 0x02, 0x01, p]
+            );
+            assert_eq!(
+                &hid::encode_sleep_timeout_write_with_persistence(600, mode).unwrap()[..7],
+                &[0x4B, 0x01, 0x2A, 0x03, 0x58, 0x02, p]
+            );
+            assert_eq!(
+                gaia::f31_set_auto_sleep_with_persistence(true, 600, mode).unwrap(),
+                vec![0x00, 0x1D, 0x3E, 0x02, 0x01, 0x58, 0x02, p]
+            );
+            assert_eq!(
+                &hid::encode_boot_config_write_with_persistence(
+                    Some(InputSource::Usb),
+                    0x30,
+                    0x10,
+                    mode
+                )
+                .unwrap()[..8],
+                &[0x4B, 0x01, 0x29, 0x04, 0x01, 0x30, 0x10, p]
+            );
+            assert_eq!(
+                gaia::f31_set_boot_config_with_persistence(
+                    Some(InputSource::Usb),
+                    0x30,
+                    0x10,
+                    mode
+                )
+                .unwrap(),
+                vec![0x00, 0x1D, 0x3E, 0x09, 0x01, 0x30, 0x10, p]
+            );
+            assert_eq!(
+                &hid::encode_bt_game_mode_write_with_persistence(true, mode).unwrap()[..7],
+                &[0x4B, 0x01, 0x3C, 0x03, 0x01, 0x01, p]
+            );
+            assert_eq!(
+                gaia::f31_set_bt_game_mode_with_persistence(true, mode).unwrap(),
+                vec![0x00, 0x1D, 0x3E, 0x0B, 0x01, p]
+            );
+            assert_eq!(
+                &hid::encode_bt_multipoint_labs_write_with_persistence(true, true, mode).unwrap()
+                    [..8],
+                &[0x4B, 0x01, 0x3C, 0x04, 0x04, 0x01, 0x01, p]
+            );
+            assert_eq!(
+                gaia::f31_set_bt_multipoint_labs_with_persistence(true, true, mode).unwrap(),
+                vec![0x00, 0x1D, 0x3E, 0x0E, 0x01, 0x01, p]
+            );
+            assert_eq!(
+                &hid::encode_lr_balance_write_with_persistence(-0.5, -1.0, mode).unwrap()[..10],
+                &[0x4B, 0x01, 0x3D, 0x06, 0x01, 10, 0, 20, 0, p]
+            );
+            assert_eq!(
+                gaia::f31_set_lr_balance_with_persistence(-0.5, -1.0, mode).unwrap(),
+                vec![0x00, 0x1D, 0x3E, 0x0F, 0x01, 10, 0, 20, 0, p]
+            );
+        }
+
+        // 2. V2NvramExtConfig (0xD0..0xDF, magic=0x4532, schema_ver=1, CRC-8/SMBUS，严格对齐 W2 D-01)
+        assert_eq!(V2_EXT_FLAG_MULTIPOINT_LABS, 0x01);
+        assert_eq!(V2_EXT_FLAG_BT_GAME_MODE, 0x02);
+        assert_eq!(V2_EXT_FLAG_VALID_MASK, 0x03);
+
+        let ext = V2NvramExtConfig {
+            schema_ver: 1,
+            ext_flags: V2_EXT_FLAG_MULTIPOINT_LABS | V2_EXT_FLAG_BT_GAME_MODE,
+            left_trim_steps: 25,
+            right_trim_steps: 480,
+            reserved: [0; 7],
+        };
+        let encoded = ext.encode().unwrap();
+        assert_eq!(encoded.len(), 16);
+        assert_eq!(&encoded[0..2], &[0x32, 0x45]); // "2E" LE = 0x4532
+        assert_eq!(encoded[2], 1);
+        assert_eq!(encoded[3], 0x03); // bit0=multipoint, bit1=bt_game
+        assert_eq!(&encoded[4..6], &25_u16.to_le_bytes());
+        assert_eq!(&encoded[6..8], &480_u16.to_le_bytes());
+        assert_eq!(&encoded[8..15], &[0_u8; 7]);
+        let decoded = V2NvramExtConfig::decode(&encoded).unwrap();
+        assert_eq!(decoded, ext);
+        assert!(decoded.multipoint_labs());
+        assert!(decoded.bt_game_mode());
+        assert!((decoded.left_attenuation_db() - (-1.25)).abs() < 1e-4);
+        assert!((decoded.right_attenuation_db() - (-24.0)).abs() < 1e-4);
+
+        // 损坏拒收：CRC 翻转、未定义高位 bit2..7、非零保留字节、错误魔数、错误长度、错误版本、越界步数
+        let mut bad_crc = encoded;
+        bad_crc[4] ^= 0x01;
+        assert!(matches!(
+            V2NvramExtConfig::decode(&bad_crc),
+            Err(ProtocolError::InvalidChecksum { .. })
+        ));
+        let bad_flags_encode = V2NvramExtConfig {
+            ext_flags: 0x04,
+            ..ext
+        };
+        assert!(matches!(
+            bad_flags_encode.encode(),
+            Err(ProtocolError::InvalidParameter {
+                field: "v2_cfg_ext.ext_flags",
+                ..
+            })
+        ));
+        let mut bad_flags_raw = encoded;
+        bad_flags_raw[3] = 0x08;
+        bad_flags_raw[15] = crc8_smbus(&bad_flags_raw[..15]);
+        assert!(matches!(
+            V2NvramExtConfig::decode(&bad_flags_raw),
+            Err(ProtocolError::InvalidParameter {
+                field: "v2_cfg_ext.ext_flags",
+                ..
+            })
+        ));
+        let bad_reserved = V2NvramExtConfig {
+            reserved: [0x0C, 0, 0, 0, 0, 0, 0],
+            ..ext
+        };
+        assert!(matches!(
+            bad_reserved.encode(),
+            Err(ProtocolError::InvalidParameter {
+                field: "v2_cfg_ext.reserved",
+                ..
+            })
+        ));
+        let mut bad_magic = encoded;
+        bad_magic[0] = 0x00;
+        assert!(matches!(
+            V2NvramExtConfig::decode(&bad_magic),
+            Err(ProtocolError::InvalidParameter {
+                field: "v2_cfg_ext.magic",
+                ..
+            })
+        ));
+        assert!(matches!(
+            V2NvramExtConfig::decode(&encoded[..15]),
+            Err(ProtocolError::InvalidParameter {
+                field: "v2_cfg_ext",
+                ..
+            })
+        ));
+        let bad_steps = V2NvramExtConfig {
+            left_trim_steps: 481,
+            ..ext
+        };
+        assert!(bad_steps.encode().is_err());
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn gaia_f31_ack_and_error_bit_strict_decoding() {
+        // 合法 F31 op 0x0C/0x0D ACK 校验（D-07）
+        assert!(
+            gaia::decode_f31_ack_response(
+                &[0x00, 0x1D, 0x3F, 0x0C, 0x01],
+                gaia_ops::F31_BT_ENTER_PAIRING
+            )
+            .is_ok()
+        );
+        assert!(
+            gaia::decode_f31_ack_response(
+                &[0x00, 0x1D, 0x3F, 0x0D, 0x01],
+                gaia_ops::F31_BT_CLEAR_PDL
+            )
+            .is_ok()
+        );
+        // op & 0x80 设备错误位必须映射为强类型 GaiaDeviceError
+        assert!(matches!(
+            gaia::decode_f31_ack_response(
+                &[0x00, 0x1D, 0x3F, 0x8C, 0x05],
+                gaia_ops::F31_BT_ENTER_PAIRING
+            ),
+            Err(ProtocolError::GaiaDeviceError {
+                feature: 0x3E,
+                op: 0x0C,
+                code: 0x05
+            })
+        ));
+        assert!(matches!(
+            gaia::decode_f31_ack_response(
+                &[0x00, 0x1D, 0x3F, 0x8D, 0x01],
+                gaia_ops::F31_BT_CLEAR_PDL
+            ),
+            Err(ProtocolError::GaiaDeviceError {
+                feature: 0x3E,
+                op: 0x0D,
+                code: 0x01
+            })
+        ));
+        // 全部 decode_f31_* 均识别 op & 0x80
+        assert!(matches!(
+            gaia::decode_f31_auto_sleep_response(&[0x00, 0x1D, 0x3F, 0x82, 0x05]),
+            Err(ProtocolError::GaiaDeviceError {
+                feature: 0x3E,
+                op: 0x02,
+                code: 0x05
+            })
+        ));
+        assert!(matches!(
+            gaia::decode_f31_master_vol_response(&[0x00, 0x1D, 0x3F, 0x84, 0x05]),
+            Err(ProtocolError::GaiaDeviceError {
+                feature: 0x3E,
+                op: 0x04,
+                code: 0x05
+            })
+        ));
+        assert!(matches!(
+            gaia::decode_f31_led_ctrl_response(&[0x00, 0x1D, 0x3F, 0x86, 0x05]),
+            Err(ProtocolError::GaiaDeviceError {
+                feature: 0x3E,
+                op: 0x06,
+                code: 0x05
+            })
+        ));
+        assert!(matches!(
+            gaia::decode_f31_compact_snapshot_response(&[0x00, 0x1D, 0x3F, 0x87, 0x01], "1.2.5"),
+            Err(ProtocolError::GaiaDeviceError {
+                feature: 0x3E,
+                op: 0x07,
+                code: 0x01
+            })
+        ));
+        assert!(matches!(
+            gaia::decode_f31_boot_config_response(&[0x00, 0x1D, 0x3F, 0x89, 0x05]),
+            Err(ProtocolError::GaiaDeviceError {
+                feature: 0x3E,
+                op: 0x09,
+                code: 0x05
+            })
+        ));
+        assert!(matches!(
+            gaia::decode_f31_vu_telemetry_response(&[0x00, 0x1D, 0x3F, 0x8A, 0x01]),
+            Err(ProtocolError::GaiaDeviceError {
+                feature: 0x3E,
+                op: 0x0A,
+                code: 0x01
+            })
+        ));
+        assert!(matches!(
+            gaia::decode_f31_bt_game_mode_response(&[0x00, 0x1D, 0x3F, 0x8B, 0x05]),
+            Err(ProtocolError::GaiaDeviceError {
+                feature: 0x3E,
+                op: 0x0B,
+                code: 0x05
+            })
+        ));
+        assert!(matches!(
+            gaia::decode_f31_bt_multipoint_labs_response(&[0x00, 0x1D, 0x3F, 0x8E, 0x05]),
+            Err(ProtocolError::GaiaDeviceError {
+                feature: 0x3E,
+                op: 0x0E,
+                code: 0x05
+            })
+        ));
+        assert!(matches!(
+            gaia::decode_f31_lr_balance_response(&[0x00, 0x1D, 0x3F, 0x8F, 0x05]),
+            Err(ProtocolError::GaiaDeviceError {
+                feature: 0x3E,
+                op: 0x0F,
+                code: 0x05
+            })
+        ));
+        assert!(matches!(
+            gaia::decode_f31_mono_downmix_response(&[0x00, 0x1D, 0x3F, 0x8F, 0x05]),
+            Err(ProtocolError::GaiaDeviceError {
+                feature: 0x3E,
+                op: 0x0F,
+                code: 0x05
+            })
+        ));
+        assert!(
+            gaia::decode_f5_set_eq_preset_ack_response(&[0x00, 0x1D, 0x0B, 0x03, 0x01]).is_ok()
+        );
+        assert!(matches!(
+            gaia::decode_f5_set_eq_preset_ack_response(&[0x00, 0x1D, 0x0B, 0x83, 0x05]),
+            Err(ProtocolError::GaiaDeviceError {
+                feature: 0x0A,
+                op: 0x03,
+                code: 0x05
+            })
+        ));
+    }
+
+    #[test]
+    fn hid_0x3e_debug_agent_codecs_and_whitelist_guards() {
+        assert_eq!(HidCommand::DebugAgent.as_u8(), 0x3E);
+        assert_eq!(
+            &hid::encode_debug_agent_arm_read().unwrap()[..5],
+            &[0x4B, 0x80, 0x3E, 0x01, 0x00]
+        );
+        assert_eq!(
+            &hid::encode_debug_agent_arm_write(true).unwrap()[..6],
+            &[0x4B, 0x01, 0x3E, 0x02, 0x00, 0x01]
+        );
+        let mut arm_rsp = [0_u8; HID_REPORT_LEN];
+        arm_rsp[..7].copy_from_slice(&[0x4B, 0x80, 0x3E, 0x03, 0x00, 0x01, 0x03]);
+        let st = hid::decode_debug_agent_arm_response(&arm_rsp).unwrap();
+        assert!(st.armed);
+        assert_eq!(st.ring_head, 3);
+
+        assert_eq!(
+            &hid::encode_debug_agent_ring_log_push(0xA5).unwrap()[..6],
+            &[0x4B, 0x01, 0x3E, 0x02, 0x01, 0xA5]
+        );
+        let mut ring_rsp = [0_u8; HID_REPORT_LEN];
+        ring_rsp[..11].copy_from_slice(&[0x4B, 0x80, 0x3E, 0x07, 0x01, 0x01, 0xA5, 0, 0, 0, 0]);
+        let ring = hid::decode_debug_agent_ring_log_response(&ring_rsp).unwrap();
+        assert_eq!(ring.head, 1);
+        assert_eq!(ring.entries, [0xA5, 0, 0, 0, 0]);
+
+        // RAM peek 白名单与边界长度 1..=16 校验
+        let peek_req = hid::encode_debug_agent_ram_peek(0x0002_BBE0, 16).unwrap();
+        assert_eq!(
+            &peek_req[..10],
+            &[0x4B, 0x80, 0x3E, 0x06, 0x02, 0xE0, 0xBB, 0x02, 0x00, 16]
+        );
+        assert!(hid::encode_debug_agent_ram_peek(0x0002_BBE0, 0).is_err());
+        assert!(hid::encode_debug_agent_ram_peek(0x0002_BBE0, 17).is_err());
+        // MMIO 与越出窗口边界必须拒绝
+        assert!(hid::encode_debug_agent_ram_peek(0x0000_0068, 4).is_err());
+        assert!(hid::encode_debug_agent_ram_peek(0x0002_BBFC, 8).is_err());
+
+        let mut peek_rsp = [0_u8; HID_REPORT_LEN];
+        peek_rsp[..10]
+            .copy_from_slice(&[0x4B, 0x80, 0x3E, 0x06, 0x02, 0x04, 0x56, 0x32, 0x01, 0x00]);
+        assert_eq!(
+            hid::decode_debug_agent_ram_peek_response(&peek_rsp, 4).unwrap(),
+            vec![0x56, 0x32, 0x01, 0x00]
+        );
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn led_mode_vu_rhythm_nvram_mutex_and_codecs() {
+        assert_eq!(V2_FLAG_LED_VU_RHYTHM, 0x40);
+        assert_eq!(V2_FLAG_LED_MODE_MASK, 0x44);
+        assert_eq!(V2_FLAG_VALID_MASK, 0x7F);
+
+        assert_eq!(LedMode::try_from(0).unwrap(), LedMode::Stock);
+        assert_eq!(LedMode::try_from(1).unwrap(), LedMode::CustomRgb);
+        assert_eq!(LedMode::try_from(2).unwrap(), LedMode::VuRhythm);
+        assert!(LedMode::try_from(3).is_err());
+        assert!(LedMode::try_from(0xFF).is_err());
+
+        assert_eq!(LedMode::from_v2_flags(0x00).unwrap(), LedMode::Stock);
+        assert_eq!(LedMode::from_v2_flags(0x04).unwrap(), LedMode::CustomRgb);
+        assert_eq!(LedMode::from_v2_flags(0x40).unwrap(), LedMode::VuRhythm);
+        assert!(LedMode::from_v2_flags(0x44).is_err());
+        assert!(LedMode::from_v2_flags(0x7F).is_err());
+
+        // NVRAM v2_cfg_t 编解码允许 bit6=0x40，拒绝 bit7=0x80 与互斥 0x44
+        let vu_nv = V2NvramConfig {
+            flags: V2_FLAG_LED_VU_RHYTHM | V2_FLAG_PROMPT_TONE_MUTED,
+            led_brightness: 180,
+            custom_rgb: [0x11, 0x22, 0x33],
+            ..V2NvramConfig::default()
+        };
+        let encoded = vu_nv.encode().unwrap();
+        let decoded = V2NvramConfig::decode(&encoded).unwrap();
+        assert_eq!(decoded, vu_nv);
+        assert_eq!(decoded.led_mode().unwrap(), LedMode::VuRhythm);
+        assert!(decoded.led_vu_rhythm_enabled());
+        assert!(!decoded.led_custom_rgb_enabled());
+
+        assert!(
+            V2NvramConfig {
+                flags: V2_FLAG_LED_CUSTOM_RGB | V2_FLAG_LED_VU_RHYTHM,
+                ..V2NvramConfig::default()
+            }
+            .encode()
+            .is_err()
+        );
+        assert!(
+            V2NvramConfig {
+                flags: 0x80,
+                ..V2NvramConfig::default()
+            }
+            .encode()
+            .is_err()
+        );
+        let mut bad_raw = encoded;
+        bad_raw[3] = 0x44;
+        bad_raw[V2_NVRAM_CRC_OFFSET] = crc8_smbus(&bad_raw[..V2_NVRAM_CRC_OFFSET]);
+        assert!(V2NvramConfig::decode(&bad_raw).is_err());
+
+        // HID 0x25 & GAIA F31 op 0x05/0x06 编解码 mode=2 (VuRhythm) 并拒收 mode>=3
+        let vu_cfg = LedConfig::from_mode(LedMode::VuRhythm, 200, [0xAA, 0xBB, 0xCC], false);
+        let hid_req = hid::encode_led_ctrl_write(&vu_cfg).unwrap();
+        assert_eq!(
+            &hid_req[..10],
+            &[0x4B, 0x01, 0x25, 0x06, 0x02, 200, 0xAA, 0xBB, 0xCC, 0x00]
+        );
+        let mut hid_rsp = [0_u8; HID_REPORT_LEN];
+        hid_rsp[..9].copy_from_slice(&[0x4B, 0x80, 0x25, 0x05, 0x02, 200, 0xAA, 0xBB, 0xCC]);
+        let got_hid = hid::decode_led_ctrl_response(&hid_rsp).unwrap();
+        assert_eq!(got_hid.mode, LedMode::VuRhythm);
+        assert!(!got_hid.custom_rgb_enabled);
+        hid_rsp[4] = 0x03;
+        assert!(hid::decode_led_ctrl_response(&hid_rsp).is_err());
+
+        let gaia_req = gaia::f31_set_led_ctrl(&vu_cfg).unwrap();
+        assert_eq!(
+            gaia_req,
+            vec![0x00, 0x1D, 0x3E, 0x06, 0x02, 200, 0xAA, 0xBB, 0xCC, 0x00]
+        );
+        let got_gaia = gaia::decode_f31_led_ctrl_response(&[
+            0x00, 0x1D, 0x3F, 0x06, 0x02, 200, 0xAA, 0xBB, 0xCC,
+        ])
+        .unwrap();
+        assert_eq!(got_gaia.mode, LedMode::VuRhythm);
+        assert!(
+            gaia::decode_f31_led_ctrl_response(&[
+                0x00, 0x1D, 0x3F, 0x06, 0x03, 200, 0xAA, 0xBB, 0xCC,
+            ])
+            .is_err()
+        );
+
+        // boot_config 拒收同时置位 0x44 及保留位 bit7 (0x80)
+        for (mask, val) in [
+            (0x44_u8, 0x44_u8),
+            (0x80, 0x80),
+            (0xFF, 0x80),
+            (0x80, 0x00),
+            (0x00, 0x80),
+        ] {
+            assert!(
+                matches!(
+                    hid::encode_boot_config_write(None, mask, val),
+                    Err(ProtocolError::InvalidParameter {
+                        field: "boot_config.flags",
+                        ..
+                    })
+                ),
+                "HID 0x29 必须拒收 mask=0x{mask:02X}, val=0x{val:02X}"
+            );
+            assert!(
+                matches!(
+                    hid::encode_boot_config_write_with_persistence(
+                        None,
+                        mask,
+                        val,
+                        PersistenceMode::Persistent,
+                    ),
+                    Err(ProtocolError::InvalidParameter {
+                        field: "boot_config.flags",
+                        ..
+                    })
+                ),
+                "HID 0x29 with_persistence 必须拒收 mask=0x{mask:02X}, val=0x{val:02X}"
+            );
+            assert!(
+                matches!(
+                    gaia::f31_set_boot_config(None, Some(mask), Some(val)),
+                    Err(ProtocolError::InvalidParameter {
+                        field: "boot_config.flags",
+                        ..
+                    })
+                ),
+                "GAIA F31 op 0x09 必须拒收 mask=0x{mask:02X}, val=0x{val:02X}"
+            );
+            assert!(
+                matches!(
+                    gaia::f31_set_boot_config_with_persistence(
+                        None,
+                        mask,
+                        val,
+                        PersistenceMode::Persistent,
+                    ),
+                    Err(ProtocolError::InvalidParameter {
+                        field: "boot_config.flags",
+                        ..
+                    })
+                ),
+                "GAIA F31 op 0x09 with_persistence 必须拒收 mask=0x{mask:02X}, val=0x{val:02X}"
+            );
+        }
+    }
+
+    #[test]
+    fn debug_ring_event_exhaustive_roundtrip_and_chronology() {
+        for b in 0_u8..=255 {
+            let evt = DebugRingEvent::from_byte(b);
+            assert_eq!(evt.as_byte(), b, "byte=0x{b:02X}");
+        }
+        assert_eq!(DebugRingEvent::from_byte(0x00), DebugRingEvent::Empty);
+        assert_eq!(DebugRingEvent::from_byte(0xC1), DebugRingEvent::Ep0SetMute);
+        assert_eq!(DebugRingEvent::from_byte(0xC2), DebugRingEvent::Ep0SetVol);
+        assert_eq!(DebugRingEvent::from_byte(0xC3), DebugRingEvent::Ep0GetCur);
+        assert_eq!(DebugRingEvent::from_byte(0xC4), DebugRingEvent::Ep0GetRange);
+        assert_eq!(DebugRingEvent::from_byte(0xCE), DebugRingEvent::Ep0Other);
+        assert_eq!(DebugRingEvent::from_byte(0xD0), DebugRingEvent::I2cRead);
+        assert_eq!(DebugRingEvent::from_byte(0xD1), DebugRingEvent::I2cWrite);
+        assert_eq!(DebugRingEvent::from_byte(0xDE), DebugRingEvent::I2cNack);
+        assert_eq!(DebugRingEvent::from_byte(0xDF), DebugRingEvent::I2cBlock);
+        assert_eq!(DebugRingEvent::from_byte(0xE0), DebugRingEvent::Disarm);
+        assert_eq!(DebugRingEvent::from_byte(0xE1), DebugRingEvent::Arm);
+        assert_eq!(DebugRingEvent::from_byte(0xE2), DebugRingEvent::RamPeek);
+        assert_eq!(
+            DebugRingEvent::from_byte(0xA5),
+            DebugRingEvent::Custom { code: 0xA5 }
+        );
+        assert_eq!(DebugRingEvent::Ep0SetVol.category(), "ep0");
+        assert_eq!(DebugRingEvent::I2cBlock.category(), "i2c");
+        assert_eq!(DebugRingEvent::Arm.category(), "agent");
+        assert_eq!(DebugRingEvent::Custom { code: 0x55 }.category(), "custom");
+
+        let log = DebugRingLog {
+            head: 2,
+            entries: [0xC3, 0xC4, 0xE1, 0xC1, 0xC2],
+        };
+        let ordered = log.chronological_entries();
+        assert_eq!(
+            ordered.map(|(_, _, e)| e),
+            [
+                DebugRingEvent::Arm,
+                DebugRingEvent::Ep0SetMute,
+                DebugRingEvent::Ep0SetVol,
+                DebugRingEvent::Ep0GetCur,
+                DebugRingEvent::Ep0GetRange,
+            ]
+        );
     }
 }

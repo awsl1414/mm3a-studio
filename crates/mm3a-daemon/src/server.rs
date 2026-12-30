@@ -53,14 +53,20 @@ impl DaemonServer {
 
     #[cfg(unix)]
     async fn serve_unix(&self, mut shutdown_rx: watch::Receiver<bool>) -> Result<(), DaemonError> {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
         use tokio::net::{UnixListener, UnixStream};
 
         let endpoint = self.runtime.config().endpoint.clone();
         if let Some(parent) = endpoint.parent()
             && !parent.as_os_str().is_empty()
+            && !parent.exists()
         {
-            std::fs::create_dir_all(parent)?;
+            // 自建父目录强制仅当前用户可访问（0700），防止多用户目录下被预占或窥探。
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(parent)?;
+            std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
         }
 
         // 启动前探测并清理陈旧 socket 文件；若已有存活实例在监听则拒绝覆盖。
@@ -326,13 +332,13 @@ async fn handle_connection_line(
     runtime.handle_ndjson_line_async(line).await
 }
 
-enum ReadLineStatus {
+pub(crate) enum ReadLineStatus {
     Line,
     Eof,
     TooLarge,
 }
 
-async fn read_bounded_line<R: AsyncBufReadExt + Unpin>(
+pub(crate) async fn read_bounded_line<R: AsyncBufReadExt + Unpin>(
     reader: &mut R,
     out: &mut Vec<u8>,
     max_bytes: usize,

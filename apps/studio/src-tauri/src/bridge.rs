@@ -3,39 +3,42 @@
 //!
 //! 生产路径严禁任何 `unsafe`、`unwrap()`、`expect()`、`panic!`，严禁静默吞错或明文输出凭据。
 
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use mm3a_community::{
-    AccountLoginRequest, CommunityClient, CommunityClientConfig, CommunityPeqBand,
-    CommunityPeqConfig, CommunityRegion, CredentialStore, PeqListQuery, mask_account_hint,
-    sanitize_community_peq_for_mm3a,
+    AccountEmailRegisterRequest, AccountLoginRequest, CommunityClient, CommunityClientConfig,
+    CommunityPeqBand, CommunityPeqConfig, CommunityRegion, CredentialStore, PeqListQuery,
+    mask_account_hint, sanitize_community_peq_for_mm3a,
 };
 use mm3a_core::{
     ACM8625S_ADDR_MASTER_RIGHT, ACM8625S_ADDR_SLAVE_LEFT, is_allowed_acm_addr,
     validate_acm_i2c_read, validate_acm_i2c_write,
 };
 use mm3a_fot::{
-    FOT_SIZE, FotInspection, PatchBundleSpec, PatchChunk, XRES_SILENT_PROMPT_TARGETS,
-    XRES_SILENT_TARGET_FLASH_ADDR, XRES_SILENT_TARGET_SIZE, apply_patch_bundle, inspect_fot,
-    parse_xres, unpack_fot,
+    FOT_SIZE, apply_patch_bundle, builtin_patch_bundle, detect_fot_profile_from_bytes, inspect_fot,
 };
 use mm3a_protocol::constants::{
     MM3A_PRODUCT_UUID, PEQ_BAND_COUNT, PEQ_GAIN_MAX_DB, PRE_GAIN_MAX_DB, PRE_GAIN_MIN_DB,
 };
 use mm3a_protocol::{
     ApoPeqDocument, AutoEqOptions, FilterType, FrPoint, PeqBand, ProtocolError, clamp_pre_gain_db,
-    format_apo_text, hid, parse_apo_text, solve_autoeq,
+    format_apo_text, hid, parse_apo_text, solve_autoeq, solve_autoeq_with_target_points,
 };
 use serde_json::{Value, json};
 
 use crate::dto::{
     ApoImportResult, AutoEqSolveRequest, AutoEqSolveResult, BuildPatchFotRequest,
-    CommunityLikeResultDto, CommunityLoginRequest, CommunityPresetRemoteDto, CommunityRegionDto,
-    CommunitySessionDto, DetectedFotProfile, I2cRegisterSnapshotDto, PatchFotInspectDto,
-    PatchProfileId, PublishPresetRequest,
+    CommunityAuthMode, CommunityFavoriteResultDto, CommunityLikeResultDto, CommunityLoginRequest,
+    CommunityPresetRemoteDto, CommunityRegionDto, CommunityRegisterRequest,
+    CommunityRegisterResultDto, CommunitySessionDto, CommunityTagDto, DetectedFotProfile,
+    FrPointDto, I2cRegisterSnapshotDto, OfficialFrCatalogDto, PatchFotInspectDto,
+    PublishPresetRequest, ReferenceCurveCatalogItemDto,
 };
 use crate::error::CommandError;
 
@@ -43,7 +46,15 @@ const DEFAULT_PEQ_FREQS_HZ: [u16; PEQ_BAND_COUNT] =
     [62, 125, 250, 500, 1_000, 2_500, 6_000, 12_000];
 const AUTOEQ_MIN_POINTS: usize = 2;
 const AUTOEQ_MIN_MAX_BOOST_DB: f32 = 0.0;
-const COMMUNITY_DEFAULT_PAGE_SIZE: u32 = 30;
+const COMMUNITY_DEFAULT_PAGE_SIZE: u32 = 40;
+const COMMUNITY_MAX_PAGE_SIZE: u32 = 100;
+const COMMUNITY_PEQ_FILE_MAX_CONCURRENCY: usize = 6;
+const COMMUNITY_PEQ_FILE_TIMEOUT: Duration = Duration::from_secs(6);
+const COMMUNITY_PEQ_FILE_CACHE_LIMIT: usize = 512;
+const COMMUNITY_AVATAR_CACHE_LIMIT: usize = 128;
+const COMMUNITY_AVATAR_PREFETCH_LIMIT: usize = 24;
+const COMMUNITY_AVATAR_TIMEOUT: Duration = Duration::from_secs(4);
+const COMMUNITY_PROFILE_TIMEOUT: Duration = Duration::from_secs(8);
 const FORBIDDEN_WIRED_OTA_TOKENS: [&str; 7] = [
     "usb_hid_ota",
     "usb_msc_scsi_ota",
@@ -145,20 +156,45 @@ pub fn solve_autoeq_command(
         max_boost_db: req.max_boost_db,
         band_count: PEQ_BAND_COUNT,
     };
-    let solution = solve_autoeq(&points, req.target_curve.into_protocol(), &options).map_err(
-        |err| match err {
-            ProtocolError::InvalidParameter {
-                field: "measured", ..
-            } => CommandError::invalid_args(
-                err.to_string(),
-                Some(json!({
-                    "reason": "autoeq_insufficient_points",
-                    "pointCount": points.len(),
-                })),
-            ),
-            other => CommandError::from(other),
-        },
-    )?;
+    let custom_target_points: Option<Vec<FrPoint>> = req
+        .custom_target_points
+        .as_deref()
+        .filter(|pts| !pts.is_empty())
+        .map(|pts| {
+            pts.iter()
+                .map(|p| FrPoint {
+                    freq_hz: p.freq_hz,
+                    spl_db: p.spl_db,
+                })
+                .collect()
+        });
+    let solve_result = if let Some(target_pts) = custom_target_points.as_deref() {
+        solve_autoeq_with_target_points(&points, target_pts, &options)
+    } else {
+        solve_autoeq(&points, req.target_curve.into_protocol(), &options)
+    };
+    let solution = solve_result.map_err(|err| match err {
+        ProtocolError::InvalidParameter {
+            field: "measured", ..
+        } => CommandError::invalid_args(
+            err.to_string(),
+            Some(json!({
+                "reason": "autoeq_insufficient_points",
+                "pointCount": points.len(),
+            })),
+        ),
+        ProtocolError::InvalidParameter {
+            field: "target_curve",
+            ..
+        } => CommandError::invalid_args(
+            err.to_string(),
+            Some(json!({
+                "reason": "autoeq_invalid_target_curve",
+                "pointCount": custom_target_points.as_ref().map_or(0, Vec::len),
+            })),
+        ),
+        other => CommandError::from(other),
+    })?;
 
     let mut safe_pre_gain = clamp_pre_gain_db(solution.recommended_pre_gain_db);
     if safe_pre_gain == 0.0 {
@@ -289,122 +325,14 @@ pub fn export_apo_text_command(
 // 离线 `.fot` 全量 E-10 门禁校验与补丁构建（100% 委托 `mm3a-fot`）
 // ============================================================================
 
-fn canonical_module_a_chunks() -> Vec<PatchChunk> {
-    vec![
-        PatchChunk {
-            id: "uac1_fu2_ac_len".to_owned(),
-            xcod_offset: 0x0000_C58A,
-            expect_bytes: vec![0x93, 0x07, 0x30, 0x03],
-            patch_bytes: vec![0x93, 0x07, 0xD0, 0x03],
-        },
-        PatchChunk {
-            id: "uac1_fu2_lui_src".to_owned(),
-            xcod_offset: 0x0000_C59E,
-            expect_bytes: vec![0xB7, 0xC5, 0x00, 0x10],
-            patch_bytes: vec![0xB7, 0xF5, 0x00, 0x10],
-        },
-        PatchChunk {
-            id: "uac1_fu2_chain_len".to_owned(),
-            xcod_offset: 0x0000_C5A2,
-            expect_bytes: vec![0x55, 0x46],
-            patch_bytes: vec![0x7D, 0x46],
-        },
-        PatchChunk {
-            id: "uac1_fu2_src_addr".to_owned(),
-            xcod_offset: 0x0000_C5A4,
-            expect_bytes: vec![0x93, 0x85, 0x85, 0x79],
-            patch_bytes: vec![0x93, 0x85, 0xC5, 0xC9],
-        },
-        PatchChunk {
-            id: "uac1_fu2_as_dst".to_owned(),
-            xcod_offset: 0x0000_C5BA,
-            expect_bytes: vec![0x13, 0x05, 0x54, 0x01],
-            patch_bytes: vec![0x13, 0x05, 0xF4, 0x01],
-        },
-        PatchChunk {
-            id: "uac1_fu2_as_alt0_ifnum".to_owned(),
-            xcod_offset: 0x0000_C5C4,
-            expect_bytes: vec![0xA3, 0x0B, 0x24, 0x01],
-            patch_bytes: vec![0xA3, 0x00, 0x24, 0x03],
-        },
-        PatchChunk {
-            id: "uac1_fu2_as_alt1_ifnum".to_owned(),
-            xcod_offset: 0x0000_C5C8,
-            expect_bytes: vec![0x23, 0x00, 0x24, 0x03],
-            patch_bytes: vec![0x23, 0x05, 0x24, 0x03],
-        },
-        PatchChunk {
-            id: "uac1_fu2_as_alt2_ifnum".to_owned(),
-            xcod_offset: 0x0000_C5CC,
-            expect_bytes: vec![0x23, 0x0A, 0x24, 0x05],
-            patch_bytes: vec![0x23, 0x0F, 0x24, 0x05],
-        },
-        PatchChunk {
-            id: "uac1_fu2_cursor_advance".to_owned(),
-            xcod_offset: 0x0000_C5D4,
-            expect_bytes: vec![0x13, 0x04, 0x64, 0x08],
-            patch_bytes: vec![0x13, 0x04, 0x04, 0x09],
-        },
-        PatchChunk {
-            id: "uac1_fu2_ac_wtotal".to_owned(),
-            xcod_offset: 0x0000_C62A,
-            expect_bytes: vec![0xD5, 0x47],
-            patch_bytes: vec![0xFD, 0x47],
-        },
-    ]
-}
-
-fn required_caves_for_profile(profile: PatchProfileId) -> Vec<String> {
-    let mut caves: Vec<String> = ["R1", "C1", "C2", "C3", "C5", "M1", "M2", "M3", "M4", "M5"]
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
-    if matches!(profile, PatchProfileId::V2Full | PatchProfileId::V2Debug) {
-        caves.extend(["R0", "C4", "C6", "C8"].into_iter().map(str::to_owned));
+fn map_detected_fot_profile(profile: Option<&str>) -> DetectedFotProfile {
+    match profile {
+        Some("stock-1.2.5") => DetectedFotProfile::Stock125,
+        Some("v2-lite") => DetectedFotProfile::V2Lite,
+        Some("v2-full") => DetectedFotProfile::V2Full,
+        Some("v2-debug") => DetectedFotProfile::V2Debug,
+        _ => DetectedFotProfile::Unknown,
     }
-    if matches!(profile, PatchProfileId::V2Debug) {
-        caves.push("C7".to_owned());
-    }
-    caves
-}
-
-fn detect_xres_silent_pack(xres: &[u8]) -> bool {
-    let Ok(entries) = parse_xres(xres) else {
-        return false;
-    };
-    XRES_SILENT_PROMPT_TARGETS.iter().all(|target_name| {
-        entries.iter().any(|entry| {
-            entry.name == *target_name
-                && entry.flash_addr == XRES_SILENT_TARGET_FLASH_ADDR
-                && entry.size == XRES_SILENT_TARGET_SIZE as usize
-        })
-    })
-}
-
-fn detect_fot_profile(info: &FotInspection, path: &str, xcod: &[u8]) -> DetectedFotProfile {
-    if info.known_official_version.as_deref() == Some("1.2.5") {
-        return DetectedFotProfile::Stock125;
-    }
-    let lower = path.to_ascii_lowercase();
-    if lower.contains("v2-debug") {
-        return DetectedFotProfile::V2Debug;
-    }
-    if lower.contains("v2-full") {
-        return DetectedFotProfile::V2Full;
-    }
-    if lower.contains("v2-lite") {
-        return DetectedFotProfile::V2Lite;
-    }
-    if xcod
-        .get(0x0000_C58A..0x0000_C58E)
-        .is_some_and(|slice| slice == [0x93, 0x07, 0xD0, 0x03])
-    {
-        return DetectedFotProfile::V2Lite;
-    }
-    if info.known_official_version.is_some() {
-        return DetectedFotProfile::Stock125;
-    }
-    DetectedFotProfile::Unknown
 }
 
 fn extract_file_name(path: &str) -> String {
@@ -415,7 +343,19 @@ fn extract_file_name(path: &str) -> String {
         .map_or_else(|| path.to_owned(), str::to_owned)
 }
 
-fn write_bytes_atomically(path: &Path, data: &[u8]) -> Result<(), CommandError> {
+static ATOMIC_WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// 生成进程内单调递增的唯一临时落盘路径（`.tmp.<pid>.<seq>`），防止并发原子写碰撞。
+pub(crate) fn next_atomic_temp_path(path: &Path) -> PathBuf {
+    let seq = ATOMIC_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let mut tmp_name = path
+        .file_name()
+        .map_or_else(|| "patched.fot".into(), ToOwned::to_owned);
+    tmp_name.push(format!(".tmp.{}.{seq}", std::process::id()));
+    path.with_file_name(tmp_name)
+}
+
+pub(crate) fn write_bytes_atomically(path: &Path, data: &[u8]) -> Result<(), CommandError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|err| {
             CommandError::internal(format!(
@@ -424,11 +364,7 @@ fn write_bytes_atomically(path: &Path, data: &[u8]) -> Result<(), CommandError> 
             ))
         })?;
     }
-    let mut tmp_name = path
-        .file_name()
-        .map_or_else(|| "patched.fot".into(), ToOwned::to_owned);
-    tmp_name.push(format!(".tmp.{}", std::process::id()));
-    let tmp_path = path.with_file_name(tmp_name);
+    let tmp_path = next_atomic_temp_path(path);
 
     let write_res = (|| -> std::io::Result<()> {
         let mut file = File::create(&tmp_path)?;
@@ -482,9 +418,8 @@ pub fn inspect_fot_file_command(path: &str) -> Result<PatchFotInspectDto, Comman
     })?;
 
     let info = inspect_fot(&bytes)?;
-    let image = unpack_fot(&bytes)?;
-    let xres_silent_pack = detect_xres_silent_pack(&image.xres);
-    let detected_profile = detect_fot_profile(&info, trimmed, &image.xcod);
+    let (raw_profile, xres_silent_pack) = detect_fot_profile_from_bytes(&bytes)?;
+    let detected_profile = map_detected_fot_profile(raw_profile);
 
     Ok(PatchFotInspectDto {
         path: trimmed.to_owned(),
@@ -540,20 +475,22 @@ pub fn build_offline_patch_fot_command(
         )
     })?;
 
-    // 门禁前置校验：E-10、大小、魔数、ROM PID、全量 CRC-16 与 XRES。
+    // 门禁前置校验：E-10、大小、魔数、ROM PID、全量 CRC-16 与 XRES，并强制锁定官方 1.2.5 基线。
     let baseline_info = inspect_fot(&baseline_bytes)?;
+    if baseline_info.known_official_version.as_deref() != Some("1.2.5") {
+        return Err(CommandError::fot_validation_failed(
+            "离线补丁构建仅接受官方 MM3A-1.2.5.fot 基线固件（已按 manifest.json SHA-256 强制锁定）",
+            Some(json!({
+                "reason": "baseline_version_mismatch",
+                "expectedVersion": "1.2.5",
+                "detectedVersion": baseline_info.known_official_version,
+                "actualSha256": baseline_info.fot_sha256,
+            })),
+        ));
+    }
 
-    let spec = PatchBundleSpec {
-        profile_id: req.profile.as_str().to_owned(),
-        v2_profile_id: req.profile.v2_profile_id(),
-        baseline_sha256: baseline_info.fot_sha256,
-        required_caves: required_caves_for_profile(req.profile),
-        patches: canonical_module_a_chunks(),
-        enable_xres_silent_pack: req.xres_silent_pack,
-    };
-
-    let artifact = apply_patch_bundle(&baseline_bytes, &spec)?;
-    let verified = inspect_fot(&artifact.fot_bytes)?;
+    let bundle = builtin_patch_bundle(req.profile.as_str(), req.xres_silent_pack)?;
+    let artifact = apply_patch_bundle(&baseline_bytes, &bundle)?;
 
     let suffix = if artifact.xres_silent_pack_applied {
         "-silent"
@@ -564,6 +501,17 @@ pub fn build_offline_patch_fot_command(
     let out_path = output_dir.join(&file_name);
     write_bytes_atomically(&out_path, &artifact.fot_bytes)?;
 
+    // 写出后从磁盘回读复验，确保落盘内容与内存产物完全一致且字节级档位识别吻合。
+    let persisted_bytes = fs::read(&out_path).map_err(|err| {
+        CommandError::internal(format!(
+            "回读刚生成的离线固件 `{}` 失败：{err}",
+            out_path.display()
+        ))
+    })?;
+    let verified = inspect_fot(&persisted_bytes)?;
+    let (raw_profile, xres_silent_pack) = detect_fot_profile_from_bytes(&persisted_bytes)?;
+    let detected_profile = map_detected_fot_profile(raw_profile);
+
     Ok(PatchFotInspectDto {
         path: out_path.display().to_string(),
         file_name,
@@ -572,9 +520,9 @@ pub fn build_offline_patch_fot_command(
         boot_tag: verified.boot_tag,
         rom_product_id: format!("0x{:08X}", verified.rom_product_id),
         crc_valid: verified.integrity_ok,
-        sha256: artifact.output_sha256,
-        detected_profile: req.profile.into_detected(),
-        xres_silent_pack: artifact.xres_silent_pack_applied,
+        sha256: verified.fot_sha256,
+        detected_profile,
+        xres_silent_pack,
         valid: verified.integrity_ok,
         rejection_reason: None,
     })
@@ -672,6 +620,31 @@ pub fn format_acm_register_snapshot(
 struct CommunityCache {
     session: CommunitySessionDto,
     presets: Vec<CommunityPresetRemoteDto>,
+    favorites: Vec<CommunityPresetRemoteDto>,
+    /// 按静态 CDN `file` 路径缓存已下载并解析的 PEQ 频段，避免刷新/翻页重复下载。
+    peq_files: HashMap<String, Vec<CommunityPeqBand>>,
+    /// 有界头像缓存（最多 128 条 `key -> data URL` + FIFO 淘汰顺序），避免反复下载同一作者头像。
+    avatars: HashMap<String, String>,
+    avatar_order: VecDeque<String>,
+}
+
+impl CommunityCache {
+    fn insert_avatar(&mut self, key: String, data_url: String) {
+        if let Some(slot) = self.avatars.get_mut(&key) {
+            *slot = data_url;
+            return;
+        }
+        while self.avatars.len() >= COMMUNITY_AVATAR_CACHE_LIMIT {
+            if let Some(oldest) = self.avatar_order.pop_front() {
+                self.avatars.remove(&oldest);
+            } else {
+                self.avatars.clear();
+                break;
+            }
+        }
+        self.avatar_order.push_back(key.clone());
+        self.avatars.insert(key, data_url);
+    }
 }
 
 /// 线程安全的水月雨官方社区会话与 PEQ 桥接器。
@@ -700,6 +673,10 @@ impl CommunityBridge {
             cache: Mutex::new(CommunityCache {
                 session: initial_session,
                 presets: Vec::new(),
+                favorites: Vec::new(),
+                peq_files: HashMap::new(),
+                avatars: HashMap::new(),
+                avatar_order: VecDeque::new(),
             }),
         }
     }
@@ -709,6 +686,8 @@ impl CommunityBridge {
         cfg.credential_store = Some(Arc::clone(&self.credential_store));
         if let Some(base) = &self.api_base_override {
             cfg.community_api_base = Some(base.clone());
+            cfg.catalog_api_base = Some(base.clone());
+            cfg.cdn_base = Some(base.clone());
         }
         Ok(CommunityClient::with_config(cfg)?)
     }
@@ -719,8 +698,8 @@ impl CommunityBridge {
             .map_err(|_| CommandError::internal("社区会话缓存锁已损坏"))
     }
 
-    /// 读取当前社区会话状态（优先与持久化 `CredentialStore` 同步，严禁暴露 Token）。
-    pub fn get_session(&self) -> Result<CommunitySessionDto, CommandError> {
+    /// 同步读取当前本地缓存的社区会话（必要时从持久化 `CredentialStore` 恢复）。
+    fn get_cached_session(&self) -> Result<CommunitySessionDto, CommandError> {
         let mut cache = self.lock_cache()?;
         if !cache.session.signed_in {
             let restored = restore_session_from_store(self.credential_store.as_ref());
@@ -731,11 +710,78 @@ impl CommunityBridge {
         Ok(cache.session.clone())
     }
 
+    /// 读取当前社区会话状态；已登录时尝试调用 `/api/v2/account/mine` 丰富账号资料并代理拉取头像，
+    /// 网络失败时不破坏既有登录态，安全降级返回本地持久化字段。
+    pub async fn get_session(&self) -> Result<CommunitySessionDto, CommandError> {
+        let mut session = self.get_cached_session()?;
+        if !session.signed_in {
+            return Ok(session);
+        }
+
+        if let Ok(client) = self.build_client(session.region)
+            && matches!(client.restore_session().await, Ok(Some(_)))
+        {
+            if let Ok(Ok(profile)) =
+                tokio::time::timeout(COMMUNITY_PROFILE_TIMEOUT, client.get_account_profile()).await
+            {
+                if profile.username.is_some() {
+                    session.username = profile.username;
+                }
+                if let Some(nick) = profile.nickname {
+                    session.nickname = Some(nick);
+                } else if session.nickname.is_none() {
+                    session.nickname = session
+                        .username
+                        .clone()
+                        .or_else(|| session.account_hint.clone());
+                }
+                if profile.user_uuid.is_some() {
+                    session.user_uuid = profile.user_uuid;
+                }
+                if profile.email.is_some() {
+                    session.email = profile.email;
+                }
+                if profile.bio.is_some() {
+                    session.bio = profile.bio;
+                }
+                if let Some(pic) = profile.profile_pic {
+                    if session.avatar_url.as_deref() != Some(pic.as_str()) {
+                        session.avatar_data_url = None;
+                    }
+                    session.avatar_url = Some(pic);
+                }
+            }
+
+            if let Some(avatar_url) = session.avatar_url.clone()
+                && session.avatar_data_url.is_none()
+                && let Ok(data_url) = self.fetch_avatar_with_client(&client, &avatar_url).await
+            {
+                session.avatar_data_url = Some(data_url);
+            }
+        }
+
+        {
+            let mut cache = self.lock_cache()?;
+            cache.session = session.clone();
+        }
+        Ok(session)
+    }
+
     /// 登录水月雨官方社区并通过 `CredentialStore` 持久化脱敏会话令牌。
     pub async fn login(
         &self,
         req: CommunityLoginRequest,
     ) -> Result<CommunitySessionDto, CommandError> {
+        if req.auth_mode == CommunityAuthMode::Code {
+            return Err(CommandError::invalid_args(
+                "水月雨官方社区暂未开放独立验证码登录接口，请使用密码登录",
+                Some(json!({
+                    "reason": "community_code_login_unsupported",
+                    "authMode": "code",
+                })),
+            ));
+        }
+
         let account = req.account.trim();
         let secret = req.secret.trim();
         if account.is_empty() || secret.is_empty() {
@@ -746,26 +792,74 @@ impl CommunityBridge {
         }
 
         let client = self.build_client(req.region)?;
-        let tokens = client
-            .login(&AccountLoginRequest {
+        let outcome = client
+            .login_with_profile(&AccountLoginRequest {
                 account: account.to_owned(),
                 password: secret.to_owned(),
             })
             .await?;
 
         let hint = mask_account_hint(account);
+        let nickname = outcome
+            .display_name()
+            .map(str::to_owned)
+            .or_else(|| Some(hint.clone()));
+        let avatar_data_url = match outcome.profile_pic.as_deref() {
+            Some(path) => self.fetch_avatar_with_client(&client, path).await.ok(),
+            None => None,
+        };
         let session = CommunitySessionDto {
             signed_in: true,
             region: req.region,
-            account_hint: Some(hint.clone()),
-            nickname: Some(hint),
-            expires_at_epoch_sec: Some(tokens.expires_at_unix_sec),
+            account_hint: Some(hint),
+            nickname,
+            expires_at_epoch_sec: Some(outcome.tokens.expires_at_unix_sec),
+            username: outcome.username,
+            user_uuid: outcome.user_uuid,
+            email: outcome.email,
+            bio: None,
+            avatar_url: outcome.profile_pic,
+            avatar_data_url,
+            published_count: None,
+            favorites_count: None,
         };
         {
             let mut cache = self.lock_cache()?;
             cache.session = session.clone();
         }
         Ok(session)
+    }
+
+    /// 发送水月雨官方社区注册用邮箱验证码（`POST /api/v1/email/send`，无 CAPTCHA）。
+    pub async fn send_email_code(
+        &self,
+        region: CommunityRegionDto,
+        email: &str,
+    ) -> Result<(), CommandError> {
+        let client = self.build_client(region)?;
+        client.send_email_verification_code(email).await?;
+        Ok(())
+    }
+
+    /// 应用内提交邮箱验证码注册水月雨官方社区账号（`POST /api/v2/account` 或 `/api/v2/account/global`）。
+    pub async fn register(
+        &self,
+        req: CommunityRegisterRequest,
+    ) -> Result<CommunityRegisterResultDto, CommandError> {
+        let client = self.build_client(req.region)?;
+        let register_req = AccountEmailRegisterRequest {
+            username: req.username,
+            email: req.email,
+            password: req.password,
+            code: req.code,
+        };
+        let validated = register_req.validate()?;
+        let _ = client.register_with_email(&validated).await?;
+        Ok(CommunityRegisterResultDto {
+            region: req.region,
+            username: validated.username,
+            email_hint: mask_account_hint(&validated.email),
+        })
     }
 
     /// 退出登录并同步清除本地隔离凭据存储中的所有区域令牌。
@@ -780,44 +874,57 @@ impl CommunityBridge {
         }
 
         let signed_out = CommunitySessionDto {
-            signed_in: false,
             region: current_region,
-            account_hint: None,
-            nickname: None,
-            expires_at_epoch_sec: None,
+            ..CommunitySessionDto::default()
         };
         {
             let mut cache = self.lock_cache()?;
             cache.session = signed_out.clone();
+            cache.favorites.clear();
         }
         Ok(signed_out)
     }
 
-    /// 搜索并拉取社区 PEQ 列表，全部经 `sanitize_community_peq_for_mm3a` 钳位至安全范围（E-07）。
+    /// 搜索并拉取 MM3A 社区 PEQ 列表，并发下载静态 CDN PEQ `.txt` 文件与作者头像，
+    /// 并经 `sanitize_community_peq_for_mm3a` 钳位至安全范围（勘误 E-07）。
     pub async fn list_presets(
         &self,
         query: Option<String>,
+        tag_id: Option<String>,
+        page: Option<u32>,
+        page_size: Option<u32>,
     ) -> Result<Vec<CommunityPresetRemoteDto>, CommandError> {
         let region = self.lock_cache()?.session.region;
         let client = self.build_client(region)?;
         let keyword = query.map(|q| q.trim().to_owned()).filter(|q| !q.is_empty());
+        let normalized_tag_id = tag_id
+            .map(|t| t.trim().to_owned())
+            .filter(|t| !t.is_empty());
+        let page_index = page.unwrap_or(1).max(1);
+        let page_limit = page_size
+            .unwrap_or(COMMUNITY_DEFAULT_PAGE_SIZE)
+            .clamp(1, COMMUNITY_MAX_PAGE_SIZE);
 
-        let page = client
-            .list_peq_configs(&PeqListQuery {
-                page: Some(1),
-                page_size: Some(COMMUNITY_DEFAULT_PAGE_SIZE),
-                keyword,
-                model: None,
-                tag_id: None,
-            })
-            .await?;
+        let mut mm3a_query = PeqListQuery::for_mm3a()
+            .with_page(page_index, page_limit)
+            .with_keyword(keyword.clone());
+        mm3a_query.tag_id.clone_from(&normalized_tag_id);
+        let mut page_resp = client.list_peq_configs(&mm3a_query).await?;
 
-        let mut presets = Vec::with_capacity(page.list.len());
-        for item in &page.list {
-            if let Some(dto) = convert_remote_peq_config(item, region) {
-                presets.push(dto);
+        // 若第 1 页带关键词在 MM3A 范围内未命中，尝试回退全站关键词搜索（后续仍按 <=8 段硬件上限与 E-07 门禁过滤）。
+        if page_resp.list.is_empty() && page_index == 1 && keyword.is_some() {
+            let mut fallback_query = PeqListQuery::default()
+                .with_page(page_index, page_limit)
+                .with_keyword(keyword);
+            fallback_query.tag_id = normalized_tag_id;
+            if let Ok(fallback) = client.list_peq_configs(&fallback_query).await {
+                page_resp = fallback;
             }
         }
+
+        let presets = self
+            .hydrate_peq_list(&client, &page_resp.list, region, false)
+            .await?;
         {
             let mut cache = self.lock_cache()?;
             cache.presets.clone_from(&presets);
@@ -825,18 +932,266 @@ impl CommunityBridge {
         Ok(presets)
     }
 
+    async fn hydrate_peq_list(
+        &self,
+        client: &CommunityClient,
+        items: &[CommunityPeqConfig],
+        region: CommunityRegionDto,
+        force_favorited: bool,
+    ) -> Result<Vec<CommunityPresetRemoteDto>, CommandError> {
+        let (resolved_files_res, resolved_avatars) = tokio::join!(
+            self.fetch_missing_peq_files(client, items),
+            self.prefetch_author_avatars(client, items),
+        );
+        let resolved_files = resolved_files_res?;
+
+        let mut presets = Vec::with_capacity(items.len());
+        for item in items {
+            let mut candidate = item.clone();
+            if candidate.bands.is_empty() {
+                if let Some(file_path) = candidate.file.as_deref() {
+                    if let Some(bands) = resolved_files.get(file_path) {
+                        candidate.bands.clone_from(bands);
+                    } else {
+                        // 单个损坏或超时的 CDN PEQ 文件直接跳过，不影响整页其余预设展示。
+                        continue;
+                    }
+                } else {
+                    continue;
+                }
+            }
+            if candidate.bands.is_empty() {
+                continue;
+            }
+            let author_avatar_data_url = candidate
+                .author_avatar
+                .as_deref()
+                .and_then(|key| resolved_avatars.get(key).cloned());
+            if let Some(mut dto) =
+                convert_remote_peq_config(&candidate, region, author_avatar_data_url)
+            {
+                if force_favorited {
+                    dto.favorited = true;
+                }
+                presets.push(dto);
+            }
+        }
+        Ok(presets)
+    }
+
+    async fn fetch_avatar_with_client(
+        &self,
+        client: &CommunityClient,
+        path_or_url: &str,
+    ) -> Result<String, CommandError> {
+        let trimmed = path_or_url.trim();
+        if trimmed.is_empty() {
+            return Err(CommandError::invalid_args(
+                "头像路径或 URL 不能为空",
+                Some(json!({ "reason": "community_invalid_args" })),
+            ));
+        }
+        if let Some(cached) = self.lock_cache()?.avatars.get(trimmed).cloned() {
+            return Ok(cached);
+        }
+        let data_url = client.fetch_avatar_data_url(trimmed).await?;
+        {
+            let mut cache = self.lock_cache()?;
+            cache.insert_avatar(trimmed.to_owned(), data_url.clone());
+        }
+        Ok(data_url)
+    }
+
+    async fn prefetch_author_avatars(
+        &self,
+        client: &CommunityClient,
+        items: &[CommunityPeqConfig],
+    ) -> HashMap<String, String> {
+        let mut resolved = HashMap::new();
+        let mut pending = Vec::new();
+        let mut seen = HashSet::new();
+
+        if let Ok(cache) = self.lock_cache() {
+            for item in items {
+                let Some(avatar_key) = item
+                    .author_avatar
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                if !seen.insert(avatar_key.to_owned()) {
+                    continue;
+                }
+                if let Some(cached) = cache.avatars.get(avatar_key) {
+                    resolved.insert(avatar_key.to_owned(), cached.clone());
+                } else if pending.len() < COMMUNITY_AVATAR_PREFETCH_LIMIT {
+                    pending.push(avatar_key.to_owned());
+                }
+            }
+        }
+
+        if pending.is_empty() {
+            return resolved;
+        }
+
+        let semaphore = Arc::new(tokio::sync::Semaphore::new(
+            COMMUNITY_PEQ_FILE_MAX_CONCURRENCY,
+        ));
+        let mut join_set = tokio::task::JoinSet::new();
+        for avatar_key in pending {
+            let permit_sem = Arc::clone(&semaphore);
+            let http_client = client.clone();
+            join_set.spawn(async move {
+                let Ok(_permit) = permit_sem.acquire_owned().await else {
+                    return None;
+                };
+                let fetched = tokio::time::timeout(
+                    COMMUNITY_AVATAR_TIMEOUT,
+                    http_client.fetch_avatar_data_url(&avatar_key),
+                )
+                .await;
+                match fetched {
+                    Ok(Ok(data_url)) => Some((avatar_key, data_url)),
+                    // 单条头像失败静默降级为 None，绝不拖垮整列表展示。
+                    _ => None,
+                }
+            });
+        }
+
+        let mut newly_fetched = Vec::new();
+        while let Some(joined) = join_set.join_next().await {
+            if let Ok(Some((avatar_key, data_url))) = joined {
+                resolved.insert(avatar_key.clone(), data_url.clone());
+                newly_fetched.push((avatar_key, data_url));
+            }
+        }
+
+        if !newly_fetched.is_empty()
+            && let Ok(mut cache) = self.lock_cache()
+        {
+            for (avatar_key, data_url) in newly_fetched {
+                cache.insert_avatar(avatar_key, data_url);
+            }
+        }
+        resolved
+    }
+
+    async fn fetch_missing_peq_files(
+        &self,
+        client: &CommunityClient,
+        items: &[CommunityPeqConfig],
+    ) -> Result<HashMap<String, Vec<CommunityPeqBand>>, CommandError> {
+        let mut resolved = HashMap::new();
+        let mut pending = Vec::new();
+        let mut seen = HashSet::new();
+
+        {
+            let cache = self.lock_cache()?;
+            for item in items {
+                if !item.bands.is_empty() {
+                    continue;
+                }
+                let Some(file_path) = item
+                    .file
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                if !seen.insert(file_path.to_owned()) {
+                    continue;
+                }
+                if let Some(cached) = cache.peq_files.get(file_path) {
+                    resolved.insert(file_path.to_owned(), cached.clone());
+                } else {
+                    pending.push(file_path.to_owned());
+                }
+            }
+        }
+
+        if pending.is_empty() {
+            return Ok(resolved);
+        }
+
+        let semaphore = Arc::new(tokio::sync::Semaphore::new(
+            COMMUNITY_PEQ_FILE_MAX_CONCURRENCY,
+        ));
+        let mut join_set = tokio::task::JoinSet::new();
+
+        for file_path in pending {
+            let permit_sem = Arc::clone(&semaphore);
+            let http_client = client.clone();
+            join_set.spawn(async move {
+                let Ok(_permit) = permit_sem.acquire_owned().await else {
+                    return None;
+                };
+                let fetched = tokio::time::timeout(
+                    COMMUNITY_PEQ_FILE_TIMEOUT,
+                    http_client.fetch_peq_file(&file_path),
+                )
+                .await;
+                match fetched {
+                    Ok(Ok(bands)) if !bands.is_empty() => Some((file_path, bands)),
+                    _ => None,
+                }
+            });
+        }
+
+        let mut newly_fetched = Vec::new();
+        while let Some(joined) = join_set.join_next().await {
+            if let Ok(Some((file_path, bands))) = joined {
+                resolved.insert(file_path.clone(), bands.clone());
+                newly_fetched.push((file_path, bands));
+            }
+        }
+
+        if !newly_fetched.is_empty() {
+            let mut cache = self.lock_cache()?;
+            if cache.peq_files.len().saturating_add(newly_fetched.len())
+                > COMMUNITY_PEQ_FILE_CACHE_LIMIT
+            {
+                cache.peq_files.clear();
+            }
+            for (file_path, bands) in newly_fetched {
+                cache.peq_files.insert(file_path, bands);
+            }
+        }
+
+        Ok(resolved)
+    }
+
+    /// 构造已恢复认证会话的客户端，未登录或凭据缺失时统一返回 `community_auth_required`。
+    async fn require_authenticated_client(
+        &self,
+        action_hint: &str,
+    ) -> Result<(CommunitySessionDto, CommunityClient), CommandError> {
+        let session = self.get_cached_session()?;
+        if !session.signed_in {
+            return Err(CommandError::invalid_args(
+                format!("请先登录水月雨官方社区账号后再执行{action_hint}"),
+                Some(json!({ "reason": "community_auth_required" })),
+            ));
+        }
+        let client = self.build_client(session.region)?;
+        let restored = client.restore_session().await?;
+        if restored.is_none() {
+            return Err(CommandError::invalid_args(
+                "本地社区登录态已过期，请重新登录水月雨官方社区",
+                Some(json!({ "reason": "community_auth_required" })),
+            ));
+        }
+        Ok((session, client))
+    }
+
     /// 切换社区调音点赞状态（未登录立即返回 `INVALID_ARGS` + `community_auth_required`）。
     pub async fn toggle_like(
         &self,
         preset_id: &str,
     ) -> Result<CommunityLikeResultDto, CommandError> {
-        let session = self.get_session()?;
-        if !session.signed_in {
-            return Err(CommandError::invalid_args(
-                "请先登录水月雨官方社区账号后再执行点赞操作",
-                Some(json!({ "reason": "community_auth_required" })),
-            ));
-        }
+        let (_, client) = self.require_authenticated_client("点赞操作").await?;
 
         let trimmed_id = preset_id.trim();
         if trimmed_id.is_empty() {
@@ -846,20 +1201,12 @@ impl CommunityBridge {
             ));
         }
 
-        let client = self.build_client(session.region)?;
-        let restored = client.restore_session().await?;
-        if restored.is_none() {
-            return Err(CommandError::invalid_args(
-                "本地社区登录态已过期，请重新登录水月雨官方社区",
-                Some(json!({ "reason": "community_auth_required" })),
-            ));
-        }
-
         let (currently_liked, current_likes) = {
             let cache = self.lock_cache()?;
             cache
                 .presets
                 .iter()
+                .chain(cache.favorites.iter())
                 .find(|p| p.id == trimmed_id)
                 .map_or((false, 0), |p| (p.liked, p.likes))
         };
@@ -880,7 +1227,13 @@ impl CommunityBridge {
 
         {
             let mut cache = self.lock_cache()?;
-            if let Some(entry) = cache.presets.iter_mut().find(|p| p.id == trimmed_id) {
+            let cache = &mut *cache;
+            for entry in cache
+                .presets
+                .iter_mut()
+                .chain(cache.favorites.iter_mut())
+                .filter(|p| p.id == trimmed_id)
+            {
                 entry.liked = next_liked;
                 entry.likes = updated_like_count;
             }
@@ -892,19 +1245,249 @@ impl CommunityBridge {
         })
     }
 
+    /// 切换社区调音收藏状态（未登录立即返回 `INVALID_ARGS` + `community_auth_required`）。
+    pub async fn toggle_favorite(
+        &self,
+        preset_id: &str,
+    ) -> Result<CommunityFavoriteResultDto, CommandError> {
+        let (_, client) = self.require_authenticated_client("收藏操作").await?;
+
+        let trimmed_id = preset_id.trim();
+        if trimmed_id.is_empty() {
+            return Err(CommandError::invalid_args(
+                "社区调音预设 ID 不能为空",
+                Some(json!({ "reason": "community_preset_not_found" })),
+            ));
+        }
+
+        let (currently_favorited, current_favorites) = {
+            let cache = self.lock_cache()?;
+            cache
+                .presets
+                .iter()
+                .find(|p| p.id == trimmed_id)
+                .or_else(|| cache.favorites.iter().find(|p| p.id == trimmed_id))
+                .map_or((false, 0), |p| (p.favorited, p.favorites_count))
+        };
+
+        let response_val = if currently_favorited {
+            client.cancel_peq_favorite(trimmed_id).await?
+        } else {
+            client.add_peq_favorite(trimmed_id).await?
+        };
+        let next_favorited = !currently_favorited;
+        let updated_favorites = extract_favorite_count(&response_val).unwrap_or_else(|| {
+            if next_favorited {
+                current_favorites.saturating_add(1)
+            } else {
+                current_favorites.saturating_sub(1)
+            }
+        });
+
+        {
+            let mut cache = self.lock_cache()?;
+            for entry in cache.presets.iter_mut().filter(|p| p.id == trimmed_id) {
+                entry.favorited = next_favorited;
+                entry.favorites_count = updated_favorites;
+            }
+            if next_favorited {
+                if let Some(entry) = cache.favorites.iter_mut().find(|p| p.id == trimmed_id) {
+                    entry.favorited = true;
+                    entry.favorites_count = updated_favorites;
+                }
+                if let Some(count) = cache.session.favorites_count.as_mut() {
+                    *count = count.saturating_add(1);
+                }
+            } else {
+                cache.favorites.retain(|p| p.id != trimmed_id);
+                if let Some(count) = cache.session.favorites_count.as_mut() {
+                    *count = count.saturating_sub(1);
+                }
+            }
+        }
+
+        Ok(CommunityFavoriteResultDto {
+            favorited: next_favorited,
+            favorites_count: updated_favorites,
+        })
+    }
+
+    /// 获取当前用户收藏的社区 PEQ 列表（`GET /api/v2/peq-config-favorites/list`）。
+    pub async fn list_favorites(&self) -> Result<Vec<CommunityPresetRemoteDto>, CommandError> {
+        let (session, client) = self.require_authenticated_client("查看云端收藏").await?;
+        let page = client.list_peq_favorites().await?;
+        let presets = self
+            .hydrate_peq_list(&client, &page.list, session.region, true)
+            .await?;
+        let total = if page.total > 0 {
+            u32::try_from(page.total).unwrap_or(u32::MAX)
+        } else {
+            u32::try_from(presets.len()).unwrap_or(u32::MAX)
+        };
+        {
+            let mut cache = self.lock_cache()?;
+            cache.favorites.clone_from(&presets);
+            cache.session.favorites_count = Some(total);
+            let fav_ids: HashSet<&str> = presets.iter().map(|p| p.id.as_str()).collect();
+            for entry in &mut cache.presets {
+                if fav_ids.contains(entry.id.as_str()) {
+                    entry.favorited = true;
+                }
+            }
+        }
+        Ok(presets)
+    }
+
+    /// 获取当前用户发布的社区 PEQ 列表（`GET /api/v2/peq-configs/mine`）。
+    pub async fn list_my_presets(&self) -> Result<Vec<CommunityPresetRemoteDto>, CommandError> {
+        let (session, client) = self.require_authenticated_client("查看我的发布").await?;
+        let page = client.list_my_peq_configs().await?;
+        let presets = self
+            .hydrate_peq_list(&client, &page.list, session.region, false)
+            .await?;
+        let total = if page.total > 0 {
+            u32::try_from(page.total).unwrap_or(u32::MAX)
+        } else {
+            u32::try_from(presets.len()).unwrap_or(u32::MAX)
+        };
+        {
+            let mut cache = self.lock_cache()?;
+            cache.session.published_count = Some(total);
+        }
+        Ok(presets)
+    }
+
+    /// 删除我发布的社区 PEQ 配置（`DELETE /api/v2/peq-configs/{id}`）。
+    pub async fn delete_preset(&self, preset_id: &str) -> Result<(), CommandError> {
+        let (_, client) = self.require_authenticated_client("删除预设").await?;
+        let trimmed_id = preset_id.trim();
+        if trimmed_id.is_empty() {
+            return Err(CommandError::invalid_args(
+                "社区调音预设 ID 不能为空",
+                Some(json!({ "reason": "community_preset_not_found" })),
+            ));
+        }
+        let _ = client.delete_peq_config(trimmed_id).await?;
+        {
+            let mut cache = self.lock_cache()?;
+            cache.presets.retain(|p| p.id != trimmed_id);
+            cache.favorites.retain(|p| p.id != trimmed_id);
+            if let Some(count) = cache.session.published_count.as_mut() {
+                *count = count.saturating_sub(1);
+            }
+        }
+        Ok(())
+    }
+
+    /// 拉取社区 PEQ 标签目录（`GET /api/v2/peq-config-tags/list`），按 `sortOrder` 稳定升序返回。
+    pub async fn list_tags(&self) -> Result<Vec<CommunityTagDto>, CommandError> {
+        let region = self.lock_cache()?.session.region;
+        let client = self.build_client(region)?;
+        let mut items = client.list_peq_tag_items().await?;
+        items.sort_by_key(|item| item.sort_order);
+        Ok(items
+            .into_iter()
+            .map(|item| CommunityTagDto {
+                uuid: item.uuid,
+                title: item.title,
+                tag_type: item.tag_type,
+            })
+            .collect())
+    }
+
+    /// 经 Rust SSRF 白名单与有界缓存代理获取头像 `data:<mime>;base64,...`。
+    pub async fn fetch_avatar_data_url(&self, path_or_url: &str) -> Result<String, CommandError> {
+        let region = self.lock_cache()?.session.region;
+        let client = self.build_client(region)?;
+        self.fetch_avatar_with_client(&client, path_or_url).await
+    }
+
+    /// 拉取 MM3A 官方原始频响点表与官方参考曲线目录。
+    pub async fn fetch_official_fr_catalog(&self) -> Result<OfficialFrCatalogDto, CommandError> {
+        let region = self.lock_cache()?.session.region;
+        let client = self.build_client(region)?;
+        let (product, ref_items) = tokio::try_join!(
+            client.fetch_mm3a_product(),
+            client.list_reference_curve_items()
+        )?;
+
+        let mm3a_original_points = match product
+            .freq_response
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(fr_path) => {
+                let curve = client
+                    .fetch_frequency_response_tsv(
+                        fr_path,
+                        &product.name,
+                        Some(product.uuid.clone()),
+                    )
+                    .await?;
+                curve
+                    .points
+                    .into_iter()
+                    .map(|p| FrPointDto {
+                        freq_hz: p.freq_hz,
+                        spl_db: p.db,
+                    })
+                    .collect()
+            }
+            None => Vec::new(),
+        };
+
+        let reference_curves = ref_items
+            .into_iter()
+            .map(|item| ReferenceCurveCatalogItemDto {
+                uuid: item.uuid,
+                name: item.name,
+                file: item.file,
+                tags: item.tags,
+                source_type: item.source_type,
+            })
+            .collect();
+
+        Ok(OfficialFrCatalogDto {
+            mm3a_original_points,
+            reference_curves,
+        })
+    }
+
+    /// 按官方参考曲线 `file` 路径从静态 CDN 拉取并解析频响采样点表。
+    pub async fn fetch_reference_curve_points(
+        &self,
+        file_path: &str,
+    ) -> Result<Vec<FrPointDto>, CommandError> {
+        let trimmed = file_path.trim();
+        if trimmed.is_empty() {
+            return Err(CommandError::invalid_args(
+                "参考曲线文件路径不能为空",
+                Some(json!({ "reason": "community_invalid_args" })),
+            ));
+        }
+        let region = self.lock_cache()?.session.region;
+        let client = self.build_client(region)?;
+        let curve = client
+            .fetch_frequency_response_tsv(trimmed, trimmed, None)
+            .await?;
+        Ok(curve
+            .points
+            .into_iter()
+            .map(|p| FrPointDto {
+                freq_hz: p.freq_hz,
+                spl_db: p.db,
+            })
+            .collect())
+    }
+
     /// 发布 8 段安全 PEQ 调音预设到水月雨官方社区（未登录拒绝，正值 `preGainDb` 强制钳位 `<= 0.0`）。
     #[allow(clippy::too_many_lines)]
     pub async fn publish_preset(
         &self,
         req: PublishPresetRequest,
     ) -> Result<CommunityPresetRemoteDto, CommandError> {
-        let session = self.get_session()?;
-        if !session.signed_in {
-            return Err(CommandError::invalid_args(
-                "请先登录水月雨官方社区账号后再执行发布操作",
-                Some(json!({ "reason": "community_auth_required" })),
-            ));
-        }
+        let (session, client) = self.require_authenticated_client("发布操作").await?;
         let title = req.title.trim();
         if title.is_empty() {
             return Err(CommandError::invalid_args(
@@ -952,15 +1535,6 @@ impl CommunityBridge {
             safe_pre_gain
         };
 
-        let client = self.build_client(req.region)?;
-        let restored = client.restore_session().await?;
-        if restored.is_none() {
-            return Err(CommandError::invalid_args(
-                "本地社区登录态已过期，请重新登录水月雨官方社区",
-                Some(json!({ "reason": "community_auth_required" })),
-            ));
-        }
-
         let tag = if req.tag.trim().is_empty() {
             "Community".to_owned()
         } else {
@@ -994,42 +1568,41 @@ impl CommunityBridge {
                     filter_type: b.filter_type,
                 })
                 .collect(),
-            likes_count: 0,
-            favorites_count: 0,
-            comments_count: 0,
+            ..CommunityPeqConfig::default()
         };
 
         let created_val = client.create_peq_config(&payload).await?;
-        let created_id = created_val
-            .get("id")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                created_val
-                    .get("data")
-                    .and_then(|d| d.get("id"))
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-            })
-            .map_or_else(|| "community-published".to_owned(), str::to_owned);
+        let created_id =
+            extract_created_id(&created_val).unwrap_or_else(|| "community-published".to_owned());
 
         let dto = CommunityPresetRemoteDto {
             id: created_id,
             title: payload.title,
             summary,
-            tag,
+            tag: tag.clone(),
             author: payload.author_name,
-            region: req.region,
+            region: session.region,
             downloads: 0,
             likes: 0,
             liked: false,
             verified: false,
             bands: req.bands,
             pre_gain_db: safe_pre_gain,
+            tags: vec![tag],
+            favorites_count: 0,
+            favorited: false,
+            comments_count: 0,
+            is_featured: false,
+            author_avatar_url: session.avatar_url.clone(),
+            author_avatar_data_url: session.avatar_data_url.clone(),
+            created_at: Some(current_iso8601_utc()),
         };
         {
             let mut cache = self.lock_cache()?;
             cache.presets.insert(0, dto.clone());
+            if let Some(count) = cache.session.published_count.as_mut() {
+                *count = count.saturating_add(1);
+            }
         }
         Ok(dto)
     }
@@ -1041,21 +1614,80 @@ fn restore_session_from_store(store: &dyn CredentialStore) -> CommunitySessionDt
     };
     for region in regions {
         if let Ok(Some(creds)) = store.load(region) {
+            let nickname = creds.nickname.or_else(|| creds.account_hint.clone());
             return CommunitySessionDto {
                 signed_in: true,
                 region: CommunityRegionDto::from_community_region(creds.region),
-                account_hint: creds.account_hint.clone(),
-                nickname: creds.account_hint,
+                account_hint: creds.account_hint,
+                nickname,
                 expires_at_epoch_sec: Some(creds.tokens.expires_at_unix_sec),
+                username: None,
+                user_uuid: creds.user_uuid,
+                email: creds.email,
+                bio: None,
+                avatar_url: creds.avatar_path,
+                avatar_data_url: None,
+                published_count: None,
+                favorites_count: None,
             };
         }
     }
     CommunitySessionDto::default()
 }
 
+/// 解析官方社区网页白名单 URL（仅允许 3 个编译期固定官方域名常量，零用户输入拼接）。
+pub const fn resolve_community_web_url(region: CommunityRegionDto) -> &'static str {
+    region.official_web_url()
+}
+
+/// 在桌面端通过操作系统默认打开器拉起白名单官方水月雨社区网页，并返回实际打开的官方 URL。
+pub fn open_community_web_command(region: CommunityRegionDto) -> Result<String, CommandError> {
+    let url = resolve_community_web_url(region);
+    #[cfg(desktop)]
+    {
+        use std::process::{Command, Stdio};
+
+        #[cfg(target_os = "linux")]
+        let spawn_result = Command::new("xdg-open")
+            .arg(url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+
+        #[cfg(target_os = "macos")]
+        let spawn_result = Command::new("open")
+            .arg(url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+
+        #[cfg(target_os = "windows")]
+        let spawn_result = Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+
+        spawn_result.map_err(|err| {
+            CommandError::transport_io(
+                format!("无法调用系统浏览器打开水月雨官方社区网页 `{url}`：{err}"),
+                Some(json!({
+                    "reason": "community_open_web_failed",
+                    "url": url,
+                })),
+            )
+        })?;
+    }
+    Ok(url.to_owned())
+}
+
 fn convert_remote_peq_config(
     cfg: &CommunityPeqConfig,
     region: CommunityRegionDto,
+    author_avatar_data_url: Option<String>,
 ) -> Option<CommunityPresetRemoteDto> {
     let sanitized = sanitize_community_peq_for_mm3a(cfg).ok()?;
     let tag = cfg
@@ -1074,29 +1706,105 @@ fn convert_remote_peq_config(
             cfg.author_name.clone()
         },
         region,
-        downloads: cfg.favorites_count,
+        downloads: cfg.downloads_count,
         likes: cfg.likes_count,
-        liked: false,
-        verified: false,
+        liked: cfg.is_liked,
+        verified: cfg.is_featured,
         bands: pad_peq_bands_to_eight(&sanitized.bands),
         pre_gain_db: sanitized.pre_gain_db,
+        tags: cfg.tags.clone(),
+        favorites_count: u32::try_from(cfg.favorites_count).unwrap_or(u32::MAX),
+        favorited: cfg.is_favorited,
+        comments_count: u32::try_from(cfg.comments_count).unwrap_or(u32::MAX),
+        is_featured: cfg.is_featured,
+        author_avatar_url: cfg.author_avatar.clone(),
+        author_avatar_data_url,
+        created_at: cfg.created_at.clone(),
     })
 }
 
+fn value_as_flexible_u64(val: &Value) -> Option<u64> {
+    if let Some(n) = val.as_u64() {
+        return Some(n);
+    }
+    if let Some(s) = val.as_str() {
+        return s.trim().parse::<u64>().ok();
+    }
+    None
+}
+
+fn value_as_flexible_id(val: &Value) -> Option<String> {
+    if let Some(s) = val.as_str() {
+        let trimmed = s.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_owned());
+        }
+    }
+    if let Some(n) = val.as_u64() {
+        return Some(n.to_string());
+    }
+    if let Some(n) = val.as_i64() {
+        return Some(n.to_string());
+    }
+    None
+}
+
+fn extract_created_id(val: &Value) -> Option<String> {
+    for key in ["uuid", "id"] {
+        if let Some(id) = val.get(key).and_then(value_as_flexible_id) {
+            return Some(id);
+        }
+    }
+    if let Some(data) = val.get("data") {
+        for key in ["uuid", "id"] {
+            if let Some(id) = data.get(key).and_then(value_as_flexible_id) {
+                return Some(id);
+            }
+        }
+    }
+    None
+}
+
 fn extract_like_count(val: &Value) -> Option<u64> {
-    val.get("likes")
-        .and_then(Value::as_u64)
-        .or_else(|| val.get("likeCount").and_then(Value::as_u64))
-        .or_else(|| val.get("likesCount").and_then(Value::as_u64))
-        .or_else(|| {
-            val.get("data")
-                .and_then(|d| {
-                    d.get("likes")
-                        .or_else(|| d.get("likeCount"))
-                        .or_else(|| d.get("likesCount"))
-                })
-                .and_then(Value::as_u64)
-        })
+    const KEYS: [&str; 4] = ["likes", "likeCount", "likesCount", "like"];
+    for key in KEYS {
+        if let Some(count) = val.get(key).and_then(value_as_flexible_u64) {
+            return Some(count);
+        }
+    }
+    if let Some(data) = val.get("data") {
+        for key in KEYS {
+            if let Some(count) = data.get(key).and_then(value_as_flexible_u64) {
+                return Some(count);
+            }
+        }
+    }
+    None
+}
+
+fn extract_favorite_count(val: &Value) -> Option<u32> {
+    const KEYS: [&str; 4] = ["favoritesCount", "favoriteCount", "favorites", "favorite"];
+    for key in KEYS {
+        if let Some(count) = val
+            .get(key)
+            .and_then(value_as_flexible_u64)
+            .and_then(|v| u32::try_from(v).ok())
+        {
+            return Some(count);
+        }
+    }
+    if let Some(data) = val.get("data") {
+        for key in KEYS {
+            if let Some(count) = data
+                .get(key)
+                .and_then(value_as_flexible_u64)
+                .and_then(|v| u32::try_from(v).ok())
+            {
+                return Some(count);
+            }
+        }
+    }
+    None
 }
 
 /// 构造 ISO-8601 UTC 时间戳字符串（零额外外部依赖，避免改动 `Cargo.toml`）。

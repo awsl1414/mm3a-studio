@@ -2,11 +2,18 @@
 //!
 //! 含敏感凭据字段的请求结构体一律手动实现脱敏 `Debug`，严禁在日志或调试输出中暴露明文密码/验证码。
 
+use std::collections::BTreeMap;
 use std::fmt;
 
+use mm3a_ai::{AiConfigStatus, AiProviderKind, REDACTED_API_KEY};
 use mm3a_community::{CommunityRegion, REDACTED_MARKER};
-use mm3a_protocol::{FirmwareTrack, PeqBand, TargetCurveProfile};
+use mm3a_protocol::{
+    FirmwareTrack, InputSource, LedConfig, PeqBand, SleepConfig, TargetCurveProfile,
+};
 use serde::{Deserialize, Serialize};
+
+use crate::automation_runtime::{HotkeyBindingDto, SceneRuleDto};
+use crate::switch_policy::{SwitchControlId, SwitchPersistenceMode};
 
 /// `AutoEQ` 内置 4 组目标参考曲线（对齐 `TargetCurveProfile`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,6 +36,14 @@ impl AutoEqTargetCurve {
     }
 }
 
+/// 单个频响 `(freqHz, splDb)` 采样点 DTO（用于 `AutoEQ` 自定义目标点表与官方频响目录）。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FrPointDto {
+    pub freq_hz: f64,
+    pub spl_db: f64,
+}
+
 /// `solve_autoeq` 请求载荷。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -38,6 +53,8 @@ pub struct AutoEqSolveRequest {
     pub max_boost_db: f32,
     #[serde(default)]
     pub sample_rate_hz: Option<u32>,
+    #[serde(default)]
+    pub custom_target_points: Option<Vec<FrPointDto>>,
 }
 
 /// `solve_autoeq` 响应载荷。
@@ -90,6 +107,15 @@ impl CommunityRegionDto {
             CommunityRegion::Jp => Self::Jp,
         }
     }
+
+    /// 返回严格白名单限定的官方水月雨社区网页 URL（严禁拼接任意用户输入）。
+    pub const fn official_web_url(self) -> &'static str {
+        match self {
+            Self::Cn => "https://hub.moondroplab.tech/",
+            Self::En | Self::Kr => "https://hub.moondroplab.com/",
+            Self::Jp => "https://hub.moondrop.co.jp/",
+        }
+    }
 }
 
 /// 社区登录方式（`'password' | 'code'`）。
@@ -109,6 +135,22 @@ pub struct CommunitySessionDto {
     pub account_hint: Option<String>,
     pub nickname: Option<String>,
     pub expires_at_epoch_sec: Option<u64>,
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub user_uuid: Option<String>,
+    #[serde(default)]
+    pub email: Option<String>,
+    #[serde(default)]
+    pub bio: Option<String>,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
+    #[serde(default)]
+    pub avatar_data_url: Option<String>,
+    #[serde(default)]
+    pub published_count: Option<u32>,
+    #[serde(default)]
+    pub favorites_count: Option<u32>,
 }
 
 impl Default for CommunitySessionDto {
@@ -119,6 +161,14 @@ impl Default for CommunitySessionDto {
             account_hint: None,
             nickname: None,
             expires_at_epoch_sec: None,
+            username: None,
+            user_uuid: None,
+            email: None,
+            bio: None,
+            avatar_url: None,
+            avatar_data_url: None,
+            published_count: None,
+            favorites_count: None,
         }
     }
 }
@@ -144,6 +194,38 @@ impl fmt::Debug for CommunityLoginRequest {
     }
 }
 
+/// `community_register` 请求载荷（手动脱敏 `Debug`，严禁打印 `password` 与 `code`）。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommunityRegisterRequest {
+    pub region: CommunityRegionDto,
+    pub username: String,
+    pub email: String,
+    pub password: String,
+    pub code: String,
+}
+
+impl fmt::Debug for CommunityRegisterRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CommunityRegisterRequest")
+            .field("region", &self.region)
+            .field("username", &self.username)
+            .field("email", &self.email)
+            .field("password", &REDACTED_MARKER)
+            .field("code", &REDACTED_MARKER)
+            .finish()
+    }
+}
+
+/// `community_register` 响应 DTO（仅返回脱敏邮箱提示，不回显凭据）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommunityRegisterResultDto {
+    pub region: CommunityRegionDto,
+    pub username: String,
+    pub email_hint: String,
+}
+
 /// 社区远端 PEQ 调音预设 DTO。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -160,6 +242,22 @@ pub struct CommunityPresetRemoteDto {
     pub verified: bool,
     pub bands: Vec<PeqBand>,
     pub pre_gain_db: f32,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub favorites_count: u32,
+    #[serde(default)]
+    pub favorited: bool,
+    #[serde(default)]
+    pub comments_count: u32,
+    #[serde(default)]
+    pub is_featured: bool,
+    #[serde(default)]
+    pub author_avatar_url: Option<String>,
+    #[serde(default)]
+    pub author_avatar_data_url: Option<String>,
+    #[serde(default)]
+    pub created_at: Option<String>,
 }
 
 /// `toggle_community_like` 响应 DTO。
@@ -168,6 +266,44 @@ pub struct CommunityPresetRemoteDto {
 pub struct CommunityLikeResultDto {
     pub liked: bool,
     pub likes: u64,
+}
+
+/// `toggle_community_favorite` 响应 DTO。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommunityFavoriteResultDto {
+    pub favorited: bool,
+    pub favorites_count: u32,
+}
+
+/// `list_community_tags` 单条社区标签 DTO。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommunityTagDto {
+    pub uuid: String,
+    pub title: String,
+    #[serde(default)]
+    pub tag_type: Option<String>,
+}
+
+/// 官方/社区参考曲线目录单条 DTO。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReferenceCurveCatalogItemDto {
+    pub uuid: String,
+    pub name: String,
+    pub file: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    pub source_type: String,
+}
+
+/// `fetch_official_fr_catalog` 响应 DTO（包含 MM3A 官方原始频响点表与参考曲线目录）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfficialFrCatalogDto {
+    pub mm3a_original_points: Vec<FrPointDto>,
+    pub reference_curves: Vec<ReferenceCurveCatalogItemDto>,
 }
 
 /// `publish_community_preset` 请求 DTO。
@@ -202,22 +338,6 @@ impl PatchProfileId {
             Self::V2Debug => "v2-debug",
         }
     }
-
-    pub const fn v2_profile_id(self) -> u8 {
-        match self {
-            Self::V2Lite => 1,
-            Self::V2Full => 2,
-            Self::V2Debug => 3,
-        }
-    }
-
-    pub const fn into_detected(self) -> DetectedFotProfile {
-        match self {
-            Self::V2Lite => DetectedFotProfile::V2Lite,
-            Self::V2Full => DetectedFotProfile::V2Full,
-            Self::V2Debug => DetectedFotProfile::V2Debug,
-        }
-    }
 }
 
 /// BLE `FF15` OTA 刷机/回滚目标档位（含原厂 `stock-1.2.5` 回滚）。
@@ -234,12 +354,12 @@ pub enum OtaTargetProfile {
 }
 
 impl OtaTargetProfile {
-    pub const fn firmware_track(self) -> FirmwareTrack {
+    pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Stock125 => FirmwareTrack::Stock125,
-            Self::V2Lite => FirmwareTrack::V2Lite,
-            Self::V2Full => FirmwareTrack::V2Full,
-            Self::V2Debug => FirmwareTrack::V2Debug,
+            Self::V2Lite => "v2-lite",
+            Self::V2Full => "v2-full",
+            Self::V2Debug => "v2-debug",
+            Self::Stock125 => "stock-1.2.5",
         }
     }
 }
@@ -332,6 +452,17 @@ pub struct I2cRegisterSnapshotDto {
     pub decoded: String,
 }
 
+/// `v2-debug` 5 字节环形诊断日志单条解码事件 DTO（对齐 `mm3a_protocol::DebugRingEvent`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DebugRingEventDto {
+    pub slot: u8,
+    pub raw_byte: u8,
+    pub raw_hex: String,
+    pub category: String,
+    pub name: String,
+}
+
 /// `read_debug_ram_snapshot` 响应 DTO（对齐前端 `DebugRamSnapshotDto`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -348,4 +479,207 @@ pub struct DebugRamSnapshotDto {
     pub bt_link_count: Option<u8>,
     pub sample_rate_hz: Option<u32>,
     pub registers: Vec<I2cRegisterSnapshotDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ring_log_head: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ring_log_hex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ring_log_events: Option<Vec<DebugRingEventDto>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub regions_raw_hex: Option<BTreeMap<String, String>>,
+}
+
+/// 策略驱动开关写入载荷（与 `SwitchControlId` 一一对应）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "switchId", rename_all = "snake_case")]
+pub enum SwitchActionPayload {
+    LrReverse {
+        reversed: bool,
+    },
+    AutoSleep {
+        sleep: SleepConfig,
+    },
+    LedState {
+        led: LedConfig,
+    },
+    LrBalance {
+        #[serde(rename = "balanceDb")]
+        balance_db: f32,
+    },
+    PromptToneMuted {
+        muted: bool,
+    },
+    BtGameMode {
+        enabled: bool,
+    },
+    MonoDownmix {
+        enabled: bool,
+    },
+    OffTimer {
+        enabled: bool,
+        minutes: u8,
+    },
+    BootDefaultInput {
+        #[serde(rename = "bootDefaultSource")]
+        boot_default_source: Option<InputSource>,
+    },
+    MultipointLabs {
+        enabled: bool,
+        #[serde(rename = "acknowledgeLabsRisk")]
+        acknowledge_labs_risk: bool,
+        #[serde(rename = "disableLdacAutomatically")]
+        disable_ldac_automatically: bool,
+    },
+}
+
+impl SwitchActionPayload {
+    pub const fn switch_id(&self) -> SwitchControlId {
+        match self {
+            Self::LrReverse { .. } => SwitchControlId::LrReverse,
+            Self::AutoSleep { .. } => SwitchControlId::AutoSleep,
+            Self::LedState { .. } => SwitchControlId::LedState,
+            Self::LrBalance { .. } => SwitchControlId::LrBalance,
+            Self::PromptToneMuted { .. } => SwitchControlId::PromptToneMuted,
+            Self::BtGameMode { .. } => SwitchControlId::BtGameMode,
+            Self::MonoDownmix { .. } => SwitchControlId::MonoDownmix,
+            Self::OffTimer { .. } => SwitchControlId::OffTimer,
+            Self::BootDefaultInput { .. } => SwitchControlId::BootDefaultInput,
+            Self::MultipointLabs { .. } => SwitchControlId::MultipointLabs,
+        }
+    }
+}
+
+/// `set_switch_with_persistence` 请求载荷。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SwitchPersistenceRequest {
+    pub action: SwitchActionPayload,
+    #[serde(default)]
+    pub persistence: Option<SwitchPersistenceMode>,
+}
+
+/// `sync_automation_config` 请求载荷。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncAutomationConfigRequest {
+    pub hotkeys: Vec<HotkeyBindingDto>,
+    pub scene_rules: Vec<SceneRuleDto>,
+}
+
+/// `evaluate_foreground_app` 请求载荷。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EvaluateForegroundAppRequest {
+    pub process_name: String,
+    #[serde(default)]
+    pub audio_output: Option<String>,
+}
+
+/// 系统通知分类（与 `NotificationPreferences.categories` 及测试通道严格对齐）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NotificationCategoryDto {
+    DeviceEvents,
+    OtaEvents,
+    AutomationAndPower,
+    CareGreetings,
+    TrayHints,
+    Test,
+}
+
+impl NotificationCategoryDto {
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::DeviceEvents => "deviceEvents",
+            Self::OtaEvents => "otaEvents",
+            Self::AutomationAndPower => "automationAndPower",
+            Self::CareGreetings => "careGreetings",
+            Self::TrayHints => "trayHints",
+            Self::Test => "test",
+        }
+    }
+}
+
+/// 操作系统原生通知权限状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NotificationPermissionDto {
+    Granted,
+    Denied,
+    Prompt,
+    Unsupported,
+}
+
+/// 系统通知被策略拦截或发送失败的结构化原因码。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NotificationSkipReasonDto {
+    DisabledByUser,
+    CategoryDisabled,
+    PermissionDenied,
+    CooldownSuppressed,
+    AlreadyShownToday,
+    Unsupported,
+    PluginError,
+}
+
+/// `send_system_notification` 请求载荷。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendSystemNotificationRequest {
+    pub category: NotificationCategoryDto,
+    pub title: String,
+    pub body: String,
+    #[serde(default)]
+    pub dedupe_key: Option<String>,
+    #[serde(default)]
+    pub cooldown_ms: Option<u64>,
+}
+
+/// `send_system_notification` 响应载荷（绝不静默吞错）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationDispatchResultDto {
+    pub sent: bool,
+    pub permission: NotificationPermissionDto,
+    pub skip_reason: Option<NotificationSkipReasonDto>,
+    pub error_message: Option<String>,
+}
+
+/// `get_ai_status` / `save_ai_config` 返回的脱敏 AI 状态 DTO（与 `mm3a_ai::AiConfigStatus` 同源）。
+pub type AiStatusDto = AiConfigStatus;
+
+/// `save_ai_config` 请求载荷（手动脱敏 `Debug`，严禁打印 `api_key` 明文）。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveAiConfigRequest {
+    pub enabled: bool,
+    pub provider_kind: AiProviderKind,
+    pub base_url: String,
+    pub model: String,
+    pub timeout_ms: u64,
+    pub enable_mascot_chat: bool,
+    pub enable_peq_assistant: bool,
+    pub enable_diagnostics: bool,
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub clear_api_key: bool,
+}
+
+impl fmt::Debug for SaveAiConfigRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SaveAiConfigRequest")
+            .field("enabled", &self.enabled)
+            .field("provider_kind", &self.provider_kind)
+            .field("base_url", &self.base_url)
+            .field("model", &self.model)
+            .field("timeout_ms", &self.timeout_ms)
+            .field("enable_mascot_chat", &self.enable_mascot_chat)
+            .field("enable_peq_assistant", &self.enable_peq_assistant)
+            .field("enable_diagnostics", &self.enable_diagnostics)
+            .field("api_key", &self.api_key.as_ref().map(|_| REDACTED_API_KEY))
+            .field("clear_api_key", &self.clear_api_key)
+            .finish()
+    }
 }

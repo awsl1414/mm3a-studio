@@ -1,21 +1,39 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use mm3a_core::{CoreError, OtaError, StudioLocale, StudioTheme};
+use mm3a_core::{
+    CoreError, NotificationCategoryPreferences, NotificationPreferences, OtaError, StudioLocale,
+    StudioTheme,
+};
 use mm3a_fot::FotError;
 use mm3a_protocol::{
-    DeviceCapabilities, EqPreset, FilterType, FirmwareTrack, InputSource, LedConfig, PeqBand,
-    ProtocolError, SleepConfig,
+    DebugRingLog, DeviceCapabilities, EqPreset, FilterType, FirmwareTrack, InputSource, LedConfig,
+    LedMode, PeqBand, ProtocolError, SleepConfig,
 };
 use serde::{Deserialize, Serialize};
 
+use crate::dto::{
+    CommunityRegionDto, CommunityRegisterResultDto, DebugRamSnapshotDto, DebugRingEventDto,
+    NotificationCategoryDto, NotificationPermissionDto, NotificationSkipReasonDto,
+    SendSystemNotificationRequest,
+};
 use crate::error::{CommandError, ErrorCode};
+use crate::notifications::{
+    DEVICE_CONNECTION_COOLDOWN_MS, NotificationRuntimeState, TRAY_MINIMIZE_HINT_DEDUPE_KEY,
+    evaluate_dispatch_gate,
+};
 use crate::prefs_store::FilePreferenceStore;
 use crate::state::{
-    StudioSnapshotDto, StudioState, VisualPreferencesDto, default_peq_bands, volume_step_to_db,
+    StudioSnapshotDto, StudioState, VisualPreferencesDto, default_peq_bands,
+    require_daemon_rpc_bool, require_daemon_rpc_u8, require_daemon_rpc_u16, volume_step_to_db,
 };
+use crate::switch_policy::{SwitchPolicyEntry, switch_policy_table_for_track};
 #[cfg(desktop)]
-use crate::tray::{POPOVER_BLUR_DEBOUNCE, PopoverAction, PopoverToggleTracker, tray_strings};
+use crate::tray::{
+    CloseOrQuitDecision, POPOVER_BLUR_DEBOUNCE, POPOVER_BLUR_DEBOUNCE_WAYLAND, POPOVER_WINDOW_SIZE,
+    PopoverAction, PopoverToggleTracker, decide_close_or_quit, popover_blur_debounce, tray_strings,
+};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -26,8 +44,15 @@ struct StudioContractFixture {
     v2_lite_capabilities: DeviceCapabilities,
     v2_full_capabilities: DeviceCapabilities,
     v2_debug_capabilities: DeviceCapabilities,
+    stock_switch_policies: Vec<SwitchPolicyEntry>,
+    v2_lite_switch_policies: Vec<SwitchPolicyEntry>,
+    v2_full_switch_policies: Vec<SwitchPolicyEntry>,
+    v2_debug_switch_policies: Vec<SwitchPolicyEntry>,
     sample_errors: Vec<CommandError>,
     sample_preferences: VisualPreferencesDto,
+    community_auth_commands: Vec<String>,
+    sample_community_register_result: CommunityRegisterResultDto,
+    sample_debug_ram_snapshot: DebugRamSnapshotDto,
 }
 
 fn canonical_contract_fixture() -> StudioContractFixture {
@@ -38,6 +63,10 @@ fn canonical_contract_fixture() -> StudioContractFixture {
         v2_lite_capabilities: DeviceCapabilities::for_track(FirmwareTrack::V2Lite),
         v2_full_capabilities: DeviceCapabilities::for_track(FirmwareTrack::V2Full),
         v2_debug_capabilities: DeviceCapabilities::for_track(FirmwareTrack::V2Debug),
+        stock_switch_policies: switch_policy_table_for_track(FirmwareTrack::Stock125),
+        v2_lite_switch_policies: switch_policy_table_for_track(FirmwareTrack::V2Lite),
+        v2_full_switch_policies: switch_policy_table_for_track(FirmwareTrack::V2Full),
+        v2_debug_switch_policies: switch_policy_table_for_track(FirmwareTrack::V2Debug),
         sample_errors: vec![
             CommandError::flash_protection_blocked(
                 "set_master_volume",
@@ -57,6 +86,7 @@ fn canonical_contract_fixture() -> StudioContractFixture {
                     "maxDb": 0.0,
                 })),
             ),
+            CommandError::from(mm3a_community::CommunityError::PhonePasswordUnsupported),
         ],
         sample_preferences: VisualPreferencesDto {
             theme: StudioTheme::StarlightMonitor,
@@ -66,6 +96,56 @@ fn canonical_contract_fixture() -> StudioContractFixture {
             minimize_to_tray: true,
             launch_at_login: false,
             auto_reconnect_on_wake: true,
+            ..VisualPreferencesDto::default()
+        },
+        community_auth_commands: vec![
+            "community_send_email_code".to_owned(),
+            "community_register".to_owned(),
+            "open_community_web".to_owned(),
+        ],
+        sample_community_register_result: CommunityRegisterResultDto {
+            region: CommunityRegionDto::Cn,
+            username: "demo_listener".to_owned(),
+            email_hint: "us***@example.invalid".to_owned(),
+        },
+        sample_debug_ram_snapshot: DebugRamSnapshotDto {
+            captured_at: "2026-01-01T00:00:00Z".to_owned(),
+            firmware_track: FirmwareTrack::V2Debug,
+            nvram_page0_hex: "56 32 01 3A B0 04 A8 F8 FA FC 01 00 00 00 00 4D".to_owned(),
+            v2_cfg_crc8_hex: "0x4D".to_owned(),
+            v2_flags_hex: "0x3A".to_owned(),
+            active_source_code: 1,
+            bt_state_code: Some(0),
+            bt_codec_code: Some(1),
+            bt_latency_ms: Some(60),
+            bt_link_count: Some(1),
+            sample_rate_hz: Some(96_000),
+            registers: Vec::new(),
+            ring_log_head: Some(2),
+            ring_log_hex: Some("02 E1 D1 00 00 00".to_owned()),
+            ring_log_events: Some(
+                DebugRingLog {
+                    head: 2,
+                    entries: [0xE1, 0xD1, 0x00, 0x00, 0x00],
+                }
+                .chronological_entries()
+                .into_iter()
+                .map(|(slot, raw_byte, evt)| DebugRingEventDto {
+                    slot: u8::try_from(slot).unwrap_or(0),
+                    raw_byte,
+                    raw_hex: format!("0x{raw_byte:02X}"),
+                    category: evt.category().to_owned(),
+                    name: evt.code_name().to_owned(),
+                })
+                .collect(),
+            ),
+            regions_raw_hex: Some(BTreeMap::from([
+                ("ring_log".to_owned(), "02 E1 D1 00 00 00".to_owned()),
+                (
+                    "v2_cfg_ram".to_owned(),
+                    "56 32 01 3A B0 04 A8 F8 FA FC 01 00 00 00 00 4D".to_owned(),
+                ),
+            ])),
         },
     }
 }
@@ -144,27 +224,23 @@ fn stock125_enforces_flash_protection_and_capability_guards() {
     assert_eq!(sleep_err.code, ErrorCode::UnsupportedCapability);
 
     let rgb_err = state
-        .set_led_state(LedConfig {
-            custom_rgb_enabled: true,
-            brightness: 120,
-            r: 255,
-            g: 100,
-            b: 50,
-            persist: true,
-        })
+        .set_led_state(LedConfig::from_mode(
+            LedMode::CustomRgb,
+            120,
+            [255, 100, 50],
+            true,
+        ))
         .unwrap_err();
     assert_eq!(rgb_err.code, ErrorCode::UnsupportedCapability);
 
     // 原厂 1.2.5 支持简单 LED 熄屏（HID 0x28）与 BLE F30 左右互换。
     let blackout_ok = state
-        .set_led_state(LedConfig {
-            custom_rgb_enabled: false,
-            brightness: 0,
-            r: 255,
-            g: 255,
-            b: 255,
-            persist: false,
-        })
+        .set_led_state(LedConfig::from_mode(
+            LedMode::Stock,
+            0,
+            [255, 255, 255],
+            false,
+        ))
         .unwrap();
     assert_eq!(blackout_ok.led.brightness, 0);
 
@@ -275,6 +351,7 @@ fn visual_preferences_and_minimize_to_tray_sync_cleanly() {
             minimize_to_tray: true,
             launch_at_login: true,
             auto_reconnect_on_wake: true,
+            ..VisualPreferencesDto::default()
         })
         .unwrap();
     assert_eq!(prefs2.theme, StudioTheme::VdsfOverdrive);
@@ -312,6 +389,7 @@ fn file_preference_store_persists_locale_and_theme_across_restart() {
                 minimize_to_tray: false,
                 launch_at_login: true,
                 auto_reconnect_on_wake: false,
+                ..VisualPreferencesDto::default()
             })
             .unwrap();
         assert_eq!(saved.locale, StudioLocale::EnUs);
@@ -348,6 +426,11 @@ fn visual_preferences_dto_defaults_locale_for_legacy_json() {
     let parsed: VisualPreferencesDto = serde_json::from_str(legacy).unwrap();
     assert_eq!(parsed.locale, StudioLocale::ZhCn);
     assert_eq!(parsed.theme, StudioTheme::SakuraSky);
+    assert_eq!(parsed.notifications, NotificationPreferences::default());
+    assert!(parsed.notifications.enabled);
+    assert!(parsed.notifications.categories.care_greetings);
+    assert!(!parsed.notifications.tray_minimize_hint_shown);
+    assert_eq!(parsed.notifications.last_greeting_notice_key, None);
 }
 
 #[test]
@@ -531,6 +614,7 @@ fn tray_strings_cover_zh_cn_and_en_us_without_cjk_leak_in_english() {
     let en = tray_strings(StudioLocale::EnUs);
 
     for text in [
+        zh.open_popover_label,
         zh.open_main_label,
         zh.quit_label,
         zh.tooltip,
@@ -541,6 +625,7 @@ fn tray_strings_cover_zh_cn_and_en_us_without_cjk_leak_in_english() {
     }
 
     for text in [
+        en.open_popover_label,
         en.open_main_label,
         en.quit_label,
         en.tooltip,
@@ -602,6 +687,36 @@ fn unique_temp_dir(tag: &str) -> std::path::PathBuf {
         "mm3a-studio-m2-{tag}-{}-{id}-{nanos}",
         std::process::id()
     ))
+}
+
+/// 生成跨 Linux/macOS 安全的短 Unix Domain Socket 路径（< 40 B，远低于 macOS `sun_path` 104 B 上限）并在 Drop 时自动清理。
+#[cfg(unix)]
+struct ShortUdsPath(std::path::PathBuf);
+
+#[cfg(unix)]
+impl ShortUdsPath {
+    fn new(tag: &str) -> Self {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::path::PathBuf::from("/tmp")
+            .join(format!("m3s-{tag}-{}-{seq}.sock", std::process::id()));
+        assert!(
+            path.as_os_str().len() < 80,
+            "UDS 路径必须远小于 macOS sun_path 104 B 上限：{path:?}"
+        );
+        Self(path)
+    }
+
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ShortUdsPath {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 #[allow(clippy::cast_possible_truncation, clippy::too_many_lines)]
@@ -897,10 +1012,15 @@ async fn production_default_is_fail_closed_disconnected_and_blocks_fake_writes()
     );
 
     // 挂载不可达 daemon 端点时，硬件写命令返回 DAEMON_UNAVAILABLE，get_studio_snapshot 保持 Fail-Closed 离线态。
-    let unreachable_daemon = mm3a_daemon::DaemonRpcBackend::new(
-        unique_temp_dir("missing-sock").join("nonexistent.sock"),
-        "mm3a-studio-test",
-    );
+    #[cfg(unix)]
+    let missing_sock = ShortUdsPath::new("miss");
+    #[cfg(unix)]
+    let missing_sock_path = missing_sock.path().to_path_buf();
+    #[cfg(not(unix))]
+    let missing_sock_path = unique_temp_dir("missing-sock").join("nonexistent.sock");
+
+    let unreachable_daemon =
+        mm3a_daemon::DaemonRpcBackend::new(missing_sock_path, "mm3a-studio-test");
     let prod_daemon = StudioState::production(
         Arc::new(mm3a_core::InMemoryPreferenceStore::default()),
         Arc::new(mm3a_community::InMemoryCredentialStore::new()),
@@ -942,7 +1062,7 @@ async fn real_controller_bridge_refreshes_v21_telemetry_and_dispatches_commands(
     let snap = state.refresh_snapshot_async().await.unwrap();
     assert!(snap.connected);
     assert_eq!(snap.firmware_track, FirmwareTrack::V2Full);
-    assert_eq!(snap.transport_mode, "usb_hid");
+    assert_eq!(snap.transport_mode, "usb_hid+ble_gaia");
     assert!(snap.vu.is_some());
 
     let after_gm = state.set_bt_game_mode_async(true).await.unwrap();
@@ -989,6 +1109,7 @@ fn solve_autoeq_validates_points_and_enforces_non_positive_pre_gain() {
             target_curve: AutoEqTargetCurve::Monitor,
             max_boost_db: 6.0,
             sample_rate_hz: Some(48_000),
+            custom_target_points: None,
         })
         .unwrap_err();
     assert_eq!(too_few.code, ErrorCode::InvalidArgs);
@@ -1012,10 +1133,11 @@ fn solve_autoeq_validates_points_and_enforces_non_positive_pre_gain() {
 
     let solved = state
         .solve_autoeq(&AutoEqSolveRequest {
-            measurement_text: measurement,
+            measurement_text: measurement.clone(),
             target_curve: AutoEqTargetCurve::Hifi,
             max_boost_db: 6.0,
             sample_rate_hz: Some(48_000),
+            custom_target_points: None,
         })
         .unwrap();
     assert_eq!(solved.bands.len(), 8);
@@ -1023,6 +1145,56 @@ fn solve_autoeq_validates_points_and_enforces_non_positive_pre_gain() {
     assert_eq!(solved.target_curve, AutoEqTargetCurve::Hifi);
     assert!(solved.recommended_pre_gain_db <= 0.0);
     assert!(solved.rms_error_after_db <= solved.rms_error_before_db);
+
+    // 自定义目标点表求解（走 solve_autoeq_with_target_points）
+    let custom_solved = state
+        .solve_autoeq(&AutoEqSolveRequest {
+            measurement_text: measurement.clone(),
+            target_curve: AutoEqTargetCurve::Monitor,
+            max_boost_db: 4.5,
+            sample_rate_hz: Some(48_000),
+            custom_target_points: Some(vec![
+                crate::dto::FrPointDto {
+                    freq_hz: 30.0,
+                    spl_db: 82.0,
+                },
+                crate::dto::FrPointDto {
+                    freq_hz: 200.0,
+                    spl_db: 80.5,
+                },
+                crate::dto::FrPointDto {
+                    freq_hz: 1000.0,
+                    spl_db: 80.0,
+                },
+                crate::dto::FrPointDto {
+                    freq_hz: 12000.0,
+                    spl_db: 78.5,
+                },
+            ]),
+        })
+        .unwrap();
+    assert_eq!(custom_solved.bands.len(), 8);
+    assert!(custom_solved.recommended_pre_gain_db <= 0.0);
+    assert!(custom_solved.rms_error_after_db <= custom_solved.rms_error_before_db);
+
+    // 非法自定义目标点表（少于 2 点）-> INVALID_ARGS + autoeq_invalid_target_curve
+    let bad_custom = state
+        .solve_autoeq(&AutoEqSolveRequest {
+            measurement_text: measurement,
+            target_curve: AutoEqTargetCurve::Monitor,
+            max_boost_db: 4.5,
+            sample_rate_hz: Some(48_000),
+            custom_target_points: Some(vec![crate::dto::FrPointDto {
+                freq_hz: 1000.0,
+                spl_db: 80.0,
+            }]),
+        })
+        .unwrap_err();
+    assert_eq!(bad_custom.code, ErrorCode::InvalidArgs);
+    assert_eq!(
+        error_reason(&bad_custom),
+        Some("autoeq_invalid_target_curve")
+    );
 }
 
 #[test]
@@ -1095,7 +1267,7 @@ async fn community_guards_redact_secrets_and_enforce_auth_requirements() {
         "http://127.0.0.1:1".to_owned(),
     );
 
-    let session = state.get_community_session().unwrap();
+    let session = state.get_community_session().await.unwrap();
     assert!(!session.signed_in);
 
     // 空账号或密钥 -> community_credentials_required
@@ -1178,32 +1350,38 @@ async fn inspect_build_preflight_and_start_ble_ota_enforce_e10_and_5_item_checkl
     assert_eq!(qcc_err.code, ErrorCode::FotValidationFailed);
     assert_eq!(error_reason(&qcc_err), Some("mislabeled_qualcomm_e10"));
 
-    // 4. 合法合成基线 `.fot` 构建 v2-full + XRES 静音包并回读校验
-    let baseline_path = tmp_dir.join("MM3A-1.2.5.fot");
-    std::fs::write(&baseline_path, build_synthetic_stock_fot_for_tests()).unwrap();
+    // 4. 合成伪装基线 `.fot`（即便命名为 MM3A-1.2.5.fot）必须被离线构建拒绝（强制锁定官方 1.2.5 SHA-256）
+    let synthetic_path = tmp_dir.join("MM3A-1.2.5.fot");
+    std::fs::write(&synthetic_path, build_synthetic_stock_fot_for_tests()).unwrap();
 
-    let built = state
+    let synthetic_build_err = state
         .build_offline_patch_fot(&BuildPatchFotRequest {
             profile: PatchProfileId::V2Full,
-            baseline_fot_path: baseline_path.display().to_string(),
+            baseline_fot_path: synthetic_path.display().to_string(),
             xres_silent_pack: true,
         })
-        .unwrap();
-    assert!(built.valid);
-    assert!(built.magic_valid);
-    assert!(built.crc_valid);
-    assert!(built.xres_silent_pack);
-    assert_eq!(built.size_bytes, mm3a_fot::FOT_SIZE);
-    assert_eq!(built.boot_tag, "QUEN");
-    assert_eq!(built.rom_product_id, "0xC6A3A868");
+        .unwrap_err();
+    assert_eq!(synthetic_build_err.code, ErrorCode::FotValidationFailed);
+    assert_eq!(
+        error_reason(&synthetic_build_err),
+        Some("baseline_version_mismatch")
+    );
 
-    let inspected = state.inspect_fot_file(&built.path).unwrap();
+    let inspected = state
+        .inspect_fot_file(&synthetic_path.display().to_string())
+        .unwrap();
     assert!(inspected.valid);
-    assert!(inspected.xres_silent_pack);
-    assert_eq!(inspected.sha256, built.sha256);
+    assert!(inspected.magic_valid);
+    assert!(inspected.crc_valid);
+    assert_eq!(inspected.size_bytes, mm3a_fot::FOT_SIZE);
+    assert_eq!(inspected.boot_tag, "QUEN");
+    assert_eq!(inspected.rom_product_id, "0xC6A3A868");
 
     // 5. 离线未连接下预检必须 Fail-Closed (`ready == false`)
-    let preflight = state.run_ota_preflight(&built.path).await.unwrap();
+    let preflight = state
+        .run_ota_preflight(&synthetic_path.display().to_string())
+        .await
+        .unwrap();
     assert!(!preflight.ready);
     assert!(preflight.fot_verified);
     assert!(!preflight.ble_connected);
@@ -1214,7 +1392,7 @@ async fn inspect_build_preflight_and_start_ble_ota_enforce_e10_and_5_item_checkl
         checklist[missing_idx] = false;
         let err = state
             .start_ble_ff15_ota(&StartBleOtaRequest {
-                fot_path: built.path.clone(),
+                fot_path: synthetic_path.display().to_string(),
                 target_profile: OtaTargetProfile::V2Full,
                 safety_checklist: checklist,
             })
@@ -1227,7 +1405,7 @@ async fn inspect_build_preflight_and_start_ble_ota_enforce_e10_and_5_item_checkl
     // 7. 5 项全勾选但生产未连接 BLE 时仍 Fail-Closed 拒绝（返回 DEVICE_NOT_FOUND）
     let offline_ota_err = state
         .start_ble_ff15_ota(&StartBleOtaRequest {
-            fot_path: built.path.clone(),
+            fot_path: synthetic_path.display().to_string(),
             target_profile: OtaTargetProfile::V2Full,
             safety_checklist: vec![true; 5],
         })
@@ -1326,4 +1504,3085 @@ async fn dangerous_hid_0x05_multipoint_mutex_and_acm_i2c_guards_enforced() {
         .await
         .unwrap_err();
     assert_eq!(i2c_denied.code, ErrorCode::UnsupportedCapability);
+}
+
+// ============================================================================
+// M3 终审阻断项回归测试：真实完整开源补丁包、字节级档位识别、一拖二防旁路与 DaemonServer UDS OTA
+// ============================================================================
+
+fn find_local_official_125_fot() -> Option<std::path::PathBuf> {
+    if let Ok(dir) = std::env::var("MM3A_OFFICIAL_FW_DIR") {
+        let candidate = std::path::PathBuf::from(dir).join("MM3A-1.2.5.fot");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    let repo_candidate = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../firmware/assets/official/MM3A-1.2.5.fot");
+    repo_candidate.is_file().then_some(repo_candidate)
+}
+
+#[test]
+fn build_offline_patch_fot_enforces_stock_125_baseline_and_uses_full_builtin_bundles() {
+    use crate::dto::{BuildPatchFotRequest, DetectedFotProfile, PatchProfileId};
+
+    let lite_bundle = mm3a_fot::builtin_patch_bundle("v2-lite", false).unwrap();
+    let full_bundle = mm3a_fot::builtin_patch_bundle("v2-full", false).unwrap();
+    let debug_bundle = mm3a_fot::builtin_patch_bundle("v2-debug", false).unwrap();
+    assert_eq!(lite_bundle.patches.len(), 40);
+    assert_eq!(full_bundle.patches.len(), 63);
+    assert_eq!(debug_bundle.patches.len(), 68);
+
+    let tmp_dir = unique_temp_dir("m3-baseline-lock");
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let out_dir = tmp_dir.join("out");
+
+    // 合成伪装基线（即使命名为 MM3A-1.2.5.fot）必须被严格拒绝。
+    let fake_125 = tmp_dir.join("MM3A-1.2.5.fot");
+    std::fs::write(&fake_125, build_synthetic_stock_fot_for_tests()).unwrap();
+    let err = crate::bridge::build_offline_patch_fot_command(
+        &BuildPatchFotRequest {
+            profile: PatchProfileId::V2Full,
+            baseline_fot_path: fake_125.display().to_string(),
+            xres_silent_pack: false,
+        },
+        &out_dir,
+    )
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::FotValidationFailed);
+    assert_eq!(error_reason(&err), Some("baseline_version_mismatch"));
+
+    // 若本机存在官方 MM3A-1.2.5.fot，进一步端到端构建并断言精确 SHA-256。
+    if let Some(official_125) = find_local_official_125_fot() {
+        let built = crate::bridge::build_offline_patch_fot_command(
+            &BuildPatchFotRequest {
+                profile: PatchProfileId::V2Full,
+                baseline_fot_path: official_125.display().to_string(),
+                xres_silent_pack: false,
+            },
+            &out_dir,
+        )
+        .unwrap();
+        assert!(built.valid);
+        assert_eq!(built.detected_profile, DetectedFotProfile::V2Full);
+        assert!(!built.xres_silent_pack);
+        let expected_sha = mm3a_fot::apply_patch_bundle(
+            &std::fs::read(&official_125).unwrap(),
+            &mm3a_fot::builtin_patch_bundle("v2-full", false).unwrap(),
+        )
+        .unwrap()
+        .output_sha256;
+        assert_eq!(built.sha256, expected_sha);
+        assert_eq!(
+            built.sha256,
+            "859a64644d6fd3ff94977e9954e8497b716c5d1d6d2d7a7c058330d3ff43efd2"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn inspect_fot_file_detects_profile_from_bytes_never_filename() {
+    use crate::dto::DetectedFotProfile;
+
+    let tmp_dir = unique_temp_dir("m3-no-filename-guess");
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let synthetic = build_synthetic_stock_fot_for_tests();
+
+    for misleading_name in [
+        "MM3A-v2-full.fot",
+        "MM3A-v2-lite.fot",
+        "MM3A-v2-debug.fot",
+        "custom-v2-full-silent.fot",
+    ] {
+        let path = tmp_dir.join(misleading_name);
+        std::fs::write(&path, &synthetic).unwrap();
+        let inspected =
+            crate::bridge::inspect_fot_file_command(&path.display().to_string()).unwrap();
+        assert!(inspected.valid);
+        assert_eq!(
+            inspected.detected_profile,
+            DetectedFotProfile::Unknown,
+            "文件名 `{misleading_name}` 不得误导档位识别结果"
+        );
+        assert!(!inspected.xres_silent_pack);
+    }
+
+    if let Some(official_125) = find_local_official_125_fot() {
+        let renamed_stock = tmp_dir.join("MM3A-v2-full-spoofed.fot");
+        std::fs::copy(&official_125, &renamed_stock).unwrap();
+        let inspected =
+            crate::bridge::inspect_fot_file_command(&renamed_stock.display().to_string()).unwrap();
+        assert_eq!(inspected.detected_profile, DetectedFotProfile::Stock125);
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn set_multipoint_enabled_blocks_unconfirmed_enable_and_allows_disable() {
+    let mock = Arc::new(mm3a_transport::InMemoryMockTransport::new(
+        FirmwareTrack::V2Full,
+    ));
+    let ctrl = Arc::new(mm3a_core::Mm3aController::with_timing(
+        Some(mock.clone()),
+        Some(mock),
+        mm3a_core::ControllerTiming::fast_for_tests(),
+    ));
+    let state = StudioState::production(
+        Arc::new(mm3a_core::InMemoryPreferenceStore::default()),
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        Some(ctrl),
+        None,
+        unique_temp_dir("m3-multipoint-guard"),
+    );
+    let _ = state.refresh_snapshot_async().await.unwrap();
+
+    // 未经显式确认的 set_multipoint_enabled_async(true) 必须被阻断。
+    let err = state.set_multipoint_enabled_async(true).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgs);
+    assert_eq!(error_reason(&err), Some("multipoint_ldac_mutex"));
+
+    // 先经显式 Labs 确认入口开启，再通过 set_multipoint_enabled_async(false) 安全关闭。
+    let enabled_snap = state
+        .set_multipoint_labs_async(true, true, true)
+        .await
+        .unwrap();
+    assert!(enabled_snap.multipoint_enabled);
+
+    let disabled_snap = state.set_multipoint_enabled_async(false).await.unwrap();
+    assert!(!disabled_snap.multipoint_enabled);
+}
+
+#[cfg(unix)]
+async fn spawn_test_daemon_uds(
+    endpoint: std::path::PathBuf,
+    controller: Arc<mm3a_core::Mm3aController>,
+) -> (
+    mm3a_daemon::DaemonRpcBackend,
+    tokio::sync::watch::Sender<bool>,
+    tokio::task::JoinHandle<Result<(), mm3a_daemon::DaemonError>>,
+) {
+    use mm3a_daemon::{DaemonConfig, DaemonRpcBackend, DaemonRuntime, DaemonServer};
+
+    let runtime = Arc::new(DaemonRuntime::with_controller(
+        DaemonConfig {
+            endpoint: endpoint.clone(),
+            ..DaemonConfig::default()
+        },
+        controller,
+    ));
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let server = DaemonServer::new(runtime);
+    let task = tokio::spawn(async move { server.serve_until(shutdown_rx).await });
+
+    let backend = DaemonRpcBackend::new(&endpoint, "mm3a-studio-test");
+    for _ in 0..40 {
+        if backend.ping().await.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    (backend, shutdown_tx, task)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn daemon_uds_ota_preflight_blocks_unreachable_and_usb_connected() {
+    use crate::dto::{OtaTargetProfile, StartBleOtaRequest};
+    use mm3a_daemon::DaemonRpcBackend;
+
+    let tmp_dir = unique_temp_dir("m3-daemon-ota-preflight");
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let fot_path = tmp_dir.join("synthetic-valid.fot");
+    std::fs::write(&fot_path, build_synthetic_stock_fot_for_tests()).unwrap();
+
+    // 场景 0：daemon 不可达 -> Fail-Closed (ready=false, ble_connected=false, usb_disconnected=false)
+    let missing_sock = ShortUdsPath::new("m0");
+    let unreachable_state = StudioState::production(
+        Arc::new(mm3a_core::InMemoryPreferenceStore::default()),
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        None,
+        Some(DaemonRpcBackend::new(
+            missing_sock.path(),
+            "mm3a-studio-test",
+        )),
+        tmp_dir.join("out-unreachable"),
+    );
+    let unreachable_preflight = unreachable_state
+        .run_ota_preflight(&fot_path.display().to_string())
+        .await
+        .unwrap();
+    assert!(!unreachable_preflight.ready);
+    assert!(!unreachable_preflight.ble_connected);
+    assert!(!unreachable_preflight.usb_disconnected);
+    assert_eq!(
+        unreachable_preflight.blocking_reason.as_deref(),
+        Some("daemon_unavailable")
+    );
+
+    // 场景 1：真实 DaemonServer UDS + HID & BLE 同时在线 -> 必须识别 usbDisconnected=false 并拦截预检与刷机
+    let transport = Arc::new(mm3a_transport::InMemoryMockTransport::new(
+        FirmwareTrack::V2Full,
+    ));
+    let ctrl = Arc::new(mm3a_core::Mm3aController::with_timing(
+        Some(transport.clone()),
+        Some(transport),
+        mm3a_core::ControllerTiming::fast_for_tests(),
+    ));
+    let usb_ble_sock = ShortUdsPath::new("ub");
+    let (backend, shutdown_tx, server_task) =
+        spawn_test_daemon_uds(usb_ble_sock.path().to_path_buf(), ctrl).await;
+
+    let state = StudioState::production(
+        Arc::new(mm3a_core::InMemoryPreferenceStore::default()),
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        None,
+        Some(backend),
+        tmp_dir.join("out-usb-ble"),
+    );
+    let preflight = state
+        .run_ota_preflight(&fot_path.display().to_string())
+        .await
+        .unwrap();
+    assert!(!preflight.ready);
+    assert!(preflight.ble_connected);
+    assert!(!preflight.usb_disconnected);
+    assert_eq!(
+        preflight.blocking_reason.as_deref(),
+        Some("usb_still_connected")
+    );
+
+    let start_err = state
+        .start_ble_ff15_ota(&StartBleOtaRequest {
+            fot_path: fot_path.display().to_string(),
+            target_profile: OtaTargetProfile::V2Full,
+            safety_checklist: vec![true; 5],
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(start_err.code, ErrorCode::OtaPreflightFailed);
+    assert_eq!(error_reason(&start_err), Some("usb_still_connected"));
+
+    let _ = shutdown_tx.send(true);
+    let _ = server_task.await;
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn daemon_uds_ble_only_ota_starts_in_handshaking_and_streams_real_progress() {
+    use crate::dto::{OtaTargetProfile, StartBleOtaRequest};
+    use crate::state::SnapshotNotifier;
+
+    let tmp_dir = unique_temp_dir("m3-daemon-ota-ble-only");
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let fot_path = tmp_dir.join("synthetic-valid.fot");
+    std::fs::write(&fot_path, build_synthetic_stock_fot_for_tests()).unwrap();
+
+    // 真实 DaemonServer UDS + 仅 BLE 在线（hidConnected=false, bleConnected=true）
+    let transport = Arc::new(mm3a_transport::InMemoryMockTransport::new(
+        FirmwareTrack::Stock125,
+    ));
+    let ctrl = Arc::new(mm3a_core::Mm3aController::with_timing(
+        None,
+        Some(transport),
+        mm3a_core::ControllerTiming::fast_for_tests(),
+    ));
+    let ble_only_sock = ShortUdsPath::new("bo");
+    let (backend, shutdown_tx, server_task) =
+        spawn_test_daemon_uds(ble_only_sock.path().to_path_buf(), ctrl).await;
+
+    let state = StudioState::production(
+        Arc::new(mm3a_core::InMemoryPreferenceStore::default()),
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        None,
+        Some(backend),
+        tmp_dir.join("out-ble-only"),
+    );
+
+    let preflight = state
+        .run_ota_preflight(&fot_path.display().to_string())
+        .await
+        .unwrap();
+    assert!(preflight.ready);
+    assert!(preflight.ble_connected);
+    assert!(preflight.usb_disconnected);
+    assert!(preflight.fot_verified);
+    assert_eq!(preflight.blocking_reason, None);
+
+    let notified_phases = Arc::new(std::sync::Mutex::new(Vec::<(String, usize, u64)>::new()));
+    let notified_clone = Arc::clone(&notified_phases);
+    let notifier: SnapshotNotifier = Arc::new(move |snap| {
+        if let Ok(mut log) = notified_clone.lock() {
+            log.push((
+                snap.ota.phase.clone(),
+                snap.ota.blocks_sent,
+                snap.ota.hold_remaining_ms,
+            ));
+        }
+    });
+
+    let (initial_snap_opt, initial_status) = state
+        .start_ble_ff15_ota_with_notifier(
+            &StartBleOtaRequest {
+                fot_path: fot_path.display().to_string(),
+                target_profile: OtaTargetProfile::V2Full,
+                safety_checklist: vec![true; 5],
+            },
+            Some(notifier),
+        )
+        .await
+        .unwrap();
+
+    // 必须返回真实的初始进行态，绝不立即伪造 1674/1674 post_commit_hold 或提前切换固件轨道！
+    assert_eq!(initial_status.phase, "handshaking");
+    assert_eq!(initial_status.blocks_sent, 0);
+    assert_eq!(initial_status.total_blocks, mm3a_fot::FOT_BLOCKS);
+    assert_eq!(initial_status.hold_remaining_ms, 0);
+    assert_eq!(
+        initial_status.min_post_commit_hold_ms,
+        mm3a_protocol::constants::OTA_MIN_POST_COMMIT_HOLD_MS
+    );
+
+    let initial_snap = initial_snap_opt.unwrap();
+    assert_eq!(initial_snap.ota, initial_status);
+    assert_eq!(initial_snap.firmware_track, FirmwareTrack::Stock125);
+
+    // 等待后台进度追踪器从真实守护进程接收到 streaming 进度并推送快照通知
+    let mut saw_real_streaming = false;
+    for _ in 0..30 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let current = state.snapshot().unwrap();
+        if current.ota.phase == "streaming" && current.ota.blocks_sent > 0 {
+            assert_eq!(current.ota.hold_remaining_ms, 0);
+            assert_eq!(current.firmware_track, FirmwareTrack::Stock125);
+            saw_real_streaming = true;
+            break;
+        }
+    }
+    assert!(
+        saw_real_streaming,
+        "后台进度追踪器应从真实 DaemonServer 接收到 streaming 进度更新"
+    );
+    assert!(
+        !notified_phases.lock().unwrap().is_empty(),
+        "OTA 进度变更应经回调广播 studio://snapshot-updated"
+    );
+
+    let _ = shutdown_tx.send(true);
+    let _ = server_task.await;
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+// ============================================================================
+// Linux 专项与宿主健壮性回归测试（OTA 防误退、档位交叉拦截、断连 Fail-Closed、原子临时名与 XDG 自启）
+// ============================================================================
+
+#[cfg(desktop)]
+#[test]
+fn ota_active_exit_guard_and_wayland_popover_sizing_enforced() {
+    let state = StudioState::with_track(FirmwareTrack::V2Full);
+    assert!(!state.is_ota_active());
+
+    for active_phase in ["handshaking", "streaming", "post_commit_hold"] {
+        state.set_ota_phase_for_test(active_phase);
+        assert!(
+            state.is_ota_active(),
+            "阶段 {active_phase} 必须被判定为 OTA 活动保护期"
+        );
+        assert_eq!(
+            decide_close_or_quit(state.is_ota_active(), false, false),
+            CloseOrQuitDecision::BlockForActiveOta
+        );
+        assert_eq!(
+            decide_close_or_quit(state.is_ota_active(), true, false),
+            CloseOrQuitDecision::BlockForActiveOta
+        );
+        assert_eq!(
+            decide_close_or_quit(state.is_ota_active(), false, true),
+            CloseOrQuitDecision::BlockForActiveOta
+        );
+    }
+
+    for inactive_phase in ["idle", "completed", "failed", "preview_simulated"] {
+        state.set_ota_phase_for_test(inactive_phase);
+        assert!(
+            !state.is_ota_active(),
+            "阶段 {inactive_phase} 不应阻塞正常关闭或退出"
+        );
+    }
+    assert_eq!(
+        decide_close_or_quit(false, true, false),
+        CloseOrQuitDecision::HideMainToTray
+    );
+    assert_eq!(
+        decide_close_or_quit(false, false, false),
+        CloseOrQuitDecision::AllowClose
+    );
+    assert_eq!(
+        decide_close_or_quit(false, false, true),
+        CloseOrQuitDecision::ExitApp
+    );
+
+    // 尺寸升级至 360×520，Wayland 失焦防抖放宽至 320 ms。
+    assert_eq!(POPOVER_WINDOW_SIZE, (360.0, 520.0));
+    assert_eq!(popover_blur_debounce(false), POPOVER_BLUR_DEBOUNCE);
+    assert_eq!(popover_blur_debounce(true), POPOVER_BLUR_DEBOUNCE_WAYLAND);
+    assert_eq!(POPOVER_BLUR_DEBOUNCE_WAYLAND, Duration::from_millis(320));
+
+    let mut wayland_tracker = PopoverToggleTracker::with_debounce(popover_blur_debounce(true));
+    let t0 = Instant::now();
+    wayland_tracker.mark_shown(t0);
+    // 菜单触发打开后 250 ms 内的瞬态失焦在 Wayland 下必须忽略。
+    assert!(!wayland_tracker.should_hide_on_blur(t0 + Duration::from_millis(250)));
+    // 超过 320 ms 后正常失焦隐藏。
+    assert!(wayland_tracker.should_hide_on_blur(t0 + Duration::from_millis(350)));
+}
+
+#[tokio::test]
+async fn start_ble_ff15_ota_blocks_target_profile_mismatch_from_fot_bytes() {
+    use crate::dto::{OtaTargetProfile, StartBleOtaRequest};
+    use mm3a_fot::{builtin_patch_bundle, detect_fot_profile_from_bytes, repack_fot, unpack_fot};
+
+    let tmp_dir = unique_temp_dir("ota-profile-mismatch");
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+
+    // 基于合成合法 .fot 注入全部 v2-debug 字节补丁并重打包，使字节级检测识别为 v2-debug。
+    let base = build_synthetic_stock_fot_for_tests();
+    let image = unpack_fot(&base).unwrap();
+    let mut xcod = image.xcod;
+    let debug_bundle = builtin_patch_bundle("v2-debug", false).unwrap();
+    for chunk in &debug_bundle.patches {
+        let start = chunk.xcod_offset as usize;
+        let end = start + chunk.patch_bytes.len();
+        xcod[start..end].copy_from_slice(&chunk.patch_bytes);
+    }
+    let debug_fot = repack_fot(&base, &xcod, Some(&image.xres)).unwrap();
+    let (detected, _) = detect_fot_profile_from_bytes(&debug_fot).unwrap();
+    assert_eq!(detected, Some("v2-debug"));
+
+    let debug_path = tmp_dir.join("pretend-stock-1.2.5.fot");
+    std::fs::write(&debug_path, &debug_fot).unwrap();
+
+    let state = StudioState::with_track(FirmwareTrack::V2Full);
+    // 选了回滚 stock-1.2.5，但文件字节实测为 v2-debug -> 必须立即拦截！
+    let mismatch_err = state
+        .start_ble_ff15_ota(&StartBleOtaRequest {
+            fot_path: debug_path.display().to_string(),
+            target_profile: OtaTargetProfile::Stock125,
+            safety_checklist: vec![true; 5],
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(mismatch_err.code, ErrorCode::FotValidationFailed);
+    assert_eq!(
+        error_reason(&mismatch_err),
+        Some("ota_target_profile_mismatch")
+    );
+    assert_eq!(
+        mismatch_err
+            .details
+            .as_ref()
+            .and_then(|d| d.get("targetProfile"))
+            .and_then(serde_json::Value::as_str),
+        Some("stock-1.2.5")
+    );
+    assert_eq!(
+        mismatch_err
+            .details
+            .as_ref()
+            .and_then(|d| d.get("detectedProfile"))
+            .and_then(serde_json::Value::as_str),
+        Some("v2-debug")
+    );
+
+    // 当目标档位与字节实测一致（v2-debug == v2-debug）时放行进入后续流程。
+    let (_, matched_status) = state
+        .start_ble_ff15_ota(&StartBleOtaRequest {
+            fot_path: debug_path.display().to_string(),
+            target_profile: OtaTargetProfile::V2Debug,
+            safety_checklist: vec![true; 5],
+        })
+        .await
+        .unwrap();
+    assert_eq!(matched_status.phase, "preview_simulated");
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn daemon_disconnect_falls_back_fail_closed_and_syncs_eq_peq_and_events() {
+    use crate::state::{SnapshotNotifier, run_daemon_event_loop};
+
+    let tmp_dir = unique_temp_dir("daemon-disconnect-sync");
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let sock_guard = ShortUdsPath::new("dc");
+    let sock_path = sock_guard.path().to_path_buf();
+
+    let transport = Arc::new(mm3a_transport::InMemoryMockTransport::new(
+        FirmwareTrack::V2Full,
+    ));
+    let ctrl = Arc::new(mm3a_core::Mm3aController::with_timing(
+        Some(transport.clone()),
+        Some(transport),
+        mm3a_core::ControllerTiming::fast_for_tests(),
+    ));
+    let (backend, shutdown_tx, server_task) = spawn_test_daemon_uds(sock_path.clone(), ctrl).await;
+
+    let state = Arc::new(StudioState::production(
+        Arc::new(mm3a_core::InMemoryPreferenceStore::default()),
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        None,
+        Some(backend.clone()),
+        tmp_dir.join("out"),
+    ));
+
+    // 先保存自定义偏好，确保断连回退离线时绝不丢失用户视觉与语言设置。
+    let (_, _) = state
+        .set_visual_preferences(VisualPreferencesDto {
+            theme: StudioTheme::SakuraSky,
+            locale: StudioLocale::EnUs,
+            overdrive_unlocked: false,
+            pure_monitor_mode: true,
+            minimize_to_tray: false,
+            launch_at_login: false,
+            auto_reconnect_on_wake: true,
+            ..VisualPreferencesDto::default()
+        })
+        .unwrap();
+
+    // 1. 守护进程在线时刷新进入 daemon_rpc 已连接态。
+    let online = state.refresh_snapshot_async().await.unwrap();
+    assert!(online.connected);
+    assert_eq!(online.transport_mode, "daemon_rpc");
+    assert_eq!(online.firmware_track, FirmwareTrack::V2Full);
+
+    // 2. set_eq_preset_async 守护进程分支同步 peq_bands 与推荐 pre_gain_db。
+    let after_music = state.set_eq_preset_async(EqPreset::Music).await.unwrap();
+    assert_eq!(after_music.eq_preset, EqPreset::Music);
+    assert!((after_music.peq_bands[0].gain_db - 1.2).abs() < 1e-4);
+    assert!(after_music.pre_gain_db <= 0.0);
+
+    // 3. apply_peq_bands_async 传入更保守负余量时真实同步。
+    let mut bands = default_peq_bands();
+    bands[0].gain_db = 2.0;
+    let after_peq = state
+        .apply_peq_bands_async(bands, -6.0, false)
+        .await
+        .unwrap();
+    assert_eq!(after_peq.eq_preset, EqPreset::CustomPeq);
+    assert!((after_peq.pre_gain_db - (-6.0)).abs() < 0.05);
+
+    // 4. 启动后台事件订阅循环并关闭守护进程，验证自动检测断连并广播离线 Fail-Closed 快照。
+    let broadcasts = Arc::new(std::sync::Mutex::new(Vec::<(u64, bool, String)>::new()));
+    let broadcasts_clone = Arc::clone(&broadcasts);
+    let notifier: SnapshotNotifier = Arc::new(move |snap| {
+        if let Ok(mut list) = broadcasts_clone.lock() {
+            list.push((snap.revision, snap.connected, snap.transport_mode.clone()));
+        }
+    });
+
+    let (sub_stop_tx, sub_stop_rx) = tokio::sync::watch::channel(false);
+    let state_for_sub = Arc::clone(&state);
+    let notifier_for_sub = Arc::clone(&notifier);
+    let sub_task = tokio::spawn(async move {
+        run_daemon_event_loop(
+            backend,
+            move || {
+                let st = Arc::clone(&state_for_sub);
+                let cb = Arc::clone(&notifier_for_sub);
+                async move {
+                    let _ = st.refresh_snapshot_with_notifier(Some(&cb)).await;
+                }
+            },
+            Some(sub_stop_rx),
+        )
+        .await;
+    });
+
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let rev_before_drop = state.snapshot().unwrap().revision;
+
+    // 停止守护进程服务器并清理 socket，模拟 daemon 崩溃/停止。
+    let _ = shutdown_tx.send(true);
+    let _ = server_task.await;
+    let _ = std::fs::remove_file(&sock_path);
+
+    let mut saw_disconnected = false;
+    for _ in 0..40 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let current = state.snapshot().unwrap();
+        if !current.connected {
+            assert_eq!(current.transport_mode, "disconnected");
+            assert_eq!(current.firmware_track, FirmwareTrack::Stock125);
+            assert!(current.revision > rev_before_drop);
+            assert_eq!(current.preferences.theme, StudioTheme::SakuraSky);
+            assert_eq!(current.preferences.locale, StudioLocale::EnUs);
+            saw_disconnected = true;
+            break;
+        }
+    }
+    assert!(
+        saw_disconnected,
+        "守护进程断开后应自动回退为 Fail-Closed 离线态并保留偏好"
+    );
+    assert!(
+        broadcasts
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, connected, mode)| !connected && mode == "disconnected"),
+        "断连回退离线时必须广播 studio://snapshot-updated"
+    );
+
+    let _ = sub_stop_tx.send(true);
+    let _ = sub_task.await;
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn controller_set_auto_sleep_forwards_timeout_and_disables_off_timer() {
+    let mock = Arc::new(mm3a_transport::InMemoryMockTransport::new(
+        FirmwareTrack::V2Full,
+    ));
+    let ctrl = Arc::new(mm3a_core::Mm3aController::with_timing(
+        Some(mock.clone()),
+        Some(mock),
+        mm3a_core::ControllerTiming::fast_for_tests(),
+    ));
+    let state = StudioState::production(
+        Arc::new(mm3a_core::InMemoryPreferenceStore::default()),
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        Some(ctrl),
+        None,
+        unique_temp_dir("ctrl-sleep-forward"),
+    );
+    let _ = state.refresh_snapshot_async().await.unwrap();
+
+    // 开启自定义超时 900s + 独立纯 RAM 30 分钟倒计时关机（绝不借道 set_auto_sleep 擦写 Flash），
+    // 再显式关闭倒计时关机 (false, 0) 与修改超时为 600s。
+    let enabled_sleep = state
+        .set_auto_sleep_async(SleepConfig {
+            auto_sleep_enabled: true,
+            timeout_sec: 900,
+            off_timer_enabled: false,
+            off_timer_minutes: 0,
+        })
+        .await
+        .unwrap();
+    assert_eq!(enabled_sleep.sleep.timeout_sec, 900);
+
+    let enabled_off = state.set_off_timer_async(true, 30).await.unwrap();
+    assert!(enabled_off.sleep.off_timer_enabled);
+    assert_eq!(enabled_off.sleep.off_timer_minutes, 30);
+
+    let disabled_off = state.set_off_timer_async(false, 0).await.unwrap();
+    assert!(!disabled_off.sleep.off_timer_enabled);
+    assert_eq!(disabled_off.sleep.off_timer_minutes, 0);
+
+    let updated_sleep = state
+        .set_auto_sleep_async(SleepConfig {
+            auto_sleep_enabled: true,
+            timeout_sec: 600,
+            off_timer_enabled: false,
+            off_timer_minutes: 0,
+        })
+        .await
+        .unwrap();
+    assert_eq!(updated_sleep.sleep.timeout_sec, 600);
+    assert!(!updated_sleep.sleep.off_timer_enabled);
+    assert_eq!(updated_sleep.sleep.off_timer_minutes, 0);
+
+    // 刷新硬件快照，验证 timeout_sec=600 已真实下发至设备端（而非仅留在本地内存）。
+    let refreshed = state.refresh_snapshot_async().await.unwrap();
+    assert_eq!(refreshed.sleep.timeout_sec, 600);
+}
+
+#[tokio::test]
+async fn bridge_atomic_temp_names_are_unique_and_community_code_login_rejected() {
+    use crate::bridge::{next_atomic_temp_path, write_bytes_atomically};
+    use crate::dto::{CommunityAuthMode, CommunityLoginRequest, CommunityRegionDto};
+
+    let tmp_dir = unique_temp_dir("atomic-write-seq");
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let target = tmp_dir.join("artifact.fot");
+
+    let p1 = next_atomic_temp_path(&target);
+    let p2 = next_atomic_temp_path(&target);
+    assert_ne!(p1, p2, "同进程连续生成的原子写临时文件名必须全局唯一");
+    let pid_marker = format!(".tmp.{}.", std::process::id());
+    assert!(p1.to_string_lossy().contains(&pid_marker));
+    assert!(p2.to_string_lossy().contains(&pid_marker));
+
+    write_bytes_atomically(&target, b"hello-mm3a-atomic").unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"hello-mm3a-atomic");
+
+    let state = StudioState::with_community_api_base(
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        "http://127.0.0.1:1".to_owned(),
+    );
+    let code_err = state
+        .login_community(CommunityLoginRequest {
+            region: CommunityRegionDto::Cn,
+            auth_mode: CommunityAuthMode::Code,
+            account: "13800138000".to_owned(),
+            secret: "123456".to_owned(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(code_err.code, ErrorCode::InvalidArgs);
+    assert_eq!(
+        error_reason(&code_err),
+        Some("community_code_login_unsupported")
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn unsupported_by_firmware_track_features_normalize_to_english_i18n_keys() {
+    use crate::error::normalize_core_feature_key;
+
+    let cases = [
+        ("输入源直切（HID 0x2D / GAIA F23）", "input_source_switch"),
+        ("动态自动休眠（HID 0x39 / GAIA F31）", "auto_sleep"),
+        (
+            "WS2812B 调光与自定义 RGB（HID 0x25 / GAIA F31）",
+            "led_rgb_dimming",
+        ),
+        (
+            "0.05 dB L/R 声道平衡衰减（HID 0x3D / GAIA F31 op 0x0F）",
+            "lr_balance",
+        ),
+        (
+            "一键单声道 -3 dB 下混（HID 0x3D / GAIA F31 op 0x0F）",
+            "mono_downmix",
+        ),
+        (
+            "开机默认输入源与持久化标志位（HID 0x29 / GAIA F31 op 0x09）",
+            "boot_default_input",
+        ),
+        (
+            "远程进入蓝牙配对（HID 0x3C / GAIA F31 op 0x0C）",
+            "bt_advanced_ctrl",
+        ),
+        (
+            "蓝牙一拖二 Labs（HID 0x3C / GAIA F31 op 0x0E）",
+            "bt_multipoint_labs",
+        ),
+        ("免拆机调试台受控 ACM8625S I2C 读取", "acm_i2c_debug"),
+        ("免拆机调试台只读白名单 RAM 快照", "debug_ram_snapshot"),
+    ];
+
+    for (raw_zh, expected_key) in cases {
+        assert_eq!(normalize_core_feature_key(raw_zh), expected_key);
+        let err = CommandError::from(CoreError::UnsupportedByFirmwareTrack {
+            feature: raw_zh,
+            required: FirmwareTrack::V2Full,
+            current: FirmwareTrack::Stock125,
+        });
+        assert_eq!(err.code, ErrorCode::UnsupportedCapability);
+        let feature_val = err
+            .details
+            .as_ref()
+            .and_then(|d| d.get("feature"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap();
+        assert_eq!(feature_val, expected_key);
+        assert!(
+            !feature_val
+                .chars()
+                .any(|ch| ('\u{4E00}'..='\u{9FFF}').contains(&ch)),
+            "规范化后的 feature 键不得包含中文字符：{feature_val}"
+        );
+    }
+
+    // 同时覆盖 mm3a-daemon 透传的 UnsupportedCapability RPC 错误规范化。
+    let rpc_err = CommandError::from(mm3a_daemon::DaemonError::Rpc {
+        code: mm3a_daemon::RpcErrorCode::UnsupportedCapability,
+        message: "unsupported".to_owned(),
+        recoverable: true,
+        details: Some(serde_json::json!({
+            "feature": "动态自动休眠（HID 0x39 / GAIA F31）",
+            "requiredTrack": FirmwareTrack::V2Full,
+            "currentTrack": FirmwareTrack::V2Lite,
+        })),
+    });
+    assert_eq!(error_reason(&rpc_err), Some("unsupported_capability"));
+    assert_eq!(
+        rpc_err
+            .details
+            .as_ref()
+            .and_then(|d| d.get("feature"))
+            .and_then(serde_json::Value::as_str),
+        Some("auto_sleep")
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_xdg_autostart_writes_and_cleans_desktop_entry_atomically() {
+    use crate::autostart::{
+        AUTOSTART_DESKTOP_FILE_NAME, escape_desktop_exec_path, sync_linux_autostart_in_dir,
+    };
+
+    let tmp_dir = unique_temp_dir("linux-xdg-autostart");
+    let autostart_dir = tmp_dir.join("autostart");
+    let exec_path = std::path::PathBuf::from("/opt/MM3A Studio/mm3a-studio");
+
+    assert_eq!(
+        escape_desktop_exec_path(&exec_path),
+        "\"/opt/MM3A Studio/mm3a-studio\""
+    );
+
+    // 开启：原子创建目录并写入标准 .desktop 文件，不残留临时文件。
+    let desktop_path = sync_linux_autostart_in_dir(&autostart_dir, true, &exec_path).unwrap();
+    assert_eq!(
+        desktop_path,
+        autostart_dir.join(AUTOSTART_DESKTOP_FILE_NAME)
+    );
+    assert!(desktop_path.is_file());
+    let content = std::fs::read_to_string(&desktop_path).unwrap();
+    assert!(content.contains("[Desktop Entry]"));
+    assert!(content.contains("Type=Application"));
+    assert!(content.contains("Name=MM3A Studio"));
+    assert!(content.contains("Exec=\"/opt/MM3A Studio/mm3a-studio\""));
+    assert!(content.contains("X-GNOME-Autostart-enabled=true"));
+
+    let entries: Vec<_> = std::fs::read_dir(&autostart_dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .collect();
+    assert_eq!(entries.len(), 1, "原子写入后目录内不应残留临时文件");
+
+    // 关闭：安全移除 .desktop 文件，重复关闭保持幂等。
+    let _ = sync_linux_autostart_in_dir(&autostart_dir, false, &exec_path).unwrap();
+    assert!(!desktop_path.exists());
+    assert!(sync_linux_autostart_in_dir(&autostart_dir, false, &exec_path).is_ok());
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+// ============================================================================
+// 双模自动回退（mm3a-daemon 优先 + 进程内原生 Mm3aController 回退 + 预览模式隔离）
+// ============================================================================
+
+#[tokio::test]
+async fn daemon_unavailable_falls_back_to_in_process_controller_for_read_and_write() {
+    #[cfg(unix)]
+    let missing_sock = ShortUdsPath::new("fb");
+    #[cfg(unix)]
+    let missing_path = missing_sock.path().to_path_buf();
+    #[cfg(not(unix))]
+    let missing_path = unique_temp_dir("fb-missing").join("missing.sock");
+
+    let unreachable_daemon =
+        mm3a_daemon::DaemonRpcBackend::new(missing_path, "mm3a-studio-fallback-test");
+
+    // 1. 纯 USB HID 挂载：daemon 不可达时自动回退进程内控制器读写并回报 "usb_hid"
+    let usb_mock = Arc::new(mm3a_transport::InMemoryMockTransport::new(
+        FirmwareTrack::V2Full,
+    ));
+    let ctrl = Arc::new(mm3a_core::Mm3aController::with_timing(
+        Some(usb_mock.clone()),
+        None,
+        mm3a_core::ControllerTiming::fast_for_tests(),
+    ));
+    let state = StudioState::new_with_backends(
+        Arc::new(mm3a_core::InMemoryPreferenceStore::default()),
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        Some(Arc::clone(&ctrl)),
+        Some(unreachable_daemon),
+        unique_temp_dir("fb-dual"),
+        false,
+        false,
+    );
+
+    let snap = state.refresh_snapshot_async().await.unwrap();
+    assert!(snap.connected);
+    assert_eq!(snap.transport_mode, "usb_hid");
+    assert_eq!(snap.firmware_track, FirmwareTrack::V2Full);
+    assert!(snap.vu.is_some());
+
+    // 二次刷新内容未变化时 revision 保持稳定（避免后台 3s 轮询冗余广播）
+    let snap_again = state.refresh_snapshot_async().await.unwrap();
+    assert_eq!(snap_again.revision, snap.revision);
+
+    // 经进程内控制器真实写入并回读状态
+    let after_input = state
+        .set_input_source_async(InputSource::Optical)
+        .await
+        .unwrap();
+    assert_eq!(after_input.input_source, InputSource::Optical);
+    let after_vol = state.set_master_volume_async(13).await.unwrap();
+    assert_eq!(after_vol.master_volume, 13);
+
+    // 2. 补挂 BLE 后自动回报双通道 "usb_hid+ble_gaia"
+    ctrl.attach_ble(usb_mock.clone()).await;
+    let dual_snap = state.refresh_snapshot_async().await.unwrap();
+    assert!(dual_snap.connected);
+    assert_eq!(dual_snap.transport_mode, "usb_hid+ble_gaia");
+
+    // 3. 拔除 USB 仅剩 BLE 时自动回报 "ble_gaia"
+    ctrl.detach_hid().await;
+    let ble_snap = state.refresh_snapshot_async().await.unwrap();
+    assert!(ble_snap.connected);
+    assert_eq!(ble_snap.transport_mode, "ble_gaia");
+
+    // 4. 全断开后严格保持 Fail-Closed 离线态，写命令返回 DEVICE_NOT_FOUND
+    ctrl.detach_ble().await;
+    let off_snap = state.refresh_snapshot_async().await.unwrap();
+    assert!(!off_snap.connected);
+    assert_eq!(off_snap.transport_mode, "disconnected");
+    let write_err = state
+        .set_input_source_async(InputSource::Aux)
+        .await
+        .unwrap_err();
+    assert_eq!(write_err.code, ErrorCode::DeviceNotFound);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn daemon_online_takes_priority_and_releases_in_process_controller_handles() {
+    let sock_guard = ShortUdsPath::new("prio");
+    let sock_path = sock_guard.path().to_path_buf();
+    let backend_endpoint =
+        mm3a_daemon::DaemonRpcBackend::new(&sock_path, "mm3a-studio-priority-test");
+
+    // 进程内控制器先持有 Stock125 USB HID 句柄（模拟用户未启动 daemon 时直连状态）
+    let local_mock = Arc::new(mm3a_transport::InMemoryMockTransport::new(
+        FirmwareTrack::Stock125,
+    ));
+    let local_ctrl = Arc::new(mm3a_core::Mm3aController::with_timing(
+        Some(local_mock),
+        None,
+        mm3a_core::ControllerTiming::fast_for_tests(),
+    ));
+    let state = StudioState::new_with_backends(
+        Arc::new(mm3a_core::InMemoryPreferenceStore::default()),
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        Some(Arc::clone(&local_ctrl)),
+        Some(backend_endpoint),
+        unique_temp_dir("prio-handoff"),
+        false,
+        false,
+    );
+
+    let direct_snap = state.refresh_snapshot_async().await.unwrap();
+    assert!(direct_snap.connected);
+    assert_eq!(direct_snap.transport_mode, "usb_hid");
+    assert_eq!(direct_snap.firmware_track, FirmwareTrack::Stock125);
+    assert_eq!(local_ctrl.transport_status().await, (true, false));
+
+    // 启动运行在 V2Debug 上的真实 DaemonServer UDS
+    let daemon_mock = Arc::new(mm3a_transport::InMemoryMockTransport::new(
+        FirmwareTrack::V2Debug,
+    ));
+    let daemon_ctrl = Arc::new(mm3a_core::Mm3aController::with_timing(
+        Some(daemon_mock.clone()),
+        Some(daemon_mock),
+        mm3a_core::ControllerTiming::fast_for_tests(),
+    ));
+    let (_backend, shutdown_tx, server_task) =
+        spawn_test_daemon_uds(sock_path.clone(), daemon_ctrl).await;
+
+    // 再次刷新：必须优先切换至 daemon_rpc，并立即释放进程内控制器句柄防止争抢 HID
+    let daemon_snap = state.refresh_snapshot_async().await.unwrap();
+    assert!(daemon_snap.connected);
+    assert_eq!(daemon_snap.transport_mode, "daemon_rpc");
+    assert_eq!(daemon_snap.firmware_track, FirmwareTrack::V2Debug);
+    assert_eq!(
+        local_ctrl.transport_status().await,
+        (false, false),
+        "切换至 mm3a-daemon 时必须先释放进程内 HID/BLE 句柄避免争抢"
+    );
+
+    // 写命令经由 daemon 成功路由
+    let after_src = state
+        .set_input_source_async(InputSource::Coax)
+        .await
+        .unwrap();
+    assert_eq!(after_src.input_source, InputSource::Coax);
+
+    // 关闭 daemon 后，刷新回到 Fail-Closed 离线态
+    let _ = shutdown_tx.send(true);
+    let _ = server_task.await;
+    let _ = std::fs::remove_file(&sock_path);
+
+    let offline_snap = state.refresh_snapshot_async().await.unwrap();
+    assert!(!offline_snap.connected);
+    assert_eq!(offline_snap.transport_mode, "disconnected");
+}
+
+#[tokio::test]
+async fn preview_mode_survives_background_refresh_and_user_refresh_restores_hardware() {
+    #[cfg(unix)]
+    let missing_sock = ShortUdsPath::new("prev");
+    #[cfg(unix)]
+    let missing_path = missing_sock.path().to_path_buf();
+    #[cfg(not(unix))]
+    let missing_path = unique_temp_dir("prev-missing").join("missing.sock");
+
+    let unreachable_daemon =
+        mm3a_daemon::DaemonRpcBackend::new(missing_path, "mm3a-studio-preview-test");
+    let stock_mock = Arc::new(mm3a_transport::InMemoryMockTransport::new(
+        FirmwareTrack::Stock125,
+    ));
+    let ctrl = Arc::new(mm3a_core::Mm3aController::with_timing(
+        Some(stock_mock),
+        None,
+        mm3a_core::ControllerTiming::fast_for_tests(),
+    ));
+    let state = StudioState::new_with_backends(
+        Arc::new(mm3a_core::InMemoryPreferenceStore::default()),
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        Some(ctrl),
+        Some(unreachable_daemon),
+        unique_temp_dir("prev-iso"),
+        true,
+        false,
+    );
+
+    // 1. 初始探测连接真机 Stock125
+    let hw_snap = state.refresh_snapshot_async().await.unwrap();
+    assert!(hw_snap.connected);
+    assert_eq!(hw_snap.transport_mode, "usb_hid");
+    assert_eq!(hw_snap.firmware_track, FirmwareTrack::Stock125);
+
+    // 2. 开发态手动切入 V2Debug 预览轨
+    let preview_snap = state
+        .set_firmware_track_preview(FirmwareTrack::V2Debug)
+        .unwrap();
+    assert_eq!(preview_snap.firmware_track, FirmwareTrack::V2Debug);
+    assert!(preview_snap.transport_mode.starts_with("preview_"));
+
+    // 3. 后台轮询（refresh_snapshot_async）不得覆盖手动预览轨
+    let after_bg = state.refresh_snapshot_async().await.unwrap();
+    assert_eq!(after_bg.firmware_track, FirmwareTrack::V2Debug);
+    assert!(after_bg.transport_mode.starts_with("preview_"));
+
+    // 4. 用户显式点击「立即重试连接 / 刷新设备」后退出预览覆写并恢复真机状态
+    let restored = state.refresh_snapshot_for_user_request(None).await.unwrap();
+    assert!(restored.connected);
+    assert_eq!(restored.transport_mode, "usb_hid");
+    assert_eq!(restored.firmware_track, FirmwareTrack::Stock125);
+}
+
+#[allow(clippy::too_many_lines)]
+#[tokio::test]
+async fn community_list_presets_fetches_cdn_peq_files_clamps_caches_and_skips_broken() {
+    use std::io::{Read as _, Write as _};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use mm3a_protocol::constants::MM3A_PRODUCT_UUID;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let peq_file_hits = Arc::new(AtomicUsize::new(0));
+    let peq_file_hits_srv = Arc::clone(&peq_file_hits);
+    let recorded_targets = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let recorded_targets_srv = Arc::clone(&recorded_targets);
+
+    std::thread::spawn(move || {
+        for stream_res in listener.incoming() {
+            let Ok(mut stream) = stream_res else {
+                break;
+            };
+            let hits = Arc::clone(&peq_file_hits_srv);
+            let targets = Arc::clone(&recorded_targets_srv);
+            std::thread::spawn(move || {
+                let mut buf = [0_u8; 4096];
+                let Ok(n) = stream.read(&mut buf) else {
+                    return;
+                };
+                if n == 0 {
+                    return;
+                }
+                let head = String::from_utf8_lossy(&buf[..n]);
+                let target = head
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or_default()
+                    .to_owned();
+                if let Ok(mut guard) = targets.lock() {
+                    guard.push(target.clone());
+                }
+
+                let (status, reason, content_type, body) = if target
+                    .starts_with("/api/v2/peq-configs/all?")
+                {
+                    if target.contains("?page=")
+                        || target.contains("&page=")
+                        || target.contains("productuuid=")
+                    {
+                        (
+                            400,
+                            "Bad Request",
+                            "application/json",
+                            r#"{"statusCode":400,"message":"Bad Request"}"#.to_owned(),
+                        )
+                    } else {
+                        (
+                            200,
+                            "OK",
+                            "application/json",
+                            format!(
+                                r#"{{
+                                    "code": 0,
+                                    "desc": "success",
+                                    "data": {{
+                                        "list": [
+                                            {{
+                                                "uuid": "5e6ed30b-13cb-481a-8342-f850904fbd41",
+                                                "title": "钻石桌面调音 Diamond Desktop",
+                                                "file": "peq-config-file/diamond.txt",
+                                                "desc": "Cut-only desktop EQ",
+                                                "like": "15",
+                                                "favorite": "6",
+                                                "downloadcount": "120",
+                                                "productuuid": "{MM3A_PRODUCT_UUID}",
+                                                "productUuid": "{MM3A_PRODUCT_UUID}",
+                                                "username": "thomasc",
+                                                "isLiked": true,
+                                                "isFeatured": true,
+                                                "newTags": [{{"uuid": "nt1", "title": "监听参考", "type": "music"}}]
+                                            }},
+                                            {{
+                                                "uuid": "broken-preset-id",
+                                                "title": "Broken File Preset",
+                                                "file": "peq-config-file/missing.txt",
+                                                "desc": "missing",
+                                                "like": "1",
+                                                "favorite": "0",
+                                                "downloadcount": "0",
+                                                "productUuid": "{MM3A_PRODUCT_UUID}",
+                                                "username": "tester"
+                                            }},
+                                            {{
+                                                "uuid": "ten-band-preset-id",
+                                                "title": "10-Band Headphone Preset",
+                                                "file": "peq-config-file/ten_bands.txt",
+                                                "desc": "too many bands",
+                                                "like": "2",
+                                                "favorite": "0",
+                                                "downloadcount": "3",
+                                                "productUuid": "{MM3A_PRODUCT_UUID}",
+                                                "username": "tester"
+                                            }}
+                                        ],
+                                        "total": 3
+                                    }}
+                                }}"#
+                            ),
+                        )
+                    }
+                } else if target == "/peq-config-file/diamond.txt" {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    (
+                        200,
+                        "OK",
+                        "text/plain; charset=utf-8",
+                        r#"[
+                            {"id":"0","frequency":"185","gain":"-4.796875","q":"0.7109375","filter":"4"},
+                            {"id":"1","frequency":"365","gain":"16.0","q":"20.0","filter":"0"},
+                            {"id":"2","frequency":"100","gain":"-2.5","q":"0.8","filter":"3"}
+                        ]"#
+                        .to_owned(),
+                    )
+                } else if target == "/peq-config-file/ten_bands.txt" {
+                    let mut arr = Vec::new();
+                    for i in 0..10 {
+                        arr.push(format!(
+                            r#"{{"id":"{i}","frequency":"{}","gain":"0","q":"1.0","filter":"0"}}"#,
+                            100 + i * 100
+                        ));
+                    }
+                    (
+                        200,
+                        "OK",
+                        "text/plain; charset=utf-8",
+                        format!("[{}]", arr.join(",")),
+                    )
+                } else {
+                    (
+                        404,
+                        "Not Found",
+                        "application/json",
+                        r#"{"message":"not found"}"#.to_owned(),
+                    )
+                };
+
+                let raw = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(raw.as_bytes());
+            });
+        }
+    });
+
+    let state = StudioState::with_community_api_base(
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        format!("http://{addr}"),
+    );
+
+    // 首次拉取：应过滤 MM3A_PRODUCT_UUID、下载并钳位 diamond.txt，同时安全跳过 404 与 >8 段预设。
+    let presets = state
+        .list_community_presets(None, None, None, None)
+        .await
+        .unwrap();
+    assert_eq!(presets.len(), 1);
+    let p = &presets[0];
+    assert_eq!(p.id, "5e6ed30b-13cb-481a-8342-f850904fbd41");
+    assert_eq!(p.title, "钻石桌面调音 Diamond Desktop");
+    assert_eq!(p.author, "thomasc");
+    assert_eq!(p.tag, "监听参考");
+    assert_eq!(p.tags, vec!["监听参考".to_owned()]);
+    assert_eq!(p.likes, 15);
+    assert_eq!(p.favorites_count, 6);
+    assert_eq!(p.downloads, 120);
+    assert!(p.liked);
+    assert!(p.verified);
+    assert!(p.is_featured);
+    assert!(p.pre_gain_db <= 0.0);
+    assert_eq!(p.bands.len(), 8);
+    assert_eq!(p.bands[0].freq_hz, 185);
+    assert_eq!(p.bands[0].filter_type, FilterType::HighShelf);
+    assert!((p.bands[1].gain_db - 12.0).abs() < f32::EPSILON);
+    assert!((p.bands[1].q - 10.0).abs() < f32::EPSILON);
+    assert_eq!(p.bands[2].filter_type, FilterType::LowShelf);
+    assert_eq!(p.bands[3].filter_type, FilterType::Off);
+    assert_eq!(peq_file_hits.load(Ordering::SeqCst), 1);
+
+    // 二次刷新：diamond.txt 应命中内存缓存，零重复下载。
+    let presets_again = state
+        .list_community_presets(None, None, None, None)
+        .await
+        .unwrap();
+    assert_eq!(presets_again.len(), 1);
+    assert_eq!(peq_file_hits.load(Ordering::SeqCst), 1);
+
+    let targets = recorded_targets.lock().unwrap();
+    let list_target = targets
+        .iter()
+        .find(|t| t.starts_with("/api/v2/peq-configs/all?"))
+        .unwrap();
+    assert!(list_target.contains("pageIndex=1"));
+    assert!(list_target.contains(&format!("productUuid={MM3A_PRODUCT_UUID}")));
+}
+
+#[test]
+fn community_error_mapping_distinguishes_network_http_status_and_decode_failures() {
+    use mm3a_community::CommunityError;
+
+    // 真实网络超时/传输失败 -> TransportIo + community_network_error
+    let timeout_err = CommandError::from(CommunityError::Timeout {
+        endpoint: "GET api/v2/peq-configs/all".to_owned(),
+    });
+    assert_eq!(timeout_err.code, ErrorCode::TransportIo);
+    assert_eq!(error_reason(&timeout_err), Some("community_network_error"));
+
+    let transport_err = CommandError::from(CommunityError::Transport {
+        endpoint: "GET api/v2/peq-configs/all".to_owned(),
+        message: "dns error".to_owned(),
+    });
+    assert_eq!(transport_err.code, ErrorCode::TransportIo);
+    assert_eq!(
+        error_reason(&transport_err),
+        Some("community_network_error")
+    );
+
+    // 404 / 400 / Decode / ApiError 不再伪装成「网络超时」
+    let not_found_err = CommandError::from(CommunityError::NotFound {
+        endpoint: "GET api/v2/peq-configs/all".to_owned(),
+        message: "Not Found".to_owned(),
+    });
+    assert_eq!(not_found_err.code, ErrorCode::ProtocolError);
+    assert_eq!(error_reason(&not_found_err), Some("community_not_found"));
+    assert_eq!(
+        not_found_err
+            .details
+            .as_ref()
+            .and_then(|d| d.get("status"))
+            .and_then(serde_json::Value::as_u64),
+        Some(404)
+    );
+
+    let bad_req_err = CommandError::from(CommunityError::HttpStatus {
+        endpoint: "GET api/v2/peq-configs/all".to_owned(),
+        status: 400,
+        message: "Bad Request".to_owned(),
+    });
+    assert_eq!(bad_req_err.code, ErrorCode::ProtocolError);
+    assert_eq!(error_reason(&bad_req_err), Some("community_http_status"));
+    assert_eq!(
+        bad_req_err
+            .details
+            .as_ref()
+            .and_then(|d| d.get("status"))
+            .and_then(serde_json::Value::as_u64),
+        Some(400)
+    );
+
+    let decode_err = CommandError::from(CommunityError::Decode {
+        endpoint: "GET api/v2/peq-configs/all".to_owned(),
+        message: "missing field".to_owned(),
+    });
+    assert_eq!(decode_err.code, ErrorCode::ProtocolError);
+    assert_eq!(error_reason(&decode_err), Some("community_decode_error"));
+
+    let rate_err = CommandError::from(CommunityError::RateLimited {
+        endpoint: "GET api/v2/peq-configs/all".to_owned(),
+        retry_after_secs: Some(30),
+        message: "too many requests".to_owned(),
+    });
+    assert_eq!(rate_err.code, ErrorCode::TransportIo);
+    assert_eq!(error_reason(&rate_err), Some("community_rate_limited"));
+
+    let server_err = CommandError::from(CommunityError::ServerError {
+        endpoint: "GET api/v2/peq-configs/all".to_owned(),
+        status: 502,
+        message: "bad gateway".to_owned(),
+    });
+    assert_eq!(server_err.code, ErrorCode::TransportIo);
+    assert_eq!(error_reason(&server_err), Some("community_server_error"));
+}
+
+#[test]
+fn community_auth_api_codes_and_phone_password_error_map_precisely() {
+    use mm3a_community::CommunityError;
+
+    for (code, expected_reason) in [
+        (1001, "community_invalid_credentials"),
+        (1002, "community_username_exists"),
+        (1003, "community_email_exists"),
+        (1005, "community_account_disabled"),
+        (1007, "community_code_expired"),
+        (1008, "community_code_invalid"),
+        (6001, "community_account_not_found"),
+        (6002, "community_phone_not_bound"),
+        (6004, "community_auth_required"),
+        (6005, "community_auth_required"),
+    ] {
+        let mapped = CommandError::from(CommunityError::ApiError {
+            endpoint: "POST api/v2/account/login".to_owned(),
+            code,
+            message: "business error".to_owned(),
+        });
+        assert_eq!(mapped.code, ErrorCode::InvalidArgs);
+        assert_eq!(error_reason(&mapped), Some(expected_reason));
+    }
+
+    let phone_pw_err = CommandError::from(CommunityError::PhonePasswordUnsupported);
+    assert_eq!(phone_pw_err.code, ErrorCode::InvalidArgs);
+    assert_eq!(
+        error_reason(&phone_pw_err),
+        Some("community_phone_password_unsupported")
+    );
+
+    let invalid_auth_err = CommandError::from(CommunityError::InvalidAuthInput {
+        field: "password",
+        reason: "length".to_owned(),
+    });
+    assert_eq!(invalid_auth_err.code, ErrorCode::InvalidArgs);
+    assert_eq!(
+        error_reason(&invalid_auth_err),
+        Some("community_invalid_args")
+    );
+
+    let api_err = CommandError::from(CommunityError::ApiError {
+        endpoint: "GET api/v2/peq-configs/all".to_owned(),
+        code: 9999,
+        message: "unknown business error".to_owned(),
+    });
+    assert_eq!(api_err.code, ErrorCode::ProtocolError);
+    assert_eq!(error_reason(&api_err), Some("community_api_error"));
+}
+
+#[test]
+fn community_web_url_whitelist_and_register_request_redaction() {
+    use crate::bridge::resolve_community_web_url;
+    use crate::dto::CommunityRegisterRequest;
+
+    assert_eq!(
+        resolve_community_web_url(CommunityRegionDto::Cn),
+        "https://hub.moondroplab.tech/"
+    );
+    assert_eq!(
+        resolve_community_web_url(CommunityRegionDto::En),
+        "https://hub.moondroplab.com/"
+    );
+    assert_eq!(
+        resolve_community_web_url(CommunityRegionDto::Kr),
+        "https://hub.moondroplab.com/"
+    );
+    assert_eq!(
+        resolve_community_web_url(CommunityRegionDto::Jp),
+        "https://hub.moondrop.co.jp/"
+    );
+
+    let reg_req = CommunityRegisterRequest {
+        region: CommunityRegionDto::Cn,
+        username: "demo_listener".to_owned(),
+        email: "user@example.invalid".to_owned(),
+        password: "DemoPass123".to_owned(),
+        code: "847291".to_owned(),
+    };
+    let dbg = format!("{reg_req:?}");
+    assert!(!dbg.contains("DemoPass123"));
+    assert!(!dbg.contains("847291"));
+    assert!(dbg.contains("[REDACTED]"));
+}
+
+async fn read_full_http_request(stream: &mut tokio::net::TcpStream) -> String {
+    use tokio::io::AsyncReadExt;
+
+    let mut data = Vec::with_capacity(4096);
+    let mut chunk = [0_u8; 4096];
+    let mut header_end: Option<usize> = None;
+    let mut content_length: usize = 0;
+
+    loop {
+        let n = stream.read(&mut chunk).await.unwrap_or(0);
+        if n == 0 {
+            break;
+        }
+        data.extend_from_slice(&chunk[..n]);
+        if header_end.is_none()
+            && let Some(pos) = data.windows(4).position(|w| w == b"\r\n\r\n")
+        {
+            let end = pos + 4;
+            header_end = Some(end);
+            let headers = String::from_utf8_lossy(&data[..pos]);
+            for line in headers.lines() {
+                if let Some((k, v)) = line.split_once(':')
+                    && k.trim().eq_ignore_ascii_case("content-length")
+                {
+                    content_length = v.trim().parse::<usize>().unwrap_or(0);
+                }
+            }
+        }
+        if let Some(end) = header_end
+            && data.len() >= end + content_length
+        {
+            break;
+        }
+    }
+    String::from_utf8_lossy(&data).into_owned()
+}
+
+#[tokio::test]
+async fn community_register_email_code_and_login_nickname_end_to_end() {
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::TcpListener;
+
+    use crate::dto::{CommunityAuthMode, CommunityLoginRequest, CommunityRegisterRequest};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_handle = tokio::spawn(async move {
+        for _ in 0..4 {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let req_text = read_full_http_request(&mut stream).await;
+            let first_line = req_text.lines().next().unwrap_or("");
+            let body_json: serde_json::Value = req_text
+                .split_once("\r\n\r\n")
+                .and_then(|(_, b)| serde_json::from_str(b).ok())
+                .unwrap_or(serde_json::Value::Null);
+
+            let resp_body = if first_line.starts_with("POST /api/v1/email/send ") {
+                r#"{"code":200,"desc":"success"}"#
+            } else if first_line.starts_with("POST /api/v2/account ") {
+                r#"{"code":0,"desc":"success","data":{"uuid":"u-reg-1"}}"#
+            } else if first_line.starts_with("POST /api/v2/account/login ") {
+                if body_json
+                    .get("username")
+                    .and_then(serde_json::Value::as_str)
+                    == Some("13800138000")
+                {
+                    r#"{"code":6001,"desc":"account not found","data":null}"#
+                } else {
+                    r#"{"code":0,"desc":"success","data":{"token":"tok_demo","refreshToken":"ref_demo","accessTokenExpiresIn":3600,"username":"demo_listener","nickname":"StarlightAudio"}}"#
+                }
+            } else {
+                r#"{"code":404,"desc":"not found"}"#
+            };
+
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                resp_body.len(),
+                resp_body
+            );
+            let _ = stream.write_all(response.as_bytes()).await;
+            let _ = stream.shutdown().await;
+        }
+    });
+
+    let state = StudioState::with_community_api_base(
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        format!("http://{addr}"),
+    );
+
+    state
+        .community_send_email_code(CommunityRegionDto::Cn, "user@example.invalid")
+        .await
+        .unwrap();
+
+    let reg_result = state
+        .community_register(CommunityRegisterRequest {
+            region: CommunityRegionDto::Cn,
+            username: "demo_listener".to_owned(),
+            email: "user@example.invalid".to_owned(),
+            password: "DemoPass123".to_owned(),
+            code: "847291".to_owned(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(reg_result.region, CommunityRegionDto::Cn);
+    assert_eq!(reg_result.username, "demo_listener");
+    assert_eq!(reg_result.email_hint, "us***@example.invalid");
+
+    let phone_err = state
+        .login_community(CommunityLoginRequest {
+            region: CommunityRegionDto::Cn,
+            auth_mode: CommunityAuthMode::Password,
+            account: "13800138000".to_owned(),
+            secret: "DemoPass123".to_owned(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(phone_err.code, ErrorCode::InvalidArgs);
+    assert_eq!(
+        error_reason(&phone_err),
+        Some("community_phone_password_unsupported")
+    );
+
+    let session = state
+        .login_community(CommunityLoginRequest {
+            region: CommunityRegionDto::Cn,
+            auth_mode: CommunityAuthMode::Password,
+            account: "user@example.invalid".to_owned(),
+            secret: "DemoPass123".to_owned(),
+        })
+        .await
+        .unwrap();
+    assert!(session.signed_in);
+    assert_eq!(session.nickname.as_deref(), Some("StarlightAudio"));
+    assert_eq!(
+        session.account_hint.as_deref(),
+        Some("us***@example.invalid")
+    );
+
+    let _ = server_handle.await;
+}
+
+#[tokio::test]
+async fn step_master_volume_toggle_mute_and_switch_persistence_enforce_guards() {
+    use crate::dto::{SwitchActionPayload, SwitchPersistenceRequest};
+    use crate::switch_policy::{
+        SwitchControlId, SwitchPersistenceMode, SwitchPersistencePolicy,
+        switch_policy_table_for_track,
+    };
+
+    assert_eq!(
+        switch_policy_table_for_track(FirmwareTrack::V2Full).len(),
+        12
+    );
+    // D-05: V2Lite 下 lr_reverse 如实透出 PersistentOnly，绝不伪装支持临时模式
+    let lite_table = switch_policy_table_for_track(FirmwareTrack::V2Lite);
+    let lite_lr = lite_table
+        .iter()
+        .find(|e| e.id == SwitchControlId::LrReverse)
+        .unwrap();
+    assert_eq!(lite_lr.policy, SwitchPersistencePolicy::PersistentOnly);
+
+    // 1. V2Full 相对步进与静音翻转（含 D-09: delta < 0 绝不误取消静音）
+    let full = StudioState::with_track(FirmwareTrack::V2Full);
+    let initial = full.snapshot().unwrap().master_volume;
+    let stepped_up = full.step_master_volume_async(2).await.unwrap();
+    assert_eq!(stepped_up.master_volume, (initial + 2).min(16));
+
+    let stepped_down = full.step_master_volume_async(-1).await.unwrap();
+    assert_eq!(stepped_down.master_volume, stepped_up.master_volume - 1);
+
+    // 越界与 0 增量必须拒绝
+    let zero_err = full.step_master_volume_async(0).await.unwrap_err();
+    assert_eq!(zero_err.code, ErrorCode::InvalidArgs);
+    assert_eq!(error_reason(&zero_err), Some("volume_step_delta_invalid"));
+
+    let muted = full.toggle_mute_async().await.unwrap();
+    assert!(muted.muted);
+    // 静音状态下 delta < 0 必须保持静音态，仅 delta > 0 自动取消静音
+    let down_while_muted = full.step_master_volume_async(-1).await.unwrap();
+    assert!(down_while_muted.muted);
+    let up_while_muted = full.step_master_volume_async(1).await.unwrap();
+    assert!(!up_while_muted.muted);
+    let muted_again = full.toggle_mute_async().await.unwrap();
+    assert!(muted_again.muted);
+    let unmuted = full.toggle_mute_async().await.unwrap();
+    assert!(!unmuted.muted);
+
+    // 2. 策略驱动开关持久化：双模式 LED 透传 persist，强制仅临时开关拒绝 persistent
+    let temp_led = full
+        .set_switch_with_persistence_async(&SwitchPersistenceRequest {
+            action: SwitchActionPayload::LedState {
+                led: LedConfig::from_mode(LedMode::VuRhythm, 90, [248, 250, 252], true),
+            },
+            persistence: Some(SwitchPersistenceMode::Temporary),
+        })
+        .await
+        .unwrap();
+    assert!(!temp_led.led.persist);
+    assert_eq!(temp_led.led.mode, LedMode::VuRhythm);
+    assert!(!temp_led.led.custom_rgb_enabled);
+    assert_eq!(temp_led.led.brightness, 90);
+
+    let off_timer_ok = full
+        .set_switch_with_persistence_async(&SwitchPersistenceRequest {
+            action: SwitchActionPayload::OffTimer {
+                enabled: true,
+                minutes: 45,
+            },
+            persistence: Some(SwitchPersistenceMode::Temporary),
+        })
+        .await
+        .unwrap();
+    assert!(off_timer_ok.sleep.off_timer_enabled);
+    assert_eq!(off_timer_ok.sleep.off_timer_minutes, 45);
+
+    let mono_persist_err = full
+        .set_switch_with_persistence_async(&SwitchPersistenceRequest {
+            action: SwitchActionPayload::MonoDownmix { enabled: true },
+            persistence: Some(SwitchPersistenceMode::Persistent),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(mono_persist_err.code, ErrorCode::InvalidArgs);
+    assert_eq!(
+        error_reason(&mono_persist_err),
+        Some("switch_persistence_temporary_only")
+    );
+
+    // 3. Stock125 相对步进触发 ADR-002 锁止，V2Lite 报 UnsupportedCapability
+    let stock = StudioState::with_track(FirmwareTrack::Stock125);
+    assert_eq!(
+        stock.step_master_volume_async(1).await.unwrap_err().code,
+        ErrorCode::FlashProtectionBlocked
+    );
+
+    let lite = StudioState::with_track(FirmwareTrack::V2Lite);
+    assert_eq!(
+        lite.step_master_volume_async(1).await.unwrap_err().code,
+        ErrorCode::UnsupportedCapability
+    );
+}
+
+#[test]
+fn automation_config_store_persists_atomically_across_restarts() {
+    use crate::automation_runtime::{
+        AutomationRuntime, DEFAULT_FOREGROUND_DEBOUNCE_MS, DesktopEnvironmentProbe,
+        FileAutomationConfigStore,
+    };
+
+    let tmp_dir = unique_temp_dir("automation-config-store");
+    let cfg_path = tmp_dir.join("automation.json");
+    let env = DesktopEnvironmentProbe {
+        os: "linux".to_owned(),
+        is_mobile: false,
+        is_wayland: true,
+        wayland_compositor: Some("gnome".to_owned()),
+    };
+
+    let rt1 = AutomationRuntime::new(
+        env.clone(),
+        Some(FileAutomationConfigStore::new(cfg_path.clone())),
+        DEFAULT_FOREGROUND_DEBOUNCE_MS,
+    );
+    let mut state1 = rt1.state().unwrap();
+    state1.hotkeys[0].enabled = false;
+    state1.scene_rules[2].enabled = true;
+    rt1.sync_config(state1.hotkeys.clone(), state1.scene_rules.clone())
+        .unwrap();
+    assert!(cfg_path.is_file());
+
+    // 模拟重启重新加载，配置完全恢复
+    let rt2 = AutomationRuntime::new(
+        env,
+        Some(FileAutomationConfigStore::new(cfg_path)),
+        DEFAULT_FOREGROUND_DEBOUNCE_MS,
+    );
+    let state2 = rt2.state().unwrap();
+    assert!(!state2.hotkeys[0].enabled);
+    assert!(state2.scene_rules[2].enabled);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[allow(clippy::too_many_lines)]
+#[tokio::test]
+async fn community_extended_profile_avatars_favorites_my_presets_tags_and_fr_catalog_end_to_end() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use mm3a_protocol::constants::MM3A_PRODUCT_UUID;
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::TcpListener;
+
+    use crate::dto::{CommunityAuthMode, CommunityLoginRequest};
+
+    const TINY_PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x01];
+
+    let avatar_hits = Arc::new(AtomicUsize::new(0));
+    let avatar_hits_srv = Arc::clone(&avatar_hits);
+    let recorded_list_targets = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let recorded_list_targets_srv = Arc::clone(&recorded_list_targets);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let avatar_hits = Arc::clone(&avatar_hits_srv);
+            let recorded_targets = Arc::clone(&recorded_list_targets_srv);
+            tokio::spawn(async move {
+                let req_text = read_full_http_request(&mut stream).await;
+                let first_line = req_text.lines().next().unwrap_or("");
+                let mut parts = first_line.split_whitespace();
+                let method = parts.next().unwrap_or("");
+                let target = parts.next().unwrap_or("");
+
+                let (status, reason, content_type, body): (u16, &str, &str, Vec<u8>) =
+                    match (method, target) {
+                        ("POST", "/api/v2/account/login") => (
+                            200,
+                            "OK",
+                            "application/json",
+                            br#"{
+                                "code": 0,
+                                "desc": "success",
+                                "data": {
+                                    "token": "tok_ext",
+                                    "refreshToken": "ref_ext",
+                                    "accessTokenExpiresIn": 3600,
+                                    "username": "studio_owner",
+                                    "nickname": "StudioOwner",
+                                    "userUuid": "u-owner-1",
+                                    "email": "owner@example.invalid",
+                                    "profilepic": "profilepic/owner.png"
+                                }
+                            }"#
+                            .to_vec(),
+                        ),
+                        ("GET", "/api/v2/account/mine") => (
+                            200,
+                            "OK",
+                            "application/json",
+                            br#"{
+                                "code": 0,
+                                "desc": "success",
+                                "data": {
+                                    "uuid": "u-owner-1",
+                                    "username": "studio_owner",
+                                    "nickname": "StudioOwnerLive",
+                                    "email": "owner@example.invalid",
+                                    "profilepic": "profilepic/owner.png",
+                                    "bio": "Desktop acoustics"
+                                }
+                            }"#
+                            .to_vec(),
+                        ),
+                        ("GET", "/profilepic/owner.png" | "/profilepic/author_a.png") => {
+                            avatar_hits.fetch_add(1, Ordering::SeqCst);
+                            (200, "OK", "image/png", TINY_PNG.to_vec())
+                        }
+                        ("GET", "/profilepic/broken.svg") => (
+                            200,
+                            "OK",
+                            "image/svg+xml",
+                            b"<svg><script>alert(1)</script></svg>".to_vec(),
+                        ),
+                        ("GET", t) if t.starts_with("/api/v2/peq-configs/all?") => {
+                            recorded_targets.lock().unwrap().push(t.to_owned());
+                            (
+                                200,
+                                "OK",
+                                "application/json",
+                                format!(
+                                    r#"{{
+                                        "code": 0,
+                                        "desc": "success",
+                                        "data": {{
+                                            "list": [
+                                                {{
+                                                    "uuid": "preset-a",
+                                                    "title": "Vocal Crisp",
+                                                    "desc": "Clean midrange",
+                                                    "file": "peq-config-file/a.txt",
+                                                    "username": "author_a",
+                                                    "profilepic": "profilepic/author_a.png",
+                                                    "like": "21",
+                                                    "favorite": "9",
+                                                    "downloadcount": "80",
+                                                    "comment_count": "4",
+                                                    "isLiked": false,
+                                                    "isFavorited": false,
+                                                    "isFeatured": true,
+                                                    "createdAt": "2026-03-01T10:00:00Z",
+                                                    "productUuid": "{MM3A_PRODUCT_UUID}",
+                                                    "newTags": [
+                                                        {{"uuid": "tag-vocal", "title": "人声"}},
+                                                        {{"uuid": "tag-studio", "title": "监听"}}
+                                                    ]
+                                                }},
+                                                {{
+                                                    "uuid": "preset-b",
+                                                    "title": "Broken Avatar Preset",
+                                                    "desc": "Avatar fails safely",
+                                                    "file": "peq-config-file/a.txt",
+                                                    "username": "author_b",
+                                                    "profilepic": "profilepic/broken.svg",
+                                                    "like": "2",
+                                                    "favorite": "1",
+                                                    "downloadcount": "5",
+                                                    "comment_count": "0",
+                                                    "productUuid": "{MM3A_PRODUCT_UUID}"
+                                                }}
+                                            ],
+                                            "total": 2
+                                        }}
+                                    }}"#
+                                )
+                                .into_bytes(),
+                            )
+                        }
+                        ("GET", "/peq-config-file/a.txt") => (
+                            200,
+                            "OK",
+                            "text/plain",
+                            br#"[{"id":"0","frequency":"1000","gain":"-2.0","q":"1.2","filter":"0"}]"#
+                                .to_vec(),
+                        ),
+                        ("PATCH", "/api/v2/peq-configs/preset-a/addFavorite") => (
+                            200,
+                            "OK",
+                            "application/json",
+                            br#"{"code":0,"data":{"favorite":"10"}}"#.to_vec(),
+                        ),
+                        ("PATCH", "/api/v2/peq-configs/preset-a/cancelFavorite") => (
+                            200,
+                            "OK",
+                            "application/json",
+                            br#"{"code":0,"data":{"favorite":"9"}}"#.to_vec(),
+                        ),
+                        ("GET", "/api/v2/peq-config-favorites/list") => (
+                            200,
+                            "OK",
+                            "application/json",
+                            format!(
+                                r#"{{"code":0,"data":{{"list":[{{
+                                    "uuid":"preset-a","title":"Vocal Crisp","desc":"Clean midrange",
+                                    "file":"peq-config-file/a.txt","username":"author_a",
+                                    "profilepic":"profilepic/author_a.png","favorite":"10",
+                                    "productUuid":"{MM3A_PRODUCT_UUID}"
+                                }}],"total":1}}}}"#
+                            )
+                            .into_bytes(),
+                        ),
+                        ("GET", "/api/v2/peq-configs/mine") => (
+                            200,
+                            "OK",
+                            "application/json",
+                            format!(
+                                r#"{{"code":0,"data":{{"list":[{{
+                                    "uuid":"my-preset-1","title":"My Nearfield","desc":"Mine",
+                                    "file":"peq-config-file/a.txt","username":"studio_owner",
+                                    "profilepic":"profilepic/owner.png",
+                                    "productUuid":"{MM3A_PRODUCT_UUID}"
+                                }}],"total":1}}}}"#
+                            )
+                            .into_bytes(),
+                        ),
+                        ("DELETE", "/api/v2/peq-configs/my-preset-1") => (
+                            200,
+                            "OK",
+                            "application/json",
+                            br#"{"code":0,"data":{}}"#.to_vec(),
+                        ),
+                        ("GET", "/api/v2/peq-config-tags/list") => (
+                            200,
+                            "OK",
+                            "application/json",
+                            r#"{"code":0,"data":[
+                                {"uuid":"tag-b","title":"流行","type":"music","sortOrder":20},
+                                {"uuid":"tag-a","title":"监听","type":"style","sortOrder":10}
+                            ]}"#
+                            .as_bytes()
+                            .to_vec(),
+                        ),
+                        ("GET", p) if p == format!("/api/v1/products/{MM3A_PRODUCT_UUID}") => (
+                            200,
+                            "OK",
+                            "application/json",
+                            format!(
+                                r#"{{
+                                    "uuid": "{MM3A_PRODUCT_UUID}",
+                                    "model": "MD-SP-007",
+                                    "name": "MOONDROP MM3A",
+                                    "isSpeaker": true,
+                                    "hasotaconfig": true,
+                                    "freqResponse": "freq/mm3a.txt"
+                                }}"#
+                            )
+                            .into_bytes(),
+                        ),
+                        ("GET", "/api/v2/refresponse/list") => (
+                            200,
+                            "OK",
+                            "application/json",
+                            br#"{"code":0,"data":[
+                                {"uuid":"ref-vdsf","name":"VDSF Target","file":"ref/vdsf.txt","tags":["OFFICIAL"],"type":"OFFICIAL"}
+                            ]}"#
+                            .to_vec(),
+                        ),
+                        ("GET", "/freq/mm3a.txt") => (
+                            200,
+                            "OK",
+                            "text/plain",
+                            b"20.0\t-12.5\n1000.0\t0.0\n20000.0\t-1.8\n".to_vec(),
+                        ),
+                        ("GET", "/ref/vdsf.txt") => (
+                            200,
+                            "OK",
+                            "text/plain",
+                            b"20.0\t1.5\n1000.0\t0.0\n20000.0\t-2.0\n".to_vec(),
+                        ),
+                        _ => (
+                            404,
+                            "Not Found",
+                            "application/json",
+                            br#"{"message":"not found"}"#.to_vec(),
+                        ),
+                    };
+
+                let head = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(&body).await;
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+
+    let state = StudioState::with_community_api_base(
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        format!("http://{addr}"),
+    );
+
+    // 1. 登录并调用 get_community_session 丰富资料与头像 data URL
+    let logged_in = state
+        .login_community(CommunityLoginRequest {
+            region: CommunityRegionDto::Cn,
+            auth_mode: CommunityAuthMode::Password,
+            account: "owner@example.invalid".to_owned(),
+            secret: "DemoPass123".to_owned(),
+        })
+        .await
+        .unwrap();
+    assert!(logged_in.signed_in);
+    assert_eq!(logged_in.user_uuid.as_deref(), Some("u-owner-1"));
+    assert_eq!(
+        logged_in.avatar_data_url.as_deref(),
+        Some("data:image/png;base64,iVBORw0KGgoAAQ==")
+    );
+
+    let enriched = state.get_community_session().await.unwrap();
+    assert_eq!(enriched.nickname.as_deref(), Some("StudioOwnerLive"));
+    assert_eq!(enriched.bio.as_deref(), Some("Desktop acoustics"));
+    assert_eq!(enriched.email.as_deref(), Some("owner@example.invalid"));
+    assert_eq!(
+        enriched.avatar_data_url.as_deref(),
+        Some("data:image/png;base64,iVBORw0KGgoAAQ==")
+    );
+
+    // 2. 拉取列表（含 tagId / page / pageSize），校验作者头像预取与异常头像静默降级
+    let presets = state
+        .list_community_presets(
+            Some("Vocal".to_owned()),
+            Some("tag-vocal".to_owned()),
+            Some(2),
+            Some(25),
+        )
+        .await
+        .unwrap();
+    assert_eq!(presets.len(), 2);
+    assert_eq!(presets[0].tags, vec!["人声", "监听"]);
+    assert_eq!(presets[0].favorites_count, 9);
+    assert_eq!(presets[0].comments_count, 4);
+    assert!(presets[0].is_featured);
+    assert_eq!(
+        presets[0].created_at.as_deref(),
+        Some("2026-03-01T10:00:00Z")
+    );
+    assert_eq!(
+        presets[0].author_avatar_data_url.as_deref(),
+        Some("data:image/png;base64,iVBORw0KGgoAAQ==")
+    );
+    assert_eq!(
+        presets[1].author_avatar_data_url, None,
+        "SVG 头像必须被安全拒绝并降级为 None，不得拖垮整列表"
+    );
+
+    let list_q = recorded_list_targets
+        .lock()
+        .unwrap()
+        .first()
+        .unwrap()
+        .clone();
+    assert!(list_q.contains("pageIndex=2"));
+    assert!(list_q.contains("pageSize=25"));
+    assert!(list_q.contains("tagId=tag-vocal"));
+    assert!(list_q.contains("keyword=Vocal"));
+
+    // 3. 头像缓存命中：再次直接拉取同一路径不得产生重复网络请求
+    let hits_before = avatar_hits.load(Ordering::SeqCst);
+    let cached_avatar = state
+        .fetch_community_avatar("profilepic/author_a.png")
+        .await
+        .unwrap();
+    assert_eq!(cached_avatar, "data:image/png;base64,iVBORw0KGgoAAQ==");
+    assert_eq!(avatar_hits.load(Ordering::SeqCst), hits_before);
+
+    // 4. 收藏切换、收藏列表、我的发布与删除
+    let fav_on = state.toggle_community_favorite("preset-a").await.unwrap();
+    assert!(fav_on.favorited);
+    assert_eq!(fav_on.favorites_count, 10);
+
+    let favorites = state.list_community_favorites().await.unwrap();
+    assert_eq!(favorites.len(), 1);
+    assert!(favorites[0].favorited);
+
+    let fav_off = state.toggle_community_favorite("preset-a").await.unwrap();
+    assert!(!fav_off.favorited);
+    assert_eq!(fav_off.favorites_count, 9);
+
+    let mine = state.list_my_community_presets().await.unwrap();
+    assert_eq!(mine.len(), 1);
+    assert_eq!(mine[0].id, "my-preset-1");
+
+    state.delete_community_preset("my-preset-1").await.unwrap();
+
+    // 5. 标签列表按 sortOrder 升序返回
+    let tags = state.list_community_tags().await.unwrap();
+    assert_eq!(tags.len(), 2);
+    assert_eq!(tags[0].uuid, "tag-a");
+    assert_eq!(tags[1].uuid, "tag-b");
+
+    // 6. 官方频响目录与参考曲线点表
+    let fr_catalog = state.fetch_official_fr_catalog().await.unwrap();
+    assert_eq!(fr_catalog.mm3a_original_points.len(), 3);
+    assert!((fr_catalog.mm3a_original_points[0].spl_db - (-12.5)).abs() < 1e-6);
+    assert_eq!(fr_catalog.reference_curves.len(), 1);
+    assert_eq!(fr_catalog.reference_curves[0].uuid, "ref-vdsf");
+
+    let ref_points = state
+        .fetch_reference_curve_points(&fr_catalog.reference_curves[0].file)
+        .await
+        .unwrap();
+    assert_eq!(ref_points.len(), 3);
+    assert!((ref_points[0].spl_db - 1.5).abs() < 1e-6);
+}
+
+// ============================================================================
+// dev-debug 后端调试底座单元测试（仅 `--features dev-debug` / `--all-features` 编译）
+// ============================================================================
+
+#[cfg(feature = "dev-debug")]
+#[tokio::test]
+async fn dev_debug_mock_track_switching_preserves_adr002_and_hardware_guards() {
+    let dir = unique_temp_dir("dev-mock-tracks");
+    let state = StudioState::new_with_backends(
+        Arc::new(mm3a_core::InMemoryPreferenceStore::default()),
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        None,
+        None,
+        dir.clone(),
+        true,
+        true,
+    );
+
+    // 1. Stock125：ADR-002 高频音量硬锁止 + E-07 正增益拦截 + E-11 未确认 0x05 拦截绝不绕过。
+    let stock = state
+        .dev_switch_mock_track_async(FirmwareTrack::Stock125)
+        .await
+        .unwrap();
+    assert!(stock.connected);
+    assert_eq!(stock.firmware_track, FirmwareTrack::Stock125);
+    assert!(stock.capabilities.has_stock_pre_gain_flash_wear_bug);
+
+    let vol_err = state.set_master_volume_async(10).await.unwrap_err();
+    assert_eq!(vol_err.code, ErrorCode::FlashProtectionBlocked);
+
+    let pos_pg_err = state.set_pre_gain_db_async(1.5).await.unwrap_err();
+    assert_eq!(pos_pg_err.code, ErrorCode::InvalidArgs);
+    assert_eq!(error_reason(&pos_pg_err), Some("pre_gain_out_of_range"));
+
+    let unconfirmed_05 = state
+        .clear_bt_pair_and_power_off_async(false)
+        .await
+        .unwrap_err();
+    assert_eq!(unconfirmed_05.code, ErrorCode::InvalidArgs);
+    assert_eq!(
+        error_reason(&unconfirmed_05),
+        Some("dangerous_confirm_required")
+    );
+
+    // 2. V2Lite：允许 HID 输入切换与左右互换，但仍禁止 V2Full 独占的 HID 0x24 主音量与 boot_default_input。
+    let lite = state
+        .dev_switch_mock_track_async(FirmwareTrack::V2Lite)
+        .await
+        .unwrap();
+    assert_eq!(lite.firmware_track, FirmwareTrack::V2Lite);
+    assert!(!lite.capabilities.has_stock_pre_gain_flash_wear_bug);
+    let lite_src = state
+        .set_input_source_async(InputSource::Bluetooth)
+        .await
+        .unwrap();
+    assert_eq!(lite_src.input_source, InputSource::Bluetooth);
+    let lite_vol_err = state.set_master_volume_async(12).await.unwrap_err();
+    assert_eq!(lite_vol_err.code, ErrorCode::UnsupportedCapability);
+    let lite_boot_err = state
+        .set_boot_default_input_async(Some(InputSource::Usb))
+        .await
+        .unwrap_err();
+    assert_eq!(lite_boot_err.code, ErrorCode::UnsupportedCapability);
+
+    // 3. V2Full：支持 HID 0x24 主音量、boot_default_input 与 lr_balance，但仍拒绝 V2Debug 独占 RAM 快照。
+    let full = state
+        .dev_switch_mock_track_async(FirmwareTrack::V2Full)
+        .await
+        .unwrap();
+    assert_eq!(full.firmware_track, FirmwareTrack::V2Full);
+    let full_vol = state.set_master_volume_async(12).await.unwrap();
+    assert_eq!(full_vol.master_volume, 12);
+    let full_boot = state
+        .set_boot_default_input_async(Some(InputSource::Optical))
+        .await
+        .unwrap();
+    assert_eq!(
+        full_boot.boot_config.boot_default_source,
+        Some(InputSource::Optical)
+    );
+    let full_bal = state.set_lr_balance_async(-1.5).await.unwrap();
+    assert!((full_bal.lr_balance_db - (-1.5)).abs() < 1e-4);
+    let full_ram_err = state.read_debug_ram_snapshot_async().await.unwrap_err();
+    assert_eq!(full_ram_err.code, ErrorCode::UnsupportedCapability);
+
+    // 4. V2Debug：支持 RAM 快照，但非法 ACM8625S 地址仍被硬件护栏拦截。
+    let debug = state
+        .dev_switch_mock_track_async(FirmwareTrack::V2Debug)
+        .await
+        .unwrap();
+    assert_eq!(debug.firmware_track, FirmwareTrack::V2Debug);
+    let ram = state.read_debug_ram_snapshot_async().await.unwrap();
+    assert_eq!(ram.firmware_track, FirmwareTrack::V2Debug);
+    let bad_i2c = state
+        .write_acm_i2c_register_async("0x5A", 0x00, 0x01, 0x00)
+        .await
+        .unwrap_err();
+    assert_eq!(bad_i2c.code, ErrorCode::InvalidArgs);
+    assert_eq!(error_reason(&bad_i2c), Some("acm_i2c_debug_guard"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(feature = "dev-debug")]
+#[tokio::test]
+async fn dev_debug_fault_injection_covers_collision_peq_recovery_and_unmounted_error() {
+    use crate::dev_debug::{DevInjectMockFaultRequest, apply_mock_fault};
+
+    let state = StudioState::default();
+
+    // 未启用进程内 Mock 时注入故障必须返回清晰 INVALID_ARGS。
+    let not_active_err = apply_mock_fault(
+        &state,
+        DevInjectMockFaultRequest::BleGaiaTimeout { enabled: true },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(not_active_err.code, ErrorCode::InvalidArgs);
+    assert_eq!(error_reason(&not_active_err), Some("dev_mock_not_active"));
+
+    // 切入 V2Full Mock 后注入 HID 串包：下次刷新必须报 HidCommandCollision 而非静默忽略。
+    state
+        .dev_switch_mock_track_async(FirmwareTrack::V2Full)
+        .await
+        .unwrap();
+    let collision_res = apply_mock_fault(
+        &state,
+        DevInjectMockFaultRequest::HidCollision {
+            on_cmd: Some(mm3a_protocol::HidCommand::FirmwareVersion.as_u8()),
+            actual_cmd: Some(mm3a_protocol::HidCommand::PreGain.as_u8()),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(collision_res.applied);
+    let refresh_err = state.refresh_snapshot_async().await.unwrap_err();
+    assert_eq!(refresh_err.code, ErrorCode::ProtocolError);
+    assert_eq!(error_reason(&refresh_err), Some("hid_command_collision"));
+
+    // 注入 PEQ 频段写入失败：必须返回错误且不得遗留 -128 dB 静音。
+    state.set_pre_gain_db_async(-3.0).await.unwrap();
+    apply_mock_fault(
+        &state,
+        DevInjectMockFaultRequest::PeqBandWriteFail { band: 3 },
+    )
+    .await
+    .unwrap();
+    let bands = default_peq_bands();
+    let peq_err = state
+        .apply_peq_bands_async(bands, -3.0, false)
+        .await
+        .unwrap_err();
+    assert_eq!(peq_err.code, ErrorCode::TransportIo);
+    let (_, transport, _) = state.dev_debug().mock_transport_and_controller().unwrap();
+    assert_eq!(
+        transport.current_pre_gain_60th(),
+        -180,
+        "PEQ 中途失败必须恢复原始 -3.0 dB（-180/60 dB），严禁遗留 -128 dB"
+    );
+
+    // 其余故障注入：OTA 错块/错序、GAIA 超时、陈旧 HID 报告与动态 NegotiatedMtu。
+    apply_mock_fault(
+        &state,
+        DevInjectMockFaultRequest::OtaBlockError {
+            block_index: 4,
+            status: 0x40,
+        },
+    )
+    .await
+    .unwrap();
+    apply_mock_fault(
+        &state,
+        DevInjectMockFaultRequest::OtaWrongAckSeq {
+            block_index: 5,
+            wrong_seq: None,
+        },
+    )
+    .await
+    .unwrap();
+    apply_mock_fault(
+        &state,
+        DevInjectMockFaultRequest::BleGaiaTimeout { enabled: true },
+    )
+    .await
+    .unwrap();
+    apply_mock_fault(
+        &state,
+        DevInjectMockFaultRequest::PushStaleHidReport {
+            cmd: None,
+            count: Some(3),
+        },
+    )
+    .await
+    .unwrap();
+    apply_mock_fault(&state, DevInjectMockFaultRequest::NegotiatedMtu { mtu: 23 })
+        .await
+        .unwrap();
+
+    // 越界参数拦截校验。
+    let bad_band = apply_mock_fault(
+        &state,
+        DevInjectMockFaultRequest::PeqBandWriteFail { band: 8 },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(bad_band.code, ErrorCode::InvalidArgs);
+    let bad_mtu = apply_mock_fault(&state, DevInjectMockFaultRequest::NegotiatedMtu { mtu: 0 })
+        .await
+        .unwrap_err();
+    assert_eq!(bad_mtu.code, ErrorCode::InvalidArgs);
+}
+
+#[cfg(feature = "dev-debug")]
+#[test]
+fn dev_debug_synthetic_fot_generation_and_path_traversal_guard() {
+    let dir = unique_temp_dir("dev-synthetic-fot");
+    let state = StudioState::new_with_backends(
+        Arc::new(mm3a_core::InMemoryPreferenceStore::default()),
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        None,
+        None,
+        dir.clone(),
+        true,
+        false,
+    );
+
+    let generated = state
+        .dev_build_synthetic_fot(Some("agent-ota-test.fot"))
+        .unwrap();
+    assert_eq!(generated.size_bytes, mm3a_fot::FOT_SIZE);
+    let written_bytes = std::fs::read(&generated.path).unwrap();
+    let inspected = mm3a_fot::inspect_fot(&written_bytes).unwrap();
+    assert!(inspected.integrity_ok);
+    assert_eq!(inspected.fot_sha256, generated.sha256);
+
+    // 严格拒绝任何路径穿越、绝对路径、隐藏文件与非 .fot 扩展名。
+    for bad_name in [
+        "",
+        "   ",
+        "../escape.fot",
+        "..\\escape.fot",
+        "/tmp/absolute.fot",
+        "nested/dir.fot",
+        "nested\\dir.fot",
+        ".hidden.fot",
+        "C:drive.fot",
+        "not-a-fot.bin",
+    ] {
+        let err = state.dev_build_synthetic_fot(Some(bad_name)).unwrap_err();
+        assert_eq!(
+            err.code,
+            ErrorCode::InvalidArgs,
+            "非法文件名 `{bad_name}` 必须被拒绝"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(feature = "dev-debug")]
+#[test]
+fn dev_debug_trace_buffer_ring_overflow_filter_and_secret_redaction() {
+    use crate::dev_debug::{DEV_TRACE_CAPACITY, DevTraceBuffer};
+
+    let mut buf = DevTraceBuffer::default();
+    for idx in 0..650_u64 {
+        let kind = if idx % 2 == 0 { "command" } else { "event" };
+        buf.record(
+            kind,
+            format!("op_{idx}"),
+            true,
+            Some(idx),
+            Some(idx),
+            None,
+            serde_json::json!({
+                "index": idx,
+                "password": "plain-secret-password",
+                "accessToken": "eyJhbGciOiJIUzI1NiJ9.secret",
+                "nested": {
+                    "code": "847291",
+                    "safeField": "visible",
+                }
+            }),
+        );
+    }
+
+    assert_eq!(buf.len(), DEV_TRACE_CAPACITY);
+    let all = buf.recent(Some(DEV_TRACE_CAPACITY), None);
+    assert_eq!(all.len(), DEV_TRACE_CAPACITY);
+    assert_eq!(all.first().unwrap().seq, 151);
+    assert_eq!(all.last().unwrap().seq, 650);
+
+    // 验证递归脱敏：明文密码、Token、验证码绝不残留。
+    let last_detail = &all.last().unwrap().detail;
+    assert_eq!(last_detail["password"], "[REDACTED]");
+    assert_eq!(last_detail["accessToken"], "[REDACTED]");
+    assert_eq!(last_detail["nested"]["code"], "[REDACTED]");
+    assert_eq!(last_detail["nested"]["safeField"], "visible");
+
+    // 按 kind 过滤与 limit 截断。
+    let only_events = buf.recent(Some(10), Some("event"));
+    assert_eq!(only_events.len(), 10);
+    assert!(only_events.iter().all(|e| e.kind == "event"));
+
+    let cleared = buf.clear();
+    assert_eq!(cleared, DEV_TRACE_CAPACITY);
+    assert_eq!(buf.len(), 0);
+}
+
+#[cfg(feature = "dev-debug")]
+#[tokio::test]
+async fn dev_debug_diagnostics_dump_ota_phase_and_env_parsers() {
+    use crate::dev_debug::{DevWindowStateDto, apply_mock_ota_phase, parse_mock_track};
+
+    // 验证环境变量解析辅助函数。
+    assert_eq!(parse_mock_track("stock125"), Some(FirmwareTrack::Stock125));
+    assert_eq!(parse_mock_track("V2-Lite"), Some(FirmwareTrack::V2Lite));
+    assert_eq!(parse_mock_track("v2_full"), Some(FirmwareTrack::V2Full));
+    assert_eq!(parse_mock_track("V2DEBUG"), Some(FirmwareTrack::V2Debug));
+    assert_eq!(parse_mock_track("unknown"), None);
+    assert!(crate::parse_dev_bool_flag("1"));
+    assert!(crate::parse_dev_bool_flag("TRUE"));
+    assert!(!crate::parse_dev_bool_flag("0"));
+    assert!(!crate::parse_dev_bool_flag(""));
+
+    // 验证 tauri.dev.conf.json 合法且不包含禁止的弱 CSP 配置。
+    let dev_conf_raw = include_str!("../tauri.dev.conf.json");
+    let dev_conf: serde_json::Value = serde_json::from_str(dev_conf_raw).unwrap();
+    let csp = dev_conf["app"]["security"]["csp"].as_str().unwrap();
+    assert_ne!(csp, "");
+    assert!(!csp.contains("unsafe-eval"));
+
+    let state = StudioState::new_with_backends(
+        Arc::new(mm3a_core::InMemoryPreferenceStore::default()),
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        None,
+        None,
+        unique_temp_dir("dev-diag"),
+        true,
+        true,
+    );
+
+    // 初始无后端时诊断 dump 应报告 active_backend == "none"。
+    let initial_dump = state.dev_dump_diagnostics_async(Vec::new()).await.unwrap();
+    assert_eq!(initial_dump.active_backend, "none");
+    assert_eq!(initial_dump.mock_track, None);
+    assert!(initial_dump.mock_tx_counts.is_none());
+    assert!(!initial_dump.is_ota_active);
+
+    // 切入 V2Full 进程内 Mock 后，诊断 dump 反映真实控制器与 TX 帧计数且自动关闭原生扫描。
+    state
+        .dev_switch_mock_track_async(FirmwareTrack::V2Full)
+        .await
+        .unwrap();
+    let windows = vec![DevWindowStateDto {
+        label: "main".to_owned(),
+        visible: true,
+        focused: true,
+        title: "MM3A Studio [DEV]".to_owned(),
+    }];
+    let active_dump = state
+        .dev_dump_diagnostics_async(windows.clone())
+        .await
+        .unwrap();
+    assert_eq!(active_dump.active_backend, "controller");
+    assert_eq!(active_dump.mock_track, Some(FirmwareTrack::V2Full));
+    assert!(!active_dump.enable_native_discovery);
+    assert!(active_dump.controller_session_generation.is_some());
+    assert_eq!(active_dump.windows, windows);
+    assert!(active_dump.trace_count >= 1);
+    assert!(active_dump.mock_tx_counts.unwrap().hid > 0);
+
+    // 清空 trace 同时重置 Mock TX 计数基线。
+    let cleared = state.dev_debug().clear_trace();
+    assert!(cleared.cleared_traces >= 1);
+    assert!(cleared.mock_tx_reset);
+    let after_clear = state.dev_dump_diagnostics_async(Vec::new()).await.unwrap();
+    assert_eq!(after_clear.trace_count, 0);
+    assert_eq!(after_clear.mock_tx_counts.unwrap().hid, 0);
+
+    // 模拟 OTA 保连阶段切换与非法阶段拦截。
+    let hold_snap = apply_mock_ota_phase(&state, "post_commit_hold").unwrap();
+    assert_eq!(hold_snap.ota.phase, "post_commit_hold");
+    assert_eq!(
+        hold_snap.ota.hold_remaining_ms,
+        mm3a_protocol::constants::OTA_MIN_POST_COMMIT_HOLD_MS
+    );
+    assert!(state.is_ota_active());
+
+    let bad_phase = apply_mock_ota_phase(&state, "not_a_real_phase").unwrap_err();
+    assert_eq!(bad_phase.code, ErrorCode::InvalidArgs);
+}
+
+#[allow(clippy::too_many_lines)]
+#[tokio::test]
+async fn wave2_hardware_wiring_covers_d04_d05_d09_d10_and_d11() {
+    use crate::dto::{SwitchActionPayload, SwitchPersistenceRequest};
+    use crate::switch_policy::SwitchPersistenceMode;
+
+    // 1. D-04 / D-05 / D-09 / D-11: V2Debug USB+BLE 真实控制器端到端接线校验
+    let mock = Arc::new(mm3a_transport::InMemoryMockTransport::new(
+        FirmwareTrack::V2Debug,
+    ));
+    let ctrl = Arc::new(mm3a_core::Mm3aController::with_timing(
+        Some(mock.clone()),
+        Some(mock.clone()),
+        mm3a_core::ControllerTiming::fast_for_tests(),
+    ));
+    let state = StudioState::production(
+        Arc::new(mm3a_core::InMemoryPreferenceStore::default()),
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        Some(Arc::clone(&ctrl)),
+        None,
+        unique_temp_dir("wave2-wiring-debug"),
+    );
+    let _ = state.refresh_snapshot_async().await.unwrap();
+
+    // D-09: 硬件原子音量步进与静音翻转（delta < 0 绝不误取消静音，toggle_mute 不覆写音量）
+    let muted = state.toggle_mute_async().await.unwrap();
+    assert!(muted.muted);
+    let vol_before_down = muted.master_volume;
+    let stepped_down = state.step_master_volume_async(-1).await.unwrap();
+    assert_eq!(
+        stepped_down.master_volume,
+        vol_before_down.saturating_sub(1)
+    );
+    assert!(
+        stepped_down.muted,
+        "delta < 0 必须保持静音态，严禁误取消静音"
+    );
+    let stepped_up = state.step_master_volume_async(2).await.unwrap();
+    assert!(
+        !stepped_up.muted,
+        "delta > 0 && unmute_on_up=true 自动取消静音"
+    );
+
+    // D-04: OffTimer 走独立 HID 0x2E 纯 RAM 路径，不触发无谓 auto_sleep NVRAM 写盘
+    let off_set = state
+        .set_switch_with_persistence_async(&SwitchPersistenceRequest {
+            action: SwitchActionPayload::OffTimer {
+                enabled: true,
+                minutes: 25,
+            },
+            persistence: Some(SwitchPersistenceMode::Temporary),
+        })
+        .await
+        .unwrap();
+    assert!(off_set.sleep.off_timer_enabled);
+    assert_eq!(off_set.sleep.off_timer_minutes, 25);
+
+    // D-05: 临时写入 LrReverse / BtGameMode 透传 persist=0
+    let _ = state
+        .set_switch_with_persistence_async(&SwitchPersistenceRequest {
+            action: SwitchActionPayload::LrReverse { reversed: true },
+            persistence: Some(SwitchPersistenceMode::Temporary),
+        })
+        .await
+        .unwrap();
+    let _ = state
+        .set_switch_with_persistence_async(&SwitchPersistenceRequest {
+            action: SwitchActionPayload::BtGameMode { enabled: true },
+            persistence: Some(SwitchPersistenceMode::Temporary),
+        })
+        .await
+        .unwrap();
+    assert!(state.snapshot().unwrap().lr_reverse);
+    assert!(state.snapshot().unwrap().bt_game_mode);
+
+    // D-11: read_debug_ram_snapshot 直接消费 HID 0x3E 实读 V2CfgRam + RingLog（非本地假构造）
+    let ram = state.read_debug_ram_snapshot_async().await.unwrap();
+    assert!(ram.ring_log_head.is_some());
+    assert!(ram.ring_log_hex.is_some());
+    assert_eq!(ram.ring_log_events.as_ref().map(Vec::len), Some(5));
+    let regions = ram
+        .regions_raw_hex
+        .as_ref()
+        .expect("必须包含真实 HID 0x3E 各区 raw_hex");
+    assert_eq!(
+        regions.get("v2_cfg_ram").map(String::as_str),
+        Some(ram.nvram_page0_hex.as_str()),
+        "nvram_page0_hex 必须优先取自 HID 0x3E 实读 V2CfgRam 字节"
+    );
+
+    // 2. D-10: 纯 BLE V2Full 路径下 set_auto_sleep_async 必须真实写入 timeout_sec
+    let ble_mock = Arc::new(mm3a_transport::InMemoryMockTransport::new(
+        FirmwareTrack::V2Full,
+    ));
+    let ble_ctrl = Arc::new(mm3a_core::Mm3aController::with_timing(
+        None,
+        Some(ble_mock),
+        mm3a_core::ControllerTiming::fast_for_tests(),
+    ));
+    let ble_state = StudioState::production(
+        Arc::new(mm3a_core::InMemoryPreferenceStore::default()),
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        Some(ble_ctrl),
+        None,
+        unique_temp_dir("wave2-wiring-ble"),
+    );
+    let _ = ble_state.refresh_snapshot_async().await.unwrap();
+    let ble_sleep = ble_state
+        .set_auto_sleep_async(SleepConfig {
+            auto_sleep_enabled: true,
+            timeout_sec: 720,
+            off_timer_enabled: false,
+            off_timer_minutes: 0,
+        })
+        .await
+        .unwrap();
+    assert_eq!(ble_sleep.sleep.timeout_sec, 720);
+    let ble_refreshed = ble_state.refresh_snapshot_async().await.unwrap();
+    assert_eq!(ble_refreshed.sleep.timeout_sec, 720);
+
+    // 3. D-05: V2Lite 下对 LrReverse 请求 Temporary 必须 Fail-Closed 拒收
+    let lite_state = StudioState::with_track(FirmwareTrack::V2Lite);
+    let lite_err = lite_state
+        .set_switch_with_persistence_async(&SwitchPersistenceRequest {
+            action: SwitchActionPayload::LrReverse { reversed: true },
+            persistence: Some(SwitchPersistenceMode::Temporary),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(lite_err.code, ErrorCode::InvalidArgs);
+    assert_eq!(
+        error_reason(&lite_err),
+        Some("switch_persistence_persistent_only")
+    );
+}
+
+#[tokio::test]
+async fn w10_audit_fixes_fail_closed_boundaries_and_structured_errors() {
+    use crate::dto::{SwitchActionPayload, SwitchPersistenceRequest};
+    use crate::switch_policy::SwitchPersistenceMode;
+    use mm3a_core::{RamSnapshotEntry, RamSnapshotRegion};
+
+    // 1. W10 P0-2: 纯 BLE v2-debug 调用 read_debug_ram_snapshot_async 必须 Fail-Closed 拒收
+    let dbg_ble_mock = Arc::new(mm3a_transport::InMemoryMockTransport::new(
+        FirmwareTrack::V2Debug,
+    ));
+    let dbg_ble_ctrl = Arc::new(mm3a_core::Mm3aController::with_timing(
+        None,
+        Some(dbg_ble_mock),
+        mm3a_core::ControllerTiming::fast_for_tests(),
+    ));
+    let dbg_ble_state = StudioState::production(
+        Arc::new(mm3a_core::InMemoryPreferenceStore::default()),
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        Some(dbg_ble_ctrl),
+        None,
+        unique_temp_dir("w10-pure-ble-debug"),
+    );
+    let ble_snap = dbg_ble_state.refresh_snapshot_async().await.unwrap();
+    assert_eq!(ble_snap.transport_mode, "ble_gaia");
+    // W10 P2-1: 纯 BLE 下 can_control_off_timer 必须为 false
+    assert!(!ble_snap.can_control_off_timer);
+
+    let dbg_err = dbg_ble_state
+        .read_debug_ram_snapshot_async()
+        .await
+        .unwrap_err();
+    assert_eq!(dbg_err.code, ErrorCode::UnsupportedCapability);
+    assert_eq!(error_reason(&dbg_err), Some("hid_debug_requires_usb"));
+
+    // W10 P0-1: 纯 BLE v2-debug 下 LrReverse Temporary 必须 Fail-Closed 拒收
+    let lr_err = dbg_ble_state
+        .set_switch_with_persistence_async(&SwitchPersistenceRequest {
+            action: SwitchActionPayload::LrReverse { reversed: true },
+            persistence: Some(SwitchPersistenceMode::Temporary),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(lr_err.code, ErrorCode::UnsupportedCapability);
+    assert_eq!(
+        error_reason(&lr_err),
+        Some("lr_reverse_temporary_requires_usb")
+    );
+
+    // 2. W10 P0-2: build_debug_ram_dto 当 ram_entries.is_some() 但缺 V2CfgRam 或 raw_hex < 16 B 时必须返回 ProtocolError
+    let preview_state = StudioState::with_track(FirmwareTrack::V2Debug);
+    let snap = preview_state.snapshot().unwrap();
+    let missing_v2cfg_err = preview_state
+        .build_debug_ram_dto(&snap, Some(&[]))
+        .unwrap_err();
+    assert_eq!(missing_v2cfg_err.code, ErrorCode::ProtocolError);
+
+    let truncated_entry = RamSnapshotEntry {
+        region: RamSnapshotRegion::V2CfgRam,
+        base_addr: 0x0002_BBE0,
+        size_bytes: 16,
+        summary: serde_json::json!({}),
+        raw_hex: Some("56320100".to_owned()),
+    };
+    let truncated_err = preview_state
+        .build_debug_ram_dto(&snap, Some(&[truncated_entry]))
+        .unwrap_err();
+    assert_eq!(truncated_err.code, ErrorCode::ProtocolError);
+
+    // 3. W10 P1-1: CoreError Guard v2 ATT 0x08 与 ACM I2C NACK 映射为结构化 CommandError
+    let guard_cmd_err: CommandError = CoreError::ble_guard_non_bt_rejected("F31_OP_0C").into();
+    assert_eq!(guard_cmd_err.code, ErrorCode::TransportIo);
+    assert_eq!(
+        error_reason(&guard_cmd_err),
+        Some("ble_guard_non_bt_rejected")
+    );
+
+    let nack_cmd_err: CommandError = CoreError::acm_i2c_nack(0x58, 0x00, 0x07).into();
+    assert_eq!(nack_cmd_err.code, ErrorCode::TransportIo);
+    assert_eq!(error_reason(&nack_cmd_err), Some("acm8625s_i2c_nack"));
+
+    // 4. W10 P1-3: Daemon RPC 响应字段缺失或类型不符必须 Fail-Closed 返回 daemon_rpc_protocol_error
+    let empty_obj = serde_json::json!({});
+    let bad_u8 =
+        require_daemon_rpc_u8(&empty_obj, "device.apply_volume_command", "volume").unwrap_err();
+    assert_eq!(bad_u8.code, ErrorCode::ProtocolError);
+    assert_eq!(error_reason(&bad_u8), Some("daemon_rpc_protocol_error"));
+
+    let bad_bool = require_daemon_rpc_bool(
+        &serde_json::json!({ "muted": "yes" }),
+        "device.apply_volume_command",
+        "muted",
+    )
+    .unwrap_err();
+    assert_eq!(bad_bool.code, ErrorCode::ProtocolError);
+    assert_eq!(error_reason(&bad_bool), Some("daemon_rpc_protocol_error"));
+
+    let bad_u16 =
+        require_daemon_rpc_u16(&empty_obj, "device.set_bt_game_mode", "latencyMs").unwrap_err();
+    assert_eq!(bad_u16.code, ErrorCode::ProtocolError);
+    assert_eq!(error_reason(&bad_u16), Some("daemon_rpc_protocol_error"));
+}
+
+#[test]
+fn notification_gate_enforces_prefs_and_natural_day_dedupe() {
+    let runtime = NotificationRuntimeState::default();
+    let t0 = Instant::now();
+    let default_prefs = NotificationPreferences::default();
+
+    let greeting_req = SendSystemNotificationRequest {
+        category: NotificationCategoryDto::CareGreetings,
+        title: "深夜伴听".to_owned(),
+        body: "凌晨时段注意保护听力".to_owned(),
+        dedupe_key: Some("2026-12-30:late-night".to_owned()),
+        cooldown_ms: None,
+    };
+    assert_eq!(
+        evaluate_dispatch_gate(
+            &default_prefs,
+            &runtime,
+            &greeting_req,
+            NotificationPermissionDto::Granted,
+            t0,
+        ),
+        Ok(())
+    );
+
+    // 同日自然日去重命中时必须拦截，防止重开或刷新重复推送。
+    let shown_today = NotificationPreferences {
+        last_greeting_notice_key: Some("2026-12-30:late-night".to_owned()),
+        ..NotificationPreferences::default()
+    };
+    assert_eq!(
+        evaluate_dispatch_gate(
+            &shown_today,
+            &runtime,
+            &greeting_req,
+            NotificationPermissionDto::Granted,
+            t0,
+        ),
+        Err(NotificationSkipReasonDto::AlreadyShownToday)
+    );
+
+    // 跨自然日新键应重新放行。
+    let next_day_req = SendSystemNotificationRequest {
+        dedupe_key: Some("2026-12-31:late-night".to_owned()),
+        ..greeting_req.clone()
+    };
+    assert_eq!(
+        evaluate_dispatch_gate(
+            &shown_today,
+            &runtime,
+            &next_day_req,
+            NotificationPermissionDto::Granted,
+            t0,
+        ),
+        Ok(())
+    );
+
+    // 总开关关闭或分类关闭时拦截普通通知。
+    let disabled_prefs = NotificationPreferences {
+        enabled: false,
+        ..NotificationPreferences::default()
+    };
+    assert_eq!(
+        evaluate_dispatch_gate(
+            &disabled_prefs,
+            &runtime,
+            &greeting_req,
+            NotificationPermissionDto::Granted,
+            t0,
+        ),
+        Err(NotificationSkipReasonDto::DisabledByUser)
+    );
+
+    let category_off = NotificationPreferences {
+        categories: NotificationCategoryPreferences {
+            care_greetings: false,
+            ..NotificationCategoryPreferences::default()
+        },
+        ..NotificationPreferences::default()
+    };
+    assert_eq!(
+        evaluate_dispatch_gate(
+            &category_off,
+            &runtime,
+            &greeting_req,
+            NotificationPermissionDto::Granted,
+            t0,
+        ),
+        Err(NotificationSkipReasonDto::CategoryDisabled)
+    );
+
+    // 首次最小化到托盘提示终身仅一次。
+    let tray_req = SendSystemNotificationRequest {
+        category: NotificationCategoryDto::TrayHints,
+        title: "已最小化到托盘".to_owned(),
+        body: "应用在托盘后台运行".to_owned(),
+        dedupe_key: Some(TRAY_MINIMIZE_HINT_DEDUPE_KEY.to_owned()),
+        cooldown_ms: None,
+    };
+    let tray_shown = NotificationPreferences {
+        tray_minimize_hint_shown: true,
+        ..NotificationPreferences::default()
+    };
+    assert_eq!(
+        evaluate_dispatch_gate(
+            &tray_shown,
+            &runtime,
+            &tray_req,
+            NotificationPermissionDto::Granted,
+            t0,
+        ),
+        Err(NotificationSkipReasonDto::AlreadyShownToday)
+    );
+}
+
+#[test]
+fn notification_gate_enforces_cooldown_and_permissions() {
+    let runtime = NotificationRuntimeState::default();
+    let t0 = Instant::now();
+    let default_prefs = NotificationPreferences::default();
+    let disabled_prefs = NotificationPreferences {
+        enabled: false,
+        ..NotificationPreferences::default()
+    };
+
+    // 设备连断 10 秒冷却账本拦截与过期放行。
+    let conn_req = SendSystemNotificationRequest {
+        category: NotificationCategoryDto::DeviceEvents,
+        title: "MM3A 已连接".to_owned(),
+        body: "已连接".to_owned(),
+        dedupe_key: Some("device-connection-edge".to_owned()),
+        cooldown_ms: Some(DEVICE_CONNECTION_COOLDOWN_MS),
+    };
+    runtime.record_cooldown("device-connection-edge", t0);
+    assert_eq!(
+        evaluate_dispatch_gate(
+            &default_prefs,
+            &runtime,
+            &conn_req,
+            NotificationPermissionDto::Granted,
+            t0 + Duration::from_secs(5),
+        ),
+        Err(NotificationSkipReasonDto::CooldownSuppressed)
+    );
+    assert_eq!(
+        evaluate_dispatch_gate(
+            &default_prefs,
+            &runtime,
+            &conn_req,
+            NotificationPermissionDto::Granted,
+            t0 + Duration::from_secs(11),
+        ),
+        Ok(())
+    );
+
+    // 权限拒绝与不支持平台必须显式返回对应跳过原因，严禁静默伪装发送成功。
+    let test_req = SendSystemNotificationRequest {
+        category: NotificationCategoryDto::Test,
+        title: "Test".to_owned(),
+        body: "Body".to_owned(),
+        dedupe_key: None,
+        cooldown_ms: None,
+    };
+    assert_eq!(
+        evaluate_dispatch_gate(
+            &disabled_prefs,
+            &runtime,
+            &test_req,
+            NotificationPermissionDto::Denied,
+            t0,
+        ),
+        Err(NotificationSkipReasonDto::PermissionDenied)
+    );
+    assert_eq!(
+        evaluate_dispatch_gate(
+            &disabled_prefs,
+            &runtime,
+            &test_req,
+            NotificationPermissionDto::Unsupported,
+            t0,
+        ),
+        Err(NotificationSkipReasonDto::Unsupported)
+    );
+}
+
+#[test]
+fn notification_runtime_tracks_connection_and_ota_edges_and_persists_once() {
+    let runtime = NotificationRuntimeState::default();
+    // 首次快照仅建立基线，不触发启动连断风暴。
+    assert_eq!(runtime.observe_connection_edge(false), None);
+    assert_eq!(runtime.observe_connection_edge(false), None);
+    assert_eq!(runtime.observe_connection_edge(true), Some(true));
+    assert_eq!(runtime.observe_connection_edge(true), None);
+    assert_eq!(runtime.observe_connection_edge(false), Some(false));
+
+    assert_eq!(
+        runtime.observe_ota_phase_edge("idle").as_deref(),
+        Some("idle")
+    );
+    assert_eq!(runtime.observe_ota_phase_edge("idle"), None);
+    assert_eq!(
+        runtime.observe_ota_phase_edge("completed").as_deref(),
+        Some("completed")
+    );
+    assert_eq!(runtime.observe_ota_phase_edge("completed"), None);
+
+    // 持久化幂等校验：首次落盘递增 revision，重复调用不写盘。
+    let state = StudioState::with_track(FirmwareTrack::V2Full);
+    let first_tray = state.mark_tray_minimize_hint_shown().unwrap();
+    assert!(first_tray.is_some());
+    assert!(state.notification_preferences().tray_minimize_hint_shown);
+    let second_tray = state.mark_tray_minimize_hint_shown().unwrap();
+    assert!(second_tray.is_none());
+
+    let first_greeting = state
+        .record_greeting_notice_key("2026-12-30:late-night")
+        .unwrap();
+    assert!(first_greeting.is_some());
+    assert_eq!(
+        state
+            .notification_preferences()
+            .last_greeting_notice_key
+            .as_deref(),
+        Some("2026-12-30:late-night")
+    );
+    let second_greeting = state
+        .record_greeting_notice_key("2026-12-30:late-night")
+        .unwrap();
+    assert!(second_greeting.is_none());
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn ai_runtime_config_persistence_redaction_and_offline_contract() {
+    use mm3a_ai::{
+        AiAcousticContext, AiDiagnosticRequest, AiMascotInteractionKind, AiMascotRequest,
+        AiPeqRequest, AiProviderKind, AiReplySource, REDACTED_API_KEY,
+    };
+
+    use crate::ai::AiRuntimeState;
+    use crate::dto::SaveAiConfigRequest;
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "mm3a-studio-ai-test-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    let cfg_path = tmp_dir.join("ai_config.json");
+
+    let save_req = SaveAiConfigRequest {
+        enabled: true,
+        provider_kind: AiProviderKind::OpenAiCompatible,
+        base_url: "http://127.0.0.1:11434/v1".to_owned(),
+        model: "qwen2.5:7b".to_owned(),
+        timeout_ms: 12_000,
+        enable_mascot_chat: true,
+        enable_peq_assistant: true,
+        enable_diagnostics: true,
+        api_key: Some("sk-studio-secret-abcd".to_owned()),
+        clear_api_key: false,
+    };
+    let req_debug = format!("{save_req:?}");
+    assert!(req_debug.contains(REDACTED_API_KEY));
+    assert!(!req_debug.contains("sk-studio-secret"));
+
+    let runtime = AiRuntimeState::new(Some(cfg_path.clone()));
+    let saved = runtime.save_config(save_req).expect("save ai config");
+    assert!(saved.enabled);
+    assert!(saved.has_api_key);
+    assert_eq!(saved.api_key_mask.as_deref(), Some("****abcd"));
+    assert_ne!(saved.provider_presets.len(), 0);
+
+    let serialized_status = serde_json::to_string(&saved).expect("serialize AiStatusDto");
+    assert!(!serialized_status.contains("sk-studio-secret"));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&cfg_path)
+            .expect("stat ai_config.json")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "ai_config.json 权限必须锁定为 0600");
+    }
+
+    // 重启后重新从磁盘加载：API Key 保留掩码且不泄露明文
+    let reloaded = AiRuntimeState::new(Some(cfg_path.clone()));
+    let reloaded_status = reloaded.status();
+    assert!(reloaded_status.has_api_key);
+    assert_eq!(reloaded_status.api_key_mask.as_deref(), Some("****abcd"));
+
+    // 显式清除 API Key 并切回离线规则引擎
+    let cleared = reloaded
+        .save_config(SaveAiConfigRequest {
+            enabled: false,
+            provider_kind: AiProviderKind::OfflineRule,
+            base_url: String::new(),
+            model: "mm3a-rule-v1".to_owned(),
+            timeout_ms: 15_000,
+            enable_mascot_chat: true,
+            enable_peq_assistant: true,
+            enable_diagnostics: true,
+            api_key: None,
+            clear_api_key: true,
+        })
+        .expect("clear api key");
+    assert!(!cleared.has_api_key);
+    assert_eq!(cleared.api_key_mask, None);
+
+    // 离线模式下 4 项 AI 契约均 100% 确定性可用且经安全防火墙钳位
+    let conn = reloaded.test_connection().await.expect("offline test");
+    assert!(conn.ok);
+
+    let mascot = reloaded
+        .mascot_interact(&AiMascotRequest {
+            interaction: AiMascotInteractionKind::Pat,
+            user_message: None,
+            recent_lines: Vec::new(),
+            context: AiAcousticContext::default(),
+            allow_fallback: true,
+        })
+        .await
+        .expect("offline mascot");
+    assert_eq!(mascot.source, AiReplySource::LocalRuleFallback);
+    assert!(!mascot.text.contains('!'));
+    assert!(!mascot.text.contains('！'));
+
+    let peq = reloaded
+        .suggest_peq(&AiPeqRequest {
+            prompt: "低频收敛、人声更靠前、柔和耐听".to_owned(),
+            context: AiAcousticContext::default(),
+            allow_fallback: true,
+        })
+        .await
+        .expect("offline peq");
+    assert_eq!(peq.bands.len(), 8);
+    assert!(peq.recommended_pre_gain_db <= 0.0);
+
+    let diag = reloaded
+        .diagnose_issue(&AiDiagnosticRequest {
+            symptom: "蓝牙没有声音".to_owned(),
+            context: AiAcousticContext::default(),
+            allow_fallback: true,
+        })
+        .await
+        .expect("offline diag");
+    assert_ne!(diag.steps.len(), 0);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
 }

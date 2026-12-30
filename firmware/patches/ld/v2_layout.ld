@@ -1,5 +1,5 @@
-/* MOONDROP MM3A 统一固件 v2/v2.1 洞位与钩子链接脚本（按 VMA 严格升序排列）
- * 所有洞位运行时虚拟地址严格对齐 firmware/baselines/manifest.json。
+/* MOONDROP MM3A 统一固件 v2/v2.1/v2-debug 洞位与钩子链接脚本（按 VMA 严格升序排列）
+ * 所有洞位与钩子运行时虚拟地址严格对齐 firmware/baselines/manifest.json。
  */
 
 INCLUDE stock_125_symbols.ld
@@ -17,7 +17,7 @@ SECTIONS {
     .cave_r0     0x0002BB90 : { KEEP(*(.cave_r0)) }     :ram
 
     /* ===== XIP Flash 区（0x1000BE2C..0x10065DFF，按 VMA 严格升序）===== */
-    .cave_c1     0x1000BE2C : { KEEP(*(.cave_c1)) KEEP(*(.cave_c1_vu)) } :xip
+    .cave_c1     0x1000BE2C : { KEEP(*(.cave_c1)) KEEP(*(.cave_c1_vu)) KEEP(*(.cave_c1_helpers)) } :xip
     .hook_00c076 0x1000C076 : { KEEP(*(.hook_00c076)) } :xip
     .hook_00c094 0x1000C094 : { KEEP(*(.hook_00c094)) } :xip
     .hook_00c0c4 0x1000C0C4 : { KEEP(*(.hook_00c0c4)) } :xip
@@ -28,13 +28,17 @@ SECTIONS {
     .hook_00c0e8 0x1000C0E8 : { KEEP(*(.hook_00c0e8)) } :xip
     .hook_00c0ec 0x1000C0EC : { KEEP(*(.hook_00c0ec)) } :xip
     .hook_00c0f4 0x1000C0F4 : { KEEP(*(.hook_00c0f4)) } :xip
-    .cave_c2     0x10019A14 : { KEEP(*(.cave_c2)) KEEP(*(.cave_c2_helpers)) KEEP(*(.cave_c2_acm)) } :xip
+    .hook_00da08 0x1000DA08 : { KEEP(*(.hook_00da08)) } :xip
+    .hook_00dce4 0x1000DCE4 : { KEEP(*(.hook_00dce4)) } :xip
+    .cave_c2     0x10019A14 : { KEEP(*(.cave_c2)) KEEP(*(.cave_c2_helpers)) } :xip
     .cave_c7     0x1001B038 : { KEEP(*(.cave_c7)) }     :xip
     .hook_01b6b6 0x1001B6B6 : { KEEP(*(.hook_01b6b6)) } :xip
     .hook_01b702 0x1001B702 : { KEEP(*(.hook_01b702)) } :xip
-    .cave_c3     0x1001BA08 : { KEEP(*(.cave_c3)) KEEP(*(.cave_c3_helpers)) KEEP(*(.cave_c3_acm)) } :xip
+    .cave_c3     0x1001BA08 : { KEEP(*(.cave_c3)) KEEP(*(.cave_c3_helpers)) } :xip
+    .cave_c10    0x1001BC44 : { KEEP(*(.cave_c10)) }    :xip
+    .cave_c15    0x1001C0B0 : { KEEP(*(.cave_c15)) KEEP(*(.cave_c15_dbg)) } :xip
     .cave_m1     0x1001C860 : { KEEP(*(.cave_m1)) }     :xip
-    .cave_c4     0x1001C960 : { KEEP(*(.cave_c4)) KEEP(*(.cave_c4_copy)) } :xip
+    .cave_c4     0x1001C960 : { KEEP(*(.cave_c4)) }     :xip
     .cave_m2     0x1001CA60 : { KEEP(*(.cave_m2)) }     :xip
     .cave_c5     0x1001CB28 : { KEEP(*(.cave_c5)) }     :xip
     .hook_01dddc 0x1001DDDC : { KEEP(*(.hook_01dddc)) } :xip
@@ -47,18 +51,27 @@ SECTIONS {
     .cave_m4     0x1001EE80 : { KEEP(*(.cave_m4)) }     :xip
     .hook_0216b6 0x100216B6 : { KEEP(*(.hook_0216b6)) } :xip
     .hook_02186a 0x1002186A : { KEEP(*(.hook_02186a)) } :xip
+    .hook_021f02 0x10021F02 : { KEEP(*(.hook_021f02)) } :xip
+    .hook_021f52 0x10021F52 : { KEEP(*(.hook_021f52)) } :xip
     .hook_022648 0x10022648 : { KEEP(*(.hook_022648)) } :xip
+    .hook_0237c0 0x100237C0 : { KEEP(*(.hook_0237c0)) } :xip
     .cave_m5     0x100242E0 : { KEEP(*(.cave_m5)) }     :xip
     .hook_024c6e 0x10024C6E : { KEEP(*(.hook_024c6e)) } :xip
     .hook_024e34 0x10024E34 : { KEEP(*(.hook_024e34)) } :xip
+    .hook_024e82 0x10024E82 : { KEEP(*(.hook_024e82)) } :xip
     .hook_024edc 0x10024EDC : { KEEP(*(.hook_024edc)) } :xip
     .hook_027d42 0x10027D42 : { KEEP(*(.hook_027d42)) } :xip
     .hook_0281b0 0x100281B0 : { KEEP(*(.hook_0281b0)) } :xip
     .hook_028290 0x10028290 : { KEEP(*(.hook_028290)) } :xip
     .hook_0285b8 0x100285B8 : { KEEP(*(.hook_0285b8)) } :xip
+    .cave_c14    0x1003EA98 : { KEEP(*(.cave_c14)) KEEP(*(.cave_c14_bal)) KEEP(*(.cave_c14_dbg)) } :xip
+    .cave_c11    0x1004194C : { KEEP(*(.cave_c11)) KEEP(*(.cave_c11_acm)) } :xip
     .cave_c8     0x1004271C : { KEEP(*(.cave_c8)) }     :xip
+    .cave_c9     0x1004422C : { KEEP(*(.cave_c9)) }     :xip
     .hook_0590bc 0x100590BC : { KEEP(*(.hook_0590bc)) } :xip
-    .cave_c6     0x10065BF8 : { KEEP(*(.cave_c6)) KEEP(*(.cave_c6_helpers)) } :xip
+    .cave_c13    0x10063ABC : { KEEP(*(.cave_c13)) KEEP(*(.cave_c13_rd)) } :xip
+    .cave_c12    0x10064C5C : { KEEP(*(.cave_c12)) KEEP(*(.cave_c12_vol)) KEEP(*(.cave_c12_led)) } :xip
+    .cave_c6     0x10065BF8 : { KEEP(*(.cave_c6)) KEEP(*(.cave_c6_vu)) } :xip
 
     /DISCARD/ : {
         *(.comment)

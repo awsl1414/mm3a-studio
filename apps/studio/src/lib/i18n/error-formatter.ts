@@ -167,18 +167,136 @@ export function formatCommandError(error: CommandError, m: Messages, locale: Stu
       );
     case 'ota_preflight_failed':
       return r.ota_preflight_failed;
+    case 'ota_target_profile_mismatch':
+      return r.ota_target_profile_mismatch(
+        asString(details.selectedProfile, '?'),
+        asString(details.detectedProfile, '?'),
+      );
+    case 'usb_still_connected':
+      return r.usb_still_connected;
     case 'multipoint_ldac_mutex':
+    case 'multipoint_ldac_conflict':
       return r.multipoint_ldac_mutex;
     case 'dangerous_confirm_required':
+    case 'dangerous_action_unconfirmed':
       return r.dangerous_confirm_required;
+    case 'acm_i2c_debug_guard':
+    case 'acm8625s_debug_guard_blocked':
+      return r.acm_i2c_debug_guard;
+    case 'acm8625s_i2c_nack':
+      return r.acm8625s_i2c_nack;
+    case 'ble_guard_non_bt_rejected':
+      return r.ble_guard_non_bt_rejected;
+    case 'lr_reverse_temporary_requires_usb':
+      return r.lr_reverse_temporary_requires_usb;
+    case 'hid_debug_requires_usb':
+      return r.hid_debug_requires_usb;
+    case 'invalid_i2c_byte':
+      return r.invalid_i2c_byte(asString(details.field, 'byte'), asString(details.value, '?'));
+    case 'baseline_version_mismatch':
+      return r.baseline_version_mismatch;
+    case 'fot_io_error':
+      return r.fot_io_error;
+    case 'fot_validation_failed':
+      return r.fot_validation_failed;
+    case 'daemon_unavailable':
+      return r.daemon_unavailable;
+    case 'daemon_rpc_protocol_error':
+      return r.daemon_rpc_protocol_error;
+    case 'revision_conflict':
+      return r.revision_conflict;
     case 'autoeq_insufficient_points':
       return r.autoeq_insufficient_points;
+    case 'autoeq_invalid_max_boost':
+      return r.autoeq_invalid_max_boost;
     case 'apo_empty_document':
       return r.apo_empty_document;
+    case 'apo_parse_error':
+      return r.apo_parse_error;
+    case 'apo_unsupported_filter':
+      return r.apo_unsupported_filter(asString(details.filterType, '?'));
     case 'community_credentials_required':
       return r.community_credentials_required;
     case 'community_auth_required':
       return r.community_auth_required;
+    case 'community_invalid_credentials':
+      return r.community_invalid_credentials;
+    case 'community_username_exists':
+      return r.community_username_exists;
+    case 'community_email_exists':
+      return r.community_email_exists;
+    case 'community_account_disabled':
+      return r.community_account_disabled;
+    case 'community_code_expired':
+      return r.community_code_expired;
+    case 'community_code_invalid':
+      return r.community_code_invalid;
+    case 'community_account_not_found':
+      return r.community_account_not_found;
+    case 'community_phone_not_bound':
+      return r.community_phone_not_bound;
+    case 'community_phone_password_unsupported':
+      return r.community_phone_password_unsupported;
+    case 'community_open_web_failed':
+      return r.community_open_web_failed;
+    case 'community_code_login_unsupported':
+      return r.community_code_login_unsupported;
+    case 'community_invalid_args':
+      return r.community_invalid_args;
+    case 'community_network_error':
+      return r.community_network_error;
+    case 'community_rate_limited': {
+      const retryAfter = details.retryAfterSecs;
+      if (typeof retryAfter === 'number' && Number.isFinite(retryAfter) && retryAfter > 0) {
+        return r.community_rate_limited_retry(formatNum(retryAfter, locale, '1'));
+      }
+      return r.community_rate_limited;
+    }
+    case 'community_server_error':
+      return r.community_server_error(formatNum(details.status, locale, '500'));
+    case 'community_not_found':
+      return r.community_not_found;
+    case 'community_forbidden':
+      return r.community_forbidden;
+    case 'community_http_status':
+      return r.community_http_status(formatNum(details.status, locale, '?'));
+    case 'community_decode_error':
+      return r.community_decode_error;
+    case 'community_api_error':
+      return r.community_api_error(formatNum(details.apiCode, locale, '?'));
+    case 'community_preset_not_found':
+      return r.community_preset_not_found;
+    case 'community_title_required':
+      return r.community_title_required;
+    case 'preview_disabled_in_production':
+      return r.preview_disabled_in_production;
+    case 'volume_step_delta_invalid':
+      return r.volume_step_delta_invalid(
+        formatNum(details.delta, locale, '?'),
+        formatNum(details.maxDelta, locale, String(PEQ_LIMITS.MASTER_VOL_MAX)),
+      );
+    case 'switch_persistence_temporary_only':
+      return r.switch_persistence_temporary_only;
+    case 'switch_persistence_persistent_only':
+      return r.switch_persistence_persistent_only;
+    case 'hotkey_shortcut_empty':
+      return r.hotkey_shortcut_empty;
+    case 'hotkey_shortcut_conflict':
+      return r.hotkey_shortcut_conflict(asString(details.shortcut, '?'));
+    case 'scene_rule_process_hint_empty':
+      return r.scene_rule_process_hint_empty;
+    case 'transport_io':
+      return r.transport_io;
+    case 'protocol_error':
+      return r.protocol_error;
+    case 'internal_error':
+      return r.internal_error;
+    case 'linux_pkexec_unavailable':
+      return r.linux_pkexec_unavailable;
+    case 'linux_udev_install_failed':
+      return r.linux_udev_install_failed;
+    case 'invalid_custom_theme':
+      return r.invalid_custom_theme;
     default:
       break;
   }

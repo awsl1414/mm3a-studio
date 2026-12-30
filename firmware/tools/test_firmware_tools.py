@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import copy
+import io
 import json
 from pathlib import Path
 import struct
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
 TOOLS_DIR = Path(__file__).resolve().parent
@@ -141,13 +143,27 @@ class TestManifestLoader(unittest.TestCase):
         self.assertEqual(mf.schema_version, 1)
         self.assertEqual(mf.expected_fot_size_bytes, 857088)
         self.assertEqual(mf.rom_product_id, 0xC6A3A868)
-        self.assertEqual(len(mf.code_caves), 15)
-        m4 = mf.cave_by_id("M4")
-        assert m4 is not None
-        self.assertEqual((m4.xcod_start, m4.xcod_end, m4.size_bytes), (0x01EE80, 0x01EFEB, 364))
+        self.assertEqual(len(mf.code_caves), 22)
+        for cid, exp in (
+            ("M4", (0x01EE80, 0x01EFEB, 364)),
+            ("C9", (0x04422C, 0x0443FF, 468)),
+            ("C10", (0x01BC44, 0x01BDFF, 444)),
+            ("C11", (0x04194C, 0x041AFF, 436)),
+            ("C12", (0x064C5C, 0x064DFF, 420)),
+            ("C13", (0x063ABC, 0x063BFF, 324)),
+            ("C14", (0x03EA98, 0x03EBFF, 360)),
+            ("C15", (0x01C0B0, 0x01C1FF, 336)),
+        ):
+            cave = mf.cave_by_id(cid)
+            assert cave is not None
+            self.assertEqual((cave.xcod_start, cave.xcod_end, cave.size_bytes), exp)
         self.assertEqual(mf.nvram_layout.size_bytes, 16)
         self.assertEqual(mf.nvram_layout.offset_start, 0xC0)
         self.assertEqual(mf.nvram_layout.offset_end, 0xCF)
+        self.assertEqual(mf.nvram_layout_ext.size_bytes, 16)
+        self.assertEqual(mf.nvram_layout_ext.offset_start, 0xD0)
+        self.assertEqual(mf.nvram_layout_ext.offset_end, 0xDF)
+        self.assertEqual(mf.nvram_layout_ext.magic, 0x4532)
         self.assertIn(0x3A, mf.forbidden_bytes())
         self.assertIn(0xF0, mf.forbidden_bytes())
         self.assertEqual(mf.nvram_layout.profile_ids, {1: "v2-lite", 2: "v2-full", 3: "v2-debug"})
@@ -214,9 +230,26 @@ class TestV2CfgCodec(unittest.TestCase):
         with self.assertRaises(ValueError):
             fot_tool.decode_v2_cfg(raw)
 
-        # 非法 flags 高位拒绝编码
+        # 合法 VU 律动位（bit 6 = 0x40）支持往返编解码
+        vu_cfg = fot_tool.V2Cfg(flags=fot_tool.V2_CFG_FLAG_LED_VU_RHYTHM_EN)
+        self.assertEqual(fot_tool.decode_v2_cfg(fot_tool.encode_v2_cfg(vu_cfg)), vu_cfg)
+
+        # 非法 flags 保留高位（bit 7 = 0x80）与互斥组合（bit2|bit6 = 0x44）均拒绝编码与解码
         with self.assertRaises(ValueError):
-            fot_tool.encode_v2_cfg(fot_tool.V2Cfg(flags=0x40))
+            fot_tool.encode_v2_cfg(fot_tool.V2Cfg(flags=0x80))
+        with self.assertRaises(ValueError):
+            fot_tool.encode_v2_cfg(
+                fot_tool.V2Cfg(
+                    flags=fot_tool.V2_CFG_FLAG_LED_CUSTOM_RGB_EN
+                    | fot_tool.V2_CFG_FLAG_LED_VU_RHYTHM_EN
+                )
+            )
+        bad_mutex = bytearray(fot_tool.encode_v2_cfg(vu_cfg))
+        bad_mutex[3] = fot_tool.V2_CFG_FLAG_LED_MODE_MASK
+        bad_mutex[15] = fot_tool.crc8_smbus(bad_mutex[:15])
+        self.assertFalse(fot_tool.verify_v2_cfg_bytes(bad_mutex))
+        with self.assertRaises(ValueError):
+            fot_tool.decode_v2_cfg(bad_mutex)
 
         # 非法 magic 拒绝解码（即使 CRC 正确）
         bad_magic = bytearray(fot_tool.encode_v2_cfg(cfg))
@@ -224,6 +257,31 @@ class TestV2CfgCodec(unittest.TestCase):
         bad_magic[15] = fot_tool.crc8_smbus(bad_magic[:15])
         with self.assertRaises(ValueError):
             fot_tool.decode_v2_cfg(bad_magic)
+
+    def test_v2_cfg_ext_roundtrip_and_tamper_rejection(self) -> None:
+        cfg_ext = fot_tool.V2CfgExt(
+            ext_flags=fot_tool.V2_EXT_FLAG_MULTIPOINT_LABS | fot_tool.V2_EXT_FLAG_BT_GAME_MODE,
+            left_trim_steps=30,
+            right_trim_steps=480,
+        )
+        encoded = fot_tool.encode_v2_cfg_ext(cfg_ext)
+        self.assertEqual(len(encoded), 16)
+        self.assertEqual(encoded[:8], struct.pack("<HBBHH", 0x4532, 1, 0x03, 30, 480))
+        self.assertEqual(encoded[8:15], b"\x00" * 7)
+        self.assertEqual(encoded[15], fot_tool.crc8_smbus(encoded[:15]))
+        self.assertTrue(fot_tool.verify_v2_cfg_ext_bytes(encoded))
+        self.assertEqual(fot_tool.decode_v2_cfg_ext(encoded), cfg_ext)
+
+        # 篡改单比特必须被 CRC-8 拒绝
+        bad_crc = bytearray(encoded)
+        bad_crc[4] ^= 0x01
+        self.assertFalse(fot_tool.verify_v2_cfg_ext_bytes(bad_crc))
+
+        # 越界平衡步数 (>480) 与非法 flags 高位均拒绝
+        with self.assertRaises(ValueError):
+            fot_tool.encode_v2_cfg_ext(fot_tool.V2CfgExt(left_trim_steps=481))
+        with self.assertRaises(ValueError):
+            fot_tool.encode_v2_cfg_ext(fot_tool.V2CfgExt(ext_flags=0x04))
 
 
 class TestBuildPatchAndProfiles(unittest.TestCase):
@@ -416,6 +474,103 @@ forbidden_commands = ["0x3A"]
         with self.assertRaises(ValueError):
             build_patch.apply_xres_silent_pack(bytes(bad_xres))
 
+    def test_orphan_section_rejected_in_objdump_parser_and_compiler(self) -> None:
+        sample_llvm_out = """
+/tmp/test.elf:	file format elf32-littleriscv
+
+Sections:
+Idx Name              Size     VMA      Type
+  0                   00000000 00000000
+  1 .cave_c1          00000010 1000be2c TEXT
+  2 .text             00000004 10065dfc TEXT
+  3 .rodata           00000008 10065e00 DATA
+  4 .symtab           00000060 00000000
+  5 .strtab           00000032 00000000
+"""
+        parsed_secs = build_patch._parse_objdump_alloc_sections(sample_llvm_out)
+        self.assertEqual(
+            parsed_secs,
+            [
+                (".cave_c1", 0x10, 0x1000BE2C),
+                (".text", 0x04, 0x10065DFC),
+                (".rodata", 0x08, 0x10065E00),
+            ],
+        )
+
+        if not build_patch.llvm_toolchain_available():
+            self.skipTest("需要 LLVM/LLD RV32IMC 工具链以执行孤立段编译门禁")
+
+        base_prof = build_patch.load_profile(self.profiles_dir / "v2-lite.toml", self.manifest)
+        assert base_prof.asm is not None
+        for sec_directive, body in ((".text", "ret"), (".section .rodata", ".word 0x12345678")):
+            with tempfile.TemporaryDirectory() as td:
+                orphan_s = Path(td) / "orphan.S"
+                orphan_s.write_text(f"{sec_directive}\n{body}\n", encoding="utf-8")
+                bad_asm = build_patch.AsmBuildSpec(
+                    linker_script=base_prof.asm.linker_script,
+                    include_dirs=base_prof.asm.include_dirs,
+                    defines=base_prof.asm.defines,
+                    sources=(*base_prof.asm.sources, orphan_s),
+                )
+                bad_prof = build_patch.ResolvedProfile(
+                    path=base_prof.path,
+                    profile_id=base_prof.profile_id,
+                    v2_profile_id=base_prof.v2_profile_id,
+                    baseline_version=base_prof.baseline_version,
+                    description=base_prof.description,
+                    status=base_prof.status,
+                    allow_wired_ota=base_prof.allow_wired_ota,
+                    on_demand_ram_only=base_prof.on_demand_ram_only,
+                    declared_forbidden=base_prof.declared_forbidden,
+                    enabled_modules=base_prof.enabled_modules,
+                    required_caves=base_prof.required_caves,
+                    planned_anchors=base_prof.planned_anchors,
+                    patches=base_prof.patches,
+                    inheritance_chain=base_prof.inheritance_chain,
+                    asm=bad_asm,
+                )
+                with self.assertRaises(ValueError) as ctx:
+                    build_patch.compile_asm_patches(bad_prof, self.manifest)
+                self.assertIn("未识别的非空代码/数据段", str(ctx.exception))
+
+    def test_fot_inspect_cli_validates_xres_163_entries_without_traceback(self) -> None:
+        valid_xres = self._build_synthetic_xres_163()
+        valid_fot = build_synthetic_fot(xres=valid_xres)
+        empty_xres_fot = build_synthetic_fot()  # 全零 XRES（缺少 ENTR 魔数）
+
+        # 构造项数为 10（非 163）的 XRES
+        short_xres = bytearray(valid_xres)
+        struct.pack_into("<I", short_xres, fot_tool.XRES_ENTRY_COUNT_OFFSET, 10)
+        short_xres_fot = build_synthetic_fot(xres=bytes(short_xres))
+
+        with tempfile.TemporaryDirectory() as td:
+            p_ok = Path(td) / "ok.fot"
+            p_empty = Path(td) / "empty_xres.fot"
+            p_short = Path(td) / "short_xres.fot"
+            p_qc = Path(td) / "qualcomm.bin"
+            p_ok.write_bytes(valid_fot)
+            p_empty.write_bytes(empty_xres_fot)
+            p_short.write_bytes(short_xres_fot)
+            p_qc.write_bytes(b"APPUHDR5" + b"\x00" * 64)
+
+            out_ok, err_ok = io.StringIO(), io.StringIO()
+            with redirect_stdout(out_ok), redirect_stderr(err_ok):
+                rc_ok = fot_tool.main(["inspect", str(p_ok)])
+            self.assertEqual(rc_ok, 0)
+            self.assertIn("163 项", out_ok.getvalue())
+            self.assertEqual(err_ok.getvalue(), "")
+
+            for bad_path, expected_substr in (
+                (p_empty, "无效的 XRES 魔数"),
+                (p_short, "XRES 目录项数异常"),
+                (p_qc, "APPUHDR5"),
+            ):
+                out_bad, err_bad = io.StringIO(), io.StringIO()
+                with redirect_stdout(out_bad), redirect_stderr(err_bad):
+                    rc_bad = fot_tool.main(["inspect", str(bad_path)])
+                self.assertEqual(rc_bad, 1, f"{bad_path.name} 应优雅返回 1")
+                self.assertIn(expected_substr, err_bad.getvalue())
+
     def test_export_patch_bundle_deterministic_schema(self) -> None:
         if not build_patch.llvm_toolchain_available():
             self.skipTest("当前环境未安装 clang/ld.lld，跳过 PatchBundleSpec 导出测试")
@@ -475,14 +630,20 @@ class TestUpstreamChecksAndDiff(unittest.TestCase):
             p_base = Path(td) / "base.fot"
             p_loader = Path(td) / "loader.fot"
             p_hdr = Path(td) / "hdr.fot"
+            p_rtable = Path(td) / "rtable.fot"
             p_base.write_bytes(base_fot)
             p_loader.write_bytes(loader_fot)
             p_hdr.write_bytes(hdr_fot)
+            p_rtable.write_bytes(rtable_fot)
 
             self.assertEqual(upstream.cmd_diff_fot(self.manifest_path, p_base, p_base), 0)
             self.assertEqual(upstream.cmd_diff_fot(self.manifest_path, p_base, p_loader), 20)
             self.assertEqual(upstream.cmd_diff_fot(self.manifest_path, p_base, p_hdr), 20)
-            # region_table flags != 0 同时会被 parse_fot 直接拦截，并由掩码函数识别为结构变更
+            # region_table 布局变更（flags != 0）必须由 cmd_diff_fot 优雅捕获并返回高危阻断退出码 20
+            err_buf = io.StringIO()
+            with redirect_stderr(err_buf):
+                self.assertEqual(upstream.cmd_diff_fot(self.manifest_path, p_base, p_rtable), 20)
+            self.assertIn("region_table(layout)", err_buf.getvalue())
             with self.assertRaises(ValueError):
                 fot_tool.parse_fot(rtable_fot)
             fa = fot_tool.parse_fot(base_fot)

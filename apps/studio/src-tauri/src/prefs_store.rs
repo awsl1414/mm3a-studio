@@ -7,8 +7,11 @@ use std::fs::{self, File};
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use mm3a_core::{PreferenceError, PreferenceStore, StudioPreferences};
+
+static PREFS_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// 将 `StudioPreferences` 持久化至本地 JSON 文件的线程安全存储实现。
 #[derive(Debug)]
@@ -26,11 +29,12 @@ impl FilePreferenceStore {
     }
 
     fn temp_path(&self) -> PathBuf {
+        let seq = PREFS_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let mut tmp_name = self
             .path
             .file_name()
             .map_or_else(|| "preferences.json".into(), ToOwned::to_owned);
-        tmp_name.push(format!(".tmp.{}", std::process::id()));
+        tmp_name.push(format!(".tmp.{}.{seq}", std::process::id()));
         self.path.with_file_name(tmp_name)
     }
 }

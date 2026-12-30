@@ -890,3 +890,67 @@ fn build_synthetic_patch_inputs() -> (Vec<u8>, PatchBundleSpec) {
     };
     (stock, bundle)
 }
+
+#[test]
+fn peq_autoeq_apply_pads_short_solution_for_flat_curve_and_sleep_dispatches_timeout() {
+    // 1. 平直 FR 曲线会导致 solve_autoeq 提前收敛返回 < 8 个频段；
+    //    `peq autoeq --apply` 必须自动用 FilterType::Off 补齐至 8 段并成功下发！
+    let mut flat_fr = String::from("# flat FR measurement\nFreq\tSPL\n");
+    for i in 0..32_u32 {
+        let frac = f64::from(i) / 31.0;
+        let freq = (20.0_f64.ln() + frac * (20_000.0_f64.ln() - 20.0_f64.ln())).exp();
+        let _ = writeln!(flat_fr, "{freq:.2}\t75.000");
+    }
+    let flat_path = temp_path("flat-fr.txt");
+    fs::write(&flat_path, flat_fr).unwrap();
+
+    let apply_out = cli_bin()
+        .args([
+            "--backend",
+            "mock",
+            "--mock-track",
+            "v2full",
+            "peq",
+            "autoeq",
+            "--input",
+            flat_path.to_str().unwrap(),
+            "--target",
+            "monitor",
+            "--apply",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    let _ = fs::remove_file(&flat_path);
+    let apply_env = parse_envelope(&apply_out, Some(0));
+    assert_eq!(apply_env["ok"], true);
+    assert_eq!(apply_env["command"], "peq.autoeq");
+    assert_eq!(apply_env["data"]["applied"], true);
+    assert_eq!(apply_env["data"]["applyResult"]["applied"], true);
+    assert!(
+        apply_env["data"]["bands"].as_array().unwrap().len() < 8,
+        "平直曲线应提前收敛返回少于 8 个有效频段以验证补齐逻辑"
+    );
+
+    // 2. device sleep --timeout-sec 必须携带真实超时参数并报告已下发。
+    let sleep_out = cli_bin()
+        .args([
+            "--backend",
+            "mock",
+            "--mock-track",
+            "v2full",
+            "device",
+            "sleep",
+            "--enabled",
+            "true",
+            "--timeout-sec",
+            "900",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    let sleep_env = parse_envelope(&sleep_out, Some(0));
+    assert_eq!(sleep_env["data"]["timeoutSec"], 900);
+    assert_eq!(sleep_env["data"]["timeoutAppliedViaHid"], true);
+    assert_eq!(sleep_env["data"]["snapshot"]["sleep"]["timeout_sec"], 900);
+}

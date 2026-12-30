@@ -29,6 +29,16 @@
 
 .section .cave_c1, "ax"
 
+/* 公共 USB HID 传输长度守卫：校验 s2 >= 4 && s2 >= 4 + in[3]，违规直跳 stock_hid_return */
+.globl v2_hid_chk_s2
+v2_hid_chk_s2:
+    c.li a4, 4
+    bltu s2, a4, .Lhid_ret
+    lbu  a4, 3(s0)
+    c.addi a4, 4
+    bltu s2, a4, .Lhid_ret
+    ret
+
 /* 低位分发（0x00C094：a5=cmd, a4=9, s0=in_buf） */
 .globl v2_hid_low_dispatch
 v2_hid_low_dispatch:
@@ -38,6 +48,7 @@ v2_hid_low_dispatch:
     c.addi a5, -3
     c.bnez a5, .Lhid_ret
 .Lchk_cm:
+    c.jal v2_hid_chk_s2
     lbu  a4, 1(s0)
     c.addi a4, -1
     c.bnez a4, .Lhid_ret
@@ -71,6 +82,8 @@ v2_hid_write_hdr:
  */
 .globl v2_hid_op
 v2_hid_op:
+    c.mv a3, ra
+    c.jal v2_hid_chk_s2
     lbu  a5, 1(s0)
     li   a4, 0x80
     beq  a5, a4, 1f
@@ -79,10 +92,9 @@ v2_hid_op:
     addi a0, s0, 4
     lbu  a1, 3(s0)
     c.li a5, 0
-    ret
+    jr   a3
 1:
-    c.mv a3, ra
-    jal  ra, v2_hid_write_hdr
+    c.jal v2_hid_write_hdr
     addi a0, sp, 4
     c.li a5, 1
     jr   a3
@@ -118,27 +130,31 @@ v2_hid_hi_dispatch:
     j    v2_hid_3e_debug_agent
 #endif
 
-/* HID 0x39 (AUTO_SLEEP, Hub Gu() LEN=1) */
+/* HID 0x39 (AUTO_SLEEP, Hub Gu() LEN=1；SET 支持 [en] 或 [en, persist]) */
 .Lh39:
     c.li a1, 1
-    jal  ra, v2_hid_op
-    c.bnez a5, 1f
+    c.jal v2_hid_op
+    /* v2_read_sleep_3b 写 [auto_sleep, tmo_lo, tmo_hi]，LEN=1 仅发首字节 */
+    c.bnez a5, .Lrd_slp_snd
     c.beqz a1, .Lhid_ret
-    lbu  a0, 0(a0)
+    lbu  a3, 0(a0)
     c.li a4, 2
-    bgeu a0, a4, .Lhid_ret
+    bgeu a3, a4, .Lhid_ret
+    c.li a5, 1                         /* 默认 persist=1 */
+    bltu a1, a4, 1f
+    lbu  a5, 1(a0)
+    bgeu a5, a4, .Lhid_ret
+1:
+    c.mv a0, a3
+    c.mv a1, a5
     jal  ra, v2_set_auto_sleep
     c.j  .Lhid_ret
-1:
-    /* v2_read_sleep_3b 写 [auto_sleep, tmo_lo, tmo_hi]，LEN=1 仅发首字节 */
-    jal  ra, v2_read_sleep_3b
-    c.j  .Lhid_snd
 
 /* HID 0x24 / 0x25 / 0x29 / 0x2A 极简分派 */
 .globl v2_hid_24_master_vol
 v2_hid_24_master_vol:
     c.li a1, 3
-    jal  ra, v2_hid_op
+    c.jal v2_hid_op
     c.beqz a5, 1f
     jal  ra, v2_read_vol_3b
     c.j  .Lhid_snd
@@ -149,7 +165,7 @@ v2_hid_24_master_vol:
 .globl v2_hid_25_led_ctrl
 v2_hid_25_led_ctrl:
     c.li a1, 5
-    jal  ra, v2_hid_op
+    c.jal v2_hid_op
     c.beqz a5, 1f
     jal  ra, v2_read_led_5b
     c.j  .Lhid_snd
@@ -160,7 +176,7 @@ v2_hid_25_led_ctrl:
 .globl v2_hid_29_boot_cfg
 v2_hid_29_boot_cfg:
     c.li a1, 3
-    jal  ra, v2_hid_op
+    c.jal v2_hid_op
     c.beqz a5, 1f
     jal  ra, v2_read_boot_3b
     c.j  .Lhid_snd
@@ -171,30 +187,27 @@ v2_hid_29_boot_cfg:
 .globl v2_hid_2a_sleep_tmo
 v2_hid_2a_sleep_tmo:
     c.li a1, 3
-    jal  ra, v2_hid_op
+    c.jal v2_hid_op
     c.beqz a5, 1f
+.Lrd_slp_snd:
     jal  ra, v2_read_sleep_3b
     c.j  .Lhid_snd
 1:
     jal  ra, v2_apply_sleep_tmo_buf
     c.j  .Lhid_ret
 
-/* HID 0x26 (STATUS_SNAPSHOT page=0 / page=1) */
+/* HID 0x26 (STATUS_SNAPSHOT page=0 / page=1；严格拒绝 page >= 2) */
 .globl v2_hid_26_status_snap
 v2_hid_26_status_snap:
     c.li a1, 24
-    jal  ra, v2_hid_op
+    c.jal v2_hid_op
     c.beqz a5, .Lhid_ret
     lbu  a4, 3(s0)
     c.beqz a4, 1f
     lbu  a4, 4(s0)
+    c.beqz a4, 1f
     c.addi a4, -1
-    c.beqz a4, 2f
-1:
-    c.li a1, 0
-    jal  ra, v2_fill_status_snapshot
-    c.j  .Lhid_snd
-2:
+    c.bnez a4, .Lhid_ret
     li   a4, (1 << 8) | V2_SNAPSHOT_MAGIC_P1
     sh   a4, 0(a0)
     c.addi a0, 2
@@ -202,17 +215,22 @@ v2_hid_26_status_snap:
     jal  ra, stock_bt_conn_state
     sb   a0, 14(sp)
     c.j  .Lhid_snd
+1:
+    c.li a1, 0
+    jal  ra, v2_fill_status_snapshot
+    c.j  .Lhid_snd
 
 /* HID 0x2E (OFF_TIMER) GET 读回修复（E-08） */
 .globl v2_hid_2e_off_timer_fix
 v2_hid_2e_off_timer_fix:
+    c.jal v2_hid_chk_s2
     lbu  a5, 1(s0)
     li   a4, 0x80
     beq  a5, a4, 1f
     j    stock_hid_2e_write
 1:
     c.li a1, 2
-    jal  ra, v2_hid_write_hdr
+    c.jal v2_hid_write_hdr
     sh   zero, 4(sp)
     lui  a5, SYS_HI
     lw   a5, OFF_TIMER_LO(a5)

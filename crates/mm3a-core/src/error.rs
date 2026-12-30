@@ -1,6 +1,6 @@
 //! `mm3a-core` 统一强类型错误枚举。
 
-use mm3a_protocol::constants::PEQ_BAND_COUNT;
+use mm3a_protocol::constants::{BLE_ATT_ERR_INSUFFICIENT_AUTH, PEQ_BAND_COUNT};
 use mm3a_protocol::{FirmwareTrack, ProtocolError};
 use mm3a_transport::TransportError;
 use thiserror::Error;
@@ -93,6 +93,40 @@ impl CoreError {
     /// 构造 `ACM8625S` 受控调试 I2C 安全护栏拦截错误。
     pub fn debug_guard_violation(reason: impl Into<String>) -> Self {
         Self::invalid_input(Self::FIELD_DEBUG_GUARD_VIOLATION, reason)
+    }
+
+    /// 构造 `ACM8625S` I2C 写入硬件 NACK 错误（固件环日志事件 `0xDE`）。
+    pub fn acm_i2c_nack(chip_addr: u8, page: u8, reg: u8) -> Self {
+        Self::Transport(TransportError::AcmI2cNack {
+            chip_addr,
+            page,
+            reg,
+        })
+    }
+
+    /// 构造固件 Guard v2 非蓝牙输入源背景态拒绝 BLE 控制操作错误（ATT `0x08`）。
+    pub fn ble_guard_non_bt_rejected(operation: &'static str) -> Self {
+        Self::Transport(TransportError::BleAttRejected {
+            att_error_code: BLE_ATT_ERR_INSUFFICIENT_AUTH,
+            operation,
+            hint: "设备当前处于非蓝牙输入源背景态，固件 Guard v2 拒绝经 BLE 执行蓝牙控制操作（ATT 0x08）；请先切换至蓝牙输入源，或通过 USB HID 0x3C 执行",
+        })
+    }
+
+    /// 判断是否为 `ACM8625S` I2C 硬件 NACK 错误（环日志事件 `0xDE`）。
+    pub fn is_acm_i2c_nack(&self) -> bool {
+        matches!(self, Self::Transport(TransportError::AcmI2cNack { .. }))
+    }
+
+    /// 判断是否为固件 Guard v2 非蓝牙背景态拒绝（ATT `0x08`）。
+    pub fn is_ble_guard_non_bt_rejected(&self) -> bool {
+        matches!(
+            self,
+            Self::Transport(TransportError::BleAttRejected {
+                att_error_code: BLE_ATT_ERR_INSUFFICIENT_AUTH,
+                ..
+            })
+        )
     }
 
     /// 判断是否为传输层 Fail-Closed 身份校验拒绝（供上层强类型映射到 `IDENTITY_REJECTED`，避免依赖错误文案字符串）。

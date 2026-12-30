@@ -3,9 +3,9 @@
   "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
   "info": {
     "title": "MOONDROP Community & Catalog API (MM3A Studio Contract)",
-    "version": "1.11.2-mm3a.1",
-    "summary": "水月雨官方社区（MOONDROP Hub / mitsukiai）与产品 OTA 资源目录（cdn-service）客户端 API-First 契约。",
-    "description": "依据 docs/MOONDROP_COMMUNITY_API.md 静态提取基线（MOONDROP Hub v1.11.2 build 26B1228）建模。URL 构造规则统一为 `{host}api/{version}/{path}`。所有示例与测试夹具严禁包含真实凭据；客户端对 `cdn-service` 返回的 OTA 目录必须执行勘误 E-10 强校验（857,088 B + FOT\\0 + QUEN + 0xC6A3A868），永久拦截误标 `1.2.2` 高通固件。"
+    "version": "1.11.2-mm3a.2",
+    "summary": "水月雨官方社区（MOONDROP Hub）与产品 OTA 资源目录（cdn-service）客户端 API-First 契约。",
+    "description": "依据 docs/MOONDROP_COMMUNITY_API.md 静态提取基线（MOONDROP Hub v1.11.2 build 26B1228）与线上实测校验建模。URL 构造规则统一为 `{host}api/{version}/{path}`。账号（`/api/v2/account/*`）、社区 PEQ（`/api/v2/peq-configs/*`）、标签与参考曲线以及产品/OTA 目录均由 `https://cdn-service.moondroplab.tech/` 提供（`mitsukiai.moondroplab.tech` 对 `/api/v2/peq-configs/*` 返回 404）；PEQ 频段载荷存放于静态 CDN 文件（中国区 `https://cdn.moondroplab.tech/<file>`，海外区 `https://kaigai.cdn.moondroplab.tech/<file>`）。所有示例与测试夹具严禁包含真实凭据；客户端对 OTA 目录必须执行勘误 E-10 强校验（857,088 B + FOT\\0 + QUEN + 0xC6A3A868），永久拦截误标 `1.2.2` 高通固件。"
   },
   "x-mm3a-url-pattern": "{host}api/{version}/{path}",
   "x-mm3a-token-refresh-policy": {
@@ -16,7 +16,7 @@
   "x-mm3a-regions": {
     "cn": {
       "hubSite": "https://hub.moondroplab.tech/",
-      "communityApiBase": "https://mitsukiai.moondroplab.tech/",
+      "communityApiBase": "https://cdn-service.moondroplab.tech/",
       "appApiBase": "https://mitsukiai-app.moondroplab.tech/",
       "catalogApiBase": "https://cdn-service.moondroplab.tech/",
       "cdnBase": "https://cdn.moondroplab.tech/",
@@ -25,7 +25,7 @@
     },
     "global": {
       "hubSite": "https://hub.moondroplab.com/",
-      "communityApiBase": "https://mitsukiai.moondroplab.tech/",
+      "communityApiBase": "https://cdn-service.moondroplab.tech/",
       "appApiBase": "https://mitsukiai-app.moondroplab.tech/",
       "catalogApiBase": "https://cdn-service.moondroplab.tech/",
       "cdnBase": "https://kaigai.cdn.moondroplab.tech/",
@@ -34,7 +34,7 @@
     },
     "hmt": {
       "hubSite": "https://hub.moondroplab.com/",
-      "communityApiBase": "https://mitsukiai.moondroplab.tech/",
+      "communityApiBase": "https://cdn-service.moondroplab.tech/",
       "appApiBase": "https://mitsukiai-app.moondroplab.tech/",
       "catalogApiBase": "https://cdn-service.moondroplab.tech/",
       "cdnBase": "https://kaigai.cdn.moondroplab.tech/",
@@ -43,7 +43,7 @@
     },
     "jp": {
       "hubSite": "https://hub.moondrop.co.jp/",
-      "communityApiBase": "https://mitsukiai.moondroplab.tech/",
+      "communityApiBase": "https://cdn-service.moondroplab.tech/",
       "appApiBase": "https://mitsukiai-app.moondroplab.tech/",
       "catalogApiBase": "https://cdn-service.moondroplab.tech/",
       "cdnBase": "https://kaigai.cdn.moondroplab.tech/",
@@ -53,22 +53,28 @@
   },
   "servers": [
     {
-      "url": "https://mitsukiai.moondroplab.tech",
-      "description": "社区与账号生产主站（mitsukiai）"
+      "url": "https://cdn-service.moondroplab.tech",
+      "description": "社区、账号、参考曲线、产品元数据与 OTA 固件目录生产主站（cdn-service）"
     },
     {
       "url": "https://mitsukiai-app.moondroplab.tech",
-      "description": "移动 App 侧社区主站"
+      "description": "移动 App 侧历史/AI 服务主站（非 Hub PEQ 主站）"
     },
     {
-      "url": "https://cdn-service.moondroplab.tech",
-      "description": "产品元数据与 OTA 固件目录服务（cdn-service）"
+      "url": "https://mitsukiai.moondroplab.tech",
+      "description": "历史/AI 服务主站（/api/v2/peq-configs/* 返回 404，保留作参考）"
     }
   ],
   "tags": [
-    { "name": "Auth", "description": "账号登录、注册、验证码、令牌刷新与退出（mitsukiai）" },
-    { "name": "CommunityPEQ", "description": "社区 PEQ 浏览、上传、点赞收藏与评论（api/v2/）" },
-    { "name": "ReferenceCurves", "description": "官方/社区参考目标曲线与测量频响库" },
+    { "name": "Auth", "description": "账号登录、注册、验证码、令牌刷新与退出（cdn-service）" },
+    {
+      "name": "CommunityPEQ",
+      "description": "社区 PEQ 浏览、上传、点赞收藏与评论（cdn-service /api/v2/ + 静态 CDN .txt）"
+    },
+    {
+      "name": "ReferenceCurves",
+      "description": "官方/社区参考目标曲线与测量频响库（cdn-service）"
+    },
     {
       "name": "CatalogOTA",
       "description": "产品元数据与 OTA 固件目录发现（cdn-service，含 E-10 拦截）"
@@ -79,7 +85,7 @@
       "post": {
         "tags": ["Auth"],
         "operationId": "accountLoginCn",
-        "summary": "中国区账号登录（邮箱/手机号）",
+        "summary": "中国区账号登录（邮箱/用户名密码登录，或网页端手机短信验证码登录）",
         "requestBody": {
           "required": true,
           "content": {
@@ -129,12 +135,12 @@
       "post": {
         "tags": ["Auth"],
         "operationId": "accountRegisterCn",
-        "summary": "中国区账号注册",
+        "summary": "中国区邮箱验证码注册账号（业务错误码：1002/1003/1007/1008/6002）",
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/GenericPayloadObject" }
+              "schema": { "$ref": "#/components/schemas/AccountEmailRegisterRequest" }
             }
           }
         },
@@ -170,12 +176,12 @@
       "post": {
         "tags": ["Auth"],
         "operationId": "accountRegisterGlobal",
-        "summary": "国际区账号注册",
+        "summary": "国际/港澳台/日本区邮箱验证码注册账号（业务错误码：1002/1003/1007/1008）",
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/GenericPayloadObject" }
+              "schema": { "$ref": "#/components/schemas/AccountEmailRegisterRequest" }
             }
           }
         },
@@ -220,12 +226,12 @@
       "post": {
         "tags": ["Auth"],
         "operationId": "sendEmailCode",
-        "summary": "发送邮箱验证码（successCode: 200）",
+        "summary": "发送注册用邮箱验证码（无人机验证，successCode: 0 或 200）",
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/GenericPayloadObject" }
+              "schema": { "$ref": "#/components/schemas/EmailCodeSendRequest" }
             }
           }
         },
@@ -358,24 +364,34 @@
       "get": {
         "tags": ["CommunityPEQ"],
         "operationId": "listPeqConfigs",
-        "summary": "分页浏览或搜索社区 PEQ 配置",
+        "summary": "分页浏览或搜索社区 PEQ 配置（需使用 pageIndex 与驼峰 productUuid）",
         "parameters": [
-          { "name": "page", "in": "query", "schema": { "type": "integer", "minimum": 1 } },
+          {
+            "name": "pageIndex",
+            "in": "query",
+            "description": "1-based 页码（线上真实参数为 pageIndex；传 page 会返回 HTTP 400）",
+            "schema": { "type": "integer", "minimum": 1 }
+          },
           {
             "name": "pageSize",
             "in": "query",
             "schema": { "type": "integer", "minimum": 1, "maximum": 100 }
           },
+          {
+            "name": "productUuid",
+            "in": "query",
+            "description": "产品 UUID（必须驼峰 productUuid，MM3A 为 7898e618-1559-4bf4-8edc-79924a796906；小写 productuuid 返回 HTTP 400）",
+            "schema": { "type": "string", "format": "uuid" }
+          },
           { "name": "keyword", "in": "query", "schema": { "type": "string" } },
-          { "name": "model", "in": "query", "schema": { "type": "string" } },
           { "name": "tagId", "in": "query", "schema": { "type": "string" } }
         ],
         "responses": {
           "200": {
-            "description": "社区 PEQ 分页列表 `{ list, total }`",
+            "description": "社区 PEQ 分页列表（线上为 { code: 0, desc: 'success', data: { list, total } }，客户端同时兼容直接 { list, total }）",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/PeqConfigPageResponse" }
+                "schema": { "$ref": "#/components/schemas/PeqConfigPageEnvelopeResponse" }
               }
             }
           }
@@ -918,21 +934,100 @@
         "additionalProperties": true,
         "properties": {
           "code": { "type": "integer" },
+          "desc": { "type": "string" },
           "message": { "type": "string" },
           "data": {}
         }
       },
       "AccountLoginRequest": {
+        "description": "线上 /api/v2/account/login 与 /api/v2/account/global/login 严格校验字段白名单，拒绝通用 account 字段（HTTP 400）。密码登录仅支持 { email, password } 或 { username, password }；发送 { phone, password } 会触发服务端短信验证码路径并必回 code=1008。{ phone, code } 仅用于网页端短信验证码登录（短信发送受 Geetest v4 门控）。常见业务错误码：1001 账号或密码错误、1002 用户名已占用、1003 邮箱已注册、1005 账号已停用、1007 验证码已过期、1008 验证码不正确、6001 未找到账号、6002 未绑定手机号、6004/6005 登录状态过期。",
+        "oneOf": [
+          {
+            "type": "object",
+            "required": ["email", "password"],
+            "additionalProperties": false,
+            "properties": {
+              "email": {
+                "type": "string",
+                "minLength": 3,
+                "maxLength": 180,
+                "description": "脱敏占位示例：user@example.invalid"
+              },
+              "password": { "type": "string", "minLength": 1, "format": "password" }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["username", "password"],
+            "additionalProperties": false,
+            "properties": {
+              "username": {
+                "type": "string",
+                "minLength": 1,
+                "description": "社区用户名（脱敏占位示例：demo_listener）"
+              },
+              "password": { "type": "string", "minLength": 1, "format": "password" }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["phone", "code"],
+            "additionalProperties": false,
+            "properties": {
+              "phone": {
+                "type": "string",
+                "pattern": "^1[3-9][0-9]{9}$",
+                "description": "中国大陆 11 位手机号（仅限短信验证码登录，占位示例：13800138000）"
+              },
+              "code": { "type": "string", "minLength": 1 }
+            }
+          }
+        ]
+      },
+      "EmailCodeSendRequest": {
         "type": "object",
-        "required": ["account", "password"],
+        "description": "发送注册用邮箱验证码请求（POST /api/v1/email/send，无人机验证）。",
+        "required": ["email"],
         "additionalProperties": false,
         "properties": {
-          "account": {
+          "email": {
+            "type": "string",
+            "format": "email",
+            "maxLength": 180,
+            "description": "待验证邮箱（占位示例：user@example.invalid）"
+          }
+        }
+      },
+      "AccountEmailRegisterRequest": {
+        "type": "object",
+        "description": "应用内邮箱验证码注册请求（POST /api/v2/account 或 /api/v2/account/global，对齐官方 Hub RegisterDialog 校验规则）。",
+        "required": ["username", "email", "password", "code"],
+        "additionalProperties": false,
+        "properties": {
+          "username": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 32,
+            "description": "社区用户名（3–32 字符，占位示例：demo_listener）"
+          },
+          "email": {
+            "type": "string",
+            "format": "email",
+            "maxLength": 180,
+            "description": "合法邮箱地址（≤180 字符，占位示例：user@example.invalid）"
+          },
+          "password": {
+            "type": "string",
+            "minLength": 6,
+            "maxLength": 12,
+            "format": "password",
+            "description": "登录密码（6–12 字符）"
+          },
+          "code": {
             "type": "string",
             "minLength": 1,
-            "description": "脱敏占位示例：user@example.invalid"
-          },
-          "password": { "type": "string", "minLength": 1, "format": "password" }
+            "description": "从 /api/v1/email/send 获取的邮箱验证码"
+          }
         }
       },
       "AccountRefreshRequest": {
@@ -945,11 +1040,13 @@
       },
       "AccountSessionTokens": {
         "type": "object",
-        "required": ["accessToken", "refreshToken", "expiresAtUnixSec"],
+        "description": "线上登录与刷新接口返回 token + refreshToken + accessTokenExpiresIn（相对秒数）；客户端同时兼容 accessToken + expiresAtUnixSec。",
         "additionalProperties": true,
         "properties": {
+          "token": { "type": "string", "minLength": 1 },
           "accessToken": { "type": "string", "minLength": 1 },
           "refreshToken": { "type": "string", "minLength": 1 },
+          "accessTokenExpiresIn": { "type": ["integer", "string"], "minimum": 0 },
           "expiresAtUnixSec": { "type": "integer", "minimum": 0 }
         }
       },
@@ -968,27 +1065,64 @@
         "additionalProperties": true,
         "properties": {
           "index": { "type": "integer", "minimum": 0, "maximum": 7 },
-          "freqHz": { "type": "number", "minimum": 20, "maximum": 20000 },
-          "q": { "type": "number", "minimum": 0.1, "maximum": 10.0 },
-          "gainDb": { "type": "number", "minimum": -18.0, "maximum": 12.0 },
+          "freqHz": { "type": ["number", "string"], "minimum": 20, "maximum": 20000 },
+          "q": { "type": ["number", "string"], "minimum": 0.1, "maximum": 10.0 },
+          "gainDb": { "type": ["number", "string"], "minimum": -18.0, "maximum": 12.0 },
           "filterType": {
             "type": "string",
             "enum": ["off", "low_shelf", "peak", "high_shelf", "low_pass", "high_pass"]
           }
         }
       },
-      "CommunityPeqConfig": {
+      "CommunityPeqFileBand": {
         "type": "object",
-        "required": ["id", "name", "bands"],
+        "description": "静态 CDN peq-config-file/*.txt JSON 数组中的单段 PEQ 定义。线上字段值通常为数字字符串；filter 数值枚举与官方 Hub JS ai 表及 MM3A 固件 XCOD+0x97AFC 内部字节一致：0=Peaking, 1=LowPass, 2=HighPass, 3=LowShelf, 4=HighShelf。",
+        "required": ["frequency", "q", "gain"],
         "additionalProperties": true,
         "properties": {
-          "id": { "type": "string" },
+          "id": { "type": ["integer", "string"] },
+          "frequency": { "type": ["number", "string"] },
+          "q": { "type": ["number", "string"] },
+          "gain": { "type": ["number", "string"] },
+          "filter": {
+            "type": ["integer", "string"],
+            "description": "0=Peaking, 1=LowPass, 2=HighPass, 3=LowShelf, 4=HighShelf（亦兼容 filterType 文本枚举）"
+          },
+          "filterType": { "type": "string" }
+        }
+      },
+      "CommunityPeqConfig": {
+        "type": "object",
+        "additionalProperties": true,
+        "description": "社区 PEQ 配置条目。线上列表返回 uuid/title/file/desc/username 及字符串数字计数（like/favorite/downloadcount/comment_count），PEQ 频段位于静态 CDN `file` 指向的 JSON 数组文件内；客户端同时兼容历史/测试内联 bands 形状。",
+        "properties": {
+          "uuid": { "type": "string" },
+          "id": { "type": ["string", "integer"] },
+          "title": { "type": "string" },
           "name": { "type": "string" },
+          "file": {
+            "type": ["string", "null"],
+            "description": "静态 CDN 相对路径（如 peq-config-file/<id>.txt），拼接至区域 cdnBase 下载"
+          },
+          "desc": { "type": ["string", "null"] },
           "description": { "type": ["string", "null"] },
+          "username": { "type": ["string", "null"] },
           "author": { "type": ["string", "null"] },
+          "profilepic": {
+            "type": ["string", "null"],
+            "description": "作者头像相对路径或官方 CDN URL（客户端经 Rust 白名单代理转为 data URL）"
+          },
+          "userUuid": { "type": ["string", "null"] },
+          "useruuid": { "type": ["string", "null"] },
+          "productUuid": { "type": ["string", "null"] },
+          "productuuid": { "type": ["string", "null"] },
           "deviceModel": { "type": ["string", "null"] },
+          "type": {
+            "type": ["string", "null"],
+            "description": "配置来源类型（例如 USER 或 OFFICIAL）"
+          },
           "preGainDb": {
-            "type": ["number", "null"],
+            "type": ["number", "string", "null"],
             "minimum": -128.0,
             "maximum": 0.0,
             "description": "客户端写入 MM3A 前必须强制钳位至 [-128.0, 0.0] dB（勘误 E-07）。"
@@ -998,9 +1132,48 @@
             "maxItems": 8,
             "items": { "$ref": "#/components/schemas/CommunityPeqBand" }
           },
-          "likeCount": { "type": "integer", "minimum": 0 },
-          "favoriteCount": { "type": "integer", "minimum": 0 },
-          "downloadCount": { "type": "integer", "minimum": 0 }
+          "like": { "type": ["integer", "string"] },
+          "likeCount": { "type": ["integer", "string"] },
+          "dislike": { "type": ["integer", "string", "null"] },
+          "favorite": { "type": ["integer", "string"] },
+          "favoriteCount": { "type": ["integer", "string"] },
+          "downloadcount": { "type": ["integer", "string"] },
+          "downloadCount": { "type": ["integer", "string"] },
+          "comment_count": { "type": ["integer", "string"] },
+          "score": { "type": ["number", "string", "null"] },
+          "score_count": { "type": ["integer", "string", "null"] },
+          "createdAt": { "type": ["string", "null"] },
+          "createTime": { "type": ["string", "null"] },
+          "isLiked": { "type": "boolean" },
+          "isFavorited": { "type": "boolean" },
+          "isFeatured": { "type": "boolean" },
+          "tags": {
+            "type": "array",
+            "items": {
+              "oneOf": [
+                { "type": "string" },
+                {
+                  "type": "object",
+                  "properties": {
+                    "uuid": { "type": "string" },
+                    "name": { "type": "string" },
+                    "title": { "type": "string" }
+                  }
+                }
+              ]
+            }
+          },
+          "newTags": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "uuid": { "type": "string" },
+                "title": { "type": "string" },
+                "type": { "type": "string" }
+              }
+            }
+          }
         }
       },
       "PeqConfigPageResponse": {
@@ -1011,7 +1184,17 @@
             "type": "array",
             "items": { "$ref": "#/components/schemas/CommunityPeqConfig" }
           },
-          "total": { "type": "integer", "minimum": 0 }
+          "total": { "type": ["integer", "string"], "minimum": 0 }
+        }
+      },
+      "PeqConfigPageEnvelopeResponse": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "code": { "type": "integer" },
+          "desc": { "type": "string" },
+          "message": { "type": "string" },
+          "data": { "$ref": "#/components/schemas/PeqConfigPageResponse" }
         }
       },
       "CommunityCommentCreateRequest": {

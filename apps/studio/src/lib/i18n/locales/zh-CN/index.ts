@@ -1,3 +1,4 @@
+import { ai } from './ai';
 import { automation } from './automation';
 import { common } from './common';
 import { consoleMessages } from './console';
@@ -7,6 +8,7 @@ import { eq } from './eq';
 import { errors } from './errors';
 import { firmware } from './firmware';
 import { lightSleep } from './light-sleep';
+import { settings } from './settings';
 
 export const zhCN = {
   common,
@@ -16,6 +18,8 @@ export const zhCN = {
   firmware,
   debug,
   automation,
+  ai,
+  settings,
   easterEggs,
   errors,
 } as const;

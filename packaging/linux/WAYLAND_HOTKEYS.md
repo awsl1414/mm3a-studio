@@ -6,9 +6,11 @@
 
 MM3A USB 控制接口固定为 **`VID 0x35D8 / PID 0x012E`**（`HID Report 0x4B`）。必须通过 `udev` 授权当前登录会话访问，严禁使用 `sudo` 运行桌面应用或将节点设为 `0666`。
 
+推荐通过发行安装包（自动内置并重载 `/usr/lib/udev/rules.d/70-mm3a-studio.rules`）、应用内一键授权，或在源码目录运行 `make install-udev`（`./packaging/linux/install-udev.sh`）自动配置；如需手动执行：
+
 ```bash
-# 1. 安装规则文件
-sudo install -m 0644 packaging/linux/99-mm3a-studio.rules /etc/udev/rules.d/
+# 1. 安装规则文件（前缀须 < 73，早于 /usr/lib/udev/rules.d/73-seat-late.rules 以使 uaccess 生效）
+sudo install -m 0644 packaging/linux/70-mm3a-studio.rules /etc/udev/rules.d/
 
 # 2. 重新加载并触发事件
 sudo udevadm control --reload-rules

@@ -1,0 +1,82 @@
+<script lang="ts">
+import { deviceStore, i18nStore } from '../lib/stores';
+import {
+  policyEntryForTrack,
+  type SwitchControlId,
+  type SwitchPersistenceMode,
+} from '../lib/switch-policy';
+import { LiquidGlassSegment } from './ui';
+
+interface Props {
+  switchId: SwitchControlId;
+  disabled?: boolean;
+  onModeChange?: (mode: SwitchPersistenceMode) => void;
+}
+
+let { switchId, disabled = false, onModeChange }: Props = $props();
+
+let m = $derived(i18nStore.m);
+let policyEntry = $derived(
+  policyEntryForTrack(switchId, deviceStore.snapshot.firmwareTrack, {
+    pureBle: deviceStore.isPureBleConnection,
+  }),
+);
+let activeMode = $derived(deviceStore.getSwitchPersistenceMode(switchId));
+let modeItems = $derived([
+  { id: 'temporary' as const, title: m.common.persistence.temporaryTooltip },
+  { id: 'persistent' as const, title: m.common.persistence.persistentTooltip },
+]);
+
+function selectMode(mode: SwitchPersistenceMode): void {
+  if (disabled) return;
+  if (deviceStore.setSwitchPersistenceMode(switchId, mode)) {
+    onModeChange?.(mode);
+  }
+}
+</script>
+
+{#if policyEntry.policy === 'dual_mode'}
+  <LiquidGlassSegment
+    items={modeItems}
+    value={activeMode}
+    layout="fit"
+    role="radiogroup"
+    ariaLabel={m.common.persistence.dualModeGroupAriaLabel}
+    slotName={`persistence-${switchId}`}
+    accent={activeMode === 'persistent' ? 'amber' : 'cyan'}
+    {disabled}
+    trackClass="shrink-0 rounded-lg p-0.5 text-[10px]"
+    itemClass="flex items-center justify-center rounded-md px-2 py-0.5 font-medium"
+    onChange={selectMode}
+  >
+    {#snippet item({ item: entry, active })}
+      <span
+        class={disabled
+          ? 'text-studio-disabled'
+          : active
+            ? entry.id === 'persistent'
+              ? 'text-accent-amber'
+              : 'text-accent-cyan'
+            : 'text-studio-subtle'}
+      >
+        {entry.id === 'temporary'
+          ? m.common.persistence.temporaryLabel
+          : m.common.persistence.persistentLabel}
+      </span>
+    {/snippet}
+  </LiquidGlassSegment>
+{:else if policyEntry.policy === 'temporary_only'}
+  <span
+    title={m.common.persistence.temporaryOnlyTooltip}
+    class="inline-flex shrink-0 items-center rounded-md border border-accent-cyan/35 bg-accent-cyan/10 px-2 py-0.5 text-[10px] font-medium text-accent-cyan"
+  >
+    {m.common.persistence.temporaryOnlyBadge}
+  </span>
+{:else}
+  <span
+    title={m.common.persistence.persistentOnlyTooltip}
+    class="inline-flex shrink-0 items-center rounded-md border border-accent-emerald/35 bg-accent-emerald/10 px-2 py-0.5 text-[10px] font-medium text-accent-emerald"
+  >
+    {m.common.persistence.persistentOnlyBadge}
+  </span>
+{/if}
