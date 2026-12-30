@@ -8,6 +8,7 @@ mod commands;
 mod dev_debug;
 mod dto;
 mod error;
+mod keyring_backend;
 mod linux_udev;
 mod liquid_glass;
 mod mascot;
@@ -26,19 +27,20 @@ use std::sync::Arc;
 
 use automation_runtime::{
     AutomationRuntime, DEFAULT_FOREGROUND_DEBOUNCE_MS, DesktopEnvironmentProbe,
-    FileAutomationConfigStore,
 };
 use bridge::default_offline_builds_dir;
-use mm3a_community::{CredentialStore, InMemoryCredentialStore, IsolatedFileCredentialStore};
+use mm3a_community::{
+    CredentialStore, InMemoryCredentialStore, IsolatedFileCredentialStore, KeyringBackend,
+    LayeredCredentialStore, SystemKeyringBridge,
+};
 use mm3a_core::{InMemoryPreferenceStore, Mm3aController, PreferenceStore};
 use mm3a_daemon::{DaemonRpcBackend, default_daemon_endpoint};
+use mm3a_storage::{MaintenanceReport, StorageEngine, StoragePaths};
 use power_events::{PowerLifecycleCoordinator, platform_power_backend_name};
 use prefs_store::FilePreferenceStore;
-use state::{SnapshotNotifier, StudioState, run_host_connection_loop};
+use state::{SnapshotNotifier, StorageMaintenanceState, StudioState, run_host_connection_loop};
 use tauri::Manager;
 
-const PREFERENCES_FILE_NAME: &str = "preferences.json";
-const AUTOMATION_FILE_NAME: &str = "automation.json";
 const DAEMON_CLIENT_NAME: &str = "mm3a-studio";
 #[cfg(any(debug_assertions, feature = "dev-debug"))]
 const ENV_DAEMON_ENDPOINT: &str = "MM3A_DAEMON_ENDPOINT";
@@ -97,24 +99,69 @@ fn spawn_host_connection_monitor(app_handle: tauri::AppHandle, daemon: DaemonRpc
     });
 }
 
+fn resolve_host_storage_paths(app: &tauri::App) -> Option<StoragePaths> {
+    let config_dir = app.path().app_config_dir().ok();
+    let data_dir = app.path().app_data_dir().ok();
+    let cache_dir = app.path().app_cache_dir().ok();
+
+    match (config_dir, data_dir, cache_dir) {
+        (Some(cfg), Some(data), Some(cache)) => {
+            Some(StoragePaths::from_host_dirs(cfg, data, cache))
+        }
+        (cfg, data, cache) => {
+            let shared = StoragePaths::resolve_shared().ok()?;
+            Some(StoragePaths::from_host_dirs(
+                cfg.unwrap_or(shared.config_dir),
+                data.unwrap_or(shared.data_dir),
+                cache.unwrap_or(shared.cache_dir),
+            ))
+        }
+    }
+}
+
+fn open_host_storage_engine(
+    paths: Option<&StoragePaths>,
+) -> Result<(Arc<StorageEngine>, MaintenanceReport), Box<dyn std::error::Error>> {
+    if let Some(storage_paths) = paths {
+        match StorageEngine::open_with_maintenance(storage_paths.clone(), env!("CARGO_PKG_VERSION"))
+        {
+            Ok((engine, report)) => return Ok((Arc::new(engine), report)),
+            Err(err) => {
+                eprintln!(
+                    "打开磁盘存储引擎 `{}` 失败，回退至内存存储引擎继续启动：{err}",
+                    storage_paths.db_path().display()
+                );
+            }
+        }
+    }
+    let fallback = StorageEngine::open_in_memory()?;
+    let report = fallback.run_maintenance_now(env!("CARGO_PKG_VERSION"), false)?;
+    Ok((Arc::new(fallback), report))
+}
+
 #[allow(clippy::too_many_lines)]
 fn setup_studio_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    let config_dir = match app.path().app_config_dir() {
-        Ok(dir) => Some(dir),
-        Err(err) => {
-            eprintln!("无法解析应用配置目录，回退至内存偏好与凭据存储：{err}");
-            None
-        }
-    };
-    let pref_store: Arc<dyn PreferenceStore> = match &config_dir {
-        Some(dir) => Arc::new(FilePreferenceStore::new(dir.join(PREFERENCES_FILE_NAME))),
+    let storage_paths = resolve_host_storage_paths(app);
+    let (storage, initial_maintenance_report) = open_host_storage_engine(storage_paths.as_ref())?;
+    app.manage(Arc::clone(&storage));
+    app.manage(StorageMaintenanceState::new(initial_maintenance_report));
+
+    let pref_store: Arc<dyn PreferenceStore> = match &storage_paths {
+        Some(paths) => Arc::new(FilePreferenceStore::new(paths.preferences_path())),
         None => Arc::new(InMemoryPreferenceStore::default()),
     };
-    let credential_store: Arc<dyn CredentialStore> = match &config_dir {
-        Some(dir) => Arc::new(IsolatedFileCredentialStore::new(dir)),
+    let os_keyring: Arc<dyn KeyringBackend> = Arc::new(keyring_backend::OsKeyringBackend::new());
+    let credential_store: Arc<dyn CredentialStore> = match &storage_paths {
+        Some(paths) => Arc::new(LayeredCredentialStore::with_keyring_and_file(
+            SystemKeyringBridge::new(Arc::clone(&os_keyring)),
+            IsolatedFileCredentialStore::new(&paths.config_dir),
+        )),
         None => Arc::new(InMemoryCredentialStore::new()),
     };
-    let offline_builds_dir = default_offline_builds_dir(config_dir.as_deref());
+    let offline_builds_dir = match &storage_paths {
+        Some(paths) => paths.offline_builds_dir(),
+        None => default_offline_builds_dir(None),
+    };
     let direct_controller = Arc::new(Mm3aController::new(None, None));
     let allow_preview = cfg!(any(debug_assertions, feature = "dev-debug"));
 
@@ -127,10 +174,14 @@ fn setup_studio_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
     app.manage(glass_runtime);
     app.manage(notifications::NotificationRuntimeState::default());
 
-    let ai_config_path = config_dir
+    let ai_secrets_path = storage_paths
         .as_ref()
-        .map(|dir| dir.join(ai::AI_CONFIG_FILE_NAME));
-    app.manage(Arc::new(ai::AiRuntimeState::new(ai_config_path)));
+        .map(|paths| paths.config_dir.join(ai::AI_SECRETS_FILE_NAME));
+    app.manage(Arc::new(ai::AiRuntimeState::new_with_keyring(
+        Arc::clone(&storage),
+        os_keyring,
+        ai_secrets_path,
+    )));
 
     #[cfg(feature = "dev-debug")]
     let daemon_for_events = if let Some(mock_track) = dev_debug::resolve_env_mock_track() {
@@ -192,12 +243,9 @@ fn setup_studio_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
     app.manage(Arc::clone(&power_coordinator));
 
     let env_probe = DesktopEnvironmentProbe::detect_current();
-    let automation_store = config_dir
-        .as_ref()
-        .map(|dir| FileAutomationConfigStore::new(dir.join(AUTOMATION_FILE_NAME)));
     let automation_runtime = Arc::new(AutomationRuntime::new(
         env_probe.clone(),
-        automation_store,
+        Some(Arc::clone(&storage)),
         DEFAULT_FOREGROUND_DEBOUNCE_MS,
     ));
     app.manage(Arc::clone(&automation_runtime));
@@ -208,6 +256,7 @@ fn setup_studio_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
 
     #[cfg(desktop)]
     {
+        app.manage(tray::MainWindowReadyState::default());
         app.manage(mascot::MascotWindowManager::default());
         power_events::desktop::spawn_desktop_power_monitor(app.handle().clone(), power_coordinator);
         let fg_detector = Arc::new(automation_runtime::PlatformForegroundDetector::new(
@@ -219,17 +268,6 @@ fn setup_studio_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
             fg_detector,
         );
         tray::setup_desktop_tray(app)?;
-
-        for label in [tray::MAIN_WINDOW_LABEL, tray::POPOVER_WINDOW_LABEL] {
-            if let Err(err) =
-                liquid_glass::reapply_window_liquid_glass_for_label(app.handle(), label)
-            {
-                eprintln!(
-                    "初始化窗口 `{label}` 原生液态玻璃失败，已回退至跨平台光学引擎：{}",
-                    err.message
-                );
-            }
-        }
     }
 
     #[cfg(all(desktop, any(debug_assertions, feature = "dev-debug")))]
@@ -278,19 +316,20 @@ pub fn run() {
         commands::set_prompt_tone_muted,
         commands::set_boot_default_input,
         commands::set_ldac_enabled,
-        commands::set_multipoint_enabled,
         commands::get_switch_policy_table,
         commands::set_switch_with_persistence,
         commands::set_minimize_to_tray,
         commands::set_visual_preferences,
         commands::set_firmware_track_preview,
         commands::open_main_window,
+        commands::notify_main_window_ready,
         commands::focus_main_window_tab,
         commands::hide_tray_window,
         commands::get_linux_usb_permission_status,
         commands::install_linux_udev_rules,
         commands::get_liquid_glass_capabilities,
         commands::apply_window_liquid_glass,
+        commands::get_system_color_scheme,
         commands::solve_autoeq,
         commands::import_apo_text,
         commands::export_apo_text,
@@ -307,6 +346,8 @@ pub fn run() {
         commands::list_my_community_presets,
         commands::delete_community_preset,
         commands::list_community_tags,
+        commands::list_community_comments,
+        commands::post_community_comment,
         commands::fetch_community_avatar,
         commands::fetch_official_fr_catalog,
         commands::fetch_reference_curve_points,
@@ -342,10 +383,42 @@ pub fn run() {
         commands::toggle_tray_popover_window,
         commands::get_ai_status,
         commands::save_ai_config,
+        commands::upsert_ai_profile,
+        commands::delete_ai_profile,
+        commands::duplicate_ai_profile,
+        commands::activate_ai_profile,
         commands::test_ai_connection,
+        commands::fetch_ai_provider_models,
+        commands::export_ai_profiles,
+        commands::import_ai_profiles,
         commands::ai_mascot_interact,
         commands::ai_suggest_peq,
         commands::ai_diagnose_issue,
+        commands::storage_list_peq_profiles,
+        commands::storage_upsert_peq_profile,
+        commands::storage_delete_peq_profile,
+        commands::storage_reorder_peq_profiles,
+        commands::storage_list_custom_targets,
+        commands::storage_upsert_custom_target,
+        commands::storage_delete_custom_target,
+        commands::storage_list_room_measurements,
+        commands::storage_save_room_measurement,
+        commands::storage_delete_room_measurement,
+        commands::storage_list_community_favorites,
+        commands::storage_sync_community_favorites,
+        commands::storage_list_ai_conversations,
+        commands::storage_get_ai_messages,
+        commands::storage_append_ai_message,
+        commands::storage_delete_ai_conversation,
+        commands::storage_get_kv_namespace,
+        commands::storage_set_kv_entry,
+        commands::storage_put_asset_blob,
+        commands::storage_get_asset_blob_data_url,
+        commands::storage_delete_asset_blob,
+        commands::storage_export_bundle_json,
+        commands::storage_import_bundle_json,
+        commands::storage_get_maintenance_report,
+        commands::storage_run_maintenance_now,
         dev_debug::dev_dump_diagnostics,
         dev_debug::dev_get_trace,
         dev_debug::dev_clear_trace,
@@ -376,19 +449,20 @@ pub fn run() {
         commands::set_prompt_tone_muted,
         commands::set_boot_default_input,
         commands::set_ldac_enabled,
-        commands::set_multipoint_enabled,
         commands::get_switch_policy_table,
         commands::set_switch_with_persistence,
         commands::set_minimize_to_tray,
         commands::set_visual_preferences,
         commands::set_firmware_track_preview,
         commands::open_main_window,
+        commands::notify_main_window_ready,
         commands::focus_main_window_tab,
         commands::hide_tray_window,
         commands::get_linux_usb_permission_status,
         commands::install_linux_udev_rules,
         commands::get_liquid_glass_capabilities,
         commands::apply_window_liquid_glass,
+        commands::get_system_color_scheme,
         commands::solve_autoeq,
         commands::import_apo_text,
         commands::export_apo_text,
@@ -405,6 +479,8 @@ pub fn run() {
         commands::list_my_community_presets,
         commands::delete_community_preset,
         commands::list_community_tags,
+        commands::list_community_comments,
+        commands::post_community_comment,
         commands::fetch_community_avatar,
         commands::fetch_official_fr_catalog,
         commands::fetch_reference_curve_points,
@@ -440,10 +516,42 @@ pub fn run() {
         commands::toggle_tray_popover_window,
         commands::get_ai_status,
         commands::save_ai_config,
+        commands::upsert_ai_profile,
+        commands::delete_ai_profile,
+        commands::duplicate_ai_profile,
+        commands::activate_ai_profile,
         commands::test_ai_connection,
+        commands::fetch_ai_provider_models,
+        commands::export_ai_profiles,
+        commands::import_ai_profiles,
         commands::ai_mascot_interact,
         commands::ai_suggest_peq,
         commands::ai_diagnose_issue,
+        commands::storage_list_peq_profiles,
+        commands::storage_upsert_peq_profile,
+        commands::storage_delete_peq_profile,
+        commands::storage_reorder_peq_profiles,
+        commands::storage_list_custom_targets,
+        commands::storage_upsert_custom_target,
+        commands::storage_delete_custom_target,
+        commands::storage_list_room_measurements,
+        commands::storage_save_room_measurement,
+        commands::storage_delete_room_measurement,
+        commands::storage_list_community_favorites,
+        commands::storage_sync_community_favorites,
+        commands::storage_list_ai_conversations,
+        commands::storage_get_ai_messages,
+        commands::storage_append_ai_message,
+        commands::storage_delete_ai_conversation,
+        commands::storage_get_kv_namespace,
+        commands::storage_set_kv_entry,
+        commands::storage_put_asset_blob,
+        commands::storage_get_asset_blob_data_url,
+        commands::storage_delete_asset_blob,
+        commands::storage_export_bundle_json,
+        commands::storage_import_bundle_json,
+        commands::storage_get_maintenance_report,
+        commands::storage_run_maintenance_now,
     ]);
 
     match builder.build(tauri::generate_context!()) {

@@ -29,7 +29,7 @@ use mm3a_protocol::{
     InputSource, LedConfig, MuteAction, PeqBand, PersistenceMode, ProtocolInfo, SwitchFeature,
     TargetCurveProfile, V2_FLAG_BOOT_SOURCE_OVERRIDE, V2_FLAG_PROMPT_TONE_MUTED,
     V2_NVRAM_CRC_OFFSET, V2_NVRAM_EXT_CRC_OFFSET, V2NvramConfig, V2NvramExtConfig, VolumeCommand,
-    crc8_smbus, format_apo_text, parse_apo_text, solve_autoeq, switch_persistence_policy,
+    crc8_smbus, format_apo_text, parse_apo_peq_with_limit, solve_autoeq, switch_persistence_policy,
 };
 use schemars::schema_for;
 use serde::Serialize;
@@ -562,7 +562,19 @@ enum PeqCommands {
         #[arg(allow_hyphen_values = true)]
         db: f32,
     },
-    /// 基于实测频响文本求解 8 段安全 AutoEQ（保证 `PRE_GAIN <= 0.0 dB`）
+    /// 从 JSON 文件下发 `1..=18` 段 PEQ 参数（支持 `[PeqBand, ...]` 或 `{"bands": [...]}`）
+    Apply {
+        /// PEQ 频段 JSON 文件路径
+        #[arg(long)]
+        input: PathBuf,
+        /// 采样率（Hz，用于计算 RBJ 防削波余量）
+        #[arg(long, default_value_t = AUTOEQ_DEFAULT_SAMPLE_RATE_HZ)]
+        sample_rate_hz: f64,
+        /// 仅写入 RAM 试听，不刷入 NVRAM
+        #[arg(long)]
+        temporary: bool,
+    },
+    /// 基于实测频响文本求解 `1..=18` 段安全 AutoEQ（保证 `PRE_GAIN <= 0.0 dB`）
     Autoeq {
         /// 实测频响文本文件（支持 TSV/CSV/空白分隔 `freq_hz spl_db`）
         #[arg(long)]
@@ -570,6 +582,9 @@ enum PeqCommands {
         /// 目标参考曲线档位
         #[arg(long, value_enum)]
         target: TargetProfileArg,
+        /// 目标求解频段数（`1..=18`，未传时按设备能力或默认 8 段）
+        #[arg(long, value_parser = clap::value_parser!(u8).range(1..=18))]
+        bands: Option<u8>,
         /// 单段最大正向增益上限（dB）
         #[arg(long, default_value_t = AUTOEQ_DEFAULT_MAX_BOOST_DB, allow_hyphen_values = true)]
         max_boost_db: f32,
@@ -585,6 +600,9 @@ enum PeqCommands {
         /// Equalizer APO / REW 文本文件路径
         #[arg(long)]
         input: PathBuf,
+        /// 可选最大频段上限（`1..=18`，未传时 `--apply` 跟随设备能力、离线默认 8 段）
+        #[arg(long, value_parser = clap::value_parser!(u8).range(1..=18))]
+        max_bands: Option<u8>,
         /// 导入校验后立即安全下发至设备
         #[arg(long)]
         apply: bool,
@@ -814,6 +832,7 @@ fn command_name(cmd: &Commands) -> &'static str {
         Commands::Peq { action } => match action {
             PeqCommands::Preset { .. } => "peq.preset",
             PeqCommands::PreGain { .. } => "peq.pre-gain",
+            PeqCommands::Apply { .. } => "peq.apply",
             PeqCommands::Autoeq { .. } => "peq.autoeq",
             PeqCommands::ImportApo { .. } => "peq.import-apo",
             PeqCommands::ExportApo { .. } => "peq.export-apo",
@@ -1091,7 +1110,9 @@ fn cmd_schema_export(out_dir: &Path) -> Result<(Value, String), CliError> {
             res.map_err(|err| CliError::internal_error(format!("{name} Schema 生成失败：{err}")))?;
         all_schemas.insert(name.to_owned(), val);
     }
-    for (name, schema) in mm3a_community::export_schemas() {
+    let community_schemas = mm3a_community::try_export_schemas()
+        .map_err(|err| CliError::internal_error(format!("社区 Schema 生成失败：{err}")))?;
+    for (name, schema) in community_schemas {
         all_schemas.insert(name, schema);
     }
 
@@ -1306,8 +1327,12 @@ fn run_device_command(
         DeviceCommands::Probe => {
             let res = dev.probe()?;
             let text = format!(
-                "后端: {}  轨道: {:?}  flashWearBug: {}",
-                res.backend, res.track, res.capabilities.has_stock_pre_gain_flash_wear_bug
+                "后端: {}  型号: {}  固件: {}  轨道: {:?}  flashWearBug: {}",
+                res.backend,
+                res.model_name.as_deref().unwrap_or("unknown"),
+                res.firmware_version.as_deref().unwrap_or("unknown"),
+                res.track,
+                res.capabilities.has_stock_pre_gain_flash_wear_bug
             );
             let val = serde_json::to_value(res)
                 .map_err(|err| CliError::internal_error(err.to_string()))?;
@@ -1746,9 +1771,45 @@ fn run_peq_command(
                 .map_err(|err| CliError::internal_error(err.to_string()))?;
             Ok((val, text))
         }
+        PeqCommands::Apply {
+            input,
+            sample_rate_hz,
+            temporary,
+        } => {
+            let raw = fs::read_to_string(input).map_err(|err| {
+                CliError::invalid_args(
+                    format!("读取 PEQ JSON 文件 `{}` 失败：{err}", input.display()),
+                    Some(json!({ "input": input.display().to_string() })),
+                )
+            })?;
+            let parsed_val: Value = serde_json::from_str(&raw).map_err(|err| {
+                CliError::invalid_args(
+                    format!("解析 PEQ JSON 文件失败：{err}"),
+                    Some(json!({ "input": input.display().to_string() })),
+                )
+            })?;
+            let bands_val = parsed_val.get("bands").unwrap_or(&parsed_val).clone();
+            let bands: Vec<PeqBand> = serde_json::from_value(bands_val).map_err(|err| {
+                CliError::invalid_args(
+                    format!("PEQ 频段数组反序列化失败：{err}"),
+                    Some(json!({ "input": input.display().to_string() })),
+                )
+            })?;
+            let mut dev = create_backend(backend, daemon_endpoint, mock_track)?;
+            let persist = !*temporary;
+            let apply_result = dev.apply_peq_bands(&bands, *sample_rate_hz, persist)?;
+            let data = json!({
+                "bandCount": bands.len(),
+                "persist": persist,
+                "applyResult": apply_result,
+            });
+            let text = format!("已下发 {} 段 PEQ 参数（persist={persist}）", bands.len());
+            Ok((data, text))
+        }
         PeqCommands::Autoeq {
             input,
             target,
+            bands,
             max_boost_db,
             sample_rate_hz,
             apply,
@@ -1760,17 +1821,28 @@ fn run_peq_command(
                 )
             })?;
             let curve = parse_fr_curve_text(&raw)?;
+            let mut maybe_dev = if *apply {
+                Some(create_backend(backend, daemon_endpoint, mock_track)?)
+            } else {
+                None
+            };
+            let device_max = if let Some(dev) = maybe_dev.as_mut() {
+                usize::from(dev.probe()?.capabilities.max_peq_bands)
+            } else {
+                PEQ_BAND_COUNT
+            };
+            let band_count = bands.map_or(device_max, usize::from);
             let options = AutoEqOptions {
                 sample_rate_hz: *sample_rate_hz,
                 max_boost_db: *max_boost_db,
-                band_count: PEQ_BAND_COUNT,
+                band_count,
+                ..AutoEqOptions::default()
             };
             let target_profile: TargetCurveProfile = (*target).into();
             let solution = solve_autoeq(&curve, target_profile, &options)?;
-            let apply_result = if *apply {
-                let mut dev = create_backend(backend, daemon_endpoint, mock_track)?;
+            let apply_result = if let Some(dev) = maybe_dev.as_mut() {
                 let mut full_bands = solution.bands.clone();
-                for idx in full_bands.len()..PEQ_BAND_COUNT {
+                for idx in full_bands.len()..device_max {
                     full_bands.push(PeqBand::off(u8::try_from(idx).unwrap_or(0)));
                 }
                 Some(dev.apply_peq_bands(&full_bands, *sample_rate_hz, true)?)
@@ -1780,6 +1852,7 @@ fn run_peq_command(
             let data = json!({
                 "target": target_profile,
                 "pointCount": curve.len(),
+                "requestedBandCount": band_count,
                 "bands": solution.bands,
                 "recommendedPreGainDb": solution.recommended_pre_gain_db,
                 "rmsErrorBeforeDb": solution.rms_error_before_db,
@@ -1797,18 +1870,36 @@ fn run_peq_command(
             );
             Ok((data, text))
         }
-        PeqCommands::ImportApo { input, apply } => {
+        PeqCommands::ImportApo {
+            input,
+            max_bands,
+            apply,
+        } => {
             let raw = fs::read_to_string(input).map_err(|err| {
                 CliError::invalid_args(
                     format!("读取 APO 文件 `{}` 失败：{err}", input.display()),
                     Some(json!({ "input": input.display().to_string() })),
                 )
             })?;
-            let doc = parse_apo_text(&raw)?;
-            let (bands, safe_pre_gain_db) = doc.to_safe_mm3a_peq()?;
+            let mut maybe_dev = if *apply {
+                Some(create_backend(backend, daemon_endpoint, mock_track)?)
+            } else {
+                None
+            };
+            let effective_limit = match max_bands {
+                Some(limit) => usize::from(*limit),
+                None => {
+                    if let Some(dev) = maybe_dev.as_mut() {
+                        usize::from(dev.probe()?.capabilities.max_peq_bands)
+                    } else {
+                        PEQ_BAND_COUNT
+                    }
+                }
+            };
+            let doc = parse_apo_peq_with_limit(&raw, effective_limit)?;
+            let (bands, safe_pre_gain_db) = doc.to_safe_mm3a_peq_with_limit(effective_limit)?;
             let preamp_clamped = doc.preamp_db.is_some_and(|raw_p| raw_p > safe_pre_gain_db);
-            let apply_result = if *apply {
-                let mut dev = create_backend(backend, daemon_endpoint, mock_track)?;
+            let apply_result = if let Some(dev) = maybe_dev.as_mut() {
                 Some(dev.apply_peq_bands(&bands, AUTOEQ_DEFAULT_SAMPLE_RATE_HZ, true)?)
             } else {
                 None
@@ -1817,22 +1908,25 @@ fn run_peq_command(
                 "originalPreampDb": doc.preamp_db,
                 "safePreGainDb": safe_pre_gain_db,
                 "preampClamped": preamp_clamped,
+                "maxBands": effective_limit,
                 "enabledBandCount": bands.iter().filter(|b| b.filter_type != FilterType::Off).count(),
                 "bands": bands,
                 "applied": *apply,
                 "applyResult": apply_result,
             });
             let text = format!(
-                "APO 导入完成：原始 Preamp={:?} dB -> 安全 PRE_GAIN={safe_pre_gain_db:.2} dB（钳位={preamp_clamped}，applied={apply}）",
+                "APO 导入完成：原始 Preamp={:?} dB -> 安全 PRE_GAIN={safe_pre_gain_db:.2} dB（上限 {effective_limit} 段，钳位={preamp_clamped}，applied={apply}）",
                 doc.preamp_db
             );
             Ok((data, text))
         }
         PeqCommands::ExportApo { output } => {
             let mut dev = create_backend(backend, daemon_endpoint, mock_track)?;
+            let probe = dev.probe()?;
+            let band_count = usize::from(probe.capabilities.max_peq_bands);
             let snap = dev.snapshot()?;
             let safe_preamp = snap.pre_gain_db.min(0.0);
-            let bands: Vec<PeqBand> = (0..PEQ_BAND_COUNT)
+            let bands: Vec<PeqBand> = (0..band_count)
                 .map(|idx| PeqBand {
                     index: u8::try_from(idx).unwrap_or(0),
                     freq_hz: 1_000,
@@ -1864,7 +1958,7 @@ fn run_peq_command(
             let data = json!({
                 "preampDb": safe_preamp,
                 "preset": snap.eq_preset,
-                "bandCount": PEQ_BAND_COUNT,
+                "bandCount": band_count,
                 "bandSource": "flat_placeholder",
                 "outputPath": output.as_ref().map(|p| p.display().to_string()),
                 "text": text_content,

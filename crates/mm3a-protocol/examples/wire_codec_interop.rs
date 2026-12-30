@@ -21,9 +21,66 @@ use mm3a_protocol::constants::{
 use mm3a_protocol::gaia::{self, gaia_ops};
 use mm3a_protocol::hid;
 use mm3a_protocol::{
-    DebugRingEvent, FirmwareTrack, HidCommand, InputSource, LedConfig, LedMode, MuteAction,
-    PersistenceMode, V2_FLAG_BOOT_SOURCE_OVERRIDE, V2_FLAG_PROMPT_TONE_MUTED, VolumeCommand,
+    DebugRingEvent, FilterType, FirmwareTrack, HidCommand, InputSource, LedConfig, LedMode,
+    MuteAction, PeqBand, PersistenceMode, V2_FLAG_BOOT_SOURCE_OVERRIDE, V2_FLAG_PROMPT_TONE_MUTED,
+    V2PeqExtNvram, VolumeCommand,
 };
+
+fn build_reference_peq_18_bands() -> [PeqBand; 18] {
+    let freqs: [u16; 18] = [
+        32, 62, 125, 250, 500, 1_000, 2_500, 6_000, 62, 155, 240, 400, 800, 1_600, 3_200, 5_000,
+        9_000, 14_000,
+    ];
+    std::array::from_fn(|i| {
+        #[allow(clippy::cast_possible_truncation)]
+        let idx = i as u8;
+        match i {
+            0 => PeqBand {
+                index: idx,
+                freq_hz: freqs[i],
+                q: 0.75,
+                gain_db: 1.5,
+                filter_type: FilterType::LowShelf,
+            },
+            7 => PeqBand {
+                index: idx,
+                freq_hz: freqs[i],
+                q: 1.25,
+                gain_db: -2.0,
+                filter_type: FilterType::Peaking,
+            },
+            8 => PeqBand {
+                index: idx,
+                freq_hz: freqs[i],
+                q: 2.0,
+                gain_db: 4.5,
+                filter_type: FilterType::Peaking,
+            },
+            9 => PeqBand {
+                index: idx,
+                freq_hz: freqs[i],
+                q: 2.5,
+                gain_db: -3.0,
+                filter_type: FilterType::Peaking,
+            },
+            15 => PeqBand::off(idx),
+            17 => PeqBand {
+                index: idx,
+                freq_hz: freqs[i],
+                q: 0.75,
+                gain_db: 1.5,
+                filter_type: FilterType::HighShelf,
+            },
+            _ => PeqBand {
+                index: idx,
+                freq_hz: freqs[i],
+                q: 1.0,
+                gain_db: 0.0,
+                filter_type: FilterType::Peaking,
+            },
+        }
+    })
+}
 
 fn to_hex(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
@@ -48,10 +105,10 @@ fn from_hex(hex: &str) -> Result<Vec<u8>, String> {
 }
 
 fn dump_requests() -> Result<(), String> {
-    let mut rows: Vec<(&'static str, Vec<u8>)> = Vec::new();
-    let mut push_hid = |name: &'static str, res: Result<[u8; 64], _>| -> Result<(), String> {
+    let mut rows: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut push_hid = |name: &str, res: Result<[u8; 64], _>| -> Result<(), String> {
         let frame = res.map_err(|e| format!("{name} 编码失败: {e}"))?;
-        rows.push((name, frame.to_vec()));
+        rows.push((name.to_owned(), frame.to_vec()));
         Ok(())
     };
 
@@ -202,8 +259,8 @@ fn dump_requests() -> Result<(), String> {
     )?;
 
     // --- BLE GAIA F31 op 0x01..0x0F ---
-    let mut push_gaia = |name: &'static str, pdu: Vec<u8>| {
-        rows.push((name, pdu));
+    let mut push_gaia = |name: &str, pdu: Vec<u8>| {
+        rows.push((name.to_owned(), pdu));
     };
     push_gaia("f31_01_get", gaia::f31_get_auto_sleep());
     push_gaia(
@@ -300,6 +357,47 @@ fn dump_requests() -> Result<(), String> {
     );
     push_gaia("f31_0f_mono_get", gaia::f31_get_mono_downmix());
 
+    // --- 18 段硬件 PEQ（USB HID 0x09 0..=17 + BLE GAIA F5 0x0A05/0x0A06 + F31 op 0x10 + V2PeqExtNvram 76 B）---
+    let ref_bands = build_reference_peq_18_bands();
+    for band in &ref_bands {
+        push_gaia(
+            &format!("f5_0a06_set_{}", band.index),
+            gaia::f5_set_peq_band_ext(band, -4.5, false)
+                .map_err(|e| format!("f5_0a06_set_{}: {e}", band.index))?,
+        );
+    }
+    push_gaia(
+        "f5_0a05_page0",
+        gaia::f5_get_peq_page(0).map_err(|e| format!("f5_0a05_page0: {e}"))?,
+    );
+    push_gaia(
+        "f5_0a05_page1",
+        gaia::f5_get_peq_page(1).map_err(|e| format!("f5_0a05_page1: {e}"))?,
+    );
+    push_gaia("f31_10_eq_save", gaia::f31_eq_save_flash());
+    drop(push_gaia);
+
+    for band in &ref_bands {
+        let set_frame = hid::encode_peq_band_write(band)
+            .map_err(|e| format!("hid_09_set_{} 编码失败: {e}", band.index))?;
+        rows.push((format!("hid_09_set_{}", band.index), set_frame.to_vec()));
+        let get_frame = hid::encode_peq_band_read(band.index)
+            .map_err(|e| format!("hid_09_get_{} 编码失败: {e}", band.index))?;
+        rows.push((format!("hid_09_get_{}", band.index), get_frame.to_vec()));
+    }
+    let save_frame = hid::encode_hid_write(HidCommand::EqSaveFlash, &[])
+        .map_err(|e| format!("hid_01_eq_save 编码失败: {e}"))?;
+    rows.push(("hid_01_eq_save".to_owned(), save_frame.to_vec()));
+
+    let ext_nvram = V2PeqExtNvram {
+        bands_ext: std::array::from_fn(|i| ref_bands[8 + i]),
+        ..V2PeqExtNvram::default()
+    };
+    let ext_nvram_bytes = ext_nvram
+        .encode()
+        .map_err(|e| format!("V2PeqExtNvram::encode 失败: {e}"))?;
+    rows.push(("nvram_peq_ext_76b".to_owned(), ext_nvram_bytes.to_vec()));
+
     for (k, bytes) in rows {
         println!("{k}={}", to_hex(&bytes));
     }
@@ -368,7 +466,12 @@ fn verify_responses() -> Result<usize, String> {
 
     let vu_p1 = hid::decode_vu_telemetry_response(require_bytes(&map, "hid_26_page1")?)
         .map_err(|e| format!("hid_26_page1 解码失败: {e}"))?;
-    if vu_p1.left_peak != 0xFF00 || !vu_p1.clipping || vu_p1.sample_rate_hz != Some(96_000) {
+    if vu_p1.left_peak != 0xFF00
+        || !vu_p1.clipping
+        || vu_p1.sample_rate_hz != Some(96_000)
+        || vu_p1.max_peq_bands != Some(18)
+        || vu_p1.ext_cap_bits != Some(0x0001)
+    {
         return Err(format!("hid_26_page1 字段不匹配: {vu_p1:?}"));
     }
     checked += 1;
@@ -576,7 +679,11 @@ fn verify_responses() -> Result<usize, String> {
         "1.2.5-v2-full",
     )
     .map_err(|e| format!("f31_07_get 解码失败: {e}"))?;
-    if fsnap.track != FirmwareTrack::V2Full || fsnap.master_volume != 12 || !fsnap.muted {
+    if fsnap.track != FirmwareTrack::V2Full
+        || fsnap.master_volume != 12
+        || !fsnap.muted
+        || fsnap.max_peq_bands != Some(18)
+    {
         return Err(format!("f31_07_get 字段不匹配: {fsnap:?}"));
     }
     checked += 1;
@@ -640,7 +747,7 @@ fn verify_responses() -> Result<usize, String> {
     }
     checked += 1;
 
-    // W11: LedMode::VuRhythm (HID 0x25 + 0x26 + GAIA F31 op 0x05/0x06/0x07) 真字节解码校验
+    // LedMode::VuRhythm (HID 0x25 + 0x26 + GAIA F31 op 0x05/0x06/0x07) 真字节解码校验
     let vu_hid = hid::decode_led_ctrl_response(require_bytes(&map, "hid_25_get_vu")?)
         .map_err(|e| format!("hid_25_get_vu 解码失败: {e}"))?;
     if vu_hid.mode != LedMode::VuRhythm
@@ -687,7 +794,7 @@ fn verify_responses() -> Result<usize, String> {
     }
     checked += 1;
 
-    // W11: v2-debug UAC1 EP0 实时追踪真字节环日志 -> DebugRingEvent 强类型解码校验
+    // v2-debug UAC1 EP0 实时追踪真字节环日志 -> DebugRingEvent 强类型解码校验
     let ep0_ring =
         hid::decode_debug_agent_ring_log_response(require_bytes(&map, "hid_3e_ring_ep0")?)
             .map_err(|e| format!("hid_3e_ring_ep0 解码失败: {e}"))?;
@@ -704,6 +811,93 @@ fn verify_responses() -> Result<usize, String> {
         return Err(format!("hid_3e_ring_ep0 事件序列不匹配: {ep0_events:?}"));
     }
     checked += 1;
+
+    // 18 段硬件 PEQ 跨语言真字节闭环校验（USB HID 0x09 0..=17 + BLE F5 0x0A05 page=0/1 + F31 op 0x10 + V2PeqExtNvram 76 B）
+    let expected_bands = build_reference_peq_18_bands();
+    for expected in &expected_bands {
+        let key = format!("hid_09_get_{}", expected.index);
+        let got = hid::decode_peq_band_response(require_bytes(&map, &key)?)
+            .map_err(|e| format!("{key} 解码失败: {e}"))?;
+        if got.index != expected.index
+            || got.freq_hz != expected.freq_hz
+            || got.filter_type != expected.filter_type
+            || (got.q - expected.q).abs() > 0.02
+            || (got.gain_db - expected.gain_db).abs() > 0.03
+        {
+            return Err(format!(
+                "{key} 回读不匹配: got={got:?}, expected={expected:?}"
+            ));
+        }
+        checked += 1;
+    }
+
+    let (pg0, ble_p0) = gaia::decode_f5_peq_all_response(require_bytes(&map, "f5_0a05_page0")?)
+        .map_err(|e| format!("f5_0a05_page0 解码失败: {e}"))?;
+    if (pg0 - (-4.5)).abs() > 0.03 {
+        return Err(format!("f5_0a05_page0 pre_gain 不匹配: {pg0}"));
+    }
+    for (i, got) in ble_p0.iter().enumerate() {
+        let expected = &expected_bands[i];
+        if got.index != expected.index
+            || got.freq_hz != expected.freq_hz
+            || got.filter_type != expected.filter_type
+            || (got.q - expected.q).abs() > 0.02
+            || (got.gain_db - expected.gain_db).abs() > 0.03
+        {
+            return Err(format!(
+                "f5_0a05_page0 band {i} 不匹配: got={got:?}, expected={expected:?}"
+            ));
+        }
+    }
+    checked += 1;
+
+    let (pg1, ble_p1) = gaia::decode_f5_peq_ext_response(require_bytes(&map, "f5_0a05_page1")?)
+        .map_err(|e| format!("f5_0a05_page1 解码失败: {e}"))?;
+    if (pg1 - (-4.5)).abs() > 0.03 {
+        return Err(format!("f5_0a05_page1 pre_gain 不匹配: {pg1}"));
+    }
+    for (i, got) in ble_p1.iter().enumerate() {
+        let expected = &expected_bands[8 + i];
+        if got.index != expected.index
+            || got.freq_hz != expected.freq_hz
+            || got.filter_type != expected.filter_type
+            || (got.q - expected.q).abs() > 0.02
+            || (got.gain_db - expected.gain_db).abs() > 0.03
+        {
+            return Err(format!(
+                "f5_0a05_page1 band {} 不匹配: got={got:?}, expected={expected:?}",
+                8 + i
+            ));
+        }
+    }
+    checked += 1;
+
+    gaia::decode_f31_eq_save_flash_response(require_bytes(&map, "f31_10_eq_save")?)
+        .map_err(|e| format!("f31_10_eq_save 解码失败: {e}"))?;
+    checked += 1;
+
+    for nv_key in [
+        "nvram_peq_ext_from_ble_save",
+        "nvram_peq_ext_after_boot_load",
+    ] {
+        let nv = V2PeqExtNvram::decode(require_bytes(&map, nv_key)?)
+            .map_err(|e| format!("{nv_key} 解码失败: {e}"))?;
+        for (i, got) in nv.bands_ext.iter().enumerate() {
+            let expected = &expected_bands[8 + i];
+            if got.index != expected.index
+                || got.freq_hz != expected.freq_hz
+                || got.filter_type != expected.filter_type
+                || (got.q - expected.q).abs() > 0.02
+                || (got.gain_db - expected.gain_db).abs() > 0.03
+            {
+                return Err(format!(
+                    "{nv_key} band {} 不匹配: got={got:?}, expected={expected:?}",
+                    8 + i
+                ));
+            }
+        }
+        checked += 1;
+    }
 
     println!("verified={checked}");
     Ok(checked)

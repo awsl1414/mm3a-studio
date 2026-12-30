@@ -52,6 +52,37 @@ export const firmware = {
     runningButton: '正在检查...',
     passedBadge: '前置检查通过',
     blockedBadge: '存在未就绪项',
+    checks: {
+      ble_link: {
+        passed: '无线蓝牙升级通道已就绪',
+        failed: '尚未建立蓝牙升级连接',
+      },
+      usb_unplugged: {
+        passed: '已确认 USB-C 数据线处于断开状态',
+        failed: '检测到 USB-C 数据线仍处于连接状态，请先拔除后再升级',
+      },
+      gaia_core: {
+        passed: '已通过蓝牙核验 MOONDROP MM3A 设备身份',
+        failed: '尚未通过蓝牙完成设备身份核验',
+      },
+      ac_power: {
+        passed: '交流电源检查项已就绪（请在下方清单手动确认）',
+        failed: '请先连接蓝牙并确认音箱接入稳定交流电源',
+      },
+      fot_gate: {
+        passed: '本地 .fot 固件文件完整性校验通过',
+        failed: '固件文件尚未加载或完整性校验未通过',
+      },
+    },
+    blockingReasons: {
+      fot_not_verified: '固件文件未加载或未通过完整性校验',
+      daemon_unavailable: '本地设备后台服务未连接，无法核验当前连接状态',
+      ble_not_connected: '尚未连接 MM3A 蓝牙升级通道',
+      usb_still_connected: '检测到 USB-C 数据线仍连接，请先物理拔除 USB-C',
+      gaia_core_unverified: '尚未完成蓝牙设备身份核验',
+      not_in_bluetooth_mode: '音箱当前未处于蓝牙输入模式',
+      unknown: '存在未满足的安全前提，请逐项核对上方检查结果',
+    },
   },
   progress: {
     title: '无线固件传输进度与重启等待',
@@ -72,11 +103,7 @@ export const firmware = {
     chooseFileButton: '选择本地 .fot 文件',
     passedBadge: '固件校验通过',
     rejectedBadge: '固件校验未通过',
-    emptyPrompt: (
-      expectedSizeFormatted: string,
-      blocksFormatted: string,
-      _qualcommSizeFormatted: string,
-    ) =>
+    emptyPrompt: (expectedSizeFormatted: string, blocksFormatted: string) =>
       `尚未选择固件文件。请选择适用于 MOONDROP MM3A 的本地 .fot 镜像（标准大小 ${expectedSizeFormatted} 字节，共 ${blocksFormatted} 个数据块），系统将自动核验型号匹配与文件完整性。`,
   },
   step2: {

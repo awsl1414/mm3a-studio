@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   BT_CODEC_CODES,
   COMMUNITY_PRESETS,
+  createDisconnectedSnapshot,
+  inferInitialPlatformOs,
   SAMPLE_APO_TEXT,
   SAMPLE_ROOM_FR_CSV,
 } from '../constants';
@@ -27,8 +29,8 @@ function delegateTransport(
     subscribeOtaExitBlocked: (h) => base.subscribeOtaExitBlocked(h),
     getStudioSnapshot: () => base.getStudioSnapshot(),
     setInputSource: (s) => base.setInputSource(s),
-    setMasterVolume: (v) => base.setMasterVolume(v),
-    stepMasterVolume: (d) => base.stepMasterVolume(d),
+    setMasterVolume: (v, persist) => base.setMasterVolume(v, persist),
+    stepMasterVolume: (d, unmuteOnUp) => base.stepMasterVolume(d, unmuteOnUp),
     setMute: (m) => base.setMute(m),
     toggleMute: () => base.toggleMute(),
     getSwitchPolicyTable: (track) => base.getSwitchPolicyTable(track),
@@ -46,7 +48,6 @@ function delegateTransport(
     setPromptToneMuted: (m) => base.setPromptToneMuted(m),
     setBootDefaultInput: (s) => base.setBootDefaultInput(s),
     setLdacEnabled: (e) => base.setLdacEnabled(e),
-    setMultipointEnabled: (e) => base.setMultipointEnabled(e),
     setMinimizeToTray: (e) => base.setMinimizeToTray(e),
     setVisualPreferences: (p) => base.setVisualPreferences(p),
     openMainWindow: () => base.openMainWindow(),
@@ -70,6 +71,8 @@ function delegateTransport(
     listMyCommunityPresets: () => base.listMyCommunityPresets(),
     deleteCommunityPreset: (id) => base.deleteCommunityPreset(id),
     listCommunityTags: () => base.listCommunityTags(),
+    listCommunityComments: (id) => base.listCommunityComments(id),
+    postCommunityComment: (id, content) => base.postCommunityComment(id, content),
     fetchCommunityAvatar: (path) => base.fetchCommunityAvatar(path),
     fetchOfficialFrCatalog: () => base.fetchOfficialFrCatalog(),
     fetchReferenceCurvePoints: (path) => base.fetchReferenceCurvePoints(path),
@@ -709,7 +712,7 @@ describe('DeviceStore 初始化竞态、revision 去重、错误处理与 Flash 
       secret: 'Pass123456',
     });
 
-    // P0-1：toggleCommunityFavorite 仅原地合并 favorited/favoritesCount，绝不抹除原有预设元数据
+    // toggleCommunityFavorite 仅原地合并 favorited/favoritesCount，绝不抹除原有预设元数据
     const original = JSON.parse(
       JSON.stringify(store.communityPresets[0]),
     ) as (typeof store.communityPresets)[0];
@@ -725,7 +728,7 @@ describe('DeviceStore 初始化竞态、revision 去重、错误处理与 Flash 
     expect(store.communityPresets[0].bands).toEqual(original.bands);
     expect(store.communitySession.favoritesCount).toBe(favBefore + (original.favorited ? -1 : 1));
 
-    // P1-3：传入 overridePayload 时使用工作台草稿而非旧硬件快照，且强制钳位正值 preGainDb <= 0
+    // 传入 overridePayload 时使用工作台草稿而非旧硬件快照，且强制钳位正值 preGainDb <= 0
     const draftBands = store.snapshot.peqBands.map((b, idx) => ({
       ...b,
       gain_db: idx === 0 ? 4.5 : idx === 1 ? -2.5 : 0,
@@ -754,7 +757,7 @@ describe('DeviceStore 初始化竞态、revision 去重、错误处理与 Flash 
     expect(published?.bands[1].gain_db).toBe(-2.5);
     expect(store.communitySession.publishedCount).toBe(1);
 
-    // P0-2：deleteCommunityPreset 返回 void（undefined）时，deleteMyCommunityPreset 返回 true 并更新本地状态
+    // deleteCommunityPreset 返回 void（undefined）时，deleteMyCommunityPreset 返回 true 并更新本地状态
     if (published) {
       const deleted = await store.deleteMyCommunityPreset(published.id);
       expect(deleted).toBe(true);
@@ -763,7 +766,7 @@ describe('DeviceStore 初始化竞态、revision 去重、错误处理与 Flash 
       expect(store.communitySession.publishedCount).toBe(0);
     }
 
-    // P1-4：按标签 title 或 uuid 选中均规范化为 tag.uuid 传给 listCommunityPresets({ tagId })
+    // 按标签 title 或 uuid 选中均规范化为 tag.uuid 传给 listCommunityPresets({ tagId })
     const vdsfTag = store.communityTags.find((t) => t.title === 'VDSF');
     expect(vdsfTag).toBeDefined();
     if (vdsfTag) {
@@ -901,5 +904,425 @@ describe('DeviceStore 初始化竞态、revision 去重、错误处理与 Flash 
     expect(store.isPureBleConnection).toBe(true);
     expect(store.setSwitchPersistenceMode('lr_reverse', 'temporary')).toBe(false);
     expect(store.getSwitchPersistenceMode('lr_reverse')).toBe('persistent');
+  });
+
+  it('v2-lite 全栈功能矩阵与边界隔离：UAC FU2、5 路切源、LR 仅持久、off_timer USB/BLE 双态与 v2-full/debug 隔离', async () => {
+    // 1. v2-lite USB 形态
+    const usbTransport = new MockStudioTransport('V2Lite');
+    const usbStore = new DeviceStore({ transport: usbTransport, logs: new LogsStore() });
+    await usbStore.init();
+
+    // UAC1 FU2 提示位与无误导 Flash Guard
+    expect(usbStore.isV2LiteUacVolumeOnly).toBe(true);
+    expect(usbStore.showStockFlashGuard).toBe(false);
+    expect(usbStore.canControlMasterVolume).toBe(false);
+
+    // 5 路输入直切
+    expect(usbStore.canSwitchInput).toBe(true);
+    for (const src of ['Bluetooth', 'Usb', 'Aux', 'Optical', 'Coax'] as const) {
+      await usbStore.setInputSource(src);
+      expect(usbStore.snapshot.inputSource).toBe(src);
+    }
+
+    // LR_REVERSE 严格 PersistentOnly
+    expect(usbStore.canReverseLr).toBe(true);
+    expect(usbStore.setSwitchPersistenceMode('lr_reverse', 'temporary')).toBe(false);
+    expect(usbStore.getSwitchPersistenceMode('lr_reverse')).toBe('persistent');
+    await usbStore.toggleLrReverse();
+    expect(usbStore.snapshot.lrReverse).toBe(true);
+
+    // off_timer (HID 0x2E)：v2-lite USB 下允许启停（TemporaryOnly）
+    expect(usbStore.canControlOffTimer).toBe(true);
+    expect(await usbStore.updateOffTimer(true, 30)).toBe(true);
+    expect(usbStore.snapshot.sleep.off_timer_enabled).toBe(true);
+    expect(usbStore.snapshot.sleep.off_timer_minutes).toBe(30);
+    expect(await usbStore.updateOffTimer(false, 0)).toBe(true);
+    expect(usbStore.snapshot.sleep.off_timer_enabled).toBe(false);
+
+    // v2-full / v2-debug 独占功能全部干净关闭，零死控件
+    expect(usbStore.canControlAutoSleep).toBe(false);
+    expect(usbStore.canControlLedRgb).toBe(false);
+    expect(usbStore.canControlLedBlackout).toBe(false);
+    expect(usbStore.canControlBtGameMode).toBe(false);
+    expect(usbStore.canControlBootConfig).toBe(false);
+    expect(usbStore.canControlBalanceAndMono).toBe(false);
+    expect(usbStore.canUseBtAdvanced).toBe(false);
+    expect(usbStore.isDebugTrack).toBe(false);
+
+    // 2. v2-lite 纯 BLE 形态：canControlOffTimer 禁用，直接调用 off_timer 返回 hid_not_connected
+    const bleBase = new MockStudioTransport('V2Lite');
+    const bleSnap = createMockSnapshot('V2Lite');
+    bleSnap.transportMode = 'ble_gaia';
+    bleSnap.canControlOffTimer = false;
+    Object.assign(bleBase as unknown as { state: typeof bleSnap }, { state: bleSnap });
+    const bleStore = new DeviceStore({ transport: bleBase, logs: new LogsStore() });
+    await bleStore.init();
+
+    expect(bleStore.canControlOffTimer).toBe(false);
+    expect(bleStore.isPureBleConnection).toBe(true);
+    expect(await bleStore.updateOffTimer(true, 15)).toBe(false);
+    expect(bleStore.lastError?.details?.reason).toBe('hid_not_connected');
+  });
+
+  it('W8-D: 社区预设写入失败仅发 1 条错误 Toast、尊重 peq_profile 持久化策略并准确派生 canWritePeqHardware', async () => {
+    // 1. 离线态与纯 BLE 态：canWritePeqHardware 为 false，在线纯 BLE 仍允许本地预览编辑（canEditPeq 为 true）
+    const offlineStore = new DeviceStore({ logs: new LogsStore() });
+    expect(offlineStore.canWritePeqHardware).toBe(false);
+
+    const bleBase = new MockStudioTransport('V2Full');
+    const bleSnap = createMockSnapshot('V2Full');
+    bleSnap.transportMode = 'ble_gaia';
+    bleSnap.canControlOffTimer = false;
+    const bleTransport = delegateTransport(bleBase, {
+      getStudioSnapshot: async () => bleSnap,
+      applyPeqBands: async () => {
+        throw {
+          code: 'DEVICE_NOT_FOUND',
+          message: 'USB HID control channel is not connected',
+          recoverable: true,
+          details: { reason: 'hid_not_connected' },
+        };
+      },
+    });
+
+    const toast = new ToastStore();
+    const bleStore = new DeviceStore({ transport: bleTransport, logs: new LogsStore(), toast });
+    await bleStore.init();
+    await bleStore.loadCommunityState();
+
+    expect(bleStore.canEditPeq).toBe(true);
+    expect(bleStore.canWritePeqHardware).toBe(false);
+
+    // 底层 applyPeqBands 报错时仅产生 1 条 error Toast，绝不再追加第二条 community_preset_failed warning Toast
+    const remotePreset = bleStore.communityPresets[0];
+    expect(remotePreset).toBeDefined();
+    if (remotePreset) {
+      const ok = await bleStore.applyRemoteCommunityPreset(remotePreset);
+      expect(ok).toBe(false);
+      expect(toast.items).toHaveLength(1);
+      expect(toast.items[0]?.tone).toBe('error');
+      expect(toast.items[0]?.content.kind).toBe('error');
+      expect(bleStore.lastActionNotice).toBeNull();
+    }
+
+    // 2. USB / 预览在线态：canWritePeqHardware 为 true，且严格尊重 peq_profile 临时/持久策略
+    toast.clear();
+    const usbTransport = new MockStudioTransport('V2Full');
+    const applySpy = vi.spyOn(usbTransport, 'applyPeqBands');
+    const usbStore = new DeviceStore({ transport: usbTransport, logs: new LogsStore(), toast });
+    await usbStore.init();
+    await usbStore.loadCommunityState();
+
+    expect(usbStore.canWritePeqHardware).toBe(true);
+    expect(usbStore.setSwitchPersistenceMode('peq_profile', 'temporary')).toBe(true);
+
+    const preset = usbStore.communityPresets[0];
+    if (preset) {
+      const tempOk = await usbStore.applyRemoteCommunityPreset(preset);
+      expect(tempOk).toBe(true);
+      expect(applySpy).toHaveBeenLastCalledWith(preset.bands, expect.any(Number), false);
+
+      expect(usbStore.setSwitchPersistenceMode('peq_profile', 'persistent')).toBe(true);
+      const persistOk = await usbStore.applyRemoteCommunityPreset(preset);
+      expect(persistOk).toBe(true);
+      expect(applySpy).toHaveBeenLastCalledWith(preset.bands, expect.any(Number), true);
+    }
+
+    toast.destroy();
+    bleStore.destroy();
+    usbStore.destroy();
+  });
+
+  it('W8-E: 社区默认按下载量排序、切到收藏拉取远端 listCommunityFavorites 且取消收藏即时移出', async () => {
+    window.localStorage.clear();
+    const base = new MockStudioTransport('V2Full', { enableBroadcastChannel: false });
+    const firstPagePresets = await base.listCommunityPresets();
+    const extraRemoteFavorite = {
+      ...firstPagePresets[0],
+      id: 'remote-fav-page-2-only',
+      title: 'Page 2 Remote Favorite',
+      downloads: 9_999,
+      favorited: true,
+      favoritesCount: 77,
+    };
+
+    const remoteFavoritesState = [extraRemoteFavorite];
+    const listFavoritesSpy = vi.fn(async () => remoteFavoritesState.map((p) => structuredClone(p)));
+    const toggleFavoriteSpy = vi.fn(async (presetId: string) => {
+      const idx = remoteFavoritesState.findIndex((p) => p.id === presetId);
+      if (idx >= 0) {
+        remoteFavoritesState.splice(idx, 1);
+        return { favorited: false, favoritesCount: 76 };
+      }
+      return base.toggleCommunityFavorite(presetId);
+    });
+
+    const transport = delegateTransport(base, {
+      listCommunityFavorites: listFavoritesSpy,
+      toggleCommunityFavorite: toggleFavoriteSpy,
+    });
+
+    const store = new DeviceStore({ transport, logs: new LogsStore() });
+    await store.init();
+    await store.loadCommunityState();
+
+    // 1. 默认排序必须为 downloads，且结果按下载量降序排列
+    expect(store.communitySort).toBe('downloads');
+    const downloadsOrder = store.sortedCommunityPresets.map((item) => item.downloads);
+    for (let i = 1; i < downloadsOrder.length; i++) {
+      expect(downloadsOrder[i - 1]).toBeGreaterThanOrEqual(downloadsOrder[i]);
+    }
+
+    // 2. 登录并切到 favorites 视图，自动调用远端 listCommunityFavorites
+    await store.loginCommunity({
+      region: 'cn',
+      authMode: 'password',
+      account: 'fav_manager',
+      secret: 'Pass123456',
+    });
+    store.setCommunityScope('favorites');
+    await store.refreshFavoriteCommunityPresets();
+
+    expect(listFavoritesSpy).toHaveBeenCalled();
+    expect(store.hasLoadedFavoritePresets).toBe(true);
+    expect(store.favoriteCommunityPresets.map((p) => p.id)).toContain(extraRemoteFavorite.id);
+    expect(store.sortedCommunityPresets.map((p) => p.id)).toContain(extraRemoteFavorite.id);
+
+    // 切回 all 视图不应被仅在收藏列表中的第 2 页条目污染
+    store.setCommunityScope('all');
+    expect(store.sortedCommunityPresets.some((p) => p.id === extraRemoteFavorite.id)).toBe(false);
+
+    // 3. 在 favorites 视图取消收藏，立即从 favoriteCommunityPresets 与列表移出
+    store.setCommunityScope('favorites');
+    expect(store.sortedCommunityPresets.map((p) => p.id)).toContain(extraRemoteFavorite.id);
+    const toggled = await store.toggleCommunityFavorite(extraRemoteFavorite.id);
+    expect(toggled).toBe(true);
+    expect(toggleFavoriteSpy).toHaveBeenCalledWith(extraRemoteFavorite.id);
+    expect(store.favoriteCommunityPresets.some((p) => p.id === extraRemoteFavorite.id)).toBe(false);
+    expect(store.sortedCommunityPresets.some((p) => p.id === extraRemoteFavorite.id)).toBe(false);
+    expect(store.isPresetFavorited(extraRemoteFavorite.id)).toBe(false);
+
+    // 4. 清理失效本机收藏 ID
+    store.localFavoriteIds = ['non-existent-stale-id', firstPagePresets[0].id];
+    expect(store.staleLocalFavoriteCount).toBe(1);
+    expect(store.pruneStaleLocalFavorites()).toBe(1);
+    expect(store.localFavoriteIds).toEqual([firstPagePresets[0].id]);
+    expect(store.staleLocalFavoriteCount).toBe(0);
+
+    store.destroy();
+  });
+
+  it('绝对音量与相对音量双模式：支持模式切换、持久化策略、unmuteOnUp 透传与跨窗 L2 存储同步', async () => {
+    const transport = new MockStudioTransport('V2Full');
+    const setVolSpy = vi.spyOn(transport, 'setMasterVolume');
+    const stepVolSpy = vi.spyOn(transport, 'stepMasterVolume');
+    const store = new DeviceStore({ transport, logs: new LogsStore() });
+    const peerStore = new DeviceStore({ transport, logs: new LogsStore() });
+    await store.init();
+    await peerStore.init();
+
+    // 默认为绝对音量模式、相对调大自动取消静音、主音量持久化默认临时生效
+    expect(store.volumeControlMode).toBe('absolute');
+    expect(store.volumeUnmuteOnUp).toBe(true);
+    expect(store.getSwitchPersistenceMode('master_volume')).toBe('temporary');
+
+    // 1. 绝对音量提交默认 persist=false（零落盘）
+    expect(await store.commitMasterVolume(8)).toBe(true);
+    expect(setVolSpy).toHaveBeenLastCalledWith(8, false);
+    expect(transport.getPersistedMasterVolume()).toBeNull();
+
+    // 切换主音量策略为 persistent 后，commitMasterVolume 透传 persist=true
+    expect(store.setSwitchPersistenceMode('master_volume', 'persistent')).toBe(true);
+    expect(await store.commitMasterVolume(11)).toBe(true);
+    expect(setVolSpy).toHaveBeenLastCalledWith(11, true);
+    expect(transport.getPersistedMasterVolume()).toBe(11);
+
+    // 2. 切换至相对音量模式与关闭 unmuteOnUp，均落盘 L2 app_kv_state 并广播同步到另一窗口
+    store.setVolumeControlMode('relative');
+    store.setVolumeUnmuteOnUp(false);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(store.volumeControlMode).toBe('relative');
+    expect(store.volumeUnmuteOnUp).toBe(false);
+    expect(peerStore.volumeControlMode).toBe('relative');
+    expect(peerStore.volumeUnmuteOnUp).toBe(false);
+
+    // 静音状态下执行 +2 相对步进，unmuteOnUp=false 保留静音态并记录增量回执
+    expect(await store.toggleMute()).toBe(true);
+    expect(store.snapshot.muted).toBe(true);
+    expect(await store.stepMasterVolume(2)).toBe(true);
+    expect(stepVolSpy).toHaveBeenLastCalledWith(2, false);
+    expect(store.snapshot.masterVolume).toBe(13);
+    expect(store.snapshot.muted).toBe(true);
+    expect(store.lastVolumeDeltaNotice?.delta).toBe(2);
+    expect(store.lastVolumeDeltaNotice?.resultVolume).toBe(13);
+
+    // 开启 unmuteOnUp=true 后，静音态下执行 +1 相对步进自动解除静音
+    store.setVolumeUnmuteOnUp(true);
+    expect(await store.stepMasterVolume(1)).toBe(true);
+    expect(stepVolSpy).toHaveBeenLastCalledWith(1, true);
+    expect(store.snapshot.masterVolume).toBe(14);
+    expect(store.snapshot.muted).toBe(false);
+    expect(store.lastVolumeDeltaNotice?.delta).toBe(1);
+    expect(store.lastVolumeDeltaNotice?.resultVolume).toBe(14);
+
+    // 3. 另一窗口修改模式后经 studio://storage-changed 反向同步
+    peerStore.setVolumeControlMode('absolute');
+    peerStore.setVolumeUnmuteOnUp(false);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(store.volumeControlMode).toBe('absolute');
+    expect(store.volumeUnmuteOnUp).toBe(false);
+
+    peerStore.destroy();
+    store.destroy();
+  });
+
+  it('inferInitialPlatformOs 仅在 Tauri 运行时同步识别平台，普通浏览器恒返 unknown', () => {
+    // 普通浏览器 / Headless Chromium 恒返回 unknown，确保跨视图几何基线 0 px 偏移
+    expect(
+      inferInitialPlatformOs(
+        { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_0) AppleWebKit/605.1.15' },
+        false,
+      ),
+    ).toBe('unknown');
+
+    // Tauri 桌面 macOS（userAgentData 与标准 userAgent，不依赖已弃用的 navigator.platform）
+    expect(
+      inferInitialPlatformOs(
+        {
+          userAgentData: { platform: 'macOS' },
+          userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_0)',
+        },
+        true,
+      ),
+    ).toBe('macos');
+    expect(
+      inferInitialPlatformOs(
+        { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15' },
+        true,
+      ),
+    ).toBe('macos');
+
+    // iOS / Android 不得被误判为桌面 macOS 或 Linux
+    expect(
+      inferInitialPlatformOs(
+        {
+          userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)',
+        },
+        true,
+      ),
+    ).toBe('unknown');
+    expect(inferInitialPlatformOs({ userAgent: 'Mozilla/5.0 (Linux; Android 15)' }, true)).toBe(
+      'unknown',
+    );
+
+    // Tauri Windows / Linux 桌面识别
+    expect(
+      inferInitialPlatformOs({ userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64)' }, true),
+    ).toBe('windows');
+    expect(inferInitialPlatformOs({ userAgent: 'Mozilla/5.0 (X11; Linux x86_64)' }, true)).toBe(
+      'linux',
+    );
+
+    // 默认非 Tauri 环境下离线壳保持 unknown
+    expect(createDisconnectedSnapshot().platform.os).toBe('unknown');
+  });
+
+  it('deviceStore.hydrated 在首份快照成功或失败结束后置为 true，中途销毁保持 false', async () => {
+    const transport = new MockStudioTransport('V2Full');
+    const store = new DeviceStore({ transport, logs: new LogsStore() });
+    expect(store.hydrated).toBe(false);
+    expect(store.loading).toBe(true);
+
+    await store.init();
+    expect(store.hydrated).toBe(true);
+    expect(store.loading).toBe(false);
+    store.destroy();
+
+    // 首拉失败也必须解除首帧门控，避免离线引导永久被吞
+    const baseFail = new MockStudioTransport('V2Full');
+    const failingTransport = delegateTransport(baseFail, {
+      getStudioSnapshot: async () => {
+        throw new Error('backend offline');
+      },
+    });
+    const failStore = new DeviceStore({ transport: failingTransport, logs: new LogsStore() });
+    expect(failStore.hydrated).toBe(false);
+    await failStore.init();
+    expect(failStore.hydrated).toBe(true);
+    expect(failStore.loading).toBe(false);
+    failStore.destroy();
+
+    // init 在 getStudioSnapshot 挂起期间被销毁时不得误置 hydrated
+    let resolveSnap!: (snap: StudioSnapshotDto) => void;
+    let markSnapCalled!: () => void;
+    const snapCalled = new Promise<void>((resolve) => {
+      markSnapCalled = resolve;
+    });
+    const baseSlow = new MockStudioTransport('V2Full');
+    const slowTransport = delegateTransport(baseSlow, {
+      getStudioSnapshot: () =>
+        new Promise<StudioSnapshotDto>((resolve) => {
+          resolveSnap = resolve;
+          markSnapCalled();
+        }),
+    });
+    const abortedStore = new DeviceStore({ transport: slowTransport, logs: new LogsStore() });
+    const pending = abortedStore.init();
+    await snapCalled;
+    abortedStore.destroy();
+    resolveSnap(createMockSnapshot('V2Full'));
+    await pending;
+    expect(abortedStore.hydrated).toBe(false);
+  });
+
+  it('社区评论匿名可读、未登录发评透传结构化错误、登录后发评同步递增全部列表计数', async () => {
+    const transport = new MockStudioTransport('V2Full');
+    const store = new DeviceStore({ transport, logs: new LogsStore() });
+    await store.init();
+    await store.refreshCommunityAll();
+
+    const target = store.communityPresets.find((p) => p.id === 'hub-vdsf-nearfield');
+    expect(target).toBeDefined();
+    if (!target) return;
+    const initialCount = target.commentsCount;
+
+    // 1. 匿名拉取评论列表
+    const initialComments = await store.loadCommunityComments(target.id);
+    expect(initialComments.length).toBeGreaterThanOrEqual(2);
+    expect(initialComments[0]?.peqConfigId).toBe(target.id);
+
+    // 2. 未登录发评必须拒绝并原样抛出结构化 CommandError
+    await expect(store.postCommunityComment(target.id, '未登录测试')).rejects.toMatchObject({
+      code: 'INVALID_ARGS',
+      details: { reason: 'community_auth_required', scope: 'community' },
+    });
+    expect(store.communityCommentsError?.details?.reason).toBe('community_auth_required');
+
+    // 3. 登录并收藏该预设，确保收藏列表与主列表同步递增 commentsCount
+    const signedIn = await store.loginCommunity({
+      region: 'cn',
+      authMode: 'password',
+      account: 'listener@example.com',
+      secret: 'DemoPass123',
+    });
+    expect(signedIn).toBe(true);
+    await store.toggleCommunityFavorite(target.id);
+    await store.refreshFavoriteCommunityPresets();
+
+    const posted = await store.postCommunityComment(target.id, '桌面 60cm 试听结像非常稳');
+    expect(posted.peqConfigId).toBe(target.id);
+    expect(posted.content).toBe('桌面 60cm 试听结像非常稳');
+    expect(store.communityCommentsError).toBeNull();
+
+    const updatedMain = store.communityPresets.find((p) => p.id === target.id);
+    const updatedFav = store.favoriteCommunityPresets.find((p) => p.id === target.id);
+    expect(updatedMain?.commentsCount).toBe(initialCount + 1);
+    expect(updatedFav?.commentsCount).toBe(initialCount + 1);
+
+    // 4. 再次拉取评论列表包含新发表的评论
+    const reloaded = await store.loadCommunityComments(target.id);
+    expect(reloaded.some((c) => c.id === posted.id && c.content === posted.content)).toBe(true);
+
+    store.destroy();
   });
 });

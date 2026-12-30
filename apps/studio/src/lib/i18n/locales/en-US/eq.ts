@@ -4,33 +4,16 @@ export const eq = {
   title: 'Parametric EQ · Real-Time RBJ Biquad Response',
   subtitle:
     'Click curve nodes or band cards below to tune frequency, gain, Q and filter type; batch commits lower headroom briefly to prevent pops',
-  importApoButton: 'Import Room Cal / APO',
   applyAtomicButton: 'Apply EQ + Headroom',
-  resetFlatButton: 'Reset Flat',
-  apoImportNotice:
-    'Loaded REW / Equalizer APO reference curve and calculated anti-clipping pre-gain headroom',
   preGain: {
     title: 'Pre-Gain Headroom (Anti-Clipping, [-128.0, 0.0] dB)',
-    autoRecommend: (dbText: string) => `Auto ${dbText} dB`,
-    zeroDb: '0.0 dB',
-    muteFloor: '-128.0 dB Mute Floor',
-    muteFloorBadge: 'Muted (-128.0 dB) · Slider protected against sudden jumps',
-    restoreRecommended: (dbText: string) => `Restore Recommended (${dbText} dB)`,
-    restoreZeroDb: 'Restore 0.0 dB',
-    sliderAriaLabel: 'Pre-gain anti-clipping headroom',
     warning:
       'Only 0.0 dB or negative attenuation is allowed to prevent digital clipping. On stock 1.2.5 firmware, confirm settings before committing.',
   },
   bandEditor: {
     gainLabel: (bandNumber: number) => `Band #${bandNumber} Gain`,
-    gainAriaLabel: 'Selected band gain',
     qLabel: (minQ: number, maxQ: number) => `Quality Factor (Q: ${minQ}–${maxQ})`,
-    qAriaLabel: 'Selected band Q factor',
     freqLabel: (minHz: number, maxHz: number) => `Center Frequency (${minHz}–${maxHz} Hz)`,
-    freqAriaLabel: 'Selected band center frequency',
-    freqInvalidError: (minHz: number, maxHz: number) =>
-      `Enter a valid number within ${minHz}–${maxHz} Hz; reverted to previous frequency.`,
-    filterTypeLabel: 'Filter Type:',
   },
   filterTypes: {
     Peaking: 'Peaking (PK)',
@@ -40,7 +23,6 @@ export const eq = {
     HighPass: 'High Pass (HP)',
     Off: 'Bypass (OFF)',
   },
-  builtInPresetsLabel: 'Built-in Reference Presets:',
   curve: {
     svgAriaLabel: 'Parametric EQ RBJ biquad frequency response preview',
     selectBandAriaLabel: (bandNumber: number, freqHz: number) =>
@@ -70,6 +52,24 @@ export const eq = {
     dirtyBadge: 'Unsaved Changes',
     previewingSource: (name: string) => `Previewing: ${name}`,
     clearPreviewSource: 'Exit Preview',
+    aiBandLimitBadge: (limit: number) => `Up to ${limit} bands`,
+    aiGenerateWithLimit: (limit: number) => `Generate up to ${limit} bands`,
+    bandPresets: {
+      label: 'Band Layout',
+      ariaLabel: 'Select MM3A parametric EQ band layout preset',
+      chipLabel: (count: number) => `${count}B`,
+      lockedTooltip: (count: number) =>
+        `${count}-band layout requires upgrading to full custom firmware`,
+      items: {
+        '3': '3-Band · Minimal low, mid, and high tonal balance',
+        '5': '5-Band · Bass extension, desk bounce, and presence',
+        '8': '8-Band · Standard layout compatible with MOONDROP Hub',
+        '10': '10-Band · Classic ISO 1-octave ten-band grid',
+        '12': '12-Band · Dense 45–300 Hz bass and desk-mode control',
+        '16': '16-Band · 1/3-octave low-end room calibration grid',
+        '18': '18-Band · Full-resolution tuning with 25 Hz subsonic slot',
+      },
+    },
     zones: {
       subBass: 'Sub-Bass',
       bass: 'Bass',
@@ -106,6 +106,9 @@ export const eq = {
     extendedSlotBadge: 'Extended',
     scrollLeftAria: 'Scroll band channels left',
     scrollRightAria: 'Scroll band channels right',
+    bankSwitcherAria: 'Switch multi-band fader bank view',
+    bankRange: (start: number, end: number) => `Bank ${start}–${end}`,
+    dualRowLabel: 'Dual Row',
   },
   rail: {
     presetLabel: 'Preset',
@@ -125,6 +128,112 @@ export const eq = {
     stashDelete: 'Delete',
     stashDefaultName: (n: number) => `Stash #${n}`,
   },
+  proToolbar: {
+    bypass: 'Bypass',
+    bypassActive: 'Bypassed',
+    sortByFreq: 'Sort Hz',
+    compareDevice: 'Compare Device',
+    compareDraft: 'Back to Draft',
+    resetBand: 'Reset Band',
+    clippingWarning: (peak: string) => `Peak exceeds 0 dB (${peak}). Align pre-gain headroom.`,
+    alignPreGain: 'Align Headroom',
+    yRangeLabel: 'Scale',
+    doubleClickHint: 'Double-click to add · Scroll for Q · ⌘Z Undo',
+  },
+  curatedPresets: {
+    title: 'MM3A Curated Acoustic Presets',
+    subtitle: 'Tuned for placement, listening level, and taste. Preview locally before writing.',
+    bandCount: (n: number) => `${n} bands`,
+    loadPreview: 'Load Preview',
+    activeBadge: 'Active',
+    categories: {
+      all: 'All',
+      nearfield: 'Nearfield',
+      high_volume: 'High Volume',
+      low_volume: 'Low Volume',
+      media_vocal: 'Media & Vocal',
+      gaming: 'Gaming',
+      reference: 'Reference',
+    },
+    volumeTags: {
+      any: 'All Levels',
+      low_mid: 'Low–Mid Level',
+      high_spl: 'High-SPL Ready',
+    },
+    volumeAdvice: {
+      highSplNotice:
+        'Listening level is high with strong low-end boost. Try High-Volume Dynamic Guard for cleaner playback.',
+      lowVolNotice:
+        'At quiet listening levels, try Low-Volume Nearfield Precision for richer bass and treble balance.',
+      applySuggested: 'Preview',
+    },
+    items: {
+      mm3a_desktop_minimal_2b: {
+        name: 'Minimal Desktop 2-Band',
+        summary:
+          'Gently tames desk-bounce mid-bass bloom while preserving the natural open midrange and treble.',
+      },
+      mm3a_near_wall_3b: {
+        name: 'Near-Wall Bass Control',
+        summary:
+          'Reduces boundary bass buildup when placed close to walls or corners for cleaner imaging.',
+      },
+      mm3a_driver_safe_balance_4b: {
+        name: 'Balanced Driver Care',
+        summary:
+          'Smooths sub-bass and mid-bass transitions for relaxed daily listening and composed dynamics.',
+      },
+      mm3a_warm_studio_5b: {
+        name: 'Warm Nearfield Studio',
+        summary:
+          'Adds subtle mid-bass warmth and softens upper-mid edge for fatigue-free long sessions.',
+      },
+      mm3a_controlled_sub_6b: {
+        name: 'Controlled Sub-Bass',
+        summary: 'Extends low-end weight with tight transient control while avoiding muddiness.',
+      },
+      mm3a_vocal_podcast_6b: {
+        name: 'Clear Vocal & Podcast',
+        summary:
+          'Cleans up lower-mid chestiness and lifts vocal presence for crisp podcasts and singing.',
+      },
+      mm3a_cinema_dialogue_6b: {
+        name: 'Cinema Dialogue & Depth',
+        summary:
+          'Balances cinematic low-end scale with articulate speech clarity for desktop movie watching.',
+      },
+      mm3a_late_night_loudness_6b: {
+        name: 'Late-Night Loudness',
+        summary:
+          'Applies gentle equal-loudness contour lift so quiet night sessions stay full and detailed.',
+      },
+      mm3a_fps_imaging_7b: {
+        name: 'Competitive FPS Imaging',
+        summary:
+          'Trims low-end rumble and highlights spatial cues to make footsteps and direction easier to read.',
+      },
+      mm3a_vdsf_reference_8b: {
+        name: 'VDSF Nearfield Reference',
+        summary:
+          'Precision nearfield calibration aligned with the MOONDROP VDSF target for neutral accuracy.',
+      },
+      mm3a_high_spl_guard_6b: {
+        name: 'High-Volume Dynamic Guard',
+        summary:
+          'Controls excess sub-bass excursion and keeps mids and highs clean at elevated listening levels.',
+      },
+      mm3a_high_spl_max_clean_7b: {
+        name: 'High-SPL Ultra Clean',
+        summary:
+          'Deeply optimizes low-end roll-off and upper-mid smoothness for composed, crisp loud playback.',
+      },
+      mm3a_low_vol_precision_6b: {
+        name: 'Low-Volume Nearfield Precision',
+        summary:
+          'Tailored for quiet desk listening with refined bass contour and delicate treble micro-detail.',
+      },
+    },
+  },
   autoeq: {
     title: 'Room Calibration AutoEQ · Solver',
     subtitle:
@@ -142,6 +251,13 @@ export const eq = {
     },
     maxBoostLabel: (db: string) => `Max Single-Band Boost Cap: +${db} dB`,
     maxBoostAriaLabel: 'AutoEQ maximum boost cap',
+    freqRangeLabel: 'Fit Frequency Range',
+    bandCountLabel: 'Target Bands',
+    bandCountAriaLabel: 'Select AutoEQ target band count',
+    bandCountHint: (limit: number) => `Current device supports up to ${limit} bands`,
+    rangeFull: 'Full Range (20–20k Hz)',
+    rangeBassOnly: 'Bass Only (20–500 Hz)',
+    rangeMidBass: 'Low & Mids (20–2k Hz)',
     solveButton: 'Solve PEQ',
     solvingButton: 'Solving...',
     applySolutionButton: 'Apply Solution',
@@ -185,6 +301,8 @@ export const eq = {
     textareaAriaLabel: 'Equalizer APO and REW text editor',
     previewSummary: (activeBands: number, safePreGain: string) =>
       `Parsed: ${activeBands} active filters · Recommended Pre-Gain ${safePreGain} dB`,
+    bandLimitHint: (limit: number) =>
+      `Current device supports importing and exporting up to ${limit} filter bands`,
     clampedPositiveNotice: (rawPreamp: string, safePreGain: string) =>
       `Positive Preamp (${rawPreamp} dB) detected and limited to ${safePreGain} dB to prevent digital clipping`,
   },
@@ -192,11 +310,8 @@ export const eq = {
     title: 'MOONDROP Official Tuning Community · MOONDROP Hub',
     subtitle:
       'hub.moondroplab.tech · Multi-region sync, favorites & one-click publish of active PEQ',
-    syncedAccount: (account: string, regionLabel: string) =>
-      `Signed in (${regionLabel}): ${account}`,
     signInButton: 'Sign In to MOONDROP Hub',
     signOutButton: 'Sign Out',
-    regionLabel: 'Service Region',
     regions: {
       cn: 'China Mainland (CN)',
       en: 'Global Overseas (EN)',
@@ -242,7 +357,6 @@ export const eq = {
       submittingButton: 'Creating Account...',
     },
     searchPlaceholder: 'Search preset title, tag or author...',
-    searchButton: 'Search',
     refreshButton: 'Refresh',
     publishToggleButton: 'Publish Active PEQ',
     publishTitlePlaceholder: 'Preset title (e.g. MM3A 60cm Desk Calibration)',
@@ -250,9 +364,12 @@ export const eq = {
     publishTagPlaceholder: 'Tag (e.g. Nearfield / Vocal)',
     publishSubmitButton: 'Publish to Hub',
     publishSignInHint: 'Sign in to your MOONDROP Hub account before publishing presets',
+    publishBandLimitBlocked: (activeCount: number, communityLimit: number) =>
+      `MOONDROP Hub supports up to ${communityLimit} active bands (${activeCount} currently active). Reduce or bypass extra bands in the workbench before publishing`,
+    publishInactiveOmittedHint: (activeCount: number, communityLimit: number) =>
+      `All ${activeCount} active filters will be packaged into the standard ${communityLimit}-band community format; bypassed slots are omitted`,
     emptyPresets: 'No matching community presets found. Try another search keyword.',
     likeAriaLabel: (title: string) => `Toggle like on ${title}`,
-    applyButton: 'Apply Preset',
     accountGuestTitle: 'Not Signed In',
     accountGuestHint:
       'Sign in to sync favorites, like presets and publish your own parametric EQ tunings',
@@ -274,9 +391,21 @@ export const eq = {
     allTags: 'All Tags',
     favoriteAction: 'Favorite',
     favoritedAction: 'Favorited',
+    unfavoriteAction: 'Unfavorite',
     localFavoriteBadge: 'Saved Locally',
-    previewInWorkbench: 'Preview',
+    pinToConsole: 'Pin to Console',
+    pinnedToConsole: 'Pinned',
+    favoritesManageTitle: 'Manage Favorites',
+    favoritesManageCount: (count: number) => `${count} favorited tunings`,
+    favoritesManageCloudHint: 'Signed in to MOONDROP Hub; favorites sync with your account',
+    favoritesManageGuestHint: 'Saved locally on this device; sign in to sync your cloud favorites',
+    favoritesManageRefresh: 'Refresh Favorites',
+    favoritesManagePruneStale: (count: number) => `Clean ${count} Stale Local`,
+    favoritesManageSignIn: 'Sign In',
+    previewInWorkbench: 'Load Preview',
     writeToDevice: 'Write',
+    writeUnavailableHint:
+      'Load into workbench preview first, or check your USB cable connection before writing',
     deletePreset: 'Delete Preset',
     bandCountTag: (count: number) => `${count}-Band`,
     preGainTag: (db: string) => `Pre ${db} dB`,
@@ -292,6 +421,33 @@ export const eq = {
     clearFilters: 'Clear Filters',
     modalTitleAuth: 'Sign In or Register',
     modalTitlePublish: 'Publish Preset to Hub',
+    comments: {
+      openAriaLabel: (title: string, count: number) =>
+        `View or post comments for ${title} (${count} comments)`,
+      openTitle: 'Comments',
+      modalTitle: 'Listening Comments',
+      countBadge: (count: number) => `${count} comments`,
+      previewButton: 'Load Preview',
+      previewLoaded: 'Loaded',
+      refreshButton: 'Refresh',
+      loading: 'Loading listener comments...',
+      loadErrorTitle: 'Could not load comments',
+      postErrorTitle: 'Could not post comment',
+      retryButton: 'Retry',
+      emptyTitle: 'No comments yet',
+      emptyHint:
+        'Preview this curve in the workbench and share your desk placement and listening notes',
+      composerLabel: 'Write a listening comment',
+      composerPlaceholder: 'Share your desk placement, listening level, or sound impressions...',
+      charCount: (current: number, max: number) => `${current} / ${max}`,
+      shortcutHint: '⌘/Ctrl + Enter to post',
+      submitButton: 'Post Comment',
+      submittingButton: 'Posting...',
+      guestNotice:
+        'Sign in to post your listening feedback. Browsing comments remains open without signing in.',
+      guestSignInButton: 'Sign In to MOONDROP Hub',
+      unknownTime: 'Just now',
+    },
     presets: {
       'hub-vdsf-nearfield': {
         title: 'VDSF Desktop Nearfield · 60cm',

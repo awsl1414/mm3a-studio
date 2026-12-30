@@ -19,7 +19,7 @@ pub use protocol::{
     DAEMON_NAME, DAEMON_RPC_SCHEMA_VERSION, DAEMON_VERSION, DEFAULT_EVENT_CHANNEL_CAPACITY,
     DaemonConfig, DaemonError, DaemonHealth, DaemonStatus, EventTopic, MAX_NDJSON_LINE_BYTES,
     OtaSessionStatus, RequestId, RpcErrorCode, RpcErrorObject, RpcEvent, RpcMethod, RpcRequest,
-    RpcResponse, ServerFrame, default_daemon_endpoint,
+    RpcResponse, ServerFrame, default_daemon_endpoint, resolve_shared_storage_paths,
 };
 pub use runtime::{DaemonRuntime, map_core_error};
 pub use server::{DaemonServer, serve_ndjson_stream};
@@ -48,23 +48,23 @@ mod tests {
         assert_eq!(runtime.current_revision(), 1);
     }
 
-    #[test]
-    fn dispatches_ping_health_and_status_over_ndjson() {
+    #[tokio::test]
+    async fn dispatches_ping_health_and_status_over_ndjson() {
         let runtime = DaemonRuntime::new(DaemonConfig::default());
 
         let ping_line = r#"{"schemaVersion":"1.0.0","kind":"request","id":1,"method":"daemon.ping","clientName":"mm3a-cli","params":{}}"#;
-        let ping_rsp = runtime.handle_ndjson_line(ping_line).unwrap();
+        let ping_rsp = runtime.handle_ndjson_line_async(ping_line).await;
         assert!(ping_rsp.ok);
         assert_eq!(ping_rsp.id, RequestId::Integer(1));
         assert_eq!(ping_rsp.result.unwrap()["pong"], Value::Bool(true));
 
         let health_line = r#"{"schemaVersion":"1.0.0","kind":"request","id":"h1","method":"daemon.health","params":{}}"#;
-        let health_rsp = runtime.handle_ndjson_line(health_line).unwrap();
+        let health_rsp = runtime.handle_ndjson_line_async(health_line).await;
         assert!(health_rsp.ok);
         assert_eq!(health_rsp.result.unwrap()["ready"], Value::Bool(true));
 
         let status_line = r#"{"schemaVersion":"1.0.0","kind":"request","id":3,"method":"daemon.status","params":{}}"#;
-        let status_rsp = runtime.handle_ndjson_line(status_line).unwrap();
+        let status_rsp = runtime.handle_ndjson_line_async(status_line).await;
         assert!(status_rsp.ok);
         assert_eq!(
             status_rsp.result.unwrap()["name"],
@@ -72,8 +72,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn rejects_stale_expected_revision_and_forbidden_wired_ota_methods() {
+    #[tokio::test]
+    async fn rejects_stale_expected_revision_and_forbidden_wired_ota_methods() {
         let runtime = DaemonRuntime::new(DaemonConfig::default());
         runtime.bump_revision();
 
@@ -92,7 +92,10 @@ mod tests {
 
         // 严禁解析不存在的有线刷机方法（如 ota.usb_hid_0x3a / ota.msc_0xf0）。
         let forbidden = r#"{"schemaVersion":"1.0.0","kind":"request","id":10,"method":"ota.usb_hid_0x3a","params":{}}"#;
-        assert!(runtime.handle_ndjson_line(forbidden).is_err());
+        let forbidden_rsp = runtime.handle_ndjson_line_async(forbidden).await;
+        assert!(!forbidden_rsp.ok);
+        assert_eq!(forbidden_rsp.id, RequestId::Integer(10));
+        assert_eq!(forbidden_rsp.error.unwrap().code, RpcErrorCode::InvalidArgs);
     }
 
     #[test]

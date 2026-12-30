@@ -69,7 +69,7 @@ UAC_VOL_STEPS = 17
 
 try:
     from capstone import Cs, CS_ARCH_RISCV, CS_MODE_RISCV32, CS_MODE_RISCVC
-    from unicorn import Uc, UC_ARCH_RISCV, UC_HOOK_CODE, UC_HOOK_MEM_WRITE, UC_MODE_RISCV32
+    from unicorn import Uc, UC_ARCH_RISCV, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_MODE_RISCV32
     from unicorn.riscv_const import (
         UC_RISCV_REG_A0 as A0,
         UC_RISCV_REG_A1 as A1,
@@ -127,8 +127,12 @@ ROM_PUSH_REGS: dict[int, tuple[int, ...]] = {
     0x84850: (RA, S0, S1, S2, S3, S4),
     0x8483E: (RA, S0, S1, S2, S3, S4, S5),
     0x8482A: (RA, S0, S1, S2, S3, S4, S5, S6),
-    0x847F8: CALLEE_SAVED,
-    0x847C0: CALLEE_SAVED,
+    0x84814: (RA, S0, S1, S2, S3, S4, S5, S6, S7),
+    0x847FC: (RA, S0, S1, S2, S3, S4, S5, S6, S7, S8),
+    0x847F8: (RA, S0, S1, S2, S3, S4, S5, S6, S7, S8, S9, S10),
+    0x847E0: (RA, S0, S1, S2, S3, S4, S5, S6, S7, S8, S9),
+    0x847C0: (RA, S0, S1, S2, S3, S4, S5, S6, S7, S8, S9, S10),
+    0x847A0: CALLEE_SAVED,
 }
 ROM_POP_REGS: dict[int, tuple[int, ...]] = {
     0x848C2: (RA,),
@@ -139,7 +143,11 @@ ROM_POP_REGS: dict[int, tuple[int, ...]] = {
     0x848AE: (RA, S0, S1, S2, S3, S4),
     0x848AA: (RA, S0, S1, S2, S3, S4, S5),
     0x848A6: (RA, S0, S1, S2, S3, S4, S5, S6),
-    0x84896: CALLEE_SAVED,
+    0x848A2: (RA, S0, S1, S2, S3, S4, S5, S6, S7),
+    0x8489E: (RA, S0, S1, S2, S3, S4, S5, S6, S7, S8),
+    0x8489A: (RA, S0, S1, S2, S3, S4, S5, S6, S7, S8, S9),
+    0x84896: (RA, S0, S1, S2, S3, S4, S5, S6, S7, S8, S9, S10),
+    0x84892: CALLEE_SAVED,
 }
 ROM_PUSH = set(ROM_PUSH_REGS.keys())
 ROM_POP = set(ROM_POP_REGS.keys())
@@ -152,8 +160,15 @@ ROM_STUBS = {
     0x840B4,  # msg_enqueue(msg_id)
     0x840DE,  # bswap16
     0x84B64,  # ble_att_notify
+    0x84CD4,  # __truncdfsf2 (IEEE-754 double -> float)
+    0x84CD8,  # __extendsfdf2 (IEEE-754 float -> double)
     0x84CDC,  # __clzsi2（前导零计数，供软浮点例程调用）
 }
+
+
+def _sext8(val: int) -> int:
+    val &= 0xFF
+    return val - 0x100 if (val & 0x80) else val
 
 
 def _sext16(val: int) -> int:
@@ -272,6 +287,16 @@ class RV32Emulator:
             self.ble_notifications.append(data)
             self.ret(0)
             return
+        if addr == 0x84CD4:  # ROM 桩：__truncdfsf2(a0:a1 -> a0)
+            d = struct.unpack("<d", struct.pack("<II", u.reg_read(A0), u.reg_read(A1)))[0]
+            self.ret(struct.unpack("<I", struct.pack("<f", d))[0])
+            return
+        if addr == 0x84CD8:  # ROM 桩：__extendsfdf2(a0 -> a0:a1)
+            f = struct.unpack("<f", struct.pack("<I", u.reg_read(A0)))[0]
+            lo, hi = struct.unpack("<II", struct.pack("<d", f))
+            u.reg_write(A1, hi)
+            self.ret(lo)
+            return
         if addr == 0x84CDC:  # ROM 桩：__clzsi2(a0)
             v = u.reg_read(A0) & 0xFFFFFFFF
             self.ret(32 - v.bit_length())
@@ -281,22 +306,26 @@ class RV32Emulator:
         if size == 4 or (addr >= FLASH or 0x16000 <= addr < 0x18000 or 0x20C00 <= addr < 0x2BC00):
             word = int.from_bytes(u.mem_read(addr, 4), "little")
             opcode = word & 0x7F
-            if opcode == 0x03 and ((word >> 12) & 0x7) == 7 and ((word >> 25) & 0x7F) == 0x10:
+            f3 = (word >> 12) & 0x7
+            f7 = (word >> 25) & 0x7F
+            if opcode == 0x03 and f3 == 7 and f7 in (0x10, 0x20):
                 rd = (word >> 7) & 0x1F
                 rs1 = (word >> 15) & 0x1F
                 rs2 = (word >> 20) & 0x1F
-                val = self.read_u(_u32(u.reg_read(A0 - 10 + rs1) + u.reg_read(A0 - 10 + rs2)), 4)
+                nbytes = 4 if f7 == 0x10 else 1
+                val = self.read_u(_u32(u.reg_read(A0 - 10 + rs1) + u.reg_read(A0 - 10 + rs2)), nbytes)
                 u.reg_write(A0 - 10 + rd, val)
                 u.reg_write(PC, addr + 4)
                 return
-            if word in (0x10054533, 0x10054433):
+            if opcode == 0x33 and f7 == 0x08 and f3 in (4, 6):
                 rd = (word >> 7) & 0x1F
                 rs1 = (word >> 15) & 0x1F
-                v = _sext16(u.reg_read(A0 - 10 + rs1))
+                raw_v = u.reg_read(A0 - 10 + rs1)
+                v = _sext16(raw_v) if f3 == 4 else _sext8(raw_v)
                 u.reg_write(A0 - 10 + rd, _u32(v))
                 u.reg_write(PC, addr + 4)
                 return
-            if opcode == 0x33 and ((word >> 25) & 0x7F) == 0x02 and ((word >> 12) & 0x7) == 5:
+            if opcode == 0x33 and f7 == 0x02 and f3 == 5:
                 rd = (word >> 7) & 0x1F
                 rs1 = (word >> 15) & 0x1F
                 rs2 = (word >> 20) & 0x1F
@@ -1325,6 +1354,7 @@ def _case_u02_module_b_hid_and_flash(xcod: bytes, is_full: bool, profile_id: int
         assert r26_p1 is not None and r26_p1[:6] == bytes([0x4B, 0x80, 0x26, 24, 0x21, 0x01])
         assert struct.unpack_from("<HHHBB", r26_p1, 6) == (0x1234, 0xFE10, 0x5678, 10, 0x02)
         assert r26_p1[14] == 2  # bt_conn_state
+        assert r26_p1[15] == 18 and r26_p1[16] == 0x01  # max_peq_bands=18, CAP_PEQ_18BAND
         extra = {
             "hid_39_get": r39[:5].hex(),
             "hid_2e_off": r2e_off[:6].hex(),
@@ -1714,7 +1744,7 @@ def _case_u04_guard_v2_and_gaia_f31(xcod: bytes, is_full: bool, profile_id: int)
     assert r_led == bytes([0x00, 0x1D, 0x3F, 0x06, 1, 128, 10, 20, 30])
     r_snap = send_f31(0x07)
     assert len(r_snap) == 20 and r_snap[:6] == bytes([0x00, 0x1D, 0x3F, 0x07, 0x20, profile_id])
-    assert r_snap[19] == (0x80 | 10)  # ldac=1, sr=10 (96 kHz)
+    assert r_snap[19] == (0x80 | 0x10 | 10)  # ldac=1, cap_peq_18band=1, sr=10 (96 kHz)
     r_boot = send_f31(0x09, bytes([2, 0x28, 0x28]))
     assert r_boot[:5] == bytes([0x00, 0x1D, 0x3F, 0x09, 2])
     r_bad = send_f31(0x04, bytes([99]))
@@ -2191,7 +2221,7 @@ def _case_u07_adversarial_boundary_matrix(
             emu_l.hid_replies.clear()
             emu_l.u.mem_write(0x64000, pkt.ljust(64, b"\x00"))
             emu_l.run(FLASH + 0x0C048, stop=DONE, args=(0x64000, 64), seed_sentinels=True)
-        # P1-4: v2-lite 短传输长度 s2 < 4 与 s2 < 4 + in[3] 严格拒收（零回包、零状态改写、ABI 守恒）
+        # v2-lite 短传输长度 s2 < 4 与 s2 < 4 + in[3] 严格拒收（零回包、零状态改写、ABI 守恒）
         emu_l.write_u(0x4E551, 0, 1)
         emu_l.write_u(0x2BBF0, 0, 1)
         short_lite_cases = [
@@ -2499,7 +2529,7 @@ def _case_u07_adversarial_boundary_matrix(
     persist_cases += 2
 
     # B7) HID 0x3C sub 4 / F31 op 0x0E BT_MULTIPOINT_LABS: 默认 persist=1，显式 persist=0 零写盘；
-    # 同步校验 P1-1（清除 A2DP LDAC 能力位 *(u16*)0x17E4E bit6）与 P1-2（GAIA F31 op 0x0E 先发 ACK 再调 0x1005E66C）
+    # 同步校验清除 A2DP LDAC 能力位 *(u16*)0x17E4E bit6，以及 GAIA F31 op 0x0E 先发 ACK 再调 0x1005E66C
     emu_p.calls.clear()
     st_p["events"].clear()
     emu_p.write_u(0x17E4E, 0x0045, 2)  # 预置 bit6 (LDAC) 与 bit0/bit2
@@ -2508,7 +2538,7 @@ def _case_u07_adversarial_boundary_matrix(
     assert emu_p.read_u(0x17E4E, 2) == 0x0005, f"HID 0x3C sub4 未清除 0x17E4E bit6：{emu_p.read_u(0x17E4E, 2):#x}"
     assert len(emu_p.calls.get("bt_multipoint_apply", [])) == 1
     _cold_boot(emu_p, st_p)
-    assert emu_p.read_u(0x17E54) == 1 and emu_p.read_u(0x4E53B) == 1  # 临时修改未落盘，冷启恢复原态
+    assert emu_p.read_u(0x17E54) == 1 and emu_p.read_u(0x4E53B) == 1  # persist=0 仅写 RAM 未落盘，冷启恢复原态
     emu_p.calls.clear()
     st_p["events"].clear()
     emu_p.write_u(0x17E4E, 0x0045, 2)
@@ -2518,14 +2548,14 @@ def _case_u07_adversarial_boundary_matrix(
     assert len(emu_p.calls.get("cm_sync", [])) == 1
     assert (0xF7, 1) in emu_p.calls.get("cm_write", []) and (0xD0, 16) in emu_p.calls.get("cm_write", [])
     assert len(emu_p.calls.get("bt_multipoint_apply", [])) == 1
-    # P1-2: 严格断言 stock_gaia_send 先于 0x1005E66C (stock_bt_multipoint_apply)
+    # 严格断言 stock_gaia_send 先于 0x1005E66C (stock_bt_multipoint_apply)
     ev_kinds = [ev[0] for ev in st_p["events"] if ev[0] in ("gaia_send", "bt_multipoint_apply")]
     assert ev_kinds == ["gaia_send", "bt_multipoint_apply"], f"F31 op 0x0E 调用时序错误：{ev_kinds}"
-    # P1-2: GET op 0x0E 仅发回复，绝不调用 0x1005E66C
+    # GET op 0x0E 仅发回复，绝不调用 0x1005E66C
     st_p["events"].clear()
     assert _f31(emu_p, 0x0E) == bytes([0x00, 0x1D, 0x3F, 0x0E, 1, 1])
     assert [ev[0] for ev in st_p["events"] if ev[0] in ("gaia_send", "bt_multipoint_apply")] == ["gaia_send"]
-    # P1-1: 模拟持久化 multipoint=1 后官方 App 重新写 SYS+0x4F=1 再重入 bt_cfg_init (0x10021EF6..0x10021F06)
+    # 模拟持久化 multipoint=1 后官方 App 重新写 SYS+0x4F=1 再重入 bt_cfg_init (0x10021EF6..0x10021F06)
     _cold_boot(emu_p, st_p)
     assert emu_p.read_u(0x17E54) == 2 and emu_p.read_u(0x4E53B) == 0 and st_p["game_mode"] == 1
     emu_p.write_u(0x4E53B, 1, 1)
@@ -2658,7 +2688,7 @@ def _case_u07_adversarial_boundary_matrix(
         assert st_ac["events"][0] == ("acm_i2s_reinit",), f"{label} 未调 acm_i2s_reinit"
         chips = {ev[1] for ev in st_ac["events"][1:] if ev[0] == "i2c_write" and ev[2] == 0x7C}
         assert chips == {0x58, 0x5C}, f"{label} 后未重应用平衡衰减"
-    # P1-3: 开启单声道 (0x2BBF5=1) 后，触发采样率重初始化 (0x100237C0) 与切 L/R (HID 0x30) 必须同步重应用平衡与单声道矩阵
+    # 开启单声道 (0x2BBF5=1) 后，触发采样率重初始化 (0x100237C0) 与切 L/R (HID 0x30) 必须同步重应用平衡与单声道矩阵
     _hid(emu_ac, bytes([0x4B, 0x01, 0x3D, 0x02, 0x02, 0x01]))
     assert emu_ac.read_u(0x2BBF5) == 1
     for label, fn in (
@@ -2719,7 +2749,7 @@ def _case_u07_adversarial_boundary_matrix(
     r_0d = _f31(emu_g, 0x0D, bytes([1]))
     assert len(r_0d) == 5 and r_0d == bytes([0x00, 0x1D, 0x3F, 0x0D, 1]) and len(emu_g.calls.get("bt_clear_pdl", [])) == 1
     assert _f31(emu_g, 0x0D, bytes([2])) == bytes([0x00, 0x1D, 0x3F, 0x8D, 0x05])
-    # op 0x0E GET/SET (6 B) + LDAC 互斥与 P1-4 en==0 非法布尔值拒收
+    # op 0x0E GET/SET (6 B) + LDAC 互斥与 en==0 非法布尔值拒收
     assert _f31(emu_g, 0x0E) == bytes([0x00, 0x1D, 0x3F, 0x0E, 0, 0])  # mp=0, ldac_forced_off=0 (LDAC=1)
     assert _f31(emu_g, 0x0E, bytes([1, 0])) == bytes([0x00, 0x1D, 0x3F, 0x8E, 0x05])  # force_disable_ldac=0 拒收!
     assert _f31(emu_g, 0x0E, bytes([1])) == bytes([0x00, 0x1D, 0x3F, 0x8E, 0x05])     # 截断帧拒收!
@@ -2733,7 +2763,7 @@ def _case_u07_adversarial_boundary_matrix(
     r_0e = _f31(emu_g, 0x0E, bytes([1, 1, 0]))
     assert len(r_0e) == 6 and r_0e == bytes([0x00, 0x1D, 0x3F, 0x0E, 1, 1])
 
-    # P2-2: HID 0x26 仅允许 len=0 或 page∈{0,1}，严格拒绝 page>=2（禁止静默回退 page=0）
+    # HID 0x26 仅允许 len=0 或 page∈{0,1}，严格拒绝 page>=2（禁止静默回退 page=0）
     r_26_0 = _hid(emu_g, bytes([0x4B, 0x80, 0x26, 0x00]))
     assert r_26_0 is not None and r_26_0[:5] == bytes([0x4B, 0x80, 0x26, 24, 0x20])
     r_26_p0 = _hid(emu_g, bytes([0x4B, 0x80, 0x26, 0x01, 0x00]))
@@ -2743,7 +2773,7 @@ def _case_u07_adversarial_boundary_matrix(
     for bad_pg in (2, 3, 0xFF):
         assert _hid(emu_g, bytes([0x4B, 0x80, 0x26, 0x01, bad_pg])) is None, f"HID 0x26 必须拒绝 page={bad_pg}"
 
-    # P1-4: 全量 USB HID 短传输长度 s2 < 4 与 s2 < 4 + in[3] 严格拒收（零回包、零副作用、ABI 守恒）
+    # 全量 USB HID 短传输长度 s2 < 4 与 s2 < 4 + in[3] 严格拒收（零回包、零副作用、ABI 守恒）
     short_hid_cases = [
         (bytes([0x4B, 0x01, 0x01, 0x00]), 3),
         (bytes([0x4B, 0x01, 0x04, 0x01, 0x00]), 4),
@@ -2774,8 +2804,8 @@ def _case_u07_adversarial_boundary_matrix(
     assert len(_f31(emu_g, 0x0F, bytes([0x02]))) == 6
     for bad_sub in (0x00, 0x03, 0x80, 0x81):
         assert _f31(emu_g, 0x0F, bytes([bad_sub])) == bytes([0x00, 0x1D, 0x3F, 0x8F, 0x05])
-    # 非法 op（0x00/0x10/0x7F -> err 0x01；0x80/0xFF -> 静默丢弃；截断短帧 0..3 B / 错 vendor / transport=2 -> 静默丢弃）
-    for bad_op in (0x00, 0x10, 0x7F):
+    # 非法 op（0x00/0x11/0x7F -> err 0x01；0x80/0xFF -> 静默丢弃；截断短帧 0..3 B / 错 vendor / transport=2 -> 静默丢弃）
+    for bad_op in (0x00, 0x11, 0x7F):
         assert _f31(emu_g, bad_op) == bytes([0x00, 0x1D, 0x3F, bad_op | 0x80, 0x01])
     for drop_op in (0x80, 0xFF):
         assert _f31_raw(emu_g, bytes([0x00, 0x1D, 0x3E, drop_op])) == []
@@ -2800,28 +2830,28 @@ def _case_u07_adversarial_boundary_matrix(
         emu_g.u.mem_write(0x64100, pdu)
         return emu_g.run(FLASH + 0x590BC, stop=DONE, args=(1, 0x12, 0, 0, 0x64100, len(pdu)), seed_sentinels=True)
 
-    # AUX (MODE=7, SOURCE=2): 0x01..0x0B & 0x0F 全部放行，0x0C/0x0D/0x0E/0x00/0x10/F16/F24/CORE 全部 ATT 0x08
+    # AUX (MODE=7, SOURCE=2): 0x01..0x0B & 0x0F..0x10 全部放行，0x0C/0x0D/0x0E/0x00/0x11/F16/F24/CORE 全部 ATT 0x08
     emu_g.write_u(0x4E4C0, 7, 1)
     emu_g.write_u(0x4E557, 2, 1)
     guard_cases = 0
-    for op in (*range(0x01, 0x0C), 0x0F):
+    for op in (*range(0x01, 0x0C), 0x0F, 0x10):
         assert _att(bytes([0x00, 0x1D, 0x3E, op])) == 0, f"AUX Guard v2 应放行 F31 op {op:#x}"
         guard_cases += 1
     for denied in (
-        bytes([0x00, 0x1D, 0x0A, 0x00]),  # P2-3: F5 op=0 拒绝!
+        bytes([0x00, 0x1D, 0x0A, 0x00]),  # F5 op=0 拒绝
         bytes([0x00, 0x1D, 0x0A, 0x07]),  # F5 op=7 拒绝
         bytes([0x00, 0x1D, 0x3E, 0x00]),
         bytes([0x00, 0x1D, 0x3E, 0x0C, 0x01]),
         bytes([0x00, 0x1D, 0x3E, 0x0D, 0x01]),
         bytes([0x00, 0x1D, 0x3E, 0x0E]),
-        bytes([0x00, 0x1D, 0x3E, 0x10]),
+        bytes([0x00, 0x1D, 0x3E, 0x11]),
         bytes([0x00, 0x1D, 0x20, 0x01]),  # F16
         bytes([0x00, 0x1D, 0x30, 0x01]),  # F24
         bytes([0x00, 0x1D, 0x00, 0x04]),  # CORE
     ):
         assert _att(denied) == 8, f"AUX Guard v2 必须拒绝 {denied.hex()}"
         guard_cases += 1
-    # P2-3: 校验 F5 op=1..5 合法长度依然放行
+    # 校验 F5 op=1..5 合法长度依然放行
     for f5_ok in (
         bytes([0x00, 0x1D, 0x0A, 0x01]),
         bytes([0x00, 0x1D, 0x0A, 0x02]),
@@ -2873,7 +2903,7 @@ def _case_u07_adversarial_boundary_matrix(
         _hid(emu_d, bytes([0x4B, 0x01, 0x3E, 0x02, 0x00, 0x01]))
         assert emu_d.read_u(0x2BBF4) == 1 and emu_d.read_u(0x2BBFA) == 1 and emu_d.read_u(0x2BBFB) == 0xE1
 
-        # F2.5) P1-4: v2-debug 0x3E 与 0x3D sub 0x80/0x81 短传输长度 s2 拒收（零 I2C/零回包/零日志）
+        # F2.5) v2-debug 0x3E 与 0x3D sub 0x80/0x81 短传输长度 s2 拒收（零 I2C/零回包/零日志）
         head_before_short = emu_d.read_u(0x2BBFA)
         for pkt, xfer_len in (
             (bytes([0x4B, 0x80, 0x3E, 0x01, 0x00]), 4),
@@ -2886,9 +2916,9 @@ def _case_u07_adversarial_boundary_matrix(
             assert _hid(emu_d, pkt, xfer_len=xfer_len) is None and not st_d["i2c_writes"]
         assert emu_d.read_u(0x2BBFA) == head_before_short
 
-        # F3) 全套非法参数与禁止写区对抗矩阵（含 W7 P0-1 & P0-2；每项必须 0 I2C 写入且自动入环 0xDF）
+        # F3) 全套非法参数与禁止写区对抗矩阵（每项必须 0 I2C 写入且自动入环 0xDF）
         forbidden_i2c_packets = [
-            # [P0-1] reg == 0x00 页选择寄存器单包切页绕过攻击（全页永久封锁）
+            # reg == 0x00 页选择寄存器单包切页绕过攻击（全页永久封锁）
             bytes([0x4B, 0x01, 0x3D, 0x08, 0x81, 0x58, 0x00, 0x00, 0x03, 0x01, 0x00, 0x20]),  # P00 -> P01:0x02
             bytes([0x4B, 0x01, 0x3D, 0x08, 0x81, 0x58, 0x00, 0x00, 0x03, 0x05, 0xAA, 0xBB]),  # P00 -> P05 DRC
             bytes([0x4B, 0x01, 0x3D, 0x08, 0x81, 0x5C, 0x00, 0x00, 0x03, 0x06, 0x11, 0x22]),  # P00 -> P06 Xover
@@ -2920,15 +2950,15 @@ def _case_u07_adversarial_boundary_matrix(
             bytes([0x4B, 0x01, 0x3D, 0x06, 0x81, 0x58, 0x05, 0x4C, 0x01, 0x00]),
             bytes([0x4B, 0x01, 0x3D, 0x06, 0x81, 0x58, 0x05, 0x74, 0x01, 0x00]),
             bytes([0x4B, 0x01, 0x3D, 0x06, 0x81, 0x5C, 0x05, 0x9C, 0x01, 0x00]),
-            # [P0-2] P04:0x8C..0xFF (前级热保护/振幅保护 DRC/AGL，含跨界写穿)
+            # P04:0x8C..0xFF (前级热保护/振幅保护 DRC/AGL，含跨界写穿)
             bytes([0x4B, 0x01, 0x3D, 0x06, 0x81, 0x58, 0x04, 0x8C, 0x01, 0x00]),
             bytes([0x4B, 0x01, 0x3D, 0x0A, 0x81, 0x5C, 0x04, 0x88, 0x05, 0, 0, 0, 0, 0]),
             bytes([0x4B, 0x01, 0x3D, 0x06, 0x81, 0x58, 0x04, 0xFF, 0x01, 0x00]),
-            # [P0-2] P0A:0x00..0x77 (DRC 分频滤波尾部)
+            # P0A:0x00..0x77 (DRC 分频滤波尾部)
             bytes([0x4B, 0x01, 0x3D, 0x06, 0x81, 0x58, 0x0A, 0x01, 0x01, 0x00]),
             bytes([0x4B, 0x01, 0x3D, 0x06, 0x81, 0x5C, 0x0A, 0x77, 0x01, 0x00]),
             bytes([0x4B, 0x01, 0x3D, 0x09, 0x81, 0x58, 0x0A, 0x76, 0x04, 0, 0, 0, 0]),
-            # [P0-2] P0C:0xD4..0xFF / P0D:0x00..0xFF / P0E:0x00..0x27 (后级保护 DRC/AGL)
+            # P0C:0xD4..0xFF / P0D:0x00..0xFF / P0E:0x00..0x27 (后级保护 DRC/AGL)
             bytes([0x4B, 0x01, 0x3D, 0x06, 0x81, 0x58, 0x0C, 0xD4, 0x01, 0x00]),
             bytes([0x4B, 0x01, 0x3D, 0x0A, 0x81, 0x5C, 0x0C, 0xD0, 0x05, 0, 0, 0, 0, 0]),
             bytes([0x4B, 0x01, 0x3D, 0x06, 0x81, 0x58, 0x0C, 0xFF, 0x01, 0x00]),
@@ -2947,7 +2977,7 @@ def _case_u07_adversarial_boundary_matrix(
             bytes([0x4B, 0x01, 0x3D, 0x06, 0x81, 0x58, 0x00, 0x0F, 0x01, 0xD0]),
             bytes([0x4B, 0x01, 0x3D, 0x06, 0x81, 0x5C, 0x00, 0x10, 0x01, 0xD0]),
             bytes([0x4B, 0x01, 0x3D, 0x08, 0x81, 0x58, 0x00, 0x0E, 0x03, 0x00, 0xD0, 0x00]),
-            # [P0-2] P04:0x20..0x2F 局部/跨界写 + 非法 Q9.23 混音系数（反相 Ch1 / 正 Ch2 / +30 dB / 超 +3 dB / 非对称）
+            # P04:0x20..0x2F 局部/跨界写 + 非法 Q9.23 混音系数（反相 Ch1 / 正 Ch2 / +30 dB / 超 +3 dB / 非对称）
             bytes([0x4B, 0x01, 0x3D, 0x09, 0x81, 0x58, 0x04, 0x20, 0x04, 1, 2, 3, 4]),
             bytes([0x4B, 0x01, 0x3D, 0x0D, 0x81, 0x5C, 0x04, 0x28, 0x08]) + bytes(8),
             bytes([0x4B, 0x01, 0x3D, 0x09, 0x81, 0x58, 0x04, 0x1E, 0x04, 1, 2, 3, 4]),
@@ -2957,7 +2987,7 @@ def _case_u07_adversarial_boundary_matrix(
             bytes([0x4B, 0x01, 0x3D, 21, 0x81, 0x58, 0x04, 0x20, 16]) + struct.pack(">iiii", 0x7FFFFFFF, 0, -0x7FFFFFFF, 0),
             bytes([0x4B, 0x01, 0x3D, 21, 0x81, 0x5C, 0x04, 0x20, 16]) + struct.pack(">iiii", 0x00B4CE09, 0, -0x00B4CE09, 0),
             bytes([0x4B, 0x01, 0x3D, 21, 0x81, 0x5C, 0x04, 0x20, 16]) + struct.pack(">iiii", 0x005A8279, 0x005A8279, -0x005A8279, -0x005A8278),
-            # [P0-2] P04:0x7C..0x83 局部/跨界写 + 非法 Q9.23 平衡系数（负值 / >0 dB / +30 dB / 非对称）
+            # P04:0x7C..0x83 局部/跨界写 + 非法 Q9.23 平衡系数（负值 / >0 dB / +30 dB / 非对称）
             bytes([0x4B, 0x01, 0x3D, 0x09, 0x81, 0x58, 0x04, 0x7C, 0x04, 0x7F, 0xFF, 0xFF, 0xFF]),
             bytes([0x4B, 0x01, 0x3D, 0x09, 0x81, 0x5C, 0x04, 0x80, 0x04, 0x00, 0x80, 0x00, 0x00]),
             bytes([0x4B, 0x01, 0x3D, 0x07, 0x81, 0x58, 0x04, 0x7B, 0x02, 0x00, 0x00]),
@@ -3373,6 +3403,820 @@ def check_5_uac_fu_restoration_and_ep0(xcod: bytes, stock_fot: bytes) -> dict:
     }
 
 
+def _rbj_biquad_fw_order(
+    freq_hz: float,
+    q: float,
+    gain_db: float,
+    type_internal: int,
+    fs: float = 48000.0,
+) -> tuple[float, float, float, float, float]:
+    """独立 Python RBJ 双二阶公式，输出对齐固件 0x10026178 词序 (b0, b2, -b1, a1, -a2)。"""
+    if type_internal == 0xFF:
+        return (1.0, 0.0, 0.0, 0.0, 0.0)
+    a = 10.0 ** (gain_db / 40.0)
+    w0 = 2.0 * math.pi * freq_hz / fs
+    cw = math.cos(w0)
+    sw = math.sin(w0)
+    alpha = sw / (2.0 * q)
+    if type_internal == 0:  # Peaking
+        b0, b1, b2 = 1.0 + alpha * a, -2.0 * cw, 1.0 - alpha * a
+        a0, a1, a2 = 1.0 + alpha / a, -2.0 * cw, 1.0 - alpha / a
+    elif type_internal == 1:  # LowPass
+        b0, b1, b2 = (1.0 - cw) / 2.0, 1.0 - cw, (1.0 - cw) / 2.0
+        a0, a1, a2 = 1.0 + alpha, -2.0 * cw, 1.0 - alpha
+    elif type_internal == 2:  # HighPass
+        b0, b1, b2 = (1.0 + cw) / 2.0, -(1.0 + cw), (1.0 + cw) / 2.0
+        a0, a1, a2 = 1.0 + alpha, -2.0 * cw, 1.0 - alpha
+    elif type_internal == 3:  # LowShelf
+        s = 2.0 * math.sqrt(a) * alpha
+        b0 = a * ((a + 1.0) - (a - 1.0) * cw + s)
+        b1 = 2.0 * a * ((a - 1.0) - (a + 1.0) * cw)
+        b2 = a * ((a + 1.0) - (a - 1.0) * cw - s)
+        a0 = (a + 1.0) + (a - 1.0) * cw + s
+        a1 = -2.0 * ((a - 1.0) + (a + 1.0) * cw)
+        a2 = (a + 1.0) + (a - 1.0) * cw - s
+    elif type_internal == 4:  # HighShelf
+        s = 2.0 * math.sqrt(a) * alpha
+        b0 = a * ((a + 1.0) + (a - 1.0) * cw + s)
+        b1 = -2.0 * a * ((a - 1.0) + (a + 1.0) * cw)
+        b2 = a * ((a + 1.0) + (a - 1.0) * cw - s)
+        a0 = (a + 1.0) - (a - 1.0) * cw + s
+        a1 = 2.0 * ((a - 1.0) - (a + 1.0) * cw)
+        a2 = (a + 1.0) - (a - 1.0) * cw - s
+    else:
+        raise ValueError(f"未知内部滤波类型：{type_internal}")
+    return (b0 / a0, b2 / a0, -(a1 / a0), b1 / a0, -(a2 / a0))
+
+
+def _assert_biquad_stable(fw_words: tuple[int, int, int, int, int], label: str) -> None:
+    """校验固件 Q5.27 Biquad (b0, b2, -a1, b1, -a2) 满足 Schur-Cohn 极点稳定条件：|a2| < 1 且 |a1| < 1 + a2。"""
+    scale = float(1 << 27)
+    a1 = -fw_words[2] / scale
+    a2 = -fw_words[4] / scale
+    assert abs(a2) < 1.0 and abs(a1) < 1.0 + a2, (
+        f"IIR 极点不稳定 [{label}]: a1={a1:.6f}, a2={a2:.6f}, words={[hex(w & 0xFFFFFFFF) for w in fw_words]}"
+    )
+
+
+def _fw_biquad_mag_db(fw_words: tuple[int, int, int, int, int], freq: float, fs: float = 48000.0) -> float:
+    """按固件 0x10026178 词序 (b0, b2, -a1, b1, -a2) 计算单段 Q5.27 Biquad 在 freq Hz 的幅频响应 (dB)。"""
+    scale = float(1 << 27)
+    b0 = fw_words[0] / scale
+    b2 = fw_words[1] / scale
+    a1 = -fw_words[2] / scale
+    b1 = fw_words[3] / scale
+    a2 = -fw_words[4] / scale
+    w = 2.0 * math.pi * freq / fs
+    z1 = cmath.exp(-1j * w)
+    z2 = z1 * z1
+    h = (b0 + b1 * z1 + b2 * z2) / (1.0 + a1 * z1 + a2 * z2)
+    return 20.0 * math.log10(max(abs(h), 1e-12))
+
+
+def check_7_peq_18band_end_to_end(xcod_125: bytes, fot_125: bytes) -> dict:
+    """Check 7：对称 18 段硬件 PEQ 全边界笛卡尔积与双盲对抗验证。"""
+    base_img = fot_tool.parse_fot(fot_125)
+    base_xres_entries = {e.name: e for e in fot_tool.parse_xres(base_img.xres)}
+    hifi4_sram_entry = base_xres_entries["hifi4_sram.bin"]
+    hifi4_iram_entry = base_xres_entries["hifi4_iram.bin"]
+    base_hifi4_sram_sha = fot_tool.sha256_hex(
+        base_img.xres[hifi4_sram_entry.offset : hifi4_sram_entry.offset + hifi4_sram_entry.size]
+    )
+    base_hifi4_iram_sha = fot_tool.sha256_hex(
+        base_img.xres[hifi4_iram_entry.offset : hifi4_iram_entry.offset + hifi4_iram_entry.size]
+    )
+    stock_flat_70b = xcod_125[0x93088 : 0x93088 + 70]
+    stock_code_25198 = xcod_125[0x004598 : 0x004906]
+    stock_spp_25508 = xcod_125[0x004908 : 0x004CCE]
+
+    built: dict[str, tuple[fot_tool.FotImage, dict]] = {}
+    for pname in ("v2-lite", "v2-full", "v2-debug"):
+        prof = build_patch.load_profile(DEFAULT_PROFILES_DIR / f"{pname}.toml", MANIFEST)
+        patched_bytes, audit = build_patch.build_patched_fot(prof, fot_125, MANIFEST)
+        built[pname] = (fot_tool.parse_fot(patched_bytes), audit)
+
+    # 1) 全镜像不变区与三档位物理隔离核验
+    lite_img = built["v2-lite"][0]
+    full_img = built["v2-full"][0]
+    for cid in ("R2", "C16", "C17", "C7", "C10", "C15"):
+        cave = MANIFEST.cave_by_id(cid)
+        assert cave is not None
+        assert lite_img.xcod[cave.xcod_start : cave.xcod_end + 1] == b"\x00" * cave.size_bytes, (
+            f"v2-lite 不得触碰洞位 {cid}"
+        )
+    for cid in ("C7", "C10", "C15"):
+        cave = MANIFEST.cave_by_id(cid)
+        assert cave is not None
+        assert full_img.xcod[cave.xcod_start : cave.xcod_end + 1] == b"\x00" * cave.size_bytes, (
+            f"v2-full 必须保持调试洞位 {cid} 100% 全零"
+        )
+    for aid in (
+        "hid09_get_18band",
+        "hid09_set_18band",
+        "hid09_trigger_18band",
+        "peq_18band_s11_hi",
+        "peq_18band_s11_lo",
+        "peq_18band_biquad_safe",
+        "peq_18band_boot_load",
+        "gaia_f5_0a05_18band",
+        "gaia_f5_0a06_18band",
+    ):
+        anc = MANIFEST.anchor_by_id(aid)
+        assert anc is not None
+        assert (
+            lite_img.xcod[anc.xcod_offset : anc.xcod_offset + anc.length_bytes]
+            == anc.stock_bytes
+        ), f"v2-lite 不得改动 18 段 PEQ 锚点 {aid}"
+
+    # 校验 v2-lite 绝不上报 18 段 PEQ 能力（HID 0x26 无回复，F31 0x07 无回复，F5 0x0A05 page=1 仍仅回 60 B 原厂表）
+    emu_lite = RV32Emulator(lite_img.xcod)
+    emu_lite.write_u(0x40428, 1, 1)
+    emu_lite.write_u(0x14281, 14, 1)
+    emu_lite.u.mem_write(0x24FF0, xcod_125[0x930D0 : 0x930D0 + 60])
+    emu_lite.custom_hooks[FLASH + 0x0E46E] = lambda e, _a: (
+        e.hid_replies.append(bytes(e.u.mem_read(e.u.reg_read(A0), e.u.reg_read(A1)))),
+        e.ret(0),
+        True,
+    )[2]
+    emu_lite.custom_hooks[FLASH + 0x58EB4] = lambda e, _a: (
+        e.ble_notifications.append(bytes(e.u.mem_read(e.u.reg_read(A1), e.u.reg_read(A2)))),
+        e.ret(0),
+        True,
+    )[2]
+    emu_lite.custom_hooks[0x2B0D8] = lambda e, _a: (e.ret(1), True)[1]
+    emu_lite.u.mem_write(0x64000, bytes([HID_REPORT_ID, HID_OP_READ, 0x26, 0x01, 0x01]).ljust(64, b"\x00"))
+    emu_lite.run(FLASH + 0x0C048, stop=DONE, args=(0x64000, 64), seed_sentinels=True)
+    assert emu_lite.hid_replies == [], "v2-lite 不得响应 HID 0x26 page=1"
+    emu_lite.u.mem_write(0x38004, bytes([0x00, 0x1D, 0x3E, 0x07]))
+    emu_lite.run(FLASH + 0x28176, stop=DONE, args=(0x38004, 4, 1), seed_sentinels=True)
+    assert emu_lite.ble_notifications == [], "v2-lite 不得响应 F31 op 0x07"
+    emu_lite.u.mem_write(0x38004, bytes([0x00, 0x1D, 0x0A, 0x05, 0x01]))
+    emu_lite.run(FLASH + 0x28176, stop=DONE, args=(0x38004, 5, 1), seed_sentinels=True)
+    assert len(emu_lite.ble_notifications) == 1 and len(emu_lite.ble_notifications[0]) == 64
+
+    # 校验全部 3 档：hifi4_sram/iram、boot_loader/header/region_table、ACM8625S 分频表与 lock_code_fota 零非法改动
+    c3_cave = MANIFEST.cave_by_id("C3")
+    assert c3_cave is not None
+    allowed_fota_offs = set(range(c3_cave.xcod_start, c3_cave.xcod_end + 1))
+    for aid in ("ota_wdt_delay_250ms", "ota_disc_guard"):
+        anc = MANIFEST.anchor_by_id(aid)
+        assert anc is not None
+        allowed_fota_offs.update(range(anc.xcod_offset, anc.xcod_offset + anc.length_bytes))
+
+    for pname, (pimg, _audit) in built.items():
+        assert pimg.boot_loader == base_img.boot_loader, f"{pname} 意外修改 boot_loader"
+        assert pimg.boot_header == base_img.boot_header, f"{pname} 意外修改 boot_header"
+        assert pimg.info_block == base_img.info_block, f"{pname} 意外修改 info_block"
+        sram_sha = fot_tool.sha256_hex(
+            pimg.xres[hifi4_sram_entry.offset : hifi4_sram_entry.offset + hifi4_sram_entry.size]
+        )
+        iram_sha = fot_tool.sha256_hex(
+            pimg.xres[hifi4_iram_entry.offset : hifi4_iram_entry.offset + hifi4_iram_entry.size]
+        )
+        assert sram_sha == base_hifi4_sram_sha, f"{pname} 意外修改了 hifi4_sram.bin"
+        assert iram_sha == base_hifi4_iram_sha, f"{pname} 意外修改了 hifi4_iram.bin"
+        for tbl_off in (0x08ECCC, 0x08FB38, 0x0909A4, 0x091810):
+            assert (
+                pimg.xcod[tbl_off : tbl_off + 2 * ACM_INIT_TABLE_PAIRS]
+                == xcod_125[tbl_off : tbl_off + 2 * ACM_INIT_TABLE_PAIRS]
+            ), f"{pname} 意外修改了 ACM8625S 分频表 @ {tbl_off:#x}"
+        for off in range(0x01B200, 0x01BC00):
+            if off not in allowed_fota_offs:
+                assert pimg.xcod[off] == xcod_125[off], (
+                    f"{pname} 非法修改了 lock_code_fota 区间 @ {off:#x}"
+                )
+
+    # 2..5) 对 v2-full 与 v2-debug 两档执行全量笛卡尔积边界、极端声学参数、Off 证明、Page 8 故障矩阵与 ABI 守恒
+    total_abi_calls = emu_lite.abi_checked_calls
+    total_boundary_cases = 0
+
+    for pname in ("v2-full", "v2-debug"):
+        xcod = built[pname][0].xcod
+        emu = RV32Emulator(xcod)
+        nvram_store: dict[int, bytes] = {}
+        ipc_captures: list[tuple[int, int, int, int, bytes]] = []
+        eq_apply_calls: list[int] = []
+
+        def on_hid_send(e: RV32Emulator, _a: int) -> bool:
+            e.hid_replies.append(bytes(e.u.mem_read(e.u.reg_read(A0), e.u.reg_read(A1))))
+            e.ret(0)
+            return True
+
+        def on_ble_send(e: RV32Emulator, _a: int) -> bool:
+            e.ble_notifications.append(bytes(e.u.mem_read(e.u.reg_read(A1), e.u.reg_read(A2))))
+            e.ret(0)
+            return True
+
+        def on_cm_read(e: RV32Emulator, _a: int) -> bool:
+            dst, key, sz = e.u.reg_read(A0), e.u.reg_read(A1), e.u.reg_read(A2)
+            raw_b = nvram_store.get(key, b"\xFF" * sz)
+            e.u.mem_write(dst, raw_b[:sz].ljust(sz, b"\xFF"))
+            e.record("cm_read", key, sz)
+            e.ret(0)
+            return True
+
+        def on_cm_write(e: RV32Emulator, _a: int) -> bool:
+            src, key, sz = e.u.reg_read(A0), e.u.reg_read(A1), e.u.reg_read(A2)
+            nvram_store[key] = bytes(e.u.mem_read(src, sz))
+            e.record("cm_write", key, sz)
+            e.ret(0)
+            return True
+
+        def on_cm_sync(e: RV32Emulator, _a: int) -> bool:
+            e.record("cm_sync")
+            e.ret(0)
+            return True
+
+        def on_send_ipc(e: RV32Emulator, _a: int) -> bool:
+            buf, bands, ch, sub = (
+                e.u.reg_read(A0),
+                e.u.reg_read(A1),
+                e.u.reg_read(A2),
+                e.u.reg_read(A3),
+            )
+            ipc_captures.append((buf, bands, ch, sub, bytes(e.u.mem_read(buf, 4 + bands * 20))))
+            e.ret(0)
+            return True
+
+        def on_eq_apply(e: RV32Emulator, _a: int) -> bool:
+            eq_apply_calls.append(e.u.reg_read(A0) & 0xFF)
+            e.ret(0)
+            return True
+
+        emu.custom_hooks[FLASH + 0x0E46E] = on_hid_send
+        emu.custom_hooks[FLASH + 0x58EB4] = on_ble_send
+        emu.custom_hooks[0x2B0D8] = lambda e, _a: (e.ret(1), True)[1]
+        emu.custom_hooks[FLASH + 0x30868] = on_cm_read
+        emu.custom_hooks[FLASH + 0x308CA] = on_cm_write
+        emu.custom_hooks[FLASH + 0x307B8] = on_cm_sync
+        emu.custom_hooks[FLASH + 0x23166] = on_send_ipc
+        emu.custom_hooks[FLASH + 0x215C0] = on_eq_apply
+        emu.custom_hooks[FLASH + 0x5D9BE] = lambda e, _a: (e.ret(2), True)[1]
+
+        emu.write_u(0x40428, 1, 1)
+        emu.write_u(0x14281, 14, 1)
+        emu.write_u(0x4E53E, 0, 1)  # 48 kHz
+        emu.write_u(0x4E53B, 1, 1)  # LDAC=1
+        emu.u.mem_write(0x24FF0, xcod_125[0x930D0 : 0x930D0 + 60])
+        emu.u.mem_write(0x2BBE0, fot_tool.encode_v2_cfg(fot_tool.V2Cfg()))
+
+        def send_hid(pkt: bytes, xfer_len: int = 64) -> tuple[bytes | None, list[int]]:
+            emu.hid_replies.clear()
+            emu.messages.clear()
+            emu.u.mem_write(0x64000, pkt.ljust(64, b"\x00")[: max(64, xfer_len)])
+            emu.run(FLASH + 0x0C048, stop=DONE, args=(0x64000, xfer_len), seed_sentinels=True)
+            return (emu.hid_replies[-1] if emu.hid_replies else None), list(emu.messages)
+
+        def send_gaia(pdu: bytes, transport: int = 1, pdu_len: int | None = None) -> list[bytes]:
+            emu.ble_notifications.clear()
+            emu.u.mem_write(0x38004, b"\x00" * max(256, len(pdu)))
+            emu.u.mem_write(0x38004, pdu)
+            eff_len = len(pdu) if pdu_len is None else pdu_len
+            emu.run(FLASH + 0x28176, stop=DONE, args=(0x38004, eff_len, transport), seed_sentinels=True)
+            return list(emu.ble_notifications)
+
+        def make_hid09_set(
+            band: int, freq_hz: int, q_float: float, gain_db: float, filter_hid: int, apply_now: int = 0, payload_len: int = 0x0B
+        ) -> bytes:
+            q_q88 = int(round(q_float * 256.0))
+            g_q88 = int(round(gain_db * 256.0))
+            return (
+                bytes([HID_REPORT_ID, HID_OP_WRITE, 0x09, payload_len, 0x00, band, apply_now, 0x00])
+                + struct.pack("<HhhB", freq_hz, q_q88, g_q88, filter_hid)
+            )
+
+        # (A) 全新空白闪存冷启回退 0x10093088 且 0 写盘 + ABI 守恒
+        emu.calls.clear()
+        emu.run(FLASH + 0x27642, stop=DONE, seed_sentinels=True)
+        assert "cm_write" not in emu.calls and "cm_sync" not in emu.calls
+        assert bytes(emu.u.mem_read(0x17FB8, 70)) == stock_flat_70b
+        assert emu.read_u(0x17FB4, 4) == 0x00014550
+        assert emu.read_u(0x17FFF, 1) == fot_tool.crc8_smbus(bytes(emu.u.mem_read(0x17FB4, 75)))
+
+        # (B) USB HID 0x09 全边界笛卡尔积 + 畸形/截短/超长帧压测
+        emu.calls.clear()
+        # 合法段集合：覆盖 0, 1, 7, 8, 9, 16, 17 与全部 6 种滤波器 0..5 与 apply_now ∈ {0, 1}
+        for band in (0, 1, 7, 8, 9, 16, 17):
+            for app in (0, 1):
+                f_hid = (band + app) % 6
+                freq = 60 + band * 110
+                q_val = 0.75 + (band % 4) * 0.5
+                g_db = -6.0 + (band % 7) * 2.0
+                reply, msgs = send_hid(make_hid09_set(band, freq, q_val, g_db, f_hid, app))
+                assert reply is None
+                expect_trig = (band in (7, 17)) or (app == 1)
+                assert msgs == ([0x794] if expect_trig else []), f"band={band} app={app} msgs={msgs}"
+                r_get, g_msgs = send_hid(bytes([HID_REPORT_ID, HID_OP_READ, 0x09, 0x02, 0x00, band]))
+                assert not g_msgs and r_get is not None
+                assert r_get[:6] == bytes([0x4B, 0x80, 0x09, 0x0B, 0x00, band])
+                rb_freq, rb_q88, rb_g88, rb_filt = struct.unpack_from("<HhhB", r_get, 8)
+                assert rb_freq == freq and rb_filt == f_hid
+                assert abs(rb_q88 / 256.0 - q_val) <= 0.02
+                assert abs(rb_g88 / 256.0 - g_db) <= 0.04
+                total_boundary_cases += 1
+        assert "cm_write" not in emu.calls and "cm_sync" not in emu.calls
+
+        # 全量非法 USB HID 0x09 笛卡尔积：band 越界、apply_now 越界、filter 越界、截短/超长帧
+        snap_base = bytes(emu.u.mem_read(0x24FF0, 60))
+        snap_ext = bytes(emu.u.mem_read(0x17FB4, 76))
+        emu.calls.clear()
+        for bad_band in (18, 19, 127, 128, 255):
+            r_g, m_g = send_hid(bytes([HID_REPORT_ID, HID_OP_READ, 0x09, 0x02, 0x00, bad_band]))
+            assert r_g is None and not m_g
+            r_s, m_s = send_hid(make_hid09_set(bad_band, 1000, 1.0, 0.0, 2, 1))
+            assert r_s is None and not m_s
+            total_boundary_cases += 2
+        for bad_app in (2, 0xFF):
+            r_s, m_s = send_hid(make_hid09_set(8, 1000, 1.0, 0.0, 2, bad_app))
+            assert r_s is None and not m_s
+            total_boundary_cases += 1
+        for bad_flt in (6, 0xFF):
+            r_s, m_s = send_hid(make_hid09_set(8, 1000, 1.0, 0.0, bad_flt, 1))
+            assert r_s is None and not m_s
+            total_boundary_cases += 1
+        # 非 Off 滤波器 (1..5) 注入 freq == 0 或 q == 0 必须拒收且零内存污染
+        for active_flt in (1, 2, 3, 4, 5):
+            for bad_band_idx in (0, 8, 17):
+                r_zf, m_zf = send_hid(make_hid09_set(bad_band_idx, 0, 1.0, 3.0, active_flt, 1))
+                r_zq, m_zq = send_hid(make_hid09_set(bad_band_idx, 1000, 0.0, 3.0, active_flt, 1))
+                assert r_zf is None and not m_zf and r_zq is None and not m_zq
+                total_boundary_cases += 2
+        for trunc_len in (0, 1, 3, 5, 10):
+            # 截短 USB 传输长度 s2 与截短包内 LEN 字段 in[3] 双向覆盖
+            r_t1, m_t1 = send_hid(make_hid09_set(8, 1000, 1.0, 0.0, 2, 1), xfer_len=trunc_len)
+            assert r_t1 is None and not m_t1
+            r_t2, m_t2 = send_hid(make_hid09_set(8, 1000, 1.0, 0.0, 2, 1, payload_len=trunc_len))
+            assert r_t2 is None and not m_t2
+            if trunc_len < 6:
+                r_tg, m_tg = send_hid(bytes([HID_REPORT_ID, HID_OP_READ, 0x09, 0x02, 0x00, 8]), xfer_len=trunc_len)
+                assert r_tg is None and not m_tg
+            total_boundary_cases += 2
+        # GET 截短/超长 in[3] 与 SET 超长 in[3]=12 / xfer_len=65
+        for bad_get_len in (0, 1, 3):
+            r_g, m_g = send_hid(bytes([HID_REPORT_ID, HID_OP_READ, 0x09, bad_get_len, 0x00, 8]))
+            assert r_g is None and not m_g
+        r_ov1, m_ov1 = send_hid(make_hid09_set(8, 1000, 1.0, 0.0, 2, 1, payload_len=12))
+        r_ov2, m_ov2 = send_hid(make_hid09_set(8, 1000, 1.0, 0.0, 2, 1), xfer_len=65)
+        assert r_ov1 is None and not m_ov1 and r_ov2 is None and not m_ov2
+        assert bytes(emu.u.mem_read(0x24FF0, 60)) == snap_base, "非法 HID 0x09 污染了 0x24FF0"
+        assert bytes(emu.u.mem_read(0x17FB4, 76)) == snap_ext, "非法 HID 0x09 污染了 R2"
+        assert "cm_write" not in emu.calls and "cm_sync" not in emu.calls
+
+        # (C) BLE GAIA F5 0x0A05 / 0x0A06 全边界 + 18 段批写 + Guard v2 背景态 + F31 op 0x10
+        emu.calls.clear()
+        eq_apply_calls.clear()
+
+        # 多段批写 start=0, end=17 (134 B, Classic RFCOMM 场景) 覆盖全部 5 种滤波类型与极端参数
+        extreme_curve_18 = [
+            (20, 0.75, -18.0, 3),    # b0: 20 Hz LowShelf -18 dB
+            (60, 0.10, 12.0, 0),     # b1: 60 Hz Peaking Q=0.10 +12 dB
+            (125, 16.0, -6.0, 0),    # b2: 125 Hz Peaking Q=16.0 -6 dB
+            (250, 1.0, 0.0, 0),      # b3: 0.0 dB flat
+            (500, 1.4, 3.0, 0),      # b4
+            (1000, 0.75, -3.5, 1),   # b5: LowPass
+            (2500, 0.75, 0.0, 2),    # b6: HighPass
+            (20000, 0.75, 6.0, 4),   # b7: 20 kHz HighShelf +6 dB
+            (20, 0.75, 4.0, 3),      # b8 (R2[0]): 20 Hz LowShelf
+            (62, 1.0, 4.5, 0),       # b9 (R2[1]): 62 Hz Peaking +4.5 dB
+            (95, 16.0, -12.0, 0),    # b10: Q=16.0 -12 dB
+            (155, 2.2, -3.0, 0),     # b11: 155 Hz -3.0 dB
+            (220, 0.10, 2.0, 0),     # b12: Q=0.10
+            (350, 1.3, 0.0, 0),      # b13: 0.0 dB
+            (1000, 0.75, 0.0, 1),    # b14: LowPass
+            (1800, 0.75, 0.0, 2),    # b15: HighPass
+            (4500, 1.25, 2.5, 0),    # b16: +2.5 dB
+            (20000, 0.75, -18.0, 4), # b17 (R2[9]): 20 kHz HighShelf -18 dB
+        ]
+        pregain_60 = -360  # -6.0 dB
+        batch_bands = b"".join(
+            struct.pack(">HHBh", f, min(65535, int(round(q * 4096.0))), t, int(round(g * 60.0)))
+            for f, q, g, t in extreme_curve_18
+        )
+        batch_pdu = bytes([0x00, 0x1D, 0x0A, 0x06, 0, 17]) + struct.pack(">h", pregain_60) + batch_bands
+        assert len(batch_pdu) == 134
+        assert send_gaia(batch_pdu, transport=0) == []
+        assert eq_apply_calls == [0x3F]
+        assert "cm_write" not in emu.calls and "cm_sync" not in emu.calls
+
+        # 单段逐帧写 BLE RX (15 B <= 20 B)，验证 pregain=-32768 (0x8000), -7680 (-128 dB), -1 (0xFFFF), 0 与 apply_now=0/1
+        eq_apply_calls.clear()
+        b9_7b = struct.pack(">HHBh", 62, 4096, 0, int(round(4.5 * 60)))
+        for pg_ok in (-32768, -7680, -1, 0, pregain_60):
+            assert send_gaia(bytes([0x00, 0x1D, 0x0A, 0x06, 9, 9]) + struct.pack(">h", pg_ok) + b9_7b) == []
+            assert bytes(emu.u.mem_read(0x24FF2, 2)) == struct.pack(">h", pg_ok)
+            total_boundary_cases += 1
+        assert eq_apply_calls == [], "b=9 且 apply_now=0 不得提前触发 eq_apply"
+        assert send_gaia(bytes([0x00, 0x1D, 0x0A, 0x06, 9, 9]) + struct.pack(">h", pregain_60) + b9_7b + bytes([1])) == []
+        assert eq_apply_calls == [0x3F]
+        b17_7b = struct.pack(">HHBh", 20000, int(round(0.75 * 4096.0)), 4, int(round(-18.0 * 60.0)))
+        assert send_gaia(bytes([0x00, 0x1D, 0x0A, 0x06, 17, 17]) + struct.pack(">h", pregain_60) + b17_7b) == []
+        assert eq_apply_calls == [0x3F, 0x3F]
+
+        # F5 0x0A05 全边界：len ∈ {3, 4, 5, 6}，page ∈ {0, 1, 2, 0xFF}
+        assert send_gaia(bytes([0x00, 0x1D, 0x0A, 0x05]), pdu_len=3) == [bytes([0x00, 0x1D, 0x0B, 0x85, 0x05])]
+        r_p0_a = send_gaia(bytes([0x00, 0x1D, 0x0A, 0x05]))
+        r_p0_b = send_gaia(bytes([0x00, 0x1D, 0x0A, 0x05, 0x00]))
+        assert len(r_p0_a) == 1 and len(r_p0_a[0]) == 64 and r_p0_a == r_p0_b
+        assert r_p0_a[0][:8] == bytes([0x00, 0x1D, 0x0B, 0x05, 0x00, 0x07]) + struct.pack(">h", pregain_60)
+        r_p1 = send_gaia(bytes([0x00, 0x1D, 0x0A, 0x05, 0x01]))
+        assert len(r_p1) == 1 and len(r_p1[0]) == 78
+        assert r_p1[0][:8] == bytes([0x00, 0x1D, 0x0B, 0x05, 0x08, 0x11]) + struct.pack(">h", pregain_60)
+        assert r_p1[0][8:78] == bytes(emu.u.mem_read(0x17FB8, 70))
+        for bad_05 in (
+            bytes([0x00, 0x1D, 0x0A, 0x05, 0x02]),
+            bytes([0x00, 0x1D, 0x0A, 0x05, 0xFF]),
+            bytes([0x00, 0x1D, 0x0A, 0x05, 0x00, 0x00]),  # len=6
+        ):
+            assert send_gaia(bad_05) == [bytes([0x00, 0x1D, 0x0B, 0x85, 0x05])]
+            total_boundary_cases += 1
+
+        # F5 0x0A06 全量负向压测（0 RAM 污染，0 Flash 写）
+        snap_base2 = bytes(emu.u.mem_read(0x24FF0, 60))
+        snap_ext2 = bytes(emu.u.mem_read(0x17FB4, 76))
+        emu.calls.clear()
+        bad_f5_cases = [
+            bytes([0x00, 0x1D, 0x0A, 0x06, 5, 3]) + struct.pack(">h", 0) + b9_7b,
+            bytes([0x00, 0x1D, 0x0A, 0x06, 17, 18]) + struct.pack(">h", 0) + b9_7b + b9_7b,
+            bytes([0x00, 0x1D, 0x0A, 0x06, 18, 18]) + struct.pack(">h", 0) + b9_7b,
+            bytes([0x00, 0x1D, 0x0A, 0x06, 8, 8]) + struct.pack(">h", 1) + b9_7b,
+            bytes([0x00, 0x1D, 0x0A, 0x06, 8, 8]) + struct.pack(">h", 720) + b9_7b,
+            bytes([0x00, 0x1D, 0x0A, 0x06, 8, 8]) + struct.pack(">h", 0x7FFF) + b9_7b,
+            bytes([0x00, 0x1D, 0x0A, 0x06, 8, 8]) + struct.pack(">h", 0) + struct.pack(">HHBh", 1000, 4096, 5, 0),
+            bytes([0x00, 0x1D, 0x0A, 0x06, 8, 8]) + struct.pack(">h", 0) + struct.pack(">HHBh", 1000, 4096, 0xFE, 0),
+            # 非 Off 类型注入 q == 0 或 freq == 0（含多段批写中第 2 段坏值）必须整帧拒收、零 RAM 污染
+            bytes([0x00, 0x1D, 0x0A, 0x06, 8, 8]) + struct.pack(">h", 0) + struct.pack(">HHBh", 1000, 0, 0, 360),
+            bytes([0x00, 0x1D, 0x0A, 0x06, 8, 8]) + struct.pack(">h", 0) + struct.pack(">HHBh", 1000, 0, 1, 0),
+            bytes([0x00, 0x1D, 0x0A, 0x06, 8, 8]) + struct.pack(">h", 0) + struct.pack(">HHBh", 0, 4096, 0, 360),
+            bytes([0x00, 0x1D, 0x0A, 0x06, 8, 8]) + struct.pack(">h", 0) + struct.pack(">HHBh", 0, 4096, 4, -180),
+            bytes([0x00, 0x1D, 0x0A, 0x06, 7, 8]) + struct.pack(">h", 0) + b9_7b + struct.pack(">HHBh", 1000, 0, 2, 0),
+            bytes([0x00, 0x1D, 0x0A, 0x06, 8, 8]) + struct.pack(">h", 0) + b9_7b + bytes([2]),
+            bytes([0x00, 0x1D, 0x0A, 0x06, 8, 8]) + struct.pack(">h", 0) + b9_7b + bytes([0xFF]),
+            bytes([0x00, 0x1D, 0x0A, 0x06, 8, 8]) + struct.pack(">h", 0) + b9_7b[:6],        # 少 1 B
+            bytes([0x00, 0x1D, 0x0A, 0x06, 8, 8]) + struct.pack(">h", 0) + b9_7b + b"\x00\x00",  # 多 2 B
+            bytes([0x00, 0x1D, 0x0A, 0x06]),  # 仅 4 B 头
+            bytes([0x00, 0x1D, 0x0A, 0x06, 0x00]),  # 5 B 短帧
+        ]
+        for bad_f5 in bad_f5_cases:
+            oob_reads: list[tuple[int, int]] = []
+            h_oob = None
+            if len(bad_f5) < 15:
+                h_oob = emu.u.hook_add(
+                    UC_HOOK_MEM_READ,
+                    lambda _uc, _acc, addr, size, _u: oob_reads.append((addr, size)),
+                    begin=0x38004 + len(bad_f5),
+                    end=0x38004 + 15,
+                )
+            try:
+                assert send_gaia(bad_f5) == [bytes([0x00, 0x1D, 0x0B, 0x86, 0x05])], (
+                    f"非法 F5 0x0A06 未返错：{bad_f5.hex()}"
+                )
+            finally:
+                if h_oob is not None:
+                    emu.u.hook_del(h_oob)
+            assert oob_reads == [], f"F5 0x0A06 短帧 (len={len(bad_f5)}) 发生越界读：{oob_reads}"
+            total_boundary_cases += 1
+        assert bytes(emu.u.mem_read(0x24FF0, 60)) == snap_base2
+        assert bytes(emu.u.mem_read(0x17FB4, 76)) == snap_ext2
+        assert "cm_write" not in emu.calls and "cm_sync" not in emu.calls
+
+        # Guard v2 背景态（AUX）完整校验
+        def resume_pop_ret(val: int):
+            def _h(e: RV32Emulator, _a: int) -> bool:
+                if e.frames:
+                    e.frames.pop()
+                e.ret(val)
+                return True
+            return _h
+
+        emu.custom_hooks[FLASH + 0x590C0] = resume_pop_ret(0)
+        emu.write_u(0x14280, 0x10, 1)  # TX handle = 0x10
+        emu.write_u(0x14284, 0x12, 1)  # RX handle = 0x12
+        emu.write_u(0x4E4C0, 7, 1)
+        emu.write_u(0x4E557, 2, 1)
+
+        def att_check(pdu: bytes) -> int:
+            emu.u.mem_write(0x64100, pdu)
+            return emu.run(FLASH + 0x590BC, stop=DONE, args=(1, 0x12, 0, 0, 0x64100, len(pdu)), seed_sentinels=True)
+
+        for ok_pdu in (
+            bytes([0x00, 0x1D, 0x0A, 0x05]),
+            bytes([0x00, 0x1D, 0x0A, 0x05, 0x00]),
+            bytes([0x00, 0x1D, 0x0A, 0x05, 0x01]),
+            bytes([0x00, 0x1D, 0x0A, 0x06, 0, 0]) + struct.pack(">h", 0) + b9_7b,
+            bytes([0x00, 0x1D, 0x0A, 0x06, 17, 17]) + struct.pack(">h", 0) + b9_7b,
+            bytes([0x00, 0x1D, 0x0A, 0x06, 17, 17]) + struct.pack(">h", 0) + b9_7b + bytes([1]),
+            bytes([0x00, 0x1D, 0x3E, 0x10]),
+        ):
+            assert att_check(ok_pdu) == 0, f"Guard v2 应放行：{ok_pdu.hex()}"
+            total_boundary_cases += 1
+        for deny_pdu in (
+            bytes([0x00, 0x1D, 0x0A]),
+            bytes([0x00, 0x1D, 0x0A, 0x05, 0x02]),
+            bytes([0x00, 0x1D, 0x0A, 0x05, 0xFF]),
+            bytes([0x00, 0x1D, 0x0A, 0x05, 0x00, 0x00]),
+            bytes([0x00, 0x1D, 0x0A, 0x06, 18, 18]) + struct.pack(">h", 0) + b9_7b,
+            bytes([0x00, 0x1D, 0x0A, 0x06, 0, 1]) + struct.pack(">h", 0) + b9_7b,
+            bytes([0x00, 0x1D, 0x0A, 0x06, 8, 8]) + struct.pack(">h", 0) + b9_7b[:6],
+            bytes([0x00, 0x1D, 0x3E, 0x0C, 0x01]),
+            bytes([0x00, 0x1D, 0x3E, 0x0D, 0x01]),
+            bytes([0x00, 0x1D, 0x3E, 0x0E]),
+            bytes([0x00, 0x1D, 0x3E, 0x11]),
+        ):
+            assert att_check(deny_pdu) == 8, f"Guard v2 必须拦截：{deny_pdu.hex()}"
+            total_boundary_cases += 1
+
+        # (D) 极端声学参数 18 段真 HiFi4 IPC 0xE004 Biquad 验证 + 0x25198..0x25505 / 0x25508..0x258CD 零踩踏
+        ipc_captures.clear()
+        emu.run(FLASH + 0x26746, stop=DONE, max_insns=8000000, seed_sentinels=True)
+        assert len(ipc_captures) == 2
+        assert [c[:4] for c in ipc_captures] == [(0x2502C, 18, 0, 0), (0x2502C, 18, 1, 0)]
+        assert ipc_captures[0][4] == ipc_captures[1][4]
+        ipc_blob = ipc_captures[0][4]
+        pg_q23 = struct.unpack_from("<i", ipc_blob, 0)[0] / float(1 << 23)
+        assert abs(pg_q23 - 10.0 ** (-6.0 / 20.0)) < 1e-4, f"PRE_GAIN Q9.23 偏差：{pg_q23}"
+        slot_order = extreme_curve_18[8:] + extreme_curve_18[:8]
+        for slot_idx, (freq, q_val, g_db, t_int) in enumerate(slot_order):
+            fw_words = struct.unpack_from("<5i", ipc_blob, 4 + slot_idx * 20)
+            _assert_biquad_stable(fw_words, f"{pname}/48k/slot={slot_idx}")
+            fw_f = tuple(w / float(1 << 27) for w in fw_words)
+            q_quant = min(65535, int(round(q_val * 4096.0))) / 4096.0
+            ref_f = _rbj_biquad_fw_order(float(freq), q_quant, g_db, t_int, 48000.0)
+            max_err = max(abs(a - b) for a, b in zip(fw_f, ref_f))
+            assert max_err < 2e-4, f"slot={slot_idx} ({freq}Hz, Q={q_val}, {g_db}dB, t={t_int}) 偏差 {max_err}: {fw_f} vs {ref_f}"
+        # 紧邻活跃 RAM 代码区 (0x25198..0x25505) 与 Classic SPP 队列 (0x25508..0x258CD) 严格 0 字节被踩
+        assert bytes(emu.u.mem_read(0x25198, len(stock_code_25198))) == stock_code_25198
+        assert bytes(emu.u.mem_read(0x25508, len(stock_spp_25508))) == stock_spp_25508
+
+        # (D2) 脏 RAM 兜底护栏证明：直接注入 q==0 / freq==0 / Nyquist(>=Fs/2) / 负 freq / 非法 type 至 RAM -> v2_peq_biquad_safe 恒输出单位传递
+        saved_ram_base = bytes(emu.u.mem_read(0x24FF0, 60))
+        saved_ram_ext = bytes(emu.u.mem_read(0x17FB4, 76))
+        dirty_ext_cases = [
+            (1000, 0, 0, 360),       # slot 0: Peak q==0
+            (1000, 0, 1, 0),         # slot 1: LPF q==0
+            (1000, 0, 2, 0),         # slot 2: HPF q==0
+            (1000, 0, 3, 360),       # slot 3: LowShelf q==0
+            (1000, 0, 4, -360),      # slot 4: HighShelf q==0
+            (0, 4096, 0, 360),       # slot 5: Peak freq==0
+            (0, 4096, 1, 0),         # slot 6: LPF freq==0
+            (24000, 4096, 0, 360),   # slot 7: 48 kHz Nyquist (f_norm == 0.5)
+            (30000, 4096, 0, 360),   # slot 8: > Nyquist
+            (0xFFFF, 4096, 0, 360),  # slot 9: lh 有符号负频
+        ]
+        emu.u.mem_write(0x17FB8, b"".join(struct.pack(">HHBh", f, q, t, g) for f, q, t, g in dirty_ext_cases))
+        emu.u.mem_write(0x24FF4, struct.pack(">HHBh", 1000, 0, 0, 360) + struct.pack(">HHBh", 0, 4096, 2, 0))
+        ipc_captures.clear()
+        emu.run(FLASH + 0x26746, stop=DONE, max_insns=8000000, seed_sentinels=True)
+        dirty_blob = ipc_captures[0][4]
+        for s_idx in range(12):  # R2 全部 10 槽 + base 前 2 槽
+            fw_w = struct.unpack_from("<5i", dirty_blob, 4 + s_idx * 20)
+            assert fw_w == (0x08000000, 0, 0, 0, 0), f"脏 RAM 槽 {s_idx} 未被 v2_peq_biquad_safe 兜底：{fw_w}"
+            _assert_biquad_stable(fw_w, f"{pname}/dirty48k/slot={s_idx}")
+            total_boundary_cases += 1
+
+        # 96 kHz (SYS+0x52 == 10)：24 kHz 合法 (< 48 kHz Nyquist) 正常计算且稳定，48 kHz (Nyquist) 兜底单位传递
+        emu.write_u(0x4E53E, 10, 1)
+        emu.u.mem_write(0x17FB8, struct.pack(">HHBh", 24000, 4096, 0, 360) + struct.pack(">HHBh", 48000, 4096, 0, 360))
+        ipc_captures.clear()
+        emu.run(FLASH + 0x26746, stop=DONE, max_insns=8000000, seed_sentinels=True)
+        blob_96k = ipc_captures[0][4]
+        fw_24k_96 = struct.unpack_from("<5i", blob_96k, 4)
+        _assert_biquad_stable(fw_24k_96, f"{pname}/96k/24kHz")
+        ref_24k_96 = _rbj_biquad_fw_order(24000.0, 1.0, 6.0, 0, 96000.0)
+        assert max(abs(w / float(1 << 27) - r) for w, r in zip(fw_24k_96, ref_24k_96)) < 2e-4
+        assert struct.unpack_from("<5i", blob_96k, 4 + 20) == (0x08000000, 0, 0, 0, 0)
+        emu.write_u(0x4E53E, 0, 1)
+        emu.u.mem_write(0x24FF0, saved_ram_base)
+        emu.u.mem_write(0x17FB4, saved_ram_ext)
+
+        # (E) NVRAM Page 8 持久 + 11 项全区域逐位故障注入矩阵（每次冷启 0 写盘 + 复算 0x10026746 恒平直且极点稳定）
+        emu.calls.clear()
+        for bad_op10 in (
+            bytes([0x00, 0x1D, 0x3E, 0x10, 0x00]),
+            bytes([0x00, 0x1D, 0x3E, 0x10, 0x01, 0x02]),
+        ):
+            assert send_gaia(bad_op10) == [bytes([0x00, 0x1D, 0x3F, 0x90, 0x05])]
+        assert "cm_write" not in emu.calls and "cm_sync" not in emu.calls
+
+        # 故意写入脏 0x24FF0[0..1] 验证 v2_peq_save_all_sync 刷盘前防御性归一化为 {0x00, 0x07}
+        emu.u.mem_write(0x24FF0, b"\x55\xAA")
+        rsp_save = send_gaia(bytes([0x00, 0x1D, 0x3E, 0x10]))
+        assert rsp_save == [bytes([0x00, 0x1D, 0x3F, 0x10, 0x01])]
+        assert len(emu.calls.get("cm_sync", [])) == 1, f"F31 op 0x10 必须仅触发 1 次 cm_sync：{emu.calls}"
+        assert 0x800 in nvram_store and len(nvram_store[0x800]) == 60
+        assert nvram_store[0x800][:2] == b"\x00\x07" and bytes(emu.u.mem_read(0x24FF0, 2)) == b"\x00\x07"
+        assert 0x840 in nvram_store and len(nvram_store[0x840]) == 76
+        assert 0xF3 in nvram_store and nvram_store[0xF3] == bytes([0x3F])
+        saved_800 = nvram_store[0x800]
+        saved_840 = nvram_store[0x840]
+        assert saved_840[:4] == struct.pack("<HBB", 0x4550, 1, 0)
+        assert saved_840[74] == 0 and saved_840[75] == fot_tool.crc8_smbus(saved_840[:75])
+
+        # USB HID 0x01 -> msg 0x794 (v2_msg794_guard) 刷盘一致性验证
+        emu.calls.clear()
+        emu.write_u(0x2BBF0, 0, 1)
+        _, msgs_01 = send_hid(bytes([HID_REPORT_ID, HID_OP_WRITE, 0x01, 0x00]))
+        assert msgs_01 == [0x794] and emu.read_u(0x2BBF0) == 1
+        emu.calls.clear()
+        emu.u.reg_write(S1, 0x4E4EC)
+        emu.run(FLASH + 0x1E1E2, stop=FLASH + 0x1DF5C)
+        assert emu.read_u(0x2BBF0) == 0
+        assert (0x800, 60) in emu.calls.get("cm_write", []) and (0x840, 76) in emu.calls.get("cm_write", [])
+        assert nvram_store[0x840] == saved_840
+
+        # 清空 RAM 后冷启加载 -> 18 段逐字节回读一致
+        emu.u.mem_write(0x24FF0, b"\x00" * 60)
+        emu.u.mem_write(0x17FB4, b"\x00" * 76)
+        emu.calls.clear()
+        emu.run(FLASH + 0x27642, stop=DONE, seed_sentinels=True)
+        assert "cm_write" not in emu.calls and "cm_sync" not in emu.calls
+        assert bytes(emu.u.mem_read(0x24FF0, 60)) == saved_800
+        assert bytes(emu.u.mem_read(0x17FB4, 76)) == saved_840
+
+        def _tamper(base_b: bytes, mutator) -> bytes:
+            ba = bytearray(base_b)
+            mutator(ba)
+            return bytes(ba)
+
+        def _tamper_re_crc(base_b: bytes, mutator) -> bytes:
+            ba = bytearray(base_b)
+            mutator(ba)
+            ba[75] = fot_tool.crc8_smbus(bytes(ba[:75]))
+            return bytes(ba)
+
+        corrupt_matrix = [
+            ("all_ff", b"\xFF" * 76),
+            ("all_00", b"\x00" * 76),
+            ("magic_bitflip", _tamper_re_crc(saved_840, lambda b: b.__setitem__(0, b[0] ^ 0x01))),
+            ("schema_ver_bad", _tamper_re_crc(saved_840, lambda b: b.__setitem__(2, 2))),
+            ("flags_nonzero", _tamper_re_crc(saved_840, lambda b: b.__setitem__(3, 0x01))),
+            ("reserved_nonzero", _tamper_re_crc(saved_840, lambda b: b.__setitem__(74, 0x01))),
+            ("bands_tail_bitflip", _tamper(saved_840, lambda b: b.__setitem__(73, b[73] ^ 0x01))),
+            ("valid_crc_bad_type", _tamper_re_crc(saved_840, lambda b: b.__setitem__(4 + 4, 5))),
+            ("valid_crc_zero_freq", _tamper_re_crc(saved_840, lambda b: (b.__setitem__(4, 0), b.__setitem__(5, 0)))),
+            ("valid_crc_zero_q", _tamper_re_crc(saved_840, lambda b: (b.__setitem__(4 + 2, 0), b.__setitem__(4 + 3, 0)))),
+            ("crc8_bitflip", _tamper(saved_840, lambda b: b.__setitem__(75, b[75] ^ 0x80))),
+        ]
+        for label, bad_nv in corrupt_matrix:
+            nvram_store[0x840] = bad_nv
+            emu.u.mem_write(0x17FB4, b"\xAA" * 76)
+            emu.calls.clear()
+            emu.run(FLASH + 0x27642, stop=DONE, seed_sentinels=True)
+            assert "cm_write" not in emu.calls and "cm_sync" not in emu.calls, f"损坏场景 {label} 意外写盘"
+            assert bytes(emu.u.mem_read(0x17FB8, 70)) == stock_flat_70b, f"损坏场景 {label} 未回退平直表"
+            assert emu.read_u(0x17FFF, 1) == fot_tool.crc8_smbus(bytes(emu.u.mem_read(0x17FB4, 75)))
+            # 重算 0x10026746 验证前 10 槽全为单位增益 (0.000 dB) 且满足极点稳定
+            ipc_captures.clear()
+            emu.run(FLASH + 0x26746, stop=DONE, max_insns=8000000, seed_sentinels=True)
+            fb_blob = ipc_captures[0][4]
+            for s_idx in range(10):
+                fw_w = struct.unpack_from("<5i", fb_blob, 4 + s_idx * 20)
+                _assert_biquad_stable(fw_w, f"{pname}/corrupt/{label}/slot={s_idx}")
+                assert fw_w[0] == 0x08000000, f"损坏场景 {label} slot={s_idx} b0 非单位：{fw_w}"
+                assert abs(_fw_biquad_mag_db(fw_w, 1000.0)) < 1e-3
+            total_boundary_cases += 1
+
+        # (E2) 真实执行原厂 cm_page_offset (0x100306E8) + cm_write + cm_sync + cm_read 路径（验证 250 B 页上限与单次刷写）
+        emu_cm = RV32Emulator(xcod)
+        emu_cm.u.mem_write(0x84270, b"\x82\x80")
+        emu_cm.u.mem_write(0x84274, b"\x82\x80")
+        emu_cm.write_u(0x40428, 1, 1)
+        emu_cm.write_u(0x14281, 14, 1)
+        emu_cm.write_u(0x4E4F4, 0x3F, 1)
+        emu_cm.write_u(0x4E53B, 1, 1)   # LDAC=1
+        emu_cm.write_u(0x40588, 0, 1)   # cm cache status = empty
+        emu_cm.write_u(0x4058A, 16, 1)  # page_count = 16 (> 8)
+        for pg in range(16):
+            emu_cm.write_u(0x40594 + 2 * pg, pg, 2)
+        flash_pages: dict[int, bytearray] = {pg: bytearray(b"\xFF" * 250) for pg in range(16)}
+        flash_pages[0][0xF3] = 0x3F
+        saved_page_log: list[int] = []
+
+        def on_real_cm_load_page(e: RV32Emulator, _a: int) -> bool:
+            pg_id = e.u.reg_read(A0) & 0xFFFF
+            e.u.mem_write(0x405BC, bytes(flash_pages[pg_id]))
+            e.write_u(0x40588, 1, 1)
+            e.write_u(0x40589, pg_id & 0xFF, 1)
+            e.ret(0)
+            return True
+
+        def on_real_cm_save_page(e: RV32Emulator, _a: int) -> bool:
+            pg_id = e.u.reg_read(A0) & 0xFF
+            saved_page_log.append(pg_id)
+            flash_pages[pg_id][:] = bytes(e.u.mem_read(0x405BC, 250))
+            e.write_u(0x40588, 1, 1)
+            e.ret(0)
+            return True
+
+        emu_cm.custom_hooks[0x84270] = lambda e, _a: (e.ret(0), True)[1]
+        emu_cm.custom_hooks[0x84274] = lambda e, _a: (e.ret(0), True)[1]
+        emu_cm.custom_hooks[FLASH + 0x215C0] = lambda e, _a: (e.ret(0), True)[1]
+        emu_cm.custom_hooks[FLASH + 0x30290] = on_real_cm_load_page
+        emu_cm.custom_hooks[FLASH + 0x3061E] = on_real_cm_save_page
+        emu_cm.custom_hooks[FLASH + 0x58EB4] = lambda e, _a: (
+            e.ble_notifications.append(bytes(e.u.mem_read(e.u.reg_read(A1), e.u.reg_read(A2)))),
+            e.ret(0),
+            True,
+        )[2]
+        emu_cm.custom_hooks[0x2B0D8] = lambda e, _a: (e.ret(1), True)[1]
+        emu_cm.u.mem_write(0x24FF0, b"\x99\x88" + saved_800[2:])
+        emu_cm.u.mem_write(0x17FB4, saved_840)
+
+        # 场景 1：0xF3 已为 0x3F，F31 op 0x10 仅触发 1 次 Page 8 刷写且自动归一化 0x24FF0[0..1]
+        emu_cm.u.mem_write(0x38004, bytes([0x00, 0x1D, 0x3E, 0x10]))
+        emu_cm.run(FLASH + 0x28176, stop=DONE, args=(0x38004, 4, 1), seed_sentinels=True)
+        assert emu_cm.ble_notifications == [bytes([0x00, 0x1D, 0x3F, 0x10, 0x01])]
+        assert saved_page_log == [8], f"0xF3 已为 0x3F 时必须仅刷写 Page 8 一次：{saved_page_log}"
+        assert bytes(flash_pages[8][0x00:0x3C]) == saved_800
+        assert bytes(flash_pages[8][0x40:0x8C]) == saved_840
+
+        # 场景 1b：0xF3 原为 0x00（首次切自定义 PEQ），跨页切换精确各刷写 Page 0 与 Page 8 一次
+        saved_page_log.clear()
+        emu_cm.ble_notifications.clear()
+        emu_cm.write_u(0x40588, 0, 1)
+        flash_pages[0][0xF3] = 0x00
+        flash_pages[8][:] = b"\xFF" * 250
+        emu_cm.u.mem_write(0x38004, bytes([0x00, 0x1D, 0x3E, 0x10]))
+        emu_cm.run(FLASH + 0x28176, stop=DONE, args=(0x38004, 4, 1), seed_sentinels=True)
+        assert emu_cm.ble_notifications == [bytes([0x00, 0x1D, 0x3F, 0x10, 0x01])]
+        assert saved_page_log == [0, 8], f"首次切 0x3F 应精确刷写 [0, 8]：{saved_page_log}"
+        assert flash_pages[0][0xF3] == 0x3F
+        assert bytes(flash_pages[8][0x00:0x3C]) == saved_800
+        assert bytes(flash_pages[8][0x40:0x8C]) == saved_840
+
+        # 场景 2：清空 RAM 后经真实 cm_read + cm_page_offset 冷启加载 -> 18 段完整恢复且 0 次刷写
+        saved_page_log.clear()
+        emu_cm.u.mem_write(0x24FF0, b"\x00" * 60)
+        emu_cm.u.mem_write(0x17FB4, b"\x00" * 76)
+        emu_cm.run(FLASH + 0x27642, stop=DONE, seed_sentinels=True)
+        assert saved_page_log == [], f"冷启重载不得触发 cm_save_page：{saved_page_log}"
+        assert bytes(emu_cm.u.mem_read(0x24FF0, 60)) == saved_800
+        assert bytes(emu_cm.u.mem_read(0x17FB4, 76)) == saved_840
+
+        # 场景 3：验证原厂 BLE TX 0x10058EB4 对 78 B (0x0A05 page=1) 的 ATT MTU 门控（MTU=80 返 0x0C，MTU=81 放行）
+        emu_mtu = RV32Emulator(xcod)
+        emu_mtu.write_u(0x23BA6, 80, 2)  # ATT MTU = 80 -> payload limit = 77 < 78
+        rc_low = emu_mtu.run(FLASH + 0x58EB4, stop=DONE, args=(0, 0x64000, 78), seed_sentinels=True)
+        assert rc_low == 0x0C, f"ATT MTU=80 时 78 B 通知应返回 0x0C，实际 {rc_low:#x}"
+        emu_mtu.write_u(0x23BA6, 81, 2)  # ATT MTU = 81 -> payload limit = 78 >= 78
+        mtu_gate_passed = False
+
+        def on_mtu_passed(e: RV32Emulator, _a: int) -> bool:
+            nonlocal mtu_gate_passed
+            mtu_gate_passed = True
+            e.u.reg_write(A0, 0)
+            e.u.reg_write(PC, FLASH + 0x58EC6)
+            return True
+
+        emu_mtu.custom_hooks[FLASH + 0x58ECA] = on_mtu_passed
+        rc_ok = emu_mtu.run(FLASH + 0x58EB4, stop=DONE, args=(0, 0x64000, 78), seed_sentinels=True)
+        assert rc_ok == 0 and mtu_gate_passed
+        total_abi_calls += emu_cm.abi_checked_calls + emu_mtu.abi_checked_calls
+        total_boundary_cases += 4
+
+        # (F) Off (0xFF) 零静音数学证明：0..7 与 8..17 均设为 Off (含 freq=0, q=0 极端值) -> 全部 18 槽为精确单位传递
+        for idx in range(18):
+            f_hz = 0 if idx in (0, 8) else 1000
+            q_raw = 0 if idx in (0, 8) else 0x0C00
+            off_7b = struct.pack(">HHBh", f_hz, q_raw, 0xFF, 0)
+            assert send_gaia(bytes([0x00, 0x1D, 0x0A, 0x06, idx, idx]) + struct.pack(">h", 0) + off_7b) == []
+        ipc_captures.clear()
+        emu.run(FLASH + 0x26746, stop=DONE, max_insns=8000000, seed_sentinels=True)
+        assert len(ipc_captures) == 2
+        unity_blob = ipc_captures[0][4]
+        for slot_idx in range(18):
+            fw_words = struct.unpack_from("<5i", unity_blob, 4 + slot_idx * 20)
+            assert fw_words == (0x08000000, 0, 0, 0, 0), f"Off 槽 {slot_idx} 必须为精确单位传递：{fw_words}"
+        # RAM 保留 0xFF：USB GET (b=0, b=9) 回读 Off(0)，BLE Page 0/1 回读 0xFF
+        for check_b in (0, 7, 8, 9, 17):
+            r_off_usb, _ = send_hid(bytes([HID_REPORT_ID, HID_OP_READ, 0x09, 0x02, 0x00, check_b]))
+            assert r_off_usb is not None and r_off_usb[14] == 0x00
+        r_off_p0 = send_gaia(bytes([0x00, 0x1D, 0x0A, 0x05, 0x00]))
+        r_off_p1 = send_gaia(bytes([0x00, 0x1D, 0x0A, 0x05, 0x01]))
+        assert all(r_off_p0[0][8 + k * 7 + 4] == 0xFF for k in range(8))
+        assert all(r_off_p1[0][8 + k * 7 + 4] == 0xFF for k in range(10))
+
+        # (G) 能力位核验：HID 0x26 page=1 p[11]==18, p[12]==0x01 与 F31 op 0x07 (p[15] & 0x10) != 0
+        r26_p1, _ = send_hid(bytes([HID_REPORT_ID, HID_OP_READ, 0x26, 0x01, 0x01]))
+        assert r26_p1 is not None and r26_p1[15] == 18 and r26_p1[16] == 0x01
+        r_f31_07 = send_gaia(bytes([0x00, 0x1D, 0x3E, 0x07]))
+        assert len(r_f31_07) == 1 and (r_f31_07[0][19] & 0x10) == 0x10
+        total_abi_calls += emu.abi_checked_calls
+
+    return {
+        "lite_isolated_caves": ("R2", "C16", "C17"),
+        "hifi4_sram_unchanged": True,
+        "acm_crossover_unchanged": True,
+        "profiles_verified": ("v2-full", "v2-debug"),
+        "biquad_18band_rbj_ok": True,
+        "off_unity_guard_ok": True,
+        "nvram_page8_corrupt_cases": 11,
+        "real_cm_page_offset_ok": True,
+        "biquad_pole_stability_ok": True,
+        "boundary_cases": total_boundary_cases,
+        "abi_checked_calls": total_abi_calls,
+    }
+
+
 def _resolve_firmware_dir(cli_dir: Path | None) -> Path:
     if cli_dir is not None:
         return cli_dir
@@ -3534,7 +4378,7 @@ def main(argv: list[str] | None = None) -> int:
         f"mute/unmute={r5['ep0_mute_calls']}, cm_write={r5['ep0_cm_write_count']}, cm_sync={r5['ep0_cm_sync_count']}"
     )
 
-    # Check 6: 全三档自定义固件 (v2-lite / v2-full / v2-debug) 全量 Unicorn 回归与 W7 对抗门禁（每次 make verify 必跑）
+    # Check 6: 全三档自定义固件 (v2-lite / v2-full / v2-debug) 全量 Unicorn 回归与对抗门禁（每次 make verify 必跑）
     baseline_img = fot_tool.parse_fot(r1["fot_125"])
     profile_summaries: list[str] = []
     with tempfile.TemporaryDirectory(prefix="mm3a-unicorn-all-profiles-") as td:
@@ -3553,6 +4397,14 @@ def main(argv: list[str] | None = None) -> int:
             )
     print(f"[PASS] Check 6 — 全三档自定义固件 Unicorn U-01..U-07/U-RT 对抗门禁: {', '.join(profile_summaries)}")
 
+    r7 = check_7_peq_18band_end_to_end(r1["xcod_125"], r1["fot_125"])
+    print(
+        f"[PASS] Check 7 — 对称 18 段硬件 PEQ 端到端真字节与双盲对抗门禁: "
+        f"v2-lite 隔离={list(r7['lite_isolated_caves'])}, hifi4_sram 零改动={r7['hifi4_sram_unchanged']}, "
+        f"18 段极端 RBJ 校验={r7['biquad_18band_rbj_ok']}, Off 单位护栏={r7['off_unity_guard_ok']}, "
+        f"Page 8 故障矩阵={r7['nvram_page8_corrupt_cases']} 项, 边界对抗={r7['boundary_cases']} 项, ABI={r7['abi_checked_calls']} 次"
+    )
+
     if args.verbose:
         print("\n--- UAC Feature Unit ID=2 恢复补丁（10 条指令，改动 13 字节） ---")
         for off, old_h, new_h, old_a, new_a in r5["patched_asm"]:
@@ -3561,7 +4413,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\n补丁后配置描述符（{len(r5['patched_desc'])} B）:\n  {r5['patched_desc'].hex()}")
         print(f"\nEP0 SET_CUR 17 档轨迹:\n  {r5['ep0_vol_trace']}")
 
-    print("=== 全部 6 项验证通过 ===")
+    print("=== 全部 7 项验证通过 ===")
     return 0
 
 

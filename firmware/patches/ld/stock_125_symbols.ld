@@ -34,6 +34,10 @@ stock_shared_cleanup       = 0x1001EB30;
 stock_exit_rest            = 0x1001EC5C;
 stock_exit_done            = 0x1001EC98;
 stock_usb_compare_request  = 0x1001EE4E;
+stock_hid09_get_resume     = 0x1001FE38;
+stock_hid09_epilogue       = 0x1001FEE0;
+stock_hid09_set_resume     = 0x1001FF0A;
+stock_hid09_post_794       = 0x1001FF5E;
 
 /* 音量、DSP、BLE OTA、队列与 NVRAM */
 stock_bsp_set_volume       = 0x10021020;
@@ -46,8 +50,13 @@ stock_cleanup_ui           = 0x10021FC2;
 stock_classic_cb_resume    = 0x1002264C;
 stock_eq_cm_save           = 0x100249A4;
 stock_prompt_nvram_load    = 0x10024B30;
+stock_peq_calc_biquad      = 0x10026178;
 stock_peq_cm_save          = 0x10026996;
+stock_peq_cm_load          = 0x100269AE;
 stock_gaia_send            = 0x10027850;
+stock_gaia_f5_send         = 0x10027F08;
+stock_gaia_f5_ret0         = 0x10027F0E;
+stock_gaia_f5_0a05_page0   = 0x10027F8C;
 stock_gaia_done            = 0x100281A0;
 stock_gaia_dispatch        = 0x10028176;
 stock_gaia_dispatch_resume = 0x100281B4;
@@ -57,6 +66,7 @@ stock_bt_enter_pairing     = 0x1002F5B0;
 stock_cm_sync              = 0x100307B8;
 stock_cm_read              = 0x10030868;
 stock_cm_write             = 0x100308CA;
+stock_peq_flat_10bands     = 0x10093088;
 
 /* BLE ATT 与蓝牙栈 v2.1 控制接口 */
 stock_att_write_resume     = 0x100590C0;

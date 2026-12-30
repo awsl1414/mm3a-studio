@@ -6,6 +6,7 @@ import {
   type MascotPose,
   THEME_AURA_PALETTES,
 } from './mascot-art-palettes';
+import { resolveMiaPortraitSprite } from './mia-sprites';
 
 interface Props {
   persona: MascotPersonaId;
@@ -56,8 +57,126 @@ let isGroove = $derived(
 let isOverdrive = $derived(aura.isOverdrive || expression === 'secret_overdrive');
 let showBlush = $derived(isHappy || isGroove || pose === 'wave_bye' || persona === 'haru');
 let ledGlowOpacity = $derived(isOverdrive ? 0.95 : isGuard ? 0.85 : 0.45 + clampedVu * 0.5);
+let isMiaSprite = $derived(persona === 'mia');
+let miaPortraitSrc = $derived(resolveMiaPortraitSprite(pose, expression, tapped));
+let spriteParallaxTransform = $derived(
+  reducedMotion
+    ? 'translate3d(0, 0, 0)'
+    : `translate3d(${(gx * 0.7).toFixed(2)}px, ${(gy * 0.55).toFixed(2)}px, 0)`,
+);
 </script>
 
+{#if isMiaSprite}
+  <!-- 原创商业级日系赛璐璐透明 WebP 侧栏半身立绘（2.5D 呼吸 + 实时 LED 耳机晕染 + 微星光玻璃背衬） -->
+  <div
+    class="mia-portrait-shell relative h-full w-full overflow-hidden rounded-[18px] select-none"
+    style={`background: radial-gradient(circle at 50% 34%, ${aura.backdropFrom}, ${aura.backdropTo} 72%, transparent 100%); box-shadow: inset 0 0 0 1px ${isOverdrive ? aura.ringSecondary : activeLed}4d, 0 4px 14px -6px ${activeLed}36;`}
+    data-mascot-renderer="webp"
+  >
+    <!-- 实时音频耳机光环晕染（严格绑定当前输入源 LED 色值与 VU 电平） -->
+    <div
+      aria-hidden="true"
+      class="pointer-events-none absolute inset-0 transition-opacity duration-200"
+      style={`background: radial-gradient(circle at 50% 42%, ${activeLed}44 0%, ${aura.ringPrimary}1c 46%, transparent 74%); opacity: ${Math.min(1, 0.38 + clampedVu * 0.62)};`}
+    ></div>
+
+    <!-- 声学星轨细弧与音频电平光晕背景层 -->
+    <svg
+      viewBox="0 0 180 180"
+      class="pointer-events-none absolute inset-0 h-full w-full"
+      aria-hidden="true"
+    >
+      <circle
+        cx="90"
+        cy="86"
+        r="68"
+        fill="none"
+        stroke={isOverdrive ? aura.ringSecondary : activeLed}
+        stroke-opacity={isOverdrive ? '0.45' : 0.16 + clampedVu * 0.28}
+        stroke-width={isOverdrive ? '1.2' : '0.85'}
+        stroke-dasharray="5 4"
+      />
+      <path
+        d="M14 142 Q54 124 90 134 T166 126"
+        fill="none"
+        stroke={activeLed}
+        stroke-opacity={0.2 + clampedVu * 0.35}
+        stroke-width="1.1"
+      />
+    </svg>
+
+    <!-- 2.5D 轻呼吸 / 听歌律动 / 轻触弹跳立绘精灵层 -->
+    <div
+      class={[
+        'mia-portrait-stage relative z-10 h-full w-full',
+        !reducedMotion && isGroove && 'portrait-groove',
+        !reducedMotion && !isGroove && 'portrait-breathe',
+        !reducedMotion && tapped && 'portrait-pop',
+      ]}
+    >
+      <img
+        src={miaPortraitSrc}
+        alt={ariaLabel}
+        draggable="false"
+        decoding="async"
+        class="pointer-events-none h-full w-full object-contain object-bottom will-change-transform"
+        style={`transform: ${spriteParallaxTransform} scale(1.06); filter: drop-shadow(0 3px 8px rgba(8, 13, 28, 0.32)) drop-shadow(0 0 ${Math.round(4 + clampedVu * 8)}px ${activeLed}38);`}
+      />
+    </div>
+
+    <!-- 极细顶部玻璃高光边与情境微星光粒子 -->
+    <div
+      aria-hidden="true"
+      class="pointer-events-none absolute inset-0 z-20 rounded-[inherit]"
+      style="box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.26);"
+    ></div>
+
+    {#if isHappy || isGroove || isOverdrive || isSleep}
+      <svg
+        viewBox="0 0 180 180"
+        class="pointer-events-none absolute inset-0 z-20 h-full w-full"
+        aria-hidden="true"
+      >
+        {#if isHappy}
+          <polygon
+            points="28,28 30,33.5 35.5,35.5 30,37.5 28,43 26,37.5 20.5,35.5 26,33.5"
+            fill={aura.sparkle}
+            class={[!reducedMotion && 'mia-sparkle-twinkle']}
+          />
+          <path
+            d="M148 28 C148 25 152 24 154 27 C156 24 160 25 160 28 C160 32 154 36 154 36 C154 36 148 32 148 28 Z"
+            fill={p.blush}
+            opacity="0.92"
+          />
+        {:else if isGroove || isOverdrive}
+          <g fill={activeLed} opacity="0.92" class={[!reducedMotion && 'mia-sparkle-twinkle']}>
+            <path
+              d="M148 42 V26 L160 23 V37"
+              fill="none"
+              stroke={activeLed}
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+            <ellipse cx="145.5" cy="42.5" rx="3.4" ry="2.4" />
+            <ellipse cx="157.5" cy="37.5" rx="3.4" ry="2.4" />
+          </g>
+          <polygon
+            points="26,30 27.6,34 31.6,35.6 27.6,37.2 26,41.2 24.4,37.2 20.4,35.6 24.4,34"
+            fill={aura.sparkle}
+            opacity="0.82"
+          />
+        {:else if isSleep}
+          <path
+            d="M146 24 A7.5 7.5 0 1 0 156 34 A5.6 5.6 0 1 1 146 24 Z"
+            fill={p.broochGlow}
+            opacity="0.9"
+          />
+        {/if}
+      </svg>
+    {/if}
+  </div>
+{:else}
 <!-- 6–7 头身日系赛璐璐胸上半身立绘（柔和细色线 0.6–0.85px，通透浮雕视窗，非圆形裁切） -->
 <svg
   viewBox="0 0 180 180"
@@ -770,8 +889,18 @@ let ledGlowOpacity = $derived(isOverdrive ? 0.95 : isGuard ? 0.85 : 0.45 + clamp
     </g>
   </g>
 </svg>
+{/if}
 
 <style>
+  .mia-portrait-stage {
+    transform-origin: 50% 94%;
+  }
+
+  .mia-sparkle-twinkle {
+    transform-origin: center;
+    animation: mia-sparkle-pulse 2.2s ease-in-out infinite;
+  }
+
   .portrait-body {
     transform-origin: 90px 168px;
   }
@@ -852,7 +981,20 @@ let ledGlowOpacity = $derived(isOverdrive ? 0.95 : isGuard ? 0.85 : 0.45 + clamp
     }
   }
 
+  @keyframes mia-sparkle-pulse {
+    0%,
+    100% {
+      opacity: 0.55;
+      transform: scale(0.92);
+    }
+    50% {
+      opacity: 1;
+      transform: scale(1.08);
+    }
+  }
+
   @media (prefers-reduced-motion: reduce) {
+    .mia-sparkle-twinkle,
     .portrait-breathe,
     .portrait-groove,
     .portrait-pop,

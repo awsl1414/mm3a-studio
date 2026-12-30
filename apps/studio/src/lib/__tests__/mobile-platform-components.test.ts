@@ -1,0 +1,688 @@
+import { createRawSnippet, flushSync, mount, unmount } from 'svelte';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import MobileBandInspector, {
+  formatMobileFreq,
+  freqToLogSliderRatio,
+  GAIN_ZERO_DETENT_DB,
+  LOG_SLIDER_RESOLUTION,
+  logSliderRatioToFreq,
+  logSliderRatioToQ,
+  qToLogSliderRatio,
+  snapGainWithZeroDetent,
+  stepFrequencyLogRelative,
+  stepGainLinear,
+  stepQLinear,
+} from '../../components/eq/MobileBandInspector.svelte';
+import MobilePeqWorkbench, {
+  buildBandTemplate,
+  MOBILE_PEQ_BAND_TEMPLATES,
+} from '../../components/eq/MobilePeqWorkbench.svelte';
+import MobileBottomDock from '../../components/mobile/MobileBottomDock.svelte';
+import MobileHeader from '../../components/mobile/MobileHeader.svelte';
+import MobileShell from '../../components/mobile/MobileShell.svelte';
+import MobileBottomSheet from '../../components/ui/MobileBottomSheet.svelte';
+import { createDisconnectedSnapshot } from '../constants';
+import {
+  DESKTOP_NAV_REGISTRY,
+  KNOWN_PLATFORM_OS_LIST,
+  MOBILE_TAB_REGISTRY,
+  mapMobileTabToNavSection,
+  mapNavSectionToMobileTab,
+  PLATFORM_CAPABILITY_MATRIX,
+  resolveDesktopNav,
+  resolveExtendedPlatformCapabilities,
+  resolveMobileTabs,
+  resolveSettingsCards,
+  SETTINGS_CARD_REGISTRY,
+} from '../platform-registry';
+import { deviceStore, eqWorkbenchStore, i18nStore } from '../stores';
+import type { WorkspacePeqBand } from '../types';
+
+function makeRawSnippet(html: string) {
+  return createRawSnippet(() => ({
+    render: () => html,
+  }));
+}
+
+function makeBand(overrides: Partial<WorkspacePeqBand> = {}): WorkspacePeqBand {
+  return {
+    id: 'band-test-1',
+    index: 0,
+    freq_hz: 125,
+    q: 1.41,
+    gain_db: 2.5,
+    filter_type: 'Peaking',
+    enabled: true,
+    ...overrides,
+  };
+}
+
+describe('platform-registry：5 端能力真值表与声明式裁剪注册表', () => {
+  it('覆盖全 5 端 13 字段真值表并严格区分桌面与移动端能力边界', () => {
+    expect(KNOWN_PLATFORM_OS_LIST).toEqual(['macos', 'windows', 'linux', 'android', 'ios']);
+
+    // macOS：唯一原生玻璃支持端
+    expect(PLATFORM_CAPABILITY_MATRIX.macos).toEqual({
+      os: 'macos',
+      formFactor: 'desktop',
+      isMobile: false,
+      supportsUsbHid: true,
+      supportsBle: true,
+      supportsTray: true,
+      supportsDesktopMascot: true,
+      supportsGlobalShortcuts: true,
+      supportsDaemonCli: true,
+      supportsNativeGlass: true,
+      supportsAmbientParticles: true,
+      supportsDebugWorkbench: true,
+      supportsOfflineFirmwareBuild: true,
+    });
+
+    // Windows & Linux：桌面全能力但非原生 macOS 玻璃
+    for (const os of ['windows', 'linux'] as const) {
+      const caps = PLATFORM_CAPABILITY_MATRIX[os];
+      expect(caps.formFactor).toBe('desktop');
+      expect(caps.isMobile).toBe(false);
+      expect(caps.supportsNativeGlass).toBe(false);
+      expect(caps.supportsUsbHid).toBe(true);
+      expect(caps.supportsTray).toBe(true);
+      expect(caps.supportsDesktopMascot).toBe(true);
+      expect(caps.supportsGlobalShortcuts).toBe(true);
+      expect(caps.supportsDaemonCli).toBe(true);
+      expect(caps.supportsAmbientParticles).toBe(true);
+      expect(caps.supportsDebugWorkbench).toBe(true);
+      expect(caps.supportsOfflineFirmwareBuild).toBe(true);
+    }
+
+    // Android（USB OTG + BLE）与 iOS（纯 BLE）100% 剔除全部桌面专属能力
+    expect(PLATFORM_CAPABILITY_MATRIX.android.supportsUsbHid).toBe(true);
+    expect(PLATFORM_CAPABILITY_MATRIX.ios.supportsUsbHid).toBe(false);
+    for (const os of ['android', 'ios'] as const) {
+      const caps = PLATFORM_CAPABILITY_MATRIX[os];
+      expect(caps.formFactor).toBe('mobile');
+      expect(caps.isMobile).toBe(true);
+      expect(caps.supportsBle).toBe(true);
+      expect(caps.supportsTray).toBe(false);
+      expect(caps.supportsDesktopMascot).toBe(false);
+      expect(caps.supportsGlobalShortcuts).toBe(false);
+      expect(caps.supportsDaemonCli).toBe(false);
+      expect(caps.supportsNativeGlass).toBe(false);
+      expect(caps.supportsAmbientParticles).toBe(false);
+      expect(caps.supportsDebugWorkbench).toBe(false);
+      expect(caps.supportsOfflineFirmwareBuild).toBe(false);
+    }
+  });
+
+  it('resolveExtendedPlatformCapabilities 支持 6 字段旧结构升级、别名归一化与形态不变量', () => {
+    const fromDarwin = resolveExtendedPlatformCapabilities({ os: 'darwin' });
+    expect(fromDarwin).toEqual(PLATFORM_CAPABILITY_MATRIX.macos);
+
+    const fromWin32 = resolveExtendedPlatformCapabilities({ os: 'WIN32' });
+    expect(fromWin32).toEqual(PLATFORM_CAPABILITY_MATRIX.windows);
+
+    const fromLegacyIos = resolveExtendedPlatformCapabilities({
+      os: 'ios',
+      isMobile: true,
+      supportsTray: false,
+      supportsUsbHid: false,
+      supportsBle: true,
+      supportsGlobalShortcuts: false,
+    });
+    expect(fromLegacyIos).toEqual(PLATFORM_CAPABILITY_MATRIX.ios);
+
+    const fromLegacyAndroid = resolveExtendedPlatformCapabilities({
+      os: 'android',
+      isMobile: true,
+      supportsTray: false,
+      supportsUsbHid: true,
+      supportsBle: true,
+      supportsGlobalShortcuts: false,
+    });
+    expect(fromLegacyAndroid).toEqual(PLATFORM_CAPABILITY_MATRIX.android);
+
+    // 显式以移动形态预览时，默认不泄漏任何桌面能力
+    const mobilePreview = resolveExtendedPlatformCapabilities({
+      os: 'macos',
+      formFactor: 'mobile',
+    });
+    expect(mobilePreview.isMobile).toBe(true);
+    expect(mobilePreview.supportsTray).toBe(false);
+    expect(mobilePreview.supportsDesktopMascot).toBe(false);
+    expect(mobilePreview.supportsAmbientParticles).toBe(false);
+    expect(mobilePreview.supportsDebugWorkbench).toBe(false);
+    expect(mobilePreview.supportsOfflineFirmwareBuild).toBe(false);
+  });
+
+  it('导航注册表与设置卡片注册表在移动端 100% 裁剪纯桌面入口', () => {
+    expect(DESKTOP_NAV_REGISTRY).toHaveLength(7);
+    expect(MOBILE_TAB_REGISTRY.map((t) => t.id)).toEqual([
+      'console',
+      'eq_community',
+      'device_hub',
+      'settings',
+    ]);
+    expect(SETTINGS_CARD_REGISTRY).toHaveLength(11);
+
+    // 桌面 macOS：包含全部 7 项导航，设置页剔除 linux_usb_auth
+    const macNav = resolveDesktopNav({ platform: PLATFORM_CAPABILITY_MATRIX.macos });
+    expect(macNav.map((n) => n.id)).toEqual([
+      'console',
+      'eq_community',
+      'light_sleep',
+      'firmware',
+      'automation',
+      'settings',
+      'debug',
+    ]);
+    const macCards = resolveSettingsCards({ platform: PLATFORM_CAPABILITY_MATRIX.macos }).map(
+      (c) => c.id,
+    );
+    expect(macCards).toContain('ambient_effects');
+    expect(macCards).toContain('window_and_tray');
+    expect(macCards).toContain('desktop_mascot');
+    expect(macCards).not.toContain('linux_usb_auth');
+
+    // 桌面 Linux：包含 linux_usb_auth
+    const linuxCards = resolveSettingsCards({
+      platform: PLATFORM_CAPABILITY_MATRIX.linux,
+      linuxUsbSupported: true,
+    }).map((c) => c.id);
+    expect(linuxCards).toContain('linux_usb_auth');
+
+    // 移动端 Android / iOS：严格 4 个一级 Tab，裁剪 4 张桌面设置卡与自动化/调试导航
+    for (const os of ['android', 'ios'] as const) {
+      const platform = PLATFORM_CAPABILITY_MATRIX[os];
+      const mobileTabs = resolveMobileTabs({ platform });
+      expect(mobileTabs.map((t) => t.id)).toEqual([
+        'console',
+        'eq_community',
+        'device_hub',
+        'settings',
+      ]);
+
+      const filteredNav = resolveDesktopNav({ platform }).map((n) => n.id);
+      expect(filteredNav).not.toContain('automation');
+      expect(filteredNav).not.toContain('debug');
+
+      const mobileCards = resolveSettingsCards({ platform }).map((c) => c.id);
+      expect(mobileCards).not.toContain('ambient_effects');
+      expect(mobileCards).not.toContain('linux_usb_auth');
+      expect(mobileCards).not.toContain('window_and_tray');
+      expect(mobileCards).not.toContain('desktop_mascot');
+      expect(mobileCards).toEqual([
+        'themes',
+        'glass_surface',
+        'notifications',
+        'language',
+        'community_region',
+        'ai_hub',
+        'storage_backup',
+      ]);
+    }
+
+    // Section <-> MobileTab 双向映射
+    expect(mapNavSectionToMobileTab('light_sleep')).toBe('device_hub');
+    expect(mapNavSectionToMobileTab('firmware')).toBe('device_hub');
+    expect(mapNavSectionToMobileTab('debug')).toBe('console');
+    expect(mapMobileTabToNavSection('device_hub', 'firmware')).toBe('firmware');
+    expect(mapMobileTabToNavSection('device_hub')).toBe('light_sleep');
+    expect(mapMobileTabToNavSection('eq_community')).toBe('eq_community');
+  });
+});
+
+describe('移动端 PEQ 对数映射、零点磁吸与频段模板数学精度', () => {
+  it('频率对数映射往返精度达标且 20–200 Hz 精确占据 1/3 行程', () => {
+    expect(freqToLogSliderRatio(20)).toBeCloseTo(0, 6);
+    expect(freqToLogSliderRatio(200)).toBeCloseTo(1 / 3, 5);
+    expect(freqToLogSliderRatio(2_000)).toBeCloseTo(2 / 3, 5);
+    expect(freqToLogSliderRatio(20_000)).toBeCloseTo(1, 6);
+
+    const checkpoints = [20, 32, 62, 125, 200, 500, 1_000, 2_500, 6_000, 12_000, 20_000];
+    for (const freq of checkpoints) {
+      const ratio = freqToLogSliderRatio(freq);
+      const restored = logSliderRatioToFreq(ratio);
+      expect(Math.abs(restored - freq)).toBeLessThanOrEqual(1);
+    }
+
+    expect(formatMobileFreq(125)).toBe('125 Hz');
+    expect(formatMobileFreq(1_250)).toBe('1.25 kHz');
+    expect(formatMobileFreq(12_000)).toBe('12 kHz');
+  });
+
+  it('Q 值对数映射往返精度达标且 Q = 1.0 精确位于 0.5 中点', () => {
+    expect(qToLogSliderRatio(0.1)).toBeCloseTo(0, 6);
+    expect(qToLogSliderRatio(1.0)).toBeCloseTo(0.5, 6);
+    expect(qToLogSliderRatio(10.0)).toBeCloseTo(1, 6);
+
+    const checkpoints = [0.1, 0.25, 0.5, 0.71, 1.0, 1.41, 2.5, 5.0, 10.0];
+    for (const q of checkpoints) {
+      const ratio = qToLogSliderRatio(q);
+      const restored = logSliderRatioToQ(ratio);
+      expect(Math.abs(restored - q)).toBeLessThanOrEqual(0.01);
+    }
+  });
+
+  it('增益 ±0.2 dB 零点磁吸与步进器钳位准确', () => {
+    expect(GAIN_ZERO_DETENT_DB).toBe(0.2);
+    expect(snapGainWithZeroDetent(0.2)).toBe(0);
+    expect(snapGainWithZeroDetent(-0.2)).toBe(0);
+    expect(snapGainWithZeroDetent(0.12)).toBe(0);
+    expect(snapGainWithZeroDetent(-0.08)).toBe(0);
+    expect(snapGainWithZeroDetent(0.3)).toBe(0.3);
+    expect(snapGainWithZeroDetent(-0.3)).toBe(-0.3);
+    expect(snapGainWithZeroDetent(20)).toBe(12);
+    expect(snapGainWithZeroDetent(-30)).toBe(-18);
+
+    expect(stepGainLinear(1.0, 0.1)).toBe(1.1);
+    expect(stepGainLinear(-18.0, -0.1)).toBe(-18.0);
+    expect(stepFrequencyLogRelative(20, 1, 0.02)).toBe(21);
+    expect(stepFrequencyLogRelative(1_000, 1, 0.02)).toBe(1_020);
+    expect(stepQLinear(1.4, 0.05)).toBe(1.45);
+    expect(stepQLinear(0.1, -0.05)).toBe(0.1);
+  });
+
+  it('3/5/8/10/12/16/18 全部频段模板均严格升序且合法', () => {
+    expect([...MOBILE_PEQ_BAND_TEMPLATES]).toEqual([3, 5, 8, 10, 12, 16, 18]);
+    for (const count of MOBILE_PEQ_BAND_TEMPLATES) {
+      const bands = buildBandTemplate(count);
+      expect(bands).toHaveLength(count);
+      for (let i = 0; i < bands.length; i += 1) {
+        expect(bands[i].index).toBe(i);
+        expect(bands[i].freq_hz).toBeGreaterThanOrEqual(20);
+        expect(bands[i].freq_hz).toBeLessThanOrEqual(20_000);
+        if (i > 0) {
+          expect(bands[i].freq_hz).toBeGreaterThan(bands[i - 1].freq_hz);
+        }
+      }
+    }
+  });
+});
+
+describe('移动端外壳与抽屉组件渲染与交互', () => {
+  let host: HTMLDivElement;
+  let instance: Record<string, unknown> | null = null;
+
+  beforeEach(() => {
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    i18nStore.setLocale('zh-CN');
+    deviceStore.snapshot = {
+      ...createDisconnectedSnapshot(),
+      connected: true,
+      firmwareTrack: 'V2Full',
+      firmwareVersion: '2.0.0-full',
+      transportMode: 'ble_gatt',
+    };
+  });
+
+  afterEach(() => {
+    if (instance) {
+      void unmount(instance);
+      instance = null;
+    }
+    host.remove();
+  });
+
+  it('MobileHeader 渲染品牌标、标题、状态点与轨道胶囊点击回调', () => {
+    const onStatusClick = vi.fn();
+    instance = mount(MobileHeader, {
+      target: host,
+      props: {
+        title: '调音与社区',
+        connected: true,
+        trackLabel: 'v2-full',
+        trackTone: 'custom',
+        onStatusClick,
+      },
+    });
+
+    const header = host.querySelector('[data-testid="mobile-header"]');
+    const dot = host.querySelector<HTMLElement>('[data-testid="mobile-header-status-dot"]');
+    const pill = host.querySelector<HTMLButtonElement>('[data-testid="mobile-header-status-pill"]');
+
+    expect(header).not.toBeNull();
+    expect(header?.textContent).toContain('调音与社区');
+    expect(dot?.dataset.state).toBe('online');
+    expect(pill?.dataset.tone).toBe('custom');
+    expect(pill?.textContent).toContain('v2-full');
+
+    pill?.click();
+    expect(onStatusClick).toHaveBeenCalledTimes(1);
+  });
+
+  it('MobileBottomDock 严格渲染 4 个 Tab 并在 OTA locked 状态下阻止切换', () => {
+    const onChange = vi.fn();
+    const onLockedAttempt = vi.fn();
+    instance = mount(MobileBottomDock, {
+      target: host,
+      props: {
+        activeTab: 'console',
+        onChange,
+        locked: false,
+        onLockedAttempt,
+      },
+    });
+    flushSync();
+
+    const nav = host.querySelector<HTMLElement>('[data-testid="mobile-bottom-nav"]');
+    const tabButtons = nav?.querySelectorAll<HTMLButtonElement>('button[data-mobile-tab]') ?? [];
+    expect(tabButtons).toHaveLength(4);
+    expect(Array.from(tabButtons).map((b) => b.dataset.mobileTab)).toEqual([
+      'console',
+      'eq_community',
+      'device_hub',
+      'settings',
+    ]);
+
+    tabButtons[1]?.click();
+    expect(onChange).toHaveBeenCalledWith('eq_community');
+
+    void unmount(instance);
+    instance = mount(MobileBottomDock, {
+      target: host,
+      props: {
+        activeTab: 'device_hub',
+        onChange,
+        locked: true,
+        onLockedAttempt,
+      },
+    });
+    flushSync();
+
+    const lockedNav = host.querySelector<HTMLElement>('[data-testid="mobile-bottom-nav"]');
+    expect(lockedNav?.dataset.locked).toBe('1');
+    expect(
+      lockedNav?.querySelector('[data-testid="mobile-bottom-nav-lock-banner"]'),
+    ).not.toBeNull();
+    const lockedButtons =
+      lockedNav?.querySelectorAll<HTMLButtonElement>('button[data-mobile-tab]') ?? [];
+    expect(lockedButtons[0]?.disabled).toBe(true);
+    lockedButtons[0]?.click();
+    expect(onChange).toHaveBeenCalledTimes(1);
+  });
+
+  it('MobileShell 渲染主滚动容器、Snippet 主内容、吸底子栏与 4-Tab Dock', () => {
+    const onTabChange = vi.fn();
+    instance = mount(MobileShell, {
+      target: host,
+      props: {
+        activeTab: 'console',
+        onTabChange,
+        title: '主控台',
+        connected: true,
+        trackLabel: 'v2-full',
+        children: makeRawSnippet('<div data-testid="shell-body">Main Content</div>'),
+        subbar: makeRawSnippet('<div data-testid="shell-subbar">Sticky Subbar</div>'),
+      },
+    });
+    flushSync();
+
+    expect(
+      host.querySelector('[data-testid="mobile-shell"]')?.getAttribute('data-has-subbar'),
+    ).toBe('1');
+    expect(host.querySelector('[data-testid="shell-body"]')?.textContent).toBe('Main Content');
+    expect(host.querySelector('[data-testid="shell-subbar"]')?.textContent).toBe('Sticky Subbar');
+    expect(
+      host.querySelectorAll('[data-testid="mobile-bottom-nav"] button[data-mobile-tab]'),
+    ).toHaveLength(4);
+  });
+
+  it('MobileBottomSheet 渲染内容并在 closeDisabled 锁定时拒绝关闭', () => {
+    const onOpenChange = vi.fn();
+    instance = mount(MobileBottomSheet, {
+      target: host,
+      props: {
+        open: true,
+        onOpenChange,
+        title: '设备状态详情',
+        closeDisabled: false,
+        children: makeRawSnippet('<p data-testid="sheet-inner">BLE Ready</p>'),
+      },
+    });
+    flushSync();
+
+    const closeBtn = document.body.querySelector<HTMLButtonElement>(
+      '[data-testid="mobile-bottom-sheet-close"]',
+    );
+    expect(document.body.querySelector('[data-testid="sheet-inner"]')?.textContent).toBe(
+      'BLE Ready',
+    );
+    expect(closeBtn).not.toBeNull();
+    closeBtn?.click();
+    flushSync();
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+
+    void unmount(instance);
+    onOpenChange.mockClear();
+
+    instance = mount(MobileBottomSheet, {
+      target: host,
+      props: {
+        open: true,
+        onOpenChange,
+        title: '固件升级进行中',
+        closeDisabled: true,
+        children: makeRawSnippet('<p>Hold connection</p>'),
+      },
+    });
+    flushSync();
+
+    const lockedClose = document.body.querySelector<HTMLButtonElement>(
+      '[data-testid="mobile-bottom-sheet-close"]',
+    );
+    expect(lockedClose?.disabled).toBe(true);
+    lockedClose?.click();
+    flushSync();
+    expect(onOpenChange).not.toHaveBeenCalled();
+  });
+});
+
+describe('MobileBandInspector 与 MobilePeqWorkbench 触控交互', () => {
+  let host: HTMLDivElement;
+  let instance: Record<string, unknown> | null = null;
+
+  beforeEach(() => {
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    i18nStore.setLocale('zh-CN');
+    eqWorkbenchStore.resetFlat();
+  });
+
+  afterEach(() => {
+    if (instance) {
+      void unmount(instance);
+      instance = null;
+    }
+    host.remove();
+  });
+
+  it('MobileBandInspector 完整支持 6 滤波器切换、对数滑块、44px 步进器与直输校验', () => {
+    const onUpdate = vi.fn();
+    const onToggleEnabled = vi.fn();
+    const onReset = vi.fn();
+    const onRemove = vi.fn();
+
+    instance = mount(MobileBandInspector, {
+      target: host,
+      props: {
+        band: makeBand({ freq_hz: 200, gain_db: 1.5, q: 1.0, filter_type: 'Peaking' }),
+        bandIndex: 2,
+        totalBands: 8,
+        onUpdate,
+        onToggleEnabled,
+        onReset,
+        onRemove,
+      },
+    });
+
+    // 6 枚滤波器胶囊单行渲染
+    const filterButtons = host.querySelectorAll<HTMLButtonElement>(
+      '[data-testid="inspector-filter-types"] button',
+    );
+    expect(filterButtons).toHaveLength(6);
+    expect(Array.from(filterButtons).map((b) => b.textContent?.trim())).toEqual([
+      'PK',
+      'LS',
+      'HS',
+      'LP',
+      'HP',
+      'OFF',
+    ]);
+
+    // 切换滤波器至 LowShelf
+    filterButtons[1]?.click();
+    expect(onUpdate).toHaveBeenCalledWith({ filter_type: 'LowShelf' }, true);
+
+    // 步进器：Gain +0.1 / Freq +2% / Q +0.05
+    onUpdate.mockClear();
+    host.querySelector<HTMLButtonElement>('[data-testid="inspector-gain-inc"]')?.click();
+    expect(onUpdate).toHaveBeenCalledWith({ gain_db: 1.6 }, true);
+
+    onUpdate.mockClear();
+    host.querySelector<HTMLButtonElement>('[data-testid="inspector-freq-inc"]')?.click();
+    expect(onUpdate).toHaveBeenCalledWith({ freq_hz: 204 }, true);
+
+    onUpdate.mockClear();
+    host.querySelector<HTMLButtonElement>('[data-testid="inspector-q-inc"]')?.click();
+    expect(onUpdate).toHaveBeenCalledWith({ q: 1.05 }, true);
+
+    // Gain 滑块在 ±0.2 dB 内吸附至 0 dB
+    onUpdate.mockClear();
+    const gainRange = host.querySelector<HTMLInputElement>(
+      '[data-testid="inspector-gain-slider"] input[type="range"]',
+    );
+    expect(gainRange).not.toBeNull();
+    if (gainRange) {
+      gainRange.value = '0.15';
+      gainRange.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    expect(onUpdate).toHaveBeenCalledWith({ gain_db: 0 }, false);
+
+    // Log10 Freq 滑块：1/3 位置精确对应 200 Hz
+    onUpdate.mockClear();
+    const freqRange = host.querySelector<HTMLInputElement>(
+      '[data-testid="inspector-freq-slider"] input[type="range"]',
+    );
+    expect(freqRange).not.toBeNull();
+    if (freqRange) {
+      freqRange.value = String(Math.round(LOG_SLIDER_RESOLUTION / 3));
+      freqRange.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    expect(onUpdate).toHaveBeenCalledWith({ freq_hz: 200 }, false);
+
+    // 点击频率值胶囊直接输入合法 Hz
+    onUpdate.mockClear();
+    host.querySelector<HTMLButtonElement>('[data-testid="inspector-freq-value"]')?.click();
+    flushSync();
+    const freqInput = host.querySelector<HTMLInputElement>('[data-testid="inspector-freq-input"]');
+    expect(freqInput).not.toBeNull();
+    if (freqInput) {
+      freqInput.value = '1250';
+      freqInput.dispatchEvent(new Event('input', { bubbles: true }));
+      freqInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      flushSync();
+    }
+    expect(onUpdate).toHaveBeenCalledWith({ freq_hz: 1250 }, true);
+
+    // 归零与删除回调
+    host.querySelector<HTMLButtonElement>('[data-testid="inspector-reset-band"]')?.click();
+    expect(onReset).toHaveBeenCalledTimes(1);
+    host.querySelector<HTMLButtonElement>('[data-testid="inspector-delete-band"]')?.click();
+    expect(onRemove).toHaveBeenCalledTimes(1);
+
+    // 仅剩 1 段时禁删
+    void unmount(instance);
+    instance = mount(MobileBandInspector, {
+      target: host,
+      props: {
+        band: makeBand(),
+        bandIndex: 0,
+        totalBands: 1,
+        onUpdate,
+        onToggleEnabled,
+        onReset,
+        onRemove,
+      },
+    });
+    expect(
+      host.querySelector<HTMLButtonElement>('[data-testid="inspector-delete-band"]')?.disabled,
+    ).toBe(true);
+  });
+
+  it('MobilePeqWorkbench 支持 18 段胶囊轨、分段切换官方社区与防削波余量抽屉', () => {
+    const eighteenBands = buildBandTemplate(18);
+    eighteenBands[0] = { ...eighteenBands[0], gain_db: 4.5 };
+
+    const onSelectBand = vi.fn();
+    const onApplyTemplate = vi.fn();
+    const onPreGainChange = vi.fn();
+    const onToggleAb = vi.fn();
+    const onWriteToDevice = vi.fn();
+
+    instance = mount(MobilePeqWorkbench, {
+      target: host,
+      props: {
+        bands: eighteenBands,
+        preGainDb: 0,
+        selectedBandIndex: 0,
+        maxBands: 18,
+        hardwareBandLimit: 18,
+        canEditPeq: true,
+        dirty: true,
+        onSelectBand,
+        onApplyBandCountTemplate: onApplyTemplate,
+        onPreGainChange,
+        onToggleAb,
+        onWriteToDevice,
+        chart: makeRawSnippet('<div data-testid="mock-fr-chart">FR Canvas</div>'),
+        community: makeRawSnippet('<div data-testid="mock-community">Community Feed</div>'),
+      },
+    });
+
+    // 18 枚频段胶囊与吸顶图表、聚焦单段卡同屏就绪，且社区列表不竖向堆叠
+    expect(host.querySelector('[data-testid="mobile-peq-chart-sticky"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="mock-fr-chart"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="mock-community"]')).toBeNull();
+    const pills = host.querySelectorAll<HTMLButtonElement>(
+      '[data-testid="mobile-peq-band-pills"] button[data-band-pill]',
+    );
+    expect(pills).toHaveLength(18);
+
+    // 点击第 10 段胶囊触发选中
+    pills[9]?.click();
+    expect(onSelectBand).toHaveBeenCalledWith(9);
+
+    // 4.5 dB 提升 + 0 dB 前置余量应触发削波预警并支持一键对齐建议值（<= 0.0 dB）
+    const headroomBtn = host.querySelector<HTMLButtonElement>(
+      '[data-testid="mobile-peq-headroom-btn"]',
+    );
+    expect(headroomBtn?.dataset.clipping).toBe('1');
+    headroomBtn?.click();
+    flushSync();
+
+    const applySuggestedBtn = document.body.querySelector<HTMLButtonElement>(
+      '[data-testid="mobile-peq-apply-suggested-pregain"]',
+    );
+    expect(applySuggestedBtn).not.toBeNull();
+    applySuggestedBtn?.click();
+    expect(onPreGainChange).toHaveBeenCalledTimes(1);
+    const suggestedDb = onPreGainChange.mock.calls[0]?.[0] as number;
+    expect(suggestedDb).toBeLessThanOrEqual(0);
+    expect(suggestedDb).toBeLessThan(-3);
+
+    // A/B 对比与写入按钮
+    host.querySelector<HTMLButtonElement>('[data-testid="mobile-peq-ab-btn"]')?.click();
+    expect(onToggleAb).toHaveBeenCalledTimes(1);
+    host.querySelector<HTMLButtonElement>('[data-testid="mobile-peq-write-btn"]')?.click();
+    expect(onWriteToDevice).toHaveBeenCalledTimes(1);
+
+    // 切换至官方社区视图：仅展示社区面板，隐藏调音台吸顶画布
+    const communityTabBtn = host.querySelector<HTMLButtonElement>(
+      '[data-testid="mobile-peq-mode-segment"] button[data-segment-id="community"]',
+    );
+    communityTabBtn?.click();
+    flushSync();
+    expect(host.querySelector('[data-testid="mock-community"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="mobile-peq-chart-sticky"]')).toBeNull();
+  });
+});

@@ -40,7 +40,7 @@ SECTIONS {
     .cave_m1     0x1001C860 : { KEEP(*(.cave_m1)) }     :xip
     .cave_c4     0x1001C960 : { KEEP(*(.cave_c4)) }     :xip
     .cave_m2     0x1001CA60 : { KEEP(*(.cave_m2)) }     :xip
-    .cave_c5     0x1001CB28 : { KEEP(*(.cave_c5)) }     :xip
+    .cave_c5     0x1001CB28 : { KEEP(*(.cave_c5)) KEEP(*(.cave_c5_peq)) } :xip
     .hook_01dddc 0x1001DDDC : { KEEP(*(.hook_01dddc)) } :xip
     .hook_01e1f0 0x1001E1F0 : { KEEP(*(.hook_01e1f0)) } :xip
     .hook_01e4ea 0x1001E4EA : { KEEP(*(.hook_01e4ea)) } :xip
@@ -49,6 +49,9 @@ SECTIONS {
     .hook_01ee3c 0x1001EE3C : { KEEP(*(.hook_01ee3c)) } :xip
     .cave_m3     0x1001EE70 : { KEEP(*(.cave_m3)) }     :xip
     .cave_m4     0x1001EE80 : { KEEP(*(.cave_m4)) }     :xip
+    .hook_01fe26 0x1001FE26 : { KEEP(*(.hook_01fe26)) } :xip
+    .hook_01fee8 0x1001FEE8 : { KEEP(*(.hook_01fee8)) } :xip
+    .hook_01ff5a 0x1001FF5A : { KEEP(*(.hook_01ff5a)) } :xip
     .hook_0216b6 0x100216B6 : { KEEP(*(.hook_0216b6)) } :xip
     .hook_02186a 0x1002186A : { KEEP(*(.hook_02186a)) } :xip
     .hook_021f02 0x10021F02 : { KEEP(*(.hook_021f02)) } :xip
@@ -60,13 +63,21 @@ SECTIONS {
     .hook_024e34 0x10024E34 : { KEEP(*(.hook_024e34)) } :xip
     .hook_024e82 0x10024E82 : { KEEP(*(.hook_024e82)) } :xip
     .hook_024edc 0x10024EDC : { KEEP(*(.hook_024edc)) } :xip
+    .hook_026794 0x10026794 : { KEEP(*(.hook_026794)) } :xip
+    .hook_0267ae 0x100267AE : { KEEP(*(.hook_0267ae)) } :xip
+    .hook_026918 0x10026918 : { KEEP(*(.hook_026918)) } :xip
+    .hook_027654 0x10027654 : { KEEP(*(.hook_027654)) } :xip
     .hook_027d42 0x10027D42 : { KEEP(*(.hook_027d42)) } :xip
+    .hook_027f88 0x10027F88 : { KEEP(*(.hook_027f88)) } :xip
+    .hook_027fdc 0x10027FDC : { KEEP(*(.hook_027fdc)) } :xip
     .hook_0281b0 0x100281B0 : { KEEP(*(.hook_0281b0)) } :xip
     .hook_028290 0x10028290 : { KEEP(*(.hook_028290)) } :xip
     .hook_0285b8 0x100285B8 : { KEEP(*(.hook_0285b8)) } :xip
+    .cave_c16    0x1002FCD8 : { KEEP(*(.cave_c16)) }    :xip
+    .cave_c17    0x10030098 : { KEEP(*(.cave_c17)) }    :xip
     .cave_c14    0x1003EA98 : { KEEP(*(.cave_c14)) KEEP(*(.cave_c14_bal)) KEEP(*(.cave_c14_dbg)) } :xip
     .cave_c11    0x1004194C : { KEEP(*(.cave_c11)) KEEP(*(.cave_c11_acm)) } :xip
-    .cave_c8     0x1004271C : { KEEP(*(.cave_c8)) }     :xip
+    .cave_c8     0x1004271C : { KEEP(*(.cave_c8)) KEEP(*(.cave_c8_peq)) } :xip
     .cave_c9     0x1004422C : { KEEP(*(.cave_c9)) }     :xip
     .hook_0590bc 0x100590BC : { KEEP(*(.hook_0590bc)) } :xip
     .cave_c13    0x10063ABC : { KEEP(*(.cave_c13)) KEEP(*(.cave_c13_rd)) } :xip

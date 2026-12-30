@@ -52,7 +52,7 @@ function loadHtmlImage(src: string): Promise<HTMLImageElement | null> {
 }
 
 /**
- * 浏览器侧无失真缩放较大位图（最大边 512px），保留 PNG/WebP 透明度并显著降低 localStorage 占用。
+ * 浏览器侧无失真缩放较大位图（最大边 512px），保留 PNG/WebP 透明度并降低二进制资产体积与传输开销。
  * 若运行环境不支持 Canvas 或压缩后反而更大，则安全回退到已校验的原图 Data URL。
  */
 async function downscaleRasterAvatarIfNeeded(dataUrl: string, mimeType: string): Promise<string> {

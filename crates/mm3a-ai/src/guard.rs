@@ -9,8 +9,8 @@
 //!   并严格限长防止撑爆气泡或卡片 UI。
 
 use mm3a_protocol::constants::{
-    AUTOEQ_DEFAULT_SAMPLE_RATE_HZ, PEQ_BAND_COUNT, PEQ_FREQ_MAX_HZ, PEQ_FREQ_MIN_HZ, PEQ_Q_MAX,
-    PRE_GAIN_MAX_DB, PRE_GAIN_MIN_DB,
+    AUTOEQ_DEFAULT_SAMPLE_RATE_HZ, PEQ_BAND_COUNT, PEQ_BAND_COUNT_MAX, PEQ_FREQ_MAX_HZ,
+    PEQ_FREQ_MIN_HZ, PEQ_Q_MAX, PRE_GAIN_MAX_DB, PRE_GAIN_MIN_DB,
 };
 use mm3a_protocol::{FilterType, PeqBand, recommended_pre_gain_db};
 
@@ -79,7 +79,16 @@ const FORBIDDEN_JARGON_LITERALS: &[&str] = &[
 pub struct AiPeqGuard;
 
 impl AiPeqGuard {
-    /// 对 AI 输出的 PEQ 建议执行全量安全校验与防削波前置余量计算。
+    /// 按设备真实段数上限（`1..=18`）对 AI 输出的 PEQ 建议执行全量安全校验与防削波前置余量计算。
+    pub fn sanitize_peq_suggestion_with_limit(
+        suggestion: AiPeqSuggestion,
+        sample_rate_hz: f64,
+        max_bands: usize,
+    ) -> Result<AiPeqSuggestion, AiError> {
+        sanitize_peq_suggestion_with_limit(suggestion, sample_rate_hz, max_bands)
+    }
+
+    /// 对 AI 输出的 PEQ 建议执行全量安全校验与防削波前置余量计算（默认 8 段上限）。
     pub fn sanitize_peq_suggestion(
         suggestion: AiPeqSuggestion,
         sample_rate_hz: f64,
@@ -98,16 +107,18 @@ impl AiPeqGuard {
     }
 }
 
-/// 严格校验并钳位 AI 建议的 1..=8 段 PEQ 参数，自动保证 `recommended_pre_gain_db <= 0.0`。
-pub fn sanitize_peq_suggestion(
+/// 严格校验并钳位 AI 建议的 `1..=max_bands`（最大 18）段 PEQ 参数，自动保证 `recommended_pre_gain_db <= 0.0`。
+pub fn sanitize_peq_suggestion_with_limit(
     suggestion: AiPeqSuggestion,
     sample_rate_hz: f64,
+    max_bands: usize,
 ) -> Result<AiPeqSuggestion, AiError> {
     if suggestion.bands.is_empty() {
         return Err(AiError::GuardRejected {
             reason: "PEQ 建议至少需包含 1 个频段".to_owned(),
         });
     }
+    let effective_limit = max_bands.clamp(1, PEQ_BAND_COUNT_MAX);
 
     let safe_sample_rate = if sample_rate_hz.is_finite() && sample_rate_hz >= 8_000.0 {
         sample_rate_hz
@@ -115,11 +126,11 @@ pub fn sanitize_peq_suggestion(
         AUTOEQ_DEFAULT_SAMPLE_RATE_HZ
     };
 
-    let mut sanitized_bands = Vec::with_capacity(suggestion.bands.len().min(PEQ_BAND_COUNT));
+    let mut sanitized_bands = Vec::with_capacity(suggestion.bands.len().min(effective_limit));
     for (idx, band) in suggestion
         .bands
         .into_iter()
-        .take(PEQ_BAND_COUNT)
+        .take(effective_limit)
         .enumerate()
     {
         let band_index = u8::try_from(idx).unwrap_or(0);
@@ -183,6 +194,14 @@ pub fn sanitize_peq_suggestion(
             .map(|r| sanitize_consumer_text(&r, DIAGNOSTIC_SUMMARY_MAX_CHARS))
             .filter(|r| !r.is_empty()),
     })
+}
+
+/// 严格校验并钳位 AI 建议的 1..=8 段 PEQ 参数，自动保证 `recommended_pre_gain_db <= 0.0`。
+pub fn sanitize_peq_suggestion(
+    suggestion: AiPeqSuggestion,
+    sample_rate_hz: f64,
+) -> Result<AiPeqSuggestion, AiError> {
+    sanitize_peq_suggestion_with_limit(suggestion, sample_rate_hz, PEQ_BAND_COUNT)
 }
 
 /// 清洗桌宠台词（移除 `!`/`！`、内部工程黑话与多余换行，并限长防撑爆气泡）。

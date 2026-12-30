@@ -1,19 +1,27 @@
 <script lang="ts">
 import { Volume2, VolumeX } from '@lucide/svelte';
-import { PEQ_LIMITS, VOLUME_STEP_DELTAS, type VolumeStepDelta } from '../lib/constants';
+import {
+  type ExtendedVolumeStepDelta,
+  PEQ_LIMITS,
+  VOLUME_STEP_DELTAS,
+  VOLUME_STEP_DELTAS_EXTENDED,
+} from '../lib/constants';
 import { deviceStore, i18nStore } from '../lib/stores';
 
 interface Props {
   compact?: boolean;
   showMuteButton?: boolean;
+  extended?: boolean;
 }
 
-let { compact = false, showMuteButton = true }: Props = $props();
+let { compact = false, showMuteButton = true, extended = false }: Props = $props();
 
 let m = $derived(i18nStore.m);
 
-function ariaLabelForDelta(delta: VolumeStepDelta): string {
+function ariaLabelForDelta(delta: ExtendedVolumeStepDelta): string {
   switch (delta) {
+    case -3:
+      return m.common.volumeSteps.stepDown3AriaLabel;
     case -2:
       return m.common.volumeSteps.stepDown2AriaLabel;
     case -1:
@@ -22,22 +30,36 @@ function ariaLabelForDelta(delta: VolumeStepDelta): string {
       return m.common.volumeSteps.stepUp1AriaLabel;
     case 2:
       return m.common.volumeSteps.stepUp2AriaLabel;
+    case 3:
+      return m.common.volumeSteps.stepUp3AriaLabel;
   }
 }
 
-function isStepAtBoundary(delta: VolumeStepDelta): boolean {
+function isStepAtBoundary(delta: ExtendedVolumeStepDelta): boolean {
   if (delta < 0) return deviceStore.displayedVolume <= 0;
   return deviceStore.displayedVolume >= PEQ_LIMITS.MASTER_VOL_MAX;
 }
 
-let negativeSteps = $derived(VOLUME_STEP_DELTAS.filter((d) => d < 0));
-let positiveSteps = $derived(VOLUME_STEP_DELTAS.filter((d) => d > 0));
+let activeDeltas = $derived<readonly ExtendedVolumeStepDelta[]>(
+  extended ? VOLUME_STEP_DELTAS_EXTENDED : VOLUME_STEP_DELTAS,
+);
+let negativeSteps = $derived(activeDeltas.filter((d) => d < 0));
+let positiveSteps = $derived(activeDeltas.filter((d) => d > 0));
+let gridColsClass = $derived(
+  extended
+    ? showMuteButton
+      ? 'grid-cols-7'
+      : 'grid-cols-6'
+    : showMuteButton
+      ? 'grid-cols-5'
+      : 'grid-cols-4',
+);
 </script>
 
 <div
   role="group"
   aria-label={m.common.volumeSteps.groupAriaLabel}
-  class={`grid items-center gap-1.5 ${showMuteButton ? 'grid-cols-5' : 'grid-cols-4'}`}
+  class={`grid items-center gap-1.5 ${gridColsClass}`}
 >
   {#each negativeSteps as delta (delta)}
     <button
@@ -45,7 +67,7 @@ let positiveSteps = $derived(VOLUME_STEP_DELTAS.filter((d) => d > 0));
       disabled={!deviceStore.canControlMasterVolume || isStepAtBoundary(delta)}
       onclick={() => void deviceStore.stepMasterVolume(delta)}
       aria-label={ariaLabelForDelta(delta)}
-      class={`studio-focus-ring studio-disabled-surface inline-flex items-center justify-center rounded-lg border border-studio-border bg-studio-surface font-mono font-semibold text-studio-ink tabular-nums transition-colors hover:border-studio-muted/45 hover:bg-studio-elevated active:scale-[0.98] ${
+      class={`studio-btn-glass studio-focus-ring studio-disabled-surface inline-flex items-center justify-center rounded-lg border border-studio-border bg-studio-surface font-mono font-semibold text-studio-ink tabular-nums hover:border-studio-muted/45 hover:bg-studio-elevated ${
         compact ? 'py-1 text-[11px]' : 'min-h-8 py-1.5 text-xs'
       }`}
     >
@@ -60,7 +82,7 @@ let positiveSteps = $derived(VOLUME_STEP_DELTAS.filter((d) => d > 0));
       onclick={() => void deviceStore.toggleMute()}
       aria-label={m.common.volumeSteps.muteToggleAriaLabel}
       aria-pressed={deviceStore.snapshot.muted}
-      class={`studio-focus-ring studio-disabled-surface inline-flex items-center justify-center rounded-lg border transition-colors active:scale-[0.98] ${
+      class={`studio-btn-glass studio-focus-ring studio-disabled-surface inline-flex items-center justify-center rounded-lg border ${
         compact ? 'py-1' : 'min-h-8 py-1.5'
       } ${
         deviceStore.snapshot.muted && deviceStore.canControlMasterVolume
@@ -82,7 +104,7 @@ let positiveSteps = $derived(VOLUME_STEP_DELTAS.filter((d) => d > 0));
       disabled={!deviceStore.canControlMasterVolume || isStepAtBoundary(delta)}
       onclick={() => void deviceStore.stepMasterVolume(delta)}
       aria-label={ariaLabelForDelta(delta)}
-      class={`studio-focus-ring studio-disabled-surface inline-flex items-center justify-center rounded-lg border border-studio-border bg-studio-surface font-mono font-semibold text-studio-ink tabular-nums transition-colors hover:border-studio-muted/45 hover:bg-studio-elevated active:scale-[0.98] ${
+      class={`studio-btn-glass studio-focus-ring studio-disabled-surface inline-flex items-center justify-center rounded-lg border border-studio-border bg-studio-surface font-mono font-semibold text-studio-ink tabular-nums hover:border-studio-muted/45 hover:bg-studio-elevated ${
         compact ? 'py-1 text-[11px]' : 'min-h-8 py-1.5 text-xs'
       }`}
     >

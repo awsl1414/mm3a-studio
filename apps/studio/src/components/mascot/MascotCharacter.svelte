@@ -1,4 +1,5 @@
 <script lang="ts">
+import { DEFAULT_THEME_ID } from '../../lib/constants';
 import type { MascotExpression, MascotPersonaId, StudioThemeId } from '../../lib/types';
 import MascotPetArt from './MascotPetArt.svelte';
 import MascotPortraitArt from './MascotPortraitArt.svelte';
@@ -38,7 +39,7 @@ let {
   variant = 'portrait',
   pose,
   facing = 'right',
-  theme = 'starlight-monitor',
+  theme = DEFAULT_THEME_ID,
   ledColorHex,
   customAvatar = null,
   vuLevel = 0,

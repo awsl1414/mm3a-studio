@@ -16,31 +16,32 @@
  */
 
 :root {
-  /* 默认均衡强度光学参数（balanced · Web 引擎基线） */
+  /* 默认均衡强度光学参数（balanced · 亮色「樱羽晴空」Web 引擎基线） */
   --lg-blur: 20px;
   --lg-blur-floating: 24px;
   --lg-saturate: 185%;
-  --lg-brightness: 1.04;
+  --lg-brightness: 1.02;
   --lg-shell-mix: 100%;
+  --lg-main-mix: 98%;
   --lg-sidebar-mix: 100%;
   --lg-popover-mix: 84%;
   --lg-surface-mix: 76%;
   --lg-chrome-mix: 80%;
   --lg-floating-mix: 82%;
   --lg-pill-mix: 70%;
-  --lg-top-rim-alpha: 42%;
-  --lg-edge-rim-alpha: 22%;
-  --lg-recess-groove-alpha: 38%;
-  --lg-inner-glow-alpha: 18%;
-  --lg-specular-alpha: 18%;
-  --lg-pointer-alpha: 16%;
+  --lg-top-rim-alpha: 82%;
+  --lg-edge-rim-alpha: 50%;
+  --lg-recess-groove-alpha: 12%;
+  --lg-inner-glow-alpha: 14%;
+  --lg-specular-alpha: 44%;
+  --lg-pointer-alpha: 26%;
   --lg-light-angle: 142deg;
 
-  /* 玻璃前景高对比度文字令牌（Dark 基线，WCAG AA+） */
-  --lg-ink-primary: #f8faff;
-  --lg-ink-label: #cbd5f0;
-  --lg-ink-disabled: #b8c4de;
-  --lg-ink-shadow: 0 1px 2px rgba(2, 4, 10, 0.46);
+  /* 玻璃前景高对比度文字令牌（亮色基线，WCAG AA+） */
+  --lg-ink-primary: #0f172a;
+  --lg-ink-label: #334155;
+  --lg-ink-disabled: #475569;
+  --lg-ink-shadow: 0 1px 1px rgba(255, 255, 255, 0.72);
 
   --lg-specular-tint: #ffffff;
   --lg-caustic-tint: var(--color-accent-cyan);
@@ -70,8 +71,12 @@
     var(--lg-specular-tint) var(--lg-edge-rim-alpha),
     var(--color-studio-border)
   );
-  --lg-border-bottom: color-mix(in oklab, #02040a 54%, var(--color-studio-border));
-  --lg-recess-groove: color-mix(in oklab, #02040a var(--lg-recess-groove-alpha), transparent);
+  --lg-border-bottom: color-mix(in oklab, var(--color-studio-border) 78%, transparent);
+  --lg-recess-groove: color-mix(
+    in oklab,
+    var(--color-studio-ink) var(--lg-recess-groove-alpha),
+    transparent
+  );
   --lg-inner-glow: color-mix(
     in oklab,
     var(--lg-caustic-tint) var(--lg-inner-glow-alpha),
@@ -91,42 +96,71 @@
     inset 0 -1px 0 0 var(--lg-border-bottom),
     inset 0 14px 26px -18px var(--lg-inner-glow);
   --lg-shadow:
-    0 14px 36px -12px color-mix(in oklab, #02040a 56%, transparent),
-    0 4px 12px -2px color-mix(in oklab, #02040a 32%, transparent);
-  --lg-shadow-floating:
-    0 24px 52px -14px color-mix(in oklab, #02040a 64%, transparent),
-    0 8px 20px -6px color-mix(in oklab, #02040a 38%, transparent);
-  --lg-pointer-x: 24%;
-  --lg-pointer-y: 0%;
-}
-
-/* 亮色「樱羽晴空」主题：清透日光水滴高光 + 深墨高对比文字令牌 */
-:root[data-theme="sakura-sky"] {
-  --lg-brightness: 1.02;
-  --lg-top-rim-alpha: 82%;
-  --lg-edge-rim-alpha: 50%;
-  --lg-recess-groove-alpha: 12%;
-  --lg-inner-glow-alpha: 14%;
-  --lg-specular-alpha: 44%;
-  --lg-pointer-alpha: 26%;
-  --lg-ink-primary: #0f172a;
-  --lg-ink-label: #334155;
-  --lg-ink-disabled: #475569;
-  --lg-ink-shadow: 0 1px 1px rgba(255, 255, 255, 0.72);
-  --lg-caustic-tint: var(--color-accent-cyan);
-  --lg-prism-tint: var(--color-accent-rose);
-  --lg-border-bottom: color-mix(in oklab, var(--color-studio-border) 78%, transparent);
-  --lg-recess-groove: color-mix(
-    in oklab,
-    var(--color-studio-ink) var(--lg-recess-groove-alpha),
-    transparent
-  );
-  --lg-shadow:
     0 12px 30px -12px color-mix(in oklab, var(--color-studio-ink) 16%, transparent),
     0 3px 10px -2px color-mix(in oklab, var(--color-studio-ink) 8%, transparent);
   --lg-shadow-floating:
     0 22px 46px -14px color-mix(in oklab, var(--color-studio-ink) 20%, transparent),
     0 8px 18px -6px color-mix(in oklab, var(--color-studio-ink) 10%, transparent);
+  --lg-droplet-rim-outer: color-mix(in oklab, var(--color-studio-ink) 24%, #ffffff);
+  --lg-droplet-shadow: color-mix(in oklab, var(--color-studio-ink) 20%, transparent);
+  --lg-droplet-portal-bg: color-mix(in oklab, var(--color-studio-surface) 48%, transparent);
+  --lg-pointer-x: 24%;
+  --lg-pointer-y: 0%;
+}
+
+/* 暗色系统冷启动零闪烁预对齐（仅在脚本尚未写入 data-theme 前生效） */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    --lg-brightness: 1.04;
+    --lg-top-rim-alpha: 42%;
+    --lg-edge-rim-alpha: 22%;
+    --lg-recess-groove-alpha: 38%;
+    --lg-inner-glow-alpha: 18%;
+    --lg-specular-alpha: 18%;
+    --lg-pointer-alpha: 16%;
+    --lg-ink-primary: #f8faff;
+    --lg-ink-label: #cbd5f0;
+    --lg-ink-disabled: #b8c4de;
+    --lg-ink-shadow: 0 1px 2px rgba(2, 4, 10, 0.46);
+    --lg-border-bottom: color-mix(in oklab, #02040a 54%, var(--color-studio-border));
+    --lg-recess-groove: color-mix(in oklab, #02040a var(--lg-recess-groove-alpha), transparent);
+    --lg-shadow:
+      0 14px 36px -12px color-mix(in oklab, #02040a 56%, transparent),
+      0 4px 12px -2px color-mix(in oklab, #02040a 32%, transparent);
+    --lg-shadow-floating:
+      0 24px 52px -14px color-mix(in oklab, #02040a 64%, transparent),
+      0 8px 20px -6px color-mix(in oklab, #02040a 38%, transparent);
+    --lg-droplet-rim-outer: color-mix(in oklab, #ffffff 62%, var(--color-studio-border));
+    --lg-droplet-shadow: color-mix(in oklab, #02040a 56%, transparent);
+    --lg-droplet-portal-bg: color-mix(in oklab, var(--color-studio-surface) 44%, transparent);
+  }
+}
+
+/* 暗色主题（「星月监听」/「VDSF 星月超频」）：沉静深空折射与高对比冷银文字令牌 */
+:root[data-theme="starlight-monitor"],
+:root[data-theme="vdsf-overdrive"] {
+  --lg-brightness: 1.04;
+  --lg-top-rim-alpha: 42%;
+  --lg-edge-rim-alpha: 22%;
+  --lg-recess-groove-alpha: 38%;
+  --lg-inner-glow-alpha: 18%;
+  --lg-specular-alpha: 18%;
+  --lg-pointer-alpha: 16%;
+  --lg-ink-primary: #f8faff;
+  --lg-ink-label: #cbd5f0;
+  --lg-ink-disabled: #b8c4de;
+  --lg-ink-shadow: 0 1px 2px rgba(2, 4, 10, 0.46);
+  --lg-border-bottom: color-mix(in oklab, #02040a 54%, var(--color-studio-border));
+  --lg-recess-groove: color-mix(in oklab, #02040a var(--lg-recess-groove-alpha), transparent);
+  --lg-shadow:
+    0 14px 36px -12px color-mix(in oklab, #02040a 56%, transparent),
+    0 4px 12px -2px color-mix(in oklab, #02040a 32%, transparent);
+  --lg-shadow-floating:
+    0 24px 52px -14px color-mix(in oklab, #02040a 64%, transparent),
+    0 8px 20px -6px color-mix(in oklab, #02040a 38%, transparent);
+  --lg-droplet-rim-outer: color-mix(in oklab, #ffffff 62%, var(--color-studio-border));
+  --lg-droplet-shadow: color-mix(in oklab, #02040a 56%, transparent);
+  --lg-droplet-portal-bg: color-mix(in oklab, var(--color-studio-surface) 44%, transparent);
 }
 
 /* 隐藏主题「VDSF 星月超频」：星霓棱镜边缘折光 */
@@ -151,18 +185,19 @@
   --lg-chrome-mix: 91%;
   --lg-floating-mix: 92%;
   --lg-pill-mix: 86%;
-  --lg-top-rim-alpha: 24%;
+  --lg-top-rim-alpha: 58%;
   --lg-edge-rim-alpha: 13%;
   --lg-recess-groove-alpha: 24%;
   --lg-inner-glow-alpha: 10%;
-  --lg-specular-alpha: 10%;
-  --lg-pointer-alpha: 8%;
-}
-
-:root[data-theme="sakura-sky"][data-glass-intensity="subtle"] {
-  --lg-top-rim-alpha: 58%;
   --lg-specular-alpha: 26%;
   --lg-pointer-alpha: 14%;
+}
+
+:root[data-theme="starlight-monitor"][data-glass-intensity="subtle"],
+:root[data-theme="vdsf-overdrive"][data-glass-intensity="subtle"] {
+  --lg-top-rim-alpha: 24%;
+  --lg-specular-alpha: 10%;
+  --lg-pointer-alpha: 8%;
 }
 
 :root[data-glass-intensity="vivid"] {
@@ -175,106 +210,123 @@
   --lg-chrome-mix: 66%;
   --lg-floating-mix: 68%;
   --lg-pill-mix: 56%;
-  --lg-top-rim-alpha: 58%;
+  --lg-top-rim-alpha: 94%;
   --lg-edge-rim-alpha: 30%;
   --lg-recess-groove-alpha: 44%;
   --lg-inner-glow-alpha: 26%;
-  --lg-specular-alpha: 26%;
-  --lg-pointer-alpha: 24%;
-}
-
-:root[data-theme="sakura-sky"][data-glass-intensity="vivid"] {
-  --lg-top-rim-alpha: 94%;
   --lg-specular-alpha: 58%;
   --lg-pointer-alpha: 34%;
 }
 
+:root[data-theme="starlight-monitor"][data-glass-intensity="vivid"],
+:root[data-theme="vdsf-overdrive"][data-glass-intensity="vivid"] {
+  --lg-top-rim-alpha: 58%;
+  --lg-specular-alpha: 26%;
+  --lg-pointer-alpha: 24%;
+}
+
 /* ============================================================================
- * macOS 原生 NSGlassEffectView 激活协同（三档强度显式拉开，修复特异性锁死 Bug）
+ * macOS 原生 NSGlassEffectView (Regular + 双层 NSVisualEffectView 基底) 协同
+ *
+ * 严格遵循 macOS 26/27 HIG 分层：
+ * - 主内容区 `--lg-shell-mix` / `--lg-main-mix` 维持 96%–99% 柔和实底，零背后文字直透；
+ * - 侧栏 / 顶栏 / 托盘浮窗承载清晰三档液态玻璃阶梯，配合原生双层柔化基底呈现高级色晕。
  * ============================================================================ */
 
 :root[data-native-glass="1"][data-glass="liquid"],
 :root[data-native-glass="1"][data-glass="liquid"][data-glass-intensity="balanced"] {
-  --lg-shell-mix: 32%;
-  --lg-sidebar-mix: 28%;
-  --lg-popover-mix: 16%;
-  --lg-surface-mix: 52%;
-  --lg-chrome-mix: 36%;
-  --lg-floating-mix: 18%;
-  --lg-pill-mix: 46%;
+  --lg-shell-mix: 97%;
+  --lg-main-mix: 98%;
+  --lg-sidebar-mix: 62%;
+  --lg-popover-mix: 66%;
+  --lg-surface-mix: 84%;
+  --lg-chrome-mix: 78%;
+  --lg-floating-mix: 74%;
+  --lg-pill-mix: 66%;
 }
 
 :root[data-native-glass="1"][data-glass="liquid"][data-glass-intensity="subtle"] {
-  --lg-shell-mix: 52%;
-  --lg-sidebar-mix: 48%;
-  --lg-popover-mix: 28%;
-  --lg-surface-mix: 68%;
-  --lg-chrome-mix: 56%;
-  --lg-floating-mix: 30%;
-  --lg-pill-mix: 62%;
+  --lg-shell-mix: 99%;
+  --lg-main-mix: 99%;
+  --lg-sidebar-mix: 78%;
+  --lg-popover-mix: 80%;
+  --lg-surface-mix: 92%;
+  --lg-chrome-mix: 88%;
+  --lg-floating-mix: 86%;
+  --lg-pill-mix: 78%;
 }
 
 :root[data-native-glass="1"][data-glass="liquid"][data-glass-intensity="vivid"] {
-  --lg-shell-mix: 16%;
-  --lg-sidebar-mix: 14%;
-  --lg-popover-mix: 8%;
-  --lg-surface-mix: 38%;
-  --lg-chrome-mix: 20%;
-  --lg-floating-mix: 10%;
-  --lg-pill-mix: 34%;
+  --lg-shell-mix: 96%;
+  --lg-main-mix: 96%;
+  --lg-sidebar-mix: 48%;
+  --lg-popover-mix: 54%;
+  --lg-surface-mix: 74%;
+  --lg-chrome-mix: 66%;
+  --lg-floating-mix: 62%;
+  --lg-pill-mix: 54%;
 }
 
-/* 亮色主题在 macOS 原生玻璃下的日光通透梯度 */
-:root[data-native-glass="1"][data-theme="sakura-sky"][data-glass="liquid"],
-:root[data-native-glass="1"][data-theme="sakura-sky"][data-glass="liquid"][data-glass-intensity="balanced"] {
-  --lg-shell-mix: 30%;
-  --lg-sidebar-mix: 26%;
-  --lg-popover-mix: 14%;
-  --lg-surface-mix: 50%;
-  --lg-chrome-mix: 34%;
-  --lg-floating-mix: 16%;
+/* 暗色主题在 macOS 原生玻璃下的深空景深梯度 */
+:root[data-native-glass="1"][data-theme="starlight-monitor"][data-glass="liquid"],
+:root[data-native-glass="1"][data-theme="starlight-monitor"][data-glass="liquid"][data-glass-intensity="balanced"],
+:root[data-native-glass="1"][data-theme="vdsf-overdrive"][data-glass="liquid"],
+:root[data-native-glass="1"][data-theme="vdsf-overdrive"][data-glass="liquid"][data-glass-intensity="balanced"] {
+  --lg-shell-mix: 97%;
+  --lg-main-mix: 98%;
+  --lg-sidebar-mix: 60%;
+  --lg-popover-mix: 64%;
+  --lg-surface-mix: 82%;
+  --lg-chrome-mix: 76%;
+  --lg-floating-mix: 72%;
+  --lg-pill-mix: 66%;
 }
 
-:root[data-native-glass="1"][data-theme="sakura-sky"][data-glass="liquid"][data-glass-intensity="subtle"] {
-  --lg-shell-mix: 50%;
+:root[data-native-glass="1"][data-theme="starlight-monitor"][data-glass="liquid"][data-glass-intensity="subtle"],
+:root[data-native-glass="1"][data-theme="vdsf-overdrive"][data-glass="liquid"][data-glass-intensity="subtle"] {
+  --lg-shell-mix: 98%;
+  --lg-main-mix: 99%;
+  --lg-sidebar-mix: 76%;
+  --lg-popover-mix: 78%;
+  --lg-surface-mix: 90%;
+  --lg-chrome-mix: 86%;
+  --lg-floating-mix: 84%;
+  --lg-pill-mix: 78%;
+}
+
+:root[data-native-glass="1"][data-theme="starlight-monitor"][data-glass="liquid"][data-glass-intensity="vivid"],
+:root[data-native-glass="1"][data-theme="vdsf-overdrive"][data-glass="liquid"][data-glass-intensity="vivid"] {
+  --lg-shell-mix: 96%;
+  --lg-main-mix: 96%;
   --lg-sidebar-mix: 46%;
-  --lg-popover-mix: 26%;
-  --lg-surface-mix: 66%;
-  --lg-chrome-mix: 54%;
-  --lg-floating-mix: 28%;
-}
-
-:root[data-native-glass="1"][data-theme="sakura-sky"][data-glass="liquid"][data-glass-intensity="vivid"] {
-  --lg-shell-mix: 14%;
-  --lg-sidebar-mix: 12%;
-  --lg-popover-mix: 6%;
-  --lg-surface-mix: 34%;
-  --lg-chrome-mix: 18%;
-  --lg-floating-mix: 8%;
+  --lg-popover-mix: 52%;
+  --lg-surface-mix: 72%;
+  --lg-chrome-mix: 64%;
+  --lg-floating-mix: 60%;
+  --lg-pill-mix: 54%;
 }
 
 :root[data-native-glass="1"][data-glass="frosted"] {
-  --lg-shell-mix: 66%;
-  --lg-sidebar-mix: 62%;
-  --lg-popover-mix: 54%;
-  --lg-surface-mix: 78%;
-  --lg-chrome-mix: 70%;
-  --lg-floating-mix: 58%;
+  --lg-shell-mix: 98%;
+  --lg-main-mix: 99%;
+  --lg-sidebar-mix: 78%;
+  --lg-popover-mix: 76%;
+  --lg-surface-mix: 90%;
+  --lg-chrome-mix: 86%;
+  --lg-floating-mix: 82%;
 }
 
-/* 玻璃高对比文字辅助类（供托盘浮窗与高透光卡片显式复用） */
-.lg-text-primary {
-  color: var(--lg-ink-primary);
-  text-shadow: var(--lg-ink-shadow);
+/* 主内容区高实度护眼画布：无论亮/暗色均保持洁净无背后透字干扰 */
+.studio-main-canvas {
+  background-color: color-mix(
+    in oklab,
+    var(--color-studio-bg) var(--lg-main-mix, 98%),
+    transparent
+  );
 }
 
-.lg-text-label {
-  color: var(--lg-ink-label);
-  text-shadow: var(--lg-ink-shadow);
-}
-
-.lg-text-disabled {
-  color: var(--lg-ink-disabled);
+:root[data-glass="off"] .studio-main-canvas {
+  background-color: var(--color-studio-bg);
 }
 
 /* ============================================================================
@@ -346,12 +398,6 @@
     border-color 180ms ease,
     box-shadow 180ms ease,
     background-color 180ms ease;
-}
-
-/* 装饰性玻璃折射棱边微件（仅用于光学预览层，绝不包住正文） */
-:root:not([data-glass]) .studio-glass-refract-rim,
-:root[data-glass="liquid"] .studio-glass-refract-rim {
-  filter: url(#mm3a-liquid-refract);
 }
 
 /* ============================================================================
@@ -535,13 +581,11 @@
 }
 
 :root[data-native-glass="1"]:not([data-glass="off"]) .studio-glass-chrome,
-:root[data-native-glass="1"]:not([data-glass="off"]) .tray-popover-shell,
 :root[data-native-glass="1"]:not([data-glass="off"]) [data-testid="tray-popover-card"] {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
 
-:root[data-native-glass="1"]:not([data-glass="off"]) .tray-popover-shell,
 :root[data-native-glass="1"]:not([data-glass="off"]) [data-testid="tray-popover-card"] {
   background-color: color-mix(in oklab, var(--color-studio-bg) var(--lg-popover-mix), transparent);
 }
@@ -552,8 +596,8 @@
  * ============================================================================ */
 
 @media (prefers-reduced-transparency: reduce) {
+  .studio-main-canvas,
   :root[data-native-glass="1"]:not([data-glass="off"]) .studio-window-shell,
-  :root[data-native-glass="1"]:not([data-glass="off"]) .tray-popover-shell,
   :root[data-native-glass="1"]:not([data-glass="off"]) [data-testid="tray-popover-card"] {
     background-color: var(--color-studio-bg);
   }
@@ -606,11 +650,6 @@
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
-
-  :root[data-glass] .studio-glass-refract-rim,
-  :root:not([data-glass]) .studio-glass-refract-rim {
-    filter: none;
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -627,10 +666,5 @@
   :root[data-glass] .studio-glass-chrome,
   :root[data-glass] .studio-glass-floating {
     transition: none;
-  }
-
-  :root[data-glass] .studio-glass-refract-rim,
-  :root:not([data-glass]) .studio-glass-refract-rim {
-    filter: none;
   }
 }

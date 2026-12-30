@@ -5,23 +5,26 @@
 //! - 零 `.expect()` / `.unwrap()` 生产路径。
 
 use crate::constants::{
-    BLE_GAIA_MAX_RX_LEN, BOOT_SOURCE_FOLLOW_LAST, COMPACT_LDAC_HIRES_BIT, COMPACT_SR_CODE_MASK,
-    GAIA_ERR_IN_PROGRESS, GAIA_F5_ALL_BANDS_PAYLOAD_LEN, GAIA_F5_INTERNAL_BAND_LEN,
-    GAIA_F5_SINGLE_BAND_PAYLOAD_LEN, GAIA_F30_STATUS_TAG, GAIA_F31_COMPACT_SNAPSHOT_PAYLOAD_LEN,
-    GAIA_OP_CODE_MASK, GAIA_OP_ERROR_BIT, GAIA_PDU_HEADER_LEN, GAIA_VENDOR_ID,
-    HID_ACOUSTIC_SUBOP_LR_BALANCE, HID_ACOUSTIC_SUBOP_MONO_DOWNMIX, HID_BOOT_CONFIG_RSP_LEN,
-    HID_BT_CTRL_ACTION_CONFIRM, HID_LED_CTRL_RSP_LEN, HID_LR_BALANCE_RSP_LEN,
-    HID_MONO_DOWNMIX_RSP_LEN, HID_SLEEP_TIMEOUT_RSP_LEN, HID_VU_TELEMETRY_V21_RSP_LEN,
-    MASTER_VOL_MAX, PEQ_BAND_COUNT, PEQ_BAND_MAX_INDEX, PROMPT_TONE_VOLUME_MAX, Q12_SCALE_F32,
-    Q12_SCALE_F64, RFCOMM_GAIA_FLAGS_ZERO, RFCOMM_GAIA_MAX_LEN, RFCOMM_GAIA_MIN_FRAME_LEN,
-    RFCOMM_GAIA_SOF, RFCOMM_GAIA_VER_3, RFCOMM_GAIA_VER_4, SIXTIETH_DB_SCALE_F64,
-    SLEEP_TIMEOUT_MAX_SEC, SLEEP_TIMEOUT_MIN_SEC, V2_PROFILE_ID_DEBUG, V2_PROFILE_ID_FULL,
-    V2_PROFILE_ID_LITE, V2_SNAPSHOT_PAGE0_MAGIC,
+    BLE_GAIA_MAX_RX_LEN, BOOT_SOURCE_FOLLOW_LAST, COMPACT_CAP_PEQ_18BAND, COMPACT_LDAC_HIRES_BIT,
+    COMPACT_SR_CODE_MASK, GAIA_ERR_IN_PROGRESS, GAIA_F5_ALL_BANDS_PAYLOAD_LEN,
+    GAIA_F5_EXT_BANDS_PAYLOAD_LEN, GAIA_F5_INTERNAL_BAND_LEN,
+    GAIA_F5_SINGLE_BAND_APPLY_PAYLOAD_LEN, GAIA_F5_SINGLE_BAND_PAYLOAD_LEN, GAIA_F30_STATUS_TAG,
+    GAIA_F31_COMPACT_SNAPSHOT_PAYLOAD_LEN, GAIA_OP_CODE_MASK, GAIA_OP_ERROR_BIT,
+    GAIA_PDU_HEADER_LEN, GAIA_VENDOR_ID, HID_ACOUSTIC_SUBOP_LR_BALANCE,
+    HID_ACOUSTIC_SUBOP_MONO_DOWNMIX, HID_BOOT_CONFIG_RSP_LEN, HID_BT_CTRL_ACTION_CONFIRM,
+    HID_LED_CTRL_RSP_LEN, HID_LR_BALANCE_RSP_LEN, HID_MONO_DOWNMIX_RSP_LEN,
+    HID_SLEEP_TIMEOUT_RSP_LEN, HID_VU_TELEMETRY_V21_RSP_LEN, MASTER_VOL_MAX, PEQ_BAND_COUNT,
+    PEQ_BAND_COUNT_MAX, PEQ_BAND_EXT_COUNT, PEQ_BAND_MAX_INDEX, PEQ_BAND_MAX_INDEX_EXT,
+    PROMPT_TONE_VOLUME_MAX, Q12_SCALE_F32, Q12_SCALE_F64, RFCOMM_GAIA_FLAGS_ZERO,
+    RFCOMM_GAIA_MAX_LEN, RFCOMM_GAIA_MIN_FRAME_LEN, RFCOMM_GAIA_SOF, RFCOMM_GAIA_VER_3,
+    RFCOMM_GAIA_VER_4, SIXTIETH_DB_SCALE_F64, SLEEP_TIMEOUT_MAX_SEC, SLEEP_TIMEOUT_MIN_SEC,
+    V2_PROFILE_ID_DEBUG, V2_PROFILE_ID_FULL, V2_PROFILE_ID_LITE, V2_SNAPSHOT_PAGE0_MAGIC,
 };
 use crate::error::ProtocolError;
 use crate::hid::{
     decode_lr_balance_attenuation_steps, decode_vu_telemetry_v21_payload,
-    encode_lr_balance_attenuation_steps, encode_volume_command_payload, validate_peq_band,
+    encode_lr_balance_attenuation_steps, encode_volume_command_payload,
+    validate_peq_band_with_limit,
 };
 use crate::nvram::{
     V2_FLAG_AUTO_SLEEP, V2_FLAG_LED_MODE_MASK, V2_FLAG_PROMPT_TONE_MUTED, V2_FLAG_USB_KEEPALIVE,
@@ -77,6 +80,7 @@ pub mod gaia_ops {
     pub const F31_BT_CLEAR_PDL: u8 = 0x0D;
     pub const F31_BT_MULTIPOINT_LABS: u8 = 0x0E;
     pub const F31_ACOUSTIC_CAL: u8 = 0x0F;
+    pub const F31_EQ_SAVE_FLASH: u8 = 0x10;
 }
 
 const F14_PROMPT_TONE_RSP_MIN_LEN: usize = 3;
@@ -351,54 +355,92 @@ pub fn f5_set_eq_preset(preset: EqPreset) -> Vec<u8> {
     fixed_request_1(GaiaFeature::Eq, gaia_ops::F5_SET_EQ_PRESET, preset.as_u8())
 }
 
-/// 编码 `BLE GAIA F5` `0x0A05` 获取全量 8 段 PEQ 与 `PRE_GAIN`（响应为 64 B 下行通知）。
+/// 编码 `BLE GAIA F5` `0x0A05` 获取第 0 页（8 段 `0..=7`）PEQ 与 `PRE_GAIN`（原厂兼容 4 B 请求）。
 pub fn f5_get_peq_all() -> Vec<u8> {
     fixed_request(GaiaFeature::Eq, gaia_ops::F5_GET_PEQ_ALL)
 }
 
-/// 编码单段 `BLE GAIA F5` `0x0A06` `PEQ + PRE_GAIN` 写入帧（总长 `15 B <= 20 B`）。
-///
-/// 严格对齐固件 `0x10027E60` 与 `RAM 0x24FF0` 结构体：
-/// 载荷 `[start_band, end_band, pregain_be16, freq_be16, q_q12_be16, gain_60th_be16, internal_filter_type]`，
-/// 其中 `pregain_be16` 采用 `1/60 dB` 并拒绝正值（勘误 E-07），滤波器类型经 `XCOD+0x97AFC` 查表映射。
+/// 编码 `BLE GAIA F5` `0x0A05` 分页 PEQ 读取请求（`page = 0` 对应段 `0..=7`，`page = 1` 对应段 `8..=17`，5 B `<= 20 B`）。
+pub fn f5_get_peq_page(page: u8) -> Result<Vec<u8>, ProtocolError> {
+    if page > 1 {
+        return Err(ProtocolError::InvalidParameter {
+            field: "peq_page",
+            reason: format!("期望分页号 0 或 1，实际为 {page}"),
+        });
+    }
+    Ok(fixed_request_1(
+        GaiaFeature::Eq,
+        gaia_ops::F5_GET_PEQ_ALL,
+        page,
+    ))
+}
+
+/// 将单段 `PeqBand` 编码为固件内部 7 B 大端布局：
+/// `[freq_be16(+0..1), q_q12_be16(+2..3), type_internal(+4), gain_60th_be16(+5..6)]`。
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-pub fn f5_set_peq_band(band: &PeqBand, pre_gain_db: f32) -> Result<Vec<u8>, ProtocolError> {
-    validate_peq_band(band)?;
-    let pregain_60th = encode_pre_gain_sixtieth_strict(pre_gain_db)?;
-    let pg = pregain_60th.to_be_bytes();
+pub(crate) fn encode_internal_peq_band_7b(
+    band: &PeqBand,
+) -> Result<[u8; GAIA_F5_INTERNAL_BAND_LEN], ProtocolError> {
+    validate_peq_band_with_limit(band, PEQ_BAND_COUNT_MAX as u8)?;
     let freq = band.freq_hz.to_be_bytes();
     let q_q12 = (f64::from(band.q) * Q12_SCALE_F64)
         .round()
         .clamp(0.0, f64::from(u16::MAX)) as u16;
     let q_bytes = q_q12.to_be_bytes();
+    let internal_filter = band.filter_type.to_internal_byte();
     let gain_60th = (f64::from(band.gain_db) * SIXTIETH_DB_SCALE_F64)
         .round()
         .clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i16;
     let gain_bytes = gain_60th.to_be_bytes();
-    let internal_filter = band.filter_type.to_internal_byte();
-
-    let payload = [
-        band.index,
-        band.index,
-        pg[0],
-        pg[1],
+    Ok([
         freq[0],
         freq[1],
         q_bytes[0],
         q_bytes[1],
+        internal_filter,
         gain_bytes[0],
         gain_bytes[1],
-        internal_filter,
-    ];
+    ])
+}
+
+/// 编码单段 `BLE GAIA F5` `0x0A06` `PEQ + PRE_GAIN` 写入帧（支持 `0..=17`，总长 `15 B` 或带 `apply_now` 的 `16 B <= 20 B`）。
+///
+/// 严格对齐实机固件 `0x10026874`/`0x10027E60` 与 `RAM 0x24FF0`/`R2 0x17FB8` 字节序：
+/// `[start, end, pregain_be16, freq_be16, q_q12_be16, type_internal, gain_60th_be16, (optional apply_now)]`。
+#[allow(clippy::cast_possible_truncation)]
+pub fn f5_set_peq_band_ext(
+    band: &PeqBand,
+    pre_gain_db: f32,
+    apply_now: bool,
+) -> Result<Vec<u8>, ProtocolError> {
+    let encoded_band = encode_internal_peq_band_7b(band)?;
+    let pregain_60th = encode_pre_gain_sixtieth_strict(pre_gain_db)?;
+    let pg = pregain_60th.to_be_bytes();
+    let mut payload = Vec::with_capacity(if apply_now {
+        GAIA_F5_SINGLE_BAND_APPLY_PAYLOAD_LEN
+    } else {
+        GAIA_F5_SINGLE_BAND_PAYLOAD_LEN
+    });
+    payload.extend_from_slice(&[band.index, band.index, pg[0], pg[1]]);
+    payload.extend_from_slice(&encoded_band);
+    if apply_now {
+        payload.push(0x01);
+    }
     GaiaPdu::request(GaiaFeature::Eq, gaia_ops::F5_SET_PEQ_BAND, payload).encode_ble()
 }
 
-/// 解码单段 `BLE GAIA F5` `0x0A06` 请求帧，返回 `(pre_gain_db, PeqBand)`。
-pub fn decode_f5_peq_band_request(bytes: &[u8]) -> Result<(f32, PeqBand), ProtocolError> {
+/// 编码单段 `BLE GAIA F5` `0x0A06` `PEQ + PRE_GAIN` 写入帧（总长 `15 B <= 20 B`，`apply_now = false`）。
+pub fn f5_set_peq_band(band: &PeqBand, pre_gain_db: f32) -> Result<Vec<u8>, ProtocolError> {
+    f5_set_peq_band_ext(band, pre_gain_db, false)
+}
+
+/// 解码单段 `BLE GAIA F5` `0x0A06` 请求帧，返回 `(pre_gain_db, PeqBand, apply_now)`（支持 `0..=17`）。
+pub fn decode_f5_peq_band_request_ext(bytes: &[u8]) -> Result<(f32, PeqBand, bool), ProtocolError> {
     let pdu = GaiaPdu::decode_ble(bytes)?;
     if pdu.feature_byte != GaiaFeature::Eq.request_byte()
         || pdu.op != gaia_ops::F5_SET_PEQ_BAND
-        || pdu.payload.len() != GAIA_F5_SINGLE_BAND_PAYLOAD_LEN
+        || (pdu.payload.len() != GAIA_F5_SINGLE_BAND_PAYLOAD_LEN
+            && pdu.payload.len() != GAIA_F5_SINGLE_BAND_APPLY_PAYLOAD_LEN)
     {
         return Err(ProtocolError::InvalidGaiaPdu {
             reason: "非预期的 F5 0x0A06 单段 PEQ 请求".to_owned(),
@@ -406,12 +448,26 @@ pub fn decode_f5_peq_band_request(bytes: &[u8]) -> Result<(f32, PeqBand), Protoc
     }
     let start = pdu.payload[0];
     let end = pdu.payload[1];
-    if start != end || usize::from(start) >= PEQ_BAND_COUNT {
+    if start != end || usize::from(start) >= PEQ_BAND_COUNT_MAX {
         return Err(ProtocolError::InvalidParameter {
             field: "band_range",
-            reason: format!("单段帧要求 start==end 且 < {PEQ_BAND_COUNT}，实际 ({start}, {end})"),
+            reason: format!(
+                "单段帧要求 start==end 且 < {PEQ_BAND_COUNT_MAX}，实际 ({start}, {end})"
+            ),
         });
     }
+    let apply_now = if pdu.payload.len() == GAIA_F5_SINGLE_BAND_APPLY_PAYLOAD_LEN {
+        let flag = pdu.payload[GAIA_F5_SINGLE_BAND_PAYLOAD_LEN];
+        if flag > 1 {
+            return Err(ProtocolError::InvalidEnumValue {
+                kind: "ApplyNow",
+                value: flag,
+            });
+        }
+        flag == 1
+    } else {
+        false
+    };
     let pregain_60th = i16::from_be_bytes([pdu.payload[2], pdu.payload[3]]);
     if pregain_60th > 0 {
         return Err(ProtocolError::PositivePreGainForbidden {
@@ -422,10 +478,21 @@ pub fn decode_f5_peq_band_request(bytes: &[u8]) -> Result<(f32, PeqBand), Protoc
         start,
         &pdu.payload[GAIA_PDU_HEADER_LEN..GAIA_F5_SINGLE_BAND_PAYLOAD_LEN],
     )?;
-    Ok((sixtieth_db_to_db(pregain_60th), band))
+    Ok((sixtieth_db_to_db(pregain_60th), band, apply_now))
 }
 
-fn decode_internal_peq_band_7b(index: u8, slice: &[u8]) -> Result<PeqBand, ProtocolError> {
+/// 解码单段 `BLE GAIA F5` `0x0A06` 请求帧，返回 `(pre_gain_db, PeqBand)`（支持 `0..=17`）。
+pub fn decode_f5_peq_band_request(bytes: &[u8]) -> Result<(f32, PeqBand), ProtocolError> {
+    let (pre_gain_db, band, _) = decode_f5_peq_band_request_ext(bytes)?;
+    Ok((pre_gain_db, band))
+}
+
+/// 解码固件内部 7 B 大端 PEQ 结构：
+/// `[freq_be16(+0..1), q_q12_be16(+2..3), type_internal(+4), gain_60th_be16(+5..6)]`。
+pub(crate) fn decode_internal_peq_band_7b(
+    index: u8,
+    slice: &[u8],
+) -> Result<PeqBand, ProtocolError> {
     if slice.len() != GAIA_F5_INTERNAL_BAND_LEN {
         return Err(ProtocolError::InvalidGaiaPdu {
             reason: format!(
@@ -436,8 +503,8 @@ fn decode_internal_peq_band_7b(index: u8, slice: &[u8]) -> Result<PeqBand, Proto
     }
     let freq_hz = u16::from_be_bytes([slice[0], slice[1]]);
     let q_q12 = u16::from_be_bytes([slice[2], slice[3]]);
-    let gain_60th = i16::from_be_bytes([slice[4], slice[5]]);
-    let filter_type = FilterType::from_internal_byte(slice[6])?;
+    let filter_type = FilterType::from_internal_byte(slice[4])?;
+    let gain_60th = i16::from_be_bytes([slice[5], slice[6]]);
     Ok(PeqBand {
         index,
         freq_hz,
@@ -447,15 +514,21 @@ fn decode_internal_peq_band_7b(index: u8, slice: &[u8]) -> Result<PeqBand, Proto
     })
 }
 
-/// 解码 `BLE GAIA F5` `0x0A05` 全量 PEQ 响应（64 字节：`4 B` 头 + `60 B` `RAM 0x24FF0` 载荷）。
+/// 解码 `BLE GAIA F5` `0x0A05` 第 0 页 PEQ 响应（64 字节：`4 B` 头 + `60 B` `RAM 0x24FF0` 载荷，段 `0..=7`）。
 pub fn decode_f5_peq_all_response(
     bytes: &[u8],
 ) -> Result<(f32, [PeqBand; PEQ_BAND_COUNT]), ProtocolError> {
     let pdu = GaiaPdu::decode_ble(bytes)?;
-    if pdu.feature_byte != GaiaFeature::Eq.response_byte()
-        || pdu.op != gaia_ops::F5_GET_PEQ_ALL
-        || pdu.payload.len() != GAIA_F5_ALL_BANDS_PAYLOAD_LEN
-    {
+    if pdu.feature_byte != GaiaFeature::Eq.response_byte() {
+        return Err(ProtocolError::InvalidGaiaPdu {
+            reason: format!(
+                "非预期的 F5 0x0A05 全量 PEQ 响应（feature=0x{:02X}）",
+                pdu.feature_byte
+            ),
+        });
+    }
+    check_gaia_error_bit(&pdu, GaiaFeature::Eq)?;
+    if pdu.op != gaia_ops::F5_GET_PEQ_ALL || pdu.payload.len() != GAIA_F5_ALL_BANDS_PAYLOAD_LEN {
         return Err(ProtocolError::InvalidGaiaPdu {
             reason: format!(
                 "非预期的 F5 0x0A05 全量 PEQ 响应（feature=0x{:02X}, op=0x{:02X}, len={}）",
@@ -468,7 +541,7 @@ pub fn decode_f5_peq_all_response(
     if pdu.payload[0] != 0x00 || pdu.payload[1] != PEQ_BAND_MAX_INDEX {
         return Err(ProtocolError::InvalidGaiaPdu {
             reason: format!(
-                "F5 0x0A05 频段范围非 0..={PEQ_BAND_MAX_INDEX}：({}, {})",
+                "F5 0x0A05 page=0 频段范围非 0..={PEQ_BAND_MAX_INDEX}：({}, {})",
                 pdu.payload[0], pdu.payload[1]
             ),
         });
@@ -486,6 +559,60 @@ pub fn decode_f5_peq_all_response(
         {
             *slot = decode_internal_peq_band_7b(
                 i as u8,
+                &pdu.payload[base..base + GAIA_F5_INTERNAL_BAND_LEN],
+            )?;
+        }
+    }
+    Ok((sixtieth_db_to_db(pregain_60th), bands))
+}
+
+/// 解码 `BLE GAIA F5` `0x0A05` 第 1 页扩展 PEQ 响应（78 字节：`4 B` 头 + `74 B` 载荷，段 `8..=17`）。
+pub fn decode_f5_peq_ext_response(
+    bytes: &[u8],
+) -> Result<(f32, [PeqBand; PEQ_BAND_EXT_COUNT]), ProtocolError> {
+    let pdu = GaiaPdu::decode_ble(bytes)?;
+    if pdu.feature_byte != GaiaFeature::Eq.response_byte() {
+        return Err(ProtocolError::InvalidGaiaPdu {
+            reason: format!(
+                "非预期的 F5 0x0A05 page=1 扩展 PEQ 响应（feature=0x{:02X}）",
+                pdu.feature_byte
+            ),
+        });
+    }
+    check_gaia_error_bit(&pdu, GaiaFeature::Eq)?;
+    if pdu.op != gaia_ops::F5_GET_PEQ_ALL || pdu.payload.len() != GAIA_F5_EXT_BANDS_PAYLOAD_LEN {
+        return Err(ProtocolError::InvalidGaiaPdu {
+            reason: format!(
+                "非预期的 F5 0x0A05 page=1 扩展 PEQ 响应（feature=0x{:02X}, op=0x{:02X}, len={}）",
+                pdu.feature_byte,
+                pdu.op,
+                pdu.payload.len()
+            ),
+        });
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    let expected_start = PEQ_BAND_COUNT as u8;
+    if pdu.payload[0] != expected_start || pdu.payload[1] != PEQ_BAND_MAX_INDEX_EXT {
+        return Err(ProtocolError::InvalidGaiaPdu {
+            reason: format!(
+                "F5 0x0A05 page=1 频段范围非 {expected_start}..={PEQ_BAND_MAX_INDEX_EXT}：({}, {})",
+                pdu.payload[0], pdu.payload[1]
+            ),
+        });
+    }
+    let pregain_60th = i16::from_be_bytes([pdu.payload[2], pdu.payload[3]]);
+    if pregain_60th > 0 {
+        return Err(ProtocolError::PositivePreGainForbidden {
+            db: sixtieth_db_to_db(pregain_60th),
+        });
+    }
+    let mut bands = [PeqBand::flat(expected_start, 100); PEQ_BAND_EXT_COUNT];
+    for (i, slot) in bands.iter_mut().enumerate() {
+        let base = GAIA_PDU_HEADER_LEN + i * GAIA_F5_INTERNAL_BAND_LEN;
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            *slot = decode_internal_peq_band_7b(
+                (PEQ_BAND_COUNT + i) as u8,
                 &pdu.payload[base..base + GAIA_F5_INTERNAL_BAND_LEN],
             )?;
         }
@@ -943,6 +1070,12 @@ pub fn decode_f31_compact_snapshot_response(
     let sr_ldac = p[15];
     let sample_rate_hz = sample_rate_from_sys52(sr_ldac & COMPACT_SR_CODE_MASK);
     let ldac_hires = (sr_ldac & COMPACT_LDAC_HIRES_BIT) != 0;
+    #[allow(clippy::cast_possible_truncation)]
+    let max_peq_bands = Some(if (sr_ldac & COMPACT_CAP_PEQ_18BAND) != 0 {
+        PEQ_BAND_COUNT_MAX as u8
+    } else {
+        PEQ_BAND_COUNT as u8
+    });
 
     Ok(DeviceSnapshot {
         track,
@@ -969,6 +1102,7 @@ pub fn decode_f31_compact_snapshot_response(
         usb_keepalive_enabled: (v2_flags & V2_FLAG_USB_KEEPALIVE) != 0,
         awake: true,
         active_boot_slot: None,
+        max_peq_bands,
         vu: None,
     })
 }
@@ -1357,4 +1491,14 @@ pub fn decode_f31_mono_downmix_response(bytes: &[u8]) -> Result<bool, ProtocolEr
         });
     }
     Ok(pdu.payload[1] == 1)
+}
+
+/// 编码 `GAIA F31 op 0x10`（`EQ_SAVE_FLASH`，`00 1D 3E 10`，4 B）显式提交全部 18 段 PEQ 与 `EQ_ACTIVE` 至 NVRAM。
+pub fn f31_eq_save_flash() -> Vec<u8> {
+    fixed_request(GaiaFeature::UnifiedV2, gaia_ops::F31_EQ_SAVE_FLASH)
+}
+
+/// 校验 `GAIA F31 op 0x10`（`EQ_SAVE_FLASH`）刷盘确认响应（`00 1D 3F 10 01`）。
+pub fn decode_f31_eq_save_flash_response(bytes: &[u8]) -> Result<(), ProtocolError> {
+    decode_f31_ack_response(bytes, gaia_ops::F31_EQ_SAVE_FLASH)
 }

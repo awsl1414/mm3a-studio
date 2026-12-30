@@ -1,8 +1,21 @@
 <script lang="ts">
-import { AlertCircle, Check, Copy, FileDown, FileUp, ShieldCheck, Wand2, X } from '@lucide/svelte';
+import {
+  AlertCircle,
+  Check,
+  Copy,
+  FileDown,
+  FileUp,
+  Lock,
+  ShieldCheck,
+  Wand2,
+  X,
+} from '@lucide/svelte';
 import {
   AUTOEQ_LIMITS,
   AUTOEQ_TARGET_CURVES,
+  MM3A_BAND_COUNT_PRESETS,
+  type Mm3aBandCountPresetId,
+  PEQ_LIMITS,
   SAMPLE_APO_TEXT,
   SAMPLE_ROOM_FR_CSV,
 } from '../../lib/constants';
@@ -12,6 +25,7 @@ import type { RoomSweepAnalysisResult } from '../../lib/room-sweep';
 import { deviceStore, eqWorkbenchStore, i18nStore } from '../../lib/stores';
 import type {
   ApoImportResult,
+  AutoEqSolveRequest,
   AutoEqSolveResult,
   AutoEqTargetCurve,
   CommandError,
@@ -22,6 +36,21 @@ import MiniCurveSparkline from './MiniCurveSparkline.svelte';
 
 const MODAL_TABS: ReadonlyArray<{ id: 'autoeq' | 'apo' }> = [{ id: 'autoeq' }, { id: 'apo' }];
 type TargetCurveOptionId = AutoEqTargetCurve | '__workbench__';
+type AutoEqFreqRangeId = 'full' | 'bass_only' | 'mid_bass';
+
+const FREQ_RANGE_ITEMS: ReadonlyArray<{ id: AutoEqFreqRangeId }> = [
+  { id: 'full' },
+  { id: 'bass_only' },
+  { id: 'mid_bass' },
+];
+
+const FREQ_RANGE_BOUNDS: Readonly<
+  Record<AutoEqFreqRangeId, { minFreqHz?: number; maxFreqHz?: number }>
+> = {
+  full: {},
+  bass_only: { minFreqHz: 20, maxFreqHz: 500 },
+  mid_bass: { minFreqHz: 20, maxFreqHz: 2_000 },
+};
 
 interface Props {
   open: boolean;
@@ -37,6 +66,8 @@ let activeTab = $state<'autoeq' | 'apo'>('autoeq');
 let frFileInput: HTMLInputElement | null = $state(null);
 let autoEqMeasurementText = $state('');
 let autoEqTargetCurve = $state<AutoEqTargetCurve>('monitor');
+let autoEqFreqRange = $state<AutoEqFreqRangeId>('full');
+let autoEqBandCount = $state<Mm3aBandCountPresetId>(PEQ_LIMITS.BAND_COUNT);
 let useWorkbenchTarget = $state(false);
 let autoEqMaxBoostDb = $state<number>(AUTOEQ_LIMITS.DEFAULT_MAX_BOOST_DB);
 let autoEqSolving = $state(false);
@@ -49,10 +80,26 @@ let apoCopied = $state(false);
 let apoCopyTimer: ReturnType<typeof setTimeout> | null = null;
 let modalError = $state<CommandError | null>(null);
 
+let hardwareBandLimit = $derived(eqWorkbenchStore.hardwareBandLimit);
+
 $effect(() => {
   if (open) {
     activeTab = initialTab;
     modalError = null;
+    const preferred = MM3A_BAND_COUNT_PRESETS.reduce<Mm3aBandCountPresetId>(
+      (best, preset) =>
+        preset.count <= hardwareBandLimit && preset.count <= eqWorkbenchStore.bands.length
+          ? preset.count
+          : best,
+      PEQ_LIMITS.BAND_COUNT,
+    );
+    autoEqBandCount = preferred;
+  }
+});
+
+$effect(() => {
+  if (autoEqBandCount > hardwareBandLimit) {
+    autoEqBandCount = PEQ_LIMITS.BAND_COUNT;
   }
 });
 
@@ -77,6 +124,12 @@ let parsedMeasurementCount = $derived(parseFrequencyResponseText(autoEqMeasureme
 let formattedModalError = $derived(
   modalError ? formatCommandError(modalError, m, i18nStore.locale) : null,
 );
+
+function getFreqRangeLabel(id: AutoEqFreqRangeId): string {
+  if (id === 'bass_only') return m.eq.autoeq.rangeBassOnly;
+  if (id === 'mid_bass') return m.eq.autoeq.rangeMidBass;
+  return m.eq.autoeq.rangeFull;
+}
 
 function openFrFilePicker(): void {
   frFileInput?.click();
@@ -106,20 +159,27 @@ function handleRoomSweepMeasured(result: RoomSweepAnalysisResult): void {
 
 async function handleSolveAutoEq(): Promise<void> {
   autoEqSolving = true;
+  modalError = null;
   try {
     const customPoints =
       useWorkbenchTarget && eqWorkbenchStore.activeTargetPoints
         ? eqWorkbenchStore.activeTargetPoints
         : null;
-    const result = await deviceStore.solveAutoEq({
+    const rangeBounds = FREQ_RANGE_BOUNDS[autoEqFreqRange];
+    const solveRequest: AutoEqSolveRequest & { bandCount: number } = {
       measurementText: autoEqMeasurementText,
       targetCurve: autoEqTargetCurve,
       maxBoostDb: autoEqMaxBoostDb,
       sampleRateHz: deviceStore.snapshot.stream.sampleRateHz,
       customTargetPoints: customPoints,
-    });
+      bandCount: Math.min(autoEqBandCount, hardwareBandLimit),
+      ...rangeBounds,
+    };
+    const result = await deviceStore.solveAutoEq(solveRequest);
     if (result) {
       autoEqSolution = result;
+    } else if (deviceStore.lastError) {
+      modalError = deviceStore.lastError;
     }
   } finally {
     autoEqSolving = false;
@@ -138,21 +198,31 @@ function loadAutoEqIntoWorkbench(): void {
 
 async function handleApplyAutoEq(): Promise<void> {
   if (!autoEqSolution || !deviceStore.canEditPeq) return;
+  modalError = null;
   const ok = await deviceStore.applyAutoEqSolution(autoEqSolution);
-  if (ok) {
-    eqWorkbenchStore.syncFromDevice(
-      deviceStore.snapshot.peqBands,
-      deviceStore.snapshot.preGainDb,
-      true,
-    );
-    onOpenChange(false);
+  if (!ok) {
+    modalError = deviceStore.lastError ?? {
+      code: 'INTERNAL_ERROR',
+      message: 'Failed to apply AutoEQ solution',
+      recoverable: true,
+    };
+    return;
   }
+  eqWorkbenchStore.syncFromDevice(
+    deviceStore.snapshot.peqBands,
+    deviceStore.snapshot.preGainDb,
+    true,
+  );
+  onOpenChange(false);
 }
 
 async function handleImportApo(): Promise<void> {
+  modalError = null;
   const result = await deviceStore.importApoText(apoText);
   if (result) {
     apoPreview = result;
+  } else if (deviceStore.lastError) {
+    modalError = deviceStore.lastError;
   }
 }
 
@@ -164,8 +234,17 @@ function loadApoIntoWorkbench(): void {
 
 async function handleApplyApoPreview(): Promise<void> {
   if (!apoPreview || !deviceStore.canEditPeq) return;
+  modalError = null;
   const persist = deviceStore.getSwitchPersistenceMode('peq_profile') === 'persistent';
-  await deviceStore.applyPeqBands(apoPreview.bands, apoPreview.safePreGainDb, persist);
+  const ok = await deviceStore.applyPeqBands(apoPreview.bands, apoPreview.safePreGainDb, persist);
+  if (!ok) {
+    modalError = deviceStore.lastError ?? {
+      code: 'INTERNAL_ERROR',
+      message: 'Failed to apply APO preview',
+      recoverable: true,
+    };
+    return;
+  }
   eqWorkbenchStore.syncFromDevice(
     deviceStore.snapshot.peqBands,
     deviceStore.snapshot.preGainDb,
@@ -177,6 +256,7 @@ async function handleApplyApoPreview(): Promise<void> {
 function handleExportApo(): void {
   apoText = serializeBandsToApoText(eqWorkbenchStore.bands, eqWorkbenchStore.preGainDb);
   apoPreview = null;
+  modalError = null;
 }
 
 async function handleCopyApoText(): Promise<void> {
@@ -257,7 +337,7 @@ async function handleCopyApoText(): Promise<void> {
         type="button"
         onclick={() => (modalError = null)}
         aria-label={m.common.actions.closeErrorAriaLabel}
-        class="shrink-0 rounded p-0.5 text-studio-subtle hover:text-studio-ink"
+        class="shrink-0 rounded p-0.5 text-studio-subtle transition-colors hover:text-studio-ink"
       >
         <X class="h-3.5 w-3.5" />
       </button>
@@ -281,14 +361,14 @@ async function handleCopyApoText(): Promise<void> {
           <button
             type="button"
             onclick={() => (autoEqMeasurementText = SAMPLE_ROOM_FR_CSV)}
-            class="rounded-lg border border-studio-border bg-studio-surface px-2.5 py-1 text-[11px] font-medium text-studio-muted hover:text-studio-ink"
+            class="rounded-lg border border-studio-border bg-studio-surface px-2.5 py-1 text-[11px] font-medium text-studio-muted transition-colors hover:text-studio-ink"
           >
             {m.eq.autoeq.loadSampleButton}
           </button>
           <button
             type="button"
             onclick={openFrFilePicker}
-            class="inline-flex items-center gap-1 rounded-lg border border-studio-border bg-studio-surface px-2.5 py-1 text-[11px] font-medium text-studio-ink hover:bg-studio-elevated"
+            class="inline-flex items-center gap-1 rounded-lg border border-studio-border bg-studio-surface px-2.5 py-1 text-[11px] font-medium text-studio-ink transition-colors hover:bg-studio-elevated"
           >
             <FileUp class="h-3 w-3 text-accent-cyan" />
             <span>{m.eq.autoeq.importFileButton}</span>
@@ -349,6 +429,67 @@ async function handleCopyApoText(): Promise<void> {
           </LiquidGlassSegment>
         </div>
 
+        <!-- 拟合频段区间选择器（透传 minFreqHz / maxFreqHz 至 solveAutoEq） -->
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="text-xs text-studio-muted">{m.eq.autoeq.freqRangeLabel}:</span>
+          <LiquidGlassSegment
+            items={FREQ_RANGE_ITEMS}
+            value={autoEqFreqRange}
+            layout="wrap"
+            role="radiogroup"
+            ariaLabel={m.eq.autoeq.freqRangeLabel}
+            slotName="autoeq-freq-range"
+            accent="cyan"
+            trackClass="rounded-xl p-0.5"
+            itemClass="flex items-center justify-center rounded-lg px-2.5 py-1 text-[11px] font-medium"
+            onChange={(next) => (autoEqFreqRange = next)}
+          >
+            {#snippet item({ item: entry, active })}
+              <span class={active ? 'text-accent-cyan' : 'text-studio-muted'}>
+                {getFreqRangeLabel(entry.id)}
+              </span>
+            {/snippet}
+          </LiquidGlassSegment>
+        </div>
+
+        <!-- 求解目标段数选择器（按当前硬件段数上限 8 / 18 动态开放） -->
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div
+            data-testid="autoeq-band-count"
+            role="group"
+            aria-label={m.eq.autoeq.bandCountAriaLabel}
+            class="flex flex-wrap items-center gap-1.5"
+          >
+            <span class="text-xs text-studio-muted">{m.eq.autoeq.bandCountLabel}:</span>
+            {#each MM3A_BAND_COUNT_PRESETS as preset (preset.count)}
+              <button
+                type="button"
+                disabled={preset.count > hardwareBandLimit}
+                aria-pressed={autoEqBandCount === preset.count}
+                title={preset.count > hardwareBandLimit
+                  ? m.eq.workbench.bandPresets.lockedTooltip(preset.count)
+                  : undefined}
+                onclick={() => (autoEqBandCount = preset.count)}
+                class={`studio-focus-ring inline-flex h-6 items-center gap-1 rounded-lg border px-2 font-mono text-[10.5px] font-medium tabular-nums transition-colors ${
+                  preset.count > hardwareBandLimit
+                    ? 'cursor-not-allowed border-studio-border-soft bg-studio-bg/60 text-studio-disabled'
+                    : autoEqBandCount === preset.count
+                      ? 'border-accent-amber/65 bg-accent-amber/16 text-accent-amber'
+                      : 'border-studio-border-soft bg-studio-surface text-studio-muted hover:border-accent-amber/45 hover:text-studio-ink'
+                }`}
+              >
+                {#if preset.count > hardwareBandLimit}
+                  <Lock class="h-2.5 w-2.5 shrink-0" />
+                {/if}
+                <span>{m.eq.workbench.bandPresets.chipLabel(preset.count)}</span>
+              </button>
+            {/each}
+          </div>
+          <span class="font-mono text-[10.5px] text-studio-subtle tabular-nums">
+            {m.eq.autoeq.bandCountHint(hardwareBandLimit)}
+          </span>
+        </div>
+
         <div>
           <div class="mb-1 flex items-center justify-between text-xs">
             <span class="text-studio-muted tabular-nums">
@@ -388,7 +529,7 @@ async function handleCopyApoText(): Promise<void> {
             <button
               type="button"
               onclick={loadAutoEqIntoWorkbench}
-              class="rounded-lg border border-accent-cyan/50 bg-accent-cyan/12 px-3 py-1.5 text-xs font-medium text-accent-cyan hover:bg-accent-cyan/22"
+              class="rounded-lg border border-accent-cyan/50 bg-accent-cyan/12 px-3 py-1.5 text-xs font-medium text-accent-cyan transition-colors hover:bg-accent-cyan/22"
             >
               {m.eq.community.previewInWorkbench}
             </button>
@@ -396,7 +537,7 @@ async function handleCopyApoText(): Promise<void> {
               type="button"
               disabled={!deviceStore.canEditPeq}
               onclick={() => void handleApplyAutoEq()}
-              class="studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-lg border border-transparent bg-accent-emerald px-3 py-1.5 text-xs font-semibold text-studio-on-accent hover:opacity-90"
+              class="studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-lg border border-transparent bg-accent-emerald px-3 py-1.5 text-xs font-semibold text-studio-on-accent transition-opacity hover:opacity-90"
             >
               <ShieldCheck class="h-3.5 w-3.5" />
               <span>{m.eq.autoeq.applySolutionButton}</span>
@@ -410,7 +551,7 @@ async function handleCopyApoText(): Promise<void> {
           type="button"
           disabled={autoEqSolving || !autoEqMeasurementText.trim()}
           onclick={() => void handleSolveAutoEq()}
-          class="studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-xl border border-transparent bg-accent-amber px-4 py-2 text-xs font-semibold text-studio-on-accent hover:opacity-90"
+          class="studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-xl border border-transparent bg-accent-amber px-4 py-2 text-xs font-semibold text-studio-on-accent transition-opacity hover:opacity-90"
         >
           <Wand2 class="h-3.5 w-3.5" />
           <span>{autoEqSolving ? m.eq.autoeq.solvingButton : m.eq.autoeq.solveButton}</span>
@@ -419,37 +560,42 @@ async function handleCopyApoText(): Promise<void> {
     </div>
   {:else}
     <div class="space-y-3">
-      <div class="flex flex-wrap items-center justify-end gap-2">
-        <button
-          type="button"
-          onclick={() => (apoText = SAMPLE_APO_TEXT)}
-          class="rounded-lg border border-studio-border bg-studio-surface px-2.5 py-1 text-[11px] font-medium text-studio-muted hover:text-studio-ink"
-        >
-          {m.eq.apo.loadSampleButton}
-        </button>
-        <button
-          type="button"
-          onclick={handleExportApo}
-          class="inline-flex items-center gap-1 rounded-lg border border-studio-border bg-studio-surface px-2.5 py-1 text-[11px] font-medium text-studio-ink hover:bg-studio-elevated"
-        >
-          <FileDown class="h-3.5 w-3.5 text-accent-cyan" />
-          <span>{m.eq.apo.exportButton}</span>
-        </button>
-        {#if apoText.trim()}
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <span class="font-mono text-[11px] text-studio-subtle tabular-nums">
+          {m.eq.apo.bandLimitHint(hardwareBandLimit)}
+        </span>
+        <div class="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onclick={() => void handleCopyApoText()}
-            class="inline-flex items-center gap-1 rounded-lg border border-studio-border bg-studio-surface px-2.5 py-1 text-[11px] text-studio-muted hover:text-studio-ink"
+            onclick={() => (apoText = SAMPLE_APO_TEXT)}
+            class="rounded-lg border border-studio-border bg-studio-surface px-2.5 py-1 text-[11px] font-medium text-studio-muted transition-colors hover:text-studio-ink"
           >
-            {#if apoCopied}
-              <Check class="h-3.5 w-3.5 text-accent-emerald" />
-              <span class="text-accent-emerald">{m.eq.apo.copiedBadge}</span>
-            {:else}
-              <Copy class="h-3.5 w-3.5" />
-              <span>{m.eq.apo.copyButton}</span>
-            {/if}
+            {m.eq.apo.loadSampleButton}
           </button>
-        {/if}
+          <button
+            type="button"
+            onclick={handleExportApo}
+            class="inline-flex items-center gap-1 rounded-lg border border-studio-border bg-studio-surface px-2.5 py-1 text-[11px] font-medium text-studio-ink transition-colors hover:bg-studio-elevated"
+          >
+            <FileDown class="h-3.5 w-3.5 text-accent-cyan" />
+            <span>{m.eq.apo.exportButton}</span>
+          </button>
+          {#if apoText.trim()}
+            <button
+              type="button"
+              onclick={() => void handleCopyApoText()}
+              class="inline-flex items-center gap-1 rounded-lg border border-studio-border bg-studio-surface px-2.5 py-1 text-[11px] text-studio-muted transition-colors hover:text-studio-ink"
+            >
+              {#if apoCopied}
+                <Check class="h-3.5 w-3.5 text-accent-emerald" />
+                <span class="text-accent-emerald">{m.eq.apo.copiedBadge}</span>
+              {:else}
+                <Copy class="h-3.5 w-3.5" />
+                <span>{m.eq.apo.copyButton}</span>
+              {/if}
+            </button>
+          {/if}
+        </div>
       </div>
 
       <textarea
@@ -487,7 +633,7 @@ async function handleCopyApoText(): Promise<void> {
             <button
               type="button"
               onclick={loadApoIntoWorkbench}
-              class="rounded-lg border border-accent-cyan/50 bg-studio-surface px-3 py-1.5 text-xs font-medium text-accent-cyan hover:bg-studio-elevated"
+              class="rounded-lg border border-accent-cyan/50 bg-studio-surface px-3 py-1.5 text-xs font-medium text-accent-cyan transition-colors hover:bg-studio-elevated"
             >
               {m.eq.community.previewInWorkbench}
             </button>
@@ -495,7 +641,7 @@ async function handleCopyApoText(): Promise<void> {
               type="button"
               disabled={!deviceStore.canEditPeq}
               onclick={() => void handleApplyApoPreview()}
-              class="studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-lg border border-transparent bg-accent-cyan px-3 py-1.5 text-xs font-semibold text-studio-on-accent hover:opacity-90"
+              class="studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-lg border border-transparent bg-accent-cyan px-3 py-1.5 text-xs font-semibold text-studio-on-accent transition-opacity hover:opacity-90"
             >
               <ShieldCheck class="h-3.5 w-3.5" />
               <span>{m.eq.apo.applyPreviewButton}</span>
@@ -509,7 +655,7 @@ async function handleCopyApoText(): Promise<void> {
           type="button"
           disabled={!apoText.trim()}
           onclick={() => void handleImportApo()}
-          class="studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-xl border border-transparent bg-accent-amber px-4 py-2 text-xs font-semibold text-studio-on-accent hover:opacity-90"
+          class="studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-xl border border-transparent bg-accent-amber px-4 py-2 text-xs font-semibold text-studio-on-accent transition-opacity hover:opacity-90"
         >
           <FileUp class="h-3.5 w-3.5" />
           <span>{m.eq.apo.importButton}</span>

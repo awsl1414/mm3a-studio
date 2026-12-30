@@ -5,14 +5,24 @@ import { enUS, zhCN } from '../i18n';
 import {
   computeDragTiltDeg,
   createInitialPetMachineState,
+  dampDragTiltDeg,
   dockEdgeToPoseAndFacing,
+  MASCOT_DEPARTURE_REASONS,
+  MASCOT_RETURN_REASONS,
   PET_MACHINE_CONSTANTS,
+  resolveDepartureReason,
+  resolveReturnReason,
   shouldRunParticleLoop,
   stepPetMachine,
 } from '../mascot-pet-machine';
 import {
   diffSnapshotToReaction,
+  formatDepartureNote,
+  formatDepartureSpeech,
+  formatDepartureTag,
   formatReactionMessage,
+  formatReturnLandedNote,
+  formatReturnSpeech,
   HIGH_VOLUME_CARE_STEP,
 } from '../mascot-reactions';
 import type { MascotAnchorEventDto, StudioSnapshotDto } from '../types';
@@ -299,5 +309,142 @@ describe('MascotReactionEngine 快照差分联动与双语合规校验', () => {
       expect(zh).not.toMatch(/[!！]/);
       expect(en).not.toMatch(/[!！]/);
     }
+  });
+});
+
+describe('二次元离位/归位理由自动推理、过渡阶段与趣味互动', () => {
+  const daytime = new Date(2026, 5, 10, 14, 0);
+  const lateNight = new Date(2026, 5, 10, 2, 15);
+
+  it('resolveDepartureReason 与 resolveReturnReason 覆盖全部 10 种情境并尊重显式理由', () => {
+    const baseCtx = {
+      connected: true,
+      muted: false,
+      vuLevel: 0,
+      audioReactive: true,
+      activeSection: 'console' as const,
+      otaPhase: 'idle',
+      popoverVisible: false,
+      pureMonitorMode: false,
+      ambientActive: false,
+      idleElapsedMs: 0,
+      now: daytime,
+    };
+
+    expect(resolveDepartureReason(baseCtx)).toBe('user_summon');
+    expect(resolveDepartureReason({ ...baseCtx, popoverVisible: true })).toBe('popover_visit');
+    expect(resolveDepartureReason({ ...baseCtx, vuLevel: 0.45 })).toBe('music_groove');
+    expect(resolveDepartureReason({ ...baseCtx, ambientActive: true })).toBe('weather_wonder');
+    expect(
+      resolveDepartureReason({
+        ...baseCtx,
+        idleElapsedMs: PET_MACHINE_CONSTANTS.CURIOUS_PATROL_IDLE_MS,
+      }),
+    ).toBe('curious_patrol');
+    expect(resolveDepartureReason({ ...baseCtx, vuLevel: 0.9 }, 'curious_patrol')).toBe(
+      'curious_patrol',
+    );
+
+    expect(resolveReturnReason(baseCtx)).toBe('user_recall');
+    expect(resolveReturnReason({ ...baseCtx, pureMonitorMode: true })).toBe('pure_monitor');
+    expect(resolveReturnReason({ ...baseCtx, activeSection: 'eq_community' })).toBe('focus_tuning');
+    expect(resolveReturnReason({ ...baseCtx, otaPhase: 'streaming' })).toBe('focus_tuning');
+    expect(resolveReturnReason({ ...baseCtx, now: lateNight })).toBe('sleepy_rest');
+    expect(resolveReturnReason({ ...baseCtx, connected: false })).toBe('sleepy_rest');
+    expect(resolveReturnReason(baseCtx, 'drag_home')).toBe('drag_home');
+  });
+
+  it('全部离位与归位理由在双语下均非空、零感叹号且英文无汉字残留', () => {
+    const cjk = /[\u4e00-\u9fff]/;
+    for (const reason of MASCOT_DEPARTURE_REASONS) {
+      for (const fn of [formatDepartureSpeech, formatDepartureNote, formatDepartureTag]) {
+        const zh = fn(reason, zhCN);
+        const en = fn(reason, enUS);
+        expect(zh.trim().length).toBeGreaterThan(0);
+        expect(en.trim().length).toBeGreaterThan(0);
+        expect(zh).not.toMatch(/[!！]/);
+        expect(en).not.toMatch(/[!！]/);
+        expect(en).not.toMatch(cjk);
+      }
+    }
+    for (const reason of MASCOT_RETURN_REASONS) {
+      for (const fn of [formatReturnSpeech, formatReturnLandedNote]) {
+        const zh = fn(reason, zhCN);
+        const en = fn(reason, enUS);
+        expect(zh.trim().length).toBeGreaterThan(0);
+        expect(en.trim().length).toBeGreaterThan(0);
+        expect(zh).not.toMatch(/[!！]/);
+        expect(en).not.toMatch(/[!！]/);
+        expect(en).not.toMatch(cjk);
+      }
+    }
+  });
+
+  it('支持双击星光小跳跃、热可可/贴耳试听趣味互动、三段式过渡事件与拖拽阻尼平滑', () => {
+    const ctx = makeContext();
+    let state = createInitialPetMachineState(() => 0.4);
+
+    // 双击星光小跳跃
+    const hop = stepPetMachine(state, { type: 'double_tap_hop', bubbleText: 'starlight' }, ctx);
+    expect(hop.next.pose).toBe('happy_tap');
+    expect(hop.next.sparkleHopActive).toBe(true);
+    expect(hop.emitBubble).toBe('starlight');
+
+    // 倒计时结束自动收起 sparkleHopActive（单次 tick 钳位至 1000 ms，分 3 步推进）
+    let settled = hop;
+    for (let i = 0; i < 3; i += 1) {
+      settled = stepPetMachine(settled.next, { type: 'tick', dtMs: 1_000 }, ctx);
+    }
+    expect(settled.next.sparkleHopActive).toBe(false);
+
+    // 热可可 & 贴耳试听
+    const cocoa = stepPetMachine(
+      settled.next,
+      { type: 'fun_interaction', kind: 'hot_cocoa', bubbleText: 'warm cocoa' },
+      ctx,
+    );
+    expect(cocoa.next.pose).toBe('happy_tap');
+    expect(cocoa.emitBubble).toBe('warm cocoa');
+
+    const ear = stepPetMachine(
+      cocoa.next,
+      { type: 'fun_interaction', kind: 'ear_listen', bubbleText: 'clean vocals' },
+      ctx,
+    );
+    expect(ear.next.pose).toBe('listen_groove');
+    expect(ear.emitBubble).toBe('clean vocals');
+
+    // 过渡阶段事件：flying_out -> landed -> returning (drag_home) -> docked_home
+    state = stepPetMachine(
+      ear.next,
+      { type: 'transition_phase', phase: 'flying_out', reason: 'music_groove' },
+      ctx,
+    ).next;
+    expect(state.transitionPhase).toBe('flying_out');
+    expect(state.departureReason).toBe('music_groove');
+
+    state = stepPetMachine(state, { type: 'transition_phase', phase: 'landed' }, ctx).next;
+    expect(state.transitionPhase).toBe('landed');
+
+    state = stepPetMachine(
+      state,
+      { type: 'transition_phase', phase: 'returning', reason: 'drag_home' },
+      ctx,
+    ).next;
+    expect(state.state).toBe('returning_home');
+    expect(state.returnReason).toBe('drag_home');
+
+    state = stepPetMachine(
+      state,
+      { type: 'transition_phase', phase: 'docked_home', reason: 'drag_home' },
+      ctx,
+    ).next;
+    expect(state.transitionPhase).toBe('docked_home');
+
+    // 拖拽倾角阻尼平滑与 reducedMotion 归零
+    const damped = dampDragTiltDeg(10, 0, 55, false);
+    expect(damped).toBeGreaterThan(0);
+    expect(damped).toBeLessThan(10);
+    expect(dampDragTiltDeg(10, 0, 55, true)).toBe(0);
   });
 });

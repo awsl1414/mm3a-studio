@@ -5,9 +5,12 @@ import { attachGlassPointerSpecular } from '../lib/glass-pointer';
 import { resolveOpticalFilterParams } from '../lib/liquid-optics';
 import {
   applyRubberBand,
+  createDualClockScheduler,
+  isAppleWebKitUserAgent,
   isSpringSettled,
   LIQUID_DRAG_SPRING,
   LIQUID_POSITION_SPRING,
+  MAX_NON_DRAG_ANIMATION_MS,
   stepSpring1D,
 } from '../lib/spring-physics';
 import { glassStore, i18nStore } from '../lib/stores';
@@ -58,11 +61,12 @@ let springX = { value: 74, velocity: 0 };
 let springY = { value: 40, velocity: 0 };
 let targetX = 74;
 let targetY = 40;
-let rafId: number | null = null;
-let lastTs = 0;
 let dragPointerId: number | null = null;
 let grabOffsetX = LOUPE_W * 0.5;
 let grabOffsetY = LOUPE_H * 0.5;
+
+const isAppleWebKit =
+  typeof navigator !== 'undefined' && isAppleWebKitUserAgent(navigator.userAgent);
 
 let loupeOptics = $derived(
   resolveOpticalFilterParams({
@@ -73,6 +77,35 @@ let loupeOptics = $derived(
     reducedMotion,
   }),
 );
+let useSvgLoupeMirror = $derived(loupeOptics.enabled && !isAppleWebKit);
+
+const loupeScheduler = createDualClockScheduler({
+  onStep(dt, _source, elapsedMs) {
+    if (!loupeDragging && elapsedMs >= MAX_NON_DRAG_ANIMATION_MS) {
+      springX = { value: targetX, velocity: 0 };
+      springY = { value: targetY, velocity: 0 };
+      loupeX = targetX;
+      loupeY = targetY;
+      return false;
+    }
+    const cfg = loupeDragging ? LIQUID_DRAG_SPRING : LIQUID_POSITION_SPRING;
+    springX = stepSpring1D(springX, targetX, dt, cfg);
+    springY = stepSpring1D(springY, targetY, dt, cfg);
+    loupeX = springX.value;
+    loupeY = springY.value;
+
+    const settled =
+      !loupeDragging &&
+      isSpringSettled(springX.value, targetX, springX.velocity) &&
+      isSpringSettled(springY.value, targetY, springY.velocity);
+    if (settled) {
+      loupeX = targetX;
+      loupeY = targetY;
+      return false;
+    }
+    return true;
+  },
+});
 
 function getStageBounds(): { minX: number; maxX: number; minY: number; maxY: number } {
   return {
@@ -99,36 +132,22 @@ function centerLoupe(instant = false): void {
 }
 
 function stopLoupeRaf(): void {
-  if (rafId !== null && typeof window !== 'undefined') {
-    window.cancelAnimationFrame(rafId);
-  }
-  rafId = null;
-  lastTs = 0;
-}
-
-function tickLoupe(ts: number): void {
-  rafId = null;
-  const dt = lastTs > 0 ? (ts - lastTs) / 1000 : 1 / 60;
-  lastTs = ts;
-  const cfg = loupeDragging ? LIQUID_DRAG_SPRING : LIQUID_POSITION_SPRING;
-  springX = stepSpring1D(springX, targetX, dt, cfg);
-  springY = stepSpring1D(springY, targetY, dt, cfg);
-  loupeX = springX.value;
-  loupeY = springY.value;
-
-  const settled =
-    !loupeDragging &&
-    isSpringSettled(springX.value, targetX, springX.velocity) &&
-    isSpringSettled(springY.value, targetY, springY.velocity);
-  if (!settled && typeof window !== 'undefined') {
-    rafId = window.requestAnimationFrame(tickLoupe);
-  }
+  loupeScheduler.stop();
 }
 
 function ensureLoupeRaf(): void {
-  if (typeof window === 'undefined' || rafId !== null) return;
-  lastTs = performance.now();
-  rafId = window.requestAnimationFrame(tickLoupe);
+  if (typeof window === 'undefined') return;
+  if (loupeScheduler.isRunning()) {
+    loupeScheduler.resetClockOrigin();
+  } else {
+    loupeScheduler.start();
+  }
+}
+
+function handleVisibilityChange(): void {
+  if (loupeScheduler.isRunning()) {
+    loupeScheduler.nudge();
+  }
 }
 
 function handleLoupePointerDown(event: PointerEvent): void {
@@ -261,6 +280,8 @@ onMount(() => {
   };
 });
 </script>
+
+<svelte:document onvisibilitychange={handleVisibilityChange} />
 
 {#snippet opticalScene()}
   <div class="relative h-full w-full select-none">
@@ -462,7 +483,9 @@ onMount(() => {
             loupeDragging ? 'cursor-grabbing' : 'cursor-grab'
           } ${
             glassStore.mode === 'liquid'
-              ? 'lg-lab-loupe-liquid'
+              ? isAppleWebKit
+                ? 'lg-lab-loupe-liquid lg-lab-loupe-webkit'
+                : 'lg-lab-loupe-liquid'
               : glassStore.mode === 'frosted'
                 ? 'lg-lab-loupe-frosted'
                 : 'lg-lab-loupe-off'
@@ -500,38 +523,48 @@ onMount(() => {
             }
           }}
         >
-          {#if loupeOptics.enabled}
-            <!-- Portal-Mirror 真实折射层：反向锁定场景坐标并挂 #mm3a-lens-loupe -->
+          {#if useSvgLoupeMirror}
+            <!-- Chromium Portal-Mirror 真实折射层：外层透镜视口 1:1 挂 #mm3a-lens-loupe，内层反向锁定场景坐标 -->
             <div
               aria-hidden="true"
-              class="pointer-events-none absolute top-0 left-0"
-              style:width={`${stageW}px`}
-              style:height={`${stageH}px`}
-              style:transform-origin={`${(loupeX + LOUPE_W * 0.5).toFixed(2)}px ${(loupeY + LOUPE_H * 0.5).toFixed(2)}px`}
-              style:transform={`translate3d(${(-loupeX).toFixed(2)}px, ${(-loupeY).toFixed(2)}px, 0) scale(${loupeOptics.magnification})`}
+              class="pointer-events-none absolute inset-0 overflow-hidden rounded-[inherit]"
               style:filter="url(#mm3a-lens-loupe)"
             >
-              {@render opticalScene()}
+              <div
+                class="pointer-events-none absolute top-0 left-0"
+                style:width={`${stageW}px`}
+                style:height={`${stageH}px`}
+                style:transform-origin={`${(loupeX + LOUPE_W * 0.5).toFixed(2)}px ${(loupeY + LOUPE_H * 0.5).toFixed(2)}px`}
+                style:transform={`translate3d(${(-loupeX).toFixed(2)}px, ${(-loupeY).toFixed(2)}px, 0) scale(${loupeOptics.magnification})`}
+              >
+                {@render opticalScene()}
+              </div>
             </div>
           {/if}
 
+          <!-- 通透无遮挡光学玻璃透镜：保持中央折射视窗 100% 清晰，仅在边缘落极简高对比微标签 -->
           <div
-            class="pointer-events-none relative z-10 flex h-full w-full flex-col justify-between px-3 py-2"
+            class="pointer-events-none relative z-10 flex h-full w-full flex-col justify-between p-2"
           >
-            <div class="flex items-center justify-between gap-1.5">
-              <span class="lg-text-primary truncate text-[11px] font-semibold">
-                {copy.previewSampleTitle}
-              </span>
+            <div class="flex items-center justify-end">
               <span
                 class="h-1.5 w-1.5 shrink-0 rounded-full bg-accent-cyan shadow-[0_0_8px_var(--color-accent-cyan)]"
               ></span>
             </div>
-            <p class="lg-text-label line-clamp-1 text-[10px]">
-              {copy.previewSampleMeta}
-            </p>
+            <div class="flex items-center justify-between gap-1.5">
+              <span
+                class="inline-flex items-center rounded-full border border-studio-border/75 bg-studio-surface/78 px-2 py-0.5 text-[10px] font-semibold tracking-wide text-studio-ink backdrop-blur-sm"
+              >
+                {copy.modes[glassStore.mode].label}
+              </span>
+            </div>
           </div>
         </div>
       </div>
+
+      <p class="text-[10px] leading-snug text-studio-subtle">
+        {copy.previewSampleMeta}
+      </p>
     </div>
   </div>
 </section>
@@ -558,6 +591,17 @@ onMount(() => {
       inset 0 2px 5px -2px var(--lg-recess-groove),
       inset 0 -1px 0 0 var(--lg-border-bottom),
       0 0 0 1px color-mix(in oklab, #ffffff 28%, var(--color-studio-border));
+  }
+
+  .lg-lab-loupe-webkit {
+    background-color: color-mix(in oklab, var(--color-studio-panel) 10%, transparent);
+    -webkit-backdrop-filter: blur(1.5px) saturate(210%) contrast(1.06) brightness(1.04);
+    backdrop-filter: blur(1.5px) saturate(210%) contrast(1.06) brightness(1.04);
+  }
+
+  :global(:root[data-os='linux']) .lg-lab-loupe-webkit {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
 
   .lg-lab-loupe-frosted {

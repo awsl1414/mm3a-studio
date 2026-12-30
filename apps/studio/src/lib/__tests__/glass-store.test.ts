@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BOOT_HINT_STORAGE_KEY, readBootHint } from '../boot-hint';
 import { I18nStore } from '../i18n';
 import { MockStudioTransport } from '../mock-transport';
 import {
   DEFAULT_GLASS_INTENSITY,
   DEFAULT_GLASS_MODE,
   DEFAULT_POPOVER_CORNER_RADIUS_PX,
-  GLASS_SURFACE_STORAGE_KEY,
   GlassStore,
 } from '../stores/glass.svelte';
 import { LogsStore } from '../stores/logs.svelte';
@@ -52,11 +52,13 @@ describe('GlassStore 正交液态玻璃状态、持久化与原生降级边界',
     expect(document.documentElement.dataset.nativeGlass).toBe('0');
   });
 
-  it('切换模式与强度会持久化到 mm3a-studio:glass-surface 并支持重新水合与损坏回退', () => {
+  it('切换模式与强度会写入 boot-hint 并通知宿主 L1 持久化，支持重新水合与损坏回退', () => {
     const notices: ActionNotice[] = [];
+    const prefChanges: Array<[string, string]> = [];
     const store = new GlassStore({
       logs: new LogsStore(),
       onNotice: (notice) => notices.push(notice),
+      onPreferencesChanged: (mode, intensity) => prefChanges.push([mode, intensity]),
     });
 
     store.setMode('frosted');
@@ -67,32 +69,35 @@ describe('GlassStore 正交液态玻璃状态、持久化与原生降级边界',
       { kind: 'glass_mode_changed', mode: 'frosted' },
       { kind: 'glass_intensity_changed', intensity: 'vivid' },
     ]);
+    expect(prefChanges).toEqual([
+      ['frosted', 'balanced'],
+      ['frosted', 'vivid'],
+    ]);
     expect(document.documentElement.dataset.glass).toBe('frosted');
     expect(document.documentElement.dataset.glassIntensity).toBe('vivid');
 
-    const raw = window.localStorage.getItem(GLASS_SURFACE_STORAGE_KEY);
-    expect(raw).not.toBeNull();
-    expect(JSON.parse(raw ?? '{}')).toEqual({ mode: 'frosted', intensity: 'vivid' });
+    const hint = readBootHint();
+    expect(hint?.glassMode).toBe('frosted');
+    expect(hint?.glassIntensity).toBe('vivid');
 
     const rehydrated = new GlassStore({ logs: new LogsStore() });
     rehydrated.hydrateFromStorage();
     expect(rehydrated.mode).toBe('frosted');
     expect(rehydrated.intensity).toBe('vivid');
 
-    // 兼容旧版纯字符串写入
-    window.localStorage.setItem(GLASS_SURFACE_STORAGE_KEY, 'off');
+    // 非 JSON 纯字符串或损坏内容均安全回退默认值
+    window.localStorage.setItem(BOOT_HINT_STORAGE_KEY, 'off');
     rehydrated.hydrateFromStorage();
-    expect(rehydrated.mode).toBe('off');
+    expect(rehydrated.mode).toBe('liquid');
     expect(rehydrated.intensity).toBe('balanced');
 
-    // 非法 JSON 损坏时安全回退默认值
-    window.localStorage.setItem(GLASS_SURFACE_STORAGE_KEY, '{broken-json');
+    window.localStorage.setItem(BOOT_HINT_STORAGE_KEY, '{broken-json');
     rehydrated.hydrateFromStorage();
     expect(rehydrated.mode).toBe('liquid');
     expect(rehydrated.intensity).toBe('balanced');
   });
 
-  it('跨窗口 storage 事件实时同步双窗口材质模式与强度且不触发写 RPC 环路', async () => {
+  it('跨窗口通过宿主偏好广播 applyFromPreferences 实时同步双窗材质且不触发写 RPC 环路', async () => {
     const base = new MockStudioTransport('V2Full');
     const getCapsSpy = vi.fn(
       async (): Promise<LiquidGlassCapabilitiesDto> => ({
@@ -117,16 +122,15 @@ describe('GlassStore 正交液态玻璃状态、持久化与原生降级边界',
 
     const store = new GlassStore({ logs: new LogsStore() });
     store.hydrateFromStorage();
-    store.attachStorageListener();
     await store.attachTransport(macosTransport);
     expect(applySpy).toHaveBeenCalledTimes(1);
-
-    window.dispatchEvent(
-      new StorageEvent('storage', {
-        key: GLASS_SURFACE_STORAGE_KEY,
-        newValue: JSON.stringify({ mode: 'off', intensity: 'subtle' }),
+    expect(applySpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        colorScheme: 'light',
       }),
     );
+
+    store.applyFromPreferences('off', 'subtle');
     await Promise.resolve();
 
     expect(store.mode).toBe('off');
@@ -186,6 +190,7 @@ describe('GlassStore 正交液态玻璃状态、持久化与原生降级边界',
       colorScheme: 'dark',
       tintHex: '#0b0e17',
       cornerRadius: DEFAULT_POPOVER_CORNER_RADIUS_PX,
+      followSystem: false,
     });
 
     // 连续切换强度应防抖合并，仅发送最终档位
@@ -281,7 +286,7 @@ describe('GlassStore 正交液态玻璃状态、持久化与原生降级边界',
     const theme = new ThemeStore({
       logs,
       i18n: new I18nStore(),
-      onThemeApplied: () => glass?.notifyThemeChanged(),
+      onThemeApplied: (immediate) => glass?.notifyThemeChanged(immediate),
     });
     glass = new GlassStore({
       logs,
@@ -290,6 +295,7 @@ describe('GlassStore 正交液态玻璃状态、持久化与原生降级边界',
         return {
           colorScheme: palette.baseScheme,
           tintHex: palette.tokens.bg,
+          followSystem: theme.followSystem,
         };
       },
     });
@@ -322,21 +328,43 @@ describe('GlassStore 正交液态玻璃状态、持久化与原生降级边界',
       theme.hydrateFromStorage('main');
       await glass.attachTransport(macosTransport);
       expect(appliedCalls).toHaveLength(1);
-      expect(appliedCalls[0]).toMatchObject({ colorScheme: 'light', tintHex: '#f5f7fd' });
+      expect(appliedCalls[0]).toMatchObject({
+        colorScheme: 'light',
+        tintHex: '#f5f7fd',
+        followSystem: true,
+      });
 
-      // OS 切换至暗色：ThemeStore 自动切 starlight-monitor 并联动同步原生玻璃 DarkAqua
+      // OS 切换至暗色：ThemeStore 自动切 starlight-monitor 并联动同步原生玻璃（保持 followSystem: true）
       mockDark = true;
       for (const cb of listeners) cb();
       await vi.advanceTimersByTimeAsync(60);
       expect(theme.theme).toBe('starlight-monitor');
       expect(appliedCalls).toHaveLength(2);
-      expect(appliedCalls[1]).toMatchObject({ colorScheme: 'dark', tintHex: '#090c13' });
+      expect(appliedCalls[1]).toMatchObject({
+        colorScheme: 'dark',
+        tintHex: '#090c13',
+        followSystem: true,
+      });
 
-      // 手动切回樱羽晴空：同步原生玻璃 Aqua
+      // 手动切回樱羽晴空：followSystem 转为 false 并同步原生玻璃 Aqua
       theme.selectTheme('sakura-sky');
       await vi.advanceTimersByTimeAsync(60);
       expect(appliedCalls).toHaveLength(3);
-      expect(appliedCalls[2]).toMatchObject({ colorScheme: 'light', tintHex: '#f5f7fd' });
+      expect(appliedCalls[2]).toMatchObject({
+        colorScheme: 'light',
+        tintHex: '#f5f7fd',
+        followSystem: false,
+      });
+
+      // 从手动浅色切回跟随系统（OS 仍为浅色）：即便 colorScheme 未变，followSystem 变化也必须触发一次原生解钉同步
+      mockDark = false;
+      theme.setFollowSystem(true);
+      await vi.advanceTimersByTimeAsync(60);
+      expect(appliedCalls).toHaveLength(4);
+      expect(appliedCalls[3]).toMatchObject({
+        colorScheme: 'light',
+        followSystem: true,
+      });
     } finally {
       glass.destroy();
       theme.destroy();
@@ -345,6 +373,80 @@ describe('GlassStore 正交液态玻璃状态、持久化与原生降级边界',
         writable: true,
         value: originalMatchMedia,
       });
+    }
+  });
+
+  it('macOS Tauri 冷启动水合默认保持 data-native-glass="1" 并跳过冗余首帧重施，不支持时平滑降级', async () => {
+    const originalTauriInternals = window.__TAURI_INTERNALS__;
+    const originalUaDesc = Object.getOwnPropertyDescriptor(window.navigator, 'userAgent');
+    window.__TAURI_INTERNALS__ = {};
+    Object.defineProperty(window.navigator, 'userAgent', {
+      configurable: true,
+      get: () => 'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_0) AppleWebKit/605.1.15',
+    });
+
+    try {
+      const store = new GlassStore({
+        logs: new LogsStore(),
+        getThemeContext: () => ({
+          colorScheme: 'light',
+          tintHex: '#f5f7fd',
+          followSystem: true,
+        }),
+      });
+      // 水合阶段立即保持 data-native-glass="1"，避免 0 -> 1 突透闪烁
+      store.hydrateFromStorage();
+      expect(document.documentElement.dataset.nativeGlass).toBe('1');
+
+      const base = new MockStudioTransport('V2Full');
+      const applySpy = vi.fn(
+        async (req: LiquidGlassApplyRequest): Promise<LiquidGlassCapabilitiesDto> => ({
+          nativeSupported: true,
+          active: req.enabled && req.mode !== 'off',
+          backend: 'macos-ns-glass-effect',
+          platform: 'macos',
+        }),
+      );
+      const macosTransport = withTransportOverrides(base, {
+        getLiquidGlassCapabilities: vi.fn(
+          async (): Promise<LiquidGlassCapabilitiesDto> => ({
+            nativeSupported: true,
+            active: true,
+            backend: 'macos-ns-glass-effect',
+            platform: 'macos',
+          }),
+        ),
+        applyWindowLiquidGlass: applySpy,
+      });
+
+      // 与宿主冷启动默认配置（liquid + balanced + followSystem）一致时跳过冗余二次 apply
+      await store.attachTransport(macosTransport);
+      expect(document.documentElement.dataset.nativeGlass).toBe('1');
+      expect(applySpy).not.toHaveBeenCalled();
+
+      // 若探测结果报告不支持原生玻璃，立即优雅降级为 "0"
+      const fallbackTransport = withTransportOverrides(base, {
+        getLiquidGlassCapabilities: vi.fn(
+          async (): Promise<LiquidGlassCapabilitiesDto> => ({
+            nativeSupported: false,
+            active: false,
+            backend: 'web-liquid-glass',
+            platform: 'macos',
+          }),
+        ),
+      });
+      await store.attachTransport(fallbackTransport);
+      expect(document.documentElement.dataset.nativeGlass).toBe('0');
+      store.destroy();
+    } finally {
+      if (originalTauriInternals === undefined) {
+        delete window.__TAURI_INTERNALS__;
+      } else {
+        window.__TAURI_INTERNALS__ = originalTauriInternals;
+      }
+      if (originalUaDesc) {
+        Object.defineProperty(window.navigator, 'userAgent', originalUaDesc);
+      }
     }
   });
 });

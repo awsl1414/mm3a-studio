@@ -17,16 +17,16 @@ export interface StretchSquashResult {
   energy: number;
 }
 
-/** Apple 标志性液态弹性弹簧（ζ ≈ 0.69，带 3%–5% 轻柔过冲回弹）。 */
+/** Apple 标志性液态水滴弹簧（ζ ≈ 0.66，滑移 ~340–420ms，带约 4%–6% 柔润回弹）。 */
 export const LIQUID_POSITION_SPRING: Readonly<SpringConfig> = {
-  stiffness: 380,
-  damping: 27,
+  stiffness: 250,
+  damping: 21,
 };
 
-/** 不等宽/不等高选项平滑自适应尺寸弹簧（ζ ≈ 0.81）。 */
+/** 不等宽/不等高选项平滑自适应尺寸弹簧（ζ ≈ 0.78）。 */
 export const LIQUID_SIZE_SPRING: Readonly<SpringConfig> = {
-  stiffness: 440,
-  damping: 34,
+  stiffness: 320,
+  damping: 28,
 };
 
 /** 指针按住拖动时的高刚度跟手弹簧（消除手抖锯齿同时保留阻尼质感）。 */
@@ -35,21 +35,261 @@ export const LIQUID_DRAG_SPRING: Readonly<SpringConfig> = {
   damping: 52,
 };
 
+/** 液态水滴「突破外框膨起 / 弹性回落」独立 Z 轴浮升弹簧（ζ ≈ 0.62，柔润弹性回落贴合槽位）。 */
+export const LIQUID_LIFT_SPRING: Readonly<SpringConfig> = {
+  stiffness: 320,
+  damping: 22,
+};
+
 /** 经典磨砂模式的临界阻尼平滑弹簧（零过冲、零拉伸）。 */
 export const FROSTED_POSITION_SPRING: Readonly<SpringConfig> = {
-  stiffness: 340,
-  damping: 37,
+  stiffness: 300,
+  damping: 35,
 };
 
 /** 固定微步长上限（240Hz 子步积分，保证 60Hz/120Hz 轨迹完全一致）。 */
 export const MAX_SPRING_SUBSTEP_SEC = 1 / 240;
+/** 单帧最小积分时长（防止 Safari/WKWebView rAF 与 performance.now() 时钟微差产生 dt <= 0）。 */
+export const MIN_FRAME_DT_SEC = 1 / 240;
 /** 单帧最大积分时长（防止切后台恢复后发生大步发散）。 */
 export const MAX_FRAME_DT_SEC = 0.05;
+/** WebKit 后台/遮挡/App Nap 暂停 rAF 时的轻量兜底心跳间隔（ms）。 */
+export const RAF_FALLBACK_TIMEOUT_MS = 32;
+/** 非拖拽态物理弹簧最长墙钟收敛保护（防止极端节流下永久卡在 animating）。 */
+export const MAX_NON_DRAG_ANIMATION_MS = 2000;
 /** 拖拽松手惯性落点预测时间窗（80ms）。 */
 export const DRAG_INERTIA_PROJECTION_SEC = 0.08;
 
 export const SPRING_POSITION_EPSILON = 0.05;
 export const SPRING_VELOCITY_EPSILON = 0.5;
+
+export interface ProximityLensBoost {
+  scale: number;
+  brightness: number;
+  weight: number;
+}
+
+export interface DropletBreakoutScale {
+  scaleX: number;
+  scaleY: number;
+}
+
+/**
+ * 计算 Apple iOS/macOS 26 液态水滴「突破轨道外框包裹」的各向异性立体膨起比例：
+ * - 水平滑块：垂直膨起更突出（scaleY 1.22–1.30）、水平微扩（scaleX 1.06–1.12），自然越出轨道上下边；
+ * - 纵向侧栏滑块：scaleX 1.05–1.08、scaleY 1.12–1.18，浮于侧栏槽位之上；
+ * - `frosted` / `off` 保持严格 1:1 刚体。
+ */
+export function computeDropletBreakoutScale(
+  liftRatio: number,
+  orientation: 'horizontal' | 'vertical',
+  mode: GlassSurfaceMode,
+  velocityPxPerSec = 0,
+): DropletBreakoutScale {
+  if (mode !== 'liquid' || !Number.isFinite(liftRatio)) {
+    return { scaleX: 1, scaleY: 1 };
+  }
+  // 允许极小负值以保留弹簧回落贴槽时的柔润呼吸感，同时严格钳位防止过度变形
+  const clampedLift = Math.max(-0.08, Math.min(1.12, liftRatio));
+  if (Math.abs(clampedLift) < 0.0005 && Math.abs(velocityPxPerSec) < 12) {
+    return { scaleX: 1, scaleY: 1 };
+  }
+  const speedRatio = Number.isFinite(velocityPxPerSec)
+    ? Math.min(1, Math.abs(velocityPxPerSec) / 1600)
+    : 0;
+
+  if (orientation === 'horizontal') {
+    const scaleX = Math.max(0.98, Math.min(1.12, 1 + clampedLift * 0.082 + speedRatio * 0.032));
+    const scaleY = Math.max(0.97, Math.min(1.3, 1 + clampedLift * 0.255));
+    return {
+      scaleX: Math.round(scaleX * 10000) / 10000,
+      scaleY: Math.round(scaleY * 10000) / 10000,
+    };
+  }
+
+  const scaleX = Math.max(0.98, Math.min(1.08, 1 + clampedLift * 0.068));
+  const scaleY = Math.max(0.97, Math.min(1.18, 1 + clampedLift * 0.145 + speedRatio * 0.028));
+  return {
+    scaleX: Math.round(scaleX * 10000) / 10000,
+    scaleY: Math.round(scaleY * 10000) / 10000,
+  };
+}
+
+export interface DualClockSchedulerOptions {
+  /** 单步回调：返回 true 继续调度下一帧，返回 false 停止并保持 0% 静息开销。 */
+  onStep: (dtSec: number, source: 'raf' | 'fallback', elapsedMs: number) => boolean;
+  /** rAF 未按时触发时的兜底超时（默认 32ms）。 */
+  fallbackDelayMs?: number;
+  now?: () => number;
+  requestFrame?: (cb: FrameRequestCallback) => number;
+  cancelFrame?: (id: number) => void;
+  setTimer?: (cb: () => void, ms: number) => ReturnType<typeof setTimeout>;
+  clearTimer?: (id: ReturnType<typeof setTimeout>) => void;
+}
+
+export interface DualClockScheduler {
+  start: () => void;
+  stop: () => void;
+  nudge: () => void;
+  resetClockOrigin: () => void;
+  isRunning: () => boolean;
+}
+
+/**
+ * 以单调 `performance.now()` 计算安全的帧间隔（秒），彻底规避 WebKit rAF 时间戳倒挂导致的 dt <= 0。
+ */
+export function computeFrameDtSec(prevTsMs: number, nowTsMs: number): number {
+  if (!Number.isFinite(prevTsMs) || prevTsMs <= 0 || !Number.isFinite(nowTsMs)) {
+    return 1 / 60;
+  }
+  const rawDt = (nowTsMs - prevTsMs) / 1000;
+  return Math.max(MIN_FRAME_DT_SEC, Math.min(rawDt, MAX_FRAME_DT_SEC));
+}
+
+/**
+ * 识别真实 Apple WebKit / WKWebView / WebKitGTK 渲染引擎（排除 Chromium / Edge / Firefox）。
+ * 用于为 WebKit 启用零空绘原生光学透镜策略，规避 SVG feDisplacementMap 作用到 HTML 克隆子树时的空白光栅化。
+ */
+export function isAppleWebKitUserAgent(ua: string): boolean {
+  if (!ua) return false;
+  return /AppleWebKit/i.test(ua) && !/Chrome|Chromium|Edg|OPR|Firefox/i.test(ua);
+}
+
+/**
+ * 计算 WebKit 清透液态透镜掠过按钮槽位时的光学微放大与高光提亮权重。
+ */
+export function computeProximityLensBoost(
+  itemCenterPx: number,
+  thumbCenterPx: number,
+  thumbSpanPx: number,
+  activeEnergy: number,
+  maxScaleDelta = 0.085,
+  maxBrightnessDelta = 0.12,
+): ProximityLensBoost {
+  if (
+    !Number.isFinite(itemCenterPx) ||
+    !Number.isFinite(thumbCenterPx) ||
+    !Number.isFinite(thumbSpanPx) ||
+    !Number.isFinite(activeEnergy) ||
+    thumbSpanPx <= 0 ||
+    activeEnergy <= 0.01
+  ) {
+    return { scale: 1, brightness: 1, weight: 0 };
+  }
+  const energy = Math.max(0, Math.min(1, activeEnergy));
+  const radius = Math.max(16, thumbSpanPx * 0.62);
+  const normDist = Math.abs(itemCenterPx - thumbCenterPx) / radius;
+  if (normDist >= 1) {
+    return { scale: 1, brightness: 1, weight: 0 };
+  }
+  const falloff = 1 - normDist * normDist;
+  const weight = falloff * falloff * energy;
+  return {
+    scale: Math.round((1 + maxScaleDelta * weight) * 10000) / 10000,
+    brightness: Math.round((1 + maxBrightnessDelta * weight) * 1000) / 1000,
+    weight: Math.round(weight * 1000) / 1000,
+  };
+}
+
+/**
+ * 双时钟弹簧心跳调度器：
+ * - 前台优先以 `requestAnimationFrame` 跑满 60/120Hz，并立即取消同帧兜底定时器（零额外开销）；
+ * - 若 macOS WKWebView 因窗口遮挡/后台/App Nap 暂停 `rAF`，轻量 `setTimeout(32ms)` 自动接管步进直至丝滑收敛停稳。
+ */
+export function createDualClockScheduler(options: DualClockSchedulerOptions): DualClockScheduler {
+  const fallbackDelayMs = Math.max(16, options.fallbackDelayMs ?? RAF_FALLBACK_TIMEOUT_MS);
+  const nowFn =
+    options.now ?? (() => (typeof performance !== 'undefined' ? performance.now() : Date.now()));
+  const reqFrame =
+    options.requestFrame ??
+    (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function'
+      ? (cb: FrameRequestCallback) => window.requestAnimationFrame(cb)
+      : null);
+  const cancelFrameFn =
+    options.cancelFrame ??
+    (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function'
+      ? (id: number) => window.cancelAnimationFrame(id)
+      : null);
+  const setTimerFn = options.setTimer ?? ((cb: () => void, ms: number) => setTimeout(cb, ms));
+  const clearTimerFn =
+    options.clearTimer ?? ((id: ReturnType<typeof setTimeout>) => clearTimeout(id));
+
+  let running = false;
+  let rafId: number | null = null;
+  let fallbackTimerId: ReturnType<typeof setTimeout> | null = null;
+  let lastTickMs = 0;
+  let startedAtMs = 0;
+
+  const clearScheduled = (): void => {
+    if (rafId !== null) {
+      cancelFrameFn?.(rafId);
+      rafId = null;
+    }
+    if (fallbackTimerId !== null) {
+      clearTimerFn(fallbackTimerId);
+      fallbackTimerId = null;
+    }
+  };
+
+  const scheduleNext = (): void => {
+    if (!running) return;
+    clearScheduled();
+    if (reqFrame) {
+      rafId = reqFrame(() => runStep('raf'));
+    }
+    fallbackTimerId = setTimerFn(() => runStep('fallback'), fallbackDelayMs);
+  };
+
+  const runStep = (source: 'raf' | 'fallback'): void => {
+    if (!running) return;
+    clearScheduled();
+
+    const currentMs = nowFn();
+    const dtSec = computeFrameDtSec(lastTickMs, currentMs);
+    lastTickMs = currentMs;
+    const elapsedMs = startedAtMs > 0 ? Math.max(0, currentMs - startedAtMs) : 0;
+
+    const shouldContinue = options.onStep(dtSec, source, elapsedMs);
+    if (!running) return;
+
+    if (shouldContinue) {
+      scheduleNext();
+    } else {
+      running = false;
+      lastTickMs = 0;
+      startedAtMs = 0;
+      clearScheduled();
+    }
+  };
+
+  return {
+    start(): void {
+      if (running) return;
+      running = true;
+      const t = nowFn();
+      lastTickMs = t;
+      startedAtMs = t;
+      scheduleNext();
+    },
+    stop(): void {
+      running = false;
+      lastTickMs = 0;
+      startedAtMs = 0;
+      clearScheduled();
+    },
+    nudge(): void {
+      if (!running) return;
+      runStep('fallback');
+    },
+    resetClockOrigin(): void {
+      if (!running) return;
+      startedAtMs = nowFn();
+    },
+    isRunning(): boolean {
+      return running;
+    },
+  };
+}
 
 /**
  * 帧率无关的固定微步长一维物理弹簧积分器。

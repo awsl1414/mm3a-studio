@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { enUS, formatCommandError, I18nStore, LOCALE_STORAGE_KEY, zhCN } from '../i18n';
+import { readBootHint } from '../boot-hint';
+import { enUS, formatCommandError, I18nStore, zhCN } from '../i18n';
 import type { CommandError, ErrorCode } from '../types';
 
 const CJK_REGEX = /[\u4e00-\u9fff]/;
@@ -93,11 +94,15 @@ describe('强类型 i18n 双语字典防漏翻、零中文残留与安全红线�
       }
     }
 
-    // 显式核验关键定长数组：5 步 BLE OTA 清单 + 6 条实验室冷知识
+    // 显式核验关键定长数组：5 步 BLE OTA 清单 + 12 条实验室冷知识
     expect(zhCN.firmware.step2.safetySteps).toHaveLength(5);
     expect(enUS.firmware.step2.safetySteps).toHaveLength(5);
-    expect(zhCN.easterEggs.secretQuotes).toHaveLength(6);
-    expect(enUS.easterEggs.secretQuotes).toHaveLength(6);
+    expect(zhCN.easterEggs.secretQuotes).toHaveLength(12);
+    expect(enUS.easterEggs.secretQuotes).toHaveLength(12);
+    expect(zhCN.easterEggs.giftDrop.surprises.length).toBeGreaterThanOrEqual(8);
+    expect(enUS.easterEggs.giftDrop.surprises).toHaveLength(
+      zhCN.easterEggs.giftDrop.surprises.length,
+    );
   });
 
   it('enUS 全树字符串及全部插值函数试运行结果零意外残留中文字符', () => {
@@ -416,6 +421,25 @@ describe('强类型 i18n 双语字典防漏翻、零中文残留与安全红线�
         },
       },
       {
+        code: 'FOT_VALIDATION_FAILED',
+        message: 'raw',
+        recoverable: true,
+        details: {
+          reason: 'ota_target_profile_mismatch',
+          targetProfile: 'stock-1.2.5',
+          detectedProfile: 'v2-lite',
+        },
+      },
+      {
+        code: 'OTA_PREFLIGHT_FAILED',
+        message: 'raw',
+        recoverable: true,
+        details: {
+          reason: 'not_in_bluetooth_mode',
+          actualSource: 'Aux',
+        },
+      },
+      {
         code: 'OTA_PREFLIGHT_FAILED',
         message: 'raw',
         recoverable: true,
@@ -655,6 +679,43 @@ describe('强类型 i18n 双语字典防漏翻、零中文残留与安全红线�
     );
     expect(notFoundZh).not.toContain('超时');
 
+    // Rust Tauri 端固定发出 targetProfile 字段，确保格式化不退化为 "?"
+    const mismatchZh = formatCommandError(
+      {
+        code: 'FOT_VALIDATION_FAILED',
+        message: 'raw',
+        recoverable: true,
+        details: {
+          reason: 'ota_target_profile_mismatch',
+          targetProfile: 'stock-1.2.5',
+          detectedProfile: 'v2-lite',
+        },
+      },
+      zhCN,
+      'zh-CN',
+    );
+    expect(mismatchZh).toContain('stock-1.2.5');
+    expect(mismatchZh).toContain('v2-lite');
+    expect(mismatchZh).not.toContain('?');
+
+    const mismatchEn = formatCommandError(
+      {
+        code: 'FOT_VALIDATION_FAILED',
+        message: 'raw',
+        recoverable: true,
+        details: {
+          reason: 'ota_target_profile_mismatch',
+          targetProfile: 'stock-1.2.5',
+          detectedProfile: 'v2-lite',
+        },
+      },
+      enUS,
+      'en-US',
+    );
+    expect(mismatchEn).toContain('stock-1.2.5');
+    expect(mismatchEn).toContain('v2-lite');
+    expect(mismatchEn).not.toContain('?');
+
     const apiErrEn = formatCommandError(
       {
         code: 'PROTOCOL_ERROR',
@@ -668,7 +729,7 @@ describe('强类型 i18n 双语字典防漏翻、零中文残留与安全红线�
     expect(apiErrEn).toContain('4,001');
   });
 
-  it('I18nStore 正确同步 <html lang>、双窗口 document.title、localStorage 与数字格式化', () => {
+  it('I18nStore 正确同步 <html lang>、双窗口 document.title、boot-hint 与数字格式化', () => {
     const store = new I18nStore();
     store.hydrateFromStorage('main');
     expect(store.locale).toBe('zh-CN');
@@ -677,7 +738,7 @@ describe('强类型 i18n 双语字典防漏翻、零中文残留与安全红线�
 
     store.toggleLocale();
     expect(store.locale).toBe('en-US');
-    expect(window.localStorage.getItem(LOCALE_STORAGE_KEY)).toBe('en-US');
+    expect(readBootHint()?.locale).toBe('en-US');
     expect(document.documentElement.lang).toBe('en-US');
     expect(document.title).toBe(enUS.common.mainWindowTitle);
     expect(store.formatNumber(857_088)).toBe('857,088');
@@ -908,6 +969,21 @@ describe('终端用户 UI 文案专业度与防内部工程泄漏门禁', () => 
         en: enUS.eq.community.commentsLabel(9),
         expectToken: '9',
       },
+      {
+        zh: zhCN.eq.community.comments.openAriaLabel('VDSF', 12),
+        en: enUS.eq.community.comments.openAriaLabel('VDSF', 12),
+        expectToken: '12',
+      },
+      {
+        zh: zhCN.eq.community.comments.countBadge(7),
+        en: enUS.eq.community.comments.countBadge(7),
+        expectToken: '7',
+      },
+      {
+        zh: zhCN.eq.community.comments.charCount(120, 500),
+        en: enUS.eq.community.comments.charCount(120, 500),
+        expectToken: '120 / 500',
+      },
     ];
 
     for (const pair of renderedPairs) {
@@ -932,6 +1008,123 @@ describe('终端用户 UI 文案专业度与防内部工程泄漏门禁', () => 
     ];
     for (const section of eqNewSections) {
       expect(Object.keys(section).length).toBeGreaterThan(0);
+    }
+  });
+
+  it('氛围外观特效与 15 个经典节日彩蛋双语键集合、掉落惊喜与禁用词门禁全部合规', () => {
+    const expectedAmbientModes = [
+      'festive-seasonal',
+      'off',
+      'sakura-petals',
+      'snowfall',
+      'soundwave-fireflies',
+      'starlight-aurora',
+    ];
+    expect(Object.keys(zhCN.settings.ambient.modes).sort()).toEqual(expectedAmbientModes);
+    expect(Object.keys(enUS.settings.ambient.modes).sort()).toEqual(expectedAmbientModes);
+
+    expect(Object.keys(zhCN.settings.ambient.intensities).sort()).toEqual([
+      'balanced',
+      'subtle',
+      'vivid',
+    ]);
+    expect(Object.keys(enUS.settings.ambient.intensities).sort()).toEqual([
+      'balanced',
+      'subtle',
+      'vivid',
+    ]);
+
+    expect(zhCN.settings.ambient.previewFestivalLabel.trim().length).toBeGreaterThan(0);
+    expect(enUS.settings.ambient.previewFestivalLabel.trim().length).toBeGreaterThan(0);
+    expect(zhCN.settings.ambient.previewFestivalDrop.trim().length).toBeGreaterThan(0);
+    expect(enUS.settings.ambient.previewFestivalDrop.trim().length).toBeGreaterThan(0);
+    expect(zhCN.settings.ambient.previewChristmasGifts.trim().length).toBeGreaterThan(0);
+    expect(enUS.settings.ambient.previewChristmasGifts.trim().length).toBeGreaterThan(0);
+    expect(zhCN.settings.ambient.previewFireworks.trim().length).toBeGreaterThan(0);
+    expect(enUS.settings.ambient.previewFireworks.trim().length).toBeGreaterThan(0);
+
+    const badgeZh = zhCN.settings.ambient.activeFestivalBadge('中秋节');
+    const badgeEn = enUS.settings.ambient.activeFestivalBadge('Mid-Autumn Festival');
+    expect(badgeZh).toContain('中秋节');
+    expect(badgeEn).toContain('Mid-Autumn Festival');
+    expect(badgeEn).not.toMatch(CJK_REGEX);
+
+    const expectedFestivalIds = [
+      '1024-day',
+      '520-day',
+      'april-fools',
+      'childrens-day',
+      'christmas',
+      'dragon-boat',
+      'halloween',
+      'labor-day',
+      'lantern-festival',
+      'mid-autumn',
+      'national-day',
+      'new-year',
+      'qixi',
+      'spring-festival',
+      'valentines',
+    ] as const;
+
+    expect(Object.keys(zhCN.easterEggs.festivals).sort()).toEqual([...expectedFestivalIds]);
+    expect(Object.keys(enUS.easterEggs.festivals).sort()).toEqual([...expectedFestivalIds]);
+
+    const expectedFestivalFields = ['dropName', 'dropSurprise', 'greeting', 'miaLine', 'name'];
+    for (const id of expectedFestivalIds) {
+      expect(Object.keys(zhCN.easterEggs.festivals[id]).sort()).toEqual(expectedFestivalFields);
+      expect(Object.keys(enUS.easterEggs.festivals[id]).sort()).toEqual(expectedFestivalFields);
+    }
+
+    expect(Object.keys(zhCN.easterEggs.secretKeywords).sort()).toEqual(['sakura', 'snow', 'xmas']);
+    expect(Object.keys(enUS.easterEggs.secretKeywords).sort()).toEqual(['sakura', 'snow', 'xmas']);
+
+    expect(Object.keys(zhCN.easterEggs.ambientMiaLines).sort()).toEqual([
+      'sakura-petals',
+      'snowfall',
+      'soundwave-fireflies',
+      'starlight-aurora',
+    ]);
+    expect(Object.keys(enUS.easterEggs.ambientMiaLines).sort()).toEqual([
+      'sakura-petals',
+      'snowfall',
+      'soundwave-fireflies',
+      'starlight-aurora',
+    ]);
+
+    const allCheckedLeaves = [
+      ...collectLeaves(zhCN.settings.ambient, 'zhCN.settings.ambient').entries(),
+      ...collectLeaves(enUS.settings.ambient, 'enUS.settings.ambient').entries(),
+      ...collectLeaves(zhCN.easterEggs.festivals, 'zhCN.easterEggs.festivals').entries(),
+      ...collectLeaves(enUS.easterEggs.festivals, 'enUS.easterEggs.festivals').entries(),
+      ...collectLeaves(zhCN.easterEggs.giftDrop, 'zhCN.easterEggs.giftDrop').entries(),
+      ...collectLeaves(enUS.easterEggs.giftDrop, 'enUS.easterEggs.giftDrop').entries(),
+      ...collectLeaves(zhCN.easterEggs.secretKeywords, 'zhCN.easterEggs.secretKeywords').entries(),
+      ...collectLeaves(enUS.easterEggs.secretKeywords, 'enUS.easterEggs.secretKeywords').entries(),
+      ...collectLeaves(
+        zhCN.easterEggs.ambientMiaLines,
+        'zhCN.easterEggs.ambientMiaLines',
+      ).entries(),
+      ...collectLeaves(
+        enUS.easterEggs.ambientMiaLines,
+        'enUS.easterEggs.ambientMiaLines',
+      ).entries(),
+    ];
+
+    for (const [key, entry] of allCheckedLeaves) {
+      const rendered =
+        entry.kind === 'string'
+          ? entry.value
+          : entry.kind === 'function'
+            ? entry.fn('Festival')
+            : null;
+      if (rendered === null) continue;
+      if (key.startsWith('enUS.')) {
+        expect(rendered, `${key} 残留汉字`).not.toMatch(CJK_REGEX);
+      }
+      for (const rule of FORBIDDEN_CONSUMER_COPY_PATTERNS) {
+        expect(rendered, `${key} 命中 [${rule.label}]: ${rendered}`).not.toMatch(rule.pattern);
+      }
     }
   });
 });

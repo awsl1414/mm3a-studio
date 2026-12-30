@@ -473,7 +473,7 @@ export function installStudioDevHarness(context: StudioDevHarnessContext): Studi
               size: mascotStore.size,
               audioReactive: mascotStore.audioReactive,
               interactiveBubble: mascotStore.interactiveBubble,
-              floatingCompanion: mascotStore.floatingCompanion,
+              desktopPetOpen: mascotStore.desktopPetOpen,
               floatingOpacity: mascotStore.floatingOpacity,
               customizerOpen: mascotStore.customizerOpen,
               hasCustomAvatar: Boolean(mascotStore.customAvatar),

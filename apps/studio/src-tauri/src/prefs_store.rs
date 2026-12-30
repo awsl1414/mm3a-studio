@@ -11,6 +11,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use mm3a_core::{PreferenceError, PreferenceStore, StudioPreferences};
 
+/// L1 冷启偏好文件体积硬上限（3 KiB，防止可增长列表膨胀拖慢首帧读取）。
+pub const MAX_PREFERENCES_JSON_BYTES: usize = 3 * 1024;
+
 static PREFS_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// 将 `StudioPreferences` 持久化至本地 JSON 文件的线程安全存储实现。
@@ -73,9 +76,34 @@ impl PreferenceStore for FilePreferenceStore {
             })?;
         }
 
-        let payload = serde_json::to_string_pretty(prefs).map_err(|err| PreferenceError::Io {
-            message: format!("序列化应用偏好失败：{err}"),
-        })?;
+        let mut payload =
+            serde_json::to_string_pretty(prefs).map_err(|err| PreferenceError::Io {
+                message: format!("序列化应用偏好失败：{err}"),
+            })?;
+        if payload.len() > MAX_PREFERENCES_JSON_BYTES {
+            payload = serde_json::to_string(prefs).map_err(|err| PreferenceError::Io {
+                message: format!("紧凑序列化应用偏好失败：{err}"),
+            })?;
+        }
+        if payload.len() > MAX_PREFERENCES_JSON_BYTES {
+            let mut trimmed = prefs.clone();
+            if let Some(active_id) = trimmed.active_theme_id.as_deref() {
+                trimmed.custom_themes.retain(|item| item.id == active_id);
+            } else {
+                trimmed.custom_themes.clear();
+            }
+            payload = serde_json::to_string(&trimmed).map_err(|err| PreferenceError::Io {
+                message: format!("裁剪序列化应用偏好失败：{err}"),
+            })?;
+        }
+        if payload.len() > MAX_PREFERENCES_JSON_BYTES {
+            return Err(PreferenceError::Io {
+                message: format!(
+                    "L1 偏好文件体积超限：{} B > {MAX_PREFERENCES_JSON_BYTES} B",
+                    payload.len()
+                ),
+            });
+        }
 
         let tmp_path = self.temp_path();
         let write_tmp = (|| -> Result<(), PreferenceError> {

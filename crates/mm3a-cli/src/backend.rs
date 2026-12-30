@@ -15,16 +15,16 @@ use mm3a_core::{
 };
 use mm3a_daemon::{DaemonRpcBackend as InnerDaemonRpcBackend, default_daemon_endpoint};
 #[cfg(feature = "mock")]
-use mm3a_protocol::constants::{
-    HID_DEBUG_AGENT_RING_LOG_LEN, HID_REPORT_LEN, MASTER_VOL_MAX, PEQ_BAND_COUNT,
-};
+use mm3a_protocol::constants::{HID_DEBUG_AGENT_RING_LOG_LEN, HID_REPORT_LEN, MASTER_VOL_MAX};
+#[cfg(test)]
+use mm3a_protocol::switch_persistence_policy;
 use mm3a_protocol::{
     BootConfig, DeviceCapabilities, DeviceSnapshot, EqPreset, FirmwareTrack, InputSource,
     LedConfig, MuteAction, PeqBand, PersistenceMode, SleepConfig, StereoVuTelemetry, VolumeCommand,
     gaia, hid,
 };
-#[cfg(test)]
-use mm3a_protocol::{SwitchFeature, switch_persistence_policy};
+#[cfg(any(test, feature = "mock"))]
+use mm3a_protocol::{SwitchFeature, switch_persistence_policy_for_track};
 #[cfg(feature = "mock")]
 use mm3a_protocol::{
     V2_FLAG_AUTO_SLEEP, V2_FLAG_BOOT_SOURCE_OVERRIDE, V2_FLAG_PROMPT_TONE_MUTED,
@@ -40,11 +40,10 @@ use serde_json::{Value, json};
 use crate::error::CliError;
 
 // 避免未在常量模块中公开的字面量魔数重复书写。
-#[allow(dead_code)]
+#[cfg(feature = "mock")]
 mod local_consts {
     pub const BT_GAME_MODE_LATENCY_MS: u16 = 60;
     pub const BT_NORMAL_MODE_LATENCY_MS: u16 = 180;
-    pub const DEFAULT_PROMPT_VOLUME: u8 = 50;
 }
 
 /// 在单线程 Tokio 运行时中执行异步调用（无 `unsafe` / 无 `unwrap` / 支持网络与 UDS/NamedPipe I/O）。
@@ -184,6 +183,10 @@ impl From<MuteArg> for MuteAction {
 pub struct DeviceProbeResult {
     pub backend: String,
     pub track: FirmwareTrack,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub firmware_version: Option<String>,
     pub capabilities: DeviceCapabilities,
 }
 
@@ -362,22 +365,39 @@ pub fn resolve_daemon_endpoint(override_path: Option<PathBuf>) -> PathBuf {
     override_path.unwrap_or_else(default_daemon_endpoint)
 }
 
-/// 原生 BLE 扫描短超时（ms），避免无蓝牙硬件或离线环境下长期阻塞。
+/// 原生 BLE 扫描短超时（ms），兼顾 macOS `CoreBluetooth` 广播间隔与离线快速返回。
 #[cfg(feature = "native-ble")]
-const DIRECT_BLE_SCAN_TIMEOUT: Duration = Duration::from_millis(1_500);
+const DIRECT_BLE_SCAN_TIMEOUT: Duration = Duration::from_millis(2_000);
+
+/// 构建供 `DirectBackend` 跨多次同步调用复用的持久化 Tokio 运行时。
+///
+/// `btleplug`（`CoreBluetooth` 适配器/外设事件循环）与 `NativeBleTransport` 的通知转发任务
+/// 均通过 `tokio::spawn` 挂载在连接时的运行时上；若使用临时 `run_async` 后立即销毁运行时，
+/// 后台通知循环会在 `probe()`/`snapshot()` 前被中止，因此必须由 `DirectBackend` 持续持有。
+fn build_persistent_runtime() -> Result<tokio::runtime::Runtime, CliError> {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .map_err(|err| CliError::internal_error(format!("初始化持久化异步运行时失败：{err}")))
+}
 
 /// 直接调用 `mm3a-core::Mm3aController` 的本地后端实现。
 ///
 /// 主动通过原生 USB HID / BLE GATT 发现器并经 ADR-007 两级 Fail-Closed 身份门控挂载真实设备；
 /// 未发现合法设备时严格返回 `DEVICE_NOT_FOUND`（退出码 `3`），绝不静默回落 Mock。
 pub struct DirectBackend {
+    runtime: Option<tokio::runtime::Runtime>,
     controller: Mm3aController,
 }
 
 impl DirectBackend {
     /// 使用调用方提供的控制器构建直连后端（供测试注入确定性 `InMemoryMockTransport`）。
     pub const fn with_controller(controller: Mm3aController) -> Self {
-        Self { controller }
+        Self {
+            runtime: None,
+            controller,
+        }
     }
 
     /// 主动发现并连接真实 MM3A USB HID / BLE 设备；无合法设备时 Fail-Closed 返回 `DEVICE_NOT_FOUND`。
@@ -389,15 +409,19 @@ impl DirectBackend {
                 None,
             ));
         }
+        let runtime = build_persistent_runtime()?;
         let hid = discover_first_native_hid();
-        let ble = discover_first_native_ble();
+        let ble = discover_first_native_ble(&runtime);
         if hid.is_none() && ble.is_none() {
             return Err(CliError::device_not_found(
                 "未发现通过 Fail-Closed 身份校验的 MM3A USB HID / BLE 设备",
                 None,
             ));
         }
-        Ok(Self::with_controller(Mm3aController::new(hid, ble)))
+        Ok(Self {
+            runtime: Some(runtime),
+            controller: Mm3aController::new(hid, ble),
+        })
     }
 
     /// 尝试连接真实 MM3A 设备；若当前无设备在线，保留未挂载句柄并在调用时返回 `DEVICE_NOT_FOUND`。
@@ -406,8 +430,17 @@ impl DirectBackend {
             .unwrap_or_else(|_| Self::with_controller(Mm3aController::new(None, None)))
     }
 
+    fn block_on<F: Future>(&self, future: F) -> Result<F::Output, CliError> {
+        if let Some(ref rt) = self.runtime {
+            Ok(rt.block_on(future))
+        } else {
+            run_async(future)
+        }
+    }
+
     fn require_device_probe(&self) -> Result<DeviceCapabilities, CliError> {
-        run_async(self.controller.probe_capabilities())?.map_err(CliError::from)
+        self.block_on(self.controller.probe_capabilities())?
+            .map_err(CliError::from)
     }
 
     fn read_snapshot_best_effort(
@@ -415,10 +448,8 @@ impl DirectBackend {
         caps: &DeviceCapabilities,
     ) -> Result<DeviceSnapshot, CliError> {
         let fw = firmware_label(caps.track);
-        if caps.supports_hid_snapshot || caps.supports_ble_gaia_f31 {
-            return run_async(self.controller.read_v2_snapshot(fw))?.map_err(CliError::from);
-        }
-        Ok(conservative_stock_snapshot(caps.track, fw))
+        self.block_on(self.controller.read_device_snapshot(fw))?
+            .map_err(CliError::from)
     }
 
     fn build_mutation_result(
@@ -437,6 +468,20 @@ impl DirectBackend {
             applied: true,
             transport_frame_hex: frame_hex,
             snapshot,
+        }
+    }
+}
+
+impl Drop for DirectBackend {
+    fn drop(&mut self) {
+        if let Some(ref rt) = self.runtime {
+            rt.block_on(async {
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_millis(500),
+                    self.controller.disconnect_ble(),
+                )
+                .await;
+            });
         }
     }
 }
@@ -471,9 +516,9 @@ fn discover_first_native_hid() -> Option<std::sync::Arc<dyn mm3a_transport::HidT
 }
 
 #[cfg(feature = "native-ble")]
-fn discover_first_native_ble() -> Option<Arc<dyn BleTransport>> {
-    run_async(async {
-        let scan_total = DIRECT_BLE_SCAN_TIMEOUT.saturating_add(Duration::from_secs(2));
+fn discover_first_native_ble(runtime: &tokio::runtime::Runtime) -> Option<Arc<dyn BleTransport>> {
+    runtime.block_on(async {
+        let scan_total = DIRECT_BLE_SCAN_TIMEOUT.saturating_add(Duration::from_secs(8));
         let Ok(Ok(peripherals)) = tokio::time::timeout(
             scan_total,
             mm3a_transport::native_ble::scan_mm3a_ble_peripherals(DIRECT_BLE_SCAN_TIMEOUT),
@@ -483,30 +528,36 @@ fn discover_first_native_ble() -> Option<Arc<dyn BleTransport>> {
             return None;
         };
 
+        let mut selected: Option<Arc<dyn BleTransport>> = None;
         for item in peripherals {
-            if item.identity.verify_ble_fail_closed().is_err() {
+            if selected.is_some() || item.identity.verify_ble_fail_closed().is_err() {
+                mm3a_transport::native_ble::disconnect_discovered_peripheral(&item.peripheral)
+                    .await;
                 continue;
             }
             if let Ok(Ok(transport)) = tokio::time::timeout(
-                Duration::from_secs(3),
+                Duration::from_secs(5),
                 mm3a_transport::native_ble::NativeBleTransport::connect(
-                    item.peripheral,
+                    item.peripheral.clone(),
                     item.identity.advertised_name.clone(),
                 ),
             )
             .await
             {
-                return Some(Arc::new(transport) as Arc<dyn BleTransport>);
+                selected = Some(Arc::new(transport) as Arc<dyn BleTransport>);
+            } else {
+                mm3a_transport::native_ble::disconnect_discovered_peripheral(&item.peripheral)
+                    .await;
             }
         }
-        None
+        selected
     })
-    .ok()
-    .flatten()
 }
 
 #[cfg(not(feature = "native-ble"))]
-fn discover_first_native_ble() -> Option<std::sync::Arc<dyn mm3a_transport::BleTransport>> {
+fn discover_first_native_ble(
+    _runtime: &tokio::runtime::Runtime,
+) -> Option<std::sync::Arc<dyn mm3a_transport::BleTransport>> {
     None
 }
 
@@ -545,6 +596,7 @@ fn conservative_stock_snapshot(track: FirmwareTrack, fw_version: &str) -> Device
         usb_keepalive_enabled: false,
         awake: true,
         active_boot_slot: None,
+        max_peq_bands: Some(DeviceCapabilities::for_track(track).max_peq_bands),
         vu: None,
     }
 }
@@ -565,6 +617,8 @@ impl DeviceBackend for DirectBackend {
         Ok(DeviceProbeResult {
             backend: self.name().to_owned(),
             track: capabilities.track,
+            model_name: self.controller.probed_model_name(),
+            firmware_version: self.controller.probed_firmware_version(),
             capabilities,
         })
     }
@@ -576,12 +630,14 @@ impl DeviceBackend for DirectBackend {
 
     fn read_vu_telemetry(&mut self) -> Result<StereoVuTelemetry, CliError> {
         let _ = self.require_device_probe()?;
-        run_async(self.controller.read_vu_telemetry())?.map_err(CliError::from)
+        self.block_on(self.controller.read_vu_telemetry())?
+            .map_err(CliError::from)
     }
 
     fn set_source(&mut self, source: InputSource) -> Result<DeviceMutationResult, CliError> {
         let caps = self.require_device_probe()?;
-        run_async(self.controller.set_input_source(source))?.map_err(CliError::from)?;
+        self.block_on(self.controller.set_input_source(source))?
+            .map_err(CliError::from)?;
         let frame_hex =
             hid::encode_input_source_write(source).map_or_default(|f| bytes_to_hex(&f[..6]));
         Ok(self.build_mutation_result(&caps, "set_source", frame_hex))
@@ -593,7 +649,7 @@ impl DeviceBackend for DirectBackend {
         persistence: PersistenceMode,
     ) -> Result<DeviceMutationResult, CliError> {
         let caps = self.require_device_probe()?;
-        run_async(
+        self.block_on(
             self.controller
                 .set_lr_reverse_with_persistence(reversed, persistence),
         )?
@@ -614,7 +670,8 @@ impl DeviceBackend for DirectBackend {
         persist: bool,
     ) -> Result<Value, CliError> {
         let _ = self.require_device_probe()?;
-        let (l, r) = run_async(self.controller.set_lr_balance(left_db, right_db, persist))?
+        let (l, r) = self
+            .block_on(self.controller.set_lr_balance(left_db, right_db, persist))?
             .map_err(CliError::from)?;
         Ok(json!({
             "backend": self.name(),
@@ -628,8 +685,9 @@ impl DeviceBackend for DirectBackend {
 
     fn set_mono_downmix(&mut self, enabled: bool) -> Result<Value, CliError> {
         let _ = self.require_device_probe()?;
-        let actual =
-            run_async(self.controller.set_mono_downmix(enabled))?.map_err(CliError::from)?;
+        let actual = self
+            .block_on(self.controller.set_mono_downmix(enabled))?
+            .map_err(CliError::from)?;
         Ok(json!({ "backend": self.name(), "applied": true, "enabled": actual }))
     }
 
@@ -639,7 +697,8 @@ impl DeviceBackend for DirectBackend {
         purpose: PreGainPurposeArg,
     ) -> Result<DeviceMutationResult, CliError> {
         let caps = self.require_device_probe()?;
-        run_async(self.controller.set_pre_gain_db(db, purpose.into()))?.map_err(CliError::from)?;
+        self.block_on(self.controller.set_pre_gain_db(db, purpose.into()))?
+            .map_err(CliError::from)?;
         let frame_hex = hid::encode_pre_gain_write(db).map_or_default(|f| bytes_to_hex(&f[..6]));
         Ok(self.build_mutation_result(&caps, "set_pre_gain", frame_hex))
     }
@@ -649,7 +708,9 @@ impl DeviceBackend for DirectBackend {
         cmd: VolumeCommand,
     ) -> Result<DeviceMutationResult, CliError> {
         let caps = self.require_device_probe()?;
-        let _ = run_async(self.controller.apply_volume_command(cmd))?.map_err(CliError::from)?;
+        let _ = self
+            .block_on(self.controller.apply_volume_command(cmd))?
+            .map_err(CliError::from)?;
         let frame_hex = hid::encode_master_vol_command(cmd)
             .map_or_default(|f| bytes_to_hex(&f[..4 + usize::from(f[3])]));
         let action = match cmd {
@@ -665,7 +726,7 @@ impl DeviceBackend for DirectBackend {
         persistence: PersistenceMode,
     ) -> Result<DeviceMutationResult, CliError> {
         let caps = self.require_device_probe()?;
-        run_async(
+        self.block_on(
             self.controller
                 .set_auto_sleep_with_persistence(enabled, persistence),
         )?
@@ -683,12 +744,12 @@ impl DeviceBackend for DirectBackend {
     ) -> Result<Value, CliError> {
         let frame = hid::encode_sleep_timeout_write_with_persistence(timeout_sec, persistence)?;
         let caps = self.require_device_probe()?;
-        run_async(
+        self.block_on(
             self.controller
                 .set_auto_sleep_with_persistence(enabled, persistence),
         )?
         .map_err(CliError::from)?;
-        run_async(
+        self.block_on(
             self.controller
                 .set_sleep_timeout_with_persistence(timeout_sec, persistence),
         )?
@@ -708,7 +769,8 @@ impl DeviceBackend for DirectBackend {
 
     fn set_led_config(&mut self, cfg: LedConfig) -> Result<Value, CliError> {
         let _ = self.require_device_probe()?;
-        run_async(self.controller.set_led_config(&cfg))?.map_err(CliError::from)?;
+        self.block_on(self.controller.set_led_config(&cfg))?
+            .map_err(CliError::from)?;
         Ok(json!({ "backend": self.name(), "applied": true, "led": cfg }))
     }
 
@@ -720,7 +782,7 @@ impl DeviceBackend for DirectBackend {
         persistence: PersistenceMode,
     ) -> Result<BootConfig, CliError> {
         let _ = self.require_device_probe()?;
-        run_async(self.controller.set_boot_config_with_persistence(
+        self.block_on(self.controller.set_boot_config_with_persistence(
             boot_default_source,
             flags_mask,
             flags_val,
@@ -731,7 +793,8 @@ impl DeviceBackend for DirectBackend {
 
     fn set_ldac(&mut self, enabled: bool) -> Result<Value, CliError> {
         let _ = self.require_device_probe()?;
-        run_async(self.controller.set_ldac(enabled))?.map_err(CliError::from)?;
+        self.block_on(self.controller.set_ldac(enabled))?
+            .map_err(CliError::from)?;
         Ok(json!({ "backend": self.name(), "applied": true, "enabled": enabled }))
     }
 
@@ -741,11 +804,12 @@ impl DeviceBackend for DirectBackend {
         persistence: PersistenceMode,
     ) -> Result<Value, CliError> {
         let _ = self.require_device_probe()?;
-        let (actual, latency_ms) = run_async(
-            self.controller
-                .set_bt_game_mode_with_persistence(enabled, persistence),
-        )?
-        .map_err(CliError::from)?;
+        let (actual, latency_ms) = self
+            .block_on(
+                self.controller
+                    .set_bt_game_mode_with_persistence(enabled, persistence),
+            )?
+            .map_err(CliError::from)?;
         Ok(json!({
             "backend": self.name(),
             "applied": true,
@@ -757,13 +821,15 @@ impl DeviceBackend for DirectBackend {
 
     fn bt_enter_pairing(&mut self) -> Result<Value, CliError> {
         let _ = self.require_device_probe()?;
-        run_async(self.controller.bt_enter_pairing())?.map_err(CliError::from)?;
+        self.block_on(self.controller.bt_enter_pairing())?
+            .map_err(CliError::from)?;
         Ok(json!({ "backend": self.name(), "triggered": true }))
     }
 
     fn bt_clear_pdl(&mut self) -> Result<Value, CliError> {
         let _ = self.require_device_probe()?;
-        run_async(self.controller.bt_clear_pdl())?.map_err(CliError::from)?;
+        self.block_on(self.controller.bt_clear_pdl())?
+            .map_err(CliError::from)?;
         Ok(json!({ "backend": self.name(), "cleared": true }))
     }
 
@@ -775,8 +841,8 @@ impl DeviceBackend for DirectBackend {
         persistence: PersistenceMode,
     ) -> Result<Value, CliError> {
         let _ = self.require_device_probe()?;
-        let (actual, ldac_disabled) =
-            run_async(self.controller.set_multipoint_labs_with_persistence(
+        let (actual, ldac_disabled) = self
+            .block_on(self.controller.set_multipoint_labs_with_persistence(
                 enabled,
                 acknowledge_labs_risk,
                 disable_ldac_automatically,
@@ -794,7 +860,8 @@ impl DeviceBackend for DirectBackend {
 
     fn power_off(&mut self) -> Result<Value, CliError> {
         let _ = self.require_device_probe()?;
-        run_async(self.controller.power_off())?.map_err(CliError::from)?;
+        self.block_on(self.controller.power_off())?
+            .map_err(CliError::from)?;
         Ok(json!({ "backend": self.name(), "poweredOff": true }))
     }
 
@@ -812,7 +879,8 @@ impl DeviceBackend for DirectBackend {
             ));
         }
         let _ = self.require_device_probe()?;
-        run_async(self.controller.clear_bt_pair_and_power_off(confirm))?.map_err(CliError::from)?;
+        self.block_on(self.controller.clear_bt_pair_and_power_off(confirm))?
+            .map_err(CliError::from)?;
         Ok(json!({
             "backend": self.name(),
             "cleared": true,
@@ -823,7 +891,8 @@ impl DeviceBackend for DirectBackend {
 
     fn set_eq_preset(&mut self, preset: EqPreset) -> Result<DeviceMutationResult, CliError> {
         let caps = self.require_device_probe()?;
-        run_async(self.controller.set_eq_preset(preset))?.map_err(CliError::from)?;
+        self.block_on(self.controller.set_eq_preset(preset))?
+            .map_err(CliError::from)?;
         let frame_hex =
             hid::encode_eq_active_write(preset).map_or_default(|f| bytes_to_hex(&f[..5]));
         Ok(self.build_mutation_result(&caps, "set_eq_preset", frame_hex))
@@ -836,12 +905,12 @@ impl DeviceBackend for DirectBackend {
         persist: bool,
     ) -> Result<Value, CliError> {
         let _ = self.require_device_probe()?;
-        let headroom_db = run_async(self.controller.apply_peq_bands(
-            bands,
-            sample_rate_hz,
-            persist,
-        ))?
-        .map_err(CliError::from)?;
+        let headroom_db = self
+            .block_on(
+                self.controller
+                    .apply_peq_bands(bands, sample_rate_hz, persist),
+            )?
+            .map_err(CliError::from)?;
         Ok(json!({
             "backend": self.name(),
             "applied": true,
@@ -852,7 +921,9 @@ impl DeviceBackend for DirectBackend {
 
     fn debug_agent_status(&mut self) -> Result<Value, CliError> {
         let _ = self.require_device_probe()?;
-        let status = run_async(self.controller.debug_agent_status())?.map_err(CliError::from)?;
+        let status = self
+            .block_on(self.controller.debug_agent_status())?
+            .map_err(CliError::from)?;
         Ok(json!({
             "backend": self.name(),
             "armed": status.armed,
@@ -862,7 +933,9 @@ impl DeviceBackend for DirectBackend {
 
     fn debug_agent_arm(&mut self, armed: bool) -> Result<Value, CliError> {
         let _ = self.require_device_probe()?;
-        let status = run_async(self.controller.debug_agent_arm(armed))?.map_err(CliError::from)?;
+        let status = self
+            .block_on(self.controller.debug_agent_arm(armed))?
+            .map_err(CliError::from)?;
         Ok(json!({
             "backend": self.name(),
             "armed": status.armed,
@@ -872,7 +945,9 @@ impl DeviceBackend for DirectBackend {
 
     fn debug_ring_log(&mut self) -> Result<Value, CliError> {
         let _ = self.require_device_probe()?;
-        let ring = run_async(self.controller.debug_agent_ring_log())?.map_err(CliError::from)?;
+        let ring = self
+            .block_on(self.controller.debug_agent_ring_log())?
+            .map_err(CliError::from)?;
         let decoded_events: Vec<Value> = ring
             .chronological_entries()
             .into_iter()
@@ -898,8 +973,9 @@ impl DeviceBackend for DirectBackend {
 
     fn debug_ram_peek(&mut self, addr: u32, len: u8) -> Result<Value, CliError> {
         let _ = self.require_device_probe()?;
-        let data =
-            run_async(self.controller.debug_agent_ram_peek(addr, len))?.map_err(CliError::from)?;
+        let data = self
+            .block_on(self.controller.debug_agent_ram_peek(addr, len))?
+            .map_err(CliError::from)?;
         Ok(json!({
             "backend": self.name(),
             "addr": addr,
@@ -912,20 +988,25 @@ impl DeviceBackend for DirectBackend {
 
     fn debug_ram_snapshot(&mut self, regions: &[RamSnapshotRegion]) -> Result<Value, CliError> {
         let _ = self.require_device_probe()?;
-        let snap =
-            run_async(self.controller.debug_ram_snapshot(regions))?.map_err(CliError::from)?;
+        let snap = self
+            .block_on(self.controller.debug_ram_snapshot(regions))?
+            .map_err(CliError::from)?;
         serde_json::to_value(snap).map_err(|err| CliError::internal_error(err.to_string()))
     }
 
     fn debug_acm_i2c_read(&mut self, req: AcmI2cReadRequest) -> Result<Value, CliError> {
         let _ = self.require_device_probe()?;
-        let res = run_async(self.controller.debug_acm_i2c_read(req))?.map_err(CliError::from)?;
+        let res = self
+            .block_on(self.controller.debug_acm_i2c_read(req))?
+            .map_err(CliError::from)?;
         serde_json::to_value(res).map_err(|err| CliError::internal_error(err.to_string()))
     }
 
     fn debug_acm_i2c_write(&mut self, req: &AcmI2cWriteRequest) -> Result<Value, CliError> {
         let _ = self.require_device_probe()?;
-        let res = run_async(self.controller.debug_acm_i2c_write(req))?.map_err(CliError::from)?;
+        let res = self
+            .block_on(self.controller.debug_acm_i2c_write(req))?
+            .map_err(CliError::from)?;
         serde_json::to_value(res).map_err(|err| CliError::internal_error(err.to_string()))
     }
 }
@@ -973,10 +1054,39 @@ impl DeviceBackend for DaemonRpcBackend {
     }
 
     fn probe(&mut self) -> Result<DeviceProbeResult, CliError> {
-        let (_, track, capabilities) = run_async(self.inner.probe())?.map_err(CliError::from)?;
+        let (_, val) = run_async(self.inner.call_value(
+            mm3a_daemon::RpcMethod::DeviceProbe,
+            json!({}),
+            None,
+        ))?
+        .map_err(CliError::from)?;
+        let track: FirmwareTrack = serde_json::from_value(
+            val.get("track").cloned().unwrap_or(Value::Null),
+        )
+        .map_err(|err| {
+            CliError::protocol_error(format!("解析 device.probe track 失败：{err}"), None)
+        })?;
+        let capabilities: DeviceCapabilities =
+            serde_json::from_value(val.get("capabilities").cloned().unwrap_or(Value::Null))
+                .map_err(|err| {
+                    CliError::protocol_error(
+                        format!("解析 device.probe capabilities 失败：{err}"),
+                        None,
+                    )
+                })?;
+        let model_name = val
+            .get("modelName")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let firmware_version = val
+            .get("firmwareVersion")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
         Ok(DeviceProbeResult {
             backend: self.name().to_owned(),
             track,
+            model_name,
+            firmware_version,
             capabilities,
         })
     }
@@ -1390,6 +1500,7 @@ impl MockBackend {
             usb_keepalive_enabled: is_full,
             awake: true,
             active_boot_slot: Some(1),
+            max_peq_bands: Some(capabilities.max_peq_bands),
             vu: None,
         };
         let v2_flags = if is_full {
@@ -1454,6 +1565,8 @@ impl DeviceBackend for MockBackend {
         Ok(DeviceProbeResult {
             backend: self.name().to_owned(),
             track: self.capabilities.track,
+            model_name: Some("MOONDROP MM3A".to_owned()),
+            firmware_version: Some(self.snapshot.firmware_version.clone()),
             capabilities: self.capabilities.clone(),
         })
     }
@@ -1488,6 +1601,9 @@ impl DeviceBackend for MockBackend {
                 local_consts::BT_NORMAL_MODE_LATENCY_MS
             }),
             bt_game_mode: Some(self.bt_game_mode),
+            max_peq_bands: Some(self.capabilities.max_peq_bands),
+            ext_cap_bits: (self.capabilities.max_peq_bands > 8)
+                .then_some(mm3a_protocol::constants::HID_CAP_PEQ_18BAND),
         })
     }
 
@@ -1521,6 +1637,18 @@ impl DeviceBackend for MockBackend {
         reversed: bool,
         persistence: PersistenceMode,
     ) -> Result<DeviceMutationResult, CliError> {
+        let track_policy =
+            switch_persistence_policy_for_track(SwitchFeature::LrReverse, self.capabilities.track);
+        if !track_policy.supports(persistence) {
+            return Err(CliError::unsupported_capability(
+                "当前固件轨道下左右声道互换（HID 0x30 / GAIA F30）仅支持持久保存，临时模式需要自定义固件 v2-full",
+                Some(json!({
+                    "currentTrack": track_label(self.capabilities.track),
+                    "requiredTrack": "custom_v2_full",
+                    "feature": "lr_reverse_temporary",
+                })),
+            ));
+        }
         let frame_hex = if self.capabilities.supports_hid_lr_reverse {
             let frame = hid::encode_lr_reverse_write_with_persistence(reversed, persistence)?;
             bytes_to_hex(&frame[..6])
@@ -1926,21 +2054,35 @@ impl DeviceBackend for MockBackend {
         sample_rate_hz: f64,
         persist: bool,
     ) -> Result<Value, CliError> {
-        if bands.len() != PEQ_BAND_COUNT {
+        let max_bands = usize::from(self.capabilities.max_peq_bands);
+        if bands.is_empty() || bands.len() > max_bands {
             return Err(CliError::invalid_args(
-                format!("PEQ 频段数必须为 {PEQ_BAND_COUNT}，实际为 {}", bands.len()),
-                Some(json!({ "actualBandCount": bands.len() })),
+                format!(
+                    "PEQ 频段数必须在 1..={max_bands} 范围内，实际为 {}",
+                    bands.len()
+                ),
+                Some(json!({
+                    "expectedBandCount": max_bands,
+                    "actualBandCount": bands.len()
+                })),
             ));
         }
+        let mut full_bands = Vec::with_capacity(max_bands);
         for band in bands {
-            hid::validate_peq_band(band)?;
+            hid::validate_peq_band_with_limit(band, self.capabilities.max_peq_bands)?;
+            full_bands.push(*band);
         }
-        let headroom_db = recommended_pre_gain_db(bands, sample_rate_hz);
+        for idx in full_bands.len()..max_bands {
+            #[allow(clippy::cast_possible_truncation)]
+            full_bands.push(PeqBand::off(idx as u8));
+        }
+        let headroom_db = recommended_pre_gain_db(&full_bands, sample_rate_hz);
         self.snapshot.pre_gain_db = headroom_db;
         self.snapshot.eq_preset = EqPreset::CustomPeq;
         Ok(json!({
             "backend": self.name(),
             "applied": true,
+            "bandCount": full_bands.len(),
             "headroomDb": headroom_db,
             "persist": persist,
         }))
@@ -2242,5 +2384,44 @@ mod tests {
         let mut empty_backend = DirectBackend::with_controller(Mm3aController::new(None, None));
         let err = empty_backend.probe().unwrap_err();
         assert_eq!(err.code, CliErrorCode::DeviceNotFound);
+    }
+
+    #[test]
+    fn direct_backend_ble_only_stock125_probe_and_snapshot_reuse_persistent_runtime() {
+        let rt = build_persistent_runtime().unwrap();
+        let stock_ble = Arc::new(InMemoryMockTransport::new(FirmwareTrack::Stock125));
+        rt.block_on(async {
+            let _ = stock_ble
+                .write_gaia(&gaia::f5_set_eq_preset(EqPreset::CustomPeq))
+                .await;
+            let _ = stock_ble.read_gaia_notification(50).await;
+            let _ = stock_ble.write_gaia(&gaia::f16_set_ldac(true)).await;
+            let _ = stock_ble.read_gaia_notification(50).await;
+        });
+
+        let mut backend = DirectBackend {
+            runtime: Some(rt),
+            controller: Mm3aController::with_timing(
+                None,
+                Some(stock_ble),
+                ControllerTiming::fast_for_tests(),
+            ),
+        };
+
+        let probe = backend.probe().unwrap();
+        assert_eq!(probe.backend, "direct");
+        assert_eq!(probe.track, FirmwareTrack::Stock125);
+        assert_eq!(probe.model_name.as_deref(), Some("MOONDROP MM3A"));
+        assert_eq!(probe.firmware_version.as_deref(), Some("1.2.5"));
+        assert!(probe.capabilities.has_stock_pre_gain_flash_wear_bug);
+
+        let snap = backend.snapshot().unwrap();
+        assert_eq!(snap.track, FirmwareTrack::Stock125);
+        assert_eq!(snap.firmware_version, "1.2.5");
+        assert_eq!(snap.source, InputSource::Bluetooth);
+        assert_eq!(snap.eq_preset, EqPreset::CustomPeq);
+        assert!(snap.ldac_hires);
+        assert!(!snap.lr_reverse);
+        assert!(!snap.prompt_tone_muted);
     }
 }

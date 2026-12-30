@@ -142,7 +142,7 @@ describe('liquid-optics 程序化超椭圆折射贴图、LRU 缓存与 RGB 色�
     expect(restSubtle.scaleBase).toBeLessThan(restBalanced.scaleBase);
     expect(restBalanced.scaleBase).toBeLessThan(restVivid.scaleBase);
 
-    // 滑动/拖动瞬间启用 3-pass RGB 棱镜色散（R > G > B）并抬升放大率至 1.05
+    // 滑动/拖动瞬间启用 3-pass RGB 棱镜色散（R=1.14x > G=1.0x > B=0.86x）并抬升位移尺度至 20..26 与放大率至 1.11
     const moving = resolveOpticalFilterParams({
       mode: 'liquid',
       intensity: 'balanced',
@@ -150,9 +150,48 @@ describe('liquid-optics 程序化超椭圆折射贴图、LRU 缓存与 RGB 色�
       variant: 'capsule',
     });
     expect(moving.useRgbDispersion).toBe(true);
-    expect(moving.scaleR).toBeGreaterThan(moving.scaleG);
-    expect(moving.scaleG).toBeGreaterThan(moving.scaleB);
-    expect(moving.magnification).toBeCloseTo(1.05, 3);
-    expect(moving.rimBrightness).toBeGreaterThan(1.2);
+    expect(moving.scaleBase).toBeGreaterThanOrEqual(20);
+    expect(moving.scaleBase).toBeLessThanOrEqual(26);
+    expect(moving.scaleR / moving.scaleG).toBeCloseTo(1.14, 2);
+    expect(moving.scaleB / moving.scaleG).toBeCloseTo(0.86, 2);
+    expect(moving.magnification).toBeCloseTo(1.11, 3);
+    expect(moving.rimBrightness).toBeGreaterThan(1.3);
+  });
+
+  it('LiquidGlassDefs 与 LiquidGlassSegment 严守 WebKit 零空绘与无 92% 糊白底色不变量', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const defsSource = fs.readFileSync(
+      path.resolve(import.meta.dirname, '../../components/LiquidGlassDefs.svelte'),
+      'utf8',
+    );
+    // 禁止对 <svg> 滤镜容器设置 width="0" height="0" 或 opacity-0（WebKit 会跳过 feImage 解码）
+    const svgOpenTag = defsSource.match(/<svg[\s\S]*?>/)?.[0] ?? '';
+    expect(svgOpenTag).not.toContain('width="0"');
+    expect(svgOpenTag).not.toContain('height="0"');
+    expect(svgOpenTag).not.toContain('opacity-0');
+    expect(svgOpenTag).toContain('width="1"');
+    expect(svgOpenTag).toContain('height="1"');
+
+    const segmentSource = fs.readFileSync(
+      path.resolve(import.meta.dirname, '../../components/ui/LiquidGlassSegment.svelte'),
+      'utf8',
+    );
+    // 禁止使用 92% 实体白块盖死滑移态文字，且必须区分 WebKit 原生清透透镜与 Chromium Portal-Mirror
+    expect(segmentSource).not.toContain('var(--color-studio-surface) 92%');
+    expect(segmentSource).not.toContain('focus-visible:ring-2');
+    expect(segmentSource).toContain('overflow: visible;');
+    expect(segmentSource).toContain('data-kbd-focus=');
+    expect(segmentSource).toContain('lg-seg-thumb-webkit-live');
+    expect(segmentSource).toContain('lg-seg-thumb-portal-live');
+    expect(segmentSource).toContain('createDualClockScheduler');
+    expect(segmentSource).toContain('computeDropletBreakoutScale');
+
+    const cardSelectorSource = fs.readFileSync(
+      path.resolve(import.meta.dirname, '../../components/ui/LiquidCardSelector.svelte'),
+      'utf8',
+    );
+    expect(cardSelectorSource).toContain('overflow-visible');
+    expect(cardSelectorSource).toContain('data-kbd-focus=');
   });
 });

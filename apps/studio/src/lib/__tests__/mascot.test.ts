@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  MIA_PET_SPRITES,
+  MIA_PORTRAIT_SPRITES,
+  resolveMiaPortraitSprite,
+} from '../../components/mascot/mia-sprites';
+import {
   capabilitiesForTrack,
   createDisconnectedSnapshot,
   MASCOT_LIMITS,
@@ -7,13 +12,14 @@ import {
   MAX_CUSTOM_AVATAR_BYTES,
 } from '../constants';
 import { deriveAssistantMood, deriveMascotExpression } from '../easter-eggs';
-import { I18nStore } from '../i18n';
+import { enUS, I18nStore, zhCN } from '../i18n';
 import { isValidAvatarDataUrl, processAvatarFile } from '../mascot-avatar';
+import { MockStudioTransport } from '../mock-transport';
 import { LogsStore } from '../stores/logs.svelte';
 import {
   clampFloatingOpacity,
-  LEGACY_ASSISTANT_AVATAR_STORAGE_KEY,
-  MASCOT_CONFIG_STORAGE_KEY,
+  MASCOT_CONFIG_KV_KEY,
+  MASCOT_STORY_KV_KEY,
   MascotStore,
   sanitizeMascotGreeting,
   sanitizeMascotName,
@@ -33,7 +39,7 @@ function createConnectedSnapshot(overrides: Partial<StudioSnapshotDto> = {}): St
   };
 }
 
-describe('MascotStore 持久化、旧头像兼容迁移与安全边界钳位', () => {
+describe('MascotStore 持久化、共享头像键同步与安全边界钳位', () => {
   beforeEach(() => {
     window.localStorage.clear();
   });
@@ -42,13 +48,15 @@ describe('MascotStore 持久化、旧头像兼容迁移与安全边界钳位', (
     vi.useRealTimers();
   });
 
-  it('默认配置准确且所有修改会持久化到 mm3a-studio:mascot-config 并可完整恢复', () => {
+  it('默认配置准确且所有修改经宿主 L2 SQLite KV 持久化并可跨实例完整恢复', async () => {
+    const transport = new MockStudioTransport('V2Full');
     const store = new MascotStore();
+    await store.attachTransport(transport);
     expect(store.persona).toBe('mia');
     expect(store.size).toBe('balanced');
     expect(store.audioReactive).toBe(true);
     expect(store.interactiveBubble).toBe(true);
-    expect(store.floatingCompanion).toBe(false);
+    expect(store.desktopPetOpen).toBe(false);
     expect(store.floatingOpacity).toBe(MASCOT_LIMITS.DEFAULT_FLOATING_OPACITY);
     expect(MASCOT_SLOT_HEIGHTS).toEqual({
       compact: 108,
@@ -62,44 +70,43 @@ describe('MascotStore 持久化、旧头像兼容迁移与安全边界钳位', (
     store.setSize('showcase');
     store.setAudioReactive(false);
     store.setInteractiveBubble(false);
-    store.setFloatingCompanion(true);
     store.setFloatingOpacity(0.78);
     store.setCustomGreeting('深夜监听也要护耳');
-    store.setFloatingPosition({ x: 24, y: 180 });
+    await Promise.resolve();
 
-    const persistedRaw = window.localStorage.getItem(MASCOT_CONFIG_STORAGE_KEY);
-    expect(persistedRaw).not.toBeNull();
+    const entries = await transport.storageGetKvNamespace('mascot');
+    expect(entries.some((e) => e.key === MASCOT_CONFIG_KV_KEY)).toBe(true);
 
     const restored = new MascotStore();
-    restored.hydrateFromStorage();
+    await restored.attachTransport(transport);
     expect(restored.name).toBe('小星月');
     expect(restored.persona).toBe('luna');
     expect(restored.size).toBe('showcase');
     expect(restored.audioReactive).toBe(false);
     expect(restored.interactiveBubble).toBe(false);
-    expect(restored.floatingCompanion).toBe(true);
     expect(restored.floatingOpacity).toBe(0.78);
     expect(restored.customGreeting).toBe('深夜监听也要护耳');
-    expect(restored.floatingPosition).toEqual({ x: 24, y: 180 });
 
     restored.resetDefaults();
     expect(restored.name).toBe('');
     expect(restored.persona).toBe('mia');
     expect(restored.size).toBe('balanced');
     expect(restored.audioReactive).toBe(true);
-    expect(restored.floatingCompanion).toBe(false);
-    expect(restored.floatingPosition).toBeNull();
+    expect(restored.floatingOpacity).toBe(MASCOT_LIMITS.DEFAULT_FLOATING_OPACITY);
+    store.destroy();
+    restored.destroy();
   });
 
-  it('无缝兼容读取与同步旧 mm3a-studio:assistant-avatar 及 themeStore.pureMonitorMode', () => {
+  it('通过宿主 L3 独立二进制资产目录同步头像及 themeStore.pureMonitorMode', async () => {
     const validPng = 'data:image/png;base64,iVBORw0KGgo=';
-    window.localStorage.setItem(LEGACY_ASSISTANT_AVATAR_STORAGE_KEY, validPng);
+    const transport = new MockStudioTransport('V2Full');
+    await transport.storagePutAssetBlob('assistant-avatar', 'assistant_avatar', validPng);
 
     const themeStore = new ThemeStore({ logs: new LogsStore(), i18n: new I18nStore() });
     const mascotStore = new MascotStore({ themeStore });
 
-    // 先不调用 themeStore.hydrateFromStorage，验证 mascotStore.hydrateFromStorage 也能无缝迁移旧键
-    mascotStore.hydrateFromStorage();
+    await themeStore.attachTransport(transport);
+    await mascotStore.attachTransport(transport);
     expect(mascotStore.customAvatar).toBe(validPng);
     expect(themeStore.customAssistantAvatar).toBe(validPng);
 
@@ -109,13 +116,16 @@ describe('MascotStore 持久化、旧头像兼容迁移与安全边界钳位', (
     expect(themeStore.pureMonitorMode).toBe(true);
     expect(mascotStore.pureMonitorMode).toBe(true);
 
-    // 清空头像同步清理旧键与 ThemeStore
+    // 清空头像同步清理 L3 资产目录与 ThemeStore
     expect(mascotStore.setCustomAvatar(null)).toBe(true);
+    await Promise.resolve();
     expect(themeStore.customAssistantAvatar).toBeNull();
-    expect(window.localStorage.getItem(LEGACY_ASSISTANT_AVATAR_STORAGE_KEY)).toBeNull();
+    expect(await transport.storageGetAssetBlobDataUrl('assistant_avatar')).toBeNull();
+    mascotStore.destroy();
+    themeStore.destroy();
   });
 
-  it('严格执行名称、台词长度上限与不透明度范围钳位，损坏 JSON 回退安全默认值', () => {
+  it('严格执行名称、台词长度上限与不透明度范围钳位，损坏 KV 数据回退安全默认值', async () => {
     expect(sanitizeMascotName('一二三四五六七八九十一二三四五六七八九十')).toHaveLength(
       MASCOT_LIMITS.NAME_MAX_LEN,
     );
@@ -130,35 +140,33 @@ describe('MascotStore 持久化、旧头像兼容迁移与安全边界钳位', (
     expect(clampFloatingOpacity(2.5)).toBe(MASCOT_LIMITS.FLOATING_OPACITY_MAX);
     expect(clampFloatingOpacity(Number.NaN)).toBe(MASCOT_LIMITS.DEFAULT_FLOATING_OPACITY);
 
-    window.localStorage.setItem(
-      MASCOT_CONFIG_STORAGE_KEY,
-      JSON.stringify({
-        name: '123456789012345678901234',
-        persona: 'unknown_persona',
-        size: 'giant',
-        audioReactive: 'yes',
-        floatingOpacity: -99,
-        customGreeting: 'x'.repeat(80),
-        floatingPosition: { x: Number.NaN, y: 10 },
-      }),
-    );
+    const transport = new MockStudioTransport('V2Full');
+    await transport.storageSetKvEntry(MASCOT_CONFIG_KV_KEY, 'mascot', {
+      name: '123456789012345678901234',
+      persona: 'unknown_persona',
+      size: 'giant',
+      audioReactive: 'yes',
+      floatingOpacity: -99,
+      customGreeting: 'x'.repeat(80),
+    });
 
     const store = new MascotStore();
-    store.hydrateFromStorage();
+    await store.attachTransport(transport);
     expect(store.name).toHaveLength(MASCOT_LIMITS.NAME_MAX_LEN);
     expect(store.persona).toBe('mia');
     expect(store.size).toBe('balanced');
     expect(store.audioReactive).toBe(true);
     expect(store.floatingOpacity).toBe(MASCOT_LIMITS.FLOATING_OPACITY_MIN);
     expect(store.customGreeting).toHaveLength(MASCOT_LIMITS.CUSTOM_GREETING_MAX_LEN);
-    expect(store.floatingPosition).toBeNull();
+    store.destroy();
 
-    // 损坏 JSON 不抛异常并回退默认值
-    window.localStorage.setItem(MASCOT_CONFIG_STORAGE_KEY, '{broken-json');
+    // 非对象损坏载荷不抛异常并回退默认值
+    await transport.storageSetKvEntry(MASCOT_CONFIG_KV_KEY, 'mascot', '{broken-json');
     const broken = new MascotStore();
-    broken.hydrateFromStorage();
+    await broken.attachTransport(transport);
     expect(broken.persona).toBe('mia');
     expect(broken.size).toBe('balanced');
+    broken.destroy();
   });
 
   it('点击抚摸互动状态在 1.8 秒后自动复原，destroy 清理计时器', () => {
@@ -406,9 +414,109 @@ describe('deriveMascotExpression 10 种实时状态表情派生与优先级验�
     expect(store.desktopActive).toBe(false);
     expect(store.desktopDockedPopover).toBe(false);
     expect(store.desktopDockEdge).toBeNull();
+  });
 
-    const restored = new MascotStore();
-    restored.hydrateFromStorage();
-    expect(restored.desktopRoaming).toBe(false);
+  it('米娅 11 套原创透明 WebP 精灵表完整覆盖全部 11 姿态与半身立绘', () => {
+    expect(MIA_PORTRAIT_SPRITES.idle).toBeTruthy();
+    expect(MIA_PORTRAIT_SPRITES.happy).toBeTruthy();
+    expect(MIA_PORTRAIT_SPRITES.idle).not.toBe(MIA_PORTRAIT_SPRITES.happy);
+    expect(resolveMiaPortraitSprite('idle', 'calm', false)).toBe(MIA_PORTRAIT_SPRITES.idle);
+    expect(resolveMiaPortraitSprite('idle', 'calm', true)).toBe(MIA_PORTRAIT_SPRITES.happy);
+    expect(resolveMiaPortraitSprite('happy_tap', 'happy_tap', false)).toBe(
+      MIA_PORTRAIT_SPRITES.happy,
+    );
+
+    const poses = [
+      'idle',
+      'walk',
+      'listen_groove',
+      'dock_top',
+      'dock_side',
+      'drag_dangle',
+      'happy_tap',
+      'mute_shush',
+      'guard_focus',
+      'sit_sleep',
+      'wave_bye',
+    ] as const;
+    for (const pose of poses) {
+      expect(MIA_PET_SPRITES[pose], `姿态 ${pose} 必须映射到有效 WebP 资源`).toBeTruthy();
+    }
+    expect(MIA_PET_SPRITES.walk).toBe(MIA_PET_SPRITES.idle);
+    expect(MIA_PET_SPRITES.wave_bye).toBe(MIA_PET_SPRITES.happy_tap);
+  });
+
+  it('MascotStore 同步离位/归位剧情理由、近槽磁吸状态与归位着陆欢迎气泡生命周期', async () => {
+    vi.useFakeTimers();
+    const transport = new MockStudioTransport('V2Full');
+    const store = new MascotStore();
+    await store.attachTransport(transport);
+
+    await store.releaseToDesktop('user_summon');
+    expect(store.desktopPetOpen).toBe(true);
+    expect(store.departureReason).toBe('user_summon');
+    await store.recallToSidebar('user_recall');
+    expect(store.desktopPetOpen).toBe(false);
+    expect(store.returnReason).toBe('user_recall');
+
+    await store.summonToDesktop(null, { reason: 'music_groove' });
+    expect(store.desktopActive).toBe(true);
+    expect(store.departureReason).toBe('music_groove');
+    const kvEntries = await transport.storageGetKvNamespace('mascot');
+    const storyEntry = kvEntries.find((e) => e.key === MASCOT_STORY_KV_KEY);
+    expect(JSON.stringify(storyEntry?.value ?? null)).toContain('music_groove');
+
+    // 另一窗口实例化后可通过宿主 L2 存储即时同步离位理由
+    const peer = new MascotStore();
+    await peer.attachTransport(transport);
+    expect(peer.departureReason).toBe('music_groove');
+    peer.destroy();
+    store.destroy();
+
+    // 拖拽进入主窗侧栏 110 px 感应圈
+    store.handleNearHomeSlotEvent({ near: true, distancePx: 64 });
+    expect(store.nearHomeSlot).toBe(true);
+
+    // 触发拖拽回家归位过渡
+    store.handleTransitionPhaseEvent({ phase: 'returning', reason: 'drag_home' });
+    expect(store.nearHomeSlot).toBe(false);
+    expect(store.transitionPhase).toBe('returning');
+    expect(store.returnReason).toBe('drag_home');
+
+    store.handleTransitionPhaseEvent({ phase: 'docked_home', reason: 'drag_home' });
+    expect(store.transitionPhase).toBe('docked_home');
+    expect(store.landedNoticeReason).toBe('drag_home');
+
+    // 超过着陆展示时长后自动淡出回家气泡与阶段复位
+    vi.advanceTimersByTime(3_400);
+    expect(store.landedNoticeReason).toBeNull();
+    expect(store.transitionPhase).toBe('idle');
+
+    // 校验 mascot 命名空间全部趣味互动与槽位文案零感叹号、英文无汉字
+    const cjk = /[\u4e00-\u9fff]/;
+    for (const line of [
+      ...zhCN.mascot.interactions.doubleTapLines,
+      ...zhCN.mascot.interactions.cocoaLines,
+      ...zhCN.mascot.interactions.earListenLines,
+      zhCN.mascot.interactions.dragNearHomeBubble,
+      zhCN.mascot.slot.noteTitle('米娅'),
+      zhCN.mascot.slot.nearHomeSlotHint,
+    ]) {
+      expect(line).not.toMatch(/[!！]/);
+    }
+    for (const line of [
+      ...enUS.mascot.interactions.doubleTapLines,
+      ...enUS.mascot.interactions.cocoaLines,
+      ...enUS.mascot.interactions.earListenLines,
+      enUS.mascot.interactions.dragNearHomeBubble,
+      enUS.mascot.slot.noteTitle('Mia'),
+      enUS.mascot.slot.nearHomeSlotHint,
+    ]) {
+      expect(line).not.toMatch(/[!！]/);
+      expect(line).not.toMatch(cjk);
+    }
+
+    store.destroy();
+    peer.destroy();
   });
 });

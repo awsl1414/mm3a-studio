@@ -293,8 +293,8 @@ describe('MockStudioTransport 增强能力与 BroadcastChannel 防环回同步',
 
       // 主窗口切换主题 -> 托盘收到偏好事件且无回环
       const snap = await mainMock.getStudioSnapshot();
-      await mainMock.setVisualPreferences({ ...snap.preferences, theme: 'sakura-sky' });
-      expect(trayPrefs).toEqual(['sakura-sky']);
+      await mainMock.setVisualPreferences({ ...snap.preferences, theme: 'starlight-monitor' });
+      expect(trayPrefs).toEqual(['starlight-monitor']);
 
       // 托盘导航主窗口 -> 主窗口收到 navigate 事件
       await trayMock.focusMainWindowTab('settings');

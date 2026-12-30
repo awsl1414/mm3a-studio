@@ -254,7 +254,10 @@ let rightDb = $derived(
           <div class={`h-2.5 rounded-[2px] transition-colors duration-75 ${segmentClass(idx, leftLevel, leftPeak)}`}></div>
         {/each}
       </div>
-      <span class="w-12 shrink-0 text-right font-mono text-[11px] text-studio-muted tabular-nums">
+      <span
+        data-testid="vu-meter-left-db"
+        class="w-16 shrink-0 whitespace-nowrap text-right font-mono text-[11px] text-studio-muted tabular-nums"
+      >
         {leftDb} dB
       </span>
     </div>
@@ -268,13 +271,16 @@ let rightDb = $derived(
           <div class={`h-2.5 rounded-[2px] transition-colors duration-75 ${segmentClass(idx, rightLevel, rightPeak)}`}></div>
         {/each}
       </div>
-      <span class="w-12 shrink-0 text-right font-mono text-[11px] text-studio-muted tabular-nums">
+      <span
+        data-testid="vu-meter-right-db"
+        class="w-16 shrink-0 whitespace-nowrap text-right font-mono text-[11px] text-studio-muted tabular-nums"
+      >
         {rightDb} dB
       </span>
     </div>
   </div>
 
-  <div class="mt-2 flex items-center justify-between pl-12 pr-15 font-mono text-[10px] text-studio-subtle tabular-nums">
+  <div class="mt-2 flex items-center justify-between pl-12 pr-19 font-mono text-[10px] text-studio-subtle tabular-nums">
     <span>-48</span>
     <span>-30</span>
     <span>-18</span>

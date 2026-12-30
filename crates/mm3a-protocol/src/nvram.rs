@@ -3,18 +3,29 @@
 use serde::{Deserialize, Serialize};
 
 use crate::constants::{
-    BOOT_SOURCE_FOLLOW_LAST, CRC8_SMBUS_POLY, LED_BRIGHTNESS_MAX, LR_BALANCE_MAX_STEPS,
-    LR_BALANCE_STEP_DB, SLEEP_TIMEOUT_MAX_SEC, SLEEP_TIMEOUT_MIN_SEC, V2_NVRAM_DEFAULT_CUSTOM_RGB,
+    BOOT_SOURCE_FOLLOW_LAST, CRC8_SMBUS_POLY, GAIA_F5_INTERNAL_BAND_LEN, LED_BRIGHTNESS_MAX,
+    LR_BALANCE_MAX_STEPS, LR_BALANCE_STEP_DB, PEQ_BAND_COUNT, PEQ_BAND_COUNT_MAX,
+    PEQ_BAND_EXT_COUNT, SLEEP_TIMEOUT_MAX_SEC, SLEEP_TIMEOUT_MIN_SEC, V2_NVRAM_DEFAULT_CUSTOM_RGB,
     V2_NVRAM_EXT_MAGIC, V2_NVRAM_EXT_SCHEMA_VER, V2_NVRAM_EXT_SIZE, V2_NVRAM_MAGIC,
+    V2_NVRAM_PEQ_EXT_MAGIC, V2_NVRAM_PEQ_EXT_SCHEMA_VER, V2_NVRAM_PEQ_EXT_SIZE,
     V2_NVRAM_SCHEMA_VER, V2_NVRAM_SIZE,
 };
 use crate::error::ProtocolError;
-use crate::types::{InputSource, LedMode};
+use crate::gaia::{decode_internal_peq_band_7b, encode_internal_peq_band_7b};
+use crate::hid::validate_peq_band_with_limit;
+use crate::types::{FilterType, InputSource, LedMode, PeqBand};
 
 /// `v2_cfg_t` 末尾 CRC-8/SMBUS 校验字节偏移（索引 `15`）。
 pub const V2_NVRAM_CRC_OFFSET: usize = V2_NVRAM_SIZE - 1;
 /// `v2_cfg_ext` 末尾 CRC-8/SMBUS 校验字节偏移（索引 `15`）。
 pub const V2_NVRAM_EXT_CRC_OFFSET: usize = V2_NVRAM_EXT_SIZE - 1;
+/// `v2_peq_ext_t` 末尾 CRC-8/SMBUS 校验字节偏移（索引 `75`）。
+pub const V2_NVRAM_PEQ_EXT_CRC_OFFSET: usize = V2_NVRAM_PEQ_EXT_SIZE - 1;
+
+/// 原厂 `0x10093088` 10 段平直占位表的精确中心频率（Hz），冷启损坏/空闪存回退时与固件逐字节一致。
+pub const STOCK_PEQ_EXT_DEFAULT_FREQS_HZ: [u16; PEQ_BAND_EXT_COUNT] = [
+    3_050, 2_050, 3_720, 5_250, 7_300, 8_200, 280, 20, 80, 16_000,
+];
 
 /// `v2_cfg_t.flags` 位定义（对齐 `firmware/baselines/manifest.json` 与 `v2_common.inc`）。
 pub const V2_FLAG_LR_REVERSE: u8 = 1 << 0;
@@ -406,6 +417,180 @@ impl V2NvramExtConfig {
             reserved: [
                 bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14],
             ],
+        })
+    }
+}
+
+/// 映射固件 NVRAM Page 8 `0x840..0x88B`（与 `R2` `0x00017FB4..0x00017FFF` 1:1 镜像）的 76 字节 `v2_peq_ext_t`。
+///
+/// 布局严格对齐 `module_peq_18band.S` 与 `manifest.json#nvramLayoutPeqExt`：
+/// - `[0..2]` `magic: u16 LE = 0x4550`（ASCII `"PE"`）
+/// - `[2]` `schema_ver: u8 = 1`
+/// - `[3]` `flags: u8 = 0`（保留位，非 0 视为损坏）
+/// - `[4..74]` `bands_ext[10]`（逻辑段 `8..=17`，每段 7 B：`[freq_be16, q_q12_be16, type_internal, gain_60th_be16]`）
+/// - `[74]` `reserved: u8 = 0`（非 0 视为损坏）
+/// - `[75]` `crc8: u8`（前 75 字节的 `CRC-8/SMBUS`, `poly 0x07`, `init 0x00`）
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+pub struct V2PeqExtNvram {
+    pub schema_ver: u8,
+    pub flags: u8,
+    pub bands_ext: [PeqBand; PEQ_BAND_EXT_COUNT],
+    pub reserved: u8,
+}
+
+impl Default for V2PeqExtNvram {
+    #[allow(clippy::cast_possible_truncation)]
+    fn default() -> Self {
+        let bands_ext = std::array::from_fn(|i| PeqBand {
+            index: (PEQ_BAND_COUNT + i) as u8,
+            freq_hz: STOCK_PEQ_EXT_DEFAULT_FREQS_HZ[i],
+            q: 0.75,
+            gain_db: 0.0,
+            filter_type: FilterType::Peaking,
+        });
+        Self {
+            schema_ver: V2_NVRAM_PEQ_EXT_SCHEMA_VER,
+            flags: 0,
+            bands_ext,
+            reserved: 0,
+        }
+    }
+}
+
+impl V2PeqExtNvram {
+    /// 编码为 76 字节 `v2_peq_ext_t`（含魔数 `0x4550`、参数边界校验与末尾 `CRC-8/SMBUS`）。
+    #[allow(clippy::cast_possible_truncation)]
+    pub fn encode(&self) -> Result<[u8; V2_NVRAM_PEQ_EXT_SIZE], ProtocolError> {
+        if self.schema_ver != V2_NVRAM_PEQ_EXT_SCHEMA_VER {
+            return Err(ProtocolError::InvalidParameter {
+                field: "v2_peq_ext_t.schema_ver",
+                reason: format!(
+                    "期望 {V2_NVRAM_PEQ_EXT_SCHEMA_VER}，实际为 {}",
+                    self.schema_ver
+                ),
+            });
+        }
+        if self.flags != 0 {
+            return Err(ProtocolError::InvalidParameter {
+                field: "v2_peq_ext_t.flags",
+                reason: format!("保留标志字节必须为 0，实际为 0x{:02X}", self.flags),
+            });
+        }
+        if self.reserved != 0 {
+            return Err(ProtocolError::InvalidParameter {
+                field: "v2_peq_ext_t.reserved",
+                reason: format!("保留字节必须为 0，实际为 0x{:02X}", self.reserved),
+            });
+        }
+
+        let mut buf = [0_u8; V2_NVRAM_PEQ_EXT_SIZE];
+        buf[0..2].copy_from_slice(&V2_NVRAM_PEQ_EXT_MAGIC.to_le_bytes());
+        buf[2] = self.schema_ver;
+        buf[3] = self.flags;
+
+        for (i, band) in self.bands_ext.iter().enumerate() {
+            let expected_idx = (PEQ_BAND_COUNT + i) as u8;
+            if band.index != expected_idx {
+                return Err(ProtocolError::InvalidParameter {
+                    field: "v2_peq_ext_t.bands_ext",
+                    reason: format!(
+                        "扩展槽位 {i} 期望频段索引 {expected_idx}，实际为 {}",
+                        band.index
+                    ),
+                });
+            }
+            validate_peq_band_with_limit(band, PEQ_BAND_COUNT_MAX as u8)?;
+            let encoded = encode_internal_peq_band_7b(band)?;
+            let offset = 4 + i * GAIA_F5_INTERNAL_BAND_LEN;
+            buf[offset..offset + GAIA_F5_INTERNAL_BAND_LEN].copy_from_slice(&encoded);
+        }
+
+        buf[74] = self.reserved;
+        buf[V2_NVRAM_PEQ_EXT_CRC_OFFSET] = crc8_smbus(&buf[..V2_NVRAM_PEQ_EXT_CRC_OFFSET]);
+        Ok(buf)
+    }
+
+    /// 解码并严格校验 76 字节 `v2_peq_ext_t`，头字段、非 `Off` 段频率/Q/类型或 `CRC-8` 任一异常即 fail-closed 拒绝。
+    #[allow(clippy::cast_possible_truncation)]
+    pub fn decode(bytes: &[u8]) -> Result<Self, ProtocolError> {
+        if bytes.len() != V2_NVRAM_PEQ_EXT_SIZE {
+            return Err(ProtocolError::InvalidParameter {
+                field: "v2_peq_ext_t",
+                reason: format!(
+                    "期望 {V2_NVRAM_PEQ_EXT_SIZE} 字节，实际为 {} 字节",
+                    bytes.len()
+                ),
+            });
+        }
+        let magic = u16::from_le_bytes([bytes[0], bytes[1]]);
+        if magic != V2_NVRAM_PEQ_EXT_MAGIC {
+            return Err(ProtocolError::InvalidParameter {
+                field: "v2_peq_ext_t.magic",
+                reason: format!("期望 0x{V2_NVRAM_PEQ_EXT_MAGIC:04X}，实际为 0x{magic:04X}"),
+            });
+        }
+        let schema_ver = bytes[2];
+        if schema_ver != V2_NVRAM_PEQ_EXT_SCHEMA_VER {
+            return Err(ProtocolError::InvalidParameter {
+                field: "v2_peq_ext_t.schema_ver",
+                reason: format!("期望 {V2_NVRAM_PEQ_EXT_SCHEMA_VER}，实际为 {schema_ver}"),
+            });
+        }
+        let flags = bytes[3];
+        if flags != 0 {
+            return Err(ProtocolError::InvalidParameter {
+                field: "v2_peq_ext_t.flags",
+                reason: format!("保留标志字节必须为 0，实际为 0x{flags:02X}"),
+            });
+        }
+        let reserved = bytes[74];
+        if reserved != 0 {
+            return Err(ProtocolError::InvalidParameter {
+                field: "v2_peq_ext_t.reserved",
+                reason: format!("保留字节必须为 0，实际为 0x{reserved:02X}"),
+            });
+        }
+        let expected_crc = crc8_smbus(&bytes[..V2_NVRAM_PEQ_EXT_CRC_OFFSET]);
+        let actual_crc = bytes[V2_NVRAM_PEQ_EXT_CRC_OFFSET];
+        if actual_crc != expected_crc {
+            return Err(ProtocolError::InvalidChecksum {
+                kind: "v2_peq_ext_t CRC-8/SMBUS",
+                expected: expected_crc,
+                actual: actual_crc,
+            });
+        }
+
+        let mut bands_ext = [PeqBand::off(PEQ_BAND_COUNT as u8); PEQ_BAND_EXT_COUNT];
+        for (i, slot) in bands_ext.iter_mut().enumerate() {
+            let offset = 4 + i * GAIA_F5_INTERNAL_BAND_LEN;
+            let slice = &bytes[offset..offset + GAIA_F5_INTERNAL_BAND_LEN];
+            let band = decode_internal_peq_band_7b((PEQ_BAND_COUNT + i) as u8, slice)?;
+            if band.filter_type != FilterType::Off {
+                if band.freq_hz == 0 {
+                    return Err(ProtocolError::InvalidParameter {
+                        field: "v2_peq_ext_t.bands_ext.freq_hz",
+                        reason: format!("启用段 {} 中心频率不能为 0 Hz", band.index),
+                    });
+                }
+                if !band.q.is_finite() || band.q <= 0.0 {
+                    return Err(ProtocolError::InvalidParameter {
+                        field: "v2_peq_ext_t.bands_ext.q",
+                        reason: format!(
+                            "启用段 {} 的 Q 值必须大于 0，实际为 {}",
+                            band.index, band.q
+                        ),
+                    });
+                }
+            }
+            *slot = band;
+        }
+
+        Ok(Self {
+            schema_ver,
+            flags,
+            bands_ext,
+            reserved,
         })
     }
 }

@@ -3,20 +3,21 @@
 //! 严格按 GATT 服务 UUID（`00001100-...` GAIA 与 `0000FF12-...` FOTA）执行 Fail-Closed 门控，
 //! 严禁仅凭广播名含 `"MM3A"` 放行；后台独立任务转发 `1102`/`FF14` 通知至有界异步队列。
 
+use std::collections::HashSet;
 use std::future::poll_fn;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use btleplug::api::{
-    Central as _, CharPropFlags, Characteristic, Manager as _, Peripheral as _, ScanFilter,
-    WriteType,
+    Central as _, CharPropFlags, Characteristic, Manager as _, Peripheral as _,
+    RetrievePeripheralsOptions, ScanFilter, WriteType, bleuuid::uuid_from_u16,
 };
 use btleplug::platform::{Adapter, Manager, Peripheral};
 use futures_core::Stream;
 use mm3a_protocol::constants::{
-    BLE_ATT_ERR_INSUFFICIENT_AUTH, BLE_GAIA_MAX_RX_LEN, GAIA_RX_CHAR_UUID, GAIA_SERVICE_UUID,
-    GAIA_TX_CHAR_UUID, OTA_RX_CHAR_UUID, OTA_SERVICE_UUID, OTA_TX_CHAR_UUID,
+    BLE_ATT_ERR_INSUFFICIENT_AUTH, BLE_GAIA_MAX_RX_LEN, BLUETRUM_BLE_COMPANY_ID, GAIA_RX_CHAR_UUID,
+    GAIA_SERVICE_UUID, GAIA_TX_CHAR_UUID, OTA_RX_CHAR_UUID, OTA_SERVICE_UUID, OTA_TX_CHAR_UUID,
 };
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 use tokio::task::JoinHandle;
@@ -29,6 +30,12 @@ use crate::traits::{BleTransport, BoxFuture, GaiaTransport, TransportError};
 pub const BLE_MIN_ATT_MTU: usize = 23;
 /// 单个 BLE 通知转发队列的有界容量（防止慢消费导致无界内存增长）。
 const BLE_NOTIFICATION_QUEUE_CAPACITY: usize = 256;
+/// 两阶段发现中对空广播服务候选外设执行限时 GATT 探针的单步超时上限。
+const BLE_GATT_PROBE_TIMEOUT: Duration = Duration::from_millis(3_000);
+/// GATT 探针结束后安全断开未通过校验外设的收尾超时上限。
+const BLE_GATT_PROBE_DISCONNECT_TIMEOUT: Duration = Duration::from_millis(500);
+/// FOTA 服务 16-bit 短 UUID（用于向 `CoreBluetooth` 查询系统已连接的 MM3A 外设）。
+const OTA_SERVICE_UUID_SHORT: u16 = 0xFF12;
 
 /// 枚举本机可用的 BLE 适配器列表。
 pub async fn list_ble_adapters() -> Result<Vec<Adapter>, TransportError> {
@@ -58,6 +65,123 @@ pub fn filter_mm3a_ble_services(service_uuids: &[&str]) -> (bool, bool) {
     (has_gaia, has_ota)
 }
 
+/// 纯函数：判断广播阶段发现的 BLE 外设是否应进入第二阶段 GATT 服务实测探针。
+///
+/// - 若广播 `service_uuids` 已声明 `1100`（GAIA）或 `FF12`（FOTA），直接命中；
+/// - 真机实测表明 `MOONDROP MM3A`（`BT8961B`）广播包不携带服务 UUID（`services == []`），
+///   仅附带 Bluetrum 厂商 ID `0x0642` 与广播名，待连接 `discover_services()` 后才暴露 `1100`/`FF12`；
+/// - 本函数**绝不作为身份放行依据**：返回 `true` 仅表示允许进入限时 GATT 探针，最终仍必须由
+///   `filter_mm3a_ble_services` 与 `BleDeviceIdentity::verify_ble_fail_closed()` 对真实 GATT 服务表硬核验。
+pub fn is_mm3a_ble_probe_candidate(
+    service_uuids: &[&str],
+    manufacturer_company_ids: &[u16],
+    local_name: Option<&str>,
+) -> bool {
+    let (has_gaia, has_ota) = filter_mm3a_ble_services(service_uuids);
+    if has_gaia || has_ota {
+        return true;
+    }
+    if !service_uuids.is_empty() {
+        return false;
+    }
+    if manufacturer_company_ids.contains(&BLUETRUM_BLE_COMPANY_ID) {
+        return true;
+    }
+    local_name.is_some_and(|name| {
+        let upper = name.to_ascii_uppercase();
+        upper.contains("MM3A") || upper.contains("MOONDROP")
+    })
+}
+
+/// 纯函数：判定第二阶段 GATT 探针是否应保持已建立的连接供后续 [`NativeBleTransport::connect`] 直接复用。
+///
+/// - 在 macOS `CoreBluetooth` 上，`btleplug` 收到断开回调时会把外设从内部表移除（`self.peripherals.remove`），
+///   若扫描已停止且探针断开连接，紧接着重连会触发 `"Peripheral no longer available"`；
+/// - 仅当真实 GATT 服务表确已暴露 `1100`（GAIA）或 `FF12`（FOTA）时才保留连接，冒名或无关外设必须立刻断开。
+pub const fn should_keep_probe_connection(has_gaia_service: bool, has_ota_service: bool) -> bool {
+    has_gaia_service || has_ota_service
+}
+
+/// 纯函数：判断已连接外设的本地 GATT 缓存是否已完整包含目标 MM3A 服务与特征，从而跳过重复的 `discover_services`。
+pub fn has_cached_mm3a_gatt_table(service_uuids: &[&str], characteristic_count: usize) -> bool {
+    if characteristic_count == 0 {
+        return false;
+    }
+    let (has_gaia, has_ota) = filter_mm3a_ble_services(service_uuids);
+    has_gaia || has_ota
+}
+
+/// 对广播未声明服务 UUID 的候选外设执行限时 GATT 探针并按 Fail-Closed 判定是否保留连接。
+///
+/// - 若发现真实 `1100`/`FF12` GATT 服务，保留当前已连接会话（避免 `CoreBluetooth` 断开后外设句柄失效与二次握手竞态）；
+/// - 若发现失败或未暴露目标服务，若探针前未连接则立即限时断开并返回 `None`。
+async fn probe_and_verify_mm3a_gatt_services(
+    peripheral: &Peripheral,
+) -> Option<(Vec<String>, bool, bool)> {
+    let was_connected = peripheral.is_connected().await.unwrap_or(false);
+    if !was_connected {
+        let Ok(Ok(())) = timeout(BLE_GATT_PROBE_TIMEOUT, peripheral.connect()).await else {
+            return None;
+        };
+    }
+
+    let discovered = timeout(BLE_GATT_PROBE_TIMEOUT, peripheral.discover_services()).await;
+    let verified = match discovered {
+        Ok(Ok(())) => {
+            let uuids: Vec<String> = peripheral
+                .services()
+                .into_iter()
+                .map(|svc| svc.uuid.to_string())
+                .collect();
+            let refs: Vec<&str> = uuids.iter().map(String::as_str).collect();
+            let (has_gaia, has_ota) = filter_mm3a_ble_services(&refs);
+            if should_keep_probe_connection(has_gaia, has_ota) {
+                Some((uuids, has_gaia, has_ota))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+
+    if verified.is_none() && !was_connected {
+        let _ = timeout(BLE_GATT_PROBE_DISCONNECT_TIMEOUT, peripheral.disconnect()).await;
+    }
+
+    verified
+}
+
+/// 安全断开未选中的已发现 BLE 外设（避免两阶段探针保留连接后造成多余 GATT 占用）。
+pub async fn disconnect_discovered_peripheral(peripheral: &Peripheral) {
+    if peripheral.is_connected().await.unwrap_or(false) {
+        let _ = timeout(BLE_GATT_PROBE_DISCONNECT_TIMEOUT, peripheral.disconnect()).await;
+    }
+}
+
+/// 若两阶段探针已保持连接并完成 GATT 服务发现，直接复用本地缓存避免冗余握手；否则强制执行发现。
+async fn ensure_gatt_services_discovered(
+    peripheral: &Peripheral,
+    already_connected: bool,
+) -> Result<(), TransportError> {
+    let cached_service_uuids: Vec<String> = peripheral
+        .services()
+        .into_iter()
+        .map(|svc| svc.uuid.to_string())
+        .collect();
+    let cached_refs: Vec<&str> = cached_service_uuids.iter().map(String::as_str).collect();
+    let cached_char_count = peripheral.characteristics().len();
+
+    if (!already_connected || !has_cached_mm3a_gatt_table(&cached_refs, cached_char_count))
+        && let Err(err) = peripheral.discover_services().await
+    {
+        let _ = peripheral.disconnect().await;
+        return Err(TransportError::Io {
+            message: format!("BLE 发现 GATT 服务失败：{err}"),
+        });
+    }
+    Ok(())
+}
+
 /// 将平台报告的 ATT MTU 归一化为有效 MTU（低于 `23 B` 时保守回退 `23 B`）。
 pub const fn effective_ble_mtu(reported_mtu: u16) -> usize {
     let mtu = reported_mtu as usize;
@@ -77,9 +201,12 @@ pub struct DiscoveredBlePeripheral {
     pub has_ota_service: bool,
 }
 
-/// 扫描附近暴露 MM3A GATT 服务（`00001100-...` 或 `0000FF12-...`）的 BLE 外设。
+/// 两阶段 Fail-Closed 扫描附近暴露 MM3A GATT 服务（`00001100-...` 或 `0000FF12-...`）的 BLE 外设。
 ///
-/// 严禁仅凭广播名含 `"MM3A"` 放行：若广播服务列表未声明目标 UUID 则直接跳过。
+/// - 阶段 1：若广播 `props.services` 已声明目标 UUID，直接走 Fail-Closed 核验；
+/// - 阶段 2：若广播 `props.services` 为空但命中 [`is_mm3a_ble_probe_candidate`]（Bluetrum `0x0642` 或相关广播名），
+///   限时连接并调用 `discover_services()` 获取真实 GATT 服务表；若未暴露 `1100`/`FF12` 则立刻断开并丢弃，
+///   严禁凭广播名或厂商 ID 直接放行。
 pub async fn scan_mm3a_ble_peripherals(
     scan_duration: Duration,
 ) -> Result<Vec<DiscoveredBlePeripheral>, TransportError> {
@@ -97,32 +224,80 @@ pub async fn scan_mm3a_ble_peripherals(
         sleep(scan_duration).await;
 
         let _ = adapter.stop_scan().await;
-        let peripherals = adapter
+        let mut peripherals = adapter
             .peripherals()
             .await
             .map_err(|err| TransportError::Io {
                 message: format!("读取 BLE 扫描结果失败：{err}"),
             })?;
 
-        for peripheral in peripherals {
-            let Ok(Some(props)) = peripheral.properties().await else {
-                continue;
-            };
-            let uuid_strings: Vec<String> =
-                props.services.iter().map(ToString::to_string).collect();
-            let uuid_refs: Vec<&str> = uuid_strings.iter().map(String::as_str).collect();
-            let (has_gaia_service, has_ota_service) = filter_mm3a_ble_services(&uuid_refs);
-            if !has_gaia_service && !has_ota_service {
-                continue;
+        // 补充查询 OS 蓝牙栈当前已连接且暴露 FF12 的外设（避免已连设备暂停广播时漏检），
+        // 合并后仍统一执行完整的 Fail-Closed GATT 服务核验。
+        let mut seen_ids: HashSet<String> =
+            peripherals.iter().map(|p| p.id().to_string()).collect();
+        if let Ok(retrieved) = adapter
+            .retrieve_peripherals(RetrievePeripheralsOptions {
+                identifiers: None,
+                services: Some(vec![uuid_from_u16(OTA_SERVICE_UUID_SHORT)]),
+            })
+            .await
+        {
+            for p in retrieved {
+                if seen_ids.insert(p.id().to_string()) {
+                    peripherals.push(p);
+                }
             }
+        }
+
+        for peripheral in peripherals {
+            let props = peripheral.properties().await.ok().flatten();
+            let advertised_name = props.as_ref().and_then(|p| {
+                p.local_name
+                    .clone()
+                    .or_else(|| p.advertisement_name.clone())
+            });
+            let adv_uuid_strings: Vec<String> = props
+                .as_ref()
+                .map_or_default(|p| p.services.iter().map(ToString::to_string).collect());
+            let adv_uuid_refs: Vec<&str> = adv_uuid_strings.iter().map(String::as_str).collect();
+            let (adv_has_gaia, adv_has_ota) = filter_mm3a_ble_services(&adv_uuid_refs);
+
+            let mut probed_in_stage2 = false;
+            let (uuid_strings, has_gaia_service, has_ota_service) = if adv_has_gaia || adv_has_ota {
+                (adv_uuid_strings, adv_has_gaia, adv_has_ota)
+            } else {
+                let company_ids: Vec<u16> = props
+                    .as_ref()
+                    .map_or_default(|p| p.manufacturer_data.keys().copied().collect());
+                let is_already_connected = peripheral.is_connected().await.unwrap_or(false);
+                if !is_already_connected
+                    && !is_mm3a_ble_probe_candidate(
+                        &adv_uuid_refs,
+                        &company_ids,
+                        advertised_name.as_deref(),
+                    )
+                {
+                    continue;
+                }
+                let Some((probed_uuids, probed_gaia, probed_ota)) =
+                    probe_and_verify_mm3a_gatt_services(&peripheral).await
+                else {
+                    continue;
+                };
+                probed_in_stage2 = true;
+                (probed_uuids, probed_gaia, probed_ota)
+            };
 
             let identity = BleDeviceIdentity {
                 peripheral_id: Some(peripheral.id().to_string()),
                 service_uuids: uuid_strings,
-                advertised_name: props.local_name,
+                advertised_name,
                 reported_serial: None,
             };
             if identity.verify_ble_fail_closed().is_err() {
+                if probed_in_stage2 {
+                    disconnect_discovered_peripheral(&peripheral).await;
+                }
                 continue;
             }
 
@@ -169,12 +344,7 @@ impl NativeBleTransport {
                 })?;
         }
 
-        if let Err(err) = peripheral.discover_services().await {
-            let _ = peripheral.disconnect().await;
-            return Err(TransportError::Io {
-                message: format!("BLE 发现 GATT 服务失败：{err}"),
-            });
-        }
+        ensure_gatt_services_discovered(&peripheral, already_connected).await?;
 
         let service_uuids: Vec<String> = peripheral
             .services()
@@ -521,5 +691,119 @@ mod tests {
         }
         let other = map_gaia_write_error(&btleplug::Error::Other("device disconnected".into()));
         assert!(matches!(other, TransportError::Io { .. }));
+    }
+
+    #[test]
+    fn two_phase_probe_candidate_detects_empty_adv_with_bluetrum_id_or_name() {
+        // 1. 广播已携带目标 GATT 服务 UUID 时直接命中候选（不依赖厂商 ID 或名称）。
+        assert!(is_mm3a_ble_probe_candidate(&[GAIA_SERVICE_UUID], &[], None));
+        assert!(is_mm3a_ble_probe_candidate(&[OTA_SERVICE_UUID], &[], None));
+
+        // 2. 真机实测场景：广播 UUIDs 为空 + Bluetrum 厂商 ID 0x0642，应进入第二阶段 GATT 探针。
+        assert!(is_mm3a_ble_probe_candidate(
+            &[],
+            &[BLUETRUM_BLE_COMPANY_ID],
+            None
+        ));
+        assert!(is_mm3a_ble_probe_candidate(
+            &[],
+            &[BLUETRUM_BLE_COMPANY_ID],
+            Some("MOONDROP MM3A")
+        ));
+
+        // 3. 广播 UUIDs 为空 + 广播名含 MM3A / MOONDROP（不区分大小写）也可作为探针候选。
+        assert!(is_mm3a_ble_probe_candidate(&[], &[], Some("moondrop mm3a")));
+        assert!(is_mm3a_ble_probe_candidate(&[], &[], Some("MM3A-Lab")));
+
+        // 4. 广播已声明无关服务 UUID（且无 1100/FF12）时，即便冒名或带 0x0642 也不触发连接探针。
+        assert!(!is_mm3a_ble_probe_candidate(
+            &["00001800-0000-1000-8000-00805f9b34fb"],
+            &[BLUETRUM_BLE_COMPANY_ID],
+            Some("MOONDROP MM3A")
+        ));
+
+        // 5. 空广播且无 Bluetrum 厂商 ID、无相关名称的普通设备直接跳过。
+        assert!(!is_mm3a_ble_probe_candidate(
+            &[],
+            &[0x004C],
+            Some("Other Speaker")
+        ));
+        assert!(!is_mm3a_ble_probe_candidate(&[], &[], None));
+    }
+
+    #[test]
+    fn spoofed_candidate_without_1100_or_ff12_after_gatt_probe_is_strictly_rejected() {
+        use crate::identity::IdentityRejection;
+
+        // 冒名设备通过广播阶段候选判定进入 GATT 探针。
+        assert!(is_mm3a_ble_probe_candidate(
+            &[],
+            &[BLUETRUM_BLE_COMPANY_ID],
+            Some("MOONDROP MM3A")
+        ));
+
+        // 但其真实 GATT 服务表不含 1100 / FF12，必须被第二阶段 Fail-Closed 硬拒绝。
+        let spoofed_gatt_services = [
+            "00001800-0000-1000-8000-00805f9b34fb",
+            "0000180a-0000-1000-8000-00805f9b34fb",
+        ];
+        assert_eq!(
+            filter_mm3a_ble_services(&spoofed_gatt_services),
+            (false, false)
+        );
+        let spoofed_identity = BleDeviceIdentity {
+            peripheral_id: Some("11223344-5566-7788-99AA-BBCCDDEEFF00".to_owned()),
+            service_uuids: spoofed_gatt_services
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            advertised_name: Some("MOONDROP MM3A".to_owned()),
+            reported_serial: None,
+        };
+        assert_eq!(
+            spoofed_identity.verify_ble_fail_closed(),
+            Err(IdentityRejection::MissingTargetGattService)
+        );
+
+        // 真机经 GATT 探针后暴露 1100 + FF12，顺利通过 Fail-Closed 校验。
+        let genuine_gatt_services = [GAIA_SERVICE_UUID, OTA_SERVICE_UUID];
+        assert_eq!(
+            filter_mm3a_ble_services(&genuine_gatt_services),
+            (true, true)
+        );
+        let genuine_identity = BleDeviceIdentity {
+            peripheral_id: Some("11223344-5566-7788-99AA-BBCCDDEEFF01".to_owned()),
+            service_uuids: genuine_gatt_services
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            advertised_name: Some("MOONDROP MM3A".to_owned()),
+            reported_serial: None,
+        };
+        assert_eq!(genuine_identity.verify_ble_fail_closed(), Ok(()));
+    }
+
+    #[test]
+    fn probe_connection_reuse_keeps_only_verified_mm3a_and_requires_non_empty_chars() {
+        // 仅当真实 GATT 服务表暴露 1100 或 FF12 时才保留探针连接；冒名设备必须立刻断开。
+        assert!(should_keep_probe_connection(true, true));
+        assert!(should_keep_probe_connection(true, false));
+        assert!(should_keep_probe_connection(false, true));
+        assert!(!should_keep_probe_connection(false, false));
+
+        // 复用已发现的 GATT 表必须同时具备目标服务与非空特征表，避免跳过未完成发现的外设。
+        assert!(has_cached_mm3a_gatt_table(
+            &[GAIA_SERVICE_UUID, OTA_SERVICE_UUID],
+            6
+        ));
+        assert!(!has_cached_mm3a_gatt_table(
+            &[GAIA_SERVICE_UUID, OTA_SERVICE_UUID],
+            0
+        ));
+        assert!(!has_cached_mm3a_gatt_table(
+            &["00001800-0000-1000-8000-00805f9b34fb"],
+            6
+        ));
+        assert!(!has_cached_mm3a_gatt_table(&[], 0));
     }
 }

@@ -45,13 +45,21 @@ pub use ota::{
     run_ble_ota, run_ble_ota_with_progress, validate_ota_preflight,
 };
 pub use prefs::{
-    CustomThemeDefinition, CustomThemeTokens, InMemoryPreferenceStore,
-    NotificationCategoryPreferences, NotificationPreferences, PreferenceError, PreferenceStore,
-    StudioLocale, StudioPreferences, StudioTheme, ThemeBaseScheme, is_valid_hex_color,
+    AmbientEffectIntensity, AmbientVisualEffect, CustomThemeDefinition, CustomThemeTokens,
+    GlassIntensity, GlassSurfaceMode, InMemoryPreferenceStore, NotificationCategoryPreferences,
+    NotificationPreferences, PreferenceError, PreferenceStore, StudioLocale, StudioPreferences,
+    StudioTheme, ThemeBaseScheme, is_valid_hex_color,
 };
 pub use session::{ControllerTiming, STOCK_PRE_GAIN_MIN_INTERVAL_MS, SessionGeneration};
 
 use crate::session::SessionManager;
+
+/// 最近一次探测到的只读设备身份元数据（随传输句柄热插拔清空）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct ProbedDeviceMeta {
+    model_name: Option<String>,
+    firmware_version: Option<String>,
+}
 
 /// 非泛型、单拥有者串行调度的统一双轨 MM3A 硬件控制器。
 ///
@@ -61,14 +69,21 @@ pub struct Mm3aController {
     session: SessionManager,
     timing: ControllerTiming,
     capabilities: Mutex<DeviceCapabilities>,
+    probed_meta: Mutex<ProbedDeviceMeta>,
 }
 
 impl std::fmt::Debug for Mm3aController {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let meta = self
+            .probed_meta
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         f.debug_struct("Mm3aController")
             .field("generation", &self.session.current_bound_generation())
             .field("timing", &self.timing)
             .field("capabilities", &self.capabilities())
+            .field("probed_meta", &meta)
             .finish()
     }
 }
@@ -88,6 +103,7 @@ impl Mm3aController {
             session: SessionManager::new(hid, ble),
             timing,
             capabilities: Mutex::new(DeviceCapabilities::for_track(FirmwareTrack::Stock125)),
+            probed_meta: Mutex::new(ProbedDeviceMeta::default()),
         }
     }
 
@@ -130,6 +146,31 @@ impl Mm3aController {
         self.capabilities().track
     }
 
+    /// 返回最近一次能力探测读取到的设备型号名称（如 `"MOONDROP MM3A"`）。
+    pub fn probed_model_name(&self) -> Option<String> {
+        self.probed_meta
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .model_name
+            .clone()
+    }
+
+    /// 返回最近一次能力探测读取到的固件版本字符串（如 `"1.2.5"`）。
+    pub fn probed_firmware_version(&self) -> Option<String> {
+        self.probed_meta
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .firmware_version
+            .clone()
+    }
+
+    fn clear_probed_meta(&self) {
+        *self
+            .probed_meta
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = ProbedDeviceMeta::default();
+    }
+
     /// 运行时热插拔替换 USB HID 传输句柄，并重置能力矩阵为保守 `Stock125`。
     pub async fn attach_hid(&self, hid: Arc<dyn HidTransport>) {
         let mut st = self.session.state.lock().await;
@@ -141,11 +182,13 @@ impl Mm3aController {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             DeviceCapabilities::for_track(FirmwareTrack::Stock125);
+        self.clear_probed_meta();
     }
 
     pub async fn detach_hid(&self) {
         let mut st = self.session.state.lock().await;
         st.hid = None;
+        self.clear_probed_meta();
     }
 
     /// 运行时热插拔替换 BLE 传输句柄。
@@ -154,11 +197,25 @@ impl Mm3aController {
         st.ble = Some(ble);
         st.multipoint_labs_enabled = false;
         st.ldac_enabled = None;
+        self.clear_probed_meta();
     }
 
     pub async fn detach_ble(&self) {
         let mut st = self.session.state.lock().await;
         st.ble = None;
+        self.clear_probed_meta();
+    }
+
+    /// 主动断开并卸载当前 BLE 传输句柄（用于 CLI/会话优雅退出，释放系统 GATT 连接）。
+    pub async fn disconnect_ble(&self) {
+        let ble = {
+            let mut st = self.session.state.lock().await;
+            self.clear_probed_meta();
+            st.ble.take()
+        };
+        if let Some(ble) = ble {
+            let _ = ble.disconnect().await;
+        }
     }
 
     /// 查询当前控制器已挂载的传输连接状态 `(has_hid, has_ble)`。
@@ -176,7 +233,7 @@ impl Mm3aController {
         let st = self.session.state.lock().await;
         self.session.verify_current_live()?;
 
-        let caps = if let Some(hid) = st.hid.as_deref() {
+        let outcome = if let Some(hid) = st.hid.as_deref() {
             probe::probe_via_usb(hid, self.timing).await?
         } else if let Some(ble) = st.ble.as_deref() {
             probe::probe_via_ble(ble, self.timing).await?
@@ -187,8 +244,15 @@ impl Mm3aController {
         *self
             .capabilities
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = caps.clone();
-        Ok(caps)
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = outcome.capabilities.clone();
+        *self
+            .probed_meta
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = ProbedDeviceMeta {
+            model_name: outcome.model_name,
+            firmware_version: outcome.firmware_version,
+        };
+        Ok(outcome.capabilities)
     }
 
     /// 读取 `HID 0x26 page=0` 或 `BLE GAIA F31 op 0x07` 原子状态快照。
@@ -198,6 +262,27 @@ impl Mm3aController {
         let st = self.session.state.lock().await;
         self.session.verify_current_live()?;
         commands::read_v2_snapshot_locked(&st, &caps, self.timing, fw_version).await
+    }
+
+    /// 按当前固件轨道能力读取全只读设备快照：
+    /// - `V2Full`/`V2Debug` 走 `HID 0x26` / `GAIA F31` 原子快照；
+    /// - `Stock125`/`V2Lite` 仅发送只读查询（BLE `F0`/`F5`/`F14`/`F16`/`F30` 及 `v2-lite` `F23`/`HID 0x30`）组合真实状态。
+    pub async fn read_device_snapshot(
+        &self,
+        fallback_fw_version: &str,
+    ) -> Result<DeviceSnapshot, CoreError> {
+        self.session.verify_current_live()?;
+        let caps = self.capabilities();
+        let fw_version = self
+            .probed_firmware_version()
+            .unwrap_or_else(|| fallback_fw_version.to_owned());
+        let st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        if caps.supports_hid_snapshot || caps.supports_ble_gaia_f31 {
+            commands::read_v2_snapshot_locked(&st, &caps, self.timing, &fw_version).await
+        } else {
+            commands::read_stock_or_lite_snapshot_locked(&st, &caps, self.timing, &fw_version).await
+        }
     }
 
     /// 读取 `HID 0x3B`（`v2.1` 含蓝牙编解码/延迟/游戏模式/连接数）、`HID 0x26 page=1` 或 `BLE F31 op 0x0A` 实时立体声 VU 遥测。
@@ -272,7 +357,7 @@ impl Mm3aController {
         commands::set_prompt_tone_locked(&st, muted, volume).await
     }
 
-    /// 按固件真实能力设置提示音静音与持久性模式（D-17：`v2-full+` 经 `boot_config` + 运行时通道双模式支持）。
+    /// 按固件真实能力设置提示音静音与持久性模式（`v2-full+` 经 `boot_config` + 运行时通道双模式支持）。
     pub async fn set_prompt_tone_with_persistence(
         &self,
         muted: bool,
@@ -474,7 +559,7 @@ impl Mm3aController {
         .await
     }
 
-    /// 求解房间校准 8 段安全 AutoEQ（委托 `mm3a_protocol::autoeq`，保证 `PRE_GAIN <= 0.0 dB`）。
+    /// 求解房间校准安全 AutoEQ（支持 `1..=18` 段，委托 `mm3a_protocol::autoeq`，保证 `PRE_GAIN <= 0.0 dB`）。
     pub fn solve_autoeq(
         &self,
         measured: &[FrPoint],
@@ -484,18 +569,37 @@ impl Mm3aController {
         commands::solve_autoeq_safe(measured, target, options)
     }
 
-    /// 导入 Equalizer APO / REW 文本并转换为 MM3A 安全 8 段配置（保证 `PRE_GAIN <= 0.0 dB`）。
+    /// 按当前已探测设备能力（`8` 或 `18` 段）导入 Equalizer APO / REW 文本并钳位 `PRE_GAIN <= 0.0 dB`。
     pub fn import_apo(&self, text: &str) -> Result<ImportedApoPeq, CoreError> {
-        commands::import_apo_safe(text)
+        let max_bands = usize::from(self.capabilities().max_peq_bands);
+        commands::import_apo_safe_with_limit(text, max_bands)
     }
 
-    /// 将 MM3A 8 段 PEQ 导出为 Equalizer APO / REW 兼容文本（保证 `Preamp <= 0.0 dB`）。
+    /// 按显式段数上限（`1..=18`）导入 Equalizer APO / REW 文本并钳位 `PRE_GAIN <= 0.0 dB`。
+    pub fn import_apo_with_limit(
+        &self,
+        text: &str,
+        max_bands: usize,
+    ) -> Result<ImportedApoPeq, CoreError> {
+        commands::import_apo_safe_with_limit(text, max_bands)
+    }
+
+    /// 将 MM3A `1..=18` 段 PEQ 导出为 Equalizer APO / REW 兼容文本（保证 `Preamp <= 0.0 dB`）。
     pub fn export_apo(
         &self,
         bands: &[PeqBand],
         preamp_db: Option<f32>,
     ) -> Result<String, CoreError> {
         commands::export_apo_safe(bands, preamp_db)
+    }
+
+    /// 按设备真实 `capabilities.max_peq_bands` 读取全部硬件 `PEQ` 频段（USB `0x09` 或 BLE `F5 0x0A05 page=0/1`）。
+    pub async fn read_all_peq_bands(&self) -> Result<Vec<PeqBand>, CoreError> {
+        self.session.verify_current_live()?;
+        let caps = self.capabilities();
+        let st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        commands::read_all_peq_bands_locked(&st, &caps, self.timing).await
     }
 
     /// 查询 `v2-debug` `HID 0x3E sub 0` 调试代理武装状态。
@@ -1066,15 +1170,69 @@ mod tests {
         assert!((-4.1..=-3.95).contains(&headroom));
 
         let tx = &mock.hid_tx_log()[log_before..];
-        // 序列：0x23 GET + 0x23 duck(-128dB) + 8×0x09 + 0x23 restore + 0x23 GET 对账 + 单次 0x01
-        assert_eq!(tx.len(), 13);
+        // V2Full 具备 18 段硬件能力：下发 8 段会自动补齐 8..=17 为 Off，彻底清除旧 18 段残留。
+        // 序列：0x23 GET + 0x23 duck(-128dB) + 18×0x09 + 0x23 restore + 0x23 GET 对账 + 单次 0x01
+        assert_eq!(tx.len(), 23);
         assert_eq!(tx[1][2], HidCommand::PreGain.as_u8());
         assert_eq!(i16::from_le_bytes([tx[1][4], tx[1][5]]), PRE_GAIN_MUTE_Q88);
-        assert_eq!(tx[12][2], HidCommand::EqSaveFlash.as_u8());
+        assert_eq!(tx[22][2], HidCommand::EqSaveFlash.as_u8());
         assert!(
             tx.iter()
                 .all(|f| f[2] != HidCommand::OffsetSaveFlash.as_u8())
         );
+
+        // 4. 完整读回 18 段并验证 8..=17 均为 Off，同时验证纯 BLE 18 段写入 + F31 op 0x10 刷盘与旧版 v2-full 降级为 8 段。
+        let readback = ctrl.read_all_peq_bands().await.unwrap();
+        assert_eq!(readback.len(), 18);
+        assert_eq!(readback[8].filter_type, FilterType::Off);
+        assert_eq!(readback[17].filter_type, FilterType::Off);
+
+        let ble_mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full));
+        let ble_ctrl = Mm3aController::with_timing(
+            None,
+            Some(ble_mock.clone()),
+            ControllerTiming::fast_for_tests(),
+        );
+        let ble_caps = ble_ctrl.probe_capabilities().await.unwrap();
+        assert_eq!(ble_caps.max_peq_bands, 18);
+        let mut bands_18: Vec<PeqBand> = (0..18_u8)
+            .map(|i| PeqBand {
+                index: i,
+                freq_hz: 40 + u16::from(i) * 120,
+                q: 1.5,
+                gain_db: if i == 17 { -2.5 } else { 0.0 },
+                filter_type: FilterType::Peaking,
+            })
+            .collect();
+        bands_18[9].gain_db = 3.0;
+        let ble_pg = ble_ctrl
+            .apply_peq_bands(&bands_18, 48_000.0, true)
+            .await
+            .unwrap();
+        assert!((-3.1..=-2.4).contains(&ble_pg), "got {ble_pg}");
+        assert_eq!(ble_mock.nvram_write_count(), 1);
+        let ble_readback = ble_ctrl.read_all_peq_bands().await.unwrap();
+        assert_eq!(ble_readback.len(), 18);
+        assert!((ble_readback[9].gain_db - 3.0).abs() < 0.05);
+        assert!((ble_readback[17].gain_db - (-2.5)).abs() < 0.05);
+
+        let legacy_usb = Arc::new(
+            InMemoryMockTransport::new(FirmwareTrack::V2Full).with_legacy_8band_v2full(true),
+        );
+        let legacy_ctrl =
+            Mm3aController::with_timing(Some(legacy_usb), None, ControllerTiming::fast_for_tests());
+        let legacy_caps = legacy_ctrl.probe_capabilities().await.unwrap();
+        assert_eq!(legacy_caps.track, FirmwareTrack::V2Full);
+        assert_eq!(legacy_caps.max_peq_bands, 8);
+        assert!(matches!(
+            legacy_ctrl
+                .apply_peq_bands(&bands_18, 48_000.0, false)
+                .await,
+            Err(CoreError::InvalidPeqBandCount {
+                expected: 8,
+                actual: 18
+            })
+        ));
     }
 
     #[tokio::test]
@@ -1771,7 +1929,7 @@ mod tests {
         assert!(gm_on);
         assert_eq!(lat_ms, 60);
 
-        // 非蓝牙背景态（当前为 USB）下，Guard v2 必须拒绝 F31 op 0x0C/0x0D/0x0E（ATT 0x08，D-13）
+        // 非蓝牙背景态（当前为 USB）下，Guard v2 必须拒绝 F31 op 0x0C/0x0D/0x0E（ATT 0x08）
         let pair_bg_err = ble_ctrl.bt_enter_pairing().await.unwrap_err();
         assert!(pair_bg_err.is_ble_guard_non_bt_rejected());
         let pdl_bg_err = ble_ctrl.bt_clear_pdl().await.unwrap_err();
@@ -2183,7 +2341,7 @@ mod tests {
         };
         use mm3a_protocol::{GaiaFeature, ProtocolError, gaia_ops};
 
-        // 1. D-02: debug_ram_snapshot(&RamSnapshotRegion::ALL) 必须优先读 RingLog，不被后续 11 次 sub 2 冲刷成全 0xE2
+        // 1. debug_ram_snapshot(&RamSnapshotRegion::ALL) 必须优先读 RingLog，不被后续 11 次 sub 2 冲刷成全 0xE2
         let dbg_mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Debug));
         let dbg_ctrl = Mm3aController::with_timing(
             Some(dbg_mock.clone()),
@@ -2210,7 +2368,7 @@ mod tests {
         let (_, post_ring) = dbg_mock.debug_ring_log();
         assert_eq!(post_ring, [V2_DBG_EVT_PEEK; 5]);
 
-        // 2. D-08: debug_acm_i2c_write 写后环日志闭环核验（0xD1 成功 / 0xDE NACK / 0xDF 固件护栏拦截）
+        // 2. debug_acm_i2c_write 写后环日志闭环核验（0xD1 成功 / 0xDE NACK / 0xDF 固件护栏拦截）
         let valid_write = AcmI2cWriteRequest {
             chip_addr: ACM8625S_ADDR_MASTER_RIGHT,
             page: 0x00,
@@ -2241,7 +2399,7 @@ mod tests {
             "环日志 0xDF 必须映射为强类型固件护栏拦截错误，实际为 {block_err:?}"
         );
 
-        // 3. D-07: BLE GAIA F31 op 0x0C/0x0D 与 F5 op 0x03 返回 op|0x80 设备错误时绝不静默返回 Ok(())
+        // 3. BLE GAIA F31 op 0x0C/0x0D 与 F5 op 0x03 返回 op|0x80 设备错误时绝不静默返回 Ok(())
         let ble_mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full));
         ble_mock.set_input_source_for_test(InputSource::Bluetooth);
         let ble_ctrl = Mm3aController::with_timing(
@@ -2293,7 +2451,7 @@ mod tests {
             }))
         ));
 
-        // 4. D-17: V2Lite 下 LrReverse Temporary 必须返回 UnsupportedByFirmwareTrack；V2Full 下 PromptToneMuted 双模式
+        // 4. V2Lite 下 LrReverse Temporary 必须返回 UnsupportedByFirmwareTrack；V2Full 下 PromptToneMuted 双模式
         let lite_mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Lite));
         let lite_ctrl = Mm3aController::with_timing(
             Some(lite_mock.clone()),
@@ -2344,7 +2502,7 @@ mod tests {
         assert_eq!(full_mock.nvram_write_count(), 1);
         full_mock.simulate_reboot();
 
-        // 5. W10 P0-1: 纯 BLE V2Full / V2Debug 下 LrReverse Temporary 必须 Fail-Closed 拒收且零 NVRAM 写入
+        // 5. 纯 BLE V2Full / V2Debug 下 LrReverse Temporary 必须 Fail-Closed 拒收且零 NVRAM 写入
         for track in [FirmwareTrack::V2Full, FirmwareTrack::V2Debug] {
             let ble_mock = Arc::new(InMemoryMockTransport::new(track));
             let ble_ctrl = Mm3aController::with_timing(
@@ -2375,7 +2533,7 @@ mod tests {
             assert_eq!(ble_mock.nvram_write_count(), 1);
         }
 
-        // 6. W10 P0-2: 纯 BLE V2Debug 下 debug_ram_snapshot 必须强制走 require_hid_for_debug Fail-Closed 拒收
+        // 6. 纯 BLE V2Debug 下 debug_ram_snapshot 必须强制走 require_hid_for_debug Fail-Closed 拒收
         let dbg_ble_mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Debug));
         let dbg_ble_ctrl = Mm3aController::with_timing(
             None,
@@ -2399,5 +2557,388 @@ mod tests {
                 .unwrap()
                 .prompt_tone_muted
         );
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn v2_lite_full_feature_matrix_and_isolation_over_usb_and_ble() {
+        let usb_mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Lite));
+        let usb_ctrl = Mm3aController::with_timing(
+            Some(usb_mock.clone()),
+            Some(usb_mock.clone()),
+            ControllerTiming::fast_for_tests(),
+        );
+        let caps = usb_ctrl.probe_capabilities().await.unwrap();
+        assert_eq!(caps.track, FirmwareTrack::V2Lite);
+        assert!(caps.supports_uac_master_vol);
+        assert!(caps.supports_volatile_pre_gain);
+        assert!(caps.supports_explicit_flash_save);
+        assert!(caps.supports_hid_input_switch);
+        assert!(caps.supports_hid_lr_reverse);
+        assert!(caps.supports_ble_gaia_f23);
+        assert!(!caps.has_stock_pre_gain_flash_wear_bug);
+        assert!(!caps.supports_hid_master_vol);
+        assert!(!caps.supports_hid_auto_sleep);
+        assert!(!caps.supports_hid_led_rgb);
+        assert!(!caps.supports_hid_snapshot);
+        assert!(!caps.supports_hid_boot_config);
+        assert!(!caps.supports_ble_gaia_f31);
+
+        // 1. 5 路输入源直切（BT/USB/AUX/OPT/COAX）
+        for src in [
+            InputSource::Bluetooth,
+            InputSource::Usb,
+            InputSource::Aux,
+            InputSource::Optical,
+            InputSource::Coax,
+        ] {
+            usb_ctrl.set_input_source(src).await.unwrap();
+        }
+
+        // 2. LR_REVERSE (HID 0x30)：v2-lite 仅支持 Persistent，拒收 Temporary
+        let lr_tmp_err = usb_ctrl
+            .set_lr_reverse_with_persistence(true, PersistenceMode::Temporary)
+            .await
+            .unwrap_err();
+        assert!(lr_tmp_err.is_unsupported_capability());
+        usb_ctrl
+            .set_lr_reverse_with_persistence(true, PersistenceMode::Persistent)
+            .await
+            .unwrap();
+
+        // 3. off_timer (HID 0x2E)：USB 下允许启停（纯 RAM 临时态）
+        usb_ctrl.set_off_timer(true, 30).await.unwrap();
+        usb_ctrl.set_off_timer(false, 0).await.unwrap();
+
+        // 4. HID 0x23 易失修改（高频连发零 Flash 磨损拦截）+ PEQ 单次 HID 0x01 显式刷盘
+        for step in 1_u8..=4 {
+            usb_ctrl
+                .set_pre_gain_db(-f32::from(step), PreGainWritePurpose::InteractiveVolume)
+                .await
+                .unwrap();
+        }
+        let bands: [PeqBand; 8] = std::array::from_fn(|i| {
+            let idx = u8::try_from(i).unwrap();
+            PeqBand {
+                index: idx,
+                freq_hz: 60 + u16::from(idx) * 200,
+                q: 1.0,
+                gain_db: if i == 0 { 2.0 } else { 0.0 },
+                filter_type: FilterType::Peaking,
+            }
+        });
+        let headroom = usb_ctrl
+            .apply_peq_bands(&bands, 48_000.0, true)
+            .await
+            .unwrap();
+        assert!(headroom <= 0.0);
+        let save_frames = usb_mock
+            .hid_tx_log()
+            .into_iter()
+            .filter(|f| f[0] == 0x4B && f[1] == 0x01 && f[2] == HidCommand::EqSaveFlash as u8)
+            .count();
+        assert_eq!(save_frames, 1, "persist=true 仅允许单次 HID 0x01 刷盘");
+
+        // 5. v2-full / v2-debug 独占能力在 v2-lite 下全部干净拒绝
+        assert!(
+            usb_ctrl
+                .set_master_volume(8, None)
+                .await
+                .unwrap_err()
+                .is_unsupported_capability()
+        );
+        assert!(
+            usb_ctrl
+                .step_master_volume(1, true)
+                .await
+                .unwrap_err()
+                .is_unsupported_capability()
+        );
+        assert!(
+            usb_ctrl
+                .toggle_mute()
+                .await
+                .unwrap_err()
+                .is_unsupported_capability()
+        );
+        assert!(
+            usb_ctrl
+                .set_auto_sleep(true)
+                .await
+                .unwrap_err()
+                .is_unsupported_capability()
+        );
+        assert!(
+            usb_ctrl
+                .set_led_config(&mm3a_protocol::LedConfig::from_mode(
+                    mm3a_protocol::LedMode::VuRhythm,
+                    128,
+                    [0xFF, 0x80, 0x00],
+                    false,
+                ))
+                .await
+                .unwrap_err()
+                .is_unsupported_capability()
+        );
+        assert!(
+            usb_ctrl
+                .set_mono_downmix(true)
+                .await
+                .unwrap_err()
+                .is_unsupported_capability()
+        );
+        assert!(
+            usb_ctrl
+                .set_lr_balance(0.5, 0.0, true)
+                .await
+                .unwrap_err()
+                .is_unsupported_capability()
+        );
+        assert!(
+            usb_ctrl
+                .set_bt_game_mode(true)
+                .await
+                .unwrap_err()
+                .is_unsupported_capability()
+        );
+        assert!(
+            usb_ctrl
+                .set_multipoint_labs(true, true, true)
+                .await
+                .unwrap_err()
+                .is_unsupported_capability()
+        );
+        assert!(
+            usb_ctrl
+                .set_boot_config(Some(InputSource::Usb), 0, 0)
+                .await
+                .unwrap_err()
+                .is_unsupported_capability()
+        );
+        assert!(
+            usb_ctrl
+                .debug_agent_status()
+                .await
+                .unwrap_err()
+                .is_unsupported_capability()
+        );
+        assert!(
+            usb_ctrl
+                .debug_ram_snapshot(&[])
+                .await
+                .unwrap_err()
+                .is_unsupported_capability()
+        );
+
+        // 6. 纯 BLE v2-lite：GAIA F23 5 路切源 & F30 持久 L/R 正常，off_timer 明确报 HidNotConnected
+        let ble_mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Lite));
+        let ble_ctrl =
+            Mm3aController::with_timing(None, Some(ble_mock), ControllerTiming::fast_for_tests());
+        ble_ctrl.probe_capabilities().await.unwrap();
+        for src in [
+            InputSource::Aux,
+            InputSource::Optical,
+            InputSource::Coax,
+            InputSource::Usb,
+            InputSource::Bluetooth,
+        ] {
+            ble_ctrl.set_input_source(src).await.unwrap();
+        }
+        ble_ctrl
+            .set_lr_reverse_with_persistence(false, PersistenceMode::Persistent)
+            .await
+            .unwrap();
+        assert!(
+            ble_ctrl
+                .set_lr_reverse_with_persistence(true, PersistenceMode::Temporary)
+                .await
+                .unwrap_err()
+                .is_unsupported_capability()
+        );
+        assert!(matches!(
+            ble_ctrl.set_off_timer(true, 15).await.unwrap_err(),
+            CoreError::HidNotConnected
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ble_ff15_ota_v2_lite_flash_and_stock_125_rollback_e2e_with_post_commit_hold() {
+        use mm3a_fot::{
+            builtin_patch_bundle, detect_fot_profile_from_bytes, repack_fot, unpack_fot,
+        };
+
+        let stock_fot = build_default_synthetic_fot();
+        let unpacked = unpack_fot(&stock_fot).unwrap();
+        let mut lite_xcod = unpacked.xcod;
+        let lite_bundle = builtin_patch_bundle("v2-lite", false).unwrap();
+        for chunk in &lite_bundle.patches {
+            let start = chunk.xcod_offset as usize;
+            let end = start + chunk.patch_bytes.len();
+            lite_xcod[start..end].copy_from_slice(&chunk.patch_bytes);
+        }
+        let v2_lite_fot = repack_fot(&stock_fot, &lite_xcod, Some(&unpacked.xres)).unwrap();
+        assert_eq!(
+            detect_fot_profile_from_bytes(&v2_lite_fot).unwrap(),
+            (Some("v2-lite"), false)
+        );
+
+        // 1. 误标高通 1.2.2（1,701,412 B）必须被预检直接拦截
+        let mut bad_122 = vec![0_u8; 1_701_412];
+        bad_122[..8].copy_from_slice(b"APPUHDR5");
+        let receipt_bad = unique_receipt_path("v2-lite-bad-122");
+        let err_122 = validate_ota_preflight(
+            &bad_122,
+            &OtaPreFlightContext {
+                current_source: InputSource::Bluetooth,
+                usb_cable_disconnected: true,
+                ac_power_stable: true,
+                receipt_path: Some(receipt_bad),
+            },
+            &OtaConfig::default(),
+        )
+        .unwrap_err();
+        assert!(matches!(
+            err_122,
+            OtaError::InvalidFotImage(mm3a_fot::FotError::MislabeledQualcommImage { .. })
+        ));
+
+        // 2. 刷入 v2-lite：完整 1,674 块 + 终块 90 8B FF + >= 5 s 保连 + commit_confirmed 回执
+        let cfg = OtaConfig {
+            packet_pacing_ms: 0,
+            ..OtaConfig::default()
+        };
+        let receipt_up = unique_receipt_path("v2-lite-upgrade");
+        let ble_up = Arc::new(InMemoryMockTransport::new(FirmwareTrack::Stock125));
+        let rep_up = run_ble_ota(
+            ble_up.clone(),
+            &v2_lite_fot,
+            OtaPreFlightContext {
+                current_source: InputSource::Bluetooth,
+                usb_cable_disconnected: true,
+                ac_power_stable: true,
+                receipt_path: Some(receipt_up.clone()),
+            },
+            &cfg,
+        )
+        .await
+        .unwrap();
+        assert_eq!(rep_up.blocks_written, 1_674);
+        assert_eq!(rep_up.final_ack_hex, "908bff");
+        assert!(rep_up.post_commit_hold_ms >= 5_000);
+        assert!(
+            ble_up.post_commit_hold_duration().unwrap() >= Duration::from_millis(5_000),
+            "刷入 v2-lite 后保连时长必须 >= 5 s"
+        );
+        let receipt_up_text = std::fs::read_to_string(&receipt_up).unwrap();
+        assert!(receipt_up_text.contains("\"commit_confirmed\""));
+        let _ = std::fs::remove_file(&receipt_up);
+
+        // 3. 回滚至官方 1.2.5：完整 1,674 块 + 终块 90 8B FF + >= 5 s 保连
+        let receipt_rb = unique_receipt_path("v2-lite-rollback");
+        let ble_rb = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Lite));
+        let rep_rb = run_ble_ota(
+            ble_rb.clone(),
+            &stock_fot,
+            OtaPreFlightContext {
+                current_source: InputSource::Bluetooth,
+                usb_cable_disconnected: true,
+                ac_power_stable: true,
+                receipt_path: Some(receipt_rb.clone()),
+            },
+            &cfg,
+        )
+        .await
+        .unwrap();
+        assert_eq!(rep_rb.blocks_written, 1_674);
+        assert_eq!(rep_rb.final_ack_hex, "908bff");
+        assert!(
+            ble_rb.post_commit_hold_duration().unwrap() >= Duration::from_millis(5_000),
+            "回滚 1.2.5 后保连时长必须 >= 5 s"
+        );
+        let receipt_rb_text = std::fs::read_to_string(&receipt_rb).unwrap();
+        assert!(receipt_rb_text.contains("\"commit_confirmed\""));
+        let _ = std::fs::remove_file(&receipt_rb);
+    }
+
+    #[tokio::test]
+    async fn ble_only_stock125_and_v2lite_probe_preserve_meta_and_read_live_snapshot() {
+        // 模拟真实原厂 1.2.5 纯 BLE 行为：F31/F23 静默无回包，F0 返回型号与版本，
+        // F5/F14/F16/F30 返回真实只读状态。
+        let stock_mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::Stock125));
+        // 预设为实机观测到的组合态：CustomPeq(0x3F)、LDAC 开、提示音未静音、L/R 未互换。
+        BleTransport::write_gaia(
+            &*stock_mock,
+            &mm3a_protocol::gaia::f5_set_eq_preset(EqPreset::CustomPeq),
+        )
+        .await
+        .unwrap();
+        let _ = BleTransport::read_gaia_notification(&*stock_mock, 50).await;
+        BleTransport::write_gaia(&*stock_mock, &mm3a_protocol::gaia::f16_set_ldac(true))
+            .await
+            .unwrap();
+        let _ = BleTransport::read_gaia_notification(&*stock_mock, 50).await;
+
+        let stock_ctrl =
+            Mm3aController::with_timing(None, Some(stock_mock), ControllerTiming::fast_for_tests());
+        let caps = stock_ctrl.probe_capabilities().await.unwrap();
+        assert_eq!(caps.track, FirmwareTrack::Stock125);
+        assert!(caps.has_stock_pre_gain_flash_wear_bug);
+        assert_eq!(
+            stock_ctrl.probed_model_name().as_deref(),
+            Some("MOONDROP MM3A")
+        );
+        assert_eq!(
+            stock_ctrl.probed_firmware_version().as_deref(),
+            Some("1.2.5")
+        );
+
+        let snap = stock_ctrl.read_device_snapshot("fallback").await.unwrap();
+        assert_eq!(snap.track, FirmwareTrack::Stock125);
+        assert_eq!(snap.firmware_version, "1.2.5");
+        assert_eq!(snap.source, InputSource::Bluetooth);
+        assert_eq!(snap.internal_mode, InputSource::Bluetooth.internal_mode());
+        assert_eq!(snap.eq_preset, EqPreset::CustomPeq);
+        assert!(snap.ldac_hires);
+        assert!(!snap.lr_reverse);
+        assert!(!snap.prompt_tone_muted);
+
+        // 验证 BLE 必回包超时策略：生产默认 250 ms 放宽至 500 ms，测试 50 ms 保持 50 ms。
+        assert_eq!(
+            probe::ble_mandatory_read_timeout_ms(session::DEFAULT_HID_READ_TIMEOUT_MS),
+            500
+        );
+        assert_eq!(probe::ble_mandatory_read_timeout_ms(50), 50);
+        assert_eq!(probe::ble_mandatory_read_timeout_ms(800), 800);
+
+        // 模拟 v2-lite 纯 BLE：F31 静默、F23 返回真实输入源、F30/F5/F14/F16 完整回读。
+        let lite_mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Lite));
+        BleTransport::write_gaia(
+            &*lite_mock,
+            &mm3a_protocol::gaia::f23_set_input_source(InputSource::Optical),
+        )
+        .await
+        .unwrap();
+        let _ = BleTransport::read_gaia_notification(&*lite_mock, 50).await;
+
+        let lite_ctrl =
+            Mm3aController::with_timing(None, Some(lite_mock), ControllerTiming::fast_for_tests());
+        let lite_caps = lite_ctrl.probe_capabilities().await.unwrap();
+        assert_eq!(lite_caps.track, FirmwareTrack::V2Lite);
+        let lite_snap = lite_ctrl
+            .read_device_snapshot("1.2.5-v2-lite")
+            .await
+            .unwrap();
+        assert_eq!(lite_snap.track, FirmwareTrack::V2Lite);
+        assert_eq!(lite_snap.source, InputSource::Optical);
+        assert_eq!(
+            lite_snap.internal_mode,
+            InputSource::Optical.internal_mode()
+        );
+
+        // disconnect_ble 清空已探测元数据并断开 BLE 句柄。
+        stock_ctrl.disconnect_ble().await;
+        assert_eq!(stock_ctrl.probed_model_name(), None);
+        assert_eq!(stock_ctrl.probed_firmware_version(), None);
+        assert_eq!(stock_ctrl.transport_status().await, (false, false));
     }
 }

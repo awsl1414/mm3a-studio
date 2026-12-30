@@ -143,9 +143,12 @@ class TestManifestLoader(unittest.TestCase):
         self.assertEqual(mf.schema_version, 1)
         self.assertEqual(mf.expected_fot_size_bytes, 857088)
         self.assertEqual(mf.rom_product_id, 0xC6A3A868)
-        self.assertEqual(len(mf.code_caves), 22)
+        self.assertEqual(len(mf.code_caves), 25)
         for cid, exp in (
+            ("R2", (0x0033B4, 0x0033FF, 76)),
             ("M4", (0x01EE80, 0x01EFEB, 364)),
+            ("C16", (0x02FCD8, 0x02FDFF, 296)),
+            ("C17", (0x030098, 0x0301F3, 348)),
             ("C9", (0x04422C, 0x0443FF, 468)),
             ("C10", (0x01BC44, 0x01BDFF, 444)),
             ("C11", (0x04194C, 0x041AFF, 436)),
@@ -164,6 +167,12 @@ class TestManifestLoader(unittest.TestCase):
         self.assertEqual(mf.nvram_layout_ext.offset_start, 0xD0)
         self.assertEqual(mf.nvram_layout_ext.offset_end, 0xDF)
         self.assertEqual(mf.nvram_layout_ext.magic, 0x4532)
+        self.assertEqual(mf.nvram_layout_peq_ext.nvram_page, 8)
+        self.assertEqual(mf.nvram_layout_peq_ext.offset_start, 0x840)
+        self.assertEqual(mf.nvram_layout_peq_ext.offset_end, 0x88B)
+        self.assertEqual(mf.nvram_layout_peq_ext.size_bytes, 76)
+        self.assertEqual(mf.nvram_layout_peq_ext.ram_mirror_start, 0x00017FB4)
+        self.assertEqual(mf.nvram_layout_peq_ext.magic, 0x4550)
         self.assertIn(0x3A, mf.forbidden_bytes())
         self.assertIn(0xF0, mf.forbidden_bytes())
         self.assertEqual(mf.nvram_layout.profile_ids, {1: "v2-lite", 2: "v2-full", 3: "v2-debug"})
@@ -186,6 +195,18 @@ class TestManifestLoader(unittest.TestCase):
         raw["nvramLayout"]["offsetEndHex"] = "0xBF"
         errors = manifest_loader.validate_manifest_dict(raw)
         self.assertTrue(any("空闲区" in e for e in errors), errors)
+
+    def test_nvram_peq_ext_invalid_rejected(self) -> None:
+        raw = copy.deepcopy(manifest_loader.load_manifest_raw())
+        raw["nvramLayoutPeqExt"]["offsetStartHex"] = "0x830"
+        raw["nvramLayoutPeqExt"]["offsetEndHex"] = "0x87B"
+        errors = manifest_loader.validate_manifest_dict(raw)
+        self.assertTrue(any("Page 8 空闲区" in e for e in errors), errors)
+
+        raw2 = copy.deepcopy(manifest_loader.load_manifest_raw())
+        raw2["nvramLayoutPeqExt"]["magicHex"] = "0x4551"
+        errors2 = manifest_loader.validate_manifest_dict(raw2)
+        self.assertTrue(any("magicHex" in e for e in errors2), errors2)
 
     def test_missing_forbidden_command_rejected(self) -> None:
         raw = copy.deepcopy(manifest_loader.load_manifest_raw())

@@ -10,13 +10,13 @@ use crate::constants::{
     HID_DEBUG_AGENT_RING_LOG_LEN, HID_DEBUG_AGENT_RING_LOG_RSP_LEN, HID_DEBUG_AGENT_SUBOP_ARM,
     HID_DEBUG_AGENT_SUBOP_RAM_PEEK, HID_DEBUG_AGENT_SUBOP_RING_LOG, HID_HEADER_LEN,
     HID_LED_CTRL_RSP_LEN, HID_LR_BALANCE_RSP_LEN, HID_MASTER_VOL_MUTE_ONLY_SENTINEL,
-    HID_MASTER_VOL_MUTE_UNCHANGED, HID_MASTER_VOL_RELATIVE_SENTINEL, HID_MASTER_VOL_RSP_LEN,
-    HID_MAX_PAYLOAD_LEN, HID_MONO_DOWNMIX_RSP_LEN, HID_OFF_TIMER_V2_RSP_LEN, HID_OP_READ,
-    HID_OP_WRITE, HID_PEQ_BAND_PAYLOAD_LEN, HID_PRE_GAIN_RSP_LEN, HID_REPORT_ID, HID_REPORT_LEN,
+    HID_MASTER_VOL_RELATIVE_SENTINEL, HID_MASTER_VOL_RSP_LEN, HID_MAX_PAYLOAD_LEN,
+    HID_MONO_DOWNMIX_RSP_LEN, HID_OFF_TIMER_V2_RSP_LEN, HID_OP_READ, HID_OP_WRITE,
+    HID_PEQ_BAND_PAYLOAD_LEN, HID_PRE_GAIN_RSP_LEN, HID_REPORT_ID, HID_REPORT_LEN,
     HID_SLEEP_TIMEOUT_RSP_LEN, HID_SNAPSHOT_PAGE_STATUS, HID_SNAPSHOT_PAGE_VU,
     HID_SNAPSHOT_PAYLOAD_LEN, HID_VU_TELEMETRY_V21_RSP_LEN, LR_BALANCE_ATTEN_MAX_DB,
     LR_BALANCE_ATTEN_MIN_DB, LR_BALANCE_MAX_STEPS, LR_BALANCE_STEP_DB, MASTER_VOL_MAX,
-    OFF_TIMER_MAX_MINUTES, OFF_TIMER_MIN_MINUTES, PEQ_BAND_COUNT, PEQ_BAND_MAX_INDEX,
+    OFF_TIMER_MAX_MINUTES, OFF_TIMER_MIN_MINUTES, PEQ_BAND_COUNT_MAX, PEQ_BAND_MAX_INDEX_EXT,
     PEQ_FREQ_MAX_HZ, PEQ_FREQ_MIN_HZ, PEQ_GAIN_MAX_DB, PEQ_GAIN_MIN_DB, PEQ_Q_MAX, PEQ_Q_MIN,
     PROMPT_TONE_VOLUME_MAX, Q88_SCALE_F64, SLEEP_TIMEOUT_MAX_SEC, SLEEP_TIMEOUT_MIN_SEC,
     SLEEP_TIMEOUT_STOCK_DEFAULT_SEC, STOCK_OFF_TIMER_DISABLED_BUG, V2_PROFILE_ID_DEBUG,
@@ -262,13 +262,39 @@ pub fn decode_hid_response_strict(
     })
 }
 
-/// 校验单个 `PeqBand` 参数有限性与物理范围。
-pub fn validate_peq_band(band: &PeqBand) -> Result<(), ProtocolError> {
-    if usize::from(band.index) >= PEQ_BAND_COUNT {
+/// 按指定设备段数上限（`1..=18`）校验单个 `PeqBand` 参数有限性与物理范围。
+///
+/// 非 `Off` 段强制要求 `freq_hz ∈ [20, 20000]`、`q ∈ [0.1, 10.0]`（严格 `> 0.0` 防除零）与
+/// `gain_db ∈ [-18.0, 12.0]`。
+pub fn validate_peq_band_with_limit(band: &PeqBand, max_bands: u8) -> Result<(), ProtocolError> {
+    if max_bands == 0 || usize::from(max_bands) > PEQ_BAND_COUNT_MAX {
+        return Err(ProtocolError::InvalidParameter {
+            field: "max_bands",
+            reason: format!("期望范围 1..={PEQ_BAND_COUNT_MAX}，实际为 {max_bands}"),
+        });
+    }
+    if band.index >= max_bands {
         return Err(ProtocolError::InvalidParameter {
             field: "band.index",
-            reason: format!("期望范围 0..={PEQ_BAND_MAX_INDEX}，实际为 {}", band.index),
+            reason: format!("期望范围 0..={}，实际为 {}", max_bands - 1, band.index),
         });
+    }
+    if !band.q.is_finite() {
+        return Err(ProtocolError::NonFiniteValue { field: "band.q" });
+    }
+    if !band.gain_db.is_finite() {
+        return Err(ProtocolError::NonFiniteValue {
+            field: "band.gain_db",
+        });
+    }
+    if band.filter_type == FilterType::Off {
+        if band.q < 0.0 {
+            return Err(ProtocolError::InvalidParameter {
+                field: "band.q",
+                reason: format!("关闭段 Q 值不能为负数，实际为 {}", band.q),
+            });
+        }
+        return Ok(());
     }
     if !(PEQ_FREQ_MIN_HZ..=PEQ_FREQ_MAX_HZ).contains(&band.freq_hz) {
         return Err(ProtocolError::InvalidParameter {
@@ -279,18 +305,10 @@ pub fn validate_peq_band(band: &PeqBand) -> Result<(), ProtocolError> {
             ),
         });
     }
-    if !band.q.is_finite() {
-        return Err(ProtocolError::NonFiniteValue { field: "band.q" });
-    }
     if !(PEQ_Q_MIN..=PEQ_Q_MAX).contains(&band.q) {
         return Err(ProtocolError::InvalidParameter {
             field: "band.q",
             reason: format!("期望范围 {PEQ_Q_MIN}..={PEQ_Q_MAX}，实际为 {}", band.q),
-        });
-    }
-    if !band.gain_db.is_finite() {
-        return Err(ProtocolError::NonFiniteValue {
-            field: "band.gain_db",
         });
     }
     if !(PEQ_GAIN_MIN_DB..=PEQ_GAIN_MAX_DB).contains(&band.gain_db) {
@@ -303,6 +321,12 @@ pub fn validate_peq_band(band: &PeqBand) -> Result<(), ProtocolError> {
         });
     }
     Ok(())
+}
+
+/// 校验单个 `PeqBand` 参数有限性与物理范围（协议最大上限 `0..=17`）。
+#[allow(clippy::cast_possible_truncation)]
+pub fn validate_peq_band(band: &PeqBand) -> Result<(), ProtocolError> {
+    validate_peq_band_with_limit(band, PEQ_BAND_COUNT_MAX as u8)
 }
 
 /// 编码 `PRE_GAIN`（`0x23`）写入帧，严格拒绝正值 dB（勘误 E-07）。
@@ -320,20 +344,23 @@ pub fn decode_pre_gain_response(buf: &[u8]) -> Result<i16, ProtocolError> {
     validate_pre_gain_q88(raw)
 }
 
-/// 编码指定频段（`0..=7`）的 `PEQ_BAND`（`0x09`）读取请求。
+/// 编码指定频段（`0..=17`）的 `PEQ_BAND`（`0x09`）读取请求。
 pub fn encode_peq_band_read(band_index: u8) -> Result<[u8; HID_REPORT_LEN], ProtocolError> {
-    if usize::from(band_index) >= PEQ_BAND_COUNT {
+    if usize::from(band_index) >= PEQ_BAND_COUNT_MAX {
         return Err(ProtocolError::InvalidParameter {
             field: "band_index",
-            reason: format!("期望范围 0..={PEQ_BAND_MAX_INDEX}，实际为 {band_index}"),
+            reason: format!("期望范围 0..={PEQ_BAND_MAX_INDEX_EXT}，实际为 {band_index}"),
         });
     }
     encode_hid_read(HidCommand::PeqBand, &[0x00, band_index])
 }
 
-/// 编码 `PEQ_BAND`（`0x09`）写入帧（`LEN = 11`）。
+/// 编码 `PEQ_BAND`（`0x09`）写入帧（`LEN = 11`），显式控制 `in[6]` 即时生效标志 `apply_now`。
 #[allow(clippy::cast_possible_truncation)]
-pub fn encode_peq_band_write(band: &PeqBand) -> Result<[u8; HID_REPORT_LEN], ProtocolError> {
+pub fn encode_peq_band_write_with_apply(
+    band: &PeqBand,
+    apply_now: bool,
+) -> Result<[u8; HID_REPORT_LEN], ProtocolError> {
     validate_peq_band(band)?;
     let freq = band.freq_hz.to_le_bytes();
     let q_q8 = (f64::from(band.q) * Q88_SCALE_F64).round() as i16;
@@ -343,7 +370,7 @@ pub fn encode_peq_band_write(band: &PeqBand) -> Result<[u8; HID_REPORT_LEN], Pro
     let payload = [
         0x00,
         band.index,
-        0x00,
+        u8::from(apply_now),
         0x00,
         freq[0],
         freq[1],
@@ -356,7 +383,12 @@ pub fn encode_peq_band_write(band: &PeqBand) -> Result<[u8; HID_REPORT_LEN], Pro
     encode_hid_write(HidCommand::PeqBand, &payload)
 }
 
-/// 解码 `PEQ_BAND`（`0x09`）读取响应（`LEN = 11`）。
+/// 编码 `PEQ_BAND`（`0x09`）写入帧（`LEN = 11`，`apply_now = false`，写至末段自动生效）。
+pub fn encode_peq_band_write(band: &PeqBand) -> Result<[u8; HID_REPORT_LEN], ProtocolError> {
+    encode_peq_band_write_with_apply(band, false)
+}
+
+/// 解码 `PEQ_BAND`（`0x09`）读取响应（`LEN = 11`，支持 `0..=17`）。
 pub fn decode_peq_band_response(buf: &[u8]) -> Result<PeqBand, ProtocolError> {
     let rsp = decode_hid_response_strict(
         buf,
@@ -366,7 +398,7 @@ pub fn decode_peq_band_response(buf: &[u8]) -> Result<PeqBand, ProtocolError> {
     )?;
     let p = rsp.payload();
     let index = p[1];
-    if usize::from(index) >= PEQ_BAND_COUNT {
+    if usize::from(index) >= PEQ_BAND_COUNT_MAX {
         return Err(ProtocolError::InvalidParameter {
             field: "band.index",
             reason: format!("固件返回越界的频段索引 {index}"),
@@ -499,26 +531,6 @@ pub fn decode_volume_command_payload(payload: &[u8]) -> Result<VolumeCommand, Pr
     }
 }
 
-/// 编码 `MASTER_VOL`（`0x24`，v2-full）写入帧（向后兼容旧签名，默认临时 RAM 模式）。
-pub fn encode_master_vol_write(
-    volume: u8,
-    mute: Option<bool>,
-) -> Result<[u8; HID_REPORT_LEN], ProtocolError> {
-    if volume > MASTER_VOL_MAX {
-        return Err(ProtocolError::InvalidParameter {
-            field: "volume",
-            reason: format!("期望范围 0..={MASTER_VOL_MAX}，实际为 {volume}"),
-        });
-    }
-    match mute {
-        Some(m) => encode_hid_write(HidCommand::MasterVol, &[volume, u8::from(m)]),
-        None => encode_hid_write(
-            HidCommand::MasterVol,
-            &[volume, HID_MASTER_VOL_MUTE_UNCHANGED],
-        ),
-    }
-}
-
 /// 使用强类型 [`VolumeCommand`] 编码 `MASTER_VOL`（`0x24`）写入帧（支持绝对/相对/仅静音翻转与持久性）。
 pub fn encode_master_vol_command(
     cmd: VolumeCommand,
@@ -594,29 +606,6 @@ pub fn decode_stock_led_response(buf: &[u8]) -> Result<bool, ProtocolError> {
 /// 编码 `BOOT_CONFIG`（`0x29`，v2-full）读取请求。
 pub fn encode_boot_config_read() -> Result<[u8; HID_REPORT_LEN], ProtocolError> {
     encode_hid_read(HidCommand::BootConfig, &[])
-}
-
-/// 编码 `BOOT_CONFIG`（`0x29`，v2-full）写入请求（`[boot_src, flags_mask, flags_val]`，向后兼容默认持久）。
-pub fn encode_boot_config_write(
-    boot_default_source: Option<InputSource>,
-    flags_mask: u8,
-    flags_val: u8,
-) -> Result<[u8; HID_REPORT_LEN], ProtocolError> {
-    if ((flags_mask | flags_val) & !V2_FLAG_VALID_MASK) != 0 {
-        return Err(ProtocolError::InvalidParameter {
-            field: "boot_config.flags",
-            reason: "boot_config 禁止设置保留标志位 bit7 (0x80)".to_owned(),
-        });
-    }
-    if (flags_mask & flags_val & V2_FLAG_LED_MODE_MASK) == V2_FLAG_LED_MODE_MASK {
-        return Err(ProtocolError::InvalidParameter {
-            field: "boot_config.flags",
-            reason: "禁止同时置位 V2_FLAG_LED_CUSTOM_RGB (0x04) 与 V2_FLAG_LED_VU_RHYTHM (0x40)"
-                .to_owned(),
-        });
-    }
-    let src = boot_default_source.map_or(BOOT_SOURCE_FOLLOW_LAST, InputSource::as_u8);
-    encode_hid_write(HidCommand::BootConfig, &[src, flags_mask, flags_val])
 }
 
 /// 编码 `BOOT_CONFIG`（`0x29`）写入请求并显式指定持久性模式（`[boot_src, flags_mask, flags_val, persist]`）。
@@ -972,11 +961,12 @@ pub fn decode_status_snapshot_response(
         usb_keepalive_enabled: (v2_flags & V2_FLAG_USB_KEEPALIVE) != 0,
         awake,
         active_boot_slot,
+        max_peq_bands: None,
         vu: None,
     })
 }
 
-/// 将 `HID 0x26 page=1`（实时立体声 VU 与采样率/蓝牙遥测，`LEN = 24`）解码为 `StereoVuTelemetry`。
+/// 将 `HID 0x26 page=1`（实时立体声 VU 与扩展能力遥测，`LEN = 24`）解码为 `StereoVuTelemetry`。
 ///
 /// 载荷布局（`p[0..24]`）：
 /// - `p[0] = 0x21`（v2.0 page=1 魔数）
@@ -987,6 +977,8 @@ pub fn decode_status_snapshot_response(
 /// - `p[8]` `sample_rate_cls`（`SYS+0x52`）
 /// - `p[9]` `clipping`（`0|1`）
 /// - `p[10]` `bt_state`
+/// - `p[11]` `max_peq_bands`（`18` 表示 18 段固件，`0` 表示旧版固件）
+/// - `p[12..14]` `ext_cap_bits: u16 LE`（`bit0 = HID_CAP_PEQ_18BAND`）
 pub fn decode_vu_telemetry_response(buf: &[u8]) -> Result<StereoVuTelemetry, ProtocolError> {
     let rsp = decode_hid_response_strict(
         buf,
@@ -1012,6 +1004,10 @@ pub fn decode_vu_telemetry_response(buf: &[u8]) -> Result<StereoVuTelemetry, Pro
         || left_peak >= VU_CLIPPING_PEAK_THRESHOLD
         || right_peak >= VU_CLIPPING_PEAK_THRESHOLD;
     let bt_state = Some(p[10]);
+    let raw_max_peq = p[11];
+    let raw_ext_caps = u16::from_le_bytes([p[12], p[13]]);
+    let max_peq_bands = (raw_max_peq != 0).then_some(raw_max_peq);
+    let ext_cap_bits = (raw_max_peq != 0 || raw_ext_caps != 0).then_some(raw_ext_caps);
 
     Ok(StereoVuTelemetry {
         left_peak,
@@ -1024,6 +1020,8 @@ pub fn decode_vu_telemetry_response(buf: &[u8]) -> Result<StereoVuTelemetry, Pro
         bt_latency_ms: None,
         bt_game_mode: None,
         bt_link_count: None,
+        max_peq_bands,
+        ext_cap_bits,
     })
 }
 
@@ -1070,6 +1068,8 @@ pub(crate) fn decode_vu_telemetry_v21_payload(
         bt_latency_ms,
         bt_game_mode,
         bt_link_count,
+        max_peq_bands: None,
+        ext_cap_bits: None,
     })
 }
 

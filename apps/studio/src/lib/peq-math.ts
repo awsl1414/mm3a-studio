@@ -14,9 +14,23 @@ const RBJ_GAIN_DB_DIVISOR = 40;
 const RBJ_MAG_SQ_FLOOR = 1e-24;
 const RBJ_DECIBEL_POWER_SCALE = 10;
 const RBJ_SCAN_STEPS = 256;
+const RBJ_SUB_BASS_SCAN_STEPS = 64;
+const RBJ_SUB_BASS_MIN_HZ = 20;
+const RBJ_SUB_BASS_MAX_HZ = 80;
 const RBJ_HEADROOM_ROUND_SCALE = 10;
+const RBJ_HEADROOM_CEIL_EPSILON = 1e-6;
+export const HEADROOM_CLIPPING_THRESHOLD_DB = 0.05;
 const WORKBENCH_DEFAULT_SAMPLE_COUNT = 240;
 const SPARKLINE_DEFAULT_SAMPLE_COUNT = 48;
+
+const VALID_FILTER_TYPES = new Set<FilterType>([
+  'Off',
+  'LowShelf',
+  'Peaking',
+  'HighShelf',
+  'LowPass',
+  'HighPass',
+]);
 
 const APO_FILTER_CODE_MAP: Readonly<Record<FilterType, string>> = {
   Peaking: 'PK',
@@ -182,18 +196,41 @@ export function cascadeMagnitudeDb(
   return total;
 }
 
-export function recommendedPreGainDb(
+export interface HeadroomAnalysis {
+  peakBoostDb: number;
+  peakFreqHz: number;
+  netPeakDb: number;
+  suggestedPreGainDb: number;
+  isClipping: boolean;
+}
+
+/**
+ * 扫描全频段（20 Hz..Nyquist）与各激活频段中心频点，计算 0 dBFS 峰值削波余量分析。
+ * `netPeakDb = peakBoostDb + preGainDb > 0.05` 时触发 `isClipping` 预警，
+ * `suggestedPreGainDb` 向上取整至 0.1 dB 负值步进，确保应用后严格零削波。
+ */
+export function analyzeHeadroom(
   bands: readonly PeqBandLike[],
+  preGainDb: number,
   sampleRateHz: number = AUDIO_DEFAULTS.SAMPLE_RATE_48K_HZ,
-): number {
+): HeadroomAnalysis {
+  const safePreGain = clampPreGainDb(preGainDb);
   if (bands.length === 0 || !Number.isFinite(sampleRateHz) || sampleRateHz <= 0) {
-    return 0;
+    return {
+      peakBoostDb: 0,
+      peakFreqHz: 1_000,
+      netPeakDb: safePreGain,
+      suggestedPreGainDb: 0,
+      isClipping: false,
+    };
   }
+
   const coeffsList = bands.map((band) => computeBiquadCoeffs(band, sampleRateHz));
   const nyquistCap = Math.min(sampleRateHz * RBJ_SCAN_NYQUIST_RATIO, PEQ_LIMITS.FREQ_MAX);
   const logMin = Math.log(PEQ_LIMITS.FREQ_MIN);
   const logMax = Math.log(Math.max(PEQ_LIMITS.FREQ_MIN, nyquistCap));
   let peakBoostDb = 0;
+  let peakFreqHz = 1_000;
 
   for (let i = 0; i <= RBJ_SCAN_STEPS; i++) {
     const freq = Math.exp(logMin + (i / RBJ_SCAN_STEPS) * (logMax - logMin));
@@ -201,7 +238,10 @@ export function recommendedPreGainDb(
     for (const c of coeffsList) {
       total += biquadMagnitudeDb(c, freq, sampleRateHz);
     }
-    if (total > peakBoostDb) peakBoostDb = total;
+    if (total > peakBoostDb) {
+      peakBoostDb = total;
+      peakFreqHz = freq;
+    }
   }
 
   for (const band of bands) {
@@ -211,16 +251,119 @@ export function recommendedPreGainDb(
       for (const c of coeffsList) {
         total += biquadMagnitudeDb(c, freq, sampleRateHz);
       }
-      if (total > peakBoostDb) peakBoostDb = total;
+      if (total > peakBoostDb) {
+        peakBoostDb = total;
+        peakFreqHz = freq;
+      }
     }
   }
 
-  if (peakBoostDb <= 0) return 0;
-  const clamped = Math.max(
-    PEQ_LIMITS.PRE_GAIN_MIN,
-    Math.min(PEQ_LIMITS.PRE_GAIN_MAX, -peakBoostDb),
+  const suggestedPreGainDb =
+    peakBoostDb <= RBJ_HEADROOM_CEIL_EPSILON
+      ? 0
+      : clampPreGainDb(
+          -Math.ceil((peakBoostDb - RBJ_HEADROOM_CEIL_EPSILON) * RBJ_HEADROOM_ROUND_SCALE) /
+            RBJ_HEADROOM_ROUND_SCALE,
+        );
+  const normalizedSuggested = suggestedPreGainDb === 0 ? 0 : suggestedPreGainDb;
+  const netPeakDb = peakBoostDb + safePreGain;
+
+  return {
+    peakBoostDb,
+    peakFreqHz: Math.round(peakFreqHz),
+    netPeakDb,
+    suggestedPreGainDb: normalizedSuggested,
+    isClipping: netPeakDb > HEADROOM_CLIPPING_THRESHOLD_DB,
+  };
+}
+
+/** 扫描 `20–80 Hz` 低频段级联幅频响应，返回区间内最大正增益 dB（供音量适配建议引擎消费）。 */
+export function analyzeSubBassBoostDb(
+  bands: readonly PeqBandLike[],
+  sampleRateHz: number = AUDIO_DEFAULTS.SAMPLE_RATE_48K_HZ,
+): number {
+  if (bands.length === 0 || !Number.isFinite(sampleRateHz) || sampleRateHz <= 0) {
+    return 0;
+  }
+  const coeffsList = bands.map((band) => computeBiquadCoeffs(band, sampleRateHz));
+  const nyquistCap = Math.min(sampleRateHz * RBJ_SCAN_NYQUIST_RATIO, RBJ_SUB_BASS_MAX_HZ);
+  if (nyquistCap < RBJ_SUB_BASS_MIN_HZ) {
+    return 0;
+  }
+
+  const logMin = Math.log(RBJ_SUB_BASS_MIN_HZ);
+  const logMax = Math.log(nyquistCap);
+  let maxBoostDb = 0;
+
+  for (let i = 0; i <= RBJ_SUB_BASS_SCAN_STEPS; i++) {
+    const freq = Math.exp(logMin + (i / RBJ_SUB_BASS_SCAN_STEPS) * (logMax - logMin));
+    let total = 0;
+    for (const c of coeffsList) {
+      total += biquadMagnitudeDb(c, freq, sampleRateHz);
+    }
+    if (total > maxBoostDb) {
+      maxBoostDb = total;
+    }
+  }
+
+  for (const band of bands) {
+    if (
+      band.enabled !== false &&
+      band.filter_type !== 'Off' &&
+      band.freq_hz >= RBJ_SUB_BASS_MIN_HZ &&
+      band.freq_hz <= nyquistCap
+    ) {
+      let total = 0;
+      for (const c of coeffsList) {
+        total += biquadMagnitudeDb(c, band.freq_hz, sampleRateHz);
+      }
+      if (total > maxBoostDb) {
+        maxBoostDb = total;
+      }
+    }
+  }
+
+  return maxBoostDb;
+}
+
+/** 校验单段 PEQ 滤波器参数是否全部落在 MM3A 硬件物理边界内。 */
+export function isValidPeqBand(band: PeqBandLike): boolean {
+  return (
+    VALID_FILTER_TYPES.has(band.filter_type) &&
+    Number.isFinite(band.freq_hz) &&
+    band.freq_hz >= PEQ_LIMITS.FREQ_MIN &&
+    band.freq_hz <= PEQ_LIMITS.FREQ_MAX &&
+    Number.isFinite(band.q) &&
+    band.q >= PEQ_LIMITS.Q_MIN &&
+    band.q <= PEQ_LIMITS.Q_MAX &&
+    Number.isFinite(band.gain_db) &&
+    band.gain_db >= PEQ_LIMITS.GAIN_MIN &&
+    band.gain_db <= PEQ_LIMITS.GAIN_MAX
   );
-  return Math.round(clamped * RBJ_HEADROOM_ROUND_SCALE) / RBJ_HEADROOM_ROUND_SCALE;
+}
+
+/** 将启用段按 `freq_hz` 升序排列在前、关闭/`Off` 段排在后，并重新编号 `index: 0..n-1`。 */
+export function sortBandsByFrequency<T extends PeqBandLike>(bands: readonly T[]): T[] {
+  const isActive = (band: T): boolean => band.enabled !== false && band.filter_type !== 'Off';
+  const sorted = [...bands].sort((a, b) => {
+    const aActive = isActive(a);
+    const bActive = isActive(b);
+    if (aActive !== bActive) {
+      return aActive ? -1 : 1;
+    }
+    if (a.freq_hz !== b.freq_hz) {
+      return a.freq_hz - b.freq_hz;
+    }
+    return a.index - b.index;
+  });
+  return sorted.map((band, index) => ({ ...band, index }));
+}
+
+export function recommendedPreGainDb(
+  bands: readonly PeqBandLike[],
+  sampleRateHz: number = AUDIO_DEFAULTS.SAMPLE_RATE_48K_HZ,
+): number {
+  return analyzeHeadroom(bands, 0, sampleRateHz).suggestedPreGainDb;
 }
 
 function ensureSortedFrPoints(points: readonly FrPointDto[]): readonly FrPointDto[] {

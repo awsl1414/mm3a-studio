@@ -160,7 +160,7 @@ function ringEventLabel(name: string): string {
         <button
           type="button"
           onclick={() => (deviceStore.activeSection = 'firmware')}
-          class="shrink-0 rounded-xl bg-accent-amber px-3.5 py-2 text-xs font-semibold text-studio-on-accent hover:opacity-90"
+          class="studio-btn-primary studio-focus-ring shrink-0 rounded-xl bg-accent-amber px-3.5 py-2 text-xs font-semibold text-studio-on-accent"
         >
           {m.debug.ampBus.goToFirmwareButton}
         </button>
@@ -313,7 +313,7 @@ function ringEventLabel(name: string): string {
             type="button"
             disabled={!deviceStore.isDebugTrack}
             onclick={() => void handleReadI2c()}
-            class="studio-focus-ring studio-disabled-surface rounded-xl border border-accent-cyan/50 bg-accent-cyan/12 px-3 py-1.5 text-xs font-medium text-accent-cyan hover:bg-accent-cyan/20"
+            class="studio-btn-glass studio-focus-ring studio-disabled-surface rounded-xl border border-accent-cyan/50 bg-accent-cyan/12 px-3 py-1.5 text-xs font-medium text-accent-cyan hover:bg-accent-cyan/20"
           >
             {m.debug.ampBus.readButton}
           </button>
@@ -321,7 +321,7 @@ function ringEventLabel(name: string): string {
             type="button"
             disabled={!deviceStore.isDebugTrack}
             onclick={() => void handleWriteI2c()}
-            class="studio-focus-ring studio-disabled-surface rounded-xl border border-accent-amber/55 bg-accent-amber/15 px-3 py-1.5 text-xs font-semibold text-accent-amber hover:bg-accent-amber/25"
+            class="studio-btn-glass studio-focus-ring studio-disabled-surface rounded-xl border border-accent-amber/55 bg-accent-amber/15 px-3 py-1.5 text-xs font-semibold text-accent-amber hover:bg-accent-amber/25"
           >
             {m.debug.ampBus.writeButton}
           </button>
@@ -418,7 +418,7 @@ function ringEventLabel(name: string): string {
       <button
         type="button"
         onclick={() => void deviceStore.refreshSnapshot()}
-        class="flex w-full items-center justify-center gap-2 rounded-xl border border-studio-border bg-studio-surface px-3 py-2 text-xs font-medium text-studio-ink hover:bg-studio-elevated"
+        class="studio-btn-secondary studio-focus-ring flex w-full items-center justify-center gap-2 rounded-xl border border-studio-border bg-studio-surface px-3 py-2 text-xs font-medium text-studio-ink hover:bg-studio-elevated"
       >
         <RefreshCw class="h-3.5 w-3.5 text-accent-cyan" />
         <span>{m.debug.hidSummary.readbackButton}</span>
@@ -435,7 +435,7 @@ function ringEventLabel(name: string): string {
             type="button"
             disabled={!deviceStore.isDebugTrack}
             onclick={() => void handleCaptureRam()}
-            class="studio-focus-ring studio-disabled-surface rounded-lg border border-accent-cyan/45 bg-accent-cyan/10 px-2.5 py-1 text-[11px] font-medium text-accent-cyan hover:bg-accent-cyan/20"
+            class="studio-btn-glass studio-focus-ring studio-disabled-surface rounded-lg border border-accent-cyan/45 bg-accent-cyan/10 px-2.5 py-1 text-[11px] font-medium text-accent-cyan hover:bg-accent-cyan/20"
           >
             {m.debug.ampBus.captureRamButton}
           </button>
@@ -544,7 +544,7 @@ function ringEventLabel(name: string): string {
       <button
         type="button"
         onclick={() => logsStore.clear()}
-        class="studio-focus-ring inline-flex items-center gap-1.5 rounded-lg border border-studio-border bg-studio-surface px-2.5 py-1 text-xs text-studio-muted transition-colors hover:border-studio-muted/45 hover:text-studio-ink"
+        class="studio-btn-secondary studio-focus-ring inline-flex items-center gap-1.5 rounded-lg border border-studio-border bg-studio-surface px-2.5 py-1 text-xs text-studio-muted hover:border-studio-muted/45 hover:text-studio-ink"
       >
         <Trash2 class="h-3.5 w-3.5" />
         <span>{m.debug.logs.clearButton}</span>

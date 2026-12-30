@@ -32,6 +32,7 @@ let writing = $state(false);
 let m = $derived(i18nStore.m);
 let hasStashes = $derived(eqWorkbenchStore.stashes.length > 0);
 let isAbViewingStash = $derived(eqWorkbenchStore.abActiveStashId !== null);
+let isComparingDevice = $derived(eqWorkbenchStore.deviceCompareMode);
 
 async function handlePresetChange(event: Event): Promise<void> {
   const next = (event.currentTarget as HTMLSelectElement).value as EqPreset;
@@ -92,16 +93,44 @@ function handleSaveStash(): void {
     <button
       type="button"
       onclick={() => eqWorkbenchStore.resetFlat()}
-      class="inline-flex items-center justify-center gap-1.5 rounded-lg border border-studio-border bg-studio-bg px-2.5 py-1.5 text-[11px] font-medium text-studio-muted transition-colors hover:border-studio-border hover:bg-studio-elevated hover:text-studio-ink lg:justify-start"
+      class="studio-btn-secondary studio-focus-ring inline-flex items-center justify-center gap-1.5 rounded-lg border border-studio-border bg-studio-bg px-2.5 py-1.5 text-[11px] font-medium text-studio-muted hover:border-studio-border hover:bg-studio-elevated hover:text-studio-ink lg:justify-start"
     >
       <RotateCcw class="h-3.5 w-3.5 shrink-0 text-studio-subtle" />
       <span class="truncate">{m.eq.rail.reset}</span>
     </button>
 
+    <!-- 设备 vs 草稿一键对比（无需先手动暂存） -->
+    <button
+      type="button"
+      data-testid="eq-rail-compare-device"
+      aria-pressed={isComparingDevice}
+      onclick={() => eqWorkbenchStore.toggleDeviceVsDraftCompare()}
+      class={`studio-btn-secondary studio-focus-ring inline-flex items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium lg:justify-between ${
+        isComparingDevice
+          ? 'border-accent-emerald/65 bg-accent-emerald/15 text-accent-emerald'
+          : 'border-studio-border bg-studio-bg text-studio-ink hover:border-accent-emerald/50 hover:bg-studio-elevated'
+      }`}
+    >
+      <span class="inline-flex min-w-0 items-center gap-1.5">
+        <ArrowLeftRight
+          class={`h-3.5 w-3.5 shrink-0 ${isComparingDevice ? 'text-accent-emerald' : 'text-studio-subtle'}`}
+        />
+        <span class="truncate">
+          {isComparingDevice ? m.eq.proToolbar.compareDraft : m.eq.proToolbar.compareDevice}
+        </span>
+      </span>
+      {#if eqWorkbenchStore.dirty && !isComparingDevice}
+        <span
+          class="h-1.5 w-1.5 shrink-0 rounded-full bg-accent-amber"
+          aria-hidden="true"
+        ></span>
+      {/if}
+    </button>
+
     <button
       type="button"
       onclick={() => (stashModalOpen = true)}
-      class="inline-flex items-center justify-center gap-1.5 rounded-lg border border-studio-border bg-studio-bg px-2.5 py-1.5 text-[11px] font-medium text-studio-ink transition-colors hover:border-accent-cyan/50 hover:bg-studio-elevated lg:justify-between"
+      class="studio-btn-secondary studio-focus-ring inline-flex items-center justify-center gap-1.5 rounded-lg border border-studio-border bg-studio-bg px-2.5 py-1.5 text-[11px] font-medium text-studio-ink hover:border-accent-cyan/50 hover:bg-studio-elevated lg:justify-between"
     >
       <span class="inline-flex min-w-0 items-center gap-1.5">
         <Bookmark class="h-3.5 w-3.5 shrink-0 text-accent-cyan" />
@@ -118,7 +147,7 @@ function handleSaveStash(): void {
       <button
         type="button"
         onclick={() => eqWorkbenchStore.toggleAbCompare()}
-        class={`inline-flex items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-colors lg:justify-start ${
+        class={`studio-btn-secondary studio-focus-ring inline-flex items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium lg:justify-start ${
           isAbViewingStash
             ? 'border-accent-rose/65 bg-accent-rose/15 text-accent-rose'
             : 'border-studio-border bg-studio-bg text-studio-muted hover:text-studio-ink'
@@ -134,7 +163,7 @@ function handleSaveStash(): void {
     <button
       type="button"
       onclick={onOpenAutoEq}
-      class="inline-flex items-center justify-center gap-1.5 rounded-lg border border-studio-border bg-studio-bg px-2.5 py-1.5 text-[11px] font-medium text-studio-ink transition-colors hover:border-accent-amber/50 hover:bg-studio-elevated lg:justify-start"
+      class="studio-btn-secondary studio-focus-ring inline-flex items-center justify-center gap-1.5 rounded-lg border border-studio-border bg-studio-bg px-2.5 py-1.5 text-[11px] font-medium text-studio-ink hover:border-accent-amber/50 hover:bg-studio-elevated lg:justify-start"
     >
       <Wand2 class="h-3.5 w-3.5 shrink-0 text-accent-amber" />
       <span class="truncate">{m.eq.rail.autoEq}</span>
@@ -143,7 +172,7 @@ function handleSaveStash(): void {
     <button
       type="button"
       onclick={onOpenApo}
-      class="inline-flex items-center justify-center gap-1.5 rounded-lg border border-studio-border bg-studio-bg px-2.5 py-1.5 text-[11px] font-medium text-studio-ink transition-colors hover:border-accent-cyan/50 hover:bg-studio-elevated lg:justify-start"
+      class="studio-btn-secondary studio-focus-ring inline-flex items-center justify-center gap-1.5 rounded-lg border border-studio-border bg-studio-bg px-2.5 py-1.5 text-[11px] font-medium text-studio-ink hover:border-accent-cyan/50 hover:bg-studio-elevated lg:justify-start"
     >
       <FileUp class="h-3.5 w-3.5 shrink-0 text-accent-cyan" />
       <span class="truncate">{m.eq.rail.importExport}</span>
@@ -152,7 +181,7 @@ function handleSaveStash(): void {
     <button
       type="button"
       onclick={onOpenPublish}
-      class="inline-flex items-center justify-center gap-1.5 rounded-lg border border-studio-border bg-studio-bg px-2.5 py-1.5 text-[11px] font-medium text-studio-ink transition-colors hover:border-accent-rose/50 hover:bg-studio-elevated lg:justify-start"
+      class="studio-btn-secondary studio-focus-ring inline-flex items-center justify-center gap-1.5 rounded-lg border border-studio-border bg-studio-bg px-2.5 py-1.5 text-[11px] font-medium text-studio-ink hover:border-accent-rose/50 hover:bg-studio-elevated lg:justify-start"
     >
       <Send class="h-3.5 w-3.5 shrink-0 text-accent-rose" />
       <span class="truncate">{m.eq.rail.upload}</span>
@@ -166,13 +195,23 @@ function handleSaveStash(): void {
     <PersistencePolicyControl switchId="peq_profile" disabled={!deviceStore.canEditPeq} />
   </div>
 
+  <!-- 未写入改动直观提示 -->
+  {#if eqWorkbenchStore.dirty}
+    <div
+      class="hidden items-center justify-center gap-1.5 rounded-lg border border-accent-amber/35 bg-accent-amber/10 px-2 py-1 text-[10px] font-semibold text-accent-amber lg:flex"
+    >
+      <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-accent-amber"></span>
+      <span class="truncate">{m.eq.workbench.dirtyBadge}</span>
+    </div>
+  {/if}
+
   <!-- 主 CTA：写入设备（dirty 时展示精致呼吸点） -->
   <button
     type="button"
     data-testid="eq-write-button"
     disabled={!deviceStore.canEditPeq || writing}
     onclick={() => void handleWrite()}
-    class="studio-focus-ring studio-disabled-accent relative inline-flex min-h-9 shrink-0 items-center justify-center gap-1.5 rounded-xl border border-transparent bg-accent-amber px-3.5 py-2 text-xs font-semibold text-studio-on-accent shadow-sm transition-all hover:opacity-92 active:scale-[0.98] lg:w-full"
+    class="studio-btn-primary studio-focus-ring studio-disabled-accent relative inline-flex min-h-9 shrink-0 items-center justify-center gap-1.5 rounded-xl border border-transparent bg-accent-amber px-3.5 py-2 text-xs font-semibold text-studio-on-accent lg:w-full"
   >
     {#if eqWorkbenchStore.dirty && !writing}
       <span
@@ -215,7 +254,7 @@ function handleSaveStash(): void {
     />
     <button
       type="submit"
-      class="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-accent-cyan px-3 py-1.5 text-xs font-semibold text-studio-on-accent hover:opacity-90"
+      class="studio-focus-ring inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-accent-cyan px-3 py-1.5 text-xs font-semibold text-studio-on-accent transition-opacity hover:opacity-90"
     >
       <Bookmark class="h-3.5 w-3.5" />
       <span>{m.eq.rail.stashSaveCurrent}</span>
@@ -251,14 +290,14 @@ function handleSaveStash(): void {
                   eqWorkbenchStore.loadStash(slot.id);
                   stashModalOpen = false;
                 }}
-                class="rounded-lg border border-studio-border bg-studio-surface px-2 py-1 text-[11px] font-medium text-studio-ink hover:border-accent-cyan/60 hover:text-accent-cyan"
+                class="rounded-lg border border-studio-border bg-studio-surface px-2 py-1 text-[11px] font-medium text-studio-ink transition-colors hover:border-accent-cyan/60 hover:text-accent-cyan"
               >
                 {m.eq.rail.stashLoad}
               </button>
               <button
                 type="button"
                 onclick={() => eqWorkbenchStore.toggleCompareStash(slot.id)}
-                class={`rounded-lg border px-2 py-1 text-[11px] font-medium ${
+                class={`rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors ${
                   eqWorkbenchStore.compareStashId === slot.id
                     ? 'border-accent-rose/60 bg-accent-rose/15 text-accent-rose'
                     : 'border-studio-border bg-studio-surface text-studio-muted hover:text-studio-ink'
@@ -270,7 +309,7 @@ function handleSaveStash(): void {
                 type="button"
                 aria-label={`${m.eq.rail.stashDelete} ${slot.name}`}
                 onclick={() => eqWorkbenchStore.deleteStash(slot.id)}
-                class="rounded-lg border border-studio-border bg-studio-surface p-1 text-studio-subtle hover:border-accent-rose/50 hover:text-accent-rose"
+                class="rounded-lg border border-studio-border bg-studio-surface p-1 text-studio-subtle transition-colors hover:border-accent-rose/50 hover:text-accent-rose"
               >
                 <Trash2 class="h-3.5 w-3.5" />
               </button>

@@ -5,8 +5,10 @@ import {
   AudioLines,
   Bluetooth,
   Gamepad2,
+  Plus,
   PowerOff,
   RefreshCw,
+  Settings2,
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
@@ -17,6 +19,8 @@ import {
   WifiOff,
 } from '@lucide/svelte';
 import {
+  ABSOLUTE_VOLUME_QUICK_TARGETS,
+  clampPreGainDb,
   EQ_PRESETS,
   INPUT_SOURCES,
   LR_BALANCE_LIMITS,
@@ -24,10 +28,13 @@ import {
   volumeStepToDb,
 } from '../lib/constants';
 import { formatCommandError } from '../lib/i18n';
-import { deviceStore, i18nStore } from '../lib/stores';
+import { recommendedPreGainDb } from '../lib/peq-math';
+import { deviceStore, eqWorkbenchStore, i18nStore, quickPeqStore } from '../lib/stores';
+import { isQuickPeqMatchingHardware, type QuickPeqProfile } from '../lib/stores/quick-peq.svelte';
 import AcousticAssistantSlot from './AcousticAssistantSlot.svelte';
 import LinuxUsbAuthCard from './LinuxUsbAuthCard.svelte';
 import PersistencePolicyControl from './PersistencePolicyControl.svelte';
+import QuickPeqManagerModal from './QuickPeqManagerModal.svelte';
 import StudioSwitch from './StudioSwitch.svelte';
 import {
   AppModal,
@@ -43,11 +50,64 @@ import VolumeStepControls from './VolumeStepControls.svelte';
 import VuMeter from './VuMeter.svelte';
 
 const quickEqItems = EQ_PRESETS.map((preset) => ({ id: preset.id }));
+const volumeModeItems = [{ id: 'absolute' as const }, { id: 'relative' as const }];
 
 let showPowerOffConfirmModal = $state(false);
 let powerOffRiskChecked = $state(false);
 let powerOffSubmitting = $state(false);
 let powerOffModalError = $state<string | null>(null);
+let showQuickPeqManagerModal = $state(false);
+let quickPeqModalInitialTab = $state<'workbench' | 'curated' | 'favorites'>('workbench');
+let applyingQuickPeqId = $state<string | null>(null);
+
+function openQuickPeqManager(tab: 'workbench' | 'curated' | 'favorites' = 'workbench'): void {
+  quickPeqModalInitialTab = tab;
+  showQuickPeqManagerModal = true;
+}
+
+function editQuickPeqInWorkbench(profile: QuickPeqProfile): void {
+  eqWorkbenchStore.loadExternalPreset(profile.bands, profile.preGainDb, profile.name);
+  deviceStore.activeSection = 'eq_community';
+}
+
+async function applyQuickPeqProfile(profile: QuickPeqProfile): Promise<void> {
+  if (!deviceStore.canWritePeqHardware) {
+    editQuickPeqInWorkbench(profile);
+    return;
+  }
+  if (applyingQuickPeqId) return;
+  applyingQuickPeqId = profile.id;
+  try {
+    const safePreGain = clampPreGainDb(
+      Math.min(
+        profile.preGainDb,
+        recommendedPreGainDb(profile.bands, deviceStore.snapshot.stream.sampleRateHz),
+      ),
+    );
+    const persist = deviceStore.getSwitchPersistenceMode('peq_profile') === 'persistent';
+    const ok = await deviceStore.applyPeqBands(profile.bands, safePreGain, persist);
+    if (ok) {
+      quickPeqStore.setActiveProfileId(profile.id);
+      deviceStore.notify({ kind: 'eq_preset_applied', preset: 'CustomPeq' });
+    }
+  } finally {
+    applyingQuickPeqId = null;
+  }
+}
+
+function isQuickPeqActive(profile: QuickPeqProfile): boolean {
+  if (!deviceStore.isOnline || deviceStore.snapshot.eqPreset !== 'CustomPeq') {
+    return false;
+  }
+  if (quickPeqStore.activeProfileId === profile.id) {
+    return true;
+  }
+  return isQuickPeqMatchingHardware(
+    profile,
+    deviceStore.snapshot.peqBands,
+    deviceStore.snapshot.preGainDb,
+  );
+}
 
 function openPowerOffConfirm(): void {
   if (!deviceStore.canTriggerDangerPowerOff) return;
@@ -98,6 +158,13 @@ function handleBalanceCommit(value: number): void {
   void deviceStore.setLrBalance(value);
 }
 
+let quickPeqRows = $derived(
+  quickPeqStore.profiles.map((profile) => ({
+    profile,
+    active: isQuickPeqActive(profile),
+    pending: applyingQuickPeqId === profile.id,
+  })),
+);
 let m = $derived(i18nStore.m);
 let activeInputCopy = $derived(m.common.inputs[deviceStore.snapshot.inputSource]);
 let linuxUsbStatus = $derived(deviceStore.linuxUsbPermission);
@@ -120,6 +187,16 @@ let displayedVolumePercent = $derived(
     (deviceStore.displayedVolume / Math.max(1, deviceStore.snapshot.masterVolumeMax)) * 100,
   ),
 );
+let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
+  const notice = deviceStore.lastVolumeDeltaNotice;
+  if (!notice) return null;
+  const deltaText = notice.delta > 0 ? `+${notice.delta}` : `${notice.delta}`;
+  return m.console.gainAndImage.relativeStepFeedback(
+    deltaText,
+    notice.resultVolume,
+    deviceStore.snapshot.masterVolumeMax,
+  );
+});
 </script>
 
 <PageContainer>
@@ -127,7 +204,7 @@ let displayedVolumePercent = $derived(
     <AcousticAssistantSlot bubblePlacement="bottom" />
   </div>
 
-  {#if !deviceStore.isOnline}
+  {#if deviceStore.hydrated && !deviceStore.isOnline}
     {#if linuxUsbDenied}
       <LinuxUsbAuthCard variant="inline" onRetry={() => void deviceStore.refreshSnapshot()} />
     {:else}
@@ -145,7 +222,7 @@ let displayedVolumePercent = $derived(
             <button
               type="button"
               onclick={() => (deviceStore.activeSection = 'settings')}
-              class="inline-flex items-center justify-center gap-1.5 rounded-xl border border-studio-border bg-studio-surface px-3 py-2 text-xs font-medium text-studio-ink hover:bg-studio-elevated"
+              class="studio-btn-secondary studio-focus-ring inline-flex items-center justify-center gap-1.5 rounded-xl border border-studio-border bg-studio-surface px-3 py-2 text-xs font-medium text-studio-ink hover:bg-studio-elevated"
             >
               <ShieldCheck class="h-3.5 w-3.5 text-accent-cyan" />
               <span>{m.console.offlineGuide.linuxRuleMissingButton}</span>
@@ -155,7 +232,7 @@ let displayedVolumePercent = $derived(
           <button
             type="button"
             onclick={() => void deviceStore.refreshSnapshot()}
-            class="inline-flex items-center justify-center gap-2 rounded-xl bg-accent-amber px-3.5 py-2 text-xs font-semibold text-studio-on-accent transition-opacity hover:opacity-90"
+            class="studio-btn-primary studio-focus-ring inline-flex items-center justify-center gap-2 rounded-xl bg-accent-amber px-3.5 py-2 text-xs font-semibold text-studio-on-accent"
           >
             <RefreshCw class="h-3.5 w-3.5" />
             <span>{m.console.offlineGuide.retryButton}</span>
@@ -239,7 +316,7 @@ let displayedVolumePercent = $derived(
           type="button"
           disabled={!deviceStore.canControlMasterVolume}
           onclick={() => void deviceStore.toggleMute()}
-          class={`studio-focus-ring studio-disabled-surface inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors active:scale-[0.98] ${
+          class={`studio-btn-glass studio-focus-ring studio-disabled-surface inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium ${
             deviceStore.snapshot.muted && deviceStore.canControlMasterVolume
               ? 'border-accent-rose/60 bg-accent-rose/15 text-accent-rose'
               : 'border-studio-border bg-studio-surface text-studio-ink hover:border-studio-muted/45 hover:bg-studio-elevated'
@@ -255,7 +332,7 @@ let displayedVolumePercent = $derived(
         </button>
       {/snippet}
 
-      {#if deviceStore.showStockFlashGuard}
+      {#if deviceStore.hydrated && deviceStore.showStockFlashGuard}
         <StatusBanner
           variant="danger"
           compact
@@ -271,13 +348,13 @@ let displayedVolumePercent = $derived(
             <button
               type="button"
               onclick={() => (deviceStore.activeSection = 'firmware')}
-              class="shrink-0 rounded-lg bg-accent-amber px-2.5 py-1.5 text-[11px] font-semibold text-studio-on-accent hover:opacity-90"
+              class="studio-btn-primary studio-focus-ring shrink-0 rounded-lg bg-accent-amber px-2.5 py-1.5 text-[11px] font-semibold text-studio-on-accent"
             >
               {m.console.gainAndImage.upgradeToV2Lite}
             </button>
           {/snippet}
         </StatusBanner>
-      {:else if deviceStore.isV2LiteUacVolumeOnly}
+      {:else if deviceStore.hydrated && deviceStore.isV2LiteUacVolumeOnly}
         <StatusBanner
           variant="info"
           compact
@@ -293,7 +370,7 @@ let displayedVolumePercent = $derived(
             <button
               type="button"
               onclick={() => (deviceStore.activeSection = 'firmware')}
-              class="shrink-0 rounded-lg bg-accent-cyan px-2.5 py-1.5 text-[11px] font-semibold text-studio-on-accent hover:opacity-90"
+              class="studio-btn-primary studio-focus-ring shrink-0 rounded-lg bg-accent-cyan px-2.5 py-1.5 text-[11px] font-semibold text-studio-on-accent"
             >
               {m.console.gainAndImage.upgradeToV2Full}
             </button>
@@ -302,12 +379,42 @@ let displayedVolumePercent = $derived(
       {/if}
 
       <div class="rounded-xl border border-studio-border-soft bg-studio-bg/70 p-4">
-        <div class="mb-2 flex items-baseline justify-between gap-2">
+        <div class="mb-2.5 flex flex-wrap items-center justify-between gap-2">
           <span class="text-xs text-studio-muted">
             {m.console.gainAndImage.masterVolumeLabel(PEQ_LIMITS.MASTER_VOL_MAX)}
           </span>
+          <LiquidGlassSegment
+            items={volumeModeItems}
+            value={deviceStore.volumeControlMode}
+            layout="fit"
+            role="radiogroup"
+            ariaLabel={m.console.gainAndImage.volumeModeAriaLabel}
+            slotName="console-volume-mode"
+            accent="amber"
+            disabled={!deviceStore.canControlMasterVolume}
+            trackClass="shrink-0 rounded-lg p-0.5 text-[11px]"
+            itemClass="flex items-center justify-center whitespace-nowrap rounded-md px-2.5 py-1 font-medium"
+            onChange={(next) => deviceStore.setVolumeControlMode(next)}
+          >
+            {#snippet item({ item: entry, active })}
+              <span
+                class={!deviceStore.canControlMasterVolume
+                  ? 'text-studio-disabled'
+                  : active
+                    ? 'text-accent-amber'
+                    : 'text-studio-muted'}
+              >
+                {entry.id === 'absolute'
+                  ? m.console.gainAndImage.volumeModeAbsoluteLabel
+                  : m.console.gainAndImage.volumeModeRelativeLabel}
+              </span>
+            {/snippet}
+          </LiquidGlassSegment>
+        </div>
+
+        <div class="mb-2.5 flex min-h-[36px] flex-wrap items-center justify-between gap-2">
           <div class="flex shrink-0 items-baseline gap-2 font-mono tabular-nums">
-            <span class="min-w-[4.75rem] text-right text-2xl font-bold text-studio-ink">
+            <span class="min-w-[4.75rem] text-2xl font-bold text-studio-ink">
               {#if !deviceStore.isOnline}
                 --
               {:else if deviceStore.showStockFlashGuard || deviceStore.isV2LiteUacVolumeOnly}
@@ -318,39 +425,141 @@ let displayedVolumePercent = $derived(
                 {displayedVolumePercent}%
               {/if}
             </span>
-            <span class="min-w-[6.75rem] text-right text-xs text-accent-amber">
+            <span class="min-w-[6.75rem] text-xs text-accent-amber">
               {deviceStore.displayedVolume}/{deviceStore.snapshot.masterVolumeMax} · {displayedVolumeDb.toFixed(1)} dB
             </span>
           </div>
+
+          {#if deviceStore.volumeControlMode === 'absolute'}
+            {#if deviceStore.canControlMasterVolume}
+              <div class="flex shrink-0 items-center gap-2">
+                <span class="text-[10.5px] text-studio-subtle">
+                  {m.console.gainAndImage.absolutePersistenceLabel}
+                </span>
+                <PersistencePolicyControl
+                  switchId="master_volume"
+                  disabled={!deviceStore.canControlMasterVolume}
+                />
+              </div>
+            {/if}
+          {:else if formattedVolumeDeltaNotice}
+            <span
+              data-testid="console-volume-delta-notice"
+              class="inline-flex shrink-0 items-center rounded-md border border-accent-cyan/45 bg-accent-cyan/12 px-2 py-0.5 font-mono text-[11px] font-semibold text-accent-cyan tabular-nums"
+            >
+              {formattedVolumeDeltaNotice}
+            </span>
+          {:else if deviceStore.canControlMasterVolume}
+            <span
+              title={m.common.persistence.temporaryOnlyTooltip}
+              class="inline-flex shrink-0 items-center rounded-md border border-accent-cyan/35 bg-accent-cyan/10 px-2 py-0.5 text-[10px] font-medium text-accent-cyan"
+            >
+              {m.common.persistence.temporaryOnlyBadge}
+            </span>
+          {/if}
         </div>
-        <StudioSlider
-          min={0}
-          max={PEQ_LIMITS.MASTER_VOL_MAX}
-          step={1}
-          disabled={!deviceStore.canControlMasterVolume}
-          value={deviceStore.displayedVolume}
-          ariaLabel={m.console.gainAndImage.masterVolumeAriaLabel}
-          accentColor="var(--color-accent-amber)"
-          onpointerdown={() => deviceStore.beginVolumeDrag()}
-          onpointerup={() => void deviceStore.endVolumeDrag()}
-          onpointercancel={() => void deviceStore.endVolumeDrag()}
-          oninput={handleVolumeInput}
-          onchange={handleVolumeCommit}
-        />
-        <div class="mt-1.5 flex justify-between font-mono text-[10px] text-studio-subtle tabular-nums">
-          <span>-45.0 dB (0)</span>
-          <span>-33.8 dB (4)</span>
-          <span>-22.5 dB (8)</span>
-          <span>-11.3 dB (12)</span>
-          <span>0.0 dB (16)</span>
-        </div>
-        <div class="mt-3">
-          <VolumeStepControls />
-        </div>
+
+        {#if deviceStore.volumeControlMode === 'absolute'}
+          <StudioSlider
+            min={0}
+            max={PEQ_LIMITS.MASTER_VOL_MAX}
+            step={1}
+            disabled={!deviceStore.canControlMasterVolume}
+            value={deviceStore.displayedVolume}
+            ariaLabel={m.console.gainAndImage.masterVolumeAriaLabel}
+            accentColor="var(--color-accent-amber)"
+            onpointerdown={() => deviceStore.beginVolumeDrag()}
+            onpointerup={() => void deviceStore.endVolumeDrag()}
+            onpointercancel={() => void deviceStore.endVolumeDrag()}
+            oninput={handleVolumeInput}
+            onchange={handleVolumeCommit}
+          />
+          <div class="mt-1.5 flex justify-between font-mono text-[10px] text-studio-subtle tabular-nums">
+            <span>-45.0 dB (0)</span>
+            <span>-33.8 dB (4)</span>
+            <span>-22.5 dB (8)</span>
+            <span>-11.3 dB (12)</span>
+            <span>0.0 dB (16)</span>
+          </div>
+
+          <div
+            role="group"
+            aria-label={m.console.gainAndImage.absolutePresetsAriaLabel}
+            class="mt-3 grid grid-cols-4 gap-1.5"
+          >
+            {#each ABSOLUTE_VOLUME_QUICK_TARGETS as target (target.step)}
+              {const isActiveTarget = $derived(
+                deviceStore.canControlMasterVolume && deviceStore.displayedVolume === target.step,
+              )}
+              <button
+                type="button"
+                disabled={!deviceStore.canControlMasterVolume}
+                aria-label={m.console.gainAndImage.absolutePresetAriaLabel(target.percent, target.step)}
+                aria-pressed={isActiveTarget}
+                onclick={() => void deviceStore.commitMasterVolume(target.step)}
+                class={`studio-btn-glass studio-focus-ring studio-disabled-surface inline-flex min-h-8 items-center justify-center rounded-lg border font-mono text-xs font-semibold tabular-nums ${
+                  isActiveTarget
+                    ? 'border-accent-amber/60 bg-accent-amber/15 text-accent-amber'
+                    : 'border-studio-border bg-studio-surface text-studio-ink hover:border-studio-muted/45 hover:bg-studio-elevated'
+                }`}
+              >
+                {target.percent}% ({target.step})
+              </button>
+            {/each}
+          </div>
+
+          <p class="mt-2.5 text-[11px] leading-relaxed text-studio-subtle">
+            {m.console.gainAndImage.absoluteModeHint}
+          </p>
+        {:else}
+          <div
+            role="progressbar"
+            aria-label={m.console.gainAndImage.relativeIndicatorAriaLabel}
+            aria-valuemin={0}
+            aria-valuemax={deviceStore.snapshot.masterVolumeMax}
+            aria-valuenow={deviceStore.displayedVolume}
+            class="relative h-2.5 w-full overflow-hidden rounded-full border border-studio-border-soft bg-studio-surface/90"
+          >
+            <div
+              class={`h-full rounded-full transition-[width] duration-150 ${
+                !deviceStore.canControlMasterVolume
+                  ? 'bg-studio-border'
+                  : deviceStore.snapshot.muted
+                    ? 'bg-accent-rose/70'
+                    : 'bg-accent-amber'
+              }`}
+              style:width={`${displayedVolumePercent}%`}
+            ></div>
+          </div>
+
+          <div class="mt-3">
+            <VolumeStepControls extended showMuteButton />
+          </div>
+
+          <SettingRow
+            surface="plain"
+            title={m.console.gainAndImage.relativeUnmuteOnUpTitle}
+            description={m.console.gainAndImage.relativeUnmuteOnUpDesc}
+            class="mt-3 border-t border-studio-border-soft pt-2.5"
+          >
+            {#snippet control()}
+              <StudioSwitch
+                checked={deviceStore.volumeUnmuteOnUp}
+                disabled={!deviceStore.canControlMasterVolume}
+                label={m.console.gainAndImage.relativeUnmuteOnUpAriaLabel}
+                onChange={() => deviceStore.setVolumeUnmuteOnUp(!deviceStore.volumeUnmuteOnUp)}
+              />
+            {/snippet}
+          </SettingRow>
+
+          <p class="mt-2 text-[11px] leading-relaxed text-studio-subtle">
+            {m.console.gainAndImage.relativeModeHint}
+          </p>
+        {/if}
       </div>
 
       <div class="space-y-3 rounded-xl border border-studio-border-soft bg-studio-bg/70 p-4">
-        <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex min-h-[36px] flex-wrap items-center justify-between gap-2">
           <div class="flex flex-wrap items-center gap-2">
             <SlidersHorizontal class="h-3.5 w-3.5 text-accent-cyan" />
             <span class="text-xs font-medium text-studio-ink">{m.console.gainAndImage.lrBalanceLabel}</span>
@@ -509,9 +718,14 @@ let displayedVolumePercent = $derived(
           slotName="console-quick-eq"
           accent="cyan"
           disabled={!deviceStore.canSwitchEqPreset}
-          trackClass="gap-1 p-1"
-          itemClass="flex items-center justify-center rounded-lg px-2.5 py-1.5 text-xs font-medium"
-          onChange={(next) => void deviceStore.setEqPreset(next)}
+          trackClass="w-full gap-0.5 p-1"
+          itemClass="flex flex-auto items-center justify-center whitespace-nowrap rounded-lg px-1 py-1.5 text-[11px] font-medium"
+          onChange={(next) => {
+            if (next !== 'CustomPeq') {
+              quickPeqStore.setActiveProfileId(null);
+            }
+            void deviceStore.setEqPreset(next);
+          }}
         >
           {#snippet item({ item: entry, active })}
             <span
@@ -525,6 +739,91 @@ let displayedVolumePercent = $derived(
             </span>
           {/snippet}
         </LiquidGlassSegment>
+
+        <div class="mt-3 border-t border-studio-border-soft pt-3">
+          <div class="mb-2 flex items-center justify-between gap-2">
+            <div class="flex min-w-0 items-center gap-1.5">
+              <span class="truncate text-[11px] font-semibold text-studio-ink">
+                {m.console.quickPeq.sectionTitle}
+              </span>
+              {#if quickPeqStore.count > 0}
+                <span class="rounded border border-studio-border-soft bg-studio-surface px-1.5 py-0.5 font-mono text-[10px] text-studio-subtle tabular-nums">
+                  {quickPeqStore.count}
+                </span>
+              {/if}
+            </div>
+            <div class="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="console-quick-peq-add-btn"
+                onclick={() => openQuickPeqManager('workbench')}
+                class="studio-btn-glass studio-focus-ring inline-flex items-center gap-1 rounded-lg border border-accent-cyan/40 bg-accent-cyan/10 px-2 py-1 text-[10.5px] font-medium text-accent-cyan hover:bg-accent-cyan/18"
+              >
+                <Plus class="h-3 w-3" />
+                <span>{m.console.quickPeq.addButton}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="console-quick-peq-manage-btn"
+                onclick={() => openQuickPeqManager('curated')}
+                class="studio-btn-secondary studio-focus-ring inline-flex items-center gap-1 rounded-lg border border-studio-border bg-studio-surface px-2 py-1 text-[10.5px] font-medium text-studio-muted hover:text-studio-ink"
+              >
+                <Settings2 class="h-3 w-3" />
+                <span>{m.console.quickPeq.manageButton}</span>
+              </button>
+            </div>
+          </div>
+
+          {#if quickPeqStore.profiles.length === 0}
+            <p class="text-[11px] leading-relaxed text-studio-subtle">
+              {m.console.quickPeq.emptyHint}
+            </p>
+          {:else}
+            <div class="grid grid-cols-2 gap-1.5">
+              {#each quickPeqRows as { profile, active, pending } (profile.id)}
+                <div
+                  data-testid="console-quick-peq-item"
+                  class={`flex min-w-0 items-center rounded-lg border transition-colors ${
+                    active
+                      ? 'border-accent-cyan/55 bg-accent-cyan/14 text-accent-cyan'
+                      : 'border-studio-border bg-studio-surface/90 text-studio-ink hover:border-studio-muted/50'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    disabled={pending}
+                    title={deviceStore.canWritePeqHardware
+                      ? m.console.quickPeq.applyTooltip(profile.name)
+                      : m.console.quickPeq.previewTooltip(profile.name)}
+                    onclick={() => void applyQuickPeqProfile(profile)}
+                    class="studio-focus-ring flex min-w-0 flex-1 items-center gap-1.5 rounded-l-lg px-2 py-1.5 text-left text-[11px] font-medium"
+                  >
+                    <span
+                      class={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                        active ? 'bg-accent-cyan' : 'bg-studio-border'
+                      }`}
+                    ></span>
+                    <span class="truncate">{profile.name}</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`${m.console.quickPeq.editInWorkbenchTooltip} ${profile.name}`}
+                    title={m.console.quickPeq.editInWorkbenchTooltip}
+                    onclick={() => editQuickPeqInWorkbench(profile)}
+                    class="studio-focus-ring shrink-0 rounded-r-lg px-1.5 py-1.5 text-studio-subtle transition-colors hover:text-accent-amber"
+                  >
+                    <SlidersHorizontal class="h-3 w-3" />
+                  </button>
+                </div>
+              {/each}
+            </div>
+            {#if !deviceStore.canWritePeqHardware}
+              <p class="mt-1.5 text-[10.5px] leading-snug text-studio-subtle">
+                {m.console.quickPeq.previewOnlyHint}
+              </p>
+            {/if}
+          {/if}
+        </div>
       </div>
     </SectionCard>
   </div>
@@ -549,7 +848,7 @@ let displayedVolumePercent = $derived(
         type="button"
         disabled={!deviceStore.canUseBtAdvanced}
         onclick={() => void deviceStore.btEnterPairing()}
-        class="studio-focus-ring studio-disabled-surface inline-flex items-center gap-1.5 rounded-xl border border-studio-border bg-studio-surface px-3 py-1.5 text-xs font-medium text-studio-ink transition-colors hover:border-studio-muted/45 hover:bg-studio-elevated active:scale-[0.98]"
+        class="studio-btn-glass studio-focus-ring studio-disabled-surface inline-flex items-center gap-1.5 rounded-xl border border-studio-border bg-studio-surface px-3 py-1.5 text-xs font-medium text-studio-ink hover:border-studio-muted/45 hover:bg-studio-elevated"
       >
         <Bluetooth class="h-3.5 w-3.5 text-led-bt" />
         <span>{m.console.btControls.enterPairingButton}</span>
@@ -559,7 +858,7 @@ let displayedVolumePercent = $derived(
         type="button"
         disabled={!deviceStore.canUseBtAdvanced}
         onclick={() => void deviceStore.btClearPdl()}
-        class="studio-focus-ring studio-disabled-surface inline-flex items-center gap-1.5 rounded-xl border border-studio-border bg-studio-surface px-3 py-1.5 text-xs font-medium text-studio-muted transition-colors hover:border-studio-muted/45 hover:text-studio-ink active:scale-[0.98]"
+        class="studio-btn-secondary studio-focus-ring studio-disabled-surface inline-flex items-center gap-1.5 rounded-xl border border-studio-border bg-studio-surface px-3 py-1.5 text-xs font-medium text-studio-muted hover:border-studio-muted/45 hover:text-studio-ink"
       >
         <Trash2 class="h-3.5 w-3.5 text-accent-amber" />
         <span>{m.console.btControls.clearPdlButton}</span>
@@ -569,7 +868,7 @@ let displayedVolumePercent = $derived(
         type="button"
         disabled={!deviceStore.canTriggerDangerPowerOff}
         onclick={openPowerOffConfirm}
-        class="studio-focus-ring studio-disabled-surface inline-flex items-center gap-1.5 rounded-xl border border-accent-rose/55 bg-accent-rose/12 px-3 py-1.5 text-xs font-semibold text-accent-rose transition-colors hover:bg-accent-rose/20 active:scale-[0.98]"
+        class="studio-btn-danger studio-focus-ring studio-disabled-surface inline-flex items-center gap-1.5 rounded-xl border border-accent-rose/55 bg-accent-rose/12 px-3 py-1.5 text-xs font-semibold text-accent-rose hover:bg-accent-rose/20"
       >
         <PowerOff class="h-3.5 w-3.5" />
         <span>{m.console.btControls.dangerPowerOffButton}</span>
@@ -619,7 +918,7 @@ let displayedVolumePercent = $derived(
       type="button"
       disabled={powerOffSubmitting}
       onclick={() => handlePowerOffOpenChange(false)}
-      class="studio-focus-ring studio-disabled-surface rounded-xl border border-studio-border bg-studio-surface px-3.5 py-1.5 text-xs font-medium text-studio-muted hover:text-studio-ink"
+      class="studio-btn-secondary studio-focus-ring studio-disabled-surface rounded-xl border border-studio-border bg-studio-surface px-3.5 py-1.5 text-xs font-medium text-studio-muted hover:text-studio-ink"
     >
       {m.console.btControls.cancelButton}
     </button>
@@ -627,10 +926,18 @@ let displayedVolumePercent = $derived(
       type="button"
       disabled={!powerOffRiskChecked || powerOffSubmitting}
       onclick={() => void confirmClearBtAndPowerOff()}
-      class="studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-xl border border-transparent bg-[#e11d48] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#be123c]"
+      class="studio-btn-danger studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-xl border border-transparent bg-[#e11d48] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#be123c]"
     >
       <PowerOff class="h-3.5 w-3.5" />
       <span>{m.console.btControls.confirmExecuteButton}</span>
     </button>
   {/snippet}
 </AppModal>
+
+<QuickPeqManagerModal
+  open={showQuickPeqManagerModal}
+  initialTab={quickPeqModalInitialTab}
+  onOpenChange={(next) => (showQuickPeqManagerModal = next)}
+  onApplyProfile={(profile) => void applyQuickPeqProfile(profile)}
+  onEditInWorkbench={editQuickPeqInWorkbench}
+/>

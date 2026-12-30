@@ -6,6 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use mm3a_core::{OtaProgress, OtaReport};
 use mm3a_protocol::FirmwareTrack;
+use mm3a_storage::{StorageError, StoragePaths};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
@@ -25,13 +26,18 @@ pub const MAX_NDJSON_LINE_BYTES: usize = 256 * 1024;
 /// 默认事件广播通道容量。
 pub const DEFAULT_EVENT_CHANNEL_CAPACITY: usize = 256;
 
+/// 解析与 Studio / `mm3a-cli` 共享的跨进程存储目录集合。
+pub fn resolve_shared_storage_paths() -> Result<StoragePaths, StorageError> {
+    StoragePaths::resolve_shared()
+}
+
 /// 返回平台默认的单拥有者守护进程跨进程通信端点路径。
 ///
-/// 与 `mm3a-cli` 的 `default_daemon_endpoint` 保持唯一约定：
+/// 与 `mm3a-cli` / Studio 的 `default_daemon_endpoint` 保持唯一约定：
 /// - Unix（Linux / macOS）：优先 `$XDG_RUNTIME_DIR/mm3a-daemon.sock`；
-///   无 `XDG_RUNTIME_DIR` 时回退至 `$HOME/.cache/mm3a-studio/mm3a-daemon.sock`
-///   （若 `$HOME` 亦缺失则回退至用户专属 `/tmp/mm3a-studio-<uid>/mm3a-daemon.sock`），
-///   避免多用户共享 `/tmp` 目录预占风险；
+///   无 `XDG_RUNTIME_DIR` 时通过 `mm3a_storage::StoragePaths::resolve_shared()` 落于共享 `cache_dir/mm3a-daemon.sock`
+///   （若环境变量亦缺失则回退至用户专属 `/tmp/mm3a-studio-<uid>/mm3a-daemon.sock`），
+///   避免多用户共享 `/tmp` 目录预占风险并统一 macOS / Linux 多进程路径；
 /// - Windows：`\\.\pipe\mm3a-daemon`。
 pub fn default_daemon_endpoint() -> PathBuf {
     #[cfg(unix)]
@@ -41,13 +47,8 @@ pub fn default_daemon_endpoint() -> PathBuf {
         {
             return PathBuf::from(dir).join("mm3a-daemon.sock");
         }
-        if let Some(home) = std::env::var_os("HOME")
-            && !home.is_empty()
-        {
-            return PathBuf::from(home)
-                .join(".cache")
-                .join("mm3a-studio")
-                .join("mm3a-daemon.sock");
+        if let Ok(paths) = StoragePaths::resolve_shared() {
+            return paths.cache_dir.join("mm3a-daemon.sock");
         }
         PathBuf::from("/tmp")
             .join(format!("mm3a-studio-{}", fallback_unix_user_tag()))

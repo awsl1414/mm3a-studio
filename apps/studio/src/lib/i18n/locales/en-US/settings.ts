@@ -16,7 +16,6 @@ export const settings = {
     activeBadge: 'Active',
     darkSchemeLabel: 'Dark Base',
     lightSchemeLabel: 'Light Base',
-    secretLockedHint: 'Hidden theme appears here once unlocked',
     newThemeButton: 'New Custom Theme',
     importJsonButton: 'Import JSON Theme',
     emptyCustomHint:
@@ -142,8 +141,6 @@ export const settings = {
     openStudioButton: 'Open Mascot Studio',
     resetConfigButton: 'Reset Defaults',
     personaTitle: 'Original Built-in Characters',
-    personaDesc:
-      'Three original chibi anime vector characters with 10 live expressions synced to device states',
     nameTitle: 'Custom Nickname',
     namePlaceholder: 'Leave blank for default character name (max 16 chars)',
     sizeTitle: 'Sidebar Card Size',
@@ -235,6 +232,120 @@ export const settings = {
         desc: 'Show a one-time notice the first time closing the main window keeps the app in the tray',
         ariaLabel: 'Minimize to tray hint notification',
       },
+    },
+  },
+  ambient: {
+    title: 'Ambient Effects & Seasonal Surprises',
+    subtitle:
+      'Optional subtle visual atmosphere and seasonal surprises, off by default for focused listening',
+    modeLabel: 'Full-Window Atmosphere',
+    intensityLabel: 'Effect Density',
+    modes: {
+      off: { name: 'Off', desc: 'Clean zero-particle interface, enabled by default' },
+      snowfall: {
+        name: 'Winter Snowfall',
+        desc: 'Three-layer crystalline snow drifting gently in the breeze',
+      },
+      'sakura-petals': {
+        name: 'Sakura Petals',
+        desc: 'Dimensional cherry blossom petals swirling in a soft breeze',
+      },
+      'starlight-aurora': {
+        name: 'Starlight Aurora',
+        desc: 'Soft aurora ribbons with delicate stardust meteors',
+      },
+      'soundwave-fireflies': {
+        name: 'Soundwave Fireflies',
+        desc: 'Luminous acoustic motes breathing gently with live audio levels',
+      },
+      'festive-seasonal': {
+        name: 'Seasonal Festive',
+        desc: 'Automatically adapts atmosphere for classic and seasonal holidays',
+      },
+    },
+    intensities: {
+      subtle: 'Subtle',
+      balanced: 'Balanced',
+      vivid: 'Vivid',
+    },
+    festiveToggleTitle: 'Seasonal & Interactive Surprises',
+    festiveToggleDesc:
+      'Present interactive seasonal drops and Starlight Mia holiday greetings across 15 classic and festive dates',
+    previewSectionTitle: 'Interactive Preview',
+    previewFestivalLabel: 'Preview Festival',
+    previewFestivalDrop: 'Trigger Festival Drop',
+    previewChristmasGifts: 'Try Christmas Gift Drop',
+    previewFireworks: 'Launch Stardust Fireworks',
+    previewHint: 'Preview seasonal drops and fireworks anytime without changing your system date',
+    suppressedPureMonitor:
+      'Pure Monitor mode is active. Ambient effects and seasonal surprises are paused.',
+    suppressedReducedMotion:
+      'Respecting your system reduced-motion preference. Particle effects and seasonal drops are paused.',
+    activeFestivalBadge: (name: string) => `Today · ${name}`,
+    defaultOffBadge: 'Off by Default',
+  },
+  backup: {
+    title: 'Local Data & Backup',
+    subtitle:
+      'Export or restore your tuning profiles, custom target curves, room measurements and workspace preferences across devices',
+    privacyNote:
+      'All sensitive keys and account sign-in credentials are automatically excluded from backup files.',
+    exportTitle: 'Export Backup File',
+    exportDesc:
+      'Save a sanitized backup file locally for quick recovery after reinstalling or moving to another device',
+    exportButton: 'Export Backup',
+    exportingButton: 'Exporting...',
+    exportSuccess: (fileName: string) => `Backup saved as ${fileName}`,
+    importTitle: 'Restore from Backup',
+    importDesc: 'Choose a previously exported backup file or paste backup content directly',
+    modeLabel: 'Restore Mode',
+    modes: {
+      merge_keep_newer: {
+        label: 'Merge (Keep Newer)',
+        desc: 'Keep newer local records and apply only missing or more recent entries from the backup',
+      },
+      replace_all: {
+        label: 'Replace All',
+        desc: 'Creates an automatic local safety copy first, then replaces current records with the backup',
+      },
+    },
+    pickFileButton: 'Choose Backup File',
+    pasteToggleButton: 'Paste Text',
+    pastePlaceholder: 'Paste previously exported backup content here',
+    importConfirmButton: 'Restore Data',
+    importingButton: 'Restoring...',
+    cancelButton: 'Cancel',
+    emptyInputError: 'Choose a backup file or paste valid backup content first.',
+    importSuccess: (summary: string) => `Local data restored (${summary}).`,
+    summaryParts: {
+      peq: (count: number) => `${count} tuning profiles`,
+      targets: (count: number) => `${count} target curves`,
+      measurements: (count: number) => `${count} room measurements`,
+      favorites: (count: number) => `${count} favorite items`,
+      settings: (count: number) => `${count} preference entries`,
+      empty: 'no new or updated entries',
+    },
+    maintenance: {
+      sectionTitle: 'Storage Health & Cache Cleanup',
+      sectionDesc:
+        'Check local data status and clear rebuildable cache without affecting your tuning profiles, preferences or account credentials',
+      healthLabel: 'Data Status',
+      healthOk: 'Healthy',
+      healthRecovered: 'Auto-Recovered',
+      healthWarning: 'Cleanup Suggested',
+      statsRecordsLabel: 'Stored Records',
+      statsSummary: (profiles: number, curves: number, favorites: number) =>
+        `${profiles} profiles · ${curves} curves · ${favorites} favorites`,
+      statsSpaceLabel: 'Space Used',
+      statsSpaceDetail: (totalText: string, cacheText: string) =>
+        `${totalText} total (${cacheText} cache)`,
+      lastFreedLabel: 'Last Cleanup Freed',
+      lastFreedNone: 'Already compact',
+      cleanButton: 'Clear Cache & Optimize',
+      cleaningButton: 'Optimizing...',
+      cleanSuccessFreed: (freedText: string) => `Storage optimized. Freed ${freedText} of cache.`,
+      cleanSuccessCompact: 'Storage optimized. Local storage is already compact.',
+      loadingHint: 'Loading local storage summary...',
     },
   },
 } satisfies Messages['settings'];

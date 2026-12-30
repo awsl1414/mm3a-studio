@@ -315,33 +315,42 @@ function handleFileChange(event: Event): void {
         {/snippet}
       </SettingRow>
 
-      <SettingRow title={copy.floatingCompanionTitle} description={copy.floatingCompanionDesc}>
-        {#snippet control()}
-          <StudioSwitch
-            checked={mascotStore.floatingCompanion}
-            label={copy.floatingCompanionTitle}
-            onChange={(checked) => mascotStore.setFloatingCompanion(checked)}
-          />
-        {/snippet}
-      </SettingRow>
+      {#if !deviceStore.platform.isMobile && mascotStore.desktopState.supported}
+        <SettingRow title={copy.floatingCompanionTitle} description={copy.floatingCompanionDesc}>
+          {#snippet control()}
+            <StudioSwitch
+              checked={mascotStore.desktopPetOpen}
+              disabled={themeStore.pureMonitorMode}
+              label={copy.floatingCompanionTitle}
+              onChange={(checked) => {
+                if (checked) {
+                  void mascotStore.releaseToDesktop('user_summon');
+                } else {
+                  void mascotStore.recallToSidebar('user_recall');
+                }
+              }}
+            />
+          {/snippet}
+        </SettingRow>
 
-      {#if mascotStore.floatingCompanion}
-        <div class="rounded-xl border border-studio-border-soft bg-studio-surface px-3.5 py-2.5">
-          <div class="flex items-center justify-between text-xs">
-            <span class="font-medium text-studio-ink">{copy.floatingOpacityLabel}</span>
-            <span class="font-mono text-xs text-accent-cyan tabular-nums">{opacityPercent}%</span>
+        {#if mascotStore.desktopPetOpen}
+          <div class="rounded-xl border border-studio-border-soft bg-studio-surface px-3.5 py-2.5">
+            <div class="flex items-center justify-between text-xs">
+              <span class="font-medium text-studio-ink">{copy.floatingOpacityLabel}</span>
+              <span class="font-mono text-xs text-accent-cyan tabular-nums">{opacityPercent}%</span>
+            </div>
+            <StudioSlider
+              min={MASCOT_LIMITS.FLOATING_OPACITY_MIN}
+              max={MASCOT_LIMITS.FLOATING_OPACITY_MAX}
+              step={0.01}
+              value={mascotStore.floatingOpacity}
+              ariaLabel={copy.floatingOpacityLabel}
+              accentColor="var(--color-accent-cyan)"
+              class="mt-1.5"
+              oninput={(val) => mascotStore.setFloatingOpacity(val)}
+            />
           </div>
-          <StudioSlider
-            min={MASCOT_LIMITS.FLOATING_OPACITY_MIN}
-            max={MASCOT_LIMITS.FLOATING_OPACITY_MAX}
-            step={0.01}
-            value={mascotStore.floatingOpacity}
-            ariaLabel={copy.floatingOpacityLabel}
-            accentColor="var(--color-accent-cyan)"
-            class="mt-1.5"
-            oninput={(val) => mascotStore.setFloatingOpacity(val)}
-          />
-        </div>
+        {/if}
       {/if}
 
       <SettingRow title={copy.pureMonitorTitle} description={copy.pureMonitorDesc}>

@@ -20,6 +20,7 @@ mm3a-core.workspace = true
 mm3a-daemon.workspace = true
 mm3a-fot.workspace = true
 mm3a-protocol.workspace = true
+mm3a-storage.workspace = true
 mm3a-transport.workspace = true
 schemars.workspace = true
 serde.workspace = true

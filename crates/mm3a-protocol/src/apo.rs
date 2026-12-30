@@ -1,6 +1,6 @@
 //! Equalizer APO 与 REW（Room EQ Wizard）参数均衡器文本格式双向解析与序列化器。
 //!
-//! 严格校验频段参数并将启用段数限制在 MM3A 硬件 8 段上限内（超出立即返回错误，绝不静默截断）；
+//! 严格校验频段参数并将启用段数限制在当前设备真实硬件上限（`1..=18`）内（超出立即返回错误，绝不静默截断）；
 //! 生成设备配置时强制将正值 `Preamp` 钳位至 `<= 0.0 dB` 并叠加 RBJ 峰值防削波保护（勘误 E-07）。
 
 use std::fmt::Write as _;
@@ -8,11 +8,12 @@ use std::fmt::Write as _;
 use serde::{Deserialize, Serialize};
 
 use crate::constants::{
-    APO_DEFAULT_Q, AUTOEQ_DEFAULT_SAMPLE_RATE_HZ, PEQ_BAND_COUNT, PRE_GAIN_MAX_DB, PRE_GAIN_MIN_DB,
+    APO_DEFAULT_Q, AUTOEQ_DEFAULT_SAMPLE_RATE_HZ, PEQ_BAND_COUNT, PEQ_BAND_COUNT_MAX,
+    PRE_GAIN_MAX_DB, PRE_GAIN_MIN_DB,
 };
 use crate::dsp::recommended_pre_gain_db;
 use crate::error::ProtocolError;
-use crate::hid::validate_peq_band;
+use crate::hid::validate_peq_band_with_limit;
 use crate::pregain::clamp_pre_gain_db;
 use crate::types::{FilterType, PeqBand};
 
@@ -21,16 +22,27 @@ use crate::types::{FilterType, PeqBand};
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct ApoPeqDocument {
     /// 原始文本中声明的前置增益（dB），允许保留导入时的原始值用于展示；
-    /// 转换为 MM3A 设备配置时通过 [`ApoPeqDocument::to_safe_mm3a_peq`] 强制钳位 `<= 0.0 dB`。
+    /// 转换为 MM3A 设备配置时通过 [`ApoPeqDocument::to_safe_mm3a_peq_with_limit`] 强制钳位 `<= 0.0 dB`。
     pub preamp_db: Option<f32>,
-    /// 解析出的启用频段列表（长度 `<= 8`）。
+    /// 解析出的启用频段列表（长度 `<= max_bands`，最大 18 段）。
     pub bands: Vec<PeqBand>,
 }
 
 impl ApoPeqDocument {
-    /// 转换为可直接下发 MM3A 的 8 段固定数组与安全防削波 `PRE_GAIN`（严格 `<= 0.0 dB`）。
+    /// 按设备真实段数上限（`1..=18`）转换为可直接下发 MM3A 的全量频段列表与安全防削波 `PRE_GAIN`（严格 `<= 0.0 dB`）。
+    ///
+    /// 未用槽位自动补齐为 `PeqBand::off(idx)`，超过 `max_bands` 时显式报错绝不静默截断。
     #[allow(clippy::cast_possible_truncation)]
-    pub fn to_safe_mm3a_peq(&self) -> Result<([PeqBand; PEQ_BAND_COUNT], f32), ProtocolError> {
+    pub fn to_safe_mm3a_peq_with_limit(
+        &self,
+        max_bands: usize,
+    ) -> Result<(Vec<PeqBand>, f32), ProtocolError> {
+        if max_bands == 0 || max_bands > PEQ_BAND_COUNT_MAX {
+            return Err(ProtocolError::InvalidParameter {
+                field: "max_bands",
+                reason: format!("期望范围 1..={PEQ_BAND_COUNT_MAX}，实际为 {max_bands}"),
+            });
+        }
         if let Some(preamp) = self.preamp_db
             && !preamp.is_finite()
         {
@@ -42,28 +54,22 @@ impl ApoPeqDocument {
             .iter()
             .filter(|b| b.filter_type != FilterType::Off)
             .collect();
-        if enabled.len() > PEQ_BAND_COUNT {
+        if enabled.len() > max_bands {
             return Err(ProtocolError::InvalidParameter {
                 field: "apo.bands",
                 reason: format!(
-                    "启用滤波器段数 {} 超过 MM3A 硬件上限 {PEQ_BAND_COUNT} 段（拒绝静默截断）",
+                    "启用滤波器段数 {} 超过当前设备硬件上限 {max_bands} 段（拒绝静默截断）",
                     enabled.len()
                 ),
             });
         }
 
-        let mut out = std::array::from_fn(|i| PeqBand {
-            index: i as u8,
-            freq_hz: 1_000,
-            q: 1.0,
-            gain_db: 0.0,
-            filter_type: FilterType::Off,
-        });
+        let mut out: Vec<PeqBand> = (0..max_bands).map(|i| PeqBand::off(i as u8)).collect();
 
         for (slot, band) in enabled.into_iter().enumerate() {
             let mut normalized = *band;
             normalized.index = slot as u8;
-            validate_peq_band(&normalized)?;
+            validate_peq_band_with_limit(&normalized, max_bands as u8)?;
             out[slot] = normalized;
         }
 
@@ -84,16 +90,31 @@ impl ApoPeqDocument {
             },
         ))
     }
+
+    /// 转换为 8 段固定数组与安全防削波 `PRE_GAIN`（兼容 8 段设备与社区标准）。
+    #[allow(clippy::cast_possible_truncation)]
+    pub fn to_safe_mm3a_peq(&self) -> Result<([PeqBand; PEQ_BAND_COUNT], f32), ProtocolError> {
+        let (vec_bands, safe_pre_gain) = self.to_safe_mm3a_peq_with_limit(PEQ_BAND_COUNT)?;
+        let out = std::array::from_fn(|i| vec_bands[i]);
+        Ok((out, safe_pre_gain))
+    }
 }
 
-/// 解析 Equalizer APO 或 REW 导出的文本配置文件。
+/// 按指定设备段数上限（`1..=18`）解析 Equalizer APO 或 REW 导出的文本配置文件。
 ///
-/// 支持语法：
-/// - `Preamp: -3.5 dB`
-/// - `Filter N: ON|OFF PK|PEQ|LS|LSC|LSC 6dB|HS|HSC|LP|LPQ|HP|HPQ|None Fc <Hz> Hz Gain <dB> dB Q <Q>`
-/// - 自动忽略空行与 `#` 注释；超过 8 个启用段时返回明确 `ProtocolError::InvalidParameter`。
+/// 超过 `max_bands` 个启用段时返回明确 `ProtocolError::InvalidParameter`，绝不静默截断。
 #[allow(clippy::cast_possible_truncation)]
-pub fn parse_apo_text(input: &str) -> Result<ApoPeqDocument, ProtocolError> {
+pub fn parse_apo_peq_with_limit(
+    input: &str,
+    max_bands: usize,
+) -> Result<ApoPeqDocument, ProtocolError> {
+    if max_bands == 0 || max_bands > PEQ_BAND_COUNT_MAX {
+        return Err(ProtocolError::InvalidParameter {
+            field: "max_bands",
+            reason: format!("期望范围 1..={PEQ_BAND_COUNT_MAX}，实际为 {max_bands}"),
+        });
+    }
+
     let mut preamp_db: Option<f32> = None;
     let mut bands: Vec<PeqBand> = Vec::new();
 
@@ -114,17 +135,17 @@ pub fn parse_apo_text(input: &str) -> Result<ApoPeqDocument, ProtocolError> {
 
         if lower.starts_with("filter") && no_comment.contains(':') {
             if let Some(mut band) = parse_filter_line(no_comment, line_no + 1)? {
-                if bands.len() >= PEQ_BAND_COUNT {
+                if bands.len() >= max_bands {
                     return Err(ProtocolError::InvalidParameter {
                         field: "apo.bands",
                         reason: format!(
-                            "第 {} 行启用滤波器超出 MM3A 硬件上限 {PEQ_BAND_COUNT} 段（拒绝静默截断）",
+                            "第 {} 行启用滤波器超出当前设备硬件上限 {max_bands} 段（拒绝静默截断）",
                             line_no + 1
                         ),
                     });
                 }
                 band.index = bands.len() as u8;
-                validate_peq_band(&band)?;
+                validate_peq_band_with_limit(&band, max_bands as u8)?;
                 bands.push(band);
             }
             continue;
@@ -142,6 +163,45 @@ pub fn parse_apo_text(input: &str) -> Result<ApoPeqDocument, ProtocolError> {
     }
 
     Ok(ApoPeqDocument { preamp_db, bands })
+}
+
+/// 以默认 8 段上限解析 Equalizer APO 或 REW 导出的文本配置文件。
+pub fn parse_apo_text(input: &str) -> Result<ApoPeqDocument, ProtocolError> {
+    parse_apo_peq_with_limit(input, PEQ_BAND_COUNT)
+}
+
+/// 校验并导出 `1..=18` 段 PEQ 为标准 Equalizer APO / REW 兼容文本。
+#[allow(clippy::cast_possible_truncation)]
+pub fn export_apo_peq(
+    bands: &[PeqBand],
+    pre_gain_db: Option<f32>,
+) -> Result<String, ProtocolError> {
+    if bands.is_empty() || bands.len() > PEQ_BAND_COUNT_MAX {
+        return Err(ProtocolError::InvalidParameter {
+            field: "apo.bands",
+            reason: format!(
+                "导出 APO 仅支持 1..={PEQ_BAND_COUNT_MAX} 段 PEQ，实际传入 {} 段",
+                bands.len()
+            ),
+        });
+    }
+    if let Some(pg) = pre_gain_db {
+        if !pg.is_finite() {
+            return Err(ProtocolError::NonFiniteValue { field: "preamp_db" });
+        }
+        if pg > PRE_GAIN_MAX_DB {
+            return Err(ProtocolError::PositivePreGainForbidden { db: pg });
+        }
+    }
+    let limit = bands.len() as u8;
+    for band in bands {
+        validate_peq_band_with_limit(band, limit.max(PEQ_BAND_COUNT_MAX as u8))?;
+    }
+    let doc = ApoPeqDocument {
+        preamp_db: pre_gain_db,
+        bands: bands.to_vec(),
+    };
+    Ok(format_apo_text(&doc))
 }
 
 /// 将 `ApoPeqDocument` 格式化为标准 Equalizer APO / REW 兼容文本。

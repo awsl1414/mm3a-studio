@@ -3,7 +3,6 @@ export { formatCommandError } from './error-formatter';
 export {
   I18nStore,
   i18nStore,
-  LOCALE_STORAGE_KEY,
   type StudioWindowKind,
 } from './i18n.svelte';
 export { enUS } from './locales/en-US';

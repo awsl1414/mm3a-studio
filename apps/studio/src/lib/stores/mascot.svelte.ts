@@ -1,46 +1,37 @@
+import { listen } from '@tauri-apps/api/event';
 import { MASCOT_LIMITS, MASCOT_PERSONA_IDS, MASCOT_SIZES } from '../constants';
 import { isValidAvatarDataUrl } from '../mascot-avatar';
-import type { StudioTransport } from '../transport';
+import {
+  isMascotDepartureReason,
+  isMascotReturnReason,
+  type MascotDepartureReason,
+  type MascotNearHomeSlotEventDto,
+  type MascotReturnReason,
+  type MascotTransitionPhase,
+  type MascotTransitionPhaseEventDto,
+} from '../mascot-pet-machine';
+import { isTauriRuntime, type StudioTransport } from '../transport';
 import type {
   AvatarErrorCode,
   MascotConfig,
   MascotDesktopStateDto,
   MascotDockEdge,
-  MascotFloatingPosition,
   MascotPersonaId,
   MascotSize,
   MascotSpawnAnchorDto,
 } from '../types';
 import type { ThemeStore } from './theme.svelte';
 
-export const MASCOT_CONFIG_STORAGE_KEY = 'mm3a-studio:mascot-config';
-export const LEGACY_ASSISTANT_AVATAR_STORAGE_KEY = 'mm3a-studio:assistant-avatar';
+type PersistedMascotConfig = Omit<MascotConfig, 'floatingCompanion' | 'floatingPosition'>;
 
-function readStorage(key: string): string | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    return window.localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
+export const MASCOT_CONFIG_KV_KEY = 'mascot.config';
+export const MASCOT_STORY_KV_KEY = 'mascot.story';
+export const MASCOT_TRANSITION_PHASE_EVENT = 'mascot://transition-phase';
+export const MASCOT_NEAR_HOME_SLOT_EVENT = 'mascot://near-home-slot';
 
-function writeStorage(key: string, value: string | null): { ok: boolean; quotaExceeded: boolean } {
-  if (typeof window === 'undefined') return { ok: true, quotaExceeded: false };
-  try {
-    if (value === null) {
-      window.localStorage.removeItem(key);
-    } else {
-      window.localStorage.setItem(key, value);
-    }
-    return { ok: true, quotaExceeded: false };
-  } catch (err) {
-    const isQuota =
-      err instanceof DOMException &&
-      (err.name === 'QuotaExceededError' || err.name === 'NS_ERROR_DOM_QUOTA_REACHED');
-    return { ok: false, quotaExceeded: isQuota };
-  }
-}
+const ASSISTANT_AVATAR_BLOB_ID = 'assistant-avatar';
+const LANDED_NOTICE_DURATION_MS = 3_200;
+const DOCKED_HOME_SETTLE_MS = 380;
 
 function sliceCodePoints(input: string, maxLen: number): string {
   const chars = Array.from(input);
@@ -78,36 +69,15 @@ export function clampFloatingOpacity(raw: unknown): number {
   return Math.round(clamped * 100) / 100;
 }
 
-export function sanitizeFloatingPosition(raw: unknown): MascotFloatingPosition | null {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
-    return null;
-  }
-  const rec = raw as Record<string, unknown>;
-  if (
-    typeof rec.x !== 'number' ||
-    typeof rec.y !== 'number' ||
-    !Number.isFinite(rec.x) ||
-    !Number.isFinite(rec.y)
-  ) {
-    return null;
-  }
-  return {
-    x: Math.round(rec.x),
-    y: Math.round(rec.y),
-  };
-}
-
-export function createDefaultMascotConfig(): MascotConfig {
+export function createDefaultMascotConfig(): PersistedMascotConfig {
   return {
     name: '',
     persona: 'mia',
     size: 'balanced',
     audioReactive: true,
     interactiveBubble: true,
-    floatingCompanion: false,
     floatingOpacity: MASCOT_LIMITS.DEFAULT_FLOATING_OPACITY,
     customGreeting: '',
-    floatingPosition: null,
     desktopRoaming: true,
     desktopDockPopover: true,
   };
@@ -137,15 +107,21 @@ export class MascotStore {
   size = $state<MascotSize>('balanced');
   audioReactive = $state<boolean>(true);
   interactiveBubble = $state<boolean>(true);
-  floatingCompanion = $state<boolean>(false);
   floatingOpacity = $state<number>(MASCOT_LIMITS.DEFAULT_FLOATING_OPACITY);
   customGreeting = $state<string>('');
-  floatingPosition = $state<MascotFloatingPosition | null>(null);
   desktopRoaming = $state<boolean>(true);
   desktopDockPopover = $state<boolean>(true);
 
   /** 独立透明桌面桌宠窗口实时运行态（跨 main / mascot 窗口经由宿主事件同步）。 */
   desktopState = $state<MascotDesktopStateDto>(createDefaultDesktopMascotState());
+
+  /** 离位/归位二次元剧情理由与三段式过渡阶段（跨主窗与桌宠窗同步）。 */
+  departureReason = $state<MascotDepartureReason>('user_summon');
+  returnReason = $state<MascotReturnReason>('user_recall');
+  transitionPhase = $state<MascotTransitionPhase>('idle');
+  nearHomeSlot = $state<boolean>(false);
+  landedNoticeReason = $state<MascotReturnReason | null>(null);
+  patrolInviteVisible = $state<boolean>(false);
 
   /** 瞬态互动状态（不落盘）。 */
   tapActive = $state<boolean>(false);
@@ -159,8 +135,12 @@ export class MascotStore {
   private readonly themeStore: ThemeStore | null;
   private transport: StudioTransport | null = null;
   private unlistenState: (() => void) | null = null;
-  private storageListener: ((event: StorageEvent) => void) | null = null;
+  private unlistenTransitionPhase: (() => void) | null = null;
+  private unlistenNearHomeSlot: (() => void) | null = null;
+  private unlistenStorageChanged: (() => void) | null = null;
   private tapTimer: ReturnType<typeof setTimeout> | null = null;
+  private landedNoticeTimer: ReturnType<typeof setTimeout> | null = null;
+  private phaseSettleTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(options: MascotStoreOptions = {}) {
     this.themeStore = options.themeStore ?? null;
@@ -182,6 +162,10 @@ export class MascotStore {
     return this.desktopState.active && !this.pureMonitorMode;
   }
 
+  get desktopPetOpen(): boolean {
+    return this.desktopActive;
+  }
+
   get desktopDockedPopover(): boolean {
     return this.desktopState.dockedToPopover;
   }
@@ -190,85 +174,179 @@ export class MascotStore {
     return this.desktopState.dockEdge;
   }
 
-  toConfig(): MascotConfig {
+  toConfig(): PersistedMascotConfig {
     return {
       name: this.name,
       persona: this.persona,
       size: this.size,
       audioReactive: this.audioReactive,
       interactiveBubble: this.interactiveBubble,
-      floatingCompanion: this.floatingCompanion,
       floatingOpacity: this.floatingOpacity,
       customGreeting: this.customGreeting,
-      floatingPosition: this.floatingPosition ? { ...this.floatingPosition } : null,
       desktopRoaming: this.desktopRoaming,
       desktopDockPopover: this.desktopDockPopover,
     };
   }
 
   private persistConfig(): void {
-    writeStorage(MASCOT_CONFIG_STORAGE_KEY, JSON.stringify(this.toConfig()));
+    if (!this.transport?.storageSetKvEntry) return;
+    void this.transport
+      .storageSetKvEntry(MASCOT_CONFIG_KV_KEY, 'mascot', this.toConfig())
+      .catch(() => undefined);
   }
 
-  hydrateFromStorage(): void {
+  private persistStory(): void {
+    if (!this.transport?.storageSetKvEntry) return;
+    void this.transport
+      .storageSetKvEntry(MASCOT_STORY_KV_KEY, 'mascot', {
+        departureReason: this.departureReason,
+        returnReason: this.returnReason,
+      })
+      .catch(() => undefined);
+  }
+
+  private applyRawConfig(raw: unknown): void {
     const defaults = createDefaultMascotConfig();
-    const raw = readStorage(MASCOT_CONFIG_STORAGE_KEY);
-    if (raw) {
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+      this.applyConfigObject(defaults);
+      return;
+    }
+    const obj = raw as Record<string, unknown>;
+    this.name = sanitizeMascotName(obj.name);
+    this.persona = isMascotPersonaId(obj.persona) ? obj.persona : defaults.persona;
+    this.size = isMascotSize(obj.size) ? obj.size : defaults.size;
+    this.audioReactive =
+      typeof obj.audioReactive === 'boolean' ? obj.audioReactive : defaults.audioReactive;
+    this.interactiveBubble =
+      typeof obj.interactiveBubble === 'boolean'
+        ? obj.interactiveBubble
+        : defaults.interactiveBubble;
+    this.floatingOpacity = clampFloatingOpacity(obj.floatingOpacity);
+    this.customGreeting = sanitizeMascotGreeting(obj.customGreeting);
+    this.desktopRoaming = typeof obj.desktopRoaming === 'boolean' ? obj.desktopRoaming : true;
+    this.desktopDockPopover =
+      typeof obj.desktopDockPopover === 'boolean' ? obj.desktopDockPopover : true;
+  }
+
+  private applyRawStory(raw: unknown): void {
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return;
+    const rec = raw as Record<string, unknown>;
+    if (isMascotDepartureReason(rec.departureReason)) {
+      this.departureReason = rec.departureReason;
+    }
+    if (isMascotReturnReason(rec.returnReason)) {
+      this.returnReason = rec.returnReason;
+    }
+  }
+
+  /** 从宿主 L2 SQLite (`mascot.*`) 与 L3 资产目录 (`assistant_avatar`) 拉取最新桌宠状态。 */
+  async reloadFromStorage(scope: 'all' | 'kv' | 'avatar' = 'all'): Promise<void> {
+    const transport = this.transport;
+    if (!transport) return;
+    if ((scope === 'all' || scope === 'kv') && transport.storageGetKvNamespace) {
       try {
-        const parsed: unknown = JSON.parse(raw);
-        if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
-          const obj = parsed as Record<string, unknown>;
-          this.name = sanitizeMascotName(obj.name);
-          this.persona = isMascotPersonaId(obj.persona) ? obj.persona : defaults.persona;
-          this.size = isMascotSize(obj.size) ? obj.size : defaults.size;
-          this.audioReactive =
-            typeof obj.audioReactive === 'boolean' ? obj.audioReactive : defaults.audioReactive;
-          this.interactiveBubble =
-            typeof obj.interactiveBubble === 'boolean'
-              ? obj.interactiveBubble
-              : defaults.interactiveBubble;
-          this.floatingCompanion =
-            typeof obj.floatingCompanion === 'boolean'
-              ? obj.floatingCompanion
-              : defaults.floatingCompanion;
-          this.floatingOpacity = clampFloatingOpacity(obj.floatingOpacity);
-          this.customGreeting = sanitizeMascotGreeting(obj.customGreeting);
-          this.floatingPosition = sanitizeFloatingPosition(obj.floatingPosition);
-          this.desktopRoaming = typeof obj.desktopRoaming === 'boolean' ? obj.desktopRoaming : true;
-          this.desktopDockPopover =
-            typeof obj.desktopDockPopover === 'boolean' ? obj.desktopDockPopover : true;
+        const entries = await transport.storageGetKvNamespace('mascot');
+        const cfgEntry = entries.find((e) => e.key === MASCOT_CONFIG_KV_KEY);
+        if (cfgEntry) {
+          this.applyRawConfig(cfgEntry.value);
+        }
+        const storyEntry = entries.find((e) => e.key === MASCOT_STORY_KV_KEY);
+        if (storyEntry) {
+          this.applyRawStory(storyEntry.value);
         }
       } catch {
-        this.applyConfigObject(defaults);
+        // 保持当前内存态，不阻断桌宠渲染。
       }
-    } else {
-      this.applyConfigObject(defaults);
     }
-
-    // 无缝兼容读取旧 `mm3a-studio:assistant-avatar` 键（严守合法 data:image/ 校验）。
-    const legacyAvatar = readStorage(LEGACY_ASSISTANT_AVATAR_STORAGE_KEY);
-    const validLegacy = legacyAvatar && isValidAvatarDataUrl(legacyAvatar) ? legacyAvatar : null;
-    if (this.themeStore) {
-      if (this.themeStore.customAssistantAvatar === null && validLegacy !== null) {
-        this.themeStore.customAssistantAvatar = validLegacy;
+    if ((scope === 'all' || scope === 'avatar') && transport.storageGetAssetBlobDataUrl) {
+      try {
+        const dataUrl = await transport.storageGetAssetBlobDataUrl('assistant_avatar');
+        const validAvatar = dataUrl && isValidAvatarDataUrl(dataUrl) ? dataUrl : null;
+        if (this.themeStore) {
+          this.themeStore.customAssistantAvatar = validAvatar;
+        } else {
+          this.standaloneAvatar = validAvatar;
+        }
+      } catch {
+        // 保持当前头像状态。
       }
-    } else {
-      this.standaloneAvatar = validLegacy;
     }
   }
 
-  /** 监听跨窗口 `localStorage` 变更，确保主窗工坊调整角色/爱称/不透明度时桌面桌宠即时同步。 */
-  attachStorageListener(): void {
-    if (typeof window === 'undefined' || this.storageListener) return;
-    this.storageListener = (event: StorageEvent) => {
-      if (
-        event.key === MASCOT_CONFIG_STORAGE_KEY ||
-        event.key === LEGACY_ASSISTANT_AVATAR_STORAGE_KEY
-      ) {
-        this.hydrateFromStorage();
+  private scheduleLandedHomeNotice(reason: MascotReturnReason): void {
+    this.returnReason = reason;
+    this.landedNoticeReason = reason;
+    if (this.landedNoticeTimer) {
+      clearTimeout(this.landedNoticeTimer);
+    }
+    this.landedNoticeTimer = setTimeout(() => {
+      this.landedNoticeReason = null;
+      this.landedNoticeTimer = null;
+    }, LANDED_NOTICE_DURATION_MS);
+  }
+
+  private schedulePhaseIdleSettle(): void {
+    if (this.phaseSettleTimer) {
+      clearTimeout(this.phaseSettleTimer);
+    }
+    this.phaseSettleTimer = setTimeout(() => {
+      if (this.transitionPhase === 'docked_home' || this.transitionPhase === 'landed') {
+        this.transitionPhase = 'idle';
       }
-    };
-    window.addEventListener('storage', this.storageListener);
+      this.phaseSettleTimer = null;
+    }, DOCKED_HOME_SETTLE_MS);
+  }
+
+  handleTransitionPhaseEvent(payload: MascotTransitionPhaseEventDto): void {
+    if (payload.phase === 'flying_out') {
+      if (isMascotDepartureReason(payload.reason)) {
+        this.departureReason = payload.reason;
+      }
+      this.nearHomeSlot = false;
+      this.landedNoticeReason = null;
+      this.transitionPhase = 'flying_out';
+      return;
+    }
+
+    if (payload.phase === 'landed') {
+      this.transitionPhase = 'landed';
+      this.schedulePhaseIdleSettle();
+      return;
+    }
+
+    if (payload.phase === 'returning') {
+      if (isMascotReturnReason(payload.reason)) {
+        this.returnReason = payload.reason;
+        this.persistStory();
+      }
+      this.nearHomeSlot = false;
+      this.transitionPhase = 'returning';
+      return;
+    }
+
+    if (payload.phase === 'docked_home') {
+      const reason = isMascotReturnReason(payload.reason) ? payload.reason : this.returnReason;
+      this.nearHomeSlot = false;
+      this.transitionPhase = 'docked_home';
+      this.scheduleLandedHomeNotice(reason);
+      this.schedulePhaseIdleSettle();
+    }
+  }
+
+  handleNearHomeSlotEvent(payload: MascotNearHomeSlotEventDto): void {
+    this.nearHomeSlot = Boolean(payload.near) && this.desktopActive;
+  }
+
+  dismissLandedNotice(): void {
+    if (this.landedNoticeTimer) {
+      clearTimeout(this.landedNoticeTimer);
+      this.landedNoticeTimer = null;
+    }
+    this.landedNoticeReason = null;
+  }
+
+  setPatrolInviteVisible(visible: boolean): void {
+    this.patrolInviteVisible = Boolean(visible) && !this.desktopActive && !this.pureMonitorMode;
   }
 
   async attachTransport(transport: StudioTransport): Promise<void> {
@@ -276,12 +354,54 @@ export class MascotStore {
       this.unlistenState();
       this.unlistenState = null;
     }
+    if (this.unlistenTransitionPhase) {
+      this.unlistenTransitionPhase();
+      this.unlistenTransitionPhase = null;
+    }
+    if (this.unlistenNearHomeSlot) {
+      this.unlistenNearHomeSlot();
+      this.unlistenNearHomeSlot = null;
+    }
+    if (this.unlistenStorageChanged) {
+      this.unlistenStorageChanged();
+      this.unlistenStorageChanged = null;
+    }
     this.transport = transport;
     if (transport.subscribeMascotState) {
       this.unlistenState = await transport.subscribeMascotState((next) => {
         this.syncDesktopStateFromHost(next);
       });
     }
+    if (transport.subscribeStorageChanged) {
+      this.unlistenStorageChanged = await transport.subscribeStorageChanged((event) => {
+        if (event.domain === 'all') {
+          void this.reloadFromStorage('all');
+        } else if (event.domain === 'kv_state' && event.namespace === 'mascot') {
+          void this.reloadFromStorage('kv');
+        } else if (event.domain === 'asset_blobs' && event.purpose === 'assistant_avatar') {
+          void this.reloadFromStorage('avatar');
+        }
+      });
+    }
+    if (isTauriRuntime()) {
+      this.unlistenTransitionPhase = await listen<MascotTransitionPhaseEventDto>(
+        MASCOT_TRANSITION_PHASE_EVENT,
+        (event) => {
+          if (event.payload) {
+            this.handleTransitionPhaseEvent(event.payload);
+          }
+        },
+      );
+      this.unlistenNearHomeSlot = await listen<MascotNearHomeSlotEventDto>(
+        MASCOT_NEAR_HOME_SLOT_EVENT,
+        (event) => {
+          if (event.payload) {
+            this.handleNearHomeSlotEvent(event.payload);
+          }
+        },
+      );
+    }
+    await this.reloadFromStorage('all');
     if (transport.getDesktopMascotState) {
       try {
         const current = await transport.getDesktopMascotState();
@@ -293,16 +413,58 @@ export class MascotStore {
   }
 
   syncDesktopStateFromHost(next: MascotDesktopStateDto): void {
+    const wasActive = this.desktopState.active;
     this.desktopState = { ...next };
+    if (!next.active) {
+      this.nearHomeSlot = false;
+      if (
+        wasActive &&
+        this.transitionPhase !== 'docked_home' &&
+        this.transitionPhase !== 'returning'
+      ) {
+        this.transitionPhase = 'docked_home';
+        this.scheduleLandedHomeNotice(this.returnReason);
+        this.schedulePhaseIdleSettle();
+      }
+    } else {
+      this.patrolInviteVisible = false;
+    }
   }
 
-  async summonToDesktop(anchor?: MascotSpawnAnchorDto | null): Promise<MascotDesktopStateDto> {
+  setDepartureReason(reason: MascotDepartureReason): void {
+    if (!isMascotDepartureReason(reason)) return;
+    this.departureReason = reason;
+    this.persistStory();
+  }
+
+  setReturnReason(reason: MascotReturnReason): void {
+    if (!isMascotReturnReason(reason)) return;
+    this.returnReason = reason;
+    this.persistStory();
+  }
+
+  async summonToDesktop(
+    anchor?: MascotSpawnAnchorDto | null,
+    options?: { reason?: MascotDepartureReason },
+  ): Promise<MascotDesktopStateDto> {
     if (this.pureMonitorMode) {
       return this.desktopState;
     }
+    if (options?.reason && isMascotDepartureReason(options.reason)) {
+      this.departureReason = options.reason;
+      this.persistStory();
+    }
+    this.patrolInviteVisible = false;
+    this.nearHomeSlot = false;
+    this.landedNoticeReason = null;
+    this.transitionPhase = 'flying_out';
+
     if (this.transport?.summonDesktopMascot) {
       const next = await this.transport.summonDesktopMascot(anchor ?? null);
       this.syncDesktopStateFromHost(next);
+      if (!isTauriRuntime()) {
+        this.handleTransitionPhaseEvent({ phase: 'landed', reason: this.departureReason });
+      }
       return next;
     }
     const fallback: MascotDesktopStateDto = {
@@ -311,13 +473,25 @@ export class MascotStore {
       ready: true,
     };
     this.syncDesktopStateFromHost(fallback);
+    this.handleTransitionPhaseEvent({ phase: 'landed', reason: this.departureReason });
     return fallback;
   }
 
-  async recallFromDesktop(): Promise<MascotDesktopStateDto> {
+  async recallFromDesktop(options?: {
+    reason?: MascotReturnReason;
+  }): Promise<MascotDesktopStateDto> {
+    const reason = options?.reason ?? this.returnReason ?? 'user_recall';
+    this.returnReason = reason;
+    this.persistStory();
+    this.nearHomeSlot = false;
+    this.transitionPhase = 'returning';
+
     if (this.transport?.recallDesktopMascot) {
       const next = await this.transport.recallDesktopMascot();
       this.syncDesktopStateFromHost(next);
+      if (!isTauriRuntime()) {
+        this.handleTransitionPhaseEvent({ phase: 'docked_home', reason });
+      }
       return next;
     }
     const fallback: MascotDesktopStateDto = {
@@ -327,7 +501,19 @@ export class MascotStore {
       dockEdge: null,
     };
     this.syncDesktopStateFromHost(fallback);
+    this.handleTransitionPhaseEvent({ phase: 'docked_home', reason });
     return fallback;
+  }
+
+  releaseToDesktop(
+    reason: MascotDepartureReason = 'user_summon',
+    anchor?: MascotSpawnAnchorDto | null,
+  ): Promise<MascotDesktopStateDto> {
+    return this.summonToDesktop(anchor ?? null, { reason });
+  }
+
+  recallToSidebar(reason: MascotReturnReason = 'user_recall'): Promise<MascotDesktopStateDto> {
+    return this.recallFromDesktop({ reason });
   }
 
   async setDesktopDockPopover(enabled: boolean): Promise<void> {
@@ -352,16 +538,14 @@ export class MascotStore {
     this.setDesktopRoaming(!this.desktopRoaming);
   }
 
-  private applyConfigObject(cfg: MascotConfig): void {
+  private applyConfigObject(cfg: PersistedMascotConfig): void {
     this.name = cfg.name;
     this.persona = cfg.persona;
     this.size = cfg.size;
     this.audioReactive = cfg.audioReactive;
     this.interactiveBubble = cfg.interactiveBubble;
-    this.floatingCompanion = cfg.floatingCompanion;
     this.floatingOpacity = cfg.floatingOpacity;
     this.customGreeting = cfg.customGreeting;
-    this.floatingPosition = cfg.floatingPosition;
     this.desktopRoaming = cfg.desktopRoaming ?? true;
     this.desktopDockPopover = cfg.desktopDockPopover ?? true;
   }
@@ -393,11 +577,6 @@ export class MascotStore {
     this.persistConfig();
   }
 
-  setFloatingCompanion(enabled: boolean): void {
-    this.floatingCompanion = Boolean(enabled);
-    this.persistConfig();
-  }
-
   setFloatingOpacity(opacity: number): void {
     this.floatingOpacity = clampFloatingOpacity(opacity);
     this.persistConfig();
@@ -408,20 +587,21 @@ export class MascotStore {
     this.persistConfig();
   }
 
-  setFloatingPosition(pos: MascotFloatingPosition | null): void {
-    this.floatingPosition = pos ? sanitizeFloatingPosition(pos) : null;
-    this.persistConfig();
-  }
-
   setPureMonitorMode(enabled: boolean): void {
     this.themeStore?.setPureMonitorMode(enabled);
-    if (enabled && this.desktopState.active) {
-      this.desktopState = {
-        ...this.desktopState,
-        active: false,
-        dockedToPopover: false,
-        dockEdge: null,
-      };
+    if (enabled) {
+      this.patrolInviteVisible = false;
+      this.nearHomeSlot = false;
+      if (this.desktopState.active) {
+        this.returnReason = 'pure_monitor';
+        this.persistStory();
+        this.desktopState = {
+          ...this.desktopState,
+          active: false,
+          dockedToPopover: false,
+          dockEdge: null,
+        };
+      }
     }
   }
 
@@ -438,14 +618,18 @@ export class MascotStore {
       this.standaloneAvatarError = 'invalid_data_url';
       return false;
     }
-    const res = writeStorage(LEGACY_ASSISTANT_AVATAR_STORAGE_KEY, dataUrl);
-    if (!res.ok) {
-      this.standaloneAvatarError = res.quotaExceeded
-        ? 'storage_quota_exceeded'
-        : 'storage_write_failed';
-      return false;
-    }
     this.standaloneAvatar = dataUrl;
+    if (dataUrl === null) {
+      if (this.transport?.storageDeleteAssetBlob) {
+        void this.transport.storageDeleteAssetBlob('assistant_avatar', null).catch(() => undefined);
+      }
+    } else if (this.transport?.storagePutAssetBlob) {
+      void this.transport
+        .storagePutAssetBlob(ASSISTANT_AVATAR_BLOB_ID, 'assistant_avatar', dataUrl)
+        .catch(() => {
+          this.standaloneAvatarError = 'storage_write_failed';
+        });
+    }
     return true;
   }
 
@@ -499,15 +683,34 @@ export class MascotStore {
       clearTimeout(this.tapTimer);
       this.tapTimer = null;
     }
+    if (this.landedNoticeTimer) {
+      clearTimeout(this.landedNoticeTimer);
+      this.landedNoticeTimer = null;
+    }
+    if (this.phaseSettleTimer) {
+      clearTimeout(this.phaseSettleTimer);
+      this.phaseSettleTimer = null;
+    }
     if (this.unlistenState) {
       this.unlistenState();
       this.unlistenState = null;
     }
-    if (typeof window !== 'undefined' && this.storageListener) {
-      window.removeEventListener('storage', this.storageListener);
-      this.storageListener = null;
+    if (this.unlistenTransitionPhase) {
+      this.unlistenTransitionPhase();
+      this.unlistenTransitionPhase = null;
+    }
+    if (this.unlistenNearHomeSlot) {
+      this.unlistenNearHomeSlot();
+      this.unlistenNearHomeSlot = null;
+    }
+    if (this.unlistenStorageChanged) {
+      this.unlistenStorageChanged();
+      this.unlistenStorageChanged = null;
     }
     this.transport = null;
     this.tapActive = false;
+    this.nearHomeSlot = false;
+    this.landedNoticeReason = null;
+    this.patrolInviteVisible = false;
   }
 }

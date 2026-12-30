@@ -60,6 +60,37 @@ export const firmware = {
     runningButton: 'Checking...',
     passedBadge: 'Precheck Passed',
     blockedBadge: 'Action Required',
+    checks: {
+      ble_link: {
+        passed: 'Wireless Bluetooth upgrade link ready',
+        failed: 'Bluetooth upgrade link not connected',
+      },
+      usb_unplugged: {
+        passed: 'USB-C data cable physically disconnected',
+        failed: 'USB-C cable still connected; unplug USB-C before upgrading',
+      },
+      gaia_core: {
+        passed: 'Speaker identity verified over Bluetooth (MOONDROP MM3A)',
+        failed: 'Speaker identity not yet verified over Bluetooth',
+      },
+      ac_power: {
+        passed: 'AC power check ready (confirm manually in checklist below)',
+        failed: 'Connect over Bluetooth and confirm stable AC mains supply',
+      },
+      fot_gate: {
+        passed: 'Local .fot firmware integrity verification passed',
+        failed: 'Firmware file missing or failed integrity verification',
+      },
+    },
+    blockingReasons: {
+      fot_not_verified: 'firmware image is missing or failed integrity verification',
+      daemon_unavailable: 'local device background service is unreachable',
+      ble_not_connected: 'Bluetooth upgrade link is not connected',
+      usb_still_connected: 'USB-C data cable is still connected; unplug USB-C first',
+      gaia_core_unverified: 'Bluetooth speaker identity is not yet verified',
+      not_in_bluetooth_mode: 'speaker is not in Bluetooth input mode',
+      unknown: 'one or more upgrade prerequisites are not satisfied',
+    },
   },
   progress: {
     title: 'Wireless Firmware Transfer & Reboot Hold',
@@ -83,11 +114,7 @@ export const firmware = {
     chooseFileButton: 'Choose Local .fot File',
     passedBadge: 'Verification Passed',
     rejectedBadge: 'Verification Failed',
-    emptyPrompt: (
-      expectedSizeFormatted: string,
-      blocksFormatted: string,
-      _qualcommSizeFormatted: string,
-    ) =>
+    emptyPrompt: (expectedSizeFormatted: string, blocksFormatted: string) =>
       `No firmware selected yet. Choose a local MOONDROP MM3A .fot image (${expectedSizeFormatted} bytes, ${blocksFormatted} blocks); model compatibility and file integrity are verified automatically.`,
   },
   step2: {

@@ -1,9 +1,17 @@
 //! AI 基座请求与只读建议响应强类型模型。
 //!
 //! 所有输入上下文均为只读脱敏摘要，所有输出均为只读建议载荷，绝不包含任何硬件写入指令。
+//! 携带可选 API Key 的管理请求类型均手写脱敏 `Debug`，严禁在日志流中泄漏明文密钥。
 
+use std::fmt;
+
+use mm3a_protocol::constants::{PEQ_BAND_COUNT, PEQ_BAND_COUNT_MAX};
 use mm3a_protocol::{FilterType, PeqBand};
 use serde::{Deserialize, Serialize};
+
+use crate::config::{
+    AiConfigStatus, AiFeatureBindings, AiProviderKind, DEFAULT_AI_TIMEOUT_MS, REDACTED_API_KEY,
+};
 
 /// AI 回复生成来源标识（前端据此区分实时模型输出与本地确定性规则回退）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -99,6 +107,9 @@ pub struct AiAcousticContext {
     pub local_hour: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_peq_summary: Option<String>,
+    /// 设备真实硬件 PEQ 频段上限（`8..=18`，缺省按 8 段处理）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_peq_bands: Option<u8>,
 }
 
 impl Default for AiAcousticContext {
@@ -113,6 +124,7 @@ impl Default for AiAcousticContext {
             locale: "zh-CN".to_owned(),
             local_hour: 12,
             current_peq_summary: None,
+            max_peq_bands: None,
         }
     }
 }
@@ -120,6 +132,13 @@ impl Default for AiAcousticContext {
 impl AiAcousticContext {
     pub fn is_english(&self) -> bool {
         self.locale.trim().to_ascii_lowercase().starts_with("en")
+    }
+
+    /// 返回经硬件边界钳位（`8..=18`）后的有效 PEQ 频段上限。
+    pub fn resolved_max_peq_bands(&self) -> usize {
+        self.max_peq_bands
+            .map_or(PEQ_BAND_COUNT, usize::from)
+            .clamp(PEQ_BAND_COUNT, PEQ_BAND_COUNT_MAX)
     }
 }
 
@@ -239,6 +258,169 @@ pub struct AiConnectionTestResult {
     pub message: String,
 }
 
+/// 从远端服务端发现的单个模型条目。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct AiDiscoveredModel {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owned_by: Option<String>,
+}
+
+/// 远端模型列表拉取结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct AiModelDiscoveryResult {
+    pub provider_kind: AiProviderKind,
+    pub base_url: String,
+    pub models: Vec<AiDiscoveredModel>,
+}
+
+/// 多模型中心全局开关与分场景指派更新请求（零单模型旧字段）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct SaveAiConfigRequest {
+    pub enabled: bool,
+    #[serde(default)]
+    pub active_profile_id: Option<String>,
+    #[serde(default)]
+    pub feature_bindings: AiFeatureBindings,
+    pub enable_mascot_chat: bool,
+    pub enable_peq_assistant: bool,
+    pub enable_diagnostics: bool,
+}
+
+/// 新建或编辑远端模型配置请求（手动脱敏 `Debug`，严禁打印 `api_key` 明文）。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct UpsertAiProfileRequest {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub name: String,
+    pub provider_kind: AiProviderKind,
+    pub base_url: String,
+    pub model: String,
+    #[serde(default)]
+    pub available_models: Vec<String>,
+    #[serde(default = "default_timeout_ms")]
+    pub timeout_ms: u64,
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub clear_api_key: bool,
+    #[serde(default)]
+    pub set_active: bool,
+}
+
+impl fmt::Debug for UpsertAiProfileRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UpsertAiProfileRequest")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("provider_kind", &self.provider_kind)
+            .field("base_url", &self.base_url)
+            .field("model", &self.model)
+            .field("available_models", &self.available_models)
+            .field("timeout_ms", &self.timeout_ms)
+            .field("api_key", &self.api_key.as_ref().map(|_| REDACTED_API_KEY))
+            .field("clear_api_key", &self.clear_api_key)
+            .field("set_active", &self.set_active)
+            .finish()
+    }
+}
+
+/// 编辑态草稿测试载体（测试任意草稿时不修改当前主配置，手动脱敏 `Debug`）。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct AiProfileDraft {
+    pub provider_kind: AiProviderKind,
+    pub base_url: String,
+    pub model: String,
+    #[serde(default = "default_timeout_ms")]
+    pub timeout_ms: u64,
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub inherit_key_from_profile_id: Option<String>,
+}
+
+impl fmt::Debug for AiProfileDraft {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AiProfileDraft")
+            .field("provider_kind", &self.provider_kind)
+            .field("base_url", &self.base_url)
+            .field("model", &self.model)
+            .field("timeout_ms", &self.timeout_ms)
+            .field("api_key", &self.api_key.as_ref().map(|_| REDACTED_API_KEY))
+            .field(
+                "inherit_key_from_profile_id",
+                &self.inherit_key_from_profile_id,
+            )
+            .finish()
+    }
+}
+
+/// 独立连通性测试请求：支持测试当前激活配置、指定已存配置 ID 或未保存草稿。
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct TestAiConnectionRequest {
+    #[serde(default)]
+    pub profile_id: Option<String>,
+    #[serde(default)]
+    pub draft: Option<AiProfileDraft>,
+}
+
+/// 一键发现/拉取远端模型列表请求（支持已存配置 ID 或编辑中临时参数，手动脱敏 `Debug`）。
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct FetchAiModelsRequest {
+    #[serde(default)]
+    pub profile_id: Option<String>,
+    #[serde(default)]
+    pub provider_kind: Option<AiProviderKind>,
+    #[serde(default)]
+    pub base_url: Option<String>,
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub api_key: Option<String>,
+}
+
+impl fmt::Debug for FetchAiModelsRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FetchAiModelsRequest")
+            .field("profile_id", &self.profile_id)
+            .field("provider_kind", &self.provider_kind)
+            .field("base_url", &self.base_url)
+            .field("timeout_ms", &self.timeout_ms)
+            .field("api_key", &self.api_key.as_ref().map(|_| REDACTED_API_KEY))
+            .finish()
+    }
+}
+
+/// JSON 配置包导入结果（返回新增/去重跳过数量与最新脱敏状态）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct AiImportProfilesResult {
+    pub imported_count: usize,
+    pub skipped_count: usize,
+    pub status: AiConfigStatus,
+}
+
 const fn default_true() -> bool {
     true
+}
+
+const fn default_timeout_ms() -> u64 {
+    DEFAULT_AI_TIMEOUT_MS
 }

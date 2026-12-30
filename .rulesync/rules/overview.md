@@ -23,7 +23,7 @@ globs: ["**/*"]
 2. **简体中文优先**：文档、规则、OpenSpec 与注释用自然简体中文，保留英文技术标识与 OpenSpec `SHALL`/`MUST`。
 3. **SSOT 与 API-First**：跨进程/外部契约先落 `api/`；协议/容器/基线/UI 常量与文案各自单一归口，禁跨层复制魔术数字或平行状态/策略表。
 4. **全仓零 Panic 与零吞错**：生产 Rust 禁 `unsafe`/`unwrap()`/`expect()`/`panic!`；全栈禁 `.catch(() => default)`，跨端错误经稳定 `code + details` 透传。
-5. **最新稳定版与环境隔离**：优先最新稳定依赖与 API，禁 deprecated/legacy；Python/Unicorn 用 `uv`（`pyproject.toml` → `.venv/`）。
+5. **最新稳定版、零内部兼容与环境隔离**：优先最新稳定依赖与 API，禁 deprecated/legacy 及内部历史兼容壳/旧过渡分支/死代码（仅保留真实硬件与外部 API 契约）；Python/Unicorn 用 `uv`（`.venv/`）。
 6. **只改治理源头**：禁手改 `AGENTS.md`/`CLAUDE.md`/`.agents/`/`.claude/`/`.codex/`/`.cursor/`；改 `.rulesync/` 后运行 `make sync`（新克隆/worktree 先 `make sync` 再 `make verify`）。
 7. **Git 与资产红线**：未经授权禁 `git switch`/`git checkout <branch>`/`git push`；禁提交 `*.fot`/`*.bin`/`*.elf`/密钥/`.env`/`.venv/`。
 

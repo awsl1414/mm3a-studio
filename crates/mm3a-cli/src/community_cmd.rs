@@ -8,8 +8,10 @@ use std::sync::Arc;
 use clap::ValueEnum;
 use mm3a_community::{
     AccountLoginRequest, CommunityClient, CommunityClientConfig, CommunityRegion, CredentialStore,
-    IsolatedFileCredentialStore, PeqListQuery, mask_account_hint,
+    IsolatedFileCredentialStore, LayeredCredentialStore, PeqListQuery, SystemKeyringBridge,
+    UnavailableKeyringBackend, mask_account_hint,
 };
+use mm3a_storage::StoragePaths;
 use serde_json::{Value, json};
 
 use crate::backend::run_async;
@@ -49,36 +51,26 @@ impl RegionArg {
     }
 }
 
-/// 解析 CLI 隔离凭据存储目录（与普通偏好文件分离）。
+/// 通过统一 `mm3a_storage::StoragePaths::resolve_shared()` 解析与 Studio/Daemon 共享的隔离凭据目录。
 fn resolve_credentials_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("MM3A_CONFIG_DIR")
-        && !dir.is_empty()
-    {
-        return PathBuf::from(dir);
-    }
-    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME")
-        && !xdg.is_empty()
-    {
-        return PathBuf::from(xdg).join("mm3a-studio");
-    }
-    if let Some(home) = std::env::var_os("HOME")
-        && !home.is_empty()
-    {
-        return PathBuf::from(home).join(".config").join("mm3a-studio");
-    }
-    if let Some(appdata) = std::env::var_os("APPDATA")
-        && !appdata.is_empty()
-    {
-        return PathBuf::from(appdata).join("mm3a-studio");
-    }
-    std::env::temp_dir().join("mm3a-studio")
+    StoragePaths::resolve_shared().map_or_else(
+        |_| std::env::temp_dir().join("mm3a-studio"),
+        |paths| paths.config_dir,
+    )
+}
+
+fn build_credential_store() -> Arc<dyn CredentialStore> {
+    let dir = resolve_credentials_dir();
+    Arc::new(LayeredCredentialStore::with_keyring_and_file(
+        SystemKeyringBridge::new(Arc::new(UnavailableKeyringBackend)),
+        IsolatedFileCredentialStore::new(dir),
+    ))
 }
 
 fn build_client(
     region: CommunityRegion,
 ) -> Result<(CommunityClient, Arc<dyn CredentialStore>), CliError> {
-    let store: Arc<dyn CredentialStore> =
-        Arc::new(IsolatedFileCredentialStore::new(resolve_credentials_dir()));
+    let store = build_credential_store();
     let cfg = CommunityClientConfig {
         credential_store: Some(Arc::clone(&store)),
         ..CommunityClientConfig::for_region(region)
@@ -89,7 +81,7 @@ fn build_client(
 
 pub fn cmd_status(region_arg: RegionArg) -> Result<(Value, String), CliError> {
     let api_region = region_arg.to_api_region();
-    let store = IsolatedFileCredentialStore::new(resolve_credentials_dir());
+    let store = build_credential_store();
     let stored = store.load(api_region)?;
     let regions: Vec<&'static str> = store
         .list_regions()?

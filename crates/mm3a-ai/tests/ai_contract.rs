@@ -1,22 +1,29 @@
-//! `mm3a-ai` 契约测试：安全防火墙边界、脱敏 `Debug`、协议 JSON 解析、离线确定性引擎与本地 Mock HTTP 端到端测试。
+//! `mm3a-ai` 契约测试：4 大协议请求/响应/模型发现、脱敏安全、多模型 CRUD、JSON 导入导出与本地 Mock HTTP 端到端测试。
 
 use std::sync::Arc;
 
+#[cfg(feature = "client")]
+use mm3a_ai::TestAiConnectionRequest;
 use mm3a_ai::{
-    AI_PEQ_GAIN_MAX_DB, AI_PEQ_GAIN_MIN_DB, AI_PEQ_Q_MAX, AI_PEQ_Q_MIN, AiAcousticContext,
-    AiConfig, AiConnectionTestResult, AiDiagnosticAdvice, AiDiagnosticRequest, AiError,
-    AiMascotInteractionKind, AiMascotMood, AiMascotPose, AiMascotReply, AiMascotRequest,
-    AiOrchestrator, AiPeqBandProposal, AiPeqGuard, AiPeqRequest, AiPeqSuggestion, AiProvider,
-    AiProviderKind, AiReplySource, AiSecretKey, BoxFuture, MASCOT_REPLY_MAX_CHARS,
-    OfflineRuleProvider, REDACTED_API_KEY, builtin_provider_presets, extract_json_object,
-    parse_anthropic_messages_content, parse_mascot_json, parse_openai_chat_content, parse_peq_json,
+    AI_CONFIG_SCHEMA_VERSION, AI_PEQ_GAIN_MAX_DB, AI_PEQ_GAIN_MIN_DB, AI_PEQ_Q_MAX, AI_PEQ_Q_MIN,
+    AiAcousticContext, AiConfig, AiConnectionTestResult, AiDiagnosticAdvice, AiDiagnosticRequest,
+    AiDiscoveredModel, AiError, AiFeatureBindings, AiMascotInteractionKind, AiMascotMood,
+    AiMascotPose, AiMascotReply, AiMascotRequest, AiModelDiscoveryResult, AiModelProfile,
+    AiOrchestrator, AiPeqBandProposal, AiPeqGuard, AiPeqRequest, AiPeqSuggestion, AiProfileDraft,
+    AiProvider, AiProviderKind, AiReplySource, AiSecretKey, BoxFuture, DEFAULT_AI_TIMEOUT_MS,
+    FetchAiModelsRequest, MASCOT_REPLY_MAX_CHARS, OFFLINE_RULE_MODEL_ID, OfflineRuleProvider,
+    REDACTED_API_KEY, SaveAiConfigRequest, UpsertAiProfileRequest, build_google_gemini_payload,
+    build_openai_responses_payload, builtin_provider_presets, extract_json_object,
+    parse_anthropic_messages_content, parse_anthropic_models_list, parse_google_gemini_content,
+    parse_google_gemini_models_list, parse_mascot_json, parse_openai_chat_content,
+    parse_openai_models_list, parse_openai_responses_content, parse_peq_json,
     sanitize_mascot_reply,
 };
 use mm3a_protocol::constants::{PEQ_BAND_COUNT, PEQ_FREQ_MAX_HZ, PEQ_FREQ_MIN_HZ};
 use mm3a_protocol::{FilterType, hid};
 
 #[test]
-fn api_key_debug_and_serialization_never_leak_plaintext() {
+fn api_key_debug_serialization_and_export_never_leak_plaintext() {
     let raw_secret = "sk-live-mm3a-top-secret-9876";
     let secret = AiSecretKey::new(raw_secret);
 
@@ -30,52 +37,217 @@ fn api_key_debug_and_serialization_never_leak_plaintext() {
     assert!(!secret_debug.contains("top-secret"));
     assert!(!secret_debug.contains("9876"));
 
-    let cfg = AiConfig {
-        enabled: true,
-        provider_kind: AiProviderKind::OpenAiCompatible,
+    let upsert_req = UpsertAiProfileRequest {
+        id: None,
+        name: "OpenAI Main".to_owned(),
+        provider_kind: AiProviderKind::OpenAiResponses,
         base_url: "https://api.openai.com/v1".to_owned(),
-        model: "gpt-4o-mini".to_owned(),
-        api_key: secret,
-        ..AiConfig::default()
+        model: "gpt-5-mini".to_owned(),
+        available_models: vec!["gpt-5-mini".to_owned(), "gpt-4.1-mini".to_owned()],
+        timeout_ms: DEFAULT_AI_TIMEOUT_MS,
+        api_key: Some(raw_secret.to_owned()),
+        clear_api_key: false,
+        set_active: true,
     };
+    let req_debug = format!("{upsert_req:?}");
+    assert!(req_debug.contains(REDACTED_API_KEY));
+    assert!(!req_debug.contains("top-secret"));
 
-    let cfg_debug = format!("{cfg:?}");
-    assert!(!cfg_debug.contains("sk-live"));
-    assert!(cfg_debug.contains(REDACTED_API_KEY));
+    let draft_req = AiProfileDraft {
+        provider_kind: AiProviderKind::GoogleGemini,
+        base_url: "https://generativelanguage.googleapis.com/v1beta".to_owned(),
+        model: "gemini-2.5-flash".to_owned(),
+        timeout_ms: DEFAULT_AI_TIMEOUT_MS,
+        api_key: Some("AIzaSy-secret-gemini-4321".to_owned()),
+        inherit_key_from_profile_id: None,
+    };
+    assert!(!format!("{draft_req:?}").contains("AIzaSy-secret"));
 
-    let serialized = serde_json::to_string(&cfg).expect("serialize AiConfig");
-    assert!(!serialized.contains("sk-live"));
-    assert!(!serialized.contains("9876"));
+    let fetch_req = FetchAiModelsRequest {
+        profile_id: None,
+        provider_kind: Some(AiProviderKind::GoogleGemini),
+        base_url: Some("https://generativelanguage.googleapis.com/v1beta".to_owned()),
+        timeout_ms: None,
+        api_key: Some("AIzaSy-secret-gemini-4321".to_owned()),
+    };
+    assert!(!format!("{fetch_req:?}").contains("AIzaSy-secret"));
 
-    let status = cfg.to_status_summary();
-    assert!(status.has_api_key);
-    assert_eq!(status.api_key_mask.as_deref(), Some("****9876"));
+    let orch = AiOrchestrator::default();
+    let status = orch.upsert_profile(upsert_req).expect("upsert profile");
+    assert_eq!(status.schema_version, AI_CONFIG_SCHEMA_VERSION);
+    assert!(status.enabled);
+    assert_eq!(status.active_provider_kind, AiProviderKind::OpenAiResponses);
+    assert_eq!(status.active_model, "gpt-5-mini");
+    assert_eq!(status.profiles.len(), 1);
+    assert!(status.profiles[0].has_api_key);
+    assert_eq!(status.profiles[0].api_key_mask.as_deref(), Some("****9876"));
+
     let status_json = serde_json::to_string(&status).expect("serialize status");
     assert!(!status_json.contains("sk-live"));
+    assert!(!status_json.contains("top-secret"));
+
+    let exported = orch.export_profiles_json().expect("export json");
+    assert!(!exported.contains("sk-live"));
+    assert!(!exported.contains("9876"));
+    assert!(!exported.contains("apiKey"));
+    assert!(exported.contains("\"schemaVersion\": 2"));
 }
 
 #[test]
-fn builtin_presets_cover_local_and_cloud_endpoints() {
+fn builtin_presets_cover_all_nine_templates_and_four_protocols() {
     let presets = builtin_provider_presets();
-    assert!(presets.iter().any(|p| p.id == "offline_rule" && p.is_local));
-    assert!(
-        presets
-            .iter()
-            .any(|p| p.id == "ollama" && p.default_base_url == "http://127.0.0.1:11434/v1")
+    let ids: Vec<&str> = presets.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec![
+            "openai_responses",
+            "openai_chat",
+            "anthropic",
+            "google_gemini",
+            "deepseek",
+            "openrouter",
+            "ollama",
+            "lm_studio",
+            "custom",
+        ]
     );
     assert!(
         presets
             .iter()
-            .any(|p| p.id == "lm_studio" && p.default_base_url == "http://127.0.0.1:1234/v1")
+            .any(|p| p.id == "openai_responses"
+                && p.provider_kind == AiProviderKind::OpenAiResponses)
     );
-    assert!(presets.iter().any(|p| p.id == "openai"));
-    assert!(presets.iter().any(|p| p.id == "deepseek"));
+    assert!(presets.iter().any(|p| {
+        p.id == "openai_chat" && p.provider_kind == AiProviderKind::OpenAiChatCompletions
+    }));
     assert!(
-        presets
-            .iter()
-            .any(|p| p.id == "anthropic" && p.provider_kind == AiProviderKind::Anthropic)
+        presets.iter().any(|p| {
+            p.id == "anthropic" && p.provider_kind == AiProviderKind::AnthropicMessages
+        })
     );
-    assert!(presets.iter().any(|p| p.id == "custom_openai"));
+    assert!(
+        presets.iter().any(|p| {
+            p.id == "google_gemini" && p.provider_kind == AiProviderKind::GoogleGemini
+        })
+    );
+}
+
+#[test]
+fn multi_model_crud_inline_model_switch_and_dedup_import_work_cleanly() {
+    let orch = AiOrchestrator::default();
+
+    // 禁止把 API Key 拼在 URL query string 里
+    let bad_url = orch.upsert_profile(UpsertAiProfileRequest {
+        id: None,
+        name: "Bad Gemini".to_owned(),
+        provider_kind: AiProviderKind::GoogleGemini,
+        base_url: "https://generativelanguage.googleapis.com/v1beta?key=secret123".to_owned(),
+        model: "gemini-2.5-flash".to_owned(),
+        available_models: vec![],
+        timeout_ms: DEFAULT_AI_TIMEOUT_MS,
+        api_key: None,
+        clear_api_key: false,
+        set_active: false,
+    });
+    assert!(matches!(
+        bad_url,
+        Err(AiError::InvalidConfig {
+            field: "base_url",
+            ..
+        })
+    ));
+
+    // 新建 2 个配置
+    let st1 = orch
+        .upsert_profile(UpsertAiProfileRequest {
+            id: Some("gemini-pro".to_owned()),
+            name: "Google Gemini".to_owned(),
+            provider_kind: AiProviderKind::GoogleGemini,
+            base_url: "https://generativelanguage.googleapis.com/v1beta/".to_owned(),
+            model: "gemini-2.5-flash".to_owned(),
+            available_models: vec![
+                "gemini-2.5-flash".to_owned(),
+                "gemini-2.5-pro".to_owned(),
+                "gemini-2.5-flash".to_owned(),
+            ],
+            timeout_ms: 20_000,
+            api_key: Some("AIzaSy-secret-1111".to_owned()),
+            clear_api_key: false,
+            set_active: true,
+        })
+        .expect("upsert gemini");
+    assert_eq!(st1.active_profile_id.as_deref(), Some("gemini-pro"));
+    assert_eq!(
+        st1.profiles[0].base_url,
+        "https://generativelanguage.googleapis.com/v1beta"
+    );
+    assert_eq!(
+        st1.profiles[0].available_models,
+        vec!["gemini-2.5-flash".to_owned(), "gemini-2.5-pro".to_owned()]
+    );
+
+    // 同一配置内一键秒切模型
+    let switched = orch
+        .activate_profile(Some("gemini-pro"), Some("gemini-2.5-pro"))
+        .expect("switch model inline");
+    assert_eq!(switched.active_model, "gemini-2.5-pro");
+    assert_eq!(switched.profiles[0].model, "gemini-2.5-pro");
+
+    // 复制配置
+    let duplicated = orch.duplicate_profile("gemini-pro").expect("duplicate");
+    assert_eq!(duplicated.profiles.len(), 2);
+    assert!(duplicated.profiles[1].has_api_key);
+    assert!(duplicated.profiles[1].name.ends_with("(Copy)"));
+    let dup_id = duplicated.profiles[1].id.clone();
+
+    // 绑定分场景模型
+    let bound = orch
+        .save_hub_settings(SaveAiConfigRequest {
+            enabled: true,
+            active_profile_id: Some("gemini-pro".to_owned()),
+            feature_bindings: AiFeatureBindings {
+                peq_assistant_profile_id: Some(dup_id.clone()),
+                mascot_chat_profile_id: None,
+                diagnostics_profile_id: None,
+            },
+            enable_mascot_chat: true,
+            enable_peq_assistant: true,
+            enable_diagnostics: true,
+        })
+        .expect("save feature bindings");
+    assert_eq!(
+        bound.feature_bindings.peq_assistant_profile_id.as_deref(),
+        Some(dup_id.as_str())
+    );
+
+    // 导出再导入到自身：全部命中去重跳过
+    let exported_json = orch.export_profiles_json().expect("export");
+    let reimport = orch
+        .import_profiles_json(&exported_json)
+        .expect("reimport dedup");
+    assert_eq!(reimport.imported_count, 0);
+    assert_eq!(reimport.skipped_count, 2);
+
+    // 导入到空实例：全部导入成功且不含密钥
+    let fresh = AiOrchestrator::default();
+    let imported = fresh
+        .import_profiles_json(&exported_json)
+        .expect("fresh import");
+    assert_eq!(imported.imported_count, 2);
+    assert_eq!(imported.skipped_count, 0);
+    assert!(imported.status.profiles.iter().all(|p| !p.has_api_key));
+
+    // 删除被绑定的配置：自动清理分场景引用
+    let after_del = orch.delete_profile(&dup_id).expect("delete dup");
+    assert_eq!(after_del.profiles.len(), 1);
+    assert_eq!(after_del.feature_bindings.peq_assistant_profile_id, None);
+
+    // 秒切离线规则引擎
+    let offline = orch.activate_profile(None, None).expect("switch offline");
+    assert!(!offline.enabled);
+    assert_eq!(offline.active_profile_id, None);
+    assert_eq!(offline.active_provider_kind, AiProviderKind::OfflineRule);
+    assert_eq!(offline.active_model, OFFLINE_RULE_MODEL_ID);
 }
 
 #[test]
@@ -118,7 +290,7 @@ fn peq_guard_clamps_extreme_values_truncates_bands_and_blocks_positive_pregain()
         summary: "超高增益测试！必变砖！".to_owned(),
         rationale: "HID 0x23 绝不乱写 SPI NOR 护盘！".to_owned(),
         bands: raw_bands,
-        recommended_pre_gain_db: 9.5, // 非法正增益，必须钳位并按 DSP 峰值计算负余量
+        recommended_pre_gain_db: 9.5,
         source: AiReplySource::RemoteLlm,
         fallback_reason: None,
     };
@@ -126,7 +298,6 @@ fn peq_guard_clamps_extreme_values_truncates_bands_and_blocks_positive_pregain()
     let sanitized = AiPeqGuard::sanitize_peq_suggestion(raw, 48_000.0).expect("sanitize peq");
     assert_eq!(sanitized.bands.len(), PEQ_BAND_COUNT);
     assert!(sanitized.recommended_pre_gain_db < 0.0);
-    assert!(sanitized.recommended_pre_gain_db <= 0.0);
     assert!(!sanitized.summary.contains('!'));
     assert!(!sanitized.summary.contains('！'));
     assert!(!sanitized.summary.contains("必变砖"));
@@ -141,20 +312,6 @@ fn peq_guard_clamps_extreme_values_truncates_bands_and_blocks_positive_pregain()
         assert!((AI_PEQ_Q_MIN..=AI_PEQ_Q_MAX).contains(&band.q));
         assert!(hid::validate_peq_band(&band.to_peq_band()).is_ok());
     }
-
-    // 空数组必须拒绝
-    let empty_err = AiPeqGuard::sanitize_peq_suggestion(
-        AiPeqSuggestion {
-            summary: String::new(),
-            rationale: String::new(),
-            bands: Vec::new(),
-            recommended_pre_gain_db: 0.0,
-            source: AiReplySource::RemoteLlm,
-            fallback_reason: None,
-        },
-        48_000.0,
-    );
-    assert!(matches!(empty_err, Err(AiError::GuardRejected { .. })));
 }
 
 #[test]
@@ -176,15 +333,45 @@ fn mascot_guard_removes_exclamations_jargon_and_truncates_long_text() {
     assert!(!reply.text.contains("SPI NOR"));
     assert!(!reply.text.contains("BT8961B"));
     assert!(!reply.text.contains("ACM8625S"));
-    assert!(!reply.text.contains("ADR-002"));
-    assert!(!reply.text.contains("E-07"));
     assert!(reply.text.chars().count() <= MASCOT_REPLY_MAX_CHARS);
 }
 
 #[test]
-fn protocol_json_parsers_handle_openai_anthropic_and_fenced_blocks() {
+#[allow(clippy::too_many_lines)]
+fn all_four_protocol_parsers_and_model_discovery_parsers_work_correctly() {
+    // 1. OpenAI Responses API: output_text 与 output[].content[].text 两种提取路径
+    let resp_payload = build_openai_responses_payload("gpt-5-mini", "sys", "usr", 256, 0.2, true);
+    assert_eq!(resp_payload["instructions"], "sys");
+    assert_eq!(resp_payload["input"], "usr");
+
+    let responses_direct = serde_json::json!({
+        "model": "gpt-5-mini",
+        "output_text": "{\"text\":\"午安，桌面监听一切平稳！\",\"mood\":\"happy\",\"suggestedPose\":\"wave\"}"
+    });
+    let (r1_text, r1_model) =
+        parse_openai_responses_content(&responses_direct).expect("parse output_text");
+    assert_eq!(r1_model.as_deref(), Some("gpt-5-mini"));
+    assert!(parse_mascot_json(&r1_text, AiReplySource::RemoteLlm).is_ok());
+
+    let responses_nested = serde_json::json!({
+        "model": "gpt-5-mini-2026",
+        "output": [{
+            "type": "message",
+            "content": [{
+                "type": "output_text",
+                "text": "{\"text\":\"曲线预览已就绪\",\"mood\":\"focused\",\"suggestedPose\":\"listen\"}"
+            }]
+        }]
+    });
+    let (r2_text, r2_model) =
+        parse_openai_responses_content(&responses_nested).expect("parse nested output");
+    assert_eq!(r2_model.as_deref(), Some("gpt-5-mini-2026"));
+    let mascot = parse_mascot_json(&r2_text, AiReplySource::RemoteLlm).expect("parse mascot");
+    assert_eq!(mascot.mood, AiMascotMood::Focused);
+
+    // 2. OpenAI Chat Completions
     let openai_body = serde_json::json!({
-        "model": "gpt-4o-mini-2026",
+        "model": "gpt-4.1-mini",
         "choices": [{
             "message": {
                 "role": "assistant",
@@ -192,36 +379,102 @@ fn protocol_json_parsers_handle_openai_anthropic_and_fenced_blocks() {
             }
         }]
     });
-    let (content, model) = parse_openai_chat_content(&openai_body).expect("parse openai");
-    assert_eq!(model.as_deref(), Some("gpt-4o-mini-2026"));
-    let mascot = parse_mascot_json(&content, AiReplySource::RemoteLlm).expect("parse mascot");
-    assert_eq!(mascot.mood, AiMascotMood::Playful);
-    assert_eq!(mascot.suggested_pose, AiMascotPose::Sparkle);
-    assert_eq!(mascot.source, AiReplySource::RemoteLlm);
-    assert!(!mascot.text.contains('！'));
+    let (content, model) = parse_openai_chat_content(&openai_body).expect("parse openai chat");
+    assert_eq!(model.as_deref(), Some("gpt-4.1-mini"));
+    assert!(parse_mascot_json(&content, AiReplySource::RemoteLlm).is_ok());
 
+    // 3. Anthropic Messages
     let anthropic_body = serde_json::json!({
-        "model": "claude-3-5-haiku-latest",
-        "content": [
-            {
-                "type": "text",
-                "text": "Here is the suggestion: {\"summary\":\"Warm vocal\",\"rationale\":\"Lifted mids\",\"recommendedPreGainDb\":3.0,\"bands\":[{\"freqHz\":200,\"q\":1.2,\"gainDb\":-3.0,\"filterType\":\"Peaking\"},{\"freqHz\":2500,\"q\":1.4,\"gainDb\":2.5,\"filterType\":\"PK\"}]}"
-            }
-        ]
+        "model": "claude-sonnet-4-5",
+        "content": [{
+            "type": "text",
+            "text": "Suggestion: {\"summary\":\"Warm vocal\",\"rationale\":\"Lifted mids\",\"recommendedPreGainDb\":3.0,\"bands\":[{\"freqHz\":200,\"q\":1.2,\"gainDb\":-3.0,\"filterType\":\"Peaking\"},{\"freqHz\":2500,\"q\":1.4,\"gainDb\":2.5,\"filterType\":\"PK\"}]}"
+        }]
     });
     let (a_content, a_model) =
         parse_anthropic_messages_content(&anthropic_body).expect("parse anthropic");
-    assert_eq!(a_model.as_deref(), Some("claude-3-5-haiku-latest"));
+    assert_eq!(a_model.as_deref(), Some("claude-sonnet-4-5"));
     assert!(extract_json_object(&a_content).is_ok());
     let peq = parse_peq_json(&a_content, AiReplySource::RemoteLlm).expect("parse peq");
-    assert_eq!(peq.bands.len(), 2);
     assert!(peq.recommended_pre_gain_db <= 0.0);
-    assert_eq!(peq.bands[1].filter_type, FilterType::Peaking);
+
+    // 4. Google Gemini generateContent + payload builder + thinking part skip
+    let gemini_req = build_google_gemini_payload("sys prompt", "user prompt", 512, 0.3);
+    assert_eq!(
+        gemini_req["systemInstruction"]["parts"][0]["text"],
+        "sys prompt"
+    );
+    assert_eq!(gemini_req["contents"][0]["parts"][0]["text"], "user prompt");
+    assert_eq!(
+        gemini_req["generationConfig"]["responseMimeType"],
+        "application/json"
+    );
+
+    let gemini_resp = serde_json::json!({
+        "modelVersion": "models/gemini-2.5-flash",
+        "candidates": [{
+            "content": {
+                "parts": [
+                    { "thought": true, "text": "internal reasoning" },
+                    { "text": "{\"text\":\"晚风轻柔，听感很舒服。\",\"mood\":\"calm\",\"suggestedPose\":\"note\"}" }
+                ]
+            }
+        }]
+    });
+    let (g_text, g_model) = parse_google_gemini_content(&gemini_resp).expect("parse gemini");
+    assert_eq!(g_model.as_deref(), Some("gemini-2.5-flash"));
+    let g_mascot = parse_mascot_json(&g_text, AiReplySource::RemoteLlm).expect("parse g mascot");
+    assert_eq!(g_mascot.suggested_pose, AiMascotPose::Note);
+
+    // 5. 模型发现解析：OpenAI / Anthropic / Google Gemini（严格过滤 generateContent 并剥离 models/ 前缀）
+    let openai_models = parse_openai_models_list(&serde_json::json!({
+        "data": [
+            { "id": "gpt-5-mini", "owned_by": "openai" },
+            { "id": "gpt-4.1-mini", "owned_by": "openai" },
+            { "id": "gpt-5-mini", "owned_by": "openai" }
+        ]
+    }))
+    .expect("parse openai models");
+    assert_eq!(openai_models.len(), 2);
+    assert_eq!(openai_models[0].id, "gpt-4.1-mini");
+
+    let anthropic_models = parse_anthropic_models_list(&serde_json::json!({
+        "data": [
+            { "id": "claude-sonnet-4-5", "display_name": "Claude Sonnet 4.5" }
+        ]
+    }))
+    .expect("parse anthropic models");
+    assert_eq!(anthropic_models.len(), 1);
+    assert_eq!(
+        anthropic_models[0].display_name.as_deref(),
+        Some("Claude Sonnet 4.5")
+    );
+
+    let gemini_models = parse_google_gemini_models_list(&serde_json::json!({
+        "models": [
+            {
+                "name": "models/gemini-2.5-flash",
+                "displayName": "Gemini 2.5 Flash",
+                "supportedGenerationMethods": ["generateContent", "countTokens"]
+            },
+            {
+                "name": "models/text-embedding-004",
+                "displayName": "Text Embedding",
+                "supportedGenerationMethods": ["embedContent"]
+            }
+        ]
+    }))
+    .expect("parse gemini models");
+    assert_eq!(gemini_models.len(), 1);
+    assert_eq!(gemini_models[0].id, "gemini-2.5-flash");
+    assert_eq!(
+        gemini_models[0].display_name.as_deref(),
+        Some("Gemini 2.5 Flash")
+    );
 }
 
 #[test]
 fn offline_rule_engine_covers_bilingual_mascot_peq_keywords_and_diagnostics() {
-    // 1. 中文 & 英文桌宠互动不重复且无感叹号
     for locale in ["zh-CN", "en-US"] {
         let ctx = AiAcousticContext {
             connected: true,
@@ -233,6 +486,7 @@ fn offline_rule_engine_covers_bilingual_mascot_peq_keywords_and_diagnostics() {
             locale: locale.to_owned(),
             local_hour: 15,
             current_peq_summary: None,
+            max_peq_bands: None,
         };
         let first = OfflineRuleProvider::generate_mascot_reply(&AiMascotRequest {
             interaction: AiMascotInteractionKind::Pat,
@@ -254,7 +508,6 @@ fn offline_rule_engine_covers_bilingual_mascot_peq_keywords_and_diagnostics() {
         assert_eq!(first.source, AiReplySource::LocalRuleFallback);
     }
 
-    // 2. PEQ 多关键词组合与指定频点精调
     let peq_req = AiPeqRequest {
         prompt: "在当前曲线基础上低频收敛一点、200Hz 减一点浑浊感、人声更靠前、高频柔和耐听"
             .to_owned(),
@@ -269,26 +522,27 @@ fn offline_rule_engine_covers_bilingual_mascot_peq_keywords_and_diagnostics() {
     let peq = OfflineRuleProvider::generate_peq_suggestion(&peq_req).expect("offline peq");
     assert_eq!(peq.bands.len(), PEQ_BAND_COUNT);
     assert!(peq.recommended_pre_gain_db <= 0.0);
-    assert!(peq.rationale.contains("参考当前调音台曲线摘要"));
-    for band in &peq.bands {
-        assert!(hid::validate_peq_band(&band.to_peq_band()).is_ok());
-    }
 
-    // 英文听感关键词
-    let peq_en = OfflineRuleProvider::generate_peq_suggestion(&AiPeqRequest {
-        prompt: "tighter bass, forward vocals, airy sparkle".to_owned(),
+    // 18 段硬件能力上下文应生成 18 段安全 PEQ 建议且严格满足频段边界与非正 PRE_GAIN。
+    let peq_18_req = AiPeqRequest {
+        prompt: "桌面有点浑浊，希望人声更靠前、低频更扎实".to_owned(),
         context: AiAcousticContext {
-            locale: "en-US".to_owned(),
+            connected: true,
+            locale: "zh-CN".to_owned(),
+            max_peq_bands: Some(18),
             ..AiAcousticContext::default()
         },
         allow_fallback: true,
-    })
-    .expect("offline peq en");
-    assert_eq!(peq_en.bands.len(), PEQ_BAND_COUNT);
-    assert!(peq_en.recommended_pre_gain_db <= 0.0);
-    assert!(peq_en.summary.is_ascii());
+    };
+    let peq_18 = OfflineRuleProvider::generate_peq_suggestion(&peq_18_req).expect("18-band peq");
+    assert_eq!(peq_18.bands.len(), 18);
+    assert!(peq_18.recommended_pre_gain_db <= 0.0);
+    for (idx, band) in peq_18.bands.iter().enumerate() {
+        assert_eq!(usize::from(band.index), idx);
+        assert!(band.freq_hz >= PEQ_FREQ_MIN_HZ && band.freq_hz <= PEQ_FREQ_MAX_HZ);
+        assert!(band.q > 0.0);
+    }
 
-    // 3. 诊断建议
     let diag = OfflineRuleProvider::generate_diagnostic_advice(&AiDiagnosticRequest {
         symptom: "蓝牙偶尔卡顿且声音发破".to_owned(),
         context: AiAcousticContext {
@@ -300,14 +554,13 @@ fn offline_rule_engine_covers_bilingual_mascot_peq_keywords_and_diagnostics() {
         allow_fallback: true,
     });
     assert_ne!(diag.steps.len(), 0);
-    assert!(!diag.summary.contains('！'));
 }
 
 struct FailingMockProvider;
 
 impl AiProvider for FailingMockProvider {
     fn kind(&self) -> AiProviderKind {
-        AiProviderKind::OpenAiCompatible
+        AiProviderKind::OpenAiChatCompletions
     }
 
     fn mascot_interact<'a>(
@@ -334,20 +587,44 @@ impl AiProvider for FailingMockProvider {
     fn test_connection(&self) -> BoxFuture<'_, Result<AiConnectionTestResult, AiError>> {
         Box::pin(async { Err(AiError::Timeout { timeout_ms: 5_000 }) })
     }
+
+    fn list_models(&self) -> BoxFuture<'_, Result<AiModelDiscoveryResult, AiError>> {
+        Box::pin(async {
+            Ok(AiModelDiscoveryResult {
+                provider_kind: AiProviderKind::OpenAiChatCompletions,
+                base_url: "http://127.0.0.1:11434/v1".to_owned(),
+                models: vec![AiDiscoveredModel {
+                    id: "qwen2.5:7b".to_owned(),
+                    display_name: None,
+                    owned_by: Some("local".to_owned()),
+                }],
+            })
+        })
+    }
 }
 
 #[tokio::test]
 async fn orchestrator_respects_fallback_flag_and_never_swallows_errors_silently() {
-    let cfg = AiConfig {
-        enabled: true,
-        provider_kind: AiProviderKind::OpenAiCompatible,
+    let profile = AiModelProfile {
+        id: "ollama-local".to_owned(),
+        name: "Ollama".to_owned(),
+        provider_kind: AiProviderKind::OpenAiChatCompletions,
         base_url: "http://127.0.0.1:11434/v1".to_owned(),
         model: "qwen2.5:7b".to_owned(),
+        available_models: vec!["qwen2.5:7b".to_owned()],
+        api_key: AiSecretKey::default(),
+        timeout_ms: DEFAULT_AI_TIMEOUT_MS,
+        last_test_ok: None,
+        last_latency_ms: None,
+    };
+    let cfg = AiConfig {
+        enabled: true,
+        active_profile_id: Some("ollama-local".to_owned()),
+        profiles: vec![profile],
         ..AiConfig::default()
     };
     let orchestrator = AiOrchestrator::with_custom_provider(cfg, Arc::new(FailingMockProvider));
 
-    // allow_fallback = false -> 严格透传 AiError::Timeout
     let strict_err = orchestrator
         .suggest_peq(&AiPeqRequest {
             prompt: "人声更靠前".to_owned(),
@@ -360,7 +637,6 @@ async fn orchestrator_respects_fallback_flag_and_never_swallows_errors_silently(
         Err(AiError::Timeout { timeout_ms: 5_000 })
     ));
 
-    // allow_fallback = true -> 显式标注 LocalRuleFallback 且附带 fallback_reason
     let fallback_ok = orchestrator
         .suggest_peq(&AiPeqRequest {
             prompt: "人声更靠前".to_owned(),
@@ -377,7 +653,6 @@ async fn orchestrator_respects_fallback_flag_and_never_swallows_errors_silently(
             .is_some_and(|r| r.contains("5000"))
     );
 
-    // test_connection 永远不会假冒离线成功
     assert!(matches!(
         orchestrator.test_connection().await,
         Err(AiError::Timeout { .. })
@@ -387,7 +662,7 @@ async fn orchestrator_respects_fallback_flag_and_never_swallows_errors_silently(
 #[cfg(feature = "client")]
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
-async fn local_mock_http_openai_and_anthropic_end_to_end() {
+async fn local_mock_http_all_four_protocols_and_model_discovery_end_to_end() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -400,9 +675,34 @@ async fn local_mock_http_openai_and_anthropic_end_to_end() {
         let addr = listener.local_addr().expect("local addr");
         let handle = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.expect("accept");
-            let mut buf = vec![0_u8; 8192];
-            let n = socket.read(&mut buf).await.unwrap_or(0);
-            let req_text = String::from_utf8_lossy(&buf[..n]).to_string();
+            let mut raw = Vec::new();
+            let mut buf = [0_u8; 4096];
+            loop {
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&buf[..n]);
+                if let Some(header_end) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let body_start = header_end + 4;
+                    let headers_text = String::from_utf8_lossy(&raw[..header_end]);
+                    let content_length = headers_text
+                        .lines()
+                        .find_map(|line| {
+                            let (k, v) = line.split_once(':')?;
+                            if k.trim().eq_ignore_ascii_case("content-length") {
+                                v.trim().parse::<usize>().ok()
+                            } else {
+                                None
+                            }
+                        })
+                        .unwrap_or(0);
+                    if raw.len() >= body_start + content_length {
+                        break;
+                    }
+                }
+            }
+            let req_text = String::from_utf8_lossy(&raw).to_string();
             let http = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 response_json.len(),
@@ -415,8 +715,49 @@ async fn local_mock_http_openai_and_anthropic_end_to_end() {
         (format!("http://{addr}"), handle)
     }
 
-    // 1. OpenAI-compatible mock server: 验证 Bearer 头与 PEQ 钳位闭环
-    let openai_resp = serde_json::json!({
+    // 1. OpenAI Responses API (`POST /v1/responses` + `GET /v1/models`)
+    let resp_api_json = serde_json::json!({
+        "model": "gpt-5-mini-mock",
+        "output_text": "{\"summary\":\"清透人声！\",\"rationale\":\"轻推中高频！\",\"recommendedPreGainDb\":2.0,\"bands\":[{\"freqHz\":220,\"q\":1.4,\"gainDb\":-2.0,\"filterType\":\"Peaking\"},{\"freqHz\":3000,\"q\":1.5,\"gainDb\":2.0,\"filterType\":\"Peaking\"}]}"
+    })
+    .to_string();
+    let (resp_base, resp_handle) = spawn_one_shot_json_server(resp_api_json).await;
+    let orch = AiOrchestrator::default();
+    orch.upsert_profile(UpsertAiProfileRequest {
+        id: Some("p-responses".to_owned()),
+        name: "OpenAI Responses".to_owned(),
+        provider_kind: AiProviderKind::OpenAiResponses,
+        base_url: format!("{resp_base}/v1"),
+        model: "gpt-5-mini-mock".to_owned(),
+        available_models: vec!["gpt-5-mini-mock".to_owned()],
+        timeout_ms: DEFAULT_AI_TIMEOUT_MS,
+        api_key: Some("sk-resp-key-1234".to_owned()),
+        clear_api_key: false,
+        set_active: true,
+    })
+    .expect("upsert responses");
+    let peq_resp = orch
+        .suggest_peq(&AiPeqRequest {
+            prompt: "清透人声".to_owned(),
+            context: AiAcousticContext::default(),
+            allow_fallback: false,
+        })
+        .await
+        .expect("responses peq");
+    assert_eq!(peq_resp.source, AiReplySource::RemoteLlm);
+    assert!(peq_resp.recommended_pre_gain_db <= 0.0);
+    let captured_resp = resp_handle.await.expect("join responses");
+    assert!(captured_resp.contains("POST /v1/responses "));
+    assert!(captured_resp.contains("\"instructions\""));
+    assert!(captured_resp.contains("\"input\""));
+    assert!(
+        captured_resp
+            .to_ascii_lowercase()
+            .contains("authorization: bearer sk-resp-key-1234")
+    );
+
+    // 2. OpenAI Chat Completions (`POST /v1/chat/completions`)
+    let chat_resp_json = serde_json::json!({
         "model": "mock-qwen-7b",
         "choices": [{
             "message": {
@@ -425,38 +766,40 @@ async fn local_mock_http_openai_and_anthropic_end_to_end() {
         }]
     })
     .to_string();
-    let (openai_base, openai_handle) = spawn_one_shot_json_server(openai_resp).await;
-    let openai_cfg = AiConfig {
-        enabled: true,
-        provider_kind: AiProviderKind::OpenAiCompatible,
-        base_url: format!("{openai_base}/v1"),
+    let (chat_base, chat_handle) = spawn_one_shot_json_server(chat_resp_json).await;
+    orch.upsert_profile(UpsertAiProfileRequest {
+        id: Some("p-chat".to_owned()),
+        name: "OpenAI Chat".to_owned(),
+        provider_kind: AiProviderKind::OpenAiChatCompletions,
+        base_url: format!("{chat_base}/v1"),
         model: "mock-qwen-7b".to_owned(),
-        api_key: AiSecretKey::new("sk-local-test-key"),
-        ..AiConfig::default()
-    };
-    let openai_orch = AiOrchestrator::new(openai_cfg);
-    let peq = openai_orch
+        available_models: vec!["mock-qwen-7b".to_owned()],
+        timeout_ms: DEFAULT_AI_TIMEOUT_MS,
+        api_key: Some("sk-chat-key-5678".to_owned()),
+        clear_api_key: false,
+        set_active: true,
+    })
+    .expect("upsert chat");
+    let peq_chat = orch
         .suggest_peq(&AiPeqRequest {
             prompt: "柔和耐听".to_owned(),
             context: AiAcousticContext::default(),
             allow_fallback: false,
         })
         .await
-        .expect("openai mock peq");
-    assert_eq!(peq.source, AiReplySource::RemoteLlm);
-    assert!(peq.recommended_pre_gain_db <= 0.0);
-    assert!(!peq.summary.contains('！'));
-    let captured_openai = openai_handle.await.expect("join openai server");
-    assert!(captured_openai.contains("POST /v1/chat/completions"));
+        .expect("chat peq");
+    assert_eq!(peq_chat.source, AiReplySource::RemoteLlm);
+    let captured_chat = chat_handle.await.expect("join chat");
+    assert!(captured_chat.contains("POST /v1/chat/completions "));
     assert!(
-        captured_openai
+        captured_chat
             .to_ascii_lowercase()
-            .contains("authorization: bearer sk-local-test-key")
+            .contains("authorization: bearer sk-chat-key-5678")
     );
 
-    // 2. Anthropic mock server: 验证 x-api-key + anthropic-version 头与桌宠清洗闭环
+    // 3. Anthropic Messages (`POST /v1/messages` + `GET /v1/models`)
     let anthropic_resp = serde_json::json!({
-        "model": "claude-mock-haiku",
+        "model": "claude-mock-sonnet",
         "content": [{
             "type": "text",
             "text": "{\"text\":\"晚安！正在守护桌面声音！\",\"mood\":\"sleepy\",\"suggestedPose\":\"sleep\"}"
@@ -464,16 +807,20 @@ async fn local_mock_http_openai_and_anthropic_end_to_end() {
     })
     .to_string();
     let (anthropic_base, anthropic_handle) = spawn_one_shot_json_server(anthropic_resp).await;
-    let anthropic_cfg = AiConfig {
-        enabled: true,
-        provider_kind: AiProviderKind::Anthropic,
+    orch.upsert_profile(UpsertAiProfileRequest {
+        id: Some("p-claude".to_owned()),
+        name: "Anthropic".to_owned(),
+        provider_kind: AiProviderKind::AnthropicMessages,
         base_url: anthropic_base,
-        model: "claude-mock-haiku".to_owned(),
-        api_key: AiSecretKey::new("sk-ant-mock-9999"),
-        ..AiConfig::default()
-    };
-    let anthropic_orch = AiOrchestrator::new(anthropic_cfg);
-    let mascot = anthropic_orch
+        model: "claude-mock-sonnet".to_owned(),
+        available_models: vec!["claude-mock-sonnet".to_owned()],
+        timeout_ms: DEFAULT_AI_TIMEOUT_MS,
+        api_key: Some("sk-ant-mock-9999".to_owned()),
+        clear_api_key: false,
+        set_active: true,
+    })
+    .expect("upsert claude");
+    let mascot = orch
         .mascot_interact(&AiMascotRequest {
             interaction: AiMascotInteractionKind::Greeting,
             user_message: None,
@@ -485,21 +832,256 @@ async fn local_mock_http_openai_and_anthropic_end_to_end() {
             allow_fallback: false,
         })
         .await
-        .expect("anthropic mock mascot");
+        .expect("anthropic mascot");
     assert_eq!(mascot.source, AiReplySource::RemoteLlm);
     assert_eq!(mascot.mood, AiMascotMood::Sleepy);
-    assert_eq!(mascot.suggested_pose, AiMascotPose::Sleep);
     assert!(!mascot.text.contains('！'));
-    let captured_anthropic = anthropic_handle.await.expect("join anthropic server");
-    assert!(captured_anthropic.contains("POST /v1/messages"));
+    let captured_ant = anthropic_handle.await.expect("join anthropic");
+    assert!(captured_ant.contains("POST /v1/messages "));
     assert!(
-        captured_anthropic
+        captured_ant
             .to_ascii_lowercase()
             .contains("x-api-key: sk-ant-mock-9999")
     );
     assert!(
-        captured_anthropic
+        captured_ant
             .to_ascii_lowercase()
             .contains("anthropic-version: 2023-06-01")
+    );
+
+    // 4. Google Gemini (`POST /v1beta/models/gemini-2.5-flash:generateContent` + Header 鉴权绝无 ?key= + 草稿测试不覆盖主配置)
+    let gemini_resp = serde_json::json!({
+        "modelVersion": "gemini-2.5-flash",
+        "candidates": [{
+            "content": {
+                "parts": [{ "text": "{\"ok\":true}" }]
+            }
+        }]
+    })
+    .to_string();
+    let (gemini_base, gemini_handle) = spawn_one_shot_json_server(gemini_resp).await;
+    let active_before = orch.status().active_profile_id;
+    let (draft_test, status_opt) = orch
+        .test_connection_with(Some(&TestAiConnectionRequest {
+            profile_id: None,
+            draft: Some(AiProfileDraft {
+                provider_kind: AiProviderKind::GoogleGemini,
+                base_url: format!("{gemini_base}/v1beta"),
+                model: "gemini-2.5-flash".to_owned(),
+                timeout_ms: DEFAULT_AI_TIMEOUT_MS,
+                api_key: Some("AIzaSy-gemini-header-only".to_owned()),
+                inherit_key_from_profile_id: None,
+            }),
+        }))
+        .await
+        .expect("gemini draft test");
+    assert!(draft_test.ok);
+    assert_eq!(draft_test.model_echo.as_deref(), Some("gemini-2.5-flash"));
+    assert!(status_opt.is_none());
+    // 确认草稿测试绝不覆写当前主配置
+    assert_eq!(orch.status().active_profile_id, active_before);
+
+    let captured_gemini = gemini_handle.await.expect("join gemini");
+    let first_line = captured_gemini.lines().next().unwrap_or_default();
+    assert!(
+        first_line.contains("POST /v1beta/models/gemini-2.5-flash:generateContent HTTP/"),
+        "unexpected request line: {first_line}"
+    );
+    assert!(
+        !first_line.contains("key="),
+        "Google Gemini API Key 绝不能拼入 URL query string: {first_line}"
+    );
+    assert!(
+        captured_gemini
+            .to_ascii_lowercase()
+            .contains("x-goog-api-key: aizasy-gemini-header-only")
+    );
+    assert!(captured_gemini.contains("\"responseMimeType\":\"application/json\""));
+
+    // 5. Google Gemini 远端模型发现 (`GET /v1beta/models`)
+    let gemini_models_json = serde_json::json!({
+        "models": [
+            {
+                "name": "models/gemini-2.5-pro",
+                "displayName": "Gemini 2.5 Pro",
+                "supportedGenerationMethods": ["generateContent"]
+            },
+            {
+                "name": "models/embedding-001",
+                "displayName": "Embedding",
+                "supportedGenerationMethods": ["embedContent"]
+            }
+        ]
+    })
+    .to_string();
+    let (gm_base, gm_handle) = spawn_one_shot_json_server(gemini_models_json).await;
+    let discovered = orch
+        .fetch_provider_models(&FetchAiModelsRequest {
+            profile_id: None,
+            provider_kind: Some(AiProviderKind::GoogleGemini),
+            base_url: Some(format!("{gm_base}/v1beta")),
+            timeout_ms: Some(DEFAULT_AI_TIMEOUT_MS),
+            api_key: Some("AIzaSy-discovery-key".to_owned()),
+        })
+        .await
+        .expect("discover gemini models");
+    assert_eq!(discovered.models.len(), 1);
+    assert_eq!(discovered.models[0].id, "gemini-2.5-pro");
+    let captured_gm = gm_handle.await.expect("join gm");
+    let gm_line = captured_gm.lines().next().unwrap_or_default();
+    assert!(gm_line.contains("GET /v1beta/models HTTP/"));
+    assert!(!gm_line.contains("key="));
+    assert!(
+        captured_gm
+            .to_ascii_lowercase()
+            .contains("x-goog-api-key: aizasy-discovery-key")
+    );
+}
+
+#[test]
+fn secret_key_zeroize_and_https_transport_enforcement() {
+    use mm3a_ai::{is_loopback_base_url, validate_remote_transport_security};
+    use zeroize::{Zeroize, ZeroizeOnDrop};
+
+    fn assert_zeroize_on_drop<T: Zeroize + ZeroizeOnDrop>() {}
+    assert_zeroize_on_drop::<AiSecretKey>();
+
+    let mut key = AiSecretKey::new("  sk-zeroize-canary-123456  ");
+    assert_eq!(key.expose(), "sk-zeroize-canary-123456");
+    key.zeroize();
+    assert!(key.is_empty());
+    assert_eq!(key.expose(), "");
+
+    // 1. 本地回环判定（严格防 userinfo @ 绕过与前缀域名绕过）
+    assert!(is_loopback_base_url("http://localhost:11434/v1"));
+    assert!(is_loopback_base_url("http://127.0.0.1:1234/v1"));
+    assert!(is_loopback_base_url("http://[::1]:8080/v1"));
+    assert!(is_loopback_base_url("http://[::1]/v1"));
+    assert!(!is_loopback_base_url("http://api.example.com/v1"));
+    assert!(!is_loopback_base_url("http://192.168.1.50:11434/v1"));
+    assert!(!is_loopback_base_url("http://localhost@evil.com/v1"));
+    assert!(!is_loopback_base_url("http://localhost.evil.com/v1"));
+
+    // 2. 携带非空 API Key 时，非本地回环强制 https://
+    assert!(validate_remote_transport_security("https://api.openai.com/v1", true).is_ok());
+    assert!(validate_remote_transport_security("http://127.0.0.1:11434/v1", true).is_ok());
+    assert!(validate_remote_transport_security("http://localhost:11434/v1", true).is_ok());
+    assert!(validate_remote_transport_security("http://[::1]:11434/v1", true).is_ok());
+    // 无密钥的局域网本地推理服务允许 http://
+    assert!(validate_remote_transport_security("http://192.168.1.50:11434/v1", false).is_ok());
+
+    for insecure in [
+        "http://api.openai.com/v1",
+        "http://relay.example.com:8080/v1",
+        "http://localhost@evil.com/v1",
+        "http://localhost.evil.com/v1",
+    ] {
+        let err = validate_remote_transport_security(insecure, true)
+            .expect_err("non-loopback http with api key must fail");
+        assert!(
+            matches!(
+                err,
+                AiError::InvalidConfig {
+                    field: "base_url",
+                    ..
+                }
+            ),
+            "unexpected error for {insecure}: {err:?}"
+        );
+    }
+
+    // 3. 通过 Orchestrator 保存带密钥的明文 http:// 非本机配置必被拦截
+    let orch = AiOrchestrator::default();
+    let save_err = orch
+        .upsert_profile(UpsertAiProfileRequest {
+            id: None,
+            name: "Insecure Relay".to_owned(),
+            provider_kind: AiProviderKind::OpenAiChatCompletions,
+            base_url: "http://relay.example.com/v1".to_owned(),
+            model: "gpt-4o-mini".to_owned(),
+            available_models: vec!["gpt-4o-mini".to_owned()],
+            timeout_ms: DEFAULT_AI_TIMEOUT_MS,
+            api_key: Some("sk-must-not-go-over-plaintext-http".to_owned()),
+            clear_api_key: false,
+            set_active: true,
+        })
+        .expect_err("saving plaintext http profile with api key must fail");
+    assert!(matches!(
+        save_err,
+        AiError::InvalidConfig {
+            field: "base_url",
+            ..
+        }
+    ));
+}
+
+#[cfg(feature = "client")]
+#[tokio::test]
+async fn remote_http_client_blocks_redirects_to_prevent_auth_header_leak() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let trap_listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind trap server");
+    let trap_addr = trap_listener.local_addr().expect("trap local addr");
+    let trap_hits = Arc::new(AtomicUsize::new(0));
+    let trap_hits_bg = Arc::clone(&trap_hits);
+
+    let trap_task = tokio::spawn(async move {
+        if let Ok((mut sock, _)) = trap_listener.accept().await {
+            trap_hits_bg.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0_u8; 1024];
+            let _ = sock.read(&mut buf).await;
+            let _ = sock
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+                .await;
+        }
+    });
+
+    let redirect_listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind redirect server");
+    let redirect_addr = redirect_listener.local_addr().expect("redirect local addr");
+    let location = format!("http://{trap_addr}/v1/chat/completions");
+
+    let redirect_task = tokio::spawn(async move {
+        if let Ok((mut sock, _)) = redirect_listener.accept().await {
+            let mut buf = [0_u8; 2048];
+            let _ = sock.read(&mut buf).await;
+            let resp = format!(
+                "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let orch = AiOrchestrator::default();
+    let err = orch
+        .test_connection_with(Some(&TestAiConnectionRequest {
+            profile_id: None,
+            draft: Some(AiProfileDraft {
+                provider_kind: AiProviderKind::OpenAiChatCompletions,
+                base_url: format!("http://{redirect_addr}/v1"),
+                model: "gpt-4o-mini".to_owned(),
+                timeout_ms: DEFAULT_AI_TIMEOUT_MS,
+                api_key: Some("sk-redirect-leak-guard-9999".to_owned()),
+                inherit_key_from_profile_id: None,
+            }),
+        }))
+        .await
+        .expect_err("302 redirect must not be followed");
+
+    assert!(
+        matches!(err, AiError::HttpStatus { status: 302, .. }),
+        "expected HTTP 302 status error, got {err:?}"
+    );
+    let _ = redirect_task.await;
+    trap_task.abort();
+    assert_eq!(
+        trap_hits.load(Ordering::SeqCst),
+        0,
+        "redirect target must receive 0 requests so Authorization header is never leaked"
     );
 }

@@ -1,12 +1,15 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { SwitchPolicyEntry } from './switch-policy';
 import {
   type AiConnectionTestResultDto,
   type AiDiagnosticAdviceDto,
   type AiDiagnosticRequestDto,
+  type AiImportProfilesResultDto,
   type AiMascotReplyDto,
   type AiMascotRequestDto,
+  type AiModelDiscoveryResultDto,
   type AiPeqRequestDto,
   type AiPeqSuggestionDto,
   type AiStatusDto,
@@ -17,6 +20,7 @@ import {
   type AutomationStateDto,
   type BuildPatchFotRequest,
   type CommandError,
+  type CommunityCommentDto,
   type CommunityFavoriteResultDto,
   type CommunityListParams,
   type CommunityLoginRequest,
@@ -28,6 +32,7 @@ import {
   type CommunityTagDto,
   type DebugRamSnapshotDto,
   type EqPreset,
+  type FetchAiModelsRequest,
   type FirmwareTrack,
   type FrPointDto,
   type HotkeyActionKey,
@@ -40,6 +45,7 @@ import {
   type LinuxUsbPermissionStatusDto,
   type LiquidGlassApplyRequest,
   type LiquidGlassCapabilitiesDto,
+  type MaintenanceReportDto,
   type MascotAnchorEventDto,
   type MascotCommandEventDto,
   type MascotDesktopStateDto,
@@ -60,8 +66,26 @@ import {
   type SendSystemNotificationRequest,
   type SleepConfig,
   type StartBleOtaRequest,
+  type StorageAiConversationDto,
+  type StorageAiMessageDto,
+  type StorageAiScene,
+  type StorageAssetBlobMetaDto,
+  type StorageBlobPurpose,
+  type StorageChangedEventDto,
+  type StorageCommunityFavoriteEntryDto,
+  type StorageCustomTargetCurveDto,
+  type StorageImportMode,
+  type StorageImportReportDto,
+  type StorageKvEntryDto,
+  type StorageKvNamespace,
+  type StoragePeqProfileDto,
+  type StoragePeqProfileKind,
+  type StorageRoomMeasurementDto,
   type StudioSnapshotDto,
   type SwitchPersistenceRequest,
+  type TestAiConnectionRequest,
+  type ThemeBaseScheme,
+  type UpsertAiProfileRequest,
   type VisualPreferencesDto,
 } from './types';
 
@@ -73,6 +97,8 @@ declare global {
 
 export const SNAPSHOT_EVENT_NAME = 'studio://snapshot-updated';
 export const PREFERENCES_EVENT_NAME = 'studio://preferences-updated';
+export const AI_STATUS_EVENT_NAME = 'studio://ai-status-changed';
+export const STORAGE_CHANGED_EVENT_NAME = 'studio://storage-changed';
 export const NAVIGATE_EVENT_NAME = 'studio://navigate';
 export const AUTOMATION_EVENT_NAME = 'studio://automation-event';
 export const POWER_EVENT_NAME = 'studio://power-event';
@@ -97,6 +123,42 @@ function isNavSection(value: unknown): value is NavSection {
 
 export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && typeof window.__TAURI_INTERNALS__ !== 'undefined';
+}
+
+export type InitialPlatformOs = 'macos' | 'windows' | 'linux' | 'unknown';
+
+interface NavigatorPlatformSource {
+  userAgent?: string;
+  userAgentData?: { platform?: string };
+}
+
+/**
+ * 仅在原生 Tauri 宿主环境下同步推断初始操作系统（普通浏览器与 Headless Chromium 恒返回 `'unknown'`，
+ * 避免污染跨视图零跳变几何基线）；仅使用非弃用 `userAgentData.platform` 与 `userAgent`，首份 Rust 快照返回后以宿主真值覆盖。
+ */
+export function inferInitialPlatformOs(
+  nav: NavigatorPlatformSource | undefined = typeof navigator !== 'undefined'
+    ? (navigator as NavigatorPlatformSource)
+    : undefined,
+  tauriRuntime: boolean = isTauriRuntime(),
+): InitialPlatformOs {
+  if (!tauriRuntime || !nav) {
+    return 'unknown';
+  }
+  const raw = `${nav.userAgentData?.platform ?? ''} ${nav.userAgent ?? ''}`.toLowerCase().trim();
+  if (!raw || /\b(?:iphone|ipad|ipod|android)\b/.test(raw)) {
+    return 'unknown';
+  }
+  if (/(?:macos|macintosh|mac os x|darwin|\bmac\b)/.test(raw)) {
+    return 'macos';
+  }
+  if (/(?:windows|win64|win32|\bwin\b)/.test(raw)) {
+    return 'windows';
+  }
+  if (/\blinux\b/.test(raw)) {
+    return 'linux';
+  }
+  return 'unknown';
 }
 
 export function normalizeCommandError(err: unknown): CommandError {
@@ -141,6 +203,7 @@ export interface StudioTransport {
   readonly isPreview: boolean;
   subscribeSnapshot(handler: (snapshot: StudioSnapshotDto) => void): Promise<() => void>;
   subscribePreferences(handler: (prefs: VisualPreferencesDto) => void): Promise<() => void>;
+  subscribeSystemThemeChanged?(handler: (scheme: ThemeBaseScheme) => void): Promise<() => void>;
   subscribeNavigate(handler: (tab: NavSection) => void): Promise<() => void>;
   subscribeAutomation?(handler: (state: AutomationStateDto) => void): Promise<() => void>;
   subscribePowerLifecycle?(handler: (status: PowerLifecycleStatusDto) => void): Promise<() => void>;
@@ -148,10 +211,12 @@ export interface StudioTransport {
   subscribeMascotAnchor?(handler: (event: MascotAnchorEventDto) => void): Promise<() => void>;
   subscribeMascotCommand?(handler: (event: MascotCommandEventDto) => void): Promise<() => void>;
   subscribeMascotState?(handler: (state: MascotDesktopStateDto) => void): Promise<() => void>;
+  subscribeAiStatus?(handler: (status: AiStatusDto) => void): Promise<() => void>;
+  subscribeStorageChanged?(handler: (event: StorageChangedEventDto) => void): Promise<() => void>;
   getStudioSnapshot(): Promise<StudioSnapshotDto>;
   setInputSource(inputSource: InputSource): Promise<StudioSnapshotDto>;
-  setMasterVolume(volume: number): Promise<StudioSnapshotDto>;
-  stepMasterVolume(delta: number): Promise<StudioSnapshotDto>;
+  setMasterVolume(volume: number, persist?: boolean): Promise<StudioSnapshotDto>;
+  stepMasterVolume(delta: number, unmuteOnUp?: boolean): Promise<StudioSnapshotDto>;
   setMute(muted: boolean): Promise<StudioSnapshotDto>;
   toggleMute(): Promise<StudioSnapshotDto>;
   getSwitchPolicyTable(track?: FirmwareTrack): Promise<SwitchPolicyEntry[]>;
@@ -169,17 +234,18 @@ export interface StudioTransport {
   setPromptToneMuted(muted: boolean): Promise<StudioSnapshotDto>;
   setBootDefaultInput(bootDefaultSource: InputSource | null): Promise<StudioSnapshotDto>;
   setLdacEnabled(enabled: boolean): Promise<StudioSnapshotDto>;
-  setMultipointEnabled(enabled: boolean): Promise<StudioSnapshotDto>;
   setMinimizeToTray(enabled: boolean): Promise<VisualPreferencesDto>;
   setVisualPreferences(preferences: VisualPreferencesDto): Promise<VisualPreferencesDto>;
   setFirmwareTrackPreview?(track: FirmwareTrack): Promise<StudioSnapshotDto>;
   openMainWindow(): Promise<void>;
+  notifyMainWindowReady?(): Promise<void>;
   focusMainWindowTab(tab?: NavSection): Promise<void>;
   hideTrayWindow(): Promise<void>;
   getLinuxUsbPermissionStatus(): Promise<LinuxUsbPermissionStatusDto>;
   installLinuxUdevRules(): Promise<LinuxUsbAuthResultDto>;
   getLiquidGlassCapabilities?(): Promise<LiquidGlassCapabilitiesDto>;
   applyWindowLiquidGlass?(req: LiquidGlassApplyRequest): Promise<LiquidGlassCapabilitiesDto>;
+  getSystemColorScheme?(): Promise<ThemeBaseScheme>;
 
   // AutoEQ 与 Equalizer APO / REW
   solveAutoEq(req: AutoEqSolveRequest): Promise<AutoEqSolveResult>;
@@ -202,6 +268,8 @@ export interface StudioTransport {
   listMyCommunityPresets(): Promise<CommunityPresetRemoteDto[]>;
   deleteCommunityPreset(presetId: string): Promise<void>;
   listCommunityTags(): Promise<CommunityTagDto[]>;
+  listCommunityComments(presetId: string): Promise<CommunityCommentDto[]>;
+  postCommunityComment(presetId: string, content: string): Promise<CommunityCommentDto>;
   fetchCommunityAvatar(avatarPath: string): Promise<string | null>;
   fetchOfficialFrCatalog(): Promise<OfficialFrCatalogDto>;
   fetchReferenceCurvePoints(filePath: string): Promise<FrPointDto[]>;
@@ -271,13 +339,76 @@ export interface StudioTransport {
   notifyMascotReady?(): Promise<MascotDesktopStateDto>;
   toggleTrayPopoverWindow?(): Promise<boolean>;
 
-  // AI 基座（只读建议与受控配置）
+  // AI 多模型中心（只读建议与受控配置）
   getAiStatus?(): Promise<AiStatusDto>;
   saveAiConfig?(req: SaveAiConfigRequest): Promise<AiStatusDto>;
-  testAiConnection?(): Promise<AiConnectionTestResultDto>;
+  upsertAiProfile?(req: UpsertAiProfileRequest): Promise<AiStatusDto>;
+  deleteAiProfile?(profileId: string): Promise<AiStatusDto>;
+  duplicateAiProfile?(profileId: string): Promise<AiStatusDto>;
+  activateAiProfile?(profileId: string | null, model?: string | null): Promise<AiStatusDto>;
+  testAiConnection?(req?: TestAiConnectionRequest | null): Promise<AiConnectionTestResultDto>;
+  fetchAiProviderModels?(req: FetchAiModelsRequest): Promise<AiModelDiscoveryResultDto>;
+  exportAiProfiles?(): Promise<string>;
+  importAiProfiles?(jsonText: string): Promise<AiImportProfilesResultDto>;
   aiMascotInteract?(req: AiMascotRequestDto): Promise<AiMascotReplyDto>;
   aiSuggestPeq?(req: AiPeqRequestDto): Promise<AiPeqSuggestionDto>;
   aiDiagnoseIssue?(req: AiDiagnosticRequestDto): Promise<AiDiagnosticAdviceDto>;
+
+  // 四层分级存储引擎（L2 SQLite WAL + L3 资产目录 + 脱敏整库备份）
+  storageListPeqProfiles?(kind?: StoragePeqProfileKind | null): Promise<StoragePeqProfileDto[]>;
+  storageUpsertPeqProfile?(profile: StoragePeqProfileDto): Promise<StoragePeqProfileDto>;
+  storageDeletePeqProfile?(id: string): Promise<boolean>;
+  storageReorderPeqProfiles?(orderedIds: string[]): Promise<void>;
+  storageListCustomTargets?(): Promise<StorageCustomTargetCurveDto[]>;
+  storageUpsertCustomTarget?(
+    curve: StorageCustomTargetCurveDto,
+  ): Promise<StorageCustomTargetCurveDto>;
+  storageDeleteCustomTarget?(id: string): Promise<boolean>;
+  storageListRoomMeasurements?(): Promise<StorageRoomMeasurementDto[]>;
+  storageSaveRoomMeasurement?(
+    measurement: StorageRoomMeasurementDto,
+  ): Promise<StorageRoomMeasurementDto>;
+  storageDeleteRoomMeasurement?(id: string): Promise<boolean>;
+  storageListCommunityFavorites?(
+    region?: CommunityRegion | null,
+  ): Promise<StorageCommunityFavoriteEntryDto[]>;
+  storageSyncCommunityFavorites?(
+    entries: StorageCommunityFavoriteEntryDto[],
+    replaceRegion?: CommunityRegion | null,
+  ): Promise<StorageCommunityFavoriteEntryDto[]>;
+  storageListAiConversations?(scene?: StorageAiScene | null): Promise<StorageAiConversationDto[]>;
+  storageGetAiMessages?(conversationId: string): Promise<StorageAiMessageDto[]>;
+  storageAppendAiMessage?(
+    message: StorageAiMessageDto,
+    conversation?: StorageAiConversationDto | null,
+  ): Promise<StorageAiMessageDto>;
+  storageDeleteAiConversation?(id: string): Promise<boolean>;
+  storageGetKvNamespace?(namespace: StorageKvNamespace): Promise<StorageKvEntryDto[]>;
+  storageSetKvEntry?(
+    key: string,
+    namespace: StorageKvNamespace,
+    value: unknown | null,
+  ): Promise<StorageKvEntryDto | null>;
+  storagePutAssetBlob?(
+    id: string,
+    purpose: StorageBlobPurpose,
+    dataUrl: string,
+  ): Promise<StorageAssetBlobMetaDto>;
+  storageGetAssetBlobDataUrl?(
+    purpose: StorageBlobPurpose,
+    id?: string | null,
+  ): Promise<string | null>;
+  storageDeleteAssetBlob?(
+    purpose?: StorageBlobPurpose | null,
+    id?: string | null,
+  ): Promise<boolean>;
+  storageExportBundleJson?(): Promise<string>;
+  storageImportBundleJson?(
+    json: string,
+    mode?: StorageImportMode | null,
+  ): Promise<StorageImportReportDto>;
+  storageGetMaintenanceReport?(): Promise<MaintenanceReportDto>;
+  storageRunMaintenanceNow?(aggressiveCacheCleanup?: boolean): Promise<MaintenanceReportDto>;
 }
 
 async function invokeChecked<T>(command: string, args?: Record<string, unknown>): Promise<T> {
@@ -306,6 +437,17 @@ export class TauriStudioTransport implements StudioTransport {
     }
     return listen<VisualPreferencesDto>(PREFERENCES_EVENT_NAME, (event) => {
       handler(event.payload);
+    });
+  }
+
+  async subscribeSystemThemeChanged(
+    handler: (scheme: ThemeBaseScheme) => void,
+  ): Promise<() => void> {
+    if (!isTauriRuntime()) {
+      return () => undefined;
+    }
+    return getCurrentWindow().onThemeChanged((event) => {
+      handler(event.payload === 'light' ? 'light' : 'dark');
     });
   }
 
@@ -380,6 +522,26 @@ export class TauriStudioTransport implements StudioTransport {
     });
   }
 
+  async subscribeAiStatus(handler: (status: AiStatusDto) => void): Promise<() => void> {
+    if (!isTauriRuntime()) {
+      return () => undefined;
+    }
+    return listen<AiStatusDto>(AI_STATUS_EVENT_NAME, (event) => {
+      handler(event.payload);
+    });
+  }
+
+  async subscribeStorageChanged(
+    handler: (event: StorageChangedEventDto) => void,
+  ): Promise<() => void> {
+    if (!isTauriRuntime()) {
+      return () => undefined;
+    }
+    return listen<StorageChangedEventDto>(STORAGE_CHANGED_EVENT_NAME, (event) => {
+      handler(event.payload);
+    });
+  }
+
   getStudioSnapshot(): Promise<StudioSnapshotDto> {
     return invokeChecked<StudioSnapshotDto>('get_studio_snapshot');
   }
@@ -388,12 +550,18 @@ export class TauriStudioTransport implements StudioTransport {
     return invokeChecked<StudioSnapshotDto>('set_input_source', { inputSource });
   }
 
-  setMasterVolume(volume: number): Promise<StudioSnapshotDto> {
-    return invokeChecked<StudioSnapshotDto>('set_master_volume', { volume });
+  setMasterVolume(volume: number, persist?: boolean): Promise<StudioSnapshotDto> {
+    return invokeChecked<StudioSnapshotDto>('set_master_volume', {
+      volume,
+      ...(persist !== undefined ? { persist } : {}),
+    });
   }
 
-  stepMasterVolume(delta: number): Promise<StudioSnapshotDto> {
-    return invokeChecked<StudioSnapshotDto>('step_master_volume', { delta });
+  stepMasterVolume(delta: number, unmuteOnUp?: boolean): Promise<StudioSnapshotDto> {
+    return invokeChecked<StudioSnapshotDto>('step_master_volume', {
+      delta,
+      ...(unmuteOnUp !== undefined ? { unmuteOnUp } : {}),
+    });
   }
 
   setMute(muted: boolean): Promise<StudioSnapshotDto> {
@@ -466,10 +634,6 @@ export class TauriStudioTransport implements StudioTransport {
     return invokeChecked<StudioSnapshotDto>('set_ldac_enabled', { enabled });
   }
 
-  setMultipointEnabled(enabled: boolean): Promise<StudioSnapshotDto> {
-    return invokeChecked<StudioSnapshotDto>('set_multipoint_enabled', { enabled });
-  }
-
   setMinimizeToTray(enabled: boolean): Promise<VisualPreferencesDto> {
     return invokeChecked<VisualPreferencesDto>('set_minimize_to_tray', { enabled });
   }
@@ -484,6 +648,10 @@ export class TauriStudioTransport implements StudioTransport {
 
   openMainWindow(): Promise<void> {
     return invokeChecked<void>('open_main_window');
+  }
+
+  async notifyMainWindowReady(): Promise<void> {
+    await invokeChecked<boolean>('notify_main_window_ready');
   }
 
   focusMainWindowTab(tab?: NavSection): Promise<void> {
@@ -508,6 +676,11 @@ export class TauriStudioTransport implements StudioTransport {
 
   applyWindowLiquidGlass(req: LiquidGlassApplyRequest): Promise<LiquidGlassCapabilitiesDto> {
     return invokeChecked<LiquidGlassCapabilitiesDto>('apply_window_liquid_glass', { req });
+  }
+
+  async getSystemColorScheme(): Promise<ThemeBaseScheme> {
+    const raw = await invokeChecked<string>('get_system_color_scheme');
+    return raw === 'dark' ? 'dark' : 'light';
   }
 
   solveAutoEq(req: AutoEqSolveRequest): Promise<AutoEqSolveResult> {
@@ -581,6 +754,14 @@ export class TauriStudioTransport implements StudioTransport {
 
   listCommunityTags(): Promise<CommunityTagDto[]> {
     return invokeChecked<CommunityTagDto[]>('list_community_tags');
+  }
+
+  listCommunityComments(presetId: string): Promise<CommunityCommentDto[]> {
+    return invokeChecked<CommunityCommentDto[]>('list_community_comments', { presetId });
+  }
+
+  postCommunityComment(presetId: string, content: string): Promise<CommunityCommentDto> {
+    return invokeChecked<CommunityCommentDto>('post_community_comment', { presetId, content });
   }
 
   fetchCommunityAvatar(avatarPath: string): Promise<string | null> {
@@ -771,8 +952,41 @@ export class TauriStudioTransport implements StudioTransport {
     return invokeChecked<AiStatusDto>('save_ai_config', { req });
   }
 
-  testAiConnection(): Promise<AiConnectionTestResultDto> {
-    return invokeChecked<AiConnectionTestResultDto>('test_ai_connection');
+  upsertAiProfile(req: UpsertAiProfileRequest): Promise<AiStatusDto> {
+    return invokeChecked<AiStatusDto>('upsert_ai_profile', { req });
+  }
+
+  deleteAiProfile(profileId: string): Promise<AiStatusDto> {
+    return invokeChecked<AiStatusDto>('delete_ai_profile', { profileId });
+  }
+
+  duplicateAiProfile(profileId: string): Promise<AiStatusDto> {
+    return invokeChecked<AiStatusDto>('duplicate_ai_profile', { profileId });
+  }
+
+  activateAiProfile(profileId: string | null, model?: string | null): Promise<AiStatusDto> {
+    return invokeChecked<AiStatusDto>('activate_ai_profile', {
+      profileId: profileId ?? null,
+      model: model ?? null,
+    });
+  }
+
+  testAiConnection(req?: TestAiConnectionRequest | null): Promise<AiConnectionTestResultDto> {
+    return invokeChecked<AiConnectionTestResultDto>('test_ai_connection', {
+      req: req ?? null,
+    });
+  }
+
+  fetchAiProviderModels(req: FetchAiModelsRequest): Promise<AiModelDiscoveryResultDto> {
+    return invokeChecked<AiModelDiscoveryResultDto>('fetch_ai_provider_models', { req });
+  }
+
+  exportAiProfiles(): Promise<string> {
+    return invokeChecked<string>('export_ai_profiles');
+  }
+
+  importAiProfiles(jsonText: string): Promise<AiImportProfilesResultDto> {
+    return invokeChecked<AiImportProfilesResultDto>('import_ai_profiles', { jsonText });
   }
 
   aiMascotInteract(req: AiMascotRequestDto): Promise<AiMascotReplyDto> {
@@ -785,5 +999,167 @@ export class TauriStudioTransport implements StudioTransport {
 
   aiDiagnoseIssue(req: AiDiagnosticRequestDto): Promise<AiDiagnosticAdviceDto> {
     return invokeChecked<AiDiagnosticAdviceDto>('ai_diagnose_issue', { req });
+  }
+
+  storageListPeqProfiles(kind?: StoragePeqProfileKind | null): Promise<StoragePeqProfileDto[]> {
+    return invokeChecked<StoragePeqProfileDto[]>('storage_list_peq_profiles', {
+      kind: kind ?? null,
+    });
+  }
+
+  storageUpsertPeqProfile(profile: StoragePeqProfileDto): Promise<StoragePeqProfileDto> {
+    return invokeChecked<StoragePeqProfileDto>('storage_upsert_peq_profile', { profile });
+  }
+
+  storageDeletePeqProfile(id: string): Promise<boolean> {
+    return invokeChecked<boolean>('storage_delete_peq_profile', { id });
+  }
+
+  storageReorderPeqProfiles(orderedIds: string[]): Promise<void> {
+    return invokeChecked<void>('storage_reorder_peq_profiles', { orderedIds });
+  }
+
+  storageListCustomTargets(): Promise<StorageCustomTargetCurveDto[]> {
+    return invokeChecked<StorageCustomTargetCurveDto[]>('storage_list_custom_targets');
+  }
+
+  storageUpsertCustomTarget(
+    curve: StorageCustomTargetCurveDto,
+  ): Promise<StorageCustomTargetCurveDto> {
+    return invokeChecked<StorageCustomTargetCurveDto>('storage_upsert_custom_target', { curve });
+  }
+
+  storageDeleteCustomTarget(id: string): Promise<boolean> {
+    return invokeChecked<boolean>('storage_delete_custom_target', { id });
+  }
+
+  storageListRoomMeasurements(): Promise<StorageRoomMeasurementDto[]> {
+    return invokeChecked<StorageRoomMeasurementDto[]>('storage_list_room_measurements');
+  }
+
+  storageSaveRoomMeasurement(
+    measurement: StorageRoomMeasurementDto,
+  ): Promise<StorageRoomMeasurementDto> {
+    return invokeChecked<StorageRoomMeasurementDto>('storage_save_room_measurement', {
+      measurement,
+    });
+  }
+
+  storageDeleteRoomMeasurement(id: string): Promise<boolean> {
+    return invokeChecked<boolean>('storage_delete_room_measurement', { id });
+  }
+
+  storageListCommunityFavorites(
+    region?: CommunityRegion | null,
+  ): Promise<StorageCommunityFavoriteEntryDto[]> {
+    return invokeChecked<StorageCommunityFavoriteEntryDto[]>('storage_list_community_favorites', {
+      region: region ?? null,
+    });
+  }
+
+  storageSyncCommunityFavorites(
+    entries: StorageCommunityFavoriteEntryDto[],
+    replaceRegion?: CommunityRegion | null,
+  ): Promise<StorageCommunityFavoriteEntryDto[]> {
+    return invokeChecked<StorageCommunityFavoriteEntryDto[]>('storage_sync_community_favorites', {
+      entries,
+      replaceRegion: replaceRegion ?? null,
+    });
+  }
+
+  storageListAiConversations(scene?: StorageAiScene | null): Promise<StorageAiConversationDto[]> {
+    return invokeChecked<StorageAiConversationDto[]>('storage_list_ai_conversations', {
+      scene: scene ?? null,
+    });
+  }
+
+  storageGetAiMessages(conversationId: string): Promise<StorageAiMessageDto[]> {
+    return invokeChecked<StorageAiMessageDto[]>('storage_get_ai_messages', { conversationId });
+  }
+
+  storageAppendAiMessage(
+    message: StorageAiMessageDto,
+    conversation?: StorageAiConversationDto | null,
+  ): Promise<StorageAiMessageDto> {
+    return invokeChecked<StorageAiMessageDto>('storage_append_ai_message', {
+      message,
+      conversation: conversation ?? null,
+    });
+  }
+
+  storageDeleteAiConversation(id: string): Promise<boolean> {
+    return invokeChecked<boolean>('storage_delete_ai_conversation', { id });
+  }
+
+  storageGetKvNamespace(namespace: StorageKvNamespace): Promise<StorageKvEntryDto[]> {
+    return invokeChecked<StorageKvEntryDto[]>('storage_get_kv_namespace', { namespace });
+  }
+
+  storageSetKvEntry(
+    key: string,
+    namespace: StorageKvNamespace,
+    value: unknown | null,
+  ): Promise<StorageKvEntryDto | null> {
+    return invokeChecked<StorageKvEntryDto | null>('storage_set_kv_entry', {
+      key,
+      namespace,
+      value,
+    });
+  }
+
+  storagePutAssetBlob(
+    id: string,
+    purpose: StorageBlobPurpose,
+    dataUrl: string,
+  ): Promise<StorageAssetBlobMetaDto> {
+    return invokeChecked<StorageAssetBlobMetaDto>('storage_put_asset_blob', {
+      id,
+      purpose,
+      dataUrl,
+    });
+  }
+
+  storageGetAssetBlobDataUrl(
+    purpose: StorageBlobPurpose,
+    id?: string | null,
+  ): Promise<string | null> {
+    return invokeChecked<string | null>('storage_get_asset_blob_data_url', {
+      purpose,
+      id: id ?? null,
+    });
+  }
+
+  storageDeleteAssetBlob(
+    purpose?: StorageBlobPurpose | null,
+    id?: string | null,
+  ): Promise<boolean> {
+    return invokeChecked<boolean>('storage_delete_asset_blob', {
+      purpose: purpose ?? null,
+      id: id ?? null,
+    });
+  }
+
+  storageExportBundleJson(): Promise<string> {
+    return invokeChecked<string>('storage_export_bundle_json');
+  }
+
+  storageImportBundleJson(
+    json: string,
+    mode?: StorageImportMode | null,
+  ): Promise<StorageImportReportDto> {
+    return invokeChecked<StorageImportReportDto>('storage_import_bundle_json', {
+      json,
+      mode: mode ?? null,
+    });
+  }
+
+  storageGetMaintenanceReport(): Promise<MaintenanceReportDto> {
+    return invokeChecked<MaintenanceReportDto>('storage_get_maintenance_report');
+  }
+
+  storageRunMaintenanceNow(aggressiveCacheCleanup?: boolean): Promise<MaintenanceReportDto> {
+    return invokeChecked<MaintenanceReportDto>('storage_run_maintenance_now', {
+      aggressiveCacheCleanup: aggressiveCacheCleanup ?? true,
+    });
   }
 }

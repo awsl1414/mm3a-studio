@@ -28,7 +28,9 @@ import { handleAvatarFileInputEvent } from '../lib/mascot-avatar';
 import { deviceStore, i18nStore, mascotStore, otaStore, themeStore } from '../lib/stores';
 import type { CustomThemeDefinition, StudioThemeId } from '../lib/types';
 import AiSettingsCard from './AiSettingsCard.svelte';
+import AmbientEffectsCard from './AmbientEffectsCard.svelte';
 import CustomThemeEditor from './CustomThemeEditor.svelte';
+import DataBackupCard from './DataBackupCard.svelte';
 import GlassSurfaceCard from './GlassSurfaceCard.svelte';
 import LinuxUsbAuthCard from './LinuxUsbAuthCard.svelte';
 import MascotCharacter from './mascot/MascotCharacter.svelte';
@@ -202,7 +204,7 @@ function handleAvatarSelected(event: Event): void {
           importError = null;
           importOpen = !importOpen;
         }}
-        class="inline-flex items-center gap-1.5 rounded-xl border border-studio-border bg-studio-surface px-3 py-1.5 text-xs font-medium text-studio-ink hover:bg-studio-elevated"
+        class="studio-btn-glass studio-focus-ring inline-flex items-center gap-1.5 rounded-xl border border-studio-border bg-studio-surface px-3 py-1.5 text-xs font-medium text-studio-ink hover:bg-studio-elevated"
       >
         <Upload class="h-3.5 w-3.5 text-accent-cyan" />
         <span>{copy.themes.importJsonButton}</span>
@@ -212,7 +214,7 @@ function handleAvatarSelected(event: Event): void {
         type="button"
         data-testid="new-custom-theme-btn"
         onclick={openCreateTheme}
-        class="inline-flex items-center gap-1.5 rounded-xl bg-accent-amber px-3.5 py-1.5 text-xs font-semibold text-studio-on-accent transition-opacity hover:opacity-90"
+        class="studio-btn-primary studio-focus-ring inline-flex items-center gap-1.5 rounded-xl bg-accent-amber px-3.5 py-1.5 text-xs font-semibold text-studio-on-accent"
       >
         <Plus class="h-3.5 w-3.5" />
         <span>{copy.themes.newThemeButton}</span>
@@ -258,14 +260,14 @@ function handleAvatarSelected(event: Event): void {
               importOpen = false;
               importError = null;
             }}
-            class="rounded-xl border border-studio-border bg-studio-surface px-3 py-1.5 text-xs text-studio-muted hover:text-studio-ink"
+            class="studio-btn-secondary studio-focus-ring rounded-xl border border-studio-border bg-studio-surface px-3 py-1.5 text-xs text-studio-muted hover:text-studio-ink"
           >
             {copy.themes.importCancelButton}
           </button>
           <button
             type="button"
             onclick={handleImportTheme}
-            class="rounded-xl bg-accent-amber px-3.5 py-1.5 text-xs font-semibold text-studio-on-accent hover:opacity-90"
+            class="studio-btn-primary studio-focus-ring rounded-xl bg-accent-amber px-3.5 py-1.5 text-xs font-semibold text-studio-on-accent"
           >
             {copy.themes.importConfirmButton}
           </button>
@@ -384,7 +386,7 @@ function handleAvatarSelected(event: Event): void {
         >
           {#each customThemeCards as entry (entry.custom.id)}
             <div
-              class={`flex flex-col justify-between rounded-xl border p-3.5 transition-all ${
+              class={`flex flex-col justify-between rounded-xl border p-3.5 transition-[background-color,border-color,box-shadow] duration-150 ${
                 entry.isActive
                   ? 'border-accent-amber/75 bg-accent-amber/10'
                   : 'border-studio-border bg-studio-surface'
@@ -470,6 +472,9 @@ function handleAvatarSelected(event: Event): void {
 
     <GlassSurfaceCard embedded />
   </SectionCard>
+
+  <!-- 氛围外观特效与节日彩蛋 -->
+  <AmbientEffectsCard />
 
   <!-- 分区 3：Linux USB 设备授权（仅 Linux 展示） -->
   <LinuxUsbAuthCard variant="card" />
@@ -617,7 +622,7 @@ function handleAvatarSelected(event: Event): void {
         <button
           type="button"
           onclick={() => mascotStore.openCustomizer()}
-          class="inline-flex items-center gap-1.5 rounded-xl border border-studio-border bg-studio-surface px-2.5 py-1.5 text-xs font-medium text-studio-ink hover:bg-studio-elevated"
+          class="studio-btn-glass studio-focus-ring inline-flex items-center gap-1.5 rounded-xl border border-studio-border bg-studio-surface px-2.5 py-1.5 text-xs font-medium text-studio-ink hover:bg-studio-elevated"
         >
           <SlidersHorizontal class="h-3.5 w-3.5 text-accent-rose" />
           <span>{copy.assistant.openStudioButton}</span>
@@ -766,7 +771,7 @@ function handleAvatarSelected(event: Event): void {
               <button
                 type="button"
                 onclick={() => avatarInput?.click()}
-                class="inline-flex items-center gap-1.5 rounded-xl border border-studio-border bg-studio-bg px-3 py-1.5 text-xs font-medium text-studio-ink hover:bg-studio-elevated"
+                class="studio-btn-secondary studio-focus-ring inline-flex items-center gap-1.5 rounded-xl border border-studio-border bg-studio-bg px-3 py-1.5 text-xs font-medium text-studio-ink hover:bg-studio-elevated"
               >
                 <ImagePlus class="h-3.5 w-3.5 text-accent-cyan" />
                 <span>{copy.assistant.uploadAvatarButton}</span>
@@ -775,7 +780,7 @@ function handleAvatarSelected(event: Event): void {
                 <button
                   type="button"
                   onclick={() => mascotStore.setCustomAvatar(null)}
-                  class="inline-flex items-center gap-1 rounded-xl border border-studio-border bg-studio-bg px-2.5 py-1.5 text-xs text-studio-muted hover:text-studio-ink"
+                  class="studio-btn-secondary studio-focus-ring inline-flex items-center gap-1 rounded-xl border border-studio-border bg-studio-bg px-2.5 py-1.5 text-xs text-studio-muted hover:text-studio-ink"
                 >
                   <RotateCcw class="h-3.5 w-3.5" />
                   <span>{copy.assistant.resetAvatarButton}</span>
@@ -827,38 +832,47 @@ function handleAvatarSelected(event: Event): void {
             {/snippet}
           </SettingRow>
 
-          <SettingRow
-            title={copy.assistant.floatingCompanionTitle}
-            description={copy.assistant.floatingCompanionDesc}
-          >
-            {#snippet control()}
-              <StudioSwitch
-                checked={mascotStore.floatingCompanion}
-                label={copy.assistant.floatingCompanionAriaLabel}
-                onChange={(checked) => mascotStore.setFloatingCompanion(checked)}
-              />
-            {/snippet}
-          </SettingRow>
+          {#if !deviceStore.platform.isMobile && mascotStore.desktopState.supported}
+            <SettingRow
+              title={copy.assistant.floatingCompanionTitle}
+              description={copy.assistant.floatingCompanionDesc}
+            >
+              {#snippet control()}
+                <StudioSwitch
+                  checked={mascotStore.desktopPetOpen}
+                  disabled={themeStore.pureMonitorMode}
+                  label={copy.assistant.floatingCompanionAriaLabel}
+                  onChange={(checked) => {
+                    if (checked) {
+                      void mascotStore.releaseToDesktop('user_summon');
+                    } else {
+                      void mascotStore.recallToSidebar('user_recall');
+                    }
+                  }}
+                />
+              {/snippet}
+            </SettingRow>
 
-          {#if mascotStore.floatingCompanion}
-            <div class="rounded-xl border border-studio-border-soft bg-studio-surface px-3.5 py-2.5">
-              <div class="flex items-center justify-between text-xs">
-                <span class="font-medium text-studio-ink">{copy.assistant.floatingOpacityTitle}</span>
-                <span class="font-mono text-xs text-accent-cyan tabular-nums">
-                  {floatingOpacityPercent}%
-                </span>
+            {#if mascotStore.desktopPetOpen}
+              <div class="rounded-xl border border-studio-border-soft bg-studio-surface px-3.5 py-2.5">
+                <div class="flex items-center justify-between text-xs">
+                  <span class="font-medium text-studio-ink">{copy.assistant.floatingOpacityTitle}</span>
+                  <span class="font-mono text-xs text-accent-cyan tabular-nums">
+                    {floatingOpacityPercent}%
+                  </span>
+                </div>
+                <StudioSlider
+                  min={MASCOT_LIMITS.FLOATING_OPACITY_MIN}
+                  max={MASCOT_LIMITS.FLOATING_OPACITY_MAX}
+                  step={0.01}
+                  value={mascotStore.floatingOpacity}
+                  ariaLabel={copy.assistant.floatingOpacityTitle}
+                  accentColor="var(--color-accent-cyan)"
+                  class="mt-1.5"
+                  oninput={(val) => mascotStore.setFloatingOpacity(val)}
+                />
               </div>
-              <StudioSlider
-                min={MASCOT_LIMITS.FLOATING_OPACITY_MIN}
-                max={MASCOT_LIMITS.FLOATING_OPACITY_MAX}
-                step={0.01}
-                value={mascotStore.floatingOpacity}
-                ariaLabel={copy.assistant.floatingOpacityTitle}
-                accentColor="var(--color-accent-cyan)"
-                class="mt-1.5"
-                oninput={(val) => mascotStore.setFloatingOpacity(val)}
-              />
-            </div>
+            {/if}
           {/if}
 
           <SettingRow
@@ -880,4 +894,7 @@ function handleAvatarSelected(event: Event): void {
 
   <!-- 分区 7：AI 声学辅助与桌宠对话配置 -->
   <AiSettingsCard />
+
+  <!-- 分区 8：本地数据备份与跨设备恢复 -->
+  <DataBackupCard />
 </PageContainer>

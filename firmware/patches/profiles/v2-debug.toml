@@ -49,6 +49,7 @@ sources = [
   "../src/module_c_guard_v2.S",
   "../src/module_c_gaia_f31.S",
   "../src/module_v21_ext.S",
+  "../src/module_peq_18band.S",
   "../src/module_debug.S",
 ]
 

@@ -1,15 +1,19 @@
-//! M2 冻结的 20 项新 Tauri IPC 请求与响应 DTO（与 `apps/studio/src/lib/types.ts` 1:1 字段对齐）。
+//! 扩展 Tauri IPC 请求与响应 DTO（与 `apps/studio/src/lib/types.ts` 1:1 字段对齐）。
 //!
 //! 含敏感凭据字段的请求结构体一律手动实现脱敏 `Debug`，严禁在日志或调试输出中暴露明文密码/验证码。
 
 use std::collections::BTreeMap;
 use std::fmt;
 
-use mm3a_ai::{AiConfigStatus, AiProviderKind, REDACTED_API_KEY};
+use mm3a_ai::{
+    AiConfigStatus, AiImportProfilesResult, AiModelDiscoveryResult, FetchAiModelsRequest,
+    SaveAiConfigRequest as AiSaveConfigRequest, TestAiConnectionRequest, UpsertAiProfileRequest,
+};
 use mm3a_community::{CommunityRegion, REDACTED_MARKER};
 use mm3a_protocol::{
     FirmwareTrack, InputSource, LedConfig, PeqBand, SleepConfig, TargetCurveProfile,
 };
+use mm3a_storage::{BlobPurpose, KvNamespace, MaintenanceReport};
 use serde::{Deserialize, Serialize};
 
 use crate::automation_runtime::{HotkeyBindingDto, SceneRuleDto};
@@ -55,6 +59,13 @@ pub struct AutoEqSolveRequest {
     pub sample_rate_hz: Option<u32>,
     #[serde(default)]
     pub custom_target_points: Option<Vec<FrPointDto>>,
+    #[serde(default)]
+    pub min_freq_hz: Option<f64>,
+    #[serde(default)]
+    pub max_freq_hz: Option<f64>,
+    /// 目标求解频段数（`1..=18`，未传时按已连设备能力或默认 8 段执行）。
+    #[serde(default)]
+    pub band_count: Option<usize>,
 }
 
 /// `solve_autoeq` 响应载荷。
@@ -276,6 +287,19 @@ pub struct CommunityFavoriteResultDto {
     pub favorites_count: u32,
 }
 
+/// `list_community_comments` / `post_community_comment` 单条社区评论 DTO。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommunityCommentDto {
+    pub id: String,
+    pub peq_config_id: String,
+    pub author: String,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
+    pub content: String,
+    pub created_at_ms: i64,
+}
+
 /// `list_community_tags` 单条社区标签 DTO。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -377,6 +401,18 @@ pub enum DetectedFotProfile {
     Stock125,
     #[serde(rename = "unknown")]
     Unknown,
+}
+
+impl DetectedFotProfile {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::V2Lite => "v2-lite",
+            Self::V2Full => "v2-full",
+            Self::V2Debug => "v2-debug",
+            Self::Stock125 => "stock-1.2.5",
+            Self::Unknown => "unknown",
+        }
+    }
 }
 
 /// `build_offline_patch_fot` 请求 DTO。
@@ -646,40 +682,53 @@ pub struct NotificationDispatchResultDto {
     pub error_message: Option<String>,
 }
 
-/// `get_ai_status` / `save_ai_config` 返回的脱敏 AI 状态 DTO（与 `mm3a_ai::AiConfigStatus` 同源）。
+/// `get_ai_status` 及多模型变更命令返回的脱敏 AI 状态 DTO（与 `mm3a_ai::AiConfigStatus` 同源）。
 pub type AiStatusDto = AiConfigStatus;
 
-/// `save_ai_config` 请求载荷（手动脱敏 `Debug`，严禁打印 `api_key` 明文）。
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SaveAiConfigRequest {
-    pub enabled: bool,
-    pub provider_kind: AiProviderKind,
-    pub base_url: String,
-    pub model: String,
-    pub timeout_ms: u64,
-    pub enable_mascot_chat: bool,
-    pub enable_peq_assistant: bool,
-    pub enable_diagnostics: bool,
-    #[serde(default)]
-    pub api_key: Option<String>,
-    #[serde(default)]
-    pub clear_api_key: bool,
+/// `save_ai_config` 多模型中心全局配置更新请求（与 `mm3a_ai::SaveAiConfigRequest` 同源）。
+pub type SaveAiConfigRequest = AiSaveConfigRequest;
+
+/// `upsert_ai_profile` 请求载荷（手动脱敏 `Debug` 归口 `mm3a_ai`）。
+pub type UpsertAiProfileRequestDto = UpsertAiProfileRequest;
+
+/// `test_ai_connection` 请求载荷（支持指定配置或未保存草稿测试）。
+pub type TestAiConnectionRequestDto = TestAiConnectionRequest;
+
+/// `fetch_ai_provider_models` 请求载荷（支持已存配置或编辑中临时端点）。
+pub type FetchAiModelsRequestDto = FetchAiModelsRequest;
+
+/// `fetch_ai_provider_models` 返回 DTO。
+pub type AiModelDiscoveryResultDto = AiModelDiscoveryResult;
+
+/// `import_ai_profiles` 返回 DTO。
+pub type AiImportProfilesResultDto = AiImportProfilesResult;
+
+/// 跨三窗实时刷新事件 `studio://storage-changed` 的变更域枚举。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StorageChangedDomainDto {
+    PeqProfiles,
+    CustomTargets,
+    RoomMeasurements,
+    CommunityFavorites,
+    AiConversations,
+    KvState,
+    AssetBlobs,
+    All,
 }
 
-impl fmt::Debug for SaveAiConfigRequest {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SaveAiConfigRequest")
-            .field("enabled", &self.enabled)
-            .field("provider_kind", &self.provider_kind)
-            .field("base_url", &self.base_url)
-            .field("model", &self.model)
-            .field("timeout_ms", &self.timeout_ms)
-            .field("enable_mascot_chat", &self.enable_mascot_chat)
-            .field("enable_peq_assistant", &self.enable_peq_assistant)
-            .field("enable_diagnostics", &self.enable_diagnostics)
-            .field("api_key", &self.api_key.as_ref().map(|_| REDACTED_API_KEY))
-            .field("clear_api_key", &self.clear_api_key)
-            .finish()
-    }
+/// 跨三窗实时刷新事件 `studio://storage-changed` 载荷。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageChangedEventDto {
+    pub domain: StorageChangedDomainDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub namespace: Option<KvNamespace>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<BlobPurpose>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
 }
+
+/// `storage_get_maintenance_report` 与 `storage_run_maintenance_now` 返回的结构化维护报告 DTO（与 `mm3a_storage::MaintenanceReport` 同源）。
+pub type MaintenanceReportDto = MaintenanceReport;

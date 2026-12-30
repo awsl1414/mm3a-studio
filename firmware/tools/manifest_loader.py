@@ -21,12 +21,22 @@ FOT_BLOCK_SIZE = 512
 XCOD_XIP_BASE_VA = 0x10000000
 # Bluetrum BT8961B XCOD 净载荷长度（0x97E00 = 622,080 B）。
 XCOD_PAYLOAD_SIZE = 0x97E00
-# 统一固件 v2 NVRAM 记录（v2_cfg_t & v2_cfg_ext）布局与校验常量。
+# 统一固件 v2 NVRAM 记录（v2_cfg_t / v2_cfg_ext / v2_peq_ext_t）布局与校验常量。
 V2_NVRAM_SIZE = 16
 V2_NVRAM_MAGIC = 0x3256
 V2_NVRAM_EXT_MAGIC = 0x4532
 V2_NVRAM_CRC8_POLY = 0x07
 V2_NVRAM_CRC_OFFSET = V2_NVRAM_SIZE - 1
+V2_NVRAM_PEQ_EXT_PAGE = 8
+V2_NVRAM_PEQ_EXT_START = 0x840
+V2_NVRAM_PEQ_EXT_END = 0x88B
+V2_NVRAM_PEQ_EXT_SIZE = 76
+V2_NVRAM_PEQ_EXT_MAGIC = 0x4550
+V2_NVRAM_PEQ_EXT_RAM_MIRROR = 0x00017FB4
+V2_NVRAM_PEQ_EXT_CRC_OFFSET = V2_NVRAM_PEQ_EXT_SIZE - 1
+# Page 8 经逆向确认的单页上限（0x800..0x83B 为原厂 8 段 PEQ，0x83C..0x8F9 空闲）。
+NVRAM_PAGE8_FREE_START = 0x83C
+NVRAM_PAGE8_FREE_END = 0x8F9
 # NVRAM Page 0 经逆向确认的完全空闲区间（包含 v2_cfg_t 16 B 与 v2_cfg_ext 16 B）。
 NVRAM_PAGE0_FREE_START = 0xB4
 NVRAM_PAGE0_FREE_END = 0xE1
@@ -35,7 +45,7 @@ REQUIRED_FORBIDDEN_COMMANDS: tuple[tuple[str, int], ...] = (
     ("usb_hid_0x4b", 0x3A),
     ("usb_msc_scsi", 0xF0),
 )
-EXPECTED_CAVE_COUNT = 22
+EXPECTED_CAVE_COUNT = 25
 EXPECTED_PROFILE_IDS: dict[int, str] = {
     1: "v2-lite",
     2: "v2-full",
@@ -158,6 +168,24 @@ class NvramExtLayout:
 
 
 @dataclass(frozen=True)
+class NvramPeqExtLayout:
+    struct_name: str
+    nvram_page: int
+    offset_start: int
+    offset_end: int
+    size_bytes: int
+    ram_mirror_start: int
+    magic: int
+    magic_ascii: str
+    schema_ver: int
+    crc_algorithm: str
+    crc_poly: int
+    crc_init: int
+    crc_stored_offset: int
+    fields: tuple[NvramField, ...]
+
+
+@dataclass(frozen=True)
 class PatchAnchor:
     id: str
     module: str
@@ -208,6 +236,7 @@ class FirmwareManifest:
     code_caves: tuple[CodeCave, ...]
     nvram_layout: NvramLayout
     nvram_layout_ext: NvramExtLayout
+    nvram_layout_peq_ext: NvramPeqExtLayout
     patch_anchors: tuple[PatchAnchor, ...]
     forbidden_commands: tuple[ForbiddenCommand, ...]
     reference_assets: tuple[ReferenceAsset, ...]
@@ -558,6 +587,92 @@ def validate_manifest_dict(
         except (KeyError, ValueError, TypeError) as exc:
             errors.append(f"nvramLayoutExt 字段非法：{exc}")
 
+    # nvramLayoutPeqExt 检查（Page 8 0x840..0x88B，76 B，magic 0x4550，CRC-8/SMBUS）
+    nvram_peq = manifest.get("nvramLayoutPeqExt")
+    if not isinstance(nvram_peq, dict):
+        errors.append("缺少 nvramLayoutPeqExt 对象")
+    else:
+        try:
+            peq_page = nvram_peq.get("nvramPage")
+            if peq_page != V2_NVRAM_PEQ_EXT_PAGE:
+                errors.append(
+                    f"nvramLayoutPeqExt.nvramPage 必须为 {V2_NVRAM_PEQ_EXT_PAGE}，实际为 {peq_page!r}"
+                )
+            peq_start = parse_hex_int(
+                nvram_peq["offsetStartHex"], "nvramLayoutPeqExt.offsetStartHex"
+            )
+            peq_end = parse_hex_int(nvram_peq["offsetEndHex"], "nvramLayoutPeqExt.offsetEndHex")
+            peq_size = nvram_peq.get("sizeBytes")
+            if peq_size != V2_NVRAM_PEQ_EXT_SIZE:
+                errors.append(
+                    f"nvramLayoutPeqExt.sizeBytes 必须为 {V2_NVRAM_PEQ_EXT_SIZE}，实际为 {peq_size!r}"
+                )
+            if peq_end - peq_start + 1 != peq_size:
+                errors.append(
+                    f"nvramLayoutPeqExt 偏移区间长度与 sizeBytes({peq_size}) 不一致"
+                )
+            if peq_start < NVRAM_PAGE8_FREE_START or peq_end > NVRAM_PAGE8_FREE_END:
+                errors.append(
+                    f"nvramLayoutPeqExt 区间 {peq_start:#x}..{peq_end:#x} 超出 Page 8 空闲区 "
+                    f"{NVRAM_PAGE8_FREE_START:#x}..{NVRAM_PAGE8_FREE_END:#x}"
+                )
+            peq_ram = parse_hex_int(
+                nvram_peq["ramMirrorStartHex"], "nvramLayoutPeqExt.ramMirrorStartHex"
+            )
+            if peq_ram != V2_NVRAM_PEQ_EXT_RAM_MIRROR:
+                errors.append(
+                    f"nvramLayoutPeqExt.ramMirrorStartHex 必须为 "
+                    f"{V2_NVRAM_PEQ_EXT_RAM_MIRROR:#010x}，实际为 {peq_ram:#x}"
+                )
+            peq_magic = parse_hex_int(nvram_peq["magicHex"], "nvramLayoutPeqExt.magicHex")
+            if peq_magic != V2_NVRAM_PEQ_EXT_MAGIC:
+                errors.append(
+                    f"nvramLayoutPeqExt.magicHex 必须为 {V2_NVRAM_PEQ_EXT_MAGIC:#06x}，"
+                    f"实际为 {peq_magic:#x}"
+                )
+            peq_ck = nvram_peq.get("checksum", {})
+            if peq_ck.get("algorithm") != "CRC-8/SMBUS":
+                errors.append("nvramLayoutPeqExt.checksum.algorithm 必须为 CRC-8/SMBUS")
+            if (
+                parse_hex_int(peq_ck.get("polyHex"), "nvramLayoutPeqExt.checksum.polyHex")
+                != V2_NVRAM_CRC8_POLY
+            ):
+                errors.append(
+                    f"nvramLayoutPeqExt.checksum.polyHex 必须为 {V2_NVRAM_CRC8_POLY:#04x}"
+                )
+            if (
+                parse_hex_int(
+                    peq_ck.get("storedAtOffsetHex"), "nvramLayoutPeqExt.checksum.storedAtOffsetHex"
+                )
+                != V2_NVRAM_PEQ_EXT_CRC_OFFSET
+            ):
+                errors.append(
+                    f"nvramLayoutPeqExt.checksum.storedAtOffsetHex 必须为 "
+                    f"{V2_NVRAM_PEQ_EXT_CRC_OFFSET:#04x}"
+                )
+            peq_fields = nvram_peq.get("fields", [])
+            peq_covered = [False] * V2_NVRAM_PEQ_EXT_SIZE
+            for f in peq_fields:
+                f_off = parse_hex_int(
+                    f["offsetHex"], f"nvramLayoutPeqExt.fields[{f.get('name')}].offsetHex"
+                )
+                f_sz = f["sizeBytes"]
+                if not isinstance(f_sz, int) or f_sz <= 0 or f_off + f_sz > V2_NVRAM_PEQ_EXT_SIZE:
+                    errors.append(f"nvramLayoutPeqExt 字段 {f.get('name')} 越界：{f_off:#x}+{f_sz}")
+                    continue
+                for pos in range(f_off, f_off + f_sz):
+                    if peq_covered[pos]:
+                        errors.append(f"nvramLayoutPeqExt 字段偏移 {pos:#x} 存在重叠")
+                    peq_covered[pos] = True
+            if not all(peq_covered):
+                missing = [f"{i:#x}" for i, ok in enumerate(peq_covered) if not ok]
+                errors.append(
+                    f"nvramLayoutPeqExt.fields 未完整覆盖 {V2_NVRAM_PEQ_EXT_SIZE} B，"
+                    f"缺失偏移：{', '.join(missing)}"
+                )
+        except (KeyError, ValueError, TypeError) as exc:
+            errors.append(f"nvramLayoutPeqExt 字段非法：{exc}")
+
     # patchAnchors 检查
     anchors = manifest.get("patchAnchors")
     if not isinstance(anchors, list) or not anchors:
@@ -726,6 +841,34 @@ def _build_manifest_object(raw: dict[str, Any], path: Path) -> FirmwareManifest:
         flag_bits={str(k): str(v) for k, v in nv_ext.get("flagBits", {}).items()},
     )
 
+    nv_peq = raw["nvramLayoutPeqExt"]
+    ck_peq = nv_peq["checksum"]
+    nvram_layout_peq_ext = NvramPeqExtLayout(
+        struct_name=str(nv_peq["structName"]),
+        nvram_page=int(nv_peq["nvramPage"]),
+        offset_start=parse_hex_int(nv_peq["offsetStartHex"]),
+        offset_end=parse_hex_int(nv_peq["offsetEndHex"]),
+        size_bytes=int(nv_peq["sizeBytes"]),
+        ram_mirror_start=parse_hex_int(nv_peq["ramMirrorStartHex"]),
+        magic=parse_hex_int(nv_peq["magicHex"]),
+        magic_ascii=str(nv_peq.get("magicAscii", "PE")),
+        schema_ver=int(nv_peq["schemaVer"]),
+        crc_algorithm=str(ck_peq["algorithm"]),
+        crc_poly=parse_hex_int(ck_peq["polyHex"]),
+        crc_init=parse_hex_int(ck_peq["initHex"]),
+        crc_stored_offset=parse_hex_int(ck_peq["storedAtOffsetHex"]),
+        fields=tuple(
+            NvramField(
+                offset=parse_hex_int(f["offsetHex"]),
+                size_bytes=int(f["sizeBytes"]),
+                field_type=str(f["type"]),
+                name=str(f["name"]),
+                default=f.get("default"),
+            )
+            for f in nv_peq["fields"]
+        ),
+    )
+
     anchors = tuple(
         PatchAnchor(
             id=str(item["id"]),
@@ -782,6 +925,7 @@ def _build_manifest_object(raw: dict[str, Any], path: Path) -> FirmwareManifest:
         code_caves=caves,
         nvram_layout=nvram_layout,
         nvram_layout_ext=nvram_layout_ext,
+        nvram_layout_peq_ext=nvram_layout_peq_ext,
         patch_anchors=anchors,
         forbidden_commands=forbidden,
         reference_assets=ref_assets,

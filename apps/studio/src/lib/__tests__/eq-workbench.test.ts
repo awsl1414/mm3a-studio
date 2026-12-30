@@ -1,7 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  BAND_NODE_COLORS,
+  capabilitiesForTrack,
+  MM3A_BAND_COUNT_PRESETS,
   MM3A_BASELINE_FR_POINTS,
+  type Mm3aBandCountPresetId,
   PEQ_LIMITS,
+  resolveHardwarePeqLimit,
   SAMPLE_ROOM_FR_CSV,
   STANDARD_TARGET_CURVES,
 } from '../constants';
@@ -18,10 +23,20 @@ import {
   sampleMiniSparkline,
   serializeBandsToApoText,
 } from '../peq-math';
+import { summarizePeqBandsForAi, toPreviewPeqBands } from '../stores/ai.svelte';
 import { DeviceStore } from '../stores/device.svelte';
-import { EqWorkbenchStore } from '../stores/eq-workbench.svelte';
+import {
+  CHANNEL_STRIP_BANK_SIZE,
+  EqWorkbenchStore,
+  resolveChannelStripBank,
+} from '../stores/eq-workbench.svelte';
 import { LogsStore } from '../stores/logs.svelte';
-import type { PeqBand, WorkspacePeqBand } from '../types';
+import {
+  isQuickPeqMatchingHardware,
+  normalizeQuickPeqBands,
+  QuickPeqStore,
+} from '../stores/quick-peq.svelte';
+import type { AiPeqBandProposalDto, DeviceCapabilities, PeqBand, WorkspacePeqBand } from '../types';
 
 function makeLocalStorageStub(): Storage {
   const data = new Map<string, string>();
@@ -205,17 +220,18 @@ describe('EqWorkbenchStore 多段工作台、Undo/Redo、暂存 A/B、目标曲�
     vi.stubGlobal('localStorage', makeLocalStorageStub());
   });
 
-  it('支持 1..16 段增删改、超出 8 段提示、单步拖拽 Undo/Redo 与 50 步容量上限', () => {
+  it('支持 1..18 段增删改、超出 8 段提示、单步拖拽 Undo/Redo 与 50 步容量上限', () => {
     const store = new EqWorkbenchStore();
     expect(store.bands).toHaveLength(8);
     expect(store.hardwareBandLimit).toBe(PEQ_LIMITS.BAND_COUNT);
     expect(store.exceedsHardwareLimit).toBe(false);
 
-    // 扩展到 16 段上限，第 17 段拒绝添加
-    for (let i = 0; i < 8; i++) {
+    // 扩展到 18 段上限，第 19 段拒绝添加
+    for (let i = 0; i < 10; i++) {
       expect(store.addBand()).toBe(true);
     }
-    expect(store.bands).toHaveLength(16);
+    expect(store.bands).toHaveLength(PEQ_LIMITS.WORKBENCH_MAX_BANDS);
+    expect(store.bands).toHaveLength(18);
     expect(store.exceedsHardwareLimit).toBe(true);
     expect(store.addBand()).toBe(false);
 
@@ -252,8 +268,10 @@ describe('EqWorkbenchStore 多段工作台、Undo/Redo、暂存 A/B、目标曲�
     expect(store.removeBand(0)).toBe(false);
   });
 
-  it('暂存 EQ 最多保留 6 份并持久化，支持叠画对比与一键 A/B 切换', () => {
+  it('暂存 EQ 最多保留 6 份并经宿主存储持久化，支持叠画对比与一键 A/B 切换', async () => {
+    const transport = new MockStudioTransport('V2Full');
     const store = new EqWorkbenchStore();
+    await store.attachTransport(transport);
     store.updateBand(0, { gain_db: 3.5 });
     store.setPreGain(-3.5);
     const first = store.saveCurrentToStash('Warm Desk');
@@ -281,13 +299,17 @@ describe('EqWorkbenchStore 多段工作台、Undo/Redo、暂存 A/B、目标曲�
       store.saveCurrentToStash(`Slot ${i + 1}`);
     }
     expect(store.stashes).toHaveLength(6);
+    await new Promise((r) => setTimeout(r, 10));
 
-    // 新建实例可从 localStorage 恢复暂存
+    // 新建实例连接同一宿主可从 L2 SQLite 恢复暂存
     const rehydrated = new EqWorkbenchStore();
+    await rehydrated.attachTransport(transport);
     expect(rehydrated.stashes).toHaveLength(6);
 
     store.deleteStash(store.stashes[0].id);
     expect(store.stashes).toHaveLength(5);
+    store.destroy();
+    rehydrated.destroy();
   });
 
   it('官方 FR 目录懒加载、自定义目标导入、脏草稿保护与 8 段硬件载荷安全截断写入', async () => {
@@ -361,7 +383,7 @@ describe('EqWorkbenchStore 多段工作台、Undo/Redo、暂存 A/B、目标曲�
     expect(deviceStore.snapshot.peqBands).toHaveLength(8);
     expect(deviceStore.snapshot.preGainDb).toBeLessThanOrEqual(0);
 
-    // 回归 P1-3：在工作台修改未下发的草稿并经 buildHardwarePayload 发布至社区，提交的是工作台草稿而非旧硬件快照
+    // 在工作台修改未下发的草稿并经 buildHardwarePayload 发布至社区，提交的是工作台草稿而非旧硬件快照
     await deviceStore.loginCommunity({
       region: 'cn',
       authMode: 'password',
@@ -387,6 +409,136 @@ describe('EqWorkbenchStore 多段工作台、Undo/Redo、暂存 A/B、目标曲�
     expect(publishedDraft?.preGainDb).toBe(-2.0);
 
     deviceStore.destroy();
+  });
+
+  it('支持全局直通、设备直比 A-B、13 套预设载入、单段复位、按频排序、一键削波余量与画布双击加段', () => {
+    const store = new EqWorkbenchStore();
+
+    // 先模拟首次与设备同步（设备当前为 1 kHz +2.5 dB / preGain -2.5 dB）
+    const deviceBands: PeqBand[] = store.bands.map((b, i) => ({
+      index: i,
+      freq_hz: i === 0 ? 1_000 : b.freq_hz,
+      q: 1.0,
+      gain_db: i === 0 ? 2.5 : 0,
+      filter_type: i === 0 ? 'Peaking' : 'Off',
+    }));
+    store.syncFromDevice(deviceBands, -2.5, false);
+    expect(store.dirty).toBe(false);
+
+    // 1. 载入 2 段预设（单步 Undo、自动关闭 globalBypass）
+    store.toggleGlobalBypass();
+    expect(store.globalBypass).toBe(true);
+    expect(store.loadCuratedPreset('mm3a_desktop_minimal_2b')).toBe(true);
+    expect(store.globalBypass).toBe(false);
+    expect(store.activeCuratedPresetId).toBe('mm3a_desktop_minimal_2b');
+    expect(store.bands).toHaveLength(8);
+    expect(store.activeBandsCount).toBe(2);
+    expect(store.bands[0].freq_hz).toBe(160);
+    expect(store.bands[0].gain_db).toBe(-3.0);
+    expect(store.preGainDb).toBe(0);
+    expect(store.dirty).toBe(true);
+    expect(store.loadCuratedPreset('unknown_id')).toBe(false);
+
+    // 2. 全局直通：不改草稿参数，仅临时让 effectivePreviewBands 输出 0 dB 平直，退出即恢复
+    const draftAt160 = cascadeMagnitudeDb(store.bands, 160, 48_000);
+    expect(draftAt160).toBeLessThan(-3.0);
+    expect(cascadeMagnitudeDb(store.effectivePreviewBands, 160, 48_000)).toBeCloseTo(draftAt160, 4);
+    store.toggleGlobalBypass();
+    expect(store.globalBypass).toBe(true);
+    expect(store.bands[0].gain_db).toBe(-3.0);
+    expect(cascadeMagnitudeDb(store.effectivePreviewBands, 160, 48_000)).toBe(0);
+    store.toggleGlobalBypass();
+    expect(store.globalBypass).toBe(false);
+    expect(cascadeMagnitudeDb(store.effectivePreviewBands, 160, 48_000)).toBeCloseTo(draftAt160, 4);
+
+    // 3. 设备当前曲线 vs 草稿一键 A-B（无需先手动暂存）
+    store.toggleDeviceVsDraftCompare();
+    expect(store.deviceCompareMode).toBe(true);
+    expect(cascadeMagnitudeDb(store.effectivePreviewBands, 1_000, 48_000)).toBeCloseTo(2.5, 1);
+    expect(store.effectivePreviewPreGainDb).toBe(-2.5);
+    store.toggleDeviceVsDraftCompare();
+    expect(store.deviceCompareMode).toBe(false);
+    expect(cascadeMagnitudeDb(store.effectivePreviewBands, 160, 48_000)).toBeCloseTo(draftAt160, 4);
+
+    // 4. 画布双击 addBandAt：2 段预设空闲槽位可继续加到 8 段，满 8 段后返回 false
+    expect(store.addBandAt(2_400, 4.5)).toBe(true);
+    expect(store.selectedBandIndex).toBe(2);
+    expect(store.bands[2].freq_hz).toBe(2_400);
+    expect(store.bands[2].gain_db).toBe(4.5);
+    expect(store.activeBandsCount).toBe(3);
+
+    // 5. applySuggestedPreGain 单步对齐削波余量并可撤销
+    expect(store.headroomAnalysis.isClipping).toBe(true);
+    store.applySuggestedPreGain();
+    expect(store.headroomAnalysis.isClipping).toBe(false);
+    expect(store.preGainDb).toBeLessThanOrEqual(-4.5);
+    expect(store.undo()).toBe(true);
+    expect(store.preGainDb).toBe(0);
+
+    // 6. resetBand 仅将目标段归零并复位 PK / Q 1.0（保留频点），单步可撤销
+    store.updateBand(0, { filter_type: 'LowShelf', q: 0.71, gain_db: -4.2 });
+    const freqBeforeReset = store.bands[0].freq_hz;
+    store.resetBand(0);
+    expect(store.bands[0].freq_hz).toBe(freqBeforeReset);
+    expect(store.bands[0].gain_db).toBe(0);
+    expect(store.bands[0].q).toBe(1.0);
+    expect(store.bands[0].filter_type).toBe('Peaking');
+    expect(store.bands[0].enabled).toBe(true);
+    expect(store.undo()).toBe(true);
+    expect(store.bands[0].filter_type).toBe('LowShelf');
+    expect(store.bands[0].gain_db).toBe(-4.2);
+
+    // 7. sortBandsByFreq 启用段按 freq_hz 升序在前、关闭段排后并重编号 0..n-1，单步可撤销
+    store.updateBand(0, { freq_hz: 8_000, filter_type: 'Peaking', enabled: true });
+    store.selectBand(0);
+    const trackedId = store.bands[0].id;
+    store.sortBandsByFreq();
+    const activeAfterSort = store.bands.filter((b) => b.enabled && b.filter_type !== 'Off');
+    expect(activeAfterSort.map((b) => b.freq_hz)).toEqual([320, 2_400, 8_000]);
+    expect(store.bands.map((b) => b.index)).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+    expect(store.bands[store.selectedBandIndex].id).toBe(trackedId);
+    expect(store.undo()).toBe(true);
+    expect(store.bands[0].freq_hz).toBe(8_000);
+
+    // 8. 满 8 段启用时 addBandAt 严格返回 false
+    expect(store.loadCuratedPreset('mm3a_vdsf_reference_8b')).toBe(true);
+    expect(store.activeBandsCount).toBe(8);
+    expect(store.addBandAt(500, 1.5)).toBe(false);
+    // 单步 Undo 恢复到载入 8 段预设前的状态
+    expect(store.undo()).toBe(true);
+    expect(store.activeCuratedPresetId).toBeNull();
+  });
+
+  it('MockStudioTransport.solveAutoEq 支持 minFreqHz/maxFreqHz 限频段求解与非法区间拒绝', async () => {
+    const mock = new MockStudioTransport('V2Full', { enableBroadcastChannel: false });
+    const bounded = await mock.solveAutoEq({
+      measurementText: SAMPLE_ROOM_FR_CSV,
+      targetCurve: 'monitor',
+      maxBoostDb: 6,
+      minFreqHz: 20,
+      maxFreqHz: 500,
+    });
+    expect(bounded.bands).toHaveLength(8);
+    expect(bounded.recommendedPreGainDb).toBeLessThanOrEqual(0);
+    const active = bounded.bands.filter((b) => b.filter_type !== 'Off');
+    expect(active.length).toBeGreaterThan(0);
+    for (const band of active) {
+      expect(band.freq_hz).toBeGreaterThanOrEqual(20);
+      expect(band.freq_hz).toBeLessThanOrEqual(500);
+    }
+
+    await expect(
+      mock.solveAutoEq({
+        measurementText: SAMPLE_ROOM_FR_CSV,
+        targetCurve: 'monitor',
+        maxBoostDb: 6,
+        minFreqHz: 1_000,
+        maxFreqHz: 300,
+      }),
+    ).rejects.toMatchObject({
+      code: 'INVALID_ARGS',
+      details: { reason: 'autoeq_invalid_freq_range' },
+    });
   });
 });
 
@@ -507,5 +659,229 @@ describe('DeviceStore 社区全栈数据层（范围/排序/标签/游客与云�
     expect(store.hardwareError).toBeNull();
 
     store.destroy();
+  });
+});
+
+describe('18 段硬件 PEQ 能力发现、MM3A 段数预设、Bank 分组与社区 8 段限制', () => {
+  beforeEach(() => {
+    vi.stubGlobal('localStorage', makeLocalStorageStub());
+  });
+
+  it('resolveHardwarePeqLimit 优先消费 capabilities.max_peq_bands（8 与 18），缺失时按轨道回退', () => {
+    const v2FullCaps = capabilitiesForTrack('V2Full');
+    const stockCaps = capabilitiesForTrack('Stock125');
+    const v2LiteCaps = capabilitiesForTrack('V2Lite');
+    const v2DebugCaps = capabilitiesForTrack('V2Debug');
+
+    // 真实能力字段显式注入 8（兼容旧版 v2-full）与 18
+    const capsWith8 = { ...v2FullCaps, max_peq_bands: 8 } as DeviceCapabilities & {
+      max_peq_bands: number;
+    };
+    const capsWith18 = { ...v2FullCaps, max_peq_bands: 18 } as DeviceCapabilities & {
+      max_peq_bands: number;
+    };
+    expect(resolveHardwarePeqLimit({ firmwareTrack: 'V2Full', capabilities: capsWith8 })).toBe(8);
+    expect(resolveHardwarePeqLimit({ firmwareTrack: 'V2Full', capabilities: capsWith18 })).toBe(18);
+    expect(resolveHardwarePeqLimit({ firmwareTrack: 'Stock125', capabilities: capsWith8 })).toBe(8);
+
+    // 缺省能力字段按固件轨道安全回退
+    expect(resolveHardwarePeqLimit({ firmwareTrack: 'Stock125', capabilities: stockCaps })).toBe(8);
+    expect(resolveHardwarePeqLimit({ firmwareTrack: 'V2Lite', capabilities: v2LiteCaps })).toBe(8);
+    expect(resolveHardwarePeqLimit({ firmwareTrack: 'V2Full', capabilities: v2FullCaps })).toBe(18);
+    expect(resolveHardwarePeqLimit({ firmwareTrack: 'V2Debug', capabilities: v2DebugCaps })).toBe(
+      18,
+    );
+    expect(resolveHardwarePeqLimit(null)).toBe(8);
+  });
+
+  it('7 档 MM3A 段数预设（3/5/8/10/12/16/18）平直初始化、遵守硬件门槛并支持单步 Undo', () => {
+    expect(MM3A_BAND_COUNT_PRESETS.map((p) => p.count)).toEqual([3, 5, 8, 10, 12, 16, 18]);
+    expect(BAND_NODE_COLORS).toHaveLength(18);
+
+    for (const preset of MM3A_BAND_COUNT_PRESETS) {
+      expect(preset.anchors).toHaveLength(preset.count);
+      const flatBands: PeqBand[] = preset.anchors.map((a, index) => ({
+        index,
+        freq_hz: a.freq_hz,
+        q: a.q,
+        gain_db: 0,
+        filter_type: a.filter_type,
+      }));
+      // 所有段数预设初始严格 0.0 dB 平直
+      for (const freq of [25, 62, 160, 500, 1_000, 2_500, 8_000, 14_000]) {
+        expect(cascadeMagnitudeDb(flatBands, freq, 48_000)).toBeCloseTo(0, 5);
+      }
+    }
+
+    // 8 段硬件上限：开放 3/5/8，拒绝 10/12/16/18
+    const store8 = new EqWorkbenchStore({ getHardwareBandLimit: () => 8 });
+    expect(store8.hardwareBandLimit).toBe(8);
+    expect(store8.applyBandCountPreset(3)).toBe(true);
+    expect(store8.bands).toHaveLength(3);
+    expect(store8.bands.map((b) => b.filter_type)).toEqual(['LowShelf', 'Peaking', 'HighShelf']);
+    expect(store8.applyBandCountPreset(5)).toBe(true);
+    expect(store8.bands).toHaveLength(5);
+    expect(store8.applyBandCountPreset(8)).toBe(true);
+    expect(store8.bands).toHaveLength(8);
+    for (const locked of [10, 12, 16, 18] as const satisfies readonly Mm3aBandCountPresetId[]) {
+      expect(store8.applyBandCountPreset(locked)).toBe(false);
+    }
+    expect(store8.bands).toHaveLength(8);
+
+    // 18 段硬件上限：开放全部 7 档并支持单步 Undo
+    const store18 = new EqWorkbenchStore({ getHardwareBandLimit: () => 18 });
+    expect(store18.hardwareBandLimit).toBe(18);
+    store18.updateBand(0, { gain_db: 3.0 });
+    store18.setPreGain(-3.0);
+
+    expect(store18.applyBandCountPreset(18)).toBe(true);
+    expect(store18.bands).toHaveLength(18);
+    expect(store18.bands[0].freq_hz).toBe(25);
+    expect(store18.bands[0].q).toBe(0.71);
+    expect(store18.bands[17].freq_hz).toBe(14_000);
+    expect(store18.preGainDb).toBe(0);
+    expect(store18.exceedsHardwareLimit).toBe(false);
+
+    // 单步 Undo 完整恢复切换前状态
+    expect(store18.undo()).toBe(true);
+    expect(store18.bands).toHaveLength(8);
+    expect(store18.bands[0].gain_db).toBe(3.0);
+    expect(store18.preGainDb).toBe(-3.0);
+
+    for (const count of [10, 12, 16, 18] as const satisfies readonly Mm3aBandCountPresetId[]) {
+      expect(store18.applyBandCountPreset(count)).toBe(true);
+      expect(store18.bands).toHaveLength(count);
+    }
+  });
+
+  it('18 段 RBJ 计算、硬件载荷确定性补齐 Off 槽位、18 段暂存与 APO/AI/QuickPeq 兼容', async () => {
+    const transport = new MockStudioTransport('V2Full', { enableBroadcastChannel: false });
+    const store = new EqWorkbenchStore({ getHardwareBandLimit: () => 18 });
+    await store.attachTransport(transport);
+
+    // 5 段方案下发 18 段硬件时，槽位 5..17 确定性补齐为 Off (1000 Hz / Q 0.75 / 0 dB)
+    expect(store.applyBandCountPreset(5)).toBe(true);
+    store.updateBand(1, { gain_db: -3.5 });
+    const paddedPayload = store.buildHardwarePayload();
+    expect(paddedPayload.bands).toHaveLength(18);
+    expect(paddedPayload.truncatedCount).toBe(0);
+    expect(paddedPayload.bands.map((b) => b.index)).toEqual(
+      Array.from({ length: 18 }, (_, idx) => idx),
+    );
+    for (let i = 5; i < 18; i++) {
+      expect(paddedPayload.bands[i]).toEqual({
+        index: i,
+        freq_hz: 1_000,
+        q: 0.75,
+        gain_db: 0,
+        filter_type: 'Off',
+      });
+    }
+
+    // 18 段非平直曲线 RBJ 级联、APO 导出与本地暂存完整保留全部 18 段
+    expect(store.applyBandCountPreset(18)).toBe(true);
+    store.updateBand(3, { gain_db: 4.5 });
+    store.updateBand(14, { gain_db: -2.5 });
+    expect(cascadeMagnitudeDb(store.bands, 63, 48_000)).toBeCloseTo(4.5, 1);
+    expect(cascadeMagnitudeDb(store.bands, 2_500, 48_000)).toBeCloseTo(-2.5, 1);
+    expect(recommendedPreGainDb(store.bands, 48_000)).toBeLessThanOrEqual(-4.5);
+
+    const fullPayload = store.buildHardwarePayload();
+    expect(fullPayload.bands).toHaveLength(18);
+    expect(fullPayload.truncatedCount).toBe(0);
+
+    const apoText = serializeBandsToApoText(store.bands, -4.5);
+    expect(apoText.match(/^Filter \d+: ON /gm)).toHaveLength(18);
+
+    store.saveCurrentToStash('Full 18-Band Room');
+    await new Promise((r) => setTimeout(r, 10));
+    const rehydrated = new EqWorkbenchStore({ getHardwareBandLimit: () => 18 });
+    await rehydrated.attachTransport(transport);
+    expect(rehydrated.stashes[0]?.bands).toHaveLength(18);
+    expect(rehydrated.stashes[0]?.bands[14]?.gain_db).toBe(-2.5);
+
+    // QuickPeqStore 兼容 18 段存取与 8/18 段硬件匹配
+    const quickStore = new QuickPeqStore({ getHardwareBandLimit: () => 18 });
+    const added18 = quickStore.add({
+      name: 'Studio 18B',
+      bands: store.bands,
+      preGainDb: -4.5,
+    });
+    expect(added18.ok).toBe(true);
+    if (added18.ok) {
+      expect(added18.profile.bands).toHaveLength(18);
+      expect(isQuickPeqMatchingHardware(added18.profile, fullPayload.bands, -4.5)).toBe(true);
+      // 18 段含高槽位激活参数时，不能误判为与 8 段硬件一致
+      expect(isQuickPeqMatchingHardware(added18.profile, fullPayload.bands.slice(0, 8), -4.5)).toBe(
+        false,
+      );
+    }
+    const norm8 = normalizeQuickPeqBands(paddedPayload.bands.slice(0, 5), 8);
+    expect(norm8).toHaveLength(8);
+    expect(
+      isQuickPeqMatchingHardware(
+        {
+          id: 'q8',
+          name: 'Q8',
+          sourceKind: 'custom',
+          sourceId: null,
+          preGainDb: 0,
+          bands: norm8,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        },
+        paddedPayload.bands,
+        0,
+      ),
+    ).toBe(true);
+
+    // AI 建议预览与摘要支持至 18 段不截断
+    const aiProposals: AiPeqBandProposalDto[] = store.bands.map((b, index) => ({
+      index,
+      freqHz: b.freq_hz,
+      q: b.q,
+      gainDb: b.gain_db,
+      filterType: b.filter_type,
+      purpose: 'room',
+    }));
+    const aiPreview = toPreviewPeqBands(aiProposals, 18);
+    expect(aiPreview).toHaveLength(18);
+    const aiSummary = summarizePeqBandsForAi(aiPreview, 18);
+    expect(aiSummary).toContain('2500Hz -2.5dB');
+
+    store.destroy();
+    rehydrated.destroy();
+  });
+
+  it('推子台 Bank 切换映射与官方社区 8 段上限防静默截断校验', () => {
+    expect(CHANNEL_STRIP_BANK_SIZE).toBe(9);
+    for (let i = 0; i < 9; i++) {
+      expect(resolveChannelStripBank(i)).toBe('bank1');
+    }
+    for (let i = 9; i < 18; i++) {
+      expect(resolveChannelStripBank(i)).toBe('bank2');
+    }
+
+    // 12 段全部启用时超过社区 8 段上限：buildCommunityPayload 必须显式拒绝而非静默截断
+    const store = new EqWorkbenchStore({ getHardwareBandLimit: () => 18 });
+    expect(store.applyBandCountPreset(12)).toBe(true);
+    expect(store.exceedsCommunityLimit).toBe(true);
+    const blocked = store.buildCommunityPayload();
+    expect(blocked.ok).toBe(false);
+    expect(blocked.exceededActiveCount).toBe(4);
+    expect(blocked.bands).toHaveLength(0);
+
+    // 旁通多余 5 段后仅剩 7 段有效：无损整理为标准 8 段社区格式（7 有效 + 1 Off）
+    for (let i = 7; i < 12; i++) {
+      store.toggleBandEnabled(i);
+    }
+    expect(store.activeBandsCount).toBe(7);
+    expect(store.exceedsCommunityLimit).toBe(false);
+    const allowed = store.buildCommunityPayload();
+    expect(allowed.ok).toBe(true);
+    expect(allowed.exceededActiveCount).toBe(0);
+    expect(allowed.bands).toHaveLength(8);
+    expect(allowed.bands.filter((b) => b.filter_type !== 'Off')).toHaveLength(7);
+    expect(allowed.bands[7].filter_type).toBe('Off');
   });
 });

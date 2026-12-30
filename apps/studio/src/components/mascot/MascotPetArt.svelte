@@ -7,6 +7,7 @@ import {
   type MascotPose,
   THEME_AURA_PALETTES,
 } from './mascot-art-palettes';
+import { MIA_PET_SPRITES } from './mia-sprites';
 
 interface Props {
   persona: MascotPersonaId;
@@ -53,7 +54,7 @@ let activeLed = $derived(ledColorHex || p.defaultLedHex);
 let gx = $derived(clampGazeOffset(gazeX, 2.2));
 let gy = $derived(clampGazeOffset(gazeY, 1.5));
 let clampedTilt = $derived(
-  reducedMotion ? 0 : Math.max(-14, Math.min(14, Number.isFinite(dragTiltDeg) ? dragTiltDeg : 0)),
+  reducedMotion ? 0 : Math.max(-10, Math.min(10, Number.isFinite(dragTiltDeg) ? dragTiltDeg : 0)),
 );
 
 let isWalk = $derived(pose === 'walk');
@@ -73,8 +74,145 @@ let flipScaleX = $derived(facing === 'left' ? -1 : 1);
 let stageTransform = $derived(
   `translate(100, 114) rotate(${clampedTilt}) scale(${flipScaleX}, 1) translate(-100, -114)`,
 );
+
+let isMiaSprite = $derived(persona === 'mia');
+let miaPetSrc = $derived(MIA_PET_SPRITES[pose]);
+let justLanded = $state(false);
+let prevWasDrag = false;
+let landTimer: ReturnType<typeof setTimeout> | null = null;
+
+$effect(() => {
+  const draggingNow = isDrag;
+  if (prevWasDrag && !draggingNow && !reducedMotion) {
+    justLanded = true;
+    if (landTimer) clearTimeout(landTimer);
+    landTimer = setTimeout(() => {
+      justLanded = false;
+      landTimer = null;
+    }, 340);
+  }
+  prevWasDrag = draggingNow;
+  return () => {
+    if (landTimer) {
+      clearTimeout(landTimer);
+      landTimer = null;
+    }
+  };
+});
+
+let spriteStageStyle = $derived(
+  `transform: rotate(${clampedTilt.toFixed(2)}deg) scaleX(${flipScaleX});`,
+);
+let spriteDockOffsetClass = $derived(
+  isDockTop ? 'translate-y-[6%] scale-[1.03]' : isDockSide ? 'translate-x-[6%] scale-[1.02]' : '',
+);
 </script>
 
+{#if isMiaSprite}
+  <!-- 原创商业级日系赛璐璐 11 姿态透明 WebP 桌面桌宠（2.5D 呼吸 + 惯性摆角 + 落地果冻回弹 + 实时 LED 音频光环） -->
+  <div
+    class="relative flex h-full w-full items-end justify-center overflow-visible select-none"
+    data-mascot-renderer="webp"
+    data-mascot-pose={pose}
+  >
+    <!-- 脚底柔光投影与音频电平脉动光环（贴边探头时隐藏，拎起时淡化收缩） -->
+    {#if !isDockTop && !isDockSide}
+      <div
+        aria-hidden="true"
+        class="pointer-events-none absolute bottom-1 left-1/2 -translate-x-1/2 rounded-full transition-[width,height,opacity] duration-200"
+        style={`width: ${isDrag ? '54%' : '76%'}; height: ${isDrag ? '11px' : '16px'}; background: radial-gradient(ellipse at center, ${activeLed}${isOverdrive ? '80' : '4c'} 0%, ${aura.ringSecondary}22 60%, transparent 100%); opacity: ${isDrag ? 0.36 : Math.min(1, 0.72 + clampedVu * 0.28)}; filter: blur(2px);`}
+      ></div>
+    {/if}
+
+    <!-- 听歌律动 / 超频 / 守护态背景光环 -->
+    {#if isGroove || isOverdrive || isGuard || clampedVu > 0.08}
+      <div
+        aria-hidden="true"
+        class="pointer-events-none absolute inset-x-3 top-4 bottom-5 rounded-full transition-opacity duration-200"
+        style={`background: radial-gradient(circle at 50% 42%, ${activeLed}38 0%, ${aura.ringPrimary}16 52%, transparent 74%); opacity: ${Math.min(0.95, isOverdrive ? 0.85 : isGuard ? 0.72 : 0.3 + clampedVu * 0.65)};`}
+      ></div>
+    {/if}
+
+    {#if isOverdrive}
+      <svg
+        viewBox="0 0 200 200"
+        class="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
+        aria-hidden="true"
+      >
+        <ellipse
+          cx="100"
+          cy="104"
+          rx="74"
+          ry="82"
+          fill="none"
+          stroke={aura.ringSecondary}
+          stroke-width="1.2"
+          stroke-dasharray="6 5"
+          opacity="0.52"
+        />
+      </svg>
+    {/if}
+
+    <!-- 拖拽惯性倾角与左右镜像层（柔润弹簧回正阻尼） -->
+    <div
+      class="relative h-full w-full origin-center transition-transform duration-150 ease-out will-change-transform"
+      style={spriteStageStyle}
+    >
+      <!-- 2.5D 姿态物理动效层（呼吸 / 步频弹跳 / 听歌律动 / 拖拽摇摆 / 贴边探头 / 落地果冻回弹） -->
+      <div
+        class={[
+          'pet-sprite-motion relative flex h-full w-full items-end justify-center will-change-transform',
+          !reducedMotion && isWalk && 'pet-sprite-walk',
+          !reducedMotion && isGroove && 'pet-sprite-groove',
+          !reducedMotion && isDrag && 'pet-sprite-drag',
+          !reducedMotion &&
+            (pose === 'idle' || isWave || isGuard || isShush || isSitSleep) &&
+            'pet-sprite-breathe',
+          !reducedMotion && isDockTop && 'pet-sprite-dock-top',
+          !reducedMotion && isDockSide && 'pet-sprite-dock-side',
+          !reducedMotion && isHappy && 'pet-sprite-happy',
+          !reducedMotion && justLanded && 'pet-sprite-land',
+        ]}
+      >
+        <img
+          src={miaPetSrc}
+          alt={ariaLabel}
+          draggable="false"
+          decoding="async"
+          class={`pointer-events-none h-full w-full object-contain object-bottom transition-transform duration-150 ${spriteDockOffsetClass}`}
+          style={`filter: drop-shadow(0 5px 11px rgba(8, 13, 28, 0.34)) drop-shadow(0 0 ${Math.round(4 + clampedVu * 10)}px ${activeLed}${clampedVu > 0.08 || isOverdrive ? '55' : '22'});`}
+        />
+      </div>
+    </div>
+
+    <!-- 情境氛围微点缀（开心星光 / 深夜微眠月亮 / 守护态光圈） -->
+    {#if isHappy || (isSitSleep && isNightSleep)}
+      <svg
+        viewBox="0 0 200 200"
+        class="pointer-events-none absolute inset-0 z-20 h-full w-full overflow-visible"
+        aria-hidden="true"
+      >
+        {#if isHappy}
+          <path
+            d="M156 26 C156 23 160 22 162 25 C164 22 168 23 168 26 C168 30 162 34 162 34 C162 34 156 30 156 26 Z"
+            fill={p.blush}
+            opacity="0.95"
+          />
+          <polygon
+            points="36,24 37.6,28.2 41.8,29.8 37.6,31.4 36,35.6 34.4,31.4 30.2,29.8 34.4,28.2"
+            fill={aura.sparkle}
+          />
+        {:else if isSitSleep && isNightSleep}
+          <path
+            d="M158 24 A7.5 7.5 0 1 0 168 34 A5.8 5.8 0 1 1 158 24 Z"
+            fill={p.broochGlow}
+            opacity="0.92"
+          />
+        {/if}
+      </svg>
+    {/if}
+  </div>
+{:else}
 <!-- 现代日系 3 头身全身精致二次元 SD 桌宠（清晰头肩腰裙与腿部袜鞋结构，11 种联动姿态） -->
 <svg
   viewBox="0 0 200 220"
@@ -761,8 +899,46 @@ let stageTransform = $derived(
     </g>
   </g>
 </svg>
+{/if}
 
 <style>
+  .pet-sprite-motion {
+    transform-origin: 50% 94%;
+  }
+
+  .pet-sprite-breathe {
+    animation: pet-breathe 3.4s ease-in-out infinite;
+  }
+
+  .pet-sprite-walk {
+    animation: pet-sprite-walk-cycle 0.48s ease-in-out infinite;
+  }
+
+  .pet-sprite-groove {
+    animation: pet-groove 0.84s ease-in-out infinite;
+  }
+
+  .pet-sprite-drag {
+    transform-origin: 50% 16%;
+    animation: pet-dangle-sway 1.1s ease-in-out infinite;
+  }
+
+  .pet-sprite-dock-top {
+    animation: pet-dock-peek 3.2s ease-in-out infinite;
+  }
+
+  .pet-sprite-dock-side {
+    animation: pet-dock-side 3.2s ease-in-out infinite;
+  }
+
+  .pet-sprite-happy {
+    animation: pet-happy 0.5s cubic-bezier(0.22, 1.35, 0.36, 1) infinite alternate;
+  }
+
+  .pet-sprite-land {
+    animation: pet-jelly-land 0.34s cubic-bezier(0.22, 1.4, 0.36, 1);
+  }
+
   .pet-root {
     transform-origin: 100px 202px;
   }
@@ -1051,7 +1227,46 @@ let stageTransform = $derived(
     }
   }
 
+  @keyframes pet-sprite-walk-cycle {
+    0%,
+    100% {
+      transform: translateY(0px) rotate(-2.2deg) scaleY(0.99);
+    }
+    25% {
+      transform: translateY(-5px) rotate(0deg) scaleY(1.015);
+    }
+    50% {
+      transform: translateY(0px) rotate(2.2deg) scaleY(0.99);
+    }
+    75% {
+      transform: translateY(-5px) rotate(0deg) scaleY(1.015);
+    }
+  }
+
+  @keyframes pet-jelly-land {
+    0% {
+      transform: scaleX(1) scaleY(1);
+    }
+    32% {
+      transform: scaleX(1.075) scaleY(0.925);
+    }
+    68% {
+      transform: scaleX(0.97) scaleY(1.035);
+    }
+    100% {
+      transform: scaleX(1) scaleY(1);
+    }
+  }
+
   @media (prefers-reduced-motion: reduce) {
+    .pet-sprite-breathe,
+    .pet-sprite-walk,
+    .pet-sprite-groove,
+    .pet-sprite-drag,
+    .pet-sprite-dock-top,
+    .pet-sprite-dock-side,
+    .pet-sprite-happy,
+    .pet-sprite-land,
     .pet-idle-breathe,
     .pet-walk-bob,
     .pet-groove-bob,

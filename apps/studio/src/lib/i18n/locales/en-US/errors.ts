@@ -92,6 +92,8 @@ export const errors = {
       `Selected upgrade target (${selectedProfile}) does not match the loaded firmware file (${detectedProfile}); upgrade canceled.`,
     usb_still_connected:
       'USB-C data cable is still connected. Unplug the USB-C cable and keep only Bluetooth connected before upgrading.',
+    not_in_bluetooth_mode:
+      'Speaker is not in Bluetooth input mode. Switch to Bluetooth mode (solid blue indicator) before starting a wireless upgrade.',
     multipoint_ldac_mutex:
       'Please confirm the experimental notice and allow disabling Sony LDAC before enabling Bluetooth Multipoint.',
     dangerous_confirm_required:

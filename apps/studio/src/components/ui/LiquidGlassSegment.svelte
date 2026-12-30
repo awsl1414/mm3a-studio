@@ -10,12 +10,18 @@ export interface LiquidGlassSegmentItem<V extends string = string> {
 import { onMount, type Snippet } from 'svelte';
 import {
   applyRubberBand,
+  computeDropletBreakoutScale,
+  computeProximityLensBoost,
   computeStretchSquash,
+  createDualClockScheduler,
   FROSTED_POSITION_SPRING,
+  isAppleWebKitUserAgent,
   isSpringSettled,
   LIQUID_DRAG_SPRING,
+  LIQUID_LIFT_SPRING,
   LIQUID_POSITION_SPRING,
   LIQUID_SIZE_SPRING,
+  MAX_NON_DRAG_ANIMATION_MS,
   projectInertiaPosition,
   resolveNearestEnabledIndex,
   stepSpring1D,
@@ -80,6 +86,9 @@ let buttonEls = $state<Array<HTMLButtonElement | null>>([]);
 let hoveredId = $state<T | null>(null);
 let previewId = $state<T | null>(null);
 let isDragging = $state(false);
+let isAnimating = $state(false);
+let isPressed = $state(false);
+let keyboardFocusVisible = $state(false);
 let reducedMotion = $state(false);
 
 // 胶囊几何与光学实时状态（仅驱动 GPU transform 与滤镜选择，零 Layout Reflow）
@@ -90,9 +99,10 @@ let thumbX = $state(0);
 let thumbY = $state(0);
 let thumbW = $state(0);
 let thumbH = $state(0);
-let stretchX = $state(1);
-let stretchY = $state(1);
+let thumbScaleX = $state(1);
+let thumbScaleY = $state(1);
 let motionEnergy = $state(0);
+let flightEnergy = $state(0);
 let lightShiftPct = $state(50);
 
 // 内部物理引擎状态（非响应式变量，避免每帧触发无关组件树重算）
@@ -101,13 +111,18 @@ let springX = { value: 0, velocity: 0 };
 let springY = { value: 0, velocity: 0 };
 let springW = { value: 0, velocity: 0 };
 let springH = { value: 0, velocity: 0 };
+// 独立液滴浮升弹簧（0..100 标度，复用 isSpringSettled 精度阈值，实现 Apple 突破轨道膨起与弹性回落）
+let springLift = { value: 0, velocity: 0 };
 let targetX = 0;
 let targetY = 0;
 let targetW = 0;
 let targetH = 0;
-let rafId: number | null = null;
-let lastFrameTs = 0;
+let targetLift = 0;
 let initializedSnap = false;
+
+// 真实 Apple WebKit / WKWebView 禁用 SVG Portal-Mirror 克隆滤镜，切到原生清透光学透镜避免空绘白块。
+const isAppleWebKit =
+  typeof navigator !== 'undefined' && isAppleWebKitUserAgent(navigator.userAgent);
 
 // 指针按住连续拖动状态机
 let pointerArmed = false;
@@ -141,7 +156,7 @@ let layoutClass = $derived.by(() => {
 let effectiveDraggable = $derived(draggable && layout !== 'wrap');
 let activeIdx = $derived(value === null ? -1 : items.findIndex((entry) => entry.id === value));
 let hasActiveSelection = $derived(activeIdx >= 0);
-let usePortalRefract = $derived(
+let hasLiquidOptics = $derived(
   isLiquidMode &&
     refractContent &&
     !reducedMotion &&
@@ -150,37 +165,179 @@ let usePortalRefract = $derived(
     trackW > 0 &&
     trackH > 0,
 );
+let useSvgPortalMirror = $derived(hasLiquidOptics && !isAppleWebKit);
+let isLensActive = $derived(isDragging || isAnimating || (isPressed && isLiquidMode));
+let isLensLive = $derived(hasLiquidOptics && (isDragging || (isAnimating && flightEnergy > 0.14)));
 let activeFilterId = $derived(
-  isDragging || motionEnergy > 0.08 ? 'mm3a-lens-capsule-active' : 'mm3a-lens-capsule',
+  isDragging || isAnimating || motionEnergy > 0.05
+    ? 'mm3a-lens-capsule-active'
+    : 'mm3a-lens-capsule',
+);
+let mirrorOpacity = $derived(
+  !hasLiquidOptics || !isLensActive
+    ? 0
+    : isDragging
+      ? 1
+      : isAnimating && flightEnergy > 0.14
+        ? Math.min(1, 0.78 + flightEnergy * 0.22)
+        : isPressed
+          ? 0.55
+          : 0,
 );
 let lensScale = $derived(
-  !usePortalRefract ? 1 : isDragging ? 1.05 : Math.round((1 + motionEnergy * 0.05) * 1000) / 1000,
+  !useSvgPortalMirror || !isLensActive
+    ? 1
+    : isDragging
+      ? 1.12
+      : isAnimating
+        ? Math.round((1.035 + flightEnergy * 0.09) * 1000) / 1000
+        : 1.045,
 );
-let thumbScaleLift = $derived(isDragging && isLiquidMode && !reducedMotion ? 1.035 : 1);
-let renderedItems = $derived(
-  items.map((entry, idx) => ({
-    entry,
-    idx,
-    isActive: value !== null && entry.id === value,
-    isPreview: previewId === entry.id,
-    isItemDisabled: disabled || Boolean(entry.disabled),
-  })),
+// 反向抵消胶囊突破外框时的各向异性缩放，使 Chromium Portal-Mirror 内的折射文字保持 100% 等比清晰放大
+let mirrorScaleX = $derived(
+  Math.round((lensScale / Math.max(thumbScaleX, 0.5)) * 10000) / 10000,
 );
+let mirrorScaleY = $derived(
+  Math.round((lensScale / Math.max(thumbScaleY, 0.5)) * 10000) / 10000,
+);
+let renderedItems = $derived.by(() => {
+  const applyWebKitProximity = isAppleWebKit && hasLiquidOptics && isLensActive;
+  const thumbCenter =
+    orientation === 'horizontal' ? thumbX + thumbW * 0.5 : thumbY + thumbH * 0.5;
+  const thumbSpan = orientation === 'horizontal' ? thumbW : thumbH;
+  const activeEnergy = isDragging
+    ? 1
+    : isAnimating
+      ? Math.max(0.25, flightEnergy)
+      : isPressed
+        ? 0.5
+        : 0;
+
+  return items.map((entry, idx) => {
+    let itemLensScale = 1;
+    let itemLensBrightness = 1;
+    if (applyWebKitProximity) {
+      const rect = itemRects[idx];
+      if (rect && rect.w > 0 && rect.h > 0) {
+        const itemCenter =
+          orientation === 'horizontal' ? rect.x + rect.w * 0.5 : rect.y + rect.h * 0.5;
+        const boost = computeProximityLensBoost(itemCenter, thumbCenter, thumbSpan, activeEnergy);
+        itemLensScale = boost.scale;
+        itemLensBrightness = boost.brightness;
+      }
+    }
+    return {
+      entry,
+      idx,
+      isActive: value !== null && entry.id === value,
+      isPreview: previewId === entry.id,
+      isItemDisabled: disabled || Boolean(entry.disabled),
+      itemLensScale,
+      itemLensBrightness,
+    };
+  });
+});
 
 function activeItemIndex(): number {
   const idx = value === null ? -1 : items.findIndex((entry) => entry.id === value);
   return Math.max(idx, 0);
 }
 
+const springScheduler = createDualClockScheduler({
+  onStep(dt, _source, elapsedMs) {
+    if (!isDragging && !isPressed && elapsedMs >= MAX_NON_DRAG_ANIMATION_MS) {
+      springX = { value: targetX, velocity: 0 };
+      springY = { value: targetY, velocity: 0 };
+      springW = { value: targetW, velocity: 0 };
+      springH = { value: targetH, velocity: 0 };
+      springLift = { value: 0, velocity: 0 };
+      targetLift = 0;
+      isAnimating = false;
+      flightEnergy = 0;
+      applyThumbVisual(targetX, targetY, targetW, targetH, 0, 0, 0);
+      return false;
+    }
+
+    const posConfig = isDragging
+      ? LIQUID_DRAG_SPRING
+      : isLiquidMode
+        ? LIQUID_POSITION_SPRING
+        : FROSTED_POSITION_SPRING;
+
+    springX = stepSpring1D(springX, targetX, dt, posConfig);
+    springY = stepSpring1D(springY, targetY, dt, posConfig);
+    springW = stepSpring1D(springW, targetW, dt, LIQUID_SIZE_SPRING);
+    springH = stepSpring1D(springH, targetH, dt, LIQUID_SIZE_SPRING);
+
+    const mainVel = orientation === 'horizontal' ? springX.velocity : springY.velocity;
+    const remainingDist = Math.hypot(targetX - springX.value, targetY - springY.value);
+    const desiredLift =
+      !isLiquidMode || reducedMotion
+        ? 0
+        : isDragging
+          ? 100
+          : remainingDist > 6 || Math.abs(mainVel) > 130
+            ? 100
+            : isPressed
+              ? 64
+              : 0;
+    targetLift = desiredLift;
+    springLift = stepSpring1D(springLift, targetLift, dt, LIQUID_LIFT_SPRING);
+
+    applyThumbVisual(
+      springX.value,
+      springY.value,
+      springW.value,
+      springH.value,
+      mainVel,
+      remainingDist,
+      springLift.value / 100,
+    );
+
+    const settled =
+      !isDragging &&
+      !isPressed &&
+      isSpringSettled(springX.value, targetX, springX.velocity) &&
+      isSpringSettled(springY.value, targetY, springY.velocity) &&
+      isSpringSettled(springW.value, targetW, springW.velocity) &&
+      isSpringSettled(springH.value, targetH, springH.velocity) &&
+      isSpringSettled(springLift.value, 0, springLift.velocity);
+
+    if (settled) {
+      springLift = { value: 0, velocity: 0 };
+      targetLift = 0;
+      isAnimating = false;
+      flightEnergy = 0;
+      applyThumbVisual(targetX, targetY, targetW, targetH, 0, 0, 0);
+      return false;
+    }
+    return true;
+  },
+});
+
 function stopAnimation(): void {
-  if (rafId !== null && typeof window !== 'undefined') {
-    window.cancelAnimationFrame(rafId);
-  }
-  rafId = null;
-  lastFrameTs = 0;
+  springScheduler.stop();
+  springLift = { value: 0, velocity: 0 };
+  targetLift = 0;
+  isAnimating = false;
+  flightEnergy = 0;
 }
 
-function applyThumbVisual(x: number, y: number, w: number, h: number, velocityMain: number): void {
+function handleVisibilityChange(): void {
+  if (springScheduler.isRunning()) {
+    springScheduler.nudge();
+  }
+}
+
+function applyThumbVisual(
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  velocityMain: number,
+  remainingDist = 0,
+  liftRatio = 0,
+): void {
   thumbX = x;
   thumbY = y;
   thumbW = w;
@@ -188,10 +345,22 @@ function applyThumbVisual(x: number, y: number, w: number, h: number, velocityMa
   const deform = reducedMotion
     ? { scaleX: 1, scaleY: 1, energy: 0 }
     : computeStretchSquash(velocityMain, orientation, glassMode);
-  stretchX = deform.scaleX;
-  stretchY = deform.scaleY;
-  motionEnergy = isDragging ? Math.max(deform.energy, 0.65) : deform.energy;
-  const dirShift = Math.max(-28, Math.min(28, (velocityMain / 1200) * 28));
+  const breakout = reducedMotion
+    ? { scaleX: 1, scaleY: 1 }
+    : computeDropletBreakoutScale(liftRatio, orientation, glassMode, velocityMain);
+  thumbScaleX = breakout.scaleX;
+  thumbScaleY = breakout.scaleY;
+  const distEnergy = remainingDist > 0.5 ? Math.min(1, remainingDist / 40) : 0;
+  const liftEnergy = Math.max(0, Math.min(1, liftRatio));
+  motionEnergy = isDragging
+    ? Math.max(deform.energy, liftEnergy, 0.78)
+    : Math.max(deform.energy, distEnergy, liftEnergy);
+  flightEnergy = isDragging
+    ? 1
+    : isAnimating
+      ? Math.max(deform.energy, distEnergy, liftEnergy * 0.85)
+      : 0;
+  const dirShift = Math.max(-28, Math.min(28, (velocityMain / 1050) * 28));
   lightShiftPct = 50 + dirShift;
 }
 
@@ -201,14 +370,20 @@ function snapToRect(rect: ItemRect): void {
   springY = { value: rect.y, velocity: 0 };
   springW = { value: rect.w, velocity: 0 };
   springH = { value: rect.h, velocity: 0 };
+  springLift = { value: 0, velocity: 0 };
   targetX = rect.x;
   targetY = rect.y;
   targetW = rect.w;
   targetH = rect.h;
-  applyThumbVisual(rect.x, rect.y, rect.w, rect.h, 0);
+  targetLift = 0;
+  applyThumbVisual(rect.x, rect.y, rect.w, rect.h, 0, 0, 0);
 }
 
-function measureRects(): boolean {
+/**
+ * 测量轨道与全部槽位几何。
+ * 关键不变量：响应 value 切换时绝不传 snapToActiveIfIdle=true，避免在 animateToIndex 启动前把起点瞬间写死到新目标。
+ */
+function measureRects(snapToActiveIfIdle = false): boolean {
   if (!trackEl) return false;
   const trackBox = trackEl.getBoundingClientRect();
   if (trackBox.width <= 0 || trackBox.height <= 0) return false;
@@ -224,11 +399,16 @@ function measureRects(): boolean {
       continue;
     }
     const box = btn.getBoundingClientRect();
+    // 还原 WebKit 光学微放大时的真实未缩放槽位几何，保证快速连续切换零偏移。
+    const rawScale = Number(btn.dataset.lensScale || '1');
+    const appliedScale = Number.isFinite(rawScale) && rawScale > 0.5 ? rawScale : 1;
+    const unscaledW = box.width / appliedScale;
+    const unscaledH = box.height / appliedScale;
     nextRects.push({
-      x: box.left - trackBox.left,
-      y: box.top - trackBox.top,
-      w: box.width,
-      h: box.height,
+      x: box.left - trackBox.left + (box.width - unscaledW) * 0.5,
+      y: box.top - trackBox.top + (box.height - unscaledH) * 0.5,
+      w: unscaledW,
+      h: unscaledH,
     });
   }
   itemRects = nextRects;
@@ -236,52 +416,19 @@ function measureRects(): boolean {
   if (!activeRect || activeRect.w <= 0 || activeRect.h <= 0) return false;
 
   measuredReady = true;
-  if (!initializedSnap || reducedMotion || glassMode === 'off') {
+  if (!initializedSnap || reducedMotion) {
     initializedSnap = true;
     snapToRect(activeRect);
-  } else if (!isDragging) {
+  } else if (snapToActiveIfIdle && !isDragging) {
     targetX = activeRect.x;
     targetY = activeRect.y;
     targetW = activeRect.w;
     targetH = activeRect.h;
-    if (rafId === null) {
+    if (!springScheduler.isRunning()) {
       snapToRect(activeRect);
     }
   }
   return true;
-}
-
-function tickSpring(ts: number): void {
-  rafId = null;
-  const dt = lastFrameTs > 0 ? (ts - lastFrameTs) / 1000 : 1 / 60;
-  lastFrameTs = ts;
-
-  const posConfig = isDragging
-    ? LIQUID_DRAG_SPRING
-    : isLiquidMode
-      ? LIQUID_POSITION_SPRING
-      : FROSTED_POSITION_SPRING;
-
-  springX = stepSpring1D(springX, targetX, dt, posConfig);
-  springY = stepSpring1D(springY, targetY, dt, posConfig);
-  springW = stepSpring1D(springW, targetW, dt, LIQUID_SIZE_SPRING);
-  springH = stepSpring1D(springH, targetH, dt, LIQUID_SIZE_SPRING);
-
-  const mainVel = orientation === 'horizontal' ? springX.velocity : springY.velocity;
-  applyThumbVisual(springX.value, springY.value, springW.value, springH.value, mainVel);
-
-  const settled =
-    !isDragging &&
-    isSpringSettled(springX.value, targetX, springX.velocity) &&
-    isSpringSettled(springY.value, targetY, springY.velocity) &&
-    isSpringSettled(springW.value, targetW, springW.velocity) &&
-    isSpringSettled(springH.value, targetH, springH.velocity);
-
-  if (!settled && typeof window !== 'undefined') {
-    rafId = window.requestAnimationFrame(tickSpring);
-  } else if (settled) {
-    applyThumbVisual(targetX, targetY, targetW, targetH, 0);
-  }
 }
 
 function startSpringAnimation(): void {
@@ -290,9 +437,16 @@ function startSpringAnimation(): void {
     snapToRect({ x: targetX, y: targetY, w: targetW, h: targetH });
     return;
   }
-  if (rafId === null) {
-    lastFrameTs = performance.now();
-    rafId = window.requestAnimationFrame(tickSpring);
+  const travelDist = Math.hypot(targetX - springX.value, targetY - springY.value);
+  isAnimating = true;
+  if (travelDist > 1) {
+    flightEnergy = Math.max(flightEnergy, Math.min(1, travelDist / 32));
+    motionEnergy = Math.max(motionEnergy, flightEnergy);
+  }
+  if (springScheduler.isRunning()) {
+    springScheduler.resetClockOrigin();
+  } else {
+    springScheduler.start();
   }
 }
 
@@ -305,6 +459,14 @@ function animateToIndex(index: number): void {
   targetH = rect.h;
   if (!initializedSnap || reducedMotion || glassMode === 'off') {
     initializedSnap = true;
+    snapToRect(rect);
+    return;
+  }
+  const dist =
+    Math.hypot(targetX - springX.value, targetY - springY.value) +
+    Math.abs(targetW - springW.value) +
+    Math.abs(targetH - springH.value);
+  if (dist < 0.25 && !springScheduler.isRunning()) {
     snapToRect(rect);
     return;
   }
@@ -339,17 +501,18 @@ function resolvePreviewAtThumbCenter(centerPx: number): number {
 }
 
 function handleTrackPointerDown(event: PointerEvent): void {
-  if (
-    disabled ||
-    !effectiveDraggable ||
-    !hasActiveSelection ||
-    event.button !== 0 ||
-    !trackEl ||
-    itemRects.length < 2
-  ) {
+  if (disabled || !hasActiveSelection || event.button !== 0 || !trackEl) {
     return;
   }
-  measureRects();
+  keyboardFocusVisible = false;
+  isPressed = true;
+  if (isLiquidMode && !reducedMotion) {
+    startSpringAnimation();
+  }
+  if (!effectiveDraggable || itemRects.length < 2) {
+    return;
+  }
+  measureRects(false);
   const trackBox = trackEl.getBoundingClientRect();
   const relCoord =
     orientation === 'horizontal' ? event.clientX - trackBox.left : event.clientY - trackBox.top;
@@ -431,6 +594,7 @@ function handleTrackPointerMove(event: PointerEvent): void {
 }
 
 function finishDrag(cancelled: boolean): void {
+  isPressed = false;
   if (!pointerArmed) return;
   const wasDragging = isDragging;
   const pointerId = activePointerId;
@@ -489,6 +653,19 @@ function handleButtonClick(id: T): void {
 
 function handleKeydown(event: KeyboardEvent): void {
   if (disabled || items.length === 0) return;
+  if (
+    event.key === 'Tab' ||
+    event.key === 'ArrowLeft' ||
+    event.key === 'ArrowRight' ||
+    event.key === 'ArrowUp' ||
+    event.key === 'ArrowDown' ||
+    event.key === 'Home' ||
+    event.key === 'End' ||
+    event.key === 'Enter' ||
+    event.key === ' '
+  ) {
+    keyboardFocusVisible = true;
+  }
   const isHoriz = orientation === 'horizontal';
   const prevKey = isHoriz ? 'ArrowLeft' : 'ArrowUp';
   const nextKey = isHoriz ? 'ArrowRight' : 'ArrowDown';
@@ -524,13 +701,20 @@ function handleKeydown(event: KeyboardEvent): void {
   buttonEls[nextIdx]?.focus();
 }
 
+function handleTrackFocusOut(event: FocusEvent): void {
+  const next = event.relatedTarget;
+  if (!trackEl || !(next instanceof Node) || !trackEl.contains(next)) {
+    keyboardFocusVisible = false;
+  }
+}
+
 function buttonRole(): 'radio' | 'tab' | undefined {
   if (role === 'radiogroup') return 'radio';
   if (role === 'tablist') return 'tab';
   return undefined;
 }
 
-// 监听外部 value 或选项集合变化，平滑启动弹簧滑向新目标项
+// 监听外部 value 或选项集合变化，平滑启动弹簧滑向新目标项（绝不调用 snap 覆盖起点）
 $effect(() => {
   const _currentValue = value;
   const _count = items.length;
@@ -546,11 +730,11 @@ $effect(() => {
     return;
   }
   if (!initializedSnap) {
-    measureRects();
+    measureRects(true);
     return;
   }
   if (!isDragging) {
-    measureRects();
+    measureRects(false);
     animateToIndex(activeItemIndex());
   }
 });
@@ -564,16 +748,16 @@ onMount(() => {
   const onMotionChange = (e: MediaQueryListEvent): void => {
     reducedMotion = e.matches;
     if (reducedMotion) {
-      measureRects();
+      measureRects(true);
     }
   };
   mq?.addEventListener('change', onMotionChange);
 
-  measureRects();
+  measureRects(true);
   let ro: ResizeObserver | null = null;
   if (typeof ResizeObserver !== 'undefined' && trackEl) {
     ro = new ResizeObserver(() => {
-      measureRects();
+      measureRects(true);
     });
     ro.observe(trackEl);
     for (const btn of buttonEls) {
@@ -589,6 +773,8 @@ onMount(() => {
 });
 </script>
 
+<svelte:document onvisibilitychange={handleVisibilityChange} />
+
 <div
   bind:this={trackEl}
   class={`lg-seg-track relative isolate select-none ${layoutClass} ${
@@ -600,18 +786,28 @@ onMount(() => {
   data-liquid-segment-slot={slotName}
   data-orientation={orientation}
   data-glass-mode={glassMode}
+  data-optical-engine={isAppleWebKit ? 'webkit-native' : 'svg-portal'}
+  data-kbd-focus={keyboardFocusVisible ? '1' : '0'}
   data-dragging={isDragging ? '1' : '0'}
   style:--lg-seg-accent={accentColor}
   onpointerdown={handleTrackPointerDown}
   onpointermove={handleTrackPointerMove}
   onpointerup={() => finishDrag(false)}
   onpointercancel={() => finishDrag(true)}
+  onpointerleave={() => {
+    if (!isDragging) isPressed = false;
+  }}
+  onfocusout={handleTrackFocusOut}
   onkeydown={handleKeydown}
 >
-  <!-- 悬浮液态玻璃滑块胶囊层（仅 GPU transform 驱动，零 Layout Reflow） -->
+  <!-- 悬浮液态玻璃滑块胶囊层（仅 GPU transform 驱动，突破外框包裹膨起、零 Layout Reflow） -->
   {#if measuredReady && hasActiveSelection}
     <div
       aria-hidden="true"
+      data-animating={isAnimating ? '1' : '0'}
+      data-pressed={isPressed ? '1' : '0'}
+      data-filter-id={activeFilterId}
+      data-mirror-opacity={mirrorOpacity.toFixed(3)}
       class={[
         'lg-seg-thumb pointer-events-none absolute top-0 left-0 overflow-hidden',
         {
@@ -619,38 +815,47 @@ onMount(() => {
           'lg-seg-thumb-frosted': isFrostedMode,
           'lg-seg-thumb-off': glassMode === 'off',
           'lg-seg-thumb-dragging': isDragging,
+          'lg-seg-thumb-active': isDragging || isAnimating || isPressed,
+          'lg-seg-thumb-lens-live': isLensLive,
+          'lg-seg-thumb-portal-live': isLensLive && useSvgPortalMirror,
+          'lg-seg-thumb-webkit-live': isLensLive && !useSvgPortalMirror,
         },
       ]}
       style:width={`${thumbW}px`}
       style:height={`${thumbH}px`}
-      style:transform={`translate3d(${thumbX.toFixed(2)}px, ${thumbY.toFixed(2)}px, 0) scaleX(${(stretchX * thumbScaleLift).toFixed(4)}) scaleY(${(stretchY * thumbScaleLift).toFixed(4)})`}
+      style:transform={`translate3d(${thumbX.toFixed(2)}px, ${thumbY.toFixed(2)}px, 0) scaleX(${thumbScaleX.toFixed(4)}) scaleY(${thumbScaleY.toFixed(4)})`}
       style:--lg-seg-light-x={`${lightShiftPct.toFixed(1)}%`}
       style:--lg-seg-motion={motionEnergy.toFixed(3)}
     >
-      {#if usePortalRefract}
+      {#if useSvgPortalMirror}
         <!--
-          Portal-Mirror 真实光学透镜层：
-          在胶囊裁切视口内以反向 translate3d 锁定轨道世界坐标，挂载 Canvas 法线位移 SVG 滤镜，
-          使 macOS 26/27 WKWebView 与 Chromium 双端均呈现清晰的边缘 Snell 折弯与凸透镜微放大。
+          Chromium Portal-Mirror 真实光学透镜层：
+          外层 .lg-seg-lens-viewport 与胶囊严格 1:1 等尺寸并挂 SVG 折射滤镜，
+          确保 Snell 倒角精准对齐液滴外缘；内层 .lg-seg-mirror 反向补偿各向异性膨起并锁定轨道世界坐标。
         -->
         <div
-          class={`lg-seg-mirror ${bare ? 'lg-seg-mirror-bare' : ''} ${layoutClass} ${trackClass}`}
-          style:width={`${trackW}px`}
-          style:height={`${trackH}px`}
-          style:transform-origin={`${(thumbX + thumbW * 0.5).toFixed(2)}px ${(thumbY + thumbH * 0.5).toFixed(2)}px`}
-          style:transform={`translate3d(${(-thumbX).toFixed(2)}px, ${(-thumbY).toFixed(2)}px, 0) scale(${lensScale})`}
+          class="lg-seg-lens-viewport"
           style:filter={`url(#${activeFilterId})`}
+          style:--lg-seg-mirror-opacity={mirrorOpacity.toFixed(3)}
         >
-          {#each items as entry (entry.id)}
-            <div class={`lg-seg-mirror-cell ${itemClass}`}>
-              {@render itemSnippet({
-                item: entry,
-                active: true,
-                hovered: false,
-                preview: previewId === entry.id,
-              })}
-            </div>
-          {/each}
+          <div
+            class={`lg-seg-mirror ${bare ? 'lg-seg-mirror-bare' : ''} ${layoutClass} ${trackClass}`}
+            style:width={`${trackW}px`}
+            style:height={`${trackH}px`}
+            style:transform-origin={`${(thumbX + thumbW * 0.5).toFixed(2)}px ${(thumbY + thumbH * 0.5).toFixed(2)}px`}
+            style:transform={`translate3d(${(-thumbX).toFixed(2)}px, ${(-thumbY).toFixed(2)}px, 0) scale(${mirrorScaleX}, ${mirrorScaleY})`}
+          >
+            {#each items as entry (entry.id)}
+              <div class={`lg-seg-mirror-cell ${itemClass}`}>
+                {@render itemSnippet({
+                  item: entry,
+                  active: true,
+                  hovered: false,
+                  preview: previewId === entry.id,
+                })}
+              </div>
+            {/each}
+          </div>
         </div>
       {/if}
 
@@ -660,7 +865,7 @@ onMount(() => {
   {/if}
 
   <!-- 底层真实交互按钮槽（透明底、恒定几何，确保零跳变与完整键盘/无障碍语义） -->
-  {#each renderedItems as { entry, idx, isActive, isPreview, isItemDisabled } (entry.id)}
+  {#each renderedItems as { entry, idx, isActive, isPreview, isItemDisabled, itemLensScale, itemLensBrightness } (entry.id)}
     <button
       bind:this={buttonEls[idx]}
       type="button"
@@ -675,7 +880,12 @@ onMount(() => {
       data-segment-id={entry.id}
       data-active={isActive ? '1' : '0'}
       data-preview={isPreview ? '1' : '0'}
-      class={`lg-seg-btn relative z-10 min-w-0 cursor-pointer border border-transparent bg-transparent text-left outline-none focus-visible:ring-2 focus-visible:ring-accent-cyan/70 disabled:cursor-not-allowed ${itemClass}`}
+      data-lens-scale={itemLensScale > 1.0005 ? itemLensScale.toFixed(4) : undefined}
+      style:transform={itemLensScale > 1.0005 ? `scale(${itemLensScale.toFixed(4)})` : undefined}
+      style:filter={itemLensBrightness > 1.005
+        ? `brightness(${itemLensBrightness.toFixed(3)})`
+        : undefined}
+      class={`lg-seg-btn relative z-10 min-w-0 cursor-pointer border border-transparent bg-transparent text-left outline-none disabled:cursor-not-allowed ${itemClass}`}
       onpointerenter={() => {
         hoveredId = entry.id;
       }}
@@ -696,6 +906,7 @@ onMount(() => {
 
 <style>
   .lg-seg-track {
+    overflow: visible;
     touch-action: pan-y;
     border-radius: var(--lg-seg-track-radius, 0.875rem);
     border: 1px solid var(--color-studio-border-soft);
@@ -728,35 +939,98 @@ onMount(() => {
   }
 
   .lg-seg-thumb-liquid {
-    background-color: color-mix(in oklab, var(--lg-seg-accent) 16%, var(--lg-bg-pill));
+    background-color: color-mix(in oklab, var(--lg-seg-accent) 15%, var(--lg-bg-pill));
     background-image:
       radial-gradient(
-        130% 110% at var(--lg-seg-light-x, 50%) 0%,
-        color-mix(in oklab, #ffffff calc(24% + var(--lg-seg-motion, 0) * 26%), transparent),
-        transparent 62%
+        120% 80% at var(--lg-seg-light-x, 50%) 0%,
+        color-mix(in oklab, #ffffff calc(16% + var(--lg-seg-motion, 0) * 10%), transparent),
+        transparent 54%
       ),
       linear-gradient(
-        165deg,
-        color-mix(in oklab, #ffffff 22%, transparent) 0%,
-        color-mix(in oklab, var(--lg-seg-accent) 12%, transparent) 48%,
+        168deg,
+        color-mix(in oklab, #ffffff 14%, transparent) 0%,
+        color-mix(in oklab, var(--lg-seg-accent) 8%, transparent) 42%,
         transparent 100%
       );
     box-shadow:
-      inset 0 1px 0 0 color-mix(in oklab, #ffffff 62%, var(--lg-seg-accent)),
-      inset 1px 0 0 0 color-mix(in oklab, #ffffff 28%, transparent),
+      inset 0 1px 0 0 color-mix(in oklab, #ffffff 66%, var(--lg-seg-accent)),
+      inset 1px 0 0 0 color-mix(in oklab, #ffffff 30%, transparent),
       inset 0 2px 4px -2px color-mix(in oklab, #02040a 32%, transparent),
-      inset 0 -1px 0 0 color-mix(in oklab, var(--lg-seg-accent) 34%, transparent),
+      inset 0 -1px 0 0 color-mix(in oklab, var(--lg-seg-accent) 36%, transparent),
       0 6px 18px -6px color-mix(in oklab, #02040a 48%, transparent),
       0 0 0 1px color-mix(in oklab, var(--lg-seg-accent) 44%, var(--lg-border-edge));
   }
 
+  /* 滑移/拖动/按压瞬间：液滴突破轨道外框膨起 + 双层冰晶折射边 + 悬浮阴影（对齐 Apple iOS/macOS 26） */
+  .lg-seg-thumb-liquid.lg-seg-thumb-active {
+    box-shadow:
+      inset 0 1.5px 0 0 color-mix(in oklab, #ffffff 92%, var(--lg-seg-accent)),
+      inset 1.5px 0 0 0 color-mix(in oklab, #ffffff 58%, var(--color-accent-cyan)),
+      inset -1.5px 0 0 0 color-mix(in oklab, #ffffff 54%, var(--color-accent-amber)),
+      inset 0 -1.5px 0 0 color-mix(in oklab, var(--color-accent-cyan) 54%, var(--color-accent-amber)),
+      0 16px 34px -8px var(--lg-droplet-shadow, color-mix(in oklab, #02040a 56%, transparent)),
+      0 4px 12px -2px var(--lg-droplet-shadow, color-mix(in oklab, #02040a 32%, transparent)),
+      0 0 0 1px var(--lg-droplet-rim-outer, color-mix(in oklab, #ffffff 66%, var(--lg-seg-accent)));
+  }
+
+  /* Chromium Portal-Mirror 滑移态：清透液态玻璃底色 + 折射放大镜像（绝不使用 92% 乳白不透明块） */
+  .lg-seg-thumb-liquid.lg-seg-thumb-portal-live {
+    z-index: 20;
+    background-color: var(
+      --lg-droplet-portal-bg,
+      color-mix(in oklab, var(--color-studio-surface) 44%, transparent)
+    );
+    -webkit-backdrop-filter: blur(8px) saturate(195%) brightness(1.04);
+    backdrop-filter: blur(8px) saturate(195%) brightness(1.04);
+    background-image:
+      radial-gradient(
+        115% 58% at var(--lg-seg-light-x, 50%) 0%,
+        color-mix(in oklab, #ffffff 22%, transparent),
+        transparent 56%
+      ),
+      linear-gradient(
+        180deg,
+        color-mix(in oklab, #ffffff 12%, transparent) 0%,
+        transparent 34%,
+        transparent 72%,
+        color-mix(in oklab, var(--lg-seg-accent) 16%, transparent) 100%
+      );
+  }
+
+  /* macOS WKWebView 原生零空绘清透液滴透镜：内部 100% 透射零白雾，边缘折射光晕 + 悬浮立体水滴 */
+  .lg-seg-thumb-liquid.lg-seg-thumb-webkit-live {
+    z-index: 18;
+    background-color: transparent;
+    -webkit-backdrop-filter: blur(1px) saturate(215%) contrast(1.06) brightness(1.05);
+    backdrop-filter: blur(1px) saturate(215%) contrast(1.06) brightness(1.05);
+    background-image:
+      radial-gradient(
+        110% 42% at var(--lg-seg-light-x, 50%) 0%,
+        color-mix(in oklab, #ffffff 18%, transparent),
+        transparent 46%
+      ),
+      linear-gradient(
+        180deg,
+        color-mix(in oklab, #ffffff 12%, transparent) 0%,
+        transparent 24%,
+        transparent 80%,
+        color-mix(in oklab, var(--lg-seg-accent) 14%, transparent) 100%
+      );
+  }
+
+  :global(:root[data-os='linux']) .lg-seg-thumb-liquid.lg-seg-thumb-lens-live {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+
   .lg-seg-thumb-liquid.lg-seg-thumb-dragging {
     box-shadow:
-      inset 0 1.5px 0 0 color-mix(in oklab, #ffffff 82%, var(--lg-seg-accent)),
-      inset 1px 0 0 0 color-mix(in oklab, #ffffff 42%, transparent),
-      inset 0 -1px 0 0 color-mix(in oklab, var(--lg-seg-accent) 48%, transparent),
-      0 12px 28px -8px color-mix(in oklab, #02040a 56%, transparent),
-      0 0 0 1px color-mix(in oklab, var(--lg-seg-accent) 62%, #ffffff);
+      inset 0 1.5px 0 0 color-mix(in oklab, #ffffff 92%, var(--lg-seg-accent)),
+      inset 1.5px 0 0 0 color-mix(in oklab, #ffffff 52%, var(--color-accent-cyan)),
+      inset -1.5px 0 0 0 color-mix(in oklab, #ffffff 48%, var(--color-accent-amber)),
+      inset 0 -1.5px 0 0 color-mix(in oklab, var(--color-accent-cyan) 52%, var(--color-accent-amber)),
+      0 16px 34px -8px var(--lg-droplet-shadow, color-mix(in oklab, #02040a 62%, transparent)),
+      0 0 0 1px var(--lg-droplet-rim-outer, color-mix(in oklab, #ffffff 68%, var(--lg-seg-accent)));
   }
 
   .lg-seg-thumb-frosted {
@@ -770,9 +1044,20 @@ onMount(() => {
     background-color: color-mix(in oklab, var(--lg-seg-accent) 18%, var(--color-studio-panel));
     box-shadow: 0 0 0 1px color-mix(in oklab, var(--lg-seg-accent) 65%, var(--color-studio-border));
     transition:
-      transform 140ms cubic-bezier(0.22, 1, 0.36, 1),
-      width 140ms cubic-bezier(0.22, 1, 0.36, 1),
-      height 140ms cubic-bezier(0.22, 1, 0.36, 1);
+      transform 160ms var(--ease-out-strong),
+      width 160ms var(--ease-out-strong),
+      height 160ms var(--ease-out-strong);
+  }
+
+  .lg-seg-lens-viewport {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    border-radius: inherit;
+    opacity: var(--lg-seg-mirror-opacity, 0);
+    transition: opacity 140ms var(--ease-out-strong);
+    pointer-events: none;
+    will-change: opacity;
   }
 
   .lg-seg-mirror {
@@ -780,7 +1065,6 @@ onMount(() => {
     top: 0;
     left: 0;
     padding: var(--lg-seg-track-padding, 0.25rem);
-    opacity: calc(0.18 + var(--lg-seg-motion, 0) * 0.72);
     pointer-events: none;
     will-change: transform;
   }
@@ -801,11 +1085,37 @@ onMount(() => {
     inset: 0;
     border-radius: inherit;
     pointer-events: none;
-    background: linear-gradient(
-      180deg,
-      color-mix(in oklab, #ffffff calc(14% + var(--lg-seg-motion, 0) * 18%), transparent) 0%,
-      transparent 44%
-    );
+    background:
+      linear-gradient(
+        180deg,
+        color-mix(in oklab, #ffffff calc(12% + var(--lg-seg-motion, 0) * 10%), transparent) 0%,
+        transparent 22%,
+        transparent 80%,
+        color-mix(
+            in oklab,
+            var(--color-accent-cyan) calc(var(--lg-seg-motion, 0) * 18%),
+            transparent
+          )
+          100%
+      ),
+      radial-gradient(
+        75% 32% at 22% 100%,
+        color-mix(
+          in oklab,
+          var(--color-accent-cyan) calc(var(--lg-seg-motion, 0) * 24%),
+          transparent
+        ),
+        transparent 72%
+      ),
+      radial-gradient(
+        75% 32% at 78% 100%,
+        color-mix(
+          in oklab,
+          var(--color-accent-amber) calc(var(--lg-seg-motion, 0) * 22%),
+          transparent
+        ),
+        transparent 72%
+      );
   }
 
   .lg-seg-thumb-off .lg-seg-specular-overlay,
@@ -815,11 +1125,24 @@ onMount(() => {
 
   .lg-seg-btn {
     border-radius: var(--lg-seg-thumb-radius, 0.625rem);
+    transform-origin: center;
     transition: color 140ms ease;
+  }
+
+  /* 仅键盘导航显式触发焦点轮廓，防止 WKWebView 鼠标点击滑移中在终点提前画蓝色实边框抢戏 */
+  .lg-seg-track[data-kbd-focus='1'] .lg-seg-btn:focus-visible {
+    box-shadow: 0 0 0 2px color-mix(in oklab, var(--color-accent-cyan) 72%, transparent);
   }
 
   .lg-seg-btn:disabled {
     color: var(--color-studio-disabled);
+  }
+
+  @media (prefers-reduced-transparency: reduce) {
+    .lg-seg-thumb-liquid.lg-seg-thumb-lens-live {
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
   }
 
   @media (prefers-reduced-motion: reduce) {

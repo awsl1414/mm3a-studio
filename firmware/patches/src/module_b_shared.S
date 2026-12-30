@@ -21,16 +21,18 @@ v2_gaia_f30_lr_hook:
 
 .globl v2_set_lr_reverse
 v2_set_lr_reverse:
+.Lset_lr_rev:
     jalr t0, tp, 0x8c                  /* ROM push ra */
     c.andi a0, 1
     lui  a5, SYS_HI
     sb   a0, LR_REV_LO(a5)
     c.mv a2, a1
     c.li a1, ~V2_FLAG_LR_REVERSE
-    jal  ra, .Lupd_flag_opt_sync
 #ifdef V2_ENABLE_FULL
+    c.jal .Lupd_flag_opt_sync
     jal  ra, v2_acm_reinit_with_bal
 #else
+    jal  ra, .Lupd_flag_opt_sync
     jal  ra, stock_acm_i2s_reinit
 #endif
     jalr zero, tp, 0xc2
@@ -64,7 +66,7 @@ v2_hid_30_lr_fix:
 3:
     c.mv a0, a3
     c.mv a1, a5
-    jal  ra, v2_set_lr_reverse
+    c.jal .Lset_lr_rev
 2:
     j    stock_hid_return
 1:
@@ -107,7 +109,7 @@ v2_set_auto_sleep:
     c.mv a2, a1
     c.slli a0, 1
     c.li a1, ~V2_FLAG_AUTO_SLEEP
-    jal  ra, .Lupd_flag_opt_sync
+    c.jal .Lupd_flag_opt_sync
 
     lui  a4, SYS_HI
     c.lui a3, 0x14

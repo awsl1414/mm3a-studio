@@ -57,6 +57,7 @@ python3 firmware/tools/check_upstream_firmware.py \
 - `XCOD.bin` 的精确变更字节偏移区间，判断官方修改是否涉及：
   - UAC1 描述符（Feature Unit `ID=2` 附近）
   - `HID 0x4B` 分发表、`PRE_GAIN`（`0x23`）与 `msg 0x794` / `cm_save_page`
+  - USB `HID 0x09` GET 原厂查表路径 `0x1001FE7A..0x1001FE8C`（`type_internal == 0xFF (Off)` 走原厂越界查表 `*(u8*)(0x10097AF4 + 0xFF) = *(u8*)0x10097BF3`，在 `1.2.5` 下恰好落入 IEEE-754 `-Inf` 常量中的 `0x00` 字节；**官方新版基线若发生 `.rodata` 位移必须核查对应 `table_base + 0xFF` 字节是否为 `0x00`，否则须显式补丁拦截 `0xFF -> 0x00`**）
   - 自动休眠定时器与 BT 断连关机逻辑
   - BLE GAIA 分发表与 `20 B` 截断逻辑
   - BLE `FF15` OTA 终块确认 `90 8B FF` 延时与 `lock_code_fota` 区间

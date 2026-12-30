@@ -1,30 +1,36 @@
-//! 对象安全 AI Provider 抽象、确定性离线规则引擎与远端 HTTP Provider 实现。
+//! 对象安全 AI Provider 抽象、确定性离线规则引擎与 4 大远端 HTTP 协议实现。
 //!
 //! - `AiProvider` 为对象安全 Trait（支持 `Arc<dyn AiProvider>`，不使用 RPITIT）；
 //! - `OfflineRuleProvider` 零网络依赖、零外部 I/O，在 `--no-default-features` 下亦可完整编译运行；
-//! - `OpenAiCompatibleProvider` 与 `AnthropicProvider` 仅在启用 `client` feature 时编译，
-//!   使用 `reqwest` + `rustls`，失败时透明返回结构化 `AiError`，绝不静默吞错。
+//! - 4 大远端协议仅在启用 `client` feature 时编译，使用 `reqwest` + `rustls`：
+//!   1. `OpenAiResponsesProvider`（`POST {base}/responses`, `GET {base}/models`）
+//!   2. `OpenAiChatCompletionsProvider`（`POST {base}/chat/completions`, `GET {base}/models`）
+//!   3. `AnthropicMessagesProvider`（`POST {base}/messages`, `GET {base}/models`）
+//!   4. `GoogleGeminiProvider`（`POST {base}/models/{model}:generateContent`, `GET {base}/models`，严格 `x-goog-api-key` Header）
 
+use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
 #[cfg(feature = "client")]
 use std::time::{Duration, Instant};
 
 use mm3a_protocol::FilterType;
-use mm3a_protocol::constants::{AUTOEQ_DEFAULT_SAMPLE_RATE_HZ, PEQ_BAND_COUNT};
+use mm3a_protocol::constants::{AUTOEQ_DEFAULT_SAMPLE_RATE_HZ, PEQ_BAND_COUNT, PEQ_BAND_COUNT_MAX};
 use serde_json::Value;
 
 use crate::config::AiProviderKind;
 #[cfg(feature = "client")]
-use crate::config::{AiConfig, AiSecretKey};
+use crate::config::{AiModelProfile, AiSecretKey};
 use crate::error::AiError;
 #[cfg(feature = "client")]
 use crate::guard::sanitize_consumer_text;
-use crate::guard::{sanitize_diagnostic_advice, sanitize_mascot_reply, sanitize_peq_suggestion};
+use crate::guard::{
+    sanitize_diagnostic_advice, sanitize_mascot_reply, sanitize_peq_suggestion_with_limit,
+};
 use crate::models::{
-    AiConnectionTestResult, AiDiagnosticAdvice, AiDiagnosticRequest, AiMascotInteractionKind,
-    AiMascotMood, AiMascotPose, AiMascotReply, AiMascotRequest, AiPeqBandProposal, AiPeqRequest,
-    AiPeqSuggestion, AiReplySource,
+    AiConnectionTestResult, AiDiagnosticAdvice, AiDiagnosticRequest, AiDiscoveredModel,
+    AiMascotInteractionKind, AiMascotMood, AiMascotPose, AiMascotReply, AiMascotRequest,
+    AiModelDiscoveryResult, AiPeqBandProposal, AiPeqRequest, AiPeqSuggestion, AiReplySource,
 };
 
 /// 对象安全异步返回类型别名（对齐 `mm3a-transport::BoxFuture`）。
@@ -59,6 +65,8 @@ pub trait AiProvider: Send + Sync {
     ) -> BoxFuture<'a, Result<AiDiagnosticAdvice, AiError>>;
 
     fn test_connection(&self) -> BoxFuture<'_, Result<AiConnectionTestResult, AiError>>;
+
+    fn list_models(&self) -> BoxFuture<'_, Result<AiModelDiscoveryResult, AiError>>;
 }
 
 /// 纯本地确定性规则引擎：不开 AI、断网或远端超时时提供 100% 离线可用体验。
@@ -426,7 +434,6 @@ impl OfflineRuleProvider {
 
         let mut matched_tags: Vec<&'static str> = Vec::new();
 
-        // 1. 低频收敛 / 浑浊 / 轰头清理
         if contains_any(
             &lower,
             &[
@@ -450,7 +457,6 @@ impl OfflineRuleProvider {
             matched_tags.push(if en { "tighter bass" } else { "低频收敛" });
         }
 
-        // 2. 低频增强 / 下潜 / 动感
         if contains_any(
             &lower,
             &[
@@ -477,7 +483,6 @@ impl OfflineRuleProvider {
             });
         }
 
-        // 3. 人声前推 / 清晰
         if contains_any(
             &lower,
             &[
@@ -491,7 +496,6 @@ impl OfflineRuleProvider {
             matched_tags.push(if en { "forward vocals" } else { "人声前推" });
         }
 
-        // 4. 柔和耐听 / 去齿音 / 不刺耳
         if contains_any(
             &lower,
             &[
@@ -519,7 +523,6 @@ impl OfflineRuleProvider {
             });
         }
 
-        // 5. 明亮 / 通透 / 空气感 / 细节
         if contains_any(
             &lower,
             &[
@@ -547,7 +550,6 @@ impl OfflineRuleProvider {
             });
         }
 
-        // 6. 暖声 / 醇厚
         if contains_any(
             &lower,
             &["暖", "醇厚", "温润", "模拟味", "warm", "lush", "cozy"],
@@ -560,7 +562,6 @@ impl OfflineRuleProvider {
             matched_tags.push(if en { "warm tone" } else { "温润暖声" });
         }
 
-        // 7. 影院 / 氛围 / 声场
         if contains_any(
             &lower,
             &[
@@ -586,7 +587,6 @@ impl OfflineRuleProvider {
             });
         }
 
-        // 8. 夜间 / 小音量等响补偿
         if contains_any(
             &lower,
             &[
@@ -612,7 +612,6 @@ impl OfflineRuleProvider {
             });
         }
 
-        // 9. 平直 / 监听参考
         if contains_any(
             &lower,
             &[
@@ -637,7 +636,6 @@ impl OfflineRuleProvider {
             });
         }
 
-        // 10. 解析显式频点指令（如“200Hz 减一点”或“cut 200hz”/“boost 10khz”）
         if let Some((target_hz, is_cut)) = extract_frequency_directive(&lower)
             && let Some(nearest) = find_nearest_band_mut(&mut bands, target_hz)
         {
@@ -650,7 +648,6 @@ impl OfflineRuleProvider {
             });
         }
 
-        // 若未命中任何关键词，给出温和的桌面近场优化起步曲线
         if matched_tags.is_empty() {
             bands[0].gain_db = 0.8;
             bands[2].gain_db = -1.5;
@@ -679,23 +676,127 @@ impl OfflineRuleProvider {
             ""
         };
 
+        let max_bands = req.context.resolved_max_peq_bands();
+        if max_bands > PEQ_BAND_COUNT {
+            // 面向支持 18 段硬件 PEQ 的设备，补充近场桌壁驻波与全频精修锚点（总长按 max_bands 裁剪）。
+            let extra_anchors: [(u16, f32, FilterType, &str, &str); 10] = [
+                (
+                    35,
+                    0.71,
+                    FilterType::Peaking,
+                    "Sub-sonic control",
+                    "次声与极低频整理",
+                ),
+                (
+                    85,
+                    2.0,
+                    FilterType::Peaking,
+                    "Low-bass clarity",
+                    "低频驻波微调",
+                ),
+                (
+                    160,
+                    2.2,
+                    FilterType::Peaking,
+                    "Desk resonance",
+                    "160 Hz 桌面反射精修",
+                ),
+                (
+                    340,
+                    1.8,
+                    FilterType::Peaking,
+                    "Lower-mid contour",
+                    "中低频衔接",
+                ),
+                (
+                    800,
+                    1.4,
+                    FilterType::Peaking,
+                    "Midrange texture",
+                    "中频质感",
+                ),
+                (
+                    2_200,
+                    1.5,
+                    FilterType::Peaking,
+                    "Crossover smooth",
+                    "分频衔接顺滑",
+                ),
+                (
+                    4_600,
+                    1.4,
+                    FilterType::Peaking,
+                    "Detail presence",
+                    "细节解析",
+                ),
+                (
+                    8_000,
+                    1.2,
+                    FilterType::Peaking,
+                    "Sibilance balance",
+                    "齿音平衡",
+                ),
+                (
+                    13_500,
+                    0.85,
+                    FilterType::HighShelf,
+                    "Upper air",
+                    "极高频延展",
+                ),
+                (
+                    16_500,
+                    0.71,
+                    FilterType::Peaking,
+                    "Air shimmer",
+                    "空气感精修",
+                ),
+            ];
+            for (offset, &(freq_hz, q, filter_type, en_label, zh_label)) in extra_anchors
+                .iter()
+                .take(max_bands - PEQ_BAND_COUNT)
+                .enumerate()
+            {
+                let idx = u8::try_from(PEQ_BAND_COUNT + offset).unwrap_or(0);
+                let mut gain_db = 0.0_f32;
+                if freq_hz == 160
+                    && (lower.contains("浑") || lower.contains("desk") || lower.contains("boom"))
+                {
+                    gain_db = -1.8;
+                } else if freq_hz == 85 && (lower.contains("低音") || lower.contains("bass")) {
+                    gain_db = 1.2;
+                } else if freq_hz == 4_600 && (lower.contains("人声") || lower.contains("vocal"))
+                {
+                    gain_db = 1.0;
+                }
+                bands.push(AiPeqBandProposal {
+                    index: idx,
+                    freq_hz,
+                    q,
+                    gain_db,
+                    filter_type,
+                    purpose: Some(if en { en_label } else { zh_label }.to_owned()),
+                });
+            }
+        }
+        let actual_count = bands.len();
+
         let tags_joined = matched_tags.join(if en { ", " } else { "、" });
         let summary = if en {
-            format!("Suggested 8-band profile: {tags_joined}")
+            format!("Suggested {actual_count}-band profile: {tags_joined}")
         } else {
-            format!("8 段听感建议：{tags_joined}")
+            format!("{actual_count} 段听感建议：{tags_joined}")
         };
         let rationale = if en {
             format!(
-                "Shaped an 8-band nearfield curve focused on {tags_joined} with automatic negative pre-gain headroom.{refine_note} Load into the workbench to audition and compare before writing to your speaker."
+                "Shaped a {actual_count}-band nearfield curve focused on {tags_joined} with automatic negative pre-gain headroom.{refine_note} Load into the workbench to audition and compare before writing to your speaker."
             )
         } else {
             format!(
-                "围绕「{tags_joined}」构建 8 段近场平衡曲线，并自动计算防削波前置余量。{refine_note}建议先载入调音台对比频响曲线，再由你手动决定是否写入设备。"
+                "围绕「{tags_joined}」构建 {actual_count} 段近场平衡曲线，并自动计算防削波前置余量。{refine_note}建议先载入调音台对比频响曲线，再由你手动决定是否写入设备。"
             )
         };
 
-        sanitize_peq_suggestion(
+        sanitize_peq_suggestion_with_limit(
             AiPeqSuggestion {
                 summary,
                 rationale,
@@ -705,6 +806,7 @@ impl OfflineRuleProvider {
                 fallback_reason: None,
             },
             AUTOEQ_DEFAULT_SAMPLE_RATE_HZ,
+            max_bands,
         )
     }
 
@@ -873,13 +975,91 @@ impl AiProvider for OfflineRuleProvider {
             })
         })
     }
+
+    fn list_models(&self) -> BoxFuture<'_, Result<AiModelDiscoveryResult, AiError>> {
+        Box::pin(async {
+            Ok(AiModelDiscoveryResult {
+                provider_kind: AiProviderKind::OfflineRule,
+                base_url: String::new(),
+                models: vec![AiDiscoveredModel {
+                    id: OFFLINE_RULE_MODEL_ID.to_owned(),
+                    display_name: Some("Built-in Acoustic Rule Engine".to_owned()),
+                    owned_by: Some("local".to_owned()),
+                }],
+            })
+        })
+    }
 }
 
 // ============================================================================
-// 通用协议 JSON 解析与提示词构造（零网络依赖，全 feature 编译与单测覆盖）
+// 4 大协议 JSON 响应解析、模型发现解析与提示词构造（零网络依赖，全 feature 编译与单测覆盖）
 // ============================================================================
 
-/// 从 `OpenAI` `/v1/chat/completions` JSON 响应中提取文本内容与回显模型名。
+/// 从 `OpenAI` 新协议 `POST {base}/responses` JSON 响应中提取文本内容与回显模型名。
+///
+/// 同时支持顶层快捷字段 `output_text` 与标准 `output[].content[].text` 数组提取。
+pub fn parse_openai_responses_content(body: &Value) -> Result<(String, Option<String>), AiError> {
+    let model_echo = body
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    if let Some(direct) = body
+        .get("output_text")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Ok((direct.to_owned(), model_echo));
+    }
+
+    let output_items = body
+        .get("output")
+        .and_then(Value::as_array)
+        .ok_or_else(|| AiError::ProtocolDecode {
+            message: "OpenAI Responses 响应缺少 output_text 与 output 数组".to_owned(),
+        })?;
+
+    let mut joined = String::new();
+    for item in output_items {
+        if let Some(parts) = item.get("content").and_then(Value::as_array) {
+            for part in parts {
+                let is_text_part = matches!(
+                    part.get("type").and_then(Value::as_str),
+                    None | Some("output_text" | "text")
+                );
+                if is_text_part
+                    && let Some(text) = part.get("text").and_then(Value::as_str)
+                    && !text.trim().is_empty()
+                {
+                    if !joined.is_empty() {
+                        joined.push('\n');
+                    }
+                    joined.push_str(text);
+                }
+            }
+        } else if let Some(text) = item.get("text").and_then(Value::as_str)
+            && !text.trim().is_empty()
+        {
+            if !joined.is_empty() {
+                joined.push('\n');
+            }
+            joined.push_str(text);
+        }
+    }
+
+    if joined.trim().is_empty() {
+        return Err(AiError::ProtocolDecode {
+            message: "OpenAI Responses 响应未包含非空输出文本".to_owned(),
+        });
+    }
+
+    Ok((joined, model_echo))
+}
+
+/// 从 `OpenAI` 经典协议 `POST {base}/chat/completions` JSON 响应中提取文本内容与回显模型名。
 pub fn parse_openai_chat_content(body: &Value) -> Result<(String, Option<String>), AiError> {
     let model_echo = body
         .get("model")
@@ -894,7 +1074,7 @@ pub fn parse_openai_chat_content(body: &Value) -> Result<(String, Option<String>
         .and_then(|arr| arr.first())
         .and_then(|choice| choice.get("message"))
         .ok_or_else(|| AiError::ProtocolDecode {
-            message: "OpenAI 兼容响应缺少 choices[0].message 字段".to_owned(),
+            message: "OpenAI Chat 响应缺少 choices[0].message 字段".to_owned(),
         })?;
 
     let content = match message.get("content") {
@@ -913,21 +1093,21 @@ pub fn parse_openai_chat_content(body: &Value) -> Result<(String, Option<String>
         }
         _ => {
             return Err(AiError::ProtocolDecode {
-                message: "OpenAI 兼容响应缺少文本内容".to_owned(),
+                message: "OpenAI Chat 响应缺少文本内容".to_owned(),
             });
         }
     };
 
     if content.trim().is_empty() {
         return Err(AiError::ProtocolDecode {
-            message: "OpenAI 兼容响应返回空内容".to_owned(),
+            message: "OpenAI Chat 响应返回空内容".to_owned(),
         });
     }
 
     Ok((content, model_echo))
 }
 
-/// 从 Anthropic `/v1/messages` JSON 响应中提取文本内容与回显模型名。
+/// 从 Anthropic `POST {base}/messages` JSON 响应中提取文本内容与回显模型名。
 pub fn parse_anthropic_messages_content(body: &Value) -> Result<(String, Option<String>), AiError> {
     let model_echo = body
         .get("model")
@@ -964,6 +1144,257 @@ pub fn parse_anthropic_messages_content(body: &Value) -> Result<(String, Option<
     Ok((joined, model_echo))
 }
 
+/// 从 Google Gemini `POST {base}/models/{model}:generateContent` JSON 响应中提取文本内容与模型版本。
+pub fn parse_google_gemini_content(body: &Value) -> Result<(String, Option<String>), AiError> {
+    let model_echo = body
+        .get("modelVersion")
+        .or_else(|| body.get("model"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.strip_prefix("models/").unwrap_or(s).to_owned());
+
+    let parts = body
+        .get("candidates")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(|cand| cand.get("content"))
+        .and_then(|content| content.get("parts"))
+        .and_then(Value::as_array)
+        .ok_or_else(|| AiError::ProtocolDecode {
+            message: "Google Gemini 响应缺少 candidates[0].content.parts 字段".to_owned(),
+        })?;
+
+    let mut answer_parts = String::new();
+    let mut fallback_parts = String::new();
+    for part in parts {
+        if let Some(text) = part.get("text").and_then(Value::as_str)
+            && !text.trim().is_empty()
+        {
+            let is_thought = part.get("thought").and_then(Value::as_bool) == Some(true);
+            let target = if is_thought {
+                &mut fallback_parts
+            } else {
+                &mut answer_parts
+            };
+            if !target.is_empty() {
+                target.push('\n');
+            }
+            target.push_str(text);
+        }
+    }
+
+    let final_text = if answer_parts.trim().is_empty() {
+        fallback_parts
+    } else {
+        answer_parts
+    };
+
+    if final_text.trim().is_empty() {
+        return Err(AiError::ProtocolDecode {
+            message: "Google Gemini 响应未包含非空文本内容".to_owned(),
+        });
+    }
+
+    Ok((final_text, model_echo))
+}
+
+/// 从 `OpenAI` 兼容 `GET {base}/models` 响应解析可用模型列表。
+pub fn parse_openai_models_list(body: &Value) -> Result<Vec<AiDiscoveredModel>, AiError> {
+    let items = body
+        .get("data")
+        .or_else(|| body.get("models"))
+        .and_then(Value::as_array)
+        .ok_or_else(|| AiError::ProtocolDecode {
+            message: "OpenAI 模型列表响应缺少 data 数组".to_owned(),
+        })?;
+
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for item in items {
+        let Some(raw_id) = item
+            .get("id")
+            .or_else(|| item.get("name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        if !seen.insert(raw_id.to_owned()) {
+            continue;
+        }
+        let display_name = item
+            .get("display_name")
+            .or_else(|| item.get("displayName"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let owned_by = item
+            .get("owned_by")
+            .or_else(|| item.get("ownedBy"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        out.push(AiDiscoveredModel {
+            id: raw_id.to_owned(),
+            display_name,
+            owned_by,
+        });
+    }
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(out)
+}
+
+/// 从 Anthropic `GET {base}/models` 响应解析可用模型列表。
+pub fn parse_anthropic_models_list(body: &Value) -> Result<Vec<AiDiscoveredModel>, AiError> {
+    let items =
+        body.get("data")
+            .and_then(Value::as_array)
+            .ok_or_else(|| AiError::ProtocolDecode {
+                message: "Anthropic 模型列表响应缺少 data 数组".to_owned(),
+            })?;
+
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for item in items {
+        let Some(raw_id) = item
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        if !seen.insert(raw_id.to_owned()) {
+            continue;
+        }
+        let display_name = item
+            .get("display_name")
+            .or_else(|| item.get("displayName"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        out.push(AiDiscoveredModel {
+            id: raw_id.to_owned(),
+            display_name,
+            owned_by: Some("anthropic".to_owned()),
+        });
+    }
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(out)
+}
+
+/// 从 Google Gemini `GET {base}/models` 响应解析可用模型列表：
+/// 严格过滤 `supportedGenerationMethods` 包含 `generateContent` 的条目并剥离 `models/` 前缀。
+pub fn parse_google_gemini_models_list(body: &Value) -> Result<Vec<AiDiscoveredModel>, AiError> {
+    let items = body
+        .get("models")
+        .and_then(Value::as_array)
+        .ok_or_else(|| AiError::ProtocolDecode {
+            message: "Google Gemini 模型列表响应缺少 models 数组".to_owned(),
+        })?;
+
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for item in items {
+        let supports_generate = item
+            .get("supportedGenerationMethods")
+            .and_then(Value::as_array)
+            .is_some_and(|methods| {
+                methods
+                    .iter()
+                    .any(|m| m.as_str() == Some("generateContent"))
+            });
+        if !supports_generate {
+            continue;
+        }
+        let Some(raw_name) = item
+            .get("name")
+            .or_else(|| item.get("id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let stripped = raw_name.strip_prefix("models/").unwrap_or(raw_name).trim();
+        if stripped.is_empty() || !seen.insert(stripped.to_owned()) {
+            continue;
+        }
+        let display_name = item
+            .get("displayName")
+            .or_else(|| item.get("display_name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        out.push(AiDiscoveredModel {
+            id: stripped.to_owned(),
+            display_name,
+            owned_by: Some("google".to_owned()),
+        });
+    }
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(out)
+}
+
+/// 构造 `OpenAI Responses API` 请求体（供单测与 HTTP 客户端共享）。
+pub fn build_openai_responses_payload(
+    model: &str,
+    system: &str,
+    user: &str,
+    max_tokens: u32,
+    temperature: f32,
+    enforce_json_format: bool,
+) -> Value {
+    if enforce_json_format {
+        serde_json::json!({
+            "model": model,
+            "instructions": system,
+            "input": user,
+            "temperature": temperature,
+            "max_output_tokens": max_tokens,
+            "text": { "format": { "type": "json_object" } }
+        })
+    } else {
+        serde_json::json!({
+            "model": model,
+            "instructions": system,
+            "input": user,
+            "max_output_tokens": max_tokens
+        })
+    }
+}
+
+/// 构造 `Google Gemini` `generateContent` 请求体（供单测与 HTTP 客户端共享）。
+pub fn build_google_gemini_payload(
+    system: &str,
+    user: &str,
+    max_tokens: u32,
+    temperature: f32,
+) -> Value {
+    serde_json::json!({
+        "systemInstruction": {
+            "parts": [{ "text": system }]
+        },
+        "contents": [
+            {
+                "role": "user",
+                "parts": [{ "text": user }]
+            }
+        ],
+        "generationConfig": {
+            "temperature": temperature,
+            "maxOutputTokens": max_tokens,
+            "responseMimeType": "application/json"
+        }
+    })
+}
+
 /// 从模型输出文本中稳健提取首个完整 JSON 对象（兼容裸 JSON 与 Markdown 代码块）。
 pub fn extract_json_object(raw: &str) -> Result<Value, AiError> {
     let trimmed = raw.trim();
@@ -973,7 +1404,6 @@ pub fn extract_json_object(raw: &str) -> Result<Value, AiError> {
         return Ok(val);
     }
 
-    // 尝试剥离 ```json ... ``` 围栏
     if let Some(start_fence) = trimmed.find("```") {
         let after_fence = &trimmed[start_fence + 3..];
         let after_lang = after_fence
@@ -989,7 +1419,6 @@ pub fn extract_json_object(raw: &str) -> Result<Value, AiError> {
         }
     }
 
-    // 扫描平衡大括号定位首个 JSON 对象
     let mut depth = 0_usize;
     let mut in_string = false;
     let mut escape_next = false;
@@ -1067,9 +1496,14 @@ pub fn parse_mascot_json(raw_text: &str, source: AiReplySource) -> Result<AiMasc
     }))
 }
 
-/// 将模型 JSON 对象解析为经过 `AiPeqGuard` 全量钳位的 `AiPeqSuggestion`。
+/// 将模型 JSON 对象按设备真实段数上限（`1..=18`）解析为经过 `AiPeqGuard` 全量钳位的 `AiPeqSuggestion`。
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-pub fn parse_peq_json(raw_text: &str, source: AiReplySource) -> Result<AiPeqSuggestion, AiError> {
+pub fn parse_peq_json_with_limit(
+    raw_text: &str,
+    source: AiReplySource,
+    max_bands: usize,
+) -> Result<AiPeqSuggestion, AiError> {
+    let effective_limit = max_bands.clamp(1, PEQ_BAND_COUNT_MAX);
     let val = extract_json_object(raw_text)?;
     let bands_arr =
         val.get("bands")
@@ -1084,8 +1518,8 @@ pub fn parse_peq_json(raw_text: &str, source: AiReplySource) -> Result<AiPeqSugg
         });
     }
 
-    let mut proposals = Vec::with_capacity(bands_arr.len().min(PEQ_BAND_COUNT));
-    for (idx, item) in bands_arr.iter().take(PEQ_BAND_COUNT).enumerate() {
+    let mut proposals = Vec::with_capacity(bands_arr.len().min(effective_limit));
+    for (idx, item) in bands_arr.iter().take(effective_limit).enumerate() {
         let freq_f64 = item
             .get("freqHz")
             .or_else(|| item.get("freq_hz"))
@@ -1147,7 +1581,7 @@ pub fn parse_peq_json(raw_text: &str, source: AiReplySource) -> Result<AiPeqSugg
         .and_then(Value::as_f64)
         .map_or(0.0, |v| v as f32);
 
-    sanitize_peq_suggestion(
+    sanitize_peq_suggestion_with_limit(
         AiPeqSuggestion {
             summary,
             rationale,
@@ -1157,7 +1591,13 @@ pub fn parse_peq_json(raw_text: &str, source: AiReplySource) -> Result<AiPeqSugg
             fallback_reason: None,
         },
         AUTOEQ_DEFAULT_SAMPLE_RATE_HZ,
+        effective_limit,
     )
+}
+
+/// 将模型 JSON 对象按默认 8 段上限解析为经过 `AiPeqGuard` 全量钳位的 `AiPeqSuggestion`。
+pub fn parse_peq_json(raw_text: &str, source: AiReplySource) -> Result<AiPeqSuggestion, AiError> {
+    parse_peq_json_with_limit(raw_text, source, PEQ_BAND_COUNT)
 }
 
 /// 将模型 JSON 对象解析为经过安全清洗的 `AiDiagnosticAdvice`。
@@ -1244,6 +1684,7 @@ fn build_mascot_prompts(req: &AiMascotRequest) -> (String, String) {
 
 #[cfg(feature = "client")]
 fn build_peq_prompts(req: &AiPeqRequest) -> (String, String) {
+    let max_bands = req.context.resolved_max_peq_bands();
     let lang_hint = if req.context.is_english() {
         "Write summary, rationale, and purpose in concise English."
     } else {
@@ -1254,7 +1695,7 @@ fn build_peq_prompts(req: &AiPeqRequest) -> (String, String) {
          {lang_hint} Return strictly a single JSON object with keys: \
          \"summary\" (short string), \"rationale\" (concise acoustic explanation without exclamation marks), \
          \"recommendedPreGainDb\" (number <= 0.0 to prevent clipping), \
-         \"bands\" (array of 8 objects, each with: freqHz integer 20..20000, q number 0.3..10.0, \
+         \"bands\" (array of 1 to {max_bands} objects matching the speaker's hardware limit of {max_bands} bands, each with: freqHz integer 20..20000, q number 0.3..10.0, \
          gainDb number -12.0..12.0, filterType one of Peaking/LowShelf/HighShelf/LowPass/HighPass/Off, \
          purpose short string). Never invent hardware write commands."
     );
@@ -1264,6 +1705,7 @@ fn build_peq_prompts(req: &AiPeqRequest) -> (String, String) {
             "inputSource": req.context.input_source,
             "eqPreset": req.context.eq_preset,
             "locale": req.context.locale,
+            "maxPeqBands": max_bands,
             "currentPeqSummary": req.context.current_peq_summary,
         }
     })
@@ -1301,12 +1743,12 @@ fn build_diagnostic_prompts(req: &AiDiagnosticRequest) -> (String, String) {
 }
 
 // ============================================================================
-// 远端 HTTP Provider 实现（`client` feature 可选启用，`reqwest` + `rustls`）
+// 4 大远端 HTTP Provider 实现（`client` feature 可选启用，`reqwest` + `rustls`）
 // ============================================================================
 
-/// `OpenAI` `/v1/chat/completions` 兼容接口 Provider（覆盖 `OpenAI` / `DeepSeek` / Ollama / LM Studio 等）。
+/// 1. `OpenAI` 新协议 Responses API Provider（`POST {base}/responses`, `GET {base}/models`）。
 #[cfg(feature = "client")]
-pub struct OpenAiCompatibleProvider {
+pub struct OpenAiResponsesProvider {
     client: reqwest::Client,
     base_url: String,
     model: String,
@@ -1315,9 +1757,9 @@ pub struct OpenAiCompatibleProvider {
 }
 
 #[cfg(feature = "client")]
-impl std::fmt::Debug for OpenAiCompatibleProvider {
+impl std::fmt::Debug for OpenAiResponsesProvider {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("OpenAiCompatibleProvider")
+        f.debug_struct("OpenAiResponsesProvider")
             .field("base_url", &self.base_url)
             .field("model", &self.model)
             .field("timeout_ms", &self.timeout_ms)
@@ -1327,25 +1769,42 @@ impl std::fmt::Debug for OpenAiCompatibleProvider {
 }
 
 #[cfg(feature = "client")]
-impl OpenAiCompatibleProvider {
-    pub fn from_config(config: &AiConfig) -> Result<Self, AiError> {
-        config.validate_for_remote_call()?;
-        let client = build_http_client(config.timeout_ms)?;
+impl OpenAiResponsesProvider {
+    pub fn from_profile(profile: &AiModelProfile) -> Result<Self, AiError> {
+        profile.validate_for_remote_call()?;
+        Self::new_unchecked(profile)
+    }
+
+    pub fn from_profile_for_discovery(profile: &AiModelProfile) -> Result<Self, AiError> {
+        profile.validate_for_model_discovery()?;
+        Self::new_unchecked(profile)
+    }
+
+    fn new_unchecked(profile: &AiModelProfile) -> Result<Self, AiError> {
+        let client = build_http_client(profile.timeout_ms)?;
         Ok(Self {
             client,
-            base_url: config.base_url.trim().trim_end_matches('/').to_owned(),
-            model: config.model.trim().to_owned(),
-            timeout_ms: config.timeout_ms,
-            api_key: config.api_key.clone(),
+            base_url: profile.base_url.trim().trim_end_matches('/').to_owned(),
+            model: profile.model.trim().to_owned(),
+            timeout_ms: profile.timeout_ms,
+            api_key: profile.api_key.clone(),
         })
     }
 
-    fn endpoint_url(&self) -> String {
-        if self.base_url.ends_with("/chat/completions") {
+    fn responses_url(&self) -> String {
+        if self.base_url.ends_with("/responses") {
             self.base_url.clone()
         } else {
-            format!("{}/chat/completions", self.base_url)
+            format!("{}/responses", self.base_url)
         }
+    }
+
+    fn models_url(&self) -> String {
+        let root = self
+            .base_url
+            .strip_suffix("/responses")
+            .unwrap_or(&self.base_url);
+        format!("{root}/models")
     }
 
     async fn complete_json(
@@ -1355,7 +1814,194 @@ impl OpenAiCompatibleProvider {
         max_tokens: u32,
         temperature: f32,
     ) -> Result<(String, Option<String>), AiError> {
-        let url = self.endpoint_url();
+        let url = self.responses_url();
+        let body_with_format = build_openai_responses_payload(
+            &self.model,
+            system,
+            user,
+            max_tokens,
+            temperature,
+            true,
+        );
+
+        match self.post_json(&url, &body_with_format).await {
+            Ok(val) => parse_openai_responses_content(&val),
+            Err(AiError::HttpStatus {
+                status: 400,
+                ref body_preview,
+            }) if body_preview.to_ascii_lowercase().contains("format")
+                || body_preview.to_ascii_lowercase().contains("temperature") =>
+            {
+                let body_plain = build_openai_responses_payload(
+                    &self.model,
+                    system,
+                    user,
+                    max_tokens,
+                    temperature,
+                    false,
+                );
+                let val = self.post_json(&url, &body_plain).await?;
+                parse_openai_responses_content(&val)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    async fn post_json(&self, url: &str, payload: &Value) -> Result<Value, AiError> {
+        let mut req = self.client.post(url).json(payload);
+        if !self.api_key.is_empty() {
+            req = req.bearer_auth(self.api_key.expose());
+        }
+        send_and_decode_json(req, self.timeout_ms).await
+    }
+}
+
+#[cfg(feature = "client")]
+impl AiProvider for OpenAiResponsesProvider {
+    fn kind(&self) -> AiProviderKind {
+        AiProviderKind::OpenAiResponses
+    }
+
+    fn mascot_interact<'a>(
+        &'a self,
+        req: &'a AiMascotRequest,
+    ) -> BoxFuture<'a, Result<AiMascotReply, AiError>> {
+        Box::pin(async move {
+            let (system, user) = build_mascot_prompts(req);
+            let (content, _) = self.complete_json(&system, &user, 220, 0.7).await?;
+            parse_mascot_json(&content, AiReplySource::RemoteLlm)
+        })
+    }
+
+    fn suggest_peq<'a>(
+        &'a self,
+        req: &'a AiPeqRequest,
+    ) -> BoxFuture<'a, Result<AiPeqSuggestion, AiError>> {
+        Box::pin(async move {
+            let (system, user) = build_peq_prompts(req);
+            let (content, _) = self.complete_json(&system, &user, 1400, 0.35).await?;
+            parse_peq_json_with_limit(
+                &content,
+                AiReplySource::RemoteLlm,
+                req.context.resolved_max_peq_bands(),
+            )
+        })
+    }
+
+    fn diagnose_issue<'a>(
+        &'a self,
+        req: &'a AiDiagnosticRequest,
+    ) -> BoxFuture<'a, Result<AiDiagnosticAdvice, AiError>> {
+        Box::pin(async move {
+            let (system, user) = build_diagnostic_prompts(req);
+            let (content, _) = self.complete_json(&system, &user, 480, 0.2).await?;
+            parse_diagnostic_json(&content, AiReplySource::RemoteLlm)
+        })
+    }
+
+    fn test_connection(&self) -> BoxFuture<'_, Result<AiConnectionTestResult, AiError>> {
+        Box::pin(async move {
+            let started = Instant::now();
+            let (_content, model_echo) = self
+                .complete_json("Return strictly JSON {\"ok\":true}.", "ping", 32, 0.0)
+                .await?;
+            let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            Ok(AiConnectionTestResult {
+                ok: true,
+                latency_ms,
+                model_echo: model_echo.or_else(|| Some(self.model.clone())),
+                message: "OpenAI Responses 服务连接正常。".to_owned(),
+            })
+        })
+    }
+
+    fn list_models(&self) -> BoxFuture<'_, Result<AiModelDiscoveryResult, AiError>> {
+        Box::pin(async move {
+            let url = self.models_url();
+            let mut req = self.client.get(&url);
+            if !self.api_key.is_empty() {
+                req = req.bearer_auth(self.api_key.expose());
+            }
+            let val = send_and_decode_json(req, self.timeout_ms).await?;
+            let models = parse_openai_models_list(&val)?;
+            Ok(AiModelDiscoveryResult {
+                provider_kind: AiProviderKind::OpenAiResponses,
+                base_url: self.base_url.clone(),
+                models,
+            })
+        })
+    }
+}
+
+/// 2. `OpenAI` 经典协议 Chat Completions Provider（`POST {base}/chat/completions`, `GET {base}/models`）。
+#[cfg(feature = "client")]
+pub struct OpenAiChatCompletionsProvider {
+    client: reqwest::Client,
+    base_url: String,
+    model: String,
+    timeout_ms: u64,
+    api_key: AiSecretKey,
+}
+
+#[cfg(feature = "client")]
+impl std::fmt::Debug for OpenAiChatCompletionsProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OpenAiChatCompletionsProvider")
+            .field("base_url", &self.base_url)
+            .field("model", &self.model)
+            .field("timeout_ms", &self.timeout_ms)
+            .field("api_key", &self.api_key)
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(feature = "client")]
+impl OpenAiChatCompletionsProvider {
+    pub fn from_profile(profile: &AiModelProfile) -> Result<Self, AiError> {
+        profile.validate_for_remote_call()?;
+        Self::new_unchecked(profile)
+    }
+
+    pub fn from_profile_for_discovery(profile: &AiModelProfile) -> Result<Self, AiError> {
+        profile.validate_for_model_discovery()?;
+        Self::new_unchecked(profile)
+    }
+
+    fn new_unchecked(profile: &AiModelProfile) -> Result<Self, AiError> {
+        let client = build_http_client(profile.timeout_ms)?;
+        Ok(Self {
+            client,
+            base_url: profile.base_url.trim().trim_end_matches('/').to_owned(),
+            model: profile.model.trim().to_owned(),
+            timeout_ms: profile.timeout_ms,
+            api_key: profile.api_key.clone(),
+        })
+    }
+
+    fn chat_url(&self) -> String {
+        if self.base_url.ends_with("/chat/completions") {
+            self.base_url.clone()
+        } else {
+            format!("{}/chat/completions", self.base_url)
+        }
+    }
+
+    fn models_url(&self) -> String {
+        let root = self
+            .base_url
+            .strip_suffix("/chat/completions")
+            .unwrap_or(&self.base_url);
+        format!("{root}/models")
+    }
+
+    async fn complete_json(
+        &self,
+        system: &str,
+        user: &str,
+        max_tokens: u32,
+        temperature: f32,
+    ) -> Result<(String, Option<String>), AiError> {
+        let url = self.chat_url();
         let body_with_format = serde_json::json!({
             "model": self.model,
             "messages": [
@@ -1376,7 +2022,6 @@ impl OpenAiCompatibleProvider {
                 .to_ascii_lowercase()
                 .contains("response_format") =>
             {
-                // 部分老版本兼容代理或本地模型不支持 response_format，降级为纯提示词 JSON 约束重试一次。
                 let body_plain = serde_json::json!({
                     "model": self.model,
                     "messages": [
@@ -1403,9 +2048,9 @@ impl OpenAiCompatibleProvider {
 }
 
 #[cfg(feature = "client")]
-impl AiProvider for OpenAiCompatibleProvider {
+impl AiProvider for OpenAiChatCompletionsProvider {
     fn kind(&self) -> AiProviderKind {
-        AiProviderKind::OpenAiCompatible
+        AiProviderKind::OpenAiChatCompletions
     }
 
     fn mascot_interact<'a>(
@@ -1425,8 +2070,12 @@ impl AiProvider for OpenAiCompatibleProvider {
     ) -> BoxFuture<'a, Result<AiPeqSuggestion, AiError>> {
         Box::pin(async move {
             let (system, user) = build_peq_prompts(req);
-            let (content, _) = self.complete_json(&system, &user, 900, 0.35).await?;
-            parse_peq_json(&content, AiReplySource::RemoteLlm)
+            let (content, _) = self.complete_json(&system, &user, 1400, 0.35).await?;
+            parse_peq_json_with_limit(
+                &content,
+                AiReplySource::RemoteLlm,
+                req.context.resolved_max_peq_bands(),
+            )
         })
     }
 
@@ -1452,15 +2101,32 @@ impl AiProvider for OpenAiCompatibleProvider {
                 ok: true,
                 latency_ms,
                 model_echo: model_echo.or_else(|| Some(self.model.clone())),
-                message: "AI 服务连接正常。".to_owned(),
+                message: "OpenAI Chat 兼容服务连接正常。".to_owned(),
+            })
+        })
+    }
+
+    fn list_models(&self) -> BoxFuture<'_, Result<AiModelDiscoveryResult, AiError>> {
+        Box::pin(async move {
+            let url = self.models_url();
+            let mut req = self.client.get(&url);
+            if !self.api_key.is_empty() {
+                req = req.bearer_auth(self.api_key.expose());
+            }
+            let val = send_and_decode_json(req, self.timeout_ms).await?;
+            let models = parse_openai_models_list(&val)?;
+            Ok(AiModelDiscoveryResult {
+                provider_kind: AiProviderKind::OpenAiChatCompletions,
+                base_url: self.base_url.clone(),
+                models,
             })
         })
     }
 }
 
-/// Anthropic Messages API Provider（`/v1/messages`）。
+/// 3. Anthropic Claude Messages API Provider（`POST {base}/messages`, `GET {base}/models`）。
 #[cfg(feature = "client")]
-pub struct AnthropicProvider {
+pub struct AnthropicMessagesProvider {
     client: reqwest::Client,
     base_url: String,
     model: String,
@@ -1469,9 +2135,9 @@ pub struct AnthropicProvider {
 }
 
 #[cfg(feature = "client")]
-impl std::fmt::Debug for AnthropicProvider {
+impl std::fmt::Debug for AnthropicMessagesProvider {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AnthropicProvider")
+        f.debug_struct("AnthropicMessagesProvider")
             .field("base_url", &self.base_url)
             .field("model", &self.model)
             .field("timeout_ms", &self.timeout_ms)
@@ -1481,26 +2147,45 @@ impl std::fmt::Debug for AnthropicProvider {
 }
 
 #[cfg(feature = "client")]
-impl AnthropicProvider {
-    pub fn from_config(config: &AiConfig) -> Result<Self, AiError> {
-        config.validate_for_remote_call()?;
-        let client = build_http_client(config.timeout_ms)?;
+impl AnthropicMessagesProvider {
+    pub fn from_profile(profile: &AiModelProfile) -> Result<Self, AiError> {
+        profile.validate_for_remote_call()?;
+        Self::new_unchecked(profile)
+    }
+
+    pub fn from_profile_for_discovery(profile: &AiModelProfile) -> Result<Self, AiError> {
+        profile.validate_for_model_discovery()?;
+        Self::new_unchecked(profile)
+    }
+
+    fn new_unchecked(profile: &AiModelProfile) -> Result<Self, AiError> {
+        let client = build_http_client(profile.timeout_ms)?;
         Ok(Self {
             client,
-            base_url: config.base_url.trim().trim_end_matches('/').to_owned(),
-            model: config.model.trim().to_owned(),
-            timeout_ms: config.timeout_ms,
-            api_key: config.api_key.clone(),
+            base_url: profile.base_url.trim().trim_end_matches('/').to_owned(),
+            model: profile.model.trim().to_owned(),
+            timeout_ms: profile.timeout_ms,
+            api_key: profile.api_key.clone(),
         })
     }
 
-    fn endpoint_url(&self) -> String {
-        if self.base_url.ends_with("/v1/messages") {
+    fn messages_url(&self) -> String {
+        if self.base_url.ends_with("/messages") {
             self.base_url.clone()
         } else if self.base_url.ends_with("/v1") {
             format!("{}/messages", self.base_url)
         } else {
             format!("{}/v1/messages", self.base_url)
+        }
+    }
+
+    fn models_url(&self) -> String {
+        if let Some(root) = self.base_url.strip_suffix("/messages") {
+            format!("{root}/models")
+        } else if self.base_url.ends_with("/v1") {
+            format!("{}/models", self.base_url)
+        } else {
+            format!("{}/v1/models", self.base_url)
         }
     }
 
@@ -1511,7 +2196,7 @@ impl AnthropicProvider {
         max_tokens: u32,
         temperature: f32,
     ) -> Result<(String, Option<String>), AiError> {
-        let url = self.endpoint_url();
+        let url = self.messages_url();
         let payload = serde_json::json!({
             "model": self.model,
             "max_tokens": max_tokens,
@@ -1522,12 +2207,14 @@ impl AnthropicProvider {
             ]
         });
 
-        let req = self
+        let mut req = self
             .client
             .post(&url)
-            .header("x-api-key", self.api_key.expose())
             .header("anthropic-version", ANTHROPIC_API_VERSION)
             .json(&payload);
+        if !self.api_key.is_empty() {
+            req = req.header("x-api-key", self.api_key.expose());
+        }
 
         let val = send_and_decode_json(req, self.timeout_ms).await?;
         parse_anthropic_messages_content(&val)
@@ -1535,9 +2222,9 @@ impl AnthropicProvider {
 }
 
 #[cfg(feature = "client")]
-impl AiProvider for AnthropicProvider {
+impl AiProvider for AnthropicMessagesProvider {
     fn kind(&self) -> AiProviderKind {
-        AiProviderKind::Anthropic
+        AiProviderKind::AnthropicMessages
     }
 
     fn mascot_interact<'a>(
@@ -1557,8 +2244,12 @@ impl AiProvider for AnthropicProvider {
     ) -> BoxFuture<'a, Result<AiPeqSuggestion, AiError>> {
         Box::pin(async move {
             let (system, user) = build_peq_prompts(req);
-            let (content, _) = self.complete_json(&system, &user, 900, 0.35).await?;
-            parse_peq_json(&content, AiReplySource::RemoteLlm)
+            let (content, _) = self.complete_json(&system, &user, 1400, 0.35).await?;
+            parse_peq_json_with_limit(
+                &content,
+                AiReplySource::RemoteLlm,
+                req.context.resolved_max_peq_bands(),
+            )
         })
     }
 
@@ -1588,15 +2279,201 @@ impl AiProvider for AnthropicProvider {
             })
         })
     }
+
+    fn list_models(&self) -> BoxFuture<'_, Result<AiModelDiscoveryResult, AiError>> {
+        Box::pin(async move {
+            let url = self.models_url();
+            let mut req = self
+                .client
+                .get(&url)
+                .header("anthropic-version", ANTHROPIC_API_VERSION);
+            if !self.api_key.is_empty() {
+                req = req.header("x-api-key", self.api_key.expose());
+            }
+            let val = send_and_decode_json(req, self.timeout_ms).await?;
+            let models = parse_anthropic_models_list(&val)?;
+            Ok(AiModelDiscoveryResult {
+                provider_kind: AiProviderKind::AnthropicMessages,
+                base_url: self.base_url.clone(),
+                models,
+            })
+        })
+    }
+}
+
+/// 4. Google Gemini API Provider（`POST {base}/models/{model}:generateContent`, `GET {base}/models`）。
+///
+/// 安全红线：API Key 严格通过 `x-goog-api-key` HTTP Header 发送，绝不拼入 URL query string。
+#[cfg(feature = "client")]
+pub struct GoogleGeminiProvider {
+    client: reqwest::Client,
+    base_url: String,
+    model: String,
+    timeout_ms: u64,
+    api_key: AiSecretKey,
+}
+
+#[cfg(feature = "client")]
+impl std::fmt::Debug for GoogleGeminiProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GoogleGeminiProvider")
+            .field("base_url", &self.base_url)
+            .field("model", &self.model)
+            .field("timeout_ms", &self.timeout_ms)
+            .field("api_key", &self.api_key)
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(feature = "client")]
+impl GoogleGeminiProvider {
+    pub fn from_profile(profile: &AiModelProfile) -> Result<Self, AiError> {
+        profile.validate_for_remote_call()?;
+        Self::new_unchecked(profile)
+    }
+
+    pub fn from_profile_for_discovery(profile: &AiModelProfile) -> Result<Self, AiError> {
+        profile.validate_for_model_discovery()?;
+        Self::new_unchecked(profile)
+    }
+
+    fn new_unchecked(profile: &AiModelProfile) -> Result<Self, AiError> {
+        let client = build_http_client(profile.timeout_ms)?;
+        Ok(Self {
+            client,
+            base_url: profile.base_url.trim().trim_end_matches('/').to_owned(),
+            model: profile
+                .model
+                .trim()
+                .strip_prefix("models/")
+                .unwrap_or(profile.model.trim())
+                .to_owned(),
+            timeout_ms: profile.timeout_ms,
+            api_key: profile.api_key.clone(),
+        })
+    }
+
+    fn generate_content_url(&self) -> String {
+        let root = self
+            .base_url
+            .strip_suffix("/models")
+            .unwrap_or(&self.base_url);
+        format!("{root}/models/{}:generateContent", self.model)
+    }
+
+    fn models_url(&self) -> String {
+        if self.base_url.ends_with("/models") {
+            self.base_url.clone()
+        } else {
+            format!("{}/models", self.base_url)
+        }
+    }
+
+    async fn complete_json(
+        &self,
+        system: &str,
+        user: &str,
+        max_tokens: u32,
+        temperature: f32,
+    ) -> Result<(String, Option<String>), AiError> {
+        let url = self.generate_content_url();
+        let payload = build_google_gemini_payload(system, user, max_tokens, temperature);
+        let mut req = self.client.post(&url).json(&payload);
+        if !self.api_key.is_empty() {
+            // 严禁把 API Key 放入 query string，防止代理/服务端访问日志泄漏密钥。
+            req = req.header("x-goog-api-key", self.api_key.expose());
+        }
+        let val = send_and_decode_json(req, self.timeout_ms).await?;
+        parse_google_gemini_content(&val)
+    }
+}
+
+#[cfg(feature = "client")]
+impl AiProvider for GoogleGeminiProvider {
+    fn kind(&self) -> AiProviderKind {
+        AiProviderKind::GoogleGemini
+    }
+
+    fn mascot_interact<'a>(
+        &'a self,
+        req: &'a AiMascotRequest,
+    ) -> BoxFuture<'a, Result<AiMascotReply, AiError>> {
+        Box::pin(async move {
+            let (system, user) = build_mascot_prompts(req);
+            let (content, _) = self.complete_json(&system, &user, 220, 0.7).await?;
+            parse_mascot_json(&content, AiReplySource::RemoteLlm)
+        })
+    }
+
+    fn suggest_peq<'a>(
+        &'a self,
+        req: &'a AiPeqRequest,
+    ) -> BoxFuture<'a, Result<AiPeqSuggestion, AiError>> {
+        Box::pin(async move {
+            let (system, user) = build_peq_prompts(req);
+            let (content, _) = self.complete_json(&system, &user, 1400, 0.35).await?;
+            parse_peq_json_with_limit(
+                &content,
+                AiReplySource::RemoteLlm,
+                req.context.resolved_max_peq_bands(),
+            )
+        })
+    }
+
+    fn diagnose_issue<'a>(
+        &'a self,
+        req: &'a AiDiagnosticRequest,
+    ) -> BoxFuture<'a, Result<AiDiagnosticAdvice, AiError>> {
+        Box::pin(async move {
+            let (system, user) = build_diagnostic_prompts(req);
+            let (content, _) = self.complete_json(&system, &user, 480, 0.2).await?;
+            parse_diagnostic_json(&content, AiReplySource::RemoteLlm)
+        })
+    }
+
+    fn test_connection(&self) -> BoxFuture<'_, Result<AiConnectionTestResult, AiError>> {
+        Box::pin(async move {
+            let started = Instant::now();
+            let (_content, model_echo) = self
+                .complete_json("Return strictly JSON {\"ok\":true}.", "ping", 32, 0.0)
+                .await?;
+            let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            Ok(AiConnectionTestResult {
+                ok: true,
+                latency_ms,
+                model_echo: model_echo.or_else(|| Some(self.model.clone())),
+                message: "Google Gemini 服务连接正常。".to_owned(),
+            })
+        })
+    }
+
+    fn list_models(&self) -> BoxFuture<'_, Result<AiModelDiscoveryResult, AiError>> {
+        Box::pin(async move {
+            let url = self.models_url();
+            let mut req = self.client.get(&url);
+            if !self.api_key.is_empty() {
+                req = req.header("x-goog-api-key", self.api_key.expose());
+            }
+            let val = send_and_decode_json(req, self.timeout_ms).await?;
+            let models = parse_google_gemini_models_list(&val)?;
+            Ok(AiModelDiscoveryResult {
+                provider_kind: AiProviderKind::GoogleGemini,
+                base_url: self.base_url.clone(),
+                models,
+            })
+        })
+    }
 }
 
 #[cfg(feature = "client")]
 fn build_http_client(timeout_ms: u64) -> Result<reqwest::Client, AiError> {
     let total_timeout = Duration::from_millis(timeout_ms);
     let connect_timeout = Duration::from_millis(timeout_ms.min(10_000));
+    // 禁止自动跟随 HTTP 重定向，防止 `Authorization` / `x-api-key` / `x-goog-api-key` 跨主机泄漏。
     reqwest::Client::builder()
         .connect_timeout(connect_timeout)
         .timeout(total_timeout)
+        .redirect(reqwest::redirect::Policy::none())
         .user_agent(DEFAULT_USER_AGENT)
         .build()
         .map_err(|err| AiError::ClientBuild {

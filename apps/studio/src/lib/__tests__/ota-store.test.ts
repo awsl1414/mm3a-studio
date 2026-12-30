@@ -240,4 +240,76 @@ describe('OtaStore BLE FF15 安全清单与 .fot 门禁', () => {
     expect(store.otaProgress.phase).toBe('failed');
     store.destroy();
   });
+
+  it('v2-lite 全链路：离线构建、USB-C 未拔预检拦截、拔线后刷入 >=5s 保连与原厂 1.2.5 档位错配/回滚校验', async () => {
+    vi.useFakeTimers();
+    const transport = new MockStudioTransport('Stock125');
+    const store = new OtaStore();
+
+    // 1. 构建 v2-lite 离线补丁
+    const built = await store.buildOfflinePatch(
+      transport,
+      'v2-lite',
+      '/firmware/MM3A-1.2.5.fot',
+      false,
+    );
+    expect(built).not.toBeNull();
+    expect(built?.detectedProfile).toBe('v2-lite');
+    expect(store.selectedTarget).toBe('v2-lite');
+
+    // 2. USB-C 仍处于连接态时，预检与刷机必须双双阻断
+    const snapWithUsb = await transport.getStudioSnapshot();
+    snapWithUsb.transportMode = 'usb+ble';
+    const usbTransport = new MockStudioTransport('Stock125');
+    Object.assign(usbTransport as unknown as { state: typeof snapWithUsb }, {
+      state: snapWithUsb,
+    });
+    const blockedPreflight = await store.runPreflight(usbTransport);
+    expect(blockedPreflight?.ready).toBe(false);
+    expect(blockedPreflight?.usbDisconnected).toBe(false);
+    expect(blockedPreflight?.blockingReason).toBe('usb_still_connected');
+    expect(store.statusNotice).toEqual({
+      kind: 'preflight_blocked',
+      reason: 'usb_still_connected',
+    });
+
+    for (let i = 0; i < OTA_SAFETY_STEP_COUNT; i++) {
+      store.toggleStep(i);
+    }
+    const blockedStart = await store.startBleFf15Ota(usbTransport);
+    expect(blockedStart).toBeNull();
+    expect(store.lastError?.code).toBe('OTA_PREFLIGHT_FAILED');
+    expect(store.lastError?.details?.reason).toBe('usb_still_connected');
+
+    // 3. 拔除 USB-C 后预检通过，执行 v2-lite 刷入并走完 >= 5 秒保连
+    const okPreflight = await store.runPreflight(transport);
+    expect(okPreflight?.ready).toBe(true);
+    const flashStatus = await store.startBleFf15Ota(transport);
+    expect(flashStatus?.phase).toBe('post_commit_hold');
+    expect(store.isPostCommitHolding).toBe(true);
+    vi.advanceTimersByTime(5_500);
+    expect(store.otaProgress.phase).toBe('completed');
+    expect((await transport.getStudioSnapshot()).firmwareTrack).toBe('V2Lite');
+
+    // 4. 切换回滚官方 1.2.5 时，若未替换掉 v2-lite.fot，必须以 ota_target_profile_mismatch 拦截
+    store.selectRollbackStock125();
+    expect(store.selectedTarget).toBe('stock-1.2.5');
+    const mismatchStart = await store.startBleFf15Ota(transport);
+    expect(mismatchStart).toBeNull();
+    expect(store.lastError?.code).toBe('FOT_VALIDATION_FAILED');
+    expect(store.lastError?.details?.reason).toBe('ota_target_profile_mismatch');
+    expect(store.lastError?.details?.targetProfile).toBe('stock-1.2.5');
+    expect(store.lastError?.details?.detectedProfile).toBe('v2-lite');
+
+    // 5. 加载官方 MM3A-1.2.5.fot 后成功回滚
+    const inspectedStock = await store.inspectFotPath(transport, '/firmware/MM3A-1.2.5.fot');
+    expect(inspectedStock?.detectedProfile).toBe('stock-1.2.5');
+    const rollbackStatus = await store.startBleFf15Ota(transport);
+    expect(rollbackStatus?.phase).toBe('post_commit_hold');
+    vi.advanceTimersByTime(5_500);
+    expect(store.otaProgress.phase).toBe('completed');
+    expect((await transport.getStudioSnapshot()).firmwareTrack).toBe('Stock125');
+
+    store.destroy();
+  });
 });

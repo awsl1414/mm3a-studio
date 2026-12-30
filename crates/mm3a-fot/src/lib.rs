@@ -24,16 +24,19 @@ pub use layout::{
     INFO_BLOCK_OFFSET, LFSR_POLY, MIRROR_OFFSET, QUALCOMM_APPUHDR5_MAGIC, REGION_ENTRY_CRC_OFFSET,
     REGION_ENTRY_SIZE, REGION_TABLE_CRC_OFFSET, REGION_TABLE_KEY, REGION_TABLE_OFFSET,
     REGION_TABLE_SIZE, ROM_PRODUCT_ID, RegionDesc, SECTION_HEADER_CRC_OFFSET,
-    SECTION_HEADER_META_SIZE, XCOD_KEY, XRES_BASE_ADDR, XRES_DIR_HEADER_SIZE,
-    XRES_ENTRY_ADDR_OFFSET, XRES_ENTRY_COUNT_OFFSET, XRES_ENTRY_NAME_LEN, XRES_ENTRY_SIZE,
-    XRES_ENTRY_SIZE_OFFSET, XRES_FLASH_ADDR, XRES_HEADER, XRES_HEADER_SIZE,
-    XRES_HIFI4_PROTECTED_ENTRIES, XRES_KEY, XRES_MAGIC, XRES_MAGIC_PREVIEW_LEN, XRES_PAD_SIZE,
-    XRES_SILENT_PROMPT_TARGETS, XRES_SILENT_TARGET_FLASH_ADDR, XRES_SILENT_TARGET_NAME,
-    XRES_SILENT_TARGET_SIZE, XRES_SIZE, XRES_START, XresEntry,
+    SECTION_HEADER_META_SIZE, V2_NVRAM_PEQ_EXT_END, V2_NVRAM_PEQ_EXT_MAGIC, V2_NVRAM_PEQ_EXT_PAGE,
+    V2_NVRAM_PEQ_EXT_RAM_MIRROR, V2_NVRAM_PEQ_EXT_SCHEMA_VER, V2_NVRAM_PEQ_EXT_SIZE,
+    V2_NVRAM_PEQ_EXT_START, XCOD_KEY, XRES_BASE_ADDR, XRES_DIR_HEADER_SIZE, XRES_ENTRY_ADDR_OFFSET,
+    XRES_ENTRY_COUNT_OFFSET, XRES_ENTRY_NAME_LEN, XRES_ENTRY_SIZE, XRES_ENTRY_SIZE_OFFSET,
+    XRES_FLASH_ADDR, XRES_HEADER, XRES_HEADER_SIZE, XRES_HIFI4_PROTECTED_ENTRIES, XRES_KEY,
+    XRES_MAGIC, XRES_MAGIC_PREVIEW_LEN, XRES_PAD_SIZE, XRES_SILENT_PROMPT_TARGETS,
+    XRES_SILENT_TARGET_FLASH_ADDR, XRES_SILENT_TARGET_NAME, XRES_SILENT_TARGET_SIZE, XRES_SIZE,
+    XRES_START, XresEntry,
 };
 pub use manifest::{
     BaselineManifest, CodeCaveSpec, FirmwareVersionEntry, ForbiddenCommandSpec, NvramLayoutSpec,
-    RejectedFirmwareEntry, baseline_manifest, known_official_version, match_rejected_firmware,
+    NvramPeqExtLayoutSpec, RejectedFirmwareEntry, baseline_manifest, known_official_version,
+    match_rejected_firmware,
 };
 pub use ota::{
     BleFf15OtaMachine, OtaAction, OtaDeviceErrorCode, OtaMachineConfig, OtaMachineError,
@@ -62,6 +65,26 @@ mod tests {
         let manifest = baseline_manifest().unwrap();
         assert_eq!(manifest.current_patch_baseline, "1.2.5");
         assert_eq!(manifest.code_caves.len(), EXPECTED_CODE_CAVE_COUNT);
+        assert_eq!(
+            manifest.cave_by_id("R2").unwrap().xcod_range().unwrap(),
+            (0x0000_33B4, 0x0000_33FF)
+        );
+        assert_eq!(
+            manifest.cave_by_id("C16").unwrap().xcod_range().unwrap(),
+            (0x0002_FCD8, 0x0002_FDFF)
+        );
+        assert_eq!(
+            manifest.cave_by_id("C17").unwrap().xcod_range().unwrap(),
+            (0x0003_0098, 0x0003_01F3)
+        );
+        assert_eq!(
+            manifest.nvram_layout_peq_ext.nvram_page,
+            V2_NVRAM_PEQ_EXT_PAGE
+        );
+        assert_eq!(
+            manifest.nvram_layout_peq_ext.size_bytes,
+            V2_NVRAM_PEQ_EXT_SIZE
+        );
         assert_eq!(manifest.forbidden_commands.len(), 2);
         assert_eq!(
             known_official_version(

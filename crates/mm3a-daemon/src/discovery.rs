@@ -18,11 +18,11 @@ pub const DEFAULT_NATIVE_BLE_SCAN_TIMEOUT: Duration = Duration::from_millis(1_50
 
 /// 单次 BLE 外设连接与 GATT 服务发现的硬超时保护。
 #[cfg(feature = "native-ble")]
-const NATIVE_BLE_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+const NATIVE_BLE_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// BLE 扫描总超时附加余量（防止系统蓝牙栈阻塞导致守护进程挂起）。
+/// BLE 扫描总超时附加余量（含两阶段 GATT 探针，防止系统蓝牙栈阻塞导致守护进程挂起）。
 #[cfg(feature = "native-ble")]
-const NATIVE_BLE_SCAN_OVERHEAD: Duration = Duration::from_secs(2);
+const NATIVE_BLE_SCAN_OVERHEAD: Duration = Duration::from_secs(8);
 
 struct OpenedNativeHid {
     unit_key: String,
@@ -188,6 +188,7 @@ async fn discover_and_open_native_ble(scan_timeout: Duration) -> Vec<OpenedNativ
     let mut opened = Vec::new();
     for item in peripherals {
         if item.identity.verify_ble_fail_closed().is_err() {
+            mm3a_transport::native_ble::disconnect_discovered_peripheral(&item.peripheral).await;
             continue;
         }
         let advertised_name = item.identity.advertised_name.clone();
@@ -199,12 +200,13 @@ async fn discover_and_open_native_ble(scan_timeout: Duration) -> Vec<OpenedNativ
         let Ok(Ok(transport)) = tokio::time::timeout(
             NATIVE_BLE_CONNECT_TIMEOUT,
             mm3a_transport::native_ble::NativeBleTransport::connect(
-                item.peripheral,
+                item.peripheral.clone(),
                 advertised_name.clone(),
             ),
         )
         .await
         else {
+            mm3a_transport::native_ble::disconnect_discovered_peripheral(&item.peripheral).await;
             continue;
         };
         opened.push(OpenedNativeBle {

@@ -55,10 +55,10 @@ let visibleToasts = $derived(
 </script>
 
 {#if visibleToasts.length > 0}
-  <!-- 底部居中轻薄 Liquid Glass 胶囊微反馈栈：最多 2 条、自动消失、避开右侧悬浮看板娘与操作区 -->
+  <!-- 顶栏正下方右上轻薄 Liquid Glass 胶囊微反馈栈：最多 2 条、自动消失、避开底部 EQ 推子与动作条 -->
   <div
     data-testid="studio-toast-stack"
-    class="pointer-events-none fixed bottom-20 left-1/2 z-50 flex w-[min(calc(100vw-2rem),26rem)] -translate-x-1/2 flex-col items-center gap-2 md:bottom-5"
+    class="pointer-events-none fixed top-[76px] left-1/2 z-50 flex w-[min(calc(100vw-2rem),24rem)] -translate-x-1/2 flex-col items-center gap-2 md:top-[84px] md:right-5 md:left-auto md:translate-x-0 md:items-end"
     aria-live="polite"
   >
     {#each visibleToasts as { item, text } (item.id)}
@@ -70,7 +70,7 @@ let visibleToasts = $derived(
         onmouseleave={() => toastStore.resume(item.id)}
         onfocusin={() => toastStore.pause(item.id)}
         onfocusout={() => toastStore.resume(item.id)}
-        class={`studio-surface-glass studio-glass-floating pointer-events-auto flex w-full max-w-md items-start justify-between gap-2.5 rounded-2xl border bg-studio-surface/94 px-3.5 py-2.5 text-xs text-studio-ink shadow-xl backdrop-blur-md transition-all ${borderClassForTone(item.tone)}`}
+        class={`studio-surface-glass studio-glass-floating pointer-events-auto flex w-full items-start justify-between gap-2.5 rounded-2xl border bg-studio-surface/94 px-3.5 py-2.5 text-xs text-studio-ink shadow-xl backdrop-blur-md transition-[transform,opacity,border-color,box-shadow] duration-200 ${borderClassForTone(item.tone)}`}
       >
         <div class="flex min-w-0 flex-1 items-start gap-2">
           {#if item.tone === 'error'}

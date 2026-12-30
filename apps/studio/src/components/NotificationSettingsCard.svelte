@@ -222,7 +222,7 @@ onMount(() => {
       type="button"
       disabled={checkingPermission || requestingPermission || sendingTest}
       onclick={() => void refreshPermission()}
-      class="inline-flex items-center gap-1.5 rounded-xl border border-studio-border bg-studio-surface px-3 py-1.5 text-xs font-medium text-studio-muted transition-colors hover:text-studio-ink disabled:cursor-not-allowed disabled:opacity-45"
+      class="studio-btn-secondary studio-focus-ring studio-disabled-surface inline-flex items-center gap-1.5 rounded-xl border border-studio-border bg-studio-surface px-3 py-1.5 text-xs font-medium text-studio-muted hover:text-studio-ink"
     >
       <RefreshCw class={`h-3.5 w-3.5 ${checkingPermission ? 'animate-spin' : ''}`} />
       <span>{copy.refreshPermissionButton}</span>
@@ -233,7 +233,7 @@ onMount(() => {
         type="button"
         disabled={sendingTest}
         onclick={() => void handleSendTest()}
-        class="inline-flex items-center gap-1.5 rounded-xl bg-accent-amber px-3.5 py-1.5 text-xs font-semibold text-studio-on-accent transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-55"
+        class="studio-btn-primary studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-xl bg-accent-amber px-3.5 py-1.5 text-xs font-semibold text-studio-on-accent"
       >
         {#if sendingTest}
           <Loader2 class="h-3.5 w-3.5 animate-spin" />
@@ -248,7 +248,7 @@ onMount(() => {
         type="button"
         disabled={requestingPermission}
         onclick={() => void handleAuthorize()}
-        class="inline-flex items-center gap-1.5 rounded-xl bg-accent-amber px-3.5 py-1.5 text-xs font-semibold text-studio-on-accent transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-55"
+        class="studio-btn-primary studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-xl bg-accent-amber px-3.5 py-1.5 text-xs font-semibold text-studio-on-accent"
       >
         {#if requestingPermission}
           <Loader2 class="h-3.5 w-3.5 animate-spin" />

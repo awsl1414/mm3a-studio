@@ -75,6 +75,24 @@ function formatPrecheckError(
   }
 }
 
+function formatPreflightBlockingReason(reason: string): string {
+  const dict = m.firmware.preflight.blockingReasons as Record<string, string>;
+  return dict[reason] ?? dict.unknown;
+}
+
+function formatPreflightCheckDetail(check: {
+  id: string;
+  passed: boolean;
+  detail: string;
+}): string {
+  const dict = m.firmware.preflight.checks as Record<string, { passed: string; failed: string }>;
+  const localized = dict[check.id];
+  if (localized) {
+    return check.passed ? localized.passed : localized.failed;
+  }
+  return check.detail;
+}
+
 function formatStatusNotice(notice: OtaStatusNotice): string {
   switch (notice.kind) {
     case 'fot_valid':
@@ -97,7 +115,9 @@ function formatStatusNotice(notice: OtaStatusNotice): string {
     case 'preflight_ready':
       return m.firmware.statusNotices.preflightReady;
     case 'preflight_blocked':
-      return m.firmware.statusNotices.preflightBlocked(notice.reason);
+      return m.firmware.statusNotices.preflightBlocked(
+        formatPreflightBlockingReason(notice.reason),
+      );
     case 'ota_in_progress':
       return notice.phase === 'handshaking'
         ? m.firmware.statusNotices.otaHandshaking(notice.target)
@@ -345,7 +365,7 @@ async function handleStartOta(): Promise<void> {
         type="button"
         disabled={isOtaLocked}
         onclick={() => otaStore.selectRollbackStock125()}
-        class="studio-focus-ring studio-disabled-surface inline-flex items-center gap-1.5 rounded-xl border border-accent-cyan/45 bg-accent-cyan/10 px-3 py-1.5 text-xs font-medium text-accent-cyan hover:bg-accent-cyan/20"
+        class="studio-btn-glass studio-focus-ring studio-disabled-surface inline-flex items-center gap-1.5 rounded-xl border border-accent-cyan/45 bg-accent-cyan/10 px-3 py-1.5 text-xs font-medium text-accent-cyan hover:bg-accent-cyan/20"
       >
         <RotateCcw class="h-3.5 w-3.5" />
         <span>{m.firmware.builder.rollbackStockButton}</span>
@@ -371,7 +391,7 @@ async function handleStartOta(): Promise<void> {
               type="button"
               disabled={isOtaLocked}
               onclick={() => void handleBrowseBaselineFot()}
-              class="studio-focus-ring studio-disabled-surface inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-studio-border bg-studio-surface px-3 py-2 text-xs font-medium text-studio-ink hover:bg-studio-elevated"
+              class="studio-btn-secondary studio-focus-ring studio-disabled-surface inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-studio-border bg-studio-surface px-3 py-2 text-xs font-medium text-studio-ink hover:bg-studio-elevated"
             >
               <FolderOpen class="h-3.5 w-3.5 text-accent-cyan" />
               <span>{m.firmware.builder.browseButton}</span>
@@ -430,7 +450,7 @@ async function handleStartOta(): Promise<void> {
             type="button"
             disabled={isOtaLocked || otaStore.isBuildingPatch || !otaStore.baselineFotPath.trim()}
             onclick={() => void handleBuildOfflinePatch()}
-            class="studio-focus-ring studio-disabled-accent inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-transparent bg-accent-amber px-3 py-2 text-xs font-semibold text-studio-on-accent hover:opacity-90"
+            class="studio-btn-primary studio-focus-ring studio-disabled-accent inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-transparent bg-accent-amber px-3 py-2 text-xs font-semibold text-studio-on-accent"
           >
             <Hammer class="h-3.5 w-3.5" />
             <span>
@@ -444,7 +464,7 @@ async function handleStartOta(): Promise<void> {
             type="button"
             disabled={isOtaLocked || !otaStore.baselineFotPath.trim()}
             onclick={() => void handleInspectPath()}
-            class="studio-focus-ring studio-disabled-surface inline-flex items-center gap-1.5 rounded-xl border border-studio-border bg-studio-surface px-3 py-2 text-xs font-medium text-studio-ink hover:bg-studio-elevated"
+            class="studio-btn-secondary studio-focus-ring studio-disabled-surface inline-flex items-center gap-1.5 rounded-xl border border-studio-border bg-studio-surface px-3 py-2 text-xs font-medium text-studio-ink hover:bg-studio-elevated"
           >
             <FileCheck2 class="h-3.5 w-3.5 text-accent-cyan" />
             <span>{m.firmware.builder.inspectPathButton}</span>
@@ -465,7 +485,7 @@ async function handleStartOta(): Promise<void> {
         type="button"
         disabled={isOtaLocked}
         onclick={() => void openFotPicker()}
-        class="studio-focus-ring studio-disabled-surface inline-flex items-center gap-1.5 rounded-xl border border-studio-border bg-studio-surface px-3 py-1.5 text-xs font-medium text-studio-ink hover:bg-studio-elevated"
+        class="studio-btn-secondary studio-focus-ring studio-disabled-surface inline-flex items-center gap-1.5 rounded-xl border border-studio-border bg-studio-surface px-3 py-1.5 text-xs font-medium text-studio-ink hover:bg-studio-elevated"
       >
         <Bluetooth class="h-3.5 w-3.5 text-accent-cyan" />
         <span>{m.firmware.step1.chooseFileButton}</span>
@@ -475,7 +495,7 @@ async function handleStartOta(): Promise<void> {
         type="button"
         disabled={isOtaLocked || !otaStore.fotValidated || otaStore.isRunningPreflight}
         onclick={() => void handleRunPreflight()}
-        class="studio-focus-ring studio-disabled-surface inline-flex items-center gap-1.5 rounded-xl border border-accent-emerald/50 bg-accent-emerald/12 px-3 py-1.5 text-xs font-medium text-accent-emerald hover:bg-accent-emerald/20"
+        class="studio-btn-glass studio-focus-ring studio-disabled-surface inline-flex items-center gap-1.5 rounded-xl border border-accent-emerald/50 bg-accent-emerald/12 px-3 py-1.5 text-xs font-medium text-accent-emerald hover:bg-accent-emerald/20"
       >
         <ShieldCheck class="h-3.5 w-3.5" />
         <span>
@@ -530,7 +550,6 @@ async function handleStartOta(): Promise<void> {
           {m.firmware.step1.emptyPrompt(
             i18nStore.formatNumber(FOT_CONSTANTS.EXPECTED_SIZE),
             i18nStore.formatNumber(FOT_CONSTANTS.BLOCKS),
-            i18nStore.formatNumber(FOT_CONSTANTS.QUALCOMM_122_SIZE),
           )}
         </p>
       {/if}
@@ -569,7 +588,9 @@ async function handleStartOta(): Promise<void> {
               {:else}
                 <XCircle class="h-3.5 w-3.5 shrink-0 text-accent-rose" />
               {/if}
-              <span class="truncate text-[11px] text-studio-ink">{chk.detail}</span>
+              <span class="truncate text-[11px] text-studio-ink">
+                {formatPreflightCheckDetail(chk)}
+              </span>
             </div>
           {/each}
         </div>
@@ -628,7 +649,7 @@ async function handleStartOta(): Promise<void> {
 
         <div class="h-2.5 w-full overflow-hidden rounded-full bg-studio-elevated">
           <div
-            class={`h-full rounded-full transition-all duration-200 ${
+            class={`h-full rounded-full transition-[width,background-color] duration-200 ${
               otaStore.otaProgress.phase === 'failed'
                 ? 'bg-accent-rose'
                 : otaStore.otaProgress.phase === 'completed'
@@ -716,7 +737,7 @@ async function handleStartOta(): Promise<void> {
           type="button"
           disabled={!otaStore.canStartFlash}
           onclick={() => void handleStartOta()}
-          class="studio-focus-ring studio-disabled-accent inline-flex items-center gap-2 rounded-xl border border-transparent bg-accent-amber px-4 py-2 text-xs font-semibold text-studio-on-accent transition-opacity hover:opacity-90 active:scale-[0.98]"
+          class="studio-btn-primary studio-focus-ring studio-disabled-accent inline-flex items-center gap-2 rounded-xl border border-transparent bg-accent-amber px-4 py-2 text-xs font-semibold text-studio-on-accent"
         >
           <UploadCloud class="h-4 w-4" />
           <span>{m.firmware.step2.startFlashButton(otaStore.selectedTarget)}</span>

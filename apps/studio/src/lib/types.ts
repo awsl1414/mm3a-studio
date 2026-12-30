@@ -46,6 +46,7 @@ export interface CommandError {
 /** 与 `crates/mm3a-protocol/src/types.rs::DeviceCapabilities` 字段 1:1 对齐。 */
 export interface DeviceCapabilities {
   track: FirmwareTrack;
+  max_peq_bands: number;
   supports_uac_master_vol: boolean;
   supports_volatile_pre_gain: boolean;
   supports_explicit_flash_save: boolean;
@@ -194,6 +195,8 @@ export interface AutoEqSolveRequest {
   maxBoostDb: number;
   sampleRateHz?: number;
   customTargetPoints?: FrPointDto[] | null;
+  minFreqHz?: number;
+  maxFreqHz?: number;
 }
 
 export interface AutoEqSolveResult {
@@ -283,6 +286,15 @@ export interface CommunityPresetRemoteDto {
 export interface CommunityFavoriteResultDto {
   favorited: boolean;
   favoritesCount: number;
+}
+
+export interface CommunityCommentDto {
+  id: string;
+  peqConfigId: string;
+  author: string;
+  avatarUrl: string | null;
+  content: string;
+  createdAtMs: number;
 }
 
 export interface PublishPresetRequest {
@@ -401,6 +413,35 @@ export interface DiagnosticSummaryDto {
 
 export type StudioThemeId = 'starlight-monitor' | 'sakura-sky' | 'vdsf-overdrive';
 
+export type AmbientVisualEffect =
+  | 'off'
+  | 'snowfall'
+  | 'sakura-petals'
+  | 'starlight-aurora'
+  | 'soundwave-fireflies'
+  | 'festive-seasonal';
+
+export type AmbientEffectIntensity = 'subtle' | 'balanced' | 'vivid';
+
+export type FestivalId =
+  | 'new-year'
+  | 'spring-festival'
+  | 'lantern-festival'
+  | 'valentines'
+  | 'april-fools'
+  | 'labor-day'
+  | '520-day'
+  | 'childrens-day'
+  | 'dragon-boat'
+  | 'qixi'
+  | 'mid-autumn'
+  | 'national-day'
+  | '1024-day'
+  | 'halloween'
+  | 'christmas';
+
+export type SecretKeywordId = 'snow' | 'xmas' | 'gift' | 'sakura';
+
 export type ThemeBaseScheme = 'dark' | 'light';
 
 export interface CustomThemeTokens {
@@ -462,6 +503,7 @@ export interface LiquidGlassApplyRequest {
   colorScheme?: ThemeBaseScheme;
   tintHex?: string | null;
   cornerRadius?: number | null;
+  followSystem?: boolean;
 }
 
 export type NotificationCategory =
@@ -538,6 +580,7 @@ export interface ToastItem {
 export interface VisualPreferencesDto {
   theme: StudioThemeId;
   locale: StudioLocale;
+  followSystem: boolean;
   activeThemeId: string | null;
   customThemes: CustomThemeDefinition[];
   overdriveUnlocked: boolean;
@@ -548,6 +591,11 @@ export interface VisualPreferencesDto {
   popoverPinned: boolean;
   popoverAutoHideOnBlur: boolean;
   notifications: NotificationPreferencesDto;
+  ambientEffect: AmbientVisualEffect;
+  ambientEffectIntensity: AmbientEffectIntensity;
+  festiveEasterEggsEnabled: boolean;
+  glassMode: GlassSurfaceMode;
+  glassIntensity: GlassIntensity;
 }
 
 /** 与 `apps/studio/src-tauri/src/state.rs::StudioSnapshotDto` 严格 1:1 对齐。 */
@@ -936,6 +984,15 @@ const VALID_FILTER_TYPES = new Set<string>([
 ]);
 const VALID_FIRMWARE_TRACKS = new Set<string>(['Stock125', 'V2Lite', 'V2Full', 'V2Debug']);
 const VALID_THEMES = new Set<string>(['starlight-monitor', 'sakura-sky', 'vdsf-overdrive']);
+const VALID_AMBIENT_EFFECTS = new Set<string>([
+  'off',
+  'snowfall',
+  'sakura-petals',
+  'starlight-aurora',
+  'soundwave-fireflies',
+  'festive-seasonal',
+]);
+const VALID_AMBIENT_INTENSITIES = new Set<string>(['subtle', 'balanced', 'vivid']);
 const VALID_THEME_BASE_SCHEMES = new Set<string>(['dark', 'light']);
 const VALID_LINUX_USB_STATES = new Set<string>([
   'not_applicable',
@@ -1049,6 +1106,14 @@ export function isCommandError(value: unknown): value is CommandError {
 export function isDeviceCapabilities(value: unknown): value is DeviceCapabilities {
   if (!isRecord(value)) return false;
   if (typeof value.track !== 'string' || !VALID_FIRMWARE_TRACKS.has(value.track)) return false;
+  if (
+    typeof value.max_peq_bands !== 'number' ||
+    !Number.isInteger(value.max_peq_bands) ||
+    value.max_peq_bands < 8 ||
+    value.max_peq_bands > 18
+  ) {
+    return false;
+  }
   const boolKeys = [
     'supports_uac_master_vol',
     'supports_volatile_pre_gain',
@@ -1092,12 +1157,21 @@ export function isNotificationPreferencesDto(value: unknown): value is Notificat
   );
 }
 
+export function isAmbientVisualEffect(value: unknown): value is AmbientVisualEffect {
+  return typeof value === 'string' && VALID_AMBIENT_EFFECTS.has(value);
+}
+
+export function isAmbientEffectIntensity(value: unknown): value is AmbientEffectIntensity {
+  return typeof value === 'string' && VALID_AMBIENT_INTENSITIES.has(value);
+}
+
 export function isVisualPreferencesDto(value: unknown): value is VisualPreferencesDto {
   if (!isRecord(value)) return false;
   return (
     typeof value.theme === 'string' &&
     VALID_THEMES.has(value.theme) &&
     isStudioLocale(value.locale) &&
+    typeof value.followSystem === 'boolean' &&
     (value.activeThemeId === null ||
       value.activeThemeId === undefined ||
       typeof value.activeThemeId === 'string') &&
@@ -1110,7 +1184,14 @@ export function isVisualPreferencesDto(value: unknown): value is VisualPreferenc
     typeof value.autoReconnectOnWake === 'boolean' &&
     typeof value.popoverPinned === 'boolean' &&
     typeof value.popoverAutoHideOnBlur === 'boolean' &&
-    isNotificationPreferencesDto(value.notifications)
+    isNotificationPreferencesDto(value.notifications) &&
+    isAmbientVisualEffect(value.ambientEffect) &&
+    isAmbientEffectIntensity(value.ambientEffectIntensity) &&
+    typeof value.festiveEasterEggsEnabled === 'boolean' &&
+    (value.glassMode === 'off' || value.glassMode === 'frosted' || value.glassMode === 'liquid') &&
+    (value.glassIntensity === 'subtle' ||
+      value.glassIntensity === 'balanced' ||
+      value.glassIntensity === 'vivid')
   );
 }
 
@@ -1244,10 +1325,15 @@ export function isStudioSnapshotDto(value: unknown): value is StudioSnapshotDto 
 }
 
 // ============================================================================
-// AI 基座（mm3a-ai）只读建议与配置契约 DTO（严禁携带明文 API Key 回传）
+// AI 多协议多模型中心（mm3a-ai）只读建议与配置契约 DTO（严禁携带明文 API Key 回传）
 // ============================================================================
 
-export type AiProviderKind = 'openai_compatible' | 'anthropic' | 'offline_rule';
+export type AiRemoteProviderKind =
+  'openai_responses' | 'openai_chat_completions' | 'anthropic_messages' | 'google_gemini';
+
+export type AiProviderKind = AiRemoteProviderKind | 'offline_rule';
+
+export type AiFeatureKind = 'peq_assistant' | 'mascot_chat' | 'diagnostics';
 
 export type AiReplySource = 'remote_llm' | 'local_rule_fallback';
 
@@ -1256,6 +1342,12 @@ export type AiMascotMood = 'calm' | 'happy' | 'focused' | 'curious' | 'sleepy' |
 export type AiMascotPose = 'idle' | 'wave' | 'listen' | 'nod' | 'sleep' | 'sparkle' | 'note';
 
 export type AiMascotInteractionKind = 'greeting' | 'pat' | 'chat' | 'state_change';
+
+export interface AiFeatureBindingsDto {
+  peqAssistantProfileId?: string | null;
+  mascotChatProfileId?: string | null;
+  diagnosticsProfileId?: string | null;
+}
 
 export interface AiProviderPresetDto {
   id: string;
@@ -1267,31 +1359,97 @@ export interface AiProviderPresetDto {
   isLocal: boolean;
 }
 
-export interface AiStatusDto {
-  enabled: boolean;
+export interface AiModelProfileSummaryDto {
+  id: string;
+  name: string;
   providerKind: AiProviderKind;
   baseUrl: string;
   model: string;
+  availableModels: string[];
   timeoutMs: number;
+  hasApiKey: boolean;
+  apiKeyMask?: string | null;
+  lastTestOk?: boolean | null;
+  lastLatencyMs?: number | null;
+}
+
+export type AiSecretStorageBackend = 'os_keyring' | 'isolated_file';
+
+export interface AiStatusDto {
+  schemaVersion: number;
+  enabled: boolean;
+  activeProfileId?: string | null;
+  activeProviderKind: AiProviderKind;
+  activeModel: string;
+  profiles: AiModelProfileSummaryDto[];
+  featureBindings: AiFeatureBindingsDto;
   enableMascotChat: boolean;
   enablePeqAssistant: boolean;
   enableDiagnostics: boolean;
-  hasApiKey: boolean;
-  apiKeyMask?: string | null;
+  secretStorageBackend: AiSecretStorageBackend;
   providerPresets: AiProviderPresetDto[];
 }
 
 export interface SaveAiConfigRequest {
   enabled: boolean;
-  providerKind: AiProviderKind;
-  baseUrl: string;
-  model: string;
-  timeoutMs: number;
+  activeProfileId?: string | null;
+  featureBindings: AiFeatureBindingsDto;
   enableMascotChat: boolean;
   enablePeqAssistant: boolean;
   enableDiagnostics: boolean;
+}
+
+export interface UpsertAiProfileRequest {
+  id?: string | null;
+  name: string;
+  providerKind: AiRemoteProviderKind;
+  baseUrl: string;
+  model: string;
+  availableModels: string[];
+  timeoutMs: number;
   apiKey?: string | null;
   clearApiKey?: boolean;
+  setActive?: boolean;
+}
+
+export interface AiProfileDraftDto {
+  providerKind: AiRemoteProviderKind;
+  baseUrl: string;
+  model: string;
+  timeoutMs: number;
+  apiKey?: string | null;
+  inheritKeyFromProfileId?: string | null;
+}
+
+export interface TestAiConnectionRequest {
+  profileId?: string | null;
+  draft?: AiProfileDraftDto | null;
+}
+
+export interface FetchAiModelsRequest {
+  profileId?: string | null;
+  providerKind?: AiRemoteProviderKind | null;
+  baseUrl?: string | null;
+  timeoutMs?: number | null;
+  apiKey?: string | null;
+}
+
+export interface AiDiscoveredModelDto {
+  id: string;
+  displayName?: string | null;
+  ownedBy?: string | null;
+}
+
+export interface AiModelDiscoveryResultDto {
+  providerKind: AiProviderKind;
+  baseUrl: string;
+  models: AiDiscoveredModelDto[];
+}
+
+export interface AiImportProfilesResultDto {
+  importedCount: number;
+  skippedCount: number;
+  status: AiStatusDto;
 }
 
 export interface AiAcousticContextDto {
@@ -1359,9 +1517,271 @@ export interface AiDiagnosticAdviceDto {
   fallbackReason?: string | null;
 }
 
+// ============================================================================
+// 四层分级存储引擎 DTO（对齐 crates/mm3a-storage 与 src-tauri/src/dto.rs）
+// ============================================================================
+
+export type StoragePeqProfileKind = 'stash' | 'quick_peq' | 'user_preset';
+export type StoragePeqSourceKind = 'custom' | 'curated' | 'community' | 'ai' | 'autoeq';
+
+export interface StoredPeqBandDto {
+  index: number;
+  freqHz: number;
+  q: number;
+  gainDb: number;
+  filterType: FilterType;
+  enabled: boolean;
+}
+
+export interface StoragePeqProfileDto {
+  id: string;
+  kind: StoragePeqProfileKind;
+  name: string;
+  sourceKind: StoragePeqSourceKind;
+  sourceId?: string | null;
+  bandCount: number;
+  preGainDb: number;
+  bands: StoredPeqBandDto[];
+  tags: string[];
+  sortOrder: number;
+  isPinnedConsole: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface StorageCustomTargetCurveDto {
+  id: string;
+  name: string;
+  points: FrPointDto[];
+  tags: string[];
+  sourceNote: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type StorageMeasurementChannelMode = 'stereo' | 'left' | 'right';
+
+export interface StorageRoomMeasurementDto {
+  id: string;
+  name: string;
+  roomLabel: string;
+  channelMode: StorageMeasurementChannelMode;
+  sampleRateHz: number;
+  smoothingOct: number;
+  points: FrPointDto[];
+  irSummary: Record<string, unknown>;
+  micCalName?: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface StorageCommunityFavoriteEntryDto {
+  presetId: string;
+  region: CommunityRegion;
+  title: string;
+  author: string;
+  summary: string;
+  preGainDb: number;
+  bands: StoredPeqBandDto[];
+  tags: string[];
+  remoteMeta: Record<string, unknown>;
+  sortOrder: number;
+  syncedAt: number;
+  createdAt: number;
+}
+
+export type StorageAiScene = 'peq_tuning' | 'mascot_chat' | 'diagnostics';
+export type StorageAiMessageRole = 'user' | 'assistant' | 'system';
+export type StorageAiMessageSource = 'remote_llm' | 'local_rule_fallback' | 'user_input';
+
+export interface StorageAiConversationDto {
+  id: string;
+  scene: StorageAiScene;
+  title: string;
+  providerId: string;
+  modelId: string;
+  pinned: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface StorageAiMessageDto {
+  id: string;
+  conversationId: string;
+  role: StorageAiMessageRole;
+  content: string;
+  source: StorageAiMessageSource;
+  structuredJson?: unknown;
+  createdAt: number;
+}
+
+export type StorageKvNamespace =
+  'console' | 'mascot' | 'community' | 'theme' | 'ai' | 'desktop' | 'migration';
+
+export interface StorageKvEntryDto {
+  key: string;
+  namespace: StorageKvNamespace;
+  value: unknown;
+  updatedAt: number;
+}
+
+export type StorageBlobPurpose = 'assistant_avatar' | 'custom_theme_bg' | 'measurement_raw';
+
+export interface StorageAssetBlobMetaDto {
+  id: string;
+  purpose: StorageBlobPurpose;
+  mimeType: string;
+  byteSize: number;
+  sha256: string;
+  relPath: string;
+  updatedAt: number;
+}
+
+export type StorageImportMode = 'merge_keep_newer' | 'replace_all';
+
+export interface StorageImportReportDto {
+  peqProfilesApplied: number;
+  customTargetCurvesApplied: number;
+  roomMeasurementsApplied: number;
+  communityFavoritesApplied: number;
+  aiConversationsApplied: number;
+  aiMessagesApplied: number;
+  kvEntriesApplied: number;
+  kvEntriesRedactedSkipped: number;
+  backupPath?: string | null;
+}
+
+export type StorageChangedDomain =
+  | 'peq_profiles'
+  | 'custom_targets'
+  | 'room_measurements'
+  | 'community_favorites'
+  | 'ai_conversations'
+  | 'kv_state'
+  | 'asset_blobs'
+  | 'all';
+
+export interface StorageChangedEventDto {
+  domain: StorageChangedDomain;
+  namespace?: StorageKvNamespace | null;
+  purpose?: StorageBlobPurpose | null;
+  key?: string | null;
+}
+
+export interface StorageStatsDto {
+  peqProfiles: number;
+  customTargetCurves: number;
+  roomMeasurements: number;
+  communityFavoritesCache: number;
+  aiConversations: number;
+  aiMessages: number;
+  appKvState: number;
+  assetBlobs: number;
+  dbBytes: number;
+  blobsBytes: number;
+  cacheBytes: number;
+}
+
+export interface MaintenanceReportDto {
+  ranAtMs: number;
+  previousAppVersion: string | null;
+  currentAppVersion: string;
+  schemaVersion: number;
+  dbIntegrityOk: boolean;
+  corruptDbRecovered: boolean;
+  upgradeHooksRan: string[];
+  orphanedBlobsRemoved: number;
+  staleCacheFilesRemoved: number;
+  staleBackupsPruned: number;
+  bytesFreed: number;
+  walCheckpointed: boolean;
+  storageStats: StorageStatsDto;
+}
+
+export function isStorageStatsDto(value: unknown): value is StorageStatsDto {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.peqProfiles === 'number' &&
+    typeof value.customTargetCurves === 'number' &&
+    typeof value.roomMeasurements === 'number' &&
+    typeof value.communityFavoritesCache === 'number' &&
+    typeof value.aiConversations === 'number' &&
+    typeof value.aiMessages === 'number' &&
+    typeof value.appKvState === 'number' &&
+    typeof value.assetBlobs === 'number' &&
+    typeof value.dbBytes === 'number' &&
+    typeof value.blobsBytes === 'number' &&
+    typeof value.cacheBytes === 'number'
+  );
+}
+
+export function isMaintenanceReportDto(value: unknown): value is MaintenanceReportDto {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.ranAtMs === 'number' &&
+    (value.previousAppVersion === null || typeof value.previousAppVersion === 'string') &&
+    typeof value.currentAppVersion === 'string' &&
+    typeof value.schemaVersion === 'number' &&
+    typeof value.dbIntegrityOk === 'boolean' &&
+    typeof value.corruptDbRecovered === 'boolean' &&
+    Array.isArray(value.upgradeHooksRan) &&
+    value.upgradeHooksRan.every((hook) => typeof hook === 'string') &&
+    typeof value.orphanedBlobsRemoved === 'number' &&
+    typeof value.staleCacheFilesRemoved === 'number' &&
+    typeof value.staleBackupsPruned === 'number' &&
+    typeof value.bytesFreed === 'number' &&
+    typeof value.walCheckpointed === 'boolean' &&
+    isStorageStatsDto(value.storageStats)
+  );
+}
+
 export interface AiConnectionTestResultDto {
   ok: boolean;
   latencyMs: number;
   modelEcho?: string | null;
   message: string;
+}
+
+const VALID_AI_PROVIDER_KINDS = new Set<string>([
+  'openai_responses',
+  'openai_chat_completions',
+  'anthropic_messages',
+  'google_gemini',
+  'offline_rule',
+]);
+
+const VALID_AI_SECRET_STORAGE_BACKENDS = new Set<string>(['os_keyring', 'isolated_file']);
+
+export function isAiStatusDto(value: unknown): value is AiStatusDto {
+  if (!isRecord(value)) return false;
+  if (
+    typeof value.schemaVersion !== 'number' ||
+    typeof value.enabled !== 'boolean' ||
+    typeof value.activeProviderKind !== 'string' ||
+    !VALID_AI_PROVIDER_KINDS.has(value.activeProviderKind) ||
+    typeof value.activeModel !== 'string' ||
+    !Array.isArray(value.profiles) ||
+    !isRecord(value.featureBindings) ||
+    typeof value.enableMascotChat !== 'boolean' ||
+    typeof value.enablePeqAssistant !== 'boolean' ||
+    typeof value.enableDiagnostics !== 'boolean' ||
+    typeof value.secretStorageBackend !== 'string' ||
+    !VALID_AI_SECRET_STORAGE_BACKENDS.has(value.secretStorageBackend) ||
+    !Array.isArray(value.providerPresets)
+  ) {
+    return false;
+  }
+  return value.profiles.every(
+    (p) =>
+      isRecord(p) &&
+      typeof p.id === 'string' &&
+      typeof p.name === 'string' &&
+      typeof p.providerKind === 'string' &&
+      VALID_AI_PROVIDER_KINDS.has(p.providerKind) &&
+      typeof p.baseUrl === 'string' &&
+      typeof p.model === 'string' &&
+      Array.isArray(p.availableModels) &&
+      typeof p.timeoutMs === 'number' &&
+      typeof p.hasApiKey === 'boolean',
+  );
 }

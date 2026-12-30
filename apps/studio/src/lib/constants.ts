@@ -1,4 +1,5 @@
 import { DEFAULT_LOCALE } from './i18n/types';
+import { type InitialPlatformOs, inferInitialPlatformOs } from './transport';
 import type {
   AutoEqTargetCurve,
   CommunityPreset,
@@ -22,10 +23,13 @@ import type {
   ThemeBaseScheme,
 } from './types';
 
+export { type InitialPlatformOs, inferInitialPlatformOs };
+
 /** 与 `crates/mm3a-protocol/src/constants.rs` 严格对齐的声学与硬件物理边界常量。 */
 export const PEQ_LIMITS = {
   BAND_COUNT: 8,
-  WORKBENCH_MAX_BANDS: 16,
+  EXTENDED_BAND_COUNT: 18,
+  WORKBENCH_MAX_BANDS: 18,
   FREQ_MIN: 20,
   FREQ_MAX: 20_000,
   Q_MIN: 0.1,
@@ -38,9 +42,210 @@ export const PEQ_LIMITS = {
   MASTER_VOL_RANGE_DB: 45.0,
 } as const;
 
-/** 相对主音量快捷步进增量集合（主控台、托盘浮窗与全局快捷键共用）。 */
+export type Mm3aBandCountPresetId = 3 | 5 | 8 | 10 | 12 | 16 | 18;
+
+export interface Mm3aBandAnchorSpec {
+  readonly freq_hz: number;
+  readonly filter_type: FilterType;
+  readonly q: number;
+}
+
+export interface Mm3aBandCountPreset {
+  readonly count: Mm3aBandCountPresetId;
+  readonly minHardwareBands: number;
+  readonly anchors: readonly Mm3aBandAnchorSpec[];
+}
+
+/**
+ * MM3A 专属 7 档参数均衡段数架构预设（全部以 0.0 dB 平直初始化，独立于 13 套声学风格预设）。
+ * 锚点频点结合 MM3A -3 dB @ 60.29 Hz 实测滚降、2.5 kHz 分频与 80–350 Hz 桌面近场驻波区间布点。
+ */
+export const MM3A_BAND_COUNT_PRESETS: readonly Mm3aBandCountPreset[] = [
+  {
+    count: 3,
+    minHardwareBands: 8,
+    anchors: [
+      { freq_hz: 65, filter_type: 'LowShelf', q: 0.71 },
+      { freq_hz: 1_000, filter_type: 'Peaking', q: 0.8 },
+      { freq_hz: 8_000, filter_type: 'HighShelf', q: 0.71 },
+    ],
+  },
+  {
+    count: 5,
+    minHardwareBands: 8,
+    anchors: [
+      { freq_hz: 62, filter_type: 'LowShelf', q: 0.71 },
+      { freq_hz: 160, filter_type: 'Peaking', q: 1.4 },
+      { freq_hz: 800, filter_type: 'Peaking', q: 1.0 },
+      { freq_hz: 3_000, filter_type: 'Peaking', q: 1.2 },
+      { freq_hz: 10_000, filter_type: 'HighShelf', q: 0.71 },
+    ],
+  },
+  {
+    count: 8,
+    minHardwareBands: 8,
+    anchors: [
+      { freq_hz: 62, filter_type: 'Peaking', q: 1.0 },
+      { freq_hz: 125, filter_type: 'Peaking', q: 1.0 },
+      { freq_hz: 250, filter_type: 'Peaking', q: 1.0 },
+      { freq_hz: 500, filter_type: 'Peaking', q: 1.0 },
+      { freq_hz: 1_000, filter_type: 'Peaking', q: 1.0 },
+      { freq_hz: 2_500, filter_type: 'Peaking', q: 1.0 },
+      { freq_hz: 6_000, filter_type: 'Peaking', q: 1.0 },
+      { freq_hz: 12_000, filter_type: 'Peaking', q: 1.0 },
+    ],
+  },
+  {
+    count: 10,
+    minHardwareBands: 18,
+    anchors: [
+      { freq_hz: 31, filter_type: 'Peaking', q: 1.41 },
+      { freq_hz: 63, filter_type: 'Peaking', q: 1.41 },
+      { freq_hz: 125, filter_type: 'Peaking', q: 1.41 },
+      { freq_hz: 250, filter_type: 'Peaking', q: 1.41 },
+      { freq_hz: 500, filter_type: 'Peaking', q: 1.41 },
+      { freq_hz: 1_000, filter_type: 'Peaking', q: 1.41 },
+      { freq_hz: 2_000, filter_type: 'Peaking', q: 1.41 },
+      { freq_hz: 4_000, filter_type: 'Peaking', q: 1.41 },
+      { freq_hz: 8_000, filter_type: 'Peaking', q: 1.41 },
+      { freq_hz: 16_000, filter_type: 'Peaking', q: 1.41 },
+    ],
+  },
+  {
+    count: 12,
+    minHardwareBands: 18,
+    anchors: [
+      { freq_hz: 45, filter_type: 'Peaking', q: 2.0 },
+      { freq_hz: 62, filter_type: 'Peaking', q: 2.0 },
+      { freq_hz: 85, filter_type: 'Peaking', q: 2.0 },
+      { freq_hz: 115, filter_type: 'Peaking', q: 2.0 },
+      { freq_hz: 155, filter_type: 'Peaking', q: 2.0 },
+      { freq_hz: 210, filter_type: 'Peaking', q: 2.0 },
+      { freq_hz: 300, filter_type: 'Peaking', q: 2.0 },
+      { freq_hz: 550, filter_type: 'Peaking', q: 1.2 },
+      { freq_hz: 1_200, filter_type: 'Peaking', q: 1.2 },
+      { freq_hz: 2_600, filter_type: 'Peaking', q: 1.2 },
+      { freq_hz: 6_000, filter_type: 'Peaking', q: 1.2 },
+      { freq_hz: 12_000, filter_type: 'Peaking', q: 1.2 },
+    ],
+  },
+  {
+    count: 16,
+    minHardwareBands: 18,
+    anchors: [
+      { freq_hz: 32, filter_type: 'Peaking', q: 2.5 },
+      { freq_hz: 50, filter_type: 'Peaking', q: 2.5 },
+      { freq_hz: 63, filter_type: 'Peaking', q: 2.5 },
+      { freq_hz: 80, filter_type: 'Peaking', q: 2.5 },
+      { freq_hz: 100, filter_type: 'Peaking', q: 2.5 },
+      { freq_hz: 125, filter_type: 'Peaking', q: 2.5 },
+      { freq_hz: 160, filter_type: 'Peaking', q: 2.5 },
+      { freq_hz: 200, filter_type: 'Peaking', q: 2.5 },
+      { freq_hz: 250, filter_type: 'Peaking', q: 2.5 },
+      { freq_hz: 400, filter_type: 'Peaking', q: 1.4 },
+      { freq_hz: 630, filter_type: 'Peaking', q: 1.4 },
+      { freq_hz: 1_000, filter_type: 'Peaking', q: 1.4 },
+      { freq_hz: 2_000, filter_type: 'Peaking', q: 1.4 },
+      { freq_hz: 4_000, filter_type: 'Peaking', q: 1.4 },
+      { freq_hz: 8_000, filter_type: 'Peaking', q: 1.4 },
+      { freq_hz: 14_000, filter_type: 'Peaking', q: 1.4 },
+    ],
+  },
+  {
+    count: 18,
+    minHardwareBands: 18,
+    anchors: [
+      // 25 Hz 槽位预设 Q 0.71，平直 0 dB 初始化并可一键切换 HP 作为次声保护位
+      { freq_hz: 25, filter_type: 'Peaking', q: 0.71 },
+      { freq_hz: 40, filter_type: 'Peaking', q: 2.5 },
+      { freq_hz: 55, filter_type: 'Peaking', q: 2.5 },
+      { freq_hz: 63, filter_type: 'Peaking', q: 2.5 },
+      { freq_hz: 80, filter_type: 'Peaking', q: 2.5 },
+      { freq_hz: 100, filter_type: 'Peaking', q: 2.5 },
+      { freq_hz: 125, filter_type: 'Peaking', q: 2.5 },
+      { freq_hz: 160, filter_type: 'Peaking', q: 2.5 },
+      { freq_hz: 200, filter_type: 'Peaking', q: 2.5 },
+      { freq_hz: 250, filter_type: 'Peaking', q: 2.5 },
+      { freq_hz: 350, filter_type: 'Peaking', q: 2.5 },
+      { freq_hz: 500, filter_type: 'Peaking', q: 1.4 },
+      { freq_hz: 800, filter_type: 'Peaking', q: 1.4 },
+      { freq_hz: 1_250, filter_type: 'Peaking', q: 1.4 },
+      { freq_hz: 2_500, filter_type: 'Peaking', q: 1.4 },
+      { freq_hz: 4_500, filter_type: 'Peaking', q: 1.4 },
+      { freq_hz: 8_000, filter_type: 'Peaking', q: 1.4 },
+      { freq_hz: 14_000, filter_type: 'Peaking', q: 1.4 },
+    ],
+  },
+] as const;
+
+export function getMm3aBandCountPreset(count: number): Mm3aBandCountPreset | undefined {
+  return MM3A_BAND_COUNT_PRESETS.find((preset) => preset.count === count);
+}
+
+/** 18 段参数均衡频响图与推子通道条共享的高对比度 18 色语义色板（适配三套主题）。 */
+export const BAND_NODE_COLORS = [
+  'var(--color-accent-cyan)',
+  'var(--color-accent-amber)',
+  'var(--color-accent-emerald)',
+  'var(--color-accent-rose)',
+  '#818cf8',
+  '#14b8a6',
+  '#f97316',
+  '#a855f7',
+  '#0284c7',
+  '#84cc16',
+  '#ec4899',
+  '#eab308',
+  '#6366f1',
+  '#10b981',
+  '#ef4444',
+  '#06b6d4',
+  '#d946ef',
+  '#f59e0b',
+] as const;
+
+export type HardwarePeqLimitSnapshot = Pick<StudioSnapshotDto, 'firmwareTrack' | 'capabilities'>;
+
+/**
+ * 统一解析设备真实支持的最大 PEQ 段数（8 或 18）。
+ * 优先消费能力对象中的 `max_peq_bands`，缺失时按固件轨道回退，禁止在视图层分散硬编码。
+ */
+export function resolveHardwarePeqLimit(
+  snapshot: HardwarePeqLimitSnapshot | null | undefined,
+): number {
+  if (!snapshot) return PEQ_LIMITS.BAND_COUNT;
+  const caps = snapshot.capabilities as DeviceCapabilities & { max_peq_bands?: unknown };
+  if (
+    caps &&
+    'max_peq_bands' in caps &&
+    typeof caps.max_peq_bands === 'number' &&
+    Number.isFinite(caps.max_peq_bands)
+  ) {
+    return Math.max(
+      PEQ_LIMITS.BAND_COUNT,
+      Math.min(PEQ_LIMITS.EXTENDED_BAND_COUNT, Math.round(caps.max_peq_bands)),
+    );
+  }
+  return snapshot.firmwareTrack === 'V2Full' || snapshot.firmwareTrack === 'V2Debug'
+    ? PEQ_LIMITS.EXTENDED_BAND_COUNT
+    : PEQ_LIMITS.BAND_COUNT;
+}
+
+/** 相对主音量快捷步进增量集合（托盘浮窗与全局快捷键共用）。 */
 export const VOLUME_STEP_DELTAS = [-2, -1, 1, 2] as const;
 export type VolumeStepDelta = (typeof VOLUME_STEP_DELTAS)[number];
+
+/** 主控台相对音量模式的扩展原子步进增量集合（-3 / -2 / -1 / +1 / +2 / +3）。 */
+export const VOLUME_STEP_DELTAS_EXTENDED = [-3, -2, -1, 1, 2, 3] as const;
+export type ExtendedVolumeStepDelta = (typeof VOLUME_STEP_DELTAS_EXTENDED)[number];
+
+/** 主控台绝对音量模式的快捷目标挡位（百分比与硬件步进 0..=16 精确对应）。 */
+export const ABSOLUTE_VOLUME_QUICK_TARGETS = [
+  { percent: 25, step: 4 },
+  { percent: 50, step: 8 },
+  { percent: 75, step: 12 },
+  { percent: 100, step: 16 },
+] as const;
 
 /** 倒计时关机可选预设时长（分钟，强制仅临时生效）。 */
 export const OFF_TIMER_PRESET_MINUTES = [15, 30, 60, 90, 120] as const;
@@ -48,8 +253,6 @@ export const OFF_TIMER_PRESET_MINUTES = [15, 30, 60, 90, 120] as const;
 export function computeSteppedVolume(currentStep: number, delta: number): number {
   return Math.max(0, Math.min(PEQ_LIMITS.MASTER_VOL_MAX, Math.round(currentStep + delta)));
 }
-
-export const PRE_GAIN_SLIDER_MIN_DB = -24;
 
 export const LR_BALANCE_LIMITS = {
   MIN_DB: -6.0,
@@ -95,12 +298,6 @@ export const TOAST_TIMING_MS = {
 } as const;
 
 export const TOAST_MAX_VISIBLE = 2;
-
-export const NOTIFICATION_COOLDOWN_MS = {
-  DEVICE_CONNECTION: 10_000,
-  OTA_EXIT_BLOCKED: 3_000,
-  AUTOMATION_AND_POWER: 3_000,
-} as const;
 
 export function createDefaultNotificationPreferences(): NotificationPreferencesDto {
   return {
@@ -166,11 +363,8 @@ export const COMMUNITY_WEB_URLS: Readonly<Record<CommunityRegion, string>> = {
   kr: 'https://hub.moondroplab.com/',
 };
 
-export const BUILTIN_THEME_IDS: readonly StudioThemeId[] = [
-  'starlight-monitor',
-  'sakura-sky',
-  'vdsf-overdrive',
-];
+/** 默认内置主题标识（冷启动在无系统偏好信号或浅色系统下统一为亮色 `sakura-sky`）。 */
+export const DEFAULT_THEME_ID: StudioThemeId = 'sakura-sky';
 
 /** 内置主题语义色卡真相源（与 `app.css` 保持一致，供设置页色块预览与自定义主题克隆起点）。 */
 export const BUILTIN_THEME_PALETTES: Record<
@@ -294,7 +488,7 @@ export const SAMPLE_APO_TEXT = [
   'Filter 6: ON HS Fc 8000 Hz Gain 1.2 dB Q 0.71',
 ].join('\n');
 
-/** 限制本地自定义头像体积（1.5 MB），避免超出浏览器 localStorage 配额。 */
+/** 限制自定义头像资产体积（1.5 MB），与独立二进制资产存储上限对齐。 */
 export const MAX_CUSTOM_AVATAR_BYTES = 1_500_000;
 
 export const MASCOT_PERSONA_IDS: readonly MascotPersonaId[] = ['mia', 'haru', 'luna'];
@@ -336,64 +530,65 @@ export const VU_METER_CONFIG = {
 
 export const DEFAULT_PEQ_FREQS_HZ = [62, 125, 250, 500, 1_000, 2_500, 6_000, 12_000] as const;
 
-/** 16 段可扩展调音台默认频点表（20 Hz–20 kHz 对数均匀分布）。 */
+/** 18 段可扩展调音台默认频点表（对齐 MM3A 满段声学锚点分布）。 */
 export const EXTENDED_PEQ_DEFAULT_FREQS_HZ = [
-  32, 62, 90, 125, 180, 250, 360, 500, 750, 1_000, 1_600, 2_500, 4_000, 6_000, 10_000, 16_000,
+  25, 40, 55, 63, 80, 100, 125, 160, 200, 250, 350, 500, 800, 1_250, 2_500, 4_500, 8_000, 14_000,
 ] as const;
 
 /**
- * MM3A 近场有源监听默认基准原始频响（48 点对数采样，以 60 dB @ 500 Hz 对齐）。
- * 在线拉取官方真实 MM3A FR 前或离线环境下作为优雅默认基线。
+ * MM3A 近场有源监听官方基准原始频响（48 点对数采样，对齐 `MM3A-freq-response.txt` 实测曲线，
+ * 以 60.0 dB 参考偏移对齐：`-3 dB @ 60.29 Hz`、`-6 dB @ 51.22 Hz`、`-10 dB @ 43.78 Hz`、`145 Hz..20 kHz = 59.98 dB`）。
+ * 在线拉取官方真实 MM3A FR 前或离线环境下作为默认基线。
  */
 export const MM3A_BASELINE_FR_POINTS: readonly FrPointDto[] = [
-  { freqHz: 20, splDb: 45.2 },
-  { freqHz: 24, splDb: 47.6 },
-  { freqHz: 28, splDb: 49.8 },
-  { freqHz: 32, splDb: 52.0 },
-  { freqHz: 38, splDb: 54.6 },
-  { freqHz: 44, splDb: 56.9 },
-  { freqHz: 50, splDb: 58.6 },
-  { freqHz: 56, splDb: 59.5 },
-  { freqHz: 63, splDb: 60.1 },
-  { freqHz: 72, splDb: 60.4 },
-  { freqHz: 82, splDb: 60.5 },
-  { freqHz: 95, splDb: 60.6 },
-  { freqHz: 110, splDb: 60.7 },
-  { freqHz: 130, splDb: 60.9 },
-  { freqHz: 155, splDb: 60.8 },
-  { freqHz: 180, splDb: 60.4 },
-  { freqHz: 210, splDb: 59.8 },
-  { freqHz: 250, splDb: 59.6 },
-  { freqHz: 300, splDb: 59.8 },
-  { freqHz: 360, splDb: 59.9 },
-  { freqHz: 430, splDb: 60.0 },
-  { freqHz: 500, splDb: 60.0 },
-  { freqHz: 600, splDb: 60.1 },
-  { freqHz: 720, splDb: 60.1 },
-  { freqHz: 860, splDb: 60.0 },
-  { freqHz: 1_000, splDb: 60.0 },
-  { freqHz: 1_200, splDb: 59.9 },
-  { freqHz: 1_450, splDb: 59.8 },
-  { freqHz: 1_750, splDb: 59.7 },
-  { freqHz: 2_100, splDb: 59.6 },
-  { freqHz: 2_500, splDb: 59.5 },
-  { freqHz: 3_000, splDb: 59.8 },
-  { freqHz: 3_600, splDb: 60.1 },
-  { freqHz: 4_300, splDb: 60.2 },
-  { freqHz: 5_100, splDb: 60.0 },
-  { freqHz: 6_000, splDb: 59.9 },
-  { freqHz: 7_200, splDb: 60.1 },
-  { freqHz: 8_500, splDb: 60.3 },
-  { freqHz: 10_000, splDb: 60.1 },
-  { freqHz: 11_500, splDb: 59.9 },
-  { freqHz: 13_000, splDb: 59.7 },
-  { freqHz: 14_500, splDb: 59.5 },
-  { freqHz: 16_000, splDb: 59.3 },
-  { freqHz: 17_200, splDb: 59.1 },
-  { freqHz: 18_200, splDb: 58.9 },
-  { freqHz: 19_000, splDb: 58.6 },
-  { freqHz: 19_500, splDb: 58.4 },
-  { freqHz: 20_000, splDb: 58.2 },
+  { freqHz: 20, splDb: 25.58 },
+  { freqHz: 21.2, splDb: 26.62 },
+  { freqHz: 22.4, splDb: 28.1 },
+  { freqHz: 24, splDb: 30.26 },
+  { freqHz: 26.5, splDb: 33.61 },
+  { freqHz: 29, splDb: 36.7 },
+  { freqHz: 32, splDb: 40.05 },
+  { freqHz: 35, splDb: 43.05 },
+  { freqHz: 38.2, splDb: 45.88 },
+  { freqHz: 40, splDb: 47.32 },
+  { freqHz: 42.5, splDb: 49.14 },
+  { freqHz: 43.7, splDb: 49.95 },
+  { freqHz: 45, splDb: 50.77 },
+  { freqHz: 47.5, splDb: 52.2 },
+  { freqHz: 50, splDb: 53.45 },
+  { freqHz: 51.5, splDb: 54.12 },
+  { freqHz: 53.8, splDb: 55.04 },
+  { freqHz: 56, splDb: 55.8 },
+  { freqHz: 58, splDb: 56.41 },
+  { freqHz: 60, splDb: 56.93 },
+  { freqHz: 61.5, splDb: 57.28 },
+  { freqHz: 63, splDb: 57.59 },
+  { freqHz: 66, splDb: 58.12 },
+  { freqHz: 70, splDb: 58.65 },
+  { freqHz: 75, splDb: 59.11 },
+  { freqHz: 80, splDb: 59.42 },
+  { freqHz: 86.2, splDb: 59.65 },
+  { freqHz: 95, splDb: 59.83 },
+  { freqHz: 106, splDb: 59.93 },
+  { freqHz: 118, splDb: 59.97 },
+  { freqHz: 132, splDb: 59.98 },
+  { freqHz: 145, splDb: 59.98 },
+  { freqHz: 180, splDb: 59.98 },
+  { freqHz: 250, splDb: 59.98 },
+  { freqHz: 360, splDb: 59.98 },
+  { freqHz: 500, splDb: 59.98 },
+  { freqHz: 700, splDb: 59.98 },
+  { freqHz: 1_000, splDb: 59.98 },
+  { freqHz: 1_500, splDb: 59.98 },
+  { freqHz: 2_200, splDb: 59.98 },
+  { freqHz: 3_200, splDb: 59.98 },
+  { freqHz: 5_000, splDb: 59.98 },
+  { freqHz: 7_500, splDb: 59.98 },
+  { freqHz: 10_000, splDb: 59.98 },
+  { freqHz: 13_000, splDb: 59.98 },
+  { freqHz: 16_000, splDb: 59.98 },
+  { freqHz: 18_000, splDb: 59.98 },
+  { freqHz: 20_000, splDb: 59.98 },
 ] as const;
 
 const STANDARD_TARGET_FREQS_HZ = [
@@ -596,10 +791,22 @@ export function createFlatPeqBands(): PeqBand[] {
   }));
 }
 
+/** 生成确定性旁路占位频段（用于 8/18 段硬件下发时清空未用槽位，避免残留系数串入）。 */
+export function createBypassPeqBand(index: number): PeqBand {
+  return {
+    index,
+    freq_hz: 1_000,
+    q: 0.75,
+    gain_db: 0.0,
+    filter_type: 'Off',
+  };
+}
+
 export function capabilitiesForTrack(track: FirmwareTrack): DeviceCapabilities {
   if (track === 'Stock125') {
     return {
       track,
+      max_peq_bands: 8,
       supports_uac_master_vol: false,
       supports_volatile_pre_gain: false,
       supports_explicit_flash_save: false,
@@ -625,6 +832,7 @@ export function capabilitiesForTrack(track: FirmwareTrack): DeviceCapabilities {
   if (track === 'V2Lite') {
     return {
       track,
+      max_peq_bands: 8,
       supports_uac_master_vol: true,
       supports_volatile_pre_gain: true,
       supports_explicit_flash_save: true,
@@ -649,6 +857,7 @@ export function capabilitiesForTrack(track: FirmwareTrack): DeviceCapabilities {
   }
   return {
     track,
+    max_peq_bands: 18,
     supports_uac_master_vol: true,
     supports_volatile_pre_gain: true,
     supports_explicit_flash_save: true,
@@ -687,7 +896,7 @@ export function createDisconnectedSnapshot(): StudioSnapshotDto {
     firmwareTrack: 'Stock125',
     capabilities: capabilitiesForTrack('Stock125'),
     platform: {
-      os: 'unknown',
+      os: inferInitialPlatformOs(),
       isMobile: false,
       supportsTray: false,
       supportsUsbHid: false,
@@ -757,8 +966,9 @@ export function createDisconnectedSnapshot(): StudioSnapshotDto {
       nvramPage0V2Offset: '0xC0..0xCF',
     },
     preferences: {
-      theme: 'starlight-monitor',
+      theme: DEFAULT_THEME_ID,
       locale: DEFAULT_LOCALE,
+      followSystem: true,
       activeThemeId: null,
       customThemes: [],
       overdriveUnlocked: false,
@@ -769,6 +979,11 @@ export function createDisconnectedSnapshot(): StudioSnapshotDto {
       popoverPinned: true,
       popoverAutoHideOnBlur: false,
       notifications: createDefaultNotificationPreferences(),
+      ambientEffect: 'off',
+      ambientEffectIntensity: 'balanced',
+      festiveEasterEggsEnabled: true,
+      glassMode: 'liquid',
+      glassIntensity: 'balanced',
     },
   };
 }

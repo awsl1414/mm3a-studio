@@ -56,8 +56,9 @@ v2_bg_packet_allowlist:
 .Lf31:
     sltiu t3, a5, 13
     beqz t3, .Ldeny
-    addi t3, t4, -0x0F                 /* op 0x0F (ACOUSTIC_CAL) 放行 */
-    beqz t3, .Lallow
+    addi t3, t4, -0x0F                 /* op 0x0F (ACOUSTIC_CAL) 与 op 0x10 (EQ_SAVE_FLASH) 放行 */
+    sltiu t3, t3, 2
+    bnez t3, .Lallow
     addi t3, t4, -1                    /* op 0x01..0x0B 放行，0x0C/0x0D/0x0E 严格拒绝 */
     sltiu t3, t3, 11
 .Lxori_ret:

@@ -17,7 +17,7 @@ export const common = {
     eq_community: {
       label: '调音与官方社区',
       mobileLabel: '调音',
-      subtitle: '8段 PEQ · MOONDROP Hub',
+      subtitle: '多段 PEQ · MOONDROP Hub',
     },
     light_sleep: {
       label: '灯光与休眠',
@@ -77,10 +77,6 @@ export const common = {
     },
   },
   locale: {
-    switchButtonShort: '中文 / EN',
-    traySwitchShort: 'EN',
-    switchTooltip: (nextLabel: string) => `切换界面语言至 ${nextLabel}`,
-    switchAriaLabel: '切换界面语言',
     names: {
       'zh-CN': '简体中文',
       'en-US': 'English',
@@ -93,9 +89,6 @@ export const common = {
     enableTooltip: '切换纯净监听模式',
   },
   theme: {
-    switchTooltip: (label: string, subtitle: string) =>
-      `当前主题：${label}（${subtitle}），点击切换`,
-    compactSwitchTooltip: (label: string) => `切换主题（当前：${label}）`,
     items: {
       'starlight-monitor': {
         label: '星月监听',
@@ -171,14 +164,12 @@ export const common = {
     },
   },
   firmwareBadge: {
-    compactPreviewTooltip:
-      '界面预览模式：点击轮换固件模式（原厂 1.2.5 / v2-lite / v2-full / v2-debug）',
     previewGroupAriaLabel: '预览模式固件切换',
     offlineLabel: '设备未连接',
-    offlineShort: '未连接',
     offlineSummary: 'MOONDROP MM3A · 请通过 USB-C 或蓝牙连接',
     hardwareSummary: (deviceName: string, version: string, transportLabel: string) =>
       `${deviceName} · 固件 ${version} · ${transportLabel}`,
+    openFirmwareTooltip: (summary: string) => `${summary} · 点击查看固件与升级`,
   },
   inputs: {
     Bluetooth: {
@@ -241,7 +232,7 @@ export const common = {
     CustomPeq: {
       label: '自定义 PEQ',
       trayLabel: 'PEQ',
-      subtitle: '8 段双二阶参数均衡',
+      subtitle: '可编程双二阶参数均衡',
     },
   },
   requiresTrack: {
@@ -252,10 +243,7 @@ export const common = {
   actions: {
     closeErrorAriaLabel: '关闭错误提示',
     closeDialogAriaLabel: '关闭弹窗',
-    dismissNoticeAriaLabel: '关闭操作提示',
     dismissToastAriaLabel: '关闭提示',
-    dismissGreetingAriaLabel: '收起限定问候',
-    dismissQuoteAriaLabel: '关闭听音便签',
     closeTrayAriaLabel: '关闭托盘快捷面板',
     retryConnect: '重试连接',
   },
@@ -267,10 +255,12 @@ export const common = {
   },
   volumeSteps: {
     groupAriaLabel: '主音量步进与静音控制',
+    stepDown3AriaLabel: '音量降低 3 档',
     stepDown2AriaLabel: '音量降低 2 档',
     stepDown1AriaLabel: '音量降低 1 档',
     stepUp1AriaLabel: '音量提高 1 档',
     stepUp2AriaLabel: '音量提高 2 档',
+    stepUp3AriaLabel: '音量提高 3 档',
     muteToggleAriaLabel: '切换静音状态',
   },
   persistence: {
@@ -296,6 +286,9 @@ export const common = {
     dragHintAriaLabel: '拖动快捷浮窗标题栏移动位置',
     mutedLabel: '已静音',
     masterVolumeLabel: '主音量',
+    modeAbsoluteBadge: '绝对',
+    modeRelativeBadge: '相对',
+    volumeModeToggleTooltip: '点击切换主控台默认音量模式（绝对 / 相对）',
     volumeSliderAriaLabel: '托盘主音量滑块',
     lrSwap: '左右互换',
     autoSleep: '自动休眠',
@@ -323,13 +316,13 @@ export const common = {
     offTimerDisabled: '已取消定时关机',
     eqPresetApplied: '已应用均衡预设',
     communityPresetApplied: (title: string) => `已加载社区调音：${title}`,
-    communityPresetFailed: '应用社区预设失败，请查看顶部错误提示',
+    communityPresetFailed: '社区预设未能写入设备，可先载入调音台预览后再试。',
     communitySignedIn: (region: string) => `已登录水月雨社区（${region}）`,
     communitySignedOut: '已退出水月雨社区账号',
     communityRegistered: (username: string) => `水月雨账号 ${username} 已注册成功，请直接登录`,
     communityWebOpened: '已在浏览器中打开水月雨官方社区网页',
     communityPresetPublished: (title: string) => `已发布调音至社区：${title}`,
-    autoeqApplied: (curve: string) => `已应用 AutoEQ 8 段校准（${curve}）`,
+    autoeqApplied: (curve: string) => `已应用 AutoEQ 房间校准（${curve}）`,
     roomSweepCompleted: (points: number) => `已完成房间麦克风扫频采集（${points} 频点）`,
     apoImported: (count: number) => `已解析 ${count} 段 Equalizer APO / REW 曲线`,
     apoExported: '已导出标准 Equalizer APO 文本',

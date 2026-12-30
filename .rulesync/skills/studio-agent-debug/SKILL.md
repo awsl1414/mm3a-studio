@@ -9,6 +9,8 @@ description: 面向 Agent 开发、排查、截图与回归 apps/studio 前端 U
 
 - **根 `package.json`**：
   - `pnpm run verify:dist-purity`：运行 `scripts/verify_dist_purity.mjs` 生产包纯净度硬门禁
+  - `pnpm run verify:ui-native`：运行原生 macOS Tauri 三窗自动化验证并自动串联 AI 视觉评审（强制 `MM3A_MOCK_TRACK=v2full`）
+  - `pnpm run verify:ui-ai-audit -- --report <path>`：对原生截图执行确定性像素检测、可选多模态 AI 评审并产出 Agent 审查包
   - `pnpm run studio:debug -- <子命令> [参数]`：调用零依赖 CDP 探针 `scripts/studio-debug.mjs`
   - `pnpm run studio:debug:matrix -- [参数]`：运行多场景/语言/主题矩阵检查
   - `pnpm run studio:tauri:dev:debug`：以 `src-tauri/tauri.dev.conf.json` 与 `--features dev-debug` 启动 Tauri 2 桌面联调
@@ -19,6 +21,8 @@ description: 面向 Agent 开发、排查、截图与回归 apps/studio 前端 U
   - `make studio-debug-matrix ARGS="--fail-on-error"`
   - `make studio-tauri-dev-debug`
   - `make ui-geometry-verify`（全 7 页 + 托盘浮窗真实浏览器 0 px 跳变与防溢出几何门禁）
+  - `make ui-native-verify`（原生 macOS 三窗实拍验证 + CoreGraphics 窗口硬断言 + AI 混合评审）
+  - `make ui-ai-audit ARGS="--dir <dir>"`（AI 混合视觉评审与 Agent 审查包生成）
 
 ## 2. 零依赖 CDP 探针（`scripts/studio-debug.mjs`）
 
@@ -154,3 +158,42 @@ cargo ... --features dev-debug
 - **禁止放宽生产安全策略**：严禁修改生产 `tauri.conf.json` 的 CSP（如置为 `null` 或引入 `unsafe-eval`）。
 - **禁止绕过硬件安全护栏**：调试模式与故障注入同样不得绕过 Flash 磨损锁止（原厂 `1.2.5`）、E-10 固件校验、BLE `FF15` 终块 ≥5 s 保连守卫及 `MSC 0xF0` / `HID 0x3A` 封锁。
 - **严禁底层代号外泄至用户 UI**：调试场景名、芯片型号、内部协议寄存器与勘误代号仅限开发工具与调试视图，不得泄漏到面向普通用户的界面文案。
+
+## 9. 原生 macOS 三窗真机实测与 AI 视觉评审（Agent 首选工作流）
+
+Chrome Headless 仅能覆盖前端逻辑、DOM 几何与 CSS 布局，**无法替代真实 macOS Tauri 2 原生系统级验证**。凡涉及以下系统能力改动，必须执行原生实测闭环（架构细则见 `docs/AGENT_FIRST_NATIVE_QA.md`）：
+
+### Chrome 盲区 vs 原生 macOS 必测矩阵
+
+| 验证维度 | Chrome Headless 盲区 | 原生 macOS 必测手段（`verify_studio_native_macos.mjs`） |
+|---|---|---|
+| 原生液态玻璃与防直透 | 无 `NSGlassEffectView` / `NSVisualEffectView` 双层合成与 WKWebView 乳白洗白 | ScreenCaptureKit 实拍浅/暗双主题 + `checkWashedOutOverlay` 像素检测 |
+| 交通灯安全区 | 无真实红黄绿原生标题栏按钮 | 原生主窗首屏与设置页实拍 + Rubric 逐图复核 |
+| 独立透明桌宠（`layer=5`） | 无法验证无边框透明窗口矩形白框回归与浮动层级 | CoreGraphics `CGWindowListCopyWindowInfo` 硬断言 `260x280 layer=5 onscreen=1` + `screencapture -x -o -l` 四角 Alpha 归零硬检 |
+| 摸头气泡与桌宠召回 | 无法覆盖跨窗 Tauri IPC 与原生窗口显隐切换 | `orca computer click --window-id` 全后台摸头 + AX 树气泡文本断言 + 召回隐藏断言 |
+| 原生通知中心 | 无法触发 `tauri-plugin-notification` 真实系统通路 | 点击「发送测试通知」+ 校验 UI 反馈与 Dev Bridge `/__mm3a_dev/events?kind=error` 零错误 |
+
+### 一条命令端到端验证与 Agent 审查闭环
+
+```bash
+# 1. 一键运行原生 macOS 三窗实拍验证并自动串联 AI 视觉评审（强制隔离真机：MM3A_MOCK_TRACK=v2full）
+make ui-native-verify
+# 若已有 dev-debug 进程在跑，可直接复用并指定临时输出目录：
+node scripts/verify_studio_native_macos.mjs --reuse-running --output-dir /tmp/mm3a-native-qa --run-ai-judge
+
+# 2. 无桌面环境/CI 仅做工具链与结构干跑预检：
+node scripts/verify_studio_native_macos.mjs --skip-launch
+
+# 3. 单独运行 AI 混合视觉评审（Layer 1 物理检测 + 可选 Layer 2 多模态 API + Layer 3 Agent 审查包）
+make ui-ai-audit ARGS="--report /tmp/mm3a-native-qa/native-qa-report.json"
+```
+
+### Agent 执行铁律
+
+1. **全后台零打扰**：驱动 `orca computer` 时**严禁传递 `--restore-window`**；用 CoreGraphics 枚举目标 PID 全部窗口（覆盖 AX `list-windows` 漏报的 `layer=5` 浮动窗）。
+2. **强制硬件隔离**：自拉起 Tauri 时强制注入 `MM3A_MOCK_TRACK=v2full`，严禁向真实 MM3A 音箱发送任何写指令。
+3. **三层评审与一轮闭环**：
+   - **Layer 1（必过）**：零依赖纯 Node PNG 像素分析，拦截透明桌宠白底方框（四角 `alpha !== 0`）、未渲染空白窗与 WKWebView 惨白洗白块；
+   - **Layer 2（可选）**：仅在配置 `MM3A_AI_QA_API_KEY`（及可选 `MM3A_AI_QA_BASE_URL` / `MM3A_AI_QA_MODEL`）时调用 OpenAI-compatible / Anthropic / Gemini 多模态接口；未配密钥时显式返回 `skipped_no_api_key`，绝不伪造高分；
+   - **Layer 3（Agent 直读）**：无论是否配置外部 API，均会输出 `agent-review-bundle.json` 与 `agent-review-prompt.md`。Agent 只需按 `recommendedAgentActions` 用 `read_file` 审阅标有 `needsVisualCheck` 的 PNG，即可在一轮内定位并修复视觉缺陷。
+4. **严禁脏仓**：所有实拍 PNG、临时报告与 API 密钥均禁止提交进 git。

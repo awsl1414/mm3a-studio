@@ -1,8 +1,7 @@
+import { readBootHint, writeBootHint } from '../boot-hint';
 import { enUS } from './locales/en-US';
 import { zhCN } from './locales/zh-CN';
-import { DEFAULT_LOCALE, isStudioLocale, type Messages, type StudioLocale } from './types';
-
-export const LOCALE_STORAGE_KEY = 'mm3a-studio:locale';
+import { DEFAULT_LOCALE, type Messages, type StudioLocale } from './types';
 
 export type StudioWindowKind = 'main' | 'popover' | 'mascot';
 
@@ -10,25 +9,6 @@ const LOCALE_MESSAGES: Record<StudioLocale, Messages> = {
   'zh-CN': zhCN,
   'en-US': enUS,
 };
-
-function readStoredLocale(): StudioLocale | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    const raw = window.localStorage.getItem(LOCALE_STORAGE_KEY);
-    return isStudioLocale(raw) ? raw : null;
-  } catch {
-    return null;
-  }
-}
-
-function writeStoredLocale(locale: StudioLocale): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(LOCALE_STORAGE_KEY, locale);
-  } catch {
-    // 忽略受限环境 localStorage 异常，由宿主持久化兜底。
-  }
-}
 
 export class I18nStore {
   locale = $state<StudioLocale>(DEFAULT_LOCALE);
@@ -42,25 +22,25 @@ export class I18nStore {
   }
 
   hasStoredLocale(): boolean {
-    return readStoredLocale() !== null;
+    return readBootHint() !== null;
   }
 
   hydrateFromStorage(windowKind: StudioWindowKind = 'main'): void {
     this.windowKind = windowKind;
-    const stored = readStoredLocale();
-    if (stored) {
-      this.locale = stored;
+    const hint = readBootHint();
+    if (hint) {
+      this.locale = hint.locale;
     }
     this.applyDocumentLocale(windowKind);
   }
 
-  /** 仅同步本地内存、缓存与文档属性，不主动回写宿主（供宿主事件同步调用）。 */
+  /** 仅同步本地内存、冷启防闪烁提示与文档属性，不主动回写宿主（供宿主事件同步调用）。 */
   applyLocale(next: StudioLocale, windowKind?: StudioWindowKind): void {
     if (windowKind) {
       this.windowKind = windowKind;
     }
     this.locale = next;
-    writeStoredLocale(next);
+    writeBootHint({ locale: next });
     this.applyDocumentLocale(this.windowKind);
   }
 

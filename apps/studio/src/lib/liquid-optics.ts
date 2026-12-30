@@ -302,6 +302,7 @@ export function resolveOpticalFilterParams(options: {
   }
 
   const intensityMultiplier = intensity === 'subtle' ? 0.62 : intensity === 'vivid' ? 1.38 : 1.0;
+  const capsuleMultiplier = intensity === 'subtle' ? 0.87 : intensity === 'vivid' ? 1.13 : 1.0;
 
   let scaleBase: number;
   let magnification: number;
@@ -310,9 +311,10 @@ export function resolveOpticalFilterParams(options: {
     scaleBase = (13.5 + motion * 6.5) * intensityMultiplier;
     magnification = 1 + (0.025 + motion * 0.03) * intensityMultiplier;
   } else {
-    // 胶囊滑块：静止时轻微边缘折弯（中心文字 100% 锐利），滑动/拖动升至清晰凸透镜弯曲 + 1.05x 放大
-    scaleBase = (4.0 + motion * 12.0) * intensityMultiplier;
-    magnification = 1 + motion * 0.05;
+    // 胶囊滑块：静止时轻微边缘折弯（中心文字 100% 锐利），
+    // 滑动/拖动升至 20..26 强液滴折射弯曲 + 1.09..1.13x 凸透镜放大（复刻 Apple 液滴滑移）。
+    scaleBase = (4.5 + motion * 18.5) * capsuleMultiplier;
+    magnification = 1 + motion * 0.11;
   }
 
   const useRgbDispersion = variant === 'loupe' || intensity === 'vivid' || motion >= 0.08;
@@ -322,10 +324,10 @@ export function resolveOpticalFilterParams(options: {
     enabled: true,
     useRgbDispersion,
     scaleBase: roundedBase,
-    scaleR: Math.round(roundedBase * 1.08 * 100) / 100,
+    scaleR: Math.round(roundedBase * 1.14 * 100) / 100,
     scaleG: roundedBase,
-    scaleB: Math.round(roundedBase * 0.92 * 100) / 100,
+    scaleB: Math.round(roundedBase * 0.86 * 100) / 100,
     magnification: Math.round(magnification * 1000) / 1000,
-    rimBrightness: Math.round((1 + motion * 0.36 * intensityMultiplier) * 100) / 100,
+    rimBrightness: Math.round((1 + motion * 0.42 * capsuleMultiplier) * 100) / 100,
   };
 }

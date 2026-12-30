@@ -10,26 +10,28 @@ use std::time::Duration;
 use mm3a_protocol::constants::{
     ACM8625S_ADDR_MASTER_RIGHT, ACM8625S_ADDR_SLAVE_LEFT, ACM8625S_MAX_IO_LEN, ACM8625S_MAX_PAGE,
     BLE_ATT_ERR_INSUFFICIENT_AUTH, BLE_ATT_HEADER_LEN, BLE_DEFAULT_MTU, BLE_GAIA_MAX_RX_LEN,
-    BOOT_SOURCE_FOLLOW_LAST, COMPACT_LDAC_HIRES_BIT, FOT_BLOCK_SIZE, FOT_BLOCKS,
-    GAIA_ERR_INVALID_PARAMETER, GAIA_F30_STATUS_TAG, GAIA_OP_ERROR_BIT, GAIA_PDU_HEADER_LEN,
-    GAIA_SERVICE_UUID, GAIA_VENDOR_ID, HID_ACOUSTIC_SUBOP_LR_BALANCE,
+    BOOT_SOURCE_FOLLOW_LAST, COMPACT_CAP_PEQ_18BAND, COMPACT_LDAC_HIRES_BIT, FOT_BLOCK_SIZE,
+    FOT_BLOCKS, GAIA_ERR_INVALID_PARAMETER, GAIA_F30_STATUS_TAG, GAIA_OP_ERROR_BIT,
+    GAIA_PDU_HEADER_LEN, GAIA_SERVICE_UUID, GAIA_VENDOR_ID, HID_ACOUSTIC_SUBOP_LR_BALANCE,
     HID_ACOUSTIC_SUBOP_MONO_DOWNMIX, HID_BOOT_CONFIG_RSP_LEN, HID_BT_CTRL_GAME_MODE_RSP_LEN,
     HID_BT_CTRL_MULTIPOINT_RSP_LEN, HID_BT_CTRL_SUBOP_CLEAR_PDL, HID_BT_CTRL_SUBOP_ENTER_PAIRING,
-    HID_BT_CTRL_SUBOP_GAME_MODE, HID_BT_CTRL_SUBOP_MULTIPOINT_LABS, HID_DEBUG_AGENT_ARM_RSP_LEN,
-    HID_DEBUG_AGENT_RING_LOG_LEN, HID_DEBUG_AGENT_RING_LOG_RSP_LEN, HID_DEBUG_AGENT_SUBOP_ARM,
-    HID_DEBUG_AGENT_SUBOP_RAM_PEEK, HID_DEBUG_AGENT_SUBOP_RING_LOG, HID_DEBUG_SUBOP_ACM_I2C_READ,
-    HID_DEBUG_SUBOP_ACM_I2C_WRITE, HID_HEADER_LEN, HID_LED_CTRL_RSP_LEN, HID_LR_BALANCE_RSP_LEN,
-    HID_MASTER_VOL_RSP_LEN, HID_MAX_PAYLOAD_LEN, HID_MONO_DOWNMIX_RSP_LEN,
-    HID_OFF_TIMER_V2_RSP_LEN, HID_OP_READ, HID_OP_WRITE, HID_PRE_GAIN_RSP_LEN, HID_REPORT_ID,
-    HID_REPORT_LEN, HID_SLEEP_TIMEOUT_RSP_LEN, HID_SNAPSHOT_PAGE_STATUS, HID_SNAPSHOT_PAGE_VU,
+    HID_BT_CTRL_SUBOP_GAME_MODE, HID_BT_CTRL_SUBOP_MULTIPOINT_LABS, HID_CAP_PEQ_18BAND,
+    HID_DEBUG_AGENT_ARM_RSP_LEN, HID_DEBUG_AGENT_RING_LOG_LEN, HID_DEBUG_AGENT_RING_LOG_RSP_LEN,
+    HID_DEBUG_AGENT_SUBOP_ARM, HID_DEBUG_AGENT_SUBOP_RAM_PEEK, HID_DEBUG_AGENT_SUBOP_RING_LOG,
+    HID_DEBUG_SUBOP_ACM_I2C_READ, HID_DEBUG_SUBOP_ACM_I2C_WRITE, HID_HEADER_LEN,
+    HID_LED_CTRL_RSP_LEN, HID_LR_BALANCE_RSP_LEN, HID_MASTER_VOL_RSP_LEN, HID_MAX_PAYLOAD_LEN,
+    HID_MONO_DOWNMIX_RSP_LEN, HID_OFF_TIMER_V2_RSP_LEN, HID_OP_READ, HID_OP_WRITE,
+    HID_PEQ_BAND_PAYLOAD_LEN, HID_PRE_GAIN_RSP_LEN, HID_REPORT_ID, HID_REPORT_LEN,
+    HID_SLEEP_TIMEOUT_RSP_LEN, HID_SNAPSHOT_PAGE_STATUS, HID_SNAPSHOT_PAGE_VU,
     HID_SNAPSHOT_PAYLOAD_LEN, HID_VU_TELEMETRY_V21_RSP_LEN, LR_BALANCE_MAX_STEPS, MASTER_VOL_MAX,
     OTA_ACK_OPCODE, OTA_AUTH_HANDSHAKE, OTA_DATA_SEQ_START, OTA_ENGINE_VERSION,
     OTA_FINAL_COMMIT_ACK, OTA_FRAG_CONT_HDR_LEN, OTA_FRAG_CONT_OPCODE, OTA_FRAG_FIRST_HDR_LEN,
     OTA_FRAG_FIRST_OPCODE, OTA_MAX_ATT_PAYLOAD, OTA_SERVICE_UUID, OTA_START_PREFIX,
     OTA_START_REPLY_LEN, OTA_START_REQ_LEN, OTA_STATUS_FINAL_COMMIT, OTA_STATUS_OK,
-    OTA_VERSION_QUERY, OTA_VERSION_REPLY, PEQ_BAND_COUNT, Q88_SCALE_F32, SLEEP_TIMEOUT_MAX_SEC,
-    SLEEP_TIMEOUT_MIN_SEC, STOCK_OFF_TIMER_DISABLED_BUG, SYS52_RATE_96K, USB_PID, USB_VID,
-    V2_DBG_EVT_ARM, V2_DBG_EVT_DISARM, V2_DBG_EVT_I2C_BLOCK, V2_DBG_EVT_I2C_NACK,
+    OTA_VERSION_QUERY, OTA_VERSION_REPLY, PEQ_BAND_COUNT, PEQ_BAND_COUNT_MAX, PEQ_BAND_MAX_INDEX,
+    PEQ_BAND_MAX_INDEX_EXT, Q12_SCALE_F64, Q88_SCALE_F32, Q88_SCALE_F64, SIXTIETH_DB_SCALE_F64,
+    SLEEP_TIMEOUT_MAX_SEC, SLEEP_TIMEOUT_MIN_SEC, STOCK_OFF_TIMER_DISABLED_BUG, SYS52_RATE_96K,
+    USB_PID, USB_VID, V2_DBG_EVT_ARM, V2_DBG_EVT_DISARM, V2_DBG_EVT_I2C_BLOCK, V2_DBG_EVT_I2C_NACK,
     V2_DBG_EVT_I2C_READ, V2_DBG_EVT_I2C_WRITE, V2_DBG_EVT_PEEK, V2_PROFILE_ID_DEBUG,
     V2_PROFILE_ID_FULL, V2_PROFILE_ID_LITE, V2_SNAPSHOT_PAGE0_MAGIC, V2_SNAPSHOT_PAGE1_MAGIC,
 };
@@ -39,7 +41,7 @@ use mm3a_protocol::{
     V2_FLAG_AUTO_SLEEP, V2_FLAG_BOOT_SOURCE_OVERRIDE, V2_FLAG_LED_CUSTOM_RGB,
     V2_FLAG_LED_MODE_MASK, V2_FLAG_LED_VU_RHYTHM, V2_FLAG_LR_REVERSE, V2_FLAG_PROMPT_TONE_MUTED,
     V2_FLAG_USB_KEEPALIVE, V2_FLAG_VALID_MASK, V2NvramConfig, V2NvramExtConfig, VolumeCommand,
-    gaia_ops, hid, q88_to_sixtieth_db, sixtieth_db_to_q88,
+    encode_pre_gain_sixtieth_strict, gaia, gaia_ops, hid, q88_to_sixtieth_db, sixtieth_db_to_q88,
 };
 use tokio::time::Instant;
 
@@ -95,7 +97,9 @@ struct MockState {
     acm_i2c_nack_injections: BTreeSet<(u8, u8, u8)>,
     acm_i2c_guard_block_injections: BTreeSet<(u8, u8, u8)>,
     gaia_error_injections: BTreeMap<(u8, u8), u8>,
-    peq_bands: [PeqBand; PEQ_BAND_COUNT],
+    peq_bands: [PeqBand; PEQ_BAND_COUNT_MAX],
+    nvram_peq_bands: [PeqBand; PEQ_BAND_COUNT_MAX],
+    legacy_8band_v2full: bool,
     hid_rx_queue: VecDeque<[u8; HID_REPORT_LEN]>,
     hid_tx_log: Vec<[u8; HID_REPORT_LEN]>,
     gaia_rx_queue: VecDeque<Vec<u8>>,
@@ -137,7 +141,7 @@ impl InMemoryMockTransport {
             FirmwareTrack::V2Full => "1.2.5-v2-full",
             FirmwareTrack::V2Debug => "1.2.5-v2-debug",
         };
-        let peq_bands = std::array::from_fn(|i| {
+        let peq_bands: [PeqBand; PEQ_BAND_COUNT_MAX] = std::array::from_fn(|i| {
             #[allow(clippy::cast_possible_truncation)]
             PeqBand::flat(i as u8, 100 * (i as u16 + 1))
         });
@@ -197,6 +201,8 @@ impl InMemoryMockTransport {
                 acm_i2c_guard_block_injections: BTreeSet::new(),
                 gaia_error_injections: BTreeMap::new(),
                 peq_bands,
+                nvram_peq_bands: peq_bands,
+                legacy_8band_v2full: false,
                 hid_rx_queue: VecDeque::new(),
                 hid_tx_log: Vec::new(),
                 gaia_rx_queue: VecDeque::new(),
@@ -263,6 +269,19 @@ impl InMemoryMockTransport {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             st.device_model_name = name.into();
+        }
+        self
+    }
+
+    /// 模拟尚未包含 18 段扩展能力位的旧版 `v2-full` 固件（`HID 0x26 page=1 p[11]==0` 且 `F31 op 0x07 bit4==0`）。
+    #[must_use]
+    pub fn with_legacy_8band_v2full(self, legacy: bool) -> Self {
+        {
+            let mut st = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            st.legacy_8band_v2full = legacy;
         }
         self
     }
@@ -524,6 +543,7 @@ impl InMemoryMockTransport {
         // 固件将持久主音量写入原厂 Page 0 0x04，静音态与单声道绝不持久化。
         st.master_volume = st.nvram_master_vol.unwrap_or(10);
         st.muted = false;
+        st.peq_bands = st.nvram_peq_bands;
         // 易失控制块与纯 RAM 倒计时关机开机自动清零。
         st.mono_downmix_enabled = false;
         st.off_timer_enabled = false;
@@ -542,7 +562,7 @@ impl InMemoryMockTransport {
         }
     }
 
-    /// 模拟加固后的 W2 `C10` 固件侧 ACM8625S I2C 写护栏（含 W7 P0-1/P0-2 全量硬拦截规则）。
+    /// 模拟固件 `C10` ACM8625S I2C 写护栏（全量硬拦截规则）。
     fn c10_firmware_acm_write_allowed(chip_addr: u8, page: u8, reg: u8, data: &[u8]) -> bool {
         let valid_chip =
             chip_addr == ACM8625S_ADDR_MASTER_RIGHT || chip_addr == ACM8625S_ADDR_SLAVE_LEFT;
@@ -554,7 +574,7 @@ impl InMemoryMockTransport {
         {
             return false;
         }
-        // 0) W7 P0-1: 永久禁止写入所有页的全局页切换寄存器 reg == 0x00（防跨页突发写绕过）
+        // 0) 永久禁止写入所有页的全局页切换寄存器 reg == 0x00（防跨页突发写绕过）
         if reg == 0x00 {
             return false;
         }
@@ -564,7 +584,7 @@ impl InMemoryMockTransport {
         if (0x05..=0x09).contains(&page) {
             return false;
         }
-        // 2) W7 P0-2: 封锁其余末级保护 DRC/AGL 区间（P04:0x8C..0xFF, P0A:0x00..0x77, P0C:0xD4..0xFF, P0D, P0E:0x00..0x27）
+        // 2) 封锁其余末级保护 DRC/AGL 区间（P04:0x8C..0xFF, P0A:0x00..0x77, P0C:0xD4..0xFF, P0D, P0E:0x00..0x27）
         if (page == 0x04 && end > 0x8C)
             || (page == 0x0A && start <= 0x77)
             || (page == 0x0C && end > 0xD4)
@@ -593,7 +613,7 @@ impl InMemoryMockTransport {
         if page == 0x04 && start < 0x30 && end > 0x20 && !(reg == 0x20 && len == 16) {
             return false;
         }
-        // 6) W7 P0-2: Page 0x04:0x7C..=0x83 声道数字平衡仅允许原子 8 B 等幅且 <= 0.00 dB (0x00800000)
+        // 6) Page 0x04:0x7C..=0x83 声道数字平衡仅允许原子 8 B 等幅且 <= 0.00 dB (0x00800000)
         if page == 0x04 && start < 0x84 && end > 0x7C {
             if reg != 0x7C || len != 8 {
                 return false;
@@ -732,7 +752,7 @@ impl InMemoryMockTransport {
                 st.master_volume = level.min(MASTER_VOL_MAX);
                 Self::apply_mute_action(st, mute);
                 if persistence == PersistenceMode::Persistent {
-                    // 对齐 W2：仅将 1 B 主音量写入原厂 Page 0 0x04，绝不持久化静音态。
+                    // 协议契约：仅将 1 B 主音量写入原厂 Page 0 0x04，绝不持久化静音态。
                     st.nvram_master_vol = Some(st.master_volume);
                     st.nvram_write_count = st.nvram_write_count.saturating_add(1);
                 }
@@ -920,8 +940,19 @@ impl InMemoryMockTransport {
         reply[2] = cmd;
 
         let is_v2_full_like = matches!(st.track, FirmwareTrack::V2Full | FirmwareTrack::V2Debug);
+        let max_peq_bands = if is_v2_full_like && !st.legacy_8band_v2full {
+            PEQ_BAND_COUNT_MAX
+        } else {
+            PEQ_BAND_COUNT
+        };
 
         match (op, cmd) {
+            (HID_OP_WRITE, c) if c == HidCommand::EqSaveFlash.as_u8() => {
+                if st.track != FirmwareTrack::Stock125 {
+                    st.nvram_peq_bands = st.peq_bands;
+                    st.nvram_write_count = st.nvram_write_count.saturating_add(1);
+                }
+            }
             (HID_OP_READ, c) if c == HidCommand::FirmwareVersion.as_u8() => {
                 let bytes = st.firmware_version.as_bytes();
                 let n = bytes.len().min(HID_MAX_PAYLOAD_LEN);
@@ -947,9 +978,29 @@ impl InMemoryMockTransport {
                 let raw_q88 = i16::from_le_bytes([frame[4], frame[5]]);
                 st.pre_gain_60th = q88_to_sixtieth_db(raw_q88);
             }
+            (HID_OP_READ, c) if c == HidCommand::PeqBand.as_u8() => {
+                let idx = usize::from(frame[5]);
+                if frame[3] == 2 && idx < max_peq_bands {
+                    let band = st.peq_bands[idx];
+                    reply[3] = HID_PEQ_BAND_PAYLOAD_LEN;
+                    reply[4] = 0x00;
+                    reply[5] = band.index;
+                    reply[6] = 0x00;
+                    reply[7] = 0x00;
+                    reply[8..10].copy_from_slice(&band.freq_hz.to_le_bytes());
+                    #[allow(clippy::cast_possible_truncation)]
+                    let q_q8 = (f64::from(band.q) * Q88_SCALE_F64).round() as i16;
+                    #[allow(clippy::cast_possible_truncation)]
+                    let g_q8 = (f64::from(band.gain_db) * Q88_SCALE_F64).round() as i16;
+                    reply[10..12].copy_from_slice(&q_q8.to_le_bytes());
+                    reply[12..14].copy_from_slice(&g_q8.to_le_bytes());
+                    reply[14] = band.filter_type.as_u8();
+                    st.hid_rx_queue.push_back(reply);
+                }
+            }
             (HID_OP_WRITE, c) if c == HidCommand::PeqBand.as_u8() => {
                 let idx = usize::from(frame[5]);
-                if idx < st.peq_bands.len() {
+                if frame[3] == HID_PEQ_BAND_PAYLOAD_LEN && frame[6] <= 1 && idx < max_peq_bands {
                     st.eq_preset = EqPreset::CustomPeq;
                     let freq = u16::from_le_bytes([frame[8], frame[9]]);
                     let q_raw = i16::from_le_bytes([frame[10], frame[11]]);
@@ -1022,7 +1073,7 @@ impl InMemoryMockTransport {
             }
             (HID_OP_WRITE, c) if c == HidCommand::LrReverse.as_u8() => {
                 st.lr_reverse = frame[4] != 0;
-                // 对齐 W2：v2-lite 仅实现持久写（忽略第 2 字节 persist），v2-full+ 支持 persist=0/1。
+                // 固件契约：v2-lite 仅实现持久写（忽略第 2 字节 persist），v2-full+ 支持 persist=0/1。
                 let persist = st.track == FirmwareTrack::V2Lite || frame[3] < 2 || frame[5] != 0;
                 if persist && st.track != FirmwareTrack::Stock125 {
                     Self::persist_nvram_cfg(st);
@@ -1099,6 +1150,9 @@ impl InMemoryMockTransport {
                 } else {
                     HID_SNAPSHOT_PAGE_STATUS
                 };
+                if page > HID_SNAPSHOT_PAGE_VU {
+                    return;
+                }
                 reply[3] = HID_SNAPSHOT_PAYLOAD_LEN;
                 if page == HID_SNAPSHOT_PAGE_VU {
                     reply[4] = V2_SNAPSHOT_PAGE1_MAGIC;
@@ -1109,6 +1163,13 @@ impl InMemoryMockTransport {
                     reply[12] = SYS52_RATE_96K;
                     reply[13] = 0;
                     reply[14] = 1;
+                    if !st.legacy_8band_v2full {
+                        #[allow(clippy::cast_possible_truncation)]
+                        {
+                            reply[15] = PEQ_BAND_COUNT_MAX as u8;
+                        }
+                        reply[16..18].copy_from_slice(&HID_CAP_PEQ_18BAND.to_le_bytes());
+                    }
                 } else {
                     reply[4] = V2_SNAPSHOT_PAGE0_MAGIC;
                     reply[5] = Self::profile_id(st.track);
@@ -1265,7 +1326,7 @@ impl InMemoryMockTransport {
             }
             (HID_OP_WRITE, c) if c == HidCommand::AcousticCalib.as_u8() && is_v2_full_like => {
                 match frame[4] {
-                    // 对齐 W2：LEN=5 省略 persist 默认 0（仅 RAM）；LEN=6 第 6 字节为 persist(0|1)。
+                    // 线协议契约：LEN=5 省略 persist 默认 0（仅 RAM）；LEN=6 第 6 字节为 persist(0|1)。
                     HID_ACOUSTIC_SUBOP_LR_BALANCE if frame[3] == 5 || frame[3] == 6 => {
                         let left_steps = u16::from_le_bytes([frame[5], frame[6]]);
                         let right_steps = u16::from_le_bytes([frame[7], frame[8]]);
@@ -1403,6 +1464,12 @@ impl InMemoryMockTransport {
             return;
         }
         let is_v2_full_like = matches!(st.track, FirmwareTrack::V2Full | FirmwareTrack::V2Debug);
+        let supports_18band = is_v2_full_like && !st.legacy_8band_v2full;
+        let max_peq_bands = if supports_18band {
+            PEQ_BAND_COUNT_MAX
+        } else {
+            PEQ_BAND_COUNT
+        };
         match (pdu[2], pdu[3]) {
             // F0 CORE
             (f, gaia_ops::F0_GET_DEVICE_NAME) if f == GaiaFeature::Core.request_byte() => {
@@ -1448,6 +1515,100 @@ impl InMemoryMockTransport {
                     gaia_ops::F5_SET_EQ_PRESET,
                     0x01,
                 ]);
+            }
+            (f, gaia_ops::F5_GET_PEQ_ALL) if f == GaiaFeature::Eq.request_byte() => {
+                let page = match pdu.len() {
+                    4 => Some(0_u8),
+                    5 => Some(pdu[4]),
+                    _ => None,
+                };
+                let encode_band_7b = |band: &PeqBand, out: &mut Vec<u8>| {
+                    out.extend_from_slice(&band.freq_hz.to_be_bytes());
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    let q_q12 = (f64::from(band.q) * Q12_SCALE_F64)
+                        .round()
+                        .clamp(0.0, f64::from(u16::MAX)) as u16;
+                    out.extend_from_slice(&q_q12.to_be_bytes());
+                    out.push(band.filter_type.to_internal_byte());
+                    #[allow(clippy::cast_possible_truncation)]
+                    let gain_60th = (f64::from(band.gain_db) * SIXTIETH_DB_SCALE_F64)
+                        .round()
+                        .clamp(f64::from(i16::MIN), f64::from(i16::MAX))
+                        as i16;
+                    out.extend_from_slice(&gain_60th.to_be_bytes());
+                };
+                match page {
+                    Some(0) => {
+                        let mut rsp = vec![
+                            GAIA_VENDOR_HI,
+                            GAIA_VENDOR_LO,
+                            GaiaFeature::Eq.response_byte(),
+                            gaia_ops::F5_GET_PEQ_ALL,
+                            0x00,
+                            PEQ_BAND_MAX_INDEX,
+                        ];
+                        rsp.extend_from_slice(&st.pre_gain_60th.to_be_bytes());
+                        for band in &st.peq_bands[..PEQ_BAND_COUNT] {
+                            encode_band_7b(band, &mut rsp);
+                        }
+                        st.gaia_rx_queue.push_back(rsp);
+                    }
+                    Some(1) if supports_18band => {
+                        #[allow(clippy::cast_possible_truncation)]
+                        let mut rsp = vec![
+                            GAIA_VENDOR_HI,
+                            GAIA_VENDOR_LO,
+                            GaiaFeature::Eq.response_byte(),
+                            gaia_ops::F5_GET_PEQ_ALL,
+                            PEQ_BAND_COUNT as u8,
+                            PEQ_BAND_MAX_INDEX_EXT,
+                        ];
+                        rsp.extend_from_slice(&st.pre_gain_60th.to_be_bytes());
+                        for band in &st.peq_bands[PEQ_BAND_COUNT..PEQ_BAND_COUNT_MAX] {
+                            encode_band_7b(band, &mut rsp);
+                        }
+                        st.gaia_rx_queue.push_back(rsp);
+                    }
+                    _ => {
+                        st.gaia_rx_queue.push_back(vec![
+                            GAIA_VENDOR_HI,
+                            GAIA_VENDOR_LO,
+                            GaiaFeature::Eq.response_byte(),
+                            gaia_ops::F5_GET_PEQ_ALL | GAIA_OP_ERROR_BIT,
+                            GAIA_ERR_INVALID_PARAMETER,
+                        ]);
+                    }
+                }
+            }
+            (f, gaia_ops::F5_SET_PEQ_BAND) if f == GaiaFeature::Eq.request_byte() => {
+                match gaia::decode_f5_peq_band_request_ext(pdu) {
+                    Ok((pre_gain_db, band, _apply_now))
+                        if usize::from(band.index) < max_peq_bands =>
+                    {
+                        if let Ok(pg_60th) = encode_pre_gain_sixtieth_strict(pre_gain_db) {
+                            st.pre_gain_60th = pg_60th;
+                            st.peq_bands[usize::from(band.index)] = band;
+                            st.eq_preset = EqPreset::CustomPeq;
+                        } else {
+                            st.gaia_rx_queue.push_back(vec![
+                                GAIA_VENDOR_HI,
+                                GAIA_VENDOR_LO,
+                                GaiaFeature::Eq.response_byte(),
+                                gaia_ops::F5_SET_PEQ_BAND | GAIA_OP_ERROR_BIT,
+                                GAIA_ERR_INVALID_PARAMETER,
+                            ]);
+                        }
+                    }
+                    _ => {
+                        st.gaia_rx_queue.push_back(vec![
+                            GAIA_VENDOR_HI,
+                            GAIA_VENDOR_LO,
+                            GaiaFeature::Eq.response_byte(),
+                            gaia_ops::F5_SET_PEQ_BAND | GAIA_OP_ERROR_BIT,
+                            GAIA_ERR_INVALID_PARAMETER,
+                        ]);
+                    }
+                }
             }
             // F14 PromptTone (E-12: enabled = !muted, 恒持久化)
             (f, gaia_ops::F14_GET_PROMPT_TONE) if f == GaiaFeature::PromptTone.request_byte() => {
@@ -1573,7 +1734,7 @@ impl InMemoryMockTransport {
             (f, gaia_ops::F31_SET_AUTO_SLEEP)
                 if f == GaiaFeature::UnifiedV2.request_byte() && is_v2_full_like =>
             {
-                // 对齐 W2：支持 4 种合法长度 5 B [en]、6 B [en, persist]、7 B [en, lo, hi]、8 B [en, lo, hi, persist]。
+                // 线协议契约：支持 4 种合法长度 5 B [en]、6 B [en, persist]、7 B [en, lo, hi]、8 B [en, lo, hi, persist]。
                 let payload = &pdu[GAIA_PDU_HEADER_LEN..];
                 let valid = match payload {
                     [en] if *en <= 1 => Some((*en != 0, None, true)),
@@ -1709,11 +1870,14 @@ impl InMemoryMockTransport {
                 if f == GaiaFeature::UnifiedV2.request_byte() && is_v2_full_like =>
             {
                 let pg = st.pre_gain_60th.to_be_bytes();
-                let sr_ldac = if st.ldac_enabled {
+                let mut sr_ldac = if st.ldac_enabled {
                     COMPACT_LDAC_HIRES_BIT | SYS52_RATE_96K
                 } else {
                     SYS52_RATE_96K
                 };
+                if supports_18band {
+                    sr_ldac |= COMPACT_CAP_PEQ_18BAND;
+                }
                 st.gaia_rx_queue.push_back(vec![
                     GAIA_VENDOR_HI,
                     GAIA_VENDOR_LO,
@@ -1877,7 +2041,7 @@ impl InMemoryMockTransport {
             {
                 match pdu[4] {
                     HID_ACOUSTIC_SUBOP_LR_BALANCE => {
-                        // 对齐 W2：9 B 省略 persist 默认 0（仅 RAM）；10 B 显式 persist(0|1)。
+                        // 线协议契约：9 B 省略 persist 默认 0（仅 RAM）；10 B 显式 persist(0|1)。
                         let mut param_err = false;
                         if pdu.len() == 9 || pdu.len() == 10 {
                             let l = u16::from_le_bytes([pdu[5], pdu[6]]);
@@ -1938,6 +2102,29 @@ impl InMemoryMockTransport {
                         ]);
                     }
                     _ => {}
+                }
+            }
+            (f, gaia_ops::F31_EQ_SAVE_FLASH)
+                if f == GaiaFeature::UnifiedV2.request_byte() && supports_18band =>
+            {
+                if pdu.len() == GAIA_PDU_HEADER_LEN {
+                    st.nvram_peq_bands = st.peq_bands;
+                    st.nvram_write_count = st.nvram_write_count.saturating_add(1);
+                    st.gaia_rx_queue.push_back(vec![
+                        GAIA_VENDOR_HI,
+                        GAIA_VENDOR_LO,
+                        GaiaFeature::UnifiedV2.response_byte(),
+                        gaia_ops::F31_EQ_SAVE_FLASH,
+                        0x01,
+                    ]);
+                } else {
+                    st.gaia_rx_queue.push_back(vec![
+                        GAIA_VENDOR_HI,
+                        GAIA_VENDOR_LO,
+                        GaiaFeature::UnifiedV2.response_byte(),
+                        gaia_ops::F31_EQ_SAVE_FLASH | GAIA_OP_ERROR_BIT,
+                        GAIA_ERR_INVALID_PARAMETER,
+                    ]);
                 }
             }
             _ => {}
@@ -2111,7 +2298,7 @@ impl GaiaTransport for InMemoryMockTransport {
             if !st.ble_connected {
                 return Err(TransportError::Disconnected);
             }
-            // 对齐 W2 Guard v2 (`module_c_guard_v2.S`)：非蓝牙输入源背景态严格拒绝 F31 op 0x0C/0x0D/0x0E (ATT 0x08)。
+            // 对齐固件 Guard v2 (`module_c_guard_v2.S`)：非蓝牙输入源背景态严格拒绝 F31 op 0x0C/0x0D/0x0E (ATT 0x08)。
             let is_v2_full_like =
                 matches!(st.track, FirmwareTrack::V2Full | FirmwareTrack::V2Debug);
             if is_v2_full_like

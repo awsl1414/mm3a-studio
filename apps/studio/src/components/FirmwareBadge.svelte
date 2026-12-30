@@ -1,20 +1,15 @@
 <script lang="ts">
-import { Lock, ShieldCheck, Sparkles, WifiOff } from '@lucide/svelte';
+import { ChevronRight, Lock, ShieldCheck, WifiOff } from '@lucide/svelte';
 import { FIRMWARE_TRACKS } from '../lib/constants';
 import { deviceStore, i18nStore } from '../lib/stores';
 import { LiquidGlassSegment } from './ui';
 
 const previewTrackItems = FIRMWARE_TRACKS.map((track) => ({ id: track }));
 
-interface Props {
-  compact?: boolean;
-}
-
-let { compact = false }: Props = $props();
-
 let m = $derived(i18nStore.m);
 let isOnline = $derived(deviceStore.isOnline);
 let isStock = $derived(deviceStore.showStockFlashGuard);
+let isFirmwareSection = $derived(deviceStore.activeSection === 'firmware');
 let trackCopy = $derived(m.common.firmwareTracks[deviceStore.snapshot.firmwareTrack]);
 let displayedVersion = $derived(deviceStore.snapshot.firmwareVersion || trackCopy.shortLabel);
 let transportLabel = $derived.by(() => {
@@ -33,125 +28,161 @@ let transportLabel = $derived.by(() => {
   }
 });
 
-function cyclePreviewTrack(): void {
-  if (!deviceStore.isPreviewMode) return;
-  const idx = FIRMWARE_TRACKS.indexOf(deviceStore.snapshot.firmwareTrack);
-  const next = FIRMWARE_TRACKS[(idx + 1) % FIRMWARE_TRACKS.length];
-  void deviceStore.switchFirmwareTrackPreview(next);
+let statusTone = $derived<'offline' | 'stock' | 'custom'>(
+  !isOnline ? 'offline' : isStock ? 'stock' : 'custom',
+);
+let pillLabel = $derived(isOnline ? trackCopy.label : m.common.firmwareBadge.offlineLabel);
+let hardwareDetails = $derived(
+  isOnline
+    ? m.common.firmwareBadge.hardwareSummary(
+        deviceStore.snapshot.deviceName,
+        displayedVersion,
+        transportLabel,
+      )
+    : m.common.firmwareBadge.offlineSummary,
+);
+let pillTooltip = $derived(
+  isFirmwareSection ? hardwareDetails : m.common.firmwareBadge.openFirmwareTooltip(hardwareDetails),
+);
+
+function openFirmwareSection(): void {
+  if (deviceStore.activeSection === 'firmware') return;
+  deviceStore.activeSection = 'firmware';
 }
 </script>
 
-{#if compact}
-  {#if !isOnline && !deviceStore.isPreviewMode}
-    <span
-      class="studio-glass-pill inline-flex items-center gap-1.5 rounded-full border border-studio-border bg-studio-bg px-2.5 py-1 text-[11px] font-medium text-studio-muted"
-    >
-      <WifiOff class="h-3 w-3 shrink-0" />
-      <span>{m.common.firmwareBadge.offlineShort}</span>
-    </span>
-  {:else if deviceStore.isPreviewMode}
-    <button
-      type="button"
-      onclick={cyclePreviewTrack}
-      title={m.common.firmwareBadge.compactPreviewTooltip}
-      class={`studio-glass-pill inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors ${
-        !isOnline
-          ? 'border-studio-border bg-studio-bg text-studio-muted'
-          : !isStock
-            ? 'border-accent-cyan/40 bg-accent-cyan/10 text-accent-cyan hover:bg-accent-cyan/15'
-            : 'border-accent-amber/40 bg-accent-amber/10 text-accent-amber hover:bg-accent-amber/15'
-      }`}
-    >
-      {#if !isOnline}
-        <WifiOff class="h-3 w-3 shrink-0" />
-      {:else if !isStock}
-        <Sparkles class="h-3 w-3 shrink-0" />
-      {:else}
-        <Lock class="h-3 w-3 shrink-0" />
-      {/if}
-      <span>{isOnline ? trackCopy.shortLabel : m.common.firmwareBadge.offlineShort}</span>
-    </button>
-  {:else}
-    <span
-      class={`studio-glass-pill inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium ${
-        !isStock
-          ? 'border-accent-cyan/40 bg-accent-cyan/10 text-accent-cyan'
-          : 'border-accent-amber/40 bg-accent-amber/10 text-accent-amber'
-      }`}
-    >
-      {#if !isStock}
-        <Sparkles class="h-3 w-3 shrink-0" />
-      {:else}
-        <Lock class="h-3 w-3 shrink-0" />
-      {/if}
-      <span>{trackCopy.shortLabel}</span>
-    </span>
-  {/if}
-{:else}
-  <div
-    class="studio-glass-pill flex flex-wrap items-center justify-between gap-2 rounded-xl border border-studio-border bg-studio-panel/90 px-3 py-1.5"
+<div class="flex max-w-full flex-wrap items-center gap-2 lg:flex-nowrap">
+  <button
+    type="button"
+    data-testid="topbar-firmware-pill"
+    data-tone={statusTone}
+    data-current={isFirmwareSection ? '1' : '0'}
+    aria-current={isFirmwareSection ? 'page' : undefined}
+    aria-label={pillTooltip}
+    title={pillTooltip}
+    onclick={openFirmwareSection}
+    class={[
+      'firmware-status-pill studio-glass-pill studio-focus-ring inline-flex h-8 max-w-full min-w-0 items-center gap-2 rounded-full border px-3 text-xs font-medium text-studio-ink',
+      isFirmwareSection
+        ? 'cursor-default'
+        : 'cursor-pointer active:scale-[0.98] motion-reduce:active:scale-100',
+    ]}
   >
-    <div class="flex min-w-0 items-center gap-2">
-      <div
-        class={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border ${
-          !isOnline
-            ? 'border-studio-border bg-studio-bg text-studio-muted'
-            : !isStock
-              ? 'border-accent-cyan/40 bg-accent-cyan/10 text-accent-cyan'
-              : 'border-accent-amber/40 bg-accent-amber/10 text-accent-amber'
-        }`}
-      >
-        {#if !isOnline}
-          <WifiOff class="h-4 w-4" />
-        {:else if !isStock}
-          <ShieldCheck class="h-4 w-4" />
-        {:else}
-          <Lock class="h-4 w-4" />
-        {/if}
-      </div>
-      <div class="min-w-0">
-        <div class="flex items-center gap-1.5 truncate text-xs font-semibold text-studio-ink">
-          <span class="truncate">
-            {isOnline ? trackCopy.label : m.common.firmwareBadge.offlineLabel}
-          </span>
-        </div>
-        <p class="truncate text-[11px] text-studio-muted">
-          {isOnline
-            ? m.common.firmwareBadge.hardwareSummary(
-                deviceStore.snapshot.deviceName,
-                displayedVersion,
-                transportLabel,
-              )
-            : m.common.firmwareBadge.offlineSummary}
-        </p>
-      </div>
-    </div>
+    <span
+      class={`firmware-status-icon inline-flex shrink-0 items-center justify-center ${
+        statusTone === 'offline'
+          ? 'text-studio-muted'
+          : statusTone === 'custom'
+            ? 'text-accent-cyan'
+            : 'text-accent-amber'
+      }`}
+      aria-hidden="true"
+    >
+      {#if statusTone === 'offline'}
+        <WifiOff class="h-3.5 w-3.5" />
+      {:else if statusTone === 'custom'}
+        <ShieldCheck class="h-3.5 w-3.5" />
+      {:else}
+        <Lock class="h-3.5 w-3.5" />
+      {/if}
+    </span>
 
-    {#if deviceStore.isPreviewMode}
-      <LiquidGlassSegment
-        items={previewTrackItems}
-        value={deviceStore.snapshot.firmwareTrack}
-        layout="fit"
-        role="radiogroup"
-        ariaLabel={m.common.firmwareBadge.previewGroupAriaLabel}
-        slotName="firmware-preview-tracks"
-        accent={deviceStore.snapshot.firmwareTrack === 'Stock125' ? 'amber' : 'cyan'}
-        trackClass="shrink-0 rounded-lg p-0.5 text-[11px]"
-        itemClass="flex items-center justify-center rounded-md px-2 py-1 font-medium"
-        onChange={(track) => void deviceStore.switchFirmwareTrackPreview(track)}
-      >
-        {#snippet item({ item: entry, active })}
-          <span
-            class={active
-              ? entry.id === 'Stock125'
-                ? 'text-accent-amber'
-                : 'text-accent-cyan'
-              : 'text-studio-muted'}
-          >
-            {m.common.firmwareTracks[entry.id].shortLabel}
-          </span>
-        {/snippet}
-      </LiquidGlassSegment>
+    <span class="truncate leading-none">
+      {pillLabel}
+    </span>
+
+    {#if !isFirmwareSection}
+      <ChevronRight
+        class="firmware-status-chevron h-[13px] w-[13px] shrink-0 text-studio-subtle"
+        aria-hidden="true"
+      />
     {/if}
-  </div>
-{/if}
+  </button>
+
+  {#if deviceStore.isPreviewMode}
+    <LiquidGlassSegment
+      items={previewTrackItems}
+      value={deviceStore.snapshot.firmwareTrack}
+      layout="fit"
+      role="radiogroup"
+      ariaLabel={m.common.firmwareBadge.previewGroupAriaLabel}
+      slotName="firmware-preview-tracks"
+      accent={deviceStore.snapshot.firmwareTrack === 'Stock125' ? 'amber' : 'cyan'}
+      class="[--lg-seg-thumb-radius:9999px] [--lg-seg-track-padding:0.125rem] [--lg-seg-track-radius:9999px]"
+      trackClass="h-8 shrink-0 rounded-full p-0.5 text-[11px]"
+      itemClass="flex h-full items-center justify-center rounded-full px-2.5 py-1 font-medium"
+      onChange={(track) => {
+        if (!deviceStore.hydrated) return;
+        void deviceStore.switchFirmwareTrackPreview(track);
+      }}
+    >
+      {#snippet item({ item: entry, active })}
+        <span
+          class={active
+            ? entry.id === 'Stock125'
+              ? 'text-accent-amber'
+              : 'text-accent-cyan'
+            : 'text-studio-muted'}
+        >
+          {m.common.firmwareTracks[entry.id].shortLabel}
+        </span>
+      {/snippet}
+    </LiquidGlassSegment>
+  {/if}
+</div>
+
+<style>
+  .firmware-status-pill {
+    --pill-base: var(--lg-bg-pill);
+    transition-property: background-color, border-color, color, transform, scale, opacity;
+    transition-duration: 160ms;
+    transition-timing-function: var(--ease-out-strong);
+  }
+
+  :global(:root[data-glass='frosted']) .firmware-status-pill {
+    --pill-base: color-mix(in oklab, var(--color-studio-bg) 88%, transparent);
+  }
+
+  :global(:root[data-glass='off']) .firmware-status-pill {
+    --pill-base: var(--color-studio-bg);
+  }
+
+  .firmware-status-pill[data-tone='stock'] .firmware-status-icon {
+    filter: drop-shadow(0 0 6px color-mix(in oklab, var(--color-accent-amber) 34%, transparent));
+  }
+
+  .firmware-status-pill[data-tone='custom'] .firmware-status-icon {
+    filter: drop-shadow(0 0 6px color-mix(in oklab, var(--color-accent-cyan) 36%, transparent));
+  }
+
+  .firmware-status-chevron {
+    transition-property: color, opacity;
+    transition-duration: 160ms;
+    transition-timing-function: var(--ease-out-strong);
+  }
+
+  .firmware-status-pill[data-current='1'] {
+    border-color: color-mix(in oklab, var(--color-accent-cyan) 34%, var(--lg-border-edge));
+    background-color: color-mix(in oklab, var(--color-accent-cyan) 10%, var(--pill-base));
+  }
+
+  .firmware-status-pill[data-current='1'][data-tone='stock'] {
+    border-color: color-mix(in oklab, var(--color-accent-amber) 34%, var(--lg-border-edge));
+    background-color: color-mix(in oklab, var(--color-accent-amber) 10%, var(--pill-base));
+  }
+
+  .firmware-status-pill[data-current='1'][data-tone='offline'] {
+    border-color: color-mix(in oklab, var(--color-studio-muted) 32%, var(--lg-border-edge));
+    background-color: color-mix(in oklab, var(--color-studio-elevated) 24%, var(--pill-base));
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .firmware-status-pill[data-current='0']:hover {
+      background-color: color-mix(in oklab, var(--lg-specular-tint) 10%, var(--pill-base));
+    }
+
+    .firmware-status-pill[data-current='0']:hover .firmware-status-chevron {
+      color: var(--color-studio-ink);
+    }
+  }
+</style>

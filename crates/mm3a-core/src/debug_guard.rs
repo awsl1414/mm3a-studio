@@ -223,7 +223,7 @@ pub fn validate_acm_i2c_read(addr: u8, page: u8, reg: u8, len: usize) -> Result<
 pub fn validate_acm_i2c_write(addr: u8, page: u8, reg: u8, value: &[u8]) -> Result<(), CoreError> {
     validate_acm_i2c_read(addr, page, reg, value.len())?;
 
-    // 0. 永久封锁所有页的全局页切换寄存器 reg == 0x00（W7 P0-1）：
+    // 0. 永久封锁所有页的全局页切换寄存器 reg == 0x00：
     // 防止主机在单次多字节 I2C 写事务中借 [target_page, v1, v2] 切入受保护页绕过跨页护栏。
     if reg == 0x00 {
         return Err(CoreError::debug_guard_violation(format!(
@@ -428,7 +428,7 @@ mod tests {
 
     #[test]
     fn blocks_crossover_biquads_and_drc_protection_writes() {
-        // 0. W7 P0-1：全局页切换寄存器 reg == 0x00 在所有 Page 下必须永久拦截，防止跨页绕过。
+        // 0. 全局页切换寄存器 reg == 0x00 在所有 Page 下必须永久拦截，防止跨页突发写绕过护栏。
         for page in [0x00_u8, 0x01, 0x04, 0x0F] {
             let err = validate_acm_i2c_write(0x58, page, 0x00, &[0x05, 0xAA, 0xBB]).unwrap_err();
             assert!(

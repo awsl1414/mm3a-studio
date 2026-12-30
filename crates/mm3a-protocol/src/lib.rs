@@ -13,7 +13,9 @@ pub mod nvram;
 pub mod pregain;
 pub mod types;
 
-pub use apo::{ApoPeqDocument, format_apo_text, parse_apo_text};
+pub use apo::{
+    ApoPeqDocument, export_apo_peq, format_apo_text, parse_apo_peq_with_limit, parse_apo_text,
+};
 pub use autoeq::{
     AutoEqOptions, AutoEqSolution, FrPoint, TargetCurveProfile, solve_autoeq,
     solve_autoeq_with_target_points,
@@ -24,11 +26,12 @@ pub use error::ProtocolError;
 pub use gaia::{GaiaFeature, GaiaPdu, gaia_ops};
 pub use hid::{HidCommand, HidResponse};
 pub use nvram::{
-    V2_EXT_FLAG_BT_GAME_MODE, V2_EXT_FLAG_MULTIPOINT_LABS, V2_EXT_FLAG_VALID_MASK,
-    V2_FLAG_AUTO_SLEEP, V2_FLAG_BOOT_SOURCE_OVERRIDE, V2_FLAG_LED_CUSTOM_RGB,
-    V2_FLAG_LED_MODE_MASK, V2_FLAG_LED_VU_RHYTHM, V2_FLAG_LR_REVERSE, V2_FLAG_PROMPT_TONE_MUTED,
-    V2_FLAG_USB_KEEPALIVE, V2_FLAG_VALID_MASK, V2_NVRAM_CRC_OFFSET, V2_NVRAM_EXT_CRC_OFFSET,
-    V2NvramConfig, V2NvramExtConfig, crc8_smbus, validate_v2_flags,
+    STOCK_PEQ_EXT_DEFAULT_FREQS_HZ, V2_EXT_FLAG_BT_GAME_MODE, V2_EXT_FLAG_MULTIPOINT_LABS,
+    V2_EXT_FLAG_VALID_MASK, V2_FLAG_AUTO_SLEEP, V2_FLAG_BOOT_SOURCE_OVERRIDE,
+    V2_FLAG_LED_CUSTOM_RGB, V2_FLAG_LED_MODE_MASK, V2_FLAG_LED_VU_RHYTHM, V2_FLAG_LR_REVERSE,
+    V2_FLAG_PROMPT_TONE_MUTED, V2_FLAG_USB_KEEPALIVE, V2_FLAG_VALID_MASK, V2_NVRAM_CRC_OFFSET,
+    V2_NVRAM_EXT_CRC_OFFSET, V2_NVRAM_PEQ_EXT_CRC_OFFSET, V2NvramConfig, V2NvramExtConfig,
+    V2PeqExtNvram, crc8_smbus, validate_v2_flags,
 };
 pub use pregain::{
     canonical_pre_gain_readback_q88, clamp_pre_gain_db, encode_pre_gain_q88_clamped,
@@ -189,8 +192,8 @@ mod tests {
         assert_eq!(i16::from_be_bytes([pdu[6], pdu[7]]), -210); // -3.5 * 60
         assert_eq!(u16::from_be_bytes([pdu[8], pdu[9]]), 1000); // freq_be16
         assert_eq!(u16::from_be_bytes([pdu[10], pdu[11]]), 4096); // q_q12_be16
-        assert_eq!(i16::from_be_bytes([pdu[12], pdu[13]]), 210); // +3.5 * 60
-        assert_eq!(pdu[14], 0x00); // Peaking -> 0x00 (XCOD+0x97AFC)
+        assert_eq!(pdu[12], 0x00); // Peaking -> 0x00 (XCOD+0x97AFC)
+        assert_eq!(i16::from_be_bytes([pdu[13], pdu[14]]), 210); // +3.5 * 60
 
         let (pg, decoded) = gaia::decode_f5_peq_band_request(&pdu).unwrap();
         assert!((pg - (-3.5)).abs() < 1e-4);
@@ -228,8 +231,8 @@ mod tests {
             let freq = 100 * (i + 1);
             notif.extend_from_slice(&freq.to_be_bytes());
             notif.extend_from_slice(&4096_u16.to_be_bytes());
-            notif.extend_from_slice(&0_i16.to_be_bytes());
             notif.push(FilterType::Peaking.to_internal_byte());
+            notif.extend_from_slice(&0_i16.to_be_bytes());
         }
         assert_eq!(notif.len(), 64);
 
@@ -299,8 +302,17 @@ mod tests {
         assert_eq!(hid::decode_pre_gain_response(&rsp).unwrap(), -256);
 
         // HID 0x29 BOOT_CONFIG 编解码。
-        let boot_w = hid::encode_boot_config_write(Some(InputSource::Optical), 0x30, 0x30).unwrap();
-        assert_eq!(&boot_w[..7], &[0x4B, 0x01, 0x29, 0x03, 0x03, 0x30, 0x30]);
+        let boot_w = hid::encode_boot_config_write_with_persistence(
+            Some(InputSource::Optical),
+            0x30,
+            0x30,
+            PersistenceMode::Persistent,
+        )
+        .unwrap();
+        assert_eq!(
+            &boot_w[..8],
+            &[0x4B, 0x01, 0x29, 0x04, 0x03, 0x30, 0x30, 0x01]
+        );
         let mut boot_r = [0_u8; HID_REPORT_LEN];
         boot_r[..7].copy_from_slice(&[0x4B, 0x80, 0x29, 0x03, 0x03, 0x30, 0x01]);
         let boot_cfg = hid::decode_boot_config_response(&boot_r).unwrap();
@@ -769,16 +781,130 @@ mod tests {
             }
         }
 
-        // 超过 8 段必须显式报错。
-        let bad_opts = AutoEqOptions {
-            band_count: 9,
+        // 0 段或超过 18 段必须显式报错。
+        for bad_count in [0_usize, 19] {
+            let bad_opts = AutoEqOptions {
+                band_count: bad_count,
+                ..AutoEqOptions::default()
+            };
+            assert!(matches!(
+                solve_autoeq(&measured, TargetCurveProfile::Monitor, &bad_opts),
+                Err(ProtocolError::InvalidParameter {
+                    field: "options.band_count",
+                    ..
+                })
+            ));
+        }
+        // 18 段求解必须合法并通过参数校验。
+        let opts_18 = AutoEqOptions {
+            band_count: 18,
+            ..AutoEqOptions::default()
+        };
+        let sol_18 = solve_autoeq(&measured, TargetCurveProfile::Monitor, &opts_18).unwrap();
+        assert_ne!(sol_18.bands.len(), 0);
+        assert!(sol_18.bands.len() <= 18);
+        assert!(sol_18.recommended_pre_gain_db <= 0.0);
+        for band in &sol_18.bands {
+            assert!(hid::validate_peq_band_with_limit(band, 18).is_ok());
+        }
+    }
+
+    #[test]
+    fn autoeq_solver_respects_min_max_freq_bounds_and_rejects_invalid_range() {
+        let room_bands = [
+            PeqBand {
+                index: 0,
+                freq_hz: 120,
+                q: 2.2,
+                gain_db: 8.0,
+                filter_type: FilterType::Peaking,
+            },
+            PeqBand {
+                index: 1,
+                freq_hz: 280,
+                q: 2.0,
+                gain_db: -6.0,
+                filter_type: FilterType::Peaking,
+            },
+            PeqBand {
+                index: 2,
+                freq_hz: 6_000,
+                q: 1.8,
+                gain_db: 7.0,
+                filter_type: FilterType::Peaking,
+            },
+        ];
+        let measured: Vec<FrPoint> = (0..64)
+            .map(|i| {
+                let frac = f64::from(i) / 63.0;
+                let freq = (20.0_f64.ln() + frac * (20_000.0_f64.ln() - 20.0_f64.ln())).exp();
+                let spl = 75.0 + cascade_magnitude_db(&room_bands, freq, 48_000.0);
+                FrPoint {
+                    freq_hz: freq,
+                    spl_db: spl,
+                }
+            })
+            .collect();
+
+        // 限频段求解（20..500 Hz 仅修正房间低频模态，保持高音区基本不动）。
+        let low_band_opts = AutoEqOptions {
+            min_freq_hz: Some(20.0),
+            max_freq_hz: Some(500.0),
+            ..AutoEqOptions::default()
+        };
+        let bounded = solve_autoeq(&measured, TargetCurveProfile::Monitor, &low_band_opts).unwrap();
+        assert_ne!(bounded.bands.len(), 0);
+        assert!(bounded.bands.len() <= 8);
+        assert!(bounded.rms_error_after_db < bounded.rms_error_before_db);
+        assert!(bounded.recommended_pre_gain_db <= 0.0);
+        for band in &bounded.bands {
+            assert!(
+                (20..=500).contains(&band.freq_hz),
+                "限频段求解结果越界: {} Hz",
+                band.freq_hz
+            );
+            assert!(hid::validate_peq_band(band).is_ok());
+        }
+        let high_delta_db = cascade_magnitude_db(&bounded.bands, 6_000.0, 48_000.0);
+        assert!(
+            high_delta_db.abs() < 0.6,
+            "20..500 Hz 求解不应改动 6 kHz 直达声: {high_delta_db:.2} dB"
+        );
+
+        let inverted_opts = AutoEqOptions {
+            min_freq_hz: Some(600.0),
+            max_freq_hz: Some(300.0),
             ..AutoEqOptions::default()
         };
         assert!(matches!(
-            solve_autoeq(&measured, TargetCurveProfile::Monitor, &bad_opts),
+            solve_autoeq(&measured, TargetCurveProfile::Monitor, &inverted_opts),
             Err(ProtocolError::InvalidParameter {
-                field: "options.band_count",
+                field: "options.max_freq_hz",
                 ..
+            })
+        ));
+
+        let out_of_range_opts = AutoEqOptions {
+            min_freq_hz: Some(10.0),
+            max_freq_hz: Some(500.0),
+            ..AutoEqOptions::default()
+        };
+        assert!(matches!(
+            solve_autoeq(&measured, TargetCurveProfile::Monitor, &out_of_range_opts),
+            Err(ProtocolError::InvalidParameter {
+                field: "options.min_freq_hz",
+                ..
+            })
+        ));
+
+        let nan_opts = AutoEqOptions {
+            min_freq_hz: Some(f64::NAN),
+            ..AutoEqOptions::default()
+        };
+        assert!(matches!(
+            solve_autoeq(&measured, TargetCurveProfile::Monitor, &nan_opts),
+            Err(ProtocolError::NonFiniteValue {
+                field: "options.min_freq_hz",
             })
         ));
     }
@@ -858,7 +984,7 @@ Filter 8: ON None
     #[test]
     #[allow(clippy::too_many_lines)]
     fn persistence_policy_table_and_volume_command_boundary_validation() {
-        // 1. 策略表默认、能力轨道感知与冲突校验（D-17）
+        // 1. 策略表默认、能力轨道感知与冲突校验
         assert_eq!(
             switch_persistence_policy(SwitchFeature::MasterVolume),
             SwitchPersistencePolicy::DualMode {
@@ -996,7 +1122,7 @@ Filter 8: ON None
             })
         ));
 
-        // MuteOnly(0xFF) 仅允许 Unmute(0)/Mute(1)/Toggle(2)，严格拒绝 Unchanged(0xFF)（D-06）
+        // MuteOnly(0xFF) 仅允许 Unmute(0)/Mute(1)/Toggle(2)，严格拒绝 Unchanged(0xFF)
         let mute_toggle = VolumeCommand::MuteOnly(MuteAction::Toggle);
         let mf = hid::encode_master_vol_command(mute_toggle).unwrap();
         assert_eq!(&mf[..6], &[0x4B, 0x01, 0x24, 0x02, 0xFF, 0x02]);
@@ -1091,7 +1217,7 @@ Filter 8: ON None
             );
         }
 
-        // 2. V2NvramExtConfig (0xD0..0xDF, magic=0x4532, schema_ver=1, CRC-8/SMBUS，严格对齐 W2 D-01)
+        // 2. V2NvramExtConfig (0xD0..0xDF, magic=0x4532, schema_ver=1, CRC-8/SMBUS)
         assert_eq!(V2_EXT_FLAG_MULTIPOINT_LABS, 0x01);
         assert_eq!(V2_EXT_FLAG_BT_GAME_MODE, 0x02);
         assert_eq!(V2_EXT_FLAG_VALID_MASK, 0x03);
@@ -1183,7 +1309,7 @@ Filter 8: ON None
     #[test]
     #[allow(clippy::too_many_lines)]
     fn gaia_f31_ack_and_error_bit_strict_decoding() {
-        // 合法 F31 op 0x0C/0x0D ACK 校验（D-07）
+        // 合法 F31 op 0x0C/0x0D ACK 校验
         assert!(
             gaia::decode_f31_ack_response(
                 &[0x00, 0x1D, 0x3F, 0x0C, 0x01],
@@ -1459,16 +1585,6 @@ Filter 8: ON None
         ] {
             assert!(
                 matches!(
-                    hid::encode_boot_config_write(None, mask, val),
-                    Err(ProtocolError::InvalidParameter {
-                        field: "boot_config.flags",
-                        ..
-                    })
-                ),
-                "HID 0x29 必须拒收 mask=0x{mask:02X}, val=0x{val:02X}"
-            );
-            assert!(
-                matches!(
                     hid::encode_boot_config_write_with_persistence(
                         None,
                         mask,
@@ -1553,5 +1669,200 @@ Filter 8: ON None
                 DebugRingEvent::Ep0GetRange,
             ]
         );
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn peq_18band_protocol_hid_gaia_nvram_and_apo_roundtrip() {
+        // 1. 能力矩阵默认 max_peq_bands 严格按轨道区分
+        assert_eq!(
+            DeviceCapabilities::for_track(FirmwareTrack::Stock125).max_peq_bands,
+            8
+        );
+        assert_eq!(
+            DeviceCapabilities::for_track(FirmwareTrack::V2Lite).max_peq_bands,
+            8
+        );
+        assert_eq!(
+            DeviceCapabilities::for_track(FirmwareTrack::V2Full).max_peq_bands,
+            18
+        );
+        assert_eq!(
+            DeviceCapabilities::for_track(FirmwareTrack::V2Debug).max_peq_bands,
+            18
+        );
+        assert_eq!(ProtocolInfo::default().peq_band_count, 8);
+        assert_eq!(ProtocolInfo::default().peq_band_count_max, 18);
+
+        // 2. USB HID 0x09 0..=17 读写与 apply_now 编解码 + 边界拒绝
+        let band17 = PeqBand {
+            index: 17,
+            freq_hz: 155,
+            q: 2.5,
+            gain_db: -3.25,
+            filter_type: FilterType::Peaking,
+        };
+        assert!(hid::validate_peq_band_with_limit(&band17, 8).is_err());
+        assert!(hid::validate_peq_band_with_limit(&band17, 18).is_ok());
+        assert!(
+            hid::validate_peq_band_with_limit(
+                &PeqBand {
+                    freq_hz: 0,
+                    ..band17
+                },
+                18
+            )
+            .is_err()
+        );
+        assert!(hid::validate_peq_band_with_limit(&PeqBand { q: 0.0, ..band17 }, 18).is_err());
+
+        let read17 = hid::encode_peq_band_read(17).unwrap();
+        assert_eq!(&read17[..6], &[0x4B, 0x80, 0x09, 0x02, 0x00, 17]);
+        assert!(hid::encode_peq_band_read(18).is_err());
+
+        let write17 = hid::encode_peq_band_write_with_apply(&band17, true).unwrap();
+        assert_eq!(&write17[..7], &[0x4B, 0x01, 0x09, 0x0B, 0x00, 17, 0x01]);
+        let mut rsp17 = write17;
+        rsp17[1] = HID_OP_READ;
+        let dec17 = hid::decode_peq_band_response(&rsp17).unwrap();
+        assert_eq!(dec17.index, 17);
+        assert_eq!(dec17.freq_hz, 155);
+        assert!((dec17.q - 2.5).abs() < 0.01);
+        assert!((dec17.gain_db - (-3.25)).abs() < 0.01);
+
+        // 3. HID 0x26 page=1 扩展能力位解析
+        let mut vu_rsp = [0_u8; HID_REPORT_LEN];
+        vu_rsp[..4].copy_from_slice(&[0x4B, 0x80, 0x26, 24]);
+        vu_rsp[4] = 0x21;
+        vu_rsp[5] = 0x01;
+        vu_rsp[15] = 18;
+        vu_rsp[16] = 0x01;
+        vu_rsp[17] = 0x00;
+        let vu = hid::decode_vu_telemetry_response(&vu_rsp).unwrap();
+        assert_eq!(vu.max_peq_bands, Some(18));
+        assert_eq!(vu.ext_cap_bits, Some(0x0001));
+
+        // 4. BLE GAIA F5 0x0A05 page=0/1、0x0A06 修正字节序 + apply_now、F31 op 0x07 bit4 与 op 0x10
+        assert_eq!(
+            gaia::f5_get_peq_page(0).unwrap(),
+            vec![0x00, 0x1D, 0x0A, 0x05, 0x00]
+        );
+        assert_eq!(
+            gaia::f5_get_peq_page(1).unwrap(),
+            vec![0x00, 0x1D, 0x0A, 0x05, 0x01]
+        );
+        assert!(gaia::f5_get_peq_page(2).is_err());
+
+        let f5_17 = gaia::f5_set_peq_band_ext(&band17, -4.0, true).unwrap();
+        assert_eq!(f5_17.len(), 16);
+        assert!(f5_17.len() <= BLE_GAIA_MAX_RX_LEN);
+        assert_eq!(&f5_17[..6], &[0x00, 0x1D, 0x0A, 0x06, 17, 17]);
+        assert_eq!(f5_17[12], 0x00); // type_internal 在 +4 (PDU 偏移 12)
+        assert_eq!(i16::from_be_bytes([f5_17[13], f5_17[14]]), -195); // -3.25 * 60 在 +5..6
+        assert_eq!(f5_17[15], 0x01); // apply_now
+        let (pg_dec, b_dec, apply_dec) = gaia::decode_f5_peq_band_request_ext(&f5_17).unwrap();
+        assert!((pg_dec - (-4.0)).abs() < 1e-4);
+        assert_eq!(b_dec.index, 17);
+        assert_eq!(b_dec.freq_hz, 155);
+        assert!(apply_dec);
+
+        let mut ext_notif = vec![0x00, 0x1D, 0x0B, 0x05, 8, 17];
+        ext_notif.extend_from_slice(&(-240_i16).to_be_bytes());
+        for i in 0..10_u16 {
+            let f = 200 + i * 50;
+            ext_notif.extend_from_slice(&f.to_be_bytes());
+            ext_notif.extend_from_slice(&0x0C00_u16.to_be_bytes());
+            ext_notif.push(0x00);
+            ext_notif.extend_from_slice(&0_i16.to_be_bytes());
+        }
+        assert_eq!(ext_notif.len(), 78);
+        let (ext_pg, ext_bands) = gaia::decode_f5_peq_ext_response(&ext_notif).unwrap();
+        assert!((ext_pg - (-4.0)).abs() < 1e-4);
+        assert_eq!(ext_bands[0].index, 8);
+        assert_eq!(ext_bands[0].freq_hz, 200);
+        assert_eq!(ext_bands[9].index, 17);
+        assert_eq!(ext_bands[9].freq_hz, 650);
+
+        assert_eq!(gaia::f31_eq_save_flash(), vec![0x00, 0x1D, 0x3E, 0x10]);
+        assert!(gaia::decode_f31_eq_save_flash_response(&[0x00, 0x1D, 0x3F, 0x10, 0x01]).is_ok());
+        assert!(gaia::decode_f31_eq_save_flash_response(&[0x00, 0x1D, 0x3F, 0x90, 0x05]).is_err());
+
+        let pg = (-60_i16).to_be_bytes();
+        let compact_18 = [
+            0x00, 0x1D, 0x3F, 0x07, 0x20, 2, 0, 4, 10, 0, 63, pg[0], pg[1], 0, 0x00, 128, 10, 10,
+            10, 0x9A, // bit7=LDAC, bit4=18band, low4=10 (96kHz)
+        ];
+        let snap18 = gaia::decode_f31_compact_snapshot_response(&compact_18, "1.2.5-v2").unwrap();
+        assert_eq!(snap18.max_peq_bands, Some(18));
+
+        // 5. V2PeqExtNvram (76 B Page 8 0x840..0x88B) 编解码与损坏拒收
+        let mut nv = V2PeqExtNvram::default();
+        nv.bands_ext[0] = PeqBand {
+            index: 8,
+            freq_hz: 62,
+            q: 2.0,
+            gain_db: 4.5,
+            filter_type: FilterType::Peaking,
+        };
+        nv.bands_ext[9] = PeqBand::off(17);
+        let nv_bytes = nv.encode().unwrap();
+        assert_eq!(nv_bytes.len(), 76);
+        assert_eq!(&nv_bytes[0..2], &[0x50, 0x45]); // "PE" LE = 0x4550
+        assert_eq!(nv_bytes[2], 1);
+        assert_eq!(nv_bytes[3], 0);
+        assert_eq!(nv_bytes[74], 0);
+        let nv_dec = V2PeqExtNvram::decode(&nv_bytes).unwrap();
+        assert_eq!(nv_dec.bands_ext[0].freq_hz, 62);
+        assert!((nv_dec.bands_ext[0].gain_db - 4.5).abs() < 0.02);
+        assert_eq!(nv_dec.bands_ext[9].filter_type, FilterType::Off);
+
+        // 坏 CRC、非零 flags、非零 reserved、启用段 freq=0、启用段 q=0、非法 type=5 均须拒收
+        let mut bad_crc = nv_bytes;
+        bad_crc[75] ^= 0xFF;
+        assert!(V2PeqExtNvram::decode(&bad_crc).is_err());
+
+        let mut bad_flags = nv_bytes;
+        bad_flags[3] = 0x01;
+        bad_flags[75] = crc8_smbus(&bad_flags[..75]);
+        assert!(V2PeqExtNvram::decode(&bad_flags).is_err());
+
+        let mut bad_resv = nv_bytes;
+        bad_resv[74] = 0x01;
+        bad_resv[75] = crc8_smbus(&bad_resv[..75]);
+        assert!(V2PeqExtNvram::decode(&bad_resv).is_err());
+
+        let mut bad_freq0 = nv_bytes;
+        bad_freq0[4] = 0;
+        bad_freq0[5] = 0;
+        bad_freq0[75] = crc8_smbus(&bad_freq0[..75]);
+        assert!(V2PeqExtNvram::decode(&bad_freq0).is_err());
+
+        let mut bad_q0 = nv_bytes;
+        bad_q0[6] = 0;
+        bad_q0[7] = 0;
+        bad_q0[75] = crc8_smbus(&bad_q0[..75]);
+        assert!(V2PeqExtNvram::decode(&bad_q0).is_err());
+
+        let mut bad_type = nv_bytes;
+        bad_type[8] = 5;
+        bad_type[75] = crc8_smbus(&bad_type[..75]);
+        assert!(V2PeqExtNvram::decode(&bad_type).is_err());
+
+        // 6. 18 段 APO 导入/导出（超限拒收，绝不静默截断）
+        let mut apo_12 = String::from("Preamp: -2.0 dB\n");
+        for i in 1..=12 {
+            let freq = 40 + i * 100;
+            let _ = writeln!(apo_12, "Filter {i}: ON PK Fc {freq} Hz Gain 1.5 dB Q 1.4");
+        }
+        assert!(parse_apo_peq_with_limit(&apo_12, 8).is_err());
+        let apo_doc_12 = parse_apo_peq_with_limit(&apo_12, 18).unwrap();
+        assert_eq!(apo_doc_12.bands.len(), 12);
+        let (safe18, safe_pg) = apo_doc_12.to_safe_mm3a_peq_with_limit(18).unwrap();
+        assert_eq!(safe18.len(), 18);
+        assert!(safe_pg <= -1.5);
+        assert_eq!(safe18[12].filter_type, FilterType::Off);
+        assert_eq!(safe18[17].filter_type, FilterType::Off);
+        let exported = export_apo_peq(&safe18, Some(safe_pg)).unwrap();
+        assert!(exported.contains("Filter 18: OFF None"));
     }
 }

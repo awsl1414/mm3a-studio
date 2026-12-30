@@ -1,5 +1,7 @@
+import { resolveHardwarePeqLimit } from '../constants';
 import { i18nStore, type StudioWindowKind } from '../i18n';
 import { AiStore, aiStore } from './ai.svelte';
+import { AmbientStore } from './ambient.svelte';
 import { AutomationStore } from './automation.svelte';
 import { DeviceStore } from './device.svelte';
 import { EqWorkbenchStore } from './eq-workbench.svelte';
@@ -7,11 +9,13 @@ import { GlassStore } from './glass.svelte';
 import { LogsStore } from './logs.svelte';
 import { MascotStore } from './mascot.svelte';
 import { OtaStore } from './ota.svelte';
+import { QuickPeqStore } from './quick-peq.svelte';
 import { ThemeStore } from './theme.svelte';
 import { ToastStore } from './toast.svelte';
 
 export {
   AiStore,
+  AmbientStore,
   AutomationStore,
   aiStore,
   DeviceStore,
@@ -21,6 +25,7 @@ export {
   LogsStore,
   MascotStore,
   OtaStore,
+  QuickPeqStore,
   ThemeStore,
   ToastStore,
 };
@@ -28,6 +33,9 @@ export {
 export const logsStore = new LogsStore();
 export const toastStore = new ToastStore();
 export const otaStore = new OtaStore();
+export const quickPeqStore = new QuickPeqStore({
+  getHardwareBandLimit: () => resolveHardwarePeqLimit(deviceStore.snapshot),
+});
 export const automationStore = new AutomationStore({
   onError: (err) => {
     deviceStore.reportError(err);
@@ -41,23 +49,56 @@ export const themeStore = new ThemeStore({
   i18n: i18nStore,
   onNotice: (notice) => deviceStore.notify(notice),
   onSecretQuote: (index) => toastStore.pushSecretQuote(index),
-  onThemeApplied: () => glassStore.notifyThemeChanged(),
+  onThemeApplied: (immediate) => glassStore.notifyThemeChanged(immediate),
+  onGlassPreferencesSynced: (mode, intensity) => glassStore.applyFromPreferences(mode, intensity),
+  onKonamiUnlocked: () => ambientStore.triggerCelebrationBurst(undefined, undefined, 'overdrive'),
+  onSecretKeyword: (keyword) => ambientStore.handleSecretKeyword(keyword),
 });
 
 export const glassStore = new GlassStore({
   logs: logsStore,
   onNotice: (notice) => deviceStore.notify(notice),
+  onPreferencesChanged: (mode, intensity) => themeStore.setGlassPreferences(mode, intensity),
   getThemeContext: () => {
     const palette = themeStore.getActivePalette();
     return {
       colorScheme: palette.baseScheme,
       tintHex: palette.tokens.bg,
+      followSystem: themeStore.followSystem,
     };
   },
 });
 
 export const mascotStore = new MascotStore({
   themeStore,
+});
+
+export const ambientStore = new AmbientStore({
+  themeStore,
+  logs: logsStore,
+  onDropOpened: ({ festivalId, openedDropCount }) => {
+    const eggs = i18nStore.m.easterEggs;
+    const surpriseText =
+      festivalId === 'christmas' && openedDropCount > 1
+        ? eggs.giftDrop.surprises[(openedDropCount - 2) % eggs.giftDrop.surprises.length]
+        : eggs.festivals[festivalId].dropSurprise;
+    toastStore.push({
+      tone: 'quote',
+      content: { kind: 'raw', text: surpriseText },
+      dedupeKey: 'easter-egg:festival-drop',
+    });
+    mascotStore.triggerTapReaction();
+  },
+  onSecretKeyword: (keyword) => {
+    const eggs = i18nStore.m.easterEggs;
+    const text = keyword === 'gift' ? eggs.giftDrop.showerStarted : eggs.secretKeywords[keyword];
+    toastStore.push({
+      tone: 'quote',
+      content: { kind: 'raw', text },
+      dedupeKey: 'easter-egg:secret-keyword',
+    });
+    mascotStore.triggerTapReaction();
+  },
 });
 
 i18nStore.setLocaleChangeHandler((next) => {
@@ -94,6 +135,7 @@ export const deviceStore = new DeviceStore({
 export const eqWorkbenchStore = new EqWorkbenchStore({
   getTransport: () => deviceStore.getTransport(),
   getSampleRateHz: () => deviceStore.snapshot.stream.sampleRateHz,
+  getHardwareBandLimit: () => resolveHardwarePeqLimit(deviceStore.snapshot),
   applyToDevice: (bands, preGainDb, persist) =>
     deviceStore.applyPeqBands(bands, preGainDb, persist),
   logs: logsStore,
@@ -102,9 +144,9 @@ export const eqWorkbenchStore = new EqWorkbenchStore({
 /**
  * 在 `App.svelte` / `TrayApp.svelte` 的 `onMount` 中统一启动（杜绝在 `$effect` 中因主题/语言变化反复重连）。
  *
- * 偏好优先级策略：
- * - 原生 Tauri 宿主：磁盘 `preferences.json` 为绝对真相源，首帧先从 `localStorage` 防闪烁绘制，随后以宿主快照覆盖同步；
- * - 浏览器 Dev 预览模式（无磁盘宿主）：若 `localStorage` 已有用户偏好，启动后回灌至 `MockStudioTransport` 保持刷新不丢失。
+ * 存储优先级策略：
+ * - 首帧先从极薄 `boot-hint` 防闪烁绘制；
+ * - 宿主快照与分级存储连接就绪后，全部偏好与业务状态无条件以 Rust 宿主为准覆盖同步。
  */
 export async function mountStudioStores(windowKind: StudioWindowKind = 'main'): Promise<void> {
   const gen = ++mountGeneration;
@@ -115,10 +157,7 @@ export async function mountStudioStores(windowKind: StudioWindowKind = 'main'): 
 
   const hasStoredPrefs = themeStore.hasStoredVisualPreferences();
   themeStore.hydrateFromStorage(windowKind);
-  mascotStore.hydrateFromStorage();
-  mascotStore.attachStorageListener();
   glassStore.hydrateFromStorage();
-  glassStore.attachStorageListener();
 
   skipInitialPreviewSync = hasStoredPrefs;
   const transport = await deviceStore.init();
@@ -137,6 +176,8 @@ export async function mountStudioStores(windowKind: StudioWindowKind = 'main'): 
     }
     await automationStore.attachTransport(transport);
     await mascotStore.attachTransport(transport);
+    await quickPeqStore.attachTransport(transport);
+    await eqWorkbenchStore.attachTransport(transport);
     await aiStore.attachTransport(transport);
     if (gen !== mountGeneration) {
       return;
@@ -193,10 +234,13 @@ export function unmountStudioStores(): void {
   }
   deviceStore.destroy();
   themeStore.destroy();
+  ambientStore.destroy();
   mascotStore.destroy();
   glassStore.destroy();
   automationStore.destroy();
   otaStore.destroy();
   toastStore.destroy();
+  quickPeqStore.destroy();
+  eqWorkbenchStore.destroy();
   aiStore.destroy();
 }

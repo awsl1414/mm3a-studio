@@ -8,6 +8,7 @@ import { eq } from './eq';
 import { errors } from './errors';
 import { firmware } from './firmware';
 import { lightSleep } from './light-sleep';
+import { mascot } from './mascot';
 import { settings } from './settings';
 
 export const zhCN = {
@@ -21,5 +22,6 @@ export const zhCN = {
   ai,
   settings,
   easterEggs,
+  mascot,
   errors,
 } as const;

@@ -9,14 +9,13 @@
 //! 4. 全模块零 `unsafe`、零 `unwrap()/expect()`、零静默吞错。
 
 use std::collections::HashSet;
-use std::fs::{self, File};
-use std::io::Write as _;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(target_os = "linux")]
+use std::fs;
 use std::sync::{Arc, Mutex};
 
 use mm3a_core::{AutomationContext, AutomationEngine, DEFAULT_RULE_COOLDOWN_MS, SceneRule};
 use mm3a_protocol::{EqPreset, InputSource, LedConfig};
+use mm3a_storage::{KvNamespace, StorageEngine, now_unix_ms};
 use serde::{Deserialize, Serialize};
 #[cfg(any(target_os = "linux", test))]
 use serde_json::Value;
@@ -32,9 +31,10 @@ pub const DEFAULT_FOREGROUND_DEBOUNCE_MS: u64 = 350;
 pub const FOREGROUND_POLL_INTERVAL_MS: u64 = 1_000;
 /// 向双窗口广播自动化状态变更与规则触发的事件名。
 pub const AUTOMATION_EVENT: &str = "studio://automation-event";
+/// L2 SQLite `app_kv_state` 存储桌面自动化配置的键名。
+pub const AUTOMATION_KV_KEY: &str = "desktop.automation_config";
 
 const DEFAULT_LED_RESTORE_BRIGHTNESS: u8 = 168;
-static AUTOMATION_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// 统一快捷键动作枚举（与前端 `HotkeyActionKey` 1:1 对齐）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -174,15 +174,15 @@ pub struct AutomationStateDto {
     pub status: AutomationRuntimeStatusDto,
 }
 
-/// 持久化到 `automation.json` 的配置模型。
+/// 持久化到 L2 SQLite `app_kv_state`（`desktop.automation_config`）的配置模型。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AutomationConfigFile {
+pub struct AutomationConfigRecord {
     pub hotkeys: Vec<HotkeyBindingDto>,
     pub scene_rules: Vec<SceneRuleDto>,
 }
 
-impl Default for AutomationConfigFile {
+impl Default for AutomationConfigRecord {
     fn default() -> Self {
         Self {
             hotkeys: default_hotkeys(),
@@ -616,82 +616,32 @@ impl ForegroundProcessDetector for PlatformForegroundDetector {
     }
 }
 
-/// 原子持久化自动化配置（`automation.json`）。
-#[derive(Debug, Clone)]
-pub struct FileAutomationConfigStore {
-    path: PathBuf,
+fn load_automation_config_from_storage(
+    storage: &StorageEngine,
+) -> Result<AutomationConfigRecord, CommandError> {
+    let Some(entry) = storage.get_kv(AUTOMATION_KV_KEY)? else {
+        return Ok(AutomationConfigRecord::default());
+    };
+    serde_json::from_value::<AutomationConfigRecord>(entry.value).map_err(|err| {
+        CommandError::internal(format!(
+            "解析 L2 自动化配置 `{AUTOMATION_KV_KEY}` 失败：{err}"
+        ))
+    })
 }
 
-impl FileAutomationConfigStore {
-    pub fn new(path: PathBuf) -> Self {
-        Self { path }
-    }
-
-    pub fn load(&self) -> Result<AutomationConfigFile, CommandError> {
-        match fs::read_to_string(&self.path) {
-            Ok(raw) => serde_json::from_str::<AutomationConfigFile>(&raw).map_err(|err| {
-                CommandError::internal(format!(
-                    "解析自动化配置文件 `{}` 失败：{err}",
-                    self.path.display()
-                ))
-            }),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                Ok(AutomationConfigFile::default())
-            }
-            Err(err) => Err(CommandError::internal(format!(
-                "读取自动化配置文件 `{}` 失败：{err}",
-                self.path.display()
-            ))),
-        }
-    }
-
-    pub fn save(&self, cfg: &AutomationConfigFile) -> Result<(), CommandError> {
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent).map_err(|err| {
-                CommandError::internal(format!(
-                    "创建自动化配置目录 `{}` 失败：{err}",
-                    parent.display()
-                ))
-            })?;
-        }
-        let payload = serde_json::to_string_pretty(cfg)
-            .map_err(|err| CommandError::internal(format!("序列化自动化配置失败：{err}")))?;
-
-        let seq = AUTOMATION_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let mut tmp_name = self
-            .path
-            .file_name()
-            .map_or_else(|| "automation.json".into(), ToOwned::to_owned);
-        tmp_name.push(format!(".tmp.{}.{seq}", std::process::id()));
-        let tmp_path = self.path.with_file_name(tmp_name);
-
-        let write_tmp = (|| -> std::io::Result<()> {
-            let mut f = File::create(&tmp_path)?;
-            f.write_all(payload.as_bytes())?;
-            f.sync_all()
-        })();
-        if let Err(err) = write_tmp {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(CommandError::internal(format!(
-                "写入自动化临时配置文件失败：{err}"
-            )));
-        }
-
-        if let Err(rename_err) = fs::rename(&tmp_path, &self.path) {
-            let fallback = (|| -> std::io::Result<()> {
-                let mut dst = File::create(&self.path)?;
-                dst.write_all(payload.as_bytes())?;
-                dst.sync_all()
-            })();
-            let _ = fs::remove_file(&tmp_path);
-            fallback.map_err(|write_err| {
-                CommandError::internal(format!(
-                    "落盘自动化配置失败（rename: {rename_err}; fallback: {write_err}）"
-                ))
-            })?;
-        }
-        Ok(())
-    }
+fn save_automation_config_to_storage(
+    storage: &StorageEngine,
+    cfg: &AutomationConfigRecord,
+) -> Result<(), CommandError> {
+    let value = serde_json::to_value(cfg)
+        .map_err(|err| CommandError::internal(format!("序列化自动化配置失败：{err}")))?;
+    storage.set_kv(
+        AUTOMATION_KV_KEY,
+        KvNamespace::Desktop,
+        &value,
+        now_unix_ms(),
+    )?;
+    Ok(())
 }
 
 struct RuntimeInner {
@@ -713,16 +663,16 @@ fn build_cli_mappings(hotkeys: &[HotkeyBindingDto]) -> Vec<HotkeyCliMappingDto> 
         .collect()
 }
 
-/// 线程安全的桌面全局快捷键与前台场景自动触发运行时。
+/// 线程安全的桌面全局快捷键与前台场景自动触发运行时（L2 SQLite 持久化）。
 pub struct AutomationRuntime {
     inner: Arc<Mutex<RuntimeInner>>,
-    store: Option<FileAutomationConfigStore>,
+    storage: Option<Arc<StorageEngine>>,
 }
 
 impl std::fmt::Debug for AutomationRuntime {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AutomationRuntime")
-            .field("has_file_store", &self.store.is_some())
+            .field("has_storage", &self.storage.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -730,18 +680,18 @@ impl std::fmt::Debug for AutomationRuntime {
 impl AutomationRuntime {
     pub fn new(
         env: DesktopEnvironmentProbe,
-        store: Option<FileAutomationConfigStore>,
+        storage: Option<Arc<StorageEngine>>,
         debounce_ms: u64,
     ) -> Self {
-        let loaded = store
-            .as_ref()
-            .map_or_else(AutomationConfigFile::default, |s| {
-                s.load().unwrap_or_else(|err| {
+        let loaded = storage
+            .as_deref()
+            .map_or_else(AutomationConfigRecord::default, |engine| {
+                load_automation_config_from_storage(engine).unwrap_or_else(|err| {
                     eprintln!(
-                        "读取自动化配置文件失败，使用默认配置继续启动：{}",
+                        "读取 L2 自动化配置失败，使用默认配置继续启动：{}",
                         err.message
                     );
-                    AutomationConfigFile::default()
+                    AutomationConfigRecord::default()
                 })
             });
         let (shortcut_backend, foreground_monitor_mode, degradation_reason) = env.resolve_modes();
@@ -778,8 +728,35 @@ impl AutomationRuntime {
                 engine,
                 status,
             })),
-            store,
+            storage,
         }
+    }
+
+    /// 整库备份导入后重新从 L2 SQLite 载入自动化规则与快捷键配置。
+    pub fn reload_from_storage(&self) -> Result<AutomationStateDto, CommandError> {
+        let loaded = match self.storage.as_deref() {
+            Some(engine) => load_automation_config_from_storage(engine)?,
+            None => return self.state(),
+        };
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| CommandError::internal("自动化运行时锁已损坏"))?;
+        let core_rules: Vec<SceneRule> = loaded
+            .scene_rules
+            .iter()
+            .map(SceneRuleDto::to_core_rule)
+            .collect();
+        guard.engine.set_rules(core_rules);
+        guard.status.registered_hotkey_count = loaded.hotkeys.iter().filter(|h| h.enabled).count();
+        guard.status.recommended_cli_commands = build_cli_mappings(&loaded.hotkeys);
+        guard.hotkeys = loaded.hotkeys;
+        guard.scene_rules = loaded.scene_rules;
+        Ok(AutomationStateDto {
+            hotkeys: guard.hotkeys.clone(),
+            scene_rules: guard.scene_rules.clone(),
+            status: guard.status.clone(),
+        })
     }
 
     pub fn set_scheduler_running(&self, running: bool) {
@@ -823,11 +800,14 @@ impl AutomationRuntime {
         validate_hotkeys(&hotkeys)?;
         validate_scene_rules(&scene_rules)?;
 
-        if let Some(store) = &self.store {
-            store.save(&AutomationConfigFile {
-                hotkeys: hotkeys.clone(),
-                scene_rules: scene_rules.clone(),
-            })?;
+        if let Some(storage) = self.storage.as_deref() {
+            save_automation_config_to_storage(
+                storage,
+                &AutomationConfigRecord {
+                    hotkeys: hotkeys.clone(),
+                    scene_rules: scene_rules.clone(),
+                },
+            )?;
         }
 
         let mut guard = self
@@ -857,10 +837,10 @@ impl AutomationRuntime {
     ) -> Result<StudioSnapshotDto, CommandError> {
         let updated = match action {
             HotkeyAction::ToggleMute => studio.toggle_mute_async().await?,
-            HotkeyAction::VolumeStepDown2 => studio.step_master_volume_async(-2).await?,
-            HotkeyAction::VolumeStepDown1 => studio.step_master_volume_async(-1).await?,
-            HotkeyAction::VolumeStepUp1 => studio.step_master_volume_async(1).await?,
-            HotkeyAction::VolumeStepUp2 => studio.step_master_volume_async(2).await?,
+            HotkeyAction::VolumeStepDown2 => studio.step_master_volume_async(-2, true).await?,
+            HotkeyAction::VolumeStepDown1 => studio.step_master_volume_async(-1, true).await?,
+            HotkeyAction::VolumeStepUp1 => studio.step_master_volume_async(1, true).await?,
+            HotkeyAction::VolumeStepUp2 => studio.step_master_volume_async(2, true).await?,
             HotkeyAction::SwitchUsb => studio.set_input_source_async(InputSource::Usb).await?,
             HotkeyAction::SwitchBluetooth => {
                 studio

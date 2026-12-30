@@ -23,11 +23,11 @@ use crate::auth::{
 use crate::credentials::{CredentialStore, mask_account_hint};
 use crate::error::CommunityError;
 use crate::models::{
-    ApiEnvelopeResponse, CommunityAccountProfile, CommunityCommentCreateRequest, CommunityFileType,
-    CommunityPeqBand, CommunityPeqConfig, CommunityTagItem, FrequencyResponseCurve,
-    OtaCatalogFilterReport, OtaReleaseEntry, PeqConfigPageResponse, PeqListQuery,
-    ProductCatalogEntry, ReferenceCurveCatalogItem, SpeakerTargetCurveId, filter_mm3a_ota_releases,
-    parse_peq_file_json,
+    ApiEnvelopeResponse, CommunityAccountProfile, CommunityComment, CommunityCommentCreateRequest,
+    CommunityFileType, CommunityPeqBand, CommunityPeqConfig, CommunityTagItem,
+    FrequencyResponseCurve, OtaCatalogFilterReport, OtaReleaseEntry, PeqConfigPageResponse,
+    PeqListQuery, ProductCatalogEntry, ReferenceCurveCatalogItem, SpeakerTargetCurveId,
+    filter_mm3a_ota_releases, parse_peq_file_json,
 };
 use crate::region::{CommunityRegion, build_api_url, resolve_cdn_url};
 use crate::sanitizer::{SanitizedPeq, sanitize_community_peq_for_mm3a};
@@ -690,6 +690,34 @@ impl CommunityClient {
         self.send_for_value(self.http.get(url), label).await
     }
 
+    /// 获取强类型调音评论列表（`GET /api/v2/peq-config-comments/all?peqConfigId=...`）。
+    ///
+    /// 兼容直接数组、`{ code, data: [...] }` 及 `{ code, data: { list | rows | records: [...] } }` 分页信封。
+    pub async fn list_peq_comments_typed(
+        &self,
+        peq_config_id: &str,
+    ) -> Result<Vec<CommunityComment>, CommunityError> {
+        let trimmed_id = peq_config_id.trim();
+        if trimmed_id.is_empty() {
+            return Err(CommunityError::InvalidPathSegment {
+                param: "peqConfigId",
+                reason: "不能为空".to_owned(),
+            });
+        }
+        let label = "GET api/v2/peq-config-comments/all";
+        let base_url = self.community_url("v2", "peq-config-comments/all");
+        let url = append_query_params(&base_url, &[("peqConfigId", trimmed_id.to_owned())]);
+        let resp = self.send_json_request(self.http.get(url), label).await?;
+        let mut comments: Vec<CommunityComment> =
+            decode_envelope_or_direct_list(resp, label).await?;
+        for comment in &mut comments {
+            if comment.config_id.is_empty() {
+                trimmed_id.clone_into(&mut comment.config_id);
+            }
+        }
+        Ok(comments)
+    }
+
     /// 发表调音评论（`POST /api/v2/peq-config-comments`）。
     pub async fn create_peq_comment(
         &self,
@@ -699,6 +727,37 @@ impl CommunityClient {
         let url = self.community_url("v2", "peq-config-comments");
         let builder = self.auth_request(Method::POST, url).await?.json(req);
         self.send_for_value(builder, label).await
+    }
+
+    /// 发表调音评论并校验业务状态码信封（`POST /api/v2/peq-config-comments`）。
+    ///
+    /// 若服务端返回完整或部分评论对象则解析为 `Some(CommunityComment)`；若仅返回空确认 `{ code: 0, data: {} }` 则返回 `Ok(None)`。
+    pub async fn create_peq_comment_typed(
+        &self,
+        req: &CommunityCommentCreateRequest,
+    ) -> Result<Option<CommunityComment>, CommunityError> {
+        let label = "POST api/v2/peq-config-comments";
+        let url = self.community_url("v2", "peq-config-comments");
+        let builder = self.auth_request(Method::POST, url).await?.json(req);
+        let val = self.send_for_value(builder, label).await?;
+        let payload = extract_envelope_payload_allow_null(val, label)?;
+        if payload.is_null() {
+            return Ok(None);
+        }
+        if let Some(obj) = payload.as_object()
+            && obj.is_empty()
+        {
+            return Ok(None);
+        }
+        let comment: CommunityComment =
+            serde_json::from_value(payload).map_err(|err| CommunityError::Decode {
+                endpoint: label.to_owned(),
+                message: err.to_string(),
+            })?;
+        if comment.id.is_empty() && comment.content.is_empty() && comment.author_name.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(comment))
     }
 
     /// 获取 PEQ 标签列表（`GET /api/v2/peq-config-tags/list`）。
@@ -1413,29 +1472,70 @@ async fn decode_envelope_or_direct<T: DeserializeOwned>(
     extract_envelope_payload(val, endpoint)
 }
 
-/// 解码兼容 `{ code, data: [...] }`、`{ code, data: { list: [...] } }` 与直接 `[...]` 的列表响应。
+/// 解码兼容 `{ code, data: [...] }`、`{ code, data: { list|rows|records|items: [...] } }` 与直接 `[...]` 的列表响应。
 async fn decode_envelope_or_direct_list<T: DeserializeOwned>(
     resp: Response,
     endpoint: &str,
 ) -> Result<Vec<T>, CommunityError> {
     let val: Value = decode_json(resp, endpoint).await?;
-    let payload: Value = extract_envelope_payload(val, endpoint)?;
+    decode_list_value(val, endpoint)
+}
+
+fn decode_list_value<T: DeserializeOwned>(
+    val: Value,
+    endpoint: &str,
+) -> Result<Vec<T>, CommunityError> {
+    let payload = extract_envelope_payload_allow_null(val, endpoint)?;
+    if payload.is_null() {
+        return Ok(Vec::new());
+    }
     if payload.is_array() {
         return serde_json::from_value(payload).map_err(|err| CommunityError::Decode {
             endpoint: endpoint.to_owned(),
             message: err.to_string(),
         });
     }
-    if let Some(list) = payload.get("list").filter(|v| v.is_array()).cloned() {
-        return serde_json::from_value(list).map_err(|err| CommunityError::Decode {
-            endpoint: endpoint.to_owned(),
-            message: err.to_string(),
-        });
+    for key in ["list", "rows", "records", "items"] {
+        if let Some(arr) = payload.get(key).filter(|v| v.is_array()).cloned() {
+            return serde_json::from_value(arr).map_err(|err| CommunityError::Decode {
+                endpoint: endpoint.to_owned(),
+                message: err.to_string(),
+            });
+        }
     }
     Err(CommunityError::Decode {
         endpoint: endpoint.to_owned(),
-        message: "响应载荷既非 JSON 数组也未包含 list 数组".to_owned(),
+        message: "响应载荷既非 JSON 数组也未包含 list/rows/records 数组".to_owned(),
     })
+}
+
+fn extract_envelope_payload_allow_null(
+    val: Value,
+    endpoint: &str,
+) -> Result<Value, CommunityError> {
+    if let Some(obj) = val.as_object()
+        && obj.contains_key("data")
+        && (obj.contains_key("code") || obj.contains_key("desc") || obj.contains_key("message"))
+    {
+        if let Some(code) = obj.get("code").and_then(Value::as_i64)
+            && !API_SUCCESS_CODES.contains(&code)
+        {
+            let message = obj
+                .get("message")
+                .or_else(|| obj.get("desc"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("服务端返回业务错误")
+                .to_owned();
+            return Err(CommunityError::ApiError {
+                endpoint: endpoint.to_owned(),
+                code,
+                message,
+            });
+        }
+        return Ok(obj.get("data").cloned().unwrap_or(Value::Null));
+    }
+    Ok(val)
 }
 
 /// 解码兼容线上分页信封 `{ code, desc, data: { list, total } }`、列表信封 `{ code, data: [...] }`
@@ -1731,4 +1831,129 @@ fn unwrap_envelope_allow_empty_data(
         });
     }
     Ok(env.data.unwrap_or(Value::Null))
+}
+
+#[cfg(test)]
+mod comment_envelope_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    async fn spawn_single_response_server(status: u16, body: &'static str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("测试监听端口绑定失败");
+        let addr = listener.local_addr().expect("读取本地地址失败");
+        tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[test]
+    fn decode_list_value_handles_all_comment_envelopes_and_errors() {
+        // 1. 直接数组
+        let direct: Vec<CommunityComment> = decode_list_value(
+            serde_json::json!([
+                {
+                    "id": "c-1",
+                    "authorName": "ListenerA",
+                    "content": "直出数组测试",
+                    "createdAtMs": 1_735_540_000_000_i64
+                }
+            ]),
+            "test",
+        )
+        .expect("直接数组应解码成功");
+        assert_eq!(direct.len(), 1);
+        assert_eq!(direct[0].id, "c-1");
+
+        // 2. { code: 0, data: [...] }
+        let data_arr: Vec<CommunityComment> = decode_list_value(
+            serde_json::json!({
+                "code": 0,
+                "data": [{ "uuid": "c-2", "nickname": "ListenerB", "content": "信封数组" }]
+            }),
+            "test",
+        )
+        .expect("信封数组应解码成功");
+        assert_eq!(data_arr.len(), 1);
+        assert_eq!(data_arr[0].author_name, "ListenerB");
+
+        // 3. { code: 0, data: { list / rows / records: [...] } }
+        for key in ["list", "rows", "records"] {
+            let paged: Vec<CommunityComment> = decode_list_value(
+                serde_json::json!({
+                    "code": 200,
+                    "data": {
+                        key: [{ "id": "c-page", "author": "PagedUser", "content": key }]
+                    }
+                }),
+                "test",
+            )
+            .expect("分页信封应解码成功");
+            assert_eq!(paged.len(), 1);
+            assert_eq!(paged[0].content, key);
+        }
+
+        // 4. { code: 0, data: null } 视为合法空列表
+        let empty: Vec<CommunityComment> =
+            decode_list_value(serde_json::json!({ "code": 0, "data": null }), "test")
+                .expect("成功码空数据应返回空列表");
+        assert_eq!(empty.len(), 0);
+
+        // 5. 非成功业务码必须报错不吞错
+        let api_err = decode_list_value::<CommunityComment>(
+            serde_json::json!({ "code": 4003, "message": "无权访问评论", "data": null }),
+            "test",
+        )
+        .expect_err("业务错误码不得被吞掉");
+        assert!(matches!(
+            api_err,
+            CommunityError::ApiError { code: 4003, .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn list_peq_comments_typed_fills_missing_config_id_and_rejects_empty_id() {
+        let base = spawn_single_response_server(
+            200,
+            r#"{"code":0,"data":{"records":[{"id":"cmt-1","user":{"nickname":"DeskHiFi","profilepic":"profilepic/u1.png"},"content":"中频很自然","createdAt":"2026-03-01T10:00:00Z"}]}}"#,
+        )
+        .await;
+        let client = CommunityClient::with_base_urls(&base, &base).expect("构建客户端失败");
+
+        let empty_err = client
+            .list_peq_comments_typed("   ")
+            .await
+            .expect_err("空 peqConfigId 必须拒绝");
+        assert!(matches!(
+            empty_err,
+            CommunityError::InvalidPathSegment {
+                param: "peqConfigId",
+                ..
+            }
+        ));
+
+        let comments = client
+            .list_peq_comments_typed("preset-42")
+            .await
+            .expect("强类型评论拉取应成功");
+        assert_eq!(comments.len(), 1);
+        assert_eq!(comments[0].id, "cmt-1");
+        assert_eq!(comments[0].config_id, "preset-42");
+        assert_eq!(comments[0].author_name, "DeskHiFi");
+        assert_eq!(comments[0].avatar_url.as_deref(), Some("profilepic/u1.png"));
+        assert_eq!(comments[0].content, "中频很自然");
+        assert_eq!(comments[0].created_at_ms, 1_772_359_200_000);
+    }
 }

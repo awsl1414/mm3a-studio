@@ -1,6 +1,9 @@
 import { mount } from 'svelte';
 import './app.css';
+import { themeStore } from './lib/stores';
 import MascotPetApp from './MascotPetApp.svelte';
+
+themeStore.hydrateFromStorage('mascot');
 
 const target = document.getElementById('mascot-app');
 if (!target) {

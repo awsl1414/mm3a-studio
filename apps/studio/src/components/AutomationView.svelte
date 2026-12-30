@@ -168,11 +168,12 @@ async function handleSimulateForeground(): Promise<void> {
     </div>
   </StatusBanner>
 
-  <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
+  <div class="grid grid-cols-1 gap-4 lg:grid-cols-12">
     <SectionCard
       headingLevel="h2"
       title={m.automation.hotkeys.title}
       subtitle={m.automation.hotkeys.subtitle}
+      class="lg:col-span-7"
     >
       {#snippet icon()}
         <Keyboard class="mt-0.5 h-4 w-4 text-accent-amber" />
@@ -180,30 +181,36 @@ async function handleSimulateForeground(): Promise<void> {
 
       <div class="space-y-2">
         {#each hotkeyItems as item (item.id)}
-          <SettingRow title={item.actionLabel}>
-            {#snippet control()}
-              <kbd class="rounded-md border border-studio-border bg-studio-bg px-2 py-0.5 font-mono text-[11px] text-accent-cyan">
+          <div
+            data-ui-primitive="setting-row"
+            class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-studio-border-soft bg-studio-surface px-3 py-2 sm:flex-nowrap"
+          >
+            <p class="min-w-0 flex-1 truncate text-xs font-medium text-studio-ink" title={item.actionLabel}>
+              {item.actionLabel}
+            </p>
+            <div class="flex shrink-0 items-center gap-1.5">
+              <kbd class="shrink-0 whitespace-nowrap rounded-md border border-studio-border bg-studio-bg px-1.5 py-0.5 font-mono text-[10.5px] text-accent-cyan">
                 {item.shortcut}
               </kbd>
               <button
                 type="button"
                 onclick={() => void automationStore.triggerHotkey(item.actionKey)}
-                class="inline-flex items-center gap-1 rounded-md border border-studio-border bg-studio-bg px-2 py-0.5 text-[11px] text-studio-muted transition-colors hover:text-studio-ink"
+                class="studio-btn-secondary studio-focus-ring inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-studio-border bg-studio-bg px-2 py-0.5 text-[11px] text-studio-muted hover:border-studio-muted/45 hover:text-studio-ink"
               >
-                <Play class="h-3 w-3 text-accent-amber" />
+                <Play class="h-3 w-3 shrink-0 text-accent-amber" />
                 <span>{m.automation.hotkeys.triggerNowButton}</span>
               </button>
               {#if isWaylandFallback && item.cliCommand}
                 <button
                   type="button"
                   onclick={() => void copySingleCliCommand(item.actionKey, item.cliCommand ?? '')}
-                  class="inline-flex items-center gap-1 rounded-md border border-accent-cyan/40 bg-accent-cyan/10 px-2 py-0.5 text-[10px] font-medium text-accent-cyan hover:bg-accent-cyan/20"
+                  class="studio-focus-ring inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-accent-cyan/40 bg-accent-cyan/10 px-2 py-0.5 text-[10px] font-medium text-accent-cyan hover:bg-accent-cyan/20"
                 >
                   {#if copiedActionKey === item.actionKey}
-                    <Check class="h-3 w-3" />
+                    <Check class="h-3 w-3 shrink-0" />
                     <span>{m.automation.hotkeys.copiedCliButton}</span>
                   {:else}
-                    <Copy class="h-3 w-3" />
+                    <Copy class="h-3 w-3 shrink-0" />
                     <span>{m.automation.hotkeys.copyCliButton}</span>
                   {/if}
                 </button>
@@ -214,8 +221,8 @@ async function handleSimulateForeground(): Promise<void> {
                 label={item.actionLabel}
                 onChange={() => void automationStore.toggleHotkey(item.id)}
               />
-            {/snippet}
-          </SettingRow>
+            </div>
+          </div>
         {/each}
       </div>
     </SectionCard>
@@ -224,6 +231,7 @@ async function handleSimulateForeground(): Promise<void> {
       headingLevel="h2"
       title={m.automation.scenes.title}
       subtitle={m.automation.scenes.subtitle}
+      class="lg:col-span-5"
     >
       {#snippet icon()}
         <AppWindow class="mt-0.5 h-4 w-4 text-accent-cyan" />
@@ -274,7 +282,7 @@ async function handleSimulateForeground(): Promise<void> {
           type="button"
           disabled={!testProcessName.trim()}
           onclick={() => void handleSimulateForeground()}
-          class="studio-focus-ring studio-disabled-surface inline-flex items-center gap-1.5 rounded-xl border border-accent-cyan/45 bg-accent-cyan/12 px-3 py-1.5 text-xs font-medium text-accent-cyan hover:bg-accent-cyan/20"
+          class="studio-btn-glass studio-focus-ring studio-disabled-surface inline-flex items-center gap-1.5 rounded-xl border border-accent-cyan/45 bg-accent-cyan/12 px-3 py-1.5 text-xs font-medium text-accent-cyan hover:bg-accent-cyan/20"
         >
           <Play class="h-3.5 w-3.5" />
           <span>{m.automation.scenes.testProcessButton}</span>
@@ -282,7 +290,7 @@ async function handleSimulateForeground(): Promise<void> {
       </div>
     </SectionCard>
 
-    <SectionCard title={m.automation.cli.title} class="lg:col-span-2">
+    <SectionCard title={m.automation.cli.title} class="lg:col-span-12">
       {#snippet icon()}
         <TerminalSquare class="mt-0.5 h-4 w-4 text-accent-emerald" />
       {/snippet}
@@ -291,7 +299,7 @@ async function handleSimulateForeground(): Promise<void> {
         <button
           type="button"
           onclick={() => void copyCliSnippet()}
-          class="studio-focus-ring inline-flex items-center gap-1.5 rounded-lg border border-studio-border bg-studio-surface px-2.5 py-1 text-xs text-studio-muted transition-colors hover:border-studio-muted/45 hover:text-studio-ink"
+          class="studio-btn-secondary studio-focus-ring inline-flex items-center gap-1.5 rounded-lg border border-studio-border bg-studio-surface px-2.5 py-1 text-xs text-studio-muted hover:border-studio-muted/45 hover:text-studio-ink"
         >
           {#if copied}
             <Check class="h-3.5 w-3.5 text-accent-emerald" />

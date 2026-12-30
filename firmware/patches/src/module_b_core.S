@@ -24,7 +24,11 @@ v2_msg794_guard:
     lbu  a4, V2_VOL_COMMIT_REQ_OFF(a5)
     c.beqz a4, .Lram_only
     sb   zero, V2_VOL_COMMIT_REQ_OFF(a5)
+#ifdef V2_ENABLE_FULL
+    jal  ra, v2_peq_save_all_sync
+#else
     jal  ra, stock_peq_cm_save
+#endif
     lbu  a0, 0x8(s1)
     jal  ra, stock_eq_apply
     lbu  a0, 0x8(s1)

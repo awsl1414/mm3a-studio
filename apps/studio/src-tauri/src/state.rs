@@ -12,9 +12,10 @@ use std::sync::{Arc, Mutex};
 
 use mm3a_community::{CredentialStore, InMemoryCredentialStore};
 use mm3a_core::{
-    AcmI2cReadRequest, AcmI2cWriteRequest, ClearBtPairConfirmation, CoreError,
-    CustomThemeDefinition, InMemoryPreferenceStore, Mm3aController, NotificationPreferences,
-    OtaConfig, OtaPreFlightContext, OtaProgress, OtaState, PreGainWritePurpose, PreferenceStore,
+    AcmI2cReadRequest, AcmI2cWriteRequest, AmbientEffectIntensity, AmbientVisualEffect,
+    ClearBtPairConfirmation, CoreError, CustomThemeDefinition, GlassIntensity, GlassSurfaceMode,
+    InMemoryPreferenceStore, Mm3aController, NotificationPreferences, OtaConfig,
+    OtaPreFlightContext, OtaProgress, OtaState, PreGainWritePurpose, PreferenceStore,
     RamSnapshotRegion, StudioLocale, StudioPreferences, StudioTheme,
 };
 use mm3a_daemon::{
@@ -25,16 +26,17 @@ use mm3a_fot::{FOT_BLOCKS, FOT_SIZE, ROM_PRODUCT_ID, detect_fot_profile_from_byt
 use mm3a_protocol::constants::{
     HID_REPORT_ID, HID_REPORT_LEN, LED_BRIGHTNESS_MAX, LR_BALANCE_MAX_DB, LR_BALANCE_MIN_DB,
     LR_BALANCE_STEP_DB, MASTER_VOL_MAX, MASTER_VOL_RANGE_DB, OTA_MIN_POST_COMMIT_HOLD_MS,
-    PEQ_BAND_COUNT, PEQ_FREQ_MAX_HZ, PEQ_FREQ_MIN_HZ, PEQ_GAIN_MAX_DB, PEQ_GAIN_MIN_DB, PEQ_Q_MAX,
-    PEQ_Q_MIN, PRE_GAIN_MAX_DB, PRE_GAIN_MIN_DB, SLEEP_TIMEOUT_MAX_SEC, SLEEP_TIMEOUT_MIN_SEC,
-    USB_PID, USB_VID,
+    PEQ_BAND_COUNT, PEQ_BAND_COUNT_MAX, PEQ_FREQ_MAX_HZ, PEQ_FREQ_MIN_HZ, PEQ_GAIN_MAX_DB,
+    PEQ_GAIN_MIN_DB, PEQ_Q_MAX, PEQ_Q_MIN, PRE_GAIN_MAX_DB, PRE_GAIN_MIN_DB, SLEEP_TIMEOUT_MAX_SEC,
+    SLEEP_TIMEOUT_MIN_SEC, USB_PID, USB_VID,
 };
 use mm3a_protocol::{
     BootConfig, DebugRingLog, DeviceCapabilities, DeviceSnapshot, EqPreset, FilterType,
-    FirmwareTrack, InputSource, LedConfig, LedMode, MuteAction, PeqBand, SleepConfig,
-    StereoVuTelemetry, V2_FLAG_AUTO_SLEEP, V2_FLAG_BOOT_SOURCE_OVERRIDE, V2_FLAG_LED_CUSTOM_RGB,
-    V2_FLAG_LED_VU_RHYTHM, V2_FLAG_LR_REVERSE, V2_FLAG_PROMPT_TONE_MUTED, V2_FLAG_USB_KEEPALIVE,
-    V2_NVRAM_CRC_OFFSET, V2NvramConfig, VolumeCommand, recommended_pre_gain_db,
+    FirmwareTrack, InputSource, LedConfig, LedMode, MuteAction, PeqBand, PersistenceMode,
+    SleepConfig, StereoVuTelemetry, V2_FLAG_AUTO_SLEEP, V2_FLAG_BOOT_SOURCE_OVERRIDE,
+    V2_FLAG_LED_CUSTOM_RGB, V2_FLAG_LED_VU_RHYTHM, V2_FLAG_LR_REVERSE, V2_FLAG_PROMPT_TONE_MUTED,
+    V2_FLAG_USB_KEEPALIVE, V2_NVRAM_CRC_OFFSET, V2NvramConfig, VolumeCommand,
+    recommended_pre_gain_db,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -47,7 +49,7 @@ use crate::bridge::{
 };
 use crate::dto::{
     ApoImportResult, AutoEqSolveRequest, AutoEqSolveResult, BuildPatchFotRequest,
-    CommunityFavoriteResultDto, CommunityLikeResultDto, CommunityLoginRequest,
+    CommunityCommentDto, CommunityFavoriteResultDto, CommunityLikeResultDto, CommunityLoginRequest,
     CommunityPresetRemoteDto, CommunityRegionDto, CommunityRegisterRequest,
     CommunityRegisterResultDto, CommunitySessionDto, CommunityTagDto, DebugRamSnapshotDto,
     DebugRingEventDto, FrPointDto, I2cRegisterSnapshotDto, OfficialFrCatalogDto,
@@ -248,7 +250,7 @@ pub struct AudioStreamInfoDto {
     pub link_label: String,
 }
 
-const fn default_popover_pinned() -> bool {
+const fn default_true() -> bool {
     true
 }
 
@@ -259,6 +261,8 @@ pub struct VisualPreferencesDto {
     pub theme: StudioTheme,
     #[serde(default)]
     pub locale: StudioLocale,
+    #[serde(default = "default_true")]
+    pub follow_system: bool,
     #[serde(default)]
     pub active_theme_id: Option<String>,
     #[serde(default)]
@@ -268,12 +272,22 @@ pub struct VisualPreferencesDto {
     pub minimize_to_tray: bool,
     pub launch_at_login: bool,
     pub auto_reconnect_on_wake: bool,
-    #[serde(default = "default_popover_pinned")]
+    #[serde(default = "default_true")]
     pub popover_pinned: bool,
     #[serde(default)]
     pub popover_auto_hide_on_blur: bool,
     #[serde(default)]
     pub notifications: NotificationPreferences,
+    #[serde(default)]
+    pub ambient_effect: AmbientVisualEffect,
+    #[serde(default)]
+    pub ambient_effect_intensity: AmbientEffectIntensity,
+    #[serde(default = "default_true")]
+    pub festive_easter_eggs_enabled: bool,
+    #[serde(default)]
+    pub glass_mode: GlassSurfaceMode,
+    #[serde(default)]
+    pub glass_intensity: GlassIntensity,
 }
 
 impl VisualPreferencesDto {
@@ -281,6 +295,7 @@ impl VisualPreferencesDto {
         Self {
             theme: prefs.theme,
             locale: prefs.locale,
+            follow_system: prefs.follow_system,
             active_theme_id: prefs.active_theme_id.clone(),
             custom_themes: prefs.custom_themes.clone(),
             overdrive_unlocked: prefs.theme == StudioTheme::VdsfOverdrive,
@@ -291,6 +306,11 @@ impl VisualPreferencesDto {
             popover_pinned: prefs.popover_pinned,
             popover_auto_hide_on_blur: prefs.popover_auto_hide_on_blur,
             notifications: prefs.notifications.clone(),
+            ambient_effect: prefs.ambient_effect,
+            ambient_effect_intensity: prefs.ambient_effect_intensity,
+            festive_easter_eggs_enabled: prefs.festive_easter_eggs_enabled,
+            glass_mode: prefs.glass_mode,
+            glass_intensity: prefs.glass_intensity,
         }
     }
 
@@ -298,6 +318,7 @@ impl VisualPreferencesDto {
         StudioPreferences {
             theme: self.theme,
             locale: self.locale,
+            follow_system: self.follow_system,
             active_theme_id: self.active_theme_id.clone(),
             custom_themes: self.custom_themes.clone(),
             pure_monitor_mode: self.pure_monitor_mode,
@@ -307,6 +328,11 @@ impl VisualPreferencesDto {
             popover_pinned: self.popover_pinned,
             popover_auto_hide_on_blur: self.popover_auto_hide_on_blur,
             notifications: self.notifications.clone(),
+            ambient_effect: self.ambient_effect,
+            ambient_effect_intensity: self.ambient_effect_intensity,
+            festive_easter_eggs_enabled: self.festive_easter_eggs_enabled,
+            glass_mode: self.glass_mode,
+            glass_intensity: self.glass_intensity,
         }
     }
 }
@@ -682,6 +708,8 @@ impl StudioSnapshotDto {
             bt_latency_ms: None,
             bt_game_mode: None,
             bt_link_count: None,
+            max_peq_bands: None,
+            ext_cap_bits: None,
         });
         snap
     }
@@ -694,19 +722,42 @@ impl Default for StudioSnapshotDto {
     }
 }
 
-fn validate_peq_band(band: &PeqBand) -> Result<(), CommandError> {
-    if usize::from(band.index) >= PEQ_BAND_COUNT {
+fn validate_peq_band_with_limit(band: &PeqBand, max_bands: usize) -> Result<(), CommandError> {
+    let limit = max_bands.clamp(1, PEQ_BAND_COUNT_MAX);
+    if usize::from(band.index) >= limit {
         return Err(CommandError::invalid_args(
-            format!(
-                "PEQ 频段索引越界：期望 0..{}，实际 {}",
-                PEQ_BAND_COUNT, band.index
-            ),
+            format!("PEQ 频段索引越界：期望 0..{limit}，实际 {}", band.index),
             Some(json!({
                 "reason": "peq_band_index_out_of_range",
                 "index": band.index,
-                "bandCount": PEQ_BAND_COUNT,
+                "bandCount": limit,
             })),
         ));
+    }
+    if !band.q.is_finite() {
+        return Err(CommandError::invalid_args(
+            format!("PEQ Q 值无效：{}", band.q),
+            Some(json!({
+                "reason": "peq_q_out_of_range",
+                "q": band.q,
+                "minQ": PEQ_Q_MIN,
+                "maxQ": PEQ_Q_MAX,
+            })),
+        ));
+    }
+    if !band.gain_db.is_finite() {
+        return Err(CommandError::invalid_args(
+            format!("PEQ 增益无效：{} dB", band.gain_db),
+            Some(json!({
+                "reason": "peq_gain_out_of_range",
+                "gainDb": band.gain_db,
+                "minDb": PEQ_GAIN_MIN_DB,
+                "maxDb": PEQ_GAIN_MAX_DB,
+            })),
+        ));
+    }
+    if band.filter_type == FilterType::Off {
+        return Ok(());
     }
     if !(PEQ_FREQ_MIN_HZ..=PEQ_FREQ_MAX_HZ).contains(&band.freq_hz) {
         return Err(CommandError::invalid_args(
@@ -722,7 +773,7 @@ fn validate_peq_band(band: &PeqBand) -> Result<(), CommandError> {
             })),
         ));
     }
-    if !band.q.is_finite() || !(PEQ_Q_MIN..=PEQ_Q_MAX).contains(&band.q) {
+    if !(PEQ_Q_MIN..=PEQ_Q_MAX).contains(&band.q) {
         return Err(CommandError::invalid_args(
             format!(
                 "PEQ Q 值越界：期望 {PEQ_Q_MIN}..={PEQ_Q_MAX}，实际 {}",
@@ -736,7 +787,7 @@ fn validate_peq_band(band: &PeqBand) -> Result<(), CommandError> {
             })),
         ));
     }
-    if !band.gain_db.is_finite() || !(PEQ_GAIN_MIN_DB..=PEQ_GAIN_MAX_DB).contains(&band.gain_db) {
+    if !(PEQ_GAIN_MIN_DB..=PEQ_GAIN_MAX_DB).contains(&band.gain_db) {
         return Err(CommandError::invalid_args(
             format!(
                 "PEQ 增益越界：期望 {PEQ_GAIN_MIN_DB}..={PEQ_GAIN_MAX_DB} dB，实际 {} dB",
@@ -770,23 +821,27 @@ fn validate_pre_gain_db(pre_gain_db: f32) -> Result<f32, CommandError> {
     Ok((pre_gain_db * PRE_GAIN_ROUNDING_SCALE).round() / PRE_GAIN_ROUNDING_SCALE)
 }
 
-fn validate_and_sort_peq_bands(bands: Vec<PeqBand>) -> Result<Vec<PeqBand>, CommandError> {
-    if bands.len() != PEQ_BAND_COUNT {
+fn validate_and_sort_peq_bands_with_limit(
+    bands: Vec<PeqBand>,
+    max_bands: usize,
+) -> Result<Vec<PeqBand>, CommandError> {
+    let limit = max_bands.clamp(1, PEQ_BAND_COUNT_MAX);
+    if bands.is_empty() || bands.len() > limit {
         return Err(CommandError::invalid_args(
             format!(
-                "原子批量 PEQ 写入必须恰好包含 {PEQ_BAND_COUNT} 个频段，实际为 {}",
+                "原子批量 PEQ 写入仅允许 1..={limit} 个频段，实际为 {}",
                 bands.len()
             ),
             Some(json!({
                 "reason": "peq_band_count_invalid",
                 "actualCount": bands.len(),
-                "expectedCount": PEQ_BAND_COUNT,
+                "expectedCount": limit,
             })),
         ));
     }
-    let mut seen = [false; PEQ_BAND_COUNT];
+    let mut seen = [false; PEQ_BAND_COUNT_MAX];
     for band in &bands {
-        validate_peq_band(band)?;
+        validate_peq_band_with_limit(band, limit)?;
         let idx = usize::from(band.index);
         if seen[idx] {
             return Err(CommandError::invalid_args(
@@ -975,13 +1030,13 @@ impl StudioState {
         }
     }
 
-    fn native_discovery_enabled(&self) -> bool {
+    pub(crate) fn native_discovery_enabled(&self) -> bool {
         self.enable_native_discovery
             && !is_native_discovery_disabled_by_env()
             && !self.has_dev_mock_controller()
     }
 
-    fn is_preview_active(&self) -> bool {
+    pub(crate) fn is_preview_active(&self) -> bool {
         self.allow_preview && self.preview_active.lock().is_ok_and(|guard| *guard)
     }
 
@@ -1133,9 +1188,12 @@ impl StudioState {
         allow_ble_scan: bool,
     ) -> Result<StudioSnapshotDto, CommandError> {
         if allow_native_discovery && !self.is_ota_active() {
-            let _guard = self.discovery_lock.lock().await;
-            let source = NativeDiscoverySource::default();
-            let _ = refresh_native_transports(ctrl, &source, allow_ble_scan).await;
+            // 若后台发现任务（例如 BLE 扫描）正持有 discovery_lock，则直接跳过重复探测并立即返回当前最新态，
+            // 避免阻塞首屏快照水合；扫描完成后会经 studio://snapshot-updated 推送设备连接态。
+            if let Ok(_guard) = self.discovery_lock.try_lock() {
+                let source = NativeDiscoverySource::default();
+                let _ = refresh_native_transports(ctrl, &source, allow_ble_scan).await;
+            }
         }
         let (has_hid, has_ble) = ctrl.transport_status().await;
         if has_hid || has_ble {
@@ -1288,7 +1346,8 @@ impl StudioState {
     }
 
     /// 面向前端主动拉取或点击「立即重试连接 / 刷新设备」：
-    /// 若存在真实后端，先清除手动预览覆写；优先快速探测 daemon/USB HID，若仍离线再补做一次 BLE 发现。
+    /// 若存在真实后端，先清除手动预览覆写；仅执行快速非阻塞的 daemon/USB HID 探测并立即返回权威快照
+    /// （含 `platform` 与 `preferences`），耗时的 BLE 发现交由后台异步监控任务完成后推送，绝不阻塞首屏。
     pub async fn refresh_snapshot_for_user_request(
         &self,
         on_snapshot_updated: Option<&SnapshotNotifier>,
@@ -1302,14 +1361,7 @@ impl StudioState {
             *flag = false;
         }
         let prev_revision = self.lock()?.revision;
-        let mut updated = self.refresh_snapshot_with_ble_scan(false).await?;
-        if !updated.connected
-            && self.native_discovery_enabled()
-            && !self.is_ota_active()
-            && !self.is_preview_active()
-        {
-            updated = self.refresh_snapshot_with_ble_scan(true).await?;
-        }
+        let updated = self.refresh_snapshot_with_ble_scan(false).await?;
         if updated.revision != prev_revision
             && let Some(cb) = on_snapshot_updated
         {
@@ -1454,7 +1506,16 @@ impl StudioState {
         })
     }
 
+    #[cfg(test)]
     pub fn set_master_volume(&self, volume: u8) -> Result<StudioSnapshotDto, CommandError> {
+        self.set_master_volume_preview(volume, false)
+    }
+
+    fn set_master_volume_preview(
+        &self,
+        volume: u8,
+        persist: bool,
+    ) -> Result<StudioSnapshotDto, CommandError> {
         if volume > MASTER_VOL_MAX {
             return Err(CommandError::invalid_args(
                 format!("主音量档位必须在 0..={MASTER_VOL_MAX} 之间，实际为 {volume}"),
@@ -1473,9 +1534,18 @@ impl StudioState {
                     "原厂 1.2.5 下高频音量写入会擦写不可更换的内部 SPI NOR Flash（ADR-002）；已硬锁止，请升级至 v2-lite/v2-full",
                 ));
             }
+            if !snap.capabilities.supports_hid_master_vol
+                && !snap.capabilities.supports_ble_gaia_f31
+            {
+                return Err(CommandError::unsupported_capability(
+                    "master_volume",
+                    FirmwareTrack::V2Full,
+                    snap.firmware_track,
+                ));
+            }
             snap.master_volume = volume;
             snap.volume_db = volume_step_to_db(volume);
-            if volume > 0 && snap.muted {
+            if !persist && volume > 0 && snap.muted {
                 snap.muted = false;
             }
             Ok(())
@@ -1489,6 +1559,15 @@ impl StudioState {
                 return Err(CommandError::flash_protection_blocked(
                     "set_mute",
                     "原厂 1.2.5 下通过 HID 0x23 反复静音会磨损内置 SPI NOR Flash（ADR-002）；请升级至 v2-lite/v2-full",
+                ));
+            }
+            if !snap.capabilities.supports_hid_master_vol
+                && !snap.capabilities.supports_ble_gaia_f31
+            {
+                return Err(CommandError::unsupported_capability(
+                    "master_volume",
+                    FirmwareTrack::V2Full,
+                    snap.firmware_track,
                 ));
             }
             snap.muted = muted;
@@ -1565,11 +1644,12 @@ impl StudioState {
         }
         self.mutate(|snap| {
             self.ensure_connected_for_local_write(snap)?;
-            if !snap.capabilities.supports_hid_auto_sleep {
-                return Err(CommandError::unsupported_capability(
-                    "off_timer",
-                    FirmwareTrack::V2Full,
-                    snap.firmware_track,
+            // 倒计时关机（HID 0x2E）属于全轨道支持的 USB HID 纯 RAM 原语，不依赖 v2-full 自动休眠，
+            // 仅要求当前具备有效 USB HID 链路（can_control_off_timer == true）。
+            if !snap.can_control_off_timer {
+                return Err(CommandError::device_not_found(
+                    "倒计时关机仅支持通过 USB-C 连接设置，纯蓝牙模式下不可用",
+                    Some(json!({ "reason": "hid_not_connected" })),
                 ));
             }
             snap.sleep.off_timer_enabled = enabled;
@@ -1595,12 +1675,21 @@ impl StudioState {
     }
 
     pub fn set_peq_band(&self, band: PeqBand) -> Result<StudioSnapshotDto, CommandError> {
-        validate_peq_band(&band)?;
+        let max_bands = usize::from(self.lock()?.capabilities.max_peq_bands);
+        validate_peq_band_with_limit(&band, max_bands)?;
         self.mutate(|snap| {
             self.ensure_connected_for_local_write(snap)?;
             snap.eq_preset = EqPreset::CustomPeq;
             if let Some(target) = snap.peq_bands.iter_mut().find(|b| b.index == band.index) {
                 *target = band;
+            } else {
+                let target_len = usize::from(band.index) + 1;
+                while snap.peq_bands.len() < target_len {
+                    #[allow(clippy::cast_possible_truncation)]
+                    let next_idx = snap.peq_bands.len() as u8;
+                    snap.peq_bands.push(PeqBand::off(next_idx));
+                }
+                snap.peq_bands[usize::from(band.index)] = band;
             }
             Ok(())
         })
@@ -1612,7 +1701,8 @@ impl StudioState {
         pre_gain_db: f32,
         _persist: bool,
     ) -> Result<StudioSnapshotDto, CommandError> {
-        let sorted = validate_and_sort_peq_bands(bands)?;
+        let max_bands = usize::from(self.lock()?.capabilities.max_peq_bands);
+        let sorted = validate_and_sort_peq_bands_with_limit(bands, max_bands)?;
         let valid_pre_gain = validate_pre_gain_db(pre_gain_db)?;
         self.mutate(|snap| {
             self.ensure_connected_for_local_write(snap)?;
@@ -1790,18 +1880,23 @@ impl StudioState {
                 )
             })?;
         }
+        let mut active_is_custom = false;
         if let Some(active_id) = preferences.active_theme_id.as_deref() {
             let trimmed = active_id.trim();
+            active_is_custom = preferences.custom_themes.iter().any(|t| t.id == trimmed);
             let exists = matches!(
                 trimmed,
                 "starlight-monitor" | "sakura-sky" | "vdsf-overdrive"
-            ) || preferences.custom_themes.iter().any(|t| t.id == trimmed);
+            ) || active_is_custom;
             if !exists {
                 preferences.active_theme_id = None;
             }
         }
         if preferences.theme == StudioTheme::VdsfOverdrive && !preferences.overdrive_unlocked {
             preferences.overdrive_unlocked = true;
+        }
+        if active_is_custom || preferences.theme == StudioTheme::VdsfOverdrive {
+            preferences.follow_system = false;
         }
         let mut guard = self.lock()?;
         self.pref_store
@@ -1875,6 +1970,7 @@ impl StudioState {
     pub async fn set_master_volume_async(
         &self,
         volume: u8,
+        persist: bool,
     ) -> Result<StudioSnapshotDto, CommandError> {
         if volume > MASTER_VOL_MAX {
             return Err(CommandError::invalid_args(
@@ -1887,33 +1983,62 @@ impl StudioState {
             ));
         }
         let mute_override = if volume > 0 { Some(false) } else { None };
+        let persistent_cmd =
+            VolumeCommand::absolute(volume, MuteAction::Unchanged, PersistenceMode::Persistent);
         match self.resolve_active_backend().await {
             ActiveBackend::Daemon(daemon) => {
-                daemon
-                    .set_master_volume(volume, mute_override, None)
-                    .await?;
-                self.mutate(|snap| {
-                    snap.connected = true;
-                    snap.master_volume = volume;
-                    snap.volume_db = volume_step_to_db(volume);
-                    if volume > 0 {
-                        snap.muted = false;
-                    }
-                    Ok(())
-                })
+                if persist {
+                    let (_, res) = daemon.apply_volume_command(persistent_cmd, None).await?;
+                    let applied_vol =
+                        require_daemon_rpc_u8(&res, "device.apply_volume_command", "volume")?;
+                    let applied_muted =
+                        require_daemon_rpc_bool(&res, "device.apply_volume_command", "muted")?;
+                    self.mutate(|snap| {
+                        snap.connected = true;
+                        snap.master_volume = applied_vol.min(MASTER_VOL_MAX);
+                        snap.volume_db = volume_step_to_db(snap.master_volume);
+                        snap.muted = applied_muted;
+                        Ok(())
+                    })
+                } else {
+                    daemon
+                        .set_master_volume(volume, mute_override, None)
+                        .await?;
+                    self.mutate(|snap| {
+                        snap.connected = true;
+                        snap.master_volume = volume;
+                        snap.volume_db = volume_step_to_db(volume);
+                        if volume > 0 {
+                            snap.muted = false;
+                        }
+                        Ok(())
+                    })
+                }
             }
             ActiveBackend::Controller(ctrl) => {
-                ctrl.set_master_volume(volume, mute_override).await?;
-                self.mutate(|snap| {
-                    snap.master_volume = volume;
-                    snap.volume_db = volume_step_to_db(volume);
-                    if volume > 0 {
-                        snap.muted = false;
-                    }
-                    Ok(())
-                })
+                if persist {
+                    let (level, muted) = ctrl.apply_volume_command(persistent_cmd).await?;
+                    self.mutate(|snap| {
+                        snap.master_volume = level.min(MASTER_VOL_MAX);
+                        snap.volume_db = volume_step_to_db(snap.master_volume);
+                        snap.muted = muted;
+                        Ok(())
+                    })
+                } else {
+                    ctrl.set_master_volume(volume, mute_override).await?;
+                    self.mutate(|snap| {
+                        snap.master_volume = volume;
+                        snap.volume_db = volume_step_to_db(volume);
+                        if volume > 0 {
+                            snap.muted = false;
+                        }
+                        Ok(())
+                    })
+                }
             }
-            ActiveBackend::Preview | ActiveBackend::None => self.set_master_volume(volume),
+            ActiveBackend::Preview | ActiveBackend::None => {
+                self.set_master_volume_preview(volume, persist)
+            }
         }
     }
 
@@ -1947,11 +2072,12 @@ impl StudioState {
         }
     }
 
-    /// 硬件原子相对音量步进（`HID 0x24 [0xFE, delta, 1]` / `GAIA F31 op 0x04`），
+    /// 硬件原子相对音量步进（`HID 0x24 [0xFE, delta, unmute_on_up]` / `GAIA F31 op 0x04`），
     /// 严格遵守固件规则：仅在 `delta > 0 && unmute_on_up` 时自动取消静音，`delta < 0` 绝不误解静音。
     pub async fn step_master_volume_async(
         &self,
         delta: i8,
+        unmute_on_up: bool,
     ) -> Result<StudioSnapshotDto, CommandError> {
         let max_delta = i8::try_from(MASTER_VOL_MAX).unwrap_or(16);
         if delta == 0 || delta < -max_delta || delta > max_delta {
@@ -1968,10 +2094,7 @@ impl StudioState {
         }
         match self.resolve_active_backend().await {
             ActiveBackend::Daemon(daemon) => {
-                let cmd = VolumeCommand::RelativeStep {
-                    delta,
-                    unmute_on_up: true,
-                };
+                let cmd = VolumeCommand::relative_step(delta, unmute_on_up);
                 let (_, res) = daemon.apply_volume_command(cmd, None).await?;
                 let applied_vol =
                     require_daemon_rpc_u8(&res, "device.apply_volume_command", "volume")?;
@@ -1986,7 +2109,7 @@ impl StudioState {
                 })
             }
             ActiveBackend::Controller(ctrl) => {
-                let (level, muted) = ctrl.step_master_volume(delta, true).await?;
+                let (level, muted) = ctrl.step_master_volume(delta, unmute_on_up).await?;
                 self.mutate(|snap| {
                     snap.master_volume = level;
                     snap.volume_db = volume_step_to_db(level);
@@ -2017,7 +2140,7 @@ impl StudioState {
                     .min(MASTER_VOL_MAX);
                 snap.master_volume = next_vol;
                 snap.volume_db = volume_step_to_db(next_vol);
-                if delta > 0 && snap.muted {
+                if delta > 0 && unmute_on_up && snap.muted {
                     snap.muted = false;
                 }
                 Ok(())
@@ -2375,7 +2498,8 @@ impl StudioState {
         &self,
         band: PeqBand,
     ) -> Result<StudioSnapshotDto, CommandError> {
-        validate_peq_band(&band)?;
+        let max_bands = usize::from(self.lock()?.capabilities.max_peq_bands);
+        validate_peq_band_with_limit(&band, max_bands)?;
         if !self.is_preview_active()
             && (self.controller.is_some()
                 || self.daemon_backend.is_some()
@@ -2384,6 +2508,14 @@ impl StudioState {
             let mut next_bands = self.lock()?.peq_bands.clone();
             if let Some(target) = next_bands.iter_mut().find(|b| b.index == band.index) {
                 *target = band;
+            } else {
+                let target_len = usize::from(band.index) + 1;
+                while next_bands.len() < target_len {
+                    #[allow(clippy::cast_possible_truncation)]
+                    let next_idx = next_bands.len() as u8;
+                    next_bands.push(PeqBand::off(next_idx));
+                }
+                next_bands[usize::from(band.index)] = band;
             }
             let pre_gain = self.lock()?.pre_gain_db;
             return self
@@ -2399,7 +2531,8 @@ impl StudioState {
         pre_gain_db: f32,
         persist: bool,
     ) -> Result<StudioSnapshotDto, CommandError> {
-        let sorted = validate_and_sort_peq_bands(bands)?;
+        let max_bands = usize::from(self.lock()?.capabilities.max_peq_bands);
+        let sorted = validate_and_sort_peq_bands_with_limit(bands, max_bands)?;
         let valid_pre_gain = validate_pre_gain_db(pre_gain_db)?;
         let sample_rate_hz = f64::from(self.lock()?.stream.sample_rate_hz.max(1));
 
@@ -2771,21 +2904,8 @@ impl StudioState {
         }
     }
 
-    pub async fn set_multipoint_enabled_async(
-        &self,
-        enabled: bool,
-    ) -> Result<StudioSnapshotDto, CommandError> {
-        if enabled {
-            return Err(CommandError::invalid_args(
-                "开启蓝牙一拖二 Labs 必须经显式风险与 LDAC 互斥确认",
-                Some(json!({ "reason": "multipoint_ldac_mutex" })),
-            ));
-        }
-        self.set_multipoint_labs_async(false, false, false).await
-    }
-
     // ========================================================================
-    // M2 新增 20 项冻结契约实现
+    // 扩展声学、社区与离线固件业务实现
     // ========================================================================
 
     pub fn solve_autoeq(
@@ -2798,9 +2918,26 @@ impl StudioState {
         solve_autoeq_command(req, default_rate)
     }
 
+    #[cfg(test)]
     pub fn import_apo_text(&self, text: &str) -> Result<ApoImportResult, CommandError> {
-        let _ = self;
-        import_apo_text_command(text)
+        let max_bands = self.lock().map_or(PEQ_BAND_COUNT, |g| {
+            usize::from(g.capabilities.max_peq_bands)
+        });
+        import_apo_text_command(text, max_bands)
+    }
+
+    pub fn import_apo_text_with_limit(
+        &self,
+        text: &str,
+        max_bands: Option<usize>,
+    ) -> Result<ApoImportResult, CommandError> {
+        let limit = match max_bands {
+            Some(n) => n,
+            None => self.lock().map_or(PEQ_BAND_COUNT, |g| {
+                usize::from(g.capabilities.max_peq_bands)
+            }),
+        };
+        import_apo_text_command(text, limit)
     }
 
     pub fn export_apo_text(
@@ -2888,6 +3025,26 @@ impl StudioState {
         self.community.list_tags().await
     }
 
+    pub async fn list_community_comments(
+        &self,
+        preset_id: &str,
+    ) -> Result<Vec<CommunityCommentDto>, CommandError> {
+        self.community.list_comments(preset_id).await
+    }
+
+    pub async fn post_community_comment(
+        &self,
+        preset_id: &str,
+        content: &str,
+    ) -> Result<CommunityCommentDto, CommandError> {
+        self.community.post_comment(preset_id, content).await
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cached_preset_comments_count(&self, preset_id: &str) -> Option<u32> {
+        self.community.cached_preset_comments_count(preset_id)
+    }
+
     pub async fn fetch_community_avatar(&self, path_or_url: &str) -> Result<String, CommandError> {
         self.community.fetch_avatar_data_url(path_or_url).await
     }
@@ -2928,10 +3085,7 @@ impl StudioState {
         let (fot_verified, fot_detail) = match &fot_result {
             Ok(info) => (
                 info.valid,
-                format!(
-                    "{} B · FOT\\0 · {} · {}",
-                    info.size_bytes, info.boot_tag, info.rom_product_id
-                ),
+                format!("{} B · {}", info.size_bytes, info.detected_profile.as_str()),
             ),
             Err(err) => {
                 let reason = err
@@ -2940,7 +3094,7 @@ impl StudioState {
                     .and_then(|d| d.get("reason"))
                     .and_then(Value::as_str)
                     .unwrap_or("fot_validation_failed");
-                (false, format!("FOT gate failed ({reason})"))
+                (false, format!("Firmware image check failed ({reason})"))
             }
         };
 
@@ -3011,35 +3165,35 @@ impl StudioState {
                 id: "ble_link".to_owned(),
                 passed: ble_connected,
                 detail: if daemon_unreachable {
-                    "Local mm3a-daemon is unreachable; cannot verify BLE FF15 link".to_owned()
+                    "Local device service is unreachable; cannot verify Bluetooth upgrade link"
+                        .to_owned()
                 } else if ble_connected {
-                    "BLE FF15 GATT service reachable".to_owned()
+                    "Wireless Bluetooth upgrade link ready".to_owned()
                 } else {
-                    "BLE FF15 link not connected".to_owned()
+                    "Bluetooth upgrade link not connected".to_owned()
                 },
             },
             OtaPreflightCheckItemDto {
                 id: "usb_unplugged".to_owned(),
                 passed: usb_disconnected,
                 detail: if daemon_unreachable {
-                    "Local mm3a-daemon is unreachable; cannot verify USB-C disconnect state (Fail-Closed)"
+                    "Local device service is unreachable; cannot verify USB-C cable status"
                         .to_owned()
                 } else if usb_disconnected {
                     "USB-C data cable physically disconnected".to_owned()
                 } else {
-                    "USB-C HID link still active; unplug USB-C before BLE OTA".to_owned()
+                    "USB-C cable still connected; unplug USB-C before wireless upgrade".to_owned()
                 },
             },
             OtaPreflightCheckItemDto {
                 id: "gaia_core".to_owned(),
                 passed: gaia_core_verified,
                 detail: if daemon_unreachable {
-                    "Local mm3a-daemon is unreachable; cannot verify GAIA F0 CORE identity"
-                        .to_owned()
+                    "Local device service is unreachable; cannot verify speaker identity".to_owned()
                 } else if gaia_core_verified {
-                    "GAIA F0 CORE identity verified (MOONDROP MM3A)".to_owned()
+                    "Speaker identity verified over Bluetooth (MOONDROP MM3A)".to_owned()
                 } else {
-                    "GAIA F0 CORE identity not yet verified over BLE".to_owned()
+                    "Speaker identity not yet verified over Bluetooth".to_owned()
                 },
             },
             OtaPreflightCheckItemDto {
@@ -3049,7 +3203,7 @@ impl StudioState {
                     "AC mains supply ready (manual confirmation still required in checklist)"
                         .to_owned()
                 } else {
-                    "Connect MM3A over BLE and confirm stable AC mains supply".to_owned()
+                    "Connect MM3A over Bluetooth and confirm stable AC mains supply".to_owned()
                 },
             },
             OtaPreflightCheckItemDto {
@@ -3247,7 +3401,30 @@ impl StudioState {
                     .flash_fot_ble(&fot_bytes, ctx, &cfg, Some(progress_tx))
                     .await;
                 let _ = watch_task.await;
-                let report = flash_res?;
+                let report = match flash_res {
+                    Ok(report) => report,
+                    Err(err) => {
+                        // 刷写中途任意失败必须显式推进至 failed 终态，避免 snap.ota 滞留
+                        // handshaking/streaming 导致主窗退出拦截与 UI 控件永久锁死。
+                        let prev = self.inner.lock().map_or_default(|g| g.ota.clone());
+                        let failed = OtaStatusDto {
+                            phase: "failed".to_owned(),
+                            blocks_sent: prev.blocks_sent,
+                            total_blocks: prev.total_blocks.max(1),
+                            min_post_commit_hold_ms: prev
+                                .min_post_commit_hold_ms
+                                .max(OTA_MIN_POST_COMMIT_HOLD_MS),
+                            hold_remaining_ms: 0,
+                            last_error: Some(err.to_string()),
+                        };
+                        apply_ota_status_and_notify(
+                            &self.inner,
+                            on_snapshot_updated.as_ref(),
+                            failed,
+                        );
+                        return Err(err.into());
+                    }
+                };
                 let status = OtaStatusDto {
                     phase: "completed".to_owned(),
                     blocks_sent: report.blocks_written,
@@ -3750,7 +3927,7 @@ impl StudioState {
         snap: &StudioSnapshotDto,
         ram_entries: Option<&[mm3a_core::RamSnapshotEntry]>,
     ) -> Result<DebugRamSnapshotDto, CommandError> {
-        // W10 P0-2 / D-11: 当存在真机硬件实读（`ram_entries.is_some()`）时，必须严检 `V2CfgRam.raw_hex`
+        // 当存在真机硬件实读（`ram_entries.is_some()`）时，必须严检 `V2CfgRam.raw_hex`
         // 合法且 >= 16 B，绝不允许回退到本地缓存伪造；仅在无硬件实读（预览模式 `None`）时由快照投影。
         let (nvram_page0_hex, crc8_byte, v2_flags_byte) = if let Some(list) = ram_entries {
             let bytes = list
@@ -4642,5 +4819,35 @@ pub async fn run_host_connection_loop<F, Fut, G>(
         } else {
             tokio::time::sleep(poll_interval).await;
         }
+    }
+}
+
+/// 最近一次存储启动/手动维护报告的状态容器（物理隔离 L4 密钥库，不持有任何凭据引用）。
+#[derive(Debug)]
+pub struct StorageMaintenanceState {
+    last_report: Mutex<mm3a_storage::MaintenanceReport>,
+}
+
+impl StorageMaintenanceState {
+    pub fn new(initial: mm3a_storage::MaintenanceReport) -> Self {
+        Self {
+            last_report: Mutex::new(initial),
+        }
+    }
+
+    pub fn snapshot(&self) -> Result<mm3a_storage::MaintenanceReport, CommandError> {
+        self.last_report
+            .lock()
+            .map(|guard| guard.clone())
+            .map_err(|_| CommandError::internal("存储维护状态锁异常中断"))
+    }
+
+    pub fn update(&self, report: mm3a_storage::MaintenanceReport) -> Result<(), CommandError> {
+        let mut guard = self
+            .last_report
+            .lock()
+            .map_err(|_| CommandError::internal("存储维护状态锁异常中断"))?;
+        *guard = report;
+        Ok(())
     }
 }

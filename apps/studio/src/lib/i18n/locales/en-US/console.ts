@@ -33,6 +33,24 @@ export const consoleMessages = {
     upgradeToV2Full: 'Upgrade to v2-full',
     masterVolumeLabel: (maxStep: number) => `Hardware Master Volume (0–${maxStep} steps)`,
     masterVolumeAriaLabel: 'Master volume',
+    volumeModeAriaLabel: 'Select volume control mode: absolute or relative',
+    volumeModeAbsoluteLabel: 'Absolute',
+    volumeModeRelativeLabel: 'Relative',
+    absolutePresetsAriaLabel: 'Quick absolute volume targets',
+    absolutePresetAriaLabel: (percent: number, step: number) =>
+      `Set volume to ${percent}% (step ${step})`,
+    absolutePersistenceLabel: 'Startup default',
+    absoluteModeHint:
+      'Jumps directly to a target volume step, with an option to save it as the startup default.',
+    relativeIndicatorAriaLabel: 'Live speaker volume level indicator',
+    relativeStepFeedback: (deltaText: string, resultVolume: number, maxStep: number) =>
+      `${deltaText} -> ${resultVolume}/${maxStep}`,
+    relativeUnmuteOnUpTitle: 'Unmute when increasing volume',
+    relativeUnmuteOnUpDesc:
+      'When off, stepping up adjusts the level silently while keeping mute active',
+    relativeUnmuteOnUpAriaLabel: 'Automatically unmute when stepping volume up',
+    relativeModeHint:
+      'Adjusts incrementally from the speaker live level without overriding knob or Bluetooth changes, session only.',
     lrBalanceLabel: 'Fine L/R Balance (0.05 dB steps)',
     lrBalanceCenter: 'Center 0.00 dB',
     lrBalanceReset: 'Reset',
@@ -53,6 +71,57 @@ export const consoleMessages = {
     btGameAriaLabel: '60ms Bluetooth game mode',
     quickEqTitle: 'Quick EQ Presets',
     openPeqLink: 'Open 8-Band PEQ ->',
+  },
+  quickPeq: {
+    sectionTitle: 'My Quick Tunings',
+    addButton: 'Add',
+    manageButton: 'Manage',
+    emptyHint:
+      'Pin workbench drafts, MM3A curated presets, or community favorites here for one-click switching',
+    previewOnlyHint:
+      'USB control channel unavailable; clicking a quick profile loads it into the workbench preview',
+    editInWorkbenchTooltip: 'Fine-tune in workbench',
+    applyTooltip: (name: string) => `Apply quick tuning: ${name}`,
+    previewTooltip: (name: string) => `Load in workbench preview: ${name}`,
+    modalTitle: 'Manage Console Quick Tunings',
+    modalSubtitle:
+      'Switch saved tunings in one click via the custom PEQ slot, with quick import from workbench, curated presets, and community favorites',
+    tabWorkbench: 'From Workbench',
+    tabCurated: 'MM3A Presets',
+    tabFavorites: 'Favorites',
+    namePlaceholder: 'Name this quick profile (e.g. Late Night Desk / Crisp Vocal)',
+    saveCurrentButton: 'Save Quick Profile',
+    workbenchSummary: (activeBands: number, preGainText: string) =>
+      `Current workbench: ${activeBands} active filters · Pre-gain ${preGainText} dB`,
+    addToQuick: 'Add',
+    addedToQuick: 'Added',
+    favoritesEmptyHint:
+      'No community favorites yet. Favorite any tuning in the community gallery to pin it here',
+    goToCommunityFavorites: 'Open Community Favorites',
+    savedListTitle: (count: number, max: number) => `Saved Quick Profiles (${count}/${max})`,
+    savedListEmpty: 'No quick profiles saved yet. Add one from the sources above',
+    sourceBadges: {
+      custom: 'Custom',
+      curated: 'Curated',
+      community: 'Community',
+    },
+    bandSummary: (activeBands: number, preGainText: string) =>
+      `${activeBands} bands · ${preGainText} dB`,
+    moveUpAria: 'Move up',
+    moveDownAria: 'Move down',
+    renameAria: 'Rename profile',
+    renameConfirmAria: 'Confirm rename',
+    renameCancelAria: 'Cancel rename',
+    editWorkbenchAria: 'Edit in workbench',
+    deleteAria: 'Delete profile',
+    applyNowButton: 'Apply',
+    closeButton: 'Done',
+    errors: {
+      emptyName: 'Enter a name for this quick profile',
+      duplicateName: 'A quick profile with this name already exists',
+      limitReached: (max: number) =>
+        `Up to ${max} quick profiles can be saved. Remove an unused one first`,
+    },
   },
   vuMeter: {
     title: 'LIVE STEREO LEVEL · VU METER',

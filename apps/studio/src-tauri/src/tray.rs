@@ -9,6 +9,7 @@
 //!    失焦防抖放宽至 320 ms；Linux 禁用无边框透明以规避 `WebKitGTK` 黑角渲染缺陷；
 //! 5. 语言切换时单次事件循环内同步重建托盘菜单、Tooltip 以及 `main` / `popover` 原生窗口标题。
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -27,6 +28,8 @@ use crate::state::StudioState;
 
 pub const MAIN_WINDOW_LABEL: &str = "main";
 pub const POPOVER_WINDOW_LABEL: &str = "popover";
+/// 主窗口 Ready-to-Show 安全兜底延时：即便前端未完成握手，也会在此超时后自动显示，杜绝永久隐藏。
+pub const MAIN_WINDOW_READY_FALLBACK_MS: u64 = 900;
 /// 刷机或 ≥5 s 保连期间拦截关闭/退出时向双窗口广播的状态提示事件名。
 pub const OTA_EXIT_BLOCKED_EVENT: &str = "studio://ota-exit-blocked";
 /// 从托盘快捷浮窗定向导航主控台目标页签的事件名。
@@ -292,8 +295,11 @@ fn notify_ota_exit_blocked(app: &AppHandle) {
 fn attach_main_close_interceptor(app: &AppHandle, main_window: &WebviewWindow) {
     let main_for_close = main_window.clone();
     let app_for_close = app.clone();
-    main_window.on_window_event(move |event| {
-        if let WindowEvent::CloseRequested { api, .. } = event {
+    main_window.on_window_event(move |event| match event {
+        WindowEvent::ThemeChanged(_) => {
+            crate::liquid_glass::handle_system_theme_changed(&app_for_close, MAIN_WINDOW_LABEL);
+        }
+        WindowEvent::CloseRequested { api, .. } => {
             let (ota_active, minimize_to_tray) = app_for_close
                 .try_state::<StudioState>()
                 .map_or((false, true), |st| {
@@ -320,6 +326,7 @@ fn attach_main_close_interceptor(app: &AppHandle, main_window: &WebviewWindow) {
                 }
             }
         }
+        _ => {}
     });
 }
 
@@ -381,36 +388,126 @@ pub fn focus_main_window(app: &AppHandle) -> Result<(), CommandError> {
     focus_main_window_tab(app, None)
 }
 
+/// 主窗口 Ready-to-Show 幂等状态机：确保首帧就绪或兜底定时器仅触发一次显示，
+/// 不在用户主动最小化到托盘后误拉起窗口，并在窗口被销毁重建时重置。
+#[derive(Debug, Default)]
+pub struct MainWindowReadyState {
+    shown_once: AtomicBool,
+    focus_on_ready: AtomicBool,
+}
+
+impl MainWindowReadyState {
+    /// 重建已销毁的主窗口前重置就绪门控，使新 `WebView` 可走完整的 Ready-to-Show 握手。
+    pub fn reset_for_new_window(&self, focus_on_ready: bool) {
+        self.focus_on_ready.store(focus_on_ready, Ordering::Release);
+        self.shown_once.store(false, Ordering::Release);
+    }
+
+    /// 记录主窗口已由显式用户操作展示，防止滞后的就绪回调或兜底定时器再次触发。
+    pub fn mark_shown(&self) {
+        self.shown_once.store(true, Ordering::Release);
+        self.focus_on_ready.store(false, Ordering::Release);
+    }
+
+    /// 原子认领首次显示权：首次调用返回 `Some(should_focus)`，后续重复调用恒返回 `None`。
+    pub fn claim_initial_show(&self) -> Option<bool> {
+        if self.shown_once.swap(true, Ordering::AcqRel) {
+            return None;
+        }
+        Some(self.focus_on_ready.swap(false, Ordering::AcqRel))
+    }
+}
+
+/// 前端完成首份快照、主题与玻璃水合并完成首帧排版后触发的幂等 Ready-to-Show 入口。
+pub fn notify_main_window_ready(app: &AppHandle) -> bool {
+    let should_focus = if let Some(ready_state) = app.try_state::<MainWindowReadyState>() {
+        match ready_state.claim_initial_show() {
+            Some(focus) => focus,
+            None => return false,
+        }
+    } else {
+        false
+    };
+
+    let Some(main_window) = app.get_webview_window(MAIN_WINDOW_LABEL) else {
+        return false;
+    };
+    if !main_window.is_visible().unwrap_or(false) {
+        let _ = main_window.show();
+    }
+    if should_focus {
+        let _ = main_window.unminimize();
+        let _ = main_window.set_focus();
+    }
+    true
+}
+
+/// 启动一次性主窗口就绪兜底异步任务：在 `MAIN_WINDOW_READY_FALLBACK_MS` 后若仍未展现则强制显示。
+pub fn spawn_main_window_ready_fallback(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(MAIN_WINDOW_READY_FALLBACK_MS)).await;
+        let _ = notify_main_window_ready(&app);
+    });
+}
+
+/// 统一收口主窗口冷启动与关闭重建的生命周期：设置标题、绑定关闭/主题拦截、
+/// 施加原生液态玻璃并武装 Ready-to-Show 兜底定时显示。
+fn attach_main_window_lifecycle(
+    app: &AppHandle,
+    main_window: &WebviewWindow,
+    title: &str,
+    focus_on_ready: bool,
+) {
+    if let Some(ready_state) = app.try_state::<MainWindowReadyState>() {
+        ready_state.reset_for_new_window(focus_on_ready);
+    }
+    let _ = main_window.set_title(title);
+    attach_main_close_interceptor(app, main_window);
+    if let Err(err) =
+        crate::liquid_glass::reapply_window_liquid_glass_for_label(app, MAIN_WINDOW_LABEL)
+    {
+        eprintln!(
+            "初始化窗口 `{MAIN_WINDOW_LABEL}` 原生液态玻璃失败，已回退至跨平台光学引擎：{}",
+            err.message
+        );
+    }
+    spawn_main_window_ready_fallback(app.clone());
+}
+
+fn build_rebuilt_main_window(app: &AppHandle, title: &str) -> Result<WebviewWindow, CommandError> {
+    let builder =
+        WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::App("index.html".into()))
+            .title(title)
+            .inner_size(MAIN_WINDOW_DEFAULT_SIZE.0, MAIN_WINDOW_DEFAULT_SIZE.1)
+            .min_inner_size(MAIN_WINDOW_MIN_SIZE.0, MAIN_WINDOW_MIN_SIZE.1)
+            .center()
+            .resizable(true)
+            .visible(false);
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .transparent(true)
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true);
+    builder
+        .build()
+        .map_err(|err| CommandError::internal(format!("重建主控台窗口失败：{err}")))
+}
+
 /// 拉起并聚焦主控台窗口，可选广播 `studio://navigate` 事件直达指定页签（如 `settings` / `console`）。
 pub fn focus_main_window_tab(app: &AppHandle, tab: Option<&str>) -> Result<(), CommandError> {
     let strings = tray_strings(current_locale(app));
     if let Some(main) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+        if let Some(ready_state) = app.try_state::<MainWindowReadyState>() {
+            ready_state.mark_shown();
+        }
         let _ = main.set_title(strings.main_window_title);
         let _ = main.show();
         let _ = main.unminimize();
         let _ = main.set_focus();
     } else {
-        // 当用户曾关闭驻留托盘并关闭主窗口时，允许从托盘安全重建主控台窗口。
-        let builder =
-            WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::App("index.html".into()))
-                .title(strings.main_window_title)
-                .inner_size(MAIN_WINDOW_DEFAULT_SIZE.0, MAIN_WINDOW_DEFAULT_SIZE.1)
-                .min_inner_size(MAIN_WINDOW_MIN_SIZE.0, MAIN_WINDOW_MIN_SIZE.1)
-                .center()
-                .resizable(true)
-                .visible(true);
-        #[cfg(target_os = "macos")]
-        let builder = builder.transparent(true);
-        let rebuilt = builder
-            .build()
-            .map_err(|err| CommandError::internal(format!("重建主控台窗口失败：{err}")))?;
-        attach_main_close_interceptor(app, &rebuilt);
-        if let Err(err) =
-            crate::liquid_glass::reapply_window_liquid_glass_for_label(app, MAIN_WINDOW_LABEL)
-        {
-            eprintln!("重建主控台窗口后重放原生液态玻璃失败：{}", err.message);
-        }
-        let _ = rebuilt.set_focus();
+        // 当用户曾关闭驻留托盘并关闭主窗口时，按与冷启动一致的 Overlay 与 Ready-to-Show 形态安全重建。
+        let rebuilt = build_rebuilt_main_window(app, strings.main_window_title)?;
+        attach_main_window_lifecycle(app, &rebuilt, strings.main_window_title, true);
     }
     if let Some(target_tab) = tab.map(str::trim).filter(|t| !t.is_empty()) {
         let _ = app.emit(NAVIGATE_EVENT, json!({ "tab": target_tab }));
@@ -483,29 +580,19 @@ fn toggle_tray_popover(
     }
 }
 
-pub fn setup_desktop_tray(app: &mut App) -> tauri::Result<()> {
-    let strings = tray_strings(current_locale(app.handle()));
-    let (initial_pinned, _) = current_popover_prefs(app.handle());
-    let is_wayland = is_wayland_session();
-
-    if let Some(main_window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
-        let _ = main_window.set_title(strings.main_window_title);
-        attach_main_close_interceptor(app.handle(), &main_window);
-    }
-
-    let tracker = Arc::new(Mutex::new(PopoverToggleTracker::with_debounce(
-        popover_blur_debounce(is_wayland),
-    )));
-    #[cfg(feature = "dev-debug")]
-    app.manage(ManagedPopoverTracker(Arc::clone(&tracker)));
-
+fn setup_popover_window(
+    app: &mut App,
+    title: &str,
+    initial_pinned: bool,
+    tracker: &Arc<Mutex<PopoverToggleTracker>>,
+) -> tauri::Result<()> {
     // 桌面端预热隐藏的无边框浮窗（popover）以消除首次呼出托盘的启动延迟；移动端不构建此模块。
     let popover_window = WebviewWindowBuilder::new(
         app,
         POPOVER_WINDOW_LABEL,
         WebviewUrl::App("tray.html".into()),
     )
-    .title(strings.popover_window_title)
+    .title(title)
     .inner_size(POPOVER_WINDOW_SIZE.0, POPOVER_WINDOW_SIZE.1)
     .resizable(false)
     .decorations(false)
@@ -515,10 +602,23 @@ pub fn setup_desktop_tray(app: &mut App) -> tauri::Result<()> {
     .visible(false)
     .build()?;
 
+    if let Err(err) = crate::liquid_glass::reapply_window_liquid_glass_for_label(
+        app.handle(),
+        POPOVER_WINDOW_LABEL,
+    ) {
+        eprintln!(
+            "初始化窗口 `{POPOVER_WINDOW_LABEL}` 原生液态玻璃失败，已回退至跨平台光学引擎：{}",
+            err.message
+        );
+    }
+
     let popover_for_blur = popover_window.clone();
     let app_for_blur = app.handle().clone();
-    let tracker_for_blur = Arc::clone(&tracker);
+    let tracker_for_blur = Arc::clone(tracker);
     popover_window.on_window_event(move |event| match event {
+        WindowEvent::ThemeChanged(_) => {
+            crate::liquid_glass::handle_system_theme_changed(&app_for_blur, POPOVER_WINDOW_LABEL);
+        }
         WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
             crate::mascot::on_popover_geometry_changed(&app_for_blur);
         }
@@ -541,6 +641,26 @@ pub fn setup_desktop_tray(app: &mut App) -> tauri::Result<()> {
         }
         _ => {}
     });
+
+    Ok(())
+}
+
+pub fn setup_desktop_tray(app: &mut App) -> tauri::Result<()> {
+    let strings = tray_strings(current_locale(app.handle()));
+    let (initial_pinned, _) = current_popover_prefs(app.handle());
+    let is_wayland = is_wayland_session();
+
+    if let Some(main_window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+        attach_main_window_lifecycle(app.handle(), &main_window, strings.main_window_title, false);
+    }
+
+    let tracker = Arc::new(Mutex::new(PopoverToggleTracker::with_debounce(
+        popover_blur_debounce(is_wayland),
+    )));
+    #[cfg(feature = "dev-debug")]
+    app.manage(ManagedPopoverTracker(Arc::clone(&tracker)));
+
+    setup_popover_window(app, strings.popover_window_title, initial_pinned, &tracker)?;
 
     let menu = build_tray_menu(app.handle(), strings)?;
     let tray_icon = tauri::include_image!("icons/tray-icon.png");
@@ -647,5 +767,25 @@ mod tests {
             &mut tracker,
             t0 + Duration::from_millis(250)
         ));
+    }
+
+    #[test]
+    fn main_window_ready_state_is_idempotent_and_resets_on_rebuild() {
+        let ready = MainWindowReadyState::default();
+
+        // 冷启动首次认领返回 Some(false)（展示但不强抢焦点），二次认领为 None（严格幂等）。
+        assert_eq!(ready.claim_initial_show(), Some(false));
+        assert_eq!(ready.claim_initial_show(), None);
+        assert_eq!(ready.claim_initial_show(), None);
+
+        // 窗口销毁重建后重置门控并标记需要聚焦。
+        ready.reset_for_new_window(true);
+        assert_eq!(ready.claim_initial_show(), Some(true));
+        assert_eq!(ready.claim_initial_show(), None);
+
+        // 若用户在就绪前已通过托盘或单实例显式拉起窗口，mark_shown 阻止兜底定时器重复触发。
+        ready.reset_for_new_window(false);
+        ready.mark_shown();
+        assert_eq!(ready.claim_initial_show(), None);
     }
 }

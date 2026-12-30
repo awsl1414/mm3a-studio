@@ -1,9 +1,20 @@
 <script lang="ts">
-import { AlertCircle, ArrowUpDown, Globe, Loader2, RefreshCw, Search, X } from '@lucide/svelte';
+import {
+  AlertCircle,
+  ArrowUpDown,
+  Globe,
+  Loader2,
+  RefreshCw,
+  Search,
+  Star,
+  Trash2,
+  X,
+} from '@lucide/svelte';
 import { deviceStore, i18nStore } from '../../lib/stores';
 import type { CommunityPresetRemoteDto, CommunityScope, CommunitySortMode } from '../../lib/types';
 import { LiquidGlassSegment, SectionCard, StatusBanner } from '../ui';
 import CommunityAccountBanner from './CommunityAccountBanner.svelte';
+import CommunityCommentsModal from './CommunityCommentsModal.svelte';
 import CommunityPresetCard from './CommunityPresetCard.svelte';
 import CommunityPublishModal from './CommunityPublishModal.svelte';
 
@@ -17,6 +28,7 @@ interface Props {
 let { publishModalOpen, onPublishModalChange, onPreviewPreset, onWritePreset }: Props = $props();
 
 let authModalOpen = $state(false);
+let commentsModalPreset = $state<CommunityPresetRemoteDto | null>(null);
 let actionPending = $state(false);
 let localSearch = $state(deviceStore.communitySearchQuery);
 
@@ -33,11 +45,11 @@ let tagSegmentItems = $derived([
 ]);
 let tagLabelLookup = $derived(new Map(tagSegmentItems.map((entry) => [entry.id, entry.label])));
 const SORT_MODES: readonly CommunitySortMode[] = [
-  'recommended',
+  'downloads',
   'likes',
   'favorites',
-  'downloads',
   'comments',
+  'recommended',
 ];
 
 function scopeLabel(scope: CommunityScope): string {
@@ -62,6 +74,13 @@ let hasActiveFilters = $derived(
 async function handleSearchSubmit(): Promise<void> {
   if (busy) return;
   await deviceStore.searchCommunityPresets(localSearch);
+}
+
+function handleScopeChange(scope: CommunityScope): void {
+  deviceStore.setCommunityScope(scope);
+  if (scope === 'favorites') {
+    void deviceStore.refreshFavoriteCommunityPresets();
+  }
 }
 
 function handleClearFilters(): void {
@@ -136,7 +155,7 @@ function handleOpenPublishRequest(): void {
         accent="cyan"
         trackClass="max-w-full rounded-xl p-0.5"
         itemClass="flex items-center justify-center rounded-lg px-2.5 py-1.5 text-xs font-medium"
-        onChange={(scope) => deviceStore.setCommunityScope(scope)}
+        onChange={handleScopeChange}
       >
         {#snippet item({ item: entry, active })}
           <span class={active ? 'text-accent-cyan' : 'text-studio-muted'}>
@@ -253,6 +272,70 @@ function handleOpenPublishRequest(): void {
     {/if}
   </div>
 
+  <!-- 我的收藏管理栏 -->
+  {#if deviceStore.communityScope === 'favorites'}
+    <div
+      data-testid="community-favorites-toolbar"
+      class="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-accent-amber/30 bg-accent-amber/8 px-3.5 py-2.5"
+    >
+      <div class="flex min-w-0 items-center gap-2.5">
+        <div class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-accent-amber/35 bg-accent-amber/12 text-accent-amber">
+          <Star class="h-3.5 w-3.5" fill="currentColor" />
+        </div>
+        <div class="min-w-0">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-xs font-semibold text-studio-ink">
+              {m.eq.community.favoritesManageTitle}
+            </span>
+            <span class="rounded-md border border-studio-border-soft bg-studio-surface px-1.5 py-0.5 font-mono text-[10.5px] text-studio-muted tabular-nums">
+              {m.eq.community.favoritesManageCount(deviceStore.allFavoriteCommunityPresets.length)}
+            </span>
+          </div>
+          <p class="mt-0.5 text-[11px] text-studio-muted">
+            {deviceStore.communitySession.signedIn
+              ? m.eq.community.favoritesManageCloudHint
+              : m.eq.community.favoritesManageGuestHint}
+          </p>
+        </div>
+      </div>
+
+      <div class="flex shrink-0 flex-wrap items-center gap-1.5">
+        {#if deviceStore.staleLocalFavoriteCount > 0}
+          <button
+            type="button"
+            disabled={busy}
+            onclick={() => deviceStore.pruneStaleLocalFavorites()}
+            class="studio-btn-secondary studio-focus-ring studio-disabled-surface inline-flex items-center gap-1 rounded-xl border border-studio-border bg-studio-surface px-2.5 py-1.5 text-[11px] font-medium text-studio-muted hover:text-studio-ink"
+          >
+            <Trash2 class="h-3 w-3 text-accent-rose" />
+            <span>{m.eq.community.favoritesManagePruneStale(deviceStore.staleLocalFavoriteCount)}</span>
+          </button>
+        {/if}
+
+        {#if !deviceStore.communitySession.signedIn}
+          <button
+            type="button"
+            onclick={() => (authModalOpen = true)}
+            class="studio-btn-glass studio-focus-ring inline-flex items-center gap-1 rounded-xl border border-accent-amber/45 bg-accent-amber/12 px-2.5 py-1.5 text-[11px] font-medium text-accent-amber hover:bg-accent-amber/20"
+          >
+            <span>{m.eq.community.favoritesManageSignIn}</span>
+          </button>
+        {/if}
+
+        <button
+          type="button"
+          disabled={busy}
+          data-testid="community-favorites-refresh-btn"
+          onclick={() => void deviceStore.refreshFavoriteCommunityPresets()}
+          class="studio-btn-secondary studio-focus-ring studio-disabled-surface inline-flex items-center gap-1.5 rounded-xl border border-studio-border bg-studio-surface px-2.5 py-1.5 text-[11px] font-medium text-studio-ink hover:bg-studio-elevated"
+        >
+          <RefreshCw class={`h-3 w-3 ${deviceStore.communityLoading ? 'animate-spin' : ''}`} />
+          <span>{m.eq.community.favoritesManageRefresh}</span>
+        </button>
+      </div>
+    </div>
+  {/if}
+
   <!-- 社区错误横幅 -->
   {#if deviceStore.communityError}
     <StatusBanner variant="danger" compact>
@@ -327,10 +410,12 @@ function handleOpenPublishRequest(): void {
           {preset}
           {busy}
           canDelete={deviceStore.communityScope === 'mine' && deviceStore.communitySession.signedIn}
+          inFavoritesView={deviceStore.communityScope === 'favorites'}
           onPreview={onPreviewPreset}
           onWrite={onWritePreset}
           onToggleLike={(id) => void handleToggleLike(id)}
           onToggleFavorite={(id) => void handleToggleFavorite(id)}
+          onOpenComments={(target) => (commentsModalPreset = target)}
           onDelete={(id) => void handleDeletePreset(id)}
         />
       {/each}
@@ -342,4 +427,19 @@ function handleOpenPublishRequest(): void {
   open={publishModalOpen}
   onOpenChange={onPublishModalChange}
   onRequireSignIn={() => (authModalOpen = true)}
+/>
+
+<CommunityCommentsModal
+  open={commentsModalPreset !== null}
+  preset={commentsModalPreset}
+  onOpenChange={(nextOpen) => {
+    if (!nextOpen) {
+      commentsModalPreset = null;
+    }
+  }}
+  {onPreviewPreset}
+  onRequireSignIn={() => {
+    commentsModalPreset = null;
+    authModalOpen = true;
+  }}
 />

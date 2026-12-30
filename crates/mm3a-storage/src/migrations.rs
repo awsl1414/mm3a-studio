@@ -1,0 +1,374 @@
+//! SQLite 连接 PRAGMA 初始化、`PRAGMA user_version` 显式顺序迁移、升级前备份与一致性体检。
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use rusqlite::backup::Backup;
+use rusqlite::{Connection, TransactionBehavior};
+use serde::{Deserialize, Serialize};
+
+use crate::error::{StorageError, StorageResult};
+use crate::paths::DB_FILE_NAME;
+
+/// 当前引擎支持的最高 Schema 版本号。
+pub const LATEST_SCHEMA_VERSION: u32 = 1;
+/// 升级前保留的 `mm3a.db.pre-v*.bak` 历史备份数量上限。
+pub const MAX_MIGRATION_BACKUPS: usize = 2;
+/// 多进程 WAL 锁竞争默认超时（毫秒）。
+pub const DEFAULT_BUSY_TIMEOUT_MS: u32 = 5_000;
+/// 默认页面缓存大小（负值表示 KiB，`-8000` 约 8 MB）。
+pub const DEFAULT_CACHE_SIZE_KIB: i32 = -8_000;
+
+/// v1 核心业务 Schema（8 张 `STRICT` 表与查询索引）。
+const MIGRATION_V1_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS peq_profiles (
+    id                 TEXT    PRIMARY KEY NOT NULL,
+    kind               TEXT    NOT NULL CHECK (kind IN ('stash', 'quick_peq', 'user_preset')),
+    name               TEXT    NOT NULL CHECK (length(trim(name)) BETWEEN 1 AND 64),
+    source_kind        TEXT    NOT NULL DEFAULT 'custom' CHECK (source_kind IN ('custom', 'curated', 'community', 'ai', 'autoeq')),
+    source_id          TEXT,
+    band_count         INTEGER NOT NULL CHECK (band_count BETWEEN 1 AND 32),
+    pre_gain_db        REAL    NOT NULL CHECK (pre_gain_db >= -128.0 AND pre_gain_db <= 0.0),
+    bands_json         TEXT    NOT NULL,
+    tags_json          TEXT    NOT NULL DEFAULT '[]',
+    sort_order         INTEGER NOT NULL DEFAULT 0,
+    is_pinned_console  INTEGER NOT NULL DEFAULT 0 CHECK (is_pinned_console IN (0, 1)),
+    created_at         INTEGER NOT NULL,
+    updated_at         INTEGER NOT NULL
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_peq_profiles_kind_order
+    ON peq_profiles (kind, sort_order ASC, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_peq_profiles_pinned
+    ON peq_profiles (is_pinned_console, sort_order ASC) WHERE is_pinned_console = 1;
+CREATE INDEX IF NOT EXISTS idx_peq_profiles_source
+    ON peq_profiles (source_kind, source_id) WHERE source_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS custom_target_curves (
+    id          TEXT    PRIMARY KEY NOT NULL,
+    name        TEXT    NOT NULL CHECK (length(trim(name)) BETWEEN 1 AND 64),
+    points_json TEXT    NOT NULL,
+    tags_json   TEXT    NOT NULL DEFAULT '["Custom"]',
+    source_note TEXT    NOT NULL DEFAULT '',
+    created_at  INTEGER NOT NULL,
+    updated_at  INTEGER NOT NULL
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_custom_target_curves_updated
+    ON custom_target_curves (updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS room_measurements (
+    id                TEXT    PRIMARY KEY NOT NULL,
+    name              TEXT    NOT NULL CHECK (length(trim(name)) BETWEEN 1 AND 64),
+    room_label        TEXT    NOT NULL DEFAULT '',
+    channel_mode      TEXT    NOT NULL DEFAULT 'stereo' CHECK (channel_mode IN ('stereo', 'left', 'right')),
+    sample_rate_hz    INTEGER NOT NULL CHECK (sample_rate_hz > 0),
+    smoothing_oct     INTEGER NOT NULL DEFAULT 6,
+    points_json       TEXT    NOT NULL,
+    ir_summary_json   TEXT    NOT NULL DEFAULT '{}',
+    mic_cal_name      TEXT,
+    created_at        INTEGER NOT NULL,
+    updated_at        INTEGER NOT NULL
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_room_measurements_updated
+    ON room_measurements (updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS community_favorites_cache (
+    preset_id        TEXT    PRIMARY KEY NOT NULL,
+    region           TEXT    NOT NULL DEFAULT 'cn' CHECK (region IN ('cn', 'en', 'jp', 'kr')),
+    title            TEXT    NOT NULL,
+    author           TEXT    NOT NULL DEFAULT '',
+    summary          TEXT    NOT NULL DEFAULT '',
+    pre_gain_db      REAL    NOT NULL CHECK (pre_gain_db >= -128.0 AND pre_gain_db <= 0.0),
+    bands_json       TEXT    NOT NULL,
+    tags_json        TEXT    NOT NULL DEFAULT '[]',
+    remote_meta_json TEXT    NOT NULL DEFAULT '{}',
+    sort_order       INTEGER NOT NULL DEFAULT 0,
+    synced_at        INTEGER NOT NULL,
+    created_at       INTEGER NOT NULL
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_community_favorites_order
+    ON community_favorites_cache (sort_order ASC, synced_at DESC);
+
+CREATE TABLE IF NOT EXISTS ai_conversations (
+    id          TEXT    PRIMARY KEY NOT NULL,
+    scene       TEXT    NOT NULL CHECK (scene IN ('peq_tuning', 'mascot_chat', 'diagnostics')),
+    title       TEXT    NOT NULL CHECK (length(trim(title)) BETWEEN 1 AND 120),
+    provider_id TEXT    NOT NULL DEFAULT 'offline_rule',
+    model_id    TEXT    NOT NULL DEFAULT '',
+    pinned      INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
+    created_at  INTEGER NOT NULL,
+    updated_at  INTEGER NOT NULL
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_ai_conversations_scene_updated
+    ON ai_conversations (scene, pinned DESC, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS ai_messages (
+    id               TEXT    PRIMARY KEY NOT NULL,
+    conversation_id  TEXT    NOT NULL REFERENCES ai_conversations(id) ON DELETE CASCADE,
+    role             TEXT    NOT NULL CHECK (role IN ('user', 'assistant', 'system')),
+    content          TEXT    NOT NULL,
+    source           TEXT    NOT NULL DEFAULT 'local_rule_fallback'
+                             CHECK (source IN ('remote_llm', 'local_rule_fallback', 'user_input')),
+    structured_json  TEXT,
+    created_at       INTEGER NOT NULL
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_ai_messages_conv_created
+    ON ai_messages (conversation_id, created_at ASC);
+
+CREATE TABLE IF NOT EXISTS app_kv_state (
+    key         TEXT    PRIMARY KEY NOT NULL,
+    namespace   TEXT    NOT NULL,
+    value_json  TEXT    NOT NULL,
+    updated_at  INTEGER NOT NULL
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_app_kv_state_ns ON app_kv_state (namespace);
+
+CREATE TABLE IF NOT EXISTS asset_blobs (
+    id          TEXT    PRIMARY KEY NOT NULL,
+    purpose     TEXT    NOT NULL CHECK (purpose IN ('assistant_avatar', 'custom_theme_bg', 'measurement_raw')),
+    mime_type   TEXT    NOT NULL,
+    byte_size   INTEGER NOT NULL CHECK (byte_size > 0 AND byte_size <= 2097152),
+    sha256      TEXT    NOT NULL CHECK (length(sha256) = 64),
+    rel_path    TEXT    NOT NULL,
+    updated_at  INTEGER NOT NULL
+) STRICT;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_asset_blobs_purpose_singleton
+    ON asset_blobs (purpose) WHERE purpose = 'assistant_avatar';
+CREATE INDEX IF NOT EXISTS idx_asset_blobs_sha256 ON asset_blobs (sha256);
+"#;
+
+/// 显式顺序迁移注册表（版本号严格递增）。
+const MIGRATIONS: &[(u32, &str)] = &[(1, MIGRATION_V1_SQL)];
+
+/// 连接 PRAGMA 实时状态快照（供诊断与测试核验）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct PragmaDiagnostics {
+    pub busy_timeout_ms: i64,
+    pub journal_mode: String,
+    pub synchronous: i64,
+    pub foreign_keys: bool,
+    pub temp_store: i64,
+    pub cache_size: i64,
+    pub user_version: u32,
+}
+
+/// 单次迁移执行摘要。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MigrationReport {
+    pub previous_version: u32,
+    pub current_version: u32,
+    pub backup_path: Option<PathBuf>,
+}
+
+/// 按固定顺序初始化 SQLite 连接 PRAGMA。
+///
+/// `busy_timeout` 必须早于 `journal_mode = WAL` 设置，避免多进程首次建 WAL 时立即触发 `SQLITE_BUSY`。
+pub fn apply_connection_pragmas(conn: &Connection, is_in_memory: bool) -> StorageResult<()> {
+    conn.pragma_update(None, "busy_timeout", DEFAULT_BUSY_TIMEOUT_MS)
+        .map_err(|err| StorageError::from_sqlite("pragma busy_timeout", err))?;
+
+    let journal_mode: String = conn
+        .pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))
+        .map_err(|err| StorageError::from_sqlite("pragma journal_mode", err))?;
+
+    if !is_in_memory && !journal_mode.eq_ignore_ascii_case("wal") {
+        return Err(StorageError::MigrationFailed {
+            target_version: LATEST_SCHEMA_VERSION,
+            detail: format!("磁盘数据库启用 WAL 模式失败，SQLite 返回 `{journal_mode}`"),
+        });
+    }
+
+    conn.pragma_update(None, "synchronous", "NORMAL")
+        .map_err(|err| StorageError::from_sqlite("pragma synchronous", err))?;
+    conn.pragma_update(None, "foreign_keys", "ON")
+        .map_err(|err| StorageError::from_sqlite("pragma foreign_keys", err))?;
+    conn.pragma_update(None, "temp_store", "MEMORY")
+        .map_err(|err| StorageError::from_sqlite("pragma temp_store", err))?;
+    conn.pragma_update(None, "cache_size", DEFAULT_CACHE_SIZE_KIB)
+        .map_err(|err| StorageError::from_sqlite("pragma cache_size", err))?;
+
+    Ok(())
+}
+
+/// 读取当前连接的 PRAGMA 诊断快照。
+pub fn read_pragma_diagnostics(conn: &Connection) -> StorageResult<PragmaDiagnostics> {
+    let busy_timeout_ms: i64 = conn
+        .pragma_query_value(None, "busy_timeout", |row| row.get(0))
+        .map_err(|err| StorageError::from_sqlite("query busy_timeout", err))?;
+    let journal_mode: String = conn
+        .pragma_query_value(None, "journal_mode", |row| row.get(0))
+        .map_err(|err| StorageError::from_sqlite("query journal_mode", err))?;
+    let synchronous: i64 = conn
+        .pragma_query_value(None, "synchronous", |row| row.get(0))
+        .map_err(|err| StorageError::from_sqlite("query synchronous", err))?;
+    let foreign_keys_raw: i64 = conn
+        .pragma_query_value(None, "foreign_keys", |row| row.get(0))
+        .map_err(|err| StorageError::from_sqlite("query foreign_keys", err))?;
+    let temp_store: i64 = conn
+        .pragma_query_value(None, "temp_store", |row| row.get(0))
+        .map_err(|err| StorageError::from_sqlite("query temp_store", err))?;
+    let cache_size: i64 = conn
+        .pragma_query_value(None, "cache_size", |row| row.get(0))
+        .map_err(|err| StorageError::from_sqlite("query cache_size", err))?;
+    let user_version = read_user_version(conn)?;
+
+    Ok(PragmaDiagnostics {
+        busy_timeout_ms,
+        journal_mode,
+        synchronous,
+        foreign_keys: foreign_keys_raw != 0,
+        temp_store,
+        cache_size,
+        user_version,
+    })
+}
+
+/// 读取当前数据库 `PRAGMA user_version`。
+pub fn read_user_version(conn: &Connection) -> StorageResult<u32> {
+    conn.pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(|err| StorageError::from_sqlite("query user_version", err))
+}
+
+/// 执行 `PRAGMA quick_check(1)` 启动快速一致性体检。
+pub fn run_quick_check(conn: &Connection) -> StorageResult<()> {
+    let result: String = conn
+        .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
+        .map_err(|err| StorageError::from_sqlite("pragma quick_check(1)", err))?;
+
+    if result.eq_ignore_ascii_case("ok") {
+        Ok(())
+    } else {
+        Err(StorageError::CorruptDatabase {
+            detail: format!("PRAGMA quick_check(1) 返回异常：{result}"),
+        })
+    }
+}
+
+/// 使用 SQLite 在线备份 API（`rusqlite::backup::Backup`）将当前数据库一致备份至目标路径。
+pub fn backup_database_to(conn: &Connection, dest_path: &Path) -> StorageResult<()> {
+    if let Some(parent) = dest_path.parent() {
+        fs::create_dir_all(parent).map_err(|err| StorageError::io("create backup dir", err))?;
+    }
+
+    let mut dst_conn = Connection::open(dest_path)
+        .map_err(|err| StorageError::from_sqlite("open backup destination", err))?;
+
+    let backup = Backup::new(conn, &mut dst_conn)
+        .map_err(|err| StorageError::from_sqlite("init sqlite backup", err))?;
+    backup
+        .run_to_completion(100, Duration::from_millis(5), None)
+        .map_err(|err| StorageError::from_sqlite("run sqlite backup", err))?;
+
+    Ok(())
+}
+
+/// 执行 `PRAGMA user_version` 显式顺序迁移与启动一致性体检。
+///
+/// 当发现 `user_version > LATEST_SCHEMA_VERSION` 时，严格 Fail-Closed 拒绝降级。
+pub fn open_and_migrate(
+    conn: &mut Connection,
+    db_path: Option<&Path>,
+) -> StorageResult<MigrationReport> {
+    apply_connection_pragmas(conn, db_path.is_none())?;
+    let current_ver = read_user_version(conn)?;
+
+    if current_ver > LATEST_SCHEMA_VERSION {
+        return Err(StorageError::UnsupportedSchemaVersion {
+            found: current_ver,
+            supported: LATEST_SCHEMA_VERSION,
+        });
+    }
+
+    let mut backup_path = None;
+    if current_ver < LATEST_SCHEMA_VERSION {
+        if let Some(path) = db_path
+            && current_ver > 0
+            && let Some(parent) = path.parent()
+        {
+            let next_ver = current_ver + 1;
+            let target = parent.join(format!("{DB_FILE_NAME}.pre-v{next_ver}.bak"));
+            backup_database_to(conn, &target)?;
+            prune_old_migration_backups(parent, MAX_MIGRATION_BACKUPS)?;
+            backup_path = Some(target);
+        }
+
+        for &(target_ver, sql) in MIGRATIONS {
+            if target_ver <= current_ver {
+                continue;
+            }
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|err| StorageError::MigrationFailed {
+                    target_version: target_ver,
+                    detail: err.to_string(),
+                })?;
+            tx.execute_batch(sql)
+                .map_err(|err| StorageError::MigrationFailed {
+                    target_version: target_ver,
+                    detail: err.to_string(),
+                })?;
+            tx.pragma_update(None, "user_version", target_ver)
+                .map_err(|err| StorageError::MigrationFailed {
+                    target_version: target_ver,
+                    detail: err.to_string(),
+                })?;
+            tx.commit().map_err(|err| StorageError::MigrationFailed {
+                target_version: target_ver,
+                detail: err.to_string(),
+            })?;
+        }
+    }
+
+    run_quick_check(conn)?;
+
+    Ok(MigrationReport {
+        previous_version: current_ver,
+        current_version: read_user_version(conn)?,
+        backup_path,
+    })
+}
+
+/// 仅保留最近 `keep` 份 `mm3a.db.pre-v*.bak` 迁移前备份文件。
+fn prune_old_migration_backups(dir: &Path, keep: usize) -> StorageResult<()> {
+    let prefix = format!("{DB_FILE_NAME}.pre-v");
+    let mut entries: Vec<(u32, PathBuf)> = Vec::new();
+
+    for entry in fs::read_dir(dir).map_err(|err| StorageError::io("read backup dir", err))? {
+        let entry = entry.map_err(|err| StorageError::io("read backup dir entry", err))?;
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            continue;
+        };
+        if let Some(rest) = name.strip_prefix(&prefix)
+            && let Some(ver_str) = rest.strip_suffix(".bak")
+            && let Ok(ver) = ver_str.parse::<u32>()
+        {
+            entries.push((ver, entry.path()));
+        }
+    }
+
+    if entries.len() <= keep {
+        return Ok(());
+    }
+
+    entries.sort_by_key(|(ver, _)| *ver);
+    let remove_count = entries.len().saturating_sub(keep);
+    for (_, path) in entries.into_iter().take(remove_count) {
+        if let Err(err) = fs::remove_file(&path)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(StorageError::io("prune old migration backup", err));
+        }
+    }
+    Ok(())
+}

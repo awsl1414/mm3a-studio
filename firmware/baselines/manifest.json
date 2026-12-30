@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-29",
+  "updatedAt": "2026-12-30",
   "product": {
     "name": "MOONDROP MM3A",
     "model": "MD-SP-007",
@@ -80,6 +80,19 @@
   ],
   "codeCaves": [
     {
+      "id": "R2",
+      "label": "R2 (RAM 18 段 PEQ 扩展镜像)",
+      "owner": "v2-full",
+      "module": "Module PEQ 18-Band",
+      "xcodStartHex": "0x0033B4",
+      "xcodEndHex": "0x0033FF",
+      "runtimeVaStartHex": "0x00017FB4",
+      "runtimeVaEndHex": "0x00017FFF",
+      "sizeBytes": 76,
+      "region": "ram_relocated",
+      "purpose": "RWX SRAM v2_peq_ext_t 76 B 镜像（与 NVRAM Page 8 0x840..0x88B 1:1 对应，.fot 内保持全零）"
+    },
+    {
       "id": "R0",
       "label": "R0 (RAM 休眠门控)",
       "owner": "v2-full",
@@ -129,7 +142,7 @@
       "runtimeVaEndHex": "0x10019BFF",
       "sizeBytes": 492,
       "region": "xip_text",
-      "purpose": "v2_msg794_guard、v2_bt_disc_timeout、v2_cfg_boot_load、v2_boot_src_override、v2_led_filter_commit 与 v2_cfg_save_sync + CRC-8（v2-debug 尾部附加 v2_dbg_be32）"
+      "purpose": "v2_msg794_guard、v2_bt_disc_timeout、v2_cfg_boot_load、v2_boot_src_override、v2_led_filter_commit 与 v2_cfg_save_sync + CRC-8（尾部附加 v2_set_eq_custom 与 v2_peq_r2_crc）"
     },
     {
       "id": "C7",
@@ -233,7 +246,7 @@
       "runtimeVaEndHex": "0x1001CBFF",
       "sizeBytes": 216,
       "region": "xip_text",
-      "purpose": "HID 与 GAIA 共享写入器：v2_set_lr_reverse、v2_set_auto_sleep 与 v2_fill_status_snapshot"
+      "purpose": "HID 与 GAIA 共享写入器：v2_set_lr_reverse、v2_set_auto_sleep 与 18 段 PEQ 共享 freq/q 非零校验器 v2_peq_chk_fq"
     },
     {
       "id": "M3",
@@ -275,6 +288,32 @@
       "purpose": "is_background、ka_mode、ka_exit 与 ka_tick 背景 BLE 保活"
     },
     {
+      "id": "C16",
+      "label": "C16 (v2-full 18 段 PEQ USB HID 与 Page 8 NVRAM)",
+      "owner": "v2-full",
+      "module": "Module PEQ 18-Band",
+      "xcodStartHex": "0x02FCD8",
+      "xcodEndHex": "0x02FDFF",
+      "runtimeVaStartHex": "0x1002FCD8",
+      "runtimeVaEndHex": "0x1002FDFF",
+      "sizeBytes": 296,
+      "region": "xip_text",
+      "purpose": "18 段 PEQ 段址与段校验器（v2_peq_band_base/v2_peq_chk_band）、USB HID 0x09 SET 钩子、冷启 v2_peq_boot_load 与 Page 8 原子提交 v2_peq_save_all_sync"
+    },
+    {
+      "id": "C17",
+      "label": "C17 (v2-full 18 段 PEQ BLE GAIA 与 Off 单位护栏)",
+      "owner": "v2-full",
+      "module": "Module PEQ 18-Band",
+      "xcodStartHex": "0x030098",
+      "xcodEndHex": "0x0301F3",
+      "runtimeVaStartHex": "0x10030098",
+      "runtimeVaEndHex": "0x100301F3",
+      "sizeBytes": 348,
+      "region": "xip_text",
+      "purpose": "BLE GAIA F5 0x0A05/0x0A06 18 段分页与校验、短帧越界防护与 0x10026918 单位传递安全护栏 v2_peq_biquad_safe"
+    },
+    {
       "id": "C14",
       "label": "C14 (v2-full BT/平衡控制与拷贝助手)",
       "owner": "v2-full",
@@ -298,7 +337,7 @@
       "runtimeVaEndHex": "0x10041AFF",
       "sizeBytes": 436,
       "region": "xip_text",
-      "purpose": "v2_cfg_ext (0xD0..0xDF) 编解码/CRC-8/冷启恢复、BT 配置/栈后钩子（含 LDAC bit6 清除）与 reinit 后平衡/单声道重应用（v2-debug 尾部附加 P04 护栏分派）"
+      "purpose": "v2_cfg_ext (0xD0..0xDF) 编解码/CRC-8/冷启恢复、BT 配置/栈后钩子（含 LDAC bit6 清除）、reinit 后平衡/单声道重应用与 Page 8 同步返回尾调 v2_peq_sync_ret"
     },
     {
       "id": "C8",
@@ -311,7 +350,7 @@
       "runtimeVaEndHex": "0x100428FF",
       "sizeBytes": 484,
       "region": "xip_text",
-      "purpose": "v2.1 0.05 dB 平衡/防爆音单声道与 HID 0x3C/0x3D 调度（严禁用于未验证的 3 ms 热切混音）"
+      "purpose": "v2.1 0.05 dB 平衡/防爆音单声道、HID 0x3C/0x3D 调度与 HID 0x09 SET 尾调 v2_peq_hid09_tail（严禁用于未验证的 3 ms 热切混音）"
     },
     {
       "id": "C9",
@@ -350,7 +389,7 @@
       "runtimeVaEndHex": "0x10064DFF",
       "sizeBytes": 420,
       "region": "xip_text",
-      "purpose": "统一 v2_apply_mute / v2_apply_vol（绝对/相对步进/原子静音翻转；v2-debug 尾部附加 P04 Q9.23 混音器与平衡原子校验）"
+      "purpose": "统一 v2_apply_mute / v2_apply_vol（绝对/相对步进/原子静音翻转）、LED 律动与 HID 0x09 触发钩子 v2_hid09_trigger_hook"
     },
     {
       "id": "C6",
@@ -363,7 +402,7 @@
       "runtimeVaEndHex": "0x10065DFF",
       "sizeBytes": 520,
       "region": "xip_text",
-      "purpose": "BLE/SPP GAIA Feature 31 (0x3E/0x3F，严格 <= 20 B) 统一控制平面与分发路由"
+      "purpose": "BLE/SPP GAIA Feature 31 (0x3E/0x3F，含 op 0x10 刷盘)、HID 0x3B VU、HID 0x09 GET 钩子 v2_hid09_get_hook 与 F5 错包尾部 v2_peq_f5_err_tail"
     }
   ],
   "nvramLayout": {
@@ -524,6 +563,68 @@
       "bit0": "multipoint_labs_en",
       "bit1": "bt_game_mode_en"
     }
+  },
+  "nvramLayoutPeqExt": {
+    "structName": "v2_peq_ext_t",
+    "nvramPage": 8,
+    "offsetStartHex": "0x840",
+    "offsetEndHex": "0x88B",
+    "sizeBytes": 76,
+    "ramMirrorStartHex": "0x00017FB4",
+    "magicHex": "0x4550",
+    "magicAscii": "PE",
+    "schemaVer": 1,
+    "checksum": {
+      "algorithm": "CRC-8/SMBUS",
+      "polyHex": "0x07",
+      "initHex": "0x00",
+      "coveredOffsetRange": "0x00..0x4A",
+      "storedAtOffsetHex": "0x4B"
+    },
+    "fields": [
+      {
+        "offsetHex": "0x00",
+        "sizeBytes": 2,
+        "type": "u16_le",
+        "name": "magic",
+        "default": "0x4550"
+      },
+      {
+        "offsetHex": "0x02",
+        "sizeBytes": 1,
+        "type": "u8",
+        "name": "schema_ver",
+        "default": "0x01"
+      },
+      {
+        "offsetHex": "0x03",
+        "sizeBytes": 1,
+        "type": "u8",
+        "name": "flags",
+        "default": "0x00"
+      },
+      {
+        "offsetHex": "0x04",
+        "sizeBytes": 70,
+        "type": "u8[70]",
+        "name": "bands_ext",
+        "default": "stock_0x10093088_70b"
+      },
+      {
+        "offsetHex": "0x4A",
+        "sizeBytes": 1,
+        "type": "u8",
+        "name": "reserved",
+        "default": "0x00"
+      },
+      {
+        "offsetHex": "0x4B",
+        "sizeBytes": 1,
+        "type": "u8",
+        "name": "crc8",
+        "default": "computed"
+      }
+    ]
   },
   "patchAnchors": [
     {
@@ -743,6 +844,33 @@
       "purpose": "USB 插线等待态 Mode 19 -> 6 自动激活修复"
     },
     {
+      "id": "hid09_get_18band",
+      "module": "Module PEQ 18-Band",
+      "xcodOffsetHex": "0x01FE26",
+      "runtimeVaHex": "0x1001FE26",
+      "lengthBytes": 4,
+      "stockBytesHex": "1d44636c",
+      "purpose": "USB HID 0x09 GET 上界扩至 0..17 并按段选择 0x24FF0 或 R2(0x17FB4)"
+    },
+    {
+      "id": "hid09_set_18band",
+      "module": "Module PEQ 18-Band",
+      "xcodOffsetHex": "0x01FEE8",
+      "runtimeVaHex": "0x1001FEE8",
+      "lengthBytes": 4,
+      "stockBytesHex": "9d4ab384",
+      "purpose": "USB HID 0x09 SET 上界扩至 0..17、校验 in[6]<=1/filter<=5 并选基址"
+    },
+    {
+      "id": "hid09_trigger_18band",
+      "module": "Module PEQ 18-Band",
+      "xcodOffsetHex": "0x01FF5A",
+      "runtimeVaHex": "0x1001FF5A",
+      "lengthBytes": 4,
+      "stockBytesHex": "e39359f9",
+      "purpose": "USB HID 0x09 SET 触发条件扩为 band==7 || band==17 || in[6]==1（纯 RAM 生效）"
+    },
+    {
       "id": "ble_ota_guard",
       "module": "mm3a-switch",
       "xcodOffsetHex": "0x0216B6",
@@ -824,6 +952,42 @@
       "purpose": "开机默认输入源覆盖钩子（支持强制 0..4 或沿用上次源 0xFF）"
     },
     {
+      "id": "peq_18band_s11_hi",
+      "module": "Module PEQ 18-Band",
+      "xcodOffsetHex": "0x026794",
+      "runtimeVaHex": "0x10026794",
+      "lengthBytes": 4,
+      "stockBytesHex": "373e0910",
+      "purpose": "0x10026746 扩展 10 段基址高 20 位重定向（lui t3, 0x10093 -> lui t3, 0x18）"
+    },
+    {
+      "id": "peq_18band_s11_lo",
+      "module": "Module PEQ 18-Band",
+      "xcodOffsetHex": "0x0267AE",
+      "runtimeVaHex": "0x100267AE",
+      "lengthBytes": 4,
+      "stockBytesHex": "930d8e08",
+      "purpose": "0x10026746 扩展 10 段基址低 12 位重定向（addi s11, t3, 0x88 -> -0x48 指向 0x17FB8）"
+    },
+    {
+      "id": "peq_18band_biquad_safe",
+      "module": "Module PEQ 18-Band",
+      "xcodOffsetHex": "0x026918",
+      "runtimeVaHex": "0x10026918",
+      "lengthBytes": 4,
+      "stockBytesHex": "eff01f86",
+      "purpose": "挂钩 0x10026178 调用点：type_internal>4(Off) 直写 Q5.27 单位传递 [0x08000000,0,0,0,0]"
+    },
+    {
+      "id": "peq_18band_boot_load",
+      "module": "Module PEQ 18-Band",
+      "xcodOffsetHex": "0x027654",
+      "runtimeVaHex": "0x10027654",
+      "lengthBytes": 4,
+      "stockBytesHex": "eff0afb5",
+      "purpose": "冷启加载 Page 8 0x800 后续加载 0x840..0x88B 至 R2（坏块 0 写回并回退 0x10093088）"
+    },
+    {
       "id": "gaia_f30_lr_persist",
       "module": "Module C",
       "xcodOffsetHex": "0x027D42",
@@ -831,6 +995,24 @@
       "lengthBytes": 4,
       "stockBytesHex": "ef509f99",
       "purpose": "BLE GAIA F30 L/R 写入时同步持久化至 v2_cfg_t 再调用 0x1001D6DA"
+    },
+    {
+      "id": "gaia_f5_0a05_18band",
+      "module": "Module PEQ 18-Band",
+      "xcodOffsetHex": "0x027F88",
+      "runtimeVaHex": "0x10027F88",
+      "lengthBytes": 4,
+      "stockBytesHex": "9307c003",
+      "purpose": "BLE GAIA F5 0x0A05 分页扩展（page=0 回 60 B，page=1 独立栈帧回 74 B，>=2 返 0x85 0x05）"
+    },
+    {
+      "id": "gaia_f5_0a06_18band",
+      "module": "Module PEQ 18-Band",
+      "xcodOffsetHex": "0x027FDC",
+      "runtimeVaHex": "0x10027FDC",
+      "lengthBytes": 4,
+      "stockBytesHex": "03474400",
+      "purpose": "BLE GAIA F5 0x0A06 扩展至 0..17 纯 RAM 生效、负增益/类型/长度严格校验"
     },
     {
       "id": "gaia_dispatch_mux",

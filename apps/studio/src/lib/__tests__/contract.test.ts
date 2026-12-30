@@ -3,10 +3,12 @@ import fixture from '../__fixtures__/studio-contract.fixture.json';
 import { capabilitiesForTrack, FOT_CONSTANTS, PEQ_LIMITS } from '../constants';
 import { switchPolicyTableForTrack } from '../switch-policy';
 import {
+  isAiStatusDto,
   isCommandError,
   isCommunityRegisterResultDto,
   isDebugRamSnapshotDto,
   isDeviceCapabilities,
+  isMaintenanceReportDto,
   isNotificationPreferencesDto,
   isStudioSnapshotDto,
   isVisualPreferencesDto,
@@ -31,6 +33,10 @@ describe('Rust ↔ TypeScript IPC 契约夹具防漂移校验', () => {
     expect(isVisualPreferencesDto(fixture.samplePreferences)).toBe(true);
     expect(fixture.sampleSnapshot.preferences.locale).toBe('zh-CN');
     expect(fixture.samplePreferences.locale).toBe('zh-CN');
+    expect(fixture.sampleSnapshot.preferences.theme).toBe('sakura-sky');
+    expect(fixture.samplePreferences.theme).toBe('sakura-sky');
+    expect(fixture.sampleSnapshot.preferences.followSystem).toBe(true);
+    expect(fixture.samplePreferences.followSystem).toBe(true);
     expect(fixture.samplePreferences.activeThemeId).toBeNull();
     expect(fixture.samplePreferences.customThemes).toEqual([]);
     expect(fixture.samplePreferences.popoverPinned).toBe(true);
@@ -39,7 +45,11 @@ describe('Rust ↔ TypeScript IPC 契约夹具防漂移校验', () => {
     expect(fixture.samplePreferences.notifications.enabled).toBe(true);
     expect(fixture.samplePreferences.notifications.categories.careGreetings).toBe(true);
     expect(fixture.samplePreferences.notifications.trayMinimizeHintShown).toBe(false);
-    expect(fixture.samplePreferences.notifications.lastGreetingNoticeKey).toBeNull();
+    expect(fixture.samplePreferences.ambientEffect).toBe('off');
+    expect(fixture.samplePreferences.ambientEffectIntensity).toBe('balanced');
+    expect(fixture.samplePreferences.festiveEasterEggsEnabled).toBe(true);
+    expect(fixture.samplePreferences.glassMode).toBe('liquid');
+    expect(fixture.samplePreferences.glassIntensity).toBe('balanced');
   });
 
   it('四种固件轨道能力矩阵与 Rust mm3a-protocol 导出完全一致', () => {
@@ -52,6 +62,12 @@ describe('Rust ↔ TypeScript IPC 契约夹具防漂移校验', () => {
     expect(capabilitiesForTrack('V2Lite')).toEqual(fixture.v2LiteCapabilities);
     expect(capabilitiesForTrack('V2Full')).toEqual(fixture.v2FullCapabilities);
     expect(capabilitiesForTrack('V2Debug')).toEqual(fixture.v2DebugCapabilities);
+
+    expect(fixture.stockCapabilities.max_peq_bands).toBe(8);
+    expect(fixture.v2LiteCapabilities.max_peq_bands).toBe(8);
+    expect(fixture.v2FullCapabilities.max_peq_bands).toBe(18);
+    expect(fixture.v2DebugCapabilities.max_peq_bands).toBe(18);
+    expect(fixture.sampleSnapshot.capabilities.max_peq_bands).toBe(18);
   });
 
   it('四种固件轨道 switch_policy_table_for_track 策略表与 Rust 导出 100% 双向锁死', () => {
@@ -92,5 +108,25 @@ describe('Rust ↔ TypeScript IPC 契约夹具防漂移校验', () => {
     expect(fixture.sampleDebugRamSnapshot.regionsRawHex?.v2_cfg_ram).toBe(
       fixture.sampleDebugRamSnapshot.nvramPage0Hex,
     );
+  });
+
+  it('sampleAiStatus 通过严格 TS 类型守卫且含 9 大服务商模板与脱敏密钥掩码', () => {
+    expect(isAiStatusDto(fixture.sampleAiStatus)).toBe(true);
+    expect(fixture.sampleAiStatus.schemaVersion).toBe(2);
+    expect(fixture.sampleAiStatus.activeProviderKind).toBe('openai_responses');
+    expect(fixture.sampleAiStatus.providerPresets).toHaveLength(9);
+    expect(fixture.sampleAiStatus.profiles).toHaveLength(1);
+    expect(fixture.sampleAiStatus.profiles[0].apiKeyMask).toBe('****9876');
+    expect(JSON.stringify(fixture.sampleAiStatus)).not.toContain('sk-contract-sample');
+  });
+
+  it('sampleMaintenanceReport 通过严格 TS 类型守卫且字段与 Rust MaintenanceReport 一致', () => {
+    expect(isMaintenanceReportDto(fixture.sampleMaintenanceReport)).toBe(true);
+    expect(fixture.sampleMaintenanceReport.dbIntegrityOk).toBe(true);
+    expect(fixture.sampleMaintenanceReport.corruptDbRecovered).toBe(false);
+    expect(fixture.sampleMaintenanceReport.walCheckpointed).toBe(true);
+    expect(fixture.sampleMaintenanceReport.bytesFreed).toBe(16_384);
+    expect(fixture.sampleMaintenanceReport.storageStats.peqProfiles).toBe(4);
+    expect(fixture.sampleMaintenanceReport.storageStats.dbBytes).toBe(98_304);
   });
 });

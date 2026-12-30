@@ -15,7 +15,7 @@ import {
 
 describe('开关持久化策略元数据表、桌面快捷键与自动化调度单测', () => {
   it('单一策略元数据表与 mm3a-protocol 1:1 对齐，并按固件轨道如实透出 v2-lite 边界', () => {
-    expect(SWITCH_POLICY_LIST).toHaveLength(12);
+    expect(SWITCH_POLICY_LIST).toHaveLength(13);
 
     // 强制仅临时开关：单声道、倒计时关机、调试代理
     for (const id of ['mono_downmix', 'off_timer', 'debug_proxy'] as const) {
@@ -37,11 +37,13 @@ describe('开关持久化策略元数据表、桌面快捷键与自动化调度�
       'bt_game_mode',
       'boot_default_input',
       'multipoint_labs',
+      'master_volume',
     ] as const) {
       expect(isDualModeSwitch(id, 'V2Full')).toBe(true);
       expect(canUsePersistenceMode(id, 'temporary', 'V2Full')).toBe(true);
       expect(canUsePersistenceMode(id, 'persistent', 'V2Full')).toBe(true);
     }
+    expect(policyEntryForTrack('master_volume', 'V2Full').defaultMode).toBe('temporary');
 
     // V2Lite 下 lr_reverse 与 prompt_tone_muted 必须如实透出 persistent_only（绝不伪装支持临时模式）
     for (const id of ['lr_reverse', 'prompt_tone_muted'] as const) {

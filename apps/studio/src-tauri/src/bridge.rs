@@ -9,12 +9,12 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mm3a_community::{
     AccountEmailRegisterRequest, AccountLoginRequest, CommunityClient, CommunityClientConfig,
-    CommunityPeqBand, CommunityPeqConfig, CommunityRegion, CredentialStore, PeqListQuery,
-    mask_account_hint, sanitize_community_peq_for_mm3a,
+    CommunityCommentCreateRequest, CommunityPeqBand, CommunityPeqConfig, CommunityRegion,
+    CredentialStore, PeqListQuery, mask_account_hint, sanitize_community_peq_for_mm3a,
 };
 use mm3a_core::{
     ACM8625S_ADDR_MASTER_RIGHT, ACM8625S_ADDR_SLAVE_LEFT, is_allowed_acm_addr,
@@ -24,18 +24,19 @@ use mm3a_fot::{
     FOT_SIZE, apply_patch_bundle, builtin_patch_bundle, detect_fot_profile_from_bytes, inspect_fot,
 };
 use mm3a_protocol::constants::{
-    MM3A_PRODUCT_UUID, PEQ_BAND_COUNT, PEQ_GAIN_MAX_DB, PRE_GAIN_MAX_DB, PRE_GAIN_MIN_DB,
+    MM3A_PRODUCT_UUID, PEQ_BAND_COUNT, PEQ_BAND_COUNT_MAX, PEQ_GAIN_MAX_DB, PRE_GAIN_MAX_DB,
+    PRE_GAIN_MIN_DB,
 };
 use mm3a_protocol::{
     ApoPeqDocument, AutoEqOptions, FilterType, FrPoint, PeqBand, ProtocolError, clamp_pre_gain_db,
-    format_apo_text, hid, parse_apo_text, solve_autoeq, solve_autoeq_with_target_points,
+    format_apo_text, hid, parse_apo_peq_with_limit, solve_autoeq, solve_autoeq_with_target_points,
 };
 use serde_json::{Value, json};
 
 use crate::dto::{
     ApoImportResult, AutoEqSolveRequest, AutoEqSolveResult, BuildPatchFotRequest,
-    CommunityAuthMode, CommunityFavoriteResultDto, CommunityLikeResultDto, CommunityLoginRequest,
-    CommunityPresetRemoteDto, CommunityRegionDto, CommunityRegisterRequest,
+    CommunityAuthMode, CommunityCommentDto, CommunityFavoriteResultDto, CommunityLikeResultDto,
+    CommunityLoginRequest, CommunityPresetRemoteDto, CommunityRegionDto, CommunityRegisterRequest,
     CommunityRegisterResultDto, CommunitySessionDto, CommunityTagDto, DetectedFotProfile,
     FrPointDto, I2cRegisterSnapshotDto, OfficialFrCatalogDto, PatchFotInspectDto,
     PublishPresetRequest, ReferenceCurveCatalogItemDto,
@@ -44,10 +45,14 @@ use crate::error::CommandError;
 
 const DEFAULT_PEQ_FREQS_HZ: [u16; PEQ_BAND_COUNT] =
     [62, 125, 250, 500, 1_000, 2_500, 6_000, 12_000];
+const DEFAULT_PEQ_EXT_FREQS_HZ: [u16; PEQ_BAND_COUNT_MAX] = [
+    25, 40, 55, 63, 80, 100, 125, 160, 200, 250, 350, 500, 800, 1_250, 2_500, 4_500, 8_000, 14_000,
+];
 const AUTOEQ_MIN_POINTS: usize = 2;
 const AUTOEQ_MIN_MAX_BOOST_DB: f32 = 0.0;
 const COMMUNITY_DEFAULT_PAGE_SIZE: u32 = 40;
 const COMMUNITY_MAX_PAGE_SIZE: u32 = 100;
+const COMMUNITY_COMMENT_MAX_CHARS: usize = 500;
 const COMMUNITY_PEQ_FILE_MAX_CONCURRENCY: usize = 6;
 const COMMUNITY_PEQ_FILE_TIMEOUT: Duration = Duration::from_secs(6);
 const COMMUNITY_PEQ_FILE_CACHE_LIMIT: usize = 512;
@@ -65,12 +70,11 @@ const FORBIDDEN_WIRED_OTA_TOKENS: [&str; 7] = [
     "0xf0",
 ];
 
-/// 将少于 8 段的频段列表补齐为固定 8 段（`0..=7`），空余槽位标记为 `FilterType::Off`。
-pub fn pad_peq_bands_to_eight(active: &[PeqBand]) -> Vec<PeqBand> {
-    DEFAULT_PEQ_FREQS_HZ
-        .iter()
-        .enumerate()
-        .map(|(idx, &default_freq)| {
+/// 将频段列表补齐为目标长度 `target_len`（`1..=18`），空余槽位标记为 `FilterType::Off`。
+pub fn pad_peq_bands(active: &[PeqBand], target_len: usize) -> Vec<PeqBand> {
+    let clamped_len = target_len.clamp(1, PEQ_BAND_COUNT_MAX);
+    (0..clamped_len)
+        .map(|idx| {
             #[allow(clippy::cast_possible_truncation)]
             let slot = idx as u8;
             if let Some(band) = active.get(idx) {
@@ -79,6 +83,11 @@ pub fn pad_peq_bands_to_eight(active: &[PeqBand]) -> Vec<PeqBand> {
                     ..*band
                 }
             } else {
+                let default_freq = if clamped_len <= PEQ_BAND_COUNT {
+                    DEFAULT_PEQ_FREQS_HZ[idx]
+                } else {
+                    DEFAULT_PEQ_EXT_FREQS_HZ[idx]
+                };
                 PeqBand {
                     index: slot,
                     freq_hz: default_freq,
@@ -89,6 +98,11 @@ pub fn pad_peq_bands_to_eight(active: &[PeqBand]) -> Vec<PeqBand> {
             }
         })
         .collect()
+}
+
+/// 将少于 8 段的频段列表补齐为固定 8 段（社区兼容预设用）。
+pub fn pad_peq_bands_to_eight(active: &[PeqBand]) -> Vec<PeqBand> {
+    pad_peq_bands(active, PEQ_BAND_COUNT)
 }
 
 /// 解析 CSV / TSV / REW `.txt` 频响测量文本为 `(freq_hz, spl_db)` 采样点集合。
@@ -117,6 +131,7 @@ pub fn parse_measurement_text(text: &str) -> Vec<FrPoint> {
 }
 
 /// 委托 `mm3a_protocol::autoeq::solve_autoeq` 求解安全 8 段房间校准 PEQ，强制 `recommendedPreGainDb <= 0.0`。
+#[allow(clippy::too_many_lines)]
 pub fn solve_autoeq_command(
     req: &AutoEqSolveRequest,
     default_sample_rate_hz: u32,
@@ -151,10 +166,25 @@ pub fn solve_autoeq_command(
     }
 
     let sample_rate_hz = f64::from(req.sample_rate_hz.unwrap_or(default_sample_rate_hz).max(1));
+    let requested_bands = req.band_count.unwrap_or(PEQ_BAND_COUNT);
+    if requested_bands == 0 || requested_bands > PEQ_BAND_COUNT_MAX {
+        return Err(CommandError::invalid_args(
+            format!(
+                "AutoEQ 目标频段数必须在 1..={PEQ_BAND_COUNT_MAX} 之间，实际为 {requested_bands}"
+            ),
+            Some(json!({
+                "reason": "peq_band_count_invalid",
+                "actualCount": requested_bands,
+                "expectedCount": PEQ_BAND_COUNT_MAX,
+            })),
+        ));
+    }
     let options = AutoEqOptions {
         sample_rate_hz,
         max_boost_db: req.max_boost_db,
-        band_count: PEQ_BAND_COUNT,
+        band_count: requested_bands,
+        min_freq_hz: req.min_freq_hz,
+        max_freq_hz: req.max_freq_hz,
     };
     let custom_target_points: Option<Vec<FrPoint>> = req
         .custom_target_points
@@ -193,6 +223,20 @@ pub fn solve_autoeq_command(
                 "pointCount": custom_target_points.as_ref().map_or(0, Vec::len),
             })),
         ),
+        ProtocolError::InvalidParameter {
+            field: "options.min_freq_hz" | "options.max_freq_hz",
+            ..
+        }
+        | ProtocolError::NonFiniteValue {
+            field: "options.min_freq_hz" | "options.max_freq_hz",
+        } => CommandError::invalid_args(
+            err.to_string(),
+            Some(json!({
+                "reason": "autoeq_invalid_freq_range",
+                "minFreqHz": req.min_freq_hz,
+                "maxFreqHz": req.max_freq_hz,
+            })),
+        ),
         other => CommandError::from(other),
     })?;
 
@@ -202,7 +246,7 @@ pub fn solve_autoeq_command(
     }
 
     Ok(AutoEqSolveResult {
-        bands: pad_peq_bands_to_eight(&solution.bands),
+        bands: pad_peq_bands(&solution.bands, requested_bands),
         recommended_pre_gain_db: safe_pre_gain,
         rms_error_before_db: solution.rms_error_before_db,
         rms_error_after_db: solution.rms_error_after_db,
@@ -211,16 +255,20 @@ pub fn solve_autoeq_command(
     })
 }
 
-/// 委托 `mm3a_protocol::apo::parse_apo_text` 导入 Equalizer APO / REW 文本并执行 E-07 防削波钳位。
-pub fn import_apo_text_command(text: &str) -> Result<ApoImportResult, CommandError> {
+/// 委托 `mm3a_protocol::apo::parse_apo_peq_with_limit` 按设备能力上限（`1..=18`）导入 Equalizer APO / REW 文本并执行 E-07 防削波钳位。
+pub fn import_apo_text_command(
+    text: &str,
+    max_bands: usize,
+) -> Result<ApoImportResult, CommandError> {
     if text.trim().is_empty() {
         return Err(CommandError::invalid_args(
             "Equalizer APO / REW 文本不能为空",
             Some(json!({ "reason": "apo_empty_document" })),
         ));
     }
+    let effective_limit = max_bands.clamp(1, PEQ_BAND_COUNT_MAX);
 
-    let doc = parse_apo_text(text).map_err(|err| match err {
+    let doc = parse_apo_peq_with_limit(text, effective_limit).map_err(|err| match err {
         ProtocolError::InvalidParameter {
             field: "apo.bands",
             reason,
@@ -228,7 +276,7 @@ pub fn import_apo_text_command(text: &str) -> Result<ApoImportResult, CommandErr
             reason,
             Some(json!({
                 "reason": "peq_band_count_invalid",
-                "expectedCount": PEQ_BAND_COUNT,
+                "expectedCount": effective_limit,
             })),
         ),
         other => CommandError::invalid_args(
@@ -249,17 +297,19 @@ pub fn import_apo_text_command(text: &str) -> Result<ApoImportResult, CommandErr
         .iter()
         .filter(|b| b.filter_type != FilterType::Off)
         .count();
-    let (bands_array, safe_pre_gain) = doc.to_safe_mm3a_peq().map_err(|err| {
-        CommandError::invalid_args(
-            err.to_string(),
-            Some(json!({ "reason": "apo_parse_error" })),
-        )
-    })?;
+    let (bands_vec, safe_pre_gain) =
+        doc.to_safe_mm3a_peq_with_limit(effective_limit)
+            .map_err(|err| {
+                CommandError::invalid_args(
+                    err.to_string(),
+                    Some(json!({ "reason": "apo_parse_error" })),
+                )
+            })?;
     let clamped_positive_preamp = doc.preamp_db.is_some_and(|v| v > PRE_GAIN_MAX_DB);
     let safe_pre_gain_db = clamp_pre_gain_db(safe_pre_gain);
 
     Ok(ApoImportResult {
-        bands: bands_array.to_vec(),
+        bands: bands_vec,
         raw_preamp_db: doc.preamp_db,
         safe_pre_gain_db: if safe_pre_gain_db == 0.0 {
             0.0
@@ -271,7 +321,7 @@ pub fn import_apo_text_command(text: &str) -> Result<ApoImportResult, CommandErr
     })
 }
 
-/// 委托 `mm3a_protocol::apo::format_apo_text` 导出 Equalizer APO / REW 文本（严格校验 `preGainDb <= 0.0`）。
+/// 委托 `mm3a_protocol::apo::format_apo_text` 导出 Equalizer APO / REW 文本（支持 `1..=18` 段，严格校验 `preGainDb <= 0.0`）。
 pub fn export_apo_text_command(
     bands: &[PeqBand],
     pre_gain_db: f32,
@@ -289,16 +339,16 @@ pub fn export_apo_text_command(
             })),
         ));
     }
-    if bands.len() > PEQ_BAND_COUNT {
+    if bands.is_empty() || bands.len() > PEQ_BAND_COUNT_MAX {
         return Err(CommandError::invalid_args(
             format!(
-                "导出 APO 最多允许 {PEQ_BAND_COUNT} 个频段，实际传入 {} 个",
+                "导出 APO 允许 1..={PEQ_BAND_COUNT_MAX} 个频段，实际传入 {} 个",
                 bands.len()
             ),
             Some(json!({
                 "reason": "peq_band_count_invalid",
                 "actualCount": bands.len(),
-                "expectedCount": PEQ_BAND_COUNT,
+                "expectedCount": PEQ_BAND_COUNT_MAX,
             })),
         ));
     }
@@ -1007,20 +1057,34 @@ impl CommunityBridge {
         client: &CommunityClient,
         items: &[CommunityPeqConfig],
     ) -> HashMap<String, String> {
+        let keys: Vec<String> = items
+            .iter()
+            .filter_map(|item| {
+                item.author_avatar
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            })
+            .collect();
+        self.prefetch_avatar_keys(client, &keys).await
+    }
+
+    async fn prefetch_avatar_keys(
+        &self,
+        client: &CommunityClient,
+        raw_keys: &[String],
+    ) -> HashMap<String, String> {
         let mut resolved = HashMap::new();
         let mut pending = Vec::new();
         let mut seen = HashSet::new();
 
         if let Ok(cache) = self.lock_cache() {
-            for item in items {
-                let Some(avatar_key) = item
-                    .author_avatar
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                else {
+            for raw_key in raw_keys {
+                let avatar_key = raw_key.trim();
+                if avatar_key.is_empty() || avatar_key.starts_with("data:image/") {
                     continue;
-                };
+                }
                 if !seen.insert(avatar_key.to_owned()) {
                     continue;
                 }
@@ -1395,6 +1459,207 @@ impl CommunityBridge {
             .collect())
     }
 
+    /// 获取指定社区调音预设的评论列表（匿名可读，`GET /api/v2/peq-config-comments/all`）。
+    pub async fn list_comments(
+        &self,
+        preset_id: &str,
+    ) -> Result<Vec<CommunityCommentDto>, CommandError> {
+        let trimmed_id = preset_id.trim();
+        if trimmed_id.is_empty() {
+            return Err(CommandError::invalid_args(
+                "社区调音预设 ID 不能为空",
+                Some(json!({ "reason": "community_preset_not_found" })),
+            ));
+        }
+
+        let region = self.lock_cache()?.session.region;
+        let client = self.build_client(region)?;
+        let comments = client.list_peq_comments_typed(trimmed_id).await?;
+
+        let raw_avatar_keys: Vec<String> = comments
+            .iter()
+            .filter_map(|item| item.avatar_url.clone())
+            .collect();
+        let resolved_avatars = self.prefetch_avatar_keys(&client, &raw_avatar_keys).await;
+
+        let mut dtos = Vec::with_capacity(comments.len());
+        for (idx, item) in comments.into_iter().enumerate() {
+            let content = item.content.trim().to_owned();
+            if content.is_empty() {
+                continue;
+            }
+            let id = if item.id.trim().is_empty() {
+                format!("{trimmed_id}-comment-{idx}")
+            } else {
+                item.id.trim().to_owned()
+            };
+            let peq_config_id = if item.config_id.trim().is_empty() {
+                trimmed_id.to_owned()
+            } else {
+                item.config_id.trim().to_owned()
+            };
+            let author = if item.author_name.trim().is_empty() {
+                "MOONDROP User".to_owned()
+            } else {
+                item.author_name.trim().to_owned()
+            };
+            let avatar_url = item.avatar_url.as_deref().and_then(|raw| {
+                let key = raw.trim();
+                if key.starts_with("data:image/") {
+                    Some(key.to_owned())
+                } else {
+                    resolved_avatars.get(key).cloned()
+                }
+            });
+            dtos.push(CommunityCommentDto {
+                id,
+                peq_config_id,
+                author,
+                avatar_url,
+                content,
+                created_at_ms: item.created_at_ms,
+            });
+        }
+        Ok(dtos)
+    }
+
+    /// 发表社区调音评论（需登录，校验 `1..=500` 字符，成功后同步递增本地缓存评论数）。
+    #[allow(clippy::too_many_lines)]
+    pub async fn post_comment(
+        &self,
+        preset_id: &str,
+        content: &str,
+    ) -> Result<CommunityCommentDto, CommandError> {
+        let (session, client) = self.require_authenticated_client("发表评论").await?;
+
+        let trimmed_id = preset_id.trim();
+        if trimmed_id.is_empty() {
+            return Err(CommandError::invalid_args(
+                "社区调音预设 ID 不能为空",
+                Some(json!({ "reason": "community_preset_not_found" })),
+            ));
+        }
+
+        let trimmed_content = content.trim();
+        let char_count = trimmed_content.chars().count();
+        if char_count == 0 {
+            return Err(CommandError::invalid_args(
+                "评论内容不能为空",
+                Some(json!({ "reason": "community_invalid_args" })),
+            ));
+        }
+        if char_count > COMMUNITY_COMMENT_MAX_CHARS {
+            return Err(CommandError::invalid_args(
+                format!("评论内容长度不能超过 {COMMUNITY_COMMENT_MAX_CHARS} 个字符"),
+                Some(json!({
+                    "reason": "community_invalid_args",
+                    "maxChars": COMMUNITY_COMMENT_MAX_CHARS,
+                    "actualChars": char_count,
+                })),
+            ));
+        }
+
+        let req = CommunityCommentCreateRequest {
+            peq_config_id: trimmed_id.to_owned(),
+            content: trimmed_content.to_owned(),
+        };
+        let created = client.create_peq_comment_typed(&req).await?;
+
+        let now_ms = current_unix_ms();
+        let fallback_author = session
+            .nickname
+            .clone()
+            .or_else(|| session.username.clone())
+            .or_else(|| session.account_hint.clone())
+            .unwrap_or_else(|| "MM3A User".to_owned());
+
+        let (id, peq_config_id, author, raw_avatar, final_content, created_at_ms) = match created {
+            Some(item) => (
+                if item.id.trim().is_empty() {
+                    format!("cmt-{now_ms}")
+                } else {
+                    item.id.trim().to_owned()
+                },
+                if item.config_id.trim().is_empty() {
+                    trimmed_id.to_owned()
+                } else {
+                    item.config_id.trim().to_owned()
+                },
+                if item.author_name.trim().is_empty() {
+                    fallback_author
+                } else {
+                    item.author_name.trim().to_owned()
+                },
+                item.avatar_url,
+                if item.content.trim().is_empty() {
+                    trimmed_content.to_owned()
+                } else {
+                    item.content.trim().to_owned()
+                },
+                if item.created_at_ms > 0 {
+                    item.created_at_ms
+                } else {
+                    now_ms
+                },
+            ),
+            None => (
+                format!("cmt-{now_ms}"),
+                trimmed_id.to_owned(),
+                fallback_author,
+                None,
+                trimmed_content.to_owned(),
+                now_ms,
+            ),
+        };
+
+        let avatar_url = match raw_avatar
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(raw) if raw.starts_with("data:image/") => Some(raw.to_owned()),
+            Some(raw) => self
+                .fetch_avatar_with_client(&client, raw)
+                .await
+                .ok()
+                .or_else(|| session.avatar_data_url.clone()),
+            None => session.avatar_data_url.clone(),
+        };
+
+        {
+            let mut cache = self.lock_cache()?;
+            let cache = &mut *cache;
+            for entry in cache
+                .presets
+                .iter_mut()
+                .chain(cache.favorites.iter_mut())
+                .filter(|p| p.id == trimmed_id)
+            {
+                entry.comments_count = entry.comments_count.saturating_add(1);
+            }
+        }
+
+        Ok(CommunityCommentDto {
+            id,
+            peq_config_id,
+            author,
+            avatar_url,
+            content: final_content,
+            created_at_ms,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cached_preset_comments_count(&self, preset_id: &str) -> Option<u32> {
+        let cache = self.lock_cache().ok()?;
+        cache
+            .presets
+            .iter()
+            .chain(cache.favorites.iter())
+            .find(|p| p.id == preset_id)
+            .map(|p| p.comments_count)
+    }
+
     /// 经 Rust SSRF 白名单与有界缓存代理获取头像 `data:<mime>;base64,...`。
     pub async fn fetch_avatar_data_url(&self, path_or_url: &str) -> Result<String, CommandError> {
         let region = self.lock_cache()?.session.region;
@@ -1606,6 +1871,14 @@ impl CommunityBridge {
         }
         Ok(dto)
     }
+}
+
+fn current_unix_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|dur| i64::try_from(dur.as_millis()).ok())
+        .unwrap_or(0)
 }
 
 fn restore_session_from_store(store: &dyn CredentialStore) -> CommunitySessionDto {
@@ -1838,9 +2111,9 @@ fn format_unix_secs_iso8601(total_secs: u64) -> String {
     format!("{year:04}-{m:02}-{d:02}T{hour:02}:{minute:02}:{second:02}Z")
 }
 
-/// 解析离线构建输出目录默认路径（`app_config_dir/offline-builds` 或临时目录回退）。
-pub fn default_offline_builds_dir(config_dir: Option<&Path>) -> PathBuf {
-    config_dir.map_or_else(
+/// 解析离线构建输出目录默认路径（L3 可重建缓存 `cache_dir/offline-builds` 或临时目录回退）。
+pub fn default_offline_builds_dir(cache_dir: Option<&Path>) -> PathBuf {
+    cache_dir.map_or_else(
         || std::env::temp_dir().join("mm3a-studio-offline-builds"),
         |dir| dir.join("offline-builds"),
     )

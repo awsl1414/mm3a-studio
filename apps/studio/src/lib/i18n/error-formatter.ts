@@ -169,11 +169,13 @@ export function formatCommandError(error: CommandError, m: Messages, locale: Stu
       return r.ota_preflight_failed;
     case 'ota_target_profile_mismatch':
       return r.ota_target_profile_mismatch(
-        asString(details.selectedProfile, '?'),
+        asString(details.targetProfile ?? details.selectedProfile, '?'),
         asString(details.detectedProfile, '?'),
       );
     case 'usb_still_connected':
       return r.usb_still_connected;
+    case 'not_in_bluetooth_mode':
+      return r.not_in_bluetooth_mode;
     case 'multipoint_ldac_mutex':
     case 'multipoint_ldac_conflict':
       return r.multipoint_ldac_mutex;

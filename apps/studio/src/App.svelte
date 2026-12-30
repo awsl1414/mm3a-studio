@@ -12,8 +12,9 @@ import {
   Wifi,
   WifiOff,
 } from '@lucide/svelte';
-import { onMount } from 'svelte';
+import { onMount, tick } from 'svelte';
 import AcousticAssistantSlot from './components/AcousticAssistantSlot.svelte';
+import AmbientEffectsCanvas from './components/AmbientEffectsCanvas.svelte';
 import AutomationView from './components/AutomationView.svelte';
 import BrandMark from './components/BrandMark.svelte';
 import ConsoleView from './components/ConsoleView.svelte';
@@ -23,19 +24,21 @@ import FirmwareBadge from './components/FirmwareBadge.svelte';
 import FirmwareView from './components/FirmwareView.svelte';
 import LightSleepView from './components/LightSleepView.svelte';
 import LiquidGlassDefs from './components/LiquidGlassDefs.svelte';
-import FloatingMascot from './components/mascot/FloatingMascot.svelte';
 import MascotCustomizerModal from './components/mascot/MascotCustomizerModal.svelte';
 import SettingsView from './components/SettingsView.svelte';
 import { LiquidGlassSegment, ToastStack } from './components/ui';
+import { VU_METER_CONFIG } from './lib/constants';
 import { attachGlassPointerSpecular } from './lib/glass-pointer';
 import {
   automationStore,
   deviceStore,
   i18nStore,
+  logsStore,
   mountStudioStores,
   themeStore,
   unmountStudioStores,
 } from './lib/stores';
+import { isTauriRuntime, normalizeCommandError } from './lib/transport';
 import type { NavSection } from './lib/types';
 
 const ALL_NAV_IDS: ReadonlyArray<{ id: NavSection; desktopOnly?: boolean }> = [
@@ -49,15 +52,73 @@ const ALL_NAV_IDS: ReadonlyArray<{ id: NavSection; desktopOnly?: boolean }> = [
 ];
 
 onMount(() => {
-  void mountStudioStores('main');
+  let disposed = false;
+  let readyRafId: number | null = null;
+  let readyFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const scheduleMainWindowReady = () => {
+    let sent = false;
+    const flushReady = () => {
+      if (sent || disposed) return;
+      sent = true;
+      if (readyRafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(readyRafId);
+        readyRafId = null;
+      }
+      if (readyFallbackTimer !== null) {
+        clearTimeout(readyFallbackTimer);
+        readyFallbackTimer = null;
+      }
+      const transport = deviceStore.getTransport();
+      if (transport?.notifyMainWindowReady) {
+        void transport.notifyMainWindowReady().catch((err) => {
+          const normalized = normalizeCommandError(err);
+          logsStore.push('WARN', 'WINDOW', `${normalized.code}: ${normalized.message}`);
+        });
+      }
+    };
+
+    if (typeof requestAnimationFrame === 'function') {
+      readyRafId = requestAnimationFrame(() => {
+        readyRafId = null;
+        flushReady();
+      });
+      // 若隐藏态 WKWebView 节流 rAF，短兜底定时器保证完成首帧 DOM flush 后及时展现主窗。
+      readyFallbackTimer = setTimeout(flushReady, 50);
+    } else {
+      flushReady();
+    }
+  };
+
+  void (async () => {
+    try {
+      await mountStudioStores('main');
+      await tick();
+    } finally {
+      if (!disposed) {
+        scheduleMainWindowReady();
+      }
+    }
+  })();
+
   return () => {
+    disposed = true;
+    if (readyRafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(readyRafId);
+    }
+    if (readyFallbackTimer !== null) {
+      clearTimeout(readyFallbackTimer);
+    }
     unmountStudioStores();
   };
 });
 
+let isMacDesktopTauri = $derived(isTauriRuntime() && deviceStore.platform.os === 'macos');
+
 $effect(() => {
   if (typeof document !== 'undefined') {
     document.documentElement.dataset.os = deviceStore.platform.os;
+    document.documentElement.dataset.macosOverlay = isMacDesktopTauri ? '1' : '0';
   }
 });
 
@@ -98,10 +159,20 @@ let connectionStatus = $derived(
         },
 );
 
+let ambientVuLevel = $derived.by(() => {
+  const snap = deviceStore.snapshot;
+  if (!snap.connected || snap.muted || snap.masterVolume === 0 || !snap.vu) {
+    return 0;
+  }
+  const raw = Math.max(snap.vu.left_peak, snap.vu.right_peak, snap.vu.average_peak);
+  return Math.max(0, Math.min(1, raw / VU_METER_CONFIG.PEAK_SCALE));
+});
+
 function handleMainKeydown(event: KeyboardEvent): void {
   if (automationStore.handleWindowKeydown(event)) {
     return;
   }
+  // 统一跳过输入框，触发 Konami 超频烟花解锁与 snow/xmas/gift/sakura 秘密口令。
   themeStore.handleGlobalKeydown(event);
 }
 </script>
@@ -119,11 +190,20 @@ function handleMainKeydown(event: KeyboardEvent): void {
       data-testid="studio-sidebar"
       class="studio-glass-chrome studio-sidebar-shell hidden w-64 shrink-0 flex-col border-r border-studio-border bg-studio-surface md:flex"
     >
+      {#if isMacDesktopTauri}
+        <!-- macOS Overlay 标题栏交通灯专属安全拖拽区（普通浏览器不渲染，保持 14 视图 Δ = 0 px） -->
+        <div
+          data-tauri-drag-region
+          data-testid="macos-traffic-light-safe-bar"
+          class="h-9 w-full shrink-0 select-none"
+          aria-hidden="true"
+        ></div>
+      {/if}
       <button
         type="button"
         onclick={() => themeStore.tapBrandBadge()}
         title={m.common.brandBadgeTooltip}
-        class="studio-macos-brand-offset studio-focus-ring flex w-full items-center gap-3 border-b border-studio-border-soft px-4 py-4 text-left transition-colors hover:bg-studio-panel/60"
+        class="studio-focus-ring flex w-full items-center gap-3 border-b border-studio-border-soft px-4 py-4 text-left transition-colors hover:bg-studio-panel/60"
       >
         <BrandMark size={34} ledHex={deviceStore.effectiveLedHex} />
         <div class="min-w-0">
@@ -235,27 +315,46 @@ function handleMainKeydown(event: KeyboardEvent): void {
       <header
         {@attach attachGlassPointerSpecular}
         data-testid="studio-header"
-        class="safe-top studio-surface-glass studio-glass-chrome shrink-0 border-b border-studio-border bg-studio-surface/90 px-4 pb-3 backdrop-blur-md"
+        data-tauri-drag-region={isMacDesktopTauri ? '' : undefined}
+        class="safe-top studio-macos-header-offset studio-surface-glass studio-glass-chrome shrink-0 border-b border-studio-border bg-studio-surface/90 px-4 pb-3 backdrop-blur-md xl:px-6"
       >
-        <div class="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
-          <div class="flex min-w-0 items-center gap-2.5">
+        <div
+          data-tauri-drag-region={isMacDesktopTauri ? '' : undefined}
+          class="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between lg:gap-4"
+        >
+          <div
+            data-tauri-drag-region={isMacDesktopTauri ? '' : undefined}
+            class="flex min-w-0 items-center gap-2.5"
+          >
             <button
               type="button"
+              data-tauri-drag-region="false"
               onclick={() => themeStore.tapBrandBadge()}
               class="shrink-0 md:hidden"
               aria-label={m.common.brandBadgeAriaLabel}
             >
               <BrandMark size={28} ledHex={deviceStore.effectiveLedHex} />
             </button>
-            <div class="min-w-0">
-              <h2 class="truncate text-base font-bold tracking-tight text-studio-ink">
+            <div data-tauri-drag-region={isMacDesktopTauri ? '' : undefined} class="min-w-0">
+              <h2
+                data-tauri-drag-region={isMacDesktopTauri ? '' : undefined}
+                class="truncate text-base font-bold tracking-tight text-studio-ink"
+              >
                 {currentNav.label}
               </h2>
-              <p class="truncate text-xs text-studio-muted">{currentNav.subtitle}</p>
+              <p
+                data-tauri-drag-region={isMacDesktopTauri ? '' : undefined}
+                class="truncate text-xs text-studio-muted"
+              >
+                {currentNav.subtitle}
+              </p>
             </div>
           </div>
 
-          <div class="flex shrink-0 flex-wrap items-center gap-1.5 xl:flex-nowrap xl:gap-2">
+          <div
+            data-tauri-drag-region="false"
+            class="flex min-w-0 shrink-0 flex-wrap items-center gap-2 lg:flex-nowrap"
+          >
             <button
               type="button"
               onclick={() => themeStore.togglePureMonitorMode()}
@@ -282,23 +381,27 @@ function handleMainKeydown(event: KeyboardEvent): void {
 
       <main
         data-testid="studio-main"
-        class="safe-main-bottom studio-scroll-stable flex-1 overflow-y-auto px-4 py-4 xl:px-6 xl:py-5"
+        class="safe-main-bottom studio-main-canvas studio-scroll-stable flex-1 overflow-y-auto px-4 py-4 xl:px-6 xl:py-5"
       >
-        {#if deviceStore.activeSection === 'console'}
-          <ConsoleView />
-        {:else if deviceStore.activeSection === 'eq_community'}
-          <EqCommunityView />
-        {:else if deviceStore.activeSection === 'light_sleep'}
-          <LightSleepView />
-        {:else if deviceStore.activeSection === 'firmware'}
-          <FirmwareView />
-        {:else if deviceStore.activeSection === 'automation'}
-          <AutomationView />
-        {:else if deviceStore.activeSection === 'settings'}
-          <SettingsView />
-        {:else}
-          <DebugView />
-        {/if}
+        {#key deviceStore.activeSection}
+          <div class="studio-view-enter">
+            {#if deviceStore.activeSection === 'console'}
+              <ConsoleView />
+            {:else if deviceStore.activeSection === 'eq_community'}
+              <EqCommunityView />
+            {:else if deviceStore.activeSection === 'light_sleep'}
+              <LightSleepView />
+            {:else if deviceStore.activeSection === 'firmware'}
+              <FirmwareView />
+            {:else if deviceStore.activeSection === 'automation'}
+              <AutomationView />
+            {:else if deviceStore.activeSection === 'settings'}
+              <SettingsView />
+            {:else}
+              <DebugView />
+            {/if}
+          </div>
+        {/key}
       </main>
 
       <nav
@@ -345,6 +448,6 @@ function handleMainKeydown(event: KeyboardEvent): void {
     </div>
   </div>
 
-  <FloatingMascot />
+  <AmbientEffectsCanvas vuLevel={ambientVuLevel} />
   <MascotCustomizerModal />
 </div>

@@ -26,7 +26,7 @@ use tokio::sync::{Mutex as AsyncMutex, broadcast, watch};
 
 use crate::protocol::{
     DAEMON_NAME, DAEMON_RPC_SCHEMA_VERSION, DAEMON_VERSION, DEFAULT_EVENT_CHANNEL_CAPACITY,
-    DaemonConfig, DaemonError, DaemonHealth, DaemonStatus, EventTopic, OtaSessionStatus, RequestId,
+    DaemonConfig, DaemonHealth, DaemonStatus, EventTopic, OtaSessionStatus, RequestId,
     RpcErrorCode, RpcErrorObject, RpcEvent, RpcMethod, RpcRequest, RpcResponse, current_unix_ms,
 };
 
@@ -166,7 +166,7 @@ impl DaemonRuntime {
         }
     }
 
-    /// 同步分发（兼容 Wave 0 测试与纯内存诊断调用，支持 `daemon.ping`/`daemon.health`/`daemon.status`）。
+    /// 同步分发（供纯内存诊断调用，支持 `daemon.ping`/`daemon.health`/`daemon.status`）。
     pub fn dispatch_request(&self, request: &RpcRequest) -> RpcResponse {
         if let Some(err_rsp) = self.validate_request_envelope(request) {
             return err_rsp;
@@ -198,12 +198,6 @@ impl DaemonRuntime {
                 },
             ),
         }
-    }
-
-    /// 同步解析并分发单行 NDJSON 请求（保留向后兼容）。
-    pub fn handle_ndjson_line(&self, line: &str) -> Result<RpcResponse, DaemonError> {
-        let req = parse_rpc_request_line(line)?;
-        Ok(self.dispatch_request(&req))
     }
 
     /// 异步解析单行 NDJSON 并分发至全部 39 项 RPC 方法；解析或安全拦截失败时返回结构化错误响应。
@@ -468,14 +462,7 @@ impl DaemonRuntime {
     async fn read_snapshot_best_effort(&self) -> Result<DeviceSnapshot, CoreError> {
         let caps = self.controller.capabilities();
         let fw = firmware_label(caps.track);
-        if caps.supports_hid_snapshot || caps.supports_ble_gaia_f31 {
-            return self.controller.read_v2_snapshot(fw).await;
-        }
-        let (has_hid, has_ble) = self.controller.transport_status().await;
-        if !has_hid && !has_ble {
-            return Err(CoreError::NoTransportConnected);
-        }
-        Ok(conservative_stock_snapshot(caps.track, fw))
+        self.controller.read_device_snapshot(fw).await
     }
 
     async fn build_mutation_response(
@@ -528,11 +515,19 @@ impl DaemonRuntime {
         match self.controller.probe_capabilities().await {
             Ok(caps) => {
                 let rev = self.bump_revision();
-                let payload = json!({
+                let mut payload = json!({
                     "backend": "daemon",
                     "track": caps.track,
                     "capabilities": caps,
                 });
+                if let Some(obj) = payload.as_object_mut() {
+                    if let Some(model_name) = self.controller.probed_model_name() {
+                        obj.insert("modelName".to_owned(), json!(model_name));
+                    }
+                    if let Some(fw_ver) = self.controller.probed_firmware_version() {
+                        obj.insert("firmwareVersion".to_owned(), json!(fw_ver));
+                    }
+                }
                 self.publish_event(
                     EventTopic::DeviceConnectionChanged,
                     rev,
@@ -1457,6 +1452,7 @@ impl DaemonRuntime {
             sample_rate_hz: parsed.sample_rate_hz,
             max_boost_db: parsed.max_boost_db,
             band_count: parsed.band_count,
+            ..AutoEqOptions::default()
         };
         match self
             .controller
@@ -1478,14 +1474,21 @@ impl DaemonRuntime {
 
     fn handle_import_apo(&self, id: RequestId, rev: u64, params: &Value) -> RpcResponse {
         #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
         struct Params {
             text: String,
+            #[serde(default)]
+            max_bands: Option<usize>,
         }
         let parsed: Params = match parse_params(params) {
             Ok(p) => p,
             Err(err) => return RpcResponse::err(id, rev, err),
         };
-        match self.controller.import_apo(&parsed.text) {
+        let res = match parsed.max_bands {
+            Some(limit) => self.controller.import_apo_with_limit(&parsed.text, limit),
+            None => self.controller.import_apo(&parsed.text),
+        };
+        match res {
             Ok(imported) => serialize_ok(id, rev, imported),
             Err(err) => RpcResponse::err(id, rev, map_core_error(err)),
         }
@@ -1978,20 +1981,6 @@ impl OtaParams {
     }
 }
 
-pub(crate) fn parse_rpc_request_line(line: &str) -> Result<RpcRequest, DaemonError> {
-    let req: RpcRequest = serde_json::from_str(line)?;
-    if req.schema_version != DAEMON_RPC_SCHEMA_VERSION {
-        return Err(DaemonError::UnsupportedSchemaVersion {
-            expected: DAEMON_RPC_SCHEMA_VERSION.to_owned(),
-            actual: req.schema_version,
-        });
-    }
-    if req.kind != "request" {
-        return Err(DaemonError::InvalidFrameKind(req.kind));
-    }
-    Ok(req)
-}
-
 pub(crate) fn parse_event_topics(params: &Value) -> Result<Vec<EventTopic>, RpcErrorObject> {
     #[derive(Deserialize, Default)]
     struct TopicParams {
@@ -2104,13 +2093,13 @@ pub fn map_core_error(err: CoreError) -> RpcErrorObject {
                 "currentTrack": current,
             })),
         },
-        CoreError::InvalidPeqBandCount { actual } => RpcErrorObject {
+        CoreError::InvalidPeqBandCount { expected, actual } => RpcErrorObject {
             code: RpcErrorCode::InvalidArgs,
             message,
             recoverable: true,
             details: Some(json!({
                 "actualBandCount": actual,
-                "expectedBandCount": PEQ_BAND_COUNT,
+                "expectedBandCount": expected,
             })),
         },
         CoreError::InvalidPeqBands { reason } => RpcErrorObject {
@@ -2271,6 +2260,7 @@ fn conservative_stock_snapshot(track: FirmwareTrack, fw_version: &str) -> Device
         usb_keepalive_enabled: false,
         awake: true,
         active_boot_slot: None,
+        max_peq_bands: Some(mm3a_protocol::DeviceCapabilities::for_track(track).max_peq_bands),
         vu: None,
     }
 }

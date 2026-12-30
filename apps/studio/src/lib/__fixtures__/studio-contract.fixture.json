@@ -10,6 +10,7 @@
     "firmwareTrack": "V2Full",
     "capabilities": {
       "track": "V2Full",
+      "max_peq_bands": 18,
       "supports_uac_master_vol": true,
       "supports_volatile_pre_gain": true,
       "supports_explicit_flash_save": true,
@@ -118,8 +119,9 @@
       "nvramPage0V2Offset": "0xC0..0xCF"
     },
     "preferences": {
-      "theme": "starlight-monitor",
+      "theme": "sakura-sky",
       "locale": "zh-CN",
+      "followSystem": true,
       "activeThemeId": null,
       "customThemes": [],
       "overdriveUnlocked": false,
@@ -140,11 +142,17 @@
         },
         "trayMinimizeHintShown": false,
         "lastGreetingNoticeKey": null
-      }
+      },
+      "ambientEffect": "off",
+      "ambientEffectIntensity": "balanced",
+      "festiveEasterEggsEnabled": true,
+      "glassMode": "liquid",
+      "glassIntensity": "balanced"
     }
   },
   "stockCapabilities": {
     "track": "Stock125",
+    "max_peq_bands": 8,
     "supports_uac_master_vol": false,
     "supports_volatile_pre_gain": false,
     "supports_explicit_flash_save": false,
@@ -168,6 +176,7 @@
   },
   "v2LiteCapabilities": {
     "track": "V2Lite",
+    "max_peq_bands": 8,
     "supports_uac_master_vol": true,
     "supports_volatile_pre_gain": true,
     "supports_explicit_flash_save": true,
@@ -191,6 +200,7 @@
   },
   "v2FullCapabilities": {
     "track": "V2Full",
+    "max_peq_bands": 18,
     "supports_uac_master_vol": true,
     "supports_volatile_pre_gain": true,
     "supports_explicit_flash_save": true,
@@ -214,6 +224,7 @@
   },
   "v2DebugCapabilities": {
     "track": "V2Debug",
+    "max_peq_bands": 18,
     "supports_uac_master_vol": true,
     "supports_volatile_pre_gain": true,
     "supports_explicit_flash_save": true,
@@ -247,7 +258,8 @@
     { "id": "off_timer", "policy": "temporary_only", "defaultMode": "temporary" },
     { "id": "debug_proxy", "policy": "temporary_only", "defaultMode": "temporary" },
     { "id": "boot_default_input", "policy": "dual_mode", "defaultMode": "persistent" },
-    { "id": "multipoint_labs", "policy": "dual_mode", "defaultMode": "persistent" }
+    { "id": "multipoint_labs", "policy": "dual_mode", "defaultMode": "persistent" },
+    { "id": "master_volume", "policy": "dual_mode", "defaultMode": "temporary" }
   ],
   "v2LiteSwitchPolicies": [
     { "id": "lr_reverse", "policy": "persistent_only", "defaultMode": "persistent" },
@@ -261,7 +273,8 @@
     { "id": "off_timer", "policy": "temporary_only", "defaultMode": "temporary" },
     { "id": "debug_proxy", "policy": "temporary_only", "defaultMode": "temporary" },
     { "id": "boot_default_input", "policy": "dual_mode", "defaultMode": "persistent" },
-    { "id": "multipoint_labs", "policy": "dual_mode", "defaultMode": "persistent" }
+    { "id": "multipoint_labs", "policy": "dual_mode", "defaultMode": "persistent" },
+    { "id": "master_volume", "policy": "dual_mode", "defaultMode": "temporary" }
   ],
   "v2FullSwitchPolicies": [
     { "id": "lr_reverse", "policy": "dual_mode", "defaultMode": "persistent" },
@@ -275,7 +288,8 @@
     { "id": "off_timer", "policy": "temporary_only", "defaultMode": "temporary" },
     { "id": "debug_proxy", "policy": "temporary_only", "defaultMode": "temporary" },
     { "id": "boot_default_input", "policy": "dual_mode", "defaultMode": "persistent" },
-    { "id": "multipoint_labs", "policy": "dual_mode", "defaultMode": "persistent" }
+    { "id": "multipoint_labs", "policy": "dual_mode", "defaultMode": "persistent" },
+    { "id": "master_volume", "policy": "dual_mode", "defaultMode": "temporary" }
   ],
   "v2DebugSwitchPolicies": [
     { "id": "lr_reverse", "policy": "dual_mode", "defaultMode": "persistent" },
@@ -289,7 +303,8 @@
     { "id": "off_timer", "policy": "temporary_only", "defaultMode": "temporary" },
     { "id": "debug_proxy", "policy": "temporary_only", "defaultMode": "temporary" },
     { "id": "boot_default_input", "policy": "dual_mode", "defaultMode": "persistent" },
-    { "id": "multipoint_labs", "policy": "dual_mode", "defaultMode": "persistent" }
+    { "id": "multipoint_labs", "policy": "dual_mode", "defaultMode": "persistent" },
+    { "id": "master_volume", "policy": "dual_mode", "defaultMode": "temporary" }
   ],
   "sampleErrors": [
     {
@@ -335,8 +350,9 @@
     }
   ],
   "samplePreferences": {
-    "theme": "starlight-monitor",
+    "theme": "sakura-sky",
     "locale": "zh-CN",
+    "followSystem": true,
     "activeThemeId": null,
     "customThemes": [],
     "overdriveUnlocked": false,
@@ -357,7 +373,12 @@
       },
       "trayMinimizeHintShown": false,
       "lastGreetingNoticeKey": null
-    }
+    },
+    "ambientEffect": "off",
+    "ambientEffectIntensity": "balanced",
+    "festiveEasterEggsEnabled": true,
+    "glassMode": "liquid",
+    "glassIntensity": "balanced"
   },
   "communityAuthCommands": [
     "community_send_email_code",
@@ -394,6 +415,143 @@
     "regionsRawHex": {
       "ring_log": "02 E1 D1 00 00 00",
       "v2_cfg_ram": "56 32 01 3A B0 04 A8 F8 FA FC 01 00 00 00 00 4D"
+    }
+  },
+  "sampleAiStatus": {
+    "schemaVersion": 2,
+    "enabled": true,
+    "activeProfileId": "ai-openai-main",
+    "activeProviderKind": "openai_responses",
+    "activeModel": "gpt-5-mini",
+    "profiles": [
+      {
+        "id": "ai-openai-main",
+        "name": "OpenAI Main",
+        "providerKind": "openai_responses",
+        "baseUrl": "https://api.openai.com/v1",
+        "model": "gpt-5-mini",
+        "availableModels": ["gpt-5-mini", "gpt-4.1-mini"],
+        "timeoutMs": 15000,
+        "hasApiKey": true,
+        "apiKeyMask": "****9876",
+        "lastTestOk": true,
+        "lastLatencyMs": 42
+      }
+    ],
+    "featureBindings": {},
+    "enableMascotChat": true,
+    "enablePeqAssistant": true,
+    "enableDiagnostics": true,
+    "secretStorageBackend": "os_keyring",
+    "providerPresets": [
+      {
+        "id": "openai_responses",
+        "label": "OpenAI (Responses API)",
+        "providerKind": "openai_responses",
+        "defaultBaseUrl": "https://api.openai.com/v1",
+        "defaultModel": "gpt-5-mini",
+        "requiresApiKey": true,
+        "isLocal": false
+      },
+      {
+        "id": "openai_chat",
+        "label": "OpenAI (Chat Completions)",
+        "providerKind": "openai_chat_completions",
+        "defaultBaseUrl": "https://api.openai.com/v1",
+        "defaultModel": "gpt-4.1-mini",
+        "requiresApiKey": true,
+        "isLocal": false
+      },
+      {
+        "id": "anthropic",
+        "label": "Anthropic Claude",
+        "providerKind": "anthropic_messages",
+        "defaultBaseUrl": "https://api.anthropic.com/v1",
+        "defaultModel": "claude-sonnet-4-5",
+        "requiresApiKey": true,
+        "isLocal": false
+      },
+      {
+        "id": "google_gemini",
+        "label": "Google Gemini",
+        "providerKind": "google_gemini",
+        "defaultBaseUrl": "https://generativelanguage.googleapis.com/v1beta",
+        "defaultModel": "gemini-2.5-flash",
+        "requiresApiKey": true,
+        "isLocal": false
+      },
+      {
+        "id": "deepseek",
+        "label": "DeepSeek",
+        "providerKind": "openai_chat_completions",
+        "defaultBaseUrl": "https://api.deepseek.com/v1",
+        "defaultModel": "deepseek-chat",
+        "requiresApiKey": true,
+        "isLocal": false
+      },
+      {
+        "id": "openrouter",
+        "label": "OpenRouter",
+        "providerKind": "openai_chat_completions",
+        "defaultBaseUrl": "https://openrouter.ai/api/v1",
+        "defaultModel": "openai/gpt-4.1-mini",
+        "requiresApiKey": true,
+        "isLocal": false
+      },
+      {
+        "id": "ollama",
+        "label": "Ollama (Local)",
+        "providerKind": "openai_chat_completions",
+        "defaultBaseUrl": "http://127.0.0.1:11434/v1",
+        "defaultModel": "qwen2.5:7b",
+        "requiresApiKey": false,
+        "isLocal": true
+      },
+      {
+        "id": "lm_studio",
+        "label": "LM Studio (Local)",
+        "providerKind": "openai_chat_completions",
+        "defaultBaseUrl": "http://127.0.0.1:1234/v1",
+        "defaultModel": "local-model",
+        "requiresApiKey": false,
+        "isLocal": true
+      },
+      {
+        "id": "custom",
+        "label": "Custom Endpoint",
+        "providerKind": "openai_chat_completions",
+        "defaultBaseUrl": "",
+        "defaultModel": "",
+        "requiresApiKey": false,
+        "isLocal": false
+      }
+    ]
+  },
+  "sampleMaintenanceReport": {
+    "ranAtMs": 1767225600000,
+    "previousAppVersion": "0.1.0",
+    "currentAppVersion": "0.1.0",
+    "schemaVersion": 1,
+    "dbIntegrityOk": true,
+    "corruptDbRecovered": false,
+    "upgradeHooksRan": [],
+    "orphanedBlobsRemoved": 1,
+    "staleCacheFilesRemoved": 2,
+    "staleBackupsPruned": 1,
+    "bytesFreed": 16384,
+    "walCheckpointed": true,
+    "storageStats": {
+      "peqProfiles": 4,
+      "customTargetCurves": 2,
+      "roomMeasurements": 1,
+      "communityFavoritesCache": 3,
+      "aiConversations": 2,
+      "aiMessages": 8,
+      "appKvState": 6,
+      "assetBlobs": 1,
+      "dbBytes": 98304,
+      "blobsBytes": 49152,
+      "cacheBytes": 12288
     }
   }
 }

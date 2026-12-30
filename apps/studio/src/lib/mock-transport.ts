@@ -37,6 +37,7 @@ import {
   type MockOtaPhase,
 } from './dev/scenarios';
 import { cascadeMagnitudeDb, interpolateFrCurveDb, recommendedPreGainDb } from './peq-math';
+import { DEFAULT_AI_PROVIDER_PRESETS, OFFLINE_RULE_MODEL_ID } from './stores/ai.svelte';
 import {
   canUsePersistenceMode,
   policyEntryForTrack,
@@ -48,12 +49,15 @@ import type {
   AiConnectionTestResultDto,
   AiDiagnosticAdviceDto,
   AiDiagnosticRequestDto,
+  AiImportProfilesResultDto,
   AiMascotReplyDto,
   AiMascotRequestDto,
+  AiModelDiscoveryResultDto,
+  AiModelProfileSummaryDto,
   AiPeqBandProposalDto,
   AiPeqRequestDto,
   AiPeqSuggestionDto,
-  AiProviderPresetDto,
+  AiProviderKind,
   AiStatusDto,
   ApoImportResult,
   AppSceneRule,
@@ -63,6 +67,7 @@ import type {
   AutomationStateDto,
   BuildPatchFotRequest,
   CommandError,
+  CommunityCommentDto,
   CommunityFavoriteResultDto,
   CommunityListParams,
   CommunityLoginRequest,
@@ -74,6 +79,7 @@ import type {
   CommunityTagDto,
   DebugRamSnapshotDto,
   EqPreset,
+  FetchAiModelsRequest,
   FilterType,
   FirmwareTrack,
   FrPointDto,
@@ -87,6 +93,7 @@ import type {
   LinuxUsbPermissionStatusDto,
   LiquidGlassApplyRequest,
   LiquidGlassCapabilitiesDto,
+  MaintenanceReportDto,
   MascotAnchorEventDto,
   MascotCommandEventDto,
   MascotDesktopStateDto,
@@ -107,8 +114,26 @@ import type {
   SendSystemNotificationRequest,
   SleepConfig,
   StartBleOtaRequest,
+  StorageAiConversationDto,
+  StorageAiMessageDto,
+  StorageAiScene,
+  StorageAssetBlobMetaDto,
+  StorageBlobPurpose,
+  StorageChangedEventDto,
+  StorageCommunityFavoriteEntryDto,
+  StorageCustomTargetCurveDto,
+  StorageImportMode,
+  StorageImportReportDto,
+  StorageKvEntryDto,
+  StorageKvNamespace,
+  StoragePeqProfileDto,
+  StoragePeqProfileKind,
+  StorageRoomMeasurementDto,
   StudioSnapshotDto,
   SwitchPersistenceRequest,
+  TestAiConnectionRequest,
+  ThemeBaseScheme,
+  UpsertAiProfileRequest,
   VisualPreferencesDto,
 } from './types';
 import { isMainlandCnPhone, isValidCommunityEmail } from './validation';
@@ -125,13 +150,16 @@ function makeError(
   return { code, message, recoverable: true, details };
 }
 
-function validatePeqBand(band: PeqBand): void {
-  if (band.index < 0 || band.index >= PEQ_LIMITS.BAND_COUNT) {
+function validatePeqBand(band: PeqBand, maxBands: number = PEQ_LIMITS.BAND_COUNT): void {
+  if (band.index < 0 || band.index >= maxBands) {
     throw makeError('INVALID_ARGS', `PEQ band index out of range: ${band.index}`, {
       reason: 'peq_band_index_out_of_range',
       index: band.index,
-      bandCount: PEQ_LIMITS.BAND_COUNT,
+      bandCount: maxBands,
     });
+  }
+  if (band.filter_type === 'Off') {
+    return;
   }
   if (band.freq_hz < PEQ_LIMITS.FREQ_MIN || band.freq_hz > PEQ_LIMITS.FREQ_MAX) {
     throw makeError('INVALID_ARGS', `PEQ frequency out of range: ${band.freq_hz} Hz`, {
@@ -289,6 +317,94 @@ function validateByteParam(field: string, value: number): number {
 
 const DEV_BUS_CHANNEL_NAME = 'mm3a-studio-dev-bus';
 
+function createInitialMockCommunityComments(): Array<[string, CommunityCommentDto[]]> {
+  const now = Date.now();
+  const hour = 3_600_000;
+  return [
+    [
+      'hub-vdsf-nearfield',
+      [
+        {
+          id: 'cmt-vdsf-1',
+          peqConfigId: 'hub-vdsf-nearfield',
+          author: 'Acoustics_Lin',
+          avatarUrl: DEV_MOCK_AVATAR_PATH_MAP['/avatars/acoustics-lin.svg'] ?? null,
+          content:
+            '60cm 实木桌面上 155 Hz 衰减非常精准，低频轰鸣消失后中频结像立刻收紧，日常剪辑和听室内乐都很稳。',
+          createdAtMs: now - 4 * hour,
+        },
+        {
+          id: 'cmt-vdsf-2',
+          peqConfigId: 'hub-vdsf-nearfield',
+          author: 'KatoMonitor',
+          avatarUrl: DEV_MOCK_AVATAR_PATH_MAP['/avatars/kato-monitor.svg'] ?? null,
+          content:
+            '配原厂脚垫微仰角试听了一晚，高频 11.5 kHz 微微补了一点空气感但完全不刺耳，已经固定到主控台常用方案。',
+          createdAtMs: now - 19 * hour,
+        },
+        {
+          id: 'cmt-vdsf-3',
+          peqConfigId: 'hub-vdsf-nearfield',
+          author: 'NearfieldDesk',
+          avatarUrl: null,
+          content:
+            'Clean desk-bounce correction without thinning out cello and male vocals. Great daily monitor baseline.',
+          createdAtMs: now - 52 * hour,
+        },
+      ],
+    ],
+    [
+      'hub-late-night-loudness',
+      [
+        {
+          id: 'cmt-night-1',
+          peqConfigId: 'hub-late-night-loudness',
+          author: 'MOONDROP Lab',
+          avatarUrl: DEV_MOCK_AVATAR_PATH_MAP['/avatars/moondrop-lab.svg'] ?? null,
+          content:
+            '夜间低音量下打开这套等响度曲线很耐听，-4.5 dB 前置衰减留足余量，大动态片段也不会发干。',
+          createdAtMs: now - 8 * hour,
+        },
+        {
+          id: 'cmt-night-2',
+          peqConfigId: 'hub-late-night-loudness',
+          author: 'QuietStudio',
+          avatarUrl: null,
+          content: '深夜看剧对白清晰度和低频氛围平衡得很好，开很小的音量也能听出层次。',
+          createdAtMs: now - 36 * hour,
+        },
+      ],
+    ],
+    [
+      'hub-anime-vocal',
+      [
+        {
+          id: 'cmt-vocal-1',
+          peqConfigId: 'hub-anime-vocal',
+          author: 'KatoMonitor',
+          avatarUrl: DEV_MOCK_AVATAR_PATH_MAP['/avatars/kato-monitor.svg'] ?? null,
+          content:
+            '6.8 kHz 衰减 2.1 dB 把齿音控制得很顺滑，女声抓耳又耐听，推荐先载入预览再按自己听距微调 2.4 kHz。',
+          createdAtMs: now - 11 * hour,
+        },
+      ],
+    ],
+    [
+      'hub-fps-footsteps',
+      [
+        {
+          id: 'cmt-fps-1',
+          peqConfigId: 'hub-fps-footsteps',
+          author: 'TacticalEar',
+          avatarUrl: null,
+          content: '低频收干净以后脚步声和换弹方向辨识度提升明显，近场桌面不开耳机也能安心开黑。',
+          createdAtMs: now - 27 * hour,
+        },
+      ],
+    ],
+  ];
+}
+
 type DevBusMessage =
   | { senderId: string; kind: 'snapshot-updated'; payload: StudioSnapshotDto }
   | { senderId: string; kind: 'preferences-updated'; payload: VisualPreferencesDto }
@@ -308,6 +424,8 @@ const COMMUNITY_ERROR_METHODS = new Set<string>([
   'listMyCommunityPresets',
   'deleteCommunityPreset',
   'listCommunityTags',
+  'listCommunityComments',
+  'postCommunityComment',
   'fetchCommunityAvatar',
   'fetchOfficialFrCatalog',
   'fetchReferenceCurvePoints',
@@ -334,7 +452,6 @@ const HID_COLLISION_METHODS = new Set<string>([
   'setPromptToneMuted',
   'setBootDefaultInput',
   'setLdacEnabled',
-  'setMultipointEnabled',
   'btEnterPairing',
   'btClearPdl',
   'clearBtPairAndPowerOff',
@@ -388,6 +505,20 @@ export class MockStudioTransport implements StudioTransport {
   private mascotStateListeners = new Set<(state: MascotDesktopStateDto) => void>();
   private mascotAnchorListeners = new Set<(event: MascotAnchorEventDto) => void>();
   private mascotCommandListeners = new Set<(event: MascotCommandEventDto) => void>();
+  private aiStatusListeners = new Set<(status: AiStatusDto) => void>();
+  private storageChangedListeners = new Set<(event: StorageChangedEventDto) => void>();
+  private storagePeqProfiles = new Map<string, StoragePeqProfileDto>();
+  private storageCustomTargets = new Map<string, StorageCustomTargetCurveDto>();
+  private storageRoomMeasurements = new Map<string, StorageRoomMeasurementDto>();
+  private storageCommunityFavorites = new Map<string, StorageCommunityFavoriteEntryDto>();
+  private storageAiConversations = new Map<string, StorageAiConversationDto>();
+  private storageAiMessages = new Map<string, StorageAiMessageDto[]>();
+  private storageKv = new Map<string, StorageKvEntryDto>();
+  private storageBlobs = new Map<string, { meta: StorageAssetBlobMetaDto; dataUrl: string }>();
+  private mockCacheBytes = 24_576;
+  private lastMaintenanceRanAtMs = Date.now();
+  private lastMaintenanceBytesFreed = 0;
+  private lastMaintenanceCacheFilesRemoved = 0;
   private mascotState: MascotDesktopStateDto = {
     supported: true,
     active: false,
@@ -406,6 +537,7 @@ export class MockStudioTransport implements StudioTransport {
   private communityErrorMode = false;
   private hidCollisionArmed = false;
   private currentScenario: DevScenarioId | null = null;
+  private persistedMasterVolume: number | null = null;
   private linuxUsbPermission: LinuxUsbPermissionStatusDto = {
     supported: true,
     state: 'authorized',
@@ -417,83 +549,24 @@ export class MockStudioTransport implements StudioTransport {
     manualCommand: DEFAULT_LINUX_MANUAL_COMMAND,
   };
   private linuxUsbAuthMode: 'authorize' | 'cancel' | 'pkexec_unavailable' = 'authorize';
-  private aiApiKeyRaw: string | null = null;
+  private aiProfileSecrets = new Map<string, string>();
   private aiStatus: AiStatusDto = {
+    schemaVersion: 2,
     enabled: false,
-    providerKind: 'offline_rule',
-    baseUrl: '',
-    model: 'mm3a-rule-v1',
-    timeoutMs: 15_000,
+    activeProfileId: null,
+    activeProviderKind: 'offline_rule',
+    activeModel: OFFLINE_RULE_MODEL_ID,
+    profiles: [],
+    featureBindings: {
+      peqAssistantProfileId: null,
+      mascotChatProfileId: null,
+      diagnosticsProfileId: null,
+    },
     enableMascotChat: true,
     enablePeqAssistant: true,
     enableDiagnostics: true,
-    hasApiKey: false,
-    apiKeyMask: null,
-    providerPresets: [
-      {
-        id: 'offline_rule',
-        label: 'Offline Rule Engine',
-        providerKind: 'offline_rule',
-        defaultBaseUrl: '',
-        defaultModel: 'mm3a-rule-v1',
-        requiresApiKey: false,
-        isLocal: true,
-      },
-      {
-        id: 'ollama',
-        label: 'Ollama (Local)',
-        providerKind: 'openai_compatible',
-        defaultBaseUrl: 'http://127.0.0.1:11434/v1',
-        defaultModel: 'qwen2.5:7b',
-        requiresApiKey: false,
-        isLocal: true,
-      },
-      {
-        id: 'lm_studio',
-        label: 'LM Studio (Local)',
-        providerKind: 'openai_compatible',
-        defaultBaseUrl: 'http://127.0.0.1:1234/v1',
-        defaultModel: 'local-model',
-        requiresApiKey: false,
-        isLocal: true,
-      },
-      {
-        id: 'openai',
-        label: 'OpenAI',
-        providerKind: 'openai_compatible',
-        defaultBaseUrl: 'https://api.openai.com/v1',
-        defaultModel: 'gpt-4o-mini',
-        requiresApiKey: true,
-        isLocal: false,
-      },
-      {
-        id: 'deepseek',
-        label: 'DeepSeek',
-        providerKind: 'openai_compatible',
-        defaultBaseUrl: 'https://api.deepseek.com/v1',
-        defaultModel: 'deepseek-chat',
-        requiresApiKey: true,
-        isLocal: false,
-      },
-      {
-        id: 'anthropic',
-        label: 'Anthropic Claude',
-        providerKind: 'anthropic',
-        defaultBaseUrl: 'https://api.anthropic.com',
-        defaultModel: 'claude-3-5-haiku-latest',
-        requiresApiKey: true,
-        isLocal: false,
-      },
-      {
-        id: 'custom_openai',
-        label: 'Custom OpenAI-Compatible',
-        providerKind: 'openai_compatible',
-        defaultBaseUrl: '',
-        defaultModel: '',
-        requiresApiKey: false,
-        isLocal: false,
-      },
-    ] satisfies AiProviderPresetDto[],
+    secretStorageBackend: 'os_keyring',
+    providerPresets: DEFAULT_AI_PROVIDER_PRESETS.map((preset) => ({ ...preset })),
   };
   private lastFocusedTab: NavSection | null = null;
   private powerStatus: PowerLifecycleStatusDto = {
@@ -623,6 +696,9 @@ export class MockStudioTransport implements StudioTransport {
     favoritesCount: null,
   };
   private communityPresets: CommunityPresetRemoteDto[] = createMockCommunityPresets();
+  private communityComments = new Map<string, CommunityCommentDto[]>(
+    createInitialMockCommunityComments(),
+  );
   private myPresetIds = new Set<string>();
   private registers: Map<string, I2cRegisterSnapshot> = new Map(
     DEV_MOCK_I2C_REGISTERS.map((entry) => [`${entry.busAddress}:${entry.regHex}`, { ...entry }]),
@@ -1102,6 +1178,28 @@ export class MockStudioTransport implements StudioTransport {
     };
   }
 
+  async subscribeAiStatus(handler: (status: AiStatusDto) => void): Promise<() => void> {
+    this.aiStatusListeners.add(handler);
+    return () => {
+      this.aiStatusListeners.delete(handler);
+    };
+  }
+
+  async subscribeStorageChanged(
+    handler: (event: StorageChangedEventDto) => void,
+  ): Promise<() => void> {
+    this.storageChangedListeners.add(handler);
+    return () => {
+      this.storageChangedListeners.delete(handler);
+    };
+  }
+
+  private emitStorageChanged(event: StorageChangedEventDto): void {
+    for (const listener of this.storageChangedListeners) {
+      listener(structuredClone(event));
+    }
+  }
+
   /** 仅面向测试/开发预览：注入模拟系统通知权限状态。 */
   setMockNotificationPermission(permission: NotificationPermission): void {
     this.notificationPermission = permission;
@@ -1197,7 +1295,11 @@ export class MockStudioTransport implements StudioTransport {
     });
   }
 
-  async setMasterVolume(volume: number): Promise<StudioSnapshotDto> {
+  getPersistedMasterVolume(): number | null {
+    return this.persistedMasterVolume;
+  }
+
+  async setMasterVolume(volume: number, persist = false): Promise<StudioSnapshotDto> {
     await this.beforeRpcCall('setMasterVolume');
     if (volume < 0 || volume > PEQ_LIMITS.MASTER_VOL_MAX) {
       throw makeError('INVALID_ARGS', `Master volume must be in 0..=${PEQ_LIMITS.MASTER_VOL_MAX}`, {
@@ -1232,13 +1334,15 @@ export class MockStudioTransport implements StudioTransport {
     return this.commit((snap) => {
       snap.masterVolume = Math.round(volume);
       snap.volumeDb = volumeStepToDb(snap.masterVolume);
-      if (snap.masterVolume > 0 && snap.muted) {
+      if (persist) {
+        this.persistedMasterVolume = snap.masterVolume;
+      } else if (snap.masterVolume > 0 && snap.muted) {
         snap.muted = false;
       }
     });
   }
 
-  async stepMasterVolume(delta: number): Promise<StudioSnapshotDto> {
+  async stepMasterVolume(delta: number, unmuteOnUp = true): Promise<StudioSnapshotDto> {
     await this.beforeRpcCall('stepMasterVolume');
     if (!Number.isInteger(delta) || delta === 0 || Math.abs(delta) > PEQ_LIMITS.MASTER_VOL_MAX) {
       throw makeError(
@@ -1278,7 +1382,7 @@ export class MockStudioTransport implements StudioTransport {
     return this.commit((snap) => {
       snap.masterVolume = target;
       snap.volumeDb = volumeStepToDb(target);
-      if (delta > 0 && snap.muted) {
+      if (delta > 0 && unmuteOnUp && snap.muted) {
         snap.muted = false;
       }
     });
@@ -1373,12 +1477,15 @@ export class MockStudioTransport implements StudioTransport {
             minutes,
           });
         }
-        if (!this.state.capabilities.supports_hid_auto_sleep) {
-          throw makeError('UNSUPPORTED_CAPABILITY', 'off_timer requires V2Full', {
-            reason: 'unsupported_capability',
+        const pureBleLink =
+          !this.state.canControlOffTimer ||
+          this.state.transportMode === 'ble_gaia' ||
+          this.state.transportMode === 'ble_gatt' ||
+          this.state.transportMode === 'preview_ble_gatt';
+        if (pureBleLink) {
+          throw makeError('DEVICE_NOT_FOUND', 'off_timer requires an active USB HID connection', {
+            reason: 'hid_not_connected',
             feature: 'off_timer',
-            requiredTrack: 'V2Full',
-            currentTrack: this.state.firmwareTrack,
           });
         }
         return this.commit((snap) => {
@@ -1470,10 +1577,27 @@ export class MockStudioTransport implements StudioTransport {
 
   async setPeqBand(band: PeqBand): Promise<StudioSnapshotDto> {
     await this.beforeRpcCall('setPeqBand');
-    validatePeqBand(band);
+    const maxBands = this.state.capabilities.max_peq_bands;
+    validatePeqBand(band, maxBands);
     return this.commit((snap) => {
       snap.eqPreset = 'CustomPeq';
-      snap.peqBands = snap.peqBands.map((b) => (b.index === band.index ? { ...band } : b));
+      const existing = snap.peqBands.findIndex((b) => b.index === band.index);
+      if (existing >= 0) {
+        snap.peqBands = snap.peqBands.map((b) => (b.index === band.index ? { ...band } : b));
+      } else {
+        const next = [...snap.peqBands];
+        while (next.length <= band.index) {
+          next.push({
+            index: next.length,
+            freq_hz: 1000,
+            q: 1.0,
+            gain_db: 0.0,
+            filter_type: 'Off',
+          });
+        }
+        next[band.index] = { ...band };
+        snap.peqBands = next;
+      }
     });
   }
 
@@ -1483,17 +1607,18 @@ export class MockStudioTransport implements StudioTransport {
     _persist: boolean,
   ): Promise<StudioSnapshotDto> {
     await this.beforeRpcCall('applyPeqBands');
-    if (bands.length !== PEQ_LIMITS.BAND_COUNT) {
-      throw makeError('INVALID_ARGS', `PEQ batch requires ${PEQ_LIMITS.BAND_COUNT} bands`, {
+    const maxBands = this.state.capabilities.max_peq_bands;
+    if (bands.length === 0 || bands.length > maxBands) {
+      throw makeError('INVALID_ARGS', `PEQ batch requires 1..=${maxBands} bands`, {
         reason: 'peq_band_count_invalid',
         actualCount: bands.length,
-        expectedCount: PEQ_LIMITS.BAND_COUNT,
+        expectedCount: maxBands,
       });
     }
     const validPreGain = validatePreGain(preGainDb);
     const seen = new Set<number>();
     for (const band of bands) {
-      validatePeqBand(band);
+      validatePeqBand(band, maxBands);
       if (seen.has(band.index)) {
         throw makeError('INVALID_ARGS', `Duplicate PEQ band index: ${band.index}`, {
           reason: 'peq_band_index_duplicate',
@@ -1666,13 +1791,6 @@ export class MockStudioTransport implements StudioTransport {
     });
   }
 
-  async setMultipointEnabled(enabled: boolean): Promise<StudioSnapshotDto> {
-    await this.beforeRpcCall('setMultipointEnabled');
-    return this.commit((snap) => {
-      snap.multipointEnabled = enabled;
-    });
-  }
-
   async setMinimizeToTray(enabled: boolean): Promise<VisualPreferencesDto> {
     await this.beforeRpcCall('setMinimizeToTray');
     const snap = this.commit((s) => {
@@ -1704,6 +1822,11 @@ export class MockStudioTransport implements StudioTransport {
             lastGreetingNoticeKey: preferences.notifications.lastGreetingNoticeKey ?? null,
           }
         : createDefaultNotificationPreferences(),
+      ambientEffect: preferences.ambientEffect ?? 'off',
+      ambientEffectIntensity: preferences.ambientEffectIntensity ?? 'balanced',
+      festiveEasterEggsEnabled: preferences.festiveEasterEggsEnabled ?? true,
+      glassMode: preferences.glassMode ?? 'liquid',
+      glassIntensity: preferences.glassIntensity ?? 'balanced',
     };
     const snap = this.commit((s) => {
       s.preferences = nextPrefs;
@@ -1735,6 +1858,10 @@ export class MockStudioTransport implements StudioTransport {
     if (typeof window !== 'undefined' && window.location.pathname.endsWith('tray.html')) {
       window.open('/', '_blank', 'noopener');
     }
+  }
+
+  async notifyMainWindowReady(): Promise<void> {
+    // 浏览器预览与单元测试无原生窗口可见性门控，保持无副作用空操作。
   }
 
   async focusMainWindowTab(tab?: NavSection): Promise<void> {
@@ -1809,12 +1936,52 @@ export class MockStudioTransport implements StudioTransport {
       );
     }
 
+    const reqMinFreq = req.minFreqHz ?? PEQ_LIMITS.FREQ_MIN;
+    const reqMaxFreq = req.maxFreqHz ?? PEQ_LIMITS.FREQ_MAX;
+    if (
+      !Number.isFinite(reqMinFreq) ||
+      !Number.isFinite(reqMaxFreq) ||
+      reqMinFreq < PEQ_LIMITS.FREQ_MIN ||
+      reqMinFreq > PEQ_LIMITS.FREQ_MAX ||
+      reqMaxFreq < PEQ_LIMITS.FREQ_MIN ||
+      reqMaxFreq > PEQ_LIMITS.FREQ_MAX ||
+      reqMaxFreq <= reqMinFreq
+    ) {
+      throw makeError(
+        'INVALID_ARGS',
+        `AutoEQ frequency range invalid: [${reqMinFreq}, ${reqMaxFreq}] Hz`,
+        { reason: 'autoeq_invalid_freq_range', minFreqHz: req.minFreqHz, maxFreqHz: req.maxFreqHz },
+      );
+    }
+
     const sampleRateHz = req.sampleRateHz ?? this.state.stream.sampleRateHz;
-    const meanSpl = points.reduce((sum, p) => sum + p.splDb, 0) / points.length;
     const customTarget =
       req.customTargetPoints && req.customTargetPoints.length >= AUTOEQ_LIMITS.MIN_CURVE_POINTS
         ? req.customTargetPoints
         : null;
+    const rangeMinHz = Math.max(reqMinFreq, points[0].freqHz);
+    const rangeMaxHz = Math.min(reqMaxFreq, points[points.length - 1].freqHz, sampleRateHz * 0.495);
+    if (rangeMaxHz <= rangeMinHz) {
+      throw makeError(
+        'INVALID_ARGS',
+        `No overlapping measurement points within [${reqMinFreq}, ${reqMaxFreq}] Hz`,
+        { reason: 'autoeq_insufficient_points', pointCount: points.length },
+      );
+    }
+
+    const evalPoints = points.filter((p) => p.freqHz >= rangeMinHz && p.freqHz <= rangeMaxHz);
+    const scoringPoints =
+      evalPoints.length >= AUTOEQ_LIMITS.MIN_CURVE_POINTS
+        ? evalPoints
+        : Array.from({ length: 16 }, (_, idx) => {
+            const frac = idx / 15;
+            const freqHz = Math.exp(
+              Math.log(rangeMinHz) + frac * (Math.log(rangeMaxHz) - Math.log(rangeMinHz)),
+            );
+            return { freqHz, splDb: interpolateSpl(points, freqHz) };
+          });
+
+    const meanSpl = scoringPoints.reduce((sum, p) => sum + p.splDb, 0) / scoringPoints.length;
     const customTargetAt500 = customTarget ? interpolateFrCurveDb(customTarget, 500) : 0;
     const targetSplAt = (freqHz: number): number =>
       customTarget
@@ -1822,14 +1989,27 @@ export class MockStudioTransport implements StudioTransport {
         : meanSpl + targetCurveOffsetDb(req.targetCurve, freqHz);
 
     let sumSqBefore = 0;
-    for (const pt of points) {
+    for (const pt of scoringPoints) {
       const target = targetSplAt(pt.freqHz);
       const err = pt.splDb - target;
       sumSqBefore += err * err;
     }
-    const rmsErrorBeforeDb = Math.round(Math.sqrt(sumSqBefore / points.length) * 100) / 100;
+    const rmsErrorBeforeDb = Math.round(Math.sqrt(sumSqBefore / scoringPoints.length) * 100) / 100;
 
-    const bands: PeqBand[] = DEFAULT_PEQ_FREQS_HZ.map((freq_hz, index) => {
+    const hasCustomRange = req.minFreqHz !== undefined || req.maxFreqHz !== undefined;
+    const freqLo = Math.min(Math.ceil(rangeMinHz), Math.round(rangeMaxHz));
+    const freqHi = Math.max(Math.floor(rangeMaxHz), freqLo);
+    const bandFreqs: number[] = hasCustomRange
+      ? Array.from({ length: PEQ_LIMITS.BAND_COUNT }, (_, idx) => {
+          const frac = (idx + 0.5) / PEQ_LIMITS.BAND_COUNT;
+          const f = Math.exp(
+            Math.log(rangeMinHz) + frac * (Math.log(rangeMaxHz) - Math.log(rangeMinHz)),
+          );
+          return Math.max(freqLo, Math.min(freqHi, Math.round(f)));
+        })
+      : [...DEFAULT_PEQ_FREQS_HZ];
+
+    const bands: PeqBand[] = bandFreqs.map((freq_hz, index) => {
       const measured = interpolateSpl(points, freq_hz);
       const target = targetSplAt(freq_hz);
       const rawCorrection = target - measured;
@@ -1847,13 +2027,13 @@ export class MockStudioTransport implements StudioTransport {
     });
 
     let sumSqAfter = 0;
-    for (const pt of points) {
+    for (const pt of scoringPoints) {
       const target = targetSplAt(pt.freqHz);
       const eqDelta = cascadeMagnitudeDb(bands, pt.freqHz, sampleRateHz);
       const err = pt.splDb + eqDelta - target;
       sumSqAfter += err * err;
     }
-    const rawRmsAfter = Math.round(Math.sqrt(sumSqAfter / points.length) * 100) / 100;
+    const rawRmsAfter = Math.round(Math.sqrt(sumSqAfter / scoringPoints.length) * 100) / 100;
     const rmsErrorAfterDb = Math.min(rmsErrorBeforeDb, rawRmsAfter);
     const safePreGainDb = clampPreGainDb(recommendedPreGainDb(bands, sampleRateHz));
 
@@ -2198,6 +2378,64 @@ export class MockStudioTransport implements StudioTransport {
     return DEV_MOCK_COMMUNITY_TAGS.map((tag) => ({ ...tag }));
   }
 
+  async listCommunityComments(presetId: string): Promise<CommunityCommentDto[]> {
+    await this.beforeRpcCall('listCommunityComments');
+    const trimmedId = presetId.trim();
+    if (!trimmedId) {
+      throw makeError('INVALID_ARGS', 'Preset ID cannot be empty', {
+        reason: 'community_preset_not_found',
+      });
+    }
+    const items = this.communityComments.get(trimmedId) ?? [];
+    return items.map((item) => ({ ...item }));
+  }
+
+  async postCommunityComment(presetId: string, content: string): Promise<CommunityCommentDto> {
+    await this.beforeRpcCall('postCommunityComment');
+    if (!this.communitySession.signedIn) {
+      throw makeError('INVALID_ARGS', 'Sign in to MOONDROP Hub before posting comments', {
+        reason: 'community_auth_required',
+      });
+    }
+    const trimmedId = presetId.trim();
+    if (!trimmedId) {
+      throw makeError('INVALID_ARGS', 'Preset ID cannot be empty', {
+        reason: 'community_preset_not_found',
+      });
+    }
+    const trimmedContent = content.trim();
+    if (!trimmedContent) {
+      throw makeError('INVALID_ARGS', 'Comment content cannot be empty', {
+        reason: 'community_invalid_args',
+      });
+    }
+    if (Array.from(trimmedContent).length > 500) {
+      throw makeError('INVALID_ARGS', 'Comment content must not exceed 500 characters', {
+        reason: 'community_invalid_args',
+        maxChars: 500,
+      });
+    }
+    const created: CommunityCommentDto = {
+      id: `cmt-mock-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      peqConfigId: trimmedId,
+      author:
+        this.communitySession.nickname ??
+        this.communitySession.username ??
+        this.communitySession.accountHint ??
+        'MM3A User',
+      avatarUrl: this.communitySession.avatarDataUrl ?? DEV_MOCK_USER_AVATAR_DATA_URL,
+      content: trimmedContent,
+      createdAtMs: Date.now(),
+    };
+    const existing = this.communityComments.get(trimmedId) ?? [];
+    this.communityComments.set(trimmedId, [created, ...existing]);
+    const target = this.communityPresets.find((item) => item.id === trimmedId);
+    if (target) {
+      target.commentsCount += 1;
+    }
+    return { ...created };
+  }
+
   async fetchCommunityAvatar(avatarPath: string): Promise<string | null> {
     await this.beforeRpcCall('fetchCommunityAvatar');
     const trimmed = avatarPath.trim();
@@ -2369,29 +2607,63 @@ export class MockStudioTransport implements StudioTransport {
   async runOtaPreflight(fotPath: string): Promise<OtaPreflightDto> {
     await this.beforeRpcCall('runOtaPreflight');
     const fotVerified = Boolean(fotPath.trim()) && !fotPath.toLowerCase().includes('1.2.2');
-    const ready = fotVerified;
+    const usbDisconnected = !this.state.transportMode.toLowerCase().includes('usb');
+    const bleConnected = this.state.connected;
+    const gaiaCoreVerified = bleConnected;
+    const batteryOrAcStable = bleConnected;
+    const ready =
+      fotVerified && usbDisconnected && bleConnected && gaiaCoreVerified && batteryOrAcStable;
+    const blockingReason = !fotVerified
+      ? 'fot_not_verified'
+      : !bleConnected
+        ? 'ble_not_connected'
+        : !usbDisconnected
+          ? 'usb_still_connected'
+          : null;
     return {
       ready,
       fotPath,
-      bleConnected: true,
-      usbDisconnected: true,
-      gaiaCoreVerified: true,
-      batteryOrAcStable: true,
+      bleConnected,
+      usbDisconnected,
+      gaiaCoreVerified,
+      batteryOrAcStable,
       fotVerified,
       checks: [
-        { id: 'ble_link', passed: true, detail: 'BLE FF15 GATT service reachable' },
-        { id: 'usb_unplugged', passed: true, detail: 'USB-C data cable physically disconnected' },
-        { id: 'gaia_core', passed: true, detail: 'GAIA F0 CORE identity verified (MM3A)' },
-        { id: 'ac_power', passed: true, detail: 'AC mains supply confirmed stable' },
+        {
+          id: 'ble_link',
+          passed: bleConnected,
+          detail: bleConnected
+            ? 'Wireless Bluetooth upgrade link ready'
+            : 'Bluetooth upgrade link not connected',
+        },
+        {
+          id: 'usb_unplugged',
+          passed: usbDisconnected,
+          detail: usbDisconnected
+            ? 'USB-C data cable physically disconnected'
+            : 'USB-C cable still connected; unplug USB-C before wireless upgrade',
+        },
+        {
+          id: 'gaia_core',
+          passed: gaiaCoreVerified,
+          detail: gaiaCoreVerified
+            ? 'Speaker identity verified over Bluetooth (MOONDROP MM3A)'
+            : 'Speaker identity not yet verified over Bluetooth',
+        },
+        {
+          id: 'ac_power',
+          passed: batteryOrAcStable,
+          detail: batteryOrAcStable
+            ? 'AC mains supply confirmed stable'
+            : 'Connect MM3A over Bluetooth and confirm stable AC mains supply',
+        },
         {
           id: 'fot_gate',
           passed: fotVerified,
-          detail: fotVerified
-            ? '857,088 B · FOT\\0 · QUEN · 0xC6A3A868'
-            : 'Missing or invalid .fot image',
+          detail: fotVerified ? '857,088 B · verified' : 'Missing or invalid .fot image',
         },
       ],
-      blockingReason: ready ? null : 'fot_not_verified',
+      blockingReason,
     };
   }
 
@@ -2404,11 +2676,41 @@ export class MockStudioTransport implements StudioTransport {
         { reason: 'ota_preflight_failed' },
       );
     }
-    if (!req.fotPath.trim() || req.fotPath.toLowerCase().includes('1.2.2')) {
+    const lowerPath = req.fotPath.trim().toLowerCase();
+    if (!lowerPath || lowerPath.includes('1.2.2')) {
       throw makeError('FOT_VALIDATION_FAILED', 'Invalid .fot image path for BLE FF15 OTA', {
         reason: 'mislabeled_qualcomm_e10',
         sizeBytes: FOT_CONSTANTS.QUALCOMM_122_SIZE,
       });
+    }
+    if (this.state.transportMode.toLowerCase().includes('usb')) {
+      throw makeError(
+        'OTA_PREFLIGHT_FAILED',
+        'USB-C cable is still connected; unplug USB-C before wireless Bluetooth OTA',
+        { reason: 'usb_still_connected' },
+      );
+    }
+    const detectedProfile: StartBleOtaRequest['targetProfile'] | null = lowerPath.includes(
+      'v2-debug',
+    )
+      ? 'v2-debug'
+      : lowerPath.includes('v2-full')
+        ? 'v2-full'
+        : lowerPath.includes('v2-lite')
+          ? 'v2-lite'
+          : lowerPath.includes('1.2.5')
+            ? 'stock-1.2.5'
+            : null;
+    if (detectedProfile !== null && detectedProfile !== req.targetProfile) {
+      throw makeError(
+        'FOT_VALIDATION_FAILED',
+        `Target profile (${req.targetProfile}) does not match detected .fot profile (${detectedProfile})`,
+        {
+          reason: 'ota_target_profile_mismatch',
+          targetProfile: req.targetProfile,
+          detectedProfile,
+        },
+      );
     }
     const nextTrack: FirmwareTrack =
       req.targetProfile === 'stock-1.2.5'
@@ -2693,6 +2995,15 @@ export class MockStudioTransport implements StudioTransport {
       });
     }
     return this.getLiquidGlassCapabilities();
+  }
+
+  async getSystemColorScheme(): Promise<ThemeBaseScheme> {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return 'light';
+    }
+    const dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+    const light = window.matchMedia('(prefers-color-scheme: light)').matches;
+    return dark && !light ? 'dark' : 'light';
   }
 
   private recomputeAutomationCliCommands(): void {
@@ -3126,6 +3437,64 @@ export class MockStudioTransport implements StudioTransport {
     return this.mockPopoverVisible;
   }
 
+  private recomputeAndEmitAiStatus(): AiStatusDto {
+    const activeProfile =
+      this.aiStatus.enabled && this.aiStatus.activeProfileId
+        ? (this.aiStatus.profiles.find((p) => p.id === this.aiStatus.activeProfileId) ?? null)
+        : null;
+    this.aiStatus = {
+      ...this.aiStatus,
+      activeProviderKind: activeProfile ? activeProfile.providerKind : 'offline_rule',
+      activeModel: activeProfile?.model || OFFLINE_RULE_MODEL_ID,
+    };
+    const cloned = structuredClone(this.aiStatus);
+    for (const listener of this.aiStatusListeners) {
+      listener(structuredClone(cloned));
+    }
+    return cloned;
+  }
+
+  private maskAiKey(raw: string | undefined): string | null {
+    if (!raw) return null;
+    return raw.length <= 4 ? '****' : `****${raw.slice(-4)}`;
+  }
+
+  private validateAiBaseUrl(url: string): void {
+    const trimmed = url.trim();
+    if (!trimmed) return;
+    if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) {
+      throw makeError('INVALID_ARGS', 'Base URL must start with http:// or https://', {
+        reason: 'ai_invalid_config',
+        field: 'base_url',
+      });
+    }
+    const lower = trimmed.toLowerCase();
+    if (lower.includes('?key=') || lower.includes('&key=') || lower.includes('api_key=')) {
+      throw makeError('INVALID_ARGS', 'API keys must not be placed in the URL query string', {
+        reason: 'ai_invalid_config',
+        field: 'base_url',
+      });
+    }
+  }
+
+  private nextMockProfileId(hint: string): string {
+    const slug = hint
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 24);
+    const prefix = slug || 'model';
+    const existing = new Set(this.aiStatus.profiles.map((p) => p.id));
+    const first = `ai-${prefix}`;
+    if (!existing.has(first)) return first;
+    for (let idx = 2; idx <= 999; idx += 1) {
+      const candidate = `ai-${prefix}-${idx}`;
+      if (!existing.has(candidate)) return candidate;
+    }
+    return `ai-${prefix}-${Date.now()}`;
+  }
+
   async getAiStatus(): Promise<AiStatusDto> {
     await this.beforeRpcCall('getAiStatus');
     return structuredClone(this.aiStatus);
@@ -3133,76 +3502,456 @@ export class MockStudioTransport implements StudioTransport {
 
   async saveAiConfig(req: SaveAiConfigRequest): Promise<AiStatusDto> {
     await this.beforeRpcCall('saveAiConfig');
+    const knownIds = new Set(this.aiStatus.profiles.map((p) => p.id));
+    const nextActiveId = req.activeProfileId?.trim() || null;
+    if (nextActiveId && !knownIds.has(nextActiveId)) {
+      throw makeError('INVALID_ARGS', `Unknown active profile: ${nextActiveId}`, {
+        reason: 'ai_invalid_config',
+        field: 'active_profile_id',
+      });
+    }
+    const bindings = {
+      peqAssistantProfileId: req.featureBindings?.peqAssistantProfileId?.trim() || null,
+      mascotChatProfileId: req.featureBindings?.mascotChatProfileId?.trim() || null,
+      diagnosticsProfileId: req.featureBindings?.diagnosticsProfileId?.trim() || null,
+    };
+    for (const [field, id] of Object.entries(bindings)) {
+      if (id && !knownIds.has(id)) {
+        throw makeError('INVALID_ARGS', `Unknown bound profile ${id} for ${field}`, {
+          reason: 'ai_invalid_config',
+          field,
+        });
+      }
+    }
+    let resolvedActiveId = nextActiveId;
+    if (req.enabled && !resolvedActiveId && this.aiStatus.profiles.length > 0) {
+      resolvedActiveId = this.aiStatus.profiles[0].id;
+    }
+    this.aiStatus = {
+      ...this.aiStatus,
+      enabled: req.enabled,
+      activeProfileId: resolvedActiveId,
+      featureBindings: bindings,
+      enableMascotChat: req.enableMascotChat,
+      enablePeqAssistant: req.enablePeqAssistant,
+      enableDiagnostics: req.enableDiagnostics,
+    };
+    return this.recomputeAndEmitAiStatus();
+  }
+
+  async upsertAiProfile(req: UpsertAiProfileRequest): Promise<AiStatusDto> {
+    await this.beforeRpcCall('upsertAiProfile');
+    const name = req.name.trim();
+    if (!name || name.length > 64) {
+      throw makeError('INVALID_ARGS', 'Profile name must be 1..=64 characters', {
+        reason: 'ai_invalid_config',
+        field: 'name',
+      });
+    }
     if (req.timeoutMs < 2_000 || req.timeoutMs > 120_000) {
       throw makeError('INVALID_ARGS', `Invalid AI timeout: ${req.timeoutMs} ms`, {
         reason: 'ai_invalid_config',
         field: 'timeout_ms',
       });
     }
-    const trimmedUrl = req.baseUrl.trim();
-    if (trimmedUrl && !trimmedUrl.startsWith('http://') && !trimmedUrl.startsWith('https://')) {
-      throw makeError('INVALID_ARGS', 'Base URL must start with http:// or https://', {
-        reason: 'ai_invalid_config',
-        field: 'base_url',
-      });
+    this.validateAiBaseUrl(req.baseUrl);
+    const trimmedUrl = req.baseUrl.trim().replace(/\/+$/, '');
+    const trimmedModel = req.model.trim();
+    const dedupedModels: string[] = [];
+    const seen = new Set<string>();
+    if (trimmedModel) {
+      dedupedModels.push(trimmedModel);
+      seen.add(trimmedModel);
     }
+    for (const candidate of req.availableModels ?? []) {
+      const m = candidate.trim();
+      if (m && !seen.has(m)) {
+        seen.add(m);
+        dedupedModels.push(m);
+      }
+    }
+    const finalModel = trimmedModel || dedupedModels[0] || '';
+
+    const requestedId = req.id?.trim() || null;
+    const existingIdx = requestedId
+      ? this.aiStatus.profiles.findIndex((p) => p.id === requestedId)
+      : -1;
+    const profileId =
+      existingIdx >= 0
+        ? this.aiStatus.profiles[existingIdx].id
+        : (requestedId ?? this.nextMockProfileId(name));
+
     if (req.clearApiKey) {
-      this.aiApiKeyRaw = null;
+      this.aiProfileSecrets.delete(profileId);
     } else if (typeof req.apiKey === 'string' && req.apiKey.trim().length > 0) {
-      this.aiApiKeyRaw = req.apiKey.trim();
+      this.aiProfileSecrets.set(profileId, req.apiKey.trim());
     }
 
-    const masked =
-      this.aiApiKeyRaw === null
-        ? null
-        : this.aiApiKeyRaw.length <= 4
-          ? '****'
-          : `****${this.aiApiKeyRaw.slice(-4)}`;
+    const secret = this.aiProfileSecrets.get(profileId);
+    const prev = existingIdx >= 0 ? this.aiStatus.profiles[existingIdx] : null;
+    const endpointChanged =
+      prev !== null &&
+      (prev.providerKind !== req.providerKind ||
+        prev.baseUrl !== trimmedUrl ||
+        prev.model !== finalModel);
+
+    const summary: AiModelProfileSummaryDto = {
+      id: profileId,
+      name,
+      providerKind: req.providerKind,
+      baseUrl: trimmedUrl,
+      model: finalModel,
+      availableModels: dedupedModels,
+      timeoutMs: req.timeoutMs,
+      hasApiKey: Boolean(secret),
+      apiKeyMask: this.maskAiKey(secret),
+      lastTestOk: endpointChanged ? null : (prev?.lastTestOk ?? null),
+      lastLatencyMs: endpointChanged ? null : (prev?.lastLatencyMs ?? null),
+    };
+
+    const nextProfiles = [...this.aiStatus.profiles];
+    if (existingIdx >= 0) {
+      nextProfiles[existingIdx] = summary;
+    } else {
+      nextProfiles.push(summary);
+    }
 
     this.aiStatus = {
       ...this.aiStatus,
-      enabled: req.enabled,
-      providerKind: req.providerKind,
-      baseUrl: trimmedUrl,
-      model: req.model.trim(),
-      timeoutMs: req.timeoutMs,
-      enableMascotChat: req.enableMascotChat,
-      enablePeqAssistant: req.enablePeqAssistant,
-      enableDiagnostics: req.enableDiagnostics,
-      hasApiKey: this.aiApiKeyRaw !== null,
-      apiKeyMask: masked,
+      profiles: nextProfiles,
+      ...(req.setActive ? { enabled: true, activeProfileId: profileId } : {}),
     };
-    return structuredClone(this.aiStatus);
+    return this.recomputeAndEmitAiStatus();
   }
 
-  async testAiConnection(): Promise<AiConnectionTestResultDto> {
+  async deleteAiProfile(profileId: string): Promise<AiStatusDto> {
+    await this.beforeRpcCall('deleteAiProfile');
+    const idx = this.aiStatus.profiles.findIndex((p) => p.id === profileId);
+    if (idx < 0) {
+      throw makeError('INVALID_ARGS', `Unknown profile: ${profileId}`, {
+        reason: 'ai_invalid_config',
+        field: 'profile_id',
+      });
+    }
+    this.aiProfileSecrets.delete(profileId);
+    const nextProfiles = this.aiStatus.profiles.filter((p) => p.id !== profileId);
+    const bindings = { ...this.aiStatus.featureBindings };
+    if (bindings.peqAssistantProfileId === profileId) bindings.peqAssistantProfileId = null;
+    if (bindings.mascotChatProfileId === profileId) bindings.mascotChatProfileId = null;
+    if (bindings.diagnosticsProfileId === profileId) bindings.diagnosticsProfileId = null;
+
+    let nextActiveId = this.aiStatus.activeProfileId ?? null;
+    let nextEnabled = this.aiStatus.enabled;
+    if (nextActiveId === profileId) {
+      if (nextProfiles.length > 0) {
+        nextActiveId = nextProfiles[0].id;
+      } else {
+        nextActiveId = null;
+        nextEnabled = false;
+      }
+    }
+
+    this.aiStatus = {
+      ...this.aiStatus,
+      enabled: nextEnabled,
+      activeProfileId: nextActiveId,
+      profiles: nextProfiles,
+      featureBindings: bindings,
+    };
+    return this.recomputeAndEmitAiStatus();
+  }
+
+  async duplicateAiProfile(profileId: string): Promise<AiStatusDto> {
+    await this.beforeRpcCall('duplicateAiProfile');
+    const source = this.aiStatus.profiles.find((p) => p.id === profileId);
+    if (!source) {
+      throw makeError('INVALID_ARGS', `Unknown profile: ${profileId}`, {
+        reason: 'ai_invalid_config',
+        field: 'profile_id',
+      });
+    }
+    const copyName = `${source.name.slice(0, 56)} (Copy)`;
+    const copyId = this.nextMockProfileId(copyName);
+    const sourceSecret = this.aiProfileSecrets.get(profileId);
+    if (sourceSecret) {
+      this.aiProfileSecrets.set(copyId, sourceSecret);
+    }
+    const cloned: AiModelProfileSummaryDto = {
+      ...structuredClone(source),
+      id: copyId,
+      name: copyName,
+      lastTestOk: null,
+      lastLatencyMs: null,
+    };
+    this.aiStatus = {
+      ...this.aiStatus,
+      profiles: [...this.aiStatus.profiles, cloned],
+    };
+    return this.recomputeAndEmitAiStatus();
+  }
+
+  async activateAiProfile(profileId: string | null, model?: string | null): Promise<AiStatusDto> {
+    await this.beforeRpcCall('activateAiProfile');
+    const targetId = profileId?.trim() || null;
+    if (!targetId) {
+      this.aiStatus = {
+        ...this.aiStatus,
+        enabled: false,
+        activeProfileId: null,
+      };
+      return this.recomputeAndEmitAiStatus();
+    }
+    const idx = this.aiStatus.profiles.findIndex((p) => p.id === targetId);
+    if (idx < 0) {
+      throw makeError('INVALID_ARGS', `Unknown profile: ${targetId}`, {
+        reason: 'ai_invalid_config',
+        field: 'profile_id',
+      });
+    }
+    const nextProfiles = [...this.aiStatus.profiles];
+    const target = { ...nextProfiles[idx] };
+    const nextModel = model?.trim();
+    if (nextModel) {
+      target.model = nextModel;
+      if (!target.availableModels.includes(nextModel)) {
+        target.availableModels = [nextModel, ...target.availableModels];
+      }
+    }
+    nextProfiles[idx] = target;
+    this.aiStatus = {
+      ...this.aiStatus,
+      enabled: true,
+      activeProfileId: targetId,
+      profiles: nextProfiles,
+    };
+    return this.recomputeAndEmitAiStatus();
+  }
+
+  async testAiConnection(req?: TestAiConnectionRequest | null): Promise<AiConnectionTestResultDto> {
     await this.beforeRpcCall('testAiConnection');
-    if (!this.aiStatus.enabled || this.aiStatus.providerKind === 'offline_rule') {
+    if (req?.draft) {
+      this.validateAiBaseUrl(req.draft.baseUrl);
+      if (!req.draft.baseUrl.trim()) {
+        throw makeError('INVALID_ARGS', 'Base URL is required for remote AI provider', {
+          reason: 'ai_invalid_config',
+          field: 'base_url',
+        });
+      }
+      if (!req.draft.model.trim()) {
+        throw makeError('INVALID_ARGS', 'Model name is required for remote AI provider', {
+          reason: 'ai_invalid_config',
+          field: 'model',
+        });
+      }
+      return {
+        ok: true,
+        latencyMs: 38,
+        modelEcho: req.draft.model.trim(),
+        message: '预览模式草稿连通性校验通过。',
+      };
+    }
+
+    const targetId =
+      req?.profileId?.trim() || (this.aiStatus.enabled ? this.aiStatus.activeProfileId : null);
+    if (!targetId) {
       return {
         ok: true,
         latencyMs: 0,
-        modelEcho: 'mm3a-rule-v1',
+        modelEcho: OFFLINE_RULE_MODEL_ID,
         message: '本地确定性规则引擎就绪，离线模式无需网络连接。',
       };
     }
-    if (!this.aiStatus.baseUrl) {
+    const idx = this.aiStatus.profiles.findIndex((p) => p.id === targetId);
+    if (idx < 0) {
+      throw makeError('INVALID_ARGS', `Unknown profile: ${targetId}`, {
+        reason: 'ai_invalid_config',
+        field: 'profile_id',
+      });
+    }
+    const profile = this.aiStatus.profiles[idx];
+    if (!profile.baseUrl) {
       throw makeError('INVALID_ARGS', 'Base URL is required for remote AI provider', {
         reason: 'ai_invalid_config',
         field: 'base_url',
       });
     }
-    if (!this.aiStatus.model) {
+    if (!profile.model) {
       throw makeError('INVALID_ARGS', 'Model name is required for remote AI provider', {
         reason: 'ai_invalid_config',
         field: 'model',
       });
     }
+    const nextProfiles = [...this.aiStatus.profiles];
+    nextProfiles[idx] = { ...profile, lastTestOk: true, lastLatencyMs: 42 };
+    this.aiStatus = { ...this.aiStatus, profiles: nextProfiles };
+    this.recomputeAndEmitAiStatus();
     return {
       ok: true,
       latencyMs: 42,
-      modelEcho: this.aiStatus.model,
+      modelEcho: profile.model,
       message: '预览模式模拟连通性校验通过。',
     };
+  }
+
+  async fetchAiProviderModels(req: FetchAiModelsRequest): Promise<AiModelDiscoveryResultDto> {
+    await this.beforeRpcCall('fetchAiProviderModels');
+    const existing = req.profileId
+      ? this.aiStatus.profiles.find((p) => p.id === req.profileId)
+      : undefined;
+    const providerKind: AiProviderKind =
+      req.providerKind ?? existing?.providerKind ?? 'openai_chat_completions';
+    const baseUrl = (req.baseUrl?.trim() || existing?.baseUrl || '').replace(/\/+$/, '');
+    this.validateAiBaseUrl(baseUrl);
+    if (!baseUrl) {
+      throw makeError('INVALID_ARGS', 'Base URL is required to fetch models', {
+        reason: 'ai_invalid_config',
+        field: 'base_url',
+      });
+    }
+
+    const catalog: Record<string, AiModelDiscoveryResultDto['models']> = {
+      openai_responses: [
+        { id: 'gpt-5-mini', displayName: 'GPT-5 Mini', ownedBy: 'openai' },
+        { id: 'gpt-5', displayName: 'GPT-5', ownedBy: 'openai' },
+        { id: 'gpt-4.1-mini', displayName: 'GPT-4.1 Mini', ownedBy: 'openai' },
+      ],
+      openai_chat_completions: [
+        { id: 'gpt-4.1-mini', displayName: 'GPT-4.1 Mini', ownedBy: 'openai' },
+        { id: 'deepseek-chat', displayName: 'DeepSeek Chat', ownedBy: 'deepseek' },
+        { id: 'qwen2.5:7b', displayName: 'Qwen 2.5 7B', ownedBy: 'local' },
+      ],
+      anthropic_messages: [
+        { id: 'claude-sonnet-4-5', displayName: 'Claude Sonnet 4.5', ownedBy: 'anthropic' },
+        { id: 'claude-haiku-4-5', displayName: 'Claude Haiku 4.5', ownedBy: 'anthropic' },
+      ],
+      google_gemini: [
+        { id: 'gemini-2.5-flash', displayName: 'Gemini 2.5 Flash', ownedBy: 'google' },
+        { id: 'gemini-2.5-pro', displayName: 'Gemini 2.5 Pro', ownedBy: 'google' },
+      ],
+    };
+
+    return {
+      providerKind,
+      baseUrl,
+      models: catalog[providerKind] ?? catalog.openai_chat_completions,
+    };
+  }
+
+  async exportAiProfiles(): Promise<string> {
+    await this.beforeRpcCall('exportAiProfiles');
+    return JSON.stringify(
+      {
+        schemaVersion: 2,
+        profiles: this.aiStatus.profiles.map((p) => ({
+          id: p.id,
+          name: p.name,
+          providerKind: p.providerKind,
+          baseUrl: p.baseUrl,
+          model: p.model,
+          availableModels: [...p.availableModels],
+          timeoutMs: p.timeoutMs,
+        })),
+      },
+      null,
+      2,
+    );
+  }
+
+  async importAiProfiles(jsonText: string): Promise<AiImportProfilesResultDto> {
+    await this.beforeRpcCall('importAiProfiles');
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(jsonText);
+    } catch {
+      throw makeError('INVALID_ARGS', 'Invalid JSON bundle', {
+        reason: 'ai_invalid_config',
+        field: 'json_text',
+      });
+    }
+    if (
+      typeof parsed !== 'object' ||
+      parsed === null ||
+      (parsed as Record<string, unknown>).schemaVersion !== 2 ||
+      !Array.isArray((parsed as Record<string, unknown>).profiles)
+    ) {
+      throw makeError('INVALID_ARGS', 'Unsupported AI profile bundle format', {
+        reason: 'ai_invalid_config',
+        field: 'schema_version',
+      });
+    }
+    const items = (parsed as { profiles: Array<Record<string, unknown>> }).profiles;
+    if (items.length === 0) {
+      throw makeError('INVALID_ARGS', 'Profile bundle is empty', {
+        reason: 'ai_invalid_config',
+        field: 'profiles',
+      });
+    }
+
+    const sigOf = (p: { providerKind: string; baseUrl: string; model: string; name: string }) =>
+      `${p.providerKind}|${p.baseUrl.trim().replace(/\/+$/, '').toLowerCase()}|${p.model.trim()}|${p.name.trim()}`;
+    const existingSigs = new Set(this.aiStatus.profiles.map(sigOf));
+    const existingIds = new Set(this.aiStatus.profiles.map((p) => p.id));
+
+    let importedCount = 0;
+    let skippedCount = 0;
+    const nextProfiles = [...this.aiStatus.profiles];
+
+    for (const raw of items) {
+      const name = typeof raw.name === 'string' ? raw.name.trim() : '';
+      const providerKind = typeof raw.providerKind === 'string' ? raw.providerKind : '';
+      const baseUrl = typeof raw.baseUrl === 'string' ? raw.baseUrl.trim().replace(/\/+$/, '') : '';
+      const model = typeof raw.model === 'string' ? raw.model.trim() : '';
+      const timeoutMs = typeof raw.timeoutMs === 'number' ? raw.timeoutMs : 15_000;
+      const availableModels = Array.isArray(raw.availableModels)
+        ? raw.availableModels.filter(
+            (m): m is string => typeof m === 'string' && m.trim().length > 0,
+          )
+        : [];
+      if (
+        !name ||
+        (providerKind !== 'openai_responses' &&
+          providerKind !== 'openai_chat_completions' &&
+          providerKind !== 'anthropic_messages' &&
+          providerKind !== 'google_gemini')
+      ) {
+        throw makeError('INVALID_ARGS', 'Invalid profile entry in bundle', {
+          reason: 'ai_invalid_config',
+          field: 'profiles',
+        });
+      }
+      this.validateAiBaseUrl(baseUrl);
+      const sig = sigOf({ providerKind, baseUrl, model, name });
+      if (existingSigs.has(sig)) {
+        skippedCount += 1;
+        continue;
+      }
+      let id =
+        typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : this.nextMockProfileId(name);
+      if (existingIds.has(id)) {
+        id = this.nextMockProfileId(name);
+      }
+      const dedupedModels = Array.from(new Set([model, ...availableModels].filter(Boolean)));
+      existingSigs.add(sig);
+      existingIds.add(id);
+      nextProfiles.push({
+        id,
+        name,
+        providerKind,
+        baseUrl,
+        model: model || dedupedModels[0] || '',
+        availableModels: dedupedModels,
+        timeoutMs,
+        hasApiKey: false,
+        apiKeyMask: null,
+        lastTestOk: null,
+        lastLatencyMs: null,
+      });
+      importedCount += 1;
+    }
+
+    this.aiStatus = { ...this.aiStatus, profiles: nextProfiles };
+    const status = this.recomputeAndEmitAiStatus();
+    return { importedCount, skippedCount, status };
   }
 
   async aiMascotInteract(req: AiMascotRequestDto): Promise<AiMascotReplyDto> {
@@ -3214,7 +3963,7 @@ export class MockStudioTransport implements StudioTransport {
       });
     }
     const en = req.context.locale.toLowerCase().startsWith('en');
-    const isRemote = this.aiStatus.enabled && this.aiStatus.providerKind !== 'offline_rule';
+    const isRemote = this.aiStatus.enabled && this.aiStatus.activeProviderKind !== 'offline_rule';
     const text =
       req.interaction === 'pat'
         ? en
@@ -3249,7 +3998,7 @@ export class MockStudioTransport implements StudioTransport {
     }
     const en = req.context.locale.toLowerCase().startsWith('en');
     const lower = prompt.toLowerCase();
-    const isRemote = this.aiStatus.enabled && this.aiStatus.providerKind !== 'offline_rule';
+    const isRemote = this.aiStatus.enabled && this.aiStatus.activeProviderKind !== 'offline_rule';
 
     const bands: AiPeqBandProposalDto[] = [
       {
@@ -3367,7 +4116,7 @@ export class MockStudioTransport implements StudioTransport {
       });
     }
     const en = req.context.locale.toLowerCase().startsWith('en');
-    const isRemote = this.aiStatus.enabled && this.aiStatus.providerKind !== 'offline_rule';
+    const isRemote = this.aiStatus.enabled && this.aiStatus.activeProviderKind !== 'offline_rule';
     return {
       summary: en
         ? 'Read-only acoustic status check completed.'
@@ -3384,5 +4133,537 @@ export class MockStudioTransport implements StudioTransport {
       source: isRemote ? 'remote_llm' : 'local_rule_fallback',
       fallbackReason: null,
     };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 纯内存四层存储 Mock 实现（零浏览器 localStorage 依赖，测试间天然隔离）
+  // ---------------------------------------------------------------------------
+
+  async storageListPeqProfiles(
+    kind?: StoragePeqProfileKind | null,
+  ): Promise<StoragePeqProfileDto[]> {
+    await this.beforeRpcCall('storageListPeqProfiles');
+    const items = [...this.storagePeqProfiles.values()].filter((p) => !kind || p.kind === kind);
+    items.sort((a, b) => a.sortOrder - b.sortOrder || b.updatedAt - a.updatedAt);
+    return structuredClone(items);
+  }
+
+  async storageUpsertPeqProfile(profile: StoragePeqProfileDto): Promise<StoragePeqProfileDto> {
+    await this.beforeRpcCall('storageUpsertPeqProfile');
+    if (profile.preGainDb > 0 || profile.preGainDb < -128 || !Number.isFinite(profile.preGainDb)) {
+      throw makeError('INVALID_ARGS', 'preGainDb must be within [-128, 0] dB', {
+        reason: 'storage_invalid_input',
+        field: 'pre_gain_db',
+      });
+    }
+    const stored = structuredClone(profile);
+    this.storagePeqProfiles.set(stored.id, stored);
+    this.emitStorageChanged({ domain: 'peq_profiles', key: stored.id });
+    return structuredClone(stored);
+  }
+
+  async storageDeletePeqProfile(id: string): Promise<boolean> {
+    await this.beforeRpcCall('storageDeletePeqProfile');
+    const deleted = this.storagePeqProfiles.delete(id);
+    if (deleted) {
+      this.emitStorageChanged({ domain: 'peq_profiles', key: id });
+    }
+    return deleted;
+  }
+
+  async storageReorderPeqProfiles(orderedIds: string[]): Promise<void> {
+    await this.beforeRpcCall('storageReorderPeqProfiles');
+    const now = Date.now();
+    orderedIds.forEach((id, idx) => {
+      const existing = this.storagePeqProfiles.get(id);
+      if (existing) {
+        existing.sortOrder = idx;
+        existing.updatedAt = now;
+      }
+    });
+    this.emitStorageChanged({ domain: 'peq_profiles' });
+  }
+
+  async storageListCustomTargets(): Promise<StorageCustomTargetCurveDto[]> {
+    await this.beforeRpcCall('storageListCustomTargets');
+    const items = [...this.storageCustomTargets.values()];
+    items.sort((a, b) => b.updatedAt - a.updatedAt);
+    return structuredClone(items);
+  }
+
+  async storageUpsertCustomTarget(
+    curve: StorageCustomTargetCurveDto,
+  ): Promise<StorageCustomTargetCurveDto> {
+    await this.beforeRpcCall('storageUpsertCustomTarget');
+    const stored = structuredClone(curve);
+    this.storageCustomTargets.set(stored.id, stored);
+    this.emitStorageChanged({ domain: 'custom_targets', key: stored.id });
+    return structuredClone(stored);
+  }
+
+  async storageDeleteCustomTarget(id: string): Promise<boolean> {
+    await this.beforeRpcCall('storageDeleteCustomTarget');
+    const deleted = this.storageCustomTargets.delete(id);
+    if (deleted) {
+      this.emitStorageChanged({ domain: 'custom_targets', key: id });
+    }
+    return deleted;
+  }
+
+  async storageListRoomMeasurements(): Promise<StorageRoomMeasurementDto[]> {
+    await this.beforeRpcCall('storageListRoomMeasurements');
+    const items = [...this.storageRoomMeasurements.values()];
+    items.sort((a, b) => b.updatedAt - a.updatedAt);
+    return structuredClone(items);
+  }
+
+  async storageSaveRoomMeasurement(
+    measurement: StorageRoomMeasurementDto,
+  ): Promise<StorageRoomMeasurementDto> {
+    await this.beforeRpcCall('storageSaveRoomMeasurement');
+    const stored = structuredClone(measurement);
+    this.storageRoomMeasurements.set(stored.id, stored);
+    this.emitStorageChanged({ domain: 'room_measurements', key: stored.id });
+    return structuredClone(stored);
+  }
+
+  async storageDeleteRoomMeasurement(id: string): Promise<boolean> {
+    await this.beforeRpcCall('storageDeleteRoomMeasurement');
+    const deleted = this.storageRoomMeasurements.delete(id);
+    if (deleted) {
+      this.emitStorageChanged({ domain: 'room_measurements', key: id });
+    }
+    return deleted;
+  }
+
+  async storageListCommunityFavorites(
+    region?: CommunityRegion | null,
+  ): Promise<StorageCommunityFavoriteEntryDto[]> {
+    await this.beforeRpcCall('storageListCommunityFavorites');
+    const items = [...this.storageCommunityFavorites.values()].filter(
+      (entry) => !region || entry.region === region,
+    );
+    items.sort((a, b) => a.sortOrder - b.sortOrder || b.syncedAt - a.syncedAt);
+    return structuredClone(items);
+  }
+
+  async storageSyncCommunityFavorites(
+    entries: StorageCommunityFavoriteEntryDto[],
+    replaceRegion?: CommunityRegion | null,
+  ): Promise<StorageCommunityFavoriteEntryDto[]> {
+    await this.beforeRpcCall('storageSyncCommunityFavorites');
+    if (replaceRegion) {
+      for (const [id, entry] of this.storageCommunityFavorites.entries()) {
+        if (entry.region === replaceRegion) {
+          this.storageCommunityFavorites.delete(id);
+        }
+      }
+    }
+    for (const entry of entries) {
+      this.storageCommunityFavorites.set(entry.presetId, structuredClone(entry));
+    }
+    this.emitStorageChanged({ domain: 'community_favorites' });
+    return this.storageListCommunityFavorites(replaceRegion ?? null);
+  }
+
+  async storageListAiConversations(
+    scene?: StorageAiScene | null,
+  ): Promise<StorageAiConversationDto[]> {
+    await this.beforeRpcCall('storageListAiConversations');
+    const items = [...this.storageAiConversations.values()].filter(
+      (conv) => !scene || conv.scene === scene,
+    );
+    items.sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt);
+    return structuredClone(items);
+  }
+
+  async storageGetAiMessages(conversationId: string): Promise<StorageAiMessageDto[]> {
+    await this.beforeRpcCall('storageGetAiMessages');
+    return structuredClone(this.storageAiMessages.get(conversationId) ?? []);
+  }
+
+  async storageAppendAiMessage(
+    message: StorageAiMessageDto,
+    conversation?: StorageAiConversationDto | null,
+  ): Promise<StorageAiMessageDto> {
+    await this.beforeRpcCall('storageAppendAiMessage');
+    if (conversation) {
+      this.storageAiConversations.set(conversation.id, structuredClone(conversation));
+    }
+    if (!this.storageAiConversations.has(message.conversationId)) {
+      throw makeError('INVALID_ARGS', `AI conversation not found: ${message.conversationId}`, {
+        reason: 'storage_not_found',
+      });
+    }
+    const list = this.storageAiMessages.get(message.conversationId) ?? [];
+    list.push(structuredClone(message));
+    this.storageAiMessages.set(message.conversationId, list);
+    const conv = this.storageAiConversations.get(message.conversationId);
+    if (conv) {
+      conv.updatedAt = Math.max(conv.updatedAt, message.createdAt);
+    }
+    this.emitStorageChanged({ domain: 'ai_conversations', key: message.conversationId });
+    return structuredClone(message);
+  }
+
+  async storageDeleteAiConversation(id: string): Promise<boolean> {
+    await this.beforeRpcCall('storageDeleteAiConversation');
+    const deleted = this.storageAiConversations.delete(id);
+    this.storageAiMessages.delete(id);
+    if (deleted) {
+      this.emitStorageChanged({ domain: 'ai_conversations', key: id });
+    }
+    return deleted;
+  }
+
+  async storageGetKvNamespace(namespace: StorageKvNamespace): Promise<StorageKvEntryDto[]> {
+    await this.beforeRpcCall('storageGetKvNamespace');
+    const items = [...this.storageKv.values()].filter((entry) => entry.namespace === namespace);
+    items.sort((a, b) => a.key.localeCompare(b.key));
+    return structuredClone(items);
+  }
+
+  async storageSetKvEntry(
+    key: string,
+    namespace: StorageKvNamespace,
+    value: unknown | null,
+  ): Promise<StorageKvEntryDto | null> {
+    await this.beforeRpcCall('storageSetKvEntry');
+    if (value === null || value === undefined) {
+      this.storageKv.delete(key);
+      this.emitStorageChanged({ domain: 'kv_state', namespace, key });
+      return null;
+    }
+    const entry: StorageKvEntryDto = {
+      key,
+      namespace,
+      value: structuredClone(value),
+      updatedAt: Date.now(),
+    };
+    this.storageKv.set(key, entry);
+    this.emitStorageChanged({ domain: 'kv_state', namespace, key });
+    return structuredClone(entry);
+  }
+
+  async storagePutAssetBlob(
+    id: string,
+    purpose: StorageBlobPurpose,
+    dataUrl: string,
+  ): Promise<StorageAssetBlobMetaDto> {
+    await this.beforeRpcCall('storagePutAssetBlob');
+    const match = /^data:(image\/(?:png|webp|jpeg|svg\+xml));base64,([A-Za-z0-9+/=\s]+)$/i.exec(
+      dataUrl.trim(),
+    );
+    if (!match) {
+      throw makeError('INVALID_ARGS', 'Invalid image data URL', {
+        reason: 'storage_invalid_mime',
+      });
+    }
+    const mimeType = match[1].toLowerCase();
+    const byteSize = Math.floor((match[2].replace(/\s+/g, '').length * 3) / 4);
+    if (byteSize > 2 * 1024 * 1024) {
+      throw makeError('INVALID_ARGS', 'Asset blob exceeds 2 MiB limit', {
+        reason: 'storage_blob_too_large',
+      });
+    }
+    if (purpose === 'assistant_avatar') {
+      for (const [existingId, item] of this.storageBlobs.entries()) {
+        if (item.meta.purpose === 'assistant_avatar' && existingId !== id) {
+          this.storageBlobs.delete(existingId);
+        }
+      }
+    }
+    const ext =
+      mimeType === 'image/png'
+        ? 'png'
+        : mimeType === 'image/webp'
+          ? 'webp'
+          : mimeType === 'image/jpeg'
+            ? 'jpg'
+            : 'svg';
+    const pseudoSha = `${id.replace(/[^a-f0-9]/gi, '').padEnd(64, '0')}`.slice(0, 64).toLowerCase();
+    const meta: StorageAssetBlobMetaDto = {
+      id,
+      purpose,
+      mimeType,
+      byteSize: Math.max(1, byteSize),
+      sha256: pseudoSha,
+      relPath: `${pseudoSha}.${ext}`,
+      updatedAt: Date.now(),
+    };
+    this.storageBlobs.set(id, { meta, dataUrl });
+    this.emitStorageChanged({ domain: 'asset_blobs', purpose, key: id });
+    return structuredClone(meta);
+  }
+
+  async storageGetAssetBlobDataUrl(
+    purpose: StorageBlobPurpose,
+    id?: string | null,
+  ): Promise<string | null> {
+    await this.beforeRpcCall('storageGetAssetBlobDataUrl');
+    if (id) {
+      return this.storageBlobs.get(id)?.dataUrl ?? null;
+    }
+    for (const item of this.storageBlobs.values()) {
+      if (item.meta.purpose === purpose) {
+        return item.dataUrl;
+      }
+    }
+    return null;
+  }
+
+  async storageDeleteAssetBlob(
+    purpose?: StorageBlobPurpose | null,
+    id?: string | null,
+  ): Promise<boolean> {
+    await this.beforeRpcCall('storageDeleteAssetBlob');
+    let deleted = false;
+    if (id) {
+      deleted = this.storageBlobs.delete(id);
+    } else if (purpose) {
+      for (const [key, item] of this.storageBlobs.entries()) {
+        if (item.meta.purpose === purpose) {
+          this.storageBlobs.delete(key);
+          deleted = true;
+        }
+      }
+    }
+    if (deleted) {
+      this.emitStorageChanged({ domain: 'asset_blobs', purpose: purpose ?? null });
+    }
+    return deleted;
+  }
+
+  async storageExportBundleJson(): Promise<string> {
+    await this.beforeRpcCall('storageExportBundleJson');
+    const kvState: Record<
+      string,
+      { namespace: StorageKvNamespace; value: unknown; updatedAt: number }
+    > = {};
+    for (const entry of this.storageKv.values()) {
+      if (/secret|token|apikey|password|credential/i.test(entry.key)) continue;
+      kvState[entry.key] = {
+        namespace: entry.namespace,
+        value: structuredClone(entry.value),
+        updatedAt: entry.updatedAt,
+      };
+    }
+    const aiConversations = [...this.storageAiConversations.values()].map((conv) => ({
+      ...structuredClone(conv),
+      messages: structuredClone(this.storageAiMessages.get(conv.id) ?? []),
+    }));
+    const bundle = {
+      schemaVersion: 1,
+      exportedAt: new Date().toISOString(),
+      appVersion: '0.1.0',
+      redacted: true,
+      peqProfiles: [...this.storagePeqProfiles.values()],
+      customTargetCurves: [...this.storageCustomTargets.values()],
+      roomMeasurements: [...this.storageRoomMeasurements.values()],
+      communityFavorites: [...this.storageCommunityFavorites.values()],
+      aiConversations,
+      kvState,
+      preferences: structuredClone(this.state.preferences),
+    };
+    return JSON.stringify(bundle, null, 2);
+  }
+
+  async storageImportBundleJson(
+    json: string,
+    mode?: StorageImportMode | null,
+  ): Promise<StorageImportReportDto> {
+    await this.beforeRpcCall('storageImportBundleJson');
+    let parsed: Record<string, unknown>;
+    try {
+      const raw: unknown = JSON.parse(json);
+      if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+        throw new Error('Root must be a JSON object');
+      }
+      parsed = raw as Record<string, unknown>;
+    } catch (err) {
+      throw makeError(
+        'INVALID_ARGS',
+        `Invalid backup JSON: ${err instanceof Error ? err.message : String(err)}`,
+        { reason: 'storage_serialization_failed' },
+      );
+    }
+
+    const schemaVersion = typeof parsed.schemaVersion === 'number' ? parsed.schemaVersion : 0;
+    if (schemaVersion < 1 || schemaVersion > 1) {
+      throw makeError('INVALID_ARGS', `Unsupported schemaVersion: ${schemaVersion}`, {
+        reason: 'storage_unsupported_schema',
+        foundVersion: schemaVersion,
+        supportedVersion: 1,
+      });
+    }
+
+    const effectiveMode: StorageImportMode = mode ?? 'merge_keep_newer';
+    if (effectiveMode === 'replace_all') {
+      this.storagePeqProfiles.clear();
+      this.storageCustomTargets.clear();
+      this.storageRoomMeasurements.clear();
+      this.storageCommunityFavorites.clear();
+      this.storageAiConversations.clear();
+      this.storageAiMessages.clear();
+      this.storageKv.clear();
+    }
+
+    const report: StorageImportReportDto = {
+      peqProfilesApplied: 0,
+      customTargetCurvesApplied: 0,
+      roomMeasurementsApplied: 0,
+      communityFavoritesApplied: 0,
+      aiConversationsApplied: 0,
+      aiMessagesApplied: 0,
+      kvEntriesApplied: 0,
+      kvEntriesRedactedSkipped: 0,
+      backupPath: null,
+    };
+
+    const peqList = Array.isArray(parsed.peqProfiles)
+      ? (parsed.peqProfiles as StoragePeqProfileDto[])
+      : [];
+    for (const profile of peqList) {
+      if (typeof profile.preGainDb === 'number' && profile.preGainDb > 0) {
+        throw makeError('INVALID_ARGS', 'Positive preGainDb is rejected', {
+          reason: 'storage_invalid_input',
+        });
+      }
+      const existing = this.storagePeqProfiles.get(profile.id);
+      if (effectiveMode === 'replace_all' || !existing || profile.updatedAt > existing.updatedAt) {
+        this.storagePeqProfiles.set(profile.id, structuredClone(profile));
+        report.peqProfilesApplied += 1;
+      }
+    }
+
+    const targetList = Array.isArray(parsed.customTargetCurves)
+      ? (parsed.customTargetCurves as StorageCustomTargetCurveDto[])
+      : [];
+    for (const curve of targetList) {
+      const existing = this.storageCustomTargets.get(curve.id);
+      if (effectiveMode === 'replace_all' || !existing || curve.updatedAt > existing.updatedAt) {
+        this.storageCustomTargets.set(curve.id, structuredClone(curve));
+        report.customTargetCurvesApplied += 1;
+      }
+    }
+
+    const measList = Array.isArray(parsed.roomMeasurements)
+      ? (parsed.roomMeasurements as StorageRoomMeasurementDto[])
+      : [];
+    for (const meas of measList) {
+      const existing = this.storageRoomMeasurements.get(meas.id);
+      if (effectiveMode === 'replace_all' || !existing || meas.updatedAt > existing.updatedAt) {
+        this.storageRoomMeasurements.set(meas.id, structuredClone(meas));
+        report.roomMeasurementsApplied += 1;
+      }
+    }
+
+    const favList = Array.isArray(parsed.communityFavorites)
+      ? (parsed.communityFavorites as StorageCommunityFavoriteEntryDto[])
+      : [];
+    for (const fav of favList) {
+      const existing = this.storageCommunityFavorites.get(fav.presetId);
+      if (effectiveMode === 'replace_all' || !existing || fav.syncedAt > existing.syncedAt) {
+        this.storageCommunityFavorites.set(fav.presetId, structuredClone(fav));
+        report.communityFavoritesApplied += 1;
+      }
+    }
+
+    const kvRecord =
+      typeof parsed.kvState === 'object' &&
+      parsed.kvState !== null &&
+      !Array.isArray(parsed.kvState)
+        ? (parsed.kvState as Record<
+            string,
+            { namespace: StorageKvNamespace; value: unknown; updatedAt: number }
+          >)
+        : {};
+    for (const [key, entry] of Object.entries(kvRecord)) {
+      if (/secret|token|apikey|password|credential/i.test(key)) {
+        report.kvEntriesRedactedSkipped += 1;
+        continue;
+      }
+      const existing = this.storageKv.get(key);
+      if (effectiveMode === 'replace_all' || !existing || entry.updatedAt > existing.updatedAt) {
+        this.storageKv.set(key, {
+          key,
+          namespace: entry.namespace,
+          value: structuredClone(entry.value),
+          updatedAt: entry.updatedAt,
+        });
+        report.kvEntriesApplied += 1;
+      }
+    }
+
+    this.emitStorageChanged({ domain: 'all' });
+    return report;
+  }
+
+  private buildMockMaintenanceReport(): MaintenanceReportDto {
+    let aiMessagesCount = 0;
+    for (const list of this.storageAiMessages.values()) {
+      aiMessagesCount += list.length;
+    }
+    let blobsBytes = 0;
+    for (const item of this.storageBlobs.values()) {
+      blobsBytes += item.meta.byteSize;
+    }
+    const recordCount =
+      this.storagePeqProfiles.size +
+      this.storageCustomTargets.size +
+      this.storageRoomMeasurements.size +
+      this.storageCommunityFavorites.size +
+      this.storageAiConversations.size +
+      aiMessagesCount +
+      this.storageKv.size +
+      this.storageBlobs.size;
+    return {
+      ranAtMs: this.lastMaintenanceRanAtMs,
+      previousAppVersion: '0.1.0',
+      currentAppVersion: '0.1.0',
+      schemaVersion: 1,
+      dbIntegrityOk: true,
+      corruptDbRecovered: false,
+      upgradeHooksRan: [],
+      orphanedBlobsRemoved: 0,
+      staleCacheFilesRemoved: this.lastMaintenanceCacheFilesRemoved,
+      staleBackupsPruned: 0,
+      bytesFreed: this.lastMaintenanceBytesFreed,
+      walCheckpointed: true,
+      storageStats: {
+        peqProfiles: this.storagePeqProfiles.size,
+        customTargetCurves: this.storageCustomTargets.size,
+        roomMeasurements: this.storageRoomMeasurements.size,
+        communityFavoritesCache: this.storageCommunityFavorites.size,
+        aiConversations: this.storageAiConversations.size,
+        aiMessages: aiMessagesCount,
+        appKvState: this.storageKv.size,
+        assetBlobs: this.storageBlobs.size,
+        dbBytes: 65_536 + recordCount * 1_024,
+        blobsBytes,
+        cacheBytes: this.mockCacheBytes,
+      },
+    };
+  }
+
+  async storageGetMaintenanceReport(): Promise<MaintenanceReportDto> {
+    await this.beforeRpcCall('storageGetMaintenanceReport');
+    return this.buildMockMaintenanceReport();
+  }
+
+  async storageRunMaintenanceNow(aggressiveCacheCleanup = true): Promise<MaintenanceReportDto> {
+    await this.beforeRpcCall('storageRunMaintenanceNow');
+    const freed = aggressiveCacheCleanup ? this.mockCacheBytes : 0;
+    if (aggressiveCacheCleanup && this.mockCacheBytes > 0) {
+      this.mockCacheBytes = 0;
+      this.lastMaintenanceCacheFilesRemoved = 2;
+    } else {
+      this.lastMaintenanceCacheFilesRemoved = 0;
+    }
+    this.lastMaintenanceRanAtMs = Date.now();
+    this.lastMaintenanceBytesFreed = freed;
+    const report = this.buildMockMaintenanceReport();
+    this.emitStorageChanged({ domain: 'all' });
+    return report;
   }
 }

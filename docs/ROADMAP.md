@@ -53,7 +53,7 @@ flowchart LR
 
 ## S4：统一自定义固件 `v2` 与安全 OTA 刷机闭环（工具链已就绪，待真机关口）
 
-- 已在 `firmware/` 落地声明式补丁配置 `firmware/patches/profiles/{v2-lite,v2-full,v2-debug}.toml`、`firmware/tools/build_patch.py` 静态安全门禁、动态加载 `manifest.json` 全部洞位（`R0/R1/C1..C15/M1..M5`，共 22 洞）的 `check_upstream_firmware.py` 与支持 `--patched-fot`/`--require-firmware` 的 `mm3a_unicorn_verify.py`（补齐 `0x16000..0x17FFF` RAM 映射）。
+- 已在 `firmware/` 落地声明式补丁配置 `firmware/patches/profiles/{v2-lite,v2-full,v2-debug}.toml`、`firmware/tools/build_patch.py` 静态安全门禁、动态加载 `manifest.json` 全部洞位（`R0..R2/C1..C17/M1..M5`，共 25 洞）的 `check_upstream_firmware.py` 与支持 `--patched-fot`/`--require-firmware` 的 `mm3a_unicorn_verify.py`（含对称 18 段 PEQ Check 7 端到端仿真门禁）。
 - 后续在应用内完成一键安全 BLE `FF15` OTA 刷机与回滚向导真机联调（本地离线 `.fot` 构建器、`fsync` 回执、≥ 5 s 终块保连）。
 - **必须按序通过真机验证关口**（完整可执行步骤、判定标准与可填写签收记录表见 [REAL_DEVICE_VERIFICATION_SOP.md](./REAL_DEVICE_VERIFICATION_SOP.md)；当前全部真机项均为待实体音箱现场执行）：
   1. **Phase 0（原厂零写入）**：原始 USB 193 B 描述符核对、只读 HID 探针、BLE `F30`/`F5`/`F14`/`F16` 实测；
@@ -74,4 +74,4 @@ flowchart LR
 
 ## 明确不在本路线图内
 
-18–26 段非对称分箱体 PEQ、夜间模式 3 段 MB-DRC、3 ms 热切混音器与有线 USB 刷机（`MSC 0xF0` / `HID 0x3A`）均属显式非目标，详见 [FEATURE_TREE.md](./FEATURE_TREE.md)。
+左右非对称分箱体 26 段 PEQ、夜间模式 3 段 MB-DRC、3 ms 热切混音器与有线 USB 刷机（`MSC 0xF0` / `HID 0x3A`）均属显式非目标，详见 [FEATURE_TREE.md](./FEATURE_TREE.md)。

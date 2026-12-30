@@ -7,8 +7,8 @@ use mm3a_community::CommunityError;
 use mm3a_core::{CoreError, OtaError};
 use mm3a_daemon::{DaemonError, RpcErrorCode};
 use mm3a_fot::FotError;
-use mm3a_protocol::constants::PEQ_BAND_COUNT;
 use mm3a_protocol::{FirmwareTrack, ProtocolError};
+use mm3a_storage::StorageError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -588,6 +588,21 @@ impl From<OtaError> for CommandError {
                 recoverable: true,
                 details: Some(json!({ "reason": "protocol_error" })),
             },
+            OtaError::UsbCableStillConnected => Self {
+                code: ErrorCode::OtaPreflightFailed,
+                message: err.to_string(),
+                recoverable: true,
+                details: Some(json!({ "reason": "usb_still_connected" })),
+            },
+            OtaError::NotInBluetoothMode { actual } => Self {
+                code: ErrorCode::OtaPreflightFailed,
+                message: err.to_string(),
+                recoverable: true,
+                details: Some(json!({
+                    "reason": "not_in_bluetooth_mode",
+                    "actualSource": actual,
+                })),
+            },
             other => Self {
                 code: ErrorCode::OtaPreflightFailed,
                 message: other.to_string(),
@@ -685,12 +700,12 @@ impl From<CoreError> for CommandError {
                     )
                 }
             }
-            CoreError::InvalidPeqBandCount { actual } => Self::invalid_args(
+            CoreError::InvalidPeqBandCount { expected, actual } => Self::invalid_args(
                 message,
                 Some(json!({
                     "reason": "peq_band_count_invalid",
                     "actualCount": actual,
-                    "expectedCount": PEQ_BAND_COUNT,
+                    "expectedCount": expected,
                 })),
             ),
             CoreError::InvalidPeqBands { reason } => Self::invalid_args(
@@ -744,6 +759,114 @@ impl From<CoreError> for CommandError {
                 ErrorCode::TransportIo,
                 message,
                 json!({ "reason": "transport_io" }),
+            ),
+        }
+    }
+}
+
+impl From<StorageError> for CommandError {
+    #[allow(clippy::too_many_lines)]
+    fn from(err: StorageError) -> Self {
+        let message = err.to_string();
+        let storage_code = err.code().as_str();
+        match err {
+            StorageError::BlobTooLarge { actual, max } => Self::invalid_args(
+                message,
+                Some(json!({
+                    "reason": "storage_blob_too_large",
+                    "storageCode": storage_code,
+                    "actualBytes": actual,
+                    "maxBytes": max,
+                })),
+            ),
+            StorageError::InvalidMime { reason } => Self::invalid_args(
+                message,
+                Some(json!({
+                    "reason": "storage_invalid_mime",
+                    "storageCode": storage_code,
+                    "detail": reason,
+                })),
+            ),
+            StorageError::SecretLeakBlocked { rule } => Self::invalid_args(
+                message,
+                Some(json!({
+                    "reason": "storage_secret_leak_blocked",
+                    "storageCode": storage_code,
+                    "rule": rule,
+                })),
+            ),
+            StorageError::NotFound { entity, key } => Self::invalid_args(
+                message,
+                Some(json!({
+                    "reason": "storage_not_found",
+                    "storageCode": storage_code,
+                    "entity": entity,
+                    "key": key,
+                })),
+            ),
+            StorageError::InvalidInput { field, reason } => Self::invalid_args(
+                message,
+                Some(json!({
+                    "reason": "storage_invalid_input",
+                    "storageCode": storage_code,
+                    "field": field,
+                    "detail": reason,
+                })),
+            ),
+            StorageError::UnsupportedSchemaVersion { found, supported } => Self::invalid_args(
+                message,
+                Some(json!({
+                    "reason": "storage_unsupported_schema",
+                    "storageCode": storage_code,
+                    "foundVersion": found,
+                    "supportedVersion": supported,
+                })),
+            ),
+            StorageError::Serialization { context, .. } => Self::invalid_args(
+                message,
+                Some(json!({
+                    "reason": "storage_serialization_failed",
+                    "storageCode": storage_code,
+                    "context": context,
+                })),
+            ),
+            StorageError::UnsafePath { reason } => Self::invalid_args(
+                message,
+                Some(json!({
+                    "reason": "storage_path_unsafe",
+                    "storageCode": storage_code,
+                    "detail": reason,
+                })),
+            ),
+            StorageError::Busy { attempts, .. } => Self::with_details(
+                ErrorCode::InternalError,
+                message,
+                json!({
+                    "reason": "storage_busy",
+                    "storageCode": storage_code,
+                    "attempts": attempts,
+                }),
+            ),
+            StorageError::CorruptDatabase { .. } | StorageError::MigrationFailed { .. } => {
+                Self::with_details(
+                    ErrorCode::InternalError,
+                    message,
+                    json!({
+                        "reason": "storage_corrupt",
+                        "storageCode": storage_code,
+                    }),
+                )
+            }
+            StorageError::Io { .. }
+            | StorageError::MissingBaseDirectory { .. }
+            | StorageError::Sqlite { .. }
+            | StorageError::LockPoisoned { .. } => Self::with_details(
+                ErrorCode::InternalError,
+                message,
+                json!({
+                    "reason": "storage_io",
+                    "storageCode": storage_code,
+                }),
             ),
         }
     }

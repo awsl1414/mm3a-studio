@@ -7,7 +7,11 @@ use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
-use crate::layout::{CODE_SIZE, EXPECTED_CODE_CAVE_COUNT, FOT_SIZE, FotError, ROM_PRODUCT_ID};
+use crate::layout::{
+    CODE_SIZE, EXPECTED_CODE_CAVE_COUNT, FOT_SIZE, FotError, ROM_PRODUCT_ID, V2_NVRAM_PEQ_EXT_END,
+    V2_NVRAM_PEQ_EXT_MAGIC, V2_NVRAM_PEQ_EXT_PAGE, V2_NVRAM_PEQ_EXT_RAM_MIRROR,
+    V2_NVRAM_PEQ_EXT_SCHEMA_VER, V2_NVRAM_PEQ_EXT_SIZE, V2_NVRAM_PEQ_EXT_START,
+};
 
 const MANIFEST_JSON: &str = include_str!("../../../firmware/baselines/manifest.json");
 
@@ -95,6 +99,19 @@ pub struct NvramExtLayoutSpec {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct NvramPeqExtLayoutSpec {
+    pub struct_name: String,
+    pub nvram_page: u8,
+    pub offset_start_hex: String,
+    pub offset_end_hex: String,
+    pub size_bytes: usize,
+    pub ram_mirror_start_hex: String,
+    pub magic_hex: String,
+    pub schema_ver: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BaselineManifest {
     pub schema_version: u32,
     pub current_patch_baseline: String,
@@ -104,6 +121,7 @@ pub struct BaselineManifest {
     pub code_caves: Vec<CodeCaveSpec>,
     pub nvram_layout: NvramLayoutSpec,
     pub nvram_layout_ext: NvramExtLayoutSpec,
+    pub nvram_layout_peq_ext: NvramPeqExtLayoutSpec,
     pub forbidden_commands: Vec<ForbiddenCommandSpec>,
 }
 
@@ -199,6 +217,28 @@ fn load_and_verify_manifest() -> Result<BaselineManifest, FotError> {
             reason: format!(
                 "nvramLayoutExt 校验失败：size={} magic={}",
                 manifest.nvram_layout_ext.size_bytes, manifest.nvram_layout_ext.magic_hex
+            ),
+        });
+    }
+
+    let peq_ext = &manifest.nvram_layout_peq_ext;
+    let peq_start = parse_hex_u32(&peq_ext.offset_start_hex)?;
+    let peq_end = parse_hex_u32(&peq_ext.offset_end_hex)?;
+    let peq_ram = parse_hex_u32(&peq_ext.ram_mirror_start_hex)?;
+    let peq_magic = parse_hex_u32(&peq_ext.magic_hex)?;
+    if peq_ext.nvram_page != V2_NVRAM_PEQ_EXT_PAGE
+        || peq_start != V2_NVRAM_PEQ_EXT_START
+        || peq_end != V2_NVRAM_PEQ_EXT_END
+        || peq_ext.size_bytes != V2_NVRAM_PEQ_EXT_SIZE
+        || (peq_end - peq_start + 1) as usize != V2_NVRAM_PEQ_EXT_SIZE
+        || peq_ram != V2_NVRAM_PEQ_EXT_RAM_MIRROR
+        || peq_magic != V2_NVRAM_PEQ_EXT_MAGIC
+        || peq_ext.schema_ver != V2_NVRAM_PEQ_EXT_SCHEMA_VER
+    {
+        return Err(FotError::ManifestError {
+            reason: format!(
+                "nvramLayoutPeqExt 校验失败：page={} range=0x{peq_start:X}..0x{peq_end:X} size={} ram=0x{peq_ram:08X} magic=0x{peq_magic:04X} ver={}",
+                peq_ext.nvram_page, peq_ext.size_bytes, peq_ext.schema_ver
             ),
         });
     }

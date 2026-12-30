@@ -613,9 +613,52 @@ impl DaemonRpcBackend {
         Ok(val)
     }
 
+    pub async fn solve_autoeq_with_bands(
+        &self,
+        measured_curve: &[FrPoint],
+        target_profile: TargetCurveProfile,
+        sample_rate_hz: f64,
+        max_boost_db: f32,
+        band_count: usize,
+    ) -> Result<Value, DaemonError> {
+        let curve: Vec<Value> = measured_curve
+            .iter()
+            .map(|p| json!({ "freqHz": p.freq_hz, "splDb": p.spl_db }))
+            .collect();
+        let (_, val) = self
+            .call_value(
+                RpcMethod::PeqSolveAutoEq,
+                json!({
+                    "measuredCurve": curve,
+                    "targetProfile": target_profile,
+                    "sampleRateHz": sample_rate_hz,
+                    "maxBoostDb": max_boost_db,
+                    "bandCount": band_count,
+                }),
+                None,
+            )
+            .await?;
+        Ok(val)
+    }
+
     pub async fn import_apo(&self, text: &str) -> Result<ImportedApoPeq, DaemonError> {
         let (_, val) = self
             .call_value(RpcMethod::PeqImportApo, json!({ "text": text }), None)
+            .await?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub async fn import_apo_with_limit(
+        &self,
+        text: &str,
+        max_bands: usize,
+    ) -> Result<ImportedApoPeq, DaemonError> {
+        let (_, val) = self
+            .call_value(
+                RpcMethod::PeqImportApo,
+                json!({ "text": text, "maxBands": max_bands }),
+                None,
+            )
             .await?;
         Ok(serde_json::from_value(val)?)
     }

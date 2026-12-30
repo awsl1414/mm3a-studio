@@ -1,14 +1,39 @@
 <script lang="ts">
-import { ChevronLeft, ChevronRight, Minus, Plus, X } from '@lucide/svelte';
-import { FILTER_TYPE_OPTIONS, PEQ_LIMITS } from '../../lib/constants';
+import { ChevronLeft, ChevronRight, Minus, Plus, RotateCcw, X } from '@lucide/svelte';
+import { BAND_NODE_COLORS, FILTER_TYPE_OPTIONS, PEQ_LIMITS } from '../../lib/constants';
 import { eqWorkbenchStore, i18nStore } from '../../lib/stores';
+import {
+  CHANNEL_STRIP_BANK_SIZE,
+  resolveChannelStripBank,
+} from '../../lib/stores/eq-workbench.svelte';
 import type { FilterType } from '../../lib/types';
 import { parseStrictPeqFrequency } from '../../lib/validation';
-import { BAND_NODE_COLORS } from './EqFrequencyChart.svelte';
+import { LiquidGlassSegment } from '../ui';
+
+type StripViewMode = 'bank1' | 'bank2' | 'dual';
+
+const STRIP_VIEW_ITEMS: ReadonlyArray<{ id: StripViewMode }> = [
+  { id: 'bank1' },
+  { id: 'bank2' },
+  { id: 'dual' },
+];
+
+const SINGLE_ROW_GRID_COLS: Readonly<Record<number, string>> = {
+  1: '@[820px]:grid-cols-1',
+  2: '@[820px]:grid-cols-2',
+  3: '@[820px]:grid-cols-3',
+  4: '@[820px]:grid-cols-4',
+  5: '@[820px]:grid-cols-5',
+  6: '@[820px]:grid-cols-6',
+  7: '@[820px]:grid-cols-7',
+  8: '@[820px]:grid-cols-8',
+};
 
 let scrollViewport: HTMLDivElement | null = $state(null);
 let canScrollLeft = $state(false);
 let canScrollRight = $state(false);
+let stripViewMode = $state<StripViewMode>('bank1');
+let lastSyncedSelectedIndex = -1;
 
 let m = $derived(i18nStore.m);
 
@@ -35,7 +60,24 @@ function updateScrollBounds(): void {
 $effect(() => {
   // 频段数量变更时重新评估横向滚动按钮可用状态
   void eqWorkbenchStore.bands.length;
+  void stripViewMode;
   queueMicrotask(updateScrollBounds);
+});
+
+$effect(() => {
+  // 点选频响图任意节点时自动切换至对应 Bank，避免干扰用户在双行展开或手动浏览 Bank 时的状态
+  const selected = eqWorkbenchStore.selectedBandIndex;
+  const total = eqWorkbenchStore.bands.length;
+  if (total <= PEQ_LIMITS.BAND_COUNT) {
+    lastSyncedSelectedIndex = selected;
+    return;
+  }
+  if (selected !== lastSyncedSelectedIndex) {
+    lastSyncedSelectedIndex = selected;
+    if (stripViewMode !== 'dual') {
+      stripViewMode = resolveChannelStripBank(selected);
+    }
+  }
 });
 
 function scrollStripBy(delta: number): void {
@@ -52,10 +94,10 @@ function stepGain(index: number, delta: number): void {
   eqWorkbenchStore.updateBand(index, { gain_db: next }, true);
 }
 
-function stepFreq(index: number, dir: -1 | 1): void {
+function stepFreq(index: number, dir: -1 | 1, ratio = 0.05): void {
   const band = eqWorkbenchStore.bands[index];
   if (!band) return;
-  const step = Math.max(1, Math.round(band.freq_hz * 0.05));
+  const step = Math.max(1, Math.round(band.freq_hz * ratio));
   const next = Math.max(
     PEQ_LIMITS.FREQ_MIN,
     Math.min(PEQ_LIMITS.FREQ_MAX, band.freq_hz + dir * step),
@@ -71,6 +113,53 @@ function stepQ(index: number, delta: number): void {
     Math.min(PEQ_LIMITS.Q_MAX, Math.round((band.q + delta) * 100) / 100),
   );
   eqWorkbenchStore.updateBand(index, { q: next }, true);
+}
+
+function handleGainWheel(index: number, event: WheelEvent): void {
+  event.preventDefault();
+  const delta = event.shiftKey ? 0.5 : 0.1;
+  stepGain(index, event.deltaY < 0 ? delta : -delta);
+}
+
+function handleGainKeydown(index: number, event: KeyboardEvent): void {
+  if (event.key === 'ArrowUp') {
+    event.preventDefault();
+    stepGain(index, event.shiftKey ? 1.0 : 0.1);
+  } else if (event.key === 'ArrowDown') {
+    event.preventDefault();
+    stepGain(index, event.shiftKey ? -1.0 : -0.1);
+  }
+}
+
+function handleFreqWheel(index: number, event: WheelEvent): void {
+  event.preventDefault();
+  stepFreq(index, event.deltaY < 0 ? 1 : -1, event.shiftKey ? 0.1 : 0.02);
+}
+
+function handleFreqKeydown(index: number, event: KeyboardEvent): void {
+  if (event.key === 'ArrowUp') {
+    event.preventDefault();
+    stepFreq(index, 1, event.shiftKey ? 0.1 : 0.02);
+  } else if (event.key === 'ArrowDown') {
+    event.preventDefault();
+    stepFreq(index, -1, event.shiftKey ? 0.1 : 0.02);
+  }
+}
+
+function handleQWheel(index: number, event: WheelEvent): void {
+  event.preventDefault();
+  const delta = event.shiftKey ? 0.25 : 0.05;
+  stepQ(index, event.deltaY < 0 ? delta : -delta);
+}
+
+function handleQKeydown(index: number, event: KeyboardEvent): void {
+  if (event.key === 'ArrowUp') {
+    event.preventDefault();
+    stepQ(index, event.shiftKey ? 0.25 : 0.05);
+  } else if (event.key === 'ArrowDown') {
+    event.preventDefault();
+    stepQ(index, event.shiftKey ? -0.25 : -0.05);
+  }
 }
 
 function handleGainInputCommit(index: number, event: Event): void {
@@ -149,9 +238,33 @@ function filterPath(type: FilterType): string {
       return 'M 1 7.5 L 15 7.5';
   }
 }
-let useResponsiveFullGrid = $derived(eqWorkbenchStore.bands.length <= PEQ_LIMITS.BAND_COUNT);
-let channelItems = $derived(
-  eqWorkbenchStore.bands.map((band, index) => {
+
+let totalBands = $derived(eqWorkbenchStore.bands.length);
+let isMultiBank = $derived(totalBands > PEQ_LIMITS.BAND_COUNT);
+let useResponsiveFullGrid = $derived(!isMultiBank);
+let singleRowGridColsClass = $derived(
+  SINGLE_ROW_GRID_COLS[Math.max(1, Math.min(PEQ_LIMITS.BAND_COUNT, totalBands))] ??
+    '@[820px]:grid-cols-8',
+);
+
+let stripGridClass = $derived.by(() => {
+  if (!isMultiBank) {
+    return `eq-strip-scroll flex min-w-0 gap-2 overflow-x-auto pb-1.5 @[820px]:grid ${singleRowGridColsClass} @[820px]:gap-1.5 @[820px]:overflow-x-visible @[820px]:pb-0 @[1060px]:gap-2`;
+  }
+  if (stripViewMode === 'dual') {
+    return 'eq-strip-scroll grid min-w-0 grid-cols-3 gap-1.5 @[520px]:grid-cols-6 @[1060px]:grid-cols-9 @[1060px]:gap-2';
+  }
+  return 'eq-strip-scroll grid min-w-0 grid-cols-3 gap-1.5 @[520px]:grid-cols-5 @[820px]:grid-cols-9 @[1060px]:gap-2';
+});
+
+let stepperButtonVisibilityClass = $derived(
+  isMultiBank
+    ? 'hidden @[1060px]:inline-flex'
+    : 'inline-flex @[820px]:hidden @[1060px]:inline-flex',
+);
+
+let channelItems = $derived.by(() => {
+  const all = eqWorkbenchStore.bands.map((band, index) => {
     const topPct = gainToTopPct(band.gain_db);
     return {
       band,
@@ -164,12 +277,60 @@ let channelItems = $derived(
       fillTop: Math.min(ZERO_DB_TOP_PCT, topPct),
       fillHeight: Math.abs(topPct - ZERO_DB_TOP_PCT),
     };
-  }),
-);
+  });
+  if (!isMultiBank || stripViewMode === 'dual') {
+    return all;
+  }
+  if (stripViewMode === 'bank2') {
+    return all.slice(CHANNEL_STRIP_BANK_SIZE);
+  }
+  return all.slice(0, CHANNEL_STRIP_BANK_SIZE);
+});
+
+function handleStripViewModeChange(next: StripViewMode): void {
+  stripViewMode = next;
+  lastSyncedSelectedIndex = eqWorkbenchStore.selectedBandIndex;
+}
 </script>
 
 <div data-testid="eq-channel-strip" class="@container relative min-w-0">
-  {#if canScrollLeft}
+  {#if isMultiBank}
+    <div
+      data-testid="eq-bank-switcher"
+      class="mb-2 flex h-7 flex-wrap items-center justify-between gap-2"
+    >
+      <LiquidGlassSegment
+        items={STRIP_VIEW_ITEMS}
+        value={stripViewMode}
+        layout="fit"
+        role="tablist"
+        ariaLabel={m.eq.channel.bankSwitcherAria}
+        slotName="eq-channel-bank-switcher"
+        accent="cyan"
+        trackClass="h-7 rounded-lg p-0.5 text-[10.5px]"
+        itemClass="flex h-6 items-center justify-center rounded-md px-2.5 font-mono font-medium tabular-nums"
+        onChange={handleStripViewModeChange}
+      >
+        {#snippet item({ item: entry, active })}
+          <span class={active ? 'text-accent-cyan' : 'text-studio-muted'}>
+            {#if entry.id === 'bank1'}
+              {m.eq.channel.bankRange(1, CHANNEL_STRIP_BANK_SIZE)}
+            {:else if entry.id === 'bank2'}
+              {m.eq.channel.bankRange(CHANNEL_STRIP_BANK_SIZE + 1, totalBands)}
+            {:else}
+              {m.eq.channel.dualRowLabel}
+            {/if}
+          </span>
+        {/snippet}
+      </LiquidGlassSegment>
+
+      <span class="font-mono text-[10.5px] text-studio-subtle tabular-nums">
+        #{eqWorkbenchStore.selectedBandIndex + 1} / {totalBands}
+      </span>
+    </div>
+  {/if}
+
+  {#if !isMultiBank && canScrollLeft}
     <button
       type="button"
       aria-label={m.eq.channel.scrollLeftAria}
@@ -180,7 +341,7 @@ let channelItems = $derived(
     </button>
   {/if}
 
-  {#if canScrollRight}
+  {#if !isMultiBank && canScrollRight}
     <button
       type="button"
       aria-label={m.eq.channel.scrollRightAria}
@@ -194,11 +355,7 @@ let channelItems = $derived(
   <div
     bind:this={scrollViewport}
     onscroll={updateScrollBounds}
-    class={`eq-strip-scroll flex min-w-0 gap-2 overflow-x-auto pb-1.5 ${
-      useResponsiveFullGrid
-        ? '@[820px]:grid @[820px]:grid-cols-8 @[820px]:overflow-x-visible @[820px]:pb-0'
-        : ''
-    }`}
+    class={stripGridClass}
   >
     {#each channelItems as item (item.band.id)}
       <div
@@ -206,8 +363,10 @@ let channelItems = $derived(
         role="group"
         aria-label={m.eq.curve.selectBandAriaLabel(item.index + 1, item.band.freq_hz)}
         onfocusin={() => eqWorkbenchStore.selectBand(item.index)}
-        class={`flex w-[124px] flex-none flex-col rounded-xl border p-2 transition-colors ${
-          useResponsiveFullGrid ? '@[820px]:w-auto @[820px]:min-w-0' : ''
+        class={`flex flex-col rounded-xl border transition-colors ${
+          useResponsiveFullGrid
+            ? 'w-[124px] flex-none p-2 @[820px]:w-auto @[820px]:min-w-0 @[820px]:p-1.5 @[1060px]:p-2'
+            : 'min-w-0 p-1.5 @[1060px]:p-2'
         } ${
           item.selected
             ? 'border-accent-cyan/70 bg-studio-surface shadow-sm'
@@ -216,8 +375,8 @@ let channelItems = $derived(
               : 'border-studio-border-soft/80 bg-studio-bg/55 text-studio-disabled hover:border-studio-border'
         }`}
       >
-        <!-- 顶部：色点编号选择按钮 + 扩展槽位移除 + 独立启停开关 -->
-        <div class="mb-1.5 flex items-center justify-between gap-1">
+        <!-- 顶部：色点编号选择 + 单段归零 + 扩展移除 + 独立启停开关 -->
+        <div class="mb-1.5 flex items-center justify-between gap-0.5">
           <button
             type="button"
             onclick={() => eqWorkbenchStore.selectBand(item.index)}
@@ -236,14 +395,24 @@ let channelItems = $derived(
             </span>
           </button>
 
-          <div class="flex items-center gap-1">
+          <div class="flex shrink-0 items-center gap-0.5">
+            <button
+              type="button"
+              title={m.eq.proToolbar.resetBand}
+              aria-label={`${m.eq.proToolbar.resetBand} #${item.index + 1}`}
+              onclick={() => eqWorkbenchStore.resetBand(item.index)}
+              class="studio-focus-ring inline-flex h-4 w-4 items-center justify-center rounded text-studio-subtle transition-colors hover:bg-studio-elevated hover:text-studio-ink"
+            >
+              <RotateCcw class="h-2.5 w-2.5" />
+            </button>
+
             {#if item.extended}
               <button
                 type="button"
                 title={m.eq.workbench.removeBand}
                 aria-label={`${m.eq.workbench.removeBand} #${item.index + 1}`}
                 onclick={() => eqWorkbenchStore.removeBand(item.index)}
-                class="inline-flex h-4 w-4 items-center justify-center rounded text-studio-subtle transition-colors hover:bg-accent-rose/15 hover:text-accent-rose"
+                class="studio-focus-ring inline-flex h-4 w-4 items-center justify-center rounded text-studio-subtle transition-colors hover:bg-accent-rose/15 hover:text-accent-rose"
               >
                 <X class="h-3 w-3" />
               </button>
@@ -255,7 +424,7 @@ let channelItems = $derived(
               aria-checked={item.band.enabled}
               aria-label={m.eq.channel.enabledAria(item.index + 1)}
               onclick={() => eqWorkbenchStore.toggleBandEnabled(item.index)}
-              class={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full border transition-colors ${
+              class={`studio-focus-ring relative inline-flex h-4 w-7 shrink-0 items-center rounded-full border transition-colors ${
                 item.band.enabled
                   ? 'border-accent-cyan/60 bg-accent-cyan/85'
                   : 'border-studio-border bg-studio-elevated'
@@ -369,7 +538,7 @@ let channelItems = $derived(
           />
         </div>
 
-        <!-- 底部三组精细步进器：增益 (dB) / 频率 (Hz) / 品质因数 (Q) -->
+        <!-- 底部三组精细步进器：@[820px]..@[1059px] 隐藏 +/- 按钮释放 60px+ 数值槽防截断，支持滚轮与方向键精密步进；@[1060px]+ 展开完整 +/- 步进按钮 -->
         <div class="mt-1.5 space-y-1">
           <!-- Gain (dB) -->
           <div
@@ -386,7 +555,7 @@ let channelItems = $derived(
               type="button"
               aria-label={`-${m.eq.channel.gainLabel} #${item.index + 1}`}
               onclick={() => stepGain(item.index, -0.5)}
-              class="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-studio-subtle hover:bg-studio-elevated hover:text-studio-ink"
+              class={`h-4 w-4 shrink-0 items-center justify-center rounded text-studio-subtle transition-colors hover:bg-studio-elevated hover:text-studio-ink ${stepperButtonVisibilityClass}`}
             >
               <Minus class="h-2.5 w-2.5" />
             </button>
@@ -396,6 +565,8 @@ let channelItems = $derived(
               value={item.band.gain_db.toFixed(1)}
               aria-label={`${m.eq.channel.gainLabel} #${item.index + 1}`}
               onchange={(e) => handleGainInputCommit(item.index, e)}
+              onwheel={(e) => handleGainWheel(item.index, e)}
+              onkeydown={(e) => handleGainKeydown(item.index, e)}
               class={`min-w-0 flex-1 bg-transparent text-center font-mono text-[10px] font-semibold tabular-nums focus:outline-none ${
                 item.active ? 'text-studio-ink' : 'text-studio-disabled'
               }`}
@@ -404,7 +575,7 @@ let channelItems = $derived(
               type="button"
               aria-label={`+${m.eq.channel.gainLabel} #${item.index + 1}`}
               onclick={() => stepGain(item.index, 0.5)}
-              class="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-studio-subtle hover:bg-studio-elevated hover:text-studio-ink"
+              class={`h-4 w-4 shrink-0 items-center justify-center rounded text-studio-subtle transition-colors hover:bg-studio-elevated hover:text-studio-ink ${stepperButtonVisibilityClass}`}
             >
               <Plus class="h-2.5 w-2.5" />
             </button>
@@ -425,7 +596,7 @@ let channelItems = $derived(
               type="button"
               aria-label={`-${m.eq.channel.freqLabel} #${item.index + 1}`}
               onclick={() => stepFreq(item.index, -1)}
-              class="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-studio-subtle hover:bg-studio-elevated hover:text-studio-ink"
+              class={`h-4 w-4 shrink-0 items-center justify-center rounded text-studio-subtle transition-colors hover:bg-studio-elevated hover:text-studio-ink ${stepperButtonVisibilityClass}`}
             >
               <Minus class="h-2.5 w-2.5" />
             </button>
@@ -435,13 +606,15 @@ let channelItems = $derived(
               value={item.band.freq_hz}
               aria-label={`${m.eq.channel.freqLabel} #${item.index + 1}`}
               onchange={(e) => handleFreqInputCommit(item.index, e)}
+              onwheel={(e) => handleFreqWheel(item.index, e)}
+              onkeydown={(e) => handleFreqKeydown(item.index, e)}
               class="min-w-0 flex-1 bg-transparent text-center font-mono text-[10px] text-studio-muted tabular-nums focus:text-studio-ink focus:outline-none"
             />
             <button
               type="button"
               aria-label={`+${m.eq.channel.freqLabel} #${item.index + 1}`}
               onclick={() => stepFreq(item.index, 1)}
-              class="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-studio-subtle hover:bg-studio-elevated hover:text-studio-ink"
+              class={`h-4 w-4 shrink-0 items-center justify-center rounded text-studio-subtle transition-colors hover:bg-studio-elevated hover:text-studio-ink ${stepperButtonVisibilityClass}`}
             >
               <Plus class="h-2.5 w-2.5" />
             </button>
@@ -462,7 +635,7 @@ let channelItems = $derived(
               type="button"
               aria-label={`-${m.eq.channel.qLabel} #${item.index + 1}`}
               onclick={() => stepQ(item.index, -0.1)}
-              class="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-studio-subtle hover:bg-studio-elevated hover:text-studio-ink"
+              class={`h-4 w-4 shrink-0 items-center justify-center rounded text-studio-subtle transition-colors hover:bg-studio-elevated hover:text-studio-ink ${stepperButtonVisibilityClass}`}
             >
               <Minus class="h-2.5 w-2.5" />
             </button>
@@ -472,13 +645,15 @@ let channelItems = $derived(
               value={item.band.q.toFixed(2)}
               aria-label={`${m.eq.channel.qLabel} #${item.index + 1}`}
               onchange={(e) => handleQInputCommit(item.index, e)}
+              onwheel={(e) => handleQWheel(item.index, e)}
+              onkeydown={(e) => handleQKeydown(item.index, e)}
               class="min-w-0 flex-1 bg-transparent text-center font-mono text-[10px] text-studio-muted tabular-nums focus:text-studio-ink focus:outline-none"
             />
             <button
               type="button"
               aria-label={`+${m.eq.channel.qLabel} #${item.index + 1}`}
               onclick={() => stepQ(item.index, 0.1)}
-              class="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-studio-subtle hover:bg-studio-elevated hover:text-studio-ink"
+              class={`h-4 w-4 shrink-0 items-center justify-center rounded text-studio-subtle transition-colors hover:bg-studio-elevated hover:text-studio-ink ${stepperButtonVisibilityClass}`}
             >
               <Plus class="h-2.5 w-2.5" />
             </button>

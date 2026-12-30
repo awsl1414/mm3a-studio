@@ -19,7 +19,7 @@ export const common = {
     eq_community: {
       label: 'EQ & Community',
       mobileLabel: 'EQ',
-      subtitle: '8-Band PEQ · MOONDROP Hub',
+      subtitle: 'Multi-Band PEQ · Hub',
     },
     light_sleep: {
       label: 'LED & Sleep',
@@ -79,10 +79,6 @@ export const common = {
     },
   },
   locale: {
-    switchButtonShort: 'EN / ZH',
-    traySwitchShort: 'ZH',
-    switchTooltip: (nextLabel: string) => `Switch interface language to ${nextLabel}`,
-    switchAriaLabel: 'Switch interface language',
     names: {
       'zh-CN': 'Chinese (zh-CN)',
       'en-US': 'English',
@@ -95,9 +91,6 @@ export const common = {
     enableTooltip: 'Switch to Pure Monitor Mode',
   },
   theme: {
-    switchTooltip: (label: string, subtitle: string) =>
-      `Current theme: ${label} (${subtitle}) — click to switch`,
-    compactSwitchTooltip: (label: string) => `Switch theme (current: ${label})`,
     items: {
       'starlight-monitor': {
         label: 'Starlight Monitor',
@@ -174,14 +167,12 @@ export const common = {
     },
   },
   firmwareBadge: {
-    compactPreviewTooltip:
-      'UI preview mode: click to cycle firmware modes (Stock 1.2.5 / v2-lite / v2-full / v2-debug)',
     previewGroupAriaLabel: 'Preview firmware mode switcher',
     offlineLabel: 'Device Offline',
-    offlineShort: 'Offline',
     offlineSummary: 'MOONDROP MM3A · Connect via USB-C or Bluetooth',
     hardwareSummary: (deviceName: string, version: string, transportLabel: string) =>
       `${deviceName} · Firmware ${version} · ${transportLabel}`,
+    openFirmwareTooltip: (summary: string) => `${summary} · Click to open Firmware & OTA`,
   },
   inputs: {
     Bluetooth: {
@@ -244,7 +235,7 @@ export const common = {
     CustomPeq: {
       label: 'Custom PEQ',
       trayLabel: 'PEQ',
-      subtitle: '8-band parametric biquad equalizer',
+      subtitle: 'Programmable parametric biquad equalizer',
     },
   },
   requiresTrack: {
@@ -255,10 +246,7 @@ export const common = {
   actions: {
     closeErrorAriaLabel: 'Dismiss error banner',
     closeDialogAriaLabel: 'Close dialog',
-    dismissNoticeAriaLabel: 'Dismiss status notice',
     dismissToastAriaLabel: 'Dismiss notification',
-    dismissGreetingAriaLabel: 'Dismiss seasonal greeting',
-    dismissQuoteAriaLabel: 'Dismiss acoustic note',
     closeTrayAriaLabel: 'Close tray quick panel',
     retryConnect: 'Retry Connection',
   },
@@ -270,10 +258,12 @@ export const common = {
   },
   volumeSteps: {
     groupAriaLabel: 'Master volume step and mute controls',
+    stepDown3AriaLabel: 'Decrease volume by 3 steps',
     stepDown2AriaLabel: 'Decrease volume by 2 steps',
     stepDown1AriaLabel: 'Decrease volume by 1 step',
     stepUp1AriaLabel: 'Increase volume by 1 step',
     stepUp2AriaLabel: 'Increase volume by 2 steps',
+    stepUp3AriaLabel: 'Increase volume by 3 steps',
     muteToggleAriaLabel: 'Toggle mute',
   },
   persistence: {
@@ -302,6 +292,9 @@ export const common = {
     dragHintAriaLabel: 'Drag quick popover header to move window',
     mutedLabel: 'Muted',
     masterVolumeLabel: 'Master Vol',
+    modeAbsoluteBadge: 'Abs',
+    modeRelativeBadge: 'Rel',
+    volumeModeToggleTooltip: 'Click to switch default volume mode (Absolute / Relative)',
     volumeSliderAriaLabel: 'Tray master volume slider',
     lrSwap: 'L/R Swap',
     autoSleep: 'Auto Sleep',
@@ -330,14 +323,15 @@ export const common = {
     offTimerDisabled: 'Power-off countdown canceled',
     eqPresetApplied: 'EQ preset applied',
     communityPresetApplied: (title: string) => `Applied community tuning: ${title}`,
-    communityPresetFailed: 'Failed to apply community preset; see error banner above',
+    communityPresetFailed:
+      'Could not write community preset to device. Load it into the workbench preview first and retry.',
     communitySignedIn: (region: string) => `Signed in to MOONDROP Hub (${region})`,
     communitySignedOut: 'Signed out of MOONDROP Hub',
     communityRegistered: (username: string) =>
       `MOONDROP Hub account ${username} created. You can sign in now`,
     communityWebOpened: 'Opened MOONDROP Hub Web in your browser',
     communityPresetPublished: (title: string) => `Published tuning preset: ${title}`,
-    autoeqApplied: (curve: string) => `Applied AutoEQ 8-band calibration (${curve})`,
+    autoeqApplied: (curve: string) => `Applied AutoEQ room calibration (${curve})`,
     roomSweepCompleted: (points: number) => `Room microphone sweep completed (${points} points)`,
     apoImported: (count: number) => `Parsed ${count} Equalizer APO / REW filters`,
     apoExported: 'Exported standard Equalizer APO text',

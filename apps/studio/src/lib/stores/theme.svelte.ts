@@ -1,10 +1,13 @@
+import { readBootHint, writeBootHint } from '../boot-hint';
 import {
   BUILTIN_THEME_PALETTES,
   COMMUNITY_REGIONS,
   createDefaultNotificationPreferences,
+  DEFAULT_THEME_ID,
 } from '../constants';
 import {
   advanceKonamiProgress,
+  advanceSecretKeywordBuffer,
   BADGE_TAP_TRIGGER_COUNT,
   BADGE_TAP_WINDOW_MS,
   deriveAssistantMood,
@@ -19,7 +22,6 @@ import {
   i18nStore as defaultI18nStore,
   type I18nStore,
   isStudioLocale,
-  LOCALE_STORAGE_KEY,
   type Messages,
   type StudioLocale,
   type StudioWindowKind,
@@ -28,11 +30,17 @@ import { isValidAvatarDataUrl } from '../mascot-avatar';
 import { normalizeCommandError, type StudioTransport } from '../transport';
 import {
   type ActionNotice,
+  type AmbientEffectIntensity,
+  type AmbientVisualEffect,
   type AssistantMood,
   type AvatarErrorCode,
   type CommunityRegion,
   type CustomThemeDefinition,
   type CustomThemeTokens,
+  type GlassIntensity,
+  type GlassSurfaceMode,
+  isAmbientEffectIntensity,
+  isAmbientVisualEffect,
   isCustomThemeDefinition,
   isCustomThemeTokens,
   isNotificationPreferencesDto,
@@ -41,6 +49,7 @@ import {
   type NotificationCategoryPreferencesDto,
   type NotificationDispatchResultDto,
   type NotificationPreferencesDto,
+  type SecretKeywordId,
   type StudioSnapshotDto,
   type StudioThemeId,
   type TemporalGreetingId,
@@ -49,20 +58,9 @@ import {
 } from '../types';
 import type { LogsStore } from './logs.svelte';
 
-const STORAGE_KEYS = {
-  theme: 'mm3a-studio:theme',
-  activeThemeId: 'mm3a-studio:active-theme-id',
-  followSystem: 'mm3a-studio:follow-system',
-  customThemes: 'mm3a-studio:custom-themes',
-  locale: LOCALE_STORAGE_KEY,
-  overdriveUnlocked: 'mm3a-studio:overdrive-unlocked',
-  pureMonitorMode: 'mm3a-studio:pure-monitor',
-  popoverPinned: 'mm3a-studio:popover-pinned',
-  popoverAutoHideOnBlur: 'mm3a-studio:popover-auto-hide',
-  notifications: 'mm3a-studio:notifications',
-  communityDefaultRegion: 'mm3a-studio:community-region',
-  assistantAvatar: 'mm3a-studio:assistant-avatar',
-} as const;
+const KV_KEY_COMMUNITY_DEFAULT_REGION = 'community.default_region';
+const KV_KEY_CUSTOM_THEMES = 'theme.custom_themes';
+const ASSISTANT_AVATAR_BLOB_ID = 'assistant-avatar';
 
 const TOKEN_TO_CSS_VAR: ReadonlyArray<readonly [keyof CustomThemeTokens, string]> = [
   ['bg', '--color-studio-bg'],
@@ -89,14 +87,14 @@ const SYSTEM_LIGHT_MEDIA_QUERY = '(prefers-color-scheme: light)';
 
 function detectSystemColorScheme(): ThemeBaseScheme {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
-    return 'dark';
-  }
-  const lightMatch = window.matchMedia(SYSTEM_LIGHT_MEDIA_QUERY);
-  const darkMatch = window.matchMedia(SYSTEM_DARK_MEDIA_QUERY);
-  if (lightMatch.matches && !darkMatch.matches) {
     return 'light';
   }
-  return 'dark';
+  const darkMatch = window.matchMedia(SYSTEM_DARK_MEDIA_QUERY);
+  const lightMatch = window.matchMedia(SYSTEM_LIGHT_MEDIA_QUERY);
+  if (darkMatch.matches && !lightMatch.matches) {
+    return 'dark';
+  }
+  return 'light';
 }
 
 const ALL_MANAGED_CSS_VARS = [
@@ -110,32 +108,6 @@ export type CustomThemeValidationErrorCode =
 export type CustomThemeMutationResult =
   | { ok: true; theme: CustomThemeDefinition }
   | { ok: false; errorCode: CustomThemeValidationErrorCode; invalidField?: string };
-
-function readStorage(key: string): string | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    return window.localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
-
-function writeStorage(key: string, value: string | null): { ok: boolean; quotaExceeded: boolean } {
-  if (typeof window === 'undefined') return { ok: true, quotaExceeded: false };
-  try {
-    if (value === null) {
-      window.localStorage.removeItem(key);
-    } else {
-      window.localStorage.setItem(key, value);
-    }
-    return { ok: true, quotaExceeded: false };
-  } catch (err) {
-    const isQuota =
-      err instanceof DOMException &&
-      (err.name === 'QuotaExceededError' || err.name === 'NS_ERROR_DOM_QUOTA_REACHED');
-    return { ok: false, quotaExceeded: isQuota };
-  }
-}
 
 function isValidThemeId(raw: string | null): raw is StudioThemeId {
   return raw === 'starlight-monitor' || raw === 'sakura-sky' || raw === 'vdsf-overdrive';
@@ -234,8 +206,8 @@ function cloneNotificationPrefs(prefs: NotificationPreferencesDto): Notification
 }
 
 export class ThemeStore {
-  theme = $state<StudioThemeId>('starlight-monitor');
-  activeThemeId = $state<string>('starlight-monitor');
+  theme = $state<StudioThemeId>(DEFAULT_THEME_ID);
+  activeThemeId = $state<string>(DEFAULT_THEME_ID);
   followSystem = $state<boolean>(true);
   systemScheme = $state<ThemeBaseScheme>(detectSystemColorScheme());
   customThemes = $state<CustomThemeDefinition[]>([]);
@@ -248,6 +220,11 @@ export class ThemeStore {
   popoverPinned = $state(true);
   popoverAutoHideOnBlur = $state(false);
   notifications = $state<NotificationPreferencesDto>(createDefaultNotificationPreferences());
+  ambientEffect = $state<AmbientVisualEffect>('off');
+  ambientEffectIntensity = $state<AmbientEffectIntensity>('balanced');
+  festiveEasterEggsEnabled = $state<boolean>(true);
+  glassMode = $state<GlassSurfaceMode>('liquid');
+  glassIntensity = $state<GlassIntensity>('balanced');
   communityDefaultRegion = $state<CommunityRegion>('cn');
   customAssistantAvatar = $state<string | null>(null);
   avatarErrorCode = $state<AvatarErrorCode | null>(null);
@@ -256,13 +233,18 @@ export class ThemeStore {
 
   private previewOverride: { baseScheme: ThemeBaseScheme; tokens: CustomThemeTokens } | null = null;
   private transport: StudioTransport | null = null;
+  private windowKind: StudioWindowKind = 'main';
   private unlistenPrefs: (() => void) | null = null;
+  private unlistenSystemTheme: (() => void) | null = null;
+  private unlistenStorageChanged: (() => void) | null = null;
   private removeSystemSchemeListener: (() => void) | null = null;
-  private removeStorageListener: (() => void) | null = null;
   private initGeneration = 0;
+  private systemSchemeSyncSeq = 0;
+  private hostSystemSchemeAuthoritative = false;
   private prefsWriteSeq = 0;
   private prefsWritesInFlight = 0;
   private konamiIndex = 0;
+  private secretKeywordBuffer = '';
   private badgeTapCount = 0;
   private badgeTapWindowStart = 0;
   private quoteCursor = 0;
@@ -270,7 +252,13 @@ export class ThemeStore {
   private readonly i18n: I18nStore;
   private readonly onNotice?: (notice: ActionNotice) => void;
   private readonly onSecretQuote?: (index: number) => void;
-  private readonly onThemeApplied?: () => void;
+  private readonly onThemeApplied?: (immediate?: boolean) => void;
+  private readonly onGlassPreferencesSynced?: (
+    mode: GlassSurfaceMode,
+    intensity: GlassIntensity,
+  ) => void;
+  private readonly onKonamiUnlocked?: () => void;
+  private readonly onSecretKeyword?: (keyword: SecretKeywordId) => void;
 
   themeMeta = $derived(STUDIO_THEMES[this.theme]);
   activeCustomTheme = $derived(
@@ -282,13 +270,19 @@ export class ThemeStore {
     i18n?: I18nStore;
     onNotice?: (notice: ActionNotice) => void;
     onSecretQuote?: (index: number) => void;
-    onThemeApplied?: () => void;
+    onThemeApplied?: (immediate?: boolean) => void;
+    onGlassPreferencesSynced?: (mode: GlassSurfaceMode, intensity: GlassIntensity) => void;
+    onKonamiUnlocked?: () => void;
+    onSecretKeyword?: (keyword: SecretKeywordId) => void;
   }) {
     this.logs = options.logs;
     this.i18n = options.i18n ?? defaultI18nStore;
     this.onNotice = options.onNotice;
     this.onSecretQuote = options.onSecretQuote;
     this.onThemeApplied = options.onThemeApplied;
+    this.onGlassPreferencesSynced = options.onGlassPreferencesSynced;
+    this.onKonamiUnlocked = options.onKonamiUnlocked;
+    this.onSecretKeyword = options.onSecretKeyword;
   }
 
   deriveMood(activeSection: NavSection, snapshot: StudioSnapshotDto): AssistantMood {
@@ -372,42 +366,99 @@ export class ThemeStore {
   }
 
   hasStoredVisualPreferences(): boolean {
-    return (
-      readStorage(STORAGE_KEYS.theme) !== null ||
-      readStorage(STORAGE_KEYS.activeThemeId) !== null ||
-      readStorage(STORAGE_KEYS.followSystem) !== null ||
-      readStorage(STORAGE_KEYS.customThemes) !== null ||
-      readStorage(STORAGE_KEYS.locale) !== null ||
-      readStorage(STORAGE_KEYS.pureMonitorMode) !== null ||
-      readStorage(STORAGE_KEYS.overdriveUnlocked) !== null ||
-      readStorage(STORAGE_KEYS.popoverPinned) !== null ||
-      readStorage(STORAGE_KEYS.popoverAutoHideOnBlur) !== null ||
-      readStorage(STORAGE_KEYS.notifications) !== null
-    );
+    return readBootHint() !== null;
   }
 
   private writeLocalPreferencesCache(): void {
-    writeStorage(STORAGE_KEYS.theme, this.theme);
-    writeStorage(STORAGE_KEYS.activeThemeId, this.activeThemeId);
-    writeStorage(STORAGE_KEYS.followSystem, this.followSystem ? '1' : '0');
-    writeStorage(STORAGE_KEYS.customThemes, JSON.stringify(this.customThemes));
-    writeStorage(STORAGE_KEYS.locale, this.locale);
-    writeStorage(STORAGE_KEYS.overdriveUnlocked, this.overdriveUnlocked ? '1' : '0');
-    writeStorage(STORAGE_KEYS.pureMonitorMode, this.pureMonitorMode ? '1' : '0');
-    writeStorage(STORAGE_KEYS.popoverPinned, this.popoverPinned ? '1' : '0');
-    writeStorage(STORAGE_KEYS.popoverAutoHideOnBlur, this.popoverAutoHideOnBlur ? '1' : '0');
-    writeStorage(STORAGE_KEYS.notifications, JSON.stringify(this.notifications));
+    writeBootHint({
+      theme: this.theme,
+      followSystem: this.followSystem,
+      locale: this.locale,
+      glassMode: this.glassMode,
+      glassIntensity: this.glassIntensity,
+    });
   }
 
-  private applyResolvedSystemTheme(persistHost = false): void {
-    this.systemScheme = detectSystemColorScheme();
-    const resolved = baseThemeForScheme(this.systemScheme);
+  private persistCustomThemesToStorage(): void {
+    if (!this.transport?.storageSetKvEntry) return;
+    void this.transport
+      .storageSetKvEntry(
+        KV_KEY_CUSTOM_THEMES,
+        'theme',
+        this.customThemes.map((item) => ({ ...item, tokens: { ...item.tokens } })),
+      )
+      .catch((err) => {
+        const normalized = normalizeCommandError(err);
+        this.logs.push(
+          'WARN',
+          'THEME',
+          `storageSetKvEntry(custom_themes) failed: ${normalized.message}`,
+        );
+      });
+  }
+
+  private applyResolvedScheme(
+    scheme: ThemeBaseScheme,
+    persistHost = false,
+    immediateGlass = false,
+  ): void {
+    this.systemScheme = scheme;
+    const resolved = baseThemeForScheme(scheme);
     this.theme = resolved;
     this.activeThemeId = resolved;
     this.writeLocalPreferencesCache();
     this.applyDocumentTheme();
+    if (immediateGlass) {
+      this.onThemeApplied?.(true);
+    }
     if (persistHost) {
       void this.persistPreferencesToHost();
+    }
+  }
+
+  /**
+   * 主动向 Tauri 宿主查询操作系统真实外观（macOS 经 NSUserDefaults 读取，免疫 NSWindow.appearance 污染），
+   * 并在当前处于跟随系统模式时同步更新 DOM 与双层玻璃。
+   */
+  async syncSystemColorSchemeFromHost(
+    options: { persistHost?: boolean; immediateGlass?: boolean } = {},
+  ): Promise<ThemeBaseScheme> {
+    const persistHost = options.persistHost ?? false;
+    const immediateGlass = options.immediateGlass ?? false;
+    const transport = this.transport;
+    if (!transport?.getSystemColorScheme) {
+      const fallback = detectSystemColorScheme();
+      if (this.followSystem) {
+        this.applyResolvedScheme(fallback, persistHost, immediateGlass);
+      } else {
+        this.systemScheme = fallback;
+      }
+      return fallback;
+    }
+
+    const seq = ++this.systemSchemeSyncSeq;
+    try {
+      const scheme = await transport.getSystemColorScheme();
+      if (seq !== this.systemSchemeSyncSeq) {
+        return this.systemScheme;
+      }
+      this.hostSystemSchemeAuthoritative = true;
+      this.systemScheme = scheme;
+      if (this.followSystem) {
+        this.applyResolvedScheme(scheme, persistHost, immediateGlass);
+      }
+      return scheme;
+    } catch (err) {
+      if (seq !== this.systemSchemeSyncSeq) {
+        return this.systemScheme;
+      }
+      const normalized = normalizeCommandError(err);
+      this.logs.push('WARN', 'THEME', `getSystemColorScheme failed: ${normalized.message}`);
+      const fallback = detectSystemColorScheme();
+      if (this.followSystem) {
+        this.applyResolvedScheme(fallback, persistHost, immediateGlass);
+      }
+      return fallback;
     }
   }
 
@@ -417,34 +468,25 @@ export class ThemeStore {
     if (!this.removeSystemSchemeListener && typeof window.matchMedia === 'function') {
       const darkMedia = window.matchMedia(SYSTEM_DARK_MEDIA_QUERY);
       const handleMediaChange = () => {
-        this.systemScheme = detectSystemColorScheme();
-        if (this.followSystem) {
-          this.applyResolvedSystemTheme(true);
+        // 手动锁定主题时，macOS NSWindow.setAppearance 会污染 WKWebView matchMedia，
+        // 仅在 followSystem 开启时响应系统外观变化。
+        if (!this.followSystem) {
+          return;
         }
+        if (this.transport?.getSystemColorScheme) {
+          void this.syncSystemColorSchemeFromHost({
+            persistHost: this.windowKind === 'main',
+            immediateGlass: true,
+          });
+          return;
+        }
+        this.applyResolvedScheme(detectSystemColorScheme(), this.windowKind === 'main');
       };
       if (typeof darkMedia.addEventListener === 'function') {
         darkMedia.addEventListener('change', handleMediaChange);
         this.removeSystemSchemeListener = () =>
           darkMedia.removeEventListener('change', handleMediaChange);
-      } else if (typeof darkMedia.addListener === 'function') {
-        darkMedia.addListener(handleMediaChange);
-        this.removeSystemSchemeListener = () => darkMedia.removeListener(handleMediaChange);
       }
-    }
-
-    if (!this.removeStorageListener) {
-      const handleStorage = (event: StorageEvent) => {
-        if (event.key !== STORAGE_KEYS.followSystem) return;
-        const nextFollow = event.newValue !== '0';
-        if (this.followSystem === nextFollow) return;
-        this.followSystem = nextFollow;
-        if (nextFollow) {
-          this.previewOverride = null;
-          this.applyResolvedSystemTheme(false);
-        }
-      };
-      window.addEventListener('storage', handleStorage);
-      this.removeStorageListener = () => window.removeEventListener('storage', handleStorage);
     }
   }
 
@@ -452,110 +494,65 @@ export class ThemeStore {
     this.previewOverride = null;
     this.followSystem = enabled;
     if (enabled) {
-      this.applyResolvedSystemTheme(true);
+      if (this.transport?.getSystemColorScheme) {
+        this.writeLocalPreferencesCache();
+        // 先立即通知原生玻璃解除 window.set_theme(None)，同时以宿主真实 OS 外观解析主题并持久化。
+        this.onThemeApplied?.(true);
+        void this.syncSystemColorSchemeFromHost({ persistHost: true, immediateGlass: true });
+        return;
+      }
+      this.applyResolvedScheme(detectSystemColorScheme(), true, true);
       return;
     }
+    this.systemSchemeSyncSeq += 1;
     this.writeLocalPreferencesCache();
     this.applyDocumentTheme();
+    this.onThemeApplied?.(true);
+    void this.persistPreferencesToHost();
   }
 
   hydrateFromStorage(windowKind: StudioWindowKind = 'main'): void {
-    const unlocked = readStorage(STORAGE_KEYS.overdriveUnlocked) === '1';
-    this.overdriveUnlocked = unlocked;
-
-    const rawCustomThemes = readStorage(STORAGE_KEYS.customThemes);
-    if (rawCustomThemes) {
-      try {
-        const parsed: unknown = JSON.parse(rawCustomThemes);
-        if (Array.isArray(parsed)) {
-          this.customThemes = parsed.filter(isCustomThemeDefinition);
-        }
-      } catch {
-        this.customThemes = [];
-      }
-    }
-
-    const storedTheme = readStorage(STORAGE_KEYS.theme);
-    const storedActiveId = readStorage(STORAGE_KEYS.activeThemeId);
-    const storedFollowSystem = readStorage(STORAGE_KEYS.followSystem);
-    const hasLegacyThemeChoice = storedTheme !== null || storedActiveId !== null;
-
-    // 首次启动默认优先跟随系统明暗；若已存在旧版手动主题偏好则兼容保留手动选择。
-    if (storedFollowSystem === '1') {
-      this.followSystem = true;
-    } else if (storedFollowSystem === '0') {
-      this.followSystem = false;
-    } else {
-      this.followSystem = !hasLegacyThemeChoice;
-    }
-
+    this.windowKind = windowKind;
+    const hint = readBootHint();
+    this.followSystem = hint?.followSystem ?? true;
     this.systemScheme = detectSystemColorScheme();
     if (this.followSystem) {
       const resolved = baseThemeForScheme(this.systemScheme);
       this.theme = resolved;
       this.activeThemeId = resolved;
+    } else if (hint && isValidThemeId(hint.theme)) {
+      if (hint.theme === 'vdsf-overdrive') {
+        this.overdriveUnlocked = true;
+      }
+      this.theme = hint.theme;
+      this.activeThemeId = hint.theme;
     } else {
-      if (isValidThemeId(storedTheme) && (storedTheme !== 'vdsf-overdrive' || unlocked)) {
-        this.theme = storedTheme;
-      }
-
-      if (storedActiveId && this.customThemes.some((item) => item.id === storedActiveId)) {
-        this.activeThemeId = storedActiveId;
-      } else if (
-        isValidThemeId(storedActiveId) &&
-        (storedActiveId !== 'vdsf-overdrive' || unlocked)
-      ) {
-        this.activeThemeId = storedActiveId;
-        this.theme = storedActiveId;
-      } else {
-        this.activeThemeId = this.theme;
-      }
+      this.activeThemeId = this.theme;
     }
 
-    const storedLocale = readStorage(STORAGE_KEYS.locale);
-    if (isStudioLocale(storedLocale)) {
-      this.locale = storedLocale;
+    if (hint && isStudioLocale(hint.locale)) {
+      this.locale = hint.locale;
     }
-    this.pureMonitorMode = readStorage(STORAGE_KEYS.pureMonitorMode) === '1';
-    const storedPinned = readStorage(STORAGE_KEYS.popoverPinned);
-    if (storedPinned !== null) {
-      this.popoverPinned = storedPinned !== '0';
+    if (hint) {
+      this.glassMode = hint.glassMode;
+      this.glassIntensity = hint.glassIntensity;
     }
-    const storedAutoHide = readStorage(STORAGE_KEYS.popoverAutoHideOnBlur);
-    if (storedAutoHide !== null) {
-      this.popoverAutoHideOnBlur = storedAutoHide === '1';
-    }
-    const rawNotifications = readStorage(STORAGE_KEYS.notifications);
-    if (rawNotifications) {
-      try {
-        const parsed: unknown = JSON.parse(rawNotifications);
-        if (isNotificationPreferencesDto(parsed)) {
-          this.notifications = cloneNotificationPrefs(parsed);
-        }
-      } catch {
-        this.notifications = createDefaultNotificationPreferences();
-      }
-    }
-    const storedRegion = readStorage(STORAGE_KEYS.communityDefaultRegion);
-    if (isCommunityRegion(storedRegion)) {
-      this.communityDefaultRegion = storedRegion;
-    }
-    const avatar = readStorage(STORAGE_KEYS.assistantAvatar);
-    this.customAssistantAvatar = avatar && isValidAvatarDataUrl(avatar) ? avatar : null;
     this.attachSystemSchemeListener();
     this.applyDocumentTheme();
     this.i18n.applyLocale(this.locale, windowKind);
   }
 
   applyPreferences(prefs: VisualPreferencesDto): void {
+    const prevFollow = this.followSystem;
     this.overdriveUnlocked = prefs.overdriveUnlocked || this.overdriveUnlocked;
-    this.customThemes = Array.isArray(prefs.customThemes)
-      ? prefs.customThemes.filter(isCustomThemeDefinition)
-      : [];
+    if (Array.isArray(prefs.customThemes) && prefs.customThemes.length > 0) {
+      this.customThemes = prefs.customThemes.filter(isCustomThemeDefinition);
+    } else if (Array.isArray(prefs.customThemes) && this.customThemes.length === 0) {
+      this.customThemes = [];
+    }
 
-    const storedFollow = readStorage(STORAGE_KEYS.followSystem);
-    if (storedFollow === '0') {
-      this.followSystem = false;
+    if (typeof prefs.followSystem === 'boolean') {
+      this.followSystem = prefs.followSystem;
     }
 
     const requestedActiveId = prefs.activeThemeId;
@@ -567,17 +564,22 @@ export class ThemeStore {
       this.overdriveUnlocked;
 
     if (this.followSystem && !requestsCustomTheme && !requestsOverdrive) {
-      this.systemScheme = detectSystemColorScheme();
+      if (!this.hostSystemSchemeAuthoritative) {
+        this.systemScheme = detectSystemColorScheme();
+      }
       const resolved = baseThemeForScheme(this.systemScheme);
       this.theme = resolved;
       this.activeThemeId = resolved;
+      if (!prevFollow && this.transport?.getSystemColorScheme) {
+        void this.syncSystemColorSchemeFromHost({ persistHost: false, immediateGlass: true });
+      }
     } else {
       if (requestsCustomTheme || requestsOverdrive) {
         this.followSystem = false;
       }
       const baseBuiltin =
         prefs.theme === 'vdsf-overdrive' && !this.overdriveUnlocked
-          ? 'starlight-monitor'
+          ? DEFAULT_THEME_ID
           : prefs.theme;
       this.theme = baseBuiltin;
 
@@ -605,10 +607,27 @@ export class ThemeStore {
     this.notifications = isNotificationPreferencesDto(prefs.notifications)
       ? cloneNotificationPrefs(prefs.notifications)
       : createDefaultNotificationPreferences();
+    this.ambientEffect = isAmbientVisualEffect(prefs.ambientEffect) ? prefs.ambientEffect : 'off';
+    this.ambientEffectIntensity = isAmbientEffectIntensity(prefs.ambientEffectIntensity)
+      ? prefs.ambientEffectIntensity
+      : 'balanced';
+    this.festiveEasterEggsEnabled =
+      typeof prefs.festiveEasterEggsEnabled === 'boolean' ? prefs.festiveEasterEggsEnabled : true;
+    this.glassMode =
+      prefs.glassMode === 'off' || prefs.glassMode === 'frosted' || prefs.glassMode === 'liquid'
+        ? prefs.glassMode
+        : 'liquid';
+    this.glassIntensity =
+      prefs.glassIntensity === 'subtle' ||
+      prefs.glassIntensity === 'balanced' ||
+      prefs.glassIntensity === 'vivid'
+        ? prefs.glassIntensity
+        : 'balanced';
 
     this.writeLocalPreferencesCache();
     this.applyDocumentTheme();
     this.i18n.applyLocale(this.locale);
+    this.onGlassPreferencesSynced?.(this.glassMode, this.glassIntensity);
   }
 
   toPreferencesDto(): VisualPreferencesDto {
@@ -616,6 +635,7 @@ export class ThemeStore {
     return {
       theme: this.theme,
       locale: this.locale,
+      followSystem: this.followSystem,
       activeThemeId: isCustomActive ? this.activeThemeId : this.theme,
       customThemes: this.customThemes.map((item) => ({
         ...item,
@@ -629,7 +649,59 @@ export class ThemeStore {
       popoverPinned: this.popoverPinned,
       popoverAutoHideOnBlur: this.popoverAutoHideOnBlur,
       notifications: cloneNotificationPrefs(this.notifications),
+      ambientEffect: this.ambientEffect,
+      ambientEffectIntensity: this.ambientEffectIntensity,
+      festiveEasterEggsEnabled: this.festiveEasterEggsEnabled,
+      glassMode: this.glassMode,
+      glassIntensity: this.glassIntensity,
     };
+  }
+
+  setGlassPreferences(mode: GlassSurfaceMode, intensity: GlassIntensity): void {
+    if (this.glassMode === mode && this.glassIntensity === intensity) return;
+    this.glassMode = mode;
+    this.glassIntensity = intensity;
+    this.writeLocalPreferencesCache();
+    void this.persistPreferencesToHost();
+  }
+
+  async reloadFromStorage(scope: 'all' | 'community' | 'theme' | 'avatar' = 'all'): Promise<void> {
+    const transport = this.transport;
+    if (!transport) return;
+    if ((scope === 'all' || scope === 'community') && transport.storageGetKvNamespace) {
+      try {
+        const entries = await transport.storageGetKvNamespace('community');
+        const found = entries.find((e) => e.key === KV_KEY_COMMUNITY_DEFAULT_REGION);
+        if (found && typeof found.value === 'string' && isCommunityRegion(found.value)) {
+          this.communityDefaultRegion = found.value;
+        }
+      } catch (err) {
+        const normalized = normalizeCommandError(err);
+        this.logs.push('WARN', 'THEME', `reload community region failed: ${normalized.message}`);
+      }
+    }
+    if ((scope === 'all' || scope === 'theme') && transport.storageGetKvNamespace) {
+      try {
+        const entries = await transport.storageGetKvNamespace('theme');
+        const found = entries.find((e) => e.key === KV_KEY_CUSTOM_THEMES);
+        if (found && Array.isArray(found.value)) {
+          this.customThemes = found.value.filter(isCustomThemeDefinition);
+          this.applyDocumentTheme();
+        }
+      } catch (err) {
+        const normalized = normalizeCommandError(err);
+        this.logs.push('WARN', 'THEME', `reload custom themes failed: ${normalized.message}`);
+      }
+    }
+    if ((scope === 'all' || scope === 'avatar') && transport.storageGetAssetBlobDataUrl) {
+      try {
+        const dataUrl = await transport.storageGetAssetBlobDataUrl('assistant_avatar');
+        this.customAssistantAvatar = dataUrl && isValidAvatarDataUrl(dataUrl) ? dataUrl : null;
+      } catch (err) {
+        const normalized = normalizeCommandError(err);
+        this.logs.push('WARN', 'THEME', `reload assistant avatar failed: ${normalized.message}`);
+      }
+    }
   }
 
   async attachTransport(transport: StudioTransport): Promise<void> {
@@ -652,18 +724,72 @@ export class ThemeStore {
       const normalized = normalizeCommandError(err);
       this.logs.push('WARN', 'PREFS', `subscribePreferences failed: ${normalized.message}`);
     }
+
+    if (transport.subscribeSystemThemeChanged) {
+      try {
+        const unsubSysTheme = await transport.subscribeSystemThemeChanged((scheme) => {
+          if (gen !== this.initGeneration) return;
+          if (!this.followSystem) return;
+          this.hostSystemSchemeAuthoritative = true;
+          this.applyResolvedScheme(scheme, this.windowKind === 'main', true);
+        });
+        if (gen !== this.initGeneration) {
+          unsubSysTheme();
+          return;
+        }
+        this.unlistenSystemTheme = unsubSysTheme;
+      } catch (err) {
+        const normalized = normalizeCommandError(err);
+        this.logs.push(
+          'WARN',
+          'THEME',
+          `subscribeSystemThemeChanged failed: ${normalized.message}`,
+        );
+      }
+    }
+
+    if (transport.subscribeStorageChanged) {
+      try {
+        const unsubStorage = await transport.subscribeStorageChanged((event) => {
+          if (gen !== this.initGeneration) return;
+          if (event.domain === 'all') {
+            void this.reloadFromStorage('all');
+          } else if (event.domain === 'kv_state' && event.namespace === 'community') {
+            void this.reloadFromStorage('community');
+          } else if (event.domain === 'kv_state' && event.namespace === 'theme') {
+            void this.reloadFromStorage('theme');
+          } else if (event.domain === 'asset_blobs' && event.purpose === 'assistant_avatar') {
+            void this.reloadFromStorage('avatar');
+          }
+        });
+        if (gen !== this.initGeneration) {
+          unsubStorage();
+          return;
+        }
+        this.unlistenStorageChanged = unsubStorage;
+      } catch (err) {
+        const normalized = normalizeCommandError(err);
+        this.logs.push('WARN', 'THEME', `subscribeStorageChanged failed: ${normalized.message}`);
+      }
+    }
+
+    await this.reloadFromStorage('all');
+    if (gen !== this.initGeneration) return;
+
+    if (transport.getSystemColorScheme) {
+      await this.syncSystemColorSchemeFromHost({ persistHost: false, immediateGlass: false });
+    }
   }
 
   destroy(): void {
     this.initGeneration += 1;
+    this.systemSchemeSyncSeq += 1;
+    this.hostSystemSchemeAuthoritative = false;
     this.previewOverride = null;
+    this.secretKeywordBuffer = '';
     if (this.removeSystemSchemeListener) {
       this.removeSystemSchemeListener();
       this.removeSystemSchemeListener = null;
-    }
-    if (this.removeStorageListener) {
-      this.removeStorageListener();
-      this.removeStorageListener = null;
     }
     this.teardown();
   }
@@ -672,6 +798,14 @@ export class ThemeStore {
     if (this.unlistenPrefs) {
       this.unlistenPrefs();
       this.unlistenPrefs = null;
+    }
+    if (this.unlistenSystemTheme) {
+      this.unlistenSystemTheme();
+      this.unlistenSystemTheme = null;
+    }
+    if (this.unlistenStorageChanged) {
+      this.unlistenStorageChanged();
+      this.unlistenStorageChanged = null;
     }
   }
 
@@ -725,8 +859,8 @@ export class ThemeStore {
 
   cycleTheme(): void {
     const order: StudioThemeId[] = this.overdriveUnlocked
-      ? ['starlight-monitor', 'sakura-sky', 'vdsf-overdrive']
-      : ['starlight-monitor', 'sakura-sky'];
+      ? ['sakura-sky', 'starlight-monitor', 'vdsf-overdrive']
+      : ['sakura-sky', 'starlight-monitor'];
     const currentIndex = order.indexOf(this.theme);
     const next = order[(currentIndex + 1) % order.length];
     this.selectTheme(next);
@@ -755,6 +889,7 @@ export class ThemeStore {
     this.writeLocalPreferencesCache();
     this.applyDocumentTheme();
     this.onNotice?.({ kind: 'custom_theme_saved', name: created.name });
+    this.persistCustomThemesToStorage();
     void this.persistPreferencesToHost();
     return { ok: true, theme: created };
   }
@@ -785,6 +920,7 @@ export class ThemeStore {
     this.writeLocalPreferencesCache();
     this.applyDocumentTheme();
     this.onNotice?.({ kind: 'custom_theme_saved', name: updated.name });
+    this.persistCustomThemesToStorage();
     void this.persistPreferencesToHost();
     return { ok: true, theme: updated };
   }
@@ -802,6 +938,7 @@ export class ThemeStore {
     this.writeLocalPreferencesCache();
     this.applyDocumentTheme();
     this.onNotice?.({ kind: 'custom_theme_deleted', name: target.name });
+    this.persistCustomThemesToStorage();
     void this.persistPreferencesToHost();
     return true;
   }
@@ -860,13 +997,14 @@ export class ThemeStore {
     this.writeLocalPreferencesCache();
     this.applyDocumentTheme();
     this.onNotice?.({ kind: 'custom_theme_imported', name: imported.name });
+    this.persistCustomThemesToStorage();
     void this.persistPreferencesToHost();
     return { ok: true, theme: imported };
   }
 
   setLocale(next: StudioLocale): void {
     this.locale = next;
-    writeStorage(STORAGE_KEYS.locale, next);
+    this.writeLocalPreferencesCache();
     this.i18n.applyLocale(next);
     void this.persistPreferencesToHost();
   }
@@ -878,7 +1016,6 @@ export class ThemeStore {
 
   togglePureMonitorMode(): void {
     this.pureMonitorMode = !this.pureMonitorMode;
-    writeStorage(STORAGE_KEYS.pureMonitorMode, this.pureMonitorMode ? '1' : '0');
     void this.persistPreferencesToHost();
   }
 
@@ -912,23 +1049,53 @@ export class ThemeStore {
 
   setPopoverPinned(pinned: boolean): void {
     this.popoverPinned = pinned;
-    writeStorage(STORAGE_KEYS.popoverPinned, pinned ? '1' : '0');
     void this.persistPreferencesToHost();
   }
 
   setPopoverAutoHideOnBlur(enabled: boolean): void {
     this.popoverAutoHideOnBlur = enabled;
-    writeStorage(STORAGE_KEYS.popoverAutoHideOnBlur, enabled ? '1' : '0');
     void this.persistPreferencesToHost();
   }
 
   setCommunityDefaultRegion(region: CommunityRegion): void {
     this.communityDefaultRegion = region;
-    writeStorage(STORAGE_KEYS.communityDefaultRegion, region);
+    if (this.transport?.storageSetKvEntry) {
+      void this.transport
+        .storageSetKvEntry(KV_KEY_COMMUNITY_DEFAULT_REGION, 'community', region)
+        .catch((err) => {
+          const normalized = normalizeCommandError(err);
+          this.logs.push(
+            'WARN',
+            'THEME',
+            `storageSetKvEntry(community.default_region) failed: ${normalized.message}`,
+          );
+        });
+    }
   }
 
   setAutoReconnectOnWake(enabled: boolean): void {
     this.autoReconnectOnWake = enabled;
+    void this.persistPreferencesToHost();
+  }
+
+  setAmbientEffect(effect: AmbientVisualEffect): void {
+    if (!isAmbientVisualEffect(effect) || this.ambientEffect === effect) return;
+    this.ambientEffect = effect;
+    this.writeLocalPreferencesCache();
+    void this.persistPreferencesToHost();
+  }
+
+  setAmbientEffectIntensity(intensity: AmbientEffectIntensity): void {
+    if (!isAmbientEffectIntensity(intensity) || this.ambientEffectIntensity === intensity) return;
+    this.ambientEffectIntensity = intensity;
+    this.writeLocalPreferencesCache();
+    void this.persistPreferencesToHost();
+  }
+
+  setFestiveEasterEggsEnabled(enabled: boolean): void {
+    if (this.festiveEasterEggsEnabled === enabled) return;
+    this.festiveEasterEggsEnabled = enabled;
+    this.writeLocalPreferencesCache();
     void this.persistPreferencesToHost();
   }
 
@@ -1036,13 +1203,27 @@ export class ThemeStore {
       this.avatarErrorCode = 'invalid_data_url';
       return false;
     }
-    const res = writeStorage(STORAGE_KEYS.assistantAvatar, dataUrl);
-    if (!res.ok) {
-      this.avatarErrorCode = res.quotaExceeded ? 'storage_quota_exceeded' : 'storage_write_failed';
-      return false;
-    }
     this.customAssistantAvatar = dataUrl;
     this.onNotice?.({ kind: 'avatar_updated', custom: dataUrl !== null });
+    if (dataUrl === null) {
+      if (this.transport?.storageDeleteAssetBlob) {
+        void this.transport.storageDeleteAssetBlob('assistant_avatar', null).catch((err) => {
+          const normalized = normalizeCommandError(err);
+          this.logs.push('WARN', 'AVATAR', `delete avatar blob failed: ${normalized.message}`);
+        });
+      }
+    } else if (this.transport?.storagePutAssetBlob) {
+      void this.transport
+        .storagePutAssetBlob(ASSISTANT_AVATAR_BLOB_ID, 'assistant_avatar', dataUrl)
+        .catch((err) => {
+          const normalized = normalizeCommandError(err);
+          const reason =
+            typeof normalized.details?.reason === 'string' ? normalized.details.reason : '';
+          this.avatarErrorCode =
+            reason === 'storage_blob_too_large' ? 'file_too_large' : 'storage_write_failed';
+          this.logs.push('WARN', 'AVATAR', `put avatar blob failed: ${normalized.message}`);
+        });
+    }
     return true;
   }
 
@@ -1058,9 +1239,15 @@ export class ThemeStore {
     if (this.konamiIndex >= KONAMI_SEQUENCE.length) {
       this.konamiIndex = 0;
       this.overdriveUnlocked = true;
-      writeStorage(STORAGE_KEYS.overdriveUnlocked, '1');
       this.selectTheme('vdsf-overdrive');
+      this.onKonamiUnlocked?.();
       this.logs.push('INFO', 'EASTER_EGG', 'Konami verified -> unlocked vdsf-overdrive');
+    }
+
+    const { nextBuffer, matched } = advanceSecretKeywordBuffer(this.secretKeywordBuffer, event.key);
+    this.secretKeywordBuffer = nextBuffer;
+    if (matched) {
+      this.onSecretKeyword?.(matched);
     }
   };
 

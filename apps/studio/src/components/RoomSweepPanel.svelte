@@ -137,7 +137,7 @@ function cancelSweep(): void {
     <div class="space-y-1.5">
       <div class="h-1.5 w-full overflow-hidden rounded-full bg-studio-surface">
         <div
-          class="h-full rounded-full bg-accent-cyan transition-all duration-150"
+          class="h-full rounded-full bg-accent-cyan transition-[width] duration-150"
           style={`width: ${Math.round(progress * 100)}%`}
         ></div>
       </div>

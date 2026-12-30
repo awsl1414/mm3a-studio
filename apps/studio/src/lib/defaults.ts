@@ -9,6 +9,7 @@ import {
   capabilitiesForTrack,
   createDefaultNotificationPreferences,
   createFlatPeqBands,
+  DEFAULT_THEME_ID,
   FOT_CONSTANTS,
   LED_DEFAULTS,
   MM3A_BASELINE_FR_POINTS,
@@ -127,8 +128,9 @@ export function createMockSnapshot(track: FirmwareTrack = 'V2Full'): StudioSnaps
       nvramPage0V2Offset: '0xC0..0xCF',
     },
     preferences: {
-      theme: 'starlight-monitor',
+      theme: DEFAULT_THEME_ID,
       locale: DEFAULT_LOCALE,
+      followSystem: true,
       activeThemeId: null,
       customThemes: [],
       overdriveUnlocked: false,
@@ -139,6 +141,11 @@ export function createMockSnapshot(track: FirmwareTrack = 'V2Full'): StudioSnaps
       popoverPinned: true,
       popoverAutoHideOnBlur: false,
       notifications: createDefaultNotificationPreferences(),
+      ambientEffect: 'off',
+      ambientEffectIntensity: 'balanced',
+      festiveEasterEggsEnabled: true,
+      glassMode: 'liquid',
+      glassIntensity: 'balanced',
     },
   };
 }

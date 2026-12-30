@@ -5,8 +5,9 @@ use std::time::Duration;
 
 use mm3a_protocol::constants::{
     HID_DEBUG_AGENT_PEEK_MAX_LEN, HID_DEBUG_AGENT_RING_LOG_LEN, HID_OP_READ, HID_REPORT_LEN,
-    HID_SNAPSHOT_PAGE_STATUS, HID_SNAPSHOT_PAGE_VU, PEQ_BAND_COUNT, PRE_GAIN_MAX_DB,
-    PRE_GAIN_MIN_DB, V2_DBG_EVT_I2C_BLOCK, V2_DBG_EVT_I2C_NACK, V2_DBG_EVT_I2C_WRITE,
+    HID_SNAPSHOT_PAGE_STATUS, HID_SNAPSHOT_PAGE_VU, PEQ_BAND_COUNT, PEQ_BAND_COUNT_MAX,
+    PRE_GAIN_MAX_DB, PRE_GAIN_MIN_DB, V2_DBG_EVT_I2C_BLOCK, V2_DBG_EVT_I2C_NACK,
+    V2_DBG_EVT_I2C_WRITE,
 };
 use mm3a_protocol::{
     ApoPeqDocument, AutoEqOptions, AutoEqSolution, BootConfig, DangerousActionConfirm,
@@ -14,8 +15,8 @@ use mm3a_protocol::{
     FirmwareTrack, FrPoint, HidCommand, InputSource, LedConfig, MuteAction, PeqBand,
     PersistenceMode, ProtocolError, StereoVuTelemetry, SwitchFeature, TargetCurveProfile,
     V2_FLAG_PROMPT_TONE_MUTED, VolumeCommand, clamp_pre_gain_db, encode_pre_gain_q88_strict,
-    format_apo_text, gaia, gaia_ops, hid, parse_apo_text, pre_gain_readback_matches, q88_to_db,
-    recommended_pre_gain_db, solve_autoeq, switch_persistence_policy,
+    format_apo_text, gaia, gaia_ops, hid, parse_apo_peq_with_limit, pre_gain_readback_matches,
+    q88_to_db, recommended_pre_gain_db, solve_autoeq, switch_persistence_policy,
     switch_persistence_policy_for_track,
 };
 use mm3a_transport::{HidTransport, TransportError};
@@ -30,6 +31,7 @@ use crate::debug_guard::{
     validate_acm_i2c_write_request,
 };
 use crate::error::CoreError;
+use crate::probe::ble_mandatory_read_timeout_ms;
 use crate::session::{
     ControllerTiming, SessionState, ble_gaia_exchange_locked, ble_gaia_write_locked,
     hid_exchange_locked, hid_write_locked,
@@ -62,14 +64,14 @@ impl ClearBtPairConfirmation {
     }
 }
 
-/// APO / REW 导入并经 MM3A 安全钳位后的 8 段配置结果。
+/// APO / REW 导入并经 MM3A 安全钳位后的配置结果（长度与设备能力 `8` 或 `18` 对齐）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ImportedApoPeq {
     pub original_preamp_db: Option<f32>,
     pub safe_pre_gain_db: f32,
-    pub bands: [PeqBand; PEQ_BAND_COUNT],
+    pub bands: Vec<PeqBand>,
 }
 
 /// 标记 `HID 0x23`（`PRE_GAIN`）写入意图，供 Flash 磨损防护门控执行 ADR-002 策略。
@@ -177,12 +179,67 @@ pub(crate) async fn step_pre_gain_db_locked(
     Ok(next_db)
 }
 
-/// 按官方 `duckPreGainOnEqWrite` 防爆音规程写入 8 段 `PEQ`：
-/// 1. 前置校验精确 8 段且索引唯一覆盖 `0..=7`（顺序校验），并预编码全部帧；
-/// 2. 在 `Stock125` 下强守磨损限频；
-/// 3. 读取原 `PRE_GAIN` → 压低至 `-128.0 dB` → 逐段写入；若任一段失败则自动恢复原 `PRE_GAIN`；
-/// 4. 写入计算后的防削波余量并读回对账；
-/// 5. 若 `persist && supports_explicit_flash_save`，仅发送**单次** `HID 0x01`。
+/// 按设备真实 `caps.max_peq_bands`（`8` 或 `18`）读取全部硬件 `PEQ` 频段（支持 USB `HID 0x09` 与 BLE `F5 0x0A05 page=0/1`）。
+pub(crate) async fn read_all_peq_bands_locked(
+    state: &SessionState,
+    caps: &DeviceCapabilities,
+    timing: ControllerTiming,
+) -> Result<Vec<PeqBand>, CoreError> {
+    let max_bands = usize::from(caps.max_peq_bands).clamp(PEQ_BAND_COUNT, PEQ_BAND_COUNT_MAX);
+    if let Some(hid) = state.hid.as_deref() {
+        let mut bands = Vec::with_capacity(max_bands);
+        for idx in 0..max_bands {
+            #[allow(clippy::cast_possible_truncation)]
+            let req = hid::encode_peq_band_read(idx as u8)?;
+            let rsp = hid_exchange_locked(hid, &req, timing.hid_read_timeout_ms)
+                .await?
+                .ok_or(CoreError::Transport(TransportError::Timeout {
+                    timeout_ms: timing.hid_read_timeout_ms,
+                }))?;
+            bands.push(hid::decode_peq_band_response(&rsp)?);
+        }
+        return Ok(bands);
+    }
+
+    let ble = state
+        .ble
+        .as_deref()
+        .ok_or(CoreError::NoTransportConnected)?;
+    let timeout_ms = ble_mandatory_read_timeout_ms(timing.hid_read_timeout_ms);
+    let p0_req = if max_bands > PEQ_BAND_COUNT {
+        gaia::f5_get_peq_page(0)?
+    } else {
+        gaia::f5_get_peq_all()
+    };
+    let p0_rsp = ble_gaia_exchange_locked(ble, &p0_req, timeout_ms)
+        .await?
+        .ok_or(CoreError::BleResponseTimeout {
+            operation: "GAIA F5 0x0A05 page=0 PEQ 读取",
+            timeout_ms,
+        })?;
+    let (_pg0, bands0) = gaia::decode_f5_peq_all_response(&p0_rsp)?;
+    let mut all = Vec::with_capacity(max_bands);
+    all.extend_from_slice(&bands0);
+
+    if max_bands > PEQ_BAND_COUNT {
+        let p1_req = gaia::f5_get_peq_page(1)?;
+        let p1_rsp = ble_gaia_exchange_locked(ble, &p1_req, timeout_ms)
+            .await?
+            .ok_or(CoreError::BleResponseTimeout {
+                operation: "GAIA F5 0x0A05 page=1 扩展 PEQ 读取",
+                timeout_ms,
+            })?;
+        let (_pg1, bands1) = gaia::decode_f5_peq_ext_response(&p1_rsp)?;
+        all.extend_from_slice(&bands1);
+    }
+    Ok(all)
+}
+
+/// 按官方 `duckPreGainOnEqWrite` 防爆音规程与真实设备能力 `caps.max_peq_bands`（`8` 或 `18`）写入 `PEQ`：
+/// 1. 接受 `1..=max_peq_bands` 段顺序频段，并确定性补齐未用槽位为 `PeqBand::off(idx)` 至 `max_peq_bands`（彻底清除旧 18 段残留）；
+/// 2. USB 路径：在 `Stock125` 下强守磨损限频，读原 `PRE_GAIN` → 压低至 `-128.0 dB` → 写入全量 `0..max_peq_bands`（任一段失败自动恢复）→ 写回防削波余量并对账 → `persist` 时单次 `HID 0x01`；
+/// 3. BLE 路径：以修正后 7 B 大端格式经 `F5 0x0A06` 写入全量 `0..max_peq_bands`（附防削波 `PRE_GAIN <= 0.0 dB`），`persist` 时发送单次 `F31 op 0x10` 刷盘。
+#[allow(clippy::too_many_lines)]
 pub(crate) async fn apply_peq_bands_locked(
     state: &mut SessionState,
     caps: &DeviceCapabilities,
@@ -191,20 +248,24 @@ pub(crate) async fn apply_peq_bands_locked(
     sample_rate_hz: f64,
     persist: bool,
 ) -> Result<f32, CoreError> {
-    if bands.len() != PEQ_BAND_COUNT {
+    let max_bands = usize::from(caps.max_peq_bands).clamp(PEQ_BAND_COUNT, PEQ_BAND_COUNT_MAX);
+    #[allow(clippy::cast_possible_truncation)]
+    let max_bands_u8 = max_bands as u8;
+    if bands.is_empty() || bands.len() > max_bands {
         return Err(CoreError::InvalidPeqBandCount {
+            expected: max_bands,
             actual: bands.len(),
         });
     }
 
-    // 严格校验索引精确覆盖 0..=7、无重复且按顺序排列，并在发包前预编码全部帧。
-    let mut seen = [false; PEQ_BAND_COUNT];
-    let mut encoded_bands = Vec::with_capacity(PEQ_BAND_COUNT);
+    // 校验索引无重复、严格顺序覆盖 0..bands.len()，再确定性补齐未用槽位至 max_bands。
+    let mut seen = [false; PEQ_BAND_COUNT_MAX];
+    let mut full_bands = Vec::with_capacity(max_bands);
     for (pos, band) in bands.iter().enumerate() {
         let idx = usize::from(band.index);
-        if idx >= PEQ_BAND_COUNT {
+        if idx >= max_bands {
             return Err(CoreError::InvalidPeqBands {
-                reason: format!("频段索引 {idx} 越界（必须位于 0..=7）"),
+                reason: format!("频段索引 {idx} 越界（必须位于 0..={}）", max_bands - 1),
             });
         }
         if seen[idx] {
@@ -214,67 +275,113 @@ pub(crate) async fn apply_peq_bands_locked(
         }
         if idx != pos {
             return Err(CoreError::InvalidPeqBands {
-                reason: format!("频段未按 0..=7 顺序排列：位置 {pos} 出现索引 {idx}"),
+                reason: format!(
+                    "频段未按 0..={} 顺序排列：位置 {pos} 出现索引 {idx}",
+                    bands.len() - 1
+                ),
             });
         }
         seen[idx] = true;
-        encoded_bands.push(hid::encode_peq_band_write(band)?);
+        hid::validate_peq_band_with_limit(band, max_bands_u8)?;
+        full_bands.push(*band);
+    }
+    for idx in full_bands.len()..max_bands {
+        #[allow(clippy::cast_possible_truncation)]
+        full_bands.push(PeqBand::off(idx as u8));
     }
 
-    check_and_record_stock_wear_guard(state, caps, PreGainWritePurpose::PeqHeadroom, timing)?;
-    let hid = state.hid.as_deref().ok_or(CoreError::HidNotConnected)?;
+    let headroom_db = recommended_pre_gain_db(&full_bands, sample_rate_hz);
 
-    // 进入闪避前读取当前 PRE_GAIN，确保任一段失败都能可靠恢复而非遗留 -128 dB 静音。
-    let prev_pre_gain_db = {
-        let read_req = hid::encode_hid_read(HidCommand::PreGain, &[])?;
-        match hid_exchange_locked(hid, &read_req, timing.hid_read_timeout_ms).await? {
-            Some(buf) => {
-                let q88 = hid::decode_pre_gain_response(&buf)?;
-                q88_to_db(q88).clamp(PRE_GAIN_MIN_DB, PRE_GAIN_MAX_DB)
+    if state.hid.is_some() {
+        let mut encoded_bands = Vec::with_capacity(max_bands);
+        for band in &full_bands {
+            encoded_bands.push(hid::encode_peq_band_write(band)?);
+        }
+
+        check_and_record_stock_wear_guard(state, caps, PreGainWritePurpose::PeqHeadroom, timing)?;
+        let hid = state.hid.as_deref().ok_or(CoreError::HidNotConnected)?;
+
+        // 进入闪避前读取当前 PRE_GAIN，确保任一段失败都能可靠恢复而非遗留 -128 dB 静音。
+        let prev_pre_gain_db = {
+            let read_req = hid::encode_hid_read(HidCommand::PreGain, &[])?;
+            match hid_exchange_locked(hid, &read_req, timing.hid_read_timeout_ms).await? {
+                Some(buf) => {
+                    let q88 = hid::decode_pre_gain_response(&buf)?;
+                    q88_to_db(q88).clamp(PRE_GAIN_MIN_DB, PRE_GAIN_MAX_DB)
+                }
+                None => PRE_GAIN_MAX_DB,
             }
-            None => PRE_GAIN_MAX_DB,
-        }
-    };
+        };
 
-    let duck_frame = hid::encode_pre_gain_write(PRE_GAIN_MIN_DB)?;
-    hid_write_locked(hid, &duck_frame).await?;
+        let duck_frame = hid::encode_pre_gain_write(PRE_GAIN_MIN_DB)?;
+        hid_write_locked(hid, &duck_frame).await?;
 
-    let mut write_err: Option<CoreError> = None;
-    for band_frame in &encoded_bands {
-        if let Err(err) = hid_write_locked(hid, band_frame).await {
-            write_err = Some(err);
-            break;
+        let mut write_err: Option<CoreError> = None;
+        for band_frame in &encoded_bands {
+            if let Err(err) = hid_write_locked(hid, band_frame).await {
+                write_err = Some(err);
+                break;
+            }
+            if timing.peq_band_delay_ms > 0 {
+                tokio::time::sleep(Duration::from_millis(timing.peq_band_delay_ms)).await;
+            }
         }
+
+        if let Some(err) = write_err {
+            // 中途失败：尽力恢复进入前的 PRE_GAIN，绝不将音箱留在 -128 dB 永久静音态。
+            if let Ok(restore_prev) = hid::encode_pre_gain_write(prev_pre_gain_db) {
+                let _ = hid_write_locked(hid, &restore_prev).await;
+            }
+            return Err(err);
+        }
+
+        if let Err(err) = write_pre_gain_and_reconcile(hid, headroom_db, timing).await {
+            // 写回余量或读回对账失败时同样恢复进入前的 PRE_GAIN，绝不遗留 -128 dB 静音态。
+            if let Ok(restore_prev) = hid::encode_pre_gain_write(prev_pre_gain_db) {
+                let _ = hid_write_locked(hid, &restore_prev).await;
+            }
+            return Err(err);
+        }
+
+        if persist && caps.supports_explicit_flash_save {
+            let save_eq = hid::encode_hid_write(HidCommand::EqSaveFlash, &[])?;
+            hid_write_locked(hid, &save_eq).await?;
+            if timing.flash_commit_settle_ms > 0 {
+                tokio::time::sleep(Duration::from_millis(timing.flash_commit_settle_ms)).await;
+            }
+        }
+
+        return Ok(headroom_db);
+    }
+
+    let ble = state
+        .ble
+        .as_deref()
+        .ok_or(CoreError::NoTransportConnected)?;
+    let mut encoded_pdus = Vec::with_capacity(max_bands);
+    for band in &full_bands {
+        encoded_pdus.push(gaia::f5_set_peq_band_ext(band, headroom_db, false)?);
+    }
+    for pdu in &encoded_pdus {
+        ble_gaia_write_locked(ble, pdu).await?;
         if timing.peq_band_delay_ms > 0 {
             tokio::time::sleep(Duration::from_millis(timing.peq_band_delay_ms)).await;
         }
     }
-
-    if let Some(err) = write_err {
-        // 中途失败：尽力恢复进入前的 PRE_GAIN，绝不将音箱留在 -128 dB 永久静音态。
-        if let Ok(restore_prev) = hid::encode_pre_gain_write(prev_pre_gain_db) {
-            let _ = hid_write_locked(hid, &restore_prev).await;
-        }
-        return Err(err);
-    }
-
-    let headroom_db = recommended_pre_gain_db(bands, sample_rate_hz);
-    if let Err(err) = write_pre_gain_and_reconcile(hid, headroom_db, timing).await {
-        // 写回余量或读回对账失败时同样恢复进入前的 PRE_GAIN，绝不遗留 -128 dB 静音态。
-        if let Ok(restore_prev) = hid::encode_pre_gain_write(prev_pre_gain_db) {
-            let _ = hid_write_locked(hid, &restore_prev).await;
-        }
-        return Err(err);
-    }
-
-    if persist && caps.supports_explicit_flash_save {
-        let save_eq = hid::encode_hid_write(HidCommand::EqSaveFlash, &[])?;
-        hid_write_locked(hid, &save_eq).await?;
+    if persist && caps.supports_ble_gaia_f31 && caps.supports_explicit_flash_save {
+        let save_pdu = gaia::f31_eq_save_flash();
+        let timeout_ms = ble_mandatory_read_timeout_ms(timing.hid_read_timeout_ms);
+        let rsp = ble_gaia_exchange_locked(ble, &save_pdu, timeout_ms)
+            .await?
+            .ok_or(CoreError::BleResponseTimeout {
+                operation: "GAIA F31 op 0x10 EQ_SAVE_FLASH",
+                timeout_ms,
+            })?;
+        gaia::decode_f31_eq_save_flash_response(&rsp)?;
         if timing.flash_commit_settle_ms > 0 {
             tokio::time::sleep(Duration::from_millis(timing.flash_commit_settle_ms)).await;
         }
     }
-
     Ok(headroom_db)
 }
 
@@ -468,6 +575,112 @@ pub(crate) async fn read_v2_snapshot_locked(
         snap.boot_default_source = boot_cfg.boot_default_source;
         snap.prompt_tone_muted = boot_cfg.prompt_tone_muted;
     }
+    Ok(snap)
+}
+
+/// 在不支持 `HID 0x26` / `GAIA F31` 原子快照的固件轨道（`Stock125` / `V2Lite`）上，
+/// 仅使用 100% 只读指令（BLE `F0`/`F5`/`F14`/`F16`/`F30` 及 `v2-lite` `F23`/`HID 0x30`）组合采集真实设备快照。
+pub(crate) async fn read_stock_or_lite_snapshot_locked(
+    state: &SessionState,
+    caps: &DeviceCapabilities,
+    timing: ControllerTiming,
+    fw_version: &str,
+) -> Result<DeviceSnapshot, CoreError> {
+    let has_hid = state.hid.is_some();
+    let has_ble = state.ble.as_ref().is_some_and(|ble| ble.is_connected());
+    if !has_hid && !has_ble {
+        return Err(CoreError::NoTransportConnected);
+    }
+
+    let default_source = if has_hid {
+        InputSource::Usb
+    } else {
+        InputSource::Bluetooth
+    };
+    let mut snap = DeviceSnapshot {
+        track: caps.track,
+        firmware_version: fw_version.to_owned(),
+        source: default_source,
+        internal_mode: default_source.internal_mode(),
+        master_volume: 10,
+        muted: false,
+        eq_preset: EqPreset::Monitor,
+        pre_gain_db: 0.0,
+        lr_reverse: false,
+        led: LedConfig::default(),
+        led_state: None,
+        sleep: mm3a_protocol::SleepConfig {
+            auto_sleep_enabled: false,
+            timeout_sec: 0,
+            off_timer_enabled: false,
+            off_timer_minutes: 0,
+        },
+        sample_rate_hz: None,
+        ldac_hires: false,
+        prompt_tone_muted: false,
+        boot_default_source: None,
+        usb_keepalive_enabled: false,
+        awake: true,
+        active_boot_slot: None,
+        max_peq_bands: Some(caps.max_peq_bands),
+        vu: None,
+    };
+
+    if let Some(ble) = state.ble.as_deref().filter(|ble| ble.is_connected()) {
+        let timeout_ms = ble_mandatory_read_timeout_ms(timing.hid_read_timeout_ms);
+
+        if (snap.firmware_version.is_empty() || snap.firmware_version == "unknown")
+            && let Some(rsp) =
+                ble_gaia_exchange_locked(ble, &gaia::f0_get_firmware_version(), timeout_ms).await?
+            && let Ok(ver) = gaia::decode_f0_firmware_version_response(&rsp)
+        {
+            snap.firmware_version = ver;
+        }
+
+        if let Some(rsp) =
+            ble_gaia_exchange_locked(ble, &gaia::f5_get_eq_preset(), timeout_ms).await?
+            && let Ok(preset) = gaia::decode_f5_eq_preset_response(&rsp)
+        {
+            snap.eq_preset = preset;
+        }
+
+        if let Some(rsp) =
+            ble_gaia_exchange_locked(ble, &gaia::f30_get_lr_reverse(), timeout_ms).await?
+            && let Ok(lr) = gaia::decode_f30_lr_reverse_response(&rsp)
+        {
+            snap.lr_reverse = lr;
+        }
+
+        if let Some(rsp) =
+            ble_gaia_exchange_locked(ble, &gaia::f14_get_prompt_tone(), timeout_ms).await?
+            && let Ok((enabled, _, _)) = gaia::decode_f14_prompt_tone_response(&rsp)
+        {
+            snap.prompt_tone_muted = !enabled;
+        }
+
+        if let Some(rsp) = ble_gaia_exchange_locked(ble, &gaia::f16_get_ldac(), timeout_ms).await?
+            && let Ok(ldac) = gaia::decode_f16_ldac_response(&rsp)
+        {
+            snap.ldac_hires = ldac;
+        }
+
+        if caps.supports_ble_gaia_f23
+            && let Some(rsp) =
+                ble_gaia_exchange_locked(ble, &gaia::f23_get_input_source(), timeout_ms).await?
+            && let Ok(src) = gaia::decode_f23_input_source_response(&rsp)
+        {
+            snap.source = src;
+            snap.internal_mode = src.internal_mode();
+        }
+    } else if let Some(hid) = state.hid.as_deref()
+        && caps.supports_hid_lr_reverse
+        && let Ok(lr_req) = hid::encode_hid_read(HidCommand::LrReverse, &[])
+        && let Some(lr_rsp) = hid_exchange_locked(hid, &lr_req, timing.hid_read_timeout_ms).await?
+        && let Ok(lr) = hid::decode_lr_reverse_v2_response(&lr_rsp)
+    {
+        snap.lr_reverse = lr;
+    }
+
     Ok(snap)
 }
 
@@ -863,7 +1076,7 @@ pub(crate) async fn set_prompt_tone_locked(
     ble_gaia_write_locked(ble, &pdu).await
 }
 
-/// 按固件真实能力设置提示音静音与持久性（D-17）：
+/// 按固件真实能力设置提示音静音与持久性：
 /// - `v2-full+`：通过 `boot_config`（`V2_FLAG_PROMPT_TONE_MUTED`, `persist = 0|1`）同步更新 `SYS+0x60` 与 NVRAM，
 ///   USB 路径额外同步 `HID 0x2B` 运行态音量（零 Flash 磨损），纯 BLE 仅在 `Persistent` 时同步 `F14` 音量；
 /// - `Stock125` / `V2Lite`：无 `boot_config` 双模式，USB `HID 0x2B` 仅临时、BLE `F14` 仅持久，不匹配时返回 `UnsupportedByFirmwareTrack`。
@@ -1205,7 +1418,7 @@ pub(crate) async fn set_bt_game_mode_locked(
 
 /// 远程进入蓝牙配对模式（USB `HID 0x3C sub 2` / 纯 BLE `GAIA F31 op 0x0C`）。
 ///
-/// 注意（D-13 Guard v2 约束）：在非蓝牙输入源背景态下，纯 BLE `F31 op 0x0C` 会被固件 Guard v2
+/// 注意（Guard v2 约束）：在非蓝牙输入源背景态下，纯 BLE `F31 op 0x0C` 会被固件 Guard v2
 /// 拒绝（ATT `0x08`）；调用方需先切换至蓝牙输入源，或改经 USB `HID 0x3C` 执行。
 pub(crate) async fn bt_enter_pairing_locked(
     state: &SessionState,
@@ -1234,7 +1447,7 @@ pub(crate) async fn bt_enter_pairing_locked(
 
 /// 不关机清除蓝牙配对表 PDL（USB `HID 0x3C sub 3` / 纯 BLE `GAIA F31 op 0x0D`）。
 ///
-/// 注意（D-13 Guard v2 约束）：在非蓝牙输入源背景态下，纯 BLE `F31 op 0x0D` 会被固件 Guard v2
+/// 注意（Guard v2 约束）：在非蓝牙输入源背景态下，纯 BLE `F31 op 0x0D` 会被固件 Guard v2
 /// 拒绝（ATT `0x08`）；调用方需先切换至蓝牙输入源，或改经 USB `HID 0x3C` 执行。
 pub(crate) async fn bt_clear_pdl_locked(
     state: &SessionState,
@@ -1265,7 +1478,7 @@ pub(crate) async fn bt_clear_pdl_locked(
 /// 严禁根据活跃音频流 `vu.bt_codec` 推断，依次优先查询 `HID 0x3C sub 4`、`GAIA F31 op 0x0E`、
 /// `HID 0x26` / `GAIA F31 op 0x07` 的 `ldac_hires` 及 `GAIA F16 GET`，无法确认时 Fail-Closed 返回 `true`。
 ///
-/// 注意（D-13 Guard v2 约束）：若纯 BLE 路径查询 `F31 op 0x0E` 收到 Guard v2 非蓝牙背景态拒绝
+/// 注意（Guard v2 约束）：若纯 BLE 路径查询 `F31 op 0x0E` 收到 Guard v2 非蓝牙背景态拒绝
 /// （ATT `0x08`），绝不静默吞错，直接向上透传强类型错误提示切换至蓝牙输入源或改走 USB `HID 0x3C`。
 async fn resolve_ldac_enabled_fail_closed(
     state: &mut SessionState,
@@ -1438,16 +1651,19 @@ pub(crate) fn solve_autoeq_safe(
     Ok(solution)
 }
 
-/// 委托 `mm3a_protocol::apo` 导入 Equalizer APO / REW 文本，输出严格钳位 `PRE_GAIN <= 0.0 dB` 的 8 段配置。
-pub(crate) fn import_apo_safe(text: &str) -> Result<ImportedApoPeq, CoreError> {
+/// 委托 `mm3a_protocol::apo` 按设备段数上限（`1..=18`）导入 Equalizer APO / REW 文本，输出严格钳位 `PRE_GAIN <= 0.0 dB` 的配置。
+pub(crate) fn import_apo_safe_with_limit(
+    text: &str,
+    max_bands: usize,
+) -> Result<ImportedApoPeq, CoreError> {
     if text.trim().is_empty() {
         return Err(CoreError::invalid_input(
             "apo.text",
             "Equalizer APO / REW 文本不能为空",
         ));
     }
-    let doc = parse_apo_text(text)?;
-    let (bands, safe_pre_gain_db) = doc.to_safe_mm3a_peq()?;
+    let doc = parse_apo_peq_with_limit(text, max_bands)?;
+    let (bands, safe_pre_gain_db) = doc.to_safe_mm3a_peq_with_limit(max_bands)?;
     Ok(ImportedApoPeq {
         original_preamp_db: doc.preamp_db,
         safe_pre_gain_db: clamp_pre_gain_db(safe_pre_gain_db),
@@ -1455,13 +1671,14 @@ pub(crate) fn import_apo_safe(text: &str) -> Result<ImportedApoPeq, CoreError> {
     })
 }
 
-/// 委托 `mm3a_protocol::apo` 导出 Equalizer APO / REW 兼容文本，并对前置增益执行 `<= 0.0 dB` 安全钳位。
+/// 委托 `mm3a_protocol::apo` 导出 Equalizer APO / REW 兼容文本（支持 `1..=18` 段），并对前置增益执行 `<= 0.0 dB` 安全钳位。
 pub(crate) fn export_apo_safe(
     bands: &[PeqBand],
     preamp_db: Option<f32>,
 ) -> Result<String, CoreError> {
-    if bands.len() > PEQ_BAND_COUNT {
+    if bands.is_empty() || bands.len() > PEQ_BAND_COUNT_MAX {
         return Err(CoreError::InvalidPeqBandCount {
+            expected: PEQ_BAND_COUNT_MAX,
             actual: bands.len(),
         });
     }
@@ -1702,7 +1919,7 @@ pub(crate) async fn debug_acm_i2c_write_locked(
     let frame = hid::encode_hid_write(HidCommand::AcousticCalib, &payload)?;
     hid_write_locked(hid, &frame).await?;
 
-    // D-08 写后闭环核验：读取 HID 0x3E sub 1 校验最新环日志事件（0xD1 成功 / 0xDE NACK / 0xDF 固件护栏拦截）。
+    // 写后闭环核验：读取 HID 0x3E sub 1 校验最新环日志事件（0xD1 成功 / 0xDE NACK / 0xDF 固件护栏拦截）。
     let ring_req = hid::encode_debug_agent_ring_log_read()?;
     let ring_rsp = hid_exchange_locked(hid, &ring_req, timing.hid_read_timeout_ms)
         .await?
@@ -1754,7 +1971,7 @@ pub(crate) async fn debug_ram_snapshot_locked(
 
     let _ = ensure_debug_agent_armed_hid(hid, timing).await?;
 
-    // D-02 关键时序保护：若请求包含 RingLog，必须在任何 HID 0x3E sub 2 RAM peek 之前优先读取，
+    // 关键时序保护：若请求包含 RingLog，必须在任何 HID 0x3E sub 2 RAM peek 之前优先读取，
     // 防止 sub 2 自动推入的 0xE2 冲刷掉前序 5 B 环形日志，随后再按原请求顺序回填 entries。
     let pre_read_ring_log = if selected.contains(&RamSnapshotRegion::RingLog) {
         let req = hid::encode_debug_agent_ring_log_read()?;

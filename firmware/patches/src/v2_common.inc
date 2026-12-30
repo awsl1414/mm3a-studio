@@ -26,6 +26,20 @@
 .equ V2_VOL_DBG_HEAD_OFF,     -0x406   /* 0x0002BBFA: u8 v2_debug_log_head */
 .equ V2_VOL_DBG_RING_OFF,     -0x405   /* 0x0002BBFB..0x0002BBFF: 5 B 环形诊断日志 */
 
+/* R2 18 段 PEQ 扩展 RAM 镜像（0x00017FB4..0x00017FFF，与 Page 8 0x840..0x88B 1:1 对应） */
+.equ V2_PEQ_EXT_RAM_HI,       0x18
+.equ V2_PEQ_EXT_RAM_OFF,      -0x4C    /* 0x00017FB4: v2_peq_ext_t 起始 */
+.equ V2_PEQ_EXT_BANDS_OFF,    -0x48    /* 0x00017FB8: bands_ext[0..9] (70 B) */
+.equ V2_PEQ_BASE_NVRAM_KEY,   0x800    /* Page 8 0x800..0x83B: 原厂 8 段 PEQ (60 B) */
+.equ V2_PEQ_EXT_NVRAM_KEY,    0x840    /* Page 8 0x840..0x88B: 扩展 10 段 PEQ (76 B) */
+.equ V2_EQ_ACTIVE_NVRAM_KEY,  0xF3     /* Page 0 0xF3: EQ_ACTIVE (1 B) */
+.equ V2_PEQ_EXT_SIZE,         76
+.equ V2_PEQ_EXT_MAGIC_U16,    0x4550   /* "PE" */
+.equ V2_PEQ_EXT_SCHEMA_VER,   1
+.equ V2_PEQ_MAX_BANDS,        18
+.equ V2_CAP_PEQ_18BAND,       0x01     /* HID 0x26 page=1 p[12] bit0 */
+.equ V2_COMPACT_CAP_PEQ_18,   0x10     /* GAIA F31 op 0x07 p[15] bit4 */
+
 /* v2_cfg_t flags 位掩码（对齐 manifest.json nvramLayout.flagBits） */
 .equ V2_FLAG_LR_REVERSE,      0x01
 .equ V2_FLAG_AUTO_SLEEP,      0x02

@@ -6,6 +6,22 @@ import { performance } from 'node:perf_hooks';
 
 const VALID_ONLY_VALUES = ['all', 'agents', 'spec', 'api', 'rust', 'web', 'firmware'];
 const NO_DEFAULT_FEATURE_CRATES = ['mm3a-protocol', 'mm3a-fot', 'mm3a-transport', 'mm3a-community'];
+const PYTHON_DEPRECATION_ERROR_FLAGS = [
+  '-W',
+  'error::DeprecationWarning',
+  '-W',
+  'error::PendingDeprecationWarning',
+];
+const BUILD_FORBIDDEN_WARNING_PATTERNS = [
+  {
+    name: 'vite-plugin-svelte 编译器警告',
+    pattern: /\[vite-plugin-svelte\]/i,
+  },
+  {
+    name: 'Vite 分包体积超限警告',
+    pattern: /\(!\)\s*Some chunks are larger/i,
+  },
+];
 
 function parseArgs(argv) {
   let only = 'all';
@@ -259,6 +275,20 @@ async function runGroup(group) {
         durationSec: (performance.now() - start) / 1000,
       };
     }
+    if (typeof step.validateOutput === 'function') {
+      const outputError = step.validateOutput(result);
+      if (outputError) {
+        return {
+          label: group.label,
+          failedStep: step.label,
+          ok: false,
+          code: 1,
+          stdout: result.stdout,
+          stderr: [result.stderr, outputError].filter(Boolean).join('\n'),
+          durationSec: (performance.now() - start) / 1000,
+        };
+      }
+    }
   }
 
   return {
@@ -378,7 +408,21 @@ function buildGroups({ only }) {
   const webNotes = [];
   if (studioScripts) {
     webSteps.push(
-      { label: 'pnpm exec biome check .', cmd: 'pnpm', args: ['exec', 'biome', 'check', '.'] },
+      {
+        label: 'pnpm exec biome check --error-on-warnings .',
+        cmd: 'pnpm',
+        args: ['exec', 'biome', 'check', '--error-on-warnings', '.'],
+      },
+      {
+        label: 'node scripts/verify_ui_architecture.mjs',
+        cmd: 'node',
+        args: ['scripts/verify_ui_architecture.mjs'],
+      },
+      {
+        label: 'node --test scripts/__tests__/verify_ui_architecture.test.mjs',
+        cmd: 'node',
+        args: ['--test', 'scripts/__tests__/verify_ui_architecture.test.mjs'],
+      },
       {
         label: 'pnpm --filter @mm3a/studio check',
         cmd: 'pnpm',
@@ -392,15 +436,21 @@ function buildGroups({ only }) {
         args: ['--filter', '@mm3a/studio', 'test'],
       });
     } else {
-      webNotes.push(
-        'Vitest 未配置（apps/studio/package.json 无 scripts.test，合入 Batch 2A 后自动启用）',
-      );
+      webNotes.push('Vitest 未配置（apps/studio/package.json 无 scripts.test）');
     }
     webSteps.push(
       {
         label: 'pnpm --filter @mm3a/studio build',
         cmd: 'pnpm',
         args: ['--filter', '@mm3a/studio', 'build'],
+        validateOutput(result) {
+          const combined = `${result.stdout}\n${result.stderr}`;
+          const matched = BUILD_FORBIDDEN_WARNING_PATTERNS.filter(({ pattern }) =>
+            pattern.test(combined),
+          );
+          if (matched.length === 0) return null;
+          return `生产构建输出包含禁止放行的警告：${matched.map((m) => m.name).join('、')}`;
+        },
       },
       {
         label: 'node scripts/verify_dist_purity.mjs',
@@ -412,7 +462,7 @@ function buildGroups({ only }) {
   const webGroups = [
     studioScripts
       ? {
-          label: 'Web Biome、check、Vitest（条件）、build 与产物纯净度',
+          label: 'Web Biome、UI 架构守门员、check、Vitest（条件）、build 与产物纯净度',
           steps: webSteps,
           notes: webNotes,
         }
@@ -438,28 +488,45 @@ function buildGroups({ only }) {
     firmwareSteps.push({
       label: `${pyBin} -m py_compile（${pyFiles.length} 个文件）`,
       cmd: pyBin,
-      args: ['-m', 'py_compile', ...pyFiles],
+      args: [...PYTHON_DEPRECATION_ERROR_FLAGS, '-m', 'py_compile', ...pyFiles],
     });
   }
   if (hasBaselineChecker) {
     firmwareSteps.push({
       label: 'check_upstream_firmware.py --check-local',
       cmd: pyBin,
-      args: ['firmware/tools/check_upstream_firmware.py', '--check-local'],
+      args: [
+        ...PYTHON_DEPRECATION_ERROR_FLAGS,
+        'firmware/tools/check_upstream_firmware.py',
+        '--check-local',
+      ],
     });
   }
   if (hasBuildPatch) {
     firmwareSteps.push({
       label: 'build_patch.py --validate-profiles',
       cmd: pyBin,
-      args: ['firmware/tools/build_patch.py', '--validate-profiles'],
+      args: [
+        ...PYTHON_DEPRECATION_ERROR_FLAGS,
+        'firmware/tools/build_patch.py',
+        '--validate-profiles',
+      ],
     });
   }
   if (hasFwTests) {
     firmwareSteps.push({
       label: 'firmware/tools unittest 离线回归',
       cmd: pyBin,
-      args: ['-m', 'unittest', 'discover', '-s', 'firmware/tools', '-p', 'test_*.py'],
+      args: [
+        ...PYTHON_DEPRECATION_ERROR_FLAGS,
+        '-m',
+        'unittest',
+        'discover',
+        '-s',
+        'firmware/tools',
+        '-p',
+        'test_*.py',
+      ],
     });
   }
 
@@ -471,7 +538,11 @@ function buildGroups({ only }) {
     firmwareSteps.push({
       label: 'mm3a_unicorn_verify.py --require-firmware',
       cmd: pyBin,
-      args: ['firmware/tools/mm3a_unicorn_verify.py', '--require-firmware'],
+      args: [
+        ...PYTHON_DEPRECATION_ERROR_FLAGS,
+        'firmware/tools/mm3a_unicorn_verify.py',
+        '--require-firmware',
+      ],
     });
   } else if (hasUnicornVerify) {
     const reasons = [];
@@ -504,7 +575,7 @@ function buildGroups({ only }) {
               {
                 label: 'scripts/verify_fot_interop.py',
                 cmd: pyBin,
-                args: ['scripts/verify_fot_interop.py'],
+                args: [...PYTHON_DEPRECATION_ERROR_FLAGS, 'scripts/verify_fot_interop.py'],
               },
             ],
           },

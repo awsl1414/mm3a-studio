@@ -613,7 +613,7 @@ impl TryFrom<u8> for FilterType {
     }
 }
 
-/// 单个参数均衡器频段（`0..=7`）。
+/// 单个参数均衡器频段（`0..=7` 或 18 段固件上的 `0..=17`）。
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct PeqBand {
@@ -667,6 +667,8 @@ pub enum FirmwareTrack {
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct DeviceCapabilities {
     pub track: FirmwareTrack,
+    /// 设备当前固件实际支持的硬件 PEQ 频段上限（原厂/`v2-lite` 为 `8`，`v2-full`/`v2-debug` 为 `18`）。
+    pub max_peq_bands: u8,
     pub supports_uac_master_vol: bool,
     pub supports_volatile_pre_gain: bool,
     pub supports_explicit_flash_save: bool,
@@ -696,6 +698,7 @@ impl DeviceCapabilities {
         match track {
             FirmwareTrack::Stock125 => Self {
                 track,
+                max_peq_bands: 8,
                 supports_uac_master_vol: false,
                 supports_volatile_pre_gain: false,
                 supports_explicit_flash_save: false,
@@ -719,6 +722,7 @@ impl DeviceCapabilities {
             },
             FirmwareTrack::V2Lite => Self {
                 track,
+                max_peq_bands: 8,
                 supports_uac_master_vol: true,
                 supports_volatile_pre_gain: true,
                 supports_explicit_flash_save: true,
@@ -742,6 +746,7 @@ impl DeviceCapabilities {
             },
             FirmwareTrack::V2Full | FirmwareTrack::V2Debug => Self {
                 track,
+                max_peq_bands: 18,
                 supports_uac_master_vol: true,
                 supports_volatile_pre_gain: true,
                 supports_explicit_flash_save: true,
@@ -786,6 +791,12 @@ pub struct StereoVuTelemetry {
     pub bt_game_mode: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bt_link_count: Option<u8>,
+    /// `HID 0x26 page=1` `p[11]` 上报的硬件 PEQ 频段上限（旧固件全零时为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_peq_bands: Option<u8>,
+    /// `HID 0x26 page=1` `p[12..14]` 上报的扩展能力位图（`bit0 = HID_CAP_PEQ_18BAND`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ext_cap_bits: Option<u16>,
 }
 
 /// 开机默认输入源与持久化标志位配置（`HID 0x29` / `BLE GAIA F31 op 0x08/0x09`）。
@@ -982,6 +993,9 @@ pub struct DeviceSnapshot {
     pub usb_keepalive_enabled: bool,
     pub awake: bool,
     pub active_boot_slot: Option<u8>,
+    /// 固件在原子快照中显式上报的硬件 PEQ 频段上限（如 BLE `F31 op 0x07` `bit4` 或 USB `HID 0x26 page=1`）。
+    #[serde(default)]
+    pub max_peq_bands: Option<u8>,
     pub vu: Option<StereoVuTelemetry>,
 }
 

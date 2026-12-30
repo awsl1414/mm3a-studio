@@ -353,11 +353,18 @@ describe('Rust commands.rs ↔ TypeScript TauriStudioTransport IPC 双向静态�
     }
   });
 
-  it('W2-E AI 基座：6 个新 Command（配置/连通性/桌宠/PEQ/诊断）双向锁死', () => {
+  it('AI 多协议多模型中心：13 个 Command（配置/CRUD/激活/测试/模型发现/导入导出/桌宠/PEQ/诊断）双向锁死', () => {
     const expectedAiCommands = [
       'get_ai_status',
       'save_ai_config',
+      'upsert_ai_profile',
+      'delete_ai_profile',
+      'duplicate_ai_profile',
+      'activate_ai_profile',
       'test_ai_connection',
+      'fetch_ai_provider_models',
+      'export_ai_profiles',
+      'import_ai_profiles',
       'ai_mascot_interact',
       'ai_suggest_peq',
       'ai_diagnose_issue',
@@ -369,5 +376,65 @@ describe('Rust commands.rs ↔ TypeScript TauriStudioTransport IPC 双向静态�
         `TauriStudioTransport missing ${cmd}`,
       ).toBe(true);
     }
+  });
+
+  it('主窗口 Ready-to-Show 握手命令双向锁死', () => {
+    expect(rustCommands.has('notify_main_window_ready')).toBe(true);
+    expect(frontendCalls.some((c) => c.command === 'notify_main_window_ready')).toBe(true);
+  });
+
+  it('社区评论浏览与发表两个 Command 双向契约锁死', () => {
+    const listRust = rustCommands.get('list_community_comments');
+    const listFe = frontendCalls.find((c) => c.command === 'list_community_comments');
+    expect(listRust?.returnType).toContain('Vec<CommunityCommentDto>');
+    expect(listFe?.typeArg).toBe('CommunityCommentDto[]');
+    expect(listFe?.argKeys).toEqual(['presetId']);
+
+    const postRust = rustCommands.get('post_community_comment');
+    const postFe = frontendCalls.find((c) => c.command === 'post_community_comment');
+    expect(postRust?.returnType).toContain('CommunityCommentDto');
+    expect(postFe?.typeArg).toBe('CommunityCommentDto');
+    expect(postFe?.argKeys).toEqual(['presetId', 'content']);
+  });
+
+  it('四层分级存储引擎：25 个 storage_* Command（含维护协调器）双向契约锁死', () => {
+    const expectedStorageCommands = [
+      'storage_list_peq_profiles',
+      'storage_upsert_peq_profile',
+      'storage_delete_peq_profile',
+      'storage_reorder_peq_profiles',
+      'storage_list_custom_targets',
+      'storage_upsert_custom_target',
+      'storage_delete_custom_target',
+      'storage_list_room_measurements',
+      'storage_save_room_measurement',
+      'storage_delete_room_measurement',
+      'storage_list_community_favorites',
+      'storage_sync_community_favorites',
+      'storage_list_ai_conversations',
+      'storage_get_ai_messages',
+      'storage_append_ai_message',
+      'storage_delete_ai_conversation',
+      'storage_get_kv_namespace',
+      'storage_set_kv_entry',
+      'storage_put_asset_blob',
+      'storage_get_asset_blob_data_url',
+      'storage_delete_asset_blob',
+      'storage_export_bundle_json',
+      'storage_import_bundle_json',
+      'storage_get_maintenance_report',
+      'storage_run_maintenance_now',
+    ];
+    for (const cmd of expectedStorageCommands) {
+      expect(rustCommands.has(cmd), `commands.rs missing ${cmd}`).toBe(true);
+      expect(
+        frontendCalls.some((c) => c.command === cmd),
+        `TauriStudioTransport missing ${cmd}`,
+      ).toBe(true);
+    }
+
+    const maintRunFe = frontendCalls.find((c) => c.command === 'storage_run_maintenance_now');
+    expect(maintRunFe?.typeArg).toBe('MaintenanceReportDto');
+    expect(maintRunFe?.argKeys).toEqual(['aggressiveCacheCleanup']);
   });
 });

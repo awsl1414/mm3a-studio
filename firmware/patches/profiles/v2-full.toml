@@ -7,7 +7,7 @@ id = "v2-full"
 v2_profile_id = 2
 extends = "v2-lite.toml"
 baseline_version = "1.2.5"
-description = "全平台完整主力档位：v2-lite 全部能力 + 动态休眠/LED/NVRAM+Ext/统一音量/临时与持久控制 + Guard v2 + GAIA F31 (0x01..0x0F) + v2.1 (0x3B/0x3C/0x3D)"
+description = "全平台完整主力档位：v2-lite 全部能力 + 动态休眠/LED/NVRAM+Ext/统一音量/临时与持久控制 + Guard v2 + GAIA F31 (0x01..0x10) + v2.1 (0x3B/0x3C/0x3D) + 对称 18 段硬件 PEQ"
 status = "executable"
 allow_wired_ota = false
 on_demand_ram_only = false
@@ -22,6 +22,7 @@ enabled = [
   "module_c_guard_v2",
   "module_c_gaia_f31",
   "module_v21_telemetry_bt_acoustic",
+  "module_peq_18band",
 ]
 
 [module_status]
@@ -32,10 +33,11 @@ module_b_hid_ext = "executable"
 module_c_guard_v2 = "executable"
 module_c_gaia_f31 = "executable"
 module_v21_telemetry_bt_acoustic = "executable"
+module_peq_18band = "executable"
 
 [caves]
-# 合并父 Profile 后共启用 19 洞位（严格保留 C7/C10 100% 全零给 v2-debug）。
-required = ["R0", "C4", "C6", "C8", "C9", "C11", "C12", "C13", "C14"]
+# 合并父 Profile 后共启用 22 洞位（严格保留 C7/C10/C15 100% 全零给 v2-debug）。
+required = ["R0", "R2", "C4", "C6", "C8", "C9", "C11", "C12", "C13", "C14", "C16", "C17"]
 
 [asm]
 linker_script = "../ld/v2_layout.ld"
@@ -55,6 +57,7 @@ sources = [
   "../src/module_c_guard_v2.S",
   "../src/module_c_gaia_f31.S",
   "../src/module_v21_ext.S",
+  "../src/module_peq_18band.S",
 ]
 
 [anchors]
@@ -73,13 +76,22 @@ planned = [
   "hid_jt_30_lr_reverse_fix",
   "msg794_flash_wear_guard",
   "bt_disconnect_timeout",
+  "hid09_get_18band",
+  "hid09_set_18band",
+  "hid09_trigger_18band",
   "bt_cfg_multipoint_override",
   "bt_cfg_post_stack_init",
   "sr_acm_i2s_reinit",
   "boot_nvram_load",
   "boot_acm_i2s_reinit",
   "boot_default_source",
+  "peq_18band_s11_hi",
+  "peq_18band_s11_lo",
+  "peq_18band_biquad_safe",
+  "peq_18band_boot_load",
   "gaia_f30_lr_persist",
+  "gaia_f5_0a05_18band",
+  "gaia_f5_0a06_18band",
   "gaia_dispatch_mux",
   "spp_gaia_guard",
   "led_ws2812b_filter",

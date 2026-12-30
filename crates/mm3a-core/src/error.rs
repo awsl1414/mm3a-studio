@@ -1,6 +1,6 @@
 //! `mm3a-core` 统一强类型错误枚举。
 
-use mm3a_protocol::constants::{BLE_ATT_ERR_INSUFFICIENT_AUTH, PEQ_BAND_COUNT};
+use mm3a_protocol::constants::BLE_ATT_ERR_INSUFFICIENT_AUTH;
 use mm3a_protocol::{FirmwareTrack, ProtocolError};
 use mm3a_transport::TransportError;
 use thiserror::Error;
@@ -63,8 +63,8 @@ pub enum CoreError {
         current: FirmwareTrack,
     },
 
-    #[error("PEQ 写入必须恰好包含 {PEQ_BAND_COUNT} 个频段（实际为 {actual}）")]
-    InvalidPeqBandCount { actual: usize },
+    #[error("PEQ 频段数量超出当前设备能力边界（期望 1..={expected} 段，实际为 {actual}）")]
+    InvalidPeqBandCount { expected: usize, actual: usize },
 
     #[error("PEQ 频段集合校验失败：{reason}")]
     InvalidPeqBands { reason: String },

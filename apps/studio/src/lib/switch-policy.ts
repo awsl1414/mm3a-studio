@@ -25,7 +25,8 @@ export type SwitchControlId =
   | 'off_timer'
   | 'debug_proxy'
   | 'boot_default_input'
-  | 'multipoint_labs';
+  | 'multipoint_labs'
+  | 'master_volume';
 
 export interface SwitchPolicyEntry {
   readonly id: SwitchControlId;
@@ -47,6 +48,7 @@ export const SWITCH_POLICY_LIST: readonly SwitchPolicyEntry[] = [
   { id: 'debug_proxy', policy: 'temporary_only', defaultMode: 'temporary' },
   { id: 'boot_default_input', policy: 'dual_mode', defaultMode: 'persistent' },
   { id: 'multipoint_labs', policy: 'dual_mode', defaultMode: 'persistent' },
+  { id: 'master_volume', policy: 'dual_mode', defaultMode: 'temporary' },
 ] as const;
 
 export const SWITCH_PERSISTENCE_POLICIES: Readonly<Record<SwitchControlId, SwitchPolicyEntry>> =
@@ -77,7 +79,7 @@ export function policyEntryForTrack(
   return SWITCH_PERSISTENCE_POLICIES[id];
 }
 
-/** 导出指定固件轨道下全部 12 项开关的完整策略表（与 Rust `switch_policy_table_for_track` 逐项 1:1 对齐）。 */
+/** 导出指定固件轨道下全部 13 项开关的完整策略表（与 Rust `switch_policy_table_for_track` 逐项 1:1 对齐）。 */
 export function switchPolicyTableForTrack(
   track: FirmwareTrack,
   options?: SwitchPolicyOptions,

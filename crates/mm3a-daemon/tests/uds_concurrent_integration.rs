@@ -649,7 +649,7 @@ async fn uds_volume_command_persistence_modes_and_debug_agent_0x3e_endpoints() {
     assert_eq!(peek["len"], json!(16));
     assert!(peek["rawHex"].as_str().unwrap().starts_with("5632"));
 
-    // 5. D-04: 独立 device.set_off_timer RPC（纯 RAM HID 0x2E，拒绝启用时 minutes=0）
+    // 5. 独立 device.set_off_timer RPC（纯 RAM HID 0x2E，拒绝启用时 minutes=0）
     let (_, off_res) = backend.set_off_timer(true, 30, None).await.unwrap();
     assert_eq!(off_res["action"], json!("set_off_timer"));
     assert_eq!(off_res["enabled"], json!(true));
@@ -666,7 +666,7 @@ async fn uds_volume_command_persistence_modes_and_debug_agent_0x3e_endpoints() {
         }
     ));
 
-    // 6. D-17: device.set_prompt_tone 支持可选 persistence
+    // 6. device.set_prompt_tone 支持可选 persistence
     let (_, pt_tmp) = backend
         .set_prompt_tone_with_persistence(true, 0, PersistenceMode::Temporary, None)
         .await

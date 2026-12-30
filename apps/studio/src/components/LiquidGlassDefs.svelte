@@ -18,8 +18,8 @@ let capsuleActiveMap = $derived(
     width: 144,
     height: 44,
     cornerRadius: 22,
-    bevelRatio: 0.35,
-    lensMagnify: 0.09,
+    bevelRatio: 0.38,
+    lensMagnify: 0.13,
   }),
 );
 
@@ -63,108 +63,65 @@ let loupeParams = $derived(
 
 <!--
   零占位程序化超椭圆光学折射 SVG 滤镜组（macOS 26/27 WKWebView & Chromium 双端 2x Retina 像素级生效）。
-  - `#mm3a-lens-capsule`：滑块静息态（柔和/均衡走 1-pass 零开销，通透档启用 3-pass RGB 微色散）；
-  - `#mm3a-lens-capsule-active`：滑块滑动/拖动瞬间（3-pass RGB 棱镜色散 + 高幅 Snell 边缘折射）；
-  - `#mm3a-lens-loupe`：光学实验室可拖曳透镜（实时响应三档强度阶梯跃变）；
-  - `#mm3a-liquid-refract`：向后兼容轻量折射别名。
+  重要规范：
+  1. 绝不设 `width="0" height="0"` 或 `opacity: 0`（WebKit 会跳过 `<defs>` 内 `feImage` 数据 URI 解码），
+     改为屏幕外 `1px x 1px` 隐藏定位；
+  2. 采用默认 primitiveUnits="userSpaceOnUse" 配合 feImage 100% 边界，确保 feDisplacementMap
+     的 scale 严格以 CSS px 解释（避免 objectBoundingBox 下 scale>1 触发数千像素溢出与 RGB 噪点）。
+  - `#mm3a-lens-capsule`：滑块静息态（1-pass 轻柔边缘折光）；
+  - `#mm3a-lens-capsule-active`：滑块滑动/拖动瞬间（3-pass RGB 棱镜色散 R=1.14x / G=1.0x / B=0.86x + 高幅 Snell 折射）；
+  - `#mm3a-lens-loupe`：光学实验室可拖曳透镜（实时响应三档强度阶梯跃变）。
 -->
 <svg
-  class="pointer-events-none fixed h-0 w-0 overflow-hidden opacity-0"
-  width="0"
-  height="0"
+  class="lg-defs-svg"
+  width="1"
+  height="1"
   aria-hidden="true"
   focusable="false"
 >
   <defs>
     <filter
       id="mm3a-lens-capsule"
-      x="-10%"
-      y="-14%"
-      width="120%"
-      height="128%"
+      filterUnits="objectBoundingBox"
+      x="-8%"
+      y="-12%"
+      width="116%"
+      height="124%"
       color-interpolation-filters="sRGB"
-      primitiveUnits="objectBoundingBox"
     >
       <feImage
         href={capsuleRestMap.dataUrl}
-        x="0"
-        y="0"
-        width="1"
-        height="1"
+        x="0%"
+        y="0%"
+        width="100%"
+        height="100%"
         preserveAspectRatio="none"
         result="dispMap"
       />
-      {#if restParams.useRgbDispersion}
-        <feDisplacementMap
-          in="SourceGraphic"
-          in2="dispMap"
-          scale={restParams.scaleR}
-          xChannelSelector="R"
-          yChannelSelector="G"
-          result="rDisp"
-        />
-        <feColorMatrix
-          in="rDisp"
-          type="matrix"
-          values="1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0"
-          result="rChan"
-        />
-        <feDisplacementMap
-          in="SourceGraphic"
-          in2="dispMap"
-          scale={restParams.scaleG}
-          xChannelSelector="R"
-          yChannelSelector="G"
-          result="gDisp"
-        />
-        <feColorMatrix
-          in="gDisp"
-          type="matrix"
-          values="0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0"
-          result="gChan"
-        />
-        <feDisplacementMap
-          in="SourceGraphic"
-          in2="dispMap"
-          scale={restParams.scaleB}
-          xChannelSelector="R"
-          yChannelSelector="G"
-          result="bDisp"
-        />
-        <feColorMatrix
-          in="bDisp"
-          type="matrix"
-          values="0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0"
-          result="bChan"
-        />
-        <feBlend in="rChan" in2="gChan" mode="screen" result="rg" />
-        <feBlend in="rg" in2="bChan" mode="screen" />
-      {:else}
-        <feDisplacementMap
-          in="SourceGraphic"
-          in2="dispMap"
-          scale={restParams.scaleBase}
-          xChannelSelector="R"
-          yChannelSelector="G"
-        />
-      {/if}
+      <feDisplacementMap
+        in="SourceGraphic"
+        in2="dispMap"
+        scale={restParams.scaleBase}
+        xChannelSelector="R"
+        yChannelSelector="G"
+      />
     </filter>
 
     <filter
       id="mm3a-lens-capsule-active"
+      filterUnits="objectBoundingBox"
       x="-12%"
-      y="-18%"
+      y="-16%"
       width="124%"
-      height="136%"
+      height="132%"
       color-interpolation-filters="sRGB"
-      primitiveUnits="objectBoundingBox"
     >
       <feImage
         href={capsuleActiveMap.dataUrl}
-        x="0"
-        y="0"
-        width="1"
-        height="1"
+        x="0%"
+        y="0%"
+        width="100%"
+        height="100%"
         preserveAspectRatio="none"
         result="dispMap"
       />
@@ -211,24 +168,25 @@ let loupeParams = $derived(
         result="bChan"
       />
       <feBlend in="rChan" in2="gChan" mode="screen" result="rg" />
-      <feBlend in="rg" in2="bChan" mode="screen" />
+      <feBlend in="rg" in2="bChan" mode="screen" result="rgb" />
+      <feComposite in="rgb" in2="gDisp" operator="in" />
     </filter>
 
     <filter
       id="mm3a-lens-loupe"
-      x="-12%"
-      y="-16%"
-      width="124%"
-      height="132%"
+      filterUnits="objectBoundingBox"
+      x="-10%"
+      y="-14%"
+      width="120%"
+      height="128%"
       color-interpolation-filters="sRGB"
-      primitiveUnits="objectBoundingBox"
     >
       <feImage
         href={loupeMap.dataUrl}
-        x="0"
-        y="0"
-        width="1"
-        height="1"
+        x="0%"
+        y="0%"
+        width="100%"
+        height="100%"
         preserveAspectRatio="none"
         result="dispMap"
       />
@@ -275,34 +233,20 @@ let loupeParams = $derived(
         result="bChan"
       />
       <feBlend in="rChan" in2="gChan" mode="screen" result="rg" />
-      <feBlend in="rg" in2="bChan" mode="screen" />
-    </filter>
-
-    <filter
-      id="mm3a-liquid-refract"
-      x="-8%"
-      y="-8%"
-      width="116%"
-      height="116%"
-      color-interpolation-filters="sRGB"
-      primitiveUnits="objectBoundingBox"
-    >
-      <feImage
-        href={capsuleRestMap.dataUrl}
-        x="0"
-        y="0"
-        width="1"
-        height="1"
-        preserveAspectRatio="none"
-        result="dispMap"
-      />
-      <feDisplacementMap
-        in="SourceGraphic"
-        in2="dispMap"
-        scale={restParams.scaleBase}
-        xChannelSelector="R"
-        yChannelSelector="G"
-      />
+      <feBlend in="rg" in2="bChan" mode="screen" result="rgb" />
+      <feComposite in="rgb" in2="gDisp" operator="in" />
     </filter>
   </defs>
 </svg>
+
+<style>
+  .lg-defs-svg {
+    position: fixed;
+    left: -9999px;
+    top: -9999px;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    pointer-events: none;
+  }
+</style>

@@ -1,7 +1,11 @@
 <script lang="ts">
 import { Check, Moon, Palette, Sun, X } from '@lucide/svelte';
 import { onDestroy } from 'svelte';
-import { BUILTIN_THEME_PALETTES, CUSTOM_THEME_TOKEN_KEYS } from '../lib/constants';
+import {
+  BUILTIN_THEME_PALETTES,
+  CUSTOM_THEME_TOKEN_KEYS,
+  DEFAULT_THEME_ID,
+} from '../lib/constants';
 import { i18nStore, themeStore } from '../lib/stores';
 import {
   type CustomThemeDefinition,
@@ -24,8 +28,8 @@ interface Props {
 let { editingTheme, onSaved, onCancel }: Props = $props();
 
 let name = $state('');
-let baseScheme = $state<ThemeBaseScheme>('dark');
-let tokens = $state<CustomThemeTokens>({ ...BUILTIN_THEME_PALETTES['starlight-monitor'].tokens });
+let baseScheme = $state<ThemeBaseScheme>('light');
+let tokens = $state<CustomThemeTokens>({ ...BUILTIN_THEME_PALETTES[DEFAULT_THEME_ID].tokens });
 let validationError = $state<string | null>(null);
 let initializedForId = $state<string | null | undefined>(undefined);
 

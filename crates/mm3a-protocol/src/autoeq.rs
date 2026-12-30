@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::constants::{
     AUTOEQ_DEFAULT_MAX_BOOST_DB, AUTOEQ_DEFAULT_SAMPLE_RATE_HZ, AUTOEQ_MAX_Q, AUTOEQ_MIN_GAIN_DB,
-    AUTOEQ_MIN_Q, PEQ_BAND_COUNT, PEQ_FREQ_MAX_HZ, PEQ_FREQ_MIN_HZ, PEQ_GAIN_MAX_DB,
-    PRE_GAIN_MAX_DB, PRE_GAIN_MIN_DB,
+    AUTOEQ_MIN_Q, PEQ_BAND_COUNT, PEQ_BAND_COUNT_MAX, PEQ_FREQ_MAX_HZ, PEQ_FREQ_MIN_HZ,
+    PEQ_GAIN_MAX_DB, PRE_GAIN_MAX_DB, PRE_GAIN_MIN_DB,
 };
 use crate::dsp::{BiquadCoeffs, recommended_pre_gain_db};
 use crate::error::ProtocolError;
@@ -239,6 +239,10 @@ pub struct AutoEqOptions {
     pub sample_rate_hz: f64,
     pub max_boost_db: f32,
     pub band_count: usize,
+    #[serde(default)]
+    pub min_freq_hz: Option<f64>,
+    #[serde(default)]
+    pub max_freq_hz: Option<f64>,
 }
 
 impl Default for AutoEqOptions {
@@ -247,6 +251,8 @@ impl Default for AutoEqOptions {
             sample_rate_hz: AUTOEQ_DEFAULT_SAMPLE_RATE_HZ,
             max_boost_db: AUTOEQ_DEFAULT_MAX_BOOST_DB,
             band_count: PEQ_BAND_COUNT,
+            min_freq_hz: None,
+            max_freq_hz: None,
         }
     }
 }
@@ -285,10 +291,18 @@ pub fn solve_autoeq_with_target_points(
     let meas_sorted = sanitize_curve("measured", measured)?;
     let tgt_sorted = sanitize_curve("target_curve", target_curve)?;
 
+    let opt_min_f = options
+        .min_freq_hz
+        .unwrap_or_else(|| f64::from(PEQ_FREQ_MIN_HZ));
+    let opt_max_f = options
+        .max_freq_hz
+        .unwrap_or_else(|| f64::from(PEQ_FREQ_MAX_HZ));
     let min_f = f64::from(PEQ_FREQ_MIN_HZ)
+        .max(opt_min_f)
         .max(meas_sorted[0].freq_hz)
         .max(tgt_sorted[0].freq_hz);
     let max_f = f64::from(PEQ_FREQ_MAX_HZ)
+        .min(opt_max_f)
         .min(options.sample_rate_hz * AUTOEQ_NYQUIST_RATIO)
         .min(meas_sorted[meas_sorted.len() - 1].freq_hz)
         .min(tgt_sorted[tgt_sorted.len() - 1].freq_hz);
@@ -301,6 +315,9 @@ pub fn solve_autoeq_with_target_points(
             ),
         });
     }
+
+    let freq_lo = clamp_freq_hz(min_f.ceil()).min(clamp_freq_hz(max_f));
+    let freq_hi = clamp_freq_hz(max_f.floor()).max(freq_lo);
 
     let grid_freqs = build_log_grid(min_f, max_f, AUTOEQ_GRID_POINTS);
     let meas_grid: Vec<f64> = grid_freqs
@@ -350,7 +367,7 @@ pub fn solve_autoeq_with_target_points(
             break;
         }
         let init_q = estimate_initial_q(&grid_freqs, &desired, &combined, worst_idx);
-        let init_freq = clamp_freq_hz(grid_freqs[worst_idx]);
+        let init_freq = clamp_freq_hz_in_range(grid_freqs[worst_idx], freq_lo, freq_hi);
         let candidate = PeqBand {
             index: slot as u8,
             freq_hz: init_freq,
@@ -366,6 +383,8 @@ pub fn solve_autoeq_with_target_points(
             &combined,
             options.sample_rate_hz,
             options.max_boost_db,
+            freq_lo,
+            freq_hi,
         );
 
         let before_rms = rms_diff(&desired, &combined);
@@ -401,6 +420,8 @@ pub fn solve_autoeq_with_target_points(
                 &others,
                 options.sample_rate_hz,
                 options.max_boost_db,
+                freq_lo,
+                freq_hi,
             );
             let old_rms = rms_diff(&desired, &combined);
             let trial_combined: Vec<f64> =
@@ -416,7 +437,7 @@ pub fn solve_autoeq_with_target_points(
     bands.sort_by_key(|b| b.freq_hz);
     for (i, band) in bands.iter_mut().enumerate() {
         band.index = i as u8;
-        band.freq_hz = band.freq_hz.clamp(PEQ_FREQ_MIN_HZ, PEQ_FREQ_MAX_HZ);
+        band.freq_hz = band.freq_hz.clamp(freq_lo, freq_hi);
         band.q = band.q.clamp(AUTOEQ_MIN_Q, AUTOEQ_MAX_Q);
         band.gain_db = band.gain_db.clamp(AUTOEQ_MIN_GAIN_DB, options.max_boost_db);
     }
@@ -442,11 +463,11 @@ pub fn solve_autoeq_with_target_points(
 }
 
 fn validate_autoeq_options(options: &AutoEqOptions) -> Result<(), ProtocolError> {
-    if options.band_count > PEQ_BAND_COUNT {
+    if options.band_count == 0 || options.band_count > PEQ_BAND_COUNT_MAX {
         return Err(ProtocolError::InvalidParameter {
             field: "options.band_count",
             reason: format!(
-                "MM3A 最多支持 {PEQ_BAND_COUNT} 段 PEQ，请求了 {} 段",
+                "MM3A 支持 1..={PEQ_BAND_COUNT_MAX} 段 PEQ，请求了 {} 段",
                 options.band_count
             ),
         });
@@ -473,6 +494,48 @@ fn validate_autoeq_options(options: &AutoEqOptions) -> Result<(), ProtocolError>
             reason: format!(
                 "期望范围 [0.0, {PEQ_GAIN_MAX_DB}] dB，实际为 {}",
                 options.max_boost_db
+            ),
+        });
+    }
+    let min_allowed = f64::from(PEQ_FREQ_MIN_HZ);
+    let max_allowed = f64::from(PEQ_FREQ_MAX_HZ);
+    if let Some(min_f) = options.min_freq_hz {
+        if !min_f.is_finite() {
+            return Err(ProtocolError::NonFiniteValue {
+                field: "options.min_freq_hz",
+            });
+        }
+        if !(min_allowed..=max_allowed).contains(&min_f) {
+            return Err(ProtocolError::InvalidParameter {
+                field: "options.min_freq_hz",
+                reason: format!(
+                    "期望范围 [{PEQ_FREQ_MIN_HZ}, {PEQ_FREQ_MAX_HZ}] Hz，实际为 {min_f}"
+                ),
+            });
+        }
+    }
+    if let Some(max_f) = options.max_freq_hz {
+        if !max_f.is_finite() {
+            return Err(ProtocolError::NonFiniteValue {
+                field: "options.max_freq_hz",
+            });
+        }
+        if !(min_allowed..=max_allowed).contains(&max_f) {
+            return Err(ProtocolError::InvalidParameter {
+                field: "options.max_freq_hz",
+                reason: format!(
+                    "期望范围 [{PEQ_FREQ_MIN_HZ}, {PEQ_FREQ_MAX_HZ}] Hz，实际为 {max_f}"
+                ),
+            });
+        }
+    }
+    let eff_min = options.min_freq_hz.unwrap_or(min_allowed);
+    let eff_max = options.max_freq_hz.unwrap_or(max_allowed);
+    if eff_max <= eff_min {
+        return Err(ProtocolError::InvalidParameter {
+            field: "options.max_freq_hz",
+            reason: format!(
+                "拟合上限频率必须大于下限频率（min={eff_min:.1} Hz, max={eff_max:.1} Hz）"
             ),
         });
     }
@@ -558,6 +621,10 @@ fn clamp_freq_hz(freq_hz: f64) -> u16 {
         .clamp(f64::from(PEQ_FREQ_MIN_HZ), f64::from(PEQ_FREQ_MAX_HZ)) as u16
 }
 
+fn clamp_freq_hz_in_range(freq_hz: f64, min_hz: u16, max_hz: u16) -> u16 {
+    clamp_freq_hz(freq_hz).clamp(min_hz, max_hz)
+}
+
 #[allow(clippy::cast_possible_truncation)]
 fn estimate_initial_q(
     grid_freqs: &[f64],
@@ -632,7 +699,7 @@ fn score_band_with_others(
     (sq_sum, resp)
 }
 
-#[allow(clippy::cast_possible_truncation)]
+#[allow(clippy::cast_possible_truncation, clippy::too_many_arguments)]
 fn optimize_single_band(
     initial: PeqBand,
     grid_freqs: &[f64],
@@ -640,6 +707,8 @@ fn optimize_single_band(
     others: &[f64],
     sample_rate_hz: f64,
     max_boost_db: f32,
+    freq_lo: u16,
+    freq_hi: u16,
 ) -> (PeqBand, Vec<f64>) {
     let mut best = initial;
     let (mut best_err, mut best_resp) =
@@ -682,7 +751,8 @@ fn optimize_single_band(
             let ff = freq_factors[round];
             for factor in [ff, 1.0 / ff] {
                 let mut cand = best;
-                cand.freq_hz = clamp_freq_hz(f64::from(best.freq_hz) * factor);
+                cand.freq_hz =
+                    clamp_freq_hz_in_range(f64::from(best.freq_hz) * factor, freq_lo, freq_hi);
                 let (err, resp) =
                     score_band_with_others(&cand, grid_freqs, desired, others, sample_rate_hz);
                 if err < best_err {

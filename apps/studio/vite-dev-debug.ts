@@ -11,7 +11,7 @@ export const DEFAULT_MAX_BODY_BYTES = 256 * 1024;
 export const DEFAULT_EVENTS_LIMIT = 100;
 export const MAX_REDACTION_DEPTH = 32;
 
-const VALID_WINDOWS = new Set(['main', 'popover']);
+const VALID_WINDOWS = new Set(['main', 'popover', 'mascot']);
 const VALID_EVENT_KINDS = new Set(['ipc', 'event', 'console', 'error']);
 const EXACT_REDACTED_KEYS = new Set([
   'secret',
@@ -63,7 +63,7 @@ const SAFE_DIAGNOSTIC_CODE_KEYS = new Set([
 
 const SENSITIVE_SUFFIX_PATTERN = /(secret|password|passwd|token|code)$/i;
 
-export type DevWindowKind = 'main' | 'popover';
+export type DevWindowKind = 'main' | 'popover' | 'mascot';
 export type DevEventKind = 'ipc' | 'event' | 'console' | 'error';
 
 export interface DevBridgeEventRecord {
@@ -362,7 +362,11 @@ export function createDevBridgeMiddleware(options: StudioDevDebugOptions = {}): 
       typeof parsed.windowKind === 'string' ? parsed.windowKind : null,
     );
     if (!windowKind) {
-      throw new HttpError(400, 'INVALID_WINDOW', 'windowKind must be "main" or "popover"');
+      throw new HttpError(
+        400,
+        'INVALID_WINDOW',
+        'windowKind must be "main", "popover", or "mascot"',
+      );
     }
 
     let pendingEvents: Array<{

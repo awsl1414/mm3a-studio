@@ -3,7 +3,7 @@
 .PHONY: help ensure-deps install skills-install skill-add sync check \
 	spec-list spec-specs spec-status spec-doctor spec-context spec-validate spec-view spec-new spec-archive \
 	api-validate rust-fmt rust-clippy rust-test \
-	web-dev web-check web-build ui-geometry-verify studio-dist-purity \
+	web-dev web-check web-build ui-arch-verify ui-geometry-verify ui-e2e-verify ui-native-verify ui-ai-audit studio-dist-purity \
 	studio-debug-scenarios studio-debug-inspect studio-debug-matrix studio-tauri-dev-debug \
 	lint format tauri-dev tauri-build install-udev \
 	firmware-check firmware-test firmware-baseline-check firmware-upstream-check fot-interop verify clean clean-artifacts
@@ -94,8 +94,20 @@ web-check: ensure-deps ## 运行 @mm3a/studio 类型与 Svelte 5 检查
 web-build: ensure-deps ## 构建 @mm3a/studio 前端生产包
 	pnpm run web:build
 
+ui-arch-verify: ensure-deps ## 运行 Tailwind v4 / WKWebView / 原生玻璃静态 UI 架构守门员（支持 ARGS="--json"）
+	node scripts/verify_ui_architecture.mjs $(ARGS)
+
 ui-geometry-verify: ensure-deps ## 运行全 7 页 + 托盘浮窗真实浏览器 0 px 跳变与防溢出几何门禁
 	node scripts/verify_studio_ui_geometry.mjs
+
+ui-e2e-verify: ensure-deps ## 运行端到端实操点击 + 多分辨率视觉/动效/对比度自动化测试套件
+	node scripts/verify_studio_e2e_ux.mjs $(ARGS)
+
+ui-native-verify: ensure-deps ## 运行原生 macOS Tauri 三窗系统实拍验证并自动串联 AI 视觉评审（隔离真机 v2full）
+	node scripts/verify_studio_native_macos.mjs --run-ai-judge $(ARGS)
+
+ui-ai-audit: ensure-deps ## 运行 AI 混合视觉/体验评审引擎（确定性像素检测 + 可选多模态 API + Agent 审查包）
+	node scripts/ai_visual_qa_judge.mjs $(ARGS)
 
 studio-dist-purity: ## 校验 apps/studio/dist 生产包不含 Mock/调试代码与非调试 sourcemap
 	node scripts/verify_dist_purity.mjs

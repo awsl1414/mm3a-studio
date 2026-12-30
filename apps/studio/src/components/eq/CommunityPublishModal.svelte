@@ -1,5 +1,6 @@
 <script lang="ts">
-import { Send } from '@lucide/svelte';
+import { AlertTriangle, Info, Send } from '@lucide/svelte';
+import { PEQ_LIMITS } from '../../lib/constants';
 import { deviceStore, eqWorkbenchStore, i18nStore } from '../../lib/stores';
 import { AppModal } from '../ui';
 import MiniCurveSparkline from './MiniCurveSparkline.svelte';
@@ -19,9 +20,14 @@ let submitting = $state(false);
 
 let m = $derived(i18nStore.m);
 let suggestedTags = $derived(deviceStore.communityTags.slice(0, 6));
+let communityPayload = $derived(eqWorkbenchStore.buildCommunityPayload());
+let exceedsCommunityLimit = $derived(eqWorkbenchStore.exceedsCommunityLimit);
+let hasOmittedInactiveSlots = $derived(
+  !exceedsCommunityLimit && eqWorkbenchStore.bands.length > PEQ_LIMITS.BAND_COUNT,
+);
 
 async function handleSubmit(): Promise<void> {
-  if (submitting || !title.trim()) return;
+  if (submitting || !title.trim() || exceedsCommunityLimit || !communityPayload.ok) return;
   if (!deviceStore.communitySession.signedIn) {
     onOpenChange(false);
     onRequireSignIn?.();
@@ -29,7 +35,6 @@ async function handleSubmit(): Promise<void> {
   }
   submitting = true;
   try {
-    const hardwarePayload = eqWorkbenchStore.buildHardwarePayload();
     const published = await deviceStore.publishCurrentPeqToCommunity(
       {
         title: title.trim(),
@@ -38,8 +43,8 @@ async function handleSubmit(): Promise<void> {
         region: deviceStore.communitySession.region,
       },
       {
-        bands: hardwarePayload.bands,
-        preGainDb: hardwarePayload.preGainDb,
+        bands: communityPayload.bands,
+        preGainDb: communityPayload.preGainDb,
       },
     );
     if (published) {
@@ -94,13 +99,32 @@ async function handleSubmit(): Promise<void> {
         accent="cyan"
       />
 
-      {#if eqWorkbenchStore.exceedsHardwareLimit}
-        <p class="rounded-lg border border-accent-amber/40 bg-accent-amber/10 px-2.5 py-1.5 text-[11px] text-accent-amber">
-          {m.eq.workbench.overflowHint(
-            eqWorkbenchStore.bands.length,
-            eqWorkbenchStore.hardwareBandLimit,
-          )}
-        </p>
+      {#if exceedsCommunityLimit}
+        <div
+          role="alert"
+          data-testid="community-publish-8band-limit-banner"
+          class="flex items-start gap-2 rounded-lg border border-accent-rose/45 bg-accent-rose/10 px-2.5 py-2 text-[11px] text-studio-ink"
+        >
+          <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-rose" />
+          <span>
+            {m.eq.community.publishBandLimitBlocked(
+              eqWorkbenchStore.activeBandsCount,
+              PEQ_LIMITS.BAND_COUNT,
+            )}
+          </span>
+        </div>
+      {:else if hasOmittedInactiveSlots}
+        <div
+          class="flex items-start gap-2 rounded-lg border border-accent-cyan/35 bg-accent-cyan/8 px-2.5 py-1.5 text-[11px] text-studio-muted"
+        >
+          <Info class="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-cyan" />
+          <span>
+            {m.eq.community.publishInactiveOmittedHint(
+              eqWorkbenchStore.activeBandsCount,
+              PEQ_LIMITS.BAND_COUNT,
+            )}
+          </span>
+        </div>
       {/if}
 
       <div class="space-y-1">
@@ -153,7 +177,7 @@ async function handleSubmit(): Promise<void> {
       <div class="flex justify-end">
         <button
           type="submit"
-          disabled={submitting || !title.trim()}
+          disabled={submitting || !title.trim() || exceedsCommunityLimit}
           class="studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-xl border border-transparent bg-accent-cyan px-4 py-2 text-xs font-semibold text-studio-on-accent hover:opacity-92"
         >
           <Send class="h-3.5 w-3.5" />

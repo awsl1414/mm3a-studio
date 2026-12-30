@@ -42,6 +42,16 @@ v2_hid_chk_s2:
 /* 低位分发（0x00C094：a5=cmd, a4=9, s0=in_buf） */
 .globl v2_hid_low_dispatch
 v2_hid_low_dispatch:
+#ifdef V2_ENABLE_FULL
+    c.jal v2_hid_chk_s2
+    c.addi a5, -9
+    c.beqz a5, .Lto_09
+    c.addi a5, 8
+    c.beqz a5, .Lchk_cm
+    c.addi a5, -3
+    c.bnez a5, .Lhid_ret
+.Lchk_cm:
+#else
     beq  a5, a4, .Lto_09
     c.addi a5, -1
     c.beqz a5, .Lchk_cm
@@ -49,6 +59,7 @@ v2_hid_low_dispatch:
     c.bnez a5, .Lhid_ret
 .Lchk_cm:
     c.jal v2_hid_chk_s2
+#endif
     lbu  a4, 1(s0)
     c.addi a4, -1
     c.bnez a4, .Lhid_ret
@@ -214,6 +225,10 @@ v2_hid_26_status_snap:
     jal  ra, v2_fill_vu_core
     jal  ra, stock_bt_conn_state
     sb   a0, 14(sp)
+    c.li a4, V2_PEQ_MAX_BANDS
+    sb   a4, 15(sp)
+    c.li a4, V2_CAP_PEQ_18BAND
+    sb   a4, 16(sp)
     c.j  .Lhid_snd
 1:
     c.li a1, 0

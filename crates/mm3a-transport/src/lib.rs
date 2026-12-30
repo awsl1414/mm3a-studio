@@ -18,8 +18,10 @@ pub use identity::{
 pub use mock::InMemoryMockTransport;
 #[cfg(feature = "native-ble")]
 pub use native_ble::{
-    BLE_MIN_ATT_MTU, DiscoveredBlePeripheral, NativeBleTransport, effective_ble_mtu,
-    filter_mm3a_ble_services, list_ble_adapters, scan_mm3a_ble_peripherals,
+    BLE_MIN_ATT_MTU, DiscoveredBlePeripheral, NativeBleTransport, disconnect_discovered_peripheral,
+    effective_ble_mtu, filter_mm3a_ble_services, has_cached_mm3a_gatt_table,
+    is_mm3a_ble_probe_candidate, list_ble_adapters, scan_mm3a_ble_peripherals,
+    should_keep_probe_connection,
 };
 #[cfg(feature = "native-hid")]
 pub use native_hid::{
@@ -725,7 +727,7 @@ mod tests {
         assert!((r2 - 0.0).abs() < 1e-4);
         assert_eq!(mock.nvram_write_count(), nv_before);
 
-        // ⑤ C10 固件护栏：W7 P0-1 reg==0x00 页切换、Page 0x05..=0x09 与 W7 P0-2 DRC/平衡违例全拦截并推 0xDF
+        // ⑤ C10 固件护栏：reg==0x00 页切换、Page 0x05..=0x09 与 DRC/平衡违例全拦截并推 0xDF
         for (page, reg, data) in [
             (0x00_u8, 0x00_u8, &[0x05_u8, 0xAA, 0xBB][..]),
             (0x04, 0x00, &[0x06]),
@@ -856,7 +858,7 @@ mod tests {
         assert!(b2.prompt_tone_muted);
         assert!(b2.usb_keepalive_enabled());
 
-        // W7 Pass-3 P1-1: HID 0x29 与 GAIA F31 op 0x09 置位 bit7 (0x80) 必须零副作用拒收
+        // HID 0x29 与 GAIA F31 op 0x09 置位保留 bit7 (0x80) 必须零副作用拒收
         let nvram_before = mock.nvram_write_count();
         for (mask, val) in [(0x80_u8, 0x80_u8), (0xFF, 0x80), (0x80, 0x00)] {
             let raw_hid = hid::encode_hid_write(

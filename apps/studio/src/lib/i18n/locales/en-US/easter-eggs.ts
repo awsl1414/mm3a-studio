@@ -8,6 +8,12 @@ export const easterEggs = {
     'Acoustic Note #04: After adding positive PEQ boost, apply matching negative pre-gain headroom to keep digital peaks free from clipping.',
     'Acoustic Note #05: Smooth vocal imaging relies on consistent phase alignment across the crossover region and symmetrical speaker placement.',
     'Acoustic Note #06: Try typing Up Up Down Down Left Right Left Right B A outside text inputs to reveal the hidden VDSF Overdrive theme.',
+    'Acoustic Note #07: Room boundaries reinforce low frequencies; leaving 15–30 cm of breathing space behind the speakers often works better than heavy EQ cuts.',
+    'Acoustic Note #08: Placing a thin felt or acoustic desk mat in front of your speakers softens early high-frequency reflections for smoother vocals and sharper imaging.',
+    'Acoustic Note #09: Checking placement with mono fold-down quickly reveals asymmetry—if vocals suddenly sound hollow, verify speaker spacing and nearby reflective surfaces.',
+    'Acoustic Note #10: Gently angling desktop monitors upward toward ear height improves upper-mid clarity and reduces coloration from desktop reflections.',
+    'Acoustic Note #11: For nearfield tuning, shape overall tonal balance with wide Q filters first, then tame room resonance peaks with narrow Q cuts for natural results.',
+    'Acoustic Note #12: Taking a few quiet minutes after an hour of focused listening resets ear fatigue and lets subtle spatial details stand out again.',
   ] as const,
   moods: {
     calm: {
@@ -70,12 +76,8 @@ export const easterEggs = {
     },
   },
   assistantSlot: {
-    uploadTooltip: 'Import custom local artwork/avatar (stored locally only)',
-    resetAvatarTooltip: 'Restore default Starlight Assistant icon',
     expandTooltip: 'Expand Acoustic Assistant',
     collapseTooltip: 'Switch to Pure Monitor Mode (hide assistant)',
-    customAvatarAlt: 'Custom Acoustic Assistant avatar',
-    defaultIconAriaLabel: 'Default Starlight Acoustic Assistant icon',
     pureMonitorCollapsedHint: 'Pure Monitor mode is active. Click the eye icon to restore.',
     offlineStandbyLine:
       'Standing by for MOONDROP MM3A — connect via USB-C or Bluetooth to auto-detect.',
@@ -270,5 +272,177 @@ export const easterEggs = {
       resetDefaultsButton: 'Reset Defaults',
       doneButton: 'Done',
     },
+  },
+  festivals: {
+    'new-year': {
+      name: 'New Year',
+      greeting: 'A new year begins. May every track bring clarity and warmth to your desk.',
+      miaLine: 'Happy New Year. Looking forward to another year of quiet listening together.',
+      dropName: 'New Year Stardust Cracker',
+      dropSurprise:
+        'Opened a New Year stardust cracker: wishing every album in your queue clarity and warmth all year.',
+    },
+    'spring-festival': {
+      name: 'Lunar New Year',
+      greeting:
+        'Warm lanterns and fresh beginnings. Wishing you serene, resonant moments with family.',
+      miaLine:
+        'Lunar New Year greetings. A warm glow and a classic melody suit the evening nicely.',
+      dropName: 'Spring Acoustic Lucky Pouch',
+      dropSurprise:
+        'Opened a Lunar New Year acoustic lucky pouch: Starlight Mia wishes your home warmth and a wide, silky soundstage.',
+    },
+    'lantern-festival': {
+      name: 'Lantern Festival',
+      greeting:
+        'Warm lanterns and a full moon set a calm scene for acoustic strings and mellow vocals.',
+      miaLine:
+        'Happy Lantern Festival. Soft amber glow pairs gracefully with quiet instrumental music.',
+      dropName: 'Warm Glow Lantern',
+      dropSurprise:
+        'Lit a warm glow lantern: the riddle tucked inside points straight to your favorite evening track.',
+    },
+    valentines: {
+      name: "Valentine's Day",
+      greeting: 'Soft acoustics and close vocals bring quiet warmth to the evening.',
+      miaLine: "Happy Valentine's Day. A gentle vocal track feels especially fitting tonight.",
+      dropName: 'Rose Phonograph Card',
+      dropSurprise:
+        'Opened a rose phonograph card: let intimate vocals and warm strings settle gently across your desk.',
+    },
+    'april-fools': {
+      name: "April Fools' Day",
+      greeting: 'No trick curves today—your nearfield reference stays flat and honest.',
+      miaLine: 'No pranks in the tuning today, keeping every band clean and accurate.',
+      dropName: 'Flat Reference Mystery Box',
+      dropSurprise:
+        'Opened a flat reference mystery box: inside is a 0.0 dB ruler-flat card with no secret bass prank attached.',
+    },
+    'labor-day': {
+      name: 'Labor Day',
+      greeting:
+        'A welcome pause from busy days—brew a cup of coffee and let full albums play unhurried.',
+      miaLine:
+        'Happy Labor Day. Set the workload aside for a while and enjoy an unhurried listening session.',
+      dropName: 'Holiday Vinyl Pass',
+      dropSurprise:
+        'Collected a holiday vinyl pass: Starlight Mia invites you to slow down and enjoy an afternoon album.',
+    },
+    '520-day': {
+      name: '520 Day',
+      greeting:
+        'May every favorite vocal and chord bloom effortlessly across your nearfield stage.',
+      miaLine: 'Happy 520. Queue up the track you love most for tonight.',
+      dropName: 'Soundwave Love Letter',
+      dropSurprise:
+        'Opened a soundwave love letter: keeping the melodies you cherish centered in a clear stereo image.',
+    },
+    'childrens-day': {
+      name: "Children's Day",
+      greeting:
+        'Keep a spark of curiosity—a bright day for animation soundtracks and playful melodies.',
+      miaLine: "Happy Children's Day. Any age is the right age to revisit a nostalgic playlist.",
+      dropName: 'Star Candy Paper Plane',
+      dropSurprise:
+        'Caught a star candy paper plane with a note from Sakura Haru wishing your desk endless curiosity.',
+    },
+    'dragon-boat': {
+      name: 'Dragon Boat Festival',
+      greeting:
+        'Fresh bamboo leaves and an early summer breeze—an inviting afternoon for crisp acoustic tracks.',
+      miaLine:
+        'Wishing you peace on Dragon Boat Festival. Bright acoustic guitar or flute suits early summer well.',
+      dropName: 'Emerald Mini Zongzi',
+      dropSurprise:
+        'Unwrapped an emerald mini zongzi containing a crisp early-summer listening note wishing you wellness.',
+    },
+    qixi: {
+      name: 'Qixi Festival',
+      greeting:
+        'Beneath a quiet summer Milky Way, delicate strings and warm vocals drift softly through the evening.',
+      miaLine:
+        'Happy Qixi Festival. A cool starlight glow pairs effortlessly with a calm nocturne.',
+      dropName: 'Starlight Magpie Charm',
+      dropSurprise:
+        'Found a starlight magpie charm: Night-Flight Luna tucked away a gentle starry chord for your summer evening.',
+    },
+    'mid-autumn': {
+      name: 'Mid-Autumn Festival',
+      greeting:
+        'Under clear autumn moonlight, warm nearfield acoustics pair quietly with a cup of tea.',
+      miaLine:
+        'Happy Mid-Autumn Festival. Soft strings and acoustic vocals feel right under the moon.',
+      dropName: 'Jade Rabbit Mooncake Box',
+      dropSurprise:
+        'Opened a jade rabbit mooncake box: soft moonlight acoustics are ready for a serene autumn night.',
+    },
+    'national-day': {
+      name: 'National Day',
+      greeting:
+        'Crisp golden autumn holidays call for expansive symphonies and timeless live recordings.',
+      miaLine:
+        'Happy National Day holiday. A relaxed break is the best time to refine your favorite tuning curve.',
+      dropName: 'Golden Autumn Firework',
+      dropSurprise:
+        'Lit a golden autumn firework: wishing every listening session over the holiday wide dynamics and ease.',
+    },
+    '1024-day': {
+      name: '1024 Developer Day',
+      greeting:
+        'A quiet salute to everyone crafting code, acoustic measurements and audio software.',
+      miaLine: 'Happy 1024 Day. Wishing you clean builds and crisp focus tracks.',
+      dropName: 'Binary Soundwave Badge',
+      dropSurprise:
+        'Unlocked a binary soundwave badge: green builds, zero warnings and a clean focus playlist.',
+    },
+    halloween: {
+      name: 'Halloween',
+      greeting: 'Crisp autumn night and warm amber glow—time for an atmospheric soundtrack.',
+      miaLine: 'Halloween atmosphere is glowing. A moody film score would fit right in tonight.',
+      dropName: 'Pumpkin Candy',
+      dropSurprise:
+        'Collected a pumpkin candy: Night-Flight Luna tuned a subtle amber glow for a playful autumn soundtrack.',
+    },
+    christmas: {
+      name: 'Christmas',
+      greeting:
+        'Winter snow drifts gently across the desk. Click falling gift boxes to unwrap a surprise.',
+      miaLine:
+        'Warm Christmas wishes. Set a cozy glow, unwrap a gift box and spin some winter jazz.',
+      dropName: 'Winter Christmas Gift Box',
+      dropSurprise:
+        'Opened a winter Christmas gift box: Starlight Mia prepared warm lighting and cozy winter jazz for your desk.',
+    },
+  },
+  giftDrop: {
+    ariaLabel: 'Open seasonal gift',
+    openedTitle: 'Opened a seasonal acoustic gift',
+    showerStarted: 'Christmas gifts are falling. Click any gift box to open a surprise.',
+    surprises: [
+      'A handwritten winter listening card: an acoustic jazz trio pairs smoothly with warm desk lighting.',
+      'An acoustic bookmark signed by Starlight Mia: wishing you silky treble and clean, natural bass.',
+      'A symbolic set of mini isolation pads—imagine that 160 Hz desk reflection gently settling by 2 dB.',
+      'A cup of warm cocoa from Starlight Mia, with a note to keep late-night nearfield levels gentle.',
+      'A limited VDSF acoustic curve postcard printed with soft starlight gradients and winter notes.',
+      'A pressed sakura keepsake from Sakura Haru, wishing your desk soundstage brightness and warmth.',
+      'A midnight vinyl sticker from Night-Flight Luna, tagged for snowy nights and ambient electronica.',
+      'An equilateral placement card wishing your center vocal image stays locked right above the screen.',
+      'A winter equal-loudness tip: a subtle low-end and air lift at quiet levels restores natural fullness.',
+      'A hidden stardust pin. Starlight Mia gives a quiet nod and wishes you a winter surrounded by great music.',
+    ] as const,
+  },
+  secretKeywords: {
+    snow: 'Secret keyword activated. Winter snowfall enabled.',
+    xmas: 'Secret keyword activated. Christmas gifts are falling across the screen.',
+    sakura: 'Secret keyword activated. Sakura petals enabled.',
+  },
+  ambientMiaLines: {
+    snowfall: 'Soft winter snow is drifting outside. A warm vocal or jazz record fits the moment.',
+    'sakura-petals':
+      'Cherry blossom petals are floating across your desk—perfect for an airy, bright melody.',
+    'starlight-aurora':
+      'Beneath a quiet starlight aurora, detailed instrumental tracks feel calm and expansive.',
+    'soundwave-fireflies':
+      'Soft light motes are breathing with the soundstage—lovely to watch music come alive.',
   },
 } satisfies Messages['easterEggs'];

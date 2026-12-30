@@ -58,12 +58,12 @@ function handleOpenChange(nextOpen: boolean): void {
 
 <Dialog.Root {open} onOpenChange={handleOpenChange}>
   <Dialog.Portal>
-    <Dialog.Overlay class="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm" />
+    <Dialog.Overlay class="studio-modal-overlay fixed inset-0 z-50 bg-black/70 backdrop-blur-sm" />
     <Dialog.Content
       data-ui-primitive="app-modal"
       escapeKeydownBehavior={closeDisabled ? 'ignore' : 'close'}
       interactOutsideBehavior={closeDisabled ? 'ignore' : 'close'}
-      class={`studio-surface-glass studio-glass-floating fixed top-1/2 left-1/2 z-50 w-[calc(100vw-2rem)] ${MAX_WIDTH_CLASSES[maxWidth]} -translate-x-1/2 -translate-y-1/2 space-y-4 rounded-2xl border ${TONE_CLASSES[tone]} bg-studio-panel p-5 text-studio-ink shadow-2xl outline-none`}
+      class={`studio-modal-panel studio-surface-glass studio-glass-floating fixed top-1/2 left-1/2 z-50 w-[calc(100vw-2rem)] ${MAX_WIDTH_CLASSES[maxWidth]} -translate-x-1/2 -translate-y-1/2 space-y-4 rounded-2xl border ${TONE_CLASSES[tone]} bg-studio-panel p-5 text-studio-ink shadow-2xl outline-none`}
     >
       <div class="flex items-start justify-between gap-3">
         <div class="flex min-w-0 items-start gap-3">

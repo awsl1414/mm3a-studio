@@ -171,6 +171,8 @@ pub const GAIA_RX_CHAR_UUID: &str = "00001101-d102-11e1-9b23-00025b00a5a5";
 pub const GAIA_TX_CHAR_UUID: &str = "00001102-d102-11e1-9b23-00025b00a5a5";
 /// Bluetrum / MOONDROP GAIA 厂商前缀（`0x001D`）。
 pub const GAIA_VENDOR_ID: u16 = 0x001D;
+/// Bluetrum（中科蓝讯）Bluetooth SIG 广播厂商 ID（`0x0642`，真机空服务广播探针候选识别用）。
+pub const BLUETRUM_BLE_COMPANY_ID: u16 = 0x0642;
 /// 固件在 `0x10021682` 硬截断的入站 BLE GAIA RX 最大长度（`min(len, 0x14)`）。
 ///
 /// 该上限仅约束主机→设备 BLE GATT RX 写入，不限制下行 BLE TX 通知与 Classic RFCOMM。
@@ -205,14 +207,22 @@ pub const GAIA_F30_STATUS_TAG: u8 = 0xFF;
 pub const GAIA_F5_INTERNAL_BAND_LEN: usize = 7;
 /// GAIA F5 `0x0A06` 单段 PEQ 请求载荷长度（4 B 头字段 + 7 B 单段）。
 pub const GAIA_F5_SINGLE_BAND_PAYLOAD_LEN: usize = 11;
-/// GAIA F5 `0x0A05` 全量 8 段 PEQ 响应载荷长度（4 B 头字段 + 8 × 7 B）。
+/// GAIA F5 `0x0A06` 单段 PEQ 带显式 `apply_now` 标志请求载荷长度（11 B + 1 B）。
+pub const GAIA_F5_SINGLE_BAND_APPLY_PAYLOAD_LEN: usize = 12;
+/// GAIA F5 `0x0A05` page=0 全量 8 段 PEQ 响应载荷长度（4 B 头字段 + 8 × 7 B）。
 pub const GAIA_F5_ALL_BANDS_PAYLOAD_LEN: usize = 60;
+/// GAIA F5 `0x0A05` page=1 扩展 10 段 PEQ 响应载荷长度（4 B 头字段 + 10 × 7 B）。
+pub const GAIA_F5_EXT_BANDS_PAYLOAD_LEN: usize = 74;
 /// GAIA F31 `op 0x07` 紧凑原子快照载荷长度（不含 4 B PDU 头）。
 pub const GAIA_F31_COMPACT_SNAPSHOT_PAYLOAD_LEN: usize = 16;
 /// GAIA F31 紧凑快照 `sr_ldac` 字节中采样率编码位掩码（低 4 位）。
 pub const COMPACT_SR_CODE_MASK: u8 = 0x0F;
+/// GAIA F31 紧凑快照 `sr_ldac` 字节中 18 段硬件 PEQ 能力位（bit 4）。
+pub const COMPACT_CAP_PEQ_18BAND: u8 = 0x10;
 /// GAIA F31 紧凑快照 `sr_ldac` 字节中 LDAC 高解析标志位（最高位）。
 pub const COMPACT_LDAC_HIRES_BIT: u8 = 0x80;
+/// `HID 0x26 page=1` 扩展能力位图 `p[12..14]` 中 18 段硬件 PEQ 能力位（bit 0）。
+pub const HID_CAP_PEQ_18BAND: u16 = 0x0001;
 
 /// BLE FOTA GATT 服务 UUID（`0000FF12-...`）。
 pub const OTA_SERVICE_UUID: &str = "0000FF12-0000-1000-8000-00805F9B34FB";
@@ -307,10 +317,16 @@ pub const PROMPT_TONE_VOLUME_MAX: u8 = 100;
 pub const LED_BRIGHTNESS_MAX: u8 = 0xFF;
 /// `v2` NVRAM 与 LED 默认自定义 RGB 初值。
 pub const V2_NVRAM_DEFAULT_CUSTOM_RGB: [u8; 3] = [10, 10, 10];
-/// 原厂与 v2.0 用户 `PEQ` 频段数量（`0..=7`）。
+/// 原厂与 `v2-lite` 用户 `PEQ` 默认频段数量（`0..=7`）。
 pub const PEQ_BAND_COUNT: usize = 8;
-/// 用户 `PEQ` 最大合法频段索引（`0..=7`）。
+/// 原厂与 `v2-lite` 用户 `PEQ` 最大合法频段索引（`0..=7`）。
 pub const PEQ_BAND_MAX_INDEX: u8 = 7;
+/// `v2-full` / `v2-debug` 原生解锁的对称硬件 `PEQ` 最大频段数量（`0..=17`）。
+pub const PEQ_BAND_COUNT_MAX: usize = 18;
+/// 扩展区（NVRAM Page 8 `0x840..0x88B` / `R2`）承载的附加 `PEQ` 频段数量（`8..=17`）。
+pub const PEQ_BAND_EXT_COUNT: usize = 10;
+/// 18 段硬件 `PEQ` 最大合法频段索引（`0..=17`）。
+pub const PEQ_BAND_MAX_INDEX_EXT: u8 = 17;
 /// 用户 `PEQ` 合法中心频率下限（Hz）。
 pub const PEQ_FREQ_MIN_HZ: u16 = 20;
 /// 用户 `PEQ` 合法中心频率上限（Hz）。
@@ -410,6 +426,14 @@ pub const V2_NVRAM_EXT_MAGIC: u16 = 0x4532;
 pub const V2_NVRAM_EXT_SCHEMA_VER: u8 = 1;
 /// `v2_cfg_ext` 精确字节长度。
 pub const V2_NVRAM_EXT_SIZE: usize = 16;
+/// 18 段硬件 PEQ 扩展区 NVRAM Page 8 键值偏移（`0x840..0x88B`）。
+pub const V2_NVRAM_PEQ_EXT_KEY: u16 = 0x0840;
+/// `v2_peq_ext_t` 魔数（ASCII `"PE"` 小端 `0x4550`）。
+pub const V2_NVRAM_PEQ_EXT_MAGIC: u16 = 0x4550;
+/// `v2_peq_ext_t` 结构版本号。
+pub const V2_NVRAM_PEQ_EXT_SCHEMA_VER: u8 = 1;
+/// `v2_peq_ext_t` 精确字节长度（与 `R2` `0x00017FB4..0x00017FFF` 1:1 镜像）。
+pub const V2_NVRAM_PEQ_EXT_SIZE: usize = 76;
 /// `v2_cfg_t` CRC-8/SMBUS 多项式（`0x07`）。
 pub const CRC8_SMBUS_POLY: u8 = 0x07;
 
@@ -440,6 +464,7 @@ pub struct ProtocolInfo {
     pub pre_gain_max_db: f32,
     pub master_vol_max: u8,
     pub peq_band_count: usize,
+    pub peq_band_count_max: usize,
     pub audio_usb_class: String,
     pub bluetooth_hi_res_codec: String,
 }
@@ -470,6 +495,7 @@ impl Default for ProtocolInfo {
             pre_gain_max_db: PRE_GAIN_MAX_DB,
             master_vol_max: MASTER_VOL_MAX,
             peq_band_count: PEQ_BAND_COUNT,
+            peq_band_count_max: PEQ_BAND_COUNT_MAX,
             audio_usb_class: "UAC 1.0 (16/24-bit, 44.1/48/88.2/96 kHz)".to_owned(),
             bluetooth_hi_res_codec: "Sony LDAC (0x012D:0x00AA, 最高 96 kHz / 990 kbps)".to_owned(),
         }

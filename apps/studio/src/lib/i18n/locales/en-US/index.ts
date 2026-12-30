@@ -9,6 +9,7 @@ import { eq } from './eq';
 import { errors } from './errors';
 import { firmware } from './firmware';
 import { lightSleep } from './light-sleep';
+import { mascot } from './mascot';
 import { settings } from './settings';
 
 export const enUS = {
@@ -22,5 +23,6 @@ export const enUS = {
   ai,
   settings,
   easterEggs,
+  mascot,
   errors,
 } satisfies Messages;

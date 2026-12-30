@@ -72,6 +72,7 @@ pub enum SwitchControlId {
     DebugProxy,
     BootDefaultInput,
     MultipointLabs,
+    MasterVolume,
 }
 
 impl SwitchControlId {
@@ -88,6 +89,7 @@ impl SwitchControlId {
         Self::DebugProxy,
         Self::BootDefaultInput,
         Self::MultipointLabs,
+        Self::MasterVolume,
     ];
 
     /// 1:1 映射至 `mm3a_protocol::SwitchFeature` 唯一真相源。
@@ -105,6 +107,7 @@ impl SwitchControlId {
             Self::DebugProxy => SwitchFeature::DebugAgentArm,
             Self::BootDefaultInput => SwitchFeature::BootConfig,
             Self::MultipointLabs => SwitchFeature::MultipointLabs,
+            Self::MasterVolume => SwitchFeature::MasterVolume,
         }
     }
 }
@@ -249,6 +252,7 @@ mod tests {
             SwitchControlId::BtGameMode,
             SwitchControlId::BootDefaultInput,
             SwitchControlId::MultipointLabs,
+            SwitchControlId::MasterVolume,
         ] {
             let entry = policy_entry_for_track(id, FirmwareTrack::V2Full);
             assert_eq!(entry.policy, SwitchPersistencePolicy::DualMode);

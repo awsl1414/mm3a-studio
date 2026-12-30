@@ -8,10 +8,6 @@ pub const CDN_SERVICE_BASE_URL: &str = "https://cdn-service.moondroplab.tech";
 pub const CDN_STATIC_BASE_URL: &str = "https://cdn.moondroplab.tech";
 /// 海外/港澳台/日本区静态资源 CDN 基址。
 pub const CDN_OVERSEAS_STATIC_BASE_URL: &str = "https://kaigai.cdn.moondroplab.tech";
-/// 历史/AI 服务域名（`mitsukiai`，`/api/v2/peq-configs/*` 返回 404，保留常量以兼容旧调用方）。
-pub const MITSUKIAI_BASE_URL: &str = "https://mitsukiai.moondroplab.tech";
-/// 移动 App 侧历史/AI 服务域名（`mitsukiai-app`）。
-pub const MITSUKIAI_APP_BASE_URL: &str = "https://mitsukiai-app.moondroplab.tech";
 /// 中国区 Web Hub 站点地址。
 pub const HUB_WEB_BASE_URL: &str = "https://hub.moondroplab.tech";
 /// 国际/港澳台区 Web Hub 站点地址。
@@ -72,11 +68,6 @@ impl CommunityRegion {
     /// 区域对应的社区与账号 API 生产主站（带尾斜杠，线上实测由 `cdn-service` 统一承载）。
     pub const fn community_api_base(self) -> &'static str {
         "https://cdn-service.moondroplab.tech/"
-    }
-
-    /// 区域对应的移动 App 侧历史/AI API 主站（带尾斜杠）。
-    pub const fn app_api_base(self) -> &'static str {
-        "https://mitsukiai-app.moondroplab.tech/"
     }
 
     /// 区域对应的产品与 OTA 目录服务基址（带尾斜杠）。

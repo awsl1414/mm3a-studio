@@ -8,7 +8,9 @@ import {
   Sparkles,
   Wand2,
 } from '@lucide/svelte';
+import { PEQ_LIMITS, resolveHardwarePeqLimit } from '../../lib/constants';
 import { formatCommandError, i18nStore } from '../../lib/i18n';
+import { deviceStore } from '../../lib/stores';
 import {
   type AiStore,
   aiStore,
@@ -16,6 +18,7 @@ import {
   toPreviewPeqBands,
 } from '../../lib/stores/ai.svelte';
 import type { AiAcousticContextDto, PeqBand } from '../../lib/types';
+import AiQuickModelSwitcher from '../ai/AiQuickModelSwitcher.svelte';
 import StatusBanner from '../ui/StatusBanner.svelte';
 
 export interface AiPeqPreviewPayload {
@@ -28,16 +31,20 @@ interface Props {
   store?: AiStore;
   context?: AiAcousticContextDto;
   currentBands?: readonly PeqBand[];
+  maxBands?: number;
   defaultExpanded?: boolean;
   onLoadPreview?: (payload: AiPeqPreviewPayload) => void;
+  onOpenSettings?: () => void;
 }
 
 let {
   store = aiStore,
   context,
   currentBands,
+  maxBands,
   defaultExpanded = false,
   onLoadPreview,
+  onOpenSettings,
 }: Props = $props();
 
 let expanded = $state(false);
@@ -54,18 +61,30 @@ $effect(() => {
 });
 
 let m = $derived(i18nStore.m.ai.peqAssistant);
-let currentPeqSummary = $derived(summarizePeqBandsForAi(currentBands));
+let eqWorkbenchCopy = $derived(i18nStore.m.eq.workbench);
+let effectiveMaxBands = $derived.by(() => {
+  if (typeof maxBands === 'number' && Number.isFinite(maxBands)) {
+    return Math.max(
+      PEQ_LIMITS.BAND_COUNT,
+      Math.min(PEQ_LIMITS.WORKBENCH_MAX_BANDS, Math.round(maxBands)),
+    );
+  }
+  return resolveHardwarePeqLimit(deviceStore.snapshot);
+});
+let currentPeqSummary = $derived(summarizePeqBandsForAi(currentBands, effectiveMaxBands));
 let isEnabled = $derived(store.status.enablePeqAssistant);
 let suggestion = $derived(store.lastPeqSuggestion);
 
 let effectiveContext = $derived.by<AiAcousticContextDto>(() => {
   if (context) {
-    return {
+    const extended: AiAcousticContextDto & { maxPeqBands: number } = {
       ...context,
       currentPeqSummary: context.currentPeqSummary ?? currentPeqSummary,
+      maxPeqBands: effectiveMaxBands,
     };
+    return extended;
   }
-  return {
+  const fallback: AiAcousticContextDto & { maxPeqBands: number } = {
     connected: false,
     inputSource: 'Usb',
     masterVolume: 10,
@@ -75,13 +94,23 @@ let effectiveContext = $derived.by<AiAcousticContextDto>(() => {
     locale: i18nStore.locale,
     localHour: new Date().getHours(),
     currentPeqSummary,
+    maxPeqBands: effectiveMaxBands,
   };
+  return fallback;
 });
 
 let errorText = $derived(
   localValidationError ??
     (store.lastError ? formatCommandError(store.lastError, i18nStore.m, i18nStore.locale) : null),
 );
+
+function handleOpenSettings(): void {
+  if (onOpenSettings) {
+    onOpenSettings();
+  } else {
+    deviceStore.activeSection = 'settings';
+  }
+}
 
 function selectQuickTag(tagPrompt: string): void {
   promptText = tagPrompt;
@@ -106,7 +135,7 @@ async function handleGenerate(): Promise<void> {
 
 function handleLoadPreview(): void {
   if (!suggestion) return;
-  const bands = toPreviewPeqBands(suggestion.bands);
+  const bands = toPreviewPeqBands(suggestion.bands, effectiveMaxBands);
   const safePreGain = Math.min(0, suggestion.recommendedPreGainDb);
   onLoadPreview?.({
     bands,
@@ -136,6 +165,12 @@ function formatGain(gainDb: number): string {
       <div class="min-w-0">
         <div class="flex flex-wrap items-center gap-2">
           <h3 class="text-sm font-semibold text-studio-ink">{m.title}</h3>
+          <span
+            data-testid="ai-peq-band-limit-badge"
+            class="rounded-full border border-studio-border-soft bg-studio-elevated px-2 py-0.5 font-mono text-[10px] font-medium text-studio-muted tabular-nums"
+          >
+            {eqWorkbenchCopy.aiBandLimitBadge(effectiveMaxBands)}
+          </span>
           {#if suggestion}
             <span
               class={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
@@ -152,22 +187,26 @@ function formatGain(gainDb: number): string {
       </div>
     </div>
 
-    <button
-      type="button"
-      aria-expanded={expanded}
-      onclick={() => {
-        expanded = !expanded;
-      }}
-      class="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-studio-border bg-studio-surface px-3 py-1.5 text-xs font-medium text-studio-ink transition-colors hover:border-accent-cyan/60"
-    >
-      <Wand2 class="h-3.5 w-3.5 text-accent-cyan" />
-      <span>{expanded ? m.collapseButton : m.expandButton}</span>
-      {#if expanded}
-        <ChevronUp class="h-3.5 w-3.5 text-studio-muted" />
-      {:else}
-        <ChevronDown class="h-3.5 w-3.5 text-studio-muted" />
-      {/if}
-    </button>
+    <div class="flex flex-wrap items-center gap-2">
+      <button
+        type="button"
+        aria-expanded={expanded}
+        onclick={() => {
+          expanded = !expanded;
+        }}
+        class="studio-btn-glass studio-focus-ring inline-flex shrink-0 items-center gap-1.5 rounded-full border border-studio-border bg-studio-surface px-3 py-1.5 text-xs font-medium text-studio-ink hover:border-accent-cyan/60"
+      >
+        <Wand2 class="h-3.5 w-3.5 text-accent-cyan" />
+        <span>{expanded ? m.collapseButton : m.expandButton}</span>
+        {#if expanded}
+          <ChevronUp class="h-3.5 w-3.5 text-studio-muted" />
+        {:else}
+          <ChevronDown class="h-3.5 w-3.5 text-studio-muted" />
+        {/if}
+      </button>
+
+      <AiQuickModelSwitcher {store} onOpenSettings={handleOpenSettings} />
+    </div>
   </div>
 
   {#if expanded}
@@ -199,10 +238,12 @@ function formatGain(gainDb: number): string {
               type="button"
               disabled={store.peqBusy}
               onclick={() => void handleGenerate()}
-              class="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-accent-amber px-4 py-2 text-xs font-semibold text-studio-on-accent transition-opacity hover:opacity-90 disabled:opacity-50"
+              class="studio-btn-primary studio-focus-ring studio-disabled-accent inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-accent-amber px-4 py-2 text-xs font-semibold text-studio-on-accent"
             >
               <Sparkles class="h-3.5 w-3.5" />
-              {store.peqBusy ? m.generatingButton : m.generateButton}
+              {store.peqBusy
+                ? m.generatingButton
+                : eqWorkbenchCopy.aiGenerateWithLimit(effectiveMaxBands)}
             </button>
           </div>
           {#if currentPeqSummary}
@@ -264,7 +305,7 @@ function formatGain(gainDb: number): string {
               </div>
             </div>
 
-            <div class="overflow-x-auto rounded-lg border border-studio-border-soft bg-studio-bg/60">
+            <div class="max-h-72 overflow-auto rounded-lg border border-studio-border-soft bg-studio-bg/60">
               <table class="w-full text-left text-[11px]">
                 <thead class="border-b border-studio-border-soft text-studio-muted">
                   <tr>
@@ -308,7 +349,7 @@ function formatGain(gainDb: number): string {
                 <button
                   type="button"
                   onclick={handleLoadPreview}
-                  class="inline-flex items-center gap-1.5 rounded-xl bg-accent-cyan px-3.5 py-2 text-xs font-semibold text-studio-on-accent transition-opacity hover:opacity-90"
+                  class="studio-btn-primary studio-focus-ring inline-flex items-center gap-1.5 rounded-xl bg-accent-cyan px-3.5 py-2 text-xs font-semibold text-studio-on-accent"
                 >
                   <SlidersHorizontal class="h-3.5 w-3.5" />
                   {m.loadPreviewButton}
@@ -319,7 +360,7 @@ function formatGain(gainDb: number): string {
                     store.clearPeqSuggestion();
                     previewLoaded = false;
                   }}
-                  class="rounded-xl border border-studio-border bg-studio-elevated px-3 py-2 text-xs font-medium text-studio-muted transition-colors hover:text-studio-ink"
+                  class="studio-btn-secondary studio-focus-ring rounded-xl border border-studio-border bg-studio-elevated px-3 py-2 text-xs font-medium text-studio-muted hover:text-studio-ink"
                 >
                   {m.clearSuggestionButton}
                 </button>

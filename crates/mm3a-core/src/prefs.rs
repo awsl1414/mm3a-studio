@@ -10,10 +10,77 @@ use thiserror::Error;
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 pub enum StudioTheme {
-    #[default]
     StarlightMonitor,
+    #[default]
     SakuraSky,
     VdsfOverdrive,
+}
+
+/// 全屏氛围视觉特效模式（严格默认关闭，关闭时不启动动画循环）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(rename_all = "kebab-case")]
+pub enum AmbientVisualEffect {
+    #[default]
+    Off,
+    Snowfall,
+    SakuraPetals,
+    StarlightAurora,
+    SoundwaveFireflies,
+    FestiveSeasonal,
+}
+
+/// 全屏氛围视觉特效粒子密度与透明度档位。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(rename_all = "kebab-case")]
+pub enum AmbientEffectIntensity {
+    Subtle,
+    #[default]
+    Balanced,
+    Vivid,
+}
+
+/// 窗口液态玻璃材质模式（供冷启首帧原生窗口同步读取）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(rename_all = "kebab-case")]
+pub enum GlassSurfaceMode {
+    Off,
+    Frosted,
+    #[default]
+    Liquid,
+}
+
+impl GlassSurfaceMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Frosted => "frosted",
+            Self::Liquid => "liquid",
+        }
+    }
+}
+
+/// 窗口液态玻璃材质透光强度档位（供冷启首帧原生窗口同步读取）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(rename_all = "kebab-case")]
+pub enum GlassIntensity {
+    Subtle,
+    #[default]
+    Balanced,
+    Vivid,
+}
+
+impl GlassIntensity {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Subtle => "subtle",
+            Self::Balanced => "balanced",
+            Self::Vivid => "vivid",
+        }
+    }
 }
 
 /// 应用界面显示语言标识（与 `mm3a_community::CommunityRegion` 保持解耦）。
@@ -191,6 +258,8 @@ pub struct StudioPreferences {
     pub theme: StudioTheme,
     #[serde(default)]
     pub locale: StudioLocale,
+    #[serde(default = "default_true")]
+    pub follow_system: bool,
     #[serde(default)]
     pub active_theme_id: Option<String>,
     #[serde(default)]
@@ -205,13 +274,24 @@ pub struct StudioPreferences {
     pub popover_auto_hide_on_blur: bool,
     #[serde(default)]
     pub notifications: NotificationPreferences,
+    #[serde(default)]
+    pub ambient_effect: AmbientVisualEffect,
+    #[serde(default)]
+    pub ambient_effect_intensity: AmbientEffectIntensity,
+    #[serde(default = "default_true")]
+    pub festive_easter_eggs_enabled: bool,
+    #[serde(default)]
+    pub glass_mode: GlassSurfaceMode,
+    #[serde(default)]
+    pub glass_intensity: GlassIntensity,
 }
 
 impl Default for StudioPreferences {
     fn default() -> Self {
         Self {
-            theme: StudioTheme::StarlightMonitor,
+            theme: StudioTheme::default(),
             locale: StudioLocale::default(),
+            follow_system: true,
             active_theme_id: None,
             custom_themes: Vec::new(),
             pure_monitor_mode: false,
@@ -221,6 +301,11 @@ impl Default for StudioPreferences {
             popover_pinned: true,
             popover_auto_hide_on_blur: false,
             notifications: NotificationPreferences::default(),
+            ambient_effect: AmbientVisualEffect::Off,
+            ambient_effect_intensity: AmbientEffectIntensity::Balanced,
+            festive_easter_eggs_enabled: true,
+            glass_mode: GlassSurfaceMode::Liquid,
+            glass_intensity: GlassIntensity::Balanced,
         }
     }
 }
@@ -275,6 +360,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn default_theme_is_sakura_sky_with_follow_system_enabled() {
+        assert_eq!(StudioTheme::default(), StudioTheme::SakuraSky);
+        let prefs = StudioPreferences::default();
+        assert_eq!(prefs.theme, StudioTheme::SakuraSky);
+        assert!(prefs.follow_system);
+        assert_eq!(prefs.active_theme_id, None);
+    }
+
+    #[test]
     fn studio_locale_serializes_to_bcp47_and_defaults_backward_compatibly() {
         assert_eq!(
             serde_json::to_string(&StudioLocale::ZhCn).unwrap(),
@@ -303,6 +397,7 @@ mod tests {
         }"#;
         let parsed: StudioPreferences = serde_json::from_str(legacy_json).unwrap();
         assert_eq!(parsed.locale, StudioLocale::ZhCn);
+        assert!(parsed.follow_system);
         assert_eq!(parsed.theme, StudioTheme::SakuraSky);
         assert!(parsed.pure_monitor_mode);
         assert_eq!(parsed.active_theme_id, None);
@@ -318,6 +413,14 @@ mod tests {
         assert!(parsed.notifications.categories.tray_hints);
         assert!(!parsed.notifications.tray_minimize_hint_shown);
         assert_eq!(parsed.notifications.last_greeting_notice_key, None);
+        assert_eq!(parsed.ambient_effect, AmbientVisualEffect::Off);
+        assert_eq!(
+            parsed.ambient_effect_intensity,
+            AmbientEffectIntensity::Balanced
+        );
+        assert!(parsed.festive_easter_eggs_enabled);
+        assert_eq!(parsed.glass_mode, GlassSurfaceMode::Liquid);
+        assert_eq!(parsed.glass_intensity, GlassIntensity::Balanced);
 
         let en_prefs = StudioPreferences {
             locale: StudioLocale::EnUs,
@@ -429,5 +532,54 @@ mod tests {
         assert!(encoded.contains("\"lastGreetingNoticeKey\":\"2026-12-30:late-night\""));
         let decoded: NotificationPreferences = serde_json::from_str(&encoded).unwrap();
         assert_eq!(decoded, full);
+    }
+
+    #[test]
+    fn ambient_visual_effect_and_intensity_roundtrip_kebab_case() {
+        let cases = [
+            (AmbientVisualEffect::Off, "\"off\""),
+            (AmbientVisualEffect::Snowfall, "\"snowfall\""),
+            (AmbientVisualEffect::SakuraPetals, "\"sakura-petals\""),
+            (AmbientVisualEffect::StarlightAurora, "\"starlight-aurora\""),
+            (
+                AmbientVisualEffect::SoundwaveFireflies,
+                "\"soundwave-fireflies\"",
+            ),
+            (AmbientVisualEffect::FestiveSeasonal, "\"festive-seasonal\""),
+        ];
+        for (variant, expected) in cases {
+            assert_eq!(serde_json::to_string(&variant).unwrap(), expected);
+            assert_eq!(
+                serde_json::from_str::<AmbientVisualEffect>(expected).unwrap(),
+                variant
+            );
+        }
+
+        let intensity_cases = [
+            (AmbientEffectIntensity::Subtle, "\"subtle\""),
+            (AmbientEffectIntensity::Balanced, "\"balanced\""),
+            (AmbientEffectIntensity::Vivid, "\"vivid\""),
+        ];
+        for (variant, expected) in intensity_cases {
+            assert_eq!(serde_json::to_string(&variant).unwrap(), expected);
+            assert_eq!(
+                serde_json::from_str::<AmbientEffectIntensity>(expected).unwrap(),
+                variant
+            );
+        }
+
+        let prefs = StudioPreferences {
+            ambient_effect: AmbientVisualEffect::SakuraPetals,
+            ambient_effect_intensity: AmbientEffectIntensity::Vivid,
+            festive_easter_eggs_enabled: false,
+            glass_mode: GlassSurfaceMode::Frosted,
+            glass_intensity: GlassIntensity::Subtle,
+            ..StudioPreferences::default()
+        };
+        let encoded = serde_json::to_string(&prefs).unwrap();
+        assert!(encoded.contains("\"glass_mode\":\"frosted\""));
+        assert!(encoded.contains("\"glass_intensity\":\"subtle\""));
+        let decoded: StudioPreferences = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, prefs);
     }
 }

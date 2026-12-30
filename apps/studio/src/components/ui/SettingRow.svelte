@@ -41,7 +41,7 @@ const SURFACE_CLASSES: Record<RowSurface, string> = {
       </div>
     {/if}
     <div class="min-w-0 flex-1">
-      <div class="flex flex-wrap items-center gap-1.5">
+      <div class={`flex flex-wrap items-center gap-1.5 ${badge ? 'min-h-[36px]' : ''}`}>
         <p class="text-xs font-medium text-studio-ink">{title}</p>
         {#if badge}
           {@render badge()}

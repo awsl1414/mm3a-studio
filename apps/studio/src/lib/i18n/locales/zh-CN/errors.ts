@@ -87,6 +87,8 @@ export const errors = {
       `所选升级目标（${selectedProfile}）与已加载固件文件（${detectedProfile}）不一致，已取消升级以防刷错版本。`,
     usb_still_connected:
       '检测到 USB-C 数据线仍处于连接状态，请先物理拔除 USB-C 数据线并保持仅蓝牙连接后再开始升级。',
+    not_in_bluetooth_mode:
+      '音箱当前未处于蓝牙输入模式，请先切换至蓝牙模式（面板蓝灯常亮）后再开始无线升级。',
     multipoint_ldac_mutex:
       '开启蓝牙一拖二前请先勾选实验功能确认，并允许系统自动关闭 Sony LDAC 以保持双链路稳定。',
     dangerous_confirm_required: '清除蓝牙配对并关机属于高风险操作，请先完成二次确认后再执行。',

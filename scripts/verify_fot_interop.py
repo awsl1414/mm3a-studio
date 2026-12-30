@@ -162,7 +162,7 @@ def compare_v2_cfg_python_vs_rust(cli_bin: Path) -> None:
         assert rs_dec["integrityOk"] is True
         assert fot_tool.decode_v2_cfg(bytes.fromhex(rs_enc["hex"])) == py_cfg
 
-    # W11 负向边界：互斥 0x44 (CUSTOM_RGB|VU_RHYTHM) 与保留 bit7 (0x80) 在 Python 与 Rust 编码/解码双侧均必须拒收
+    # 负向边界：互斥 0x44 (CUSTOM_RGB|VU_RHYTHM) 与保留 bit7 (0x80) 在 Python 与 Rust 编码/解码双侧均必须拒收
     for bad_flag, label in ((0x44, "mutex_custom_and_vu"), (0x80, "reserved_bit7")):
         proc = subprocess.run(
             [str(cli_bin), "protocol", "nvram-encode", "--flags", f"0x{bad_flag:02X}", "--json"],
@@ -189,7 +189,7 @@ def compare_v2_cfg_python_vs_rust(cli_bin: Path) -> None:
 
 
 def compare_v2_cfg_ext_python_vs_rust(cli_bin: Path) -> None:
-    """D-16: Python mm3a_fot_tool <-> Rust mm3a-cli protocol nvram-ext-encode/decode 正反边界逐字节互验。"""
+    """Python mm3a_fot_tool <-> Rust mm3a-cli protocol nvram-ext-encode/decode 正反边界逐字节互验。"""
     valid_vectors = [
         ("default_zero", fot_tool.V2CfgExt()),
         (
@@ -466,7 +466,7 @@ def verify_rust_protocol_vs_unicorn_firmware(cli_bin: Path, official: Path) -> N
         assert r is not None
         responses["hid_3d_mono_get"] = r
 
-        # W11: HID 0x25 mode=2 (VuRhythm) + HID 0x26 page=0 真字节闭环
+        # HID 0x25 mode=2 (VuRhythm) + HID 0x26 page=0 真字节闭环
         send_hid(emu_hid, req_frames["hid_25_set_vu"])
         r = send_hid(emu_hid, req_frames["hid_25_get"])
         assert r is not None
@@ -475,7 +475,7 @@ def verify_rust_protocol_vs_unicorn_firmware(cli_bin: Path, official: Path) -> N
         assert r is not None
         responses["hid_26_page0_vu"] = r
 
-        # W10 P1-2 负向拒收 (d): HID 0x26 page=2 与 HID 0x25 mode=3 必须被固件静默拒收且零副作用
+        # 负向拒收 (d): HID 0x26 page=2 与 HID 0x25 mode=3 必须被固件静默拒收且零副作用
         assert send_hid(emu_hid, bytes([0x4B, 0x80, 0x26, 0x01, 0x02])) is None, (
             "HID 0x26 page=2 必须被固件拒收（零回复）"
         )
@@ -488,7 +488,7 @@ def verify_rust_protocol_vs_unicorn_firmware(cli_bin: Path, official: Path) -> N
             "HID 0x25 mode=3 拒收后严禁修改 v2_cfg RAM"
         )
 
-        # W7 Pass-3 P1-1: HID 0x29 与 GAIA F31 op 0x09 置位保留 bit7 (0x80) 必须零副作用拒收
+        # HID 0x29 与 GAIA F31 op 0x09 置位保留 bit7 (0x80) 必须零副作用拒收
         v2_cfg_before_bit7 = bytes(emu_hid.u.mem_read(0x2BBE0, 16))
         emu_hid.calls.clear()
         for mask_b, val_b in ((0x80, 0x80), (0xFF, 0x80), (0x80, 0x00)):
@@ -516,7 +516,7 @@ def verify_rust_protocol_vs_unicorn_firmware(cli_bin: Path, official: Path) -> N
         )
         assert "cm_sync" not in emu_ble_bit7.calls, "F31 op 0x09 bit7 拒收后严禁调用 cm_sync"
 
-        # W10 P1-2 负向拒收 (c): 非 BT 背景态（AUX: MODE=7, SOURCE=2）Guard v2 拦截 Rust 编码的 F31 op 0x0C..0x0E
+        # 负向拒收 (c): 非 BT 背景态（AUX: MODE=7, SOURCE=2）Guard v2 拦截 Rust 编码的 F31 op 0x0C..0x0E
         emu_guard = uverify.RV32Emulator(full_xcod)
         emu_guard.write_u(0x14280, 0x10, 1)  # TX handle = 0x10
         emu_guard.write_u(0x14284, 0x12, 1)  # RX handle = 0x12
@@ -547,8 +547,24 @@ def verify_rust_protocol_vs_unicorn_firmware(cli_bin: Path, official: Path) -> N
                 f"AUX 非 BT 背景态 Guard v2 必须以 ATT 0x08 拦截 Rust 编码的 {guard_key}，实际 rc={rc:#x}"
             )
 
-        # --- B. MM3A-v2-full.fot: BLE GAIA F31 op 0x01..0x0F 真字节往返 ---
-        emu_ble, _ = uverify.create_v2_harness(full_xcod)
+        # --- A2. MM3A-v2-full.fot: USB HID 0x09 (0..=17) 18 段 PEQ 跨语言真字节闭环 ---
+        emu_hid.calls.clear()
+        for idx in range(18):
+            send_hid(emu_hid, req_frames[f"hid_09_set_{idx}"])
+        assert "cm_write" not in emu_hid.calls and "cm_sync" not in emu_hid.calls, (
+            f"USB HID 0x09 写 18 段期间严禁刷盘：{emu_hid.calls}"
+        )
+        for idx in range(18):
+            r = send_hid(emu_hid, req_frames[f"hid_09_get_{idx}"])
+            assert r is not None, f"USB HID 0x09 GET band={idx} 无回复"
+            responses[f"hid_09_get_{idx}"] = r
+
+        # --- B. MM3A-v2-full.fot: BLE GAIA F31 op 0x01..0x10 & F5 0x0A05/0x0A06 真字节往返 ---
+        emu_ble, st_ble = uverify.create_v2_harness(full_xcod)
+        emu_ble.custom_hooks[uverify.FLASH + 0x215C0] = lambda e, _a: (e.ret(0), True)[1]
+        emu_ble.write_u(0x40428, 1, 1)
+        emu_ble.write_u(0x14281, 14, 1)
+        emu_ble.u.mem_write(0x24FF0, full_xcod[0x930D0 : 0x930D0 + 60])
         emu_ble.write_u(0x14366, 0xFE80, 2)
         emu_ble.write_u(0x1436A, 0x3000, 2)
         emu_ble.write_u(0x14368, 0x9000, 2)
@@ -581,10 +597,58 @@ def verify_rust_protocol_vs_unicorn_firmware(cli_bin: Path, official: Path) -> N
         send_f31(emu_ble, req_frames["f31_0f_mono_set"])
         responses["f31_0f_mono_get"] = send_f31(emu_ble, req_frames["f31_0f_mono_get"])
 
-        # W11: GAIA F31 op 0x06 mode=2 (VuRhythm) + op 0x05 + op 0x07 真字节闭环
+        # GAIA F31 op 0x06 mode=2 (VuRhythm) + op 0x05 + op 0x07 真字节闭环
         send_f31(emu_ble, req_frames["f31_06_set_vu"])
         responses["f31_05_get_vu"] = send_f31(emu_ble, req_frames["f31_05_get"])
         responses["f31_07_get_vu"] = send_f31(emu_ble, req_frames["f31_07_get"])
+
+        # GAIA F5 0x0A06 (0..=17 修正后 7 B 大端序) + F5 0x0A05 page=0/1 + F31 op 0x10 + V2PeqExtNvram 76 B 闭环
+        emu_ble.calls.clear()
+        for idx in range(18):
+            emu_ble.ble_notifications.clear()
+            pdu_b = req_frames[f"f5_0a06_set_{idx}"]
+            emu_ble.u.mem_write(0x38004, pdu_b)
+            emu_ble.run(
+                uverify.FLASH + 0x28176,
+                stop=uverify.DONE,
+                args=(0x38004, len(pdu_b), 1),
+                seed_sentinels=True,
+            )
+            assert emu_ble.ble_notifications == [], (
+                f"F5 0x0A06 band={idx} 合法写入不应返回错误：{emu_ble.ble_notifications}"
+            )
+        assert "cm_write" not in emu_ble.calls and "cm_sync" not in emu_ble.calls, (
+            f"BLE F5 0x0A06 写 18 段期间严禁刷盘：{emu_ble.calls}"
+        )
+        responses["f5_0a05_page0"] = send_f31(emu_ble, req_frames["f5_0a05_page0"])
+        responses["f5_0a05_page1"] = send_f31(emu_ble, req_frames["f5_0a05_page1"])
+        responses["f31_10_eq_save"] = send_f31(emu_ble, req_frames["f31_10_eq_save"])
+        assert len(emu_ble.calls.get("cm_sync", [])) == 1, (
+            f"F31 op 0x10 必须仅触发 1 次 cm_sync：{emu_ble.calls}"
+        )
+        saved_peq_ext = st_ble["nvram"].get(0x840)
+        assert saved_peq_ext is not None and len(saved_peq_ext) == 76, (
+            f"F31 op 0x10 未写出 76 B Page 8 0x840 扩展 PEQ：{saved_peq_ext}"
+        )
+        responses["nvram_peq_ext_from_ble_save"] = saved_peq_ext
+
+        # 反向闭环：在全新冷启 Unicorn 实例中将 Rust V2PeqExtNvram::encode 产出的 76 B 写入
+        # NVRAM Page 8 0x840，清空 R2 后执行真实固件 v2_peq_boot_load (0x10027642)，验证 0 写盘且 R2 逐字节一致。
+        emu_boot, st_boot = uverify.create_v2_harness(full_xcod)
+        emu_boot.custom_hooks[uverify.FLASH + 0x215C0] = lambda e, _a: (e.ret(0), True)[1]
+        emu_boot.write_u(0x4E53B, 1, 1)
+        st_boot["nvram"][0x840] = req_frames["nvram_peq_ext_76b"]
+        emu_boot.u.mem_write(0x17FB4, b"\x00" * 76)
+        emu_boot.calls.clear()
+        emu_boot.run(uverify.FLASH + 0x27642, stop=uverify.DONE, seed_sentinels=True)
+        assert "cm_write" not in emu_boot.calls and "cm_sync" not in emu_boot.calls, (
+            f"冷启加载合法 V2PeqExtNvram 期间严禁写盘：{emu_boot.calls}"
+        )
+        r2_after_boot = bytes(emu_boot.u.mem_read(0x17FB4, 76))
+        assert r2_after_boot == req_frames["nvram_peq_ext_76b"], (
+            "Unicorn 冷启加载 Rust 编码的 V2PeqExtNvram 后 R2 与输入不一致"
+        )
+        responses["nvram_peq_ext_after_boot_load"] = r2_after_boot
 
         # --- C. MM3A-v2-debug.fot: HID 0x3E sub 0/1/2 + HID 0x3D sub 0x80/0x81 真字节往返 ---
         emu_dbg, st_dbg = uverify.create_v2_harness(debug_xcod)
@@ -592,7 +656,7 @@ def verify_rust_protocol_vs_unicorn_firmware(cli_bin: Path, official: Path) -> N
         assert r is not None
         responses["hid_26_page0_debug"] = r
 
-        # W10 P1-2 负向拒收 (a): 未武装态 HID 0x3E (sub 1/2) 与 HID 0x3D sub 0x80/0x81 必须零回复且零 I2C
+        # 负向拒收 (a): 未武装态 HID 0x3E (sub 1/2) 与 HID 0x3D sub 0x80/0x81 必须零回复且零 I2C
         st_dbg["i2c_writes"].clear()
         for disarmed_key in (
             "hid_3e_ring_get",
@@ -610,7 +674,7 @@ def verify_rust_protocol_vs_unicorn_firmware(cli_bin: Path, official: Path) -> N
         assert r is not None
         responses["hid_3e_arm_get"] = r
 
-        # W10 P1-2 负向拒收 (b): 已武装态发 reg=0x00（切页）与 P05（分频 DRC）写入必须被 C10 拦截且环日志读出 0xDF
+        # 负向拒收 (b): 已武装态发 reg=0x00（切页）与 P05（分频 DRC）写入必须被 C10 拦截且环日志读出 0xDF
         for bad_label, bad_frame in (
             ("reg_0x00_page_switch", bytes([0x4B, 0x00, 0x3D, 6, 0x81, 0x58, 0x00, 0x00, 1, 0x01])),
             ("page_0x05_crossover_drc", bytes([0x4B, 0x00, 0x3D, 6, 0x81, 0x58, 0x05, 0x04, 1, 0x00])),
@@ -641,7 +705,7 @@ def verify_rust_protocol_vs_unicorn_firmware(cli_bin: Path, official: Path) -> N
         assert r is not None
         responses["hid_3e_peek_v2cfg"] = r
 
-        # W11: 武装 v2-debug 触发真实 UAC1 EP0 钩子（SET_MUTE/SET_VOL/GET_CUR/GET_MIN/OTHER）并经 HID 0x3E 读回环日志
+        # 武装 v2-debug 触发真实 UAC1 EP0 钩子（SET_MUTE/SET_VOL/GET_CUR/GET_MIN/OTHER）并经 HID 0x3E 读回环日志
         ep0_ctx = 0x62100
         for is_get, b_req, cs in (
             (False, 0x01, 0x01),  # 0xC1 EP0_SET_MUTE

@@ -1,5 +1,6 @@
 import { type SwitchPolicyEntry, switchPolicyTableForTrack } from '../switch-policy';
 import {
+  AI_STATUS_EVENT_NAME,
   AUTOMATION_EVENT_NAME,
   NAVIGATE_EVENT_NAME,
   normalizeCommandError,
@@ -7,14 +8,17 @@ import {
   POWER_EVENT_NAME,
   PREFERENCES_EVENT_NAME,
   SNAPSHOT_EVENT_NAME,
+  STORAGE_CHANGED_EVENT_NAME,
   type StudioTransport,
 } from '../transport';
 import type {
   AiConnectionTestResultDto,
   AiDiagnosticAdviceDto,
   AiDiagnosticRequestDto,
+  AiImportProfilesResultDto,
   AiMascotReplyDto,
   AiMascotRequestDto,
+  AiModelDiscoveryResultDto,
   AiPeqRequestDto,
   AiPeqSuggestionDto,
   AiStatusDto,
@@ -25,6 +29,7 @@ import type {
   AutomationStateDto,
   BuildPatchFotRequest,
   CommandError,
+  CommunityCommentDto,
   CommunityFavoriteResultDto,
   CommunityListParams,
   CommunityLoginRequest,
@@ -36,6 +41,7 @@ import type {
   CommunityTagDto,
   DebugRamSnapshotDto,
   EqPreset,
+  FetchAiModelsRequest,
   FirmwareTrack,
   FrPointDto,
   HotkeyActionKey,
@@ -47,6 +53,7 @@ import type {
   LinuxUsbPermissionStatusDto,
   LiquidGlassApplyRequest,
   LiquidGlassCapabilitiesDto,
+  MaintenanceReportDto,
   MascotAnchorEventDto,
   MascotCommandEventDto,
   MascotDesktopStateDto,
@@ -67,8 +74,26 @@ import type {
   SendSystemNotificationRequest,
   SleepConfig,
   StartBleOtaRequest,
+  StorageAiConversationDto,
+  StorageAiMessageDto,
+  StorageAiScene,
+  StorageAssetBlobMetaDto,
+  StorageBlobPurpose,
+  StorageChangedEventDto,
+  StorageCommunityFavoriteEntryDto,
+  StorageCustomTargetCurveDto,
+  StorageImportMode,
+  StorageImportReportDto,
+  StorageKvEntryDto,
+  StorageKvNamespace,
+  StoragePeqProfileDto,
+  StoragePeqProfileKind,
+  StorageRoomMeasurementDto,
   StudioSnapshotDto,
   SwitchPersistenceRequest,
+  TestAiConnectionRequest,
+  ThemeBaseScheme,
+  UpsertAiProfileRequest,
   VisualPreferencesDto,
 } from '../types';
 import { DevBridgeClient } from './dev-bridge-client';
@@ -332,6 +357,25 @@ export class TracingStudioTransport implements StudioTransport {
     });
   }
 
+  async subscribeSystemThemeChanged(
+    handler: (scheme: ThemeBaseScheme) => void,
+  ): Promise<() => void> {
+    if (!this.inner.subscribeSystemThemeChanged) {
+      return () => undefined;
+    }
+    return this.inner.subscribeSystemThemeChanged((scheme) => {
+      this.pushEntry({
+        kind: 'event',
+        timestamp: new Date().toISOString(),
+        method: 'tauri://theme-changed',
+        args: redactValue({ scheme }),
+        durationMs: 0,
+        ok: true,
+      });
+      handler(scheme);
+    });
+  }
+
   async subscribeNavigate(handler: (tab: NavSection) => void): Promise<() => void> {
     return this.inner.subscribeNavigate((tab) => {
       this.pushEntry({
@@ -389,6 +433,25 @@ export class TracingStudioTransport implements StudioTransport {
     });
   }
 
+  async subscribeStorageChanged(
+    handler: (event: StorageChangedEventDto) => void,
+  ): Promise<() => void> {
+    if (!this.inner.subscribeStorageChanged) {
+      return () => undefined;
+    }
+    return this.inner.subscribeStorageChanged((event) => {
+      this.pushEntry({
+        kind: 'event',
+        timestamp: new Date().toISOString(),
+        method: STORAGE_CHANGED_EVENT_NAME,
+        args: redactValue(event),
+        durationMs: 0,
+        ok: true,
+      });
+      handler(event);
+    });
+  }
+
   async subscribeOtaExitBlocked(
     handler: (event: OtaExitBlockedEventDto) => void,
   ): Promise<() => void> {
@@ -418,12 +481,18 @@ export class TracingStudioTransport implements StudioTransport {
     );
   }
 
-  setMasterVolume(volume: number): Promise<StudioSnapshotDto> {
-    return this.traceCall('setMasterVolume', [volume], () => this.inner.setMasterVolume(volume));
+  setMasterVolume(volume: number, persist?: boolean): Promise<StudioSnapshotDto> {
+    const args = persist !== undefined ? [volume, persist] : [volume];
+    return this.traceCall('setMasterVolume', args, () =>
+      this.inner.setMasterVolume(volume, persist),
+    );
   }
 
-  stepMasterVolume(delta: number): Promise<StudioSnapshotDto> {
-    return this.traceCall('stepMasterVolume', [delta], () => this.inner.stepMasterVolume(delta));
+  stepMasterVolume(delta: number, unmuteOnUp?: boolean): Promise<StudioSnapshotDto> {
+    const args = unmuteOnUp !== undefined ? [delta, unmuteOnUp] : [delta];
+    return this.traceCall('stepMasterVolume', args, () =>
+      this.inner.stepMasterVolume(delta, unmuteOnUp),
+    );
   }
 
   setMute(muted: boolean): Promise<StudioSnapshotDto> {
@@ -507,12 +576,6 @@ export class TracingStudioTransport implements StudioTransport {
     return this.traceCall('setLdacEnabled', [enabled], () => this.inner.setLdacEnabled(enabled));
   }
 
-  setMultipointEnabled(enabled: boolean): Promise<StudioSnapshotDto> {
-    return this.traceCall('setMultipointEnabled', [enabled], () =>
-      this.inner.setMultipointEnabled(enabled),
-    );
-  }
-
   setMinimizeToTray(enabled: boolean): Promise<VisualPreferencesDto> {
     return this.traceCall('setMinimizeToTray', [enabled], () =>
       this.inner.setMinimizeToTray(enabled),
@@ -541,6 +604,14 @@ export class TracingStudioTransport implements StudioTransport {
 
   openMainWindow(): Promise<void> {
     return this.traceCall('openMainWindow', [], () => this.inner.openMainWindow());
+  }
+
+  notifyMainWindowReady(): Promise<void> {
+    return this.traceCall('notifyMainWindowReady', [], async () => {
+      if (this.inner.notifyMainWindowReady) {
+        await this.inner.notifyMainWindowReady();
+      }
+    });
   }
 
   focusMainWindowTab(tab?: NavSection): Promise<void> {
@@ -588,6 +659,15 @@ export class TracingStudioTransport implements StudioTransport {
         };
       }
       return this.inner.applyWindowLiquidGlass(req);
+    });
+  }
+
+  getSystemColorScheme(): Promise<ThemeBaseScheme> {
+    return this.traceCall('getSystemColorScheme', [], async () => {
+      if (!this.inner.getSystemColorScheme) {
+        return 'dark';
+      }
+      return this.inner.getSystemColorScheme();
     });
   }
 
@@ -669,6 +749,18 @@ export class TracingStudioTransport implements StudioTransport {
 
   listCommunityTags(): Promise<CommunityTagDto[]> {
     return this.traceCall('listCommunityTags', [], () => this.inner.listCommunityTags());
+  }
+
+  listCommunityComments(presetId: string): Promise<CommunityCommentDto[]> {
+    return this.traceCall('listCommunityComments', [presetId], () =>
+      this.inner.listCommunityComments(presetId),
+    );
+  }
+
+  postCommunityComment(presetId: string, content: string): Promise<CommunityCommentDto> {
+    return this.traceCall('postCommunityComment', [presetId, content], () =>
+      this.inner.postCommunityComment(presetId, content),
+    );
   }
 
   fetchCommunityAvatar(avatarPath: string): Promise<string | null> {
@@ -907,6 +999,29 @@ export class TracingStudioTransport implements StudioTransport {
     );
   }
 
+  async subscribeAiStatus(handler: (status: AiStatusDto) => void): Promise<() => void> {
+    if (!this.inner.subscribeAiStatus) {
+      return () => undefined;
+    }
+    return this.inner.subscribeAiStatus((status) => {
+      this.pushEntry({
+        kind: 'event',
+        timestamp: new Date().toISOString(),
+        method: AI_STATUS_EVENT_NAME,
+        args: redactValue({
+          enabled: status.enabled,
+          activeProfileId: status.activeProfileId ?? null,
+          activeProviderKind: status.activeProviderKind,
+          activeModel: status.activeModel,
+          profileCount: status.profiles.length,
+        }),
+        durationMs: 0,
+        ok: true,
+      });
+      handler(status);
+    });
+  }
+
   getAiStatus(): Promise<AiStatusDto> {
     return this.traceCall('getAiStatus', [], async () => {
       if (!this.inner.getAiStatus) {
@@ -935,8 +1050,64 @@ export class TracingStudioTransport implements StudioTransport {
     });
   }
 
-  testAiConnection(): Promise<AiConnectionTestResultDto> {
-    return this.traceCall('testAiConnection', [], async () => {
+  upsertAiProfile(req: UpsertAiProfileRequest): Promise<AiStatusDto> {
+    return this.traceCall('upsertAiProfile', [req], async () => {
+      if (!this.inner.upsertAiProfile) {
+        throw {
+          code: 'UNSUPPORTED_CAPABILITY',
+          message: 'upsertAiProfile is unavailable on this transport',
+          recoverable: true,
+          details: { reason: 'unsupported_capability', feature: 'ai_foundation' },
+        } satisfies CommandError;
+      }
+      return this.inner.upsertAiProfile(req);
+    });
+  }
+
+  deleteAiProfile(profileId: string): Promise<AiStatusDto> {
+    return this.traceCall('deleteAiProfile', [profileId], async () => {
+      if (!this.inner.deleteAiProfile) {
+        throw {
+          code: 'UNSUPPORTED_CAPABILITY',
+          message: 'deleteAiProfile is unavailable on this transport',
+          recoverable: true,
+          details: { reason: 'unsupported_capability', feature: 'ai_foundation' },
+        } satisfies CommandError;
+      }
+      return this.inner.deleteAiProfile(profileId);
+    });
+  }
+
+  duplicateAiProfile(profileId: string): Promise<AiStatusDto> {
+    return this.traceCall('duplicateAiProfile', [profileId], async () => {
+      if (!this.inner.duplicateAiProfile) {
+        throw {
+          code: 'UNSUPPORTED_CAPABILITY',
+          message: 'duplicateAiProfile is unavailable on this transport',
+          recoverable: true,
+          details: { reason: 'unsupported_capability', feature: 'ai_foundation' },
+        } satisfies CommandError;
+      }
+      return this.inner.duplicateAiProfile(profileId);
+    });
+  }
+
+  activateAiProfile(profileId: string | null, model?: string | null): Promise<AiStatusDto> {
+    return this.traceCall('activateAiProfile', [profileId, model ?? null], async () => {
+      if (!this.inner.activateAiProfile) {
+        throw {
+          code: 'UNSUPPORTED_CAPABILITY',
+          message: 'activateAiProfile is unavailable on this transport',
+          recoverable: true,
+          details: { reason: 'unsupported_capability', feature: 'ai_foundation' },
+        } satisfies CommandError;
+      }
+      return this.inner.activateAiProfile(profileId, model);
+    });
+  }
+
+  testAiConnection(req?: TestAiConnectionRequest | null): Promise<AiConnectionTestResultDto> {
+    return this.traceCall('testAiConnection', [req ?? null], async () => {
       if (!this.inner.testAiConnection) {
         throw {
           code: 'UNSUPPORTED_CAPABILITY',
@@ -945,7 +1116,49 @@ export class TracingStudioTransport implements StudioTransport {
           details: { reason: 'unsupported_capability', feature: 'ai_foundation' },
         } satisfies CommandError;
       }
-      return this.inner.testAiConnection();
+      return this.inner.testAiConnection(req);
+    });
+  }
+
+  fetchAiProviderModels(req: FetchAiModelsRequest): Promise<AiModelDiscoveryResultDto> {
+    return this.traceCall('fetchAiProviderModels', [req], async () => {
+      if (!this.inner.fetchAiProviderModels) {
+        throw {
+          code: 'UNSUPPORTED_CAPABILITY',
+          message: 'fetchAiProviderModels is unavailable on this transport',
+          recoverable: true,
+          details: { reason: 'unsupported_capability', feature: 'ai_foundation' },
+        } satisfies CommandError;
+      }
+      return this.inner.fetchAiProviderModels(req);
+    });
+  }
+
+  exportAiProfiles(): Promise<string> {
+    return this.traceCall('exportAiProfiles', [], async () => {
+      if (!this.inner.exportAiProfiles) {
+        throw {
+          code: 'UNSUPPORTED_CAPABILITY',
+          message: 'exportAiProfiles is unavailable on this transport',
+          recoverable: true,
+          details: { reason: 'unsupported_capability', feature: 'ai_foundation' },
+        } satisfies CommandError;
+      }
+      return this.inner.exportAiProfiles();
+    });
+  }
+
+  importAiProfiles(jsonText: string): Promise<AiImportProfilesResultDto> {
+    return this.traceCall('importAiProfiles', [jsonText], async () => {
+      if (!this.inner.importAiProfiles) {
+        throw {
+          code: 'UNSUPPORTED_CAPABILITY',
+          message: 'importAiProfiles is unavailable on this transport',
+          recoverable: true,
+          details: { reason: 'unsupported_capability', feature: 'ai_foundation' },
+        } satisfies CommandError;
+      }
+      return this.inner.importAiProfiles(jsonText);
     });
   }
 
@@ -989,6 +1202,252 @@ export class TracingStudioTransport implements StudioTransport {
       }
       return this.inner.aiDiagnoseIssue(req);
     });
+  }
+
+  storageListPeqProfiles(kind?: StoragePeqProfileKind | null): Promise<StoragePeqProfileDto[]> {
+    return this.traceCall('storageListPeqProfiles', [kind ?? null], async () =>
+      this.inner.storageListPeqProfiles ? this.inner.storageListPeqProfiles(kind) : [],
+    );
+  }
+
+  storageUpsertPeqProfile(profile: StoragePeqProfileDto): Promise<StoragePeqProfileDto> {
+    return this.traceCall('storageUpsertPeqProfile', [profile.id], async () => {
+      if (!this.inner.storageUpsertPeqProfile) {
+        return profile;
+      }
+      return this.inner.storageUpsertPeqProfile(profile);
+    });
+  }
+
+  storageDeletePeqProfile(id: string): Promise<boolean> {
+    return this.traceCall('storageDeletePeqProfile', [id], async () =>
+      this.inner.storageDeletePeqProfile ? this.inner.storageDeletePeqProfile(id) : false,
+    );
+  }
+
+  storageReorderPeqProfiles(orderedIds: string[]): Promise<void> {
+    return this.traceCall('storageReorderPeqProfiles', [orderedIds], async () => {
+      if (this.inner.storageReorderPeqProfiles) {
+        await this.inner.storageReorderPeqProfiles(orderedIds);
+      }
+    });
+  }
+
+  storageListCustomTargets(): Promise<StorageCustomTargetCurveDto[]> {
+    return this.traceCall('storageListCustomTargets', [], async () =>
+      this.inner.storageListCustomTargets ? this.inner.storageListCustomTargets() : [],
+    );
+  }
+
+  storageUpsertCustomTarget(
+    curve: StorageCustomTargetCurveDto,
+  ): Promise<StorageCustomTargetCurveDto> {
+    return this.traceCall('storageUpsertCustomTarget', [curve.id], async () => {
+      if (!this.inner.storageUpsertCustomTarget) {
+        return curve;
+      }
+      return this.inner.storageUpsertCustomTarget(curve);
+    });
+  }
+
+  storageDeleteCustomTarget(id: string): Promise<boolean> {
+    return this.traceCall('storageDeleteCustomTarget', [id], async () =>
+      this.inner.storageDeleteCustomTarget ? this.inner.storageDeleteCustomTarget(id) : false,
+    );
+  }
+
+  storageListRoomMeasurements(): Promise<StorageRoomMeasurementDto[]> {
+    return this.traceCall('storageListRoomMeasurements', [], async () =>
+      this.inner.storageListRoomMeasurements ? this.inner.storageListRoomMeasurements() : [],
+    );
+  }
+
+  storageSaveRoomMeasurement(
+    measurement: StorageRoomMeasurementDto,
+  ): Promise<StorageRoomMeasurementDto> {
+    return this.traceCall('storageSaveRoomMeasurement', [measurement.id], async () => {
+      if (!this.inner.storageSaveRoomMeasurement) {
+        return measurement;
+      }
+      return this.inner.storageSaveRoomMeasurement(measurement);
+    });
+  }
+
+  storageDeleteRoomMeasurement(id: string): Promise<boolean> {
+    return this.traceCall('storageDeleteRoomMeasurement', [id], async () =>
+      this.inner.storageDeleteRoomMeasurement ? this.inner.storageDeleteRoomMeasurement(id) : false,
+    );
+  }
+
+  storageListCommunityFavorites(
+    region?: CommunityRegion | null,
+  ): Promise<StorageCommunityFavoriteEntryDto[]> {
+    return this.traceCall('storageListCommunityFavorites', [region ?? null], async () =>
+      this.inner.storageListCommunityFavorites
+        ? this.inner.storageListCommunityFavorites(region)
+        : [],
+    );
+  }
+
+  storageSyncCommunityFavorites(
+    entries: StorageCommunityFavoriteEntryDto[],
+    replaceRegion?: CommunityRegion | null,
+  ): Promise<StorageCommunityFavoriteEntryDto[]> {
+    return this.traceCall(
+      'storageSyncCommunityFavorites',
+      [entries.length, replaceRegion ?? null],
+      async () =>
+        this.inner.storageSyncCommunityFavorites
+          ? this.inner.storageSyncCommunityFavorites(entries, replaceRegion)
+          : entries,
+    );
+  }
+
+  storageListAiConversations(scene?: StorageAiScene | null): Promise<StorageAiConversationDto[]> {
+    return this.traceCall('storageListAiConversations', [scene ?? null], async () =>
+      this.inner.storageListAiConversations ? this.inner.storageListAiConversations(scene) : [],
+    );
+  }
+
+  storageGetAiMessages(conversationId: string): Promise<StorageAiMessageDto[]> {
+    return this.traceCall('storageGetAiMessages', [conversationId], async () =>
+      this.inner.storageGetAiMessages ? this.inner.storageGetAiMessages(conversationId) : [],
+    );
+  }
+
+  storageAppendAiMessage(
+    message: StorageAiMessageDto,
+    conversation?: StorageAiConversationDto | null,
+  ): Promise<StorageAiMessageDto> {
+    return this.traceCall('storageAppendAiMessage', [message.conversationId], async () => {
+      if (!this.inner.storageAppendAiMessage) {
+        return message;
+      }
+      return this.inner.storageAppendAiMessage(message, conversation);
+    });
+  }
+
+  storageDeleteAiConversation(id: string): Promise<boolean> {
+    return this.traceCall('storageDeleteAiConversation', [id], async () =>
+      this.inner.storageDeleteAiConversation ? this.inner.storageDeleteAiConversation(id) : false,
+    );
+  }
+
+  storageGetKvNamespace(namespace: StorageKvNamespace): Promise<StorageKvEntryDto[]> {
+    return this.traceCall('storageGetKvNamespace', [namespace], async () =>
+      this.inner.storageGetKvNamespace ? this.inner.storageGetKvNamespace(namespace) : [],
+    );
+  }
+
+  storageSetKvEntry(
+    key: string,
+    namespace: StorageKvNamespace,
+    value: unknown | null,
+  ): Promise<StorageKvEntryDto | null> {
+    return this.traceCall('storageSetKvEntry', [namespace, key], async () =>
+      this.inner.storageSetKvEntry ? this.inner.storageSetKvEntry(key, namespace, value) : null,
+    );
+  }
+
+  storagePutAssetBlob(
+    id: string,
+    purpose: StorageBlobPurpose,
+    dataUrl: string,
+  ): Promise<StorageAssetBlobMetaDto> {
+    return this.traceCall('storagePutAssetBlob', [id, purpose], async () => {
+      if (!this.inner.storagePutAssetBlob) {
+        throw {
+          code: 'UNSUPPORTED_CAPABILITY',
+          message: 'storagePutAssetBlob is unavailable on this transport',
+          recoverable: true,
+          details: { reason: 'unsupported_capability' },
+        } satisfies CommandError;
+      }
+      return this.inner.storagePutAssetBlob(id, purpose, dataUrl);
+    });
+  }
+
+  storageGetAssetBlobDataUrl(
+    purpose: StorageBlobPurpose,
+    id?: string | null,
+  ): Promise<string | null> {
+    return this.traceCall('storageGetAssetBlobDataUrl', [purpose, id ?? null], async () =>
+      this.inner.storageGetAssetBlobDataUrl
+        ? this.inner.storageGetAssetBlobDataUrl(purpose, id)
+        : null,
+    );
+  }
+
+  storageDeleteAssetBlob(
+    purpose?: StorageBlobPurpose | null,
+    id?: string | null,
+  ): Promise<boolean> {
+    return this.traceCall('storageDeleteAssetBlob', [purpose ?? null, id ?? null], async () =>
+      this.inner.storageDeleteAssetBlob ? this.inner.storageDeleteAssetBlob(purpose, id) : false,
+    );
+  }
+
+  storageExportBundleJson(): Promise<string> {
+    return this.traceCall('storageExportBundleJson', [], async () => {
+      if (!this.inner.storageExportBundleJson) {
+        throw {
+          code: 'UNSUPPORTED_CAPABILITY',
+          message: 'storageExportBundleJson is unavailable on this transport',
+          recoverable: true,
+          details: { reason: 'unsupported_capability' },
+        } satisfies CommandError;
+      }
+      return this.inner.storageExportBundleJson();
+    });
+  }
+
+  storageImportBundleJson(
+    json: string,
+    mode?: StorageImportMode | null,
+  ): Promise<StorageImportReportDto> {
+    return this.traceCall('storageImportBundleJson', [mode ?? 'merge_keep_newer'], async () => {
+      if (!this.inner.storageImportBundleJson) {
+        throw {
+          code: 'UNSUPPORTED_CAPABILITY',
+          message: 'storageImportBundleJson is unavailable on this transport',
+          recoverable: true,
+          details: { reason: 'unsupported_capability' },
+        } satisfies CommandError;
+      }
+      return this.inner.storageImportBundleJson(json, mode);
+    });
+  }
+
+  storageGetMaintenanceReport(): Promise<MaintenanceReportDto> {
+    return this.traceCall('storageGetMaintenanceReport', [], async () => {
+      if (!this.inner.storageGetMaintenanceReport) {
+        throw {
+          code: 'UNSUPPORTED_CAPABILITY',
+          message: 'storageGetMaintenanceReport is unavailable on this transport',
+          recoverable: true,
+          details: { reason: 'unsupported_capability' },
+        } satisfies CommandError;
+      }
+      return this.inner.storageGetMaintenanceReport();
+    });
+  }
+
+  storageRunMaintenanceNow(aggressiveCacheCleanup?: boolean): Promise<MaintenanceReportDto> {
+    return this.traceCall(
+      'storageRunMaintenanceNow',
+      [aggressiveCacheCleanup ?? true],
+      async () => {
+        if (!this.inner.storageRunMaintenanceNow) {
+          throw {
+            code: 'UNSUPPORTED_CAPABILITY',
+            message: 'storageRunMaintenanceNow is unavailable on this transport',
+            recoverable: true,
+            details: { reason: 'unsupported_capability' },
+          } satisfies CommandError;
+        }
+        return this.inner.storageRunMaintenanceNow(aggressiveCacheCleanup);
+      },
+    );
   }
 }
 

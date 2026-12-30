@@ -17,9 +17,10 @@ use objc2_app_kit::{
     NSWindow, NSWindowOrderingMode,
 };
 use objc2_core_foundation::CGFloat;
-use objc2_foundation::{NSInteger, NSNumber, NSString, ns_string};
+use objc2_foundation::{NSInteger, NSNumber, NSString, NSUserDefaults, ns_string};
 
 const MANAGED_GLASS_VIEW_ID: &str = "mm3a.studio.nativeGlassView";
+const MANAGED_GLASS_BACKDROP_ID: &str = "mm3a.studio.nativeGlassBackdrop";
 
 /// macOS 26+ `NSGlassEffectViewStyle` 官方公开枚举值。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,6 +80,18 @@ pub fn is_main_thread() -> bool {
     MainThreadMarker::new().is_some()
 }
 
+/// 直接读取 macOS `NSUserDefaults` 全局域的 `AppleInterfaceStyle`，获取操作系统真实明暗外观。
+///
+/// 一旦窗口调用过 `NSWindow.setAppearance`（如 `window.set_theme(Some(Dark))`），窗口内嵌的
+/// `WKWebView` 计算 `prefers-color-scheme` 会被钉死在窗口自身外观而非系统设置；
+/// `NSUserDefaults::standardUserDefaults()` 线程安全且始终反映操作系统实时外观。
+pub fn system_prefers_dark() -> bool {
+    let defaults = NSUserDefaults::standardUserDefaults();
+    defaults
+        .stringForKey(ns_string!("AppleInterfaceStyle"))
+        .is_some_and(|style| style.isEqualToString(ns_string!("Dark")))
+}
+
 fn srgb_color(tint: RgbaTint) -> Retained<NSColor> {
     NSColor::colorWithSRGBRed_green_blue_alpha(
         tint.r.clamp(0.0, 1.0),
@@ -88,8 +101,8 @@ fn srgb_color(tint: RgbaTint) -> Retained<NSColor> {
     )
 }
 
-fn find_managed_glass_view(content_view: &NSView) -> Option<Retained<NSView>> {
-    let target_id = NSString::from_str(MANAGED_GLASS_VIEW_ID);
+fn find_managed_subview(content_view: &NSView, identifier: &str) -> Option<Retained<NSView>> {
+    let target_id = NSString::from_str(identifier);
     let subviews = content_view.subviews();
     for idx in 0..subviews.count() {
         let subview = subviews.objectAtIndex(idx);
@@ -100,6 +113,16 @@ fn find_managed_glass_view(content_view: &NSView) -> Option<Retained<NSView>> {
         }
     }
     None
+}
+
+fn find_managed_glass_view(content_view: &NSView) -> Option<Retained<NSView>> {
+    find_managed_subview(content_view, MANAGED_GLASS_VIEW_ID)
+}
+
+fn remove_managed_backdrop_view(content_view: &NSView) {
+    if let Some(existing) = find_managed_subview(content_view, MANAGED_GLASS_BACKDROP_ID) {
+        existing.removeFromSuperview();
+    }
 }
 
 unsafe fn ensure_wkwebview_transparent(view: &NSView) {
@@ -130,6 +153,7 @@ unsafe fn ensure_wkwebview_transparent(view: &NSView) {
 }
 
 unsafe fn apply_ns_glass_effect(
+    mtm: MainThreadMarker,
     content_view: &NSView,
     glass_cls: &AnyClass,
     config: &NativeGlassConfig,
@@ -156,8 +180,11 @@ unsafe fn apply_ns_glass_effect(
         NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
     );
 
-    // 直调 macOS 26+ 官方公开 API，绝不碰私有 `_variant` 与 `CALayer.masksToBounds`。
-    let style_raw: NSInteger = config.style.as_raw();
+    // 整窗禁用 Clear 透字风格：始终走 Regular (0) 官方公开风格，绝不碰私有 `_variant`。
+    let enforced_style = match config.style {
+        NativeGlassStyle::Regular | NativeGlassStyle::Clear => NativeGlassStyle::Regular,
+    };
+    let style_raw: NSInteger = enforced_style.as_raw();
     let _: () = unsafe { msg_send![&*glass_view, setStyle: style_raw] };
 
     let corner_radius: CGFloat = config.corner_radius.max(0.0);
@@ -183,7 +210,49 @@ unsafe fn apply_ns_glass_effect(
             None,
         );
     }
+
+    // 双层原生防直透光学基底：在 NSGlassEffectView 下方叠加可控 NSVisualEffectView，
+    // 确保窗后终端代码/高对比文字被柔化为均匀氛围色晕，绝不允许清晰文字直透。
+    apply_backdrop_visual_effect(mtm, content_view, &glass_view, config);
     Ok(())
+}
+
+fn apply_backdrop_visual_effect(
+    mtm: MainThreadMarker,
+    content_view: &NSView,
+    glass_view: &NSView,
+    config: &NativeGlassConfig,
+) {
+    let bounds = content_view.bounds();
+    remove_managed_backdrop_view(content_view);
+
+    let vev = NSVisualEffectView::initWithFrame(mtm.alloc(), bounds);
+    let view_id = NSString::from_str(MANAGED_GLASS_BACKDROP_ID);
+    vev.setIdentifier(Some(&view_id));
+    vev.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+    vev.setState(NSVisualEffectState::Active);
+    vev.setMaterial(if config.is_popover {
+        NSVisualEffectMaterial::Popover
+    } else {
+        NSVisualEffectMaterial::Sidebar
+    });
+    vev.setAutoresizingMask(
+        NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
+    );
+
+    if config.corner_radius > 0.0 {
+        vev.setWantsLayer(true);
+        if let Some(layer) = vev.layer() {
+            layer.setCornerRadius(config.corner_radius);
+            layer.setMasksToBounds(true);
+        }
+    }
+
+    content_view.addSubview_positioned_relativeTo(
+        &vev,
+        NSWindowOrderingMode::Below,
+        Some(glass_view),
+    );
 }
 
 unsafe fn create_ns_glass_view(
@@ -208,6 +277,7 @@ fn apply_visual_effect_fallback(
     if let Some(existing) = find_managed_glass_view(content_view) {
         existing.removeFromSuperview();
     }
+    remove_managed_backdrop_view(content_view);
 
     let vev = NSVisualEffectView::initWithFrame(mtm.alloc(), bounds);
     let view_id = NSString::from_str(MANAGED_GLASS_VIEW_ID);
@@ -266,6 +336,7 @@ pub fn apply_window_glass(
         if let Some(existing) = find_managed_glass_view(&content_view) {
             existing.removeFromSuperview();
         }
+        remove_managed_backdrop_view(&content_view);
         window.setOpaque(true);
         let bg = config
             .opaque_fallback_bg
@@ -288,7 +359,7 @@ pub fn apply_window_glass(
     unsafe { ensure_wkwebview_transparent(&content_view) };
 
     if let Some(cls) = glass_cls {
-        unsafe { apply_ns_glass_effect(&content_view, cls, config)? };
+        unsafe { apply_ns_glass_effect(mtm, &content_view, cls, config)? };
     } else {
         apply_visual_effect_fallback(mtm, &content_view, config);
     }

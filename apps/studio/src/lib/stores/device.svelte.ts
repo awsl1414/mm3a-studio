@@ -1,6 +1,7 @@
 import {
   clampPreGainDb,
   createDisconnectedSnapshot,
+  DEFAULT_THEME_ID,
   decodeBtCodecLabel,
   INPUT_SOURCE_MAP,
   LED_DEFAULTS,
@@ -14,11 +15,12 @@ import { recommendedPreGainDb } from '../peq-math';
 import {
   canUsePersistenceMode,
   createDefaultSwitchPersistenceModes,
+  policyEntryForTrack,
   resolveSwitchPersistenceMode,
   type SwitchControlId,
   type SwitchPersistenceMode,
 } from '../switch-policy';
-import { normalizeCommandError, type StudioTransport } from '../transport';
+import { isTauriRuntime, normalizeCommandError, type StudioTransport } from '../transport';
 import { resolveStudioTransport } from '../transport-factory';
 import type {
   ActionNotice,
@@ -27,6 +29,7 @@ import type {
   AutoEqSolveRequest,
   AutoEqSolveResult,
   CommandError,
+  CommunityCommentDto,
   CommunityListParams,
   CommunityLoginRequest,
   CommunityPreset,
@@ -56,6 +59,7 @@ import type {
   PowerLifecycleStatusDto,
   PublishPresetRequest,
   SleepConfig,
+  StorageCommunityFavoriteEntryDto,
   StudioSnapshotDto,
   StudioThemeId,
   SwitchActionPayload,
@@ -64,28 +68,52 @@ import type {
 import type { LogsStore } from './logs.svelte';
 import type { ToastStore } from './toast.svelte';
 
-const COMMUNITY_FAVORITES_STORAGE_KEY = 'mm3a-studio:community-favorites';
+const KV_KEY_VOLUME_CONTROL_MODE = 'console.volume_control_mode';
+const KV_KEY_VOLUME_UNMUTE_ON_UP = 'console.volume_unmute_on_up';
+const KV_KEY_LOCAL_FAVORITE_IDS = 'community.local_favorite_ids';
+const VOLUME_DELTA_NOTICE_TTL_MS = 2_800;
 
-function loadLocalFavoriteIds(): string[] {
-  if (typeof localStorage === 'undefined') return [];
-  try {
-    const raw = localStorage.getItem(COMMUNITY_FAVORITES_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter((item): item is string => typeof item === 'string' && item.length > 0);
-  } catch {
-    return [];
-  }
+export type VolumeControlMode = 'absolute' | 'relative';
+
+export interface VolumeDeltaNotice {
+  delta: number;
+  resultVolume: number;
+  ts: number;
 }
 
-function saveLocalFavoriteIds(ids: readonly string[]): void {
-  if (typeof localStorage === 'undefined') return;
-  try {
-    localStorage.setItem(COMMUNITY_FAVORITES_STORAGE_KEY, JSON.stringify(ids));
-  } catch {
-    // 忽略受限存储环境的写入限制，保持内存态可用。
-  }
+function presetToFavoriteCacheEntry(
+  preset: CommunityPresetRemoteDto,
+  sortOrder: number,
+): StorageCommunityFavoriteEntryDto {
+  const now = Date.now();
+  return {
+    presetId: preset.id,
+    region: preset.region,
+    title: preset.title || preset.id,
+    author: preset.author ?? '',
+    summary: preset.summary ?? '',
+    preGainDb: clampPreGainDb(preset.preGainDb),
+    bands: preset.bands.map((b, index) => ({
+      index,
+      freqHz: b.freq_hz,
+      q: b.q,
+      gainDb: b.gain_db,
+      filterType: b.filter_type,
+      enabled: b.filter_type !== 'Off',
+    })),
+    tags: [...(preset.tags ?? [])],
+    remoteMeta: {
+      downloads: preset.downloads,
+      likes: preset.likes,
+      favoritesCount: preset.favoritesCount,
+      commentsCount: preset.commentsCount,
+      verified: preset.verified,
+      isFeatured: preset.isFeatured,
+    },
+    sortOrder,
+    syncedAt: now,
+    createdAt: now,
+  };
 }
 
 export interface DeviceStoreOptions {
@@ -99,11 +127,12 @@ export interface DeviceStoreOptions {
 
 export class DeviceStore {
   snapshot = $state.raw<StudioSnapshotDto>(createDisconnectedSnapshot());
-  loading = $state(true);
+  hydrated = $state<boolean>(false);
+  loading = $derived(!this.hydrated);
   lastError = $state<CommandError | null>(null);
   lastActionNotice = $state<ActionNotice | null>(null);
   activeSection = $state<NavSection>('console');
-  isPreviewMode = $state(false);
+  isPreviewMode = $state<boolean>(false);
   communitySession = $state<CommunitySessionDto>({
     signedIn: false,
     region: 'cn',
@@ -115,14 +144,18 @@ export class DeviceStore {
   communityLoading = $state(false);
   communityAuthError = $state<CommandError | null>(null);
   communityError = $state<CommandError | null>(null);
+  communityCommentsError = $state<CommandError | null>(null);
   communityScope = $state<CommunityScope>('all');
-  communitySort = $state<CommunitySortMode>('recommended');
+  communitySort = $state<CommunitySortMode>('downloads');
   communitySelectedTag = $state<string | null>(null);
   communitySearchQuery = $state('');
   communityTags = $state<CommunityTagDto[]>([]);
-  localFavoriteIds = $state<string[]>(loadLocalFavoriteIds());
+  localFavoriteIds = $state<string[]>([]);
+  favoriteCommunityPresets = $state<CommunityPresetRemoteDto[]>([]);
+  hasLoadedFavoritePresets = $state(false);
   private myCommunityPresets = $state<CommunityPresetRemoteDto[]>([]);
   private hasLoadedMyPresets = false;
+  private favoritesFetchPromise: Promise<CommunityPresetRemoteDto[]> | null = null;
   linuxUsbPermission = $state<LinuxUsbPermissionStatusDto | null>(null);
   linuxUsbAuthorizing = $state(false);
   debugRamSnapshot = $state<DebugRamSnapshotDto | null>(null);
@@ -132,6 +165,13 @@ export class DeviceStore {
   pendingVolume = $state<number | null>(null);
   pendingBalanceDb = $state<number | null>(null);
   pendingLedBrightness = $state<number | null>(null);
+
+  /** 主控台音量控制模式（绝对目标定位 vs 相对原子步进），经宿主 L2 存储跨窗同步。 */
+  volumeControlMode = $state<VolumeControlMode>('absolute');
+  /** 相对步进模式下：静音态调大音量时是否自动取消静音，经宿主 L2 存储跨窗同步。 */
+  volumeUnmuteOnUp = $state<boolean>(true);
+  /** 相对步进完成后的短暂增量回执（如 +2 -> 14/16）。 */
+  lastVolumeDeltaNotice = $state<VolumeDeltaNotice | null>(null);
 
   /** 单一策略表驱动的各开关「临时生效 vs 持久保存」当前选择状态。 */
   switchPersistenceModes = $state<Record<SwitchControlId, SwitchPersistenceMode>>(
@@ -151,6 +191,8 @@ export class DeviceStore {
   private unlistenNavigate: (() => void) | null = null;
   private unlistenPower: (() => void) | null = null;
   private unlistenOtaExitBlocked: (() => void) | null = null;
+  private unlistenStorageChanged: (() => void) | null = null;
+  private volumeDeltaNoticeTimer: ReturnType<typeof setTimeout> | null = null;
   private initGeneration = 0;
   private errorSeq = 0;
 
@@ -160,7 +202,7 @@ export class DeviceStore {
   private volumeLastDispatchedSeq = 0;
   private volumeDragging = false;
   private volumeInFlight = false;
-  private volumeQueued: { value: number; seq: number } | null = null;
+  private volumeQueued: { value: number; seq: number; persist: boolean } | null = null;
   private volumeFlushPromise: Promise<boolean> | null = null;
 
   private balanceThrottleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -269,7 +311,18 @@ export class DeviceStore {
       (this.snapshot.capabilities.supports_hid_snapshot ||
         this.snapshot.capabilities.supports_ble_gaia_f31),
   );
+  /** 在线即可在工作台编辑与预览参数均衡曲线（含纯蓝牙态本地调音与 AutoEQ 试算）。 */
   canEditPeq = $derived(this.isOnline);
+  /** 是否具备直接向硬件写入参数均衡的控制通道（需在线且具备 USB 控制链路，排除离线与纯蓝牙态）。 */
+  canWritePeqHardware = $derived(
+    this.isOnline &&
+      this.snapshot.canControlOffTimer &&
+      this.snapshot.transportMode !== 'ble_gaia' &&
+      this.snapshot.transportMode !== 'ble_gatt' &&
+      this.snapshot.transportMode !== 'preview_ble_gatt' &&
+      this.snapshot.transportMode !== 'disconnected' &&
+      this.snapshot.transportMode !== 'powered_off',
+  );
   canSwitchEqPreset = $derived(this.isOnline);
   canTogglePromptTone = $derived(this.isOnline);
   canToggleLdac = $derived(this.isOnline && !this.snapshot.multipointEnabled);
@@ -278,6 +331,49 @@ export class DeviceStore {
   telemetryCodecLabel = $derived(decodeBtCodecLabel(this.snapshot.vu?.bt_codec));
   hubSignedIn = $derived(this.communitySession.signedIn);
   hubAccountName = $derived(this.communitySession.nickname ?? this.communitySession.accountHint);
+  /**
+   * 合并远端云收藏（已登录）与本机收藏的完整收藏预设列表，
+   * 避免受公共列表第一页截断，同时保留访客态或尚未同步的本机收藏。
+   */
+  allFavoriteCommunityPresets = $derived.by<CommunityPresetRemoteDto[]>(() => {
+    const byId = new Map<string, CommunityPresetRemoteDto>();
+    if (this.communitySession.signedIn) {
+      if (this.hasLoadedFavoritePresets) {
+        for (const item of this.favoriteCommunityPresets) {
+          byId.set(item.id, item);
+        }
+      } else {
+        for (const item of this.communityPresets) {
+          if (item.favorited) {
+            byId.set(item.id, item);
+          }
+        }
+      }
+    }
+    for (const id of this.localFavoriteIds) {
+      if (byId.has(id)) continue;
+      const localMatch =
+        this.communityPresets.find((item) => item.id === id) ??
+        this.myCommunityPresets.find((item) => item.id === id);
+      if (localMatch) {
+        byId.set(id, localMatch);
+      }
+    }
+    return [...byId.values()];
+  });
+  staleLocalFavoriteCount = $derived.by<number>(() => {
+    if (this.localFavoriteIds.length === 0) return 0;
+    const knownIds = new Set<string>();
+    for (const item of this.communityPresets) knownIds.add(item.id);
+    for (const item of this.myCommunityPresets) knownIds.add(item.id);
+    for (const item of this.favoriteCommunityPresets) knownIds.add(item.id);
+    if (knownIds.size === 0) return 0;
+    let stale = 0;
+    for (const id of this.localFavoriteIds) {
+      if (!knownIds.has(id)) stale += 1;
+    }
+    return stale;
+  });
   sortedCommunityPresets = $derived.by<CommunityPresetRemoteDto[]>(() => {
     const scope = this.communityScope;
     let source: CommunityPresetRemoteDto[];
@@ -300,7 +396,7 @@ export class DeviceStore {
     } else if (scope === 'featured') {
       source = this.communityPresets.filter((item) => item.isFeatured || item.verified);
     } else if (scope === 'favorites') {
-      source = this.communityPresets.filter((item) => this.isPresetFavorited(item.id));
+      source = [...this.allFavoriteCommunityPresets];
     } else {
       source = [...this.communityPresets];
     }
@@ -377,11 +473,15 @@ export class DeviceStore {
         : INPUT_SOURCE_MAP[this.snapshot.inputSource].ledColorHex,
   );
   /** 离线默认轨虽为保守 Stock125，但未连音箱时绝不误报 `'guarding_flash'`，统一回落待机 `'calm'`。 */
-  assistantMood = $derived<AssistantMood>(this.resolveAssistantMood('starlight-monitor'));
+  assistantMood = $derived<AssistantMood>(this.resolveAssistantMood(DEFAULT_THEME_ID));
 
   constructor(options: DeviceStoreOptions) {
     this.injectedTransport = options.transport ?? null;
     this.transport = options.transport ?? null;
+    // 浏览器开发预览在同步首帧即处于预览模式，消除顶栏轨道切换器异步挂载导致的 CLS 跳变。
+    this.isPreviewMode = options.transport
+      ? options.transport.isPreview
+      : import.meta.env.DEV && !isTauriRuntime();
     this.logs = options.logs;
     this.toast = options.toast;
     this.onPreferencesSynced = options.onPreferencesSynced;
@@ -389,7 +489,7 @@ export class DeviceStore {
     this.onSnapshotSynced = options.onSnapshotSynced;
   }
 
-  resolveAssistantMood(theme: StudioThemeId = 'starlight-monitor', now?: Date): AssistantMood {
+  resolveAssistantMood(theme: StudioThemeId = DEFAULT_THEME_ID, now?: Date): AssistantMood {
     if (theme === 'vdsf-overdrive') {
       return 'secret_overdrive';
     }
@@ -414,7 +514,7 @@ export class DeviceStore {
       now?: Date;
     } = {},
   ): MascotExpression {
-    const theme = options.theme ?? 'starlight-monitor';
+    const theme = options.theme ?? DEFAULT_THEME_ID;
     const baseMood = this.resolveAssistantMood(theme, options.now);
     return deriveMascotExpression({
       baseMood,
@@ -440,7 +540,7 @@ export class DeviceStore {
   async init(): Promise<StudioTransport | null> {
     const gen = ++this.initGeneration;
     this.teardownListenerOnly();
-    this.loading = true;
+    this.hydrated = false;
     this.lastError = null;
 
     try {
@@ -450,6 +550,27 @@ export class DeviceStore {
       }
       this.transport = transport;
       this.isPreviewMode = transport.isPreview;
+
+      if (transport.subscribeStorageChanged) {
+        const unsubStorage = await transport.subscribeStorageChanged((event) => {
+          if (gen !== this.initGeneration) return;
+          if (event.domain === 'all') {
+            void this.reloadFromStorage('all');
+          } else if (event.domain === 'kv_state' && event.namespace === 'console') {
+            void this.reloadFromStorage('console');
+          } else if (
+            event.domain === 'community_favorites' ||
+            (event.domain === 'kv_state' && event.namespace === 'community')
+          ) {
+            void this.reloadFromStorage('favorites');
+          }
+        });
+        if (gen !== this.initGeneration) {
+          unsubStorage();
+          return null;
+        }
+        this.unlistenStorageChanged = unsubStorage;
+      }
 
       const unsub = await transport.subscribeSnapshot((incoming) => {
         if (gen !== this.initGeneration) return;
@@ -507,6 +628,10 @@ export class DeviceStore {
         return null;
       }
       this.applySnapshot(initial);
+      await this.reloadFromStorage('all');
+      if (gen !== this.initGeneration) {
+        return null;
+      }
       void this.refreshLinuxUsbPermission();
       void transport
         .getPowerLifecycleStatus()
@@ -529,7 +654,7 @@ export class DeviceStore {
       return null;
     } finally {
       if (gen === this.initGeneration) {
-        this.loading = false;
+        this.hydrated = true;
       }
     }
   }
@@ -546,6 +671,10 @@ export class DeviceStore {
     if (this.volumeThrottleTimer) {
       clearTimeout(this.volumeThrottleTimer);
       this.volumeThrottleTimer = null;
+    }
+    if (this.volumeDeltaNoticeTimer) {
+      clearTimeout(this.volumeDeltaNoticeTimer);
+      this.volumeDeltaNoticeTimer = null;
     }
     if (this.balanceThrottleTimer) {
       clearTimeout(this.balanceThrottleTimer);
@@ -574,6 +703,138 @@ export class DeviceStore {
       this.unlistenOtaExitBlocked();
       this.unlistenOtaExitBlocked = null;
     }
+    if (this.unlistenStorageChanged) {
+      this.unlistenStorageChanged();
+      this.unlistenStorageChanged = null;
+    }
+  }
+
+  async reloadFromStorage(scope: 'all' | 'console' | 'favorites' = 'all'): Promise<void> {
+    const transport = this.transport;
+    if (!transport) return;
+    if ((scope === 'all' || scope === 'console') && transport.storageGetKvNamespace) {
+      try {
+        const entries = await transport.storageGetKvNamespace('console');
+        const modeEntry = entries.find((e) => e.key === KV_KEY_VOLUME_CONTROL_MODE);
+        if (modeEntry) {
+          this.volumeControlMode = modeEntry.value === 'relative' ? 'relative' : 'absolute';
+        }
+        const unmuteEntry = entries.find((e) => e.key === KV_KEY_VOLUME_UNMUTE_ON_UP);
+        if (unmuteEntry && typeof unmuteEntry.value === 'boolean') {
+          this.volumeUnmuteOnUp = unmuteEntry.value;
+        }
+      } catch (err) {
+        const normalized = normalizeCommandError(err);
+        this.logs.push('WARN', 'STORAGE', `reload console prefs failed: ${normalized.message}`);
+      }
+    }
+    if (scope === 'all' || scope === 'favorites') {
+      const mergedIds = new Set<string>();
+      if (transport.storageListCommunityFavorites) {
+        try {
+          const cached = await transport.storageListCommunityFavorites();
+          for (const entry of cached) {
+            mergedIds.add(entry.presetId);
+          }
+        } catch (err) {
+          const normalized = normalizeCommandError(err);
+          this.logs.push('WARN', 'STORAGE', `reload favorite cache failed: ${normalized.message}`);
+        }
+      }
+      if (transport.storageGetKvNamespace) {
+        try {
+          const entries = await transport.storageGetKvNamespace('community');
+          const idsEntry = entries.find((e) => e.key === KV_KEY_LOCAL_FAVORITE_IDS);
+          if (idsEntry && Array.isArray(idsEntry.value)) {
+            for (const item of idsEntry.value) {
+              if (typeof item === 'string' && item.length > 0) {
+                mergedIds.add(item);
+              }
+            }
+          }
+        } catch (err) {
+          const normalized = normalizeCommandError(err);
+          this.logs.push(
+            'WARN',
+            'STORAGE',
+            `reload local favorite ids failed: ${normalized.message}`,
+          );
+        }
+      }
+      this.localFavoriteIds = Array.from(mergedIds);
+    }
+  }
+
+  private persistLocalFavorites(ids: readonly string[]): void {
+    const transport = this.transport;
+    if (!transport) return;
+    if (transport.storageSetKvEntry) {
+      void transport
+        .storageSetKvEntry(KV_KEY_LOCAL_FAVORITE_IDS, 'community', [...ids])
+        .catch(() => undefined);
+    }
+    if (transport.storageSyncCommunityFavorites) {
+      const presetMap = new Map<string, CommunityPresetRemoteDto>();
+      for (const p of this.favoriteCommunityPresets) presetMap.set(p.id, p);
+      for (const p of this.communityPresets) {
+        if (!presetMap.has(p.id)) presetMap.set(p.id, p);
+      }
+      const cacheEntries: StorageCommunityFavoriteEntryDto[] = [];
+      ids.forEach((id, idx) => {
+        const preset = presetMap.get(id);
+        if (preset && preset.bands.length > 0) {
+          cacheEntries.push(presetToFavoriteCacheEntry(preset, idx));
+        }
+      });
+      if (cacheEntries.length > 0) {
+        void transport.storageSyncCommunityFavorites(cacheEntries, null).catch(() => undefined);
+      }
+    }
+  }
+
+  setVolumeControlMode(mode: VolumeControlMode): void {
+    if (this.volumeControlMode === mode) return;
+    this.volumeControlMode = mode;
+    if (this.transport?.storageSetKvEntry) {
+      void this.transport
+        .storageSetKvEntry(KV_KEY_VOLUME_CONTROL_MODE, 'console', mode)
+        .catch(() => undefined);
+    }
+  }
+
+  setVolumeUnmuteOnUp(enabled: boolean): void {
+    if (this.volumeUnmuteOnUp === enabled) return;
+    this.volumeUnmuteOnUp = enabled;
+    if (this.transport?.storageSetKvEntry) {
+      void this.transport
+        .storageSetKvEntry(KV_KEY_VOLUME_UNMUTE_ON_UP, 'console', enabled)
+        .catch(() => undefined);
+    }
+  }
+
+  private recordVolumeDeltaNotice(delta: number, resultVolume: number): void {
+    this.lastVolumeDeltaNotice = {
+      delta,
+      resultVolume,
+      ts: Date.now(),
+    };
+    if (this.volumeDeltaNoticeTimer) {
+      clearTimeout(this.volumeDeltaNoticeTimer);
+    }
+    this.volumeDeltaNoticeTimer = setTimeout(() => {
+      this.volumeDeltaNoticeTimer = null;
+      this.lastVolumeDeltaNotice = null;
+    }, VOLUME_DELTA_NOTICE_TTL_MS);
+  }
+
+  private shouldPersistAbsoluteVolume(): boolean {
+    const entry = policyEntryForTrack('master_volume', this.snapshot.firmwareTrack, {
+      pureBle: this.isPureBleConnection,
+    });
+    return (
+      entry.policy === 'dual_mode' &&
+      this.getSwitchPersistenceMode('master_volume') === 'persistent'
+    );
   }
 
   /** 单调 revision 门控：仅接受 revision >= 当前值的快照，丢弃乱序旧包。 */
@@ -739,29 +1000,33 @@ export class DeviceStore {
     }
     if (this.volumeInFlight) {
       if (this.pendingVolume !== null && this.volumeSeq > this.volumeLastDispatchedSeq) {
-        this.volumeQueued = { value: this.pendingVolume, seq: this.volumeSeq };
+        this.volumeQueued = { value: this.pendingVolume, seq: this.volumeSeq, persist: false };
       }
       await this.volumeFlushPromise;
       return;
     }
     if (this.pendingVolume !== null) {
       if (this.volumeLastDispatchedSeq < this.volumeSeq) {
-        await this.dispatchVolumeSingleFlight(this.pendingVolume, this.volumeSeq);
+        await this.dispatchVolumeSingleFlight(this.pendingVolume, this.volumeSeq, false);
       } else {
         this.pendingVolume = null;
       }
     }
   }
 
-  private dispatchVolumeSingleFlight(value: number, seq: number): Promise<boolean> {
+  private dispatchVolumeSingleFlight(
+    value: number,
+    seq: number,
+    persist = false,
+  ): Promise<boolean> {
     if (this.volumeInFlight) {
-      this.volumeQueued = { value, seq };
+      this.volumeQueued = { value, seq, persist };
       return this.volumeFlushPromise ?? Promise.resolve(true);
     }
     this.volumeInFlight = true;
     const promise = (async (): Promise<boolean> => {
       let lastOk = true;
-      let next: { value: number; seq: number } | null = { value, seq };
+      let next: { value: number; seq: number; persist: boolean } | null = { value, seq, persist };
       try {
         while (next) {
           const current = next;
@@ -769,12 +1034,15 @@ export class DeviceStore {
           this.volumeLastDispatchedSeq = current.seq;
           lastOk = await this.runCommand(
             'MASTER_VOL',
-            (t) => t.setMasterVolume(current.value),
+            (t) =>
+              current.persist
+                ? t.setMasterVolume(current.value, true)
+                : t.setMasterVolume(current.value, false),
             (snap) => {
               this.logs.push(
                 'I2C',
                 'ACM8625S',
-                `MasterVol=${snap.masterVolume}/${snap.masterVolumeMax} (${snap.volumeDb.toFixed(1)} dB)`,
+                `MasterVol=${snap.masterVolume}/${snap.masterVolumeMax} (${snap.volumeDb.toFixed(1)} dB, ${current.persist ? 'persistent' : 'temporary'})`,
               );
             },
           );
@@ -785,7 +1053,7 @@ export class DeviceStore {
             this.pendingVolume !== null &&
             !this.volumeThrottleTimer
           ) {
-            next = { value: this.pendingVolume, seq: this.volumeSeq };
+            next = { value: this.pendingVolume, seq: this.volumeSeq, persist: false };
           } else {
             next = null;
           }
@@ -807,7 +1075,7 @@ export class DeviceStore {
     return promise;
   }
 
-  async setMasterVolume(volume: number): Promise<boolean> {
+  async setMasterVolume(volume: number, persist = false): Promise<boolean> {
     if (this.volumeThrottleTimer) {
       clearTimeout(this.volumeThrottleTimer);
       this.volumeThrottleTimer = null;
@@ -833,10 +1101,10 @@ export class DeviceStore {
     }
     this.pendingVolume = clamped;
     const seq = ++this.volumeSeq;
-    return this.dispatchVolumeSingleFlight(clamped, seq);
+    return this.dispatchVolumeSingleFlight(clamped, seq, persist);
   }
 
-  /** 高频拖动滑块时节流下发，并通过 seq + 指针锁 + single-flight 队列防止回跳。 */
+  /** 高频拖动滑块时节流下发，并通过 seq + 指针锁 + single-flight 队列防止回跳（拖动期间恒定临时生效）。 */
   previewMasterVolume(volume: number): void {
     if (!this.canControlMasterVolume) return;
     const clamped = Math.round(Math.max(0, Math.min(PEQ_LIMITS.MASTER_VOL_MAX, volume)));
@@ -846,17 +1114,18 @@ export class DeviceStore {
     this.volumeThrottleTimer = setTimeout(() => {
       this.volumeThrottleTimer = null;
       if (this.pendingVolume !== null) {
-        void this.dispatchVolumeSingleFlight(this.pendingVolume, this.volumeSeq);
+        void this.dispatchVolumeSingleFlight(this.pendingVolume, this.volumeSeq, false);
       }
     }, UI_THROTTLE_MS.VOLUME);
   }
 
   async commitMasterVolume(volume: number): Promise<boolean> {
     this.volumeDragging = false;
-    return this.setMasterVolume(volume);
+    const persist = this.shouldPersistAbsoluteVolume();
+    return this.setMasterVolume(volume, persist);
   }
 
-  /** 相对主音量步进（支持 -2 / -1 / +1 / +2），同步遵循 ADR-002 防磨损拦截与单调 revision 更新。 */
+  /** 相对主音量步进（支持 -3/-2/-1/+1/+2/+3），透传 `volumeUnmuteOnUp` 并记录实时增量回执。 */
   async stepMasterVolume(delta: number): Promise<boolean> {
     if (this.volumeThrottleTimer) {
       clearTimeout(this.volumeThrottleTimer);
@@ -881,14 +1150,16 @@ export class DeviceStore {
       return false;
     }
     this.pendingVolume = null;
+    const unmuteOnUp = this.volumeUnmuteOnUp;
     return this.runCommand(
       'MASTER_VOL_STEP',
-      (t) => t.stepMasterVolume(delta),
+      (t) => t.stepMasterVolume(delta, unmuteOnUp),
       (snap) => {
+        this.recordVolumeDeltaNotice(delta, snap.masterVolume);
         this.logs.push(
           'I2C',
           'ACM8625S',
-          `MasterVol step(${delta > 0 ? `+${delta}` : delta}) -> ${snap.masterVolume}/${snap.masterVolumeMax} (${snap.volumeDb.toFixed(1)} dB)`,
+          `MasterVol step(${delta > 0 ? `+${delta}` : delta}, unmuteOnUp=${unmuteOnUp ? '1' : '0'}) -> ${snap.masterVolume}/${snap.masterVolumeMax} (${snap.volumeDb.toFixed(1)} dB)`,
         );
         this.notify({ kind: 'volume_stepped', delta, volume: snap.masterVolume });
       },
@@ -1218,21 +1489,19 @@ export class DeviceStore {
       filter_type: 'Peaking',
     }));
     const headroom = recommendedPreGainDb(nextBands, this.snapshot.stream.sampleRateHz);
-    const ok = await this.runCommand(
+    const persist = this.getSwitchPersistenceMode('peq_profile') === 'persistent';
+    await this.runCommand(
       'MOONDROP_HUB',
-      (t) => t.applyPeqBands(nextBands, headroom, true),
+      (t) => t.applyPeqBands(nextBands, headroom, persist),
       () => {
         this.logs.push(
           'INFO',
           'MOONDROP_HUB',
-          `Applied preset "${preset.id}" (headroom=${headroom.toFixed(1)} dB)`,
+          `Applied preset "${preset.id}" (headroom=${headroom.toFixed(1)} dB, persist=${persist})`,
         );
         this.notify({ kind: 'community_preset_applied', presetId: preset.id });
       },
     );
-    if (!ok) {
-      this.notify({ kind: 'community_preset_failed' });
-    }
   }
 
   beginLedBrightnessDrag(): void {
@@ -1477,17 +1746,6 @@ export class DeviceStore {
     );
   }
 
-  async toggleMultipoint(): Promise<void> {
-    const next = !this.snapshot.multipointEnabled;
-    await this.runCommand(
-      'BT_MULTIPOINT',
-      (t) => t.setMultipointEnabled(next),
-      () => {
-        this.logs.push('USB', 'BT_MULTIPOINT', `BT_MULTIPOINT=${next ? 'ON' : 'OFF'}`);
-      },
-    );
-  }
-
   async switchFirmwareTrackPreview(track: FirmwareTrack): Promise<void> {
     const transport = this.transport;
     if (!transport?.setFirmwareTrackPreview) return;
@@ -1622,9 +1880,16 @@ export class DeviceStore {
 
   isPresetFavorited(presetId: string): boolean {
     if (this.communitySession.signedIn) {
-      const found = this.communityPresets.find((item) => item.id === presetId);
-      if (found) {
-        return found.favorited;
+      if (this.favoriteCommunityPresets.some((item) => item.id === presetId)) {
+        return true;
+      }
+      if (!this.hasLoadedFavoritePresets) {
+        const found =
+          this.communityPresets.find((item) => item.id === presetId) ??
+          this.myCommunityPresets.find((item) => item.id === presetId);
+        if (found?.favorited) {
+          return true;
+        }
       }
     }
     return this.localFavoriteIds.includes(presetId);
@@ -1635,7 +1900,7 @@ export class DeviceStore {
     if (scope === 'mine' && this.communitySession.signedIn && this.transport) {
       void this.loadMyCommunityPresets();
     } else if (scope === 'favorites' && this.communitySession.signedIn && this.transport) {
-      void this.syncRemoteFavorites();
+      void this.refreshFavoriteCommunityPresets();
     }
   }
 
@@ -1672,20 +1937,62 @@ export class DeviceStore {
     }
   }
 
-  private async syncRemoteFavorites(): Promise<void> {
-    const favs = await this.runCommunityQuery((t) => t.listCommunityFavorites());
-    if (!favs) return;
-    const favIdSet = new Set(favs.map((item) => item.id));
-    this.communityPresets = this.communityPresets.map((item) =>
-      favIdSet.has(item.id) !== item.favorited
-        ? { ...item, favorited: favIdSet.has(item.id) }
-        : item,
-    );
-    const existingIds = new Set(this.communityPresets.map((item) => item.id));
-    const missingFavs = favs.filter((item) => !existingIds.has(item.id));
-    if (missingFavs.length > 0) {
-      this.communityPresets = [...this.communityPresets, ...missingFavs];
+  async refreshFavoriteCommunityPresets(): Promise<CommunityPresetRemoteDto[]> {
+    if (!this.transport || !this.communitySession.signedIn) {
+      return this.allFavoriteCommunityPresets;
     }
+    if (this.favoritesFetchPromise) {
+      return this.favoritesFetchPromise;
+    }
+    const task = (async (): Promise<CommunityPresetRemoteDto[]> => {
+      this.communityLoading = true;
+      try {
+        const favs = await this.runCommunityQuery((t) => t.listCommunityFavorites());
+        if (!favs) {
+          return this.favoriteCommunityPresets;
+        }
+        const normalized = favs.map((item) => ({ ...item, favorited: true }));
+        this.favoriteCommunityPresets = normalized;
+        this.hasLoadedFavoritePresets = true;
+        const favIdSet = new Set(normalized.map((item) => item.id));
+        this.communityPresets = this.communityPresets.map((item) =>
+          favIdSet.has(item.id) !== item.favorited
+            ? { ...item, favorited: favIdSet.has(item.id) }
+            : item,
+        );
+        this.myCommunityPresets = this.myCommunityPresets.map((item) =>
+          favIdSet.has(item.id) !== item.favorited
+            ? { ...item, favorited: favIdSet.has(item.id) }
+            : item,
+        );
+        this.communitySession = {
+          ...this.communitySession,
+          favoritesCount: normalized.length,
+        };
+        return normalized;
+      } finally {
+        this.communityLoading = false;
+        this.favoritesFetchPromise = null;
+      }
+    })();
+    this.favoritesFetchPromise = task;
+    return task;
+  }
+
+  pruneStaleLocalFavorites(): number {
+    if (this.localFavoriteIds.length === 0) return 0;
+    const knownIds = new Set<string>();
+    for (const item of this.communityPresets) knownIds.add(item.id);
+    for (const item of this.myCommunityPresets) knownIds.add(item.id);
+    for (const item of this.favoriteCommunityPresets) knownIds.add(item.id);
+    if (knownIds.size === 0) return 0;
+    const kept = this.localFavoriteIds.filter((id) => knownIds.has(id));
+    const removed = this.localFavoriteIds.length - kept.length;
+    if (removed > 0) {
+      this.localFavoriteIds = kept;
+      this.persistLocalFavorites(kept);
+    }
+    return removed;
   }
 
   async loadCommunityTags(): Promise<CommunityTagDto[]> {
@@ -1781,16 +2088,30 @@ export class DeviceStore {
           this.hasLoadedMyPresets = true;
         }
         if (favsRes.status === 'fulfilled') {
-          const favIds = new Set(favsRes.value.map((item) => item.id));
+          const normalizedFavs = favsRes.value.map((item) => ({ ...item, favorited: true }));
+          this.favoriteCommunityPresets = normalizedFavs;
+          this.hasLoadedFavoritePresets = true;
+          const favIds = new Set(normalizedFavs.map((item) => item.id));
           this.communityPresets = this.communityPresets.map((item) =>
             favIds.has(item.id) !== item.favorited
               ? { ...item, favorited: favIds.has(item.id) }
               : item,
           );
+          this.myCommunityPresets = this.myCommunityPresets.map((item) =>
+            favIds.has(item.id) !== item.favorited
+              ? { ...item, favorited: favIds.has(item.id) }
+              : item,
+          );
+          this.communitySession = {
+            ...this.communitySession,
+            favoritesCount: normalizedFavs.length,
+          };
         }
       } else {
         this.myCommunityPresets = [];
         this.hasLoadedMyPresets = false;
+        this.favoriteCommunityPresets = [];
+        this.hasLoadedFavoritePresets = false;
       }
 
       if (batchError) {
@@ -1862,6 +2183,11 @@ export class DeviceStore {
       `Session authenticated (region=${session.region}, authMode=${req.authMode})`,
     );
     this.notify({ kind: 'community_signed_in', region: session.region });
+    if (this.communityScope === 'favorites') {
+      void this.refreshFavoriteCommunityPresets();
+    } else if (this.communityScope === 'mine') {
+      void this.loadMyCommunityPresets();
+    }
     return true;
   }
 
@@ -1906,6 +2232,8 @@ export class DeviceStore {
     this.communityAuthError = null;
     this.myCommunityPresets = [];
     this.hasLoadedMyPresets = false;
+    this.favoriteCommunityPresets = [];
+    this.hasLoadedFavoritePresets = false;
     this.logs.push('INFO', 'MOONDROP_HUB', 'Signed out of MOONDROP Hub');
     this.notify({ kind: 'community_signed_out' });
     return true;
@@ -1920,6 +2248,9 @@ export class DeviceStore {
     this.myCommunityPresets = this.myCommunityPresets.map((item) =>
       item.id === presetId ? { ...item, liked: result.liked, likes: result.likes } : item,
     );
+    this.favoriteCommunityPresets = this.favoriteCommunityPresets.map((item) =>
+      item.id === presetId ? { ...item, liked: result.liked, likes: result.likes } : item,
+    );
     return true;
   }
 
@@ -1928,6 +2259,7 @@ export class DeviceStore {
       const result = await this.runCommunityQuery((t) => t.toggleCommunityFavorite(presetId));
       if (!result) return false;
       const prevItem =
+        this.favoriteCommunityPresets.find((item) => item.id === presetId) ??
         this.communityPresets.find((item) => item.id === presetId) ??
         this.myCommunityPresets.find((item) => item.id === presetId);
       const prevFavorited = prevItem
@@ -1945,13 +2277,34 @@ export class DeviceStore {
           ? { ...item, favorited: result.favorited, favoritesCount: result.favoritesCount }
           : item,
       );
+      if (result.favorited) {
+        const existsInFavs = this.favoriteCommunityPresets.some((item) => item.id === presetId);
+        if (existsInFavs) {
+          this.favoriteCommunityPresets = this.favoriteCommunityPresets.map((item) =>
+            item.id === presetId
+              ? { ...item, favorited: true, favoritesCount: result.favoritesCount }
+              : item,
+          );
+        } else if (prevItem) {
+          this.favoriteCommunityPresets = [
+            { ...prevItem, favorited: true, favoritesCount: result.favoritesCount },
+            ...this.favoriteCommunityPresets,
+          ];
+        }
+      } else {
+        this.favoriteCommunityPresets = this.favoriteCommunityPresets.filter(
+          (item) => item.id !== presetId,
+        );
+      }
       const nextLocal = result.favorited
         ? Array.from(new Set([...this.localFavoriteIds, presetId]))
         : this.localFavoriteIds.filter((id) => id !== presetId);
       this.localFavoriteIds = nextLocal;
-      saveLocalFavoriteIds(nextLocal);
+      this.persistLocalFavorites(nextLocal);
 
-      const knownFavCount = this.communityPresets.filter((item) => item.favorited).length;
+      const knownFavCount = this.hasLoadedFavoritePresets
+        ? this.favoriteCommunityPresets.length
+        : this.communityPresets.filter((item) => item.favorited).length;
       const currentSessionCount = this.communitySession.favoritesCount;
       let nextSessionFavCount: number;
       if (typeof currentSessionCount === 'number') {
@@ -1974,7 +2327,7 @@ export class DeviceStore {
       ? this.localFavoriteIds.filter((id) => id !== presetId)
       : [...this.localFavoriteIds, presetId];
     this.localFavoriteIds = nextLocal;
-    saveLocalFavoriteIds(nextLocal);
+    this.persistLocalFavorites(nextLocal);
     this.communityPresets = this.communityPresets.map((item) =>
       item.id === presetId
         ? {
@@ -1987,6 +2340,57 @@ export class DeviceStore {
     return true;
   }
 
+  async loadCommunityComments(presetId: string): Promise<CommunityCommentDto[]> {
+    if (!this.transport) {
+      const err = this.tagCommunityError({
+        code: 'DEVICE_NOT_FOUND',
+        message: 'Transport is not initialized yet',
+        recoverable: true,
+        details: { reason: 'no_transport' },
+      });
+      this.communityCommentsError = err;
+      throw err;
+    }
+    this.communityCommentsError = null;
+    try {
+      return await this.transport.listCommunityComments(presetId);
+    } catch (err) {
+      const normalized = this.tagCommunityError(normalizeCommandError(err));
+      this.communityCommentsError = normalized;
+      this.logs.push('WARN', 'MOONDROP_HUB', `${normalized.code}: ${normalized.message}`);
+      throw normalized;
+    }
+  }
+
+  async postCommunityComment(presetId: string, content: string): Promise<CommunityCommentDto> {
+    if (!this.transport) {
+      const err = this.tagCommunityError({
+        code: 'DEVICE_NOT_FOUND',
+        message: 'Transport is not initialized yet',
+        recoverable: true,
+        details: { reason: 'no_transport' },
+      });
+      this.communityCommentsError = err;
+      throw err;
+    }
+    this.communityCommentsError = null;
+    try {
+      const created = await this.transport.postCommunityComment(presetId, content);
+      const incrementCount = (item: CommunityPresetRemoteDto): CommunityPresetRemoteDto =>
+        item.id === presetId ? { ...item, commentsCount: item.commentsCount + 1 } : item;
+      this.communityPresets = this.communityPresets.map(incrementCount);
+      this.favoriteCommunityPresets = this.favoriteCommunityPresets.map(incrementCount);
+      this.myCommunityPresets = this.myCommunityPresets.map(incrementCount);
+      this.logs.push('INFO', 'MOONDROP_HUB', `Posted comment on preset "${presetId}"`);
+      return created;
+    } catch (err) {
+      const normalized = this.tagCommunityError(normalizeCommandError(err));
+      this.communityCommentsError = normalized;
+      this.logs.push('WARN', 'MOONDROP_HUB', `${normalized.code}: ${normalized.message}`);
+      throw normalized;
+    }
+  }
+
   async deleteMyCommunityPreset(presetId: string): Promise<boolean> {
     const ok = await this.runCommunityQuery(async (t) => {
       await t.deleteCommunityPreset(presetId);
@@ -1995,6 +2399,13 @@ export class DeviceStore {
     if (!ok) return false;
     this.communityPresets = this.communityPresets.filter((item) => item.id !== presetId);
     this.myCommunityPresets = this.myCommunityPresets.filter((item) => item.id !== presetId);
+    this.favoriteCommunityPresets = this.favoriteCommunityPresets.filter(
+      (item) => item.id !== presetId,
+    );
+    if (this.localFavoriteIds.includes(presetId)) {
+      this.localFavoriteIds = this.localFavoriteIds.filter((id) => id !== presetId);
+      this.persistLocalFavorites(this.localFavoriteIds);
+    }
     if (this.communitySession.signedIn) {
       const currentCount = this.communitySession.publishedCount ?? this.myCommunityPresets.length;
       this.communitySession = {
@@ -2044,22 +2455,20 @@ export class DeviceStore {
         recommendedPreGainDb(preset.bands, this.snapshot.stream.sampleRateHz),
       ),
     );
-    const ok = await this.runCommand(
+    const persist = this.getSwitchPersistenceMode('peq_profile') === 'persistent';
+    // 失败时由 runCommand -> recordError 统一推送单条错误 Toast，绝不追加第二条 community_preset_failed。
+    return this.runCommand(
       'MOONDROP_HUB',
-      (t) => t.applyPeqBands(preset.bands, safePreGain, true),
+      (t) => t.applyPeqBands(preset.bands, safePreGain, persist),
       () => {
         this.logs.push(
           'INFO',
           'MOONDROP_HUB',
-          `Applied remote preset "${preset.id}" (preGain=${safePreGain.toFixed(1)} dB)`,
+          `Applied remote preset "${preset.id}" (preGain=${safePreGain.toFixed(1)} dB, persist=${persist})`,
         );
         this.notify({ kind: 'community_remote_preset_applied', title: preset.title });
       },
     );
-    if (!ok) {
-      this.notify({ kind: 'community_preset_failed' });
-    }
-    return ok;
   }
 
   async btEnterPairing(): Promise<boolean> {

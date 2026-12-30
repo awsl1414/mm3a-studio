@@ -705,7 +705,7 @@ fn cli_volume_delta_mute_toggle_persistence_flags_and_debug_subcommands() {
 
 #[test]
 fn protocol_nvram_ext_encode_and_decode_align_with_w2_layout() {
-    // 1. 正常编码与往返解码（D-01 / D-16：magic=0x4532 "2E" LE, bit0=multipoint, bit1=bt_game, 7 B reserved=0）
+    // 1. 正常编码与往返解码（magic=0x4532 "2E" LE, bit0=multipoint, bit1=bt_game, 7 B reserved=0）
     let enc = bin()
         .args([
             "protocol",
@@ -767,4 +767,107 @@ fn protocol_nvram_ext_encode_and_decode_align_with_w2_layout() {
     let bad_crc_env = parse_and_validate_envelope(&bad_crc);
     assert_eq!(bad_crc_env["ok"], false);
     assert_eq!(bad_crc_env["error"]["code"], "PROTOCOL_ERROR");
+}
+
+#[test]
+fn cli_v2_lite_mock_enforces_feature_matrix_and_lr_persistent_only() {
+    // 1. v2lite 允许 5 路输入切换、持久 L/R 反转与易失 PRE_GAIN
+    for src in ["bluetooth", "usb", "aux", "optical", "coax"] {
+        let out = bin()
+            .args([
+                "device",
+                "--backend",
+                "mock",
+                "--mock-track",
+                "v2lite",
+                "set-source",
+                src,
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        let env = parse_and_validate_envelope(&out);
+        assert_eq!(env["ok"], true, "v2lite 应支持切换至 {src}");
+    }
+
+    let lr_persist = bin()
+        .args([
+            "device",
+            "--backend",
+            "mock",
+            "--mock-track",
+            "v2lite",
+            "lr-reverse",
+            "on",
+            "--persist",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    let lr_persist_env = parse_and_validate_envelope(&lr_persist);
+    assert_eq!(lr_persist_env["ok"], true);
+
+    // v2lite 下请求 L/R 临时模式必须被拒收（与 mm3a-core / switch_persistence_policy_for_track 对齐）
+    let lr_temp = bin()
+        .args([
+            "device",
+            "--backend",
+            "mock",
+            "--mock-track",
+            "v2lite",
+            "lr-reverse",
+            "on",
+            "--temporary",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    let lr_temp_env = parse_and_validate_envelope(&lr_temp);
+    assert_eq!(lr_temp_env["ok"], false);
+    assert_eq!(lr_temp_env["error"]["code"], "UNSUPPORTED_CAPABILITY");
+    assert_eq!(
+        lr_temp_env["error"]["details"]["feature"],
+        "lr_reverse_temporary"
+    );
+
+    // 2. v2lite 下 v2-full 独占的 HID 0x24 主音量与静音必须明确返回 UNSUPPORTED_CAPABILITY
+    for args in [
+        vec![
+            "device",
+            "--backend",
+            "mock",
+            "--mock-track",
+            "v2lite",
+            "volume",
+            "--set",
+            "10",
+            "--json",
+        ],
+        vec![
+            "device",
+            "--backend",
+            "mock",
+            "--mock-track",
+            "v2lite",
+            "volume",
+            "--mute",
+            "toggle",
+            "--json",
+        ],
+        vec![
+            "device",
+            "--backend",
+            "mock",
+            "--mock-track",
+            "v2lite",
+            "set-auto-sleep",
+            "off",
+            "--json",
+        ],
+    ] {
+        let out = bin().args(args).output().unwrap();
+        let env = parse_and_validate_envelope(&out);
+        assert_eq!(env["ok"], false);
+        assert_eq!(env["error"]["code"], "UNSUPPORTED_CAPABILITY");
+    }
 }

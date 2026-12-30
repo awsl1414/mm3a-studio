@@ -311,9 +311,13 @@ impl From<CoreError> for CliError {
                 err.to_string(),
                 Some(json!({ "operation": operation, "timeoutMs": timeout_ms })),
             ),
-            CoreError::InvalidPeqBandCount { actual } => {
-                Self::invalid_args(err.to_string(), Some(json!({ "actualBandCount": actual })))
-            }
+            CoreError::InvalidPeqBandCount { expected, actual } => Self::invalid_args(
+                err.to_string(),
+                Some(json!({
+                    "expectedBandCount": expected,
+                    "actualBandCount": actual
+                })),
+            ),
             CoreError::InvalidPeqBands { ref reason } => {
                 Self::invalid_args(err.to_string(), Some(json!({ "reason": reason })))
             }

@@ -231,7 +231,7 @@ async function handleSleepTimeoutCommit(minutes: number): Promise<void> {
             {displayedRgbHex}
           </span>
           <div
-            class="h-7 w-7 shrink-0 rounded-full border border-studio-border transition-all"
+            class="h-7 w-7 shrink-0 rounded-full border border-studio-border transition-[background-color,box-shadow,border-color] duration-150"
             style={`background:${previewLedDotHex}; box-shadow: ${
               ledBlackout ? 'none' : `0 0 12px ${previewLedDotHex}`
             };`}
@@ -439,13 +439,20 @@ async function handleSleepTimeoutCommit(minutes: number): Promise<void> {
           <SettingRow
             surface="plain"
             title={m.lightSleep.sleepAndLabs.offTimerTitle}
-            description={m.lightSleep.sleepAndLabs.offTimerDesc}
+            description={deviceStore.isOnline && !deviceStore.canControlOffTimer
+              ? m.lightSleep.sleepAndLabs.offTimerPureBleDisabledHint
+              : m.lightSleep.sleepAndLabs.offTimerDesc}
           >
             {#snippet icon()}
               <Timer class="h-3.5 w-3.5 text-accent-cyan" />
             {/snippet}
             {#snippet badge()}
               <PersistencePolicyControl switchId="off_timer" />
+              {#if deviceStore.isOnline && !deviceStore.canControlOffTimer}
+                <span class="rounded border border-accent-amber/40 bg-accent-amber/10 px-1.5 py-0.5 text-[10px] text-accent-amber">
+                  {m.lightSleep.sleepAndLabs.offTimerUsbOnlyBadge}
+                </span>
+              {/if}
             {/snippet}
             {#snippet control()}
               <StudioSwitch
@@ -539,8 +546,8 @@ async function handleSleepTimeoutCommit(minutes: number): Promise<void> {
             slotName="boot-default-input"
             accent="emerald"
             disabled={!deviceStore.canControlBootConfig}
-            trackClass="gap-1 p-1"
-            itemClass="flex items-center justify-center rounded-lg px-2.5 py-1 text-xs font-medium"
+            trackClass="w-full gap-0.5 p-1"
+            itemClass="flex flex-auto items-center justify-center whitespace-nowrap rounded-lg px-2 py-1 text-[11px] font-medium"
             onChange={(next) =>
               void deviceStore.setBootDefaultInput(next === 'follow_last' ? null : next)}
           >
@@ -560,13 +567,13 @@ async function handleSleepTimeoutCommit(minutes: number): Promise<void> {
           </LiquidGlassSegment>
         </div>
 
-        <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+        <div class="grid grid-cols-1 gap-2.5 2xl:grid-cols-2">
           <SettingRow
             title={m.lightSleep.sleepAndLabs.ldacTitle}
             description={deviceStore.snapshot.multipointEnabled
               ? m.lightSleep.sleepAndLabs.ldacMultipointDisabledHint
               : m.lightSleep.sleepAndLabs.ldacDesc}
-            class="px-3 py-2.5"
+            class="px-3.5 py-2.5"
           >
             {#snippet icon()}
               <Bluetooth class="h-4 w-4 text-led-bt" />
@@ -586,7 +593,7 @@ async function handleSleepTimeoutCommit(minutes: number): Promise<void> {
             description={deviceStore.snapshot.multipointEnabled
               ? m.lightSleep.sleepAndLabs.multipointActiveBadge
               : m.lightSleep.sleepAndLabs.multipointDesc}
-            class="px-3 py-2.5"
+            class="px-3.5 py-2.5"
           >
             {#snippet icon()}
               <Sparkles class="h-4 w-4 text-accent-cyan" />
@@ -665,7 +672,7 @@ async function handleSleepTimeoutCommit(minutes: number): Promise<void> {
       type="button"
       disabled={multipointSubmitting}
       onclick={() => handleMultipointOpenChange(false)}
-      class="studio-focus-ring studio-disabled-surface rounded-xl border border-studio-border bg-studio-surface px-3.5 py-1.5 text-xs font-medium text-studio-muted hover:text-studio-ink"
+      class="studio-btn-secondary studio-focus-ring studio-disabled-surface rounded-xl border border-studio-border bg-studio-surface px-3.5 py-1.5 text-xs font-medium text-studio-muted hover:text-studio-ink"
     >
       {m.lightSleep.sleepAndLabs.multipointCancel}
     </button>
@@ -673,7 +680,7 @@ async function handleSleepTimeoutCommit(minutes: number): Promise<void> {
       type="button"
       disabled={!multipointAckRisk || !multipointDisableLdac || multipointSubmitting}
       onclick={() => void confirmEnableMultipointLabs()}
-      class="studio-focus-ring studio-disabled-accent rounded-xl border border-transparent bg-accent-amber px-3.5 py-1.5 text-xs font-semibold text-studio-on-accent transition-opacity hover:opacity-90"
+      class="studio-btn-primary studio-focus-ring studio-disabled-accent rounded-xl border border-transparent bg-accent-amber px-3.5 py-1.5 text-xs font-semibold text-studio-on-accent"
     >
       {m.lightSleep.sleepAndLabs.multipointConfirmEnable}
     </button>

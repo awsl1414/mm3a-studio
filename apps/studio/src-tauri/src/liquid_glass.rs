@@ -12,7 +12,9 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use mm3a_core::{StudioPreferences, StudioTheme, ThemeBaseScheme, is_valid_hex_color};
+use mm3a_core::{
+    GlassSurfaceMode, StudioPreferences, StudioTheme, ThemeBaseScheme, is_valid_hex_color,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tauri::{AppHandle, Manager};
@@ -30,7 +32,7 @@ const VALID_GLASS_MODES: [&str; 3] = ["off", "frosted", "liquid"];
 const VALID_GLASS_INTENSITIES: [&str; 3] = ["subtle", "balanced", "vivid"];
 const VALID_COLOR_SCHEMES: [&str; 2] = ["dark", "light"];
 const DEFAULT_INTENSITY: &str = "balanced";
-const DEFAULT_COLOR_SCHEME: &str = "dark";
+const DEFAULT_COLOR_SCHEME: &str = "light";
 
 const MAX_CORNER_RADIUS_PX: f64 = 64.0;
 pub const DEFAULT_POPOVER_CORNER_RADIUS_PX: f64 = 20.0;
@@ -66,30 +68,112 @@ pub struct LiquidGlassApplyRequest {
     pub tint_hex: Option<String>,
     #[serde(default)]
     pub corner_radius: Option<f64>,
+    #[serde(default)]
+    pub follow_system: bool,
+}
+
+/// 查询 macOS 操作系统真实外观是否为暗色（不受窗口 `NSWindow.appearance` 覆盖污染）。
+#[cfg(target_os = "macos")]
+pub fn system_prefers_dark() -> bool {
+    mm3a_macos_glass::system_prefers_dark()
+}
+
+/// 返回无需 `AppHandle` 时的操作系统真实明暗标识（`"dark"` | `"light"`）。
+pub fn system_color_scheme_str() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        if system_prefers_dark() {
+            "dark"
+        } else {
+            "light"
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        DEFAULT_COLOR_SCHEME
+    }
+}
+
+/// 结合 `AppHandle` 查询当前操作系统的真实明暗外观（`"dark"` | `"light"`）。
+///
+/// - macOS：直接读取 `NSUserDefaults` `AppleInterfaceStyle`，彻底免疫 `NSWindow.appearance` 污染；
+/// - 非 macOS：优先读取 `main` / `popover` 窗口的系统主题，不可用时回退默认值。
+pub fn detect_system_color_scheme(app: &AppHandle) -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app;
+        system_color_scheme_str()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        for label in ALLOWED_GLASS_WINDOWS {
+            if let Some(window) = app.get_webview_window(label)
+                && let Ok(theme) = window.theme()
+            {
+                return match theme {
+                    tauri::Theme::Dark => "dark",
+                    _ => "light",
+                };
+            }
+        }
+        DEFAULT_COLOR_SCHEME
+    }
+}
+
+/// 根据 `follow_system` 与目标明暗方案计算应传给 `WebviewWindow::set_theme` 的值。
+///
+/// - `follow_system == true`：返回 `None` 解除 `NSWindow.appearance` 强钉，恢复继承 OS 真实外观；
+/// - `follow_system == false`：返回 `Some(Light | Dark)` 使窗口玻璃与标题栏匹配手动锁定主题。
+pub fn resolve_window_tauri_theme(follow_system: bool, color_scheme: &str) -> Option<tauri::Theme> {
+    if follow_system {
+        None
+    } else if color_scheme == "dark" {
+        Some(tauri::Theme::Dark)
+    } else {
+        Some(tauri::Theme::Light)
+    }
 }
 
 impl LiquidGlassApplyRequest {
-    /// 返回启动初始化时采用的默认原生液态玻璃配置。
+    /// 返回启动初始化时采用的默认原生液态玻璃配置（默认跟随系统真实外观，绝不强钉暗色）。
     pub fn default_native() -> Self {
         Self {
             enabled: true,
             mode: "liquid".to_owned(),
             intensity: Some(DEFAULT_INTENSITY.to_owned()),
-            color_scheme: Some(DEFAULT_COLOR_SCHEME.to_owned()),
+            color_scheme: Some(system_color_scheme_str().to_owned()),
             tint_hex: None,
             corner_radius: Some(DEFAULT_POPOVER_CORNER_RADIUS_PX),
+            follow_system: true,
         }
     }
 
-    /// 结合持久化视觉偏好构造冷启动默认原生玻璃请求，避免暗/亮外观首帧错配。
+    /// 结合持久化视觉偏好构造冷启动默认原生玻璃请求，避免暗/亮外观首帧错配与暗色锁死。
     pub fn from_persisted_preferences(prefs: &StudioPreferences) -> Self {
+        Self::from_persisted_preferences_with_system_scheme(prefs, system_color_scheme_str())
+    }
+
+    /// 可注入系统明暗外观的持久化偏好构造入口（便于跨平台确定性单测）。
+    pub fn from_persisted_preferences_with_system_scheme(
+        prefs: &StudioPreferences,
+        system_scheme: &str,
+    ) -> Self {
         let mut req = Self::default_native();
+        req.enabled = prefs.glass_mode != GlassSurfaceMode::Off;
+        prefs.glass_mode.as_str().clone_into(&mut req.mode);
+        req.intensity = Some(prefs.glass_intensity.as_str().to_owned());
+        let normalized_sys = if system_scheme == "dark" {
+            "dark"
+        } else {
+            "light"
+        };
         let active_custom = prefs
             .active_theme_id
             .as_deref()
             .and_then(|id| prefs.custom_themes.iter().find(|t| t.id == id));
 
         if let Some(custom) = active_custom {
+            req.follow_system = false;
             req.color_scheme = Some(
                 match custom.base_scheme {
                     ThemeBaseScheme::Dark => "dark",
@@ -100,7 +184,15 @@ impl LiquidGlassApplyRequest {
             if is_valid_hex_color(&custom.tokens.bg) {
                 req.tint_hex = Some(custom.tokens.bg.to_ascii_lowercase());
             }
+        } else if prefs.theme == StudioTheme::VdsfOverdrive {
+            req.follow_system = false;
+            req.color_scheme = Some("dark".to_owned());
+        } else if prefs.follow_system {
+            req.follow_system = true;
+            req.color_scheme = Some(normalized_sys.to_owned());
+            req.tint_hex = None;
         } else {
+            req.follow_system = false;
             req.color_scheme = Some(
                 match prefs.theme {
                     StudioTheme::SakuraSky => "light",
@@ -113,11 +205,10 @@ impl LiquidGlassApplyRequest {
     }
 }
 
-/// 原生玻璃官方公开风格（与 `NSGlassEffectViewStyle` 1:1 映射）。
+/// 原生玻璃官方公开风格（整窗强制采用 `NSGlassEffectViewStyleRegular` 防止清晰背景文字直透）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResolvedGlassStyle {
     Regular,
-    Clear,
 }
 
 /// 归一化 sRGB 着色值（每通道 `0.0..=1.0`）。
@@ -136,6 +227,8 @@ pub struct ResolvedWindowGlassParams {
     pub mode: String,
     pub intensity: String,
     pub color_scheme: String,
+    pub follow_system: bool,
+    pub window_theme: Option<tauri::Theme>,
     pub style: ResolvedGlassStyle,
     pub tint: Option<ResolvedGlassTint>,
     pub opaque_fallback_bg: ResolvedGlassTint,
@@ -149,7 +242,18 @@ pub struct ResolvedWindowGlassParams {
 #[derive(Debug, Default)]
 pub struct LiquidGlassRuntimeState {
     active: AtomicBool,
+    applying: AtomicBool,
     current_request: Mutex<Option<LiquidGlassApplyRequest>>,
+}
+
+#[cfg(target_os = "macos")]
+struct ApplyingGuard<'a>(&'a AtomicBool);
+
+#[cfg(target_os = "macos")]
+impl Drop for ApplyingGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 impl LiquidGlassRuntimeState {
@@ -160,6 +264,39 @@ impl LiquidGlassRuntimeState {
 
     pub fn set_active(&self, active: bool) {
         self.active.store(active, Ordering::Relaxed);
+    }
+
+    #[cfg(desktop)]
+    pub fn is_applying(&self) -> bool {
+        self.applying.load(Ordering::Acquire)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn enter_applying(&self) -> ApplyingGuard<'_> {
+        self.applying.store(true, Ordering::Release);
+        ApplyingGuard(&self.applying)
+    }
+
+    /// 更新运行时记忆的 `follow_system` 标志（供偏好更新立即同步，避免窗口重建读到旧状态）。
+    #[cfg(desktop)]
+    pub fn set_follow_system(&self, follow_system: bool, system_scheme: &str) {
+        let mut guard = self
+            .current_request
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let entry = guard.get_or_insert_with(LiquidGlassApplyRequest::default_native);
+        entry.follow_system = follow_system;
+        if follow_system {
+            entry.color_scheme = Some(
+                if system_scheme == "dark" {
+                    "dark"
+                } else {
+                    "light"
+                }
+                .to_owned(),
+            );
+            entry.tint_hex = None;
+        }
     }
 
     /// 返回最近一次通过校验并应用的原始请求；若尚未由前端下发则返回 `None`。
@@ -305,6 +442,7 @@ pub fn normalize_apply_request(
         color_scheme: Some(color_scheme.to_owned()),
         tint_hex,
         corner_radius: req.corner_radius,
+        follow_system: req.follow_system,
     })
 }
 
@@ -317,10 +455,10 @@ pub fn validate_apply_request(req: &LiquidGlassApplyRequest) -> Result<&str, Com
 
 /// 主题明暗 × 材质模式 × 三档强度的原生风格与透明度梯度映射表。
 ///
-/// 保证「柔和 (subtle) / 均衡 (balanced) / 通透 (vivid)」在原生层呈现肉眼立即可辨的阶梯差异：
-/// - `subtle`：`Regular` 风格 + 较高着色不透明度（沉稳护眼、低背景干扰）
-/// - `balanced`：`main=Clear` / `popover=Regular` + 中等着色（Apple 官方均衡液态玻璃）
-/// - `vivid`：双窗 `Clear` + 极轻着色（极高通透水晶态）
+/// 防廉价透字铁律：
+/// - `main` 与 `popover` 全档位一律使用 `Regular` + 底层 `NSVisualEffectView` 双层柔化基底，
+///   彻底禁用整窗 `Clear`（避免背后终端文字锐利直透干扰阅读）；
+/// - 保持肉眼清晰的三档阶梯：`subtle` (~0.78) > `balanced` (~0.58) > `vivid` (~0.40)。
 fn resolve_native_optics(
     mode: &str,
     intensity: &str,
@@ -332,62 +470,57 @@ fn resolve_native_optics(
         "liquid" => match intensity {
             "subtle" => {
                 let alpha = if is_light {
-                    if is_popover { 0.50 } else { 0.45 }
+                    if is_popover { 0.82 } else { 0.80 }
                 } else if is_popover {
-                    0.50
+                    0.80
                 } else {
-                    0.42
+                    0.78
                 };
                 (ResolvedGlassStyle::Regular, alpha)
             }
             "vivid" => {
                 let alpha = if is_light {
-                    if is_popover { 0.14 } else { 0.10 }
+                    if is_popover { 0.46 } else { 0.42 }
                 } else if is_popover {
-                    0.16
+                    0.44
                 } else {
-                    0.10
+                    0.40
                 };
-                (ResolvedGlassStyle::Clear, alpha)
+                (ResolvedGlassStyle::Regular, alpha)
             }
             // "balanced"
             _ => {
-                let style = if is_popover {
-                    ResolvedGlassStyle::Regular
-                } else {
-                    ResolvedGlassStyle::Clear
-                };
                 let alpha = if is_light {
-                    if is_popover { 0.30 } else { 0.24 }
+                    if is_popover { 0.64 } else { 0.60 }
                 } else if is_popover {
-                    0.30
+                    0.62
                 } else {
-                    0.22
+                    0.58
                 };
-                (style, alpha)
+                (ResolvedGlassStyle::Regular, alpha)
             }
         },
         "frosted" => {
             let alpha = match intensity {
                 "subtle" => {
                     if is_popover {
-                        0.70
+                        0.88
                     } else {
-                        0.66
+                        0.86
                     }
                 }
                 "vivid" => {
                     if is_popover {
-                        0.52
+                        0.68
                     } else {
-                        0.48
+                        0.64
                     }
                 }
                 _ => {
                     if is_popover {
-                        0.62
+                        0.78
                     } else {
-                        0.58
+                        0.76
                     }
                 }
             };
@@ -397,10 +530,15 @@ fn resolve_native_optics(
     }
 }
 
-/// 按窗口标签与当前生效配置校验并解析单窗口原生玻璃重放参数。
-pub fn resolve_window_glass_params(
+/// 按窗口标签、当前生效配置与真实系统明暗外观校验并解析单窗口原生玻璃重放参数。
+///
+/// 当 `follow_system == true` 时：
+/// - 忽略可能被旧 `NSWindow.appearance` 污染的请求 `color_scheme` / `tint_hex`，强制以真实 OS 外观着色；
+/// - `window_theme` 解析为 `None`，解除 `NSWindow.appearance` 强钉以恢复继承系统外观。
+pub fn resolve_window_glass_params_with_system_scheme(
     label: &str,
     req: &LiquidGlassApplyRequest,
+    system_scheme: &str,
 ) -> Result<ResolvedWindowGlassParams, CommandError> {
     let normalized = normalize_apply_request(req)?;
     let trimmed_label = label.trim();
@@ -421,25 +559,36 @@ pub fn resolve_window_glass_params(
         .as_deref()
         .unwrap_or(DEFAULT_INTENSITY)
         .to_owned();
-    let color_scheme = normalized
-        .color_scheme
-        .as_deref()
-        .unwrap_or(DEFAULT_COLOR_SCHEME)
-        .to_owned();
+    let follow_system = normalized.follow_system;
+    let color_scheme = if follow_system {
+        if system_scheme == "dark" {
+            "dark".to_owned()
+        } else {
+            "light".to_owned()
+        }
+    } else {
+        normalized
+            .color_scheme
+            .as_deref()
+            .unwrap_or(DEFAULT_COLOR_SCHEME)
+            .to_owned()
+    };
+    let window_theme = resolve_window_tauri_theme(follow_system, &color_scheme);
 
-    let (base_r, base_g, base_b) = normalized
-        .tint_hex
-        .as_deref()
-        .and_then(parse_hex_rgb)
-        .unwrap_or_else(|| {
-            if color_scheme == "light" {
-                DEFAULT_LIGHT_RGB
-            } else if is_popover {
-                DEFAULT_DARK_POPOVER_RGB
-            } else {
-                DEFAULT_DARK_MAIN_RGB
-            }
-        });
+    let custom_tint_rgb = if follow_system {
+        None
+    } else {
+        normalized.tint_hex.as_deref().and_then(parse_hex_rgb)
+    };
+    let (base_r, base_g, base_b) = custom_tint_rgb.unwrap_or_else(|| {
+        if color_scheme == "light" {
+            DEFAULT_LIGHT_RGB
+        } else if is_popover {
+            DEFAULT_DARK_POPOVER_RGB
+        } else {
+            DEFAULT_DARK_MAIN_RGB
+        }
+    });
 
     let (style, alpha) =
         resolve_native_optics(&normalized.mode, &intensity, &color_scheme, is_popover);
@@ -469,6 +618,8 @@ pub fn resolve_window_glass_params(
         mode: normalized.mode,
         intensity,
         color_scheme,
+        follow_system,
+        window_theme,
         style,
         tint,
         opaque_fallback_bg,
@@ -477,6 +628,15 @@ pub fn resolve_window_glass_params(
         is_popover,
         eligible,
     })
+}
+
+/// 按窗口标签与当前生效配置校验并解析单窗口原生玻璃重放参数。
+#[cfg(test)]
+pub fn resolve_window_glass_params(
+    label: &str,
+    req: &LiquidGlassApplyRequest,
+) -> Result<ResolvedWindowGlassParams, CommandError> {
+    resolve_window_glass_params_with_system_scheme(label, req, system_color_scheme_str())
 }
 
 /// 查询当前宿主平台的原生液态玻璃能力。
@@ -511,7 +671,6 @@ pub fn get_capabilities(
 fn to_native_config(params: &ResolvedWindowGlassParams) -> mm3a_macos_glass::NativeGlassConfig {
     let style = match params.style {
         ResolvedGlassStyle::Regular => mm3a_macos_glass::NativeGlassStyle::Regular,
-        ResolvedGlassStyle::Clear => mm3a_macos_glass::NativeGlassStyle::Clear,
     };
     let tint = params.tint.map(|t| mm3a_macos_glass::RgbaTint {
         r: t.r,
@@ -556,14 +715,10 @@ fn apply_effect_to_macos_window(
         "主窗口"
     };
 
-    // 强同步 NSWindow 明暗外观（DarkAqua / Aqua），根绝暗色主题下原生玻璃发白灰雾。
-    let tauri_theme = if params.color_scheme == "light" {
-        tauri::Theme::Light
-    } else {
-        tauri::Theme::Dark
-    };
+    // follow_system == true 时传入 None 解除 NSWindow.appearance 强钉，恢复继承 OS 真实外观；
+    // 手动锁定主题时传入 Some(Dark/Light) 强同步 DarkAqua / Aqua，根绝暗色主题下原生玻璃发白灰雾。
     window
-        .set_theme(Some(tauri_theme))
+        .set_theme(params.window_theme)
         .map_err(|err| CommandError::internal(format!("同步{target}系统外观失败：{err}")))?;
 
     let native_cfg = to_native_config(params);
@@ -598,6 +753,38 @@ fn apply_effect_to_macos_window(
     Ok(true)
 }
 
+/// 判断本次解析出的主窗/浮窗原生玻璃参数是否与运行时已激活配置完全一致，
+/// 避免冷启动前端水合完成后对 `NSGlassEffectView` / `NSWindow.appearance` 触发冗余二次重绘。
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn should_skip_redundant_native_apply(
+    runtime_state: &LiquidGlassRuntimeState,
+    next_main: &ResolvedWindowGlassParams,
+    next_popover: &ResolvedWindowGlassParams,
+    system_scheme: &str,
+) -> bool {
+    let Some(prev_req) = runtime_state.current_request() else {
+        return false;
+    };
+    if runtime_state.is_active() != next_main.enabled {
+        return false;
+    }
+    let Ok(prev_main) = resolve_window_glass_params_with_system_scheme(
+        MAIN_WINDOW_LABEL_STR,
+        &prev_req,
+        system_scheme,
+    ) else {
+        return false;
+    };
+    let Ok(prev_popover) = resolve_window_glass_params_with_system_scheme(
+        POPOVER_WINDOW_LABEL_STR,
+        &prev_req,
+        system_scheme,
+    ) else {
+        return false;
+    };
+    prev_main == *next_main && prev_popover == *next_popover
+}
+
 /// 同步主控台与托盘浮窗的原生液态玻璃材质状态；非 macOS 平台返回平滑降级态。
 pub fn apply_window_glass(
     app: &AppHandle,
@@ -608,11 +795,29 @@ pub fn apply_window_glass(
 
     #[cfg(target_os = "macos")]
     {
-        let main_params =
-            resolve_window_glass_params(crate::tray::MAIN_WINDOW_LABEL, &normalized_req)?;
-        let popover_params =
-            resolve_window_glass_params(crate::tray::POPOVER_WINDOW_LABEL, &normalized_req)?;
+        let system_scheme = detect_system_color_scheme(app);
+        let main_params = resolve_window_glass_params_with_system_scheme(
+            crate::tray::MAIN_WINDOW_LABEL,
+            &normalized_req,
+            system_scheme,
+        )?;
+        let popover_params = resolve_window_glass_params_with_system_scheme(
+            crate::tray::POPOVER_WINDOW_LABEL,
+            &normalized_req,
+            system_scheme,
+        )?;
 
+        if should_skip_redundant_native_apply(
+            runtime_state,
+            &main_params,
+            &popover_params,
+            system_scheme,
+        ) {
+            let _ = runtime_state.record_request(&normalized_req)?;
+            return Ok(get_capabilities(app, runtime_state));
+        }
+
+        let _applying = runtime_state.enter_applying();
         let applied_main =
             apply_effect_to_macos_window(app, crate::tray::MAIN_WINDOW_LABEL, &main_params)?;
         let applied_popover =
@@ -643,14 +848,16 @@ pub fn reapply_window_liquid_glass_for_label(
         LiquidGlassApplyRequest::default_native,
         LiquidGlassRuntimeState::effective_request,
     );
-    let params = resolve_window_glass_params(label, &effective)?;
+    let system_scheme = detect_system_color_scheme(app);
+    let params = resolve_window_glass_params_with_system_scheme(label, &effective, system_scheme)?;
 
     #[cfg(target_os = "macos")]
     {
-        let applied = apply_effect_to_macos_window(app, label.trim(), &params)?;
         let Some(state) = runtime_state.as_deref() else {
             return Err(CommandError::internal("原生液态玻璃运行时状态尚未注册"));
         };
+        let _applying = state.enter_applying();
+        let applied = apply_effect_to_macos_window(app, label.trim(), &params)?;
         if applied {
             state.set_active(params.enabled);
         }
@@ -673,6 +880,35 @@ pub fn reapply_window_liquid_glass_for_label(
     }
 }
 
+/// 当持久化视觉偏好变更 `follow_system` 时同步更新运行时记忆，并在开启跟随系统时立即解除窗口外观强钉。
+#[cfg(desktop)]
+pub fn sync_follow_system_preference(app: &AppHandle, follow_system: bool) {
+    let system_scheme = detect_system_color_scheme(app);
+    if let Some(state) = app.try_state::<LiquidGlassRuntimeState>() {
+        state.set_follow_system(follow_system, system_scheme);
+    }
+    if follow_system {
+        for label in [
+            crate::tray::MAIN_WINDOW_LABEL,
+            crate::tray::POPOVER_WINDOW_LABEL,
+        ] {
+            let _ = reapply_window_liquid_glass_for_label(app, label);
+        }
+    }
+}
+
+/// 响应操作系统实时明暗切换（`WindowEvent::ThemeChanged`）：若当前处于跟随系统模式，立即刷新原生双层玻璃着色。
+#[cfg(desktop)]
+pub fn handle_system_theme_changed(app: &AppHandle, label: &str) {
+    let Some(state) = app.try_state::<LiquidGlassRuntimeState>() else {
+        return;
+    };
+    if state.is_applying() || !state.effective_request().follow_system {
+        return;
+    }
+    let _ = reapply_window_liquid_glass_for_label(app, label);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -686,6 +922,7 @@ mod tests {
             color_scheme: None,
             tint_hex: None,
             corner_radius: Some(DEFAULT_POPOVER_CORNER_RADIUS_PX),
+            follow_system: false,
         }
     }
 
@@ -721,6 +958,7 @@ mod tests {
         assert_eq!(legacy_req.color_scheme, None);
         assert_eq!(legacy_req.tint_hex, None);
         assert_eq!(legacy_req.corner_radius, Some(16.0));
+        assert!(!legacy_req.follow_system);
 
         // 新版全字段请求反序列化
         let full_json = json!({
@@ -729,7 +967,8 @@ mod tests {
             "intensity": "vivid",
             "colorScheme": "light",
             "tintHex": "#F5F7FD",
-            "cornerRadius": 20.0
+            "cornerRadius": 20.0,
+            "followSystem": true
         });
         let full_req: LiquidGlassApplyRequest =
             serde_json::from_value(full_json).expect("扩展 apply request 反序列化必须成功");
@@ -737,6 +976,7 @@ mod tests {
         assert_eq!(full_req.color_scheme.as_deref(), Some("light"));
         assert_eq!(full_req.tint_hex.as_deref(), Some("#F5F7FD"));
         assert_eq!(full_req.corner_radius, Some(20.0));
+        assert!(full_req.follow_system);
     }
 
     #[test]
@@ -896,17 +1136,21 @@ mod tests {
                     "{scheme}/{label} 透明度阶梯必须严格递减：{a_subtle} > {a_balanced} > {a_vivid}"
                 );
                 assert!(
-                    (a_subtle - a_balanced) >= 0.14 && (a_balanced - a_vivid) >= 0.10,
+                    (a_subtle - a_balanced) >= 0.14 && (a_balanced - a_vivid) >= 0.14,
                     "{scheme}/{label} 相邻档位视觉阶梯应足够明显"
                 );
+                assert!(
+                    a_subtle >= 0.75 && a_vivid >= 0.38,
+                    "{scheme}/{label} 必须保持防直透着色下限，防止廉价透明透字"
+                );
 
+                // 全档位一律采用 Regular，彻底禁用整窗 Clear 透字风格。
                 assert_eq!(subtle.style, ResolvedGlassStyle::Regular);
-                assert_eq!(vivid.style, ResolvedGlassStyle::Clear);
+                assert_eq!(balanced.style, ResolvedGlassStyle::Regular);
+                assert_eq!(vivid.style, ResolvedGlassStyle::Regular);
                 if label == "popover" {
-                    assert_eq!(balanced.style, ResolvedGlassStyle::Regular);
                     assert!(balanced.interactive);
                 } else {
-                    assert_eq!(balanced.style, ResolvedGlassStyle::Clear);
                     assert!(!balanced.interactive);
                 }
             }
@@ -929,6 +1173,7 @@ mod tests {
             color_scheme: Some(" light ".to_owned()),
             tint_hex: Some(" #ABCDEF ".to_owned()),
             corner_radius: Some(24.0),
+            follow_system: false,
         };
         let saved = state
             .record_request(&frosted)
@@ -938,6 +1183,7 @@ mod tests {
         assert_eq!(saved.color_scheme.as_deref(), Some("light"));
         assert_eq!(saved.tint_hex.as_deref(), Some("#abcdef"));
         assert_eq!(saved.corner_radius, Some(24.0));
+        assert!(!saved.follow_system);
         assert_eq!(state.current_request(), Some(saved.clone()));
         assert_eq!(state.effective_request(), saved);
 
@@ -949,6 +1195,7 @@ mod tests {
             color_scheme: None,
             tint_hex: None,
             corner_radius: Some(12.0),
+            follow_system: true,
         };
         let err = state
             .record_request(&invalid)
@@ -964,6 +1211,7 @@ mod tests {
             color_scheme: Some("dark".to_owned()),
             tint_hex: None,
             corner_radius: None,
+            follow_system: false,
         };
         state.record_request(&off).expect("off 请求必须被记忆");
         assert_eq!(state.effective_request(), off);
@@ -1034,18 +1282,197 @@ mod tests {
     }
 
     #[test]
+    fn follow_system_releases_window_theme_and_uses_real_os_scheme() {
+        assert_eq!(resolve_window_tauri_theme(true, "dark"), None);
+        assert_eq!(resolve_window_tauri_theme(true, "light"), None);
+        assert_eq!(
+            resolve_window_tauri_theme(false, "dark"),
+            Some(tauri::Theme::Dark)
+        );
+        assert_eq!(
+            resolve_window_tauri_theme(false, "light"),
+            Some(tauri::Theme::Light)
+        );
+
+        // 模拟前端刚从手动暗色切回「跟随系统主题」，请求中仍带着被旧 NSWindow 污染的 dark + 深色 tintHex：
+        // Rust 宿主必须解除 window_theme (None) 并以真实 OS 明亮外观着色，绝不锁死暗色！
+        let polluted_req = LiquidGlassApplyRequest {
+            enabled: true,
+            mode: "liquid".to_owned(),
+            intensity: Some("balanced".to_owned()),
+            color_scheme: Some("dark".to_owned()),
+            tint_hex: Some("#090c13".to_owned()),
+            corner_radius: Some(20.0),
+            follow_system: true,
+        };
+        let light_params =
+            resolve_window_glass_params_with_system_scheme("main", &polluted_req, "light")
+                .expect("跟随系统（明亮 OS）参数解析必须成功");
+        assert!(light_params.follow_system);
+        assert_eq!(light_params.window_theme, None);
+        assert_eq!(light_params.color_scheme, "light");
+        let light_tint = light_params.tint.expect("liquid 必须带 tint");
+        assert!((light_tint.r - DEFAULT_LIGHT_RGB.0).abs() < 1e-6);
+        assert!((light_tint.g - DEFAULT_LIGHT_RGB.1).abs() < 1e-6);
+        assert!((light_tint.b - DEFAULT_LIGHT_RGB.2).abs() < 1e-6);
+
+        // 手动锁定暗色时必须钉死 Some(Dark) 并保留请求着色
+        let manual_dark = LiquidGlassApplyRequest {
+            follow_system: false,
+            ..polluted_req
+        };
+        let dark_params =
+            resolve_window_glass_params_with_system_scheme("main", &manual_dark, "light")
+                .expect("手动暗色参数解析必须成功");
+        assert!(!dark_params.follow_system);
+        assert_eq!(dark_params.window_theme, Some(tauri::Theme::Dark));
+        assert_eq!(dark_params.color_scheme, "dark");
+    }
+
+    #[test]
     fn persisted_preferences_seed_initial_color_scheme_for_startup() {
-        let mut prefs = StudioPreferences::default();
-        let dark_req = LiquidGlassApplyRequest::from_persisted_preferences(&prefs);
+        // 默认偏好 theme = SakuraSky 且 follow_system = true：启动首帧跟随真实 OS 外观，无信号时默认亮色
+        let default_prefs = StudioPreferences::default();
+        assert_eq!(default_prefs.theme, StudioTheme::SakuraSky);
+        assert!(default_prefs.follow_system);
+        let follow_light = LiquidGlassApplyRequest::from_persisted_preferences_with_system_scheme(
+            &default_prefs,
+            "light",
+        );
+        assert!(follow_light.follow_system);
+        assert_eq!(follow_light.color_scheme.as_deref(), Some("light"));
+        let follow_light_params =
+            resolve_window_glass_params_with_system_scheme("main", &follow_light, "light")
+                .expect("默认启动参数解析必须成功");
+        assert_eq!(follow_light_params.window_theme, None);
+        assert_eq!(follow_light_params.color_scheme, "light");
+
+        let follow_dark = LiquidGlassApplyRequest::from_persisted_preferences_with_system_scheme(
+            &default_prefs,
+            "dark",
+        );
+        assert!(follow_dark.follow_system);
+        assert_eq!(follow_dark.color_scheme.as_deref(), Some("dark"));
+        let follow_dark_params =
+            resolve_window_glass_params_with_system_scheme("main", &follow_dark, "dark")
+                .expect("暗色 OS 跟随启动参数解析必须成功");
+        assert_eq!(follow_dark_params.window_theme, None);
+        assert_eq!(follow_dark_params.color_scheme, "dark");
+
+        let follow_unknown = LiquidGlassApplyRequest::from_persisted_preferences_with_system_scheme(
+            &default_prefs,
+            "",
+        );
+        assert!(follow_unknown.follow_system);
+        assert_eq!(follow_unknown.color_scheme.as_deref(), Some("light"));
+
+        // 手动锁定（follow_system = false）时按持久化主题解析并钉死对应外观
+        let mut manual_prefs = StudioPreferences {
+            follow_system: false,
+            theme: StudioTheme::StarlightMonitor,
+            ..StudioPreferences::default()
+        };
+        let dark_req = LiquidGlassApplyRequest::from_persisted_preferences_with_system_scheme(
+            &manual_prefs,
+            "light",
+        );
+        assert!(!dark_req.follow_system);
         assert_eq!(dark_req.color_scheme.as_deref(), Some("dark"));
 
-        prefs.theme = StudioTheme::SakuraSky;
-        let light_req = LiquidGlassApplyRequest::from_persisted_preferences(&prefs);
+        manual_prefs.theme = StudioTheme::SakuraSky;
+        let light_req = LiquidGlassApplyRequest::from_persisted_preferences_with_system_scheme(
+            &manual_prefs,
+            "dark",
+        );
+        assert!(!light_req.follow_system);
         assert_eq!(light_req.color_scheme.as_deref(), Some("light"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_system_prefers_dark_matches_os_global_defaults() {
+        let output = std::process::Command::new("defaults")
+            .args(["read", "-g", "AppleInterfaceStyle"])
+            .output()
+            .expect("调用 macOS defaults 命令必须成功");
+        let expected_dark =
+            output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == "Dark";
+        assert_eq!(
+            system_prefers_dark(),
+            expected_dark,
+            "system_prefers_dark() 必须与 macOS AppleInterfaceStyle 真实系统设置完全一致"
+        );
+        assert_eq!(
+            system_color_scheme_str(),
+            if expected_dark { "dark" } else { "light" }
+        );
+    }
+
+    #[test]
+    fn redundant_native_apply_is_skipped_when_resolved_window_params_match() {
+        let runtime = LiquidGlassRuntimeState::default();
+        let startup_req = LiquidGlassApplyRequest {
+            enabled: true,
+            mode: "liquid".to_owned(),
+            intensity: Some("balanced".to_owned()),
+            color_scheme: Some("dark".to_owned()),
+            tint_hex: None,
+            corner_radius: Some(DEFAULT_POPOVER_CORNER_RADIUS_PX),
+            follow_system: true,
+        };
+        runtime
+            .record_request(&startup_req)
+            .expect("记录冷启动配置必须成功");
+        runtime.set_active(true);
+
+        // 前端水合完成后传入相同语义参数（即使携带 tint_hex，follow_system=true 下解析结果仍完全一致）
+        let hydrated_req = LiquidGlassApplyRequest {
+            tint_hex: Some("#090c13".to_owned()),
+            ..startup_req.clone()
+        };
+        let main_same =
+            resolve_window_glass_params_with_system_scheme("main", &hydrated_req, "dark").unwrap();
+        let popover_same =
+            resolve_window_glass_params_with_system_scheme("popover", &hydrated_req, "dark")
+                .unwrap();
+        assert!(should_skip_redundant_native_apply(
+            &runtime,
+            &main_same,
+            &popover_same,
+            "dark"
+        ));
+
+        // 强度变更后不得跳过
+        let vivid_req = LiquidGlassApplyRequest {
+            intensity: Some("vivid".to_owned()),
+            ..startup_req
+        };
+        let main_vivid =
+            resolve_window_glass_params_with_system_scheme("main", &vivid_req, "dark").unwrap();
+        let popover_vivid =
+            resolve_window_glass_params_with_system_scheme("popover", &vivid_req, "dark").unwrap();
+        assert!(!should_skip_redundant_native_apply(
+            &runtime,
+            &main_vivid,
+            &popover_vivid,
+            "dark"
+        ));
     }
 
     #[test]
     fn macos_config_override_enables_private_api_transparent_and_overlay_titlebar() {
+        let base_raw = include_str!("../tauri.conf.json");
+        let base_parsed: serde_json::Value =
+            serde_json::from_str(base_raw).expect("tauri.conf.json 必须是合法 JSON");
+        let base_main = base_parsed["app"]["windows"]
+            .as_array()
+            .expect("tauri.conf.json 必须包含 app.windows 数组")
+            .iter()
+            .find(|w| w["label"] == "main")
+            .expect("tauri.conf.json 必须声明 main 窗口");
+        // Ready-to-Show 约束：冷启动主窗口默认隐藏，待前端首帧水合完成或兜底定时器触发后显示。
+        assert_eq!(base_main["visible"], false);
+
         let raw = include_str!("../tauri.macos.conf.json");
         let parsed: serde_json::Value =
             serde_json::from_str(raw).expect("tauri.macos.conf.json 必须是合法 JSON");
@@ -1057,6 +1484,7 @@ mod tests {
             .iter()
             .find(|w| w["label"] == "main")
             .expect("tauri.macos.conf.json 必须声明 main 窗口");
+        assert_eq!(main["visible"], false);
         assert_eq!(main["transparent"], true);
         assert_eq!(main["titleBarStyle"], "Overlay");
         assert_eq!(main["hiddenTitle"], true);

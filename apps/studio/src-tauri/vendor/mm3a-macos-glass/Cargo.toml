@@ -25,9 +25,14 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "NSGeometry",
     "NSObject",
     "NSString",
+    "NSUserDefaults",
     "NSValue",
 ] }
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["CALayer"] }
+
+[lints.rust]
+deprecated = "deny"
+deprecated_in_future = "deny"
 
 [lints.clippy]
 all = { level = "warn", priority = -1 }

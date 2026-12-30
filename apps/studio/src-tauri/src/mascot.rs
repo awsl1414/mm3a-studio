@@ -36,16 +36,23 @@ pub const MASCOT_COMPACT_WAYLAND_SIZE: (f64, f64) = (176.0, 196.0);
 pub const MASCOT_ANCHOR_EVENT: &str = "mm3a://mascot-anchor";
 pub const MASCOT_COMMAND_EVENT: &str = "mm3a://mascot-command";
 pub const MASCOT_STATE_EVENT: &str = "mm3a://mascot-state";
+pub const MASCOT_TRANSITION_PHASE_EVENT: &str = "mascot://transition-phase";
+pub const MASCOT_NEAR_HOME_SLOT_EVENT: &str = "mascot://near-home-slot";
 
 pub const POPOVER_MAGNET_DISTANCE_PX: f64 = 72.0;
+pub const HOME_SLOT_MAGNET_DISTANCE_PX: f64 = 110.0;
 const TOP_PEEK_MIN_CLEARANCE_PX: f64 = 112.0;
 const SIDE_PEEK_MIN_CLEARANCE_PX: f64 = 130.0;
+const MAIN_SIDEBAR_SLOT_CENTER_OFFSET_X: f64 = 124.0;
+const MAIN_SIDEBAR_SLOT_CENTER_OFFSET_BOTTOM: f64 = 82.0;
+const PARABOLIC_ARC_LIFT_PX: f64 = 28.0;
 const HIT_TEST_POLL_INTERVAL: Duration = Duration::from_millis(33);
 const POPOVER_FOLLOW_THROTTLE: Duration = Duration::from_millis(16);
 const INTERACTION_FOCUS_GUARD: Duration = Duration::from_millis(250);
-const HOP_OUT_ANIMATION_STEPS: u32 = 20;
-const HOP_OUT_STEP_DURATION: Duration = Duration::from_millis(17);
-const RECALL_ANIMATION_STEPS: u32 = 15;
+const HOP_OUT_ANIMATION_STEPS: u32 = 22;
+const HOP_OUT_STEP_DURATION: Duration = Duration::from_millis(16);
+const RECALL_PREP_DURATION: Duration = Duration::from_millis(100);
+const RECALL_ANIMATION_STEPS: u32 = 16;
 const RECALL_STEP_DURATION: Duration = Duration::from_millis(16);
 
 /// macOS/Windows/Linux X11 透明桌宠窗口开关；Wayland 下保留紧致无框模式以规避无合成器黑底。
@@ -156,6 +163,21 @@ pub struct MascotCommandEventDto {
     pub target_logical_x: Option<f64>,
     pub target_logical_y: Option<f64>,
     pub reduced_motion: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MascotTransitionPhaseEventDto {
+    pub phase: &'static str,
+    pub reason: Option<&'static str>,
+    pub reduced_motion: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MascotNearHomeSlotEventDto {
+    pub near: bool,
+    pub distance_px: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -317,6 +339,64 @@ pub fn compute_popover_dock_pose(
     }
 }
 
+/// 由主窗口逻辑矩形推算左侧栏底部米娅槽位中心屏幕逻辑坐标。
+pub fn compute_main_home_slot_center(main_rect: WindowAnchorRectDto) -> Option<(f64, f64)> {
+    if !main_rect.visible || main_rect.logical_width < 120.0 || main_rect.logical_height < 120.0 {
+        return None;
+    }
+    let center_x =
+        main_rect.logical_x + MAIN_SIDEBAR_SLOT_CENTER_OFFSET_X.min(main_rect.logical_width * 0.35);
+    let center_y = (main_rect.logical_y + main_rect.logical_height
+        - MAIN_SIDEBAR_SLOT_CENTER_OFFSET_BOTTOM)
+        .max(main_rect.logical_y + 40.0);
+    Some((center_x, center_y))
+}
+
+/// 将桌宠窗口中心对齐到主窗左侧栏底部米娅槽位中心，得到窗口左上角逻辑坐标。
+pub fn compute_home_slot_window_origin(
+    main_rect: WindowAnchorRectDto,
+    mascot_size: (f64, f64),
+) -> Option<(f64, f64)> {
+    let (cx, cy) = compute_main_home_slot_center(main_rect)?;
+    Some((cx - mascot_size.0 * 0.5, cy - mascot_size.1 * 0.5))
+}
+
+/// 沿 `easeOutCubic` 进度与上拱抛物线插值计算飞出/飞回轨迹上的瞬时窗口坐标。
+pub fn compute_parabolic_arc_point(
+    start: (f64, f64),
+    end: (f64, f64),
+    progress: f64,
+    peak_lift_px: f64,
+) -> (f64, f64) {
+    let t = progress.clamp(0.0, 1.0);
+    let ease = 1.0 - (1.0 - t).powi(3);
+    let arc_lift = -peak_lift_px * (4.0 * t * (1.0 - t));
+    let x = (end.0 - start.0).mul_add(ease, start.0);
+    let y = (end.1 - start.1).mul_add(ease, start.1) + arc_lift;
+    (x, y)
+}
+
+/// 计算桌面桌宠窗口中心到主窗左下角米娅槽位中心的欧氏距离（逻辑像素）。
+pub fn home_slot_distance_px(
+    mascot_rect: MascotLogicalRectDto,
+    main_rect: WindowAnchorRectDto,
+) -> Option<f64> {
+    let (slot_x, slot_y) = compute_main_home_slot_center(main_rect)?;
+    let pet_x = mascot_rect.x + mascot_rect.width * 0.5;
+    let pet_y = mascot_rect.y + mascot_rect.height * 0.5;
+    Some((pet_x - slot_x).hypot(pet_y - slot_y))
+}
+
+/// 判定拖拽中的米娅是否进入主窗左下角侧栏槽位的星光磁吸感应圈（默认 110 px）。
+pub fn is_within_home_slot_magnet(
+    mascot_rect: MascotLogicalRectDto,
+    main_rect: WindowAnchorRectDto,
+    threshold_px: f64,
+) -> bool {
+    home_slot_distance_px(mascot_rect, main_rect)
+        .is_some_and(|dist| dist.is_finite() && dist <= threshold_px)
+}
+
 /// 判定松手位置是否落入 `popover` 有效磁吸半径（默认 72 px）内。
 pub fn is_within_popover_magnet(
     mascot_rect: MascotLogicalRectDto,
@@ -390,6 +470,9 @@ struct MascotInnerState {
     last_popover_sync_at: Option<Instant>,
     interaction_guard_until: Option<Instant>,
     poller_stop: Option<Arc<AtomicBool>>,
+    anim_cancel: Option<Arc<AtomicBool>>,
+    near_home_slot: bool,
+    last_spawn_origin: Option<(f64, f64)>,
 }
 
 impl Default for MascotInnerState {
@@ -410,6 +493,9 @@ impl Default for MascotInnerState {
             last_popover_sync_at: None,
             interaction_guard_until: None,
             poller_stop: None,
+            anim_cancel: None,
+            near_home_slot: false,
+            last_spawn_origin: None,
         }
     }
 }
@@ -463,18 +549,33 @@ impl MascotWindowManager {
         }
     }
 
+    fn cancel_animation_locked(guard: &mut MascotInnerState) {
+        if let Some(flag) = guard.anim_cancel.take() {
+            flag.store(true, Ordering::SeqCst);
+        }
+    }
+
+    fn replace_animation_token_locked(guard: &mut MascotInnerState) -> Arc<AtomicBool> {
+        Self::cancel_animation_locked(guard);
+        let token = Arc::new(AtomicBool::new(false));
+        guard.anim_cancel = Some(Arc::clone(&token));
+        token
+    }
+
     pub fn reset_for_destroy(&self) -> MascotDesktopStateDto {
         let mut guard = self
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         Self::stop_poller_locked(&mut guard);
+        Self::cancel_animation_locked(&mut guard);
         guard.active = false;
         guard.ready = false;
         guard.docked_to_popover = false;
         guard.dock_edge = None;
         guard.dragging = false;
         guard.ignore_cursor_active = false;
+        guard.near_home_slot = false;
         guard.pre_dock_pos = None;
         guard.interaction_guard_until = None;
         MascotDesktopStateDto {
@@ -556,6 +657,31 @@ fn resolve_work_area_for_point(
 #[cfg(desktop)]
 fn emit_mascot_state(app: &AppHandle, state: &MascotDesktopStateDto) {
     let _ = app.emit(MASCOT_STATE_EVENT, state);
+}
+
+#[cfg(desktop)]
+fn emit_transition_phase(
+    app: &AppHandle,
+    phase: &'static str,
+    reason: Option<&'static str>,
+    reduced_motion: bool,
+) {
+    let _ = app.emit(
+        MASCOT_TRANSITION_PHASE_EVENT,
+        &MascotTransitionPhaseEventDto {
+            phase,
+            reason,
+            reduced_motion,
+        },
+    );
+}
+
+#[cfg(desktop)]
+fn emit_near_home_slot(app: &AppHandle, near: bool, distance_px: f64) {
+    let _ = app.emit(
+        MASCOT_NEAR_HOME_SLOT_EVENT,
+        &MascotNearHomeSlotEventDto { near, distance_px },
+    );
 }
 
 #[cfg(desktop)]
@@ -775,20 +901,27 @@ pub fn summon_desktop_mascot(
     );
     let reduced_motion = anchor.is_some_and(|a| a.reduced_motion);
 
-    let (start_logical_x, start_logical_y) =
-        if let (Some(slot), Some(mw)) = (anchor, main_win.as_ref()) {
-            let inner_pos = mw.inner_position().unwrap_or(PhysicalPosition::new(0, 0));
-            let scale = mw.scale_factor().unwrap_or(1.0).max(0.1);
-            let (px, py) = compute_spawn_physical_origin(
-                (inner_pos.x, inner_pos.y),
-                scale,
-                slot,
-                MASCOT_WINDOW_SIZE,
-            );
-            (f64::from(px) / scale, f64::from(py) / scale)
-        } else {
-            compute_spawn_landing_logical(main_anchor, work_area, MASCOT_WINDOW_SIZE)
-        };
+    let (start_logical_x, start_logical_y) = if let (Some(slot), Some(mw)) =
+        (anchor, main_win.as_ref())
+    {
+        let inner_pos = mw.inner_position().unwrap_or(PhysicalPosition::new(0, 0));
+        let scale = mw.scale_factor().unwrap_or(1.0).max(0.1);
+        let (px, py) = compute_spawn_physical_origin(
+            (inner_pos.x, inner_pos.y),
+            scale,
+            slot,
+            MASCOT_WINDOW_SIZE,
+        );
+        (f64::from(px) / scale, f64::from(py) / scale)
+    } else if let Some(origin) = compute_home_slot_window_origin(main_anchor, MASCOT_WINDOW_SIZE) {
+        origin
+    } else {
+        // 主窗不可见时退化为从工作区右下边缘轻盈滑入
+        (
+            work_area.x + work_area.width - 36.0,
+            work_area.y + work_area.height - MASCOT_WINDOW_SIZE.1,
+        )
+    };
 
     let (target_x, target_y, docked_popover, dock_edge) = if popover_anchor.visible
         && app
@@ -808,11 +941,12 @@ pub fn summon_desktop_mascot(
         let _ = window.set_position(LogicalPosition::new(start_logical_x, start_logical_y));
     }
 
-    let state = if let Some(mgr) = app.try_state::<MascotWindowManager>() {
+    let (state, anim_cancel) = if let Some(mgr) = app.try_state::<MascotWindowManager>() {
         let mut guard = mgr
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let cancel_token = MascotWindowManager::replace_animation_token_locked(&mut guard);
         guard.active = true;
         guard.docked_to_popover = docked_popover;
         guard.dock_edge = dock_edge;
@@ -820,19 +954,24 @@ pub fn summon_desktop_mascot(
         guard.logical_y = Some(target_y);
         guard.pre_dock_pos = Some((target_x, target_y));
         guard.ignore_cursor_active = false;
-        MascotDesktopStateDto {
-            supported: true,
-            active: true,
-            ready: guard.ready,
-            docked_to_popover: docked_popover,
-            dock_edge,
-            dock_popover_enabled: guard.dock_popover_enabled,
-            is_wayland: is_wayland_session(),
-            logical_x: Some(target_x),
-            logical_y: Some(target_y),
-        }
+        guard.near_home_slot = false;
+        guard.last_spawn_origin = Some((start_logical_x, start_logical_y));
+        (
+            MascotDesktopStateDto {
+                supported: true,
+                active: true,
+                ready: guard.ready,
+                docked_to_popover: docked_popover,
+                dock_edge,
+                dock_popover_enabled: guard.dock_popover_enabled,
+                is_wayland: is_wayland_session(),
+                logical_x: Some(target_x),
+                logical_y: Some(target_y),
+            },
+            Some(cancel_token),
+        )
     } else {
-        MascotDesktopStateDto::default()
+        (MascotDesktopStateDto::default(), None)
     };
 
     let _ = window.set_ignore_cursor_events(false);
@@ -855,29 +994,43 @@ pub fn summon_desktop_mascot(
     }
 
     start_cursor_hit_test_poller(app);
+    emit_transition_phase(app, "flying_out", None, reduced_motion);
 
-    // 340 ms 抛物线跃出动画（Wayland 或 reducedMotion 下直接就位）
+    // 约 352 ms（60 Hz）平滑抛物线跃出动画（Wayland 或 reducedMotion 下直接温和显现）
     if !is_wayland_session() && !reduced_motion {
         let win_anim = window.clone();
         let app_anim = app.clone();
+        let cancel = anim_cancel.unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
         tauri::async_runtime::spawn(async move {
             for step in 1..=HOP_OUT_ANIMATION_STEPS {
-                if !app_anim
-                    .try_state::<MascotWindowManager>()
-                    .is_some_and(|m| m.snapshot_state().active)
+                if cancel.load(Ordering::Relaxed)
+                    || !app_anim
+                        .try_state::<MascotWindowManager>()
+                        .is_some_and(|m| m.snapshot_state().active)
                 {
-                    break;
+                    return;
                 }
                 let t = f64::from(step) / f64::from(HOP_OUT_ANIMATION_STEPS);
-                let ease = 1.0 - (1.0 - t).powi(3);
-                let arc_lift = -56.0 * (4.0 * t * (1.0 - t));
-                let cur_x = start_logical_x + (target_x - start_logical_x) * ease;
-                let cur_y = start_logical_y + (target_y - start_logical_y) * ease + arc_lift;
+                let (cur_x, cur_y) = compute_parabolic_arc_point(
+                    (start_logical_x, start_logical_y),
+                    (target_x, target_y),
+                    t,
+                    PARABOLIC_ARC_LIFT_PX,
+                );
                 let _ = win_anim.set_position(LogicalPosition::new(cur_x, cur_y));
                 tokio::time::sleep(HOP_OUT_STEP_DURATION).await;
             }
-            let _ = win_anim.set_position(LogicalPosition::new(target_x, target_y));
+            if !cancel.load(Ordering::Relaxed)
+                && app_anim
+                    .try_state::<MascotWindowManager>()
+                    .is_some_and(|m| m.snapshot_state().active)
+            {
+                let _ = win_anim.set_position(LogicalPosition::new(target_x, target_y));
+                emit_transition_phase(&app_anim, "landed", None, false);
+            }
         });
+    } else {
+        emit_transition_phase(app, "landed", None, reduced_motion);
     }
 
     let _ = app.emit(
@@ -895,9 +1048,18 @@ pub fn summon_desktop_mascot(
     Ok(state)
 }
 
-/// 召回桌宠回主窗侧栏：若主窗可见则优雅滑回槽位并隐藏，否则立即隐藏并停任务。
+/// 召回桌宠回主窗侧栏：先挥手蓄力再沿抛物线弧线飞回槽位并优雅隐藏（总时长 <= 360 ms）。
 #[cfg(desktop)]
 pub fn recall_desktop_mascot(app: &AppHandle) -> MascotDesktopStateDto {
+    recall_desktop_mascot_with_reason(app, None)
+}
+
+#[cfg(desktop)]
+#[allow(clippy::too_many_lines)]
+fn recall_desktop_mascot_with_reason(
+    app: &AppHandle,
+    reason: Option<&'static str>,
+) -> MascotDesktopStateDto {
     let _ = app.emit(
         MASCOT_COMMAND_EVENT,
         &MascotCommandEventDto {
@@ -907,77 +1069,105 @@ pub fn recall_desktop_mascot(app: &AppHandle) -> MascotDesktopStateDto {
             reduced_motion: false,
         },
     );
+    emit_transition_phase(app, "returning", reason, false);
 
     let main_anchor = read_window_anchor(app.get_webview_window(MAIN_WINDOW_LABEL).as_ref());
-    let start_pos = app
-        .try_state::<MascotWindowManager>()
-        .map_or((None, None), |m| {
-            let s = m.snapshot_state();
-            (s.logical_x, s.logical_y)
-        });
+    let (start_pos, last_origin, was_near) =
+        app.try_state::<MascotWindowManager>()
+            .map_or(((None, None), None, false), |m| {
+                let guard = m
+                    .inner
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                (
+                    (guard.logical_x, guard.logical_y),
+                    guard.last_spawn_origin,
+                    guard.near_home_slot,
+                )
+            });
+    if was_near {
+        emit_near_home_slot(app, false, 0.0);
+    }
 
-    let next_state = if let Some(mgr) = app.try_state::<MascotWindowManager>() {
+    let (next_state, anim_cancel) = if let Some(mgr) = app.try_state::<MascotWindowManager>() {
         let mut guard = mgr
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         MascotWindowManager::stop_poller_locked(&mut guard);
+        let cancel_token = MascotWindowManager::replace_animation_token_locked(&mut guard);
         guard.active = false;
         guard.docked_to_popover = false;
         guard.dock_edge = None;
         guard.dragging = false;
-        MascotDesktopStateDto {
-            supported: true,
-            active: false,
-            ready: guard.ready,
-            docked_to_popover: false,
-            dock_edge: None,
-            dock_popover_enabled: guard.dock_popover_enabled,
-            is_wayland: is_wayland_session(),
-            logical_x: guard.logical_x,
-            logical_y: guard.logical_y,
-        }
+        guard.near_home_slot = false;
+        (
+            MascotDesktopStateDto {
+                supported: true,
+                active: false,
+                ready: guard.ready,
+                docked_to_popover: false,
+                dock_edge: None,
+                dock_popover_enabled: guard.dock_popover_enabled,
+                is_wayland: is_wayland_session(),
+                logical_x: guard.logical_x,
+                logical_y: guard.logical_y,
+            },
+            Some(cancel_token),
+        )
     } else {
-        MascotDesktopStateDto::default()
+        (MascotDesktopStateDto::default(), None)
     };
 
     emit_mascot_state(app, &next_state);
 
     if let Some(window) = app.get_webview_window(MASCOT_WINDOW_LABEL) {
+        let home_target =
+            compute_home_slot_window_origin(main_anchor, MASCOT_WINDOW_SIZE).or(last_origin);
         if !is_wayland_session()
             && main_anchor.visible
             && let (Some(sx), Some(sy)) = start_pos
+            && let Some((target_x, target_y)) = home_target
         {
-            let target_x = main_anchor.logical_x + 28.0;
-            let target_y =
-                main_anchor.logical_y + main_anchor.logical_height - MASCOT_WINDOW_SIZE.1 - 32.0;
             let win_clone = window.clone();
             let app_clone = app.clone();
+            let cancel = anim_cancel.unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
             tauri::async_runtime::spawn(async move {
+                // 100 ms 挥手蓄力 + 256 ms 抛物线飞回主窗侧栏槽位（总时长 356 ms <= 420 ms）
+                tokio::time::sleep(RECALL_PREP_DURATION).await;
                 for step in 1..=RECALL_ANIMATION_STEPS {
-                    if app_clone
-                        .try_state::<MascotWindowManager>()
-                        .is_some_and(|m| m.snapshot_state().active)
+                    if cancel.load(Ordering::Relaxed)
+                        || app_clone
+                            .try_state::<MascotWindowManager>()
+                            .is_some_and(|m| m.snapshot_state().active)
                     {
                         return;
                     }
                     let t = f64::from(step) / f64::from(RECALL_ANIMATION_STEPS);
-                    let ease = t * t * (3.0 - 2.0 * t);
-                    let cur_x = sx + (target_x - sx) * ease;
-                    let cur_y = sy + (target_y - sy) * ease;
+                    let (cur_x, cur_y) = compute_parabolic_arc_point(
+                        (sx, sy),
+                        (target_x, target_y),
+                        t,
+                        PARABOLIC_ARC_LIFT_PX,
+                    );
                     let _ = win_clone.set_position(LogicalPosition::new(cur_x, cur_y));
                     tokio::time::sleep(RECALL_STEP_DURATION).await;
                 }
-                if !app_clone
-                    .try_state::<MascotWindowManager>()
-                    .is_some_and(|m| m.snapshot_state().active)
+                if !cancel.load(Ordering::Relaxed)
+                    && !app_clone
+                        .try_state::<MascotWindowManager>()
+                        .is_some_and(|m| m.snapshot_state().active)
                 {
                     let _ = win_clone.hide();
+                    emit_transition_phase(&app_clone, "docked_home", reason, false);
                 }
             });
         } else {
             let _ = window.hide();
+            emit_transition_phase(app, "docked_home", reason, true);
         }
+    } else {
+        emit_transition_phase(app, "docked_home", reason, true);
     }
 
     next_state
@@ -1112,7 +1302,7 @@ pub fn move_desktop_mascot(
     {
         let _ = win.set_position(LogicalPosition::new(clamped_x, clamped_y));
     }
-    if let Some(mgr) = app.try_state::<MascotWindowManager>() {
+    let dragging_now = if let Some(mgr) = app.try_state::<MascotWindowManager>() {
         let mut guard = mgr
             .inner
             .lock()
@@ -1121,6 +1311,38 @@ pub fn move_desktop_mascot(
         guard.logical_y = Some(clamped_y);
         if !guard.docked_to_popover {
             guard.pre_dock_pos = Some((clamped_x, clamped_y));
+        }
+        guard.dragging
+    } else {
+        false
+    };
+
+    if dragging_now {
+        let main_anchor = read_window_anchor(app.get_webview_window(MAIN_WINDOW_LABEL).as_ref());
+        let mascot_rect = MascotLogicalRectDto {
+            x: clamped_x,
+            y: clamped_y,
+            width: MASCOT_WINDOW_SIZE.0,
+            height: MASCOT_WINDOW_SIZE.1,
+        };
+        let dist = home_slot_distance_px(mascot_rect, main_anchor).unwrap_or(f64::INFINITY);
+        let near_now = dist.is_finite() && dist <= HOME_SLOT_MAGNET_DISTANCE_PX;
+        let changed = if let Some(mgr) = app.try_state::<MascotWindowManager>() {
+            let mut guard = mgr
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if guard.near_home_slot == near_now {
+                false
+            } else {
+                guard.near_home_slot = near_now;
+                true
+            }
+        } else {
+            false
+        };
+        if changed {
+            emit_near_home_slot(app, near_now, if dist.is_finite() { dist } else { 9999.0 });
         }
     }
     Ok(())
@@ -1168,7 +1390,7 @@ pub fn set_mascot_drag_state(
         return state;
     }
 
-    // 松手结算：从窗口真实位置或前端上报位置判定是否磁吸至 popover 或底边
+    // 松手结算：优先判定是否落入主窗左下角 110 px 星光磁吸圈触发拖拽回家，其次判定 popover 或底边
     let mascot_anchor = read_window_anchor(app.get_webview_window(MASCOT_WINDOW_LABEL).as_ref());
     let cur_x = drop_logical_x.unwrap_or(mascot_anchor.logical_x);
     let cur_y = drop_logical_y.unwrap_or(mascot_anchor.logical_y);
@@ -1177,6 +1399,7 @@ pub fn set_mascot_drag_state(
         cur_x + MASCOT_WINDOW_SIZE.0 * 0.5,
         cur_y + MASCOT_WINDOW_SIZE.1 * 0.5,
     );
+    let main_anchor = read_window_anchor(app.get_webview_window(MAIN_WINDOW_LABEL).as_ref());
     let popover_anchor = read_window_anchor(app.get_webview_window(POPOVER_WINDOW_LABEL).as_ref());
     let dock_enabled = mgr.snapshot_state().dock_popover_enabled;
 
@@ -1186,6 +1409,25 @@ pub fn set_mascot_drag_state(
         width: MASCOT_WINDOW_SIZE.0,
         height: MASCOT_WINDOW_SIZE.1,
     };
+
+    let was_near_home = {
+        let mut guard = mgr
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let prev = guard.near_home_slot;
+        guard.near_home_slot = false;
+        guard.logical_x = Some(cur_x);
+        guard.logical_y = Some(cur_y);
+        prev
+    };
+    if was_near_home {
+        emit_near_home_slot(app, false, 0.0);
+    }
+
+    if is_within_home_slot_magnet(mascot_rect, main_anchor, HOME_SLOT_MAGNET_DISTANCE_PX) {
+        return recall_desktop_mascot_with_reason(app, Some("drag_home"));
+    }
 
     let (final_x, final_y, docked, edge) = if dock_enabled
         && is_within_popover_magnet(mascot_rect, popover_anchor, POPOVER_MAGNET_DISTANCE_PX)
@@ -1687,5 +1929,93 @@ mod tests {
         mgr.mark_interaction_guard(t0);
         assert!(mgr.is_within_interaction_guard(t0 + Duration::from_millis(120)));
         assert!(!mgr.is_within_interaction_guard(t0 + Duration::from_millis(300)));
+    }
+
+    #[test]
+    fn parabolic_arc_trajectory_lifts_at_midpoint_and_lands_precisely() {
+        let start = (100.0, 500.0);
+        let end = (900.0, 540.0);
+        let p0 = compute_parabolic_arc_point(start, end, 0.0, PARABOLIC_ARC_LIFT_PX);
+        let p_mid = compute_parabolic_arc_point(start, end, 0.5, PARABOLIC_ARC_LIFT_PX);
+        let p1 = compute_parabolic_arc_point(start, end, 1.0, PARABOLIC_ARC_LIFT_PX);
+
+        assert!((p0.0 - start.0).abs() < 1e-6);
+        assert!((p0.1 - start.1).abs() < 1e-6);
+        assert!((p1.0 - end.0).abs() < 1e-6);
+        assert!((p1.1 - end.1).abs() < 1e-6);
+        // easeOutCubic(0.5) = 0.875，中点必先上拱抬升（y 更小）
+        let linear_mid_y = (end.1 - start.1).mul_add(0.875, start.1);
+        assert!((p_mid.1 - (linear_mid_y - PARABOLIC_ARC_LIFT_PX)).abs() < 1e-6);
+        assert!(p_mid.0 > start.0 + (end.0 - start.0) * 0.8);
+    }
+
+    #[test]
+    fn home_slot_magnet_detects_110px_radius_and_ignores_hidden_main() {
+        let main = WindowAnchorRectDto {
+            visible: true,
+            logical_x: 100.0,
+            logical_y: 80.0,
+            logical_width: 1220.0,
+            logical_height: 780.0,
+            scale_factor: 2.0,
+        };
+        let (slot_x, slot_y) = compute_main_home_slot_center(main).unwrap_or((0.0, 0.0));
+        assert!((slot_x - 224.0).abs() < 1e-6);
+        assert!((slot_y - 778.0).abs() < 1e-6);
+
+        let near_mascot = MascotLogicalRectDto {
+            x: slot_x - MASCOT_WINDOW_SIZE.0 * 0.5 + 45.0,
+            y: slot_y - MASCOT_WINDOW_SIZE.1 * 0.5 - 30.0,
+            width: MASCOT_WINDOW_SIZE.0,
+            height: MASCOT_WINDOW_SIZE.1,
+        };
+        let far_mascot = MascotLogicalRectDto {
+            x: slot_x - MASCOT_WINDOW_SIZE.0 * 0.5 + 160.0,
+            y: slot_y - MASCOT_WINDOW_SIZE.1 * 0.5,
+            width: MASCOT_WINDOW_SIZE.0,
+            height: MASCOT_WINDOW_SIZE.1,
+        };
+        assert!(is_within_home_slot_magnet(
+            near_mascot,
+            main,
+            HOME_SLOT_MAGNET_DISTANCE_PX
+        ));
+        assert!(!is_within_home_slot_magnet(
+            far_mascot,
+            main,
+            HOME_SLOT_MAGNET_DISTANCE_PX
+        ));
+
+        let hidden_main = WindowAnchorRectDto {
+            visible: false,
+            ..main
+        };
+        assert!(!is_within_home_slot_magnet(
+            near_mascot,
+            hidden_main,
+            HOME_SLOT_MAGNET_DISTANCE_PX
+        ));
+    }
+
+    #[test]
+    fn destroy_cancels_active_animation_token_and_clears_near_slot() {
+        let mgr = MascotWindowManager::default();
+        let token = {
+            let mut guard = mgr
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.active = true;
+            guard.near_home_slot = true;
+            MascotWindowManager::replace_animation_token_locked(&mut guard)
+        };
+        assert!(!token.load(Ordering::SeqCst));
+        let _ = mgr.reset_for_destroy();
+        assert!(token.load(Ordering::SeqCst));
+        let guard = mgr
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(!guard.near_home_slot);
     }
 }

@@ -328,6 +328,13 @@
           "minimum": 0.0,
           "maximum": 12.0,
           "default": 6.0
+        },
+        "bandCount": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 18,
+          "default": 8,
+          "description": "目标求解 PEQ 频段数量（8 段原厂/v2-lite，最高 18 段 v2-full/v2-debug）。"
         }
       }
     },
@@ -341,6 +348,12 @@
           "minLength": 1,
           "maxLength": 65536,
           "description": "Equalizer APO 或 REW 导出的 PEQ 文本内容。"
+        },
+        "maxBands": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 18,
+          "description": "可选显式最大频段上限（未传时按已连接设备的真实 capabilities.max_peq_bands 执行）。"
         }
       }
     },

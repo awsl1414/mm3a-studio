@@ -1,7 +1,11 @@
 import type { MascotPose } from '../components/mascot/mascot-art-palettes';
 import { INPUT_SOURCE_MAP } from './constants';
 import type { Messages } from './i18n';
-import { isOtaPhaseActive } from './mascot-pet-machine';
+import {
+  isOtaPhaseActive,
+  type MascotDepartureReason,
+  type MascotReturnReason,
+} from './mascot-pet-machine';
 import type { InputSource, PeqBand, StudioSnapshotDto } from './types';
 
 /** 音量达到或超过 14 档（≥ -5.6 dB）时触发近场护耳捂耳提醒。 */
@@ -202,4 +206,24 @@ export function formatReactionMessage(
     case 'ota_escort':
       return copy.otaEscort;
   }
+}
+
+export function formatDepartureSpeech(reason: MascotDepartureReason, messages: Messages): string {
+  return messages.mascot.departure[reason].speech;
+}
+
+export function formatDepartureNote(reason: MascotDepartureReason, messages: Messages): string {
+  return messages.mascot.departure[reason].note;
+}
+
+export function formatDepartureTag(reason: MascotDepartureReason, messages: Messages): string {
+  return messages.mascot.departure[reason].tag;
+}
+
+export function formatReturnSpeech(reason: MascotReturnReason, messages: Messages): string {
+  return messages.mascot.returnHome[reason].speech;
+}
+
+export function formatReturnLandedNote(reason: MascotReturnReason, messages: Messages): string {
+  return messages.mascot.returnHome[reason].landedNote;
 }

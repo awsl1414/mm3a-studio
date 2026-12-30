@@ -25,7 +25,7 @@ use mm3a_protocol::FirmwareTrack;
 use mm3a_protocol::HidCommand;
 use mm3a_protocol::constants::{
     FOT_BLOCKS, HID_OP_READ, HID_REPORT_ID, HID_REPORT_LEN, OTA_DATA_SEQ_START,
-    OTA_MIN_POST_COMMIT_HOLD_MS, PEQ_BAND_COUNT,
+    OTA_MIN_POST_COMMIT_HOLD_MS, PEQ_BAND_COUNT_MAX,
 };
 use mm3a_transport::{BleTransport, HidTransport, InMemoryMockTransport};
 use serde::{Deserialize, Serialize};
@@ -560,14 +560,12 @@ pub enum DevInjectMockFaultRequest {
         band: u8,
     },
     OtaBlockError {
-        #[serde(alias = "block_index")]
         block_index: u16,
         status: u8,
     },
     OtaWrongAckSeq {
-        #[serde(alias = "block_index")]
         block_index: u16,
-        #[serde(default, alias = "wrong_seq")]
+        #[serde(default)]
         wrong_seq: Option<u8>,
     },
     BleGaiaTimeout {
@@ -610,6 +608,8 @@ pub enum DevWindowControlRequest {
     Query,
     ShowPopover,
     HidePopover,
+    ShowMascot,
+    HideMascot,
     FocusMain,
     SetMockOtaPhase { phase: String },
 }
@@ -799,9 +799,9 @@ pub async fn apply_mock_fault(
             )
         }
         DevInjectMockFaultRequest::PeqBandWriteFail { band } => {
-            if usize::from(band) >= PEQ_BAND_COUNT {
+            if usize::from(band) >= PEQ_BAND_COUNT_MAX {
                 return Err(CommandError::invalid_args(
-                    format!("PEQ 故障注入频段索引越界：期望 0..{PEQ_BAND_COUNT}，实际 {band}"),
+                    format!("PEQ 故障注入频段索引越界：期望 0..{PEQ_BAND_COUNT_MAX}，实际 {band}"),
                     Some(json!({
                         "reason": "peq_band_index_out_of_range",
                         "band": band,
@@ -1069,6 +1069,14 @@ pub fn dev_control_window(
                 crate::tray::hide_popover_window(&app)?;
                 "hidePopover"
             }
+            DevWindowControlRequest::ShowMascot => {
+                let _ = crate::mascot::summon_desktop_mascot(&app, None)?;
+                "showMascot"
+            }
+            DevWindowControlRequest::HideMascot => {
+                let _ = crate::mascot::recall_desktop_mascot(&app);
+                "hideMascot"
+            }
             DevWindowControlRequest::FocusMain => {
                 crate::tray::focus_main_window(&app)?;
                 "focusMain"
@@ -1099,5 +1107,75 @@ pub fn dev_control_window(
             windows,
             snapshot: updated_snapshot,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dev_window_control_request_supports_mascot_and_three_window_actions() {
+        let cases = [
+            (r#"{"action":"query"}"#, DevWindowControlRequest::Query),
+            (
+                r#"{"action":"showPopover"}"#,
+                DevWindowControlRequest::ShowPopover,
+            ),
+            (
+                r#"{"action":"hidePopover"}"#,
+                DevWindowControlRequest::HidePopover,
+            ),
+            (
+                r#"{"action":"showMascot"}"#,
+                DevWindowControlRequest::ShowMascot,
+            ),
+            (
+                r#"{"action":"hideMascot"}"#,
+                DevWindowControlRequest::HideMascot,
+            ),
+            (
+                r#"{"action":"focusMain"}"#,
+                DevWindowControlRequest::FocusMain,
+            ),
+            (
+                r#"{"action":"setMockOtaPhase","phase":"streaming"}"#,
+                DevWindowControlRequest::SetMockOtaPhase {
+                    phase: "streaming".to_owned(),
+                },
+            ),
+        ];
+
+        for (raw_json, expected) in cases {
+            let parsed: DevWindowControlRequest =
+                serde_json::from_str(raw_json).expect("valid DevWindowControlRequest json");
+            assert_eq!(parsed, expected);
+            let encoded = serde_json::to_string(&parsed).expect("serialize request");
+            let reparsed: DevWindowControlRequest =
+                serde_json::from_str(&encoded).expect("round-trip request");
+            assert_eq!(reparsed, expected);
+        }
+
+        let invalid = serde_json::from_str::<DevWindowControlRequest>(r#"{"action":"destroyAll"}"#);
+        assert!(invalid.is_err());
+    }
+
+    #[test]
+    fn tauri_dev_conf_preserves_macos_native_glass_window_overrides() {
+        let dev_conf: Value =
+            serde_json::from_str(include_str!("../tauri.dev.conf.json")).expect("valid dev conf");
+        let macos_conf: Value = serde_json::from_str(include_str!("../tauri.macos.conf.json"))
+            .expect("valid macos conf");
+
+        // `tauri.dev.conf.json` 严禁定义 app.windows 数组，否则 JSON Merge Patch 会整体擦除 macOS 透明与 Overlay 标题栏配置。
+        assert!(
+            dev_conf["app"].get("windows").is_none(),
+            "tauri.dev.conf.json must not override app.windows"
+        );
+        assert_eq!(dev_conf["productName"], "MM3A Studio [DEV]");
+        assert_eq!(macos_conf["app"]["windows"][0]["visible"], false);
+        assert_eq!(macos_conf["app"]["windows"][0]["transparent"], true);
+        assert_eq!(macos_conf["app"]["windows"][0]["titleBarStyle"], "Overlay");
+        assert_eq!(macos_conf["app"]["windows"][0]["hiddenTitle"], true);
     }
 }
