@@ -1,7 +1,8 @@
 <script lang="ts">
 import { Check, Eye, EyeOff, FileUp, Loader2, Search, Trash2 } from '@lucide/svelte';
-import { eqWorkbenchStore, i18nStore } from '../../lib/stores';
+import { eqWorkbenchStore } from '../../lib/stores';
 import type { TargetCurveItem } from '../../lib/types';
+import { useViewI18n } from '../../lib/view-active-context';
 
 interface Props {
   open: boolean;
@@ -13,7 +14,8 @@ let searchQuery = $state('');
 let fileInput: HTMLInputElement | null = $state(null);
 let uploadError = $state<string | null>(null);
 
-let m = $derived(i18nStore.m);
+const viewI18n = useViewI18n();
+let m = $derived(viewI18n.m);
 
 function filterTargets(items: readonly TargetCurveItem[], query: string): TargetCurveItem[] {
   const q = query.trim().toLowerCase();

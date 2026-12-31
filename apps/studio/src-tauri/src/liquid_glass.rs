@@ -12,7 +12,9 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use mm3a_core::{AppearanceMode, GlassSurfaceMode, StudioPreferences, is_valid_hex_color};
+#[cfg(any(desktop, test))]
+use mm3a_core::AppearanceMode;
+use mm3a_core::{GlassSurfaceMode, StudioPreferences, is_valid_hex_color};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tauri::AppHandle;
@@ -36,12 +38,18 @@ const DEFAULT_COLOR_SCHEME: &str = "light";
 
 const MAX_CORNER_RADIUS_PX: f64 = 64.0;
 pub const DEFAULT_POPOVER_CORNER_RADIUS_PX: f64 = 26.0;
+#[cfg(any(desktop, test))]
 const MAIN_WINDOW_LABEL_STR: &str = "main";
+#[cfg(any(desktop, test))]
 const POPOVER_WINDOW_LABEL_STR: &str = "popover";
+#[cfg(any(desktop, test))]
 const ALLOWED_GLASS_WINDOWS: [&str; 2] = [MAIN_WINDOW_LABEL_STR, POPOVER_WINDOW_LABEL_STR];
 
+#[cfg(any(target_os = "macos", test))]
 const DEFAULT_DARK_MAIN_RGB: (f64, f64, f64) = (11.0 / 255.0, 14.0 / 255.0, 23.0 / 255.0);
+#[cfg(any(target_os = "macos", test))]
 const DEFAULT_DARK_POPOVER_RGB: (f64, f64, f64) = (14.0 / 255.0, 19.0 / 255.0, 32.0 / 255.0);
+#[cfg(any(target_os = "macos", test))]
 const DEFAULT_LIGHT_RGB: (f64, f64, f64) = (245.0 / 255.0, 247.0 / 255.0, 253.0 / 255.0);
 
 /// 前端查询原生液态玻璃能力与当前激活状态的强类型 DTO。
@@ -129,6 +137,7 @@ pub fn detect_system_color_scheme(app: &AppHandle) -> &'static str {
 ///
 /// - `follow_system == true`：返回 `None` 解除 `NSWindow.appearance` 强钉，恢复继承 OS 真实外观；
 /// - `follow_system == false`：返回 `Some(Light | Dark)` 使窗口玻璃与标题栏匹配手动锁定主题。
+#[cfg(any(target_os = "macos", test))]
 pub fn resolve_window_tauri_theme(follow_system: bool, color_scheme: &str) -> Option<tauri::Theme> {
     if follow_system {
         None
@@ -196,12 +205,14 @@ impl LiquidGlassApplyRequest {
 }
 
 /// 原生玻璃官方公开风格（整窗强制采用 `NSGlassEffectViewStyleRegular` 防止清晰背景文字直透）。
+#[cfg(any(target_os = "macos", test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResolvedGlassStyle {
     Regular,
 }
 
 /// 归一化 sRGB 着色值（每通道 `0.0..=1.0`）。
+#[cfg(any(target_os = "macos", test))]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ResolvedGlassTint {
     pub r: f64,
@@ -211,6 +222,7 @@ pub struct ResolvedGlassTint {
 }
 
 /// 面向单窗口解析后的原生液态玻璃参数（便于跨平台单测校验梯度映射与白名单逻辑）。
+#[cfg(any(target_os = "macos", test))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedWindowGlassParams {
     pub enabled: bool,
@@ -232,6 +244,7 @@ pub struct ResolvedWindowGlassParams {
 #[derive(Debug, Default)]
 pub struct LiquidGlassRuntimeState {
     active: AtomicBool,
+    #[cfg(desktop)]
     applying: AtomicBool,
     current_request: Mutex<Option<LiquidGlassApplyRequest>>,
 }
@@ -284,6 +297,7 @@ impl LiquidGlassRuntimeState {
     }
 
     /// 返回最近一次通过校验并应用的原始请求；若尚未由前端下发则返回 `None`。
+    #[cfg(any(desktop, test))]
     pub fn current_request(&self) -> Option<LiquidGlassApplyRequest> {
         self.current_request
             .lock()
@@ -292,6 +306,7 @@ impl LiquidGlassRuntimeState {
     }
 
     /// 返回当前生效配置；在首次显式下发前回退至默认原生液态玻璃配置。
+    #[cfg(any(desktop, test))]
     pub fn effective_request(&self) -> LiquidGlassApplyRequest {
         self.current_request()
             .unwrap_or_else(LiquidGlassApplyRequest::default_native)
@@ -331,10 +346,12 @@ impl LiquidGlassCapabilitiesDto {
 }
 
 /// 窗口安全白名单：仅允许 `main` 与 `popover` 应用原生玻璃，显式排除 `mascot` 等悬浮窗口。
+#[cfg(any(target_os = "macos", test))]
 pub fn is_glass_eligible_window(label: &str) -> bool {
     ALLOWED_GLASS_WINDOWS.contains(&label.trim())
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn parse_hex_rgb(hex: &str) -> Option<(f64, f64, f64)> {
     if !is_valid_hex_color(hex) {
         return None;
@@ -443,6 +460,7 @@ pub fn validate_apply_request(req: &LiquidGlassApplyRequest) -> Result<&str, Com
 /// - `main` 与 `popover` 全档位一律使用 `Regular` + 底层 `NSVisualEffectView` 双层柔化基底，
 ///   彻底禁用整窗 `Clear`（避免背后终端文字锐利直透干扰阅读）；
 /// - 保持肉眼清晰的三档阶梯：`subtle` (~0.78) > `balanced` (~0.58) > `vivid` (~0.40)。
+#[cfg(any(target_os = "macos", test))]
 fn resolve_native_optics(
     mode: &str,
     intensity: &str,
@@ -519,6 +537,7 @@ fn resolve_native_optics(
 /// 当 `follow_system == true` 时：
 /// - 忽略可能被旧 `NSWindow.appearance` 污染的请求 `color_scheme` / `tint_hex`，强制以真实 OS 外观着色；
 /// - `window_theme` 解析为 `None`，解除 `NSWindow.appearance` 强钉以恢复继承系统外观。
+#[cfg(any(target_os = "macos", test))]
 pub fn resolve_window_glass_params_with_system_scheme(
     label: &str,
     req: &LiquidGlassApplyRequest,
@@ -978,22 +997,6 @@ pub async fn sync_appearance_preference_async(app: &AppHandle, appearance_mode: 
         crate::tray::POPOVER_WINDOW_LABEL,
     ] {
         let _ = reapply_window_liquid_glass_for_label_async(app, label).await;
-    }
-}
-
-/// 当持久化视觉偏好变更 `appearance_mode` 时同步更新运行时记忆（供单测使用）。
-#[cfg(all(desktop, test))]
-#[allow(dead_code)]
-pub fn sync_appearance_preference(app: &AppHandle, appearance_mode: AppearanceMode) {
-    let system_scheme = detect_system_color_scheme(app);
-    if let Some(state) = app.try_state::<LiquidGlassRuntimeState>() {
-        state.set_appearance_mode(appearance_mode, system_scheme);
-    }
-    for label in [
-        crate::tray::MAIN_WINDOW_LABEL,
-        crate::tray::POPOVER_WINDOW_LABEL,
-    ] {
-        let _ = reapply_window_liquid_glass_for_label(app, label);
     }
 }
 

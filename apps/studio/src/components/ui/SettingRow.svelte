@@ -38,7 +38,7 @@ const SURFACE_CLASSES: Record<RowSurface, string> = {
 
 <div
   data-ui-primitive="setting-row"
-  class={`flex flex-wrap items-center justify-between gap-3 ${SURFACE_CLASSES[surface]} ${className}`.trim()}
+  class={`isolate flex flex-wrap items-center justify-between gap-3 ${SURFACE_CLASSES[surface]} ${className}`.trim()}
 >
   <div class="flex min-w-0 flex-1 items-center gap-2.5">
     {#if icon}

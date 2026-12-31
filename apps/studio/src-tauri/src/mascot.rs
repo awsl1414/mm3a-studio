@@ -358,8 +358,7 @@ pub fn compute_popover_dock_pose(
     let popover_right = popover.logical_x + popover.logical_width;
     let right_clearance = work_right - popover_right;
 
-    let top_offset =
-        (mascot_size.1 - (MASCOT_WINDOW_SIZE.1 - TOP_PEEK_MIN_CLEARANCE_PX)).max(0.0);
+    let top_offset = (mascot_size.1 - (MASCOT_WINDOW_SIZE.1 - TOP_PEEK_MIN_CLEARANCE_PX)).max(0.0);
     let left_offset = (mascot_size.0 - RIGHT_PEEK_HORIZONTAL_OFFSET_PX).max(0.0);
     let right_offset = mascot_size.0 - left_offset;
     let side_clearance_min = SIDE_PEEK_MIN_CLEARANCE_PX.min(left_offset);
@@ -2362,7 +2361,9 @@ mod tests {
         assert_eq!(right_pose.edge, MascotDockEdge::RightPeek);
         assert_eq!(right_pose.facing, "left");
         let pop_right = top_left_popover.logical_x + top_left_popover.logical_width;
-        assert!((right_pose.logical_x - (pop_right - RIGHT_PEEK_HORIZONTAL_OFFSET_PX)).abs() < 1e-6);
+        assert!(
+            (right_pose.logical_x - (pop_right - RIGHT_PEEK_HORIZONTAL_OFFSET_PX)).abs() < 1e-6
+        );
         let mirrored_seam_local_x = MASCOT_WINDOW_SIZE.0 - SIDE_WALL_SEAM_LOCAL_X;
         let mirrored_tip_local_x = MASCOT_WINDOW_SIZE.0 - SIDE_FINGERTIP_LOCAL_X;
         let right_seam_world_x = right_pose.logical_x + mirrored_seam_local_x;

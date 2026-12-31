@@ -9,7 +9,7 @@ description = "API-First 的 MOONDROP Hub 固件目录、社区 PEQ、频响曲�
 
 [features]
 default = ["client", "schemars"]
-client = ["dep:reqwest", "dep:tokio"]
+client = ["dep:reqwest", "dep:rustls", "dep:tokio", "dep:webpki-roots"]
 schemars = ["dep:schemars"]
 
 [dependencies]
@@ -21,8 +21,14 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, optional = true }
 
+[target.'cfg(target_os = "android")'.dependencies]
+rustls = { workspace = true, optional = true }
+webpki-roots = { workspace = true, optional = true }
+
 [dev-dependencies]
+rustls.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "io-util"] }
+webpki-roots.workspace = true
 
 [lints]
 workspace = true

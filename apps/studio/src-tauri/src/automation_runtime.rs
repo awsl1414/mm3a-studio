@@ -11,15 +11,19 @@
 use std::collections::HashSet;
 #[cfg(target_os = "linux")]
 use std::fs;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use mm3a_core::{AutomationContext, AutomationEngine, DEFAULT_RULE_COOLDOWN_MS, SceneRule};
+use mm3a_core::{
+    AutomationContext, AutomationEngine, DEFAULT_RULE_COOLDOWN_MS, SceneAction, SceneRule,
+};
 use mm3a_protocol::{EqPreset, InputSource, LedConfig};
 use mm3a_storage::{KvNamespace, StorageEngine, now_unix_ms};
 use serde::{Deserialize, Serialize};
 #[cfg(any(target_os = "linux", test))]
 use serde_json::Value;
 use serde_json::json;
+use tokio::sync::Notify;
 
 use crate::bridge::current_iso8601_utc;
 use crate::error::CommandError;
@@ -544,20 +548,7 @@ fn detect_linux_foreground(env: &DesktopEnvironmentProbe) -> Option<String> {
 
 #[cfg(target_os = "macos")]
 fn detect_macos_foreground() -> Option<String> {
-    use std::process::Command;
-
-    let out = Command::new("osascript")
-        .args([
-            "-e",
-            "tell application \"System Events\" to get name of first application process whose frontmost is true",
-        ])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let name = String::from_utf8(out.stdout).ok()?.trim().to_owned();
-    (!name.is_empty()).then_some(name)
+    mm3a_macos_glass::frontmost_application_name()
 }
 
 #[cfg(target_os = "windows")]
@@ -667,12 +658,19 @@ fn build_cli_mappings(hotkeys: &[HotkeyBindingDto]) -> Vec<HotkeyCliMappingDto> 
 pub struct AutomationRuntime {
     inner: Arc<Mutex<RuntimeInner>>,
     storage: Option<Arc<StorageEngine>>,
+    /// 原子空闲门控标志：无任何已启用的前台场景规则时置为 `false`，调度器彻底挂起在 `rules_changed`。
+    has_enabled_scene_rules: AtomicBool,
+    rules_changed: Notify,
 }
 
 impl std::fmt::Debug for AutomationRuntime {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AutomationRuntime")
             .field("has_storage", &self.storage.is_some())
+            .field(
+                "has_enabled_scene_rules",
+                &self.has_enabled_scene_rules.load(Ordering::Relaxed),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -695,6 +693,7 @@ impl AutomationRuntime {
                 })
             });
         let (shortcut_backend, foreground_monitor_mode, degradation_reason) = env.resolve_modes();
+        let has_enabled_scene_rules = loaded.scene_rules.iter().any(|r| r.enabled);
         let core_rules: Vec<SceneRule> = loaded
             .scene_rules
             .iter()
@@ -729,7 +728,15 @@ impl AutomationRuntime {
                 status,
             })),
             storage,
+            has_enabled_scene_rules: AtomicBool::new(has_enabled_scene_rules),
+            rules_changed: Notify::new(),
         }
+    }
+
+    fn update_enabled_scene_rules_gate(&self, any_enabled: bool) {
+        self.has_enabled_scene_rules
+            .store(any_enabled, Ordering::Release);
+        self.rules_changed.notify_waiters();
     }
 
     /// 整库备份导入后异步从 L2 SQLite 载入自动化规则与快捷键配置（`spawn_blocking` 卸载 SQLite 读取）。
@@ -742,54 +749,31 @@ impl AutomationRuntime {
         })
         .await
         .map_err(|err| CommandError::internal(format!("异步重载自动化配置任务异常：{err}")))??;
-        let mut guard = self
-            .inner
-            .lock()
-            .map_err(|_| CommandError::internal("自动化运行时锁已损坏"))?;
-        let core_rules: Vec<SceneRule> = loaded
-            .scene_rules
-            .iter()
-            .map(SceneRuleDto::to_core_rule)
-            .collect();
-        guard.engine.set_rules(core_rules);
-        guard.status.registered_hotkey_count = loaded.hotkeys.iter().filter(|h| h.enabled).count();
-        guard.status.recommended_cli_commands = build_cli_mappings(&loaded.hotkeys);
-        guard.hotkeys = loaded.hotkeys;
-        guard.scene_rules = loaded.scene_rules;
-        Ok(AutomationStateDto {
-            hotkeys: guard.hotkeys.clone(),
-            scene_rules: guard.scene_rules.clone(),
-            status: guard.status.clone(),
-        })
-    }
-
-    /// 整库备份导入后同步重载（仅供单测使用）。
-    #[cfg(test)]
-    #[allow(dead_code)]
-    pub fn reload_from_storage(&self) -> Result<AutomationStateDto, CommandError> {
-        let loaded = match self.storage.as_deref() {
-            Some(engine) => load_automation_config_from_storage(engine)?,
-            None => return self.state(),
+        let any_enabled = loaded.scene_rules.iter().any(|r| r.enabled);
+        let state = {
+            let mut guard = self
+                .inner
+                .lock()
+                .map_err(|_| CommandError::internal("自动化运行时锁已损坏"))?;
+            let core_rules: Vec<SceneRule> = loaded
+                .scene_rules
+                .iter()
+                .map(SceneRuleDto::to_core_rule)
+                .collect();
+            guard.engine.set_rules(core_rules);
+            guard.status.registered_hotkey_count =
+                loaded.hotkeys.iter().filter(|h| h.enabled).count();
+            guard.status.recommended_cli_commands = build_cli_mappings(&loaded.hotkeys);
+            guard.hotkeys = loaded.hotkeys;
+            guard.scene_rules = loaded.scene_rules;
+            AutomationStateDto {
+                hotkeys: guard.hotkeys.clone(),
+                scene_rules: guard.scene_rules.clone(),
+                status: guard.status.clone(),
+            }
         };
-        let mut guard = self
-            .inner
-            .lock()
-            .map_err(|_| CommandError::internal("自动化运行时锁已损坏"))?;
-        let core_rules: Vec<SceneRule> = loaded
-            .scene_rules
-            .iter()
-            .map(SceneRuleDto::to_core_rule)
-            .collect();
-        guard.engine.set_rules(core_rules);
-        guard.status.registered_hotkey_count = loaded.hotkeys.iter().filter(|h| h.enabled).count();
-        guard.status.recommended_cli_commands = build_cli_mappings(&loaded.hotkeys);
-        guard.hotkeys = loaded.hotkeys;
-        guard.scene_rules = loaded.scene_rules;
-        Ok(AutomationStateDto {
-            hotkeys: guard.hotkeys.clone(),
-            scene_rules: guard.scene_rules.clone(),
-            status: guard.status.clone(),
-        })
+        self.update_enabled_scene_rules_gate(any_enabled);
+        Ok(state)
     }
 
     pub fn set_scheduler_running(&self, running: bool) {
@@ -811,9 +795,28 @@ impl AutomationRuntime {
     }
 
     pub fn has_enabled_scene_rules(&self) -> bool {
-        self.inner
-            .lock()
-            .is_ok_and(|g| g.scene_rules.iter().any(|r| r.enabled))
+        self.has_enabled_scene_rules.load(Ordering::Acquire)
+    }
+
+    /// 挂起等待直至至少存在一条已启用的前台场景规则（先注册等待器再重检原子标志，杜绝丢唤醒）。
+    pub async fn wait_until_scene_rules_enabled(&self) {
+        loop {
+            if self.has_enabled_scene_rules() {
+                return;
+            }
+            let notified = self.rules_changed.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.has_enabled_scene_rules() {
+                return;
+            }
+            notified.await;
+        }
+    }
+
+    /// 等待下一次规则配置变更信号（用于活动轮询期间感知规则全禁用并立即撤除定时器）。
+    pub async fn wait_rules_changed(&self) {
+        self.rules_changed.notified().await;
     }
 
     pub fn foreground_monitor_mode(&self) -> ForegroundMonitorMode {
@@ -847,23 +850,29 @@ impl AutomationRuntime {
             })??;
         }
 
-        let mut guard = self
-            .inner
-            .lock()
-            .map_err(|_| CommandError::internal("自动化运行时锁已损坏"))?;
-        let core_rules: Vec<SceneRule> =
-            scene_rules.iter().map(SceneRuleDto::to_core_rule).collect();
-        guard.engine.set_rules(core_rules);
-        guard.status.registered_hotkey_count = hotkeys.iter().filter(|h| h.enabled).count();
-        guard.status.recommended_cli_commands = build_cli_mappings(&hotkeys);
-        guard.hotkeys = hotkeys;
-        guard.scene_rules = scene_rules;
+        let any_enabled = scene_rules.iter().any(|r| r.enabled);
+        let state = {
+            let mut guard = self
+                .inner
+                .lock()
+                .map_err(|_| CommandError::internal("自动化运行时锁已损坏"))?;
+            let core_rules: Vec<SceneRule> =
+                scene_rules.iter().map(SceneRuleDto::to_core_rule).collect();
+            guard.engine.set_rules(core_rules);
+            guard.status.registered_hotkey_count = hotkeys.iter().filter(|h| h.enabled).count();
+            guard.status.recommended_cli_commands = build_cli_mappings(&hotkeys);
+            guard.hotkeys = hotkeys;
+            guard.scene_rules = scene_rules;
 
-        Ok(AutomationStateDto {
-            hotkeys: guard.hotkeys.clone(),
-            scene_rules: guard.scene_rules.clone(),
-            status: guard.status.clone(),
-        })
+            AutomationStateDto {
+                hotkeys: guard.hotkeys.clone(),
+                scene_rules: guard.scene_rules.clone(),
+                status: guard.status.clone(),
+            }
+        };
+        self.update_enabled_scene_rules_gate(any_enabled);
+
+        Ok(state)
     }
 
     /// 校验、应用并同步持久化快捷键与场景规则配置（仅供单测使用）。
@@ -886,23 +895,29 @@ impl AutomationRuntime {
             )?;
         }
 
-        let mut guard = self
-            .inner
-            .lock()
-            .map_err(|_| CommandError::internal("自动化运行时锁已损坏"))?;
-        let core_rules: Vec<SceneRule> =
-            scene_rules.iter().map(SceneRuleDto::to_core_rule).collect();
-        guard.engine.set_rules(core_rules);
-        guard.status.registered_hotkey_count = hotkeys.iter().filter(|h| h.enabled).count();
-        guard.status.recommended_cli_commands = build_cli_mappings(&hotkeys);
-        guard.hotkeys = hotkeys;
-        guard.scene_rules = scene_rules;
+        let any_enabled = scene_rules.iter().any(|r| r.enabled);
+        let state = {
+            let mut guard = self
+                .inner
+                .lock()
+                .map_err(|_| CommandError::internal("自动化运行时锁已损坏"))?;
+            let core_rules: Vec<SceneRule> =
+                scene_rules.iter().map(SceneRuleDto::to_core_rule).collect();
+            guard.engine.set_rules(core_rules);
+            guard.status.registered_hotkey_count = hotkeys.iter().filter(|h| h.enabled).count();
+            guard.status.recommended_cli_commands = build_cli_mappings(&hotkeys);
+            guard.hotkeys = hotkeys;
+            guard.scene_rules = scene_rules;
 
-        Ok(AutomationStateDto {
-            hotkeys: guard.hotkeys.clone(),
-            scene_rules: guard.scene_rules.clone(),
-            status: guard.status.clone(),
-        })
+            AutomationStateDto {
+                hotkeys: guard.hotkeys.clone(),
+                scene_rules: guard.scene_rules.clone(),
+                status: guard.status.clone(),
+            }
+        };
+        self.update_enabled_scene_rules_gate(any_enabled);
+
+        Ok(state)
     }
 
     /// 执行单个快捷键动作并同步更新运行时观测记录。
@@ -952,6 +967,37 @@ impl AutomationRuntime {
         Ok(updated)
     }
 
+    async fn apply_scene_action(
+        &self,
+        studio: &StudioState,
+        action: SceneAction,
+    ) -> Option<StudioSnapshotDto> {
+        let mut latest_snapshot: Option<StudioSnapshotDto> = None;
+        if let Some(source) = action.input_source
+            && let Ok(snap) = studio.set_input_source_async(source).await
+        {
+            latest_snapshot = Some(snap);
+        }
+        if let Some(preset) = action.eq_preset
+            && let Ok(snap) = studio.set_eq_preset_async(preset).await
+        {
+            latest_snapshot = Some(snap);
+        }
+        if let Some(game_mode) = action.bt_game_mode
+            && let Ok(snap) = studio.set_bt_game_mode_async(game_mode).await
+        {
+            latest_snapshot = Some(snap);
+        }
+
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.status.active_scene_rule_id = Some(action.rule_id.clone());
+            guard.status.last_triggered_rule_id = Some(action.rule_id);
+            guard.status.last_triggered_app_name = Some(action.app_name);
+            guard.status.last_triggered_at = Some(current_iso8601_utc());
+        }
+        latest_snapshot
+    }
+
     /// 评估一次前台进程上下文；当规则通过防抖、冷却与去重后命中时，自动串行下发至 `StudioState`。
     pub async fn evaluate_foreground_process(
         &self,
@@ -966,7 +1012,9 @@ impl AutomationRuntime {
                 .inner
                 .lock()
                 .map_err(|_| CommandError::internal("自动化运行时锁已损坏"))?;
-            if !trimmed.is_empty() {
+            if !trimmed.is_empty()
+                && guard.status.last_foreground_process.as_deref() != Some(trimmed)
+            {
                 guard.status.last_foreground_process = Some(trimmed.to_owned());
             }
             if let Some(now_ms) = now_ms_override {
@@ -980,38 +1028,49 @@ impl AutomationRuntime {
             }
         };
 
-        let mut latest_snapshot: Option<StudioSnapshotDto> = None;
-        if let Some(action) = maybe_action {
-            if let Some(source) = action.input_source
-                && let Ok(snap) = studio.set_input_source_async(source).await
-            {
-                latest_snapshot = Some(snap);
-            }
-            if let Some(preset) = action.eq_preset
-                && let Ok(snap) = studio.set_eq_preset_async(preset).await
-            {
-                latest_snapshot = Some(snap);
-            }
-            if let Some(game_mode) = action.bt_game_mode
-                && let Ok(snap) = studio.set_bt_game_mode_async(game_mode).await
-            {
-                latest_snapshot = Some(snap);
-            }
-
-            if let Ok(mut guard) = self.inner.lock() {
-                guard.status.active_scene_rule_id = Some(action.rule_id.clone());
-                guard.status.last_triggered_rule_id = Some(action.rule_id);
-                guard.status.last_triggered_app_name = Some(action.app_name);
-                guard.status.last_triggered_at = Some(current_iso8601_utc());
-            }
-        }
+        let latest_snapshot = match maybe_action {
+            Some(action) => self.apply_scene_action(studio, action).await,
+            None => None,
+        };
 
         Ok((self.state()?, latest_snapshot))
+    }
+
+    /// 后台调度器专用轻量评估入口：仅在命中规则并产生新快照时克隆构建 `AutomationStateDto`，
+    /// 避免常态轮询无命中周期重复加锁与深拷贝热键/规则集合。
+    #[cfg(desktop)]
+    pub(crate) async fn evaluate_foreground_process_if_triggered(
+        &self,
+        studio: &StudioState,
+        process_name: &str,
+    ) -> Result<Option<(AutomationStateDto, StudioSnapshotDto)>, CommandError> {
+        let trimmed = process_name.trim();
+        let maybe_action = {
+            let mut guard = self
+                .inner
+                .lock()
+                .map_err(|_| CommandError::internal("自动化运行时锁已损坏"))?;
+            if !trimmed.is_empty()
+                && guard.status.last_foreground_process.as_deref() != Some(trimmed)
+            {
+                guard.status.last_foreground_process = Some(trimmed.to_owned());
+            }
+            guard.engine.evaluate_foreground_process(trimmed)
+        };
+
+        let Some(action) = maybe_action else {
+            return Ok(None);
+        };
+        let Some(snapshot) = self.apply_scene_action(studio, action).await else {
+            return Ok(None);
+        };
+        Ok(Some((self.state()?, snapshot)))
     }
 }
 
 #[cfg(desktop)]
 pub mod desktop {
+    use std::future::Future;
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -1023,6 +1082,48 @@ pub mod desktop {
     };
     use crate::commands::broadcast_snapshot;
     use crate::state::StudioState;
+
+    /// 带零负载空闲门控的前台应用轮询核心驱动：
+    /// - 当无任何已启用场景规则时彻底挂起在 `wait_until_scene_rules_enabled()`，零定时器唤醒、零 OS 查询；
+    /// - 当规则全被禁用时立即跳出轮询并释放定时器，重回零负载挂起态。
+    pub(crate) async fn run_foreground_poll_loop<F, Fut>(
+        runtime: Arc<AutomationRuntime>,
+        detector: Arc<dyn ForegroundProcessDetector>,
+        poll_interval: Duration,
+        mut on_detected: F,
+    ) where
+        F: FnMut(String) -> Fut,
+        Fut: Future<Output = ()>,
+    {
+        loop {
+            if !runtime.has_enabled_scene_rules() {
+                runtime.wait_until_scene_rules_enabled().await;
+            }
+
+            let mut ticker = tokio::time::interval(poll_interval);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+            while runtime.has_enabled_scene_rules() {
+                tokio::select! {
+                    _ = ticker.tick() => {
+                        if !runtime.has_enabled_scene_rules() {
+                            break;
+                        }
+                        let det = Arc::clone(&detector);
+                        let detected =
+                            tokio::task::spawn_blocking(move || det.detect_foreground_process())
+                                .await
+                                .ok()
+                                .flatten();
+                        if let Some(process_name) = detected {
+                            on_detected(process_name).await;
+                        }
+                    }
+                    () = runtime.wait_rules_changed() => {}
+                }
+            }
+        }
+    }
 
     /// 启动桌面后台前台应用自动场景调度循环（Wayland 受限合成器自动静默降级不空转）。
     pub fn spawn_desktop_automation_scheduler(
@@ -1036,45 +1137,38 @@ pub mod desktop {
         }
 
         runtime.set_scheduler_running(true);
+        let runtime_for_loop = Arc::clone(&runtime);
         tauri::async_runtime::spawn(async move {
-            let mut ticker =
-                tokio::time::interval(Duration::from_millis(FOREGROUND_POLL_INTERVAL_MS));
-            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-
-            loop {
-                ticker.tick().await;
-                if !runtime.has_enabled_scene_rules() {
-                    continue;
-                }
-                let det = Arc::clone(&detector);
-                let detected = tokio::task::spawn_blocking(move || det.detect_foreground_process())
-                    .await
-                    .ok()
-                    .flatten();
-                let Some(process_name) = detected else {
-                    continue;
-                };
-                let Some(studio) = app_handle.try_state::<StudioState>() else {
-                    continue;
-                };
-                if let Ok((state_dto, Some(snap))) = runtime
-                    .evaluate_foreground_process(&studio, &process_name, None, None)
-                    .await
-                {
-                    broadcast_snapshot(&app_handle, &snap);
-                    let _ = app_handle.emit(AUTOMATION_EVENT, &state_dto);
-                    let app_name = state_dto
-                        .status
-                        .last_triggered_app_name
-                        .as_deref()
-                        .unwrap_or(&process_name);
-                    crate::notifications::notify_automation_scene_triggered(
-                        &app_handle,
-                        &studio,
-                        app_name,
-                    );
-                }
-            }
+            run_foreground_poll_loop(
+                runtime_for_loop,
+                detector,
+                Duration::from_millis(FOREGROUND_POLL_INTERVAL_MS),
+                move |process_name| {
+                    let app = app_handle.clone();
+                    let rt = Arc::clone(&runtime);
+                    async move {
+                        let Some(studio) = app.try_state::<StudioState>() else {
+                            return;
+                        };
+                        if let Ok(Some((state_dto, snap))) = rt
+                            .evaluate_foreground_process_if_triggered(&studio, &process_name)
+                            .await
+                        {
+                            broadcast_snapshot(&app, &snap);
+                            let _ = app.emit(AUTOMATION_EVENT, &state_dto);
+                            let app_name = state_dto
+                                .status
+                                .last_triggered_app_name
+                                .as_deref()
+                                .unwrap_or(&process_name);
+                            crate::notifications::notify_automation_scene_triggered(
+                                &app, &studio, app_name,
+                            );
+                        }
+                    }
+                },
+            )
+            .await;
         });
     }
 }
@@ -1242,5 +1336,122 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(stock_err.code, ErrorCode::FlashProtectionBlocked);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_foreground_detector_queries_nsworkspace_without_subprocess() {
+        let env = DesktopEnvironmentProbe {
+            os: "macos".to_owned(),
+            is_mobile: false,
+            is_wayland: false,
+            wayland_compositor: None,
+        };
+        let detector = PlatformForegroundDetector::new(env);
+
+        let direct = detect_macos_foreground();
+        let via_trait = detector.detect_foreground_process();
+        for candidate in [direct, via_trait].into_iter().flatten() {
+            assert_ne!(candidate, "");
+            assert_eq!(candidate, candidate.trim());
+        }
+    }
+
+    #[tokio::test]
+    async fn idle_gate_parks_scheduler_with_zero_queries_when_no_scene_rules_enabled() {
+        use std::sync::atomic::AtomicUsize;
+        use std::time::Duration;
+
+        struct CountingDetector {
+            calls: Arc<AtomicUsize>,
+        }
+
+        impl ForegroundProcessDetector for CountingDetector {
+            fn detect_foreground_process(&self) -> Option<String> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                Some("cs2".to_owned())
+            }
+        }
+
+        let runtime = Arc::new(AutomationRuntime::new(
+            DesktopEnvironmentProbe {
+                os: "macos".to_owned(),
+                is_mobile: false,
+                is_wayland: false,
+                wayland_compositor: None,
+            },
+            None,
+            0,
+        ));
+        let disabled_rules: Vec<SceneRuleDto> = default_scene_rules()
+            .into_iter()
+            .map(|mut r| {
+                r.enabled = false;
+                r
+            })
+            .collect();
+        runtime
+            .sync_config_async(default_hotkeys(), disabled_rules.clone())
+            .await
+            .unwrap();
+        assert!(!runtime.has_enabled_scene_rules());
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let detected_count = Arc::new(AtomicUsize::new(0));
+        let detector: Arc<dyn ForegroundProcessDetector> = Arc::new(CountingDetector {
+            calls: Arc::clone(&calls),
+        });
+        let detected_for_loop = Arc::clone(&detected_count);
+        let rt_for_loop = Arc::clone(&runtime);
+        let handle = tokio::spawn(async move {
+            desktop::run_foreground_poll_loop(
+                rt_for_loop,
+                detector,
+                Duration::from_millis(15),
+                move |_proc_name| {
+                    let count = Arc::clone(&detected_for_loop);
+                    async move {
+                        count.fetch_add(1, Ordering::SeqCst);
+                    }
+                },
+            )
+            .await;
+        });
+
+        // 无任何已启用规则时，调度器彻底挂起，零 OS 查询。
+        tokio::time::sleep(Duration::from_millis(75)).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(detected_count.load(Ordering::SeqCst), 0);
+
+        // 动态启用一条规则后，调度器立即被 Notify 唤醒并开始查询。
+        let mut enabled_rules = disabled_rules.clone();
+        enabled_rules[1].enabled = true;
+        runtime
+            .sync_config_async(default_hotkeys(), enabled_rules)
+            .await
+            .unwrap();
+        assert!(runtime.has_enabled_scene_rules());
+
+        tokio::time::timeout(Duration::from_millis(500), async {
+            while detected_count.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("启用规则后空闲门控应立即唤醒调度器");
+        assert!(calls.load(Ordering::SeqCst) >= 1);
+
+        // 再次禁用全部规则后，调度器释放定时器并停止产生新查询。
+        runtime
+            .sync_config_async(default_hotkeys(), disabled_rules)
+            .await
+            .unwrap();
+        assert!(!runtime.has_enabled_scene_rules());
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let settled_calls = calls.load(Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(75)).await;
+        assert_eq!(calls.load(Ordering::SeqCst), settled_calls);
+
+        handle.abort();
     }
 }

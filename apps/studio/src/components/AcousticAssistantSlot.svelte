@@ -24,12 +24,12 @@ import {
   aiStore,
   ambientStore,
   deviceStore,
-  i18nStore,
   mascotStore,
   otaStore,
   themeStore,
 } from '../lib/stores';
 import type { MascotExpression, MascotSize } from '../lib/types';
+import { useViewActive, useViewI18n } from '../lib/view-active-context';
 import MascotCharacter from './mascot/MascotCharacter.svelte';
 
 interface Props {
@@ -57,7 +57,12 @@ const EXPRESSION_CHIP_CLASS: Record<MascotExpression, string> = {
   happy_tap: 'border-accent-rose/45 bg-accent-rose/15 text-accent-rose',
 };
 
+const isViewActive = useViewActive();
+const viewI18n = useViewI18n();
+let viewActive = $derived(isViewActive());
 let slotRoot: HTMLDivElement | null = null;
+let mainEqCanvas = $state<HTMLCanvasElement | null>(null);
+let outEqCanvas = $state<HTMLCanvasElement | null>(null);
 
 const ctrl = new AssistantSlotController({
   deviceStore,
@@ -66,17 +71,25 @@ const ctrl = new AssistantSlotController({
   ambientStore,
   otaStore,
   aiStore,
-  getLocale: () => i18nStore.locale,
+  getLocale: () => viewI18n.locale,
+  getViewActive: isViewActive,
 });
 
-let m = $derived(i18nStore.m);
+let m = $derived(viewI18n.m);
 let mascotCopy = $derived(m.easterEggs.mascot);
 let storyCopy = $derived(m.mascot);
 let personaCopy = $derived(mascotCopy.personas[mascotStore.persona]);
-let displayName = $derived(mascotStore.name || personaCopy.name);
+let displayName = $derived(mascotStore.name.trim() || personaCopy.name);
+let headerDisplayName = $derived(
+  mascotStore.name.trim() === '' && personaCopy.name.length > 8
+    ? personaCopy.shortName
+    : displayName,
+);
 let activeLedHex = $derived(INPUT_SOURCE_MAP[deviceStore.snapshot.inputSource].ledColorHex);
 let isCompactSlot = $derived(mascotStore.size === 'compact');
 let expressionCopy = $derived(mascotCopy.expressions[ctrl.expression]);
+let isSpeakerMuted = $derived(deviceStore.isOnline && deviceStore.snapshot.muted);
+let canClickUnmute = $derived(isSpeakerMuted && deviceStore.canControlMasterVolume);
 
 /** 严格维持 108 / 132 / 152 / 62 px 固定像素高度，保障 14 视图 Δ = 0 px。 */
 let slotHeightPx = $derived(
@@ -150,31 +163,54 @@ let bubbleText = $derived(
 );
 
 $effect(() => {
-  const _snap = deviceStore.snapshot;
-  const _audio = mascotStore.audioReactive;
-  const _pure = themeStore.pureMonitorMode;
-  const _preview = deviceStore.isPreviewMode;
-  void [_snap, _audio, _pure, _preview];
+  void [
+    deviceStore.vuTelemetry,
+    deviceStore.snapshot.connected,
+    deviceStore.snapshot.muted,
+    deviceStore.snapshot.masterVolume,
+    mascotStore.audioReactive,
+    themeStore.pureMonitorMode,
+    deviceStore.isPreviewMode,
+    viewActive,
+  ];
   untrack(() => ctrl.syncVuFromSnapshot());
 });
 
 $effect(() => {
-  const _pure = themeStore.pureMonitorMode;
-  const _interactive = mascotStore.interactiveBubble;
-  const _out = ctrl.isOutOnDesktop;
-  void [_pure, _interactive, _out];
+  void [themeStore.pureMonitorMode, mascotStore.interactiveBubble, ctrl.isOutOnDesktop, viewActive];
   untrack(() => ctrl.syncBubbleAvailability());
 });
 
 $effect(() => {
-  const _out = ctrl.isOutOnDesktop;
-  const _phase = mascotStore.transitionPhase;
-  void [_out, _phase];
+  void [ctrl.isOutOnDesktop, mascotStore.transitionPhase];
   untrack(() => ctrl.syncLandingTransition());
+});
+
+$effect(() => {
+  void [themeStore.activeThemeId, themeStore.customThemes, themeStore.resolvedScheme];
+  untrack(() => ctrl.refreshEqPalette());
+});
+
+$effect(() => {
+  void [
+    ctrl.eqBarHeights,
+    ctrl.liveVuLevel,
+    deviceStore.snapshot.muted,
+    mascotStore.audioReactive,
+    themeStore.pureMonitorMode,
+    viewActive,
+  ];
+  const mainEl = mainEqCanvas;
+  const outEl = outEqCanvas;
+  untrack(() => {
+    ctrl.attachEqCanvases(mainEl, outEl);
+    ctrl.scheduleMiniEqPaint();
+  });
 });
 
 onMount(() => {
   ctrl.attachSlotRoot(slotRoot);
+  ctrl.attachEqCanvases(mainEqCanvas, outEqCanvas);
   return ctrl.mount();
 });
 </script>
@@ -286,47 +322,70 @@ onMount(() => {
 
   <div
     class={[
-      'flex h-full w-full flex-col justify-between overflow-hidden rounded-[var(--studio-radius-inner)] border bg-studio-bg/85 p-2.5 transition-[border-color,box-shadow] duration-200',
+      'flex h-full w-full flex-col justify-between overflow-hidden rounded-[var(--studio-radius-inner)] border bg-studio-bg/85 transition-[border-color,box-shadow] duration-200',
+      isCompactSlot ? 'px-2.5 py-2' : 'p-2.5',
       ctrl.nearHomeSlot
-        ? 'slot-near-home-glow border-accent-cyan/80'
+        ? [
+            'border-accent-cyan/80',
+            viewActive && !ctrl.reducedMotion && 'slot-near-home-glow',
+          ]
         : 'border-[var(--studio-card-border)]',
     ]}
   >
     <div class="flex h-5 shrink-0 items-center justify-between gap-1.5">
       <div class="flex min-w-0 items-center gap-1.5">
-        <span class="truncate text-[11px] font-semibold text-studio-ink">{displayName}</span>
         <span
-          class={`shrink-0 rounded-full border px-1.5 py-0.5 font-mono text-[9px] leading-none font-semibold ${EXPRESSION_CHIP_CLASS[ctrl.expression]}`}
+          data-testid="mascot-header-name"
+          class="truncate text-[11px] font-semibold text-studio-ink"
+          title={displayName}
         >
-          {expressionCopy.chip}
+          {headerDisplayName}
         </span>
+        {#if isSpeakerMuted}
+          {#if canClickUnmute}
+            <button
+              type="button"
+              data-testid="mascot-speaker-unmute-chip"
+              onclick={() => void deviceStore.toggleMute()}
+              title={mascotCopy.slot.unmuteSpeakerTooltip}
+              aria-label={mascotCopy.slot.unmuteSpeakerTooltip}
+              class={`studio-focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-1.5 py-0.5 font-mono text-[9px] leading-none font-semibold transition-colors hover:bg-accent-rose/24 ${EXPRESSION_CHIP_CLASS.muted}`}
+            >
+              <VolumeX class="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+              <span>{mascotCopy.expressions.muted.chip}</span>
+            </button>
+          {:else}
+            <span
+              data-testid="mascot-speaker-muted-chip"
+              title={mascotCopy.slot.speakerMutedReadonlyTooltip}
+              class={`inline-flex shrink-0 items-center gap-1 rounded-full border px-1.5 py-0.5 font-mono text-[9px] leading-none font-semibold ${EXPRESSION_CHIP_CLASS.muted}`}
+            >
+              <VolumeX class="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+              <span>{mascotCopy.expressions.muted.chip}</span>
+            </span>
+          {/if}
+        {:else}
+          <span
+            data-testid="mascot-expression-chip"
+            class={`shrink-0 rounded-full border px-1.5 py-0.5 font-mono text-[9px] leading-none font-semibold ${EXPRESSION_CHIP_CLASS[ctrl.expression]}`}
+          >
+            {expressionCopy.chip}
+          </span>
+        {/if}
       </div>
 
       <div class="flex shrink-0 items-center gap-0.5">
-        {#if ctrl.canUseDesktopPet && !themeStore.pureMonitorMode}
-          {#if ctrl.isOutOnDesktop}
-            <button
-              type="button"
-              data-testid="mascot-recall-btn"
-              onclick={() => ctrl.recallFromDesktop()}
-              title={mascotCopy.slot.recallButtonTooltip}
-              aria-label={mascotCopy.slot.recallButtonTooltip}
-              class="rounded-full p-1 text-accent-cyan transition-colors hover:bg-studio-panel hover:text-studio-ink"
-            >
-              <ArrowDownLeft class="h-3 w-3" />
-            </button>
-          {:else}
-            <button
-              type="button"
-              data-testid="mascot-step-out-btn"
-              onclick={() => ctrl.stepOutToDesktop()}
-              title={mascotCopy.slot.stepOutButtonTooltip}
-              aria-label={mascotCopy.slot.stepOutButtonTooltip}
-              class="rounded-full p-1 text-studio-subtle transition-colors hover:bg-studio-panel hover:text-accent-cyan"
-            >
-              <ArrowUpRight class="h-3 w-3" />
-            </button>
-          {/if}
+        {#if ctrl.canUseDesktopPet && !themeStore.pureMonitorMode && !ctrl.isOutOnDesktop}
+          <button
+            type="button"
+            data-testid="mascot-step-out-btn"
+            onclick={() => ctrl.stepOutToDesktop()}
+            title={mascotCopy.slot.stepOutButtonTooltip}
+            aria-label={mascotCopy.slot.stepOutButtonTooltip}
+            class="rounded-full p-1 text-studio-subtle transition-colors hover:bg-studio-panel hover:text-accent-cyan"
+          >
+            <ArrowUpRight class="h-3 w-3" />
+          </button>
         {/if}
 
         <button
@@ -365,8 +424,8 @@ onMount(() => {
         <div
           data-testid="mascot-desktop-active-card"
           class={[
-            'mt-1.5 flex min-h-0 flex-1 flex-col justify-between overflow-hidden rounded-[var(--studio-radius-control)] border px-2.5 transition-[border-color,background-color] duration-200',
-            isCompactSlot ? 'py-1.5' : 'py-2',
+            'flex min-h-0 flex-1 flex-col justify-between overflow-hidden rounded-[var(--studio-radius-control)] border px-2 transition-[border-color,background-color] duration-200',
+            isCompactSlot ? 'mt-1 py-1' : 'mt-1.5 py-1.5',
             ctrl.nearHomeSlot
               ? 'border-accent-cyan/75 bg-accent-cyan/12'
               : 'border-accent-amber/30 bg-studio-panel/60',
@@ -377,7 +436,10 @@ onMount(() => {
               <div class="relative flex h-7 w-7 shrink-0 items-center justify-center">
                 <svg
                   viewBox="0 0 36 36"
-                  class={['h-7 w-7 overflow-visible', !ctrl.reducedMotion && 'slot-portal-spin']}
+                  class={[
+                    'h-7 w-7 overflow-visible',
+                    viewActive && !ctrl.reducedMotion && ctrl.nearHomeSlot && 'slot-portal-spin',
+                  ]}
                   aria-hidden="true"
                 >
                   <circle
@@ -411,16 +473,16 @@ onMount(() => {
               </div>
             </div>
           {:else}
-            <div class="flex items-start gap-2">
+            <div class="flex min-h-0 items-start gap-1.5">
               <span
-                class="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-accent-amber/40 bg-accent-amber/14 text-accent-amber"
+                class="flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-accent-amber/40 bg-accent-amber/14 text-accent-amber"
                 aria-hidden="true"
               >
-                <Music class="h-3 w-3" />
+                <Music class="h-2.5 w-2.5" />
               </span>
               <div class="min-w-0 flex-1">
-                <div class="flex items-center gap-1.5">
-                  <p class="truncate text-[10.5px] font-semibold text-studio-ink">
+                <div class="flex items-center gap-1">
+                  <p class="truncate text-[10.5px] leading-[14px] font-semibold text-studio-ink">
                     {storyCopy.slot.noteTitle(displayName)}
                   </p>
                   <span
@@ -429,40 +491,43 @@ onMount(() => {
                     {departureTagText}
                   </span>
                 </div>
-                <p class="mt-0.5 truncate text-[10px] text-studio-muted">
+                <p class="mt-0.5 truncate text-[10px] leading-[13px] text-studio-muted">
                   {deskNoteText}
                 </p>
               </div>
             </div>
 
-            <div class="mt-1 flex items-center justify-between gap-2">
+            <div class="mt-1 flex shrink-0 items-center justify-between gap-1.5">
               <div class="flex items-center gap-1.5">
                 <span class="relative flex h-2 w-2 shrink-0" aria-hidden="true">
-                  {#if !ctrl.reducedMotion}
+                  {#if viewActive && !ctrl.reducedMotion && !deviceStore.snapshot.muted && ctrl.liveVuLevel > 0.05}
                     <span
-                      class="absolute inline-flex h-full w-full animate-ping rounded-full opacity-60"
-                      style={`background-color:${activeLedHex};`}
+                      class="absolute inline-flex h-full w-full animate-ping rounded-full bg-accent-cyan opacity-60"
                     ></span>
                   {/if}
                   <span
-                    class="relative inline-flex h-2 w-2 rounded-full"
-                    style={`background-color:${activeLedHex};`}
+                    class={`relative inline-flex h-2 w-2 rounded-full ${
+                      deviceStore.snapshot.muted ? 'bg-studio-muted/45' : 'bg-accent-cyan'
+                    }`}
                   ></span>
                 </span>
-                <div class="slot-eq-bars flex h-2 items-end gap-[2.5px]" aria-hidden="true">
-                  {#each ctrl.eqBarHeights.slice(0, 5) as pct, idx (idx)}
-                    <span
-                      class="w-1 rounded-full transition-[height] duration-150"
-                      style={`height:${pct}%; background-color:${activeLedHex}; opacity:${deviceStore.snapshot.muted ? 0.3 : 0.78};`}
-                    ></span>
-                  {/each}
+                <div class="slot-eq-bars flex h-2 items-end" aria-hidden="true">
+                  <canvas
+                    bind:this={outEqCanvas}
+                    data-testid="slot-eq-canvas-out"
+                    aria-hidden="true"
+                    class="slot-eq-canvas block h-2 w-[30px]"
+                  ></canvas>
                 </div>
               </div>
 
               <button
                 type="button"
+                data-testid="mascot-recall-btn"
                 onclick={() => ctrl.recallFromDesktop()}
-                class="inline-flex shrink-0 items-center gap-1 rounded-full border border-accent-cyan/45 bg-accent-cyan/12 px-2 py-0.5 text-[10px] font-semibold text-accent-cyan transition-colors hover:bg-accent-cyan/22"
+                title={mascotCopy.slot.recallButtonTooltip}
+                aria-label={mascotCopy.slot.recallButtonTooltip}
+                class="inline-flex shrink-0 items-center gap-1 rounded-full border border-accent-cyan/45 bg-accent-cyan/12 px-2 py-0.5 text-[10px] leading-[13px] font-semibold text-accent-cyan transition-colors hover:bg-accent-cyan/22"
               >
                 <ArrowDownLeft class="h-3 w-3" />
                 <span>{storyCopy.slot.whistleRecallLabel}</span>
@@ -481,7 +546,7 @@ onMount(() => {
             aria-label={ctrl.canUseDesktopPet
               ? mascotCopy.slot.stepOutButtonTooltip
               : mascotCopy.slot.tapMascotAriaLabel}
-            class={`slot-portrait-btn relative shrink-0 cursor-pointer rounded-[var(--studio-radius-inner)] focus-visible:outline-2 focus-visible:outline-accent-cyan ${portraitClass}`}
+            class={`slot-portrait-btn relative shrink-0 cursor-pointer rounded-[var(--studio-radius-control)] focus-visible:outline-2 focus-visible:outline-accent-cyan ${portraitClass}`}
           >
             <!-- 离位起跳 / 归位着陆瞬间的 SVG 星月声波传送光环与飘散星芒 -->
             {#if (ctrl.steppingOut || ctrl.landingBounce) && !ctrl.reducedMotion}
@@ -544,6 +609,7 @@ onMount(() => {
                 vuLevel={ctrl.liveVuLevel}
                 audioReactive={mascotStore.audioReactive}
                 tapped={mascotStore.tapActive}
+                hovered={ctrl.portraitHovered}
                 gazeX={ctrl.gazeX}
                 gazeY={ctrl.gazeY}
                 reducedMotion={ctrl.reducedMotion}
@@ -562,38 +628,46 @@ onMount(() => {
           </button>
 
           <div class="flex min-w-0 flex-1 flex-col justify-center overflow-hidden">
-            <p
-              class={`line-clamp-2 text-[11px] leading-[15px] ${
-                avatarErrorMessage
-                  ? 'text-accent-rose'
-                  : ctrl.steppingOut
-                    ? 'text-accent-cyan'
-                    : 'text-studio-muted'
-              }`}
-            >
-              {displayLine}
-            </p>
+            {#if canClickUnmute && !avatarErrorMessage && !ctrl.steppingOut}
+              <button
+                type="button"
+                data-testid="mascot-unmute-line-btn"
+                onclick={() => void deviceStore.toggleMute()}
+                title={mascotCopy.slot.unmuteSpeakerTooltip}
+                class="studio-focus-ring group block w-full cursor-pointer rounded-[var(--studio-radius-control)] text-left transition-colors"
+              >
+                <span
+                  class="line-clamp-2 text-[11px] leading-[15px] text-accent-rose underline decoration-accent-rose/45 underline-offset-2 group-hover:text-studio-ink group-hover:decoration-accent-rose"
+                >
+                  {displayLine}
+                </span>
+              </button>
+            {:else}
+              <p
+                class={`line-clamp-2 text-[11px] leading-[15px] ${
+                  avatarErrorMessage
+                    ? 'text-accent-rose'
+                    : ctrl.steppingOut
+                      ? 'text-accent-cyan'
+                      : 'text-studio-muted'
+                }`}
+              >
+                {displayLine}
+              </p>
+            {/if}
 
-            <!-- 固定高度迷你声波律动条（绝不撑高或造成行高变化） -->
+            <!-- 固定高度 Canvas2D 迷你声波律动条（20Hz VU 流期间 0 次 DOM 变更与重排） -->
             <div
-              class="slot-eq-bars mt-1.5 flex h-2.5 shrink-0 items-end gap-[3px]"
+              class="slot-eq-bars mt-1.5 flex h-2.5 shrink-0 items-end"
               aria-label={mascotCopy.slot.audioMeterAriaLabel}
               role="img"
             >
-              {#each ctrl.eqBarHeights as pct, idx (idx)}
-                <span
-                  class={`w-1 rounded-full transition-[height] duration-150 ${
-                    deviceStore.snapshot.muted
-                      ? 'bg-accent-rose/35'
-                      : ctrl.liveVuLevel > 0.05 && mascotStore.audioReactive
-                        ? idx % 2 === 0
-                          ? 'bg-accent-cyan/80'
-                          : 'bg-accent-rose/80'
-                        : 'bg-studio-border'
-                  }`}
-                  style={`height:${pct}%;`}
-                ></span>
-              {/each}
+              <canvas
+                bind:this={mainEqCanvas}
+                data-testid="slot-eq-canvas"
+                aria-hidden="true"
+                class="slot-eq-canvas block h-2.5 w-[46px]"
+              ></canvas>
             </div>
           </div>
         </div>
@@ -609,6 +683,10 @@ onMount(() => {
 <style>
   .slot-eq-bars {
     contain: layout style paint;
+  }
+
+  .slot-eq-canvas {
+    contain: strict;
   }
 
   .slot-portrait-stage {

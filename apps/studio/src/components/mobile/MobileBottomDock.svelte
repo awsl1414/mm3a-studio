@@ -307,6 +307,12 @@ $effect(() => {
     border-color: var(--color-studio-border);
   }
 
+  /* Android WebView 下限制大半径多遍 Kawase 模糊上限至 12px，大幅削减滚动期 GPU 填充率开销并保留磨砂通透感。 */
+  :global(:root[data-os='android']) .mobile-bottom-dock-capsule {
+    -webkit-backdrop-filter: blur(12px) saturate(150%);
+    backdrop-filter: blur(12px) saturate(150%);
+  }
+
   :global(:root[data-os='linux']) .mobile-bottom-dock-capsule {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
@@ -330,7 +336,8 @@ $effect(() => {
     .mobile-bottom-dock-capsule,
     :global(:root[data-scheme]) .mobile-bottom-dock-capsule,
     :global(:root[data-theme]) .mobile-bottom-dock-capsule,
-    :global(:root[data-glass]) .mobile-bottom-dock-capsule {
+    :global(:root[data-glass]) .mobile-bottom-dock-capsule,
+    :global(:root[data-os]) .mobile-bottom-dock-capsule {
       background-color: var(--color-studio-panel);
       background-image: none;
       -webkit-backdrop-filter: none;

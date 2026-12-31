@@ -16,9 +16,11 @@ use mm3a_core::{
 use mm3a_daemon::DaemonRpcBackend;
 #[cfg(test)]
 use mm3a_protocol::FirmwareTrack;
+use mm3a_protocol::StereoVuTelemetry;
 use serde_json::json;
 
 use crate::bridge::{CommunityBridge, default_offline_builds_dir};
+#[cfg(any(desktop, test))]
 use crate::dto::I2cRegisterSnapshotDto;
 use crate::error::CommandError;
 
@@ -66,9 +68,22 @@ fn is_native_discovery_disabled_by_env() -> bool {
     })
 }
 
+/// 高频 VU 电平遥测独立回调（避免纯电平波动触发整包 4KB 快照广播与 `revision` 递增）。
+pub type VuNotifier = Arc<dyn Fn(Option<StereoVuTelemetry>) + Send + Sync>;
+
+fn snapshot_equal_ignoring_vu(a: &StudioSnapshotDto, b: &StudioSnapshotDto) -> bool {
+    if a.vu == b.vu {
+        return a == b;
+    }
+    let mut b_aligned = b.clone();
+    b_aligned.vu = a.vu;
+    *a == b_aligned
+}
+
 /// 进程内单拥有者宿主状态容器（兼顾真实硬件控制器 / 本地守护进程 / 隔离凭据存储 / 锁外偏好持久化）。
 pub struct StudioState {
     pub(crate) inner: Arc<Mutex<StudioSnapshotDto>>,
+    pub(crate) vu_notifier: Mutex<Option<VuNotifier>>,
     pub(crate) pref_store: Arc<dyn PreferenceStore>,
     /// 专用异步写盘串行锁：保障偏好原子写盘顺序一致，绝不持有 `inner` 快照锁跨越 `sync_all()`。
     pub(crate) pref_write_lock: tokio::sync::Mutex<()>,
@@ -86,7 +101,9 @@ pub struct StudioState {
     pub(crate) enable_native_discovery: bool,
     pub(crate) discovery_lock: tokio::sync::Mutex<()>,
     pub(crate) ble_scan_in_progress: AtomicBool,
+    pub(crate) auto_reconnect_in_flight: AtomicBool,
     pub(crate) preview_active: Mutex<bool>,
+    #[cfg(any(desktop, test))]
     pub(crate) debug_registers: Mutex<Vec<I2cRegisterSnapshotDto>>,
     #[cfg(feature = "dev-debug")]
     pub(crate) dev_debug: crate::dev_debug::DevDebugState,
@@ -180,6 +197,7 @@ impl StudioState {
         };
         Self {
             inner: Arc::new(Mutex::new(snap)),
+            vu_notifier: Mutex::new(None),
             pref_store,
             pref_write_lock: tokio::sync::Mutex::new(()),
             pref_sync_write_lock: Mutex::new(()),
@@ -192,7 +210,9 @@ impl StudioState {
             enable_native_discovery,
             discovery_lock: tokio::sync::Mutex::new(()),
             ble_scan_in_progress: AtomicBool::new(false),
+            auto_reconnect_in_flight: AtomicBool::new(false),
             preview_active: Mutex::new(false),
+            #[cfg(any(desktop, test))]
             debug_registers: Mutex::new(Vec::new()),
             #[cfg(feature = "dev-debug")]
             dev_debug: crate::dev_debug::DevDebugState::new(),
@@ -250,6 +270,7 @@ impl StudioState {
         };
         Self {
             inner: Arc::new(Mutex::new(snap)),
+            vu_notifier: Mutex::new(None),
             pref_store,
             pref_write_lock: tokio::sync::Mutex::new(()),
             pref_sync_write_lock: Mutex::new(()),
@@ -260,7 +281,9 @@ impl StudioState {
             enable_native_discovery,
             discovery_lock: tokio::sync::Mutex::new(()),
             ble_scan_in_progress: AtomicBool::new(false),
+            auto_reconnect_in_flight: AtomicBool::new(false),
             preview_active: Mutex::new(false),
+            #[cfg(any(desktop, test))]
             debug_registers: Mutex::new(Vec::new()),
             #[cfg(feature = "dev-debug")]
             dev_debug: crate::dev_debug::DevDebugState::new(),
@@ -304,6 +327,7 @@ impl StudioState {
         }
         Self {
             inner: Arc::new(Mutex::new(snap)),
+            vu_notifier: Mutex::new(None),
             pref_store,
             pref_write_lock: tokio::sync::Mutex::new(()),
             pref_sync_write_lock: Mutex::new(()),
@@ -318,7 +342,9 @@ impl StudioState {
             enable_native_discovery: false,
             discovery_lock: tokio::sync::Mutex::new(()),
             ble_scan_in_progress: AtomicBool::new(false),
+            auto_reconnect_in_flight: AtomicBool::new(false),
             preview_active: Mutex::new(true),
+            #[cfg(any(desktop, test))]
             debug_registers: Mutex::new(Vec::new()),
             #[cfg(feature = "dev-debug")]
             dev_debug: crate::dev_debug::DevDebugState::new(),
@@ -334,6 +360,7 @@ impl StudioState {
             inner: Arc::new(Mutex::new(StudioSnapshotDto::disconnected(
                 PlatformCapabilities::current(),
             ))),
+            vu_notifier: Mutex::new(None),
             pref_store: Arc::new(InMemoryPreferenceStore::default()),
             pref_write_lock: tokio::sync::Mutex::new(()),
             pref_sync_write_lock: Mutex::new(()),
@@ -348,7 +375,9 @@ impl StudioState {
             enable_native_discovery: false,
             discovery_lock: tokio::sync::Mutex::new(()),
             ble_scan_in_progress: AtomicBool::new(false),
+            auto_reconnect_in_flight: AtomicBool::new(false),
             preview_active: Mutex::new(false),
+            #[cfg(any(desktop, test))]
             debug_registers: Mutex::new(Vec::new()),
             #[cfg(feature = "dev-debug")]
             dev_debug: crate::dev_debug::DevDebugState::new(),
@@ -417,17 +446,47 @@ impl StudioState {
             .map_err(|_| CommandError::internal("Studio 状态互斥锁已损坏"))
     }
 
+    pub fn set_vu_notifier(&self, notifier: VuNotifier) {
+        if let Ok(mut guard) = self.vu_notifier.lock() {
+            *guard = Some(notifier);
+        }
+    }
+
+    pub(crate) fn notify_vu_telemetry(&self, vu: Option<StereoVuTelemetry>) {
+        let cb = self
+            .vu_notifier
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(Arc::clone));
+        if let Some(cb) = cb {
+            cb(vu);
+        }
+    }
+
     pub(crate) fn mutate<F>(&self, mutator: F) -> Result<StudioSnapshotDto, CommandError>
     where
         F: FnOnce(&mut StudioSnapshotDto) -> Result<(), CommandError>,
     {
-        let mut guard = self.lock()?;
-        mutator(&mut guard)?;
-        guard.revision = guard.revision.saturating_add(1);
-        Ok(guard.clone())
+        let (snapshot, vu_changed) = {
+            let mut guard = self.lock()?;
+            let mut next = guard.clone();
+            mutator(&mut next)?;
+            let changed = next != *guard;
+            let vu_changed = guard.vu != next.vu;
+            if changed {
+                next.revision = guard.revision.saturating_add(1);
+                *guard = next;
+            }
+            (guard.clone(), vu_changed)
+        };
+        if vu_changed {
+            self.notify_vu_telemetry(snapshot.vu);
+        }
+        Ok(snapshot)
     }
 
-    /// 仅当快照字段相对当前缓存存在实质变化时才递增 `revision`，防止后台 3 秒轮询产生冗余广播。
+    /// 仅当除 `vu` 外的主快照字段存在实质变化时才递增 `revision`；
+    /// 纯 VU 电平波动仅原地刷新 `guard.vu` 并经轻量通道推送，绝不触发整包 4KB 快照广播。
     pub(crate) fn apply_or_keep_snapshot<F>(
         &self,
         updater: F,
@@ -435,38 +494,64 @@ impl StudioState {
     where
         F: FnOnce(&mut StudioSnapshotDto),
     {
-        let mut guard = self.lock()?;
-        let mut next = guard.clone();
-        updater(&mut next);
-        if next != *guard {
-            next.revision = guard.revision.saturating_add(1);
-            *guard = next;
+        let (snapshot, vu_changed) = {
+            let mut guard = self.lock()?;
+            let mut next = guard.clone();
+            updater(&mut next);
+            let non_vu_changed = !snapshot_equal_ignoring_vu(&guard, &next);
+            let vu_changed = guard.vu != next.vu;
+            if non_vu_changed {
+                next.revision = guard.revision.saturating_add(1);
+                *guard = next;
+            } else if vu_changed {
+                guard.vu = next.vu;
+            }
+            (guard.clone(), vu_changed)
+        };
+        if vu_changed {
+            self.notify_vu_telemetry(snapshot.vu);
         }
-        Ok(guard.clone())
+        Ok(snapshot)
     }
 
     pub(crate) fn transition_disconnected_if_needed(
         &self,
     ) -> Result<StudioSnapshotDto, CommandError> {
-        let mut guard = self.lock()?;
-        if guard.connected || guard.transport_mode != "disconnected" {
-            let prefs = guard.preferences.clone();
-            let ota = guard.ota.clone();
-            let next_rev = guard.revision.saturating_add(1);
-            let mut disconnected = StudioSnapshotDto::disconnected(guard.platform.clone());
-            disconnected.preferences = prefs;
-            disconnected.ota = ota;
-            disconnected.revision = next_rev;
-            *guard = disconnected;
+        let (snapshot, vu_cleared) = {
+            let mut guard = self.lock()?;
+            let mut vu_cleared = false;
+            if guard.connected || guard.transport_mode != "disconnected" {
+                let prefs = guard.preferences.clone();
+                let ota = guard.ota.clone();
+                vu_cleared = guard.vu.is_some();
+                let next_rev = guard.revision.saturating_add(1);
+                let mut disconnected = StudioSnapshotDto::disconnected(guard.platform.clone());
+                disconnected.preferences = prefs;
+                disconnected.ota = ota;
+                disconnected.revision = next_rev;
+                *guard = disconnected;
+            }
+            (guard.clone(), vu_cleared)
+        };
+        if vu_cleared {
+            self.notify_vu_telemetry(None);
         }
-        Ok(guard.clone())
+        Ok(snapshot)
     }
 
     pub(crate) fn ensure_connected_for_local_write(
         &self,
         snap: &StudioSnapshotDto,
     ) -> Result<(), CommandError> {
-        if snap.connected || self.is_preview_active() {
+        if self.is_preview_active() {
+            return Ok(());
+        }
+        // 当存在真实硬件/守护进程/Mock 控制器后端却路由落入本地分支时，说明所有传输链路均已断开；
+        // 严禁凭陈旧缓存 `snap.connected == true` 放行假写，必须 Fail-Closed 报错以立刻收敛离线态。
+        let has_real_backend = self.controller.is_some()
+            || self.has_daemon_backend()
+            || self.has_dev_mock_controller();
+        if snap.connected && !has_real_backend {
             return Ok(());
         }
         if self.has_daemon_backend() && self.controller.is_none() {
@@ -485,6 +570,21 @@ impl StudioState {
         Ok(self.lock()?.clone())
     }
 
+    pub(crate) fn snapshot_revision(&self) -> u64 {
+        self.inner.lock().map_or(0, |g| g.revision)
+    }
+
+    pub(crate) fn try_acquire_auto_reconnect(&self) -> bool {
+        self.auto_reconnect_in_flight
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
+    pub(crate) fn release_auto_reconnect(&self) {
+        self.auto_reconnect_in_flight
+            .store(false, Ordering::Release);
+    }
+
     /// 当前是否处于 BLE `FF15` OTA 活动阶段（握手/流式传输/≥5 s 蓝灯防死机保连期）。
     pub fn is_ota_active(&self) -> bool {
         self.inner
@@ -492,15 +592,9 @@ impl StudioState {
             .is_ok_and(|g| is_ota_phase_active(&g.ota.phase))
     }
 
+    #[cfg(any(desktop, test))]
     pub fn ota_status(&self) -> OtaStatusDto {
         self.inner.lock().map_or_default(|g| g.ota.clone())
-    }
-
-    #[cfg(target_os = "linux")]
-    pub fn launch_at_login(&self) -> bool {
-        self.inner
-            .lock()
-            .is_ok_and(|g| g.preferences.launch_at_login)
     }
 
     #[cfg(test)]

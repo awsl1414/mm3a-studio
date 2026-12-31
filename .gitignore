@@ -54,7 +54,7 @@ build/
 .svelte-kit/
 target/
 bin/
-..kache.toml.lock
+.kache.toml.lock
 .claude/settings.json
 .codex/config.toml
 

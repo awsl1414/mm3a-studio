@@ -55,7 +55,7 @@ export const mascot = {
     nearHomeSlotHint: '松手接回监听席',
     nearHomeSlotSubHint: '磁吸感应就绪',
     patrolInviteHint: '想去桌面晃一圈',
-    patrolInviteTooltip: '点击放米娅去桌面陪伴',
+    patrolInviteTooltip: '点击放声学伙伴去桌面陪伴',
   },
   interactions: {
     doubleTapLines: [
@@ -64,9 +64,9 @@ export const mascot = {
       '触发开心星轨，继续沉浸听歌吧。',
     ] as const,
     menuOfferCocoa: '递热可可',
-    menuOfferCocoaAria: '递一杯热可可给米娅',
+    menuOfferCocoaAria: '递一杯热可可给声学伙伴',
     menuEarListen: '贴耳试听',
-    menuEarListenAria: '请米娅贴耳试听当前声场',
+    menuEarListenAria: '请声学伙伴贴耳试听当前声场',
     cocoaLines: [
       '捧着暖呼呼的热可可，人声更丝滑啦。',
       '抿一口热可可，继续帮你看好声场。',

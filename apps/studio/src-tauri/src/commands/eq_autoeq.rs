@@ -7,7 +7,7 @@ use crate::dto::{ApoImportResult, AutoEqSolveRequest, AutoEqSolveResult};
 use crate::error::CommandError;
 use crate::state::{StudioSnapshotDto, StudioState};
 
-use super::{broadcast_snapshot, trace_clock, trace_snapshot_command};
+use super::{finish_snapshot_command, trace_clock};
 
 pub(super) async fn set_peq_band(
     app: &AppHandle,
@@ -15,11 +15,9 @@ pub(super) async fn set_peq_band(
     band: PeqBand,
 ) -> Result<StudioSnapshotDto, CommandError> {
     let started = trace_clock();
+    let prev_rev = state.snapshot_revision();
     let res = state.set_peq_band_async(band).await;
-    trace_snapshot_command(state, "set_peq_band", started, &res);
-    let snapshot = res?;
-    broadcast_snapshot(app, &snapshot);
-    Ok(snapshot)
+    finish_snapshot_command(app, state, "set_peq_band", started, prev_rev, res).await
 }
 
 pub(super) async fn apply_peq_bands(
@@ -30,13 +28,11 @@ pub(super) async fn apply_peq_bands(
     persist: bool,
 ) -> Result<StudioSnapshotDto, CommandError> {
     let started = trace_clock();
+    let prev_rev = state.snapshot_revision();
     let res = state
         .apply_peq_bands_async(bands, pre_gain_db, persist)
         .await;
-    trace_snapshot_command(state, "apply_peq_bands", started, &res);
-    let snapshot = res?;
-    broadcast_snapshot(app, &snapshot);
-    Ok(snapshot)
+    finish_snapshot_command(app, state, "apply_peq_bands", started, prev_rev, res).await
 }
 
 pub(super) async fn set_pre_gain_db(
@@ -45,11 +41,9 @@ pub(super) async fn set_pre_gain_db(
     pre_gain_db: f32,
 ) -> Result<StudioSnapshotDto, CommandError> {
     let started = trace_clock();
+    let prev_rev = state.snapshot_revision();
     let res = state.set_pre_gain_db_async(pre_gain_db).await;
-    trace_snapshot_command(state, "set_pre_gain_db", started, &res);
-    let snapshot = res?;
-    broadcast_snapshot(app, &snapshot);
-    Ok(snapshot)
+    finish_snapshot_command(app, state, "set_pre_gain_db", started, prev_rev, res).await
 }
 
 pub(super) async fn solve_autoeq(

@@ -210,7 +210,8 @@ export class OtaStore {
   }
 
   syncOtaStatus(status: OtaStatusDto): void {
-    const prevPhase = this.otaProgress.phase;
+    const prev = this.otaProgress;
+    const prevPhase = prev.phase;
     const enforcedMinHold = Math.max(
       FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
       status.minPostCommitHoldMs,
@@ -222,6 +223,17 @@ export class OtaStore {
       status.phase === 'idle' ||
       status.phase === 'preview_simulated'
     ) {
+      if (
+        prev.phase === status.phase &&
+        prev.blocksSent === status.blocksSent &&
+        prev.totalBlocks === status.totalBlocks &&
+        prev.minPostCommitHoldMs === enforcedMinHold &&
+        prev.holdRemainingMs === 0 &&
+        prev.lastError === status.lastError &&
+        this.holdEndsAtMs === null
+      ) {
+        return;
+      }
       this.stopHoldTimerOnly();
       this.otaProgress = {
         ...status,
@@ -248,6 +260,17 @@ export class OtaStore {
     }
 
     if (status.phase === 'handshaking' || status.phase === 'streaming') {
+      if (
+        prev.phase === status.phase &&
+        prev.blocksSent === status.blocksSent &&
+        prev.totalBlocks === status.totalBlocks &&
+        prev.minPostCommitHoldMs === enforcedMinHold &&
+        prev.holdRemainingMs === 0 &&
+        prev.lastError === status.lastError &&
+        this.holdEndsAtMs === null
+      ) {
+        return;
+      }
       this.stopHoldTimerOnly();
       this.otaProgress = {
         ...status,
@@ -277,15 +300,35 @@ export class OtaStore {
           status.holdRemainingMs > 0 && status.holdRemainingMs < localRemaining
             ? status.holdRemainingMs
             : localRemaining;
-        this.otaProgress = {
-          ...status,
-          minPostCommitHoldMs: enforcedMinHold,
-          holdRemainingMs: effectiveMs,
-        };
+        if (
+          prev.phase !== status.phase ||
+          prev.blocksSent !== status.blocksSent ||
+          prev.totalBlocks !== status.totalBlocks ||
+          prev.minPostCommitHoldMs !== enforcedMinHold ||
+          prev.holdRemainingMs !== effectiveMs ||
+          prev.lastError !== status.lastError
+        ) {
+          this.otaProgress = {
+            ...status,
+            minPostCommitHoldMs: enforcedMinHold,
+            holdRemainingMs: effectiveMs,
+          };
+        }
         if (status.holdRemainingMs > 0 && status.holdRemainingMs < localRemaining) {
           this.startOrShrinkHoldCountdown(status.holdRemainingMs);
         }
       }
+      return;
+    }
+
+    if (
+      prev.phase === status.phase &&
+      prev.blocksSent === status.blocksSent &&
+      prev.totalBlocks === status.totalBlocks &&
+      prev.minPostCommitHoldMs === enforcedMinHold &&
+      prev.holdRemainingMs === status.holdRemainingMs &&
+      prev.lastError === status.lastError
+    ) {
       return;
     }
 

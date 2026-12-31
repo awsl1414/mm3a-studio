@@ -1,35 +1,324 @@
 <script lang="ts">
 import { Cpu, Radio, SlidersHorizontal, Sparkles } from '@lucide/svelte';
-import { computeCurvePaths, PEQ_PREVIEW_PRESETS } from '../lib/acoustic-curve';
-import { HARDWARE_INPUTS, pickText } from '../lib/site-data';
+import {
+  computeCurvePaths,
+  PEQ_PREVIEW_PRESETS,
+  type PeqBandSpec,
+  sampleCurvePoint,
+} from '../lib/acoustic-curve';
+import { FLAGSHIP_MASCOTS, HARDWARE_INPUTS, pickText } from '../lib/site-data';
+import {
+  prefersReducedMotion,
+  SPRING_CURVE,
+  type SpringState1D,
+  scrollReveal,
+  spotlightCard,
+  stepSpring1D,
+} from '../lib/site-motion';
 import { siteState } from '../lib/site-state.svelte';
+import SiteSpringSegment, { type SpringSegmentOption } from './ui/SiteSpringSegment.svelte';
 
 let activeInputId = $state<'bt' | 'usb' | 'aux' | 'opt' | 'coax'>('usb');
 let activePresetId = $state<string>('vdsf');
-let miaHappy = $state(false);
+let activeMascotId = $state<'mia' | 'haru' | 'luna'>('mia');
+let mascotHappy = $state(false);
+let mascotPulseKey = $state(0);
 
 let isZh = $derived(siteState.locale === 'zh-CN');
+let isDark = $derived(siteState.resolvedScheme === 'dark');
+
 let activeInput = $derived(
   HARDWARE_INPUTS.find((item) => item.id === activeInputId) ?? HARDWARE_INPUTS[1],
 );
 let activePreset = $derived(
   PEQ_PREVIEW_PRESETS.find((item) => item.id === activePresetId) ?? PEQ_PREVIEW_PRESETS[1],
 );
+let activeMascot = $derived(
+  FLAGSHIP_MASCOTS.find((item) => item.id === activeMascotId) ?? FLAGSHIP_MASCOTS[0],
+);
 
-const SVG_W = 420;
-const SVG_H = 164;
-let curve = $derived(computeCurvePaths(activePreset.bands, SVG_W, SVG_H, 14, 18, 92));
+// USB 白灯在浅色外观下使用光学蓝高光边框保证清晰对比，深色下使用高亮冷白光晕
+let activeLedAura = $derived(
+  activeInput.id === 'usb' ? (isDark ? '#e2e8f0' : '#0062d1') : activeInput.ledColor,
+);
+
+let inputOptions = $derived<readonly SpringSegmentOption<'bt' | 'usb' | 'aux' | 'opt' | 'coax'>[]>(
+  HARDWARE_INPUTS.map((item) => ({
+    value: item.id,
+    label: pickText(item.name, siteState.locale),
+  })),
+);
+
+let presetOptions = $derived<readonly SpringSegmentOption<string>[]>(
+  PEQ_PREVIEW_PRESETS.map((preset) => ({
+    value: preset.id,
+    label: isZh ? preset.labelZh : preset.labelEn,
+  })),
+);
+
+let mascotOptions = $derived<readonly SpringSegmentOption<'mia' | 'haru' | 'luna'>[]>(
+  FLAGSHIP_MASCOTS.map((m) => ({
+    value: m.id,
+    label: pickText(m.shortName, siteState.locale),
+  })),
+);
+
+const MASCOT_HALO: Record<'mia' | 'haru' | 'luna', { light: string; dark: string }> = {
+  mia: { light: '#0062d1', dark: '#f0a83a' },
+  haru: { light: '#e11d48', dark: '#fb7185' },
+  luna: { light: '#4f46e5', dark: '#58beff' },
+};
+
+let activeMascotHalo = $derived(
+  isDark ? MASCOT_HALO[activeMascotId].dark : MASCOT_HALO[activeMascotId].light,
+);
+
+// 60fps 弹簧平滑形变 PEQ 曲线与沿曲线滑移的共振光珠（等比动态宽度 viewBox，零移动端椭圆拉伸）
+const SVG_H = 132;
+const PAD_X = 12;
+const PAD_Y = 14;
+const FREQ_TICKS = ['20 Hz', '100', '1 kHz', '5k', '20k'] as const;
+
+const initialBands = PEQ_PREVIEW_PRESETS[1].bands;
+let renderedBands = $state.raw<readonly PeqBandSpec[]>(initialBands);
+let renderedPreGain = $state<number>(PEQ_PREVIEW_PRESETS[1].preGainDb);
+let stageWidth = $state<number>(420);
+let peqStageEl = $state<HTMLElement | null>(null);
+let resonanceBeadEl = $state<HTMLElement | null>(null);
+
+let svgW = $derived(Math.max(240, Math.round(stageWidth)));
+let curve = $derived(computeCurvePaths(renderedBands, svgW, SVG_H, PAD_X, PAD_Y, 92));
+
+interface BandSprings {
+  logFreq: SpringState1D;
+  gainDb: SpringState1D;
+  q: SpringState1D;
+}
+
+const bandSprings: BandSprings[] = initialBands.map((b) => ({
+  logFreq: { value: Math.log10(b.freqHz), velocity: 0 },
+  gainDb: { value: b.gainDb, velocity: 0 },
+  q: { value: b.q, velocity: 0 },
+}));
+const preGainSpring: SpringState1D = { value: PEQ_PREVIEW_PRESETS[1].preGainDb, velocity: 0 };
+
+let morphRafId = 0;
+let morphLastTime = 0;
+let currentBandsRef: readonly PeqBandSpec[] = initialBands;
+
+$effect(() => {
+  const targetPreset = activePreset;
+  const targetBands = targetPreset.bands;
+
+  if (prefersReducedMotion()) {
+    for (let i = 0; i < bandSprings.length; i++) {
+      const tb = targetBands[i] ?? targetBands[targetBands.length - 1];
+      bandSprings[i].logFreq = { value: Math.log10(tb.freqHz), velocity: 0 };
+      bandSprings[i].gainDb = { value: tb.gainDb, velocity: 0 };
+      bandSprings[i].q = { value: tb.q, velocity: 0 };
+    }
+    preGainSpring.value = targetPreset.preGainDb;
+    preGainSpring.velocity = 0;
+    renderedBands = targetBands;
+    currentBandsRef = targetBands;
+    renderedPreGain = targetPreset.preGainDb;
+    return;
+  }
+
+  const tickMorph = (now: number) => {
+    const dt = morphLastTime === 0 ? 1 / 60 : (now - morphLastTime) / 1000;
+    morphLastTime = now;
+
+    let allSettled = stepSpring1D(preGainSpring, targetPreset.preGainDb, dt, SPRING_CURVE);
+    const nextBands: PeqBandSpec[] = [];
+
+    for (let i = 0; i < bandSprings.length; i++) {
+      const tb = targetBands[i] ?? targetBands[targetBands.length - 1];
+      const sp = bandSprings[i];
+      const sFreq = stepSpring1D(sp.logFreq, Math.log10(tb.freqHz), dt, SPRING_CURVE);
+      const sGain = stepSpring1D(sp.gainDb, tb.gainDb, dt, SPRING_CURVE);
+      const sQ = stepSpring1D(sp.q, tb.q, dt, SPRING_CURVE);
+      if (!sFreq || !sGain || !sQ) {
+        allSettled = false;
+      }
+      nextBands.push({
+        id: tb.id,
+        freqHz: Math.max(20, Math.min(20000, 10 ** sp.logFreq.value)),
+        gainDb: sp.gainDb.value,
+        q: Math.max(0.25, sp.q.value),
+        type: tb.type,
+      });
+    }
+
+    if (allSettled) {
+      renderedBands = targetBands;
+      currentBandsRef = targetBands;
+      renderedPreGain = targetPreset.preGainDb;
+      morphRafId = 0;
+      morphLastTime = 0;
+      return;
+    }
+
+    renderedBands = nextBands;
+    currentBandsRef = nextBands;
+    renderedPreGain = preGainSpring.value;
+    morphRafId = window.requestAnimationFrame(tickMorph);
+  };
+
+  if (morphRafId !== 0) {
+    window.cancelAnimationFrame(morphRafId);
+    morphRafId = 0;
+  }
+  morphLastTime = 0;
+  morphRafId = window.requestAnimationFrame(tickMorph);
+
+  return () => {
+    if (morphRafId !== 0) {
+      window.cancelAnimationFrame(morphRafId);
+      morphRafId = 0;
+    }
+  };
+});
+
+// 沿频响曲线匀速扫描的声学共振光珠（HTML 独立合成层 + 缓存容器尺寸，零 SVG Layout 开销）
+$effect(() => {
+  const stage = peqStageEl;
+  const bead = resonanceBeadEl;
+  if (!stage || !bead) {
+    return;
+  }
+
+  let rafId = 0;
+  let lastTime = 0;
+  let phase = 0.22;
+  let isVisible = false;
+  let isTabVisible = !document.hidden;
+  let stageW = Math.max(240, stage.clientWidth || 420);
+  let stageH = SVG_H;
+
+  const updateBead = () => {
+    const t = 0.04 + (0.5 - 0.5 * Math.cos(phase)) * 0.92;
+    const pt = sampleCurvePoint(currentBandsRef, t, stageW, stageH, PAD_X, PAD_Y);
+    bead.style.transform = `translate3d(${pt.x.toFixed(2)}px, ${pt.y.toFixed(2)}px, 0)`;
+  };
+
+  const stop = () => {
+    if (rafId !== 0) {
+      window.cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+    lastTime = 0;
+  };
+
+  const frame = (now: number) => {
+    if (!isVisible || !isTabVisible) {
+      stop();
+      return;
+    }
+    const dt = lastTime === 0 ? 1 / 60 : Math.min((now - lastTime) / 1000, 0.05);
+    lastTime = now;
+    phase += dt * 0.78;
+    updateBead();
+    rafId = window.requestAnimationFrame(frame);
+  };
+
+  const start = () => {
+    if (prefersReducedMotion()) {
+      updateBead();
+      return;
+    }
+    if (rafId === 0 && isVisible && isTabVisible) {
+      lastTime = 0;
+      rafId = window.requestAnimationFrame(frame);
+    }
+  };
+
+  if (Math.abs(stageW - stageWidth) >= 2) {
+    stageWidth = stageW;
+  }
+  updateBead();
+
+  const ro =
+    typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver((entries) => {
+          const entry = entries[0];
+          const nextW = Math.max(240, Math.round(entry?.contentRect.width || stageW));
+          if (nextW !== stageW) {
+            stageW = nextW;
+            stageWidth = nextW;
+            updateBead();
+          }
+        })
+      : null;
+  ro?.observe(stage);
+
+  const io =
+    'IntersectionObserver' in window
+      ? new IntersectionObserver(
+          (entries) => {
+            isVisible = entries.some((e) => e.isIntersecting);
+            if (isVisible && isTabVisible) {
+              start();
+            } else {
+              stop();
+            }
+          },
+          { threshold: 0.05 },
+        )
+      : null;
+  io?.observe(stage);
+
+  const onVis = () => {
+    isTabVisible = !document.hidden;
+    if (isTabVisible && isVisible) {
+      start();
+    } else {
+      stop();
+    }
+  };
+  document.addEventListener('visibilitychange', onVis);
+
+  return () => {
+    stop();
+    ro?.disconnect();
+    io?.disconnect();
+    document.removeEventListener('visibilitychange', onVis);
+  };
+});
+
+function selectMascot(id: 'mia' | 'haru' | 'luna') {
+  if (activeMascotId === id) {
+    mascotHappy = !mascotHappy;
+  } else {
+    activeMascotId = id;
+    mascotHappy = false;
+  }
+  mascotPulseKey += 1;
+}
+
+function getInputMeta(id: 'bt' | 'usb' | 'aux' | 'opt' | 'coax') {
+  return HARDWARE_INPUTS.find((h) => h.id === id) ?? HARDWARE_INPUTS[0];
+}
+
+function getMascotMeta(id: 'mia' | 'haru' | 'luna') {
+  return FLAGSHIP_MASCOTS.find((m) => m.id === id) ?? FLAGSHIP_MASCOTS[0];
+}
+
+function toggleMascotMood() {
+  mascotHappy = !mascotHappy;
+  mascotPulseKey += 1;
+}
 </script>
 
 <section id="features" class="py-16 sm:py-24">
   <div class="mx-auto max-w-[1200px] px-4 sm:px-6 lg:px-8">
-    <div class="max-w-[680px]">
+    <div class="max-w-[680px]" {@attach scrollReveal({ delayMs: 0 })}>
       <h2 class="text-2xl font-bold tracking-tight text-[var(--ink)] sm:text-[2.15rem]">
         {isZh ? '为日常桌面监听与深度调音而建' : 'Engineered for daily desk control and deep tuning'}
       </h2>
       <p class="mt-3 text-base text-[var(--ink-secondary)]">
         {#if isZh}
-          把旋钮盲切、防削波调音、官方社区预设与低开销桌面陪伴整合进一套统一架构。点击下方交互面板，预览真实硬件工作流。
+          把五路直切、防削波调音、官方社区预设与低开销桌面陪伴整合进一套统一架构。点击下方交互面板，预览真实硬件工作流。
         {:else}
           Direct hardware switching, anti-clipping parametric EQ, official community presets, and zero-clutter desktop control in one unified architecture.
         {/if}
@@ -37,97 +326,148 @@ let curve = $derived(computeCurvePaths(activePreset.bands, SVG_W, SVG_H, 14, 18,
     </div>
 
     <div class="mt-10 grid grid-cols-1 gap-5 lg:grid-cols-12">
-      <!-- Card 1 (7 cols): 60/40 主控台与五路硬件直切 -->
-      <article class="site-card flex flex-col justify-between p-6 sm:p-7 lg:col-span-7">
+      <!-- Card 1 (7 cols): 实时主控台与五路硬件直切 + 实时 LED 光晕 -->
+      <article
+        {@attach spotlightCard}
+        {@attach scrollReveal({ delayMs: 40 })}
+        style:--led-aura={activeLedAura}
+        class="site-card site-card-spotlight led-aura-card flex flex-col justify-between gap-5 p-6 sm:p-7 lg:col-span-7"
+      >
+        <!-- 顶部实时硬件 LED 光学细流光条 -->
+        <span class="led-top-beam pointer-events-none absolute top-0 right-8 left-8 h-[2px]" aria-hidden="true"></span>
+
         <div>
           <div class="flex items-center justify-between gap-3">
-            <div class="flex items-center gap-2.5">
+            <div class="flex min-w-0 items-center gap-2.5">
               <span
-                class="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]"
+                class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]"
               >
                 <Radio size={18} aria-hidden="true" />
               </span>
               <h3 class="text-lg font-semibold text-[var(--ink)]">
-                {isZh ? '60/40 实时主控台与五路硬件切源' : '60/40 Live Console & 5-Input Direct Switch'}
+                {isZh ? '实时主控台与五路硬件切源' : 'Live Console & 5-Input Direct Switch'}
               </h3>
             </div>
             <span
-              class="font-metrology rounded-full border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 py-1 text-xs text-[var(--ink-secondary)]"
+              class="led-rate-badge font-metrology inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs text-[var(--ink-secondary)]"
             >
-              {activeInput.rate}
+              <span
+                class="led-dot-live relative inline-flex h-2 w-2 shrink-0 rounded-full"
+                style:background-color={activeInput.ledColor}
+                style:box-shadow={activeInput.ledRingLight ? 'inset 0 0 0 1px rgba(16,19,26,0.3)' : `0 0 8px ${activeLedAura}`}
+                aria-hidden="true"
+              ></span>
+              <span>{activeInput.rate}</span>
             </span>
           </div>
 
           <p class="mt-3 text-sm leading-relaxed text-[var(--ink-secondary)]">
             {#if isZh}
-              直接按硬件输入编号切源，彻底告别反复按压实体旋钮循环试探；面板指示灯色标与真实采样率徽章同步反馈，同时完整保留 AUX 异或补偿与 2.5 kHz 分频安全边界。
+              直接按输入源一键直切，彻底告别反复按压实体旋钮循环试探；面板指示灯色标与实时采样率徽章同步反馈，并完整保留左右声道互换相位校正与 2.5 kHz 主动分频安全保护。
             {:else}
-              Jump straight to any of MM3A's five inputs without cycling the rear knob. Real-time WS2812B LED mapping and sample-rate readback stay in sync with crossover-safe L/R channel swap.
+              Jump straight to any of MM3A's five inputs without cycling the rear knob. Real-time front-panel LED color and sample-rate readback stay in sync with crossover-safe L/R channel swap.
             {/if}
           </p>
+
+          <!-- 三项桌面主控亮点条 -->
+          <div class="mt-5 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+            <div class="rounded-[var(--r-inner)] border border-[var(--border)] bg-[var(--bg-subtle)] px-3.5 py-2.5">
+              <div class="text-xs font-semibold text-[var(--ink)]">
+                {isZh ? '系统音量键联动' : 'OS Volume Keys'}
+              </div>
+              <div class="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                {isZh ? '键盘直控，纯内存实时调节' : 'Keyboard control, RAM-resident'}
+              </div>
+            </div>
+            <div class="rounded-[var(--r-inner)] border border-[var(--border)] bg-[var(--bg-subtle)] px-3.5 py-2.5">
+              <div class="text-xs font-semibold text-[var(--ink)]">
+                {isZh ? '开机默认输入源' : 'Power-On Default'}
+              </div>
+              <div class="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                {isZh ? '5 路输入任选开机即定位' : 'Boot straight to preferred input'}
+              </div>
+            </div>
+            <div class="rounded-[var(--r-inner)] border border-[var(--border)] bg-[var(--bg-subtle)] px-3.5 py-2.5">
+              <div class="text-xs font-semibold text-[var(--ink)]">
+                {isZh ? '左右声道安全互换' : 'Safe L/R Swap'}
+              </div>
+              <div class="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                {isZh ? '主副箱任摆，严守分频边界' : 'Flexible placement, crossover-safe'}
+              </div>
+            </div>
+          </div>
         </div>
 
-        <!-- 真实五路色标交互切换器 -->
+        <!-- 弹性液态玻璃五路色标交互切换器 -->
         <div
-          class="mt-6 rounded-[var(--r-inner)] border border-[var(--border)] bg-[var(--bg-subtle)] p-3.5"
+          class="rounded-[var(--r-inner)] border border-[var(--border)] bg-[var(--bg-subtle)] p-3.5"
         >
-          <div class="grid grid-cols-2 gap-2 sm:grid-cols-5">
-            {#each HARDWARE_INPUTS as item (item.id)}
-              <button
-                type="button"
-                onclick={() => (activeInputId = item.id)}
-                aria-pressed={item.id === activeInputId}
+          <SiteSpringSegment
+            options={inputOptions}
+            value={activeInputId}
+            onchange={(id) => (activeInputId = id)}
+            role="group"
+            variant="card"
+            layout="grid"
+            radius="var(--r-control)"
+            accentColor={activeLedAura}
+            ariaLabel={isZh ? '五路输入源切换器' : '5-input hardware switcher'}
+            containerClass="grid-cols-2 gap-2 sm:grid-cols-5"
+            itemClass="flex flex-col items-start rounded-[var(--r-control)] px-3 py-2.5 text-left"
+          >
+            {#snippet item(opt, active)}
+              <span class="relative z-10 flex w-full items-center justify-between gap-1">
+                <span
+                  class={['relative inline-flex h-2.5 w-2.5 shrink-0 rounded-full', active ? 'led-dot-pulse' : '']}
+                  style:background-color={getInputMeta(opt.value).ledColor}
+                  style:box-shadow={getInputMeta(opt.value).ledRingLight ? 'inset 0 0 0 1px rgba(16,19,26,0.28)' : active ? `0 0 10px ${getInputMeta(opt.value).ledColor}` : 'none'}
+                  aria-hidden="true"
+                ></span>
+                <span class="text-[11px] text-[var(--ink-muted)]">
+                  {pickText(getInputMeta(opt.value).ledName, siteState.locale)}
+                </span>
+              </span>
+              <span
                 class={[
-                  'pressable flex flex-col items-start rounded-[var(--r-control)] border px-3 py-2.5 text-left',
-                  item.id === activeInputId
-                    ? 'border-[var(--accent)] bg-[var(--surface)] shadow-xs'
-                    : 'border-transparent bg-transparent hover:bg-[var(--surface)]',
+                  'relative z-10 mt-2 text-xs font-semibold',
+                  active ? 'text-[var(--ink)]' : 'text-[var(--ink-secondary)]',
                 ]}
               >
-                <span class="flex w-full items-center justify-between gap-1">
-                  <span
-                    class="inline-block h-2.5 w-2.5 rounded-full"
-                    style:background-color={item.ledColor}
-                    style:box-shadow={item.ledRingLight ? 'inset 0 0 0 1px rgba(16,19,26,0.28)' : 'none'}
-                    aria-hidden="true"
-                  ></span>
-                  <span class="text-[11px] text-[var(--ink-muted)]">
-                    {pickText(item.ledName, siteState.locale)}
-                  </span>
-                </span>
-                <span class="mt-2 text-xs font-semibold text-[var(--ink)]">
-                  {pickText(item.name, siteState.locale)}
-                </span>
-              </button>
-            {/each}
-          </div>
+                {opt.label}
+              </span>
+            {/snippet}
+          </SiteSpringSegment>
 
           <div
             class="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-3 text-xs"
           >
             <div class="flex items-center gap-2 text-[var(--ink)]">
               <span
-                class="inline-block h-2 w-2 rounded-full"
+                class="inline-block h-2 w-2 shrink-0 rounded-full"
                 style:background-color={activeInput.ledColor}
-                style:box-shadow={activeInput.ledRingLight ? 'inset 0 0 0 1px rgba(16,19,26,0.35)' : 'none'}
+                style:box-shadow={activeInput.ledRingLight ? 'inset 0 0 0 1px rgba(16,19,26,0.35)' : `0 0 8px ${activeLedAura}`}
                 aria-hidden="true"
               ></span>
               <span class="font-medium">{pickText(activeInput.codec, siteState.locale)}</span>
             </div>
-            <span class="font-metrology text-[11px] text-[var(--ink-muted)]">
+            <span class="text-[11px] text-[var(--ink-muted)]">
               {pickText(activeInput.channel, siteState.locale)}
             </span>
           </div>
         </div>
       </article>
 
-      <!-- Card 2 (5 cols): 120fps 参数均衡与声学测量 -->
-      <article class="site-card flex flex-col justify-between p-6 sm:p-7 lg:col-span-5">
+      <!-- Card 2 (5 cols): 120fps 参数均衡与声学测量（60fps 曲线形变 + 巡游共振光珠） -->
+      <article
+        {@attach spotlightCard}
+        {@attach scrollReveal({ delayMs: 110 })}
+        class="site-card site-card-spotlight flex flex-col justify-between p-6 sm:p-7 lg:col-span-5"
+      >
         <div>
           <div class="flex items-center justify-between gap-2">
-            <div class="flex items-center gap-2.5">
+            <div class="flex min-w-0 items-center gap-2.5">
               <span
-                class="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--warm-soft)] text-[var(--warm)]"
+                class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--warm-soft)] text-[var(--warm)]"
               >
                 <SlidersHorizontal size={18} aria-hidden="true" />
               </span>
@@ -135,8 +475,8 @@ let curve = $derived(computeCurvePaths(activePreset.bands, SVG_W, SVG_H, 14, 18,
                 {isZh ? '120fps 参数均衡与校准' : '120fps Parametric EQ'}
               </h3>
             </div>
-            <span class="font-metrology text-xs font-medium text-[var(--ink-muted)]">
-              PRE {activePreset.preGainDb.toFixed(1)} dB
+            <span class="font-metrology shrink-0 whitespace-nowrap text-xs font-medium text-[var(--ink-muted)]">
+              PRE {renderedPreGain.toFixed(1)} dB
             </span>
           </div>
 
@@ -149,82 +489,102 @@ let curve = $derived(computeCurvePaths(activePreset.bands, SVG_W, SVG_H, 14, 18,
           </p>
         </div>
 
-        <!-- 实时二阶 Biquad 频响曲线演示 -->
+        <!-- 实时二阶 Biquad 频响曲线演示（等比动态宽度 SVG + 独立 HTML 频率刻度，零拉伸变形） -->
         <div class="mt-5 rounded-[var(--r-inner)] border border-[var(--border)] bg-[var(--bg-subtle)] p-3">
-          <svg
-            viewBox={`0 0 ${SVG_W} ${SVG_H}`}
-            role="img"
-            aria-label={isZh ? '交互式参数均衡频响曲线预览' : 'Interactive parametric EQ frequency response preview'}
-            class="block h-[148px] w-full overflow-visible"
-          >
-            <defs>
-              <linearGradient id="peq-fill-grad" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stop-color="var(--accent)" stop-opacity="0.26" />
-                <stop offset="100%" stop-color="var(--accent)" stop-opacity="0.01" />
-              </linearGradient>
-            </defs>
-            <!-- 网格基准线 -->
-            {#each [24, 54, 82, 110, 140] as gy (gy)}
-              <line
-                x1="14"
-                y1={gy}
-                x2={SVG_W - 14}
-                y2={gy}
-                stroke={gy === 82 ? 'var(--border-strong)' : 'var(--border)'}
-                stroke-dasharray={gy === 82 ? '3 3' : undefined}
-                stroke-width="1"
-              />
-            {/each}
+          <div bind:this={peqStageEl} class="relative h-[132px] w-full">
+            <svg
+              viewBox={`0 0 ${svgW} ${SVG_H}`}
+              role="img"
+              aria-label={isZh ? '交互式参数均衡频响曲线预览' : 'Interactive parametric EQ frequency response preview'}
+              class="block h-full w-full overflow-visible"
+            >
+              <defs>
+                <linearGradient id="peq-fill-grad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="var(--accent)" stop-opacity="0.3" />
+                  <stop offset="100%" stop-color="var(--accent)" stop-opacity="0.01" />
+                </linearGradient>
+              </defs>
+              <!-- 网格基准线 -->
+              {#each [18, 42, 66, 90, 114] as gy (gy)}
+                <line
+                  x1={PAD_X}
+                  y1={gy}
+                  x2={svgW - PAD_X}
+                  y2={gy}
+                  stroke={gy === 66 ? 'var(--border-strong)' : 'var(--border)'}
+                  stroke-dasharray={gy === 66 ? '3 3' : undefined}
+                  stroke-width="1"
+                />
+              {/each}
 
-            <!-- 频响面积与曲线 -->
-            <path d={curve.areaPath} fill="url(#peq-fill-grad)" />
-            <path
-              d={curve.linePath}
-              fill="none"
-              stroke="var(--accent)"
-              stroke-width="2.25"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            />
-
-            <!-- 频段控制节点 -->
-            {#each curve.nodes as node (node.id)}
-              <circle
-                cx={node.x}
-                cy={node.y}
-                r="4.2"
-                fill="var(--surface)"
+              <!-- 频响面积与曲线 -->
+              <path d={curve.areaPath} fill="url(#peq-fill-grad)" />
+              <path
+                data-peq-curve-path
+                d={curve.linePath}
+                fill="none"
                 stroke="var(--accent)"
-                stroke-width="2"
+                stroke-width="2.35"
+                stroke-linecap="round"
+                stroke-linejoin="round"
               />
-            {/each}
 
-            <!-- 对数频率刻度 -->
-            <g class="font-metrology" fill="var(--ink-muted)" font-size="9.5">
-              <text x="14" y="158">20 Hz</text>
-              <text x="108" y="158">100</text>
-              <text x="206" y="158">1 kHz</text>
-              <text x="304" y="158">5k</text>
-              <text x="378" y="158">20k</text>
-            </g>
-          </svg>
+              <!-- 频段控制节点（等比坐标，全视口保持正圆） -->
+              {#each curve.nodes as node (node.id)}
+                <circle
+                  cx={node.x}
+                  cy={node.y}
+                  r="4.2"
+                  fill="var(--surface)"
+                  stroke="var(--accent)"
+                  stroke-width="2"
+                />
+              {/each}
+            </svg>
 
-          <div class="mt-2.5 flex flex-wrap gap-1.5">
-            {#each PEQ_PREVIEW_PRESETS as preset (preset.id)}
-              <button
-                type="button"
-                onclick={() => (activePresetId = preset.id)}
-                aria-pressed={preset.id === activePresetId}
-                class={[
-                  'pressable rounded-full border px-2.5 py-1 text-xs font-medium',
-                  preset.id === activePresetId
-                    ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)]'
-                    : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-secondary)]',
-                ]}
-              >
-                {isZh ? preset.labelZh : preset.labelEn}
-              </button>
+            <!-- 沿频响曲线滑移的 HTML GPU 合成共振光珠（0 SVG Layout） -->
+            <span
+              bind:this={resonanceBeadEl}
+              class="peq-resonance-bead pointer-events-none absolute top-0 left-0"
+              aria-hidden="true"
+            ></span>
+          </div>
+
+          <!-- 独立 HTML 对数频率刻度，避免 SVG 非等比压扁字体 -->
+          <div
+            class="font-metrology mt-1 flex items-center justify-between px-2.5 text-[10px] leading-none text-[var(--ink-muted)]"
+            aria-hidden="true"
+          >
+            {#each FREQ_TICKS as tick (tick)}
+              <span>{tick}</span>
             {/each}
+          </div>
+
+          <!-- 弹性液态玻璃 PEQ 预设切换条 -->
+          <div class="mt-2.5">
+            <SiteSpringSegment
+              options={presetOptions}
+              value={activePresetId}
+              onchange={(id) => (activePresetId = id)}
+              role="group"
+              variant="accent"
+              layout="grid"
+              radius="12px"
+              ariaLabel={isZh ? '参数均衡预设切换' : 'Parametric EQ preset switcher'}
+              containerClass="grid-cols-2 gap-1 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-1 sm:grid-cols-4"
+              itemClass="rounded-xl px-1.5 py-1.5 text-center text-[11px] font-medium whitespace-nowrap"
+            >
+              {#snippet item(opt, active)}
+                <span
+                  class={[
+                    'relative z-10',
+                    active ? 'font-semibold text-[var(--on-accent)]' : 'text-[var(--ink-secondary)]',
+                  ]}
+                >
+                  {opt.label}
+                </span>
+              {/snippet}
+            </SiteSpringSegment>
           </div>
           <p class="mt-2 text-xs text-[var(--ink-muted)]">
             {isZh ? activePreset.summaryZh : activePreset.summaryEn}
@@ -233,11 +593,15 @@ let curve = $derived(computeCurvePaths(activePreset.bands, SVG_W, SVG_H, 14, 18,
       </article>
 
       <!-- Card 3 (5 cols): MOONDROP 官方社区直连 & AI 只读听感助手 -->
-      <article class="site-card flex flex-col justify-between p-6 sm:p-7 lg:col-span-5">
+      <article
+        {@attach spotlightCard}
+        {@attach scrollReveal({ delayMs: 60 })}
+        class="site-card site-card-spotlight flex flex-col justify-between p-6 sm:p-7 lg:col-span-5"
+      >
         <div>
           <div class="flex items-center gap-2.5">
             <span
-              class="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--safe-soft)] text-[var(--safe)]"
+              class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--safe-soft)] text-[var(--safe)]"
             >
               <Sparkles size={18} aria-hidden="true" />
             </span>
@@ -263,7 +627,7 @@ let curve = $derived(computeCurvePaths(activePreset.bands, SVG_W, SVG_H, 14, 18,
                 hub.moondroplab.tech
               </span>
               <span
-                class="rounded-full bg-[var(--safe-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--safe)]"
+                class="shrink-0 rounded-full bg-[var(--safe-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--safe)]"
               >
                 {isZh ? 'CN / Global 双区' : 'CN & Global Sync'}
               </span>
@@ -283,7 +647,7 @@ let curve = $derived(computeCurvePaths(activePreset.bands, SVG_W, SVG_H, 14, 18,
                 {isZh ? '多协议只读声学顾问' : 'Multi-Provider Read-Only AI'}
               </span>
               <span
-                class="rounded-full border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+                class="shrink-0 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
               >
                 {isZh ? '严格只读 · 不写硬件' : 'Read-Only Safe'}
               </span>
@@ -297,84 +661,257 @@ let curve = $derived(computeCurvePaths(activePreset.bands, SVG_W, SVG_H, 14, 18,
         </div>
       </article>
 
-      <!-- Card 4 (7 cols): 全栈性能 × 正交双层美学与星月·米娅 -->
-      <article class="site-card flex flex-col justify-between p-6 sm:p-7 lg:col-span-7">
+      <!-- Card 4 (7 cols): 全栈原生性能 × 正交双层美学与三位旗舰声学伙伴 -->
+      <article
+        {@attach spotlightCard}
+        {@attach scrollReveal({ delayMs: 130 })}
+        class="site-card site-card-spotlight flex flex-col justify-between p-6 sm:p-7 lg:col-span-7"
+      >
         <div class="grid grid-cols-1 items-center gap-6 sm:grid-cols-12">
           <div class="sm:col-span-7">
             <div class="flex items-center gap-2.5">
               <span
-                class="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]"
+                class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--sakura-soft)] text-[var(--sakura)]"
               >
                 <Cpu size={18} aria-hidden="true" />
               </span>
               <h3 class="text-lg font-semibold text-[var(--ink)]">
-                {isZh ? '全栈原生性能与正交双层美学' : 'Native Performance & Orthogonal Craft'}
+                {isZh ? '全栈原生性能与三位声学伙伴' : 'Native Craft & Companion Trio'}
               </h3>
             </div>
 
             <p class="mt-3 text-sm leading-relaxed text-[var(--ink-secondary)]">
               {#if isZh}
-                Rust Edition 2024 异步底座承载 48 项非阻塞控制指令，主线程零卡顿。界面将「外观明暗 × 双版主题（星月监听 / 樱羽晴空）× 表面材质（液态玻璃 / 经典磨砂 / 纯色）× 动效物理」彻底正交解耦。
+                全栈原生异步底座承载实时硬件控制，界面响应丝滑不卡顿。外观明暗、双版主题（星月监听 / 樱羽晴空）、表面材质（液态玻璃 / 经典磨砂 / 纯色）与动效物理彻底独立组合。
               {:else}
-                A Rust Edition 2024 async core powers 48 non-blocking commands with zero UI stalls. Light/Dark polarity, dual themes, surface materials (Liquid Glass / Frosted / Solid), and motion physics stay cleanly orthogonal.
+                A native async Rust core keeps every hardware control instant and stutter-free. Light/Dark polarity, dual themes, surface materials (Liquid Glass / Frosted / Solid), and motion physics combine independently.
               {/if}
             </p>
 
-            <ul class="mt-4 space-y-1.5 text-xs text-[var(--ink-secondary)]">
-              <li class="flex items-center gap-2">
-                <span class="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" aria-hidden="true"></span>
+            <ul class="mt-4 space-y-2 text-xs text-[var(--ink-secondary)]">
+              <li class="flex items-start gap-2">
+                <span class="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--sakura)]" aria-hidden="true"></span>
                 <span>
-                  {isZh
-                    ? '原创声学伙伴「星月·米娅」支持 11 种音频联动姿态与 15 组节日限定剧场'
-                    : 'Original mascot Hoshizuki Mia with 11 reactive poses and 15 seasonal scenes'}
+                  {#if isZh}
+                    内置三位原创声学伙伴：星月·米娅、樱羽·小晴与<span class="whitespace-nowrap">夜航·露娜</span>，支持音频联动姿态与节日剧场
+                  {:else}
+                    Includes three original companions—Mia, Haru & Luna—with audio-reactive poses and seasonal scenes
+                  {/if}
                 </span>
               </li>
-              <li class="flex items-center gap-2">
-                <span class="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" aria-hidden="true"></span>
+              <li class="flex items-start gap-2">
+                <span class="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)]" aria-hidden="true"></span>
                 <span>
                   {isZh
                     ? '支持本地自定义立绘导入与「纯净监听模式」一键隐藏，绝不打扰专业工作'
-                    : 'Supports local custom artwork or one-click Pure Monitor Mode for zero distraction'}
+                    : 'Supports custom local artwork or one-click Pure Monitor Mode for zero distraction'}
                 </span>
               </li>
             </ul>
           </div>
 
-          <!-- 原创星月·米娅交互预览卡（100% 原创版权安全资产） -->
+          <!-- 三位原创旗舰伙伴交互舞台（同心圆角 + 音频光环 + 弹性切换器） -->
           <div class="sm:col-span-5">
-            <button
-              type="button"
-              onclick={() => (miaHappy = !miaHappy)}
-              aria-pressed={miaHappy}
-              class="pressable group flex w-full flex-col items-center rounded-[var(--r-inner)] border border-[var(--border)] bg-[var(--bg-subtle)] p-4 text-center"
+            <div
+              style:--mascot-halo={activeMascotHalo}
+              class="flex w-full flex-col items-center rounded-[var(--r-card)] border border-[var(--border)] bg-[var(--bg-subtle)] p-3 text-center"
             >
-              <div
-                class="relative flex h-36 w-36 items-center justify-center overflow-hidden rounded-2xl bg-[var(--surface)] p-2 shadow-xs"
+              <button
+                type="button"
+                onclick={toggleMascotMood}
+                aria-pressed={mascotHappy}
+                class="pressable group flex w-full flex-col items-center rounded-[var(--r-control)] px-2 pt-2 pb-1 text-center"
               >
-                <img
-                  src={miaHappy ? './media/mia-portrait-happy.webp' : './media/mia-portrait-idle.webp'}
-                  alt={isZh ? 'MM3A Studio 原创声学助教星月·米娅立绘' : 'Hoshizuki Mia original acoustic assistant illustration'}
-                  width="320"
-                  height="320"
-                  loading="lazy"
-                  decoding="async"
-                  class="h-full w-full object-contain"
-                />
+                <div
+                  class="mascot-stage relative flex h-32 w-32 items-center justify-center overflow-hidden rounded-[var(--r-control)]"
+                >
+                  <!-- 声学同心律动光环（纯 GPU scale + opacity） -->
+                  <span class="mascot-halo-ring mascot-halo-ring-1" aria-hidden="true"></span>
+                  <span class="mascot-halo-ring mascot-halo-ring-2" aria-hidden="true"></span>
+                  {#key `${activeMascotId}-${mascotHappy}-${mascotPulseKey}`}
+                    <img
+                      src={mascotHappy ? activeMascot.happySrc : activeMascot.idleSrc}
+                      alt={`${pickText(activeMascot.name, siteState.locale)} — ${pickText(activeMascot.role, siteState.locale)}`}
+                      width="320"
+                      height="320"
+                      loading="lazy"
+                      decoding="async"
+                      class="mascot-portrait-pop relative z-10 h-full w-full object-contain"
+                    />
+                  {/key}
+                </div>
+                <div class="mt-2.5 text-xs font-semibold text-[var(--ink)]">
+                  {pickText(activeMascot.name, siteState.locale)} · {pickText(activeMascot.role, siteState.locale)}
+                </div>
+                <div class="mt-1 min-h-[2.2em] text-[11px] leading-snug text-[var(--ink-muted)]">
+                  {pickText(
+                    mascotHappy ? activeMascot.happyQuote : activeMascot.idleQuote,
+                    siteState.locale,
+                  )}
+                </div>
+              </button>
+
+              <!-- 弹性液态玻璃三角色切换器 -->
+              <div class="mt-2.5 w-full">
+                <SiteSpringSegment
+                  options={mascotOptions}
+                  value={activeMascotId}
+                  onchange={(id) => selectMascot(id)}
+                  role="group"
+                  variant="glass"
+                  layout="grid"
+                  radius="var(--r-control)"
+                  accentColor={activeMascotHalo}
+                  ariaLabel={isZh ? '切换声学伙伴角色' : 'Switch acoustic companion'}
+                  containerClass="w-full grid-cols-3 gap-1 rounded-[var(--r-inner)] border border-[var(--border)] bg-[var(--surface)] p-1"
+                  itemClass="flex items-center justify-center gap-1.5 rounded-[var(--r-control)] px-2 py-1.5 text-[11px] font-medium"
+                >
+                  {#snippet item(opt, active)}
+                    <img
+                      src={getMascotMeta(opt.value).idleSrc}
+                      alt=""
+                      width="320"
+                      height="320"
+                      loading="lazy"
+                      decoding="async"
+                      class="relative z-10 h-4 w-4 shrink-0 rounded-full object-cover"
+                    />
+                    <span
+                      class={[
+                        'relative z-10 whitespace-nowrap',
+                        active ? 'font-semibold text-[var(--ink)]' : 'text-[var(--ink-secondary)]',
+                      ]}
+                    >
+                      {opt.label}
+                    </span>
+                  {/snippet}
+                </SiteSpringSegment>
               </div>
-              <div class="mt-3 text-xs font-semibold text-[var(--ink)]">
-                {isZh ? '星月·米娅 · 原创声学伙伴' : 'Hoshizuki Mia · Original Mascot'}
-              </div>
-              <div class="mt-1 text-[11px] text-[var(--ink-muted)]">
-                {#if miaHappy}
-                  {isZh ? '“24-bit/96 kHz 已锁定，祝听音愉快”' : '"24-bit/96 kHz locked. Enjoy the session."'}
-                {:else}
-                  {isZh ? '点击切换监听神态 · 支持纯净模式关闭' : 'Click to preview mood · Toggleable anytime'}
-                {/if}
-              </div>
-            </button>
+            </div>
           </div>
         </div>
       </article>
     </div>
   </div>
 </section>
+
+<style>
+  .led-aura-card {
+    border-color: color-mix(in srgb, var(--led-aura) 26%, var(--border));
+  }
+
+  .led-top-beam {
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      color-mix(in srgb, var(--led-aura) 75%, transparent) 50%,
+      transparent 100%
+    );
+    opacity: 0.72;
+    transition: opacity 260ms var(--ease-out);
+  }
+
+  .led-rate-badge {
+    border-color: color-mix(in srgb, var(--led-aura) 34%, var(--border));
+    background-color: color-mix(in srgb, var(--led-aura) 9%, var(--bg-subtle));
+    transition:
+      border-color 240ms var(--ease-out),
+      background-color 240ms var(--ease-out);
+  }
+
+  .led-dot-pulse {
+    animation: led-soft-pulse 2.2s var(--ease-in-out) infinite;
+  }
+
+  @keyframes led-soft-pulse {
+    0%,
+    100% {
+      transform: scale(1);
+      opacity: 1;
+    }
+    50% {
+      transform: scale(1.18);
+      opacity: 0.85;
+    }
+  }
+
+  .peq-resonance-bead {
+    width: 10px;
+    height: 10px;
+    margin-left: -5px;
+    margin-top: -5px;
+    border-radius: 9999px;
+    background-color: var(--surface);
+    border: 2px solid var(--warm);
+    box-shadow:
+      0 0 0 4px color-mix(in srgb, var(--accent) 26%, transparent),
+      0 0 14px var(--accent-ring);
+    will-change: transform;
+    contain: layout style;
+  }
+
+  .mascot-stage {
+    background: radial-gradient(
+      circle at 50% 48%,
+      color-mix(in srgb, var(--mascot-halo) 22%, transparent),
+      transparent 72%
+    );
+  }
+
+  .mascot-halo-ring {
+    position: absolute;
+    width: 82px;
+    height: 82px;
+    border-radius: 9999px;
+    border: 1.5px solid color-mix(in srgb, var(--mascot-halo) 46%, transparent);
+    pointer-events: none;
+    will-change: transform, opacity;
+    animation: mascot-acoustic-ring 3.2s var(--ease-out) infinite;
+  }
+
+  .mascot-halo-ring-2 {
+    animation-delay: 1.6s;
+  }
+
+  @keyframes mascot-acoustic-ring {
+    0% {
+      opacity: 0.55;
+      transform: scale(0.84);
+    }
+    100% {
+      opacity: 0;
+      transform: scale(1.56);
+    }
+  }
+
+  @keyframes mascot-pop-in {
+    0% {
+      opacity: 0.25;
+      transform: translate3d(0, 6px, 0) scale(0.91);
+    }
+    70% {
+      opacity: 1;
+      transform: translate3d(0, -1.5px, 0) scale(1.03);
+    }
+    100% {
+      opacity: 1;
+      transform: translate3d(0, 0, 0) scale(1);
+    }
+  }
+
+  .mascot-portrait-pop {
+    animation: mascot-pop-in 380ms var(--ease-spring-pop) both;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .led-dot-pulse,
+    .mascot-halo-ring,
+    .mascot-portrait-pop {
+      animation: none;
+    }
+
+    .mascot-halo-ring {
+      opacity: 0.22;
+    }
+  }
+</style>

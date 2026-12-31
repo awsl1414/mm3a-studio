@@ -6,6 +6,50 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>MM3A Studio — 水月雨有源监听中枢</title>
     <script src="/boot-theme.js"></script>
+    <style>
+      /* 首字节关键背景色（与 boot-theme.js 同步，杜绝 app.css 就绪前的白屏闪烁） */
+      :root {
+        --boot-bg: #f2f2f7;
+        --boot-ink: #111318;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root:not([data-scheme]) {
+          --boot-bg: #0e0c14;
+          --boot-ink: #f7f3fa;
+        }
+      }
+      :root[data-theme="sakura-sky"][data-scheme="dark"] {
+        --boot-bg: #0e0c14;
+        --boot-ink: #f7f3fa;
+      }
+      :root[data-theme="starlight-monitor"][data-scheme="light"] {
+        --boot-bg: #f1f4f9;
+        --boot-ink: #0f172a;
+      }
+      :root[data-theme="starlight-monitor"][data-scheme="dark"] {
+        --boot-bg: #0b0c10;
+        --boot-ink: #f3f5fa;
+      }
+      :root[data-theme="vdsf-overdrive"][data-scheme="light"] {
+        --boot-bg: #f4f1fb;
+        --boot-ink: #161029;
+      }
+      :root[data-theme="vdsf-overdrive"][data-scheme="dark"] {
+        --boot-bg: #0c081a;
+        --boot-ink: #f7f3ff;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background-color: var(--boot-bg);
+        color: var(--boot-ink);
+      }
+      :root[data-native-glass="1"]:not([data-glass="off"]),
+      :root[data-native-glass="1"]:not([data-glass="off"]) body {
+        background-color: transparent;
+      }
+    </style>
   </head>
   <body class="bg-studio-bg text-studio-ink antialiased selection:bg-accent-amber/30 selection:text-studio-ink">
     <div id="app"></div>

@@ -10,8 +10,9 @@ import {
 } from '@lucide/svelte';
 import { onMount } from 'svelte';
 import { formatCommandError } from '../lib/i18n';
-import { i18nStore, storageBackupStore } from '../lib/stores';
+import { storageBackupStore } from '../lib/stores';
 import type { StorageImportMode, StorageImportReportDto } from '../lib/types';
+import { useViewI18n } from '../lib/view-active-context';
 import { KeyValueRow, LiquidGlassSegment, SectionCard, SettingRow } from './ui';
 
 const IMPORT_MODE_ITEMS: ReadonlyArray<{ id: StorageImportMode }> = [
@@ -24,7 +25,8 @@ let pasteOpen = $state(false);
 let pasteText = $state('');
 let fileInput: HTMLInputElement | null = null;
 
-let m = $derived(i18nStore.m);
+const viewI18n = useViewI18n();
+let m = $derived(viewI18n.m);
 let copy = $derived(m.settings.backup);
 let maintenanceCopy = $derived(copy.maintenance);
 let maintenanceReport = $derived(storageBackupStore.maintenanceReport);
@@ -131,7 +133,7 @@ let errorMessage = $derived.by(() => {
     return copy.emptyInputError;
   }
   return storageBackupStore.lastError
-    ? formatCommandError(storageBackupStore.lastError, m, i18nStore.locale)
+    ? formatCommandError(storageBackupStore.lastError, m, viewI18n.locale)
     : null;
 });
 

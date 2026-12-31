@@ -7,114 +7,107 @@ export { BAND_NODE_COLORS } from '../../lib/constants';
 import { AlertTriangle, ShieldCheck } from '@lucide/svelte';
 import { onMount, untrack } from 'svelte';
 import { BAND_NODE_COLORS, FILTER_TYPE_OPTIONS, PEQ_LIMITS } from '../../lib/constants';
+import { EqChartCanvasLifecycle } from '../../lib/controllers/eq-chart-canvas-lifecycle';
 import { PeqChartGestureController } from '../../lib/controllers/peq-chart-gesture.svelte';
 import * as chartGeo from '../../lib/peq-chart-geometry';
 import { evaluateWorkbenchCurves, PeqBandDeltaCache } from '../../lib/peq-math';
-import { deviceStore, eqWorkbenchStore, i18nStore, themeStore } from '../../lib/stores';
+import { deviceStore, eqWorkbenchStore, themeStore } from '../../lib/stores';
 import type { FilterType } from '../../lib/types';
-import { useViewActive } from '../../lib/view-active-context';
+import { createActiveGate, useViewActive, useViewI18n } from '../../lib/view-active-context';
 import { LiquidGlassSegment } from '../ui';
 
-let {
-  touchMode,
-  chartHeightPx,
-  hideLegend = false,
-}: { touchMode?: boolean; chartHeightPx?: number; hideLegend?: boolean } = $props();
-
-const FILTER_SHORT_MAP: Readonly<Record<FilterType, string>> = Object.fromEntries(
-  FILTER_TYPE_OPTIONS.map((opt) => [opt.id, opt.short]),
-) as Record<FilterType, string>;
-
+let { touchMode, chartHeightPx, hideLegend = false }: { touchMode?: boolean; chartHeightPx?: number; hideLegend?: boolean } = $props();
+const FILTER_SHORT_MAP = Object.fromEntries(FILTER_TYPE_OPTIONS.map((o) => [o.id, o.short])) as Readonly<Record<FilterType, string>>;
 let plotStageEl = $state<HTMLDivElement | null>(null);
 let canvasEl = $state<HTMLCanvasElement | null>(null);
 let svgEl = $state<SVGSVGElement | null>(null);
 let yRangeSpan = $state<chartGeo.YRangeOption>('18');
 let activeZoneKey = $state<chartGeo.ZoneKey | null>(null);
-
 const isViewActive = useViewActive();
+const gate = createActiveGate(isViewActive);
+const viewI18n = useViewI18n();
 const peqDeltaCache = new PeqBandDeltaCache();
-let canvasCssWidth = 0;
-let canvasCssHeight = 0;
-let canvasDpr = 1;
-let cachedCanvasCtx: CanvasRenderingContext2D | null = null;
-let cachedTheme: chartGeo.EqChartCanvasTheme = { ...chartGeo.DEFAULT_CHART_THEME };
-let drawRafId: number | null = null;
-let hasPaintedCanvas = false;
-let canvasDirtyWhileInactive = false;
 
-let effectiveTouchMode = $derived(
-  touchMode ?? deviceStore.extendedPlatform.formFactor === 'mobile',
-);
-let m = $derived(i18nStore.m);
-let sampleRateHz = $derived(deviceStore.snapshot.stream.sampleRateHz);
-let headroom = $derived(eqWorkbenchStore.headroomAnalysis);
-let isGlobalBypass = $derived(eqWorkbenchStore.globalBypass);
-let isDeviceCompare = $derived(eqWorkbenchStore.deviceCompareMode);
-let isViewingStash = $derived(eqWorkbenchStore.abActiveStashId !== null);
-let isEffectiveClipping = $derived(!isGlobalBypass && !isDeviceCompare && headroom.isClipping);
-let isDenseBandLayout = $derived(
-  eqWorkbenchStore.effectivePreviewBands.length > PEQ_LIMITS.BAND_COUNT,
-);
-let yDomain = $derived(
-  chartGeo.computeYDomain(yRangeSpan, eqWorkbenchStore.normalizeMode, eqWorkbenchStore.normalizeDb),
-);
-let compareStash = $derived.by(() => {
-  const id = eqWorkbenchStore.abActiveStashId ?? eqWorkbenchStore.compareStashId;
-  return id ? (eqWorkbenchStore.stashes.find((s) => s.id === id) ?? null) : null;
-});
-let overlayCompareBands = $derived(
-  compareStash?.bands ?? (isDeviceCompare ? eqWorkbenchStore.bands : null),
-);
-
-// 接入 PeqBandDeltaCache，18 段拖拽单段时仅重算 1 段响应（节省 94% 数学运算）
-let evaluated = $derived(
-  evaluateWorkbenchCurves({
-    bands: eqWorkbenchStore.effectivePreviewBands,
-    originalFrPoints: eqWorkbenchStore.originalFrPoints,
-    targetPoints: eqWorkbenchStore.activeTargetPoints,
-    stashBands: overlayCompareBands,
-    selectedBandIndex: isGlobalBypass ? null : eqWorkbenchStore.selectedBandIndex,
-    sampleRateHz,
-    sampleCount: chartGeo.CHART_CURVE_SAMPLE_COUNT,
-    normalizeMode: eqWorkbenchStore.normalizeMode,
-    normalizeDb: eqWorkbenchStore.normalizeDb,
-    normalizeHz: eqWorkbenchStore.normalizeHz,
-    deltaCache: peqDeltaCache,
+let effectiveTouchMode = $derived(touchMode ?? deviceStore.extendedPlatform.formFactor === 'mobile');
+let m = $derived(viewI18n.m);
+let chartMeta = $derived.by(
+  gate(() => {
+    const id = eqWorkbenchStore.abActiveStashId ?? eqWorkbenchStore.compareStashId;
+    const compareStash = id ? (eqWorkbenchStore.stashes.find((s) => s.id === id) ?? null) : null;
+    const isDeviceCompare = eqWorkbenchStore.deviceCompareMode;
+    const isGlobalBypass = eqWorkbenchStore.globalBypass;
+    const headroom = eqWorkbenchStore.headroomAnalysis;
+    const yDomain = chartGeo.computeYDomain(yRangeSpan, eqWorkbenchStore.normalizeMode, eqWorkbenchStore.normalizeDb);
+    const ceilingDb = yDomain.ref - eqWorkbenchStore.effectivePreviewPreGainDb;
+    const clippingLine =
+      ceilingDb < yDomain.min || ceilingDb > yDomain.max
+        ? null
+        : { y: chartGeo.dbToY(ceilingDb, yDomain), db: ceilingDb };
+    return {
+      sampleRateHz: deviceStore.snapshot.stream.sampleRateHz,
+      headroom,
+      isGlobalBypass,
+      isDeviceCompare,
+      isViewingStash: eqWorkbenchStore.abActiveStashId !== null,
+      isEffectiveClipping: !isGlobalBypass && !isDeviceCompare && headroom.isClipping,
+      isDenseBandLayout: eqWorkbenchStore.effectivePreviewBands.length > PEQ_LIMITS.BAND_COUNT,
+      yDomain,
+      clippingLine,
+      compareStash,
+      overlayCompareBands: compareStash?.bands ?? (isDeviceCompare ? eqWorkbenchStore.bands : null),
+      curveVisibility: eqWorkbenchStore.curveVisibility,
+      hasActiveTargetPoints: Boolean(eqWorkbenchStore.activeTargetPoints),
+    };
   }),
 );
-let clippingLine = $derived.by(() => {
-  const ceilingDb = yDomain.ref - eqWorkbenchStore.effectivePreviewPreGainDb;
-  return ceilingDb < yDomain.min || ceilingDb > yDomain.max
-    ? null
-    : { y: chartGeo.dbToY(ceilingDb, yDomain), db: ceilingDb };
-});
-let clippingPeakMarker = $derived(
-  chartGeo.computeClippingPeakMarker(
-    isEffectiveClipping,
-    headroom,
-    evaluated,
-    yDomain,
-    eqWorkbenchStore.curveVisibility.equalized,
+let evaluated = $derived.by(
+  gate(() =>
+    evaluateWorkbenchCurves({
+      bands: eqWorkbenchStore.effectivePreviewBands,
+      originalFrPoints: eqWorkbenchStore.originalFrPoints,
+      targetPoints: eqWorkbenchStore.activeTargetPoints,
+      stashBands: chartMeta.overlayCompareBands,
+      selectedBandIndex: chartMeta.isGlobalBypass ? null : eqWorkbenchStore.selectedBandIndex,
+      sampleRateHz: chartMeta.sampleRateHz,
+      sampleCount: chartGeo.CHART_CURVE_SAMPLE_COUNT,
+      normalizeMode: eqWorkbenchStore.normalizeMode,
+      normalizeDb: eqWorkbenchStore.normalizeDb,
+      normalizeHz: eqWorkbenchStore.normalizeHz,
+      deltaCache: peqDeltaCache,
+    }),
+  ),
+);
+let clippingPeakMarker = $derived.by(
+  gate(() =>
+    chartGeo.computeClippingPeakMarker(
+      chartMeta.isEffectiveClipping,
+      chartMeta.headroom,
+      evaluated,
+      chartMeta.yDomain,
+      chartMeta.curveVisibility.equalized,
+    ),
   ),
 );
 const gesture = new PeqChartGestureController({
   workbench: eqWorkbenchStore,
   getEvaluated: () => evaluated,
-  getYDomain: () => yDomain,
+  getYDomain: () => chartMeta.yDomain,
   getBandHandles: () => bandHandles,
 });
-let bandHandles = $derived(
-  chartGeo.buildBandHandles({
-    bands: eqWorkbenchStore.effectivePreviewBands,
-    evaluated,
-    yDomain,
-    showEqualized: eqWorkbenchStore.curveVisibility.equalized,
-    selectedBandIndex: eqWorkbenchStore.selectedBandIndex,
-    hoveredBandIndex: gesture.hoveredBandIndex,
-    draggingIndex: gesture.draggingIndex,
-    isGlobalBypass,
-    hardwareBandLimit: eqWorkbenchStore.hardwareBandLimit,
-  }),
+let bandHandles = $derived.by(
+  gate(() =>
+    chartGeo.buildBandHandles({
+      bands: eqWorkbenchStore.effectivePreviewBands,
+      evaluated,
+      yDomain: chartMeta.yDomain,
+      showEqualized: chartMeta.curveVisibility.equalized,
+      selectedBandIndex: eqWorkbenchStore.selectedBandIndex,
+      hoveredBandIndex: gesture.hoveredBandIndex,
+      draggingIndex: gesture.draggingIndex,
+      isGlobalBypass: chartMeta.isGlobalBypass,
+      hardwareBandLimit: eqWorkbenchStore.hardwareBandLimit,
+    }),
+  ),
 );
 let activeInspectIndex = $derived(
   gesture.pinchingBandIndex ??
@@ -135,138 +128,47 @@ let touchHudState = $derived(
   }),
 );
 
-function cancelPendingDraw(): void {
-  if (drawRafId !== null && typeof cancelAnimationFrame === 'function') {
-    cancelAnimationFrame(drawRafId);
-    drawRafId = null;
-  }
-}
-
-function paintChartCanvas(): void {
-  drawRafId = null;
-  if (!isViewActive()) {
-    canvasDirtyWhileInactive = true;
-    return;
-  }
-  if (!canvasEl || canvasCssWidth <= 0 || canvasCssHeight <= 0) return;
-  const ctx = cachedCanvasCtx ?? canvasEl.getContext('2d');
-  if (!ctx) return;
-  cachedCanvasCtx = ctx;
-  chartGeo.renderEqChartCanvas(
-    ctx,
-    canvasCssWidth,
-    canvasCssHeight,
-    canvasDpr,
-    {
-      evaluated,
-      yDomain,
-      normalizeMode: eqWorkbenchStore.normalizeMode,
-      activeZoneKey,
-      selectedBandColor:
-        BAND_NODE_COLORS[eqWorkbenchStore.selectedBandIndex % BAND_NODE_COLORS.length],
-      curveVisibility: eqWorkbenchStore.curveVisibility,
-      isGlobalBypass,
-      isDeviceCompare,
-      isViewingStash,
-      isEffectiveClipping,
-      clippingLine,
-      clippingPeakMarker,
-      hoverPoint: gesture.hoverPoint,
-    },
-    cachedTheme,
-  );
-  hasPaintedCanvas = true;
-  canvasDirtyWhileInactive = false;
-}
-
-function scheduleCanvasDraw(): void {
-  if (!canvasEl) return;
-  if (!isViewActive()) {
-    canvasDirtyWhileInactive = true;
-    return;
-  }
-  if (typeof requestAnimationFrame !== 'function') {
-    paintChartCanvas();
-    return;
-  }
-  if (drawRafId === null) drawRafId = requestAnimationFrame(paintChartCanvas);
-}
-
-function syncCanvasSize(width: number, height: number): void {
-  if (!canvasEl || !isViewActive() || width <= 0 || height <= 0) return;
-  const rawDpr =
-    typeof window !== 'undefined' && Number.isFinite(window.devicePixelRatio)
-      ? window.devicePixelRatio
-      : 1;
-  const nextDpr = Math.max(1, Math.min(3, rawDpr));
-  const nextCssW = Math.max(1, Math.round(width));
-  const nextCssH = Math.max(1, Math.round(height));
-  const backingW = Math.round(nextCssW * nextDpr);
-  const backingH = Math.round(nextCssH * nextDpr);
-  if (
-    nextCssW === canvasCssWidth &&
-    nextCssH === canvasCssHeight &&
-    nextDpr === canvasDpr &&
-    canvasEl.width === backingW &&
-    canvasEl.height === backingH
-  ) {
-    if (!hasPaintedCanvas || canvasDirtyWhileInactive) scheduleCanvasDraw();
-    return;
-  }
-  canvasDpr = nextDpr;
-  canvasCssWidth = nextCssW;
-  canvasCssHeight = nextCssH;
-  if (canvasEl.width !== backingW) canvasEl.width = backingW;
-  if (canvasEl.height !== backingH) canvasEl.height = backingH;
-  gesture.invalidateRectCache();
-  scheduleCanvasDraw();
-}
-
-$effect(() => {
-  gesture.attachSurface(svgEl);
+const canvasLifecycle = new EqChartCanvasLifecycle({
+  getCanvasEl: () => canvasEl,
+  getStageEl: () => plotStageEl,
+  isViewActive,
+  onResized: () => gesture.invalidateRectCache(),
+  getFrameState: () => ({
+    evaluated,
+    yDomain: chartMeta.yDomain,
+    normalizeMode: eqWorkbenchStore.normalizeMode,
+    activeZoneKey,
+    selectedBandColor:
+      BAND_NODE_COLORS[eqWorkbenchStore.selectedBandIndex % BAND_NODE_COLORS.length],
+    curveVisibility: chartMeta.curveVisibility,
+    isGlobalBypass: chartMeta.isGlobalBypass,
+    isDeviceCompare: chartMeta.isDeviceCompare,
+    isViewingStash: chartMeta.isViewingStash,
+    isEffectiveClipping: chartMeta.isEffectiveClipping,
+    clippingLine: chartMeta.clippingLine,
+    clippingPeakMarker,
+    hoverPoint: gesture.hoverPoint,
+  }),
 });
+
+$effect(() => gesture.attachSurface(svgEl));
 $effect(() => {
   const active = isViewActive();
-  untrack(() => {
-    if (!active) return cancelPendingDraw();
-    if (!canvasDirtyWhileInactive && hasPaintedCanvas) return;
-    if (canvasCssWidth > 0 && canvasCssHeight > 0) return scheduleCanvasDraw();
-    const r = plotStageEl?.getBoundingClientRect();
-    if (r && r.width > 0 && r.height > 0) syncCanvasSize(r.width, r.height);
-  });
+  untrack(() => canvasLifecycle.handleActiveChange(active));
 });
 $effect(() => {
   void [themeStore.activeThemeId, themeStore.customThemes, themeStore.resolvedScheme];
-  untrack(() => {
-    cachedTheme = chartGeo.resolveEqChartCanvasTheme(plotStageEl);
-    scheduleCanvasDraw();
-  });
+  untrack(() => canvasLifecycle.markThemeDirty());
 });
 $effect(() => {
-  const { selectedBandIndex, curveVisibility } = eqWorkbenchStore;
-  void [evaluated, yDomain, activeZoneKey, selectedBandIndex, curveVisibility, isGlobalBypass];
-  void [isDeviceCompare, isViewingStash, isEffectiveClipping, clippingLine, clippingPeakMarker, gesture.hoverPoint];
-  untrack(scheduleCanvasDraw);
+  void [evaluated, chartMeta, activeZoneKey, eqWorkbenchStore.selectedBandIndex, clippingPeakMarker, gesture.hoverPoint];
+  untrack(() => canvasLifecycle.markDataDirty());
 });
 
 onMount(() => {
-  cachedTheme = chartGeo.resolveEqChartCanvasTheme(plotStageEl);
-  let ro: ResizeObserver | null = null;
-  if (plotStageEl) {
-    const rect = plotStageEl.getBoundingClientRect();
-    syncCanvasSize(rect.width || chartGeo.CHART_W, rect.height || chartGeo.CHART_H);
-    if (typeof ResizeObserver !== 'undefined') {
-      ro = new ResizeObserver((entries) => {
-        const entry = entries[0];
-        if (isViewActive() && entry) syncCanvasSize(entry.contentRect.width, entry.contentRect.height);
-      });
-      ro.observe(plotStageEl);
-    }
-  }
+  const teardownCanvas = canvasLifecycle.mount();
   return () => {
-    cancelPendingDraw();
-    ro?.disconnect();
-    cachedCanvasCtx = null;
+    teardownCanvas();
     gesture.destroy();
   };
 });
@@ -285,7 +187,7 @@ onMount(() => {
     }`}
   >
     <div class="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-      {#if isEffectiveClipping}
+      {#if chartMeta.isEffectiveClipping}
         <div
           role="status"
           data-testid="eq-clipping-banner"
@@ -294,7 +196,7 @@ onMount(() => {
           <span class="inline-flex items-center gap-1 font-medium text-accent-rose">
             <AlertTriangle class="h-3 w-3 shrink-0" />
             <span class="tabular-nums">
-              {m.eq.proToolbar.clippingWarning(`+${headroom.netPeakDb.toFixed(1)} dB`)}
+              {m.eq.proToolbar.clippingWarning(`+${chartMeta.headroom.netPeakDb.toFixed(1)} dB`)}
             </span>
           </span>
           <button
@@ -306,13 +208,13 @@ onMount(() => {
             <span>{m.eq.proToolbar.alignPreGain}</span>
           </button>
         </div>
-      {:else if isGlobalBypass}
+      {:else if chartMeta.isGlobalBypass}
         <span
           class="inline-flex items-center gap-1 rounded-full border border-accent-amber/50 bg-accent-amber/12 px-2.5 py-0.5 text-[10.5px] font-semibold text-accent-amber"
         >
           {m.eq.proToolbar.bypassActive}
         </span>
-      {:else if isDeviceCompare}
+      {:else if chartMeta.isDeviceCompare}
         <span
           class="inline-flex items-center gap-1 rounded-full border border-accent-emerald/50 bg-accent-emerald/12 px-2.5 py-0.5 text-[10.5px] font-semibold text-accent-emerald"
         >
@@ -354,7 +256,7 @@ onMount(() => {
       bind:this={plotStageEl}
       style={chartHeightPx ? `height: ${chartHeightPx}px;` : undefined}
       class={effectiveTouchMode
-        ? 'relative min-h-[168px] w-full flex-1'
+        ? 'relative aspect-[840/310] min-h-[168px] w-full flex-1'
         : 'relative aspect-[840/310] max-h-[420px] min-h-[256px] w-full flex-1'}
     >
       <canvas
@@ -368,7 +270,7 @@ onMount(() => {
         bind:this={svgEl}
         data-testid="eq-chart-svg"
         viewBox={`0 0 ${chartGeo.CHART_W} ${chartGeo.CHART_H}`}
-        class="eq-chart-svg relative block h-full w-full select-none touch-none"
+        class="eq-chart-svg absolute inset-0 block h-full w-full select-none touch-none"
         role="img"
         aria-label={m.eq.curve.svgAriaLabel}
         onpointerenter={gesture.handleSurfacePointerEnter}
@@ -463,10 +365,10 @@ onMount(() => {
             <circle
               cx="0"
               cy="0"
-              r={pt.selected ? 7.6 : isDenseBandLayout ? 5.8 : 6.2}
+              r={pt.selected ? 7.6 : chartMeta.isDenseBandLayout ? 5.8 : 6.2}
               fill={pt.active ? pt.color : 'var(--color-studio-panel)'}
               stroke={pt.active ? 'var(--color-studio-bg)' : 'var(--color-studio-disabled)'}
-              stroke-width={pt.active ? (isDenseBandLayout && !pt.selected ? 1.6 : 2) : 1.5}
+              stroke-width={pt.active ? (chartMeta.isDenseBandLayout && !pt.selected ? 1.6 : 2) : 1.5}
               stroke-dasharray={pt.extended ? '2 1.5' : undefined}
             />
 
@@ -551,17 +453,17 @@ onMount(() => {
       >
       <button
         type="button"
-        aria-pressed={eqWorkbenchStore.curveVisibility.original}
+        aria-pressed={chartMeta.curveVisibility.original}
         onclick={() => eqWorkbenchStore.toggleCurveVisibility('original')}
         class={`studio-focus-ring inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 transition-colors ${
-          eqWorkbenchStore.curveVisibility.original
+          chartMeta.curveVisibility.original
             ? 'text-studio-ink'
             : 'text-studio-disabled line-through'
         }`}
       >
         <span
           class="h-2.5 w-1.5 rounded-full border"
-          style={eqWorkbenchStore.curveVisibility.original
+          style={chartMeta.curveVisibility.original
             ? 'background: var(--eq-curve-original); border-color: var(--eq-curve-original);'
             : 'background: transparent; border-color: var(--color-studio-disabled);'}
         ></span>
@@ -570,37 +472,37 @@ onMount(() => {
 
       <button
         type="button"
-        aria-pressed={eqWorkbenchStore.curveVisibility.equalized}
+        aria-pressed={chartMeta.curveVisibility.equalized}
         onclick={() => eqWorkbenchStore.toggleCurveVisibility('equalized')}
         class={`studio-focus-ring inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 transition-colors ${
-          eqWorkbenchStore.curveVisibility.equalized
+          chartMeta.curveVisibility.equalized
             ? 'text-studio-ink'
             : 'text-studio-disabled line-through'
         }`}
       >
         <span
           class="h-2.5 w-1.5 rounded-full border"
-          style={eqWorkbenchStore.curveVisibility.equalized
+          style={chartMeta.curveVisibility.equalized
             ? 'background: var(--eq-curve-equalized); border-color: var(--eq-curve-equalized);'
             : 'background: transparent; border-color: var(--color-studio-disabled);'}
         ></span>
         <span>{m.eq.targetLibrary.curveEqualized}</span>
       </button>
 
-      {#if eqWorkbenchStore.activeTargetPoints}
+      {#if chartMeta.hasActiveTargetPoints}
         <button
           type="button"
-          aria-pressed={eqWorkbenchStore.curveVisibility.target}
+          aria-pressed={chartMeta.curveVisibility.target}
           onclick={() => eqWorkbenchStore.toggleCurveVisibility('target')}
           class={`studio-focus-ring inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 transition-colors ${
-            eqWorkbenchStore.curveVisibility.target
+            chartMeta.curveVisibility.target
               ? 'text-studio-ink'
               : 'text-studio-disabled line-through'
           }`}
         >
           <span
             class="h-2.5 w-1.5 rounded-full border"
-            style={eqWorkbenchStore.curveVisibility.target
+            style={chartMeta.curveVisibility.target
               ? 'background: var(--eq-curve-target); border-color: var(--eq-curve-target);'
               : 'background: transparent; border-color: var(--color-studio-disabled);'}
           ></span>
@@ -608,20 +510,20 @@ onMount(() => {
         </button>
       {/if}
 
-      {#if compareStash}
+      {#if chartMeta.compareStash}
         <button
           type="button"
-          aria-pressed={eqWorkbenchStore.curveVisibility.stash}
+          aria-pressed={chartMeta.curveVisibility.stash}
           onclick={() => eqWorkbenchStore.toggleCurveVisibility('stash')}
           class={`studio-focus-ring inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 transition-colors ${
-            eqWorkbenchStore.curveVisibility.stash
+            chartMeta.curveVisibility.stash
               ? 'text-studio-ink'
               : 'text-studio-disabled line-through'
           }`}
         >
           <span
             class="h-2.5 w-1.5 rounded-full border"
-            style={eqWorkbenchStore.curveVisibility.stash
+            style={chartMeta.curveVisibility.stash
               ? 'background: var(--eq-curve-stash); border-color: var(--eq-curve-stash);'
               : 'background: transparent; border-color: var(--color-studio-disabled);'}
           ></span>

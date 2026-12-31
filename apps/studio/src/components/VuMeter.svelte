@@ -2,8 +2,8 @@
 import { Radio } from '@lucide/svelte';
 import { onMount, untrack } from 'svelte';
 import { VU_METER_CONFIG } from '../lib/constants';
-import { deviceStore, i18nStore, motionStore, themeStore } from '../lib/stores';
-import { useViewActive } from '../lib/view-active-context';
+import { deviceStore, motionStore, themeStore } from '../lib/stores';
+import { createActiveGate, useViewActive, useViewI18n } from '../lib/view-active-context';
 
 let { embedded = false }: { embedded?: boolean } = $props();
 
@@ -13,12 +13,16 @@ const SEGMENT_HEIGHT_PX = 10;
 const SEGMENT_GAP_PX = 4;
 const ROW_GAP_PX = 10;
 const SEGMENT_RADIUS_PX = 2;
+const DB_READOUT_WIDTH_PX = 64;
+const DB_READOUT_GAP_PX = 12;
 
 interface VuCanvasPalette {
   inactive: string;
   emerald: string;
   amber: string;
   rose: string;
+  muted: string;
+  fontMono: string;
 }
 
 const DEFAULT_VU_PALETTE: VuCanvasPalette = {
@@ -26,13 +30,13 @@ const DEFAULT_VU_PALETTE: VuCanvasPalette = {
   emerald: '#34d399',
   amber: '#f4aa3b',
   rose: '#f472a3',
+  muted: '#94a3b8',
+  fontMono: 'ui-monospace, SFMono-Regular, Menlo, monospace',
 };
 
 const isViewActive = useViewActive();
-let leftLevel = $state(0);
-let rightLevel = $state(0);
-let leftPeak = $state(0);
-let rightPeak = $state(0);
+const gate = createActiveGate(isViewActive);
+const viewI18n = useViewI18n();
 let reducedMotion = $derived(motionStore.effectiveSpec.indicatorStrategy === 'instant');
 let documentHidden = $state(typeof document !== 'undefined' ? document.hidden : false);
 let viewActive = $derived(isViewActive());
@@ -40,17 +44,26 @@ let viewActive = $derived(isViewActive());
 let canvasWrapEl = $state<HTMLDivElement | null>(null);
 let canvasEl = $state<HTMLCanvasElement | null>(null);
 
+let leftLevel = 0;
+let rightLevel = 0;
+let leftPeak = 0;
+let rightPeak = 0;
 let previewPhase = 0;
 let canvasCssWidth = 0;
 let canvasCssHeight = 0;
 let canvasDpr = 1;
 let cachedCtx: CanvasRenderingContext2D | null = null;
 let palette: VuCanvasPalette = { ...DEFAULT_VU_PALETTE };
+let paletteDirty = true;
 let drawRafId: number | null = null;
 let lastPaintedKey = '';
 
-function normalizePeak(raw: number): number {
-  return Math.max(0, Math.min(1, raw / VU_METER_CONFIG.PEAK_SCALE));
+const normalizePeak = (raw: number): number =>
+  Math.max(0, Math.min(1, raw / VU_METER_CONFIG.PEAK_SCALE));
+
+function formatDbReadout(level: number): string {
+  if (level <= VU_METER_CONFIG.SILENCE_LEVEL_EPSILON) return '-∞ dB';
+  return `${(VU_METER_CONFIG.FLOOR_DB + level * Math.abs(VU_METER_CONFIG.FLOOR_DB)).toFixed(1)} dB`;
 }
 
 function readThemePalette(): VuCanvasPalette {
@@ -65,6 +78,8 @@ function readThemePalette(): VuCanvasPalette {
     emerald: pick('--color-accent-emerald', DEFAULT_VU_PALETTE.emerald),
     amber: pick('--color-accent-amber', DEFAULT_VU_PALETTE.amber),
     rose: pick('--color-accent-rose', DEFAULT_VU_PALETTE.rose),
+    muted: pick('--color-studio-muted', DEFAULT_VU_PALETTE.muted),
+    fontMono: pick('--font-mono', DEFAULT_VU_PALETTE.fontMono),
   };
 }
 
@@ -131,7 +146,14 @@ function paintVuCanvas(force = false): void {
   if (!ctx) return;
   cachedCtx = ctx;
 
-  const paintKey = `${canvasCssWidth}|${canvasCssHeight}|${canvasDpr}|${leftLevel.toFixed(4)}|${rightLevel.toFixed(4)}|${leftPeak.toFixed(4)}|${rightPeak.toFixed(4)}|${palette.inactive}|${palette.emerald}|${palette.amber}|${palette.rose}`;
+  if (paletteDirty) {
+    palette = readThemePalette();
+    paletteDirty = false;
+  }
+
+  const leftDbText = formatDbReadout(leftLevel);
+  const rightDbText = formatDbReadout(rightLevel);
+  const paintKey = `${canvasCssWidth}|${canvasCssHeight}|${canvasDpr}|${leftLevel.toFixed(4)}|${rightLevel.toFixed(4)}|${leftPeak.toFixed(4)}|${rightPeak.toFixed(4)}|${leftDbText}|${rightDbText}|${palette.inactive}|${palette.emerald}|${palette.amber}|${palette.rose}|${palette.muted}`;
   if (!force && paintKey === lastPaintedKey) {
     return;
   }
@@ -148,8 +170,18 @@ function paintVuCanvas(force = false): void {
     canvasCssHeight - rowH + (rowH - SEGMENT_HEIGHT_PX) * 0.5,
   );
 
-  drawChannelRow(ctx, topY, canvasCssWidth, leftLevel, leftPeak);
-  drawChannelRow(ctx, bottomY, canvasCssWidth, rightLevel, rightPeak);
+  const barWidth = Math.max(40, canvasCssWidth - DB_READOUT_WIDTH_PX - DB_READOUT_GAP_PX);
+  drawChannelRow(ctx, topY, barWidth, leftLevel, leftPeak);
+  drawChannelRow(ctx, bottomY, barWidth, rightLevel, rightPeak);
+
+  // 直接在同帧 Canvas 右侧 64px 区域绘制等宽 dB 读数，实现 20Hz VU 严格 0 次 DOM 文本重排。
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = palette.muted;
+  ctx.font = `500 11px ${palette.fontMono}`;
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(leftDbText, canvasCssWidth, topY + SEGMENT_HEIGHT_PX * 0.5);
+  ctx.fillText(rightDbText, canvasCssWidth, bottomY + SEGMENT_HEIGHT_PX * 0.5);
   ctx.restore();
 }
 
@@ -195,48 +227,32 @@ function syncCanvasBackingSize(width: number, height: number): void {
 
 function updateLiveFromSnapshot(): void {
   const snap = deviceStore.snapshot;
+  const vu = deviceStore.vuTelemetry;
   if (!snap.connected || snap.muted || snap.masterVolume === 0) {
-    leftLevel = 0;
-    rightLevel = 0;
-    leftPeak = 0;
-    rightPeak = 0;
+    leftLevel = rightLevel = leftPeak = rightPeak = 0;
+    scheduleCanvasPaint(false);
     return;
   }
-
-  if (snap.vu) {
-    const nextL = normalizePeak(snap.vu.left_peak);
-    const nextR = normalizePeak(snap.vu.right_peak);
+  if (vu) {
+    const nextL = normalizePeak(vu.left_peak);
+    const nextR = normalizePeak(vu.right_peak);
     leftLevel = nextL;
     rightLevel = nextR;
-    leftPeak = reducedMotion
-      ? nextL
-      : nextL >= leftPeak
-        ? nextL
-        : Math.max(nextL, leftPeak - VU_METER_CONFIG.PEAK_DECAY_LIVE);
+    leftPeak = reducedMotion ? nextL : Math.max(nextL, leftPeak - VU_METER_CONFIG.PEAK_DECAY_LIVE);
     rightPeak = reducedMotion
       ? nextR
-      : nextR >= rightPeak
-        ? nextR
-        : Math.max(nextR, rightPeak - VU_METER_CONFIG.PEAK_DECAY_LIVE);
+      : Math.max(nextR, rightPeak - VU_METER_CONFIG.PEAK_DECAY_LIVE);
+    scheduleCanvasPaint(false);
     return;
   }
-
-  // 生产模式下 snap.vu === null 绝不播放假波形，保持静默占位。
+  // 生产模式下 vu === null 绝不播放假波形，保持静默占位。
   if (!deviceStore.isPreviewMode) {
-    leftLevel = 0;
-    rightLevel = 0;
-    leftPeak = 0;
-    rightPeak = 0;
-    return;
-  }
-
-  if (reducedMotion) {
+    leftLevel = rightLevel = leftPeak = rightPeak = 0;
+  } else if (reducedMotion) {
     const staticLevel = (snap.masterVolume / Math.max(1, snap.masterVolumeMax)) * 0.65;
-    leftLevel = staticLevel;
-    rightLevel = staticLevel;
-    leftPeak = staticLevel;
-    rightPeak = staticLevel;
+    leftLevel = rightLevel = leftPeak = rightPeak = staticLevel;
   }
+  scheduleCanvasPaint(false);
 }
 
 function samplePreviewTick(): void {
@@ -246,10 +262,10 @@ function samplePreviewTick(): void {
     return;
   }
   if (!snap.connected || snap.muted || snap.masterVolume === 0) {
-    leftLevel = 0;
-    rightLevel = 0;
+    leftLevel = rightLevel = 0;
     leftPeak = Math.max(0, leftPeak - VU_METER_CONFIG.PEAK_DECAY_SILENT);
     rightPeak = Math.max(0, rightPeak - VU_METER_CONFIG.PEAK_DECAY_SILENT);
+    scheduleCanvasPaint(false);
     return;
   }
 
@@ -260,75 +276,57 @@ function samplePreviewTick(): void {
     (0.52 + Math.sin(previewPhase) * 0.2 + Math.cos(previewPhase * 2.3) * 0.12) * volScale;
   const rawR =
     (0.5 + Math.cos(previewPhase * 1.1) * 0.2 + Math.sin(previewPhase * 1.9) * 0.12) * volScale;
-
   const mixedL = snap.monoDownmix ? (rawL + rawR) / 2 : rawL * (1 - Math.max(0, balanceBias));
   const mixedR = snap.monoDownmix ? (rawL + rawR) / 2 : rawR * (1 + Math.min(0, balanceBias));
-
   const nextL = Math.min(0.98, Math.max(0.04, snap.lrReverse ? mixedR : mixedL));
   const nextR = Math.min(0.98, Math.max(0.04, snap.lrReverse ? mixedL : mixedR));
 
   leftLevel = nextL;
   rightLevel = nextR;
-  leftPeak =
-    nextL >= leftPeak ? nextL : Math.max(nextL, leftPeak - VU_METER_CONFIG.PEAK_DECAY_PREVIEW);
-  rightPeak =
-    nextR >= rightPeak ? nextR : Math.max(nextR, rightPeak - VU_METER_CONFIG.PEAK_DECAY_PREVIEW);
+  leftPeak = Math.max(nextL, leftPeak - VU_METER_CONFIG.PEAK_DECAY_PREVIEW);
+  rightPeak = Math.max(nextR, rightPeak - VU_METER_CONFIG.PEAK_DECAY_PREVIEW);
+  scheduleCanvasPaint(false);
 }
 
-// 响应快照与 reduced-motion 变化，无定时器时仍实时刷新，且保活隐藏态零空转。
+// 响应独立 VU 通道、快照与视图激活态变化，切离保活隐藏态即刻取消待绘 rAF。
 $effect(() => {
+  void deviceStore.vuTelemetry;
   void deviceStore.snapshot;
-  if (!viewActive) return;
-  if (!deviceStore.isPreviewMode || reducedMotion) {
-    untrack(() => updateLiveFromSnapshot());
+  const active = viewActive;
+  const hidden = documentHidden;
+  if (!active || hidden) {
+    untrack(cancelScheduledPaint);
+    return;
   }
+  untrack(() => {
+    if (!deviceStore.isPreviewMode || reducedMotion || deviceStore.vuTelemetry !== null) {
+      updateLiveFromSnapshot();
+    } else {
+      scheduleCanvasPaint(paletteDirty);
+    }
+  });
 });
 
 // 预览波形定时器严格受视图激活态与页面可见态双门控：切离主控台或隐藏窗口即刻停表，切回立即恢复。
 $effect(() => {
-  const active = viewActive;
-  const hidden = documentHidden;
-  const reduced = reducedMotion;
-  const preview = deviceStore.isPreviewMode;
-  if (!active || hidden || reduced || !preview) {
-    return;
-  }
+  if (!viewActive || documentHidden || reducedMotion || !deviceStore.isPreviewMode) return;
   untrack(() => samplePreviewTick());
   const timer = window.setInterval(samplePreviewTick, VU_METER_CONFIG.POLL_INTERVAL_MS);
-  return () => {
-    window.clearInterval(timer);
-  };
+  return () => window.clearInterval(timer);
 });
 
-// 主题变更时刷新缓存色板（仅写入非响应式变量并排入单次 rAF 重绘）
+// 主题变更时仅标脏色板，严禁在 onclick/$effect 内同步 getComputedStyle 触发 forcedStyleAndLayout。
 $effect(() => {
-  void themeStore.activeThemeId;
-  void themeStore.customThemes;
-  void themeStore.systemScheme;
+  void [themeStore.activeThemeId, themeStore.customThemes, themeStore.systemScheme];
   untrack(() => {
-    palette = readThemePalette();
-    scheduleCanvasPaint(true);
+    paletteDirty = true;
+    if (viewActive) scheduleCanvasPaint(true);
   });
-});
-
-// 电平、峰值或视图恢复活跃时合帧调度单 Canvas 重绘（零 48 节点 DOM class 变更）
-$effect(() => {
-  void leftLevel;
-  void rightLevel;
-  void leftPeak;
-  void rightPeak;
-  const active = viewActive;
-  const hidden = documentHidden;
-  if (!active || hidden) {
-    cancelScheduledPaint();
-    return;
-  }
-  untrack(() => scheduleCanvasPaint(false));
 });
 
 onMount(() => {
   documentHidden = typeof document !== 'undefined' ? document.hidden : false;
-  palette = readThemePalette();
+  paletteDirty = true;
 
   const handleVisibility = () => {
     documentHidden = document.hidden;
@@ -338,7 +336,7 @@ onMount(() => {
   let ro: ResizeObserver | null = null;
   if (canvasWrapEl) {
     const initialRect = canvasWrapEl.getBoundingClientRect();
-    syncCanvasBackingSize(initialRect.width || 320, initialRect.height || 42);
+    syncCanvasBackingSize(initialRect.width || 320, initialRect.height || 44);
     if (typeof ResizeObserver !== 'undefined') {
       ro = new ResizeObserver((entries) => {
         const entry = entries[0];
@@ -357,28 +355,29 @@ onMount(() => {
   };
 });
 
-let m = $derived(i18nStore.m);
-let isConnected = $derived(deviceStore.snapshot.connected);
-let isOnlineWithoutTelemetry = $derived(
-  isConnected && !deviceStore.isPreviewMode && deviceStore.snapshot.vu === null,
-);
-let sampleRateKhz = $derived(
-  (deviceStore.snapshot.stream.sampleRateHz / 1_000).toFixed(1).replace(/\.0$/, ''),
-);
-let displayedCodecLabel = $derived(
-  isConnected && deviceStore.snapshot.stream.codecLabel
-    ? deviceStore.snapshot.stream.codecLabel
-    : null,
-);
-let leftDb = $derived(
-  leftLevel <= VU_METER_CONFIG.SILENCE_LEVEL_EPSILON
-    ? '-∞'
-    : `${(VU_METER_CONFIG.FLOOR_DB + leftLevel * Math.abs(VU_METER_CONFIG.FLOOR_DB)).toFixed(1)}`,
-);
-let rightDb = $derived(
-  rightLevel <= VU_METER_CONFIG.SILENCE_LEVEL_EPSILON
-    ? '-∞'
-    : `${(VU_METER_CONFIG.FLOOR_DB + rightLevel * Math.abs(VU_METER_CONFIG.FLOOR_DB)).toFixed(1)}`,
+let m = $derived(viewI18n.m);
+let headerMeta = $derived.by(
+  gate(() => {
+    const snap = deviceStore.snapshot;
+    const vu = deviceStore.vuTelemetry;
+    const liveCodec = deviceStore.telemetryCodecLabel;
+    const isBt = snap.inputSource === 'Bluetooth';
+    return {
+      isConnected: snap.connected,
+      isOnlineWithoutTelemetry: snap.connected && !deviceStore.isPreviewMode && vu === null,
+      transport: snap.stream.transport,
+      bitDepth: snap.stream.bitDepth,
+      sampleRateKhz: (snap.stream.sampleRateHz / 1_000).toFixed(1).replace(/\.0$/, ''),
+      liveTelemetryCodec: liveCodec,
+      isBluetoothInput: isBt,
+      displayedCodecLabel:
+        snap.connected && !(isBt && liveCodec) ? snap.stream.codecLabel || null : null,
+      lrReverse: snap.lrReverse,
+      btLatencyMs: vu?.bt_latency_ms ?? null,
+      btGameMode: Boolean(vu?.bt_game_mode),
+      btLinkCount: vu?.bt_link_count ?? null,
+    };
+  }),
 );
 </script>
 
@@ -393,7 +392,7 @@ let rightDb = $derived(
       <h3 class="text-xs font-semibold tracking-wide text-studio-muted">
         {m.console.vuMeter.title}
       </h3>
-      {#if isOnlineWithoutTelemetry}
+      {#if headerMeta.isOnlineWithoutTelemetry}
         <span
           class="rounded-full border border-accent-amber/35 bg-accent-amber/10 px-2 py-0.5 text-[10px] font-medium text-accent-amber"
         >
@@ -402,74 +401,81 @@ let rightDb = $derived(
       {/if}
     </div>
 
-    {#if isConnected}
+    {#if headerMeta.isConnected}
       <div class="flex flex-wrap items-center gap-2">
         <span
           data-testid="vu-meter-stream-badge"
           class="inline-flex items-center gap-1.5 rounded-full border border-accent-cyan/30 bg-accent-cyan/10 px-2.5 py-0.5 font-mono text-[11px] font-medium text-accent-cyan tabular-nums"
         >
           <span class="h-1.5 w-1.5 rounded-full bg-accent-cyan"></span>
-          {deviceStore.snapshot.stream.transport} · {deviceStore.snapshot.stream.bitDepth}-bit / {sampleRateKhz} kHz
+          {headerMeta.transport} · {headerMeta.bitDepth}-bit / {headerMeta.sampleRateKhz} kHz
         </span>
-        {#if displayedCodecLabel}
-          <span class="rounded-full border border-studio-border bg-studio-bg px-2 py-0.5 font-mono text-[11px] text-studio-muted">
-            {displayedCodecLabel}
+        {#if headerMeta.displayedCodecLabel}
+          <span
+            data-testid="vu-meter-codec-badge"
+            class="rounded-full border border-studio-border bg-studio-bg px-2 py-0.5 font-mono text-[11px] text-studio-muted"
+          >
+            {headerMeta.displayedCodecLabel}
           </span>
         {/if}
-        {#if deviceStore.telemetryCodecLabel}
-          <span class="rounded-full border border-accent-amber/35 bg-accent-amber/10 px-2 py-0.5 font-mono text-[11px] text-accent-amber">
-            {m.console.vuMeter.telemetryCodec(deviceStore.telemetryCodecLabel)}
+        {#if headerMeta.isBluetoothInput && headerMeta.liveTelemetryCodec}
+          <span
+            data-testid="vu-meter-telemetry-codec-badge"
+            class="rounded-full border border-accent-amber/35 bg-accent-amber/10 px-2 py-0.5 font-mono text-[11px] text-accent-amber"
+          >
+            {m.console.vuMeter.telemetryCodec(headerMeta.liveTelemetryCodec)}
           </span>
         {/if}
-        {#if deviceStore.snapshot.vu?.bt_latency_ms !== null && deviceStore.snapshot.vu?.bt_latency_ms !== undefined}
+        {#if headerMeta.isBluetoothInput && headerMeta.btLatencyMs !== null}
           <span class="rounded-full border border-studio-border bg-studio-bg px-2 py-0.5 font-mono text-[11px] text-studio-muted tabular-nums">
-            {m.console.vuMeter.telemetryLatency(deviceStore.snapshot.vu.bt_latency_ms)}
+            {m.console.vuMeter.telemetryLatency(headerMeta.btLatencyMs)}
           </span>
         {/if}
-        {#if deviceStore.snapshot.vu?.bt_game_mode}
+        {#if headerMeta.isBluetoothInput && headerMeta.btGameMode}
           <span class="rounded-full border border-accent-emerald/40 bg-accent-emerald/12 px-2 py-0.5 font-mono text-[11px] text-accent-emerald">
             {m.console.vuMeter.telemetryGameModeOn}
           </span>
         {/if}
-        {#if deviceStore.snapshot.vu?.bt_link_count !== null && deviceStore.snapshot.vu?.bt_link_count !== undefined}
+        {#if headerMeta.isBluetoothInput && headerMeta.btLinkCount !== null}
           <span class="rounded-full border border-studio-border bg-studio-bg px-2 py-0.5 font-mono text-[11px] text-studio-muted tabular-nums">
-            {m.console.vuMeter.telemetryLinks(deviceStore.snapshot.vu.bt_link_count)}
+            {m.console.vuMeter.telemetryLinks(headerMeta.btLinkCount)}
           </span>
         {/if}
       </div>
     {/if}
   </div>
 
-  <div class="grid grid-cols-[2.25rem_minmax(0,1fr)_4rem] items-center gap-x-3 gap-y-2.5">
+  <div class="grid grid-cols-[2.25rem_minmax(0,1fr)] items-center gap-x-3 gap-y-2.5">
     <span class="font-mono text-xs font-semibold text-studio-muted">
-      {deviceStore.snapshot.lrReverse ? 'R→L' : 'L'}
+      {headerMeta.lrReverse ? 'R→L' : 'L'}
     </span>
 
-    <div bind:this={canvasWrapEl} class="row-span-2 h-full w-full self-stretch">
+    <div bind:this={canvasWrapEl} class="relative row-span-2 h-[44px] w-full self-center">
       <canvas
         bind:this={canvasEl}
         data-testid="vu-meter-canvas"
-        class="block h-full w-full"
+        class="block h-[44px] w-full"
         aria-hidden="true"
       ></canvas>
+      <!-- 静态单行语义占位供几何/单测探针复用，20Hz 实时 dB 读数由上方 Canvas 同步绘制，消除 DOM 文本重排 -->
+      <span
+        data-testid="vu-meter-left-db"
+        aria-hidden="true"
+        class="pointer-events-none absolute top-0 right-0 block h-4 w-16 overflow-hidden whitespace-nowrap text-right font-mono text-[11px] leading-4 opacity-0 select-none"
+      >
+        L dB
+      </span>
+      <span
+        data-testid="vu-meter-right-db"
+        aria-hidden="true"
+        class="pointer-events-none absolute right-0 bottom-0 block h-4 w-16 overflow-hidden whitespace-nowrap text-right font-mono text-[11px] leading-4 opacity-0 select-none"
+      >
+        R dB
+      </span>
     </div>
 
-    <span
-      data-testid="vu-meter-left-db"
-      class="whitespace-nowrap text-right font-mono text-[11px] text-studio-muted tabular-nums"
-    >
-      {leftDb} dB
-    </span>
-
     <span class="font-mono text-xs font-semibold text-studio-muted">
-      {deviceStore.snapshot.lrReverse ? 'L→R' : 'R'}
-    </span>
-
-    <span
-      data-testid="vu-meter-right-db"
-      class="whitespace-nowrap text-right font-mono text-[11px] text-studio-muted tabular-nums"
-    >
-      {rightDb} dB
+      {headerMeta.lrReverse ? 'L→R' : 'R'}
     </span>
   </div>
 

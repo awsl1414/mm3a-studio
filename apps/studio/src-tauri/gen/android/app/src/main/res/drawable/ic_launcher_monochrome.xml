@@ -4,23 +4,23 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Tweeter waveguide annulus: cx=54 cy=32.84 r=6.57 / 4.33 -->
+    <!-- Tweeter waveguide annulus: cx=54 cy=32.13 r=5.70 / 3.90 -->
     <path
         android:fillColor="#FFFFFFFF"
         android:fillType="evenOdd"
-        android:pathData="M54,26.27 A6.57,6.57 0 1,0 54,39.41 A6.57,6.57 0 1,0 54,26.27 Z M54,28.51 A4.33,4.33 0 1,1 54,37.17 A4.33,4.33 0 1,1 54,28.51 Z" />
-    <!-- Main woofer surround annulus: cx=54 cy=62.34 r=19.56 / 15.55 -->
+        android:pathData="M54,26.43 A5.70,5.70 0 1,0 54,37.83 A5.70,5.70 0 1,0 54,26.43 Z M54,28.23 A3.90,3.90 0 1,1 54,36.03 A3.90,3.90 0 1,1 54,28.23 Z" />
+    <!-- Main mid-woofer surround annulus: cx=54 cy=58.86 r=17.15 / 14.80 -->
     <path
         android:fillColor="#FFFFFFFF"
         android:fillType="evenOdd"
-        android:pathData="M54,42.78 A19.56,19.56 0 1,0 54,81.90 A19.56,19.56 0 1,0 54,42.78 Z M54,46.79 A15.55,15.55 0 1,1 54,77.89 A15.55,15.55 0 1,1 54,46.79 Z" />
-    <!-- Voice-coil core annulus: cx=54 cy=62.34 r=9.30 / 5.61 -->
+        android:pathData="M54,41.71 A17.15,17.15 0 1,0 54,76.01 A17.15,17.15 0 1,0 54,41.71 Z M54,44.06 A14.80,14.80 0 1,1 54,73.66 A14.80,14.80 0 1,1 54,44.06 Z" />
+    <!-- Voice-coil phase ring annulus: cx=54 cy=58.86 r=7.85 / 5.70 -->
     <path
         android:fillColor="#FFFFFFFF"
         android:fillType="evenOdd"
-        android:pathData="M54,53.04 A9.30,9.30 0 1,0 54,71.64 A9.30,9.30 0 1,0 54,53.04 Z M54,56.73 A5.61,5.61 0 1,1 54,67.95 A5.61,5.61 0 1,1 54,56.73 Z" />
-    <!-- Precision status LED: cx=69.87 cy=32.84 r=2.89 -->
+        android:pathData="M54,51.01 A7.85,7.85 0 1,0 54,66.71 A7.85,7.85 0 1,0 54,51.01 Z M54,53.16 A5.70,5.70 0 1,1 54,64.56 A5.70,5.70 0 1,1 54,53.16 Z" />
+    <!-- Centered bottom status micro-lightbar capsule: x=47.2..60.8 y=80.90..83.00 rx=1.05 -->
     <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M69.87,29.95 A2.89,2.89 0 1,0 69.87,35.73 A2.89,2.89 0 1,0 69.87,29.95 Z" />
+        android:pathData="M48.25,80.90 H59.75 A1.05,1.05 0 0,1 59.75,83.00 H48.25 A1.05,1.05 0 0,1 48.25,80.90 Z" />
 </vector>

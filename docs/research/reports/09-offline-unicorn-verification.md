@@ -1,6 +1,6 @@
 # Offline Unicorn RV32IMC Verification Suite & MM3A FOT/XRES Toolkit Report
 
-> **Scope & Evidence Standard**: Empirical offline verification of official MOONDROP MM3A `1.2.3`, `1.2.4`, and `1.2.5` firmware binaries using our reusable pure-stdlib container toolkit ([mm3a_fot_tool.py](../tools/mm3a_fot_tool.py)) and Unicorn `2.1.4` RV32IMC / Capstone `5.0.7` verification suite ([mm3a_unicorn_verify.py](../tools/mm3a_unicorn_verify.py)). Every register, RAM, descriptor, and hash result below is directly produced by executing the real stock RV32IMC machine code against read-only official firmware images under `upstream/`. **Observed (emulated/binary)** facts and **hardware-verification caveats** are explicitly separated.
+> **Scope & Evidence Standard**: Empirical offline verification of official MOONDROP MM3A `1.2.3`, `1.2.4`, and `1.2.5` firmware binaries using our reusable pure-stdlib container toolkit ([mm3a_fot_tool.py](../../../firmware/tools/mm3a_fot_tool.py)) and Unicorn `2.1.4` RV32IMC / Capstone `5.0.7` verification suite ([mm3a_unicorn_verify.py](../../../firmware/tools/mm3a_unicorn_verify.py)). Every register, RAM, descriptor, and hash result below is directly produced by executing the real stock RV32IMC machine code against read-only official firmware images under `upstream/`. **Observed (emulated/binary)** facts and **hardware-verification caveats** are explicitly separated.
 
 ---
 

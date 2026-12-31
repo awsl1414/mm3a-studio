@@ -182,6 +182,12 @@ let resolvedStatusAria = $derived(statusAriaLabel ?? mobileCopy.statusPillAriaLa
     }
   }
 
+  /* Android WebView 下限制顶栏高斯模糊半径上限至 12px，降低高速滚动期 Skia 多遍重模糊开销。 */
+  :global(:root[data-os='android']) .mobile-header-glass {
+    -webkit-backdrop-filter: blur(12px) saturate(150%);
+    backdrop-filter: blur(12px) saturate(150%);
+  }
+
   :global(:root[data-glass='off']) .mobile-header-glass,
   :global(:root[data-os='linux']) .mobile-header-glass {
     background-color: var(--color-studio-bg);
@@ -196,7 +202,8 @@ let resolvedStatusAria = $derived(statusAriaLabel ?? mobileCopy.statusPillAriaLa
   }
 
   @media (prefers-reduced-transparency: reduce) {
-    .mobile-header-glass {
+    .mobile-header-glass,
+    :global(:root[data-os]) .mobile-header-glass {
       background-color: var(--color-studio-bg);
       -webkit-backdrop-filter: none;
       backdrop-filter: none;

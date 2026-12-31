@@ -16,14 +16,10 @@ import {
 import { onMount } from 'svelte';
 import BrandMark from './components/BrandMark.svelte';
 import ConsoleView from './components/ConsoleView.svelte';
-import EqCommunityView from './components/EqCommunityView.svelte';
 import FirmwareBadge from './components/FirmwareBadge.svelte';
-import FirmwareView from './components/FirmwareView.svelte';
-import LightSleepView from './components/LightSleepView.svelte';
-import MobileShell from './components/mobile/MobileShell.svelte';
-import SettingsView from './components/SettingsView.svelte';
-import { KeepAliveViewPanel, LiquidGlassSegment, ToastStack } from './components/ui';
-import MobileBottomSheet from './components/ui/MobileBottomSheet.svelte';
+import KeepAliveViewPanel from './components/ui/KeepAliveViewPanel.svelte';
+import LiquidGlassSegment from './components/ui/LiquidGlassSegment.svelte';
+import ToastStack from './components/ui/ToastStack.svelte';
 import { FIRMWARE_TRACKS } from './lib/constants';
 import { AppShellController } from './lib/controllers/app-shell-controller.svelte';
 import { attachGlassPointerSpecular } from './lib/glass-pointer';
@@ -54,6 +50,23 @@ let debugNavItems = $derived(shell.visibleNavItems.filter((item) => item.id === 
 onMount(() => shell.mount());
 
 $effect(() => {
+  if (shell.isMobileShell && !shell.LazyMobileShell) {
+    void shell.ensureMobileShellLoaded();
+  }
+});
+
+$effect(() => {
+  if (
+    !__MM3A_MOBILE_BUILD__ &&
+    !shell.isMobileShell &&
+    shell.resolvedPlatform.supportsDesktopMascot &&
+    !shell.LazyAcousticAssistantSlot
+  ) {
+    void shell.ensureAssistantSlotLoaded();
+  }
+});
+
+$effect(() => {
   if (__MM3A_MOBILE_BUILD__ || shell.isMobileShell) return;
   if (
     deviceStore.activeSection === 'automation' ||
@@ -65,7 +78,7 @@ $effect(() => {
 });
 
 $effect(() => {
-  if (shell.mainWindowReadyDispatched && !__MM3A_MOBILE_BUILD__ && !shell.isMobileShell) {
+  if (shell.mainWindowReadyDispatched) {
     shell.scheduleDesktopBackgroundPreload();
   }
 });
@@ -104,181 +117,185 @@ $effect(() => {
 {/snippet}
 
 {#if shell.isMobileShell}
-  <MobileShell
-    bind:mainEl={shell.mobileScrollEl}
-    activeTab={shell.activeMobileTab}
-    onTabChange={shell.handleMobileTabChange}
-    title={shell.mobileHeaderTitle}
-    connected={deviceStore.isOnline}
-    hasError={Boolean(deviceStore.hardwareError)}
-    trackLabel={shell.mobileTrackLabel}
-    trackTone={shell.mobileTrackTone}
-    ledHex={deviceStore.effectiveLedHex}
-    locale={i18nStore.locale}
-    tabs={shell.mobileTabs}
-    dockLocked={shell.isOtaNavLocked}
-    dockLockedNotice={m.common.notices.otaNavigationLocked}
-    onStatusClick={() => (shell.mobileStatusSheetOpen = true)}
-    onLockedTabAttempt={shell.handleMobileLockedTabAttempt}
-  >
-    <ToastStack />
+  {#if shell.LazyMobileShell}
+    <shell.LazyMobileShell
+      bind:mainEl={shell.mobileScrollEl}
+      activeTab={shell.activeMobileTab}
+      onTabChange={shell.handleMobileTabChange}
+      title={shell.mobileHeaderTitle}
+      connected={deviceStore.isOnline}
+      hasError={Boolean(deviceStore.hardwareError)}
+      trackLabel={shell.mobileTrackLabel}
+      trackTone={shell.mobileTrackTone}
+      ledHex={deviceStore.effectiveLedHex}
+      locale={i18nStore.locale}
+      tabs={shell.mobileTabs}
+      dockLocked={shell.isOtaNavLocked}
+      dockLockedNotice={m.common.notices.otaNavigationLocked}
+      onStatusClick={() => (shell.mobileStatusSheetOpen = true)}
+      onLockedTabAttempt={shell.handleMobileLockedTabAttempt}
+    >
+      <ToastStack />
 
-    {#if shell.mountedSections.console}
-      <KeepAliveViewPanel section="console" active={shell.activeMobileTab === 'console'}>
-        <ConsoleView />
-      </KeepAliveViewPanel>
-    {/if}
-    {#if shell.mountedSections.eq_community}
-      <KeepAliveViewPanel section="eq_community" active={shell.activeMobileTab === 'eq_community'}>
-        <EqCommunityView />
-      </KeepAliveViewPanel>
-    {/if}
-    {#if shell.mountedSections.light_sleep || shell.mountedSections.firmware}
-      <KeepAliveViewPanel section="device_hub" active={shell.activeMobileTab === 'device_hub'}>
-        <div data-testid="mobile-device-hub" class="space-y-3">
-          <div data-testid="mobile-device-hub-segment" class="w-full">
+      {#if shell.mountedSections.console}
+        <KeepAliveViewPanel section="console" active={shell.activeMobileTab === 'console'}>
+          <ConsoleView />
+        </KeepAliveViewPanel>
+      {/if}
+      {#if shell.mountedSections.eq_community && shell.LazyEqCommunityView}
+        <KeepAliveViewPanel section="eq_community" active={shell.activeMobileTab === 'eq_community'}>
+          <shell.LazyEqCommunityView />
+        </KeepAliveViewPanel>
+      {/if}
+      {#if shell.mountedSections.light_sleep || shell.mountedSections.firmware}
+        <KeepAliveViewPanel section="device_hub" active={shell.activeMobileTab === 'device_hub'}>
+          <div data-testid="mobile-device-hub" class="space-y-3">
+            <div data-testid="mobile-device-hub-segment" class="w-full">
+              <LiquidGlassSegment
+                items={DEVICE_HUB_SUBPAGES}
+                value={shell.mobileDeviceHubSubpage}
+                layout="equal"
+                role="tablist"
+                ariaLabel={m.common.mobile.deviceHubAriaLabel}
+                slotName="mobile-device-hub-tabs"
+                accent="cyan"
+                disabled={shell.isOtaNavLocked}
+                class="w-full [--lg-seg-track-radius:9999px] [--lg-seg-thumb-radius:9999px]"
+                trackClass="p-1"
+                itemClass="flex min-h-[44px] items-center justify-center rounded-full px-3 text-xs font-semibold"
+                onChange={shell.handleDeviceHubSubpageChange}
+              >
+                {#snippet item({ item: entry, active })}
+                  <span
+                    class={shell.isOtaNavLocked
+                      ? 'text-studio-disabled'
+                      : active
+                        ? 'text-accent-cyan'
+                        : 'text-studio-muted'}
+                  >
+                    {entry.id === 'light_sleep'
+                      ? m.common.nav.light_sleep.label
+                      : m.common.nav.firmware.label}
+                  </span>
+                {/snippet}
+              </LiquidGlassSegment>
+            </div>
+
+            {#if shell.mountedSections.light_sleep && shell.LazyLightSleepView}
+              <KeepAliveViewPanel
+                section="light_sleep"
+                active={shell.mobileDeviceHubSubpage === 'light_sleep'}
+              >
+                <shell.LazyLightSleepView />
+              </KeepAliveViewPanel>
+            {/if}
+            {#if shell.mountedSections.firmware && shell.LazyFirmwareView}
+              <KeepAliveViewPanel
+                section="firmware"
+                active={shell.mobileDeviceHubSubpage === 'firmware'}
+              >
+                <shell.LazyFirmwareView />
+              </KeepAliveViewPanel>
+            {/if}
+          </div>
+        </KeepAliveViewPanel>
+      {/if}
+      {#if shell.mountedSections.settings && shell.LazySettingsView}
+        <KeepAliveViewPanel section="settings" active={shell.activeMobileTab === 'settings'}>
+          <shell.LazySettingsView />
+        </KeepAliveViewPanel>
+      {/if}
+    </shell.LazyMobileShell>
+  {/if}
+
+  <!-- 移动顶栏状态详情 Sheet：连接状态、重试连接、固件轨道与预览切换 -->
+  {#if shell.LazyMobileBottomSheet}
+    <shell.LazyMobileBottomSheet
+      open={shell.mobileStatusSheetOpen}
+      onOpenChange={(next) => (shell.mobileStatusSheetOpen = next)}
+      title={deviceStore.isOnline ? deviceStore.snapshot.deviceName : m.common.firmwareBadge.offlineLabel}
+      subtitle={deviceStore.isOnline
+        ? shell.mobileTrackCopy.summary
+        : shell.resolvedPlatform.supportsUsbHid
+          ? m.common.firmwareBadge.offlineSummary
+          : m.common.firmwareBadge.offlineSummaryBleOnly}
+      testId="mobile-status-sheet"
+    >
+      <div class="space-y-3">
+        <div class="grid grid-cols-2 gap-2 text-xs">
+          <div class="rounded-[var(--studio-radius-inner)] border-0 bg-studio-surface p-3">
+            <div class="text-[10.5px] text-studio-muted">{m.common.connectionSheet.firmware}</div>
+            <div class="mt-1 font-mono font-semibold text-studio-ink">
+              {deviceStore.isOnline
+                ? deviceStore.snapshot.firmwareVersion || shell.mobileTrackCopy.shortLabel
+                : m.common.connection.disconnected}
+            </div>
+          </div>
+          <div class="rounded-[var(--studio-radius-inner)] border-0 bg-studio-surface p-3">
+            <div class="text-[10.5px] text-studio-muted">{m.common.connectionSheet.input}</div>
+            <div class="mt-1 font-semibold text-studio-ink">
+              {deviceStore.isOnline
+                ? m.common.inputs[deviceStore.snapshot.inputSource].label
+                : m.common.connection.disconnected}
+            </div>
+          </div>
+        </div>
+
+        {#if deviceStore.isPreviewMode}
+          <div class="space-y-1.5 rounded-[var(--studio-radius-inner)] border-0 bg-studio-surface p-3">
+            <div class="text-[11px] font-semibold text-studio-muted">
+              {m.common.firmwareBadge.previewGroupAriaLabel}
+            </div>
             <LiquidGlassSegment
-              items={DEVICE_HUB_SUBPAGES}
-              value={shell.mobileDeviceHubSubpage}
+              items={PREVIEW_TRACK_ITEMS}
+              value={deviceStore.snapshot.firmwareTrack}
               layout="equal"
-              role="tablist"
-              ariaLabel={m.common.mobile.deviceHubAriaLabel}
-              slotName="mobile-device-hub-tabs"
+              role="radiogroup"
+              ariaLabel={m.common.firmwareBadge.previewGroupAriaLabel}
+              slotName="mobile-status-preview-tracks"
               accent="cyan"
-              disabled={shell.isOtaNavLocked}
               class="w-full [--lg-seg-track-radius:9999px] [--lg-seg-thumb-radius:9999px]"
               trackClass="p-1"
-              itemClass="flex min-h-[44px] items-center justify-center rounded-full px-3 text-xs font-semibold"
-              onChange={shell.handleDeviceHubSubpageChange}
+              itemClass="flex min-h-[40px] items-center justify-center rounded-full px-2 text-xs font-semibold"
+              onChange={(track) => {
+                if (!deviceStore.hydrated) return;
+                void deviceStore.switchFirmwareTrackPreview(track);
+              }}
             >
               {#snippet item({ item: entry, active })}
-                <span
-                  class={shell.isOtaNavLocked
-                    ? 'text-studio-disabled'
-                    : active
-                      ? 'text-accent-cyan'
-                      : 'text-studio-muted'}
-                >
-                  {entry.id === 'light_sleep'
-                    ? m.common.nav.light_sleep.label
-                    : m.common.nav.firmware.label}
+                <span class={active ? 'text-accent-cyan' : 'text-studio-muted'}>
+                  {m.common.firmwareTracks[entry.id].shortLabel}
                 </span>
               {/snippet}
             </LiquidGlassSegment>
           </div>
+        {/if}
 
-          {#if shell.mountedSections.light_sleep}
-            <KeepAliveViewPanel
-              section="light_sleep"
-              active={shell.mobileDeviceHubSubpage === 'light_sleep'}
-            >
-              <LightSleepView />
-            </KeepAliveViewPanel>
-          {/if}
-          {#if shell.mountedSections.firmware}
-            <KeepAliveViewPanel
-              section="firmware"
-              active={shell.mobileDeviceHubSubpage === 'firmware'}
-            >
-              <FirmwareView />
-            </KeepAliveViewPanel>
-          {/if}
-        </div>
-      </KeepAliveViewPanel>
-    {/if}
-    {#if shell.mountedSections.settings}
-      <KeepAliveViewPanel section="settings" active={shell.activeMobileTab === 'settings'}>
-        <SettingsView />
-      </KeepAliveViewPanel>
-    {/if}
-  </MobileShell>
-
-  <!-- 移动顶栏状态详情 Sheet：连接状态、重试连接、固件轨道与预览切换 -->
-  <MobileBottomSheet
-    open={shell.mobileStatusSheetOpen}
-    onOpenChange={(next) => (shell.mobileStatusSheetOpen = next)}
-    title={deviceStore.isOnline ? deviceStore.snapshot.deviceName : m.common.firmwareBadge.offlineLabel}
-    subtitle={deviceStore.isOnline
-      ? shell.mobileTrackCopy.summary
-      : shell.resolvedPlatform.supportsUsbHid
-        ? m.common.firmwareBadge.offlineSummary
-        : m.common.firmwareBadge.offlineSummaryBleOnly}
-    testId="mobile-status-sheet"
-  >
-    <div class="space-y-3">
-      <div class="grid grid-cols-2 gap-2 text-xs">
-        <div class="rounded-[var(--studio-radius-inner)] border-0 bg-studio-surface p-3">
-          <div class="text-[10.5px] text-studio-muted">{m.common.connectionSheet.firmware}</div>
-          <div class="mt-1 font-mono font-semibold text-studio-ink">
-            {deviceStore.isOnline
-              ? deviceStore.snapshot.firmwareVersion || shell.mobileTrackCopy.shortLabel
-              : m.common.connection.disconnected}
-          </div>
-        </div>
-        <div class="rounded-[var(--studio-radius-inner)] border-0 bg-studio-surface p-3">
-          <div class="text-[10.5px] text-studio-muted">{m.common.connectionSheet.input}</div>
-          <div class="mt-1 font-semibold text-studio-ink">
-            {deviceStore.isOnline
-              ? m.common.inputs[deviceStore.snapshot.inputSource].label
-              : m.common.connection.disconnected}
-          </div>
-        </div>
-      </div>
-
-      {#if deviceStore.isPreviewMode}
-        <div class="space-y-1.5 rounded-[var(--studio-radius-inner)] border-0 bg-studio-surface p-3">
-          <div class="text-[11px] font-semibold text-studio-muted">
-            {m.common.firmwareBadge.previewGroupAriaLabel}
-          </div>
-          <LiquidGlassSegment
-            items={PREVIEW_TRACK_ITEMS}
-            value={deviceStore.snapshot.firmwareTrack}
-            layout="equal"
-            role="radiogroup"
-            ariaLabel={m.common.firmwareBadge.previewGroupAriaLabel}
-            slotName="mobile-status-preview-tracks"
-            accent="cyan"
-            class="w-full [--lg-seg-track-radius:9999px] [--lg-seg-thumb-radius:9999px]"
-            trackClass="p-1"
-            itemClass="flex min-h-[40px] items-center justify-center rounded-full px-2 text-xs font-semibold"
-            onChange={(track) => {
-              if (!deviceStore.hydrated) return;
-              void deviceStore.switchFirmwareTrackPreview(track);
-            }}
+        <div class="flex items-center gap-2">
+          <button
+            type="button"
+            onclick={() => void deviceStore.refreshSnapshot()}
+            class="studio-btn-secondary studio-focus-ring flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-4 text-xs font-medium text-studio-ink"
           >
-            {#snippet item({ item: entry, active })}
-              <span class={active ? 'text-accent-cyan' : 'text-studio-muted'}>
-                {m.common.firmwareTracks[entry.id].shortLabel}
-              </span>
-            {/snippet}
-          </LiquidGlassSegment>
+            <RefreshCw class="h-3.5 w-3.5 text-accent-cyan" />
+            <span>{m.common.connectionSheet.retry}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={shell.isOtaNavLocked}
+            onclick={() => {
+              shell.mobileStatusSheetOpen = false;
+              shell.handleDeviceHubSubpageChange('firmware');
+            }}
+            class="studio-btn-primary studio-focus-ring studio-disabled-accent flex min-h-[44px] flex-1 items-center justify-center rounded-full bg-accent-amber px-4 text-xs font-semibold text-studio-on-accent"
+          >
+            {m.common.connectionSheet.goToFirmware}
+          </button>
         </div>
-      {/if}
-
-      <div class="flex items-center gap-2">
-        <button
-          type="button"
-          onclick={() => void deviceStore.refreshSnapshot()}
-          class="studio-btn-secondary studio-focus-ring flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-4 text-xs font-medium text-studio-ink"
-        >
-          <RefreshCw class="h-3.5 w-3.5 text-accent-cyan" />
-          <span>{m.common.connectionSheet.retry}</span>
-        </button>
-
-        <button
-          type="button"
-          disabled={shell.isOtaNavLocked}
-          onclick={() => {
-            shell.mobileStatusSheetOpen = false;
-            shell.handleDeviceHubSubpageChange('firmware');
-          }}
-          class="studio-btn-primary studio-focus-ring studio-disabled-accent flex min-h-[44px] flex-1 items-center justify-center rounded-full bg-accent-amber px-4 text-xs font-semibold text-studio-on-accent"
-        >
-          {m.common.connectionSheet.goToFirmware}
-        </button>
       </div>
-    </div>
-  </MobileBottomSheet>
+    </shell.LazyMobileBottomSheet>
+  {/if}
 {:else if !__MM3A_MOBILE_BUILD__}
   <div class="studio-window-shell flex h-screen w-screen flex-col overflow-hidden bg-studio-bg text-studio-ink">
     {#if themeStore.activeThemeId === 'vdsf-overdrive'}
@@ -558,28 +575,28 @@ $effect(() => {
               <ConsoleView />
             </KeepAliveViewPanel>
           {/if}
-          {#if shell.mountedSections.eq_community}
+          {#if shell.mountedSections.eq_community && shell.LazyEqCommunityView}
             <KeepAliveViewPanel
               section="eq_community"
               active={deviceStore.activeSection === 'eq_community'}
             >
-              <EqCommunityView />
+              <shell.LazyEqCommunityView />
             </KeepAliveViewPanel>
           {/if}
-          {#if shell.mountedSections.light_sleep}
+          {#if shell.mountedSections.light_sleep && shell.LazyLightSleepView}
             <KeepAliveViewPanel
               section="light_sleep"
               active={deviceStore.activeSection === 'light_sleep'}
             >
-              <LightSleepView />
+              <shell.LazyLightSleepView />
             </KeepAliveViewPanel>
           {/if}
-          {#if shell.mountedSections.firmware}
+          {#if shell.mountedSections.firmware && shell.LazyFirmwareView}
             <KeepAliveViewPanel
               section="firmware"
               active={deviceStore.activeSection === 'firmware'}
             >
-              <FirmwareView />
+              <shell.LazyFirmwareView />
             </KeepAliveViewPanel>
           {/if}
           {#if shell.mountedSections.automation && shell.LazyAutomationView}
@@ -590,12 +607,12 @@ $effect(() => {
               <shell.LazyAutomationView />
             </KeepAliveViewPanel>
           {/if}
-          {#if shell.mountedSections.settings}
+          {#if shell.mountedSections.settings && shell.LazySettingsView}
             <KeepAliveViewPanel
               section="settings"
               active={deviceStore.activeSection === 'settings'}
             >
-              <SettingsView />
+              <shell.LazySettingsView />
             </KeepAliveViewPanel>
           {/if}
           {#if shell.mountedSections.debug && shell.LazyDebugView}

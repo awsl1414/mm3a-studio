@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -55,6 +56,10 @@ HEX_BYTE_TOKEN_RE = re.compile(r"^0x[0-9a-fA-F]{1,2}$")
 RAM_RELOC_XCOD_BASE_VA = 0x00020C00
 RAM_RELOC_XCOD_END = 0x00B000
 LLVM_REQUIRED_TOOLS = ("clang", "ld.lld", "llvm-objcopy", "llvm-objdump")
+HOMEBREW_LLVM_BIN_DIRS = (
+    Path("/opt/homebrew/opt/llvm/bin"),
+    Path("/usr/local/opt/llvm/bin"),
+)
 RV32_CLANG_TARGET_ARGS = ("--target=riscv32", "-march=rv32imc", "-mabi=ilp32", "-mno-relax")
 RV32_LLD_ARGS = ("-m", "elf32lriscv", "--no-relax", "-e", "0")
 
@@ -149,9 +154,22 @@ class ResolvedProfile:
     asm: AsmBuildSpec | None = None
 
 
+def resolve_llvm_tool(name: str) -> str | None:
+    """定位 LLVM 工具链二进制；`PATH` 未命中或仅命中 macOS Apple clang 时回退 Homebrew keg-only LLVM。"""
+    found = shutil.which(name)
+    # macOS `/usr/bin/clang` 为 Apple Clang，不支持 `--target=riscv32`；优先回退至 Homebrew LLVM。
+    if found is not None and not (name == "clang" and Path(found) == Path("/usr/bin/clang")):
+        return found
+    for bin_dir in HOMEBREW_LLVM_BIN_DIRS:
+        candidate = bin_dir / name
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return found
+
+
 def llvm_toolchain_available() -> bool:
     """检查本机是否具备完整的 LLVM RV32IMC 交叉汇编与链接工具链。"""
-    return all(shutil.which(tool) is not None for tool in LLVM_REQUIRED_TOOLS)
+    return all(resolve_llvm_tool(tool) is not None for tool in LLVM_REQUIRED_TOOLS)
 
 
 def _parse_cmd_byte_list(items: Any, field_name: str) -> list[int]:
@@ -260,10 +278,15 @@ def compile_asm_patches(
     if profile.asm is None:
         return []
     if not llvm_toolchain_available():
-        missing = [t for t in LLVM_REQUIRED_TOOLS if shutil.which(t) is None]
+        missing = [t for t in LLVM_REQUIRED_TOOLS if resolve_llvm_tool(t) is None]
         raise RuntimeError(
             f"构建 {profile.profile_id} 汇编补丁需要 LLVM 工具链，缺少：{', '.join(missing)}"
         )
+
+    clang_bin = resolve_llvm_tool("clang") or "clang"
+    lld_bin = resolve_llvm_tool("ld.lld") or "ld.lld"
+    objdump_bin = resolve_llvm_tool("llvm-objdump") or "llvm-objdump"
+    objcopy_bin = resolve_llvm_tool("llvm-objcopy") or "llvm-objcopy"
 
     anchors_by_off = {a.xcod_offset: a for a in manifest.patch_anchors}
     required_cave_set = set(profile.required_caves)
@@ -275,7 +298,7 @@ def compile_asm_patches(
         objs: list[str] = []
         for idx, src_path in enumerate(asm.sources):
             obj_path = td_path / f"{idx:02d}_{src_path.stem}.o"
-            cmd = ["clang", *RV32_CLANG_TARGET_ARGS]
+            cmd = [clang_bin, *RV32_CLANG_TARGET_ARGS]
             for inc in asm.include_dirs:
                 cmd.extend(["-I", str(inc)])
             for define in asm.defines:
@@ -288,7 +311,7 @@ def compile_asm_patches(
 
         elf_path = td_path / f"{profile.profile_id}.elf"
         link_cmd = [
-            "ld.lld",
+            lld_bin,
             *RV32_LLD_ARGS,
             "-L",
             str(asm.linker_script.parent),
@@ -305,7 +328,7 @@ def compile_asm_patches(
             )
 
         hdr_res = subprocess.run(
-            ["llvm-objdump", "-h", str(elf_path)],
+            [objdump_bin, "-h", str(elf_path)],
             capture_output=True,
             text=True,
             check=True,
@@ -320,7 +343,7 @@ def compile_asm_patches(
                 )
             bin_path = td_path / f"{sec_name.lstrip('.')}.bin"
             objcopy_res = subprocess.run(
-                ["llvm-objcopy", "-O", "binary", "-j", sec_name, str(elf_path), str(bin_path)],
+                [objcopy_bin, "-O", "binary", "-j", sec_name, str(elf_path), str(bin_path)],
                 capture_output=True,
                 text=True,
                 check=False,

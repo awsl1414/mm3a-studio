@@ -318,12 +318,15 @@ export class CommunityStore {
     this.tagsGate.invalidate();
     this.commentsGate.invalidate();
     this.storageFavoritesGate.invalidate();
+    this.pendingPresetOps.clear();
     this.communityRefreshPromise = null;
     this.searchLoading = false;
     this.loadingMore = false;
     this.refreshLoading = false;
     this.favoritesLoading = false;
   }
+
+  private readonly pendingPresetOps = new Set<string>();
 
   destroy(): void {
     this.invalidateReadGates();
@@ -974,106 +977,124 @@ export class CommunityStore {
   }
 
   async toggleLike(presetId: string): Promise<boolean> {
-    const result = await this.runQuery((t) => t.toggleCommunityLike(presetId));
-    if (!result) return false;
-    this.presets = this.presets.map((item) =>
-      item.id === presetId ? { ...item, liked: result.liked, likes: result.likes } : item,
-    );
-    this.myPresets = this.myPresets.map((item) =>
-      item.id === presetId ? { ...item, liked: result.liked, likes: result.likes } : item,
-    );
-    this.favoritePresets = this.favoritePresets.map((item) =>
-      item.id === presetId ? { ...item, liked: result.liked, likes: result.likes } : item,
-    );
-    return true;
+    const opKey = `like:${presetId}`;
+    if (this.pendingPresetOps.has(opKey)) {
+      return false;
+    }
+    this.pendingPresetOps.add(opKey);
+    try {
+      const result = await this.runQuery((t) => t.toggleCommunityLike(presetId));
+      if (!result) return false;
+      this.presets = this.presets.map((item) =>
+        item.id === presetId ? { ...item, liked: result.liked, likes: result.likes } : item,
+      );
+      this.myPresets = this.myPresets.map((item) =>
+        item.id === presetId ? { ...item, liked: result.liked, likes: result.likes } : item,
+      );
+      this.favoritePresets = this.favoritePresets.map((item) =>
+        item.id === presetId ? { ...item, liked: result.liked, likes: result.likes } : item,
+      );
+      return true;
+    } finally {
+      this.pendingPresetOps.delete(opKey);
+    }
   }
 
   async toggleFavorite(presetId: string): Promise<boolean> {
-    if (this.session.signedIn && this.transport) {
-      const result = await this.runQuery((t) => t.toggleCommunityFavorite(presetId));
-      if (!result) return false;
-      const prevItem =
-        this.favoritePresets.find((item) => item.id === presetId) ??
-        this.presets.find((item) => item.id === presetId) ??
-        this.myPresets.find((item) => item.id === presetId);
-      const prevFavorited = prevItem
-        ? prevItem.favorited
-        : this.localFavoriteIds.includes(presetId);
+    const opKey = `fav:${presetId}`;
+    if (this.pendingPresetOps.has(opKey)) {
+      return false;
+    }
+    this.pendingPresetOps.add(opKey);
+    try {
+      if (this.session.signedIn && this.transport) {
+        const result = await this.runQuery((t) => t.toggleCommunityFavorite(presetId));
+        if (!result) return false;
+        const prevItem =
+          this.favoritePresets.find((item) => item.id === presetId) ??
+          this.presets.find((item) => item.id === presetId) ??
+          this.myPresets.find((item) => item.id === presetId);
+        const prevFavorited = prevItem
+          ? prevItem.favorited
+          : this.localFavoriteIds.includes(presetId);
 
-      // 仅原地合并 favorited 与 favoritesCount，绝不用部分响应整对象覆盖完整预设；
-      // 收藏为 true 时保证计数至少为 1，消除服务端缓存延迟导致的「★ 0」矛盾态。
-      const effectiveFavoritesCount = result.favorited
-        ? Math.max(result.favoritesCount, 1)
-        : Math.max(0, result.favoritesCount);
-      this.presets = this.presets.map((item) =>
-        item.id === presetId
-          ? { ...item, favorited: result.favorited, favoritesCount: effectiveFavoritesCount }
-          : item,
-      );
-      this.myPresets = this.myPresets.map((item) =>
-        item.id === presetId
-          ? { ...item, favorited: result.favorited, favoritesCount: effectiveFavoritesCount }
-          : item,
-      );
-      if (result.favorited) {
-        const existsInFavs = this.favoritePresets.some((item) => item.id === presetId);
-        if (existsInFavs) {
-          this.favoritePresets = this.favoritePresets.map((item) =>
-            item.id === presetId
-              ? { ...item, favorited: true, favoritesCount: effectiveFavoritesCount }
-              : item,
-          );
-        } else if (prevItem) {
-          this.favoritePresets = [
-            { ...prevItem, favorited: true, favoritesCount: effectiveFavoritesCount },
-            ...this.favoritePresets,
-          ];
+        // 仅原地合并 favorited 与 favoritesCount，绝不用部分响应整对象覆盖完整预设；
+        // 收藏为 true 时保证计数至少为 1，消除服务端缓存延迟导致的「★ 0」矛盾态。
+        const effectiveFavoritesCount = result.favorited
+          ? Math.max(result.favoritesCount, 1)
+          : Math.max(0, result.favoritesCount);
+        this.presets = this.presets.map((item) =>
+          item.id === presetId
+            ? { ...item, favorited: result.favorited, favoritesCount: effectiveFavoritesCount }
+            : item,
+        );
+        this.myPresets = this.myPresets.map((item) =>
+          item.id === presetId
+            ? { ...item, favorited: result.favorited, favoritesCount: effectiveFavoritesCount }
+            : item,
+        );
+        if (result.favorited) {
+          const existsInFavs = this.favoritePresets.some((item) => item.id === presetId);
+          if (existsInFavs) {
+            this.favoritePresets = this.favoritePresets.map((item) =>
+              item.id === presetId
+                ? { ...item, favorited: true, favoritesCount: effectiveFavoritesCount }
+                : item,
+            );
+          } else if (prevItem) {
+            this.favoritePresets = [
+              { ...prevItem, favorited: true, favoritesCount: effectiveFavoritesCount },
+              ...this.favoritePresets,
+            ];
+          }
+        } else {
+          this.favoritePresets = this.favoritePresets.filter((item) => item.id !== presetId);
         }
-      } else {
-        this.favoritePresets = this.favoritePresets.filter((item) => item.id !== presetId);
+        const nextLocal = result.favorited
+          ? Array.from(new Set([...this.localFavoriteIds, presetId]))
+          : this.localFavoriteIds.filter((id) => id !== presetId);
+        this.localFavoriteIds = nextLocal;
+        this.persistLocalFavorites(nextLocal);
+
+        const knownFavCount = this.hasLoadedFavoritePresets
+          ? this.favoritePresets.length
+          : this.presets.filter((item) => item.favorited).length;
+        const currentSessionCount = this.session.favoritesCount;
+        let nextSessionFavCount: number;
+        if (typeof currentSessionCount === 'number') {
+          if (result.favorited && !prevFavorited) {
+            nextSessionFavCount = currentSessionCount + 1;
+          } else if (!result.favorited && prevFavorited) {
+            nextSessionFavCount = Math.max(0, currentSessionCount - 1);
+          } else {
+            nextSessionFavCount = Math.max(currentSessionCount, knownFavCount);
+          }
+        } else {
+          nextSessionFavCount = knownFavCount;
+        }
+        this.session = { ...this.session, favoritesCount: nextSessionFavCount };
+        return true;
       }
-      const nextLocal = result.favorited
-        ? Array.from(new Set([...this.localFavoriteIds, presetId]))
-        : this.localFavoriteIds.filter((id) => id !== presetId);
+
+      const exists = this.localFavoriteIds.includes(presetId);
+      const nextLocal = exists
+        ? this.localFavoriteIds.filter((id) => id !== presetId)
+        : [...this.localFavoriteIds, presetId];
       this.localFavoriteIds = nextLocal;
       this.persistLocalFavorites(nextLocal);
-
-      const knownFavCount = this.hasLoadedFavoritePresets
-        ? this.favoritePresets.length
-        : this.presets.filter((item) => item.favorited).length;
-      const currentSessionCount = this.session.favoritesCount;
-      let nextSessionFavCount: number;
-      if (typeof currentSessionCount === 'number') {
-        if (result.favorited && !prevFavorited) {
-          nextSessionFavCount = currentSessionCount + 1;
-        } else if (!result.favorited && prevFavorited) {
-          nextSessionFavCount = Math.max(0, currentSessionCount - 1);
-        } else {
-          nextSessionFavCount = Math.max(currentSessionCount, knownFavCount);
-        }
-      } else {
-        nextSessionFavCount = knownFavCount;
-      }
-      this.session = { ...this.session, favoritesCount: nextSessionFavCount };
+      this.presets = this.presets.map((item) =>
+        item.id === presetId
+          ? {
+              ...item,
+              favorited: !exists,
+              favoritesCount: Math.max(0, item.favoritesCount + (exists ? -1 : 1)),
+            }
+          : item,
+      );
       return true;
+    } finally {
+      this.pendingPresetOps.delete(opKey);
     }
-
-    const exists = this.localFavoriteIds.includes(presetId);
-    const nextLocal = exists
-      ? this.localFavoriteIds.filter((id) => id !== presetId)
-      : [...this.localFavoriteIds, presetId];
-    this.localFavoriteIds = nextLocal;
-    this.persistLocalFavorites(nextLocal);
-    this.presets = this.presets.map((item) =>
-      item.id === presetId
-        ? {
-            ...item,
-            favorited: !exists,
-            favoritesCount: Math.max(0, item.favoritesCount + (exists ? -1 : 1)),
-          }
-        : item,
-    );
-    return true;
   }
 
   async loadComments(presetId: string): Promise<CommunityCommentDto[]> {

@@ -1644,6 +1644,39 @@ impl DaemonRuntime {
         Ok(())
     }
 
+    async fn load_and_validate_ota_fot_blocking(
+        parsed: OtaParams,
+    ) -> Result<
+        (
+            Vec<u8>,
+            mm3a_fot::FotInspection,
+            OtaPreFlightContext,
+            OtaConfig,
+        ),
+        RpcErrorObject,
+    > {
+        let fot_path = parsed.fot_path.clone();
+        let (ctx, cfg) = parsed.into_core_args();
+        tokio::task::spawn_blocking(move || {
+            let fot_bytes = std::fs::read(&fot_path).map_err(|err| RpcErrorObject {
+                code: RpcErrorCode::FotValidationFailed,
+                message: format!("读取 .fot 文件 `{}` 失败：{err}", fot_path.display()),
+                recoverable: true,
+                details: None,
+            })?;
+            let inspection =
+                validate_ota_preflight(&fot_bytes, &ctx, &cfg).map_err(map_ota_error)?;
+            Ok((fot_bytes, inspection, ctx, cfg))
+        })
+        .await
+        .map_err(|err| RpcErrorObject {
+            code: RpcErrorCode::InternalError,
+            message: format!("异步读取与预检 OTA 固件任务异常：{err}"),
+            recoverable: true,
+            details: None,
+        })?
+    }
+
     async fn handle_ota_preflight(&self, id: RequestId, rev: u64, params: &Value) -> RpcResponse {
         let parsed: OtaParams = match parse_params(params) {
             Ok(p) => p,
@@ -1652,27 +1685,8 @@ impl DaemonRuntime {
         if let Err(err) = self.check_ota_transport_preflight().await {
             return RpcResponse::err(id, rev, err);
         }
-        let fot_bytes = match std::fs::read(&parsed.fot_path) {
-            Ok(bytes) => bytes,
-            Err(err) => {
-                return RpcResponse::err(
-                    id,
-                    rev,
-                    RpcErrorObject {
-                        code: RpcErrorCode::FotValidationFailed,
-                        message: format!(
-                            "读取 .fot 文件 `{}` 失败：{err}",
-                            parsed.fot_path.display()
-                        ),
-                        recoverable: true,
-                        details: None,
-                    },
-                );
-            }
-        };
-        let (ctx, cfg) = parsed.into_core_args();
-        match validate_ota_preflight(&fot_bytes, &ctx, &cfg) {
-            Ok(inspection) => RpcResponse::ok(
+        match Self::load_and_validate_ota_fot_blocking(parsed).await {
+            Ok((_, inspection, _, _)) => RpcResponse::ok(
                 id,
                 rev,
                 json!({
@@ -1680,7 +1694,7 @@ impl DaemonRuntime {
                     "inspection": inspection,
                 }),
             ),
-            Err(err) => RpcResponse::err(id, rev, map_ota_error(err)),
+            Err(err) => RpcResponse::err(id, rev, err),
         }
     }
 
@@ -1708,28 +1722,11 @@ impl DaemonRuntime {
         if let Err(err) = self.check_ota_transport_preflight().await {
             return RpcResponse::err(id, rev, err);
         }
-        let fot_bytes = match std::fs::read(&parsed.fot_path) {
-            Ok(bytes) => bytes,
-            Err(err) => {
-                return RpcResponse::err(
-                    id,
-                    rev,
-                    RpcErrorObject {
-                        code: RpcErrorCode::FotValidationFailed,
-                        message: format!(
-                            "读取 .fot 文件 `{}` 失败：{err}",
-                            parsed.fot_path.display()
-                        ),
-                        recoverable: true,
-                        details: None,
-                    },
-                );
-            }
+        let (fot_bytes, _, ctx, cfg) = match Self::load_and_validate_ota_fot_blocking(parsed).await
+        {
+            Ok(validated) => validated,
+            Err(err) => return RpcResponse::err(id, rev, err),
         };
-        let (ctx, cfg) = parsed.into_core_args();
-        if let Err(err) = validate_ota_preflight(&fot_bytes, &ctx, &cfg) {
-            return RpcResponse::err(id, rev, map_ota_error(err));
-        }
 
         let (progress_tx, mut progress_rx) = watch::channel(OtaProgress::default());
         {

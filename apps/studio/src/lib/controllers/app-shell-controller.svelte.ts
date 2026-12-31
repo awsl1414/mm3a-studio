@@ -1,6 +1,8 @@
-import { type Component, tick, untrack } from 'svelte';
+import { type Component, type ComponentProps, tick, untrack } from 'svelte';
 import type { MobileBottomDockTab } from '../../components/mobile/MobileBottomDock.svelte';
 import type { MobileTrackTone } from '../../components/mobile/MobileHeader.svelte';
+import type MobileShellComponent from '../../components/mobile/MobileShell.svelte';
+import type MobileBottomSheetComponent from '../../components/ui/MobileBottomSheet.svelte';
 import { MASCOT_SLOT_HEIGHTS, VU_METER_CONFIG } from '../constants';
 import { desktopSettingsChunks } from '../desktop-chunks.svelte';
 import {
@@ -14,6 +16,7 @@ import {
 import {
   automationStore,
   deviceStore,
+  eqWorkbenchStore,
   i18nStore,
   logsStore,
   mascotStore,
@@ -44,6 +47,20 @@ function isEditableKeyboardTarget(target: EventTarget | null): boolean {
  * 窗口 Ready-to-Show 握手、全局快捷键、DevLab 开关及 iOS 原生底栏同步。
  */
 export class AppShellController {
+  // 非首屏核心视图全部按需动态分包，首帧仅同步解析 ConsoleView，亮窗后空闲静默预热其余页签
+  LazyEqCommunityView = $state.raw<Component | null>(null);
+  LazyLightSleepView = $state.raw<Component | null>(null);
+  LazyFirmwareView = $state.raw<Component | null>(null);
+  LazySettingsView = $state.raw<Component | null>(null);
+  LazyMobileShell = $state.raw<Component<
+    ComponentProps<typeof MobileShellComponent>,
+    Record<string, never>,
+    'mainEl'
+  > | null>(null);
+  LazyMobileBottomSheet = $state.raw<Component<
+    ComponentProps<typeof MobileBottomSheetComponent>
+  > | null>(null);
+
   // 桌面专属重模块与组件仅在非移动构建下动态按需加载，保证移动单入口零桌宠/零调试代码打入
   LazyAutomationView = $state.raw<Component | null>(null);
   LazyDebugView = $state.raw<Component | null>(null);
@@ -79,6 +96,8 @@ export class AppShellController {
   private lastActiveSection: NavSection = 'console';
   private desktopChunksPromise: Promise<void> | null = null;
   private assistantSlotPromise: Promise<void> | null = null;
+  private mobileShellPromise: Promise<void> | null = null;
+  private readonly sectionChunkPromises = new Map<NavSection, Promise<void>>();
   private idlePreloadHandle: number | null = null;
   private idlePreloadTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -173,12 +192,80 @@ export class AppShellController {
 
   ambientVuLevel = $derived.by(() => {
     const snap = deviceStore.snapshot;
-    if (!snap.connected || snap.muted || snap.masterVolume === 0 || !snap.vu) {
+    const vu = deviceStore.vuTelemetry;
+    if (!snap.connected || snap.muted || snap.masterVolume === 0 || !vu) {
       return 0;
     }
-    const raw = Math.max(snap.vu.left_peak, snap.vu.right_peak, snap.vu.average_peak);
+    const raw = Math.max(vu.left_peak, vu.right_peak, vu.average_peak);
     return Math.max(0, Math.min(1, raw / VU_METER_CONFIG.PEAK_SCALE));
   });
+
+  ensureMobileShellLoaded(): Promise<void> {
+    if (this.LazyMobileShell && this.LazyMobileBottomSheet) return Promise.resolve();
+    if (!this.mobileShellPromise) {
+      this.mobileShellPromise = Promise.all([
+        this.LazyMobileShell
+          ? Promise.resolve()
+          : import('../../components/mobile/MobileShell.svelte').then((mod) => {
+              this.LazyMobileShell = mod.default;
+            }),
+        this.LazyMobileBottomSheet
+          ? Promise.resolve()
+          : import('../../components/ui/MobileBottomSheet.svelte').then((mod) => {
+              this.LazyMobileBottomSheet = mod.default;
+            }),
+      ])
+        .then(() => undefined)
+        .catch((err) => {
+          this.mobileShellPromise = null;
+          const normalized = normalizeCommandError(err);
+          logsStore.push('WARN', 'MOBILE_LAZY', `${normalized.code}: ${normalized.message}`);
+        });
+    }
+    return this.mobileShellPromise;
+  }
+
+  ensureSectionLoaded(section: NavSection): Promise<void> {
+    if (section === 'console') return Promise.resolve();
+    const existing = this.sectionChunkPromises.get(section);
+    if (existing) return existing;
+
+    let task: Promise<void> | null = null;
+    if (section === 'eq_community' && !this.LazyEqCommunityView) {
+      task = import('../../components/EqCommunityView.svelte').then((mod) => {
+        this.LazyEqCommunityView = mod.default;
+      });
+    } else if (section === 'light_sleep' && !this.LazyLightSleepView) {
+      task = import('../../components/LightSleepView.svelte').then((mod) => {
+        this.LazyLightSleepView = mod.default;
+      });
+    } else if (section === 'firmware' && !this.LazyFirmwareView) {
+      task = import('../../components/FirmwareView.svelte').then((mod) => {
+        this.LazyFirmwareView = mod.default;
+      });
+    } else if (section === 'settings' && !this.LazySettingsView) {
+      task = import('../../components/SettingsView.svelte').then((mod) => {
+        this.LazySettingsView = mod.default;
+      });
+    } else if (section === 'automation' && !__MM3A_MOBILE_BUILD__ && !this.LazyAutomationView) {
+      task = import('../../components/AutomationView.svelte').then((mod) => {
+        this.LazyAutomationView = mod.default;
+      });
+    } else if (section === 'debug' && !__MM3A_MOBILE_BUILD__ && !this.LazyDebugView) {
+      task = import('../../components/DebugView.svelte').then((mod) => {
+        this.LazyDebugView = mod.default;
+      });
+    }
+
+    if (!task) return Promise.resolve();
+    const tracked = task.catch((err) => {
+      this.sectionChunkPromises.delete(section);
+      const normalized = normalizeCommandError(err);
+      logsStore.push('WARN', 'VIEW_LAZY', `${section}: ${normalized.code}: ${normalized.message}`);
+    });
+    this.sectionChunkPromises.set(section, tracked);
+    return tracked;
+  }
 
   ensureAssistantSlotLoaded(): Promise<void> {
     if (__MM3A_MOBILE_BUILD__) return Promise.resolve();
@@ -198,23 +285,29 @@ export class AppShellController {
   }
 
   preloadDesktopExclusiveChunks(): void {
-    if (__MM3A_MOBILE_BUILD__ || this.desktopChunksPromise) return;
-    this.desktopChunksPromise = Promise.all([
-      this.ensureAssistantSlotLoaded(),
-      desktopSettingsChunks.preload(),
-      import('../../components/AmbientEffectsCanvas.svelte').then((mod) => {
-        this.LazyAmbientEffectsCanvas = mod.default;
-      }),
-      import('../../components/mascot/MascotCustomizerModal.svelte').then((mod) => {
-        this.LazyMascotCustomizerModal = mod.default;
-      }),
-      import('../../components/AutomationView.svelte').then((mod) => {
-        this.LazyAutomationView = mod.default;
-      }),
-      import('../../components/DebugView.svelte').then((mod) => {
-        this.LazyDebugView = mod.default;
-      }),
-    ])
+    if (this.desktopChunksPromise) return;
+    // 移动端优先静默预拉取高频分包（EQ 社区与设置页），跳过桌面专属模块避免首屏后带宽与解析争抢。
+    const tasks: Promise<unknown>[] = [
+      this.ensureSectionLoaded('eq_community'),
+      this.ensureSectionLoaded('settings'),
+      this.ensureSectionLoaded('light_sleep'),
+      this.ensureSectionLoaded('firmware'),
+    ];
+    if (!__MM3A_MOBILE_BUILD__ && !this.isMobileShell) {
+      tasks.push(
+        this.ensureAssistantSlotLoaded(),
+        desktopSettingsChunks.preload(),
+        import('../../components/AmbientEffectsCanvas.svelte').then((mod) => {
+          this.LazyAmbientEffectsCanvas = mod.default;
+        }),
+        import('../../components/mascot/MascotCustomizerModal.svelte').then((mod) => {
+          this.LazyMascotCustomizerModal = mod.default;
+        }),
+        this.ensureSectionLoaded('automation'),
+        this.ensureSectionLoaded('debug'),
+      );
+    }
+    this.desktopChunksPromise = Promise.all(tasks)
       .then(() => undefined)
       .catch((err) => {
         this.desktopChunksPromise = null;
@@ -235,13 +328,23 @@ export class AppShellController {
   }
 
   scheduleDesktopBackgroundPreload(): void {
-    if (__MM3A_MOBILE_BUILD__ || this.desktopChunksPromise) return;
+    if (
+      !__MM3A_MOBILE_BUILD__ &&
+      !this.isMobileShell &&
+      this.resolvedPlatform.supportsDesktopMascot
+    ) {
+      void this.ensureAssistantSlotLoaded();
+    }
+    if (this.desktopChunksPromise) return;
     if (this.idlePreloadHandle !== null || this.idlePreloadTimer !== null) return;
     if (typeof requestIdleCallback === 'function') {
-      this.idlePreloadHandle = requestIdleCallback(() => {
-        this.idlePreloadHandle = null;
-        this.preloadDesktopExclusiveChunks();
-      });
+      this.idlePreloadHandle = requestIdleCallback(
+        () => {
+          this.idlePreloadHandle = null;
+          this.preloadDesktopExclusiveChunks();
+        },
+        { timeout: 600 },
+      );
     } else {
       this.idlePreloadTimer = setTimeout(() => {
         this.idlePreloadTimer = null;
@@ -275,17 +378,22 @@ export class AppShellController {
 
   /** 启动主窗口全量生命周期（在 `App.svelte` 的 `onMount` 中调用并返回卸载清理函数）。 */
   mount(): () => void {
-    // 进入 onMount 第一行立即并发启动侧栏助手模块加载，避免与主状态水合串行等待。
-    const assistantReady =
-      !__MM3A_MOBILE_BUILD__ && this.resolvedPlatform.supportsDesktopMascot
-        ? this.ensureAssistantSlotLoaded()
-        : Promise.resolve();
+    // 侧栏助手容器已预留精确高度（零 CLS），仅并行预热而绝不阻塞首帧 Ready-to-Show。
+    if (!__MM3A_MOBILE_BUILD__ && this.resolvedPlatform.supportsDesktopMascot) {
+      void this.ensureAssistantSlotLoaded();
+    }
+    const mobileShellReady = this.isMobileShell
+      ? this.ensureMobileShellLoaded()
+      : Promise.resolve();
 
     let disposed = false;
     let nativeIosTabBarMounted = false;
     let readyRafId: number | null = null;
     let readyFallbackTimer: ReturnType<typeof setTimeout> | null = null;
     let compactNavMql: MediaQueryList | null = null;
+    const unsubContextReset = deviceStore.subscribeDeviceContextReset(() => {
+      eqWorkbenchStore.clearDeviceTransientState();
+    });
 
     const handleCompactNavChange = (event: MediaQueryListEvent) => {
       this.isCompactDesktopNav = event.matches;
@@ -310,11 +418,9 @@ export class AppShellController {
           readyFallbackTimer = null;
         }
         void deviceStore.notifyMainWindowReady();
-        // 主窗首帧就绪后再在空闲期静默预热其余桌面专属重块，不与首帧抢占 I/O 与编译预算。
+        // 主窗首帧就绪后再在空闲期静默预热其余非首屏视图与桌面专属重块，零首屏 I/O 与编译争抢。
         this.mainWindowReadyDispatched = true;
-        if (!__MM3A_MOBILE_BUILD__ && this.resolvedPlatform.formFactor === 'desktop') {
-          this.scheduleDesktopBackgroundPreload();
-        }
+        this.scheduleDesktopBackgroundPreload();
       };
 
       if (typeof requestAnimationFrame === 'function') {
@@ -322,8 +428,8 @@ export class AppShellController {
           readyRafId = null;
           flushReady();
         });
-        // 若隐藏态 WKWebView 节流 rAF，短兜底定时器保证完成首帧 DOM flush 后及时展现主窗。
-        readyFallbackTimer = setTimeout(flushReady, 50);
+        // 隐藏态 WKWebView 会节流 rAF；完成 Svelte `tick()` 同步 DOM flush 后 16 ms（1 帧）兜底即可即时亮窗。
+        readyFallbackTimer = setTimeout(flushReady, 16);
       } else {
         flushReady();
       }
@@ -331,7 +437,10 @@ export class AppShellController {
 
     void (async () => {
       try {
-        await Promise.all([mountStudioStores('main'), assistantReady]);
+        await Promise.all([mountStudioStores('main'), mobileShellReady]);
+        if (!disposed && this.isMobileShell && !this.LazyMobileShell) {
+          await this.ensureMobileShellLoaded();
+        }
         await tick();
         if (
           !disposed &&
@@ -355,6 +464,7 @@ export class AppShellController {
 
     return () => {
       disposed = true;
+      unsubContextReset();
       compactNavMql?.removeEventListener('change', handleCompactNavChange);
       this.cancelIdleDesktopPreload();
       if (readyRafId !== null && typeof cancelAnimationFrame === 'function') {
@@ -371,10 +481,19 @@ export class AppShellController {
   }
 
   syncDocumentDataset(): void {
-    if (typeof document !== 'undefined') {
-      document.documentElement.dataset.os = this.resolvedPlatform.os;
-      document.documentElement.dataset.formFactor = this.resolvedPlatform.formFactor;
-      document.documentElement.dataset.macosOverlay = this.isMacDesktopTauri ? '1' : '0';
+    if (typeof document === 'undefined') return;
+    const { dataset } = document.documentElement;
+    const nextOs = this.resolvedPlatform.os;
+    const nextFormFactor = this.resolvedPlatform.formFactor;
+    const nextOverlay = this.isMacDesktopTauri ? '1' : '0';
+    if (dataset.os !== nextOs) {
+      dataset.os = nextOs;
+    }
+    if (dataset.formFactor !== nextFormFactor) {
+      dataset.formFactor = nextFormFactor;
+    }
+    if (dataset.macosOverlay !== nextOverlay) {
+      dataset.macosOverlay = nextOverlay;
     }
   }
 
@@ -382,6 +501,9 @@ export class AppShellController {
     untrack(() => {
       if (!this.mountedSections[section]) {
         this.mountedSections[section] = true;
+      }
+      if (section !== 'console') {
+        void this.ensureSectionLoaded(section);
       }
       if (section !== this.lastActiveSection) {
         this.lastActiveSection = section;

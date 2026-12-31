@@ -17,9 +17,10 @@
 :root {
   color-scheme: light;
 
-  /* 统一动效物理曲线令牌（遵循 improve-animations 强 ease-out / ease-in-out） */
+  /* 统一动效物理曲线令牌（强 ease-out / ease-in-out / 微弹反馈） */
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-spring-pop: cubic-bezier(0.34, 1.42, 0.64, 1);
 
   /* 同心圆角层级 */
   --r-shell: 28px;
@@ -33,7 +34,7 @@
   --bg-subtle: #eceef4;
   --surface: #ffffff;
   --surface-raised: #ffffff;
-  --surface-glass: rgba(255, 255, 255, 0.78);
+  --surface-glass: rgba(255, 255, 255, 0.82);
   --surface-code: #10141e;
   --ink: #10131a;
   --ink-secondary: #464e60;
@@ -47,15 +48,29 @@
   --accent: #0062d1;
   --accent-hover: #0051ae;
   --accent-soft: rgba(0, 98, 209, 0.09);
-  --accent-ring: rgba(0, 98, 209, 0.28);
+  --accent-ring: rgba(0, 98, 209, 0.32);
   --on-accent: #ffffff;
 
   --warm: #c84718;
   --warm-soft: rgba(200, 71, 24, 0.1);
-  --safe: #047252;
-  --safe-soft: rgba(4, 114, 82, 0.1);
+  --sakura: #e11d48;
+  --sakura-soft: rgba(225, 29, 72, 0.09);
+  --safe: #036649;
+  --safe-soft: rgba(3, 102, 73, 0.1);
   --caution: #9a5b00;
   --caution-soft: rgba(154, 91, 0, 0.1);
+
+  /* 液态玻璃滑块与聚光卡片光学令牌（浅色） */
+  --pill-glass-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.96), rgba(246, 248, 252, 0.9));
+  --pill-glass-border: rgba(16, 19, 26, 0.12);
+  --pill-glass-specular: rgba(255, 255, 255, 0.85);
+  --pill-glass-shadow: 0 2px 8px -2px rgba(16, 19, 26, 0.14), 0 1px 2px rgba(16, 19, 26, 0.06);
+  --pill-card-bg: linear-gradient(180deg, #ffffff, rgba(248, 250, 255, 0.96));
+  --pill-card-shadow: 0 10px 26px -14px rgba(16, 19, 26, 0.22), 0 1px 2px rgba(16, 19, 26, 0.06);
+  --segment-ghost-bg: rgba(16, 19, 26, 0.055);
+  --btn-secondary-sheen: rgba(0, 98, 209, 0.14);
+  --card-spotlight-inner: rgba(0, 98, 209, 0.055);
+  --card-spotlight-border: rgba(0, 98, 209, 0.34);
 
   --shadow-card: 0 1px 2px rgba(16, 19, 26, 0.04), 0 12px 32px -18px rgba(16, 19, 26, 0.12);
   --shadow-stage: 0 24px 64px -24px rgba(16, 19, 26, 0.22), 0 2px 6px rgba(16, 19, 26, 0.06);
@@ -76,7 +91,7 @@
   --bg-subtle: #111620;
   --surface: #131823;
   --surface-raised: #19202e;
-  --surface-glass: rgba(17, 22, 32, 0.78);
+  --surface-glass: rgba(14, 18, 27, 0.8);
   --surface-code: #090c11;
   --ink: #f2f5fc;
   --ink-secondary: #a8b2c7;
@@ -89,16 +104,30 @@
 
   --accent: #f0a83a;
   --accent-hover: #f5b95b;
-  --accent-soft: rgba(240, 168, 58, 0.13);
-  --accent-ring: rgba(240, 168, 58, 0.36);
+  --accent-soft: rgba(240, 168, 58, 0.14);
+  --accent-ring: rgba(240, 168, 58, 0.4);
   --on-accent: #0b0e14;
 
   --warm: #58beff;
   --warm-soft: rgba(88, 190, 255, 0.12);
+  --sakura: #fb7185;
+  --sakura-soft: rgba(251, 113, 133, 0.13);
   --safe: #34d399;
   --safe-soft: rgba(52, 211, 153, 0.12);
   --caution: #fbbf24;
   --caution-soft: rgba(251, 191, 36, 0.12);
+
+  /* 液态玻璃滑块与聚光卡片光学令牌（深色） */
+  --pill-glass-bg: linear-gradient(180deg, rgba(36, 46, 66, 0.94), rgba(22, 29, 43, 0.9));
+  --pill-glass-border: rgba(255, 255, 255, 0.16);
+  --pill-glass-specular: rgba(255, 255, 255, 0.22);
+  --pill-glass-shadow: 0 6px 18px -6px rgba(0, 0, 0, 0.7), 0 1px 2px rgba(0, 0, 0, 0.4);
+  --pill-card-bg: linear-gradient(180deg, rgba(28, 36, 52, 0.96), rgba(19, 25, 37, 0.94));
+  --pill-card-shadow: 0 14px 32px -14px rgba(0, 0, 0, 0.85), 0 1px 2px rgba(0, 0, 0, 0.45);
+  --segment-ghost-bg: rgba(255, 255, 255, 0.065);
+  --btn-secondary-sheen: rgba(240, 168, 58, 0.2);
+  --card-spotlight-inner: rgba(240, 168, 58, 0.075);
+  --card-spotlight-border: rgba(240, 168, 58, 0.42);
 
   --shadow-card: inset 0 1px 0 0 rgba(255, 255, 255, 0.05), 0 16px 40px -24px rgba(0, 0, 0, 0.75);
   --shadow-stage: 0 32px 84px -20px rgba(0, 0, 0, 0.8), 0 0 0 1px rgba(255, 255, 255, 0.07);
@@ -118,7 +147,7 @@
     --bg-subtle: #111620;
     --surface: #131823;
     --surface-raised: #19202e;
-    --surface-glass: rgba(17, 22, 32, 0.78);
+    --surface-glass: rgba(14, 18, 27, 0.8);
     --ink: #f2f5fc;
     --ink-secondary: #a8b2c7;
     --ink-muted: #8490a8;
@@ -172,7 +201,6 @@ h4 {
   font-variant-numeric: tabular-nums;
 }
 
-/* 可点击元素统一焦点与按压物理反馈 */
 button,
 a {
   -webkit-tap-highlight-color: transparent;
@@ -183,86 +211,167 @@ a {
   outline-offset: 2px;
 }
 
-.btn-primary {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.5rem;
-  min-height: 46px;
-  padding: 0 1.35rem;
-  border-radius: var(--r-pill);
-  background-color: var(--accent);
-  color: var(--on-accent);
-  font-weight: 600;
-  font-size: 0.9375rem;
-  text-decoration: none;
-  border: 1px solid transparent;
-  cursor: pointer;
-  transition:
-    background-color 160ms ease,
-    transform 140ms var(--ease-out),
-    box-shadow 160ms ease;
-}
-
-.btn-primary:active {
-  transform: scale(0.97);
-}
-
-.btn-secondary {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.5rem;
-  min-height: 46px;
-  padding: 0 1.25rem;
-  border-radius: var(--r-pill);
-  background-color: var(--surface);
-  color: var(--ink);
-  font-weight: 500;
-  font-size: 0.9375rem;
-  text-decoration: none;
-  border: 1px solid var(--border-strong);
-  cursor: pointer;
-  transition:
-    background-color 160ms ease,
-    border-color 160ms ease,
-    transform 140ms var(--ease-out);
-}
-
-.btn-secondary:active {
-  transform: scale(0.97);
-}
-
 .pressable {
   cursor: pointer;
   transition:
-    background-color 160ms ease,
-    border-color 160ms ease,
-    color 160ms ease,
+    background-color 160ms var(--ease-out),
+    border-color 160ms var(--ease-out),
+    color 160ms var(--ease-out),
     transform 140ms var(--ease-out);
 }
 
 .pressable:active {
-  transform: scale(0.97);
+  transform: scale(0.965);
 }
 
-@media (hover: hover) and (pointer: fine) {
-  .btn-primary:hover {
-    background-color: var(--accent-hover);
-    box-shadow: 0 8px 24px -10px var(--accent-ring);
-  }
+/* 点击声波光学涟漪（由 site-motion.ts 注入 .site-ripple-layer） */
+.site-ripple-layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 1;
+  contain: strict;
+}
 
-  .btn-secondary:hover {
-    background-color: var(--bg-subtle);
-    border-color: var(--ink-muted);
+.site-ripple-ring {
+  position: absolute;
+  border-radius: 9999px;
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation: site-acoustic-ripple 620ms var(--ease-out) forwards;
+}
+
+.site-ripple-accent {
+  background: radial-gradient(
+    circle,
+    color-mix(in srgb, var(--accent) 26%, transparent) 0%,
+    color-mix(in srgb, var(--accent) 12%, transparent) 52%,
+    transparent 74%
+  );
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+.site-ripple-glass {
+  background: radial-gradient(
+    circle,
+    rgba(255, 255, 255, 0.36) 0%,
+    rgba(255, 255, 255, 0.14) 50%,
+    transparent 74%
+  );
+  box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.62);
+}
+
+.site-ripple-neutral {
+  background: radial-gradient(
+    circle,
+    rgba(255, 255, 255, 0.24) 0%,
+    rgba(255, 255, 255, 0.08) 54%,
+    transparent 74%
+  );
+  box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.44);
+}
+
+@keyframes site-acoustic-ripple {
+  0% {
+    opacity: 0.92;
+    transform: translate3d(-50%, -50%, 0) scale(0.18);
+  }
+  58% {
+    opacity: 0.48;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-50%, -50%, 0) scale(1.18);
   }
 }
 
+/* 聚光光学卡片（Bento / 平台 / 固件 / 下载统一材质） */
 .site-card {
+  position: relative;
   background-color: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--r-card);
   box-shadow: var(--shadow-card);
+  isolation: isolate;
+  transition:
+    border-color 240ms var(--ease-out),
+    box-shadow 260ms var(--ease-out);
+}
+
+.site-card-spotlight {
+  overflow: hidden;
+}
+
+.site-card-spotlight::before,
+.site-card-spotlight::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 280ms var(--ease-out);
+}
+
+/* 内层微光追踪 */
+.site-card-spotlight::before {
+  z-index: 0;
+  background: radial-gradient(
+    340px circle at var(--card-mx, 50%) var(--card-my, 50%),
+    var(--card-spotlight-inner),
+    transparent 70%
+  );
+}
+
+/* 光学边界高光（CSS mask 仅点亮 1px 描边） */
+.site-card-spotlight::after {
+  z-index: 1;
+  padding: 1px;
+  background: radial-gradient(
+    260px circle at var(--card-mx, 50%) var(--card-my, 50%),
+    var(--card-spotlight-border),
+    transparent 72%
+  );
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
+}
+
+.site-card-spotlight[data-spotlight-active="true"]::before,
+.site-card-spotlight[data-spotlight-active="true"]::after {
+  opacity: 1;
+}
+
+.site-card-spotlight > * {
+  position: relative;
+  z-index: 2;
+}
+
+/* 复制成功勾选微弹 */
+@keyframes check-spring-pop {
+  0% {
+    opacity: 0.4;
+    transform: scale(0.72);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.18);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.icon-spring-pop {
+  animation: check-spring-pop 320ms var(--ease-spring-pop) both;
 }
 
 .acoustic-backdrop {
@@ -279,31 +388,57 @@ a {
     center top;
 }
 
-/* 单一克制的首屏舞台入场（仅 compositor transform + opacity） */
-@keyframes stage-settle {
+/* 首屏交错编排入场（仅 compositor transform + opacity） */
+@keyframes hero-stagger-in {
   from {
     opacity: 0;
-    transform: translateY(14px) scale(0.985);
+    transform: translate3d(0, 18px, 0) scale(0.985);
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translate3d(0, 0, 0) scale(1);
   }
 }
 
-.stage-reveal {
-  animation: stage-settle 560ms var(--ease-out) both;
+.hero-stagger {
+  animation: hero-stagger-in 620ms var(--ease-out) var(--hero-delay, 0ms) both;
 }
 
-.stage-reveal-delayed {
-  animation: stage-settle 620ms var(--ease-out) 90ms both;
+/* 滚动交错显现（由 scrollReveal 指令切换 data-reveal，纯位移+淡入确保子项布局测量零缩放漂移） */
+[data-reveal="hidden"] {
+  opacity: 0;
+  transform: translate3d(0, 18px, 0);
+}
+
+[data-reveal="visible"] {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+  transition:
+    opacity 540ms var(--ease-out) var(--reveal-delay, 0ms),
+    transform 580ms var(--ease-out) var(--reveal-delay, 0ms);
+}
+
+/* 视图交叉滑入（平台与角色切换） */
+@keyframes panel-cross-slide {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.panel-cross-enter {
+  animation: panel-cross-slide 340ms var(--ease-out) both;
 }
 
 /* 手风琴平滑展开（零高度硬跳） */
 .accordion-panel {
   display: grid;
   grid-template-rows: 0fr;
-  transition: grid-template-rows 240ms var(--ease-out);
+  transition: grid-template-rows 280ms var(--ease-out);
 }
 
 .accordion-panel[data-open="true"] {
@@ -314,25 +449,47 @@ a {
   overflow: hidden;
 }
 
+.accordion-content {
+  opacity: 0;
+  transform: translate3d(0, -4px, 0);
+  transition:
+    opacity 220ms var(--ease-out),
+    transform 240ms var(--ease-out);
+}
+
+.accordion-panel[data-open="true"] .accordion-content {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+}
+
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
   }
 
-  .stage-reveal,
-  .stage-reveal-delayed {
+  .hero-stagger,
+  .panel-cross-enter,
+  .icon-spring-pop,
+  .site-ripple-ring {
     animation: none;
   }
 
-  .btn-primary,
-  .btn-secondary,
+  [data-reveal="hidden"],
+  [data-reveal="visible"] {
+    opacity: 1;
+    transform: none;
+    transition: none;
+  }
+
   .pressable,
-  .accordion-panel {
+  .accordion-panel,
+  .accordion-content,
+  .site-card,
+  .site-card-spotlight::before,
+  .site-card-spotlight::after {
     transition-duration: 0.01ms;
   }
 
-  .btn-primary:active,
-  .btn-secondary:active,
   .pressable:active {
     transform: none;
   }

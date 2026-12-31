@@ -8,7 +8,7 @@
 flowchart LR
     S0["S0: 仓库基线与治理"] --> S1["S1: 权威文档与规则体系"]
     S1 --> S2["S2: Rust 核心与契约层<br/>(protocol / fot / transport / community)"]
-    S2 --> S3["S3: 桌面双窗口与 CLI<br/>(Track A 零刷机 + 社区 + 调试台)"]
+    S2 --> S3["S3: 桌面三窗口与 CLI<br/>(Track A 零刷机 + 社区 + 调试台)"]
     S3 --> S4["S4: 固件 v2-lite/v2-full 与<br/>安全 BLE OTA 向导"]
     S4 --> S5["S5: 全 5 端扩展<br/>(Android/iOS + P1 声学/硬件扩展)"]
 ```
@@ -39,12 +39,12 @@ flowchart LR
   - `mm3a-daemon`：本地单拥有者守护进程（Unix Domain Socket `0600` / Windows Named Pipe `\\.\pipe\mm3a-daemon`）NDJSON JSON-RPC 2.0 服务骨架与方法契约；
   - `mm3a-cli`：`DeviceBackend` 抽象（`auto`/`direct`/`daemon`/`mock`）、全局 `--json` 稳定信封、`fot`/`protocol`/`schema`/`device` 子命令及契约集成测试。
 
-## S3：桌面双窗口应用与 SSOT 加固（桌面基座推进中）
+## S3：桌面三窗口应用、跨平台原生能力与 SSOT 加固（核心代码已落地，待真机联调）
 
-- 桌面双窗口原型 `apps/studio`（Tauri 2 + Svelte 5 Runes + Vite 8 + Tailwind CSS v4 + `bits-ui`）已建基，正按 OpenSpec `harden-foundation-ssot-extensibility` 完成平行 DTO 收敛、多 Store/DI、Vitest 单元测试、安全清单默认未勾选与原厂 `1.2.5` 音量滑块硬锁止加固（Batch 2A）。
-- 验证金字塔（`scripts/verify.mjs`）已升级纳入 Rust `--all-features` 与 `--no-default-features`、API Schema 校验、条件 Vitest、跨语言 Python↔Rust `.fot`/`v2_cfg_t` 互验（`scripts/verify_fot_interop.py`）与条件 Unicorn 回归。
+- 桌面三窗口 `apps/studio`（`main` / `popover` / 按需透明 `mascot`，Tauri 2 + Svelte 5 Runes + Vite 8 + Tailwind CSS v4 + `bits-ui`）已落地多 Store/DI、Vitest 单测、正交外观极性 × 双变体主题与自定义工坊、三位原创透明 WebP 旗舰伙伴（米娅/小晴/露娜）、独立高频 `studio://vu-telemetry` 频道、真实跨平台开机自启（macOS LaunchAgent / Windows HKCU Run / Linux XDG `.desktop`）、`automation_runtime.rs` 跨平台前台应用检测与 Wayland 优雅降级、安全清单默认未勾选与原厂 `1.2.5` 音量滑块硬锁止。
+- 验证金字塔（`scripts/verify.mjs`）已升级纳入 Rust `--all-features` 与 `--no-default-features`、API Schema 校验、条件 Vitest、跨语言 Python↔Rust `.fot`/`v2_cfg_t` 互验（`scripts/verify_fot_interop.py`）与条件 Unicorn 回归（7/7）。
 - 后续完善 **Track A（原厂 `1.2.5` 零刷机）** 真机联调：
-  - USB 信息读取、6 组预设与 8 段 PEQ（`duckPreGainOnEqWrite` 防爆音、原厂 Flash 磨损保护与禁用高频 `0x23` 拖动）；
+  - USB 信息读取、6 组预设与自适应 PEQ（原厂/`v2-lite` 8 段，`v2-full`/`v2-debug` 原生对称 18 段；`duckPreGainOnEqWrite` 防爆音、原厂 Flash 磨损保护与禁用高频 `0x23` 拖动）；
   - BLE GAIA L/R 互换 (`F30`)、EQ/PEQ (`F5`)、永久提示音静音与音量 (`F14`)、Sony LDAC 开关 (`F16`)、远程关机 (`F24`)；
   - 水月雨 Hub 社区 PEQ 浏览/搜索/试听/一键应用、官方参考/目标曲线、账号登录与云端同步；
   - 房间麦克风校准扫频 + AutoEQ + Equalizer APO / REW 双向导入导出；

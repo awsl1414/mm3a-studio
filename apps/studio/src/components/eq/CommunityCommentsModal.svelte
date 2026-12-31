@@ -4,6 +4,7 @@ import {
   BadgeCheck,
   Check,
   Download,
+  Info,
   Loader2,
   LogIn,
   MessageSquare,
@@ -348,15 +349,43 @@ function handleComposerKeydown(event: KeyboardEvent): void {
               {/each}
             </div>
           {:else if !loadError && comments.length === 0}
-            <div class="space-y-1.5 rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border-soft)] bg-studio-bg/60 px-4 py-6 text-center">
-              <MessageSquare class="mx-auto h-5 w-5 text-studio-subtle" />
-              <p class="text-xs font-medium text-studio-ink">
-                {m.eq.community.comments.emptyTitle}
-              </p>
-              <p class="text-[11px] leading-relaxed text-studio-muted">
-                {m.eq.community.comments.emptyHint}
-              </p>
-            </div>
+            {#if activePreset.commentsCount > 0}
+              <div
+                data-testid="comments-upstream-empty-notice"
+                class="space-y-2 rounded-[var(--studio-radius-inner)] border border-accent-amber/30 bg-accent-amber/8 px-4 py-5 text-center"
+              >
+                <Info class="mx-auto h-5 w-5 text-accent-amber" />
+                <p class="text-xs font-medium text-studio-ink">
+                  {m.eq.community.comments.upstreamEmptyTitle}
+                </p>
+                <p class="mx-auto max-w-md text-[11px] leading-relaxed text-studio-muted">
+                  {m.eq.community.comments.upstreamEmptyBody(activePreset.commentsCount)}
+                </p>
+                <button
+                  type="button"
+                  data-testid="comments-upstream-empty-refresh-btn"
+                  disabled={loading}
+                  onclick={() => void fetchComments(activePreset.id)}
+                  class="studio-btn-secondary studio-focus-ring studio-disabled-surface mt-1 inline-flex items-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3.5 py-1.5 text-[11px] font-medium text-studio-ink transition-colors hover:border-accent-cyan/45 hover:text-accent-cyan"
+                >
+                  <RefreshCw class={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} />
+                  <span>{m.eq.community.comments.upstreamEmptyRefresh}</span>
+                </button>
+              </div>
+            {:else}
+              <div
+                data-testid="comments-empty-state"
+                class="space-y-1.5 rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border-soft)] bg-studio-bg/60 px-4 py-6 text-center"
+              >
+                <MessageSquare class="mx-auto h-5 w-5 text-studio-subtle" />
+                <p class="text-xs font-medium text-studio-ink">
+                  {m.eq.community.comments.emptyTitle}
+                </p>
+                <p class="text-[11px] leading-relaxed text-studio-muted">
+                  {m.eq.community.comments.emptyHint}
+                </p>
+              </div>
+            {/if}
           {:else}
             {#each comments as item (item.id)}
               <article

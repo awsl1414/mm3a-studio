@@ -46,6 +46,9 @@ const MOBILE_FORBIDDEN_TOKENS = [
   'pet-idle',
   'portrait-idle',
   'MIA_PET_SPRITES',
+  'PERSONA_PORTRAIT_SPRITES',
+  'HARU_PET_SPRITE_PACK',
+  'LUNA_PET_SPRITE_PACK',
 ];
 
 function parseArgs(argv) {

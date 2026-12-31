@@ -1278,12 +1278,27 @@ def _case_u02_module_b_hid_and_flash(xcod: bytes, is_full: bool, profile_id: int
         e.ret(0)
         return True
 
+    def on_uac_mute(e: RV32Emulator, _a: int) -> bool:
+        m = e.u.reg_read(A0) & 0xFF
+        flags = e.read_u(0x4E575)
+        if m:
+            if (flags & 0x02) == 0:
+                e.write_u(0x4E575, flags | 0x02, 1)
+                e.write_u(0x4E56D, 1, 1)
+        else:
+            if (flags & 0x02) != 0:
+                e.write_u(0x4E575, flags & ~0x02, 1)
+                e.write_u(0x4E56D, 0, 1)
+        e.record("uac_mute", m)
+        e.ret(0)
+        return True
+
     emu.custom_hooks[FLASH + 0x0E46E] = on_hid_send
     emu.custom_hooks[FLASH + 0x1D6DA] = stub0("acm_i2s_reinit")
     emu.custom_hooks[FLASH + 0x308CA] = on_cm_write
     emu.custom_hooks[FLASH + 0x307B8] = on_cm_sync
     emu.custom_hooks[FLASH + 0x21020] = on_set_vol
-    emu.custom_hooks[FLASH + 0x0C014] = stub0("uac_mute")
+    emu.custom_hooks[FLASH + 0x0C014] = on_uac_mute
     emu.custom_hooks[FLASH + 0x28560] = stub0("led_update")
     emu.custom_hooks[FLASH + 0x5D9BE] = lambda e, _a: (e.ret(2), True)[1]
 
@@ -1341,6 +1356,38 @@ def _case_u02_module_b_hid_and_flash(xcod: bytes, is_full: bool, profile_id: int
     emu_m3.run(FLASH + 0x1EE3C, stop=FLASH + 0x1EE4E)
     assert emu_m3.read_u(0x4E4C0) == 6, f"M3 未将 MODE 19 激活为 6：{emu_m3.read_u(0x4E4C0)}"
 
+    # Mode != 19（MODE == 7 AUX）负向分支：M3 不得改写非等待态模式
+    emu_m3_neg = RV32Emulator(xcod)
+    emu_m3_neg.write_u(0x4E4C0, 7, 1)
+    emu_m3_neg.u.reg_write(S0, 0x4E4C0)
+    emu_m3_neg.u.reg_write(A0, 1)
+    emu_m3_neg.run(FLASH + 0x1EE3C, stop=FLASH + 0x1EE4E)
+    assert emu_m3_neg.read_u(0x4E4C0) == 7, (
+        f"M3 在 MODE==7 时不得误改写：{emu_m3_neg.read_u(0x4E4C0)}"
+    )
+
+    # 端到端状态转换：AUX(MODE=7) -> HID 0x2D 切 USB 写 MODE=19 -> 重复 0x2D USB 幂等 -> M3 激活为 MODE=6
+    emu.calls.clear()
+    assert emu.read_u(0x4E4C0) == 7
+    reply, msgs = send_hid(bytes([HID_REPORT_ID, HID_OP_WRITE, 0x2D, 0x01, 0x01]))
+    assert reply is None and not msgs and emu.read_u(0x4E4C0) == 19, (
+        f"HID 0x2D 切 USB 应写入 MODE=19，实际：{emu.read_u(0x4E4C0)}"
+    )
+    reply, msgs = send_hid(bytes([HID_REPORT_ID, HID_OP_WRITE, 0x2D, 0x01, 0x01]))
+    assert reply is None and not msgs and not emu.calls and emu.read_u(0x4E4C0) == 19, (
+        f"MODE=19 下重复下发 HID 0x2D USB 必须保持幂等：{emu.read_u(0x4E4C0)}"
+    )
+    emu.u.reg_write(S0, 0x4E4C0)
+    emu.u.reg_write(A0, 1)
+    emu.run(FLASH + 0x1EE3C, stop=FLASH + 0x1EE4E)
+    assert emu.read_u(0x4E4C0) == 6, (
+        f"HID 0x2D->MODE 19 后经 M3 应激活为 MODE=6，实际：{emu.read_u(0x4E4C0)}"
+    )
+    reply, msgs = send_hid(bytes([HID_REPORT_ID, HID_OP_WRITE, 0x2D, 0x01, 0x01]))
+    assert reply is None and not msgs and emu.read_u(0x4E4C0) == 6, (
+        f"MODE=6 下重复下发 HID 0x2D USB 必须保持幂等：{emu.read_u(0x4E4C0)}"
+    )
+
     extra: dict[str, object] = {}
     if is_full:
         # HID 0x39 AUTO_SLEEP（SET 1 -> GET 4B 80 39 01 01）
@@ -1358,12 +1405,19 @@ def _case_u02_module_b_hid_and_flash(xcod: bytes, is_full: bool, profile_id: int
         r2e_on, _ = send_hid(bytes([HID_REPORT_ID, HID_OP_READ, 0x2E, 0x00]))
         assert r2e_on is not None and r2e_on[:6] == bytes([0x4B, 0x80, 0x2E, 0x02, 0x01, 30])
 
-        # HID 0x24 易失主音量与静音（零 Flash 写盘）
+        # HID 0x24 易失主音量与静音（零 Flash 写盘，验证冷启 SPK_MUTE_LO=1 且 0x4E575[1]=0 时上报 muted=0）
+        emu.write_u(0x4E4F1, 12, 1)
+        emu.write_u(0x4E56D, 1, 1)
+        emu.write_u(0x4E575, 0x00, 1)
+        emu.write_u(0x6200C, 0, 1)
+        r24_boot, _ = send_hid(bytes([HID_REPORT_ID, HID_OP_READ, 0x24, 0x00]))
+        assert r24_boot is not None and r24_boot[:7] == bytes([0x4B, 0x80, 0x24, 0x03, 12, 0, 16])
         emu.calls.clear()
         send_hid(bytes([HID_REPORT_ID, HID_OP_WRITE, 0x24, 0x02, 12, 1]))
         assert emu.calls.get("bsp_set_volume") == [(12,)]
         assert len(emu.calls.get("uac_mute", [])) == 1
         assert "cm_sync" not in emu.calls
+        assert (emu.read_u(0x4E575) & 0x02) == 0x02
         r24, _ = send_hid(bytes([HID_REPORT_ID, HID_OP_READ, 0x24, 0x00]))
         assert r24 is not None and r24[:7] == bytes([0x4B, 0x80, 0x24, 0x03, 12, 1, 16])
 
@@ -1736,7 +1790,21 @@ def _case_u04_guard_v2_and_gaia_f31(xcod: bytes, is_full: bool, profile_id: int)
     )[2]
     emu_g.custom_hooks[FLASH + 0x307B8] = lambda e, _a: (e.record("cm_sync"), e.ret(0), True)[2]
     emu_g.custom_hooks[FLASH + 0x21020] = lambda e, _a: (e.write_u(0x4E4F1, e.u.reg_read(A0) & 0xFF, 1), e.ret(0), True)[2]
-    emu_g.custom_hooks[FLASH + 0x0C014] = lambda e, _a: (e.ret(0), True)[1]
+    def on_uac_mute_g(e: RV32Emulator, _a: int) -> bool:
+        m = e.u.reg_read(A0) & 0xFF
+        flags = e.read_u(0x4E575)
+        if m:
+            if (flags & 0x02) == 0:
+                e.write_u(0x4E575, flags | 0x02, 1)
+                e.write_u(0x4E56D, 1, 1)
+        else:
+            if (flags & 0x02) != 0:
+                e.write_u(0x4E575, flags & ~0x02, 1)
+                e.write_u(0x4E56D, 0, 1)
+        e.ret(0)
+        return True
+
+    emu_g.custom_hooks[FLASH + 0x0C014] = on_uac_mute_g
     emu_g.custom_hooks[FLASH + 0x28560] = lambda e, _a: (e.ret(0), True)[1]
 
     def send_f31(op: int, payload: bytes = b"") -> bytes:
@@ -2477,7 +2545,15 @@ def create_v2_harness(xcod: bytes) -> tuple[RV32Emulator, dict[str, object]]:
 
     def on_uac_mute(e: RV32Emulator, _a: int) -> bool:
         m = e.u.reg_read(A0) & 0xFF
-        e.write_u(0x4E56D, m, 1)
+        flags = e.read_u(0x4E575)
+        if m:
+            if (flags & 0x02) == 0:
+                e.write_u(0x4E575, flags | 0x02, 1)
+                e.write_u(0x4E56D, 1, 1)
+        else:
+            if (flags & 0x02) != 0:
+                e.write_u(0x4E575, flags & ~0x02, 1)
+                e.write_u(0x4E56D, 0, 1)
         e.record("uac_mute", m)
         e.ret(0)
         return True
@@ -2686,7 +2762,9 @@ def _case_u07_adversarial_boundary_matrix(
         emu.write_u(0x4E551, 0, 1)
         emu.write_u(0x4E54C, 0, 1)
         emu.write_u(0x4E557, 0, 1)
-        emu.write_u(0x4E56D, 0, 1)
+        # 真实 sys_init (0x10024BD2..0x10024BEE)：清零 0x4E575 (sys_cb.mute bit1=0) 并立即置位 SPK_MUTE_LO 0x4E56D=1
+        emu.write_u(0x4E56D, 1, 1)
+        emu.write_u(0x4E575, 0, 1)
         emu.write_u(0x6200C, 0, 1)
         emu.write_u(0x4E514, 0xFFFFFFFF, 4)
         emu.write_u(0x4E50C, 9000, 4)
@@ -2743,14 +2821,14 @@ def _case_u07_adversarial_boundary_matrix(
             ok, rsp = _run_vol(ch, bytes([0xFE, delta & 0xFF]))
             assert ok and emu_vol.read_u(0x4E4F1) == 0 and "cm_sync" not in emu_vol.calls
             if rsp:
-                assert rsp == bytes([0x00, 0x1D, 0x3F, 0x04, 0, emu_vol.read_u(0x4E56D)])
+                assert rsp == bytes([0x00, 0x1D, 0x3F, 0x04, 0, (emu_vol.read_u(0x4E575) >> 1) & 1])
         # 上溢钳位：cur=16 + (+1 / +16) -> 16
         for delta in (1, 16):
             emu_vol.write_u(0x4E4F1, 16, 1)
             ok, rsp = _run_vol(ch, bytes([0xFE, delta & 0xFF]))
             assert ok and emu_vol.read_u(0x4E4F1) == 16 and "cm_sync" not in emu_vol.calls
             if rsp:
-                assert rsp == bytes([0x00, 0x1D, 0x3F, 0x04, 16, emu_vol.read_u(0x4E56D)])
+                assert rsp == bytes([0x00, 0x1D, 0x3F, 0x04, 16, (emu_vol.read_u(0x4E575) >> 1) & 1])
         # delta=0 不改值
         emu_vol.write_u(0x4E4F1, 9, 1)
         ok, rsp = _run_vol(ch, bytes([0xFE, 0]))
@@ -2762,38 +2840,43 @@ def _case_u07_adversarial_boundary_matrix(
             assert emu_vol.read_u(0x4E4F1) == 9 and "bsp_set_volume" not in emu_vol.calls and "cm_sync" not in emu_vol.calls
             if ch == "ble":
                 assert not ok and rsp == bytes([0x00, 0x1D, 0x3F, 0x84, 0x05])
-        # muted + delta=+1 + unmute_on_up=1 / 省略 -> 自动解除静音
+        # muted (0x4E575 bit1=1) + delta=+1 + unmute_on_up=1 / 省略 -> 自动解除静音（保留其它标志位 0x49）
         for payload in (bytes([0xFE, 1, 1]), bytes([0xFE, 1])):
             emu_vol.write_u(0x4E4F1, 5, 1)
+            emu_vol.write_u(0x4E575, 0x4B, 1)
             emu_vol.write_u(0x4E56D, 1, 1)
             emu_vol.write_u(0x6200C, 1, 1)
             ok, rsp = _run_vol(ch, payload)
-            assert ok and emu_vol.read_u(0x4E4F1) == 6 and emu_vol.read_u(0x4E56D) == 0 and emu_vol.read_u(0x6200C) == 0
+            assert ok and emu_vol.read_u(0x4E4F1) == 6 and emu_vol.read_u(0x4E575) == 0x49
+            assert emu_vol.read_u(0x4E56D) == 0 and emu_vol.read_u(0x6200C) == 0
             assert emu_vol.calls.get("uac_mute") == [(0,)] and "cm_sync" not in emu_vol.calls
             if rsp:
                 assert rsp == bytes([0x00, 0x1D, 0x3F, 0x04, 6, 0])
         # muted + delta=+1 + unmute_on_up=0 -> 保持静音
         emu_vol.write_u(0x4E4F1, 5, 1)
+        emu_vol.write_u(0x4E575, 0x02, 1)
         emu_vol.write_u(0x4E56D, 1, 1)
         emu_vol.write_u(0x6200C, 1, 1)
         ok, rsp = _run_vol(ch, bytes([0xFE, 1, 0]))
-        assert ok and emu_vol.read_u(0x4E4F1) == 6 and emu_vol.read_u(0x4E56D) == 1 and "uac_mute" not in emu_vol.calls
+        assert ok and emu_vol.read_u(0x4E4F1) == 6 and emu_vol.read_u(0x4E575) == 0x02 and "uac_mute" not in emu_vol.calls
         # muted + delta=-1 -> 保持静音
         emu_vol.write_u(0x4E4F1, 5, 1)
+        emu_vol.write_u(0x4E575, 0x02, 1)
         emu_vol.write_u(0x4E56D, 1, 1)
         emu_vol.write_u(0x6200C, 1, 1)
         ok, rsp = _run_vol(ch, bytes([0xFE, (-1) & 0xFF]))
-        assert ok and emu_vol.read_u(0x4E4F1) == 4 and emu_vol.read_u(0x4E56D) == 1 and "uac_mute" not in emu_vol.calls
-        # 0xFF mute=2 原子翻转 0 -> 1 -> 0（不改动主音量）
+        assert ok and emu_vol.read_u(0x4E4F1) == 4 and emu_vol.read_u(0x4E575) == 0x02 and "uac_mute" not in emu_vol.calls
+        # 0xFF mute=2 原子翻转 0 -> 1 -> 0（不改动主音量，即使初始 0x4E56D=1 如真实冷启态！）
         emu_vol.write_u(0x4E4F1, 7, 1)
-        emu_vol.write_u(0x4E56D, 0, 1)
+        emu_vol.write_u(0x4E575, 0x00, 1)
+        emu_vol.write_u(0x4E56D, 1, 1)
         emu_vol.write_u(0x6200C, 0, 1)
         ok, rsp = _run_vol(ch, bytes([0xFF, 2]))
-        assert ok and emu_vol.read_u(0x4E4F1) == 7 and emu_vol.read_u(0x4E56D) == 1 and "bsp_set_volume" not in emu_vol.calls
+        assert ok and emu_vol.read_u(0x4E4F1) == 7 and emu_vol.read_u(0x4E575) == 0x02 and "bsp_set_volume" not in emu_vol.calls
         if rsp:
             assert rsp == bytes([0x00, 0x1D, 0x3F, 0x04, 7, 1])
         ok, rsp = _run_vol(ch, bytes([0xFF, 2]))
-        assert ok and emu_vol.read_u(0x4E4F1) == 7 and emu_vol.read_u(0x4E56D) == 0 and "bsp_set_volume" not in emu_vol.calls
+        assert ok and emu_vol.read_u(0x4E4F1) == 7 and emu_vol.read_u(0x4E575) == 0x00 and emu_vol.read_u(0x4E56D) == 0 and "bsp_set_volume" not in emu_vol.calls
         if rsp:
             assert rsp == bytes([0x00, 0x1D, 0x3F, 0x04, 7, 0])
         # 0xFF mute=3 / 0xFF / 截断 len=1 与 0xFE 截断 len=1 / unmute_on_up>=2、vol=17/253、vol=10 mute=3、persist=2 全部拒绝
@@ -2813,10 +2896,11 @@ def _case_u07_adversarial_boundary_matrix(
             bytes([10, 0xFF, 2]),
         ):
             emu_vol.write_u(0x4E4F1, 7, 1)
+            emu_vol.write_u(0x4E575, 0x02, 1)
             emu_vol.write_u(0x4E56D, 1, 1)
             emu_vol.write_u(0x6200C, 1, 1)
             ok, rsp = _run_vol(ch, bad_payload)
-            assert emu_vol.read_u(0x4E4F1) == 7 and emu_vol.read_u(0x4E56D) == 1 and emu_vol.read_u(0x6200C) == 1
+            assert emu_vol.read_u(0x4E4F1) == 7 and emu_vol.read_u(0x4E575) == 0x02 and emu_vol.read_u(0x4E56D) == 1 and emu_vol.read_u(0x6200C) == 1
             assert "bsp_set_volume" not in emu_vol.calls and "uac_mute" not in emu_vol.calls and "cm_sync" not in emu_vol.calls
             if ch == "ble":
                 assert not ok and rsp == bytes([0x00, 0x1D, 0x3F, 0x84, 0x05])
@@ -2827,11 +2911,110 @@ def _case_u07_adversarial_boundary_matrix(
         assert ok and emu_vol.read_u(0x4E4F1) == 10 and len(emu_vol.calls.get("cm_sync", [])) == 1
         assert (4, 1) in emu_vol.calls.get("cm_write", [])
         # vol=11 mute=2 (abs + 原子静音翻转)
-        emu_vol.write_u(0x4E56D, 0, 1)
+        emu_vol.write_u(0x4E575, 0x00, 1)
+        emu_vol.write_u(0x4E56D, 1, 1)
         emu_vol.write_u(0x6200C, 0, 1)
         ok, rsp = _run_vol(ch, bytes([11, 2]))
-        assert ok and emu_vol.read_u(0x4E4F1) == 11 and emu_vol.read_u(0x4E56D) == 1 and "cm_sync" not in emu_vol.calls
+        assert ok and emu_vol.read_u(0x4E4F1) == 11 and emu_vol.read_u(0x4E575) == 0x02 and "cm_sync" not in emu_vol.calls
     total_abi_calls += emu_vol.abi_checked_calls
+
+    # =========================================================================
+    # Matrix A-Boot：真实 sys_init 冷启态 + 原厂 0x1000C014 / 0x100246E0 / 0x10024716 / 0x1002474A / 0x100041BA 实代码回归
+    # =========================================================================
+    emu_bm, _ = _make_harness()
+    # 移除 0x1000C014 桩，直接执行原厂 stock_uac_mute -> hw_spk_mute (0x100246E0) / hw_spk_unmute (0x10024716)，
+    # 仅桩化深层 Mask ROM DAC 静音与数字音量叶函数（0x000E08B8 / 0x000E07D6 / 0x1002DACE）。
+    emu_bm.custom_hooks.pop(FLASH + 0x0C014, None)
+    for rom_va, rname in ((0x000E08B8, "rom_dac_mute"), (0x000E07D6, "rom_dac_unmute")):
+        emu_bm.u.mem_write(rom_va, b"\x82\x80")
+        emu_bm.custom_hooks[rom_va] = lambda e, _a, _n=rname: (e.record(_n), e.ret(0), True)[2]
+    emu_bm.custom_hooks[FLASH + 0x2DACE] = lambda e, _a: (
+        e.record("dac_vol_apply", e.u.reg_read(A0) & 0xFF),
+        e.ret(0),
+        True,
+    )[2]
+
+    def _stock_mute_getter() -> int:
+        emu_bm.run(FLASH + 0x041BA, stop=DONE, seed_sentinels=True)
+        return emu_bm.u.reg_read(A0) & 0xFF
+
+    boot_mute_cases = 0
+    # 1) 真实 sys_init (0x10024BD2..0x10024BEE) 态：0x4E56D=1, 0x4E575=0x00 (含无关标志位 0x49), 0x6200C=0
+    for init_flags in (0x00, 0x49):
+        emu_bm.calls.clear()
+        emu_bm.write_u(0x4E4F1, 8, 1)
+        emu_bm.write_u(0x4E4FD, 8, 1)
+        emu_bm.write_u(0x4E56D, 1, 1)
+        emu_bm.write_u(0x4E575, init_flags, 1)
+        emu_bm.write_u(0x6200C, 0, 1)
+        assert _stock_mute_getter() == 0
+        f31_snap = _f31(emu_bm, 0x07)
+        assert len(f31_snap) == 20 and f31_snap[4 + 4] == 8 and f31_snap[4 + 5] == 0, (
+            f"冷启 0x4E56D=1,0x4E575={init_flags:#04x} 下 F31 op 0x07 误报 muted={f31_snap[9]}"
+        )
+        hid_snap = _hid(emu_bm, bytes([0x4B, 0x80, 0x26, 0x00]))
+        assert hid_snap is not None and hid_snap[4 + 4] == 8 and hid_snap[4 + 5] == 0, (
+            f"冷启 0x4E56D=1,0x4E575={init_flags:#04x} 下 HID 0x26 误报 muted={hid_snap[9]}"
+        )
+        assert _f31(emu_bm, 0x03) == bytes([0x00, 0x1D, 0x3F, 0x03, 8, 0, 16])
+        r24_g = _hid(emu_bm, bytes([0x4B, 0x80, 0x24, 0x00]))
+        assert r24_g is not None and r24_g[:7] == bytes([0x4B, 0x80, 0x24, 0x03, 8, 0, 16])
+        # 冷启态音量步进 (+1, unmute_on_up=1) 不应误触发 hw_spk_unmute
+        r_up = _f31(emu_bm, 0x04, bytes([0xFE, 1, 1]))
+        assert r_up == bytes([0x00, 0x1D, 0x3F, 0x04, 9, 0])
+        assert "rom_dac_unmute" not in emu_bm.calls and emu_bm.read_u(0x4E575) == init_flags
+        boot_mute_cases += 1
+
+    # 2) 冷启态首次静音翻转 (0xFF, 2) 必须真正执行原厂 0x100246E0 将 0 -> 1（保留无关位 0x49）
+    emu_bm.calls.clear()
+    emu_bm.write_u(0x4E4F1, 8, 1)
+    emu_bm.write_u(0x4E4FD, 8, 1)
+    emu_bm.write_u(0x4E56D, 1, 1)
+    emu_bm.write_u(0x4E575, 0x49, 1)
+    emu_bm.write_u(0x6200C, 0, 1)
+    r_tog = _f31(emu_bm, 0x04, bytes([0xFF, 2]))
+    assert r_tog == bytes([0x00, 0x1D, 0x3F, 0x04, 8, 1])
+    assert emu_bm.read_u(0x4E575) == 0x4B and emu_bm.read_u(0x6200C) == 1 and emu_bm.read_u(0x4E56D) == 1
+    assert len(emu_bm.calls.get("rom_dac_mute", [])) == 1
+    assert emu_bm.calls.get("dac_vol_apply") == [(0,)]
+    assert _stock_mute_getter() == 1 and _f31(emu_bm, 0x07)[4 + 5] == 1
+    hid_m = _hid(emu_bm, bytes([0x4B, 0x80, 0x26, 0x00]))
+    assert hid_m is not None and hid_m[4 + 5] == 1
+    boot_mute_cases += 1
+
+    # 3) 提示音期间原厂 0x100236C2 临时清 0x4E56D=0（但 0x4E575 bit1 仍为 1）：快照必须持续报 muted == 1
+    emu_bm.write_u(0x4E56D, 0, 1)
+    assert _stock_mute_getter() == 1 and _f31(emu_bm, 0x07)[4 + 5] == 1
+    hid_pt = _hid(emu_bm, bytes([0x4B, 0x80, 0x26, 0x00]))
+    assert hid_pt is not None and hid_pt[4 + 5] == 1
+    emu_bm.write_u(0x4E56D, 1, 1)
+    boot_mute_cases += 1
+
+    # 4) 执行原厂 0x1002474A（仅清 0x4E575 bit1，留 0x4E56D == 1）：F31 op 0x07 / HID 0x26 必须立即报 muted == 0
+    emu_bm.calls.clear()
+    emu_bm.run(FLASH + 0x2474A, stop=DONE, seed_sentinels=True)
+    assert emu_bm.read_u(0x4E575) == 0x49 and emu_bm.read_u(0x4E56D) == 1
+    assert emu_bm.calls.get("dac_vol_apply") == [(8,)]
+    assert _stock_mute_getter() == 0 and _f31(emu_bm, 0x07)[4 + 5] == 0
+    hid_clr = _hid(emu_bm, bytes([0x4B, 0x80, 0x26, 0x00]))
+    assert hid_clr is not None and hid_clr[4 + 5] == 0
+    boot_mute_cases += 1
+
+    # 5) 显式 v2_apply_mute(1) / v2_apply_mute(0)（经真实 0x1000C014 -> 0x100246E0 / 0x10024716）干净置/清 0x4E575 bit1
+    emu_bm.calls.clear()
+    r_m1 = _f31(emu_bm, 0x04, bytes([0xFF, 1]))
+    assert r_m1 == bytes([0x00, 0x1D, 0x3F, 0x04, 8, 1])
+    assert emu_bm.read_u(0x4E575) == 0x4B and emu_bm.read_u(0x6200C) == 1 and emu_bm.read_u(0x4E56D) == 1
+    assert len(emu_bm.calls.get("rom_dac_mute", [])) == 1
+    emu_bm.calls.clear()
+    r_m0 = _f31(emu_bm, 0x04, bytes([0xFF, 0]))
+    assert r_m0 == bytes([0x00, 0x1D, 0x3F, 0x04, 8, 0])
+    assert emu_bm.read_u(0x4E575) == 0x49 and emu_bm.read_u(0x6200C) == 0 and emu_bm.read_u(0x4E56D) == 0
+    assert len(emu_bm.calls.get("rom_dac_unmute", [])) == 1
+    assert emu_bm.calls.get("dac_vol_apply") == [(8,)]
+    assert _stock_mute_getter() == 0
+    boot_mute_cases += 1
+    total_abi_calls += emu_bm.abi_checked_calls
 
     # =========================================================================
     # Matrix B：持久 vs 临时全矩阵 + 4 种 NVRAM 损坏冷启零写入 + 强制临时归零
@@ -2994,14 +3177,18 @@ def _case_u07_adversarial_boundary_matrix(
     assert (emu_p.read_u(0x17E4E, 2) & 0x0040) == 0 and emu_p.read_u(0x17E4E, 2) == 0x0005
     persist_cases += 2
 
-    # B8) 强制仅临时态冷启归零：mono / off_timer / mute / v2_debug_armed
+    # B8) 强制仅临时态冷启归零：mono / off_timer / mute (0x4E575 bit1) / v2_debug_armed
     emu_p.write_u(0x2BBF5, 1, 1)
     emu_p.write_u(0x2BBF4, 1, 1)
+    emu_p.write_u(0x4E575, 0x02, 1)
     emu_p.write_u(0x4E56D, 1, 1)
     emu_p.write_u(0x4E514, 1800, 4)
     _cold_boot(emu_p, st_p)
     assert emu_p.read_u(0x2BBF5) == 0 and emu_p.read_u(0x2BBF4) == 0
-    assert emu_p.read_u(0x4E56D) == 0 and emu_p.read_u(0x4E514, 4) == 0xFFFFFFFF
+    assert (emu_p.read_u(0x4E575) & 0x02) == 0 and emu_p.read_u(0x4E56D) == 1 and emu_p.read_u(0x4E514, 4) == 0xFFFFFFFF
+    assert _f31(emu_p, 0x07)[4 + 5] == 0
+    r26_b8 = _hid(emu_p, bytes([0x4B, 0x80, 0x26, 0x00]))
+    assert r26_b8 is not None and r26_b8[4 + 5] == 0
 
     # B9) v2_cfg_t 与 v2_cfg_ext 四种损坏态冷启 0 次 Flash 写入
     good_c0 = bytearray(fot_tool.encode_v2_cfg(fot_tool.V2Cfg(flags=0x03, sleep_timeout_sec=120)))
@@ -3568,6 +3755,7 @@ def _case_u07_adversarial_boundary_matrix(
     return {
         "abi_sp_s0_s11_verified_calls": total_abi_calls,
         "vol_boundary_cases": vol_cases,
+        "boot_mute_real_stock_cases": boot_mute_cases,
         "persist_vs_temp_cases": persist_cases,
         "nvram_corruption_zero_write_cases": corruption_cases,
         "mono_popfree_and_bal_reapply_ok": True,

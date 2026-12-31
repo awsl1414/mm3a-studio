@@ -17,7 +17,8 @@ import {
   type Mm3aPresetCategory,
   type VolumeAdaptationAdvice,
 } from '../../lib/mm3a-peq-presets';
-import { deviceStore, eqWorkbenchStore, i18nStore } from '../../lib/stores';
+import { deviceStore, eqWorkbenchStore } from '../../lib/stores';
+import { useViewI18n } from '../../lib/view-active-context';
 import { LiquidGlassSegment } from '../ui';
 import MiniCurveSparkline from './MiniCurveSparkline.svelte';
 
@@ -44,7 +45,8 @@ const QUICK_COLLAPSED_PRESET_IDS = [
 let selectedCategory = $state<PresetFilterCategory>('all');
 let dismissedAdvice = $state<VolumeAdaptationAdvice | null>(null);
 
-let m = $derived(i18nStore.m);
+const viewI18n = useViewI18n();
+let m = $derived(viewI18n.m);
 let sampleRateHz = $derived(deviceStore.snapshot.stream.sampleRateHz);
 
 let filteredPresets = $derived<readonly Mm3aCuratedPreset[]>(

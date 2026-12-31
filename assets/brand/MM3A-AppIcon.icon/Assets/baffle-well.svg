@@ -1,67 +1,155 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
-  <title>MM3A Acoustic Baffle Base</title>
+  <title>MM3A Sculpted CNC Acoustic Baffle Base</title>
   <defs>
-    <!-- Subtle overhead sapphire-slate studio lighting on anodized faceplate -->
-    <radialGradient id="baffleSheen" cx="512" cy="280" r="560" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#334268" stop-opacity="0.42" />
-      <stop offset="55%" stop-color="#1b2338" stop-opacity="0.16" />
-      <stop offset="100%" stop-color="#0b0e16" stop-opacity="0" />
+    <!-- Subtle overhead studio key light on anodized obsidian-titanium chassis -->
+    <radialGradient id="chassisKeyLight" cx="512" cy="150" r="680" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#64748b" stop-opacity="0.22" />
+      <stop offset="46%" stop-color="#334155" stop-opacity="0.09" />
+      <stop offset="100%" stop-color="#000000" stop-opacity="0" />
     </radialGradient>
 
-    <!-- Tweeter acoustic dome recess -->
-    <radialGradient id="tweeterDome" cx="496" cy="232" r="64" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#2b354e" />
-      <stop offset="55%" stop-color="#121724" />
-      <stop offset="100%" stop-color="#07090f" />
+    <!-- Semi-transparent recessed CNC inner acoustic baffle plate (adapts seamlessly to Default & Dark modes) -->
+    <linearGradient id="bafflePlate" x1="512" y1="76" x2="512" y2="948" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#090c14" stop-opacity="0.34" />
+      <stop offset="50%" stop-color="#05070d" stop-opacity="0.44" />
+      <stop offset="100%" stop-color="#020308" stop-opacity="0.54" />
+    </linearGradient>
+
+    <!-- Precision hairline CNC chamfer catchlight (top specular, recessed bottom) -->
+    <linearGradient id="baffleChamfer" x1="512" y1="76" x2="512" y2="948" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.14" />
+      <stop offset="26%" stop-color="#cbd5e1" stop-opacity="0.05" />
+      <stop offset="76%" stop-color="#000000" stop-opacity="0.28" />
+      <stop offset="100%" stop-color="#94a3b8" stop-opacity="0.08" />
+    </linearGradient>
+
+    <!-- Concave acoustic waveguide recess rim lighting -->
+    <linearGradient id="tweeterConcaveRim" x1="512" y1="122" x2="512" y2="314" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#000000" stop-opacity="0.88" />
+      <stop offset="50%" stop-color="#334155" stop-opacity="0.12" />
+      <stop offset="100%" stop-color="#e2e8f0" stop-opacity="0.22" />
+    </linearGradient>
+    <linearGradient id="wooferConcaveRim" x1="512" y1="330" x2="512" y2="810" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#000000" stop-opacity="0.90" />
+      <stop offset="48%" stop-color="#334155" stop-opacity="0.10" />
+      <stop offset="100%" stop-color="#e2e8f0" stop-opacity="0.20" />
+    </linearGradient>
+
+    <!-- Stepped acoustic tweeter waveguide dish -->
+    <radialGradient id="tweeterDish" cx="512" cy="232" r="102" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#04050a" />
+      <stop offset="68%" stop-color="#0b0f1a" />
+      <stop offset="92%" stop-color="#171f31" />
+      <stop offset="100%" stop-color="#090c14" />
     </radialGradient>
 
-    <!-- Woofer carbon acoustic cone -->
-    <radialGradient id="wooferCone" cx="484" cy="576" r="228" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#1d2436" />
-      <stop offset="52%" stop-color="#0f131f" />
-      <stop offset="86%" stop-color="#080a11" />
-      <stop offset="100%" stop-color="#040509" />
+    <!-- Matte-satin silk-dome tweeter (broad diffused studio shading, non-glassy) -->
+    <radialGradient id="tweeterDome" cx="502" cy="204" r="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#323d56" />
+      <stop offset="34%" stop-color="#1b2234" />
+      <stop offset="72%" stop-color="#0c101a" />
+      <stop offset="100%" stop-color="#05070c" />
     </radialGradient>
 
-    <!-- Woofer center dust cap -->
-    <radialGradient id="dustCap" cx="494" cy="596" r="76" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#303b56" />
-      <stop offset="50%" stop-color="#141927" />
-      <stop offset="100%" stop-color="#07090f" />
+    <!-- Mid-woofer outer CNC cavity -->
+    <radialGradient id="wooferWell" cx="512" cy="588" r="248" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#030409" />
+      <stop offset="84%" stop-color="#080b13" />
+      <stop offset="96%" stop-color="#141b2a" />
+      <stop offset="100%" stop-color="#080b13" />
     </radialGradient>
 
-    <!-- Subtle cyan ambient glow around status LED -->
-    <radialGradient id="ledHalo" cx="710" cy="248" r="74" gradientUnits="userSpaceOnUse">
+    <!-- Sculpted matte acoustic rubber half-roll surround -->
+    <radialGradient id="rubberSurround" cx="512" cy="570" r="199" gradientUnits="userSpaceOnUse">
+      <stop offset="78%" stop-color="#04060b" />
+      <stop offset="85%" stop-color="#131927" />
+      <stop offset="90%" stop-color="#222c42" />
+      <stop offset="95%" stop-color="#0e121e" />
+      <stop offset="100%" stop-color="#03050a" />
+    </radialGradient>
+
+    <!-- Deep sculpted graphite-carbon acoustic cone -->
+    <radialGradient id="wooferCone" cx="500" cy="540" r="192" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#06080f" />
+      <stop offset="34%" stop-color="#121827" />
+      <stop offset="68%" stop-color="#1f283d" />
+      <stop offset="88%" stop-color="#111624" />
+      <stop offset="100%" stop-color="#05070d" />
+    </radialGradient>
+
+    <!-- Directional acoustic cone sheen -->
+    <linearGradient id="coneSheen" x1="390" y1="450" x2="634" y2="690" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#000000" stop-opacity="0.46" />
+      <stop offset="48%" stop-color="#000000" stop-opacity="0.06" />
+      <stop offset="85%" stop-color="#94a3b8" stop-opacity="0.15" />
+      <stop offset="100%" stop-color="#e2e8f0" stop-opacity="0.09" />
+    </linearGradient>
+
+    <!-- Brushed dark-satin machined acoustic phase-plug dome (non-lens, satin titanium) -->
+    <radialGradient id="phasePlug" cx="498" cy="544" r="92" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#374463" />
+      <stop offset="30%" stop-color="#1c2437" />
+      <stop offset="68%" stop-color="#0d111c" />
+      <stop offset="100%" stop-color="#05070c" />
+    </radialGradient>
+
+    <!-- Subtle ice-cyan ambient reflection on bottom acoustic chin -->
+    <radialGradient id="lightbarGlow" cx="512" cy="874" r="164" gradientTransform="translate(512 874) scale(1 0.34) translate(-512 -874)" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.34" />
-      <stop offset="55%" stop-color="#0ea5e9" stop-opacity="0.10" />
+      <stop offset="48%" stop-color="#0ea5e9" stop-opacity="0.10" />
       <stop offset="100%" stop-color="#0284c7" stop-opacity="0" />
     </radialGradient>
+
+    <!-- Recessed CNC pill trough rim -->
+    <linearGradient id="slotRim" x1="512" y1="858" x2="512" y2="890" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#000000" stop-opacity="0.92" />
+      <stop offset="55%" stop-color="#334155" stop-opacity="0.14" />
+      <stop offset="100%" stop-color="#e2e8f0" stop-opacity="0.24" />
+    </linearGradient>
   </defs>
 
-  <!-- Overhead studio specular wash -->
-  <rect width="1024" height="1024" fill="url(#baffleSheen)" />
+  <!-- Overhead studio key light wash -->
+  <rect width="1024" height="1024" fill="url(#chassisKeyLight)" />
 
-  <!-- Tweeter recessed CNC housing well & silk dome -->
-  <circle cx="512" cy="248" r="98" fill="#06080f" fill-opacity="0.68" />
-  <circle cx="512" cy="248" r="98" stroke="#94a3b8" stroke-opacity="0.16" stroke-width="2" />
-  <circle cx="512" cy="248" r="58" fill="url(#tweeterDome)" />
-  <circle cx="502" cy="236" r="14" fill="#cbd5e1" fill-opacity="0.14" />
+  <!-- CNC-machined inner acoustic baffle plate (parallel concentric curvature with Apple squircle) -->
+  <rect x="74" y="74" width="876" height="876" rx="160" stroke="#000000" stroke-opacity="0.42" stroke-width="6" />
+  <rect x="76" y="76" width="872" height="872" rx="158" fill="url(#bafflePlate)" stroke="url(#baffleChamfer)" stroke-width="2.5" />
 
-  <!-- Woofer recessed CNC housing well & carbon cone -->
-  <circle cx="512" cy="616" r="264" fill="#05070d" fill-opacity="0.76" />
-  <circle cx="512" cy="616" r="264" stroke="#94a3b8" stroke-opacity="0.18" stroke-width="2.5" />
-  <circle cx="512" cy="616" r="204" fill="url(#wooferCone)" />
+  <!-- ================= TWEETER WAVEGUIDE ASSEMBLY (cx=512, cy=218) ================= -->
+  <circle cx="512" cy="218" r="96" fill="url(#tweeterDish)" />
+  <circle cx="512" cy="218" r="96" stroke="url(#tweeterConcaveRim)" stroke-width="3" />
+  <!-- Stepped waveguide contour -->
+  <circle cx="512" cy="218" r="84" stroke="#94a3b8" stroke-opacity="0.11" stroke-width="1.8" />
+  <!-- Deep silk-dome surround recess -->
+  <circle cx="512" cy="218" r="56" fill="#04060b" />
+  <!-- Satin silk-dome tweeter (diffused overhead acoustic satin highlight, zero webcam glint) -->
+  <circle cx="512" cy="218" r="46" fill="url(#tweeterDome)" />
+  <circle cx="512" cy="218" r="46" stroke="#64748b" stroke-opacity="0.16" stroke-width="1.4" />
+  <path d="M 482 204 A 34 34 0 0 1 542 204" stroke="#cbd5e1" stroke-opacity="0.20" stroke-width="2.8" stroke-linecap="round" />
 
-  <!-- Subtle concentric acoustic cone ribs -->
-  <circle cx="512" cy="616" r="172" stroke="#94a3b8" stroke-opacity="0.10" stroke-width="2" />
-  <circle cx="512" cy="616" r="144" stroke="#94a3b8" stroke-opacity="0.12" stroke-width="2" />
+  <!-- ================= MID-WOOFER ASSEMBLY (cx=512, cy=570) ================= -->
+  <!-- Outer CNC recessed baffle well (clean 16px CNC bridge below tweeter waveguide) -->
+  <circle cx="512" cy="570" r="240" fill="url(#wooferWell)" />
+  <circle cx="512" cy="570" r="240" stroke="url(#wooferConcaveRim)" stroke-width="3.5" />
+  <!-- Matte acoustic rubber half-roll surround -->
+  <circle cx="512" cy="570" r="199" fill="url(#rubberSurround)" />
+  <circle cx="512" cy="570" r="181" stroke="#94a3b8" stroke-opacity="0.13" stroke-width="2" />
+  <!-- Deep sculpted graphite-carbon acoustic cone -->
+  <circle cx="512" cy="570" r="165" fill="url(#wooferCone)" />
+  <circle cx="512" cy="570" r="165" fill="url(#coneSheen)" />
+  <!-- Concentric micro-turned acoustic cone ribs -->
+  <circle cx="512" cy="570" r="153" stroke="#cbd5e1" stroke-opacity="0.09" stroke-width="1.8" />
+  <circle cx="512" cy="570" r="138" stroke="#cbd5e1" stroke-opacity="0.11" stroke-width="1.8" />
+  <circle cx="512" cy="570" r="123" stroke="#cbd5e1" stroke-opacity="0.10" stroke-width="1.8" />
+  <circle cx="512" cy="570" r="108" stroke="#020308" stroke-opacity="0.58" stroke-width="3" />
+  <!-- Brushed dark-satin acoustic phase-plug dome -->
+  <circle cx="512" cy="570" r="79" fill="url(#phasePlug)" />
+  <circle cx="512" cy="570" r="79" stroke="#020308" stroke-opacity="0.72" stroke-width="3" />
+  <!-- Subtle concentric lathe-turned satin micro-ring & overhead sheen arc on phase plug -->
+  <circle cx="512" cy="570" r="52" stroke="#94a3b8" stroke-opacity="0.08" stroke-width="1.4" />
+  <path d="M 464 544 A 56 56 0 0 1 560 544" stroke="#e2e8f0" stroke-opacity="0.22" stroke-width="3.6" stroke-linecap="round" />
 
-  <!-- Center acoustic dust cap -->
-  <circle cx="512" cy="616" r="74" fill="url(#dustCap)" />
-  <path d="M 468 588 A 52 52 0 0 1 540 572" stroke="#e2e8f0" stroke-opacity="0.22" stroke-width="4" stroke-linecap="round" />
-
-  <!-- Status LED recessed bezel collar & soft studio halo -->
-  <circle cx="710" cy="248" r="74" fill="url(#ledHalo)" />
-  <circle cx="710" cy="248" r="45" fill="#060911" fill-opacity="0.82" />
-  <circle cx="710" cy="248" r="45" stroke="#94a3b8" stroke-opacity="0.18" stroke-width="2" />
+  <!-- ================= BOTTOM STATUS MICRO-LIGHTBAR CHIN (cx=512, cy=874) ================= -->
+  <ellipse cx="512" cy="874" rx="164" ry="52" fill="url(#lightbarGlow)" />
+  <rect x="416" y="858" width="192" height="32" rx="16" fill="#04060c" fill-opacity="0.94" stroke="url(#slotRim)" stroke-width="2.5" />
 </svg>

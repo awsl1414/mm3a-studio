@@ -13,10 +13,10 @@ interface BatchMeasureEntry {
 let pendingQueue: BatchMeasureEntry[] = [];
 let flushScheduled = false;
 
-function flushBatchQueue(): void {
-  flushScheduled = false;
-  const batch = pendingQueue;
-  pendingQueue = [];
+let pendingRafQueue: BatchMeasureEntry[] = [];
+let rafFlushScheduled = false;
+
+function runBatchEntries(batch: BatchMeasureEntry[]): void {
   if (batch.length === 0) return;
 
   const activeEntries: BatchMeasureEntry[] = [];
@@ -38,6 +38,20 @@ function flushBatchQueue(): void {
   }
 }
 
+function flushBatchQueue(): void {
+  flushScheduled = false;
+  const batch = pendingQueue;
+  pendingQueue = [];
+  runBatchEntries(batch);
+}
+
+function flushRafBatchQueue(): void {
+  rafFlushScheduled = false;
+  const batch = pendingRafQueue;
+  pendingRafQueue = [];
+  runBatchEntries(batch);
+}
+
 export function scheduleBatchMeasure<T>(read: () => T, write: (measured: T) => void): () => void {
   const entry: BatchMeasureEntry = {
     read: read as () => unknown,
@@ -49,6 +63,34 @@ export function scheduleBatchMeasure<T>(read: () => T, write: (measured: T) => v
   if (!flushScheduled) {
     flushScheduled = true;
     queueMicrotask(flushBatchQueue);
+  }
+
+  return () => {
+    entry.cancelled = true;
+  };
+}
+
+/**
+ * 下一动画帧合批 Read-Then-Write 测量器：
+ * 用于语言切换、尺寸响应等非首帧挂载后的重测，避免在 `onclick` 微任务内触发强制同步回流。
+ */
+export function scheduleRafBatchMeasure<T>(
+  read: () => T,
+  write: (measured: T) => void,
+): () => void {
+  if (typeof requestAnimationFrame !== 'function') {
+    return scheduleBatchMeasure(read, write);
+  }
+  const entry: BatchMeasureEntry = {
+    read: read as () => unknown,
+    write: write as (value: unknown) => void,
+    cancelled: false,
+  };
+  pendingRafQueue.push(entry);
+
+  if (!rafFlushScheduled) {
+    rafFlushScheduled = true;
+    requestAnimationFrame(flushRafBatchQueue);
   }
 
   return () => {

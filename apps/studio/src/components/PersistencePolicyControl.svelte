@@ -1,10 +1,11 @@
 <script lang="ts">
-import { deviceStore, i18nStore } from '../lib/stores';
+import { deviceStore } from '../lib/stores';
 import {
   policyEntryForTrack,
   type SwitchControlId,
   type SwitchPersistenceMode,
 } from '../lib/switch-policy';
+import { useViewI18n } from '../lib/view-active-context';
 import { LiquidGlassSegment } from './ui';
 
 interface Props {
@@ -15,7 +16,8 @@ interface Props {
 
 let { switchId, disabled = false, onModeChange }: Props = $props();
 
-let m = $derived(i18nStore.m);
+const viewI18n = useViewI18n();
+let m = $derived(viewI18n.m);
 let policyEntry = $derived(
   policyEntryForTrack(switchId, deviceStore.snapshot.firmwareTrack, {
     pureBle: deviceStore.isPureBleConnection,

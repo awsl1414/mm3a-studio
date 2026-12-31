@@ -15,7 +15,6 @@ import type {
   MascotPersonaId,
   MascotSize,
   NotificationPreferencesDto,
-  PatchProfileId,
   PeqBand,
   StudioSnapshotDto,
   StudioThemeId,
@@ -547,8 +546,6 @@ export const CUSTOM_THEME_TOKEN_KEYS: ReadonlyArray<keyof CustomThemeTokens> = [
   'accentAmber',
 ];
 
-export const PATCH_PROFILE_IDS: readonly PatchProfileId[] = ['v2-lite', 'v2-full', 'v2-debug'];
-
 /** Bluetrum A2DP SEID 编解码映射（与 `crates/mm3a-protocol` 保持一致）。 */
 export const BT_CODEC_CODES = {
   IDLE: 0,
@@ -784,7 +781,7 @@ export const INPUT_SOURCES: readonly InputSourceMeta[] = [
     shortLabel: 'USB',
     ledColorHex: '#f8fafc',
     ledRgb: [248, 250, 252],
-    ledDotClass: 'bg-led-usb',
+    ledDotClass: 'bg-led-usb ring-1 ring-studio-muted/35',
   },
   {
     id: 'Aux',
@@ -882,6 +879,12 @@ export function hexToRgb(hex: string): [number, number, number] {
     Number.parseInt(clean.slice(2, 4), 16),
     Number.parseInt(clean.slice(4, 6), 16),
   ];
+}
+
+export function isHighLuminanceHex(hex: string, threshold = 0.78): boolean {
+  if (!hex.startsWith('#')) return false;
+  const [r, g, b] = hexToRgb(hex);
+  return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255 > threshold;
 }
 
 export function volumeStepToDb(step: number): number {
@@ -1001,6 +1004,9 @@ export function capabilitiesForTrack(track: FirmwareTrack): DeviceCapabilities {
  * 首次握手完成前的保守离线壳状态（默认开启 Flash 保护防止误触发）。
  * 严禁在此处写入本地化占位中文；离线展示文本统一由渲染层按 `!connected` 从 `i18nStore.m` 派生。
  */
+/** 与 `crates/mm3a-protocol/src/nvram.rs::V2_FLAG_USB_KEEPALIVE` 对齐：USB 模式下保活 BLE 链路标志位（bit5）。 */
+export const V2_FLAG_USB_KEEPALIVE = 0x20;
+
 export function createDisconnectedSnapshot(): StudioSnapshotDto {
   return {
     revision: 0,

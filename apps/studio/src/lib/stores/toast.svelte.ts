@@ -100,10 +100,15 @@ export class ToastStore {
       notice.kind === 'community_preset_failed' ||
       notice.kind === 'linux_usb_auth_cancelled' ||
       notice.kind === 'ota_navigation_locked';
+    const isInfo = notice.kind === 'usb_keep_ble_auto_enabled';
     return this.push({
-      tone: isWarning ? 'warning' : 'success',
+      tone: isWarning ? 'warning' : isInfo ? 'info' : 'success',
       content: { kind: 'notice', notice },
-      durationMs: isWarning ? TOAST_TIMING_MS.WARNING : TOAST_TIMING_MS.SUCCESS,
+      durationMs: isWarning
+        ? TOAST_TIMING_MS.WARNING
+        : isInfo
+          ? TOAST_TIMING_MS.INFO
+          : TOAST_TIMING_MS.SUCCESS,
       dedupeKey: `notice:${notice.kind}`,
     });
   }

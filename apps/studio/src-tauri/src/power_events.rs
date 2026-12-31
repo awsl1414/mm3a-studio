@@ -15,7 +15,9 @@
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::Duration;
+#[cfg(any(desktop, test))]
+use std::time::{Instant, SystemTime};
 
 use mm3a_core::Mm3aController;
 use mm3a_transport::ActivationFence;
@@ -26,6 +28,7 @@ use crate::bridge::current_iso8601_utc;
 /// 系统唤醒后重新激活 `ActivationFence` 并重采设备身份前的标准稳定等待时长（1000 ms）。
 pub const DEFAULT_WAKE_SETTLE_MS: u64 = 1_000;
 /// 兜底挂钟跳变检测阈值（秒）：当墙钟相对单调时钟前跳达到该阈值，判定发生了系统休眠唤醒。
+#[cfg(any(desktop, test))]
 pub const DEFAULT_WALL_CLOCK_JUMP_THRESHOLD_SEC: u64 = 15;
 /// 向双窗口广播系统电源生命周期事件名。
 pub const POWER_LIFECYCLE_EVENT: &str = "studio://power-event";
@@ -51,6 +54,7 @@ pub enum PowerEventSource {
 }
 
 /// 标准化 OS 电源事件。
+#[cfg(any(desktop, test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PowerEvent {
@@ -150,6 +154,7 @@ impl PowerLifecycleCoordinator {
         )
     }
 
+    #[cfg(any(desktop, test))]
     pub fn set_monitoring_active(&self, active: bool) {
         if let Ok(mut st) = self.status.lock() {
             st.monitoring_active = active;
@@ -172,6 +177,7 @@ impl PowerLifecycleCoordinator {
     }
 
     /// 处理系统休眠：推进 `wake_epoch` 取消在途唤醒，并幂等失活 `ActivationFence`。
+    #[cfg(any(desktop, test))]
     pub fn handle_sleep(&self, source: PowerEventSource) -> PowerLifecycleStatusDto {
         self.wake_epoch.fetch_add(1, Ordering::SeqCst);
 
@@ -255,6 +261,7 @@ impl PowerLifecycleCoordinator {
 }
 
 /// 检测墙钟是否相对单调时钟发生大幅前跳（覆盖挂起/合盖唤醒的通用兜底检测）。
+#[cfg(any(desktop, test))]
 pub fn detect_wall_clock_sleep_jump(
     prev_mono: Instant,
     now_mono: Instant,

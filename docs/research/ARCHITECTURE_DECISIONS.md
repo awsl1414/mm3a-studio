@@ -1,6 +1,6 @@
 # MOONDROP MM3A 独立交叉审计、勘误总账与架构决策记录（ADRs）
 
-> **角色与审查标准**：本文档由独立决策与架构审查角色编写，针对前期逆向与工具研究产出的全部 11 份专题报告（[`reports/01`..`11`](../reports/)）及两套离线验证工具（[`tools/mm3a_fot_tool.py`](../tools/mm3a_fot_tool.py)、[`tools/mm3a_unicorn_verify.py`](../tools/mm3a_unicorn_verify.py)）进行交叉审计、冲突裁决与实证复核。
+> **角色与审查标准**：本文档由独立决策与架构审查角色编写，针对前期逆向与工具研究产出的全部 11 份专题报告（[`reports/01`..`11`](reports/)）及两套离线验证工具（[`firmware/tools/mm3a_fot_tool.py`](../../firmware/tools/mm3a_fot_tool.py)、[`firmware/tools/mm3a_unicorn_verify.py`](../../firmware/tools/mm3a_unicorn_verify.py)）进行交叉审计、冲突裁决与实证复核。
 > **基线与独立复测证明**：
 > - 仓库基线：`mm3a-research`（`main` 基线 `9be16af` / 工作树 `8ea60d9`），官方固件 `MM3A-1.2.5.fot`（`857,088` B，SHA-256 `e5e65eb57442ca1118b0a94057cb71356153391c5880666329cc04fe9c74a95e`）。
 > - 独立重跑 `mm3a_fot_tool.py inspect MM3A-1.2.5.fot`：退出码 `0`，全部完整性校验 `OK`（`XCOD` `622,080 B` SHA-256 `75cf16ef...`、`XRES` `224,768 B` SHA-256 `f44ca4d6...`、ROM Product ID `0xC6A3A868`、Boot Tag `QUEN`）。
@@ -208,5 +208,5 @@
 ## 参考证据索引
 
 - 权威总蓝图：[MM3A_RESEARCH_MASTER_BLUEPRINT.md](./MM3A_RESEARCH_MASTER_BLUEPRINT.md)
-- 离线验证工具与复测报告：[mm3a_fot_tool.py](../tools/mm3a_fot_tool.py)、[mm3a_unicorn_verify.py](../tools/mm3a_unicorn_verify.py)、[Report 09](../reports/09-offline-unicorn-verification.md)
-- 全套专题研究报告：[Report 01](../reports/01-mm3a-switch-firmware-analysis.md) | [Report 02](../reports/02-hid-protocol-and-clients-survey.md) | [Report 03](../reports/03-official-firmware-and-hardware-intel.md) | [Report 04](../reports/04-firmware-hid-uac-gaia-re.md) | [Report 05](../reports/05-firmware-audio-dsp-acm8625s-re.md) | [Report 06](../reports/06-firmware-3way-diff-sleep-power-usb-dfu.md) | [Report 07](../reports/07-official-apk-hub-xres-analysis.md) | [Report 08](../reports/08-fcc-hardware-teardown-verification.md) | [Report 09](../reports/09-offline-unicorn-verification.md) | [Report 10](../reports/10-hifi4-dsp-and-extended-features-re.md) | [Report 11](../reports/11-unified-firmware-v2-blueprint.md)
+- 离线验证工具与复测报告：[mm3a_fot_tool.py](../../firmware/tools/mm3a_fot_tool.py)、[mm3a_unicorn_verify.py](../../firmware/tools/mm3a_unicorn_verify.py)、[Report 09](reports/09-offline-unicorn-verification.md)
+- 全套专题研究报告：[Report 01](reports/01-mm3a-switch-firmware-analysis.md) | [Report 02](reports/02-hid-protocol-and-clients-survey.md) | [Report 03](reports/03-official-firmware-and-hardware-intel.md) | [Report 04](reports/04-firmware-hid-uac-gaia-re.md) | [Report 05](reports/05-firmware-audio-dsp-acm8625s-re.md) | [Report 06](reports/06-firmware-3way-diff-sleep-power-usb-dfu.md) | [Report 07](reports/07-official-apk-hub-xres-analysis.md) | [Report 08](reports/08-fcc-hardware-teardown-verification.md) | [Report 09](reports/09-offline-unicorn-verification.md) | [Report 10](reports/10-hifi4-dsp-and-extended-features-re.md) | [Report 11](reports/11-unified-firmware-v2-blueprint.md)

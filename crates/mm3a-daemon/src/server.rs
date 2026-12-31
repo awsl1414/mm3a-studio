@@ -57,31 +57,46 @@ impl DaemonServer {
         use tokio::net::{UnixListener, UnixStream};
 
         let endpoint = self.runtime.config().endpoint.clone();
-        if let Some(parent) = endpoint.parent()
-            && !parent.as_os_str().is_empty()
-            && !parent.exists()
-        {
-            // 自建父目录强制仅当前用户可访问（0700），防止多用户目录下被预占或窥探。
-            std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(parent)?;
-            std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
-        }
+        let endpoint_for_dir = endpoint.clone();
+        let endpoint_exists = tokio::task::spawn_blocking(move || -> std::io::Result<bool> {
+            if let Some(parent) = endpoint_for_dir.parent()
+                && !parent.as_os_str().is_empty()
+                && !parent.exists()
+            {
+                // 自建父目录强制仅当前用户可访问（0700），防止多用户目录下被预占或窥探。
+                std::fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(parent)?;
+                std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
+            }
+            Ok(endpoint_for_dir.exists())
+        })
+        .await
+        .map_err(|err| DaemonError::Io(std::io::Error::other(err.to_string())))??;
 
         // 启动前探测并清理陈旧 socket 文件；若已有存活实例在监听则拒绝覆盖。
-        if endpoint.exists() {
+        if endpoint_exists {
             if UnixStream::connect(&endpoint).await.is_ok() {
                 return Err(DaemonError::EndpointInUse {
                     endpoint: endpoint.display().to_string(),
                 });
             }
-            let _ = std::fs::remove_file(&endpoint);
+            let endpoint_for_remove = endpoint.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = std::fs::remove_file(&endpoint_for_remove);
+            })
+            .await;
         }
 
         let listener = UnixListener::bind(&endpoint)?;
         // 强制仅当前用户可读写（权限 0600）。
-        std::fs::set_permissions(&endpoint, std::fs::Permissions::from_mode(0o600))?;
+        let endpoint_for_perm = endpoint.clone();
+        tokio::task::spawn_blocking(move || {
+            std::fs::set_permissions(&endpoint_for_perm, std::fs::Permissions::from_mode(0o600))
+        })
+        .await
+        .map_err(|err| DaemonError::Io(std::io::Error::other(err.to_string())))??;
         let _cleanup = UnixSocketCleanupGuard {
             path: endpoint.clone(),
         };

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AppShellController } from '../controllers/app-shell-controller.svelte';
 import { MockStudioTransport } from '../mock-transport';
 import {
   aiStore,
@@ -12,6 +13,11 @@ import {
   themeStore,
   unmountStudioStores,
 } from '../stores';
+
+// 单元测试聚焦 AppShellController 懒加载状态机，避免在并行全量校验高负载下现场编译整棵 Svelte/lucide 视图树触发超时
+vi.mock('../../components/LightSleepView.svelte', () => ({
+  default: function MockLightSleepView() {},
+}));
 
 interface Deferred<T = void> {
   promise: Promise<T>;
@@ -207,5 +213,21 @@ describe('冷启动首帧并发水合与非关键路径解耦', () => {
       expect(eqDestroySpy.mock.calls.length).toBeGreaterThan(beforeEq);
       expect(aiDestroySpy.mock.calls.length).toBeGreaterThan(beforeAi);
     });
+  });
+
+  it('AppShellController 初始零加载非首屏视图并在切换页签时按需加载', async () => {
+    const shell = new AppShellController();
+    expect(shell.LazyEqCommunityView).toBeNull();
+    expect(shell.LazyLightSleepView).toBeNull();
+    expect(shell.LazyFirmwareView).toBeNull();
+    expect(shell.LazySettingsView).toBeNull();
+    expect(shell.LazyMobileShell).toBeNull();
+    expect(shell.mountedSections.console).toBe(true);
+    expect(shell.mountedSections.light_sleep).toBe(false);
+
+    shell.syncActiveSectionState('light_sleep');
+    expect(shell.mountedSections.light_sleep).toBe(true);
+    await shell.ensureSectionLoaded('light_sleep');
+    expect(shell.LazyLightSleepView).not.toBeNull();
   });
 });

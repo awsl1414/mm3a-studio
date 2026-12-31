@@ -216,14 +216,14 @@ let activeTrayEqPreset = $derived(
           {#if deviceStore.isOnline}
             <span class="font-mono text-studio-muted">
               {deviceStore.canSwitchInput
-                ? m.common.inputs[deviceStore.snapshot.inputSource].label
+                ? m.common.inputs[deviceStore.displayedInputSource].label
                 : m.common.requiresTrack.v2Lite}
             </span>
           {/if}
         </div>
         <LiquidGlassSegment
           items={trayInputItems}
-          value={deviceStore.isOnline ? deviceStore.snapshot.inputSource : null}
+          value={deviceStore.isOnline ? deviceStore.displayedInputSource : null}
           role="radiogroup"
           ariaLabel={m.common.tray.inputSwitchTitle}
           slotName="tray-input-matrix"
@@ -235,7 +235,9 @@ let activeTrayEqPreset = $derived(
         >
           {#snippet item({ item: entry, active })}
             <span
-              class={`h-2 w-2 rounded-full ring-1 ring-studio-border/80 ${INPUT_SOURCE_MAP[entry.id].ledDotClass}`}
+              class={`h-2 w-2 rounded-full ${
+                entry.id === 'Usb' ? 'ring-1 ring-studio-muted/35' : 'ring-1 ring-studio-border/80'
+              } ${INPUT_SOURCE_MAP[entry.id].ledDotClass}`}
             ></span>
             <span
               class={`font-mono text-[10px] font-semibold ${

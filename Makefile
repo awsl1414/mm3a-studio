@@ -3,10 +3,12 @@
 .PHONY: help ensure-deps install skills-install skill-add sync check \
 	spec-list spec-specs spec-status spec-doctor spec-context spec-validate spec-view spec-new spec-archive \
 	api-validate rust-fmt rust-clippy rust-test \
-	web-dev web-check web-build ui-arch-verify ui-geometry-verify ui-mobile-geometry-verify ui-e2e-verify ui-native-verify ui-ai-audit studio-dist-purity \
+	web-dev web-check web-build site-dev site-check site-build site-preview ui-arch-verify ui-geometry-verify ui-mobile-geometry-verify ui-e2e-verify ui-native-verify ui-ai-audit studio-dist-purity \
 	studio-debug-scenarios studio-debug-inspect studio-debug-matrix studio-tauri-dev-debug \
 	lint format tauri-dev tauri-build tauri-build-dev-dmg ios-sim-check ios-sim-build ios-sim-install install-udev \
 	firmware-check firmware-test firmware-baseline-check firmware-upstream-check fot-interop verify clean clean-artifacts
+
+PYTHON := $(if $(wildcard .venv/bin/python3),.venv/bin/python3,python3)
 
 CHANGE ?=
 NAME   ?=
@@ -94,6 +96,18 @@ web-check: ensure-deps ## 运行 @mm3a/studio 类型与 Svelte 5 检查
 web-build: ensure-deps ## 构建 @mm3a/studio 前端生产包
 	pnpm run web:build
 
+site-dev: ensure-deps ## 启动 @mm3a/site 产品官网开发服务器（http://localhost:4173，支持 ARGS="--host"）
+	pnpm --filter @mm3a/site exec vite --port 4173 $(ARGS)
+
+site-check: ensure-deps ## 运行 @mm3a/site 类型与 Svelte 5 检查
+	pnpm run site:check
+
+site-build: ensure-deps ## 构建 @mm3a/site 产品官网生产包
+	pnpm run site:build
+
+site-preview: site-build ## 构建并启动 @mm3a/site 产品官网生产预览（http://localhost:4174，支持 ARGS="--host"）
+	pnpm --filter @mm3a/site exec vite preview --port 4174 $(ARGS)
+
 ui-arch-verify: ensure-deps ## 运行 Tailwind v4 / WKWebView / 原生玻璃静态 UI 架构守门员（支持 ARGS="--json"）
 	node scripts/verify_ui_architecture.mjs $(ARGS)
 
@@ -159,25 +173,25 @@ install-udev: ## 安装 Linux USB udev 规则（35d8:012e，0660 + uaccess）并
 	./packaging/linux/install-udev.sh
 
 firmware-check: ## 语法校验 firmware/tools/*.py 工具脚本与本地固件基线台账
-	@if ls firmware/tools/*.py >/dev/null 2>&1; then python3 -m py_compile firmware/tools/*.py && python3 firmware/tools/check_upstream_firmware.py --check-local && python3 firmware/tools/build_patch.py --validate-profiles; else echo "skip firmware-check (no firmware/tools/*.py yet)"; fi
+	@if ls firmware/tools/*.py >/dev/null 2>&1; then $(PYTHON) -m py_compile firmware/tools/*.py && $(PYTHON) firmware/tools/check_upstream_firmware.py --check-local && $(PYTHON) firmware/tools/build_patch.py --validate-profiles; else echo "skip firmware-check (no firmware/tools/*.py yet)"; fi
 
 firmware-test: ## 运行 firmware/tools 离线单元测试套件
-	python3 -m unittest discover -s firmware/tools -p 'test_*.py'
+	$(PYTHON) -m unittest discover -s firmware/tools -p 'test_*.py'
 
 firmware-baseline-check: ## 校验 firmware/baselines/manifest.json 及本地缓存官方 .fot 完整性
-	python3 firmware/tools/check_upstream_firmware.py --check-local
+	$(PYTHON) firmware/tools/check_upstream_firmware.py --check-local
 
 firmware-upstream-check: ## 联网查询水月雨官方目录，探测未收录的新版 MM3A 固件
-	python3 firmware/tools/check_upstream_firmware.py --fetch-catalog
+	$(PYTHON) firmware/tools/check_upstream_firmware.py --fetch-catalog
 
 fot-interop: ## 运行 Python ↔ Rust 跨语言 .fot 与 v2_cfg_t 互验
-	python3 scripts/verify_fot_interop.py
+	$(PYTHON) scripts/verify_fot_interop.py
 
 verify: ensure-deps ## 一站式并行校验（Agent + OpenSpec + API + Rust + Web + Firmware + 跨语言互验）
 	pnpm run verify
 
 clean: ## 清理本地构建产物
-	rm -rf bin apps/studio/dist firmware/out
+	rm -rf bin apps/studio/dist apps/site/dist firmware/out
 
 clean-artifacts: ## 使用 kache 清理过期 Rust 编译单元与孤立 worktree target
 	@if command -v kache >/dev/null 2>&1; then \

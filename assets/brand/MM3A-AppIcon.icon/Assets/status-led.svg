@@ -1,14 +1,26 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
-  <title>MM3A Cyan Status LED</title>
+  <title>MM3A Ice-Cyan Status Micro-Lightbar</title>
   <defs>
-    <!-- Precision cyan status indicator LED (well inside safe zone at 710, 248) -->
-    <radialGradient id="cyanLed" cx="698" cy="236" r="46" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#e0f2fe" />
-      <stop offset="32%" stop-color="#7dd3fc" />
-      <stop offset="70%" stop-color="#38bdf8" />
-      <stop offset="100%" stop-color="#0284c7" />
-    </radialGradient>
+    <!-- Optical diffuser lightpipe gradient (horizontally radiant center-to-edges) -->
+    <linearGradient id="lightbarBody" x1="428" y1="874" x2="596" y2="874" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0ea5e9" />
+      <stop offset="22%" stop-color="#38bdf8" />
+      <stop offset="50%" stop-color="#bae6fd" />
+      <stop offset="78%" stop-color="#38bdf8" />
+      <stop offset="100%" stop-color="#0ea5e9" />
+    </linearGradient>
+
+    <!-- Subtle vertical depth inside glass lightpipe -->
+    <linearGradient id="lightbarVert" x1="512" y1="864" x2="512" y2="884" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.58" />
+      <stop offset="45%" stop-color="#7dd3fc" stop-opacity="0.12" />
+      <stop offset="100%" stop-color="#0369a1" stop-opacity="0.45" />
+    </linearGradient>
   </defs>
 
-  <circle cx="710" cy="248" r="36" fill="url(#cyanLed)" />
+  <!-- Centered bottom-chin status micro-lightbar: width=168 (16.4%), height=20 (1.95%), cx=512, cy=874 -->
+  <rect x="428" y="864" width="168" height="20" rx="10" fill="url(#lightbarBody)" />
+  <rect x="428" y="864" width="168" height="20" rx="10" fill="url(#lightbarVert)" />
+  <!-- Delicate inner optical diffuser filament highlight -->
+  <rect x="450" y="868" width="124" height="4.5" rx="2.25" fill="#f0f9ff" fill-opacity="0.72" />
 </svg>

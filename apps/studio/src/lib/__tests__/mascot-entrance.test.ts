@@ -3,7 +3,7 @@ import {
   MIA_DEFERRED_PET_SPRITES,
   MIA_ENTRANCE_SPRITES,
   MIA_PET_SPRITES,
-} from '../../components/mascot/mia-sprites';
+} from '../../components/mascot/persona-sprites';
 import {
   isMascotSpriteDecoded,
   preloadCriticalMascotSprites,

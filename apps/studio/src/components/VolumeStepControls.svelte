@@ -6,7 +6,8 @@ import {
   VOLUME_STEP_DELTAS,
   VOLUME_STEP_DELTAS_EXTENDED,
 } from '../lib/constants';
-import { deviceStore, i18nStore } from '../lib/stores';
+import { deviceStore } from '../lib/stores';
+import { useViewI18n } from '../lib/view-active-context';
 
 interface Props {
   compact?: boolean;
@@ -22,7 +23,8 @@ let {
   touchFriendly = false,
 }: Props = $props();
 
-let m = $derived(i18nStore.m);
+const viewI18n = useViewI18n();
+let m = $derived(viewI18n.m);
 
 function ariaLabelForDelta(delta: ExtendedVolumeStepDelta): string {
   switch (delta) {

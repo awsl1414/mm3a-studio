@@ -1,8 +1,8 @@
 <script lang="ts">
 import { Bot, Check, ChevronDown, Cpu, Settings2, Sparkles } from '@lucide/svelte';
-import { i18nStore } from '../../lib/i18n';
 import type { AiStore } from '../../lib/stores/ai.svelte';
 import type { AiProviderKind } from '../../lib/types';
+import { useViewI18n } from '../../lib/view-active-context';
 
 interface Props {
   store: AiStore;
@@ -14,8 +14,9 @@ let { store, onOpenSettings }: Props = $props();
 let open = $state(false);
 let rootEl = $state<HTMLDivElement | null>(null);
 
-let m = $derived(i18nStore.m.ai.peqAssistant);
-let protocols = $derived(i18nStore.m.ai.protocols);
+const viewI18n = useViewI18n();
+let m = $derived(viewI18n.m.ai.peqAssistant);
+let protocols = $derived(viewI18n.m.ai.protocols);
 
 let effectiveProfile = $derived(store.effectiveProfileFor('peq_assistant'));
 let pinnedProfileId = $derived(store.status.featureBindings.peqAssistantProfileId ?? null);

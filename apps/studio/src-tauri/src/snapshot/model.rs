@@ -427,7 +427,9 @@ impl StudioSnapshotDto {
         if self.boot_config.boot_default_source.is_some() {
             flags |= V2_FLAG_BOOT_SOURCE_OVERRIDE;
         }
-        flags |= V2_FLAG_USB_KEEPALIVE;
+        if (self.boot_config.v2_flags & V2_FLAG_USB_KEEPALIVE) != 0 {
+            flags |= V2_FLAG_USB_KEEPALIVE;
+        }
         self.boot_config.v2_flags = flags;
         self.boot_config.prompt_tone_muted = self.prompt_tone_muted;
     }
@@ -462,6 +464,11 @@ impl StudioSnapshotDto {
         self.ldac_enabled = hw.ldac_hires;
         self.prompt_tone_muted = hw.prompt_tone_muted;
         self.boot_config.boot_default_source = hw.boot_default_source;
+        if hw.usb_keepalive_enabled {
+            self.boot_config.v2_flags |= V2_FLAG_USB_KEEPALIVE;
+        } else {
+            self.boot_config.v2_flags &= !V2_FLAG_USB_KEEPALIVE;
+        }
         self.sync_boot_flags();
         if let Some(telemetry) = vu.or(hw.vu) {
             if let Some(game_mode) = telemetry.bt_game_mode {
@@ -520,7 +527,7 @@ impl StudioSnapshotDto {
             },
             boot_config: BootConfig {
                 boot_default_source: Some(InputSource::Usb),
-                v2_flags: 0,
+                v2_flags: V2_FLAG_USB_KEEPALIVE,
                 prompt_tone_muted: true,
             },
             ldac_enabled: true,

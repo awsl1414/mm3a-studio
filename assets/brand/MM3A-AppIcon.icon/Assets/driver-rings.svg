@@ -1,43 +1,55 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
-  <title>MM3A Driver Waveguide Rings</title>
+  <title>MM3A CNC Brushed Titanium Driver Bezels</title>
   <defs>
-    <!-- Brushed silver-titanium waveguide finish for tweeter -->
-    <linearGradient id="tweeterMetal" x1="512" y1="166" x2="512" y2="330" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#f1f5fd" />
-      <stop offset="45%" stop-color="#c3cee4" />
-      <stop offset="100%" stop-color="#7f8da9" />
+    <!-- Brushed aerospace titanium gradient for tweeter bezel -->
+    <linearGradient id="tweeterTitanium" x1="478" y1="146" x2="546" y2="290" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="22%" stop-color="#e4ebf7" />
+      <stop offset="56%" stop-color="#9caac2" />
+      <stop offset="82%" stop-color="#bac6db" />
+      <stop offset="100%" stop-color="#7c8aa6" />
     </linearGradient>
 
-    <!-- Brushed silver-titanium surround finish for main woofer -->
-    <linearGradient id="wooferMetal" x1="512" y1="372" x2="512" y2="860" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#f8fafc" />
-      <stop offset="38%" stop-color="#dbe4f3" />
-      <stop offset="76%" stop-color="#a8b6cf" />
-      <stop offset="100%" stop-color="#7d8ba6" />
+    <!-- Brushed aerospace titanium gradient for mid-woofer bezel -->
+    <linearGradient id="wooferTitanium" x1="416" y1="346" x2="608" y2="794" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="20%" stop-color="#e6edf8" />
+      <stop offset="52%" stop-color="#a2b0c8" />
+      <stop offset="78%" stop-color="#c3cfe3" />
+      <stop offset="100%" stop-color="#7c8aa6" />
     </linearGradient>
 
-    <!-- Subtle inner machined bevel highlight -->
-    <linearGradient id="innerChamfer" x1="512" y1="372" x2="512" y2="860" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.55" />
-      <stop offset="50%" stop-color="#cbd5e1" stop-opacity="0.12" />
-      <stop offset="100%" stop-color="#0f172a" stop-opacity="0.35" />
+    <!-- Precision CNC inner chamfer highlight -->
+    <linearGradient id="innerChamfer" x1="512" y1="346" x2="512" y2="794" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0f172a" stop-opacity="0.48" />
+      <stop offset="46%" stop-color="#94a3b8" stop-opacity="0.10" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.60" />
+    </linearGradient>
+
+    <!-- Precision CNC outer bevel highlight -->
+    <linearGradient id="outerChamfer" x1="512" y1="346" x2="512" y2="794" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.74" />
+      <stop offset="45%" stop-color="#cbd5e1" stop-opacity="0.16" />
+      <stop offset="100%" stop-color="#0f172a" stop-opacity="0.42" />
     </linearGradient>
   </defs>
 
-  <!-- Upper Tweeter Waveguide Ring: cx=512 cy=248 r_outer=82 r_inner=54 -->
+  <!-- Upper Tweeter Titanium Bezel: cx=512 cy=218 r_outer=72 r_inner=55 (17px crisp machined wall) -->
   <path
     fill-rule="evenodd"
-    d="M 512 166 A 82 82 0 1 0 512 330 A 82 82 0 1 0 512 166 Z M 512 194 A 54 54 0 1 1 512 302 A 54 54 0 1 1 512 194 Z"
-    fill="url(#tweeterMetal)"
+    d="M 512 146 A 72 72 0 1 0 512 290 A 72 72 0 1 0 512 146 Z M 512 163 A 55 55 0 1 1 512 273 A 55 55 0 1 1 512 163 Z"
+    fill="url(#tweeterTitanium)"
   />
+  <circle cx="512" cy="218" r="70.8" stroke="#ffffff" stroke-opacity="0.40" stroke-width="2" />
+  <circle cx="512" cy="218" r="56.2" stroke="#0f172a" stroke-opacity="0.28" stroke-width="2" />
 
-  <!-- Lower Main Woofer Surround Ring: cx=512 cy=616 r_outer=244 r_inner=194 -->
+  <!-- Lower Mid-Woofer Titanium Bezel: cx=512 cy=570 r_outer=224 r_inner=198 (26px authoritative machined wall) -->
   <path
     fill-rule="evenodd"
-    d="M 512 372 A 244 244 0 1 0 512 860 A 244 244 0 1 0 512 372 Z M 512 422 A 194 194 0 1 1 512 810 A 194 194 0 1 1 512 422 Z"
-    fill="url(#wooferMetal)"
+    d="M 512 346 A 224 224 0 1 0 512 794 A 224 224 0 1 0 512 346 Z M 512 372 A 198 198 0 1 1 512 768 A 198 198 0 1 1 512 372 Z"
+    fill="url(#wooferTitanium)"
   />
-
-  <!-- Subtle precision chamfer accent along inner woofer lip -->
-  <circle cx="512" cy="616" r="196" stroke="url(#innerChamfer)" stroke-width="4" />
+  <!-- Lathe-turned outer & inner chamfer highlights -->
+  <circle cx="512" cy="570" r="222.5" stroke="url(#outerChamfer)" stroke-width="2.6" />
+  <circle cx="512" cy="570" r="199.5" stroke="url(#innerChamfer)" stroke-width="2.6" />
 </svg>

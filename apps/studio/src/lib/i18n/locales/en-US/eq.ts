@@ -10,7 +10,7 @@ export const eq = {
     Off: 'Bypass (OFF)',
   },
   curve: {
-    svgAriaLabel: 'Parametric EQ RBJ biquad frequency response preview',
+    svgAriaLabel: 'Parametric EQ frequency response preview',
     selectBandAriaLabel: (bandNumber: number, freqHz: number) =>
       `Select band ${bandNumber} at ${freqHz} Hz`,
   },
@@ -211,6 +211,8 @@ export const eq = {
     measurementLabel: 'Measured FR (Freq Hz, SPL dB)',
     measurementPlaceholder: 'e.g. 125, 85.4 or REW text export...',
     targetCurveLabel: 'Target Curve',
+    labelColon: ':',
+    workbenchTargetLabel: 'Current Target',
     targetCurves: {
       hifi: 'Hi-Fi',
       monitor: 'Monitor Flat',
@@ -471,6 +473,10 @@ export const eq = {
       retryButton: 'Retry',
       emptyTitle: 'No comments yet',
       emptyHint: 'Preview the curve, then share your impressions',
+      upstreamEmptyTitle: 'Comments not returned by MOONDROP Hub',
+      upstreamEmptyBody: (count: number) =>
+        `MOONDROP Hub reports ${count} comments or ratings for this preset, but its API currently returns an empty list (items may be pending review or rating-only). Once the upstream API returns them, refresh to view automatically.`,
+      upstreamEmptyRefresh: 'Refresh',
       composerLabel: 'Write a comment',
       composerPlaceholder: 'Share desk placement, level, or impressions...',
       charCount: (current: number, max: number) => `${current} / ${max}`,

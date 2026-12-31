@@ -37,6 +37,7 @@ import {
   type AppearanceMode,
   type AssistantMood,
   type AvatarErrorCode,
+  type CommandError,
   type CommunityRegion,
   type CustomThemeDefinition,
   type CustomThemeTokens,
@@ -61,6 +62,7 @@ import {
   type ThemeBaseScheme,
   type VisualPreferencesDto,
 } from '../types';
+import { LatestRequestGate } from '../utils/latest-request-gate';
 import type { LogsStore } from './logs.svelte';
 
 const KV_KEY_COMMUNITY_DEFAULT_REGION = 'community.default_region';
@@ -271,6 +273,82 @@ function cloneNotificationPrefs(prefs: NotificationPreferencesDto): Notification
   };
 }
 
+function notificationsEqual(a: NotificationPreferencesDto, b: NotificationPreferencesDto): boolean {
+  return (
+    a.enabled === b.enabled &&
+    a.trayMinimizeHintShown === b.trayMinimizeHintShown &&
+    (a.lastGreetingNoticeKey ?? null) === (b.lastGreetingNoticeKey ?? null) &&
+    a.categories.deviceEvents === b.categories.deviceEvents &&
+    a.categories.otaEvents === b.categories.otaEvents &&
+    a.categories.automationAndPower === b.categories.automationAndPower &&
+    a.categories.careGreetings === b.categories.careGreetings &&
+    a.categories.trayHints === b.categories.trayHints
+  );
+}
+
+function customThemeTokensEqual(a: CustomThemeTokens, b: CustomThemeTokens): boolean {
+  const keysA = Object.keys(a) as Array<keyof CustomThemeTokens>;
+  const keysB = Object.keys(b) as Array<keyof CustomThemeTokens>;
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (a[key] !== b[key]) return false;
+  }
+  return true;
+}
+
+function customThemesEqual(
+  a: readonly CustomThemeDefinition[],
+  b: readonly CustomThemeDefinition[],
+): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const ta = a[i];
+    const tb = b[i];
+    if (
+      ta.id !== tb.id ||
+      ta.name !== tb.name ||
+      !customThemeTokensEqual(ta.variants.light, tb.variants.light) ||
+      !customThemeTokensEqual(ta.variants.dark, tb.variants.dark)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function serializePreferencesSignature(prefs: VisualPreferencesDto): string {
+  const n = prefs.notifications;
+  const customSig = (prefs.customThemes ?? [])
+    .map(
+      (t) =>
+        `${t.id}:${t.name}:${Object.values(t.variants.light).join(',')}:${Object.values(t.variants.dark).join(',')}`,
+    )
+    .join(';');
+  return [
+    prefs.theme,
+    prefs.appearanceMode ?? '',
+    prefs.locale,
+    prefs.activeThemeId ?? '',
+    prefs.overdriveUnlocked ? '1' : '0',
+    prefs.pureMonitorMode ? '1' : '0',
+    prefs.minimizeToTray ? '1' : '0',
+    prefs.launchAtLogin ? '1' : '0',
+    prefs.autoReconnectOnWake ? '1' : '0',
+    prefs.popoverPinned ? '1' : '0',
+    prefs.popoverAutoHideOnBlur ? '1' : '0',
+    prefs.ambientEffect ?? '',
+    prefs.ambientEffectIntensity ?? '',
+    prefs.festiveEasterEggsEnabled ? '1' : '0',
+    prefs.glassMode ?? '',
+    prefs.glassIntensity ?? '',
+    n
+      ? `${n.enabled ? 1 : 0}${n.trayMinimizeHintShown ? 1 : 0}:${n.lastGreetingNoticeKey ?? ''}:${n.categories.deviceEvents ? 1 : 0}${n.categories.otaEvents ? 1 : 0}${n.categories.automationAndPower ? 1 : 0}${n.categories.careGreetings ? 1 : 0}${n.categories.trayHints ? 1 : 0}`
+      : '',
+    customSig,
+  ].join('|');
+}
+
 export class ThemeStore {
   theme = $state<StudioThemeId>(DEFAULT_THEME_ID);
   activeThemeId = $state<string>(DEFAULT_THEME_ID);
@@ -296,6 +374,7 @@ export class ThemeStore {
   avatarErrorCode = $state<AvatarErrorCode | null>(null);
   secretQuoteIndex = $state<number | null>(null);
   temporalGreetingId = $state<TemporalGreetingId | null>(resolveTemporalGreetingId());
+  lastError = $state<CommandError | null>(null);
 
   private previewOverride: { scheme: ThemeBaseScheme; tokens: CustomThemeTokens } | null = null;
   private transport: StudioTransport | null = null;
@@ -308,6 +387,16 @@ export class ThemeStore {
   private hostSystemSchemeAuthoritative = false;
   private prefsWriteSeq = 0;
   private prefsWritesInFlight = 0;
+  private lastAppliedPrefsSignature: string | null = null;
+  private lastAppliedDomSignature: string | null = null;
+  private lastBootHintSignature: string | null = null;
+  private hasInlineCustomCssVars = false;
+  private lastAuthoritativePrefs: VisualPreferencesDto | null = null;
+  private deferredBroadcastPrefs: VisualPreferencesDto | null = null;
+  private readonly inFlightPayloadSigs = new Set<string>();
+  private readonly communityRegionGate = new LatestRequestGate();
+  private readonly customThemesGate = new LatestRequestGate();
+  private readonly avatarGate = new LatestRequestGate();
   private konamiIndex = 0;
   private secretKeywordBuffer = '';
   private badgeTapCount = 0;
@@ -316,6 +405,7 @@ export class ThemeStore {
   private readonly logs: LogsStore;
   private readonly i18n: I18nStore;
   private readonly onNotice?: (notice: ActionNotice) => void;
+  private readonly onError?: (err: CommandError) => void;
   private readonly onSecretQuote?: (index: number) => void;
   private readonly onThemeApplied?: (immediate?: boolean) => void;
   private readonly onGlassPreferencesSynced?: (
@@ -339,6 +429,7 @@ export class ThemeStore {
     i18n?: I18nStore;
     useHostSystemColorScheme?: () => boolean;
     onNotice?: (notice: ActionNotice) => void;
+    onError?: (err: CommandError) => void;
     onSecretQuote?: (index: number) => void;
     onThemeApplied?: (immediate?: boolean) => void;
     onGlassPreferencesSynced?: (mode: GlassSurfaceMode, intensity: GlassIntensity) => void;
@@ -351,6 +442,7 @@ export class ThemeStore {
       options.useHostSystemColorScheme ??
       (() => !(typeof __MM3A_MOBILE_BUILD__ !== 'undefined' && __MM3A_MOBILE_BUILD__));
     this.onNotice = options.onNotice;
+    this.onError = options.onError;
     this.onSecretQuote = options.onSecretQuote;
     this.onThemeApplied = options.onThemeApplied;
     this.onGlassPreferencesSynced = options.onGlassPreferencesSynced;
@@ -395,11 +487,21 @@ export class ThemeStore {
 
     if (customSource && isCustomThemeTokens(customSource.tokens)) {
       const scheme = customSource.scheme;
+      const customSig = `${this.theme}|${scheme}|custom:${TOKEN_TO_CSS_VAR.map(([k]) => customSource.tokens[k]).join(',')}`;
+      if (
+        customSig === this.lastAppliedDomSignature &&
+        root.dataset.theme === this.theme &&
+        root.dataset.scheme === scheme
+      ) {
+        return;
+      }
       const isLight = scheme === 'light';
-      root.dataset.theme = this.theme;
-      root.dataset.scheme = scheme;
-      root.classList.toggle('dark', !isLight);
-      root.style.colorScheme = scheme;
+      if (root.dataset.theme !== this.theme) root.dataset.theme = this.theme;
+      if (root.dataset.scheme !== scheme) root.dataset.scheme = scheme;
+      if (root.classList.contains('dark') === isLight) {
+        root.classList.toggle('dark', !isLight);
+      }
+      if (root.style.colorScheme !== scheme) root.style.colorScheme = scheme;
       for (const [key, cssVar] of TOKEN_TO_CSS_VAR) {
         const color = customSource.tokens[key];
         if (isValidHexColor(color)) {
@@ -415,19 +517,37 @@ export class ThemeStore {
           : `color-mix(in oklab, ${customSource.tokens.muted} 82%, ${customSource.tokens.panel})`,
       );
       root.style.setProperty('--color-studio-on-accent', isLight ? '#ffffff' : '#0b0c10');
+      this.hasInlineCustomCssVars = true;
+      this.lastAppliedDomSignature = customSig;
       this.onThemeApplied?.();
       return;
     }
 
-    for (const cssVar of ALL_MANAGED_CSS_VARS) {
-      root.style.removeProperty(cssVar);
-    }
     const scheme = this.resolvedScheme;
+    const builtinSig = `${this.theme}|${scheme}|builtin`;
+    if (
+      builtinSig === this.lastAppliedDomSignature &&
+      !this.hasInlineCustomCssVars &&
+      root.dataset.theme === this.theme &&
+      root.dataset.scheme === scheme
+    ) {
+      return;
+    }
+
+    if (this.hasInlineCustomCssVars) {
+      for (const cssVar of ALL_MANAGED_CSS_VARS) {
+        root.style.removeProperty(cssVar);
+      }
+      this.hasInlineCustomCssVars = false;
+    }
     const isLight = scheme === 'light';
-    root.dataset.theme = this.theme;
-    root.dataset.scheme = scheme;
-    root.classList.toggle('dark', !isLight);
-    root.style.colorScheme = scheme;
+    if (root.dataset.theme !== this.theme) root.dataset.theme = this.theme;
+    if (root.dataset.scheme !== scheme) root.dataset.scheme = scheme;
+    if (root.classList.contains('dark') === isLight) {
+      root.classList.toggle('dark', !isLight);
+    }
+    if (root.style.colorScheme !== scheme) root.style.colorScheme = scheme;
+    this.lastAppliedDomSignature = builtinSig;
     this.onThemeApplied?.();
   }
 
@@ -448,7 +568,19 @@ export class ThemeStore {
     return readBootHint() !== null;
   }
 
+  private captureAuthoritativeBaselineIfNeeded(): void {
+    if (!this.lastAuthoritativePrefs) {
+      this.lastAuthoritativePrefs = this.toPreferencesDto();
+    }
+    this.lastAppliedPrefsSignature = null;
+  }
+
   private writeLocalPreferencesCache(): void {
+    const nextSig = `${this.theme}|${this.appearanceMode}|${this.locale}|${this.glassMode}|${this.glassIntensity}`;
+    if (nextSig === this.lastBootHintSignature) {
+      return;
+    }
+    this.lastBootHintSignature = nextSig;
     writeBootHint({
       theme: this.theme,
       appearanceMode: this.appearanceMode,
@@ -580,6 +712,7 @@ export class ThemeStore {
   /** 正交切换外观极性（浅色 / 深色 / 跟随系统），严格保持当前主题家族不变。 */
   setAppearanceMode(mode: AppearanceMode): void {
     if (!isAppearanceMode(mode)) return;
+    this.captureAuthoritativeBaselineIfNeeded();
     this.previewOverride = null;
     this.appearanceMode = mode;
     if (mode === 'system') {
@@ -628,14 +761,26 @@ export class ThemeStore {
   }
 
   applyPreferences(prefs: VisualPreferencesDto): void {
+    const incomingSig = serializePreferencesSignature(prefs);
+    if (incomingSig === this.lastAppliedPrefsSignature && this.lastAppliedDomSignature !== null) {
+      return;
+    }
+
     const prevAppearanceMode = this.appearanceMode;
     this.overdriveUnlocked = prefs.overdriveUnlocked || this.overdriveUnlocked;
-    if (Array.isArray(prefs.customThemes) && prefs.customThemes.length > 0) {
-      this.customThemes = prefs.customThemes
-        .map(normalizeStoredCustomTheme)
-        .filter((item): item is CustomThemeDefinition => item !== null);
-    } else if (Array.isArray(prefs.customThemes) && this.customThemes.length === 0) {
-      this.customThemes = [];
+    if (Array.isArray(prefs.customThemes)) {
+      if (prefs.customThemes.length === 0) {
+        if (this.customThemes.length > 0) {
+          this.customThemes = [];
+        }
+      } else {
+        const nextCustomThemes = prefs.customThemes
+          .map(normalizeStoredCustomTheme)
+          .filter((item): item is CustomThemeDefinition => item !== null);
+        if (!customThemesEqual(this.customThemes, nextCustomThemes)) {
+          this.customThemes = nextCustomThemes;
+        }
+      }
     }
 
     if (isAppearanceMode(prefs.appearanceMode)) {
@@ -669,37 +814,53 @@ export class ThemeStore {
       }
     }
 
-    this.locale = isStudioLocale(prefs.locale) ? prefs.locale : DEFAULT_LOCALE;
+    const nextLocale = isStudioLocale(prefs.locale) ? prefs.locale : DEFAULT_LOCALE;
+    const localeChanged = this.locale !== nextLocale;
+    this.locale = nextLocale;
     this.pureMonitorMode = prefs.pureMonitorMode;
     this.minimizeToTray = prefs.minimizeToTray;
     this.launchAtLogin = prefs.launchAtLogin;
     this.autoReconnectOnWake = prefs.autoReconnectOnWake;
     this.popoverPinned = prefs.popoverPinned ?? true;
     this.popoverAutoHideOnBlur = prefs.popoverAutoHideOnBlur ?? false;
-    this.notifications = isNotificationPreferencesDto(prefs.notifications)
+    const nextNotifications = isNotificationPreferencesDto(prefs.notifications)
       ? cloneNotificationPrefs(prefs.notifications)
       : createDefaultNotificationPreferences();
+    if (!notificationsEqual(this.notifications, nextNotifications)) {
+      this.notifications = nextNotifications;
+    }
     this.ambientEffect = isAmbientVisualEffect(prefs.ambientEffect) ? prefs.ambientEffect : 'off';
     this.ambientEffectIntensity = isAmbientEffectIntensity(prefs.ambientEffectIntensity)
       ? prefs.ambientEffectIntensity
       : 'balanced';
     this.festiveEasterEggsEnabled =
       typeof prefs.festiveEasterEggsEnabled === 'boolean' ? prefs.festiveEasterEggsEnabled : true;
-    this.glassMode =
+    const nextGlassMode: GlassSurfaceMode =
       prefs.glassMode === 'off' || prefs.glassMode === 'frosted' || prefs.glassMode === 'liquid'
         ? prefs.glassMode
         : 'liquid';
-    this.glassIntensity =
+    const nextGlassIntensity: GlassIntensity =
       prefs.glassIntensity === 'subtle' ||
       prefs.glassIntensity === 'balanced' ||
       prefs.glassIntensity === 'vivid'
         ? prefs.glassIntensity
         : 'balanced';
+    const glassChanged =
+      this.glassMode !== nextGlassMode || this.glassIntensity !== nextGlassIntensity;
+    this.glassMode = nextGlassMode;
+    this.glassIntensity = nextGlassIntensity;
+
+    this.lastAuthoritativePrefs = this.toPreferencesDto();
+    this.lastAppliedPrefsSignature = incomingSig;
 
     this.writeLocalPreferencesCache();
     this.applyDocumentTheme();
-    this.i18n.applyLocale(this.locale);
-    this.onGlassPreferencesSynced?.(this.glassMode, this.glassIntensity);
+    if (localeChanged || this.i18n.locale !== this.locale) {
+      this.i18n.applyLocale(this.locale);
+    }
+    if (glassChanged) {
+      this.onGlassPreferencesSynced?.(this.glassMode, this.glassIntensity);
+    }
   }
 
   toPreferencesDto(): VisualPreferencesDto {
@@ -731,6 +892,7 @@ export class ThemeStore {
 
   setGlassPreferences(mode: GlassSurfaceMode, intensity: GlassIntensity): void {
     if (this.glassMode === mode && this.glassIntensity === intensity) return;
+    this.captureAuthoritativeBaselineIfNeeded();
     this.glassMode = mode;
     this.glassIntensity = intensity;
     this.writeLocalPreferencesCache();
@@ -742,10 +904,12 @@ export class ThemeStore {
     if (!transport) return;
     const tasks: Promise<void>[] = [];
     if ((scope === 'all' || scope === 'community') && transport.storageGetKvNamespace) {
+      const ticket = this.communityRegionGate.next();
       tasks.push(
         transport
           .storageGetKvNamespace('community')
           .then((entries) => {
+            if (!this.communityRegionGate.isLatest(ticket)) return;
             const found = entries.find((e) => e.key === KV_KEY_COMMUNITY_DEFAULT_REGION);
             if (found && typeof found.value === 'string' && isCommunityRegion(found.value)) {
               this.communityDefaultRegion = found.value;
@@ -758,33 +922,46 @@ export class ThemeStore {
               'THEME',
               `reload community region failed: ${normalized.message}`,
             );
+          })
+          .finally(() => {
+            this.communityRegionGate.settle(ticket);
           }),
       );
     }
     if ((scope === 'all' || scope === 'theme') && transport.storageGetKvNamespace) {
+      const ticket = this.customThemesGate.next();
       tasks.push(
         transport
           .storageGetKvNamespace('theme')
           .then((entries) => {
+            if (!this.customThemesGate.isLatest(ticket)) return;
             const found = entries.find((e) => e.key === KV_KEY_CUSTOM_THEMES);
             if (found && Array.isArray(found.value)) {
-              this.customThemes = found.value
+              const nextCustomThemes = found.value
                 .map(normalizeStoredCustomTheme)
                 .filter((item): item is CustomThemeDefinition => item !== null);
-              this.applyDocumentTheme();
+              if (!customThemesEqual(this.customThemes, nextCustomThemes)) {
+                this.customThemes = nextCustomThemes;
+                this.applyDocumentTheme();
+              }
             }
           })
           .catch((err) => {
             const normalized = normalizeCommandError(err);
             this.logs.push('WARN', 'THEME', `reload custom themes failed: ${normalized.message}`);
+          })
+          .finally(() => {
+            this.customThemesGate.settle(ticket);
           }),
       );
     }
     if ((scope === 'all' || scope === 'avatar') && transport.storageGetAssetBlobDataUrl) {
+      const ticket = this.avatarGate.next();
       tasks.push(
         transport
           .storageGetAssetBlobDataUrl('assistant_avatar')
           .then((dataUrl) => {
+            if (!this.avatarGate.isLatest(ticket)) return;
             this.customAssistantAvatar = dataUrl && isValidAvatarDataUrl(dataUrl) ? dataUrl : null;
           })
           .catch((err) => {
@@ -794,6 +971,9 @@ export class ThemeStore {
               'THEME',
               `reload assistant avatar failed: ${normalized.message}`,
             );
+          })
+          .finally(() => {
+            this.avatarGate.settle(ticket);
           }),
       );
     }
@@ -811,8 +991,14 @@ export class ThemeStore {
       transport
         .subscribePreferences((prefs) => {
           if (gen !== this.initGeneration) return;
-          // 避免快速连点主题/语言期间被前一次未落定的宿主广播回滚闪回。
-          if (this.prefsWritesInFlight > 0) return;
+          // 写盘在途期间：忽略自身写回回声，但暂存来自另一窗口的跨窗变更并在写盘落定后对齐。
+          if (this.prefsWritesInFlight > 0) {
+            const incomingSig = serializePreferencesSignature(prefs);
+            if (!this.inFlightPayloadSigs.has(incomingSig)) {
+              this.deferredBroadcastPrefs = prefs;
+            }
+            return;
+          }
           this.applyPreferences(prefs);
         })
         .catch((err) => {
@@ -886,8 +1072,13 @@ export class ThemeStore {
   destroy(): void {
     this.initGeneration += 1;
     this.systemSchemeSyncSeq += 1;
+    this.communityRegionGate.invalidate();
+    this.customThemesGate.invalidate();
+    this.avatarGate.invalidate();
     this.hostSystemSchemeAuthoritative = false;
     this.previewOverride = null;
+    this.deferredBroadcastPrefs = null;
+    this.inFlightPayloadSigs.clear();
     this.secretKeywordBuffer = '';
     if (this.removeSystemSchemeListener) {
       this.removeSystemSchemeListener();
@@ -911,26 +1102,61 @@ export class ThemeStore {
     }
   }
 
+  private flushDeferredBroadcastIfIdle(): void {
+    if (this.prefsWritesInFlight > 0) return;
+    this.inFlightPayloadSigs.clear();
+    const deferred = this.deferredBroadcastPrefs;
+    if (deferred) {
+      this.deferredBroadcastPrefs = null;
+      this.lastAppliedPrefsSignature = null;
+      this.applyPreferences(deferred);
+    }
+  }
+
+  private rollbackAfterHostWriteFailure(
+    fallbackPrefs: VisualPreferencesDto | null,
+    err: CommandError,
+  ): void {
+    this.lastError = err;
+    this.onError?.(err);
+    const target = this.deferredBroadcastPrefs ?? this.lastAuthoritativePrefs ?? fallbackPrefs;
+    this.deferredBroadcastPrefs = null;
+    if (target) {
+      this.lastAppliedPrefsSignature = null;
+      this.applyPreferences(target);
+    }
+  }
+
   async persistPreferencesToHost(): Promise<void> {
     if (!this.transport) return;
     const seq = ++this.prefsWriteSeq;
     const payload = this.toPreferencesDto();
+    const payloadSig = serializePreferencesSignature(payload);
+    const rollbackFallback = this.lastAuthoritativePrefs;
+    this.inFlightPayloadSigs.add(payloadSig);
     this.prefsWritesInFlight += 1;
     try {
       const synced = await this.transport.setVisualPreferences(payload);
       if (seq === this.prefsWriteSeq) {
+        this.lastError = null;
+        this.lastAppliedPrefsSignature = null;
         this.applyPreferences(synced);
       }
     } catch (err) {
       const normalized = normalizeCommandError(err);
       this.logs.push('WARN', 'PREFS', `setVisualPreferences failed: ${normalized.message}`);
+      if (seq === this.prefsWriteSeq) {
+        this.rollbackAfterHostWriteFailure(rollbackFallback, normalized);
+      }
     } finally {
       this.prefsWritesInFlight = Math.max(0, this.prefsWritesInFlight - 1);
+      this.flushDeferredBroadcastIfIdle();
     }
   }
 
   /** 统一主题家族选择入口：支持任意内置或自定义主题 ID，严格保持 `appearanceMode` 正交不变。 */
   selectTheme(id: string): boolean {
+    this.captureAuthoritativeBaselineIfNeeded();
     this.previewOverride = null;
     if (isValidThemeId(id)) {
       this.theme = id;
@@ -1108,6 +1334,7 @@ export class ThemeStore {
   }
 
   setLocale(next: StudioLocale): void {
+    this.captureAuthoritativeBaselineIfNeeded();
     this.locale = next;
     this.writeLocalPreferencesCache();
     this.i18n.applyLocale(next);
@@ -1120,6 +1347,7 @@ export class ThemeStore {
   }
 
   togglePureMonitorMode(): void {
+    this.captureAuthoritativeBaselineIfNeeded();
     this.pureMonitorMode = !this.pureMonitorMode;
     void this.persistPreferencesToHost();
   }
@@ -1130,34 +1358,51 @@ export class ThemeStore {
   }
 
   async setMinimizeToTray(enabled: boolean): Promise<void> {
+    this.captureAuthoritativeBaselineIfNeeded();
+    const prevEnabled = this.minimizeToTray;
+    const rollbackFallback = this.lastAuthoritativePrefs ?? {
+      ...this.toPreferencesDto(),
+      minimizeToTray: prevEnabled,
+    };
     this.minimizeToTray = enabled;
     if (!this.transport) return;
     const seq = ++this.prefsWriteSeq;
+    const payloadSig = serializePreferencesSignature(this.toPreferencesDto());
+    this.inFlightPayloadSigs.add(payloadSig);
     this.prefsWritesInFlight += 1;
     try {
       const synced = await this.transport.setMinimizeToTray(enabled);
       if (seq === this.prefsWriteSeq) {
+        this.lastError = null;
+        this.lastAppliedPrefsSignature = null;
         this.applyPreferences(synced);
       }
     } catch (err) {
       const normalized = normalizeCommandError(err);
       this.logs.push('WARN', 'TRAY_PREF', normalized.message);
+      if (seq === this.prefsWriteSeq) {
+        this.rollbackAfterHostWriteFailure(rollbackFallback, normalized);
+      }
     } finally {
       this.prefsWritesInFlight = Math.max(0, this.prefsWritesInFlight - 1);
+      this.flushDeferredBroadcastIfIdle();
     }
   }
 
   setLaunchAtLogin(enabled: boolean): void {
+    this.captureAuthoritativeBaselineIfNeeded();
     this.launchAtLogin = enabled;
     void this.persistPreferencesToHost();
   }
 
   setPopoverPinned(pinned: boolean): void {
+    this.captureAuthoritativeBaselineIfNeeded();
     this.popoverPinned = pinned;
     void this.persistPreferencesToHost();
   }
 
   setPopoverAutoHideOnBlur(enabled: boolean): void {
+    this.captureAuthoritativeBaselineIfNeeded();
     this.popoverAutoHideOnBlur = enabled;
     void this.persistPreferencesToHost();
   }

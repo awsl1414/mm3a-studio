@@ -478,7 +478,7 @@ function getCuratedPresetName(presetId: string): string {
     <!-- 吸底 56px 高频操作条：A/B 对比 · Pre-Gain 防削波胶囊 · 工具抽屉 · 写入音箱 -->
     <div
       data-testid="mobile-peq-action-bar"
-      class="studio-surface-glass flex min-h-[56px] items-center justify-between gap-1.5 rounded-[var(--studio-radius-card)] border border-[var(--studio-card-border)] bg-studio-panel/95 px-2 py-1.5 shadow-[var(--studio-card-shadow)]"
+      class="studio-surface-glass flex min-h-[56px] items-center justify-between gap-1 rounded-[var(--studio-radius-card)] border border-[var(--studio-card-border)] bg-studio-panel/95 px-1.5 py-1.5 shadow-[var(--studio-card-shadow)] sm:gap-1.5 sm:px-2"
     >
       <button
         type="button"
@@ -487,7 +487,7 @@ function getCuratedPresetName(presetId: string): string {
         aria-label={copy.abAria}
         onclick={actions.toggleAb}
         class={[
-          'studio-focus-ring inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1 rounded-full border px-3 text-xs font-semibold transition-colors',
+          'studio-focus-ring inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-full border px-2.5 text-xs font-semibold transition-colors sm:px-3',
           resolvedAbActive
             ? 'border-accent-amber/65 bg-accent-amber/15 text-accent-amber'
             : 'border-[var(--studio-card-border)] bg-studio-surface text-studio-ink hover:border-accent-amber/40',
@@ -504,7 +504,7 @@ function getCuratedPresetName(presetId: string): string {
         aria-label={copy.headroomAria}
         onclick={() => (headroomSheetOpen = true)}
         class={[
-          'studio-focus-ring inline-flex min-h-[44px] min-w-0 flex-1 items-center justify-center gap-1 rounded-full border px-2.5 font-mono text-xs font-semibold tabular-nums transition-colors',
+          'studio-focus-ring inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-full border px-2.5 font-mono text-xs font-semibold tabular-nums transition-colors sm:min-w-0 sm:flex-1',
           headroom.isClipping
             ? 'border-accent-rose/65 bg-accent-rose/14 text-accent-rose'
             : 'border-accent-emerald/45 bg-accent-emerald/10 text-accent-emerald',
@@ -515,9 +515,8 @@ function getCuratedPresetName(presetId: string): string {
         {:else}
           <ShieldCheck class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
         {/if}
-        <span class="truncate">
-          {copy.headroomPrefix} {resolvedPreGainDb.toFixed(1)} dB
-        </span>
+        <span class="hidden sm:inline">{copy.headroomPrefix}</span>
+        <span>{resolvedPreGainDb.toFixed(1)} dB</span>
       </button>
 
       <button
@@ -525,7 +524,7 @@ function getCuratedPresetName(presetId: string): string {
         data-testid="mobile-peq-tools-btn"
         aria-label={copy.toolsAria}
         onclick={() => (toolsSheetOpen = true)}
-        class="studio-focus-ring inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3 text-xs font-semibold text-studio-ink transition-colors hover:border-accent-cyan/45"
+        class="studio-focus-ring inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-2.5 text-xs font-semibold text-studio-ink transition-colors hover:border-accent-cyan/45 sm:px-3"
       >
         <MoreHorizontal class="h-4 w-4 shrink-0" aria-hidden="true" />
         <span>{copy.toolsLabel}</span>
@@ -537,7 +536,7 @@ function getCuratedPresetName(presetId: string): string {
         disabled={!resolvedCanEdit || writing}
         aria-label={copy.writeAria}
         onclick={() => void actions.writeToDevice()}
-        class="studio-btn-primary studio-focus-ring studio-disabled-accent relative inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1.5 rounded-full border border-transparent bg-accent-amber px-3.5 text-xs font-semibold text-studio-on-accent"
+        class="studio-btn-primary studio-focus-ring studio-disabled-accent relative inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-full border border-transparent bg-accent-amber px-3 text-xs font-semibold text-studio-on-accent sm:gap-1.5 sm:px-3.5"
       >
         {#if resolvedDirty && !writing}
           <span
@@ -944,12 +943,14 @@ function getCuratedPresetName(presetId: string): string {
   }
 
   .mobile-peq-chart-frame {
+    height: 210px;
     min-height: 210px;
     max-height: 210px;
   }
 
   @container mobile-peq-workbench (min-width: 375px) {
     .mobile-peq-chart-frame {
+      height: 224px;
       min-height: 220px;
       max-height: 228px;
     }
@@ -957,6 +958,7 @@ function getCuratedPresetName(presetId: string): string {
 
   @container mobile-peq-workbench (min-width: 416px) {
     .mobile-peq-chart-frame {
+      height: 240px;
       min-height: 236px;
       max-height: 244px;
     }
@@ -964,6 +966,7 @@ function getCuratedPresetName(presetId: string): string {
 
   @container mobile-peq-workbench (min-width: 640px) {
     .mobile-peq-chart-frame {
+      height: 262px;
       min-height: 256px;
       max-height: 268px;
     }

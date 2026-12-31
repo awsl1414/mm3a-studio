@@ -1,6 +1,8 @@
 //! 硬件控制、状态快照与蓝牙/I2C/RAM 诊断 IPC 处理器。
 
 use std::sync::Arc;
+#[cfg(desktop)]
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use mm3a_protocol::{EqPreset, FirmwareTrack, InputSource, LedConfig, SleepConfig};
 use tauri::{AppHandle, Manager};
@@ -12,13 +14,73 @@ use crate::error::CommandError;
 use crate::state::{SnapshotNotifier, StudioSnapshotDto, StudioState};
 use crate::switch_policy::{SwitchPolicyEntry, switch_policy_table_for_track};
 
-use super::{broadcast_snapshot, trace_clock, trace_generic_command, trace_snapshot_command};
+#[cfg(desktop)]
+use super::trace_generic_command;
+use super::{broadcast_snapshot, finish_snapshot_command, trace_clock, trace_snapshot_command};
+
+#[cfg(desktop)]
+static COLD_BOOT_PROBE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+#[cfg(desktop)]
+struct ColdBootProbeGuard;
+
+#[cfg(desktop)]
+impl Drop for ColdBootProbeGuard {
+    fn drop(&mut self) {
+        COLD_BOOT_PROBE_IN_FLIGHT.store(false, Ordering::Release);
+    }
+}
 
 pub(super) async fn get_studio_snapshot(
     app: AppHandle,
     state: &StudioState,
 ) -> Result<StudioSnapshotDto, CommandError> {
     let started = trace_clock();
+
+    // 主窗口尚未完成首帧展示时走零阻塞冷启动快路径：毫秒级返回权威本地偏好与当前状态快照，
+    // 并将 daemon/HID/BLE 硬件探测下沉至后台异步推送 `SNAPSHOT_EVENT`，彻底消除首帧 I/O 阻塞。
+    #[cfg(desktop)]
+    let is_cold_boot = app
+        .try_state::<crate::tray::MainWindowReadyState>()
+        .is_some_and(|ready| !ready.is_main_window_shown());
+    #[cfg(not(desktop))]
+    let is_cold_boot = false;
+
+    if is_cold_boot {
+        let res = state.snapshot();
+        #[cfg(desktop)]
+        if res.is_ok()
+            && !state.is_ota_active()
+            && !state.is_preview_active()
+            && !COLD_BOOT_PROBE_IN_FLIGHT.swap(true, Ordering::AcqRel)
+        {
+            let app_for_bg = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let _guard = ColdBootProbeGuard;
+                let app_emit = app_for_bg.clone();
+                let bg_notifier: SnapshotNotifier = Arc::new(move |updated| {
+                    broadcast_snapshot(&app_emit, updated);
+                });
+                let st = app_for_bg.state::<StudioState>();
+                let refresh_res = st
+                    .refresh_snapshot_for_user_request(Some(&bg_notifier))
+                    .await;
+                if let Ok(ref snap) = refresh_res
+                    && !snap.connected
+                    && st.native_discovery_enabled()
+                    && !st.is_ota_active()
+                    && !st.is_preview_active()
+                {
+                    let _ = st
+                        .refresh_snapshot_with_notifier_and_ble(Some(&bg_notifier), true)
+                        .await;
+                }
+            });
+        }
+        trace_snapshot_command(state, "get_studio_snapshot", started, &res);
+        return res;
+    }
+
     let app_for_updates = app.clone();
     let notifier: SnapshotNotifier = Arc::new(move |snapshot| {
         broadcast_snapshot(&app_for_updates, snapshot);
@@ -55,11 +117,9 @@ pub(super) async fn set_input_source(
     input_source: InputSource,
 ) -> Result<StudioSnapshotDto, CommandError> {
     let started = trace_clock();
+    let prev_rev = state.snapshot_revision();
     let res = state.set_input_source_async(input_source).await;
-    trace_snapshot_command(state, "set_input_source", started, &res);
-    let snapshot = res?;
-    broadcast_snapshot(app, &snapshot);
-    Ok(snapshot)
+    finish_snapshot_command(app, state, "set_input_source", started, prev_rev, res).await
 }
 
 pub(super) async fn set_master_volume(
@@ -69,13 +129,11 @@ pub(super) async fn set_master_volume(
     persist: Option<bool>,
 ) -> Result<StudioSnapshotDto, CommandError> {
     let started = trace_clock();
+    let prev_rev = state.snapshot_revision();
     let res = state
         .set_master_volume_async(volume, persist.unwrap_or(false))
         .await;
-    trace_snapshot_command(state, "set_master_volume", started, &res);
-    let snapshot = res?;
-    broadcast_snapshot(app, &snapshot);
-    Ok(snapshot)
+    finish_snapshot_command(app, state, "set_master_volume", started, prev_rev, res).await
 }
 
 pub(super) async fn step_master_volume(
@@ -85,13 +143,11 @@ pub(super) async fn step_master_volume(
     unmute_on_up: Option<bool>,
 ) -> Result<StudioSnapshotDto, CommandError> {
     let started = trace_clock();
+    let prev_rev = state.snapshot_revision();
     let res = state
         .step_master_volume_async(delta, unmute_on_up.unwrap_or(true))
         .await;
-    trace_snapshot_command(state, "step_master_volume", started, &res);
-    let snapshot = res?;
-    broadcast_snapshot(app, &snapshot);
-    Ok(snapshot)
+    finish_snapshot_command(app, state, "step_master_volume", started, prev_rev, res).await
 }
 
 pub(super) async fn set_mute(
@@ -100,11 +156,9 @@ pub(super) async fn set_mute(
     muted: bool,
 ) -> Result<StudioSnapshotDto, CommandError> {
     let started = trace_clock();
+    let prev_rev = state.snapshot_revision();
     let res = state.set_mute_async(muted).await;
-    trace_snapshot_command(state, "set_mute", started, &res);
-    let snapshot = res?;
-    broadcast_snapshot(app, &snapshot);
-    Ok(snapshot)
+    finish_snapshot_command(app, state, "set_mute", started, prev_rev, res).await
 }
 
 pub(super) async fn toggle_mute(
@@ -112,11 +166,9 @@ pub(super) async fn toggle_mute(
     state: &StudioState,
 ) -> Result<StudioSnapshotDto, CommandError> {
     let started = trace_clock();
+    let prev_rev = state.snapshot_revision();
     let res = state.toggle_mute_async().await;
-    trace_snapshot_command(state, "toggle_mute", started, &res);
-    let snapshot = res?;
-    broadcast_snapshot(app, &snapshot);
-    Ok(snapshot)
+    finish_snapshot_command(app, state, "toggle_mute", started, prev_rev, res).await
 }
 
 pub(super) async fn set_lr_reverse(
@@ -125,11 +177,9 @@ pub(super) async fn set_lr_reverse(
     reversed: bool,
 ) -> Result<StudioSnapshotDto, CommandError> {
     let started = trace_clock();
+    let prev_rev = state.snapshot_revision();
     let res = state.set_lr_reverse_async(reversed).await;
-    trace_snapshot_command(state, "set_lr_reverse", started, &res);
-    let snapshot = res?;
-    broadcast_snapshot(app, &snapshot);
-    Ok(snapshot)
+    finish_snapshot_command(app, state, "set_lr_reverse", started, prev_rev, res).await
 }
 
 pub(super) async fn set_auto_sleep(
@@ -138,11 +188,9 @@ pub(super) async fn set_auto_sleep(
     sleep: SleepConfig,
 ) -> Result<StudioSnapshotDto, CommandError> {
     let started = trace_clock();
+    let prev_rev = state.snapshot_revision();
     let res = state.set_auto_sleep_async(sleep).await;
-    trace_snapshot_command(state, "set_auto_sleep", started, &res);
-    let snapshot = res?;
-    broadcast_snapshot(app, &snapshot);
-    Ok(snapshot)
+    finish_snapshot_command(app, state, "set_auto_sleep", started, prev_rev, res).await
 }
 
 pub(super) async fn set_eq_preset(
@@ -151,11 +199,9 @@ pub(super) async fn set_eq_preset(
     preset: EqPreset,
 ) -> Result<StudioSnapshotDto, CommandError> {
     let started = trace_clock();
+    let prev_rev = state.snapshot_revision();
     let res = state.set_eq_preset_async(preset).await;
-    trace_snapshot_command(state, "set_eq_preset", started, &res);
-    let snapshot = res?;
-    broadcast_snapshot(app, &snapshot);
-    Ok(snapshot)
+    finish_snapshot_command(app, state, "set_eq_preset", started, prev_rev, res).await
 }
 
 pub(super) async fn set_led_state(
@@ -164,11 +210,9 @@ pub(super) async fn set_led_state(
     led: LedConfig,
 ) -> Result<StudioSnapshotDto, CommandError> {
     let started = trace_clock();
+    let prev_rev = state.snapshot_revision();
     let res = state.set_led_state_async(led).await;
-    trace_snapshot_command(state, "set_led_state", started, &res);
-    let snapshot = res?;
-    broadcast_snapshot(app, &snapshot);
-    Ok(snapshot)
+    finish_snapshot_command(app, state, "set_led_state", started, prev_rev, res).await
 }
 
 pub(super) async fn set_lr_balance(
@@ -177,11 +221,9 @@ pub(super) async fn set_lr_balance(
     balance_db: f32,
 ) -> Result<StudioSnapshotDto, CommandError> {
     let started = trace_clock();
+    let prev_rev = state.snapshot_revision();
     let res = state.set_lr_balance_async(balance_db).await;
-    trace_snapshot_command(state, "set_lr_balance", started, &res);
-    let snapshot = res?;
-    broadcast_snapshot(app, &snapshot);
-    Ok(snapshot)
+    finish_snapshot_command(app, state, "set_lr_balance", started, prev_rev, res).await
 }
 
 pub(super) async fn set_mono_downmix(
@@ -190,11 +232,9 @@ pub(super) async fn set_mono_downmix(
     enabled: bool,
 ) -> Result<StudioSnapshotDto, CommandError> {
     let started = trace_clock();
+    let prev_rev = state.snapshot_revision();
     let res = state.set_mono_downmix_async(enabled).await;
-    trace_snapshot_command(state, "set_mono_downmix", started, &res);
-    let snapshot = res?;
-    broadcast_snapshot(app, &snapshot);
-    Ok(snapshot)
+    finish_snapshot_command(app, state, "set_mono_downmix", started, prev_rev, res).await
 }
 
 pub(super) async fn set_bt_game_mode(
@@ -203,11 +243,9 @@ pub(super) async fn set_bt_game_mode(
     enabled: bool,
 ) -> Result<StudioSnapshotDto, CommandError> {
     let started = trace_clock();
+    let prev_rev = state.snapshot_revision();
     let res = state.set_bt_game_mode_async(enabled).await;
-    trace_snapshot_command(state, "set_bt_game_mode", started, &res);
-    let snapshot = res?;
-    broadcast_snapshot(app, &snapshot);
-    Ok(snapshot)
+    finish_snapshot_command(app, state, "set_bt_game_mode", started, prev_rev, res).await
 }
 
 pub(super) async fn set_prompt_tone_muted(
@@ -216,11 +254,9 @@ pub(super) async fn set_prompt_tone_muted(
     muted: bool,
 ) -> Result<StudioSnapshotDto, CommandError> {
     let started = trace_clock();
+    let prev_rev = state.snapshot_revision();
     let res = state.set_prompt_tone_muted_async(muted).await;
-    trace_snapshot_command(state, "set_prompt_tone_muted", started, &res);
-    let snapshot = res?;
-    broadcast_snapshot(app, &snapshot);
-    Ok(snapshot)
+    finish_snapshot_command(app, state, "set_prompt_tone_muted", started, prev_rev, res).await
 }
 
 pub(super) async fn set_boot_default_input(
@@ -229,13 +265,11 @@ pub(super) async fn set_boot_default_input(
     boot_default_source: Option<InputSource>,
 ) -> Result<StudioSnapshotDto, CommandError> {
     let started = trace_clock();
+    let prev_rev = state.snapshot_revision();
     let res = state
         .set_boot_default_input_async(boot_default_source)
         .await;
-    trace_snapshot_command(state, "set_boot_default_input", started, &res);
-    let snapshot = res?;
-    broadcast_snapshot(app, &snapshot);
-    Ok(snapshot)
+    finish_snapshot_command(app, state, "set_boot_default_input", started, prev_rev, res).await
 }
 
 pub(super) async fn set_ldac_enabled(
@@ -244,11 +278,9 @@ pub(super) async fn set_ldac_enabled(
     enabled: bool,
 ) -> Result<StudioSnapshotDto, CommandError> {
     let started = trace_clock();
+    let prev_rev = state.snapshot_revision();
     let res = state.set_ldac_enabled_async(enabled).await;
-    trace_snapshot_command(state, "set_ldac_enabled", started, &res);
-    let snapshot = res?;
-    broadcast_snapshot(app, &snapshot);
-    Ok(snapshot)
+    finish_snapshot_command(app, state, "set_ldac_enabled", started, prev_rev, res).await
 }
 
 pub(super) fn get_switch_policy_table(
@@ -269,11 +301,17 @@ pub(super) async fn set_switch_with_persistence(
     req: SwitchPersistenceRequest,
 ) -> Result<StudioSnapshotDto, CommandError> {
     let started = trace_clock();
+    let prev_rev = state.snapshot_revision();
     let res = state.set_switch_with_persistence_async(&req).await;
-    trace_snapshot_command(state, "set_switch_with_persistence", started, &res);
-    let snapshot = res?;
-    broadcast_snapshot(app, &snapshot);
-    Ok(snapshot)
+    finish_snapshot_command(
+        app,
+        state,
+        "set_switch_with_persistence",
+        started,
+        prev_rev,
+        res,
+    )
+    .await
 }
 
 pub(super) fn set_firmware_track_preview(
@@ -294,11 +332,9 @@ pub(super) async fn bt_enter_pairing(
     state: &StudioState,
 ) -> Result<StudioSnapshotDto, CommandError> {
     let started = trace_clock();
+    let prev_rev = state.snapshot_revision();
     let res = state.bt_enter_pairing_async().await;
-    trace_snapshot_command(state, "bt_enter_pairing", started, &res);
-    let snapshot = res?;
-    broadcast_snapshot(app, &snapshot);
-    Ok(snapshot)
+    finish_snapshot_command(app, state, "bt_enter_pairing", started, prev_rev, res).await
 }
 
 pub(super) async fn bt_clear_pdl(
@@ -306,11 +342,9 @@ pub(super) async fn bt_clear_pdl(
     state: &StudioState,
 ) -> Result<StudioSnapshotDto, CommandError> {
     let started = trace_clock();
+    let prev_rev = state.snapshot_revision();
     let res = state.bt_clear_pdl_async().await;
-    trace_snapshot_command(state, "bt_clear_pdl", started, &res);
-    let snapshot = res?;
-    broadcast_snapshot(app, &snapshot);
-    Ok(snapshot)
+    finish_snapshot_command(app, state, "bt_clear_pdl", started, prev_rev, res).await
 }
 
 pub(super) async fn clear_bt_pair_and_power_off(
@@ -319,11 +353,17 @@ pub(super) async fn clear_bt_pair_and_power_off(
     confirmed: bool,
 ) -> Result<StudioSnapshotDto, CommandError> {
     let started = trace_clock();
+    let prev_rev = state.snapshot_revision();
     let res = state.clear_bt_pair_and_power_off_async(confirmed).await;
-    trace_snapshot_command(state, "clear_bt_pair_and_power_off", started, &res);
-    let snapshot = res?;
-    broadcast_snapshot(app, &snapshot);
-    Ok(snapshot)
+    finish_snapshot_command(
+        app,
+        state,
+        "clear_bt_pair_and_power_off",
+        started,
+        prev_rev,
+        res,
+    )
+    .await
 }
 
 pub(super) async fn set_multipoint_labs(
@@ -334,13 +374,11 @@ pub(super) async fn set_multipoint_labs(
     disable_ldac_automatically: bool,
 ) -> Result<StudioSnapshotDto, CommandError> {
     let started = trace_clock();
+    let prev_rev = state.snapshot_revision();
     let res = state
         .set_multipoint_labs_async(enabled, acknowledge_labs_risk, disable_ldac_automatically)
         .await;
-    trace_snapshot_command(state, "set_multipoint_labs", started, &res);
-    let snapshot = res?;
-    broadcast_snapshot(app, &snapshot);
-    Ok(snapshot)
+    finish_snapshot_command(app, state, "set_multipoint_labs", started, prev_rev, res).await
 }
 
 #[cfg(desktop)]

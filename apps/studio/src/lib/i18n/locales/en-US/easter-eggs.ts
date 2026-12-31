@@ -94,17 +94,17 @@ export const easterEggs = {
       mia: {
         name: 'Starlight Mia',
         shortName: 'Mia',
-        tagline: 'Silver-blue twin-tails · calm acoustic researcher',
+        tagline: 'Silver-blue twin-tails · calm researcher',
       },
       haru: {
         name: 'Sakura Haru',
         shortName: 'Haru',
-        tagline: 'Sakura wavy bob · cheerful nearfield partner',
+        tagline: 'Sakura wavy bob · cheerful partner',
       },
       luna: {
         name: 'Night-Flight Luna',
         shortName: 'Luna',
-        tagline: 'Cat-ear violet · late-night rhythm companion',
+        tagline: 'Cat-ear violet · midnight companion',
       },
     },
     expressions: {
@@ -120,7 +120,7 @@ export const easterEggs = {
       },
       muted: {
         label: 'Quiet Mute',
-        chip: 'Muted',
+        chip: 'Speaker Muted',
         line: 'Speaker muted. Tap anytime to resume.',
       },
       tuning: {
@@ -160,7 +160,7 @@ export const easterEggs = {
       },
     },
     tapLines: [
-      'A gentle nod back. Want to switch an EQ preset or check the mix.',
+      'A gentle nod back. Want to switch an EQ preset or check the mix?',
       'Headphones on and listening closely. This track sounds crisp up close.',
       'Nearfield imaging feels steady. Remember to give your ears a short break.',
       'You can customize my outfit, card size, or greeting anytime in Settings.',
@@ -194,6 +194,8 @@ export const easterEggs = {
       desktopStatusDockSide: 'Peeking beside the Quick Control popover',
       desktopStatusListening: 'Grooving along to your live audio stream',
       desktopStatusOta: 'Quietly escorting your wireless firmware session',
+      unmuteSpeakerTooltip: 'Click to unmute speaker',
+      speakerMutedReadonlyTooltip: 'Speaker is muted; use the speaker knob to unmute',
     },
     desktopPet: {
       stageAriaLabel: 'Desktop acoustic companion stage',

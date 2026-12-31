@@ -12,8 +12,9 @@ import {
   Trash2,
   X,
 } from '@lucide/svelte';
-import { deviceStore, i18nStore } from '../../lib/stores';
+import { deviceStore } from '../../lib/stores';
 import type { CommunityPresetRemoteDto, CommunityScope, CommunitySortMode } from '../../lib/types';
+import { useViewI18n } from '../../lib/view-active-context';
 import { LiquidGlassSegment, SectionCard, StatusBanner } from '../ui';
 import CommunityAccountBanner from './CommunityAccountBanner.svelte';
 import CommunityCommentsModal from './CommunityCommentsModal.svelte';
@@ -38,7 +39,8 @@ let writingPresetId = $state<string | null>(null);
 let tagsExpanded = $state(false);
 let localSearch = $state(deviceStore.communitySearchQuery);
 
-let m = $derived(i18nStore.m);
+const viewI18n = useViewI18n();
+let m = $derived(viewI18n.m);
 let busy = $derived(deviceStore.communityLoading);
 let presets = $derived(deviceStore.sortedCommunityPresets);
 
@@ -161,7 +163,7 @@ function handleOpenPublishRequest(): void {
 }
 </script>
 
-<SectionCard title={m.eq.community.title} class="space-y-4">
+<SectionCard title={m.eq.community.title} testId="community-gallery-card" class="space-y-4">
   {#snippet icon()}
     <Globe class="mt-0.5 h-4 w-4 text-accent-amber" />
   {/snippet}
@@ -183,7 +185,7 @@ function handleOpenPublishRequest(): void {
 
   <!-- 强力工具栏：Scope 分段导航 + 搜索 + 多维排序 + 刷新 -->
   <div class="space-y-2.5">
-    <div class="flex flex-wrap items-center justify-between gap-2">
+    <div class="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
       <!-- Scope 分段导航 -->
       <LiquidGlassSegment
         items={SCOPE_ITEMS}
@@ -205,13 +207,13 @@ function handleOpenPublishRequest(): void {
       </LiquidGlassSegment>
 
       <!-- 搜索 + 排序 + 刷新 -->
-      <div class="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2">
+      <div class="flex w-full min-w-0 flex-wrap items-center justify-between gap-2 sm:w-auto sm:flex-1 sm:justify-end">
         <form
           onsubmit={(e) => {
             e.preventDefault();
             void handleSearchSubmit();
           }}
-          class="relative min-w-[170px] flex-1 sm:max-w-[280px]"
+          class="relative w-full min-w-0 basis-full sm:w-auto sm:min-w-[170px] sm:max-w-[280px] sm:flex-1 sm:basis-auto"
         >
           <Search
             class="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-studio-subtle"
@@ -488,8 +490,8 @@ function handleOpenPublishRequest(): void {
       >
         <span class="font-mono text-[11px] text-studio-muted tabular-nums">
           {m.eq.community.loadedProgress(
-            i18nStore.formatNumber(presets.length),
-            i18nStore.formatNumber(displayedTotalCount),
+            viewI18n.formatNumber(presets.length),
+            viewI18n.formatNumber(displayedTotalCount),
           )}
         </span>
 

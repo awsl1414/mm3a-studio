@@ -11,8 +11,9 @@ import {
 } from '@lucide/svelte';
 import { onMount } from 'svelte';
 import { formatCommandError } from '../lib/i18n';
-import { i18nStore, notificationsStore, themeStore } from '../lib/stores';
+import { notificationsStore, themeStore } from '../lib/stores';
 import type { NotificationCategoryPreferencesDto } from '../lib/types';
+import { useViewI18n } from '../lib/view-active-context';
 import StudioSwitch from './StudioSwitch.svelte';
 import { SectionCard, SettingRow } from './ui';
 
@@ -26,7 +27,8 @@ const CATEGORY_ORDER: readonly CategoryKey[] = [
   'trayHints',
 ];
 
-let m = $derived(i18nStore.m);
+const viewI18n = useViewI18n();
+let m = $derived(viewI18n.m);
 let copy = $derived(m.settings.notifications);
 let prefs = $derived(themeStore.notifications);
 let permission = $derived(notificationsStore.permission);
@@ -63,7 +65,7 @@ let feedbackMessage = $derived.by(() => {
       return copy.testFeedback.disabled;
     case 'plugin_error': {
       const detail = feedback.error
-        ? formatCommandError(feedback.error, m, i18nStore.locale)
+        ? formatCommandError(feedback.error, m, viewI18n.locale)
         : (feedback.rawDetail ?? 'unknown');
       return copy.testFeedback.pluginError(detail);
     }

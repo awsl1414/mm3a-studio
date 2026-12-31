@@ -25,10 +25,10 @@ import {
   isEditableKeyboardTarget,
   writeCommunityPresetAndSync,
 } from '../lib/controllers/peq-workbench-actions';
-import { aiStore, communityStore, deviceStore, eqWorkbenchStore, i18nStore } from '../lib/stores';
+import { aiStore, communityStore, deviceStore, eqWorkbenchStore } from '../lib/stores';
 import { buildAcousticContextFromSnapshot } from '../lib/stores/ai.svelte';
 import type { CommunityPresetRemoteDto, PeqBand } from '../lib/types';
-import { useViewActive } from '../lib/view-active-context';
+import { useViewActive, useViewI18n } from '../lib/view-active-context';
 import AiPeqAssistantPanel, { type AiPeqPreviewPayload } from './eq/AiPeqAssistantPanel.svelte';
 import AutoEqApoModal from './eq/AutoEqApoModal.svelte';
 import CommunityGallery from './eq/CommunityGallery.svelte';
@@ -52,12 +52,13 @@ let publishModalOpen = $state(false);
 let secondarySectionsMounted = $state(typeof requestAnimationFrame !== 'function');
 
 const isViewActive = useViewActive();
+const viewI18n = useViewI18n();
 const normalizeModeItems = [{ id: 'absolute' as const }, { id: 'relative' as const }];
 
-let m = $derived(i18nStore.m);
+let m = $derived(viewI18n.m);
 let isMobileFormFactor = $derived(deviceStore.extendedPlatform.formFactor === 'mobile');
 let aiAcousticContext = $derived(
-  buildAcousticContextFromSnapshot(deviceStore.snapshot, i18nStore.locale),
+  buildAcousticContextFromSnapshot(deviceStore.snapshot, viewI18n.locale),
 );
 let targetPanelOpen = $derived(
   targetPanelUserOverride !== null ? targetPanelUserOverride : viewportWidth >= 1280,
@@ -96,7 +97,9 @@ onMount(() => {
 });
 
 $effect(() => {
-  // 仅追踪设备快照中的 bands 与 preGainDb，untrack 内部写入避免与 dirty/baselineBands 形成循环
+  // 隐藏保活期间暂停同步设备 PEQ 快照，避免在 Console 切换快捷 EQ 时级联触发隐藏 EQ 工作台 DOM 变更；
+  // 切回可见态后立即同步最新设备曲线。
+  if (!isViewActive()) return;
   const bands = deviceStore.snapshot.peqBands;
   const preGainDb = deviceStore.snapshot.preGainDb;
   untrack(() => eqWorkbenchStore.syncFromDevice(bands, preGainDb, false));
@@ -236,7 +239,12 @@ async function handleOpenPresets(): Promise<void> {
               data-testid="eq-workbench-dirty-badge"
               class="inline-flex items-center gap-1.5 rounded-full border border-accent-amber/45 bg-accent-amber/12 px-2 py-0.5 text-[10px] font-semibold text-accent-amber"
             >
-              <span class="eq-dirty-dot h-1.5 w-1.5 rounded-full bg-accent-amber"></span>
+              <span
+                class={[
+                  'eq-dirty-dot h-1.5 w-1.5 rounded-full bg-accent-amber',
+                  isViewActive() && 'eq-dirty-dot-live',
+                ]}
+              ></span>
               {m.eq.workbench.dirtyBadge}
             </span>
           {/if}

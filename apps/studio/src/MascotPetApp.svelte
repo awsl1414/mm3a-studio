@@ -44,6 +44,10 @@ $effect(() => {
 });
 
 $effect(() => pet.syncVisibilityLoop(pet.stageVisible));
+
+$effect(() => {
+  pet.syncPersonaPredecode(mascotStore.persona, mascotStore.customAvatar, pet.stageVisible);
+});
 let dockOverlayInsetClass = $derived(
   pet.machine.dockEdge === 'left_peek'
     ? 'left-1.5 right-[80px]'

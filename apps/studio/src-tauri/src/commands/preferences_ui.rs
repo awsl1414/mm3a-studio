@@ -1,5 +1,6 @@
 //! 偏好持久化、原生液态玻璃、托盘窗口、桌宠、电源生命周期、自动化场景、系统通知与 Linux USB 授权 IPC 处理器。
 
+#[cfg(desktop)]
 use std::sync::Arc;
 
 use tauri::AppHandle;
@@ -29,19 +30,22 @@ use crate::power_events::{PowerLifecycleCoordinator, PowerLifecycleStatusDto};
 use crate::state::{SnapshotNotifier, StudioSnapshotDto};
 use crate::state::{StudioState, VisualPreferencesDto};
 
+use super::{broadcast_preferences, trace_clock, trace_generic_command};
 #[cfg(desktop)]
-use super::trace_snapshot_command;
-use super::{broadcast_preferences, broadcast_snapshot, trace_clock, trace_generic_command};
+use super::{broadcast_snapshot, trace_snapshot_command};
 
 pub(super) async fn set_minimize_to_tray(
     app: &AppHandle,
     state: &StudioState,
     enabled: bool,
 ) -> Result<VisualPreferencesDto, CommandError> {
-    let (snapshot, prefs) = state.set_minimize_to_tray_async(enabled).await?;
-    broadcast_snapshot(app, &snapshot);
-    broadcast_preferences(app, &prefs);
-    Ok(prefs)
+    let outcome = state
+        .set_minimize_to_tray_with_change_async(enabled)
+        .await?;
+    if outcome.changed {
+        broadcast_preferences(app, &outcome.preferences);
+    }
+    Ok(outcome.preferences)
 }
 
 pub(super) async fn set_visual_preferences(
@@ -49,9 +53,13 @@ pub(super) async fn set_visual_preferences(
     state: &StudioState,
     preferences: VisualPreferencesDto,
 ) -> Result<VisualPreferencesDto, CommandError> {
-    #[cfg(target_os = "linux")]
-    let prev_launch_at_login = state.launch_at_login();
-    let (snapshot, prefs) = state.set_visual_preferences_async(preferences).await?;
+    let outcome = state
+        .set_visual_preferences_with_change_async(preferences)
+        .await?;
+    if !outcome.changed {
+        return Ok(outcome.preferences);
+    }
+    let prefs = outcome.preferences;
     #[cfg(desktop)]
     {
         crate::tray::sync_desktop_locale(app, prefs.locale);
@@ -60,16 +68,26 @@ pub(super) async fn set_visual_preferences(
         if prefs.pure_monitor_mode {
             crate::mascot::destroy_mascot_window(app);
         }
+        if prefs.launch_at_login != outcome.prev_launch_at_login {
+            let launch_enabled = prefs.launch_at_login;
+            let sync_result = tokio::task::spawn_blocking(move || {
+                crate::autostart::sync_desktop_autostart(launch_enabled)
+            })
+            .await
+            .map_err(|err| format!("开机自启同步任务执行异常：{err}"))
+            .and_then(|res| res);
+            if let Err(err) = sync_result {
+                if let Ok(rb) = state
+                    .rollback_launch_at_login_async(outcome.prev_launch_at_login)
+                    .await
+                    && rb.changed
+                {
+                    broadcast_preferences(app, &rb.preferences);
+                }
+                return Err(CommandError::internal(err));
+            }
+        }
     }
-    #[cfg(target_os = "linux")]
-    if prefs.launch_at_login != prev_launch_at_login {
-        let launch_enabled = prefs.launch_at_login;
-        let _ = tokio::task::spawn_blocking(move || {
-            crate::autostart::sync_linux_autostart(launch_enabled);
-        })
-        .await;
-    }
-    broadcast_snapshot(app, &snapshot);
     broadcast_preferences(app, &prefs);
     Ok(prefs)
 }

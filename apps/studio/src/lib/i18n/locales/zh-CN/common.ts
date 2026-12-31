@@ -5,7 +5,7 @@ export const common = {
   brandBadgeAriaLabel: 'MM3A Studio 徽章',
   mainWindowTitle: 'MM3A Studio — 水月雨有源监听中枢',
   popoverWindowTitle: 'MM3A 快捷控制',
-  mascotWindowTitle: '星月·米娅 — 桌面声学伙伴',
+  mascotWindowTitle: '声学伙伴 — MM3A Studio',
   mainNavAriaLabel: '主功能导航',
   mobileNavAriaLabel: '移动端底部导航',
   navGroups: {
@@ -32,6 +32,7 @@ export const common = {
     input: '当前输入',
     transport: '连接链路',
     retry: '重试连接',
+    refresh: '刷新状态',
     goToFirmware: '前往固件升级',
     authorizeUsb: '一键授权 USB',
     standby: '待机中',
@@ -302,10 +303,10 @@ export const common = {
     moreInfoAriaLabel: '查看详细说明',
   },
   states: {
-    on: 'ON',
-    off: 'OFF',
-    locked: 'LOCKED',
-    mute: 'MUTE',
+    on: '开',
+    off: '关',
+    locked: '已锁',
+    mute: '静音',
   },
   volumeSteps: {
     groupAriaLabel: '主音量步进与静音控制',
@@ -356,6 +357,7 @@ export const common = {
   notices: {
     snapshotRefreshed: '已刷新设备状态',
     inputSwitched: (label: string) => `已切换至 ${label}`,
+    usbKeepBleAutoEnabled: '已自动开启「USB 模式保持蓝牙连接」，防止纯蓝牙切换至 USB 时断连',
     volumeStepped: (deltaText: string, volume: number) => `音量 ${deltaText}，当前 ${volume} 档`,
     muted: '已静音',
     unmuted: '已取消静音',

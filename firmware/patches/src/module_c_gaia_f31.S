@@ -133,11 +133,9 @@ v2_read_vol_3b:
     lui  a3, SYS_HI
     lbu  a4, MASTER_VOL_LO(a3)
     sb   a4, 0(a0)
-    lbu  a4, SPK_MUTE_LO(a3)
-    lui  a5, 0x62
-    lbu  a5, 0x00c(a5)
-    c.or a4, a5
-    snez a4, a4
+    lbu  a4, SYS_FLAGS_LO(a3)
+    c.srli a4, 1
+    c.andi a4, 1
     sb   a4, 1(a0)
     c.li a4, 16
     sb   a4, 2(a0)

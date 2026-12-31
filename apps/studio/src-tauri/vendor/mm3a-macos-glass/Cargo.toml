@@ -11,10 +11,12 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSColor",
     "NSGraphics",
     "NSResponder",
+    "NSRunningApplication",
     "NSUserInterfaceItemIdentification",
     "NSView",
     "NSVisualEffectView",
     "NSWindow",
+    "NSWorkspace",
     "objc2-core-foundation",
     "objc2-quartz-core",
 ] }

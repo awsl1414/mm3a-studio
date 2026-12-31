@@ -23,7 +23,7 @@ export const PEQ_PREVIEW_PRESETS: readonly PeqPresetProfile[] = [
   {
     id: 'monitor',
     labelZh: '监听平直',
-    labelEn: 'Monitor Flat',
+    labelEn: 'Flat',
     summaryZh: '0.0 dB 参考基线，保留 MM3A 双功放 2.5 kHz 主动分频原声响应',
     summaryEn: '0.0 dB reference baseline preserving the native 2.5 kHz active crossover response',
     preGainDb: 0,
@@ -51,8 +51,8 @@ export const PEQ_PREVIEW_PRESETS: readonly PeqPresetProfile[] = [
   {
     id: 'sub-bass',
     labelZh: '低频延伸',
-    labelEn: 'Deep Low-End',
-    summaryZh: '近场小音量补偿 55 Hz 氛围，自动钳位 PRE_GAIN -4.0 dB 防止数字削波',
+    labelEn: 'Sub-Bass',
+    summaryZh: '近场小音量补偿 55 Hz 氛围，自动预留 -4.0 dB 防削波余量',
     summaryEn: 'Near-field low-volume 55 Hz warmth with automatic -4.0 dB anti-clipping headroom',
     preGainDb: -4.0,
     bands: [
@@ -65,7 +65,7 @@ export const PEQ_PREVIEW_PRESETS: readonly PeqPresetProfile[] = [
   {
     id: 'room-cal',
     labelZh: '房间校准',
-    labelEn: 'Room AutoEQ',
+    labelEn: 'Room EQ',
     summaryZh: '模拟麦克风扫频后自动求解的驻波衰减与桌面反射补偿（支持 APO / REW 导出）',
     summaryEn:
       'Simulated room-mode correction from microphone sweep with Equalizer APO / REW export',
@@ -209,4 +209,29 @@ export function computeCurvePaths(
   });
 
   return { linePath, areaPath, nodes };
+}
+
+/**
+ * 采样指定归一化位置 t ∈ [0, 1] 对应的频响曲线坐标，用于驱动沿曲线滑移的共振光珠。
+ */
+export function sampleCurvePoint(
+  bands: readonly PeqBandSpec[],
+  t: number,
+  width: number,
+  height: number,
+  padX = 16,
+  padY = 18,
+): { x: number; y: number } {
+  const clampedT = Math.max(0, Math.min(1, t));
+  const logMin = Math.log10(MIN_FREQ);
+  const logMax = Math.log10(MAX_FREQ);
+  const freq = 10 ** (logMin + clampedT * (logMax - logMin));
+  let totalDb = 0;
+  for (const band of bands) {
+    totalDb += biquadGainDbAt(band, freq);
+  }
+  return {
+    x: padX + clampedT * (width - padX * 2),
+    y: dbToY(totalDb, height, padY),
+  };
 }

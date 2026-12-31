@@ -17,11 +17,11 @@ import {
   type DropletMotionProfile,
   type TrackRubberTransform,
 } from '../../lib/spring-physics';
-import { glassStore } from '../../lib/stores';
 import {
   type DropletCanvasHandle,
   LiquidSegmentController,
 } from '../../lib/ui-engines/liquid-segment-controller.svelte';
+import { useViewActive } from '../../lib/view-active-context';
 import LiquidGlassDropletCanvas from './LiquidGlassDropletCanvas.svelte';
 
 interface Props {
@@ -91,7 +91,9 @@ let {
   item: itemSnippet,
 }: Props = $props();
 
+const isViewActive = useViewActive();
 let trackEl = $state<HTMLDivElement | null>(null);
+let thumbEl = $state<HTMLDivElement | null>(null);
 let buttonEls = $state<Array<HTMLButtonElement | null>>([]);
 let dropletCanvasRef = $state<DropletCanvasHandle | null>(null);
 
@@ -105,8 +107,10 @@ const ctrl = new LiquidSegmentController<T>({
   getRefractContent: () => refractContent,
   getDisabled: () => disabled,
   getTrackEl: () => trackEl,
+  getThumbEl: () => thumbEl,
   getButtonEls: () => buttonEls,
   getDropletCanvas: () => dropletCanvasRef,
+  getViewActive: isViewActive,
   onChange: (next) => onChange(next),
   onTrackDeform: (t) => onTrackDeform?.(t),
   physics: {
@@ -127,6 +131,19 @@ let layoutClass = $derived.by(() => {
 let sceneVersion = $derived(
   `${items.map((entry) => `${entry.id}:${entry.disabled ? 1 : 0}:${entry.title ?? ''}`).join('|')}|${disabled ? 1 : 0}`,
 );
+let hoverPillBox = $derived.by(() => {
+  const rect = ctrl.hoverRect;
+  if (!rect) return null;
+  const baseW = ctrl.hoverBaseW > 0 ? ctrl.hoverBaseW : rect.w;
+  const baseH = ctrl.hoverBaseH > 0 ? ctrl.hoverBaseH : rect.h;
+  const sx = baseW > 0 ? rect.w / baseW : 1;
+  const sy = baseH > 0 ? rect.h / baseH : 1;
+  const transform =
+    Math.abs(sx - 1) < 0.0005 && Math.abs(sy - 1) < 0.0005
+      ? `translate3d(${rect.x.toFixed(2)}px, ${rect.y.toFixed(2)}px, 0)`
+      : `translate3d(${rect.x.toFixed(2)}px, ${rect.y.toFixed(2)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`;
+  return { baseW, baseH, transform };
+});
 
 function buttonRole(): 'radio' | 'tab' | undefined {
   if (role === 'radiogroup') return 'radio';
@@ -140,20 +157,28 @@ $effect(() => {
   const _orient = orientation;
   const _layout = layout;
   const _el = trackEl;
+  const _active = isViewActive();
   void _currentValue;
   void _count;
   void _orient;
   void _layout;
   void _el;
+  void _active;
   untrack(() => {
     ctrl.syncSelectionEffect();
   });
 });
 
+$effect(() => {
+  const el = thumbEl;
+  if (!el) return;
+  untrack(() => {
+    ctrl.syncThumbDom();
+  });
+});
+
 onMount(() => ctrl.mount());
 </script>
-
-<svelte:document onvisibilitychange={() => ctrl.handleVisibilityChange()} />
 
 <div
   bind:this={trackEl}
@@ -166,8 +191,6 @@ onMount(() => ctrl.mount());
   data-liquid-segment-slot={slotName}
   data-variant={variant}
   data-orientation={orientation}
-  data-glass-mode={glassStore.mode}
-  data-motion-style={ctrl.motionSpec.id}
   data-optical-engine={ctrl.effectiveOpticalEngine}
   data-gl-active="0"
   data-droplet-alpha="0.000"
@@ -190,23 +213,24 @@ onMount(() => ctrl.mount());
   onfocusout={(e) => ctrl.handleTrackFocusOut(e)}
   onkeydown={(e) => ctrl.handleKeydown(e)}
 >
-  <!-- 磁吸悬停幽灵丸（与表面材质解耦；动画/拖拽/按压期间立即隐藏，杜绝双胶囊视觉打架） -->
-  {#if ctrl.measuredReady && ctrl.hoverRect && ctrl.motionSpec.enableMagneticHover}
+  <!-- 磁吸悬停幽灵丸（常驻挂载 + 纯 GPU transform/opacity，杜绝点击或首次悬停时的 DOM 增删布局重排） -->
+  {#if ctrl.measuredReady}
     <div
       aria-hidden="true"
-      data-hover-visible={ctrl.showHoverPill ? '1' : '0'}
+      data-hover-visible={ctrl.showHoverPill && hoverPillBox && ctrl.motionSpec.enableMagneticHover ? '1' : '0'}
       data-suppressed={ctrl.isHoverSuppressed ? '1' : '0'}
       class="lg-seg-hover-pill pointer-events-none absolute top-0 left-0"
-      style:width={`${ctrl.hoverRect.w}px`}
-      style:height={`${ctrl.hoverRect.h}px`}
-      style:opacity={ctrl.showHoverPill ? '1' : '0'}
-      style:transform={`translate3d(${ctrl.hoverRect.x.toFixed(2)}px, ${ctrl.hoverRect.y.toFixed(2)}px, 0)`}
+      style:width={`${hoverPillBox?.baseW ?? ctrl.thumbBaseW}px`}
+      style:height={`${hoverPillBox?.baseH ?? ctrl.thumbBaseH}px`}
+      style:opacity={ctrl.showHoverPill && hoverPillBox && ctrl.motionSpec.enableMagneticHover ? '1' : '0'}
+      style:transform={hoverPillBox?.transform ?? 'translate3d(0px, 0px, 0)'}
     ></div>
   {/if}
 
-  <!-- 静息态珠光/磨砂/哑光陶瓷胶囊（WebGL2 激活时平滑交叉淡出，严禁泄露降级彩边阴影） -->
+  <!-- 静息态珠光/磨砂/哑光陶瓷胶囊（稳定目标尺寸 + 纯 GPU transform 滑移形变，动画期零 Layout 重排） -->
   {#if ctrl.measuredReady && ctrl.hasActiveSelection}
     <div
+      bind:this={thumbEl}
       aria-hidden="true"
       data-animating={ctrl.isAnimating ? '1' : '0'}
       data-pressed={ctrl.isPressed ? '1' : '0'}
@@ -219,14 +243,8 @@ onMount(() => ctrl.mount());
           'lg-seg-thumb-fallback-live': ctrl.isFallbackLensLive,
         },
       ]}
-      style:width={`${ctrl.thumbW}px`}
-      style:height={`${ctrl.thumbH}px`}
-      style:opacity={ctrl.glDropletAlpha > 0.001
-        ? Math.max(0, 1 - ctrl.glDropletAlpha).toFixed(3)
-        : undefined}
-      style:transform={`translate3d(${ctrl.thumbX.toFixed(2)}px, ${ctrl.thumbY.toFixed(2)}px, 0) scaleX(${ctrl.thumbScaleX.toFixed(4)}) scaleY(${ctrl.thumbScaleY.toFixed(4)})`}
-      style:--lg-seg-light-x={`${ctrl.lightShiftPct.toFixed(1)}%`}
-      style:--lg-seg-motion={ctrl.motionEnergy.toFixed(3)}
+      style:width={`${ctrl.thumbBaseW}px`}
+      style:height={`${ctrl.thumbBaseH}px`}
     >
       <div class="lg-seg-specular-overlay"></div>
     </div>
@@ -289,6 +307,7 @@ onMount(() => ctrl.mount());
 
 <style>
   .lg-seg-track {
+    contain: layout style;
     overflow: visible;
     touch-action: pan-y;
     border-radius: var(--lg-seg-track-radius, var(--studio-radius-inner, 16px));
@@ -330,24 +349,25 @@ onMount(() => ctrl.mount());
     background-color: color-mix(in oklab, var(--color-studio-surface) 64%, var(--color-studio-bg));
   }
 
-  /* 磁吸悬停幽灵丸：仅在精准指针设备上可见，零触控粘滞 */
+  /* 磁吸悬停幽灵丸：仅在精准指针设备上可见，纯 transform+opacity 合成过渡零触控粘滞与零布局重排 */
   .lg-seg-hover-pill {
     display: none;
     z-index: 1;
+    contain: layout style;
+    transform-origin: 0 0;
     border-radius: var(
       --lg-seg-thumb-radius,
       calc(var(--lg-seg-track-radius, var(--studio-radius-inner, 16px)) - 4px)
     );
     background-color: color-mix(in oklab, var(--color-studio-ink) 5.5%, transparent);
     box-shadow: inset 0 0 0 0.5px color-mix(in oklab, var(--color-studio-ink) 7%, transparent);
-    transition-property: opacity, transform, width, height;
-    transition-duration: 140ms, 190ms, 190ms, 190ms;
-    transition-timing-function: ease, cubic-bezier(0.22, 1, 0.36, 1), cubic-bezier(0.22, 1, 0.36, 1),
-      cubic-bezier(0.22, 1, 0.36, 1);
+    transition-property: opacity, transform;
+    transition-duration: 140ms, 190ms;
+    transition-timing-function: ease, cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   .lg-seg-hover-pill[data-suppressed='1'] {
-    transition-duration: 0ms, 0ms, 0ms, 0ms;
+    transition-duration: 0ms, 0ms;
   }
 
   @media (hover: hover) and (pointer: fine) {
@@ -370,6 +390,7 @@ onMount(() => ctrl.mount());
 
   .lg-seg-thumb {
     z-index: 2;
+    transform-origin: 0 0;
     border-radius: var(
       --lg-seg-thumb-radius,
       calc(var(--lg-seg-track-radius, var(--studio-radius-inner, 16px)) - 4px)
@@ -629,8 +650,8 @@ onMount(() => ctrl.mount());
     }
   }
 
-  .lg-seg-track[data-motion-style='minimal'] .lg-seg-hover-pill,
-  .lg-seg-track[data-motion-style='minimal'] .lg-seg-btn {
+  :global(:root[data-motion-style='minimal']) .lg-seg-hover-pill,
+  :global(:root[data-motion-style='minimal']) .lg-seg-btn {
     transition: none;
   }
 </style>

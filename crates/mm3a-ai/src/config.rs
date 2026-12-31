@@ -864,10 +864,22 @@ pub(crate) fn validate_base_url(trimmed_url: &str) -> Result<(), AiError> {
         return Ok(());
     }
     let lower = trimmed_url.to_ascii_lowercase();
-    if !lower.starts_with("http://") && !lower.starts_with("https://") {
+    let rest = if lower.starts_with("http://") {
+        trimmed_url.get(7..).unwrap_or_default()
+    } else if lower.starts_with("https://") {
+        trimmed_url.get(8..).unwrap_or_default()
+    } else {
         return Err(AiError::InvalidConfig {
             field: "base_url",
             reason: "服务地址必须以 http:// 或 https:// 开头".to_owned(),
+        });
+    };
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    if authority.contains('@') {
+        return Err(AiError::InvalidConfig {
+            field: "base_url",
+            reason: "服务地址不允许包含内嵌凭据（userinfo `@`），请改用受限密钥输入框".to_owned(),
         });
     }
     if lower.contains("?key=") || lower.contains("&key=") || lower.contains("api_key=") {

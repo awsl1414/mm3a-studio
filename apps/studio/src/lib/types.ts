@@ -881,6 +881,7 @@ export interface SwitchPersistenceRequest {
 export type ActionNotice =
   | { kind: 'snapshot_refreshed' }
   | { kind: 'input_switched'; input: InputSource }
+  | { kind: 'usb_keep_ble_auto_enabled' }
   | { kind: 'volume_stepped'; delta: number; volume: number }
   | { kind: 'mute_changed'; muted: boolean }
   | { kind: 'lr_reverse_changed'; reversed: boolean }

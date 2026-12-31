@@ -370,7 +370,7 @@ export function hasActiveRenderWork(state: AmbientEngineState): boolean {
   );
 }
 
-export function resolveBurstCount(variant: BurstVariant, requested?: number): number {
+function resolveBurstCount(variant: BurstVariant, requested?: number): number {
   const raw = requested ?? BURST_DEFAULT_COUNTS[variant];
   return Math.round(clampNumber(raw, BURST_PARTICLE_MIN, BURST_PARTICLE_MAX));
 }

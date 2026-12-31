@@ -64,7 +64,7 @@ ICTOOL_BIN = Path(
 )
 
 # Android 自适应前景严格收敛在 60dp / 108dp 中央安全盒内（66dp 安全圆之内）
-ANDROID_FOREGROUND_SCALE = 0.76
+ANDROID_FOREGROUND_SCALE = 0.72
 
 
 def run_cmd(cmd: list[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -193,96 +193,137 @@ def fit_centered_padding(rgba: Image.Image, target_size: int, fill_ratio: float)
 
 def build_android_foreground_svg() -> str:
     """组合与 MM3A-AppIcon.icon 完全同源的透明底声学单元前景（严格缩放至 60dp 安全盒）。"""
+    # 组合与 MM3A-AppIcon.icon 完全同源的透明底对称声学单元前景（严格缩放至 60dp 安全盒）
     scale = ANDROID_FOREGROUND_SCALE
-    # 以 (512, 512) 为中心缩放：translate(512,512) scale(s) translate(-512,-512)
     return f"""<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
   <defs>
-    <radialGradient id="tweeterDome" cx="496" cy="232" r="64" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#2b354e" />
-      <stop offset="55%" stop-color="#121724" />
-      <stop offset="100%" stop-color="#07090f" />
+    <linearGradient id="tweeterConcaveRim" x1="512" y1="122" x2="512" y2="314" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#000000" stop-opacity="0.88" />
+      <stop offset="50%" stop-color="#334155" stop-opacity="0.12" />
+      <stop offset="100%" stop-color="#e2e8f0" stop-opacity="0.22" />
+    </linearGradient>
+    <linearGradient id="wooferConcaveRim" x1="512" y1="330" x2="512" y2="810" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#000000" stop-opacity="0.90" />
+      <stop offset="48%" stop-color="#334155" stop-opacity="0.10" />
+      <stop offset="100%" stop-color="#e2e8f0" stop-opacity="0.20" />
+    </linearGradient>
+    <radialGradient id="tweeterDish" cx="512" cy="232" r="102" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#04050a" />
+      <stop offset="68%" stop-color="#0b0f1a" />
+      <stop offset="92%" stop-color="#171f31" />
+      <stop offset="100%" stop-color="#090c14" />
     </radialGradient>
-    <radialGradient id="wooferCone" cx="484" cy="576" r="228" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#1d2436" />
-      <stop offset="52%" stop-color="#0f131f" />
-      <stop offset="86%" stop-color="#080a11" />
-      <stop offset="100%" stop-color="#040509" />
+    <radialGradient id="tweeterDome" cx="502" cy="204" r="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#323d56" />
+      <stop offset="34%" stop-color="#1b2234" />
+      <stop offset="72%" stop-color="#0c101a" />
+      <stop offset="100%" stop-color="#05070c" />
     </radialGradient>
-    <radialGradient id="dustCap" cx="494" cy="596" r="76" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#303b56" />
-      <stop offset="50%" stop-color="#141927" />
-      <stop offset="100%" stop-color="#07090f" />
+    <radialGradient id="wooferWell" cx="512" cy="588" r="248" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#030409" />
+      <stop offset="84%" stop-color="#080b13" />
+      <stop offset="96%" stop-color="#141b2a" />
+      <stop offset="100%" stop-color="#080b13" />
     </radialGradient>
-    <radialGradient id="ledHalo" cx="710" cy="248" r="70" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.38" />
-      <stop offset="55%" stop-color="#0ea5e9" stop-opacity="0.12" />
+    <radialGradient id="rubberSurround" cx="512" cy="570" r="199" gradientUnits="userSpaceOnUse">
+      <stop offset="78%" stop-color="#04060b" />
+      <stop offset="85%" stop-color="#131927" />
+      <stop offset="90%" stop-color="#222c42" />
+      <stop offset="95%" stop-color="#0e121e" />
+      <stop offset="100%" stop-color="#03050a" />
+    </radialGradient>
+    <radialGradient id="wooferCone" cx="500" cy="540" r="192" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#06080f" />
+      <stop offset="34%" stop-color="#121827" />
+      <stop offset="68%" stop-color="#1f283d" />
+      <stop offset="88%" stop-color="#111624" />
+      <stop offset="100%" stop-color="#05070d" />
+    </radialGradient>
+    <radialGradient id="phasePlug" cx="498" cy="544" r="92" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#374463" />
+      <stop offset="30%" stop-color="#1c2437" />
+      <stop offset="68%" stop-color="#0d111c" />
+      <stop offset="100%" stop-color="#05070c" />
+    </radialGradient>
+    <radialGradient id="lightbarGlow" cx="512" cy="874" r="164" gradientTransform="translate(512 874) scale(1 0.34) translate(-512 -874)" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.34" />
+      <stop offset="48%" stop-color="#0ea5e9" stop-opacity="0.10" />
       <stop offset="100%" stop-color="#0284c7" stop-opacity="0" />
     </radialGradient>
-    <linearGradient id="tweeterMetal" x1="512" y1="166" x2="512" y2="330" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#f8fafc" />
-      <stop offset="45%" stop-color="#cbd5e1" />
-      <stop offset="100%" stop-color="#8b9ab5" />
-    </linearGradient>
-    <linearGradient id="wooferMetal" x1="512" y1="372" x2="512" y2="860" gradientUnits="userSpaceOnUse">
+    <linearGradient id="tweeterTitanium" x1="478" y1="146" x2="546" y2="290" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#ffffff" />
-      <stop offset="36%" stop-color="#e2e8f0" />
-      <stop offset="76%" stop-color="#adb9cf" />
-      <stop offset="100%" stop-color="#8492ac" />
+      <stop offset="22%" stop-color="#e4ebf7" />
+      <stop offset="56%" stop-color="#9caac2" />
+      <stop offset="82%" stop-color="#bac6db" />
+      <stop offset="100%" stop-color="#7c8aa6" />
     </linearGradient>
-    <linearGradient id="amberCopper" x1="512" y1="500" x2="512" y2="732" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#fde047" />
-      <stop offset="22%" stop-color="#fbbf24" />
-      <stop offset="62%" stop-color="#f59e0b" />
-      <stop offset="100%" stop-color="#ea580c" />
+    <linearGradient id="wooferTitanium" x1="416" y1="346" x2="608" y2="794" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="20%" stop-color="#e6edf8" />
+      <stop offset="52%" stop-color="#a2b0c8" />
+      <stop offset="78%" stop-color="#c3cfe3" />
+      <stop offset="100%" stop-color="#7c8aa6" />
     </linearGradient>
-    <radialGradient id="cyanLed" cx="698" cy="236" r="46" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#e0f2fe" />
-      <stop offset="32%" stop-color="#7dd3fc" />
-      <stop offset="70%" stop-color="#38bdf8" />
-      <stop offset="100%" stop-color="#0284c7" />
-    </radialGradient>
+    <linearGradient id="champagneGold" x1="464" y1="468" x2="560" y2="672" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fef3c7" />
+      <stop offset="22%" stop-color="#f6cc7a" />
+      <stop offset="54%" stop-color="#d28931" />
+      <stop offset="80%" stop-color="#9e5318" />
+      <stop offset="100%" stop-color="#cc822d" />
+    </linearGradient>
+    <linearGradient id="lightbarBody" x1="428" y1="874" x2="596" y2="874" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0ea5e9" />
+      <stop offset="22%" stop-color="#38bdf8" />
+      <stop offset="50%" stop-color="#bae6fd" />
+      <stop offset="78%" stop-color="#38bdf8" />
+      <stop offset="100%" stop-color="#0ea5e9" />
+    </linearGradient>
   </defs>
-  <g transform="translate(512 512) scale({scale:.4f}) translate(-512 -512)">
-    <!-- Tweeter recessed housing & dome -->
-    <circle cx="512" cy="248" r="96" fill="#06080f" fill-opacity="0.72" />
-    <circle cx="512" cy="248" r="96" stroke="#94a3b8" stroke-opacity="0.22" stroke-width="2.5" />
-    <circle cx="512" cy="248" r="56" fill="url(#tweeterDome)" />
-    <circle cx="502" cy="236" r="14" fill="#cbd5e1" fill-opacity="0.18" />
+  <g transform="translate(512 512) scale({scale:.4f}) translate(-512 -506)">
+    <!-- Tweeter waveguide dish & silk dome -->
+    <circle cx="512" cy="218" r="96" fill="url(#tweeterDish)" />
+    <circle cx="512" cy="218" r="96" stroke="url(#tweeterConcaveRim)" stroke-width="3" />
+    <circle cx="512" cy="218" r="84" stroke="#94a3b8" stroke-opacity="0.12" stroke-width="1.8" />
+    <circle cx="512" cy="218" r="56" fill="#04060b" />
+    <circle cx="512" cy="218" r="46" fill="url(#tweeterDome)" />
+    <path d="M 482 204 A 34 34 0 0 1 542 204" stroke="#cbd5e1" stroke-opacity="0.22" stroke-width="2.8" stroke-linecap="round" />
 
-    <!-- Woofer recessed housing & carbon cone -->
-    <circle cx="512" cy="616" r="262" fill="#05070d" fill-opacity="0.78" />
-    <circle cx="512" cy="616" r="262" stroke="#94a3b8" stroke-opacity="0.22" stroke-width="3" />
-    <circle cx="512" cy="616" r="202" fill="url(#wooferCone)" />
-    <circle cx="512" cy="616" r="172" stroke="#94a3b8" stroke-opacity="0.14" stroke-width="2.5" />
-    <circle cx="512" cy="616" r="144" stroke="#94a3b8" stroke-opacity="0.16" stroke-width="2.5" />
-    <circle cx="512" cy="616" r="72" fill="url(#dustCap)" />
-    <path d="M 468 588 A 52 52 0 0 1 540 572" stroke="#e2e8f0" stroke-opacity="0.26" stroke-width="4.5" stroke-linecap="round" />
+    <!-- Mid-woofer CNC cavity, surround, sculpted cone & phase plug -->
+    <circle cx="512" cy="570" r="240" fill="url(#wooferWell)" />
+    <circle cx="512" cy="570" r="240" stroke="url(#wooferConcaveRim)" stroke-width="3.5" />
+    <circle cx="512" cy="570" r="199" fill="url(#rubberSurround)" />
+    <circle cx="512" cy="570" r="165" fill="url(#wooferCone)" />
+    <circle cx="512" cy="570" r="153" stroke="#cbd5e1" stroke-opacity="0.10" stroke-width="1.8" />
+    <circle cx="512" cy="570" r="138" stroke="#cbd5e1" stroke-opacity="0.12" stroke-width="1.8" />
+    <circle cx="512" cy="570" r="123" stroke="#cbd5e1" stroke-opacity="0.11" stroke-width="1.8" />
+    <circle cx="512" cy="570" r="79" fill="url(#phasePlug)" />
+    <path d="M 464 544 A 56 56 0 0 1 560 544" stroke="#e2e8f0" stroke-opacity="0.24" stroke-width="3.6" stroke-linecap="round" />
 
-    <!-- Status LED halo & bezel -->
-    <circle cx="710" cy="248" r="70" fill="url(#ledHalo)" />
-    <circle cx="710" cy="248" r="45" fill="#060911" fill-opacity="0.86" />
-    <circle cx="710" cy="248" r="45" stroke="#94a3b8" stroke-opacity="0.24" stroke-width="2.5" />
+    <!-- Bottom status micro-lightbar recessed slot & soft glow -->
+    <ellipse cx="512" cy="874" rx="164" ry="52" fill="url(#lightbarGlow)" />
+    <rect x="416" y="858" width="192" height="32" rx="16" fill="#04060c" fill-opacity="0.94" stroke="#94a3b8" stroke-opacity="0.20" stroke-width="2.5" />
 
-    <!-- Tweeter waveguide ring -->
+    <!-- CNC Titanium tweeter bezel -->
     <path
       fill-rule="evenodd"
-      d="M 512 166 A 82 82 0 1 0 512 330 A 82 82 0 1 0 512 166 Z M 512 194 A 54 54 0 1 1 512 302 A 54 54 0 1 1 512 194 Z"
-      fill="url(#tweeterMetal)"
+      d="M 512 146 A 72 72 0 1 0 512 290 A 72 72 0 1 0 512 146 Z M 512 163 A 55 55 0 1 1 512 273 A 55 55 0 1 1 512 163 Z"
+      fill="url(#tweeterTitanium)"
     />
-    <!-- Woofer surround ring -->
+    <!-- CNC Titanium woofer bezel -->
     <path
       fill-rule="evenodd"
-      d="M 512 372 A 244 244 0 1 0 512 860 A 244 244 0 1 0 512 372 Z M 512 422 A 194 194 0 1 1 512 810 A 194 194 0 1 1 512 422 Z"
-      fill="url(#wooferMetal)"
+      d="M 512 346 A 224 224 0 1 0 512 794 A 224 224 0 1 0 512 346 Z M 512 372 A 198 198 0 1 1 512 768 A 198 198 0 1 1 512 372 Z"
+      fill="url(#wooferTitanium)"
     />
-    <!-- Amber-copper voice coil -->
+    <!-- Brushed champagne-gold voice-coil phase ring -->
     <path
       fill-rule="evenodd"
-      d="M 512 500 A 116 116 0 1 0 512 732 A 116 116 0 1 0 512 500 Z M 512 546 A 70 70 0 1 1 512 686 A 70 70 0 1 1 512 546 Z"
-      fill="url(#amberCopper)"
+      d="M 512 468 A 102 102 0 1 0 512 672 A 102 102 0 1 0 512 468 Z M 512 492 A 78 78 0 1 1 512 648 A 78 78 0 1 1 512 492 Z"
+      fill="url(#champagneGold)"
     />
-    <!-- Precision cyan LED -->
-    <circle cx="710" cy="248" r="36" fill="url(#cyanLed)" />
+    <!-- Luminous ice-cyan status micro-lightbar -->
+    <rect x="428" y="864" width="168" height="20" rx="10" fill="url(#lightbarBody)" />
+    <rect x="450" y="868" width="124" height="4.5" rx="2.25" fill="#f0f9ff" fill-opacity="0.72" />
   </g>
 </svg>
 """
@@ -292,13 +333,13 @@ def build_android_background_svg() -> str:
     return """<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
   <defs>
     <linearGradient id="bgGrad" x1="512" y1="0" x2="512" y2="1024" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#191e2c" />
-      <stop offset="100%" stop-color="#0b0e16" />
+      <stop offset="0%" stop-color="#1a2030" />
+      <stop offset="100%" stop-color="#090c14" />
     </linearGradient>
-    <radialGradient id="topSheen" cx="512" cy="280" r="560" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#334268" stop-opacity="0.42" />
-      <stop offset="55%" stop-color="#1b2338" stop-opacity="0.16" />
-      <stop offset="100%" stop-color="#0b0e16" stop-opacity="0" />
+    <radialGradient id="topSheen" cx="512" cy="200" r="620" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3b4d78" stop-opacity="0.34" />
+      <stop offset="52%" stop-color="#1d263d" stop-opacity="0.14" />
+      <stop offset="100%" stop-color="#090c14" stop-opacity="0" />
     </radialGradient>
   </defs>
   <rect width="1024" height="1024" fill="url(#bgGrad)" />
@@ -413,8 +454,8 @@ def generate_ios_icons(
     IOS_APPICON_DIR.mkdir(parents=True, exist_ok=True)
 
     # 100% 不透明 RGB 主图（App Store / Xcode 强制零 Alpha 通道校验）
-    ios_default = flatten_opaque_ios(ios_default_raw, (25, 30, 44), (11, 14, 22))
-    ios_dark = flatten_opaque_ios(ios_dark_raw, (16, 19, 29), (6, 8, 13))
+    ios_default = flatten_opaque_ios(ios_default_raw, (26, 32, 48), (9, 12, 20))
+    ios_dark = flatten_opaque_ios(ios_dark_raw, (17, 21, 32), (5, 7, 12))
     ios_tinted = make_ios_tinted_grayscale(ios_tinted_raw)
 
     assert ios_default.mode == "RGB", "iOS Default 图标必须无 Alpha 通道"
@@ -610,8 +651,8 @@ def generate_android_icons() -> tuple[Image.Image, Image.Image]:
                 android:endX="54"
                 android:endY="108"
                 android:type="linear">
-                <item android:offset="0.0" android:color="#FF191E2C" />
-                <item android:offset="1.0" android:color="#FF0B0E16" />
+                <item android:offset="0.0" android:color="#FF1A2030" />
+                <item android:offset="1.0" android:color="#FF090C14" />
             </gradient>
         </aapt:attr>
     </path>
@@ -619,12 +660,12 @@ def generate_android_icons() -> tuple[Image.Image, Image.Image]:
         <aapt:attr name="android:fillColor">
             <gradient
                 android:centerX="54"
-                android:centerY="30"
-                android:gradientRadius="59"
+                android:centerY="21"
+                android:gradientRadius="65"
                 android:type="radial">
-                <item android:offset="0.0" android:color="#6B334268" />
-                <item android:offset="0.55" android:color="#291B2338" />
-                <item android:offset="1.0" android:color="#000B0E16" />
+                <item android:offset="0.0" android:color="#573B4D78" />
+                <item android:offset="0.52" android:color="#241D263D" />
+                <item android:offset="1.0" android:color="#00090C14" />
             </gradient>
         </aapt:attr>
     </path>
@@ -636,13 +677,13 @@ def generate_android_icons() -> tuple[Image.Image, Image.Image]:
     (values_dir / "ic_launcher_background.xml").write_text(
         """<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="ic_launcher_background">#141824</color>
+    <color name="ic_launcher_background">#121622</color>
 </resources>
 """,
         encoding="utf-8",
     )
 
-    # 2. Android 13–17 Material You 单色矢量层（严格位于中央 60dp 安全盒内，最大半径 29.34dp < 33dp）
+    # 2. Android 13–17 Material You 单色矢量层（100% 轴对称，严格位于中央 60dp 安全盒内，最大半径 29.79dp < 33dp）
     #    坐标与 assets/brand/mm3a-android-monochrome.svg 100% 同步
     mono_xml = """<?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
@@ -650,25 +691,25 @@ def generate_android_icons() -> tuple[Image.Image, Image.Image]:
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Tweeter waveguide annulus: cx=54 cy=32.84 r=6.57 / 4.33 -->
+    <!-- Tweeter waveguide annulus: cx=54 cy=32.13 r=5.70 / 3.90 -->
     <path
         android:fillColor="#FFFFFFFF"
         android:fillType="evenOdd"
-        android:pathData="M54,26.27 A6.57,6.57 0 1,0 54,39.41 A6.57,6.57 0 1,0 54,26.27 Z M54,28.51 A4.33,4.33 0 1,1 54,37.17 A4.33,4.33 0 1,1 54,28.51 Z" />
-    <!-- Main woofer surround annulus: cx=54 cy=62.34 r=19.56 / 15.55 -->
+        android:pathData="M54,26.43 A5.70,5.70 0 1,0 54,37.83 A5.70,5.70 0 1,0 54,26.43 Z M54,28.23 A3.90,3.90 0 1,1 54,36.03 A3.90,3.90 0 1,1 54,28.23 Z" />
+    <!-- Main mid-woofer surround annulus: cx=54 cy=58.86 r=17.15 / 14.80 -->
     <path
         android:fillColor="#FFFFFFFF"
         android:fillType="evenOdd"
-        android:pathData="M54,42.78 A19.56,19.56 0 1,0 54,81.90 A19.56,19.56 0 1,0 54,42.78 Z M54,46.79 A15.55,15.55 0 1,1 54,77.89 A15.55,15.55 0 1,1 54,46.79 Z" />
-    <!-- Voice-coil core annulus: cx=54 cy=62.34 r=9.30 / 5.61 -->
+        android:pathData="M54,41.71 A17.15,17.15 0 1,0 54,76.01 A17.15,17.15 0 1,0 54,41.71 Z M54,44.06 A14.80,14.80 0 1,1 54,73.66 A14.80,14.80 0 1,1 54,44.06 Z" />
+    <!-- Voice-coil phase ring annulus: cx=54 cy=58.86 r=7.85 / 5.70 -->
     <path
         android:fillColor="#FFFFFFFF"
         android:fillType="evenOdd"
-        android:pathData="M54,53.04 A9.30,9.30 0 1,0 54,71.64 A9.30,9.30 0 1,0 54,53.04 Z M54,56.73 A5.61,5.61 0 1,1 54,67.95 A5.61,5.61 0 1,1 54,56.73 Z" />
-    <!-- Precision status LED: cx=69.87 cy=32.84 r=2.89 -->
+        android:pathData="M54,51.01 A7.85,7.85 0 1,0 54,66.71 A7.85,7.85 0 1,0 54,51.01 Z M54,53.16 A5.70,5.70 0 1,1 54,64.56 A5.70,5.70 0 1,1 54,53.16 Z" />
+    <!-- Centered bottom status micro-lightbar capsule: x=47.2..60.8 y=80.90..83.00 rx=1.05 -->
     <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M69.87,29.95 A2.89,2.89 0 1,0 69.87,35.73 A2.89,2.89 0 1,0 69.87,29.95 Z" />
+        android:pathData="M48.25,80.90 H59.75 A1.05,1.05 0 0,1 59.75,83.00 H48.25 A1.05,1.05 0 0,1 48.25,80.90 Z" />
 </vector>
 """
     (drawable_dir / "ic_launcher_monochrome.xml").write_text(mono_xml, encoding="utf-8")
@@ -836,10 +877,10 @@ def write_qa_previews(
     # 1. Apple macOS / iOS 渲染预览
     macos_default.save(preview_dir / "macos-default.png")
     macos_dark.save(preview_dir / "macos-dark.png")
-    flatten_opaque_ios(ios_default_raw, (25, 30, 44), (11, 14, 22)).save(
+    flatten_opaque_ios(ios_default_raw, (26, 32, 48), (9, 12, 20)).save(
         preview_dir / "ios-default-opaque.png"
     )
-    flatten_opaque_ios(ios_dark_raw, (16, 19, 29), (6, 8, 13)).save(
+    flatten_opaque_ios(ios_dark_raw, (17, 21, 32), (5, 7, 12)).save(
         preview_dir / "ios-dark-opaque.png"
     )
     make_ios_tinted_grayscale(ios_tinted_raw).save(preview_dir / "ios-tinted-grayscale.png")

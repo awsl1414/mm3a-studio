@@ -10,7 +10,7 @@ pub(crate) use crate::services::backend_router::{
 pub use crate::services::run_daemon_event_loop;
 #[cfg(desktop)]
 pub use crate::services::run_host_connection_loop;
-#[cfg(any(debug_assertions, feature = "dev-debug"))]
+#[cfg(all(desktop, any(debug_assertions, feature = "dev-debug")))]
 pub(crate) use crate::snapshot::normalize_non_empty_env;
 pub use crate::snapshot::{
     OtaStatusDto, SnapshotNotifier, StudioSnapshotDto, StudioState, VisualPreferencesDto,

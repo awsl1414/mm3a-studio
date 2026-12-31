@@ -180,7 +180,8 @@ let nativeTabBarClearance = $derived(
   }
 
   :global(:root[data-glass='off']) .mobile-scroll-edge-bottom-blur,
-  :global(:root[data-os='linux']) .mobile-scroll-edge-bottom-blur {
+  :global(:root[data-os='linux']) .mobile-scroll-edge-bottom-blur,
+  :global(:root[data-os='android']) .mobile-scroll-edge-bottom-blur {
     display: none;
   }
 

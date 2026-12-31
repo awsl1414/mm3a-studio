@@ -28,8 +28,14 @@ use crate::state::StudioState;
 
 pub const MAIN_WINDOW_LABEL: &str = "main";
 pub const POPOVER_WINDOW_LABEL: &str = "popover";
-/// 主窗口 Ready-to-Show 安全兜底延时：即便前端未完成握手，也会在此超时后自动显示，杜绝永久隐藏。
-pub const MAIN_WINDOW_READY_FALLBACK_MS: u64 = 900;
+/// 主窗口 Ready-to-Show 安全兜底延时：仅在极端异常导致前端握手超时时强制显示，
+/// 避免冷启动或开发态模块加载期间过早暴露空白窗口；正常路径由前端首帧就绪主动触发。
+#[cfg(debug_assertions)]
+pub const MAIN_WINDOW_READY_FALLBACK_MS: u64 = 5_000;
+#[cfg(not(debug_assertions))]
+pub const MAIN_WINDOW_READY_FALLBACK_MS: u64 = 2_500;
+/// 主窗口完成首帧展示后再延后静默预热隐藏托盘浮窗，避免启动瞬间双 `WKWebView` 争抢资源。
+pub const POPOVER_PREWARM_DELAY_MS: u64 = 600;
 /// 刷机或 ≥5 s 保连期间拦截关闭/退出时向双窗口广播的状态提示事件名。
 pub const OTA_EXIT_BLOCKED_EVENT: &str = "studio://ota-exit-blocked";
 /// 从托盘快捷浮窗定向导航主控台目标页签的事件名。
@@ -330,26 +336,91 @@ fn attach_main_close_interceptor(app: &AppHandle, main_window: &WebviewWindow) {
     });
 }
 
-/// 开发调试模式下托管的托盘浮窗防抖追踪器（供 `dev_control_window(ShowPopover)` 复用）。
-#[cfg(feature = "dev-debug")]
-struct ManagedPopoverTracker(Arc<Mutex<PopoverToggleTracker>>);
+/// 托盘快捷浮窗运行时状态（统一托管防抖追踪器、会话类型与一次性延迟预热闸门）。
+pub(crate) struct ManagedPopoverRuntime {
+    tracker: Arc<Mutex<PopoverToggleTracker>>,
+    is_wayland: bool,
+    prewarm_scheduled: AtomicBool,
+}
+
+impl ManagedPopoverRuntime {
+    fn new(is_wayland: bool) -> Self {
+        Self {
+            tracker: Arc::new(Mutex::new(PopoverToggleTracker::with_debounce(
+                popover_blur_debounce(is_wayland),
+            ))),
+            is_wayland,
+            prewarm_scheduled: AtomicBool::new(false),
+        }
+    }
+
+    fn claim_post_ready_prewarm(&self) -> bool {
+        !self.prewarm_scheduled.swap(true, Ordering::AcqRel)
+    }
+}
+
+/// 幂等创建并初始化隐藏托盘快捷控制浮窗（供延迟预热与用户提前点击托盘按需共用）。
+pub fn ensure_popover_window(app: &AppHandle) -> Result<WebviewWindow, CommandError> {
+    if let Some(existing) = app.get_webview_window(POPOVER_WINDOW_LABEL) {
+        return Ok(existing);
+    }
+
+    let strings = tray_strings(current_locale(app));
+    let (initial_pinned, _) = current_popover_prefs(app);
+    let tracker = app.try_state::<ManagedPopoverRuntime>().map_or_else(
+        || {
+            Arc::new(Mutex::new(PopoverToggleTracker::with_debounce(
+                popover_blur_debounce(is_wayland_session()),
+            )))
+        },
+        |runtime| Arc::clone(&runtime.tracker),
+    );
+
+    let popover_window = WebviewWindowBuilder::new(
+        app,
+        POPOVER_WINDOW_LABEL,
+        WebviewUrl::App("tray.html".into()),
+    )
+    .title(strings.popover_window_title)
+    .inner_size(POPOVER_WINDOW_SIZE.0, POPOVER_WINDOW_SIZE.1)
+    .resizable(false)
+    .decorations(false)
+    .transparent(popover_window_transparent())
+    .always_on_top(initial_pinned)
+    .skip_taskbar(true)
+    .visible(false)
+    .build()
+    .map_err(|err| CommandError::internal(format!("创建托盘快捷控制浮窗失败：{err}")))?;
+
+    if let Err(err) =
+        crate::liquid_glass::reapply_window_liquid_glass_for_label(app, POPOVER_WINDOW_LABEL)
+    {
+        eprintln!(
+            "初始化窗口 `{POPOVER_WINDOW_LABEL}` 原生液态玻璃失败，已回退至跨平台光学引擎：{}",
+            err.message
+        );
+    }
+
+    attach_popover_window_events(app, &popover_window, &tracker);
+    Ok(popover_window)
+}
 
 /// 供快捷键（`OpenTray`）及开发调试钩子显式拉起托盘快捷控制浮窗（同步置顶偏好并按当前会话安全定位）。
 pub fn show_popover_window(app: &AppHandle) -> Result<(), CommandError> {
-    let Some(window) = app.get_webview_window(POPOVER_WINDOW_LABEL) else {
-        return Err(CommandError::internal("托盘快捷控制浮窗尚未初始化"));
-    };
+    let window = ensure_popover_window(app)?;
     let (pinned, _) = current_popover_prefs(app);
-    #[cfg(feature = "dev-debug")]
-    if let Some(managed) = app.try_state::<ManagedPopoverTracker>() {
-        let mut guard = managed
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.mark_shown(Instant::now());
-    }
+    let is_wayland =
+        app.try_state::<ManagedPopoverRuntime>()
+            .map_or_else(is_wayland_session, |runtime| {
+                let mut guard = runtime
+                    .tracker
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard.mark_shown(Instant::now());
+                runtime.is_wayland
+            });
     let _ = window.set_always_on_top(pinned);
-    position_popover_window(&window, is_wayland_session());
+    position_popover_window(&window, is_wayland);
     window
         .show()
         .map_err(|err| CommandError::internal(format!("显示托盘浮窗失败：{err}")))?;
@@ -371,17 +442,14 @@ pub fn hide_popover_window(app: &AppHandle) -> Result<(), CommandError> {
 
 /// 供桌面桌宠双击或右键菜单一键唤出/收起托盘快捷控制浮窗。
 pub fn toggle_popover_window(app: &AppHandle) -> Result<bool, CommandError> {
-    let Some(popover) = app.get_webview_window(POPOVER_WINDOW_LABEL) else {
-        return Err(CommandError::internal("托盘快捷控制浮窗尚未初始化"));
-    };
-    let visible = popover.is_visible().unwrap_or(false);
-    if visible {
+    if let Some(popover) = app.get_webview_window(POPOVER_WINDOW_LABEL)
+        && popover.is_visible().unwrap_or(false)
+    {
         hide_popover_window(app)?;
-        Ok(false)
-    } else {
-        show_popover_window(app)?;
-        Ok(true)
+        return Ok(false);
     }
+    show_popover_window(app)?;
+    Ok(true)
 }
 
 pub fn focus_main_window(app: &AppHandle) -> Result<(), CommandError> {
@@ -409,6 +477,11 @@ impl MainWindowReadyState {
         self.focus_on_ready.store(false, Ordering::Release);
     }
 
+    /// 查询主窗口是否已完成首次展示（供冷启动首帧快照快路径判断是否避让阻塞式硬件探测）。
+    pub fn is_main_window_shown(&self) -> bool {
+        self.shown_once.load(Ordering::Acquire)
+    }
+
     /// 原子认领首次显示权：首次调用返回 `Some(should_focus)`，后续重复调用恒返回 `None`。
     pub fn claim_initial_show(&self) -> Option<bool> {
         if self.shown_once.swap(true, Ordering::AcqRel) {
@@ -418,13 +491,43 @@ impl MainWindowReadyState {
     }
 }
 
+/// 主窗口完成首帧渲染并显示后，再分批静默预热隐藏的托盘浮窗与透明桌宠，
+/// 彻底消除冷启动阶段多 `WKWebView` 并发争抢 `WebContent` 进程、IPC 与构建缓存。
+fn schedule_post_ready_prewarm(app: &AppHandle) {
+    let should_schedule = app
+        .try_state::<ManagedPopoverRuntime>()
+        .is_some_and(|runtime| runtime.claim_post_ready_prewarm());
+    if !should_schedule {
+        return;
+    }
+
+    let app_for_popover = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(POPOVER_PREWARM_DELAY_MS)).await;
+        if app_for_popover
+            .get_webview_window(POPOVER_WINDOW_LABEL)
+            .is_some()
+        {
+            return;
+        }
+        let app_on_main = app_for_popover.clone();
+        let _ = app_for_popover.run_on_main_thread(move || {
+            let _ = ensure_popover_window(&app_on_main);
+        });
+    });
+
+    crate::mascot::schedule_mascot_prewarm(app.clone());
+}
+
 /// 前端完成首份快照、主题与玻璃水合并完成首帧排版后触发的幂等 Ready-to-Show 入口。
 pub fn notify_main_window_ready(app: &AppHandle) -> bool {
     let should_focus = if let Some(ready_state) = app.try_state::<MainWindowReadyState>() {
-        match ready_state.claim_initial_show() {
-            Some(focus) => focus,
-            None => return false,
-        }
+        let Some(focus) = ready_state.claim_initial_show() else {
+            // 若主窗已先被 `focus_main_window` 等路径展示，仍幂等确保延迟预热已排程。
+            schedule_post_ready_prewarm(app);
+            return false;
+        };
+        focus
     } else {
         false
     };
@@ -439,6 +542,7 @@ pub fn notify_main_window_ready(app: &AppHandle) -> bool {
         let _ = main_window.unminimize();
         let _ = main_window.set_focus();
     }
+    schedule_post_ready_prewarm(app);
     true
 }
 
@@ -504,6 +608,9 @@ pub fn focus_main_window_tab(app: &AppHandle, tab: Option<&str>) -> Result<(), C
         let _ = main.show();
         let _ = main.unminimize();
         let _ = main.set_focus();
+        // 即便主窗在前端首帧握手前被显式拉起（提前置位 `MainWindowReadyState::mark_shown`），
+        // 也立即触发幂等延迟预热，避免托盘浮窗延后到首次点击才同步冷建而卡顿主线程。
+        schedule_post_ready_prewarm(app);
     } else {
         // 当用户曾关闭驻留托盘并关闭主窗口时，按与冷启动一致的 Overlay 与 Ready-to-Show 形态安全重建。
         let rebuilt = build_rebuilt_main_window(app, strings.main_window_title)?;
@@ -532,7 +639,7 @@ fn show_tray_popover(
     tracker: &Arc<Mutex<PopoverToggleTracker>>,
     is_wayland: bool,
 ) {
-    if let Some(window) = app.get_webview_window(POPOVER_WINDOW_LABEL) {
+    if let Ok(window) = ensure_popover_window(app) {
         let (pinned, _) = current_popover_prefs(app);
         {
             let mut guard = tracker
@@ -554,16 +661,18 @@ fn toggle_tray_popover(
     tracker: &Arc<Mutex<PopoverToggleTracker>>,
     is_wayland: bool,
 ) {
-    if let Some(window) = app.get_webview_window(POPOVER_WINDOW_LABEL) {
-        let currently_visible = window.is_visible().unwrap_or(false);
-        let action = {
-            let mut guard = tracker
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.decide_on_tray_click(currently_visible, Instant::now())
-        };
-        match action {
-            PopoverAction::Show => {
+    let currently_visible = app
+        .get_webview_window(POPOVER_WINDOW_LABEL)
+        .is_some_and(|window| window.is_visible().unwrap_or(false));
+    let action = {
+        let mut guard = tracker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.decide_on_tray_click(currently_visible, Instant::now())
+    };
+    match action {
+        PopoverAction::Show => {
+            if let Ok(window) = ensure_popover_window(app) {
                 let (pinned, _) = current_popover_prefs(app);
                 let _ = window.set_always_on_top(pinned);
                 position_popover_window(&window, is_wayland);
@@ -571,49 +680,24 @@ fn toggle_tray_popover(
                 let _ = window.set_focus();
                 crate::mascot::on_popover_visibility_changed(app, true);
             }
-            PopoverAction::Hide => {
+        }
+        PopoverAction::Hide => {
+            if let Some(window) = app.get_webview_window(POPOVER_WINDOW_LABEL) {
                 let _ = window.hide();
                 crate::mascot::on_popover_visibility_changed(app, false);
             }
-            PopoverAction::Ignore => {}
         }
+        PopoverAction::Ignore => {}
     }
 }
 
-fn setup_popover_window(
-    app: &mut App,
-    title: &str,
-    initial_pinned: bool,
+fn attach_popover_window_events(
+    app: &AppHandle,
+    popover_window: &WebviewWindow,
     tracker: &Arc<Mutex<PopoverToggleTracker>>,
-) -> tauri::Result<()> {
-    // 桌面端预热隐藏的无边框浮窗（popover）以消除首次呼出托盘的启动延迟；移动端不构建此模块。
-    let popover_window = WebviewWindowBuilder::new(
-        app,
-        POPOVER_WINDOW_LABEL,
-        WebviewUrl::App("tray.html".into()),
-    )
-    .title(title)
-    .inner_size(POPOVER_WINDOW_SIZE.0, POPOVER_WINDOW_SIZE.1)
-    .resizable(false)
-    .decorations(false)
-    .transparent(popover_window_transparent())
-    .always_on_top(initial_pinned)
-    .skip_taskbar(true)
-    .visible(false)
-    .build()?;
-
-    if let Err(err) = crate::liquid_glass::reapply_window_liquid_glass_for_label(
-        app.handle(),
-        POPOVER_WINDOW_LABEL,
-    ) {
-        eprintln!(
-            "初始化窗口 `{POPOVER_WINDOW_LABEL}` 原生液态玻璃失败，已回退至跨平台光学引擎：{}",
-            err.message
-        );
-    }
-
+) {
     let popover_for_blur = popover_window.clone();
-    let app_for_blur = app.handle().clone();
+    let app_for_blur = app.clone();
     let tracker_for_blur = Arc::clone(tracker);
     popover_window.on_window_event(move |event| match event {
         WindowEvent::ThemeChanged(_) => {
@@ -644,26 +728,21 @@ fn setup_popover_window(
         }
         _ => {}
     });
-
-    Ok(())
 }
 
 pub fn setup_desktop_tray(app: &mut App) -> tauri::Result<()> {
     let strings = tray_strings(current_locale(app.handle()));
-    let (initial_pinned, _) = current_popover_prefs(app.handle());
     let is_wayland = is_wayland_session();
+
+    // 先注册托盘浮窗运行时与一次性预热闸门，再挂载主窗生命周期，
+    // 确保极端快启动下首帧就绪回调或显式拉起主窗绝不会错过 `ManagedPopoverRuntime` 状态。
+    let popover_runtime = ManagedPopoverRuntime::new(is_wayland);
+    let tracker = Arc::clone(&popover_runtime.tracker);
+    app.manage(popover_runtime);
 
     if let Some(main_window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
         attach_main_window_lifecycle(app.handle(), &main_window, strings.main_window_title, false);
     }
-
-    let tracker = Arc::new(Mutex::new(PopoverToggleTracker::with_debounce(
-        popover_blur_debounce(is_wayland),
-    )));
-    #[cfg(feature = "dev-debug")]
-    app.manage(ManagedPopoverTracker(Arc::clone(&tracker)));
-
-    setup_popover_window(app, strings.popover_window_title, initial_pinned, &tracker)?;
 
     let menu = build_tray_menu(app.handle(), strings)?;
     let tracker_for_menu = Arc::clone(&tracker);
@@ -778,21 +857,53 @@ mod tests {
     #[test]
     fn main_window_ready_state_is_idempotent_and_resets_on_rebuild() {
         let ready = MainWindowReadyState::default();
+        assert!(!ready.is_main_window_shown());
 
         // 冷启动首次认领返回 Some(false)（展示但不强抢焦点），二次认领为 None（严格幂等）。
         assert_eq!(ready.claim_initial_show(), Some(false));
+        assert!(ready.is_main_window_shown());
         assert_eq!(ready.claim_initial_show(), None);
         assert_eq!(ready.claim_initial_show(), None);
 
         // 窗口销毁重建后重置门控并标记需要聚焦。
         ready.reset_for_new_window(true);
+        assert!(!ready.is_main_window_shown());
         assert_eq!(ready.claim_initial_show(), Some(true));
+        assert!(ready.is_main_window_shown());
         assert_eq!(ready.claim_initial_show(), None);
 
         // 若用户在就绪前已通过托盘或单实例显式拉起窗口，mark_shown 阻止兜底定时器重复触发。
         ready.reset_for_new_window(false);
+        assert!(!ready.is_main_window_shown());
         ready.mark_shown();
+        assert!(ready.is_main_window_shown());
         assert_eq!(ready.claim_initial_show(), None);
+    }
+
+    #[test]
+    fn popover_prewarm_gate_claims_once() {
+        let runtime = ManagedPopoverRuntime::new(false);
+        assert!(runtime.claim_post_ready_prewarm());
+        assert!(!runtime.claim_post_ready_prewarm());
+        const {
+            assert!(MAIN_WINDOW_READY_FALLBACK_MS >= 2_500);
+            assert!(POPOVER_PREWARM_DELAY_MS == 600);
+        }
+    }
+
+    #[test]
+    fn early_focus_main_window_still_allows_single_idempotent_prewarm_claim() {
+        let ready = MainWindowReadyState::default();
+        let runtime = ManagedPopoverRuntime::new(false);
+
+        // 模拟前端首帧就绪前即触发 `focus_main_window`：`mark_shown()` 先行置位，预热闸门同步认领一次。
+        ready.mark_shown();
+        assert!(ready.is_main_window_shown());
+        assert!(runtime.claim_post_ready_prewarm());
+
+        // 后续 `notify_main_window_ready` 与兜底定时器抵达时均不重复显窗、不重复派生预热任务。
+        assert_eq!(ready.claim_initial_show(), None);
+        assert!(!runtime.claim_post_ready_prewarm());
     }
 
     #[test]

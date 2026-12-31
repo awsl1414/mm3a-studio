@@ -2,12 +2,11 @@
 import { Sparkles, Waves } from '@lucide/svelte';
 import { onMount, untrack } from 'svelte';
 import { attachGlassPointerSpecular } from '../lib/glass-pointer';
-import { LiquidGlassGlEngine } from '../lib/liquid-glass-gl';
+import { LiquidGlassGlEngine, LiquidGlassGlPool } from '../lib/liquid-glass-gl';
 import {
   BUILTIN_MOTION_STYLE_IDS,
   type BuiltinMotionStyleId,
   glassStore,
-  i18nStore,
   motionStore,
   themeStore,
 } from '../lib/stores';
@@ -18,6 +17,7 @@ import {
   LOUPE_H,
   LOUPE_W,
 } from '../lib/ui-engines/glass-lab-controller.svelte';
+import { useViewActive, useViewI18n } from '../lib/view-active-context';
 import { isBuiltinMotionStyleId } from '../lib/visual/motion-registry';
 import InfoTip from './ui/InfoTip.svelte';
 import LiquidGlassSegment from './ui/LiquidGlassSegment.svelte';
@@ -30,22 +30,60 @@ interface Props {
 
 let { embedded = false, active = true }: Props = $props();
 
-let m = $derived(i18nStore.m);
+const isViewActive = useViewActive();
+const viewI18n = useViewI18n();
+let effectiveActive = $derived(active && isViewActive());
+
+let m = $derived(viewI18n.m);
 let copy = $derived(m.common.glassSurface);
 let motionCopy = $derived(m.common.motionKinetics);
 
 const modeItems = GLASS_MODES.map((id) => ({ id }));
 const intensityItems = GLASS_INTENSITIES.map((id) => ({ id }));
 const motionItems = BUILTIN_MOTION_STYLE_IDS.map((id) => ({ id }));
+const opticalLabGlPool = new LiquidGlassGlPool(1);
 
 let stageEl = $state<HTMLDivElement | null>(null);
 let glCanvasEl = $state<HTMLCanvasElement | null>(null);
 
 const lab = new GlassLabController({
-  getActive: () => active,
+  getActive: () => effectiveActive,
   getStageEl: () => stageEl,
   getGlCanvasEl: () => glCanvasEl,
-  createGlEngine: (canvas, opts) => new LiquidGlassGlEngine(canvas, opts),
+  createGlEngine: (canvas, opts) =>
+    new LiquidGlassGlEngine(canvas, { ...opts, pool: opticalLabGlPool, pinned: true }),
+});
+
+let cachedOpticalEngine = lab.effectiveOpticalEngine;
+let cachedGlReady = lab.glReady;
+let cachedGlErrors = lab.glErrors;
+let cachedLoupeActive = lab.isWebGlLoupeActive;
+let cachedMaterialSpec = lab.materialSpec;
+
+let displayOpticalEngine = $derived.by(() => {
+  if (!effectiveActive) return cachedOpticalEngine;
+  cachedOpticalEngine = lab.effectiveOpticalEngine;
+  return cachedOpticalEngine;
+});
+let displayGlReady = $derived.by(() => {
+  if (!effectiveActive) return cachedGlReady;
+  cachedGlReady = lab.glReady;
+  return cachedGlReady;
+});
+let displayGlErrors = $derived.by(() => {
+  if (!effectiveActive) return cachedGlErrors;
+  cachedGlErrors = lab.glErrors;
+  return cachedGlErrors;
+});
+let displayLoupeActive = $derived.by(() => {
+  if (!effectiveActive) return cachedLoupeActive;
+  cachedLoupeActive = lab.isWebGlLoupeActive;
+  return cachedLoupeActive;
+});
+let displayMaterialSpec = $derived.by(() => {
+  if (!effectiveActive) return cachedMaterialSpec;
+  cachedMaterialSpec = lab.materialSpec;
+  return cachedMaterialSpec;
 });
 
 let engineLabel = $derived.by(() => {
@@ -89,7 +127,7 @@ function handleMotionStyleChange(next: BuiltinMotionStyleId): void {
 }
 
 $effect(() => {
-  const isActive = active;
+  const isActive = effectiveActive;
   const allow = lab.allowWebGlLoupe;
   untrack(() => {
     lab.syncActiveEffect(isActive, allow);
@@ -97,21 +135,30 @@ $effect(() => {
 });
 
 $effect(() => {
+  if (!effectiveActive) return;
   const _themeId = themeStore.activeThemeId;
   const _theme = themeStore.theme;
   const _scheme = themeStore.resolvedScheme;
-  const _locale = i18nStore.locale;
+  const _locale = viewI18n.locale;
   const _mode = glassStore.mode;
-  const _intensity = glassStore.intensity;
   const allow = lab.allowWebGlLoupe;
   void _themeId;
   void _theme;
   void _scheme;
   void _locale;
   void _mode;
-  void _intensity;
   untrack(() => {
     lab.syncSceneDirtyEffect(allow);
+  });
+});
+
+$effect(() => {
+  if (!effectiveActive) return;
+  const _intensity = glassStore.intensity;
+  const allow = lab.allowWebGlLoupe;
+  void _intensity;
+  untrack(() => {
+    lab.syncIntensityUniformEffect(allow);
   });
 });
 
@@ -237,7 +284,7 @@ onMount(() => lab.mount());
           ariaLabel={copy.modeLabel}
           slotName="glass-surface-mode"
           accent="cyan"
-          class="[--lg-seg-track-radius:var(--studio-radius-inner)] [--lg-seg-thumb-radius:calc(var(--studio-radius-inner)-4px)]"
+          class="[--lg-seg-track-radius:var(--studio-radius-inner)]"
           trackClass="gap-1.5 p-1"
           itemClass="flex flex-col items-start px-2.5 py-2"
           onChange={handleModeChange}
@@ -308,10 +355,10 @@ onMount(() => lab.mount());
             bind:this={glCanvasEl}
             aria-hidden="true"
             data-testid="glass-optical-loupe-gl"
-            data-optical-engine={lab.effectiveOpticalEngine}
-            data-gl-ready={lab.glReady ? '1' : '0'}
-            data-gl-errors={String(lab.glErrors)}
-            style:display={lab.isWebGlLoupeActive ? 'block' : 'none'}
+            data-optical-engine={displayOpticalEngine}
+            data-gl-ready={displayGlReady ? '1' : '0'}
+            data-gl-errors={String(displayGlErrors)}
+            style:display={displayLoupeActive ? 'block' : 'none'}
             class="lg-lab-gl-canvas pointer-events-none absolute inset-0 h-full w-full"
           ></canvas>
         {/key}
@@ -325,15 +372,15 @@ onMount(() => lab.mount());
           aria-valuemax={100}
           aria-valuenow={Math.round((lab.loupeX / Math.max(lab.stageW - LOUPE_W, 1)) * 100)}
           data-testid="glass-optical-loupe"
-          data-optical-engine={lab.effectiveOpticalEngine}
+          data-optical-engine={displayOpticalEngine}
           class={`lg-lab-loupe absolute top-0 left-0 select-none overflow-hidden rounded-full ${
             lab.loupeDragging ? 'cursor-grabbing' : 'cursor-grab'
           } ${
-            lab.materialSpec.supportsRefraction
-              ? lab.isWebGlLoupeActive
+            displayMaterialSpec.supportsRefraction
+              ? displayLoupeActive
                 ? 'lg-lab-loupe-gl-host'
                 : 'lg-lab-loupe-liquid lg-lab-loupe-fallback'
-              : lab.materialSpec.loupeClass
+              : displayMaterialSpec.loupeClass
           }`}
           style:width={`${LOUPE_W}px`}
           style:height={`${LOUPE_H}px`}
@@ -397,16 +444,18 @@ onMount(() => lab.mount());
       ariaLabel={motionCopy.title}
       slotName="motion-kinetics-style"
       accent="cyan"
-      class="[--lg-seg-track-radius:var(--studio-radius-inner)] [--lg-seg-thumb-radius:calc(var(--studio-radius-inner)-4px)]"
+      class="[--lg-seg-track-radius:var(--studio-radius-inner)]"
       trackClass="gap-1.5 p-1"
-      itemClass="flex flex-col items-start px-2.5 py-2"
+      itemClass="flex flex-col items-center justify-center px-2 py-2 text-center sm:items-start sm:px-2.5 sm:text-left"
       onChange={handleMotionStyleChange}
     >
       {#snippet item({ item: entry, active })}
-        <span class={`text-xs font-semibold ${active ? 'text-studio-ink' : 'text-studio-muted'}`}>
+        <span
+          class={`whitespace-nowrap text-xs font-semibold ${active ? 'text-studio-ink' : 'text-studio-muted'}`}
+        >
           {motionStyleCopy(entry.id).label}
         </span>
-        <span class="mt-0.5 line-clamp-2 text-[10.5px] leading-[1.35] text-studio-subtle">
+        <span class="mt-0.5 hidden line-clamp-2 text-[10.5px] leading-[1.35] text-studio-subtle sm:block">
           {motionStyleCopy(entry.id).desc}
         </span>
       {/snippet}

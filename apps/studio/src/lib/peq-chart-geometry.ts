@@ -8,7 +8,16 @@
 import { BAND_NODE_COLORS, PEQ_LIMITS } from './constants';
 import { parseCssColorToRgb01 } from './liquid-glass-gl';
 import type { EvaluatedWorkbenchCurves, HeadroomAnalysis } from './peq-math';
-import type { WorkspacePeqBand } from './types';
+import type { FilterType, WorkspacePeqBand } from './types';
+
+export const FILTER_ICON_PATHS: Readonly<Record<FilterType, string>> = {
+  Peaking: 'M 1 10 C 4 10 5 3 8 3 C 11 3 12 10 15 10',
+  LowShelf: 'M 1 4 L 5 4 C 7 4 9 10 11 10 L 15 10',
+  HighShelf: 'M 1 10 L 5 10 C 7 10 9 4 11 4 L 15 4',
+  LowPass: 'M 1 4 L 7 4 C 10 4 12 7 15 12',
+  HighPass: 'M 1 12 C 4 7 6 4 9 4 L 15 4',
+  Off: 'M 1 7.5 L 15 7.5',
+};
 
 export type YRangeOption = '6' | '12' | '18' | '24';
 

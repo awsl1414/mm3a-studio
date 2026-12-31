@@ -1,8 +1,10 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { createDisconnectedSnapshot } from '../../lib/constants';
-import { deviceStore, i18nStore } from '../../lib/stores';
+import { BT_CODEC_CODES, createDisconnectedSnapshot } from '../../lib/constants';
+import { deviceStore, i18nStore, toastStore } from '../../lib/stores';
 import FirmwareBadge from '../FirmwareBadge.svelte';
+import ToastStack from '../ui/ToastStack.svelte';
+import VuMeter from '../VuMeter.svelte';
 
 describe('FirmwareBadge 规范连接与固件胶囊（ConnectionPill）', () => {
   let host: HTMLDivElement;
@@ -12,6 +14,8 @@ describe('FirmwareBadge 规范连接与固件胶囊（ConnectionPill）', () => 
     host = document.createElement('div');
     document.body.appendChild(host);
     i18nStore.setLocale('zh-CN');
+    toastStore.clear();
+    deviceStore.clearError();
     deviceStore.activeSection = 'console';
     deviceStore.isPreviewMode = false;
     deviceStore.hydrated = true;
@@ -26,6 +30,8 @@ describe('FirmwareBadge 规范连接与固件胶囊（ConnectionPill）', () => 
   });
 
   afterEach(() => {
+    toastStore.clear();
+    deviceStore.clearError();
     if (instance) {
       void unmount(instance);
       instance = null;
@@ -63,9 +69,12 @@ describe('FirmwareBadge 规范连接与固件胶囊（ConnectionPill）', () => 
       '[data-testid="connection-detail-popover"]',
     );
     expect(popover).not.toBeNull();
-    expect(
-      document.querySelector<HTMLButtonElement>('[data-testid="connection-popover-retry-btn"]'),
-    ).not.toBeNull();
+    expect(popover?.className).toContain('w-[320px]');
+    const retryBtn = document.querySelector<HTMLButtonElement>(
+      '[data-testid="connection-popover-retry-btn"]',
+    );
+    expect(retryBtn).not.toBeNull();
+    expect(retryBtn?.textContent?.trim()).toBe('刷新状态');
 
     const firmwareBtn = document.querySelector<HTMLButtonElement>(
       '[data-testid="connection-popover-firmware-btn"]',
@@ -157,5 +166,168 @@ describe('FirmwareBadge 规范连接与固件胶囊（ConnectionPill）', () => 
     expect(previewSegment).not.toBeNull();
     expect(previewSegment?.className).toContain('rounded-full');
     expect(previewSegment?.className).toContain('h-8');
+  });
+
+  it('连接弹窗按钮按在线健康态显示刷新状态、离线或硬件错误态显示重试连接', () => {
+    instance = mount(FirmwareBadge, { target: host });
+    const pill = host.querySelector<HTMLButtonElement>('[data-testid="topbar-firmware-pill"]');
+    expect(pill).not.toBeNull();
+    pill?.click();
+    flushSync();
+
+    const retryBtn = () =>
+      document.querySelector<HTMLButtonElement>('[data-testid="connection-popover-retry-btn"]');
+    expect(retryBtn()?.textContent?.trim()).toBe('刷新状态');
+
+    i18nStore.setLocale('en-US');
+    flushSync();
+    expect(retryBtn()?.textContent?.trim()).toBe('Refresh Status');
+
+    deviceStore.lastError = {
+      code: 'DEVICE_NOT_FOUND',
+      message: 'broken pipe',
+      recoverable: true,
+    };
+    flushSync();
+    expect(retryBtn()?.textContent?.trim()).toBe('Retry');
+
+    i18nStore.setLocale('zh-CN');
+    flushSync();
+    expect(retryBtn()?.textContent?.trim()).toBe('重试连接');
+
+    deviceStore.clearError();
+    deviceStore.snapshot = {
+      ...createDisconnectedSnapshot(),
+      connected: false,
+      transportMode: 'disconnected',
+    };
+    flushSync();
+    expect(retryBtn()?.textContent?.trim()).toBe('重试连接');
+  });
+});
+
+describe('ToastStack 顶栏居中避让定位与 VuMeter 编解码徽章去重', () => {
+  let host: HTMLDivElement;
+  let instance: Record<string, unknown> | null = null;
+
+  beforeEach(() => {
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    i18nStore.setLocale('zh-CN');
+    toastStore.clear();
+    deviceStore.clearError();
+    deviceStore.isPreviewMode = false;
+  });
+
+  afterEach(() => {
+    toastStore.clear();
+    if (instance) {
+      void unmount(instance);
+      instance = null;
+    }
+    host.remove();
+  });
+
+  it('ToastStack 锚定顶栏下方居中且高于浮窗，避免与右上连接弹窗碰撞', () => {
+    toastStore.pushNotice({ kind: 'snapshot_refreshed' });
+    instance = mount(ToastStack, { target: host });
+    flushSync();
+
+    const stack = host.querySelector<HTMLElement>('[data-testid="studio-toast-stack"]');
+    expect(stack).not.toBeNull();
+    expect(stack?.className).toContain('top-[64px]');
+    expect(stack?.className).toContain('left-1/2');
+    expect(stack?.className).toContain('-translate-x-1/2');
+    expect(stack?.className).toContain('items-center');
+    expect(stack?.className).toContain('z-[60]');
+    expect(stack?.className).not.toContain('md:right-5');
+  });
+
+  it('VuMeter 在蓝牙实时遥测存在 bt_codec 时隐藏矛盾静态编解码标签，保留权威遥测标签', () => {
+    const base = createDisconnectedSnapshot();
+    deviceStore.snapshot = {
+      ...base,
+      connected: true,
+      inputSource: 'Bluetooth',
+      transportMode: 'ble_gatt',
+      stream: {
+        transport: 'BT',
+        bitDepth: 24,
+        sampleRateHz: 48_000,
+        codecLabel: 'Sony LDAC 990 kbps',
+        linkLabel: 'BT 5.3',
+      },
+      vu: {
+        left_peak: 0,
+        right_peak: 0,
+        average_peak: 0,
+        sample_rate_hz: 48_000,
+        clipping: false,
+        bt_state: 1,
+        bt_codec: BT_CODEC_CODES.AAC,
+        bt_latency_ms: 280,
+      },
+    };
+    instance = mount(VuMeter, { target: host });
+    flushSync();
+
+    expect(host.querySelector('[data-testid="vu-meter-codec-badge"]')).toBeNull();
+    const telemetryBadge = host.querySelector('[data-testid="vu-meter-telemetry-codec-badge"]');
+    expect(telemetryBadge?.textContent?.trim()).toBe('编解码 AAC');
+    expect(host.textContent).not.toContain('Sony LDAC 990 kbps');
+    expect(host.textContent).toContain('280 ms');
+
+    // 无实时 bt_codec 时仍回退显示静态流编解码标签
+    deviceStore.snapshot = {
+      ...deviceStore.snapshot,
+      vu: {
+        left_peak: 0,
+        right_peak: 0,
+        average_peak: 0,
+        sample_rate_hz: 48_000,
+        clipping: false,
+        bt_state: 1,
+        bt_codec: null,
+        bt_latency_ms: 280,
+      },
+    };
+    flushSync();
+    expect(host.querySelector('[data-testid="vu-meter-telemetry-codec-badge"]')).toBeNull();
+    expect(host.querySelector('[data-testid="vu-meter-codec-badge"]')?.textContent?.trim()).toBe(
+      'Sony LDAC 990 kbps',
+    );
+
+    // USB 链路即使残留 bt_codec，也仍保留静态 UAC PCM 标签
+    deviceStore.snapshot = {
+      ...deviceStore.snapshot,
+      inputSource: 'Usb',
+      transportMode: 'usb_hid',
+      stream: {
+        transport: 'USB',
+        bitDepth: 24,
+        sampleRateHz: 48_000,
+        codecLabel: 'UAC 1.0 PCM',
+        linkLabel: 'USB 2.0 FS',
+      },
+      vu: {
+        left_peak: 0,
+        right_peak: 0,
+        average_peak: 0,
+        sample_rate_hz: 48_000,
+        clipping: false,
+        bt_state: 0,
+        bt_codec: BT_CODEC_CODES.AAC,
+        bt_latency_ms: 60,
+        bt_game_mode: true,
+        bt_link_count: 1,
+      },
+    };
+    flushSync();
+    expect(host.querySelector('[data-testid="vu-meter-codec-badge"]')?.textContent?.trim()).toBe(
+      'UAC 1.0 PCM',
+    );
+    expect(host.querySelector('[data-testid="vu-meter-telemetry-codec-badge"]')).toBeNull();
+    expect(host.textContent).not.toContain('60 ms');
+    expect(host.textContent).not.toContain('1 台已连');
   });
 });

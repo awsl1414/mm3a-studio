@@ -8,7 +8,7 @@ export const eq = {
     Off: '旁通 (OFF)',
   },
   curve: {
-    svgAriaLabel: '参数均衡 RBJ 双二阶频响曲线预览',
+    svgAriaLabel: '参数均衡频响曲线预览',
     selectBandAriaLabel: (bandNumber: number, freqHz: number) =>
       `选择第 ${bandNumber} 段 ${freqHz} Hz`,
   },
@@ -90,7 +90,7 @@ export const eq = {
     scrollLeftAria: '向左滚动频段通道条',
     scrollRightAria: '向右滚动频段通道条',
     bankSwitcherAria: '切换多段参数推子视图',
-    bankRange: (start: number, end: number) => `Bank ${start}–${end}`,
+    bankRange: (start: number, end: number) => `第 ${start}–${end} 段`,
     dualRowLabel: '双行展开',
   },
   rail: {
@@ -209,6 +209,8 @@ export const eq = {
     measurementLabel: '实测频响（每行：频率 Hz, 声压 dB）',
     measurementPlaceholder: '例如：125, 85.4 或 REW 导出文本…',
     targetCurveLabel: '目标曲线',
+    labelColon: '：',
+    workbenchTargetLabel: '当前目标',
     targetCurves: {
       hifi: 'Hi-Fi 聆听',
       monitor: 'Monitor 监听',
@@ -467,6 +469,10 @@ export const eq = {
       retryButton: '重试',
       emptyTitle: '暂无评论',
       emptyHint: '先试听预览，再分享你的听感',
+      upstreamEmptyTitle: '官方社区暂未公开返回评论内容',
+      upstreamEmptyBody: (count: number) =>
+        `该调音在官方社区统计有 ${count} 条评论或评分，但水月雨接口当前返回空列表（可能仍在审核中或仅含评分）。官方接口恢复返回后，刷新即可自动展示。`,
+      upstreamEmptyRefresh: '重新拉取',
       composerLabel: '发表评论',
       composerPlaceholder: '分享你的摆放、音量或听感反馈…',
       charCount: (current: number, max: number) => `${current} / ${max}`,

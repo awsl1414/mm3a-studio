@@ -2,7 +2,8 @@
 import { HelpCircle } from '@lucide/svelte';
 import { Popover } from 'bits-ui';
 import type { Snippet } from 'svelte';
-import { deviceStore, i18nStore } from '../../lib/stores';
+import { deviceStore } from '../../lib/stores';
+import { useViewI18n } from '../../lib/view-active-context';
 import MobileBottomSheet from './MobileBottomSheet.svelte';
 
 interface Props {
@@ -29,7 +30,8 @@ let {
 
 let open = $state(false);
 
-let m = $derived(i18nStore.m);
+const viewI18n = useViewI18n();
+let m = $derived(viewI18n.m);
 let isMobileFormFactor = $derived(deviceStore.extendedPlatform.formFactor === 'mobile');
 let resolvedTitle = $derived(title ?? m.common.actions.moreInfoTitle);
 let resolvedAriaLabel = $derived(ariaLabel ?? title ?? m.common.actions.moreInfoAriaLabel);

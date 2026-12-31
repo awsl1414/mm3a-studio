@@ -11,8 +11,9 @@ import {
   Star,
   Trash2,
 } from '@lucide/svelte';
-import { deviceStore, i18nStore, quickPeqStore } from '../../lib/stores';
+import { deviceStore, quickPeqStore } from '../../lib/stores';
 import type { CommunityPresetRemoteDto } from '../../lib/types';
+import { useViewI18n } from '../../lib/view-active-context';
 import DefaultAvatar from './DefaultAvatar.svelte';
 import MiniCurveSparkline from './MiniCurveSparkline.svelte';
 
@@ -49,20 +50,21 @@ let {
 let likePopping = $state(false);
 let favPopping = $state(false);
 
-let m = $derived(i18nStore.m);
+const viewI18n = useViewI18n();
+let m = $derived(viewI18n.m);
 let canWriteHardware = $derived(deviceStore.canWritePeqHardware);
 let favorited = $derived(deviceStore.isPresetFavorited(preset.id));
 let pinnedToConsole = $derived(quickPeqStore.isCommunityPresetPinned(preset.id));
 let isLocalFavOnly = $derived(!deviceStore.communitySession.signedIn && favorited);
 let effectiveFavoritesCount = $derived(Math.max(preset.favoritesCount, favorited ? 1 : 0));
-let formattedLikes = $derived(i18nStore.formatNumber(preset.likes));
-let formattedFavorites = $derived(i18nStore.formatNumber(effectiveFavoritesCount));
+let formattedLikes = $derived(viewI18n.formatNumber(preset.likes));
+let formattedFavorites = $derived(viewI18n.formatNumber(effectiveFavoritesCount));
 let formattedDownloadsLabel = $derived(
   m.eq.community
     .downloadsLabel(preset.downloads)
-    .replace(String(preset.downloads), i18nStore.formatNumber(preset.downloads)),
+    .replace(String(preset.downloads), viewI18n.formatNumber(preset.downloads)),
 );
-let formattedCommentsCount = $derived(i18nStore.formatNumber(preset.commentsCount));
+let formattedCommentsCount = $derived(viewI18n.formatNumber(preset.commentsCount));
 let hasLongContent = $derived(preset.title.length > 26 || preset.summary.length > 52);
 
 let allTags = $derived.by(() => {
@@ -101,7 +103,7 @@ function handleTogglePinToConsole(): void {
 
 <article
   data-testid="community-preset-card"
-  class="flex min-w-0 flex-col justify-between gap-3 rounded-[var(--studio-radius-card)] border border-[var(--studio-card-border)] bg-studio-surface/95 p-3.5 transition-colors hover:border-accent-cyan/45"
+  class="community-preset-card flex min-w-0 flex-col justify-between gap-3 rounded-[var(--studio-radius-card)] border border-[var(--studio-card-border)] bg-studio-surface/95 p-3.5 transition-colors hover:border-accent-cyan/45"
 >
   <div class="min-w-0 space-y-2.5">
     <!-- 顶部作者与官方精选标识 -->
@@ -340,7 +342,7 @@ function handleTogglePinToConsole(): void {
         class={`studio-focus-ring studio-disabled-surface inline-flex items-center justify-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-medium transition-colors ${
           pinnedToConsole
             ? 'border-accent-cyan/45 bg-accent-cyan/12 text-accent-cyan hover:bg-accent-cyan/20'
-            : 'border-[var(--studio-card-border)] bg-studio-bg text-studio-muted hover:border-studio-muted/50 hover:text-studio-ink'
+            : 'border-studio-border bg-studio-surface/80 text-studio-muted hover:border-studio-muted/60 hover:text-studio-ink'
         }`}
       >
         <Pin class="h-3 w-3 shrink-0" />
@@ -364,3 +366,18 @@ function handleTogglePinToConsole(): void {
     </div>
   </div>
 </article>
+
+<style>
+  .community-preset-card {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 210px;
+    contain: layout style paint;
+  }
+
+  /* Android WebView（Skia/GL）长滚动隔离：与外层社区容器配合，单卡建立独立合成边界防止瓦片撕裂。 */
+  :global(:root[data-os='android']) .community-preset-card {
+    isolation: isolate;
+    transform: translateZ(0);
+    backface-visibility: hidden;
+  }
+</style>

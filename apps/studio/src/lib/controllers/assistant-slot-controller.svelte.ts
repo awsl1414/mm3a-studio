@@ -16,6 +16,99 @@ import type { ThemeStore } from '../stores/theme.svelte';
 import type { MascotExpression, StudioLocale } from '../types';
 
 export const ASSISTANT_EQ_BAR_WEIGHTS = [0.48, 0.78, 1.0, 0.86, 0.68, 0.92, 0.54] as const;
+export const MAIN_EQ_WIDTH_PX = 46;
+export const MAIN_EQ_HEIGHT_PX = 10;
+export const OUT_EQ_WIDTH_PX = 30;
+export const OUT_EQ_HEIGHT_PX = 8;
+
+export interface MiniEqPalette {
+  cyan: string;
+  rose: string;
+  muted: string;
+  border: string;
+}
+
+const DEFAULT_MINI_EQ_PALETTE: MiniEqPalette = {
+  cyan: '#38bdf8',
+  rose: '#f472a3',
+  muted: '#94a3b8',
+  border: '#334155',
+};
+
+export function readMiniEqPalette(): MiniEqPalette {
+  if (typeof document === 'undefined' || typeof getComputedStyle !== 'function') {
+    return { ...DEFAULT_MINI_EQ_PALETTE };
+  }
+  const styles = getComputedStyle(document.documentElement);
+  const pick = (name: string, fallback: string): string =>
+    styles.getPropertyValue(name).trim() || fallback;
+  return {
+    cyan: pick('--color-accent-cyan', DEFAULT_MINI_EQ_PALETTE.cyan),
+    rose: pick('--color-accent-rose', DEFAULT_MINI_EQ_PALETTE.rose),
+    muted: pick('--color-studio-muted', DEFAULT_MINI_EQ_PALETTE.muted),
+    border: pick('--color-studio-border', DEFAULT_MINI_EQ_PALETTE.border),
+  };
+}
+
+export function paintMiniEqCanvas(options: {
+  canvas: HTMLCanvasElement;
+  cssW: number;
+  cssH: number;
+  barW: number;
+  gap: number;
+  heights: readonly number[];
+  outMode: boolean;
+  muted: boolean;
+  reactiveLive: boolean;
+  palette: MiniEqPalette;
+}): void {
+  const { canvas, cssW, cssH, barW, gap, heights, outMode, muted, reactiveLive, palette } = options;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const rawDpr =
+    typeof window !== 'undefined' && Number.isFinite(window.devicePixelRatio)
+      ? window.devicePixelRatio
+      : 1;
+  const dpr = Math.max(1, Math.min(2, rawDpr));
+  const backingW = Math.max(1, Math.round(cssW * dpr));
+  const backingH = Math.max(1, Math.round(cssH * dpr));
+  if (canvas.width !== backingW) canvas.width = backingW;
+  if (canvas.height !== backingH) canvas.height = backingH;
+
+  ctx.save();
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, cssW, cssH);
+
+  for (let idx = 0; idx < heights.length; idx += 1) {
+    const pct = heights[idx] ?? 18;
+    const h = Math.max(1.8, (cssH * Math.max(0, Math.min(100, pct))) / 100);
+    const x = idx * (barW + gap);
+    const y = cssH - h;
+    if (outMode) {
+      ctx.globalAlpha = muted ? 0.45 : 0.8;
+      ctx.fillStyle = muted ? palette.muted : palette.cyan;
+    } else if (muted) {
+      ctx.globalAlpha = 0.35;
+      ctx.fillStyle = palette.rose;
+    } else if (reactiveLive) {
+      ctx.globalAlpha = 0.8;
+      ctx.fillStyle = idx % 2 === 0 ? palette.cyan : palette.rose;
+    } else {
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = palette.border;
+    }
+    const r = Math.max(0, Math.min(barW * 0.5, h * 0.5));
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + barW, y, x + barW, y + h, r);
+    ctx.arcTo(x + barW, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + barW, y, r);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+}
 const STEP_OUT_ANIMATION_MS = 250;
 const LAND_BOUNCE_MS = 340;
 const SLOT_TICK_MS = 160;
@@ -28,6 +121,7 @@ export interface AssistantSlotControllerDeps {
   readonly otaStore: OtaStore;
   readonly aiStore: AiStore;
   readonly getLocale: () => StudioLocale;
+  readonly getViewActive?: () => boolean;
 }
 
 /**
@@ -41,7 +135,8 @@ export class AssistantSlotController {
   portraitHovered = $state(false);
   steppingOut = $state(false);
   landingBounce = $state(false);
-  slotIdleMs = $state(0);
+  /** 仅用于驻留巡逻邀约阈值累计，无需响应式以免 160ms 空转触发视图重算。 */
+  slotIdleMs = 0;
   liveVuLevel = $state(0);
   wavePhase = $state(0);
   reducedMotion = $derived(motionStore.effectiveSpec.indicatorStrategy === 'instant');
@@ -50,10 +145,17 @@ export class AssistantSlotController {
 
   private readonly deps: AssistantSlotControllerDeps;
   private slotRoot: HTMLElement | null = null;
+  private mainEqCanvas: HTMLCanvasElement | null = null;
+  private outEqCanvas: HTMLCanvasElement | null = null;
+  private eqPalette: MiniEqPalette = { ...DEFAULT_MINI_EQ_PALETTE };
+  private eqPaletteDirty = true;
+  private eqRafId: number | null = null;
   private portraitRectCache: { left: number; top: number; width: number; height: number } | null =
     null;
   private aiBubbleGen = 0;
   private recentAiBubbleLines: string[] = [];
+  private slotTimer: ReturnType<typeof setInterval> | null = null;
+  private mounted = false;
   private stepOutTimer: ReturnType<typeof setTimeout> | null = null;
   private landBounceTimer: ReturnType<typeof setTimeout> | null = null;
   private prevOutOnDesktop = false;
@@ -100,8 +202,89 @@ export class AssistantSlotController {
     this.slotRoot = el;
   }
 
+  attachEqCanvases(main: HTMLCanvasElement | null, out: HTMLCanvasElement | null): void {
+    this.mainEqCanvas = main;
+    this.outEqCanvas = out;
+  }
+
+  refreshEqPalette(): void {
+    // 严禁在 onclick/微任务 $effect 内同步调用 getComputedStyle 触发 forcedStyleAndLayout；
+    // 仅标脏色板并在下一帧 rAF 绘制前统一读取计算样式。
+    this.eqPaletteDirty = true;
+    this.scheduleMiniEqPaint();
+  }
+
+  cancelMiniEqPaint(): void {
+    if (this.eqRafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.eqRafId);
+      this.eqRafId = null;
+    }
+  }
+
+  paintMiniEqNow(): void {
+    this.eqRafId = null;
+    const hidden = typeof document !== 'undefined' && document.hidden === true;
+    if (!this.isViewActiveNow() || hidden || this.deps.themeStore.pureMonitorMode) return;
+    if (this.eqPaletteDirty) {
+      this.eqPalette = readMiniEqPalette();
+      this.eqPaletteDirty = false;
+    }
+    const heights = this.eqBarHeights;
+    const muted = this.deps.deviceStore.snapshot.muted;
+    const reactiveLive = this.liveVuLevel > 0.05 && this.deps.mascotStore.audioReactive;
+    if (this.outEqCanvas) {
+      paintMiniEqCanvas({
+        canvas: this.outEqCanvas,
+        cssW: OUT_EQ_WIDTH_PX,
+        cssH: OUT_EQ_HEIGHT_PX,
+        barW: 4,
+        gap: 2.5,
+        heights: heights.slice(0, 5),
+        outMode: true,
+        muted,
+        reactiveLive,
+        palette: this.eqPalette,
+      });
+    }
+    if (this.mainEqCanvas) {
+      paintMiniEqCanvas({
+        canvas: this.mainEqCanvas,
+        cssW: MAIN_EQ_WIDTH_PX,
+        cssH: MAIN_EQ_HEIGHT_PX,
+        barW: 4,
+        gap: 3,
+        heights,
+        outMode: false,
+        muted,
+        reactiveLive,
+        palette: this.eqPalette,
+      });
+    }
+  }
+
+  scheduleMiniEqPaint(): void {
+    const hidden = typeof document !== 'undefined' && document.hidden === true;
+    if (!this.isViewActiveNow() || hidden || this.deps.themeStore.pureMonitorMode) {
+      this.cancelMiniEqPaint();
+      return;
+    }
+    if (!this.mainEqCanvas && !this.outEqCanvas) return;
+    if (typeof requestAnimationFrame !== 'function') {
+      this.paintMiniEqNow();
+      return;
+    }
+    if (this.eqRafId !== null) return;
+    this.eqRafId = requestAnimationFrame(() => this.paintMiniEqNow());
+  }
+
+  private isViewActiveNow(): boolean {
+    return this.deps.getViewActive ? this.deps.getViewActive() : true;
+  }
+
   syncVuFromSnapshot(): void {
+    if (!this.isViewActiveNow()) return;
     const snap = this.deps.deviceStore.snapshot;
+    const vu = this.deps.deviceStore.vuTelemetry;
     if (
       !snap.connected ||
       snap.muted ||
@@ -112,11 +295,29 @@ export class AssistantSlotController {
       this.liveVuLevel = 0;
       return;
     }
-    if (snap.vu) {
-      const raw = Math.max(snap.vu.left_peak, snap.vu.right_peak, snap.vu.average_peak);
+    if (vu) {
+      const raw = Math.max(vu.left_peak, vu.right_peak, vu.average_peak);
       this.liveVuLevel = Math.max(0, Math.min(1, raw / VU_METER_CONFIG.PEAK_SCALE));
     } else if (!this.deps.deviceStore.isPreviewMode) {
       this.liveVuLevel = 0;
+    }
+  }
+
+  syncTimerState(): void {
+    if (!this.mounted) return;
+    const hidden = typeof document !== 'undefined' && document.hidden === true;
+    const shouldRun = !hidden && this.isViewActiveNow() && !this.deps.themeStore.pureMonitorMode;
+    if (!shouldRun) {
+      if (this.slotTimer !== null) {
+        clearInterval(this.slotTimer);
+        this.slotTimer = null;
+      }
+      return;
+    }
+    if (this.slotTimer === null) {
+      this.slotTimer = setInterval(() => {
+        this.tickSlotTimers();
+      }, SLOT_TICK_MS);
     }
   }
 
@@ -129,6 +330,7 @@ export class AssistantSlotController {
       this.bubbleOpen = false;
       this.aiBubbleOverride = null;
     }
+    this.syncTimerState();
   }
 
   syncLandingTransition(): void {
@@ -149,6 +351,7 @@ export class AssistantSlotController {
   }
 
   mount(): () => void {
+    this.mounted = true;
     const handleDocumentPointerDown = (event: PointerEvent) => {
       if (!this.bubbleOpen || !this.slotRoot) return;
       const target = event.target as Node | null;
@@ -163,25 +366,36 @@ export class AssistantSlotController {
       }
     };
 
+    const handleVisibilityChange = () => {
+      this.syncTimerState();
+      this.scheduleMiniEqPaint();
+    };
+
     if (typeof document !== 'undefined') {
       document.addEventListener('pointerdown', handleDocumentPointerDown);
+      document.addEventListener('visibilitychange', handleVisibilityChange);
     }
     if (typeof window !== 'undefined') {
       window.addEventListener('keydown', handleKeydown);
     }
 
-    const timer = setInterval(() => {
-      this.tickSlotTimers();
-    }, SLOT_TICK_MS);
+    this.syncTimerState();
+    this.refreshEqPalette();
 
     return () => {
+      this.mounted = false;
+      this.cancelMiniEqPaint();
       if (typeof document !== 'undefined') {
         document.removeEventListener('pointerdown', handleDocumentPointerDown);
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
       }
       if (typeof window !== 'undefined') {
         window.removeEventListener('keydown', handleKeydown);
       }
-      clearInterval(timer);
+      if (this.slotTimer !== null) {
+        clearInterval(this.slotTimer);
+        this.slotTimer = null;
+      }
       this.clearTimers();
     };
   }
@@ -212,15 +426,27 @@ export class AssistantSlotController {
       this.slotIdleMs = 0;
     }
 
-    if (themeStore.pureMonitorMode || !mascotStore.audioReactive || this.reducedMotion) {
+    if (
+      !this.isViewActiveNow() ||
+      themeStore.pureMonitorMode ||
+      (typeof document !== 'undefined' && document.hidden)
+    ) {
+      this.syncTimerState();
+      return;
+    }
+    if (!mascotStore.audioReactive || this.reducedMotion) {
       return;
     }
     const snap = deviceStore.snapshot;
     if (!snap.connected || snap.muted || snap.masterVolume === 0) {
       return;
     }
+    const syntheticPreviewWave = deviceStore.isPreviewMode && !deviceStore.vuTelemetry;
+    if (!syntheticPreviewWave && this.liveVuLevel <= 0.02) {
+      return;
+    }
     this.wavePhase += 0.55;
-    if (deviceStore.isPreviewMode && !snap.vu) {
+    if (syntheticPreviewWave) {
       const volScale = 0.24 + (snap.masterVolume / Math.max(1, snap.masterVolumeMax)) * 0.66;
       this.liveVuLevel = Math.max(
         0,

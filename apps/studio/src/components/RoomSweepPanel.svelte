@@ -7,7 +7,8 @@ import {
   RoomSweepError,
   type RoomSweepPhase,
 } from '../lib/room-sweep';
-import { deviceStore, i18nStore } from '../lib/stores';
+import { deviceStore } from '../lib/stores';
+import { useViewI18n } from '../lib/view-active-context';
 
 interface Props {
   onMeasured: (result: RoomSweepAnalysisResult) => void;
@@ -22,7 +23,8 @@ let lastResult = $state<RoomSweepAnalysisResult | null>(null);
 let sweepError = $state<string | null>(null);
 let abortController: AbortController | null = null;
 
-let m = $derived(i18nStore.m);
+const viewI18n = useViewI18n();
+let m = $derived(viewI18n.m);
 
 onMount(() => {
   return () => {

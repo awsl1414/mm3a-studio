@@ -16,9 +16,10 @@ import {
   Upload,
 } from '@lucide/svelte';
 import { AiSettingsController } from '../lib/controllers/ai-settings-controller.svelte';
-import { formatCommandError, i18nStore } from '../lib/i18n';
+import { formatCommandError } from '../lib/i18n';
 import { type AiStore, aiStore } from '../lib/stores/ai.svelte';
 import type { AiProviderPresetDto, AiStatusDto } from '../lib/types';
+import { useViewI18n } from '../lib/view-active-context';
 import AiImportExportModal from './ai/AiImportExportModal.svelte';
 import AiProfileEditorModal from './ai/AiProfileEditorModal.svelte';
 import StudioSwitch from './StudioSwitch.svelte';
@@ -34,9 +35,10 @@ interface Props {
 
 let { store = aiStore, onStatusChange }: Props = $props();
 
-let m = $derived(i18nStore.m.ai.settings);
-let editorCopy = $derived(i18nStore.m.ai.editor);
-let protocols = $derived(i18nStore.m.ai.protocols);
+const viewI18n = useViewI18n();
+let m = $derived(viewI18n.m.ai.settings);
+let editorCopy = $derived(viewI18n.m.ai.editor);
+let protocols = $derived(viewI18n.m.ai.protocols);
 let activeProfile = $derived(store.activeProfile);
 
 function presetLabel(preset: AiProviderPresetDto): string {
@@ -52,7 +54,7 @@ const ctrl = new AiSettingsController({
 });
 
 let errorMessage = $derived(
-  store.lastError ? formatCommandError(store.lastError, i18nStore.m, i18nStore.locale) : null,
+  store.lastError ? formatCommandError(store.lastError, viewI18n.m, viewI18n.locale) : null,
 );
 </script>
 
@@ -142,7 +144,7 @@ let errorMessage = $derived(
             <span
               class="rounded-full border border-accent-emerald/40 bg-accent-emerald/12 px-2 py-0.5 font-mono text-[10px] text-accent-emerald"
             >
-              {m.profileLatencyBadge(i18nStore.formatNumber(activeProfile.lastLatencyMs))}
+              {m.profileLatencyBadge(viewI18n.formatNumber(activeProfile.lastLatencyMs))}
             </span>
           {:else if activeProfile?.lastTestOk === false}
             <span
@@ -381,7 +383,7 @@ let errorMessage = $derived(
                     class="rounded-full border border-accent-emerald/40 bg-accent-emerald/12 px-2 py-0.5 font-mono text-[10px] text-accent-emerald"
                   >
                     {profile.lastLatencyMs != null
-                      ? m.profileLatencyBadge(i18nStore.formatNumber(profile.lastLatencyMs))
+                      ? m.profileLatencyBadge(viewI18n.formatNumber(profile.lastLatencyMs))
                       : m.profileHealthOk}
                   </span>
                 {:else if profile.lastTestOk === false}
@@ -630,7 +632,7 @@ let errorMessage = $derived(
           <CheckCircle2 class="mt-0.5 h-4 w-4 text-accent-cyan" />
         {/snippet}
         {m.testSuccessDetail(
-          i18nStore.formatNumber(store.lastConnectionTest.latencyMs),
+          viewI18n.formatNumber(store.lastConnectionTest.latencyMs),
           store.lastConnectionTest.modelEcho ?? (ctrl.quickDraftModel || store.status.activeModel),
         )}
       </StatusBanner>

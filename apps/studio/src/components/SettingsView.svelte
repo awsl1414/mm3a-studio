@@ -11,13 +11,17 @@ import {
   Bot,
   Check,
   Copy,
+  EyeOff,
   Globe,
   Languages,
+  Minimize2,
   Monitor,
   Moon,
   Palette,
   Pencil,
+  Pin,
   Plus,
+  Power,
   RefreshCw,
   Settings,
   SlidersHorizontal,
@@ -31,9 +35,9 @@ import { BUILTIN_THEME_PALETTES, COMMUNITY_REGIONS } from '../lib/constants';
 import { desktopSettingsChunks } from '../lib/desktop-chunks.svelte';
 import { SUPPORTED_LOCALES } from '../lib/i18n';
 import { resolveSettingsCards } from '../lib/platform-registry';
-import { deviceStore, i18nStore, mascotStore, otaStore, themeStore } from '../lib/stores';
+import { deviceStore, mascotStore, otaStore, themeStore } from '../lib/stores';
 import type { AppearanceMode, CustomThemeDefinition, StudioThemeId } from '../lib/types';
-import { useViewActive } from '../lib/view-active-context';
+import { useViewActive, useViewI18n } from '../lib/view-active-context';
 import AiSettingsCard from './AiSettingsCard.svelte';
 import CustomThemeEditor from './CustomThemeEditor.svelte';
 import DataBackupCard from './DataBackupCard.svelte';
@@ -113,7 +117,8 @@ $effect(() => {
   }
 });
 
-let m = $derived(i18nStore.m);
+const viewI18n = useViewI18n();
+let m = $derived(viewI18n.m);
 let copy = $derived(m.settings);
 
 const APPEARANCE_MODE_ITEMS: ReadonlyArray<{ id: AppearanceMode }> = [
@@ -187,13 +192,7 @@ function handleSelectTab(next: SettingsTabId): void {
   rememberedSettingsTab = next;
 }
 
-function openCreateTheme(): void {
-  editingTheme = null;
-  importOpen = false;
-  editorOpen = true;
-}
-
-function openEditTheme(def: CustomThemeDefinition): void {
+function openThemeEditor(def: CustomThemeDefinition | null): void {
   editingTheme = def;
   importOpen = false;
   editorOpen = true;
@@ -221,15 +220,14 @@ function handleImportTheme(): void {
   const res = themeStore.importCustomThemeJson(importJsonText);
   if (!res.ok) {
     const errs = copy.themes.editor.validationErrors;
-    if (res.errorCode === 'invalid_json') {
-      importError = errs.invalid_json;
-    } else if (res.errorCode === 'invalid_name') {
-      importError = errs.invalid_name;
-    } else if (res.errorCode === 'invalid_base_scheme') {
-      importError = errs.invalid_base_scheme;
-    } else {
-      importError = errs.invalid_token(res.invalidField ?? 'color');
-    }
+    importError =
+      res.errorCode === 'invalid_json'
+        ? errs.invalid_json
+        : res.errorCode === 'invalid_name'
+          ? errs.invalid_name
+          : res.errorCode === 'invalid_base_scheme'
+            ? errs.invalid_base_scheme
+            : errs.invalid_token(res.invalidField ?? 'color');
     return;
   }
   importError = null;
@@ -278,7 +276,7 @@ function handleImportTheme(): void {
     <div data-testid="settings-tab-appearance" class="space-y-4">
       <SectionCard headingLevel="h2" title={copy.themes.title} class="space-y-4">
         {#snippet icon()}
-          <div class="flex h-8 w-8 items-center justify-center rounded-[var(--studio-radius-inner)] border border-accent-rose/35 bg-accent-rose/10 text-accent-rose">
+          <div class="flex h-8 w-8 items-center justify-center rounded-[var(--studio-radius-control)] border border-accent-rose/35 bg-accent-rose/10 text-accent-rose">
             <Palette class="h-4 w-4" />
           </div>
         {/snippet}
@@ -300,7 +298,7 @@ function handleImportTheme(): void {
           <button
             type="button"
             data-testid="new-custom-theme-btn"
-            onclick={openCreateTheme}
+            onclick={() => openThemeEditor(null)}
             class="studio-btn-primary studio-focus-ring inline-flex items-center gap-1.5 rounded-full bg-accent-amber px-4 py-1.5 text-xs font-semibold text-studio-on-accent"
           >
             <Plus class="h-3.5 w-3.5" />
@@ -346,27 +344,27 @@ function handleImportTheme(): void {
               accent={themeStore.appearanceMode === 'light' ? 'amber' : 'cyan'}
               class="w-full [--lg-seg-track-radius:9999px] [--lg-seg-thumb-radius:9999px]"
               trackClass="gap-1 p-1"
-              itemClass="flex min-h-[36px] items-center justify-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold"
+              itemClass="flex min-h-[36px] items-center justify-center gap-1 whitespace-nowrap rounded-full px-2 py-1.5 text-[11px] font-semibold sm:gap-1.5 sm:px-3 sm:text-xs"
               onChange={(next) => themeStore.setAppearanceMode(next)}
             >
               {#snippet item({ item: entry, active })}
                 {#if entry.id === 'light'}
                   <Sun
-                    class={`h-3.5 w-3.5 ${active ? 'text-accent-amber' : 'text-studio-subtle'}`}
+                    class={`h-3.5 w-3.5 shrink-0 ${active ? 'text-accent-amber' : 'text-studio-subtle'}`}
                   />
                   <span class={active ? 'text-studio-ink' : 'text-studio-muted'}>
                     {copy.themes.appearanceOptions.light}
                   </span>
                 {:else if entry.id === 'dark'}
                   <Moon
-                    class={`h-3.5 w-3.5 ${active ? 'text-accent-cyan' : 'text-studio-subtle'}`}
+                    class={`h-3.5 w-3.5 shrink-0 ${active ? 'text-accent-cyan' : 'text-studio-subtle'}`}
                   />
                   <span class={active ? 'text-studio-ink' : 'text-studio-muted'}>
                     {copy.themes.appearanceOptions.dark}
                   </span>
                 {:else}
                   <Monitor
-                    class={`h-3.5 w-3.5 ${active ? 'text-accent-cyan' : 'text-studio-subtle'}`}
+                    class={`h-3.5 w-3.5 shrink-0 ${active ? 'text-accent-cyan' : 'text-studio-subtle'}`}
                   />
                   <span class={active ? 'text-studio-ink' : 'text-studio-muted'}>
                     {copy.themes.appearanceOptions.system}
@@ -383,7 +381,9 @@ function handleImportTheme(): void {
             items={builtinThemeCards}
             value={themeStore.activeThemeId}
             accent="amber"
-            columnsClass="grid-cols-1 sm:grid-cols-2 lg:grid-cols-3"
+            columnsClass={visibleBuiltinIds.length >= 3
+              ? 'grid-cols-1 sm:grid-cols-3'
+              : 'grid-cols-1 sm:grid-cols-2'}
             cardClass="items-start p-3.5 text-left"
             ariaLabel={copy.themes.builtinHeading}
             dataAttrName="data-theme-card-id"
@@ -437,7 +437,10 @@ function handleImportTheme(): void {
           <h3 class="text-xs font-semibold text-studio-muted">{copy.themes.customHeading}</h3>
 
           {#if customThemeCards.length === 0}
-            <p class="rounded-[var(--studio-radius-inner)] border border-dashed border-studio-border bg-studio-surface/70 px-3.5 py-2.5 text-xs text-studio-muted">
+            <p
+              data-testid="empty-custom-theme-hint"
+              class="rounded-[var(--studio-radius-inner)] border border-dashed border-studio-border bg-studio-surface/70 px-3.5 py-3 text-xs leading-relaxed text-studio-muted"
+            >
               {copy.themes.emptyCustomHint}
             </p>
           {:else}
@@ -500,7 +503,7 @@ function handleImportTheme(): void {
                   <div class="mt-3 flex items-center justify-end gap-1.5 border-t border-studio-border-soft pt-2.5">
                     <button
                       type="button"
-                      onclick={() => openEditTheme(entry.custom)}
+                      onclick={() => openThemeEditor(entry.custom)}
                       class="inline-flex items-center gap-1 rounded-full border border-[var(--studio-card-border)] bg-studio-bg px-2.5 py-1 text-[11px] text-studio-muted hover:text-studio-ink"
                     >
                       <Pencil class="h-3 w-3" />
@@ -540,7 +543,7 @@ function handleImportTheme(): void {
         <div data-settings-card="desktop_mascot" class="contents">
           <SectionCard headingLevel="h2" title={copy.assistant.title} class="space-y-3">
             {#snippet icon()}
-              <div class="flex h-8 w-8 items-center justify-center rounded-[var(--studio-radius-inner)] border border-accent-rose/35 bg-accent-rose/10 text-accent-rose">
+              <div class="flex h-8 w-8 items-center justify-center rounded-[var(--studio-radius-control)] border border-accent-rose/35 bg-accent-rose/10 text-accent-rose">
                 <Sparkles class="h-4 w-4" />
               </div>
             {/snippet}
@@ -582,8 +585,8 @@ function handleImportTheme(): void {
                   <span class="rounded-full bg-accent-rose/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-accent-rose">
                     {mascotCopy.expressions[mascotExpression].chip}
                   </span>
-                  <span class="rounded-full border border-[var(--studio-card-border)] bg-studio-bg px-2 py-0.5 font-mono text-[10px] text-studio-subtle">
-                    {mascotCopy.sizes[mascotStore.size].detail}
+                  <span class="rounded-full border border-[var(--studio-card-border)] bg-studio-bg px-2 py-0.5 text-[10px] font-medium text-studio-subtle">
+                    {mascotCopy.sizes[mascotStore.size].label}
                   </span>
                 </div>
                 <p class="truncate text-[11px] text-studio-muted">
@@ -651,7 +654,7 @@ function handleImportTheme(): void {
       <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <SectionCard title={copy.language.title}>
           {#snippet icon()}
-            <div class="flex h-8 w-8 items-center justify-center rounded-[var(--studio-radius-inner)] border border-accent-cyan/35 bg-accent-cyan/10 text-accent-cyan">
+            <div class="flex h-8 w-8 items-center justify-center rounded-[var(--studio-radius-control)] border border-accent-cyan/35 bg-accent-cyan/10 text-accent-cyan">
               <Languages class="h-4 w-4" />
             </div>
           {/snippet}
@@ -683,7 +686,7 @@ function handleImportTheme(): void {
 
         <SectionCard title={copy.communityRegion.title}>
           {#snippet icon()}
-            <div class="flex h-8 w-8 items-center justify-center rounded-[var(--studio-radius-inner)] border border-accent-amber/35 bg-accent-amber/10 text-accent-amber">
+            <div class="flex h-8 w-8 items-center justify-center rounded-[var(--studio-radius-control)] border border-accent-amber/35 bg-accent-amber/10 text-accent-amber">
               <Globe class="h-4 w-4" />
             </div>
           {/snippet}
@@ -714,7 +717,7 @@ function handleImportTheme(): void {
         <div data-settings-card="window_and_tray" class="contents">
           <SectionCard title={copy.windowAndTray.title}>
             {#snippet icon()}
-              <div class="flex h-8 w-8 items-center justify-center rounded-[var(--studio-radius-inner)] border border-accent-emerald/35 bg-accent-emerald/10 text-accent-emerald">
+              <div class="flex h-8 w-8 items-center justify-center rounded-[var(--studio-radius-control)] border border-accent-emerald/35 bg-accent-emerald/10 text-accent-emerald">
                 <AppWindow class="h-4 w-4" />
               </div>
             {/snippet}
@@ -724,6 +727,9 @@ function handleImportTheme(): void {
                 title={copy.windowAndTray.minimizeTitle}
                 description={copy.windowAndTray.minimizeDesc}
               >
+                {#snippet icon()}
+                  <Minimize2 class="h-4 w-4 text-accent-emerald" />
+                {/snippet}
                 {#snippet control()}
                   <StudioSwitch
                     checked={themeStore.minimizeToTray}
@@ -737,6 +743,9 @@ function handleImportTheme(): void {
                 title={copy.windowAndTray.launchAtLoginTitle}
                 description={copy.windowAndTray.launchAtLoginDesc}
               >
+                {#snippet icon()}
+                  <Power class="h-4 w-4 text-accent-amber" />
+                {/snippet}
                 {#snippet control()}
                   <StudioSwitch
                     checked={themeStore.launchAtLogin}
@@ -766,6 +775,9 @@ function handleImportTheme(): void {
                 title={copy.windowAndTray.popoverPinnedTitle}
                 description={copy.windowAndTray.popoverPinnedDesc}
               >
+                {#snippet icon()}
+                  <Pin class="h-4 w-4 text-accent-cyan" />
+                {/snippet}
                 {#snippet control()}
                   <StudioSwitch
                     checked={themeStore.popoverPinned}
@@ -779,6 +791,9 @@ function handleImportTheme(): void {
                 title={copy.windowAndTray.popoverAutoHideTitle}
                 description={copy.windowAndTray.popoverAutoHideDesc}
               >
+                {#snippet icon()}
+                  <EyeOff class="h-4 w-4 text-studio-muted" />
+                {/snippet}
                 {#snippet control()}
                   <StudioSwitch
                     checked={themeStore.popoverAutoHideOnBlur}

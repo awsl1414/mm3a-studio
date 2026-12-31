@@ -93,7 +93,8 @@
 .equ SOURCE_LO,               0x557    /* 0x4E557: SOURCE */
 .equ AWAKE_LO,                0x55A    /* 0x4E55A: SYS+0x6E */
 .equ ANALOG_SILENCE_LO,       0x55E    /* 0x4E55E: SYS+0x72 */
-.equ SPK_MUTE_LO,             0x56D    /* 0x4E56D: SYS+0x81 */
+.equ SYS_FLAGS_LO,            0x575    /* 0x4E575: SYS+0x89（bit1=0x02 为原厂 sys_cb.mute，getter 0x100041BA/RAM 0x24DBA；勿读 0x4E56D SYS+0x81） */
+.equ SYS_MUTE_BIT,            2        /* 0x4E575 bit1（0x02） */
 
 /* ACM8625S 8 位 I2C 地址（主右 0x58，副左 0x5C） */
 .equ ACM_RIGHT_ADDR,          0x58

@@ -657,3 +657,9 @@
 :root[data-motion-style="minimal"][data-glass] .studio-glass-floating {
   transition: none;
 }
+
+/* 液态分段轨道与卡片选择器局部布局隔离（保留 overflow: visible 供 WebGL2 液滴安全溢血） */
+.lg-seg-track,
+.lg-card-grid {
+  contain: layout style;
+}

@@ -369,7 +369,12 @@
   );
   background-size: 200% 100%;
   opacity: 0.78;
-  animation: vdsf-ribbon-flow 8s linear infinite;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .vdsf-overdrive-ribbon:hover {
+    animation: vdsf-ribbon-flow 8s linear infinite;
+  }
 }
 
 /* ==========================================================================
@@ -383,6 +388,21 @@
 
 .studio-section-card-subtle {
   border-color: var(--studio-card-border-soft);
+}
+
+/* Android WebView（Chromium 145 Skia/GL）长滚动层瓦片撕裂与跨卡白框残影修复：
+ * 为常规尺寸卡片建立独立层叠与合成边界（显式跳过含数十条预设的超长社区外框，由内部名片横幅独立合成），
+ * 严限 :root[data-os="android"]，确保桌面端与 iOS 零额外合成层与零 LayoutCount 回归。 */
+:root[data-os="android"] .studio-section-card:not([data-testid="community-gallery-card"]),
+:root[data-os="android"] .studio-section-card-subtle {
+  isolation: isolate;
+  transform: translateZ(0);
+  backface-visibility: hidden;
+}
+
+:root[data-os="android"] [data-testid="community-account-banner"] {
+  transform: translateZ(0);
+  backface-visibility: hidden;
 }
 
 /* 托盘快捷浮窗专用高对比防雾表面（95%+ 实底，避免浅色壁纸透白导致文字对比度崩塌） */
@@ -747,6 +767,7 @@
 }
 
 :root[data-motion-style="minimal"] .vdsf-overdrive-ribbon,
+:root[data-motion-style="minimal"] .vdsf-overdrive-ribbon:hover,
 :root[data-motion-style="minimal"] .studio-view-enter,
 :root[data-motion-style="minimal"] .studio-view-panel-active,
 :root[data-motion-style="minimal"] .mobile-tab-enter,
@@ -942,7 +963,8 @@ input[type="range"].studio-fader:disabled::-moz-range-thumb {
   animation: eq-pop 340ms cubic-bezier(0.22, 1.28, 0.36, 1);
 }
 
-.eq-dirty-dot {
+/* 仅在调音视图处于激活态时启用脉动动画，避免隐藏保活面板触发 WebKit 空闲重绘循环。 */
+.eq-dirty-dot-live {
   animation: eq-dirty-pulse 2s ease-in-out infinite;
 }
 
@@ -1042,7 +1064,8 @@ input[type="range"].eq-v-fader-input::-moz-range-thumb {
 }
 
 :root[data-motion-style="minimal"] .eq-pop-active,
-:root[data-motion-style="minimal"] .eq-dirty-dot {
+:root[data-motion-style="minimal"] .eq-dirty-dot,
+:root[data-motion-style="minimal"] .eq-dirty-dot-live {
   animation: none;
 }
 

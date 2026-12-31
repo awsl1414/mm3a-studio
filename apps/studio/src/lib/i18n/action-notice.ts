@@ -9,6 +9,8 @@ export function formatActionNotice(notice: ActionNotice, m: Messages): string {
       return n.snapshotRefreshed;
     case 'input_switched':
       return n.inputSwitched(m.common.inputs[notice.input].label);
+    case 'usb_keep_ble_auto_enabled':
+      return n.usbKeepBleAutoEnabled;
     case 'volume_stepped':
       return n.volumeStepped(
         notice.delta > 0 ? `+${notice.delta}` : String(notice.delta),

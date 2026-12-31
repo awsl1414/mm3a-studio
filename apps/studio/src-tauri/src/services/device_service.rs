@@ -5,43 +5,48 @@
 //! - 任一守护进程 RPC 遇连接/IO 失败立即清零 `daemon_reachable`，并在进程内 `Mm3aController` 有活跃链路时透明回退；
 //! - 所有用户控制写入刷新 `mm3a_core::session::record_user_control_op()`，触发后台 3 秒轮询 1.5 秒退避让路。
 
+#[cfg(any(desktop, test))]
 use std::collections::BTreeMap;
+#[cfg(any(desktop, test))]
 use std::fmt::Write as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use mm3a_core::session::record_user_control_op;
-use mm3a_core::{
-    AcmI2cReadRequest, AcmI2cWriteRequest, ClearBtPairConfirmation, CoreError, Mm3aController,
-    PreGainWritePurpose, RamSnapshotRegion,
-};
+#[cfg(any(desktop, test))]
+use mm3a_core::{AcmI2cReadRequest, AcmI2cWriteRequest, RamSnapshotRegion};
+use mm3a_core::{ClearBtPairConfirmation, CoreError, Mm3aController, PreGainWritePurpose};
 #[cfg(desktop)]
 use mm3a_daemon::{NativeDiscoverySource, RpcMethod, refresh_native_transports};
 use mm3a_protocol::constants::{
     LED_BRIGHTNESS_MAX, LR_BALANCE_MAX_DB, LR_BALANCE_MIN_DB, LR_BALANCE_STEP_DB, MASTER_VOL_MAX,
     PEQ_BAND_COUNT, SLEEP_TIMEOUT_MAX_SEC, SLEEP_TIMEOUT_MIN_SEC,
 };
+#[cfg(any(desktop, test))]
+use mm3a_protocol::{DebugRingLog, V2_NVRAM_CRC_OFFSET, V2NvramConfig};
 use mm3a_protocol::{
-    DebugRingLog, DeviceCapabilities, EqPreset, FilterType, FirmwareTrack, InputSource, LedConfig,
-    LedMode, MuteAction, PeqBand, PersistenceMode, SleepConfig, V2_FLAG_BOOT_SOURCE_OVERRIDE,
-    V2_NVRAM_CRC_OFFSET, V2NvramConfig, VolumeCommand, recommended_pre_gain_db,
+    DeviceCapabilities, EqPreset, FilterType, FirmwareTrack, InputSource, LedConfig, LedMode,
+    MuteAction, PeqBand, PersistenceMode, SleepConfig, V2_FLAG_BOOT_SOURCE_OVERRIDE,
+    V2_FLAG_USB_KEEPALIVE, VolumeCommand, recommended_pre_gain_db,
 };
 use serde_json::{Value, json};
 
+#[cfg(any(desktop, test))]
 use crate::bridge::{
-    current_iso8601_utc, export_apo_text_command, format_acm_register_snapshot,
-    import_apo_text_command, solve_autoeq_command, validate_acm_single_read,
+    current_iso8601_utc, format_acm_register_snapshot, validate_acm_single_read,
     validate_acm_single_write,
 };
+use crate::bridge::{export_apo_text_command, import_apo_text_command, solve_autoeq_command};
 use crate::dto::{
     ApoImportResult, AutoEqSolveRequest, AutoEqSolveResult, CommunityCommentDto,
     CommunityFavoriteResultDto, CommunityLikeResultDto, CommunityLoginRequest,
     CommunityPresetPageDto, CommunityPresetRemoteDto, CommunityRegionDto, CommunityRegisterRequest,
-    CommunityRegisterResultDto, CommunitySessionDto, CommunityTagDto, DebugRamSnapshotDto,
-    DebugRingEventDto, FrPointDto, I2cRegisterSnapshotDto, OfficialFrCatalogDto,
-    PublishPresetRequest, SwitchActionPayload, SwitchPersistenceRequest,
+    CommunityRegisterResultDto, CommunitySessionDto, CommunityTagDto, FrPointDto,
+    OfficialFrCatalogDto, PublishPresetRequest, SwitchActionPayload, SwitchPersistenceRequest,
 };
-use crate::error::CommandError;
+#[cfg(any(desktop, test))]
+use crate::dto::{DebugRamSnapshotDto, DebugRingEventDto, I2cRegisterSnapshotDto};
+use crate::error::{CommandError, ErrorCode};
 use crate::services::backend_router::ActiveBackend;
 #[cfg(desktop)]
 use crate::services::backend_router::{
@@ -717,12 +722,131 @@ impl StudioState {
     // 异步真实后端硬件路由（零 ping 原子缓存 -> 故障透明回退进程内 Mm3aController -> Preview -> Fail-Closed）
     // ========================================================================
 
+    /// 实时硬件控制失败后核对传输链路是否已真实断连并立刻收敛离线态，
+    /// 避免缓存滞留 `connected = true` 造成前端“顶栏绿灯 + 按钮无效”僵尸态。
+    pub(crate) async fn reconcile_after_control_error(
+        &self,
+        err: &CommandError,
+    ) -> Option<StudioSnapshotDto> {
+        if self.is_preview_active() || self.is_ota_active() {
+            return None;
+        }
+        let reason = err
+            .details
+            .as_ref()
+            .and_then(|d| d.get("reason"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+
+        // 非断连类硬件/社区错误绝不误判为设备离线。
+        if matches!(
+            reason,
+            "ble_guard_non_bt_rejected"
+                | "acm8625s_i2c_nack"
+                | "community_network_error"
+                | "community_rate_limited"
+                | "community_server_error"
+        ) {
+            return None;
+        }
+
+        if !matches!(
+            err.code,
+            ErrorCode::TransportIo | ErrorCode::DeviceNotFound | ErrorCode::DaemonUnavailable
+        ) {
+            return None;
+        }
+
+        let active_ctrl: Option<Arc<Mm3aController>> = {
+            #[cfg(feature = "dev-debug")]
+            {
+                self.dev_debug
+                    .mock_controller()
+                    .or_else(|| self.controller.clone())
+            }
+            #[cfg(not(feature = "dev-debug"))]
+            {
+                self.controller.clone()
+            }
+        };
+
+        // 仅缺单条通道时（例如纯 BLE 下误触仅 USB 指令报 hid_not_connected），另一条链路仍在线则保持在线。
+        if reason == "hid_not_connected" || reason == "ble_not_connected" {
+            let other_link_alive = if let Some(ref ctrl) = active_ctrl {
+                let (has_hid, has_ble) = ctrl.transport_status().await;
+                (reason == "hid_not_connected" && has_ble)
+                    || (reason == "ble_not_connected" && has_hid)
+            } else {
+                self.snapshot().is_ok_and(|snap| {
+                    snap.connected
+                        && ((reason == "hid_not_connected" && !snap.can_control_off_timer)
+                            || (reason == "ble_not_connected" && snap.can_control_off_timer))
+                })
+            };
+            if other_link_alive {
+                return None;
+            }
+        }
+
+        let prev_rev = self.snapshot_revision();
+
+        match err.code {
+            ErrorCode::DaemonUnavailable | ErrorCode::DeviceNotFound => {
+                if let Some(ref ctrl) = active_ctrl {
+                    let _ = ctrl.prune_disconnected_ble().await;
+                }
+                let updated = self.transition_disconnected_if_needed().ok()?;
+                return (updated.revision != prev_rev).then_some(updated);
+            }
+            ErrorCode::TransportIo => {
+                if let Some(ref ctrl) = active_ctrl {
+                    let _ = ctrl.prune_disconnected_ble().await;
+                    let (has_hid, has_ble) = ctrl.transport_status().await;
+                    if !has_hid && !has_ble {
+                        let updated = self.transition_disconnected_if_needed().ok()?;
+                        return (updated.revision != prev_rev).then_some(updated);
+                    }
+                    if self.native_discovery_enabled() {
+                        // 双链路下若仅 BLE 超时而 USB HID 仍在线，只驱逐 BLE 句柄不误断整机。
+                        if reason == "ble_timeout" && has_hid {
+                            ctrl.detach_ble().await;
+                            return None;
+                        }
+                        self.release_controller_transports().await;
+                        let updated = self.transition_disconnected_if_needed().ok()?;
+                        return (updated.revision != prev_rev).then_some(updated);
+                    }
+                    return None;
+                }
+
+                #[cfg(desktop)]
+                if self.daemon_backend.is_some() {
+                    let updated = self.refresh_snapshot_with_ble_scan(false).await.ok()?;
+                    return (updated.revision != prev_rev).then_some(updated);
+                }
+            }
+            _ => {}
+        }
+
+        None
+    }
+
+    async fn finalize_control_result(
+        &self,
+        res: Result<StudioSnapshotDto, CommandError>,
+    ) -> Result<StudioSnapshotDto, CommandError> {
+        if let Err(ref err) = res {
+            let _ = self.reconcile_after_control_error(err).await;
+        }
+        res
+    }
+
     pub async fn set_input_source_async(
         &self,
         input_source: InputSource,
     ) -> Result<StudioSnapshotDto, CommandError> {
         record_user_control_op();
-        match self.resolve_active_backend().await {
+        let res = match self.resolve_active_backend().await {
             #[cfg(desktop)]
             ActiveBackend::Daemon(daemon) => {
                 match daemon.set_input_source(input_source, None).await {
@@ -731,33 +855,61 @@ impl StudioState {
                         self.mutate(|snap| {
                             snap.connected = true;
                             snap.input_source = input_source;
+                            if input_source == InputSource::Usb
+                                && snap.capabilities.supports_ble_gaia_f31
+                                && !snap.can_control_off_timer
+                            {
+                                snap.boot_config.v2_flags |= V2_FLAG_USB_KEEPALIVE;
+                            }
                             snap.refresh_stream();
                             Ok(())
                         })
                     }
                     Err(err) => {
                         if let Some(ctrl) = self.fallback_on_daemon_error(&err).await {
-                            ctrl.set_input_source(input_source).await?;
-                            return self.mutate(|snap| {
-                                snap.input_source = input_source;
-                                snap.refresh_stream();
-                                Ok(())
-                            });
+                            let (has_hid, has_ble) = ctrl.transport_status().await;
+                            match ctrl.set_input_source(input_source).await {
+                                Ok(()) => self.mutate(|snap| {
+                                    snap.input_source = input_source;
+                                    if input_source == InputSource::Usb
+                                        && !has_hid
+                                        && has_ble
+                                        && snap.capabilities.supports_ble_gaia_f31
+                                    {
+                                        snap.boot_config.v2_flags |= V2_FLAG_USB_KEEPALIVE;
+                                    }
+                                    snap.refresh_stream();
+                                    Ok(())
+                                }),
+                                Err(ctrl_err) => Err(ctrl_err.into()),
+                            }
+                        } else {
+                            Err(err.into())
                         }
-                        Err(err.into())
                     }
                 }
             }
             ActiveBackend::Controller(ctrl) => {
-                ctrl.set_input_source(input_source).await?;
-                self.mutate(|snap| {
-                    snap.input_source = input_source;
-                    snap.refresh_stream();
-                    Ok(())
-                })
+                let (has_hid, has_ble) = ctrl.transport_status().await;
+                match ctrl.set_input_source(input_source).await {
+                    Ok(()) => self.mutate(|snap| {
+                        snap.input_source = input_source;
+                        if input_source == InputSource::Usb
+                            && !has_hid
+                            && has_ble
+                            && snap.capabilities.supports_ble_gaia_f31
+                        {
+                            snap.boot_config.v2_flags |= V2_FLAG_USB_KEEPALIVE;
+                        }
+                        snap.refresh_stream();
+                        Ok(())
+                    }),
+                    Err(err) => Err(err.into()),
+                }
             }
             ActiveBackend::Preview | ActiveBackend::None => self.set_input_source(input_source),
-        }
+        };
+        self.finalize_control_result(res).await
     }
 
     pub async fn set_master_volume_async(
@@ -2493,6 +2645,7 @@ impl StudioState {
         }
     }
 
+    #[cfg(any(desktop, test))]
     pub async fn read_acm_i2c_register_async(
         &self,
         bus_address: &str,
@@ -2595,6 +2748,7 @@ impl StudioState {
         Ok(entry)
     }
 
+    #[cfg(any(desktop, test))]
     pub async fn write_acm_i2c_register_async(
         &self,
         bus_address: &str,
@@ -2656,6 +2810,7 @@ impl StudioState {
         Ok(entry)
     }
 
+    #[cfg(any(desktop, test))]
     pub async fn read_debug_ram_snapshot_async(&self) -> Result<DebugRamSnapshotDto, CommandError> {
         let read_on_controller = |ctrl: Arc<Mm3aController>| async move {
             let (has_hid, has_ble) = ctrl.transport_status().await;
@@ -2718,6 +2873,7 @@ impl StudioState {
         self.build_debug_ram_dto(&snap, None)
     }
 
+    #[cfg(any(desktop, test))]
     fn cache_debug_register(&self, entry: I2cRegisterSnapshotDto) {
         if let Ok(mut regs) = self.debug_registers.lock() {
             if let Some(existing) = regs
@@ -2731,6 +2887,7 @@ impl StudioState {
         }
     }
 
+    #[cfg(any(desktop, test))]
     #[allow(clippy::too_many_lines)]
     pub(crate) fn build_debug_ram_dto(
         &self,
@@ -3202,6 +3359,7 @@ impl StudioState {
     }
 }
 
+#[cfg(any(desktop, test))]
 fn parse_compact_hex_bytes(hex: &str) -> Option<Vec<u8>> {
     let cleaned: String = hex.chars().filter(|c| !c.is_whitespace()).collect();
     if cleaned.is_empty() || !cleaned.len().is_multiple_of(2) {
@@ -3215,6 +3373,7 @@ fn parse_compact_hex_bytes(hex: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+#[cfg(any(desktop, test))]
 fn format_spaced_upper_hex(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 3);
     for (idx, byte) in bytes.iter().enumerate() {

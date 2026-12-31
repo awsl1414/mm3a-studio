@@ -247,6 +247,7 @@ function collectFiles(
  */
 export function parseSuppressions(content) {
   const suppressions = new Map();
+  if (!/arch-guard-ignore/i.test(content)) return suppressions;
   const pattern =
     /(?:\/\*|\/\/|<!--)\s*arch-guard-ignore:\s*([a-z0-9-]+)\s*\(([^)\n]+)\)\s*(?:\*\/|-->)?/gi;
 
@@ -2219,38 +2220,48 @@ function auditSvelteDeprecatedSyntax({
       );
     }
 
-    const noComments = stripJsCommentsAndLiterals(blk.content, { stripLiterals: false });
-    for (const m of noComments.matchAll(/(?:\bfrom\s+|\bimport\s*\(\s*)['"]svelte\/legacy['"]/g)) {
-      report(
-        blk.baseLineOffset + lineNumberAt(noComments, m.index),
-        '禁止导入已弃用的 `svelte/legacy` 兼容层',
-        '直接迁移到 Svelte 5 Runes 原生写法。',
-      );
-    }
-
-    const codeOnly = stripJsCommentsAndLiterals(blk.content, { stripLiterals: true });
-    for (const m of codeOnly.matchAll(/\bcreateEventDispatcher\b/g)) {
-      report(
-        blk.baseLineOffset + lineNumberAt(codeOnly, m.index),
-        '使用了已弃用的 `createEventDispatcher`',
-        '改用 `$props()` 声明回调属性（如 `onChange?: (...) => void`）。',
-      );
-    }
-    if (!blk.isModule) {
-      for (const m of codeOnly.matchAll(/\bexport\s+let\b/g)) {
+    if (blk.content.includes('svelte/legacy')) {
+      const noComments = stripJsCommentsAndLiterals(blk.content, { stripLiterals: false });
+      for (const m of noComments.matchAll(
+        /(?:\bfrom\s+|\bimport\s*\(\s*)['"]svelte\/legacy['"]/g,
+      )) {
         report(
-          blk.baseLineOffset + lineNumberAt(codeOnly, m.index),
-          '使用了已弃用的 Svelte 4 `export let` 组件属性声明',
-          '改用 `let { ... } = $props()` 声明组件属性。',
+          blk.baseLineOffset + lineNumberAt(noComments, m.index),
+          '禁止导入已弃用的 `svelte/legacy` 兼容层',
+          '直接迁移到 Svelte 5 Runes 原生写法。',
         );
       }
     }
-    for (const m of codeOnly.matchAll(/\$\$(props|restProps|slots)\b/g)) {
-      report(
-        blk.baseLineOffset + lineNumberAt(codeOnly, m.index),
-        `脚本使用了已弃用的 Svelte 4 魔法变量 \`$$${m[1]}\``,
-        '改用 `$props()` 替代。',
-      );
+
+    if (
+      /(?:\bcreateEventDispatcher\b|\bexport\s+let\b|\$\$(?:props|restProps|slots)\b)/.test(
+        blk.content,
+      )
+    ) {
+      const codeOnly = stripJsCommentsAndLiterals(blk.content, { stripLiterals: true });
+      for (const m of codeOnly.matchAll(/\bcreateEventDispatcher\b/g)) {
+        report(
+          blk.baseLineOffset + lineNumberAt(codeOnly, m.index),
+          '使用了已弃用的 `createEventDispatcher`',
+          '改用 `$props()` 声明回调属性（如 `onChange?: (...) => void`）。',
+        );
+      }
+      if (!blk.isModule) {
+        for (const m of codeOnly.matchAll(/\bexport\s+let\b/g)) {
+          report(
+            blk.baseLineOffset + lineNumberAt(codeOnly, m.index),
+            '使用了已弃用的 Svelte 4 `export let` 组件属性声明',
+            '改用 `let { ... } = $props()` 声明组件属性。',
+          );
+        }
+      }
+      for (const m of codeOnly.matchAll(/\$\$(props|restProps|slots)\b/g)) {
+        report(
+          blk.baseLineOffset + lineNumberAt(codeOnly, m.index),
+          `脚本使用了已弃用的 Svelte 4 魔法变量 \`$$${m[1]}\``,
+          '改用 `$props()` 替代。',
+        );
+      }
     }
   }
 }
@@ -2316,6 +2327,9 @@ function escapeRegExp(str) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+const DEPRECATED_WEB_NODE_API_PRECHECK =
+  /punycode|navigator\.platform|document\.execCommand|\.substr\s*\(|\.(?:keyCode|charCode|which)\b|window\.event|document\.write|url\.parse|\bnew\s+Buffer\s*\(|\bfs\.exists\s*\(|\.(?:addListener|removeListener)\s*\(/;
+
 function scanCodeChunkForDeprecatedApis({
   rawChunk,
   baseLineOffset,
@@ -2324,6 +2338,8 @@ function scanCodeChunkForDeprecatedApis({
   suppressions,
   record,
 }) {
+  if (!DEPRECATED_WEB_NODE_API_PRECHECK.test(rawChunk)) return;
+
   const report = (line, label, fixHint) => {
     record({
       ruleId: 'no-deprecated-web-node-api',
@@ -2336,15 +2352,17 @@ function scanCodeChunkForDeprecatedApis({
     });
   };
 
-  const noComments = stripJsCommentsAndLiterals(rawChunk, { stripLiterals: false });
-  for (const m of noComments.matchAll(
-    /(?:\bfrom\s+|\b(?:import|require)\s*\(\s*)['"](?:node:)?punycode['"]/g,
-  )) {
-    report(
-      baseLineOffset + lineNumberAt(noComments, m.index),
-      'punycode',
-      'Node.js 内置 `punycode` 已弃用，改用标准 `new URL()` 或用户态实现。',
-    );
+  if (rawChunk.includes('punycode')) {
+    const noComments = stripJsCommentsAndLiterals(rawChunk, { stripLiterals: false });
+    for (const m of noComments.matchAll(
+      /(?:\bfrom\s+|\b(?:import|require)\s*\(\s*)['"](?:node:)?punycode['"]/g,
+    )) {
+      report(
+        baseLineOffset + lineNumberAt(noComments, m.index),
+        'punycode',
+        'Node.js 内置 `punycode` 已弃用，改用标准 `new URL()` 或用户态实现。',
+      );
+    }
   }
 
   const codeOnly = stripJsCommentsAndLiterals(rawChunk, { stripLiterals: true });
@@ -2462,8 +2480,9 @@ function auditDeprecatedWebNodeApis({ rootDir, record }) {
   }
 
   for (const fullPath of candidates) {
-    const relFile = toPosix(relative(rootDir, fullPath));
     const source = readFileSync(fullPath, 'utf8');
+    if (!DEPRECATED_WEB_NODE_API_PRECHECK.test(source)) continue;
+    const relFile = toPosix(relative(rootDir, fullPath));
     const lines = source.split('\n');
     const suppressions = parseSuppressions(source);
     const ext = extname(fullPath).toLowerCase();
@@ -2669,8 +2688,9 @@ function auditBusinessWebStorage({ rootDir, record }) {
   }
 
   for (const fullPath of candidates) {
-    const relFile = toPosix(relative(rootDir, fullPath));
     const source = readFileSync(fullPath, 'utf8');
+    if (!source.includes('localStorage') && !source.includes('sessionStorage')) continue;
+    const relFile = toPosix(relative(rootDir, fullPath));
     const lines = source.split('\n');
     const suppressions = parseSuppressions(source);
     const ext = extname(fullPath).toLowerCase();
@@ -2849,8 +2869,9 @@ function auditDirectTauriApiUsage({ rootDir, record }) {
   }
 
   for (const fullPath of candidates) {
-    const relFile = toPosix(relative(rootDir, fullPath));
     const source = readFileSync(fullPath, 'utf8');
+    if (!source.includes('@tauri-apps/api') && !source.includes('__TAURI_INTERNALS__')) continue;
+    const relFile = toPosix(relative(rootDir, fullPath));
     const lines = source.split('\n');
     const suppressions = parseSuppressions(source);
     const ext = extname(fullPath).toLowerCase();
@@ -3046,8 +3067,15 @@ function auditGlSyncStalls({ rootDir, record }) {
   }
 
   for (const fullPath of candidates) {
-    const relFile = toPosix(relative(rootDir, fullPath));
     const source = readFileSync(fullPath, 'utf8');
+    if (
+      !source.includes('getError') &&
+      !source.includes('readPixels') &&
+      !source.includes('finish')
+    ) {
+      continue;
+    }
+    const relFile = toPosix(relative(rootDir, fullPath));
     const lines = source.split('\n');
     const suppressions = parseSuppressions(source);
     const ext = extname(fullPath).toLowerCase();

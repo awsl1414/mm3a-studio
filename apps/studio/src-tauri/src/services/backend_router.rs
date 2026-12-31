@@ -3,6 +3,7 @@
 //! 并在守护进程 RPC 发生连接/IO 故障时立即清零并透明回退至进程内单拥有者 `Mm3aController`。
 
 use std::sync::Arc;
+#[cfg(desktop)]
 use std::sync::atomic::Ordering;
 
 use mm3a_core::Mm3aController;

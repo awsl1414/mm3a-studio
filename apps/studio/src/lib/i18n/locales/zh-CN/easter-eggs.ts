@@ -17,7 +17,7 @@ export const easterEggs = {
     calm: {
       badge: 'VDSF // 待命',
       expression: '✦ ‿ ✦',
-      line: '声学通道在线，今天想听哪种调音曲线。',
+      line: '声学通道在线，今天想听哪种调音曲线？',
     },
     monitoring: {
       badge: 'PHASE // 监听中',
@@ -91,24 +91,24 @@ export const easterEggs = {
       mia: {
         name: '星月·米娅',
         shortName: '米娅',
-        tagline: '银蓝双马尾 · 冷静温柔的声学研究员',
+        tagline: '银蓝双马尾 · 温柔声学研究员',
       },
       haru: {
         name: '樱羽·小晴',
         shortName: '小晴',
-        tagline: '暖樱波波头 · 元气治愈的近场搭档',
+        tagline: '暖樱波波头 · 元气近场搭档',
       },
       luna: {
         name: '夜航·露娜',
         shortName: '露娜',
-        tagline: '猫耳星紫发 · 深夜电音陪伴助手',
+        tagline: '猫耳星紫发 · 深夜电音伴听',
       },
     },
     expressions: {
       calm: {
         label: '温柔待命',
         chip: '待命',
-        line: '声学通道在线，今天想听哪种曲线',
+        line: '声学通道在线，今天想听哪种曲线？',
       },
       listening: {
         label: '沉浸律动',
@@ -117,7 +117,7 @@ export const easterEggs = {
       },
       muted: {
         label: '轻声静音',
-        chip: '已静音',
+        chip: '音箱静音',
         line: '音箱静音中，随时点击恢复出声',
       },
       tuning: {
@@ -157,22 +157,22 @@ export const easterEggs = {
       },
     },
     tapLines: [
-      '轻轻点头回应你，需要切换调音预设或微调音量吗。',
+      '轻轻点头回应你，需要切换调音预设或微调音量吗？',
       '耳机戴好啦，这一首的人声和结像听起来很舒服呢。',
       '桌面声场状态良好，累的时候记得让耳朵休息片刻。',
       '如果想换个心情，可以随时在设置里给我换装或换句台词。',
     ] as const,
     sizes: {
       compact: {
-        label: '紧凑',
+        label: '紧凑尺寸',
         detail: '108 px',
       },
       balanced: {
-        label: '标准',
+        label: '标准尺寸',
         detail: '132 px',
       },
       showcase: {
-        label: '展示',
+        label: '展示尺寸',
         detail: '152 px',
       },
     },
@@ -191,13 +191,15 @@ export const easterEggs = {
       desktopStatusDockSide: '正在快捷浮窗旁探头陪伴',
       desktopStatusListening: '正戴着耳机随音乐打拍子',
       desktopStatusOta: '正在桌面静默护航升级流程',
+      unmuteSpeakerTooltip: '点击恢复音箱出声',
+      speakerMutedReadonlyTooltip: '音箱当前处于静音状态，请使用音箱旋钮解除静音',
     },
     desktopPet: {
       stageAriaLabel: '桌面声学伙伴交互舞台',
       hopOutGreeting: '走出工作台啦，今天就坐在桌边陪你听歌 ♪',
       popoverGoodbye: '先回桌边陪你听歌，需要时再呼唤浮窗',
       popoverDockedTop: '趴在浮窗顶沿视野真好，随时可以调音哦',
-      popoverDockedSide: '从浮窗旁探头陪着你，想切歌还是调音量',
+      popoverDockedSide: '从浮窗旁探头陪着你，想切歌还是调音量？',
       menuAriaLabel: '桌面伙伴快捷菜单',
       menuPatHead: '摸摸头',
       menuMute: '静音',
@@ -357,7 +359,7 @@ export const easterEggs = {
     halloween: {
       name: '万圣夜',
       greeting: '秋夜微凉，琥珀微光闪烁，来一张氛围感十足的电影原声吧。',
-      miaLine: '万圣夜限定氛围已点亮，要不要放一首神秘灵动的原声配乐。',
+      miaLine: '万圣夜限定氛围已点亮，要不要放一首神秘灵动的原声配乐？',
       dropName: '南瓜糖果',
       dropSurprise: '收到一颗南瓜糖果：夜航·露娜悄悄调亮了琥珀微光，适合来一段奇幻氛围配乐。',
     },

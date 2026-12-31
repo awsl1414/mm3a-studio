@@ -27,6 +27,8 @@ pub const DEFAULT_QUERY_GAP_MS: u64 = 50;
 pub const DEFAULT_PEQ_BAND_DELAY_MS: u64 = 25;
 /// 切换 `EQ_ACTIVE` 预设后默认稳定等待时长（ms）。
 pub const DEFAULT_EQ_PRESET_SETTLE_MS: u64 = 150;
+/// 连续 BLE `GAIA F23` 输入源切换间的最小硬件稳定冷却间隔（ms），避免背靠背 `func_switch` 饿死或拉断 BLE 链路。
+pub const DEFAULT_INPUT_SWITCH_SETTLE_MS: u64 = 400;
 /// 触发 `HID 0x01` Flash 提交后默认稳定等待时长（ms）。
 pub const DEFAULT_FLASH_COMMIT_SETTLE_MS: u64 = 200;
 /// 设备打开或系统唤醒后默认稳定等待时长（ms）。
@@ -144,6 +146,8 @@ pub struct ControllerTiming {
     pub peq_band_delay_ms: u64,
     /// 切换 `EQ_ACTIVE` 预设后稳定等待时长（默认 `150 ms`）。
     pub eq_preset_settle_ms: u64,
+    /// 连续 BLE `GAIA F23` 输入源切换间的最小硬件冷却间隔（默认 `400 ms`）。
+    pub input_switch_settle_ms: u64,
     /// 触发 `HID 0x01` Flash 提交后稳定等待时长（默认 `200 ms`）。
     pub flash_commit_settle_ms: u64,
     /// 设备打开或系统唤醒后稳定等待时长（默认 `1_000 ms`）。
@@ -160,6 +164,7 @@ impl Default for ControllerTiming {
             query_gap_ms: DEFAULT_QUERY_GAP_MS,
             peq_band_delay_ms: DEFAULT_PEQ_BAND_DELAY_MS,
             eq_preset_settle_ms: DEFAULT_EQ_PRESET_SETTLE_MS,
+            input_switch_settle_ms: DEFAULT_INPUT_SWITCH_SETTLE_MS,
             flash_commit_settle_ms: DEFAULT_FLASH_COMMIT_SETTLE_MS,
             open_or_wake_settle_ms: DEFAULT_OPEN_OR_WAKE_SETTLE_MS,
             stock_pre_gain_min_interval_ms: STOCK_PRE_GAIN_MIN_INTERVAL_MS,
@@ -176,6 +181,7 @@ impl ControllerTiming {
             query_gap_ms: 0,
             peq_band_delay_ms: 0,
             eq_preset_settle_ms: 0,
+            input_switch_settle_ms: 0,
             flash_commit_settle_ms: 0,
             open_or_wake_settle_ms: 0,
             stock_pre_gain_min_interval_ms: STOCK_PRE_GAIN_MIN_INTERVAL_MS,
@@ -188,6 +194,7 @@ pub(crate) struct SessionState {
     pub hid: Option<Arc<dyn HidTransport>>,
     pub ble: Option<Arc<dyn BleTransport>>,
     pub last_stock_pre_gain_write: Option<Instant>,
+    pub last_ble_input_switch_at: Option<Instant>,
     pub multipoint_labs_enabled: bool,
     pub ldac_enabled: Option<bool>,
 }
@@ -201,8 +208,6 @@ pub(crate) struct SessionManager {
     pub state: Mutex<SessionState>,
     pub fence: ActivationFence,
     pub bound_generation: AtomicU64,
-    #[allow(dead_code)]
-    pub user_op_backoff: UserOpBackoff,
 }
 
 impl SessionManager {
@@ -214,12 +219,12 @@ impl SessionManager {
                 hid,
                 ble,
                 last_stock_pre_gain_write: None,
+                last_ble_input_switch_at: None,
                 multipoint_labs_enabled: false,
                 ldac_enabled: None,
             }),
             fence,
             bound_generation: AtomicU64::new(initial_gen),
-            user_op_backoff: UserOpBackoff::new(),
         }
     }
 

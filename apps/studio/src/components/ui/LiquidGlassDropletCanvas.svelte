@@ -42,17 +42,23 @@ import { untrack } from 'svelte';
 import {
   type CanvasBleedMetrics,
   captureSegmentSceneTextures,
-  computeSafeBleed,
-  findNearestScrollContainer,
+  DropletTelemetryGate,
   type GlThemeContext,
   isPinnedLiquidSlot,
   LiquidGlassGlEngine,
-  MAX_DEVICE_PIXEL_RATIO,
+  measureTrackOverlayGeometry,
   resolveGlOpticalProfile,
   resolveGlThemeContext,
+  resolveSharedOverlayDpr,
+  resolveTrackCornerRadiusPx,
+  scheduleDeferredGlRecapture,
+  scheduleIdleTask,
+  sharedLiquidGlassRenderer,
+  shouldPreferCssDropletEngine,
 } from '../../lib/liquid-glass-gl';
 import type { DropletMotionProfile } from '../../lib/spring-physics';
-import { glassStore, i18nStore, themeStore } from '../../lib/stores';
+import { glassStore, themeStore } from '../../lib/stores';
+import { useViewActive, useViewI18n } from '../../lib/view-active-context';
 
 interface Props {
   trackEl: HTMLElement | null;
@@ -86,20 +92,27 @@ let {
 
 const supportsWebGl2Api =
   typeof window !== 'undefined' && typeof window.WebGL2RenderingContext !== 'undefined';
+const isViewActive = useViewActive();
+const viewI18n = useViewI18n();
+let viewActive = $derived(isViewActive());
 
-let canvasKey = $state(0);
-let canvasEl = $state<HTMLCanvasElement | null>(null);
-let engineKind = $state<OpticalEngineKind>(supportsWebGl2Api ? 'webgl2' : 'css-fallback');
-let glReady = $state(false);
-let glErrors = $state(0);
+function canUseWebGlDroplet(): boolean {
+  return supportsWebGl2Api && !shouldPreferCssDropletEngine();
+}
 
 // 静态缓存几何与光学参数（仅在交互前/尺寸与主题变更时更新，120fps 动画期零 DOM 读取）
+let engineKind: OpticalEngineKind = canUseWebGlDroplet() ? 'webgl2' : 'css-fallback';
+let glReady = false;
 let engine: LiquidGlassGlEngine | null = null;
 let sceneDirty = true;
 let isVisible = false;
+const telemetryGate = new DropletTelemetryGate();
 let bleed: CanvasBleedMetrics = { bleedLeft: 0, bleedRight: 0, bleedTop: 22, bleedBottom: 22 };
 let canvasCssW = 0;
 let canvasCssH = 0;
+let overlayLeftCss = 0;
+let overlayTopCss = 0;
+let clipRect: { left: number; top: number; right: number; bottom: number } | null = null;
 let cachedCornerRadiusPx = 9999;
 let cachedDpr = 1;
 let cachedThemeCtx: GlThemeContext = {
@@ -110,8 +123,8 @@ let cachedThemeCtx: GlThemeContext = {
 let prewarmCancel: (() => void) | null = null;
 let prewarmScheduled = false;
 let prewarmCompleted = false;
-let recaptureMicrotaskScheduled = false;
-let canvasResetScheduled = false;
+let pendingAsyncPrewarm = false;
+let recaptureCancel: (() => void) | null = null;
 let lastSceneKey = '';
 let lastSceneTrackEl: HTMLElement | null = null;
 
@@ -119,87 +132,48 @@ function isPinnedSlot(): boolean {
   return isPinnedLiquidSlot({ pinned, variant, slotName });
 }
 
-function applyRestVisibility(): void {
-  if (!canvasEl) return;
-  // pinned 常驻画布在完成精准溢血钳位后保持 visibility:hidden 保活 WKWebView CALayer/IOSurface，
-  // 零 drawArrays 开销且不超出滚动容器内宽；未完成首测或非 pinned 仍走 display:none。
-  if (enabled && isPinnedSlot() && canvasCssW > 0 && canvasCssH > 0) {
-    canvasEl.style.display = 'block';
-    canvasEl.style.visibility = 'hidden';
-    canvasEl.style.opacity = '0';
-  } else {
-    canvasEl.style.display = 'none';
-    canvasEl.style.visibility = 'hidden';
-    canvasEl.style.opacity = '0';
-  }
-}
-
-function applyActiveVisibility(): void {
-  if (!canvasEl) return;
-  canvasEl.style.display = 'block';
-  canvasEl.style.visibility = 'visible';
-  canvasEl.style.opacity = '1';
+function syncOverlayGeometryFromTrack(track: HTMLElement): boolean {
+  const geo = measureTrackOverlayGeometry(track, variant, orientation);
+  if (!geo) return false;
+  bleed = geo.bleed;
+  canvasCssW = geo.canvasCssW;
+  canvasCssH = geo.canvasCssH;
+  overlayLeftCss = geo.overlayLeftCss;
+  overlayTopCss = geo.overlayTopCss;
+  clipRect = geo.clipRect;
+  return true;
 }
 
 function reportEngine(next: OpticalEngineKind, ready: boolean): void {
   const changed = engineKind !== next || glReady !== ready;
+  if (!viewActive) {
+    return;
+  }
   engineKind = next;
   glReady = ready;
-  if (canvasEl) {
-    canvasEl.dataset.opticalEngine = next;
-    canvasEl.dataset.glReady = ready ? '1' : '0';
-    canvasEl.dataset.glErrors = String(engine?.glErrors ?? 0);
-  }
+  telemetryGate.syncCanvasEngineMeta(
+    sharedLiquidGlassRenderer.getOverlayCanvas(),
+    next,
+    ready,
+    engine?.glErrors ?? 0,
+  );
   if (changed) {
     onEngineChange?.(next);
   }
 }
 
-function updateCanvasLayoutBox(trackW: number, trackH: number): void {
-  if (!canvasEl) return;
-  canvasCssW = Math.max(1, Math.round(trackW + bleed.bleedLeft + bleed.bleedRight));
-  canvasCssH = Math.max(1, Math.round(trackH + bleed.bleedTop + bleed.bleedBottom));
-  canvasEl.style.left = `${-bleed.bleedLeft}px`;
-  canvasEl.style.top = `${-bleed.bleedTop}px`;
-  canvasEl.style.width = `${canvasCssW}px`;
-  canvasEl.style.height = `${canvasCssH}px`;
-}
-
-function resolveCachedCornerRadius(track: HTMLElement): number {
-  if (variant === 'dock') return 9999;
-  if (typeof window === 'undefined' || typeof getComputedStyle !== 'function') return 12;
-  const thumbNode = track.querySelector('.lg-seg-thumb');
-  const target = thumbNode ?? track;
-  const raw = getComputedStyle(target).borderTopLeftRadius;
-  const parsed = Number.parseFloat(raw || '12');
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : 12;
-}
-
 function captureAndUploadScene(): boolean {
-  if (!enabled || !trackEl || !canvasEl || !engine) return false;
+  if (!enabled || !trackEl || !engine || !canUseWebGlDroplet()) return false;
   if (!engine.ensureAcquired(isVisible)) {
     reportEngine('css-fallback', false);
     return false;
   }
 
-  const trackRect = trackEl.getBoundingClientRect();
-  if (trackRect.width <= 0 || trackRect.height <= 0) return false;
+  if (!syncOverlayGeometryFromTrack(trackEl)) return false;
 
-  const viewportW =
-    typeof window !== 'undefined' ? window.innerWidth || document.documentElement.clientWidth : 0;
-  const scrollContainer = findNearestScrollContainer(trackEl);
-  bleed = computeSafeBleed(trackRect, viewportW, variant, orientation, scrollContainer);
-  updateCanvasLayoutBox(trackRect.width, trackRect.height);
-  if (!isVisible) {
-    applyRestVisibility();
-  }
-
-  cachedDpr = Math.max(
-    1,
-    Math.min(MAX_DEVICE_PIXEL_RATIO, typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1),
-  );
+  cachedDpr = resolveSharedOverlayDpr();
   cachedThemeCtx = resolveGlThemeContext(trackEl, accentColor);
-  cachedCornerRadiusPx = resolveCachedCornerRadius(trackEl);
+  cachedCornerRadiusPx = resolveTrackCornerRadiusPx(trackEl, variant);
 
   const captured = captureSegmentSceneTextures({
     trackEl,
@@ -213,7 +187,6 @@ function captureAndUploadScene(): boolean {
   if (!captured) return false;
 
   const ok = engine.uploadDualTextures(captured.inactiveCanvas, captured.activeCanvas);
-  glErrors = engine.glErrors;
   if (ok) {
     sceneDirty = false;
     reportEngine(engine.engine, engine.ready);
@@ -228,20 +201,21 @@ function writeTelemetry(
   scaleY: number,
   dispersionGain: number,
   jellyEnergy: number,
+  forceEmit = false,
 ): void {
   const errCount = engine?.glErrors ?? 0;
-  glErrors = errCount;
-  if (canvasEl) {
-    canvasEl.dataset.opticalEngine = engineKind;
-    canvasEl.dataset.glActive = glActive ? '1' : '0';
-    canvasEl.dataset.dropletAlpha = alpha.toFixed(3);
-    canvasEl.dataset.dropletScaleX = scaleX.toFixed(4);
-    canvasEl.dataset.dropletScaleY = scaleY.toFixed(4);
-    canvasEl.dataset.dispersionGain = dispersionGain.toFixed(3);
-    canvasEl.dataset.jellyEnergy = jellyEnergy.toFixed(3);
-    canvasEl.dataset.glReady = glReady ? '1' : '0';
-    canvasEl.dataset.glErrors = String(errCount);
-  }
+  const shouldEmit = telemetryGate.step(sharedLiquidGlassRenderer.getOverlayCanvas(), {
+    engineKind,
+    glReady,
+    glErrors: errCount,
+    glActive,
+    alpha,
+    scaleX,
+    scaleY,
+    dispersionGain,
+    forceEmit,
+  });
+  if (!shouldEmit) return;
   onTelemetry?.({
     engine: engineKind,
     glActive,
@@ -255,48 +229,67 @@ function writeTelemetry(
   });
 }
 
-function schedulePrewarmIfEligible(): void {
-  if (prewarmCompleted || prewarmScheduled) return;
-  if (!enabled || !supportsWebGl2Api) return;
-  if (!isPinnedSlot()) return;
-  if (typeof window === 'undefined' || !engine || !trackEl || !canvasEl) return;
+function cancelPendingIdleTasks(): void {
+  prewarmCancel?.();
+  prewarmCancel = null;
+  recaptureCancel?.();
+  recaptureCancel = null;
+  prewarmScheduled = false;
+}
+
+function flushPendingAsyncPrewarm(): void {
+  if (pendingAsyncPrewarm && enabled && viewActive && !prewarmCompleted) {
+    pendingAsyncPrewarm = false;
+    schedulePrewarm(true);
+  }
+}
+
+function schedulePrewarm(allowNonPinned: boolean): void {
+  if (prewarmCompleted || prewarmScheduled || !enabled || !canUseWebGlDroplet() || !viewActive) {
+    return;
+  }
+  if (typeof window === 'undefined' || !engine || !trackEl) return;
+  if (!isPinnedSlot() && engine.isSharedPipelineWarm()) {
+    prewarmCompleted = true;
+    reportEngine('webgl2', true);
+    return;
+  }
+  if (!allowNonPinned && !isPinnedSlot()) return;
 
   prewarmScheduled = true;
-
   const run = (): void => {
     prewarmCancel = null;
     prewarmScheduled = false;
-    if (!enabled || !engine || !trackEl || !canvasEl || isVisible) return;
+    if (!enabled || !viewActive || !engine || !trackEl || isVisible) return;
+    if (engine.hasOtherActiveSlots()) {
+      pendingAsyncPrewarm = true;
+      prewarmCancel = scheduleIdleTask(
+        () => {
+          prewarmCancel = null;
+          flushPendingAsyncPrewarm();
+        },
+        750,
+        620,
+      );
+      return;
+    }
     if (engine.ensureAcquired(false)) {
-      const captured = sceneDirty || !engine.hasTextures ? captureAndUploadScene() : true;
+      const captured = !isPinnedSlot() || (!sceneDirty && engine.hasTextures) || captureAndUploadScene();
       if (captured) {
-        const targetW = Math.max(1, Math.round(canvasCssW * cachedDpr));
-        const targetH = Math.max(1, Math.round(canvasCssH * cachedDpr));
-        engine.prewarmPipeline(targetW, targetH);
+        engine.prewarmPipeline(
+          Math.max(1, Math.round(canvasCssW * cachedDpr)),
+          Math.max(1, Math.round(canvasCssH * cachedDpr)),
+        );
         prewarmCompleted = true;
       }
       engine.setActive(false);
-      applyRestVisibility();
     }
   };
-
-  const win = window as Window & {
-    requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
-    cancelIdleCallback?: (id: number) => void;
+  const cancel = scheduleIdleTask(run, allowNonPinned ? 900 : 500, allowNonPinned ? 640 : 120);
+  prewarmCancel = () => {
+    cancel();
+    prewarmScheduled = false;
   };
-  if (typeof win.requestIdleCallback === 'function') {
-    const id = win.requestIdleCallback(run, { timeout: 500 });
-    prewarmCancel = () => {
-      win.cancelIdleCallback?.(id);
-      prewarmScheduled = false;
-    };
-  } else {
-    const timer = setTimeout(run, 120);
-    prewarmCancel = () => {
-      clearTimeout(timer);
-      prewarmScheduled = false;
-    };
-  }
 }
 
 export function invalidateScene(): void {
@@ -304,57 +297,56 @@ export function invalidateScene(): void {
 }
 
 export function prepareForInteraction(): OpticalEngineKind {
-  if (!enabled || !supportsWebGl2Api || !engine || !canvasEl) {
+  if (!enabled || !canUseWebGlDroplet() || !engine || !trackEl || !viewActive) {
     reportEngine('css-fallback', false);
     return 'css-fallback';
   }
-  if (!engine.ensureAcquired(true)) {
-    reportEngine('css-fallback', false);
+  // 严禁在 onpointerdown 同步编译 WebGL2 着色器；
+  // 尚未预热的冷段控件首帧平滑走零开销 CSS 合成器液滴，并在交互空闲后异步预热 WebGL2 槽位。
+  if (!engine.isReadyAndAcquired()) {
+    pendingAsyncPrewarm = true;
+    schedulePrewarm(true);
     return 'css-fallback';
   }
+  engine.setActive(true);
   if (sceneDirty || !engine.hasTextures) {
     captureAndUploadScene();
+  } else {
+    syncOverlayGeometryFromTrack(trackEl);
   }
   return engineKind;
 }
 
 export function renderFrame(frame: DropletCanvasFrame): OpticalEngineKind {
-  if (!enabled || !canvasEl || !engine || !supportsWebGl2Api) {
+  if (!enabled || !trackEl || !engine || !canUseWebGlDroplet() || !viewActive) {
     hideAndSettle();
     return 'css-fallback';
   }
-
   if (frame.alpha <= 0.001) {
     hideAndSettle();
     return engineKind;
   }
-
-  if (!engine.ensureAcquired(true)) {
+  if (!engine.isReadyAndAcquired()) {
+    pendingAsyncPrewarm = true;
     hideAndSettle();
-    reportEngine('css-fallback', false);
     return 'css-fallback';
   }
 
+  engine.setActive(true);
   if (sceneDirty || !engine.hasTextures || canvasCssW <= 0 || canvasCssH <= 0) {
-    const captured = captureAndUploadScene();
-    if (!captured) {
+    if (!captureAndUploadScene()) {
       hideAndSettle();
-      return engineKind;
+      return 'css-fallback';
     }
+  } else if (!isVisible) {
+    syncOverlayGeometryFromTrack(trackEl);
   }
-
   if (!isVisible) {
     isVisible = true;
-    applyActiveVisibility();
   }
 
   const speedNorm = Math.min(1, Math.hypot(frame.velocityNormX, frame.velocityNormY));
-  const profile = resolveGlOpticalProfile(
-    variant,
-    cachedThemeCtx.isDark,
-    cachedThemeCtx.isVdsf,
-    speedNorm,
-  );
+  const profile = resolveGlOpticalProfile(variant, cachedThemeCtx.isDark, cachedThemeCtx.isVdsf, speedNorm);
   const hl = frame.highlightRect
     ? ([
         frame.highlightRect[0] + bleed.bleedLeft,
@@ -363,8 +355,6 @@ export function renderFrame(frame: DropletCanvasFrame): OpticalEngineKind {
         frame.highlightRect[3],
       ] as const)
     : undefined;
-
-  const cornerRadius = Math.min(cachedCornerRadiusPx, Math.min(frame.halfW, frame.halfH));
   const ok = engine.renderFrame({
     canvasWidthCss: canvasCssW,
     canvasHeightCss: canvasCssH,
@@ -373,7 +363,7 @@ export function renderFrame(frame: DropletCanvasFrame): OpticalEngineKind {
     dropletCenterY: frame.centerY + bleed.bleedTop,
     dropletHalfW: frame.halfW,
     dropletHalfH: frame.halfH,
-    cornerRadius,
+    cornerRadius: Math.min(cachedCornerRadiusPx, Math.min(frame.halfW, frame.halfH)),
     highlightRect: hl,
     highlightMix: frame.highlightMix,
     alpha: frame.alpha,
@@ -382,13 +372,11 @@ export function renderFrame(frame: DropletCanvasFrame): OpticalEngineKind {
     velocityNormX: frame.velocityNormX,
     velocityNormY: frame.velocityNormY,
     intensity: glassStore.intensity,
-    isDark: cachedThemeCtx.isDark,
-    isVdsf: cachedThemeCtx.isVdsf,
-    accentRgb: cachedThemeCtx.accentRgb,
-    bevelRatio: profile.bevelRatio,
-    glassThickness: profile.glassThickness,
-    domeMagnify: profile.domeMagnify,
-    dispersionGain: profile.dispersionGain,
+    overlayLeftCss,
+    overlayTopCss,
+    clipRect,
+    ...cachedThemeCtx,
+    ...profile,
   });
 
   if (!ok) {
@@ -396,153 +384,120 @@ export function renderFrame(frame: DropletCanvasFrame): OpticalEngineKind {
     reportEngine('css-fallback', false);
     return 'css-fallback';
   }
-
-  writeTelemetry(
-    true,
-    frame.alpha,
-    frame.scaleX,
-    frame.scaleY,
-    profile.dispersionGain,
-    frame.jellyEnergy,
-  );
+  writeTelemetry(true, frame.alpha, frame.scaleX, frame.scaleY, profile.dispersionGain, frame.jellyEnergy);
   return engineKind;
 }
 
 export function hideAndSettle(): void {
-  if (isVisible) {
-    isVisible = false;
+  if (!isVisible && !telemetryGate.isGlActive) {
+    flushPendingAsyncPrewarm();
+    return;
   }
-  applyRestVisibility();
+  isVisible = false;
   engine?.setActive(false);
-  writeTelemetry(false, 0, 1, 1, 0, 0);
+  writeTelemetry(false, 0, 1, 1, 0, 0, true);
+  flushPendingAsyncPrewarm();
 }
 
-// 绑定当前 <canvas> 实例的 WebGL2 内核生命周期（支持池驱逐无法 restoreContext 时的 canvasKey 自愈重建）
+// 绑定全局单例直出 WebGL2 覆层的本控件纹理槽生命周期（零 per-segment <canvas> DOM 节点）
 $effect(() => {
-  const el = canvasEl;
-  if (!el) return;
+  const track = trackEl;
+  if (!track) return;
+  if (!canUseWebGlDroplet()) {
+    untrack(() => {
+      cancelPendingIdleTasks();
+      hideAndSettle();
+      reportEngine('css-fallback', false);
+    });
+    return;
+  }
   let instance: LiquidGlassGlEngine | null = null;
   untrack(() => {
-    instance = new LiquidGlassGlEngine(el, {
+    instance = new LiquidGlassGlEngine(null, {
       pinned: isPinnedSlot(),
-      onEngineStateChange(nextEngine, ready) {
-        reportEngine(nextEngine, ready);
-      },
+      onEngineStateChange: reportEngine,
       onContextRestored() {
         sceneDirty = true;
         captureAndUploadScene();
         if (!isVisible) {
           engine?.setActive(false);
-          applyRestVisibility();
         }
-      },
-      onCanvasResetNeeded() {
-        if (canvasResetScheduled) return;
-        canvasResetScheduled = true;
-        queueMicrotask(() => {
-          canvasResetScheduled = false;
-          prewarmCompleted = false;
-          sceneDirty = true;
-          isVisible = false;
-          canvasKey += 1;
-        });
       },
     });
     engine = instance;
-    applyRestVisibility();
-    schedulePrewarmIfEligible();
+    schedulePrewarm(false);
   });
 
   return () => {
-    if (prewarmCancel) {
-      prewarmCancel();
-      prewarmCancel = null;
-    }
-    prewarmScheduled = false;
+    cancelPendingIdleTasks();
+    telemetryGate.resetCanvasCache();
     instance?.destroy();
-    if (engine === instance) {
-      engine = null;
-    }
+    if (engine === instance) engine = null;
   };
 });
 
 $effect(() => {
   const nextPinned = isPinnedLiquidSlot({ pinned, variant, slotName });
+  const isActiveView = viewActive;
   untrack(() => {
     engine?.setPinned(nextPinned);
-    if (!isVisible) {
-      applyRestVisibility();
-    }
-    if (nextPinned && enabled && !prewarmCompleted) {
-      schedulePrewarmIfEligible();
-    }
+    if (nextPinned && enabled && isActiveView && !prewarmCompleted) schedulePrewarm(false);
   });
 });
 
-// 监听主题、语言、玻璃档位、启用态与选项列表变更：
-// - 仅当真实场景键或宿主 trackEl 变更时标脏，避免切组或强度微调在点击帧触发冗余重捕；
-// - enabled 首次就绪时触发常驻轨道后台空闲预热；拖拽/飞行期绝不重捕。
+// 监听主题、明暗、语言、玻璃档位、启用态与视图保活可见性：
+// - 隐藏保活视图内主动释放本控件 GPU 纹理槽并标脏 sceneDirty，切回可见后再按需惰性重捕；
+// - 主题/明暗/档位切换合并为单次双 rAF 延后重捕，避免与全页 CSS 令牌重绘争抢同一 VSync。
 $effect(() => {
-  const nextSceneKey = `${themeStore.activeThemeId}|${themeStore.theme}|${i18nStore.locale}|${glassStore.mode}|${accentColor}|${sceneVersion}`;
+  const nextSceneKey = `${themeStore.activeThemeId}|${themeStore.theme}|${themeStore.resolvedScheme}|${viewI18n.locale}|${glassStore.mode}|${accentColor}|${sceneVersion}`;
   const _enabled = enabled;
   const _track = trackEl;
+  const isActiveView = viewActive;
 
   untrack(() => {
-    const sceneChanged = nextSceneKey !== lastSceneKey || _track !== lastSceneTrackEl;
-    if (sceneChanged) {
+    const keyChanged = nextSceneKey !== lastSceneKey || _track !== lastSceneTrackEl;
+    if (keyChanged) {
       lastSceneKey = nextSceneKey;
       lastSceneTrackEl = _track;
       sceneDirty = true;
+      recaptureCancel?.();
+      recaptureCancel = null;
+    }
+    if (!canUseWebGlDroplet()) {
+      cancelPendingIdleTasks();
+      hideAndSettle();
+      engine?.releaseTextures();
+      reportEngine('css-fallback', false);
+      return;
+    }
+    if (!isActiveView) {
+      cancelPendingIdleTasks();
+      hideAndSettle();
+      if (engine?.releaseTextures()) {
+        sceneDirty = true;
+      }
+      return;
     }
     if (!_enabled) {
-      if (prewarmCancel) {
-        prewarmCancel();
-        prewarmCancel = null;
-      }
+      cancelPendingIdleTasks();
       hideAndSettle();
       return;
     }
-    if (!prewarmCompleted) {
-      schedulePrewarmIfEligible();
-    }
-    if (sceneDirty && !recaptureMicrotaskScheduled && engine?.ready && !isVisible) {
-      recaptureMicrotaskScheduled = true;
-      queueMicrotask(() => {
-        recaptureMicrotaskScheduled = false;
-        if (enabled && sceneDirty && engine?.ready && !isVisible) {
+    if (!prewarmCompleted) schedulePrewarm(false);
+    if (sceneDirty && isPinnedSlot() && !recaptureCancel && engine?.isReadyAndAcquired() && !isVisible) {
+      recaptureCancel = scheduleDeferredGlRecapture({
+        canRun: () =>
+          Boolean(enabled && viewActive && sceneDirty && engine?.isReadyAndAcquired() && !isVisible),
+        isBusy: () => Boolean(engine?.hasOtherActiveSlots()),
+        onDone: () => {
+          recaptureCancel = null;
+        },
+        onCapture: () => {
           captureAndUploadScene();
-          engine.setActive(false);
-          applyRestVisibility();
-        }
+          engine?.setActive(false);
+        },
       });
     }
   });
 });
 </script>
-
-{#key canvasKey}
-  <canvas
-    bind:this={canvasEl}
-    aria-hidden="true"
-    data-liquid-droplet-canvas="1"
-    data-optical-engine={engineKind}
-    data-gl-active="0"
-    data-droplet-alpha="0.000"
-    data-droplet-scale-x="1.0000"
-    data-droplet-scale-y="1.0000"
-    data-dispersion-gain="0.000"
-    data-jelly-energy="0.000"
-    data-gl-ready={glReady ? '1' : '0'}
-    data-gl-errors={String(glErrors)}
-    class="lg-droplet-gl-canvas pointer-events-none absolute"
-  ></canvas>
-{/key}
-
-<style>
-  .lg-droplet-gl-canvas {
-    display: none;
-    z-index: 25;
-    pointer-events: none;
-    contain: strict;
-  }
-</style>

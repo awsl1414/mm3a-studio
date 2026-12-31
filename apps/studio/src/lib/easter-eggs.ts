@@ -22,7 +22,7 @@ export const SECRET_ACOUSTIC_QUOTE_COUNT = 12;
 export const SECRET_KEYWORD_WINDOW_LEN = 12;
 
 /** 核心秘密口令（与共享类型 `SecretKeywordId` 1:1 保持兼容）。 */
-export const SECRET_KEYWORDS: readonly SecretKeywordId[] = ['snow', 'xmas', 'gift', 'sakura'];
+const SECRET_KEYWORDS: readonly SecretKeywordId[] = ['snow', 'xmas', 'gift', 'sakura'];
 
 /** 扩展秘密口令（覆盖常驻氛围口令 3 个 + 一次性节日剧场口令 7 个，共 10 个）。 */
 export type ExtendedSecretKeywordId =
@@ -52,10 +52,8 @@ export const ALL_SECRET_KEYWORDS: readonly ExtendedSecretKeywordId[] = [
   'bubble',
 ];
 
-export const EXTENDED_ONLY_SECRET_KEYWORDS: readonly Exclude<
-  ExtendedSecretKeywordId,
-  SecretKeywordId
->[] = ['aurora', 'firework', 'lantern', 'moon', '1024', 'bubble'];
+const EXTENDED_ONLY_SECRET_KEYWORDS: readonly Exclude<ExtendedSecretKeywordId, SecretKeywordId>[] =
+  ['aurora', 'firework', 'lantern', 'moon', '1024', 'bubble'];
 
 export const SECRET_KEYWORD_METADATA: Readonly<
   Record<ExtendedSecretKeywordId, SecretKeywordMetadata>

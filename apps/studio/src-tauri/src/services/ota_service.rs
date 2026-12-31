@@ -18,9 +18,10 @@ use serde_json::{Value, json};
 #[cfg(desktop)]
 use crate::bridge::build_offline_patch_fot_command;
 use crate::bridge::inspect_fot_file_command;
+#[cfg(any(desktop, test))]
+use crate::dto::BuildPatchFotRequest;
 use crate::dto::{
-    BuildPatchFotRequest, OtaPreflightCheckItemDto, OtaPreflightDto, PatchFotInspectDto,
-    StartBleOtaRequest,
+    OtaPreflightCheckItemDto, OtaPreflightDto, PatchFotInspectDto, StartBleOtaRequest,
 };
 use crate::error::CommandError;
 use crate::services::backend_router::ActiveBackend;
@@ -53,28 +54,15 @@ impl StudioState {
     }
 
     /// 异步构建离线 `.fot` 补丁（`spawn_blocking` 卸载基线读取、6 重门禁打补丁、原子写盘与回读复验）。
+    #[cfg(desktop)]
     pub async fn build_offline_patch_fot_async(
         &self,
         req: BuildPatchFotRequest,
     ) -> Result<PatchFotInspectDto, CommandError> {
-        #[cfg(desktop)]
-        {
-            let out_dir = self.offline_builds_dir.clone();
-            tokio::task::spawn_blocking(move || build_offline_patch_fot_command(&req, &out_dir))
-                .await
-                .map_err(|err| {
-                    CommandError::internal(format!("异步构建离线补丁固件任务异常：{err}"))
-                })?
-        }
-        #[cfg(not(desktop))]
-        {
-            let _ = (self, req);
-            Err(CommandError::unsupported_platform_capability(
-                "offline_firmware_build",
-                "unsupported_platform",
-                "当前移动平台不支持离线 .fot 补丁构建，请导入已校验的固件镜像进行 BLE OTA 升级",
-            ))
-        }
+        let out_dir = self.offline_builds_dir.clone();
+        tokio::task::spawn_blocking(move || build_offline_patch_fot_command(&req, &out_dir))
+            .await
+            .map_err(|err| CommandError::internal(format!("异步构建离线补丁固件任务异常：{err}")))?
     }
 
     #[cfg(test)]

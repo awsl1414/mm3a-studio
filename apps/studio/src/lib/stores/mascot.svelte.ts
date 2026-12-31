@@ -13,10 +13,12 @@ import {
   isTauriRuntime,
   MASCOT_NEAR_HOME_SLOT_EVENT_NAME,
   MASCOT_TRANSITION_PHASE_EVENT_NAME,
+  normalizeCommandError,
   type StudioTransport,
 } from '../transport';
 import type {
   AvatarErrorCode,
+  CommandError,
   MascotAnchorEventDto,
   MascotCommandEventDto,
   MascotConfig,
@@ -27,6 +29,8 @@ import type {
   MascotSize,
   MascotSpawnAnchorDto,
 } from '../types';
+import { LatestRequestGate } from '../utils/latest-request-gate';
+import type { LogsStore } from './logs.svelte';
 import type { ThemeStore } from './theme.svelte';
 
 type PersistedMascotConfig = Omit<MascotConfig, 'floatingCompanion' | 'floatingPosition'>;
@@ -106,6 +110,7 @@ export function createDefaultDesktopMascotState(): MascotDesktopStateDto {
 
 export interface MascotStoreOptions {
   themeStore?: ThemeStore;
+  logs?: LogsStore;
 }
 
 export class MascotStore {
@@ -135,13 +140,18 @@ export class MascotStore {
   tapCount = $state<number>(0);
   bubbleQuoteIndex = $state<number>(0);
   customizerOpen = $state<boolean>(false);
+  lastError = $state<CommandError | null>(null);
 
   /** 独立实例化（无 ThemeStore 注入，如单测）时的本地头像与错误码状态。 */
   private standaloneAvatar = $state<string | null>(null);
   private standaloneAvatarError = $state<AvatarErrorCode | null>(null);
   private readonly themeStore: ThemeStore | null;
+  private readonly logs: LogsStore | null;
   private transport: StudioTransport | null = null;
   private syncGeneration = 0;
+  private transitionSeq = 0;
+  private readonly kvReloadGate = new LatestRequestGate();
+  private readonly avatarReloadGate = new LatestRequestGate();
   private unlistenState: (() => void) | null = null;
   private unlistenTransitionPhase: (() => void) | null = null;
   private unlistenNearHomeSlot: (() => void) | null = null;
@@ -152,6 +162,13 @@ export class MascotStore {
 
   constructor(options: MascotStoreOptions = {}) {
     this.themeStore = options.themeStore ?? null;
+    this.logs = options.logs ?? null;
+  }
+
+  private recordStorageError(action: string, err: unknown): void {
+    const normalized = normalizeCommandError(err);
+    this.lastError = normalized;
+    this.logs?.push('WARN', 'MASCOT', `${action} failed: ${normalized.message}`);
   }
 
   get customAvatar(): string | null {
@@ -204,7 +221,7 @@ export class MascotStore {
     if (!this.transport?.storageSetKvEntry) return;
     void this.transport
       .storageSetKvEntry(MASCOT_CONFIG_KV_KEY, 'mascot', this.toConfig())
-      .catch(() => undefined);
+      .catch((err) => this.recordStorageError('persistConfig', err));
   }
 
   private persistStory(): void {
@@ -214,7 +231,7 @@ export class MascotStore {
         departureReason: this.departureReason,
         returnReason: this.returnReason,
       })
-      .catch(() => undefined);
+      .catch((err) => this.recordStorageError('persistStory', err));
   }
 
   private applyRawConfig(raw: unknown): void {
@@ -257,10 +274,12 @@ export class MascotStore {
     if (!transport) return;
     const tasks: Promise<void>[] = [];
     if ((scope === 'all' || scope === 'kv') && transport.storageGetKvNamespace) {
+      const ticket = this.kvReloadGate.next();
       tasks.push(
         transport
           .storageGetKvNamespace('mascot')
           .then((entries) => {
+            if (!this.kvReloadGate.isLatest(ticket)) return;
             const cfgEntry = entries.find((e) => e.key === MASCOT_CONFIG_KV_KEY);
             if (cfgEntry) {
               this.applyRawConfig(cfgEntry.value);
@@ -270,16 +289,23 @@ export class MascotStore {
               this.applyRawStory(storyEntry.value);
             }
           })
-          .catch(() => {
-            // 保持当前内存态，不阻断桌宠渲染。
+          .catch((err) => {
+            if (this.kvReloadGate.isLatest(ticket)) {
+              this.recordStorageError('reloadFromStorage(kv)', err);
+            }
+          })
+          .finally(() => {
+            this.kvReloadGate.settle(ticket);
           }),
       );
     }
     if ((scope === 'all' || scope === 'avatar') && transport.storageGetAssetBlobDataUrl) {
+      const ticket = this.avatarReloadGate.next();
       tasks.push(
         transport
           .storageGetAssetBlobDataUrl('assistant_avatar')
           .then((dataUrl) => {
+            if (!this.avatarReloadGate.isLatest(ticket)) return;
             const validAvatar = dataUrl && isValidAvatarDataUrl(dataUrl) ? dataUrl : null;
             if (this.themeStore) {
               this.themeStore.customAssistantAvatar = validAvatar;
@@ -287,8 +313,13 @@ export class MascotStore {
               this.standaloneAvatar = validAvatar;
             }
           })
-          .catch(() => {
-            // 保持当前头像状态。
+          .catch((err) => {
+            if (this.avatarReloadGate.isLatest(ticket)) {
+              this.recordStorageError('reloadFromStorage(avatar)', err);
+            }
+          })
+          .finally(() => {
+            this.avatarReloadGate.settle(ticket);
           }),
       );
     }
@@ -492,6 +523,7 @@ export class MascotStore {
     if (this.pureMonitorMode) {
       return this.desktopState;
     }
+    const seq = ++this.transitionSeq;
     if (options?.reason && isMascotDepartureReason(options.reason)) {
       this.departureReason = options.reason;
       this.persistStory();
@@ -504,13 +536,16 @@ export class MascotStore {
     if (this.transport?.summonDesktopMascot) {
       try {
         const next = await this.transport.summonDesktopMascot(anchor ?? null);
+        if (seq !== this.transitionSeq) {
+          return this.desktopState;
+        }
         this.syncDesktopStateFromHost(next);
         if (!isTauriRuntime()) {
           this.handleTransitionPhaseEvent({ phase: 'landed', reason: this.departureReason });
         }
         return next;
       } catch (err) {
-        if (this.transitionPhase === 'flying_out') {
+        if (seq === this.transitionSeq && this.transitionPhase === 'flying_out') {
           this.transitionPhase = 'idle';
         }
         throw err;
@@ -529,6 +564,7 @@ export class MascotStore {
   async recallFromDesktop(options?: {
     reason?: MascotReturnReason;
   }): Promise<MascotDesktopStateDto> {
+    const seq = ++this.transitionSeq;
     const reason = options?.reason ?? this.returnReason ?? 'user_recall';
     this.returnReason = reason;
     this.persistStory();
@@ -538,13 +574,16 @@ export class MascotStore {
     if (this.transport?.recallDesktopMascot) {
       try {
         const next = await this.transport.recallDesktopMascot();
+        if (seq !== this.transitionSeq) {
+          return this.desktopState;
+        }
         this.syncDesktopStateFromHost(next);
         if (!isTauriRuntime()) {
           this.handleTransitionPhaseEvent({ phase: 'docked_home', reason });
         }
         return next;
       } catch (err) {
-        if (this.transitionPhase === 'returning') {
+        if (seq === this.transitionSeq && this.transitionPhase === 'returning') {
           this.transitionPhase = 'idle';
         }
         throw err;
@@ -748,7 +787,9 @@ export class MascotStore {
     this.standaloneAvatar = dataUrl;
     if (dataUrl === null) {
       if (this.transport?.storageDeleteAssetBlob) {
-        void this.transport.storageDeleteAssetBlob('assistant_avatar', null).catch(() => undefined);
+        void this.transport
+          .storageDeleteAssetBlob('assistant_avatar', null)
+          .catch((err) => this.recordStorageError('deleteAssistantAvatar', err));
       }
     } else if (this.transport?.storagePutAssetBlob) {
       void this.transport
@@ -807,6 +848,9 @@ export class MascotStore {
 
   destroy(): void {
     this.syncGeneration += 1;
+    this.transitionSeq += 1;
+    this.kvReloadGate.invalidate();
+    this.avatarReloadGate.invalidate();
     if (this.tapTimer) {
       clearTimeout(this.tapTimer);
       this.tapTimer = null;

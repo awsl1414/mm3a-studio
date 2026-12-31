@@ -1,5 +1,5 @@
 <script lang="ts">
-import { ChevronDown, ExternalLink } from '@lucide/svelte';
+import { ArrowUpRight, Plus } from '@lucide/svelte';
 import {
   DOCS_FEATURE_URL,
   DOCS_SPEC_URL,
@@ -9,6 +9,7 @@ import {
   RELEASES_URL,
   REPO_URL,
 } from '../lib/site-data';
+import { scrollReveal } from '../lib/site-motion';
 import { siteState } from '../lib/site-state.svelte';
 import BrandMark from './BrandMark.svelte';
 
@@ -22,40 +23,45 @@ function toggleFaq(id: string) {
 
 <section id="faq" class="border-t border-[var(--border)] py-16 sm:py-24">
   <div class="mx-auto max-w-[920px] px-4 sm:px-6 lg:px-8">
-    <div>
+    <div {@attach scrollReveal({ delayMs: 0 })}>
       <h2 class="text-2xl font-bold tracking-tight text-[var(--ink)] sm:text-[2.15rem]">
         {isZh ? '常见问题与安全边界' : 'Frequently Asked Questions'}
       </h2>
       <p class="mt-3 text-base text-[var(--ink-secondary)]">
         {#if isZh}
-          关于原厂存储保护、蓝牙无线升级、隐私与硬件支持范围的直接说明。
+          关于原厂存储保护、纯蓝牙无线升级、隐私与硬件支持范围的直接说明。
         {:else}
-          Direct answers on SPI NOR Flash protection, BLE wireless OTA, privacy, and hardware scope.
+          Direct answers on onboard memory protection, Bluetooth wireless OTA, privacy, and hardware scope.
         {/if}
       </p>
     </div>
 
-    <div class="mt-8 divide-y divide-[var(--border)] border-y border-[var(--border)]">
+    <div
+      class="mt-8 space-y-2.5"
+      {@attach scrollReveal({ delayMs: 60 })}
+    >
       {#each FAQ_ITEMS as item (item.id)}
-        <div>
+        <div
+          class="faq-row relative overflow-hidden rounded-[var(--r-inner)] border transition-colors duration-200"
+          data-open={openFaqId === item.id ? 'true' : 'false'}
+        >
+          <span class="faq-active-bar pointer-events-none absolute top-3 bottom-3 left-0 w-[3px] rounded-full" aria-hidden="true"></span>
           <button
             type="button"
             onclick={() => toggleFaq(item.id)}
             aria-expanded={openFaqId === item.id}
             aria-controls={`faq-panel-${item.id}`}
-            class="pressable flex w-full items-center justify-between gap-4 py-5 text-left"
+            class="faq-trigger flex w-full cursor-pointer items-center justify-between gap-4 px-5 py-4 text-left"
           >
-            <span class="text-base font-semibold text-[var(--ink)]">
+            <span class="text-balance text-base font-semibold text-[var(--ink)]">
               {pickText(item.question, siteState.locale)}
             </span>
             <span
-              class={[
-                'faq-chevron inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--ink-secondary)]',
-                openFaqId === item.id ? 'rotate-180' : '',
-              ]}
+              class="faq-plus inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--ink-secondary)]"
+              data-open={openFaqId === item.id ? 'true' : 'false'}
               aria-hidden="true"
             >
-              <ChevronDown size={16} />
+              <Plus size={16} />
             </span>
           </button>
 
@@ -65,9 +71,11 @@ function toggleFaq(id: string) {
             data-open={openFaqId === item.id ? 'true' : 'false'}
           >
             <div class="accordion-inner">
-              <p class="m-0 pb-5 pr-10 text-sm leading-relaxed text-[var(--ink-secondary)]">
-                {pickText(item.answer, siteState.locale)}
-              </p>
+              <div class="accordion-content px-5 pb-5 pr-12">
+                <p class="m-0 text-sm leading-relaxed text-[var(--ink-secondary)]">
+                  {pickText(item.answer, siteState.locale)}
+                </p>
+              </div>
             </div>
           </div>
         </div>
@@ -99,46 +107,46 @@ function toggleFaq(id: string) {
           href={REPO_URL}
           target="_blank"
           rel="noopener noreferrer"
-          class="inline-flex items-center gap-1 text-[var(--ink-secondary)] no-underline hover:text-[var(--ink)]"
+          class="footer-link inline-flex items-center gap-1 text-[var(--ink-secondary)] no-underline hover:text-[var(--ink)]"
         >
           <span>GitHub</span>
-          <ExternalLink size={12} aria-hidden="true" />
+          <ArrowUpRight size={13} aria-hidden="true" class="footer-link-arrow" />
         </a>
         <a
           href={RELEASES_URL}
           target="_blank"
           rel="noopener noreferrer"
-          class="inline-flex items-center gap-1 text-[var(--ink-secondary)] no-underline hover:text-[var(--ink)]"
+          class="footer-link inline-flex items-center gap-1 text-[var(--ink-secondary)] no-underline hover:text-[var(--ink)]"
         >
           <span>{isZh ? '最新发行版' : 'Latest Release'}</span>
-          <ExternalLink size={12} aria-hidden="true" />
+          <ArrowUpRight size={13} aria-hidden="true" class="footer-link-arrow" />
         </a>
         <a
           href={RELEASES_ALL_URL}
           target="_blank"
           rel="noopener noreferrer"
-          class="inline-flex items-center gap-1 text-[var(--ink-secondary)] no-underline hover:text-[var(--ink)]"
+          class="footer-link inline-flex items-center gap-1 text-[var(--ink-secondary)] no-underline hover:text-[var(--ink)]"
         >
           <span>{isZh ? '升级与更新日志' : 'Upgrades & Changelog'}</span>
-          <ExternalLink size={12} aria-hidden="true" />
+          <ArrowUpRight size={13} aria-hidden="true" class="footer-link-arrow" />
         </a>
         <a
           href={DOCS_FEATURE_URL}
           target="_blank"
           rel="noopener noreferrer"
-          class="inline-flex items-center gap-1 text-[var(--ink-secondary)] no-underline hover:text-[var(--ink)]"
+          class="footer-link inline-flex items-center gap-1 text-[var(--ink-secondary)] no-underline hover:text-[var(--ink)]"
         >
           <span>{isZh ? '产品功能树' : 'Feature Tree'}</span>
-          <ExternalLink size={12} aria-hidden="true" />
+          <ArrowUpRight size={13} aria-hidden="true" class="footer-link-arrow" />
         </a>
         <a
           href={DOCS_SPEC_URL}
           target="_blank"
           rel="noopener noreferrer"
-          class="inline-flex items-center gap-1 text-[var(--ink-secondary)] no-underline hover:text-[var(--ink)]"
+          class="footer-link inline-flex items-center gap-1 text-[var(--ink-secondary)] no-underline hover:text-[var(--ink)]"
         >
           <span>{isZh ? '硬件协议规范' : 'Hardware Protocol Spec'}</span>
-          <ExternalLink size={12} aria-hidden="true" />
+          <ArrowUpRight size={13} aria-hidden="true" class="footer-link-arrow" />
         </a>
       </div>
     </div>
@@ -153,7 +161,69 @@ function toggleFaq(id: string) {
 </footer>
 
 <style>
-  .faq-chevron {
+  .faq-row {
+    border-color: var(--border);
+    background-color: var(--surface);
+  }
+
+  .faq-row[data-open="true"] {
+    border-color: color-mix(in srgb, var(--accent) 34%, var(--border));
+    box-shadow: var(--shadow-card);
+  }
+
+  .faq-active-bar {
+    background-color: var(--accent);
+    opacity: 0;
+    transform: scaleY(0.4);
+    transition:
+      opacity 220ms var(--ease-out),
+      transform 260ms var(--ease-out);
+  }
+
+  .faq-row[data-open="true"] .faq-active-bar {
+    opacity: 1;
+    transform: scaleY(1);
+  }
+
+  .faq-trigger {
+    transition: background-color 180ms var(--ease-out);
+  }
+
+  .faq-plus {
+    transition:
+      transform 240ms var(--ease-spring-pop),
+      background-color 180ms var(--ease-out),
+      border-color 180ms var(--ease-out),
+      color 180ms var(--ease-out);
+  }
+
+  .faq-plus[data-open="true"] {
+    transform: rotate(45deg);
+    background-color: var(--accent-soft);
+    border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+    color: var(--accent);
+  }
+
+  .footer-link :global(.footer-link-arrow) {
     transition: transform 200ms var(--ease-out);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .faq-row[data-open="false"]:hover {
+      border-color: var(--border-strong);
+      background-color: var(--surface-raised);
+    }
+
+    .footer-link:hover :global(.footer-link-arrow) {
+      transform: translate3d(2px, -2px, 0);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .faq-active-bar,
+    .faq-plus,
+    .footer-link :global(.footer-link-arrow) {
+      transition-duration: 0.01ms;
+    }
   }
 </style>

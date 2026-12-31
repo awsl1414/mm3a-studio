@@ -1,4 +1,4 @@
-import { scheduleBatchMeasure } from '../batch-measure';
+import { scheduleBatchMeasure, scheduleRafBatchMeasure } from '../batch-measure';
 import {
   computeJellyImpactImpulse,
   createDualClockScheduler,
@@ -32,7 +32,9 @@ export interface LiquidCardControllerConfig<T extends { id: string }> {
   getDisabled: () => boolean;
   getIsItemDisabled?: (item: T) => boolean;
   getGridEl: () => HTMLDivElement | null;
+  getThumbEl?: () => HTMLDivElement | null;
   getCardEls: () => ReadonlyArray<HTMLButtonElement | null>;
+  getViewActive?: () => boolean;
   jellySpring: Readonly<SpringConfig>;
 }
 
@@ -49,19 +51,40 @@ export class LiquidCardController<T extends { id: string }> {
   isFlying = $state(false);
   isPressed = $state(false);
   keyboardFocusVisible = $state(false);
-  thumbX = $state(0);
-  thumbY = $state(0);
-  thumbW = $state(0);
-  thumbH = $state(0);
+  /** 选中框稳定布局尺寸（仅目标卡切换时更新，动画帧零 width/height 重排）。 */
+  thumbBaseW = $state(0);
+  thumbBaseH = $state(0);
+  thumbX = 0;
+  thumbY = 0;
+  thumbW = 0;
+  thumbH = 0;
   thumbRadius = $state('var(--studio-radius-inner, 16px)');
-  flightScaleX = $state(1);
-  flightScaleY = $state(1);
-  flightFloatY = $state(0);
-  lightX = $state(50);
-  lightY = $state(12);
+  isTouchInteraction = $state(
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(pointer: coarse)').matches
+      : false,
+  );
+  flightScaleX = 1;
+  flightScaleY = 1;
+  flightFloatY = 0;
+  lightX = 50;
+  lightY = 12;
 
-  materialSpec = $derived(surfaceMaterialRegistry.resolve(glassStore.mode));
-  motionSpec = $derived(motionStore.effectiveSpec);
+  private cachedMaterialSpec = surfaceMaterialRegistry.resolve(glassStore.mode);
+  private cachedMotionSpec = motionStore.effectiveSpec;
+
+  materialSpec = $derived.by(() => {
+    if (!this.isViewActiveNow()) return this.cachedMaterialSpec;
+    const next = surfaceMaterialRegistry.resolve(glassStore.mode);
+    this.cachedMaterialSpec = next;
+    return next;
+  });
+  motionSpec = $derived.by(() => {
+    if (!this.isViewActiveNow()) return this.cachedMotionSpec;
+    const next = motionStore.effectiveSpec;
+    this.cachedMotionSpec = next;
+    return next;
+  });
   isInstantMotion = $derived(this.motionSpec.indicatorStrategy === 'instant');
   isLiquidMode = $derived(this.materialSpec.supportsRefraction);
   activeIdx = $derived.by(() => {
@@ -103,13 +126,72 @@ export class LiquidCardController<T extends { id: string }> {
   private targetH = 1;
   private initializedSnap = false;
   private geometryDirty = true;
+  private needsSyncOnVisible = false;
   private cancelPendingMeasure: (() => void) | null = null;
+  private hoveredCardEl: HTMLElement | null = null;
+  private hoveredCardRect: DOMRect | null = null;
+  private lastSyncedThumbEl: HTMLDivElement | null = null;
+  private lastThumbTransform = '';
+  private lastLightX = '';
+  private lastLightY = '';
 
   constructor(cfg: LiquidCardControllerConfig<T>) {
     this.cfg = cfg;
     this.scheduler = createDualClockScheduler({
       onStep: (dt, _source, elapsedMs) => this.stepFrame(dt, elapsedMs),
     });
+  }
+
+  private isViewActiveNow(): boolean {
+    return this.cfg.getViewActive ? this.cfg.getViewActive() : true;
+  }
+
+  private setStableBaseSize(w: number, h: number): void {
+    const safeW = Math.max(1, w);
+    const safeH = Math.max(1, h);
+    if (this.thumbBaseW !== safeW) this.thumbBaseW = safeW;
+    if (this.thumbBaseH !== safeH) this.thumbBaseH = safeH;
+  }
+
+  syncThumbDom(): void {
+    const thumbEl = this.cfg.getThumbEl?.();
+    if (!thumbEl) return;
+    if (thumbEl !== this.lastSyncedThumbEl) {
+      this.lastSyncedThumbEl = thumbEl;
+      this.lastThumbTransform = '';
+      this.lastLightX = '';
+      this.lastLightY = '';
+    }
+    const baseW = this.thumbBaseW > 0 ? this.thumbBaseW : Math.max(1, this.thumbW);
+    const baseH = this.thumbBaseH > 0 ? this.thumbBaseH : Math.max(1, this.thumbH);
+    const visW = this.thumbW * this.flightScaleX;
+    const visH = this.thumbH * this.flightScaleY;
+    const visX = this.thumbX + (this.thumbW - visW) * 0.5;
+    const visY = this.thumbY + (this.thumbH - visH) * 0.5 + this.flightFloatY;
+    const effScaleX = baseW > 0 ? visW / baseW : 1;
+    const effScaleY = baseH > 0 ? visH / baseH : 1;
+
+    const nextTransform =
+      Math.abs(effScaleX - 1) < 0.0005 && Math.abs(effScaleY - 1) < 0.0005
+        ? `translate3d(${visX.toFixed(2)}px, ${visY.toFixed(2)}px, 0)`
+        : `translate3d(${visX.toFixed(2)}px, ${visY.toFixed(2)}px, 0) scale(${effScaleX.toFixed(4)}, ${effScaleY.toFixed(4)})`;
+    if (nextTransform !== this.lastThumbTransform) {
+      this.lastThumbTransform = nextTransform;
+      thumbEl.style.transform = nextTransform;
+    }
+
+    if (this.isLiquidMode) {
+      const nextLX = `${this.lightX.toFixed(1)}%`;
+      const nextLY = `${this.lightY.toFixed(1)}%`;
+      if (nextLX !== this.lastLightX) {
+        this.lastLightX = nextLX;
+        thumbEl.style.setProperty('--lg-card-light-x', nextLX);
+      }
+      if (nextLY !== this.lastLightY) {
+        this.lastLightY = nextLY;
+        thumbEl.style.setProperty('--lg-card-light-y', nextLY);
+      }
+    }
   }
 
   private resetFlightVisuals(): void {
@@ -138,6 +220,8 @@ export class LiquidCardController<T extends { id: string }> {
       this.thumbY = this.targetY;
       this.thumbW = this.targetW;
       this.thumbH = this.targetH;
+      this.setStableBaseSize(this.targetW, this.targetH);
+      this.syncThumbDom();
       return false;
     }
 
@@ -241,6 +325,7 @@ export class LiquidCardController<T extends { id: string }> {
       jellySettled &&
       isSpringSettled(this.springLift.value, desiredLift, this.springLift.velocity)
     ) {
+      this.syncThumbDom();
       return false;
     }
 
@@ -256,24 +341,53 @@ export class LiquidCardController<T extends { id: string }> {
       this.thumbY = this.targetY;
       this.thumbW = this.targetW;
       this.thumbH = this.targetH;
+      this.setStableBaseSize(this.targetW, this.targetH);
+      this.syncThumbDom();
       return false;
     }
+    this.syncThumbDom();
     return true;
   }
 
   stopRaf(): void {
     this.scheduler.stop();
     this.resetFlightVisuals();
+    this.syncThumbDom();
+  }
+
+  invalidateHoverRectCache(): void {
+    this.hoveredCardEl = null;
+    this.hoveredCardRect = null;
+  }
+
+  handleWindowBlur(): void {
+    this.invalidateHoverRectCache();
+    if (this.isPressed) {
+      this.handleCardPressEnd();
+    }
   }
 
   handleVisibilityChange(): void {
+    if (typeof document !== 'undefined' && document.hidden) {
+      this.handleWindowBlur();
+      return;
+    }
     if (this.scheduler.isRunning()) {
       this.scheduler.nudge();
     }
   }
 
-  handleCardPressStart(itemDisabled: boolean): void {
+  handleCardPressStart(itemDisabled: boolean, event?: PointerEvent): void {
     this.keyboardFocusVisible = false;
+    if (event && (event.pointerType === 'touch' || event.pointerType === 'pen')) {
+      this.isTouchInteraction = true;
+      this.invalidateHoverRectCache();
+      const el = event.currentTarget as HTMLElement | null;
+      if (el) {
+        el.style.removeProperty('--lg-card-sheen-x');
+        el.style.removeProperty('--lg-card-sheen-y');
+      }
+    }
     if (itemDisabled || !this.hasSelection || this.motionSpec.indicatorStrategy === 'instant') {
       return;
     }
@@ -287,6 +401,7 @@ export class LiquidCardController<T extends { id: string }> {
     } else if (this.motionSpec.enablePressCompress && !this.scheduler.isRunning()) {
       this.flightScaleX = 0.99;
       this.flightScaleY = 0.99;
+      this.syncThumbDom();
     }
   }
 
@@ -306,14 +421,51 @@ export class LiquidCardController<T extends { id: string }> {
     } else if (!this.scheduler.isRunning()) {
       this.flightScaleX = 1;
       this.flightScaleY = 1;
+      this.syncThumbDom();
     }
   }
 
-  handleCardPointerMove(event: PointerEvent): void {
+  handleCardPointerEnter(event: PointerEvent): void {
+    if (event.pointerType === 'touch' || event.pointerType === 'pen') {
+      this.isTouchInteraction = true;
+      return;
+    }
+    this.isTouchInteraction = false;
     if (!this.motionSpec.enableMagneticHover) return;
     const el = event.currentTarget as HTMLElement | null;
     if (!el) return;
-    const rect = el.getBoundingClientRect();
+    this.hoveredCardEl = el;
+    this.hoveredCardRect = el.getBoundingClientRect();
+  }
+
+  handleCardPointerLeave(event: PointerEvent): void {
+    const el = event.currentTarget as HTMLElement | null;
+    if (el) {
+      el.style.removeProperty('--lg-card-sheen-x');
+      el.style.removeProperty('--lg-card-sheen-y');
+      if (this.hoveredCardEl === el) {
+        this.invalidateHoverRectCache();
+      }
+    }
+    this.handleCardPressEnd();
+  }
+
+  handleCardPointerMove(event: PointerEvent): void {
+    if (event.pointerType === 'touch' || event.pointerType === 'pen') {
+      this.isTouchInteraction = true;
+      return;
+    }
+    this.isTouchInteraction = false;
+    if (!this.motionSpec.enableMagneticHover) return;
+    const el = event.currentTarget as HTMLElement | null;
+    if (!el) return;
+    // 复用 pointerenter 缓存的卡片矩形，悬停滑移零同步布局回流
+    let rect = this.hoveredCardEl === el ? this.hoveredCardRect : null;
+    if (!rect) {
+      rect = el.getBoundingClientRect();
+      this.hoveredCardEl = el;
+      this.hoveredCardRect = rect;
+    }
     if (rect.width <= 0 || rect.height <= 0) return;
     const xPct = Math.max(0, Math.min(100, ((event.clientX - rect.left) / rect.width) * 100));
     const yPct = Math.max(0, Math.min(100, ((event.clientY - rect.top) / rect.height) * 100));
@@ -355,7 +507,9 @@ export class LiquidCardController<T extends { id: string }> {
     this.thumbY = rect.y;
     this.thumbW = rect.w;
     this.thumbH = rect.h;
+    this.setStableBaseSize(rect.w, rect.h);
     this.thumbRadius = rect.radius;
+    this.syncThumbDom();
   }
 
   private readCardsSnapshot(): CardRect[] | null {
@@ -420,9 +574,10 @@ export class LiquidCardController<T extends { id: string }> {
     return true;
   }
 
-  scheduleBatchedMeasure(snapIfIdle: boolean, afterMeasure?: () => void): void {
+  scheduleBatchedMeasure(snapIfIdle: boolean, afterMeasure?: () => void, deferToRaf = false): void {
     this.cancelPendingMeasure?.();
-    this.cancelPendingMeasure = scheduleBatchMeasure(
+    const schedulerFn = deferToRaf ? scheduleRafBatchMeasure : scheduleBatchMeasure;
+    this.cancelPendingMeasure = schedulerFn(
       () => this.readCardsSnapshot(),
       (next) => {
         this.cancelPendingMeasure = null;
@@ -441,6 +596,7 @@ export class LiquidCardController<T extends { id: string }> {
     this.targetY = rect.y;
     this.targetW = rect.w;
     this.targetH = rect.h;
+    this.setStableBaseSize(rect.w, rect.h);
     this.thumbRadius = rect.radius;
 
     if (
@@ -470,6 +626,20 @@ export class LiquidCardController<T extends { id: string }> {
 
   syncSelectionEffect(): void {
     if (!this.cfg.getGridEl()) return;
+    if (!this.isViewActiveNow()) {
+      this.needsSyncOnVisible = true;
+      return;
+    }
+    if (this.needsSyncOnVisible) {
+      this.needsSyncOnVisible = false;
+      this.geometryDirty = true;
+      if (!this.hasSelection) {
+        this.stopRaf();
+        return;
+      }
+      this.scheduleBatchedMeasure(true);
+      return;
+    }
     if (!this.hasSelection) {
       this.stopRaf();
       return;
@@ -488,13 +658,41 @@ export class LiquidCardController<T extends { id: string }> {
   }
 
   mount(): () => void {
-    this.scheduleBatchedMeasure(true);
+    if (this.isViewActiveNow()) {
+      this.scheduleBatchedMeasure(true);
+    } else {
+      this.needsSyncOnVisible = true;
+    }
+
+    const onWindowBlur = (): void => {
+      this.handleWindowBlur();
+    };
+    const onVisibilityChange = (): void => {
+      this.handleVisibilityChange();
+    };
+    const onInvalidateHover = (): void => {
+      this.invalidateHoverRectCache();
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('blur', onWindowBlur);
+      window.addEventListener('resize', onInvalidateHover, { passive: true });
+      window.addEventListener('scroll', onInvalidateHover, { capture: true, passive: true });
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
+
     let ro: ResizeObserver | null = null;
     const gridEl = this.cfg.getGridEl();
     if (typeof ResizeObserver !== 'undefined' && gridEl) {
       ro = new ResizeObserver(() => {
+        this.invalidateHoverRectCache();
         this.geometryDirty = true;
-        this.scheduleBatchedMeasure(true);
+        if (!this.isViewActiveNow()) {
+          this.needsSyncOnVisible = true;
+          return;
+        }
+        this.scheduleBatchedMeasure(true, undefined, this.initializedSnap);
       });
       ro.observe(gridEl);
     }
@@ -502,8 +700,17 @@ export class LiquidCardController<T extends { id: string }> {
     return () => {
       this.cancelPendingMeasure?.();
       this.cancelPendingMeasure = null;
+      this.invalidateHoverRectCache();
       this.stopRaf();
       ro?.disconnect();
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('blur', onWindowBlur);
+        window.removeEventListener('resize', onInvalidateHover);
+        window.removeEventListener('scroll', onInvalidateHover, true);
+      }
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
     };
   }
 }

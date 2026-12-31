@@ -81,7 +81,7 @@ function handleFileChange(event: Event): void {
     </div>
   {/snippet}
 
-  <div class="max-h-[65vh] space-y-4 overflow-x-hidden overflow-y-auto pr-1">
+  <div class="max-h-[65vh] space-y-4 overflow-x-hidden overflow-y-auto px-1 py-0.5">
     <!-- 实时所见即所得互动预览区 -->
     <div class="rounded-[var(--studio-radius-inner)] border border-studio-border bg-studio-bg/90 p-3.5">
       <div class="flex items-center justify-between gap-2">
@@ -115,8 +115,8 @@ function handleFileChange(event: Event): void {
         <div class="min-w-0 flex-1 space-y-1.5">
           <div class="flex items-center gap-2">
             <span class="truncate text-sm font-bold text-studio-ink">{activeDisplayName}</span>
-            <span class="rounded border border-studio-border bg-studio-surface px-1.5 py-0.5 font-mono text-[10px] text-studio-subtle">
-              {sizesCopy[mascotStore.size].detail}
+            <span class="rounded border border-studio-border bg-studio-surface px-1.5 py-0.5 text-[10px] font-medium text-studio-subtle">
+              {sizesCopy[mascotStore.size].label}
             </span>
           </div>
           <p class="line-clamp-2 text-xs leading-relaxed text-studio-muted">{previewLine}</p>
@@ -128,13 +128,13 @@ function handleFileChange(event: Event): void {
         <LiquidGlassSegment
           items={PREVIEW_EXPRESSION_ITEMS}
           value={previewExpression}
-          layout="wrap"
+          layout="equal"
           role="radiogroup"
           ariaLabel={copy.previewHeading}
           slotName="mascot-customizer-expressions"
           accent="cyan"
           trackClass="p-1"
-          itemClass="flex items-center justify-center rounded-[var(--studio-radius-control)] px-2 py-1 text-[10px] font-medium"
+          itemClass="flex items-center justify-center whitespace-nowrap rounded-[var(--studio-radius-control)] px-1.5 py-1 text-[10px] font-medium"
           onChange={(expr) => (previewExpression = expr)}
         >
           {#snippet item({ item: entry, active })}
@@ -178,8 +178,10 @@ function handleFileChange(event: Event): void {
             {/if}
           </div>
           <div class="mt-1.5 text-xs font-semibold text-studio-ink">{card.copy.name}</div>
-          <div class="mt-0.5 line-clamp-2 text-[10px] leading-snug text-studio-muted">
-            {card.copy.tagline}
+          <div class="mt-0.5 space-y-0.5 text-[10px] leading-snug text-studio-muted">
+            {#each card.copy.tagline.split(' · ') as part, partIdx (partIdx)}
+              <div class="whitespace-nowrap">{part}</div>
+            {/each}
           </div>
         {/snippet}
       </LiquidCardSelector>

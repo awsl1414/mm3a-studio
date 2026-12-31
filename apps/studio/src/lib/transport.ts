@@ -71,6 +71,7 @@ import {
   type SendSystemNotificationRequest,
   type SleepConfig,
   type StartBleOtaRequest,
+  type StereoVuTelemetry,
   type StorageAiConversationDto,
   type StorageAiMessageDto,
   type StorageAiScene,
@@ -101,6 +102,7 @@ declare global {
 }
 
 export const SNAPSHOT_EVENT_NAME = 'studio://snapshot-updated';
+export const VU_TELEMETRY_EVENT_NAME = 'studio://vu-telemetry';
 export const PREFERENCES_EVENT_NAME = 'studio://preferences-updated';
 export const AI_STATUS_EVENT_NAME = 'studio://ai-status-changed';
 export const STORAGE_CHANGED_EVENT_NAME = 'studio://storage-changed';
@@ -209,6 +211,7 @@ export function normalizeCommandError(err: unknown): CommandError {
 export interface StudioTransport {
   readonly isPreview: boolean;
   subscribeSnapshot(handler: (snapshot: StudioSnapshotDto) => void): Promise<() => void>;
+  subscribeVuTelemetry?(handler: (vu: StereoVuTelemetry | null) => void): Promise<() => void>;
   subscribePreferences(handler: (prefs: VisualPreferencesDto) => void): Promise<() => void>;
   subscribeSystemThemeChanged?(handler: (scheme: ThemeBaseScheme) => void): Promise<() => void>;
   subscribeNavigate(handler: (tab: NavSection) => void): Promise<() => void>;
@@ -442,6 +445,15 @@ export class TauriStudioTransport implements StudioTransport {
     }
     return listen<StudioSnapshotDto>(SNAPSHOT_EVENT_NAME, (event) => {
       handler(event.payload);
+    });
+  }
+
+  async subscribeVuTelemetry(handler: (vu: StereoVuTelemetry | null) => void): Promise<() => void> {
+    if (!isTauriRuntime()) {
+      return () => undefined;
+    }
+    return listen<StereoVuTelemetry | null>(VU_TELEMETRY_EVENT_NAME, (event) => {
+      handler(event.payload ?? null);
     });
   }
 

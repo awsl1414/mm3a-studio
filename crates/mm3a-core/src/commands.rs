@@ -14,10 +14,10 @@ use mm3a_protocol::{
     DebugAgentStatus, DebugCommand, DebugRingLog, DeviceCapabilities, DeviceSnapshot, EqPreset,
     FirmwareTrack, FrPoint, HidCommand, InputSource, LedConfig, MuteAction, PeqBand,
     PersistenceMode, ProtocolError, StereoVuTelemetry, SwitchFeature, TargetCurveProfile,
-    V2_FLAG_PROMPT_TONE_MUTED, VolumeCommand, clamp_pre_gain_db, encode_pre_gain_q88_strict,
-    format_apo_text, gaia, gaia_ops, hid, parse_apo_peq_with_limit, pre_gain_readback_matches,
-    q88_to_db, recommended_pre_gain_db, solve_autoeq, switch_persistence_policy,
-    switch_persistence_policy_for_track,
+    V2_FLAG_PROMPT_TONE_MUTED, V2_FLAG_USB_KEEPALIVE, VolumeCommand, clamp_pre_gain_db,
+    encode_pre_gain_q88_strict, format_apo_text, gaia, gaia_ops, hid, parse_apo_peq_with_limit,
+    pre_gain_readback_matches, q88_to_db, recommended_pre_gain_db, solve_autoeq,
+    switch_persistence_policy, switch_persistence_policy_for_track,
 };
 use mm3a_transport::{HidTransport, TransportError};
 use serde::{Deserialize, Serialize};
@@ -33,9 +33,24 @@ use crate::debug_guard::{
 use crate::error::CoreError;
 use crate::probe::ble_mandatory_read_timeout_ms;
 use crate::session::{
-    ControllerTiming, SessionState, ble_gaia_exchange_locked, ble_gaia_write_locked,
-    hid_exchange_locked, hid_write_locked,
+    ControllerTiming, DEFAULT_FLASH_COMMIT_SETTLE_MS, SessionState, ble_gaia_exchange_locked,
+    ble_gaia_write_locked, hid_exchange_locked, hid_write_locked, record_user_control_op,
 };
+
+/// 蓝牙 `GAIA F23 SET` 命中固件切换过渡窗口（`0x07 IN_PROGRESS`）时的有界退避重试窗口（ms）。
+const F23_IN_PROGRESS_RETRY_BACKOFFS_MS: [u64; 4] = [200, 250, 300, 350];
+
+fn f23_in_progress_retry_delay_ms(timing: ControllerTiming, retry_idx: usize) -> u64 {
+    if timing.flash_commit_settle_ms == 0 {
+        return 0;
+    }
+    let base_ms = F23_IN_PROGRESS_RETRY_BACKOFFS_MS[retry_idx];
+    if timing.flash_commit_settle_ms == DEFAULT_FLASH_COMMIT_SETTLE_MS {
+        base_ms
+    } else {
+        base_ms.saturating_mul(timing.flash_commit_settle_ms) / DEFAULT_FLASH_COMMIT_SETTLE_MS
+    }
+}
 
 fn ble_i2c_reinit_timeout_ms(timing: ControllerTiming) -> u64 {
     timing
@@ -476,7 +491,7 @@ pub(crate) async fn set_lr_reverse_locked(
 }
 
 pub(crate) async fn set_input_source_locked(
-    state: &SessionState,
+    state: &mut SessionState,
     caps: &DeviceCapabilities,
     timing: ControllerTiming,
     source: InputSource,
@@ -488,19 +503,73 @@ pub(crate) async fn set_input_source_locked(
         hid_write_locked(hid, &frame).await?;
         return Ok(());
     }
-    if caps.supports_ble_gaia_f23
-        && let Some(ble) = state.ble.as_deref()
-    {
+    if caps.supports_ble_gaia_f23 && state.ble.is_some() {
+        // 连续 BLE F23 切源强制遵守最小硬件稳定冷却间隔，防止背靠背 func_switch 饿死或拉断 BLE 链路。
+        if timing.input_switch_settle_ms > 0
+            && let Some(last_switch) = state.last_ble_input_switch_at
+        {
+            let min_gap = Duration::from_millis(timing.input_switch_settle_ms);
+            let elapsed = last_switch.elapsed();
+            if elapsed < min_gap {
+                record_user_control_op();
+                tokio::time::sleep(min_gap.saturating_sub(elapsed)).await;
+                record_user_control_op();
+            }
+        }
+
+        // 纯 BLE 切至 USB DAC 前，在 v2-full+ 上以 Temporary 模式开启 RAM 中的 V2_FLAG_USB_KEEPALIVE (0x20)：
+        // v2_apply_boot 会在 ACK 前同步写入 RAM 0x0002BBE3 供实时保活判定读取，同时避免紧接 F23 切源前触发背靠背阻塞 NOR Flash cm_sync 与无谓磨损，也不篡改用户保存的开机偏好。
+        if source == InputSource::Usb && state.hid.is_none() && caps.supports_ble_gaia_f31 {
+            record_user_control_op();
+            let boot_cfg = read_boot_config_locked(state, caps, timing).await?;
+            if !boot_cfg.usb_keepalive_enabled() {
+                record_user_control_op();
+                let _ = set_boot_config_with_persistence_locked(
+                    state,
+                    caps,
+                    timing,
+                    boot_cfg.boot_default_source,
+                    V2_FLAG_USB_KEEPALIVE,
+                    V2_FLAG_USB_KEEPALIVE,
+                    PersistenceMode::Temporary,
+                )
+                .await?;
+            }
+        }
+
+        let Some(ble) = state.ble.as_deref() else {
+            return Err(CoreError::BleNotConnected);
+        };
         let pdu = gaia::f23_set_input_source(source);
         let timeout_ms = ble_mandatory_read_timeout_ms(timing.hid_read_timeout_ms);
-        let rsp = ble_gaia_exchange_locked(ble, &pdu, timeout_ms)
-            .await?
-            .ok_or(CoreError::BleResponseTimeout {
-                operation: "GAIA F23 INPUT_SOURCE",
-                timeout_ms,
-            })?;
-        let _ = gaia::decode_f23_set_input_source_response(&rsp)?;
-        return Ok(());
+        for attempt in 0..=F23_IN_PROGRESS_RETRY_BACKOFFS_MS.len() {
+            record_user_control_op();
+            let rsp = ble_gaia_exchange_locked(ble, &pdu, timeout_ms)
+                .await?
+                .ok_or(CoreError::BleResponseTimeout {
+                    operation: "GAIA F23 INPUT_SOURCE",
+                    timeout_ms,
+                })?;
+            match gaia::decode_f23_set_input_source_response(&rsp) {
+                Ok(_) => {
+                    state.last_ble_input_switch_at = Some(Instant::now());
+                    // 切源完成后刷新用户操作时间戳，确保后台 VU/快照轮询在整个稳定窗口内保持退避。
+                    record_user_control_op();
+                    return Ok(());
+                }
+                Err(ProtocolError::GaiaOperationInProgress { .. })
+                    if attempt < F23_IN_PROGRESS_RETRY_BACKOFFS_MS.len() =>
+                {
+                    let delay_ms = f23_in_progress_retry_delay_ms(timing, attempt);
+                    if delay_ms > 0 {
+                        record_user_control_op();
+                        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                        record_user_control_op();
+                    }
+                }
+                Err(err) => return Err(err.into()),
+            }
+        }
     }
     Err(CoreError::UnsupportedByFirmwareTrack {
         feature: "input_source",
@@ -587,6 +656,7 @@ pub(crate) async fn read_v2_snapshot_locked(
     {
         snap.boot_default_source = boot_cfg.boot_default_source;
         snap.prompt_tone_muted = boot_cfg.prompt_tone_muted;
+        snap.usb_keepalive_enabled = boot_cfg.usb_keepalive_enabled();
     }
     Ok(snap)
 }

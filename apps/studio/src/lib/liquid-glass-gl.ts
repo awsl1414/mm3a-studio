@@ -1,9 +1,77 @@
 import type { DropletMotionProfile } from './spring-physics';
 import type { GlassIntensity } from './types';
 
-/** iOS / macOS WKWebView 单页并发 WebGL 上下文硬上限保护：全局活跃槽位恒 <= 3。 */
-export const MAX_ACTIVE_GL_CONTEXTS = 3;
+/** 移动 WebView（iOS/Android）单页并发 WebGL2 上下文硬上限，桌面端放宽至 8 消除常驻侧栏与页内控件乒乓驱逐。 */
+export const MAX_ACTIVE_GL_CONTEXTS_MOBILE = 3;
+export const MAX_ACTIVE_GL_CONTEXTS_DESKTOP = 8;
+
+export function resolveMaxActiveGlContexts(env?: {
+  os?: string;
+  formFactor?: string;
+  userAgent?: string;
+  maxTouchPoints?: number;
+}): number {
+  const os =
+    env?.os ??
+    (typeof document !== 'undefined' ? document.documentElement?.dataset?.os : undefined) ??
+    '';
+  const formFactor =
+    env?.formFactor ??
+    (typeof document !== 'undefined' ? document.documentElement?.dataset?.formFactor : undefined) ??
+    '';
+  if (os === 'ios' || os === 'android' || formFactor === 'mobile') {
+    return MAX_ACTIVE_GL_CONTEXTS_MOBILE;
+  }
+  const ua =
+    env?.userAgent ?? (typeof navigator !== 'undefined' ? navigator.userAgent : undefined) ?? '';
+  const maxTouchPoints =
+    env?.maxTouchPoints ?? (typeof navigator !== 'undefined' ? navigator.maxTouchPoints : 0) ?? 0;
+  if (/iPhone|iPad|iPod|Android/i.test(ua) || (/Macintosh/i.test(ua) && maxTouchPoints > 1)) {
+    return MAX_ACTIVE_GL_CONTEXTS_MOBILE;
+  }
+  return MAX_ACTIVE_GL_CONTEXTS_DESKTOP;
+}
+
+export const MAX_ACTIVE_GL_CONTEXTS = resolveMaxActiveGlContexts();
 export const MAX_DEVICE_PIXEL_RATIO = 3;
+/** 全屏直出液态覆层 DPR 上限：1.5x 在折射形变下保持光学顺滑，同时大幅削减 @2x macOS（-44%）与 @3x iOS（-75%）帧缓冲及纹理显存。 */
+export const MAX_SHARED_OVERLAY_DPR = 1.5;
+/** 交互式光学实验室透镜 DPR 上限：兼顾高频 VDSF 频谱清晰度与 @3x 移动设备 IOSurface 显存开销。 */
+export const MAX_OPTICAL_LAB_DPR = 2.0;
+
+export function resolveSharedOverlayDpr(rawDpr?: number): number {
+  const dpr =
+    typeof rawDpr === 'number' && Number.isFinite(rawDpr)
+      ? rawDpr
+      : typeof window !== 'undefined' && Number.isFinite(window.devicePixelRatio)
+        ? window.devicePixelRatio
+        : 1;
+  return Math.max(1, Math.min(MAX_SHARED_OVERLAY_DPR, dpr || 1));
+}
+
+export function resolveOpticalLabDpr(rawDpr?: number): number {
+  const dpr =
+    typeof rawDpr === 'number' && Number.isFinite(rawDpr)
+      ? rawDpr
+      : typeof window !== 'undefined' && Number.isFinite(window.devicePixelRatio)
+        ? window.devicePixelRatio
+        : 1;
+  return Math.max(1, Math.min(MAX_OPTICAL_LAB_DPR, dpr || 1));
+}
+
+/**
+ * 判断分段控件（LiquidGlassSegment / MobileBottomDock）是否应优先路由至轻量级 CSS 弹簧液滴引擎：
+ * - Android WebView 下跳过 WebGL2 场景纹理上传以避免 4-buffer BLAST 交换链 DequeueBuffer 阻塞，
+ *   同时 100% 保留 240Hz 弹簧物理、拉伸包裹、拖拽滑移与液态玻璃高光；
+ * - 桌面端（macOS / Windows / Linux）与 iOS 继续使用直出 WebGL2 折射管线。
+ */
+export function shouldPreferCssDropletEngine(env?: { os?: string }): boolean {
+  const os =
+    env?.os ??
+    (typeof document !== 'undefined' ? document.documentElement?.dataset?.os : undefined) ??
+    '';
+  return os === 'android';
+}
 
 export type OpticalEngineKind = 'webgl2' | 'css-fallback';
 export type GlOpticalSurfaceKind = DropletMotionProfile | 'loupe';
@@ -79,6 +147,16 @@ export interface LiquidGlassFrameParams {
   glassThickness: number;
   domeMagnify: number;
   dispersionGain: number;
+  /** 直出固定覆层在视口坐标系中的左上角偏移（CSS px）。 */
+  overlayLeftCss?: number;
+  overlayTopCss?: number;
+  /** 最近滚动/裁剪容器的视口裁剪边界（CSS px），用于硬件 scissor 裁切防溢出。 */
+  clipRect?: {
+    readonly left: number;
+    readonly top: number;
+    readonly right: number;
+    readonly bottom: number;
+  } | null;
 }
 
 export interface CapturedSegmentTextures {
@@ -715,6 +793,9 @@ function compileShader(
 function createLinearClampTexture(gl: WebGL2RenderingContext): WebGLTexture | null {
   const tex = gl.createTexture();
   if (!tex) return null;
+  if (typeof gl.activeTexture === 'function' && typeof gl.TEXTURE0 === 'number') {
+    gl.activeTexture(gl.TEXTURE0);
+  }
   gl.bindTexture(gl.TEXTURE_2D, tex);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
@@ -723,6 +804,27 @@ function createLinearClampTexture(gl: WebGL2RenderingContext): WebGLTexture | nu
   const pixel = new Uint8Array([0, 0, 0, 0]);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
   return tex;
+}
+
+function setUnpackPremultiplyAlphaFalse(gl: WebGL2RenderingContext): void {
+  if (
+    typeof gl.pixelStorei === 'function' &&
+    typeof gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL === 'number'
+  ) {
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+  }
+}
+
+function shrinkTextureTo1x1(
+  gl: WebGL2RenderingContext,
+  textureUnit: number,
+  texture: WebGLTexture,
+): void {
+  if (typeof gl.isContextLost === 'function' && gl.isContextLost()) return;
+  gl.activeTexture(textureUnit);
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  const pixel = new Uint8Array([0, 0, 0, 0]);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
 }
 
 function getLoseContextExt(gl: WebGL2RenderingContext): WebGlLoseContextExt | null {
@@ -736,12 +838,15 @@ function getLoseContextExt(gl: WebGL2RenderingContext): WebGlLoseContextExt | nu
 function disposeGlSlot(slot: GlPoolSlot, preResolvedLoseExt?: WebGlLoseContextExt | null): void {
   const { gl } = slot;
   try {
-    gl.deleteTexture(slot.texInactive);
-    gl.deleteTexture(slot.texActive);
-    if (slot.vao) {
-      gl.deleteVertexArray(slot.vao);
+    const contextLost = typeof gl.isContextLost === 'function' && gl.isContextLost();
+    if (!contextLost) {
+      gl.deleteTexture(slot.texInactive);
+      gl.deleteTexture(slot.texActive);
+      if (slot.vao) {
+        gl.deleteVertexArray(slot.vao);
+      }
+      gl.deleteProgram(slot.program);
     }
-    gl.deleteProgram(slot.program);
     const loseExt = preResolvedLoseExt !== undefined ? preResolvedLoseExt : getLoseContextExt(gl);
     loseExt?.loseContext?.();
   } catch {
@@ -751,7 +856,7 @@ function disposeGlSlot(slot: GlPoolSlot, preResolvedLoseExt?: WebGlLoseContextEx
 
 /**
  * 全局 WebGL2 上下文 LRU 池：
- * 严格将活跃 WebGL2 上下文数量限制在 `MAX_ACTIVE_GL_CONTEXTS = 3`，
+ * 桌面端默认上限 `MAX_ACTIVE_GL_CONTEXTS_DESKTOP = 8`，移动端严格限制 `MAX_ACTIVE_GL_CONTEXTS_MOBILE = 3`；
  * 驱逐按「非 pinned 空闲 -> 非 pinned 活跃 -> pinned 空闲 -> pinned 活跃」优先级执行，
  * 保障常驻主导航轨道（`pinned: true`）永不被页面内临时控件挤出。
  */
@@ -770,6 +875,15 @@ export class LiquidGlassGlPool {
 
   has(canvas: HTMLCanvasElement): boolean {
     return this.slots.has(canvas);
+  }
+
+  hasAnyActiveSlot(excludeCanvas?: HTMLCanvasElement): boolean {
+    for (const slot of this.slots.values()) {
+      if (slot.active && slot.canvas !== excludeCanvas) {
+        return true;
+      }
+    }
+    return false;
   }
 
   markActive(canvas: HTMLCanvasElement, active: boolean): void {
@@ -1000,17 +1114,14 @@ function uploadTextureInPlaceOrAllocate(
   lastWidth: number,
   lastHeight: number,
 ): { width: number; height: number } {
+  const { width, height } = resolveTexImageSourceSize(source);
+  if (width <= 0 || height <= 0) {
+    return { width: lastWidth, height: lastHeight };
+  }
   gl.activeTexture(textureUnit);
   gl.bindTexture(gl.TEXTURE_2D, texture);
-  const { width, height } = resolveTexImageSourceSize(source);
   // 同尺寸刷新改走 texSubImage2D，避免 Metal / ANGLE 重分配纹理显存引发帧抖动
-  if (
-    width > 0 &&
-    height > 0 &&
-    width === lastWidth &&
-    height === lastHeight &&
-    typeof gl.texSubImage2D === 'function'
-  ) {
+  if (width === lastWidth && height === lastHeight && typeof gl.texSubImage2D === 'function') {
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, source);
     return { width, height };
   }
@@ -1020,13 +1131,832 @@ function uploadTextureInPlaceOrAllocate(
 
 export const liquidGlassGlPool = new LiquidGlassGlPool(MAX_ACTIVE_GL_CONTEXTS);
 
+export const MAX_SHARED_TEXTURE_SLOTS = 16;
+const SHARED_GL_MIN_WIDTH = 512;
+const SHARED_GL_MIN_HEIGHT = 256;
+const SHARED_GL_BUCKET_PX = 128;
+const SHARED_GL_MAX_DIM = 4096;
+
+/**
+ * 依据当前液滴/透镜几何与片元阴影衰减半径计算紧凑 `gl.scissor` 像素矩形（WebGL 左下原点），
+ * 仅对液滴包络区执行 5 通道色散片元着色，削减 65%–95% 透明像素着色开销，并可选交集滚动容器裁剪区。
+ */
+export function computeDropletScissorBox(
+  params: LiquidGlassFrameParams,
+  safeDpr: number,
+  viewportOriginX: number,
+  viewportOriginY: number,
+  backingWidth: number,
+  backingHeight: number,
+): { x: number; y: number; w: number; h: number } {
+  // 片元着色器外阴影在 d > 26px 且 alpha < 0.002 时丢弃，最大下偏移 <= 7.6px
+  const padX = 30;
+  const padTop = 26;
+  const padBottom = 38;
+
+  let leftCss = Math.max(0, params.dropletCenterX - params.dropletHalfW - padX);
+  let rightCss = Math.min(
+    params.canvasWidthCss,
+    params.dropletCenterX + params.dropletHalfW + padX,
+  );
+  let topCss = Math.max(0, params.dropletCenterY - params.dropletHalfH - padTop);
+  let bottomCss = Math.min(
+    params.canvasHeightCss,
+    params.dropletCenterY + params.dropletHalfH + padBottom,
+  );
+
+  if (
+    params.clipRect &&
+    typeof params.overlayLeftCss === 'number' &&
+    typeof params.overlayTopCss === 'number'
+  ) {
+    leftCss = Math.max(leftCss, params.clipRect.left - params.overlayLeftCss);
+    rightCss = Math.min(rightCss, params.clipRect.right - params.overlayLeftCss);
+    topCss = Math.max(topCss, params.clipRect.top - params.overlayTopCss);
+    bottomCss = Math.min(bottomCss, params.clipRect.bottom - params.overlayTopCss);
+  }
+
+  if (rightCss <= leftCss || bottomCss <= topCss) {
+    return { x: 0, y: 0, w: 0, h: 0 };
+  }
+
+  const pixelH = Math.max(1, Math.round(params.canvasHeightCss * safeDpr));
+  const rawX1 = viewportOriginX + Math.floor(leftCss * safeDpr);
+  const rawX2 = viewportOriginX + Math.ceil(rightCss * safeDpr);
+  const rawY1 = viewportOriginY + Math.floor(pixelH - bottomCss * safeDpr);
+  const rawY2 = viewportOriginY + Math.ceil(pixelH - topCss * safeDpr);
+
+  const x1 = Math.max(0, Math.min(backingWidth, rawX1));
+  const x2 = Math.max(x1, Math.min(backingWidth, rawX2));
+  const y1 = Math.max(0, Math.min(backingHeight, rawY1));
+  const y2 = Math.max(y1, Math.min(backingHeight, rawY2));
+
+  return { x: x1, y: y1, w: x2 - x1, h: y2 - y1 };
+}
+
+interface SharedTextureSlot {
+  owner: object;
+  texInactive: WebGLTexture;
+  texActive: WebGLTexture;
+  texInactiveWidth: number;
+  texInactiveHeight: number;
+  texActiveWidth: number;
+  texActiveHeight: number;
+  hasTextures: boolean;
+  active: boolean;
+  pinned: boolean;
+  lastUsedSeq: number;
+}
+
+interface SharedRendererListener {
+  onContextLost: () => void;
+  onContextRestored: () => void;
+}
+
+/**
+ * 全局单例直出合成 WebGL2 液态光学覆层渲染器：
+ * - 整页仅创建 1 个永久挂于 `document.body` 的 `position: fixed` WebGL2 `<canvas>`，GLSL 着色器全生命周期仅编译 1 次；
+ * - 彻底摒弃 `ctx2d.drawImage(offscreenWebGLCanvas)` 离屏回读（根治 Chromium OOP-R `DoEndRasterCHROMIUM` 与 `WaitForToken` 阻塞）；
+ * - 活跃飞行期通过纯 GPU `transform: translate3d(...)` 停靠到目标段控件上方，并叠加紧凑液滴 `gl.scissor` 硬件裁切。
+ */
+export class SharedLiquidGlassGlRenderer {
+  private readonly maxTextureSlots: number;
+  private readonly createOverlayCanvas: () => HTMLCanvasElement | null;
+  private overlayCanvas: HTMLCanvasElement | null = null;
+  private gl: WebGL2RenderingContext | null = null;
+  private program: WebGLProgram | null = null;
+  private vao: WebGLVertexArrayObject | null = null;
+  private uniforms: GlUniformLocations | null = null;
+  private contextLost = false;
+  private initialized = false;
+  private pipelinePrewarmed = false;
+  private seq = 0;
+  private activeOverlayOwner: object | null = null;
+  private overlayVisible = false;
+  private lastOverlayDpr = 0;
+  private lastOverlayTransform = '';
+  private readonly textureSlots = new Map<object, SharedTextureSlot>();
+  private readonly listeners = new Map<object, SharedRendererListener>();
+
+  private readonly handleContextLost = (event: Event): void => {
+    event.preventDefault();
+    this.contextLost = true;
+    this.initialized = false;
+    this.pipelinePrewarmed = false;
+    this.activeOverlayOwner = null;
+    this.hideOverlayElement();
+    this.gl = null;
+    this.program = null;
+    this.vao = null;
+    this.uniforms = null;
+    this.textureSlots.clear();
+    for (const listener of this.listeners.values()) {
+      listener.onContextLost();
+    }
+  };
+
+  private readonly handleContextRestored = (): void => {
+    this.contextLost = false;
+    this.ensureReady();
+    for (const listener of this.listeners.values()) {
+      listener.onContextRestored();
+    }
+  };
+
+  constructor(options?: {
+    maxTextureSlots?: number;
+    createOverlayCanvas?: () => HTMLCanvasElement | null;
+  }) {
+    this.maxTextureSlots = Math.max(2, options?.maxTextureSlots ?? MAX_SHARED_TEXTURE_SLOTS);
+    this.createOverlayCanvas =
+      options?.createOverlayCanvas ??
+      (() => (typeof document !== 'undefined' ? document.createElement('canvas') : null));
+  }
+
+  getActiveContextCount(): number {
+    return this.initialized && this.gl && !this.contextLost ? 1 : 0;
+  }
+
+  getTextureSlotCount(): number {
+    return this.textureSlots.size;
+  }
+
+  getOverlayCanvas(): HTMLCanvasElement | null {
+    return this.overlayCanvas;
+  }
+
+  isReady(): boolean {
+    if (!this.initialized || !this.gl || !this.program || !this.uniforms || this.contextLost) {
+      return false;
+    }
+    if (typeof this.gl.isContextLost === 'function' && this.gl.isContextLost()) {
+      return false;
+    }
+    return true;
+  }
+
+  isPipelineWarm(): boolean {
+    return this.isReady() && this.pipelinePrewarmed;
+  }
+
+  registerListener(owner: object, listener: SharedRendererListener): void {
+    this.listeners.set(owner, listener);
+  }
+
+  private hideOverlayElement(): void {
+    if (!this.overlayVisible && this.overlayCanvas) {
+      this.overlayCanvas.style.visibility = 'hidden';
+      this.overlayCanvas.style.opacity = '0';
+      return;
+    }
+    this.overlayVisible = false;
+    if (this.overlayCanvas) {
+      this.overlayCanvas.style.visibility = 'hidden';
+      this.overlayCanvas.style.opacity = '0';
+    }
+  }
+
+  hideOverlayForOwner(owner: object): void {
+    if (this.activeOverlayOwner !== owner) return;
+    this.activeOverlayOwner = null;
+    this.hideOverlayElement();
+  }
+
+  unregisterOwner(owner: object): void {
+    this.hideOverlayForOwner(owner);
+    this.listeners.delete(owner);
+    this.releaseOwnerTextures(owner);
+  }
+
+  /**
+   * 释放指定控件占用的 WebGL2 场景纹理而不销毁单例上下文（0 上下文丢失、0 着色器重编译），
+   * 适用于保活面板切入后台隐藏态时主动归还 GPU IOSurface 显存。
+   */
+  releaseOwnerTextures(owner: object): boolean {
+    this.hideOverlayForOwner(owner);
+    const slot = this.textureSlots.get(owner);
+    if (!slot) return false;
+    this.textureSlots.delete(owner);
+    if (this.gl && !this.contextLost) {
+      const lost = typeof this.gl.isContextLost === 'function' && this.gl.isContextLost();
+      if (!lost) {
+        try {
+          this.gl.deleteTexture(slot.texInactive);
+          this.gl.deleteTexture(slot.texActive);
+        } catch {
+          // 忽略上下文已失效时的纹理释放异常
+        }
+      }
+    }
+    return true;
+  }
+
+  /**
+   * 批量释放处于非活跃、非常驻（或满足筛选条件）面板内的场景纹理，避免隐藏页长期钉住 IOSurface 池。
+   */
+  releaseInactivePanelTextures(predicate?: (owner: object) => boolean): number {
+    const victims: object[] = [];
+    for (const slot of this.textureSlots.values()) {
+      if (slot.active) continue;
+      if (predicate ? predicate(slot.owner) : !slot.pinned) {
+        victims.push(slot.owner);
+      }
+    }
+    let released = 0;
+    for (const owner of victims) {
+      if (this.releaseOwnerTextures(owner)) {
+        released += 1;
+      }
+    }
+    return released;
+  }
+
+  hasAnyActiveOwner(excludeOwner?: object): boolean {
+    for (const slot of this.textureSlots.values()) {
+      if (slot.active && slot.owner !== excludeOwner) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  markActive(owner: object, active: boolean): void {
+    const slot = this.textureSlots.get(owner);
+    if (slot) {
+      slot.active = active;
+      slot.lastUsedSeq = ++this.seq;
+    }
+    if (!active) {
+      this.hideOverlayForOwner(owner);
+    }
+  }
+
+  setPinned(owner: object, pinned: boolean): void {
+    const slot = this.textureSlots.get(owner);
+    if (!slot) return;
+    slot.pinned = pinned;
+  }
+
+  hasUploadedTextures(owner: object): boolean {
+    return Boolean(this.textureSlots.get(owner)?.hasTextures);
+  }
+
+  private configureOverlayCanvas(canvas: HTMLCanvasElement): void {
+    canvas.setAttribute('aria-hidden', 'true');
+    canvas.dataset.liquidDropletOverlay = '1';
+    canvas.dataset.liquidDropletCanvas = '1';
+    canvas.dataset.opticalEngine = 'webgl2';
+    canvas.dataset.glReady = '0';
+    canvas.dataset.glActive = '0';
+    canvas.dataset.glErrors = '0';
+    canvas.style.position = 'fixed';
+    canvas.style.left = '0px';
+    canvas.style.top = '0px';
+    canvas.style.pointerEvents = 'none';
+    canvas.style.zIndex = '9999';
+    canvas.style.contain = 'strict';
+    canvas.style.willChange = 'transform, opacity';
+    canvas.style.visibility = 'hidden';
+    canvas.style.opacity = '0';
+    canvas.style.transform = 'translate3d(0px, 0px, 0)';
+    this.lastOverlayTransform = 'translate3d(0px, 0px, 0)';
+    this.overlayVisible = false;
+    if (typeof document !== 'undefined' && document.body && !canvas.parentElement) {
+      document.body.appendChild(canvas);
+    }
+  }
+
+  ensureReady(): boolean {
+    if (this.isReady()) return true;
+    if (this.contextLost) return false;
+
+    if (!this.overlayCanvas) {
+      const created = this.createOverlayCanvas();
+      if (!created) return false;
+      created.width = SHARED_GL_MIN_WIDTH;
+      created.height = SHARED_GL_MIN_HEIGHT;
+      const initDpr = resolveSharedOverlayDpr();
+      created.style.width = `${(SHARED_GL_MIN_WIDTH / initDpr).toFixed(2)}px`;
+      created.style.height = `${(SHARED_GL_MIN_HEIGHT / initDpr).toFixed(2)}px`;
+      this.lastOverlayDpr = initDpr;
+      this.configureOverlayCanvas(created);
+      created.addEventListener('webglcontextlost', this.handleContextLost, false);
+      created.addEventListener('webglcontextrestored', this.handleContextRestored, false);
+      this.overlayCanvas = created;
+    }
+
+    let gl: WebGL2RenderingContext | null = null;
+    try {
+      gl = this.overlayCanvas.getContext('webgl2', {
+        alpha: true,
+        antialias: false,
+        depth: false,
+        stencil: false,
+        premultipliedAlpha: true,
+        preserveDrawingBuffer: false,
+        powerPreference: 'high-performance',
+      });
+    } catch {
+      gl = null;
+    }
+
+    if (!gl || (typeof gl.isContextLost === 'function' && gl.isContextLost())) {
+      return false;
+    }
+
+    const vs = compileShader(gl, gl.VERTEX_SHADER, LIQUID_GLASS_VERTEX_SHADER);
+    if (!vs) return false;
+    const fs = compileShader(gl, gl.FRAGMENT_SHADER, LIQUID_GLASS_FRAGMENT_SHADER);
+    if (!fs) {
+      gl.deleteShader(vs);
+      return false;
+    }
+
+    const program = gl.createProgram();
+    if (!program) {
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
+      return false;
+    }
+
+    gl.attachShader(program, vs);
+    gl.attachShader(program, fs);
+    gl.linkProgram(program);
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
+
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      gl.deleteProgram(program);
+      return false;
+    }
+
+    const vao = typeof gl.createVertexArray === 'function' ? gl.createVertexArray() : null;
+    const uniforms: GlUniformLocations = {
+      uSceneInactive: gl.getUniformLocation(program, 'uSceneInactive'),
+      uSceneActive: gl.getUniformLocation(program, 'uSceneActive'),
+      uCanvasSize: gl.getUniformLocation(program, 'uCanvasSize'),
+      uDropletCenter: gl.getUniformLocation(program, 'uDropletCenter'),
+      uDropletHalfSize: gl.getUniformLocation(program, 'uDropletHalfSize'),
+      uCornerRadius: gl.getUniformLocation(program, 'uCornerRadius'),
+      uHighlightRect: gl.getUniformLocation(program, 'uHighlightRect'),
+      uHighlightMix: gl.getUniformLocation(program, 'uHighlightMix'),
+      uAlpha: gl.getUniformLocation(program, 'uAlpha'),
+      uLift: gl.getUniformLocation(program, 'uLift'),
+      uMotionEnergy: gl.getUniformLocation(program, 'uMotionEnergy'),
+      uVelocityNorm: gl.getUniformLocation(program, 'uVelocityNorm'),
+      uIntensityScale: gl.getUniformLocation(program, 'uIntensityScale'),
+      uIsDark: gl.getUniformLocation(program, 'uIsDark'),
+      uIsVdsf: gl.getUniformLocation(program, 'uIsVdsf'),
+      uAccentRgb: gl.getUniformLocation(program, 'uAccentRgb'),
+      uBevelRatio: gl.getUniformLocation(program, 'uBevelRatio'),
+      uGlassThickness: gl.getUniformLocation(program, 'uGlassThickness'),
+      uDomeMagnify: gl.getUniformLocation(program, 'uDomeMagnify'),
+      uDispersionGain: gl.getUniformLocation(program, 'uDispersionGain'),
+    };
+
+    this.gl = gl;
+    this.program = program;
+    this.vao = vao;
+    this.uniforms = uniforms;
+    this.initialized = true;
+    this.pipelinePrewarmed = false;
+    return true;
+  }
+
+  private evictOldestTextureSlot(): void {
+    let victim: SharedTextureSlot | null = null;
+    for (const slot of this.textureSlots.values()) {
+      if (!slot.pinned && !slot.active && (!victim || slot.lastUsedSeq < victim.lastUsedSeq)) {
+        victim = slot;
+      }
+    }
+    if (!victim) {
+      for (const slot of this.textureSlots.values()) {
+        if (!slot.active && (!victim || slot.lastUsedSeq < victim.lastUsedSeq)) {
+          victim = slot;
+        }
+      }
+    }
+    if (!victim) {
+      for (const slot of this.textureSlots.values()) {
+        if (!victim || slot.lastUsedSeq < victim.lastUsedSeq) {
+          victim = slot;
+        }
+      }
+    }
+    if (!victim) return;
+    this.textureSlots.delete(victim.owner);
+    if (this.gl && !this.contextLost) {
+      try {
+        this.gl.deleteTexture(victim.texInactive);
+        this.gl.deleteTexture(victim.texActive);
+      } catch {
+        // 忽略上下文失效异常
+      }
+    }
+  }
+
+  private ensureTextureSlot(
+    owner: object,
+    options?: { active?: boolean; pinned?: boolean },
+  ): SharedTextureSlot | null {
+    if (!this.ensureReady() || !this.gl) return null;
+    const existing = this.textureSlots.get(owner);
+    if (existing) {
+      existing.lastUsedSeq = ++this.seq;
+      if (options?.active !== undefined) existing.active = options.active;
+      if (options?.pinned !== undefined) existing.pinned = options.pinned;
+      return existing;
+    }
+
+    if (this.textureSlots.size >= this.maxTextureSlots) {
+      this.evictOldestTextureSlot();
+    }
+
+    const texInactive = createLinearClampTexture(this.gl);
+    const texActive = createLinearClampTexture(this.gl);
+    if (!texInactive || !texActive) {
+      if (texInactive) this.gl.deleteTexture(texInactive);
+      if (texActive) this.gl.deleteTexture(texActive);
+      return null;
+    }
+
+    const slot: SharedTextureSlot = {
+      owner,
+      texInactive,
+      texActive,
+      texInactiveWidth: 1,
+      texInactiveHeight: 1,
+      texActiveWidth: 1,
+      texActiveHeight: 1,
+      hasTextures: false,
+      active: options?.active ?? false,
+      pinned: options?.pinned ?? false,
+      lastUsedSeq: ++this.seq,
+    };
+    this.textureSlots.set(owner, slot);
+    return slot;
+  }
+
+  prewarmPipeline(owner: object, targetWidthPx?: number, targetHeightPx?: number): boolean {
+    if (this.isPipelineWarm()) {
+      this.ensureTextureSlot(owner, { active: false });
+      return true;
+    }
+    const slot = this.ensureTextureSlot(owner, { active: false });
+    if (!slot || !this.gl || !this.program || !this.uniforms || !this.overlayCanvas) {
+      return false;
+    }
+
+    const gl = this.gl;
+    const uniforms = this.uniforms;
+    try {
+      const desiredW = Math.min(
+        SHARED_GL_MAX_DIM,
+        Math.max(
+          SHARED_GL_MIN_WIDTH,
+          typeof targetWidthPx === 'number' && Number.isFinite(targetWidthPx)
+            ? Math.ceil(targetWidthPx / SHARED_GL_BUCKET_PX) * SHARED_GL_BUCKET_PX
+            : SHARED_GL_MIN_WIDTH,
+        ),
+      );
+      const desiredH = Math.min(
+        SHARED_GL_MAX_DIM,
+        Math.max(
+          SHARED_GL_MIN_HEIGHT,
+          typeof targetHeightPx === 'number' && Number.isFinite(targetHeightPx)
+            ? Math.ceil(targetHeightPx / SHARED_GL_BUCKET_PX) * SHARED_GL_BUCKET_PX
+            : SHARED_GL_MIN_HEIGHT,
+        ),
+      );
+      if (this.overlayCanvas.width < desiredW || this.overlayCanvas.height < desiredH) {
+        const nextW = Math.max(this.overlayCanvas.width, desiredW);
+        const nextH = Math.max(this.overlayCanvas.height, desiredH);
+        this.overlayCanvas.width = nextW;
+        this.overlayCanvas.height = nextH;
+        const safeDpr = Math.max(1, this.lastOverlayDpr || 1);
+        this.overlayCanvas.style.width = `${(nextW / safeDpr).toFixed(2)}px`;
+        this.overlayCanvas.style.height = `${(nextH / safeDpr).toFixed(2)}px`;
+      }
+
+      if (typeof gl.disable === 'function' && typeof gl.SCISSOR_TEST === 'number') {
+        gl.disable(gl.SCISSOR_TEST);
+      }
+      gl.viewport(0, 0, 1, 1);
+      gl.disable(gl.BLEND);
+      gl.useProgram(this.program);
+      if (this.vao) {
+        gl.bindVertexArray(this.vao);
+      }
+
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, slot.texInactive);
+      gl.uniform1i(uniforms.uSceneInactive, 0);
+
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, slot.texActive);
+      gl.uniform1i(uniforms.uSceneActive, 1);
+
+      gl.uniform2f(uniforms.uCanvasSize, 1, 1);
+      gl.uniform2f(uniforms.uDropletCenter, 0.5, 0.5);
+      gl.uniform2f(uniforms.uDropletHalfSize, 4, 4);
+      gl.uniform1f(uniforms.uCornerRadius, 1);
+      gl.uniform4f(uniforms.uHighlightRect, 0, 0, 0, 0);
+      gl.uniform1f(uniforms.uHighlightMix, 0);
+      gl.uniform1f(uniforms.uAlpha, 0.01);
+      gl.uniform1f(uniforms.uLift, 0.5);
+      gl.uniform1f(uniforms.uMotionEnergy, 0.5);
+      gl.uniform2f(uniforms.uVelocityNorm, 0, 0);
+      gl.uniform1f(uniforms.uIntensityScale, 1);
+      gl.uniform1f(uniforms.uIsDark, 0);
+      gl.uniform1f(uniforms.uIsVdsf, 0);
+      gl.uniform3f(uniforms.uAccentRgb, 0, 0.45, 0.86);
+      gl.uniform1f(uniforms.uBevelRatio, 0.36);
+      gl.uniform1f(uniforms.uGlassThickness, 19);
+      gl.uniform1f(uniforms.uDomeMagnify, 0.1);
+      gl.uniform1f(uniforms.uDispersionGain, 0.7);
+
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      this.pipelinePrewarmed = true;
+      slot.active = false;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  uploadDualTextures(
+    owner: object,
+    inactiveSource: TexImageSource,
+    activeSource: TexImageSource,
+    pinned: boolean,
+  ): boolean {
+    const slot = this.ensureTextureSlot(owner, { active: true, pinned });
+    if (!slot || !this.gl) return false;
+    const gl = this.gl;
+    try {
+      setUnpackPremultiplyAlphaFalse(gl);
+      const nextInactive = uploadTextureInPlaceOrAllocate(
+        gl,
+        gl.TEXTURE0,
+        slot.texInactive,
+        inactiveSource,
+        slot.texInactiveWidth,
+        slot.texInactiveHeight,
+      );
+      slot.texInactiveWidth = nextInactive.width;
+      slot.texInactiveHeight = nextInactive.height;
+
+      const nextActive = uploadTextureInPlaceOrAllocate(
+        gl,
+        gl.TEXTURE1,
+        slot.texActive,
+        activeSource,
+        slot.texActiveWidth,
+        slot.texActiveHeight,
+      );
+      slot.texActiveWidth = nextActive.width;
+      slot.texActiveHeight = nextActive.height;
+
+      slot.hasTextures = true;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  uploadSingleTexture(owner: object, source: TexImageSource, pinned: boolean): boolean {
+    const slot = this.ensureTextureSlot(owner, { active: true, pinned });
+    if (!slot || !this.gl) return false;
+    const gl = this.gl;
+    try {
+      setUnpackPremultiplyAlphaFalse(gl);
+      const nextInactive = uploadTextureInPlaceOrAllocate(
+        gl,
+        gl.TEXTURE0,
+        slot.texInactive,
+        source,
+        slot.texInactiveWidth,
+        slot.texInactiveHeight,
+      );
+      slot.texInactiveWidth = nextInactive.width;
+      slot.texInactiveHeight = nextInactive.height;
+
+      slot.hasTextures = true;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  renderDirectOverlay(owner: object, params: LiquidGlassFrameParams, pinned: boolean): boolean {
+    if (params.alpha <= 0.001) {
+      this.hideOverlayForOwner(owner);
+      return true;
+    }
+
+    const slot = this.ensureTextureSlot(owner, { active: true, pinned });
+    if (!slot || !this.gl || !this.program || !this.uniforms || !this.overlayCanvas) {
+      return false;
+    }
+
+    const gl = this.gl;
+    const uniforms = this.uniforms;
+    const overlayCanvas = this.overlayCanvas;
+    const rawDpr = resolveSharedOverlayDpr(params.dpr);
+    const maxCssDim = Math.max(1, params.canvasWidthCss, params.canvasHeightCss);
+    const safeDpr = Math.min(rawDpr, SHARED_GL_MAX_DIM / maxCssDim);
+    const pixelW = Math.max(
+      1,
+      Math.min(SHARED_GL_MAX_DIM, Math.round(params.canvasWidthCss * safeDpr)),
+    );
+    const pixelH = Math.max(
+      1,
+      Math.min(SHARED_GL_MAX_DIM, Math.round(params.canvasHeightCss * safeDpr)),
+    );
+
+    const neededW = Math.min(
+      SHARED_GL_MAX_DIM,
+      Math.max(
+        overlayCanvas.width || SHARED_GL_MIN_WIDTH,
+        Math.ceil(pixelW / SHARED_GL_BUCKET_PX) * SHARED_GL_BUCKET_PX,
+      ),
+    );
+    const neededH = Math.min(
+      SHARED_GL_MAX_DIM,
+      Math.max(
+        overlayCanvas.height || SHARED_GL_MIN_HEIGHT,
+        Math.ceil(pixelH / SHARED_GL_BUCKET_PX) * SHARED_GL_BUCKET_PX,
+      ),
+    );
+
+    if (
+      overlayCanvas.width !== neededW ||
+      overlayCanvas.height !== neededH ||
+      Math.abs(this.lastOverlayDpr - safeDpr) > 0.0001
+    ) {
+      if (overlayCanvas.width !== neededW) overlayCanvas.width = neededW;
+      if (overlayCanvas.height !== neededH) overlayCanvas.height = neededH;
+      overlayCanvas.style.width = `${(neededW / safeDpr).toFixed(2)}px`;
+      overlayCanvas.style.height = `${(neededH / safeDpr).toFixed(2)}px`;
+      this.lastOverlayDpr = safeDpr;
+    }
+
+    const nextTransform = `translate3d(${(params.overlayLeftCss ?? 0).toFixed(2)}px, ${(params.overlayTopCss ?? 0).toFixed(2)}px, 0)`;
+    if (nextTransform !== this.lastOverlayTransform) {
+      this.lastOverlayTransform = nextTransform;
+      overlayCanvas.style.transform = nextTransform;
+    }
+
+    this.activeOverlayOwner = owner;
+    if (!this.overlayVisible) {
+      this.overlayVisible = true;
+      overlayCanvas.style.visibility = 'visible';
+      overlayCanvas.style.opacity = '1';
+    }
+
+    const canScissor =
+      typeof gl.scissor === 'function' &&
+      typeof gl.enable === 'function' &&
+      typeof gl.disable === 'function' &&
+      typeof gl.SCISSOR_TEST === 'number';
+
+    // WebGL y 轴向上：将目标段画布对齐至覆层左上角 (0, 0, pixelW, pixelH)，无需缩容或重排 CSS 盒。
+    const glBottomY = Math.max(0, overlayCanvas.height - pixelH);
+    if (canScissor) {
+      gl.disable(gl.SCISSOR_TEST);
+    }
+    gl.disable(gl.BLEND);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+
+    const scissor = computeDropletScissorBox(
+      params,
+      safeDpr,
+      0,
+      glBottomY,
+      overlayCanvas.width,
+      overlayCanvas.height,
+    );
+    if (scissor.w <= 0 || scissor.h <= 0) {
+      return true;
+    }
+
+    gl.viewport(0, glBottomY, pixelW, pixelH);
+    if (canScissor) {
+      gl.enable(gl.SCISSOR_TEST);
+      gl.scissor(scissor.x, scissor.y, scissor.w, scissor.h);
+    }
+
+    gl.useProgram(this.program);
+    if (this.vao) {
+      gl.bindVertexArray(this.vao);
+    }
+
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, slot.texInactive);
+    gl.uniform1i(uniforms.uSceneInactive, 0);
+
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, slot.texActive);
+    gl.uniform1i(uniforms.uSceneActive, 1);
+
+    gl.uniform2f(uniforms.uCanvasSize, params.canvasWidthCss, params.canvasHeightCss);
+    gl.uniform2f(uniforms.uDropletCenter, params.dropletCenterX, params.dropletCenterY);
+    gl.uniform2f(uniforms.uDropletHalfSize, params.dropletHalfW, params.dropletHalfH);
+    gl.uniform1f(uniforms.uCornerRadius, params.cornerRadius);
+
+    const hl = params.highlightRect;
+    if (hl) {
+      gl.uniform4f(uniforms.uHighlightRect, hl[0], hl[1], hl[2], hl[3]);
+      gl.uniform1f(uniforms.uHighlightMix, params.highlightMix ?? 1);
+    } else {
+      gl.uniform4f(uniforms.uHighlightRect, 0, 0, 0, 0);
+      gl.uniform1f(uniforms.uHighlightMix, 0);
+    }
+
+    gl.uniform1f(uniforms.uAlpha, params.alpha);
+    gl.uniform1f(uniforms.uLift, params.lift);
+    gl.uniform1f(uniforms.uMotionEnergy, params.motionEnergy);
+    gl.uniform2f(uniforms.uVelocityNorm, params.velocityNormX, params.velocityNormY);
+    gl.uniform1f(uniforms.uIntensityScale, resolveIntensityScale(params.intensity));
+
+    gl.uniform1f(uniforms.uIsDark, params.isDark ? 1 : 0);
+    gl.uniform1f(uniforms.uIsVdsf, params.isVdsf ? 1 : 0);
+    gl.uniform3f(
+      uniforms.uAccentRgb,
+      params.accentRgb[0],
+      params.accentRgb[1],
+      params.accentRgb[2],
+    );
+    gl.uniform1f(uniforms.uBevelRatio, params.bevelRatio);
+    gl.uniform1f(uniforms.uGlassThickness, params.glassThickness);
+    gl.uniform1f(uniforms.uDomeMagnify, params.domeMagnify);
+    gl.uniform1f(uniforms.uDispersionGain, params.dispersionGain);
+
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    this.pipelinePrewarmed = true;
+    return true;
+  }
+
+  dispose(): void {
+    this.activeOverlayOwner = null;
+    this.hideOverlayElement();
+    if (this.gl && !this.contextLost) {
+      for (const slot of this.textureSlots.values()) {
+        try {
+          this.gl.deleteTexture(slot.texInactive);
+          this.gl.deleteTexture(slot.texActive);
+        } catch {
+          // 忽略上下文失效异常
+        }
+      }
+      try {
+        if (this.vao) this.gl.deleteVertexArray(this.vao);
+        if (this.program) this.gl.deleteProgram(this.program);
+        getLoseContextExt(this.gl)?.loseContext?.();
+      } catch {
+        // 忽略二次释放异常
+      }
+    }
+    this.textureSlots.clear();
+    this.listeners.clear();
+    if (this.overlayCanvas) {
+      this.overlayCanvas.removeEventListener('webglcontextlost', this.handleContextLost, false);
+      this.overlayCanvas.removeEventListener(
+        'webglcontextrestored',
+        this.handleContextRestored,
+        false,
+      );
+      this.overlayCanvas.remove();
+      this.overlayCanvas = null;
+    }
+    this.gl = null;
+    this.program = null;
+    this.vao = null;
+    this.uniforms = null;
+    this.initialized = false;
+    this.pipelinePrewarmed = false;
+    this.contextLost = false;
+    this.lastOverlayDpr = 0;
+    this.lastOverlayTransform = '';
+  }
+}
+
+export const sharedLiquidGlassRenderer = new SharedLiquidGlassGlRenderer();
+
 /**
  * 单控件 WebGL2 光学渲染内核：
- * 封装 LRU 池获取、常驻 pinned 槽位保护、池驱逐自愈、双纹理上传、无屏障 120fps Uniform 渲染与零抛错降级。
+ * - 默认委托全局单例直出覆层 `sharedLiquidGlassRenderer`（整页 1 个直出 WebGL2 `<canvas>` + 0 次 `drawImage` 回读 + 紧凑 `gl.scissor`）；
+ * - 显式传入 `pool` 时直接绑定目标 `<canvas>` 渲染（供光学实验室专属直出上下文与池级单测使用）。
  */
 export class LiquidGlassGlEngine {
-  private readonly canvas: HTMLCanvasElement;
-  private readonly pool: LiquidGlassGlPool;
+  private readonly canvas: HTMLCanvasElement | null;
+  private readonly pool: LiquidGlassGlPool | null;
+  private readonly sharedRenderer: SharedLiquidGlassGlRenderer | null;
+  private readonly ownerToken = {};
   private readonly onContextRestored?: () => void;
   private readonly onEngineStateChange?: (engine: OpticalEngineKind, ready: boolean) => void;
   private readonly onCanvasResetNeeded?: () => void;
@@ -1067,9 +1997,10 @@ export class LiquidGlassGlEngine {
   };
 
   constructor(
-    canvas: HTMLCanvasElement,
+    canvas: HTMLCanvasElement | null,
     options?: {
       pool?: LiquidGlassGlPool;
+      sharedRenderer?: SharedLiquidGlassGlRenderer;
       pinned?: boolean;
       onContextRestored?: () => void;
       onEngineStateChange?: (engine: OpticalEngineKind, ready: boolean) => void;
@@ -1077,13 +2008,39 @@ export class LiquidGlassGlEngine {
     },
   ) {
     this.canvas = canvas;
-    this.pool = options?.pool ?? liquidGlassGlPool;
+    this.pool = options?.pool ?? null;
+    this.sharedRenderer = this.pool ? null : (options?.sharedRenderer ?? sharedLiquidGlassRenderer);
     this.pinned = options?.pinned ?? false;
     this.onContextRestored = options?.onContextRestored;
     this.onEngineStateChange = options?.onEngineStateChange;
     this.onCanvasResetNeeded = options?.onCanvasResetNeeded;
-    this.canvas.addEventListener('webglcontextlost', this.handleContextLost, false);
-    this.canvas.addEventListener('webglcontextrestored', this.handleContextRestored, false);
+
+    if (this.sharedRenderer) {
+      this.sharedRenderer.registerListener(this.ownerToken, {
+        onContextLost: () => {
+          if (this.destroyed) return;
+          this.texturesUploaded = false;
+          this.contextLost = true;
+          this._engine = 'css-fallback';
+          this._ready = false;
+          this.onEngineStateChange?.('css-fallback', false);
+        },
+        onContextRestored: () => {
+          if (this.destroyed) return;
+          this.contextLost = false;
+          this.texturesUploaded = false;
+          this.ensureAcquired(false);
+          this.onContextRestored?.();
+        },
+      });
+      if (this.sharedRenderer.isReady()) {
+        this._engine = 'webgl2';
+        this._ready = true;
+      }
+    } else if (this.canvas) {
+      this.canvas.addEventListener('webglcontextlost', this.handleContextLost, false);
+      this.canvas.addEventListener('webglcontextrestored', this.handleContextRestored, false);
+    }
   }
 
   get engine(): OpticalEngineKind {
@@ -1099,18 +2056,75 @@ export class LiquidGlassGlEngine {
   }
 
   get hasTextures(): boolean {
+    if (this.sharedRenderer) {
+      return this.texturesUploaded && this.sharedRenderer.hasUploadedTextures(this.ownerToken);
+    }
     return this.texturesUploaded;
+  }
+
+  isSharedPipelineWarm(): boolean {
+    return Boolean(this.sharedRenderer?.isPipelineWarm());
+  }
+
+  isReadyAndAcquired(): boolean {
+    if (this.destroyed || this.contextLost) return false;
+    if (this.sharedRenderer) {
+      if (!this.sharedRenderer.isReady()) return false;
+      if (!this._ready || this._engine !== 'webgl2') {
+        this._engine = 'webgl2';
+        this._ready = true;
+      }
+      return true;
+    }
+    if (!this._ready || !this.slot || !this.pool || !this.canvas) return false;
+    if (!this.pool.has(this.canvas)) return false;
+    if (typeof this.slot.gl.isContextLost === 'function' && this.slot.gl.isContextLost()) {
+      return false;
+    }
+    return true;
+  }
+
+  hasOtherActiveSlots(): boolean {
+    if (this.sharedRenderer) {
+      return this.sharedRenderer.hasAnyActiveOwner(this.ownerToken);
+    }
+    return this.pool && this.canvas ? this.pool.hasAnyActiveSlot(this.canvas) : false;
   }
 
   setPinned(pinned: boolean): void {
     this.pinned = pinned;
-    if (this.slot) {
+    if (this.sharedRenderer) {
+      this.sharedRenderer.setPinned(this.ownerToken, pinned);
+    } else if (this.slot && this.pool && this.canvas) {
       this.pool.setPinned(this.canvas, pinned);
     }
   }
 
   ensureAcquired(active = false): boolean {
     if (this.destroyed || this.contextLost) return false;
+    if (this.sharedRenderer) {
+      const ok = this.sharedRenderer.ensureReady();
+      if (ok) {
+        this.sharedRenderer.markActive(this.ownerToken, active);
+        this.sharedRenderer.setPinned(this.ownerToken, this.pinned);
+        const changed = this._engine !== 'webgl2' || !this._ready;
+        this._engine = 'webgl2';
+        this._ready = true;
+        if (changed) {
+          this.onEngineStateChange?.('webgl2', true);
+        }
+        return true;
+      }
+      const changed = this._engine !== 'css-fallback' || this._ready;
+      this._engine = 'css-fallback';
+      this._ready = false;
+      if (changed) {
+        this.onEngineStateChange?.('css-fallback', false);
+      }
+      return false;
+    }
+
+    if (!this.pool || !this.canvas) return false;
     if (this.slot && this.pool.has(this.canvas)) {
       this.pool.markActive(this.canvas, active);
       return true;
@@ -1168,19 +2182,89 @@ export class LiquidGlassGlEngine {
   }
 
   setActive(active: boolean): void {
-    if (this.slot) {
+    if (this.sharedRenderer) {
+      this.sharedRenderer.markActive(this.ownerToken, active);
+    } else if (this.slot && this.pool && this.canvas) {
       this.pool.markActive(this.canvas, active);
     }
   }
 
   /**
+   * 释放当前控件持有的场景纹理显存并保持 WebGL2 上下文存活（0 上下文丢失）。
+   */
+  releaseTextures(): boolean {
+    if (this.destroyed) return false;
+    this.texturesUploaded = false;
+    if (this.sharedRenderer) {
+      return this.sharedRenderer.releaseOwnerTextures(this.ownerToken);
+    }
+    if (!this.slot) return false;
+    const { gl, texInactive, texActive } = this.slot;
+    try {
+      shrinkTextureTo1x1(gl, gl.TEXTURE0, texInactive);
+      shrinkTextureTo1x1(gl, gl.TEXTURE1, texActive);
+      this.slot.texInactiveWidth = 1;
+      this.slot.texInactiveHeight = 1;
+      this.slot.texActiveWidth = 1;
+      this.slot.texActiveHeight = 1;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * 视图进入后台隐藏态时主动收缩独立 WebGL2 帧缓冲与场景纹理至 1×1，
+   * 归还 @2x/@3x IOSurface 显存而不触发 `loseContext`（保持 0 丢失与零着色器重编译）。
+   */
+  releaseBackingStore(): boolean {
+    if (this.destroyed) return false;
+    this.setActive(false);
+    const releasedTex = this.releaseTextures();
+    if (!this.sharedRenderer && this.slot && this.canvas) {
+      const { gl } = this.slot;
+      const lost = typeof gl.isContextLost === 'function' && gl.isContextLost();
+      if (this.canvas.width !== 1) this.canvas.width = 1;
+      if (this.canvas.height !== 1) this.canvas.height = 1;
+      if (!lost) {
+        try {
+          if (typeof gl.disable === 'function' && typeof gl.SCISSOR_TEST === 'number') {
+            gl.disable(gl.SCISSOR_TEST);
+          }
+          gl.viewport(0, 0, 1, 1);
+          gl.clearColor(0, 0, 0, 0);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+        } catch {
+          // 忽略上下文失效异常
+        }
+      }
+      return true;
+    }
+    return releasedTex;
+  }
+
+  /**
    * 在不可见空闲态触发一次 1×1 轻量管线提交（零 `gl.getError()` 同步屏障），
    * 让 ANGLE Metal / WKWebView 提前将着色器编译进入后台管线缓存；
-   * 传入目标像素尺寸时一并预分配背缓冲，消除首次点击时的 IOSurface 重分配卡顿。
+   * 单例共享模式下整页仅执行一次预热，后续所有控件立即可用。
    */
   prewarmPipeline(targetWidthPx?: number, targetHeightPx?: number): boolean {
     if (this.destroyed || this.contextLost) return false;
-    if (!this.ensureAcquired(false) || !this.slot) return false;
+    if (this.sharedRenderer) {
+      const ok = this.sharedRenderer.prewarmPipeline(
+        this.ownerToken,
+        targetWidthPx,
+        targetHeightPx,
+      );
+      if (ok) {
+        const changed = this._engine !== 'webgl2' || !this._ready;
+        this._engine = 'webgl2';
+        this._ready = true;
+        if (changed) this.onEngineStateChange?.('webgl2', true);
+      }
+      return ok;
+    }
+    if (!this.ensureAcquired(false) || !this.slot || !this.pool || !this.canvas) return false;
 
     const { gl, program, vao, texInactive, texActive, uniforms } = this.slot;
     try {
@@ -1242,11 +2326,26 @@ export class LiquidGlassGlEngine {
   }
 
   uploadDualTextures(inactiveSource: TexImageSource, activeSource: TexImageSource): boolean {
+    if (this.sharedRenderer) {
+      if (!this.ensureAcquired(true)) return false;
+      const ok = this.sharedRenderer.uploadDualTextures(
+        this.ownerToken,
+        inactiveSource,
+        activeSource,
+        this.pinned,
+      );
+      if (ok) {
+        this.texturesUploaded = true;
+      } else {
+        this._glErrors += 1;
+      }
+      return ok;
+    }
     if (!this.ensureAcquired(true) || !this.slot) return false;
     const slot = this.slot;
     const { gl, texInactive, texActive } = slot;
     try {
-      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
+      setUnpackPremultiplyAlphaFalse(gl);
       const nextInactive = uploadTextureInPlaceOrAllocate(
         gl,
         gl.TEXTURE0,
@@ -1282,11 +2381,21 @@ export class LiquidGlassGlEngine {
    * 尺寸未变时复用既有显存走 `texSubImage2D` 零重分配。
    */
   uploadSingleTexture(source: TexImageSource): boolean {
+    if (this.sharedRenderer) {
+      if (!this.ensureAcquired(true)) return false;
+      const ok = this.sharedRenderer.uploadSingleTexture(this.ownerToken, source, this.pinned);
+      if (ok) {
+        this.texturesUploaded = true;
+      } else {
+        this._glErrors += 1;
+      }
+      return ok;
+    }
     if (!this.ensureAcquired(true) || !this.slot) return false;
     const slot = this.slot;
     const { gl, texInactive } = slot;
     try {
-      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
+      setUnpackPremultiplyAlphaFalse(gl);
       const nextInactive = uploadTextureInPlaceOrAllocate(
         gl,
         gl.TEXTURE0,
@@ -1308,7 +2417,15 @@ export class LiquidGlassGlEngine {
 
   renderFrame(params: LiquidGlassFrameParams): boolean {
     if (this.destroyed || this.contextLost) return false;
-    if (!this.ensureAcquired(params.alpha > 0.001) || !this.slot) return false;
+    if (this.sharedRenderer) {
+      if (!this.ensureAcquired(params.alpha > 0.001)) return false;
+      const ok = this.sharedRenderer.renderDirectOverlay(this.ownerToken, params, this.pinned);
+      if (!ok) {
+        this._glErrors += 1;
+      }
+      return ok;
+    }
+    if (!this.ensureAcquired(params.alpha > 0.001) || !this.slot || !this.canvas) return false;
 
     const { gl, program, vao, texInactive, texActive, uniforms } = this.slot;
     const safeDpr = Math.max(1, Math.min(MAX_DEVICE_PIXEL_RATIO, params.dpr || 1));
@@ -1320,6 +2437,15 @@ export class LiquidGlassGlEngine {
       this.canvas.height = pixelH;
     }
 
+    const canScissor =
+      typeof gl.scissor === 'function' &&
+      typeof gl.enable === 'function' &&
+      typeof gl.disable === 'function' &&
+      typeof gl.SCISSOR_TEST === 'number';
+
+    if (canScissor) {
+      gl.disable(gl.SCISSOR_TEST);
+    }
     gl.viewport(0, 0, pixelW, pixelH);
     gl.disable(gl.BLEND);
     gl.clearColor(0, 0, 0, 0);
@@ -1327,6 +2453,15 @@ export class LiquidGlassGlEngine {
 
     if (params.alpha <= 0.001) {
       return true;
+    }
+
+    const scissor = computeDropletScissorBox(params, safeDpr, 0, 0, pixelW, pixelH);
+    if (scissor.w <= 0 || scissor.h <= 0) {
+      return true;
+    }
+    if (canScissor) {
+      gl.enable(gl.SCISSOR_TEST);
+      gl.scissor(scissor.x, scissor.y, scissor.w, scissor.h);
     }
 
     gl.useProgram(program);
@@ -1383,13 +2518,288 @@ export class LiquidGlassGlEngine {
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
-    this.canvas.removeEventListener('webglcontextlost', this.handleContextLost, false);
-    this.canvas.removeEventListener('webglcontextrestored', this.handleContextRestored, false);
-    this.pool.release(this.canvas);
+    if (this.sharedRenderer) {
+      this.sharedRenderer.unregisterOwner(this.ownerToken);
+    } else if (this.canvas) {
+      this.canvas.removeEventListener('webglcontextlost', this.handleContextLost, false);
+      this.canvas.removeEventListener('webglcontextrestored', this.handleContextRestored, false);
+      this.pool?.release(this.canvas);
+    }
     this.slot = null;
     this.evictedLoseExt = null;
     this.texturesUploaded = false;
     this._ready = false;
+  }
+}
+
+/**
+ * 可取消的双帧 `requestAnimationFrame` 延后调度器：
+ * 将 `data-scheme` / `data-theme` / `data-glass` 切换引发的 WebGL2 `sceneDirty` 纹理重捕推迟 2 帧，
+ * 让全页 CSS 令牌重绘与 GPU `texSubImage2D` 纹理上传错开 VSync 截止时间。
+ */
+export function scheduleDoubleRafTask(cb: () => void): () => void {
+  if (typeof requestAnimationFrame !== 'function') {
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (!cancelled) cb();
+    });
+    return () => {
+      cancelled = true;
+    };
+  }
+  let cancelled = false;
+  let raf1Id: number | null = null;
+  let raf2Id: number | null = null;
+  raf1Id = requestAnimationFrame(() => {
+    raf1Id = null;
+    if (cancelled) return;
+    raf2Id = requestAnimationFrame(() => {
+      raf2Id = null;
+      if (!cancelled) cb();
+    });
+  });
+  return () => {
+    cancelled = true;
+    if (raf1Id !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(raf1Id);
+      raf1Id = null;
+    }
+    if (raf2Id !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(raf2Id);
+      raf2Id = null;
+    }
+  };
+}
+
+export interface TrackOverlayGeometry {
+  bleed: CanvasBleedMetrics;
+  canvasCssW: number;
+  canvasCssH: number;
+  overlayLeftCss: number;
+  overlayTopCss: number;
+  clipRect: { left: number; top: number; right: number; bottom: number } | null;
+}
+
+/**
+ * 测量目标分段轨道及其最近滚动祖先裁剪边界，产出直出 WebGL2 覆层定位与安全溢血几何。
+ */
+export function measureTrackOverlayGeometry(
+  track: HTMLElement,
+  variant: DropletMotionProfile,
+  orientation: 'horizontal' | 'vertical',
+): TrackOverlayGeometry | null {
+  const trackRect = track.getBoundingClientRect();
+  if (trackRect.width <= 0 || trackRect.height <= 0) return null;
+  const viewportW =
+    typeof window !== 'undefined' ? window.innerWidth || document.documentElement.clientWidth : 0;
+  const scrollContainer = findNearestScrollContainer(track);
+  const bleed = computeSafeBleed(trackRect, viewportW, variant, orientation, scrollContainer);
+  let clipRect: { left: number; top: number; right: number; bottom: number } | null = null;
+  if (scrollContainer) {
+    const r = scrollContainer.getBoundingClientRect();
+    const cLeft = scrollContainer.clientLeft || 0;
+    const cTop = scrollContainer.clientTop || 0;
+    const innerW = scrollContainer.clientWidth > 0 ? scrollContainer.clientWidth : r.width;
+    const innerH = scrollContainer.clientHeight > 0 ? scrollContainer.clientHeight : r.height;
+    clipRect = {
+      left: r.left + cLeft,
+      top: r.top + cTop,
+      right: r.left + cLeft + innerW,
+      bottom: r.top + cTop + innerH,
+    };
+  }
+  return {
+    bleed,
+    canvasCssW: Math.max(1, Math.round(trackRect.width + bleed.bleedLeft + bleed.bleedRight)),
+    canvasCssH: Math.max(1, Math.round(trackRect.height + bleed.bleedTop + bleed.bleedBottom)),
+    overlayLeftCss: trackRect.left - bleed.bleedLeft,
+    overlayTopCss: trackRect.top - bleed.bleedTop,
+    clipRect,
+  };
+}
+
+/**
+ * 读取分段控件滑块圆角半径（dock 变体恒为全圆胶囊 9999px）。
+ */
+export function resolveTrackCornerRadiusPx(
+  track: HTMLElement,
+  variant: DropletMotionProfile,
+): number {
+  if (variant === 'dock') return 9999;
+  if (typeof window === 'undefined' || typeof getComputedStyle !== 'function') return 12;
+  const target = track.querySelector('.lg-seg-thumb') ?? track;
+  const parsed = Number.parseFloat(getComputedStyle(target).borderTopLeftRadius || '12');
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 12;
+}
+
+/**
+ * 先延迟 2 个 VSync 帧再按需让位给活跃飞行槽位执行场景纹理重捕，返回统一的幂等取消句柄。
+ */
+export function scheduleDeferredGlRecapture(options: {
+  canRun: () => boolean;
+  isBusy: () => boolean;
+  onCapture: () => void;
+  onDone: () => void;
+}): () => void {
+  let idleCancel: (() => void) | null = null;
+  const cancelDoubleRaf = scheduleDoubleRafTask(() => {
+    if (!options.canRun()) {
+      options.onDone();
+      return;
+    }
+    if (options.isBusy()) {
+      idleCancel = scheduleIdleTask(
+        () => {
+          idleCancel = null;
+          options.onDone();
+          if (options.canRun() && !options.isBusy()) {
+            options.onCapture();
+          }
+        },
+        950,
+        240,
+      );
+      return;
+    }
+    options.onDone();
+    options.onCapture();
+  });
+  return () => {
+    cancelDoubleRaf();
+    idleCancel?.();
+    idleCancel = null;
+  };
+}
+
+/**
+ * 安排空闲回调（优先 `requestIdleCallback`，降级 `setTimeout`），返回幂等取消句柄。
+ */
+export function scheduleIdleTask(
+  cb: () => void,
+  timeoutMs: number,
+  fallbackDelayMs: number,
+): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const win = window as Window & {
+    requestIdleCallback?: (fn: () => void, opts?: { timeout?: number }) => number;
+    cancelIdleCallback?: (id: number) => void;
+  };
+  if (typeof win.requestIdleCallback === 'function') {
+    const id = win.requestIdleCallback(cb, { timeout: timeoutMs });
+    return () => {
+      win.cancelIdleCallback?.(id);
+    };
+  }
+  const timer = setTimeout(cb, fallbackDelayMs);
+  return () => {
+    clearTimeout(timer);
+  };
+}
+
+/**
+ * 液滴画布遥测边沿门控器：
+ * 仅在活跃状态切换边沿、起飞中段检查点或显著峰值推进时向外透传遥测，
+ * 并缓存 `<canvas>` 属性值消除每帧重复 DOM dataset 写入。
+ */
+export class DropletTelemetryGate {
+  private lastGlActive = false;
+  private activeFlightFrames = 0;
+  private reportedHighAlpha = false;
+  private peakReportedScaleX = 1;
+  private peakReportedScaleY = 1;
+  private peakReportedDispersion = 0;
+  private lastCanvasEngine: OpticalEngineKind | '' = '';
+  private lastCanvasReady = '';
+  private lastCanvasErrors = '';
+
+  get isGlActive(): boolean {
+    return this.lastGlActive;
+  }
+
+  resetCanvasCache(): void {
+    this.lastCanvasEngine = '';
+    this.lastCanvasReady = '';
+    this.lastCanvasErrors = '';
+  }
+
+  syncCanvasEngineMeta(
+    canvasEl: HTMLCanvasElement | null,
+    engineKind: OpticalEngineKind,
+    glReady: boolean,
+    glErrors: number,
+  ): void {
+    if (!canvasEl) return;
+    const readyStr = glReady ? '1' : '0';
+    const errStr = String(glErrors);
+    if (this.lastCanvasEngine !== engineKind) {
+      this.lastCanvasEngine = engineKind;
+      canvasEl.dataset.opticalEngine = engineKind;
+    }
+    if (this.lastCanvasReady !== readyStr) {
+      this.lastCanvasReady = readyStr;
+      canvasEl.dataset.glReady = readyStr;
+    }
+    if (this.lastCanvasErrors !== errStr) {
+      this.lastCanvasErrors = errStr;
+      canvasEl.dataset.glErrors = errStr;
+    }
+  }
+
+  step(
+    canvasEl: HTMLCanvasElement | null,
+    params: {
+      engineKind: OpticalEngineKind;
+      glReady: boolean;
+      glErrors: number;
+      glActive: boolean;
+      alpha: number;
+      scaleX: number;
+      scaleY: number;
+      dispersionGain: number;
+      forceEmit?: boolean;
+    },
+  ): boolean {
+    const activeChanged = params.glActive !== this.lastGlActive;
+    let shouldEmit = Boolean(params.forceEmit) || activeChanged;
+
+    if (params.glActive) {
+      this.activeFlightFrames += 1;
+      const crossedHighAlpha = !this.reportedHighAlpha && params.alpha > 0.5;
+      const scaleXAdvanced = params.scaleX > this.peakReportedScaleX + 0.03;
+      const scaleYAdvanced = params.scaleY > this.peakReportedScaleY + 0.03;
+      const dispersionAdvanced = params.dispersionGain > this.peakReportedDispersion + 0.12;
+      const midflightCheckpoint = this.activeFlightFrames === 3;
+      if (
+        activeChanged ||
+        crossedHighAlpha ||
+        scaleXAdvanced ||
+        scaleYAdvanced ||
+        dispersionAdvanced ||
+        midflightCheckpoint
+      ) {
+        shouldEmit = true;
+        if (params.alpha > 0.5) this.reportedHighAlpha = true;
+        if (params.scaleX > this.peakReportedScaleX) this.peakReportedScaleX = params.scaleX;
+        if (params.scaleY > this.peakReportedScaleY) this.peakReportedScaleY = params.scaleY;
+        if (params.dispersionGain > this.peakReportedDispersion) {
+          this.peakReportedDispersion = params.dispersionGain;
+        }
+      }
+    } else {
+      this.activeFlightFrames = 0;
+      this.reportedHighAlpha = false;
+      this.peakReportedScaleX = 1;
+      this.peakReportedScaleY = 1;
+      this.peakReportedDispersion = 0;
+    }
+
+    this.lastGlActive = params.glActive;
+
+    if (canvasEl && activeChanged) {
+      canvasEl.dataset.glActive = params.glActive ? '1' : '0';
+    }
+    this.syncCanvasEngineMeta(canvasEl, params.engineKind, params.glReady, params.glErrors);
+    return shouldEmit;
   }
 }
 

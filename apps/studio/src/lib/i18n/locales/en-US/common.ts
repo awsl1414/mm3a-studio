@@ -7,7 +7,7 @@ export const common = {
   brandBadgeAriaLabel: 'MM3A Studio Badge',
   mainWindowTitle: 'MM3A Studio — MOONDROP Active Monitor Hub',
   popoverWindowTitle: 'MM3A Quick Control',
-  mascotWindowTitle: 'Starlight Mia — Desktop Companion',
+  mascotWindowTitle: 'Desktop Companion — MM3A Studio',
   mainNavAriaLabel: 'Main Navigation',
   mobileNavAriaLabel: 'Mobile Bottom Navigation',
   navGroups: {
@@ -34,6 +34,7 @@ export const common = {
     input: 'Input',
     transport: 'Transport',
     retry: 'Retry',
+    refresh: 'Refresh Status',
     goToFirmware: 'Open Firmware',
     authorizeUsb: 'Authorize USB',
     standby: 'Standby',
@@ -103,7 +104,7 @@ export const common = {
     transports: {
       usb: 'USB',
       ble: 'Bluetooth',
-      usbAndBle: 'USB + BLE',
+      usbAndBle: 'USB + Bluetooth',
       preview: 'Preview',
       offline: 'Offline',
     },
@@ -360,6 +361,8 @@ export const common = {
   notices: {
     snapshotRefreshed: 'Device status refreshed',
     inputSwitched: (label: string) => `Switched to ${label}`,
+    usbKeepBleAutoEnabled:
+      'Auto-enabled "Keep Bluetooth in USB Mode" to prevent disconnect when switching to USB over Bluetooth',
     volumeStepped: (deltaText: string, volume: number) => `Volume ${deltaText} (step ${volume})`,
     muted: 'Muted',
     unmuted: 'Unmuted',

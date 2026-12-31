@@ -199,6 +199,11 @@ fn spawn_native_hotplug_watcher(
                     if runtime.is_ota_in_progress() {
                         continue;
                     }
+                    let (has_hid, has_ble) = runtime.controller().transport_status().await;
+                    if (has_hid || has_ble) && mm3a_core::session::should_backoff_background_poll()
+                    {
+                        continue;
+                    }
                     tick_count = tick_count.wrapping_add(1);
                     let allow_ble_scan = tick_count.is_multiple_of(BLE_SCAN_EVERY_TICKS);
                     let changed = refresh_native_transports(

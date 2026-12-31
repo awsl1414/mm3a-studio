@@ -11,7 +11,8 @@ import {
 } from '@lucide/svelte';
 import { Popover } from 'bits-ui';
 import { FIRMWARE_TRACKS } from '../lib/constants';
-import { deviceStore, i18nStore, otaStore } from '../lib/stores';
+import { deviceStore, otaStore } from '../lib/stores';
+import { useViewI18n } from '../lib/view-active-context';
 import { KeyValueRow, LiquidGlassSegment } from './ui';
 
 const previewTrackItems = FIRMWARE_TRACKS.map((track) => ({ id: track }));
@@ -19,8 +20,10 @@ const previewTrackItems = FIRMWARE_TRACKS.map((track) => ({ id: track }));
 let popoverOpen = $state(false);
 let retrying = $state(false);
 
-let m = $derived(i18nStore.m);
+const viewI18n = useViewI18n();
+let m = $derived(viewI18n.m);
 let isOnline = $derived(deviceStore.isOnline);
+let shouldShowRetry = $derived(!isOnline || Boolean(deviceStore.hardwareError));
 let isStock = $derived(deviceStore.showStockFlashGuard);
 let isFirmwareSection = $derived(deviceStore.activeSection === 'firmware');
 let isOtaNavLocked = $derived(otaStore.isOtaActive || otaStore.isPostCommitHolding);
@@ -161,46 +164,47 @@ function handleAuthorizeLinuxUsb(): void {
       <Popover.Content
         side="bottom"
         align="end"
-        sideOffset={8}
+        sideOffset={10}
+        strategy="fixed"
         collisionPadding={12}
         data-testid="connection-detail-popover"
-        class="studio-surface-glass studio-glass-floating z-50 w-[296px] max-w-[calc(100vw-1.5rem)] space-y-3 rounded-[var(--studio-radius-card)] border border-[var(--studio-card-border)] bg-studio-panel/96 p-3.5 text-xs text-studio-ink shadow-2xl outline-none"
+        class="studio-surface-glass studio-glass-floating z-50 w-[320px] max-w-[calc(100vw-1.5rem)] space-y-3 rounded-[var(--studio-radius-card)] border border-[var(--studio-card-border)] bg-studio-panel/96 p-3.5 text-xs text-studio-ink shadow-2xl outline-none"
       >
-        <div class="flex items-start justify-between gap-2">
-          <div class="min-w-0">
-            <p class="truncate text-xs font-semibold text-studio-ink">
+        <div class="space-y-1">
+          <div class="flex items-center justify-between gap-2">
+            <p class="min-w-0 truncate text-xs font-semibold text-studio-ink">
               {isOnline ? deviceStore.snapshot.deviceName : 'MOONDROP MM3A'}
             </p>
-            <p class="mt-0.5 text-[11px] leading-snug text-studio-muted">
-              {isOnline ? trackCopy.summary : offlineGuidance}
-            </p>
-          </div>
-          <span
-            class={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
-              statusTone === 'denied'
-                ? 'border-accent-amber/45 bg-accent-amber/12 text-accent-amber'
-                : isOnline
-                  ? 'border-accent-emerald/45 bg-accent-emerald/12 text-accent-emerald'
-                  : 'border-[var(--studio-card-border)] bg-studio-surface text-studio-muted'
-            }`}
-          >
             <span
-              class={`h-1.5 w-1.5 rounded-full ${
+              class={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
                 statusTone === 'denied'
-                  ? 'bg-accent-amber'
+                  ? 'border-accent-amber/45 bg-accent-amber/12 text-accent-amber'
                   : isOnline
-                    ? 'bg-accent-emerald'
-                    : 'bg-studio-subtle'
+                    ? 'border-accent-emerald/45 bg-accent-emerald/12 text-accent-emerald'
+                    : 'border-[var(--studio-card-border)] bg-studio-surface text-studio-muted'
               }`}
-            ></span>
-            <span>
-              {linuxUsbDenied
-                ? m.common.connectionSheet.linuxUsbDenied
-                : isOnline
-                  ? m.common.connection.connected
-                  : m.common.connection.disconnected}
+            >
+              <span
+                class={`h-1.5 w-1.5 rounded-full ${
+                  statusTone === 'denied'
+                    ? 'bg-accent-amber'
+                    : isOnline
+                      ? 'bg-accent-emerald'
+                      : 'bg-studio-subtle'
+                }`}
+              ></span>
+              <span>
+                {linuxUsbDenied
+                  ? m.common.connectionSheet.linuxUsbDenied
+                  : isOnline
+                    ? m.common.connection.connected
+                    : m.common.connection.disconnected}
+              </span>
             </span>
-          </span>
+          </div>
+          <p class="text-[11px] leading-snug text-studio-muted">
+            {isOnline ? trackCopy.summary : offlineGuidance}
+          </p>
         </div>
 
         <div class="space-y-1.5 rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border-soft)] bg-studio-surface/80 px-3 py-2">
@@ -246,7 +250,9 @@ function handleAuthorizeLinuxUsb(): void {
             {:else}
               <RefreshCw class="h-3.5 w-3.5 text-accent-cyan" />
             {/if}
-            <span>{m.common.connectionSheet.retry}</span>
+            <span>
+              {shouldShowRetry ? m.common.connectionSheet.retry : m.common.connectionSheet.refresh}
+            </span>
           </button>
 
           <button

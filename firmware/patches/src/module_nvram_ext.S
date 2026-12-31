@@ -167,13 +167,11 @@ v2_acm_reapply_balance:
 
 .section .cave_c12_vol, "ax"
 
-/* 6. 原子静音写助手（同步 0x6200C、SYS+0x81 与 stock_uac_mute） */
+/* 6. 原子静音写助手（对齐原厂 SET_CUR Mute 0x1000CE28：同步 0x6200C 后尾调 stock_uac_mute，由 0x100246E0/0x10024716 原子维护 0x4E575 bit1 与 0x4E56D） */
 .globl v2_apply_mute
 v2_apply_mute:
     lui  a5, 0x62
     sb   a0, 0x00c(a5)
-    lui  a5, SYS_HI
-    sb   a0, SPK_MUTE_LO(a5)
     j    stock_uac_mute
 
 /* 7. 统一音量/原子相对步进/原子静音翻转处理器（HID 0x24 与 GAIA F31 op 0x04 共用）
@@ -262,10 +260,8 @@ v2_apply_vol:
     c.beqz a4, .Lv_ok
 5:
     lui  a5, SYS_HI
-    lbu  a4, SPK_MUTE_LO(a5)
-    lui  a5, 0x62
-    lbu  a5, 0x00c(a5)
-    c.or a4, a5
+    lbu  a4, SYS_FLAGS_LO(a5)
+    c.andi a4, SYS_MUTE_BIT
     c.beqz a4, .Lv_ok
     c.li a0, 0
     c.jal v2_apply_mute
@@ -291,10 +287,8 @@ v2_apply_vol:
     c.li a4, 2
     bne  a0, a4, v2_apply_mute
     lui  a5, SYS_HI
-    lbu  a4, SPK_MUTE_LO(a5)
-    lui  a5, 0x62
-    lbu  a5, 0x00c(a5)
-    c.or a4, a5
+    lbu  a4, SYS_FLAGS_LO(a5)
+    c.andi a4, SYS_MUTE_BIT
     seqz a0, a4
     c.j  v2_apply_mute
 

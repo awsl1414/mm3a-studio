@@ -1902,7 +1902,7 @@ fn build_offline_patch_fot_enforces_stock_125_baseline_and_uses_full_builtin_bun
         assert_eq!(built.sha256, expected_sha);
         assert_eq!(
             built.sha256,
-            "1c895cb748b977ed4249d1307f2081187ed31e19dad3f14ce3946e5848744489"
+            "425d3ffae3f9274bd638ccdb76d4c29ec9b879b9a104be63ef482bbcdec02430"
         );
     }
 
@@ -5999,4 +5999,249 @@ async fn user_control_write_triggers_background_poll_backoff_window() {
     assert!(after_ms >= before_ms);
     assert!(after_ms > 0);
     assert!(mm3a_core::session::should_backoff_background_poll());
+}
+
+#[tokio::test]
+async fn pure_ble_usb_switch_sets_keepalive_flag_and_disconnect_exits_zombie_state() {
+    use mm3a_core::{ControllerTiming, InMemoryPreferenceStore, Mm3aController};
+    use mm3a_protocol::V2_FLAG_USB_KEEPALIVE;
+    use mm3a_transport::{BleTransport, InMemoryMockTransport};
+
+    let ble_mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full));
+    let ctrl = Arc::new(Mm3aController::with_timing(
+        None,
+        Some(ble_mock.clone()),
+        ControllerTiming::fast_for_tests(),
+    ));
+    let state = StudioState::production(
+        Arc::new(InMemoryPreferenceStore::default()),
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        Some(ctrl.clone()),
+        None,
+        std::env::temp_dir().join("mm3a-test-offline-builds"),
+    );
+
+    let initial = state.refresh_snapshot_async().await.unwrap();
+    assert!(initial.connected);
+    assert!(!initial.can_control_off_timer);
+    assert_eq!(initial.boot_config.v2_flags & V2_FLAG_USB_KEEPALIVE, 0);
+
+    // 1. 纯 BLE 切至 USB DAC：自动开启 V2_FLAG_USB_KEEPALIVE 并反映在最新快照中。
+    let after_usb = state
+        .set_input_source_async(InputSource::Usb)
+        .await
+        .unwrap();
+    assert_eq!(after_usb.input_source, InputSource::Usb);
+    assert_ne!(after_usb.boot_config.v2_flags & V2_FLAG_USB_KEEPALIVE, 0);
+
+    // 2. 模拟真实 BLE 断连：下一次切源失败且必须立刻收敛为离线态，严禁滞留 connected=true 僵尸态。
+    BleTransport::disconnect(&*ble_mock).await.unwrap();
+    let rev_before_disconnect = state.snapshot().unwrap().revision;
+    let err = state
+        .set_input_source_async(InputSource::Aux)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err.code, ErrorCode::DeviceNotFound | ErrorCode::TransportIo),
+        "BLE 断开后切源必须明确报错而非静默假写，实际为 {:?}",
+        err.code
+    );
+
+    let after_disconnect = state.snapshot().unwrap();
+    assert!(
+        !after_disconnect.connected,
+        "BLE 真实断连后缓存快照必须立即转为 connected=false，杜绝僵尸 UI"
+    );
+    assert_eq!(after_disconnect.transport_mode, "disconnected");
+    assert!(after_disconnect.revision > rev_before_disconnect);
+    assert_eq!(ctrl.transport_status().await, (false, false));
+}
+
+#[tokio::test]
+async fn identical_visual_preferences_short_circuit_without_disk_write_or_revision_bump() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingPreferenceStore {
+        saved: std::sync::Mutex<mm3a_core::StudioPreferences>,
+        save_count: AtomicUsize,
+    }
+
+    impl mm3a_core::PreferenceStore for CountingPreferenceStore {
+        fn load(&self) -> Result<mm3a_core::StudioPreferences, mm3a_core::PreferenceError> {
+            Ok(self.saved.lock().expect("saved lock").clone())
+        }
+
+        fn save(
+            &self,
+            prefs: &mm3a_core::StudioPreferences,
+        ) -> Result<(), mm3a_core::PreferenceError> {
+            *self.saved.lock().expect("saved lock") = prefs.clone();
+            self.save_count.fetch_add(1, Ordering::AcqRel);
+            Ok(())
+        }
+    }
+
+    let store = Arc::new(CountingPreferenceStore {
+        saved: std::sync::Mutex::new(mm3a_core::StudioPreferences::default()),
+        save_count: AtomicUsize::new(0),
+    });
+    let state = StudioState::with_preference_store(
+        Arc::clone(&store) as Arc<dyn mm3a_core::PreferenceStore>
+    );
+    let initial = state.snapshot().unwrap();
+
+    let noop = state
+        .set_visual_preferences_with_change_async(initial.preferences.clone())
+        .await
+        .unwrap();
+    assert!(!noop.changed);
+    assert_eq!(noop.snapshot.revision, initial.revision);
+    assert_eq!(store.save_count.load(Ordering::Acquire), 0);
+
+    let noop_tray = state
+        .set_minimize_to_tray_with_change_async(initial.preferences.minimize_to_tray)
+        .await
+        .unwrap();
+    assert!(!noop_tray.changed);
+    assert_eq!(noop_tray.snapshot.revision, initial.revision);
+    assert_eq!(store.save_count.load(Ordering::Acquire), 0);
+
+    let mut modified = initial.preferences.clone();
+    modified.theme = StudioTheme::StarlightMonitor;
+    let applied = state
+        .set_visual_preferences_with_change_async(modified.clone())
+        .await
+        .unwrap();
+    assert!(applied.changed);
+    assert_eq!(applied.snapshot.revision, initial.revision + 1);
+    assert_eq!(store.save_count.load(Ordering::Acquire), 1);
+
+    let second_noop = state
+        .set_visual_preferences_with_change_async(modified)
+        .await
+        .unwrap();
+    assert!(!second_noop.changed);
+    assert_eq!(second_noop.snapshot.revision, applied.snapshot.revision);
+    assert_eq!(store.save_count.load(Ordering::Acquire), 1);
+}
+
+#[test]
+fn vu_only_snapshot_updates_emit_lightweight_channel_without_revision_bump() {
+    use mm3a_protocol::StereoVuTelemetry;
+
+    let state = StudioState::with_track(FirmwareTrack::V2Full);
+    let vu_events: Arc<std::sync::Mutex<Vec<Option<StereoVuTelemetry>>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    let vu_events_cb = Arc::clone(&vu_events);
+    state.set_vu_notifier(Arc::new(move |vu| {
+        vu_events_cb.lock().expect("vu events lock").push(vu);
+    }));
+
+    let rev0 = state.snapshot().unwrap().revision;
+    let vu_a = StereoVuTelemetry {
+        left_peak: 1200,
+        right_peak: 1400,
+        average_peak: 1300,
+        sample_rate_hz: Some(96_000),
+        clipping: false,
+        bt_state: None,
+        bt_codec: None,
+        bt_latency_ms: None,
+        bt_game_mode: None,
+        bt_link_count: None,
+        max_peq_bands: None,
+        ext_cap_bits: None,
+    };
+    let snap1 = state
+        .apply_or_keep_snapshot(|snap| {
+            snap.vu = Some(vu_a);
+        })
+        .unwrap();
+    assert_eq!(snap1.revision, rev0, "纯 VU 变化不得递增主快照 revision");
+    assert_eq!(snap1.vu, Some(vu_a));
+    assert_eq!(state.snapshot().unwrap().vu, Some(vu_a));
+    assert_eq!(vu_events.lock().expect("vu events").len(), 1);
+
+    // 重复相同 VU 电平不得产生冗余推送
+    let snap2 = state
+        .apply_or_keep_snapshot(|snap| {
+            snap.vu = Some(vu_a);
+        })
+        .unwrap();
+    assert_eq!(snap2.revision, rev0);
+    assert_eq!(vu_events.lock().expect("vu events").len(), 1);
+
+    // 非 VU 字段变化才递增 revision
+    let snap3 = state
+        .apply_or_keep_snapshot(|snap| {
+            snap.muted = !snap.muted;
+        })
+        .unwrap();
+    assert_eq!(snap3.revision, rev0 + 1);
+}
+
+#[test]
+fn idempotent_mutate_commands_do_not_bump_revision() {
+    let state = StudioState::with_track(FirmwareTrack::V2Full);
+    let first = state.set_mute(true).unwrap();
+    let rev_after_first = first.revision;
+    assert!(first.muted);
+
+    let repeated = state.set_mute(true).unwrap();
+    assert_eq!(
+        repeated.revision, rev_after_first,
+        "幂等重复设置相同静音态不得递增 revision"
+    );
+
+    let source_first = state.set_input_source(InputSource::Optical).unwrap();
+    let rev_after_optical = source_first.revision;
+    assert!(rev_after_optical > rev_after_first);
+
+    let source_repeat = state.set_input_source(InputSource::Optical).unwrap();
+    assert_eq!(
+        source_repeat.revision, rev_after_optical,
+        "幂等重复切换同一输入源不得递增 revision"
+    );
+}
+
+#[tokio::test]
+async fn rollback_launch_at_login_preserves_concurrent_theme_glass_and_locale_updates() {
+    let state = StudioState::with_track(FirmwareTrack::V2Full);
+    let initial = state.snapshot().unwrap().preferences;
+    assert!(!initial.launch_at_login);
+
+    // 模拟开启开机自启先写盘成功
+    let mut enable_launch = initial.clone();
+    enable_launch.launch_at_login = true;
+    let first = state
+        .set_visual_preferences_with_change_async(enable_launch)
+        .await
+        .unwrap();
+    assert!(first.changed);
+    assert!(!first.prev_launch_at_login);
+
+    // 模拟在 autostart 系统同步期间另一并发请求改了主题、玻璃与语言
+    let mut concurrent = state.snapshot().unwrap().preferences;
+    concurrent.theme = StudioTheme::StarlightMonitor;
+    concurrent.glass_mode = mm3a_core::GlassSurfaceMode::Frosted;
+    concurrent.locale = StudioLocale::EnUs;
+    let second = state
+        .set_visual_preferences_with_change_async(concurrent)
+        .await
+        .unwrap();
+    assert!(second.changed);
+
+    // autostart 失败后窄粒度回滚 launch_at_login：必须保留并发修改的主题、玻璃与语言
+    let rolled_back = state
+        .rollback_launch_at_login_async(first.prev_launch_at_login)
+        .await
+        .unwrap();
+    assert!(rolled_back.changed);
+    assert!(!rolled_back.preferences.launch_at_login);
+    assert_eq!(rolled_back.preferences.theme, StudioTheme::StarlightMonitor);
+    assert_eq!(
+        rolled_back.preferences.glass_mode,
+        mm3a_core::GlassSurfaceMode::Frosted
+    );
+    assert_eq!(rolled_back.preferences.locale, StudioLocale::EnUs);
 }

@@ -2,10 +2,11 @@ import {
   captureOpticalLabScene,
   type GlThemeContext,
   type LiquidGlassGlEngine,
-  MAX_DEVICE_PIXEL_RATIO,
   type OpticalEngineKind,
   resolveGlOpticalProfile,
   resolveGlThemeContext,
+  resolveOpticalLabDpr,
+  scheduleDoubleRafTask,
 } from '../liquid-glass-gl';
 import {
   applyRubberBand,
@@ -95,11 +96,17 @@ export class GlassLabController {
   private glInitialized = false;
   private glInitScheduled = false;
   private syncScheduled = false;
+  private uniformRedrawScheduled = false;
   private isIntersecting = false;
   private stageMeasuredOnce = false;
   private canvasResetScheduled = false;
+  private canvasResetTimer: ReturnType<typeof setTimeout> | null = null;
+  private cachedStageBox: DOMRect | null = null;
   private raf1Id: number | null = null;
   private raf2Id: number | null = null;
+  private syncRafId: number | null = null;
+  private uniformRafId: number | null = null;
+  private sceneRecaptureCancel: (() => void) | null = null;
   private cachedDpr = 1;
   private cachedThemeCtx: GlThemeContext = {
     isDark: false,
@@ -114,6 +121,11 @@ export class GlassLabController {
     });
   }
 
+  private cancelPendingSceneRecapture(): void {
+    this.sceneRecaptureCancel?.();
+    this.sceneRecaptureCancel = null;
+  }
+
   private cancelPendingGlInit(): void {
     if (this.raf1Id !== null && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(this.raf1Id);
@@ -123,6 +135,17 @@ export class GlassLabController {
       cancelAnimationFrame(this.raf2Id);
       this.raf2Id = null;
     }
+    if (this.syncRafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.syncRafId);
+      this.syncRafId = null;
+    }
+    if (this.uniformRafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.uniformRafId);
+      this.uniformRafId = null;
+    }
+    this.cancelPendingSceneRecapture();
+    this.syncScheduled = false;
+    this.uniformRedrawScheduled = false;
     this.glInitScheduled = false;
   }
 
@@ -142,6 +165,7 @@ export class GlassLabController {
     if (!this.glEngine) {
       this.glEngine = this.cfg.createGlEngine(glCanvasEl, {
         onEngineStateChange: (nextEngine, ready) => {
+          if (!this.cfg.getActive()) return;
           this.opticalEngine = nextEngine;
           this.glReady = ready;
         },
@@ -152,7 +176,13 @@ export class GlassLabController {
         onCanvasResetNeeded: () => {
           if (this.canvasResetScheduled) return;
           this.canvasResetScheduled = true;
-          queueMicrotask(() => {
+          const runReset = (): void => {
+            this.canvasResetTimer = null;
+            // 若其它段控件正处于液滴飞行期，延后重建 <canvas>，严禁在飞行帧同步拆建引发乒乓驱逐与 MajorGC
+            if (this.glEngine?.hasOtherActiveSlots()) {
+              this.canvasResetTimer = setTimeout(runReset, 220);
+              return;
+            }
             this.canvasResetScheduled = false;
             this.glEngine?.destroy();
             this.glEngine = null;
@@ -160,7 +190,12 @@ export class GlassLabController {
             this.sceneDirty = true;
             this.canvasKey += 1;
             this.scheduleDeferredGlInit();
-          });
+          };
+          if (this.glEngine?.hasOtherActiveSlots()) {
+            this.canvasResetTimer = setTimeout(runReset, 220);
+          } else {
+            queueMicrotask(runReset);
+          }
         },
       });
     }
@@ -205,6 +240,28 @@ export class GlassLabController {
     });
   }
 
+  private runLabSyncNow(): void {
+    if (
+      !this.cfg.getActive() ||
+      !this.allowWebGlLoupe ||
+      !this.glInitialized ||
+      !this.glEngine ||
+      !this.cfg.getStageEl() ||
+      !this.cfg.getGlCanvasEl() ||
+      this.stageW <= 0 ||
+      this.stageH <= 0
+    ) {
+      return;
+    }
+    if (this.sceneDirty || !this.glEngine.hasTextures) {
+      if (!this.captureLabTexture()) return;
+    }
+    this.renderLoupeGlFrame();
+    if (!this.loupeDragging && !this.scheduler.isRunning()) {
+      this.glEngine.setActive(false);
+    }
+  }
+
   private scheduleLabSync(): void {
     if (
       this.syncScheduled ||
@@ -220,28 +277,17 @@ export class GlassLabController {
       return;
     }
     this.syncScheduled = true;
-    queueMicrotask(() => {
+    const runSync = (): void => {
+      this.syncRafId = null;
       this.syncScheduled = false;
-      if (
-        !this.cfg.getActive() ||
-        !this.allowWebGlLoupe ||
-        !this.glInitialized ||
-        !this.glEngine ||
-        !this.cfg.getStageEl() ||
-        !this.cfg.getGlCanvasEl() ||
-        this.stageW <= 0 ||
-        this.stageH <= 0
-      ) {
-        return;
-      }
-      if (this.sceneDirty || !this.glEngine.hasTextures) {
-        if (!this.captureLabTexture()) return;
-      }
-      this.renderLoupeGlFrame();
-      if (!this.loupeDragging && !this.scheduler.isRunning()) {
-        this.glEngine.setActive(false);
-      }
-    });
+      this.runLabSyncNow();
+    };
+    // 安排在下一动画帧执行场景捕获与 blit，严禁在 onclick 微任务内同步读取 DOMRect 触发 forced layout。
+    if (typeof requestAnimationFrame === 'function') {
+      this.syncRafId = requestAnimationFrame(runSync);
+    } else {
+      queueMicrotask(runSync);
+    }
   }
 
   private captureLabTexture(): boolean {
@@ -261,13 +307,7 @@ export class GlassLabController {
       this.glReady = false;
       return false;
     }
-    this.cachedDpr = Math.max(
-      1,
-      Math.min(
-        MAX_DEVICE_PIXEL_RATIO,
-        typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
-      ),
-    );
+    this.cachedDpr = resolveOpticalLabDpr();
     this.cachedThemeCtx = resolveGlThemeContext(stageEl, 'var(--color-accent-cyan)');
     const captured = captureOpticalLabScene(stageEl, this.cachedDpr);
     if (!captured) return false;
@@ -509,6 +549,7 @@ export class GlassLabController {
       this.initializeGlEngineNow();
     }
     const box = stageEl.getBoundingClientRect();
+    this.cachedStageBox = box;
     const relX = event.clientX - box.left;
     const relY = event.clientY - box.top;
     this.grabOffsetX = relX - this.springX.value;
@@ -526,7 +567,7 @@ export class GlassLabController {
   handleLoupePointerMove(event: PointerEvent): void {
     const stageEl = this.cfg.getStageEl();
     if (!this.loupeDragging || event.pointerId !== this.dragPointerId || !stageEl) return;
-    const box = stageEl.getBoundingClientRect();
+    const box = this.cachedStageBox ?? stageEl.getBoundingClientRect();
     const desiredX = event.clientX - box.left - this.grabOffsetX;
     const desiredY = event.clientY - box.top - this.grabOffsetY;
     const b = this.getStageBounds();
@@ -562,6 +603,7 @@ export class GlassLabController {
     if (!this.loupeDragging || event.pointerId !== this.dragPointerId) return;
     this.loupeDragging = false;
     this.dragPointerId = null;
+    this.cachedStageBox = null;
     try {
       const el = event.currentTarget as HTMLElement;
       if (el.hasPointerCapture(event.pointerId)) {
@@ -613,7 +655,11 @@ export class GlassLabController {
     if (!isActive || !allow) {
       this.cancelPendingGlInit();
       this.scheduler.stop();
-      this.glEngine?.setActive(false);
+      // 离开设置页或关闭玻璃折射时收缩独立 WebGL2 帧缓冲与场景纹理至 1×1，
+      // 立即释放 IOSurface 显存并维持 0 上下文丢失。
+      if (this.glEngine?.releaseBackingStore()) {
+        this.sceneDirty = true;
+      }
       return;
     }
     if (!this.glInitialized) {
@@ -625,6 +671,12 @@ export class GlassLabController {
 
   syncSceneDirtyEffect(allow: boolean): void {
     this.sceneDirty = true;
+    this.cancelPendingSceneRecapture();
+    if (this.syncRafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.syncRafId);
+      this.syncRafId = null;
+    }
+    this.syncScheduled = false;
     if (!allow || !this.cfg.getActive()) {
       this.glEngine?.setActive(false);
       return;
@@ -633,7 +685,53 @@ export class GlassLabController {
       this.scheduleDeferredGlInit();
       return;
     }
-    this.scheduleLabSync();
+    // 将 data-scheme / data-theme / glassMode 切换引发的 WebGL2 纹理重捕合并并推迟 2 个 VSync 帧，
+    // 确保全页 CSS 令牌重绘与 texSubImage2D 显存上传错峰落地。
+    this.sceneRecaptureCancel = scheduleDoubleRafTask(() => {
+      this.sceneRecaptureCancel = null;
+      this.runLabSyncNow();
+    });
+  }
+
+  /**
+   * 仅更新光感强度着色器 Uniform（`uIntensityScale`），严禁标脏背景纹理或重建 `<canvas>`，
+   * 彻底杜绝在强度段控件飞行期间触发纹理重捕与 WebGL2 槽位互杀驱逐。
+   */
+  syncIntensityUniformEffect(allow: boolean): void {
+    const engine = this.glEngine;
+    if (
+      !allow ||
+      !this.cfg.getActive() ||
+      !this.glInitialized ||
+      !engine?.isReadyAndAcquired() ||
+      !engine.hasTextures ||
+      this.uniformRedrawScheduled
+    ) {
+      return;
+    }
+    this.uniformRedrawScheduled = true;
+    const runRedraw = (): void => {
+      this.uniformRafId = null;
+      this.uniformRedrawScheduled = false;
+      const liveEngine = this.glEngine;
+      if (
+        !this.cfg.getActive() ||
+        !this.allowWebGlLoupe ||
+        !liveEngine?.isReadyAndAcquired() ||
+        !liveEngine.hasTextures
+      ) {
+        return;
+      }
+      this.renderLoupeGlFrame();
+      if (!this.loupeDragging && !this.scheduler.isRunning()) {
+        liveEngine.setActive(false);
+      }
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      this.uniformRafId = requestAnimationFrame(runRedraw);
+    } else {
+      queueMicrotask(runRedraw);
+    }
   }
 
   mount(): () => void {
@@ -727,6 +825,11 @@ export class GlassLabController {
 
     return () => {
       this.cancelPendingGlInit();
+      if (this.canvasResetTimer !== null) {
+        clearTimeout(this.canvasResetTimer);
+        this.canvasResetTimer = null;
+      }
+      this.cachedStageBox = null;
       this.scheduler.stop();
       ro?.disconnect();
       io?.disconnect();

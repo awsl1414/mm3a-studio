@@ -100,6 +100,8 @@ export class GlassStore {
 
   private transport: StudioTransport | null = null;
   private syncGeneration = 0;
+  private applySeq = 0;
+  private lastBootHintSignature: string | null = null;
   private themeObserver: MutationObserver | null = null;
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private lastSyncedSignature: string | null = null;
@@ -188,15 +190,29 @@ export class GlassStore {
     });
   }
 
+  private writeGlassBootHintIfChanged(): void {
+    const nextSig = `${this.mode}|${this.intensity}`;
+    if (nextSig === this.lastBootHintSignature) return;
+    this.lastBootHintSignature = nextSig;
+    writeBootHint({ glassMode: this.mode, glassIntensity: this.intensity });
+  }
+
   applyDocumentAttributes(): void {
     if (typeof document === 'undefined') return;
     const root = document.documentElement;
-    root.dataset.glass = this.mode;
-    root.dataset.glassIntensity = this.intensity;
-    root.dataset.nativeGlass =
+    if (root.dataset.glass !== this.mode) {
+      root.dataset.glass = this.mode;
+    }
+    if (root.dataset.glassIntensity !== this.intensity) {
+      root.dataset.glassIntensity = this.intensity;
+    }
+    const nextNative =
       this.capabilities.nativeSupported && this.capabilities.active && this.mode !== 'off'
         ? '1'
         : '0';
+    if (root.dataset.nativeGlass !== nextNative) {
+      root.dataset.nativeGlass = nextNative;
+    }
   }
 
   /** 首帧冷启防闪烁读取（唯一键 `mm3a-studio:boot-hint`），宿主快照返回后由 L1 权威覆盖。 */
@@ -204,6 +220,7 @@ export class GlassStore {
     const hint = readBootHint();
     this.mode = hint?.glassMode ?? DEFAULT_GLASS_MODE;
     this.intensity = hint?.glassIntensity ?? DEFAULT_GLASS_INTENSITY;
+    this.lastBootHintSignature = hint ? `${this.mode}|${this.intensity}` : null;
     if (!this.transport) {
       this.capabilities = createInitialGlassCapabilities();
     }
@@ -215,9 +232,11 @@ export class GlassStore {
     const nextMode = isGlassSurfaceMode(mode) ? mode : DEFAULT_GLASS_MODE;
     const nextIntensity = isGlassIntensity(intensity) ? intensity : DEFAULT_GLASS_INTENSITY;
     const changed = this.mode !== nextMode || this.intensity !== nextIntensity;
-    this.mode = nextMode;
-    this.intensity = nextIntensity;
-    writeBootHint({ glassMode: nextMode, glassIntensity: nextIntensity });
+    if (changed) {
+      this.mode = nextMode;
+      this.intensity = nextIntensity;
+    }
+    this.writeGlassBootHintIfChanged();
     this.applyDocumentAttributes();
     if (changed && this.capabilities.nativeSupported) {
       void this.refreshNativeCapabilities();
@@ -226,6 +245,7 @@ export class GlassStore {
 
   async attachTransport(transport: StudioTransport): Promise<void> {
     const gen = ++this.syncGeneration;
+    this.applySeq += 1;
     this.clearPendingDebounce();
     this.lastSyncedSignature = null;
     this.transport = transport;
@@ -282,7 +302,7 @@ export class GlassStore {
   setMode(next: GlassSurfaceMode): void {
     if (this.mode === next) return;
     this.mode = next;
-    writeBootHint({ glassMode: this.mode, glassIntensity: this.intensity });
+    this.writeGlassBootHintIfChanged();
     this.applyDocumentAttributes();
     this.onPreferencesChanged?.(this.mode, this.intensity);
     this.onNotice?.({ kind: 'glass_mode_changed', mode: next });
@@ -295,7 +315,7 @@ export class GlassStore {
   setIntensity(next: GlassIntensity): void {
     if (this.intensity === next) return;
     this.intensity = next;
-    writeBootHint({ glassMode: this.mode, glassIntensity: this.intensity });
+    this.writeGlassBootHintIfChanged();
     this.applyDocumentAttributes();
     this.onPreferencesChanged?.(this.mode, this.intensity);
     this.onNotice?.({ kind: 'glass_intensity_changed', intensity: next });
@@ -342,15 +362,16 @@ export class GlassStore {
       return;
     }
     const gen = this.syncGeneration;
+    const seq = ++this.applySeq;
     try {
       const updated = await transport.applyWindowLiquidGlass(req);
-      if (gen !== this.syncGeneration) return;
+      if (gen !== this.syncGeneration || seq !== this.applySeq) return;
       this.lastSyncedSignature = sig;
       this.nativeSyncError = null;
       this.capabilities = updated;
       this.applyDocumentAttributes();
     } catch (err) {
-      if (gen !== this.syncGeneration) return;
+      if (gen !== this.syncGeneration || seq !== this.applySeq) return;
       const normalized = normalizeCommandError(err);
       this.nativeSyncError = normalized.message;
       this.capabilities = {
@@ -364,6 +385,7 @@ export class GlassStore {
 
   destroy(): void {
     this.syncGeneration += 1;
+    this.applySeq += 1;
     this.clearPendingDebounce();
     this.lastSyncedSignature = null;
     this.transport = null;

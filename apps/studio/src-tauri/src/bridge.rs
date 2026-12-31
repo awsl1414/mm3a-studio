@@ -4,9 +4,13 @@
 //! 生产路径严禁任何 `unsafe`、`unwrap()`、`expect()`、`panic!`，严禁静默吞错或明文输出凭据。
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::fs::{self, File};
+use std::fs;
+#[cfg(any(desktop, test))]
+use std::fs::File;
+#[cfg(any(desktop, test))]
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+#[cfg(any(desktop, test))]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -17,13 +21,14 @@ use mm3a_community::{
     CredentialStore, PeqConfigType, PeqListQuery, PeqOrderType, mask_account_hint,
     sanitize_community_peq_for_mm3a,
 };
+#[cfg(any(desktop, test))]
 use mm3a_core::{
     ACM8625S_ADDR_MASTER_RIGHT, ACM8625S_ADDR_SLAVE_LEFT, is_allowed_acm_addr,
     validate_acm_i2c_read, validate_acm_i2c_write,
 };
-use mm3a_fot::{
-    FOT_SIZE, apply_patch_bundle, builtin_patch_bundle, detect_fot_profile_from_bytes, inspect_fot,
-};
+use mm3a_fot::{FOT_SIZE, detect_fot_profile_from_bytes, inspect_fot};
+#[cfg(any(desktop, test))]
+use mm3a_fot::{apply_patch_bundle, builtin_patch_bundle};
 use mm3a_protocol::constants::{
     MM3A_PRODUCT_UUID, PEQ_BAND_COUNT, PEQ_BAND_COUNT_MAX, PEQ_GAIN_MAX_DB, PRE_GAIN_MAX_DB,
     PRE_GAIN_MIN_DB,
@@ -35,13 +40,15 @@ use mm3a_protocol::{
 use serde_json::{Value, json};
 
 use crate::dto::{
-    ApoImportResult, AutoEqSolveRequest, AutoEqSolveResult, BuildPatchFotRequest,
-    CommunityAuthMode, CommunityCommentDto, CommunityFavoriteResultDto, CommunityLikeResultDto,
-    CommunityLoginRequest, CommunityPresetPageDto, CommunityPresetRemoteDto, CommunityRegionDto,
-    CommunityRegisterRequest, CommunityRegisterResultDto, CommunitySessionDto, CommunityTagDto,
-    DetectedFotProfile, FrPointDto, I2cRegisterSnapshotDto, OfficialFrCatalogDto,
-    PatchFotInspectDto, PublishPresetRequest, ReferenceCurveCatalogItemDto,
+    ApoImportResult, AutoEqSolveRequest, AutoEqSolveResult, CommunityAuthMode, CommunityCommentDto,
+    CommunityFavoriteResultDto, CommunityLikeResultDto, CommunityLoginRequest,
+    CommunityPresetPageDto, CommunityPresetRemoteDto, CommunityRegionDto, CommunityRegisterRequest,
+    CommunityRegisterResultDto, CommunitySessionDto, CommunityTagDto, DetectedFotProfile,
+    FrPointDto, OfficialFrCatalogDto, PatchFotInspectDto, PublishPresetRequest,
+    ReferenceCurveCatalogItemDto,
 };
+#[cfg(any(desktop, test))]
+use crate::dto::{BuildPatchFotRequest, I2cRegisterSnapshotDto};
 use crate::error::CommandError;
 
 const DEFAULT_PEQ_FREQS_HZ: [u16; PEQ_BAND_COUNT] =
@@ -61,6 +68,7 @@ const COMMUNITY_AVATAR_CACHE_LIMIT: usize = 128;
 const COMMUNITY_AVATAR_PREFETCH_LIMIT: usize = 24;
 const COMMUNITY_AVATAR_TIMEOUT: Duration = Duration::from_secs(4);
 const COMMUNITY_PROFILE_TIMEOUT: Duration = Duration::from_secs(8);
+#[cfg(any(desktop, test))]
 const FORBIDDEN_WIRED_OTA_TOKENS: [&str; 7] = [
     "usb_hid_ota",
     "usb_msc_scsi_ota",
@@ -394,9 +402,11 @@ fn extract_file_name(path: &str) -> String {
         .map_or_else(|| path.to_owned(), str::to_owned)
 }
 
+#[cfg(any(desktop, test))]
 static ATOMIC_WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// 生成进程内单调递增的唯一临时落盘路径（`.tmp.<pid>.<seq>`），防止并发原子写碰撞。
+#[cfg(any(desktop, test))]
 pub(crate) fn next_atomic_temp_path(path: &Path) -> PathBuf {
     let seq = ATOMIC_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
     let mut tmp_name = path
@@ -406,6 +416,7 @@ pub(crate) fn next_atomic_temp_path(path: &Path) -> PathBuf {
     path.with_file_name(tmp_name)
 }
 
+#[cfg(any(desktop, test))]
 pub(crate) fn write_bytes_atomically(path: &Path, data: &[u8]) -> Result<(), CommandError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|err| {
@@ -489,6 +500,7 @@ pub fn inspect_fot_file_command(path: &str) -> Result<PatchFotInspectDto, Comman
 }
 
 /// 基于官方 `1.2.5` 基线 `.fot` 调用 `mm3a_fot::apply_patch_bundle` 执行 6 重静态安全门禁构建离线补丁固件。
+#[cfg(any(desktop, test))]
 pub fn build_offline_patch_fot_command(
     req: &BuildPatchFotRequest,
     output_dir: &Path,
@@ -584,6 +596,7 @@ pub fn build_offline_patch_fot_command(
 // ============================================================================
 
 /// 严格解析双数字功放 I2C 地址字符串（仅接受 `0x58` 主右箱与 `0x5C` 副左箱）。
+#[cfg(any(desktop, test))]
 pub fn parse_acm_bus_address(bus_address: &str) -> Result<u8, CommandError> {
     let trimmed = bus_address.trim();
     let hex_part = trimmed
@@ -616,6 +629,7 @@ pub fn parse_acm_bus_address(bus_address: &str) -> Result<u8, CommandError> {
 }
 
 /// 校验单字节 `ACM8625S` I2C 读取参数（地址、页号、偏移白名单）。
+#[cfg(any(desktop, test))]
 pub fn validate_acm_single_read(bus_address: &str, page: u8, reg: u8) -> Result<u8, CommandError> {
     let addr = parse_acm_bus_address(bus_address)?;
     validate_acm_i2c_read(addr, page, reg, 1)?;
@@ -623,6 +637,7 @@ pub fn validate_acm_single_read(bus_address: &str, page: u8, reg: u8) -> Result<
 }
 
 /// 校验单字节 `ACM8625S` I2C 写入参数（严禁非法地址、分频区、DRC 区与 Page 0x04 单路反相）。
+#[cfg(any(desktop, test))]
 pub fn validate_acm_single_write(
     bus_address: &str,
     page: u8,
@@ -634,6 +649,7 @@ pub fn validate_acm_single_write(
     Ok(addr)
 }
 
+#[cfg(any(desktop, test))]
 pub fn format_acm_register_snapshot(
     addr: u8,
     page: u8,

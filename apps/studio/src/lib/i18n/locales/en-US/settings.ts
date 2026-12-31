@@ -10,7 +10,7 @@ export const settings = {
   },
   themes: {
     title: 'Appearance & Themes',
-    subtitle: 'Orthogonal Light/Dark appearance and dual-variant theme families',
+    subtitle: 'Choose Light or Dark mode independently from your theme style',
     appearanceTitle: 'Appearance',
     appearanceDesc: 'Independent of theme style — choose Light, Dark, or follow your OS',
     appearanceAriaLabel: 'Choose appearance mode',

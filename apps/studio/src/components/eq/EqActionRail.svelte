@@ -11,7 +11,8 @@ import {
   Wand2,
 } from '@lucide/svelte';
 import { MM3A_CURATED_PRESETS } from '../../lib/mm3a-peq-presets';
-import { deviceStore, eqWorkbenchStore, i18nStore } from '../../lib/stores';
+import { deviceStore, eqWorkbenchStore } from '../../lib/stores';
+import { createActiveGate, useViewActive, useViewI18n } from '../../lib/view-active-context';
 import PersistencePolicyControl from '../PersistencePolicyControl.svelte';
 import { AppModal } from '../ui';
 import MiniCurveSparkline from './MiniCurveSparkline.svelte';
@@ -28,9 +29,23 @@ let stashModalOpen = $state(false);
 let stashNameInput = $state('');
 let writing = $state(false);
 
-let m = $derived(i18nStore.m);
-let hasStashes = $derived(eqWorkbenchStore.stashes.length > 0);
-let isAbViewingStash = $derived(eqWorkbenchStore.abActiveStashId !== null);
+const isViewActive = useViewActive();
+const gate = createActiveGate(isViewActive);
+const viewI18n = useViewI18n();
+let m = $derived(viewI18n.m);
+let railState = $derived.by(
+  gate(() => ({
+    canWritePeqHardware: deviceStore.canWritePeqHardware,
+    dirty: eqWorkbenchStore.dirty,
+    stashes: eqWorkbenchStore.stashes,
+    hasStashes: eqWorkbenchStore.stashes.length > 0,
+    isAbViewingStash: eqWorkbenchStore.abActiveStashId !== null,
+    compareStashId: eqWorkbenchStore.compareStashId,
+    sampleRateHz: deviceStore.snapshot.stream.sampleRateHz,
+  })),
+);
+let hasStashes = $derived(railState.hasStashes);
+let isAbViewingStash = $derived(railState.isAbViewingStash);
 
 async function handleWrite(): Promise<void> {
   if (writing || !deviceStore.canWritePeqHardware) return;
@@ -53,7 +68,7 @@ function handleSaveStash(): void {
 
 <aside
   data-testid="eq-action-rail"
-  class="flex w-full shrink-0 flex-wrap items-center gap-2 rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border)] bg-studio-surface/92 p-2.5 lg:w-[148px] xl:w-[158px] lg:flex-col lg:items-stretch"
+  class="flex w-full shrink-0 flex-wrap items-center gap-2 rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border)] bg-studio-surface/92 p-2.5 lg:w-[148px] lg:flex-col lg:items-stretch lg:self-start xl:w-[158px]"
 >
   <!-- 快捷操作组（零与顶栏/社区横幅重复的入口） -->
   <div class="flex flex-wrap items-center gap-1.5 lg:flex-col lg:items-stretch">
@@ -92,7 +107,7 @@ function handleSaveStash(): void {
       </span>
       {#if hasStashes}
         <span class="rounded-full bg-accent-cyan/15 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-accent-cyan tabular-nums">
-          {eqWorkbenchStore.stashes.length}
+          {railState.stashes.length}
         </span>
       {/if}
     </button>
@@ -133,24 +148,27 @@ function handleSaveStash(): void {
     </button>
   </div>
 
-  <!-- 桌面端底部撑开间隔 -->
-  <div class="hidden lg:block lg:flex-1"></div>
+  <!-- 桌面端分区细线（紧凑贴合内容，无空白拉伸断层） -->
+  <div class="hidden border-t border-studio-border-soft/80 lg:my-0.5 lg:block"></div>
 
   <div class="flex items-center justify-center lg:w-full">
-    <PersistencePolicyControl switchId="peq_profile" disabled={!deviceStore.canWritePeqHardware} />
+    <PersistencePolicyControl switchId="peq_profile" disabled={!railState.canWritePeqHardware} />
   </div>
 
   <!-- 主 CTA：写入音箱（dirty 时展示精致呼吸点，不重复未写入文字徽章） -->
   <button
     type="button"
     data-testid="eq-write-button"
-    disabled={!deviceStore.canWritePeqHardware || writing}
+    disabled={!railState.canWritePeqHardware || writing}
     onclick={() => void handleWrite()}
     class="studio-btn-primary studio-focus-ring studio-disabled-accent relative inline-flex min-h-9 shrink-0 items-center justify-center gap-1.5 rounded-full border border-transparent bg-accent-amber px-4 py-2 text-xs font-semibold text-studio-on-accent lg:w-full"
   >
-    {#if eqWorkbenchStore.dirty && !writing}
+    {#if railState.dirty && !writing}
       <span
-        class="eq-dirty-dot absolute -top-1 -right-1 h-2.5 w-2.5 rounded-full border border-studio-panel bg-accent-cyan"
+        class={[
+          'eq-dirty-dot absolute -top-1 -right-1 h-2.5 w-2.5 rounded-full border border-studio-panel bg-accent-cyan',
+          isViewActive() && 'eq-dirty-dot-live',
+        ]}
         aria-hidden="true"
       ></span>
     {/if}
@@ -184,7 +202,7 @@ function handleSaveStash(): void {
     <input
       type="text"
       bind:value={stashNameInput}
-      placeholder={m.eq.rail.stashDefaultName(eqWorkbenchStore.stashes.length + 1)}
+      placeholder={m.eq.rail.stashDefaultName(railState.stashes.length + 1)}
       class="min-w-0 flex-1 rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border)] bg-studio-bg px-3 py-1.5 text-xs text-studio-ink placeholder:text-studio-subtle focus:border-accent-cyan/60 focus:outline-none"
     />
     <button
@@ -196,16 +214,16 @@ function handleSaveStash(): void {
     </button>
   </form>
 
-  {#if eqWorkbenchStore.stashes.length === 0}
+  {#if railState.stashes.length === 0}
     <p class="rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border-soft)] bg-studio-bg/70 p-4 text-center text-xs text-studio-muted">
       {m.eq.rail.stashEmpty}
     </p>
   {:else}
     <div class="max-h-72 space-y-2 overflow-x-hidden overflow-y-auto pr-0.5">
-      {#each eqWorkbenchStore.stashes as slot (slot.id)}
+      {#each railState.stashes as slot (slot.id)}
         <div
           class={`space-y-2 rounded-[var(--studio-radius-inner)] border p-2.5 ${
-            eqWorkbenchStore.compareStashId === slot.id
+            railState.compareStashId === slot.id
               ? 'border-accent-rose/60 bg-accent-rose/8'
               : 'border-[var(--studio-card-border-soft)] bg-studio-bg/75'
           }`}
@@ -238,7 +256,7 @@ function handleSaveStash(): void {
                 type="button"
                 onclick={() => eqWorkbenchStore.toggleCompareStash(slot.id)}
                 class={`rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors ${
-                  eqWorkbenchStore.compareStashId === slot.id
+                  railState.compareStashId === slot.id
                     ? 'border-accent-rose/60 bg-accent-rose/15 text-accent-rose'
                     : 'border-[var(--studio-card-border)] bg-studio-surface text-studio-muted hover:text-studio-ink'
                 }`}
@@ -259,9 +277,9 @@ function handleSaveStash(): void {
           <MiniCurveSparkline
             bands={slot.bands}
             preGainDb={slot.preGainDb}
-            sampleRateHz={deviceStore.snapshot.stream.sampleRateHz}
+            sampleRateHz={railState.sampleRateHz}
             height={44}
-            accent={eqWorkbenchStore.compareStashId === slot.id ? 'rose' : 'cyan'}
+            accent={railState.compareStashId === slot.id ? 'rose' : 'cyan'}
             showBadges={false}
           />
         </div>

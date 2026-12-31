@@ -1,9 +1,10 @@
 import { tick, untrack } from 'svelte';
 import type { MascotPose } from '../../components/mascot/mascot-art-palettes';
 import {
-  MIA_DEFERRED_PET_SPRITES,
+  getCachedPersonaPetSprites,
+  loadPersonaPetSprites,
   MIA_ENTRANCE_SPRITES,
-} from '../../components/mascot/mia-sprites';
+} from '../../components/mascot/persona-sprites';
 import { INPUT_SOURCE_MAP, VU_METER_CONFIG } from '../constants';
 import {
   type MascotEntranceStage,
@@ -41,7 +42,7 @@ import {
 } from '../stores';
 import { buildAcousticContextFromSnapshot } from '../stores/ai.svelte';
 import { isTauriRuntime } from '../transport';
-import type { MascotHitRectDto, StudioSnapshotDto } from '../types';
+import type { MascotHitRectDto, MascotPersonaId, StudioSnapshotDto } from '../types';
 
 export const MASCOT_STAGE_WIDTH = 260;
 export const MASCOT_STAGE_HEIGHT = 280;
@@ -131,6 +132,8 @@ export class MascotPetController {
   private readyFallbackRevealTimer: ReturnType<typeof setTimeout> | null = null;
   private cancelEntranceRaf: (() => void) | null = null;
   private cancelIdlePredecode: (() => void) | null = null;
+  private predecodedPersona: MascotPersonaId | null = null;
+  private personaPredecodeGen = 0;
   private hitReportRaf: number | null = null;
   private lastReportedHitSignature = '';
   private lastLandingBurstTs = 0;
@@ -208,10 +211,58 @@ export class MascotPetController {
     }, LANDING_PORTAL_MS);
   }
 
-  private scheduleDeferredSpritePredecode(): void {
-    if (mascotStore.persona !== 'mia' || mascotStore.customAvatar) return;
-    if (this.cancelIdlePredecode) return;
-    this.cancelIdlePredecode = scheduleIdleMascotPredecode(MIA_DEFERRED_PET_SPRITES);
+  private scheduleDeferredSpritePredecode(persona: MascotPersonaId = mascotStore.persona): void {
+    if (mascotStore.customAvatar) return;
+    if (this.cancelIdlePredecode && this.predecodedPersona === persona) return;
+    if (this.cancelIdlePredecode) {
+      this.cancelIdlePredecode();
+      this.cancelIdlePredecode = null;
+    }
+    const cached = getCachedPersonaPetSprites(persona);
+    if (cached) {
+      this.predecodedPersona = persona;
+      this.cancelIdlePredecode = scheduleIdleMascotPredecode(cached.deferred);
+      return;
+    }
+    const gen = ++this.personaPredecodeGen;
+    void loadPersonaPetSprites(persona).then((pack) => {
+      if (gen !== this.personaPredecodeGen || !this.stageVisible || mascotStore.customAvatar) {
+        return;
+      }
+      if (mascotStore.persona !== persona) return;
+      this.predecodedPersona = persona;
+      this.cancelIdlePredecode = scheduleIdleMascotPredecode(pack.deferred);
+    });
+  }
+
+  /** 切换内置角色时按需加载对应精灵包，先并发预解码入场 2 帧再空闲切片预解码其余 7 帧。 */
+  syncPersonaPredecode(
+    persona: MascotPersonaId,
+    customAvatar: string | null,
+    visible: boolean,
+  ): void {
+    if (!visible || customAvatar) return;
+    untrack(() => {
+      if (this.predecodedPersona === persona && getCachedPersonaPetSprites(persona)) return;
+      if (this.cancelIdlePredecode) {
+        this.cancelIdlePredecode();
+        this.cancelIdlePredecode = null;
+      }
+      const gen = ++this.personaPredecodeGen;
+      void loadPersonaPetSprites(persona).then(async (pack) => {
+        if (gen !== this.personaPredecodeGen || !this.stageVisible || mascotStore.customAvatar) {
+          return;
+        }
+        if (mascotStore.persona !== persona) return;
+        await preloadCriticalMascotSprites(pack.entrance);
+        if (gen !== this.personaPredecodeGen || !this.stageVisible || mascotStore.customAvatar) {
+          return;
+        }
+        if (mascotStore.persona !== persona) return;
+        this.predecodedPersona = persona;
+        this.cancelIdlePredecode = scheduleIdleMascotPredecode(pack.deferred);
+      });
+    });
   }
 
   private cancelEntranceAnimation(): void {
@@ -538,6 +589,8 @@ export class MascotPetController {
           this.cancelIdlePredecode();
           this.cancelIdlePredecode = null;
         }
+        this.predecodedPersona = null;
+        this.personaPredecodeGen += 1;
         if (this.hitReportRaf !== null && typeof cancelAnimationFrame === 'function') {
           cancelAnimationFrame(this.hitReportRaf);
           this.hitReportRaf = null;
@@ -609,8 +662,8 @@ export class MascotPetController {
     let disposed = false;
     let hopOutReceived = false;
 
-    // 在冷启动水合 Store 的同时并发异步解码入场关键 2 帧 WebP，压缩握手等待时间且不阻塞主线程。
-    const criticalDecodePromise = preloadCriticalMascotSprites(MIA_ENTRANCE_SPRITES);
+    // 在冷启动水合 Store 的同时并发异步解码默认角色米娅的入场关键 2 帧，压缩握手等待时间且不阻塞主线程。
+    const miaCriticalDecodePromise = preloadCriticalMascotSprites(MIA_ENTRANCE_SPRITES);
 
     void (async () => {
       await mountStudioStores('mascot');
@@ -619,7 +672,11 @@ export class MascotPetController {
       if (mascotStore.customAvatar) {
         await preloadCriticalMascotSprites([mascotStore.customAvatar]);
       } else if (mascotStore.persona === 'mia') {
-        await criticalDecodePromise;
+        await miaCriticalDecodePromise;
+      } else {
+        const pack = await loadPersonaPetSprites(mascotStore.persona);
+        if (disposed) return;
+        await preloadCriticalMascotSprites(pack.entrance);
       }
       if (disposed) return;
 

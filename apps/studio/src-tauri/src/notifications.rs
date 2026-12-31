@@ -28,6 +28,7 @@ pub const DEVICE_CONNECTION_COOLDOWN_MS: u64 = 10_000;
 /// OTA 退出阻断通知冷却时间（3 秒）。
 pub const OTA_EXIT_BLOCKED_COOLDOWN_MS: u64 = 3_000;
 /// 自动化场景、快捷键与电源唤醒通知冷却时间（3 秒）。
+#[cfg(desktop)]
 pub const AUTOMATION_POWER_COOLDOWN_MS: u64 = 3_000;
 /// 首次最小化到托盘提示的固定去重键。
 pub const TRAY_MINIMIZE_HINT_DEDUPE_KEY: &str = "tray-minimize-hint";

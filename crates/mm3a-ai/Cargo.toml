@@ -9,7 +9,7 @@ description = "MM3A Studio 可扩展 AI 基座（多服务商协议、离线确�
 
 [features]
 default = ["client", "schemars"]
-client = ["dep:reqwest", "dep:tokio"]
+client = ["dep:reqwest", "dep:rustls", "dep:webpki-roots"]
 schemars = ["dep:schemars"]
 
 [dependencies]
@@ -19,11 +19,16 @@ schemars = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, optional = true }
 zeroize.workspace = true
 
+[target.'cfg(target_os = "android")'.dependencies]
+rustls = { workspace = true, optional = true }
+webpki-roots = { workspace = true, optional = true }
+
 [dev-dependencies]
+rustls.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "io-util"] }
+webpki-roots.workspace = true
 
 [lints]
 workspace = true

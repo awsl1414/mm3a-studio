@@ -10,11 +10,16 @@ const LOCALE_MESSAGES: Record<StudioLocale, Messages> = {
   'en-US': enUS,
 };
 
+export function getMessagesForLocale(locale: StudioLocale): Messages {
+  return LOCALE_MESSAGES[locale];
+}
+
 export class I18nStore {
   locale = $state<StudioLocale>(DEFAULT_LOCALE);
   m = $derived<Messages>(LOCALE_MESSAGES[this.locale]);
 
   private windowKind: StudioWindowKind = 'main';
+  private lastWrittenBootLocale: StudioLocale | null = null;
   private localeChangeHandler?: (next: StudioLocale) => void;
   private readonly defaultNumberFormatters = new Map<StudioLocale, Intl.NumberFormat>();
 
@@ -31,6 +36,7 @@ export class I18nStore {
     const hint = readBootHint();
     if (hint) {
       this.locale = hint.locale;
+      this.lastWrittenBootLocale = hint.locale;
     }
     this.applyDocumentLocale(windowKind);
   }
@@ -40,8 +46,13 @@ export class I18nStore {
     if (windowKind) {
       this.windowKind = windowKind;
     }
-    this.locale = next;
-    writeBootHint({ locale: next });
+    if (this.locale !== next) {
+      this.locale = next;
+    }
+    if (this.lastWrittenBootLocale !== next) {
+      this.lastWrittenBootLocale = next;
+      writeBootHint({ locale: next });
+    }
     this.applyDocumentLocale(this.windowKind);
   }
 
@@ -61,28 +72,41 @@ export class I18nStore {
   }
 
   formatNumber(value: number, options?: Intl.NumberFormatOptions): string {
+    return this.formatNumberForLocale(this.locale, value, options);
+  }
+
+  formatNumberForLocale(
+    locale: StudioLocale,
+    value: number,
+    options?: Intl.NumberFormatOptions,
+  ): string {
     if (!options) {
-      let formatter = this.defaultNumberFormatters.get(this.locale);
+      let formatter = this.defaultNumberFormatters.get(locale);
       if (!formatter) {
-        formatter = new Intl.NumberFormat(this.locale);
-        this.defaultNumberFormatters.set(this.locale, formatter);
+        formatter = new Intl.NumberFormat(locale);
+        this.defaultNumberFormatters.set(locale, formatter);
       }
       return formatter.format(value);
     }
-    return new Intl.NumberFormat(this.locale, options).format(value);
+    return new Intl.NumberFormat(locale, options).format(value);
   }
 
   applyDocumentLocale(windowKind: StudioWindowKind = this.windowKind): void {
     this.windowKind = windowKind;
     if (typeof document === 'undefined') return;
-    document.documentElement.lang = this.locale;
+    if (document.documentElement.lang !== this.locale) {
+      document.documentElement.lang = this.locale;
+    }
     const messages = LOCALE_MESSAGES[this.locale];
-    document.title =
+    const nextTitle =
       windowKind === 'popover'
         ? messages.common.popoverWindowTitle
         : windowKind === 'mascot'
           ? messages.common.mascotWindowTitle
           : messages.common.mainWindowTitle;
+    if (document.title !== nextTitle) {
+      document.title = nextTitle;
+    }
   }
 }
 

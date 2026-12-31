@@ -2244,7 +2244,11 @@ pub struct CommunityCommentCreateRequest {
 impl CommunityCommentCreateRequest {
     /// 构造单条评论请求（默认评分按官方 Hub 规范限制在 `1..=5`）。
     #[must_use]
-    pub fn single(peq_config_uuid: impl Into<String>, comment: impl Into<String>, score: u8) -> Self {
+    pub fn single(
+        peq_config_uuid: impl Into<String>,
+        comment: impl Into<String>,
+        score: u8,
+    ) -> Self {
         Self {
             peq_config_uuid: peq_config_uuid.into(),
             peq_config_comments: vec![CommunityCommentItemPayload {
@@ -2806,5 +2810,26 @@ mod tests {
         assert_eq!(minimal.author_name, "");
         assert_eq!(minimal.created_at_ms, 0);
         assert_eq!(minimal.content, "纯正文");
+    }
+
+    #[test]
+    fn community_comment_deserializes_official_hub_comment_item() {
+        let payload = r#"{
+            "uuid": "cmt-hub-001",
+            "peqConfigUuid": "6c0a051c-73ad-4d86-89e1-506c2b859603",
+            "nickname": "DeskHiFi",
+            "profilepic": "profilepic/abc.png",
+            "comment": "中频很通透",
+            "score": 5,
+            "createTime": 1785528164025
+        }"#;
+        let parsed: CommunityComment =
+            serde_json::from_str(payload).expect("官方 Hub CommentItem 载荷应完整解析且兼容 score");
+        assert_eq!(parsed.id, "cmt-hub-001");
+        assert_eq!(parsed.config_id, "6c0a051c-73ad-4d86-89e1-506c2b859603");
+        assert_eq!(parsed.author_name, "DeskHiFi");
+        assert_eq!(parsed.avatar_url.as_deref(), Some("profilepic/abc.png"));
+        assert_eq!(parsed.content, "中频很通透");
+        assert_eq!(parsed.created_at_ms, 1_785_528_164_025);
     }
 }

@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  getCachedPersonaPetSprites,
+  loadPersonaPetSprites,
   MIA_PET_SPRITES,
-  MIA_PORTRAIT_SPRITES,
-  resolveMiaPortraitSprite,
-} from '../../components/mascot/mia-sprites';
+  PERSONA_PORTRAIT_SPRITES,
+  resolvePersonaPortraitSprite,
+} from '../../components/mascot/persona-sprites';
 import {
   capabilitiesForTrack,
   createDisconnectedSnapshot,
@@ -417,16 +419,8 @@ describe('deriveMascotExpression 10 种实时状态表情派生与优先级验�
     expect(store.desktopDockEdge).toBeNull();
   });
 
-  it('米娅 11 套原创透明 WebP 精灵表完整覆盖全部 11 姿态与半身立绘', () => {
-    expect(MIA_PORTRAIT_SPRITES.idle).toBeTruthy();
-    expect(MIA_PORTRAIT_SPRITES.happy).toBeTruthy();
-    expect(MIA_PORTRAIT_SPRITES.idle).not.toBe(MIA_PORTRAIT_SPRITES.happy);
-    expect(resolveMiaPortraitSprite('idle', 'calm', false)).toBe(MIA_PORTRAIT_SPRITES.idle);
-    expect(resolveMiaPortraitSprite('idle', 'calm', true)).toBe(MIA_PORTRAIT_SPRITES.happy);
-    expect(resolveMiaPortraitSprite('happy_tap', 'happy_tap', false)).toBe(
-      MIA_PORTRAIT_SPRITES.happy,
-    );
-
+  it('三位内置旗舰角色均完整覆盖半身立绘与 11 姿态透明 WebP 精灵表，且非默认角色支持按需懒加载与缓存', async () => {
+    const personas = ['mia', 'haru', 'luna'] as const;
     const poses = [
       'idle',
       'walk',
@@ -440,11 +434,33 @@ describe('deriveMascotExpression 10 种实时状态表情派生与优先级验�
       'sit_sleep',
       'wave_bye',
     ] as const;
-    for (const pose of poses) {
-      expect(MIA_PET_SPRITES[pose], `姿态 ${pose} 必须映射到有效 WebP 资源`).toBeTruthy();
+
+    // 默认角色 mia 同步可用；三位角色立绘即刻可用
+    expect(getCachedPersonaPetSprites('mia')?.sprites).toBe(MIA_PET_SPRITES);
+
+    for (const persona of personas) {
+      const portrait = PERSONA_PORTRAIT_SPRITES[persona];
+      expect(portrait.idle, `${persona} portrait idle`).toBeTruthy();
+      expect(portrait.happy, `${persona} portrait happy`).toBeTruthy();
+      expect(portrait.idle).not.toBe(portrait.happy);
+      expect(resolvePersonaPortraitSprite(persona, 'idle', 'calm', false)).toBe(portrait.idle);
+      expect(resolvePersonaPortraitSprite(persona, 'idle', 'calm', true)).toBe(portrait.happy);
+      expect(resolvePersonaPortraitSprite(persona, 'happy_tap', 'happy_tap', false)).toBe(
+        portrait.happy,
+      );
+
+      const pack = await loadPersonaPetSprites(persona);
+      expect(getCachedPersonaPetSprites(persona)).toBe(pack);
+      for (const pose of poses) {
+        expect(pack.sprites[pose], `${persona} 姿态 ${pose} 必须映射到有效 WebP 资源`).toBeTruthy();
+      }
+      expect(pack.sprites.walk).toBe(pack.sprites.idle);
+      expect(pack.sprites.wave_bye).toBe(pack.sprites.happy_tap);
+      expect(pack.entrance).toHaveLength(2);
+      expect(new Set([...pack.entrance, ...pack.deferred]).size).toBe(
+        new Set(Object.values(pack.sprites)).size,
+      );
     }
-    expect(MIA_PET_SPRITES.walk).toBe(MIA_PET_SPRITES.idle);
-    expect(MIA_PET_SPRITES.wave_bye).toBe(MIA_PET_SPRITES.happy_tap);
   });
 
   it('MascotStore 同步离位/归位剧情理由、近槽磁吸状态与归位着陆欢迎气泡生命周期', async () => {

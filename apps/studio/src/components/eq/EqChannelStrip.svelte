@@ -1,14 +1,15 @@
 <script lang="ts">
 import { ChevronLeft, ChevronRight, Minus, Plus, RotateCcw, X } from '@lucide/svelte';
 import { BAND_NODE_COLORS, FILTER_TYPE_OPTIONS, PEQ_LIMITS } from '../../lib/constants';
-import { eqWorkbenchStore, i18nStore } from '../../lib/stores';
+import { FILTER_ICON_PATHS } from '../../lib/peq-chart-geometry';
+import { eqWorkbenchStore } from '../../lib/stores';
 import {
   CHANNEL_STRIP_BANK_SIZE,
   resolveChannelStripBank,
 } from '../../lib/stores/eq-workbench.svelte';
 import type { FilterType } from '../../lib/types';
 import { parseStrictPeqFrequency } from '../../lib/validation';
-import { useViewActive } from '../../lib/view-active-context';
+import { createActiveGate, useViewActive, useViewI18n } from '../../lib/view-active-context';
 import { LiquidGlassSegment } from '../ui';
 
 type StripViewMode = 'bank1' | 'bank2' | 'dual';
@@ -36,8 +37,10 @@ let canScrollRight = $state(false);
 let stripViewMode = $state<StripViewMode>('bank1');
 let lastSyncedSelectedIndex = -1;
 
-let m = $derived(i18nStore.m);
 const isViewActive = useViewActive();
+const gate = createActiveGate(isViewActive);
+const viewI18n = useViewI18n();
+let m = $derived(viewI18n.m);
 
 const GAIN_SPAN = PEQ_LIMITS.GAIN_MAX - PEQ_LIMITS.GAIN_MIN;
 // 0 dB 在 [-18, +12] dB 区间中距顶部百分比 = (12 - 0) / 30 = 40%
@@ -60,11 +63,16 @@ function updateScrollBounds(): void {
 }
 
 $effect(() => {
-  // 频段数量变更或视图重新切回可见态时评估横向滚动按钮可用状态，隐藏态跳过无效回流
+  // 频段数量变更或视图重新切回可见态时在下一帧评估横向滚动按钮可用状态，避免 onclick 同步回流。
+  if (!isViewActive()) return;
   void eqWorkbenchStore.bands.length;
   void stripViewMode;
-  if (!isViewActive()) return;
-  queueMicrotask(updateScrollBounds);
+  if (typeof requestAnimationFrame !== 'function') {
+    queueMicrotask(updateScrollBounds);
+    return;
+  }
+  const rafId = requestAnimationFrame(updateScrollBounds);
+  return () => cancelAnimationFrame(rafId);
 });
 
 $effect(() => {
@@ -225,24 +233,10 @@ function handleFilterTypeChange(index: number, event: Event): void {
   eqWorkbenchStore.updateBand(index, { filter_type: value }, true);
 }
 
-function filterPath(type: FilterType): string {
-  switch (type) {
-    case 'Peaking':
-      return 'M 1 10 C 4 10 5 3 8 3 C 11 3 12 10 15 10';
-    case 'LowShelf':
-      return 'M 1 4 L 5 4 C 7 4 9 10 11 10 L 15 10';
-    case 'HighShelf':
-      return 'M 1 10 L 5 10 C 7 10 9 4 11 4 L 15 4';
-    case 'LowPass':
-      return 'M 1 4 L 7 4 C 10 4 12 7 15 12';
-    case 'HighPass':
-      return 'M 1 12 C 4 7 6 4 9 4 L 15 4';
-    case 'Off':
-      return 'M 1 7.5 L 15 7.5';
-  }
-}
+const filterPath = (type: FilterType): string => FILTER_ICON_PATHS[type];
 
-let totalBands = $derived(eqWorkbenchStore.bands.length);
+let totalBands = $derived.by(gate(() => eqWorkbenchStore.bands.length));
+let displayedSelectedBandIndex = $derived.by(gate(() => eqWorkbenchStore.selectedBandIndex));
 let isMultiBank = $derived(totalBands > PEQ_LIMITS.BAND_COUNT);
 let useResponsiveFullGrid = $derived(!isMultiBank);
 let singleRowGridColsClass = $derived(
@@ -266,29 +260,28 @@ let stepperButtonVisibilityClass = $derived(
     : 'inline-flex @[820px]:hidden @[1060px]:inline-flex',
 );
 
-let channelItems = $derived.by(() => {
-  const all = eqWorkbenchStore.bands.map((band, index) => {
-    const topPct = gainToTopPct(band.gain_db);
-    return {
-      band,
-      index,
-      color: BAND_NODE_COLORS[index % BAND_NODE_COLORS.length],
-      selected: index === eqWorkbenchStore.selectedBandIndex,
-      active: band.enabled && band.filter_type !== 'Off',
-      extended: index >= eqWorkbenchStore.hardwareBandLimit,
-      topPct,
-      fillTop: Math.min(ZERO_DB_TOP_PCT, topPct),
-      fillHeight: Math.abs(topPct - ZERO_DB_TOP_PCT),
-    };
-  });
-  if (!isMultiBank || stripViewMode === 'dual') {
-    return all;
-  }
-  if (stripViewMode === 'bank2') {
-    return all.slice(CHANNEL_STRIP_BANK_SIZE);
-  }
-  return all.slice(0, CHANNEL_STRIP_BANK_SIZE);
-});
+let channelItems = $derived.by(
+  gate(() => {
+    const all = eqWorkbenchStore.bands.map((band, index) => {
+      const topPct = gainToTopPct(band.gain_db);
+      return {
+        band,
+        index,
+        color: BAND_NODE_COLORS[index % BAND_NODE_COLORS.length],
+        selected: index === eqWorkbenchStore.selectedBandIndex,
+        active: band.enabled && band.filter_type !== 'Off',
+        extended: index >= eqWorkbenchStore.hardwareBandLimit,
+        topPct,
+        fillTop: Math.min(ZERO_DB_TOP_PCT, topPct),
+        fillHeight: Math.abs(topPct - ZERO_DB_TOP_PCT),
+      };
+    });
+    if (!isMultiBank || stripViewMode === 'dual') return all;
+    return stripViewMode === 'bank2'
+      ? all.slice(CHANNEL_STRIP_BANK_SIZE)
+      : all.slice(0, CHANNEL_STRIP_BANK_SIZE);
+  }),
+);
 
 function handleStripViewModeChange(next: StripViewMode): void {
   stripViewMode = next;
@@ -328,7 +321,7 @@ function handleStripViewModeChange(next: StripViewMode): void {
       </LiquidGlassSegment>
 
       <span class="font-mono text-[10.5px] text-studio-subtle tabular-nums">
-        #{eqWorkbenchStore.selectedBandIndex + 1} / {totalBands}
+        #{displayedSelectedBandIndex + 1} / {totalBands}
       </span>
     </div>
   {/if}

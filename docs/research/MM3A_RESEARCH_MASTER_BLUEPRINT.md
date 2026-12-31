@@ -1,6 +1,6 @@
 # MOONDROP MM3A 技术底座与研发总蓝图（权威主手册）
 
-> **文档定位**：本手册是面向未来跨平台 **MOONDROP MM3A (`MD-SP-007`) 桌面端软件** 与 **统一自定义固件 v2 平台** 的唯一权威工程总纲。它整合了全部 11 份底层逆向/拆机/协议专题报告（[`reports/01`..`11`](../reports/)）、独立交叉审计勘误结论（[`docs/ARCHITECTURE_DECISIONS.md`](./ARCHITECTURE_DECISIONS.md)）及本次独立重跑通过的 5/5 离线 Unicorn RV32IMC 实证结果（[`tools/mm3a_unicorn_verify.py`](../tools/mm3a_unicorn_verify.py)）。
+> **文档定位**：本手册是面向未来跨平台 **MOONDROP MM3A (`MD-SP-007`) 桌面端软件** 与 **统一自定义固件 v2 平台** 的唯一权威工程总纲。它整合了全部 11 份底层逆向/拆机/协议专题报告（[`reports/01`..`11`](reports/)）、独立交叉审计勘误结论（[`docs/ARCHITECTURE_DECISIONS.md`](./ARCHITECTURE_DECISIONS.md)）及本次独立重跑通过的 5/5 离线 Unicorn RV32IMC 实证结果（[`firmware/tools/mm3a_unicorn_verify.py`](../../firmware/tools/mm3a_unicorn_verify.py)）。
 >
 > **阅读建议**：首次接手项目请通读本手册；需要查看具体架构权衡（ADR-001..008）与 16 项跨报告勘误细节请读 [ARCHITECTURE_DECISIONS.md](./ARCHITECTURE_DECISIONS.md)；需要查阅逐指令反汇编、原始寄存器表或 APK/XRES 完整索引请跳至第 7 章报告链接。
 >
@@ -364,20 +364,20 @@ mm3a-studio/
 
 ### 7.2 全部专题报告与工具完整索引
 
-| 序号       | 文件路径                                                                                                          | 核心内容                                                                                            |
-| ---------- | ----------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| **主纲**   | [`docs/MM3A_RESEARCH_MASTER_BLUEPRINT.md`](./MM3A_RESEARCH_MASTER_BLUEPRINT.md)                                   | 本文档：权威技术底座与研发总蓝图（首选入口）                                                        |
-| **决策**   | [`docs/ARCHITECTURE_DECISIONS.md`](./ARCHITECTURE_DECISIONS.md)                                                   | 跨报告 16 项勘误总账 + 独立架构决策记录 ADR-001..008                                                |
-| **01**     | [`reports/01-mm3a-switch-firmware-analysis.md`](../reports/01-mm3a-switch-firmware-analysis.md)                   | `mm3a-switch` RV32IMC 补丁架构、`.fot` 容器、BLE `FF15` OTA 与 21 条 `edits.tsv` 全解               |
-| **02**     | [`reports/02-hid-protocol-and-clients-survey.md`](../reports/02-hid-protocol-and-clients-survey.md)               | `MM3AControl`、`moondrop-mm3a-tuner`、`mm3a-ctl` 协议调研与跨平台工程避坑                           |
-| **03**     | [`reports/03-official-firmware-and-hardware-intel.md`](../reports/03-official-firmware-and-hardware-intel.md)     | 官方 `1.2.3/1.2.4/1.2.5` `.fot`、Hub v1.11.2、Link APK 资产获取与硬件 BOM 情报                      |
-| **04**     | [`reports/04-firmware-hid-uac-gaia-re.md`](../reports/04-firmware-hid-uac-gaia-re.md)                             | `1.2.5/XCOD` USB HID `0x4B`/`0x54`、UAC 描述符与 FU2、BLE GAIA 与 73 处空闲 Cave 全解               |
-| **05**     | [`reports/05-firmware-audio-dsp-acm8625s-re.md`](../reports/05-firmware-audio-dsp-acm8625s-re.md)                 | 双 `ACM8625S` I2C 拓扑与分频证明、主音量斜坡、HiFi4 EQ 预设与 Flash 磨损发现                        |
-| **06**     | [`reports/06-firmware-3way-diff-sleep-power-usb-dfu.md`](../reports/06-firmware-3way-diff-sleep-power-usb-dfu.md) | `1.2.3/1.2.4/1.2.5` 字节级 Diff、休眠与 NVRAM `cm_*`、`boot_loader`、OTA 蓝灯死机根因与 WS2812B LED |
-| **07**     | [`reports/07-official-apk-hub-xres-analysis.md`](../reports/07-official-apk-hub-xres-analysis.md)                 | 官方 APK Classic SPP FOTA + 新协议 `9ECA0000`、Hub v1.11.2 审计、`XRES.bin` 全 163 项清单           |
-| **08**     | [`reports/08-fcc-hardware-teardown-verification.md`](../reports/08-fcc-hardware-teardown-verification.md)         | FCC `2AY45-MD-SP-007` 内部高清拆机图验证（`MX3-000`、`ACM8625S`、`CON3`、无源副箱）                 |
-| **09**     | [`reports/09-offline-unicorn-verification.md`](../reports/09-offline-unicorn-verification.md)                     | 离线 Unicorn RV32IMC 5 项实证验证报告与 13 B UAC1 FU2 原地补丁完整字节表                            |
-| **10**     | [`reports/10-hifi4-dsp-and-extended-features-re.md`](../reports/10-hifi4-dsp-and-extended-features-re.md)         | `hifi4_sram.bin` 逆向、LDAC vs LHDC 终极裁决、60 ms 游戏模式、实时 VU 表、18/26 段 PEQ 与扩展路线图 |
-| **11**     | [`reports/11-unified-firmware-v2-blueprint.md`](../reports/11-unified-firmware-v2-blueprint.md)                   | 统一自定义固件 v2 字节级工程蓝图（零冲突 Cave/Hook 表、NVRAM、4 大模块与 Unicorn CI 门禁）          |
-| **工具 1** | [`tools/mm3a_fot_tool.py`](../tools/mm3a_fot_tool.py)                                                             | 纯 Python 标准库 `.fot` / `XRES` 检查、解包与无损重打包工具                                         |
-| **工具 2** | [`tools/mm3a_unicorn_verify.py`](../tools/mm3a_unicorn_verify.py)                                                 | 一键离线 Unicorn RV32IMC 5 项核心结论回归验证套件                                                   |
+| 序号       | 文件路径                                                                                                       | 核心内容                                                                                            |
+| ---------- | -------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| **主纲**   | [`docs/MM3A_RESEARCH_MASTER_BLUEPRINT.md`](./MM3A_RESEARCH_MASTER_BLUEPRINT.md)                                | 本文档：权威技术底座与研发总蓝图（首选入口）                                                        |
+| **决策**   | [`docs/ARCHITECTURE_DECISIONS.md`](./ARCHITECTURE_DECISIONS.md)                                                | 跨报告 16 项勘误总账 + 独立架构决策记录 ADR-001..008                                                |
+| **01**     | [`reports/01-mm3a-switch-firmware-analysis.md`](reports/01-mm3a-switch-firmware-analysis.md)                   | `mm3a-switch` RV32IMC 补丁架构、`.fot` 容器、BLE `FF15` OTA 与 21 条 `edits.tsv` 全解               |
+| **02**     | [`reports/02-hid-protocol-and-clients-survey.md`](reports/02-hid-protocol-and-clients-survey.md)               | `MM3AControl`、`moondrop-mm3a-tuner`、`mm3a-ctl` 协议调研与跨平台工程避坑                           |
+| **03**     | [`reports/03-official-firmware-and-hardware-intel.md`](reports/03-official-firmware-and-hardware-intel.md)     | 官方 `1.2.3/1.2.4/1.2.5` `.fot`、Hub v1.11.2、Link APK 资产获取与硬件 BOM 情报                      |
+| **04**     | [`reports/04-firmware-hid-uac-gaia-re.md`](reports/04-firmware-hid-uac-gaia-re.md)                             | `1.2.5/XCOD` USB HID `0x4B`/`0x54`、UAC 描述符与 FU2、BLE GAIA 与 73 处空闲 Cave 全解               |
+| **05**     | [`reports/05-firmware-audio-dsp-acm8625s-re.md`](reports/05-firmware-audio-dsp-acm8625s-re.md)                 | 双 `ACM8625S` I2C 拓扑与分频证明、主音量斜坡、HiFi4 EQ 预设与 Flash 磨损发现                        |
+| **06**     | [`reports/06-firmware-3way-diff-sleep-power-usb-dfu.md`](reports/06-firmware-3way-diff-sleep-power-usb-dfu.md) | `1.2.3/1.2.4/1.2.5` 字节级 Diff、休眠与 NVRAM `cm_*`、`boot_loader`、OTA 蓝灯死机根因与 WS2812B LED |
+| **07**     | [`reports/07-official-apk-hub-xres-analysis.md`](reports/07-official-apk-hub-xres-analysis.md)                 | 官方 APK Classic SPP FOTA + 新协议 `9ECA0000`、Hub v1.11.2 审计、`XRES.bin` 全 163 项清单           |
+| **08**     | [`reports/08-fcc-hardware-teardown-verification.md`](reports/08-fcc-hardware-teardown-verification.md)         | FCC `2AY45-MD-SP-007` 内部高清拆机图验证（`MX3-000`、`ACM8625S`、`CON3`、无源副箱）                 |
+| **09**     | [`reports/09-offline-unicorn-verification.md`](reports/09-offline-unicorn-verification.md)                     | 离线 Unicorn RV32IMC 5 项实证验证报告与 13 B UAC1 FU2 原地补丁完整字节表                            |
+| **10**     | [`reports/10-hifi4-dsp-and-extended-features-re.md`](reports/10-hifi4-dsp-and-extended-features-re.md)         | `hifi4_sram.bin` 逆向、LDAC vs LHDC 终极裁决、60 ms 游戏模式、实时 VU 表、18/26 段 PEQ 与扩展路线图 |
+| **11**     | [`reports/11-unified-firmware-v2-blueprint.md`](reports/11-unified-firmware-v2-blueprint.md)                   | 统一自定义固件 v2 字节级工程蓝图（零冲突 Cave/Hook 表、NVRAM、4 大模块与 Unicorn CI 门禁）          |
+| **工具 1** | [`firmware/tools/mm3a_fot_tool.py`](../../firmware/tools/mm3a_fot_tool.py)                                     | 纯 Python 标准库 `.fot` / `XRES` 检查、解包与无损重打包工具                                         |
+| **工具 2** | [`firmware/tools/mm3a_unicorn_verify.py`](../../firmware/tools/mm3a_unicorn_verify.py)                         | 一键离线 Unicorn RV32IMC 5 项核心结论回归验证套件                                                   |

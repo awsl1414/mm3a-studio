@@ -21,7 +21,7 @@ export function sakuraPalette(scheme: ThemeBaseScheme): readonly [string, string
       ];
 }
 
-export function createSakuraParticle(ctx: AmbientSpawnContext, initial: boolean): AmbientParticle {
+function createSakuraParticle(ctx: AmbientSpawnContext, initial: boolean): AmbientParticle {
   const { rng, width, height, scheme, maxAlpha } = ctx;
   const isDust = rng() < 0.28;
   const layer: 0 | 1 | 2 = isDust ? 0 : rng() < 0.55 ? 1 : 2;

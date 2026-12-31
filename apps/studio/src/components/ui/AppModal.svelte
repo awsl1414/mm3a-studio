@@ -88,6 +88,11 @@ function handleOpenChange(nextOpen: boolean): void {
     <Dialog.Overlay class="studio-modal-overlay fixed inset-0 z-50 bg-black/55 backdrop-blur-sm" />
     <Dialog.Content
       data-ui-primitive="app-modal"
+      tabindex={-1}
+      onOpenAutoFocus={(e) => {
+        e.preventDefault();
+        (e.currentTarget as HTMLElement | null)?.focus({ preventScroll: true });
+      }}
       escapeKeydownBehavior={closeDisabled ? 'ignore' : 'close'}
       interactOutsideBehavior={closeDisabled ? 'ignore' : 'close'}
       class={`studio-modal-panel studio-surface-glass studio-glass-floating fixed top-1/2 left-1/2 z-50 w-[calc(100vw-2rem)] ${MAX_WIDTH_CLASSES[maxWidth]} -translate-x-1/2 -translate-y-1/2 space-y-4 rounded-[var(--studio-radius-sheet)] border ${TONE_CLASSES[tone]} bg-studio-panel p-5 text-studio-ink shadow-2xl outline-none`}

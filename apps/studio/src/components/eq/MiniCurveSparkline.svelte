@@ -42,9 +42,8 @@ function observeSparklineEntry(element: Element, onVisible: () => void): () => v
 import { untrack } from 'svelte';
 import { AUDIO_DEFAULTS } from '../../lib/constants';
 import { sampleMiniSparkline } from '../../lib/peq-math';
-import { i18nStore } from '../../lib/stores';
 import type { PeqBand } from '../../lib/types';
-import { useViewActive } from '../../lib/view-active-context';
+import { useViewActive, useViewI18n } from '../../lib/view-active-context';
 
 interface Props {
   bands: readonly PeqBand[];
@@ -70,7 +69,8 @@ const uid = $props.id();
 const WIDTH = 260;
 const VIEW_HEIGHT = 72;
 const PAD_X = 8;
-const PAD_Y = 9;
+const PAD_TOP = 20;
+const PAD_BOTTOM = 16;
 
 const isViewActive = useViewActive();
 let containerEl = $state<HTMLDivElement | null>(null);
@@ -90,7 +90,8 @@ $effect(() => {
   );
 });
 
-let m = $derived(i18nStore.m);
+const viewI18n = useViewI18n();
+let m = $derived(viewI18n.m);
 
 const ACCENT_STROKE: Record<'cyan' | 'amber' | 'rose', string> = {
   cyan: 'var(--color-accent-cyan)',
@@ -111,8 +112,8 @@ let svgGeometry = $derived.by(() => {
   const maxAbs = Math.max(6, Math.abs(sparkline.minDb), Math.abs(sparkline.maxDb));
   const halfSpan = Math.min(18, Math.ceil(maxAbs / 2) * 2);
   const innerW = WIDTH - PAD_X * 2;
-  const innerH = VIEW_HEIGHT - PAD_Y * 2;
-  const zeroY = PAD_Y + innerH * 0.5;
+  const innerH = VIEW_HEIGHT - PAD_TOP - PAD_BOTTOM;
+  const zeroY = PAD_TOP + innerH * 0.5;
 
   if (pts.length === 0) {
     return {
@@ -170,9 +171,9 @@ const OCTAVE_X_TICKS = [0.233, 0.566, 0.9].map((ratio) => ({
       {#each OCTAVE_X_TICKS as tick (tick.ratio)}
         <line
           x1={tick.x}
-          y1={PAD_Y - 2}
+          y1={PAD_TOP - 2}
           x2={tick.x}
-          y2={VIEW_HEIGHT - PAD_Y + 2}
+          y2={VIEW_HEIGHT - PAD_BOTTOM + 2}
           stroke="var(--color-studio-border-soft)"
           stroke-width="0.9"
         />
@@ -205,19 +206,19 @@ const OCTAVE_X_TICKS = [0.233, 0.566, 0.9].map((ratio) => ({
   {#if showBadges}
     <div class="pointer-events-none absolute top-1.5 right-1.5 flex items-center gap-1">
       <span
-        class="rounded-full border border-studio-border-soft bg-studio-surface/90 px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-studio-muted tabular-nums"
+        class="rounded-full border border-studio-border-soft bg-studio-bg/85 px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-studio-muted tabular-nums backdrop-blur-xs"
       >
         {m.eq.community.bandCountTag(activeBandCount)}
       </span>
       <span
-        class="rounded-full border border-studio-border-soft bg-studio-surface/90 px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-accent-amber tabular-nums"
+        class="rounded-full border border-studio-border-soft bg-studio-bg/85 px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-accent-amber tabular-nums backdrop-blur-xs"
       >
         {m.eq.community.preGainTag(preGainDb.toFixed(1))}
       </span>
     </div>
     {#if svgGeometry}
       <span
-        class="pointer-events-none absolute bottom-1 left-2 font-mono text-[9px] text-studio-subtle tabular-nums"
+        class="pointer-events-none absolute bottom-1 left-1.5 rounded-full border border-studio-border-soft/80 bg-studio-bg/85 px-1.5 py-0.5 font-mono text-[9px] leading-none text-studio-subtle tabular-nums backdrop-blur-xs"
       >
         ±{svgGeometry.halfSpan} dB
       </span>

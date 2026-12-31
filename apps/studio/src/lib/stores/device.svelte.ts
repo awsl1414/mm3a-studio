@@ -9,6 +9,7 @@ import {
   PEQ_LIMITS,
   rgbToHex,
   UI_THROTTLE_MS,
+  V2_FLAG_USB_KEEPALIVE,
 } from '../constants';
 import { deriveAssistantMood, deriveMascotExpression } from '../easter-eggs';
 import { recommendedPreGainDb } from '../peq-math';
@@ -63,6 +64,7 @@ import type {
   PowerLifecycleStatusDto,
   PublishPresetRequest,
   SleepConfig,
+  StereoVuTelemetry,
   StudioSnapshotDto,
   StudioThemeId,
   SwitchActionPayload,
@@ -78,6 +80,7 @@ import type { ToastStore } from './toast.svelte';
 const KV_KEY_VOLUME_CONTROL_MODE = 'console.volume_control_mode';
 const KV_KEY_VOLUME_UNMUTE_ON_UP = 'console.volume_unmute_on_up';
 const VOLUME_DELTA_NOTICE_TTL_MS = 2_800;
+const DISCONNECT_REFRESH_DEBOUNCE_MS = 150;
 
 export type VolumeControlMode = 'absolute' | 'relative';
 
@@ -86,6 +89,8 @@ export interface VolumeDeltaNotice {
   resultVolume: number;
   ts: number;
 }
+
+export type DeviceContextResetReason = 'disconnected' | 'track_changed';
 
 export interface DeviceStoreOptions {
   transport?: StudioTransport;
@@ -97,11 +102,246 @@ export interface DeviceStoreOptions {
   onPreferencesSynced?: (prefs: VisualPreferencesDto) => void;
   onOtaStatusSynced?: (ota: OtaStatusDto) => void;
   onSnapshotSynced?: (snapshot: StudioSnapshotDto) => void;
+  onDeviceContextReset?: (reason: DeviceContextResetReason, snapshot: StudioSnapshotDto) => void;
+}
+
+function vuEqual(a: StereoVuTelemetry | null, b: StereoVuTelemetry | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return shallowRecordEqual(a, b);
+}
+
+function otaStatusEqual(a: OtaStatusDto, b: OtaStatusDto): boolean {
+  if (a === b) return true;
+  return (
+    a.phase === b.phase &&
+    a.blocksSent === b.blocksSent &&
+    a.totalBlocks === b.totalBlocks &&
+    a.minPostCommitHoldMs === b.minPostCommitHoldMs &&
+    a.holdRemainingMs === b.holdRemainingMs &&
+    a.lastError === b.lastError
+  );
+}
+
+function platformEqual(a: PlatformCapabilities, b: PlatformCapabilities): boolean {
+  return shallowRecordEqual(a, b);
+}
+
+function shallowRecordEqual<T extends object>(a: T, b: T): boolean {
+  if (a === b) return true;
+  const keysA = Object.keys(a) as Array<keyof T>;
+  const keysB = Object.keys(b) as Array<keyof T>;
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (a[key] !== b[key]) return false;
+  }
+  return true;
+}
+
+function peqBandsEqual(a: readonly PeqBand[], b: readonly PeqBand[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const ba = a[i];
+    const bb = b[i];
+    if (
+      ba.index !== bb.index ||
+      ba.freq_hz !== bb.freq_hz ||
+      ba.q !== bb.q ||
+      ba.gain_db !== bb.gain_db ||
+      ba.filter_type !== bb.filter_type
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function visualPreferencesEqual(a: VisualPreferencesDto, b: VisualPreferencesDto): boolean {
+  if (a === b) return true;
+  if (
+    a.theme !== b.theme ||
+    a.appearanceMode !== b.appearanceMode ||
+    a.locale !== b.locale ||
+    (a.activeThemeId ?? null) !== (b.activeThemeId ?? null) ||
+    a.overdriveUnlocked !== b.overdriveUnlocked ||
+    a.pureMonitorMode !== b.pureMonitorMode ||
+    a.minimizeToTray !== b.minimizeToTray ||
+    a.launchAtLogin !== b.launchAtLogin ||
+    a.autoReconnectOnWake !== b.autoReconnectOnWake ||
+    a.popoverPinned !== b.popoverPinned ||
+    a.popoverAutoHideOnBlur !== b.popoverAutoHideOnBlur ||
+    a.ambientEffect !== b.ambientEffect ||
+    a.ambientEffectIntensity !== b.ambientEffectIntensity ||
+    a.festiveEasterEggsEnabled !== b.festiveEasterEggsEnabled ||
+    a.glassMode !== b.glassMode ||
+    a.glassIntensity !== b.glassIntensity
+  ) {
+    return false;
+  }
+  const na = a.notifications;
+  const nb = b.notifications;
+  if (
+    Boolean(na) !== Boolean(nb) ||
+    (na &&
+      nb &&
+      (na.enabled !== nb.enabled ||
+        na.trayMinimizeHintShown !== nb.trayMinimizeHintShown ||
+        (na.lastGreetingNoticeKey ?? null) !== (nb.lastGreetingNoticeKey ?? null) ||
+        !shallowRecordEqual(na.categories, nb.categories)))
+  ) {
+    return false;
+  }
+  const ca = a.customThemes ?? [];
+  const cb = b.customThemes ?? [];
+  if (ca.length !== cb.length) return false;
+  for (let i = 0; i < ca.length; i += 1) {
+    const ta = ca[i];
+    const tb = cb[i];
+    if (
+      ta.id !== tb.id ||
+      ta.name !== tb.name ||
+      !shallowRecordEqual(ta.variants.light, tb.variants.light) ||
+      !shallowRecordEqual(ta.variants.dark, tb.variants.dark)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function deviceFieldsEqual(a: StudioSnapshotDto, b: StudioSnapshotDto): boolean {
+  if (a === b) return true;
+  return (
+    a.connected === b.connected &&
+    a.transportMode === b.transportMode &&
+    a.canControlOffTimer === b.canControlOffTimer &&
+    a.deviceName === b.deviceName &&
+    a.firmwareVersion === b.firmwareVersion &&
+    a.firmwareTrack === b.firmwareTrack &&
+    a.inputSource === b.inputSource &&
+    a.masterVolume === b.masterVolume &&
+    a.masterVolumeMax === b.masterVolumeMax &&
+    a.volumeDb === b.volumeDb &&
+    a.muted === b.muted &&
+    a.lrReverse === b.lrReverse &&
+    a.lrBalanceDb === b.lrBalanceDb &&
+    a.monoDownmix === b.monoDownmix &&
+    a.btGameMode === b.btGameMode &&
+    a.eqPreset === b.eqPreset &&
+    a.preGainDb === b.preGainDb &&
+    a.ldacEnabled === b.ldacEnabled &&
+    a.multipointEnabled === b.multipointEnabled &&
+    a.promptToneMuted === b.promptToneMuted &&
+    shallowRecordEqual(a.capabilities, b.capabilities) &&
+    platformEqual(a.platform, b.platform) &&
+    peqBandsEqual(a.peqBands, b.peqBands) &&
+    shallowRecordEqual(a.led, b.led) &&
+    shallowRecordEqual(a.sleep, b.sleep) &&
+    shallowRecordEqual(a.bootConfig, b.bootConfig) &&
+    shallowRecordEqual(a.stream, b.stream) &&
+    shallowRecordEqual(a.diagnostics, b.diagnostics)
+  );
+}
+
+interface QueuedWriteLane {
+  inFlight: boolean;
+  pendingTask: (() => Promise<boolean>) | null;
+  pendingResolvers: Array<(ok: boolean) => void>;
+}
+
+/** 按命令域 key 串行化的单飞 latest-wins 写入队列，防止快速连点乱序或读旧值。 */
+class LatestWriteQueue {
+  private readonly lanes = new Map<string, QueuedWriteLane>();
+
+  enqueue(key: string, task: () => Promise<boolean>): Promise<boolean> {
+    let lane = this.lanes.get(key);
+    if (!lane) {
+      lane = {
+        inFlight: false,
+        pendingTask: null,
+        pendingResolvers: [],
+      };
+      this.lanes.set(key, lane);
+    }
+    if (lane.inFlight) {
+      lane.pendingTask = task;
+      return new Promise<boolean>((resolve) => {
+        lane.pendingResolvers.push(resolve);
+      });
+    }
+    lane.inFlight = true;
+    return new Promise<boolean>((resolveFirst) => {
+      void (async () => {
+        let currentTask: (() => Promise<boolean>) | null = task;
+        let currentResolvers: Array<(ok: boolean) => void> = [resolveFirst];
+        try {
+          while (currentTask !== null) {
+            const exec = currentTask;
+            const resolvers = currentResolvers;
+            currentTask = null;
+            currentResolvers = [];
+            let ok = false;
+            try {
+              ok = await exec();
+            } catch {
+              ok = false;
+            }
+            for (const resolve of resolvers) {
+              resolve(ok);
+            }
+            if (lane.pendingTask !== null) {
+              currentTask = lane.pendingTask;
+              currentResolvers = lane.pendingResolvers;
+              lane.pendingTask = null;
+              lane.pendingResolvers = [];
+            }
+          }
+        } finally {
+          lane.inFlight = false;
+          if (lane.pendingResolvers.length > 0) {
+            const leftover = lane.pendingResolvers;
+            lane.pendingResolvers = [];
+            lane.pendingTask = null;
+            for (const resolve of leftover) {
+              resolve(false);
+            }
+          }
+        }
+      })();
+    });
+  }
+
+  hasPending(key: string): boolean {
+    return this.lanes.get(key)?.pendingTask != null;
+  }
+
+  clearPending(): void {
+    for (const lane of this.lanes.values()) {
+      lane.pendingTask = null;
+      const resolvers = lane.pendingResolvers;
+      lane.pendingResolvers = [];
+      for (const resolve of resolvers) {
+        resolve(false);
+      }
+    }
+  }
 }
 
 export class DeviceStore {
-  snapshot = $state.raw<StudioSnapshotDto>(createDisconnectedSnapshot());
+  private _snapshot = $state.raw<StudioSnapshotDto>(createDisconnectedSnapshot());
+  /** 独立高频 VU 电平切片，避免 20Hz 电平推流替换主快照引发全应用重算。 */
+  vuTelemetry = $state.raw<StereoVuTelemetry | null>(null);
   hydrated = $state<boolean>(false);
+
+  get snapshot(): StudioSnapshotDto {
+    return this._snapshot;
+  }
+
+  set snapshot(next: StudioSnapshotDto) {
+    this._snapshot = next;
+    this.applyVuTelemetry(next.vu);
+  }
   loading = $derived(!this.hydrated);
   lastError = $state<CommandError | null>(null);
   lastActionNotice = $state<ActionNotice | null>(null);
@@ -112,6 +352,9 @@ export class DeviceStore {
   pendingVolume = $state<number | null>(null);
   pendingBalanceDb = $state<number | null>(null);
   pendingLedBrightness = $state<number | null>(null);
+  /** 快速连续点击输入源时的乐观选中值与在途状态（single-flight latest-wins 合并）。 */
+  pendingInputSource = $state<InputSource | null>(null);
+  inputSwitchBusy = $state<boolean>(false);
 
   /** 主控台音量控制模式（绝对目标定位 vs 相对原子步进），经宿主 L2 存储跨窗同步。 */
   volumeControlMode = $state<VolumeControlMode>('absolute');
@@ -138,7 +381,15 @@ export class DeviceStore {
   private readonly onPreferencesSynced?: (prefs: VisualPreferencesDto) => void;
   private readonly onOtaStatusSynced?: (ota: OtaStatusDto) => void;
   private readonly onSnapshotSynced?: (snapshot: StudioSnapshotDto) => void;
+  private readonly onDeviceContextReset?: (
+    reason: DeviceContextResetReason,
+    snapshot: StudioSnapshotDto,
+  ) => void;
+  private readonly deviceContextResetListeners = new Set<
+    (reason: DeviceContextResetReason, snapshot: StudioSnapshotDto) => void
+  >();
   private unlistenSnapshot: (() => void) | null = null;
+  private unlistenVuTelemetry: (() => void) | null = null;
   private unlistenNavigate: (() => void) | null = null;
   private unlistenPower: (() => void) | null = null;
   private unlistenOtaExitBlocked: (() => void) | null = null;
@@ -146,10 +397,23 @@ export class DeviceStore {
   private volumeDeltaNoticeTimer: ReturnType<typeof setTimeout> | null = null;
   private initGeneration = 0;
   private errorSeq = 0;
+  private lastAppliedRevision = 0;
+  private cachedPlatformInput: PlatformCapabilities | null = null;
+  private cachedExtendedPlatform: ExtendedPlatformCapabilities | null = null;
 
   private readonly consoleStorageGate = new LatestRequestGate();
   private readonly autoEqGate = new LatestRequestGate();
   private readonly apoImportGate = new LatestRequestGate();
+  private readonly controlWriteQueue = new LatestWriteQueue();
+
+  private pendingMute: boolean | null = null;
+  private pendingLrReverse: boolean | null = null;
+  private pendingMonoDownmix: boolean | null = null;
+  private pendingBtGameMode: boolean | null = null;
+  private pendingPromptToneMuted: boolean | null = null;
+  private pendingLdac: boolean | null = null;
+  private pendingLedState: LedConfig | null = null;
+  private pendingSleepState: SleepConfig | null = null;
 
   // 三组高频滑块（主音量 / 左右平衡 / LED 亮度）的 single-flight + seq + 拖动指针锁
   private volumeThrottleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -176,6 +440,12 @@ export class DeviceStore {
   private ledQueued: { value: number; seq: number } | null = null;
   private ledFlushPromise: Promise<boolean> | null = null;
 
+  // 输入源快速切换 single-flight latest-wins 合并队列与断连防抖同步定时器
+  private inputSwitchInFlight = false;
+  private inputSwitchQueued: InputSource | null = null;
+  private inputSwitchFlushPromise: Promise<void> | null = null;
+  private disconnectRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+
   isOnline = $derived(this.snapshot.connected);
   /**
    * 仅反映音箱真实硬件连接/传输异常，严禁被社区 HTTP 错误（`community_*` / `scope === 'community'`）
@@ -193,10 +463,18 @@ export class DeviceStore {
   });
   capabilities = $derived<DeviceCapabilities>(this.snapshot.capabilities);
   platform = $derived<PlatformCapabilities>(this.snapshot.platform);
-  extendedPlatform = $derived<ExtendedPlatformCapabilities>(
-    __MM3A_MOBILE_BUILD__
+  extendedPlatform = $derived.by<ExtendedPlatformCapabilities>(() => {
+    const rawPlatform = this.snapshot.platform;
+    if (
+      this.cachedPlatformInput !== null &&
+      this.cachedExtendedPlatform !== null &&
+      platformEqual(this.cachedPlatformInput, rawPlatform)
+    ) {
+      return this.cachedExtendedPlatform;
+    }
+    const resolved = __MM3A_MOBILE_BUILD__
       ? resolveExtendedPlatformCapabilities({
-          ...this.snapshot.platform,
+          ...rawPlatform,
           formFactor: 'mobile',
           isMobile: true,
           supportsTray: false,
@@ -208,8 +486,11 @@ export class DeviceStore {
           supportsDebugWorkbench: false,
           supportsOfflineFirmwareBuild: false,
         })
-      : resolveExtendedPlatformCapabilities(this.snapshot.platform),
-  );
+      : resolveExtendedPlatformCapabilities(rawPlatform);
+    this.cachedPlatformInput = rawPlatform;
+    this.cachedExtendedPlatform = resolved;
+    return resolved;
+  });
   flashWearOnPreGain = $derived(this.snapshot.capabilities.has_stock_pre_gain_flash_wear_bug);
   showStockFlashGuard = $derived(
     this.isOnline && this.snapshot.capabilities.has_stock_pre_gain_flash_wear_bug,
@@ -297,9 +578,12 @@ export class DeviceStore {
   canToggleLdac = $derived(this.isOnline && !this.snapshot.multipointEnabled);
   canTriggerDangerPowerOff = $derived(this.isOnline);
   isDebugTrack = $derived(this.isOnline && this.snapshot.firmwareTrack === 'V2Debug');
-  telemetryCodecLabel = $derived(decodeBtCodecLabel(this.snapshot.vu?.bt_codec));
+  telemetryCodecLabel = $derived(decodeBtCodecLabel(this.vuTelemetry?.bt_codec));
 
-  activeInputMeta = $derived(INPUT_SOURCE_MAP[this.snapshot.inputSource]);
+  displayedInputSource = $derived<InputSource>(
+    this.pendingInputSource ?? this.snapshot.inputSource,
+  );
+  activeInputMeta = $derived(INPUT_SOURCE_MAP[this.displayedInputSource]);
   displayedVolume = $derived(this.pendingVolume ?? this.snapshot.masterVolume);
   displayedBalanceDb = $derived(this.pendingBalanceDb ?? this.snapshot.lrBalanceDb);
   displayedLedBrightness = $derived(this.pendingLedBrightness ?? this.snapshot.led.brightness);
@@ -308,7 +592,7 @@ export class DeviceStore {
       ? 'var(--color-studio-elevated)'
       : this.snapshot.led.mode === 'custom_rgb' || this.snapshot.led.mode === 'vu_rhythm'
         ? rgbToHex(this.snapshot.led.r, this.snapshot.led.g, this.snapshot.led.b)
-        : INPUT_SOURCE_MAP[this.snapshot.inputSource].ledColorHex,
+        : INPUT_SOURCE_MAP[this.displayedInputSource].ledColorHex,
   );
   /** 离线默认轨虽为保守 Stock125，但未连音箱时绝不误报 `'guarding_flash'`，统一回落待机 `'calm'`。 */
   assistantMood = $derived<AssistantMood>(this.resolveAssistantMood(DEFAULT_THEME_ID));
@@ -462,6 +746,7 @@ export class DeviceStore {
     this.onPreferencesSynced = options.onPreferencesSynced;
     this.onOtaStatusSynced = options.onOtaStatusSynced;
     this.onSnapshotSynced = options.onSnapshotSynced;
+    this.onDeviceContextReset = options.onDeviceContextReset;
 
     this.community =
       options.community ??
@@ -568,6 +853,7 @@ export class DeviceStore {
     const gen = ++this.initGeneration;
     this.teardownListenerOnly();
     this.hydrated = false;
+    this.lastAppliedRevision = 0;
     this.lastError = null;
 
     try {
@@ -582,7 +868,7 @@ export class DeviceStore {
       this.linuxUsb.attachTransport(transport);
 
       // 先并发注册全部宿主事件订阅再拉取首帧快照，确保不错过事件且避免多轮串行 IPC 往返。
-      const [unsubStorage, unsubSnapshot, unsubNav, unsubPower, unsubOtaBlocked] =
+      const [unsubStorage, unsubSnapshot, unsubVu, unsubNav, unsubPower, unsubOtaBlocked] =
         await Promise.all([
           transport.subscribeStorageChanged
             ? transport.subscribeStorageChanged((event) => {
@@ -603,6 +889,12 @@ export class DeviceStore {
             if (gen !== this.initGeneration) return;
             this.applySnapshot(incoming);
           }),
+          transport.subscribeVuTelemetry
+            ? transport.subscribeVuTelemetry((vu) => {
+                if (gen !== this.initGeneration) return;
+                this.applyVuTelemetry(vu);
+              })
+            : Promise.resolve(null),
           transport.subscribeNavigate((tab) => {
             if (gen !== this.initGeneration) return;
             this.activeSection = tab;
@@ -631,6 +923,7 @@ export class DeviceStore {
       if (gen !== this.initGeneration) {
         unsubStorage?.();
         unsubSnapshot();
+        unsubVu?.();
         unsubNav();
         unsubPower?.();
         unsubOtaBlocked?.();
@@ -638,6 +931,7 @@ export class DeviceStore {
       }
       this.unlistenStorageChanged = unsubStorage;
       this.unlistenSnapshot = unsubSnapshot;
+      this.unlistenVuTelemetry = unsubVu;
       this.unlistenNavigate = unsubNav;
       this.unlistenPower = unsubPower;
       this.unlistenOtaExitBlocked = unsubOtaBlocked;
@@ -649,7 +943,7 @@ export class DeviceStore {
       if (gen !== this.initGeneration) {
         return null;
       }
-      this.applySnapshot(initial);
+      this.applySnapshot(initial, { forceRehydrate: true });
       void this.refreshLinuxUsbPermission();
       void transport
         .getPowerLifecycleStatus()
@@ -686,12 +980,36 @@ export class DeviceStore {
     this.community.destroy();
     this.debug.destroy();
     this.linuxUsb.destroy();
+    this.clearTransientControlState();
+    this.inputSwitchBusy = false;
+    if (this.disconnectRefreshTimer) {
+      clearTimeout(this.disconnectRefreshTimer);
+      this.disconnectRefreshTimer = null;
+    }
+  }
+
+  private clearTransientControlState(): void {
     this.volumeDragging = false;
     this.balanceDragging = false;
     this.ledDragging = false;
     this.volumeQueued = null;
     this.balanceQueued = null;
     this.ledQueued = null;
+    this.inputSwitchQueued = null;
+    this.pendingVolume = null;
+    this.pendingBalanceDb = null;
+    this.pendingLedBrightness = null;
+    this.pendingInputSource = null;
+    this.lastVolumeDeltaNotice = null;
+    this.pendingMute = null;
+    this.pendingLrReverse = null;
+    this.pendingMonoDownmix = null;
+    this.pendingBtGameMode = null;
+    this.pendingPromptToneMuted = null;
+    this.pendingLdac = null;
+    this.pendingLedState = null;
+    this.pendingSleepState = null;
+    this.controlWriteQueue.clearPending();
     if (this.volumeThrottleTimer) {
       clearTimeout(this.volumeThrottleTimer);
       this.volumeThrottleTimer = null;
@@ -710,10 +1028,23 @@ export class DeviceStore {
     }
   }
 
+  subscribeDeviceContextReset(
+    listener: (reason: DeviceContextResetReason, snapshot: StudioSnapshotDto) => void,
+  ): () => void {
+    this.deviceContextResetListeners.add(listener);
+    return () => {
+      this.deviceContextResetListeners.delete(listener);
+    };
+  }
+
   private teardownListenerOnly(): void {
     if (this.unlistenSnapshot) {
       this.unlistenSnapshot();
       this.unlistenSnapshot = null;
+    }
+    if (this.unlistenVuTelemetry) {
+      this.unlistenVuTelemetry();
+      this.unlistenVuTelemetry = null;
     }
     if (this.unlistenNavigate) {
       this.unlistenNavigate();
@@ -775,21 +1106,45 @@ export class DeviceStore {
 
   setVolumeControlMode(mode: VolumeControlMode): void {
     if (this.volumeControlMode === mode) return;
+    const prev = this.volumeControlMode;
     this.volumeControlMode = mode;
     if (this.transport?.storageSetKvEntry) {
       void this.transport
         .storageSetKvEntry(KV_KEY_VOLUME_CONTROL_MODE, 'console', mode)
-        .catch(() => undefined);
+        .catch((err) => {
+          if (this.volumeControlMode === mode) {
+            this.volumeControlMode = prev;
+          }
+          const normalized = normalizeCommandError(err);
+          this.recordError(normalized);
+          this.logs.push(
+            'WARN',
+            'STORAGE',
+            `persist volumeControlMode failed: ${normalized.message}`,
+          );
+        });
     }
   }
 
   setVolumeUnmuteOnUp(enabled: boolean): void {
     if (this.volumeUnmuteOnUp === enabled) return;
+    const prev = this.volumeUnmuteOnUp;
     this.volumeUnmuteOnUp = enabled;
     if (this.transport?.storageSetKvEntry) {
       void this.transport
         .storageSetKvEntry(KV_KEY_VOLUME_UNMUTE_ON_UP, 'console', enabled)
-        .catch(() => undefined);
+        .catch((err) => {
+          if (this.volumeUnmuteOnUp === enabled) {
+            this.volumeUnmuteOnUp = prev;
+          }
+          const normalized = normalizeCommandError(err);
+          this.recordError(normalized);
+          this.logs.push(
+            'WARN',
+            'STORAGE',
+            `persist volumeUnmuteOnUp failed: ${normalized.message}`,
+          );
+        });
     }
   }
 
@@ -847,23 +1202,81 @@ export class DeviceStore {
     if (!(import.meta.env.DEV || __MM3A_DEV_BUNDLE__) && isTauriRuntime()) return;
     this.previewPlatformOverride = override ? { ...override } : null;
     if (override) {
+      const nextRev = Math.max(this.snapshot.revision, this.lastAppliedRevision) + 1;
       this.snapshot = this.decorateSnapshotWithPreviewPlatform({
         ...this.snapshot,
-        revision: this.snapshot.revision + 1,
+        revision: nextRev,
       });
+      this.lastAppliedRevision = nextRev;
     }
   }
 
-  /** 单调 revision 门控：仅接受 revision >= 当前值的快照，丢弃乱序旧包。 */
-  applySnapshot(incoming: StudioSnapshotDto): boolean {
-    if (this.snapshot.revision > 0 && incoming.revision < this.snapshot.revision) {
+  /** 更新独立 VU 电平切片，数值无变化时零响应式触发。 */
+  applyVuTelemetry(incoming: StereoVuTelemetry | null): boolean {
+    if (vuEqual(this.vuTelemetry, incoming)) {
       return false;
     }
+    this.vuTelemetry = incoming;
+    return true;
+  }
+
+  /**
+   * 严格单调 revision 门控 + 领域切片差分：
+   * - 已水合后拒绝 `incoming.revision <= lastAppliedRevision`（防止 IPC 返回值与事件广播双重应用）；
+   * - 若快照仅 `revision` 与 `vu` 变化，仅更新 `vuTelemetry` 而不替换主快照也不触发偏好/OTA/EQ 回调；
+   * - 主快照变更时按切片差分派发回调，并在断连或固件轨切换时清空全部乐观态与排队写。
+   */
+  applySnapshot(incoming: StudioSnapshotDto, options?: { forceRehydrate?: boolean }): boolean {
+    const forceRehydrate = options?.forceRehydrate === true;
+    const highWaterRev = Math.max(this.snapshot.revision, this.lastAppliedRevision);
+    if (highWaterRev > 0) {
+      if (this.hydrated && !forceRehydrate) {
+        if (incoming.revision <= highWaterRev) {
+          return false;
+        }
+      } else if (incoming.revision < highWaterRev) {
+        return false;
+      }
+    }
+
     const effective = this.decorateSnapshotWithPreviewPlatform(incoming);
-    this.snapshot = effective;
-    this.onPreferencesSynced?.(effective.preferences);
-    this.onOtaStatusSynced?.(effective.ota);
-    this.onSnapshotSynced?.(effective);
+    const prevSnapshot = this.snapshot;
+    const wasHydrated = this.hydrated;
+    const deviceChanged = !deviceFieldsEqual(prevSnapshot, effective);
+    const prefsChanged = !visualPreferencesEqual(prevSnapshot.preferences, effective.preferences);
+    const otaChanged = !otaStatusEqual(prevSnapshot.ota, effective.ota);
+
+    this.lastAppliedRevision = Math.max(this.lastAppliedRevision, effective.revision);
+
+    if (wasHydrated && !forceRehydrate && !deviceChanged && !prefsChanged && !otaChanged) {
+      this.applyVuTelemetry(effective.vu);
+      return true;
+    }
+
+    const disconnectedNow = prevSnapshot.connected && !effective.connected;
+    const trackChanged = prevSnapshot.firmwareTrack !== effective.firmwareTrack;
+
+    this._snapshot = effective;
+    this.applyVuTelemetry(effective.vu);
+
+    if (wasHydrated && (disconnectedNow || trackChanged)) {
+      const reason: DeviceContextResetReason = disconnectedNow ? 'disconnected' : 'track_changed';
+      this.clearTransientControlState();
+      this.onDeviceContextReset?.(reason, effective);
+      for (const listener of this.deviceContextResetListeners) {
+        listener(reason, effective);
+      }
+    }
+
+    if (!wasHydrated || forceRehydrate || prefsChanged) {
+      this.onPreferencesSynced?.(effective.preferences);
+    }
+    if (!wasHydrated || forceRehydrate || otaChanged) {
+      this.onOtaStatusSynced?.(effective.ota);
+    }
+    if (!wasHydrated || forceRehydrate || deviceChanged) {
+      this.onSnapshotSynced?.(effective);
+    }
     return true;
   }
 
@@ -894,10 +1307,44 @@ export class DeviceStore {
     this.toast?.pushNotice(notice);
   }
 
+  private shouldTriggerDisconnectRefresh(err: CommandError): boolean {
+    if (!this.isOnline) return false;
+    const reason = typeof err.details?.reason === 'string' ? err.details.reason : '';
+    const scope = typeof err.details?.scope === 'string' ? err.details.scope : '';
+    if (
+      scope === 'community' ||
+      reason.startsWith('community_') ||
+      reason === 'ble_guard_non_bt_rejected' ||
+      reason === 'acm8625s_i2c_nack'
+    ) {
+      return false;
+    }
+    if (reason === 'hid_not_connected' && this.isPureBleConnection) {
+      return false;
+    }
+    return (
+      err.code === 'TRANSPORT_IO' ||
+      err.code === 'DEVICE_NOT_FOUND' ||
+      err.code === 'DAEMON_UNAVAILABLE'
+    );
+  }
+
+  private scheduleDisconnectRefresh(): void {
+    if (this.disconnectRefreshTimer) {
+      clearTimeout(this.disconnectRefreshTimer);
+    }
+    this.disconnectRefreshTimer = setTimeout(() => {
+      this.disconnectRefreshTimer = null;
+      if (!this.isOnline || !this.transport) return;
+      void this.refreshSnapshot({ silent: true });
+    }, DISCONNECT_REFRESH_DEBOUNCE_MS);
+  }
+
   private async runCommand(
     logSource: string,
     action: (transport: StudioTransport) => Promise<StudioSnapshotDto>,
     onSuccess?: (snap: StudioSnapshotDto) => void,
+    options?: { skipDisconnectRefresh?: boolean },
   ): Promise<boolean> {
     if (!this.transport) {
       this.recordError({
@@ -921,11 +1368,14 @@ export class DeviceStore {
       const normalized = normalizeCommandError(err);
       this.recordError(normalized);
       this.logs.push('WARN', logSource, `${normalized.code}: ${normalized.message}`);
+      if (!options?.skipDisconnectRefresh && this.shouldTriggerDisconnectRefresh(normalized)) {
+        this.scheduleDisconnectRefresh();
+      }
       return false;
     }
   }
 
-  async refreshSnapshot(): Promise<void> {
+  async refreshSnapshot(options?: { silent?: boolean }): Promise<void> {
     await this.runCommand(
       'HID 0x4B',
       (t) => t.getStudioSnapshot(),
@@ -935,8 +1385,11 @@ export class DeviceStore {
           'HID 0x4B',
           `Snapshot rev=${snap.revision} fw=${snap.firmwareVersion}`,
         );
-        this.notify({ kind: 'snapshot_refreshed' });
+        if (!options?.silent) {
+          this.notify({ kind: 'snapshot_refreshed' });
+        }
       },
+      { skipDisconnectRefresh: true },
     );
     void this.refreshLinuxUsbPermission();
   }
@@ -949,16 +1402,59 @@ export class DeviceStore {
     return this.linuxUsb.installUdevRules();
   }
 
-  async setInputSource(input: InputSource): Promise<void> {
-    await this.runCommand(
-      'CMD_INPUT',
-      (t) => t.setInputSource(input),
-      () => {
-        const meta = INPUT_SOURCE_MAP[input];
-        this.logs.push('USB', 'CMD_INPUT', `Input -> ${meta.shortLabel}`);
-        this.notify({ kind: 'input_switched', input });
-      },
-    );
+  setInputSource(input: InputSource): Promise<void> {
+    this.pendingInputSource = input;
+    if (this.inputSwitchInFlight) {
+      this.inputSwitchQueued = input;
+      return this.inputSwitchFlushPromise ?? Promise.resolve();
+    }
+    this.inputSwitchInFlight = true;
+    this.inputSwitchBusy = true;
+    const promise = (async (): Promise<void> => {
+      let next: InputSource | null = input;
+      try {
+        while (next !== null) {
+          const current: InputSource = next;
+          this.inputSwitchQueued = null;
+          const willAutoEnableUsbKeepBle =
+            current === 'Usb' &&
+            this.isPureBleConnection &&
+            this.snapshot.capabilities.supports_ble_gaia_f31 &&
+            (this.snapshot.bootConfig.v2_flags & V2_FLAG_USB_KEEPALIVE) === 0;
+          const ok = await this.runCommand(
+            'CMD_INPUT',
+            (t) => t.setInputSource(current),
+            () => {
+              const meta = INPUT_SOURCE_MAP[current];
+              this.logs.push('USB', 'CMD_INPUT', `Input -> ${meta.shortLabel}`);
+              if (this.inputSwitchQueued === null) {
+                this.notify({ kind: 'input_switched', input: current });
+              }
+              if (willAutoEnableUsbKeepBle) {
+                this.notify({ kind: 'usb_keep_ble_auto_enabled' });
+              }
+            },
+          );
+          if (!ok) {
+            const fatalDisconnect =
+              this.lastError?.code === 'DEVICE_NOT_FOUND' ||
+              this.lastError?.code === 'DAEMON_UNAVAILABLE';
+            if (fatalDisconnect || this.inputSwitchQueued === null) {
+              this.inputSwitchQueued = null;
+              break;
+            }
+          }
+          next = this.inputSwitchQueued;
+        }
+      } finally {
+        this.inputSwitchInFlight = false;
+        this.inputSwitchBusy = false;
+        this.inputSwitchFlushPromise = null;
+        this.pendingInputSource = null;
+      }
+    })();
+    this.inputSwitchFlushPromise = promise;
+    return promise;
   }
 
   beginVolumeDrag(): void {
@@ -1165,14 +1661,24 @@ export class DeviceStore {
       this.logs.push('WARN', 'ADR-002', err.message);
       return false;
     }
-    return this.runCommand(
-      'SOFT_MUTE',
-      (t) => t.toggleMute(),
-      (snap) => {
-        this.logs.push('I2C', 'ACM8625S', snap.muted ? 'SOFT_MUTE=1 (0x58/0x5C)' : 'SOFT_MUTE=0');
-        this.notify({ kind: 'mute_changed', muted: snap.muted });
-      },
-    );
+    const targetMuted = !(this.pendingMute ?? this.snapshot.muted);
+    this.pendingMute = targetMuted;
+    return this.controlWriteQueue.enqueue('mute', async () => {
+      const ok = await this.runCommand(
+        'SOFT_MUTE',
+        (t) => t.setMute(targetMuted),
+        (snap) => {
+          this.logs.push('I2C', 'ACM8625S', snap.muted ? 'SOFT_MUTE=1 (0x58/0x5C)' : 'SOFT_MUTE=0');
+          if (!this.controlWriteQueue.hasPending('mute')) {
+            this.notify({ kind: 'mute_changed', muted: snap.muted });
+          }
+        },
+      );
+      if (!this.controlWriteQueue.hasPending('mute')) {
+        this.pendingMute = null;
+      }
+      return ok;
+    });
   }
 
   getSwitchPersistenceMode(id: SwitchControlId): SwitchPersistenceMode {
@@ -1219,43 +1725,56 @@ export class DeviceStore {
 
   async updateOffTimer(enabled: boolean, minutes: number): Promise<boolean> {
     const safeMinutes = enabled ? Math.max(1, Math.min(255, Math.round(minutes))) : 0;
-    return this.runCommand(
-      'OFF_TIMER',
-      (t) =>
-        t.setSwitchWithPersistence({
-          action: { switchId: 'off_timer', enabled, minutes: safeMinutes },
-          persistence: 'temporary',
-        }),
-      (snap) => {
-        this.logs.push(
-          'USB',
-          'OFF_TIMER',
-          `OFF_TIMER enabled=${snap.sleep.off_timer_enabled} minutes=${snap.sleep.off_timer_minutes} (temporary)`,
-        );
-        this.notify({
-          kind: 'off_timer_changed',
-          enabled: snap.sleep.off_timer_enabled,
-          minutes: snap.sleep.off_timer_minutes,
-        });
-      },
+    return this.controlWriteQueue.enqueue('off_timer', () =>
+      this.runCommand(
+        'OFF_TIMER',
+        (t) =>
+          t.setSwitchWithPersistence({
+            action: { switchId: 'off_timer', enabled, minutes: safeMinutes },
+            persistence: 'temporary',
+          }),
+        (snap) => {
+          this.logs.push(
+            'USB',
+            'OFF_TIMER',
+            `OFF_TIMER enabled=${snap.sleep.off_timer_enabled} minutes=${snap.sleep.off_timer_minutes} (temporary)`,
+          );
+          if (!this.controlWriteQueue.hasPending('off_timer')) {
+            this.notify({
+              kind: 'off_timer_changed',
+              enabled: snap.sleep.off_timer_enabled,
+              minutes: snap.sleep.off_timer_minutes,
+            });
+          }
+        },
+      ),
     );
   }
 
   async toggleLrReverse(): Promise<void> {
-    const next = !this.snapshot.lrReverse;
-    const mode = this.getSwitchPersistenceMode('lr_reverse');
-    await this.runCommand(
-      'LR_REVERSE',
-      (t) =>
-        t.setSwitchWithPersistence({
-          action: { switchId: 'lr_reverse', reversed: next },
-          persistence: mode,
-        }),
-      () => {
-        this.logs.push('I2C', 'ACM8625S', `LR_SWAP=${next ? '1' : '0'} (${mode})`);
-        this.notify({ kind: 'lr_reverse_changed', reversed: next });
-      },
-    );
+    const next = !(this.pendingLrReverse ?? this.snapshot.lrReverse);
+    this.pendingLrReverse = next;
+    await this.controlWriteQueue.enqueue('lr_reverse', async () => {
+      const mode = this.getSwitchPersistenceMode('lr_reverse');
+      const ok = await this.runCommand(
+        'LR_REVERSE',
+        (t) =>
+          t.setSwitchWithPersistence({
+            action: { switchId: 'lr_reverse', reversed: next },
+            persistence: mode,
+          }),
+        () => {
+          this.logs.push('I2C', 'ACM8625S', `LR_SWAP=${next ? '1' : '0'} (${mode})`);
+          if (!this.controlWriteQueue.hasPending('lr_reverse')) {
+            this.notify({ kind: 'lr_reverse_changed', reversed: next });
+          }
+        },
+      );
+      if (!this.controlWriteQueue.hasPending('lr_reverse')) {
+        this.pendingLrReverse = null;
+      }
+      return ok;
+    });
   }
 
   beginBalanceDrag(): void {
@@ -1381,46 +1900,68 @@ export class DeviceStore {
   }
 
   async toggleMonoDownmix(): Promise<void> {
-    const next = !this.snapshot.monoDownmix;
-    await this.runCommand(
-      'DSP_MIXER',
-      (t) =>
-        t.setSwitchWithPersistence({
-          action: { switchId: 'mono_downmix', enabled: next },
-          persistence: 'temporary',
-        }),
-      () => {
-        this.logs.push('I2C', 'DSP_MIXER', `MONO_DOWNMIX=${next ? 'ON' : 'OFF'} (temporary)`);
-        this.notify({ kind: 'mono_downmix_changed', enabled: next });
-      },
-    );
+    const next = !(this.pendingMonoDownmix ?? this.snapshot.monoDownmix);
+    this.pendingMonoDownmix = next;
+    await this.controlWriteQueue.enqueue('mono_downmix', async () => {
+      const ok = await this.runCommand(
+        'DSP_MIXER',
+        (t) =>
+          t.setSwitchWithPersistence({
+            action: { switchId: 'mono_downmix', enabled: next },
+            persistence: 'temporary',
+          }),
+        () => {
+          this.logs.push('I2C', 'DSP_MIXER', `MONO_DOWNMIX=${next ? 'ON' : 'OFF'} (temporary)`);
+          if (!this.controlWriteQueue.hasPending('mono_downmix')) {
+            this.notify({ kind: 'mono_downmix_changed', enabled: next });
+          }
+        },
+      );
+      if (!this.controlWriteQueue.hasPending('mono_downmix')) {
+        this.pendingMonoDownmix = null;
+      }
+      return ok;
+    });
   }
 
   async toggleBtGameMode(): Promise<void> {
-    const next = !this.snapshot.btGameMode;
-    const mode = this.getSwitchPersistenceMode('bt_game_mode');
-    await this.runCommand(
-      'BT_LATENCY',
-      (t) =>
-        t.setSwitchWithPersistence({
-          action: { switchId: 'bt_game_mode', enabled: next },
-          persistence: mode,
-        }),
-      () => {
-        this.logs.push('USB', 'BT_LATENCY', `BT_GAME_60MS=${next ? 'ON' : 'OFF'} (${mode})`);
-        this.notify({ kind: 'bt_game_mode_changed', enabled: next });
-      },
-    );
+    const next = !(this.pendingBtGameMode ?? this.snapshot.btGameMode);
+    this.pendingBtGameMode = next;
+    await this.controlWriteQueue.enqueue('bt_game_mode', async () => {
+      const mode = this.getSwitchPersistenceMode('bt_game_mode');
+      const ok = await this.runCommand(
+        'BT_LATENCY',
+        (t) =>
+          t.setSwitchWithPersistence({
+            action: { switchId: 'bt_game_mode', enabled: next },
+            persistence: mode,
+          }),
+        () => {
+          this.logs.push('USB', 'BT_LATENCY', `BT_GAME_60MS=${next ? 'ON' : 'OFF'} (${mode})`);
+          if (!this.controlWriteQueue.hasPending('bt_game_mode')) {
+            this.notify({ kind: 'bt_game_mode_changed', enabled: next });
+          }
+        },
+      );
+      if (!this.controlWriteQueue.hasPending('bt_game_mode')) {
+        this.pendingBtGameMode = null;
+      }
+      return ok;
+    });
   }
 
   async setEqPreset(preset: EqPreset): Promise<void> {
-    await this.runCommand(
-      'DSP_EQ',
-      (t) => t.setEqPreset(preset),
-      () => {
-        this.logs.push('I2C', 'DSP_EQ', `EQ_PRESET=${preset}`);
-        this.notify({ kind: 'eq_preset_applied', preset });
-      },
+    await this.controlWriteQueue.enqueue('eq_preset', () =>
+      this.runCommand(
+        'DSP_EQ',
+        (t) => t.setEqPreset(preset),
+        () => {
+          this.logs.push('I2C', 'DSP_EQ', `EQ_PRESET=${preset}`);
+          if (!this.controlWriteQueue.hasPending('eq_preset')) {
+            this.notify({ kind: 'eq_preset_applied', preset });
+          }
+        },
+      ),
     );
   }
 
@@ -1649,6 +2190,7 @@ export class DeviceStore {
         this.ledThrottleTimer = null;
       }
     }
+    const baseLed = this.pendingLedState ?? this.snapshot.led;
     const ledPersistMode = this.getSwitchPersistenceMode('led_state');
     const resolvedLedMode =
       partial.mode ??
@@ -1656,72 +2198,93 @@ export class DeviceStore {
         ? partial.custom_rgb_enabled
           ? 'custom_rgb'
           : 'stock'
-        : this.snapshot.led.mode);
+        : baseLed.mode);
     const next: LedConfig = {
-      ...this.snapshot.led,
+      ...baseLed,
       ...partial,
       mode: resolvedLedMode,
       custom_rgb_enabled: resolvedLedMode === 'custom_rgb',
       persist: partial.persist ?? ledPersistMode === 'persistent',
     };
-    const ok = await this.runCommand(
-      'WS2812B',
-      (t) =>
-        t.setSwitchWithPersistence({
-          action: { switchId: 'led_state', led: next },
-          persistence: ledPersistMode,
-        }),
-      (snap) => {
-        this.logs.push(
-          'INFO',
-          'WS2812B',
-          `LED mode=${snap.led.mode} brightness=${snap.led.brightness}/${LED_DEFAULTS.BRIGHTNESS_MAX} (${rgbToHex(snap.led.r, snap.led.g, snap.led.b)}, ${ledPersistMode})`,
-        );
-      },
-    );
-    if (partial.brightness !== undefined && !this.ledDragging && !this.ledInFlight) {
-      this.pendingLedBrightness = null;
-    }
-    return ok;
+    this.pendingLedState = next;
+    return this.controlWriteQueue.enqueue('led', async () => {
+      const ok = await this.runCommand(
+        'WS2812B',
+        (t) =>
+          t.setSwitchWithPersistence({
+            action: { switchId: 'led_state', led: next },
+            persistence: ledPersistMode,
+          }),
+        (snap) => {
+          this.logs.push(
+            'INFO',
+            'WS2812B',
+            `LED mode=${snap.led.mode} brightness=${snap.led.brightness}/${LED_DEFAULTS.BRIGHTNESS_MAX} (${rgbToHex(snap.led.r, snap.led.g, snap.led.b)}, ${ledPersistMode})`,
+          );
+        },
+      );
+      if (!this.controlWriteQueue.hasPending('led')) {
+        this.pendingLedState = null;
+      }
+      if (partial.brightness !== undefined && !this.ledDragging && !this.ledInFlight) {
+        this.pendingLedBrightness = null;
+      }
+      return ok;
+    });
   }
 
   async updateSleep(partial: Partial<SleepConfig>): Promise<boolean> {
+    const baseSleep = this.pendingSleepState ?? this.snapshot.sleep;
     const sleepMode = this.getSwitchPersistenceMode('auto_sleep');
     const next: SleepConfig = {
-      ...this.snapshot.sleep,
+      ...baseSleep,
       ...partial,
     };
-    return this.runCommand(
-      'POWER_MGR',
-      (t) =>
-        t.setSwitchWithPersistence({
-          action: { switchId: 'auto_sleep', sleep: next },
-          persistence: sleepMode,
-        }),
-      (snap) => {
-        this.logs.push(
-          'USB',
-          'POWER_MGR',
-          `AUTO_SLEEP enabled=${snap.sleep.auto_sleep_enabled} timeout=${snap.sleep.timeout_sec}s (${sleepMode})`,
-        );
-      },
-    );
+    this.pendingSleepState = next;
+    return this.controlWriteQueue.enqueue('sleep', async () => {
+      const ok = await this.runCommand(
+        'POWER_MGR',
+        (t) =>
+          t.setSwitchWithPersistence({
+            action: { switchId: 'auto_sleep', sleep: next },
+            persistence: sleepMode,
+          }),
+        (snap) => {
+          this.logs.push(
+            'USB',
+            'POWER_MGR',
+            `AUTO_SLEEP enabled=${snap.sleep.auto_sleep_enabled} timeout=${snap.sleep.timeout_sec}s (${sleepMode})`,
+          );
+        },
+      );
+      if (!this.controlWriteQueue.hasPending('sleep')) {
+        this.pendingSleepState = null;
+      }
+      return ok;
+    });
   }
 
   async togglePromptToneMuted(): Promise<void> {
-    const next = !this.snapshot.promptToneMuted;
-    const mode = this.getSwitchPersistenceMode('prompt_tone_muted');
-    await this.runCommand(
-      'PROMPT_TONE',
-      (t) =>
-        t.setSwitchWithPersistence({
-          action: { switchId: 'prompt_tone_muted', muted: next },
-          persistence: mode,
-        }),
-      () => {
-        this.logs.push('USB', 'PROMPT_TONE', `PROMPT_TONE_MUTED=${next} (${mode})`);
-      },
-    );
+    const next = !(this.pendingPromptToneMuted ?? this.snapshot.promptToneMuted);
+    this.pendingPromptToneMuted = next;
+    await this.controlWriteQueue.enqueue('prompt_tone_muted', async () => {
+      const mode = this.getSwitchPersistenceMode('prompt_tone_muted');
+      const ok = await this.runCommand(
+        'PROMPT_TONE',
+        (t) =>
+          t.setSwitchWithPersistence({
+            action: { switchId: 'prompt_tone_muted', muted: next },
+            persistence: mode,
+          }),
+        () => {
+          this.logs.push('USB', 'PROMPT_TONE', `PROMPT_TONE_MUTED=${next} (${mode})`);
+        },
+      );
+      if (!this.controlWriteQueue.hasPending('prompt_tone_muted')) {
+        this.pendingPromptToneMuted = null;
+      }
+      return ok;
+    });
   }
 
   async setBootDefaultInput(source: InputSource | null): Promise<void> {
@@ -1741,14 +2304,21 @@ export class DeviceStore {
   }
 
   async toggleLdac(): Promise<void> {
-    const next = !this.snapshot.ldacEnabled;
-    await this.runCommand(
-      'BT_CODEC',
-      (t) => t.setLdacEnabled(next),
-      () => {
-        this.logs.push('USB', 'BT_CODEC', `SONY_LDAC=${next ? 'ON' : 'OFF'}`);
-      },
-    );
+    const next = !(this.pendingLdac ?? this.snapshot.ldacEnabled);
+    this.pendingLdac = next;
+    await this.controlWriteQueue.enqueue('ldac', async () => {
+      const ok = await this.runCommand(
+        'BT_CODEC',
+        (t) => t.setLdacEnabled(next),
+        () => {
+          this.logs.push('USB', 'BT_CODEC', `SONY_LDAC=${next ? 'ON' : 'OFF'}`);
+        },
+      );
+      if (!this.controlWriteQueue.hasPending('ldac')) {
+        this.pendingLdac = null;
+      }
+      return ok;
+    });
   }
 
   async switchFirmwareTrackPreview(track: FirmwareTrack): Promise<void> {

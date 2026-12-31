@@ -1,8 +1,8 @@
 {
   "fill": {
     "linear-gradient": [
-      "extended-srgb:0.09804,0.11765,0.17255,1.00000",
-      "extended-srgb:0.04314,0.05490,0.08627,1.00000"
+      "extended-srgb:0.10196,0.12549,0.18824,1.00000",
+      "extended-srgb:0.03529,0.04706,0.07843,1.00000"
     ]
   },
   "fill-specializations": [
@@ -10,8 +10,8 @@
       "appearance": "dark",
       "value": {
         "linear-gradient": [
-          "extended-srgb:0.06275,0.07451,0.11373,1.00000",
-          "extended-srgb:0.02353,0.03137,0.05098,1.00000"
+          "extended-srgb:0.06667,0.08235,0.12549,1.00000",
+          "extended-srgb:0.01961,0.02745,0.04706,1.00000"
         ]
       }
     }
@@ -22,24 +22,24 @@
         {
           "glass": true,
           "image-name": "status-led.svg",
-          "name": "Cyan Status LED"
+          "name": "Ice-Cyan Status Lightbar"
         },
         {
           "glass": true,
           "image-name": "woofer-core.svg",
-          "name": "Amber Voice Coil"
+          "name": "Champagne-Gold Voice Coil"
         }
       ],
       "lighting": "individual",
       "name": "Acoustic Accents",
       "shadow": {
         "kind": "neutral",
-        "opacity": 0.45
+        "opacity": 0.42
       },
       "specular": true,
       "translucency": {
         "enabled": true,
-        "value": 0.14
+        "value": 0.12
       }
     },
     {
@@ -47,19 +47,19 @@
         {
           "glass": true,
           "image-name": "driver-rings.svg",
-          "name": "Driver Waveguide Rings"
+          "name": "CNC Titanium Driver Bezels"
         }
       ],
       "lighting": "combined",
       "name": "Transducer Chassis",
       "shadow": {
         "kind": "neutral",
-        "opacity": 0.55
+        "opacity": 0.5
       },
       "specular": true,
       "translucency": {
         "enabled": true,
-        "value": 0.22
+        "value": 0.18
       }
     },
     {
@@ -67,7 +67,7 @@
         {
           "glass": false,
           "image-name": "baffle-well.svg",
-          "name": "Acoustic Baffle"
+          "name": "Sculpted CNC Acoustic Baffle"
         }
       ],
       "lighting": "combined",

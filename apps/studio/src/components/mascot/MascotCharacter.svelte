@@ -24,6 +24,7 @@ interface Props {
   vuLevel?: number;
   audioReactive?: boolean;
   tapped?: boolean;
+  hovered?: boolean;
   gazeX?: number;
   gazeY?: number;
   dragTiltDeg?: number;
@@ -46,6 +47,7 @@ let {
   vuLevel = 0,
   audioReactive = true,
   tapped = false,
+  hovered = false,
   gazeX = 0,
   gazeY = 0,
   dragTiltDeg = 0,
@@ -124,6 +126,7 @@ let clampedVu = $derived(audioReactive ? Math.max(0, Math.min(1, vuLevel)) : 0);
       vuLevel={clampedVu}
       {audioReactive}
       {tapped}
+      {hovered}
       {gazeX}
       {gazeY}
       {reducedMotion}

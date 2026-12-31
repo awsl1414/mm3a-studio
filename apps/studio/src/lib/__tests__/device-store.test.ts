@@ -6,6 +6,7 @@ import {
   inferInitialPlatformOs,
   SAMPLE_APO_TEXT,
   SAMPLE_ROOM_FR_CSV,
+  V2_FLAG_USB_KEEPALIVE,
 } from '../constants';
 import { createMockSnapshot } from '../defaults';
 import { MockStudioTransport } from '../mock-transport';
@@ -1381,6 +1382,152 @@ describe('DeviceStore 初始化竞态、revision 去重、错误处理与 Flash 
     const reloaded = await store.loadCommunityComments(target.id);
     expect(reloaded.some((c) => c.id === posted.id && c.content === posted.content)).toBe(true);
 
+    store.destroy();
+  });
+
+  it('快速连续点击输入源（Aux -> Optical -> Coax）走 single-flight latest-wins 合并并跳过中间源', async () => {
+    const base = new MockStudioTransport('V2Full');
+    const dispatched: string[] = [];
+    const resolvers: Array<() => void> = [];
+
+    const slowInputTransport = delegateTransport(base, {
+      setInputSource: (src) => {
+        dispatched.push(src);
+        return new Promise<StudioSnapshotDto>((resolve) => {
+          resolvers.push(() => {
+            void base.setInputSource(src).then(resolve);
+          });
+        });
+      },
+    });
+
+    const store = new DeviceStore({ transport: slowInputTransport, logs: new LogsStore() });
+    await store.init();
+
+    const p1 = store.setInputSource('Aux');
+    expect(store.inputSwitchBusy).toBe(true);
+    expect(store.pendingInputSource).toBe('Aux');
+    expect(store.displayedInputSource).toBe('Aux');
+
+    const p2 = store.setInputSource('Optical');
+    expect(store.pendingInputSource).toBe('Optical');
+
+    const p3 = store.setInputSource('Coax');
+    expect(store.pendingInputSource).toBe('Coax');
+    expect(store.displayedInputSource).toBe('Coax');
+    expect(dispatched).toEqual(['Aux']);
+
+    // 释放第一次请求（Aux），队列应直接跳过 Optical 仅派发最新目标 Coax
+    resolvers.shift()?.();
+    for (let i = 0; i < 6; i++) {
+      await Promise.resolve();
+    }
+    expect(dispatched).toEqual(['Aux', 'Coax']);
+    expect(store.inputSwitchBusy).toBe(true);
+
+    // 释放第二次请求（Coax）
+    resolvers.shift()?.();
+    await Promise.all([p1, p2, p3]);
+
+    expect(dispatched).toEqual(['Aux', 'Coax']);
+    expect(store.inputSwitchBusy).toBe(false);
+    expect(store.pendingInputSource).toBeNull();
+    expect(store.snapshot.inputSource).toBe('Coax');
+    expect(store.displayedInputSource).toBe('Coax');
+    store.destroy();
+  });
+
+  it('切源失败时清空 pendingInputSource，并在 TRANSPORT_IO 时触发单次防抖快照刷新脱离僵尸态', async () => {
+    vi.useFakeTimers();
+    try {
+      const base = new MockStudioTransport('V2Full');
+      let refreshCount = 0;
+      const disconnectedSnap = createDisconnectedSnapshot();
+      disconnectedSnap.revision = 99;
+
+      const failingTransport = delegateTransport(base, {
+        getStudioSnapshot: async () => {
+          refreshCount += 1;
+          if (refreshCount === 1) {
+            return base.getStudioSnapshot();
+          }
+          return disconnectedSnap;
+        },
+        setInputSource: async () => {
+          throw {
+            code: 'TRANSPORT_IO',
+            message: 'BLE link disconnected',
+            recoverable: true,
+            details: { reason: 'transport_io' },
+          };
+        },
+      });
+
+      const store = new DeviceStore({ transport: failingTransport, logs: new LogsStore() });
+      await store.init();
+      expect(store.isOnline).toBe(true);
+      expect(refreshCount).toBe(1);
+
+      await store.setInputSource('Optical');
+      expect(store.pendingInputSource).toBeNull();
+      expect(store.inputSwitchBusy).toBe(false);
+      expect(store.lastError?.code).toBe('TRANSPORT_IO');
+
+      await vi.advanceTimersByTimeAsync(200);
+      expect(refreshCount).toBe(2);
+      expect(store.isOnline).toBe(false);
+      store.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('纯 BLE v2-full 切至 USB DAC 且未开启保活时展示自动开启 USB 保活 BLE 提示', async () => {
+    const base = new MockStudioTransport('V2Full');
+    const bleSnap = createMockSnapshot('V2Full');
+    bleSnap.canControlOffTimer = false;
+    bleSnap.transportMode = 'ble_gaia';
+    bleSnap.inputSource = 'Bluetooth';
+    bleSnap.bootConfig = {
+      ...bleSnap.bootConfig,
+      v2_flags: bleSnap.bootConfig.v2_flags & ~V2_FLAG_USB_KEEPALIVE,
+    };
+
+    const bleTransport = delegateTransport(base, {
+      getStudioSnapshot: async () => structuredClone(bleSnap),
+      setInputSource: async (src) => ({
+        ...structuredClone(bleSnap),
+        revision: bleSnap.revision + 1,
+        inputSource: src,
+        bootConfig: {
+          ...bleSnap.bootConfig,
+          v2_flags:
+            src === 'Usb'
+              ? bleSnap.bootConfig.v2_flags | V2_FLAG_USB_KEEPALIVE
+              : bleSnap.bootConfig.v2_flags,
+        },
+      }),
+    });
+
+    const toast = new ToastStore();
+    const store = new DeviceStore({ transport: bleTransport, logs: new LogsStore(), toast });
+    await store.init();
+    expect(store.isPureBleConnection).toBe(true);
+    expect(store.snapshot.bootConfig.v2_flags & V2_FLAG_USB_KEEPALIVE).toBe(0);
+
+    await store.setInputSource('Usb');
+
+    expect(store.snapshot.inputSource).toBe('Usb');
+    expect(store.snapshot.bootConfig.v2_flags & V2_FLAG_USB_KEEPALIVE).not.toBe(0);
+    expect(
+      toast.items.some(
+        (item) =>
+          item.tone === 'info' &&
+          item.content.kind === 'notice' &&
+          item.content.notice.kind === 'usb_keep_ble_auto_enabled',
+      ),
+    ).toBe(true);
+    toast.destroy();
     store.destroy();
   });
 });

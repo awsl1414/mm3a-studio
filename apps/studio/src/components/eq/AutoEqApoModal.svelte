@@ -433,9 +433,11 @@ async function handleCopyApoText(): Promise<void> {
         class="w-full rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border)] bg-studio-bg px-3 py-2 font-mono text-xs text-studio-ink placeholder:text-studio-subtle focus:border-accent-cyan/60 focus:outline-none"
       ></textarea>
 
-      <div class="space-y-2.5 rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border-soft)] bg-studio-bg/75 p-3">
-        <div class="flex flex-wrap items-center gap-2">
-          <span class="text-xs text-studio-muted">{m.eq.autoeq.targetCurveLabel}:</span>
+      <div class="space-y-3 rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border-soft)] bg-studio-bg/75 p-3">
+        <div class="grid grid-cols-1 gap-x-2 gap-y-2.5 sm:grid-cols-[5.5rem_minmax(0,1fr)] sm:items-start">
+          <span class="pt-1 text-xs whitespace-nowrap text-studio-muted">
+            {m.eq.autoeq.targetCurveLabel}{m.eq.autoeq.labelColon}
+          </span>
           <LiquidGlassSegment
             items={targetCurveItems}
             value={activeTargetCurveOption}
@@ -464,16 +466,16 @@ async function handleCopyApoText(): Promise<void> {
                   : 'text-studio-muted'}
               >
                 {entry.id === '__workbench__'
-                  ? m.eq.targetLibrary.curveTarget
+                  ? m.eq.autoeq.workbenchTargetLabel
                   : m.eq.autoeq.targetCurves[entry.id]}
               </span>
             {/snippet}
           </LiquidGlassSegment>
-        </div>
 
-        <!-- 拟合频段区间选择器（透传 minFreqHz / maxFreqHz 至 solveAutoEq） -->
-        <div class="flex flex-wrap items-center gap-2">
-          <span class="text-xs text-studio-muted">{m.eq.autoeq.freqRangeLabel}:</span>
+          <!-- 拟合频段区间选择器（透传 minFreqHz / maxFreqHz 至 solveAutoEq） -->
+          <span class="pt-1 text-xs whitespace-nowrap text-studio-muted">
+            {m.eq.autoeq.freqRangeLabel}{m.eq.autoeq.labelColon}
+          </span>
           <LiquidGlassSegment
             items={FREQ_RANGE_ITEMS}
             value={autoEqFreqRange}
@@ -492,44 +494,46 @@ async function handleCopyApoText(): Promise<void> {
               </span>
             {/snippet}
           </LiquidGlassSegment>
-        </div>
 
-        <!-- 求解目标段数选择器（按当前硬件段数上限 8 / 18 动态开放） -->
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div
-            data-testid="autoeq-band-count"
-            role="group"
-            aria-label={m.eq.autoeq.bandCountAriaLabel}
-            class="flex flex-wrap items-center gap-1.5"
-          >
-            <span class="text-xs text-studio-muted">{m.eq.autoeq.bandCountLabel}:</span>
-            {#each MM3A_BAND_COUNT_PRESETS as preset (preset.count)}
-              <button
-                type="button"
-                disabled={preset.count > hardwareBandLimit}
-                aria-pressed={autoEqBandCount === preset.count}
-                title={preset.count > hardwareBandLimit
-                  ? m.eq.workbench.bandPresets.lockedTooltip(preset.count)
-                  : undefined}
-                onclick={() => (autoEqBandCount = preset.count)}
-                class={`studio-focus-ring inline-flex h-6 items-center gap-1 rounded-full border px-2.5 font-mono text-[10.5px] font-medium tabular-nums transition-colors ${
-                  preset.count > hardwareBandLimit
-                    ? 'cursor-not-allowed border-[var(--studio-card-border-soft)] bg-studio-bg/60 text-studio-disabled'
-                    : autoEqBandCount === preset.count
-                      ? 'border-accent-amber/65 bg-accent-amber/16 text-accent-amber'
-                      : 'border-[var(--studio-card-border-soft)] bg-studio-surface text-studio-muted hover:border-accent-amber/45 hover:text-studio-ink'
-                }`}
-              >
-                {#if preset.count > hardwareBandLimit}
-                  <Lock class="h-2.5 w-2.5 shrink-0" />
-                {/if}
-                <span>{m.eq.workbench.bandPresets.chipLabel(preset.count)}</span>
-              </button>
-            {/each}
-          </div>
-          <span class="font-mono text-[10.5px] text-studio-subtle tabular-nums">
-            {m.eq.autoeq.bandCountHint(hardwareBandLimit)}
+          <!-- 求解目标段数选择器（按当前硬件段数上限 8 / 18 动态开放） -->
+          <span class="pt-1 text-xs whitespace-nowrap text-studio-muted">
+            {m.eq.autoeq.bandCountLabel}{m.eq.autoeq.labelColon}
           </span>
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div
+              data-testid="autoeq-band-count"
+              role="group"
+              aria-label={m.eq.autoeq.bandCountAriaLabel}
+              class="flex flex-wrap items-center gap-1.5"
+            >
+              {#each MM3A_BAND_COUNT_PRESETS as preset (preset.count)}
+                <button
+                  type="button"
+                  disabled={preset.count > hardwareBandLimit}
+                  aria-pressed={autoEqBandCount === preset.count}
+                  title={preset.count > hardwareBandLimit
+                    ? m.eq.workbench.bandPresets.lockedTooltip(preset.count)
+                    : undefined}
+                  onclick={() => (autoEqBandCount = preset.count)}
+                  class={`studio-focus-ring inline-flex h-6 items-center gap-1 rounded-full border px-2.5 font-mono text-[10.5px] font-medium tabular-nums transition-colors ${
+                    preset.count > hardwareBandLimit
+                      ? 'cursor-not-allowed border-[var(--studio-card-border-soft)] bg-studio-bg/60 text-studio-disabled'
+                      : autoEqBandCount === preset.count
+                        ? 'border-accent-amber/65 bg-accent-amber/16 text-accent-amber'
+                        : 'border-[var(--studio-card-border-soft)] bg-studio-surface text-studio-muted hover:border-accent-amber/45 hover:text-studio-ink'
+                  }`}
+                >
+                  {#if preset.count > hardwareBandLimit}
+                    <Lock class="h-2.5 w-2.5 shrink-0" />
+                  {/if}
+                  <span>{m.eq.workbench.bandPresets.chipLabel(preset.count)}</span>
+                </button>
+              {/each}
+            </div>
+            <span class="font-mono text-[10.5px] text-studio-subtle tabular-nums">
+              {m.eq.autoeq.bandCountHint(hardwareBandLimit)}
+            </span>
+          </div>
         </div>
 
         <div>

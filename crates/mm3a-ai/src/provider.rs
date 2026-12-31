@@ -2465,20 +2465,57 @@ impl AiProvider for GoogleGeminiProvider {
     }
 }
 
+#[cfg(all(feature = "client", any(target_os = "android", test)))]
+fn build_webpki_rustls_config() -> Result<rustls::ClientConfig, AiError> {
+    let provider = rustls::crypto::CryptoProvider::get_default()
+        .cloned()
+        .unwrap_or_else(|| std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider()));
+    let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let mut tls = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|err| AiError::ClientBuild {
+            message: format!("初始化 rustls TLS 协议版本失败：{err}"),
+        })?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    tls.enable_sni = true;
+    tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    Ok(tls)
+}
+
+#[cfg(all(feature = "client", target_os = "android"))]
+fn configure_platform_tls(
+    builder: reqwest::ClientBuilder,
+) -> Result<reqwest::ClientBuilder, AiError> {
+    let tls = build_webpki_rustls_config()?;
+    Ok(builder.tls_backend_preconfigured(tls))
+}
+
+#[cfg(all(feature = "client", not(target_os = "android")))]
+#[allow(clippy::unnecessary_wraps)]
+fn configure_platform_tls(
+    builder: reqwest::ClientBuilder,
+) -> Result<reqwest::ClientBuilder, AiError> {
+    Ok(builder)
+}
+
 #[cfg(feature = "client")]
 fn build_http_client(timeout_ms: u64) -> Result<reqwest::Client, AiError> {
     let total_timeout = Duration::from_millis(timeout_ms);
     let connect_timeout = Duration::from_millis(timeout_ms.min(10_000));
-    // 禁止自动跟随 HTTP 重定向，防止 `Authorization` / `x-api-key` / `x-goog-api-key` 跨主机泄漏。
-    reqwest::Client::builder()
-        .connect_timeout(connect_timeout)
-        .timeout(total_timeout)
-        .redirect(reqwest::redirect::Policy::none())
-        .user_agent(DEFAULT_USER_AGENT)
-        .build()
-        .map_err(|err| AiError::ClientBuild {
-            message: err.to_string(),
-        })
+    // 禁止自动跟随 HTTP 重定向，防止 `Authorization` / `x-api-key` / `x-goog-api-key` 跨主机泄漏；
+    // Android 端经 `configure_platform_tls` 绑定 `webpki-roots` 根证书避免 `rustls-platform-verifier` 未初始化 panic。
+    configure_platform_tls(
+        reqwest::Client::builder()
+            .connect_timeout(connect_timeout)
+            .timeout(total_timeout)
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent(DEFAULT_USER_AGENT),
+    )?
+    .build()
+    .map_err(|err| AiError::ClientBuild {
+        message: err.to_string(),
+    })
 }
 
 #[cfg(feature = "client")]
@@ -2592,4 +2629,32 @@ fn find_nearest_band_mut(
         let db = (f64::from(b.freq_hz).ln() - target_log).abs();
         da.total_cmp(&db)
     })
+}
+
+#[cfg(all(test, feature = "client"))]
+mod android_tls_tests {
+    use super::*;
+
+    #[test]
+    fn webpki_android_tls_config_builds_ai_http_client_cleanly() {
+        let tls =
+            build_webpki_rustls_config().expect("构建 AI Android webpki-roots TLS 配置不应失败");
+        assert!(tls.enable_sni, "应启用 TLS SNI");
+        assert_eq!(
+            tls.alpn_protocols,
+            vec![b"h2".to_vec(), b"http/1.1".to_vec()],
+            "应保留 HTTP/2 与 HTTP/1.1 ALPN 协商"
+        );
+        let client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(15))
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent(DEFAULT_USER_AGENT)
+            .tls_backend_preconfigured(tls)
+            .build();
+        assert!(
+            client.is_ok(),
+            "预配置 webpki-roots rustls 后端应无 panic 且成功构建 AI reqwest::Client"
+        );
+    }
 }

@@ -61,23 +61,24 @@ export function detectVisitorPlatform(): VisitorPlatform {
   const uaDataPlatform = (
     navigator as Navigator & { userAgentData?: { platform?: string } }
   ).userAgentData?.platform?.toLowerCase();
-  const platform = (uaDataPlatform || navigator.platform || '').toLowerCase();
+  const hint = uaDataPlatform || '';
 
-  if (ua.includes('android')) {
+  if (ua.includes('android') || hint.includes('android')) {
     return 'android';
   }
   if (
     ua.includes('iphone') ||
     ua.includes('ipad') ||
     ua.includes('ipod') ||
-    (platform.includes('mac') && navigator.maxTouchPoints > 1)
+    hint.includes('ios') ||
+    ((hint.includes('mac') || ua.includes('macintosh')) && navigator.maxTouchPoints > 1)
   ) {
     return 'ios';
   }
-  if (platform.includes('win') || ua.includes('windows')) {
+  if (hint.includes('win') || ua.includes('windows')) {
     return 'windows';
   }
-  if (platform.includes('linux') || ua.includes('x11')) {
+  if (hint.includes('linux') || ua.includes('linux') || ua.includes('x11')) {
     return 'linux';
   }
   return 'macos';

@@ -28,9 +28,7 @@ use mm3a_storage::{
     CommunityFavoriteCacheEntry, CustomTargetCurve, ImportMode, ImportReport, KvEntry, KvNamespace,
     PeqProfile, PeqProfileKind, RoomMeasurement, StorageEngine,
 };
-#[cfg(feature = "dev-debug")]
-use tauri::Manager;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::ai::AiRuntimeState;
 #[cfg(desktop)]
@@ -39,13 +37,12 @@ use crate::dto::{
     AiImportProfilesResultDto, AiModelDiscoveryResultDto, AiStatusDto, ApoImportResult,
     AutoEqSolveRequest, AutoEqSolveResult, CommunityCommentDto, CommunityFavoriteResultDto,
     CommunityLikeResultDto, CommunityLoginRequest, CommunityPresetPageDto,
-    CommunityPresetRemoteDto, CommunityRegionDto,
-    CommunityRegisterRequest, CommunityRegisterResultDto, CommunitySessionDto, CommunityTagDto,
-    FetchAiModelsRequestDto, FrPointDto, MaintenanceReportDto, NotificationDispatchResultDto,
-    NotificationPermissionDto, OfficialFrCatalogDto, OtaPreflightDto, PatchFotInspectDto,
-    PublishPresetRequest, SaveAiConfigRequest, SendSystemNotificationRequest, StartBleOtaRequest,
-    StorageChangedEventDto, SwitchPersistenceRequest, TestAiConnectionRequestDto,
-    UpsertAiProfileRequestDto,
+    CommunityPresetRemoteDto, CommunityRegionDto, CommunityRegisterRequest,
+    CommunityRegisterResultDto, CommunitySessionDto, CommunityTagDto, FetchAiModelsRequestDto,
+    FrPointDto, MaintenanceReportDto, NotificationDispatchResultDto, NotificationPermissionDto,
+    OfficialFrCatalogDto, OtaPreflightDto, PatchFotInspectDto, PublishPresetRequest,
+    SaveAiConfigRequest, SendSystemNotificationRequest, StartBleOtaRequest, StorageChangedEventDto,
+    SwitchPersistenceRequest, TestAiConnectionRequestDto, UpsertAiProfileRequestDto,
 };
 #[cfg(desktop)]
 use crate::dto::{
@@ -68,6 +65,7 @@ use crate::switch_policy::SwitchPolicyEntry;
 pub(crate) use storage::decode_asset_data_url_bytes;
 
 pub const SNAPSHOT_EVENT: &str = "studio://snapshot-updated";
+pub const VU_TELEMETRY_EVENT: &str = "studio://vu-telemetry";
 pub const PREFERENCES_EVENT: &str = "studio://preferences-updated";
 pub const AI_STATUS_EVENT: &str = "studio://ai-status-changed";
 pub const STORAGE_CHANGED_EVENT: &str = "studio://storage-changed";
@@ -170,13 +168,91 @@ pub(crate) fn trace_generic_command<T>(
 }
 
 #[cfg(feature = "dev-debug")]
-pub(crate) fn trace_clock() -> Instant {
+pub(crate) type TraceClock = Instant;
+
+#[cfg(feature = "dev-debug")]
+pub(crate) fn trace_clock() -> TraceClock {
     Instant::now()
 }
 
 #[cfg(not(feature = "dev-debug"))]
 pub(crate) const fn trace_clock() -> TraceClock {
     TraceClock
+}
+
+/// 真实硬件断连后触发一次有界防抖后台自动重连（先等待短稳定窗口，避免在设备重广播前抢跑）。
+const AUTO_RECONNECT_SETTLE_DELAY_MS: u64 = 500;
+
+struct AutoReconnectGuard<'a>(&'a StudioState);
+
+impl Drop for AutoReconnectGuard<'_> {
+    fn drop(&mut self) {
+        self.0.release_auto_reconnect();
+    }
+}
+
+pub(crate) fn schedule_fast_background_reconnect(app: &AppHandle, state: &StudioState) {
+    if !state.native_discovery_enabled()
+        || state.is_ota_active()
+        || state.is_preview_active()
+        || !state.try_acquire_auto_reconnect()
+    {
+        return;
+    }
+    let app_for_reconnect = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let st = app_for_reconnect.state::<StudioState>();
+        let _guard = AutoReconnectGuard(&st);
+        tokio::time::sleep(std::time::Duration::from_millis(
+            AUTO_RECONNECT_SETTLE_DELAY_MS,
+        ))
+        .await;
+        if st.is_ota_active() || st.is_preview_active() {
+            return;
+        }
+        let app_emit = app_for_reconnect.clone();
+        let notifier: crate::state::SnapshotNotifier = Arc::new(move |updated| {
+            broadcast_snapshot(&app_emit, updated);
+        });
+        let _ = st
+            .refresh_snapshot_with_notifier_and_ble(Some(&notifier), true)
+            .await;
+    });
+}
+
+/// 统一完成实时硬件控制命令的追踪、快照广播与断连收敛：
+/// - 成功：广播最新快照；
+/// - 失败：先执行 `reconcile_after_control_error`，若设备收敛为离线态则立刻广播新快照并触发后台快速自动重连，
+///   彻底消除顶栏绿灯与按钮假可点的僵尸态。
+pub(crate) async fn finish_snapshot_command(
+    app: &AppHandle,
+    state: &StudioState,
+    name: &'static str,
+    started: TraceClock,
+    prev_revision: u64,
+    res: Result<StudioSnapshotDto, CommandError>,
+) -> Result<StudioSnapshotDto, CommandError> {
+    trace_snapshot_command(state, name, started, &res);
+    match res {
+        Ok(snapshot) => {
+            if snapshot.revision != prev_revision {
+                broadcast_snapshot(app, &snapshot);
+            }
+            Ok(snapshot)
+        }
+        Err(err) => {
+            let _ = state.reconcile_after_control_error(&err).await;
+            if let Ok(current) = state.snapshot()
+                && current.revision != prev_revision
+            {
+                broadcast_snapshot(app, &current);
+                if !current.connected {
+                    schedule_fast_background_reconnect(app, state);
+                }
+            }
+            Err(err)
+        }
+    }
 }
 
 pub fn broadcast_snapshot(app: &AppHandle, snapshot: &StudioSnapshotDto) {
@@ -199,6 +275,10 @@ pub fn broadcast_snapshot(app: &AppHandle, snapshot: &StudioSnapshotDto) {
     }
     let _ = app.emit(SNAPSHOT_EVENT, snapshot);
     crate::notifications::observe_snapshot_transitions(app, snapshot);
+}
+
+pub fn broadcast_vu_telemetry(app: &AppHandle, vu: Option<mm3a_protocol::StereoVuTelemetry>) {
+    let _ = app.emit(VU_TELEMETRY_EVENT, vu);
 }
 
 pub(crate) fn broadcast_preferences(app: &AppHandle, prefs: &VisualPreferencesDto) {

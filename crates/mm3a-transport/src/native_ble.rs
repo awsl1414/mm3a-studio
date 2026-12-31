@@ -444,6 +444,11 @@ impl NativeBleTransport {
         self.ota_rx.is_some() && self.ota_tx.is_some()
     }
 
+    fn mark_disconnected(&self) {
+        self.connected.store(false, Ordering::Release);
+        self.abort_pump_task();
+    }
+
     fn abort_pump_task(&self) {
         if let Some(handle) = self
             .pump_handle
@@ -471,7 +476,10 @@ impl NativeBleTransport {
                         Err(TransportError::Disconnected)
                     }
                 }
-                Err(mpsc::error::TryRecvError::Disconnected) => Err(TransportError::Disconnected),
+                Err(mpsc::error::TryRecvError::Disconnected) => {
+                    connected.store(false, Ordering::Release);
+                    Err(TransportError::Disconnected)
+                }
             };
         }
 
@@ -484,7 +492,10 @@ impl NativeBleTransport {
 
         match timeout(Duration::from_millis(timeout_ms), rx.recv()).await {
             Ok(Some(pkt)) => Ok(Some(pkt)),
-            Ok(None) => Err(TransportError::Disconnected),
+            Ok(None) => {
+                connected.store(false, Ordering::Release);
+                Err(TransportError::Disconnected)
+            }
             Err(_) => Ok(None),
         }
     }
@@ -516,10 +527,21 @@ impl GaiaTransport for NativeBleTransport {
                 });
             };
             let write_type = select_gaia_write_type(ch.properties);
-            self.peripheral
-                .write(ch, pdu, write_type)
-                .await
-                .map_err(|err| map_gaia_write_error(&err))
+            if let Err(err) = self.peripheral.write(ch, pdu, write_type).await {
+                let mapped = map_gaia_write_error(&err);
+                if matches!(mapped, TransportError::Disconnected) {
+                    self.mark_disconnected();
+                    return Err(TransportError::Disconnected);
+                }
+                if !matches!(mapped, TransportError::BleAttRejected { .. })
+                    && !self.peripheral.is_connected().await.unwrap_or(false)
+                {
+                    self.mark_disconnected();
+                    return Err(TransportError::Disconnected);
+                }
+                return Err(mapped);
+            }
+            Ok(())
         })
     }
 
@@ -567,12 +589,21 @@ impl BleTransport for NativeBleTransport {
                     message: "当前 BLE 外设未暴露 OTA RX (FF15) 特征".to_owned(),
                 });
             };
-            self.peripheral
+            if let Err(err) = self
+                .peripheral
                 .write(ch, data, WriteType::WithoutResponse)
                 .await
-                .map_err(|err| TransportError::Io {
-                    message: format!("写入 BLE OTA RX (FF15) 失败：{err}"),
-                })
+            {
+                let mapped = map_ota_write_error(&err);
+                if matches!(mapped, TransportError::Disconnected)
+                    || !self.peripheral.is_connected().await.unwrap_or(false)
+                {
+                    self.mark_disconnected();
+                    return Err(TransportError::Disconnected);
+                }
+                return Err(mapped);
+            }
+            Ok(())
         })
     }
 
@@ -641,6 +672,25 @@ fn is_att_insufficient_authorization_error(raw_message: &str) -> bool {
         || lower.contains("code 8")
 }
 
+/// 识别 `btleplug`（`CoreBluetooth` / `BlueZ` / `WinRT`）在外设已断开或句柄失效时返回的断连错误，
+/// 使传输层立即翻转连接态并驱逐陈旧外设句柄，避免持续向死句柄写入。
+fn is_ble_disconnect_error(err: &btleplug::Error) -> bool {
+    if matches!(
+        err,
+        btleplug::Error::NotConnected | btleplug::Error::DeviceNotFound
+    ) {
+        return true;
+    }
+    let lower = err.to_string().to_ascii_lowercase();
+    lower.contains("not connected")
+        || lower.contains("disconnected")
+        || lower.contains("no longer available")
+        || lower.contains("connection closed")
+        || lower.contains("connection has timed out")
+        || lower.contains("peer removed pairing")
+        || lower.contains("channel closed")
+}
+
 fn map_gaia_write_error(err: &btleplug::Error) -> TransportError {
     let raw = err.to_string();
     if is_att_insufficient_authorization_error(&raw) {
@@ -650,8 +700,20 @@ fn map_gaia_write_error(err: &btleplug::Error) -> TransportError {
             hint: "设备当前处于非蓝牙输入源背景态，固件 Guard v2 拒绝经 BLE 执行蓝牙控制操作（ATT 0x08）；请先切换至蓝牙输入源或通过 USB-C 执行",
         };
     }
+    if is_ble_disconnect_error(err) {
+        return TransportError::Disconnected;
+    }
     TransportError::Io {
         message: format!("写入 BLE GAIA RX (1101) 失败：{raw}"),
+    }
+}
+
+fn map_ota_write_error(err: &btleplug::Error) -> TransportError {
+    if is_ble_disconnect_error(err) {
+        return TransportError::Disconnected;
+    }
+    TransportError::Io {
+        message: format!("写入 BLE OTA RX (FF15) 失败：{err}"),
     }
 }
 
@@ -699,9 +761,8 @@ mod tests {
                 }
             ));
         }
-        // 系统级蓝牙权限拒绝或常规链路错误不得误判为 Guard v2 ATT 0x08。
+        // 系统级蓝牙权限拒绝或非断连常规错误不得误判为 Guard v2 ATT 0x08，也不得误判为断连。
         for non_guard in [
-            "device disconnected",
             "Bluetooth permission denied",
             "The user has denied Bluetooth access",
             "characteristic not found",
@@ -712,6 +773,36 @@ mod tests {
             );
             let mapped = map_gaia_write_error(&btleplug::Error::Other(non_guard.into()));
             assert!(matches!(mapped, TransportError::Io { .. }));
+        }
+
+        // CoreBluetooth / BlueZ / WinRT 链路断连错误必须显式归一化为 TransportError::Disconnected。
+        assert!(matches!(
+            map_gaia_write_error(&btleplug::Error::NotConnected),
+            TransportError::Disconnected
+        ));
+        assert!(matches!(
+            map_gaia_write_error(&btleplug::Error::DeviceNotFound),
+            TransportError::Disconnected
+        ));
+        for disconnect_msg in [
+            "device disconnected",
+            "The specified device has disconnected from us.",
+            "Peripheral no longer available",
+            "Peripheral is not connected",
+            "The connection has timed out unexpectedly.",
+        ] {
+            assert!(
+                !is_att_insufficient_authorization_error(disconnect_msg),
+                "断连错误不得误判为 Guard v2 ATT 0x08：{disconnect_msg}"
+            );
+            assert!(matches!(
+                map_gaia_write_error(&btleplug::Error::Other(disconnect_msg.into())),
+                TransportError::Disconnected
+            ));
+            assert!(matches!(
+                map_ota_write_error(&btleplug::Error::Other(disconnect_msg.into())),
+                TransportError::Disconnected
+            ));
         }
     }
 

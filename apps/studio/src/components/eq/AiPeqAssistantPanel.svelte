@@ -9,7 +9,7 @@ import {
   Wand2,
 } from '@lucide/svelte';
 import { PEQ_LIMITS, resolveHardwarePeqLimit } from '../../lib/constants';
-import { formatCommandError, i18nStore } from '../../lib/i18n';
+import { formatCommandError } from '../../lib/i18n';
 import { deviceStore } from '../../lib/stores';
 import {
   type AiStore,
@@ -18,6 +18,7 @@ import {
   toPreviewPeqBands,
 } from '../../lib/stores/ai.svelte';
 import type { AiAcousticContextDto, PeqBand } from '../../lib/types';
+import { useViewI18n } from '../../lib/view-active-context';
 import AiQuickModelSwitcher from '../ai/AiQuickModelSwitcher.svelte';
 import StatusBanner from '../ui/StatusBanner.svelte';
 
@@ -60,8 +61,9 @@ $effect(() => {
   }
 });
 
-let m = $derived(i18nStore.m.ai.peqAssistant);
-let eqWorkbenchCopy = $derived(i18nStore.m.eq.workbench);
+const viewI18n = useViewI18n();
+let m = $derived(viewI18n.m.ai.peqAssistant);
+let eqWorkbenchCopy = $derived(viewI18n.m.eq.workbench);
 let effectiveMaxBands = $derived.by(() => {
   if (typeof maxBands === 'number' && Number.isFinite(maxBands)) {
     return Math.max(
@@ -91,7 +93,7 @@ let effectiveContext = $derived.by<AiAcousticContextDto>(() => {
     muted: false,
     eqPreset: 'CustomPeq',
     firmwareTrack: 'V2Full',
-    locale: i18nStore.locale,
+    locale: viewI18n.locale,
     localHour: new Date().getHours(),
     currentPeqSummary,
     maxPeqBands: effectiveMaxBands,
@@ -101,7 +103,7 @@ let effectiveContext = $derived.by<AiAcousticContextDto>(() => {
 
 let errorText = $derived(
   localValidationError ??
-    (store.lastError ? formatCommandError(store.lastError, i18nStore.m, i18nStore.locale) : null),
+    (store.lastError ? formatCommandError(store.lastError, viewI18n.m, viewI18n.locale) : null),
 );
 
 function handleOpenSettings(): void {

@@ -17,6 +17,7 @@ import {
   LR_BALANCE_LIMITS,
   PEQ_LIMITS,
   SLEEP_UI_LIMITS,
+  V2_FLAG_USB_KEEPALIVE,
   volumeStepToDb,
 } from './constants';
 import {
@@ -120,6 +121,7 @@ import type {
   SendSystemNotificationRequest,
   SleepConfig,
   StartBleOtaRequest,
+  StereoVuTelemetry,
   StorageAiConversationDto,
   StorageAiMessageDto,
   StorageAiScene,
@@ -499,6 +501,7 @@ export class MockStudioTransport implements StudioTransport {
   private readonly instanceId = `mock-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
   private state: StudioSnapshotDto;
   private snapshotListeners = new Set<(snapshot: StudioSnapshotDto) => void>();
+  private vuListeners = new Set<(vu: StereoVuTelemetry | null) => void>();
   private prefListeners = new Set<(prefs: VisualPreferencesDto) => void>();
   private navigateListeners = new Set<(tab: NavSection) => void>();
   private automationListeners = new Set<(state: AutomationStateDto) => void>();
@@ -1149,6 +1152,22 @@ export class MockStudioTransport implements StudioTransport {
     };
   }
 
+  async subscribeVuTelemetry(handler: (vu: StereoVuTelemetry | null) => void): Promise<() => void> {
+    this.vuListeners.add(handler);
+    return () => {
+      this.vuListeners.delete(handler);
+    };
+  }
+
+  /** 仅推送轻量 VU 电平遥测（不递增 revision、不触发整包快照广播）。 */
+  pushVuTelemetry(vu: StereoVuTelemetry | null): void {
+    const next = vu ? { ...vu } : null;
+    this.state.vu = next;
+    for (const listener of this.vuListeners) {
+      listener(next ? { ...next } : null);
+    }
+  }
+
   async subscribePreferences(handler: (prefs: VisualPreferencesDto) => void): Promise<() => void> {
     this.prefListeners.add(handler);
     return () => {
@@ -1262,6 +1281,16 @@ export class MockStudioTransport implements StudioTransport {
     }
     return this.commit((snap) => {
       snap.inputSource = inputSource;
+      if (
+        inputSource === 'Usb' &&
+        !snap.canControlOffTimer &&
+        snap.capabilities.supports_ble_gaia_f31
+      ) {
+        snap.bootConfig = {
+          ...snap.bootConfig,
+          v2_flags: snap.bootConfig.v2_flags | V2_FLAG_USB_KEEPALIVE,
+        };
+      }
       const streamMap: Record<InputSource, StudioSnapshotDto['stream']> = {
         Usb: {
           transport: 'USB',

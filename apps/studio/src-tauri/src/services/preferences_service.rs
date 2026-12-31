@@ -25,10 +25,9 @@ pub(crate) fn validate_and_normalize_visual_preferences(
             )
         })?;
     }
-    let mut active_is_custom = false;
     if let Some(active_id) = preferences.active_theme_id.as_deref() {
         let trimmed = active_id.trim();
-        active_is_custom = preferences.custom_themes.iter().any(|t| t.id == trimmed);
+        let active_is_custom = preferences.custom_themes.iter().any(|t| t.id == trimmed);
         let exists = matches!(
             trimmed,
             "starlight-monitor" | "sakura-sky" | "vdsf-overdrive"
@@ -40,8 +39,16 @@ pub(crate) fn validate_and_normalize_visual_preferences(
     if preferences.theme == StudioTheme::VdsfOverdrive && !preferences.overdrive_unlocked {
         preferences.overdrive_unlocked = true;
     }
-    let _ = active_is_custom;
     Ok(preferences)
+}
+
+/// 偏好写入结果，附带是否发生实质变更及写前 `launch_at_login` 状态，便于调用方跳过无变更广播并原子回滚。
+pub struct PreferenceUpdateOutcome {
+    pub snapshot: StudioSnapshotDto,
+    pub preferences: VisualPreferencesDto,
+    pub changed: bool,
+    #[cfg(any(desktop, test))]
+    pub prev_launch_at_login: bool,
 }
 
 impl StudioState {
@@ -67,16 +74,127 @@ impl StudioState {
             .map_err(|err| CommandError::internal(err.to_string()))
     }
 
+    /// 异步切换最小化到托盘偏好（无变化时直接短路，零写盘、零递增 `revision`、零广播）。
+    pub async fn set_minimize_to_tray_with_change_async(
+        &self,
+        enabled: bool,
+    ) -> Result<PreferenceUpdateOutcome, CommandError> {
+        let _write_guard = self.pref_write_lock.lock().await;
+        let (next_prefs, prev_launch_at_login) = {
+            let guard = self.lock()?;
+            if guard.preferences.minimize_to_tray == enabled {
+                return Ok(PreferenceUpdateOutcome {
+                    snapshot: guard.clone(),
+                    preferences: guard.preferences.clone(),
+                    changed: false,
+                    #[cfg(any(desktop, test))]
+                    prev_launch_at_login: guard.preferences.launch_at_login,
+                });
+            }
+            let mut prefs = guard.preferences.clone();
+            let prev_launch = prefs.launch_at_login;
+            prefs.minimize_to_tray = enabled;
+            (prefs, prev_launch)
+        };
+        #[cfg(not(any(desktop, test)))]
+        let _ = prev_launch_at_login;
+        self.save_preferences_off_lock_async(next_prefs.to_studio_preferences())
+            .await?;
+        let snapshot = {
+            let mut guard = self.lock()?;
+            guard.preferences = next_prefs.clone();
+            guard.revision = guard.revision.saturating_add(1);
+            guard.clone()
+        };
+        Ok(PreferenceUpdateOutcome {
+            snapshot,
+            preferences: next_prefs,
+            changed: true,
+            #[cfg(any(desktop, test))]
+            prev_launch_at_login,
+        })
+    }
+
     /// 异步切换最小化到托盘偏好（`pref_write_lock` 串行化 + `spawn_blocking` 落盘，纯内存短持 `inner`）。
+    #[cfg(test)]
     pub async fn set_minimize_to_tray_async(
         &self,
         enabled: bool,
     ) -> Result<(StudioSnapshotDto, VisualPreferencesDto), CommandError> {
+        let outcome = self.set_minimize_to_tray_with_change_async(enabled).await?;
+        Ok((outcome.snapshot, outcome.preferences))
+    }
+
+    /// 异步保存视觉与行为偏好（无变化时直接短路，零写盘、零递增 `revision`、零广播）。
+    pub async fn set_visual_preferences_with_change_async(
+        &self,
+        preferences: VisualPreferencesDto,
+    ) -> Result<PreferenceUpdateOutcome, CommandError> {
+        let normalized = validate_and_normalize_visual_preferences(preferences)?;
+        let _write_guard = self.pref_write_lock.lock().await;
+        let prev_launch_at_login = {
+            let guard = self.lock()?;
+            if guard.preferences == normalized {
+                return Ok(PreferenceUpdateOutcome {
+                    snapshot: guard.clone(),
+                    preferences: normalized,
+                    changed: false,
+                    #[cfg(any(desktop, test))]
+                    prev_launch_at_login: guard.preferences.launch_at_login,
+                });
+            }
+            guard.preferences.launch_at_login
+        };
+        #[cfg(not(any(desktop, test)))]
+        let _ = prev_launch_at_login;
+        self.save_preferences_off_lock_async(normalized.to_studio_preferences())
+            .await?;
+        let snapshot = {
+            let mut guard = self.lock()?;
+            guard.preferences = normalized.clone();
+            guard.revision = guard.revision.saturating_add(1);
+            guard.clone()
+        };
+        Ok(PreferenceUpdateOutcome {
+            snapshot,
+            preferences: normalized,
+            changed: true,
+            #[cfg(any(desktop, test))]
+            prev_launch_at_login,
+        })
+    }
+
+    /// 异步保存视觉与行为偏好（`pref_write_lock` 串行化 + `spawn_blocking` 落盘，纯内存短持 `inner`）。
+    pub async fn set_visual_preferences_async(
+        &self,
+        preferences: VisualPreferencesDto,
+    ) -> Result<(StudioSnapshotDto, VisualPreferencesDto), CommandError> {
+        let outcome = self
+            .set_visual_preferences_with_change_async(preferences)
+            .await?;
+        Ok((outcome.snapshot, outcome.preferences))
+    }
+
+    /// 开机自启系统同步失败时的窄粒度回滚：在写盘串行锁内重读最新偏好，
+    /// 仅原地恢复 `launch_at_login` 单一字段，绝不覆盖期间并发写入的主题、玻璃或语言变更。
+    #[cfg(any(desktop, test))]
+    pub async fn rollback_launch_at_login_async(
+        &self,
+        prev_launch_at_login: bool,
+    ) -> Result<PreferenceUpdateOutcome, CommandError> {
         let _write_guard = self.pref_write_lock.lock().await;
         let next_prefs = {
             let guard = self.lock()?;
+            if guard.preferences.launch_at_login == prev_launch_at_login {
+                return Ok(PreferenceUpdateOutcome {
+                    snapshot: guard.clone(),
+                    preferences: guard.preferences.clone(),
+                    changed: false,
+                    prev_launch_at_login,
+                });
+            }
             let mut prefs = guard.preferences.clone();
-            prefs.minimize_to_tray = enabled;
+            prefs.launch_at_login = prev_launch_at_login;
             prefs
         };
         self.save_preferences_off_lock_async(next_prefs.to_studio_preferences())
@@ -87,25 +205,12 @@ impl StudioState {
             guard.revision = guard.revision.saturating_add(1);
             guard.clone()
         };
-        Ok((snapshot, next_prefs))
-    }
-
-    /// 异步保存视觉与行为偏好（`pref_write_lock` 串行化 + `spawn_blocking` 落盘，纯内存短持 `inner`）。
-    pub async fn set_visual_preferences_async(
-        &self,
-        preferences: VisualPreferencesDto,
-    ) -> Result<(StudioSnapshotDto, VisualPreferencesDto), CommandError> {
-        let normalized = validate_and_normalize_visual_preferences(preferences)?;
-        let _write_guard = self.pref_write_lock.lock().await;
-        self.save_preferences_off_lock_async(normalized.to_studio_preferences())
-            .await?;
-        let snapshot = {
-            let mut guard = self.lock()?;
-            guard.preferences = normalized.clone();
-            guard.revision = guard.revision.saturating_add(1);
-            guard.clone()
-        };
-        Ok((snapshot, normalized))
+        Ok(PreferenceUpdateOutcome {
+            snapshot,
+            preferences: next_prefs,
+            changed: true,
+            prev_launch_at_login,
+        })
     }
 
     /// 异步记录深夜/节日问候自然日去重键（锁外落盘，仅短持 `inner`）。

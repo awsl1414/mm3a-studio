@@ -21,6 +21,7 @@ import {
 } from '../peq-math';
 import { normalizeCommandError, type StudioTransport } from '../transport';
 import type {
+  CommandError,
   FrPointDto,
   PeqBand,
   StashedEqPreset,
@@ -29,6 +30,7 @@ import type {
   TargetCurveItem,
   WorkspacePeqBand,
 } from '../types';
+import { LatestRequestGate } from '../utils/latest-request-gate';
 import type { LogsStore } from './logs.svelte';
 
 const MAX_HISTORY_ENTRIES = 50;
@@ -133,6 +135,25 @@ function toWorkspaceBands(
   const limited = bands.slice(0, PEQ_LIMITS.WORKBENCH_MAX_BANDS);
   return limited.map((band, index) => ({
     id: typeof band.id === 'string' && band.id.length > 0 ? band.id : nextBandId(),
+    index,
+    freq_hz: clampFreqHz(band.freq_hz),
+    q: clampQ(band.q),
+    gain_db: clampGainDb(band.gain_db),
+    filter_type: band.filter_type,
+    enabled: band.enabled ?? band.filter_type !== 'Off',
+  }));
+}
+
+function toWorkspaceBandsPreservingIds(
+  bands: readonly (PeqBand & { id?: string; enabled?: boolean })[],
+  existing: readonly WorkspacePeqBand[],
+): WorkspacePeqBand[] {
+  const limited = bands.slice(0, PEQ_LIMITS.WORKBENCH_MAX_BANDS);
+  return limited.map((band, index) => ({
+    id:
+      typeof band.id === 'string' && band.id.length > 0
+        ? band.id
+        : (existing[index]?.id ?? nextBandId()),
     index,
     freq_hz: clampFreqHz(band.freq_hz),
     q: clampQ(band.q),
@@ -267,6 +288,7 @@ export class EqWorkbenchStore {
   customTargets = $state<TargetCurveItem[]>([]);
   officialCatalogLoading = $state(false);
   selectedTargetId = $state<string | null>(STANDARD_TARGET_CURVES[0]?.id ?? null);
+  lastStorageError = $state<CommandError | null>(null);
 
   private baselineBands = $state.raw<WorkspacePeqBand[]>(toWorkspaceBands(createFlatPeqBands()));
   private baselinePreGainDb = $state(0);
@@ -280,6 +302,10 @@ export class EqWorkbenchStore {
   private attachedTransport: StudioTransport | null = null;
   private unlistenStorageChanged: (() => void) | null = null;
   private storageSyncGen = 0;
+  private readonly stashesGate = new LatestRequestGate();
+  private readonly customTargetsGate = new LatestRequestGate();
+  private readonly curvePointsGate = new LatestRequestGate();
+  private readonly catalogGate = new LatestRequestGate();
 
   private readonly getTransport?: () => StudioTransport | null;
   private readonly getSampleRateHz?: () => number;
@@ -389,39 +415,79 @@ export class EqWorkbenchStore {
   async reloadFromStorage(scope: 'all' | 'stashes' | 'targets' = 'all'): Promise<void> {
     const transport = this.resolveTransport();
     if (!transport) return;
+    const tasks: Promise<void>[] = [];
     if ((scope === 'all' || scope === 'stashes') && transport.storageListPeqProfiles) {
-      try {
-        const rows = await transport.storageListPeqProfiles('stash');
-        this.stashes = rows.map(stashFromStorageDto).slice(0, MAX_STASH_ENTRIES);
-      } catch (err) {
-        const normalized = normalizeCommandError(err);
-        this.logs?.push('WARN', 'EQ_STORAGE', `reload stashes failed: ${normalized.message}`);
-      }
+      const ticket = this.stashesGate.next();
+      tasks.push(
+        transport
+          .storageListPeqProfiles('stash')
+          .then((rows) => {
+            if (!this.stashesGate.isLatest(ticket)) return;
+            this.stashes = rows.map(stashFromStorageDto).slice(0, MAX_STASH_ENTRIES);
+          })
+          .catch((err) => {
+            const normalized = normalizeCommandError(err);
+            if (this.stashesGate.isLatest(ticket)) {
+              this.lastStorageError = normalized;
+            }
+            this.logs?.push('WARN', 'EQ_STORAGE', `reload stashes failed: ${normalized.message}`);
+          })
+          .finally(() => {
+            this.stashesGate.settle(ticket);
+          }),
+      );
     }
     if ((scope === 'all' || scope === 'targets') && transport.storageListCustomTargets) {
-      try {
-        const rows = await transport.storageListCustomTargets();
-        this.customTargets = rows
-          .map(targetCurveFromStorageDto)
-          .filter((item): item is TargetCurveItem => item !== null);
-      } catch (err) {
-        const normalized = normalizeCommandError(err);
-        this.logs?.push(
-          'WARN',
-          'EQ_STORAGE',
-          `reload custom targets failed: ${normalized.message}`,
-        );
-      }
+      const ticket = this.customTargetsGate.next();
+      tasks.push(
+        transport
+          .storageListCustomTargets()
+          .then((rows) => {
+            if (!this.customTargetsGate.isLatest(ticket)) return;
+            this.customTargets = rows
+              .map(targetCurveFromStorageDto)
+              .filter((item): item is TargetCurveItem => item !== null);
+          })
+          .catch((err) => {
+            const normalized = normalizeCommandError(err);
+            if (this.customTargetsGate.isLatest(ticket)) {
+              this.lastStorageError = normalized;
+            }
+            this.logs?.push(
+              'WARN',
+              'EQ_STORAGE',
+              `reload custom targets failed: ${normalized.message}`,
+            );
+          })
+          .finally(() => {
+            this.customTargetsGate.settle(ticket);
+          }),
+      );
+    }
+    if (tasks.length > 0) {
+      await Promise.all(tasks);
     }
   }
 
   destroy(): void {
     this.storageSyncGen += 1;
+    this.stashesGate.invalidate();
+    this.customTargetsGate.invalidate();
+    this.curvePointsGate.invalidate();
+    this.catalogGate.invalidate();
+    this.catalogFetchPromise = null;
+    this.officialCatalogLoading = false;
     if (this.unlistenStorageChanged) {
       this.unlistenStorageChanged();
       this.unlistenStorageChanged = null;
     }
     this.attachedTransport = null;
+  }
+
+  private recordStorageWriteFailure(action: string, err: unknown): void {
+    const normalized = normalizeCommandError(err);
+    this.lastStorageError = normalized;
+    this.logs?.push('WARN', 'EQ_STORAGE', `${action} failed: ${normalized.message}`);
   }
 
   private captureHistorySnapshot(): HistorySnapshot {
@@ -799,11 +865,15 @@ export class EqWorkbenchStore {
     this.stashes = next;
     const transport = this.resolveTransport();
     if (transport?.storageUpsertPeqProfile) {
-      void transport.storageUpsertPeqProfile(stashToStorageDto(entry, 0)).catch(() => undefined);
+      void transport
+        .storageUpsertPeqProfile(stashToStorageDto(entry, 0))
+        .catch((err) => this.recordStorageWriteFailure('saveStash', err));
     }
     if (transport?.storageDeletePeqProfile) {
       for (const dropped of removedOverflow) {
-        void transport.storageDeletePeqProfile(dropped.id).catch(() => undefined);
+        void transport
+          .storageDeletePeqProfile(dropped.id)
+          .catch((err) => this.recordStorageWriteFailure('pruneStash', err));
       }
     }
     return entry;
@@ -874,7 +944,9 @@ export class EqWorkbenchStore {
     this.stashes = next;
     const transport = this.resolveTransport();
     if (transport?.storageDeletePeqProfile) {
-      void transport.storageDeletePeqProfile(id).catch(() => undefined);
+      void transport
+        .storageDeletePeqProfile(id)
+        .catch((err) => this.recordStorageWriteFailure('deleteStash', err));
     }
   }
 
@@ -906,7 +978,8 @@ export class EqWorkbenchStore {
   }
 
   async loadOfficialFrCatalog(options?: { force?: boolean }): Promise<void> {
-    if (this.catalogFetchPromise) {
+    const force = options?.force === true;
+    if (!force && this.catalogFetchPromise) {
       return this.catalogFetchPromise;
     }
     if (
@@ -919,10 +992,12 @@ export class EqWorkbenchStore {
     const transport = this.getTransport?.() ?? null;
     if (!transport) return;
 
+    const ticket = this.catalogGate.next();
     this.officialCatalogLoading = true;
     const task = (async () => {
       try {
         const catalog = await transport.fetchOfficialFrCatalog();
+        if (!this.catalogGate.isLatest(ticket)) return;
         if (catalog.mm3aOriginalPoints.length >= 2) {
           this.originalFrPoints = catalog.mm3aOriginalPoints.map((p) => ({ ...p }));
         }
@@ -943,10 +1018,16 @@ export class EqWorkbenchStore {
         this.officialCatalogLoadedAt = Date.now();
       } catch (err) {
         const normalized = normalizeCommandError(err);
+        if (this.catalogGate.isLatest(ticket)) {
+          this.lastStorageError = normalized;
+        }
         this.logs?.push('WARN', 'FR_CATALOG', `${normalized.code}: ${normalized.message}`);
       } finally {
-        this.officialCatalogLoading = false;
-        this.catalogFetchPromise = null;
+        if (this.catalogGate.isLatest(ticket)) {
+          this.officialCatalogLoading = false;
+          this.catalogFetchPromise = null;
+        }
+        this.catalogGate.settle(ticket);
       }
     })();
 
@@ -956,15 +1037,21 @@ export class EqWorkbenchStore {
 
   async selectTargetCurve(id: string | null): Promise<void> {
     this.selectedTargetId = id;
-    if (!id) return;
+    if (!id) {
+      this.curvePointsGate.invalidate();
+      return;
+    }
     const official = this.officialTargets.find((item) => item.id === id);
     if (!official || official.points.length >= 2 || !official.file) {
+      this.curvePointsGate.invalidate();
       return;
     }
     const transport = this.getTransport?.() ?? null;
     if (!transport) return;
+    const ticket = this.curvePointsGate.next();
     try {
       const points = await transport.fetchReferenceCurvePoints(official.file);
+      if (!this.curvePointsGate.isLatest(ticket)) return;
       if (points.length >= 2) {
         this.officialTargets = this.officialTargets.map((item) =>
           item.id === id ? { ...item, points } : item,
@@ -972,7 +1059,12 @@ export class EqWorkbenchStore {
       }
     } catch (err) {
       const normalized = normalizeCommandError(err);
+      if (this.curvePointsGate.isLatest(ticket)) {
+        this.lastStorageError = normalized;
+      }
       this.logs?.push('WARN', 'FR_CATALOG', `${normalized.code}: ${normalized.message}`);
+    } finally {
+      this.curvePointsGate.settle(ticket);
     }
   }
 
@@ -999,7 +1091,7 @@ export class EqWorkbenchStore {
     if (transport?.storageUpsertCustomTarget) {
       void transport
         .storageUpsertCustomTarget(targetCurveToStorageDto(item))
-        .catch(() => undefined);
+        .catch((err) => this.recordStorageWriteFailure('saveCustomTarget', err));
     }
     this.selectedTargetId = item.id;
     return item;
@@ -1010,7 +1102,9 @@ export class EqWorkbenchStore {
     this.customTargets = next;
     const transport = this.resolveTransport();
     if (transport?.storageDeleteCustomTarget) {
-      void transport.storageDeleteCustomTarget(id).catch(() => undefined);
+      void transport
+        .storageDeleteCustomTarget(id)
+        .catch((err) => this.recordStorageWriteFailure('deleteCustomTarget', err));
     }
     if (this.selectedTargetId === id) {
       this.selectedTargetId = this.standardTargets[0]?.id ?? null;
@@ -1046,21 +1140,51 @@ export class EqWorkbenchStore {
     this.previewSourceMeta = null;
   }
 
+  /** 设备断连或固件轨切换时清理跨设备过期的 A/B 与预览来源标签，保留草稿数值避免丢数据。 */
+  clearDeviceTransientState(): void {
+    this.clearAbOverlayOnEdit();
+    this.previewSourceLabel = null;
+    this.previewSourceMeta = null;
+  }
+
   syncFromDevice(bands: readonly PeqBand[], preGainDb: number, force = false): void {
     if (bands.length === 0) return;
-    const incoming = toWorkspaceBands(bands);
     const safePreGain = Math.round(clampPreGainDb(preGainDb) * 100) / 100;
-    const shouldOverwrite = force || !this.hasSyncedOnce || !this.dirty;
+    const incomingBaseline = toWorkspaceBandsPreservingIds(bands, this.baselineBands);
+    const baselineUnchanged =
+      this.hasSyncedOnce &&
+      bandsEqual(this.baselineBands, incomingBaseline) &&
+      Math.abs(safePreGain - this.baselinePreGainDb) <= 0.01;
 
-    this.baselineBands = cloneWorkspaceBands(incoming);
+    if (baselineUnchanged && !force) {
+      if (
+        !this.dirty &&
+        bandsEqual(this.bands, incomingBaseline) &&
+        Math.abs(this.preGainDb - safePreGain) <= 0.01
+      ) {
+        return;
+      }
+      return;
+    }
+
+    const shouldOverwrite = force || !this.hasSyncedOnce || !this.dirty;
+    this.baselineBands = cloneWorkspaceBands(incomingBaseline);
     this.baselinePreGainDb = safePreGain;
     this.hasSyncedOnce = true;
 
     if (shouldOverwrite) {
       this.clearAbOverlayOnEdit();
-      this.bands = cloneWorkspaceBands(incoming);
-      this.preGainDb = safePreGain;
-      this.selectedBandIndex = Math.max(0, Math.min(this.bands.length - 1, this.selectedBandIndex));
+      const nextBands = toWorkspaceBandsPreservingIds(bands, this.bands);
+      if (!bandsEqual(this.bands, nextBands) || this.bands.length !== nextBands.length) {
+        this.bands = nextBands;
+      }
+      if (Math.abs(this.preGainDb - safePreGain) > 0.001) {
+        this.preGainDb = safePreGain;
+      }
+      const clampedIndex = Math.max(0, Math.min(this.bands.length - 1, this.selectedBandIndex));
+      if (this.selectedBandIndex !== clampedIndex) {
+        this.selectedBandIndex = clampedIndex;
+      }
       if (force) {
         this.previewSourceLabel = null;
         this.previewSourceMeta = null;

@@ -1,4 +1,7 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { flushSync, mount, unmount } from 'svelte';
+import { SvelteMap } from 'svelte/reactivity';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import EqFrequencyChart from '../../components/eq/EqFrequencyChart.svelte';
 import MiniCurveSparkline from '../../components/eq/MiniCurveSparkline.svelte';
@@ -36,6 +39,7 @@ import {
 } from '../peq-chart-geometry';
 import { evaluateWorkbenchCurves } from '../peq-math';
 import { deviceStore, eqWorkbenchStore, i18nStore } from '../stores';
+import ViewActiveTestHost from './ViewActiveTestHost.svelte';
 
 function createTrackedCanvas2dContext() {
   const gradientStub = { addColorStop: vi.fn() };
@@ -80,6 +84,7 @@ function createTrackedCanvas2dContext() {
     imageSmoothingQuality: 'high',
   };
   return ctx as unknown as CanvasRenderingContext2D & {
+    clearRect: ReturnType<typeof vi.fn>;
     drawImage: ReturnType<typeof vi.fn>;
     createLinearGradient: ReturnType<typeof vi.fn>;
     createRadialGradient: ReturnType<typeof vi.fn>;
@@ -540,5 +545,87 @@ describe('VuMeter 单 Canvas、MiniCurveSparkline 懒渲染与 mascot-avatar 硬
     expect(drawImageSpy).toHaveBeenCalledWith(expect.anything(), 0, 0, 512, 256);
     expect(convertToBlobSpy).toHaveBeenCalledTimes(1);
     expect(closeSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('EqFrequencyChart 在保活面板隐藏超过 2.5s 后收缩 Canvas2D 至 1×1 释放显存，切回首帧立即恢复重绘', () => {
+    vi.useFakeTimers();
+    const activeState = new SvelteMap<'active', boolean>([['active', true]]);
+    const trackedCtx = createTrackedCanvas2dContext();
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(
+      trackedCtx as unknown as RenderingContext,
+    );
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      right: 840,
+      bottom: 310,
+      width: 840,
+      height: 310,
+      toJSON: () => ({}),
+    } as DOMRect);
+    try {
+      instance = mount(ViewActiveTestHost, {
+        target: host,
+        props: {
+          isActive: () => activeState.get('active') ?? true,
+          child: EqFrequencyChart,
+        },
+      });
+      flushSync();
+      const canvas = host.querySelector<HTMLCanvasElement>('[data-testid="eq-chart-canvas"]');
+      expect(canvas).not.toBeNull();
+      expect(canvas?.width).toBeGreaterThan(100);
+      expect(canvas?.height).toBeGreaterThan(100);
+      const originalW = canvas?.width ?? 0;
+      const originalH = canvas?.height ?? 0;
+
+      // 切至隐藏保活：2s 内尚未驱逐，超过 2.5s 后收缩至 1×1 释放 IOSurface
+      activeState.set('active', false);
+      flushSync();
+      vi.advanceTimersByTime(2_000);
+      expect(canvas?.width).toBe(originalW);
+      vi.advanceTimersByTime(600);
+      expect(canvas?.width).toBe(1);
+      expect(canvas?.height).toBe(1);
+
+      // 切回可见态：同步恢复原背缓冲尺寸并首帧重绘，零白屏闪烁
+      trackedCtx.clearRect.mockClear();
+      activeState.set('active', true);
+      flushSync();
+      expect(canvas?.width).toBe(originalW);
+      expect(canvas?.height).toBe(originalH);
+      expect(trackedCtx.clearRect).toHaveBeenCalled();
+    } finally {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    }
+  });
+
+  it('CommunityPresetCard 启用 content-visibility: auto 与 Android 隔离，MobileBottomDock / MobileHeader 限制 Android 模糊半径至 12px', () => {
+    const cardSrc = fs.readFileSync(
+      path.resolve(import.meta.dirname, '../../components/eq/CommunityPresetCard.svelte'),
+      'utf8',
+    );
+    expect(cardSrc).toContain('community-preset-card');
+    expect(cardSrc).toContain('content-visibility: auto');
+    expect(cardSrc).toContain('contain-intrinsic-size: auto 210px');
+    expect(cardSrc).toContain('contain: layout style paint');
+    expect(cardSrc).toContain(":global(:root[data-os='android']) .community-preset-card");
+
+    const dockSrc = fs.readFileSync(
+      path.resolve(import.meta.dirname, '../../components/mobile/MobileBottomDock.svelte'),
+      'utf8',
+    );
+    expect(dockSrc).toContain(":global(:root[data-os='android']) .mobile-bottom-dock-capsule");
+    expect(dockSrc).toContain('blur(12px) saturate(150%)');
+
+    const headerSrc = fs.readFileSync(
+      path.resolve(import.meta.dirname, '../../components/mobile/MobileHeader.svelte'),
+      'utf8',
+    );
+    expect(headerSrc).toContain(":global(:root[data-os='android']) .mobile-header-glass");
+    expect(headerSrc).toContain('blur(12px) saturate(150%)');
   });
 });

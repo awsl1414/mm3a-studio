@@ -1,8 +1,8 @@
 <script lang="ts">
 import { AppWindow, Check, Copy, Info, Keyboard, Play, TerminalSquare } from '@lucide/svelte';
 import { onMount } from 'svelte';
-import { INPUT_SOURCE_MAP } from '../lib/constants';
-import { automationStore, deviceStore, i18nStore } from '../lib/stores';
+import { automationStore, deviceStore } from '../lib/stores';
+import { useViewI18n } from '../lib/view-active-context';
 import StudioSwitch from './StudioSwitch.svelte';
 import { DisclosureSection, PageContainer, SectionCard, SettingRow, StatusBanner } from './ui';
 
@@ -14,7 +14,8 @@ let testProcessName = $state('');
 let copyTimer: ReturnType<typeof setTimeout> | null = null;
 let cliCopyTimer: ReturnType<typeof setTimeout> | null = null;
 
-let m = $derived(i18nStore.m);
+const viewI18n = useViewI18n();
+let m = $derived(viewI18n.m);
 let runtimeStatus = $derived(automationStore.runtimeStatus);
 let isWaylandFallback = $derived(runtimeStatus.shortcutBackend === 'wayland_portal_fallback');
 let cliMappingByAction = $derived(
@@ -136,7 +137,7 @@ async function handleSimulateForeground(): Promise<void> {
     </div>
   {/if}
 
-  <div class="grid grid-cols-1 gap-4 lg:grid-cols-12">
+  <div class="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:items-start">
     <SectionCard headingLevel="h2" title={m.automation.hotkeys.title} class="lg:col-span-7">
       {#snippet icon()}
         <Keyboard class="mt-0.5 h-4 w-4 text-accent-amber" />
@@ -212,7 +213,7 @@ async function handleSimulateForeground(): Promise<void> {
         {#each automationStore.sceneRules as rule (rule.id)}
           <SettingRow
             title={rule.appName}
-            description={`${rule.processHint} · ${INPUT_SOURCE_MAP[rule.inputSource].shortLabel} · ${m.common.eqPresets[rule.eqPreset].label}${rule.btGameMode ? ' · 60ms' : ''}`}
+            description={`${rule.processHint} · ${m.common.inputs[rule.inputSource].label} · ${m.common.eqPresets[rule.eqPreset].label}${rule.btGameMode ? ' · 60ms' : ''}`}
           >
             {#snippet badge()}
               {#if runtimeStatus.activeSceneRuleId === rule.id}

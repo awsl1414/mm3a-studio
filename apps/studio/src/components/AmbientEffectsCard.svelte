@@ -15,8 +15,9 @@ import {
   Square,
 } from '@lucide/svelte';
 import { ALL_FESTIVAL_IDS } from '../lib/easter-eggs';
-import { ambientStore, i18nStore, themeStore } from '../lib/stores';
+import { ambientStore, themeStore } from '../lib/stores';
 import type { AmbientEffectIntensity, AmbientVisualEffect, FestivalId } from '../lib/types';
+import { useViewI18n } from '../lib/view-active-context';
 import StudioSwitch from './StudioSwitch.svelte';
 import {
   DisclosureSection,
@@ -46,7 +47,8 @@ let selectedPreviewFestival = $state<FestivalId>(
   ambientStore.previewFestivalOverride ?? ambientStore.detectedFestival ?? 'christmas',
 );
 
-let m = $derived(i18nStore.m);
+const viewI18n = useViewI18n();
+let m = $derived(viewI18n.m);
 let copy = $derived(m.settings.ambient);
 
 let isSuppressed = $derived(ambientStore.isEffectivelySuppressed(themeStore.pureMonitorMode));
@@ -119,7 +121,7 @@ function handleStopTheater(): void {
 >
   {#snippet icon()}
     <div
-      class="flex h-9 w-9 items-center justify-center rounded-[var(--studio-radius-inner)] border border-accent-cyan/35 bg-accent-cyan/10 text-accent-cyan"
+      class="flex h-9 w-9 items-center justify-center rounded-[var(--studio-radius-control)] border border-accent-cyan/35 bg-accent-cyan/10 text-accent-cyan"
     >
       <Sparkles class="h-4 w-4" />
     </div>
@@ -264,6 +266,7 @@ function handleStopTheater(): void {
 
     <SettingRow
       surface="subtle"
+      class="rounded-[var(--studio-radius-control)]!"
       title={copy.festiveToggleTitle}
       description={copy.festiveToggleDesc}
     >
@@ -280,6 +283,7 @@ function handleStopTheater(): void {
       title={copy.previewSectionTitle}
       summary={copy.previewHint}
       surface="subtle"
+      class="rounded-[var(--studio-radius-control)]!"
       testId="ambient-theater-preview-disclosure"
     >
       <div class="space-y-2.5">

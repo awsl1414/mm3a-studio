@@ -1131,6 +1131,7 @@ async function run() {
       `${baseUrl}/?theme=starlight-monitor&locale=zh-CN`,
       '[data-testid="studio-sidebar"]',
     );
+    await waitForSelector(cdp, '[data-testid="studio-assistant-slot"]', 10_000);
 
     const anchorKeys = [
       'headerHeight',

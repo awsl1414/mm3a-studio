@@ -258,7 +258,8 @@ async function waitFrames(cdp, count = 3) {
   })`);
 }
 
-async function clickSelector(cdp, selector) {
+async function clickSelector(cdp, selector, timeoutMs = 10_000) {
+  await waitForSelector(cdp, selector, timeoutMs);
   const ok = await cdp.evaluate(`(() => {
     const el = document.querySelector(${JSON.stringify(selector)});
     if (!el) return false;
@@ -628,6 +629,7 @@ async function run() {
 
     for (const locale of LOCALES) {
       await clickSelector(cdp, 'button[data-nav-id="settings"]');
+      await waitForSelector(cdp, '[data-testid="settings-subnav"]', 10_000);
       await clickSelector(cdp, '[data-testid="settings-subnav"] button[data-segment-id="general"]');
       await clickSelector(cdp, `button[data-locale-id="${locale}"]`);
       const activeLang = await cdp.evaluate('document.documentElement.lang');
@@ -673,6 +675,8 @@ async function run() {
         }
 
         if (pageId === 'debug') {
+          await waitForSelector(cdp, '[data-testid="debug-kv-summary"]', 10_000);
+          await waitFrames(cdp, 2);
           const kvRows = await measureDebugKeyValueRows(cdp);
           if (kvRows.length < 7) {
             failures.push(
@@ -723,6 +727,7 @@ async function run() {
     const pillRectKeys = ['pillX', 'pillY', 'pillWidth', 'pillHeight'];
     for (const locale of LOCALES) {
       await clickSelector(cdp, 'button[data-nav-id="settings"]');
+      await waitForSelector(cdp, '[data-testid="settings-subnav"]', 10_000);
       await clickSelector(cdp, '[data-testid="settings-subnav"] button[data-segment-id="general"]');
       await clickSelector(cdp, `button[data-locale-id="${locale}"]`);
       await clickSelector(cdp, 'button[data-nav-id="console"]');

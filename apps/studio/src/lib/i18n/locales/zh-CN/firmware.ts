@@ -24,7 +24,7 @@ export const firmware = {
     'v2-lite': {
       title: 'v2-lite',
       badge: '基础',
-      summary: '解锁系统音量联动、快捷切源与声道互换',
+      summary: '系统音量联动、五路切源与声道互换',
     },
     'v2-debug': {
       title: 'v2-debug',

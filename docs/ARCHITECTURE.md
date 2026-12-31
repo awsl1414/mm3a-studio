@@ -1,6 +1,6 @@
 # mm3a-studio 系统架构设计
 
-> **文档定位**：本文档描述 `mm3a-studio` 的 Monorepo 目录分层、双轨能力模型、API-First 与内部 IPC 边界、桌面双窗口与全 5 平台传输适配、以及并发/可靠性/固件安全架构。硬件底层真相见 [HARDWARE_PROTOCOL_SPEC.md](./HARDWARE_PROTOCOL_SPEC.md)，社区 API 契约见 [MOONDROP_COMMUNITY_API.md](./MOONDROP_COMMUNITY_API.md)。
+> **文档定位**：本文档描述 `mm3a-studio` 的 Monorepo 目录分层、双轨能力模型、API-First 与内部 IPC 边界、桌面三窗口与全 5 平台传输适配、以及并发/可靠性/固件安全架构。硬件底层真相见 [HARDWARE_PROTOCOL_SPEC.md](./HARDWARE_PROTOCOL_SPEC.md)，社区 API 契约见 [MOONDROP_COMMUNITY_API.md](./MOONDROP_COMMUNITY_API.md)。
 
 ## 一、总体分层架构
 
@@ -9,6 +9,7 @@ flowchart TB
     subgraph Clients["用户交互与自动化层"]
         MAIN["Main Studio 主控台窗口<br/>(Tauri 2 + Svelte 5 + Tailwind v4)"]
         POP["Tray Quick Popover 托盘浮窗<br/>(桌面端共享状态源)"]
+        PET["Mascot 透明桌宠窗口<br/>(按需懒创建，零玻璃材质)"]
         MOB["Android / iOS 移动视图<br/>(Tauri 2 Mobile)"]
         CLI["mm3a-cli (--json)<br/>脚本 / Raycast / Alfred / Wayland"]
     end
@@ -34,6 +35,7 @@ flowchart TB
 
     MAIN <--> DTO
     POP <--> DTO
+    PET <--> DTO
     MOB <--> DTO
     CLI <--> APIF
     DTO <--> MCORE
@@ -71,11 +73,12 @@ mm3a-studio/
 │   ├── mm3a-transport/          # 对象安全 HID/BLE/GAIA 抽象、两级身份门控与 ActivationFence
 │   ├── mm3a-community/          # 对齐 OpenAPI 3.1 的官方社区 API 客户端与认证刷新（rustls）
 │   ├── mm3a-ai/                 # 只读 AI 声学助手（OpenAI-Compatible/Anthropic/离线规则 + AiPeqGuard）
+│   ├── mm3a-storage/            # 分级存储引擎（SQLite WAL + 独立 Blob 资产目录 + 脱敏导出）
 │   ├── mm3a-core/               # 单拥有者异步串行队列、能力探测、PEQ 恢复与异步 OTA 驱动
 │   ├── mm3a-daemon/             # 本地单拥有者守护进程（Unix Socket 0600 / Windows Named Pipe NDJSON RPC）
 │   └── mm3a-cli/                # 独立 CLI 客户端（DeviceBackend + 稳定 --json 信封）
 ├── firmware/
-│   ├── baselines/               # manifest.json 唯一真相源（15 洞位/NVRAM/锚点/禁令）与 SOP
+│   ├── baselines/               # manifest.json 唯一真相源（25 洞位 / 48 锚点 / NVRAM / 禁令）与 SOP
 │   ├── patches/profiles/        # 声明式 v2-lite / v2-full / v2-debug TOML 补丁配置
 │   └── tools/                   # build_patch.py、check_upstream_firmware.py、Unicorn 仿真与单测
 ├── packaging/                   # 全 5 平台系统集成与打包配置（Linux / macOS / Windows / Android / iOS）
@@ -114,20 +117,21 @@ mm3a-studio/
 - **外部与跨进程边界（API-First）**：
   - `mm3a-community`、`mm3a-daemon` RPC 与 `mm3a-cli --json` 均先在 `api/` 下定义 OpenAPI / JSON Schema 契约，含显式 `schemaVersion` 与稳定错误码枚举。
 - **Tauri 2 内部 IPC（Rust 强类型 DTO）**：
-  - 桌面双窗口与移动端通过 Tauri Command / Event 与 `mm3a-core` 通信；数据结构以 Rust `#[derive(Serialize, Deserialize)]` DTO 为唯一真相源，前端 TypeScript 类型与 DTO 保持严格手写同步（**明确不引入 `tauri-specta` RC**，避免预发布依赖绑定与代码生成脆弱性）。
+  - 桌面三窗口（`main` / `popover` / `mascot`）与移动端通过 Tauri Command / Event 与 `mm3a-core` 通信；数据结构以 Rust `#[derive(Serialize, Deserialize)]` DTO 为唯一真相源，前端 TypeScript 类型与 DTO 保持严格手写同步（**明确不引入 `tauri-specta` RC**，避免预发布依赖绑定与代码生成脆弱性）。
+  - 高频硬件 VU 电平遥测通过独立频道 **`studio://vu-telemetry`** 推送，与低频全量设备快照 **`studio://snapshot`** 物理隔离，避免高频刷新触发无关视图重绘或递增快照 `revision`。
 
 ---
 
-## 五、全 5 平台传输与桌面双窗口设计
+## 五、全 5 平台传输与桌面三窗口设计
 
 ### 5.1 桌面三窗口（macOS / Windows / Linux）
 
 > **窗口标签统一说明**：桌面端 Tauri 配置中的窗口 ID 固定为 `main`、`popover` 与按需创建的 `mascot`，分别对应「**Main Studio 主控台窗口**（`main`）」、「**Tray Quick Popover 托盘快捷浮窗**（`popover`）」与「**独立透明桌面桌宠窗口**（`mascot`）」。
 
-- **`main`（Main Studio）**：完整工作台（控制台、8 段 PEQ & 房间校准 & AI 只读调音助手、实时 VU 与声学设置、社区调音浏览器、安全 OTA 向导、免拆机调试台、自动化、系统通知与偏好设置）。
+- **`main`（Main Studio）**：完整工作台（控制台、8/18 段自适应 PEQ & 房间校准 & AI 只读调音助手、独立频道实时 VU 与声学设置、社区调音浏览器、安全 OTA 向导、免拆机调试台、跨平台自动化与开机自启、系统通知与偏好设置）。
 - **`popover`（Tray Quick Popover）**：轻量化托盘快捷浮窗，常驻渲染高频操作（输入源直切、主音量与静音、L/R 互换、EQ 预设切换、LED 开关/全黑、休眠开关与设备连接态）。
-- **`mascot`（独立透明桌宠窗口）**：260×280 逻辑像素无边框透明置顶窗口，支持零 `unsafe` 透明区鼠标穿透、四向停靠托盘浮窗、硬件实时联动与可选 AI 情境短气泡；macOS 原生液态玻璃（`mm3a-macos-glass`）仅作用于 `main` 与 `popover`，严禁作用于 `mascot`。
-- 三个窗口共享同一 Rust `mm3a-core` 实例与单拥有者设备队列，通过 Tauri Event 广播增量快照，绝不各自持有独立 HID/BLE 句柄；系统通知统一走 Rust 单通道 `tauri-plugin-notification`。
+- **`mascot`（独立透明桌宠窗口）**：260×280 逻辑像素无边框透明置顶窗口，内置米娅/小晴/露娜三位原创透明 WebP 旗舰伙伴，支持零 `unsafe` 透明区鼠标穿透、四向停靠托盘浮窗、硬件实时联动与可选 AI 情境短气泡；macOS 原生液态玻璃（`mm3a-macos-glass`）仅作用于 `main` 与 `popover`，严禁作用于 `mascot`。
+- 三个窗口共享同一 Rust `mm3a-core` 实例与单拥有者设备队列，通过 Tauri Event 广播增量快照，绝不各自持有独立 HID/BLE 句柄；系统通知统一走 Rust 单通道 `tauri-plugin-notification`；跨平台开机自启经 `autostart.rs`（macOS `LaunchAgent` / Windows `HKCU\...\Run` / Linux XDG `.desktop`）由 `spawn_blocking` 原子同步并支持失败回滚。
 
 ### 5.2 各平台传输与系统集成要点
 
@@ -151,7 +155,7 @@ mm3a-studio/
 4. **防 STALL 传输策略**：优先使用异步中断 OUT 管道发送 64 B 帧，避免触发 `wMaxPacketSize=64` 边界及固件会直接 STALL 的 EP0 `SET_REPORT (0x09)`。
 5. **休眠/唤醒代际围栏（`ActivationFence`）**：休眠前同步递增代际号并取消在途请求；**`deactivate(oldGen)` 在非活跃态下必须是幂等空操作**；唤醒后等待 `1000 ms` 再重采物理祖先节点。
 6. **写后对账与 `1/60 dB` 量化容差**：关键写入执行读回对账（超时不盲目重放写操作）；`PRE_GAIN` 读回允许 `1/60 dB` 量化偏差（`≤ 0.03 dB`），`-32768` 与 `0` 精确匹配；检测到意外 `CMD` 回包时提示用户关闭浏览器版 MOONDROP Hub WebHID。
-7. **PEQ 防爆音写入规程**：写 8 段 PEQ (`0x09`) 时强制执行 `duckPreGainOnEqWrite`（先压低 `-128.0 dB` → 间隔 25 ms 写段 → 恢复钳位至 `≤ 0 dB` 的余量 → 仅用户保存时发 `0x01`/`0x04`）。
+7. **PEQ 防爆音写入规程**：写 8 段（原厂/`v2-lite`）或对称 18 段（`v2-full`/`v2-debug`）PEQ (`0x09`) 时强制执行 `duckPreGainOnEqWrite`（先压低 `-128.0 dB` → 间隔 25 ms 写段 → 恢复钳位至 `≤ 0 dB` 的余量 → 仅用户保存时发 `0x01`/`0x04`）。
 
 ---
 

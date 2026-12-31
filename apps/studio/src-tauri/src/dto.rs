@@ -2,6 +2,7 @@
 //!
 //! 含敏感凭据字段的请求结构体一律手动实现脱敏 `Debug`，严禁在日志或调试输出中暴露明文密码/验证码。
 
+#[cfg(any(desktop, test))]
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -10,9 +11,9 @@ use mm3a_ai::{
     SaveAiConfigRequest as AiSaveConfigRequest, TestAiConnectionRequest, UpsertAiProfileRequest,
 };
 use mm3a_community::{CommunityRegion, REDACTED_MARKER};
-use mm3a_protocol::{
-    FirmwareTrack, InputSource, LedConfig, PeqBand, SleepConfig, TargetCurveProfile,
-};
+#[cfg(any(desktop, test))]
+use mm3a_protocol::FirmwareTrack;
+use mm3a_protocol::{InputSource, LedConfig, PeqBand, SleepConfig, TargetCurveProfile};
 use mm3a_storage::{BlobPurpose, KvNamespace, MaintenanceReport};
 use serde::{Deserialize, Serialize};
 
@@ -513,6 +514,7 @@ pub struct PublishPresetRequest {
 }
 
 /// 离线补丁目标档位（`'v2-lite' | 'v2-full' | 'v2-debug'`）。
+#[cfg(any(desktop, test))]
 #[allow(clippy::enum_variant_names)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PatchProfileId {
@@ -524,6 +526,7 @@ pub enum PatchProfileId {
     V2Debug,
 }
 
+#[cfg(any(desktop, test))]
 impl PatchProfileId {
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -586,6 +589,7 @@ impl DetectedFotProfile {
 }
 
 /// `build_offline_patch_fot` 请求 DTO。
+#[cfg(any(desktop, test))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BuildPatchFotRequest {
@@ -647,6 +651,7 @@ pub struct StartBleOtaRequest {
 }
 
 /// 免拆机调试台 `ACM8625S` I2C 寄存器快照 DTO（对齐前端 `I2cRegisterSnapshot`）。
+#[cfg(any(desktop, test))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct I2cRegisterSnapshotDto {
@@ -659,6 +664,7 @@ pub struct I2cRegisterSnapshotDto {
 }
 
 /// `v2-debug` 5 字节环形诊断日志单条解码事件 DTO（对齐 `mm3a_protocol::DebugRingEvent`）。
+#[cfg(any(desktop, test))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DebugRingEventDto {
@@ -670,6 +676,7 @@ pub struct DebugRingEventDto {
 }
 
 /// `read_debug_ram_snapshot` 响应 DTO（对齐前端 `DebugRamSnapshotDto`）。
+#[cfg(any(desktop, test))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DebugRamSnapshotDto {

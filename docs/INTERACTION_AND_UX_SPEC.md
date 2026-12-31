@@ -1,6 +1,6 @@
 # MM3A Studio 全局交互逻辑、用户路径与体验规格（Single Source of Truth）
 
-> **文档定位**：本文件是 MM3A Studio 桌面端（主控台 + 快捷控制浮窗）与移动端所有功能模块的**交互逻辑、操作路径、边界状态与体验红线唯一真相源**。
+> **文档定位**：本文件是 MM3A Studio 桌面端（主控台 `main` + 快捷控制浮窗 `popover` + 按需透明桌宠 `mascot`）与移动端所有功能模块的**交互逻辑、操作路径、边界状态与体验红线唯一真相源**。
 > 任何新增功能、UI 改版、Bug 修复或代码审查，均必须先核对本文件与 `.rulesync/rules/ui-copy-standards.md`，确保交互闭环一致、拓展性不倒退、边界无遗漏。
 
 ---
@@ -40,7 +40,7 @@
 
 ---
 
-## 二、桌面双窗口生命周期与交互规范
+## 二、桌面三窗口生命周期与交互规范
 
 ### 2.1 主控台窗口（`main`）
 
@@ -67,6 +67,12 @@
    - **视觉对比度**：输入源色点（尤其是 USB 白色指示灯）必须带细描边（`ring-1 ring-studio-border/80`），确保在亮色主题（如「樱羽晴空」）或浅色自定义主题下依然清晰可见。
    - **紧凑无冗余留白**：内容区采用紧凑流式排版，移除底部多余空白区；底部固定「展开主控台」主按钮。
    - **离线态权限直达**：Linux 检测到 USB 权限不足（`permission_denied`）时，离线卡片直接提供「前往授权 USB」按钮（拉起主控台并跳转授权入口），同时提供「重新连接」。
+
+### 2.3 独立透明桌面桌宠窗口（`mascot`）
+
+- 桌面端按需懒创建 `260×280` 纯 Alpha 透明、无边框、无系统阴影窗口（永不施加 macOS 液态玻璃材质），支持三位原创旗舰透明 WebP 伙伴（米娅/小晴/露娜）与边缘智能停靠。
+- 透明空白区通过动态命中矩形轮询实现零 `unsafe` 鼠标穿透；开启「纯净监听模式」或关闭桌面悬浮伴侣后立即销毁该窗口并归零渲染开销。
+- 右键设备操作严格受 `DeviceCapabilities` 门控，不暴露高危清配对关机指令；OTA 活动期切换为静默护航态。
 
 ---
 
@@ -109,7 +115,7 @@
 - **自定义主题数据结构（安全白名单）**：
   - `id: string`（唯一标识，如 `custom-<slug>`，禁止与内置 ID 冲突）
   - `name: string`（用户可见名称，1–32 字符）
-  - `baseScheme: 'dark' | 'light'`（决定滚动条、原生控件 `color-scheme` 与未覆盖 Token 的默认基底）
+  - `variants: { light: CustomThemeTokens; dark: CustomThemeTokens }`（双变体令牌集，与 `AppearanceMode`: `light` | `dark` | `system` 正交协同）
   - `tokens`: 严格校验为 `#RRGGBB` Hex 颜色的语义令牌集合：
     - `bg`（页面底色）、`surface`（侧栏/顶栏表面）、`panel`（卡片底色）、`elevated`（浮起/输入框底色）、`border`（边框线）、`ink`（主文字）、`muted`（次文字）、`accentCyan`（主强调色）、`accentRose`（副强调色）、`accentAmber`（提示/警示色）
 - **安全边界**：绝不允许直接注入任意 CSS 字符串；所有颜色值入库与渲染前均通过严格 `#RRGGBB` 正则校验，非法输入在导入/保存阶段即拒绝并提示具体字段。
@@ -146,12 +152,12 @@
 
 ### 5.2 调音与官方社区（`EqCommunityView`）
 
-1. **8 段 PEQ 编辑**：
-   - 顶部 SVG 频响曲线实时反映 8 段参数与 `preGainDb` 整体偏移；
+1. **PEQ 编辑（原厂 / `v2-lite` 8 段，`v2-full` / `v2-debug` 原生对称 18 段）**：
+   - 顶部 SVG 频响曲线按当前 `DeviceCapabilities` 实时反映 8 段或 18 段参数与 `preGainDb` 整体偏移；
    - 频率（`20–20000 Hz`）、增益（`-12..+12 dB`）、Q 值（`0.1–20`）均使用本地草稿态，失焦/回车校验并提交，非法数值自动标红回滚；
    - 前置衰减余量严格限制 `[-128.0, 0.0] dB`，写段前防爆音压低，中途失败自动恢复原余量。
 2. **AutoEQ 与 Equalizer APO / REW 导入导出**：
-   - 先解析预览（超 8 段截断提示、正增益自动钳位提示）→ 用户核对曲线后再点击「应用到音箱」原子写入；
+   - 先解析预览（超出当前固件段数上限 `8` / `18` 时提示截断、正增益自动钳位提示）→ 用户核对曲线后再点击「应用到音箱」原子写入；
    - 导出支持一键复制标准 APO 文本（成功弹出紧凑右下角 Toast）。
 3. **水月雨官方调音社区（MOONDROP Hub）**：
    - 真实对接 `cdn-service.moondroplab.tech`（`pageIndex` / `pageSize` / `productUuid`）并按区域从对应 CDN 拉取 PEQ 配置文件；
@@ -174,7 +180,7 @@
 
 ### 5.5 快捷与联动（`AutomationView`） & 硬件调试（`DebugView`）
 
-- **快捷与联动**：展示可用快捷键、CLI / Wayland 脚本命令与一键复制，不虚假展示尚未实现的后台监控进程。
+- **快捷与联动**：由 `automation_runtime.rs` 提供跨平台全局快捷键与前台应用自动场景调度（复用 `mm3a-core::AutomationEngine` 防抖/冷却/重复抑制）；Linux Wayland 下自动识别 Hyprland / Sway 原生 IPC，在 GNOME/通用 Wayland 下优雅降级为 `wayland_limited` 与 `wayland_portal_fallback`，并提供可直接复制的 `mm3a-cli` 命令映射。
 - **硬件调试**：始终置顶分频安全警示；非 `v2-debug` 状态下明确禁用写入控件并说明获取方式；`v2-debug` 开放受控双功放 I2C 读写、只读 RAM/NVRAM 快照与通信日志筛选导出。
 
 ---

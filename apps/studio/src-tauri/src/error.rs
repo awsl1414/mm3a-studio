@@ -139,7 +139,7 @@ impl CommandError {
         }
     }
 
-    #[cfg(any(not(desktop), test))]
+    #[cfg(test)]
     pub fn unsupported_platform_capability(
         feature: &'static str,
         reason: &'static str,

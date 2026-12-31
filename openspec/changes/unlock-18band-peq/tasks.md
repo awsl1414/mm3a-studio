@@ -3,7 +3,7 @@
 ## 1. OpenSpec 提案与权威文档同步
 
 - [x] 1.1 起草 `openspec/changes/unlock-18band-peq/` 四件套（`proposal.md`、`design.md`、`tasks.md`、`specs/peq-18band/spec.md`）
-- [x] 1.2 同步更新 `docs/HARDWARE_PROTOCOL_SPEC.md`、`docs/FEATURE_TREE.md`、`docs/ROADMAP.md` 与 `.rulesync/rules/openspec-workflow.md`（并运行 `make sync && make check` 保持 `AGENTS.md <= 19,000 B`）
+- [x] 1.2 同步更新 `docs/HARDWARE_PROTOCOL_SPEC.md`、`docs/FEATURE_TREE.md`、`docs/ROADMAP.md` 与 `.rulesync/rules/openspec-workflow.md`（并运行 `make sync && make check` 保持 `AGENTS.md <= 6,500 B`）
 - [x] 1.3 运行 `make spec-validate` 确认全部 OpenSpec 校验通过
 
 ## 2. 固件 SSOT、洞位台账与 `mm3a-fot` 编译期校验
@@ -23,6 +23,6 @@
 
 ## 5. 后续 Rust 全栈、Studio UI 与真机归档关口
 
-- [ ] 5.1 落地 Rust 协议/控制器/Daemon/CLI/Tauri IPC 的 18 段能力自适应与 `gaia.rs` 7 B 字节序修复及跨层真字节互验
-- [ ] 5.2 落地 Studio Pro PEQ 18 段调音台、MM3A 段数预设与零溢出几何门禁
+- [x] 5.1 落地 Rust 协议/控制器/Daemon/CLI/Tauri IPC 的 18 段能力自适应与 `gaia.rs` 7 B 字节序修复及跨层真字节互验
+- [x] 5.2 落地 Studio Pro PEQ 18 段调音台、MM3A 段数预设与零溢出几何门禁
 - [ ] 5.3 完成真机实测验收并归档本 OpenSpec 变更

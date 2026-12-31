@@ -55,10 +55,10 @@ let visibleToasts = $derived(
 </script>
 
 {#if visibleToasts.length > 0}
-  <!-- 顶栏正下方右上轻薄 Liquid Glass 胶囊微反馈栈：最多 2 条、自动消失、避开底部 EQ 推子与动作条 -->
+  <!-- 顶栏正下方居中轻薄 Liquid Glass 胶囊微反馈栈：避开右上连接详情浮窗、左下角助教与底部 EQ 推子 -->
   <div
     data-testid="studio-toast-stack"
-    class="pointer-events-none fixed top-[76px] left-1/2 z-50 flex w-[min(calc(100vw-2rem),24rem)] -translate-x-1/2 flex-col items-center gap-2 md:top-[84px] md:right-5 md:left-auto md:translate-x-0 md:items-end"
+    class="pointer-events-none fixed top-[64px] left-1/2 z-[60] flex w-[min(calc(100vw-2rem),24rem)] -translate-x-1/2 flex-col items-center gap-2"
     aria-live="polite"
   >
     {#each visibleToasts as { item, text } (item.id)}

@@ -112,7 +112,10 @@ impl CommunityClientConfig {
 /// 面向 MOONDROP CDN 目录与 `MitsukiAI` 社区接口的 API-First HTTP 客户端。
 #[derive(Debug, Clone)]
 pub struct CommunityClient {
-    http: reqwest::Client,
+    /// 账号与社区 JSON API 客户端（禁用重定向，杜绝自定义 `token` 头跨主机泄露）。
+    api_http: reqwest::Client,
+    /// 静态 CDN / 头像 / 频响 TSV 下载客户端（无鉴权，保留逐跳 SSRF 白名单重定向校验）。
+    media_http: reqwest::Client,
     region: CommunityRegion,
     catalog_service_base: String,
     mitsukiai_base: String,
@@ -157,21 +160,39 @@ impl CommunityClient {
             .cdn_base
             .unwrap_or_else(|| region.cdn_base().to_owned());
 
+        validate_client_base_url("catalog_api_base", &catalog_service_base)?;
+        validate_client_base_url("community_api_base", &mitsukiai_base)?;
+        validate_client_base_url("cdn_base", &cdn_base)?;
+
+        let api_http = configure_platform_tls(
+            reqwest::Client::builder()
+                .connect_timeout(config.connect_timeout)
+                .timeout(config.timeout)
+                .user_agent(&config.user_agent)
+                .redirect(reqwest::redirect::Policy::none()),
+        )?
+        .build()
+        .map_err(|err| CommunityError::ClientBuild {
+            message: err.to_string(),
+        })?;
+
         let redirect_policy = build_ssrf_safe_redirect_policy(&[
             cdn_base.as_str(),
             mitsukiai_base.as_str(),
             catalog_service_base.as_str(),
         ]);
 
-        let http = reqwest::Client::builder()
-            .connect_timeout(config.connect_timeout)
-            .timeout(config.timeout)
-            .user_agent(&config.user_agent)
-            .redirect(redirect_policy)
-            .build()
-            .map_err(|err| CommunityError::ClientBuild {
-                message: err.to_string(),
-            })?;
+        let media_http = configure_platform_tls(
+            reqwest::Client::builder()
+                .connect_timeout(config.connect_timeout)
+                .timeout(config.timeout)
+                .user_agent(&config.user_agent)
+                .redirect(redirect_policy),
+        )?
+        .build()
+        .map_err(|err| CommunityError::ClientBuild {
+            message: err.to_string(),
+        })?;
 
         let auth = if let Some(store) = config.credential_store {
             Arc::new(AuthSessionManager::with_credential_store(region, store))
@@ -180,7 +201,8 @@ impl CommunityClient {
         };
 
         Ok(Self {
-            http,
+            api_http,
+            media_http,
             region,
             catalog_service_base,
             mitsukiai_base,
@@ -342,7 +364,7 @@ impl CommunityClient {
         label: &str,
     ) -> Result<AccountLoginResponse, CommunityError> {
         let resp = self
-            .send_json_request(self.http.post(url).json(wire), label)
+            .send_json_request(self.api_http.post(url).json(wire), label)
             .await?;
         let env: ApiEnvelopeResponse<WireSessionTokens> = decode_json(resp, label).await?;
         let raw_tokens = unwrap_envelope(env, label)?;
@@ -356,7 +378,7 @@ impl CommunityClient {
         let url = self.community_url("v1", "email/send");
         let payload = serde_json::json!({ "email": normalized_email });
         let resp = self
-            .send_json_request(self.http.post(url).json(&payload), label)
+            .send_json_request(self.api_http.post(url).json(&payload), label)
             .await?;
         let env: ApiEnvelopeResponse<Value> = decode_json(resp, label).await?;
         let _ = unwrap_envelope_allow_empty_data(env, label)?;
@@ -376,7 +398,7 @@ impl CommunityClient {
         let label = format!("POST api/v2/{path}");
         let url = self.community_url("v2", path);
         let resp = self
-            .send_json_request(self.http.post(url).json(&validated), &label)
+            .send_json_request(self.api_http.post(url).json(&validated), &label)
             .await?;
         let env: ApiEnvelopeResponse<Value> = decode_json(resp, &label).await?;
         unwrap_envelope_allow_empty_data(env, &label)
@@ -387,7 +409,7 @@ impl CommunityClient {
         let path = self.region.register_path();
         let label = format!("POST api/v2/{path}");
         let url = self.community_url("v2", path);
-        self.send_for_value(self.http.post(url).json(payload), &label)
+        self.send_for_value(self.api_http.post(url).json(payload), &label)
             .await
     }
 
@@ -395,7 +417,7 @@ impl CommunityClient {
     pub async fn send_sms_code(&self, payload: &Value) -> Result<Value, CommunityError> {
         let label = "POST api/v1/sms/sendV2";
         let url = self.community_url("v1", "sms/sendV2");
-        self.send_for_value(self.http.post(url).json(payload), label)
+        self.send_for_value(self.api_http.post(url).json(payload), label)
             .await
     }
 
@@ -403,7 +425,7 @@ impl CommunityClient {
     pub async fn send_email_code(&self, payload: &Value) -> Result<Value, CommunityError> {
         let label = "POST api/v1/email/send";
         let url = self.community_url("v1", "email/send");
-        self.send_for_value(self.http.post(url).json(payload), label)
+        self.send_for_value(self.api_http.post(url).json(payload), label)
             .await
     }
 
@@ -450,7 +472,7 @@ impl CommunityClient {
             refresh_token: refresh_token.to_owned(),
         };
         let resp = self
-            .send_json_request(self.http.post(url).json(&body), label)
+            .send_json_request(self.api_http.post(url).json(&body), label)
             .await?;
         let env: ApiEnvelopeResponse<WireSessionTokens> = decode_json(resp, label).await?;
         let raw_tokens = unwrap_envelope(env, label)?;
@@ -480,7 +502,7 @@ impl CommunityClient {
     ) -> Result<Value, CommunityError> {
         let label = "PATCH api/v2/account/forgotpass";
         let url = self.community_url("v2", "account/forgotpass");
-        self.send_for_value(self.http.patch(url).json(req), label)
+        self.send_for_value(self.api_http.patch(url).json(req), label)
             .await
     }
 
@@ -554,7 +576,9 @@ impl CommunityClient {
             params.push(("type", config_type.as_query_str().to_owned()));
         }
         let url = append_query_params(&self.community_configs_all_url(), &params);
-        let resp = self.send_json_request(self.http.get(url), label).await?;
+        let resp = self
+            .send_json_request(self.api_http.get(url), label)
+            .await?;
         decode_peq_page_response(resp, label).await
     }
 
@@ -571,7 +595,9 @@ impl CommunityClient {
     ) -> Result<Vec<CommunityPeqBand>, CommunityError> {
         let label = "GET cdn/peq-config-file";
         let url = validate_and_resolve_cdn_file_url(&self.cdn_base, file_path)?;
-        let resp = self.send_json_request(self.http.get(url), label).await?;
+        let resp = self
+            .send_json_request(self.media_http.get(url), label)
+            .await?;
         let allowed_bases = [
             self.cdn_base.as_str(),
             self.mitsukiai_base.as_str(),
@@ -592,7 +618,10 @@ impl CommunityClient {
         let id = validate_path_segment("id", id)?;
         let label = "GET api/v2/peq-configs/{id}";
         let resp = self
-            .send_json_request(self.http.get(self.community_config_detail_url(id)), label)
+            .send_json_request(
+                self.api_http.get(self.community_config_detail_url(id)),
+                label,
+            )
             .await?;
         decode_envelope_or_direct(resp, label).await
     }
@@ -679,7 +708,7 @@ impl CommunityClient {
         let builder = if auth_required {
             self.auth_request(Method::PATCH, url).await?
         } else {
-            self.http.patch(url)
+            self.api_http.patch(url)
         };
         self.send_for_value(builder, &label).await
     }
@@ -694,16 +723,20 @@ impl CommunityClient {
     }
 
     /// 获取调音评论列表（`GET /api/v2/peq-config-comments/all?peqConfigUuid=...`）。
+    ///
+    /// 已登录时自动附带可选鉴权头（与官方 Web 客户端一致），未登录时匿名请求。
     pub async fn list_peq_comments(&self, peq_config_uuid: &str) -> Result<Value, CommunityError> {
         let label = "GET api/v2/peq-config-comments/all";
         let base_url = self.community_url("v2", "peq-config-comments/all");
         let url = append_query_params(&base_url, &[("peqConfigUuid", peq_config_uuid.to_owned())]);
-        self.send_for_value(self.http.get(url), label).await
+        let builder = self.optional_auth_request(Method::GET, url).await;
+        self.send_for_value(builder, label).await
     }
 
     /// 获取强类型调音评论列表（`GET /api/v2/peq-config-comments/all?peqConfigUuid=...`）。
     ///
-    /// 兼容直接数组、`{ code, data: [...] }` 及 `{ code, data: { list | rows | records: [...] } }` 分页信封。
+    /// 兼容直接数组、`{ code, data: [...] }` 及 `{ code, data: { list | rows | records: [...] } }` 分页信封；
+    /// 已登录时自动附带可选鉴权头，未登录时匿名请求。
     pub async fn list_peq_comments_typed(
         &self,
         peq_config_uuid: &str,
@@ -718,7 +751,8 @@ impl CommunityClient {
         let label = "GET api/v2/peq-config-comments/all";
         let base_url = self.community_url("v2", "peq-config-comments/all");
         let url = append_query_params(&base_url, &[("peqConfigUuid", trimmed_id.to_owned())]);
-        let resp = self.send_json_request(self.http.get(url), label).await?;
+        let builder = self.optional_auth_request(Method::GET, url).await;
+        let resp = self.send_json_request(builder, label).await?;
         let mut comments: Vec<CommunityComment> =
             decode_envelope_or_direct_list(resp, label).await?;
         for comment in &mut comments {
@@ -774,7 +808,7 @@ impl CommunityClient {
     /// 获取 PEQ 标签列表（`GET /api/v2/peq-config-tags/list`）。
     pub async fn list_peq_tags(&self) -> Result<Value, CommunityError> {
         let label = "GET api/v2/peq-config-tags/list";
-        self.send_for_value(self.http.get(self.community_tags_url()), label)
+        self.send_for_value(self.api_http.get(self.community_tags_url()), label)
             .await
     }
 
@@ -782,7 +816,7 @@ impl CommunityClient {
     pub async fn list_peq_tag_items(&self) -> Result<Vec<CommunityTagItem>, CommunityError> {
         let label = "GET api/v2/peq-config-tags/list";
         let resp = self
-            .send_json_request(self.http.get(self.community_tags_url()), label)
+            .send_json_request(self.api_http.get(self.community_tags_url()), label)
             .await?;
         decode_envelope_or_direct_list(resp, label).await
     }
@@ -791,14 +825,14 @@ impl CommunityClient {
     pub async fn list_peq_tag_types(&self) -> Result<Value, CommunityError> {
         let label = "GET api/v2/peq-config-tags/typelist";
         let url = self.community_url("v2", "peq-config-tags/typelist");
-        self.send_for_value(self.http.get(url), label).await
+        self.send_for_value(self.api_http.get(url), label).await
     }
 
     /// 获取适用设备型号列表（`GET /api/v2/headphone-models/list`）。
     pub async fn list_device_models(&self) -> Result<Value, CommunityError> {
         let label = "GET api/v2/headphone-models/list";
         let url = self.community_url("v2", "headphone-models/list");
-        self.send_for_value(self.http.get(url), label).await
+        self.send_for_value(self.api_http.get(url), label).await
     }
 
     /// 构造文件上传端点 URL（`POST /api/v2/file/{type}`）。
@@ -812,7 +846,7 @@ impl CommunityClient {
     pub async fn list_reference_responses(&self) -> Result<Value, CommunityError> {
         let label = "GET api/v2/refresponse/list";
         let url = self.community_url("v2", "refresponse/list");
-        self.send_for_value(self.http.get(url), label).await
+        self.send_for_value(self.api_http.get(url), label).await
     }
 
     /// 获取强类型参考频响曲线目录（`GET /api/v2/refresponse/list`）。
@@ -821,7 +855,9 @@ impl CommunityClient {
     ) -> Result<Vec<ReferenceCurveCatalogItem>, CommunityError> {
         let label = "GET api/v2/refresponse/list";
         let url = self.community_url("v2", "refresponse/list");
-        let resp = self.send_json_request(self.http.get(url), label).await?;
+        let resp = self
+            .send_json_request(self.api_http.get(url), label)
+            .await?;
         decode_envelope_or_direct_list(resp, label).await
     }
 
@@ -838,7 +874,7 @@ impl CommunityClient {
         let target_url =
             validate_and_resolve_media_url(&self.cdn_base, &allowed_bases, path_or_url, "avatar")?;
         let resp = self
-            .send_json_request(self.http.get(target_url), label)
+            .send_json_request(self.media_http.get(target_url), label)
             .await?;
         // 重定向防绕过：二次校验最终落地 URL 主机与协议仍在白名单内。
         validate_media_url_host(resp.url(), &allowed_bases, "avatar")?;
@@ -863,7 +899,7 @@ impl CommunityClient {
     pub async fn list_response_library(&self) -> Result<Value, CommunityError> {
         let label = "GET api/v1/responselib/all";
         let url = self.community_url("v1", "responselib/all");
-        self.send_for_value(self.http.get(url), label).await
+        self.send_for_value(self.api_http.get(url), label).await
     }
 
     /// 获取我的测量频响列表（`GET /api/v2/freq-response/mine`）。
@@ -889,7 +925,9 @@ impl CommunityClient {
         ];
         let url =
             validate_and_resolve_media_url(&self.cdn_base, &allowed_bases, url_or_path, "file")?;
-        let resp = self.send_json_request(self.http.get(url), label).await?;
+        let resp = self
+            .send_json_request(self.media_http.get(url), label)
+            .await?;
         validate_media_url_host(resp.url(), &allowed_bases, "file")?;
         let bytes = read_bounded_response_bytes(resp, MAX_FR_TSV_BYTES, label).await?;
         let text = std::str::from_utf8(&bytes).map_err(|err| CommunityError::Decode {
@@ -917,7 +955,7 @@ impl CommunityClient {
     pub async fn list_products(&self) -> Result<Vec<ProductCatalogEntry>, CommunityError> {
         let label = "GET api/v1/products/all";
         let resp = self
-            .send_json_request(self.http.get(self.products_all_url()), label)
+            .send_json_request(self.api_http.get(self.products_all_url()), label)
             .await?;
         decode_json(resp, label).await
     }
@@ -926,7 +964,7 @@ impl CommunityClient {
     pub async fn fetch_mm3a_product(&self) -> Result<ProductCatalogEntry, CommunityError> {
         let label = "GET api/v1/products/{mm3a_uuid}";
         let resp = self
-            .send_json_request(self.http.get(self.mm3a_product_url()), label)
+            .send_json_request(self.api_http.get(self.mm3a_product_url()), label)
             .await?;
         decode_envelope_or_direct(resp, label).await
     }
@@ -935,7 +973,7 @@ impl CommunityClient {
     pub async fn fetch_mm3a_ota_releases(&self) -> Result<OtaCatalogFilterReport, CommunityError> {
         let label = "GET api/v1/ota-configs/all";
         let resp = self
-            .send_json_request(self.http.get(self.ota_configs_all_url()), label)
+            .send_json_request(self.api_http.get(self.ota_configs_all_url()), label)
             .await?;
         let entries: Vec<OtaReleaseEntry> = decode_json(resp, label).await?;
         Ok(filter_mm3a_ota_releases(entries))
@@ -957,7 +995,7 @@ impl CommunityClient {
             params.push(("sku", sku.to_owned()));
         }
         let url = append_query_params(&self.prompt_tone_otas_all_url(), &params);
-        let mut req = self.http.get(url);
+        let mut req = self.api_http.get(url);
         if let Some(lang) = language {
             req = req.header("language", lang);
         }
@@ -973,12 +1011,35 @@ impl CommunityClient {
     ) -> Result<RequestBuilder, CommunityError> {
         let now = current_unix_sec();
         let token = self.ensure_valid_access_token(now).await?;
+        let mut token_header = reqwest::header::HeaderValue::from_str(&token).map_err(|_| {
+            CommunityError::InvalidAuthInput {
+                field: "token",
+                reason: "会话令牌包含非法 HTTP 请求头字符".to_owned(),
+            }
+        })?;
+        token_header.set_sensitive(true);
         // 官方 cdn-service 使用 `token` 请求头鉴权，同时携带标准 `Authorization: Bearer`。
         Ok(self
-            .http
+            .api_http
             .request(method, url)
             .bearer_auth(&token)
-            .header("token", &token))
+            .header("token", token_header))
+    }
+
+    /// 若当前已登录且存在有效会话令牌则附带鉴权头，否则静默回退匿名请求（供公开读取接口对齐官方 Web 客户端行为）。
+    async fn optional_auth_request(&self, method: Method, url: String) -> RequestBuilder {
+        let now = current_unix_sec();
+        if let Ok(token) = self.ensure_valid_access_token(now).await
+            && let Ok(mut token_header) = reqwest::header::HeaderValue::from_str(&token)
+        {
+            token_header.set_sensitive(true);
+            self.api_http
+                .request(method, url)
+                .bearer_auth(&token)
+                .header("token", token_header)
+        } else {
+            self.api_http.request(method, url)
+        }
     }
 
     async fn send_for_value(
@@ -1298,6 +1359,33 @@ fn validate_and_resolve_media_url(
 fn is_loopback_host(host: &str) -> bool {
     let normalized = host.trim_matches(|ch| ch == '[' || ch == ']');
     normalized.eq_ignore_ascii_case("localhost") || normalized == "127.0.0.1" || normalized == "::1"
+}
+
+/// 校验客户端初始化基址：禁止内嵌 `userinfo`（`user:pass@`），且非本机回环主机强制使用 `https://`。
+fn validate_client_base_url(field: &'static str, raw: &str) -> Result<(), CommunityError> {
+    let parsed = Url::parse(raw).map_err(|err| CommunityError::ClientBuild {
+        message: format!("`{field}` 不是合法 URL：{err}"),
+    })?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(CommunityError::ClientBuild {
+            message: format!("`{field}` 不允许包含内嵌凭据（userinfo）"),
+        });
+    }
+    let Some(host) = parsed.host_str() else {
+        return Err(CommunityError::ClientBuild {
+            message: format!("`{field}` 缺少有效主机名"),
+        });
+    };
+    match parsed.scheme() {
+        "https" => Ok(()),
+        "http" if is_loopback_host(host) => Ok(()),
+        "http" => Err(CommunityError::ClientBuild {
+            message: format!("`{field}` 指向非本机回环地址 `{host}` 时必须使用 https:// 加密连接"),
+        }),
+        other => Err(CommunityError::ClientBuild {
+            message: format!("`{field}` 不支持协议 `{other}`，仅允许 https:// 或本机回环 http://"),
+        }),
+    }
 }
 
 /// 构造逐跳校验白名单的 HTTP 重定向策略：在发起下一跳请求前即拦截任何非白名单主机/端口（防 Blind SSRF）。
@@ -1844,6 +1932,44 @@ fn unwrap_envelope_allow_empty_data(
     Ok(env.data.unwrap_or(Value::Null))
 }
 
+/// 构造基于 Mozilla `webpki-roots` 与 `aws-lc-rs` 的零 `unsafe` `rustls::ClientConfig`。
+///
+/// Android 平台若未经 JNI + Kotlin 构件初始化 `rustls-platform-verifier`，`reqwest 0.13` 默认构建会直接 panic；
+/// 因此 Android 端改用静态受信任根证书（含 SNI 与 HTTP/2 + HTTP/1.1 ALPN），其余桌面与 iOS 端保留系统根证书校验。
+#[cfg(any(target_os = "android", test))]
+fn build_webpki_rustls_config() -> Result<rustls::ClientConfig, CommunityError> {
+    let provider = rustls::crypto::CryptoProvider::get_default()
+        .cloned()
+        .unwrap_or_else(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider()));
+    let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let mut tls = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|err| CommunityError::ClientBuild {
+            message: format!("初始化 rustls TLS 协议版本失败：{err}"),
+        })?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    tls.enable_sni = true;
+    tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    Ok(tls)
+}
+
+#[cfg(target_os = "android")]
+fn configure_platform_tls(
+    builder: reqwest::ClientBuilder,
+) -> Result<reqwest::ClientBuilder, CommunityError> {
+    let tls = build_webpki_rustls_config()?;
+    Ok(builder.tls_backend_preconfigured(tls))
+}
+
+#[cfg(not(target_os = "android"))]
+#[allow(clippy::unnecessary_wraps)]
+fn configure_platform_tls(
+    builder: reqwest::ClientBuilder,
+) -> Result<reqwest::ClientBuilder, CommunityError> {
+    Ok(builder)
+}
+
 #[cfg(test)]
 mod comment_envelope_tests {
     use super::*;
@@ -1966,5 +2092,215 @@ mod comment_envelope_tests {
         assert_eq!(comments[0].avatar_url.as_deref(), Some("profilepic/u1.png"));
         assert_eq!(comments[0].content, "中频很自然");
         assert_eq!(comments[0].created_at_ms, 1_772_359_200_000);
+    }
+
+    #[tokio::test]
+    async fn list_peq_comments_typed_attaches_optional_auth_when_signed_in() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured = Arc::new(tokio::sync::Mutex::new(String::new()));
+        let captured_srv = Arc::clone(&captured);
+
+        tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = vec![0_u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                *captured_srv.lock().await = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let body = r#"{"code":0,"desc":"success","data":[]}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let base = format!("http://{addr}");
+        let creds = Arc::new(crate::InMemoryCredentialStore::new());
+        let client = CommunityClient::with_base_urls(&base, &base)
+            .expect("构建客户端失败")
+            .with_credential_store(creds);
+        let now = current_unix_sec();
+        client
+            .set_session(AccountSessionTokens {
+                access_token: "test-tok-123".to_owned(),
+                refresh_token: String::new(),
+                expires_at_unix_sec: now + 3600,
+            })
+            .await;
+
+        let comments = client
+            .list_peq_comments_typed("preset-auth-test")
+            .await
+            .expect("空数组响应应正常解码");
+        assert_eq!(comments.len(), 0);
+
+        let raw_req = captured.lock().await.to_ascii_lowercase();
+        assert!(
+            raw_req.contains("authorization: bearer test-tok-123"),
+            "已登录时应附带 Authorization 头，实际请求：{raw_req}"
+        );
+        assert!(
+            raw_req.contains("token: test-tok-123"),
+            "已登录时应附带 token 头，实际请求：{raw_req}"
+        );
+    }
+
+    #[tokio::test]
+    async fn authenticated_api_does_not_follow_redirects_or_leak_token_header() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let target_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_addr = target_listener.local_addr().unwrap();
+        let target_hit = Arc::new(AtomicBool::new(false));
+        let target_hit_srv = Arc::clone(&target_hit);
+
+        tokio::spawn(async move {
+            if let Ok((mut stream, _)) = target_listener.accept().await {
+                target_hit_srv.store(true, Ordering::SeqCst);
+                let mut buf = [0_u8; 2048];
+                let _ = stream.read(&mut buf).await;
+                let resp = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let api_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api_addr = api_listener.local_addr().unwrap();
+        let redirect_location = format!("http://{target_addr}/leak-target");
+
+        tokio::spawn(async move {
+            if let Ok((mut stream, _)) = api_listener.accept().await {
+                let mut buf = [0_u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 302 Found\r\nLocation: {redirect_location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let base = format!("http://{api_addr}");
+        let client = CommunityClient::with_base_urls(&base, &base).expect("构建客户端失败");
+        let now = current_unix_sec();
+        client
+            .set_session(AccountSessionTokens {
+                access_token: "secret-session-token-do-not-leak".to_owned(),
+                refresh_token: "secret-refresh".to_owned(),
+                expires_at_unix_sec: now + 3600,
+            })
+            .await;
+
+        // 直接确认自定义 `token` 头标记为 sensitive，防调试日志误打印。
+        let built_req = client
+            .auth_request(Method::GET, format!("{base}/api/v2/account/mine"))
+            .await
+            .expect("构造鉴权请求失败")
+            .build()
+            .expect("构建 Request 失败");
+        let token_val = built_req
+            .headers()
+            .get("token")
+            .expect("应携带自定义 token 请求头");
+        assert!(
+            token_val.is_sensitive(),
+            "自定义 token 头必须标记 sensitive"
+        );
+
+        let err = client
+            .get_mine()
+            .await
+            .expect_err("认证 API 遇到 302 重定向不得跟随");
+        assert!(
+            matches!(err, CommunityError::HttpStatus { status: 302, .. }),
+            "期望拦截为 HTTP 302 状态错误，实际：{err:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(
+            !target_hit.load(Ordering::SeqCst),
+            "认证 API 重定向目标绝不可收到请求或 token"
+        );
+    }
+
+    #[test]
+    fn with_config_rejects_non_loopback_http_and_userinfo_base_urls() {
+        // 允许官方默认 HTTPS 与本机回环 HTTP 测试地址
+        assert!(CommunityClient::new().is_ok());
+        assert!(
+            CommunityClient::with_base_urls("http://127.0.0.1:8080", "http://localhost:8081")
+                .is_ok()
+        );
+        assert!(
+            CommunityClient::with_base_urls("http://[::1]:8080", "https://api.example.com").is_ok()
+        );
+
+        // 拒绝非回环明文 HTTP、内嵌 userinfo（含 user:pass@ 与 localhost@evil.com 伪装）及非法协议
+        for bad_url in [
+            "http://api.example.com/",
+            "http://192.168.1.20:8080/",
+            "http://localhost.evil.com/",
+            "http://localhost@evil.com/",
+            "https://user:pass@cdn-service.moondroplab.tech/",
+            "http://user:pass@127.0.0.1:8080/",
+            "file:///etc/passwd",
+        ] {
+            let err_api = CommunityClient::with_config(CommunityClientConfig {
+                community_api_base: Some(bad_url.to_owned()),
+                ..CommunityClientConfig::default()
+            })
+            .expect_err(&format!("community_api_base 应拒绝 `{bad_url}`"));
+            assert!(
+                matches!(err_api, CommunityError::ClientBuild { .. }),
+                "意外错误类型（community_api_base={bad_url}）：{err_api:?}"
+            );
+
+            let err_cat = CommunityClient::with_config(CommunityClientConfig {
+                catalog_api_base: Some(bad_url.to_owned()),
+                ..CommunityClientConfig::default()
+            })
+            .expect_err(&format!("catalog_api_base 应拒绝 `{bad_url}`"));
+            assert!(
+                matches!(err_cat, CommunityError::ClientBuild { .. }),
+                "意外错误类型（catalog_api_base={bad_url}）：{err_cat:?}"
+            );
+
+            let err_cdn = CommunityClient::with_config(CommunityClientConfig {
+                cdn_base: Some(bad_url.to_owned()),
+                ..CommunityClientConfig::default()
+            })
+            .expect_err(&format!("cdn_base 应拒绝 `{bad_url}`"));
+            assert!(
+                matches!(err_cdn, CommunityError::ClientBuild { .. }),
+                "意外错误类型（cdn_base={bad_url}）：{err_cdn:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn webpki_android_tls_config_builds_reqwest_client_cleanly() {
+        let tls = build_webpki_rustls_config().expect("构建 Android webpki-roots TLS 配置不应失败");
+        assert!(tls.enable_sni, "应启用 TLS SNI");
+        assert_eq!(
+            tls.alpn_protocols,
+            vec![b"h2".to_vec(), b"http/1.1".to_vec()],
+            "应保留 HTTP/2 与 HTTP/1.1 ALPN 协商"
+        );
+        let client = reqwest::Client::builder()
+            .connect_timeout(DEFAULT_CONNECT_TIMEOUT)
+            .timeout(DEFAULT_TIMEOUT)
+            .user_agent(DEFAULT_USER_AGENT)
+            .redirect(reqwest::redirect::Policy::none())
+            .tls_backend_preconfigured(tls)
+            .build();
+        assert!(
+            client.is_ok(),
+            "预配置 webpki-roots rustls 后端应无 panic 且成功构建 reqwest::Client"
+        );
     }
 }

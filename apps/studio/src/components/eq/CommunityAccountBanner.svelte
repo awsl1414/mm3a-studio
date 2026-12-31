@@ -16,7 +16,8 @@ import { onMount } from 'svelte';
 import { COMMUNITY_REGIONS, COMMUNITY_REGISTER_LIMITS } from '../../lib/constants';
 import { CommunityAuthFormController } from '../../lib/controllers/community-auth-form.svelte';
 import { formatCommandError } from '../../lib/i18n';
-import { communityStore, i18nStore, themeStore } from '../../lib/stores';
+import { communityStore, themeStore } from '../../lib/stores';
+import { useViewI18n } from '../../lib/view-active-context';
 import { AppModal, LiquidGlassSegment, StatusBanner } from '../ui';
 import DefaultAvatar from './DefaultAvatar.svelte';
 
@@ -40,7 +41,8 @@ const form = new CommunityAuthFormController({
   onAuthModalChange: (open) => onAuthModalChange(open),
 });
 
-let m = $derived(i18nStore.m);
+const viewI18n = useViewI18n();
+let m = $derived(viewI18n.m);
 let session = $derived(communityStore.session);
 let busy = $derived(form.busy);
 
@@ -53,7 +55,7 @@ let favoritesCount = $derived(session.favoritesCount ?? communityStore.localFavo
 
 let formattedAuthError = $derived(
   communityStore.authError
-    ? formatCommandError(communityStore.authError, m, i18nStore.locale)
+    ? formatCommandError(communityStore.authError, m, viewI18n.locale)
     : null,
 );
 

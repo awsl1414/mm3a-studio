@@ -7,14 +7,14 @@
 - **单应用双轨自适应**：同一个安装包同时兼容原厂 `1.2.5`（Track A，零刷机即用）与自定义固件 `v2-lite` / `v2-full`（Track B，能力解锁），连接时自动探测硬件能力位图，动态控制功能可用态与引导文案。
 - **Flash 寿命优先保护**：在原厂 `1.2.5` 上默认禁用并强拦截高频 `HID 0x23` (`PRE_GAIN`) 音量拖动，保护 BT8961B 内置不可更换的 16 Mbit SPI NOR Flash。
 
-| 平台        | 应用形态                                    | 传输通道                             | 关键能力说明                                                                       |
-| ----------- | ------------------------------------------- | ------------------------------------ | ---------------------------------------------------------------------------------- |
-| **macOS**   | Tauri 2 **双窗口**（主控台 + 托盘快捷浮窗） | USB HID `0x4B` / UAC1 FU2 / BLE GATT | 非沙盒、固定签名证书、休眠唤醒代际围栏恢复、全局快捷键                             |
-| **Windows** | Tauri 2 **双窗口**（主控台 + 托盘快捷浮窗） | USB HID `0x4B` / UAC1 FU2 / BLE GATT | WASAPI `ContainerId` 身份门控、开机自启与静默托盘                                  |
-| **Linux**   | Tauri 2 **双窗口**（主控台 + 托盘快捷浮窗） | `hidraw` / UAC1 FU2 / BlueZ BLE GATT | `udev` 非 root 规则、PipeWire/ALSA `syspath` 匹配、Wayland 全局快捷键经 `mm3a-cli` |
-| **Android** | Tauri 2 移动入口                            | **BLE GATT + USB OTG HID**           | 无线全功能控制 + 直连 USB 调参；不含桌面双窗口托盘                                 |
-| **iOS**     | Tauri 2 移动入口                            | **BLE GATT（零 MFi 需求）**          | 无线控制、社区 PEQ、OTA 向导；不受 Apple MFi 外设认证限制                          |
-| **CLI**     | 独立 `mm3a-cli`                             | 本地守护进程 RPC / 直连              | 稳定 `--json` 输出契约，适配脚本、Raycast、Alfred、Stream Deck 与 Wayland          |
+| 平台        | 应用形态                                                        | 传输通道                             | 关键能力说明                                                                                   |
+| ----------- | --------------------------------------------------------------- | ------------------------------------ | ---------------------------------------------------------------------------------------------- |
+| **macOS**   | Tauri 2 **三窗口**（主控台 + 托盘快捷浮窗 + 透明桌宠 `mascot`） | USB HID `0x4B` / UAC1 FU2 / BLE GATT | 非沙盒、固定签名证书、LaunchAgent 开机自启、休眠唤醒代际围栏恢复、全局快捷键                   |
+| **Windows** | Tauri 2 **三窗口**（主控台 + 托盘快捷浮窗 + 透明桌宠 `mascot`） | USB HID `0x4B` / UAC1 FU2 / BLE GATT | WASAPI `ContainerId` 身份门控、HKCU Run 开机自启与静默托盘                                     |
+| **Linux**   | Tauri 2 **三窗口**（主控台 + 托盘快捷浮窗 + 透明桌宠 `mascot`） | `hidraw` / UAC1 FU2 / BlueZ BLE GATT | `udev` 非 root 规则、XDG `.desktop` 开机自启、PipeWire/ALSA `syspath` 匹配、Wayland 快捷键降级 |
+| **Android** | Tauri 2 移动入口                                                | **BLE GATT + USB OTG HID**           | 无线全功能控制 + 直连 USB 调参；不含桌面三窗口托盘与桌宠                                       |
+| **iOS**     | Tauri 2 移动入口                                                | **BLE GATT（零 MFi 需求）**          | 无线控制、社区 PEQ、OTA 向导；不受 Apple MFi 外设认证限制                                      |
+| **CLI**     | 独立 `mm3a-cli`                                                 | 本地守护进程 RPC / 直连              | 稳定 `--json` 输出契约，适配脚本、Raycast、Alfred、Stream Deck 与 Wayland                      |
 
 ---
 
@@ -54,7 +54,7 @@
 
 - **实时硬件立体声 VU 表与采样率徽章**：读取 `0x14366` (L)、`0x1436A` (R)、`0x14368` (综合) 与 `SYS+0x52`（真实输入采样率 `44.1/48/88.2/96 kHz`），提供 20–50 Hz 低开销电平表、削波提示与格式徽章（`v2` `HID 0x26 page=1` / `0x3B`）。
 - **0.05 dB 演播室级 L/R 平衡与一键单声道下混**：面向双 `ACM8625S` `P04:0x7C..0x83`（`≤ 0 dB` 衰减，Ch1/Ch2 同步写入保分频相位）与 `P04:0x20..0x2F` 单声道 `-3 dB` 混音。
-- **房间麦克风校准扫频 + AutoEQ + Equalizer APO / REW 导入导出**：采集房内频响、对照目标曲线求解 8 段安全 PEQ 与防削波 `PRE_GAIN`，并支持与 Equalizer APO / REW 文本格式双向互通。
+- **房间麦克风校准扫频 + AutoEQ + Equalizer APO / REW 导入导出**：采集房内频响、对照目标曲线按当前固件能力求解安全 PEQ（原厂/`v2-lite` 8 段，`v2-full`/`v2-debug` 对称 18 段）与防削波 `PRE_GAIN`，并支持与 Equalizer APO / REW 文本格式双向互通。
 
 #### B. 硬件与无线控制
 
@@ -84,8 +84,8 @@
 
 #### E. 二次元视觉体验与 UI 交互彩蛋
 
-- **双主题并存（星月监听暗色 + 樱羽晴空亮色）**：融合精密声学仪表刻度与轻二次元美学，主控台与托盘一键同步切换（详见 [VISUAL_DESIGN_AND_EASTER_EGGS.md](./VISUAL_DESIGN_AND_EASTER_EGGS.md)）。
-- **原创轻量声学助教槽位**：内置原创星月矢量声学助教与 7 种状态联动神态反馈，支持用户本地导入自定义立绘/头像（严守版权边界，不内置官方商图）及一键切入“纯净监听模式”。
+- **正交外观极性 × 双变体内置主题与自定义主题工坊**：`AppearanceMode`（`light`/`dark`/`system`）与 `sakura-sky` / `starlight-monitor` / `vdsf-overdrive` 及自定义 `variants.{light, dark}` 主题严格正交，跨桌面三窗实时同步（详见 [VISUAL_DESIGN_AND_EASTER_EGGS.md](./VISUAL_DESIGN_AND_EASTER_EGGS.md)）。
+- **三位原创透明 WebP 旗舰声学伙伴（米娅/小晴/露娜）**：每角色内置 11 张透明 WebP（2 张半身像 + 9 张桌宠姿态），支持 7 种状态联动神态、用户本地合规导入与一键切入“纯净监听模式”。
 - **UI 交互彩蛋体系**：Konami 秘籍（`↑↑↓↓←→←→BA`）解锁隐藏「VDSF 星月超频」主题与频谱流光、连点品牌徽章 5 次触发隐藏声学语录便签、深夜（`00:00–05:00`）与限定纪念日柔光问候。
 
 ---

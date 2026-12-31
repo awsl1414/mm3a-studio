@@ -97,7 +97,7 @@ function handleChange(event: Event): void {
 <div
   data-ui-primitive="studio-slider"
   data-dragging={dragging ? 'true' : 'false'}
-  class={`relative flex w-full items-center py-1 ${className}`.trim()}
+  class={`relative isolate flex w-full items-center py-1 ${className}`.trim()}
 >
   {#if centerPct !== null}
     <span

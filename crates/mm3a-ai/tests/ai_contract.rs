@@ -992,6 +992,37 @@ fn secret_key_zeroize_and_https_transport_enforcement() {
 
     // 3. 通过 Orchestrator 保存带密钥的明文 http:// 非本机配置必被拦截
     let orch = AiOrchestrator::default();
+    for bad_userinfo in [
+        "https://user:pass@api.openai.com/v1",
+        "http://localhost@evil.com/v1",
+        "http://user@127.0.0.1:11434/v1",
+    ] {
+        let userinfo_err = orch
+            .upsert_profile(UpsertAiProfileRequest {
+                id: None,
+                name: "Userinfo BaseUrl".to_owned(),
+                provider_kind: AiProviderKind::OpenAiChatCompletions,
+                base_url: bad_userinfo.to_owned(),
+                model: "gpt-4o-mini".to_owned(),
+                available_models: vec!["gpt-4o-mini".to_owned()],
+                timeout_ms: DEFAULT_AI_TIMEOUT_MS,
+                api_key: None,
+                clear_api_key: false,
+                set_active: false,
+            })
+            .expect_err("saving base_url with embedded userinfo must fail");
+        assert!(
+            matches!(
+                userinfo_err,
+                AiError::InvalidConfig {
+                    field: "base_url",
+                    ..
+                }
+            ),
+            "unexpected error for {bad_userinfo}: {userinfo_err:?}"
+        );
+    }
+
     let save_err = orch
         .upsert_profile(UpsertAiProfileRequest {
             id: None,

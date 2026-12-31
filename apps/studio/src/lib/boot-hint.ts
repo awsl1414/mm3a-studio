@@ -87,12 +87,3 @@ export function writeBootHint(patch: Partial<BootHintCache>): void {
     // 受限环境忽略首帧提示写入异常，宿主持久化仍为权威真相源。
   }
 }
-
-export function clearBootHint(): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.removeItem(BOOT_HINT_STORAGE_KEY);
-  } catch {
-    // 忽略受限环境清理异常。
-  }
-}

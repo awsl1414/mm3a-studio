@@ -64,9 +64,9 @@ export const mascot = {
       'Double-tap combo unlocked, enjoy clean listening.',
     ] as const,
     menuOfferCocoa: 'Hot Cocoa',
-    menuOfferCocoaAria: 'Offer warm hot cocoa to Mia',
+    menuOfferCocoaAria: 'Offer warm hot cocoa to your companion',
     menuEarListen: 'Listen Close',
-    menuEarListenAria: 'Ask Mia to audition the soundstage',
+    menuEarListenAria: 'Ask your companion to audition the soundstage',
     cocoaLines: [
       'Warm cocoa makes the vocals sound even cozier.',
       'One sip recharged my focus for your soundstage.',

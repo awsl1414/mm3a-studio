@@ -3,6 +3,7 @@ import path from 'node:path';
 import { createRawSnippet, flushSync, mount, unmount } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import MascotPortraitArt from '../../components/mascot/MascotPortraitArt.svelte';
 import KeepAliveViewPanel from '../../components/ui/KeepAliveViewPanel.svelte';
 import {
   computeDockRubberBandTransform,
@@ -361,10 +362,61 @@ describe('KeepAliveViewPanel 零 RenderTree 销毁隐藏语义与社区卡片离
     const panel = host.querySelector<HTMLElement>('[data-view-section="eq_community"]');
     expect(panel).not.toBeNull();
     expect(panel?.hasAttribute('hidden')).toBe(false);
+    expect(panel?.hasAttribute('data-motion-style')).toBe(false);
     expect(panel?.getAttribute('aria-hidden')).toBe('true');
     expect(panel?.dataset.active).toBe('0');
     expect(panel?.inert).toBe(true);
     expect(panel?.className).toContain('keep-alive-panel-inactive');
+  });
+
+  it('LiquidSegmentController 在隐藏保活视图 (!getViewActive) 内冻结材质与动效订阅，激活时瞬间同步', async () => {
+    const h = createVerticalNavHarness('console');
+    await Promise.resolve();
+    const activeState = new SvelteMap<'active', boolean>([['active', true]]);
+    const ctrl = new LiquidSegmentController<NavId>({
+      getItems: () => [{ id: 'console' }, { id: 'eq_community' }],
+      getValue: () => 'console',
+      getOrientation: () => 'vertical',
+      getLayout: () => 'equal',
+      getVariant: () => 'control',
+      getDraggable: () => true,
+      getRefractContent: () => true,
+      getDisabled: () => false,
+      getTrackEl: () => h.trackEl,
+      getButtonEls: () => h.buttonEls.slice(0, 2),
+      getDropletCanvas: () => h.droplet,
+      getViewActive: () => activeState.get('active') ?? true,
+      onChange: () => {},
+      physics: {
+        createDualClockScheduler: () => ({
+          start() {},
+          stop() {},
+          resetClockOrigin() {},
+          nudge() {},
+          isRunning: () => false,
+        }),
+        computeRheologyDropletScale,
+        computeJellyImpactImpulse,
+        computeDockRubberBandTransform,
+      },
+    });
+    const unmountCtrl = ctrl.mount();
+    expect(ctrl.materialSpec.id).toBe('liquid');
+
+    // 隐藏态切换玻璃材质与动效风格：不触发隐藏控件材质/动效变更
+    activeState.set('active', false);
+    glassStore.setMode('off');
+    motionStore.setStyle('minimal');
+    expect(ctrl.materialSpec.id).toBe('liquid');
+    expect(ctrl.motionSpec.id).toBe('elastic-wrap');
+
+    // 恢复可见：立即同步最新材质与动效
+    activeState.set('active', true);
+    expect(ctrl.materialSpec.id).toBe('off');
+    expect(ctrl.motionSpec.id).toBe('minimal');
+
+    unmountCtrl();
+    h.cleanup();
   });
 
   it('KeepAliveViewPanel 源码满足 content-visibility: hidden 保活、零 WKWebView opacity:0 / var() 回归，且 app.css 配置社区卡片离屏跳过', () => {
@@ -390,5 +442,149 @@ describe('KeepAliveViewPanel 零 RenderTree 销毁隐藏语义与社区卡片离
     expect(cssSrc).toContain('content-visibility: auto');
     expect(cssSrc).toContain('contain-intrinsic-size: auto 310px');
     expect(cssSrc).toContain('contain: layout style paint');
+
+    // 隐藏面板必须彻底移除后代动画，防止 WebKit isSkippedContentAnimation 144Hz 空转
+    expect(panelSrc).toContain('animation: none !important');
+    expect(panelSrc).toContain('animation-play-state: paused !important');
+    expect(panelSrc).toContain('transition: none !important');
+    expect(panelSrc).toContain('releaseInactivePanelTextures');
+
+    // vdsf-overdrive-ribbon 静息态不得附带常驻无限流动动画，仅悬停或交互态启用
+    const ribbonRule = cssSrc.match(/\.vdsf-overdrive-ribbon\s*\{[\s\S]*?\}/);
+    expect(ribbonRule?.[0] ?? '').not.toContain('vdsf-ribbon-flow');
+    expect(cssSrc).toContain('.eq-dirty-dot-live');
+  });
+
+  it('MascotPortraitArt 在静默空闲 Console 零无限 CSS 动画，仅在音频律动/悬停/点击时激活', () => {
+    const portraitHost = document.createElement('div');
+    document.body.appendChild(portraitHost);
+    let portraitInst: Record<string, unknown> | null = null;
+    try {
+      // 1. 静默空闲（VU = 0, 未悬停, 未点击，即使 vdsf-overdrive 主题也不启动常驻无限脉冲）
+      portraitInst = mount(MascotPortraitArt, {
+        target: portraitHost,
+        props: {
+          persona: 'mia',
+          expression: 'calm',
+          pose: 'idle',
+          theme: 'vdsf-overdrive',
+          ledColorHex: '#38bdf8',
+          vuLevel: 0,
+          audioReactive: true,
+          tapped: false,
+          hovered: false,
+          gazeX: 0,
+          gazeY: 0,
+          reducedMotion: false,
+          ariaLabel: 'Mia',
+        },
+      });
+      flushSync();
+      expect(portraitHost.querySelector('.portrait-breathe')).toBeNull();
+      expect(portraitHost.querySelector('.portrait-groove')).toBeNull();
+      expect(portraitHost.querySelector('.mascot-sparkle-twinkle')).toBeNull();
+      void unmount(portraitInst);
+
+      // 2. 真实音频播放（VU > 0.05 + listening）：启用律动与星芒脉动
+      portraitInst = mount(MascotPortraitArt, {
+        target: portraitHost,
+        props: {
+          persona: 'mia',
+          expression: 'listening',
+          pose: 'listen_groove',
+          theme: 'starlight-monitor',
+          ledColorHex: '#38bdf8',
+          vuLevel: 0.42,
+          audioReactive: true,
+          tapped: false,
+          hovered: false,
+          gazeX: 0,
+          gazeY: 0,
+          reducedMotion: false,
+          ariaLabel: 'Mia',
+        },
+      });
+      flushSync();
+      expect(portraitHost.querySelector('.portrait-groove')).not.toBeNull();
+      expect(portraitHost.querySelector('.mascot-sparkle-twinkle')).not.toBeNull();
+      void unmount(portraitInst);
+
+      // 3. 悬停态：启用柔和呼吸动效
+      portraitInst = mount(MascotPortraitArt, {
+        target: portraitHost,
+        props: {
+          persona: 'mia',
+          expression: 'calm',
+          pose: 'idle',
+          theme: 'sakura-sky',
+          ledColorHex: '#38bdf8',
+          vuLevel: 0,
+          audioReactive: true,
+          tapped: false,
+          hovered: true,
+          gazeX: 0,
+          gazeY: 0,
+          reducedMotion: false,
+          ariaLabel: 'Mia',
+        },
+      });
+      flushSync();
+      expect(portraitHost.querySelector('.portrait-breathe')).not.toBeNull();
+      expect(portraitHost.querySelector('.portrait-groove')).toBeNull();
+    } finally {
+      if (portraitInst) {
+        void unmount(portraitInst);
+      }
+      portraitHost.remove();
+    }
+  });
+
+  it('LiquidSegmentController 在 Android 下路由至 css-fallback 引擎且完整保留弹簧与液态光学状态', async () => {
+    const prevOs = document.documentElement.dataset.os;
+    glassStore.setMode('liquid');
+    motionStore.setStyle('elastic-wrap');
+    document.documentElement.dataset.os = 'android';
+    const h = createVerticalNavHarness('console');
+    try {
+      await Promise.resolve();
+      const ctrl = new LiquidSegmentController<NavId>({
+        getItems: () => [{ id: 'console' }, { id: 'eq_community' }],
+        getValue: () => 'console',
+        getOrientation: () => 'vertical',
+        getLayout: () => 'equal',
+        getVariant: () => 'control',
+        getDraggable: () => true,
+        getRefractContent: () => true,
+        getDisabled: () => false,
+        getTrackEl: () => h.trackEl,
+        getButtonEls: () => h.buttonEls.slice(0, 2),
+        getDropletCanvas: () => h.droplet,
+        onChange: () => {},
+        physics: {
+          createDualClockScheduler: () => ({
+            start() {},
+            stop() {},
+            resetClockOrigin() {},
+            nudge() {},
+            isRunning: () => false,
+          }),
+          computeRheologyDropletScale,
+          computeJellyImpactImpulse,
+          computeDockRubberBandTransform,
+        },
+      });
+      const unmountCtrl = ctrl.mount();
+      expect(ctrl.effectiveOpticalEngine).toBe('css-fallback');
+      expect(ctrl.materialSpec.id).toBe('liquid');
+      expect(ctrl.motionSpec.indicatorStrategy).toBe('elastic-wrap');
+      unmountCtrl();
+    } finally {
+      h.cleanup();
+      if (prevOs === undefined) {
+        delete document.documentElement.dataset.os;
+      } else {
+        document.documentElement.dataset.os = prevOs;
+      }
+    }
   });
 });

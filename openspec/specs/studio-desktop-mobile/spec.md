@@ -2,7 +2,7 @@
 
 ## Purpose
 
-定义 `apps/studio`（Tauri 2 + Svelte 5）在桌面双窗口（`main` / `popover`）与 Android/iOS 移动端上的强类型 DTO 统一、多 Store 与依赖注入架构、硬件安全交互（防 Flash 磨损与 BLE `FF15` OTA 清单）、双窗口稳定性、最小权限安全策略以及全主题/移动端适配规范。
+定义 `apps/studio`（Tauri 2 + Svelte 5）在桌面三窗口（`main` / `popover` / 按需 `mascot`）与 Android/iOS 移动端上的强类型 DTO 统一、多 Store 与依赖注入架构、硬件安全交互（防 Flash 磨损与 BLE `FF15` OTA 清单）、跨窗口稳定性、最小权限安全策略、旗舰声学伙伴、跨平台开机自启、高频遥测事件频道以及全主题/移动端适配规范。
 
 ## Requirements
 
@@ -49,3 +49,33 @@
 #### Scenario: OTA 安全清单任一项未勾选时禁止启动刷写
 - **WHEN** 用户打开 `FirmwareView` 加载有效 `.fot` 但未手动勾选全部 4 项安全前提
 - **THEN** “开始安全 BLE 刷机”按钮 MUST 保持禁用状态
+
+### Requirement: 桌面端必须内置三位原创透明 WebP 旗舰声学伙伴并受纯净模式与能力门控约束
+`apps/studio` SHALL 默认内置三位原创透明 WebP 声学伙伴（`mia` 星月·米娅、`haru` 樱羽·小晴、`luna` 夜航·露娜），每位伙伴均包含 11 张透明 WebP 资产（2 张侧栏半身像 `portrait-*` 与 9 张桌宠姿态 `pet-*`，位于 `apps/studio/src/assets/mascot/{mia,haru,luna}/`）。
+- 桌面端按需懒创建的第三透明窗口 `mascot` MUST 维持无边框、纯 Alpha 透明且严禁施加 macOS 原生液态玻璃材质。
+- 桌宠右键与交互设备动作 MUST 严格受 `DeviceCapabilities` 门控，严禁暴露高危清配对关机指令，且开启“纯净监听模式”时 MUST 收起侧栏立绘并销毁独立 `mascot` 窗口。
+- 严禁在仓库中提交任何官方受版权保护立绘、商图或语音切片。
+
+#### Scenario: 切换旗舰伙伴或开启纯净监听模式时保持零官方版权依赖与窗口收敛
+- **WHEN** 用户在偏好设置中切换 `mia` / `haru` / `luna` 或开启“纯净监听模式”
+- **THEN** 前端 MUST 仅加载本地原创透明 WebP 资产或用户本地合规导入图片；开启纯净模式后 `mascot` 窗口 MUST 被关闭且不残留后台粒子循环
+
+### Requirement: 桌面端开机自启必须通过真实跨平台原生机制原子落盘并支持失败回滚
+`apps/studio/src-tauri/src/autostart.rs` SHALL 在三个桌面平台实现真实的开机自启同步，并由 `spawn_blocking` 异步执行以避免阻塞运行时线程。
+- macOS MUST 原子管理 `~/Library/LaunchAgents/com.mm3a.studio.plist`（同目录临时文件、`sync_all` 后原子重命名）。
+- Windows MUST 无 `unsafe` 维护 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 下的 `"MM3A Studio"` 键值。
+- Linux MUST 原子维护 `$XDG_CONFIG_HOME/autostart/mm3a-studio.desktop`。
+- 当系统写入失败时，偏好服务 MUST 将 `launch_at_login` 回滚至变更前状态，并将真实 OS 错误以结构化 `CommandError` 透传前端，严禁静默吞错。
+
+#### Scenario: 开机自启写入失败时自动回滚偏好状态
+- **WHEN** 用户切换 `launch_at_login` 且底层操作系统拒绝写入 LaunchAgent、注册表或 `.desktop` 文件
+- **THEN** 后端 MUST 回滚已保存的 `launch_at_login` 值至操作前状态并返回结构化 `CommandError`
+
+### Requirement: 高频 VU 电平遥测必须使用独立事件频道与全量快照解耦
+`apps/studio` SHALL 将高频硬件 VU 电平遥测（`studio://vu-telemetry`）与低频全量设备快照（`studio://snapshot`）物理隔离，避免高频电平刷新触发全量快照序列化与无关视图重绘。
+- 后端 `apps/studio/src-tauri/src/commands.rs` MUST 通过 `VU_TELEMETRY_EVENT = "studio://vu-telemetry"` 独立派发 VU 遥测负载。
+- 前端 `apps/studio/src/lib/transport.ts` MUST 通过 `VU_TELEMETRY_EVENT_NAME = "studio://vu-telemetry"` 订阅该频道，仅局部更新电平与相关视觉响应，不得递增全量快照 `revision`。
+
+#### Scenario: 持续推送 VU 电平期间不触发全量快照重绘
+- **WHEN** 后端以 20–50 Hz 持续发送 `studio://vu-telemetry` 事件且设备控制状态未变化
+- **THEN** 前端 MUST 仅更新 VU 遥测消费状态而不改写全量快照 `revision` 或干扰正在编辑的控件草稿

@@ -2,6 +2,7 @@
 import { onMount, type Snippet, untrack } from 'svelte';
 import { LIQUID_JELLY_SPRING } from '../../lib/spring-physics';
 import { LiquidCardController } from '../../lib/ui-engines/liquid-card-controller.svelte';
+import { useViewActive } from '../../lib/view-active-context';
 
 type SelectorAccent = 'amber' | 'cyan' | 'emerald';
 
@@ -27,9 +28,9 @@ const ACCENT_VARS: Record<SelectorAccent, string> = {
 };
 
 const SELECTED_CLASSES: Record<SelectorAccent, string> = {
-  amber: 'lg-card-btn-selected border-accent-amber/45 text-studio-ink',
-  cyan: 'lg-card-btn-selected border-accent-cyan/45 text-studio-ink',
-  emerald: 'lg-card-btn-selected border-accent-emerald/45 text-studio-ink',
+  amber: 'lg-card-btn-selected border-transparent text-studio-ink',
+  cyan: 'lg-card-btn-selected border-transparent text-studio-ink',
+  emerald: 'lg-card-btn-selected border-transparent text-studio-ink',
 };
 
 let {
@@ -47,7 +48,9 @@ let {
   renderItem,
 }: Props = $props();
 
+const isViewActive = useViewActive();
 let gridEl = $state<HTMLDivElement | null>(null);
+let thumbEl = $state<HTMLDivElement | null>(null);
 let cardEls = $state<Array<HTMLButtonElement | null>>([]);
 
 const ctrl = new LiquidCardController<T>({
@@ -56,7 +59,9 @@ const ctrl = new LiquidCardController<T>({
   getDisabled: () => disabled,
   getIsItemDisabled: (item) => Boolean(isItemDisabled?.(item)),
   getGridEl: () => gridEl,
+  getThumbEl: () => thumbEl,
   getCardEls: () => cardEls,
+  getViewActive: isViewActive,
   jellySpring: LIQUID_JELLY_SPRING,
 });
 
@@ -71,18 +76,26 @@ $effect(() => {
   const _val = value;
   const _len = items.length;
   const _el = gridEl;
+  const _active = isViewActive();
   void _val;
   void _len;
   void _el;
+  void _active;
   untrack(() => {
     ctrl.syncSelectionEffect();
   });
 });
 
+$effect(() => {
+  const el = thumbEl;
+  if (!el) return;
+  untrack(() => {
+    ctrl.syncThumbDom();
+  });
+});
+
 onMount(() => ctrl.mount());
 </script>
-
-<svelte:document onvisibilitychange={() => ctrl.handleVisibilityChange()} />
 
 <div
   bind:this={gridEl}
@@ -91,7 +104,6 @@ onMount(() => ctrl.mount());
   aria-label={ariaLabel}
   data-ui-primitive="liquid-card-selector"
   data-liquid-segment-slot={slotName}
-  data-motion-style={ctrl.motionSpec.id}
   data-kbd-focus={ctrl.keyboardFocusVisible ? '1' : '0'}
   style:--lg-card-accent={accentColor}
   class={`lg-card-grid relative isolate grid gap-2.5 overflow-visible ${columnsClass}`.trim()}
@@ -101,9 +113,10 @@ onMount(() => ctrl.mount());
   onkeydown={(e) => ctrl.handleGridKeydown(e)}
   onfocusout={(e) => ctrl.handleGridFocusOut(e)}
 >
-  <!-- 2D 双轴弹性包裹选中框滑移层（全材质统一运行物理引擎，仅 GPU transform 零布局跳变） -->
+  <!-- 2D 双轴弹性包裹选中框滑移层（稳定目标尺寸 + 纯 GPU transform，零逐帧布局重排） -->
   {#if ctrl.measuredReady && ctrl.hasSelection}
     <div
+      bind:this={thumbEl}
       aria-hidden="true"
       data-flying={ctrl.isFlying ? '1' : '0'}
       data-pressed={ctrl.isPressed ? '1' : '0'}
@@ -115,12 +128,9 @@ onMount(() => ctrl.mount());
           'lg-card-thumb-fallback-live': ctrl.isFallbackFlightLive,
         },
       ]}
-      style:width={`${ctrl.thumbW}px`}
-      style:height={`${ctrl.thumbH}px`}
+      style:width={`${ctrl.thumbBaseW}px`}
+      style:height={`${ctrl.thumbBaseH}px`}
       style:border-radius={ctrl.thumbRadius}
-      style:--lg-card-light-x={`${ctrl.lightX.toFixed(1)}%`}
-      style:--lg-card-light-y={`${ctrl.lightY.toFixed(1)}%`}
-      style:transform={`translate3d(${ctrl.thumbX.toFixed(2)}px, ${(ctrl.thumbY + ctrl.flightFloatY).toFixed(2)}px, 0) scaleX(${ctrl.flightScaleX.toFixed(4)}) scaleY(${ctrl.flightScaleY.toFixed(4)})`}
     ></div>
   {/if}
 
@@ -133,13 +143,14 @@ onMount(() => ctrl.mount());
       disabled={entry.itemDisabled}
       data-selected={entry.selected ? 'true' : 'false'}
       data-accent={accent}
-      data-sheen={ctrl.motionSpec.enableMagneticHover ? '1' : '0'}
+      data-sheen={ctrl.motionSpec.enableMagneticHover && !ctrl.isTouchInteraction ? '1' : '0'}
       {...extraDataAttr(entry.item.id)}
-      onpointerdown={() => ctrl.handleCardPressStart(entry.itemDisabled)}
+      onpointerenter={(e) => ctrl.handleCardPointerEnter(e)}
+      onpointerdown={(e) => ctrl.handleCardPressStart(entry.itemDisabled, e)}
       onpointermove={(e) => ctrl.handleCardPointerMove(e)}
       onpointerup={() => ctrl.handleCardPressEnd()}
       onpointercancel={() => ctrl.handleCardPressEnd()}
-      onpointerleave={() => ctrl.handleCardPressEnd()}
+      onpointerleave={(e) => ctrl.handleCardPointerLeave(e)}
       onclick={() => onSelect(entry.item.id, entry.item)}
       class={`lg-card-btn studio-liquid-card group relative z-10 flex min-h-11 flex-col rounded-[var(--studio-radius-inner)] border outline-none ${cardClass} ${
         entry.itemDisabled
@@ -158,6 +169,7 @@ onMount(() => ctrl.mount());
 
 <style>
   .lg-card-grid {
+    contain: layout style;
     overflow: visible;
   }
 
@@ -208,6 +220,7 @@ onMount(() => ctrl.mount());
 
   .lg-card-thumb {
     z-index: 2;
+    transform-origin: 0 0;
     contain: layout style;
     will-change: auto;
   }

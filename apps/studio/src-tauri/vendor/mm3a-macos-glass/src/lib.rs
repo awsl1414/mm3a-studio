@@ -14,7 +14,7 @@ use objc2::{MainThreadMarker, msg_send, sel};
 use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSColor, NSUserInterfaceItemIdentification, NSView,
     NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
-    NSWindow, NSWindowOrderingMode,
+    NSWindow, NSWindowOrderingMode, NSWorkspace,
 };
 use objc2_core_foundation::CGFloat;
 use objc2_foundation::{NSInteger, NSNumber, NSString, NSUserDefaults, ns_string};
@@ -97,6 +97,33 @@ pub fn system_prefers_dark() -> bool {
         .is_some_and(|style| style.isEqualToString(ns_string!("Dark")))
 }
 
+/// 通过 macOS 原生 `NSWorkspace.sharedWorkspace.frontmostApplication` 零 fork 查询当前前台应用名称。
+///
+/// 优先返回非空 `localizedName`，为空时回退至 `bundleIdentifier`；全程仅调用 `objc2-app-kit` 安全绑定
+/// （零 `unsafe`、零 `posix_spawn`、零 `osascript` 与 System Events 权限弹窗），并包裹 `autoreleasepool`
+/// 确保在后台线程重复调用时零自动释放池泄漏。
+pub fn frontmost_application_name() -> Option<String> {
+    objc2::rc::autoreleasepool(|_| {
+        let workspace = NSWorkspace::sharedWorkspace();
+        let app = workspace.frontmostApplication()?;
+        if let Some(name) = app.localizedName() {
+            let text = name.to_string();
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_owned());
+            }
+        }
+        if let Some(bundle_id) = app.bundleIdentifier() {
+            let text = bundle_id.to_string();
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_owned());
+            }
+        }
+        None
+    })
+}
+
 fn srgb_color(tint: RgbaTint) -> Retained<NSColor> {
     NSColor::colorWithSRGBRed_green_blue_alpha(
         tint.r.clamp(0.0, 1.0),
@@ -130,7 +157,7 @@ fn remove_managed_backdrop_view(content_view: &NSView) {
     }
 }
 
-unsafe fn ensure_wkwebview_transparent(view: &NSView) {
+unsafe fn configure_wkwebview_background(view: &NSView, under_page_color: &NSColor) {
     if let Some(wk_cls) = AnyClass::get(c"WKWebView") {
         let is_wk: bool = unsafe { msg_send![view, isKindOfClass: wk_cls] };
         if is_wk {
@@ -144,8 +171,8 @@ unsafe fn ensure_wkwebview_transparent(view: &NSView) {
             let responds_under: bool =
                 unsafe { msg_send![view, respondsToSelector: sel!(setUnderPageBackgroundColor:)] };
             if responds_under {
-                let clear = NSColor::clearColor();
-                let _: () = unsafe { msg_send![view, setUnderPageBackgroundColor: &*clear] };
+                let _: () =
+                    unsafe { msg_send![view, setUnderPageBackgroundColor: under_page_color] };
             }
         }
     }
@@ -153,8 +180,13 @@ unsafe fn ensure_wkwebview_transparent(view: &NSView) {
     let subviews = view.subviews();
     for idx in 0..subviews.count() {
         let subview = subviews.objectAtIndex(idx);
-        unsafe { ensure_wkwebview_transparent(&subview) };
+        unsafe { configure_wkwebview_background(&subview, under_page_color) };
     }
+}
+
+unsafe fn ensure_wkwebview_transparent(view: &NSView) {
+    let clear = NSColor::clearColor();
+    unsafe { configure_wkwebview_background(view, &clear) };
 }
 
 unsafe fn apply_ns_glass_effect(
@@ -367,6 +399,8 @@ pub fn apply_window_glass(
                 })
             });
         window.setBackgroundColor(Some(&bg));
+        // 同步禁用 WKWebView 默认白色底图并对齐主题底色，杜绝关闭玻璃材质时的冷启动白闪。
+        unsafe { configure_wkwebview_background(&content_view, &bg) };
         window.invalidateShadow();
         return Ok(backend);
     }

@@ -1,7 +1,7 @@
 mod ai;
 #[cfg(desktop)]
 mod automation_runtime;
-#[cfg(target_os = "linux")]
+#[cfg(desktop)]
 mod autostart;
 mod bridge;
 mod commands;
@@ -376,6 +376,12 @@ fn setup_studio_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
         app.manage(studio_state);
     }
 
+    let app_for_vu = app.handle().clone();
+    app.state::<StudioState>()
+        .set_vu_notifier(Arc::new(move |vu| {
+            commands::broadcast_vu_telemetry(&app_for_vu, vu);
+        }));
+
     spawn_deferred_startup_tasks(
         app.handle().clone(),
         Arc::clone(&storage),
@@ -415,7 +421,6 @@ fn setup_studio_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
             fg_detector,
         );
         tray::setup_desktop_tray(app)?;
-        mascot::schedule_mascot_prewarm(app.handle().clone());
     }
 
     #[cfg(not(desktop))]

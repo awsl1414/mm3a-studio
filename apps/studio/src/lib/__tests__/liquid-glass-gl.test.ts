@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  computeDropletScissorBox,
   computeSafeBleed,
   isPinnedLiquidSlot,
   LIQUID_GLASS_FRAGMENT_SHADER,
@@ -7,9 +8,19 @@ import {
   LiquidGlassGlEngine,
   LiquidGlassGlPool,
   MAX_ACTIVE_GL_CONTEXTS,
+  MAX_ACTIVE_GL_CONTEXTS_DESKTOP,
+  MAX_ACTIVE_GL_CONTEXTS_MOBILE,
+  MAX_OPTICAL_LAB_DPR,
+  MAX_SHARED_OVERLAY_DPR,
   parseCssColorToRgb01,
   resolveGlOpticalProfile,
   resolveIntensityScale,
+  resolveMaxActiveGlContexts,
+  resolveOpticalLabDpr,
+  resolveSharedOverlayDpr,
+  SharedLiquidGlassGlRenderer,
+  scheduleDoubleRafTask,
+  shouldPreferCssDropletEngine,
 } from '../liquid-glass-gl';
 
 interface MockGlTracker {
@@ -62,6 +73,7 @@ function createMockWebGl2Context(options?: {
     UNSIGNED_BYTE: 0x1401,
     UNPACK_PREMULTIPLY_ALPHA_WEBGL: 0x9241,
     BLEND: 0x0be2,
+    SCISSOR_TEST: 0x0c11,
     COLOR_BUFFER_BIT: 0x4000,
     TRIANGLES: 0x0004,
     NO_ERROR: 0,
@@ -96,6 +108,8 @@ function createMockWebGl2Context(options?: {
     },
     getUniformLocation: (_prog: unknown, name: string) => ({ name }),
     viewport: vi.fn(),
+    enable: vi.fn(),
+    scissor: vi.fn(),
     disable: vi.fn(),
     clearColor: vi.fn(),
     clear: vi.fn(),
@@ -168,9 +182,26 @@ describe('liquid-glass-gl WebGL2 着色器契约、LRU 上下文池、安全溢�
     expect(LIQUID_GLASS_FRAGMENT_SHADER).toContain('vec4(finalRgb * finalA, finalA)');
   });
 
-  it('LiquidGlassGlPool 严格遵守 MAX_ACTIVE_GL_CONTEXTS <= 3 的 LRU 驱逐并完整释放纹理/VAO/程序与上下文', () => {
-    expect(MAX_ACTIVE_GL_CONTEXTS).toBe(3);
-    const pool = new LiquidGlassGlPool(MAX_ACTIVE_GL_CONTEXTS);
+  it('LiquidGlassGlPool 按桌面 8 槽 / 移动 WebView 3 槽上限执行 LRU 驱逐并完整释放纹理/VAO/程序与上下文', () => {
+    expect(MAX_ACTIVE_GL_CONTEXTS_DESKTOP).toBe(8);
+    expect(MAX_ACTIVE_GL_CONTEXTS_MOBILE).toBe(3);
+    expect(
+      resolveMaxActiveGlContexts({
+        os: 'macos',
+        formFactor: 'desktop',
+        userAgent: 'Mozilla/5.0 (Macintosh)',
+      }),
+    ).toBe(8);
+    expect(resolveMaxActiveGlContexts({ os: 'ios', formFactor: 'mobile' })).toBe(3);
+    expect(resolveMaxActiveGlContexts({ os: 'android', formFactor: 'mobile' })).toBe(3);
+    expect(
+      resolveMaxActiveGlContexts({
+        userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)',
+      }),
+    ).toBe(3);
+    expect(MAX_ACTIVE_GL_CONTEXTS).toBe(8);
+
+    const pool = new LiquidGlassGlPool(MAX_ACTIVE_GL_CONTEXTS_MOBILE);
     const trackers = Array.from({ length: 5 }, () => createMockWebGl2Context());
     const canvases = trackers.map((t) => createCanvasWithMockGl(t));
     const evicted: number[] = [];
@@ -183,6 +214,8 @@ describe('liquid-glass-gl WebGL2 着色器契约、LRU 上下文池、安全溢�
       expect(slot).not.toBeNull();
     }
     expect(pool.getActiveCount()).toBe(3);
+    expect(pool.hasAnyActiveSlot(canvases[1])).toBe(true);
+    expect(pool.hasAnyActiveSlot(canvases[0])).toBe(false);
 
     // 申请第 4 个槽位：活跃槽位 0 必须存活，静止态最旧槽位 1 被驱逐并彻底释放资源
     const slot3 = pool.acquire(canvases[3], { onEvicted: () => evicted.push(3) });
@@ -382,7 +415,7 @@ describe('liquid-glass-gl WebGL2 着色器契约、LRU 上下文池、安全溢�
   });
 
   it('非 pinned 槽位被池主动驱逐后再次 ensureAcquired 可自愈恢复，绝不永久锁死在 contextLost', () => {
-    const pool = new LiquidGlassGlPool(MAX_ACTIVE_GL_CONTEXTS);
+    const pool = new LiquidGlassGlPool(MAX_ACTIVE_GL_CONTEXTS_MOBILE);
 
     const victimCanvas = document.createElement('canvas');
     const victimTracker = createMockWebGl2Context({
@@ -557,5 +590,365 @@ describe('liquid-glass-gl WebGL2 着色器契约、LRU 上下文池、安全溢�
     expect(tracker.getErrorSpy).not.toHaveBeenCalled();
 
     engine.destroy();
+  });
+
+  it('SharedLiquidGlassGlRenderer 跨多个控件仅创建 1 个直出固定 WebGL2 覆层画布，零 2D drawImage 且启用紧凑 gl.scissor', () => {
+    const overlayCanvas = document.createElement('canvas');
+    const tracker = createMockWebGl2Context({
+      canvas: overlayCanvas,
+      simulateLostState: true,
+      supportRestoreContext: true,
+    });
+    const compileSpy = vi.spyOn(tracker.gl, 'compileShader');
+    const scissorSpy = vi.spyOn(tracker.gl, 'scissor');
+    const glGetContextSpy = vi
+      .spyOn(overlayCanvas, 'getContext')
+      .mockImplementation((contextId: string) =>
+        contextId === 'webgl2' ? (tracker.gl as unknown as RenderingContext) : null,
+      );
+
+    const sharedRenderer = new SharedLiquidGlassGlRenderer({
+      maxTextureSlots: 3,
+      createOverlayCanvas: () => overlayCanvas,
+    });
+
+    const engines: LiquidGlassGlEngine[] = [];
+
+    for (let i = 0; i < 5; i += 1) {
+      const engine = new LiquidGlassGlEngine(null, {
+        sharedRenderer,
+        pinned: i === 0,
+      });
+      expect(engine.ensureAcquired(true)).toBe(true);
+      expect(engine.isReadyAndAcquired()).toBe(true);
+      const dummySrc = document.createElement('canvas');
+      expect(engine.uploadDualTextures(dummySrc, dummySrc)).toBe(true);
+      expect(
+        engine.renderFrame({
+          canvasWidthCss: 360,
+          canvasHeightCss: 80,
+          dpr: 2,
+          dropletCenterX: 90,
+          dropletCenterY: 40,
+          dropletHalfW: 36,
+          dropletHalfH: 16,
+          cornerRadius: 16,
+          alpha: 1,
+          lift: 0.9,
+          motionEnergy: 0.8,
+          velocityNormX: 0.4,
+          velocityNormY: 0,
+          intensity: 'balanced',
+          isDark: false,
+          isVdsf: false,
+          accentRgb: [0, 0.45, 0.86],
+          bevelRatio: 0.36,
+          glassThickness: 19,
+          domeMagnify: 0.1,
+          dispersionGain: 0.85,
+          overlayLeftCss: 24 + i * 10,
+          overlayTopCss: 120,
+        }),
+      ).toBe(true);
+      engines.push(engine);
+    }
+
+    // 5 个独立控件共享 1 个直出 WebGL2 覆层画布：着色器严格只编译 2 次（1 VS + 1 FS），0 次 2D 上下文获取
+    expect(sharedRenderer.getActiveContextCount()).toBe(1);
+    expect(glGetContextSpy).toHaveBeenCalledTimes(1);
+    expect(glGetContextSpy).toHaveBeenCalledWith('webgl2', expect.any(Object));
+    expect(compileSpy).toHaveBeenCalledTimes(2);
+    expect(sharedRenderer.getTextureSlotCount()).toBeLessThanOrEqual(3);
+    expect(tracker.lostContextCalls).toBe(0);
+    expect(tracker.drawArraysCalls).toBe(5);
+    expect(overlayCanvas.style.position).toBe('fixed');
+    expect(overlayCanvas.style.visibility).toBe('visible');
+    expect(overlayCanvas.style.transform).toBe('translate3d(64.00px, 120.00px, 0)');
+
+    // 紧凑液滴 scissor 宽度显著小于整段画布宽度（720px），大幅削减透明像素片元着色
+    expect(scissorSpy).toHaveBeenCalledTimes(5);
+    const lastScissor = scissorSpy.mock.calls[scissorSpy.mock.calls.length - 1];
+    expect(lastScissor[2]).toBeLessThan(360 * 2);
+
+    // 非当前覆层持有者退场不得误隐正在活跃的覆层，仅当前持有者退场才隐藏覆层
+    engines[0].setActive(false);
+    expect(overlayCanvas.style.visibility).toBe('visible');
+    engines[4].setActive(false);
+    expect(overlayCanvas.style.visibility).toBe('hidden');
+
+    for (const engine of engines) {
+      engine.destroy();
+    }
+    expect(sharedRenderer.getTextureSlotCount()).toBe(0);
+    sharedRenderer.dispose();
+    expect(sharedRenderer.getActiveContextCount()).toBe(0);
+    expect(overlayCanvas.parentElement).toBeNull();
+  });
+
+  it('computeDropletScissorBox 正确按液滴包络与滚动容器 clipRect 交集裁切像素区域', () => {
+    const box = computeDropletScissorBox(
+      {
+        canvasWidthCss: 400,
+        canvasHeightCss: 100,
+        dpr: 2,
+        dropletCenterX: 100,
+        dropletCenterY: 50,
+        dropletHalfW: 30,
+        dropletHalfH: 15,
+        cornerRadius: 12,
+        alpha: 1,
+        lift: 0.8,
+        motionEnergy: 0.6,
+        velocityNormX: 0,
+        velocityNormY: 0,
+        intensity: 'balanced',
+        isDark: false,
+        isVdsf: false,
+        accentRgb: [0, 0.45, 0.86],
+        bevelRatio: 0.36,
+        glassThickness: 19,
+        domeMagnify: 0.1,
+        dispersionGain: 0.8,
+        overlayLeftCss: 100,
+        overlayTopCss: 200,
+        clipRect: { left: 150, top: 200, right: 240, bottom: 300 },
+      },
+      2,
+      0,
+      56,
+      800,
+      256,
+    );
+    // leftCss = max(100-30-30=40, 150-100=50) = 50 -> x = 100
+    // rightCss = min(100+30+30=160, 240-100=140) = 140 -> w = 180
+    expect(box.x).toBe(100);
+    expect(box.w).toBe(180);
+    expect(box.h).toBeGreaterThan(0);
+    expect(box.y).toBeGreaterThanOrEqual(56);
+  });
+
+  it('DPR 上限与平台路由：SharedOverlay 严格钳位 <= 1.5、光学实验室 <= 2.0，Android 分段控件走 CSS 弹簧液滴', () => {
+    expect(MAX_SHARED_OVERLAY_DPR).toBe(1.5);
+    expect(MAX_OPTICAL_LAB_DPR).toBe(2.0);
+    expect(resolveSharedOverlayDpr(3)).toBe(1.5);
+    expect(resolveSharedOverlayDpr(2)).toBe(1.5);
+    expect(resolveSharedOverlayDpr(1.25)).toBe(1.25);
+    expect(resolveSharedOverlayDpr(0.5)).toBe(1);
+    expect(resolveOpticalLabDpr(3)).toBe(2.0);
+    expect(resolveOpticalLabDpr(2)).toBe(2.0);
+    expect(resolveOpticalLabDpr(1.5)).toBe(1.5);
+
+    expect(shouldPreferCssDropletEngine({ os: 'android' })).toBe(true);
+    expect(shouldPreferCssDropletEngine({ os: 'ios' })).toBe(false);
+    expect(shouldPreferCssDropletEngine({ os: 'macos' })).toBe(false);
+    expect(shouldPreferCssDropletEngine({ os: 'windows' })).toBe(false);
+    expect(shouldPreferCssDropletEngine({ os: 'linux' })).toBe(false);
+
+    const prevOs = document.documentElement.dataset.os;
+    try {
+      document.documentElement.dataset.os = 'android';
+      expect(shouldPreferCssDropletEngine()).toBe(true);
+      document.documentElement.dataset.os = 'macos';
+      expect(shouldPreferCssDropletEngine()).toBe(false);
+    } finally {
+      if (prevOs === undefined) {
+        delete document.documentElement.dataset.os;
+      } else {
+        document.documentElement.dataset.os = prevOs;
+      }
+    }
+
+    // 验证 SharedLiquidGlassGlRenderer 在 dpr=3 输入下也按 1.5x 钳位背缓冲像素与 viewport
+    const overlayCanvas = document.createElement('canvas');
+    const tracker = createMockWebGl2Context({ canvas: overlayCanvas });
+    const viewportSpy = vi.spyOn(tracker.gl, 'viewport');
+    vi.spyOn(overlayCanvas, 'getContext').mockImplementation((contextId: string) =>
+      contextId === 'webgl2' ? (tracker.gl as unknown as RenderingContext) : null,
+    );
+    const renderer = new SharedLiquidGlassGlRenderer({
+      createOverlayCanvas: () => overlayCanvas,
+    });
+    const engine = new LiquidGlassGlEngine(null, { sharedRenderer: renderer, pinned: false });
+    const dummySrc = document.createElement('canvas');
+    dummySrc.width = 400;
+    dummySrc.height = 100;
+    expect(engine.uploadDualTextures(dummySrc, dummySrc)).toBe(true);
+    expect(
+      engine.renderFrame({
+        canvasWidthCss: 400,
+        canvasHeightCss: 100,
+        dpr: 3,
+        dropletCenterX: 200,
+        dropletCenterY: 50,
+        dropletHalfW: 60,
+        dropletHalfH: 24,
+        cornerRadius: 24,
+        alpha: 1,
+        lift: 1,
+        motionEnergy: 0.8,
+        velocityNormX: 0.2,
+        velocityNormY: 0,
+        intensity: 'balanced',
+        isDark: false,
+        isVdsf: false,
+        accentRgb: [0, 0.45, 0.86],
+        bevelRatio: 0.4,
+        glassThickness: 24,
+        domeMagnify: 0.12,
+        dispersionGain: 0.9,
+      }),
+    ).toBe(true);
+    // 400 * 1.5 = 600, 100 * 1.5 = 150（若未钳位则为 1200 × 300）
+    const lastViewport = viewportSpy.mock.calls[viewportSpy.mock.calls.length - 1];
+    expect(lastViewport[2]).toBe(600);
+    expect(lastViewport[3]).toBe(150);
+
+    // 非活跃面板纹理释放：归还 GPU 纹理同时保持单例 WebGL2 上下文存活且 0 丢失
+    engine.setActive(false);
+    expect(renderer.getTextureSlotCount()).toBe(1);
+    expect(renderer.releaseInactivePanelTextures()).toBe(1);
+    expect(renderer.getTextureSlotCount()).toBe(0);
+    expect(renderer.getActiveContextCount()).toBe(1);
+    expect(tracker.lostContextCalls).toBe(0);
+    expect(engine.hasTextures).toBe(false);
+
+    engine.destroy();
+    renderer.dispose();
+  });
+
+  it('严格校验 GLES 3.0 / WebGL2 枚举与 0×0 源守卫：全生命周期零非法 getParameter 枚举与零非法上传', () => {
+    const validPixelStoreEnums = new Set([0x9241]); // UNPACK_PREMULTIPLY_ALPHA_WEBGL
+    const validTexParamEnums = new Set([0x2801, 0x2800, 0x2802, 0x2803]);
+    const validCapEnums = new Set([0x0be2, 0x0c11]); // BLEND, SCISSOR_TEST
+    const getParameterSpy = vi.fn((pname: number) => {
+      throw new Error(`Unexpected getParameter enum: 0x${pname.toString(16)}`);
+    });
+
+    const tracker = createMockWebGl2Context();
+    const glRecord = tracker.gl as unknown as Record<string, unknown>;
+    glRecord.getParameter = getParameterSpy;
+
+    const pixelStoreSpy = vi.spyOn(tracker.gl, 'pixelStorei').mockImplementation((pname) => {
+      expect(validPixelStoreEnums.has(pname)).toBe(true);
+    });
+    const texParamSpy = vi.spyOn(tracker.gl, 'texParameteri').mockImplementation((_t, pname) => {
+      expect(validTexParamEnums.has(pname)).toBe(true);
+    });
+    const enableSpy = vi.spyOn(tracker.gl, 'enable').mockImplementation((cap) => {
+      expect(validCapEnums.has(cap)).toBe(true);
+    });
+    const disableSpy = vi.spyOn(tracker.gl, 'disable').mockImplementation((cap) => {
+      expect(validCapEnums.has(cap)).toBe(true);
+    });
+
+    const pool = new LiquidGlassGlPool(2);
+    const canvas = createCanvasWithMockGl(tracker);
+    const engine = new LiquidGlassGlEngine(canvas, { pool, pinned: true });
+    expect(engine.ensureAcquired(true)).toBe(true);
+
+    // 0×0 空画布不得触发 texImage2D 避免 GLES 报错
+    const emptyCanvas = document.createElement('canvas');
+    emptyCanvas.width = 0;
+    emptyCanvas.height = 0;
+    const beforeEmptyCalls = tracker.texImage2DCalls;
+    expect(engine.uploadSingleTexture(emptyCanvas)).toBe(true);
+    expect(tracker.texImage2DCalls).toBe(beforeEmptyCalls);
+
+    const validCanvas = document.createElement('canvas');
+    validCanvas.width = 240;
+    validCanvas.height = 120;
+    expect(engine.uploadSingleTexture(validCanvas)).toBe(true);
+    expect(tracker.texImage2DCalls).toBe(beforeEmptyCalls + 1);
+    expect(
+      engine.renderFrame({
+        canvasWidthCss: 240,
+        canvasHeightCss: 120,
+        dpr: 2,
+        dropletCenterX: 120,
+        dropletCenterY: 60,
+        dropletHalfW: 48,
+        dropletHalfH: 22,
+        cornerRadius: 20,
+        alpha: 1,
+        lift: 0.9,
+        motionEnergy: 0.7,
+        velocityNormX: 0.2,
+        velocityNormY: 0,
+        intensity: 'balanced',
+        isDark: false,
+        isVdsf: false,
+        accentRgb: [0, 0.45, 0.86],
+        bevelRatio: 0.38,
+        glassThickness: 22,
+        domeMagnify: 0.12,
+        dispersionGain: 0.9,
+      }),
+    ).toBe(true);
+
+    // 收缩背缓冲至 1×1：保留 WebGL2 上下文存活且 0 丢失
+    canvas.width = 480;
+    canvas.height = 240;
+    expect(engine.releaseBackingStore()).toBe(true);
+    expect(canvas.width).toBe(1);
+    expect(canvas.height).toBe(1);
+    expect(tracker.lostContextCalls).toBe(0);
+    expect(pool.getActiveCount()).toBe(1);
+
+    expect(getParameterSpy).not.toHaveBeenCalled();
+    expect(pixelStoreSpy).toHaveBeenCalledWith(tracker.gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    expect(texParamSpy).toHaveBeenCalled();
+    expect(enableSpy).toHaveBeenCalledWith(tracker.gl.SCISSOR_TEST);
+    expect(disableSpy).toHaveBeenCalled();
+    expect(tracker.getErrorSpy).not.toHaveBeenCalled();
+
+    engine.destroy();
+  });
+
+  it('scheduleDoubleRafTask 严格延迟 2 个 requestAnimationFrame 帧执行且支持取消合并', () => {
+    const queue: Array<FrameRequestCallback | null> = [];
+    vi.stubGlobal(
+      'requestAnimationFrame',
+      vi.fn((cb: FrameRequestCallback) => {
+        queue.push(cb);
+        return queue.length;
+      }),
+    );
+    vi.stubGlobal(
+      'cancelAnimationFrame',
+      vi.fn((id: number) => {
+        if (id >= 1 && id <= queue.length) {
+          queue[id - 1] = null;
+        }
+      }),
+    );
+
+    try {
+      const firstCb = vi.fn();
+      const cancelFirst = scheduleDoubleRafTask(firstCb);
+      expect(firstCb).not.toHaveBeenCalled();
+
+      // 第 1 帧到来：尚未执行，应排入第 2 帧
+      const frame1 = queue[0];
+      expect(frame1).not.toBeNull();
+      frame1?.(16);
+      expect(firstCb).not.toHaveBeenCalled();
+
+      // 第 2 帧到来前取消：模拟连续明暗/主题切换合并
+      cancelFirst();
+      const frame2 = queue[1];
+      frame2?.(32);
+      expect(firstCb).not.toHaveBeenCalled();
+
+      // 重新调度并完整经过 2 帧：仅在第 2 帧执行一次
+      const coalescedCb = vi.fn();
+      scheduleDoubleRafTask(coalescedCb);
+      const qLenBefore = queue.length;
+      queue[qLenBefore - 1]?.(48);
+      expect(coalescedCb).not.toHaveBeenCalled();
+      queue[queue.length - 1]?.(64);
+      expect(coalescedCb).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

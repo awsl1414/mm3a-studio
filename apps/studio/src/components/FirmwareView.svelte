@@ -2,7 +2,6 @@
 import {
   AlertTriangle,
   ArrowRight,
-  Bluetooth,
   CheckCircle2,
   Clock,
   Cpu,
@@ -23,8 +22,9 @@ import {
   formatOtaPreflightCheckDetail,
   formatOtaStatusNotice,
 } from '../lib/i18n/ota-formatter';
-import { deviceStore, i18nStore, otaStore } from '../lib/stores';
+import { deviceStore, otaStore } from '../lib/stores';
 import { OTA_TARGET_PROFILE_IDS } from '../lib/stores/ota.svelte';
+import { useViewI18n } from '../lib/view-active-context';
 import {
   LiquidCardSelector,
   LiquidGlassSegment,
@@ -45,7 +45,8 @@ let fotFileInput = $state<HTMLInputElement | null>(null);
 let activeStep = $state<WizardStep>(1);
 let sourceMode = $state<FirmwareSourceMode>('import');
 
-let m = $derived(i18nStore.m);
+const viewI18n = useViewI18n();
+let m = $derived(viewI18n.m);
 let resolvedPlatform = $derived(deviceStore.extendedPlatform);
 let isMobileFormFactor = $derived(resolvedPlatform.formFactor === 'mobile');
 let isOtaLocked = $derived(
@@ -84,17 +85,17 @@ let fotErrorMessage = $derived(
         otaStore.fotCheck.errorCode,
         otaStore.fotCheck.sizeBytes,
         m,
-        (n) => i18nStore.formatNumber(n),
+        (n) => viewI18n.formatNumber(n),
         otaStore.fotCheck.actualProductId,
       )
     : null,
 );
 let otaCommandErrorMessage = $derived(
-  otaStore.lastError ? formatCommandError(otaStore.lastError, m, i18nStore.locale) : null,
+  otaStore.lastError ? formatCommandError(otaStore.lastError, m, viewI18n.locale) : null,
 );
 let statusMessage = $derived(
   otaStore.statusNotice
-    ? formatOtaStatusNotice(otaStore.statusNotice, m, (n) => i18nStore.formatNumber(n))
+    ? formatOtaStatusNotice(otaStore.statusNotice, m, (n) => viewI18n.formatNumber(n))
     : null,
 );
 let showProgressCard = $derived(
@@ -110,13 +111,13 @@ let step1SummaryText = $derived.by(() => {
   if (otaStore.inspectedPatch) {
     return m.firmware.builder.verifiedMeta(
       otaStore.inspectedPatch.detectedProfile,
-      i18nStore.formatNumber(otaStore.inspectedPatch.sizeBytes),
+      viewI18n.formatNumber(otaStore.inspectedPatch.sizeBytes),
       otaStore.inspectedPatch.romProductId,
       otaStore.inspectedPatch.bootTag,
     );
   }
   if (otaStore.fotCheck?.valid) {
-    return `${otaStore.fotCheck.fileName} · ${i18nStore.formatNumber(otaStore.fotCheck.sizeBytes)} B`;
+    return `${otaStore.fotCheck.fileName} · ${viewI18n.formatNumber(otaStore.fotCheck.sizeBytes)} B`;
   }
   return `${otaStore.selectedTarget} · ${m.firmware.flow.summaryNotReady}`;
 });
@@ -393,7 +394,7 @@ async function handleStartOta(): Promise<void> {
               <div class="min-w-0 flex-1 space-y-1">
                 <div class="flex flex-wrap items-center gap-2">
                   <span class="truncate font-mono text-studio-ink tabular-nums">
-                    {otaStore.fotCheck.fileName} ({i18nStore.formatNumber(otaStore.fotCheck.sizeBytes)} B)
+                    {otaStore.fotCheck.fileName} ({viewI18n.formatNumber(otaStore.fotCheck.sizeBytes)} B)
                   </span>
                   <span
                     class={`rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold ${
@@ -411,7 +412,7 @@ async function handleStartOta(): Promise<void> {
                   <p class="font-mono text-[11px] text-accent-cyan tabular-nums">
                     {m.firmware.builder.verifiedMeta(
                       otaStore.inspectedPatch.detectedProfile,
-                      i18nStore.formatNumber(otaStore.inspectedPatch.sizeBytes),
+                      viewI18n.formatNumber(otaStore.inspectedPatch.sizeBytes),
                       otaStore.inspectedPatch.romProductId,
                       otaStore.inspectedPatch.bootTag,
                     )}
@@ -421,8 +422,8 @@ async function handleStartOta(): Promise<void> {
             {:else}
               <p class="min-w-0 flex-1 text-studio-muted">
                 {m.firmware.step1.emptyPrompt(
-                  i18nStore.formatNumber(FOT_CONSTANTS.EXPECTED_SIZE),
-                  i18nStore.formatNumber(FOT_CONSTANTS.BLOCKS),
+                  viewI18n.formatNumber(FOT_CONSTANTS.EXPECTED_SIZE),
+                  viewI18n.formatNumber(FOT_CONSTANTS.BLOCKS),
                 )}
               </p>
             {/if}
@@ -435,7 +436,7 @@ async function handleStartOta(): Promise<void> {
                 isMobileFormFactor ? 'min-h-[44px] py-2' : 'py-1.5'
               }`}
             >
-              <Bluetooth class="h-3.5 w-3.5 text-accent-cyan" />
+              <FolderOpen class="h-3.5 w-3.5 text-accent-cyan" />
               <span>{m.firmware.step1.chooseFileButton}</span>
             </button>
           </div>
@@ -528,7 +529,7 @@ async function handleStartOta(): Promise<void> {
             <p class="font-mono text-[11px] text-accent-cyan tabular-nums">
               {m.firmware.builder.verifiedMeta(
                 otaStore.inspectedPatch.detectedProfile,
-                i18nStore.formatNumber(otaStore.inspectedPatch.sizeBytes),
+                viewI18n.formatNumber(otaStore.inspectedPatch.sizeBytes),
                 otaStore.inspectedPatch.romProductId,
                 otaStore.inspectedPatch.bootTag,
               )}
