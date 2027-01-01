@@ -47,13 +47,31 @@ export interface ReleaseAssetSlot {
   available: boolean;
 }
 
+export type ReleaseChannel = 'stable' | 'preview';
+
 export interface ReleaseManifestState {
   source: 'fallback' | 'github-api';
+  channel: ReleaseChannel;
   tagName: string | null;
   publishedAt: string | null;
   releaseUrl: string;
   changelogUrl: string;
   assets: Record<ReleaseAssetSlotId, ReleaseAssetSlot>;
+}
+
+export interface DualChannelReleaseState {
+  source: 'fallback' | 'github-api';
+  stable: ReleaseManifestState | null;
+  preview: ReleaseManifestState | null;
+  defaultChannel: ReleaseChannel;
+  hasNewerPreview: boolean;
+}
+
+export interface ParsedSemver {
+  major: number;
+  minor: number;
+  patch: number;
+  prerelease: readonly string[];
 }
 
 export interface GithubReleaseAsset {
@@ -111,15 +129,126 @@ function buildFallbackAssets(
   return Object.fromEntries(entries) as Record<ReleaseAssetSlotId, ReleaseAssetSlot>;
 }
 
+const STABLE_TAG_RE = /^v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
+const PREVIEW_TAG_RE = /^v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)-rc\.(?:[1-9]\d*)$/;
+const SEMVER_RE =
+  /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
+const NUMERIC_IDENT_RE = /^\d+$/;
+
+export function parseSemver(input: string): ParsedSemver | null {
+  const match = SEMVER_RE.exec(input.trim());
+  if (!match) {
+    return null;
+  }
+  const prerelease = match[4] ? match[4].split('.') : [];
+  // SemVer 2.0.0 禁止纯数字预发布标识符带前导零
+  if (prerelease.some((id) => NUMERIC_IDENT_RE.test(id) && id.length > 1 && id.startsWith('0'))) {
+    return null;
+  }
+  return {
+    major: Number(match[1]),
+    minor: Number(match[2]),
+    patch: Number(match[3]),
+    prerelease,
+  };
+}
+
+export function compareSemver(a: string, b: string): number {
+  const pa = parseSemver(a);
+  const pb = parseSemver(b);
+  if (!pa && !pb) {
+    return 0;
+  }
+  if (!pa) {
+    return -1;
+  }
+  if (!pb) {
+    return 1;
+  }
+  if (pa.major !== pb.major) {
+    return pa.major < pb.major ? -1 : 1;
+  }
+  if (pa.minor !== pb.minor) {
+    return pa.minor < pb.minor ? -1 : 1;
+  }
+  if (pa.patch !== pb.patch) {
+    return pa.patch < pb.patch ? -1 : 1;
+  }
+  const aPre = pa.prerelease;
+  const bPre = pb.prerelease;
+  if (aPre.length === 0 && bPre.length === 0) {
+    return 0;
+  }
+  if (aPre.length === 0) {
+    return 1;
+  }
+  if (bPre.length === 0) {
+    return -1;
+  }
+  const len = Math.min(aPre.length, bPre.length);
+  for (let i = 0; i < len; i++) {
+    const idA = aPre[i] ?? '';
+    const idB = bPre[i] ?? '';
+    if (idA === idB) {
+      continue;
+    }
+    const numA = NUMERIC_IDENT_RE.test(idA);
+    const numB = NUMERIC_IDENT_RE.test(idB);
+    if (numA && numB) {
+      return Number(idA) < Number(idB) ? -1 : 1;
+    }
+    if (numA !== numB) {
+      return numA ? -1 : 1;
+    }
+    return idA < idB ? -1 : 1;
+  }
+  if (aPre.length === bPre.length) {
+    return 0;
+  }
+  return aPre.length < bPre.length ? -1 : 1;
+}
+
+export function isStableReleaseTag(tag: string | null | undefined): boolean {
+  return typeof tag === 'string' && STABLE_TAG_RE.test(tag.trim());
+}
+
+export function isPreviewReleaseTag(tag: string | null | undefined): boolean {
+  return typeof tag === 'string' && PREVIEW_TAG_RE.test(tag.trim());
+}
+
 export function createFallbackReleaseManifest(tag = 'latest'): ReleaseManifestState {
   return {
     source: 'fallback',
+    channel: 'stable',
     tagName: null,
     publishedAt: null,
     releaseUrl: RELEASES_URL,
     changelogUrl: RELEASES_ALL_URL,
     assets: buildFallbackAssets(tag, RELEASES_URL),
   };
+}
+
+export function createFallbackDualChannelState(): DualChannelReleaseState {
+  return {
+    source: 'fallback',
+    stable: null,
+    preview: null,
+    defaultChannel: 'stable',
+    hasNewerPreview: false,
+  };
+}
+
+export function getActiveReleaseManifest(
+  state: DualChannelReleaseState,
+  channel: ReleaseChannel,
+): ReleaseManifestState {
+  if (channel === 'preview' && state.preview) {
+    return state.preview;
+  }
+  if (channel === 'stable' && state.stable) {
+    return state.stable;
+  }
+  return state.stable ?? state.preview ?? createFallbackReleaseManifest();
 }
 
 export function resolveRecommendedSlotId(
@@ -261,8 +390,11 @@ export function formatBytes(bytes: number | null): string | null {
 
 export function hydrateReleaseManifestFromPayload(
   payload: GithubReleasePayload,
+  channelOverride?: ReleaseChannel,
 ): ReleaseManifestState {
   const tagName = payload.tag_name?.trim() || null;
+  const channel: ReleaseChannel =
+    channelOverride ?? (payload.prerelease || isPreviewReleaseTag(tagName) ? 'preview' : 'stable');
   const releaseUrl = payload.html_url || RELEASES_URL;
   const fallbackAssets = buildFallbackAssets(tagName ?? 'latest', releaseUrl);
   const list = Array.isArray(payload.assets) ? payload.assets : [];
@@ -287,6 +419,7 @@ export function hydrateReleaseManifestFromPayload(
 
   return {
     source: 'github-api',
+    channel,
     tagName,
     publishedAt: payload.published_at ? payload.published_at.slice(0, 10) : null,
     releaseUrl,
@@ -398,43 +531,140 @@ export function hydrateReleaseManifestFromPayload(
   };
 }
 
-export async function fetchLatestReleaseManifest(
+function pickHighestRelease(
+  releases: readonly GithubReleasePayload[],
+  predicate: (item: GithubReleasePayload, tag: string) => boolean,
+): GithubReleasePayload | null {
+  let best: GithubReleasePayload | null = null;
+  let bestTag = '';
+
+  for (const item of releases) {
+    if (!item || typeof item !== 'object' || item.draft) {
+      continue;
+    }
+    const tag = item.tag_name?.trim();
+    if (!tag || !predicate(item, tag)) {
+      continue;
+    }
+    if (!best || compareSemver(tag, bestTag) > 0) {
+      best = item;
+      bestTag = tag;
+    }
+  }
+
+  return best;
+}
+
+export function resolveDualChannelReleases(
+  releases: readonly GithubReleasePayload[],
+): DualChannelReleaseState {
+  const bestStable = pickHighestRelease(
+    releases,
+    (item, tag) => !item.prerelease && isStableReleaseTag(tag),
+  );
+  const bestPreview = pickHighestRelease(
+    releases,
+    (item, tag) => Boolean(item.prerelease) && isPreviewReleaseTag(tag),
+  );
+
+  const stable = bestStable ? hydrateReleaseManifestFromPayload(bestStable, 'stable') : null;
+  const preview = bestPreview ? hydrateReleaseManifestFromPayload(bestPreview, 'preview') : null;
+
+  if (!stable && !preview) {
+    return createFallbackDualChannelState();
+  }
+
+  // 仅有预览版时直接激活 preview，不展示不存在的稳定版占位链接。
+  if (!stable && preview) {
+    return {
+      source: 'github-api',
+      stable: null,
+      preview,
+      defaultChannel: 'preview',
+      hasNewerPreview: false,
+    };
+  }
+
+  const hasNewerPreview = Boolean(
+    stable?.tagName && preview?.tagName && compareSemver(preview.tagName, stable.tagName) > 0,
+  );
+
+  return {
+    source: 'github-api',
+    stable,
+    preview,
+    defaultChannel: 'stable',
+    hasNewerPreview,
+  };
+}
+
+export async function fetchDualChannelReleases(
   signal?: AbortSignal,
-): Promise<ReleaseManifestState | null> {
+): Promise<DualChannelReleaseState | null> {
   const headers = {
     Accept: 'application/vnd.github+json',
   };
 
   try {
-    const response = await fetch(RELEASES_API_URL, { headers, signal });
-    if (response.ok) {
-      const payload = (await response.json()) as GithubReleasePayload;
-      if (payload && typeof payload === 'object' && !payload.draft && payload.tag_name) {
-        return hydrateReleaseManifestFromPayload(payload);
+    let previewCandidate: GithubReleasePayload | null = null;
+    let shouldFallbackLatest = false;
+
+    const listResponse = await fetch(RELEASES_LIST_API_URL, { headers, signal });
+    if (listResponse.ok) {
+      const list = (await listResponse.json()) as unknown;
+      if (Array.isArray(list)) {
+        const items = list as GithubReleasePayload[];
+        const resolved = resolveDualChannelReleases(items);
+        if (resolved.source === 'github-api' && (resolved.stable || items.length < 20)) {
+          return resolved;
+        }
+        // 前 20 条均为预览版或无稳定版时，额外请求 /releases/latest 补齐最新稳定版。
+        if (items.length >= 20 && !resolved.stable) {
+          previewCandidate = pickHighestRelease(
+            items,
+            (item, tag) => Boolean(item.prerelease) && isPreviewReleaseTag(tag),
+          );
+          shouldFallbackLatest = true;
+        } else {
+          return null;
+        }
+      } else {
+        shouldFallbackLatest = true;
+      }
+    } else {
+      shouldFallbackLatest = true;
+    }
+
+    if (shouldFallbackLatest) {
+      const latestResponse = await fetch(RELEASES_API_URL, { headers, signal });
+      if (latestResponse.ok) {
+        const payload = (await latestResponse.json()) as GithubReleasePayload;
+        const candidates = previewCandidate ? [payload, previewCandidate] : [payload];
+        const resolved = resolveDualChannelReleases(candidates);
+        if (resolved.source === 'github-api') {
+          return resolved;
+        }
+      }
+      if (previewCandidate) {
+        const resolved = resolveDualChannelReleases([previewCandidate]);
+        if (resolved.source === 'github-api') {
+          return resolved;
+        }
       }
     }
 
-    // 仅存在 Pre-release 时 /releases/latest 返回 404，自动回退拉取最新非草稿发行版。
-    const listResponse = await fetch(RELEASES_LIST_API_URL, { headers, signal });
-    if (!listResponse.ok) {
-      return null;
-    }
-    const list = (await listResponse.json()) as unknown;
-    if (!Array.isArray(list)) {
-      return null;
-    }
-    const latest = list.find(
-      (item): item is GithubReleasePayload =>
-        Boolean(item) &&
-        typeof item === 'object' &&
-        !(item as GithubReleasePayload).draft &&
-        Boolean((item as GithubReleasePayload).tag_name),
-    );
-    if (!latest) {
-      return null;
-    }
-    return hydrateReleaseManifestFromPayload(latest);
+    return null;
   } catch {
     return null;
   }
+}
+
+export async function fetchLatestReleaseManifest(
+  signal?: AbortSignal,
+): Promise<ReleaseManifestState | null> {
+  const dual = await fetchDualChannelReleases(signal);
+  if (!dual) {
+    return null;
+  }
+  return getActiveReleaseManifest(dual, dual.defaultChannel);
 }

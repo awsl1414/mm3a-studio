@@ -17,6 +17,16 @@ interface Props {
 let { manifest }: Props = $props();
 let copiedKey = $state<'sha-unix' | 'sha-win' | null>(null);
 let isZh = $derived(siteState.locale === 'zh-CN');
+let isPreview = $derived(manifest.source === 'github-api' && manifest.channel === 'preview');
+let summarySuffix = $derived.by(() => {
+  if (!manifest.tagName) {
+    return isZh ? '18 项' : '18 files';
+  }
+  const channelLabel = isPreview ? (isZh ? '预览版' : 'Preview') : isZh ? '稳定版' : 'Stable';
+  return isZh
+    ? `18 项 · ${channelLabel} ${manifest.tagName}`
+    : `18 files · ${channelLabel} ${manifest.tagName}`;
+});
 
 let catalogRows = $derived(
   RELEASE_ASSET_CATALOG.map((row) => ({
@@ -51,8 +61,8 @@ async function copyCmd(content: string, key: 'sha-unix' | 'sha-win') {
       <ShieldCheck size={16} aria-hidden="true" class="text-[var(--safe)]" />
       <span>
         {isZh
-          ? 'SHA-256 校验命令与全部发行包直链总表（18 项）'
-          : 'SHA-256 verification & full release asset table (18 files)'}
+          ? `SHA-256 校验命令与全部发行包直链总表（${summarySuffix}）`
+          : `SHA-256 verification & full release asset table (${summarySuffix})`}
       </span>
     </span>
     <span class="release-chevron inline-flex shrink-0" aria-hidden="true">
@@ -67,6 +77,13 @@ async function copyCmd(content: string, key: 'sha-unix' | 'sha-win') {
           <span class="font-semibold text-[var(--ink)]">
             {isZh ? '完整性校验清单' : 'Integrity Checksums'}
           </span>
+          {#if isPreview && manifest.tagName}
+            <span
+              class="font-metrology rounded-full border border-[color-mix(in_srgb,var(--caution)_28%,transparent)] bg-[var(--caution-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--caution)]"
+            >
+              {isZh ? `预览版 · ${manifest.tagName}` : `Preview · ${manifest.tagName}`}
+            </span>
+          {/if}
           <a
             href={manifest.assets.checksums.downloadUrl}
             target="_blank"

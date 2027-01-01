@@ -15,7 +15,7 @@ export const RELEASES_URL = 'https://github.com/awsl1414/mm3a-studio/releases/la
 export const RELEASES_ALL_URL = 'https://github.com/awsl1414/mm3a-studio/releases';
 export const RELEASES_API_URL = 'https://api.github.com/repos/awsl1414/mm3a-studio/releases/latest';
 export const RELEASES_LIST_API_URL =
-  'https://api.github.com/repos/awsl1414/mm3a-studio/releases?per_page=1';
+  'https://api.github.com/repos/awsl1414/mm3a-studio/releases?per_page=20';
 export const MOONDROP_HUB_URL = 'https://hub.moondroplab.tech';
 export const DOCS_SPEC_URL =
   'https://github.com/awsl1414/mm3a-studio/blob/main/docs/HARDWARE_PROTOCOL_SPEC.md';

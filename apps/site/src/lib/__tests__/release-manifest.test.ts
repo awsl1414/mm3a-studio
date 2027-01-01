@@ -2,24 +2,95 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   ALL_ASSET_SLOT_IDS,
+  compareSemver,
+  createFallbackDualChannelState,
   createFallbackReleaseManifest,
+  fetchDualChannelReleases,
   formatBytes,
   type GithubReleaseAsset,
+  type GithubReleasePayload,
+  getActiveReleaseManifest,
   hydrateReleaseManifestFromPayload,
+  isPreviewReleaseTag,
+  isStableReleaseTag,
+  parseSemver,
   type ReleaseAssetSlotId,
   resolveCliSlotId,
   resolveDefaultCliArch,
+  resolveDualChannelReleases,
   resolveLinuxSlotId,
   resolveRecommendedSlotId,
   resolveWindowsSlotId,
 } from '../release-manifest.ts';
 
-function makeAsset(name: string, size = 12_345_678, digest?: string): GithubReleaseAsset {
+function makeAsset(
+  name: string,
+  size = 12_345_678,
+  digest?: string,
+  tag = 'v1.0.0',
+): GithubReleaseAsset {
   return {
     name,
-    browser_download_url: `https://github.com/awsl1414/mm3a-studio/releases/download/v1.0.0/${name}`,
+    browser_download_url: `https://github.com/awsl1414/mm3a-studio/releases/download/${tag}/${name}`,
     size,
     digest: digest ?? null,
+  };
+}
+
+function makeFullAssetSet(tag: string, digest?: string): GithubReleaseAsset[] {
+  return [
+    makeAsset(`MM3A-Studio-${tag}-aarch64.dmg.sig`, 512, undefined, tag),
+    makeAsset(`MM3A-Studio-${tag}-aarch64.app.tar.gz`, 18_000_000, undefined, tag),
+    makeAsset(`MM3A-Studio-${tag}-aarch64.app.tar.gz.sig`, 512, undefined, tag),
+    makeAsset(`MM3A-Studio-${tag}-x64-setup.exe.sig`, 512, undefined, tag),
+    makeAsset(`MM3A-Studio-${tag}-amd64.AppImage.sig`, 512, undefined, tag),
+    makeAsset(`MM3A-Studio-${tag}-arm64.AppImage.sig`, 512, undefined, tag),
+    makeAsset(`MM3A-Studio-${tag}-x86_64.pkg.tar.zst.sig`, 512, undefined, tag),
+    makeAsset(`MM3A-Studio-${tag}-aarch64.pkg.tar.zst.sig`, 512, undefined, tag),
+    makeAsset('latest.json', 2048, undefined, tag),
+    makeAsset(
+      `MM3A-Studio-${tag}-aarch64.dmg`,
+      18_200_000,
+      digest ? `sha256:${digest}` : undefined,
+      tag,
+    ),
+    makeAsset(`MM3A-Studio-${tag}-x64-setup.exe`, 15_400_000, undefined, tag),
+    makeAsset(`MM3A-Studio-${tag}-x64.msi`, 16_100_000, undefined, tag),
+    makeAsset(`MM3A-Studio-${tag}-amd64.AppImage`, 24_800_000, undefined, tag),
+    makeAsset(`MM3A-Studio-${tag}-amd64.deb`, 14_200_000, undefined, tag),
+    makeAsset(`MM3A-Studio-${tag}-x86_64.pkg.tar.zst`, 13_900_000, undefined, tag),
+    makeAsset(`MM3A-Studio-${tag}-x86_64.rpm`, 14_500_000, undefined, tag),
+    makeAsset(`MM3A-Studio-${tag}-arm64.AppImage`, 23_900_000, undefined, tag),
+    makeAsset(`MM3A-Studio-${tag}-arm64.deb`, 13_700_000, undefined, tag),
+    makeAsset(`MM3A-Studio-${tag}-aarch64.pkg.tar.zst`, 13_400_000, undefined, tag),
+    makeAsset(`MM3A-Studio-${tag}-aarch64.rpm`, 14_000_000, undefined, tag),
+    makeAsset(`MM3A-Studio-${tag}-arm64-v8a.apk`, 19_600_000, undefined, tag),
+    makeAsset(`MM3A-Studio-${tag}-ios-unsigned.ipa`, 17_100_000, undefined, tag),
+    makeAsset(`MM3A-Studio-${tag}-ios.ipa`, 17_300_000, undefined, tag),
+    makeAsset(`mm3a-cli-${tag}-macos-aarch64.tar.gz`, 5_200_000, undefined, tag),
+    makeAsset(`mm3a-cli-${tag}-windows-x64.zip`, 5_800_000, undefined, tag),
+    makeAsset(`mm3a-cli-${tag}-linux-x86_64.tar.gz`, 5_400_000, undefined, tag),
+    makeAsset(`mm3a-cli-${tag}-linux-aarch64.tar.gz`, 5_300_000, undefined, tag),
+    makeAsset('SHA256SUMS.txt', 2_048, undefined, tag),
+  ];
+}
+
+function makeReleasePayload(
+  tag: string,
+  options: {
+    prerelease?: boolean;
+    draft?: boolean;
+    publishedAt?: string;
+    assets?: GithubReleaseAsset[];
+  } = {},
+): GithubReleasePayload {
+  return {
+    tag_name: tag,
+    prerelease: options.prerelease ?? false,
+    draft: options.draft ?? false,
+    published_at: options.publishedAt ?? '2026-08-15T10:30:00Z',
+    html_url: `https://github.com/awsl1414/mm3a-studio/releases/tag/${tag}`,
+    assets: options.assets ?? makeFullAssetSet(tag),
   };
 }
 
@@ -203,5 +274,179 @@ describe('release-manifest 18-slot hydration engine', () => {
     assert.equal(formatBytes(null), null);
     assert.equal(formatBytes(512 * 1024), '512 KB');
     assert.equal(formatBytes(18 * 1024 * 1024), '18.0 MB');
+  });
+});
+
+describe('dual-channel SemVer & release state resolver', () => {
+  it('orders strict SemVer prerelease and stable versions accurately', () => {
+    const ordered = ['1.0.0-rc.1', '1.0.0-rc.2', '1.0.0-rc.10', '1.0.0', '1.1.0-rc.1'];
+    const shuffled = ['1.1.0-rc.1', '1.0.0-rc.10', '1.0.0', '1.0.0-rc.1', '1.0.0-rc.2'];
+    assert.deepEqual([...shuffled].sort(compareSemver), ordered);
+
+    for (let i = 0; i < ordered.length - 1; i++) {
+      const a = ordered[i] ?? '';
+      const b = ordered[i + 1] ?? '';
+      assert.equal(compareSemver(a, b), -1, `${a} should be < ${b}`);
+      assert.equal(compareSemver(`v${a}`, `v${b}`), -1, `v${a} should be < v${b}`);
+      assert.equal(compareSemver(b, a), 1, `${b} should be > ${a}`);
+    }
+
+    assert.equal(compareSemver('v1.0.0+build.1', '1.0.0+build.2'), 0);
+    assert.equal(parseSemver('v1.0.0-rc.01'), null);
+    assert.equal(parseSemver('invalid'), null);
+  });
+
+  it('strictly accepts only vX.Y.Z for stable and vX.Y.Z-rc.N for preview', () => {
+    assert.equal(isStableReleaseTag('v1.0.0'), true);
+    assert.equal(isStableReleaseTag('v2.10.3'), true);
+    assert.equal(isStableReleaseTag('1.0.0'), false);
+    assert.equal(isStableReleaseTag('v1.0.0-rc.1'), false);
+
+    assert.equal(isPreviewReleaseTag('v1.0.0-rc.1'), true);
+    assert.equal(isPreviewReleaseTag('v1.0.0-rc.10'), true);
+    assert.equal(isPreviewReleaseTag('v1.1.0-rc.2'), true);
+    assert.equal(isPreviewReleaseTag('v1.0.0-rc.0'), false);
+    assert.equal(isPreviewReleaseTag('v1.0.0-rc.01'), false);
+    assert.equal(isPreviewReleaseTag('v1.0.0'), false);
+    assert.equal(isPreviewReleaseTag('v1.0.0-alpha.1'), false);
+    assert.equal(isPreviewReleaseTag('v1.0.0-beta.1'), false);
+  });
+
+  it('handles Scenario 1: stable + newer preview enables toggle capsule and defaults to stable', () => {
+    const state = resolveDualChannelReleases([
+      makeReleasePayload('v2.0.0', { draft: true }),
+      makeReleasePayload('v1.0.0-rc.2', { prerelease: true }),
+      makeReleasePayload('v1.0.0', { prerelease: false }),
+      makeReleasePayload('v1.1.0-rc.1', { prerelease: true }),
+      makeReleasePayload('v1.0.0-rc.10', { prerelease: true }),
+    ]);
+
+    assert.equal(state.source, 'github-api');
+    assert.equal(state.defaultChannel, 'stable');
+    assert.equal(state.hasNewerPreview, true);
+    assert.equal(state.stable?.tagName, 'v1.0.0');
+    assert.equal(state.stable?.channel, 'stable');
+    assert.equal(state.preview?.tagName, 'v1.1.0-rc.1');
+    assert.equal(state.preview?.channel, 'preview');
+
+    assert.equal(getActiveReleaseManifest(state, 'stable').tagName, 'v1.0.0');
+    assert.equal(getActiveReleaseManifest(state, 'preview').tagName, 'v1.1.0-rc.1');
+  });
+
+  it('handles Scenario 2: stable ahead of preview hides toggle capsule', () => {
+    const state = resolveDualChannelReleases([
+      makeReleasePayload('v1.0.0', { prerelease: false }),
+      makeReleasePayload('v1.0.0-rc.10', { prerelease: true }),
+      makeReleasePayload('v1.0.0-rc.2', { prerelease: true }),
+      makeReleasePayload('v1.0.0-rc.1', { prerelease: true }),
+    ]);
+
+    assert.equal(state.source, 'github-api');
+    assert.equal(state.defaultChannel, 'stable');
+    assert.equal(state.hasNewerPreview, false);
+    assert.equal(state.stable?.tagName, 'v1.0.0');
+    assert.equal(state.preview?.tagName, 'v1.0.0-rc.10');
+  });
+
+  it('handles Scenario 3: preview-only v1.0.0-rc.1 activates preview and hydrates all 18 slots', () => {
+    const digest = 'b'.repeat(64);
+    const state = resolveDualChannelReleases([
+      makeReleasePayload('v1.0.0-rc.1', {
+        prerelease: true,
+        assets: makeFullAssetSet('v1.0.0-rc.1', digest),
+      }),
+    ]);
+
+    assert.equal(state.source, 'github-api');
+    assert.equal(state.stable, null);
+    assert.equal(state.defaultChannel, 'preview');
+    assert.equal(state.hasNewerPreview, false);
+    assert.equal(state.preview?.tagName, 'v1.0.0-rc.1');
+    assert.equal(state.preview?.channel, 'preview');
+
+    const active = getActiveReleaseManifest(state, state.defaultChannel);
+    assert.equal(active.tagName, 'v1.0.0-rc.1');
+    assert.equal(active.channel, 'preview');
+    assert.equal(active.assets['macos-arm64-dmg'].sha256, digest);
+
+    for (const slotId of ALL_ASSET_SLOT_IDS) {
+      const slot = active.assets[slotId];
+      assert.equal(slot.available, true, `slot ${slotId} should be hydrated for v1.0.0-rc.1`);
+      assert.ok(
+        slot.downloadUrl.includes('/releases/download/v1.0.0-rc.1/'),
+        `slot ${slotId} URL should point to v1.0.0-rc.1`,
+      );
+    }
+  });
+
+  it('handles Scenario 4: empty, draft, or non-rc tags remain on fallback state', () => {
+    const fallback = createFallbackDualChannelState();
+    assert.equal(fallback.source, 'fallback');
+    assert.equal(fallback.defaultChannel, 'stable');
+    assert.equal(fallback.hasNewerPreview, false);
+
+    const empty = resolveDualChannelReleases([]);
+    assert.deepEqual(empty, fallback);
+
+    const filtered = resolveDualChannelReleases([
+      makeReleasePayload('v1.0.0', { draft: true }),
+      makeReleasePayload('v1.0.0-alpha.1', { prerelease: true }),
+      makeReleasePayload('v1.0.0-beta.2', { prerelease: true }),
+      makeReleasePayload('v1.0.0-rc.1', { prerelease: false }),
+    ]);
+    assert.deepEqual(filtered, fallback);
+  });
+
+  it('fetches dual-channel releases in a single list call and fails silently when offline', async () => {
+    const originalFetch = globalThis.fetch;
+    const requestedUrls: string[] = [];
+
+    try {
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        requestedUrls.push(String(input));
+        return new Response(
+          JSON.stringify([makeReleasePayload('v1.0.0-rc.1', { prerelease: true })]),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }) as typeof fetch;
+
+      const result = await fetchDualChannelReleases();
+      assert.equal(requestedUrls.length, 1);
+      assert.ok(requestedUrls[0]?.includes('per_page=20'));
+      assert.equal(result?.defaultChannel, 'preview');
+      assert.equal(result?.preview?.tagName, 'v1.0.0-rc.1');
+
+      // 模拟离线 / 限流：静默返回 null，零异常抛出
+      globalThis.fetch = (async () => {
+        throw new TypeError('network down');
+      }) as typeof fetch;
+      assert.equal(await fetchDualChannelReleases(), null);
+
+      globalThis.fetch = (async () => new Response('rate limit', { status: 403 })) as typeof fetch;
+      assert.equal(await fetchDualChannelReleases(), null);
+
+      // 模拟前 20 条均为预览版时回退 /releases/latest 合并稳定版
+      requestedUrls.length = 0;
+      const twentyPreviews = Array.from({ length: 20 }, (_, i) =>
+        makeReleasePayload(`v1.1.0-rc.${i + 1}`, { prerelease: true }),
+      );
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        const url = String(input);
+        requestedUrls.push(url);
+        if (url.includes('per_page=20')) {
+          return new Response(JSON.stringify(twentyPreviews), { status: 200 });
+        }
+        return new Response(JSON.stringify(makeReleasePayload('v1.0.0')), { status: 200 });
+      }) as typeof fetch;
+
+      const merged = await fetchDualChannelReleases();
+      assert.equal(requestedUrls.length, 2);
+      assert.equal(merged?.defaultChannel, 'stable');
+      assert.equal(merged?.hasNewerPreview, true);
+      assert.equal(merged?.stable?.tagName, 'v1.0.0');
+      assert.equal(merged?.preview?.tagName, 'v1.1.0-rc.20');
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 });

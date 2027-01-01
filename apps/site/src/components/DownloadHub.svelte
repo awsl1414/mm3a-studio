@@ -2,10 +2,12 @@
 import { ArrowDownToLine, ArrowUpRight, Check, Copy, Cpu, RefreshCw } from '@lucide/svelte';
 import { HOMEBREW_CASK_SNIPPET } from '../lib/download-catalog';
 import {
-  createFallbackReleaseManifest,
-  fetchLatestReleaseManifest,
+  createFallbackDualChannelState,
+  type DualChannelReleaseState,
+  fetchDualChannelReleases,
   formatBytes,
-  type ReleaseManifestState,
+  getActiveReleaseManifest,
+  type ReleaseChannel,
   resolveRecommendedSlotId,
 } from '../lib/release-manifest';
 import { RELEASES_ALL_URL } from '../lib/site-data';
@@ -13,14 +15,49 @@ import { scrollReveal, spotlightCard } from '../lib/site-motion';
 import { siteState } from '../lib/site-state.svelte';
 import DownloadManifestDetails from './DownloadManifestDetails.svelte';
 import DownloadOsWorkbench from './DownloadOsWorkbench.svelte';
+import SiteSpringSegment, { type SpringSegmentOption } from './ui/SiteSpringSegment.svelte';
 import SiteTactileButton from './ui/SiteTactileButton.svelte';
 
-let manifest = $state<ReleaseManifestState>(createFallbackReleaseManifest());
+let dualState = $state<DualChannelReleaseState>(createFallbackDualChannelState());
+let activeChannel = $state<ReleaseChannel>('stable');
 let checkingRelease = $state(false);
 let checkFeedback = $state<'idle' | 'hydrated' | 'fallback'>('idle');
 let copiedHeroBrew = $state(false);
 
 let isZh = $derived(siteState.locale === 'zh-CN');
+let manifest = $derived(getActiveReleaseManifest(dualState, activeChannel));
+let isPreviewChannel = $derived(manifest.source === 'github-api' && manifest.channel === 'preview');
+
+let channelOptions = $derived<readonly SpringSegmentOption<ReleaseChannel>[]>([
+  { value: 'stable', label: isZh ? '稳定版' : 'Stable' },
+  { value: 'preview', label: isZh ? '预览版' : 'Preview' },
+]);
+
+let previewBadgeText = $derived(
+  manifest.tagName
+    ? isZh
+      ? `预览版 · ${manifest.tagName}`
+      : `Preview · ${manifest.tagName}`
+    : isZh
+      ? '预览版'
+      : 'Preview',
+);
+
+$effect(() => {
+  const controller = new AbortController();
+  void (async () => {
+    const hydrated = await fetchDualChannelReleases(controller.signal);
+    if (controller.signal.aborted || !hydrated) {
+      return;
+    }
+    dualState = hydrated;
+    activeChannel = hydrated.defaultChannel;
+    checkFeedback = 'hydrated';
+  })();
+  return () => {
+    controller.abort();
+  };
+});
 
 let recommendedSlotId = $derived(
   resolveRecommendedSlotId(siteState.visitorPlatform, siteState.visitorArch),
@@ -84,10 +121,15 @@ async function refreshFromGithubReleases() {
     return;
   }
   checkingRelease = true;
-  const hydrated = await fetchLatestReleaseManifest();
+  const hydrated = await fetchDualChannelReleases();
   checkingRelease = false;
   if (hydrated) {
-    manifest = hydrated;
+    const keepPreview =
+      activeChannel === 'preview' &&
+      Boolean(hydrated.preview) &&
+      (hydrated.hasNewerPreview || !hydrated.stable);
+    dualState = hydrated;
+    activeChannel = keepPreview ? 'preview' : hydrated.defaultChannel;
     checkFeedback = 'hydrated';
   } else {
     checkFeedback = 'fallback';
@@ -114,12 +156,25 @@ async function copyHeroBrew() {
       class="flex flex-col justify-between gap-4 sm:flex-row sm:items-end"
       {@attach scrollReveal({ delayMs: 0 })}
     >
-      <div>
-        <h2 class="text-2xl font-bold tracking-tight text-[var(--ink)] sm:text-[2.25rem]">
-          {isZh ? '免费下载' : 'Download'}
-        </h2>
+      <div class="min-w-0">
+        <div class="flex flex-wrap items-center gap-2.5">
+          <h2 class="text-2xl font-bold tracking-tight text-[var(--ink)] sm:text-[2.25rem]">
+            {isZh ? '免费下载' : 'Download'}
+          </h2>
+          {#if isPreviewChannel}
+            <span
+              class="font-metrology inline-flex items-center rounded-full border border-[color-mix(in_srgb,var(--caution)_28%,transparent)] bg-[var(--caution-soft)] px-2.5 py-0.5 text-xs font-semibold text-[var(--caution)]"
+            >
+              {previewBadgeText}
+            </span>
+          {/if}
+        </div>
         <p class="mt-2.5 text-base text-[var(--ink-secondary)]">
-          {#if manifest.tagName}
+          {#if isPreviewChannel && manifest.tagName}
+            {isZh
+              ? `当前为预览版 ${manifest.tagName}${manifest.publishedAt ? ` · ${manifest.publishedAt}` : ''}（基于 dev 分支构建，提前体验候选特性），桌面端可在「设置 → 应用更新」开启「接收预览版更新」。`
+              : `Preview ${manifest.tagName}${manifest.publishedAt ? ` · ${manifest.publishedAt}` : ''}, built from dev for early access to candidate features. On desktop, enable "Receive preview updates" in Settings → Updates.`}
+          {:else if manifest.tagName}
             {isZh
               ? `当前版本 ${manifest.tagName}${manifest.publishedAt ? ` · ${manifest.publishedAt}` : ''}，经 GitHub Releases 透明分发。`
               : `Version ${manifest.tagName}${manifest.publishedAt ? ` · ${manifest.publishedAt}` : ''} via GitHub Releases.`}
@@ -136,6 +191,27 @@ async function copyHeroBrew() {
       </div>
 
       <div class="flex shrink-0 flex-wrap items-center gap-2">
+        {#if dualState.hasNewerPreview}
+          <SiteSpringSegment
+            options={channelOptions}
+            value={activeChannel}
+            onchange={(next) => (activeChannel = next)}
+            role="radiogroup"
+            variant="glass"
+            layout="row"
+            radius="var(--r-pill)"
+            ariaLabel={isZh ? '选择下载通道' : 'Select release channel'}
+            containerClass="gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] p-1"
+            itemClass="whitespace-nowrap rounded-full px-3 py-1 text-xs font-medium"
+          >
+            {#snippet item(opt, active)}
+              <span class={['relative z-10', active ? 'font-semibold text-[var(--ink)]' : 'text-[var(--ink-secondary)]']}>
+                {opt.label}
+              </span>
+            {/snippet}
+          </SiteSpringSegment>
+        {/if}
+
         <SiteTactileButton
           variant="secondary"
           size="sm"
@@ -186,6 +262,13 @@ async function copyHeroBrew() {
             >
               {isZh ? '为你推荐' : 'Recommended'}
             </span>
+            {#if isPreviewChannel}
+              <span
+                class="font-metrology rounded-full border border-[color-mix(in_srgb,var(--caution)_28%,transparent)] bg-[var(--caution-soft)] px-2.5 py-0.5 text-xs font-semibold text-[var(--caution)]"
+              >
+                {previewBadgeText}
+              </span>
+            {/if}
             <span
               class="font-metrology inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 py-0.5 text-xs font-medium text-[var(--ink-secondary)]"
             >
@@ -223,7 +306,7 @@ async function copyHeroBrew() {
             <span>{isZh ? `立即下载 ${recommendedMeta.osLabel} 版` : `Download for ${recommendedMeta.osLabel}`}</span>
           </SiteTactileButton>
 
-          {#if siteState.visitorPlatform === 'macos'}
+          {#if siteState.visitorPlatform === 'macos' && !isPreviewChannel}
             <SiteTactileButton
               variant="secondary"
               size="lg"

@@ -64,6 +64,7 @@ $effect(() => {
 });
 
 let isZh = $derived(siteState.locale === 'zh-CN');
+let isPreview = $derived(manifest.source === 'github-api' && manifest.channel === 'preview');
 
 let osTabOptions = $derived<readonly SpringSegmentOption<DownloadTabId>[]>([
   { value: 'macos', label: 'macOS' },
@@ -110,11 +111,17 @@ let linuxInstallHint = $derived.by(() => {
   switch (linuxFormat) {
     case 'pacman':
       return {
-        label: isZh ? 'Arch Linux / Manjaro 本地安装命令' : 'Install on Arch Linux / Manjaro',
+        label: isPreview
+          ? isZh
+            ? 'Arch Linux / Manjaro 本地安装命令（预览版）'
+            : 'Install preview on Arch Linux / Manjaro'
+          : isZh
+            ? 'Arch Linux / Manjaro 本地安装命令'
+            : 'Install on Arch Linux / Manjaro',
         cmd: `sudo pacman -U ./${file}`,
         note: isZh
-          ? '安装时自动配置免 Root USB 权限规则，支持 Arch 与 Arch ARM。'
-          : 'Configures rootless USB rules automatically for Arch and Arch ARM.',
+          ? '安装时自动配置免 Root USB 权限规则，支持 Arch 与 Arch ARM。AUR 双通道：正式版 mm3a-studio-bin，预览版 mm3a-studio-pre-bin。'
+          : 'Configures rootless USB rules for Arch and Arch ARM. AUR packages: mm3a-studio-bin (stable) and mm3a-studio-pre-bin (preview).',
       };
     case 'deb':
       return {
@@ -263,7 +270,7 @@ function sizeText(sizeBytes: number | null): string {
 
         <div class="flex flex-col justify-between gap-3 border-t border-[var(--border-subtle)] pt-4 sm:flex-row sm:items-center">
           <div class="min-w-0 flex-1">
-            <div class="flex items-center gap-2 text-xs font-medium text-[var(--ink)]">
+            <div class="flex flex-wrap items-center gap-2 text-xs font-medium text-[var(--ink)]">
               <span>{isZh ? 'Homebrew Cask 一键安装' : 'Install via Homebrew Cask'}</span>
               <a
                 href={HOMEBREW_TAP_URL}
@@ -274,6 +281,11 @@ function sizeText(sizeBytes: number | null): string {
                 <span>awsl1414/tap</span>
                 <ArrowUpRight size={11} aria-hidden="true" />
               </a>
+              {#if isPreview}
+                <span class="text-[11px] font-normal text-[var(--ink-muted)]">
+                  {isZh ? '仅同步稳定版，预览版请下载上方 DMG' : 'Stable only; use the DMG above for preview'}
+                </span>
+              {/if}
             </div>
             <pre class="font-metrology mt-1.5 mb-0 overflow-x-auto text-xs text-[var(--ink-secondary)]"><code>{HOMEBREW_CASK_SNIPPET}</code></pre>
           </div>
@@ -665,6 +677,14 @@ function sizeText(sizeBytes: number | null): string {
           </div>
         </div>
       </div>
+    {/if}
+
+    {#if isPreview && (activeTab === 'macos' || activeTab === 'windows' || activeTab === 'linux')}
+      <p class="mt-4 border-t border-[var(--border-subtle)] pt-3.5 text-xs text-[var(--ink-muted)]">
+        {isZh
+          ? '预览版基于 dev 分支构建。桌面端可在「设置 → 应用更新」开启「接收预览版更新」，自动接收后续候选版本。'
+          : 'Preview builds come from dev. On desktop, enable "Receive preview updates" in Settings → Updates to follow future releases.'}
+      </p>
     {/if}
   </div>
 </div>
