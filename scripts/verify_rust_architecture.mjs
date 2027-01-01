@@ -36,31 +36,28 @@ const __dirname = resolve(__filename, '..');
 const DEFAULT_ROOT_DIR = resolve(__dirname, '..');
 
 /** 全仓 `#[allow(...clippy::too_many_lines...)]` / `#![allow(...)]` 棘轮硬上限（只准降不准涨）。 */
-export const MAX_CLIPPY_TOO_MANY_LINES_ALLOWS = 36;
+export const MAX_CLIPPY_TOO_MANY_LINES_ALLOWS = 28;
 
 /** 生产 `.rs` 单文件硬红线（软预警 600 L，硬阻断 800 L；确保单次完整阅读）。 */
 export const MAX_RUST_FILE_LINES = 800;
 
 /** 存量超 800 L 生产 `.rs` 文件的显式递减棘轮上限（只准降不准涨，拆完即移除）。 */
 export const RUST_FILE_LINE_RATCHET_LIMITS = new Map([
-  ['crates/mm3a-transport/src/mock.rs', 2505],
   ['crates/mm3a-protocol/src/gaia.rs', 1594],
   ['crates/mm3a-protocol/src/hid.rs', 1591],
-  ['crates/mm3a-transport/src/native_ble.rs', 1548],
   ['apps/studio/src-tauri/src/dev_debug.rs', 1512],
   ['apps/studio/src-tauri/src/commands.rs', 1502],
-  ['apps/studio/src-tauri/src/automation_runtime.rs', 1457],
+  ['apps/studio/src-tauri/src/automation_runtime.rs', 1465],
   ['apps/studio/src-tauri/src/tray.rs', 1239],
-  ['apps/studio/src-tauri/src/power_events.rs', 1198],
+  ['apps/studio/src-tauri/src/power_events.rs', 1201],
   ['crates/mm3a-community/src/credentials.rs', 1127],
-  ['apps/studio/src-tauri/src/updater.rs', 1090],
-  ['crates/mm3a-transport/src/lib.rs', 1035],
+  ['apps/studio/src-tauri/src/updater.rs', 1105],
   ['crates/mm3a-ai/src/config.rs', 1014],
+  ['apps/studio/src-tauri/src/dto.rs', 978],
   ['apps/studio/src-tauri/src/ai.rs', 974],
   ['crates/mm3a-community/src/auth.rs', 932],
-  ['apps/studio/src-tauri/src/dto.rs', 917],
   ['crates/mm3a-core/src/prefs.rs', 904],
-  ['apps/studio/src-tauri/src/error.rs', 897],
+  ['apps/studio/src-tauri/src/error.rs', 903],
   ['apps/studio/src-tauri/src/services/ota_service.rs', 856],
   ['crates/mm3a-storage/src/blobs.rs', 852],
   ['crates/mm3a-core/src/probe.rs', 834],

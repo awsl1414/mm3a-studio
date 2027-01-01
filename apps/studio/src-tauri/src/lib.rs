@@ -8,6 +8,8 @@ mod commands;
 #[cfg(feature = "dev-debug")]
 mod dev_debug;
 mod dto;
+#[cfg(feature = "dto-schema")]
+mod dto_schema;
 mod error;
 mod ios_tabbar;
 mod keyring_backend;

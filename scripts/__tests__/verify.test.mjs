@@ -17,6 +17,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
+  buildGroups,
   detectOfficialFirmwarePath,
   findFirmwarePythonFiles,
   parseOnlyGroups,
@@ -186,6 +187,29 @@ test('parseOnlyGroups: 支持单组、逗号分隔多组去重与 all 归一化�
   assert.throws(() => parseOnlyGroups(''), /无效/);
   assert.throws(() => parseOnlyGroups('agents,'), /无效/);
   assert.throws(() => parseOnlyGroups('agents,unknown'), /无效/);
+});
+
+test('buildGroups: api 与 all 默认挂载 DTO 零漂移校验且置于串行 after 阶段', () => {
+  const api = buildGroups({ onlyGroups: ['api'] });
+  const all = buildGroups({ onlyGroups: ['all'] });
+  const web = buildGroups({ onlyGroups: ['web'] });
+
+  const hasDtoStep = (groups) =>
+    groups.some((group) =>
+      (group.steps ?? []).some(
+        (step) =>
+          step.cmd === 'node' &&
+          Array.isArray(step.args) &&
+          step.args[0] === 'scripts/generate_studio_types.mjs' &&
+          step.args[1] === '--check',
+      ),
+    );
+
+  assert.equal(hasDtoStep(api.parallel), false);
+  assert.equal(hasDtoStep(api.after), true);
+  assert.equal(hasDtoStep(all.after), true);
+  assert.equal(hasDtoStep(web.parallel), false);
+  assert.equal(hasDtoStep(web.after), false);
 });
 
 test('findFirmwarePythonFiles: 递归扫描子目录并排除 __pycache__', () => {

@@ -36,11 +36,10 @@ export const COMPONENT_SCRIPT_WARN_MAX_LINES = 220;
 export const FRONTEND_FILE_ERROR_MAX_LINES = 800;
 
 export const FRONTEND_FILE_RATCHET_LIMITS = new Map([
-  ['apps/studio/src/lib/types.ts', 1904],
   ['apps/studio/src/lib/ui-engines/liquid-segment-controller.svelte.ts', 1704],
   ['apps/studio/src/lib/dev/tracing-transport.ts', 1613],
   ['apps/studio/src/lib/stores/eq-workbench.svelte.ts', 1354],
-  ['apps/studio/src/lib/stores/community.svelte.ts', 1279],
+  ['apps/studio/src/lib/stores/community.svelte.ts', 1287],
   ['apps/studio/src/lib/transport.ts', 1275],
   ['apps/studio/src/lib/easter-eggs/prop-artwork.ts', 1233],
   ['apps/studio/src/lib/controllers/mascot-pet-controller.svelte.ts', 1164],

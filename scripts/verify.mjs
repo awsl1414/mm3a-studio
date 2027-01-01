@@ -443,7 +443,7 @@ async function runGroup(group) {
   };
 }
 
-function buildGroups({ onlyGroups }) {
+export function buildGroups({ onlyGroups }) {
   const cwd = process.cwd();
   const rulesync = resolveLocalBin('rulesync');
   const openspec = resolveLocalBin('openspec');
@@ -502,6 +502,7 @@ function buildGroups({ onlyGroups }) {
       customFn: () => validateApiSchemas(cwd),
     },
   ];
+  const hasDtoSchemaGen = existsSync(resolve(cwd, 'scripts', 'generate_studio_types.mjs'));
 
   const hasCargoToml = existsSync(resolve(cwd, 'Cargo.toml'));
   const rustSteps = hasCargoToml
@@ -755,10 +756,27 @@ function buildGroups({ onlyGroups }) {
         ]
       : [];
 
+  // DTO 零漂移校验依赖 cargo run --features dto-schema，置于 after 串行阶段避免与 rust 组争用构建锁。
+  const apiDtoAfterGroups =
+    hasDtoSchemaGen && hasCargoToml
+      ? [
+          {
+            label: 'Rust DTO ↔ TS types.generated.ts 零漂移校验',
+            steps: [
+              {
+                label: 'node scripts/generate_studio_types.mjs --check',
+                cmd: 'node',
+                args: ['scripts/generate_studio_types.mjs', '--check'],
+              },
+            ],
+          },
+        ]
+      : [];
+
   const groupMap = {
     agents: { parallel: agentGroups, after: [] },
     spec: { parallel: specGroups, after: [] },
-    api: { parallel: apiGroups, after: [] },
+    api: { parallel: apiGroups, after: apiDtoAfterGroups },
     rust: { parallel: rustGroups, after: [] },
     web: { parallel: webGroups, after: [] },
     firmware: { parallel: firmwareGroups, after: interopGroups },
