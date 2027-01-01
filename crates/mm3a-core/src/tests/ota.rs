@@ -557,3 +557,202 @@ async fn flash_fot_ble_evicts_handle_when_write_ota_times_out_and_disconnects() 
     );
     let _ = std::fs::remove_file(&receipt_path);
 }
+
+struct DirtyPeqBleTransport {
+    inner: InMemoryMockTransport,
+    tx_order: std::sync::Mutex<Vec<String>>,
+    pending_gaia_rsp: std::sync::Mutex<Option<Vec<u8>>>,
+    gaia_timeout: bool,
+    dirty_band_idx: u8,
+    rewritten_bands: std::sync::Mutex<Vec<mm3a_protocol::PeqBand>>,
+    auth_sent: std::sync::atomic::AtomicBool,
+}
+
+impl BleTransport for DirtyPeqBleTransport {
+    fn write_gaia<'a>(
+        &'a self,
+        pdu: &'a [u8],
+    ) -> mm3a_transport::BoxFuture<'a, Result<(), TransportError>> {
+        use mm3a_protocol::{EqPreset, PeqBand, gaia};
+        Box::pin(async move {
+            if self.gaia_timeout
+                && pdu.len() >= 4
+                && pdu[2] == mm3a_protocol::GaiaFeature::Eq.request_byte()
+            {
+                return Err(TransportError::Timeout { timeout_ms: 500 });
+            }
+            if pdu.len() >= 4
+                && pdu[2] == mm3a_protocol::GaiaFeature::Eq.request_byte()
+                && pdu[3] == gaia::gaia_ops::F5_GET_PEQ_ALL
+            {
+                self.tx_order.lock().unwrap().push("f5_get_peq".to_owned());
+                let mut payload = vec![0x00, 0x07, 0x00, 0x00];
+                for idx in 0..8_u8 {
+                    let band = if idx == self.dirty_band_idx {
+                        PeqBand::off(idx)
+                    } else {
+                        PeqBand::flat(idx, 1000)
+                    };
+                    payload.extend_from_slice(&band.freq_hz.to_be_bytes());
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    let q_q12 = (f64::from(band.q) * 4096.0).round() as u16;
+                    payload.extend_from_slice(&q_q12.to_be_bytes());
+                    payload.push(band.filter_type.to_internal_byte());
+                    payload.extend_from_slice(&0_i16.to_be_bytes());
+                }
+                let mut rsp = vec![
+                    0x00,
+                    0x1D,
+                    mm3a_protocol::GaiaFeature::Eq.response_byte(),
+                    gaia::gaia_ops::F5_GET_PEQ_ALL,
+                ];
+                rsp.extend_from_slice(&payload);
+                *self.pending_gaia_rsp.lock().unwrap() = Some(rsp);
+                return Ok(());
+            }
+            if let Ok((_, band, _)) = gaia::decode_f5_peq_band_request_ext(pdu) {
+                self.tx_order
+                    .lock()
+                    .unwrap()
+                    .push(format!("f5_set_band_{}", band.index));
+                self.rewritten_bands.lock().unwrap().push(band);
+            } else if pdu == gaia::f31_eq_save_flash().as_slice() {
+                self.tx_order.lock().unwrap().push("f31_save".to_owned());
+            } else if pdu == gaia::f5_set_eq_preset(EqPreset::Monitor).as_slice() {
+                self.tx_order
+                    .lock()
+                    .unwrap()
+                    .push("f5_set_monitor".to_owned());
+            }
+            self.inner.write_gaia(pdu).await
+        })
+    }
+
+    fn read_gaia_notification(
+        &self,
+        timeout_ms: u64,
+    ) -> mm3a_transport::BoxFuture<'_, Result<Option<Vec<u8>>, TransportError>> {
+        let injected = self.pending_gaia_rsp.lock().unwrap().take();
+        if let Some(rsp) = injected {
+            return Box::pin(async move { Ok(Some(rsp)) });
+        }
+        self.inner.read_gaia_notification(timeout_ms)
+    }
+
+    fn write_ota<'a>(
+        &'a self,
+        chunk: &'a [u8],
+    ) -> mm3a_transport::BoxFuture<'a, Result<(), TransportError>> {
+        if !self.auth_sent.swap(true, Ordering::SeqCst) {
+            self.tx_order.lock().unwrap().push("ota_auth".to_owned());
+        }
+        self.inner.write_ota(chunk)
+    }
+
+    fn read_ota_notification(
+        &self,
+        timeout_ms: u64,
+    ) -> mm3a_transport::BoxFuture<'_, Result<Option<Vec<u8>>, TransportError>> {
+        self.inner.read_ota_notification(timeout_ms)
+    }
+
+    fn negotiated_mtu(&self) -> usize {
+        self.inner.negotiated_mtu()
+    }
+
+    fn identity(&self) -> Option<&mm3a_transport::BleDeviceIdentity> {
+        BleTransport::identity(&self.inner)
+    }
+
+    fn is_connected(&self) -> bool {
+        self.inner.is_connected()
+    }
+
+    fn disconnect(&self) -> mm3a_transport::BoxFuture<'_, Result<(), TransportError>> {
+        self.inner.disconnect()
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn rollback_ota_sanitizes_dirty_off_bands_and_switches_to_monitor_before_auth() {
+    use mm3a_protocol::FilterType;
+    use std::sync::Mutex;
+
+    let fot = build_default_synthetic_fot();
+    let cfg = OtaConfig {
+        packet_pacing_ms: 0,
+        ..OtaConfig::default()
+    };
+
+    let receipt_ok = unique_receipt_path("pre-rollback-sanitize");
+    let ble_ok = Arc::new(DirtyPeqBleTransport {
+        inner: InMemoryMockTransport::new(FirmwareTrack::V2Full),
+        tx_order: Mutex::new(Vec::new()),
+        pending_gaia_rsp: Mutex::new(None),
+        gaia_timeout: false,
+        dirty_band_idx: 2,
+        rewritten_bands: Mutex::new(Vec::new()),
+        auth_sent: std::sync::atomic::AtomicBool::new(false),
+    });
+    let rep = run_ble_ota(
+        ble_ok.clone(),
+        &fot,
+        OtaPreFlightContext {
+            current_source: InputSource::Bluetooth,
+            usb_cable_disconnected: true,
+            ac_power_stable: true,
+            receipt_path: Some(receipt_ok.clone()),
+        },
+        &cfg,
+    )
+    .await
+    .unwrap();
+    assert_eq!(rep.blocks_written, 1_674);
+    let _ = std::fs::remove_file(&receipt_ok);
+
+    let order = ble_ok.tx_order.lock().unwrap().clone();
+    let auth_pos = order.iter().position(|s| s == "ota_auth").unwrap();
+    let monitor_pos = order
+        .iter()
+        .position(|s| s == "f5_set_monitor")
+        .expect("回滚前必须发送 F5 0x0A03 0x00 (Monitor)");
+    let save_pos = order
+        .iter()
+        .position(|s| s == "f31_save")
+        .expect("V2Full 清洗脏段后必须发 F31 op 0x10 落盘");
+    assert!(monitor_pos < auth_pos);
+    assert!(save_pos < monitor_pos);
+    {
+        let rewritten = ble_ok.rewritten_bands.lock().unwrap();
+        assert_eq!(rewritten.len(), 8);
+        assert!(rewritten.iter().all(|b| b.filter_type != FilterType::Off));
+        assert_eq!(rewritten[2].filter_type, FilterType::Peaking);
+    }
+
+    let receipt_fail = unique_receipt_path("pre-rollback-fail");
+    let ble_fail = Arc::new(DirtyPeqBleTransport {
+        inner: InMemoryMockTransport::new(FirmwareTrack::V2Full),
+        tx_order: Mutex::new(Vec::new()),
+        pending_gaia_rsp: Mutex::new(None),
+        gaia_timeout: true,
+        dirty_band_idx: 2,
+        rewritten_bands: Mutex::new(Vec::new()),
+        auth_sent: std::sync::atomic::AtomicBool::new(false),
+    });
+    let err = run_ble_ota(
+        ble_fail.clone(),
+        &fot,
+        OtaPreFlightContext {
+            current_source: InputSource::Bluetooth,
+            usb_cable_disconnected: true,
+            ac_power_stable: true,
+            receipt_path: Some(receipt_fail.clone()),
+        },
+        &cfg,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, OtaError::PreRollbackSanitizeFailed { .. }));
+    assert!(!ble_fail.auth_sent.load(Ordering::SeqCst));
+    let _ = std::fs::remove_file(&receipt_fail);
+}

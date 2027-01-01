@@ -423,3 +423,43 @@ async fn rollback_v2full_to_stock125_clears_vu_and_keeps_ble_source_truth() {
         }
     }
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn matrix_off_band_invariant_blocks_off_on_shared_slots_0_to_7() {
+    for track in ALL_TRACKS {
+        let max_bands =
+            usize::from(mm3a_protocol::DeviceCapabilities::for_track(track).max_peq_bands);
+        let mock = Arc::new(InMemoryMockTransport::new(track));
+        let ctrl = attach_mock_by_topology(&mock, TransportTopology::BleOnly);
+        let state = StudioState::production(
+            Arc::new(InMemoryPreferenceStore::default()),
+            Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+            Some(Arc::clone(&ctrl)),
+            None,
+            unique_temp_dir("off-inv"),
+        );
+        let _ = state.refresh_snapshot_async().await.unwrap();
+        let mut bands: Vec<PeqBand> = (0..u8::try_from(max_bands).unwrap())
+            .map(|i| PeqBand::flat(i, 60 + u16::from(i) * 150))
+            .collect();
+        bands[2] = PeqBand::off(2);
+        if max_bands > 8 {
+            bands[10] = PeqBand::off(10);
+        }
+        let snap = state
+            .apply_peq_bands_async(bands, -1.0, false)
+            .await
+            .unwrap();
+        for (idx, band) in snap.peq_bands.iter().enumerate().take(8) {
+            assert_ne!(
+                band.filter_type,
+                mm3a_protocol::FilterType::Off,
+                "{track:?} 段 {idx} 不得为 Off"
+            );
+        }
+        if max_bands > 8 {
+            assert_eq!(snap.peq_bands[10].filter_type, mm3a_protocol::FilterType::Off);
+        }
+    }
+}

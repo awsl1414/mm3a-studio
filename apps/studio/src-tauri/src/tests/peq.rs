@@ -255,7 +255,13 @@ fn solve_autoeq_enforces_optional_freq_range_and_legacy_deserialization() {
     let active_bounded: Vec<_> = bounded_solved
         .bands
         .iter()
-        .filter(|b| b.filter_type != mm3a_protocol::FilterType::Off)
+        .filter(|b| {
+            b.filter_type != mm3a_protocol::FilterType::Off
+                && !(b.filter_type == mm3a_protocol::FilterType::Peaking
+                    && b.freq_hz == 1_000
+                    && (b.q - 0.75).abs() < 1e-6
+                    && b.gain_db == 0.0)
+        })
         .collect();
     assert_ne!(active_bounded.len(), 0);
     for band in active_bounded {
@@ -332,10 +338,17 @@ Filter 2: ON HSC Fc 8000 Hz Gain 2.0 dB Q 0.71
         .export_apo_text(&imported.bands, imported.safe_pre_gain_db)
         .unwrap();
     let reparsed = state.import_apo_text(&exported).unwrap();
-    assert_eq!(reparsed.active_band_count, 2);
+    // 勘误 E-20：共享槽位 0..7 禁用 `Off`，空槽以安全直通 Peaking (1000 Hz / Q 0.75 / 0 dB) 导出与回读。
+    assert_eq!(reparsed.active_band_count, 8);
     assert!(reparsed.safe_pre_gain_db <= 0.0);
     assert_eq!(reparsed.bands[0].freq_hz, 80);
     assert_eq!(reparsed.bands[1].filter_type, FilterType::HighShelf);
+    for slot in &reparsed.bands[2..8] {
+        assert_eq!(slot.filter_type, FilterType::Peaking);
+        assert_eq!(slot.freq_hz, 1_000);
+        assert!((slot.q - 0.75).abs() < 1e-6);
+        assert_eq!(slot.gain_db, 0.0);
+    }
 
     // V2Full 具备 18 段硬件能力：支持导入 12 段 APO 并补齐至 18 段，同时支持导出 18 段。
     let v2full = StudioState::with_track(FirmwareTrack::V2Full);

@@ -357,11 +357,9 @@ pub fn encode_peq_band_read(band_index: u8) -> Result<[u8; HID_REPORT_LEN], Prot
 
 /// 编码 `PEQ_BAND`（`0x09`）写入帧（`LEN = 11`），显式控制 `in[6]` 即时生效标志 `apply_now`。
 #[allow(clippy::cast_possible_truncation)]
-pub fn encode_peq_band_write_with_apply(
-    band: &PeqBand,
-    apply_now: bool,
-) -> Result<[u8; HID_REPORT_LEN], ProtocolError> {
+pub fn encode_peq_band_write_with_apply(band: &PeqBand, apply_now: bool) -> Result<[u8; HID_REPORT_LEN], ProtocolError> {
     validate_peq_band(band)?;
+    let band = crate::types::sanitize_band_for_stock_shared_slot(band);
     let freq = band.freq_hz.to_le_bytes();
     let q_q8 = (f64::from(band.q) * Q88_SCALE_F64).round() as i16;
     let gain_q8 = (f64::from(band.gain_db) * Q88_SCALE_F64).round() as i16;

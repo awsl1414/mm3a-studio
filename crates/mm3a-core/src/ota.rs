@@ -12,12 +12,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use mm3a_fot::ota::{BleFf15OtaMachine, OtaAction, OtaMachineConfig, OtaMachineError};
-use mm3a_fot::{FOT_BLOCKS, FotError, FotInspection, inspect_fot};
+use mm3a_fot::{FOT_BLOCKS, FotError, FotInspection, detect_fot_profile_from_bytes, inspect_fot};
 use mm3a_protocol::constants::{
     BLE_ATT_HEADER_LEN, HID_STALE_DRAIN_LIMIT, OTA_DEFAULT_TOKEN, OTA_MAX_ATT_PAYLOAD,
-    OTA_MIN_ATT_PAYLOAD, OTA_MIN_POST_COMMIT_HOLD_MS,
+    OTA_MIN_ATT_PAYLOAD, OTA_MIN_POST_COMMIT_HOLD_MS, PEQ_FREQ_MAX_HZ, PEQ_FREQ_MIN_HZ,
+    PEQ_GAIN_MAX_DB, PEQ_GAIN_MIN_DB, PEQ_Q_MAX, PEQ_Q_MIN, PRE_GAIN_MAX_DB, PRE_GAIN_MIN_DB,
 };
-use mm3a_protocol::{InputSource, ProtocolError, gaia};
+use mm3a_protocol::types::{
+    STOCK_SAFE_BYPASS_FREQ_HZ, STOCK_SAFE_BYPASS_Q, sanitize_band_for_stock_shared_slot,
+};
+use mm3a_protocol::{EqPreset, FilterType, FirmwareTrack, InputSource, PeqBand, ProtocolError, gaia};
 use mm3a_transport::{BleTransport, IdentityRejection, TransportError};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -170,6 +174,9 @@ pub enum OtaError {
 
     #[error("OTA 预检失败：GAIA CORE 设备型号核验不匹配（期望 `MOONDROP MM3A`，实际 `{actual}`）")]
     CoreModelMismatch { actual: String },
+
+    #[error("OTA 回滚前 NVRAM 安全清洗失败（已 Fail-Closed 中止刷机）：{reason}")]
+    PreRollbackSanitizeFailed { reason: String },
 
     #[error("OTA 刷前协议核验错误：{0}")]
     Protocol(#[from] ProtocolError),
@@ -361,6 +368,19 @@ pub async fn run_ble_ota_with_progress(
                 timeout_ms: cfg.ack_timeout_ms,
             }))?;
     let source_firmware_version = gaia::decode_f0_firmware_version_response(&ver_rsp)?;
+
+    // 目标镜像为 Stock125（或未知原厂新版）/ V2Lite 时，发首字节 FF15 前强制执行 NVRAM 安全清洗：
+    // 消除共享槽位 0..7 中的 Off (0xFF) 与 -128 dB 静音 PRE_GAIN，并切回 Monitor (0x00)。
+    let (detected_target, _) = detect_fot_profile_from_bytes(fot_bytes)?;
+    if !matches!(detected_target, Some("v2-full" | "v2-debug")) {
+        sanitize_nvram_before_rollback(
+            ble.as_ref(),
+            &source_firmware_version,
+            cfg.ack_timeout_ms,
+            cfg.packet_pacing_ms,
+        )
+        .await?;
+    }
 
     // 首字节 FF15 写入前先 fsync 落盘 transfer_pending 刷机回执。
     let mut receipt = OtaReceipt {
@@ -564,4 +584,125 @@ pub async fn run_ble_ota_with_progress(
         receipt_path,
         state_history: history,
     })
+}
+
+fn is_unsafe_stock_shared_band(band: &PeqBand) -> bool {
+    band.filter_type == FilterType::Off
+        || !(PEQ_FREQ_MIN_HZ..=PEQ_FREQ_MAX_HZ).contains(&band.freq_hz)
+        || !band.q.is_finite()
+        || !(PEQ_Q_MIN..=PEQ_Q_MAX).contains(&band.q)
+        || !band.gain_db.is_finite()
+        || !(PEQ_GAIN_MIN_DB..=PEQ_GAIN_MAX_DB).contains(&band.gain_db)
+}
+
+fn to_safe_rollback_band(band: &PeqBand) -> PeqBand {
+    let sanitized = sanitize_band_for_stock_shared_slot(band);
+    if is_unsafe_stock_shared_band(&sanitized) {
+        PeqBand {
+            index: band.index,
+            freq_hz: STOCK_SAFE_BYPASS_FREQ_HZ,
+            q: STOCK_SAFE_BYPASS_Q,
+            gain_db: 0.0,
+            filter_type: FilterType::Peaking,
+        }
+    } else {
+        sanitized
+    }
+}
+
+async fn sanitize_nvram_before_rollback(
+    ble: &dyn BleTransport,
+    source_firmware_version: &str,
+    timeout_ms: u64,
+    pacing_ms: u64,
+) -> Result<(), OtaError> {
+    let map_err = |op: &str, err: crate::error::CoreError| OtaError::PreRollbackSanitizeFailed {
+        reason: format!("{op}：{err}"),
+    };
+
+    let peq_req = gaia::f5_get_peq_all();
+    let peq_rsp = crate::session::ble_gaia_exchange_locked(ble, &peq_req, timeout_ms)
+        .await
+        .map_err(|err| map_err("读取当前 0..7 段 PEQ 失败", err))?
+        .ok_or_else(|| OtaError::PreRollbackSanitizeFailed {
+            reason: format!("读取当前 0..7 段 PEQ 超时（{timeout_ms} ms）"),
+        })?;
+    let (pre_gain_db, bands) =
+        gaia::decode_f5_peq_all_response(&peq_rsp).map_err(|err| {
+            OtaError::PreRollbackSanitizeFailed {
+                reason: format!("解码当前 0..7 段 PEQ 响应失败：{err}"),
+            }
+        })?;
+
+    let stuck_mute = pre_gain_db <= PRE_GAIN_MIN_DB + 0.5;
+    let safe_pre_gain_db = if stuck_mute {
+        0.0
+    } else {
+        pre_gain_db.clamp(PRE_GAIN_MIN_DB, PRE_GAIN_MAX_DB)
+    };
+    let needs_band_rewrite = stuck_mute || bands.iter().any(is_unsafe_stock_shared_band);
+
+    if needs_band_rewrite {
+        // 先探测当前运行固件是否支持 F31 op 0x10（v2-full/v2-debug），以决定清洗后是否需显式落盘。
+        let snap_req = gaia::f31_get_compact_snapshot();
+        let probe_timeout = timeout_ms.min(2_000);
+        let supports_f31_save =
+            match crate::session::ble_gaia_exchange_locked(ble, &snap_req, probe_timeout).await {
+                Ok(Some(rsp)) => gaia::decode_f31_compact_snapshot_response(
+                    &rsp,
+                    source_firmware_version,
+                )
+                .is_ok_and(|snap| {
+                    matches!(snap.track, FirmwareTrack::V2Full | FirmwareTrack::V2Debug)
+                }),
+                _ => false,
+            };
+
+        for band in &bands {
+            let safe_band = to_safe_rollback_band(band);
+            let pdu = gaia::f5_set_peq_band_ext(&safe_band, safe_pre_gain_db, false).map_err(
+                |err| OtaError::PreRollbackSanitizeFailed {
+                    reason: format!("编码清洗频段 {} 失败：{err}", band.index),
+                },
+            )?;
+            crate::session::ble_gaia_write_locked(ble, &pdu)
+                .await
+                .map_err(|err| map_err("写入清洗频段失败", err))?;
+            if pacing_ms > 0 {
+                tokio::time::sleep(Duration::from_millis(pacing_ms)).await;
+            }
+        }
+
+        if supports_f31_save {
+            let save_req = gaia::f31_eq_save_flash();
+            let save_rsp = crate::session::ble_gaia_exchange_locked(ble, &save_req, timeout_ms)
+                .await
+                .map_err(|err| map_err("执行 F31 op 0x10 落盘失败", err))?
+                .ok_or_else(|| OtaError::PreRollbackSanitizeFailed {
+                    reason: format!("执行 F31 op 0x10 落盘超时（{timeout_ms} ms）"),
+                })?;
+            gaia::decode_f31_eq_save_flash_response(&save_rsp).map_err(|err| {
+                OtaError::PreRollbackSanitizeFailed {
+                    reason: format!("校验 F31 op 0x10 落盘确认失败：{err}"),
+                }
+            })?;
+        }
+    }
+
+    // 无论 0..7 段是否含脏数据，回滚前一律将 EQ_ACTIVE (0xF3) 切至 Monitor (0x00)，
+    // 确保刷完冷启绝不会自动挂载旧 CustomPeq。
+    let monitor_req = gaia::f5_set_eq_preset(EqPreset::Monitor);
+    let monitor_rsp = crate::session::ble_gaia_exchange_locked(ble, &monitor_req, timeout_ms)
+        .await
+        .map_err(|err| map_err("切换 Monitor 预设失败", err))?
+        .ok_or_else(|| OtaError::PreRollbackSanitizeFailed {
+            reason: format!("切换 Monitor 预设超时（{timeout_ms} ms）"),
+        })?;
+    gaia::decode_f5_set_eq_preset_ack_response(&monitor_rsp).map_err(|err| {
+        OtaError::PreRollbackSanitizeFailed {
+            reason: format!("校验 Monitor 预设 ACK 失败：{err}"),
+        }
+    })?;
+
+    Ok(())
 }

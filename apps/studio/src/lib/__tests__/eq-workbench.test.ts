@@ -522,7 +522,11 @@ describe('EqWorkbenchStore 多段工作台、Undo/Redo、暂存 A/B、目标曲�
     });
     expect(bounded.bands).toHaveLength(8);
     expect(bounded.recommendedPreGainDb).toBeLessThanOrEqual(0);
-    const active = bounded.bands.filter((b) => b.filter_type !== 'Off');
+    const active = bounded.bands.filter(
+      (b) =>
+        b.filter_type !== 'Off' &&
+        !(b.filter_type === 'Peaking' && b.freq_hz === 1_000 && b.q === 0.75 && b.gain_db === 0),
+    );
     expect(active.length).toBeGreaterThan(0);
     for (const band of active) {
       expect(band.freq_hz).toBeGreaterThanOrEqual(20);
@@ -752,7 +756,7 @@ describe('18 段硬件 PEQ 能力发现、MM3A 段数预设、Bank 分组与社�
     const store = new EqWorkbenchStore({ getHardwareBandLimit: () => 18 });
     await store.attachTransport(transport);
 
-    // 5 段方案下发 18 段硬件时，槽位 5..17 确定性补齐为 Off (1000 Hz / Q 0.75 / 0 dB)
+    // 5 段方案下发 18 段硬件时，槽位 5..7 归一化为安全平直 Peaking (1000 Hz / Q 0.75 / 0 dB)，槽位 8..17 补齐为 Off
     expect(store.applyBandCountPreset(5)).toBe(true);
     store.updateBand(1, { gain_db: -3.5 });
     const paddedPayload = store.buildHardwarePayload();
@@ -761,7 +765,16 @@ describe('18 段硬件 PEQ 能力发现、MM3A 段数预设、Bank 分组与社�
     expect(paddedPayload.bands.map((b) => b.index)).toEqual(
       Array.from({ length: 18 }, (_, idx) => idx),
     );
-    for (let i = 5; i < 18; i++) {
+    for (let i = 5; i < 8; i++) {
+      expect(paddedPayload.bands[i]).toEqual({
+        index: i,
+        freq_hz: 1_000,
+        q: 0.75,
+        gain_db: 0,
+        filter_type: 'Peaking',
+      });
+    }
+    for (let i = 8; i < 18; i++) {
       expect(paddedPayload.bands[i]).toEqual({
         index: i,
         freq_hz: 1_000,
@@ -1087,5 +1100,31 @@ describe('18 段硬件 PEQ 能力发现、MM3A 段数预设、Bank 分组与社�
     expect(r2).toEqual({ ok: false, truncatedCount: 0 });
     expect(wb.isWritingHardware).toBe(false);
     expect(wb.lastWriteTruncatedCount).toBe(10);
+  });
+
+  it('内置 13 套预设在段 0..7 零 Off，工作台禁用第 2 段下发 Peaking 0 dB 且第 10 段保留 Off', async () => {
+    const { MM3A_CURATED_PRESETS } = await import('../mm3a-peq-presets');
+    expect(MM3A_CURATED_PRESETS).toHaveLength(13);
+    for (const preset of MM3A_CURATED_PRESETS) {
+      expect(preset.bands).toHaveLength(8);
+      for (let i = 0; i < 8; i++) {
+        expect(preset.bands[i]?.filter_type, `${preset.id} band ${i}`).not.toBe('Off');
+      }
+    }
+
+    const wb = new EqWorkbenchStore({ getHardwareBandLimit: () => 18 });
+    expect(wb.applyBandCountPreset(12)).toBe(true);
+    wb.toggleBandEnabled(2);
+    wb.toggleBandEnabled(10);
+    const payload = wb.buildHardwarePayload();
+    expect(payload.bands[2]).toEqual({
+      index: 2,
+      freq_hz: 1_000,
+      q: 0.75,
+      gain_db: 0,
+      filter_type: 'Peaking',
+    });
+    expect(payload.bands[10]?.filter_type).toBe('Off');
+    wb.destroy();
   });
 });

@@ -271,7 +271,10 @@ async fn community_list_presets_fetches_cdn_peq_files_clamps_caches_and_skips_br
             && (p.bands[1].q - 10.0).abs() < f32::EPSILON
     );
     assert_eq!(p.bands[2].filter_type, FilterType::LowShelf);
-    assert_eq!(p.bands[3].filter_type, FilterType::Off);
+    assert_eq!(p.bands[3].filter_type, FilterType::Peaking);
+    assert_eq!(p.bands[3].freq_hz, 1_000);
+    assert!((p.bands[3].q - 0.75).abs() < 1e-6);
+    assert_eq!(p.bands[3].gain_db, 0.0);
     assert_eq!(peq_file_hits.load(Ordering::SeqCst), 1);
 
     let page_again = state

@@ -26,6 +26,7 @@ use crate::snapshot::{
 };
 
 fn upsert_band_in_vec(bands: &mut Vec<PeqBand>, band: PeqBand) {
+    let band = mm3a_protocol::types::sanitize_band_for_stock_shared_slot(&band);
     if let Some(target) = bands.iter_mut().find(|b| b.index == band.index) {
         *target = band;
         return;
@@ -34,7 +35,9 @@ fn upsert_band_in_vec(bands: &mut Vec<PeqBand>, band: PeqBand) {
     while bands.len() < target_len {
         #[allow(clippy::cast_possible_truncation)]
         let next_idx = bands.len() as u8;
-        bands.push(PeqBand::off(next_idx));
+        bands.push(mm3a_protocol::types::sanitize_band_for_stock_shared_slot(
+            &PeqBand::off(next_idx),
+        ));
     }
     bands[usize::from(band.index)] = band;
 }
@@ -75,7 +78,10 @@ impl StudioState {
     ) -> Result<StudioSnapshotDto, CommandError> {
         self.begin_control_write("apply_peq_bands")?;
         let max_bands = usize::from(self.lock()?.capabilities.max_peq_bands);
-        let sorted = validate_and_sort_peq_bands_with_limit(bands, max_bands)?;
+        let sorted: Vec<PeqBand> = validate_and_sort_peq_bands_with_limit(bands, max_bands)?
+            .into_iter()
+            .map(|b| mm3a_protocol::types::sanitize_band_for_stock_shared_slot(&b))
+            .collect();
         let valid_pre_gain = validate_pre_gain_db(pre_gain_db)?;
         let display_bands = normalize_display_peq_bands(sorted);
         self.mutate_connected(|snap| {
@@ -324,7 +330,10 @@ impl StudioState {
                 f64::from(guard.stream.sample_rate_hz.max(1)),
             )
         };
-        let sorted = validate_and_sort_peq_bands_with_limit(bands, max_bands)?;
+        let sorted: Vec<PeqBand> = validate_and_sort_peq_bands_with_limit(bands, max_bands)?
+            .into_iter()
+            .map(|b| mm3a_protocol::types::sanitize_band_for_stock_shared_slot(&b))
+            .collect();
         let valid_pre_gain = validate_pre_gain_db(pre_gain_db)?;
         tracing::info!(
             band_count = sorted.len(),

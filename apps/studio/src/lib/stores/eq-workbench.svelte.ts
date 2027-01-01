@@ -66,6 +66,54 @@ export {
 
 const MAX_HISTORY_ENTRIES = 50;
 const MAX_STASH_ENTRIES = 6;
+const STOCK_SAFE_BYPASS_FREQ_HZ = 1_000;
+const STOCK_SAFE_BYPASS_Q = 0.75;
+
+function createStockSafeHardwareBypassBand(index: number): PeqBand {
+  return {
+    index,
+    freq_hz: STOCK_SAFE_BYPASS_FREQ_HZ,
+    q: STOCK_SAFE_BYPASS_Q,
+    gain_db: 0.0,
+    filter_type: 'Peaking',
+  };
+}
+
+function sanitizeHardwareBandForStockSharedSlot(band: PeqBand): PeqBand {
+  if (band.index < PEQ_LIMITS.BAND_COUNT && band.filter_type === 'Off') {
+    return createStockSafeHardwareBypassBand(band.index);
+  }
+  return band;
+}
+
+function isStockSafeBypassBand(band: WorkspacePeqBand | undefined): boolean {
+  return (
+    !!band &&
+    band.index < PEQ_LIMITS.BAND_COUNT &&
+    band.filter_type === 'Peaking' &&
+    Math.abs(band.freq_hz - STOCK_SAFE_BYPASS_FREQ_HZ) <= 0.5 &&
+    Math.abs(band.q - STOCK_SAFE_BYPASS_Q) <= 0.005 &&
+    Math.abs(band.gain_db) <= 0.02
+  );
+}
+
+function bandsEqualWithStockSafeBypass(
+  a: readonly WorkspacePeqBand[],
+  b: readonly WorkspacePeqBand[],
+): boolean {
+  const maxLen = Math.max(a.length, b.length);
+  for (let i = 0; i < maxLen; i++) {
+    const ba = a[i];
+    const bb = b[i];
+    const aDisabled = !ba?.enabled || ba.filter_type === 'Off';
+    const bDisabled = !bb?.enabled || bb.filter_type === 'Off';
+    if (aDisabled && bDisabled) continue;
+    if (aDisabled && isStockSafeBypassBand(bb)) continue;
+    if (bDisabled && isStockSafeBypassBand(ba)) continue;
+    if (!bandsEqual(ba ? [ba] : [], bb ? [bb] : [])) return false;
+  }
+  return true;
+}
 const DEFAULT_NORMALIZE_DB = 60;
 const DEFAULT_NORMALIZE_HZ = 500;
 const MIN_NORMALIZE_DB = 20;
@@ -174,7 +222,7 @@ export class EqWorkbenchStore {
     if (Math.abs(this.preGainDb - this.baselinePreGainDb) > 0.02) {
       return true;
     }
-    return !bandsEqual(this.bands, this.baselineBands);
+    return !bandsEqualWithStockSafeBypass(this.bands, this.baselineBands);
   });
   suggestedPreGainDb = $derived<number>(
     recommendedPreGainDb(this.bands, this.getSampleRateHz?.() ?? AUDIO_DEFAULTS.SAMPLE_RATE_48K_HZ),
@@ -564,7 +612,12 @@ export class EqWorkbenchStore {
     if (!preset) return false;
     this.clearAbOverlayOnEdit();
     this.pushHistory();
-    this.bands = toWorkspaceBands(preset.bands);
+    this.bands = toWorkspaceBands(
+      preset.bands.map((band, index) => ({
+        ...band,
+        enabled: index < preset.activeBandCount && band.filter_type !== 'Off',
+      })),
+    );
     this.preGainDb = Math.round(clampPreGainDb(preset.preGainDb) * 100) / 100;
     this.selectedBandIndex = 0;
     this.activeCuratedPresetId = preset.id;
@@ -1078,15 +1131,17 @@ export class EqWorkbenchStore {
       for (let i = 0; i < limit; i++) {
         const src = this.bands[i];
         if (src) {
-          hwBands.push({
-            index: i,
-            freq_hz: clampFreqHz(src.freq_hz),
-            q: clampQ(src.q),
-            gain_db: clampGainDb(src.gain_db),
-            filter_type: src.enabled ? src.filter_type : 'Off',
-          });
+          hwBands.push(
+            sanitizeHardwareBandForStockSharedSlot({
+              index: i,
+              freq_hz: clampFreqHz(src.freq_hz),
+              q: clampQ(src.q),
+              gain_db: clampGainDb(src.gain_db),
+              filter_type: src.enabled ? src.filter_type : 'Off',
+            }),
+          );
         } else {
-          hwBands.push(createBypassPeqBand(i));
+          hwBands.push(sanitizeHardwareBandForStockSharedSlot(createBypassPeqBand(i)));
         }
       }
       return { bands: hwBands, preGainDb: safePreGain, truncatedCount: 0 };
@@ -1097,13 +1152,15 @@ export class EqWorkbenchStore {
     const selected = [...enabledActive, ...disabledOrOff].slice(0, limit);
     const truncatedCount = Math.max(0, enabledActive.length - limit);
 
-    const hwBands: PeqBand[] = selected.map((src, index) => ({
-      index,
-      freq_hz: clampFreqHz(src.freq_hz),
-      q: clampQ(src.q),
-      gain_db: clampGainDb(src.gain_db),
-      filter_type: src.enabled ? src.filter_type : 'Off',
-    }));
+    const hwBands: PeqBand[] = selected.map((src, index) =>
+      sanitizeHardwareBandForStockSharedSlot({
+        index,
+        freq_hz: clampFreqHz(src.freq_hz),
+        q: clampQ(src.q),
+        gain_db: clampGainDb(src.gain_db),
+        filter_type: src.enabled ? src.filter_type : 'Off',
+      }),
+    );
     return { bands: hwBands, preGainDb: safePreGain, truncatedCount };
   }
 

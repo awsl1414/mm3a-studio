@@ -667,9 +667,9 @@ pub struct OtaPreflightDto {
     pub fot_verified: bool,
     pub checks: Vec<OtaPreflightCheckItemDto>,
     pub blocking_reason: Option<String>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
 }
-
-/// `start_ble_ff15_ota` 请求 DTO。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]

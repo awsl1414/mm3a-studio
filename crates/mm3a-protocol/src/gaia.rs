@@ -384,13 +384,14 @@ pub(crate) fn encode_internal_peq_band_7b(
     band: &PeqBand,
 ) -> Result<[u8; GAIA_F5_INTERNAL_BAND_LEN], ProtocolError> {
     validate_peq_band_with_limit(band, PEQ_BAND_COUNT_MAX as u8)?;
-    let freq = band.freq_hz.to_be_bytes();
-    let q_q12 = (f64::from(band.q) * Q12_SCALE_F64)
+    let safe_band = crate::types::sanitize_band_for_stock_shared_slot(band);
+    let freq = safe_band.freq_hz.to_be_bytes();
+    let q_q12 = (f64::from(safe_band.q) * Q12_SCALE_F64)
         .round()
         .clamp(0.0, f64::from(u16::MAX)) as u16;
     let q_bytes = q_q12.to_be_bytes();
-    let internal_filter = band.filter_type.to_internal_byte();
-    let gain_60th = (f64::from(band.gain_db) * SIXTIETH_DB_SCALE_F64)
+    let internal_filter = safe_band.filter_type.to_internal_byte();
+    let gain_60th = (f64::from(safe_band.gain_db) * SIXTIETH_DB_SCALE_F64)
         .round()
         .clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i16;
     let gain_bytes = gain_60th.to_be_bytes();

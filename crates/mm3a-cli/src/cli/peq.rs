@@ -266,7 +266,9 @@ async fn cmd_peq_autoeq(
         let apply_result = if let Some(dev) = maybe_dev.as_mut() {
             let mut full_bands = solution.bands.clone();
             for idx in full_bands.len()..device_max {
-                full_bands.push(PeqBand::off(u8::try_from(idx).unwrap_or(0)));
+                full_bands.push(mm3a_protocol::types::sanitize_band_for_stock_shared_slot(
+                    &PeqBand::off(u8::try_from(idx).unwrap_or(0)),
+                ));
             }
             Some(dev.apply_peq_bands(&full_bands, sample_rate_hz, true).await?)
         } else {

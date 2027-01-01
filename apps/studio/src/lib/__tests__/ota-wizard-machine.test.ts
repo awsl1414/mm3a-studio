@@ -51,6 +51,7 @@ function makePreflight(ready: boolean): OtaPreflightDto {
     fotVerified: true,
     checks: [],
     blockingReason: ready ? null : 'usb_still_connected',
+    warnings: [],
   };
 }
 

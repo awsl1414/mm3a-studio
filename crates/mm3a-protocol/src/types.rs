@@ -478,6 +478,33 @@ impl PeqBand {
     }
 }
 
+/// 原厂 `1.2.5` 与旧 `v2-lite` 共享槽位（段 `0..7`）禁用态的安全直通中心频率（Hz）。
+///
+/// 勘误 E-20：`stock_peq_calc_biquad` 遇到 `FilterType::Off (0xFF)` 会执行 `0.0 / 0.0 = NaN`
+/// 并输出饱和字 `[0x7FFFFFFF; 5]`，0.1 ms 内打满直流轨触发爆音。
+pub const STOCK_SAFE_BYPASS_FREQ_HZ: u16 = 1_000;
+/// 原厂 `1.2.5` 与旧 `v2-lite` 共享槽位（段 `0..7`）禁用态的安全直通 Q 值。
+pub const STOCK_SAFE_BYPASS_Q: f32 = 0.75;
+
+/// 将共享槽位（段 `0..7`）中的 `FilterType::Off` 转换为三轨稳定且精确 `0.0 dB` 的单位直通频段。
+///
+/// 仅允许扩展槽位（`index >= 8`，官方 `1.2.5` 永不读取 `Page 8 0x840`）保留 `FilterType::Off`。
+pub const fn sanitize_band_for_stock_shared_slot(band: &PeqBand) -> PeqBand {
+    if (band.index as usize) < crate::constants::PEQ_BAND_COUNT
+        && matches!(band.filter_type, FilterType::Off)
+    {
+        PeqBand {
+            index: band.index,
+            freq_hz: STOCK_SAFE_BYPASS_FREQ_HZ,
+            q: STOCK_SAFE_BYPASS_Q,
+            gain_db: 0.0,
+            filter_type: FilterType::Peaking,
+        }
+    } else {
+        *band
+    }
+}
+
 /// 面向工程诊断控制台的底层调试命令。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]

@@ -123,6 +123,11 @@ impl StoredPeqBand {
             },
         }
     }
+
+    /// 转换为可直接下发硬件的安全频段：共享槽位 `0..7` 禁止 `FilterType::Off`（勘误 E-20）。
+    pub const fn to_hardware_safe_band(self) -> PeqBand {
+        mm3a_protocol::types::sanitize_band_for_stock_shared_slot(&self.to_protocol_band())
+    }
 }
 
 impl From<&PeqBand> for StoredPeqBand {
@@ -478,4 +483,37 @@ fn row_to_profile(row: &Row<'_>) -> rusqlite::Result<StorageResult<PeqProfile>> 
     })();
 
     Ok(parsed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stored_peq_band_preserves_storage_off_and_sanitizes_hardware_shared_slots() {
+        let disabled_2 = StoredPeqBand {
+            index: 2,
+            freq_hz: 400,
+            q: 2.0,
+            gain_db: -3.0,
+            filter_type: FilterType::Peaking,
+            enabled: false,
+        };
+        assert_eq!(disabled_2.to_protocol_band().filter_type, FilterType::Off);
+        let hw_2 = disabled_2.to_hardware_safe_band();
+        assert_eq!(hw_2.filter_type, FilterType::Peaking);
+        assert_eq!(hw_2.freq_hz, 1_000);
+        assert!((hw_2.q - 0.75).abs() < 1e-6);
+        assert_eq!(hw_2.gain_db, 0.0);
+
+        let disabled_10 = StoredPeqBand {
+            index: 10,
+            ..disabled_2
+        };
+        assert_eq!(disabled_10.to_protocol_band().filter_type, FilterType::Off);
+        assert_eq!(
+            disabled_10.to_hardware_safe_band().filter_type,
+            FilterType::Off
+        );
+    }
 }

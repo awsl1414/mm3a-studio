@@ -169,10 +169,11 @@ impl StudioState {
                 .map_err(|err| {
                     CommandError::internal(format!("异步预检固件镜像任务异常：{err}"))
                 })?;
-        let (fot_verified, fot_detail) = match &fot_result {
+        let (fot_verified, fot_detail, detected_profile) = match &fot_result {
             Ok(info) => (
                 info.valid,
                 format!("{} B · {}", info.size_bytes, info.detected_profile.as_str()),
+                Some(info.detected_profile.as_str().to_owned()),
             ),
             Err(err) => {
                 let reason = err
@@ -181,7 +182,7 @@ impl StudioState {
                     .and_then(|d| d.get("reason"))
                     .and_then(Value::as_str)
                     .unwrap_or("fot_validation_failed");
-                (false, format!("Firmware image check failed ({reason})"))
+                (false, format!("Firmware image check failed ({reason})"), None)
             }
         };
 
@@ -222,12 +223,21 @@ impl StudioState {
             current_source,
         );
 
+        let current_track = if ble_connected && !daemon_unreachable {
+            self.lock().ok().map(|snap| snap.firmware_track)
+        } else {
+            None
+        };
+        let warnings =
+            build_ota_preflight_warnings(current_track, detected_profile.as_deref());
+
         tracing::info!(
             ready,
             fot_verified,
             ble_connected,
             usb_disconnected,
             blocking_reason = ?blocking_reason,
+            warning_count = warnings.len(),
             "完成 BLE FF15 OTA 预检"
         );
         Ok(OtaPreflightDto {
@@ -240,6 +250,7 @@ impl StudioState {
             fot_verified,
             checks,
             blocking_reason,
+            warnings,
         })
     }
 
@@ -497,8 +508,17 @@ mod ota_preflight;
 #[cfg(desktop)]
 use ota_preflight::validate_daemon_ota_preflight;
 use ota_preflight::{
-    build_ota_preflight_checks, read_and_validate_ota_fot, validate_ota_link_state,
+    build_ota_preflight_checks, build_ota_preflight_warnings, read_and_validate_ota_fot,
+    validate_ota_link_state,
 };
+
+#[cfg(test)]
+pub(crate) fn ota_preflight_warnings_for_test(
+    current_track: Option<mm3a_protocol::FirmwareTrack>,
+    detected_profile: Option<&str>,
+) -> Vec<String> {
+    build_ota_preflight_warnings(current_track, detected_profile)
+}
 
 fn status_dto(
     phase: &str,

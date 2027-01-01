@@ -227,8 +227,11 @@ describe('MM3A 官方基准频响校准与 13 套声学预设唯一真相源', (
       expect(preset.preGainDb).toBeLessThanOrEqual(0.0);
       expect(preset.preGainDb).toBeGreaterThanOrEqual(PEQ_LIMITS.PRE_GAIN_MIN);
 
-      const activeBands = preset.bands.filter((b) => b.filter_type !== 'Off');
-      const inactiveBands = preset.bands.filter((b) => b.filter_type === 'Off');
+      // 勘误 E-20：全部 13 套预设在段 0..7 绝不含 FilterType::Off；
+      // 未用尾槽使用三轨恒等直通 Peaking (1000 Hz / Q 0.75 / 0 dB)。
+      expect(preset.bands.filter((b) => b.filter_type === 'Off')).toHaveLength(0);
+      const activeBands = preset.bands.slice(0, preset.activeBandCount);
+      const inactiveBands = preset.bands.slice(preset.activeBandCount);
       expect(activeBands).toHaveLength(preset.activeBandCount);
       expect(preset.activeBandCount).toBeGreaterThanOrEqual(2);
       expect(preset.activeBandCount).toBeLessThanOrEqual(8);
@@ -236,9 +239,11 @@ describe('MM3A 官方基准频响校准与 13 套声学预设唯一真相源', (
       for (const band of preset.bands) {
         expect(isValidPeqBand(band)).toBe(true);
       }
-      for (const offBand of inactiveBands) {
-        expect(offBand.gain_db).toBe(0);
-        expect(offBand.q).toBe(1);
+      for (const bypassBand of inactiveBands) {
+        expect(bypassBand.filter_type).toBe('Peaking');
+        expect(bypassBand.freq_hz).toBe(1_000);
+        expect(bypassBand.gain_db).toBe(0);
+        expect(bypassBand.q).toBe(0.75);
       }
 
       const headroom = analyzeHeadroom(preset.bands, preset.preGainDb, 48_000);

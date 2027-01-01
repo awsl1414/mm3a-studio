@@ -202,7 +202,9 @@ pub(crate) async fn read_all_peq_bands_locked(
     Ok(all)
 }
 
-/// 校验频段索引无重复、严格顺序覆盖 `0..bands.len()`，并补齐未用槽位为 `PeqBand::off(idx)` 至 `max_bands`。
+/// 校验频段索引无重复、严格顺序覆盖 `0..bands.len()`，
+/// 并将 `0..7` 共享槽位的 `Off` 及空槽归一化为安全平直 `Peaking 1000 Hz, Q=0.75, 0.0 dB`（勘误 E-20），
+/// 仅 `8..17` 扩展槽位空槽补齐为 `PeqBand::off(idx)` 至 `max_bands`。
 fn validate_and_pad_peq_bands(
     bands: &[PeqBand],
     max_bands: usize,
@@ -240,11 +242,15 @@ fn validate_and_pad_peq_bands(
         }
         seen[idx] = true;
         hid::validate_peq_band_with_limit(band, max_bands_u8)?;
-        full_bands.push(*band);
+        full_bands.push(mm3a_protocol::types::sanitize_band_for_stock_shared_slot(
+            band,
+        ));
     }
     for idx in full_bands.len()..max_bands {
         #[allow(clippy::cast_possible_truncation)]
-        full_bands.push(PeqBand::off(idx as u8));
+        full_bands.push(mm3a_protocol::types::sanitize_band_for_stock_shared_slot(
+            &PeqBand::off(idx as u8),
+        ));
     }
     Ok(full_bands)
 }
@@ -283,6 +289,19 @@ async fn apply_peq_bands_usb(
 
     check_and_record_stock_wear_guard(state, caps, PreGainWritePurpose::PeqHeadroom, timing)?;
     let hid = state.hid.as_deref().ok_or(CoreError::HidNotConnected)?;
+
+    if caps.has_stock_pre_gain_flash_wear_bug {
+        // 原厂 Stock125 收到 HID 0x23 会立即 msg 0x794 落盘 Flash，严禁写入 -128.0 dB 闪避，
+        // 否则会造成 3 次 Flash 擦写并在中途拔线/超时时留下永久静音砖。
+        write_pre_gain_and_reconcile(hid, final_pre_gain_db, timing).await?;
+        for band_frame in &encoded_bands {
+            hid_write_locked(hid, band_frame).await?;
+            if timing.peq_band_delay_ms > 0 {
+                tokio::time::sleep(Duration::from_millis(timing.peq_band_delay_ms)).await;
+            }
+        }
+        return Ok(final_pre_gain_db);
+    }
 
     // 进入闪避前读取当前 PRE_GAIN，确保任一段失败都能可靠恢复而非遗留 -128 dB 静音。
     let prev_pre_gain_db = {
@@ -382,6 +401,21 @@ async fn apply_peq_bands_ble(
         gaia::decode_f31_eq_save_flash_response(&rsp)?;
         if timing.flash_commit_settle_ms > 0 {
             tokio::time::sleep(Duration::from_millis(timing.flash_commit_settle_ms)).await;
+        }
+    } else if !caps.supports_ble_gaia_f31 {
+        // 原厂 Stock125 / V2Lite 的 GAIA F5 0x0A06 写到 Band 7 后不会改写 EQ_ACTIVE (0xF3)，
+        // 必须补发 F5 0x0A03 0x3F 激活 CustomPeq，确保硬件真实状态与 UI 一致。
+        let activate_pdu = gaia::f5_set_eq_preset(EqPreset::CustomPeq);
+        let timeout_ms = ble_mandatory_read_timeout_ms(timing.hid_read_timeout_ms);
+        let rsp = ble_gaia_exchange_locked(ble, &activate_pdu, timeout_ms)
+            .await?
+            .ok_or(CoreError::BleResponseTimeout {
+                operation: "GAIA F5 EQ_PRESET (CustomPeq)",
+                timeout_ms,
+            })?;
+        gaia::decode_f5_set_eq_preset_ack_response(&rsp)?;
+        if timing.eq_preset_settle_ms > 0 {
+            tokio::time::sleep(Duration::from_millis(timing.eq_preset_settle_ms)).await;
         }
     }
     Ok(final_pre_gain_db)

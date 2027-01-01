@@ -1,12 +1,26 @@
 use std::fs;
 
 use mm3a_fot::inspect_fot;
-use mm3a_protocol::InputSource;
+use mm3a_protocol::{FirmwareTrack, InputSource};
 use serde_json::json;
 
 use super::{detect_fot_profile_from_bytes, input_source_zh_label};
 use crate::dto::{OtaPreflightCheckItemDto, OtaPreflightDto};
 use crate::error::CommandError;
+
+pub(super) fn build_ota_preflight_warnings(
+    current_track: Option<FirmwareTrack>,
+    detected_profile: Option<&str>,
+) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if current_track == Some(FirmwareTrack::Stock125) && detected_profile == Some("stock-1.2.5") {
+        warnings.push(
+            "当前音箱已是官方原厂 1.2.5，重复刷写同版本原厂固件通常无必要，且原厂固件刷完偶发蓝灯需拔电源线冷启（E-17）"
+                .to_owned(),
+        );
+    }
+    warnings
+}
 
 #[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
 pub(super) fn build_ota_preflight_checks(

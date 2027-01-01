@@ -1,4 +1,4 @@
-import { AUDIO_DEFAULTS, clampPreGainDb, DEFAULT_PEQ_FREQS_HZ, PEQ_LIMITS } from './constants';
+import { AUDIO_DEFAULTS, clampPreGainDb, PEQ_LIMITS } from './constants';
 import {
   analyzeSubBassBoostDb,
   biquadMagnitudeDb,
@@ -55,10 +55,10 @@ function buildNormalizedEightBands(activeBands: readonly ActiveBandSpec[]): read
     } else {
       result.push({
         index,
-        freq_hz: DEFAULT_PEQ_FREQS_HZ[index] ?? 1_000,
-        q: 1.0,
+        freq_hz: 1_000,
+        q: 0.75,
         gain_db: 0.0,
-        filter_type: 'Off',
+        filter_type: 'Peaking',
       });
     }
   }

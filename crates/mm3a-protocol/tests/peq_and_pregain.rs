@@ -567,8 +567,14 @@ Filter 8: ON None
     let (mm3a_bands, safe_pre_gain) = doc.to_safe_mm3a_peq().unwrap();
     assert_eq!(mm3a_bands.len(), 8);
     assert!(safe_pre_gain <= -1.2);
-    assert_eq!(mm3a_bands[6].filter_type, FilterType::Off);
-    assert_eq!(mm3a_bands[7].filter_type, FilterType::Off);
+    assert_eq!(mm3a_bands[6].filter_type, FilterType::Peaking);
+    assert_eq!(mm3a_bands[6].freq_hz, 1_000);
+    assert!((mm3a_bands[6].q - 0.75).abs() < 1e-6);
+    assert_eq!(mm3a_bands[6].gain_db, 0.0);
+    assert_eq!(mm3a_bands[7].filter_type, FilterType::Peaking);
+    assert_eq!(mm3a_bands[7].freq_hz, 1_000);
+    assert!((mm3a_bands[7].q - 0.75).abs() < 1e-6);
+    assert_eq!(mm3a_bands[7].gain_db, 0.0);
 
     let conservative = ApoPeqDocument {
         preamp_db: Some(-6.0),
@@ -726,4 +732,70 @@ fn dsp_low_sample_rate_extreme_gain_and_autoeq_cut_only_regressions() {
     let huge_sol = solve_autoeq(&huge, TargetCurveProfile::Monitor, &opts).unwrap();
     assert!(huge_sol.rms_error_before_db.is_finite());
     assert!(huge_sol.rms_error_after_db.is_finite());
+}
+
+#[test]
+fn stock_shared_slots_never_encode_off_on_usb_or_ble_while_ext_slots_preserve_off() {
+    // 段 0..7 传入 Off 时，USB HID 0x09 线字节绝不为 0x00 (Off)，BLE GAIA F5 0x0A06 线字节绝不为 0xFF (Off)，
+    // 均精确编码为 Peaking 1000 Hz, Q=0.75, 0.0 dB；段 8..17 仍合法编码 Off (0x00 / 0xFF)。
+    for idx in 0..8_u8 {
+        let off = PeqBand::off(idx);
+        let sanitized = mm3a_protocol::types::sanitize_band_for_stock_shared_slot(&off);
+        assert_eq!(sanitized.index, idx);
+        assert_eq!(
+            sanitized.freq_hz,
+            mm3a_protocol::types::STOCK_SAFE_BYPASS_FREQ_HZ
+        );
+        assert!((sanitized.q - mm3a_protocol::types::STOCK_SAFE_BYPASS_Q).abs() < 1e-6);
+        assert_eq!(sanitized.gain_db, 0.0);
+        assert_eq!(sanitized.filter_type, FilterType::Peaking);
+
+        let hid_frame = hid::encode_peq_band_write_with_apply(&off, false).unwrap();
+        assert_eq!(hid_frame[14], FilterType::Peaking.as_u8());
+        assert_ne!(hid_frame[14], FilterType::Off.as_u8());
+        assert_eq!(u16::from_le_bytes([hid_frame[8], hid_frame[9]]), 1_000);
+        assert_eq!(i16::from_le_bytes([hid_frame[10], hid_frame[11]]), 192);
+        assert_eq!(i16::from_le_bytes([hid_frame[12], hid_frame[13]]), 0);
+
+        let gaia_frame = gaia::f5_set_peq_band_ext(&off, 0.0, false).unwrap();
+        assert_eq!(gaia_frame[12], FilterType::Peaking.to_internal_byte());
+        assert_ne!(gaia_frame[12], 0xFF);
+        assert_eq!(u16::from_be_bytes([gaia_frame[8], gaia_frame[9]]), 1_000);
+        assert_eq!(u16::from_be_bytes([gaia_frame[10], gaia_frame[11]]), 3_072);
+        assert_eq!(i16::from_be_bytes([gaia_frame[13], gaia_frame[14]]), 0);
+    }
+
+    for idx in 8..18_u8 {
+        let off = PeqBand::off(idx);
+        let sanitized = mm3a_protocol::types::sanitize_band_for_stock_shared_slot(&off);
+        assert_eq!(sanitized.filter_type, FilterType::Off);
+
+        let hid_frame = hid::encode_peq_band_write_with_apply(&off, false).unwrap();
+        assert_eq!(hid_frame[14], FilterType::Off.as_u8());
+
+        let gaia_frame = gaia::f5_set_peq_band_ext(&off, 0.0, false).unwrap();
+        assert_eq!(gaia_frame[12], 0xFF);
+    }
+
+    // APO 18 段转换：0..7 空槽使用平直 Peaking，8..17 空槽保留 Off。
+    let doc = ApoPeqDocument {
+        preamp_db: Some(0.0),
+        bands: vec![PeqBand {
+            index: 0,
+            freq_hz: 120,
+            q: 1.4,
+            gain_db: -2.0,
+            filter_type: FilterType::Peaking,
+        }],
+    };
+    let (padded_18, _) = doc.to_safe_mm3a_peq_with_limit(18).unwrap();
+    for slot in &padded_18[1..8] {
+        assert_eq!(slot.filter_type, FilterType::Peaking);
+        assert_eq!(slot.freq_hz, 1_000);
+        assert!((slot.q - 0.75).abs() < 1e-6);
+        assert_eq!(slot.gain_db, 0.0);
+    }
+    for slot in &padded_18[8..18] {
+        assert_eq!(slot.filter_type, FilterType::Off);
+    }
 }

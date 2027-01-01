@@ -12,15 +12,15 @@ use serde_json::json;
 use crate::dto::{ApoImportResult, AutoEqSolveRequest, AutoEqSolveResult};
 use crate::error::CommandError;
 
-const DEFAULT_PEQ_FREQS_HZ: [u16; PEQ_BAND_COUNT] =
-    [62, 125, 250, 500, 1_000, 2_500, 6_000, 12_000];
 const DEFAULT_PEQ_EXT_FREQS_HZ: [u16; PEQ_BAND_COUNT_MAX] = [
     25, 40, 55, 63, 80, 100, 125, 160, 200, 250, 350, 500, 800, 1_250, 2_500, 4_500, 8_000, 14_000,
 ];
 const AUTOEQ_MIN_POINTS: usize = 2;
 const AUTOEQ_MIN_MAX_BOOST_DB: f32 = 0.0;
 
-/// 将频段列表补齐为目标长度 `target_len`（`1..=18`），空余槽位标记为 `FilterType::Off`。
+/// 将频段列表补齐为目标长度 `target_len`（`1..=18`）：
+/// 共享槽位 `0..7` 禁止 `FilterType::Off`（勘误 E-20），空余槽位与 `Off` 段均映射为安全平直 `Peaking 1000 Hz, Q=0.75, 0.0 dB`；
+/// 仅扩展槽位 `8..17` 空余槽位保留 `FilterType::Off`。
 pub fn pad_peq_bands(active: &[PeqBand], target_len: usize) -> Vec<PeqBand> {
     let clamped_len = target_len.clamp(1, PEQ_BAND_COUNT_MAX);
     (0..clamped_len)
@@ -28,16 +28,14 @@ pub fn pad_peq_bands(active: &[PeqBand], target_len: usize) -> Vec<PeqBand> {
             #[allow(clippy::cast_possible_truncation)]
             let slot = idx as u8;
             if let Some(band) = active.get(idx) {
-                PeqBand {
+                mm3a_protocol::types::sanitize_band_for_stock_shared_slot(&PeqBand {
                     index: slot,
                     ..*band
-                }
+                })
+            } else if idx < PEQ_BAND_COUNT {
+                mm3a_protocol::types::sanitize_band_for_stock_shared_slot(&PeqBand::off(slot))
             } else {
-                let freq_hz = if clamped_len <= PEQ_BAND_COUNT {
-                    DEFAULT_PEQ_FREQS_HZ[idx]
-                } else {
-                    DEFAULT_PEQ_EXT_FREQS_HZ[idx]
-                };
+                let freq_hz = DEFAULT_PEQ_EXT_FREQS_HZ[idx];
                 PeqBand {
                     index: slot,
                     freq_hz,

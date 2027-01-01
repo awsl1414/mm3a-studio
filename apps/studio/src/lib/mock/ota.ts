@@ -264,6 +264,7 @@ export function createOtaHandlers(ctx: MockContext): OtaHandlers {
             : !usbDisconnected
               ? 'usb_still_connected'
               : null,
+        warnings: [],
       };
     },
     async startBleFf15Ota(req) {

@@ -367,3 +367,111 @@ async fn apply_peq_bands_ble_18band_ducks_index7_and_applies_conservative_pre_ga
         "末帧必须恢复最终 -10.0 dB 预增益，实际为 {pg_last} dB"
     );
 }
+
+#[tokio::test]
+async fn stock125_ble_apply_peq_activates_custom_preset_and_sanitizes_off_slots() {
+    for track in [FirmwareTrack::Stock125, FirmwareTrack::V2Lite] {
+        let mock = Arc::new(InMemoryMockTransport::new(track));
+        let ctrl = Mm3aController::with_timing(
+            None,
+            Some(mock.clone()),
+            ControllerTiming::fast_for_tests(),
+        );
+        mock.set_input_source_for_test(mm3a_protocol::InputSource::Bluetooth);
+        ctrl.probe_capabilities().await.unwrap();
+        assert_eq!(
+            ctrl.read_device_snapshot("1.2.5").await.unwrap().eq_preset,
+            mm3a_protocol::EqPreset::Monitor
+        );
+
+        let mut bands = make_valid_bands();
+        bands[2] = PeqBand::off(2);
+        // 仅传 6 段验证 6..7 补齐也不会生成 Off (0xFF)
+        let short_bands = &bands[..6];
+        ctrl.apply_peq_bands(short_bands, 48_000.0, true)
+            .await
+            .unwrap();
+
+        let tx_log = mock.gaia_tx_log();
+        let f5_bands: Vec<(f32, PeqBand, bool)> = tx_log
+            .iter()
+            .filter_map(|pdu| mm3a_protocol::gaia::decode_f5_peq_band_request_ext(pdu).ok())
+            .collect();
+        assert_eq!(f5_bands.len(), 8);
+        for (_, b, _) in &f5_bands {
+            assert_ne!(
+                b.filter_type,
+                FilterType::Off,
+                "{track:?} 段 {} 不得发送 Off (0xFF)",
+                b.index
+            );
+        }
+        assert_eq!(f5_bands[2].1.filter_type, FilterType::Peaking);
+        assert_eq!(f5_bands[2].1.freq_hz, 1_000);
+        assert!((f5_bands[2].1.q - 0.75).abs() < 0.01);
+        assert_eq!(f5_bands[6].1.filter_type, FilterType::Peaking);
+        assert_eq!(f5_bands[7].1.filter_type, FilterType::Peaking);
+
+        // 写完 Band 7 后必须补发 F5 0x0A03 0x3F 激活 CustomPeq
+        let last_f5_band_pos = tx_log
+            .iter()
+            .rposition(|pdu| mm3a_protocol::gaia::decode_f5_peq_band_request_ext(pdu).is_ok())
+            .unwrap();
+        let activate_pos = tx_log
+            .iter()
+            .rposition(|pdu| {
+                pdu == &mm3a_protocol::gaia::f5_set_eq_preset(mm3a_protocol::EqPreset::CustomPeq)
+            })
+            .expect("Stock125/V2Lite 纯 BLE 应用 PEQ 后必须补发 F5 0x0A03 0x3F");
+        assert!(activate_pos > last_f5_band_pos);
+        assert_eq!(
+            ctrl.read_device_snapshot("1.2.5").await.unwrap().eq_preset,
+            mm3a_protocol::EqPreset::CustomPeq
+        );
+    }
+}
+
+#[tokio::test]
+async fn stock125_usb_apply_peq_never_writes_minus_128db_mute_to_flash() {
+    let mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::Stock125));
+    let ctrl =
+        Mm3aController::with_timing(Some(mock.clone()), None, ControllerTiming::fast_for_tests());
+    ctrl.probe_capabilities().await.unwrap();
+
+    let mut bands = make_valid_bands();
+    bands[3] = PeqBand::off(3);
+    let log_before = mock.hid_tx_log().len();
+    let final_pg = ctrl.apply_peq_bands(&bands, 48_000.0, true).await.unwrap();
+    assert!((-4.1..=-3.95).contains(&final_pg));
+
+    let tx = &mock.hid_tx_log()[log_before..];
+    for frame in tx {
+        if frame[1] == mm3a_protocol::constants::HID_OP_WRITE
+            && frame[2] == HidCommand::PreGain.as_u8()
+        {
+            let q88 = i16::from_le_bytes([frame[4], frame[5]]);
+            assert_ne!(
+                q88, PRE_GAIN_MUTE_Q88,
+                "Stock125 USB apply_peq 严禁向 HID 0x23 写入 -128.0 dB 落盘 Flash"
+            );
+        }
+        if frame[1] == mm3a_protocol::constants::HID_OP_WRITE
+            && frame[2] == HidCommand::PeqBand.as_u8()
+        {
+            assert_ne!(
+                frame[14],
+                FilterType::Off.as_u8(),
+                "Stock125 USB HID 0x09 段 {} 严禁发送 Off",
+                frame[5]
+            );
+        }
+    }
+    let pg_writes = tx
+        .iter()
+        .filter(|f| {
+            f[1] == mm3a_protocol::constants::HID_OP_WRITE
+                && f[2] == HidCommand::PreGain.as_u8()
+        })
+        .count();
+    assert_eq!(pg_writes, 1, "Stock125 USB apply_peq 仅应写入 1 次最终 PRE_GAIN");
+}

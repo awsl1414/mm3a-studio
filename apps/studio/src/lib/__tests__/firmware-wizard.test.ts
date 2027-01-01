@@ -45,6 +45,7 @@ function makeBlockedPreflight(
       { id: 'gaia_core', passed: reason !== 'ble_not_connected', detail: 'gaia check' },
       { id: 'ac_power', passed: reason !== 'ble_not_connected', detail: 'ac check' },
     ],
+    warnings: [],
     ...overrides,
   };
 }
@@ -66,6 +67,7 @@ function makeReadyPreflight(): OtaPreflightDto {
       { id: 'gaia_core', passed: true, detail: 'ok' },
       { id: 'ac_power', passed: true, detail: 'ok' },
     ],
+    warnings: [],
   };
 }
 

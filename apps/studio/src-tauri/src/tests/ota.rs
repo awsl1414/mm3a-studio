@@ -1288,3 +1288,29 @@ async fn import_fot_bytes_validates_and_persists_to_sandbox() {
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[tokio::test]
+async fn preflight_warns_on_stock125_same_version_reflash_without_blocking() {
+    let warnings = crate::services::ota_service::ota_preflight_warnings_for_test(
+        Some(FirmwareTrack::Stock125),
+        Some("stock-1.2.5"),
+    );
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("1.2.5"));
+    assert!(warnings[0].contains("E-17"));
+
+    assert_eq!(
+        crate::services::ota_service::ota_preflight_warnings_for_test(
+            Some(FirmwareTrack::V2Full),
+            Some("stock-1.2.5"),
+        ),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        crate::services::ota_service::ota_preflight_warnings_for_test(
+            Some(FirmwareTrack::Stock125),
+            Some("v2-full"),
+        ),
+        Vec::<String>::new()
+    );
+}

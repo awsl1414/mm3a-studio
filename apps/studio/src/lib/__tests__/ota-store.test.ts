@@ -827,6 +827,7 @@ describe('OtaStore BLE FF15 安全清单与 .fot 门禁', () => {
       fotVerified: true,
       blockingReason: 'usb_still_connected',
       checks: [],
+      warnings: [],
     });
     await pUsb;
     expect(store.preflight?.ready).toBe(false);
@@ -842,6 +843,7 @@ describe('OtaStore BLE FF15 安全清单与 .fot 门禁', () => {
       fotVerified: true,
       blockingReason: null,
       checks: [],
+      warnings: [],
     });
     await pBt;
     expect(store.preflight?.ready).toBe(false);
@@ -869,6 +871,7 @@ describe('OtaStore BLE FF15 安全清单与 .fot 门禁', () => {
       fotVerified: true,
       blockingReason: null,
       checks: [],
+      warnings: [],
     });
     await pDrift;
     expect(store.preflight).toBeNull();
@@ -893,6 +896,7 @@ describe('OtaStore BLE FF15 安全清单与 .fot 门禁', () => {
         fotVerified: true,
         blockingReason: null,
         checks: [],
+        warnings: [],
       };
       store.checklist = [true, true, true, true, true];
       store.syncOtaStatus({

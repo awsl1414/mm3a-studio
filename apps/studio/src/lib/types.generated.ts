@@ -773,6 +773,7 @@ export interface OtaPreflightDto {
   gaiaCoreVerified: boolean;
   ready: boolean;
   usbDisconnected: boolean;
+  warnings: string[];
 }
 
 export interface OtaStatusDto {

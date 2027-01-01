@@ -15,7 +15,7 @@ use crate::dsp::recommended_pre_gain_db;
 use crate::error::ProtocolError;
 use crate::hid::validate_peq_band_with_limit;
 use crate::pregain::clamp_pre_gain_db;
-use crate::types::{FilterType, PeqBand};
+use crate::types::{FilterType, PeqBand, sanitize_band_for_stock_shared_slot};
 
 /// Equalizer APO / REW 文本解析或导出用的参数均衡器文档。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -31,7 +31,8 @@ pub struct ApoPeqDocument {
 impl ApoPeqDocument {
     /// 按设备真实段数上限（`1..=18`）转换为可直接下发 MM3A 的全量频段列表与安全防削波 `PRE_GAIN`（严格 `<= 0.0 dB`）。
     ///
-    /// 未用槽位自动补齐为 `PeqBand::off(idx)`，超过 `max_bands` 时显式报错绝不静默截断。
+    /// 未用槽位在 `0..7` 补齐为安全平直 `Peaking 1000 Hz, Q=0.75, 0.0 dB`（勘误 E-20），`8..17` 补齐为 `PeqBand::off(idx)`；
+    /// 超过 `max_bands` 时显式报错绝不静默截断。
     #[allow(clippy::cast_possible_truncation)]
     pub fn to_safe_mm3a_peq_with_limit(
         &self,
@@ -64,7 +65,9 @@ impl ApoPeqDocument {
             });
         }
 
-        let mut out: Vec<PeqBand> = (0..max_bands).map(|i| PeqBand::off(i as u8)).collect();
+        let mut out: Vec<PeqBand> = (0..max_bands)
+            .map(|i| sanitize_band_for_stock_shared_slot(&PeqBand::off(i as u8)))
+            .collect();
 
         for (slot, band) in enabled.into_iter().enumerate() {
             let mut normalized = *band;

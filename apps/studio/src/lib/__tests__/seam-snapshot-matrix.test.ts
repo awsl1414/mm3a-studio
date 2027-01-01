@@ -270,6 +270,7 @@ function makeReadyPreflight(fotPath: string): OtaPreflightDto {
     batteryOrAcStable: true,
     blockingReason: null,
     checks: [],
+    warnings: [],
   };
 }
 
