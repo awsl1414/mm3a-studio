@@ -14,7 +14,9 @@ claudecode:
 2. **MM3A 硬件安全红线（唯一细则见 `.rulesync/rules/mm3a-hardware-safety.md`）**：
    - 核验原厂 `1.2.5` 三层硬锁止高频 `HID 0x23`（`[-128.0, 0.0]` dB 拒正读回）、E-10 `.fot` 完整性（拦截 `1.2.2` 误标）、BLE `FF15` OTA 全流程与 `90 8B FF` 终块后不可取消 ≥5 s 保连、5 项清单默认未勾、`HID 0x3A`/`MSC 0xF0` 永封与 `HID 0x05` 二次确认；
    - 核验按真实 `DeviceCapabilities` 与 `switch_persistence_policy_for_track` 严守持久/临时三层隔离、`v2-debug` I2C 双层护栏及写后读回 `HID 0x3E sub 1`；
-   - 核验双盲对抗审计、Unicorn（Check 1..7 + `Case U-01..U-07`/`U-09`/`U-RT`）与 `scripts/verify_fot_interop.py` 跨层真字节闭环。
+   - 核验双盲对抗审计、Unicorn（Check 1..7 + `Case U-01..U-07`/`U-09`/`U-10`/`U-RT`）与 `scripts/verify_fot_interop.py` 跨层真字节闭环；
+   - **固件与声学安全最高标准（硬阻断，缺项一律判不通过）**：凡涉及固件、音频 DSP、NVRAM、OTA 或主机写协议的变更，强制核查 ① 跨轨回滚至官方 `1.2.5` 兼容性（触及共享 NVRAM 零发散/零静音砖/零功能损坏，降级前 Pre-Rollback NVRAM 清洗并切回 `Monitor (0x00)`）② Unicorn `U-10` 全极点 `|z| < 0.9999`、4,096 采样点时域冲激与噪声零发散/零 DC 漂移及跨轨脏数据回灌官方 `1.2.5` 冷启验证 ③ E-20 共享槽 `0..7` 禁写 `0xFF (Off)`（统一编码 `Peaking 1000 Hz, Q=0.75, 0.0 dB`）、全三档共享 `v2_peq_biquad_safe` 及 USB `Stock125` 禁向 `HID 0x23` 写 `-128 dB` 落盘 Flash ④ OTA/Flash/boot_page/XRES 改动通过真实 2 MB NOR Flash 三轮连续升降级（`1.2.5 -> v2 -> 1.2.5 -> 1.2.5`）全量 CRC 与校准保留仿真；
+   - 核查：凡用户提出的长期工程质量要求，均须同步固化到 `.rulesync/` 与自动化 `make verify` 门禁，而非仅作单次修补。
 3. **Agent-First 反熵增六道防线（唯一细则见 `.rulesync/rules/performance-and-decoupling.md`）**：
    - **单文件行数红线**：生产 `.rs`/`.ts`/`.svelte` 软预警 `600 L`、硬红线 `800 L`（存量棘轮只降不升），新建 `.svelte` `<script>` `<= 320 L`；
    - **复杂度与并发棘轮**：零新增 `#[allow(clippy::too_many_lines)]`，异步 Rust 生产代码零新增 `block_on`（核对 `scripts/verify_rust_architecture.mjs`）；
