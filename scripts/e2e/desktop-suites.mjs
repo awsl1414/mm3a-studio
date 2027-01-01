@@ -502,15 +502,40 @@ export async function runFeaturePagesSuite({ cdp, record, saveShot }) {
   await realClick(cdp, '[data-testid="firmware-source-mode"] button[data-segment-id="import"]', {
     waitMs: 100,
   });
-  await realClick(cdp, '[data-testid="firmware-wizard-stepper"] button[data-wizard-step="3"]', {
-    waitMs: 140,
+  const fwInitialGating = await cdp.evaluate(`({
+    step2Disabled: Boolean(document.querySelector('[data-testid="firmware-wizard-stepper"] button[data-wizard-step="2"]')?.disabled),
+    step3Disabled: Boolean(document.querySelector('[data-testid="firmware-wizard-stepper"] button[data-wizard-step="3"]')?.disabled),
+    nextStep2Disabled: Boolean(document.querySelector('[data-testid="firmware-next-step2-btn"]')?.disabled),
+  })`);
+  await realClick(cdp, '[data-testid="firmware-source-mode"] button[data-segment-id="auto"]', {
+    waitMs: 100,
   });
+  await realClick(cdp, '[data-testid="firmware-auto-prepare-btn"]', { waitMs: 180 });
+  await waitForSelector(cdp, '[data-testid="firmware-auto-ready-card"]', 5_000);
+  await realClick(cdp, '[data-testid="firmware-next-step2-btn"]', { waitMs: 120 });
+  await waitForSelector(cdp, '[data-testid="firmware-step-2"]', 5_000);
+  await waitForSelector(cdp, '[data-testid="firmware-next-step3-btn"]:not([disabled])', 5_000);
+  const fwStep2AfterAutoPreflight = await cdp.evaluate(`({
+    rerunLabel: (document.querySelector('[data-testid="firmware-run-preflight-btn"]')?.textContent || '').trim(),
+    nextStep3Disabled: Boolean(document.querySelector('[data-testid="firmware-next-step3-btn"]')?.disabled),
+  })`);
+  await realClick(cdp, '[data-testid="firmware-next-step3-btn"]', { waitMs: 140 });
   const fwSafetyInitial = await cdp.evaluate(`(() => {
     const boxes = Array.from(document.querySelectorAll('section input[type="checkbox"]')).filter(
       (cb) => /^0[1-5]\\./.test((cb.closest('label')?.textContent || '').trim()),
     );
     return { count: boxes.length, checkedCount: boxes.filter((b) => b.checked).length };
   })()`);
+  record(
+    'Firmware',
+    'Strict 3-step gating & auto precheck on entering Step 2',
+    fwInitialGating.step2Disabled &&
+      fwInitialGating.step3Disabled &&
+      fwInitialGating.nextStep2Disabled &&
+      fwStep2AfterAutoPreflight.rerunLabel === '重新预检' &&
+      !fwStep2AfterAutoPreflight.nextStep3Disabled,
+    `init=${JSON.stringify(fwInitialGating)}; step2=${JSON.stringify(fwStep2AfterAutoPreflight)}`,
+  );
   record(
     'Firmware',
     'All 5 OTA safety checklist checkboxes default unchecked',

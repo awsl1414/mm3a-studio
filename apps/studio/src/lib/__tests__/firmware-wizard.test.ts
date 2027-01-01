@@ -1,0 +1,361 @@
+import { flushSync, mount, unmount } from 'svelte';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import FirmwareView from '../../components/FirmwareView.svelte';
+import { createDisconnectedSnapshot, FOT_CONSTANTS } from '../constants';
+import { MockStudioTransport } from '../mock-transport';
+import { PLATFORM_CAPABILITY_MATRIX } from '../platform-registry';
+import { deviceStore, i18nStore, otaStore } from '../stores';
+import type { CommandError, OtaPreflightDto } from '../types';
+
+function makeValidFotBuffer(): ArrayBuffer {
+  const buf = new ArrayBuffer(FOT_CONSTANTS.EXPECTED_SIZE);
+  const bytes = new Uint8Array(buf);
+  FOT_CONSTANTS.MAGIC_BYTES.forEach((b, idx) => {
+    bytes[idx] = b;
+  });
+  new DataView(buf).setUint32(
+    FOT_CONSTANTS.ROM_PRODUCT_ID_OFFSET,
+    FOT_CONSTANTS.ROM_PRODUCT_ID,
+    true,
+  );
+  return buf;
+}
+
+function makeBlockedPreflight(): OtaPreflightDto {
+  return {
+    ready: false,
+    fotPath: '/mock/firmware/patched/MM3A-v2-full.fot',
+    usbDisconnected: false,
+    bleConnected: true,
+    gaiaCoreVerified: true,
+    batteryOrAcStable: true,
+    fotVerified: true,
+    blockingReason: 'usb_still_connected',
+    checks: [
+      { id: 'fot_gate', passed: true, detail: 'ok' },
+      { id: 'ble_link', passed: true, detail: 'ok' },
+      { id: 'usb_unplugged', passed: false, detail: 'usb still connected' },
+      { id: 'gaia_core', passed: true, detail: 'ok' },
+      { id: 'ac_power', passed: true, detail: 'ok' },
+    ],
+  };
+}
+
+function makeReadyPreflight(): OtaPreflightDto {
+  return {
+    ready: true,
+    fotPath: '/mock/firmware/patched/MM3A-v2-full.fot',
+    usbDisconnected: true,
+    bleConnected: true,
+    gaiaCoreVerified: true,
+    batteryOrAcStable: true,
+    fotVerified: true,
+    blockingReason: null,
+    checks: [
+      { id: 'fot_gate', passed: true, detail: 'ok' },
+      { id: 'ble_link', passed: true, detail: 'ok' },
+      { id: 'usb_unplugged', passed: true, detail: 'ok' },
+      { id: 'gaia_core', passed: true, detail: 'ok' },
+      { id: 'ac_power', passed: true, detail: 'ok' },
+    ],
+  };
+}
+
+async function flushAsyncTicks(rounds = 4): Promise<void> {
+  for (let i = 0; i < rounds; i += 1) {
+    await Promise.resolve();
+  }
+  flushSync();
+}
+
+describe('FirmwareView 3 步向导门控与自动连接预检', () => {
+  let host: HTMLDivElement;
+  let instance: Record<string, unknown> | null = null;
+  let transport: MockStudioTransport;
+  const prevSnapshot = deviceStore.snapshot;
+
+  beforeEach(() => {
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    i18nStore.setLocale('zh-CN');
+    transport = new MockStudioTransport('Stock125');
+    otaStore.destroy();
+    otaStore.attachTransport(transport);
+    otaStore.selectTarget('v2-full');
+    otaStore.clearFot();
+    otaStore.resetChecklist();
+    otaStore.syncOtaStatus({
+      phase: 'idle',
+      blocksSent: 0,
+      totalBlocks: FOT_CONSTANTS.BLOCKS,
+      minPostCommitHoldMs: FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+      holdRemainingMs: 0,
+      lastError: null,
+    });
+    deviceStore.snapshot = {
+      ...createDisconnectedSnapshot(),
+      connected: true,
+      firmwareTrack: 'Stock125',
+      firmwareVersion: '1.2.5',
+      transportMode: 'ble_gatt',
+      platform: { ...PLATFORM_CAPABILITY_MATRIX.macos },
+    };
+  });
+
+  afterEach(() => {
+    if (instance) {
+      void unmount(instance);
+      instance = null;
+    }
+    otaStore.destroy();
+    otaStore.clearFot();
+    otaStore.resetChecklist();
+    otaStore.syncOtaStatus({
+      phase: 'idle',
+      blocksSent: 0,
+      totalBlocks: FOT_CONSTANTS.BLOCKS,
+      minPostCommitHoldMs: FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+      holdRemainingMs: 0,
+      lastError: null,
+    });
+    deviceStore.snapshot = prevSnapshot;
+    host.remove();
+  });
+
+  function getStepPill(step: 1 | 2 | 3): HTMLButtonElement | null {
+    return host.querySelector<HTMLButtonElement>(
+      `[data-testid="firmware-wizard-stepper"] button[data-wizard-step="${step}"]`,
+    );
+  }
+
+  it('未准备固件或目标轨道错配时禁用 Step 2/3 胶囊与底部下一步按钮', async () => {
+    instance = mount(FirmwareView, { target: host });
+    flushSync();
+
+    // 1. 初始未就绪：Step 1 可点，Step 2/3 胶囊与底部「下一步：连接预检」全部禁用
+    expect(getStepPill(1)?.disabled).toBe(false);
+    expect(getStepPill(2)?.disabled).toBe(true);
+    expect(getStepPill(3)?.disabled).toBe(true);
+    const nextStep2Btn = host.querySelector<HTMLButtonElement>(
+      '[data-testid="firmware-next-step2-btn"]',
+    );
+    expect(nextStep2Btn?.disabled).toBe(true);
+    expect(nextStep2Btn?.classList.contains('studio-disabled-surface')).toBe(true);
+
+    // 强点 Step 2 / Step 3 胶囊仍停留在 Step 1
+    getStepPill(2)?.click();
+    getStepPill(3)?.click();
+    flushSync();
+    expect(host.querySelector('[data-testid="firmware-step-1"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="firmware-step-2"]')).toBeNull();
+    expect(host.querySelector('[data-testid="firmware-step-3"]')).toBeNull();
+
+    // 2. 准备 v2-lite 固件但当前选中目标为 v2-full（profileMismatch=true）：仍禁进 Step 2/3
+    otaStore.selectTarget('v2-lite');
+    await otaStore.prepareOfficialFirmware();
+    otaStore.selectTarget('v2-full');
+    flushSync();
+    expect(otaStore.fotValidated).toBe(true);
+    expect(getStepPill(2)?.disabled).toBe(true);
+    expect(getStepPill(3)?.disabled).toBe(true);
+    expect(
+      host.querySelector<HTMLButtonElement>('[data-testid="firmware-next-step2-btn"]')?.disabled,
+    ).toBe(true);
+    expect(host.querySelector('[data-testid="firmware-profile-mismatch-banner"]')).not.toBeNull();
+
+    // 3. 对齐目标轨道后放行 Step 2，但未预检前仍禁进 Step 3
+    otaStore.selectTarget('v2-lite');
+    flushSync();
+    expect(getStepPill(2)?.disabled).toBe(false);
+    expect(getStepPill(3)?.disabled).toBe(true);
+    expect(
+      host.querySelector<HTMLButtonElement>('[data-testid="firmware-next-step2-btn"]')?.disabled,
+    ).toBe(false);
+  });
+
+  it('进入 Step 2 自动触发 1 次预检；阻塞时升级为「重新预检」且禁进 Step 3，通过后放行 Step 3', async () => {
+    const preflightSpy = vi
+      .spyOn(transport, 'runOtaPreflight')
+      .mockResolvedValueOnce(makeBlockedPreflight())
+      .mockResolvedValueOnce(makeReadyPreflight());
+
+    instance = mount(FirmwareView, { target: host });
+    await otaStore.prepareOfficialFirmware();
+    flushSync();
+
+    // 停留在 Step 1 时绝不提前触发预检
+    expect(preflightSpy).toHaveBeenCalledTimes(0);
+
+    // 点击底部「下一步：连接预检」进入 Step 2 -> 自动触发 1 次预检
+    host.querySelector<HTMLButtonElement>('[data-testid="firmware-next-step2-btn"]')?.click();
+    await flushAsyncTicks();
+
+    expect(preflightSpy).toHaveBeenCalledTimes(1);
+    expect(host.querySelector('[data-testid="firmware-step-2"]')).not.toBeNull();
+    const runBtn = host.querySelector<HTMLButtonElement>(
+      '[data-testid="firmware-run-preflight-btn"]',
+    );
+    const nextStep3Btn = host.querySelector<HTMLButtonElement>(
+      '[data-testid="firmware-next-step3-btn"]',
+    );
+    expect(runBtn?.textContent?.trim()).toBe('重新预检');
+    expect(nextStep3Btn?.disabled).toBe(true);
+    expect(nextStep3Btn?.classList.contains('studio-disabled-surface')).toBe(true);
+    expect(getStepPill(3)?.disabled).toBe(true);
+
+    // 切回 Step 1 再回到 Step 2：已有预检结果，绝不自动重跑
+    getStepPill(1)?.click();
+    flushSync();
+    getStepPill(2)?.click();
+    await flushAsyncTicks();
+    expect(preflightSpy).toHaveBeenCalledTimes(1);
+
+    // 手动点击「重新预检」并通过后，放行 Step 3
+    host.querySelector<HTMLButtonElement>('[data-testid="firmware-run-preflight-btn"]')?.click();
+    await flushAsyncTicks();
+
+    expect(preflightSpy).toHaveBeenCalledTimes(2);
+    expect(
+      host.querySelector<HTMLButtonElement>('[data-testid="firmware-next-step3-btn"]')?.disabled,
+    ).toBe(false);
+    expect(getStepPill(3)?.disabled).toBe(false);
+
+    // 切换英文验证「Re-run Precheck」按钮文案
+    i18nStore.setLocale('en-US');
+    flushSync();
+    expect(
+      host
+        .querySelector<HTMLButtonElement>('[data-testid="firmware-run-preflight-btn"]')
+        ?.textContent?.trim(),
+    ).toBe('Re-run Precheck');
+
+    // 点击进入 Step 3
+    host.querySelector<HTMLButtonElement>('[data-testid="firmware-next-step3-btn"]')?.click();
+    flushSync();
+    expect(host.querySelector('[data-testid="firmware-step-3"]')).not.toBeNull();
+    expect(getStepPill(3)?.dataset.active).toBe('1');
+  });
+
+  it('预检异常失败（lastError）时绝不循环自动重跑，展示错误横幅并禁进 Step 3', async () => {
+    const preflightErr: CommandError = {
+      code: 'DAEMON_UNAVAILABLE',
+      message: 'daemon offline',
+      recoverable: true,
+      details: { reason: 'daemon_unavailable' },
+    };
+    const preflightSpy = vi
+      .spyOn(transport, 'runOtaPreflight')
+      .mockRejectedValueOnce(preflightErr)
+      .mockResolvedValueOnce(makeReadyPreflight());
+
+    instance = mount(FirmwareView, { target: host });
+    await otaStore.prepareOfficialFirmware();
+    flushSync();
+
+    getStepPill(2)?.click();
+    await flushAsyncTicks(8);
+
+    expect(preflightSpy).toHaveBeenCalledTimes(1);
+    expect(host.querySelector('[data-testid="firmware-preflight-error-banner"]')).not.toBeNull();
+    expect(
+      host.querySelector<HTMLButtonElement>('[data-testid="firmware-next-step3-btn"]')?.disabled,
+    ).toBe(true);
+    expect(getStepPill(3)?.disabled).toBe(true);
+
+    // 失败后按钮仍为首次「运行预检」，手动点击重试成功后清除错误并放行 Step 3
+    const runBtn = host.querySelector<HTMLButtonElement>(
+      '[data-testid="firmware-run-preflight-btn"]',
+    );
+    expect(runBtn?.textContent?.trim()).toBe('运行预检');
+    runBtn?.click();
+    await flushAsyncTicks();
+
+    expect(preflightSpy).toHaveBeenCalledTimes(2);
+    expect(host.querySelector('[data-testid="firmware-preflight-error-banner"]')).toBeNull();
+    expect(getStepPill(3)?.disabled).toBe(false);
+  });
+
+  it('状态失效自动安全回退（Step 3->2 / Step 2->1），且 isOtaLocked 时恒锁定 Step 3', async () => {
+    const preflightSpy = vi
+      .spyOn(transport, 'runOtaPreflight')
+      .mockResolvedValue(makeReadyPreflight());
+
+    instance = mount(FirmwareView, { target: host });
+    otaStore.inspectFotBytes('MM3A-1.2.5-v2-full.fot', makeValidFotBuffer());
+    flushSync();
+
+    getStepPill(2)?.click();
+    await flushAsyncTicks();
+    expect(preflightSpy).toHaveBeenCalledTimes(1);
+    getStepPill(3)?.click();
+    flushSync();
+    expect(getStepPill(3)?.dataset.active).toBe('1');
+
+    // 非锁定状态下预检失效 -> 自动回退至 Step 2（且同一镜像不会无休止重跑）
+    otaStore.preflight = null;
+    await flushAsyncTicks();
+    expect(getStepPill(2)?.dataset.active).toBe('1');
+    expect(host.querySelector('[data-testid="firmware-step-2"]')).not.toBeNull();
+    expect(preflightSpy).toHaveBeenCalledTimes(1);
+
+    // 非锁定状态下清除固件 -> 自动回退至 Step 1
+    otaStore.clearFot();
+    flushSync();
+    expect(getStepPill(1)?.dataset.active).toBe('1');
+    expect(host.querySelector('[data-testid="firmware-step-1"]')).not.toBeNull();
+
+    // OTA 进入 handshaking 锁定态 -> 即使无预检、无固件也恒强制锁定在 Step 3 且全胶囊禁用
+    otaStore.syncOtaStatus({
+      phase: 'handshaking',
+      blocksSent: 0,
+      totalBlocks: FOT_CONSTANTS.BLOCKS,
+      minPostCommitHoldMs: FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+      holdRemainingMs: 0,
+      lastError: null,
+    });
+    flushSync();
+    expect(getStepPill(3)?.dataset.active).toBe('1');
+    expect(host.querySelector('[data-testid="firmware-step-3"]')).not.toBeNull();
+    expect(getStepPill(1)?.disabled).toBe(true);
+    expect(getStepPill(2)?.disabled).toBe(true);
+    expect(getStepPill(3)?.disabled).toBe(true);
+
+    getStepPill(1)?.click();
+    flushSync();
+    expect(getStepPill(3)?.dataset.active).toBe('1');
+  });
+
+  it('移动端固件就绪后自动触发并同屏展示预检结果与阻塞项卡片', async () => {
+    deviceStore.snapshot = {
+      ...deviceStore.snapshot,
+      platform: { ...PLATFORM_CAPABILITY_MATRIX.ios },
+    };
+    const preflightSpy = vi
+      .spyOn(transport, 'runOtaPreflight')
+      .mockResolvedValueOnce(makeBlockedPreflight());
+
+    instance = mount(FirmwareView, { target: host });
+    flushSync();
+
+    // 移动端尚未准备固件时保持 Step 1 + Step 3 同屏精简布局
+    expect(host.querySelector('[data-testid="firmware-step-1"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="firmware-step-2"]')).toBeNull();
+    expect(host.querySelector('[data-testid="firmware-step-3"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="firmware-next-step2-btn"]')).toBeNull();
+
+    // 固件准备就绪后，自动运行一次预检并在同屏展示详细预检卡片与「重新预检」按钮
+    await otaStore.prepareOfficialFirmware();
+    await flushAsyncTicks();
+
+    expect(preflightSpy).toHaveBeenCalledTimes(1);
+    const step2Card = host.querySelector('[data-testid="firmware-step-2"]');
+    expect(step2Card).not.toBeNull();
+    expect(step2Card?.textContent).toContain('检测到 USB-C 仍连接，请先拔除');
+    expect(
+      host
+        .querySelector<HTMLButtonElement>('[data-testid="firmware-run-preflight-btn"]')
+        ?.textContent?.trim(),
+    ).toBe('重新预检');
+    expect(host.querySelector('[data-testid="firmware-next-step3-btn"]')).toBeNull();
+  });
+});

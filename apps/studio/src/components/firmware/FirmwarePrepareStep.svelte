@@ -114,6 +114,7 @@ let autoPrimaryLabel = $derived.by(() => {
     : m.firmware.autoFetch.actionBuildFresh(otaStore.selectedTarget);
 });
 let step1Ready = $derived(otaStore.fotValidated);
+let canGoNext = $derived(step1Ready && !isOtaLocked && !profileMismatch);
 
 onMount(() => {
   void otaStore.refreshOfficialCacheStatus();
@@ -486,12 +487,9 @@ function switchToImportMode(): void {
       <button
         type="button"
         data-testid="firmware-next-step2-btn"
+        disabled={!canGoNext}
         onclick={onNextStep}
-        class={`studio-focus-ring inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold ${
-          step1Ready
-            ? 'studio-btn-primary bg-accent-amber text-studio-on-accent'
-            : 'studio-btn-secondary border border-[var(--studio-card-border)] bg-studio-panel text-studio-ink hover:bg-studio-elevated'
-        }`}
+        class="studio-btn-primary studio-focus-ring studio-disabled-surface inline-flex items-center gap-1.5 rounded-full border border-transparent bg-accent-amber px-4 py-1.5 text-xs font-semibold text-studio-on-accent"
       >
         <span>{m.firmware.flow.nextToPreflight}</span>
         <ArrowRight class="h-3.5 w-3.5" />

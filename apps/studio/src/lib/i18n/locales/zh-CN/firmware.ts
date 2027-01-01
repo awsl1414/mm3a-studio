@@ -8,6 +8,7 @@ export const firmware = {
     step3Short: '安全确认与升级',
     nextToPreflight: '下一步：连接预检',
     nextToConfirm: '下一步：安全确认',
+    preflightRequiredHint: '通过连接预检后可继续',
     editStep: '修改',
     sourceAutoTab: '自动获取',
     sourceImportTab: '导入本地 .fot',
@@ -93,6 +94,7 @@ export const firmware = {
   },
   preflight: {
     runButton: '运行预检',
+    rerunButton: '重新预检',
     runningButton: '检查中…',
     passedBadge: '预检通过',
     blockedBadge: '存在未就绪项',

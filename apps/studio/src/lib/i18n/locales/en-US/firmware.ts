@@ -10,6 +10,7 @@ export const firmware = {
     step3Short: 'Confirm & Flash',
     nextToPreflight: 'Next: Precheck',
     nextToConfirm: 'Next: Confirm',
+    preflightRequiredHint: 'Pass precheck to continue',
     editStep: 'Edit',
     sourceAutoTab: 'Auto Fetch',
     sourceImportTab: 'Import .fot',
@@ -100,6 +101,7 @@ export const firmware = {
   },
   preflight: {
     runButton: 'Run Precheck',
+    rerunButton: 'Re-run Precheck',
     runningButton: 'Checking...',
     passedBadge: 'Ready',
     blockedBadge: 'Action Needed',

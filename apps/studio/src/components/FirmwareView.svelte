@@ -11,6 +11,8 @@ import {
   UploadCloud,
   XCircle,
 } from '@lucide/svelte';
+import { untrack } from 'svelte';
+import { formatCommandError } from '../lib/i18n';
 import {
   formatOtaCompletedBanner,
   formatOtaPreflightCheckDetail,
@@ -19,6 +21,7 @@ import {
   formatOtaStatusNotice,
 } from '../lib/i18n/ota-formatter';
 import { deviceStore, otaStore } from '../lib/stores';
+import type { CommandError } from '../lib/types';
 import { useViewI18n } from '../lib/view-active-context';
 import FirmwarePrepareStep from './firmware/FirmwarePrepareStep.svelte';
 import { PageContainer, SectionCard, StatusBanner } from './ui';
@@ -26,6 +29,8 @@ import { PageContainer, SectionCard, StatusBanner } from './ui';
 type WizardStep = 1 | 2 | 3;
 
 let activeStep = $state<WizardStep>(1);
+let lastPreflightError = $state<CommandError | null>(null);
+let autoPreflightAttemptedKey = '';
 
 const viewI18n = useViewI18n();
 let m = $derived(viewI18n.m);
@@ -39,6 +44,22 @@ let remainingSafetyChecks = $derived(Math.max(0, safetySteps.length - otaStore.c
 let step1Ready = $derived(otaStore.fotValidated);
 let step2Ready = $derived(Boolean(otaStore.preflight?.ready));
 let step3Ready = $derived(remainingSafetyChecks === 0);
+let wizardSteps = $derived(
+  ([1, 2, 3] as const).map((stepNum) => ({
+    stepNum,
+    disabled: isStepDisabled(stepNum),
+    done:
+      (stepNum === 1 && step1Ready) ||
+      (stepNum === 2 && step2Ready) ||
+      (stepNum === 3 && step3Ready),
+    label:
+      stepNum === 1
+        ? m.firmware.flow.step1Short
+        : stepNum === 2
+          ? m.firmware.flow.step2Short
+          : m.firmware.flow.step3Short,
+  })),
+);
 let detectedPatchProfile = $derived(
   otaStore.inspectedPatch?.valid && otaStore.inspectedPatch.detectedProfile !== 'unknown'
     ? otaStore.inspectedPatch.detectedProfile
@@ -47,6 +68,27 @@ let detectedPatchProfile = $derived(
 let profileMismatch = $derived(
   detectedPatchProfile !== null && detectedPatchProfile !== otaStore.selectedTarget,
 );
+let canEnterStep2 = $derived(step1Ready && !profileMismatch && !isOtaLocked);
+let canEnterStep3 = $derived(step1Ready && step2Ready && !profileMismatch && !isOtaLocked);
+let preflightImageKey = $derived(
+  step1Ready && otaStore.activeFotPath
+    ? `${otaStore.activeFotPath}::${otaStore.preparedSource ?? ''}::${otaStore.inspectedPatch?.sha256 ?? ''}::${otaStore.inspectedPatch?.xresSilentPack ? '1' : '0'}`
+    : '',
+);
+let preflightButtonLabel = $derived(
+  otaStore.isRunningPreflight
+    ? m.firmware.preflight.runningButton
+    : otaStore.preflight
+      ? m.firmware.preflight.rerunButton
+      : m.firmware.preflight.runButton,
+);
+
+function isStepDisabled(step: WizardStep): boolean {
+  if (isOtaLocked) return true;
+  if (step === 2) return !canEnterStep2;
+  if (step === 3) return !canEnterStep3;
+  return false;
+}
 
 function alignTargetToDetectedProfile(): void {
   if (!detectedPatchProfile) return;
@@ -57,10 +99,47 @@ function alignTargetToDetectedProfile(): void {
   }
 }
 
-// OTA 启动或进入保连倒计时时自动聚焦至 Step 3
+// OTA 启动或保连期间恒锁定 Step 3；非锁定状态下若前置条件失效则安全回退。
 $effect(() => {
   if (isOtaLocked) {
     activeStep = 3;
+    return;
+  }
+  if (activeStep > 1 && !step1Ready) {
+    activeStep = 1;
+    return;
+  }
+  if (activeStep === 3 && (!step2Ready || profileMismatch)) {
+    activeStep = 2;
+  }
+});
+
+// 进入 Step 2（或移动端固件就绪）时自动运行一次只读预检；同一镜像已尝试过则绝不循环重跑。
+$effect(() => {
+  const key = preflightImageKey;
+  if (!key) {
+    autoPreflightAttemptedKey = '';
+    lastPreflightError = null;
+    return;
+  }
+  if (autoPreflightAttemptedKey && autoPreflightAttemptedKey !== key) {
+    autoPreflightAttemptedKey = '';
+    lastPreflightError = null;
+  }
+  const shouldInspect = activeStep === 2 || isMobileFormFactor;
+  if (
+    shouldInspect &&
+    !profileMismatch &&
+    !otaStore.preflight &&
+    !otaStore.isRunningPreflight &&
+    !isOtaLocked &&
+    !lastPreflightError &&
+    autoPreflightAttemptedKey !== key
+  ) {
+    autoPreflightAttemptedKey = key;
+    untrack(() => {
+      void handleRunPreflight();
+    });
   }
 });
 
@@ -112,17 +191,24 @@ let step2SummaryText = $derived(
 );
 
 let showStep1 = $derived(isMobileFormFactor || activeStep === 1);
-let showStep2 = $derived(activeStep === 2);
+let showStep2 = $derived(
+  activeStep === 2 || (isMobileFormFactor && (step1Ready || Boolean(otaStore.preflight))),
+);
 let showStep3 = $derived(isMobileFormFactor || activeStep === 3);
 
 function selectStep(step: WizardStep): void {
-  if (isOtaLocked) return;
+  if (isStepDisabled(step)) return;
   activeStep = step;
 }
 
 async function handleRunPreflight(): Promise<void> {
-  if (isOtaLocked) return;
-  await otaStore.runPreflight();
+  if (isOtaLocked || !step1Ready || otaStore.isRunningPreflight) return;
+  const report = await otaStore.runPreflight();
+  if (report) {
+    lastPreflightError = null;
+  } else if (otaStore.lastError) {
+    lastPreflightError = otaStore.lastError;
+  }
 }
 
 async function handleStartOta(): Promise<void> {
@@ -167,46 +253,42 @@ async function handleStartOta(): Promise<void> {
       data-testid="firmware-wizard-stepper"
       class="grid grid-cols-1 gap-2 border-t border-studio-border-soft pt-3 sm:grid-cols-3"
     >
-      {#each ([1, 2, 3] as const) as stepNum (stepNum)}
+      {#each wizardSteps as item (item.stepNum)}
         <button
           type="button"
-          data-wizard-step={stepNum}
-          data-active={activeStep === stepNum ? '1' : '0'}
-          disabled={isOtaLocked}
-          onclick={() => selectStep(stepNum)}
-          class={`studio-focus-ring flex cursor-pointer items-center gap-2 rounded-[var(--studio-radius-inner)] border px-3 py-2 text-left text-xs font-medium transition-colors ${
-            activeStep === stepNum
-              ? 'border-accent-amber/55 bg-accent-amber/12 text-studio-ink'
-              : (stepNum === 1 && step1Ready) ||
-                  (stepNum === 2 && step2Ready) ||
-                  (stepNum === 3 && step3Ready)
-                ? 'border-accent-emerald/40 bg-accent-emerald/10 text-accent-emerald hover:bg-accent-emerald/15'
-                : 'border-transparent bg-studio-surface text-studio-muted hover:text-studio-ink'
+          data-wizard-step={item.stepNum}
+          data-active={activeStep === item.stepNum ? '1' : '0'}
+          disabled={item.disabled}
+          onclick={() => selectStep(item.stepNum)}
+          class={`studio-focus-ring flex items-center gap-2 rounded-[var(--studio-radius-inner)] border px-3 py-2 text-left text-xs font-medium transition-colors ${
+            activeStep === item.stepNum
+              ? 'border-accent-amber/55 bg-accent-amber/12 text-studio-ink disabled:cursor-not-allowed'
+              : item.disabled
+                ? 'studio-disabled-surface cursor-not-allowed border-studio-border-soft bg-studio-surface/65 text-studio-disabled'
+                : item.done
+                  ? 'cursor-pointer border-accent-emerald/40 bg-accent-emerald/10 text-accent-emerald hover:bg-accent-emerald/15'
+                  : 'cursor-pointer border-transparent bg-studio-surface text-studio-muted hover:text-studio-ink'
           }`}
         >
           <span
             class={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full font-mono text-[10px] font-bold ${
-              (stepNum === 1 && step1Ready) ||
-              (stepNum === 2 && step2Ready) ||
-              (stepNum === 3 && step3Ready)
-                ? 'bg-accent-emerald/20 text-accent-emerald'
-                : activeStep === stepNum
-                  ? 'bg-accent-amber/20 text-accent-amber'
-                  : 'bg-studio-bg text-studio-subtle'
+              activeStep === item.stepNum
+                ? 'bg-accent-amber/20 text-accent-amber'
+                : item.disabled
+                  ? 'bg-studio-bg/70 text-studio-disabled'
+                  : item.done
+                    ? 'bg-accent-emerald/20 text-accent-emerald'
+                    : 'bg-studio-bg text-studio-subtle'
             }`}
           >
-            {#if (stepNum === 1 && step1Ready) || (stepNum === 2 && step2Ready) || (stepNum === 3 && step3Ready)}
+            {#if item.done && (isOtaLocked || !item.disabled)}
               <CheckCircle2 class="h-3.5 w-3.5" />
             {:else}
-              {stepNum}
+              {item.stepNum}
             {/if}
           </span>
           <span class="min-w-0 flex-1 truncate">
-            {stepNum === 1
-              ? m.firmware.flow.step1Short
-              : stepNum === 2
-                ? m.firmware.flow.step2Short
-                : m.firmware.flow.step3Short}
+            {item.label}
           </span>
         </button>
       {/each}
@@ -217,9 +299,9 @@ async function handleStartOta(): Promise<void> {
   {#if !isMobileFormFactor && activeStep > 1}
     <button
       type="button"
-      disabled={isOtaLocked}
+      disabled={isStepDisabled(1)}
       onclick={() => selectStep(1)}
-      class="studio-focus-ring flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border-soft)] bg-studio-panel px-4 py-2.5 text-left text-xs transition-colors hover:bg-studio-surface"
+      class="studio-focus-ring flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border-soft)] bg-studio-panel px-4 py-2.5 text-left text-xs transition-colors hover:bg-studio-surface disabled:cursor-not-allowed disabled:text-studio-disabled"
     >
       <span class="flex min-w-0 items-center gap-2">
         {#if step1Ready}
@@ -239,9 +321,9 @@ async function handleStartOta(): Promise<void> {
   {#if !isMobileFormFactor && activeStep === 3}
     <button
       type="button"
-      disabled={isOtaLocked}
+      disabled={isStepDisabled(2)}
       onclick={() => selectStep(2)}
-      class="studio-focus-ring flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border-soft)] bg-studio-panel px-4 py-2.5 text-left text-xs transition-colors hover:bg-studio-surface"
+      class="studio-focus-ring flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border-soft)] bg-studio-panel px-4 py-2.5 text-left text-xs transition-colors hover:bg-studio-surface disabled:cursor-not-allowed disabled:text-studio-disabled"
     >
       <span class="flex min-w-0 items-center gap-2">
         {#if step2Ready}
@@ -288,11 +370,7 @@ async function handleStartOta(): Promise<void> {
           }`}
         >
           <ShieldCheck class="h-3.5 w-3.5" />
-          <span>
-            {otaStore.isRunningPreflight
-              ? m.firmware.preflight.runningButton
-              : m.firmware.preflight.runButton}
-          </span>
+          <span>{preflightButtonLabel}</span>
         </button>
       {/snippet}
 
@@ -312,6 +390,17 @@ async function handleStartOta(): Promise<void> {
               {m.firmware.flow.alignTargetButton(detectedPatchProfile)}
             </button>
           {/snippet}
+        </StatusBanner>
+      {/if}
+
+      {#if lastPreflightError}
+        <StatusBanner variant="danger" compact testId="firmware-preflight-error-banner">
+          {#snippet icon()}
+            <XCircle class="mt-0.5 h-4 w-4 text-accent-rose" />
+          {/snippet}
+          <span class="break-words text-accent-rose">
+            {formatCommandError(lastPreflightError, m, viewI18n.locale)}
+          </span>
         </StatusBanner>
       {/if}
 
@@ -355,17 +444,25 @@ async function handleStartOta(): Promise<void> {
         </p>
       {/if}
 
-      <div class="flex justify-end border-t border-studio-border-soft pt-3">
-        <button
-          type="button"
-          data-testid="firmware-next-step3-btn"
-          onclick={() => selectStep(3)}
-          class="studio-btn-primary studio-focus-ring inline-flex items-center gap-1.5 rounded-full bg-accent-amber px-4 py-1.5 text-xs font-semibold text-studio-on-accent"
-        >
-          <span>{m.firmware.flow.nextToConfirm}</span>
-          <ArrowRight class="h-3.5 w-3.5" />
-        </button>
-      </div>
+      {#if !isMobileFormFactor}
+        <div class="flex flex-wrap items-center justify-between gap-2 border-t border-studio-border-soft pt-3">
+          <div class="text-[11px] text-studio-muted">
+            {#if !step2Ready && !otaStore.isRunningPreflight && !profileMismatch}
+              <span>{m.firmware.flow.preflightRequiredHint}</span>
+            {/if}
+          </div>
+          <button
+            type="button"
+            data-testid="firmware-next-step3-btn"
+            disabled={!canEnterStep3 || otaStore.isRunningPreflight}
+            onclick={() => selectStep(3)}
+            class="studio-btn-primary studio-focus-ring studio-disabled-surface inline-flex items-center gap-1.5 rounded-full border border-transparent bg-accent-amber px-4 py-1.5 text-xs font-semibold text-studio-on-accent"
+          >
+            <span>{m.firmware.flow.nextToConfirm}</span>
+            <ArrowRight class="h-3.5 w-3.5" />
+          </button>
+        </div>
+      {/if}
     </SectionCard>
   {/if}
 
@@ -377,21 +474,6 @@ async function handleStartOta(): Promise<void> {
       {/snippet}
 
       {#snippet headerRight()}
-        {#if isMobileFormFactor}
-          <button
-            type="button"
-            disabled={isOtaLocked || !otaStore.fotValidated || otaStore.isRunningPreflight}
-            onclick={() => void handleRunPreflight()}
-            class="studio-btn-glass studio-focus-ring studio-disabled-surface inline-flex min-h-[36px] items-center gap-1.5 rounded-full border border-accent-emerald/50 bg-accent-emerald/12 px-3 py-1 text-xs font-medium text-accent-emerald"
-          >
-            <ShieldCheck class="h-3.5 w-3.5" />
-            <span>
-              {otaStore.isRunningPreflight
-                ? m.firmware.preflight.runningButton
-                : m.firmware.preflight.runButton}
-            </span>
-          </button>
-        {/if}
         <span class="font-mono text-xs text-studio-muted tabular-nums">
           {m.firmware.step2.checkedProgress(otaStore.checkedCount, safetySteps.length)}
         </span>
