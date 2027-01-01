@@ -41,7 +41,7 @@
 
 仓库内已提交的 `firmware/patches/bundles/{v2-lite,v2-full,v2-debug}.json` 是**确定性预编译补丁契约（`PatchBundleSpec`）**，入库出于以下工程原因：
 
-1. **客户端离线零依赖合成**：跨平台客户端（macOS / Windows / Linux / Android / iOS）与 `mm3a-cli` 只需读取对应 JSON，即可在终端用户本机无 Python、LLVM（`clang`/`ld.lld`）与 Unicorn 的环境下，通过 Rust `mm3a-fot::patcher` 基于用户本地提供的官方 `MM3A-1.2.5.fot` 离线生成自定义 `.fot` 镜像。
+1. **客户端离线零依赖合成**：跨平台客户端（macOS / Windows / Linux / Android / iOS）与 `mm3a-cli` 只需读取对应 JSON，即可在终端用户本机无 Python、LLVM（`clang`/`ld.lld`）与 Unicorn 的环境下，配合全 5 端内置的匿名一键官方 `1.2.5` 基线安全下载器（`mm3a-community` SSRF 白名单 + 双 CDN 容灾 + E-10 + SHA-256 校验缓存，亦支持用户手动导入本地 `.fot`），通过 Rust `mm3a-fot::patcher` 离线合成目标自定义 `.fot` 镜像。
 2. **不包含任何官方专有二进制**：bundle 中仅包含本仓库开源汇编源码（`firmware/patches/src/*.S`）编译出的补丁指令增量、洞位地址、钩子位置与元数据，不含任何官方原厂固件镜像内容。
 3. **自动逐字节一致性校验**：`scripts/verify_fot_interop.py` 会在检测到 LLVM（或设置 `MM3A_REQUIRE_UNICORN=1`）时，重新执行 `build_patch.py --profile ... --export-bundle ...`，并对规范化 JSON 做逐字节比对，保证入库文件与 `src/*.S` + `profiles/*.toml` 零漂移。
 
@@ -58,7 +58,8 @@ done
 ## 工具链与常用验证命令
 
 - **`firmware/tools/build_patch.py`**：调用 `clang --target=riscv32 -march=rv32imc -mabi=ilp32` + `ld.lld` + `llvm-objcopy` 编译声明式 Profile，执行 6 重静态安全门禁，支持 `--xres-silent-pack` 与 `--export-bundle <bundle.json>`（导出与 Rust `mm3a-fot::patcher` `PatchBundleSpec` 对齐的确定性纯 JSON 补丁包）。
-- **`firmware/tools/mm3a_unicorn_verify.py`**：Unicorn RV32IMC + Capstone 离线仿真门禁，覆盖原厂 **Check 1..7** 与补丁 **Case `U-01..U-07` + `U-09` + `U-RT`（1,674 块双槽往返 + XRES 静音包 + 18 段 PEQ + 切模式防爆音与 BLE 保活校验）**。
+- **`firmware/tools/mm3a_unicorn_verify.py`**：Unicorn RV32IMC + Capstone 离线仿真门禁入口（模块包位于 `firmware/tools/unicorn_verify/`），覆盖原厂 **Check 1..7** 与补丁 **Case `U-01..U-07` + `U-09` + `U-RT`（1,674 块双槽往返 + XRES 静音包 + 18 段 PEQ + 切模式防爆音与 BLE 保活校验）**。
+- **`firmware/tools/check_upstream_firmware.py`**：官方固件目录巡检与差分工具（由每日 `.github/workflows/upstream-firmware-watch.yml` 定时执行，仅拉取公开 JSON 元数据，严禁在 CI 下载 `.fot`；详见 [baselines/UPSTREAM_UPDATE_SOP.md](baselines/UPSTREAM_UPDATE_SOP.md)）。
 - **`firmware/tools/test_firmware_tools.py`**：纯离线 `unittest` 回归套件（零官方固件依赖）。
 
 ```bash

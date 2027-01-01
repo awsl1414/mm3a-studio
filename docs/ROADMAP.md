@@ -22,8 +22,8 @@ flowchart LR
 
 ## S1：治理体系与权威文档（已完成）
 
-- 完善 `.rulesync/`（规则、命令、格式化钩子、MCP、权限、规划/审查子代理、项目上下文技能）。
-- 建立 `Makefile`、`scripts/verify.mjs`（并行门禁，支持 `--only all|agents|spec|api|rust|web|firmware`）、`.github/workflows/ci.yml`（Linux / macOS / Windows 矩阵）与 `.github/dependabot.yml`（覆盖 `/` 与 `/apps/studio`）。
+- 完善 `.rulesync/`（规则、命令、格式化钩子、MCP、权限、规划/审查子代理、项目上下文技能），并确立 **`main`（稳定发布）/ `dev`（日常开发）** 双分支协作与「3+1 消化节拍」。
+- 建立 `Makefile`、`scripts/verify.mjs`（并行门禁 + 串行 `interop`/`dto` 零漂移校验）、`.github/workflows/ci.yml`（Linux / macOS / Windows 矩阵）、`upstream-firmware-watch.yml`（每日海外抗抖动官方固件巡检）与 `.github/dependabot.yml`（覆盖 `/` 与 `/apps/studio`）。
 - 产出权威文档套件：`README.md`、`api/README.md`、`docs/FEATURE_TREE.md`、`docs/ARCHITECTURE.md`、`docs/ROADMAP.md`、`docs/HARDWARE_PROTOCOL_SPEC.md`、`docs/MOONDROP_COMMUNITY_API.md`、`docs/VISUAL_DESIGN_AND_EASTER_EGGS.md`。
 - 验收标准：`make sync`、`node scripts/verify.mjs --only agents` 与 `node scripts/verify.mjs --only spec` 退出码均为 `0`。
 
@@ -42,7 +42,8 @@ flowchart LR
 ## S3：桌面三窗口应用、跨平台原生能力与 SSOT 加固（macOS / Android 真机已验；Win/Linux/iOS 待真机签收）
 
 - 桌面三窗口 `apps/studio`（`main` / `popover` / 按需透明 `mascot`，Tauri 2 + Svelte 5 Runes + Vite 8 + Tailwind CSS v4 + `bits-ui`）已落地多 Store/DI、Vitest 单测、正交外观极性 × 双变体主题与自定义工坊、三位原创透明 WebP 旗舰伙伴（米娅/小晴/露娜）、独立高频 `studio://vu-telemetry` 频道、真实跨平台开机自启（macOS LaunchAgent / Windows HKCU Run / Linux XDG `.desktop`）、`automation_runtime.rs` 跨平台前台应用检测与 Wayland 优雅降级、安全清单默认未勾选与原厂 `1.2.5` 音量滑块硬锁止。
-- 验证金字塔（`scripts/verify.mjs`）已升级纳入 Rust `--all-features` 与 `--no-default-features`、API Schema 校验、条件 Vitest、跨语言 Python↔Rust `.fot`/`v2_cfg_t` 互验（`scripts/verify_fot_interop.py`）与条件 Unicorn 回归（7/7）。
+- 验证金字塔（`scripts/verify.mjs`）已升级纳入 6 道反熵增自动化门禁（`verify_rust_architecture.mjs` / `verify_ui_architecture.mjs`）、**`162` Rust DTO → `types.generated.ts` 零漂移校验**、Rust `--all-features` 与 `--no-default-features`、API Schema 校验、Vitest、`verify_dist_purity.mjs`、跨语言 Python↔Rust `.fot`/`v2_cfg_t` 互验（`scripts/verify_fot_interop.py`）与条件 Unicorn 模块包回归（`firmware/tools/unicorn_verify/`）。
+- 全 5 端（桌面 + Android + iOS）已落地 **匿名一键自动下载官方 `1.2.5` 基线 + E-10/SSRF 白名单/SHA-256 校验缓存 + 本地纯 Rust 合成 `v2-*`**（保留本地 `.fot` 导入与桌面离线构建兜底），并配合官方新版感知横幅与未知新版原厂安全兼容模式。
 - **Track A（原厂 `1.2.5` 零刷机）与平台联调状态**：
   - **macOS（USB-C + 纯蓝牙）**：已完成实体 MM3A 探测、只读快照、托盘快捷调音同步与重启/重连真实 PEQ 回读（含 `W97` `ac10e9d` USB-C `mm3a-cli` 18 段 PEQ 临时写入 → 真实回读 → 逐位恢复闭环）；
   - **Android（小米 13 BLE / USB OTG）**：已完成 BLE + USB OTG 真机联调验证；

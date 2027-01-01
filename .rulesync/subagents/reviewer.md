@@ -20,7 +20,7 @@ claudecode:
    - **复杂度与并发棘轮**：零新增 `#[allow(clippy::too_many_lines)]`，异步 Rust 生产代码零新增 `block_on`（核对 `scripts/verify_rust_architecture.mjs`）；
    - **Cargo Feature 与 TLS 隔离**：库 Crate `default` features 禁含 `clap`/`mock`/`schemars`；桌面 `src-tauri` 禁引入 `rustls-tls` 造成双 TLS（`ring`+`aws-lc-rs`）；
    - **复用与旧债清零**：无重复造轮子、无并存历史兼容壳或临时草稿入仓；
-   - **DTO 单源零漂移**：`types.generated.ts`（`make check-dto` 接入后强校验）与 `studio-contract.fixture.json` 同 Rust DTO 双向一致；
+   - **DTO 单源零漂移**：`162` 个 Rust DTO ↔ `types.generated.ts`（`make check-dto` 已接入 `make verify` 串行 `after` 阶段强校验）与 `studio-contract.fixture.json` 双向一致；
    - **途中 Bug 链式排查**：修改途中发现的 Bug 必须沿上下游与同类模式排查并补回归测试，严禁局部打补丁或跳过。
 4. **SSOT、架构、分层、i18n 与用户文案合规**：
    - `mm3a-protocol` 零 I/O；传输 Trait 对象安全；两级 Fail-Closed 身份门控；`src-tauri` 零平行状态/策略表、严格 CSP、最小 `capabilities/`；生产 Rust 零 `unsafe`/`unwrap`/`expect`/`panic!` 与字符串匹配错误分类；`.svelte` 禁直调 Tauri IPC / `.getTransport()`；生产 `dist` 零 Mock/调试残留；

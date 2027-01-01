@@ -56,7 +56,7 @@ tokio::task::spawn_blocking(move || store.save(&next_prefs))
 - **路由缓存**：后台连接维护任务周期性刷新 `daemon_reachable: AtomicBool`；热路径（音量滑块、PEQ 拖拽、LED）直接 `Relaxed/Acquire` 读取布尔位决定路由，RPC 返回连接错误时立即 `store(false, Release)` 并无感回退进程内 `Mm3aController`，禁止每次控制前串行 `daemon.ping().await`。
 - **前台交互退避**：在核心控制器维护 `last_user_op_ms: AtomicU64`；用户触发滑块/写入时写入当前毫秒时间戳，后台 3 s 轮询/发现循环若发现 `now - last_user_op_ms < 1_500` 直接跳过本轮，避免争抢设备串行锁。
 - **冷启动异步化**：应用初始化仅读一次偏好文件与完成轻量 SQLite WAL/迁移即可展示窗口；整库维护清理、孤儿 Blob 回收与 OS Keyring 凭据预热延迟 `~3 s` 后在后台 `spawn_blocking` 执行。
-- **后端四层目录约定（`apps/studio/src-tauri/src/`）**：`commands/`（薄 IPC 适配与 `spawn_blocking`）→ `services/device/` & `services/`（用例编排、后端路由、退避发现）→ `bridge/` & `snapshot/`（跨 Crate 桥接、纯内存读模型与校验）→ 原生适配（`liquid_glass/`、`mascot/`、`tray.rs`、`ios_tabbar.rs`、`linux_udev.rs`、`keyring_backend.rs`、`notifications.rs`、`autostart.rs`、`power_events.rs`、`updater.rs`）与 `tests/`。
+- **后端四层目录约定（`apps/studio/src-tauri/src/`）**：`commands/`（薄 IPC 适配与 `spawn_blocking`）→ `services/device/`、`services/official_firmware.rs` & `services/`（用例编排、官方基线下载/SHA-256 校验/本地合成、后端路由、退避发现）→ `bridge/` & `snapshot/`（跨 Crate 桥接、纯内存读模型与校验）→ 原生适配（`liquid_glass/`、`mascot/`、`tray.rs`、`ios_tabbar.rs`、`linux_udev.rs`、`keyring_backend.rs`、`notifications.rs`、`autostart.rs`、`power_events.rs`、`updater.rs`）与 `tests/`。
 - **核心 Crate 模块化目录**：`crates/mm3a-{core,cli,ai,daemon,community,protocol,transport}/src/`。
 
 ---
@@ -252,6 +252,7 @@ export function resolveSurfaceConfig(
 - **架构与静态守门**：
   - `make ui-arch-verify`（或 `pnpm run verify:ui-arch`）：运行 `scripts/verify_ui_architecture.mjs`（规则源 `scripts/ui-arch/`），检查 UI 分层、GPU 热路径禁令、`<script>` 与 `800 L` 棘轮及 Tailwind/WKWebView 规范；
   - `node scripts/verify_rust_architecture.mjs`：检查阻塞型同步 `#[tauri::command]`、持锁阻塞 I/O、`600/800 L`、`too_many_lines` 棘轮、零新增 `block_on` 与 Cargo Feature/TLS 隔离；
+  - `make check-dto`（`node scripts/generate_studio_types.mjs --check`）：校验 `162` 个 Rust DTO 与 `apps/studio/src/lib/types.generated.ts` 零漂移（已接入 `make verify` 串行 `after` 阶段）；
   - `node --test scripts/__tests__/*.test.mjs`：运行全部门禁与工具脚本单测；
   - `make check`：校验 `rulesync doctor` 零警告与零同步漂移。
 - **前端与几何/纯净度回归**：

@@ -15,35 +15,41 @@ flowchart TB
     end
 
     subgraph Contracts["契约边界"]
-        DTO["Rust 强类型 DTO<br/>(Tauri 2 内部 Command/Event)"]
+        DTO["162 Rust DTO → types.generated.ts<br/>(schemars 零运行期新增依赖 SSOT)"]
         APIF["API-First Schema (api/)<br/>daemon-rpc / cli-json / moondrop-community"]
     end
 
-    subgraph Core["Rust Edition 2024 Workspace (crates/)"]
+    subgraph Core["Rust Edition 2024 Workspace (crates/, 9 Crate)"]
         MDAEM["mm3a-daemon<br/>本地单拥有者 IPC 服务<br/>(UDS 0600 / Named Pipe)"]
-        MCORE["mm3a-core<br/>双轨能力位图 / 单拥有者串行队列<br/>ActivationFence / 场景触发 / 偏好存储"]
-        MCOMM["mm3a-community<br/>MOONDROP Hub REST / 账号同步 / FR 曲线"]
-        MFOT["mm3a-fot<br/>.fot 解析校验构建 / manifest SSOT<br/>mm3a-fot::ota sans-I/O FF15 状态机"]
+        MCLI["mm3a-cli<br/>DeviceBackend / --json 信封"]
+        MCORE["mm3a-core<br/>双轨能力位图 / 单拥有者串行队列<br/>ActivationFence / 场景触发 / 调试护栏"]
+        MAI["mm3a-ai<br/>只读 AI 声学助手 / AiPeqGuard"]
+        MSTOR["mm3a-storage<br/>SQLite WAL / Blob 资产 / 脱敏导出"]
+        MCOMM["mm3a-community<br/>MOONDROP Hub REST / 官方 fot 安全下载"]
+        MFOT["mm3a-fot<br/>.fot 校验构建 / manifest SSOT<br/>patcher / sans-I/O FF15 状态机"]
         MTRANS["mm3a-transport<br/>对象安全 Hid/Ble/Gaia Transport<br/>两级 Fail-Closed 物理身份门控"]
-        MPROTO["mm3a-protocol (纯层, 零 I/O)<br/>HID 0x4B / GAIA F0..F31 / v2_cfg_t<br/>Q8.8 <-> 1/60 dB / 24B 快照 / RBJ Biquad"]
+        MPROTO["mm3a-protocol (纯层, 零 I/O, wasm32)<br/>HID 0x4B / GAIA F0..F31 / v2_cfg_t<br/>Q8.8 <-> 1/60 dB / 24B 快照 / RBJ Biquad"]
     end
 
     subgraph Hardware["目标设备与外部服务"]
         MM3A["MOONDROP MM3A (MD-SP-007)<br/>原厂 1.2.5 或自定义固件 v2-lite / v2-full"]
-        HUB["MOONDROP Hub API<br/>mitsukiai.moondroplab.tech<br/>cdn-service.moondroplab.tech"]
+        HUB["MOONDROP Hub API<br/>cdn-service.moondroplab.tech<br/>cdn / kaigai.cdn.moondroplab.tech"]
     end
 
     MAIN <--> DTO
     POP <--> DTO
     PET <--> DTO
     MOB <--> DTO
-    CLI <--> APIF
+    CLI <--> MCLI
+    MCLI <--> APIF
     DTO <--> MCORE
     APIF <--> MDAEM
     MDAEM <--> MCORE
     MCORE --> MTRANS
     MCORE --> MFOT
     MCORE --> MCOMM
+    MCORE --> MAI
+    MCORE --> MSTOR
     MTRANS --> MPROTO
     MFOT --> MPROTO
     MFOT --> MTRANS
@@ -64,30 +70,35 @@ mm3a-studio/
 │   ├── daemon-rpc/              # rpc.schema.json 本地单拥有者守护进程 RPC 契约
 │   └── cli-json/                # envelope.schema.json 与 error-codes.schema.json
 ├── apps/
+│   ├── site/                    # @mm3a/site: 双语产品官网（GitHub Pages 自动部署）
 │   └── studio/                  # @mm3a/studio: Tauri 2 + Svelte 5 + Vite 8 + Tailwind v4
-│       ├── src/                 # 桌面三窗口（main / popover / mascot）与移动端自适应视图
-│       └── src-tauri/           # Rust DTO Command/Event、mm3a-macos-glass、单通道通知、托盘与桌宠
-├── crates/
-│   ├── mm3a-protocol/           # 无 I/O 纯协议、v2_cfg_t 与声学数学库
-│   ├── mm3a-fot/                # .fot 容器验证/补丁/重打包 + mm3a-fot::ota sans-I/O FF15 状态机
+│       ├── src/                 # 桌面三窗与移动视图、components/{ui,firmware}/、lib/{liquid-glass,ambient-engine,mock,controllers,dev,stores/{device,theme},types.generated.ts}
+│       └── src-tauri/           # 子模块化 Rust 壳层（commands/、services/device/、services/official_firmware.rs、bridge/、snapshot/、mascot/、liquid_glass/、tests/）
+├── crates/                      # 9 个子模块化 Rust Crate（生产文件受 600/800 L 门禁约束）
+│   ├── mm3a-protocol/           # 无 I/O 纯协议、v2_cfg_t 与声学数学库（原生支持 wasm32-unknown-unknown）
+│   ├── mm3a-fot/                # .fot 容器验证/补丁/重打包 + patcher + sans-I/O FF15 状态机
 │   ├── mm3a-transport/          # 对象安全 HID/BLE/GAIA 抽象、两级身份门控与 ActivationFence
-│   ├── mm3a-community/          # 对齐 OpenAPI 3.1 的官方社区 API 客户端与认证刷新（rustls）
+│   ├── mm3a-community/          # 对齐 OpenAPI 3.1 的社区 API 客户端与安全官方 .fot 下载（rustls，双 CDN 容灾）
 │   ├── mm3a-ai/                 # 只读 AI 声学助手（OpenAI-Compatible/Anthropic/离线规则 + AiPeqGuard）
 │   ├── mm3a-storage/            # 分级存储引擎（SQLite WAL + 独立 Blob 资产目录 + 脱敏导出）
-│   ├── mm3a-core/               # 单拥有者异步串行队列、能力探测、PEQ 恢复与异步 OTA 驱动
+│   ├── mm3a-core/               # 单拥有者异步串行队列、能力探测、PEQ 恢复、调试护栏与异步 OTA 驱动
 │   ├── mm3a-daemon/             # 本地单拥有者守护进程（Unix Socket 0600 / Windows Named Pipe NDJSON RPC）
 │   └── mm3a-cli/                # 独立 CLI 客户端（DeviceBackend + 稳定 --json 信封）
 ├── firmware/
-│   ├── baselines/               # manifest.json 唯一真相源（27 洞位 / 67 锚点 / NVRAM / 禁令）与 SOP
-│   ├── patches/profiles/        # 声明式 v2-lite / v2-full / v2-debug TOML 补丁配置
-│   └── tools/                   # build_patch.py、check_upstream_firmware.py、Unicorn 仿真与单测
+│   ├── baselines/               # manifest.json 唯一真相源（27 洞位 / 67 锚点 / NVRAM / 禁令）与 UPSTREAM_UPDATE_SOP.md
+│   ├── patches/                 # src/*.S、ld/、profiles/{v2-lite,v2-full,v2-debug}.toml 与确定性预编译 bundles/*.json
+│   └── tools/                   # build_patch.py、check_upstream_firmware.py、mm3a_unicorn_verify.py（unicorn_verify/ 模块包）与单测
 ├── packaging/                   # 全 5 平台系统集成与打包配置（Linux / macOS / Windows / Android / iOS）
 ├── docs/                        # 唯一真相源权威文档套件（含 REAL_DEVICE_VERIFICATION_SOP.md）
 ├── openspec/                    # OpenSpec 2.x 规格与变更四件套
 ├── .rulesync/                   # Agent 规则、命令、钩子、子代理、技能唯一真相源
-├── .github/                     # Linux/macOS/Windows CI 工作流矩阵与 Dependabot
+├── .github/workflows/           # ci.yml、release.yml、site-pages.yml 与每日巡检 upstream-firmware-watch.yml
 ├── scripts/
-│   ├── verify.mjs               # 并行验证门禁脚本（含 API、Rust、Web、Firmware 与条件门禁）
+│   ├── verify.mjs               # 并行验证门禁脚本（agents/spec/api/rust/web/firmware + 串行 interop/dto）
+│   ├── generate_studio_types.mjs # 162 Rust DTO → apps/studio/src/lib/types.generated.ts 自动生成与零漂移校验
+│   ├── verify_rust_architecture.mjs # Rust 8 条静态红线与反膨胀棘轮（600/800 L、too_many_lines、block_on、Feature/TLS）
+│   ├── verify_ui_architecture.mjs   # Svelte/GPU/UI 分层静态守门（规则源 scripts/ui-arch/）
+│   ├── verify_dist_purity.mjs   # 生产 dist/ 零 Mock/调试残留纯净度门禁
 │   └── verify_fot_interop.py    # Python ↔ Rust 跨语言 .fot 与 v2_cfg_t 互验脚本
 ├── Makefile                     # 统一开发、治理与缓存清理入口（含 make clean-artifacts）
 └── .kache.toml / biome.json / Cargo.toml / package.json / pnpm-workspace.yaml
@@ -116,8 +127,9 @@ mm3a-studio/
 
 - **外部与跨进程边界（API-First）**：
   - `mm3a-community`、`mm3a-daemon` RPC 与 `mm3a-cli --json` 均先在 `api/` 下定义 OpenAPI / JSON Schema 契约，含显式 `schemaVersion` 与稳定错误码枚举。
-- **Tauri 2 内部 IPC（Rust 强类型 DTO）**：
-  - 桌面三窗口（`main` / `popover` / `mascot`）与移动端通过 Tauri Command / Event 与 `mm3a-core` 通信；数据结构以 Rust `#[derive(Serialize, Deserialize)]` DTO 为唯一真相源，前端 TypeScript 类型与 DTO 保持严格手写同步（**明确不引入 `tauri-specta` RC**，避免预发布依赖绑定与代码生成脆弱性）。
+- **Tauri 2 内部 IPC（162 Rust DTO → TS 自动生成 SSOT 管线）**：
+  - 桌面三窗口（`main` / `popover` / `mascot`）与移动端通过 Tauri Command / Event 与 `mm3a-core` 通信；数据结构以 Rust `#[derive(Serialize, Deserialize)]` DTO 为唯一真相源，通过 feature-gated `schemars`（运行期零新增依赖，明确不引入 `tauri-specta` RC）+ `scripts/generate_studio_types.mjs` 自动生成 **`162`** 个 TypeScript DTO 至 `apps/studio/src/lib/types.generated.ts`（`make sync-dto` / `make check-dto`），并由 `studio-contract.fixture.json` 维持双向契约断言。
+  - 官方固件自动获取链路同样归口该架构：`apps/studio/src-tauri/src/services/official_firmware.rs` 编排 `mm3a-community` 安全下载（E-10 过滤 + SSRF 官方静态 CDN 白名单 + `cdn.moondroplab.tech` ↔ `kaigai.cdn.moondroplab.tech` 双源容灾 + 2 MiB 有界流读与精确 `857,088 B` 校验）与 `mm3a-fot::patcher`（SHA-256 硬锁定 + 本地 `bundles/*.json` 合成），全程卸载至 `tokio::task::spawn_blocking`。
   - 高频硬件 VU 电平遥测通过独立频道 **`studio://vu-telemetry`** 推送，与低频全量设备快照 **`studio://snapshot`** 物理隔离，避免高频刷新触发无关视图重绘或递增快照 `revision`。
 
 ---
@@ -147,7 +159,7 @@ mm3a-studio/
 
 ## 六、并发、设备身份门控与可靠性铁律
 
-因 MM3A `HID 0x4B` **无校验和、无事务序号、无跨进程锁**，`mm3a-core` 强制实施 7 项铁律：
+因 MM3A `HID 0x4B` **无校验和、无事务序号、无跨进程锁**，`mm3a-core` 强制实施 9 项铁律：
 
 1. **单拥有者串行队列**：本机所有窗口、CLI 与自动化触发统一经单拥有者队列串行访问设备，严守实测间隔（普通查询 `50 ms`、PEQ 逐段 `25 ms`、EQ 预设切换 `150 ms`、Flash 提交 `200 ms`、打开/唤醒稳定期 `1000 ms`）。
 2. **Fail-Closed 物理身份门控**：绝不凭设备名称包含 `"MM3A"` 放行写入，也不依赖原厂占位符 `HID 0x2C` (`"SN1234567890"`/`"SKU001"`) 或 GAIA `0x0003` 区分多机；必须验证音频输出与含 `[0x85, 0x4B]` 的 HID 节点共享同一物理 USB 祖先（`35D8:012E`）。
@@ -161,17 +173,27 @@ mm3a-studio/
 
 ---
 
-## 七、并存治理与 CI 验证流水线
+## 七、并存治理、反熵增门禁与 CI/巡检流水线
 
-- **规则治理（`rulesync`）**：`.rulesync/` + `rulesync.jsonc` → `make sync` 生成各 Agent 配置，生成目录已忽略入库。
-- **规格治理（`OpenSpec 2.x`）**：`openspec/specs/` + `openspec/changes/`，`make spec-validate` 执行 `doctor`、`--all --strict` 与 `--archived`。
+- **双分支与「3+1 消化节拍」**：**`main`** 为稳定发布分支，日常开发一律在 **`dev`** 分支推进；每 3 个功能波次或每次 `dev → main` 合入发版前执行 1 次轻量消化巡检（拆分、去重、依赖/Feature 清理、OpenSpec 归档与文档口径校准）。
+- **6 道反熵增自动化防线（Agent-First）**：
+  1. 生产单文件粒度红线：软预警 `600 L` / 硬红线 `800 L`（存量超限文件仅由递减棘轮托管，超限先拆后改）；
+  2. 复杂度棘轮：`#[allow(clippy::too_many_lines)]` 全仓计数只降不升（由 `verify_rust_architecture.mjs` 锁定）；
+  3. 并发防阻塞：异步 Rust 生产代码严禁新增 `block_on`（当前白名单 `0` 处）；
+  4. 依赖与 Feature 隔离：库 Crate `default` 禁含 `clap`/`mock`/`schemars`，桌面生产构建禁双 TLS（`ring` + `aws-lc-rs`）；
+  5. 先复用后新建与同步退役旧债：禁止并存历史兼容壳或临时草稿入仓；
+  6. 途中 Bug 联查与链式排查：修改途中发现的缺陷须沿上下游排查根因并补齐回归测试。
+- **规则与规格治理**：`.rulesync/` + `rulesync.jsonc` → `make sync` 生成各 Agent 配置（生成目录已忽略入库，`AGENTS.md <= 6,500 B`）；`openspec/specs/` + `openspec/changes/` 由 `make spec-validate` 校验。
 - **并行门禁（`scripts/verify.mjs`）**：通过 `Promise.all` 并行运行以下检查组并输出精确耗时：
   - `agents`：`rulesync doctor` 与 `rulesync generate --check`；
   - `spec`：`openspec doctor`、`validate --all --strict` 与 `validate --archived`；
   - `api`：校验 `api/**/*.json` 全部 OpenAPI 3.1 / JSON Schema 基本不变量；
-  - `rust`：`cargo fmt --check`、`clippy`（默认及 `--all-features`）、4 个核心 crate `--no-default-features` 检查与 `cargo test --workspace --all-features`；
-  - `web`：`biome check .`、`svelte-check`、条件 Vitest（检测 `apps/studio/package.json` 的 `scripts.test`）与 `build`；
-  - `firmware`：`py_compile`、`check_upstream_firmware.py --check-local`、`build_patch.py --validate-profiles`、`unittest` 离线单测与条件 `mm3a_unicorn_verify.py --require-firmware`；
-  - `interop`（并行组全绿后串行执行，避免 Cargo 锁竞争）：`scripts/verify_fot_interop.py` 双向校验 Python ↔ Rust `.fot` 与 `v2_cfg_t` 字节级一致性。
-- **跨平台 CI（`.github/workflows/ci.yml`）**：包含 `actionlint` 工作流检查与 `ubuntu-latest` / `macos-latest` / `windows-latest` 三平台矩阵；Linux 跑完整 `make sync && make verify`，macOS / Windows 跑 `api`、`rust`、`web` 与 `firmware` 离线门禁。
+  - `rust`：`verify_rust_architecture.mjs`、`cargo fmt --check`、`clippy`（默认及 `--all-features`）、4 个核心 crate `--no-default-features` 检查与 `cargo test --workspace --all-features`；
+  - `web`：`biome check --error-on-warnings .`、`verify_ui_architecture.mjs`、`verify_rust_architecture.mjs`、`agents-md-byte-budget`、`node --test scripts/__tests__/*.test.mjs`、`svelte-check`、Vitest、`build` 与 `verify_dist_purity.mjs`；
+  - `firmware`：`py_compile`、`check_upstream_firmware.py --check-local`、`build_patch.py --validate-profiles`、`unittest` 离线单测与条件 `mm3a_unicorn_verify.py --require-firmware`（`unicorn_verify/` 模块包：Check 1..7 + `U-01..U-07`/`U-09`/`U-RT`）；
+  - 串行 `after` 阶段（避免争用 Cargo 构建锁）：`scripts/verify_fot_interop.py`（Python ↔ Rust `.fot` / `v2_cfg_t` 互验）与 **`node scripts/generate_studio_types.mjs --check`**（`162` Rust DTO ↔ `types.generated.ts` 零漂移校验）。
+- **跨平台 CI 与每日上游固件巡检（`.github/workflows/`）**：
+  - `ci.yml`：含 `actionlint` 工作流检查与 `ubuntu-latest` / `macos-latest` / `windows-latest` 三平台矩阵（Linux 跑完整 `make sync && make verify`）；
+  - `release.yml` / `site-pages.yml`：6 平台签名发布（Ed25519 Minisign `latest.json`）与双语官网自动部署；
+  - **`upstream-firmware-watch.yml`**：每日 `UTC 02:00`（北京时间 `10:00`）仅拉取公开 JSON 元数据巡检官方 MM3A 固件目录（**严禁在 CI 下载/缓存/提交 `.fot` 或 `.bin`**）；退出码 `10` 去重创建/更新告警 Issue，退出码 `2` 自动等待 `30s` 重试 1 次以抗海外抖动——瞬态网络/WAF 仅上传 30 天诊断 Artifact 与 `::warning::`，`schema_or_contract` 才开唯一契约告警 Issue。
 - **磁盘空间与 Rust 缓存优化（`.kache.toml`）**：仓库根目录启用 `kache` 自动共享编译单元与清理孤立 worktree `target`；日常可通过 `make clean-artifacts`（执行 `kache clean --units -y && kache clean --orphans -y`）按需回收构建空间。

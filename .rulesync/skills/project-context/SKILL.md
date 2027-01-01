@@ -27,10 +27,10 @@ description: 快速汇总 mm3a-studio 的单一职责文档地图、三层规则
 3. **拆解后的代码与固件分层**：
    - **Rust Workspace（9 Crate）**：`crates/mm3a-{core,cli,ai,daemon,community,protocol,transport,fot,storage}/src/`（Edition 2024，`unsafe_code = "forbid"`，生产代码零 `unwrap`/`expect`）；
    - **Tauri 2 桌面/移动应用（`apps/studio/`）**：
-     - 后端 `src-tauri/src/{commands,services/device,bridge,snapshot,mascot,liquid_glass,tests}/` 及顶层原生适配模块；
-     - 前端 `src/lib/{liquid-glass,ambient-engine,mock,controllers,dev,visual,ui-engines,utils,workers}/`、`src/lib/stores/{device,theme}/` 与 `src/components/ui/`；
+     - 后端 `src-tauri/src/{commands,services/device,bridge,snapshot,mascot,liquid_glass,tests}/` 及 `services/official_firmware.rs`（全 5 端匿名自动下载官方 `1.2.5` 基线 + E-10/SSRF/SHA-256 校验缓存 + 本地合成 `v2-*`）；
+     - 前端 `src/lib/{liquid-glass,ambient-engine,mock,controllers,dev,visual,ui-engines,utils,workers}/`、`src/lib/stores/{device,theme}/`、`src/lib/types.generated.ts`（162 DTO 自动生成）、`src/components/{ui,firmware}/`；
    - **产品官网**：`apps/site/`；
-   - **验证脚本库**：`scripts/{ui-arch,e2e,lib,__tests__}/` 与根门禁脚本；
-   - **固件与仿真**：`firmware/patches/profiles/{v2-lite,v2-full,v2-debug}.toml`、`firmware/tools/unicorn_verify/`（`uv` 托管，Check 1..7 + `Case U-01..U-07`/`U-09`/`U-RT`）。
+   - **验证脚本库与 CI**：`scripts/{ui-arch,e2e,lib,__tests__}/`、`scripts/generate_studio_types.mjs`、根门禁脚本与 `.github/workflows/upstream-firmware-watch.yml`（每日海外抗抖动巡检，CI 零二进制下载）；
+   - **固件与仿真**：`firmware/patches/{src,ld,profiles,bundles}/`（含确定性预编译 `bundles/*.json`）、`firmware/tools/unicorn_verify/`（`uv` 托管，Check 1..7 + `Case U-01..U-07`/`U-09`/`U-RT`）。
 
-4. **常用命令**：`make sync`（同步 Agent）、`make check`（漂移检测）、`make spec-validate`（OpenSpec 校验）、`uv sync --group sim`（安装仿真依赖）、`node --test scripts/__tests__/*.test.mjs`（脚本单测）、`make verify`（一站式全量验证门禁）。
+4. **常用命令与分支**：`main`（稳定发布）/ `dev`（日常开发）；`make sync`（同步 Agent）、`make check`（漂移检测）、`make sync-dto` / `make check-dto`（162 DTO 自动生成与零漂移校验）、`make spec-validate`（OpenSpec 校验）、`uv sync --group sim`（安装仿真依赖）、`node --test scripts/__tests__/*.test.mjs`（脚本单测）、`make verify`（一站式全量验证门禁，含串行 `interop` 与 `dto`）。

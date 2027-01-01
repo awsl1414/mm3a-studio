@@ -141,6 +141,10 @@
 | `GET` | `/ota-config-voices/all`         | 语音包清单                                                   | —                                                                                                    |
 | `GET` | `/ota-config-app-resources/all`  | App 资源清单                                                 | —                                                                                                    |
 
+> **线上实测事实补注**：
+> - **`GET /api/v1/ota-configs/all` 真实响应信封与全产品混排**：线上真实返回 `{"code":0,"desc":"success","data":[...]}` 信封，数组内包含水月雨全线产品（实测 **215** 条条目，非仅 MM3A）；客户端与巡检脚本必须先按 MM3A 名称/标记（`"mm3a"` / `"md-sp-007"` 或已知 MM3A / E-10 UUID）过滤，再叠加 E-10（扩展名 `.fot`、精确大小 `857,088 B` 与误标 `1.2.2` 拦截），否则会把 `EDGE2`、`MOCA` 等其他机型固件误纳入结果。
+> - **辅助端点无参 HTTP 400**：`otaConfigEqualizers` 与 `otaConfigVoices` 在未提供有效查询参数时线上返回 **HTTP 400**；`firmware/tools/check_upstream_firmware.py` 已将其记入 `endpointErrors` 与 `auxiliarySummary` 作为非阻断辅助告警，不影响核心 MM3A 固件检测。
+
 ## 六、客户端缓存与离线降级规范
 
 1. **只读缓存**：社区列表、标签、参考曲线与产品元数据支持本地 TTL 缓存，断网时可浏览已缓存曲线并正常离线调音。

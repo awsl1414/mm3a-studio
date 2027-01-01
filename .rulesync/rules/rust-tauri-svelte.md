@@ -23,7 +23,7 @@ globs: ["Cargo.toml", "crates/**", "apps/**", "biome.json"]
 
 ## 2. Tauri 2 全 5 平台、Async-First 与 IPC
 
-- `apps/studio/src-tauri`（`commands/`、`services/device/`、`bridge/`、`snapshot/`、`mascot/`、`liquid_glass/`、`tests/`）直接复用核心 crate 类型，**禁平行状态/策略表或缓存伪造 `HID 0x3E` RAM 十六进制**；`StudioSnapshotDto` 必含单调 `revision: u64`、`capabilities`、`platform`；Command 返 `Result<T, CommandError>`；DTO 以 Rust 为单一真相源，支持通过 `make sync-dto` / `make check-dto` 机器生成并校验 `types.generated.ts` 零漂移（接入期间同步维持 `studio-contract.fixture.json` 双向断言，不用 `tauri-specta` RC）。
+- `apps/studio/src-tauri`（`commands/`、`services/device/`、`services/official_firmware.rs`、`bridge/`、`snapshot/`、`mascot/`、`liquid_glass/`、`tests/`）直接复用核心 crate 类型，**禁平行状态/策略表或缓存伪造 `HID 0x3E` RAM 十六进制**；`StudioSnapshotDto` 必含单调 `revision: u64`、`capabilities`、`platform`；Command 返 `Result<T, CommandError>`；DTO 以 Rust 为单一真相源，已通过 feature-gated `schemars` + `make sync-dto` / `make check-dto` 自动生成 **`162`** 个 TS DTO 至 `apps/studio/src/lib/types.generated.ts` 并接入 `make verify` 串行 `after` 阶段强校验零漂移（同步维持 `studio-contract.fixture.json` 双向断言，不用 `tauri-specta` RC）。
 - **Async-First 后端红线**：阻塞型 `#[tauri::command]` 必须 `async fn` + `tokio::task::spawn_blocking`，禁持同步锁做阻塞 I/O、禁热路径串行 `daemon.ping().await`、冷启动后台异步化（细则见 `performance-and-decoupling.md`）。
 - 桌面三窗 `main`+`popover`+透明穿透 `mascot` 共享 Rust 状态与 `PreferenceStore`（`mm3a-macos-glass` 仅作用 `main`/`popover` 绝不碰 `mascot`；单通道 `tauri-plugin-notification`；`tray-icon` 限非移动 `cfg`）；`tauri.conf.json` 禁 `"csp": null` 及 `unsafe-eval`，`capabilities/` 最小权限；macOS 禁 App Sandbox、唤醒 `deactivate(oldGen)` 幂等；Linux 内置 `udev`（`35d8:012e`, `0660`, `uaccess`）+ Wayland Portal/CLI；Android BLE+OTG，iOS 纯 BLE。
 

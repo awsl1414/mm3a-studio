@@ -17,6 +17,7 @@ globs: ["crates/**", "firmware/**", "docs/HARDWARE_PROTOCOL_SPEC.md", "api/**", 
 ## 2. `.fot` 校验与防误标（E-10）
 
 - 拦截误标 `"MOONDROP littlewhite"`（`1,701,412 B`, `MM3A-1.2.2.bin`）；导入/构建/刷写 fail-closed 必检：`857,088 B`（`0xD1400`, `1,674×512 B`）、`FOT\0`+`QUEN`、ROM Product ID `0xC6A3A868`、全量 CRC-16 + XRES 完整 + SHA-256，禁吞 `parse_xres` 错误或强行忽略。
+- **全 5 端匿名自动下载官方 `1.2.5` 基线**：桌面 + Android + iOS 经 `mm3a-community::client::ota` 与 `services/official_firmware.rs` 拉取官方基线并本地合成 `v2-*`，**必须**过 E-10 过滤（含全产品 `name`/UUID 匹配，防 `EDGE2`/`MOCA` 混入）、SSRF 静态 CDN 白名单（`cdn.moondroplab.tech` ↔ `kaigai.cdn.moondroplab.tech`，重定向后二次校验）、2 MiB 有界读取、精确 `857,088 B` 与 SHA-256 硬锁定；缓存仅落本机应用目录，**严禁将专有 `.fot` 入库 Git**。
 
 ## 3. BLE `FF15` OTA 防变砖（ADR-005 / E-13 / E-15）
 

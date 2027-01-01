@@ -10,7 +10,7 @@ targets: ["*"]
    - API Schema：`api/**/*.json` 合法性与基本不变量校验
    - Rust：`node scripts/verify_rust_architecture.mjs`（`600/800 L`、`too_many_lines` 棘轮、`no-prod-block-on`、Cargo Feature/TLS 隔离、异步命令与原生玻璃/主题检查）、`cargo fmt --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo clippy --workspace --all-targets --all-features -- -D warnings`、核心 crate `--no-default-features` 编译、`cargo test --workspace --all-features`
    - Web：`pnpm exec biome check --error-on-warnings .`、`node scripts/verify_ui_architecture.mjs`、`node scripts/verify_rust_architecture.mjs`、`agents-md-byte-budget`、`node --test scripts/__tests__/*.test.mjs`（全量脚本单测）、`pnpm --filter @mm3a/studio check`、`pnpm --filter @mm3a/studio test`（Vitest，含契约与 i18n 门禁）、`pnpm --filter @mm3a/studio build`、`node scripts/verify_dist_purity.mjs`
-   - DTO 契约：`make check-dto`（接入后强制校验 `types.generated.ts` 与 Rust DTO 零漂移）
+   - DTO 契约：`make check-dto`（已接入 `make verify` 串行 `after` 阶段，强制校验 `162` 个 Rust DTO 与 `types.generated.ts` 零漂移）
    - Firmware：`py_compile`、`check_upstream_firmware.py --check-local`、`build_patch.py --validate-profiles`、`unittest` 离线回归，及 `.venv/bin/python` 自动触发的 `mm3a_unicorn_verify.py --require-firmware`（`firmware/tools/unicorn_verify/` 模块包：Check 1..7 + `Case U-01..U-07`/`U-09`/`U-RT`）
    - 跨层真字节互验：`scripts/verify_fot_interop.py`（Python ↔ Rust 合成与官方 `.fot` + `v2_cfg_t` + `v2_cfg_ext` 字节级互验，及 Rust `mm3a-protocol` 真实编码 ↔ Unicorn 编译 `.fot` ↔ Rust 解码端到端闭环）
 2. 局部快速回归可使用 `node scripts/verify.mjs --only <agents|spec|api|rust|web|firmware>` 或 `node --test scripts/__tests__/*.test.mjs`，收尾前仍须运行完整 `make verify`。

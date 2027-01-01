@@ -14,7 +14,7 @@
 1. **严禁有线 USB 刷机（E-15）**：`MSC 0xF0` 与 `HID 0x3A` 在所有层永久封锁；严禁尝试任何有线固件写入工具或测试指令。
 2. **单 Bank `XCOD` 变砖风险**：`XCOD`（`NOR 0x002000..0x09A7FF`）为原地覆写且 `boot_loader.bin` 无 USB/UART/按键救砖代码。任何 OTA 刷机中断电都可能导致不可逆硬砖。
 3. **原厂 `1.2.5` Flash 寿命保护（E-06）**：在原厂固件上，`HID 0x01`/`0x04` 实为 No-op，而**每次数值变化的 `HID 0x23` (`PRE_GAIN`) 写入都会立即擦写内置 16 Mbit SPI NOR Flash**。严禁在原厂模式下高频拖动 `HID 0x23` 滑块或绑连按音量键。
-4. **官方 `.fot` 容器真伪门禁（E-10）**：刷机与回滚使用的官方镜像必须先经 `mm3a-cli fot inspect --json` 与 `firmware/tools/mm3a_fot_tool.py inspect` 同时验证：
+4. **官方 `.fot` 容器真伪门禁（E-10）**：刷机与回滚使用的官方镜像可通过客户端内置「自动获取（推荐）」匿名下载（强制经 SSRF 官方静态 CDN 白名单、E-10 与 SHA-256 校验并缓存至本机）或本地导入，必须先经 `mm3a-cli fot inspect --json` 与 `firmware/tools/mm3a_fot_tool.py inspect` 同时验证：
    - 精确大小：**`857,088` 字节（`0xD1400`, `1,674 × 512 B`）**；
    - 文件头魔数 **`FOT\0`**、Boot Tag **`QUEN`**、ROM Product ID **`0xC6A3A868`**；
    - 官方 `1.2.5` SHA-256：**`e5e65eb57442ca1118b0a94057cb71356153391c5880666329cc04fe9c74a95e`**；
