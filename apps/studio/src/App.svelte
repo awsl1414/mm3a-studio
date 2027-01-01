@@ -412,8 +412,8 @@ $effect(() => {
                 slotName="main-nav-listen"
                 accent="amber"
                 disabled={shell.isOtaNavLocked}
-                trackClass="gap-0.5 [--lg-seg-thumb-radius:var(--studio-radius-inner)]"
-                itemClass="flex h-[34px] w-full items-center gap-2.5 rounded-[var(--studio-radius-inner)] px-2.5 text-left"
+                trackClass="gap-0.5 [--lg-seg-thumb-radius:9999px]"
+                itemClass="flex h-[34px] w-full items-center gap-2.5 rounded-full px-3 text-left"
                 onChange={(next) => deviceStore.navigateSection(next)}
               >
                 {#snippet item({ item: entry, active, hovered })}
@@ -463,8 +463,8 @@ $effect(() => {
                 slotName="main-nav-system"
                 accent="amber"
                 disabled={shell.isOtaNavLocked}
-                trackClass="gap-0.5 [--lg-seg-thumb-radius:var(--studio-radius-inner)]"
-                itemClass="flex h-[34px] w-full items-center gap-2.5 rounded-[var(--studio-radius-inner)] px-2.5 text-left"
+                trackClass="gap-0.5 [--lg-seg-thumb-radius:9999px]"
+                itemClass="flex h-[34px] w-full items-center gap-2.5 rounded-full px-3 text-left"
                 onChange={(next) => deviceStore.navigateSection(next)}
               >
                 {#snippet item({ item: entry, active, hovered })}
@@ -515,8 +515,8 @@ $effect(() => {
                 slotName="main-nav-debug"
                 accent="amber"
                 disabled={shell.isOtaNavLocked}
-                trackClass="gap-0.5 [--lg-seg-thumb-radius:var(--studio-radius-inner)]"
-                itemClass="flex h-[34px] w-full items-center gap-2.5 rounded-[var(--studio-radius-inner)] px-2.5 text-left"
+                trackClass="gap-0.5 [--lg-seg-thumb-radius:9999px]"
+                itemClass="flex h-[34px] w-full items-center gap-2.5 rounded-full px-3 text-left"
                 onChange={(next) => deviceStore.navigateSection(next)}
               >
                 {#snippet item({ item: entry, active, hovered })}
@@ -583,33 +583,27 @@ $effect(() => {
           {/if}
 
           {#if shell.resolvedPlatform.supportsDesktopMascot}
-            <div
-              data-testid="studio-assistant-slot-shell"
-              class="shrink-0"
-              style={`height:${shell.assistantSlotHeightPx}px;`}
-            >
+            <div data-testid="studio-assistant-slot-shell" class="shrink-0" style={`height:${shell.assistantSlotHeightPx}px;`}>
               {#if shell.LazyAcousticAssistantSlot}
                 <shell.LazyAcousticAssistantSlot />
               {:else}
-                <div
-                  aria-hidden="true"
-                  class="h-full w-full rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border)] bg-studio-bg/85"
-                ></div>
+                <div aria-hidden="true" class="h-full w-full rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border)] bg-studio-bg/85"></div>
               {/if}
             </div>
           {/if}
 
           <div
             data-testid="studio-device-status"
-            class="flex h-8 items-center justify-between gap-2 rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border-soft)] bg-studio-bg/75 px-2.5 text-[11px]"
+            title={shell.connectionStatus.label}
+            class="flex h-8 items-center justify-between gap-1.5 rounded-full border border-[var(--studio-card-border-soft)] bg-studio-bg/75 px-3 text-[10.5px]"
           >
-            <span
-              class={`inline-flex min-w-0 items-center gap-1.5 font-mono font-medium tabular-nums ${shell.connectionStatus.textClass}`}
-            >
+            <span class={`inline-flex min-w-0 items-center gap-1.5 font-medium ${shell.connectionStatus.textClass}`}>
               <span class={`h-1.5 w-1.5 shrink-0 rounded-full ${shell.connectionStatus.dotClass}`}></span>
-              <span class="truncate">{shell.connectionStatus.label}</span>
+              <span class="truncate">{shell.connectionStatus.transport}</span>
             </span>
-            {#if deviceStore.snapshot.connected}
+            {#if shell.connectionStatus.detail}
+              <span class="shrink-0 font-mono text-[10px] tracking-tight text-studio-muted tabular-nums">{shell.connectionStatus.detail}</span>
+            {:else if deviceStore.snapshot.connected}
               <Wifi class="h-3 w-3 shrink-0 text-studio-subtle" aria-hidden="true" />
             {:else}
               <WifiOff class="h-3 w-3 shrink-0 text-studio-subtle" aria-hidden="true" />
@@ -766,8 +760,8 @@ $effect(() => {
               slotName="mobile-nav-rail"
               accent="amber"
               disabled={shell.isOtaNavLocked}
-              trackClass="w-full gap-0.5 [--lg-seg-thumb-radius:var(--studio-radius-control)]"
-              itemClass="flex min-h-11 min-w-11 flex-col items-center justify-center gap-0.5 rounded-[var(--studio-radius-control)] py-1 text-center text-[10px] font-medium"
+              trackClass="w-full gap-0.5 [--lg-seg-thumb-radius:9999px]"
+              itemClass="flex min-h-11 min-w-11 flex-col items-center justify-center gap-0.5 rounded-full py-1 text-center text-[10px] font-medium"
               onChange={(next) => deviceStore.navigateSection(next)}
             >
               {#snippet item({ item: entry, active })}

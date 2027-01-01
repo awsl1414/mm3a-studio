@@ -389,16 +389,30 @@ export function measureTrackOverlayGeometry(
   };
 }
 
+/** 监听最近滚动祖先的被动滚动事件，确保液滴飞行期间发生滚动时立即重同步视口坐标。 */
+export function bindOverlayScrollSync(track: HTMLElement, onScroll: () => void): () => void {
+  const scroller = findNearestScrollContainer(track);
+  if (!scroller) return () => {};
+  const handler = (): void => {
+    onScroll();
+  };
+  scroller.addEventListener('scroll', handler, { passive: true });
+  return () => {
+    scroller.removeEventListener('scroll', handler);
+  };
+}
+
 export function resolveTrackCornerRadiusPx(
   track: HTMLElement,
   variant: DropletMotionProfile,
 ): number {
-  if (variant === 'dock') return 9999;
-  if (typeof window === 'undefined' || typeof getComputedStyle !== 'function') return 12;
+  if (variant === 'dock' || track.dataset.shape === 'pill') return 9999;
+  if (typeof window === 'undefined' || typeof getComputedStyle !== 'function') return 14;
   const target =
     track.querySelector('.lg-seg-thumb') ?? track.querySelector('.lg-seg-btn') ?? track;
-  const parsed = Number.parseFloat(getComputedStyle(target).borderTopLeftRadius || '12');
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : 12;
+  const parsed = Number.parseFloat(getComputedStyle(target).borderTopLeftRadius || '14');
+  if (Number.isFinite(parsed) && parsed >= 999) return 9999;
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 14;
 }
 
 export function scheduleIdleTask(

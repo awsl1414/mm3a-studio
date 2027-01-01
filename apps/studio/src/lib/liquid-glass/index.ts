@@ -1,6 +1,7 @@
 export { captureSegmentSceneTextures } from './dom-capture';
 export { LiquidGlassGlEngine } from './engine';
 export {
+  bindOverlayScrollSync,
   computeSafeBleed,
   DropletTelemetryGate,
   findNearestScrollContainer,

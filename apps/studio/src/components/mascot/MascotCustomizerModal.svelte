@@ -133,8 +133,8 @@ function handleFileChange(event: Event): void {
           ariaLabel={copy.previewHeading}
           slotName="mascot-customizer-expressions"
           accent="cyan"
-          trackClass="p-1"
-          itemClass="flex items-center justify-center whitespace-nowrap rounded-[var(--studio-radius-control)] px-1.5 py-1 text-[10px] font-medium"
+          trackClass="rounded-full p-1 [--lg-seg-track-radius:9999px] [--lg-seg-thumb-radius:9999px]"
+          itemClass="flex items-center justify-center whitespace-nowrap rounded-full px-2 py-1 text-center text-[10px] font-medium"
           onChange={(expr) => (previewExpression = expr)}
         >
           {#snippet item({ item: entry, active })}
@@ -278,8 +278,8 @@ function handleFileChange(event: Event): void {
         ariaLabel={copy.sizeLabel}
         slotName="mascot-customizer-size"
         accent="cyan"
-        trackClass="gap-1.5 p-1"
-        itemClass="flex flex-col items-center justify-center rounded-[var(--studio-radius-control)] px-3 py-2 text-center"
+        trackClass="gap-1.5 rounded-full p-1 [--lg-seg-track-radius:9999px] [--lg-seg-thumb-radius:9999px]"
+        itemClass="flex flex-col items-center justify-center rounded-full px-3.5 py-2 text-center"
         onChange={(sz) => mascotStore.setSize(sz)}
       >
         {#snippet item({ item: entry, active })}

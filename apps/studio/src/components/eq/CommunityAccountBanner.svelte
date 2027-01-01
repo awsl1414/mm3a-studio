@@ -218,8 +218,8 @@ onMount(() => () => form.destroy());
         slotName="community-auth-regions"
         accent="amber"
         disabled={busy}
-        trackClass="rounded-[var(--studio-radius-control)] p-0.5"
-        itemClass="flex items-center justify-center px-2 py-1 text-[10.5px] font-medium"
+        trackClass="gap-1 p-1"
+        itemClass="flex items-center justify-center px-2.5 py-1 text-center text-[10.5px] font-medium"
         onChange={(region) => form.selectLoginRegion(region)}
       >
         {#snippet item({ item: entry, active })}
@@ -244,8 +244,8 @@ onMount(() => () => form.destroy());
         slotName="community-auth-tabs"
         accent="cyan"
         disabled={busy}
-        trackClass="rounded-[var(--studio-radius-control)] p-0.5 text-[11px]"
-        itemClass="flex items-center justify-center px-3 py-1 font-medium"
+        trackClass="rounded-full p-0.5 text-[11px] [--lg-seg-track-radius:9999px] [--lg-seg-thumb-radius:9999px]"
+        itemClass="flex items-center justify-center rounded-full px-3 py-1 text-center font-medium"
         onChange={(tab) => form.switchAuthTab(tab)}
       >
         {#snippet item({ item: entry, active })}

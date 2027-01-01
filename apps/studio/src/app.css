@@ -44,8 +44,8 @@
   --studio-radius-sheet: 24px;
   --studio-radius-card: 20px;
   --studio-radius-inner: 14px;
-  --studio-radius-segment: 14px;
-  --studio-radius-segment-inner: 10px;
+  --studio-radius-segment: 18px;
+  --studio-radius-segment-inner: 14px;
   --studio-radius-control: 10px;
   --studio-radius-pill: 9999px;
   --eq-curve-original: #d96b12;
@@ -63,8 +63,8 @@
   --studio-radius-sheet: 32px;
   --studio-radius-card: 24px;
   --studio-radius-inner: 16px;
-  --studio-radius-segment: 16px;
-  --studio-radius-segment-inner: 12px;
+  --studio-radius-segment: 20px;
+  --studio-radius-segment-inner: 16px;
   --studio-radius-control: 12px;
   --studio-radius-pill: 9999px;
 }

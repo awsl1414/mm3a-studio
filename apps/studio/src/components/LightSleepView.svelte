@@ -629,10 +629,10 @@ async function handleOffTimerToggle(checked: boolean): Promise<void> {
               slotName="off-timer-presets"
               accent="cyan"
               disabled={!lightState.canControlOffTimer}
-              trackClass="gap-1 p-1"
+              trackClass="gap-1 rounded-full p-1 [--lg-seg-track-radius:9999px] [--lg-seg-thumb-radius:9999px]"
               itemClass={lightState.isMobileFormFactor
-                ? 'flex min-h-[44px] items-center justify-center rounded-[var(--studio-radius-control)] px-2.5 py-2 font-mono text-[11px] tabular-nums'
-                : 'flex items-center justify-center rounded-[var(--studio-radius-control)] px-2.5 py-1 font-mono text-[11px] tabular-nums'}
+                ? 'flex min-h-[44px] items-center justify-center rounded-full px-2.5 py-2 text-center font-mono text-[11px] tabular-nums'
+                : 'flex items-center justify-center rounded-full px-2.5 py-1 text-center font-mono text-[11px] tabular-nums'}
               onChange={(next) => void deviceStore.updateOffTimer(true, Number(next))}
             >
               {#snippet item({ item: entry, active })}

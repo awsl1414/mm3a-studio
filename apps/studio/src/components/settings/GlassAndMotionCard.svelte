@@ -109,9 +109,9 @@ function handleMotionStyleChange(next: BuiltinMotionStyleId): void {
         ariaLabel={copy.modeLabel}
         slotName="glass-surface-mode"
         accent="cyan"
-        class="flex-1 [--lg-seg-track-radius:var(--studio-radius-inner)]"
-        trackClass="gap-1.5 p-1"
-        itemClass="flex h-full min-h-[54px] flex-col items-start justify-center px-2.5 py-2"
+        class="flex-1 rounded-full [--lg-seg-track-radius:9999px] [--lg-seg-thumb-radius:9999px]"
+        trackClass="gap-1 p-1"
+        itemClass="flex h-full min-h-[54px] flex-col items-center justify-center rounded-full px-3.5 py-2 text-center"
         onChange={handleModeChange}
       >
         {#snippet item({ item: entry, active })}
@@ -120,7 +120,7 @@ function handleMotionStyleChange(next: BuiltinMotionStyleId): void {
           >
             {copy.modes[entry.id].label}
           </span>
-          <span class="mt-0.5 line-clamp-2 text-[10.5px] leading-[1.35] text-studio-subtle">
+          <span class="mt-0.5 line-clamp-1 text-[10.5px] leading-[1.35] text-studio-subtle">
             {copy.modes[entry.id].desc}
           </span>
         {/snippet}
@@ -137,9 +137,9 @@ function handleMotionStyleChange(next: BuiltinMotionStyleId): void {
         slotName="glass-surface-intensity"
         accent="cyan"
         disabled={glassStore.mode === 'off'}
-        class="flex-1 [--lg-seg-track-radius:var(--studio-radius-inner)]"
-        trackClass="gap-1.5 p-1"
-        itemClass="flex h-full min-h-[54px] flex-col items-center justify-center gap-1.5 px-2.5 py-2 text-center"
+        class="flex-1 rounded-full [--lg-seg-track-radius:9999px] [--lg-seg-thumb-radius:9999px]"
+        trackClass="gap-1 p-1"
+        itemClass="flex h-full min-h-[54px] flex-col items-center justify-center gap-1.5 rounded-full px-3 py-2 text-center"
         onChange={handleIntensityChange}
       >
         {#snippet item({ item: entry, active })}
@@ -157,7 +157,7 @@ function handleMotionStyleChange(next: BuiltinMotionStyleId): void {
           <span class="inline-flex items-center gap-1" aria-hidden="true">
             {#each [1, 2, 3] as step (step)}
               <span
-                class={`h-1 w-2.5 rounded-full transition-colors ${
+                class={`h-1 w-3 rounded-full transition-colors ${
                   step <= INTENSITY_LEVEL_BARS[entry.id]
                     ? glassStore.mode === 'off'
                       ? 'bg-studio-disabled/55'
@@ -201,9 +201,9 @@ function handleMotionStyleChange(next: BuiltinMotionStyleId): void {
       ariaLabel={motionCopy.title}
       slotName="motion-kinetics-style"
       accent="cyan"
-      class="[--lg-seg-track-radius:var(--studio-radius-inner)]"
-      trackClass="gap-1.5 p-1"
-      itemClass="flex min-h-[54px] flex-col items-center justify-center px-2 py-2 text-center sm:items-start sm:px-2.5 sm:text-left"
+      class="rounded-full [--lg-seg-track-radius:9999px] [--lg-seg-thumb-radius:9999px]"
+      trackClass="gap-1 p-1"
+      itemClass="flex min-h-[54px] flex-col items-center justify-center rounded-full px-4 py-2 text-center"
       onChange={handleMotionStyleChange}
     >
       {#snippet item({ item: entry, active })}
@@ -212,7 +212,7 @@ function handleMotionStyleChange(next: BuiltinMotionStyleId): void {
         >
           {motionStyleCopy(entry.id).label}
         </span>
-        <span class="mt-0.5 hidden line-clamp-2 text-[10.5px] leading-[1.35] text-studio-subtle sm:block">
+        <span class="mt-0.5 hidden line-clamp-1 text-[10.5px] leading-[1.35] text-studio-subtle sm:block">
           {motionStyleCopy(entry.id).desc}
         </span>
       {/snippet}

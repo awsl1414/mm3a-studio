@@ -306,32 +306,32 @@ function handleImportTheme(): void {
 
         <div
           data-testid="appearance-mode-section"
-          class="space-y-2.5 rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border-soft)] bg-studio-surface/75 p-3.5"
+          class="flex flex-col gap-3 rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border-soft)] bg-studio-surface/75 p-3.5 lg:flex-row lg:items-center lg:justify-between lg:gap-4"
         >
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="min-w-0">
+          <div class="min-w-0 space-y-1">
+            <div class="flex flex-wrap items-center gap-2">
               <h3 class="text-xs font-semibold text-studio-ink">
                 {copy.themes.appearanceTitle}
               </h3>
-              <p class="mt-0.5 text-[11px] text-studio-muted">
-                {copy.themes.appearanceDesc}
-              </p>
+              <span
+                data-testid="appearance-mode-status-badge"
+                class={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+                  themeStore.appearanceMode === 'system'
+                    ? 'border-accent-cyan/40 bg-accent-cyan/12 text-accent-cyan'
+                    : 'border-[var(--studio-card-border)] bg-studio-panel text-studio-muted'
+                }`}
+              >
+                {themeStore.appearanceMode === 'system'
+                  ? copy.themes.appearanceSystemBadge(resolvedSchemeLabel)
+                  : copy.themes.appearanceManualBadge(resolvedSchemeLabel)}
+              </span>
             </div>
-            <span
-              data-testid="appearance-mode-status-badge"
-              class={`shrink-0 rounded-full border px-2.5 py-0.5 text-[10px] font-medium ${
-                themeStore.appearanceMode === 'system'
-                  ? 'border-accent-cyan/40 bg-accent-cyan/12 text-accent-cyan'
-                  : 'border-[var(--studio-card-border)] bg-studio-panel text-studio-muted'
-              }`}
-            >
-              {themeStore.appearanceMode === 'system'
-                ? copy.themes.appearanceSystemBadge(resolvedSchemeLabel)
-                : copy.themes.appearanceManualBadge(resolvedSchemeLabel)}
-            </span>
+            <p class="text-[11px] leading-relaxed text-studio-muted">
+              {copy.themes.appearanceDesc}
+            </p>
           </div>
 
-          <div data-testid="appearance-mode-segment" class="w-full max-w-md">
+          <div data-testid="appearance-mode-segment" class="w-full shrink-0 lg:w-[348px]">
             <LiquidGlassSegment
               items={APPEARANCE_MODE_ITEMS}
               value={themeStore.appearanceMode}
@@ -342,7 +342,7 @@ function handleImportTheme(): void {
               accent={themeStore.appearanceMode === 'light' ? 'amber' : 'cyan'}
               class="w-full [--lg-seg-track-radius:9999px] [--lg-seg-thumb-radius:9999px]"
               trackClass="gap-1 p-1"
-              itemClass="flex min-h-[36px] items-center justify-center gap-1 whitespace-nowrap rounded-full px-2 py-1.5 text-[11px] font-semibold sm:gap-1.5 sm:px-3 sm:text-xs"
+              itemClass="flex min-h-[38px] items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-center text-xs font-semibold"
               onChange={(next) => themeStore.setAppearanceMode(next)}
             >
               {#snippet item({ item: entry, active })}

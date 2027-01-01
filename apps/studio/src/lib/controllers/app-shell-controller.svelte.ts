@@ -153,6 +153,8 @@ export class AppShellController {
     if (deviceStore.hardwareError) {
       return {
         label: m.common.connection.error,
+        transport: m.common.connection.error,
+        detail: '',
         dotClass: 'bg-accent-rose',
         textClass: 'text-accent-rose',
       };
@@ -163,19 +165,32 @@ export class AppShellController {
       const mode = deviceStore.snapshot.transportMode;
       const isBleOnly = mode === 'ble_gaia' || mode === 'ble_gatt';
       const isDualTransport = mode === 'usb_hid+ble_gaia' || mode === 'usb_and_ble';
-      const summary = isBleOnly
-        ? `${m.common.connection.transports.ble} · ${deviceStore.telemetryCodecLabel ?? stream.codecLabel}`
+      const compactDual = i18nStore.locale === 'zh-CN' ? 'USB+蓝牙' : 'USB+BLE';
+      const transport = isBleOnly
+        ? m.common.connection.transports.ble
         : isDualTransport
-          ? `${m.common.connection.transports.usbAndBle} · ${stream.bitDepth}-bit/${khz}kHz`
-          : `${stream.transport} · ${stream.bitDepth}-bit/${khz}kHz`;
+          ? compactDual
+          : stream.transport;
+      const detail = isBleOnly
+        ? (deviceStore.telemetryCodecLabel ?? stream.codecLabel)
+        : `${stream.bitDepth}-bit/${khz}kHz`;
+      const fullTransport = isBleOnly
+        ? m.common.connection.transports.ble
+        : isDualTransport
+          ? m.common.connection.transports.usbAndBle
+          : stream.transport;
       return {
-        label: summary,
+        label: `${fullTransport} · ${detail}`,
+        transport,
+        detail,
         dotClass: 'bg-accent-emerald',
         textClass: 'text-studio-ink',
       };
     }
     return {
       label: m.common.connection.standby,
+      transport: m.common.connection.standby,
+      detail: '',
       dotClass: 'bg-studio-subtle',
       textClass: 'text-studio-muted',
     };

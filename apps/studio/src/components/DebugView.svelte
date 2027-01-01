@@ -338,7 +338,7 @@ function ringEventLabel(name: string): string {
               accent="cyan"
               disabled={!displayedCanUseUsbDebug}
               trackClass="gap-1.5 rounded-full p-1 [--lg-seg-track-radius:9999px] [--lg-seg-thumb-radius:9999px]"
-              itemClass="flex items-center rounded-full px-3 py-1.5 text-left font-mono text-xs"
+              itemClass="flex items-center justify-center rounded-full px-3 py-1.5 text-center font-mono text-xs"
               onChange={(bus) => (selectedBus = bus)}
             >
               {#snippet item({ item: entry, active })}

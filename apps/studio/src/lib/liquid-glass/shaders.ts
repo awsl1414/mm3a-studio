@@ -104,16 +104,16 @@ void main() {
   // 落位平滑光学包络：浮起或运动期维持 1.0 完整光学折射，回落静止阶段连续退火至 0.0 消除落位光学断崖
   float settleEnv = smoothstep(0.0, 0.42, clamp(uLift + uMotionEnergy * 0.25, 0.0, 1.0));
 
-  float shadowOffsetY = (3.2 + 3.8 * uLift) * settleEnv;
+  float shadowOffsetY = (2.8 + 3.4 * uLift) * settleEnv;
   float dShadow = sdRoundedBox(p - vec2(0.0, shadowOffsetY), halfSize * 0.985, radius * 0.985);
-  float shadowDecay = mix(0.155, 0.125, clamp(uLift, 0.0, 1.0));
-  float shadowBaseAlpha = mix(0.14, 0.42, uIsDark) * (0.45 + 0.55 * clamp(uLift, 0.0, 1.0)) * settleEnv;
+  float shadowDecay = mix(0.165, 0.118, clamp(uLift, 0.0, 1.0));
+  float shadowBaseAlpha = mix(0.085, 0.36, uIsDark) * (0.45 + 0.55 * clamp(uLift, 0.0, 1.0)) * settleEnv;
   float outerShadowAlpha =
     exp(-max(dShadow, 0.0) * shadowDecay) * shadowBaseAlpha * smoothstep(-1.0, 1.25, d);
   float contactAo =
-    exp(-max(d, 0.0) * 0.65) * mix(0.075, 0.20, uIsDark) * smoothstep(-0.75, 0.75, d) * settleEnv;
-  float totalShadowA = clamp(outerShadowAlpha + contactAo, 0.0, 0.65);
-  vec3 shadowRgb = mix(vec3(0.067, 0.075, 0.098), vec3(0.01, 0.012, 0.02), uIsDark);
+    exp(-max(d, 0.0) * 0.72) * mix(0.042, 0.16, uIsDark) * smoothstep(-0.75, 0.75, d) * settleEnv;
+  float totalShadowA = clamp(outerShadowAlpha + contactAo, 0.0, 0.58);
+  vec3 shadowRgb = mix(vec3(0.075, 0.105, 0.165), vec3(0.01, 0.012, 0.02), uIsDark);
 
   if (d > 26.0 && totalShadowA < 0.002) {
     discard;
@@ -179,8 +179,9 @@ void main() {
   refracted.g = sY.g * 0.22 + sG.g * 0.56 + sC.g * 0.22;
   refracted.b = sC.b * 0.36 + sB.b * 0.64;
 
-  refracted = adjustVibrance(refracted, mix(1.0, mix(1.12, 1.18, uIsDark), settleEnv));
-  refracted = mix(refracted, refracted * 1.035 + vec3(0.015), (1.0 - uIsDark) * settleEnv);
+  refracted = adjustVibrance(refracted, mix(1.0, mix(1.10, 1.18, uIsDark), settleEnv));
+  // 亮色态保持清透光学折射中心，避免过曝成不透明纯白块；暗色态适度提亮保持水晶通透感
+  refracted = mix(refracted, refracted * 0.992 + vec3(0.006, 0.010, 0.015), (1.0 - uIsDark) * 0.48 * settleEnv);
   refracted = mix(refracted, refracted * 1.06 + vec3(0.018), uIsDark * settleEnv);
 
   vec3 V = vec3(0.0, 0.0, 1.0);
@@ -193,25 +194,31 @@ void main() {
   vec3 H1 = normalize(L1 + V);
   vec3 H2 = normalize(L2 + V);
 
-  float specSharp1 = pow(max(dot(N, H1), 0.0), 46.0);
-  float specBroad1 = pow(max(dot(N, H1), 0.0), 10.0);
-  float specSharp2 = pow(max(dot(N, H2), 0.0), 36.0);
-  float specBroad2 = pow(max(dot(N, H2), 0.0), 12.0);
+  float specSharp1 = pow(max(dot(N, H1), 0.0), 52.0);
+  float specBroad1 = pow(max(dot(N, H1), 0.0), 14.0);
+  float specSharp2 = pow(max(dot(N, H2), 0.0), 40.0);
+  float specBroad2 = pow(max(dot(N, H2), 0.0), 16.0);
 
-  float specStrength = mix(0.68, 0.52, uIsDark) * uIntensityScale * settleEnv;
+  // 高光收敛至半月板倒角弧边，中心文字区保持澄澈无白雾遮挡
+  float specStrength = mix(0.54, 0.52, uIsDark) * uIntensityScale * settleEnv;
   vec3 specular = vec3(1.0) * (
-    (specSharp1 * 0.82 + specBroad1 * 0.24) +
-    (specSharp2 * 0.44 + specBroad2 * 0.14)
-  ) * specStrength * (0.30 + 0.70 * rimMask);
+    (specSharp1 * 0.88 + specBroad1 * 0.16) +
+    (specSharp2 * 0.48 + specBroad2 * 0.10)
+  ) * specStrength * (0.08 + 0.92 * rimMask);
 
-  float rimRing = smoothstep(-3.4, -1.1, d) * (1.0 - smoothstep(-0.9, 0.1, d));
-  vec3 rimHighlightCol = mix(vec3(1.0), mix(vec3(1.0), uAccentRgb, 0.22), uIsVdsf);
-  vec3 fresnelRim = rimHighlightCol * fresnel * mix(0.46, 0.56, uIsDark) * uIntensityScale * settleEnv;
+  float rimRing = smoothstep(-3.2, -1.0, d) * (1.0 - smoothstep(-0.85, 0.1, d));
+  vec3 lightRimTint = mix(vec3(1.0), uAccentRgb, 0.10);
+  vec3 rimHighlightCol = mix(
+    mix(lightRimTint, vec3(1.0), uIsDark),
+    mix(vec3(1.0), uAccentRgb, 0.22),
+    uIsVdsf
+  );
+  vec3 fresnelRim = rimHighlightCol * fresnel * mix(0.36, 0.54, uIsDark) * uIntensityScale * settleEnv;
 
   float thinOuterContour = exp(-pow((d + 0.85) / 0.85, 2.0)) * settleEnv;
   vec3 glassCol =
-    refracted + specular + fresnelRim + rimHighlightCol * (rimRing * mix(0.28, 0.34, uIsDark) * settleEnv);
-  glassCol = mix(glassCol, glassCol * 0.84, thinOuterContour * mix(0.55, 0.18, uIsDark));
+    refracted + specular + fresnelRim + rimHighlightCol * (rimRing * mix(0.36, 0.34, uIsDark) * settleEnv);
+  glassCol = mix(glassCol, glassCol * mix(0.90, 0.86, uIsDark), thinOuterContour * mix(0.36, 0.18, uIsDark));
 
   if (uIsVdsf > 0.5) {
     float sideSign = smoothstep(-0.6, 0.6, n2d.x);

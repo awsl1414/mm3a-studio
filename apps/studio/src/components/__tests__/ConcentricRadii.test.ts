@@ -61,7 +61,7 @@ describe('同心圆角与 Tailwind v4 自定义属性 calc() 合法性门禁', (
     expect(violations).toEqual([]);
   });
 
-  it('GlassAndMotionCard 材质与动效分段轨道移除非法 thumb-radius 覆盖', () => {
+  it('GlassAndMotionCard 材质、光感与动效分段均使用有机胶囊圆角与统一居中对齐', () => {
     instance = mount(GlassAndMotionCard, {
       target: host,
       props: {},
@@ -70,15 +70,34 @@ describe('同心圆角与 Tailwind v4 自定义属性 calc() 合法性门禁', (
     const modeTrack = host.querySelector<HTMLElement>(
       '[data-liquid-segment-slot="glass-surface-mode"]',
     );
+    const intensityTrack = host.querySelector<HTMLElement>(
+      '[data-liquid-segment-slot="glass-surface-intensity"]',
+    );
     const motionTrack = host.querySelector<HTMLElement>(
       '[data-liquid-segment-slot="motion-kinetics-style"]',
     );
     expect(modeTrack).not.toBeNull();
+    expect(intensityTrack).not.toBeNull();
     expect(motionTrack).not.toBeNull();
 
-    for (const track of [modeTrack, motionTrack]) {
-      expect(track?.className).toContain('[--lg-seg-track-radius:var(--studio-radius-inner)]');
+    for (const track of [modeTrack, intensityTrack, motionTrack]) {
+      expect(track?.dataset.shape).toBe('pill');
+      expect(track?.className).toContain('rounded-full');
+      expect(track?.className).toContain('[--lg-seg-track-radius:9999px]');
+      expect(track?.className).toContain('[--lg-seg-thumb-radius:9999px]');
+      expect(track?.className).not.toContain('[--lg-seg-track-radius:var(--studio-radius-inner)]');
       expect(track?.className).not.toContain('calc(var(--studio-radius-inner)-');
+      const btns = Array.from(
+        track?.querySelectorAll<HTMLButtonElement>('button[data-segment-id]') ?? [],
+      );
+      expect(btns.length).toBeGreaterThanOrEqual(3);
+      for (const btn of btns) {
+        expect(btn.className).toContain('items-center');
+        expect(btn.className).toContain('justify-center');
+        expect(btn.className).toContain('text-center');
+        expect(btn.className).not.toContain('items-start');
+        expect(btn.className).not.toContain('text-left');
+      }
     }
   });
 
@@ -260,23 +279,54 @@ describe('同心圆角与 Tailwind v4 自定义属性 calc() 合法性门禁', (
     expect(measured?.rects[0]).toEqual({ x: 4, y: 4, w: 80, h: 30 });
   });
 
-  it('全仓多行换行分段控件与重点调用点遵循同心圆角与对齐契约', () => {
+  it('全仓单行胶囊、多行柔角分段与对齐契约全量达标', () => {
     const srcRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+    const appCss = readFileSync(join(srcRoot, 'app.css'), 'utf8');
+    expect(appCss).toContain('--studio-radius-segment: 18px;');
+    expect(appCss).toContain('--studio-radius-segment-inner: 14px;');
+
     const files = collectSourceFiles(srcRoot).filter((f) => f.endsWith('.svelte'));
     const segmentRe = /<LiquidGlassSegment\b([\s\S]*?)>/g;
 
     const wrapPillViolations: string[] = [];
+    const wrapTightRadiusViolations: string[] = [];
+    const singleRowBoxyViolations: string[] = [];
+    const horizontalAlignViolations: string[] = [];
+
     for (const file of files) {
+      const rel = relative(srcRoot, file).replace(/\\/g, '/');
       const content = readFileSync(file, 'utf8');
       for (const match of content.matchAll(segmentRe)) {
         const props = match[1];
-        if (!/layout=["']wrap["']/.test(props)) continue;
-        if (/(?:rounded-full|--lg-seg-track-radius:9999px|shape=["']pill["'])/.test(props)) {
-          wrapPillViolations.push(relative(srcRoot, file));
+        const isWrap = /layout=["']wrap["']/.test(props);
+        const isVertical = /orientation=["']vertical["']/.test(props);
+        if (isWrap) {
+          if (/(?:rounded-full|--lg-seg-track-radius:9999px|shape=["']pill["'])/.test(props)) {
+            wrapPillViolations.push(rel);
+          }
+          if (/rounded-\[var\(--studio-radius-control\)\]/.test(props)) {
+            wrapTightRadiusViolations.push(rel);
+          }
+          continue;
+        }
+        if (!isVertical) {
+          if (
+            /rounded-\[var\(--studio-radius-|--lg-seg-track-radius:var\(--studio-radius-|--lg-seg-thumb-radius:var\(--studio-radius-/.test(
+              props,
+            )
+          ) {
+            singleRowBoxyViolations.push(rel);
+          }
+          if (/\b(?:text-left|items-start)\b/.test(props)) {
+            horizontalAlignViolations.push(rel);
+          }
         }
       }
     }
     expect(wrapPillViolations).toEqual([]);
+    expect(wrapTightRadiusViolations).toEqual([]);
+    expect(singleRowBoxyViolations).toEqual([]);
+    expect(horizontalAlignViolations).toEqual([]);
 
     const eqStripSrc = readFileSync(join(srcRoot, 'components/eq/EqChannelStrip.svelte'), 'utf8');
     expect(eqStripSrc).not.toContain('trackClass="h-7 rounded-full p-0.5');

@@ -40,6 +40,7 @@ export interface DropletTelemetrySnapshot {
 <script lang="ts">
 import { untrack } from 'svelte';
 import {
+  bindOverlayScrollSync,
   type CanvasBleedMetrics,
   captureSegmentSceneTextures,
   DropletTelemetryGate,
@@ -106,6 +107,7 @@ let glReady = false;
 let engine: LiquidGlassGlEngine | null = null;
 let sceneDirty = true;
 let isVisible = false;
+let scrollSyncUnbind: (() => void) | null = null;
 const telemetryGate = new DropletTelemetryGate();
 let bleed: CanvasBleedMetrics = { bleedLeft: 0, bleedRight: 0, bleedTop: 22, bleedBottom: 22 };
 let canvasCssW = 0;
@@ -347,6 +349,11 @@ export function renderFrame(frame: DropletCanvasFrame): OpticalEngineKind {
   }
   if (!isVisible) {
     isVisible = true;
+    scrollSyncUnbind?.();
+    scrollSyncUnbind = bindOverlayScrollSync(trackEl, () => {
+      if (trackEl) syncOverlayGeometryFromTrack(trackEl);
+      if (!clipRect || overlayTopCss + canvasCssH < clipRect.top || overlayTopCss > clipRect.bottom) hideAndSettle();
+    });
   }
 
   const speedNorm = Math.min(1, Math.hypot(frame.velocityNormX, frame.velocityNormY));
@@ -393,6 +400,8 @@ export function renderFrame(frame: DropletCanvasFrame): OpticalEngineKind {
 }
 
 export function hideAndSettle(): void {
+  scrollSyncUnbind?.();
+  scrollSyncUnbind = null;
   if (!isVisible && !telemetryGate.isGlActive) {
     flushPendingAsyncPrewarm();
     return;

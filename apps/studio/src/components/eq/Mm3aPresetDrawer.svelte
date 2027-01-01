@@ -244,8 +244,8 @@ function handleApplyVolumeAdvice(advice: Exclude<VolumeAdaptationAdvice, 'none'>
       ariaLabel={m.eq.curatedPresets.title}
       slotName="mm3a-curated-preset-categories"
       accent="cyan"
-      trackClass="rounded-[var(--studio-radius-control)] p-0.5 text-[11px]"
-      itemClass="flex items-center justify-center px-2.5 py-1 font-medium"
+      trackClass="gap-1 p-1 text-[11px]"
+      itemClass="flex items-center justify-center px-2.5 py-1 text-center font-medium"
       onChange={(next) => (selectedCategory = next)}
     >
       {#snippet item({ item: entry, active })}

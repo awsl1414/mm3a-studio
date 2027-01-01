@@ -481,8 +481,8 @@ async function handleCopyApoText(): Promise<void> {
               ariaLabel={m.eq.autoeq.targetCurveLabel}
               slotName="autoeq-target-curves"
               accent={useWorkbenchTarget ? 'emerald' : 'amber'}
-              trackClass="rounded-[var(--studio-radius-control)] p-0.5"
-              itemClass="flex items-center justify-center px-2.5 py-1 text-[11px] font-medium"
+              trackClass="gap-1 p-1"
+              itemClass="flex items-center justify-center px-2.5 py-1 text-center text-[11px] font-medium"
               onChange={(next) => {
                 if (next === '__workbench__') {
                   useWorkbenchTarget = true;
@@ -543,8 +543,8 @@ async function handleCopyApoText(): Promise<void> {
               ariaLabel={m.eq.autoeq.freqRangeLabel}
               slotName="autoeq-freq-range"
               accent="cyan"
-              trackClass="rounded-[var(--studio-radius-control)] p-0.5"
-              itemClass="flex items-center justify-center px-2.5 py-1 text-[11px] font-medium"
+              trackClass="gap-1 p-1"
+              itemClass="flex items-center justify-center px-2.5 py-1 text-center text-[11px] font-medium"
               onChange={(next) => (autoEqFreqRange = next)}
             >
               {#snippet item({ item: entry, active })}

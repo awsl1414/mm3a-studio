@@ -129,12 +129,18 @@ let concentricRadius = $derived.by(() => {
   const hasTrackVar = /--lg-seg-track-radius\s*:/.test(combined);
   const hasThumbVar = /--lg-seg-thumb-radius\s*:/.test(combined);
   const hasPaddingVar = /--lg-seg-track-padding\s*:/.test(combined);
+  const hasExplicitRectRadius =
+    combined.includes('rounded-[var(--studio-radius-') ||
+    (hasTrackVar && !/--lg-seg-track-radius\s*:\s*9999px/.test(combined));
   const isPill =
     layout !== 'wrap' &&
+    shape !== 'rect' &&
     (shape === 'pill' ||
       variant === 'dock' ||
       /(?:^|\s)rounded-full(?:\s|$)/.test(combined) ||
-      /--lg-seg-track-radius\s*:\s*9999px/.test(combined));
+      /--lg-seg-track-radius\s*:\s*9999px/.test(combined) ||
+      /--lg-seg-thumb-radius\s*:\s*9999px/.test(combined) ||
+      (orientation === 'horizontal' && !hasExplicitRectRadius));
 
   let paddingCss: string | undefined;
   if (!hasPaddingVar) {
@@ -330,7 +336,9 @@ onMount(() => ctrl.mount());
       style:filter={itemLensBrightness > 1.005
         ? `brightness(${itemLensBrightness.toFixed(3)})`
         : undefined}
-      class={`lg-seg-btn relative z-10 min-w-0 cursor-pointer border border-transparent bg-transparent text-left outline-none disabled:cursor-not-allowed ${itemClass}`}
+      class={`lg-seg-btn relative z-10 min-w-0 cursor-pointer border border-transparent bg-transparent ${
+        orientation === 'vertical' ? 'text-left' : 'text-center'
+      } outline-none disabled:cursor-not-allowed ${itemClass}`}
       onpointerenter={() => ctrl.handleItemPointerEnter(entry.id, idx)}
       onpointerleave={() => ctrl.handleItemPointerLeave(entry.id)}
       onclick={() => ctrl.handleButtonClick(entry.id)}
@@ -352,11 +360,11 @@ onMount(() => ctrl.mount());
     contain: layout style;
     overflow: visible;
     touch-action: pan-y;
-    border-radius: var(--lg-seg-track-radius, var(--studio-radius-segment, 14px));
+    border-radius: var(--lg-seg-track-radius, var(--studio-radius-segment, 18px));
     border: 1px solid var(--studio-card-border-soft, var(--color-studio-border-soft));
-    background-color: color-mix(in oklab, var(--color-studio-elevated) 68%, transparent);
+    background-color: color-mix(in oklab, var(--color-studio-elevated) 62%, transparent);
     padding: var(--lg-seg-track-padding, 4px);
-    box-shadow: inset 0 1px 2px color-mix(in oklab, var(--color-studio-ink) 5%, transparent);
+    box-shadow: inset 0 1px 2px color-mix(in oklab, var(--color-studio-ink) 4.5%, transparent);
   }
 
   :global(:root[data-scheme='dark']) .lg-seg-track:not(.lg-seg-bare) {
@@ -402,7 +410,7 @@ onMount(() => ctrl.mount());
       max(
         6px,
         calc(
-          var(--lg-seg-track-radius, var(--studio-radius-segment, 14px)) -
+          var(--lg-seg-track-radius, var(--studio-radius-segment, 18px)) -
             var(--lg-seg-track-padding, 4px)
         )
       )
@@ -448,7 +456,7 @@ onMount(() => ctrl.mount());
       max(
         6px,
         calc(
-          var(--lg-seg-track-radius, var(--studio-radius-segment, 14px)) -
+          var(--lg-seg-track-radius, var(--studio-radius-segment, 18px)) -
             var(--lg-seg-track-padding, 4px)
         )
       )
@@ -463,12 +471,13 @@ onMount(() => ctrl.mount());
 
   /* 液态玻璃静息丸：WebGL2 淡出时底丸始终保持洁净静息态，绝不注入降级青/琥珀描边或重阴影 */
   .lg-seg-thumb-liquid {
-    background-color: color-mix(in oklab, var(--lg-seg-accent) 6%, rgba(255, 255, 255, 0.88));
-    background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.56) 0%, transparent 62%);
+    background-color: color-mix(in oklab, var(--lg-seg-accent) 4.5%, rgba(255, 255, 255, 0.9));
+    background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.64) 0%, transparent 58%);
     box-shadow:
-      inset 0 1px 0 0 rgba(255, 255, 255, 0.92),
-      0 1px 3px rgba(17, 19, 24, 0.08),
-      0 0 0 0.5px rgba(17, 19, 24, 0.06);
+      inset 0 1px 0 0 rgba(255, 255, 255, 0.96),
+      0 1px 2.5px rgba(17, 19, 24, 0.06),
+      0 3px 10px -4px rgba(17, 19, 24, 0.08),
+      0 0 0 0.5px rgba(17, 19, 24, 0.055);
   }
 
   :global(:root[data-scheme='dark']) .lg-seg-thumb-liquid {
@@ -688,7 +697,7 @@ onMount(() => ctrl.mount());
       max(
         6px,
         calc(
-          var(--lg-seg-track-radius, var(--studio-radius-segment, 14px)) -
+          var(--lg-seg-track-radius, var(--studio-radius-segment, 18px)) -
             var(--lg-seg-track-padding, 4px)
         )
       )

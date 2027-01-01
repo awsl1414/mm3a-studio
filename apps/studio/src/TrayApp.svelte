@@ -302,8 +302,8 @@ async function applyQuickPeqProfile(profile: QuickPeqProfile): Promise<void> {
           slotName="tray-input-matrix"
           accent="amber"
           disabled={!deviceStore.canSwitchInput}
-          trackClass="gap-1 p-1"
-          itemClass="flex flex-col items-center justify-center gap-1 py-1.5 text-center"
+          trackClass="gap-1 rounded-full p-1 [--lg-seg-track-radius:9999px] [--lg-seg-thumb-radius:9999px]"
+          itemClass="flex flex-col items-center justify-center gap-1 rounded-full py-1.5 text-center"
           onChange={(next) => void deviceStore.setInputSource(next)}
         >
           {#snippet item({ item: entry, active })}
