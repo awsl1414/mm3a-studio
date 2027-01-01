@@ -45,42 +45,62 @@ export const PERSONA_PORTRAIT_SPRITES: Record<MascotPersonaId, PersonaPortraitSp
   },
 };
 
-/**
- * 默认旗舰角色「星月·米娅」11 种联动姿态全身/探头 WebP 精灵表（420×420 透明 RGBA）。
- * - `walk` 复用 `pet-idle` 并叠加 2.5D 轻快步频起伏、微倾与镜像翻转；
- * - `wave_bye` 复用 `pet-happy-tap` 呈现轻快道别态。
- */
-export const MIA_PET_SPRITES: Record<MascotPose, string> = {
+export interface PersonaPetRawAssets {
+  readonly idle: string;
+  readonly listen: string;
+  readonly dockTop: string;
+  readonly dockSide: string;
+  readonly drag: string;
+  readonly happyTap: string;
+  readonly muteShush: string;
+  readonly guardFocus: string;
+  readonly sitSleep: string;
+}
+
+/** 统一装配角色 11 姿态精灵包，避免各角色清单重复声明映射与首帧/延迟分组。 */
+export function buildPersonaSpritePack(assets: PersonaPetRawAssets): PersonaPetSpritePack {
+  return {
+    sprites: {
+      idle: assets.idle,
+      walk: assets.idle,
+      listen_groove: assets.listen,
+      dock_top: assets.dockTop,
+      dock_side: assets.dockSide,
+      drag_dangle: assets.drag,
+      happy_tap: assets.happyTap,
+      mute_shush: assets.muteShush,
+      guard_focus: assets.guardFocus,
+      sit_sleep: assets.sitSleep,
+      wave_bye: assets.happyTap,
+    },
+    entrance: [assets.happyTap, assets.idle],
+    deferred: [
+      assets.listen,
+      assets.dockTop,
+      assets.dockSide,
+      assets.drag,
+      assets.muteShush,
+      assets.guardFocus,
+      assets.sitSleep,
+    ],
+  };
+}
+
+export const MIA_PET_SPRITE_PACK: PersonaPetSpritePack = buildPersonaSpritePack({
   idle: miaPetIdle,
-  walk: miaPetIdle,
-  listen_groove: miaPetListen,
-  dock_top: miaPetDockTop,
-  dock_side: miaPetDockSide,
-  drag_dangle: miaPetDrag,
-  happy_tap: miaPetHappyTap,
-  mute_shush: miaPetMuteShush,
-  guard_focus: miaPetGuardFocus,
-  sit_sleep: miaPetSitSleep,
-  wave_bye: miaPetHappyTap,
-};
+  listen: miaPetListen,
+  dockTop: miaPetDockTop,
+  dockSide: miaPetDockSide,
+  drag: miaPetDrag,
+  happyTap: miaPetHappyTap,
+  muteShush: miaPetMuteShush,
+  guardFocus: miaPetGuardFocus,
+  sitSleep: miaPetSitSleep,
+});
 
-export const MIA_ENTRANCE_SPRITES: readonly [string, string] = [miaPetHappyTap, miaPetIdle];
-
-export const MIA_DEFERRED_PET_SPRITES: readonly string[] = [
-  miaPetListen,
-  miaPetDockTop,
-  miaPetDockSide,
-  miaPetDrag,
-  miaPetMuteShush,
-  miaPetGuardFocus,
-  miaPetSitSleep,
-];
-
-export const MIA_PET_SPRITE_PACK: PersonaPetSpritePack = {
-  sprites: MIA_PET_SPRITES,
-  entrance: MIA_ENTRANCE_SPRITES,
-  deferred: MIA_DEFERRED_PET_SPRITES,
-};
+export const MIA_PET_SPRITES: Record<MascotPose, string> = MIA_PET_SPRITE_PACK.sprites;
+export const MIA_ENTRANCE_SPRITES: readonly [string, string] = MIA_PET_SPRITE_PACK.entrance;
+export const MIA_DEFERRED_PET_SPRITES: readonly string[] = MIA_PET_SPRITE_PACK.deferred;
 
 type PersonaPetLoader = () => Promise<PersonaPetSpritePack>;
 

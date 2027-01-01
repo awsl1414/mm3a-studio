@@ -33,7 +33,7 @@ const __dirname = resolve(__filename, '..');
 const DEFAULT_ROOT_DIR = resolve(__dirname, '..');
 
 /** 全仓 `#[allow(...clippy::too_many_lines...)]` / `#![allow(...)]` 棘轮硬上限（只准降不准涨）。 */
-export const MAX_CLIPPY_TOO_MANY_LINES_ALLOWS = 89;
+export const MAX_CLIPPY_TOO_MANY_LINES_ALLOWS = 65;
 
 export const RUST_RULE_DEFINITIONS = [
   {

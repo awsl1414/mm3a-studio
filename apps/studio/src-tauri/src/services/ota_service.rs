@@ -95,7 +95,55 @@ impl StudioState {
         }
     }
 
-    #[allow(clippy::too_many_lines)]
+    async fn probe_ota_link_state(
+        &self,
+        fallback_source: InputSource,
+    ) -> (bool, bool, bool, bool, InputSource) {
+        if self.is_preview_active() {
+            let Ok(snap) = self.lock() else {
+                return (false, true, false, false, fallback_source);
+            };
+            let usb_off = !snap.transport_mode.contains("usb");
+            let ble = snap.connected && usb_off;
+            return (ble, usb_off, ble, false, snap.input_source);
+        }
+        #[cfg(feature = "dev-debug")]
+        if let Some(mock_ctrl) = self.dev_debug.mock_controller() {
+            return probe_controller_ota_link(&mock_ctrl, fallback_source).await;
+        }
+        #[cfg(desktop)]
+        if let Some(daemon) = &self.daemon_backend
+            && (self.probe_daemon_reachable(daemon).await || self.controller.is_none())
+        {
+            return if let Ok((hid_connected, ble_connected)) =
+                query_daemon_transport_status(daemon).await
+            {
+                let source = if ble_connected {
+                    daemon
+                        .snapshot()
+                        .await
+                        .map_or(fallback_source, |(_, s)| s.source)
+                } else {
+                    fallback_source
+                };
+                (ble_connected, !hid_connected, ble_connected, false, source)
+            } else {
+                self.set_daemon_reachable(false);
+                (false, false, false, true, fallback_source)
+            };
+        }
+        if let Some(ctrl) = &self.controller {
+            self.refresh_in_process_controller_if_enabled(ctrl, false)
+                .await;
+            if !ctrl.transport_status().await.1 {
+                self.refresh_in_process_controller_if_enabled(ctrl, true)
+                    .await;
+            }
+            return probe_controller_ota_link(ctrl, fallback_source).await;
+        }
+        (false, true, false, false, fallback_source)
+    }
+
     pub async fn run_ota_preflight(&self, fot_path: &str) -> Result<OtaPreflightDto, CommandError> {
         let fot_path_owned = fot_path.to_owned();
         let fot_result =
@@ -127,88 +175,7 @@ impl StudioState {
             gaia_core_verified,
             daemon_unreachable,
             current_source,
-        ) = if self.is_preview_active() {
-            let snap = self.lock()?;
-            let usb_off = !snap.transport_mode.contains("usb");
-            let ble = snap.connected && usb_off;
-            (ble, usb_off, ble, false, snap.input_source)
-        } else {
-            #[cfg(feature = "dev-debug")]
-            let dev_mock_ctrl = self.dev_debug.mock_controller();
-            #[cfg(not(feature = "dev-debug"))]
-            let dev_mock_ctrl: Option<Arc<mm3a_core::Mm3aController>> = None;
-
-            if let Some(mock_ctrl) = dev_mock_ctrl {
-                let (has_hid, has_ble) = mock_ctrl.transport_status().await;
-                let source = if has_ble {
-                    if mock_ctrl.needs_capability_probe() {
-                        let _ = mock_ctrl.probe_capabilities().await;
-                    }
-                    mock_ctrl
-                        .read_device_snapshot("1.2.5")
-                        .await
-                        .map_or(fallback_source, |s| s.source)
-                } else {
-                    fallback_source
-                };
-                (has_ble, !has_hid, has_ble, false, source)
-            } else {
-                #[cfg(desktop)]
-                let daemon_result = if let Some(daemon) = &self.daemon_backend
-                    && (self.probe_daemon_reachable(daemon).await || self.controller.is_none())
-                {
-                    Some(
-                        if let Ok((hid_connected, ble_connected)) =
-                            query_daemon_transport_status(daemon).await
-                        {
-                            let source = if ble_connected {
-                                daemon
-                                    .snapshot()
-                                    .await
-                                    .map_or(fallback_source, |(_, s)| s.source)
-                            } else {
-                                fallback_source
-                            };
-                            (ble_connected, !hid_connected, ble_connected, false, source)
-                        } else {
-                            self.set_daemon_reachable(false);
-                            (false, false, false, true, fallback_source)
-                        },
-                    )
-                } else {
-                    None
-                };
-                #[cfg(not(desktop))]
-                let daemon_result: Option<(bool, bool, bool, bool, InputSource)> = None;
-
-                if let Some(res) = daemon_result {
-                    res
-                } else if let Some(ctrl) = &self.controller {
-                    self.refresh_in_process_controller_if_enabled(ctrl, false)
-                        .await;
-                    let (_, has_ble_after_usb) = ctrl.transport_status().await;
-                    if !has_ble_after_usb {
-                        self.refresh_in_process_controller_if_enabled(ctrl, true)
-                            .await;
-                    }
-                    let (has_hid, has_ble) = ctrl.transport_status().await;
-                    let source = if has_ble {
-                        if ctrl.needs_capability_probe() {
-                            let _ = ctrl.probe_capabilities().await;
-                        }
-                        ctrl.read_device_snapshot("1.2.5")
-                            .await
-                            .map_or(fallback_source, |s| s.source)
-                    } else {
-                        fallback_source
-                    };
-                    (has_ble, !has_hid, has_ble, false, source)
-                } else {
-                    (false, true, false, false, fallback_source)
-                }
-            }
-        };
-
+        ) = self.probe_ota_link_state(fallback_source).await;
         let in_bluetooth_mode = current_source == InputSource::Bluetooth;
         let ble_link_ready = ble_connected && in_bluetooth_mode;
         let battery_or_ac_stable = ble_connected && !daemon_unreachable;
@@ -220,78 +187,33 @@ impl StudioState {
             && fot_verified;
 
         let blocking_reason = if !fot_verified {
-            Some("fot_not_verified".to_owned())
+            Some("fot_not_verified")
         } else if daemon_unreachable {
-            Some("daemon_unavailable".to_owned())
+            Some("daemon_unavailable")
         } else if !ble_connected {
-            Some("ble_not_connected".to_owned())
+            Some("ble_not_connected")
         } else if !usb_disconnected {
-            Some("usb_still_connected".to_owned())
+            Some("usb_still_connected")
         } else if !in_bluetooth_mode {
-            Some("not_in_bluetooth_mode".to_owned())
+            Some("not_in_bluetooth_mode")
         } else if !gaia_core_verified {
-            Some("gaia_core_unverified".to_owned())
+            Some("gaia_core_unverified")
         } else {
             None
-        };
+        }
+        .map(str::to_owned);
 
-        let checks = vec![
-            OtaPreflightCheckItemDto {
-                id: "ble_link".to_owned(),
-                passed: ble_link_ready,
-                detail: if daemon_unreachable {
-                    "Local device service is unreachable; cannot verify Bluetooth upgrade link"
-                        .to_owned()
-                } else if ble_link_ready {
-                    "Wireless Bluetooth upgrade link ready".to_owned()
-                } else if ble_connected {
-                    format!(
-                        "当前音箱处于{}输入源，无线固件升级仅支持蓝牙模式，请先切回蓝牙模式后再试",
-                        input_source_zh_label(current_source)
-                    )
-                } else {
-                    "Bluetooth upgrade link not connected".to_owned()
-                },
-            },
-            OtaPreflightCheckItemDto {
-                id: "usb_unplugged".to_owned(),
-                passed: usb_disconnected,
-                detail: if daemon_unreachable {
-                    "Local device service is unreachable; cannot verify USB-C cable status"
-                        .to_owned()
-                } else if usb_disconnected {
-                    "USB-C data cable physically disconnected".to_owned()
-                } else {
-                    "USB-C cable still connected; unplug USB-C before wireless upgrade".to_owned()
-                },
-            },
-            OtaPreflightCheckItemDto {
-                id: "gaia_core".to_owned(),
-                passed: gaia_core_verified,
-                detail: if daemon_unreachable {
-                    "Local device service is unreachable; cannot verify speaker identity".to_owned()
-                } else if gaia_core_verified {
-                    "Speaker identity verified over Bluetooth (MOONDROP MM3A)".to_owned()
-                } else {
-                    "Speaker identity not yet verified over Bluetooth".to_owned()
-                },
-            },
-            OtaPreflightCheckItemDto {
-                id: "ac_power".to_owned(),
-                passed: battery_or_ac_stable,
-                detail: if battery_or_ac_stable {
-                    "AC mains supply ready (manual confirmation still required in checklist)"
-                        .to_owned()
-                } else {
-                    "Connect MM3A over Bluetooth and confirm stable AC mains supply".to_owned()
-                },
-            },
-            OtaPreflightCheckItemDto {
-                id: "fot_gate".to_owned(),
-                passed: fot_verified,
-                detail: fot_detail,
-            },
-        ];
+        let checks = build_ota_preflight_checks(&OtaPreflightCheckContext {
+            daemon_unreachable,
+            ble_connected,
+            ble_link_ready,
+            usb_disconnected,
+            gaia_core_verified,
+            battery_or_ac_stable,
+            fot_verified,
+            fot_detail: &fot_detail,
+            current_source,
+        });
 
         tracing::info!(
             ready,
@@ -301,7 +223,6 @@ impl StudioState {
             blocking_reason = ?blocking_reason,
             "完成 BLE FF15 OTA 预检"
         );
-
         Ok(OtaPreflightDto {
             ready,
             fot_path: fot_path.to_owned(),
@@ -323,7 +244,6 @@ impl StudioState {
         self.start_ble_ff15_ota_with_notifier(req, None).await
     }
 
-    #[allow(clippy::too_many_lines)]
     pub async fn start_ble_ff15_ota_with_notifier(
         &self,
         req: &StartBleOtaRequest,
@@ -337,51 +257,19 @@ impl StudioState {
                 Some(json!({ "reason": "ota_preflight_failed" })),
             ));
         }
-
         let trimmed_path = req.fot_path.trim().to_owned();
         if trimmed_path.is_empty() {
             return Err(CommandError::fot_validation_failed(
                 "BLE FF15 OTA 固件文件路径不能为空",
-                Some(json!({
-                    "reason": "invalid_size",
-                    "actualBytes": 0,
-                    "expectedBytes": FOT_SIZE,
-                })),
+                Some(
+                    json!({ "reason": "invalid_size", "actualBytes": 0, "expectedBytes": FOT_SIZE }),
+                ),
             ));
         }
+        let fot_bytes =
+            read_and_validate_ota_fot(trimmed_path.clone(), req.target_profile.as_str().to_owned())
+                .await?;
 
-        let expected_profile = req.target_profile.as_str().to_owned();
-        let path_for_read = trimmed_path.clone();
-        // 将 857 KB .fot 磁盘读取、全量 E-10/CRC-16/XRES 门禁与档位交叉核验卸载至阻塞线程池。
-        let fot_bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, CommandError> {
-            let bytes = fs::read(&path_for_read).map_err(|err| {
-                CommandError::fot_validation_failed(
-                    format!("无法读取待刷写固件 `{path_for_read}`：{err}"),
-                    Some(json!({ "reason": "fot_io_error" })),
-                )
-            })?;
-            let _ = inspect_fot(&bytes)?;
-            let (detected_profile, _) = detect_fot_profile_from_bytes(&bytes)?;
-            if let Some(detected) = detected_profile
-                && detected != expected_profile
-            {
-                return Err(CommandError::fot_validation_failed(
-                    format!(
-                        "目标刷机档位（{expected_profile}）与实测 .fot 镜像档位（{detected}）冲突，已拦截以防误刷"
-                    ),
-                    Some(json!({
-                        "reason": "ota_target_profile_mismatch",
-                        "targetProfile": expected_profile,
-                        "detectedProfile": detected,
-                    })),
-                ));
-            }
-            Ok(bytes)
-        })
-        .await
-        .map_err(|err| CommandError::internal(format!("异步读取与校验 OTA 固件任务异常：{err}")))??;
-
-        // 刷机启动前对桌面守护进程做一次低频状态确认，确保最新可用通道参与路由。
         #[cfg(desktop)]
         if !self.is_preview_active()
             && !self.has_dev_mock_controller()
@@ -393,178 +281,14 @@ impl StudioState {
         match self.resolve_active_backend().await {
             #[cfg(desktop)]
             ActiveBackend::Daemon(daemon) => {
-                let preflight = self.run_ota_preflight(&trimmed_path).await?;
-                if preflight.blocking_reason.as_deref() == Some("daemon_unavailable") {
-                    return Err(CommandError::daemon_unavailable(
-                        "本地 mm3a-daemon 守护进程不可达，无法启动 BLE FF15 OTA 刷机",
-                        Some(json!({ "reason": "daemon_unavailable" })),
-                    ));
-                }
-                if !preflight.ble_connected {
-                    return Err(CommandError::ota_preflight_failed(
-                        "未建立 BLE 连接，无法启动 BLE FF15 OTA 刷机",
-                        Some(json!({ "reason": "ble_not_connected" })),
-                    ));
-                }
-                if !preflight.usb_disconnected {
-                    return Err(CommandError::ota_preflight_failed(
-                        "检测到 USB-C HID 线缆仍处于连接状态，请先拔掉 USB-C 线缆后再进行 BLE FF15 OTA 刷机（ADR-005）",
-                        Some(json!({ "reason": "usb_still_connected" })),
-                    ));
-                }
-                if preflight.blocking_reason.as_deref() == Some("not_in_bluetooth_mode") {
-                    return Err(CommandError::ota_preflight_failed(
-                        "当前音箱未处于蓝牙模式，请先切回蓝牙模式后再启动无线固件升级",
-                        Some(json!({ "reason": "not_in_bluetooth_mode" })),
-                    ));
-                }
-                if !preflight.ready {
-                    return Err(CommandError::ota_preflight_failed(
-                        "BLE FF15 OTA 刷前安全预检未通过",
-                        Some(json!({
-                            "reason": preflight
-                                .blocking_reason
-                                .as_deref()
-                                .unwrap_or("ota_preflight_failed"),
-                        })),
-                    ));
-                }
-
-                let current_source = daemon
-                    .snapshot()
+                self.start_ota_via_daemon(&daemon, &trimmed_path, on_snapshot_updated)
                     .await
-                    .map_or(InputSource::Bluetooth, |(_, s)| s.source);
-                let receipt_path = self
-                    .offline_builds_dir
-                    .join(format!("ota-receipt-{}.json", std::process::id()));
-                if let Err(err) = daemon
-                    .call_value(
-                        RpcMethod::OtaStart,
-                        json!({
-                            "fotPath": trimmed_path,
-                            "currentSource": current_source,
-                            "usbCableDisconnected": preflight.usb_disconnected,
-                            "acPowerStable": true,
-                            "receiptPath": receipt_path.display().to_string(),
-                            "postCommitHoldMs": OTA_MIN_POST_COMMIT_HOLD_MS,
-                        }),
-                        None,
-                    )
-                    .await
-                {
-                    let _ = self.fallback_on_daemon_error(&err).await;
-                    return Err(err.into());
-                }
-                let status = OtaStatusDto {
-                    phase: "handshaking".to_owned(),
-                    blocks_sent: 0,
-                    total_blocks: FOT_BLOCKS,
-                    min_post_commit_hold_ms: OTA_MIN_POST_COMMIT_HOLD_MS,
-                    hold_remaining_ms: 0,
-                    last_error: None,
-                };
-                let updated = self.mutate(|snap| {
-                    snap.ota = status.clone();
-                    Ok(())
-                })?;
-                spawn_daemon_ota_progress_tracker(
-                    daemon.clone(),
-                    Arc::clone(&self.inner),
-                    on_snapshot_updated,
-                );
-                Ok((Some(updated), status))
             }
             ActiveBackend::Controller(ctrl) => {
-                if self.native_discovery_enabled() && !self.is_ota_active() {
-                    let _guard = self.discovery_lock.lock().await;
-                    #[cfg(all(desktop, not(test)))]
-                    {
-                        let source = NativeDiscoverySource::default();
-                        let _ = refresh_native_transports(&ctrl, &source, false).await;
-                    }
-                }
-                let (has_hid, has_ble) = ctrl.transport_status().await;
-                if !has_ble {
-                    return Err(CommandError::device_not_found(
-                        "未建立 BLE 连接，无法启动 BLE FF15 OTA 刷机",
-                        Some(json!({ "reason": "ble_not_connected" })),
-                    ));
-                }
-                let current_source = self.lock()?.input_source;
-                let receipt_path = self
-                    .offline_builds_dir
-                    .join(format!("ota-receipt-{}.json", std::process::id()));
-                let ctx = OtaPreFlightContext {
-                    current_source,
-                    usb_cable_disconnected: !has_hid,
-                    ac_power_stable: true,
-                    receipt_path: Some(receipt_path),
-                };
-                let cfg = OtaConfig {
-                    post_commit_hold_ms: OTA_MIN_POST_COMMIT_HOLD_MS,
-                    ..OtaConfig::default()
-                };
-                let (progress_tx, mut progress_rx) =
-                    tokio::sync::watch::channel(OtaProgress::default());
-                let inner_for_watch = Arc::clone(&self.inner);
-                let notifier_for_watch = on_snapshot_updated.clone();
-                let watch_task = tokio::spawn(async move {
-                    while progress_rx.changed().await.is_ok() {
-                        let latest = progress_rx.borrow().clone();
-                        let dto = map_ota_progress_to_dto(&latest);
-                        apply_ota_status_and_notify(
-                            &inner_for_watch,
-                            notifier_for_watch.as_ref(),
-                            dto,
-                        );
-                    }
-                });
-                let flash_res = ctrl
-                    .flash_fot_ble(&fot_bytes, ctx, &cfg, Some(progress_tx))
-                    .await;
-                let _ = watch_task.await;
-                let report = match flash_res {
-                    Ok(report) => report,
-                    Err(err) => {
-                        // 刷写中途任意失败必须显式推进至 failed 终态，避免 snap.ota 滞留
-                        // handshaking/streaming 导致主窗退出拦截与 UI 控件永久锁死。
-                        let prev = self.inner.lock().map_or_default(|g| g.ota.clone());
-                        let failed = OtaStatusDto {
-                            phase: "failed".to_owned(),
-                            blocks_sent: prev.blocks_sent,
-                            total_blocks: prev.total_blocks.max(1),
-                            min_post_commit_hold_ms: prev
-                                .min_post_commit_hold_ms
-                                .max(OTA_MIN_POST_COMMIT_HOLD_MS),
-                            hold_remaining_ms: 0,
-                            last_error: Some(err.to_string()),
-                        };
-                        apply_ota_status_and_notify(
-                            &self.inner,
-                            on_snapshot_updated.as_ref(),
-                            failed,
-                        );
-                        return Err(err.into());
-                    }
-                };
-                let status = OtaStatusDto {
-                    phase: "completed".to_owned(),
-                    blocks_sent: report.blocks_written,
-                    total_blocks: FOT_BLOCKS,
-                    min_post_commit_hold_ms: report
-                        .post_commit_hold_ms
-                        .max(OTA_MIN_POST_COMMIT_HOLD_MS),
-                    hold_remaining_ms: 0,
-                    last_error: None,
-                };
-                let updated = self.mutate(|snap| {
-                    snap.ota = status.clone();
-                    Ok(())
-                })?;
-                Ok((Some(updated), status))
+                self.start_ota_via_controller(&ctrl, fot_bytes, on_snapshot_updated)
+                    .await
             }
             ActiveBackend::Preview => {
-                // 仅开发预览模式边界：绝不伪造真实硬件已完成 1674/1674 刷写或提前切换固件轨道。
                 let status = OtaStatusDto {
                     phase: "preview_simulated".to_owned(),
                     blocks_sent: 0,
@@ -588,6 +312,312 @@ impl StudioState {
             )),
         }
     }
+
+    #[cfg(desktop)]
+    async fn start_ota_via_daemon(
+        &self,
+        daemon: &mm3a_daemon::DaemonRpcBackend,
+        trimmed_path: &str,
+        on_snapshot_updated: Option<SnapshotNotifier>,
+    ) -> Result<(Option<StudioSnapshotDto>, OtaStatusDto), CommandError> {
+        let preflight = self.run_ota_preflight(trimmed_path).await?;
+        validate_daemon_ota_preflight(&preflight)?;
+        let current_source = daemon
+            .snapshot()
+            .await
+            .map_or(InputSource::Bluetooth, |(_, s)| s.source);
+        let receipt_path = self
+            .offline_builds_dir
+            .join(format!("ota-receipt-{}.json", std::process::id()));
+        if let Err(err) = daemon
+            .call_value(
+                RpcMethod::OtaStart,
+                json!({
+                    "fotPath": trimmed_path,
+                    "currentSource": current_source,
+                    "usbCableDisconnected": preflight.usb_disconnected,
+                    "acPowerStable": true,
+                    "receiptPath": receipt_path.display().to_string(),
+                    "postCommitHoldMs": OTA_MIN_POST_COMMIT_HOLD_MS,
+                }),
+                None,
+            )
+            .await
+        {
+            let _ = self.fallback_on_daemon_error(&err).await;
+            return Err(err.into());
+        }
+        let status = OtaStatusDto {
+            phase: "handshaking".to_owned(),
+            blocks_sent: 0,
+            total_blocks: FOT_BLOCKS,
+            min_post_commit_hold_ms: OTA_MIN_POST_COMMIT_HOLD_MS,
+            hold_remaining_ms: 0,
+            last_error: None,
+        };
+        let updated = self.mutate(|snap| {
+            snap.ota = status.clone();
+            Ok(())
+        })?;
+        spawn_daemon_ota_progress_tracker(
+            daemon.clone(),
+            Arc::clone(&self.inner),
+            on_snapshot_updated,
+        );
+        Ok((Some(updated), status))
+    }
+
+    async fn start_ota_via_controller(
+        &self,
+        ctrl: &Arc<mm3a_core::Mm3aController>,
+        fot_bytes: Vec<u8>,
+        on_snapshot_updated: Option<SnapshotNotifier>,
+    ) -> Result<(Option<StudioSnapshotDto>, OtaStatusDto), CommandError> {
+        if self.native_discovery_enabled() && !self.is_ota_active() {
+            let _guard = self.discovery_lock.lock().await;
+            #[cfg(all(desktop, not(test)))]
+            {
+                let source = NativeDiscoverySource::default();
+                let _ = refresh_native_transports(ctrl, &source, false).await;
+            }
+        }
+        let (has_hid, has_ble) = ctrl.transport_status().await;
+        if !has_ble {
+            return Err(CommandError::device_not_found(
+                "未建立 BLE 连接，无法启动 BLE FF15 OTA 刷机",
+                Some(json!({ "reason": "ble_not_connected" })),
+            ));
+        }
+        let current_source = self.lock()?.input_source;
+        let receipt_path = self
+            .offline_builds_dir
+            .join(format!("ota-receipt-{}.json", std::process::id()));
+        let ctx = OtaPreFlightContext {
+            current_source,
+            usb_cable_disconnected: !has_hid,
+            ac_power_stable: true,
+            receipt_path: Some(receipt_path),
+        };
+        let cfg = OtaConfig {
+            post_commit_hold_ms: OTA_MIN_POST_COMMIT_HOLD_MS,
+            ..OtaConfig::default()
+        };
+        let (progress_tx, mut progress_rx) = tokio::sync::watch::channel(OtaProgress::default());
+        let inner_for_watch = Arc::clone(&self.inner);
+        let notifier_for_watch = on_snapshot_updated.clone();
+        let watch_task = tokio::spawn(async move {
+            while progress_rx.changed().await.is_ok() {
+                let dto = map_ota_progress_to_dto(&progress_rx.borrow().clone());
+                apply_ota_status_and_notify(&inner_for_watch, notifier_for_watch.as_ref(), dto);
+            }
+        });
+        let flash_res = ctrl
+            .flash_fot_ble(&fot_bytes, ctx, &cfg, Some(progress_tx))
+            .await;
+        let _ = watch_task.await;
+        let report = match flash_res {
+            Ok(report) => report,
+            Err(err) => {
+                // 刷写中途失败显式推进至 failed 终态，避免主窗退出拦截与 UI 控件永久锁死。
+                let prev = self.inner.lock().map_or_default(|g| g.ota.clone());
+                let failed = OtaStatusDto {
+                    phase: "failed".to_owned(),
+                    blocks_sent: prev.blocks_sent,
+                    total_blocks: prev.total_blocks.max(1),
+                    min_post_commit_hold_ms: prev
+                        .min_post_commit_hold_ms
+                        .max(OTA_MIN_POST_COMMIT_HOLD_MS),
+                    hold_remaining_ms: 0,
+                    last_error: Some(err.to_string()),
+                };
+                apply_ota_status_and_notify(&self.inner, on_snapshot_updated.as_ref(), failed);
+                return Err(err.into());
+            }
+        };
+        let status = OtaStatusDto {
+            phase: "completed".to_owned(),
+            blocks_sent: report.blocks_written,
+            total_blocks: FOT_BLOCKS,
+            min_post_commit_hold_ms: report.post_commit_hold_ms.max(OTA_MIN_POST_COMMIT_HOLD_MS),
+            hold_remaining_ms: 0,
+            last_error: None,
+        };
+        let updated = self.mutate(|snap| {
+            snap.ota = status.clone();
+            Ok(())
+        })?;
+        Ok((Some(updated), status))
+    }
+}
+
+async fn probe_controller_ota_link(
+    ctrl: &Arc<mm3a_core::Mm3aController>,
+    fallback_source: InputSource,
+) -> (bool, bool, bool, bool, InputSource) {
+    let (has_hid, has_ble) = ctrl.transport_status().await;
+    let source = if has_ble {
+        if ctrl.needs_capability_probe() {
+            let _ = ctrl.probe_capabilities().await;
+        }
+        ctrl.read_device_snapshot("1.2.5")
+            .await
+            .map_or(fallback_source, |s| s.source)
+    } else {
+        fallback_source
+    };
+    (has_ble, !has_hid, has_ble, false, source)
+}
+
+#[allow(clippy::struct_excessive_bools)]
+struct OtaPreflightCheckContext<'a> {
+    daemon_unreachable: bool,
+    ble_connected: bool,
+    ble_link_ready: bool,
+    usb_disconnected: bool,
+    gaia_core_verified: bool,
+    battery_or_ac_stable: bool,
+    fot_verified: bool,
+    fot_detail: &'a str,
+    current_source: InputSource,
+}
+
+fn build_ota_preflight_checks(ctx: &OtaPreflightCheckContext<'_>) -> Vec<OtaPreflightCheckItemDto> {
+    let OtaPreflightCheckContext {
+        daemon_unreachable,
+        ble_connected,
+        ble_link_ready,
+        usb_disconnected,
+        gaia_core_verified,
+        battery_or_ac_stable,
+        fot_verified,
+        fot_detail,
+        current_source,
+    } = *ctx;
+    vec![
+        OtaPreflightCheckItemDto {
+            id: "ble_link".to_owned(),
+            passed: ble_link_ready,
+            detail: if daemon_unreachable {
+                "Local device service is unreachable; cannot verify Bluetooth upgrade link"
+                    .to_owned()
+            } else if ble_link_ready {
+                "Wireless Bluetooth upgrade link ready".to_owned()
+            } else if ble_connected {
+                format!(
+                    "当前音箱处于{}输入源，无线固件升级仅支持蓝牙模式，请先切回蓝牙模式后再试",
+                    input_source_zh_label(current_source)
+                )
+            } else {
+                "Bluetooth upgrade link not connected".to_owned()
+            },
+        },
+        OtaPreflightCheckItemDto {
+            id: "usb_unplugged".to_owned(),
+            passed: usb_disconnected,
+            detail: if daemon_unreachable {
+                "Local device service is unreachable; cannot verify USB-C cable status".to_owned()
+            } else if usb_disconnected {
+                "USB-C data cable physically disconnected".to_owned()
+            } else {
+                "USB-C cable still connected; unplug USB-C before wireless upgrade".to_owned()
+            },
+        },
+        OtaPreflightCheckItemDto {
+            id: "gaia_core".to_owned(),
+            passed: gaia_core_verified,
+            detail: if daemon_unreachable {
+                "Local device service is unreachable; cannot verify speaker identity".to_owned()
+            } else if gaia_core_verified {
+                "Speaker identity verified over Bluetooth (MOONDROP MM3A)".to_owned()
+            } else {
+                "Speaker identity not yet verified over Bluetooth".to_owned()
+            },
+        },
+        OtaPreflightCheckItemDto {
+            id: "ac_power".to_owned(),
+            passed: battery_or_ac_stable,
+            detail: if battery_or_ac_stable {
+                "AC mains supply ready (manual confirmation still required in checklist)".to_owned()
+            } else {
+                "Connect MM3A over Bluetooth and confirm stable AC mains supply".to_owned()
+            },
+        },
+        OtaPreflightCheckItemDto {
+            id: "fot_gate".to_owned(),
+            passed: fot_verified,
+            detail: fot_detail.to_owned(),
+        },
+    ]
+}
+
+async fn read_and_validate_ota_fot(
+    path_for_read: String,
+    expected_profile: String,
+) -> Result<Vec<u8>, CommandError> {
+    tokio::task::spawn_blocking(move || -> Result<Vec<u8>, CommandError> {
+        let bytes = fs::read(&path_for_read).map_err(|err| {
+            CommandError::fot_validation_failed(
+                format!("无法读取待刷写固件 `{path_for_read}`：{err}"),
+                Some(json!({ "reason": "fot_io_error" })),
+            )
+        })?;
+        let _ = inspect_fot(&bytes)?;
+        let (detected_profile, _) = detect_fot_profile_from_bytes(&bytes)?;
+        if let Some(detected) = detected_profile
+            && detected != expected_profile
+        {
+            return Err(CommandError::fot_validation_failed(
+                format!(
+                    "目标刷机档位（{expected_profile}）与实测 .fot 镜像档位（{detected}）冲突，已拦截以防误刷"
+                ),
+                Some(json!({
+                    "reason": "ota_target_profile_mismatch",
+                    "targetProfile": expected_profile,
+                    "detectedProfile": detected,
+                })),
+            ));
+        }
+        Ok(bytes)
+    })
+    .await
+    .map_err(|err| CommandError::internal(format!("异步读取与校验 OTA 固件任务异常：{err}")))?
+}
+
+#[cfg(desktop)]
+fn validate_daemon_ota_preflight(preflight: &OtaPreflightDto) -> Result<(), CommandError> {
+    if preflight.blocking_reason.as_deref() == Some("daemon_unavailable") {
+        return Err(CommandError::daemon_unavailable(
+            "本地 mm3a-daemon 守护进程不可达，无法启动 BLE FF15 OTA 刷机",
+            Some(json!({ "reason": "daemon_unavailable" })),
+        ));
+    }
+    if !preflight.ble_connected {
+        return Err(CommandError::ota_preflight_failed(
+            "未建立 BLE 连接，无法启动 BLE FF15 OTA 刷机",
+            Some(json!({ "reason": "ble_not_connected" })),
+        ));
+    }
+    if !preflight.usb_disconnected {
+        return Err(CommandError::ota_preflight_failed(
+            "检测到 USB-C HID 线缆仍处于连接状态，请先拔掉 USB-C 线缆后再进行 BLE FF15 OTA 刷机（ADR-005）",
+            Some(json!({ "reason": "usb_still_connected" })),
+        ));
+    }
+    if preflight.blocking_reason.as_deref() == Some("not_in_bluetooth_mode") {
+        return Err(CommandError::ota_preflight_failed(
+            "当前音箱未处于蓝牙模式，请先切回蓝牙模式后再启动无线固件升级",
+            Some(json!({ "reason": "not_in_bluetooth_mode" })),
+        ));
+    }
+    if !preflight.ready {
+        return Err(CommandError::ota_preflight_failed(
+            "BLE FF15 OTA 刷前安全预检未通过",
+            Some(json!({
+                "reason": preflight.blocking_reason.as_deref().unwrap_or("ota_preflight_failed"),
+            })),
+        ));
+    }
+    Ok(())
 }
 
 fn map_ota_progress_to_dto(progress: &OtaProgress) -> OtaStatusDto {

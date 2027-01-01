@@ -1,0 +1,462 @@
+#![allow(unused_imports)]
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use mm3a_core::{
+    AmbientEffectIntensity, AmbientVisualEffect, CoreError, NotificationCategoryPreferences,
+    NotificationPreferences, OtaError, StudioLocale, StudioTheme,
+};
+use mm3a_fot::FotError;
+use mm3a_protocol::{
+    DebugRingLog, DeviceCapabilities, EqPreset, FilterType, FirmwareTrack, InputSource, LedConfig,
+    LedMode, PeqBand, ProtocolError, SleepConfig,
+};
+use serde::{Deserialize, Serialize};
+
+use super::fixtures::*;
+use super::harness::*;
+use crate::dto::{
+    AiStatusDto, CommunityRegionDto, CommunityRegisterResultDto, DebugRamSnapshotDto,
+    DebugRingEventDto, MaintenanceReportDto, NotificationCategoryDto, NotificationPermissionDto,
+    NotificationSkipReasonDto, PlatformCapabilities, PlatformFormFactor,
+    SendSystemNotificationRequest,
+};
+use crate::error::{CommandError, ErrorCode};
+use crate::notifications::{
+    DEVICE_CONNECTION_COOLDOWN_MS, NotificationRuntimeState, TRAY_MINIMIZE_HINT_DEDUPE_KEY,
+    evaluate_dispatch_gate,
+};
+use crate::prefs_store::FilePreferenceStore;
+use crate::state::{
+    StorageMaintenanceState, StudioSnapshotDto, StudioState, VisualPreferencesDto,
+    default_peq_bands, require_daemon_rpc_bool, require_daemon_rpc_u8, require_daemon_rpc_u16,
+    volume_step_to_db,
+};
+use crate::switch_policy::{SwitchPolicyEntry, switch_policy_table_for_track};
+#[cfg(desktop)]
+use crate::tray::{
+    CloseOrQuitDecision, POPOVER_BLUR_DEBOUNCE, POPOVER_BLUR_DEBOUNCE_WAYLAND, POPOVER_WINDOW_SIZE,
+    PopoverAction, PopoverToggleTracker, decide_close_or_quit, popover_blur_debounce, tray_strings,
+};
+
+#[tokio::test]
+async fn pure_ble_usb_switch_sets_keepalive_flag_and_disconnect_exits_zombie_state() {
+    use mm3a_core::{ControllerTiming, InMemoryPreferenceStore, Mm3aController};
+    use mm3a_protocol::V2_FLAG_USB_KEEPALIVE;
+    use mm3a_transport::{BleTransport, InMemoryMockTransport};
+
+    let ble_mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full));
+    let ctrl = Arc::new(Mm3aController::with_timing(
+        None,
+        Some(ble_mock.clone()),
+        ControllerTiming::fast_for_tests(),
+    ));
+    let state = StudioState::production(
+        Arc::new(InMemoryPreferenceStore::default()),
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        Some(ctrl.clone()),
+        None,
+        std::env::temp_dir().join("mm3a-test-offline-builds"),
+    );
+
+    let initial = state.refresh_snapshot_async().await.unwrap();
+    assert!(initial.connected);
+    assert!(!initial.can_control_off_timer);
+    assert_eq!(initial.boot_config.v2_flags & V2_FLAG_USB_KEEPALIVE, 0);
+
+    // 1. 纯 BLE 切至 USB DAC：自动开启 V2_FLAG_USB_KEEPALIVE 并反映在最新快照中。
+    let after_usb = state
+        .set_input_source_async(InputSource::Usb)
+        .await
+        .unwrap();
+    assert_eq!(after_usb.input_source, InputSource::Usb);
+    assert_ne!(after_usb.boot_config.v2_flags & V2_FLAG_USB_KEEPALIVE, 0);
+
+    // 2. 模拟真实 BLE 断连：下一次切源失败且必须立刻收敛为离线态，严禁滞留 connected=true 僵尸态。
+    BleTransport::disconnect(&*ble_mock).await.unwrap();
+    let rev_before_disconnect = state.snapshot().unwrap().revision;
+    let err = state
+        .set_input_source_async(InputSource::Aux)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err.code, ErrorCode::DeviceNotFound | ErrorCode::TransportIo),
+        "BLE 断开后切源必须明确报错而非静默假写，实际为 {:?}",
+        err.code
+    );
+
+    let after_disconnect = state.snapshot().unwrap();
+    assert!(
+        !after_disconnect.connected,
+        "BLE 真实断连后缓存快照必须立即转为 connected=false，杜绝僵尸 UI"
+    );
+    assert_eq!(after_disconnect.transport_mode, "disconnected");
+    assert!(after_disconnect.revision > rev_before_disconnect);
+    assert_eq!(ctrl.transport_status().await, (false, false));
+}
+
+struct TimeoutControllableBle {
+    inner: mm3a_transport::InMemoryMockTransport,
+    connected: std::sync::atomic::AtomicBool,
+    timeout_all_gaia: std::sync::atomic::AtomicBool,
+    f0_probe_count: std::sync::atomic::AtomicUsize,
+    f31_liveness_count: std::sync::atomic::AtomicUsize,
+}
+
+impl TimeoutControllableBle {
+    fn new() -> Self {
+        use std::sync::atomic::{AtomicBool, AtomicUsize};
+        Self {
+            inner: mm3a_transport::InMemoryMockTransport::new(FirmwareTrack::V2Full),
+            connected: AtomicBool::new(true),
+            timeout_all_gaia: AtomicBool::new(false),
+            f0_probe_count: AtomicUsize::new(0),
+            f31_liveness_count: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl mm3a_transport::BleTransport for TimeoutControllableBle {
+    fn write_gaia<'a>(
+        &'a self,
+        pdu: &'a [u8],
+    ) -> mm3a_transport::BoxFuture<'a, Result<(), mm3a_transport::TransportError>> {
+        use mm3a_protocol::{GaiaFeature, gaia_ops};
+        use std::sync::atomic::Ordering;
+        let pdu_vec = pdu.to_vec();
+        Box::pin(async move {
+            if !self.connected.load(Ordering::Acquire) {
+                return Err(mm3a_transport::TransportError::Disconnected);
+            }
+            if pdu_vec.len() >= 4
+                && pdu_vec[2] == GaiaFeature::Core.request_byte()
+                && pdu_vec[3] == gaia_ops::F0_GET_DEVICE_NAME
+            {
+                self.f0_probe_count.fetch_add(1, Ordering::AcqRel);
+            }
+            if pdu_vec.len() >= 4
+                && pdu_vec[2] == GaiaFeature::UnifiedV2.request_byte()
+                && pdu_vec[3] == gaia_ops::F31_GET_COMPACT_SNAPSHOT
+            {
+                self.f31_liveness_count.fetch_add(1, Ordering::AcqRel);
+            }
+            if self.timeout_all_gaia.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            mm3a_transport::BleTransport::write_gaia(&self.inner, &pdu_vec).await
+        })
+    }
+
+    fn read_gaia_notification(
+        &self,
+        timeout_ms: u64,
+    ) -> mm3a_transport::BoxFuture<'_, Result<Option<Vec<u8>>, mm3a_transport::TransportError>>
+    {
+        use std::sync::atomic::Ordering;
+        Box::pin(async move {
+            if !self.connected.load(Ordering::Acquire) {
+                return Err(mm3a_transport::TransportError::Disconnected);
+            }
+            if self.timeout_all_gaia.load(Ordering::Acquire) {
+                return Ok(None);
+            }
+            mm3a_transport::BleTransport::read_gaia_notification(&self.inner, timeout_ms).await
+        })
+    }
+
+    fn write_ota<'a>(
+        &'a self,
+        data: &'a [u8],
+    ) -> mm3a_transport::BoxFuture<'a, Result<(), mm3a_transport::TransportError>> {
+        mm3a_transport::BleTransport::write_ota(&self.inner, data)
+    }
+
+    fn read_ota_notification(
+        &self,
+        timeout_ms: u64,
+    ) -> mm3a_transport::BoxFuture<'_, Result<Option<Vec<u8>>, mm3a_transport::TransportError>>
+    {
+        mm3a_transport::BleTransport::read_ota_notification(&self.inner, timeout_ms)
+    }
+
+    fn identity(&self) -> Option<&mm3a_transport::BleDeviceIdentity> {
+        mm3a_transport::BleTransport::identity(&self.inner)
+    }
+
+    fn negotiated_mtu(&self) -> usize {
+        mm3a_transport::BleTransport::negotiated_mtu(&self.inner)
+    }
+
+    fn is_connected(&self) -> bool {
+        self.connected.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn disconnect(
+        &self,
+    ) -> mm3a_transport::BoxFuture<'_, Result<(), mm3a_transport::TransportError>> {
+        Box::pin(async move {
+            self.connected
+                .store(false, std::sync::atomic::Ordering::Release);
+            Ok(())
+        })
+    }
+}
+
+#[tokio::test]
+async fn pure_ble_single_timeout_keeps_healthy_link_and_evicts_only_after_three_dead_timeouts() {
+    use mm3a_core::{ControllerTiming, InMemoryPreferenceStore, Mm3aController};
+    use mm3a_transport::BleTransport;
+    use std::sync::atomic::Ordering;
+
+    let ble = Arc::new(TimeoutControllableBle::new());
+    let ctrl = Arc::new(Mm3aController::with_timing(
+        None,
+        Some(ble.clone()),
+        ControllerTiming::fast_for_tests(),
+    ));
+    let state = StudioState::new_with_backends(
+        Arc::new(InMemoryPreferenceStore::default()),
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        Some(ctrl.clone()),
+        None,
+        unique_temp_dir("ble-timeout-guard"),
+        false,
+        true,
+    );
+
+    let snap1 = state.refresh_snapshot_async().await.unwrap();
+    assert!(snap1.connected && snap1.firmware_track == FirmwareTrack::V2Full);
+    assert!(!ctrl.needs_capability_probe());
+    assert_eq!(ble.f0_probe_count.load(Ordering::Acquire), 1);
+    assert!(state.refresh_snapshot_async().await.unwrap().connected);
+    assert_eq!(ble.f0_probe_count.load(Ordering::Acquire), 1);
+
+    ble.timeout_all_gaia.store(true, Ordering::Release);
+    let err1 = state
+        .set_input_source_async(InputSource::Usb)
+        .await
+        .unwrap_err();
+    assert_eq!(err1.code, ErrorCode::TransportIo);
+    assert_eq!(error_reason(&err1), Some("ble_timeout"));
+    assert!(state.snapshot().unwrap().connected && ble.is_connected());
+    assert_eq!(ctrl.transport_status().await, (false, true));
+
+    let err2 = state
+        .set_input_source_async(InputSource::Aux)
+        .await
+        .unwrap_err();
+    assert_eq!(error_reason(&err2), Some("ble_timeout"));
+    assert!(state.snapshot().unwrap().connected);
+    assert_eq!(ctrl.transport_status().await, (false, true));
+
+    ble.timeout_all_gaia.store(false, Ordering::Release);
+    let liveness_before = ble.f31_liveness_count.load(Ordering::Acquire);
+    assert!(state.reconcile_after_control_error(&err2).await.is_none());
+    assert!(ble.f31_liveness_count.load(Ordering::Acquire) > liveness_before);
+    assert!(state.snapshot().unwrap().connected);
+
+    ble.timeout_all_gaia.store(true, Ordering::Release);
+    assert!(state.reconcile_after_control_error(&err2).await.is_none());
+    assert!(state.reconcile_after_control_error(&err2).await.is_none());
+    assert!(state.reconcile_after_control_error(&err2).await.is_some());
+    assert!(!state.snapshot().unwrap().connected);
+    assert_eq!(ctrl.transport_status().await, (false, false));
+}
+
+#[tokio::test]
+async fn refresh_from_controller_skips_poll_during_input_switch_quiet_window() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use mm3a_core::{ControllerTiming, InMemoryPreferenceStore, Mm3aController};
+    use mm3a_transport::{
+        BleDeviceIdentity, BleTransport, BoxFuture, InMemoryMockTransport, TransportError,
+    };
+
+    struct CountingBle {
+        inner: InMemoryMockTransport,
+        gaia_writes: AtomicUsize,
+    }
+
+    impl BleTransport for CountingBle {
+        fn write_gaia<'a>(&'a self, pdu: &'a [u8]) -> BoxFuture<'a, Result<(), TransportError>> {
+            self.gaia_writes.fetch_add(1, Ordering::AcqRel);
+            BleTransport::write_gaia(&self.inner, pdu)
+        }
+
+        fn read_gaia_notification(
+            &self,
+            timeout_ms: u64,
+        ) -> BoxFuture<'_, Result<Option<Vec<u8>>, TransportError>> {
+            BleTransport::read_gaia_notification(&self.inner, timeout_ms)
+        }
+
+        fn write_ota<'a>(&'a self, data: &'a [u8]) -> BoxFuture<'a, Result<(), TransportError>> {
+            BleTransport::write_ota(&self.inner, data)
+        }
+
+        fn read_ota_notification(
+            &self,
+            timeout_ms: u64,
+        ) -> BoxFuture<'_, Result<Option<Vec<u8>>, TransportError>> {
+            BleTransport::read_ota_notification(&self.inner, timeout_ms)
+        }
+
+        fn identity(&self) -> Option<&BleDeviceIdentity> {
+            BleTransport::identity(&self.inner)
+        }
+
+        fn negotiated_mtu(&self) -> usize {
+            BleTransport::negotiated_mtu(&self.inner)
+        }
+
+        fn is_connected(&self) -> bool {
+            BleTransport::is_connected(&self.inner)
+        }
+
+        fn disconnect(&self) -> BoxFuture<'_, Result<(), TransportError>> {
+            BleTransport::disconnect(&self.inner)
+        }
+    }
+
+    let ble = Arc::new(CountingBle {
+        inner: InMemoryMockTransport::new(FirmwareTrack::V2Full),
+        gaia_writes: AtomicUsize::new(0),
+    });
+    // 使用生产非零 input_switch_settle_ms 启用切源后 2,200 ms 静默保护窗。
+    let ctrl = Arc::new(Mm3aController::with_timing(
+        None,
+        Some(ble.clone()),
+        ControllerTiming::default(),
+    ));
+    let state = StudioState::production(
+        Arc::new(InMemoryPreferenceStore::default()),
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        Some(ctrl.clone()),
+        None,
+        unique_temp_dir("quiet-window"),
+    );
+
+    let initial = state.refresh_snapshot_async().await.unwrap();
+    assert!(initial.connected);
+    let after_switch = state
+        .set_input_source_async(InputSource::Optical)
+        .await
+        .unwrap();
+    assert_eq!(after_switch.input_source, InputSource::Optical);
+    assert!(ctrl.is_in_input_switch_quiet_window());
+
+    let writes_before = ble.gaia_writes.load(Ordering::Acquire);
+    let cached = state.refresh_snapshot_async().await.unwrap();
+    assert_eq!(cached.input_source, InputSource::Optical);
+    assert_eq!(
+        ble.gaia_writes.load(Ordering::Acquire),
+        writes_before,
+        "切源静默保护窗内的非强制刷新必须直接返回缓存快照，零额外 BLE 写包"
+    );
+}
+
+#[tokio::test]
+async fn usb_keepalive_toggle_updates_v2_flags_bit5_and_persists_when_requested() {
+    use mm3a_protocol::V2_FLAG_USB_KEEPALIVE;
+
+    let mock = Arc::new(mm3a_transport::InMemoryMockTransport::new(
+        FirmwareTrack::V2Full,
+    ));
+    let ctrl = Arc::new(mm3a_core::Mm3aController::with_timing(
+        Some(mock.clone()),
+        None,
+        mm3a_core::ControllerTiming::fast_for_tests(),
+    ));
+    let state = StudioState::production(
+        Arc::new(mm3a_core::InMemoryPreferenceStore::default()),
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        Some(ctrl),
+        None,
+        unique_temp_dir("w84a-usb-keepalive"),
+    );
+    let _ = state.refresh_snapshot_async().await.unwrap();
+
+    // 1. 持久开启 USB 保持蓝牙连接 -> RAM 与 NVRAM bit5 同时置位
+    let enabled_snap = state.set_usb_keepalive_async(true, true).await.unwrap();
+    assert_ne!(enabled_snap.boot_config.v2_flags & V2_FLAG_USB_KEEPALIVE, 0);
+    assert!(mock.nvram_cfg().usb_keepalive_enabled());
+
+    // 2. 临时关闭 -> 仅清 RAM bit5，不覆盖 NVRAM
+    let temp_off = state.set_usb_keepalive_async(false, false).await.unwrap();
+    assert_eq!(temp_off.boot_config.v2_flags & V2_FLAG_USB_KEEPALIVE, 0);
+    assert!(mock.nvram_cfg().usb_keepalive_enabled());
+
+    // 3. 持久关闭 -> RAM 与 NVRAM bit5 同时清零
+    let persist_off = state.set_usb_keepalive_async(false, true).await.unwrap();
+    assert_eq!(persist_off.boot_config.v2_flags & V2_FLAG_USB_KEEPALIVE, 0);
+    assert!(!mock.nvram_cfg().usb_keepalive_enabled());
+}
+
+#[tokio::test]
+async fn off_timer_enforces_firmware_max_254_minutes() {
+    let preview = StudioState::with_track(FirmwareTrack::V2Full);
+    let sync_err = preview.set_off_timer(true, 255).unwrap_err();
+    assert_eq!(error_reason(&sync_err), Some("off_timer_minutes_invalid"));
+
+    let async_err = preview.set_off_timer_async(true, 255).await.unwrap_err();
+    assert_eq!(error_reason(&async_err), Some("off_timer_minutes_invalid"));
+
+    let ok_254 = preview.set_off_timer_async(true, 254).await.unwrap();
+    assert!(ok_254.sleep.off_timer_enabled);
+    assert_eq!(ok_254.sleep.off_timer_minutes, 254);
+}
+
+#[test]
+fn bt_stream_reflects_live_negotiated_codec_and_rate_instead_of_static_ldac_96k() {
+    let mut snap =
+        StudioSnapshotDto::for_track(FirmwareTrack::V2Full, PlatformCapabilities::for_os("macos"));
+    snap.input_source = InputSource::Bluetooth;
+    snap.ldac_enabled = true;
+
+    // 1. macOS 协商 AAC（bt_codec=2）且采样率 48 kHz：绝不能因静态 ldac_enabled=true 显示 96 kHz / LDAC
+    snap.vu = Some(mm3a_protocol::StereoVuTelemetry {
+        left_peak: 1_000,
+        right_peak: 1_000,
+        average_peak: 1_000,
+        sample_rate_hz: Some(48_000),
+        clipping: false,
+        bt_state: Some(2),
+        bt_codec: Some(2),
+        bt_latency_ms: Some(120),
+        bt_game_mode: Some(false),
+        bt_link_count: Some(1),
+        max_peq_bands: Some(18),
+        ext_cap_bits: Some(1),
+    });
+    snap.refresh_stream();
+    assert_eq!(snap.stream.sample_rate_hz, 48_000);
+    assert_eq!(snap.stream.codec_label, "AAC 256 kbps");
+
+    // 2. 协商 SBC（bt_codec=1）且上报 44.1 kHz：保持 44.1 kHz 与 SBC
+    if let Some(ref mut vu) = snap.vu {
+        vu.bt_codec = Some(1);
+        vu.sample_rate_hz = Some(44_100);
+    }
+    snap.refresh_stream();
+    assert_eq!(snap.stream.sample_rate_hz, 44_100);
+    assert_eq!(snap.stream.codec_label, "SBC");
+
+    // 3. 真实协商 LDAC（bt_codec=5）且 96 kHz：如实显示 96 kHz 与 Sony LDAC
+    if let Some(ref mut vu) = snap.vu {
+        vu.bt_codec = Some(5);
+        vu.sample_rate_hz = Some(96_000);
+    }
+    snap.refresh_stream();
+    assert_eq!(snap.stream.sample_rate_hz, 96_000);
+    assert_eq!(snap.stream.codec_label, "Sony LDAC 990 kbps");
+
+    // 4. 无 bt_codec 但硬件实报 48 kHz：如实显示 48 kHz 且不虚标 Sony LDAC 990 kbps
+    if let Some(ref mut vu) = snap.vu {
+        vu.bt_codec = None;
+        vu.sample_rate_hz = Some(48_000);
+    }
+    snap.refresh_stream();
+    assert_eq!(snap.stream.sample_rate_hz, 48_000);
+    assert_ne!(snap.stream.codec_label, "Sony LDAC 990 kbps");
+}

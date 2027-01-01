@@ -17,10 +17,9 @@ import { createDisconnectedSnapshot, createFlatPeqBands } from '../constants';
 import {
   LIQUID_GLASS_FRAGMENT_SHADER,
   LiquidGlassGlEngine,
-  LiquidGlassGlPool,
-  MAX_ACTIVE_GL_CONTEXTS,
   parseCssColorToRgb01,
   resetColorProbeCache,
+  SharedLiquidGlassGlRenderer,
 } from '../liquid-glass-gl';
 import { isValidAvatarDataUrl, processAvatarFile } from '../mascot-avatar';
 import {
@@ -364,14 +363,30 @@ describe('liquid-glass-gl texSubImage2D 零重分配、颜色探针缓存与落�
       deleteTexture: vi.fn(),
       getUniformLocation: () => ({}),
       getExtension: () => null,
+      viewport: vi.fn(),
+      enable: vi.fn(),
+      disable: vi.fn(),
+      useProgram: vi.fn(),
+      bindVertexArray: vi.fn(),
+      uniform1i: vi.fn(),
+      uniform1f: vi.fn(),
+      uniform2f: vi.fn(),
+      uniform3f: vi.fn(),
+      uniform4f: vi.fn(),
+      drawArrays: vi.fn(),
+      clearColor: vi.fn(),
+      clear: vi.fn(),
     };
 
     const canvas = document.createElement('canvas');
     vi.spyOn(canvas, 'getContext').mockReturnValue(mockGl as unknown as RenderingContext);
 
-    const pool = new LiquidGlassGlPool(MAX_ACTIVE_GL_CONTEXTS);
-    const engine = new LiquidGlassGlEngine(canvas, { pool });
+    const sharedRenderer = new SharedLiquidGlassGlRenderer({
+      createOverlayCanvas: () => canvas,
+    });
+    const engine = new LiquidGlassGlEngine(null, { sharedRenderer });
     expect(engine.ensureAcquired(true)).toBe(true);
+    expect(engine.prewarmPipeline()).toBe(true);
     texImage2D.mockClear();
     texSubImage2D.mockClear();
 
@@ -404,6 +419,7 @@ describe('liquid-glass-gl texSubImage2D 零重分配、颜色探针缓存与落�
     expect(texSubImage2D).toHaveBeenCalledTimes(3);
 
     engine.destroy();
+    sharedRenderer.dispose();
   });
 
   it('parseCssColorToRgb01 缓存颜色解析结果且片元着色器包含 settleEnv 落位平滑包络', () => {

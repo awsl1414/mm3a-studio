@@ -9,8 +9,8 @@ description: 面向 Agent 开发、排查、截图与回归 apps/studio 前端 U
 
 - **根 `package.json`**：
   - `pnpm run verify:dist-purity`：运行 `scripts/verify_dist_purity.mjs` 生产包纯净度硬门禁
-  - `pnpm run verify:ui-native`：运行原生 macOS Tauri 三窗自动化验证并自动串联 AI 视觉评审（强制 `MM3A_MOCK_TRACK=v2full`）
-  - `pnpm run verify:ui-ai-audit -- --report <path>`：对原生截图执行确定性像素检测、可选多模态 AI 评审并产出 Agent 审查包
+  - `pnpm run verify:ui-native`：运行原生 macOS Tauri 三窗自动化验证并自动串联确定性像素门禁（强制 `MM3A_MOCK_TRACK=v2full`）
+  - `pnpm run verify:ui-ai-audit -- --report <path>`：对原生截图执行零依赖确定性像素门禁并产出 `agent-review-bundle.json` 供 Agent `read_file` 复审
   - `pnpm run studio:debug -- <子命令> [参数]`：调用零依赖 CDP 探针 `scripts/studio-debug.mjs`
   - `pnpm run studio:debug:matrix -- [参数]`：运行多场景/语言/主题矩阵检查
   - `pnpm run studio:tauri:dev:debug`：以 `src-tauri/tauri.dev.conf.json` 与 `--features dev-debug` 启动 Tauri 2 桌面联调
@@ -21,8 +21,8 @@ description: 面向 Agent 开发、排查、截图与回归 apps/studio 前端 U
   - `make studio-debug-matrix ARGS="--fail-on-error"`
   - `make studio-tauri-dev-debug`
   - `make ui-geometry-verify`（全 7 页 + 托盘浮窗真实浏览器 0 px 跳变与防溢出几何门禁）
-  - `make ui-native-verify`（原生 macOS 三窗实拍验证 + CoreGraphics 窗口硬断言 + AI 混合评审）
-  - `make ui-ai-audit ARGS="--dir <dir>"`（AI 混合视觉评审与 Agent 审查包生成）
+  - `make ui-native-verify`（原生 macOS 三窗实拍验证 + CoreGraphics 窗口硬断言 + 确定性像素门禁）
+  - `make ui-ai-audit ARGS="--dir <dir>"`（零依赖像素门禁与 Agent 审查包 JSON 生成）
 
 ## 2. 零依赖 CDP 探针与 Agent 一线调试 CLI（`scripts/studio-debug.mjs`）
 
@@ -173,24 +173,33 @@ cargo ... --features dev-debug
 - **禁止绕过硬件安全护栏**：调试模式与故障注入同样不得绕过 Flash 磨损锁止（原厂 `1.2.5`）、E-10 固件校验、BLE `FF15` 终块 ≥5 s 保连守卫及 `MSC 0xF0` / `HID 0x3A` 封锁。
 - **严禁底层代号外泄至用户 UI**：调试场景名、芯片型号、内部协议寄存器与勘误代号仅限开发工具与调试视图，不得泄漏到面向普通用户的界面文案。
 
-## 9. 原生 macOS 三窗真机实测与 AI 视觉评审（Agent 首选工作流）
+## 9. Agent-First 三层 QA 与原生 macOS 三窗实测规程
 
-Chrome Headless 仅能覆盖前端逻辑、DOM 几何与 CSS 布局，**无法替代真实 macOS Tauri 2 原生系统级验证**。凡涉及以下系统能力改动，必须执行原生实测闭环（架构细则见 `docs/AGENT_FIRST_NATIVE_QA.md`）：
+Chrome Headless 仅能覆盖前端逻辑、DOM 几何与 CSS 布局，**无法替代真实 macOS Tauri 2 原生系统级验证**。本项目采用三层渐进式 QA 体系，由 Coding Agent 直接用 `read_file` 审阅实拍截图，不在仓库内维护第三方多模态 HTTP 客户端：
 
-### Chrome 盲区 vs 原生 macOS 必测矩阵
+| 层级 | 工具入口 | 负责边界 | 适用时机 |
+|---|---|---|---|
+| **Tier 1：Chrome 逻辑与几何层** | `make ui-geometry-verify`、`make ui-e2e-verify`、`node scripts/studio-debug.mjs matrix` | 全 7 页 + 托盘浮窗 0 px 跳变、双语零折行、920×620 / 360×520 / 260×280 溢出检查、11 场景 Store/IPC 契约 | 每次前端布局、文案、状态机或主题变量改动 |
+| **Tier 2：Native macOS 三窗系统层** | `make ui-native-verify`（`scripts/verify_studio_native_macos.mjs`） | `NSGlassEffectView` + `NSVisualEffectView` 双层玻璃合成、左上角交通灯安全区、独立透明 `layer=5` 桌宠窗口、系统通知中心、WKWebView 渲染差异与 Dev Bridge 零错误追踪 | 涉及 Tauri 壳体、玻璃材质、桌宠窗口、托盘浮窗、通知或 WKWebView 视觉修复 |
+| **Tier 3：确定性像素门禁与 Agent 审查包** | `make ui-ai-audit`（`scripts/ai_visual_qa_judge.mjs`） | 零依赖纯 Node PNG 像素门禁（非空 PNG、尺寸、纯白/纯黑/单色屏、桌宠四角 Alpha===0 防白框、WKWebView 惨白洗白块）+ 结构化 `agent-review-bundle.json` 供 Agent `read_file` 复审 | 自动串联在 Tier 2 之后，或单独复审任意实拍截图目录 |
 
-| 验证维度 | Chrome Headless 盲区 | 原生 macOS 必测手段（`verify_studio_native_macos.mjs`） |
-|---|---|---|
-| 原生液态玻璃与防直透 | 无 `NSGlassEffectView` / `NSVisualEffectView` 双层合成与 WKWebView 乳白洗白 | ScreenCaptureKit 实拍浅/暗双主题 + `checkWashedOutOverlay` 像素检测 |
-| 交通灯安全区 | 无真实红黄绿原生标题栏按钮 | 原生主窗首屏与设置页实拍 + Rubric 逐图复核 |
-| 独立透明桌宠（`layer=5`） | 无法验证无边框透明窗口矩形白框回归与浮动层级 | CoreGraphics `CGWindowListCopyWindowInfo` 硬断言 `260x280 layer=5 onscreen=1` + `screencapture -x -o -l` 四角 Alpha 归零硬检 |
-| 摸头气泡与桌宠召回 | 无法覆盖跨窗 Tauri IPC 与原生窗口显隐切换 | `orca computer click --window-id` 全后台摸头 + AX 树气泡文本断言 + 召回隐藏断言 |
-| 原生通知中心 | 无法触发 `tauri-plugin-notification` 真实系统通路 | 点击「发送测试通知」+ 校验 UI 反馈与 Dev Bridge `/__mm3a_dev/events?kind=error` 零错误 |
+### Tier 2 核心机制与实拍链路
+
+1. **硬件安全隔离**：自拉起 `pnpm --filter @mm3a/studio tauri dev --config src-tauri/tauri.dev.conf.json -- --features dev-debug` 时强制注入 `MM3A_MOCK_TRACK=v2full`，彻底隔离真实 MM3A 硬件；退出或收到中断信号时优雅清理自拉起的进程组（含 Vite）。
+2. **CoreGraphics 全层级窗口枚举**：通过 `/usr/bin/swift` 调用 `CGWindowListCopyWindowInfo` 按目标 PID 枚举全部原生窗口，覆盖无障碍 `list-windows` 容易漏报的 `layer=5` 透明浮动窗口（`mascot` / `popover`）。
+3. **全后台无抢焦点驱动**：所有 `orca computer` 命令均在后台执行，**代码级禁止传递 `--restore-window`**。
+4. **实拍与系统断言链路**：
+   - 探测 CoreGraphics 主窗与 Vite Dev Bridge `GET /__mm3a_dev/health`（要求 `errorCount === 0`）；
+   - 抓取主窗控制台 `01-native-main-console.png`、设置页浅色 `02-native-main-settings-light.png`、切换柔和/通透光感与星月监听暗色主题后的 `03-native-main-settings-dark.png`；
+   - 点击「发送测试通知」并校验 UI 反馈与 Dev Bridge `/__mm3a_dev/events?kind=error` 零错误；
+   - 点击「走出程序，开启桌面桌宠陪伴」，轮询 CoreGraphics 硬断言 `260×280, layer=5, onscreen=1` 的独立桌宠窗口，分别抓取 ScreenCaptureKit 截图 `04-native-mascot-idle.png` 与带原始 Alpha 通道的 `screencapture -x -o -l` 截图 `04b-native-mascot-alpha.png`；
+   - 后台点击独立桌宠舞台摸头，硬断言无障碍树中出现实时互动气泡文本并保存 `05-native-mascot-bubble.png`；
+   - 点击「召回中枢」，断言桌宠独立窗口正常收起（`onscreen !== true`），汇总生成 `native-qa-report.json`。
 
 ### 一条命令端到端验证与 Agent 审查闭环
 
 ```bash
-# 1. 一键运行原生 macOS 三窗实拍验证并自动串联 AI 视觉评审（强制隔离真机：MM3A_MOCK_TRACK=v2full）
+# 1. 一键运行原生 macOS 三窗实拍验证并自动串联确定性像素门禁（强制隔离真机：MM3A_MOCK_TRACK=v2full）
 make ui-native-verify
 # 若已有 dev-debug 进程在跑，可直接复用并指定临时输出目录：
 node scripts/verify_studio_native_macos.mjs --reuse-running --output-dir /tmp/mm3a-native-qa --run-ai-judge
@@ -198,16 +207,18 @@ node scripts/verify_studio_native_macos.mjs --reuse-running --output-dir /tmp/mm
 # 2. 无桌面环境/CI 仅做工具链与结构干跑预检：
 node scripts/verify_studio_native_macos.mjs --skip-launch
 
-# 3. 单独运行 AI 混合视觉评审（Layer 1 物理检测 + 可选 Layer 2 多模态 API + Layer 3 Agent 审查包）
+# 3. 单独运行确定性像素门禁并生成 Agent 审查包（输出 ai-visual-qa-report.json 与 agent-review-bundle.json）：
 make ui-ai-audit ARGS="--report /tmp/mm3a-native-qa/native-qa-report.json"
+node scripts/ai_visual_qa_judge.mjs --dir /tmp/mm3a-native-qa
 ```
 
-### Agent 执行铁律
+### Agent 执行与仓库卫生铁律
 
 1. **全后台零打扰**：驱动 `orca computer` 时**严禁传递 `--restore-window`**；用 CoreGraphics 枚举目标 PID 全部窗口（覆盖 AX `list-windows` 漏报的 `layer=5` 浮动窗）。
 2. **强制硬件隔离**：自拉起 Tauri 时强制注入 `MM3A_MOCK_TRACK=v2full`，严禁向真实 MM3A 音箱发送任何写指令。
-3. **三层评审与一轮闭环**：
-   - **Layer 1（必过）**：零依赖纯 Node PNG 像素分析，拦截透明桌宠白底方框（四角 `alpha !== 0`）、未渲染空白窗与 WKWebView 惨白洗白块；
-   - **Layer 2（可选）**：仅在配置 `MM3A_AI_QA_API_KEY`（及可选 `MM3A_AI_QA_BASE_URL` / `MM3A_AI_QA_MODEL`）时调用 OpenAI-compatible / Anthropic / Gemini 多模态接口；未配密钥时显式返回 `skipped_no_api_key`，绝不伪造高分；
-   - **Layer 3（Agent 直读）**：无论是否配置外部 API，均会输出 `agent-review-bundle.json` 与 `agent-review-prompt.md`。Agent 只需按 `recommendedAgentActions` 用 `read_file` 审阅标有 `needsVisualCheck` 的 PNG，即可在一轮内定位并修复视觉缺陷。
-4. **严禁脏仓**：所有实拍 PNG、临时报告与 API 密钥均禁止提交进 git。
+3. **像素硬检 + Agent 直读闭环**：
+   - `checkTransparentPetAlpha`：校验 `04b-native-mascot-alpha.png` 存在 Alpha 通道、四角 6×6 像素严格 `alpha === 0`（零白底/黑底方框），且中心舞台角色区 `alpha > 200` 占比达标；
+   - `checkWashedOutOverlay`：针对侧栏与顶部控制 ROI 检测「高亮度 + 低饱和 + 低局部边缘梯度」的 WKWebView 惨白洗白死白块；
+   - `checkNonBlankRender`：拦截纯白/纯黑/全透明/单色崩溃屏；
+   - 运行完成后按 `agent-review-bundle.json` 中的 `recommendedAgentActions` 用 `read_file` 逐图审阅实拍 PNG（交通灯避让、防直透、玻璃层次、文字对比度、气泡裁切）。
+4. **严禁脏仓**：所有实拍 PNG、临时报告日志或任何 API 密钥均禁止提交进 git；修改本技能源头 `.rulesync/skills/studio-agent-debug/SKILL.md` 后必须运行 `make sync && make check` 并确认 `AGENTS.md <= 6,500 B`。

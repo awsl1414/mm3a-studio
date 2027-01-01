@@ -6,17 +6,14 @@ import {
   LIQUID_GLASS_FRAGMENT_SHADER,
   LIQUID_GLASS_VERTEX_SHADER,
   LiquidGlassGlEngine,
-  LiquidGlassGlPool,
   MAX_ACTIVE_GL_CONTEXTS,
   MAX_ACTIVE_GL_CONTEXTS_DESKTOP,
   MAX_ACTIVE_GL_CONTEXTS_MOBILE,
-  MAX_OPTICAL_LAB_DPR,
   MAX_SHARED_OVERLAY_DPR,
   parseCssColorToRgb01,
   resolveGlOpticalProfile,
   resolveIntensityScale,
   resolveMaxActiveGlContexts,
-  resolveOpticalLabDpr,
   resolveSharedOverlayDpr,
   SharedLiquidGlassGlRenderer,
   scheduleDoubleRafTask,
@@ -182,7 +179,7 @@ describe('liquid-glass-gl WebGL2 着色器契约、LRU 上下文池、安全溢�
     expect(LIQUID_GLASS_FRAGMENT_SHADER).toContain('vec4(finalRgb * finalA, finalA)');
   });
 
-  it('LiquidGlassGlPool 按桌面 8 槽 / 移动 WebView 3 槽上限执行 LRU 驱逐并完整释放纹理/VAO/程序与上下文', () => {
+  it('resolveMaxActiveGlContexts 按桌面 8 槽 / 移动 WebView 3 槽返回并发上限', () => {
     expect(MAX_ACTIVE_GL_CONTEXTS_DESKTOP).toBe(8);
     expect(MAX_ACTIVE_GL_CONTEXTS_MOBILE).toBe(3);
     expect(
@@ -200,46 +197,6 @@ describe('liquid-glass-gl WebGL2 着色器契约、LRU 上下文池、安全溢�
       }),
     ).toBe(3);
     expect(MAX_ACTIVE_GL_CONTEXTS).toBe(8);
-
-    const pool = new LiquidGlassGlPool(MAX_ACTIVE_GL_CONTEXTS_MOBILE);
-    const trackers = Array.from({ length: 5 }, () => createMockWebGl2Context());
-    const canvases = trackers.map((t) => createCanvasWithMockGl(t));
-    const evicted: number[] = [];
-
-    for (let i = 0; i < 3; i += 1) {
-      const slot = pool.acquire(canvases[i], {
-        active: i === 0, // 槽位 0 保持动画活跃，优先驱逐最久未用的静止槽位 1
-        onEvicted: () => evicted.push(i),
-      });
-      expect(slot).not.toBeNull();
-    }
-    expect(pool.getActiveCount()).toBe(3);
-    expect(pool.hasAnyActiveSlot(canvases[1])).toBe(true);
-    expect(pool.hasAnyActiveSlot(canvases[0])).toBe(false);
-
-    // 申请第 4 个槽位：活跃槽位 0 必须存活，静止态最旧槽位 1 被驱逐并彻底释放资源
-    const slot3 = pool.acquire(canvases[3], { onEvicted: () => evicted.push(3) });
-    expect(slot3).not.toBeNull();
-    expect(pool.getActiveCount()).toBe(3);
-    expect(pool.has(canvases[0])).toBe(true);
-    expect(pool.has(canvases[1])).toBe(false);
-    expect(evicted).toEqual([1]);
-    expect(trackers[1].deletedTextures).toBe(2);
-    expect(trackers[1].deletedVaos).toBe(1);
-    expect(trackers[1].deletedPrograms).toBe(1);
-    expect(trackers[1].lostContextCalls).toBe(1);
-
-    // 申请第 5 个槽位：静止态槽位 2 被驱逐
-    const slot4 = pool.acquire(canvases[4], { onEvicted: () => evicted.push(4) });
-    expect(slot4).not.toBeNull();
-    expect(pool.getActiveCount()).toBe(3);
-    expect(evicted).toEqual([1, 2]);
-    expect(trackers[2].deletedTextures).toBe(2);
-    expect(trackers[2].deletedPrograms).toBe(1);
-    expect(trackers[2].lostContextCalls).toBe(1);
-
-    pool.clear();
-    expect(pool.getActiveCount()).toBe(0);
   });
 
   it('computeSafeBleed 在 360px 窄屏与贴边容器严格钳位水平溢血，同时保障垂直膨起空间', () => {
@@ -283,23 +240,26 @@ describe('liquid-glass-gl WebGL2 着色器契约、LRU 上下文池、安全溢�
   });
 
   it('无 WebGL2 环境（happy-dom）零抛错自动退化为 css-fallback，且可用 WebGL2 正常渲染 3 顶点三角形', () => {
-    const pool = new LiquidGlassGlPool(MAX_ACTIVE_GL_CONTEXTS);
-
-    // 无 WebGL2 上下文 -> 静默返回 css-fallback 且 0 错误
     const fallbackCanvas = createCanvasWithMockGl(null);
-    const fallbackEngine = new LiquidGlassGlEngine(fallbackCanvas, { pool });
+    const fallbackRenderer = new SharedLiquidGlassGlRenderer({
+      createOverlayCanvas: () => fallbackCanvas,
+    });
+    const fallbackEngine = new LiquidGlassGlEngine(null, { sharedRenderer: fallbackRenderer });
     expect(fallbackEngine.ensureAcquired(true)).toBe(false);
     expect(fallbackEngine.engine).toBe('css-fallback');
     expect(fallbackEngine.ready).toBe(false);
     expect(fallbackEngine.glErrors).toBe(0);
     fallbackEngine.destroy();
+    fallbackRenderer.dispose();
 
-    // 模拟真实 WebGL2 上下文 -> 纹理上传与帧渲染成功，上下文丢失可自愈
     const tracker = createMockWebGl2Context();
     const glCanvas = createCanvasWithMockGl(tracker);
+    const sharedRenderer = new SharedLiquidGlassGlRenderer({
+      createOverlayCanvas: () => glCanvas,
+    });
     const restoredSpy = vi.fn();
-    const engine = new LiquidGlassGlEngine(glCanvas, {
-      pool,
+    const engine = new LiquidGlassGlEngine(null, {
+      sharedRenderer,
       onContextRestored: restoredSpy,
     });
 
@@ -340,7 +300,6 @@ describe('liquid-glass-gl WebGL2 着色器契约、LRU 上下文池、安全溢�
     expect(tracker.drawArraysCalls).toBe(1);
     expect(engine.glErrors).toBe(0);
 
-    // 模拟 webglcontextlost 与 webglcontextrestored 自愈
     const lostEvt = new Event('webglcontextlost', { cancelable: true });
     glCanvas.dispatchEvent(lostEvt);
     expect(lostEvt.defaultPrevented).toBe(true);
@@ -353,7 +312,8 @@ describe('liquid-glass-gl WebGL2 着色器契约、LRU 上下文池、安全溢�
     expect(engine.ready).toBe(true);
 
     engine.destroy();
-    expect(pool.getActiveCount()).toBe(0);
+    sharedRenderer.dispose();
+    expect(sharedRenderer.getActiveContextCount()).toBe(0);
   });
 
   it('强度倍率、光学档位与 CSS 颜色解析符合亮色/暗色/VDSF 矩阵', () => {
@@ -381,120 +341,46 @@ describe('liquid-glass-gl WebGL2 着色器契约、LRU 上下文池、安全溢�
     expect(parsedRgb[2]).toBeCloseTo(1, 3);
   });
 
-  it('pinned 常驻槽位在其余 2 槽交替 5 次 acquire 驱逐后仍 100% 存活', () => {
-    const pool = new LiquidGlassGlPool(MAX_ACTIVE_GL_CONTEXTS);
-    const pinnedTracker = createMockWebGl2Context();
-    const pinnedCanvas = createCanvasWithMockGl(pinnedTracker);
-    const pinnedEvicted = vi.fn();
-
-    const pinnedSlot = pool.acquire(pinnedCanvas, {
-      active: false,
-      pinned: true,
-      onEvicted: pinnedEvicted,
+  it('pinned 纹理槽位在超额 LRU 驱逐时仍保持存活', () => {
+    const tracker = createMockWebGl2Context();
+    const canvas = createCanvasWithMockGl(tracker);
+    const sharedRenderer = new SharedLiquidGlassGlRenderer({
+      maxTextureSlots: 2,
+      createOverlayCanvas: () => canvas,
     });
-    expect(pinnedSlot).not.toBeNull();
+    const pinnedEngine = new LiquidGlassGlEngine(null, { sharedRenderer, pinned: true });
+    const dummy = document.createElement('canvas');
+    dummy.width = 64;
+    dummy.height = 32;
+    expect(pinnedEngine.uploadSingleTexture(dummy)).toBe(true);
+    pinnedEngine.setActive(false);
 
-    // 其余 5 个非 pinned 控件交替申请并激活，总并发严格 <= 3 且永不驱逐 pinned 槽位
-    const transientCanvases: HTMLCanvasElement[] = [];
-    for (let i = 0; i < 5; i += 1) {
-      const tracker = createMockWebGl2Context();
-      const canvas = createCanvasWithMockGl(tracker);
-      transientCanvases.push(canvas);
-      const slot = pool.acquire(canvas, { active: i % 2 === 0, pinned: false });
-      expect(slot).not.toBeNull();
-      expect(pool.getActiveCount()).toBeLessThanOrEqual(MAX_ACTIVE_GL_CONTEXTS);
-      expect(pool.has(pinnedCanvas)).toBe(true);
+    for (let i = 0; i < 4; i += 1) {
+      const transient = new LiquidGlassGlEngine(null, { sharedRenderer, pinned: false });
+      expect(transient.uploadSingleTexture(dummy)).toBe(true);
+      transient.setActive(false);
+      expect(sharedRenderer.getTextureSlotCount()).toBeLessThanOrEqual(2);
+      expect(pinnedEngine.hasTextures).toBe(true);
+      transient.destroy();
     }
 
-    expect(pinnedEvicted).not.toHaveBeenCalled();
-    expect(pinnedTracker.lostContextCalls).toBe(0);
-    expect(pool.has(pinnedCanvas)).toBe(true);
-
-    pool.clear();
-    expect(pool.getActiveCount()).toBe(0);
-  });
-
-  it('非 pinned 槽位被池主动驱逐后再次 ensureAcquired 可自愈恢复，绝不永久锁死在 contextLost', () => {
-    const pool = new LiquidGlassGlPool(MAX_ACTIVE_GL_CONTEXTS_MOBILE);
-
-    const victimCanvas = document.createElement('canvas');
-    const victimTracker = createMockWebGl2Context({
-      canvas: victimCanvas,
-      simulateLostState: true,
-      supportRestoreContext: true,
-    });
-    vi.spyOn(victimCanvas, 'getContext').mockImplementation((contextId: string) =>
-      contextId === 'webgl2' ? (victimTracker.gl as unknown as RenderingContext) : null,
-    );
-
-    const victimEngine = new LiquidGlassGlEngine(victimCanvas, { pool });
-    expect(victimEngine.ensureAcquired(false)).toBe(true);
-    expect(victimEngine.ready).toBe(true);
-
-    // 连续创建 3 个新槽位，迫使非 pinned 的 victimEngine 被 LRU 池主动驱逐并触发 webglcontextlost
-    const others: LiquidGlassGlEngine[] = [];
-    for (let i = 0; i < 3; i += 1) {
-      const tracker = createMockWebGl2Context();
-      const canvas = createCanvasWithMockGl(tracker);
-      const engine = new LiquidGlassGlEngine(canvas, { pool });
-      expect(engine.ensureAcquired(true)).toBe(true);
-      others.push(engine);
-    }
-
-    expect(pool.has(victimCanvas)).toBe(false);
-    expect(victimTracker.lostContextCalls).toBe(1);
-    expect(victimEngine.ready).toBe(false);
-    expect(victimEngine.engine).toBe('css-fallback');
-
-    // 再次请求上下文：优先通过 restoreContext() 自愈，绝不卡死在永久 contextLost
-    expect(victimEngine.ensureAcquired(true)).toBe(true);
-    expect(victimTracker.restoreContextCalls).toBe(1);
-    expect(victimEngine.ready).toBe(true);
-    expect(victimEngine.engine).toBe('webgl2');
-    expect(victimEngine.glErrors).toBe(0);
-
-    // 若浏览器无 restoreContext()，驱逐后再次 acquire 应触发 onCanvasResetNeeded 回调让宿主替换 canvas
-    const noRestoreCanvas = document.createElement('canvas');
-    const noRestoreTracker = createMockWebGl2Context({
-      canvas: noRestoreCanvas,
-      simulateLostState: true,
-      supportRestoreContext: false,
-    });
-    vi.spyOn(noRestoreCanvas, 'getContext').mockImplementation((contextId: string) =>
-      contextId === 'webgl2' ? (noRestoreTracker.gl as unknown as RenderingContext) : null,
-    );
-    const resetSpy = vi.fn();
-    const noRestoreEngine = new LiquidGlassGlEngine(noRestoreCanvas, {
-      pool,
-      onCanvasResetNeeded: resetSpy,
-    });
-    expect(noRestoreEngine.ensureAcquired(false)).toBe(true);
-    for (const other of others) {
-      other.ensureAcquired(true);
-    }
-    expect(noRestoreEngine.ensureAcquired(true)).toBe(false);
-    expect(resetSpy).toHaveBeenCalledTimes(1);
-
-    victimEngine.destroy();
-    noRestoreEngine.destroy();
-    for (const other of others) {
-      other.destroy();
-    }
-    expect(pool.getActiveCount()).toBe(0);
+    pinnedEngine.destroy();
+    sharedRenderer.dispose();
   });
 
   it('renderFrame 热路径与 prewarmPipeline 严禁调用 gl.getError() 同步屏障', () => {
-    const pool = new LiquidGlassGlPool(MAX_ACTIVE_GL_CONTEXTS);
     const tracker = createMockWebGl2Context();
     const canvas = createCanvasWithMockGl(tracker);
-    const engine = new LiquidGlassGlEngine(canvas, { pool, pinned: true });
+    const sharedRenderer = new SharedLiquidGlassGlRenderer({
+      createOverlayCanvas: () => canvas,
+    });
+    const engine = new LiquidGlassGlEngine(null, { sharedRenderer, pinned: true });
 
     expect(engine.ensureAcquired(false)).toBe(true);
     expect(engine.prewarmPipeline()).toBe(true);
 
     const dummySource = document.createElement('canvas');
     expect(engine.uploadSingleTexture(dummySource)).toBe(true);
-    // uploadSingleTexture 只上传 TEXTURE0（2 次 init 1x1 + 1 次实际上传）
     expect(tracker.texImage2DCalls).toBe(3);
 
     for (let frame = 0; frame < 5; frame += 1) {
@@ -530,6 +416,7 @@ describe('liquid-glass-gl WebGL2 着色器契约、LRU 上下文池、安全溢�
     expect(engine.glErrors).toBe(0);
 
     engine.destroy();
+    sharedRenderer.dispose();
   });
 
   it('computeSafeBleed 传入滚动祖先容器时严格按容器内边距钳位水平与纵向溢血，防止横向滚动条', () => {
@@ -576,20 +463,23 @@ describe('liquid-glass-gl WebGL2 着色器契约、LRU 上下文池、安全溢�
     expect(isPinnedLiquidSlot({ slotName: 'main-nav-listen', pinned: false })).toBe(false);
   });
 
-  it('prewarmPipeline 支持预分配目标像素背缓冲，避免首次点击时触发 IOSurface 重分配', () => {
-    const pool = new LiquidGlassGlPool(MAX_ACTIVE_GL_CONTEXTS);
+  it('prewarmPipeline 支持按 128px 分桶预分配共享覆层背缓冲', () => {
     const tracker = createMockWebGl2Context();
     const canvas = createCanvasWithMockGl(tracker);
-    const engine = new LiquidGlassGlEngine(canvas, { pool, pinned: true });
+    const sharedRenderer = new SharedLiquidGlassGlRenderer({
+      createOverlayCanvas: () => canvas,
+    });
+    const engine = new LiquidGlassGlEngine(null, { sharedRenderer, pinned: true });
 
     expect(engine.ensureAcquired(false)).toBe(true);
     expect(engine.prewarmPipeline(460, 280)).toBe(true);
-    expect(canvas.width).toBe(460);
-    expect(canvas.height).toBe(280);
+    expect(canvas.width).toBeGreaterThanOrEqual(460);
+    expect(canvas.height).toBeGreaterThanOrEqual(280);
     expect(tracker.drawArraysCalls).toBe(1);
     expect(tracker.getErrorSpy).not.toHaveBeenCalled();
 
     engine.destroy();
+    sharedRenderer.dispose();
   });
 
   it('SharedLiquidGlassGlRenderer 跨多个控件仅创建 1 个直出固定 WebGL2 覆层画布，零 2D drawImage 且启用紧凑 gl.scissor', () => {
@@ -727,16 +617,12 @@ describe('liquid-glass-gl WebGL2 着色器契约、LRU 上下文池、安全溢�
     expect(box.y).toBeGreaterThanOrEqual(56);
   });
 
-  it('DPR 上限与平台路由：SharedOverlay 严格钳位 <= 1.5、光学实验室 <= 2.0，Android 分段控件走 CSS 弹簧液滴', () => {
+  it('DPR 上限与平台路由：SharedOverlay 严格钳位 <= 1.5，Android 分段控件走 CSS 弹簧液滴', () => {
     expect(MAX_SHARED_OVERLAY_DPR).toBe(1.5);
-    expect(MAX_OPTICAL_LAB_DPR).toBe(2.0);
     expect(resolveSharedOverlayDpr(3)).toBe(1.5);
     expect(resolveSharedOverlayDpr(2)).toBe(1.5);
     expect(resolveSharedOverlayDpr(1.25)).toBe(1.25);
     expect(resolveSharedOverlayDpr(0.5)).toBe(1);
-    expect(resolveOpticalLabDpr(3)).toBe(2.0);
-    expect(resolveOpticalLabDpr(2)).toBe(2.0);
-    expect(resolveOpticalLabDpr(1.5)).toBe(1.5);
 
     expect(shouldPreferCssDropletEngine({ os: 'android' })).toBe(true);
     expect(shouldPreferCssDropletEngine({ os: 'ios' })).toBe(false);
@@ -841,12 +727,14 @@ describe('liquid-glass-gl WebGL2 着色器契约、LRU 上下文池、安全溢�
       expect(validCapEnums.has(cap)).toBe(true);
     });
 
-    const pool = new LiquidGlassGlPool(2);
     const canvas = createCanvasWithMockGl(tracker);
-    const engine = new LiquidGlassGlEngine(canvas, { pool, pinned: true });
+    const sharedRenderer = new SharedLiquidGlassGlRenderer({
+      createOverlayCanvas: () => canvas,
+    });
+    const engine = new LiquidGlassGlEngine(null, { sharedRenderer, pinned: true });
     expect(engine.ensureAcquired(true)).toBe(true);
+    expect(engine.prewarmPipeline()).toBe(true);
 
-    // 0×0 空画布不得触发 texImage2D 避免 GLES 报错
     const emptyCanvas = document.createElement('canvas');
     emptyCanvas.width = 0;
     emptyCanvas.height = 0;
@@ -885,14 +773,10 @@ describe('liquid-glass-gl WebGL2 着色器契约、LRU 上下文池、安全溢�
       }),
     ).toBe(true);
 
-    // 收缩背缓冲至 1×1：保留 WebGL2 上下文存活且 0 丢失
-    canvas.width = 480;
-    canvas.height = 240;
     expect(engine.releaseBackingStore()).toBe(true);
-    expect(canvas.width).toBe(1);
-    expect(canvas.height).toBe(1);
+    expect(engine.hasTextures).toBe(false);
     expect(tracker.lostContextCalls).toBe(0);
-    expect(pool.getActiveCount()).toBe(1);
+    expect(sharedRenderer.getActiveContextCount()).toBe(1);
 
     expect(getParameterSpy).not.toHaveBeenCalled();
     expect(pixelStoreSpy).toHaveBeenCalledWith(tracker.gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
@@ -902,6 +786,7 @@ describe('liquid-glass-gl WebGL2 着色器契约、LRU 上下文池、安全溢�
     expect(tracker.getErrorSpy).not.toHaveBeenCalled();
 
     engine.destroy();
+    sharedRenderer.dispose();
   });
 
   it('scheduleDoubleRafTask 严格延迟 2 个 requestAnimationFrame 帧执行且支持取消合并', () => {

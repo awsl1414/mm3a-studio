@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { i18nStore } from '../../lib/stores';
-import GlassSurfaceCard from '../GlassSurfaceCard.svelte';
+import GlassAndMotionCard from '../settings/GlassAndMotionCard.svelte';
 
 function collectSourceFiles(dir: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -55,15 +55,11 @@ describe('同心圆角与 Tailwind v4 自定义属性 calc() 合法性门禁', (
     expect(violations).toEqual([]);
   });
 
-  it('GlassSurfaceCard 材质与动效分段轨道移除非法 thumb-radius 覆盖并保持光学实验室 inner 圆角', () => {
-    instance = mount(GlassSurfaceCard, {
+  it('GlassAndMotionCard 材质与动效分段轨道移除非法 thumb-radius 覆盖', () => {
+    instance = mount(GlassAndMotionCard, {
       target: host,
-      props: { active: false },
+      props: {},
     });
-
-    const lab = host.querySelector<HTMLDivElement>('[data-testid="glass-optical-lab"]');
-    expect(lab).not.toBeNull();
-    expect(lab?.className).toContain('rounded-[var(--studio-radius-inner)]');
 
     const modeTrack = host.querySelector<HTMLElement>(
       '[data-liquid-segment-slot="glass-surface-mode"]',

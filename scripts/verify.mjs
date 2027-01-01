@@ -25,8 +25,29 @@ const BUILD_FORBIDDEN_WARNING_PATTERNS = [
   },
 ];
 
+export function parseOnlyGroups(rawValue) {
+  const parts = String(rawValue ?? '')
+    .split(',')
+    .map((part) => part.trim());
+
+  if (parts.length === 0 || parts.some((part) => part.length === 0)) {
+    throw new Error(`--only 参数值 "${rawValue}" 无效（可选：${VALID_ONLY_VALUES.join(', ')}）`);
+  }
+
+  for (const part of parts) {
+    if (!VALID_ONLY_VALUES.includes(part)) {
+      throw new Error(`--only 参数值 "${part}" 无效（可选：${VALID_ONLY_VALUES.join(', ')}）`);
+    }
+  }
+
+  if (parts.includes('all')) {
+    return ['all'];
+  }
+  return [...new Set(parts)];
+}
+
 function parseArgs(argv) {
-  let only = 'all';
+  let rawOnly = 'all';
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -36,22 +57,25 @@ function parseArgs(argv) {
         console.error(`--only 缺少参数值（可选：${VALID_ONLY_VALUES.join(', ')}）`);
         process.exit(2);
       }
-      only = value;
+      rawOnly = value;
       i += 1;
     } else if (arg.startsWith('--only=')) {
-      only = arg.slice('--only='.length);
+      rawOnly = arg.slice('--only='.length);
     } else {
       console.error(`未知参数：${arg}`);
       process.exit(2);
     }
   }
 
-  if (!VALID_ONLY_VALUES.includes(only)) {
-    console.error(`--only 参数值 "${only}" 无效（可选：${VALID_ONLY_VALUES.join(', ')}）`);
+  let onlyGroups;
+  try {
+    onlyGroups = parseOnlyGroups(rawOnly);
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
     process.exit(2);
   }
 
-  return { only };
+  return { onlyGroups };
 }
 
 function resolveLocalBin(name) {
@@ -115,13 +139,23 @@ export function resolvePythonBin(cwd = process.cwd()) {
   return 'python3';
 }
 
-function findFirmwarePythonFiles() {
-  const dir = resolve(process.cwd(), 'firmware', 'tools');
-  if (!existsSync(dir)) return [];
-  return readdirSync(dir)
-    .filter((entry) => entry.endsWith('.py'))
-    .sort()
-    .map((entry) => join('firmware', 'tools', entry));
+export function findFirmwarePythonFiles(cwd = process.cwd()) {
+  const rootDir = resolve(cwd, 'firmware', 'tools');
+  if (!existsSync(rootDir)) return [];
+  const results = [];
+  const stack = [rootDir];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        if (entry.name === '__pycache__') continue;
+        stack.push(join(current, entry.name));
+      } else if (entry.isFile() && entry.name.endsWith('.py')) {
+        results.push(relative(cwd, join(current, entry.name)));
+      }
+    }
+  }
+  return results.sort();
 }
 
 function collectJsonFiles(rootDir) {
@@ -409,7 +443,7 @@ async function runGroup(group) {
   };
 }
 
-function buildGroups({ only }) {
+function buildGroups({ onlyGroups }) {
   const cwd = process.cwd();
   const rulesync = resolveLocalBin('rulesync');
   const openspec = resolveLocalBin('openspec');
@@ -699,7 +733,7 @@ function buildGroups({ only }) {
         }
       : {
           label: '固件工具 py_compile 与基线台账校验',
-          skipMessage: '暂未找到 firmware/tools/*.py',
+          skipMessage: '暂未找到 firmware/tools/**/*.py',
           steps: [],
         },
   ];
@@ -721,23 +755,24 @@ function buildGroups({ only }) {
         ]
       : [];
 
-  if (only === 'agents') return { parallel: agentGroups, after: [] };
-  if (only === 'spec') return { parallel: specGroups, after: [] };
-  if (only === 'api') return { parallel: apiGroups, after: [] };
-  if (only === 'rust') return { parallel: rustGroups, after: [] };
-  if (only === 'web') return { parallel: webGroups, after: [] };
-  if (only === 'firmware') return { parallel: firmwareGroups, after: interopGroups };
-  return {
-    parallel: [
-      ...agentGroups,
-      ...specGroups,
-      ...apiGroups,
-      ...rustGroups,
-      ...webGroups,
-      ...firmwareGroups,
-    ],
-    after: interopGroups,
+  const groupMap = {
+    agents: { parallel: agentGroups, after: [] },
+    spec: { parallel: specGroups, after: [] },
+    api: { parallel: apiGroups, after: [] },
+    rust: { parallel: rustGroups, after: [] },
+    web: { parallel: webGroups, after: [] },
+    firmware: { parallel: firmwareGroups, after: interopGroups },
   };
+  const selected = onlyGroups.includes('all')
+    ? ['agents', 'spec', 'api', 'rust', 'web', 'firmware']
+    : onlyGroups;
+  const parallel = [];
+  const after = [];
+  for (const key of selected) {
+    parallel.push(...groupMap[key].parallel);
+    after.push(...groupMap[key].after);
+  }
+  return { parallel, after };
 }
 
 function reportResults(results) {

@@ -913,8 +913,76 @@ pub fn validate_mock_ota_phase(phase: &str) -> Result<&'static str, CommandError
         })
 }
 
+fn inject_hid_collision_fault(
+    transport: &Arc<InMemoryMockTransport>,
+    controller: &Arc<Mm3aController>,
+    on_cmd: Option<u8>,
+    actual_cmd: Option<u8>,
+) -> (&'static str, Value) {
+    let target_cmd = on_cmd.unwrap_or_else(|| HidCommand::FirmwareVersion.as_u8());
+    let collided_cmd = actual_cmd.unwrap_or_else(|| {
+        if target_cmd == HidCommand::PreGain.as_u8() {
+            HidCommand::EqActive.as_u8()
+        } else {
+            HidCommand::PreGain.as_u8()
+        }
+    });
+    let mut frame = [0_u8; HID_REPORT_LEN];
+    frame[0] = HID_REPORT_ID;
+    frame[1] = HID_OP_READ;
+    frame[2] = collided_cmd;
+    transport.inject_hid_collision(target_cmd, frame);
+    if target_cmd == HidCommand::FirmwareVersion.as_u8() {
+        controller.mark_capabilities_stale();
+    }
+    (
+        "hidCollision",
+        json!({
+            "onCmd": format!("0x{target_cmd:02X}"),
+            "actualCmd": format!("0x{collided_cmd:02X}"),
+        }),
+    )
+}
+
+async fn rebuild_mock_with_mtu(
+    state: &StudioState,
+    track: FirmwareTrack,
+    controller: &Arc<Mm3aController>,
+    mtu: u16,
+) -> Result<(&'static str, Value), CommandError> {
+    if mtu == 0 {
+        return Err(CommandError::invalid_args(
+            "NegotiatedMtu 必须大于 0",
+            Some(json!({ "reason": "invalid_mtu", "mtu": mtu })),
+        ));
+    }
+    let rebuilt = Arc::new(InMemoryMockTransport::new(track).with_negotiated_mtu(usize::from(mtu)));
+    let (had_hid, had_ble) = controller.transport_status().await;
+    if had_hid {
+        let hid: Arc<dyn HidTransport> = Arc::clone(&rebuilt) as Arc<dyn HidTransport>;
+        controller.attach_hid(hid).await;
+    }
+    if had_ble {
+        let ble: Arc<dyn BleTransport> = Arc::clone(&rebuilt) as Arc<dyn BleTransport>;
+        controller.attach_ble(ble).await;
+    }
+    state.dev_debug().replace_mock_transport(rebuilt);
+    let _ = controller.probe_capabilities().await;
+    Ok(("negotiatedMtu", json!({ "mtu": mtu, "track": track })))
+}
+
+fn validate_ota_block_index(block_index: u16) -> Result<usize, CommandError> {
+    let idx = usize::from(block_index);
+    if idx >= FOT_BLOCKS {
+        return Err(CommandError::invalid_args(
+            format!("OTA 块索引越界：期望 0..{FOT_BLOCKS}，实际 {block_index}"),
+            Some(json!({ "reason": "ota_block_index_out_of_range", "blockIndex": block_index })),
+        ));
+    }
+    Ok(idx)
+}
+
 /// 将请求故障注入到当前进程内 `InMemoryMockTransport`；未启用 Mock 模式时明确报 `INVALID_ARGS`。
-#[allow(clippy::too_many_lines)]
 pub async fn apply_mock_fault(
     state: &StudioState,
     request: DevInjectMockFaultRequest,
@@ -929,38 +997,13 @@ pub async fn apply_mock_fault(
 
     let (fault_name, detail) = match request {
         DevInjectMockFaultRequest::HidCollision { on_cmd, actual_cmd } => {
-            let target_cmd = on_cmd.unwrap_or_else(|| HidCommand::FirmwareVersion.as_u8());
-            let collided_cmd = actual_cmd.unwrap_or_else(|| {
-                if target_cmd == HidCommand::PreGain.as_u8() {
-                    HidCommand::EqActive.as_u8()
-                } else {
-                    HidCommand::PreGain.as_u8()
-                }
-            });
-            let mut frame = [0_u8; HID_REPORT_LEN];
-            frame[0] = HID_REPORT_ID;
-            frame[1] = HID_OP_READ;
-            frame[2] = collided_cmd;
-            transport.inject_hid_collision(target_cmd, frame);
-            if target_cmd == HidCommand::FirmwareVersion.as_u8() {
-                controller.mark_capabilities_stale();
-            }
-            (
-                "hidCollision",
-                json!({
-                    "onCmd": format!("0x{target_cmd:02X}"),
-                    "actualCmd": format!("0x{collided_cmd:02X}"),
-                }),
-            )
+            inject_hid_collision_fault(&transport, &controller, on_cmd, actual_cmd)
         }
         DevInjectMockFaultRequest::PeqBandWriteFail { band } => {
             if usize::from(band) >= PEQ_BAND_COUNT_MAX {
                 return Err(CommandError::invalid_args(
                     format!("PEQ 故障注入频段索引越界：期望 0..{PEQ_BAND_COUNT_MAX}，实际 {band}"),
-                    Some(json!({
-                        "reason": "peq_band_index_out_of_range",
-                        "band": band,
-                    })),
+                    Some(json!({ "reason": "peq_band_index_out_of_range", "band": band })),
                 ));
             }
             transport.fail_peq_band_write(Some(band));
@@ -970,42 +1013,21 @@ pub async fn apply_mock_fault(
             block_index,
             status,
         } => {
-            if usize::from(block_index) >= FOT_BLOCKS {
-                return Err(CommandError::invalid_args(
-                    format!("OTA 块索引越界：期望 0..{FOT_BLOCKS}，实际 {block_index}"),
-                    Some(json!({
-                        "reason": "ota_block_index_out_of_range",
-                        "blockIndex": block_index,
-                    })),
-                ));
-            }
-            transport.inject_ota_block_error(usize::from(block_index), status);
+            transport.inject_ota_block_error(validate_ota_block_index(block_index)?, status);
             (
                 "otaBlockError",
-                json!({
-                    "blockIndex": block_index,
-                    "status": format!("0x{status:02X}"),
-                }),
+                json!({ "blockIndex": block_index, "status": format!("0x{status:02X}") }),
             )
         }
         DevInjectMockFaultRequest::OtaWrongAckSeq {
             block_index,
             wrong_seq,
         } => {
-            if usize::from(block_index) >= FOT_BLOCKS {
-                return Err(CommandError::invalid_args(
-                    format!("OTA 块索引越界：期望 0..{FOT_BLOCKS}，实际 {block_index}"),
-                    Some(json!({
-                        "reason": "ota_block_index_out_of_range",
-                        "blockIndex": block_index,
-                    })),
-                ));
-            }
+            let idx = validate_ota_block_index(block_index)?;
             #[allow(clippy::cast_possible_truncation)]
-            let expected_seq =
-                ((usize::from(block_index) + usize::from(OTA_DATA_SEQ_START)) & 0xFF) as u8;
+            let expected_seq = ((idx + usize::from(OTA_DATA_SEQ_START)) & 0xFF) as u8;
             let injected_seq = wrong_seq.unwrap_or_else(|| expected_seq.wrapping_add(1));
-            transport.inject_ota_wrong_ack_seq(usize::from(block_index), injected_seq);
+            transport.inject_ota_wrong_ack_seq(idx, injected_seq);
             (
                 "otaWrongAckSeq",
                 json!({
@@ -1020,26 +1042,7 @@ pub async fn apply_mock_fault(
             ("bleGaiaTimeout", json!({ "enabled": enabled }))
         }
         DevInjectMockFaultRequest::NegotiatedMtu { mtu } => {
-            if mtu == 0 {
-                return Err(CommandError::invalid_args(
-                    "NegotiatedMtu 必须大于 0",
-                    Some(json!({ "reason": "invalid_mtu", "mtu": mtu })),
-                ));
-            }
-            let rebuilt =
-                Arc::new(InMemoryMockTransport::new(track).with_negotiated_mtu(usize::from(mtu)));
-            let (had_hid, had_ble) = controller.transport_status().await;
-            if had_hid {
-                let hid: Arc<dyn HidTransport> = Arc::clone(&rebuilt) as Arc<dyn HidTransport>;
-                controller.attach_hid(hid).await;
-            }
-            if had_ble {
-                let ble: Arc<dyn BleTransport> = Arc::clone(&rebuilt) as Arc<dyn BleTransport>;
-                controller.attach_ble(ble).await;
-            }
-            state.dev_debug().replace_mock_transport(rebuilt);
-            let _ = controller.probe_capabilities().await;
-            ("negotiatedMtu", json!({ "mtu": mtu, "track": track }))
+            rebuild_mock_with_mtu(state, track, &controller, mtu).await?
         }
         DevInjectMockFaultRequest::PushStaleHidReport { cmd, count } => {
             let stale_cmd = cmd.unwrap_or_else(|| HidCommand::PreGain.as_u8());
@@ -1055,10 +1058,7 @@ pub async fn apply_mock_fault(
             }
             (
                 "pushStaleHidReport",
-                json!({
-                    "cmd": format!("0x{stale_cmd:02X}"),
-                    "count": push_count,
-                }),
+                json!({ "cmd": format!("0x{stale_cmd:02X}"), "count": push_count }),
             )
         }
     };
@@ -1070,12 +1070,8 @@ pub async fn apply_mock_fault(
         None,
         None,
         None,
-        json!({
-            "fault": fault_name,
-            "detail": detail,
-        }),
+        json!({ "fault": fault_name, "detail": detail }),
     );
-
     Ok(DevInjectMockFaultResultDto {
         applied: true,
         fault: fault_name.to_owned(),

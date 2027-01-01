@@ -1,0 +1,186 @@
+//! 设备硬件读写、写后对账、离线预览模拟、声学计算卸载、社区桥接委托与 I2C/RAM 诊断服务。
+//!
+//! 关键不变量：
+//! - 热路径写入经 `resolve_active_backend()` 直接读取原子 `daemon_reachable`，零串行 `daemon.ping().await`；
+//! - 任一守护进程 RPC 遇连接/IO 失败立即清零 `daemon_reachable`，并在进程内 `Mm3aController` 有活跃链路时透明回退；
+//! - 所有用户控制写入刷新 `mm3a_core::session::record_user_control_op()`，触发后台 3 秒轮询 1.5 秒退避让路。
+
+mod boot_led;
+mod bt;
+mod community;
+mod connection;
+mod debug;
+#[cfg(feature = "dev-debug")]
+mod dev_mock;
+mod peq;
+mod snapshot;
+mod switch;
+mod volume;
+
+use mm3a_protocol::constants::{
+    LR_BALANCE_MAX_DB, LR_BALANCE_MIN_DB, LR_BALANCE_STEP_DB, MASTER_VOL_MAX,
+    OFF_TIMER_MAX_MINUTES, OFF_TIMER_MIN_MINUTES, SLEEP_TIMEOUT_MAX_SEC, SLEEP_TIMEOUT_MIN_SEC,
+};
+use mm3a_protocol::{
+    DeviceCapabilities, DeviceSnapshot, FirmwareTrack, InputSource, PeqBand, SleepConfig,
+    StereoVuTelemetry,
+};
+use serde_json::json;
+
+use crate::error::CommandError;
+use crate::snapshot::{StudioSnapshotDto, StudioState, firmware_version_for_track};
+
+pub(super) const LR_BALANCE_STEPS_PER_DB: f32 = 1.0 / LR_BALANCE_STEP_DB;
+
+pub(super) fn validate_master_volume(volume: u8) -> Result<(), CommandError> {
+    if volume > MASTER_VOL_MAX {
+        return Err(CommandError::invalid_args(
+            format!("主音量档位必须在 0..={MASTER_VOL_MAX} 之间，实际为 {volume}"),
+            Some(json!({
+                "reason": "master_volume_out_of_range",
+                "volume": volume,
+                "max": MASTER_VOL_MAX,
+            })),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn validate_sleep_timeout(sleep: SleepConfig) -> Result<(), CommandError> {
+    if sleep.timeout_sec != 0
+        && !(SLEEP_TIMEOUT_MIN_SEC..=SLEEP_TIMEOUT_MAX_SEC).contains(&sleep.timeout_sec)
+    {
+        return Err(CommandError::invalid_args(
+            format!(
+                "自动休眠超时秒数必须为 0（原厂默认）或 {SLEEP_TIMEOUT_MIN_SEC}..={SLEEP_TIMEOUT_MAX_SEC}，实际为 {}",
+                sleep.timeout_sec
+            ),
+            Some(json!({
+                "reason": "auto_sleep_timeout_out_of_range",
+                "timeoutSec": sleep.timeout_sec,
+                "minSec": SLEEP_TIMEOUT_MIN_SEC,
+                "maxSec": SLEEP_TIMEOUT_MAX_SEC,
+            })),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn validate_off_timer(enabled: bool, minutes: u8) -> Result<(), CommandError> {
+    if enabled && !(OFF_TIMER_MIN_MINUTES..=OFF_TIMER_MAX_MINUTES).contains(&minutes) {
+        return Err(CommandError::invalid_args(
+            format!(
+                "开启倒计时关机时分钟数必须在 {OFF_TIMER_MIN_MINUTES}..={OFF_TIMER_MAX_MINUTES} 之间"
+            ),
+            Some(json!({
+                "reason": "off_timer_minutes_invalid",
+                "minutes": minutes,
+                "minMinutes": OFF_TIMER_MIN_MINUTES,
+                "maxMinutes": OFF_TIMER_MAX_MINUTES,
+            })),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn validate_and_step_lr_balance(balance_db: f32) -> Result<f32, CommandError> {
+    if !balance_db.is_finite() || !(LR_BALANCE_MIN_DB..=LR_BALANCE_MAX_DB).contains(&balance_db) {
+        return Err(CommandError::invalid_args(
+            format!(
+                "左右精细平衡必须在 [{LR_BALANCE_MIN_DB}, +{LR_BALANCE_MAX_DB}] dB 内，实际为 {balance_db}"
+            ),
+            Some(json!({
+                "reason": "lr_balance_out_of_range",
+                "balanceDb": balance_db,
+                "minDb": LR_BALANCE_MIN_DB,
+                "maxDb": LR_BALANCE_MAX_DB,
+            })),
+        ));
+    }
+    Ok((balance_db * LR_BALANCE_STEPS_PER_DB).round() / LR_BALANCE_STEPS_PER_DB)
+}
+
+pub(super) struct RefreshedSnapshot<'a> {
+    pub(super) hw_snap: Option<&'a DeviceSnapshot>,
+    pub(super) vu: Option<StereoVuTelemetry>,
+    pub(super) transport_mode: &'a str,
+    pub(super) has_hid: bool,
+    pub(super) track: FirmwareTrack,
+    pub(super) caps: &'a DeviceCapabilities,
+    pub(super) hydrated_peq: Option<&'a Vec<PeqBand>>,
+    pub(super) clear_missing_vu: bool,
+}
+
+/// 将已读取的硬件快照（或降级能力 + VU 遥测）与可选 PEQ 缓存统一合并入本地快照。
+pub(super) fn apply_refreshed_snapshot(snap: &mut StudioSnapshotDto, data: &RefreshedSnapshot<'_>) {
+    if let Some(hw) = data.hw_snap {
+        snap.apply_hardware_snapshot(hw, data.vu, data.transport_mode, data.has_hid);
+    } else {
+        snap.connected = true;
+        data.transport_mode.clone_into(&mut snap.transport_mode);
+        snap.can_control_off_timer = data.has_hid;
+        snap.firmware_track = data.track;
+        firmware_version_for_track(data.track).clone_into(&mut snap.firmware_version);
+        snap.capabilities = data.caps.clone();
+        if let Some(t) = data.vu {
+            if let Some(gm) = t.bt_game_mode {
+                snap.bt_game_mode = gm;
+            }
+            snap.vu = Some(t);
+        } else if data.clear_missing_vu {
+            snap.vu = None;
+        }
+        snap.refresh_stream();
+    }
+    if let Some(bands) = data.hydrated_peq {
+        snap.apply_hardware_peq_bands(bands.clone());
+    }
+}
+
+pub(super) fn apply_input_source_to_snapshot(
+    snap: &mut StudioSnapshotDto,
+    input_source: InputSource,
+    keep_usb_keepalive_flag: bool,
+    mark_connected: bool,
+) {
+    if mark_connected {
+        snap.connected = true;
+    }
+    snap.input_source = input_source;
+    if input_source == InputSource::Usb
+        && keep_usb_keepalive_flag
+        && snap.capabilities.supports_ble_gaia_f31
+    {
+        snap.boot_config.v2_flags |= mm3a_protocol::V2_FLAG_USB_KEEPALIVE;
+    }
+    snap.refresh_stream();
+}
+
+impl StudioState {
+    pub(super) fn mutate_connected<F>(&self, f: F) -> Result<StudioSnapshotDto, CommandError>
+    where
+        F: FnOnce(&mut StudioSnapshotDto) -> Result<(), CommandError>,
+    {
+        self.mutate(|snap| {
+            self.ensure_connected_for_local_write(snap)?;
+            f(snap)
+        })
+    }
+
+    pub(super) fn mark_connected_and_mutate<F>(
+        &self,
+        mark_connected: bool,
+        f: F,
+    ) -> Result<StudioSnapshotDto, CommandError>
+    where
+        F: FnOnce(&mut StudioSnapshotDto),
+    {
+        self.mutate(|snap| {
+            if mark_connected {
+                snap.connected = true;
+            }
+            f(snap);
+            Ok(())
+        })
+    }
+}

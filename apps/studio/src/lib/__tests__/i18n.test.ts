@@ -1253,7 +1253,7 @@ describe('终端用户 UI 文案专业度与防内部工程泄漏门禁', () => 
         starlightTypoFiles.push(rel);
       }
 
-      if (file.endsWith('.svelte') && rel !== 'components/dev/DevLabDrawer.svelte') {
+      if (file.endsWith('.svelte')) {
         if (inlineLocalePattern.test(content)) {
           inlineLocaleSvelteViolations.push(rel);
         }

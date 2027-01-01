@@ -1,27 +1,22 @@
 import { pickItem, randRange } from '../../ambient/types';
-import type {
-  EasterEggShowPlugin,
-  TheaterParticle,
-  TheaterStageState,
-  TheaterStepContext,
-} from '../types';
+import {
+  createFestivalShow,
+  pushTheaterParticle,
+  pushTheaterRipple,
+  tickEmitTimer,
+} from '../festival-factory';
+import type { TheaterStageState, TheaterStepContext } from '../types';
 
-function pushParticle(stage: TheaterStageState, p: TheaterParticle): void {
-  if (stage.particles.length < 220) {
-    stage.particles.push(p);
-  }
-}
-
-/* -------------------------------------------------------------------------- */
-/* 11. 情人节（valentines）：天鹅绒绯红玫瑰花瓣 + 暖金烛光散景 + 火漆留声情书    */
-/* -------------------------------------------------------------------------- */
-
-function spawnRosePetal(stage: TheaterStageState, ctx: TheaterStepContext, initial: boolean): void {
+function spawnRoseOrBokeh(
+  stage: TheaterStageState,
+  ctx: TheaterStepContext,
+  initial: boolean,
+): void {
   const { width, height, scheme, rng } = ctx;
   const isBokeh = rng() < 0.3;
   const colors =
     scheme === 'light' ? ['#be123c', '#e11d48', '#db2777'] : ['#fb7185', '#f43f5e', '#fda4af'];
-  pushParticle(stage, {
+  pushTheaterParticle(stage, {
     kind: isBokeh ? 'candle-bokeh' : 'rose-petal',
     x: initial ? randRange(rng, 0, width) : randRange(rng, -24, width * 0.9),
     y: initial ? randRange(rng, 0, height) : isBokeh ? height + 14 : -18,
@@ -29,7 +24,6 @@ function spawnRosePetal(stage: TheaterStageState, ctx: TheaterStepContext, initi
     vy: isBokeh ? -randRange(rng, 16, 34) : randRange(rng, 22, 48),
     size: isBokeh ? randRange(rng, 5.5, 11.0) : randRange(rng, 7.2, 12.2),
     alpha: isBokeh ? 0.56 : 0.86,
-    baseAlpha: isBokeh ? 0.56 : 0.86,
     rotation: randRange(rng, 0, Math.PI * 2),
     rotationSpeed: isBokeh ? 0 : randRange(rng, -1.4, 1.4),
     flipPhase: randRange(rng, 0, Math.PI * 2),
@@ -37,9 +31,7 @@ function spawnRosePetal(stage: TheaterStageState, ctx: TheaterStepContext, initi
     swayAmp: randRange(rng, 14, 30),
     swayFreq: randRange(rng, 0.75, 1.45),
     phase: randRange(rng, 0, Math.PI * 2),
-    age: 0,
     maxAge: randRange(rng, 5.5, 9.0),
-    gravity: 0,
     drag: 0.08,
     color: isBokeh ? '#fde68a' : pickItem(rng, colors),
     secondaryColor: isBokeh ? '#f59e0b' : '#fecdd3',
@@ -47,12 +39,105 @@ function spawnRosePetal(stage: TheaterStageState, ctx: TheaterStepContext, initi
   });
 }
 
-export const valentinesShow: EasterEggShowPlugin = {
+function spawnPrismShard(
+  stage: TheaterStageState,
+  ctx: TheaterStepContext,
+  initial: boolean,
+  pal: readonly string[],
+): void {
+  const { width, height, rng } = ctx;
+  pushTheaterParticle(stage, {
+    kind: 'heart-prism-shard',
+    x: randRange(rng, 24, width - 24),
+    y: initial ? randRange(rng, 20, height) : height + 16,
+    vx: randRange(rng, -12, 12),
+    vy: -randRange(rng, 38, 72),
+    size: randRange(rng, 6.0, 10.5),
+    alpha: 0.84,
+    rotation: randRange(rng, -0.35, 0.35),
+    rotationSpeed: randRange(rng, -0.7, 0.7),
+    flipPhase: randRange(rng, 0, Math.PI * 2),
+    flipSpeed: randRange(rng, 1.5, 3.0),
+    swayAmp: randRange(rng, 12, 24),
+    swayFreq: randRange(rng, 0.9, 1.7),
+    phase: randRange(rng, 0, Math.PI * 2),
+    maxAge: randRange(rng, 5.5, 8.5),
+    gravity: -6,
+    drag: 0.1,
+    color: pickItem(rng, pal),
+    secondaryColor: '#67e8f9',
+    flicker: true,
+  });
+}
+
+function spawnSunlitMote(
+  stage: TheaterStageState,
+  ctx: TheaterStepContext,
+  initial: boolean,
+): void {
+  const { width, height, scheme, rng } = ctx;
+  const isNote = rng() < 0.34;
+  pushTheaterParticle(stage, {
+    kind: isNote ? 'vinyl-note' : 'candle-bokeh',
+    x: initial ? randRange(rng, 0, width) : randRange(rng, width * 0.05, width * 0.78),
+    y: initial ? randRange(rng, 0, height) : isNote ? height + 12 : randRange(rng, 0, height * 0.4),
+    vx: randRange(rng, 6, 18),
+    vy: isNote ? -randRange(rng, 22, 42) : randRange(rng, 4, 14),
+    size: isNote ? randRange(rng, 8.5, 12.0) : randRange(rng, 2.8, 6.4),
+    alpha: isNote ? 0.82 : 0.64,
+    rotation: randRange(rng, -0.2, 0.2),
+    rotationSpeed: randRange(rng, -0.25, 0.25),
+    swayAmp: randRange(rng, 10, 22),
+    swayFreq: randRange(rng, 0.65, 1.3),
+    phase: randRange(rng, 0, Math.PI * 2),
+    maxAge: randRange(rng, 5.5, 9.5),
+    drag: 0.06,
+    color: isNote
+      ? scheme === 'light'
+        ? '#d97706'
+        : '#fde68a'
+      : scheme === 'light'
+        ? '#f59e0b'
+        : '#fef3c7',
+    secondaryColor: '#f59e0b',
+    flicker: !isNote,
+  });
+}
+
+function spawnBubbleOrPlane(
+  stage: TheaterStageState,
+  ctx: TheaterStepContext,
+  initial: boolean,
+  pal: readonly string[],
+): void {
+  const { width, height, rng } = ctx;
+  const isPlane = rng() < 0.26;
+  pushTheaterParticle(stage, {
+    kind: isPlane ? 'tiny-plane' : 'rainbow-bubble',
+    x: initial ? randRange(rng, 20, width - 20) : isPlane ? -24 : randRange(rng, 24, width - 24),
+    y: initial
+      ? randRange(rng, 20, height - 20)
+      : isPlane
+        ? randRange(rng, height * 0.14, height * 0.56)
+        : height + 18,
+    vx: isPlane ? randRange(rng, 85, 140) : randRange(rng, -12, 12),
+    vy: isPlane ? -randRange(rng, 10, 26) : -randRange(rng, 40, 82),
+    size: isPlane ? randRange(rng, 10, 14) : randRange(rng, 7.5, 14.5),
+    alpha: 0.86,
+    rotation: isPlane ? -0.18 : 0,
+    swayAmp: isPlane ? 16 : randRange(rng, 16, 30),
+    swayFreq: isPlane ? 1.5 : randRange(rng, 1.1, 2.0),
+    phase: randRange(rng, 0, Math.PI * 2),
+    maxAge: randRange(rng, 5.5, 8.8),
+    gravity: isPlane ? 0 : -6,
+    drag: 0.08,
+    color: pickItem(rng, pal),
+    secondaryColor: '#f9a8d4',
+  });
+}
+
+export const valentinesShow = createFestivalShow({
   id: 'valentines',
-  category: 'festival',
-  durationSec: 7.5,
-  openingEndSec: 1.2,
-  climaxEndSec: 5.8,
   defaultTrajectory: 'float-sway',
   accentHex: '#e11d48',
   propPool: [
@@ -65,125 +150,57 @@ export const valentinesShow: EasterEggShowPlugin = {
       sizePx: 50,
     },
   ],
-  burstPalette: (scheme) =>
-    scheme === 'light'
-      ? ['#be123c', '#e11d48', '#db2777', '#d97706']
-      : ['#fb7185', '#f43f5e', '#fda4af', '#fde68a'],
-  getAtlasSeedSprites(scheme) {
-    const p = this.burstPalette(scheme);
-    return [
-      { kind: 'rose-petal', color: p[0], secondaryColor: '#fecdd3' },
-      { kind: 'rose-petal', color: p[1], secondaryColor: '#fecdd3' },
-      { kind: 'candle-bokeh', color: '#fde68a', secondaryColor: '#f59e0b' },
-      { kind: 'four-star', color: p[2], secondaryColor: '#fecdd3' },
-    ];
+  palettes: {
+    light: ['#be123c', '#e11d48', '#db2777', '#d97706'],
+    dark: ['#fb7185', '#f43f5e', '#fda4af', '#fde68a'],
   },
+  atlasSeeds: (p) => [
+    { kind: 'rose-petal', color: p[0], secondaryColor: '#fecdd3' },
+    { kind: 'rose-petal', color: p[1], secondaryColor: '#fecdd3' },
+    { kind: 'candle-bokeh', color: '#fde68a', secondaryColor: '#f59e0b' },
+    { kind: 'four-star', color: p[2], secondaryColor: '#fecdd3' },
+  ],
   initStage(stage, ctx) {
-    for (let i = 0; i < 24; i++) {
-      spawnRosePetal(stage, ctx, true);
-    }
+    for (let i = 0; i < 24; i++) spawnRoseOrBokeh(stage, ctx, true);
     stage.emitTimers.rose = 0.22;
   },
   stepStage(stage, ctx, dt) {
-    if (stage.act === 'opening' || stage.act === 'climax') {
-      stage.emitTimers.rose = (stage.emitTimers.rose ?? 0) - dt;
-      if (stage.emitTimers.rose <= 0) {
-        spawnRosePetal(stage, ctx, false);
-        stage.emitTimers.rose = 0.24;
-      }
-    }
+    tickEmitTimer(
+      stage,
+      'rose',
+      dt,
+      () => 0.24,
+      () => spawnRoseOrBokeh(stage, ctx, false),
+    );
   },
-  spawnPropClickBurst(stage, x, y, scheme, rng) {
-    const pal = this.burstPalette(scheme);
-    stage.ripples.push({
-      x,
-      y,
-      radius: 10,
-      maxRadius: 110,
-      age: 0,
-      maxAge: 1.1,
-      color: pal[1],
-      secondaryColor: pal[3],
-      lineWidth: 1.8,
-      rings: 2,
+  burst: {
+    count: 22,
+    ripple: {
+      colorIndex: 1,
+      secondaryIndex: 3,
       style: 'moonlight',
-    });
-    for (let i = 0; i < 22; i++) {
-      const ang = (Math.PI * 2 * i) / 22;
-      const speed = randRange(rng, 75, 200);
-      pushParticle(stage, {
-        kind: i % 4 === 0 ? 'candle-bokeh' : 'rose-petal',
-        x,
-        y,
-        vx: Math.cos(ang) * speed,
-        vy: Math.sin(ang) * speed - 45,
-        size: randRange(rng, 6.5, 11.2),
-        alpha: 0.94,
-        baseAlpha: 0.94,
-        rotation: randRange(rng, 0, Math.PI * 2),
-        rotationSpeed: randRange(rng, -3.2, 3.2),
-        flipPhase: randRange(rng, 0, Math.PI * 2),
-        flipSpeed: randRange(rng, 2.2, 4.4),
-        swayAmp: 10,
-        swayFreq: 1.8,
-        phase: 0,
-        age: 0,
-        maxAge: randRange(rng, 1.1, 1.75),
-        gravity: 75,
-        drag: 1.7,
-        color: i % 4 === 0 ? '#fde68a' : pickItem(rng, pal),
-        secondaryColor: '#fecdd3',
-      });
-    }
+      maxRadius: 110,
+      maxAge: 1.1,
+      lineWidth: 1.8,
+    },
+    kindAt: (i) => (i % 4 === 0 ? 'candle-bokeh' : 'rose-petal'),
+    speedRange: [75, 200],
+    vyBias: -45,
+    sizeRange: () => [6.5, 11.2],
+    maxAgeRange: [1.1, 1.75],
+    gravity: () => 75,
+    drag: 1.7,
+    rotSpeed: [-3.2, 3.2],
+    flipSpeed: [2.2, 4.4],
+    swayAmp: 10,
+    swayFreq: 1.8,
+    colorAt: (i, pal, _s, rng) => (i % 4 === 0 ? '#fde68a' : pickItem(rng, pal)),
+    secondaryAt: () => '#fecdd3',
   },
-};
+});
 
-/* -------------------------------------------------------------------------- */
-/* 12. 520 告白日（520-day）：粉青声波心跳脉冲线 + 同心声波环 + 虹彩玻璃心棱镜   */
-/* -------------------------------------------------------------------------- */
-
-function spawnPrismShard(
-  stage: TheaterStageState,
-  ctx: TheaterStepContext,
-  initial: boolean,
-): void {
-  const { width, height, scheme, rng } = ctx;
-  const pal =
-    scheme === 'light'
-      ? ['#ec4899', '#0284c7', '#a855f7', '#06b6d4']
-      : ['#f472b6', '#38bdf8', '#e879f9', '#67e8f9'];
-  pushParticle(stage, {
-    kind: 'heart-prism-shard',
-    x: randRange(rng, 24, width - 24),
-    y: initial ? randRange(rng, 20, height) : height + 16,
-    vx: randRange(rng, -12, 12),
-    vy: -randRange(rng, 38, 72),
-    size: randRange(rng, 6.0, 10.5),
-    alpha: 0.84,
-    baseAlpha: 0.84,
-    rotation: randRange(rng, -0.35, 0.35),
-    rotationSpeed: randRange(rng, -0.7, 0.7),
-    flipPhase: randRange(rng, 0, Math.PI * 2),
-    flipSpeed: randRange(rng, 1.5, 3.0),
-    swayAmp: randRange(rng, 12, 24),
-    swayFreq: randRange(rng, 0.9, 1.7),
-    phase: randRange(rng, 0, Math.PI * 2),
-    age: 0,
-    maxAge: randRange(rng, 5.5, 8.5),
-    gravity: -6,
-    drag: 0.1,
-    color: pickItem(rng, pal),
-    secondaryColor: '#67e8f9',
-    flicker: true,
-  });
-}
-
-export const day520Show: EasterEggShowPlugin = {
+export const day520Show = createFestivalShow({
   id: '520-day',
-  category: 'festival',
-  durationSec: 7.5,
-  openingEndSec: 1.2,
-  climaxEndSec: 5.8,
   defaultTrajectory: 'rise-up',
   accentHex: '#ec4899',
   propPool: [
@@ -196,148 +213,122 @@ export const day520Show: EasterEggShowPlugin = {
       sizePx: 50,
     },
   ],
-  burstPalette: (scheme) =>
-    scheme === 'light'
-      ? ['#ec4899', '#0284c7', '#a855f7', '#06b6d4']
-      : ['#f472b6', '#38bdf8', '#e879f9', '#67e8f9'],
-  getAtlasSeedSprites(scheme) {
-    const p = this.burstPalette(scheme);
-    return [
-      { kind: 'heart-prism-shard', color: p[0], secondaryColor: p[3] },
-      { kind: 'heart-prism-shard', color: p[1], secondaryColor: p[0] },
-      { kind: 'neon-spark', color: p[0], secondaryColor: p[1] },
-    ];
+  palettes: {
+    light: ['#ec4899', '#0284c7', '#a855f7', '#06b6d4'],
+    dark: ['#f472b6', '#38bdf8', '#e879f9', '#67e8f9'],
   },
-  initStage(stage, ctx) {
-    for (let i = 0; i < 18; i++) {
-      spawnPrismShard(stage, ctx, true);
-    }
+  atlasSeeds: (p) => [
+    { kind: 'heart-prism-shard', color: p[0], secondaryColor: p[3] },
+    { kind: 'heart-prism-shard', color: p[1], secondaryColor: p[0] },
+    { kind: 'neon-spark', color: p[0], secondaryColor: p[1] },
+  ],
+  initStage(stage, ctx, pal) {
+    for (let i = 0; i < 18; i++) spawnPrismShard(stage, ctx, true, pal);
     stage.emitTimers.shard = 0.25;
     stage.emitTimers.beat = 0.2;
   },
-  stepStage(stage, ctx, dt) {
-    if (stage.act === 'opening' || stage.act === 'climax') {
-      stage.emitTimers.shard = (stage.emitTimers.shard ?? 0) - dt;
-      if (stage.emitTimers.shard <= 0) {
-        spawnPrismShard(stage, ctx, false);
-        stage.emitTimers.shard = 0.28;
-      }
-      stage.emitTimers.beat = (stage.emitTimers.beat ?? 0) - dt;
-      if (stage.emitTimers.beat <= 0 && stage.ripples.length < 4) {
-        const pal = this.burstPalette(ctx.scheme);
-        stage.ripples.push({
-          x: ctx.width * 0.5,
-          y: ctx.height * 0.24,
-          radius: 14,
-          maxRadius: Math.min(ctx.width, ctx.height) * 0.26,
-          age: 0,
-          maxAge: 1.65,
-          color: pal[0],
-          secondaryColor: pal[1],
-          lineWidth: 2.0,
-          rings: 2,
-          style: 'heartbeat',
-        });
-        stage.emitTimers.beat = 1.6;
-      }
-    }
+  stepStage(stage, ctx, dt, pal) {
+    tickEmitTimer(
+      stage,
+      'shard',
+      dt,
+      () => 0.28,
+      () => spawnPrismShard(stage, ctx, false, pal),
+    );
+    tickEmitTimer(
+      stage,
+      'beat',
+      dt,
+      () => 1.6,
+      () => {
+        if (stage.ripples.length < 4) {
+          pushTheaterRipple(
+            stage,
+            ctx.width * 0.5,
+            ctx.height * 0.24,
+            pal[0],
+            pal[1],
+            'heartbeat',
+            {
+              radius: 14,
+              maxRadius: Math.min(ctx.width, ctx.height) * 0.26,
+              maxAge: 1.65,
+            },
+          );
+        }
+      },
+    );
   },
   renderBackdrop(ctx, stage, _blitter, width, height, scheme) {
     const alpha = stage.intensityAlpha;
     if (alpha <= 0.01) return;
-    // 粉青声波心跳波形扫描线（零渐变分配）
     const baseY = height * 0.24;
     const sweepX = ((stage.elapsedSec * 0.42) % 1) * width;
-    const samples = 72;
-
+    const drawWave = (
+      color: string,
+      lineWidth: number,
+      opacity: number,
+      fn: (x: number, env: number) => number,
+    ) => {
+      ctx.globalAlpha = alpha * opacity;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = lineWidth;
+      ctx.beginPath();
+      for (let i = 0; i <= 72; i++) {
+        const x = (width * i) / 72;
+        const dist = Math.abs(x - sweepX);
+        const y = baseY + fn(x, Math.exp(-(dist * dist) / (2 * 56 * 56)));
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    };
     ctx.save();
-    ctx.globalAlpha = alpha * (scheme === 'light' ? 0.36 : 0.52);
-    ctx.strokeStyle = scheme === 'light' ? '#ec4899' : '#f472b6';
-    ctx.lineWidth = 1.8;
-    ctx.beginPath();
-    for (let i = 0; i <= samples; i++) {
-      const x = (width * i) / samples;
-      const dist = Math.abs(x - sweepX);
-      const env = Math.exp(-(dist * dist) / (2 * 52 * 52));
-      const beatWave =
-        Math.sin((x - sweepX) * 0.14) * 26 * env + Math.sin(x * 0.025 + stage.elapsedSec * 3) * 3;
-      const y = baseY - beatWave;
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    }
-    ctx.stroke();
-
-    ctx.globalAlpha = alpha * (scheme === 'light' ? 0.24 : 0.36);
-    ctx.strokeStyle = scheme === 'light' ? '#0284c7' : '#38bdf8';
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    for (let i = 0; i <= samples; i++) {
-      const x = (width * i) / samples;
-      const dist = Math.abs(x - sweepX);
-      const env = Math.exp(-(dist * dist) / (2 * 64 * 64));
-      const y = baseY + Math.cos((x - sweepX) * 0.11) * 18 * env;
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    }
-    ctx.stroke();
+    drawWave(
+      scheme === 'light' ? '#ec4899' : '#f472b6',
+      1.8,
+      scheme === 'light' ? 0.36 : 0.52,
+      (x, env) =>
+        -(
+          Math.sin((x - sweepX) * 0.14) * 26 * env +
+          Math.sin(x * 0.025 + stage.elapsedSec * 3) * 3
+        ),
+    );
+    drawWave(
+      scheme === 'light' ? '#0284c7' : '#38bdf8',
+      1.2,
+      scheme === 'light' ? 0.24 : 0.36,
+      (x, env) => Math.cos((x - sweepX) * 0.11) * 18 * env,
+    );
     ctx.restore();
   },
-  spawnPropClickBurst(stage, x, y, scheme, rng) {
-    const pal = this.burstPalette(scheme);
-    stage.ripples.push({
-      x,
-      y,
-      radius: 10,
+  burst: {
+    count: 18,
+    ripple: {
+      colorIndex: 0,
+      secondaryIndex: 1,
+      style: 'heartbeat',
       maxRadius: 138,
-      age: 0,
       maxAge: 1.2,
-      color: pal[0],
-      secondaryColor: pal[1],
       lineWidth: 2.2,
       rings: 3,
-      style: 'heartbeat',
-    });
-    for (let i = 0; i < 18; i++) {
-      const ang = (Math.PI * 2 * i) / 18;
-      const speed = randRange(rng, 85, 210);
-      pushParticle(stage, {
-        kind: 'heart-prism-shard',
-        x,
-        y,
-        vx: Math.cos(ang) * speed,
-        vy: Math.sin(ang) * speed - 35,
-        size: randRange(rng, 5.5, 9.5),
-        alpha: 0.94,
-        baseAlpha: 0.94,
-        rotation: ang,
-        rotationSpeed: randRange(rng, -3, 3),
-        flipPhase: randRange(rng, 0, Math.PI * 2),
-        flipSpeed: randRange(rng, 3, 6),
-        swayAmp: 0,
-        swayFreq: 0,
-        phase: 0,
-        age: 0,
-        maxAge: randRange(rng, 0.95, 1.5),
-        gravity: 60,
-        drag: 1.9,
-        color: pickItem(rng, pal),
-        secondaryColor: pal[3],
-        flicker: true,
-      });
-    }
+    },
+    kindAt: () => 'heart-prism-shard',
+    speedRange: [85, 210],
+    vyBias: -35,
+    sizeRange: () => [5.5, 9.5],
+    maxAgeRange: [0.95, 1.5],
+    gravity: () => 60,
+    drag: 1.9,
+    rotSpeed: [-3, 3],
+    flipSpeed: [3, 6],
+    secondaryAt: (_i, pal) => pal[3],
+    flicker: true,
   },
-};
+});
 
-/* -------------------------------------------------------------------------- */
-/* 13. 愚人节（april-fools）：全息 RGB 色散 0.00 dB 校准棱镜 + 轻抖归平声学魔方  */
-/* -------------------------------------------------------------------------- */
-
-export const aprilFoolsShow: EasterEggShowPlugin = {
+export const aprilFoolsShow = createFestivalShow({
   id: 'april-fools',
-  category: 'festival',
-  durationSec: 7.5,
-  openingEndSec: 1.2,
-  climaxEndSec: 5.8,
   defaultTrajectory: 'zigzag-dart',
   accentHex: '#0ea5e9',
   propPool: [
@@ -351,21 +342,17 @@ export const aprilFoolsShow: EasterEggShowPlugin = {
       wobbleSnapOnClick: true,
     },
   ],
-  burstPalette: (scheme) =>
-    scheme === 'light'
-      ? ['#0ea5e9', '#ec4899', '#8b5cf6', '#10b981', '#f59e0b']
-      : ['#38bdf8', '#f472b6', '#c084fc', '#34d399', '#fde047'],
-  getAtlasSeedSprites(scheme) {
-    const p = this.burstPalette(scheme);
-    return [
-      { kind: 'neon-spark', color: p[0], secondaryColor: p[1] },
-      { kind: 'neon-spark', color: p[1], secondaryColor: p[2] },
-      { kind: 'confetti-ribbon', color: p[0], secondaryColor: p[3] },
-      { kind: 'four-star', color: p[0], secondaryColor: p[4] },
-    ];
+  palettes: {
+    light: ['#0ea5e9', '#ec4899', '#8b5cf6', '#10b981', '#f59e0b'],
+    dark: ['#38bdf8', '#f472b6', '#c084fc', '#34d399', '#fde047'],
   },
-  initStage(stage, ctx) {
-    const pal = this.burstPalette(ctx.scheme);
+  atlasSeeds: (p) => [
+    { kind: 'neon-spark', color: p[0], secondaryColor: p[1] },
+    { kind: 'neon-spark', color: p[1], secondaryColor: p[2] },
+    { kind: 'confetti-ribbon', color: p[0], secondaryColor: p[3] },
+    { kind: 'four-star', color: p[0], secondaryColor: p[4] },
+  ],
+  initStage(stage, ctx, pal) {
     stage.beams.push({
       kind: 'flat-0db',
       x: ctx.width * 0.5,
@@ -377,12 +364,14 @@ export const aprilFoolsShow: EasterEggShowPlugin = {
     });
     stage.emitTimers.glint = 0.26;
   },
-  stepStage(stage, ctx, dt) {
-    if (stage.act === 'opening' || stage.act === 'climax') {
-      stage.emitTimers.glint = (stage.emitTimers.glint ?? 0) - dt;
-      if (stage.emitTimers.glint <= 0) {
-        const pal = this.burstPalette(ctx.scheme);
-        pushParticle(stage, {
+  stepStage(stage, ctx, dt, pal) {
+    tickEmitTimer(
+      stage,
+      'glint',
+      dt,
+      () => 0.28,
+      () => {
+        pushTheaterParticle(stage, {
           kind: 'neon-spark',
           x: randRange(ctx.rng, 32, ctx.width - 32),
           y: randRange(ctx.rng, ctx.height * 0.14, ctx.height * 0.34),
@@ -390,30 +379,20 @@ export const aprilFoolsShow: EasterEggShowPlugin = {
           vy: randRange(ctx.rng, -14, 14),
           size: randRange(ctx.rng, 3.2, 6.2),
           alpha: 0.78,
-          baseAlpha: 0.78,
           rotation: randRange(ctx.rng, 0, Math.PI),
           rotationSpeed: randRange(ctx.rng, -2, 2),
-          flipPhase: 0,
-          flipSpeed: 0,
-          swayAmp: 0,
-          swayFreq: 0,
-          phase: 0,
-          age: 0,
           maxAge: 1.8,
-          gravity: 0,
           drag: 0.6,
           color: pickItem(ctx.rng, pal),
           secondaryColor: pal[0],
           flicker: true,
         });
-        stage.emitTimers.glint = 0.28;
-      }
-    }
+      },
+    );
   },
   renderBackdrop(ctx, stage, _blitter, width, height, scheme) {
     const alpha = stage.intensityAlpha;
     if (alpha <= 0.01) return;
-    // 全息 RGB 色散 0.00 dB 平直校准棱镜标尺（纯几何描边，零渐变/零 fillText）
     const cy = height * 0.22;
     const shift = Math.sin(stage.elapsedSec * 5.2) * 3.5;
     const channels: ReadonlyArray<readonly [string, number, number]> = [
@@ -421,7 +400,6 @@ export const aprilFoolsShow: EasterEggShowPlugin = {
       [scheme === 'light' ? '#db2777' : '#f472b6', shift, 1.5],
       [scheme === 'light' ? '#10b981' : '#34d399', 0, -1.5],
     ];
-
     ctx.save();
     for (const [color, dx, dy] of channels) {
       ctx.globalAlpha = alpha * 0.34;
@@ -431,112 +409,36 @@ export const aprilFoolsShow: EasterEggShowPlugin = {
       ctx.moveTo(width * 0.12 + dx, cy + dy);
       ctx.lineTo(width * 0.88 + dx, cy + dy);
       ctx.stroke();
-
-      // 中央菱形校准棱镜
       const cx = width * 0.5 + dx;
-      const r = 18;
       ctx.beginPath();
-      ctx.moveTo(cx, cy + dy - r);
-      ctx.lineTo(cx + r * 1.4, cy + dy);
-      ctx.lineTo(cx, cy + dy + r);
-      ctx.lineTo(cx - r * 1.4, cy + dy);
+      ctx.moveTo(cx, cy + dy - 18);
+      ctx.lineTo(cx + 25.2, cy + dy);
+      ctx.lineTo(cx, cy + dy + 18);
+      ctx.lineTo(cx - 25.2, cy + dy);
       ctx.closePath();
       ctx.stroke();
     }
     ctx.restore();
   },
-  spawnPropClickBurst(stage, x, y, scheme, rng) {
-    const pal = this.burstPalette(scheme);
-    // 点击魔方后归平并击发全宽 0.00 dB 青色激光基准线
-    stage.beams.push({
-      kind: 'flat-0db',
-      x,
-      y,
-      age: 0,
-      maxAge: 1.25,
-      color: pal[0],
-      secondaryColor: pal[1],
-    });
-    for (let i = 0; i < 20; i++) {
-      const ang = (Math.PI * 2 * i) / 20;
-      const speed = randRange(rng, 100, 240);
-      pushParticle(stage, {
-        kind: i % 2 === 0 ? 'neon-spark' : 'confetti-ribbon',
-        x,
-        y,
-        vx: Math.cos(ang) * speed,
-        vy: Math.sin(ang) * speed * 0.45,
-        size: randRange(rng, 4.5, 8.2),
-        alpha: 0.95,
-        baseAlpha: 0.95,
-        rotation: randRange(rng, 0, Math.PI * 2),
-        rotationSpeed: randRange(rng, -4, 4),
-        flipPhase: 0,
-        flipSpeed: 4,
-        swayAmp: 0,
-        swayFreq: 0,
-        phase: 0,
-        age: 0,
-        maxAge: randRange(rng, 0.85, 1.35),
-        gravity: 50,
-        drag: 2.1,
-        color: pickItem(rng, pal),
-        secondaryColor: pal[0],
-      });
-    }
+  burst: {
+    count: 20,
+    beam: { kind: 'flat-0db', colorIndex: 0, secondaryIndex: 1, maxAge: 1.25 },
+    kindAt: (i) => (i % 2 === 0 ? 'neon-spark' : 'confetti-ribbon'),
+    speedRange: [100, 240],
+    vyScale: 0.45,
+    sizeRange: () => [4.5, 8.2],
+    alpha: 0.95,
+    maxAgeRange: [0.85, 1.35],
+    gravity: () => 50,
+    drag: 2.1,
+    rotSpeed: [-4, 4],
+    flipSpeed: [4, 4],
+    secondaryAt: (_i, pal) => pal[0],
   },
-};
+});
 
-/* -------------------------------------------------------------------------- */
-/* 14. 劳动节（labor-day）：午后暖金丁达尔光束 + 慵懒微尘 + 旋转黑胶唱片 + 音符  */
-/* -------------------------------------------------------------------------- */
-
-function spawnSunlitMote(
-  stage: TheaterStageState,
-  ctx: TheaterStepContext,
-  initial: boolean,
-): void {
-  const { width, height, scheme, rng } = ctx;
-  const isNote = rng() < 0.34;
-  const color = isNote
-    ? scheme === 'light'
-      ? '#d97706'
-      : '#fde68a'
-    : scheme === 'light'
-      ? '#f59e0b'
-      : '#fef3c7';
-  pushParticle(stage, {
-    kind: isNote ? 'vinyl-note' : 'candle-bokeh',
-    x: initial ? randRange(rng, 0, width) : randRange(rng, width * 0.05, width * 0.78),
-    y: initial ? randRange(rng, 0, height) : isNote ? height + 12 : randRange(rng, 0, height * 0.4),
-    vx: randRange(rng, 6, 18),
-    vy: isNote ? -randRange(rng, 22, 42) : randRange(rng, 4, 14),
-    size: isNote ? randRange(rng, 8.5, 12.0) : randRange(rng, 2.8, 6.4),
-    alpha: isNote ? 0.82 : 0.64,
-    baseAlpha: isNote ? 0.82 : 0.64,
-    rotation: randRange(rng, -0.2, 0.2),
-    rotationSpeed: randRange(rng, -0.25, 0.25),
-    flipPhase: 0,
-    flipSpeed: 0,
-    swayAmp: randRange(rng, 10, 22),
-    swayFreq: randRange(rng, 0.65, 1.3),
-    phase: randRange(rng, 0, Math.PI * 2),
-    age: 0,
-    maxAge: randRange(rng, 5.5, 9.5),
-    gravity: 0,
-    drag: 0.06,
-    color,
-    secondaryColor: '#f59e0b',
-    flicker: !isNote,
-  });
-}
-
-export const laborDayShow: EasterEggShowPlugin = {
+export const laborDayShow = createFestivalShow({
   id: 'labor-day',
-  category: 'festival',
-  durationSec: 7.5,
-  openingEndSec: 1.2,
-  climaxEndSec: 5.8,
   defaultTrajectory: 'orbit-spin',
   accentHex: '#d97706',
   propPool: [
@@ -549,39 +451,34 @@ export const laborDayShow: EasterEggShowPlugin = {
       sizePx: 52,
     },
   ],
-  burstPalette: (scheme) =>
-    scheme === 'light'
-      ? ['#d97706', '#059669', '#b45309', '#0284c7']
-      : ['#fde68a', '#34d399', '#fbbf24', '#7dd3fc'],
-  getAtlasSeedSprites(scheme) {
-    const p = this.burstPalette(scheme);
-    return [
-      { kind: 'sunbeam-ray', color: '#fde68a', secondaryColor: '#f59e0b' },
-      { kind: 'vinyl-note', color: p[0], secondaryColor: p[2] },
-      { kind: 'candle-bokeh', color: '#fef3c7', secondaryColor: '#f59e0b' },
-    ];
+  palettes: {
+    light: ['#d97706', '#059669', '#b45309', '#0284c7'],
+    dark: ['#fde68a', '#34d399', '#fbbf24', '#7dd3fc'],
   },
+  atlasSeeds: (p) => [
+    { kind: 'sunbeam-ray', color: '#fde68a', secondaryColor: '#f59e0b' },
+    { kind: 'vinyl-note', color: p[0], secondaryColor: p[2] },
+    { kind: 'candle-bokeh', color: '#fef3c7', secondaryColor: '#f59e0b' },
+  ],
   initStage(stage, ctx) {
-    for (let i = 0; i < 22; i++) {
-      spawnSunlitMote(stage, ctx, true);
-    }
+    for (let i = 0; i < 22; i++) spawnSunlitMote(stage, ctx, true);
     stage.emitTimers.mote = 0.25;
   },
   stepStage(stage, ctx, dt) {
-    if (stage.act === 'opening' || stage.act === 'climax') {
-      stage.emitTimers.mote = (stage.emitTimers.mote ?? 0) - dt;
-      if (stage.emitTimers.mote <= 0) {
-        spawnSunlitMote(stage, ctx, false);
-        stage.emitTimers.mote = 0.28;
-      }
-    }
+    tickEmitTimer(
+      stage,
+      'mote',
+      dt,
+      () => 0.28,
+      () => spawnSunlitMote(stage, ctx, false),
+    );
   },
   renderBackdrop(ctx, stage, blitter, width, height, scheme) {
-    const alpha = stage.intensityAlpha;
-    if (alpha <= 0.01 || !blitter) return;
-    // 左上角斜向午后丁达尔暖光束（预烘焙贴图，零逐帧渐变）
-    const pulse = 0.82 + 0.18 * Math.sin(stage.elapsedSec * 0.9);
-    const beamAlpha = alpha * pulse * (scheme === 'light' ? 0.28 : 0.34);
+    if (stage.intensityAlpha <= 0.01 || !blitter) return;
+    const beamAlpha =
+      stage.intensityAlpha *
+      (0.82 + 0.18 * Math.sin(stage.elapsedSec * 0.9)) *
+      (scheme === 'light' ? 0.28 : 0.34);
     blitter.blitTheaterSprite(
       ctx,
       'sunbeam-ray',
@@ -591,9 +488,7 @@ export const laborDayShow: EasterEggShowPlugin = {
       beamAlpha,
       '#fde68a',
       '#f59e0b',
-      {
-        rotation: 0.42,
-      },
+      { rotation: 0.42 },
     );
     blitter.blitTheaterSprite(
       ctx,
@@ -604,115 +499,37 @@ export const laborDayShow: EasterEggShowPlugin = {
       beamAlpha * 0.78,
       '#fde68a',
       '#f59e0b',
-      {
-        rotation: 0.46,
-      },
+      { rotation: 0.46 },
     );
   },
-  spawnPropClickBurst(stage, x, y, scheme, rng) {
-    const pal = this.burstPalette(scheme);
-    stage.beams.push({
-      kind: 'melody-arc',
-      x,
-      y,
-      age: 0,
-      maxAge: 1.25,
-      color: pal[0],
-      secondaryColor: pal[2],
-    });
-    stage.ripples.push({
-      x,
-      y,
+  burst: {
+    count: 16,
+    angleMode: 'arc',
+    beam: { kind: 'melody-arc', colorIndex: 0, secondaryIndex: 2, maxAge: 1.25 },
+    ripple: {
+      colorIndex: 0,
+      secondaryIndex: 2,
+      style: 'moonlight',
       radius: 12,
       maxRadius: 112,
-      age: 0,
       maxAge: 1.1,
-      color: pal[0],
-      secondaryColor: pal[2],
       lineWidth: 1.8,
-      rings: 2,
-      style: 'moonlight',
-    });
-    for (let i = 0; i < 16; i++) {
-      const ang = -Math.PI * 0.85 + (Math.PI * 0.7 * i) / 15;
-      const speed = randRange(rng, 80, 195);
-      pushParticle(stage, {
-        kind: i % 2 === 0 ? 'vinyl-note' : 'candle-bokeh',
-        x,
-        y,
-        vx: Math.cos(ang) * speed,
-        vy: Math.sin(ang) * speed,
-        size: i % 2 === 0 ? randRange(rng, 9, 13) : randRange(rng, 4.5, 7.5),
-        alpha: 0.94,
-        baseAlpha: 0.94,
-        rotation: randRange(rng, -0.25, 0.25),
-        rotationSpeed: randRange(rng, -0.8, 0.8),
-        flipPhase: 0,
-        flipSpeed: 0,
-        swayAmp: 10,
-        swayFreq: 1.5,
-        phase: 0,
-        age: 0,
-        maxAge: randRange(rng, 1.05, 1.65),
-        gravity: 30,
-        drag: 1.4,
-        color: pickItem(rng, pal),
-        secondaryColor: '#f59e0b',
-      });
-    }
+    },
+    kindAt: (i) => (i % 2 === 0 ? 'vinyl-note' : 'candle-bokeh'),
+    speedRange: [80, 195],
+    sizeRange: (k) => (k === 'vinyl-note' ? [9, 13] : [4.5, 7.5]),
+    maxAgeRange: [1.05, 1.65],
+    gravity: () => 30,
+    drag: 1.4,
+    rotSpeed: [-0.8, 0.8],
+    swayAmp: 10,
+    swayFreq: 1.5,
+    secondaryAt: () => '#f59e0b',
   },
-};
+});
 
-/* -------------------------------------------------------------------------- */
-/* 15. 儿童节（childrens-day）：薄膜虹彩肥皂泡上升摇曳 + 环绕纸飞机虚线航迹      */
-/* -------------------------------------------------------------------------- */
-
-function spawnChildrensBubbleOrPlane(
-  stage: TheaterStageState,
-  ctx: TheaterStepContext,
-  initial: boolean,
-): void {
-  const { width, height, scheme, rng } = ctx;
-  const pal =
-    scheme === 'light'
-      ? ['#0284c7', '#ec4899', '#f59e0b', '#10b981', '#8b5cf6']
-      : ['#7dd3fc', '#f9a8d4', '#fde047', '#6ee7b7', '#c4b5fd'];
-  const isPlane = rng() < 0.26;
-  pushParticle(stage, {
-    kind: isPlane ? 'tiny-plane' : 'rainbow-bubble',
-    x: initial ? randRange(rng, 20, width - 20) : isPlane ? -24 : randRange(rng, 24, width - 24),
-    y: initial
-      ? randRange(rng, 20, height - 20)
-      : isPlane
-        ? randRange(rng, height * 0.14, height * 0.56)
-        : height + 18,
-    vx: isPlane ? randRange(rng, 85, 140) : randRange(rng, -12, 12),
-    vy: isPlane ? -randRange(rng, 10, 26) : -randRange(rng, 40, 82),
-    size: isPlane ? randRange(rng, 10, 14) : randRange(rng, 7.5, 14.5),
-    alpha: 0.86,
-    baseAlpha: 0.86,
-    rotation: isPlane ? -0.18 : 0,
-    rotationSpeed: 0,
-    flipPhase: 0,
-    flipSpeed: 0,
-    swayAmp: isPlane ? 16 : randRange(rng, 16, 30),
-    swayFreq: isPlane ? 1.5 : randRange(rng, 1.1, 2.0),
-    phase: randRange(rng, 0, Math.PI * 2),
-    age: 0,
-    maxAge: randRange(rng, 5.5, 8.8),
-    gravity: isPlane ? 0 : -6,
-    drag: 0.08,
-    color: pickItem(rng, pal),
-    secondaryColor: '#f9a8d4',
-  });
-}
-
-export const childrensDayShow: EasterEggShowPlugin = {
+export const childrensDayShow = createFestivalShow({
   id: 'childrens-day',
-  category: 'festival',
-  durationSec: 7.5,
-  openingEndSec: 1.2,
-  climaxEndSec: 5.8,
   defaultTrajectory: 'rise-up',
   accentHex: '#38bdf8',
   propPool: [
@@ -733,39 +550,33 @@ export const childrensDayShow: EasterEggShowPlugin = {
       sizePx: 50,
     },
   ],
-  burstPalette: (scheme) =>
-    scheme === 'light'
-      ? ['#0284c7', '#ec4899', '#f59e0b', '#10b981', '#8b5cf6']
-      : ['#7dd3fc', '#f9a8d4', '#fde047', '#6ee7b7', '#c4b5fd'],
-  getAtlasSeedSprites(scheme) {
-    const p = this.burstPalette(scheme);
-    return [
-      { kind: 'rainbow-bubble', color: p[0], secondaryColor: p[1] },
-      { kind: 'rainbow-bubble', color: p[2], secondaryColor: p[4] },
-      { kind: 'tiny-plane', color: p[0], secondaryColor: '#ffffff' },
-      { kind: 'four-star', color: p[2], secondaryColor: p[1] },
-      { kind: 'neon-spark', color: p[1], secondaryColor: p[0] },
-    ];
+  palettes: {
+    light: ['#0284c7', '#ec4899', '#f59e0b', '#10b981', '#8b5cf6'],
+    dark: ['#7dd3fc', '#f9a8d4', '#fde047', '#6ee7b7', '#c4b5fd'],
   },
-  initStage(stage, ctx) {
-    for (let i = 0; i < 22; i++) {
-      spawnChildrensBubbleOrPlane(stage, ctx, true);
-    }
+  atlasSeeds: (p) => [
+    { kind: 'rainbow-bubble', color: p[0], secondaryColor: p[1] },
+    { kind: 'rainbow-bubble', color: p[2], secondaryColor: p[4] },
+    { kind: 'tiny-plane', color: p[0], secondaryColor: '#ffffff' },
+    { kind: 'four-star', color: p[2], secondaryColor: p[1] },
+    { kind: 'neon-spark', color: p[1], secondaryColor: p[0] },
+  ],
+  initStage(stage, ctx, pal) {
+    for (let i = 0; i < 22; i++) spawnBubbleOrPlane(stage, ctx, true, pal);
     stage.emitTimers.play = 0.22;
   },
-  stepStage(stage, ctx, dt) {
-    if (stage.act === 'opening' || stage.act === 'climax') {
-      stage.emitTimers.play = (stage.emitTimers.play ?? 0) - dt;
-      if (stage.emitTimers.play <= 0) {
-        spawnChildrensBubbleOrPlane(stage, ctx, false);
-        stage.emitTimers.play = 0.24;
-      }
-    }
+  stepStage(stage, ctx, dt, pal) {
+    tickEmitTimer(
+      stage,
+      'play',
+      dt,
+      () => 0.24,
+      () => spawnBubbleOrPlane(stage, ctx, false, pal),
+    );
   },
   renderBackdrop(ctx, stage, _blitter, width, height, scheme) {
     const alpha = stage.intensityAlpha;
     if (alpha <= 0.01) return;
-    // 纸飞机虚线环绕航迹（纯虚线描边，零渐变）
     ctx.save();
     ctx.globalAlpha = alpha * (scheme === 'light' ? 0.3 : 0.42);
     ctx.strokeStyle = scheme === 'light' ? '#0284c7' : '#7dd3fc';
@@ -785,47 +596,25 @@ export const childrensDayShow: EasterEggShowPlugin = {
     ctx.setLineDash([]);
     ctx.restore();
   },
-  spawnPropClickBurst(stage, x, y, scheme, rng) {
-    const pal = this.burstPalette(scheme);
-    stage.ripples.push({
-      x,
-      y,
-      radius: 10,
-      maxRadius: 96,
-      age: 0,
-      maxAge: 0.72,
-      color: pal[0],
-      secondaryColor: pal[1],
-      lineWidth: 1.8,
-      rings: 2,
+  burst: {
+    count: 22,
+    ripple: {
+      colorIndex: 0,
+      secondaryIndex: 1,
       style: 'sonic',
-    });
-    for (let i = 0; i < 22; i++) {
-      const ang = (Math.PI * 2 * i) / 22;
-      const speed = randRange(rng, 85, 225);
-      pushParticle(stage, {
-        kind: i % 2 === 0 ? 'four-star' : 'neon-spark',
-        x,
-        y,
-        vx: Math.cos(ang) * speed,
-        vy: Math.sin(ang) * speed - 40,
-        size: randRange(rng, 4.0, 8.2),
-        alpha: 0.96,
-        baseAlpha: 0.96,
-        rotation: randRange(rng, 0, Math.PI * 2),
-        rotationSpeed: randRange(rng, -3.5, 3.5),
-        flipPhase: 0,
-        flipSpeed: 0,
-        swayAmp: 0,
-        swayFreq: 0,
-        phase: 0,
-        age: 0,
-        maxAge: randRange(rng, 0.8, 1.35),
-        gravity: 130,
-        drag: 2.0,
-        color: pickItem(rng, pal),
-        secondaryColor: '#ffffff',
-      });
-    }
+      maxRadius: 96,
+      maxAge: 0.72,
+      lineWidth: 1.8,
+    },
+    kindAt: (i) => (i % 2 === 0 ? 'four-star' : 'neon-spark'),
+    speedRange: [85, 225],
+    vyBias: -40,
+    sizeRange: () => [4.0, 8.2],
+    alpha: 0.96,
+    maxAgeRange: [0.8, 1.35],
+    gravity: () => 130,
+    drag: 2.0,
+    rotSpeed: [-3.5, 3.5],
+    secondaryAt: () => '#ffffff',
   },
-};
+});

@@ -1,9 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createDisconnectedSnapshot } from '../constants';
 import { AiProfileFormController } from '../controllers/ai-profile-form.svelte';
 import { AiSettingsController } from '../controllers/ai-settings-controller.svelte';
 import { CommunityAuthFormController } from '../controllers/community-auth-form.svelte';
-import { DevLabController, formatDevLabBytes } from '../controllers/dev-lab-controller.svelte';
 import {
   applyQuickPeqProfileToDevice,
   buildBandTemplate,
@@ -25,17 +23,11 @@ import {
   stepQLinear,
   writeCommunityPresetAndSync,
 } from '../controllers/peq-workbench-actions';
-import { DevLabEngine } from '../dev/dev-lab-engine.svelte';
 import { AiStore, createDefaultAiStatus } from '../stores/ai.svelte';
 import { CommunityStore } from '../stores/community.svelte';
 import { LogsStore } from '../stores/logs.svelte';
 import type { QuickPeqProfile } from '../stores/quick-peq.svelte';
-import type {
-  AiModelProfileSummaryDto,
-  CommunityPresetRemoteDto,
-  LinuxUsbPermissionStatusDto,
-  PeqBand,
-} from '../types';
+import type { AiModelProfileSummaryDto, CommunityPresetRemoteDto, PeqBand } from '../types';
 
 function makeProfile(overrides: Partial<AiModelProfileSummaryDto> = {}): AiModelProfileSummaryDto {
   return {
@@ -523,98 +515,5 @@ describe('peq-workbench-actions', () => {
     await actions.writeToDevice();
     expect(writeToDevice).toHaveBeenCalledWith(true);
     expect(writing).toBe(false);
-  });
-});
-
-describe('DevLabController', () => {
-  it('仅在视觉页打开时驱动 FPS 采样循环并在切页/关闭后自动清理', () => {
-    const engine = new DevLabEngine();
-    const snap = createDisconnectedSnapshot();
-    let nextId = 1;
-    const pendingFrames = new Map<number, FrameRequestCallback>();
-    const cancelledIds: number[] = [];
-    let currentNow = 0;
-
-    const ctrl = new DevLabController({
-      getEngine: () => engine,
-      getPlatformSnapshot: () => snap.platform,
-      setLinuxUsbPermission: vi.fn(),
-      setAppearanceMode: vi.fn(),
-      clearToasts: vi.fn(),
-      scheduleFrame: (cb) => {
-        const id = nextId++;
-        pendingFrames.set(id, cb);
-        return id;
-      },
-      cancelFrame: (id) => {
-        cancelledIds.push(id);
-        pendingFrames.delete(id);
-      },
-      nowMs: () => currentNow,
-    });
-
-    // 非视觉页不启动 rAF
-    ctrl.syncFpsMonitor(true);
-    expect(pendingFrames.size).toBe(0);
-    expect(ctrl.liveFps).toBe(0);
-
-    // 切至视觉页后采样 30 帧 / 500 ms -> 60 FPS
-    ctrl.activeTab = 'visual';
-    ctrl.syncFpsMonitor(true);
-    expect(pendingFrames.size).toBe(1);
-
-    for (let i = 1; i <= 30; i += 1) {
-      const [id, cb] = [...pendingFrames.entries()][0];
-      pendingFrames.delete(id);
-      currentNow = (i * 500) / 30;
-      cb(currentNow);
-    }
-    expect(ctrl.liveFps).toBe(60);
-
-    // 关闭后取消 rAF 并清零
-    ctrl.syncFpsMonitor(false);
-    expect(cancelledIds.length).toBeGreaterThan(0);
-    expect(ctrl.liveFps).toBe(0);
-  });
-
-  it('编排轨道预设、Linux udev 注入、虚拟时钟、不变量体检与字节格式化', () => {
-    const engine = new DevLabEngine();
-    const snap = createDisconnectedSnapshot();
-    const setLinuxUsbPermission = vi.fn<(status: LinuxUsbPermissionStatusDto) => void>();
-    const clearToasts = vi.fn();
-
-    const ctrl = new DevLabController({
-      getEngine: () => engine,
-      getPlatformSnapshot: () => snap.platform,
-      setLinuxUsbPermission,
-      setAppearanceMode: vi.fn(),
-      clearToasts,
-    });
-
-    ctrl.applyTrackPreset('linux-udev');
-    expect(setLinuxUsbPermission).toHaveBeenCalledWith(
-      expect.objectContaining({ state: 'permission_denied' }),
-    );
-    expect(ctrl.statusLine).toContain('Linux hidraw');
-
-    ctrl.applyTrackPreset('v2-full-18');
-    expect(ctrl.statusLine).toBe('轨道已切换：v2-full-18');
-
-    ctrl.dateInput = '2026-12-25';
-    ctrl.hourInput = 21;
-    ctrl.minuteInput = 30;
-    ctrl.applyCustomClock();
-    expect(ctrl.statusLine).toContain('2026-12-25 21:30');
-
-    ctrl.clearToasts();
-    expect(clearToasts).toHaveBeenCalledTimes(1);
-
-    ctrl.runInvariants();
-    expect(ctrl.statusLine).toContain('不变量体检完成');
-
-    expect(formatDevLabBytes(0)).toBe('0 B');
-    expect(formatDevLabBytes(512)).toBe('512 B');
-    expect(formatDevLabBytes(2048)).toBe('2.0 KB');
-    expect(formatDevLabBytes(2 * 1024 * 1024)).toBe('2.00 MB');
   });
 });

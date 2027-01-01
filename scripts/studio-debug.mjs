@@ -16,6 +16,12 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import {
+  BOOT_HINT_STORAGE_KEY,
+  computeStructuredDiff,
+  DEV_LAB_SCENARIO_PRESETS,
+  redactSensitive,
+} from '../apps/studio/vite-dev-debug.ts';
+import {
   CdpClient,
   delay,
   detectBrowserBinary,
@@ -39,138 +45,8 @@ const VALID_WINDOWS = new Set(['main', 'popover']);
 const VALID_BRIDGE_WINDOWS = new Set(['main', 'popover', 'mascot']);
 const VALID_TAIL_MODES = new Set(['health', 'events', 'state', 'clear']);
 const VALID_STORAGE_MODES = new Set(['refresh', 'run_gc', 'aggressive_gc', 'reset_prompts']);
-const BOOT_HINT_STORAGE_KEY = 'mm3a-studio:boot-hint';
-const REDACTED_VALUE = '[REDACTED]';
 
-const EXACT_REDACTED_KEYS = new Set([
-  'secret',
-  'password',
-  'passwd',
-  'code',
-  'token',
-  'authorization',
-  'access_token',
-  'accesstoken',
-  'refresh_token',
-  'refreshtoken',
-  'client_secret',
-  'clientsecret',
-  'id_token',
-  'idtoken',
-  'api_key',
-  'apikey',
-  'auth_token',
-  'authtoken',
-  'bearer',
-  'credential',
-  'credentials',
-  'private_key',
-  'privatekey',
-  'cookie',
-  'set-cookie',
-  'otp',
-  'pin',
-  'verifycode',
-  'verify_code',
-  'emailcode',
-  'email_code',
-]);
-
-const SAFE_DIAGNOSTIC_CODE_KEYS = new Set([
-  'errorcode',
-  'error_code',
-  'statuscode',
-  'status_code',
-  'exitcode',
-  'exit_code',
-  'apicode',
-  'api_code',
-  'avatarerrorcode',
-  'avatar_error_code',
-  'activesourcecode',
-  'active_source_code',
-  'btstatecode',
-  'bt_state_code',
-  'btcodeccode',
-  'bt_codec_code',
-]);
-
-const SENSITIVE_KEY_PATTERN =
-  /(?:api[_-]?key|private[_-]?key|secret|password|passwd|token|authorization|bearer|credential)/i;
-const SENSITIVE_SUFFIX_PATTERN = /(secret|password|passwd|token|code)$/i;
-const SECRET_TEXT_PATTERNS = [
-  /\bBearer\s+[^\s'",;\]}]+/gi,
-  /\bsk-proj-[A-Za-z0-9_-]{6,}/g,
-  /\bsk-ant-[A-Za-z0-9_-]{6,}/g,
-  /\bsk-[A-Za-z0-9_-]{6,}/g,
-  /\bAIzaSy[A-Za-z0-9_-]{6,}/g,
-  /\bgh[pousr]_[A-Za-z0-9]{10,}/g,
-];
-
-export const DEV_LAB_SCENARIO_PRESETS = Object.freeze({
-  'v2full-18band': Object.freeze({
-    track: 'V2Full',
-    transportMode: 'usb',
-    online: true,
-    peqBandCount: 18,
-  }),
-  'ios-mobile': Object.freeze({
-    track: 'V2Full',
-    transportMode: 'ble',
-    online: true,
-    platformOverride: 'ios-mobile',
-  }),
-  'android-mobile': Object.freeze({
-    track: 'V2Full',
-    transportMode: 'ble',
-    online: true,
-    platformOverride: 'android-mobile',
-  }),
-  'christmas-egg': Object.freeze({
-    track: 'V2Full',
-    online: true,
-    festivalId: 'christmas',
-    clockPresetId: 'christmas',
-    ambientEffect: 'festive-seasonal',
-    ambientIntensity: 'vivid',
-  }),
-  'ota-hold-5s': Object.freeze({
-    track: 'V2Full',
-    transportMode: 'ble',
-    online: true,
-    otaDryRunPhase: 'post_commit_hold',
-  }),
-  'stock-125': Object.freeze({
-    track: 'Stock125',
-    transportMode: 'usb',
-    online: true,
-    peqBandCount: 8,
-  }),
-  'v2-lite': Object.freeze({
-    track: 'V2Lite',
-    transportMode: 'usb',
-    online: true,
-    peqBandCount: 8,
-  }),
-  'v2-debug': Object.freeze({
-    track: 'V2Debug',
-    transportMode: 'usb',
-    online: true,
-    peqBandCount: 18,
-  }),
-  offline: Object.freeze({
-    online: false,
-    transportMode: 'disconnected',
-  }),
-  'overdrive-vu': Object.freeze({
-    track: 'V2Full',
-    transportMode: 'usb',
-    online: true,
-    themeOverride: 'vdsf-overdrive',
-    virtualVuLevel: 0.78,
-    ambientEffect: 'soundwave-fireflies',
-  }),
-});
+export { DEV_LAB_SCENARIO_PRESETS };
 
 export const VALID_TRIGGER_ACTIONS = new Set([
   'festival_drop',
@@ -349,140 +225,9 @@ function isPlainObject(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-const STRUCTURED_ERROR_CODE_PATTERN = /^[A-Z][A-Z0-9_]{2,}$/;
-
-function isStructuredErrorCodeEntry(key, parentObj) {
-  if (!parentObj || key !== 'code') return false;
-  return (
-    typeof parentObj.code === 'string' &&
-    typeof parentObj.message === 'string' &&
-    STRUCTURED_ERROR_CODE_PATTERN.test(parentObj.code)
-  );
-}
-
-function shouldRedactKey(key, parentObj) {
-  const normalized = String(key).trim().toLowerCase();
-  if (!normalized) return false;
-  if (isStructuredErrorCodeEntry(normalized, parentObj)) return false;
-  if (EXACT_REDACTED_KEYS.has(normalized)) return true;
-  if (SAFE_DIAGNOSTIC_CODE_KEYS.has(normalized)) return false;
-  if (SENSITIVE_KEY_PATTERN.test(normalized)) return true;
-  return SENSITIVE_SUFFIX_PATTERN.test(normalized);
-}
-
-function scrubSecretText(text) {
-  let out = text;
-  for (const regex of SECRET_TEXT_PATTERNS) {
-    regex.lastIndex = 0;
-    out = out.replace(regex, REDACTED_VALUE);
-  }
-  return out;
-}
-
-/** 递归清洗对象键名与字符串中的敏感凭据，确保 CLI 输出永不泄漏明文密钥。 */
-export function redactSensitivePayload(value, seen = new WeakSet(), depth = 0) {
-  if (depth > 32) return '[MAX_DEPTH]';
-  if (typeof value === 'string') return scrubSecretText(value);
-  if (value === null || typeof value !== 'object') return value;
-  if (seen.has(value)) return '[CIRCULAR]';
-  seen.add(value);
-  try {
-    if (Array.isArray(value)) {
-      return value.map((item) => redactSensitivePayload(item, seen, depth + 1));
-    }
-    const out = {};
-    for (const [key, entry] of Object.entries(value)) {
-      out[key] = shouldRedactKey(key, value)
-        ? REDACTED_VALUE
-        : redactSensitivePayload(entry, seen, depth + 1);
-    }
-    return out;
-  } finally {
-    seen.delete(value);
-  }
-}
-
-/** 计算两个脱敏 JSON 值之间的结构化字段级 diff（支持嵌套对象与数组索引路径）。 */
-export function computeJsonDiff(before, after, options = {}) {
-  const maxEntries = Math.max(1, options.maxEntries ?? 200);
-  const maxDepth = Math.max(1, options.maxDepth ?? 12);
-  const safeBefore = redactSensitivePayload(before);
-  const safeAfter = redactSensitivePayload(after);
-
-  const entries = [];
-  let truncated = false;
-
-  const push = (entry) => {
-    if (entries.length >= maxEntries) {
-      truncated = true;
-      return;
-    }
-    entries.push(entry);
-  };
-
-  const walk = (left, right, currentPath, depth) => {
-    if (truncated || Object.is(left, right)) return;
-    if (depth >= maxDepth) {
-      if (JSON.stringify(left) !== JSON.stringify(right)) {
-        push({ path: currentPath || '$', kind: 'changed', before: left, after: right });
-      }
-      return;
-    }
-    if (Array.isArray(left) && Array.isArray(right)) {
-      const len = Math.max(left.length, right.length);
-      for (let i = 0; i < len && !truncated; i += 1) {
-        const itemPath = currentPath ? `${currentPath}[${i}]` : `[${i}]`;
-        if (i >= left.length) {
-          push({ path: itemPath, kind: 'added', after: right[i] });
-        } else if (i >= right.length) {
-          push({ path: itemPath, kind: 'removed', before: left[i] });
-        } else {
-          walk(left[i], right[i], itemPath, depth + 1);
-        }
-      }
-      return;
-    }
-    if (isPlainObject(left) && isPlainObject(right)) {
-      const keys = Array.from(new Set([...Object.keys(left), ...Object.keys(right)])).sort();
-      for (const key of keys) {
-        if (truncated) break;
-        const childPath = currentPath ? `${currentPath}.${key}` : key;
-        const inLeft = Object.hasOwn(left, key);
-        const inRight = Object.hasOwn(right, key);
-        if (!inLeft && inRight) {
-          push({ path: childPath, kind: 'added', after: right[key] });
-        } else if (inLeft && !inRight) {
-          push({ path: childPath, kind: 'removed', before: left[key] });
-        } else {
-          walk(left[key], right[key], childPath, depth + 1);
-        }
-      }
-      return;
-    }
-    push({ path: currentPath || '$', kind: 'changed', before: left, after: right });
-  };
-
-  walk(safeBefore, safeAfter, '', 0);
-
-  let added = 0;
-  let removed = 0;
-  let changed = 0;
-  for (const entry of entries) {
-    if (entry.kind === 'added') added += 1;
-    else if (entry.kind === 'removed') removed += 1;
-    else changed += 1;
-  }
-
-  return {
-    totalChanges: entries.length,
-    added,
-    removed,
-    changed,
-    truncated,
-    changedPaths: entries.map((e) => e.path),
-    entries,
-  };
-}
+/** 复用 vite-dev-debug.ts 脱敏与结构化 diff 单源实现，消除双端漂移。 */
+export const redactSensitivePayload = redactSensitive;
+export const computeJsonDiff = computeStructuredDiff;
 
 function writeJson(payload) {
   process.stdout.write(`${JSON.stringify(redactSensitivePayload(payload), null, 2)}\n`);

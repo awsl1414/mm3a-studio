@@ -34,17 +34,9 @@ import {
 import { isTauriRuntime, normalizeCommandError } from '../transport';
 import type { NavSection } from '../types';
 
-function isEditableKeyboardTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  const tag = target.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
-  if (target.isContentEditable) return true;
-  return Boolean(target.closest('[contenteditable="true"], [role="textbox"]'));
-}
-
 /**
  * 主窗口壳层控制器：集中编排桌面专属异步分包、Keep-Alive 面板挂载与回顶、
- * 窗口 Ready-to-Show 握手、全局快捷键、DevLab 开关及 iOS 原生底栏同步。
+ * 窗口 Ready-to-Show 握手、全局快捷键及 iOS 原生底栏同步。
  */
 export class AppShellController {
   // 非首屏核心视图全部按需动态分包，首帧仅同步解析 ConsoleView，亮窗后空闲静默预热其余页签
@@ -67,11 +59,6 @@ export class AppShellController {
   LazyAcousticAssistantSlot = $state.raw<Component | null>(null);
   LazyAmbientEffectsCanvas = $state.raw<Component<{ vuLevel?: number }> | null>(null);
   LazyMascotCustomizerModal = $state.raw<Component | null>(null);
-
-  // 开发态或显式 dev bundle 下的开发面板动态挂载槽（默认生产构建 0 字节树摇）
-  devDrawerComponent = $state.raw<Component<{ open?: boolean; onClose?: () => void }> | null>(null);
-  devDrawerOpen = $state(false);
-  private devDrawerLoading = false;
 
   mobileDeviceHubSubpage = $state<MobileDeviceHubSubpage>('light_sleep');
   mobileStatusSheetOpen = $state(false);
@@ -353,29 +340,6 @@ export class AppShellController {
     }
   }
 
-  toggleDevDrawer(): void {
-    if (!(import.meta.env.DEV || __MM3A_DEV_BUNDLE__)) return;
-    if (this.devDrawerOpen) {
-      this.devDrawerOpen = false;
-      return;
-    }
-    this.devDrawerOpen = true;
-    if (this.devDrawerComponent || this.devDrawerLoading) return;
-    this.devDrawerLoading = true;
-    void import('../../components/dev/DevLabDrawer.svelte')
-      .then((mod) => {
-        this.devDrawerComponent = mod.default;
-      })
-      .catch((err) => {
-        const normalized = normalizeCommandError(err);
-        logsStore.push('WARN', 'DEV_LAB', `${normalized.code}: ${normalized.message}`);
-        this.devDrawerOpen = false;
-      })
-      .finally(() => {
-        this.devDrawerLoading = false;
-      });
-  }
-
   /** 启动主窗口全量生命周期（在 `App.svelte` 的 `onMount` 中调用并返回卸载清理函数）。 */
   mount(): () => void {
     // 侧栏助手容器已预留精确高度（零 CLS），仅并行预热而绝不阻塞首帧 Ready-to-Show。
@@ -542,19 +506,6 @@ export class AppShellController {
   }
 
   handleMainKeydown = (event: KeyboardEvent): void => {
-    if (
-      (import.meta.env.DEV || __MM3A_DEV_BUNDLE__) &&
-      (event.metaKey || event.ctrlKey) &&
-      event.shiftKey &&
-      !event.altKey &&
-      event.key.toLowerCase() === 'd' &&
-      !isEditableKeyboardTarget(event.target)
-    ) {
-      event.preventDefault();
-      this.toggleDevDrawer();
-      return;
-    }
-
     if (!this.isMobileShell && this.resolvedPlatform.supportsGlobalShortcuts) {
       if (automationStore.handleWindowKeydown(event)) {
         return;

@@ -148,9 +148,6 @@ export const common = {
       'Automatically honors system Reduced Transparency and Reduced Motion settings. Turning glass off keeps kinetic motion intact.',
     modeLabel: 'Material Mode',
     intensityLabel: 'Optical Intensity',
-    previewLabel: 'Optical Loupe Lab',
-    previewSampleTitle: 'Acoustic Glass · Floating Layer',
-    previewSampleMeta: 'Drag the loupe to preview refraction and specular depth',
     modes: {
       off: {
         label: 'Off',

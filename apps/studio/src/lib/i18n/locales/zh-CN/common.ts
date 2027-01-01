@@ -145,9 +145,6 @@ export const common = {
     accessibilityTip: '自动遵循系统减弱透明度与减少动态效果设置，关闭玻璃材质不影响下方交互动效。',
     modeLabel: '材质模式',
     intensityLabel: '光感强度',
-    previewLabel: '光学透镜实验室',
-    previewSampleTitle: '水月声学 · 悬浮玻璃层',
-    previewSampleMeta: '拖拽透镜观察折射与高光层次',
     modes: {
       off: {
         label: '关闭',

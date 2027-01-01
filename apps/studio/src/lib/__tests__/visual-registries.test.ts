@@ -171,7 +171,7 @@ describe('MotionStore 持久化与效果优先（Effect-First）策略', () => {
     window.matchMedia = originalMatchMedia;
   });
 
-  it('用户显式选择 minimal 或 DevLab 显式覆盖 reducedMotion 时精确切换并保留偏好', () => {
+  it('用户显式选择 minimal 或外部显式覆盖 reducedMotion 时精确切换并保留偏好', () => {
     const store = new MotionStore(createMotionRegistry());
     store.setStyle('minimal');
     expect(store.effectiveStyleId).toBe('minimal');
@@ -316,7 +316,9 @@ describe('组件架构解耦行数红线与零中间态闪跳不变量', () => {
     expect(countScriptLines('../../components/ui/LiquidCardSelector.svelte')).toBeLessThanOrEqual(
       240,
     );
-    expect(countScriptLines('../../components/GlassSurfaceCard.svelte')).toBeLessThanOrEqual(250);
+    expect(
+      countScriptLines('../../components/settings/GlassAndMotionCard.svelte'),
+    ).toBeLessThanOrEqual(120);
 
     const segSrc = fs.readFileSync(
       path.resolve(import.meta.dirname, '../../components/ui/LiquidGlassSegment.svelte'),

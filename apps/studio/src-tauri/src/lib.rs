@@ -244,121 +244,196 @@ fn spawn_deferred_startup_tasks(
     });
 }
 
-#[allow(clippy::too_many_lines)]
-fn setup_studio_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    let storage_paths = resolve_host_storage_paths(app);
-    let (storage, recovered_maintenance_report) = open_host_storage_engine(storage_paths.as_ref())?;
-    let skip_initial_maintenance = recovered_maintenance_report.is_some();
-    let maintenance_state = match recovered_maintenance_report {
-        Some(report) => StorageMaintenanceState::new(report),
-        None => StorageMaintenanceState::pending_initial(env!("CARGO_PKG_VERSION")),
+macro_rules! studio_invoke_handler {
+    ($($extra:path),* $(,)?) => {
+        tauri::generate_handler![
+            commands::get_studio_snapshot,
+            commands::set_input_source,
+            commands::set_master_volume,
+            commands::step_master_volume,
+            commands::set_mute,
+            commands::toggle_mute,
+            commands::set_lr_reverse,
+            commands::set_auto_sleep,
+            commands::set_eq_preset,
+            commands::set_peq_band,
+            commands::apply_peq_bands,
+            commands::set_pre_gain_db,
+            commands::set_led_state,
+            commands::set_lr_balance,
+            commands::set_mono_downmix,
+            commands::set_bt_game_mode,
+            commands::set_prompt_tone_muted,
+            commands::set_boot_default_input,
+            commands::set_usb_keepalive,
+            commands::set_ldac_enabled,
+            commands::get_switch_policy_table,
+            commands::set_switch_with_persistence,
+            commands::set_minimize_to_tray,
+            commands::set_visual_preferences,
+            commands::check_app_update,
+            commands::install_app_update,
+            commands::restart_to_apply_update,
+            commands::get_app_update_preferences,
+            commands::set_app_update_preferences,
+            commands::open_app_update_url,
+            commands::set_firmware_track_preview,
+            commands::get_liquid_glass_capabilities,
+            commands::apply_window_liquid_glass,
+            commands::get_system_color_scheme,
+            ios_tabbar::get_ios_native_tabbar_capabilities,
+            ios_tabbar::configure_ios_native_tabbar,
+            ios_tabbar::set_ios_native_tabbar_active_tab,
+            ios_tabbar::update_ios_native_tabbar_tabs,
+            ios_tabbar::set_ios_native_tabbar_appearance,
+            ios_tabbar::set_ios_native_tabbar_locked,
+            ios_tabbar::set_ios_native_tabbar_hidden,
+            commands::solve_autoeq,
+            commands::import_apo_text,
+            commands::export_apo_text,
+            commands::get_community_session,
+            commands::login_community,
+            commands::community_send_email_code,
+            commands::community_register,
+            commands::open_community_web,
+            commands::logout_community,
+            commands::list_community_presets,
+            commands::record_community_download,
+            commands::toggle_community_like,
+            commands::toggle_community_favorite,
+            commands::list_community_favorites,
+            commands::list_my_community_presets,
+            commands::delete_community_preset,
+            commands::list_community_tags,
+            commands::list_community_comments,
+            commands::post_community_comment,
+            commands::fetch_community_avatar,
+            commands::fetch_official_fr_catalog,
+            commands::fetch_reference_curve_points,
+            commands::publish_community_preset,
+            commands::inspect_fot_file,
+            commands::run_ota_preflight,
+            commands::start_ble_ff15_ota,
+            commands::bt_enter_pairing,
+            commands::bt_clear_pdl,
+            commands::clear_bt_pair_and_power_off,
+            commands::set_multipoint_labs,
+            commands::get_power_lifecycle_status,
+            commands::get_notification_permission,
+            commands::request_notification_permission,
+            commands::send_system_notification,
+            commands::get_ai_status,
+            commands::save_ai_config,
+            commands::upsert_ai_profile,
+            commands::delete_ai_profile,
+            commands::duplicate_ai_profile,
+            commands::activate_ai_profile,
+            commands::test_ai_connection,
+            commands::fetch_ai_provider_models,
+            commands::export_ai_profiles,
+            commands::import_ai_profiles,
+            commands::ai_mascot_interact,
+            commands::ai_suggest_peq,
+            commands::ai_diagnose_issue,
+            commands::storage_list_peq_profiles,
+            commands::storage_upsert_peq_profile,
+            commands::storage_delete_peq_profile,
+            commands::storage_reorder_peq_profiles,
+            commands::storage_list_custom_targets,
+            commands::storage_upsert_custom_target,
+            commands::storage_delete_custom_target,
+            commands::storage_list_room_measurements,
+            commands::storage_save_room_measurement,
+            commands::storage_delete_room_measurement,
+            commands::storage_list_community_favorites,
+            commands::storage_sync_community_favorites,
+            commands::storage_list_ai_conversations,
+            commands::storage_get_ai_messages,
+            commands::storage_append_ai_message,
+            commands::storage_delete_ai_conversation,
+            commands::storage_get_kv_namespace,
+            commands::storage_set_kv_entry,
+            commands::storage_put_asset_blob,
+            commands::storage_get_asset_blob_data_url,
+            commands::storage_delete_asset_blob,
+            commands::storage_export_bundle_json,
+            commands::storage_import_bundle_json,
+            commands::storage_get_maintenance_report,
+            commands::storage_run_maintenance_now,
+            $($extra,)*
+        ]
     };
-    app.manage(Arc::clone(&storage));
-    app.manage(maintenance_state);
+}
 
-    let pref_store: Arc<dyn PreferenceStore> = match &storage_paths {
+// 仅 desktop 且未开启 dev-debug 时恒返回 Some；其余构建分支存在 None 早退。
+#[cfg_attr(
+    all(desktop, not(feature = "dev-debug")),
+    allow(clippy::unnecessary_wraps)
+)]
+fn init_studio_state_and_daemon(
+    app: &mut tauri::App,
+    storage_paths: Option<&StoragePaths>,
+    os_keyring: Arc<dyn KeyringBackend>,
+    direct_controller: Arc<Mm3aController>,
+    initial_prefs: Option<mm3a_core::StudioPreferences>,
+) -> Option<DaemonRpcBackend> {
+    let pref_store: Arc<dyn PreferenceStore> = match storage_paths {
         Some(paths) => Arc::new(FilePreferenceStore::new(paths.preferences_path())),
         None => Arc::new(InMemoryPreferenceStore::default()),
     };
-    let os_keyring: Arc<dyn KeyringBackend> = Arc::new(keyring_backend::OsKeyringBackend::new());
-    let credential_store: Arc<dyn CredentialStore> = match &storage_paths {
+    let credential_store: Arc<dyn CredentialStore> = match storage_paths {
         Some(paths) => Arc::new(LayeredCredentialStore::with_keyring_and_file(
-            SystemKeyringBridge::new(Arc::clone(&os_keyring)),
+            SystemKeyringBridge::new(os_keyring),
             IsolatedFileCredentialStore::new(&paths.config_dir),
         )),
         None => Arc::new(InMemoryCredentialStore::new()),
     };
-    let offline_builds_dir = match &storage_paths {
+    let offline_builds_dir = match storage_paths {
         Some(paths) => paths.offline_builds_dir(),
         None => default_offline_builds_dir(None),
     };
-    let direct_controller = Arc::new(Mm3aController::new(None, None));
     let allow_preview = cfg!(any(debug_assertions, feature = "dev-debug"));
 
-    // 冷启动仅读取一次持久化应用偏好，复用于原生玻璃初始化与 StudioState，消除重复磁盘读取。
-    let initial_prefs = match pref_store.load() {
-        Ok(loaded) => Some(loaded),
-        Err(err) => {
-            eprintln!("读取持久化应用偏好失败，使用默认偏好继续启动：{err}");
-            None
+    #[cfg(desktop)]
+    {
+        #[cfg(feature = "dev-debug")]
+        if let Some(mock_track) = dev_debug::resolve_env_mock_track() {
+            let studio_state = StudioState::new_with_backends_and_prefs(
+                pref_store,
+                initial_prefs,
+                credential_store,
+                Some(direct_controller),
+                None,
+                offline_builds_dir,
+                allow_preview,
+                false,
+            );
+            studio_state.install_dev_mock_track_sync(mock_track);
+            app.manage(studio_state);
+
+            let app_for_mock_init = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let st = app_for_mock_init.state::<StudioState>();
+                if let Ok(snap) = st.refresh_snapshot_with_ble_scan(false).await {
+                    commands::broadcast_snapshot(&app_for_mock_init, &snap);
+                }
+            });
+            return None;
         }
-    };
-
-    let glass_runtime = liquid_glass::LiquidGlassRuntimeState::default();
-    if let Some(loaded_prefs) = initial_prefs.as_ref() {
-        let initial_req =
-            liquid_glass::LiquidGlassApplyRequest::from_persisted_preferences(loaded_prefs);
-        let _ = glass_runtime.record_request(&initial_req);
+        let daemon_backend = DaemonRpcBackend::new(resolve_daemon_endpoint(), DAEMON_CLIENT_NAME);
+        let daemon_clone = daemon_backend.clone();
+        app.manage(StudioState::new_with_backends_and_prefs(
+            pref_store,
+            initial_prefs,
+            credential_store,
+            Some(direct_controller),
+            Some(daemon_backend),
+            offline_builds_dir,
+            allow_preview,
+            true,
+        ));
+        Some(daemon_clone)
     }
-    app.manage(glass_runtime);
-    app.manage(notifications::NotificationRuntimeState::default());
-    app.manage(updater::AppUpdaterRuntimeState::default());
-
-    let ai_secrets_path = storage_paths
-        .as_ref()
-        .map(|paths| paths.config_dir.join(ai::AI_SECRETS_FILE_NAME));
-    let ai_state = Arc::new(ai::AiRuntimeState::new_lazy_with_keyring(
-        Arc::clone(&storage),
-        os_keyring,
-        ai_secrets_path,
-    ));
-    app.manage(Arc::clone(&ai_state));
-
-    #[cfg(all(desktop, feature = "dev-debug"))]
-    let daemon_for_events = if let Some(mock_track) = dev_debug::resolve_env_mock_track() {
-        let studio_state = StudioState::new_with_backends_and_prefs(
-            pref_store,
-            initial_prefs,
-            credential_store,
-            Some(Arc::clone(&direct_controller)),
-            None,
-            offline_builds_dir,
-            allow_preview,
-            false,
-        );
-        studio_state.install_dev_mock_track_sync(mock_track);
-        app.manage(studio_state);
-
-        let app_for_mock_init = app.handle().clone();
-        tauri::async_runtime::spawn(async move {
-            let st = app_for_mock_init.state::<StudioState>();
-            if let Ok(snap) = st.refresh_snapshot_with_ble_scan(false).await {
-                commands::broadcast_snapshot(&app_for_mock_init, &snap);
-            }
-        });
-        None
-    } else {
-        let daemon_backend = DaemonRpcBackend::new(resolve_daemon_endpoint(), DAEMON_CLIENT_NAME);
-        let daemon_clone = daemon_backend.clone();
-        app.manage(StudioState::new_with_backends_and_prefs(
-            pref_store,
-            initial_prefs,
-            credential_store,
-            Some(Arc::clone(&direct_controller)),
-            Some(daemon_backend),
-            offline_builds_dir,
-            allow_preview,
-            true,
-        ));
-        Some(daemon_clone)
-    };
-
-    #[cfg(all(desktop, not(feature = "dev-debug")))]
-    let daemon_for_events = {
-        let daemon_backend = DaemonRpcBackend::new(resolve_daemon_endpoint(), DAEMON_CLIENT_NAME);
-        let daemon_clone = daemon_backend.clone();
-        app.manage(StudioState::new_with_backends_and_prefs(
-            pref_store,
-            initial_prefs,
-            credential_store,
-            Some(Arc::clone(&direct_controller)),
-            Some(daemon_backend),
-            offline_builds_dir,
-            allow_preview,
-            true,
-        ));
-        Some(daemon_clone)
-    };
 
     #[cfg(not(desktop))]
     {
@@ -366,7 +441,7 @@ fn setup_studio_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
             pref_store,
             initial_prefs,
             credential_store,
-            Some(Arc::clone(&direct_controller)),
+            Some(direct_controller),
             offline_builds_dir,
             allow_preview,
             true,
@@ -376,14 +451,104 @@ fn setup_studio_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
             studio_state.install_dev_mock_track_sync(mock_track);
         }
         app.manage(studio_state);
+        None
     }
+}
+
+#[cfg(desktop)]
+fn init_desktop_shell(
+    app: &mut tauri::App,
+    storage: Arc<StorageEngine>,
+    daemon_for_events: Option<DaemonRpcBackend>,
+    power_coordinator: Arc<PowerLifecycleCoordinator>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let env_probe = DesktopEnvironmentProbe::detect_current();
+    let automation_runtime = Arc::new(AutomationRuntime::new(
+        env_probe.clone(),
+        Some(storage),
+        DEFAULT_FOREGROUND_DEBOUNCE_MS,
+    ));
+    app.manage(Arc::clone(&automation_runtime));
+    if let Some(daemon_backend) = daemon_for_events {
+        spawn_host_connection_monitor(app.handle().clone(), daemon_backend);
+    }
+    app.manage(tray::MainWindowReadyState::default());
+    app.manage(mascot::MascotWindowManager::default());
+    app.manage(power_events::desktop::spawn_desktop_power_monitor(
+        app.handle().clone(),
+        power_coordinator,
+    ));
+    let fg_detector = Arc::new(automation_runtime::PlatformForegroundDetector::new(
+        env_probe,
+    ));
+    automation_runtime::desktop::spawn_desktop_automation_scheduler(
+        app.handle().clone(),
+        automation_runtime,
+        fg_detector,
+    );
+    tray::setup_desktop_tray(app)?;
+    Ok(())
+}
+
+fn setup_studio_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let storage_paths = resolve_host_storage_paths(app);
+    let (storage, recovered_report) = open_host_storage_engine(storage_paths.as_ref())?;
+    let skip_initial_maintenance = recovered_report.is_some();
+    app.manage(Arc::clone(&storage));
+    app.manage(match recovered_report {
+        Some(report) => StorageMaintenanceState::new(report),
+        None => StorageMaintenanceState::pending_initial(env!("CARGO_PKG_VERSION")),
+    });
+
+    // 冷启动仅读取一次持久化应用偏好，复用于原生玻璃初始化与 StudioState。
+    let initial_prefs = {
+        let pref_store: Arc<dyn PreferenceStore> = match &storage_paths {
+            Some(paths) => Arc::new(FilePreferenceStore::new(paths.preferences_path())),
+            None => Arc::new(InMemoryPreferenceStore::default()),
+        };
+        pref_store
+            .load()
+            .map_err(|err| {
+                eprintln!("读取持久化应用偏好失败，使用默认偏好继续启动：{err}");
+                err
+            })
+            .ok()
+    };
+
+    let glass_runtime = liquid_glass::LiquidGlassRuntimeState::default();
+    if let Some(loaded_prefs) = initial_prefs.as_ref() {
+        let req = liquid_glass::LiquidGlassApplyRequest::from_persisted_preferences(loaded_prefs);
+        let _ = glass_runtime.record_request(&req);
+    }
+    app.manage(glass_runtime);
+    app.manage(notifications::NotificationRuntimeState::default());
+    app.manage(updater::AppUpdaterRuntimeState::default());
+
+    let os_keyring: Arc<dyn KeyringBackend> = Arc::new(keyring_backend::OsKeyringBackend::new());
+    let ai_secrets_path = storage_paths
+        .as_ref()
+        .map(|paths| paths.config_dir.join(ai::AI_SECRETS_FILE_NAME));
+    let ai_state = Arc::new(ai::AiRuntimeState::new_lazy_with_keyring(
+        Arc::clone(&storage),
+        Arc::clone(&os_keyring),
+        ai_secrets_path,
+    ));
+    app.manage(Arc::clone(&ai_state));
+
+    let direct_controller = Arc::new(Mm3aController::new(None, None));
+    let daemon_for_events = init_studio_state_and_daemon(
+        app,
+        storage_paths.as_ref(),
+        os_keyring,
+        Arc::clone(&direct_controller),
+        initial_prefs,
+    );
 
     let app_for_vu = app.handle().clone();
     app.state::<StudioState>()
         .set_vu_notifier(Arc::new(move |vu| {
             commands::broadcast_vu_telemetry(&app_for_vu, vu);
         }));
-
     spawn_deferred_startup_tasks(
         app.handle().clone(),
         Arc::clone(&storage),
@@ -399,45 +564,18 @@ fn setup_studio_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
 
     #[cfg(desktop)]
     {
-        let env_probe = DesktopEnvironmentProbe::detect_current();
-        let automation_runtime = Arc::new(AutomationRuntime::new(
-            env_probe.clone(),
-            Some(Arc::clone(&storage)),
-            DEFAULT_FOREGROUND_DEBOUNCE_MS,
-        ));
-        app.manage(Arc::clone(&automation_runtime));
-
-        if let Some(daemon_backend) = daemon_for_events {
-            spawn_host_connection_monitor(app.handle().clone(), daemon_backend);
-        }
-
-        app.manage(tray::MainWindowReadyState::default());
-        app.manage(mascot::MascotWindowManager::default());
-        let power_monitor_guard = power_events::desktop::spawn_desktop_power_monitor(
-            app.handle().clone(),
-            power_coordinator,
-        );
-        app.manage(power_monitor_guard);
-        let fg_detector = Arc::new(automation_runtime::PlatformForegroundDetector::new(
-            env_probe,
-        ));
-        automation_runtime::desktop::spawn_desktop_automation_scheduler(
-            app.handle().clone(),
-            automation_runtime,
-            fg_detector,
-        );
-        tray::setup_desktop_tray(app)?;
+        init_desktop_shell(app, storage, daemon_for_events, power_coordinator)?;
         tracing::info!(
-            allow_preview,
+            allow_preview = cfg!(any(debug_assertions, feature = "dev-debug")),
             "mm3a-studio 桌面端初始化完成：主窗生命周期、托盘与桌宠管理器已就绪"
         );
     }
-
     #[cfg(not(desktop))]
     {
+        let _ = daemon_for_events;
         spawn_mobile_ble_monitor(app.handle().clone());
         tracing::info!(
-            allow_preview,
+            allow_preview = cfg!(any(debug_assertions, feature = "dev-debug")),
             "mm3a-studio 移动端初始化完成：BLE 监测已启动"
         );
     }
@@ -446,19 +584,103 @@ fn setup_studio_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
     if let Err(err) = ios_tabbar::register_event_forwarders(app.handle()) {
         eprintln!("注册 iOS 原生底栏事件转发失败，回退至 Web 底栏：{err}");
     }
-
     #[cfg(all(desktop, any(debug_assertions, feature = "dev-debug")))]
     if should_open_devtools_from_env()
         && let Some(main_window) = app.get_webview_window(MAIN_WINDOW_LABEL)
     {
         main_window.open_devtools();
     }
-
     Ok(())
 }
 
+fn attach_invoke_handler(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
+    #[cfg(all(desktop, feature = "dev-debug"))]
+    return builder.invoke_handler(studio_invoke_handler!(
+        commands::open_main_window,
+        commands::notify_main_window_ready,
+        commands::focus_main_window_tab,
+        commands::hide_tray_window,
+        commands::get_linux_usb_permission_status,
+        commands::install_linux_udev_rules,
+        commands::build_offline_patch_fot,
+        commands::pick_fot_file,
+        commands::read_acm_i2c_register,
+        commands::write_acm_i2c_register,
+        commands::read_debug_ram_snapshot,
+        commands::get_debug_agent_armed,
+        commands::set_debug_agent_armed,
+        commands::get_automation_state,
+        commands::sync_automation_config,
+        commands::trigger_hotkey_action,
+        commands::evaluate_foreground_app,
+        commands::summon_desktop_mascot,
+        commands::recall_desktop_mascot,
+        commands::get_desktop_mascot_state,
+        commands::set_mascot_hit_regions,
+        commands::set_mascot_drag_state,
+        commands::move_desktop_mascot,
+        commands::set_mascot_dock_preference,
+        commands::notify_mascot_ready,
+        commands::toggle_tray_popover_window,
+        dev_debug::dev_dump_diagnostics,
+        dev_debug::dev_get_trace,
+        dev_debug::dev_clear_trace,
+        dev_debug::dev_switch_mock_track,
+        dev_debug::dev_inject_mock_fault,
+        dev_debug::dev_build_synthetic_fot,
+        dev_debug::dev_control_window,
+        dev_debug::dev_inspect_storage_health,
+        dev_debug::dev_apply_scenario,
+    ));
+
+    #[cfg(all(desktop, not(feature = "dev-debug")))]
+    return builder.invoke_handler(studio_invoke_handler!(
+        commands::open_main_window,
+        commands::notify_main_window_ready,
+        commands::focus_main_window_tab,
+        commands::hide_tray_window,
+        commands::get_linux_usb_permission_status,
+        commands::install_linux_udev_rules,
+        commands::build_offline_patch_fot,
+        commands::pick_fot_file,
+        commands::read_acm_i2c_register,
+        commands::write_acm_i2c_register,
+        commands::read_debug_ram_snapshot,
+        commands::get_debug_agent_armed,
+        commands::set_debug_agent_armed,
+        commands::get_automation_state,
+        commands::sync_automation_config,
+        commands::trigger_hotkey_action,
+        commands::evaluate_foreground_app,
+        commands::summon_desktop_mascot,
+        commands::recall_desktop_mascot,
+        commands::get_desktop_mascot_state,
+        commands::set_mascot_hit_regions,
+        commands::set_mascot_drag_state,
+        commands::move_desktop_mascot,
+        commands::set_mascot_dock_preference,
+        commands::notify_mascot_ready,
+        commands::toggle_tray_popover_window,
+    ));
+
+    #[cfg(all(not(desktop), feature = "dev-debug"))]
+    return builder.invoke_handler(studio_invoke_handler!(
+        dev_debug::dev_dump_diagnostics,
+        dev_debug::dev_get_trace,
+        dev_debug::dev_clear_trace,
+        dev_debug::dev_switch_mock_track,
+        dev_debug::dev_inject_mock_fault,
+        dev_debug::dev_build_synthetic_fot,
+        dev_debug::dev_control_window,
+        dev_debug::dev_inspect_storage_health,
+        dev_debug::dev_apply_scenario,
+    ));
+
+    #[cfg(all(not(desktop), not(feature = "dev-debug")))]
+    return builder.invoke_handler(studio_invoke_handler!());
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
-#[allow(clippy::too_many_lines)]
 pub fn run() {
     let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn"));
@@ -472,10 +694,8 @@ pub fn run() {
     );
 
     let builder = tauri::Builder::default().plugin(tauri_plugin_notification::init());
-
     #[cfg(target_os = "ios")]
     let builder = builder.plugin(mm3a_ios_tabbar::init());
-
     #[cfg(desktop)]
     let builder = builder
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -486,546 +706,7 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build());
 
-    let builder = builder.setup(setup_studio_app);
-
-    #[cfg(all(desktop, feature = "dev-debug"))]
-    let builder = builder.invoke_handler(tauri::generate_handler![
-        commands::get_studio_snapshot,
-        commands::set_input_source,
-        commands::set_master_volume,
-        commands::step_master_volume,
-        commands::set_mute,
-        commands::toggle_mute,
-        commands::set_lr_reverse,
-        commands::set_auto_sleep,
-        commands::set_eq_preset,
-        commands::set_peq_band,
-        commands::apply_peq_bands,
-        commands::set_pre_gain_db,
-        commands::set_led_state,
-        commands::set_lr_balance,
-        commands::set_mono_downmix,
-        commands::set_bt_game_mode,
-        commands::set_prompt_tone_muted,
-        commands::set_boot_default_input,
-        commands::set_usb_keepalive,
-        commands::set_ldac_enabled,
-        commands::get_switch_policy_table,
-        commands::set_switch_with_persistence,
-        commands::set_minimize_to_tray,
-        commands::set_visual_preferences,
-        commands::check_app_update,
-        commands::install_app_update,
-        commands::restart_to_apply_update,
-        commands::get_app_update_preferences,
-        commands::set_app_update_preferences,
-        commands::open_app_update_url,
-        commands::set_firmware_track_preview,
-        commands::open_main_window,
-        commands::notify_main_window_ready,
-        commands::focus_main_window_tab,
-        commands::hide_tray_window,
-        commands::get_linux_usb_permission_status,
-        commands::install_linux_udev_rules,
-        commands::get_liquid_glass_capabilities,
-        commands::apply_window_liquid_glass,
-        commands::get_system_color_scheme,
-        ios_tabbar::get_ios_native_tabbar_capabilities,
-        ios_tabbar::configure_ios_native_tabbar,
-        ios_tabbar::set_ios_native_tabbar_active_tab,
-        ios_tabbar::update_ios_native_tabbar_tabs,
-        ios_tabbar::set_ios_native_tabbar_appearance,
-        ios_tabbar::set_ios_native_tabbar_locked,
-        ios_tabbar::set_ios_native_tabbar_hidden,
-        commands::solve_autoeq,
-        commands::import_apo_text,
-        commands::export_apo_text,
-        commands::get_community_session,
-        commands::login_community,
-        commands::community_send_email_code,
-        commands::community_register,
-        commands::open_community_web,
-        commands::logout_community,
-        commands::list_community_presets,
-        commands::record_community_download,
-        commands::toggle_community_like,
-        commands::toggle_community_favorite,
-        commands::list_community_favorites,
-        commands::list_my_community_presets,
-        commands::delete_community_preset,
-        commands::list_community_tags,
-        commands::list_community_comments,
-        commands::post_community_comment,
-        commands::fetch_community_avatar,
-        commands::fetch_official_fr_catalog,
-        commands::fetch_reference_curve_points,
-        commands::publish_community_preset,
-        commands::build_offline_patch_fot,
-        commands::pick_fot_file,
-        commands::inspect_fot_file,
-        commands::run_ota_preflight,
-        commands::start_ble_ff15_ota,
-        commands::bt_enter_pairing,
-        commands::bt_clear_pdl,
-        commands::clear_bt_pair_and_power_off,
-        commands::set_multipoint_labs,
-        commands::read_acm_i2c_register,
-        commands::write_acm_i2c_register,
-        commands::read_debug_ram_snapshot,
-        commands::get_debug_agent_armed,
-        commands::set_debug_agent_armed,
-        commands::get_power_lifecycle_status,
-        commands::get_automation_state,
-        commands::sync_automation_config,
-        commands::trigger_hotkey_action,
-        commands::evaluate_foreground_app,
-        commands::get_notification_permission,
-        commands::request_notification_permission,
-        commands::send_system_notification,
-        commands::summon_desktop_mascot,
-        commands::recall_desktop_mascot,
-        commands::get_desktop_mascot_state,
-        commands::set_mascot_hit_regions,
-        commands::set_mascot_drag_state,
-        commands::move_desktop_mascot,
-        commands::set_mascot_dock_preference,
-        commands::notify_mascot_ready,
-        commands::toggle_tray_popover_window,
-        commands::get_ai_status,
-        commands::save_ai_config,
-        commands::upsert_ai_profile,
-        commands::delete_ai_profile,
-        commands::duplicate_ai_profile,
-        commands::activate_ai_profile,
-        commands::test_ai_connection,
-        commands::fetch_ai_provider_models,
-        commands::export_ai_profiles,
-        commands::import_ai_profiles,
-        commands::ai_mascot_interact,
-        commands::ai_suggest_peq,
-        commands::ai_diagnose_issue,
-        commands::storage_list_peq_profiles,
-        commands::storage_upsert_peq_profile,
-        commands::storage_delete_peq_profile,
-        commands::storage_reorder_peq_profiles,
-        commands::storage_list_custom_targets,
-        commands::storage_upsert_custom_target,
-        commands::storage_delete_custom_target,
-        commands::storage_list_room_measurements,
-        commands::storage_save_room_measurement,
-        commands::storage_delete_room_measurement,
-        commands::storage_list_community_favorites,
-        commands::storage_sync_community_favorites,
-        commands::storage_list_ai_conversations,
-        commands::storage_get_ai_messages,
-        commands::storage_append_ai_message,
-        commands::storage_delete_ai_conversation,
-        commands::storage_get_kv_namespace,
-        commands::storage_set_kv_entry,
-        commands::storage_put_asset_blob,
-        commands::storage_get_asset_blob_data_url,
-        commands::storage_delete_asset_blob,
-        commands::storage_export_bundle_json,
-        commands::storage_import_bundle_json,
-        commands::storage_get_maintenance_report,
-        commands::storage_run_maintenance_now,
-        dev_debug::dev_dump_diagnostics,
-        dev_debug::dev_get_trace,
-        dev_debug::dev_clear_trace,
-        dev_debug::dev_switch_mock_track,
-        dev_debug::dev_inject_mock_fault,
-        dev_debug::dev_build_synthetic_fot,
-        dev_debug::dev_control_window,
-        dev_debug::dev_inspect_storage_health,
-        dev_debug::dev_apply_scenario,
-    ]);
-
-    #[cfg(all(desktop, not(feature = "dev-debug")))]
-    let builder = builder.invoke_handler(tauri::generate_handler![
-        commands::get_studio_snapshot,
-        commands::set_input_source,
-        commands::set_master_volume,
-        commands::step_master_volume,
-        commands::set_mute,
-        commands::toggle_mute,
-        commands::set_lr_reverse,
-        commands::set_auto_sleep,
-        commands::set_eq_preset,
-        commands::set_peq_band,
-        commands::apply_peq_bands,
-        commands::set_pre_gain_db,
-        commands::set_led_state,
-        commands::set_lr_balance,
-        commands::set_mono_downmix,
-        commands::set_bt_game_mode,
-        commands::set_prompt_tone_muted,
-        commands::set_boot_default_input,
-        commands::set_usb_keepalive,
-        commands::set_ldac_enabled,
-        commands::get_switch_policy_table,
-        commands::set_switch_with_persistence,
-        commands::set_minimize_to_tray,
-        commands::set_visual_preferences,
-        commands::check_app_update,
-        commands::install_app_update,
-        commands::restart_to_apply_update,
-        commands::get_app_update_preferences,
-        commands::set_app_update_preferences,
-        commands::open_app_update_url,
-        commands::set_firmware_track_preview,
-        commands::open_main_window,
-        commands::notify_main_window_ready,
-        commands::focus_main_window_tab,
-        commands::hide_tray_window,
-        commands::get_linux_usb_permission_status,
-        commands::install_linux_udev_rules,
-        commands::get_liquid_glass_capabilities,
-        commands::apply_window_liquid_glass,
-        commands::get_system_color_scheme,
-        ios_tabbar::get_ios_native_tabbar_capabilities,
-        ios_tabbar::configure_ios_native_tabbar,
-        ios_tabbar::set_ios_native_tabbar_active_tab,
-        ios_tabbar::update_ios_native_tabbar_tabs,
-        ios_tabbar::set_ios_native_tabbar_appearance,
-        ios_tabbar::set_ios_native_tabbar_locked,
-        ios_tabbar::set_ios_native_tabbar_hidden,
-        commands::solve_autoeq,
-        commands::import_apo_text,
-        commands::export_apo_text,
-        commands::get_community_session,
-        commands::login_community,
-        commands::community_send_email_code,
-        commands::community_register,
-        commands::open_community_web,
-        commands::logout_community,
-        commands::list_community_presets,
-        commands::record_community_download,
-        commands::toggle_community_like,
-        commands::toggle_community_favorite,
-        commands::list_community_favorites,
-        commands::list_my_community_presets,
-        commands::delete_community_preset,
-        commands::list_community_tags,
-        commands::list_community_comments,
-        commands::post_community_comment,
-        commands::fetch_community_avatar,
-        commands::fetch_official_fr_catalog,
-        commands::fetch_reference_curve_points,
-        commands::publish_community_preset,
-        commands::build_offline_patch_fot,
-        commands::pick_fot_file,
-        commands::inspect_fot_file,
-        commands::run_ota_preflight,
-        commands::start_ble_ff15_ota,
-        commands::bt_enter_pairing,
-        commands::bt_clear_pdl,
-        commands::clear_bt_pair_and_power_off,
-        commands::set_multipoint_labs,
-        commands::read_acm_i2c_register,
-        commands::write_acm_i2c_register,
-        commands::read_debug_ram_snapshot,
-        commands::get_debug_agent_armed,
-        commands::set_debug_agent_armed,
-        commands::get_power_lifecycle_status,
-        commands::get_automation_state,
-        commands::sync_automation_config,
-        commands::trigger_hotkey_action,
-        commands::evaluate_foreground_app,
-        commands::get_notification_permission,
-        commands::request_notification_permission,
-        commands::send_system_notification,
-        commands::summon_desktop_mascot,
-        commands::recall_desktop_mascot,
-        commands::get_desktop_mascot_state,
-        commands::set_mascot_hit_regions,
-        commands::set_mascot_drag_state,
-        commands::move_desktop_mascot,
-        commands::set_mascot_dock_preference,
-        commands::notify_mascot_ready,
-        commands::toggle_tray_popover_window,
-        commands::get_ai_status,
-        commands::save_ai_config,
-        commands::upsert_ai_profile,
-        commands::delete_ai_profile,
-        commands::duplicate_ai_profile,
-        commands::activate_ai_profile,
-        commands::test_ai_connection,
-        commands::fetch_ai_provider_models,
-        commands::export_ai_profiles,
-        commands::import_ai_profiles,
-        commands::ai_mascot_interact,
-        commands::ai_suggest_peq,
-        commands::ai_diagnose_issue,
-        commands::storage_list_peq_profiles,
-        commands::storage_upsert_peq_profile,
-        commands::storage_delete_peq_profile,
-        commands::storage_reorder_peq_profiles,
-        commands::storage_list_custom_targets,
-        commands::storage_upsert_custom_target,
-        commands::storage_delete_custom_target,
-        commands::storage_list_room_measurements,
-        commands::storage_save_room_measurement,
-        commands::storage_delete_room_measurement,
-        commands::storage_list_community_favorites,
-        commands::storage_sync_community_favorites,
-        commands::storage_list_ai_conversations,
-        commands::storage_get_ai_messages,
-        commands::storage_append_ai_message,
-        commands::storage_delete_ai_conversation,
-        commands::storage_get_kv_namespace,
-        commands::storage_set_kv_entry,
-        commands::storage_put_asset_blob,
-        commands::storage_get_asset_blob_data_url,
-        commands::storage_delete_asset_blob,
-        commands::storage_export_bundle_json,
-        commands::storage_import_bundle_json,
-        commands::storage_get_maintenance_report,
-        commands::storage_run_maintenance_now,
-    ]);
-
-    #[cfg(all(not(desktop), feature = "dev-debug"))]
-    let builder = builder.invoke_handler(tauri::generate_handler![
-        commands::get_studio_snapshot,
-        commands::set_input_source,
-        commands::set_master_volume,
-        commands::step_master_volume,
-        commands::set_mute,
-        commands::toggle_mute,
-        commands::set_lr_reverse,
-        commands::set_auto_sleep,
-        commands::set_eq_preset,
-        commands::set_peq_band,
-        commands::apply_peq_bands,
-        commands::set_pre_gain_db,
-        commands::set_led_state,
-        commands::set_lr_balance,
-        commands::set_mono_downmix,
-        commands::set_bt_game_mode,
-        commands::set_prompt_tone_muted,
-        commands::set_boot_default_input,
-        commands::set_usb_keepalive,
-        commands::set_ldac_enabled,
-        commands::get_switch_policy_table,
-        commands::set_switch_with_persistence,
-        commands::set_minimize_to_tray,
-        commands::set_visual_preferences,
-        commands::check_app_update,
-        commands::install_app_update,
-        commands::restart_to_apply_update,
-        commands::get_app_update_preferences,
-        commands::set_app_update_preferences,
-        commands::open_app_update_url,
-        commands::set_firmware_track_preview,
-        commands::get_liquid_glass_capabilities,
-        commands::apply_window_liquid_glass,
-        commands::get_system_color_scheme,
-        ios_tabbar::get_ios_native_tabbar_capabilities,
-        ios_tabbar::configure_ios_native_tabbar,
-        ios_tabbar::set_ios_native_tabbar_active_tab,
-        ios_tabbar::update_ios_native_tabbar_tabs,
-        ios_tabbar::set_ios_native_tabbar_appearance,
-        ios_tabbar::set_ios_native_tabbar_locked,
-        ios_tabbar::set_ios_native_tabbar_hidden,
-        commands::solve_autoeq,
-        commands::import_apo_text,
-        commands::export_apo_text,
-        commands::get_community_session,
-        commands::login_community,
-        commands::community_send_email_code,
-        commands::community_register,
-        commands::open_community_web,
-        commands::logout_community,
-        commands::list_community_presets,
-        commands::record_community_download,
-        commands::toggle_community_like,
-        commands::toggle_community_favorite,
-        commands::list_community_favorites,
-        commands::list_my_community_presets,
-        commands::delete_community_preset,
-        commands::list_community_tags,
-        commands::list_community_comments,
-        commands::post_community_comment,
-        commands::fetch_community_avatar,
-        commands::fetch_official_fr_catalog,
-        commands::fetch_reference_curve_points,
-        commands::publish_community_preset,
-        commands::inspect_fot_file,
-        commands::run_ota_preflight,
-        commands::start_ble_ff15_ota,
-        commands::bt_enter_pairing,
-        commands::bt_clear_pdl,
-        commands::clear_bt_pair_and_power_off,
-        commands::set_multipoint_labs,
-        commands::get_power_lifecycle_status,
-        commands::get_notification_permission,
-        commands::request_notification_permission,
-        commands::send_system_notification,
-        commands::get_ai_status,
-        commands::save_ai_config,
-        commands::upsert_ai_profile,
-        commands::delete_ai_profile,
-        commands::duplicate_ai_profile,
-        commands::activate_ai_profile,
-        commands::test_ai_connection,
-        commands::fetch_ai_provider_models,
-        commands::export_ai_profiles,
-        commands::import_ai_profiles,
-        commands::ai_mascot_interact,
-        commands::ai_suggest_peq,
-        commands::ai_diagnose_issue,
-        commands::storage_list_peq_profiles,
-        commands::storage_upsert_peq_profile,
-        commands::storage_delete_peq_profile,
-        commands::storage_reorder_peq_profiles,
-        commands::storage_list_custom_targets,
-        commands::storage_upsert_custom_target,
-        commands::storage_delete_custom_target,
-        commands::storage_list_room_measurements,
-        commands::storage_save_room_measurement,
-        commands::storage_delete_room_measurement,
-        commands::storage_list_community_favorites,
-        commands::storage_sync_community_favorites,
-        commands::storage_list_ai_conversations,
-        commands::storage_get_ai_messages,
-        commands::storage_append_ai_message,
-        commands::storage_delete_ai_conversation,
-        commands::storage_get_kv_namespace,
-        commands::storage_set_kv_entry,
-        commands::storage_put_asset_blob,
-        commands::storage_get_asset_blob_data_url,
-        commands::storage_delete_asset_blob,
-        commands::storage_export_bundle_json,
-        commands::storage_import_bundle_json,
-        commands::storage_get_maintenance_report,
-        commands::storage_run_maintenance_now,
-        dev_debug::dev_dump_diagnostics,
-        dev_debug::dev_get_trace,
-        dev_debug::dev_clear_trace,
-        dev_debug::dev_switch_mock_track,
-        dev_debug::dev_inject_mock_fault,
-        dev_debug::dev_build_synthetic_fot,
-        dev_debug::dev_control_window,
-        dev_debug::dev_inspect_storage_health,
-        dev_debug::dev_apply_scenario,
-    ]);
-
-    #[cfg(all(not(desktop), not(feature = "dev-debug")))]
-    let builder = builder.invoke_handler(tauri::generate_handler![
-        commands::get_studio_snapshot,
-        commands::set_input_source,
-        commands::set_master_volume,
-        commands::step_master_volume,
-        commands::set_mute,
-        commands::toggle_mute,
-        commands::set_lr_reverse,
-        commands::set_auto_sleep,
-        commands::set_eq_preset,
-        commands::set_peq_band,
-        commands::apply_peq_bands,
-        commands::set_pre_gain_db,
-        commands::set_led_state,
-        commands::set_lr_balance,
-        commands::set_mono_downmix,
-        commands::set_bt_game_mode,
-        commands::set_prompt_tone_muted,
-        commands::set_boot_default_input,
-        commands::set_usb_keepalive,
-        commands::set_ldac_enabled,
-        commands::get_switch_policy_table,
-        commands::set_switch_with_persistence,
-        commands::set_minimize_to_tray,
-        commands::set_visual_preferences,
-        commands::check_app_update,
-        commands::install_app_update,
-        commands::restart_to_apply_update,
-        commands::get_app_update_preferences,
-        commands::set_app_update_preferences,
-        commands::open_app_update_url,
-        commands::set_firmware_track_preview,
-        commands::get_liquid_glass_capabilities,
-        commands::apply_window_liquid_glass,
-        commands::get_system_color_scheme,
-        ios_tabbar::get_ios_native_tabbar_capabilities,
-        ios_tabbar::configure_ios_native_tabbar,
-        ios_tabbar::set_ios_native_tabbar_active_tab,
-        ios_tabbar::update_ios_native_tabbar_tabs,
-        ios_tabbar::set_ios_native_tabbar_appearance,
-        ios_tabbar::set_ios_native_tabbar_locked,
-        ios_tabbar::set_ios_native_tabbar_hidden,
-        commands::solve_autoeq,
-        commands::import_apo_text,
-        commands::export_apo_text,
-        commands::get_community_session,
-        commands::login_community,
-        commands::community_send_email_code,
-        commands::community_register,
-        commands::open_community_web,
-        commands::logout_community,
-        commands::list_community_presets,
-        commands::record_community_download,
-        commands::toggle_community_like,
-        commands::toggle_community_favorite,
-        commands::list_community_favorites,
-        commands::list_my_community_presets,
-        commands::delete_community_preset,
-        commands::list_community_tags,
-        commands::list_community_comments,
-        commands::post_community_comment,
-        commands::fetch_community_avatar,
-        commands::fetch_official_fr_catalog,
-        commands::fetch_reference_curve_points,
-        commands::publish_community_preset,
-        commands::inspect_fot_file,
-        commands::run_ota_preflight,
-        commands::start_ble_ff15_ota,
-        commands::bt_enter_pairing,
-        commands::bt_clear_pdl,
-        commands::clear_bt_pair_and_power_off,
-        commands::set_multipoint_labs,
-        commands::get_power_lifecycle_status,
-        commands::get_notification_permission,
-        commands::request_notification_permission,
-        commands::send_system_notification,
-        commands::get_ai_status,
-        commands::save_ai_config,
-        commands::upsert_ai_profile,
-        commands::delete_ai_profile,
-        commands::duplicate_ai_profile,
-        commands::activate_ai_profile,
-        commands::test_ai_connection,
-        commands::fetch_ai_provider_models,
-        commands::export_ai_profiles,
-        commands::import_ai_profiles,
-        commands::ai_mascot_interact,
-        commands::ai_suggest_peq,
-        commands::ai_diagnose_issue,
-        commands::storage_list_peq_profiles,
-        commands::storage_upsert_peq_profile,
-        commands::storage_delete_peq_profile,
-        commands::storage_reorder_peq_profiles,
-        commands::storage_list_custom_targets,
-        commands::storage_upsert_custom_target,
-        commands::storage_delete_custom_target,
-        commands::storage_list_room_measurements,
-        commands::storage_save_room_measurement,
-        commands::storage_delete_room_measurement,
-        commands::storage_list_community_favorites,
-        commands::storage_sync_community_favorites,
-        commands::storage_list_ai_conversations,
-        commands::storage_get_ai_messages,
-        commands::storage_append_ai_message,
-        commands::storage_delete_ai_conversation,
-        commands::storage_get_kv_namespace,
-        commands::storage_set_kv_entry,
-        commands::storage_put_asset_blob,
-        commands::storage_get_asset_blob_data_url,
-        commands::storage_delete_asset_blob,
-        commands::storage_export_bundle_json,
-        commands::storage_import_bundle_json,
-        commands::storage_get_maintenance_report,
-        commands::storage_run_maintenance_now,
-    ]);
-
+    let builder = attach_invoke_handler(builder.setup(setup_studio_app));
     match builder.build(tauri::generate_context!()) {
         Ok(app) => {
             app.run(|app_handle, event| {

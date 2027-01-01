@@ -62,8 +62,7 @@ const UI_SELECTORS = {
   ],
   stepOutMascot: ['走出程序，开启桌面桌宠陪伴', 'Step onto desktop as an interactive companion'],
   recallMascot: [
-    '吹哨召回',
-    'Call Back',
+    '召回中枢',
     '将桌面伙伴召回主控台侧栏',
     'Recall desktop companion back to the sidebar',
   ],
@@ -104,10 +103,21 @@ export function parseCliArgs(argv) {
       opts.bridgeUrl = argv[++i] ?? DEFAULT_BRIDGE_URL;
     } else if (arg.startsWith('--bridge-url=')) {
       opts.bridgeUrl = arg.slice('--bridge-url='.length);
-    } else if (arg === '--launch-timeout-ms') {
-      opts.launchTimeoutMs = Number(argv[++i] ?? DEFAULT_LAUNCH_TIMEOUT_MS);
-    } else if (arg === '--step-timeout-ms') {
-      opts.stepTimeoutMs = Number(argv[++i] ?? DEFAULT_STEP_TIMEOUT_MS);
+    } else if (arg === '--launch-timeout-ms' || arg.startsWith('--launch-timeout-ms=')) {
+      const raw =
+        arg === '--launch-timeout-ms' ? argv[++i] : arg.slice('--launch-timeout-ms='.length);
+      const parsed = Number(raw);
+      if (!Number.isFinite(parsed) || parsed <= 0) {
+        throw new Error(`--launch-timeout-ms 参数无效：${raw}`);
+      }
+      opts.launchTimeoutMs = parsed;
+    } else if (arg === '--step-timeout-ms' || arg.startsWith('--step-timeout-ms=')) {
+      const raw = arg === '--step-timeout-ms' ? argv[++i] : arg.slice('--step-timeout-ms='.length);
+      const parsed = Number(raw);
+      if (!Number.isFinite(parsed) || parsed <= 0) {
+        throw new Error(`--step-timeout-ms 参数无效：${raw}`);
+      }
+      opts.stepTimeoutMs = parsed;
     } else {
       throw new Error(`未知参数：${arg}`);
     }
@@ -895,7 +905,11 @@ export async function runNativeMacosVerification(options = {}) {
   };
   const cleanupSync = () => {
     if (spawnedProc) {
-      killProcessGroupImmediate(spawnedProc.child, targetPid ? [targetPid] : []);
+      const extraPids = new Set(targetPid ? [targetPid] : []);
+      for (const pid of listListeningPidsOnPort(bridgePort)) {
+        extraPids.add(pid);
+      }
+      killProcessGroupImmediate(spawnedProc.child, [...extraPids]);
       spawnedProc = null;
     }
     restoreTauriCargoTomlIfMutated();
@@ -1557,7 +1571,7 @@ MM3A Studio 原生 macOS Tauri 2 三窗系统级自动化验证器（强制 MM3A
   --output-dir <dir>         指定报告与原生实拍 PNG 输出目录（默认创建系统临时目录）
   --reuse-running            复用已运行的 mm3a-studio 进程；未运行时自动以 dev-debug + v2full 拉起
   --skip-launch              仅执行 macOS 工具链预检与结构化干跑，不启动桌面窗口
-  --run-ai-judge             实拍完成后自动串联 scripts/ai_visual_qa_judge.mjs 生成评审与 Agent 审查包
+  --run-ai-judge             实拍完成后自动串联 scripts/ai_visual_qa_judge.mjs 执行确定性像素门禁并生成 Agent 审查包
   --bridge-url <url>         覆盖 Vite Dev Bridge 地址（默认 http://localhost:1420）
   --launch-timeout-ms <ms>   拉起 Tauri Dev 等待超时（默认 180000）
   --step-timeout-ms <ms>     单步原生交互等待超时（默认 15000）

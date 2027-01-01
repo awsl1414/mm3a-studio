@@ -1,0 +1,46 @@
+export type {
+  AmbientEffectMode,
+  AmbientEngineConfig,
+  AmbientParticle,
+  AmbientParticleKind,
+  AuroraMeteor,
+  AuroraRibbon,
+  IntensityProfile,
+  PointerWindState,
+  RandomSource,
+} from '../ambient';
+export { INTENSITY_PROFILES } from '../ambient';
+export {
+  AmbientSpriteAtlas,
+  buildAmbientAtlasSignature,
+  createAmbientSpriteAtlas,
+  type SpriteAtlasCell,
+  type SpriteAtlasSurface,
+  type SpriteAtlasSurfaceFactory,
+} from './atlas';
+export { renderAmbientFrame } from './render';
+export {
+  type ActiveTheaterSnapshot,
+  type AmbientEngineState,
+  type AmbientFrameInput,
+  BURST_MAX_LIFETIME_SEC,
+  BURST_PARTICLE_MAX,
+  BURST_PARTICLE_MIN,
+  type BurstParticle,
+  type BurstParticleShape,
+  type BurstVariant,
+  createAmbientEngineState,
+  festivalBurstPalette,
+  getActiveTheaterSnapshot,
+  hasActiveRenderWork,
+  isTheaterActive,
+  launchTheaterShow,
+  MAX_FRAME_DT_SEC,
+  reconfigureAmbientEngine,
+  resizeAmbientEngine,
+  spawnBurst,
+  stepAmbientEngine,
+  stopTheaterShow,
+  syncCanvasRetinaSize,
+  triggerTheaterPropBurst,
+} from './state';

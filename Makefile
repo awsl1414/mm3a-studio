@@ -120,10 +120,10 @@ ui-mobile-geometry-verify: ensure-deps ## 运行现代旗舰手机优先 5 视�
 ui-e2e-verify: ensure-deps ## 运行端到端实操点击 + 多分辨率视觉/动效/对比度自动化测试套件
 	node scripts/verify_studio_e2e_ux.mjs $(ARGS)
 
-ui-native-verify: ensure-deps ## 运行原生 macOS Tauri 三窗系统实拍验证并自动串联 AI 视觉评审（隔离真机 v2full）
+ui-native-verify: ensure-deps ## 运行原生 macOS Tauri 三窗系统实拍验证并自动串联确定性像素门禁（隔离真机 v2full）
 	node scripts/verify_studio_native_macos.mjs --run-ai-judge $(ARGS)
 
-ui-ai-audit: ensure-deps ## 运行 AI 混合视觉/体验评审引擎（确定性像素检测 + 可选多模态 API + Agent 审查包）
+ui-ai-audit: ensure-deps ## 运行确定性像素门禁并生成 Agent read_file 审查包 JSON
 	node scripts/ai_visual_qa_judge.mjs $(ARGS)
 
 studio-dist-purity: ## 校验 apps/studio/dist 生产包不含 Mock/调试代码与非调试 sourcemap

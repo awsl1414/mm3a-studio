@@ -18,6 +18,8 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   detectOfficialFirmwarePath,
+  findFirmwarePythonFiles,
+  parseOnlyGroups,
   resolveMainWorktreeRoot,
   resolvePythonBin,
 } from '../verify.mjs';
@@ -175,4 +177,35 @@ test('worktree-setup.sh --links-only: 幂等建链、复制生成目录且剔除
     assert.equal(onMain.status, 0, onMain.stderr || onMain.stdout);
     assert.equal(lstatSync(path.join(mainRoot, '.venv')).isSymbolicLink(), false);
   });
+});
+
+test('parseOnlyGroups: 支持单组、逗号分隔多组去重与 all 归一化，拒绝空项与未知组', () => {
+  assert.deepEqual(parseOnlyGroups('agents'), ['agents']);
+  assert.deepEqual(parseOnlyGroups('agents, spec ,api,agents'), ['agents', 'spec', 'api']);
+  assert.deepEqual(parseOnlyGroups('api,all'), ['all']);
+  assert.throws(() => parseOnlyGroups(''), /无效/);
+  assert.throws(() => parseOnlyGroups('agents,'), /无效/);
+  assert.throws(() => parseOnlyGroups('agents,unknown'), /无效/);
+});
+
+test('findFirmwarePythonFiles: 递归扫描子目录并排除 __pycache__', () => {
+  const tmpRoot = mkdtempSync(path.join(os.tmpdir(), 'mm3a-py-scan-'));
+  try {
+    const toolsDir = path.join(tmpRoot, 'firmware', 'tools');
+    const subDir = path.join(toolsDir, 'unicorn_verify');
+    const cacheDir = path.join(subDir, '__pycache__');
+    mkdirSync(cacheDir, { recursive: true });
+    writeFileSync(path.join(toolsDir, 'build_patch.py'), '', 'utf8');
+    writeFileSync(path.join(subDir, 'checks_core.py'), '', 'utf8');
+    writeFileSync(path.join(cacheDir, 'ignored.py'), '', 'utf8');
+    writeFileSync(path.join(subDir, 'notes.md'), '', 'utf8');
+
+    const files = findFirmwarePythonFiles(tmpRoot).map((p) => p.replaceAll('\\', '/'));
+    assert.deepEqual(files, [
+      'firmware/tools/build_patch.py',
+      'firmware/tools/unicorn_verify/checks_core.py',
+    ]);
+  } finally {
+    rmSync(tmpRoot, { recursive: true, force: true });
+  }
 });

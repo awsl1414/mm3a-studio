@@ -37,11 +37,11 @@ import { SUPPORTED_LOCALES } from '../lib/i18n';
 import { resolveSettingsCards } from '../lib/platform-registry';
 import { deviceStore, mascotStore, otaStore, themeStore } from '../lib/stores';
 import type { AppearanceMode, CustomThemeDefinition, StudioThemeId } from '../lib/types';
-import { useViewActive, useViewI18n } from '../lib/view-active-context';
+import { useViewI18n } from '../lib/view-active-context';
 import AiSettingsCard from './AiSettingsCard.svelte';
 import CustomThemeEditor from './CustomThemeEditor.svelte';
 import DataBackupCard from './DataBackupCard.svelte';
-import GlassSurfaceCard from './GlassSurfaceCard.svelte';
+import GlassAndMotionCard from './settings/GlassAndMotionCard.svelte';
 import NotificationSettingsCard from './NotificationSettingsCard.svelte';
 import AppUpdateCard from './settings/AppUpdateCard.svelte';
 import StudioSwitch from './StudioSwitch.svelte';
@@ -60,8 +60,6 @@ let editingTheme = $state<CustomThemeDefinition | null>(null);
 let importOpen = $state(false);
 let importJsonText = $state('');
 let importError = $state<string | null>(null);
-
-const isViewActive = useViewActive();
 
 let LazyLinuxUsbAuthCard = $state.raw<Component<{ variant?: 'inline' | 'card' }> | null>(null);
 let LazyAmbientEffectsCard = $derived(desktopSettingsChunks.AmbientEffectsCard);
@@ -534,7 +532,7 @@ function handleImportTheme(): void {
         </div>
       </SectionCard>
 
-      <GlassSurfaceCard active={isViewActive() && activeTab === 'appearance'} />
+      <GlassAndMotionCard />
     </div>
 
   <!-- Tab 2: 氛围与伙伴（仅桌面端） -->

@@ -1,7 +1,7 @@
 //! 应用用例编排服务层：将原 `state.rs` 拆分为路由、设备控制、OTA、偏好落盘、发现循环与存储异步门面。
 
 pub mod backend_router;
-pub mod device_service;
+pub mod device;
 pub mod discovery_loop;
 pub mod ota_service;
 pub mod preferences_service;

@@ -1,0 +1,360 @@
+//! 设备快照刷新：直连控制器发现与遥测聚合、`mm3a-daemon` 同步与广播通知。
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use mm3a_core::{CoreError, Mm3aController};
+#[cfg(all(desktop, not(test)))]
+use mm3a_daemon::{NativeDiscoverySource, refresh_native_transports};
+use mm3a_protocol::{
+    DeviceCapabilities, DeviceSnapshot, FirmwareTrack, PeqBand, StereoVuTelemetry,
+};
+
+use super::{RefreshedSnapshot, apply_refreshed_snapshot};
+use crate::error::CommandError;
+#[cfg(desktop)]
+use crate::services::backend_router::query_daemon_transport_status;
+use crate::snapshot::{
+    SnapshotNotifier, StudioSnapshotDto, StudioState, firmware_version_for_track,
+    normalize_display_peq_bands,
+};
+
+/// 首帧快照遇到后台在途快速 USB 探测时的最大有界等待窗口（慢速 BLE 扫描期直接 0 ms 跳过）。
+const INITIAL_USB_DISCOVERY_WAIT_MS: u64 = 250;
+
+struct BleScanFlagGuard<'a>(&'a AtomicBool);
+
+impl Drop for BleScanFlagGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+impl StudioState {
+    /// 异步刷新真实后端状态（优先运行中的 `mm3a-daemon`，不可达时自动回退进程内 `Mm3aController`；失败保持 Fail-Closed 离线态）。
+    #[cfg(test)]
+    pub async fn refresh_snapshot_async(&self) -> Result<StudioSnapshotDto, CommandError> {
+        self.refresh_snapshot_with_ble_scan(false).await
+    }
+
+    async fn run_native_discovery_if_available(
+        &self,
+        ctrl: &Arc<Mm3aController>,
+        allow_ble_scan: bool,
+    ) {
+        if self.is_ota_active() {
+            return;
+        }
+        // 仅在慢速 BLE 扫描占用发现锁时立即跳过；若仅是启动瞬间的快速 USB 探测在途，
+        // 短时有界等待其完成可避免首帧快照抢跑返回假离线并在数十毫秒后触发整页重排。
+        let acquired_guard =
+            if !allow_ble_scan && !self.ble_scan_in_progress.load(Ordering::Acquire) {
+                tokio::time::timeout(
+                    std::time::Duration::from_millis(INITIAL_USB_DISCOVERY_WAIT_MS),
+                    self.discovery_lock.lock(),
+                )
+                .await
+                .ok()
+            } else {
+                self.discovery_lock.try_lock().ok()
+            };
+
+        if let Some(_guard) = acquired_guard {
+            let _ble_guard = if allow_ble_scan {
+                self.ble_scan_in_progress.store(true, Ordering::Release);
+                Some(BleScanFlagGuard(&self.ble_scan_in_progress))
+            } else {
+                None
+            };
+            #[cfg(all(desktop, not(test)))]
+            {
+                let source = NativeDiscoverySource::default();
+                let _ = refresh_native_transports(ctrl, &source, allow_ble_scan).await;
+            }
+            #[cfg(not(all(desktop, not(test))))]
+            {
+                let _ = (ctrl, allow_ble_scan);
+            }
+        }
+    }
+
+    async fn read_controller_telemetry_and_peq(
+        &self,
+        ctrl: &Arc<Mm3aController>,
+        caps: &DeviceCapabilities,
+        transport_mode: &str,
+    ) -> Result<
+        (
+            Option<DeviceSnapshot>,
+            Option<StereoVuTelemetry>,
+            Option<Vec<PeqBand>>,
+        ),
+        CommandError,
+    > {
+        let fw_ver = firmware_version_for_track(caps.track);
+        let can_snap = caps.supports_hid_snapshot || caps.supports_ble_gaia_f31;
+        let hw_snap = if can_snap {
+            match ctrl.read_v2_snapshot(fw_ver).await {
+                Ok(snap) => Some(snap),
+                Err(err @ CoreError::HidCommandCollision { .. }) => return Err(err.into()),
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
+        let vu = if can_snap {
+            match ctrl.read_vu_telemetry().await {
+                Ok(telemetry) => Some(telemetry),
+                Err(err @ CoreError::HidCommandCollision { .. }) => return Err(err.into()),
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
+        if hw_snap.is_some() || vu.is_some() || !caps.supports_ble_gaia_f31 {
+            self.reset_consecutive_ble_timeouts();
+        }
+        let (prev_connected, prev_track) =
+            self.lock().map_or((false, FirmwareTrack::Stock125), |s| {
+                (s.connected, s.firmware_track)
+            });
+        // 仅在首次连机、断线重连、固件轨变化或尚未完成水合时回读硬件真实 PEQ，
+        // 正常后台/20Hz 轮询直接复用已水合缓存，避免多余 8/18 段 HID/BLE 往返。
+        let should_read_peq =
+            !prev_connected || prev_track != caps.track || !self.is_peq_bands_hydrated();
+        let hydrated_peq = if should_read_peq {
+            match ctrl.read_all_peq_bands().await {
+                Ok(raw_bands) => {
+                    self.set_peq_bands_hydrated(true);
+                    Some(normalize_display_peq_bands(raw_bands))
+                }
+                Err(err) => {
+                    self.set_peq_bands_hydrated(false);
+                    tracing::warn!(
+                        error = %err,
+                        transport_mode,
+                        track = ?caps.track,
+                        "直连控制器回读硬件 PEQ 失败，将在下次刷新重试"
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        self.log_refresh_transition(prev_connected, transport_mode, caps);
+        Ok((hw_snap, vu, hydrated_peq))
+    }
+
+    fn log_refresh_transition(
+        &self,
+        prev_connected: bool,
+        transport_mode: &str,
+        caps: &DeviceCapabilities,
+    ) {
+        let _ = self;
+        if prev_connected {
+            tracing::debug!(transport_mode, track = ?caps.track, "刷新设备快照");
+        } else {
+            tracing::info!(
+                transport_mode,
+                track = ?caps.track,
+                max_peq_bands = caps.max_peq_bands,
+                "已连接 MM3A 设备"
+            );
+        }
+    }
+
+    async fn refresh_from_controller(
+        &self,
+        ctrl: &Arc<Mm3aController>,
+        allow_native_discovery: bool,
+        allow_ble_scan: bool,
+        respect_input_switch_quiet: bool,
+    ) -> Result<StudioSnapshotDto, CommandError> {
+        // 用户刚完成输入源切换处于固件静默保护窗内时，非强制刷新直接返回缓存快照，
+        // 避免前端 150 ms 盲刷新或后台轮询插队抢锁、灌满固件 4 槽 BLE RX 队列。
+        if respect_input_switch_quiet
+            && !allow_ble_scan
+            && !ctrl.needs_capability_probe()
+            && ctrl.is_in_input_switch_quiet_window()
+            && let Ok(cached) = self.snapshot()
+            && cached.connected
+        {
+            return Ok(cached);
+        }
+
+        if allow_native_discovery {
+            self.run_native_discovery_if_available(ctrl, allow_ble_scan)
+                .await;
+        }
+        let (has_hid, has_ble) = ctrl.transport_status().await;
+        if !has_hid && !has_ble {
+            return self.transition_disconnected_if_needed();
+        }
+        let transport_mode = match (has_hid, has_ble) {
+            (true, true) => "usb_hid+ble_gaia",
+            (true, false) => "usb_hid",
+            (false, true) => "ble_gaia",
+            (false, false) => "disconnected",
+        };
+        let Some(caps) = self
+            .probe_or_reuse_controller_capabilities(ctrl, allow_native_discovery)
+            .await?
+        else {
+            return self.transition_disconnected_if_needed();
+        };
+        let (hw_snap, vu, hydrated_peq) = self
+            .read_controller_telemetry_and_peq(ctrl, &caps, transport_mode)
+            .await?;
+
+        self.apply_or_keep_snapshot(|snap| {
+            apply_refreshed_snapshot(
+                snap,
+                &RefreshedSnapshot {
+                    hw_snap: hw_snap.as_ref(),
+                    vu,
+                    transport_mode,
+                    has_hid,
+                    track: caps.track,
+                    caps: &caps,
+                    hydrated_peq: hydrated_peq.as_ref(),
+                    clear_missing_vu: true,
+                },
+            );
+        })
+    }
+
+    #[cfg(desktop)]
+    async fn refresh_from_daemon(
+        &self,
+        daemon: &mm3a_daemon::DaemonRpcBackend,
+    ) -> Result<StudioSnapshotDto, CommandError> {
+        let Ok((_rev, track, caps)) = daemon.probe().await else {
+            return self.transition_disconnected_if_needed();
+        };
+        let (prev_connected, prev_track) =
+            self.lock().map_or((false, FirmwareTrack::Stock125), |s| {
+                (s.connected, s.firmware_track)
+            });
+        let (has_hid, _has_ble) = query_daemon_transport_status(daemon).await?;
+        self.log_refresh_transition(prev_connected, "daemon_rpc", &caps);
+        let hw_snap = daemon.snapshot().await.ok().map(|(_, s)| s);
+        let vu = daemon.read_vu_telemetry().await.ok().map(|(_, v)| v);
+        let should_read_peq =
+            !prev_connected || prev_track != track || !self.is_peq_bands_hydrated();
+        let hydrated_peq = if should_read_peq {
+            match daemon.read_peq_bands().await {
+                Ok((_rev, raw_bands)) => {
+                    self.set_peq_bands_hydrated(true);
+                    Some(normalize_display_peq_bands(raw_bands))
+                }
+                Err(err) => {
+                    self.set_peq_bands_hydrated(false);
+                    tracing::warn!(
+                        error = %err,
+                        track = ?track,
+                        "通过 mm3a-daemon 回读硬件 PEQ 失败，将在下次刷新重试"
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        self.apply_or_keep_snapshot(|snap| {
+            apply_refreshed_snapshot(
+                snap,
+                &RefreshedSnapshot {
+                    hw_snap: hw_snap.as_ref(),
+                    vu,
+                    transport_mode: "daemon_rpc",
+                    has_hid,
+                    track,
+                    caps: &caps,
+                    hydrated_peq: hydrated_peq.as_ref(),
+                    clear_missing_vu: false,
+                },
+            );
+        })
+    }
+
+    pub async fn refresh_snapshot_with_ble_scan(
+        &self,
+        allow_ble_scan: bool,
+    ) -> Result<StudioSnapshotDto, CommandError> {
+        if self.is_preview_active() {
+            return self.snapshot();
+        }
+        #[cfg(feature = "dev-debug")]
+        if let Some(mock_ctrl) = self.dev_debug.mock_controller() {
+            return self
+                .refresh_from_controller(&mock_ctrl, false, allow_ble_scan, true)
+                .await;
+        }
+        #[cfg(desktop)]
+        if let Some(daemon) = &self.daemon_backend {
+            if self.probe_daemon_reachable(daemon).await {
+                return self.refresh_from_daemon(daemon).await;
+            }
+            if self.controller.is_none() {
+                return self.transition_disconnected_if_needed();
+            }
+        }
+        if let Some(ctrl) = &self.controller {
+            return self
+                .refresh_from_controller(
+                    ctrl,
+                    self.native_discovery_enabled(),
+                    allow_ble_scan,
+                    true,
+                )
+                .await;
+        }
+        self.snapshot()
+    }
+
+    /// 异步刷新并在 `revision` 发生变化时触发快照广播回调（供后台事件订阅与测试共用）。
+    #[cfg(all(unix, test))]
+    pub async fn refresh_snapshot_with_notifier(
+        &self,
+        on_snapshot_updated: Option<&SnapshotNotifier>,
+    ) -> Result<StudioSnapshotDto, CommandError> {
+        self.refresh_snapshot_with_notifier_and_ble(on_snapshot_updated, false)
+            .await
+    }
+
+    pub async fn refresh_snapshot_with_notifier_and_ble(
+        &self,
+        on_snapshot_updated: Option<&SnapshotNotifier>,
+        allow_ble_scan: bool,
+    ) -> Result<StudioSnapshotDto, CommandError> {
+        let prev_revision = self.lock()?.revision;
+        let updated = self.refresh_snapshot_with_ble_scan(allow_ble_scan).await?;
+        if updated.revision != prev_revision
+            && let Some(cb) = on_snapshot_updated
+        {
+            cb(&updated);
+        }
+        Ok(updated)
+    }
+
+    /// 面向前端主动拉取或点击「立即重试连接 / 刷新设备」：
+    /// 若存在真实后端，先清除手动预览覆写；仅执行快速非阻塞的 daemon/USB HID 探测并立即返回权威快照。
+    pub async fn refresh_snapshot_for_user_request(
+        &self,
+        on_snapshot_updated: Option<&SnapshotNotifier>,
+    ) -> Result<StudioSnapshotDto, CommandError> {
+        if (self.has_daemon_backend()
+            || self.controller.is_some()
+            || self.has_dev_mock_controller())
+            && self.is_preview_active()
+            && let Ok(mut flag) = self.preview_active.lock()
+        {
+            *flag = false;
+            self.set_peq_bands_hydrated(false);
+        }
+        self.refresh_snapshot_with_notifier_and_ble(on_snapshot_updated, false)
+            .await
+    }
+}

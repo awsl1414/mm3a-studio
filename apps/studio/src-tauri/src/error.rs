@@ -344,119 +344,106 @@ impl From<DaemonError> for CommandError {
 }
 
 impl From<CommunityError> for CommandError {
-    #[allow(clippy::too_many_lines)]
     fn from(err: CommunityError) -> Self {
         let message = err.to_string();
-        match err {
-            CommunityError::AuthRequired { .. }
-            | CommunityError::Unauthorized { .. }
-            | CommunityError::RefreshTokenChanged => Self::invalid_args(
-                message,
-                Some(json!({ "reason": "community_auth_required" })),
-            ),
-            CommunityError::PhonePasswordUnsupported => Self::invalid_args(
-                message,
-                Some(json!({ "reason": "community_phone_password_unsupported" })),
-            ),
-            CommunityError::InvalidAuthInput { field, reason } => Self::invalid_args(
-                message,
-                Some(json!({
-                    "reason": "community_invalid_args",
-                    "field": field,
-                    "detail": reason,
-                })),
-            ),
-            CommunityError::InvalidCommunityPeq { .. }
-            | CommunityError::InvalidPathSegment { .. }
-            | CommunityError::InvalidFrequencyResponse { .. } => {
-                Self::invalid_args(message, Some(json!({ "reason": "community_invalid_args" })))
-            }
-            CommunityError::Timeout { endpoint } | CommunityError::Transport { endpoint, .. } => {
-                Self::transport_io(
-                    message,
-                    Some(json!({
-                        "reason": "community_network_error",
-                        "endpoint": endpoint,
-                    })),
-                )
-            }
-            CommunityError::RateLimited {
-                endpoint,
-                retry_after_secs,
-                ..
-            } => Self::transport_io(
-                message,
-                Some(json!({
-                    "reason": "community_rate_limited",
-                    "endpoint": endpoint,
-                    "status": 429,
-                    "retryAfterSecs": retry_after_secs,
-                })),
-            ),
-            CommunityError::ServerError {
-                endpoint, status, ..
-            } => Self::transport_io(
-                message,
-                Some(json!({
-                    "reason": "community_server_error",
-                    "endpoint": endpoint,
-                    "status": status,
-                })),
-            ),
-            CommunityError::NotFound { endpoint, .. } => Self::with_details(
-                ErrorCode::ProtocolError,
-                message,
-                json!({
-                    "reason": "community_not_found",
-                    "endpoint": endpoint,
-                    "status": 404,
-                }),
-            ),
-            CommunityError::Forbidden { endpoint, .. } => Self::with_details(
-                ErrorCode::ProtocolError,
-                message,
-                json!({
-                    "reason": "community_forbidden",
-                    "endpoint": endpoint,
-                    "status": 403,
-                }),
-            ),
-            CommunityError::HttpStatus {
-                endpoint, status, ..
-            } => Self::with_details(
-                ErrorCode::ProtocolError,
-                message,
-                json!({
-                    "reason": "community_http_status",
-                    "endpoint": endpoint,
-                    "status": status,
-                }),
-            ),
-            CommunityError::Decode { endpoint, .. } => Self::with_details(
-                ErrorCode::ProtocolError,
-                message,
-                json!({
-                    "reason": "community_decode_error",
-                    "endpoint": endpoint,
-                }),
-            ),
-            CommunityError::ApiError { endpoint, code, .. } => {
-                let (err_code, reason) = map_community_api_code(code);
-                Self::with_details(
-                    err_code,
-                    message,
-                    json!({
-                        "reason": reason,
-                        "endpoint": endpoint,
-                        "apiCode": code,
-                    }),
-                )
-            }
-            CommunityError::CredentialStore { .. }
-            | CommunityError::CredentialStoreUnavailable { .. }
-            | CommunityError::ClientBuild { .. }
-            | CommunityError::SchemaSerialization { .. } => Self::internal(message),
+        if let Some(mapped) = map_community_auth_or_input(&err, &message) {
+            return mapped;
         }
+        map_community_http_or_internal(err, message)
+    }
+}
+
+fn map_community_auth_or_input(err: &CommunityError, message: &str) -> Option<CommandError> {
+    let msg = message.to_owned();
+    match err {
+        CommunityError::AuthRequired { .. }
+        | CommunityError::Unauthorized { .. }
+        | CommunityError::RefreshTokenChanged => Some(CommandError::invalid_args(
+            msg,
+            Some(json!({ "reason": "community_auth_required" })),
+        )),
+        CommunityError::PhonePasswordUnsupported => Some(CommandError::invalid_args(
+            msg,
+            Some(json!({ "reason": "community_phone_password_unsupported" })),
+        )),
+        CommunityError::InvalidAuthInput { field, reason } => Some(CommandError::invalid_args(
+            msg,
+            Some(json!({
+                "reason": "community_invalid_args",
+                "field": field,
+                "detail": reason,
+            })),
+        )),
+        CommunityError::InvalidCommunityPeq { .. }
+        | CommunityError::InvalidPathSegment { .. }
+        | CommunityError::InvalidFrequencyResponse { .. } => Some(CommandError::invalid_args(
+            msg,
+            Some(json!({ "reason": "community_invalid_args" })),
+        )),
+        _ => None,
+    }
+}
+
+fn map_community_http_or_internal(err: CommunityError, message: String) -> CommandError {
+    match err {
+        CommunityError::Timeout { endpoint } | CommunityError::Transport { endpoint, .. } => {
+            CommandError::transport_io(
+                message,
+                Some(json!({ "reason": "community_network_error", "endpoint": endpoint })),
+            )
+        }
+        CommunityError::RateLimited {
+            endpoint,
+            retry_after_secs,
+            ..
+        } => CommandError::transport_io(
+            message,
+            Some(json!({
+                "reason": "community_rate_limited",
+                "endpoint": endpoint,
+                "status": 429,
+                "retryAfterSecs": retry_after_secs,
+            })),
+        ),
+        CommunityError::ServerError {
+            endpoint, status, ..
+        } => CommandError::transport_io(
+            message,
+            Some(
+                json!({ "reason": "community_server_error", "endpoint": endpoint, "status": status }),
+            ),
+        ),
+        CommunityError::NotFound { endpoint, .. } => CommandError::with_details(
+            ErrorCode::ProtocolError,
+            message,
+            json!({ "reason": "community_not_found", "endpoint": endpoint, "status": 404 }),
+        ),
+        CommunityError::Forbidden { endpoint, .. } => CommandError::with_details(
+            ErrorCode::ProtocolError,
+            message,
+            json!({ "reason": "community_forbidden", "endpoint": endpoint, "status": 403 }),
+        ),
+        CommunityError::HttpStatus {
+            endpoint, status, ..
+        } => CommandError::with_details(
+            ErrorCode::ProtocolError,
+            message,
+            json!({ "reason": "community_http_status", "endpoint": endpoint, "status": status }),
+        ),
+        CommunityError::Decode { endpoint, .. } => CommandError::with_details(
+            ErrorCode::ProtocolError,
+            message,
+            json!({ "reason": "community_decode_error", "endpoint": endpoint }),
+        ),
+        CommunityError::ApiError { endpoint, code, .. } => {
+            let (err_code, reason) = map_community_api_code(code);
+            CommandError::with_details(
+                err_code,
+                message,
+                json!({ "reason": reason, "endpoint": endpoint, "apiCode": code }),
+            )
+        }
+        _ => CommandError::internal(message),
     }
 }
 
@@ -652,37 +639,82 @@ impl From<OtaError> for CommandError {
     }
 }
 
+fn map_core_guard_error(err: &CoreError, message: &str) -> Option<CommandError> {
+    if err.is_multipoint_ldac_conflict() {
+        return Some(CommandError::invalid_args(
+            message,
+            Some(json!({ "reason": "multipoint_ldac_mutex" })),
+        ));
+    }
+    if err.is_dangerous_action_unconfirmed() {
+        return Some(CommandError::invalid_args(
+            message,
+            Some(json!({ "reason": "dangerous_confirm_required", "cmd": "0x05" })),
+        ));
+    }
+    if err.is_debug_guard_violation() {
+        return Some(CommandError::invalid_args(
+            message,
+            Some(json!({ "reason": "acm_i2c_debug_guard" })),
+        ));
+    }
+    if err.is_acm_i2c_nack() {
+        return Some(CommandError::transport_io(
+            message,
+            Some(json!({ "reason": "acm8625s_i2c_nack" })),
+        ));
+    }
+    if err.is_ble_guard_non_bt_rejected() {
+        return Some(CommandError::transport_io(
+            message,
+            Some(json!({ "reason": "ble_guard_non_bt_rejected", "attErrorCode": "0x08" })),
+        ));
+    }
+    None
+}
+
+fn map_unsupported_track(
+    message: String,
+    feature: &'static str,
+    required: FirmwareTrack,
+    current: FirmwareTrack,
+) -> CommandError {
+    if feature.starts_with("lr_reverse_temporary")
+        && (feature.contains("纯 BLE") || feature.contains("USB HID"))
+    {
+        return CommandError::with_details(
+            ErrorCode::UnsupportedCapability,
+            message,
+            json!({
+                "reason": "lr_reverse_temporary_requires_usb",
+                "feature": "lr_reverse_temporary",
+                "requiredTrack": required,
+                "currentTrack": current,
+            }),
+        );
+    }
+    if feature == "hid_debug_only" {
+        return CommandError::with_details(
+            ErrorCode::UnsupportedCapability,
+            "免拆调试功能（HID 0x3E / ACM8625S I2C）需要 USB-C 有线连接，纯蓝牙模式下不可用",
+            json!({
+                "reason": "hid_debug_requires_usb",
+                "feature": "debug_ram_snapshot",
+                "requiredTrack": required,
+                "currentTrack": current,
+            }),
+        );
+    }
+    CommandError::unsupported_capability(normalize_core_feature_key(feature), required, current)
+}
+
 impl From<CoreError> for CommandError {
-    #[allow(clippy::too_many_lines)]
     fn from(err: CoreError) -> Self {
         let message = err.to_string();
-        if err.is_multipoint_ldac_conflict() {
-            return Self::invalid_args(message, Some(json!({ "reason": "multipoint_ldac_mutex" })));
+        if let Some(guarded) = map_core_guard_error(&err, &message) {
+            return guarded;
         }
-        if err.is_dangerous_action_unconfirmed() {
-            return Self::invalid_args(
-                message,
-                Some(json!({
-                    "reason": "dangerous_confirm_required",
-                    "cmd": "0x05",
-                })),
-            );
-        }
-        if err.is_debug_guard_violation() {
-            return Self::invalid_args(message, Some(json!({ "reason": "acm_i2c_debug_guard" })));
-        }
-        if err.is_acm_i2c_nack() {
-            return Self::transport_io(message, Some(json!({ "reason": "acm8625s_i2c_nack" })));
-        }
-        if err.is_ble_guard_non_bt_rejected() {
-            return Self::transport_io(
-                message,
-                Some(json!({
-                    "reason": "ble_guard_non_bt_rejected",
-                    "attErrorCode": "0x08",
-                })),
-            );
-        }
+        let identity_rejected = err.is_identity_rejected();
         match err {
             CoreError::HidNotConnected => Self::with_details(
                 ErrorCode::DeviceNotFound,
@@ -706,46 +738,12 @@ impl From<CoreError> for CommandError {
                 feature,
                 required,
                 current,
-            } => {
-                if feature.starts_with("lr_reverse_temporary")
-                    && (feature.contains("纯 BLE") || feature.contains("USB HID"))
-                {
-                    Self::with_details(
-                        ErrorCode::UnsupportedCapability,
-                        message,
-                        json!({
-                            "reason": "lr_reverse_temporary_requires_usb",
-                            "feature": "lr_reverse_temporary",
-                            "requiredTrack": required,
-                            "currentTrack": current,
-                        }),
-                    )
-                } else if feature == "hid_debug_only" {
-                    Self::with_details(
-                        ErrorCode::UnsupportedCapability,
-                        "免拆调试功能（HID 0x3E / ACM8625S I2C）需要 USB-C 有线连接，纯蓝牙模式下不可用",
-                        json!({
-                            "reason": "hid_debug_requires_usb",
-                            "feature": "debug_ram_snapshot",
-                            "requiredTrack": required,
-                            "currentTrack": current,
-                        }),
-                    )
-                } else {
-                    Self::unsupported_capability(
-                        normalize_core_feature_key(feature),
-                        required,
-                        current,
-                    )
-                }
-            }
+            } => map_unsupported_track(message, feature, required, current),
             CoreError::InvalidPeqBandCount { expected, actual } => Self::invalid_args(
                 message,
-                Some(json!({
-                    "reason": "peq_band_count_invalid",
-                    "actualCount": actual,
-                    "expectedCount": expected,
-                })),
+                Some(
+                    json!({ "reason": "peq_band_count_invalid", "actualCount": actual, "expectedCount": expected }),
+                ),
             ),
             CoreError::InvalidPeqBands { reason } => Self::invalid_args(
                 message,
@@ -769,14 +767,9 @@ impl From<CoreError> for CommandError {
             } => Self::with_details(
                 ErrorCode::ProtocolError,
                 message,
-                json!({
-                    "reason": "readback_mismatch",
-                    "field": field,
-                    "expected": expected,
-                    "actual": actual,
-                }),
+                json!({ "reason": "readback_mismatch", "field": field, "expected": expected, "actual": actual }),
             ),
-            CoreError::Transport(_) if err.is_identity_rejected() => Self::with_details(
+            CoreError::Transport(_) if identity_rejected => Self::with_details(
                 ErrorCode::IdentityRejected,
                 message,
                 json!({ "reason": "identity_rejected" }),
@@ -803,97 +796,92 @@ impl From<CoreError> for CommandError {
     }
 }
 
+fn storage_err_details(reason: &str, storage_code: &str, extra: &Value) -> Value {
+    let mut obj = extra.as_object().cloned().unwrap_or_default();
+    obj.insert("reason".to_owned(), json!(reason));
+    obj.insert("storageCode".to_owned(), json!(storage_code));
+    Value::Object(obj)
+}
+
 impl From<StorageError> for CommandError {
-    #[allow(clippy::too_many_lines)]
     fn from(err: StorageError) -> Self {
         let message = err.to_string();
-        let storage_code = err.code().as_str();
+        let sc = err.code().as_str();
         match err {
             StorageError::BlobTooLarge { actual, max } => Self::invalid_args(
                 message,
-                Some(json!({
-                    "reason": "storage_blob_too_large",
-                    "storageCode": storage_code,
-                    "actualBytes": actual,
-                    "maxBytes": max,
-                })),
+                Some(storage_err_details(
+                    "storage_blob_too_large",
+                    sc,
+                    &json!({ "actualBytes": actual, "maxBytes": max }),
+                )),
             ),
             StorageError::InvalidMime { reason } => Self::invalid_args(
                 message,
-                Some(json!({
-                    "reason": "storage_invalid_mime",
-                    "storageCode": storage_code,
-                    "detail": reason,
-                })),
+                Some(storage_err_details(
+                    "storage_invalid_mime",
+                    sc,
+                    &json!({ "detail": reason }),
+                )),
             ),
             StorageError::SecretLeakBlocked { rule } => Self::invalid_args(
                 message,
-                Some(json!({
-                    "reason": "storage_secret_leak_blocked",
-                    "storageCode": storage_code,
-                    "rule": rule,
-                })),
+                Some(storage_err_details(
+                    "storage_secret_leak_blocked",
+                    sc,
+                    &json!({ "rule": rule }),
+                )),
             ),
             StorageError::NotFound { entity, key } => Self::invalid_args(
                 message,
-                Some(json!({
-                    "reason": "storage_not_found",
-                    "storageCode": storage_code,
-                    "entity": entity,
-                    "key": key,
-                })),
+                Some(storage_err_details(
+                    "storage_not_found",
+                    sc,
+                    &json!({ "entity": entity, "key": key }),
+                )),
             ),
             StorageError::InvalidInput { field, reason } => Self::invalid_args(
                 message,
-                Some(json!({
-                    "reason": "storage_invalid_input",
-                    "storageCode": storage_code,
-                    "field": field,
-                    "detail": reason,
-                })),
+                Some(storage_err_details(
+                    "storage_invalid_input",
+                    sc,
+                    &json!({ "field": field, "detail": reason }),
+                )),
             ),
             StorageError::UnsupportedSchemaVersion { found, supported } => Self::invalid_args(
                 message,
-                Some(json!({
-                    "reason": "storage_unsupported_schema",
-                    "storageCode": storage_code,
-                    "foundVersion": found,
-                    "supportedVersion": supported,
-                })),
+                Some(storage_err_details(
+                    "storage_unsupported_schema",
+                    sc,
+                    &json!({ "foundVersion": found, "supportedVersion": supported }),
+                )),
             ),
             StorageError::Serialization { context, .. } => Self::invalid_args(
                 message,
-                Some(json!({
-                    "reason": "storage_serialization_failed",
-                    "storageCode": storage_code,
-                    "context": context,
-                })),
+                Some(storage_err_details(
+                    "storage_serialization_failed",
+                    sc,
+                    &json!({ "context": context }),
+                )),
             ),
             StorageError::UnsafePath { reason } => Self::invalid_args(
                 message,
-                Some(json!({
-                    "reason": "storage_path_unsafe",
-                    "storageCode": storage_code,
-                    "detail": reason,
-                })),
+                Some(storage_err_details(
+                    "storage_path_unsafe",
+                    sc,
+                    &json!({ "detail": reason }),
+                )),
             ),
             StorageError::Busy { attempts, .. } => Self::with_details(
                 ErrorCode::InternalError,
                 message,
-                json!({
-                    "reason": "storage_busy",
-                    "storageCode": storage_code,
-                    "attempts": attempts,
-                }),
+                storage_err_details("storage_busy", sc, &json!({ "attempts": attempts })),
             ),
             StorageError::CorruptDatabase { .. } | StorageError::MigrationFailed { .. } => {
                 Self::with_details(
                     ErrorCode::InternalError,
                     message,
-                    json!({
-                        "reason": "storage_corrupt",
-                        "storageCode": storage_code,
-                    }),
+                    storage_err_details("storage_corrupt", sc, &json!({})),
                 )
             }
             StorageError::Io { .. }
@@ -902,10 +890,7 @@ impl From<StorageError> for CommandError {
             | StorageError::LockPoisoned { .. } => Self::with_details(
                 ErrorCode::InternalError,
                 message,
-                json!({
-                    "reason": "storage_io",
-                    "storageCode": storage_code,
-                }),
+                storage_err_details("storage_io", sc, &json!({})),
             ),
         }
     }

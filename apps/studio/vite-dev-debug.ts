@@ -2,6 +2,16 @@ import { readFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { resolve } from 'node:path';
 import type { Plugin } from 'vite';
+import {
+  MAX_REDACTION_DEPTH,
+  REDACTED_PLACEHOLDER,
+  redactSensitive,
+  SECRET_TEXT_PATTERNS,
+  scrubSensitiveText,
+} from './src/lib/dev/redact.ts';
+
+export { MAX_REDACTION_DEPTH, redactSensitive, scrubSensitiveText };
+export const REDACTED_VALUE = REDACTED_PLACEHOLDER;
 
 export const DEV_BRIDGE_PREFIX = '/__mm3a_dev';
 export const DEV_DEBUG_PREFIX = '/__mm3a_debug';
@@ -10,86 +20,13 @@ export const DEV_BRIDGE_VERSION = '1.0.0';
 export const DEFAULT_MAX_EVENTS = 500;
 export const DEFAULT_MAX_BODY_BYTES = 256 * 1024;
 export const DEFAULT_EVENTS_LIMIT = 100;
-export const MAX_REDACTION_DEPTH = 32;
 export const MAX_SNAPSHOT_HISTORY = 20;
 export const MAX_PENDING_COMMANDS = 100;
 export const DEFAULT_MAX_DIFF_ENTRIES = 200;
 export const BOOT_HINT_STORAGE_KEY = 'mm3a-studio:boot-hint';
-export const REDACTED_VALUE = '[REDACTED]';
 
 const VALID_WINDOWS = new Set(['main', 'popover', 'mascot']);
 const VALID_EVENT_KINDS = new Set(['ipc', 'event', 'console', 'error']);
-
-const EXACT_REDACTED_KEYS = new Set([
-  'secret',
-  'password',
-  'passwd',
-  'code',
-  'token',
-  'authorization',
-  'access_token',
-  'accesstoken',
-  'refresh_token',
-  'refreshtoken',
-  'client_secret',
-  'clientsecret',
-  'id_token',
-  'idtoken',
-  'api_key',
-  'apikey',
-  'auth_token',
-  'authtoken',
-  'bearer',
-  'credential',
-  'credentials',
-  'private_key',
-  'privatekey',
-  'cookie',
-  'set-cookie',
-  'otp',
-  'pin',
-  'verifycode',
-  'verify_code',
-  'emailcode',
-  'email_code',
-]);
-
-const SAFE_DIAGNOSTIC_CODE_KEYS = new Set([
-  'errorcode',
-  'error_code',
-  'statuscode',
-  'status_code',
-  'exitcode',
-  'exit_code',
-  'apicode',
-  'api_code',
-  'avatarerrorcode',
-  'avatar_error_code',
-  'activesourcecode',
-  'active_source_code',
-  'btstatecode',
-  'bt_state_code',
-  'btcodeccode',
-  'bt_codec_code',
-]);
-
-const SENSITIVE_KEY_PATTERN =
-  /(?:api[_-]?key|private[_-]?key|secret|password|passwd|token|authorization|bearer|credential)/i;
-const SENSITIVE_SUFFIX_PATTERN = /(secret|password|passwd|token|code)$/i;
-
-interface SecretPatternSpec {
-  id: string;
-  regex: RegExp;
-}
-
-const SECRET_TEXT_PATTERNS: readonly SecretPatternSpec[] = [
-  { id: 'bearer-header', regex: /\bBearer\s+[^\s'",;\]}]+/gi },
-  { id: 'openai-proj-key', regex: /\bsk-proj-[A-Za-z0-9_-]{6,}/g },
-  { id: 'anthropic-key', regex: /\bsk-ant-[A-Za-z0-9_-]{6,}/g },
-  { id: 'openai-legacy-key', regex: /\bsk-[A-Za-z0-9_-]{6,}/g },
-  { id: 'google-api-key', regex: /\bAIzaSy[A-Za-z0-9_-]{6,}/g },
-  { id: 'github-pat', regex: /\bgh[pousr]_[A-Za-z0-9]{10,}/g },
-];
 
 export const DEV_LAB_SCENARIO_PRESETS: Readonly<Record<string, Readonly<Record<string, unknown>>>> =
   {
@@ -299,50 +236,6 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-const STRUCTURED_ERROR_CODE_PATTERN = /^[A-Z][A-Z0-9_]{2,}$/;
-
-function isStructuredErrorCodeEntry(
-  key: string,
-  parentObj: Record<string, unknown> | undefined,
-): boolean {
-  if (!parentObj || key.trim().toLowerCase() !== 'code') {
-    return false;
-  }
-  return (
-    typeof parentObj.code === 'string' &&
-    typeof parentObj.message === 'string' &&
-    STRUCTURED_ERROR_CODE_PATTERN.test(parentObj.code)
-  );
-}
-
-function shouldRedactKey(key: string, parentObj?: Record<string, unknown>): boolean {
-  const normalized = key.trim().toLowerCase();
-  if (!normalized) return false;
-  if (isStructuredErrorCodeEntry(normalized, parentObj)) {
-    return false;
-  }
-  if (EXACT_REDACTED_KEYS.has(normalized)) {
-    return true;
-  }
-  if (SAFE_DIAGNOSTIC_CODE_KEYS.has(normalized)) {
-    return false;
-  }
-  if (SENSITIVE_KEY_PATTERN.test(normalized)) {
-    return true;
-  }
-  return SENSITIVE_SUFFIX_PATTERN.test(normalized);
-}
-
-/** 清洗字符串内嵌的明文凭据前缀（Bearer / sk-* / AIzaSy* / ghp_*），确保响应永不回传明文密钥。 */
-export function scrubSensitiveText(input: string): string {
-  let out = input;
-  for (const spec of SECRET_TEXT_PATTERNS) {
-    spec.regex.lastIndex = 0;
-    out = out.replace(spec.regex, REDACTED_VALUE);
-  }
-  return out;
-}
-
 function detectSecretHitsInValue(
   value: unknown,
   path: string,
@@ -439,41 +332,6 @@ function assertLocalRequestOrigin(req: IncomingMessage): void {
         `Cross-origin host mismatch rejected by dev bridge: ${originStr}`,
       );
     }
-  }
-}
-
-export function redactSensitive(
-  value: unknown,
-  seen: WeakSet<object> = new WeakSet(),
-  depth = 0,
-): unknown {
-  if (depth > MAX_REDACTION_DEPTH) {
-    return '[MAX_DEPTH]';
-  }
-  if (typeof value === 'string') {
-    return scrubSensitiveText(value);
-  }
-  if (value === null || typeof value !== 'object') {
-    return value;
-  }
-  if (seen.has(value)) {
-    return '[CIRCULAR]';
-  }
-  seen.add(value);
-  try {
-    if (Array.isArray(value)) {
-      return value.map((item) => redactSensitive(item, seen, depth + 1));
-    }
-    const record = value as Record<string, unknown>;
-    const out: Record<string, unknown> = {};
-    for (const [key, entry] of Object.entries(record)) {
-      out[key] = shouldRedactKey(key, record)
-        ? REDACTED_VALUE
-        : redactSensitive(entry, seen, depth + 1);
-    }
-    return out;
-  } finally {
-    seen.delete(value);
   }
 }
 

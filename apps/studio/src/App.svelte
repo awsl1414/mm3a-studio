@@ -742,26 +742,3 @@ $effect(() => {
     {/if}
   </div>
 {/if}
-
-{#if import.meta.env.DEV || __MM3A_DEV_BUNDLE__}
-  <!-- 开发态或显式 dev bundle 调试抽屉触发徽章（独立定位，绝不占正常文档流，默认生产构建 0 字节树摇） -->
-  <button
-    type="button"
-    data-testid="dev-lab-trigger"
-    aria-label="Toggle Studio Dev Lab (Cmd/Ctrl+Shift+D)"
-    title="Dev Lab (⌘⇧D / Ctrl+Shift+D)"
-    onclick={() => shell.toggleDevDrawer()}
-    class={`studio-focus-ring fixed right-3 z-40 rounded-full border border-studio-border/80 bg-studio-surface/95 px-2.5 py-1 font-mono text-[10px] font-bold tracking-wider text-studio-muted shadow-sm transition-colors hover:border-accent-cyan/60 hover:text-accent-cyan ${
-      shell.isMobileShell ? 'bottom-[86px]' : 'bottom-3'
-    }`}
-  >
-    DEV
-  </button>
-
-  {#if shell.devDrawerOpen && shell.devDrawerComponent}
-    <shell.devDrawerComponent
-      open={shell.devDrawerOpen}
-      onClose={() => (shell.devDrawerOpen = false)}
-    />
-  {/if}
-{/if}
