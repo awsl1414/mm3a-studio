@@ -3,7 +3,8 @@
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::backup::Backup;
 use rusqlite::{Connection, TransactionBehavior};
@@ -13,6 +14,7 @@ use crate::error::{StorageError, StorageResult, is_sqlite_busy, is_sqlite_corrup
 use crate::paths::DB_FILE_NAME;
 
 static BACKUP_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+static BUSY_JITTER_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// 当前引擎支持的最高 Schema 版本号。
 pub const LATEST_SCHEMA_VERSION: u32 = 1;
@@ -22,6 +24,12 @@ pub const MAX_MIGRATION_BACKUPS: usize = 2;
 pub const DEFAULT_BUSY_TIMEOUT_MS: u32 = 5_000;
 /// 默认页面缓存大小（负值表示 KiB，`-8000` 约 8 MB）。
 pub const DEFAULT_CACHE_SIZE_KIB: i32 = -8_000;
+/// 并发打开、PRAGMA 初始化、迁移与启动体检遇到 `SQLITE_BUSY` / `SQLITE_LOCKED` 时的有界退避序列（毫秒）。
+///
+/// 即使已先设置 `PRAGMA busy_timeout`，多个连接同时将新库从 `DELETE` 切换至 `WAL`
+/// 或在共享锁下升级 `BEGIN IMMEDIATE` 时，SQLite 为避免死锁会立即返回 `SQLITE_BUSY`
+/// 而不等待 `busy_timeout`；此处叠加带抖动指数退避以消除启动期并发竞态。
+const OPEN_BUSY_RETRY_BACKOFF_MS: [u64; 7] = [15, 30, 60, 120, 200, 320, 500];
 
 /// v1 核心业务 Schema（8 张 `STRICT` 表与查询索引）。
 const MIGRATION_V1_SQL: &str = r#"
@@ -180,15 +188,22 @@ pub fn apply_connection_pragmas(conn: &Connection, is_in_memory: bool) -> Storag
     conn.pragma_update(None, "busy_timeout", DEFAULT_BUSY_TIMEOUT_MS)
         .map_err(|err| StorageError::from_sqlite("pragma busy_timeout", err))?;
 
-    let journal_mode: String = conn
-        .pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))
-        .map_err(|err| StorageError::from_sqlite("pragma journal_mode", err))?;
-
-    if !is_in_memory && !journal_mode.eq_ignore_ascii_case("wal") {
-        return Err(StorageError::MigrationFailed {
-            target_version: LATEST_SCHEMA_VERSION,
-            detail: format!("磁盘数据库启用 WAL 模式失败，SQLite 返回 `{journal_mode}`"),
-        });
+    if !is_in_memory {
+        // 先读取当前日志模式；已处于 WAL 时跳过写头操作，降低多连接并发打开时的锁升级争用。
+        let current_mode: String = conn
+            .pragma_query_value(None, "journal_mode", |row| row.get(0))
+            .map_err(|err| StorageError::from_sqlite("query journal_mode", err))?;
+        if !current_mode.eq_ignore_ascii_case("wal") {
+            let journal_mode: String = conn
+                .pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))
+                .map_err(|err| StorageError::from_sqlite("pragma journal_mode", err))?;
+            if !journal_mode.eq_ignore_ascii_case("wal") {
+                return Err(StorageError::MigrationFailed {
+                    target_version: LATEST_SCHEMA_VERSION,
+                    detail: format!("磁盘数据库启用 WAL 模式失败，SQLite 返回 `{journal_mode}`"),
+                });
+            }
+        }
     }
 
     conn.pragma_update(None, "synchronous", "NORMAL")
@@ -327,12 +342,79 @@ fn map_migration_err(target_version: u32, err: &rusqlite::Error) -> StorageError
     }
 }
 
+fn busy_backoff_delay(base_ms: u64) -> Duration {
+    let seq = BUSY_JITTER_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = u64::from(std::process::id());
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |dur| u64::from(dur.subsec_nanos()));
+    let spread = (base_ms / 2).max(5);
+    let jitter = seq.wrapping_mul(31).wrapping_add(pid).wrapping_add(nanos) % spread;
+    Duration::from_millis(base_ms.saturating_add(jitter))
+}
+
+/// 针对打开、PRAGMA 初始化、迁移事务与启动 `quick_check` 的有界指数退避重试。
+///
+/// 仅在 `StorageError::Busy`（涵盖 `SQLITE_BUSY` / `SQLITE_LOCKED`）时退避重试，
+/// 严格透传 `CorruptDatabase`、`UnsupportedSchemaVersion` 与其他致命错误。
+fn retry_open_on_busy<T, F>(mut op: F) -> StorageResult<T>
+where
+    F: FnMut() -> StorageResult<T>,
+{
+    let max_attempts = OPEN_BUSY_RETRY_BACKOFF_MS.len() + 1;
+    let max_attempts_u8 = u8::try_from(max_attempts).unwrap_or(u8::MAX);
+    for attempt in 0..max_attempts {
+        match op() {
+            Ok(val) => return Ok(val),
+            Err(StorageError::Busy { detail, .. }) => {
+                if let Some(&base_ms) = OPEN_BUSY_RETRY_BACKOFF_MS.get(attempt) {
+                    thread::sleep(busy_backoff_delay(base_ms));
+                    continue;
+                }
+                return Err(StorageError::Busy {
+                    attempts: max_attempts_u8,
+                    detail,
+                });
+            }
+            Err(err) => return Err(err),
+        }
+    }
+
+    Err(StorageError::Busy {
+        attempts: max_attempts_u8,
+        detail: "SQLITE_BUSY open/migrate retry loop exhausted".to_owned(),
+    })
+}
+
+/// 打开磁盘 SQLite 文件并执行 PRAGMA 初始化、顺序迁移与启动一致性体检（单层有界 `BUSY` 重试）。
+pub(crate) fn open_disk_and_migrate(
+    db_path: &Path,
+) -> StorageResult<(Connection, MigrationReport)> {
+    let mut backup_path = None;
+    retry_open_on_busy(|| {
+        let mut conn = Connection::open(db_path)
+            .map_err(|err| StorageError::from_sqlite("open disk sqlite database", err))?;
+        let report = open_and_migrate_once(&mut conn, Some(db_path), &mut backup_path)?;
+        Ok((conn, report))
+    })
+}
+
 /// 执行 `PRAGMA user_version` 显式顺序迁移与启动一致性体检。
 ///
-/// 当发现 `user_version > LATEST_SCHEMA_VERSION` 时，严格 Fail-Closed 拒绝降级。
+/// 当发现 `user_version > LATEST_SCHEMA_VERSION` 时，严格 Fail-Closed 拒绝降级；
+/// 对并发启动期的 `SQLITE_BUSY` / `SQLITE_LOCKED` 执行单层有界指数退避重试。
 pub fn open_and_migrate(
     conn: &mut Connection,
     db_path: Option<&Path>,
+) -> StorageResult<MigrationReport> {
+    let mut backup_path = None;
+    retry_open_on_busy(|| open_and_migrate_once(conn, db_path, &mut backup_path))
+}
+
+fn open_and_migrate_once(
+    conn: &mut Connection,
+    db_path: Option<&Path>,
+    backup_path: &mut Option<PathBuf>,
 ) -> StorageResult<MigrationReport> {
     apply_connection_pragmas(conn, db_path.is_none())?;
     let current_ver = read_user_version(conn)?;
@@ -344,17 +426,17 @@ pub fn open_and_migrate(
         });
     }
 
-    let mut backup_path = None;
     if current_ver < LATEST_SCHEMA_VERSION {
         if let Some(path) = db_path
             && current_ver > 0
+            && backup_path.is_none()
             && let Some(parent) = path.parent()
         {
             let next_ver = current_ver + 1;
             let target = parent.join(format!("{DB_FILE_NAME}.pre-v{next_ver}.bak"));
             backup_database_to(conn, &target)?;
             prune_old_migration_backups(parent, MAX_MIGRATION_BACKUPS)?;
-            backup_path = Some(target);
+            *backup_path = Some(target);
         }
 
         for &(target_ver, sql) in MIGRATIONS {
@@ -391,7 +473,7 @@ pub fn open_and_migrate(
     Ok(MigrationReport {
         previous_version: current_ver,
         current_version: read_user_version(conn)?,
-        backup_path,
+        backup_path: backup_path.clone(),
     })
 }
 
@@ -428,4 +510,89 @@ fn prune_old_migration_backups(dir: &Path, keep: usize) -> StorageResult<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Barrier};
+
+    use super::*;
+
+    #[test]
+    fn retry_open_on_busy_retries_until_success_and_reports_exact_attempts_on_exhaustion() {
+        let mut calls = 0_usize;
+        let value = retry_open_on_busy(|| {
+            calls += 1;
+            if calls < 3 {
+                Err(StorageError::Busy {
+                    attempts: 1,
+                    detail: "simulated wal race".to_owned(),
+                })
+            } else {
+                Ok("ok")
+            }
+        })
+        .expect("transient busy must recover");
+        assert_eq!(value, "ok");
+        assert_eq!(calls, 3);
+
+        let mut exhausted = 0_usize;
+        let err = retry_open_on_busy::<(), _>(|| {
+            exhausted += 1;
+            Err(StorageError::Busy {
+                attempts: 1,
+                detail: "persistent lock".to_owned(),
+            })
+        })
+        .expect_err("persistent busy must fail after cap");
+        let expected = u8::try_from(OPEN_BUSY_RETRY_BACKOFF_MS.len() + 1).expect("fits u8");
+        assert_eq!(usize::from(expected), exhausted);
+        assert!(matches!(err, StorageError::Busy { attempts, .. } if attempts == expected));
+
+        let mut non_busy = 0_usize;
+        let err = retry_open_on_busy::<(), _>(|| {
+            non_busy += 1;
+            Err(StorageError::CorruptDatabase {
+                detail: "corrupt page".to_owned(),
+            })
+        })
+        .expect_err("non-busy error must not retry");
+        assert_eq!(non_busy, 1);
+        assert!(matches!(err, StorageError::CorruptDatabase { .. }));
+    }
+
+    #[test]
+    fn open_disk_and_migrate_handles_barrier_synchronized_concurrent_wal_bootstrap() {
+        let dir = std::env::temp_dir().join(format!(
+            "mm3a-migrations-barrier-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let db_path = dir.join(DB_FILE_NAME);
+
+        let workers = 8_usize;
+        let barrier = Arc::new(Barrier::new(workers));
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            let p = db_path.clone();
+            let b = Arc::clone(&barrier);
+            handles.push(thread::spawn(move || {
+                b.wait();
+                let (conn, report) =
+                    open_disk_and_migrate(&p).expect("concurrent open_disk_and_migrate must pass");
+                assert_eq!(report.current_version, LATEST_SCHEMA_VERSION);
+                let diag = read_pragma_diagnostics(&conn).expect("read pragmas");
+                assert_eq!(diag.busy_timeout_ms, i64::from(DEFAULT_BUSY_TIMEOUT_MS));
+                assert_eq!(diag.journal_mode.to_ascii_lowercase(), "wal");
+            }));
+        }
+        for handle in handles {
+            handle.join().expect("join barrier worker");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

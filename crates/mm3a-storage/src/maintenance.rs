@@ -234,20 +234,11 @@ fn normalize_app_version(raw: &str) -> String {
 ///
 /// 发现更高 Schema 版本（`UnsupportedSchemaVersion`）时严格 Fail-Closed 向上返回，绝不误判为坏库。
 fn open_and_recover_if_corrupt(db_path: &Path) -> StorageResult<(Connection, bool)> {
-    let first_attempt = (|| -> StorageResult<Connection> {
-        let mut conn = Connection::open(db_path)
-            .map_err(|err| StorageError::from_sqlite("open disk sqlite database", err))?;
-        migrations::open_and_migrate(&mut conn, Some(db_path))?;
-        Ok(conn)
-    })();
-
-    match first_attempt {
-        Ok(conn) => Ok((conn, false)),
+    match migrations::open_disk_and_migrate(db_path) {
+        Ok((conn, _)) => Ok((conn, false)),
         Err(StorageError::CorruptDatabase { .. }) if db_path.exists() => {
             quarantine_corrupt_database_files(db_path)?;
-            let mut fresh_conn = Connection::open(db_path)
-                .map_err(|err| StorageError::from_sqlite("recreate sqlite database", err))?;
-            migrations::open_and_migrate(&mut fresh_conn, Some(db_path))?;
+            let (fresh_conn, _) = migrations::open_disk_and_migrate(db_path)?;
             Ok((fresh_conn, true))
         }
         Err(err) => Err(err),

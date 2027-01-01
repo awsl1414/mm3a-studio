@@ -117,9 +117,7 @@ impl StorageEngine {
     pub fn open(paths: StoragePaths) -> StorageResult<Self> {
         paths.ensure_dirs()?;
         let db_path = paths.db_path();
-        let mut conn = Connection::open(&db_path)
-            .map_err(|err| StorageError::from_sqlite("open disk sqlite database", err))?;
-        migrations::open_and_migrate(&mut conn, Some(&db_path))?;
+        let (conn, _) = migrations::open_disk_and_migrate(&db_path)?;
 
         let blobs = BlobBackend::disk(paths.blobs_dir());
         Ok(Self {
