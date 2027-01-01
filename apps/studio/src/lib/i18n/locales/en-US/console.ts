@@ -35,6 +35,8 @@ export const consoleMessages = {
     v2LiteUacBody:
       'v2-lite supports OS volume keys and the physical knob. Upgrade to v2-full to unlock the in-app master volume slider and mute toggle.',
     upgradeToV2Full: 'Upgrade v2-full',
+    legacyV2FineVolumeHint:
+      '16-step legacy firmware · Reflash latest v2 to unlock 0–100 fine volume →',
     masterVolumeLabel: 'Master Volume',
     masterVolumeAriaLabel: 'Master volume',
     volumeModeAriaLabel: 'Select volume control mode: absolute or relative',

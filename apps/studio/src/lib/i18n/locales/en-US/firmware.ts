@@ -84,6 +84,18 @@ export const firmware = {
       'Running automatically in safe stock compatibility mode. Check for app updates for full support.',
     fillCachedBaselineButton: 'Use Cached Baseline',
   },
+  upgradeHint: {
+    updateAvailableBadge: 'Update',
+    legacyV2Title: (target: string) => `Newer ${target} build available`,
+    legacyV2Body: (current: string, target: string) =>
+      `Your speaker is running an earlier ${current} build (16-step volume). Rebuilding and flashing the latest ${target} unlocks 0–100 fine volume (0.5 dB/step) and the latest anti-pop fixes.`,
+    sameTrackV2Title: 'Same-track reflash',
+    sameTrackV2Body: (target: string) =>
+      `Your speaker already runs ${target}. Re-generating and flashing the same track is supported when applying new patch fixes or changing advanced build options (such as the silent prompt pack); otherwise no reflash is needed.`,
+    sameTrackStockTitle: 'Same-version notice',
+    sameTrackStockBody:
+      'Your speaker is already on stock 1.2.5. Reflashing is normally unnecessary unless verifying firmware integrity.',
+  },
   builder: {
     title: 'Offline Build',
     subtitle: 'Build a verified target image offline from official 1.2.5 baseline',

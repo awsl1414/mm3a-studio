@@ -77,6 +77,18 @@ export const firmware = {
     newerDeviceStockBody: '已自动以原厂安全兼容模式运行；建议检查应用更新以获取完整适配。',
     fillCachedBaselineButton: '填入已缓存基线',
   },
+  upgradeHint: {
+    updateAvailableBadge: '可升级',
+    legacyV2Title: (target: string) => `可升级至新版 ${target}`,
+    legacyV2Body: (current: string, target: string) =>
+      `检测到音箱正在运行旧版 ${current} 固件（16 档音量）。重新生成并覆盖刷入新版 ${target}，即可解锁 0–100 精细音量（0.5 dB/格）与最新防爆音修复。`,
+    sameTrackV2Title: '同轨道重刷提示',
+    sameTrackV2Body: (target: string) =>
+      `音箱当前已运行 ${target} 固件。如需获取新发布的补丁修复，或变更高级合成选项（例如静音提示音包），可直接重新生成镜像并覆盖升级；若只是日常使用则无需重复刷写。`,
+    sameTrackStockTitle: '同版本提示',
+    sameTrackStockBody:
+      '音箱当前已是原厂 1.2.5 固件。通常无需重复刷写；仅在排查固件完整性时才需覆盖重刷。',
+  },
   builder: {
     title: '离线构建',
     subtitle: '基于官方 1.2.5 本地基线离线构建目标固件',

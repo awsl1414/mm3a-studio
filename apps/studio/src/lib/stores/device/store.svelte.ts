@@ -168,6 +168,7 @@ export class DeviceStore extends DeviceActionDelegates {
   canSwitchInput = $derived(this.flags.canSwitchInput);
   canControlMasterVolume = $derived(this.flags.canControlMasterVolume);
   isV2LiteUacVolumeOnly = $derived(this.flags.isV2LiteUacVolumeOnly);
+  showLegacyV2VolumeHint = $derived(this.flags.showLegacyV2VolumeHint);
   canControlAutoSleep = $derived(this.flags.canControlAutoSleep);
   canControlOffTimer = $derived(this.flags.canControlOffTimer);
   isPureBleConnection = $derived(this.flags.isPureBleConnection);

@@ -609,6 +609,17 @@ export const FAQ_ITEMS: readonly FaqItem[] = [
     },
   },
   {
+    id: 'same-track-reflash',
+    question: {
+      zh: '已经刷了 v2 固件（但音量仍是 16 档），可以直接覆盖重刷同版本轨道吗？',
+      en: 'Already on v2 (still showing 16-step volume)—can I reflash the same track to update?',
+    },
+    answer: {
+      zh: '可以。升级向导会自动识别旧版 v2 固件并提示可升级。直接重新生成并覆盖刷入新版同轨道（如 v2-full → v2-full），即可解锁 0–100 精细音量（0.5 dB/格）与最新防爆音修复，也适用于修改静音提示音包等合成选项。若已更新到最新版，日常使用无需重复刷写。',
+      en: 'Yes. The update wizard automatically detects earlier v2 builds and highlights that a newer build is available. Simply rebuild and flash the same track (e.g. v2-full → v2-full) to unlock 0–100 fine volume (0.5 dB/step) and the latest anti-pop fixes, or to change baked-in options like the silent prompt pack. Once up to date, no reflash is needed for everyday use.',
+    },
+  },
+  {
     id: 'ble-ota-usb',
     question: {
       zh: '纯蓝牙无线升级和回滚原厂安全吗？为什么必须拔掉 USB-C 线？',

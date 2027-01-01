@@ -1,3 +1,4 @@
+import { PEQ_LIMITS } from '../../constants';
 import {
   type ExtendedPlatformCapabilities,
   parsePreviewPlatformQuery,
@@ -18,6 +19,7 @@ export interface DerivedDeviceFlags {
   canSwitchInput: boolean;
   canControlMasterVolume: boolean;
   isV2LiteUacVolumeOnly: boolean;
+  showLegacyV2VolumeHint: boolean;
   canControlAutoSleep: boolean;
   canControlOffTimer: boolean;
   isPureBleConnection: boolean;
@@ -102,6 +104,10 @@ export function deriveDeviceFlags(snapshot: StudioSnapshotDto): DerivedDeviceFla
       caps.supports_uac_master_vol &&
       !caps.supports_hid_master_vol &&
       !caps.supports_ble_gaia_f31,
+    showLegacyV2VolumeHint:
+      isOnline &&
+      caps.supports_hid_master_vol &&
+      snapshot.masterVolumeMax < PEQ_LIMITS.MASTER_VOL_MAX_FINE,
     canControlAutoSleep: canMutate && (caps.supports_hid_auto_sleep || caps.supports_ble_gaia_f31),
     canControlOffTimer,
     isPureBleConnection,

@@ -33,6 +33,7 @@ export const consoleMessages = {
     v2LiteUacBody:
       'v2-lite 支持系统音量键与音箱旋钮联动调节；升级至 v2-full 固件可解锁应用内主音量滑块与静音开关。',
     upgradeToV2Full: '升级 v2-full',
+    legacyV2FineVolumeHint: '当前固件为 16 档步进 · 重刷新版 v2 固件可解锁 0–100 精细调节 →',
     masterVolumeLabel: '主音量',
     masterVolumeAriaLabel: '主音量',
     volumeModeAriaLabel: '选择音量调节模式：绝对或相对',

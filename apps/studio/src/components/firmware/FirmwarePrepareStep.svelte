@@ -21,7 +21,10 @@ import {
 } from '../../lib/i18n/ota-formatter';
 import { deviceStore, otaStore } from '../../lib/stores';
 import {
+  deriveOtaTargetUpgradeNotice,
+  firmwareTrackToOtaTarget,
   isFirmwareVersionGreater,
+  isLegacyV2VolumeDevice,
   OFFICIAL_BASELINE_VERSION,
   OTA_TARGET_PROFILE_IDS,
   type OtaTargetProfile,
@@ -98,6 +101,24 @@ let showNewerDeviceStockBanner = $derived(
   deviceStore.snapshot.connected &&
     deviceStore.snapshot.firmwareTrack === 'Stock125' &&
     isFirmwareVersionGreater(deviceStore.snapshot.firmwareVersion, OFFICIAL_BASELINE_VERSION),
+);
+let installedTargetProfile = $derived(
+  deviceStore.snapshot.connected
+    ? firmwareTrackToOtaTarget(deviceStore.snapshot.firmwareTrack)
+    : null,
+);
+let isLegacyV2Device = $derived(isLegacyV2VolumeDevice(deviceStore.snapshot));
+let currentTrackDisplayLabel = $derived(
+  m.common.firmwareTracks[deviceStore.snapshot.firmwareTrack].label,
+);
+let upgradeNoticeKind = $derived(
+  deriveOtaTargetUpgradeNotice({
+    connected: deviceStore.snapshot.connected,
+    firmwareTrack: deviceStore.snapshot.firmwareTrack,
+    firmwareVersion: deviceStore.snapshot.firmwareVersion,
+    masterVolumeMax: deviceStore.snapshot.masterVolumeMax,
+    selectedTarget: otaStore.selectedTarget,
+  }),
 );
 let fotErrorMessage = $derived(
   otaStore.fotCheck?.errorCode
@@ -209,20 +230,30 @@ function switchToImportMode(): void {
   >
     {#snippet renderItem(profile, selected, itemDisabled)}
       <div class="mb-1.5 flex w-full items-center justify-between gap-2">
-        <span class={`text-xs font-bold ${itemDisabled ? 'text-studio-disabled' : 'text-studio-ink'}`}>
+        <span class={`truncate text-xs font-bold ${itemDisabled ? 'text-studio-disabled' : 'text-studio-ink'}`}>
           {profile.title}
         </span>
-        <span
-          class={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${
-            itemDisabled
-              ? 'border-studio-border-soft bg-studio-bg/60 text-studio-disabled'
-              : selected
-                ? 'border-accent-amber/45 bg-accent-amber/15 text-accent-amber'
-                : 'border-[var(--studio-card-border)] bg-studio-bg text-accent-cyan'
-          }`}
-        >
-          {profile.badge}
-        </span>
+        <div class="flex shrink-0 items-center gap-1">
+          {#if isLegacyV2Device && installedTargetProfile === profile.id}
+            <span
+              data-testid="firmware-track-update-badge"
+              class="rounded-full border border-accent-amber/50 bg-accent-amber/15 px-1.5 py-0.5 text-[10px] font-semibold text-accent-amber whitespace-nowrap"
+            >
+              {m.firmware.upgradeHint.updateAvailableBadge}
+            </span>
+          {/if}
+          <span
+            class={`rounded-full border px-2 py-0.5 text-[10px] font-medium whitespace-nowrap ${
+              itemDisabled
+                ? 'border-studio-border-soft bg-studio-bg/60 text-studio-disabled'
+                : selected
+                  ? 'border-accent-amber/45 bg-accent-amber/15 text-accent-amber'
+                  : 'border-[var(--studio-card-border)] bg-studio-bg text-accent-cyan'
+            }`}
+          >
+            {profile.badge}
+          </span>
+        </div>
       </div>
       <p
         class={`text-[11px] leading-snug ${
@@ -233,6 +264,48 @@ function switchToImportMode(): void {
       </p>
     {/snippet}
   </LiquidCardSelector>
+
+  {#if upgradeNoticeKind === 'legacy_v2_upgrade'}
+    <StatusBanner
+      variant="warning"
+      compact
+      title={m.firmware.upgradeHint.legacyV2Title(otaStore.selectedTarget)}
+      testId="firmware-legacy-v2-upgrade-banner"
+    >
+      {#snippet icon()}
+        <AlertTriangle class="mt-0.5 h-4 w-4 text-accent-amber" />
+      {/snippet}
+      <p class="text-studio-ink">
+        {m.firmware.upgradeHint.legacyV2Body(currentTrackDisplayLabel, otaStore.selectedTarget)}
+      </p>
+    </StatusBanner>
+  {:else if upgradeNoticeKind === 'same_track_v2_reflash'}
+    <StatusBanner
+      variant="info"
+      compact
+      title={m.firmware.upgradeHint.sameTrackV2Title}
+      testId="firmware-same-track-notice-banner"
+    >
+      {#snippet icon()}
+        <Info class="mt-0.5 h-4 w-4 text-accent-cyan" />
+      {/snippet}
+      <p class="text-studio-ink">
+        {m.firmware.upgradeHint.sameTrackV2Body(otaStore.selectedTarget)}
+      </p>
+    </StatusBanner>
+  {:else if upgradeNoticeKind === 'same_track_stock_reflash'}
+    <StatusBanner
+      variant="info"
+      compact
+      title={m.firmware.upgradeHint.sameTrackStockTitle}
+      testId="firmware-same-track-notice-banner"
+    >
+      {#snippet icon()}
+        <Info class="mt-0.5 h-4 w-4 text-accent-cyan" />
+      {/snippet}
+      <p class="text-studio-ink">{m.firmware.upgradeHint.sameTrackStockBody}</p>
+    </StatusBanner>
+  {/if}
 
   <div class={supportsBuild ? 'w-full max-w-md' : 'w-full max-w-xs'} data-testid="firmware-source-mode">
     <LiquidGlassSegment

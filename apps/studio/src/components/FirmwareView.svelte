@@ -24,6 +24,7 @@ import {
   formatOtaTargetDisplayLabel,
 } from '../lib/i18n/ota-formatter';
 import { buildOtaLinkKey, deviceStore, otaStore } from '../lib/stores';
+import { isLegacyV2VolumeDevice } from '../lib/stores/ota.svelte';
 import {
   createInitialOtaWizardState,
   deriveOtaWizard,
@@ -138,6 +139,7 @@ $effect(() => {
 });
 
 let trackCopy = $derived(m.common.firmwareTracks[deviceStore.snapshot.firmwareTrack]);
+let isLegacyV2Device = $derived(isLegacyV2VolumeDevice(deviceStore.snapshot));
 let displayedFirmwareVersion = $derived(
   deviceStore.snapshot.connected && deviceStore.snapshot.firmwareVersion
     ? deviceStore.snapshot.firmwareVersion
@@ -229,9 +231,19 @@ async function handleStartOta(): Promise<void> {
               </span>
             {/if}
           </div>
-          <h2 class="text-sm font-bold text-studio-ink">
-            {deviceStore.isOnline ? trackCopy.label : m.common.firmwareBadge.offlineLabel}
-          </h2>
+          <div class="flex flex-wrap items-center gap-2">
+            <h2 class="text-sm font-bold text-studio-ink">
+              {deviceStore.isOnline ? trackCopy.label : m.common.firmwareBadge.offlineLabel}
+            </h2>
+            {#if isLegacyV2Device}
+              <span
+                data-testid="firmware-current-update-badge"
+                class="rounded-full border border-accent-amber/45 bg-accent-amber/15 px-2 py-0.5 text-[10px] font-semibold text-accent-amber whitespace-nowrap"
+              >
+                {m.firmware.upgradeHint.updateAvailableBadge}
+              </span>
+            {/if}
+          </div>
         </div>
       </div>
 

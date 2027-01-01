@@ -1,4 +1,4 @@
-import { FOT_CONSTANTS } from '../constants';
+import { FOT_CONSTANTS, PEQ_LIMITS } from '../constants';
 import type {
   FirmwareTrack,
   InputSource,
@@ -476,4 +476,61 @@ export function isFotResetNeeded(
   return (
     (prevSource !== null && prevSource !== nextSource) || (prevPath !== '' && prevPath !== nextPath)
   );
+}
+
+export type OtaTargetUpgradeNoticeKind =
+  'legacy_v2_upgrade' | 'same_track_v2_reflash' | 'same_track_stock_reflash';
+
+const OTA_TARGET_BY_TRACK: Record<FirmwareTrack, OtaTargetProfile> = {
+  Stock125: 'stock-1.2.5',
+  V2Lite: 'v2-lite',
+  V2Full: 'v2-full',
+  V2Debug: 'v2-debug',
+};
+
+export function firmwareTrackToOtaTarget(track: FirmwareTrack): OtaTargetProfile {
+  return OTA_TARGET_BY_TRACK[track];
+}
+
+export function isV2FirmwareTrack(track: FirmwareTrack): boolean {
+  return track === 'V2Lite' || track === 'V2Full' || track === 'V2Debug';
+}
+
+export function isLegacyV2VolumeDevice(snapshot: {
+  connected: boolean;
+  firmwareTrack: FirmwareTrack;
+  masterVolumeMax: number;
+}): boolean {
+  return (
+    snapshot.connected &&
+    isV2FirmwareTrack(snapshot.firmwareTrack) &&
+    snapshot.masterVolumeMax < PEQ_LIMITS.MASTER_VOL_MAX_FINE
+  );
+}
+
+export function deriveOtaTargetUpgradeNotice(input: {
+  connected: boolean;
+  firmwareTrack: FirmwareTrack;
+  firmwareVersion?: string | null;
+  masterVolumeMax: number;
+  selectedTarget: OtaTargetProfile;
+}): OtaTargetUpgradeNoticeKind | null {
+  if (!input.connected) return null;
+  const currentTarget = firmwareTrackToOtaTarget(input.firmwareTrack);
+  const isV2 = isV2FirmwareTrack(input.firmwareTrack);
+
+  if (isV2 && input.masterVolumeMax < PEQ_LIMITS.MASTER_VOL_MAX_FINE) {
+    return input.selectedTarget !== 'stock-1.2.5' ? 'legacy_v2_upgrade' : null;
+  }
+  if (isV2 && input.selectedTarget === currentTarget) {
+    return 'same_track_v2_reflash';
+  }
+  if (
+    input.firmwareTrack === 'Stock125' &&
+    input.selectedTarget === 'stock-1.2.5' &&
+    !isFirmwareVersionGreater(input.firmwareVersion, OFFICIAL_BASELINE_VERSION)
+  ) {
+    return 'same_track_stock_reflash';
+  }
+  return null;
 }

@@ -130,6 +130,7 @@ let consoleState = $derived.by(
       stockVolumeNoticeKind: deviceStore.stockVolumeNoticeKind,
       canReadMasterVolume: deviceStore.canReadMasterVolume,
       isV2LiteUacVolumeOnly: deviceStore.isV2LiteUacVolumeOnly,
+      showLegacyV2VolumeHint: deviceStore.showLegacyV2VolumeHint,
       displayedInputSource: deviceStore.displayedInputSource,
       inputSwitchBusy: deviceStore.inputSwitchBusy,
       activeInputShortLabel: deviceStore.activeInputMeta.shortLabel,
@@ -616,6 +617,19 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
               />
             {/snippet}
           </SettingRow>
+        {/if}
+
+        {#if consoleState.showLegacyV2VolumeHint}
+          <button
+            type="button"
+            data-testid="console-legacy-v2-volume-hint"
+            onclick={() => deviceStore.navigateSection('firmware')}
+            class={`studio-focus-ring mt-3 inline-flex max-w-full cursor-pointer items-center rounded-full border border-accent-amber/40 bg-accent-amber/12 px-3 text-left text-[11px] font-medium text-accent-amber transition-colors hover:border-accent-amber/60 hover:bg-accent-amber/18 ${
+              isMobileFormFactor ? 'min-h-[44px] py-2 leading-snug' : 'py-1 leading-tight'
+            }`}
+          >
+            <span class="min-w-0">{m.console.gainAndImage.legacyV2FineVolumeHint}</span>
+          </button>
         {/if}
       </div>
 
