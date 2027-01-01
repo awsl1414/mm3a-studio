@@ -23,6 +23,8 @@ const COMMUNITY_AVATAR_CACHE_LIMIT: usize = 128;
 const COMMUNITY_PROFILE_TIMEOUT: Duration = Duration::from_secs(8);
 
 pub(super) struct CommunityCache {
+    /// 每次 login / logout 单调递增，用于丢弃跨会话/跨区的在途慢响应。
+    pub(super) auth_epoch: u64,
     pub(super) session: CommunitySessionDto,
     pub(super) presets: Vec<CommunityPresetRemoteDto>,
     pub(super) favorites: Vec<CommunityPresetRemoteDto>,
@@ -33,7 +35,31 @@ pub(super) struct CommunityCache {
     avatar_order: VecDeque<String>,
 }
 
+pub(super) fn stale_auth_error(action_hint: &str) -> CommandError {
+    CommandError::invalid_args(
+        format!("社区登录态已变更，已放弃过期的{action_hint}结果，请重试"),
+        Some(json!({ "reason": "community_auth_stale" })),
+    )
+}
+
 impl CommunityCache {
+    /// 切换账号、区域或登出时递增代际并无条件清空账号敏感缓存。
+    pub(super) fn reset_for_auth_change(&mut self, next_session: CommunitySessionDto) -> u64 {
+        self.auth_epoch = self.auth_epoch.saturating_add(1);
+        self.favorites.clear();
+        self.presets.clear();
+        self.session = next_session;
+        self.auth_epoch
+    }
+
+    pub(super) fn is_auth_current(
+        &self,
+        epoch_before: u64,
+        region_before: CommunityRegionDto,
+    ) -> bool {
+        self.auth_epoch == epoch_before && self.session.region == region_before
+    }
+
     pub(super) fn insert_avatar(&mut self, key: String, data_url: String) {
         if let Some(slot) = self.avatars.get_mut(&key) {
             *slot = data_url;
@@ -74,6 +100,7 @@ impl CommunityBridge {
             credential_store,
             api_base_override,
             cache: Mutex::new(CommunityCache {
+                auth_epoch: 0,
                 session: CommunitySessionDto::default(),
                 presets: Vec::new(),
                 favorites: Vec::new(),
@@ -123,12 +150,13 @@ impl CommunityBridge {
 
     /// 异步读取缓存会话；未命中时先释放锁，再在 `spawn_blocking` 中访问 OS Keyring 恢复。
     async fn get_cached_session(&self) -> Result<CommunitySessionDto, CommandError> {
-        {
+        let epoch_before = {
             let cache = self.lock_cache()?;
             if cache.session.signed_in {
                 return Ok(cache.session.clone());
             }
-        }
+            cache.auth_epoch
+        };
         let store = Arc::clone(&self.credential_store);
         let restored =
             tokio::task::spawn_blocking(move || restore_session_from_store(store.as_ref()))
@@ -138,7 +166,7 @@ impl CommunityBridge {
                 })?;
 
         let mut cache = self.lock_cache()?;
-        if !cache.session.signed_in && restored.signed_in {
+        if cache.auth_epoch == epoch_before && !cache.session.signed_in && restored.signed_in {
             cache.session = restored;
         }
         Ok(cache.session.clone())
@@ -153,14 +181,18 @@ impl CommunityBridge {
     pub(super) async fn require_authenticated_client(
         &self,
         action_hint: &str,
-    ) -> Result<(CommunitySessionDto, CommunityClient), CommandError> {
+    ) -> Result<(u64, CommunitySessionDto, CommunityClient), CommandError> {
         let session = self.get_cached_session().await?;
-        if !session.signed_in {
-            return Err(CommandError::invalid_args(
-                format!("请先登录水月雨官方社区账号后再执行{action_hint}"),
-                Some(json!({ "reason": "community_auth_required" })),
-            ));
-        }
+        let (epoch_before, region_before) = {
+            let cache = self.lock_cache()?;
+            if !cache.session.signed_in {
+                return Err(CommandError::invalid_args(
+                    format!("请先登录水月雨官方社区账号后再执行{action_hint}"),
+                    Some(json!({ "reason": "community_auth_required" })),
+                ));
+            }
+            (cache.auth_epoch, cache.session.region)
+        };
         let client = self.build_client(session.region)?;
         if client.restore_session().await?.is_none() {
             return Err(CommandError::invalid_args(
@@ -168,7 +200,13 @@ impl CommunityBridge {
                 Some(json!({ "reason": "community_auth_required" })),
             ));
         }
-        Ok((session, client))
+        {
+            let cache = self.lock_cache()?;
+            if !cache.is_auth_current(epoch_before, region_before) {
+                return Err(stale_auth_error(action_hint));
+            }
+        }
+        Ok((epoch_before, session, client))
     }
 
     pub async fn get_session(&self) -> Result<CommunitySessionDto, CommandError> {
@@ -176,7 +214,14 @@ impl CommunityBridge {
         if !session.signed_in {
             return Ok(session);
         }
-        if let Ok(client) = self.build_client(session.region)
+        let (epoch_before, region_before) = {
+            let cache = self.lock_cache()?;
+            if !cache.session.signed_in {
+                return Ok(cache.session.clone());
+            }
+            (cache.auth_epoch, cache.session.region)
+        };
+        if let Ok(client) = self.build_client(region_before)
             && matches!(client.restore_session().await, Ok(Some(_)))
         {
             if let Ok(Ok(profile)) =
@@ -214,7 +259,13 @@ impl CommunityBridge {
                 session.avatar_data_url = Some(data_url);
             }
         }
-        self.lock_cache()?.session = session.clone();
+        let mut cache = self.lock_cache()?;
+        if !cache.is_auth_current(epoch_before, region_before) {
+            return Ok(cache.session.clone());
+        }
+        session.favorites_count = session.favorites_count.or(cache.session.favorites_count);
+        session.published_count = session.published_count.or(cache.session.published_count);
+        cache.session = session.clone();
         Ok(session)
     }
 
@@ -267,12 +318,8 @@ impl CommunityBridge {
             favorites_count: None,
         };
         let mut cache = self.lock_cache()?;
-        // 切换账号或区域时清理上一账号遗留的云端收藏缓存，避免跨账号状态污染。
-        if cache.session.region != req.region || cache.session.account_hint != session.account_hint
-        {
-            cache.favorites.clear();
-        }
-        cache.session = session.clone();
+        // 无论脱敏 hint 是否碰撞，每次登录都递增 auth_epoch 并无条件清空旧账号列表与收藏缓存。
+        cache.reset_for_auth_change(session.clone());
         Ok(session)
     }
 
@@ -307,21 +354,29 @@ impl CommunityBridge {
     }
 
     pub async fn logout(&self) -> Result<CommunitySessionDto, CommandError> {
-        let current_region = self.lock_cache()?.session.region;
+        let signed_out;
+        let current_region;
+        let logout_epoch;
+        {
+            let mut cache = self.lock_cache()?;
+            current_region = cache.session.region;
+            signed_out = CommunitySessionDto {
+                region: current_region,
+                ..CommunitySessionDto::default()
+            };
+            // 先立即递增代际并清空内存会话与列表缓存，防止并发慢请求在远端登出期间复活旧账号。
+            logout_epoch = cache.reset_for_auth_change(signed_out.clone());
+        }
         if let Ok(client) = self.build_client(current_region) {
             let _ = client.restore_session().await;
             let _ = client.logout().await;
         }
-        for region in CommunityRegion::ALL {
-            let _ = self.credential_store.delete(region);
+        // 仅当期间没有发生更新的 login/logout 时清理 OS Keyring，避免误删刚登录的新账号凭据。
+        if self.lock_cache()?.auth_epoch == logout_epoch {
+            for region in CommunityRegion::ALL {
+                let _ = self.credential_store.delete(region);
+            }
         }
-        let signed_out = CommunitySessionDto {
-            region: current_region,
-            ..CommunitySessionDto::default()
-        };
-        let mut cache = self.lock_cache()?;
-        cache.session = signed_out.clone();
-        cache.favorites.clear();
         Ok(signed_out)
     }
 
@@ -334,7 +389,10 @@ impl CommunityBridge {
         sort: Option<String>,
         featured_only: Option<bool>,
     ) -> Result<CommunityPresetPageDto, CommandError> {
-        let region = self.lock_cache()?.session.region;
+        let (epoch_before, region) = {
+            let cache = self.lock_cache()?;
+            (cache.auth_epoch, cache.session.region)
+        };
         let client = self.build_client(region)?;
         let keyword = query.map(|q| q.trim().to_owned()).filter(|q| !q.is_empty());
         let normalized_tag_id = tag_id
@@ -379,14 +437,16 @@ impl CommunityBridge {
 
         {
             let mut cache = self.lock_cache()?;
-            if page_index == 1 {
-                cache.presets.clone_from(&presets);
-            } else {
-                let existing: HashSet<String> =
-                    cache.presets.iter().map(|item| item.id.clone()).collect();
-                for item in &presets {
-                    if !existing.contains(&item.id) {
-                        cache.presets.push(item.clone());
+            if cache.is_auth_current(epoch_before, region) {
+                if page_index == 1 {
+                    cache.presets.clone_from(&presets);
+                } else {
+                    let existing: HashSet<String> =
+                        cache.presets.iter().map(|item| item.id.clone()).collect();
+                    for item in &presets {
+                        if !existing.contains(&item.id) {
+                            cache.presets.push(item.clone());
+                        }
                     }
                 }
             }
@@ -398,6 +458,17 @@ impl CommunityBridge {
             page_size: page_limit,
             has_more,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn debug_cache_snapshot(&self) -> (u64, CommunitySessionDto, usize, usize) {
+        let cache = self.cache.lock().expect("community cache lock");
+        (
+            cache.auth_epoch,
+            cache.session.clone(),
+            cache.presets.len(),
+            cache.favorites.len(),
+        )
     }
 }
 

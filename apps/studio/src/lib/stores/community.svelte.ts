@@ -1,5 +1,4 @@
 import { clampPreGainDb } from '../constants';
-import { recommendedPreGainDb } from '../peq-math';
 import { normalizeCommandError, type StudioTransport } from '../transport';
 import type {
   ActionNotice,
@@ -20,45 +19,23 @@ import type {
   StorageCommunityFavoriteEntryDto,
 } from '../types';
 import { LatestRequestGate } from '../utils/latest-request-gate';
+import {
+  accountIdentityKey,
+  COMMUNITY_REFRESH_TTL_MS,
+  clampCommunityPresetForDevice,
+  clearInteractionFlags,
+  computeStaleLocalFavoriteCount,
+  createSignedOutSession,
+  filterAndSortPresets,
+  KV_KEY_LOCAL_FAVORITE_IDS,
+  mergePresetPage,
+  normalizeFavoritedList,
+  presetToFavoriteCacheEntry,
+  resolveAccountFavoritePresets,
+  resolveTagId,
+  syncFavoriteFlagsInList,
+} from './community-helpers';
 import type { LogsStore } from './logs.svelte';
-
-const KV_KEY_LOCAL_FAVORITE_IDS = 'community.local_favorite_ids';
-const COMMUNITY_REFRESH_TTL_MS = 5 * 60 * 1_000;
-
-function presetToFavoriteCacheEntry(
-  preset: CommunityPresetRemoteDto,
-  sortOrder: number,
-): StorageCommunityFavoriteEntryDto {
-  const now = Date.now();
-  return {
-    presetId: preset.id,
-    region: preset.region,
-    title: preset.title || preset.id,
-    author: preset.author ?? '',
-    summary: preset.summary ?? '',
-    preGainDb: clampPreGainDb(preset.preGainDb),
-    bands: preset.bands.map((b, index) => ({
-      index,
-      freqHz: b.freq_hz,
-      q: b.q,
-      gainDb: b.gain_db,
-      filterType: b.filter_type,
-      enabled: b.filter_type !== 'Off',
-    })),
-    tags: [...(preset.tags ?? [])],
-    remoteMeta: {
-      downloads: preset.downloads,
-      likes: preset.likes,
-      favoritesCount: preset.favoritesCount,
-      commentsCount: preset.commentsCount,
-      verified: preset.verified,
-      isFeatured: preset.isFeatured,
-    },
-    sortOrder,
-    syncedAt: now,
-    createdAt: now,
-  };
-}
 
 export interface CommunityStoreOptions {
   logs: LogsStore;
@@ -79,25 +56,11 @@ export interface CommunityStoreOptions {
 /**
  * 水月雨官方社区（MOONDROP Hub）专责领域 Store：
  * - 单一数据源承载账号会话、预设列表、收藏/我的发布、标签与评论状态；
- * - 所有异步读查询均接入 `LatestRequestGate`，彻底消除快速切标签/搜索/翻页时的乱序覆写与 `loading` 闪烁；
- * - 所有社区错误均打标 `details.scope = 'community'`，绝不污染硬件连接状态灯。
+ * - 所有异步读查询接入 `LatestRequestGate`，且全部异步读写受 `sessionEpoch` 门控隔绝跨号/登出晚归；
+ * - 已登录云收藏与访客本机 `localFavoriteIds` 物理隔离，彻底杜绝跨账号收藏串号。
  */
 export class CommunityStore {
-  session = $state<CommunitySessionDto>({
-    signedIn: false,
-    region: 'cn',
-    accountHint: null,
-    nickname: null,
-    expiresAtEpochSec: null,
-    username: null,
-    userUuid: null,
-    email: null,
-    bio: null,
-    avatarUrl: null,
-    avatarDataUrl: null,
-    publishedCount: null,
-    favoritesCount: null,
-  });
+  session = $state<CommunitySessionDto>(createSignedOutSession());
   presets = $state<CommunityPresetRemoteDto[]>([]);
   authError = $state<CommandError | null>(null);
   error = $state<CommandError | null>(null);
@@ -130,13 +93,7 @@ export class CommunityStore {
   private readonly getSampleRateHz?: () => number;
   private readonly getMaxPeqBands?: () => number;
   private readonly shouldPersistPeqProfile?: () => boolean;
-  private readonly applyPeqBandsToDevice?: (
-    bands: PeqBand[],
-    preGainDb: number,
-    persist: boolean,
-    title: string,
-    presetId: string,
-  ) => Promise<boolean>;
+  private readonly applyPeqBandsToDevice?: CommunityStoreOptions['applyPeqBandsToDevice'];
 
   private readonly searchGate = new LatestRequestGate();
   private readonly loadMoreGate = new LatestRequestGate();
@@ -146,7 +103,11 @@ export class CommunityStore {
   private readonly tagsGate = new LatestRequestGate();
   private readonly commentsGate = new LatestRequestGate();
   private readonly storageFavoritesGate = new LatestRequestGate();
+  private readonly pendingPresetOps = new Set<string>();
 
+  /** 每次 login / logout / destroy 单调递增，用于丢弃跨会话在途读写响应。 */
+  private sessionEpoch = 0;
+  private authAttemptSeq = 0;
   private communityLastLoadedAt: number | null = null;
   private communityRefreshPromise: Promise<void> | null = null;
 
@@ -166,138 +127,40 @@ export class CommunityStore {
   signedIn = $derived(this.session.signedIn);
   accountName = $derived(this.session.nickname ?? this.session.accountHint);
 
-  /**
-   * 合并远端云收藏（已登录）与本机收藏的完整收藏预设列表，
-   * 避免受公共列表第一页截断，同时保留访客态或尚未同步的本机收藏。
-   */
-  allFavoritePresets = $derived.by<CommunityPresetRemoteDto[]>(() => {
-    const byId = new Map<string, CommunityPresetRemoteDto>();
-    if (this.session.signedIn) {
-      if (this.hasLoadedFavoritePresets) {
-        for (const item of this.favoritePresets) {
-          byId.set(item.id, item);
-        }
-      } else {
-        for (const item of this.presets) {
-          if (item.favorited) {
-            byId.set(item.id, item);
-          }
-        }
-      }
-    }
-    for (const id of this.localFavoriteIds) {
-      if (byId.has(id)) continue;
-      const localMatch =
-        this.presets.find((item) => item.id === id) ??
-        this.myPresets.find((item) => item.id === id);
-      if (localMatch) {
-        byId.set(id, localMatch);
-      }
-    }
-    return [...byId.values()];
-  });
+  allFavoritePresets = $derived.by<CommunityPresetRemoteDto[]>(() =>
+    resolveAccountFavoritePresets(
+      this.session.signedIn,
+      this.hasLoadedFavoritePresets,
+      this.favoritePresets,
+      this.presets,
+      this.myPresets,
+      this.localFavoriteIds,
+    ),
+  );
 
-  staleLocalFavoriteCount = $derived.by<number>(() => {
-    if (this.localFavoriteIds.length === 0) return 0;
-    const knownIds = new Set<string>();
-    for (const item of this.presets) knownIds.add(item.id);
-    for (const item of this.myPresets) knownIds.add(item.id);
-    for (const item of this.favoritePresets) knownIds.add(item.id);
-    if (knownIds.size === 0) return 0;
-    let stale = 0;
-    for (const id of this.localFavoriteIds) {
-      if (!knownIds.has(id)) stale += 1;
-    }
-    return stale;
-  });
+  staleLocalFavoriteCount = $derived.by<number>(() =>
+    computeStaleLocalFavoriteCount(
+      this.localFavoriteIds,
+      this.presets,
+      this.myPresets,
+      this.favoritePresets,
+    ),
+  );
 
-  sortedPresets = $derived.by<CommunityPresetRemoteDto[]>(() => {
-    const scope = this.scope;
-    let source: CommunityPresetRemoteDto[];
-
-    if (scope === 'mine') {
-      if (!this.session.signedIn) {
-        return [];
-      }
-      if (this.hasLoadedMyPresets) {
-        source = [...this.myPresets];
-      } else {
-        const nick = this.session.nickname;
-        const uname = this.session.username;
-        source = this.presets.filter(
-          (item) =>
-            (nick !== null && item.author === nick) ||
-            (uname !== null && uname !== undefined && item.author === uname),
-        );
-      }
-    } else if (scope === 'featured') {
-      source = this.presets.filter((item) => item.isFeatured || item.verified);
-    } else if (scope === 'favorites') {
-      source = [...this.allFavoritePresets];
-    } else {
-      source = [...this.presets];
-    }
-
-    const selectedTag = this.selectedTag?.trim() ?? '';
-    if (selectedTag) {
-      const matchedTag = this.tags.find(
-        (tag) => tag.uuid === selectedTag || tag.title.toLowerCase() === selectedTag.toLowerCase(),
-      );
-      const tagNeedles = new Set<string>([selectedTag.toLowerCase()]);
-      if (matchedTag) {
-        tagNeedles.add(matchedTag.uuid.toLowerCase());
-        tagNeedles.add(matchedTag.title.toLowerCase());
-      }
-      source = source.filter(
-        (item) =>
-          tagNeedles.has(item.tag.toLowerCase()) ||
-          item.tags.some((t) => tagNeedles.has(t.toLowerCase())),
-      );
-    }
-
-    const search = this.searchQuery.trim().toLowerCase();
-    if (search) {
-      source = source.filter(
-        (item) =>
-          item.title.toLowerCase().includes(search) ||
-          item.summary.toLowerCase().includes(search) ||
-          item.author.toLowerCase().includes(search) ||
-          item.tag.toLowerCase().includes(search) ||
-          item.tags.some((t) => t.toLowerCase().includes(search)),
-      );
-    }
-
-    const sortMode = this.sort;
-    source.sort((a, b) => {
-      switch (sortMode) {
-        case 'likes':
-          return b.likes - a.likes || b.downloads - a.downloads;
-        case 'favorites':
-          return b.favoritesCount - a.favoritesCount || b.likes - a.likes;
-        case 'downloads':
-          return b.downloads - a.downloads || b.likes - a.likes;
-        case 'comments':
-          return b.commentsCount - a.commentsCount || b.likes - a.likes;
-        default: {
-          const scoreA =
-            (a.isFeatured ? 4000 : 0) +
-            (a.verified ? 1500 : 0) +
-            a.likes * 2 +
-            a.favoritesCount * 3 +
-            a.downloads * 0.05;
-          const scoreB =
-            (b.isFeatured ? 4000 : 0) +
-            (b.verified ? 1500 : 0) +
-            b.likes * 2 +
-            b.favoritesCount * 3 +
-            b.downloads * 0.05;
-          return scoreB - scoreA;
-        }
-      }
-    });
-
-    return source;
-  });
+  sortedPresets = $derived.by<CommunityPresetRemoteDto[]>(() =>
+    filterAndSortPresets({
+      scope: this.scope,
+      session: this.session,
+      presets: this.presets,
+      myPresets: this.myPresets,
+      hasLoadedMyPresets: this.hasLoadedMyPresets,
+      allFavoritePresets: this.allFavoritePresets,
+      selectedTag: this.selectedTag,
+      tags: this.tags,
+      searchQuery: this.searchQuery,
+      sort: this.sort,
+    }),
+  );
 
   constructor(options: CommunityStoreOptions) {
     this.logs = options.logs;
@@ -334,21 +197,41 @@ export class CommunityStore {
     this.favoritesLoading = false;
   }
 
-  private readonly pendingPresetOps = new Set<string>();
+  private bumpSessionEpoch(): void {
+    this.sessionEpoch += 1;
+    this.invalidateReadGates();
+  }
+
+  private resetAccountScopedState(clearCatalog: boolean): void {
+    this.myPresets = [];
+    this.hasLoadedMyPresets = false;
+    this.favoritePresets = [];
+    this.hasLoadedFavoritePresets = false;
+    this.communityLastLoadedAt = null;
+    if (clearCatalog) {
+      this.presets = [];
+      this.tags = [];
+      this.selectedTag = null;
+      this.totalCount = 0;
+      this.currentPage = 1;
+      this.hasMore = false;
+    } else {
+      this.presets = clearInteractionFlags(this.presets);
+    }
+  }
 
   destroy(): void {
-    this.invalidateReadGates();
+    this.authAttemptSeq += 1;
+    this.bumpSessionEpoch();
     this.transport = null;
   }
 
   private tagCommunityError(err: CommandError): CommandError {
-    return {
-      ...err,
-      details: {
-        ...err.details,
-        scope: 'community',
-      },
-    };
+    return { ...err, details: { ...err.details, scope: 'community' } };
+  }
+
+  private logWarn(source: string, message: string): void {
+    this.logs.push('WARN', source, message);
   }
 
   private async runQuery<T>(
@@ -368,30 +251,29 @@ export class CommunityStore {
     }
     try {
       const result = await action(this.transport);
-      if (!isCurrent || isCurrent()) {
-        this.error = null;
-      }
+      if (!isCurrent || isCurrent()) this.error = null;
       return result;
     } catch (err) {
       const normalized = this.tagCommunityError(normalizeCommandError(err));
-      if (!isCurrent || isCurrent()) {
-        this.error = normalized;
-      }
-      this.logs.push('WARN', 'MOONDROP_HUB', `${normalized.code}: ${normalized.message}`);
+      if (!isCurrent || isCurrent()) this.error = normalized;
+      this.logWarn('MOONDROP_HUB', `${normalized.code}: ${normalized.message}`);
       return null;
     }
   }
 
   private async runAuthAction<T>(
     action: (transport: StudioTransport) => Promise<T>,
+    isCurrent?: () => boolean,
   ): Promise<T | null> {
     if (!this.transport) {
-      this.authError = this.tagCommunityError({
-        code: 'DEVICE_NOT_FOUND',
-        message: 'Transport is not initialized yet',
-        recoverable: true,
-        details: { reason: 'no_transport' },
-      });
+      if (!isCurrent || isCurrent()) {
+        this.authError = this.tagCommunityError({
+          code: 'DEVICE_NOT_FOUND',
+          message: 'Transport is not initialized yet',
+          recoverable: true,
+          details: { reason: 'no_transport' },
+        });
+      }
       return null;
     }
     this.authError = null;
@@ -399,16 +281,30 @@ export class CommunityStore {
       return await action(this.transport);
     } catch (err) {
       const normalized = this.tagCommunityError(normalizeCommandError(err));
-      this.authError = normalized;
-      this.logs.push('WARN', 'MOONDROP_HUB', `${normalized.code}: ${normalized.message}`);
+      if (!isCurrent || isCurrent()) this.authError = normalized;
+      this.logWarn('MOONDROP_HUB', `${normalized.code}: ${normalized.message}`);
       return null;
     }
+  }
+
+  private applySyncedFavorites(
+    favs: readonly CommunityPresetRemoteDto[],
+  ): CommunityPresetRemoteDto[] {
+    const normalized = normalizeFavoritedList(favs);
+    this.favoritePresets = normalized;
+    this.hasLoadedFavoritePresets = true;
+    const favIds = new Set(normalized.map((item) => item.id));
+    this.presets = syncFavoriteFlagsInList(this.presets, favIds);
+    this.myPresets = syncFavoriteFlagsInList(this.myPresets, favIds);
+    this.session = { ...this.session, favoritesCount: normalized.length };
+    return normalized;
   }
 
   async reloadFavoritesFromStorage(): Promise<void> {
     const transport = this.transport;
     if (!transport) return;
     const ticket = this.storageFavoritesGate.next();
+    const epoch = this.sessionEpoch;
     const mergedIds = new Set<string>();
     try {
       await Promise.all([
@@ -416,16 +312,12 @@ export class CommunityStore {
           ? transport
               .storageListCommunityFavorites()
               .then((cached) => {
-                for (const entry of cached) {
-                  mergedIds.add(entry.presetId);
-                }
+                for (const entry of cached) mergedIds.add(entry.presetId);
               })
               .catch((err) => {
-                const normalized = normalizeCommandError(err);
-                this.logs.push(
-                  'WARN',
+                this.logWarn(
                   'STORAGE',
-                  `reload favorite cache failed: ${normalized.message}`,
+                  `reload favorite cache failed: ${normalizeCommandError(err).message}`,
                 );
               })
           : Promise.resolve(),
@@ -436,23 +328,19 @@ export class CommunityStore {
                 const idsEntry = entries.find((e) => e.key === KV_KEY_LOCAL_FAVORITE_IDS);
                 if (idsEntry && Array.isArray(idsEntry.value)) {
                   for (const item of idsEntry.value) {
-                    if (typeof item === 'string' && item.length > 0) {
-                      mergedIds.add(item);
-                    }
+                    if (typeof item === 'string' && item.length > 0) mergedIds.add(item);
                   }
                 }
               })
               .catch((err) => {
-                const normalized = normalizeCommandError(err);
-                this.logs.push(
-                  'WARN',
+                this.logWarn(
                   'STORAGE',
-                  `reload local favorite ids failed: ${normalized.message}`,
+                  `reload local favorite ids failed: ${normalizeCommandError(err).message}`,
                 );
               })
           : Promise.resolve(),
       ]);
-      if (this.storageFavoritesGate.isLatest(ticket)) {
+      if (epoch === this.sessionEpoch && this.storageFavoritesGate.isLatest(ticket)) {
         this.localFavoriteIds = Array.from(mergedIds);
       }
     } finally {
@@ -468,8 +356,7 @@ export class CommunityStore {
         .storageSetKvEntry(KV_KEY_LOCAL_FAVORITE_IDS, 'community', [...ids])
         .catch((err) => {
           const normalized = normalizeCommandError(err);
-          this.logs.push(
-            'WARN',
+          this.logWarn(
             'STORAGE',
             `persist local favorite ids failed: ${normalized.code}: ${normalized.message}`,
           );
@@ -477,10 +364,7 @@ export class CommunityStore {
     }
     if (transport.storageSyncCommunityFavorites) {
       const presetMap = new Map<string, CommunityPresetRemoteDto>();
-      for (const p of this.favoritePresets) presetMap.set(p.id, p);
-      for (const p of this.presets) {
-        if (!presetMap.has(p.id)) presetMap.set(p.id, p);
-      }
+      for (const p of this.presets) presetMap.set(p.id, p);
       const cacheEntries: StorageCommunityFavoriteEntryDto[] = [];
       ids.forEach((id, idx) => {
         const preset = presetMap.get(id);
@@ -491,8 +375,7 @@ export class CommunityStore {
       if (cacheEntries.length > 0) {
         void transport.storageSyncCommunityFavorites(cacheEntries, null).catch((err) => {
           const normalized = normalizeCommandError(err);
-          this.logs.push(
-            'WARN',
+          this.logWarn(
             'STORAGE',
             `sync community favorites cache failed: ${normalized.code}: ${normalized.message}`,
           );
@@ -503,17 +386,13 @@ export class CommunityStore {
 
   isPresetFavorited(presetId: string): boolean {
     if (this.session.signedIn) {
-      if (this.favoritePresets.some((item) => item.id === presetId)) {
-        return true;
+      if (this.hasLoadedFavoritePresets) {
+        return this.favoritePresets.some((item) => item.id === presetId);
       }
-      if (!this.hasLoadedFavoritePresets) {
-        const found =
-          this.presets.find((item) => item.id === presetId) ??
-          this.myPresets.find((item) => item.id === presetId);
-        if (found?.favorited) {
-          return true;
-        }
-      }
+      const found =
+        this.presets.find((item) => item.id === presetId) ??
+        this.myPresets.find((item) => item.id === presetId);
+      return Boolean(found?.favorited);
     }
     return this.localFavoriteIds.includes(presetId);
   }
@@ -521,7 +400,7 @@ export class CommunityStore {
   private buildListParams(page = 1): CommunityListParams {
     return {
       query: this.searchQuery.trim() || null,
-      tagId: this.resolveSelectedTagId(),
+      tagId: resolveTagId(this.selectedTag, this.tags),
       page,
       pageSize: this.pageSize,
       sort: this.sort,
@@ -539,24 +418,13 @@ export class CommunityStore {
     },
     append: boolean,
   ): void {
-    const favIdSet = new Set(this.favoritePresets.map((item) => item.id));
-    const normalizedItems = pageResult.items.map((item) => {
-      const isFav = item.favorited || favIdSet.has(item.id);
-      return isFav
-        ? {
-            ...item,
-            favorited: true,
-            favoritesCount: Math.max(item.favoritesCount, 1),
-          }
-        : item;
-    });
-    if (append) {
-      const existing = new Set(this.presets.map((item) => item.id));
-      const added = normalizedItems.filter((item) => !existing.has(item.id));
-      this.presets = [...this.presets, ...added];
-    } else {
-      this.presets = normalizedItems;
-    }
+    this.presets = mergePresetPage(
+      this.presets,
+      pageResult.items,
+      this.favoritePresets,
+      this.session.signedIn,
+      append,
+    );
     this.totalCount = Math.max(pageResult.total, this.presets.length);
     this.currentPage = pageResult.page;
     this.hasMore = pageResult.hasMore;
@@ -587,35 +455,17 @@ export class CommunityStore {
     }
   }
 
-  private resolveSelectedTagId(): string | null {
-    const raw = this.selectedTag?.trim() ?? '';
-    if (!raw) return null;
-    const matched = this.tags.find(
-      (item) => item.uuid === raw || item.title.toLowerCase() === raw.toLowerCase(),
-    );
-    return matched ? matched.uuid : raw;
-  }
-
   setTag(tag: string | null): void {
-    const trimmed = tag?.trim() ?? '';
-    if (!trimmed) {
-      this.selectedTag = null;
-      return;
-    }
-    const matched = this.tags.find(
-      (item) => item.uuid === trimmed || item.title.toLowerCase() === trimmed.toLowerCase(),
-    );
-    this.selectedTag = matched ? matched.uuid : trimmed;
+    this.selectedTag = resolveTagId(tag, this.tags);
   }
 
   async loadMyPresets(): Promise<CommunityPresetRemoteDto[]> {
+    const epoch = this.sessionEpoch;
     const ticket = this.mineGate.next();
+    const isCurrent = () => epoch === this.sessionEpoch && this.mineGate.isLatest(ticket);
     try {
-      const mine = await this.runQuery(
-        (t) => t.listMyCommunityPresets(),
-        () => this.mineGate.isLatest(ticket),
-      );
-      if (mine && this.mineGate.isLatest(ticket)) {
+      const mine = await this.runQuery((t) => t.listMyCommunityPresets(), isCurrent);
+      if (mine && isCurrent()) {
         this.myPresets = mine;
         this.hasLoadedMyPresets = true;
       }
@@ -629,55 +479,16 @@ export class CommunityStore {
     if (!this.transport || !this.session.signedIn) {
       return this.allFavoritePresets;
     }
+    const epoch = this.sessionEpoch;
     const ticket = this.favoritesGate.next();
+    const isCurrent = () => epoch === this.sessionEpoch && this.favoritesGate.isLatest(ticket);
     this.favoritesLoading = true;
     try {
-      const favs = await this.runQuery(
-        (t) => t.listCommunityFavorites(),
-        () => this.favoritesGate.isLatest(ticket),
-      );
-      if (!favs || !this.favoritesGate.isLatest(ticket)) {
-        return this.favoritePresets;
-      }
-      const normalized = favs.map((item) => ({
-        ...item,
-        favorited: true,
-        favoritesCount: Math.max(item.favoritesCount, 1),
-      }));
-      this.favoritePresets = normalized;
-      this.hasLoadedFavoritePresets = true;
-      const favIdSet = new Set(normalized.map((item) => item.id));
-      this.presets = this.presets.map((item) => {
-        const nextFav = favIdSet.has(item.id);
-        if (nextFav === item.favorited && (!nextFav || item.favoritesCount >= 1)) {
-          return item;
-        }
-        return {
-          ...item,
-          favorited: nextFav,
-          favoritesCount: nextFav ? Math.max(item.favoritesCount, 1) : item.favoritesCount,
-        };
-      });
-      this.myPresets = this.myPresets.map((item) => {
-        const nextFav = favIdSet.has(item.id);
-        if (nextFav === item.favorited && (!nextFav || item.favoritesCount >= 1)) {
-          return item;
-        }
-        return {
-          ...item,
-          favorited: nextFav,
-          favoritesCount: nextFav ? Math.max(item.favoritesCount, 1) : item.favoritesCount,
-        };
-      });
-      this.session = {
-        ...this.session,
-        favoritesCount: normalized.length,
-      };
-      return normalized;
+      const favs = await this.runQuery((t) => t.listCommunityFavorites(), isCurrent);
+      if (!favs || !isCurrent()) return this.favoritePresets;
+      return this.applySyncedFavorites(favs);
     } finally {
-      if (this.favoritesGate.isLatest(ticket)) {
-        this.favoritesLoading = false;
-      }
+      if (isCurrent()) this.favoritesLoading = false;
       this.favoritesGate.settle(ticket);
     }
   }
@@ -699,13 +510,12 @@ export class CommunityStore {
   }
 
   async loadTags(): Promise<CommunityTagDto[]> {
+    const epoch = this.sessionEpoch;
     const ticket = this.tagsGate.next();
+    const isCurrent = () => epoch === this.sessionEpoch && this.tagsGate.isLatest(ticket);
     try {
-      const tags = await this.runQuery(
-        (t) => t.listCommunityTags(),
-        () => this.tagsGate.isLatest(ticket),
-      );
-      if (tags && this.tagsGate.isLatest(ticket)) {
+      const tags = await this.runQuery((t) => t.listCommunityTags(), isCurrent);
+      if (tags && isCurrent()) {
         this.tags = tags;
         return tags;
       }
@@ -717,12 +527,12 @@ export class CommunityStore {
 
   async loadState(query?: string): Promise<void> {
     if (!this.transport) return;
-    if (query !== undefined) {
-      this.searchQuery = query;
-    }
+    if (query !== undefined) this.searchQuery = query;
     this.loadMoreGate.invalidate();
     this.loadingMore = false;
+    const epoch = this.sessionEpoch;
     const ticket = this.searchGate.next();
+    const isCurrent = () => epoch === this.sessionEpoch && this.searchGate.isLatest(ticket);
     this.searchLoading = true;
     const transport = this.transport;
     const listParams = this.buildListParams(1);
@@ -731,33 +541,31 @@ export class CommunityStore {
         transport.getCommunitySession(),
         transport.listCommunityPresets(listParams),
       ]);
-      if (!this.searchGate.isLatest(ticket)) return;
+      if (!isCurrent()) return;
       let batchError: CommandError | null = null;
       if (sessionRes.status === 'fulfilled') {
         this.session = sessionRes.value;
       } else {
         batchError = this.tagCommunityError(normalizeCommandError(sessionRes.reason));
-        this.logs.push('WARN', 'MOONDROP_HUB', `${batchError.code}: ${batchError.message}`);
+        this.logWarn('MOONDROP_HUB', `${batchError.code}: ${batchError.message}`);
       }
       if (presetsRes.status === 'fulfilled') {
         this.applyPageResult(presetsRes.value, false);
       } else {
         const err = this.tagCommunityError(normalizeCommandError(presetsRes.reason));
-        this.logs.push('WARN', 'MOONDROP_HUB', `${err.code}: ${err.message}`);
+        this.logWarn('MOONDROP_HUB', `${err.code}: ${err.message}`);
         batchError = batchError ?? err;
       }
       this.error = batchError;
     } finally {
-      if (this.searchGate.isLatest(ticket)) {
-        this.searchLoading = false;
-      }
+      if (isCurrent()) this.searchLoading = false;
       this.searchGate.settle(ticket);
     }
   }
 
   async refreshAll(options?: { force?: boolean }): Promise<void> {
     if (!this.transport) return;
-    if (this.communityRefreshPromise) {
+    if (this.communityRefreshPromise && options?.force !== true) {
       return this.communityRefreshPromise;
     }
     if (
@@ -769,7 +577,9 @@ export class CommunityStore {
     }
     this.loadMoreGate.invalidate();
     this.loadingMore = false;
+    const epoch = this.sessionEpoch;
     const ticket = this.refreshGate.next();
+    const isCurrent = () => epoch === this.sessionEpoch && this.refreshGate.isLatest(ticket);
     this.refreshLoading = true;
     const transport = this.transport;
     const listParams = this.buildListParams(1);
@@ -780,26 +590,26 @@ export class CommunityStore {
           transport.listCommunityPresets(listParams),
           transport.listCommunityTags(),
         ]);
-        if (!this.refreshGate.isLatest(ticket)) return;
+        if (!isCurrent()) return;
         let batchError: CommandError | null = null;
         if (sessionRes.status === 'fulfilled') {
           this.session = sessionRes.value;
         } else {
           batchError = this.tagCommunityError(normalizeCommandError(sessionRes.reason));
-          this.logs.push('WARN', 'MOONDROP_HUB', `${batchError.code}: ${batchError.message}`);
+          this.logWarn('MOONDROP_HUB', `${batchError.code}: ${batchError.message}`);
         }
         if (presetsRes.status === 'fulfilled') {
           this.applyPageResult(presetsRes.value, false);
         } else {
           const err = this.tagCommunityError(normalizeCommandError(presetsRes.reason));
-          this.logs.push('WARN', 'MOONDROP_HUB', `${err.code}: ${err.message}`);
+          this.logWarn('MOONDROP_HUB', `${err.code}: ${err.message}`);
           batchError = batchError ?? err;
         }
         if (tagsRes.status === 'fulfilled') {
           this.tags = tagsRes.value;
         } else {
           const err = this.tagCommunityError(normalizeCommandError(tagsRes.reason));
-          this.logs.push('WARN', 'MOONDROP_HUB', `${err.code}: ${err.message}`);
+          this.logWarn('MOONDROP_HUB', `${err.code}: ${err.message}`);
           batchError = batchError ?? err;
         }
 
@@ -808,53 +618,20 @@ export class CommunityStore {
             transport.listMyCommunityPresets(),
             transport.listCommunityFavorites(),
           ]);
-          if (!this.refreshGate.isLatest(ticket)) return;
+          if (!isCurrent()) return;
           if (mineRes.status === 'fulfilled') {
             this.myPresets = mineRes.value;
             this.hasLoadedMyPresets = true;
           } else {
             const err = this.tagCommunityError(normalizeCommandError(mineRes.reason));
-            this.logs.push('WARN', 'MOONDROP_HUB', `${err.code}: ${err.message}`);
+            this.logWarn('MOONDROP_HUB', `${err.code}: ${err.message}`);
             batchError = batchError ?? err;
           }
           if (favsRes.status === 'fulfilled') {
-            const normalizedFavs = favsRes.value.map((item) => ({
-              ...item,
-              favorited: true,
-              favoritesCount: Math.max(item.favoritesCount, 1),
-            }));
-            this.favoritePresets = normalizedFavs;
-            this.hasLoadedFavoritePresets = true;
-            const favIds = new Set(normalizedFavs.map((item) => item.id));
-            this.presets = this.presets.map((item) => {
-              const nextFav = favIds.has(item.id);
-              if (nextFav === item.favorited && (!nextFav || item.favoritesCount >= 1)) {
-                return item;
-              }
-              return {
-                ...item,
-                favorited: nextFav,
-                favoritesCount: nextFav ? Math.max(item.favoritesCount, 1) : item.favoritesCount,
-              };
-            });
-            this.myPresets = this.myPresets.map((item) => {
-              const nextFav = favIds.has(item.id);
-              if (nextFav === item.favorited && (!nextFav || item.favoritesCount >= 1)) {
-                return item;
-              }
-              return {
-                ...item,
-                favorited: nextFav,
-                favoritesCount: nextFav ? Math.max(item.favoritesCount, 1) : item.favoritesCount,
-              };
-            });
-            this.session = {
-              ...this.session,
-              favoritesCount: normalizedFavs.length,
-            };
+            this.applySyncedFavorites(favsRes.value);
           } else {
             const err = this.tagCommunityError(normalizeCommandError(favsRes.reason));
-            this.logs.push('WARN', 'MOONDROP_HUB', `${err.code}: ${err.message}`);
+            this.logWarn('MOONDROP_HUB', `${err.code}: ${err.message}`);
             batchError = batchError ?? err;
           }
         } else {
@@ -871,7 +648,7 @@ export class CommunityStore {
           this.error = null;
         }
       } finally {
-        if (this.refreshGate.isLatest(ticket)) {
+        if (isCurrent()) {
           this.refreshLoading = false;
           this.communityRefreshPromise = null;
         }
@@ -884,26 +661,19 @@ export class CommunityStore {
   }
 
   async searchPresets(query?: string): Promise<void> {
-    if (query !== undefined) {
-      this.searchQuery = query;
-    }
+    if (query !== undefined) this.searchQuery = query;
     this.loadMoreGate.invalidate();
     this.loadingMore = false;
     const listParams = this.buildListParams(1);
+    const epoch = this.sessionEpoch;
     const ticket = this.searchGate.next();
+    const isCurrent = () => epoch === this.sessionEpoch && this.searchGate.isLatest(ticket);
     this.searchLoading = true;
     try {
-      const pageResult = await this.runQuery(
-        (t) => t.listCommunityPresets(listParams),
-        () => this.searchGate.isLatest(ticket),
-      );
-      if (pageResult && this.searchGate.isLatest(ticket)) {
-        this.applyPageResult(pageResult, false);
-      }
+      const pageResult = await this.runQuery((t) => t.listCommunityPresets(listParams), isCurrent);
+      if (pageResult && isCurrent()) this.applyPageResult(pageResult, false);
     } finally {
-      if (this.searchGate.isLatest(ticket)) {
-        this.searchLoading = false;
-      }
+      if (isCurrent()) this.searchLoading = false;
       this.searchGate.settle(ticket);
     }
   }
@@ -918,44 +688,40 @@ export class CommunityStore {
     ) {
       return;
     }
-    const nextPage = this.currentPage + 1;
-    const listParams = this.buildListParams(nextPage);
+    const listParams = this.buildListParams(this.currentPage + 1);
+    const epoch = this.sessionEpoch;
     const ticket = this.loadMoreGate.next();
+    const isCurrent = () => epoch === this.sessionEpoch && this.loadMoreGate.isLatest(ticket);
     this.loadingMore = true;
     try {
-      const pageResult = await this.runQuery(
-        (t) => t.listCommunityPresets(listParams),
-        () => this.loadMoreGate.isLatest(ticket),
-      );
-      if (pageResult && this.loadMoreGate.isLatest(ticket)) {
-        this.applyPageResult(pageResult, true);
-      }
+      const pageResult = await this.runQuery((t) => t.listCommunityPresets(listParams), isCurrent);
+      if (pageResult && isCurrent()) this.applyPageResult(pageResult, true);
     } finally {
-      if (this.loadMoreGate.isLatest(ticket)) {
-        this.loadingMore = false;
-      }
+      if (isCurrent()) this.loadingMore = false;
       this.loadMoreGate.settle(ticket);
     }
   }
 
   async login(req: CommunityLoginRequest): Promise<boolean> {
-    const session = await this.runAuthAction((t) => t.loginCommunity(req));
-    if (!session) return false;
-    this.invalidateReadGates();
+    const attempt = ++this.authAttemptSeq;
+    const isCurrentAttempt = () => attempt === this.authAttemptSeq;
+    const session = await this.runAuthAction((t) => t.loginCommunity(req), isCurrentAttempt);
+    if (!session || !isCurrentAttempt()) return false;
+    const prevRegion = this.session.region;
+    const prevIdentity = accountIdentityKey(this.session);
+    const nextIdentity = accountIdentityKey(session);
+    const regionOrAccountChanged = prevRegion !== session.region || prevIdentity !== nextIdentity;
+    this.bumpSessionEpoch();
     this.session = session;
     this.authError = null;
-    // 严禁在日志中输出明文密码、验证码或 Token。
+    this.resetAccountScopedState(regionOrAccountChanged);
     this.logs.push(
       'INFO',
       'MOONDROP_HUB',
       `Session authenticated (region=${session.region}, authMode=${req.authMode})`,
     );
     this.onNotice?.({ kind: 'community_signed_in', region: session.region });
-    if (this.scope === 'favorites') {
-      void this.refreshFavoritePresets();
-    } else if (this.scope === 'mine') {
-      void this.loadMyPresets();
-    }
+    void this.refreshAll({ force: true });
     return true;
   }
 
@@ -973,7 +739,6 @@ export class CommunityStore {
     const result = await this.runAuthAction((t) => t.communityRegister(request));
     if (!result) return null;
     this.authError = null;
-    // 严禁在日志中输出明文密码、验证码或完整邮箱。
     this.logs.push(
       'INFO',
       'MOONDROP_HUB',
@@ -992,15 +757,14 @@ export class CommunityStore {
   }
 
   async logout(): Promise<boolean> {
-    const session = await this.runQuery((t) => t.logoutCommunity());
-    if (!session) return false;
-    this.invalidateReadGates();
+    const attempt = ++this.authAttemptSeq;
+    const isCurrentAttempt = () => attempt === this.authAttemptSeq;
+    const session = await this.runQuery((t) => t.logoutCommunity(), isCurrentAttempt);
+    if (!session || !isCurrentAttempt()) return false;
+    this.bumpSessionEpoch();
     this.session = session;
     this.authError = null;
-    this.myPresets = [];
-    this.hasLoadedMyPresets = false;
-    this.favoritePresets = [];
-    this.hasLoadedFavoritePresets = false;
+    this.resetAccountScopedState(false);
     this.logs.push('INFO', 'MOONDROP_HUB', 'Signed out of MOONDROP Hub');
     this.onNotice?.({ kind: 'community_signed_out' });
     return true;
@@ -1008,83 +772,64 @@ export class CommunityStore {
 
   async toggleLike(presetId: string): Promise<boolean> {
     const opKey = `like:${presetId}`;
-    if (this.pendingPresetOps.has(opKey)) {
-      return false;
-    }
+    if (this.pendingPresetOps.has(opKey)) return false;
+    const epoch = this.sessionEpoch;
+    const isCurrent = () => epoch === this.sessionEpoch;
     this.pendingPresetOps.add(opKey);
     try {
-      const result = await this.runQuery((t) => t.toggleCommunityLike(presetId));
-      if (!result) return false;
-      this.presets = this.presets.map((item) =>
-        item.id === presetId ? { ...item, liked: result.liked, likes: result.likes } : item,
-      );
-      this.myPresets = this.myPresets.map((item) =>
-        item.id === presetId ? { ...item, liked: result.liked, likes: result.likes } : item,
-      );
-      this.favoritePresets = this.favoritePresets.map((item) =>
-        item.id === presetId ? { ...item, liked: result.liked, likes: result.likes } : item,
-      );
+      const result = await this.runQuery((t) => t.toggleCommunityLike(presetId), isCurrent);
+      if (!result || !isCurrent()) return false;
+      const patch = (item: CommunityPresetRemoteDto) =>
+        item.id === presetId ? { ...item, liked: result.liked, likes: result.likes } : item;
+      this.presets = this.presets.map(patch);
+      this.myPresets = this.myPresets.map(patch);
+      this.favoritePresets = this.favoritePresets.map(patch);
       return true;
     } finally {
-      this.pendingPresetOps.delete(opKey);
+      if (isCurrent()) this.pendingPresetOps.delete(opKey);
     }
   }
 
   async toggleFavorite(presetId: string): Promise<boolean> {
     const opKey = `fav:${presetId}`;
-    if (this.pendingPresetOps.has(opKey)) {
-      return false;
-    }
+    if (this.pendingPresetOps.has(opKey)) return false;
+    const epoch = this.sessionEpoch;
+    const isCurrent = () => epoch === this.sessionEpoch;
     this.pendingPresetOps.add(opKey);
     try {
       if (this.session.signedIn && this.transport) {
-        const result = await this.runQuery((t) => t.toggleCommunityFavorite(presetId));
-        if (!result) return false;
+        const result = await this.runQuery((t) => t.toggleCommunityFavorite(presetId), isCurrent);
+        if (!result || !isCurrent()) return false;
         const prevItem =
           this.favoritePresets.find((item) => item.id === presetId) ??
           this.presets.find((item) => item.id === presetId) ??
           this.myPresets.find((item) => item.id === presetId);
-        const prevFavorited = prevItem
-          ? prevItem.favorited
-          : this.localFavoriteIds.includes(presetId);
-
-        // 仅原地合并 favorited 与 favoritesCount，绝不用部分响应整对象覆盖完整预设；
-        // 收藏为 true 时保证计数至少为 1，消除服务端缓存延迟导致的「★ 0」矛盾态。
-        const effectiveFavoritesCount = result.favorited
+        const prevFavorited = Boolean(prevItem?.favorited);
+        const effectiveCount = result.favorited
           ? Math.max(result.favoritesCount, 1)
           : Math.max(0, result.favoritesCount);
-        this.presets = this.presets.map((item) =>
+        const patch = (item: CommunityPresetRemoteDto) =>
           item.id === presetId
-            ? { ...item, favorited: result.favorited, favoritesCount: effectiveFavoritesCount }
-            : item,
-        );
-        this.myPresets = this.myPresets.map((item) =>
-          item.id === presetId
-            ? { ...item, favorited: result.favorited, favoritesCount: effectiveFavoritesCount }
-            : item,
-        );
+            ? { ...item, favorited: result.favorited, favoritesCount: effectiveCount }
+            : item;
+        this.presets = this.presets.map(patch);
+        this.myPresets = this.myPresets.map(patch);
         if (result.favorited) {
-          const existsInFavs = this.favoritePresets.some((item) => item.id === presetId);
-          if (existsInFavs) {
+          if (this.favoritePresets.some((item) => item.id === presetId)) {
             this.favoritePresets = this.favoritePresets.map((item) =>
               item.id === presetId
-                ? { ...item, favorited: true, favoritesCount: effectiveFavoritesCount }
+                ? { ...item, favorited: true, favoritesCount: effectiveCount }
                 : item,
             );
           } else if (prevItem) {
             this.favoritePresets = [
-              { ...prevItem, favorited: true, favoritesCount: effectiveFavoritesCount },
+              { ...prevItem, favorited: true, favoritesCount: effectiveCount },
               ...this.favoritePresets,
             ];
           }
         } else {
           this.favoritePresets = this.favoritePresets.filter((item) => item.id !== presetId);
         }
-        const nextLocal = result.favorited
-          ? Array.from(new Set([...this.localFavoriteIds, presetId]))
-          : this.localFavoriteIds.filter((id) => id !== presetId);
-        this.localFavoriteIds = nextLocal;
-        this.persistLocalFavorites(nextLocal);
 
         const knownFavCount = this.hasLoadedFavoritePresets
           ? this.favoritePresets.length
@@ -1123,12 +868,14 @@ export class CommunityStore {
       );
       return true;
     } finally {
-      this.pendingPresetOps.delete(opKey);
+      if (isCurrent()) this.pendingPresetOps.delete(opKey);
     }
   }
 
   async loadComments(presetId: string): Promise<CommunityCommentDto[]> {
+    const epoch = this.sessionEpoch;
     const ticket = this.commentsGate.next();
+    const isCurrent = () => epoch === this.sessionEpoch && this.commentsGate.isLatest(ticket);
     if (!this.transport) {
       const err = this.tagCommunityError({
         code: 'DEVICE_NOT_FOUND',
@@ -1143,16 +890,12 @@ export class CommunityStore {
     this.commentsError = null;
     try {
       const comments = await this.transport.listCommunityComments(presetId);
-      if (this.commentsGate.isLatest(ticket)) {
-        this.commentsError = null;
-      }
+      if (isCurrent()) this.commentsError = null;
       return comments;
     } catch (err) {
       const normalized = this.tagCommunityError(normalizeCommandError(err));
-      if (this.commentsGate.isLatest(ticket)) {
-        this.commentsError = normalized;
-      }
-      this.logs.push('WARN', 'MOONDROP_HUB', `${normalized.code}: ${normalized.message}`);
+      if (isCurrent()) this.commentsError = normalized;
+      this.logWarn('MOONDROP_HUB', `${normalized.code}: ${normalized.message}`);
       throw normalized;
     } finally {
       this.commentsGate.settle(ticket);
@@ -1170,43 +913,43 @@ export class CommunityStore {
       this.commentsError = err;
       throw err;
     }
+    const epoch = this.sessionEpoch;
+    const isCurrent = () => epoch === this.sessionEpoch;
     this.commentsError = null;
     try {
       const created = await this.transport.postCommunityComment(presetId, content);
-      const incrementCount = (item: CommunityPresetRemoteDto): CommunityPresetRemoteDto =>
+      if (!isCurrent()) {
+        return created;
+      }
+      const inc = (item: CommunityPresetRemoteDto) =>
         item.id === presetId ? { ...item, commentsCount: item.commentsCount + 1 } : item;
-      this.presets = this.presets.map(incrementCount);
-      this.favoritePresets = this.favoritePresets.map(incrementCount);
-      this.myPresets = this.myPresets.map(incrementCount);
+      this.presets = this.presets.map(inc);
+      this.favoritePresets = this.favoritePresets.map(inc);
+      this.myPresets = this.myPresets.map(inc);
       this.logs.push('INFO', 'MOONDROP_HUB', `Posted comment on preset "${presetId}"`);
       return created;
     } catch (err) {
       const normalized = this.tagCommunityError(normalizeCommandError(err));
-      this.commentsError = normalized;
-      this.logs.push('WARN', 'MOONDROP_HUB', `${normalized.code}: ${normalized.message}`);
+      if (isCurrent()) this.commentsError = normalized;
+      this.logWarn('MOONDROP_HUB', `${normalized.code}: ${normalized.message}`);
       throw normalized;
     }
   }
 
   async deleteMyPreset(presetId: string): Promise<boolean> {
+    const epoch = this.sessionEpoch;
+    const isCurrent = () => epoch === this.sessionEpoch;
     const ok = await this.runQuery(async (t) => {
       await t.deleteCommunityPreset(presetId);
       return true;
-    });
-    if (!ok) return false;
+    }, isCurrent);
+    if (!ok || !isCurrent()) return false;
     this.presets = this.presets.filter((item) => item.id !== presetId);
     this.myPresets = this.myPresets.filter((item) => item.id !== presetId);
     this.favoritePresets = this.favoritePresets.filter((item) => item.id !== presetId);
-    if (this.localFavoriteIds.includes(presetId)) {
-      this.localFavoriteIds = this.localFavoriteIds.filter((id) => id !== presetId);
-      this.persistLocalFavorites(this.localFavoriteIds);
-    }
     if (this.session.signedIn) {
       const currentCount = this.session.publishedCount ?? this.myPresets.length;
-      this.session = {
-        ...this.session,
-        publishedCount: Math.max(0, currentCount - 1),
-      };
+      this.session = { ...this.session, publishedCount: Math.max(0, currentCount - 1) };
     }
     this.logs.push('INFO', 'MOONDROP_HUB', `Deleted community preset "${presetId}"`);
     return true;
@@ -1224,16 +967,14 @@ export class CommunityStore {
       bands: sourceBands.map((b) => ({ ...b })),
       preGainDb: clampPreGainDb(sourcePreGainDb),
     };
-    const published = await this.runQuery((t) => t.publishCommunityPreset(payload));
-    if (!published) return null;
+    const epoch = this.sessionEpoch;
+    const isCurrent = () => epoch === this.sessionEpoch;
+    const published = await this.runQuery((t) => t.publishCommunityPreset(payload), isCurrent);
+    if (!published || !isCurrent()) return null;
     this.presets = [published, ...this.presets];
     this.myPresets = [published, ...this.myPresets];
     if (this.session.signedIn) {
-      const currentCount = this.session.publishedCount ?? 0;
-      this.session = {
-        ...this.session,
-        publishedCount: currentCount + 1,
-      };
+      this.session = { ...this.session, publishedCount: (this.session.publishedCount ?? 0) + 1 };
     }
     this.logs.push(
       'INFO',
@@ -1245,37 +986,25 @@ export class CommunityStore {
   }
 
   async applyRemotePreset(preset: CommunityPresetRemoteDto): Promise<boolean> {
-    const sampleRateHz = this.getSampleRateHz?.() ?? 48_000;
-    const maxBands = Math.max(1, this.getMaxPeqBands?.() ?? 8);
-    const clampedBands = preset.bands.slice(0, maxBands).map((band, idx) => ({
-      ...band,
-      index: idx,
-    }));
-    const safePreGain = clampPreGainDb(
-      Math.min(preset.preGainDb, recommendedPreGainDb(clampedBands, sampleRateHz)),
+    if (!this.applyPeqBandsToDevice) return false;
+    const epoch = this.sessionEpoch;
+    const { bands, preGainDb } = clampCommunityPresetForDevice(
+      preset,
+      this.getSampleRateHz?.() ?? 48_000,
+      this.getMaxPeqBands?.() ?? 8,
     );
     const persist = this.shouldPersistPeqProfile?.() ?? true;
-    if (!this.applyPeqBandsToDevice) {
-      return false;
-    }
-    const ok = await this.applyPeqBandsToDevice(
-      clampedBands,
-      safePreGain,
-      persist,
-      preset.title,
-      preset.id,
-    );
-    if (ok) {
-      const incrementDownloads = (item: CommunityPresetRemoteDto): CommunityPresetRemoteDto =>
+    const ok = await this.applyPeqBandsToDevice(bands, preGainDb, persist, preset.title, preset.id);
+    if (ok && epoch === this.sessionEpoch) {
+      const inc = (item: CommunityPresetRemoteDto) =>
         item.id === preset.id ? { ...item, downloads: item.downloads + 1 } : item;
-      this.presets = this.presets.map(incrementDownloads);
-      this.favoritePresets = this.favoritePresets.map(incrementDownloads);
-      this.myPresets = this.myPresets.map(incrementDownloads);
+      this.presets = this.presets.map(inc);
+      this.favoritePresets = this.favoritePresets.map(inc);
+      this.myPresets = this.myPresets.map(inc);
       if (this.transport?.recordCommunityDownload) {
         void this.transport.recordCommunityDownload(preset.id).catch((err) => {
           const normalized = normalizeCommandError(err);
-          this.logs.push(
-            'WARN',
+          this.logWarn(
             'MOONDROP_HUB',
             `record download count failed: ${normalized.code}: ${normalized.message}`,
           );

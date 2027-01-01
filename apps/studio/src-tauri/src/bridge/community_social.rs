@@ -9,7 +9,7 @@ use mm3a_protocol::constants::{
 use mm3a_protocol::{clamp_pre_gain_db, hid};
 use serde_json::{Value, json};
 
-use super::community::CommunityBridge;
+use super::community::{CommunityBridge, stale_auth_error};
 use super::{current_iso8601_utc, current_unix_ms};
 use crate::dto::{
     CommunityCommentDto, CommunityFavoriteResultDto, CommunityLikeResultDto,
@@ -87,10 +87,16 @@ impl CommunityBridge {
     /// 递增社区 PEQ 下载/应用次数。
     pub async fn record_download(&self, preset_id: &str) -> Result<(), CommandError> {
         let trimmed_id = require_preset_id(preset_id)?;
-        let region = self.lock_cache()?.session.region;
+        let (epoch_before, region) = {
+            let cache = self.lock_cache()?;
+            (cache.auth_epoch, cache.session.region)
+        };
         let client = self.build_client(region)?;
         let _ = client.add_peq_download_count(trimmed_id).await?;
         let mut cache = self.lock_cache()?;
+        if !cache.is_auth_current(epoch_before, region) {
+            return Ok(());
+        }
         let cache = &mut *cache;
         for entry in cache
             .presets
@@ -107,7 +113,7 @@ impl CommunityBridge {
         &self,
         preset_id: &str,
     ) -> Result<CommunityLikeResultDto, CommandError> {
-        let (_, client) = self.require_authenticated_client("点赞操作").await?;
+        let (epoch_before, session, client) = self.require_authenticated_client("点赞操作").await?;
         let trimmed_id = require_preset_id(preset_id)?;
         let (currently_liked, current_likes) = {
             let cache = self.lock_cache()?;
@@ -132,6 +138,9 @@ impl CommunityBridge {
             }
         });
         let mut cache = self.lock_cache()?;
+        if !cache.is_auth_current(epoch_before, session.region) {
+            return Err(stale_auth_error("点赞操作"));
+        }
         let cache = &mut *cache;
         for entry in cache
             .presets
@@ -152,7 +161,7 @@ impl CommunityBridge {
         &self,
         preset_id: &str,
     ) -> Result<CommunityFavoriteResultDto, CommandError> {
-        let (_, client) = self.require_authenticated_client("收藏操作").await?;
+        let (epoch_before, session, client) = self.require_authenticated_client("收藏操作").await?;
         let trimmed_id = require_preset_id(preset_id)?;
         let (currently_favorited, current_favorites) = {
             let cache = self.lock_cache()?;
@@ -182,6 +191,9 @@ impl CommunityBridge {
             raw_favorites
         };
         let mut cache = self.lock_cache()?;
+        if !cache.is_auth_current(epoch_before, session.region) {
+            return Err(stale_auth_error("收藏操作"));
+        }
         for entry in cache.presets.iter_mut().filter(|p| p.id == trimmed_id) {
             entry.favorited = next_favorited;
             entry.favorites_count = favorites_count;
@@ -207,7 +219,8 @@ impl CommunityBridge {
     }
 
     pub async fn list_favorites(&self) -> Result<Vec<CommunityPresetRemoteDto>, CommandError> {
-        let (session, client) = self.require_authenticated_client("查看云端收藏").await?;
+        let (epoch_before, session, client) =
+            self.require_authenticated_client("查看云端收藏").await?;
         let page = client.list_peq_favorites().await?;
         let presets = self
             .hydrate_peq_list(&client, &page.list, session.region, true)
@@ -218,19 +231,21 @@ impl CommunityBridge {
             u32::try_from(presets.len()).unwrap_or(u32::MAX)
         };
         let mut cache = self.lock_cache()?;
+        if !cache.is_auth_current(epoch_before, session.region) {
+            return Err(stale_auth_error("查看云端收藏"));
+        }
         cache.favorites.clone_from(&presets);
         cache.session.favorites_count = Some(total);
         let fav_ids: HashSet<&str> = presets.iter().map(|p| p.id.as_str()).collect();
         for entry in &mut cache.presets {
-            if fav_ids.contains(entry.id.as_str()) {
-                entry.favorited = true;
-            }
+            entry.favorited = fav_ids.contains(entry.id.as_str());
         }
         Ok(presets)
     }
 
     pub async fn list_my_presets(&self) -> Result<Vec<CommunityPresetRemoteDto>, CommandError> {
-        let (session, client) = self.require_authenticated_client("查看我的发布").await?;
+        let (epoch_before, session, client) =
+            self.require_authenticated_client("查看我的发布").await?;
         let page = client.list_my_peq_configs().await?;
         let presets = self
             .hydrate_peq_list(&client, &page.list, session.region, false)
@@ -240,15 +255,22 @@ impl CommunityBridge {
         } else {
             u32::try_from(presets.len()).unwrap_or(u32::MAX)
         };
-        self.lock_cache()?.session.published_count = Some(total);
+        let mut cache = self.lock_cache()?;
+        if !cache.is_auth_current(epoch_before, session.region) {
+            return Err(stale_auth_error("查看我的发布"));
+        }
+        cache.session.published_count = Some(total);
         Ok(presets)
     }
 
     pub async fn delete_preset(&self, preset_id: &str) -> Result<(), CommandError> {
-        let (_, client) = self.require_authenticated_client("删除预设").await?;
+        let (epoch_before, session, client) = self.require_authenticated_client("删除预设").await?;
         let trimmed_id = require_preset_id(preset_id)?;
         let _ = client.delete_peq_config(trimmed_id).await?;
         let mut cache = self.lock_cache()?;
+        if !cache.is_auth_current(epoch_before, session.region) {
+            return Err(stale_auth_error("删除预设"));
+        }
         cache.presets.retain(|p| p.id != trimmed_id);
         cache.favorites.retain(|p| p.id != trimmed_id);
         if let Some(count) = cache.session.published_count.as_mut() {
@@ -316,7 +338,7 @@ impl CommunityBridge {
         preset_id: &str,
         content: &str,
     ) -> Result<CommunityCommentDto, CommandError> {
-        let (session, client) = self.require_authenticated_client("发表评论").await?;
+        let (epoch_before, session, client) = self.require_authenticated_client("发表评论").await?;
         let trimmed_id = require_preset_id(preset_id)?;
         let trimmed_content = content.trim();
         let char_count = trimmed_content.chars().count();
@@ -387,6 +409,9 @@ impl CommunityBridge {
 
         {
             let mut cache = self.lock_cache()?;
+            if !cache.is_auth_current(epoch_before, session.region) {
+                return Err(stale_auth_error("发表评论"));
+            }
             let cache = &mut *cache;
             for entry in cache
                 .presets
@@ -422,7 +447,7 @@ impl CommunityBridge {
         &self,
         req: PublishPresetRequest,
     ) -> Result<CommunityPresetRemoteDto, CommandError> {
-        let (session, client) = self.require_authenticated_client("发布操作").await?;
+        let (epoch_before, session, client) = self.require_authenticated_client("发布操作").await?;
         let (title, safe_pre_gain) = validate_publish_request(&req)?;
         let tag = non_empty_or(&req.tag, "Community".to_owned());
         let summary = non_empty_or(
@@ -479,6 +504,9 @@ impl CommunityBridge {
             created_at: Some(current_iso8601_utc()),
         };
         let mut cache = self.lock_cache()?;
+        if !cache.is_auth_current(epoch_before, session.region) {
+            return Err(stale_auth_error("发布操作"));
+        }
         cache.presets.insert(0, dto.clone());
         if let Some(count) = cache.session.published_count.as_mut() {
             *count = count.saturating_add(1);

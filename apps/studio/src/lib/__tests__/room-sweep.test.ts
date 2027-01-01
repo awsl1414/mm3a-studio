@@ -1,15 +1,17 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MockStudioTransport } from '../mock-transport';
 import { cascadeMagnitudeDb } from '../peq-math';
 import {
   analyzeLogSweepRecording,
   applyBiquadChainToSignal,
+  captureRoomLogSweep,
   generateLogSweep,
   RoomSweepError,
 } from '../room-sweep';
 import { DeviceStore } from '../stores/device.svelte';
 import { LogsStore } from '../stores/logs.svelte';
 import type { PeqBand } from '../types';
+import { acousticDspClient } from '../workers/acoustic-dsp-client';
 
 function addDelay(signal: Float64Array, delaySamples: number, tailPadding = 2_048): Float64Array {
   const out = new Float64Array(delaySamples + signal.length + tailPadding);
@@ -186,5 +188,240 @@ describe('房间麦克风对数扫频（Log-Sweep）反卷积精度与 AutoEQ �
     const result = analyzeLogSweepRecording(addDelay(clipped, 64), signals);
     expect(result.clippingDetected).toBe(true);
     expect(result.peakInputDbfs).toBeGreaterThan(-0.5);
+  });
+});
+
+interface MockWebAudioHarness {
+  trackStop: ReturnType<typeof vi.fn>;
+  micDisconnect: ReturnType<typeof vi.fn>;
+  workletDisconnect: ReturnType<typeof vi.fn>;
+  sourceDisconnect: ReturnType<typeof vi.fn>;
+  sourceStart: ReturnType<typeof vi.fn>;
+  sourceStop: ReturnType<typeof vi.fn>;
+  ctxClose: ReturnType<typeof vi.fn>;
+  getUserMedia: ReturnType<typeof vi.fn>;
+  addModule: ReturnType<typeof vi.fn>;
+  lastSource: { onended: (() => void) | null } | null;
+}
+
+function installWebAudioMock(options?: {
+  getUserMediaImpl?: () => Promise<MediaStream>;
+  audioContextCtorError?: Error;
+  addModuleImpl?: () => Promise<void>;
+  autoEndPlayback?: boolean;
+}): MockWebAudioHarness {
+  const trackStop = vi.fn();
+  const micDisconnect = vi.fn();
+  const workletDisconnect = vi.fn();
+  const sourceDisconnect = vi.fn();
+  const sourceStart = vi.fn();
+  const sourceStop = vi.fn();
+  const ctxClose = vi.fn().mockResolvedValue(undefined);
+  const addModule = vi.fn(options?.addModuleImpl ?? (async () => {}));
+  const stream = { getTracks: () => [{ stop: trackStop }] } as unknown as MediaStream;
+  const getUserMedia = vi.fn(options?.getUserMediaImpl ?? (async () => stream));
+
+  const harness: MockWebAudioHarness = {
+    trackStop,
+    micDisconnect,
+    workletDisconnect,
+    sourceDisconnect,
+    sourceStart,
+    sourceStop,
+    ctxClose,
+    getUserMedia,
+    addModule,
+    lastSource: null,
+  };
+
+  Object.defineProperty(navigator, 'mediaDevices', {
+    configurable: true,
+    value: { getUserMedia },
+  });
+
+  class FakeAudioContext {
+    sampleRate = 48_000;
+    state = 'running';
+    destination = {};
+    onstatechange: (() => void) | null = null;
+    audioWorklet = { addModule };
+    constructor() {
+      if (options?.audioContextCtorError) {
+        throw options.audioContextCtorError;
+      }
+    }
+    resume = vi.fn().mockResolvedValue(undefined);
+    close = vi.fn(async () => {
+      this.state = 'closed';
+      await ctxClose();
+    });
+    createMediaStreamSource = vi.fn(() => ({
+      connect: vi.fn(),
+      disconnect: micDisconnect,
+    }));
+    createBuffer = vi.fn((_ch: number, len: number) => ({
+      length: len,
+      copyToChannel: vi.fn(),
+    }));
+    createBufferSource = vi.fn(() => {
+      const node = {
+        buffer: null,
+        onended: null as (() => void) | null,
+        connect: vi.fn(),
+        disconnect: sourceDisconnect,
+        start: () => {
+          sourceStart();
+          if (options?.autoEndPlayback) {
+            queueMicrotask(() => node.onended?.());
+          }
+        },
+        stop: sourceStop,
+      };
+      harness.lastSource = node;
+      return node;
+    });
+  }
+
+  class FakeAudioWorkletNode {
+    port = {
+      onmessage: null as ((e: MessageEvent<ArrayBuffer>) => void) | null,
+      postMessage: vi.fn(),
+    };
+    disconnect = workletDisconnect;
+  }
+
+  vi.stubGlobal('AudioContext', FakeAudioContext);
+  vi.stubGlobal('AudioWorkletNode', FakeAudioWorkletNode);
+  return harness;
+}
+
+describe('captureRoomLogSweep Web Audio 生命周期与异常释放测试', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('入口 signal.aborted === true 时直接抛 sweep_aborted 且不调用 getUserMedia', async () => {
+    const h = installWebAudioMock();
+    const ctrl = new AbortController();
+    ctrl.abort();
+
+    await expect(captureRoomLogSweep({ signal: ctrl.signal })).rejects.toMatchObject({
+      code: 'sweep_aborted',
+    });
+    expect(h.getUserMedia).not.toHaveBeenCalled();
+  });
+
+  it('getUserMedia 成功但 new AudioContext 抛错时必须执行 track.stop() 零泄漏', async () => {
+    const h = installWebAudioMock({ audioContextCtorError: new Error('device busy') });
+
+    await expect(captureRoomLogSweep()).rejects.toThrow('device busy');
+    expect(h.trackStop).toHaveBeenCalledTimes(1);
+    expect(h.ctxClose).not.toHaveBeenCalled();
+  });
+
+  it('addModule 期间触发 abort() 绝不调用 sourceNode.start() 且完整释放所有资源', async () => {
+    const ctrl = new AbortController();
+    const h = installWebAudioMock({
+      addModuleImpl: async () => {
+        ctrl.abort();
+      },
+    });
+
+    await expect(captureRoomLogSweep({ signal: ctrl.signal })).rejects.toMatchObject({
+      code: 'sweep_aborted',
+    });
+    expect(h.sourceStart).not.toHaveBeenCalled();
+    expect(h.trackStop).toHaveBeenCalledTimes(1);
+    expect(h.ctxClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('getUserMedia 期间触发 abort() 绝不创建 AudioContext 或播扫频且释放麦克风轨', async () => {
+    const ctrl = new AbortController();
+    const trackStop = vi.fn();
+    const stream = { getTracks: () => [{ stop: trackStop }] } as unknown as MediaStream;
+    const h = installWebAudioMock({
+      getUserMediaImpl: async () => {
+        ctrl.abort();
+        return stream;
+      },
+    });
+
+    await expect(captureRoomLogSweep({ signal: ctrl.signal })).rejects.toMatchObject({
+      code: 'sweep_aborted',
+    });
+    expect(h.sourceStart).not.toHaveBeenCalled();
+    expect(trackStop).toHaveBeenCalledTimes(1);
+    expect(h.ctxClose).not.toHaveBeenCalled();
+  });
+
+  it('麦克风拒权时精确抛 mic_permission_denied 且零资源泄漏', async () => {
+    const h = installWebAudioMock({
+      getUserMediaImpl: async () => {
+        throw new Error('Permission denied');
+      },
+    });
+
+    await expect(captureRoomLogSweep()).rejects.toMatchObject({
+      code: 'mic_permission_denied',
+    });
+    expect(h.trackStop).not.toHaveBeenCalled();
+    expect(h.ctxClose).not.toHaveBeenCalled();
+  });
+
+  it('onended 永不触发时硬超时兜底退出并清理全部资源', async () => {
+    vi.useFakeTimers();
+    const h = installWebAudioMock({ autoEndPlayback: false });
+    const promise = captureRoomLogSweep({
+      sweepConfig: { durationSec: 0.2, tailSilenceSec: 0.05 },
+    });
+    const assertion = expect(promise).rejects.toMatchObject({
+      code: 'invalid_recording',
+    });
+
+    await vi.advanceTimersByTimeAsync(3_500);
+    await assertion;
+    expect(h.sourceStart).toHaveBeenCalledTimes(1);
+    expect(h.micDisconnect).toHaveBeenCalledTimes(1);
+    expect(h.workletDisconnect).toHaveBeenCalledTimes(1);
+    expect(h.sourceDisconnect).toHaveBeenCalledTimes(1);
+    expect(h.trackStop).toHaveBeenCalledTimes(1);
+    expect(h.ctxClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('连续两轮扫频（第 1 轮取消 -> 第 2 轮成功）无残留状态且资源全部释放', async () => {
+    const ctrl1 = new AbortController();
+    const h1 = installWebAudioMock({
+      addModuleImpl: async () => {
+        ctrl1.abort();
+      },
+    });
+    await expect(captureRoomLogSweep({ signal: ctrl1.signal })).rejects.toMatchObject({
+      code: 'sweep_aborted',
+    });
+    expect(h1.trackStop).toHaveBeenCalledTimes(1);
+    expect(h1.ctxClose).toHaveBeenCalledTimes(1);
+
+    const h2 = installWebAudioMock({ autoEndPlayback: true });
+    vi.spyOn(acousticDspClient, 'analyzeRoomSweep').mockResolvedValue({
+      points: [{ freqHz: 100, splDb: 80 }],
+      csvText: '100, 80',
+      peakInputDbfs: -6,
+      clippingDetected: false,
+      estimatedLatencyMs: 5,
+      snrEstimateDb: 50,
+      sampleRateHz: 48_000,
+    });
+
+    const res = await captureRoomLogSweep({
+      sweepConfig: { durationSec: 0.1, tailSilenceSec: 0.05 },
+    });
+    expect(res.points).toHaveLength(1);
+    expect(h2.micDisconnect).toHaveBeenCalledTimes(1);
+    expect(h2.workletDisconnect).toHaveBeenCalledTimes(1);
+    expect(h2.sourceDisconnect).toHaveBeenCalledTimes(1);
+    expect(h2.trackStop).toHaveBeenCalledTimes(1);
+    expect(h2.ctxClose).toHaveBeenCalledTimes(1);
   });
 });

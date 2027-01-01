@@ -547,53 +547,84 @@ export async function captureRoomLogSweep(
     );
   }
 
-  options?.onProgress?.('preparing', 0.05);
-
-  let stream: MediaStream;
-  try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        echoCancellation: false,
-        noiseSuppression: false,
-        autoGainControl: false,
-        channelCount: 1,
-      },
-    });
-  } catch (err) {
-    throw new RoomSweepError(
-      'mic_permission_denied',
-      err instanceof Error ? err.message : 'Microphone permission denied.',
-    );
+  if (options?.signal?.aborted) {
+    throw new RoomSweepError('sweep_aborted', 'Room sweep cancelled before start.');
   }
 
-  const audioCtx = new AudioContext({
-    sampleRate: options?.sweepConfig?.sampleRateHz ?? DEFAULT_LOG_SWEEP_CONFIG.sampleRateHz,
-  });
+  const assertNotAborted = (message: string): void => {
+    if (options?.signal?.aborted) {
+      throw new RoomSweepError('sweep_aborted', message);
+    }
+  };
+
+  let stream: MediaStream | null = null;
+  let audioCtx: AudioContext | null = null;
+  let micSource: MediaStreamAudioSourceNode | null = null;
+  let workletNode: AudioWorkletNode | null = null;
+  let sourceNode: AudioBufferSourceNode | null = null;
+  let progressTimer: ReturnType<typeof setInterval> | null = null;
+  let tailTimer: ReturnType<typeof setTimeout> | null = null;
+  let safetyTimeout: ReturnType<typeof setTimeout> | null = null;
+  const clearTimers = () => {
+    if (progressTimer) {
+      clearInterval(progressTimer);
+      progressTimer = null;
+    }
+    if (tailTimer) {
+      clearTimeout(tailTimer);
+      tailTimer = null;
+    }
+    if (safetyTimeout) {
+      clearTimeout(safetyTimeout);
+      safetyTimeout = null;
+    }
+  };
 
   const chunks: Float32Array[] = [];
   let totalFrames = 0;
-  let progressTimer: ReturnType<typeof setInterval> | null = null;
-  let workletNode: AudioWorkletNode | null = null;
-  let sourceNode: AudioBufferSourceNode | null = null;
 
   try {
-    if (options?.signal?.aborted) {
-      throw new RoomSweepError('sweep_aborted', 'Room sweep cancelled before start.');
+    options?.onProgress?.('preparing', 0.05);
+
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+          channelCount: 1,
+        },
+      });
+    } catch (err) {
+      throw new RoomSweepError(
+        'mic_permission_denied',
+        err instanceof Error ? err.message : 'Microphone permission denied.',
+      );
     }
+
+    assertNotAborted('Room sweep cancelled after microphone acquisition.');
+
+    audioCtx = new AudioContext({
+      sampleRate: options?.sweepConfig?.sampleRateHz ?? DEFAULT_LOG_SWEEP_CONFIG.sampleRateHz,
+    });
 
     if (audioCtx.state === 'suspended') {
       await audioCtx.resume();
     }
 
+    assertNotAborted('Room sweep cancelled after audio context resume.');
+
     const workletUrl = options?.workletUrl ?? '/room-sweep-worklet.js';
     await audioCtx.audioWorklet.addModule(workletUrl);
+
+    assertNotAborted('Room sweep cancelled after worklet load.');
 
     const signals = generateLogSweep({
       ...options?.sweepConfig,
       sampleRateHz: audioCtx.sampleRate,
     });
 
-    const micSource = audioCtx.createMediaStreamSource(stream);
+    micSource = audioCtx.createMediaStreamSource(stream);
     workletNode = new AudioWorkletNode(audioCtx, 'room-sweep-capture-processor', {
       numberOfInputs: 1,
       numberOfOutputs: 0,
@@ -619,32 +650,66 @@ export async function captureRoomLogSweep(
     sourceNode.buffer = playbackAudioBuffer;
     sourceNode.connect(audioCtx.destination);
 
-    const totalDurationMs = (signals.playbackBuffer.length / audioCtx.sampleRate) * 1_000 + 120;
+    assertNotAborted('Room sweep cancelled before playback.');
+
+    const activeCtx = audioCtx;
+    const totalDurationMs = (signals.playbackBuffer.length / activeCtx.sampleRate) * 1_000 + 120;
     const startedAt = Date.now();
     options?.onProgress?.('sweeping', 0.1);
 
     await new Promise<void>((resolve, reject) => {
       let settled = false;
       const cleanup = () => {
-        if (progressTimer) {
-          clearInterval(progressTimer);
-          progressTimer = null;
-        }
+        clearTimers();
+        activeCtx.onstatechange = null;
         options?.signal?.removeEventListener('abort', onAbort);
+      };
+      const stopSourceSafely = () => {
+        try {
+          sourceNode?.stop();
+        } catch {
+          // 节点尚未启动或已停止时忽略
+        }
       };
       const onAbort = () => {
         if (settled) return;
         settled = true;
         cleanup();
-        try {
-          sourceNode?.stop();
-        } catch {
-          // 节点已停止时忽略
-        }
+        stopSourceSafely();
         reject(new RoomSweepError('sweep_aborted', 'Room sweep cancelled by user.'));
       };
 
       options?.signal?.addEventListener('abort', onAbort, { once: true });
+      if (options?.signal?.aborted) {
+        onAbort();
+        return;
+      }
+
+      activeCtx.onstatechange = () => {
+        if (settled) return;
+        const state = activeCtx.state as string;
+        if (state === 'closed' || state === 'suspended' || state === 'interrupted') {
+          settled = true;
+          cleanup();
+          stopSourceSafely();
+          reject(
+            new RoomSweepError(
+              'invalid_recording',
+              `Audio context entered unexpected state: ${state}.`,
+            ),
+          );
+        }
+      };
+
+      safetyTimeout = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        stopSourceSafely();
+        reject(
+          new RoomSweepError('invalid_recording', 'Room sweep playback timed out before ending.'),
+        );
+      }, totalDurationMs + 2_500);
 
       progressTimer = setInterval(() => {
         const elapsed = Date.now() - startedAt;
@@ -656,7 +721,7 @@ export async function captureRoomLogSweep(
         sourceNode.onended = () => {
           if (settled) return;
           // 预留 100 ms 尾音缓冲确保 worklet 全部帧送达
-          setTimeout(() => {
+          tailTimer = setTimeout(() => {
             if (settled) return;
             settled = true;
             cleanup();
@@ -666,6 +731,8 @@ export async function captureRoomLogSweep(
         sourceNode.start();
       }
     });
+
+    assertNotAborted('Room sweep cancelled before analysis.');
 
     workletNode.port.postMessage({ type: 'stop' });
     options?.onProgress?.('analyzing', 0.92);
@@ -682,16 +749,18 @@ export async function captureRoomLogSweep(
       signal: options?.signal,
       transferInputs: true,
     });
+    assertNotAborted('Room sweep cancelled during analysis.');
     options?.onProgress?.('completed', 1.0);
     return analysis;
   } finally {
-    if (progressTimer) {
-      clearInterval(progressTimer);
-    }
-    try {
-      sourceNode?.disconnect();
-    } catch {
-      // ignore disconnect error during cleanup
+    clearTimers();
+    if (audioCtx) audioCtx.onstatechange = null;
+    for (const node of [sourceNode, micSource]) {
+      try {
+        node?.disconnect();
+      } catch {
+        // ignore disconnect error during cleanup
+      }
     }
     try {
       workletNode?.port.postMessage({ type: 'stop' });
@@ -699,10 +768,10 @@ export async function captureRoomLogSweep(
     } catch {
       // ignore disconnect error during cleanup
     }
-    for (const track of stream.getTracks()) {
-      track.stop();
+    if (stream) {
+      for (const track of stream.getTracks()) track.stop();
     }
-    if (audioCtx.state !== 'closed') {
+    if (audioCtx && audioCtx.state !== 'closed') {
       try {
         await audioCtx.close();
       } catch {

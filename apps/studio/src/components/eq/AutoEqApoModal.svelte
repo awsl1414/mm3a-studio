@@ -181,6 +181,7 @@ async function handleFrFileSelected(event: Event): Promise<void> {
 }
 
 function handleRoomSweepMeasured(result: RoomSweepAnalysisResult): void {
+  if (!open || autoEqSolving) return;
   autoEqMeasurementText = result.csvText;
   void handleSolveAutoEq();
 }

@@ -562,3 +562,205 @@ async fn community_register_email_code_and_login_nickname_end_to_end() {
 
     let _ = server_handle.await;
 }
+
+#[tokio::test]
+async fn community_auth_epoch_blocks_stale_session_resurrection_and_cache_pollution() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::TcpListener;
+
+    use crate::bridge::CommunityBridge;
+    use crate::dto::{CommunityAuthMode, CommunityLoginRequest};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let delay_slow = Arc::new(AtomicBool::new(true));
+    let delay_slow_srv = Arc::clone(&delay_slow);
+
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let delay = Arc::clone(&delay_slow_srv);
+            tokio::spawn(async move {
+                let req_text = read_full_http_request(&mut stream).await;
+                let first_line = req_text.lines().next().unwrap_or("");
+                let body_json: serde_json::Value = req_text
+                    .split_once("\r\n\r\n")
+                    .and_then(|(_, b)| serde_json::from_str(b).ok())
+                    .unwrap_or(serde_json::Value::Null);
+
+                let (status, body) = if first_line.starts_with("POST /api/v2/account/login ")
+                    || first_line.starts_with("POST /api/v2/account/global/login ")
+                {
+                    let user = body_json
+                        .get("email")
+                        .or_else(|| body_json.get("username"))
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("unknown");
+                    let (tok, uuid, nick) = match user {
+                        "ab12@qq.com" => ("tok-a1", "uuid-a1", "UserA1"),
+                        "ab99@qq.com" => ("tok-a2", "uuid-a2", "UserA2"),
+                        _ => ("tok-b", "uuid-b", "UserB"),
+                    };
+                    (
+                        "200 OK",
+                        format!(
+                            r#"{{"code":0,"desc":"success","data":{{"token":"{tok}","refreshToken":"ref-{tok}","accessTokenExpiresIn":3600,"uuid":"{uuid}","username":"{nick}","nickname":"{nick}"}}}}"#
+                        ),
+                    )
+                } else if first_line.starts_with("POST /api/v2/account/logout ") {
+                    (
+                        "200 OK",
+                        r#"{"code":0,"desc":"success","data":null}"#.to_owned(),
+                    )
+                } else if first_line.starts_with("GET /api/v2/account/mine ") {
+                    if delay.load(Ordering::SeqCst) {
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                    }
+                    (
+                        "200 OK",
+                        r#"{"code":0,"desc":"success","data":{"uuid":"uuid-a1","username":"UserA1","nickname":"StaleUserA1"}}"#.to_owned(),
+                    )
+                } else if first_line.starts_with("GET /api/v2/peq-config-favorites/list ") {
+                    if delay.load(Ordering::SeqCst) {
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                    }
+                    (
+                        "200 OK",
+                        format!(
+                            r#"{{"code":0,"desc":"success","data":{{"list":[{{"uuid":"fav-stale-a","title":"Stale Fav A","desc":"a","like":"1","favorite":"2","downloadcount":"3","productUuid":"{}","username":"UserA1","file":"peq-config-file/stub.txt"}}],"total":1}}}}"#,
+                            mm3a_protocol::constants::MM3A_PRODUCT_UUID
+                        ),
+                    )
+                } else if first_line.starts_with("GET /api/v2/peq-configs/all?") {
+                    if delay.load(Ordering::SeqCst) {
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                    }
+                    (
+                        "200 OK",
+                        format!(
+                            r#"{{"code":0,"desc":"success","data":{{"list":[{{"uuid":"preset-old","title":"Old Region Preset","desc":"p","like":"1","favorite":"0","downloadcount":"5","productUuid":"{}","username":"UserA1","file":"peq-config-file/stub.txt"}}],"total":1}}}}"#,
+                            mm3a_protocol::constants::MM3A_PRODUCT_UUID
+                        ),
+                    )
+                } else if first_line.starts_with("GET /peq-config-file/stub.txt ") {
+                    (
+                        "200 OK",
+                        r#"[{"id":"0","frequency":"120","gain":"-2.0","q":"1.0","filter":"0"}]"#
+                            .to_owned(),
+                    )
+                } else {
+                    (
+                        "404 Not Found",
+                        r#"{"code":404,"desc":"not found"}"#.to_owned(),
+                    )
+                };
+
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+
+    let bridge = Arc::new(CommunityBridge::with_api_base(
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        Some(format!("http://{addr}")),
+    ));
+
+    // 1. 账号 A 登录后发起慢 get_session + list_favorites，中途 logout()，绝不复活账号 A。
+    delay_slow.store(false, Ordering::SeqCst);
+    bridge
+        .login(CommunityLoginRequest {
+            region: CommunityRegionDto::Cn,
+            auth_mode: CommunityAuthMode::Password,
+            account: "ab12@qq.com".to_owned(),
+            secret: "Pass1234!".to_owned(),
+        })
+        .await
+        .unwrap();
+    let (epoch_a, sess_a, _, _) = bridge.debug_cache_snapshot();
+    assert!(sess_a.signed_in);
+    assert_eq!(epoch_a, 1);
+
+    delay_slow.store(true, Ordering::SeqCst);
+    let b_sess = Arc::clone(&bridge);
+    let b_fav = Arc::clone(&bridge);
+    let b_list = Arc::clone(&bridge);
+    let slow_sess_task = tokio::spawn(async move { b_sess.get_session().await });
+    let slow_fav_task = tokio::spawn(async move { b_fav.list_favorites().await });
+    let slow_list_task = tokio::spawn(async move {
+        b_list
+            .list_presets(None, None, Some(1), Some(20), None, None)
+            .await
+    });
+
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    let out = bridge.logout().await.unwrap();
+    assert!(!out.signed_in);
+
+    let sess_res = slow_sess_task.await.unwrap().unwrap();
+    assert!(
+        !sess_res.signed_in,
+        "慢 get_session 晚归严禁复活已登出账号 A"
+    );
+
+    let fav_err = slow_fav_task.await.unwrap().unwrap_err();
+    assert_eq!(error_reason(&fav_err), Some("community_auth_stale"));
+
+    let _ = slow_list_task.await.unwrap().unwrap();
+    let (epoch_after_logout, sess_after, presets_len, favs_len) = bridge.debug_cache_snapshot();
+    assert!(epoch_after_logout > epoch_a);
+    assert!(!sess_after.signed_in);
+    assert_eq!(presets_len, 0, "慢 list_presets 晚归严禁污染已登出缓存");
+    assert_eq!(favs_len, 0, "慢 list_favorites 晚归严禁污染已登出缓存");
+    assert_eq!(sess_after.favorites_count, None);
+
+    // 2. 脱敏碰撞的两个不同账号（ab12@qq.com vs ab99@qq.com）直接切换登录，必递增 epoch 并清旧缓存。
+    delay_slow.store(false, Ordering::SeqCst);
+    bridge
+        .login(CommunityLoginRequest {
+            region: CommunityRegionDto::Cn,
+            auth_mode: CommunityAuthMode::Password,
+            account: "ab12@qq.com".to_owned(),
+            secret: "Pass1234!".to_owned(),
+        })
+        .await
+        .unwrap();
+    let hint_a1 = bridge.debug_cache_snapshot().1.account_hint;
+    assert_eq!(bridge.list_favorites().await.unwrap().len(), 1);
+    assert_eq!(
+        bridge
+            .list_presets(None, None, Some(1), Some(20), None, None)
+            .await
+            .unwrap()
+            .items
+            .len(),
+        1
+    );
+    let (epoch_before_switch, _, p_before, f_before) = bridge.debug_cache_snapshot();
+    assert_eq!((p_before, f_before), (1, 1));
+
+    bridge
+        .login(CommunityLoginRequest {
+            region: CommunityRegionDto::Cn,
+            auth_mode: CommunityAuthMode::Password,
+            account: "ab99@qq.com".to_owned(),
+            secret: "Pass1234!".to_owned(),
+        })
+        .await
+        .unwrap();
+    let (epoch_after_switch, sess_a2, p_after, f_after) = bridge.debug_cache_snapshot();
+    assert_eq!(hint_a1, sess_a2.account_hint, "测试前提：脱敏 hint 应碰撞");
+    assert!(epoch_after_switch > epoch_before_switch);
+    assert_eq!(p_after, 0, "切号后即使 hint 碰撞也必清 presets");
+    assert_eq!(f_after, 0, "切号后即使 hint 碰撞也必清 favorites");
+    assert_eq!(sess_a2.user_uuid.as_deref(), Some("uuid-a2"));
+
+    server.abort();
+}

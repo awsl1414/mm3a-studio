@@ -10,7 +10,7 @@ import {
 } from '../lib/room-sweep';
 import { deviceStore } from '../lib/stores';
 import type { PeqBand } from '../lib/types';
-import { useViewI18n } from '../lib/view-active-context';
+import { useViewActive, useViewI18n } from '../lib/view-active-context';
 
 interface Props {
   onMeasured: (result: RoomSweepAnalysisResult) => void;
@@ -24,17 +24,33 @@ let progress = $state(0);
 let lastResult = $state<RoomSweepAnalysisResult | null>(null);
 let sweepError = $state<string | null>(null);
 let abortController: AbortController | null = null;
+let startedOnline = false;
 
+const isViewActive = useViewActive();
 const viewI18n = useViewI18n();
 let m = $derived(viewI18n.m);
 let isSpeakerMuted = $derived(deviceStore.isOnline && deviceStore.snapshot.muted);
 let hasNonFlatHardwarePeq = $derived(
   deviceStore.isOnline &&
+    deviceStore.snapshot.eqPreset === 'CustomPeq' &&
     (Math.abs(deviceStore.snapshot.preGainDb) > 0.05 ||
       deviceStore.snapshot.peqBands.some(
         (b) => b.filter_type !== 'Off' && Math.abs(b.gain_db) > 0.05,
       )),
 );
+let canAutoBypassPeq = $derived(
+  hasNonFlatHardwarePeq && deviceStore.canWritePeqHardware && !deviceStore.flashWearOnPreGain,
+);
+
+$effect(() => {
+  if (!running) return;
+  const active = isViewActive();
+  const online = deviceStore.isOnline;
+  const muted = deviceStore.snapshot.muted;
+  if (!active || (startedOnline && (!online || muted))) {
+    cancelSweep();
+  }
+});
 
 onMount(() => {
   return () => {
@@ -86,40 +102,52 @@ async function startSweep(): Promise<void> {
   }
   sweepError = null;
   running = true;
+  startedOnline = deviceStore.isOnline;
   progress = 0.05;
   phase = 'preparing';
   const ctrl = new AbortController();
   abortController = ctrl;
 
-  // 若当前音箱已加载非平直 PEQ，扫频前自动切为临时平直直通（persist=false 仅 RAM），测完或中止后还原，避免二次补偿失真。
+  // 若当前音箱处于 CustomPeq 且已加载非平直 PEQ，扫频前自动切为临时平直直通（persist=false 仅 RAM），测完或中止后还原，避免二次补偿失真。
   let bypassSnapshot: { bands: PeqBand[]; preGainDb: number } | null = null;
-  if (hasNonFlatHardwarePeq && deviceStore.canWritePeqHardware && !deviceStore.flashWearOnPreGain) {
-    const savedBands = deviceStore.snapshot.peqBands.map((b) => ({ ...b }));
-    const savedPreGain = deviceStore.snapshot.preGainDb;
-    const flatBands = createFlatPeqBands().slice(0, savedBands.length);
-    while (flatBands.length < savedBands.length) {
-      flatBands.push({
-        index: flatBands.length,
-        freq_hz: 1_000,
-        q: 1.0,
-        gain_db: 0,
-        filter_type: 'Off',
-      });
-    }
-    const bypassed = await deviceStore.applyPeqBands(flatBands, 0, false);
-    if (bypassed) {
-      bypassSnapshot = { bands: savedBands, preGainDb: savedPreGain };
-    }
-  }
-
   try {
+    if (canAutoBypassPeq) {
+      const savedBands = deviceStore.snapshot.peqBands.map((b) => ({ ...b }));
+      const savedPreGain = deviceStore.snapshot.preGainDb;
+      const flatBands = createFlatPeqBands().slice(0, savedBands.length);
+      while (flatBands.length < savedBands.length) {
+        flatBands.push({
+          index: flatBands.length,
+          freq_hz: 1_000,
+          q: 1.0,
+          gain_db: 0,
+          filter_type: 'Off',
+        });
+      }
+      const bypassed = await deviceStore.applyPeqBands(flatBands, 0, false);
+      if (bypassed) {
+        bypassSnapshot = { bands: savedBands, preGainDb: savedPreGain };
+      }
+      if (ctrl.signal.aborted) {
+        sweepError = m.eq.autoeq.roomSweep.errorSweepAborted;
+        phase = null;
+        return;
+      }
+    }
+
     const result = await captureRoomLogSweep({
       signal: ctrl.signal,
       onProgress: (nextPhase, ratio) => {
+        if (ctrl.signal.aborted) return;
         phase = nextPhase;
         progress = Math.max(0, Math.min(1, ratio));
       },
     });
+    if (ctrl.signal.aborted) {
+      sweepError = m.eq.autoeq.roomSweep.errorSweepAborted;
+      phase = null;
+      return;
+    }
     lastResult = result;
     deviceStore.notify({ kind: 'room_sweep_completed', pointCount: result.points.length });
     onMeasured(result);
@@ -127,10 +155,11 @@ async function startSweep(): Promise<void> {
     sweepError = mapSweepError(err);
     phase = null;
   } finally {
-    if (bypassSnapshot) {
+    if (bypassSnapshot && deviceStore.canWritePeqHardware) {
       await deviceStore.applyPeqBands(bypassSnapshot.bands, bypassSnapshot.preGainDb, false);
     }
     running = false;
+    startedOnline = false;
     abortController = null;
   }
 }
@@ -191,15 +220,16 @@ function cancelSweep(): void {
         </span>
         <button
           type="button"
+          disabled={!deviceStore.canControlMasterVolume}
           onclick={() => void deviceStore.toggleMute()}
-          class="inline-flex items-center gap-1 rounded-full border border-accent-amber/55 bg-studio-surface px-2 py-0.5 text-[10.5px] font-semibold text-accent-amber hover:bg-accent-amber/15"
+          class="studio-focus-ring studio-disabled-surface inline-flex items-center gap-1 rounded-full border border-accent-amber/55 bg-studio-surface px-2 py-0.5 text-[10.5px] font-semibold text-accent-amber hover:bg-accent-amber/15"
         >
           <Volume2 class="h-3 w-3" />
           <span>{m.eq.autoeq.roomSweep.unmuteAction}</span>
         </button>
       </div>
     {/if}
-    {#if hasNonFlatHardwarePeq}
+    {#if canAutoBypassPeq}
       <p class="flex items-start gap-1.5 text-accent-amber">
         <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" />
         <span>{m.eq.autoeq.roomSweep.autoBypassPeqNotice}</span>
