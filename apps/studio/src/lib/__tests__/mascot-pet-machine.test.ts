@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { resolvePoseFromExpression } from '../../components/mascot/mascot-art-palettes';
 import { capabilitiesForTrack, createDisconnectedSnapshot, INPUT_SOURCE_MAP } from '../constants';

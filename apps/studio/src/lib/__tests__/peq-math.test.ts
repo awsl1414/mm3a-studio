@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { createFlatPeqBands, MM3A_BASELINE_FR_POINTS, PEQ_LIMITS } from '../constants';
 import {

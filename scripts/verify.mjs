@@ -385,6 +385,47 @@ function runCommand(cmd, args) {
   });
 }
 
+async function runStepSequence(steps) {
+  for (const step of steps) {
+    if (typeof step.customFn === 'function') {
+      const customResult = await step.customFn();
+      if (!customResult.ok) {
+        return {
+          ok: false,
+          failedStep: customResult.failedStep ?? step.label,
+          code: customResult.code ?? 1,
+          stdout: customResult.stdout ?? '',
+          stderr: customResult.stderr ?? '',
+        };
+      }
+      continue;
+    }
+    const result = await runCommand(step.cmd, step.args);
+    if (!result.ok) {
+      return {
+        ok: false,
+        failedStep: step.label,
+        code: result.code,
+        stdout: result.stdout,
+        stderr: result.stderr,
+      };
+    }
+    if (typeof step.validateOutput === 'function') {
+      const outputError = step.validateOutput(result);
+      if (outputError) {
+        return {
+          ok: false,
+          failedStep: step.label,
+          code: 1,
+          stdout: result.stdout,
+          stderr: [result.stderr, outputError].filter(Boolean).join('\n'),
+        };
+      }
+    }
+  }
+  return { ok: true };
+}
+
 async function runGroup(group) {
   const start = performance.now();
   if (group.customFn) {
@@ -400,48 +441,48 @@ async function runGroup(group) {
     };
   }
 
-  for (const step of group.steps) {
-    if (typeof step.customFn === 'function') {
-      const customResult = await step.customFn();
-      if (!customResult.ok) {
+  if (Array.isArray(group.parallelLanes)) {
+    const laneResults = await Promise.all(group.parallelLanes.map((lane) => runStepSequence(lane)));
+    const failed = laneResults.filter((res) => !res.ok);
+    if (failed.length > 0) {
+      if (failed.length === 1) {
         return {
           label: group.label,
-          failedStep: customResult.failedStep ?? step.label,
-          ok: false,
-          code: customResult.code ?? 1,
-          stdout: customResult.stdout ?? '',
-          stderr: customResult.stderr ?? '',
+          ...failed[0],
           durationSec: (performance.now() - start) / 1000,
         };
       }
-      continue;
-    }
-    const result = await runCommand(step.cmd, step.args);
-    if (!result.ok) {
+      const stderrParts = failed.map((res) => {
+        const blocks = [`[失败：${res.failedStep}，退出码 ${res.code}]`];
+        if (res.stdout) blocks.push(res.stdout.trimEnd());
+        if (res.stderr) blocks.push(res.stderr.trimEnd());
+        return blocks.join('\n');
+      });
       return {
         label: group.label,
-        failedStep: step.label,
+        failedStep: failed.map((res) => res.failedStep).join('；'),
         ok: false,
-        code: result.code,
-        stdout: result.stdout,
-        stderr: result.stderr,
+        code: failed[0].code,
+        stdout: '',
+        stderr: stderrParts.join('\n\n'),
         durationSec: (performance.now() - start) / 1000,
       };
     }
-    if (typeof step.validateOutput === 'function') {
-      const outputError = step.validateOutput(result);
-      if (outputError) {
-        return {
-          label: group.label,
-          failedStep: step.label,
-          ok: false,
-          code: 1,
-          stdout: result.stdout,
-          stderr: [result.stderr, outputError].filter(Boolean).join('\n'),
-          durationSec: (performance.now() - start) / 1000,
-        };
-      }
-    }
+    return {
+      label: group.label,
+      ok: true,
+      notes: group.notes ?? [],
+      durationSec: (performance.now() - start) / 1000,
+    };
+  }
+
+  const seqResult = await runStepSequence(group.steps);
+  if (!seqResult.ok) {
+    return {
+      label: group.label,
+      ...seqResult,
+      durationSec: (performance.now() - start) / 1000,
+    };
   }
 
   return {
@@ -457,6 +498,9 @@ export function buildGroups({ onlyGroups }) {
   const rulesync = resolveLocalBin('rulesync');
   const openspec = resolveLocalBin('openspec');
   const pyBin = resolvePythonBin(cwd);
+  const includeAll = onlyGroups.includes('all');
+  const includeAgents = includeAll || onlyGroups.includes('agents');
+  const includeRust = includeAll || onlyGroups.includes('rust');
 
   const agentGroups = [
     {
@@ -572,73 +616,101 @@ export function buildGroups({ onlyGroups }) {
         },
   ];
 
+  const rustGuardsCoveredByRust = includeRust && hasCargoToml;
   const studioScripts = readStudioPackageScripts(cwd);
-  const webSteps = [];
+  const webLanes = [];
   const webNotes = [];
   if (studioScripts) {
-    webSteps.push(
-      {
-        label: 'pnpm exec biome check --error-on-warnings .',
-        cmd: 'pnpm',
-        args: ['exec', 'biome', 'check', '--error-on-warnings', '.'],
-      },
-      {
-        label: 'node scripts/verify_ui_architecture.mjs',
-        cmd: 'node',
-        args: ['scripts/verify_ui_architecture.mjs'],
-      },
-      {
-        label: 'node scripts/verify_rust_architecture.mjs',
-        cmd: 'node',
-        args: ['scripts/verify_rust_architecture.mjs'],
-      },
-      {
-        label: 'node scripts/verify_workflow_hygiene.mjs',
-        cmd: 'node',
-        args: ['scripts/verify_workflow_hygiene.mjs'],
-      },
-      // 零豁免防假绿灯硬门禁（待同波次并行修复合入 dev 后全面零违规通过）
-      {
-        label: 'node scripts/verify_anti_false_green.mjs',
-        cmd: 'node',
-        args: ['scripts/verify_anti_false_green.mjs'],
-      },
-      {
-        label: 'agents-md-byte-budget',
-        customFn: () => validateAgentsMdBudget(cwd),
-      },
-      {
-        label: 'scripts/__tests__/*.test.mjs（全量脚本单测）',
-        ...(() => {
-          const testsDir = resolve(cwd, 'scripts', '__tests__');
-          const testFiles = existsSync(testsDir)
-            ? readdirSync(testsDir)
-                .filter((entry) => entry.endsWith('.test.mjs'))
-                .sort()
-                .map((entry) => join('scripts', '__tests__', entry))
-            : [];
-          return {
+    // 各独立子任务并发执行；仅 verify_dist_purity.mjs 严格串行挂在 vite build 之后。
+    // 当同次运行已包含 authoritative 的 agents / rust 组时跳过重复静态门禁，单独 --only web 仍保持自包含。
+    webLanes.push(
+      [
+        {
+          label: 'pnpm exec biome check --error-on-warnings .',
+          cmd: 'pnpm',
+          args: ['exec', 'biome', 'check', '--error-on-warnings', '.'],
+        },
+      ],
+      [
+        {
+          label: 'node scripts/verify_ui_architecture.mjs',
+          cmd: 'node',
+          args: ['scripts/verify_ui_architecture.mjs'],
+        },
+      ],
+      [
+        {
+          label: 'node scripts/verify_workflow_hygiene.mjs',
+          cmd: 'node',
+          args: ['scripts/verify_workflow_hygiene.mjs'],
+        },
+      ],
+    );
+    if (!rustGuardsCoveredByRust) {
+      webLanes.push(
+        [
+          {
+            label: 'node scripts/verify_rust_architecture.mjs',
             cmd: 'node',
-            args: ['--test', ...testFiles],
-          };
-        })(),
-      },
-      {
-        label: 'pnpm --filter @mm3a/studio check',
-        cmd: 'pnpm',
-        args: ['--filter', '@mm3a/studio', 'check'],
-      },
+            args: ['scripts/verify_rust_architecture.mjs'],
+          },
+        ],
+        [
+          {
+            label: 'node scripts/verify_anti_false_green.mjs',
+            cmd: 'node',
+            args: ['scripts/verify_anti_false_green.mjs'],
+          },
+        ],
+      );
+    }
+    if (!includeAgents) {
+      webLanes.push([
+        {
+          label: 'agents-md-byte-budget',
+          customFn: () => validateAgentsMdBudget(cwd),
+        },
+      ]);
+    }
+    webLanes.push(
+      [
+        {
+          label: 'scripts/__tests__/*.test.mjs（全量脚本单测）',
+          ...(() => {
+            const testsDir = resolve(cwd, 'scripts', '__tests__');
+            const testFiles = existsSync(testsDir)
+              ? readdirSync(testsDir)
+                  .filter((entry) => entry.endsWith('.test.mjs'))
+                  .sort()
+                  .map((entry) => join('scripts', '__tests__', entry))
+              : [];
+            return {
+              cmd: 'node',
+              args: ['--test', ...testFiles],
+            };
+          })(),
+        },
+      ],
+      [
+        {
+          label: 'pnpm --filter @mm3a/studio check',
+          cmd: 'pnpm',
+          args: ['--filter', '@mm3a/studio', 'check'],
+        },
+      ],
     );
     if (studioScripts.test) {
-      webSteps.push({
-        label: 'pnpm --filter @mm3a/studio test',
-        cmd: 'pnpm',
-        args: ['--filter', '@mm3a/studio', 'test'],
-      });
+      webLanes.push([
+        {
+          label: 'pnpm --filter @mm3a/studio test',
+          cmd: 'pnpm',
+          args: ['--filter', '@mm3a/studio', 'test'],
+        },
+      ]);
     } else {
       webNotes.push('Vitest 未配置（apps/studio/package.json 无 scripts.test）');
     }
-    webSteps.push(
+    webLanes.push([
       {
         label: 'pnpm --filter @mm3a/studio build',
         cmd: 'pnpm',
@@ -657,13 +729,14 @@ export function buildGroups({ onlyGroups }) {
         cmd: 'node',
         args: ['scripts/verify_dist_purity.mjs'],
       },
-    );
+    ]);
   }
   const webGroups = [
     studioScripts
       ? {
           label: 'Web Biome、UI 架构守门员、check、Vitest（条件）、build 与产物纯净度',
-          steps: webSteps,
+          parallelLanes: webLanes,
+          steps: webLanes.flat(),
           notes: webNotes,
         }
       : {
@@ -765,7 +838,7 @@ export function buildGroups({ onlyGroups }) {
         },
   ];
 
-  // 跨语言互验依赖 mm3a-cli 可执行文件；only=all 时放到并行批次之后避免与 cargo test 争用构建锁。
+  // 跨语言互验依赖 cargo build mm3a-cli；与下方 DTO 生成器共用 Cargo target 目录锁，保持 after 串行避免争用。
   const interopGroups =
     hasFotInterop && hasCargoToml
       ? [

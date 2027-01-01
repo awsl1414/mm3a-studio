@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import fixture from '../__fixtures__/studio-contract.fixture.json';
 import { capabilitiesForTrack, FOT_CONSTANTS, PEQ_LIMITS } from '../constants';

@@ -780,7 +780,7 @@ async fn usb_hid_switch_to_usb_does_not_touch_f31_or_boot_config() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn ble_switch_enforces_pacing_cooldown_and_evicts_handle_on_disconnect() {
     let ble = Arc::new(RecordingF23BleTransport::new(FirmwareTrack::V2Full, 0));
     let mut timing = ControllerTiming::fast_for_tests();

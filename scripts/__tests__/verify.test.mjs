@@ -236,6 +236,47 @@ test('buildGroups: api 与 all 默认挂载 DTO 零漂移校验且置于串行 a
   assert.equal(hasDtoStep(web.after), false);
 });
 
+test('buildGroups: all 模式下跨组门禁只执行一次，--only web 仍保持自包含且 build->dist_purity 串行', () => {
+  const countLabel = (groups, label) =>
+    groups.reduce(
+      (sum, group) =>
+        sum +
+        (group.steps ?? []).filter((step) => step.label === label).length +
+        (group.label === label && typeof group.customFn === 'function' ? 1 : 0),
+      0,
+    );
+
+  const all = buildGroups({ onlyGroups: ['all'] });
+  const web = buildGroups({ onlyGroups: ['web'] });
+  const webAndAgents = buildGroups({ onlyGroups: ['web', 'agents'] });
+
+  assert.equal(countLabel(all.parallel, 'node scripts/verify_rust_architecture.mjs'), 1);
+  assert.equal(countLabel(all.parallel, 'node scripts/verify_anti_false_green.mjs'), 1);
+  assert.equal(
+    countLabel(all.parallel, 'AGENTS.md Layer-1 字节预算与零冗余 CLAUDE.md 校验') +
+      countLabel(all.parallel, 'agents-md-byte-budget'),
+    1,
+  );
+
+  assert.equal(countLabel(web.parallel, 'node scripts/verify_rust_architecture.mjs'), 1);
+  assert.equal(countLabel(web.parallel, 'node scripts/verify_anti_false_green.mjs'), 1);
+  assert.equal(countLabel(web.parallel, 'agents-md-byte-budget'), 1);
+
+  assert.equal(countLabel(webAndAgents.parallel, 'agents-md-byte-budget'), 0);
+  assert.equal(countLabel(webAndAgents.parallel, 'node scripts/verify_rust_architecture.mjs'), 1);
+
+  const webGroup = web.parallel[0];
+  assert.ok(Array.isArray(webGroup.parallelLanes) && webGroup.parallelLanes.length >= 8);
+  const buildLane = webGroup.parallelLanes.find((lane) =>
+    lane.some((step) => step.label === 'pnpm --filter @mm3a/studio build'),
+  );
+  assert.ok(buildLane, 'web 并行泳道必须包含 studio build');
+  assert.deepEqual(
+    buildLane.map((step) => step.label),
+    ['pnpm --filter @mm3a/studio build', 'node scripts/verify_dist_purity.mjs'],
+  );
+});
+
 test('findFirmwarePythonFiles: 递归扫描子目录并排除 __pycache__', () => {
   const tmpRoot = mkdtempSync(path.join(os.tmpdir(), 'mm3a-py-scan-'));
   try {
