@@ -182,7 +182,7 @@
     "os": "android",
     "formFactor": "mobile",
     "isMobile": true,
-    "supportsUsbHid": true,
+    "supportsUsbHid": false,
     "supportsBle": true,
     "supportsTray": false,
     "supportsDesktopMascot": false,

@@ -70,7 +70,8 @@ export const PLATFORM_CAPABILITY_MATRIX: Readonly<
     os: 'android',
     formFactor: 'mobile',
     isMobile: true,
-    supportsUsbHid: true,
+    // Android 原生 UsbManager HID JNI 驱动尚未接线，如实上报 false 避免能力虚报。
+    supportsUsbHid: false,
     supportsBle: true,
     supportsTray: false,
     supportsDesktopMascot: false,

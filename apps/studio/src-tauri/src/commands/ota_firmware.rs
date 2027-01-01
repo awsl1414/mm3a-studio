@@ -104,6 +104,105 @@ pub(super) async fn pick_fot_file(
     }
 }
 
+fn sanitize_export_file_name(raw: &str) -> String {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or(raw).trim();
+    let cleaned: String = base
+        .chars()
+        .filter(|ch| !ch.is_control() && !matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        .collect();
+    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+        "mm3a-studio-export.json".to_owned()
+    } else {
+        cleaned
+    }
+}
+
+pub(super) async fn import_fot_bytes(
+    app: &AppHandle,
+    state: &StudioState,
+    file_name: String,
+    bytes: Vec<u8>,
+) -> Result<PatchFotInspectDto, CommandError> {
+    let started = trace_clock();
+    let prev_ota_phase = state.snapshot().ok().map(|s| s.ota.phase);
+    let res = state.import_fot_bytes_async(file_name, bytes).await;
+    broadcast_if_ota_reset(app, state, prev_ota_phase.as_deref());
+    trace_generic_command(
+        state,
+        "import_fot_bytes",
+        started,
+        &res,
+        serde_json::json!({
+            "valid": res.as_ref().ok().map(|dto| dto.valid),
+        }),
+    );
+    res
+}
+
+pub(super) async fn save_text_export_file(
+    app: AppHandle,
+    file_name: String,
+    content: String,
+) -> Result<Option<String>, CommandError> {
+    let safe_name = sanitize_export_file_name(&file_name);
+    #[cfg(desktop)]
+    {
+        use tauri_plugin_dialog::DialogExt;
+
+        let picked = tokio::task::spawn_blocking(move || {
+            let mut dialog = app.dialog().file().set_file_name(&safe_name);
+            if let Some(ext) = std::path::Path::new(&safe_name)
+                .extension()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+            {
+                let ext_lower = ext.to_ascii_lowercase();
+                dialog = dialog.add_filter(ext_lower.to_ascii_uppercase(), &[ext_lower.as_str()]);
+            }
+            dialog.blocking_save_file()
+        })
+        .await
+        .map_err(|err| CommandError::internal(format!("原生导出保存对话框任务异常：{err}")))?;
+
+        let Some(file_path) = picked else {
+            return Ok(None);
+        };
+        let path_buf = file_path.into_path().map_err(|err| {
+            CommandError::invalid_args(
+                format!("所选导出路径无法解析为本地文件系统路径：{err}"),
+                Some(serde_json::json!({ "reason": "export_path_invalid" })),
+            )
+        })?;
+        let path_display = path_buf.display().to_string();
+        let data = content.into_bytes();
+        tokio::task::spawn_blocking(move || {
+            crate::bridge::write_bytes_atomically(&path_buf, &data)
+        })
+        .await
+        .map_err(|err| CommandError::internal(format!("异步写入导出文件任务异常：{err}")))??;
+        Ok(Some(path_display))
+    }
+    #[cfg(not(desktop))]
+    {
+        use tauri::Manager;
+
+        let base_dir = app
+            .path()
+            .document_dir()
+            .or_else(|_| app.path().app_data_dir())
+            .map_err(|err| CommandError::internal(format!("无法定位应用导出目录：{err}")))?;
+        let dest_path = base_dir.join("exports").join(&safe_name);
+        let path_display = dest_path.display().to_string();
+        let data = content.into_bytes();
+        tokio::task::spawn_blocking(move || {
+            crate::bridge::write_bytes_atomically(&dest_path, &data)
+        })
+        .await
+        .map_err(|err| CommandError::internal(format!("异步写入移动端导出文件任务异常：{err}")))??;
+        Ok(Some(path_display))
+    }
+}
+
 pub(super) async fn inspect_fot_file(
     app: &AppHandle,
     state: &StudioState,

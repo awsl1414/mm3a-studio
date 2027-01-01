@@ -330,8 +330,10 @@ pub fn decide_popover_blur_hide(
 
 /// 实时同步托盘浮窗的置顶状态（`always_on_top`）。
 pub fn sync_popover_window_prefs(app: &AppHandle, pinned: bool) {
-    if let Some(popover) = app.get_webview_window(POPOVER_WINDOW_LABEL) {
-        let _ = popover.set_always_on_top(pinned);
+    if let Some(popover) = app.get_webview_window(POPOVER_WINDOW_LABEL)
+        && let Err(err) = popover.set_always_on_top(pinned)
+    {
+        tracing::warn!(pinned, error = %err, "同步托盘浮窗置顶状态失败");
     }
 }
 
@@ -483,7 +485,9 @@ pub fn show_popover_window(app: &AppHandle) -> Result<(), CommandError> {
                 guard.mark_shown(Instant::now());
                 runtime.is_wayland
             });
-    let _ = window.set_always_on_top(pinned);
+    if let Err(err) = window.set_always_on_top(pinned) {
+        tracing::warn!(pinned, error = %err, "设置托盘浮窗置顶状态失败");
+    }
     position_popover_window(&window, is_wayland);
     window
         .show()
@@ -763,7 +767,9 @@ fn show_tray_popover(
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.mark_shown(Instant::now());
         }
-        let _ = window.set_always_on_top(pinned);
+        if let Err(err) = window.set_always_on_top(pinned) {
+            tracing::warn!(pinned, error = %err, "显示托盘浮窗时设置置顶状态失败");
+        }
         position_popover_window(&window, is_wayland);
         let _ = window.show();
         let _ = window.unminimize();
@@ -790,7 +796,9 @@ fn toggle_tray_popover(
         PopoverAction::Show => {
             if let Ok(window) = ensure_popover_window(app) {
                 let (pinned, _) = current_popover_prefs(app);
-                let _ = window.set_always_on_top(pinned);
+                if let Err(err) = window.set_always_on_top(pinned) {
+                    tracing::warn!(pinned, error = %err, "切换显示托盘浮窗时设置置顶状态失败");
+                }
                 position_popover_window(&window, is_wayland);
                 let _ = window.show();
                 let _ = window.set_focus();

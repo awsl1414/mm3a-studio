@@ -66,6 +66,7 @@ export const otaStore = new OtaStore({
   getSourceTrack: () =>
     deviceStore.snapshot.connected ? deviceStore.snapshot.firmwareTrack : null,
   getLinkKey: () => buildOtaLinkKey(deviceStore.snapshot, deviceStore.isPreviewMode),
+  getIsMobile: () => deviceStore.extendedPlatform.isMobile,
 });
 export const storageBackupStore = new StorageBackupStore();
 export const notificationsStore = new NotificationsStore();

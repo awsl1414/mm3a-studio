@@ -115,6 +115,8 @@ export class MockStudioTransport implements StudioTransport {
   declare pickFotFile: Req<'pickFotFile'>;
   declare buildOfflinePatchFot: Req<'buildOfflinePatchFot'>;
   declare inspectFotFile: Req<'inspectFotFile'>;
+  declare importFotBytes: Req<'importFotBytes'>;
+  declare exportTextFile: Req<'exportTextFile'>;
   declare getOfficialFirmwareCacheStatus: Req<'getOfficialFirmwareCacheStatus'>;
   declare prepareOfficialFirmware: Req<'prepareOfficialFirmware'>;
   declare runOtaPreflight: Req<'runOtaPreflight'>;

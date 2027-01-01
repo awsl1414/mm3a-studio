@@ -120,9 +120,28 @@ export class StorageBackupStore {
     this.lastError = null;
     try {
       const jsonText = await transport.storageExportBundleJson();
-      const fileName = downloadBackupJson(jsonText);
-      this.feedback = { kind: 'export_success', fileName };
-      return fileName;
+      const dateStamp = new Date().toISOString().slice(0, 10);
+      const suggestedName = `mm3a-studio-backup-${dateStamp}.json`;
+      if (transport.exportTextFile) {
+        const savedPath = await transport.exportTextFile(suggestedName, jsonText);
+        if (savedPath === null) {
+          return null;
+        }
+        this.feedback = { kind: 'export_success', fileName: savedPath };
+        return savedPath;
+      }
+      if (transport.isPreview) {
+        const fileName = downloadBackupJson(jsonText);
+        this.feedback = { kind: 'export_success', fileName };
+        return fileName;
+      }
+      this.lastError = normalizeCommandError({
+        code: 'UNSUPPORTED_CAPABILITY',
+        message: 'Host export command is unavailable on this transport',
+        recoverable: true,
+        details: { reason: 'export_unavailable' },
+      });
+      return null;
     } catch (err) {
       this.lastError = normalizeCommandError(err);
       return null;

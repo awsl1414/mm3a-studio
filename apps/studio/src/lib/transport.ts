@@ -257,6 +257,8 @@ export interface StudioTransport {
   pickFotFile(title?: string): Promise<string | null>;
   buildOfflinePatchFot(req: BuildPatchFotRequest): Promise<PatchFotInspectDto>;
   inspectFotFile(path: string): Promise<PatchFotInspectDto>;
+  importFotBytes?(fileName: string, bytes: Uint8Array): Promise<PatchFotInspectDto>;
+  exportTextFile?(fileName: string, content: string): Promise<string | null>;
   getOfficialFirmwareCacheStatus(): Promise<OfficialFirmwareCacheStatusDto>;
   prepareOfficialFirmware(
     req: PrepareOfficialFirmwareRequest,
@@ -847,6 +849,17 @@ export class TauriStudioTransport implements StudioTransport {
 
   inspectFotFile(path: string): Promise<PatchFotInspectDto> {
     return invokeChecked<PatchFotInspectDto>('inspect_fot_file', { path });
+  }
+
+  importFotBytes(fileName: string, bytes: Uint8Array): Promise<PatchFotInspectDto> {
+    return invokeChecked<PatchFotInspectDto>('import_fot_bytes', {
+      fileName,
+      bytes: Array.from(bytes),
+    });
+  }
+
+  exportTextFile(fileName: string, content: string): Promise<string | null> {
+    return invokeChecked<string | null>('save_text_export_file', { fileName, content });
   }
 
   getOfficialFirmwareCacheStatus(): Promise<OfficialFirmwareCacheStatusDto> {

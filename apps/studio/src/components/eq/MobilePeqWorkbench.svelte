@@ -49,6 +49,7 @@ import { analyzeHeadroom } from '../../lib/peq-math';
 import { aiStore, communityStore, deviceStore, eqWorkbenchStore, i18nStore } from '../../lib/stores';
 import { buildAcousticContextFromSnapshot } from '../../lib/stores/ai.svelte';
 import type { WorkbenchBandPatch } from '../../lib/stores/eq-workbench.svelte';
+import { policyEntryForTrack } from '../../lib/switch-policy';
 import type { StudioLocale, WorkspacePeqBand } from '../../lib/types';
 import { LiquidGlassSegment, StudioSlider } from '../ui';
 import MobileBottomSheet from '../ui/MobileBottomSheet.svelte';
@@ -99,7 +100,9 @@ let templateSheetOpen = $state(false);
 let headroomSheetOpen = $state(false);
 let toolsSheetOpen = $state(false);
 let activeToolTab = $state<MobilePeqToolTab>('presets');
-let writePersist = $state(true);
+let peqPolicy = $derived(policyEntryForTrack('peq_profile', deviceStore.snapshot.firmwareTrack, { pureBle: deviceStore.isPureBleConnection }));
+let canTempWrite = $derived(peqPolicy.policy === 'dual_mode' || peqPolicy.policy === 'temporary_only');
+let writePersist = $derived(deviceStore.getSwitchPersistenceMode('peq_profile') === 'persistent');
 let writing = $state(false);
 let stashNameInput = $state('');
 let publishModalOpen = $state(false);
@@ -186,33 +189,21 @@ const actions = createMobilePeqActions(
     getTemplateLabel: (c) => copy.templateBandsText(c),
     getDefaultStashName: (n) => copy.stashPlaceholder(n),
     onSelectBand: (i) => (props.onSelectBand ? props.onSelectBand(i) : eqWorkbenchStore.selectBand(i)),
-    onUpdateBand: (i, p, h) =>
-      props.onUpdateBand ? props.onUpdateBand(i, p, h) : eqWorkbenchStore.updateBand(i, p, h),
-    onToggleBandEnabled: (i) =>
-      props.onToggleBandEnabled
-        ? props.onToggleBandEnabled(i)
-        : eqWorkbenchStore.toggleBandEnabled(i),
+    onUpdateBand: (i, p, h) => (props.onUpdateBand ? props.onUpdateBand(i, p, h) : eqWorkbenchStore.updateBand(i, p, h)),
+    onToggleBandEnabled: (i) => (props.onToggleBandEnabled ? props.onToggleBandEnabled(i) : eqWorkbenchStore.toggleBandEnabled(i)),
     onResetBand: (i) => (props.onResetBand ? props.onResetBand(i) : eqWorkbenchStore.resetBand(i)),
     onRemoveBand: (i) => (props.onRemoveBand ? props.onRemoveBand(i) : eqWorkbenchStore.removeBand(i)),
     onAddBand: () => (props.onAddBand ? props.onAddBand() : eqWorkbenchStore.addBand()),
     onApplyBandCountTemplate: (c, next) =>
       props.onApplyBandCountTemplate
         ? props.onApplyBandCountTemplate(c, next)
-        : eqWorkbenchStore.loadExternalPreset(next, 0, null),
-    onPreGainChange: (db, h) =>
-      props.onPreGainChange ? props.onPreGainChange(db, h) : eqWorkbenchStore.setPreGain(db, h),
+        : eqWorkbenchStore.loadExternalPreset(next.map((b, i) => (resolvedBands[i] ? { ...resolvedBands[i], index: i } : b)), resolvedPreGainDb, null),
+    onPreGainChange: (db, h) => (props.onPreGainChange ? props.onPreGainChange(db, h) : eqWorkbenchStore.setPreGain(db, h)),
     onToggleAb: () =>
-      props.onToggleAb
-        ? props.onToggleAb()
-        : eqWorkbenchStore.stashes.length > 0
-          ? eqWorkbenchStore.toggleAbCompare()
-          : eqWorkbenchStore.toggleDeviceVsDraftCompare(),
+      props.onToggleAb ? props.onToggleAb() : eqWorkbenchStore.stashes.length > 0 ? eqWorkbenchStore.toggleAbCompare() : eqWorkbenchStore.toggleDeviceVsDraftCompare(),
     onWriteToDevice: async (p) => {
-      if (props.onWriteToDevice) {
-        await props.onWriteToDevice(p);
-      } else {
-        await eqWorkbenchStore.writeToDevice(p);
-      }
+      if (props.onWriteToDevice) await props.onWriteToDevice(p);
+      else await eqWorkbenchStore.writeToDevice(p);
       return true;
     },
     closeTemplateSheet: () => (templateSheetOpen = false),
@@ -586,17 +577,7 @@ function getCuratedPresetName(presetId: string): string {
 
   <div class="grid grid-cols-4 gap-2">
     {#each MOBILE_PEQ_BAND_TEMPLATES as count (count)}
-      <button
-        type="button"
-        data-template-count={count}
-        onclick={() => actions.applyBandTemplate(count)}
-        class={[
-          'studio-focus-ring flex min-h-[48px] flex-col items-center justify-center rounded-[var(--studio-radius-control)] border font-mono text-xs font-semibold tabular-nums transition-colors',
-          resolvedBands.length === count
-            ? 'border-accent-cyan/70 bg-accent-cyan/15 text-accent-cyan'
-            : 'border-transparent bg-studio-surface text-studio-ink hover:border-accent-cyan/45',
-        ]}
-      >
+      <button type="button" data-template-count={count} disabled={count > resolvedHardwareLimit} onclick={() => count <= resolvedHardwareLimit && actions.applyBandTemplate(count)} class={['studio-focus-ring studio-disabled-surface flex min-h-[48px] flex-col items-center justify-center rounded-[var(--studio-radius-control)] border font-mono text-xs font-semibold tabular-nums transition-colors', resolvedBands.length === count ? 'border-accent-cyan/70 bg-accent-cyan/15 text-accent-cyan' : 'border-transparent bg-studio-surface text-studio-ink hover:border-accent-cyan/45']}>
         <span>{copy.templateBandsText(count)}</span>
       </button>
     {/each}
@@ -687,30 +668,10 @@ function getCuratedPresetName(presetId: string): string {
     <div class="flex items-center justify-between rounded-[var(--studio-radius-inner)] border-0 bg-studio-surface px-3 py-2">
       <span class="text-xs font-semibold text-studio-ink">{copy.writeModeLabel}</span>
       <div class="flex items-center gap-1.5">
-        <button
-          type="button"
-          aria-pressed={!writePersist}
-          onclick={() => (writePersist = false)}
-          class={[
-            'studio-focus-ring min-h-[36px] rounded-full border px-3 text-xs font-semibold transition-colors',
-            !writePersist
-              ? 'border-accent-cyan/60 bg-accent-cyan/15 text-accent-cyan'
-              : 'border-[var(--studio-card-border)] bg-studio-panel text-studio-muted',
-          ]}
-        >
+        <button type="button" disabled={!canTempWrite} aria-pressed={!writePersist} onclick={() => deviceStore.setSwitchPersistenceMode('peq_profile', 'temporary')} class={['studio-focus-ring studio-disabled-surface min-h-[36px] rounded-full border px-3 text-xs font-semibold transition-colors', !writePersist ? 'border-accent-cyan/60 bg-accent-cyan/15 text-accent-cyan' : 'border-[var(--studio-card-border)] bg-studio-panel text-studio-muted']}>
           {copy.writeModeTemp}
         </button>
-        <button
-          type="button"
-          aria-pressed={writePersist}
-          onclick={() => (writePersist = true)}
-          class={[
-            'studio-focus-ring min-h-[36px] rounded-full border px-3 text-xs font-semibold transition-colors',
-            writePersist
-              ? 'border-accent-amber/60 bg-accent-amber/15 text-accent-amber'
-              : 'border-[var(--studio-card-border)] bg-studio-panel text-studio-muted',
-          ]}
-        >
+        <button type="button" disabled={peqPolicy.policy === 'temporary_only'} aria-pressed={writePersist} onclick={() => deviceStore.setSwitchPersistenceMode('peq_profile', 'persistent')} class={['studio-focus-ring studio-disabled-surface min-h-[36px] rounded-full border px-3 text-xs font-semibold transition-colors', writePersist ? 'border-accent-amber/60 bg-accent-amber/15 text-accent-amber' : 'border-[var(--studio-card-border)] bg-studio-panel text-studio-muted']}>
           {copy.writeModePersist}
         </button>
       </div>

@@ -92,6 +92,7 @@ export class OtaStore {
   private transport: StudioTransport | null = null;
   private readonly getSourceTrack: (() => FirmwareTrack | null) | null;
   private readonly getLinkKey: (() => string) | null;
+  private readonly getIsMobile: (() => boolean) | null;
   private lastLinkKey: string | null = null;
   private holdTimer: ReturnType<typeof setInterval> | null = null;
   private holdEndsAtMs: number | null = null;
@@ -106,10 +107,12 @@ export class OtaStore {
     options: {
       getSourceTrack?: () => FirmwareTrack | null;
       getLinkKey?: () => string;
+      getIsMobile?: () => boolean;
     } = {},
   ) {
     this.getSourceTrack = options.getSourceTrack ?? null;
     this.getLinkKey = options.getLinkKey ?? null;
+    this.getIsMobile = options.getIsMobile ?? null;
   }
 
   attachTransport(transport: StudioTransport | null): void {
@@ -123,41 +126,14 @@ export class OtaStore {
   checkedCount = $derived(this.checklist.filter(Boolean).length);
   allChecked = $derived(this.checklist.every(Boolean));
   fotValidated = $derived(Boolean(this.fotCheck?.valid || this.inspectedPatch?.valid));
-  activeFotPath = $derived(
-    this.inspectedPatch?.valid
-      ? this.inspectedPatch.path
-      : this.fotCheck?.valid
-        ? this.fotCheck.fileName
-        : '',
-  );
+  activeFotPath = $derived(this.inspectedPatch?.valid ? this.inspectedPatch.path : this.fotCheck?.valid ? this.fotCheck.fileName : '');
   isOtaActive = $derived(isOtaPhaseActive(this.otaProgress.phase));
-  isPostCommitHolding = $derived(
-    this.otaProgress.phase === 'post_commit_hold' || this.otaProgress.holdRemainingMs > 0,
-  );
-  progressPercent = $derived(
-    Math.min(
-      100,
-      Math.round((this.otaProgress.blocksSent / Math.max(1, this.otaProgress.totalBlocks)) * 100),
-    ),
-  );
+  isPostCommitHolding = $derived(this.otaProgress.phase === 'post_commit_hold' || this.otaProgress.holdRemainingMs > 0);
+  progressPercent = $derived(Math.min(100, Math.round((this.otaProgress.blocksSent / Math.max(1, this.otaProgress.totalBlocks)) * 100)));
   holdRemainingSec = $derived(Math.ceil(this.otaProgress.holdRemainingMs / 1_000));
-  detectedPatchProfile = $derived(
-    this.inspectedPatch?.valid && this.inspectedPatch.detectedProfile !== 'unknown'
-      ? this.inspectedPatch.detectedProfile
-      : null,
-  );
-  profileMismatch = $derived(
-    this.detectedPatchProfile !== null && this.detectedPatchProfile !== this.selectedTarget,
-  );
-  canStartFlash = $derived(
-    this.allChecked &&
-      this.fotValidated &&
-      Boolean(this.preflight?.ready) &&
-      !this.profileMismatch &&
-      !this.isFlashing &&
-      !this.isPostCommitHolding &&
-      !this.isOtaActive,
-  );
+  detectedPatchProfile = $derived(this.inspectedPatch?.valid && this.inspectedPatch.detectedProfile !== 'unknown' ? this.inspectedPatch.detectedProfile : null);
+  profileMismatch = $derived(this.detectedPatchProfile !== null && this.detectedPatchProfile !== this.selectedTarget);
+  canStartFlash = $derived(this.allChecked && this.fotValidated && Boolean(this.preflight?.ready) && !this.profileMismatch && !this.isFlashing && !this.isPostCommitHolding && !this.isOtaActive);
 
   resetTerminalProgressIfIdle(): boolean {
     if (this.isOtaActive || this.isFlashing || this.isPostCommitHolding) return false;
@@ -321,17 +297,12 @@ export class OtaStore {
     }
   }
 
-  /**
-   * 桌面真机走原生文件选择器并立即执行全扇区校验；浏览器预览态返回 `'use_file_input'` 交由 `<input type="file">` 兜底。
-   */
   async pickAndInspectFot(
     title: string,
   ): Promise<'picked' | 'cancelled' | 'use_file_input' | 'error'> {
     if (this.isOtaActive || this.isFlashing) return 'cancelled';
     const transport = this.transport;
-    if (!transport || transport.isPreview) {
-      return 'use_file_input';
-    }
+    if (!transport || transport.isPreview || this.getIsMobile?.()) return 'use_file_input';
     try {
       const picked = await transport.pickFotFile(title);
       if (!picked) return 'cancelled';
@@ -343,11 +314,44 @@ export class OtaStore {
     }
   }
 
+  private applyInspectedPatchResult(inspected: PatchFotInspectDto): void {
+    const prevSource = this.preparedSource;
+    const prevPath = this.activeFotPath;
+    this.inspectedPatch = inspected;
+    this.preparedBaselineVersion = null;
+    this.preparedSource = inspected.valid ? 'local_import' : null;
+    this.fotCheck = toBasicFotCheck(inspected.valid, inspected.fileName, inspected.sizeBytes);
+    this.preflight = null;
+    this.resetFirmwareStepIfChanged(prevSource, prevPath, this.preparedSource, this.activeFotPath);
+    this.statusNotice = { kind: 'fot_valid', fileName: inspected.fileName, sizeBytes: inspected.sizeBytes };
+  }
+
   async inspectFotFile(file: File): Promise<FotPrecheckResult | null> {
     if (this.isOtaActive || this.isFlashing) return null;
     try {
       const buffer = await file.arrayBuffer();
-      return this.inspectFotBytes(file.name, buffer);
+      const transport = this.transport;
+      if (!transport || transport.isPreview || !transport.importFotBytes) {
+        return this.inspectFotBytes(file.name, buffer);
+      }
+      const localCheck = precheckFotBuffer(file.name, buffer);
+      if (!localCheck.valid) return this.inspectFotBytes(file.name, buffer);
+      this.resetTerminalProgressIfIdle();
+      const ticket = this.inspectGate.next();
+      this.lastError = null;
+      try {
+        const inspected = await transport.importFotBytes(file.name, new Uint8Array(buffer));
+        if (this.inspectGate.isLatest(ticket)) this.applyInspectedPatchResult(inspected);
+        return this.fotCheck;
+      } catch (err) {
+        if (this.inspectGate.isLatest(ticket)) {
+          this.clearFot();
+          this.lastError = normalizeCommandError(err);
+        }
+        return null;
+      } finally {
+        this.inspectGate.settle(ticket);
+      }
     } catch {
       this.clearFot();
       this.setStatusNotice({ kind: 'file_read_failed' });
@@ -373,27 +377,7 @@ export class OtaStore {
     this.lastError = null;
     try {
       const inspected = await transport.inspectFotFile(path);
-      if (!this.inspectGate.isLatest(ticket)) {
-        return inspected;
-      }
-      const prevSource = this.preparedSource;
-      const prevPath = this.activeFotPath;
-      this.inspectedPatch = inspected;
-      this.preparedBaselineVersion = null;
-      this.preparedSource = inspected.valid ? 'local_import' : null;
-      this.fotCheck = toBasicFotCheck(inspected.valid, inspected.fileName, inspected.sizeBytes);
-      this.preflight = null;
-      this.resetFirmwareStepIfChanged(
-        prevSource,
-        prevPath,
-        this.preparedSource,
-        this.activeFotPath,
-      );
-      this.statusNotice = {
-        kind: 'fot_valid',
-        fileName: inspected.fileName,
-        sizeBytes: inspected.sizeBytes,
-      };
+      if (this.inspectGate.isLatest(ticket)) this.applyInspectedPatchResult(inspected);
       return inspected;
     } catch (err) {
       if (this.inspectGate.isLatest(ticket)) {

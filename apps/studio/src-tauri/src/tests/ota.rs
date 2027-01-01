@@ -1236,3 +1236,55 @@ async fn concurrent_controller_ota_start_rejects_second_call_with_ota_in_progres
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[tokio::test]
+async fn import_fot_bytes_validates_and_persists_to_sandbox() {
+    let tmp_dir = unique_temp_dir("fot-import-bytes");
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let mut state = StudioState::production(
+        Arc::new(mm3a_core::InMemoryPreferenceStore::default()),
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        None,
+        None,
+        tmp_dir.join("out"),
+    );
+    let fw_dir = tmp_dir.join("firmware");
+    state.set_firmware_dir(fw_dir.clone());
+
+    // 1. 非法尺寸拒绝且不写盘
+    let err_size = state
+        .import_fot_bytes_async("short.fot".to_owned(), vec![1, 2, 3, 4])
+        .await
+        .unwrap_err();
+    assert_eq!(err_size.code, ErrorCode::FotValidationFailed);
+    assert_eq!(error_reason(&err_size), Some("invalid_size"));
+    assert!(!fw_dir.join("imported").exists());
+
+    // 2. 高通误标 1.2.2（E-10）拒绝且不写盘
+    let mut fake_qcc = vec![0_u8; 1_701_412];
+    fake_qcc[..8].copy_from_slice(mm3a_fot::QUALCOMM_APPUHDR5_MAGIC);
+    let err_e10 = state
+        .import_fot_bytes_async("MM3A-1.2.2.bin".to_owned(), fake_qcc)
+        .await
+        .unwrap_err();
+    assert_eq!(err_e10.code, ErrorCode::FotValidationFailed);
+    assert_eq!(error_reason(&err_e10), Some("mislabeled_qualcomm_e10"));
+    assert!(!fw_dir.join("imported").exists());
+
+    // 3. 合法 .fot 原子落盘至 firmware_dir/imported/<sha256>.fot 并可被后续预检/校验回读
+    let valid_bytes = build_synthetic_stock_fot_for_tests();
+    let imported = state
+        .import_fot_bytes_async("../evil/MM3A-1.2.5.fot".to_owned(), valid_bytes)
+        .await
+        .expect("合法 .fot 字节应导入成功并落盘");
+    assert!(imported.valid);
+    assert_eq!(imported.file_name, "MM3A-1.2.5.fot");
+    let imported_path = std::path::PathBuf::from(&imported.path);
+    assert!(imported_path.starts_with(fw_dir.join("imported")));
+    assert!(imported_path.exists());
+    let rechecked = state.inspect_fot_file(&imported.path).unwrap();
+    assert!(rechecked.valid);
+    assert_eq!(rechecked.sha256, imported.sha256);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

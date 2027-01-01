@@ -881,6 +881,19 @@ export class TracingStudioTransport implements StudioTransport {
     return this.traceCall('inspectFotFile', [path], () => this.inner.inspectFotFile(path));
   }
 
+  importFotBytes(fileName: string, bytes: Uint8Array): Promise<PatchFotInspectDto> {
+    return this.traceCall('importFotBytes', [fileName, bytes.byteLength], async () => {
+      if (!this.inner.importFotBytes) throw { code: 'UNSUPPORTED_CAPABILITY', message: 'importFotBytes is unavailable on this transport', recoverable: true, details: { reason: 'unsupported_capability' } } satisfies CommandError;
+      return this.inner.importFotBytes(fileName, bytes);
+    });
+  }
+  exportTextFile(fileName: string, content: string): Promise<string | null> {
+    return this.traceCall('exportTextFile', [fileName, content.length], async () => {
+      if (!this.inner.exportTextFile) throw { code: 'UNSUPPORTED_CAPABILITY', message: 'exportTextFile is unavailable on this transport', recoverable: true, details: { reason: 'unsupported_capability' } } satisfies CommandError;
+      return this.inner.exportTextFile(fileName, content);
+    });
+  }
+
   getOfficialFirmwareCacheStatus(): Promise<OfficialFirmwareCacheStatusDto> {
     return this.traceCall('getOfficialFirmwareCacheStatus', [], () =>
       this.inner.getOfficialFirmwareCacheStatus(),

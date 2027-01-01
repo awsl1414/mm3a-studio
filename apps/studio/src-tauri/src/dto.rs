@@ -103,7 +103,7 @@ impl PlatformCapabilities {
                 os: "android".to_owned(),
                 form_factor: PlatformFormFactor::Mobile,
                 is_mobile: true,
-                supports_usb_hid: true,
+                supports_usb_hid: false, // Android 原生 UsbManager HID JNI 驱动尚未接线，如实上报 false
                 supports_ble: true,
                 supports_tray: false,
                 supports_desktop_mascot: false,

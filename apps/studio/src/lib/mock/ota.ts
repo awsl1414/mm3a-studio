@@ -38,6 +38,8 @@ export type OtaHandlers = Pick<
   | 'pickFotFile'
   | 'buildOfflinePatchFot'
   | 'inspectFotFile'
+  | 'importFotBytes'
+  | 'exportTextFile'
   | 'getOfficialFirmwareCacheStatus'
   | 'prepareOfficialFirmware'
   | 'runOtaPreflight'
@@ -107,6 +109,38 @@ export function createOtaHandlers(ctx: MockContext): OtaHandlers {
         valid: true,
         rejectionReason: null,
       };
+    },
+    async importFotBytes(fileName, bytes) {
+      await ctx.beforeRpcCall('importFotBytes');
+      const lower = fileName.toLowerCase();
+      if (isMislabeledQualcomm(lower)) rejectQualcommE10();
+      if (bytes.byteLength !== FOT_CONSTANTS.EXPECTED_SIZE) {
+        throw makeError('FOT_VALIDATION_FAILED', 'Invalid .fot file size', {
+          reason: 'invalid_size',
+          actualBytes: bytes.byteLength,
+          expectedBytes: FOT_CONSTANTS.EXPECTED_SIZE,
+        });
+      }
+      const sha = '4b9c88c4260e7cf21a97f35742c2a21b9d72b5e63f69f55a7e3a8268f1e12500';
+      return {
+        path: `/mock/firmware/imported/${sha}.fot`,
+        fileName: fileName.split(/[/\\]/).pop() ?? fileName,
+        sizeBytes: bytes.byteLength,
+        magicValid: true,
+        bootTag: FOT_CONSTANTS.BOOT_TAG,
+        romProductId: '0xC6A3A868',
+        crcValid: true,
+        sha256: sha,
+        detectedProfile: detectProfile(lower) ?? 'stock-1.2.5',
+        xresSilentPack: lower.includes('silent'),
+        valid: true,
+        rejectionReason: null,
+      };
+    },
+    async exportTextFile(fileName, _content) {
+      await ctx.beforeRpcCall('exportTextFile');
+      const base = fileName.split(/[/\\]/).pop()?.trim() || 'mm3a-studio-export.json';
+      return `/mock/exports/${base}`;
     },
     async getOfficialFirmwareCacheStatus() {
       await ctx.beforeRpcCall('getOfficialFirmwareCacheStatus');

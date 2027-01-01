@@ -127,15 +127,31 @@ fn spawn_host_connection_monitor(app_handle: tauri::AppHandle, daemon: DaemonRpc
     });
 }
 
-/// 移动端后台 BLE 轻量轮询（物理不含 `mm3a-daemon` 与桌面 HID 轮询，OTA 活动期与用户写入退避期自动避让）。
+/// 移动端后台 BLE 轻量轮询（iOS 真实调用 `mm3a-transport/native-ble` 扫描挂载；Android 保持诚实离线态）。
 #[cfg(not(desktop))]
-fn spawn_mobile_ble_monitor(app_handle: tauri::AppHandle) {
+fn spawn_mobile_ble_monitor(app_handle: tauri::AppHandle, controller: Arc<Mm3aController>) {
     tauri::async_runtime::spawn(async move {
         let mut ticker = tokio::time::interval(std::time::Duration::from_secs(5));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             ticker.tick().await;
             let state = app_handle.state::<StudioState>();
+            let (_, has_ble) = controller.transport_status().await;
+            let scan_allowed = services::mobile_discovery::should_run_mobile_ble_scan(
+                services::mobile_discovery::MobileBleScanContext {
+                    ota_active: state.is_ota_active(),
+                    preview_active: state.is_preview_active(),
+                    backoff_active: mm3a_core::session::should_backoff_background_poll(),
+                    has_ble,
+                },
+            );
+            if scan_allowed {
+                let _ = services::mobile_discovery::refresh_mobile_ble_transports(
+                    &controller,
+                    services::mobile_discovery::DEFAULT_MOBILE_BLE_SCAN_TIMEOUT,
+                )
+                .await;
+            }
             if state.is_ota_active() || mm3a_core::session::should_backoff_background_poll() {
                 continue;
             }
@@ -144,7 +160,7 @@ fn spawn_mobile_ble_monitor(app_handle: tauri::AppHandle) {
                 commands::broadcast_snapshot(&app_emit, snap);
             });
             let _ = state
-                .refresh_snapshot_with_notifier_and_ble(Some(&notifier), true)
+                .refresh_snapshot_with_notifier_and_ble(Some(&notifier), false)
                 .await;
         }
     });
@@ -318,6 +334,8 @@ macro_rules! studio_invoke_handler {
             commands::fetch_reference_curve_points,
             commands::publish_community_preset,
             commands::inspect_fot_file,
+            commands::import_fot_bytes,
+            commands::save_text_export_file,
             commands::get_official_firmware_cache_status,
             commands::prepare_official_firmware,
             commands::run_ota_preflight,
@@ -552,6 +570,8 @@ fn setup_studio_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
     app.manage(Arc::clone(&ai_state));
 
     let direct_controller = Arc::new(Mm3aController::new(None, None));
+    #[cfg(not(desktop))]
+    let mobile_controller = Arc::clone(&direct_controller);
     let daemon_for_events = init_studio_state_and_daemon(
         app,
         storage_paths.as_ref(),
@@ -589,7 +609,7 @@ fn setup_studio_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
     #[cfg(not(desktop))]
     {
         let _ = daemon_for_events;
-        spawn_mobile_ble_monitor(app.handle().clone());
+        spawn_mobile_ble_monitor(app.handle().clone(), mobile_controller);
         tracing::info!(
             allow_preview = cfg!(any(debug_assertions, feature = "dev-debug")),
             "mm3a-studio 移动端初始化完成：BLE 监测已启动"

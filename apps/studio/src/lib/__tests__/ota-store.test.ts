@@ -1256,4 +1256,25 @@ describe('OtaStore BLE FF15 安全清单与 .fot 门禁', () => {
     expect(store.preparedBaselineVersion).toBeNull();
     store.destroy();
   });
+
+  it('移动端真机（isPreview=false, isMobile=true）导入本地 .fot 走 file_input 并落盘获取真实沙盒路径', async () => {
+    const transport = new MockStudioTransport('Stock125');
+    Object.defineProperty(transport, 'isPreview', { value: false, configurable: true });
+    const pickSpy = vi.spyOn(transport, 'pickFotFile');
+    const importSpy = vi.spyOn(transport, 'importFotBytes');
+
+    const store = new OtaStore({ getIsMobile: () => true });
+    store.attachTransport(transport);
+
+    const outcome = await store.pickAndInspectFot('选择固件');
+    expect(outcome).toBe('use_file_input');
+    expect(pickSpy).not.toHaveBeenCalled();
+
+    const validFile = new File([makeValidFotBuffer()], 'MM3A-1.2.5.fot');
+    const res = await store.inspectFotFile(validFile);
+    expect(res?.valid).toBe(true);
+    expect(importSpy).toHaveBeenCalledTimes(1);
+    expect(store.activeFotPath).toMatch(/^\/mock\/firmware\/imported\/.+\.fot$/);
+    store.destroy();
+  });
 });

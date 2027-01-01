@@ -271,7 +271,7 @@ fn platform_capabilities_five_platform_truth_table_is_exact() {
     assert_eq!(android.os, "android");
     assert_eq!(android.form_factor, PlatformFormFactor::Mobile);
     assert!(android.is_mobile);
-    assert!(android.supports_usb_hid);
+    assert!(!android.supports_usb_hid);
     assert!(android.supports_ble);
     assert!(!android.supports_tray);
     assert!(!android.supports_desktop_mascot);

@@ -3,6 +3,7 @@
 pub mod backend_router;
 pub mod device;
 pub mod discovery_loop;
+pub mod mobile_discovery;
 pub mod official_firmware;
 pub mod ota_service;
 pub mod preferences_service;

@@ -79,8 +79,69 @@ fn official_dir(firmware_root: &Path) -> PathBuf {
     firmware_root.join("official")
 }
 
+fn imported_dir(firmware_root: &Path) -> PathBuf {
+    firmware_root.join("imported")
+}
+
 fn patched_dir(firmware_root: &Path) -> PathBuf {
     firmware_root.join("patched")
+}
+
+fn sanitize_imported_display_name(raw: &str, sha256: &str) -> String {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or(raw).trim();
+    let cleaned: String = base
+        .chars()
+        .filter(|ch| !ch.is_control() && !matches!(ch, '/' | '\\'))
+        .collect();
+    if cleaned.is_empty() {
+        format!("{sha256}.fot")
+    } else {
+        cleaned
+    }
+}
+
+/// 校验本地导入的 `.fot` 原始字节（E-10 + 857,088 B + 魔数 + ROM ID + 全量 CRC-16），
+/// 通过后原子落盘至 `firmware_dir/imported/<sha256>.fot` 并返回包含真实沙盒绝对路径的校验 DTO。
+pub(crate) fn import_fot_bytes_sync(
+    firmware_root: &Path,
+    file_name: &str,
+    bytes: &[u8],
+) -> Result<PatchFotInspectDto, CommandError> {
+    const MAX_IMPORT_BYTES: usize = 8 * 1024 * 1024;
+    if bytes.len() > MAX_IMPORT_BYTES {
+        return Err(CommandError::fot_validation_failed(
+            "导入的固件文件过大，已拒绝写入本地沙盒",
+            Some(json!({
+                "reason": "invalid_size",
+                "actualBytes": bytes.len(),
+                "expectedBytes": mm3a_fot::FOT_SIZE,
+            })),
+        ));
+    }
+    let info = inspect_fot(bytes)?;
+    if !info.integrity_ok {
+        return Err(CommandError::fot_validation_failed(
+            "导入的固件完整性校验未通过，已拒绝保存",
+            Some(json!({ "reason": "crc_mismatch" })),
+        ));
+    }
+    let (raw_profile, xres_silent_pack) = detect_fot_profile_from_bytes(bytes)?;
+    let dest_path = imported_dir(firmware_root).join(format!("{}.fot", info.fot_sha256));
+    write_bytes_atomically(&dest_path, bytes)?;
+    Ok(PatchFotInspectDto {
+        file_name: sanitize_imported_display_name(file_name, &info.fot_sha256),
+        path: dest_path.display().to_string(),
+        size_bytes: info.size_bytes,
+        magic_valid: true,
+        boot_tag: info.boot_tag,
+        rom_product_id: format!("0x{:08X}", info.rom_product_id),
+        crc_valid: info.integrity_ok,
+        sha256: info.fot_sha256,
+        detected_profile: map_detected_fot_profile(raw_profile),
+        xres_silent_pack,
+        valid: info.integrity_ok,
+        rejection_reason: None,
+    })
 }
 
 fn official_baseline_path(firmware_root: &Path) -> PathBuf {
@@ -369,5 +430,20 @@ impl StudioState {
             latest_official_desc: probe.latest_official_desc,
             has_newer_official_version: probe.has_newer_official_version,
         })
+    }
+
+    /// 全平台异步导入本地 `.fot` 原始字节，校验通过后原子落盘至沙盒 `firmware_dir/imported/`。
+    pub async fn import_fot_bytes_async(
+        &self,
+        file_name: String,
+        bytes: Vec<u8>,
+    ) -> Result<PatchFotInspectDto, CommandError> {
+        self.reset_terminal_ota_status_if_idle();
+        let firmware_root = self.firmware_dir.clone();
+        tokio::task::spawn_blocking(move || {
+            import_fot_bytes_sync(&firmware_root, &file_name, &bytes)
+        })
+        .await
+        .map_err(|err| CommandError::internal(format!("异步导入本地固件任务异常：{err}")))?
     }
 }

@@ -24,9 +24,13 @@
     <!-- Android 13+ (API 33+) runtime notification permission -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <!-- Optional hardware features so devices without BLE/OTG remain eligible -->
+    <!-- Microphone permission for WebView room acoustics sweep calibration -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
+    <!-- Optional hardware features so devices without BLE/OTG/mic remain eligible -->
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
     <uses-feature android:name="android.hardware.usb.host" android:required="false" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <uses-feature android:name="android.software.leanback" android:required="false" />
 
     <application

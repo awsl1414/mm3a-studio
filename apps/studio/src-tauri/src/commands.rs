@@ -751,6 +751,25 @@ pub async fn inspect_fot_file(
 }
 
 #[tauri::command]
+pub async fn import_fot_bytes(
+    app: AppHandle,
+    state: State<'_, StudioState>,
+    file_name: String,
+    bytes: Vec<u8>,
+) -> Result<PatchFotInspectDto, CommandError> {
+    ota_firmware::import_fot_bytes(&app, &state, file_name, bytes).await
+}
+
+#[tauri::command]
+pub async fn save_text_export_file(
+    app: AppHandle,
+    file_name: String,
+    content: String,
+) -> Result<Option<String>, CommandError> {
+    ota_firmware::save_text_export_file(app, file_name, content).await
+}
+
+#[tauri::command]
 pub async fn get_official_firmware_cache_status(
     state: State<'_, StudioState>,
 ) -> Result<OfficialFirmwareCacheStatusDto, CommandError> {

@@ -313,8 +313,12 @@ pub(super) fn broadcast_anchor_event(app: &AppHandle, reason: MascotAnchorReason
 fn raise_mascot_above_popover(win: &WebviewWindow) {
     // 两个 always_on_top 窗口同处 macOS layer=5 时，后聚焦的 popover 会压住桌宠指尖；
     // 通过重申 always_on_top 仅提升 z-order 而不抢夺焦点，让米娅手指自然搭在玻璃边框之上。
-    let _ = win.set_always_on_top(false);
-    let _ = win.set_always_on_top(true);
+    if let Err(err) = win.set_always_on_top(false) {
+        tracing::warn!(error = %err, "重申桌宠置顶前解除置顶失败");
+    }
+    if let Err(err) = win.set_always_on_top(true) {
+        tracing::warn!(error = %err, "重申桌宠置顶提升 z-order 失败");
+    }
 }
 
 /// 供 `tray.rs` 在 `popover` 获得焦点时调用：若米娅正停靠在副板边沿，保持其位于副板之上不截断指尖。

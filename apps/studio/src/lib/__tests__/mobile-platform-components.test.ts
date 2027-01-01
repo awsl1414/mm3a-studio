@@ -97,8 +97,8 @@ describe('platform-registry：5 端能力真值表与声明式裁剪注册表', 
       expect(caps.supportsOfflineFirmwareBuild).toBe(true);
     }
 
-    // Android（USB OTG + BLE）与 iOS（纯 BLE）100% 剔除全部桌面专属能力
-    expect(PLATFORM_CAPABILITY_MATRIX.android.supportsUsbHid).toBe(true);
+    // Android（当前原生 USB OTG 未接线）与 iOS（纯 BLE）100% 剔除未实现与桌面专属能力
+    expect(PLATFORM_CAPABILITY_MATRIX.android.supportsUsbHid).toBe(false);
     expect(PLATFORM_CAPABILITY_MATRIX.ios.supportsUsbHid).toBe(false);
     for (const os of ['android', 'ios'] as const) {
       const caps = PLATFORM_CAPABILITY_MATRIX[os];
@@ -137,7 +137,7 @@ describe('platform-registry：5 端能力真值表与声明式裁剪注册表', 
       os: 'android',
       isMobile: true,
       supportsTray: false,
-      supportsUsbHid: true,
+      supportsUsbHid: false,
       supportsBle: true,
       supportsGlobalShortcuts: false,
     });
@@ -1160,6 +1160,65 @@ describe('MobileBandInspector 与 MobilePeqWorkbench 触控交互', () => {
       expect(sheet?.getAttribute('data-close-disabled')).toBe('1');
     } finally {
       deviceStore.snapshot = prevSnapshot;
+    }
+  });
+
+  it('MobilePeqWorkbench 在 Stock125 下锁定超限段数与临时写入，并在 V2Full 无损保留用户参数', () => {
+    const prevSnapshot = deviceStore.snapshot;
+    const prevModes = { ...deviceStore.switchPersistenceModes };
+    try {
+      // Stock125：8 段上限 + 仅持久化写入
+      deviceStore.snapshot = {
+        ...createDisconnectedSnapshot(),
+        connected: true,
+        firmwareTrack: 'Stock125',
+        transportMode: 'ble_gatt',
+        capabilities: { ...prevSnapshot.capabilities, track: 'Stock125', max_peq_bands: 8 },
+      };
+      deviceStore.setSwitchPersistenceMode('peq_profile', 'temporary');
+      instance = mount(MobilePeqWorkbench, { target: host, props: { hardwareBandLimit: 8 } });
+      host.querySelector<HTMLButtonElement>('[data-testid="mobile-peq-template-trigger"]')?.click();
+      flushSync();
+      for (const count of [10, 12, 16, 18]) {
+        const btn = document.body.querySelector<HTMLButtonElement>(`[data-template-count="${count}"]`);
+        expect(btn?.disabled).toBe(true);
+      }
+      expect(document.body.querySelector<HTMLButtonElement>('[data-template-count="8"]')?.disabled).toBe(false);
+      host.querySelector<HTMLButtonElement>('[data-testid="mobile-peq-headroom-btn"]')?.click();
+      flushSync();
+      const buttons = [...document.body.querySelectorAll<HTMLButtonElement>('[data-testid="mobile-peq-headroom-sheet"] button')];
+      const tempBtn = buttons.find((b) => b.textContent?.includes('临时'));
+      const persistBtn = buttons.find((b) => b.textContent?.includes('持久'));
+      expect(tempBtn?.getAttribute('aria-pressed')).toBe('true');
+      expect(persistBtn?.getAttribute('aria-pressed')).toBe('false');
+      persistBtn?.click();
+      flushSync();
+      expect(deviceStore.getSwitchPersistenceMode('peq_profile')).toBe('persistent');
+      void unmount(instance);
+      instance = null;
+
+      // V2Full：编辑第 1 段增益与 preGainDb 后切换段数模板无损保留
+      deviceStore.snapshot = {
+        ...createDisconnectedSnapshot(),
+        connected: true,
+        firmwareTrack: 'V2Full',
+        transportMode: 'ble_gatt',
+        capabilities: { ...prevSnapshot.capabilities, track: 'V2Full', max_peq_bands: 18 },
+      };
+      eqWorkbenchStore.syncFromDevice(buildBandTemplate(8), -3.5, true);
+      eqWorkbenchStore.updateBand(0, { gain_db: 4.5, freq_hz: 88 }, true);
+      instance = mount(MobilePeqWorkbench, { target: host, props: { hardwareBandLimit: 18 } });
+      host.querySelector<HTMLButtonElement>('[data-testid="mobile-peq-template-trigger"]')?.click();
+      flushSync();
+      document.body.querySelector<HTMLButtonElement>('[data-template-count="12"]')?.click();
+      flushSync();
+      expect(eqWorkbenchStore.bands).toHaveLength(12);
+      expect(eqWorkbenchStore.bands[0]?.gain_db).toBe(4.5);
+      expect(eqWorkbenchStore.bands[0]?.freq_hz).toBe(88);
+      expect(eqWorkbenchStore.preGainDb).toBe(-3.5);
+    } finally {
+      deviceStore.snapshot = prevSnapshot;
+      deviceStore.switchPersistenceModes = prevModes;
     }
   });
 });
