@@ -61,7 +61,20 @@ link_if_missing() {
   fi
 
   mkdir -p "$(dirname "$dst")"
-  ln -s "$src" "$dst"
+  case "${OSTYPE:-}" in
+    msys* | cygwin*)
+      # Git Bash 默认 ln -s 会静默深拷贝目录；显式启用 native symlink，无权限时回退 NTFS Junction。
+      if ! MSYS="${MSYS:+$MSYS }winsymlinks:nativestrict" ln -s "$src" "$dst" 2>/dev/null; then
+        local src_win dst_win
+        src_win="$(cygpath -w "$src")"
+        dst_win="$(cygpath -w "$dst")"
+        MSYS2_ARG_CONV_EXCL='*' cmd.exe /c mklink /J "$dst_win" "$src_win" >/dev/null
+      fi
+      ;;
+    *)
+      ln -s "$src" "$dst"
+      ;;
+  esac
   echo "[link] $rel_path -> $src"
 }
 

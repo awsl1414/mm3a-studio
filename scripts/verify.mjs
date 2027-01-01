@@ -89,7 +89,9 @@ function resolveLocalBin(name) {
 
 function tryRealpath(targetPath) {
   try {
-    return realpathSync(targetPath);
+    return typeof realpathSync.native === 'function'
+      ? realpathSync.native(targetPath)
+      : realpathSync(targetPath);
   } catch {
     return resolve(targetPath);
   }
@@ -116,6 +118,13 @@ export function resolveMainWorktreeRoot(cwd = process.cwd()) {
 }
 
 function venvPythonCandidates(root) {
+  if (process.platform === 'win32') {
+    return [
+      resolve(root, '.venv', 'Scripts', 'python.exe'),
+      resolve(root, '.venv', 'bin', 'python3'),
+      resolve(root, '.venv', 'bin', 'python'),
+    ];
+  }
   return [
     resolve(root, '.venv', 'bin', 'python3'),
     resolve(root, '.venv', 'bin', 'python'),

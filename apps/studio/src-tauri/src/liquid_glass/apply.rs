@@ -14,11 +14,10 @@ use super::{
     LiquidGlassApplyRequest, LiquidGlassCapabilitiesDto, LiquidGlassRuntimeState,
     normalize_apply_request,
 };
+#[cfg(target_os = "macos")]
+use super::{ResolvedGlassStyle, is_glass_eligible_window};
 #[cfg(any(target_os = "macos", test))]
-use super::{
-    ResolvedGlassStyle, ResolvedWindowGlassParams, is_glass_eligible_window,
-    resolve_window_glass_params_with_system_scheme,
-};
+use super::{ResolvedWindowGlassParams, resolve_window_glass_params_with_system_scheme};
 use crate::error::CommandError;
 
 /// 查询当前宿主平台的原生液态玻璃能力。

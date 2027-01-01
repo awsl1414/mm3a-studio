@@ -522,16 +522,13 @@ pub async fn check_app_update(
             let package_manager_command =
                 detected_source.package_manager_command(Some(&rel.tag_name));
             #[cfg(desktop)]
-            let can_auto_install = if detected_source.allows_auto_install {
-                match rel.manifest_url.as_deref() {
+            let can_auto_install = detected_source.allows_auto_install
+                && match rel.manifest_url.as_deref() {
                     Some(manifest_url) => probe_desktop_auto_install(app, manifest_url)
                         .await
                         .unwrap_or(false),
                     None => false,
-                }
-            } else {
-                false
-            };
+                };
             #[cfg(not(desktop))]
             let can_auto_install = false;
 

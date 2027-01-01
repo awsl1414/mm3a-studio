@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -39,6 +40,12 @@ function runGit(cwd, args) {
   return res.stdout.trim();
 }
 
+function nativeRealpath(targetPath) {
+  return typeof realpathSync.native === 'function'
+    ? realpathSync.native(targetPath)
+    : realpathSync(targetPath);
+}
+
 function withTempWorktreePair(fn) {
   const base = mkdtempSync(path.join(os.tmpdir(), 'mm3a-worktree-setup-'));
   const mainRoot = path.join(base, 'main');
@@ -53,9 +60,9 @@ function withTempWorktreePair(fn) {
     runGit(mainRoot, ['commit', '-m', 'init']);
     runGit(mainRoot, ['worktree', 'add', '-b', 'feat/child', childRoot]);
     return fn({
-      base: realpathSync(base),
-      mainRoot: realpathSync(mainRoot),
-      childRoot: realpathSync(childRoot),
+      base: nativeRealpath(base),
+      mainRoot: nativeRealpath(mainRoot),
+      childRoot: nativeRealpath(childRoot),
     });
   } finally {
     rmSync(base, { recursive: true, force: true });
@@ -63,6 +70,14 @@ function withTempWorktreePair(fn) {
 }
 
 function createFakePython(rootDir) {
+  if (process.platform === 'win32') {
+    const scriptsDir = path.join(rootDir, '.venv', 'Scripts');
+    mkdirSync(scriptsDir, { recursive: true });
+    const pyPath = path.join(scriptsDir, 'python.exe');
+    // Windows 下 spawnSync 无法直接执行 shebang 脚本；复用无外部 DLL 依赖的 node.exe 以响应 --version。
+    copyFileSync(process.execPath, pyPath);
+    return pyPath;
+  }
   const binDir = path.join(rootDir, '.venv', 'bin');
   mkdirSync(binDir, { recursive: true });
   const pyPath = path.join(binDir, 'python3');
@@ -150,11 +165,16 @@ test('worktree-setup.sh --links-only: 幂等建链、复制生成目录且剔除
     assert.equal(first.status, 0, first.stderr || first.stdout);
 
     assert.equal(lstatSync(path.join(childRoot, '.venv')).isSymbolicLink(), true);
-    assert.equal(readlinkSync(path.join(childRoot, '.venv')), path.join(mainRoot, '.venv'));
+    const normalizeLinkTarget = (p) =>
+      process.platform === 'win32' ? p.replace(/[\\/]+$/, '') : p;
+    assert.equal(
+      normalizeLinkTarget(readlinkSync(path.join(childRoot, '.venv'))),
+      path.join(mainRoot, '.venv'),
+    );
 
     const childFwLink = path.join(childRoot, 'firmware', 'assets', 'official');
     assert.equal(lstatSync(childFwLink).isSymbolicLink(), true);
-    assert.equal(readlinkSync(childFwLink), mainFwDir);
+    assert.equal(normalizeLinkTarget(readlinkSync(childFwLink)), mainFwDir);
 
     for (const dir of ['.agents', '.claude', '.codex', '.cursor']) {
       assert.equal(existsSync(path.join(childRoot, dir, 'sample.md')), true);
@@ -169,7 +189,10 @@ test('worktree-setup.sh --links-only: 幂等建链、复制生成目录且剔除
     assert.equal(second.status, 0, second.stderr || second.stdout);
     assert.match(second.stdout, /\[skip\] \.venv 已存在符号链接/);
     assert.match(second.stdout, /\[skip\] firmware\/assets\/official 已存在符号链接/);
-    assert.equal(readlinkSync(path.join(childRoot, '.venv')), path.join(mainRoot, '.venv'));
+    assert.equal(
+      normalizeLinkTarget(readlinkSync(path.join(childRoot, '.venv'))),
+      path.join(mainRoot, '.venv'),
+    );
 
     // 主仓执行：安全退出且不创建自环。
     const onMain = spawnSync('bash', [SETUP_SCRIPT, '--links-only'], {
@@ -242,7 +265,9 @@ test('worktree-setup.sh: COMMON_DIR 识别 POSIX 与 Windows Git Bash 盘符绝�
 
   const snippet = `${caseMatch[0]}\nprintf '%s' "$COMMON_DIR"`;
   const resolveCommonDir = (currentRoot, commonDir) => {
-    const res = spawnSync('bash', ['-c', snippet], {
+    // 经 stdin（bash -s）传入片段，避免 Windows CreateProcess / MSYS2 在 argv 中折叠 case 模式的反斜杠。
+    const res = spawnSync('bash', ['-s'], {
+      input: `${snippet}\n`,
       encoding: 'utf8',
       env: { ...process.env, CURRENT_ROOT: currentRoot, COMMON_DIR: commonDir },
     });
