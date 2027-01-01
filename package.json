@@ -1,6 +1,6 @@
 {
   "name": "mm3a-studio-workspace",
-  "version": "1.0.0-rc.1",
+  "version": "1.0.0-rc.2",
   "description": "MM3A Studio — All-in-one cross-platform controller (macOS/Windows/Linux/Android/iOS), MOONDROP community client, and custom firmware v2 platform for MOONDROP MM3A desktop speakers",
   "private": true,
   "packageManager": "pnpm@12.23.0",

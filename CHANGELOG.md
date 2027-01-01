@@ -2,6 +2,24 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 规范与语义化版本（[Semantic Versioning](https://semver.org/lang/zh-CN/)）。
 
+## [1.0.0-rc.2] - 2027-01-01
+
+> **MM3A Studio 1.0 全平台候选预览版（Release Candidate 2）。** 在 `rc.1` 基础上完成全 6 平台构建修复、包管理器托管更新适配与预览通道同等完整签名校验，全面覆盖 **macOS / Windows / Linux（x86_64 & ARM64，含 Arch Linux Pacman）/ Android / iOS** 与 **`mm3a-cli`**。
+
+### 新增与改进（Added & Changed）
+
+- **包管理器托管更新体验**：
+  - 自动识别 **Homebrew Cask**、**Arch Linux / Manjaro（Pacman / AUR 正式版与预览版）**、**Debian / Ubuntu（`.deb`）** 与 **Fedora / openSUSE（`.rpm`）** 安装来源；
+  - 托管安装下仍会第一时间检测并提醒新版本，展示对应包管理器升级命令与一键复制按钮，同时严格禁止应用内原地覆写托管文件，避免与系统包数据库冲突；
+  - 独立安装包（macOS DMG、Windows `.exe`、Linux `AppImage`）继续享受签名校验的应用内一键自升级。
+- **预览版同等完整签名与全链路校验**：
+  - 预览版（`vX.Y.Z-rc.N`）与正式版（`vX.Y.Z`）享有同等完整的应用自升级签名校验（覆盖 macOS / Windows / Linux x86_64 / Linux ARM64 四端）、Android 正式发布签名、`SHA256SUMS.txt` 与 GitHub Sigstore / SLSA 构建溯源证明；
+  - Pacman 安装包内置安装来源标记，并在官网下载中心、常见问答与说明文档中同步说明各平台更新方式与校验流程。
+
+### 修复（Fixed）
+
+- 修复 Windows、Linux（x86_64 / ARM64）、Android 与 iOS 跨平台构建条件编译问题，确保全 6 平台产物与桌面 4 端自动更新清单一次完整产出。
+
 ## [1.0.0-rc.1] - 2027-01-01
 
 > **MM3A Studio 1.0 全平台候选预览版（Release Candidate 1）。** 专为水月雨 **MOONDROP MM3A（`MD-SP-007`）** 有源监听音箱打造的全平台控制工作台、18 段硬件 PEQ 声学调音中枢与开源自定义固件 `v2` 生态，现已全面覆盖 **macOS / Windows / Linux（x86_64 & ARM64，含 Arch Linux Pacman）/ Android / iOS** 与 **`mm3a-cli`**。
