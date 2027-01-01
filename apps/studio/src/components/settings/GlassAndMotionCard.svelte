@@ -28,6 +28,12 @@ const modeItems = GLASS_MODES.map((id) => ({ id }));
 const intensityItems = GLASS_INTENSITIES.map((id) => ({ id }));
 const motionItems = BUILTIN_MOTION_STYLE_IDS.map((id) => ({ id }));
 
+const INTENSITY_LEVEL_BARS: Record<GlassIntensity, number> = {
+  subtle: 1,
+  balanced: 2,
+  vivid: 3,
+};
+
 let engineLabel = $derived.by(() => {
   if (glassStore.mode === 'off') {
     return copy.engines.off;
@@ -71,7 +77,7 @@ function handleMotionStyleChange(next: BuiltinMotionStyleId): void {
 <section
   class={embedded
     ? 'space-y-4 border-t border-studio-border-soft pt-4'
-    : 'studio-section-card space-y-4 rounded-[var(--studio-radius-card)] border border-[var(--studio-card-border)] bg-studio-panel p-4'}
+    : 'studio-section-card space-y-4 rounded-[var(--studio-radius-card)] border border-[var(--studio-card-border)] bg-studio-panel p-4 sm:p-5'}
   aria-label={copy.title}
 >
   <div class="flex flex-wrap items-center justify-between gap-2">
@@ -93,8 +99,8 @@ function handleMotionStyleChange(next: BuiltinMotionStyleId): void {
     </span>
   </div>
 
-  <div class="grid grid-cols-1 gap-4 lg:grid-cols-12">
-    <div class="space-y-1.5 lg:col-span-7">
+  <div class="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:items-stretch">
+    <div class="flex flex-col gap-1.5 lg:col-span-7">
       <div class="text-xs font-medium text-studio-muted">{copy.modeLabel}</div>
       <LiquidGlassSegment
         items={modeItems}
@@ -103,9 +109,9 @@ function handleMotionStyleChange(next: BuiltinMotionStyleId): void {
         ariaLabel={copy.modeLabel}
         slotName="glass-surface-mode"
         accent="cyan"
-        class="[--lg-seg-track-radius:var(--studio-radius-inner)]"
+        class="flex-1 [--lg-seg-track-radius:var(--studio-radius-inner)]"
         trackClass="gap-1.5 p-1"
-        itemClass="flex flex-col items-start px-2.5 py-2"
+        itemClass="flex h-full min-h-[54px] flex-col items-start justify-center px-2.5 py-2"
         onChange={handleModeChange}
       >
         {#snippet item({ item: entry, active })}
@@ -121,7 +127,7 @@ function handleMotionStyleChange(next: BuiltinMotionStyleId): void {
       </LiquidGlassSegment>
     </div>
 
-    <div class="space-y-1.5 lg:col-span-5">
+    <div class="flex flex-col gap-1.5 lg:col-span-5">
       <div class="text-xs font-medium text-studio-muted">{copy.intensityLabel}</div>
       <LiquidGlassSegment
         items={intensityItems}
@@ -131,14 +137,14 @@ function handleMotionStyleChange(next: BuiltinMotionStyleId): void {
         slotName="glass-surface-intensity"
         accent="cyan"
         disabled={glassStore.mode === 'off'}
-        class="[--lg-seg-track-radius:9999px] [--lg-seg-thumb-radius:9999px]"
-        trackClass="gap-1 rounded-full p-1"
-        itemClass="flex items-center justify-center rounded-full px-3 py-1.5 text-center"
+        class="flex-1 [--lg-seg-track-radius:var(--studio-radius-inner)]"
+        trackClass="gap-1.5 p-1"
+        itemClass="flex h-full min-h-[54px] flex-col items-center justify-center gap-1.5 px-2.5 py-2 text-center"
         onChange={handleIntensityChange}
       >
         {#snippet item({ item: entry, active })}
           <span
-            class={`text-xs font-medium ${
+            class={`text-xs font-semibold ${
               glassStore.mode === 'off'
                 ? 'text-studio-disabled'
                 : active
@@ -147,6 +153,21 @@ function handleMotionStyleChange(next: BuiltinMotionStyleId): void {
             }`}
           >
             {copy.intensities[entry.id].label}
+          </span>
+          <span class="inline-flex items-center gap-1" aria-hidden="true">
+            {#each [1, 2, 3] as step (step)}
+              <span
+                class={`h-1 w-2.5 rounded-full transition-colors ${
+                  step <= INTENSITY_LEVEL_BARS[entry.id]
+                    ? glassStore.mode === 'off'
+                      ? 'bg-studio-disabled/55'
+                      : active
+                        ? 'bg-accent-cyan'
+                        : 'bg-studio-subtle/60'
+                    : 'bg-studio-border/65'
+                }`}
+              ></span>
+            {/each}
           </span>
         {/snippet}
       </LiquidGlassSegment>
@@ -182,7 +203,7 @@ function handleMotionStyleChange(next: BuiltinMotionStyleId): void {
       accent="cyan"
       class="[--lg-seg-track-radius:var(--studio-radius-inner)]"
       trackClass="gap-1.5 p-1"
-      itemClass="flex flex-col items-center justify-center px-2 py-2 text-center sm:items-start sm:px-2.5 sm:text-left"
+      itemClass="flex min-h-[54px] flex-col items-center justify-center px-2 py-2 text-center sm:items-start sm:px-2.5 sm:text-left"
       onChange={handleMotionStyleChange}
     >
       {#snippet item({ item: entry, active })}

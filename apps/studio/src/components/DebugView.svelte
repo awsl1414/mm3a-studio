@@ -588,7 +588,7 @@ function ringEventLabel(name: string): string {
             />
             <div>
               <span class="text-studio-subtle">{m.debug.ampBus.ramFields.nvramHex}</span>
-              <p class="mt-0.5 break-all rounded bg-studio-surface p-1.5 text-[10px] text-studio-ink">
+              <p class="mt-0.5 break-all rounded-[var(--studio-radius-control)] bg-studio-surface p-1.5 text-[10px] text-studio-ink">
                 {displayedRamSnapshot.nvramPage0Hex}
               </p>
             </div>

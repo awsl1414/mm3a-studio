@@ -163,7 +163,7 @@ async function handleCopyCommand(): Promise<void> {
   <SectionCard title={copy.title}>
     {#snippet icon()}
       <div
-        class="flex h-9 w-9 items-center justify-center rounded-[var(--studio-radius-inner)] border border-accent-amber/35 bg-accent-amber/10 text-accent-amber"
+        class="flex h-9 w-9 items-center justify-center rounded-[var(--studio-radius-control)] border border-accent-amber/35 bg-accent-amber/10 text-accent-amber"
       >
         <Sparkles class="h-4 w-4" />
       </div>
@@ -350,7 +350,7 @@ async function handleCopyCommand(): Promise<void> {
               </div>
               <pre
                 data-testid="app-update-pkg-command-text"
-                class="overflow-x-auto rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border-soft)] bg-studio-surface px-2.5 py-2 font-mono text-[11px] leading-relaxed text-studio-ink"
+                class="overflow-x-auto rounded-[6px] border border-[var(--studio-card-border-soft)] bg-studio-surface px-2.5 py-2 font-mono text-[11px] leading-relaxed text-studio-ink"
               >{packageManagerCommand}</pre>
             </div>
           {/if}
@@ -452,7 +452,7 @@ async function handleCopyCommand(): Promise<void> {
 
     {#if prefs.skippedVersion}
       <div
-        class="flex flex-wrap items-center justify-between gap-2 rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border-soft)] bg-studio-bg/75 px-3 py-2 text-xs text-studio-muted"
+        class="flex flex-wrap items-center justify-between gap-2 rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border-soft)] bg-studio-bg/75 px-3.5 py-2 text-xs text-studio-muted"
       >
         <span>{copy.skippedNotice(prefs.skippedVersion)}</span>
         <button

@@ -15,6 +15,7 @@ interface Props {
   accent?: SelectorAccent;
   columnsClass?: string;
   cardClass?: string;
+  radius?: 'inner' | 'control';
   ariaLabel?: string;
   dataAttrName?: string;
   slotName?: string;
@@ -42,6 +43,7 @@ let {
   accent = 'amber',
   columnsClass = 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3',
   cardClass = 'p-3.5 text-left',
+  radius = 'inner',
   ariaLabel,
   dataAttrName,
   slotName = 'card-selector',
@@ -153,7 +155,11 @@ onMount(() => ctrl.mount());
       onpointercancel={() => ctrl.handleCardPressEnd()}
       onpointerleave={(e) => ctrl.handleCardPointerLeave(e)}
       onclick={() => onSelect(entry.item.id, entry.item)}
-      class={`lg-card-btn studio-liquid-card group relative z-10 flex min-h-11 flex-col rounded-[var(--studio-radius-inner)] border outline-none ${cardClass} ${
+      class={`lg-card-btn studio-liquid-card group relative z-10 flex min-h-11 flex-col ${
+        radius === 'control'
+          ? 'rounded-[var(--studio-radius-control)]'
+          : 'rounded-[var(--studio-radius-inner)]'
+      } border outline-none ${cardClass} ${
         entry.itemDisabled
           ? 'cursor-not-allowed border-transparent bg-studio-surface/70 text-studio-disabled'
           : entry.selected && !ctrl.isFlying

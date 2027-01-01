@@ -112,7 +112,7 @@ function handleTogglePinToConsole(): void {
 
 <article
   data-testid="community-preset-card"
-  class="community-preset-card flex min-w-0 flex-col justify-between gap-3 rounded-[var(--studio-radius-card)] border border-[var(--studio-card-border)] bg-studio-surface/95 p-3.5 transition-colors hover:border-accent-cyan/45"
+  class="community-preset-card flex min-w-0 flex-col justify-between gap-3 rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border)] bg-studio-surface/95 p-3.5 transition-colors hover:border-accent-cyan/45"
 >
   <div class="min-w-0 space-y-2.5">
     <!-- 顶部作者与官方精选标识 -->
@@ -200,7 +200,7 @@ function handleTogglePinToConsole(): void {
           type="button"
           onclick={() => onOpenComments(preset)}
           title={preset.title}
-          class="studio-focus-ring block w-full rounded text-left transition-colors hover:text-accent-cyan"
+          class="studio-focus-ring block w-full rounded-[6px] text-left transition-colors hover:text-accent-cyan"
         >
           <h4 class="line-clamp-2 break-words text-sm font-semibold leading-snug text-studio-ink">
             {preset.title}

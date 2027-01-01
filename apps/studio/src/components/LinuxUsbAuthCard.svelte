@@ -91,7 +91,7 @@ async function copyManualCommand(): Promise<void> {
     >
       {#snippet icon()}
         <div
-          class={`flex h-10 w-10 items-center justify-center rounded-[var(--studio-radius-inner)] border ${
+          class={`flex h-10 w-10 items-center justify-center rounded-[var(--studio-radius-control)] border ${
             status.state === 'permission_denied'
               ? 'border-accent-amber/50 bg-accent-amber/15 text-accent-amber'
               : 'border-accent-cyan/40 bg-accent-cyan/10 text-accent-cyan'
@@ -164,7 +164,7 @@ async function copyManualCommand(): Promise<void> {
   {:else}
     <SectionCard title={copy.title}>
       {#snippet icon()}
-        <div class="flex h-9 w-9 items-center justify-center rounded-[var(--studio-radius-inner)] border border-accent-cyan/35 bg-accent-cyan/10 text-accent-cyan">
+        <div class="flex h-9 w-9 items-center justify-center rounded-[var(--studio-radius-control)] border border-accent-cyan/35 bg-accent-cyan/10 text-accent-cyan">
           <Usb class="h-4 w-4" />
         </div>
       {/snippet}

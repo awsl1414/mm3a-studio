@@ -205,8 +205,8 @@ function handleCancel(): void {
         ariaLabel={editorCopy.variantLabel}
         slotName="custom-theme-variant-scheme"
         accent={editingScheme === 'light' ? 'amber' : 'cyan'}
-        trackClass="gap-1.5 rounded-full p-1 [--lg-seg-track-radius:9999px] [--lg-seg-thumb-radius:9999px]"
-        itemClass="flex items-center justify-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium"
+        trackClass="gap-1 rounded-[var(--studio-radius-control)] p-0.5"
+        itemClass="flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium"
         onChange={(next) => (editingScheme = next)}
       >
         {#snippet item({ item: entry, active })}

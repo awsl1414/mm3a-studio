@@ -30,6 +30,7 @@ interface Props {
   orientation?: 'horizontal' | 'vertical';
   layout?: 'equal' | 'fit' | 'wrap';
   variant?: DropletMotionProfile;
+  shape?: 'rect' | 'pill';
   bare?: boolean;
   role?: 'radiogroup' | 'tablist' | 'navigation';
   ariaLabel: string;
@@ -73,6 +74,7 @@ let {
   orientation = 'horizontal',
   layout = 'equal',
   variant = 'control',
+  shape,
   bare = false,
   role = 'radiogroup',
   ariaLabel,
@@ -122,6 +124,42 @@ const ctrl = new LiquidSegmentController<T>({
 });
 
 let accentColor = $derived(ACCENT_VARS[accent]);
+let concentricRadius = $derived.by(() => {
+  const combined = `${rootClass} ${trackClass}`;
+  const hasTrackVar = /--lg-seg-track-radius\s*:/.test(combined);
+  const hasThumbVar = /--lg-seg-thumb-radius\s*:/.test(combined);
+  const hasPaddingVar = /--lg-seg-track-padding\s*:/.test(combined);
+  const isPill =
+    shape === 'pill' ||
+    variant === 'dock' ||
+    /(?:^|\s)rounded-full(?:\s|$)/.test(combined) ||
+    /--lg-seg-track-radius\s*:\s*9999px/.test(combined);
+
+  let paddingCss: string | undefined;
+  if (!hasPaddingVar) {
+    if (bare) paddingCss = '0px';
+    else if (/(?:^|\s)p-0\.5(?:\s|$)/.test(combined)) paddingCss = '2px';
+    else if (/(?:^|\s)p-\[3px\](?:\s|$)/.test(combined)) paddingCss = '3px';
+    else if (/(?:^|\s)p-1\.5(?:\s|$)/.test(combined)) paddingCss = '6px';
+    else if (/(?:^|\s)p-2(?:\s|$)/.test(combined)) paddingCss = '8px';
+  }
+
+  let trackRadiusCss: string | undefined;
+  if (!hasTrackVar) {
+    if (isPill) trackRadiusCss = '9999px';
+    else if (combined.includes('rounded-[var(--studio-radius-control)]'))
+      trackRadiusCss = 'var(--studio-radius-control)';
+    else if (combined.includes('rounded-[var(--studio-radius-card)]'))
+      trackRadiusCss = 'var(--studio-radius-card)';
+    else if (combined.includes('rounded-[var(--studio-radius-inner)]'))
+      trackRadiusCss = 'var(--studio-radius-inner)';
+    else if (combined.includes('rounded-[var(--studio-radius-segment)]'))
+      trackRadiusCss = 'var(--studio-radius-segment)';
+  }
+
+  const thumbRadiusCss = !hasThumbVar && isPill ? '9999px' : undefined;
+  return { isPill, paddingCss, trackRadiusCss, thumbRadiusCss };
+});
 let layoutClass = $derived.by(() => {
   if (orientation === 'vertical') return 'flex flex-col gap-1';
   if (layout === 'fit') return 'inline-flex items-center gap-1';
@@ -190,6 +228,7 @@ onMount(() => ctrl.mount());
   aria-disabled={disabled ? 'true' : undefined}
   data-liquid-segment-slot={slotName}
   data-variant={variant}
+  data-shape={concentricRadius.isPill ? 'pill' : 'rect'}
   data-orientation={orientation}
   data-optical-engine={ctrl.effectiveOpticalEngine}
   data-gl-active="0"
@@ -201,6 +240,9 @@ onMount(() => ctrl.mount());
   data-kbd-focus={ctrl.keyboardFocusVisible ? '1' : '0'}
   data-dragging={ctrl.isDragging ? '1' : '0'}
   style:--lg-seg-accent={accentColor}
+  style:--lg-seg-track-padding={concentricRadius.paddingCss}
+  style:--lg-seg-track-radius={concentricRadius.trackRadiusCss}
+  style:--lg-seg-thumb-radius={concentricRadius.thumbRadiusCss}
   style:transform={!bare && ctrl.hasTrackDeform
     ? `translate3d(${ctrl.trackRubber.translateX}px, ${ctrl.trackRubber.translateY}px, 0) scaleX(${ctrl.trackRubber.scaleX}) scaleY(${ctrl.trackRubber.scaleY})`
     : undefined}
@@ -310,10 +352,10 @@ onMount(() => ctrl.mount());
     contain: layout style;
     overflow: visible;
     touch-action: pan-y;
-    border-radius: var(--lg-seg-track-radius, var(--studio-radius-inner, 16px));
+    border-radius: var(--lg-seg-track-radius, var(--studio-radius-segment, 14px));
     border: 1px solid var(--studio-card-border-soft, var(--color-studio-border-soft));
     background-color: color-mix(in oklab, var(--color-studio-elevated) 68%, transparent);
-    padding: var(--lg-seg-track-padding, 0.25rem);
+    padding: var(--lg-seg-track-padding, 4px);
     box-shadow: inset 0 1px 2px color-mix(in oklab, var(--color-studio-ink) 5%, transparent);
   }
 
@@ -357,7 +399,13 @@ onMount(() => ctrl.mount());
     transform-origin: 0 0;
     border-radius: var(
       --lg-seg-thumb-radius,
-      calc(var(--lg-seg-track-radius, var(--studio-radius-inner, 16px)) - 4px)
+      max(
+        6px,
+        calc(
+          var(--lg-seg-track-radius, var(--studio-radius-segment, 14px)) -
+            var(--lg-seg-track-padding, 4px)
+        )
+      )
     );
     background-color: color-mix(in oklab, var(--color-studio-ink) 5.5%, transparent);
     box-shadow: inset 0 0 0 0.5px color-mix(in oklab, var(--color-studio-ink) 7%, transparent);
@@ -393,7 +441,13 @@ onMount(() => ctrl.mount());
     transform-origin: 0 0;
     border-radius: var(
       --lg-seg-thumb-radius,
-      calc(var(--lg-seg-track-radius, var(--studio-radius-inner, 16px)) - 4px)
+      max(
+        6px,
+        calc(
+          var(--lg-seg-track-radius, var(--studio-radius-segment, 14px)) -
+            var(--lg-seg-track-padding, 4px)
+        )
+      )
     );
     contain: layout style;
     will-change: auto;
@@ -627,7 +681,13 @@ onMount(() => ctrl.mount());
   .lg-seg-btn {
     border-radius: var(
       --lg-seg-thumb-radius,
-      calc(var(--lg-seg-track-radius, var(--studio-radius-inner, 16px)) - 4px)
+      max(
+        6px,
+        calc(
+          var(--lg-seg-track-radius, var(--studio-radius-segment, 14px)) -
+            var(--lg-seg-track-padding, 4px)
+        )
+      )
     );
     transform-origin: center;
     transition: color 140ms ease;

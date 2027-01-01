@@ -87,7 +87,7 @@ onMount(() => () => form.destroy());
 
 <div
   data-testid="community-account-banner"
-  class="relative overflow-hidden rounded-[var(--studio-radius-card)] border border-[var(--studio-card-border)] bg-studio-surface/92 p-4"
+  class="relative overflow-hidden rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border)] bg-studio-surface/92 p-4"
 >
   <!-- 柔和主题光晕角标 -->
   <div
@@ -219,7 +219,7 @@ onMount(() => () => form.destroy());
         accent="amber"
         disabled={busy}
         trackClass="rounded-[var(--studio-radius-control)] p-0.5"
-        itemClass="flex items-center justify-center rounded-[var(--studio-radius-control)] px-2 py-1 text-[10.5px] font-medium"
+        itemClass="flex items-center justify-center px-2 py-1 text-[10.5px] font-medium"
         onChange={(region) => form.selectLoginRegion(region)}
       >
         {#snippet item({ item: entry, active })}
@@ -244,8 +244,8 @@ onMount(() => () => form.destroy());
         slotName="community-auth-tabs"
         accent="cyan"
         disabled={busy}
-        trackClass="rounded-full p-0.5 text-[11px] [--lg-seg-track-radius:9999px] [--lg-seg-thumb-radius:9999px]"
-        itemClass="flex items-center justify-center rounded-full px-3 py-1 font-medium"
+        trackClass="rounded-[var(--studio-radius-control)] p-0.5 text-[11px]"
+        itemClass="flex items-center justify-center px-3 py-1 font-medium"
         onChange={(tab) => form.switchAuthTab(tab)}
       >
         {#snippet item({ item: entry, active })}

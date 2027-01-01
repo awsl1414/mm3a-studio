@@ -288,7 +288,7 @@ function finishDragGesture(event: PointerEvent, cancelled: boolean): void {
       class={[
         'mobile-sheet-panel fixed inset-x-0 bottom-0 z-50 flex max-h-[90dvh] w-full flex-col overflow-hidden rounded-t-[var(--studio-radius-sheet)] border bg-studio-panel text-studio-ink shadow-2xl outline-none',
         heightClass,
-        'sm:inset-0 sm:m-auto sm:h-fit sm:max-h-[85dvh] sm:w-[calc(100vw-2rem)] sm:rounded-[var(--studio-radius-card)]',
+        'sm:inset-0 sm:m-auto sm:h-fit sm:max-h-[85dvh] sm:w-[calc(100vw-2rem)] sm:rounded-[var(--studio-radius-sheet)]',
         TABLET_MAX_WIDTH_CLASSES[maxWidth],
         TONE_CLASSES[tone],
       ]}

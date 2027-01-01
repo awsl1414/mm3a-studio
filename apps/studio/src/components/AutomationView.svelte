@@ -160,7 +160,7 @@ async function handleSimulateForeground(): Promise<void> {
               {item.actionLabel}
             </p>
             <div class="flex shrink-0 items-center gap-1.5">
-              <kbd class="shrink-0 whitespace-nowrap rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border)] bg-studio-bg px-1.5 py-0.5 font-mono text-[10.5px] text-accent-cyan">
+              <kbd class="shrink-0 whitespace-nowrap rounded-[6px] border border-[var(--studio-card-border)] bg-studio-bg px-1.5 py-0.5 font-mono text-[10.5px] text-accent-cyan">
                 {item.shortcut}
               </kbd>
               <button

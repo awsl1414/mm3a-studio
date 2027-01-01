@@ -74,7 +74,7 @@ let visibleToasts = $derived(
         onmouseleave={() => toastStore.resume(item.id)}
         onfocusin={() => toastStore.pause(item.id)}
         onfocusout={() => toastStore.resume(item.id)}
-        class={`studio-surface-glass studio-glass-floating pointer-events-auto flex w-full items-start justify-between gap-2.5 rounded-[var(--studio-radius-card)] border bg-studio-surface/94 px-3.5 py-2.5 text-xs text-studio-ink shadow-xl backdrop-blur-md transition-[transform,opacity,border-color,box-shadow] duration-200 ${borderClassForTone(item.tone)}`}
+        class={`studio-surface-glass studio-glass-floating pointer-events-auto flex w-full items-start justify-between gap-2.5 rounded-[var(--studio-radius-inner)] border bg-studio-surface/94 px-3.5 py-2.5 text-xs text-studio-ink shadow-xl backdrop-blur-md transition-[transform,opacity,border-color,box-shadow] duration-200 ${borderClassForTone(item.tone)}`}
       >
         <div class="flex min-w-0 flex-1 items-start gap-2">
           {#if item.tone === 'error'}

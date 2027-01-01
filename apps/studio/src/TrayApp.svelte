@@ -224,7 +224,7 @@ async function applyQuickPeqProfile(profile: QuickPeqProfile): Promise<void> {
       <div
         role="alert"
         data-testid="tray-ota-locked-banner"
-        class="mt-2 flex shrink-0 items-start gap-1.5 rounded-[var(--studio-radius-inner)] border border-accent-amber/55 bg-accent-amber/12 px-2.5 py-1.5 text-[11px] text-accent-amber"
+        class="mt-2 flex shrink-0 items-start gap-1.5 rounded-[var(--studio-radius-control)] border border-accent-amber/55 bg-accent-amber/12 px-2.5 py-1.5 text-[11px] text-accent-amber"
       >
         <ShieldAlert class="mt-0.5 h-3.5 w-3.5 shrink-0" />
         <span class="break-words leading-snug">{m.errors.byReason.ota_in_progress_blocked}</span>
@@ -234,7 +234,7 @@ async function applyQuickPeqProfile(profile: QuickPeqProfile): Promise<void> {
     {#if deviceStore.hardwareError && formattedError}
       <div
         role="alert"
-        class="mt-2 flex shrink-0 items-start justify-between gap-2 rounded-[var(--studio-radius-inner)] border border-accent-rose/50 bg-accent-rose/12 px-2.5 py-1.5 text-[11px] text-studio-ink"
+        class="mt-2 flex shrink-0 items-start justify-between gap-2 rounded-[var(--studio-radius-control)] border border-accent-rose/50 bg-accent-rose/12 px-2.5 py-1.5 text-[11px] text-studio-ink"
       >
         <div class="flex min-w-0 items-start gap-1.5">
           <AlertCircle class="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-rose" />

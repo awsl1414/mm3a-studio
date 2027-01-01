@@ -227,7 +227,7 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
   {:else if isMobileFormFactor && consoleState.hydrated && !consoleState.isOnline}
     <div
       data-testid="console-mobile-offline-guide"
-      class="flex items-center justify-between gap-2.5 rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border)] bg-studio-panel px-3.5 py-2.5 text-xs shadow-[var(--studio-card-shadow)]"
+      class="flex items-center justify-between gap-2.5 rounded-[var(--studio-radius-card)] border border-[var(--studio-card-border)] bg-studio-panel px-3.5 py-2.5 text-xs shadow-[var(--studio-card-shadow)]"
     >
       <div class="flex min-w-0 items-center gap-2">
         <WifiOff class="h-4 w-4 shrink-0 text-studio-subtle" aria-hidden="true" />
@@ -730,8 +730,8 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
             slotName="console-quick-eq"
             accent="cyan"
             disabled={!consoleState.canSwitchEqPreset}
-            trackClass="w-full gap-0.5 p-1"
-            itemClass="flex flex-auto items-center justify-center whitespace-nowrap rounded-[var(--studio-radius-control)] px-1 py-1.5 text-[11px] font-medium"
+            trackClass="w-full gap-0.5 rounded-[var(--studio-radius-control)] p-0.5"
+            itemClass="flex flex-auto items-center justify-center whitespace-nowrap px-1.5 py-1.5 text-[11px] font-medium"
             onChange={(next) => {
               if (next !== 'CustomPeq') {
                 quickPeqStore.setActiveProfileId(null);

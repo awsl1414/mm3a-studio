@@ -256,7 +256,7 @@ let isQuickDraftPlainHttp = $derived.by(() => {
         </div>
 
         {#if ctrl.quickDraftOpen}
-          <div class="space-y-3 rounded-[var(--studio-radius-inner)] border border-accent-cyan/40 bg-studio-surface p-3.5">
+          <div class="space-y-3 rounded-[var(--studio-radius-control)] border border-accent-cyan/40 bg-studio-surface p-3.5">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div class="flex items-center gap-2">
                 <span class="text-xs font-semibold text-studio-ink">{m.quickSetupTitle}</span>

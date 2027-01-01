@@ -178,6 +178,7 @@ function handleStopTheater(): void {
         items={modeCards}
         value={ambientStore.effect}
         accent="cyan"
+        radius="control"
         columnsClass="grid-cols-2 sm:grid-cols-3"
         cardClass="items-start p-3 text-left"
         ariaLabel={copy.modeLabel}
@@ -188,7 +189,7 @@ function handleStopTheater(): void {
         {#snippet renderItem(card, selected)}
           <div class="mb-2 flex w-full items-center justify-between gap-2">
             <span
-              class={`flex h-7 w-7 items-center justify-center rounded-[var(--studio-radius-control)] border ${
+              class={`flex h-7 w-7 items-center justify-center rounded-[6px] border ${
                 selected
                   ? 'border-accent-cyan/45 bg-accent-cyan/14 text-accent-cyan'
                   : 'border-[var(--studio-card-border-soft)] bg-studio-bg/80 text-studio-subtle'
@@ -342,7 +343,7 @@ function handleStopTheater(): void {
         </div>
 
         <div
-          class="rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border-soft)] bg-studio-bg/75 px-3 py-2 text-[11px] leading-relaxed text-studio-muted"
+          class="rounded-[6px] border border-[var(--studio-card-border-soft)] bg-studio-bg/75 px-3 py-2 text-[11px] leading-relaxed text-studio-muted"
         >
           <div class="font-medium text-studio-ink">
             {selectedFestivalCopy.name} · {selectedFestivalCopy.dropName}

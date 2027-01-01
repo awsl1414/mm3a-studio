@@ -115,7 +115,7 @@ onMount(() => {
 <SectionCard title={copy.title}>
   {#snippet icon()}
     <div
-      class="flex h-9 w-9 items-center justify-center rounded-[var(--studio-radius-inner)] border border-accent-cyan/35 bg-accent-cyan/10 text-accent-cyan"
+      class="flex h-9 w-9 items-center justify-center rounded-[var(--studio-radius-control)] border border-accent-cyan/35 bg-accent-cyan/10 text-accent-cyan"
     >
       {#if prefs.enabled}
         <Bell class="h-4 w-4" />

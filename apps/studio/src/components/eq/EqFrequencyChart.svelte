@@ -226,7 +226,7 @@ onMount(() => {
           <button
             type="button"
             onclick={() => eqWorkbenchStore.applySuggestedPreGain()}
-            class="studio-focus-ring inline-flex shrink-0 items-center gap-1 rounded-[var(--studio-radius-control)] border border-accent-rose/55 bg-accent-rose/18 px-2 py-0.5 text-[10px] font-semibold whitespace-nowrap text-accent-rose transition-colors hover:bg-accent-rose/28"
+            class="studio-focus-ring inline-flex shrink-0 items-center gap-1 rounded-full border border-accent-rose/55 bg-accent-rose/18 px-2 py-0.5 text-[10px] font-semibold whitespace-nowrap text-accent-rose transition-colors hover:bg-accent-rose/28"
           >
             <ShieldCheck class="h-3 w-3" />
             <span>{m.eq.proToolbar.alignPreGain}</span>

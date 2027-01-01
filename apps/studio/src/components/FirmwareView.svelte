@@ -217,7 +217,7 @@ async function handleStartOta(): Promise<void> {
   <SectionCard class="space-y-3.5">
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div class="flex items-center gap-3">
-        <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-[var(--studio-radius-inner)] border border-accent-cyan/35 bg-accent-cyan/10 text-accent-cyan">
+        <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-[var(--studio-radius-control)] border border-accent-cyan/35 bg-accent-cyan/10 text-accent-cyan">
           <Cpu class="h-4.5 w-4.5" />
         </div>
         <div>
@@ -596,7 +596,7 @@ async function handleStartOta(): Promise<void> {
             <div
               data-testid="firmware-ota-completed-banner"
               role="status"
-              class={`rounded-[var(--studio-radius-inner)] border px-4 py-3.5 text-xs leading-relaxed ${
+              class={`rounded-[var(--studio-radius-control)] border px-4 py-3.5 text-xs leading-relaxed ${
                 otaStore.sourceTrack === 'Stock125'
                   ? 'border-accent-amber/60 bg-accent-amber/12 text-studio-ink ring-1 ring-accent-amber/25'
                   : 'border-accent-emerald/50 bg-accent-emerald/12 text-studio-ink'

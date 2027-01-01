@@ -193,7 +193,7 @@ async function handleBackupFileChange(event: Event): Promise<void> {
 >
   {#snippet icon()}
     <div
-      class="flex h-8 w-8 items-center justify-center rounded-[var(--studio-radius-inner)] border border-accent-cyan/35 bg-accent-cyan/10 text-accent-cyan"
+      class="flex h-8 w-8 items-center justify-center rounded-[var(--studio-radius-control)] border border-accent-cyan/35 bg-accent-cyan/10 text-accent-cyan"
     >
       <DatabaseBackup class="h-4 w-4" />
     </div>
@@ -362,7 +362,7 @@ async function handleBackupFileChange(event: Event): Promise<void> {
       {#if importMode === 'replace_all'}
         <p
           data-testid="backup-replace-warning"
-          class="rounded-[var(--studio-radius-inner)] border border-accent-amber/45 bg-accent-amber/10 px-3 py-2 text-[11px] leading-relaxed text-accent-amber"
+          class="rounded-[var(--studio-radius-control)] border border-accent-amber/45 bg-accent-amber/10 px-3 py-2 text-[11px] leading-relaxed text-accent-amber"
         >
           {copy.replaceAllWarning}
         </p>
@@ -370,7 +370,7 @@ async function handleBackupFileChange(event: Event): Promise<void> {
     </div>
 
     {#if pasteOpen}
-      <div class="space-y-2.5 rounded-[var(--studio-radius-inner)] border border-accent-cyan/35 bg-studio-bg/90 p-3">
+      <div class="space-y-2.5 rounded-[var(--studio-radius-control)] border border-accent-cyan/35 bg-studio-bg/90 p-3">
         <textarea
           rows="4"
           bind:value={pasteText}
@@ -378,7 +378,7 @@ async function handleBackupFileChange(event: Event): Promise<void> {
             storageBackupStore.clearFeedback();
           }}
           placeholder={copy.pastePlaceholder}
-          class="w-full rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border)] bg-studio-surface p-2.5 font-mono text-xs text-studio-ink placeholder:text-studio-subtle"
+          class="w-full rounded-[6px] border border-[var(--studio-card-border)] bg-studio-surface p-2.5 font-mono text-xs text-studio-ink placeholder:text-studio-subtle"
         ></textarea>
         <div class="flex items-center justify-end gap-2">
           <button
