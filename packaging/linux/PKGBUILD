@@ -1,8 +1,8 @@
 # Maintainer: logan_reed <liulingzhang.work@icloud.com>
 
 pkgname=mm3a-studio
-_tagver=1.0.0
-pkgver=1.0.0
+_tagver=1.0.0-rc.1
+pkgver=1.0.0_rc.1
 pkgrel=1
 pkgdesc='MOONDROP MM3A (MD-SP-007) desktop studio, single-owner daemon, and CLI'
 arch=('x86_64' 'aarch64')

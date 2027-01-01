@@ -2472,7 +2472,7 @@ dependencies = [
 
 [[package]]
 name = "mm3a-ai"
-version = "1.0.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "mm3a-protocol",
  "reqwest",
@@ -2488,7 +2488,7 @@ dependencies = [
 
 [[package]]
 name = "mm3a-cli"
-version = "1.0.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "clap",
  "mm3a-community",
@@ -2506,7 +2506,7 @@ dependencies = [
 
 [[package]]
 name = "mm3a-community"
-version = "1.0.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "mm3a-protocol",
  "reqwest",
@@ -2521,7 +2521,7 @@ dependencies = [
 
 [[package]]
 name = "mm3a-core"
-version = "1.0.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "mm3a-fot",
  "mm3a-protocol",
@@ -2536,7 +2536,7 @@ dependencies = [
 
 [[package]]
 name = "mm3a-daemon"
-version = "1.0.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "clap",
  "mm3a-core",
@@ -2552,7 +2552,7 @@ dependencies = [
 
 [[package]]
 name = "mm3a-fot"
-version = "1.0.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "mm3a-protocol",
  "schemars 1.2.3",
@@ -2586,7 +2586,7 @@ dependencies = [
 
 [[package]]
 name = "mm3a-protocol"
-version = "1.0.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "schemars 1.2.3",
  "serde",
@@ -2595,7 +2595,7 @@ dependencies = [
 
 [[package]]
 name = "mm3a-storage"
-version = "1.0.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "mm3a-protocol",
  "rusqlite",
@@ -2608,7 +2608,7 @@ dependencies = [
 
 [[package]]
 name = "mm3a-studio"
-version = "1.0.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "keyring",
  "mm3a-ai",
@@ -2643,7 +2643,7 @@ dependencies = [
 
 [[package]]
 name = "mm3a-transport"
-version = "1.0.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "btleplug",
  "futures-core",
