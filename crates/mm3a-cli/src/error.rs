@@ -383,6 +383,14 @@ impl From<CommunityError> for CliError {
                 format!("频响数据第 {line} 行解析失败：{reason}"),
                 Some(json!({ "line": line })),
             ),
+            CommunityError::InvalidAuthInput { field, reason } => Self::invalid_args(
+                format!("社区认证参数 `{field}` 无效：{reason}"),
+                Some(json!({ "field": field })),
+            ),
+            CommunityError::PhonePasswordUnsupported => Self::invalid_args(
+                "当前不支持手机号密码登录，请改用邮箱或验证码登录",
+                Some(json!({ "reason": "phone_password_unsupported" })),
+            ),
             CommunityError::InvalidCommunityPeq { reason } => Self::invalid_args(
                 format!("社区 PEQ 未通过安全校验：{reason}"),
                 Some(json!({ "errataRef": "E-07" })),
@@ -403,6 +411,16 @@ mod tests {
     fn maps_ble_guard_att_0x08_and_acm_i2c_nack_structurally() {
         let guard: CliError = CoreError::ble_guard_non_bt_rejected("F31_OP_0C").into();
         assert_eq!(guard.code, CliErrorCode::TransportIo);
+        let phone: CliError = CommunityError::PhonePasswordUnsupported.into();
+        assert_eq!(phone.code, CliErrorCode::InvalidArgs);
+        assert_eq!(phone.code.exit_code_u8(), 2);
+        let bad_auth: CliError = CommunityError::InvalidAuthInput {
+            field: "email",
+            reason: "格式错误".to_owned(),
+        }
+        .into();
+        assert_eq!(bad_auth.code, CliErrorCode::InvalidArgs);
+        assert_eq!(bad_auth.code.exit_code_u8(), 2);
         assert_eq!(
             guard
                 .details

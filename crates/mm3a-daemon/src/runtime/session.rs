@@ -134,7 +134,9 @@ impl DaemonRuntime {
     }
 
     pub(super) async fn handle_device_list(&self, id: RequestId, rev: u64) -> RpcResponse {
-        let _ = self.controller.prune_disconnected_ble().await;
+        if !self.is_ota_in_progress() {
+            let _ = self.controller.prune_disconnected_ble().await;
+        }
         let (has_hid, has_ble) = self.controller.transport_status().await;
         if (has_hid || has_ble)
             && self.controller.needs_capability_probe()

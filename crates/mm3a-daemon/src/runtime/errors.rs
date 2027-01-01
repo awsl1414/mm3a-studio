@@ -81,13 +81,20 @@ fn map_guard_core_error(err: &CoreError, message: &str) -> Option<RpcErrorObject
     None
 }
 
+fn device_not_found_error(reason: &'static str, message: String) -> RpcErrorObject {
+    rpc_error(
+        RpcErrorCode::DeviceNotFound,
+        message,
+        true,
+        Some(json!({ "reason": reason })),
+    )
+}
+
 fn map_core_error_variant(err: CoreError, message: String) -> RpcErrorObject {
     match err {
-        CoreError::HidNotConnected
-        | CoreError::BleNotConnected
-        | CoreError::NoTransportConnected => {
-            rpc_error(RpcErrorCode::DeviceNotFound, message, true, None)
-        }
+        CoreError::HidNotConnected => device_not_found_error("hid_not_connected", message),
+        CoreError::BleNotConnected => device_not_found_error("ble_not_connected", message),
+        CoreError::NoTransportConnected => device_not_found_error("no_transport", message),
         CoreError::FlashWearGuardBlocked { reason } => rpc_error(
             RpcErrorCode::FlashProtectionBlocked,
             message,
@@ -158,6 +165,7 @@ fn map_core_error_variant(err: CoreError, message: String) -> RpcErrorObject {
             message,
             true,
             Some(json!({
+                "reason": "ble_timeout",
                 "operation": operation,
                 "timeoutMs": timeout_ms,
             })),
@@ -184,6 +192,13 @@ fn map_unsupported_capability(
         json!({
             "reason": "hid_debug_requires_usb",
             "feature": "debug_ram_snapshot",
+            "requiredTrack": required,
+            "currentTrack": current,
+        })
+    } else if feature == "lr_reverse_temporary_requires_usb" {
+        json!({
+            "reason": "lr_reverse_temporary_requires_usb",
+            "feature": "lr_reverse",
             "requiredTrack": required,
             "currentTrack": current,
         })

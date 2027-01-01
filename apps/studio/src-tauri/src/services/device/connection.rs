@@ -129,6 +129,27 @@ impl StudioState {
         None
     }
 
+    async fn has_other_live_link_for_missing_channel(
+        &self,
+        reason: &str,
+        active_ctrl: Option<&Arc<Mm3aController>>,
+    ) -> bool {
+        if let Some(ctrl) = active_ctrl {
+            let (has_hid, has_ble) = ctrl.transport_status().await;
+            return (reason == "hid_not_connected" && has_ble)
+                || (reason == "ble_not_connected" && has_hid);
+        }
+        self.snapshot().is_ok_and(|snap| {
+            snap.connected
+                && ((reason == "hid_not_connected"
+                    && (snap.transport_mode == "ble_gaia" || !snap.can_control_off_timer))
+                    || (reason == "ble_not_connected"
+                        && (snap.transport_mode == "usb_hid"
+                            || snap.transport_mode == "usb_hid+ble_gaia"
+                            || snap.can_control_off_timer)))
+        })
+    }
+
     /// 实时硬件控制失败后核对传输链路是否已真实断连并立刻收敛离线态，
     /// 避免缓存滞留 `connected = true` 造成前端“顶栏绿灯 + 按钮无效”僵尸态。
     pub(crate) async fn reconcile_after_control_error(
@@ -145,11 +166,12 @@ impl StudioState {
             .and_then(Value::as_str)
             .unwrap_or("");
 
-        // 非断连类硬件/社区错误绝不误判为设备离线。
+        // 非断连类硬件/社区/OTA 保护错误绝不误判为设备离线。
         if matches!(
             reason,
             "ble_guard_non_bt_rejected"
                 | "acm8625s_i2c_nack"
+                | "ota_in_progress_blocked"
                 | "community_network_error"
                 | "community_rate_limited"
                 | "community_server_error"
@@ -174,21 +196,12 @@ impl StudioState {
         };
 
         // 仅缺单条通道时（例如纯 BLE 下误触仅 USB 指令报 hid_not_connected），另一条链路仍在线则保持在线。
-        if reason == "hid_not_connected" || reason == "ble_not_connected" {
-            let other_link_alive = if let Some(ref ctrl) = active_ctrl {
-                let (has_hid, has_ble) = ctrl.transport_status().await;
-                (reason == "hid_not_connected" && has_ble)
-                    || (reason == "ble_not_connected" && has_hid)
-            } else {
-                self.snapshot().is_ok_and(|snap| {
-                    snap.connected
-                        && ((reason == "hid_not_connected" && !snap.can_control_off_timer)
-                            || (reason == "ble_not_connected" && snap.can_control_off_timer))
-                })
-            };
-            if other_link_alive {
-                return None;
-            }
+        if (reason == "hid_not_connected" || reason == "ble_not_connected")
+            && self
+                .has_other_live_link_for_missing_channel(reason, active_ctrl.as_ref())
+                .await
+        {
+            return None;
         }
 
         let prev_rev = self.snapshot_revision();
@@ -224,6 +237,14 @@ impl StudioState {
 
                 #[cfg(desktop)]
                 if self.daemon_backend.is_some() {
+                    if reason == "ble_timeout" {
+                        let streak =
+                            self.consecutive_ble_timeouts.fetch_add(1, Ordering::AcqRel) + 1;
+                        if streak < MAX_CONSECUTIVE_BLE_TIMEOUTS_BEFORE_EVICT {
+                            return None;
+                        }
+                        self.reset_consecutive_ble_timeouts();
+                    }
                     let updated = self.refresh_snapshot_with_ble_scan(false).await.ok()?;
                     return (updated.revision != prev_rev).then_some(updated);
                 }

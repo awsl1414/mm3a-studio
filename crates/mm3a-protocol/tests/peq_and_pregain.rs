@@ -626,3 +626,71 @@ Filter 8: ON None
         })
     ));
 }
+
+#[test]
+fn dsp_low_sample_rate_extreme_gain_and_autoeq_cut_only_regressions() {
+    // P1-04: 极低正采样率不得在 clamp(20.0, nyquist_cap) 处 panic。
+    for fs in [1.0, 30.0, 40.0, 40.404] {
+        let pg = recommended_pre_gain_db(&[PeqBand::flat(0, 100)], fs);
+        assert!(pg.is_finite() && (-128.0..=0.0).contains(&pg));
+    }
+
+    // P1-05: 极端有限 gain_db 与极小正 Q 下 Biquad 系数与幅频必须保持有限。
+    for filter_type in [
+        FilterType::Peaking,
+        FilterType::LowShelf,
+        FilterType::HighShelf,
+        FilterType::LowPass,
+        FilterType::HighPass,
+    ] {
+        for gain_db in [-20_000.0_f32, -1_000.0, 1_000.0, 20_000.0] {
+            let band = PeqBand {
+                index: 0,
+                freq_hz: 1_000,
+                q: f32::MIN_POSITIVE,
+                gain_db,
+                filter_type,
+            };
+            let coeffs = BiquadCoeffs::from_peq_band(&band, 48_000.0);
+            assert!(
+                coeffs.b0.is_finite()
+                    && coeffs.b1.is_finite()
+                    && coeffs.b2.is_finite()
+                    && coeffs.a1.is_finite()
+                    && coeffs.a2.is_finite()
+            );
+            assert!(coeffs.magnitude_db(1_000.0, 48_000.0).is_finite());
+        }
+    }
+
+    // P1-06: 纯衰减模式（max_boost_db == 0）遇更深谷值时仍应削减可衰减的峰。
+    let measured = vec![
+        FrPoint { freq_hz: 20.0, spl_db: 0.0 },
+        FrPoint { freq_hz: 80.0, spl_db: 0.0 },
+        FrPoint { freq_hz: 100.0, spl_db: 6.0 },
+        FrPoint { freq_hz: 130.0, spl_db: 0.0 },
+        FrPoint { freq_hz: 400.0, spl_db: 0.0 },
+        FrPoint { freq_hz: 500.0, spl_db: -8.0 },
+        FrPoint { freq_hz: 650.0, spl_db: 0.0 },
+        FrPoint { freq_hz: 20_000.0, spl_db: 0.0 },
+    ];
+    let opts = AutoEqOptions {
+        max_boost_db: 0.0,
+        band_count: 8,
+        ..AutoEqOptions::default()
+    };
+    let sol = solve_autoeq(&measured, TargetCurveProfile::Monitor, &opts).unwrap();
+    assert!(!sol.bands.is_empty(), "纯衰减模式不得在谷值处直接 0 段中止");
+    assert!(sol.bands.iter().all(|b| b.gain_db <= 0.0));
+    assert!(sol.rms_error_after_db < sol.rms_error_before_db);
+
+    // P2-06: 极大有限 spl_db 经钳位后不得产出 NaN/Inf RMS。
+    let huge = vec![
+        FrPoint { freq_hz: 20.0, spl_db: -1e308 },
+        FrPoint { freq_hz: 1_000.0, spl_db: 1e308 },
+        FrPoint { freq_hz: 20_000.0, spl_db: -1e200 },
+    ];
+    let huge_sol = solve_autoeq(&huge, TargetCurveProfile::Monitor, &opts).unwrap();
+    assert!(huge_sol.rms_error_before_db.is_finite());
+    assert!(huge_sol.rms_error_after_db.is_finite());
+}

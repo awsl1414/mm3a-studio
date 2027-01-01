@@ -3,12 +3,13 @@
 use std::fmt::Write as _;
 
 use mm3a_protocol::constants::{
-    HID_DEBUG_AGENT_PEEK_MAX_LEN, HID_DEBUG_AGENT_RING_LOG_LEN, HID_OP_READ, HID_REPORT_LEN,
-    V2_DBG_EVT_I2C_BLOCK, V2_DBG_EVT_I2C_NACK, V2_DBG_EVT_I2C_WRITE,
+    HID_CMD_BT_CLEAR_POWEROFF, HID_CMD_FORBIDDEN_USB_OTA, HID_DEBUG_AGENT_PEEK_MAX_LEN,
+    HID_DEBUG_AGENT_RING_LOG_LEN, HID_OP_READ, HID_REPORT_LEN, V2_DBG_EVT_I2C_BLOCK,
+    V2_DBG_EVT_I2C_NACK, V2_DBG_EVT_I2C_WRITE,
 };
 use mm3a_protocol::{
     DebugAgentStatus, DebugCommand, DebugRingLog, DeviceCapabilities, DeviceSnapshot,
-    FirmwareTrack, HidCommand, StereoVuTelemetry, hid,
+    FirmwareTrack, HidCommand, ProtocolError, StereoVuTelemetry, hid,
 };
 use mm3a_transport::{HidTransport, TransportError};
 use serde_json::{Value, json};
@@ -32,11 +33,63 @@ fn bytes_to_hex(bytes: &[u8]) -> String {
     out
 }
 
+fn validate_raw_hid_debug_command(
+    caps: &DeviceCapabilities,
+    op: u8,
+    cmd: u8,
+) -> Result<(), CoreError> {
+    if op == HID_OP_READ {
+        return Ok(());
+    }
+    if caps.track != FirmwareTrack::V2Debug {
+        return Err(CoreError::UnsupportedByFirmwareTrack {
+            feature: "debug_raw_hid_write",
+            required: FirmwareTrack::V2Debug,
+            current: caps.track,
+        });
+    }
+    let blocked_reason = if cmd == HID_CMD_FORBIDDEN_USB_OTA {
+        Some("单 Bank XCOD 擦写期存在硬砖风险，永久禁止 HID 0x3A（勘误 E-15）")
+    } else if cmd == HID_CMD_BT_CLEAR_POWEROFF {
+        Some("HID 0x05 会清空蓝牙配对表并立即关机（勘误 E-11），请走专用确认入口")
+    } else if cmd == HidCommand::PreGain.as_u8() {
+        Some("禁止经 RawHid 写入 HID 0x23 PRE_GAIN，避免绕过 ADR-002 防磨损与 E-07 正增益禁令")
+    } else if cmd == HidCommand::AcousticCalib.as_u8() {
+        Some("禁止经 RawHid 写入 HID 0x3D，避免绕过 ACM8625S 分频/相位/DRC 安全护栏")
+    } else if cmd == HidCommand::DebugAgent.as_u8() {
+        Some("禁止经 RawHid 写入 HID 0x3E，请走强类型调试代理接口")
+    } else if cmd == HidCommand::EqSaveFlash.as_u8() || cmd == HidCommand::OffsetSaveFlash.as_u8() {
+        Some("禁止经 RawHid 直接触发 Flash 提交命令 0x01/0x04")
+    } else if cmd == HidCommand::PeqBand.as_u8()
+        || cmd == HidCommand::BootConfig.as_u8()
+        || cmd == HidCommand::BtControl.as_u8()
+        || cmd == HidCommand::PowerOff.as_u8()
+    {
+        Some("禁止经 RawHid 直接写入受控业务/电源命令，请走强类型安全入口")
+    } else {
+        None
+    };
+    if let Some(reason) = blocked_reason {
+        return Err(CoreError::Protocol(ProtocolError::ForbiddenCommand {
+            cmd,
+            reason,
+        }));
+    }
+    Ok(())
+}
+
 pub(crate) async fn execute_debug_hid_locked(
     state: &SessionState,
+    caps: &DeviceCapabilities,
     timing: ControllerTiming,
     cmd: &DebugCommand,
 ) -> Result<Option<[u8; HID_REPORT_LEN]>, CoreError> {
+    if let DebugCommand::RawHid {
+        op, cmd: raw_cmd, ..
+    } = cmd
+    {
+        validate_raw_hid_debug_command(caps, *op, *raw_cmd)?;
+    }
     let frame = hid::encode_debug_hid_command(cmd)?;
     let hid = state.hid.as_deref().ok_or(CoreError::HidNotConnected)?;
     hid_exchange_locked(hid, &frame, timing.hid_read_timeout_ms).await

@@ -601,15 +601,17 @@ impl DeviceBackend for MockBackend {
         Box::pin(ready(Ok(self.peq_bands.clone())))
     }
 
-    fn apply_peq_bands<'a>(
+    fn apply_peq_bands_with_pre_gain<'a>(
         &'a mut self,
         bands: &'a [PeqBand],
         sample_rate_hz: f64,
+        override_pre_gain_db: Option<f32>,
         persist: bool,
     ) -> BoxFuture<'a, Result<Value, CliError>> {
         Box::pin(ready(self.apply_peq_bands_sync(
             bands,
             sample_rate_hz,
+            override_pre_gain_db,
             persist,
         )))
     }

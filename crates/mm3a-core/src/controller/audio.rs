@@ -102,9 +102,13 @@ impl Mm3aController {
     pub async fn read_all_peq_bands(&self) -> Result<Vec<PeqBand>, CoreError> {
         self.session.verify_current_live()?;
         let caps = self.capabilities();
-        let st = self.session.state.lock().await;
+        let mut st = self.session.state.lock().await;
         self.session.verify_current_live()?;
-        commands::read_all_peq_bands_locked(&st, &caps, self.timing).await
+        let res = commands::read_all_peq_bands_locked(&st, &caps, self.timing).await;
+        if let Err(ref err) = res {
+            self.evict_ble_if_disconnected(&mut st, err);
+        }
+        res
     }
 
     /// 写入 `PRE_GAIN`（`HID 0x23`），执行 ADR-002 磨损防护与写后读回对账。
@@ -176,7 +180,7 @@ impl Mm3aController {
             track = ?caps.track,
             "mm3a-core 下发多段 PEQ"
         );
-        commands::apply_peq_bands_with_pre_gain_locked(
+        let res = commands::apply_peq_bands_with_pre_gain_locked(
             &mut st,
             &caps,
             self.timing,
@@ -185,7 +189,11 @@ impl Mm3aController {
             override_pre_gain_db,
             persist,
         )
-        .await
+        .await;
+        if let Err(ref err) = res {
+            self.evict_ble_if_disconnected(&mut st, err);
+        }
+        res
     }
 
     /// 切换硬件安全的左右声道反转（USB `v2` 走 `0x30` + 对账，其余走 BLE GAIA `F30` + 响应校验）。
@@ -288,8 +296,12 @@ impl Mm3aController {
     pub async fn set_master_volume(&self, volume: u8, mute: Option<bool>) -> Result<(), CoreError> {
         self.session.verify_current_live()?;
         let caps = self.capabilities();
-        let st = self.session.state.lock().await;
+        let mut st = self.session.state.lock().await;
         self.session.verify_current_live()?;
-        commands::set_master_volume_locked(&st, &caps, self.timing, volume, mute).await
+        let res = commands::set_master_volume_locked(&st, &caps, self.timing, volume, mute).await;
+        if let Err(ref err) = res {
+            self.evict_ble_if_disconnected(&mut st, err);
+        }
+        res
     }
 }

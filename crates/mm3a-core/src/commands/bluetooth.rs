@@ -34,22 +34,76 @@ impl ClearBtPairConfirmation {
     }
 }
 
+/// 重连或新会话下从硬件实查蓝牙一拖二 Labs 状态（Fail-Closed）：
+/// 依次查询 USB `HID 0x3C sub 4` 与 BLE `GAIA F31 op 0x0E`，遇 Guard v2 ATT `0x08` 拒绝原样透传；
+/// 均无法确认时返回 `Ok(true)`（保守视作已开启一拖二并拒绝开启 LDAC）。
+async fn resolve_multipoint_enabled_fail_closed(
+    state: &mut SessionState,
+    caps: &DeviceCapabilities,
+    timing: ControllerTiming,
+) -> Result<bool, CoreError> {
+    if state.multipoint_labs_enabled {
+        return Ok(true);
+    }
+    if let Some(hid) = state.hid.as_deref()
+        && let Ok(req) = hid::encode_bt_multipoint_labs_read()
+        && let Ok(Some(rsp)) = hid_exchange_locked(hid, &req, timing.hid_read_timeout_ms).await
+        && let Ok((mp_on, ldac_forced_off)) = hid::decode_bt_multipoint_labs_response(&rsp)
+    {
+        state.multipoint_labs_enabled = mp_on;
+        state.ldac_enabled = Some(!ldac_forced_off);
+        return Ok(mp_on);
+    }
+    if let Some(ble) = state.ble.as_deref()
+        && caps.supports_ble_gaia_f31
+    {
+        let ble_timeout_ms = ble_mandatory_read_timeout_ms(timing.hid_read_timeout_ms);
+        let req = gaia::f31_get_bt_multipoint_labs();
+        match ble_gaia_exchange_locked(ble, &req, ble_timeout_ms).await {
+            Ok(Some(rsp)) => {
+                if let Ok((mp_on, ldac_forced_off)) =
+                    gaia::decode_f31_bt_multipoint_labs_response(&rsp)
+                {
+                    state.multipoint_labs_enabled = mp_on;
+                    state.ldac_enabled = Some(!ldac_forced_off);
+                    return Ok(mp_on);
+                }
+            }
+            Err(err) if err.is_ble_guard_non_bt_rejected() => return Err(err),
+            _ => {}
+        }
+    }
+    Ok(true)
+}
+
 pub(crate) async fn set_ldac_locked(
     state: &mut SessionState,
     caps: &DeviceCapabilities,
+    timing: ControllerTiming,
     enabled: bool,
 ) -> Result<(), CoreError> {
-    if enabled && state.multipoint_labs_enabled {
-        return Err(CoreError::multipoint_ldac_conflict(
-            "蓝牙一拖二 Labs 处于开启状态，严禁同时开启 Sony LDAC（防止双 A2DP 缓冲溢出）；请先关闭一拖二后再开启 LDAC",
-        ));
-    }
     if !caps.supports_ble_gaia_f16 {
         return Err(CoreError::UnsupportedByFirmwareTrack {
             feature: "ldac",
             required: FirmwareTrack::Stock125,
             current: caps.track,
         });
+    }
+    if enabled && state.multipoint_labs_enabled {
+        return Err(CoreError::multipoint_ldac_conflict(
+            "蓝牙一拖二 Labs 处于开启状态，严禁同时开启 Sony LDAC（防止双 A2DP 缓冲溢出）；请先关闭一拖二后再开启 LDAC",
+        ));
+    }
+    if state.ble.is_none() {
+        return Err(CoreError::BleNotConnected);
+    }
+    if enabled
+        && (caps.supports_hid_snapshot || caps.supports_ble_gaia_f31)
+        && resolve_multipoint_enabled_fail_closed(state, caps, timing).await?
+    {
+        return Err(CoreError::multipoint_ldac_conflict(
+            "无法确认蓝牙一拖二 Labs 已关闭或硬件反馈一拖二处于开启状态，严禁同时开启 Sony LDAC（防止双 A2DP 缓冲溢出）；请先确认并关闭一拖二后再开启 LDAC",
+        ));
     }
     let ble = state.ble.as_deref().ok_or(CoreError::BleNotConnected)?;
     let pdu = gaia::f16_set_ldac(enabled);

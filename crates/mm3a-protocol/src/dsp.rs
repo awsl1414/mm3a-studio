@@ -64,6 +64,9 @@ impl BiquadCoeffs {
         let q = f64::from(band.q);
         let alpha = sin_w0 / (2.0 * q);
         let a = 10.0_f64.powf(f64::from(band.gain_db) / 40.0);
+        if !a.is_finite() || a <= 0.0 {
+            return Self::BYPASS;
+        }
 
         let (b0, b1, b2, a0, a1, a2) = match band.filter_type {
             FilterType::Off => return Self::BYPASS,
@@ -115,12 +118,25 @@ impl BiquadCoeffs {
             ),
         };
 
-        Self {
+        if !a0.is_finite() || a0.abs() <= 1e-18 {
+            return Self::BYPASS;
+        }
+        let coeffs = Self {
             b0: b0 / a0,
             b1: b1 / a0,
             b2: b2 / a0,
             a1: a1 / a0,
             a2: a2 / a0,
+        };
+        if coeffs.b0.is_finite()
+            && coeffs.b1.is_finite()
+            && coeffs.b2.is_finite()
+            && coeffs.a1.is_finite()
+            && coeffs.a2.is_finite()
+        {
+            coeffs
+        } else {
+            Self::BYPASS
         }
     }
 
@@ -175,8 +191,11 @@ pub fn recommended_pre_gain_db(bands: &[PeqBand], sample_rate_hz: f64) -> f32 {
     let sweep_min_hz = f64::from(PEQ_FREQ_MIN_HZ);
     let sweep_max_hz = f64::from(PEQ_FREQ_MAX_HZ);
     let nyquist_cap = (sample_rate_hz * DSP_SWEEP_NYQUIST_RATIO).min(sweep_max_hz);
+    if nyquist_cap < sweep_min_hz {
+        return 0.0;
+    }
     let log_min = sweep_min_hz.ln();
-    let log_max = nyquist_cap.max(sweep_min_hz).ln();
+    let log_max = nyquist_cap.ln();
     let mut peak_boost_db = 0.0_f64;
 
     for i in 0..=DSP_HEADROOM_SWEEP_STEPS {

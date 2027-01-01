@@ -197,8 +197,13 @@ impl DeviceBackend for DirectBackend {
                 .set_input_source(source)
                 .await
                 .map_err(CliError::from)?;
-            let frame_hex =
-                hid::encode_input_source_write(source).map_or_default(|f| bytes_to_hex(&f[..6]));
+            let (has_hid, _has_ble) = self.controller.transport_status().await;
+            let frame_hex = if has_hid && caps.supports_hid_input_switch {
+                hid::encode_input_source_write(source)
+                    .map_or_default(|f| bytes_to_hex(&f[..4 + usize::from(f[3])]))
+            } else {
+                bytes_to_hex(&gaia::f23_set_input_source(source))
+            };
             Ok(self
                 .build_mutation_result(&caps, "set_source", frame_hex)
                 .await)
@@ -531,17 +536,23 @@ impl DeviceBackend for DirectBackend {
         })
     }
 
-    fn apply_peq_bands<'a>(
+    fn apply_peq_bands_with_pre_gain<'a>(
         &'a mut self,
         bands: &'a [PeqBand],
         sample_rate_hz: f64,
+        override_pre_gain_db: Option<f32>,
         persist: bool,
     ) -> BoxFuture<'a, Result<Value, CliError>> {
         Box::pin(async move {
             let _ = self.require_device_probe().await?;
             let headroom_db = self
                 .controller
-                .apply_peq_bands(bands, sample_rate_hz, persist)
+                .apply_peq_bands_with_pre_gain(
+                    bands,
+                    sample_rate_hz,
+                    override_pre_gain_db,
+                    persist,
+                )
                 .await
                 .map_err(CliError::from)?;
             Ok(json!({

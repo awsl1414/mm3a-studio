@@ -31,7 +31,11 @@ impl MockBackend {
             persistence,
         )?;
         self.v2_flags = (self.v2_flags & !flags_mask) | (flags_val & flags_mask);
-        if (flags_mask & V2_FLAG_BOOT_SOURCE_OVERRIDE) != 0 {
+        // 对齐真机 v2_apply_boot 行为：boot_default_source=None (0xFF) 会清除覆盖标志与默认源。
+        if boot_default_source.is_none() {
+            self.v2_flags &= !V2_FLAG_BOOT_SOURCE_OVERRIDE;
+            self.snapshot.boot_default_source = None;
+        } else if (flags_mask & V2_FLAG_BOOT_SOURCE_OVERRIDE) != 0 {
             self.snapshot.boot_default_source =
                 if (self.v2_flags & V2_FLAG_BOOT_SOURCE_OVERRIDE) != 0 {
                     boot_default_source
@@ -94,8 +98,15 @@ impl MockBackend {
         &mut self,
         bands: &[PeqBand],
         sample_rate_hz: f64,
+        override_pre_gain_db: Option<f32>,
         persist: bool,
     ) -> Result<Value, CliError> {
+        if !sample_rate_hz.is_finite() || !(8_000.0..=384_000.0).contains(&sample_rate_hz) {
+            return Err(CliError::invalid_args(
+                format!("采样率必须为有限数值且位于 [8000, 384000] Hz，实际为 {sample_rate_hz}"),
+                Some(json!({ "sampleRateHz": sample_rate_hz })),
+            ));
+        }
         let max_bands = usize::from(self.capabilities.max_peq_bands);
         if bands.is_empty() || bands.len() > max_bands {
             return Err(CliError::invalid_args(
@@ -118,7 +129,11 @@ impl MockBackend {
             #[allow(clippy::cast_possible_truncation)]
             full_bands.push(PeqBand::off(idx as u8));
         }
-        let headroom_db = recommended_pre_gain_db(&full_bands, sample_rate_hz);
+        let auto_headroom_db = recommended_pre_gain_db(&full_bands, sample_rate_hz);
+        let headroom_db = match override_pre_gain_db {
+            Some(user_pg) => auto_headroom_db.min(user_pg).clamp(-128.0, 0.0),
+            None => auto_headroom_db,
+        };
         self.peq_bands.clone_from(&full_bands);
         self.snapshot.pre_gain_db = headroom_db;
         self.snapshot.eq_preset = EqPreset::CustomPeq;

@@ -1201,32 +1201,42 @@ pub fn f31_get_boot_config() -> Vec<u8> {
     fixed_request(GaiaFeature::UnifiedV2, gaia_ops::F31_GET_BOOT_CONFIG)
 }
 
-pub fn f31_set_boot_config(
-    boot_default_source: Option<InputSource>,
-    flags_mask: Option<u8>,
-    flags_val: Option<u8>,
-) -> Result<Vec<u8>, ProtocolError> {
-    if ((flags_mask.unwrap_or(0) | flags_val.unwrap_or(0)) & !V2_FLAG_VALID_MASK) != 0 {
+fn validate_f31_boot_flags(mask: u8, val: u8) -> Result<(), ProtocolError> {
+    if ((mask | val) & !V2_FLAG_VALID_MASK) != 0 {
         return Err(ProtocolError::InvalidParameter {
             field: "boot_config.flags",
             reason: "boot_config 禁止设置保留标志位 bit7 (0x80)".to_owned(),
         });
     }
-    if let (Some(mask), Some(val)) = (flags_mask, flags_val)
-        && (mask & val & V2_FLAG_LED_MODE_MASK) == V2_FLAG_LED_MODE_MASK
-    {
+    if (mask & val & V2_FLAG_LED_MODE_MASK) == V2_FLAG_LED_MODE_MASK {
         return Err(ProtocolError::InvalidParameter {
             field: "boot_config.flags",
             reason: "禁止同时置位 V2_FLAG_LED_CUSTOM_RGB (0x04) 与 V2_FLAG_LED_VU_RHYTHM (0x40)"
                 .to_owned(),
         });
     }
+    Ok(())
+}
+
+pub fn f31_set_boot_config(
+    boot_default_source: Option<InputSource>,
+    flags_mask: Option<u8>,
+    flags_val: Option<u8>,
+) -> Result<Vec<u8>, ProtocolError> {
     let src = boot_default_source.map_or(BOOT_SOURCE_FOLLOW_LAST, InputSource::as_u8);
-    let mut payload = vec![src];
-    if let (Some(mask), Some(val)) = (flags_mask, flags_val) {
-        payload.push(mask);
-        payload.push(val);
-    }
+    let payload = match (flags_mask, flags_val) {
+        (None, None) => vec![src],
+        (Some(mask), Some(val)) => {
+            validate_f31_boot_flags(mask, val)?;
+            vec![src, mask, val]
+        }
+        _ => {
+            return Err(ProtocolError::InvalidParameter {
+                field: "boot_config.flags",
+                reason: "flags_mask 与 flags_val 必须同时提供或同时省略".to_owned(),
+            });
+        }
+    };
     GaiaPdu::request(
         GaiaFeature::UnifiedV2,
         gaia_ops::F31_SET_BOOT_CONFIG,
@@ -1242,19 +1252,7 @@ pub fn f31_set_boot_config_with_persistence(
     flags_val: u8,
     persistence: PersistenceMode,
 ) -> Result<Vec<u8>, ProtocolError> {
-    if ((flags_mask | flags_val) & !V2_FLAG_VALID_MASK) != 0 {
-        return Err(ProtocolError::InvalidParameter {
-            field: "boot_config.flags",
-            reason: "boot_config 禁止设置保留标志位 bit7 (0x80)".to_owned(),
-        });
-    }
-    if (flags_mask & flags_val & V2_FLAG_LED_MODE_MASK) == V2_FLAG_LED_MODE_MASK {
-        return Err(ProtocolError::InvalidParameter {
-            field: "boot_config.flags",
-            reason: "禁止同时置位 V2_FLAG_LED_CUSTOM_RGB (0x04) 与 V2_FLAG_LED_VU_RHYTHM (0x40)"
-                .to_owned(),
-        });
-    }
+    validate_f31_boot_flags(flags_mask, flags_val)?;
     let src = boot_default_source.map_or(BOOT_SOURCE_FOLLOW_LAST, InputSource::as_u8);
     GaiaPdu::request(
         GaiaFeature::UnifiedV2,

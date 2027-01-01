@@ -235,3 +235,30 @@ fn activation_fence_invalidates_stale_generations_and_is_idempotent_on_deactivat
         }
     );
 }
+
+#[test]
+fn unique_unit_key_rejects_placeholder_ble_address_and_handles_blank_usb_serial() {
+    let placeholder_ble = PhysicalDeviceIdentity {
+        usb_serial: None,
+        hid_usb_ancestor_path: None,
+        ble_address: Some(STOCK_GAIA_PLACEHOLDER_SN.to_owned()),
+        ..valid_usb_identity()
+    };
+    assert_eq!(
+        placeholder_ble.unique_unit_key(),
+        Err(IdentityRejection::PlaceholderSerial {
+            serial: STOCK_GAIA_PLACEHOLDER_SN.to_owned(),
+        })
+    );
+
+    let blank_serial = PhysicalDeviceIdentity {
+        usb_serial: Some("   ".to_owned()),
+        hid_usb_ancestor_path: None,
+        ble_address: None,
+        ..valid_usb_identity()
+    };
+    assert_eq!(
+        blank_serial.unique_unit_key(),
+        Err(IdentityRejection::MissingPhysicalAncestorPath)
+    );
+}

@@ -240,11 +240,31 @@ pub fn normalize_windows_audio_setupapi_usb_ancestor(endpoint_path: &str) -> Opt
     normalize_windows_setupapi_usb_ancestor(trimmed)
 }
 
-/// 比较归一化后的 HID 与音频输出物理 USB 祖先路径是否指向同一物理设备（Fail-Closed）。
-pub fn audio_ancestors_match(hid_ancestor: &str, audio_ancestor: &str) -> bool {
-    let hid = hid_ancestor.trim();
-    let audio = audio_ancestor.trim();
-    !hid.is_empty() && !audio.is_empty() && hid == audio
+pub use crate::identity::audio_ancestors_match;
+
+/// 校验 HID 中断写返回值必须严格等于 64 字节完整报告长度。
+pub(crate) fn validate_hid_write_len(written: usize) -> Result<(), TransportError> {
+    if written == HID_REPORT_LEN {
+        Ok(())
+    } else {
+        Err(TransportError::Io {
+            message: format!("HID 短写异常：期望 {HID_REPORT_LEN} B，实际写入 {written} B"),
+        })
+    }
+}
+
+/// 校验 HID 中断读返回值仅允许 `0`（超时无数据）或完整 64 字节报告，严禁短读补零放行。
+pub(crate) fn validate_hid_read_len(
+    read_bytes: usize,
+    buf: [u8; HID_REPORT_LEN],
+) -> Result<Option<[u8; HID_REPORT_LEN]>, TransportError> {
+    match read_bytes {
+        0 => Ok(None),
+        HID_REPORT_LEN => Ok(Some(buf)),
+        other => Err(TransportError::Io {
+            message: format!("HID 短读异常：期望 {HID_REPORT_LEN} B，实际读取 {other} B"),
+        }),
+    }
 }
 
 /// 在指定 `sysfs` 声卡目录（默认 `/sys/class/sound`）下扫描 `card*/device`，
@@ -497,23 +517,23 @@ impl NativeHidTransport {
                     match req {
                         HidWorkerRequest::Write { frame, reply } => {
                             // 仅走中断 OUT 写入 64 B，绝不触发会 STALL 的 EP0 SET_REPORT。
-                            let res = device.write(&frame).map(|_| ()).map_err(|err| {
-                                TransportError::Io {
+                            let res = device
+                                .write(&frame)
+                                .map_err(|err| TransportError::Io {
                                     message: format!("HID 写入失败：{err}"),
-                                }
-                            });
+                                })
+                                .and_then(validate_hid_write_len);
                             let _ = reply.send(res);
                         }
                         HidWorkerRequest::Read { timeout_ms, reply } => {
                             let mut buf = [0_u8; HID_REPORT_LEN];
                             let timeout = i32::try_from(timeout_ms).unwrap_or(i32::MAX);
-                            let res = match device.read_timeout(&mut buf, timeout) {
-                                Ok(0) => Ok(None),
-                                Ok(_) => Ok(Some(buf)),
-                                Err(err) => Err(TransportError::Io {
+                            let res = device
+                                .read_timeout(&mut buf, timeout)
+                                .map_err(|err| TransportError::Io {
                                     message: format!("HID 读取失败：{err}"),
-                                }),
-                            };
+                                })
+                                .and_then(|n| validate_hid_read_len(n, buf));
                             let _ = reply.send(res);
                         }
                         HidWorkerRequest::DrainStale { max_reads, reply } => {

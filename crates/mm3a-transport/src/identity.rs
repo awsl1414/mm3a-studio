@@ -88,6 +88,64 @@ pub enum IdentityRejection {
     PlaceholderSerial { serial: String },
 }
 
+/// 从 macOS `IOKit` 路径或 `CoreAudio` UID 提取 USB `locationID` 十六进制归一化键。
+fn extract_macos_usb_location_key(path: &str) -> Option<String> {
+    let trimmed = path.trim();
+    if let Some(rest) = trimmed.strip_prefix("macos-usb-audio:") {
+        let loc = rest.trim().to_ascii_lowercase();
+        if !loc.is_empty() && loc.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Some(loc);
+        }
+        return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix("AppleUSBAudioEngine:") {
+        let segments: Vec<&str> = rest.split(':').filter(|s| !s.is_empty()).collect();
+        if segments.len() >= 3 {
+            let loc = segments[segments.len().saturating_sub(2)].to_ascii_lowercase();
+            if !loc.is_empty() && loc.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Some(loc);
+            }
+        }
+        return None;
+    }
+    let node = trimmed.rsplit('/').next()?;
+    let (_, loc_raw) = node.rsplit_once('@')?;
+    let loc = loc_raw.trim().to_ascii_lowercase();
+    if !loc.is_empty() && loc.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(loc)
+    } else {
+        None
+    }
+}
+
+/// 比较归一化后的 HID 与音频输出物理 USB 祖先路径是否指向同一物理设备（Fail-Closed）。
+pub fn audio_ancestors_match(hid_ancestor: &str, audio_ancestor: &str) -> bool {
+    let hid = hid_ancestor.trim();
+    let audio = audio_ancestor.trim();
+    if hid.is_empty() || audio.is_empty() {
+        return false;
+    }
+    if hid == audio {
+        return true;
+    }
+    let hid_is_macos = hid.starts_with("IOService:/")
+        || hid.starts_with("macos-usb-audio:")
+        || hid.starts_with("AppleUSBAudioEngine:");
+    let audio_is_macos = audio.starts_with("IOService:/")
+        || audio.starts_with("macos-usb-audio:")
+        || audio.starts_with("AppleUSBAudioEngine:");
+    if hid_is_macos
+        && audio_is_macos
+        && let (Some(hid_loc), Some(audio_loc)) = (
+            extract_macos_usb_location_key(hid),
+            extract_macos_usb_location_key(audio),
+        )
+    {
+        return hid_loc == audio_loc;
+    }
+    false
+}
+
 /// 判断 `serial` 是否为原厂 `1.2.5` 硬编码的占位符（勘误 E-09）。
 pub fn is_placeholder_serial(serial: &str) -> bool {
     let trimmed = serial.trim();
@@ -140,7 +198,7 @@ impl PhysicalDeviceIdentity {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or(IdentityRejection::MissingAudioAncestorPath)?;
-        if hid_path != audio_path {
+        if !audio_ancestors_match(hid_path, audio_path) {
             return Err(IdentityRejection::AncestorMismatch {
                 hid_path: hid_path.to_owned(),
                 audio_path: audio_path.to_owned(),
@@ -178,12 +236,28 @@ impl PhysicalDeviceIdentity {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
+            && !Self::is_placeholder_serial(ble)
         {
             return Ok(format!("ble:{ble}"));
         }
-        if let Some(serial) = &self.usb_serial {
+        if let Some(serial) = self
+            .usb_serial
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && Self::is_placeholder_serial(s))
+        {
             return Err(IdentityRejection::PlaceholderSerial {
-                serial: serial.clone(),
+                serial: serial.to_owned(),
+            });
+        }
+        if let Some(ble) = self
+            .ble_address
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && Self::is_placeholder_serial(s))
+        {
+            return Err(IdentityRejection::PlaceholderSerial {
+                serial: ble.to_owned(),
             });
         }
         Err(IdentityRejection::MissingPhysicalAncestorPath)

@@ -84,14 +84,15 @@ impl Mm3aController {
         commands::debug_ram_snapshot_locked(&st, &caps, self.timing, regions).await
     }
 
-    /// 执行受安全门控的调试台 HID 命令（硬拒绝 `0x3A` 与未确认的 `0x05`）。
+    /// 执行受安全门控的调试台 HID 命令（硬拒绝 `0x3A`、未确认 `0x05` 及绕过业务护栏的 `RawHid` 受控写入）。
     pub async fn execute_debug_hid(
         &self,
         cmd: &DebugCommand,
     ) -> Result<Option<[u8; HID_REPORT_LEN]>, CoreError> {
         self.session.verify_current_live()?;
+        let caps = self.capabilities();
         let st = self.session.state.lock().await;
         self.session.verify_current_live()?;
-        commands::execute_debug_hid_locked(&st, self.timing, cmd).await
+        commands::execute_debug_hid_locked(&st, &caps, self.timing, cmd).await
     }
 }

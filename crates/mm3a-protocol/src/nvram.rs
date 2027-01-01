@@ -409,14 +409,22 @@ impl V2NvramExtConfig {
             });
         }
 
+        let reserved = [
+            bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14],
+        ];
+        if reserved != [0_u8; 7] {
+            return Err(ProtocolError::InvalidParameter {
+                field: "v2_cfg_ext.reserved",
+                reason: format!("reserved 必须全为 0，实际为 {reserved:02X?}"),
+            });
+        }
+
         Ok(Self {
             schema_ver,
             ext_flags,
             left_trim_steps,
             right_trim_steps,
-            reserved: [
-                bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14],
-            ],
+            reserved,
         })
     }
 }

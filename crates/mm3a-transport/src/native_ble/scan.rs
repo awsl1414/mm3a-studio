@@ -218,9 +218,16 @@ async fn probe_and_verify_mm3a_gatt_services(
 ) -> Option<(Vec<String>, bool, bool)> {
     let was_connected = check_peripheral_is_connected(peripheral).await;
     if !was_connected {
-        let Ok(Ok(())) = timeout(BLE_GATT_PROBE_TIMEOUT, peripheral.connect()).await else {
-            return None;
-        };
+        match timeout(BLE_GATT_PROBE_TIMEOUT, peripheral.connect()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => return None,
+            Err(_) => {
+                // 超时后显式取消挂起连接，避免 CoreBluetooth/BlueZ 后台泄露句柄。
+                disconnect_peripheral_best_effort(peripheral, BLE_GATT_PROBE_DISCONNECT_TIMEOUT)
+                    .await;
+                return None;
+            }
+        }
     }
 
     let discovered = timeout(BLE_GATT_PROBE_TIMEOUT, peripheral.discover_services()).await;

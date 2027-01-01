@@ -230,6 +230,25 @@ fn ble_ff15_ota_rejects_bad_fot_small_mtu_and_handshake_anomalies() {
             _ => unreachable!(),
         }
     }
+
+    // P1-07: 依据 E-13，即使 require_fresh_session=false 也绝不得忽略非零 cursor 硬传块 0。
+    for cursor in [123_u32, 5120, u32::MAX] {
+        let mut m = BleFf15OtaMachine::new(
+            fot.clone(),
+            OtaMachineConfig {
+                require_fresh_session: false,
+                ..OtaMachineConfig::default()
+            },
+        )
+        .unwrap();
+        let _ = m.start().unwrap();
+        let _ = m.on_notification(&OTA_VERSION_REPLY).unwrap();
+        let err = m
+            .on_notification(&build_start_reply(cursor, 512, 244, 1))
+            .unwrap_err();
+        assert_eq!(m.state(), OtaMachineState::Failed);
+        assert_eq!(err, OtaMachineError::UnexpectedResumeCursor { cursor });
+    }
 }
 
 #[test]

@@ -358,6 +358,9 @@ fn ble_gaia_all_features_f0_to_f31_mtu_20b_and_rfcomm_240b_boundaries() {
             req.len()
         );
     }
+    // P2-06: 半边 flags 掩码必须显式报错，严禁静默丢弃参数。
+    assert!(gaia::f31_set_boot_config(Some(InputSource::Usb), Some(0x20), None).is_err());
+    assert!(gaia::f31_set_boot_config(Some(InputSource::Usb), None, Some(0x20)).is_err());
 
     // 4. F0 / F14 / F16 / F30 响应解码抽检。
     assert_eq!(

@@ -166,3 +166,133 @@ async fn v2_full_allows_18band_peq_temporary_and_persistent_with_readback_reconc
     assert_eq!(readback_persist.len(), 18);
     assert!((readback_persist[2].gain_db - bands18[2].gain_db).abs() < 0.05);
 }
+
+#[tokio::test]
+async fn w115a_raw_hid_guardrails_block_controlled_writes() {
+    use mm3a_protocol::DebugCommand;
+
+    // P0-03: RawHid 写入 0x23 / 0x3D 必须被拦截且不发任何 HID 帧。
+    for track in [FirmwareTrack::Stock125, FirmwareTrack::V2Debug] {
+        let mock = Arc::new(InMemoryMockTransport::new(track));
+        let ctrl =
+            Mm3aController::with_timing(Some(mock.clone()), None, ControllerTiming::fast_for_tests());
+        let _ = ctrl.probe_capabilities().await.unwrap();
+        let before_tx = mock.hid_tx_log().len();
+
+        let err_pg = ctrl
+            .execute_debug_hid(&DebugCommand::RawHid {
+                op: 0x01,
+                cmd: 0x23,
+                payload: vec![0x00, 0x04],
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            err_pg,
+            CoreError::Protocol(_) | CoreError::UnsupportedByFirmwareTrack { .. }
+        ));
+        let err_i2c = ctrl
+            .execute_debug_hid(&DebugCommand::RawHid {
+                op: 0x01,
+                cmd: 0x3D,
+                payload: vec![0x04, 0x58, 0x06, 0xB0, 0x04, 0, 0, 0, 0],
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            err_i2c,
+            CoreError::Protocol(_) | CoreError::UnsupportedByFirmwareTrack { .. }
+        ));
+        assert_eq!(mock.hid_tx_log().len(), before_tx);
+    }
+}
+
+#[tokio::test]
+async fn w115a_core_guardrail_and_snapshot_regressions() {
+    use mm3a_core::PreGainWritePurpose;
+
+    // P0-04: 持久开启一拖二 Labs 后重连全新控制器，调 set_ldac(true) 必须被拦截（非 BT 态 Guard v2 Fail-Closed，BT 态及双通返回冲突）。
+    let shared_mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full));
+    let ctrl_a = Mm3aController::with_timing(
+        Some(shared_mock.clone()),
+        Some(shared_mock.clone()),
+        ControllerTiming::fast_for_tests(),
+    );
+    ctrl_a.probe_capabilities().await.unwrap();
+    let (mp_on, _) = ctrl_a
+        .set_multipoint_labs(true, true, true)
+        .await
+        .unwrap();
+    assert!(mp_on);
+    let ctrl_b_usb_bg = Mm3aController::with_timing(
+        None,
+        Some(shared_mock.clone()),
+        ControllerTiming::fast_for_tests(),
+    );
+    ctrl_b_usb_bg.probe_capabilities().await.unwrap();
+    let non_bt_err = ctrl_b_usb_bg.set_ldac(true).await.unwrap_err();
+    assert!(non_bt_err.is_ble_guard_non_bt_rejected());
+
+    ctrl_a.set_input_source(InputSource::Bluetooth).await.unwrap();
+    let ctrl_b_bt = Mm3aController::with_timing(
+        None,
+        Some(shared_mock.clone()),
+        ControllerTiming::fast_for_tests(),
+    );
+    ctrl_b_bt.probe_capabilities().await.unwrap();
+    let ldac_err = ctrl_b_bt.set_ldac(true).await.unwrap_err();
+    assert!(ldac_err.is_multipoint_ldac_conflict());
+
+    // P1-01: Stock125 纯 USB 快照必须真实回读 HID 0x23 PRE_GAIN 而非假 0.0。
+    let stock_mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::Stock125));
+    let stock_ctrl = Mm3aController::with_timing(
+        Some(stock_mock.clone()),
+        None,
+        ControllerTiming::fast_for_tests(),
+    );
+    stock_ctrl.probe_capabilities().await.unwrap();
+    stock_ctrl
+        .set_pre_gain_db(-6.0, PreGainWritePurpose::PeqHeadroom)
+        .await
+        .unwrap();
+    let snap = stock_ctrl.read_device_snapshot("1.2.5").await.unwrap();
+    assert!(
+        (snap.pre_gain_db - (-6.0)).abs() < 0.1,
+        "Stock125 纯 USB 必须回读真实 PRE_GAIN，实际为 {}",
+        snap.pre_gain_db
+    );
+
+    // P2-01: 双通道断开后 set_input_source 必须返回 NoTransportConnected 而非轨道不支持。
+    let v2_ctrl = Mm3aController::with_timing(
+        Some(shared_mock.clone()),
+        None,
+        ControllerTiming::fast_for_tests(),
+    );
+    v2_ctrl.probe_capabilities().await.unwrap();
+    v2_ctrl.detach_hid().await;
+    let src_err = v2_ctrl.set_input_source(InputSource::Usb).await.unwrap_err();
+    assert!(matches!(src_err, CoreError::NoTransportConnected));
+
+    // P2-03: Stock125 纯 BLE 下 set_pre_gain_db 报 HidNotConnected 不得消耗 500ms 磨损限频配额。
+    let stock_ble_ctrl = Mm3aController::with_timing(
+        None,
+        Some(stock_mock.clone()),
+        ControllerTiming::fast_for_tests(),
+    );
+    stock_ble_ctrl.probe_capabilities().await.unwrap();
+    assert!(matches!(
+        stock_ble_ctrl
+            .set_pre_gain_db(-3.0, PreGainWritePurpose::PeqHeadroom)
+            .await,
+        Err(CoreError::HidNotConnected)
+    ));
+    stock_ble_ctrl.attach_hid(stock_mock).await;
+    stock_ble_ctrl.probe_capabilities().await.unwrap();
+    assert!(
+        stock_ble_ctrl
+            .set_pre_gain_db(-3.0, PreGainWritePurpose::PeqHeadroom)
+            .await
+            .is_ok(),
+        "HidNotConnected 不得污染原厂 500ms 磨损限频配额"
+    );
+}

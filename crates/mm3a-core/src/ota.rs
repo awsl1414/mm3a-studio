@@ -330,10 +330,17 @@ pub async fn run_ble_ota_with_progress(
     let _ = ble
         .drain_stale_gaia_notifications(HID_STALE_DRAIN_LIMIT)
         .await?;
-    ble.write_gaia(&gaia::f0_get_device_name()).await?;
-    let name_rsp = ble
-        .read_gaia_notification(cfg.ack_timeout_ms)
-        .await?
+    let map_ble_err = |err: crate::error::CoreError| match err {
+        crate::error::CoreError::Transport(t) => OtaError::Transport(t),
+        crate::error::CoreError::Protocol(p) => OtaError::Protocol(p),
+        other => OtaError::Transport(TransportError::Io {
+            message: other.to_string(),
+        }),
+    };
+    let name_req = gaia::f0_get_device_name();
+    let name_rsp = crate::session::ble_gaia_exchange_locked(ble.as_ref(), &name_req, cfg.ack_timeout_ms)
+        .await
+        .map_err(map_ble_err)?
         .ok_or(OtaError::Transport(TransportError::Timeout {
             timeout_ms: cfg.ack_timeout_ms,
         }))?;
@@ -344,10 +351,10 @@ pub async fn run_ble_ota_with_progress(
         });
     }
 
-    ble.write_gaia(&gaia::f0_get_firmware_version()).await?;
-    let ver_rsp = ble
-        .read_gaia_notification(cfg.ack_timeout_ms)
-        .await?
+    let ver_req = gaia::f0_get_firmware_version();
+    let ver_rsp = crate::session::ble_gaia_exchange_locked(ble.as_ref(), &ver_req, cfg.ack_timeout_ms)
+        .await
+        .map_err(map_ble_err)?
         .ok_or(OtaError::Transport(TransportError::Timeout {
             timeout_ms: cfg.ack_timeout_ms,
         }))?;

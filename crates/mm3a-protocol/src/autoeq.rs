@@ -22,6 +22,8 @@ const AUTOEQ_STOP_RESIDUAL_DB: f64 = 0.20;
 const AUTOEQ_NYQUIST_RATIO: f64 = 0.495;
 /// 频响曲线最低合法采样点数。
 const AUTOEQ_MIN_CURVE_POINTS: usize = 2;
+/// 频响曲线单点 SPL 物理有效上限（dB），避免极端有限值在插值与 RMS 平方和时溢出为 `NaN`/`Inf`。
+const AUTOEQ_SPL_ABS_LIMIT_DB: f64 = 500.0;
 /// 坐标下降全局精炼轮数。
 const AUTOEQ_GLOBAL_REFINEMENT_ROUNDS: usize = 2;
 
@@ -349,15 +351,17 @@ pub fn solve_autoeq_with_target_points(
 
     for slot in 0..options.band_count {
         let mut worst_idx = 0_usize;
-        let mut worst_abs = 0.0_f64;
+        let mut worst_actionable = 0.0_f64;
         for (i, (&des, &cur)) in desired.iter().zip(&combined).enumerate() {
-            let err = (des - cur).abs();
-            if err > worst_abs {
-                worst_abs = err;
+            let actionable = (des - cur)
+                .clamp(f64::from(AUTOEQ_MIN_GAIN_DB), f64::from(options.max_boost_db))
+                .abs();
+            if actionable > worst_actionable {
+                worst_actionable = actionable;
                 worst_idx = i;
             }
         }
-        if worst_abs < AUTOEQ_STOP_RESIDUAL_DB {
+        if worst_actionable < AUTOEQ_STOP_RESIDUAL_DB {
             break;
         }
 
@@ -563,7 +567,10 @@ fn sanitize_curve(field: &'static str, points: &[FrPoint]) -> Result<Vec<FrPoint
                 reason: format!("频率必须为正值，实际为 {} Hz", pt.freq_hz),
             });
         }
-        cleaned.push(*pt);
+        cleaned.push(FrPoint {
+            freq_hz: pt.freq_hz,
+            spl_db: pt.spl_db.clamp(-AUTOEQ_SPL_ABS_LIMIT_DB, AUTOEQ_SPL_ABS_LIMIT_DB),
+        });
     }
     cleaned.sort_by(|a, b| a.freq_hz.total_cmp(&b.freq_hz));
     // 合并相同频率点，防止插值分母为零。

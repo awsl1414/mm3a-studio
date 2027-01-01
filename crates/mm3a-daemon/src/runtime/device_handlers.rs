@@ -28,8 +28,14 @@ impl DaemonRuntime {
             Ok(p) => p,
             Err(err) => return RpcResponse::err(id, self.current_revision(), err),
         };
-        let frame_hex =
-            hid::encode_input_source_write(parsed.source).map_or_default(|f| bytes_to_hex(&f[..5]));
+        let (has_hid, _has_ble) = self.controller.transport_status().await;
+        let uses_hid = has_hid && self.controller.capabilities().supports_hid_input_switch;
+        let frame_hex = if uses_hid {
+            hid::encode_input_source_write(parsed.source)
+                .map_or_default(|f| bytes_to_hex(&f[..4 + usize::from(f[3])]))
+        } else {
+            bytes_to_hex(&gaia::f23_set_input_source(parsed.source))
+        };
         match self.controller.set_input_source(parsed.source).await {
             Ok(()) => {
                 self.build_mutation_response(id, "set_input_source", frame_hex)

@@ -979,3 +979,103 @@ fn peq_import_apo_tracks_device_max_peq_bands_for_v2debug_and_stock125() {
     let _ = fs::remove_file(apo_19_path);
     let _ = fs::remove_file(apo_9_path);
 }
+
+#[test]
+fn cli_peq_import_apo_dry_run_never_applies_and_sample_rate_is_validated() {
+    // P0-02: 不传 --apply 的干跑命令不得写入硬件，applyResult 必须为 null。
+    let apo_path = temp_path("dry-run-apo.txt");
+    fs::write(
+        &apo_path,
+        "Preamp: -10.0 dB\nFilter 1: ON PK Fc 1000 Hz Gain 3.0 dB Q 1.4\n",
+    )
+    .unwrap();
+    let dry_out = bin()
+        .args([
+            "--backend",
+            "mock",
+            "--mock-track",
+            "v2full",
+            "peq",
+            "import-apo",
+            "--input",
+            apo_path.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    let dry_env = parse_and_validate_envelope(&dry_out);
+    assert_eq!(dry_env["ok"], true);
+    assert_eq!(dry_env["data"]["applied"], false);
+    assert!(
+        dry_env["data"]["applyResult"].is_null(),
+        "干跑 import-apo 严禁执行设备写入，实际 applyResult={}",
+        dry_env["data"]["applyResult"]
+    );
+
+    // 显式 --apply 必须透传保守的 Preamp: -10.0 dB
+    let apply_out = bin()
+        .args([
+            "--backend",
+            "mock",
+            "--mock-track",
+            "v2full",
+            "peq",
+            "import-apo",
+            "--input",
+            apo_path.to_str().unwrap(),
+            "--apply",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    let apply_env = parse_and_validate_envelope(&apply_out);
+    assert_eq!(apply_env["ok"], true);
+    assert_eq!(apply_env["data"]["applied"], true);
+    let headroom = apply_env["data"]["applyResult"]["headroomDb"]
+        .as_f64()
+        .unwrap();
+    assert!(
+        headroom <= -10.0,
+        "APO 导入 --apply 必须透传 safe_pre_gain_db <= -10.0，实际 {headroom}"
+    );
+    let _ = fs::remove_file(apo_path);
+
+    // P1-14: peq apply 非法采样率（0 / 负 / NaN / Inf）必须统一返回 INVALID_ARGS（退出码 2）。
+    let peq_path = temp_path("bad-sr-peq.json");
+    fs::write(
+        &peq_path,
+        r#"[{"index":0,"freq_hz":1000,"q":1.4,"gain_db":6.0,"filter_type":"peaking"}]"#,
+    )
+    .unwrap();
+    for bad_sr in ["0", "-48000", "NaN", "inf"] {
+        let out = bin()
+            .args([
+                "--backend",
+                "mock",
+                "peq",
+                "apply",
+                "--input",
+                peq_path.to_str().unwrap(),
+                "--sample-rate-hz",
+                bad_sr,
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        let env = parse_and_validate_envelope(&out);
+        assert_eq!(env["ok"], false, "sample-rate-hz={bad_sr} 必须被拒");
+        assert_eq!(env["error"]["code"], "INVALID_ARGS");
+        assert_eq!(out.status.code(), Some(2));
+    }
+    let _ = fs::remove_file(peq_path);
+
+    // P1-13: 偶数长度非 ASCII 十六进制输入必须返回 INVALID_ARGS（退出码 2）而非 panic 101。
+    let hex_out = bin()
+        .args(["protocol", "nvram-decode", "中文", "--json"])
+        .output()
+        .unwrap();
+    let hex_env = parse_and_validate_envelope(&hex_out);
+    assert_eq!(hex_env["ok"], false);
+    assert_eq!(hex_env["error"]["code"], "INVALID_ARGS");
+    assert_eq!(hex_out.status.code(), Some(2));
+}

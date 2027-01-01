@@ -50,26 +50,29 @@ impl RegionArg {
     }
 }
 
-/// 通过统一 `mm3a_storage::StoragePaths::resolve_shared()` 解析与 Studio/Daemon 共享的隔离凭据目录。
-fn resolve_credentials_dir() -> PathBuf {
-    StoragePaths::resolve_shared().map_or_else(
-        |_| std::env::temp_dir().join("mm3a-studio"),
-        |paths| paths.config_dir,
-    )
+/// 通过统一 `mm3a_storage::StoragePaths::resolve_shared()` 解析与 Studio/Daemon 共享的隔离凭据目录（Fail-Closed，禁止回退共享 `/tmp`）。
+fn resolve_credentials_dir() -> Result<PathBuf, CliError> {
+    let paths = StoragePaths::resolve_shared().map_err(|err| {
+        CliError::invalid_args(
+            format!("无法解析用户隔离凭据目录：{err}"),
+            Some(json!({ "reason": "credentials_dir_unavailable" })),
+        )
+    })?;
+    Ok(paths.config_dir)
 }
 
-fn build_credential_store() -> Arc<dyn CredentialStore> {
-    let dir = resolve_credentials_dir();
-    Arc::new(LayeredCredentialStore::with_keyring_and_file(
+fn build_credential_store() -> Result<Arc<dyn CredentialStore>, CliError> {
+    let dir = resolve_credentials_dir()?;
+    Ok(Arc::new(LayeredCredentialStore::with_keyring_and_file(
         SystemKeyringBridge::new(Arc::new(UnavailableKeyringBackend)),
         IsolatedFileCredentialStore::new(dir),
-    ))
+    )))
 }
 
 fn build_client(
     region: CommunityRegion,
 ) -> Result<(CommunityClient, Arc<dyn CredentialStore>), CliError> {
-    let store = build_credential_store();
+    let store = build_credential_store()?;
     let cfg = CommunityClientConfig {
         credential_store: Some(Arc::clone(&store)),
         ..CommunityClientConfig::for_region(region)
@@ -80,7 +83,7 @@ fn build_client(
 
 pub fn cmd_status(region_arg: RegionArg) -> Result<(Value, String), CliError> {
     let api_region = region_arg.to_api_region();
-    let store = build_credential_store();
+    let store = build_credential_store()?;
     let stored = store.load(api_region)?;
     let regions: Vec<&'static str> = store
         .list_regions()?

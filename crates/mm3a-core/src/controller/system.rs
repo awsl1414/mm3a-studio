@@ -22,16 +22,24 @@ impl Mm3aController {
         let caps = self.capabilities();
         let mut st = self.session.state.lock().await;
         self.session.verify_current_live()?;
-        let snap = commands::read_v2_snapshot_locked(&st, &caps, self.timing, fw_version).await?;
-        if snap.usb_keepalive_enabled {
-            st.usb_keepalive_ram_armed = true;
+        let res = commands::read_v2_snapshot_locked(&st, &caps, self.timing, fw_version).await;
+        match res {
+            Ok(snap) => {
+                if snap.usb_keepalive_enabled {
+                    st.usb_keepalive_ram_armed = true;
+                }
+                Ok(snap)
+            }
+            Err(err) => {
+                self.evict_ble_if_disconnected(&mut st, &err);
+                Err(err)
+            }
         }
-        Ok(snap)
     }
 
     /// 按当前固件轨道能力读取全只读设备快照：
     /// - `V2Full`/`V2Debug` 走 `HID 0x26` / `GAIA F31` 原子快照；
-    /// - `Stock125`/`V2Lite` 仅发送只读查询（BLE `F0`/`F5`/`F14`/`F16`/`F30` 及 `v2-lite` `F23`/`HID 0x30`）组合真实状态。
+    /// - `Stock125`/`V2Lite` 仅发送只读查询（BLE `F0`/`F5`/`F14`/`F16`/`F30` 及 `v2-lite` `F23`/`HID 0x30`、原厂 `HID 0x23`）组合真实状态。
     pub async fn read_device_snapshot(
         &self,
         fallback_fw_version: &str,
@@ -41,22 +49,30 @@ impl Mm3aController {
         let fw_version = self
             .probed_firmware_version()
             .unwrap_or_else(|| fallback_fw_version.to_owned());
-        let st = self.session.state.lock().await;
+        let mut st = self.session.state.lock().await;
         self.session.verify_current_live()?;
-        if caps.supports_hid_snapshot || caps.supports_ble_gaia_f31 {
+        let res = if caps.supports_hid_snapshot || caps.supports_ble_gaia_f31 {
             commands::read_v2_snapshot_locked(&st, &caps, self.timing, &fw_version).await
         } else {
             commands::read_stock_or_lite_snapshot_locked(&st, &caps, self.timing, &fw_version).await
+        };
+        if let Err(ref err) = res {
+            self.evict_ble_if_disconnected(&mut st, err);
         }
+        res
     }
 
     /// 读取 `HID 0x3B`（`v2.1` 含蓝牙编解码/延迟/游戏模式/连接数）、`HID 0x26 page=1` 或 `BLE F31 op 0x0A` 实时立体声 VU 遥测。
     pub async fn read_vu_telemetry(&self) -> Result<StereoVuTelemetry, CoreError> {
         self.session.verify_current_live()?;
         let caps = self.capabilities();
-        let st = self.session.state.lock().await;
+        let mut st = self.session.state.lock().await;
         self.session.verify_current_live()?;
-        commands::read_vu_telemetry_locked(&st, &caps, self.timing).await
+        let res = commands::read_vu_telemetry_locked(&st, &caps, self.timing).await;
+        if let Err(ref err) = res {
+            self.evict_ble_if_disconnected(&mut st, err);
+        }
+        res
     }
 
     /// 读取 `HID 0x29` 开机默认输入源与标志位配置。
@@ -164,7 +180,11 @@ impl Mm3aController {
         let caps = self.capabilities();
         let mut st = self.session.state.lock().await;
         self.session.verify_current_live()?;
-        commands::set_ldac_locked(&mut st, &caps, enabled).await
+        let res = commands::set_ldac_locked(&mut st, &caps, self.timing, enabled).await;
+        if let Err(ref err) = res {
+            self.evict_ble_if_disconnected(&mut st, err);
+        }
+        res
     }
 
     /// 立即关机（USB `HID 0x2F` 或 BLE `GAIA F24`）。
@@ -381,10 +401,22 @@ impl Mm3aController {
         st.usb_keepalive_ram_armed = false;
         st.last_ble_input_switch_at = None;
         st.last_ble_input_switch_target = None;
-        self.capabilities_stale.store(true, Ordering::Release);
+        st.multipoint_labs_enabled = false;
+        st.ldac_enabled = None;
         self.last_input_switch_ms.store(0, Ordering::Release);
-        if res.is_err() {
-            let _ = self.prune_disconnected_ble_locked(&mut st);
+        // 无论 OTA 成败均重置为保守 Stock125 并清空已探测元数据，防止回滚后残留旧轨道能力。
+        self.reset_capabilities_conservative();
+        let evicted_ble = if res.is_ok() {
+            // 成功收尾时在持锁期内驱逐 st.ble，杜绝解锁到 disconnect_ble() 之间的抢锁窗口。
+            let prev = st.ble.take();
+            self.sync_transport_mirrors_locked(&st);
+            prev
+        } else {
+            self.take_disconnected_ble_locked(&mut st)
+        };
+        drop(st);
+        if let Some(ble) = evicted_ble {
+            let _ = ble.disconnect().await;
         }
         Ok(res?)
     }

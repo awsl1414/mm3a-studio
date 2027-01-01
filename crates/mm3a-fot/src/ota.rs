@@ -325,7 +325,8 @@ impl BleFf15OtaMachine {
                 expected: expected_block,
             });
         }
-        if self.config.require_fresh_session && reply.cursor != 0 {
+        // 勘误 E-13：MM3A BLE FF15 全新会话严禁跳过或忽略非零续传游标硬传块 0。
+        if reply.cursor != 0 {
             self.state = OtaMachineState::Failed;
             return Err(OtaMachineError::UnexpectedResumeCursor {
                 cursor: reply.cursor,

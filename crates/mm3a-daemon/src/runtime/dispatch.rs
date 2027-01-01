@@ -63,6 +63,11 @@ pub(super) async fn dispatch_async(runtime: &DaemonRuntime, request: &RpcRequest
         return dispatch_mutating(runtime, id, request).await;
     }
 
+    if is_readonly_hardware_method(request.method)
+        && let Some(err_rsp) = reject_if_ota_active(runtime, request)
+    {
+        return err_rsp;
+    }
     if let Some(err_rsp) = validate_expected_revision(runtime, request) {
         return err_rsp;
     }
@@ -284,6 +289,21 @@ fn validate_expected_revision(
         ));
     }
     None
+}
+
+const fn is_readonly_hardware_method(method: RpcMethod) -> bool {
+    matches!(
+        method,
+        RpcMethod::DeviceSnapshot
+            | RpcMethod::DeviceReadVuTelemetry
+            | RpcMethod::DeviceReadPeqBands
+            | RpcMethod::OtaPreflight
+            | RpcMethod::DebugAgentStatus
+            | RpcMethod::DebugRingLog
+            | RpcMethod::DebugRamPeek
+            | RpcMethod::DebugAcmI2cRead
+            | RpcMethod::DebugRamSnapshot
+    )
 }
 
 const fn is_mutating_method(method: RpcMethod) -> bool {

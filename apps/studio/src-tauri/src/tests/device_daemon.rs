@@ -152,7 +152,7 @@ async fn daemon_disconnect_falls_back_fail_closed_and_syncs_eq_peq_and_events() 
         .unwrap();
 
     let online = state.refresh_snapshot_async().await.unwrap();
-    assert!(online.connected && online.transport_mode == "daemon_rpc");
+    assert!(online.connected && online.transport_mode == "usb_hid+ble_gaia");
     assert_eq!(online.firmware_track, FirmwareTrack::V2Full);
 
     let after_music = state.set_eq_preset_async(EqPreset::Music).await.unwrap();
@@ -299,10 +299,10 @@ async fn daemon_online_takes_priority_and_releases_in_process_controller_handles
     let (_backend, shutdown_tx, server_task) =
         spawn_test_daemon_uds(sock_path.clone(), daemon_ctrl).await;
 
-    // 再次刷新：必须优先切换至 daemon_rpc，并立即释放进程内控制器句柄防止争抢 HID
+    // 再次刷新：必须优先切换至 daemon 托管的真实传输模式，并立即释放进程内控制器句柄防止争抢 HID
     let daemon_snap = state.refresh_snapshot_async().await.unwrap();
     assert!(daemon_snap.connected);
-    assert_eq!(daemon_snap.transport_mode, "daemon_rpc");
+    assert_eq!(daemon_snap.transport_mode, "usb_hid+ble_gaia");
     assert_eq!(daemon_snap.firmware_track, FirmwareTrack::V2Debug);
     assert_eq!(
         local_ctrl.transport_status().await,

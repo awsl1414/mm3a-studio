@@ -206,6 +206,9 @@ pub(crate) async fn set_input_source_locked(
     timing: ControllerTiming,
     source: InputSource,
 ) -> Result<(), CoreError> {
+    if state.hid.is_none() && state.ble.is_none() {
+        return Err(CoreError::NoTransportConnected);
+    }
     if caps.supports_hid_input_switch
         && let Some(hid) = state.hid.as_deref()
     {

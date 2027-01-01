@@ -3,7 +3,7 @@
 use mm3a_protocol::constants::{HID_SNAPSHOT_PAGE_STATUS, HID_SNAPSHOT_PAGE_VU};
 use mm3a_protocol::{
     DeviceCapabilities, DeviceSnapshot, EqPreset, FirmwareTrack, HidCommand, InputSource,
-    LedConfig, ProtocolError, StereoVuTelemetry, gaia, hid,
+    LedConfig, ProtocolError, StereoVuTelemetry, gaia, hid, q88_to_db,
 };
 use mm3a_transport::TransportError;
 
@@ -249,14 +249,26 @@ pub(crate) async fn read_stock_or_lite_snapshot_locked(
             false
         };
 
-    if !ble_read_lr_reverse
-        && let Some(hid) = state.hid.as_deref()
-        && caps.supports_hid_lr_reverse
-        && let Ok(lr_req) = hid::encode_hid_read(HidCommand::LrReverse, &[])
-        && let Some(lr_rsp) = hid_exchange_locked(hid, &lr_req, timing.hid_read_timeout_ms).await?
-        && let Ok(lr) = hid::decode_lr_reverse_v2_response(&lr_rsp)
-    {
-        snap.lr_reverse = lr;
+    if !ble_read_lr_reverse && let Some(hid) = state.hid.as_deref() {
+        if caps.supports_hid_lr_reverse {
+            if let Ok(lr_req) = hid::encode_hid_read(HidCommand::LrReverse, &[])
+                && let Some(lr_rsp) =
+                    hid_exchange_locked(hid, &lr_req, timing.hid_read_timeout_ms).await?
+                && let Ok(lr) = hid::decode_lr_reverse_v2_response(&lr_rsp)
+            {
+                snap.lr_reverse = lr;
+            }
+        } else {
+            // 原厂 1.2.5 纯 USB 至少执行一次只读 HID 0x23 回读（零 Flash 磨损），
+            // 同步获取真实 PRE_GAIN 并自然触发物理身份校验与拔线断连检测。
+            let pg_req = hid::encode_hid_read(HidCommand::PreGain, &[])?;
+            let pg_rsp = hid_exchange_locked(hid, &pg_req, timing.hid_read_timeout_ms)
+                .await?
+                .ok_or(CoreError::Transport(TransportError::Timeout {
+                    timeout_ms: timing.hid_read_timeout_ms,
+                }))?;
+            snap.pre_gain_db = q88_to_db(hid::decode_pre_gain_response(&pg_rsp)?);
+        }
     }
 
     Ok(snap)

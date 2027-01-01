@@ -105,8 +105,11 @@ pub(crate) async fn set_pre_gain_db_locked(
     db: f32,
     purpose: PreGainWritePurpose,
 ) -> Result<(), CoreError> {
-    // 前置校验 dB 合法性，避免非法参数消耗限频窗口。
+    // 前置校验 dB 合法性与传输存在性，避免非法参数或纯 BLE 报错消耗原厂磨损限频窗口。
     let _ = encode_pre_gain_q88_strict(db)?;
+    if state.hid.is_none() {
+        return Err(CoreError::HidNotConnected);
+    }
     check_and_record_stock_wear_guard(state, caps, purpose, timing)?;
     let hid = state.hid.as_deref().ok_or(CoreError::HidNotConnected)?;
     write_pre_gain_and_reconcile(hid, db, timing).await
@@ -124,6 +127,9 @@ pub(crate) async fn step_pre_gain_db_locked(
         return Err(CoreError::Protocol(ProtocolError::NonFiniteValue {
             field: "delta_db",
         }));
+    }
+    if state.hid.is_none() {
+        return Err(CoreError::HidNotConnected);
     }
     check_and_record_stock_wear_guard(state, caps, purpose, timing)?;
     let hid = state.hid.as_deref().ok_or(CoreError::HidNotConnected)?;
@@ -395,6 +401,12 @@ pub(crate) async fn apply_peq_bands_with_pre_gain_locked(
     override_pre_gain_db: Option<f32>,
     persist: bool,
 ) -> Result<f32, CoreError> {
+    if !sample_rate_hz.is_finite() || !(8_000.0..=384_000.0).contains(&sample_rate_hz) {
+        return Err(CoreError::invalid_input(
+            "sample_rate_hz",
+            format!("采样率必须为有限数值且位于 [8000, 384000] Hz，实际为 {sample_rate_hz}"),
+        ));
+    }
     if let Some(user_pg) = override_pre_gain_db {
         let _ = encode_pre_gain_q88_strict(user_pg)?;
     }

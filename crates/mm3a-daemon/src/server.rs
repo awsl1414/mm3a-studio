@@ -53,14 +53,21 @@ impl DaemonServer {
     }
 
     #[cfg(unix)]
-    async fn serve_unix(&self, mut shutdown_rx: watch::Receiver<bool>) -> Result<(), DaemonError> {
+    async fn acquire_unix_endpoint_lock(
+        endpoint: PathBuf,
+    ) -> Result<(std::fs::File, bool), DaemonError> {
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-        use tokio::net::{UnixListener, UnixStream};
 
-        let endpoint = self.runtime.config().endpoint.clone();
-        let endpoint_for_dir = endpoint.clone();
-        let endpoint_exists = tokio::task::spawn_blocking(move || -> std::io::Result<bool> {
-            if let Some(parent) = endpoint_for_dir.parent()
+        let lock_path = {
+            let mut name = endpoint
+                .file_name()
+                .map_or_else(|| "mm3a-daemon".into(), ToOwned::to_owned);
+            name.push(".lock");
+            endpoint.with_file_name(name)
+        };
+        let endpoint_for_err = endpoint.display().to_string();
+        tokio::task::spawn_blocking(move || -> Result<(std::fs::File, bool), DaemonError> {
+            if let Some(parent) = endpoint.parent()
                 && !parent.as_os_str().is_empty()
                 && !parent.exists()
             {
@@ -71,10 +78,36 @@ impl DaemonServer {
                     .create(parent)?;
                 std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
             }
-            Ok(endpoint_for_dir.exists())
+            let lock_file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(&lock_path)?;
+            std::fs::set_permissions(&lock_path, std::fs::Permissions::from_mode(0o600))?;
+            // 启动检查、清理陈旧 socket 与整个监听生命周期均持有排他文件锁，杜绝双启删活 socket。
+            match lock_file.try_lock() {
+                Ok(()) => {}
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    return Err(DaemonError::EndpointInUse {
+                        endpoint: endpoint_for_err,
+                    });
+                }
+                Err(std::fs::TryLockError::Error(err)) => return Err(DaemonError::Io(err)),
+            }
+            Ok((lock_file, endpoint.exists()))
         })
         .await
-        .map_err(|err| DaemonError::Io(std::io::Error::other(err.to_string())))??;
+        .map_err(|err| DaemonError::Io(std::io::Error::other(err.to_string())))?
+    }
+
+    #[cfg(unix)]
+    async fn serve_unix(&self, mut shutdown_rx: watch::Receiver<bool>) -> Result<(), DaemonError> {
+        use std::os::unix::fs::PermissionsExt;
+        use tokio::net::{UnixListener, UnixStream};
+
+        let endpoint = self.runtime.config().endpoint.clone();
+        let (_lock_file, endpoint_exists) = Self::acquire_unix_endpoint_lock(endpoint.clone()).await?;
 
         // 启动前探测并清理陈旧 socket 文件；若已有存活实例在监听则拒绝覆盖。
         if endpoint_exists {

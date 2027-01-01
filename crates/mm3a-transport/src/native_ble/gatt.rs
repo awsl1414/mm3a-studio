@@ -205,6 +205,24 @@ pub(super) fn select_gaia_write_type(properties: CharPropFlags) -> WriteType {
     }
 }
 
+/// 在 `haystack` 中按词尾非字母数字边界匹配 `needle`，防止 `code=8` 误吞 `code=80070490` 等 `WinRT` HRESULT。
+fn contains_bounded_token(haystack: &str, needle: &str) -> bool {
+    let mut start = 0_usize;
+    while let Some(rel) = haystack[start..].find(needle) {
+        let abs = start + rel;
+        let end = abs + needle.len();
+        let next_is_boundary = haystack[end..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+        if next_is_boundary {
+            return true;
+        }
+        start = end;
+    }
+    false
+}
+
 /// 识别跨平台 BLE GATT 协议栈（BlueZ / `CoreBluetooth` / WinRT）在 `GAIA_RX (1101)` 写入时返回的
 /// Guard v2 非蓝牙背景态 ATT 安全拒绝（ATT `0x08` Insufficient Authorization 及 macOS 上偶尔伴随的
 /// ATT `0x05`/`0x0F` Encryption/Authentication 提示）。
@@ -218,14 +236,14 @@ pub(super) fn is_att_insufficient_authorization_error(raw_message: &str) -> bool
         || lower.contains("encryption is insufficient")
         || lower.contains("not authorized")
         || lower.contains("notauthorized")
-        || lower.contains("att error 0x08")
-        || lower.contains("att 0x08")
-        || lower.contains("att_err=0x08")
-        || lower.contains("status: 0x08")
-        || lower.contains("code: 0x08")
-        || lower.contains("code=0x08")
-        || lower.contains("code 8")
-        || lower.contains("code=8")
+        || contains_bounded_token(&lower, "att error 0x08")
+        || contains_bounded_token(&lower, "att 0x08")
+        || contains_bounded_token(&lower, "att_err=0x08")
+        || contains_bounded_token(&lower, "status: 0x08")
+        || contains_bounded_token(&lower, "code: 0x08")
+        || contains_bounded_token(&lower, "code=0x08")
+        || contains_bounded_token(&lower, "code 8")
+        || contains_bounded_token(&lower, "code=8")
 }
 
 /// 识别 `btleplug`（`CoreBluetooth` / `BlueZ` / `WinRT`）在外设已断开或句柄失效时返回的断连错误，

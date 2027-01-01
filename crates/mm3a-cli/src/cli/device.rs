@@ -501,6 +501,10 @@ async fn handle_boot_config_command(
             flags_val |= V2_FLAG_BOOT_SOURCE_OVERRIDE;
             boot_source = Some(src);
         }
+    } else if prompt_tone_muted.is_some() {
+        // 真机收到 boot_default_source=0xFF 会清除开机默认源覆盖，因此仅改提示音时需先回读保留当前值。
+        let current = dev.snapshot().await?;
+        boot_source = current.boot_default_source;
     }
     if let Some(muted) = prompt_tone_muted {
         flags_mask |= V2_FLAG_PROMPT_TONE_MUTED;

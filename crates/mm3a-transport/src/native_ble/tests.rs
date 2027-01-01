@@ -68,6 +68,10 @@ fn maps_att_0x08_errors_to_ble_att_rejected() {
         "Bluetooth permission denied",
         "The user has denied Bluetooth access",
         "characteristic not found",
+        "GattCommunicationStatus error code=80070490",
+        "WinRT failure code=80004005",
+        "status code 80",
+        "ATT status: 0x0800",
     ] {
         assert!(
             !is_att_insufficient_authorization_error(non_guard),
@@ -475,4 +479,20 @@ async fn ff14_lazy_subscribe_and_gaia_connect_subscribe_timeout_fail_bounded() {
         }
     );
     assert_eq!(disconnect_calls.load(Ordering::Acquire), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn read_from_queue_reports_disconnected_when_timeout_hits_after_drop() {
+    let (_tx, rx) = mpsc::channel::<Vec<u8>>(4);
+    let queue = AsyncMutex::new(rx);
+    let connected = Arc::new(AtomicBool::new(true));
+    let flag = Arc::clone(&connected);
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        flag.store(false, Ordering::Release);
+    });
+    let err = read_from_queue(&queue, &connected, 100)
+        .await
+        .unwrap_err();
+    assert_eq!(err, TransportError::Disconnected);
 }

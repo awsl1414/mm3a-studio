@@ -142,7 +142,13 @@ pub(super) async fn read_from_queue(
             connected.store(false, Ordering::Release);
             Err(TransportError::Disconnected)
         }
-        Err(_) => Ok(None),
+        Err(_) => {
+            if connected.load(Ordering::Acquire) {
+                Ok(None)
+            } else {
+                Err(TransportError::Disconnected)
+            }
+        }
     }
 }
 
@@ -154,11 +160,26 @@ pub(super) fn spawn_notification_pump(
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         while let Some(notif) = poll_fn(|cx| Stream::poll_next(notif_stream.as_mut(), cx)).await {
+            if gaia_tx_sender.is_closed() && ota_tx_sender.is_closed() {
+                break;
+            }
             let uuid_str = notif.uuid.to_string();
             if uuid_str.eq_ignore_ascii_case(GAIA_TX_CHAR_UUID) {
-                let _ = gaia_tx_sender.try_send(notif.value);
-            } else if uuid_str.eq_ignore_ascii_case(OTA_TX_CHAR_UUID) {
-                let _ = ota_tx_sender.try_send(notif.value);
+                if let Err(err) = gaia_tx_sender.try_send(notif.value) {
+                    if matches!(err, mpsc::error::TrySendError::Full(_)) {
+                        tracing::warn!("BLE GAIA 通知队列已满，丢弃最新包");
+                    } else if ota_tx_sender.is_closed() {
+                        break;
+                    }
+                }
+            } else if uuid_str.eq_ignore_ascii_case(OTA_TX_CHAR_UUID)
+                && let Err(err) = ota_tx_sender.try_send(notif.value)
+            {
+                if matches!(err, mpsc::error::TrySendError::Full(_)) {
+                    tracing::warn!("BLE OTA 通知队列已满，丢弃最新包");
+                } else if gaia_tx_sender.is_closed() {
+                    break;
+                }
             }
         }
         connected.store(false, Ordering::Release);

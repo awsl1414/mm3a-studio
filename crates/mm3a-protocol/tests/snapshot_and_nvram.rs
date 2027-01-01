@@ -317,6 +317,19 @@ fn v2_nvram_cfg_ext_roundtrip_crc8_and_illegal_bits_rejection() {
     bad_magic[0] = 0x00;
     assert!(V2NvramExtConfig::decode(&bad_magic).is_err());
     assert!(V2NvramExtConfig::decode(&encoded[..15]).is_err());
+
+    // P2-06: decode 必须与 encode 对称拒绝非零 reserved 字节。
+    let mut bad_reserved = encoded;
+    bad_reserved[8] = 0x01;
+    bad_reserved[V2_NVRAM_EXT_CRC_OFFSET] =
+        mm3a_protocol::crc8_smbus(&bad_reserved[..V2_NVRAM_EXT_CRC_OFFSET]);
+    assert!(matches!(
+        V2NvramExtConfig::decode(&bad_reserved),
+        Err(ProtocolError::InvalidParameter {
+            field: "v2_cfg_ext.reserved",
+            ..
+        })
+    ));
 }
 
 #[test]

@@ -175,6 +175,12 @@ async fn cmd_peq_apply(
     sample_rate_hz: f64,
     temporary: bool,
 ) -> Result<(Value, String), CliError> {
+    if !sample_rate_hz.is_finite() || !(8_000.0..=384_000.0).contains(&sample_rate_hz) {
+        return Err(CliError::invalid_args(
+            format!("采样率必须为有限数值且位于 [8000, 384000] Hz，实际为 {sample_rate_hz}"),
+            Some(json!({ "sampleRateHz": sample_rate_hz })),
+        ));
+    }
     let raw = fs::read_to_string(input).map_err(|err| {
         CliError::invalid_args(
             format!("读取 PEQ JSON 文件 `{}` 失败：{err}", input.display()),
@@ -223,6 +229,12 @@ async fn cmd_peq_autoeq(
     sample_rate_hz: f64,
     apply: bool,
 ) -> Result<(Value, String), CliError> {
+    if !sample_rate_hz.is_finite() || !(8_000.0..=384_000.0).contains(&sample_rate_hz) {
+        return Err(CliError::invalid_args(
+            format!("采样率必须为有限数值且位于 [8000, 384000] Hz，实际为 {sample_rate_hz}"),
+            Some(json!({ "sampleRateHz": sample_rate_hz })),
+        ));
+    }
     let raw = fs::read_to_string(input).map_err(|err| {
         CliError::invalid_args(
             format!("读取频响文件 `{}` 失败：{err}", input.display()),
@@ -333,11 +345,20 @@ async fn cmd_peq_import_apo(
         let doc = parse_apo_peq_with_limit(&raw, effective_limit)?;
         let (bands, safe_pre_gain_db) = doc.to_safe_mm3a_peq_with_limit(effective_limit)?;
         let preamp_clamped = doc.preamp_db.is_some_and(|raw_p| raw_p > safe_pre_gain_db);
-        let apply_result = if let Some(dev) = maybe_dev.as_mut() {
-            Some(
-                dev.apply_peq_bands(&bands, AUTOEQ_DEFAULT_SAMPLE_RATE_HZ, true)
+        let apply_result = if apply {
+            if let Some(dev) = maybe_dev.as_mut() {
+                Some(
+                    dev.apply_peq_bands_with_pre_gain(
+                        &bands,
+                        AUTOEQ_DEFAULT_SAMPLE_RATE_HZ,
+                        Some(safe_pre_gain_db),
+                        true,
+                    )
                     .await?,
-            )
+                )
+            } else {
+                None
+            }
         } else {
             None
         };

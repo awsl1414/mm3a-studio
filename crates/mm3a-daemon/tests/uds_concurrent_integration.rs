@@ -930,9 +930,79 @@ async fn ota_in_progress_immediately_blocks_mutating_rpcs_and_foreground_automat
         .unwrap_err();
     assert!(auto_err.to_string().contains("ota_in_progress_blocked"));
 
+    // P0-01: OTA 期间全部触碰会话锁的只读硬件 RPC 也必须立即返回 ota_in_progress_blocked，
+    // 而 DeviceList / OtaStatus / DaemonPing 必须 100% 畅通无死锁。
+    let readonly_blocked = [
+        (RpcMethod::DeviceProbe, json!({})),
+        (RpcMethod::DeviceSnapshot, json!({})),
+        (RpcMethod::DeviceReadVuTelemetry, json!({})),
+        (RpcMethod::DeviceReadPeqBands, json!({})),
+        (RpcMethod::DebugAgentStatus, json!({})),
+        (RpcMethod::DebugRingLog, json!({})),
+        (RpcMethod::DebugRamSnapshot, json!({ "regions": [] })),
+    ];
+    let t_ota = std::time::Instant::now();
+    for (method, params) in readonly_blocked {
+        let rsp = client.call(method, params, None).await.unwrap();
+        assert!(!rsp.ok, "OTA 活动期间只读硬件 RPC {method:?} 必须被立即拒绝");
+        let err = rsp.error.unwrap();
+        assert_eq!(err.code, RpcErrorCode::OtaPreflightFailed);
+        assert_eq!(
+            err.details.as_ref().and_then(|d| d.get("reason")),
+            Some(&json!("ota_in_progress_blocked"))
+        );
+    }
+    let ping_rsp = client.call(RpcMethod::DaemonPing, json!({}), None).await.unwrap();
+    let status_rsp = client.call(RpcMethod::OtaStatus, json!({}), None).await.unwrap();
+    let list_rsp = client.call(RpcMethod::DeviceList, json!({}), None).await.unwrap();
+    assert!(ping_rsp.ok && status_rsp.ok && list_rsp.ok);
+    assert!(t_ota.elapsed() < Duration::from_millis(500));
+
     let _ = std::fs::remove_file(&ota_fot);
     let _ = std::fs::remove_file(&receipt);
     drop(client);
     let _ = shutdown_tx.send(true);
     handle.await.unwrap().unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn daemon_concurrent_bind_allows_exactly_one_instance() {
+    let sock = unique_socket_path("concurrent-lock");
+    let lock_path = sock.with_file_name(format!(
+        "{}.lock",
+        sock.file_name().unwrap().to_string_lossy()
+    ));
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+    let mut handles = Vec::new();
+    for _ in 0..4 {
+        let ep = sock.clone();
+        let rx = shutdown_rx.clone();
+        handles.push(tokio::spawn(async move {
+            let runtime = Arc::new(DaemonRuntime::new(DaemonConfig {
+                endpoint: ep,
+                ..DaemonConfig::default()
+            }));
+            let server = DaemonServer::new(runtime);
+            server.serve_until(rx).await
+        }));
+    }
+
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    let _ = shutdown_tx.send(true);
+
+    let mut ok_count = 0_usize;
+    let mut in_use_count = 0_usize;
+    for h in handles {
+        match h.await.unwrap() {
+            Ok(()) => ok_count += 1,
+            Err(mm3a_daemon::DaemonError::EndpointInUse { .. }) => in_use_count += 1,
+            Err(other) => panic!("非预期守护进程并发绑定错误：{other:?}"),
+        }
+    }
+    let _ = std::fs::remove_file(&sock);
+    let _ = std::fs::remove_file(&lock_path);
+    assert_eq!(ok_count, 1, "并发双启只能有 1 个实例成功绑定");
+    assert_eq!(in_use_count, 3, "其余 3 个实例必须返回 EndpointInUse");
 }

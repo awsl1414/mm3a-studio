@@ -445,24 +445,27 @@ impl DeviceBackend for DaemonRpcBackend {
         })
     }
 
-    fn apply_peq_bands<'a>(
+    fn apply_peq_bands_with_pre_gain<'a>(
         &'a mut self,
         bands: &'a [PeqBand],
         sample_rate_hz: f64,
+        override_pre_gain_db: Option<f32>,
         persist: bool,
     ) -> BoxFuture<'a, Result<Value, CliError>> {
         Box::pin(async move {
+            let mut params = json!({
+                "bands": bands,
+                "sampleRateHz": sample_rate_hz,
+                "persist": persist,
+            });
+            if let Some(pg) = override_pre_gain_db
+                && let Some(obj) = params.as_object_mut()
+            {
+                obj.insert("preGainDb".to_owned(), json!(pg));
+            }
             let (revision, mut val) = self
                 .inner
-                .call_value(
-                    mm3a_daemon::RpcMethod::PeqApplyBands,
-                    json!({
-                        "bands": bands,
-                        "sampleRateHz": sample_rate_hz,
-                        "persist": persist,
-                    }),
-                    None,
-                )
+                .call_value(mm3a_daemon::RpcMethod::PeqApplyBands, params, None)
                 .await
                 .map_err(CliError::from)?;
             attach_backend_rev(&mut val, self.name(), revision);

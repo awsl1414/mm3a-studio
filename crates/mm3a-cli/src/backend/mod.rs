@@ -379,6 +379,16 @@ pub trait DeviceBackend: Send {
         bands: &'a [PeqBand],
         sample_rate_hz: f64,
         persist: bool,
+    ) -> BoxFuture<'a, Result<Value, CliError>> {
+        self.apply_peq_bands_with_pre_gain(bands, sample_rate_hz, None, persist)
+    }
+
+    fn apply_peq_bands_with_pre_gain<'a>(
+        &'a mut self,
+        bands: &'a [PeqBand],
+        sample_rate_hz: f64,
+        override_pre_gain_db: Option<f32>,
+        persist: bool,
     ) -> BoxFuture<'a, Result<Value, CliError>>;
 
     fn debug_agent_status(&mut self) -> BoxFuture<'_, Result<Value, CliError>>;

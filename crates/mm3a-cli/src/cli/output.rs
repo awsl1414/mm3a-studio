@@ -83,6 +83,12 @@ pub fn parse_hex_bytes(raw: &str) -> Result<Vec<u8>, CliError> {
         .chars()
         .filter(|c| !c.is_whitespace() && *c != ':' && *c != '-')
         .collect();
+    if !cleaned.is_ascii() {
+        return Err(CliError::invalid_args(
+            "十六进制字符串仅允许 ASCII 字符（0-9、a-f、A-F）",
+            None,
+        ));
+    }
     if !cleaned.len().is_multiple_of(2) {
         return Err(CliError::invalid_args(
             format!(
@@ -103,4 +109,19 @@ pub fn parse_hex_bytes(raw: &str) -> Result<Vec<u8>, CliError> {
         out.push(byte);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::CliErrorCode;
+
+    #[test]
+    fn parse_hex_bytes_rejects_non_ascii_without_panicking() {
+        for bad in ["中文", "aéa", "€€"] {
+            let err = parse_hex_bytes(bad).unwrap_err();
+            assert_eq!(err.code, CliErrorCode::InvalidArgs);
+        }
+        assert_eq!(parse_hex_bytes("0xDE:AD-BE ef").unwrap(), vec![0xDE, 0xAD, 0xBE, 0xEF]);
+    }
 }

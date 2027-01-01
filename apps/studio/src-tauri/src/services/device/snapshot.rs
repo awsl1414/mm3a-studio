@@ -11,9 +11,7 @@ use mm3a_protocol::{
 };
 
 use super::{RefreshedSnapshot, apply_refreshed_metadata_only, apply_refreshed_snapshot};
-use crate::error::CommandError;
-#[cfg(desktop)]
-use crate::services::backend_router::query_daemon_transport_status;
+use crate::error::{CommandError, ErrorCode};
 use crate::snapshot::{
     SnapshotNotifier, StudioSnapshotDto, StudioState, firmware_version_for_track,
     normalize_display_peq_bands,
@@ -230,38 +228,118 @@ impl StudioState {
     }
 
     #[cfg(desktop)]
+    async fn query_daemon_device_list_state(
+        daemon: &mm3a_daemon::DaemonRpcBackend,
+    ) -> Result<Option<(bool, &'static str, DeviceCapabilities)>, ErrorCode> {
+        let list_val = match daemon
+            .call_value(
+                mm3a_daemon::RpcMethod::DeviceList,
+                serde_json::json!({}),
+                None,
+            )
+            .await
+        {
+            Ok((_rev, val)) => val,
+            Err(err) => return Err(CommandError::from(err).code),
+        };
+        let Some(first_dev) = list_val
+            .get("devices")
+            .and_then(serde_json::Value::as_array)
+            .and_then(|arr| arr.first())
+        else {
+            return Ok(None);
+        };
+        if !first_dev
+            .get("connected")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+        {
+            return Ok(None);
+        }
+        let has_hid = first_dev
+            .get("hidConnected")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let has_ble = first_dev
+            .get("bleConnected")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let transport_mode = match (has_hid, has_ble) {
+            (true, true) => "usb_hid+ble_gaia",
+            (true, false) => "usb_hid",
+            (false, true) => "ble_gaia",
+            (false, false) => return Ok(None),
+        };
+        let Some(caps): Option<DeviceCapabilities> = first_dev
+            .get("capabilities")
+            .cloned()
+            .and_then(|v| serde_json::from_value(v).ok())
+        else {
+            return Ok(None);
+        };
+        Ok(Some((has_hid, transport_mode, caps)))
+    }
+
+    #[cfg(desktop)]
     async fn refresh_from_daemon(
         &self,
         daemon: &mm3a_daemon::DaemonRpcBackend,
     ) -> Result<StudioSnapshotDto, CommandError> {
-        let Ok((_rev, track, caps)) = daemon.probe().await else {
-            return self.transition_disconnected_if_needed();
+        let (has_hid, transport_mode, caps) = match Self::query_daemon_device_list_state(daemon).await {
+            Ok(Some(state)) => state,
+            Err(ErrorCode::OtaInProgressBlocked) => return self.snapshot(),
+            Ok(None) | Err(_) => return self.transition_disconnected_if_needed(),
         };
+        let track = caps.track;
         let (prev_connected, prev_track) =
             self.lock().map_or((false, FirmwareTrack::Stock125), |s| {
                 (s.connected, s.firmware_track)
             });
-        let (has_hid, _has_ble) = query_daemon_transport_status(daemon).await?;
-        self.log_refresh_transition(prev_connected, "daemon_rpc", &caps);
+        self.log_refresh_transition(prev_connected, transport_mode, &caps);
         let epoch_before = self.control_write_epoch();
-        let hw_snap = daemon.snapshot().await.ok().map(|(_, s)| s);
-        let vu = daemon.read_vu_telemetry().await.ok().map(|(_, v)| v);
+        let hw_snap = match daemon.snapshot().await {
+            Ok((_, s)) => Some(s),
+            Err(err) => {
+                if CommandError::from(err).code == ErrorCode::OtaInProgressBlocked {
+                    return self.snapshot();
+                }
+                None
+            }
+        };
+        let vu = if caps.supports_hid_snapshot || caps.supports_ble_gaia_f31 {
+            match daemon.read_vu_telemetry().await {
+                Ok((_, v)) => Some(v),
+                Err(err) => {
+                    if CommandError::from(err).code == ErrorCode::OtaInProgressBlocked {
+                        return self.snapshot();
+                    }
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        if hw_snap.is_some() || vu.is_some() || transport_mode != "ble_gaia" {
+            self.reset_consecutive_ble_timeouts();
+        }
         let should_read_peq =
             !prev_connected || prev_track != track || !self.is_peq_bands_hydrated();
         let hydrated_peq = if should_read_peq {
             match daemon.read_peq_bands().await {
-                Ok((_rev, raw_bands)) => {
-                    if self.control_write_epoch() == epoch_before {
-                        self.set_peq_bands_hydrated(true);
-                        Some(normalize_display_peq_bands(raw_bands))
-                    } else {
-                        None
-                    }
+                Ok((_rev, raw_bands)) if self.control_write_epoch() == epoch_before => {
+                    self.set_peq_bands_hydrated(true);
+                    Some(normalize_display_peq_bands(raw_bands))
                 }
+                Ok(_) => None,
                 Err(err) => {
+                    let cmd_err = CommandError::from(err);
+                    if cmd_err.code == ErrorCode::OtaInProgressBlocked {
+                        return self.snapshot();
+                    }
                     self.set_peq_bands_hydrated(false);
                     tracing::warn!(
-                        error = %err,
+                        error = %cmd_err.message,
+                        code = ?cmd_err.code,
                         track = ?track,
                         "通过 mm3a-daemon 回读硬件 PEQ 失败，将在下次刷新重试"
                     );
@@ -275,12 +353,12 @@ impl StudioState {
             let payload = RefreshedSnapshot {
                 hw_snap: hw_snap.as_ref(),
                 vu,
-                transport_mode: "daemon_rpc",
+                transport_mode,
                 has_hid,
                 track,
                 caps: &caps,
                 hydrated_peq: hydrated_peq.as_ref(),
-                clear_missing_vu: false,
+                clear_missing_vu: true,
             };
             if self.control_write_epoch() == epoch_before {
                 apply_refreshed_snapshot(snap, &payload);
@@ -294,7 +372,7 @@ impl StudioState {
         &self,
         allow_ble_scan: bool,
     ) -> Result<StudioSnapshotDto, CommandError> {
-        if self.is_preview_active() {
+        if self.is_preview_active() || self.is_ota_active() {
             return self.snapshot();
         }
         #[cfg(feature = "dev-debug")]

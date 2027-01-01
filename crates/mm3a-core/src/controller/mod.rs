@@ -31,6 +31,9 @@ pub struct Mm3aController {
     pub(super) timing: ControllerTiming,
     capabilities: Mutex<DeviceCapabilities>,
     probed_meta: Mutex<ProbedDeviceMeta>,
+    /// 运行时热插拔挂载的 USB HID / BLE 句柄无锁原子镜像（供 OTA 独占期间 `transport_status()` 零阻塞读取）。
+    hid_attached: AtomicBool,
+    ble_attached: AtomicBool,
     /// 热插拔挂载或传输拓扑变更后置位，提示守护进程尽快复探真实固件轨道。
     pub(super) capabilities_stale: AtomicBool,
     /// 本控制器实例最近一次成功执行输入源切换的 Unix 毫秒时间戳（用于实例级切源静默保护窗，零跨测试污染）。
@@ -49,6 +52,8 @@ impl std::fmt::Debug for Mm3aController {
             .field("timing", &self.timing)
             .field("capabilities", &self.capabilities())
             .field("probed_meta", &meta)
+            .field("hid_attached", &self.hid_attached.load(Ordering::Acquire))
+            .field("ble_attached", &self.ble_attached.load(Ordering::Acquire))
             .field("capabilities_stale", &self.needs_capability_probe())
             .field(
                 "last_input_switch_ms",
@@ -69,11 +74,15 @@ impl Mm3aController {
         ble: Option<Arc<dyn BleTransport>>,
         timing: ControllerTiming,
     ) -> Self {
+        let hid_attached = hid.is_some();
+        let ble_attached = ble.as_ref().is_some_and(|b| b.is_connected());
         Self {
             session: SessionManager::new(hid, ble),
             timing,
             capabilities: Mutex::new(DeviceCapabilities::for_track(FirmwareTrack::Stock125)),
             probed_meta: Mutex::new(ProbedDeviceMeta::default()),
+            hid_attached: AtomicBool::new(hid_attached),
+            ble_attached: AtomicBool::new(ble_attached),
             capabilities_stale: AtomicBool::new(true),
             last_input_switch_ms: AtomicU64::new(0),
         }
@@ -190,12 +199,7 @@ impl Mm3aController {
         }
     }
 
-    /// 运行时热插拔替换 USB HID 传输句柄，并重置能力矩阵为保守 `Stock125`。
-    pub async fn attach_hid(&self, hid: Arc<dyn HidTransport>) {
-        let mut st = self.session.state.lock().await;
-        st.hid = Some(hid);
-        st.multipoint_labs_enabled = false;
-        st.ldac_enabled = None;
+    pub(super) fn reset_capabilities_conservative(&self) {
         *self
             .capabilities
             .lock()
@@ -205,11 +209,35 @@ impl Mm3aController {
         self.capabilities_stale.store(true, Ordering::Release);
     }
 
+    pub(super) fn sync_transport_mirrors_locked(&self, st: &session::SessionState) {
+        self.hid_attached
+            .store(st.hid.is_some(), Ordering::Release);
+        self.ble_attached.store(
+            st.ble.as_ref().is_some_and(|ble| ble.is_connected()),
+            Ordering::Release,
+        );
+    }
+
+    /// 运行时热插拔替换 USB HID 传输句柄，并重置能力矩阵为保守 `Stock125`。
+    pub async fn attach_hid(&self, hid: Arc<dyn HidTransport>) {
+        let mut st = self.session.state.lock().await;
+        st.hid = Some(hid);
+        st.multipoint_labs_enabled = false;
+        st.ldac_enabled = None;
+        self.sync_transport_mirrors_locked(&st);
+        self.reset_capabilities_conservative();
+    }
+
     pub async fn detach_hid(&self) {
         let mut st = self.session.state.lock().await;
         st.hid = None;
-        self.clear_probed_meta();
-        self.capabilities_stale.store(true, Ordering::Release);
+        self.sync_transport_mirrors_locked(&st);
+        if st.ble.is_none() {
+            self.reset_capabilities_conservative();
+        } else {
+            self.clear_probed_meta();
+            self.capabilities_stale.store(true, Ordering::Release);
+        }
     }
 
     /// 运行时热插拔替换 BLE 传输句柄；若当前无 USB HID，则同步将轨道重置为保守 `Stock125` 等待复探，
@@ -226,14 +254,9 @@ impl Mm3aController {
             st.usb_keepalive_ram_armed = false;
             st.multipoint_labs_enabled = false;
             st.ldac_enabled = None;
+            self.sync_transport_mirrors_locked(&st);
             if st.hid.is_none() {
-                *self
-                    .capabilities
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                    DeviceCapabilities::for_track(FirmwareTrack::Stock125);
-                self.clear_probed_meta();
-                self.capabilities_stale.store(true, Ordering::Release);
+                self.reset_capabilities_conservative();
             }
             self.last_input_switch_ms.store(0, Ordering::Release);
             replaced
@@ -255,18 +278,19 @@ impl Mm3aController {
             st.multipoint_labs_enabled = false;
             st.ldac_enabled = None;
             if st.hid.is_none() {
-                self.clear_probed_meta();
-                self.capabilities_stale.store(true, Ordering::Release);
+                self.reset_capabilities_conservative();
             }
             self.last_input_switch_ms.store(0, Ordering::Release);
-            st.ble.take()
+            let prev = st.ble.take();
+            self.sync_transport_mirrors_locked(&st);
+            prev
         };
         if let Some(ble) = prev {
             let _ = ble.disconnect().await;
         }
     }
 
-    fn take_disconnected_ble_locked(
+    pub(super) fn take_disconnected_ble_locked(
         &self,
         st: &mut session::SessionState,
     ) -> Option<Arc<dyn BleTransport>> {
@@ -277,11 +301,12 @@ impl Mm3aController {
             st.multipoint_labs_enabled = false;
             st.ldac_enabled = None;
             if st.hid.is_none() {
-                self.clear_probed_meta();
-                self.capabilities_stale.store(true, Ordering::Release);
+                self.reset_capabilities_conservative();
             }
             self.last_input_switch_ms.store(0, Ordering::Release);
-            st.ble.take()
+            let prev = st.ble.take();
+            self.sync_transport_mirrors_locked(st);
+            prev
         } else {
             None
         }
@@ -305,10 +330,10 @@ impl Mm3aController {
             st.multipoint_labs_enabled = false;
             st.ldac_enabled = None;
             if st.hid.is_none() {
-                self.clear_probed_meta();
-                self.capabilities_stale.store(true, Ordering::Release);
+                self.reset_capabilities_conservative();
             }
             self.last_input_switch_ms.store(0, Ordering::Release);
+            self.sync_transport_mirrors_locked(st);
         } else {
             let _ = self.prune_disconnected_ble_locked(st);
         }
@@ -334,12 +359,20 @@ impl Mm3aController {
     }
 
     /// 查询当前控制器已挂载的传输连接状态 `(has_hid, has_ble)`。
-    pub async fn transport_status(&self) -> (bool, bool) {
-        let st = self.session.state.lock().await;
-        (
-            st.hid.is_some(),
-            st.ble.as_ref().is_some_and(|ble| ble.is_connected()),
-        )
+    ///
+    /// 在 OTA 或长事务独占会话锁时，直接返回无锁原子镜像以避免阻塞 Daemon `DeviceList` 与保活探针。
+    pub fn transport_status(&self) -> impl Future<Output = (bool, bool)> {
+        if let Ok(st) = self.session.state.try_lock() {
+            self.sync_transport_mirrors_locked(&st);
+            return std::future::ready((
+                st.hid.is_some(),
+                st.ble.as_ref().is_some_and(|ble| ble.is_connected()),
+            ));
+        }
+        std::future::ready((
+            self.hid_attached.load(Ordering::Acquire),
+            self.ble_attached.load(Ordering::Acquire),
+        ))
     }
 
     async fn probe_capabilities_locked(

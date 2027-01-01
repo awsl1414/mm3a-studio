@@ -282,6 +282,27 @@ mod tests {
             .as_deref(),
             Some("macos-usb-audio:14200000")
         );
+        // P1-10: macOS IOKit 祖先路径与 CoreAudio UID 必须按 location ID 对称匹配/拒绝。
+        let mac_audio_uid = normalize_macos_audio_iokit_usb_ancestor(
+            "AppleUSBAudioEngine:MOONDROP:MM3A:14200000:1",
+        )
+        .unwrap();
+        let mac_audio_other_port = normalize_macos_audio_iokit_usb_ancestor(
+            "AppleUSBAudioEngine:MOONDROP:MM3A:14300000:1",
+        )
+        .unwrap();
+        assert!(audio_ancestors_match(&mac_hid, &mac_audio_uid));
+        assert!(!audio_ancestors_match(&mac_hid, &mac_audio_other_port));
+        // P1-08: HID 短读与短写必须报错，严禁补零放行。
+        assert!(native_hid::validate_hid_write_len(64).is_ok());
+        for short in [0_usize, 1, 4, 63] {
+            assert!(native_hid::validate_hid_write_len(short).is_err());
+        }
+        assert!(native_hid::validate_hid_read_len(0, [0; 64]).unwrap().is_none());
+        assert!(native_hid::validate_hid_read_len(64, [7; 64]).unwrap().is_some());
+        for short in [1_usize, 4, 63] {
+            assert!(native_hid::validate_hid_read_len(short, [0; 64]).is_err());
+        }
 
         let win_hid = normalize_windows_setupapi_usb_ancestor(
             r"\\?\hid#vid_35d8&pid_012e&mi_02#7&1234abcd&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}",
