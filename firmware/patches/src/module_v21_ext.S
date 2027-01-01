@@ -63,17 +63,7 @@ v2_acm_be32:
     c.mv a1, s0
     jalr zero, tp, 0xb6
 
-.section .cave_c8, "ax"
-
-/* ACM8625S Page 04 切换（s3=chip） */
-.globl v2_acm_p4
-v2_acm_p4:
-    c.mv a0, s3
-    c.li a1, 0
-    c.li a2, 4
-    j    stock_acm_i2c_write_reg
-
-/* 单箱 0.05 dB 衰减（a0=chip, a1=steps 0..480；同步写 Ch1 0x7C 与 Ch2 0x80，严禁正增益） */
+/* 单箱 0.05 dB 衰减（a0=chip, a1=steps 0..480；同步写 Ch1 0x7C 与 Ch2 0x80，严禁正增益，末尾归位 P00:00=0） */
 .section .cave_c14_bal, "ax"
 .globl v2_acm_apply_bal_chip
 v2_acm_apply_bal_chip:
@@ -93,12 +83,14 @@ v2_acm_apply_bal_chip:
     jal  ra, v2_acm_be32               /* 返回时 a1 == 0x80 */
     c.mv a2, s0
     jal  ra, v2_acm_be32
+    jal  ra, v2_acm_p0                 /* 强制恢复 P00:00 = 0（Page-0 卫生不变量） */
     jalr zero, tp, 0xb2
 
 .section .cave_c8, "ax"
 
 /* 一键单声道 -3 dB 下混（a0=en 0/1 -> a0=0/1；强制仅临时，绝不写 Flash）
- * 开启：严格按 stock_acm_mute -> 写双箱 P04:0x20..0x2F(Ch2 180° 反相) -> stock_acm_unmute 防爆音；
+ * 开启：嵌套持锁 POP_DEFER_UNMUTE -> 幂等软静音 (0x0F->15ms->0x0E) -> 写双箱 P04:0x20..0x2F
+ *       (Ch2 180° 反相) 并归位 P00:00=0 -> 最外层受控解静音；
  * 关闭：调用 v2_acm_reinit_with_bal 恢复原厂立体声并自动重应用当前平衡衰减。
  */
 .globl v2_apply_mono_downmix
@@ -112,11 +104,13 @@ v2_apply_mono_downmix:
     jal  ra, v2_acm_reinit_with_bal
     c.j  .Lmono_ok
 .Lmono_on:
-    jal  ra, stock_acm_mute
+    jal  t1, v2_pop_defer_enter_t1
+    c.mv s2, a3                        /* s2 = 外层是否已持锁 POP_DEFER_UNMUTE */
+    jal  ra, v2_acm_soft_mute_delay
     li   s3, ACM_RIGHT_ADDR
     li   s0, ACM_MONO_POS_Q923
 .Lmb_c:
-    c.jal v2_acm_p4
+    jal  ra, v2_acm_p4
     li   s1, 0x20
 .Lmb_r:
     c.mv a1, s1
@@ -126,14 +120,15 @@ v2_apply_mono_downmix:
     neg  a2, s0
 1:
     jal  ra, v2_acm_be32
-    c.addi s1, 4
-    c.mv a4, s1
-    c.andi a4, 0x10
-    c.beqz a4, .Lmb_r
+    c.mv s1, a1                        /* v2_acm_be32 返回 a1 = reg + 4 */
+    c.andi a1, 0x10
+    c.beqz a1, .Lmb_r
+    jal  ra, v2_acm_p0                 /* 强制恢复 P00:00 = 0（Page-0 卫生不变量） */
     c.addi s3, 4
     andi a4, s3, 8
     c.bnez a4, .Lmb_c
-    jal  ra, v2_acm_init_unmute_gate
+    c.mv a0, s2
+    jal  ra, v2_pop_defer_exit         /* 仅最外层清 POP_DEFER_UNMUTE 并受控解静音 */
 .Lmono_ok:
     c.li a0, 0
     jalr zero, tp, 0xb2

@@ -1,4 +1,4 @@
-//! `mm3a-fot` 黑盒集成测试：编译期 `manifest.json` 基线清单、27 个代码洞与内嵌补丁锚点不变量校验。
+//! `mm3a-fot` 黑盒集成测试：编译期 `manifest.json` 基线清单、28 个代码洞与内嵌补丁锚点不变量校验。
 
 use std::collections::BTreeSet;
 
@@ -59,7 +59,7 @@ fn manifest_compile_time_product_nvram_and_version_invariants() {
 }
 
 #[test]
-fn manifest_all_27_code_caves_are_unique_in_bounds_and_pairwise_disjoint() {
+fn manifest_all_28_code_caves_are_unique_in_bounds_and_pairwise_disjoint() {
     let manifest = baseline_manifest().unwrap();
     assert_eq!(manifest.code_caves.len(), EXPECTED_CODE_CAVE_COUNT);
 
@@ -89,7 +89,7 @@ fn manifest_all_27_code_caves_are_unique_in_bounds_and_pairwise_disjoint() {
         );
     }
 
-    // 抽检关键代码洞精确边界（R2 / C16 / C17 / C18 / C19）。
+    // 抽检关键代码洞精确边界（R2 / C16 / C17 / C18 / C19 / C20）。
     assert_eq!(
         manifest.cave_by_id("R2").unwrap().xcod_range().unwrap(),
         (0x0000_33B4, 0x0000_33FF)
@@ -109,6 +109,10 @@ fn manifest_all_27_code_caves_are_unique_in_bounds_and_pairwise_disjoint() {
     assert_eq!(
         manifest.cave_by_id("C19").unwrap().xcod_range().unwrap(),
         (0x0002_F628, 0x0002_F6FF)
+    );
+    assert_eq!(
+        manifest.cave_by_id("C20").unwrap().xcod_range().unwrap(),
+        (0x0002_3CBC, 0x0002_3DF3)
     );
 }
 

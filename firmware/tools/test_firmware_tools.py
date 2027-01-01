@@ -143,7 +143,7 @@ class TestManifestLoader(unittest.TestCase):
         self.assertEqual(mf.schema_version, 1)
         self.assertEqual(mf.expected_fot_size_bytes, 857088)
         self.assertEqual(mf.rom_product_id, 0xC6A3A868)
-        self.assertEqual(len(mf.code_caves), 27)
+        self.assertEqual(len(mf.code_caves), 28)
         for cid, exp in (
             ("R2", (0x0033B4, 0x0033FF, 76)),
             ("M4", (0x01EE80, 0x01EFEB, 364)),
@@ -151,6 +151,7 @@ class TestManifestLoader(unittest.TestCase):
             ("C17", (0x030098, 0x0301F3, 348)),
             ("C18", (0x01A6C4, 0x01A7FF, 316)),
             ("C19", (0x02F628, 0x02F6FF, 216)),
+            ("C20", (0x023CBC, 0x023DF3, 312)),
             ("C9", (0x04422C, 0x0443FF, 468)),
             ("C10", (0x01BC44, 0x01BDFF, 444)),
             ("C11", (0x04194C, 0x041AFF, 436)),
@@ -610,6 +611,9 @@ Idx Name              Size     VMA      Type
             anchors = {chunk["anchor"]: chunk for chunk in b1["patches"] if chunk.get("anchor")}
             self.assertIn("ota_wdt_hard_reset", anchors, f"{pname} 缺少 .hook_01b6ca 硬复位钩子")
             self.assertIn("peq_18band_biquad_safe", anchors, f"{pname} 缺少全三档共享 .hook_026918 Biquad 安全护栏")
+            for pop_anchor in ("pop_sr_set_safe", "pop_msg793_safe", "pop_acm_reinit_dirty", "pop_usb_enter_settle"):
+                self.assertIn(pop_anchor, anchors, f"{pname} 缺少全三档共享防爆音钩子 {pop_anchor}")
+            self.assertIn("C20", b1["requiredCaves"], f"{pname} 必须启用全三档共享洞位 C20")
             biquad_safe_hook = anchors["peq_18band_biquad_safe"]
             self.assertEqual(biquad_safe_hook["xcodOffset"], 0x026918)
             self.assertEqual(len(biquad_safe_hook["patchBytes"]), 4)

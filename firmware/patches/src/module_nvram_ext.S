@@ -133,19 +133,17 @@ v2_bt_cfg_post_init:
 1:
     jalr zero, tp, 0xc2
 
-/* 5. stock_acm_i2s_reinit 包装：重载功放后自动重应用 L/R 平衡与单声道下混（冷启 0x2BBF5==0 零开销） */
+/* 5. stock_acm_i2s_reinit 包装：嵌套持锁 POP_DEFER_UNMUTE 贯穿功放重载 + 平衡/单声道恢复，仅末尾单次受控解静音 */
 .globl v2_acm_reinit_with_bal
 v2_acm_reinit_with_bal:
-    jalr t0, tp, 0x8c
+    jalr t0, tp, 0x84                  /* push ra, s0 */
+    jal  t1, v2_pop_defer_enter_t1
+    c.mv s0, a3                        /* s0 = 外层是否已持锁 POP_DEFER_UNMUTE */
     jal  ra, stock_acm_i2s_reinit
-    c.jal v2_acm_reapply_balance
-    lui  a5, V2_RAM_HI
-    lbu  a0, V2_VOL_MONO_EN_OFF(a5)
-    c.beqz a0, 1f
-    c.li a0, 1
-    jal  ra, v2_apply_mono_downmix
-1:
-    jalr zero, tp, 0xc2
+    jal  ra, v2_pop_reapply_amp_state
+    c.mv a0, s0
+    jal  ra, v2_pop_defer_exit
+    jalr zero, tp, 0xbe                /* pop ra, s0, ret */
 
 .globl v2_acm_reapply_balance
 v2_acm_reapply_balance:
@@ -154,6 +152,8 @@ v2_acm_reapply_balance:
     lhu  a2, V2_VOL_R_TRIM_OFF(a5)
     or   a3, a1, a2
     c.beqz a3, .Lbal_noop
+.globl v2_acm_apply_bal_both
+v2_acm_apply_bal_both:
     jalr t0, tp, 0x84
     c.mv s0, a2
     li   a0, ACM_LEFT_ADDR

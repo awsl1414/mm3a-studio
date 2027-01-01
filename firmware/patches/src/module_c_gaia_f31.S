@@ -635,7 +635,9 @@ v2_apply_bt_multipoint:
 
 .section .cave_c14_bal, "ax"
 
-/* 共享 L/R 0.05 dB 平衡控制：a0=left_steps, a1=right_steps, a2=persist -> a0=0/1 */
+/* 共享 L/R 0.05 dB 平衡控制：a0=left_steps, a1=right_steps, a2=persist -> a0=0/1
+ * 独立调用时自动嵌套持锁 POP_DEFER_UNMUTE + 软静音 (0x0F->15ms->0x0E) + 写双箱 P04:7C..83 并归位 P00:00=0 + 受控解静音。
+ */
 .globl v2_apply_lr_balance
 v2_apply_lr_balance:
     li   a4, ACM_MAX_BALANCE_STEPS
@@ -643,24 +645,26 @@ v2_apply_lr_balance:
     bltu a4, a1, .Lc11_ret1
     c.li a4, 2
     bgeu a2, a4, .Lc11_ret1
-    jalr t0, tp, 0x6e                  /* push ra, s0, s1, s2 */
+    jalr t0, tp, 0x60                  /* push ra, s0..s3 */
     c.mv s0, a0
     c.mv s1, a1
     c.mv s2, a2
     lui  a4, V2_RAM_HI
     sh   s0, V2_VOL_L_TRIM_OFF(a4)
     sh   s1, V2_VOL_R_TRIM_OFF(a4)
-    li   a0, ACM_LEFT_ADDR
+    jal  t1, v2_pop_defer_enter_t1
+    c.mv s3, a3                        /* s3 = 外层是否已持锁 POP_DEFER_UNMUTE */
+    jal  ra, v2_acm_soft_mute_delay
     c.mv a1, s0
-    jal  ra, v2_acm_apply_bal_chip
-    li   a0, ACM_RIGHT_ADDR
-    c.mv a1, s1
-    jal  ra, v2_acm_apply_bal_chip
+    c.mv a2, s1
+    jal  ra, v2_acm_apply_bal_both
+    c.mv a0, s3
+    jal  ra, v2_pop_defer_exit
     beqz s2, 1f
     jal  ra, v2_cfg_ext_save_sync
 1:
     c.li a0, 0
-    jalr zero, tp, 0xb6
+    jalr zero, tp, 0xb2                /* pop ra, s0..s3, ret */
 .Lc11_ret1:
     c.li a0, 1
     ret

@@ -288,6 +288,19 @@
       "purpose": "BLE/SPP GAIA Feature 23 (0x2E) 输入源直切（含同源幂等护栏防 USB MODE 6 误切 MODE 19 重启控制器）与 spp_guard"
     },
     {
+      "id": "C20",
+      "label": "C20 (跨采样率热切、MSG 0x793、USB 400ms 切入与脏重初始化防爆音)",
+      "owner": "v2-lite",
+      "module": "Module Pop Guard",
+      "xcodStartHex": "0x023CBC",
+      "xcodEndHex": "0x023DF3",
+      "runtimeVaStartHex": "0x10023CBC",
+      "runtimeVaEndHex": "0x10023DF3",
+      "sizeBytes": 312,
+      "region": "xip_text",
+      "purpose": "全三档共享（位于 lock_code_fota 之外，跨 1.2.3/1.2.4/1.2.5 全零、0 引用）：嵌套 POP_DEFER_UNMUTE 所有权助手、0x10027022 实时跨/同族采样率热切防爆音、MSG 0x793 (0x1001E1DC) 纵深防护、acm_i2s_reinit_if_dirty (0x1001D704) 原子保护、USB 400 ms 枚举后解静音及 v2-full+ 平衡/单声道静音窗恢复"
+    },
+    {
       "id": "M5",
       "label": "M5 (mm3a-switch lab/keepalive)",
       "owner": "mm3a-switch",
@@ -831,7 +844,16 @@
       "runtimeVaHex": "0x1001D6DA",
       "lengthBytes": 4,
       "stockBytesHex": "e702c208",
-      "purpose": "翻转 stock_acm_i2s_reinit 错误顺序：置 POP_DEFER_UNMUTE -> acm_init_all(16) 全程保持 0x0E -> 重配 I2S 与复位时钟 -> 15 ms 稳定后再按稳态受控解静音"
+      "purpose": "翻转 stock_acm_i2s_reinit 错误顺序：嵌套持锁 POP_DEFER_UNMUTE -> acm_init_all(16) 全程保持 0x0E -> 重配 I2S 与复位时钟 -> 15 ms 稳定后再按最外层所有权受控解静音"
+    },
+    {
+      "id": "pop_acm_reinit_dirty",
+      "module": "Module Pop Guard",
+      "xcodOffsetHex": "0x01D704",
+      "runtimeVaHex": "0x1001D704",
+      "lengthBytes": 4,
+      "stockBytesHex": "e702c208",
+      "purpose": "挂钩 acm_i2s_reinit_if_dirty (0x1001D704)：脏标志置位时全程持锁 POP_DEFER_UNMUTE 贯穿 acm_init_all(16)、i2s_cfg_init、平衡/单声道恢复与 15 ms 稳定后再受控解静音"
     },
     {
       "id": "pop_i2s_exit_mute",
@@ -868,6 +890,15 @@
       "lengthBytes": 4,
       "stockBytesHex": "ef30104f",
       "purpose": "背景 BLE 保活定时心跳挂钩（ka_tick）"
+    },
+    {
+      "id": "pop_msg793_safe",
+      "module": "Module Pop Guard",
+      "xcodOffsetHex": "0x01E1DC",
+      "runtimeVaHex": "0x1001E1DC",
+      "lengthBytes": 4,
+      "stockBytesHex": "eff00ffc",
+      "purpose": "挂钩 MSG 0x793 采样率重初始化 (0x1001E1DC)：全三档纵深防护 USB/BT LDAC/光纤/同轴 S/PDIF 跨采样率切换，嵌套持锁 POP_DEFER_UNMUTE + 软静音 + acm_init_all(16) + i2s_cfg_init + 平衡/单声道恢复 + 15 ms 后受控解静音"
     },
     {
       "id": "msg794_flash_wear_guard",
@@ -980,11 +1011,11 @@
     {
       "id": "pop_usb_enter_settle",
       "module": "Module Pop Guard",
-      "xcodOffsetHex": "0x01FCA8",
-      "runtimeVaHex": "0x1001FCA8",
-      "lengthBytes": 4,
-      "stockBytesHex": "ef704044",
-      "purpose": "USB MODE 6 启动 UAC 并复位 I2S 后 rt_thread_mdelay(25) 稳定再受控解静音（覆盖 MODE 19 -> 6 路径）"
+      "xcodOffsetHex": "0x01FCB6",
+      "runtimeVaHex": "0x1001FCB6",
+      "lengthBytes": 8,
+      "stockBytesHex": "977000f0e780a032",
+      "purpose": "将 USB MODE 6 解静音推迟至 rt_thread_mdelay(400) 枚举窗之后：400 ms 内保持静音并在解静音前对齐 SYS+0x52 == SYS+0x53（必要时静音窗重初始化并恢复平衡/单声道），杜绝 1,000 ms 后延迟 MSG 0x793 爆音"
     },
     {
       "id": "pop_usb_exit",
@@ -1147,6 +1178,15 @@
       "lengthBytes": 4,
       "stockBytesHex": "eff01f86",
       "purpose": "全三档共享安全护栏（C18 v2_peq_biquad_safe）：挂钩 0x10026178 调用点，拦截 type_internal>4(含 0xFF Off)/freq==0/freq>=Fs/2/q<=0，直写 Q5.27 单位传递 [0x08000000,0,0,0,0]（封堵 E-20）"
+    },
+    {
+      "id": "pop_sr_set_safe",
+      "module": "Module Pop Guard",
+      "xcodOffsetHex": "0x027022",
+      "runtimeVaHex": "0x10027022",
+      "lengthBytes": 4,
+      "stockBytesHex": "e7024208",
+      "purpose": "挂钩实时采样率设置入口 0x10027022：ROM dac_spr_set 前强制双片软静音 (0x0F->15ms->0x0E)，跨族 (48k<->96k) 静音窗内即时重初始化并恢复平衡/单声道，同族 (44.1k<->48k / 88.2k<->96k) 仅同步 SYS+0x53 并 15 ms PLL 稳态后受控解静音"
     },
     {
       "id": "peq_18band_boot_load",

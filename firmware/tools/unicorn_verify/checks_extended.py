@@ -17,6 +17,7 @@ from .checks_ota_guard import (
     _run_ota_reset_with_bts_hazard,
     _verify_post_reset_power_on_check_do,
 )
+from .checks_pop_stress import run_pop_stress_tests
 from .checks_v2_base import (
     _case_u02_module_b_hid_and_flash,
     _case_u03_sleep_led_nvram,
@@ -390,7 +391,7 @@ def _case_u09_pop_guard_and_ble_keepalive(
     bt_exit_va = decode_jal_target(0x01EC50)
     spdif_exit_va = decode_jal_target(0x01FAC6)
     spdif_enter_va = decode_jal_target(0x01FAA8)
-    usb_enter_va = decode_jal_target(0x01FCA8)
+    usb_enter_va = decode_jal_target(0x01FCB6)
 
     emu, ev = make_emu()
     emu.write_u(0x0002BBDF, 0, 1)
@@ -442,17 +443,20 @@ def _case_u09_pop_guard_and_ble_keepalive(
     assert emu.read_u(0x0002BBDF, 1) == 0
     total_abi += emu.abi_checked_calls
 
-    # --- T-05: MODE 19 -> MODE 6 (无 mp3_res_play 路径) ---
+    # --- T-05: MODE 19 -> MODE 6 (无 mp3_res_play 路径，枚举 400 ms 后才解静音) ---
     emu, ev = make_emu()
     emu.write_u(0x0002BBDF, 0, 1)
     emu.write_u(0x4E575, 0, 1)
+    emu.write_u(0x4E53E, 0, 1)
+    emu.write_u(0x4E53F, 0, 1)
     emu.write_u(0x4E4C0, 6, 1)
     emu.run(run_pre_va, stop=DONE, seed_sentinels=True)
     assert emu.read_u(0x0002BBDF, 1) == (0x04 | 0x02), "T-05 进 MODE 6 应置 POP_ENTER_DEFER 并完成预静音"
     assert ("i2c", 0x5C, 4, 0x0E) in ev
     ev.clear()
+    emu.u.reg_write(A0, 400)
     emu.run(usb_enter_va, stop=DONE, seed_sentinels=True)
-    assert ev.index(("audio_i2s_reset",)) < ev.index(("mdelay", 25)) < ev.index(("i2c", 0x58, 4, 0x03))
+    assert ev.index(("mdelay", 400)) < ev.index(("mdelay", 25)) < ev.index(("i2c", 0x58, 4, 0x03))
     assert emu.read_u(0x0002BBDF, 1) == 0, "T-05 MODE 19->6 结束后绝不卡死静音"
     total_abi += emu.abi_checked_calls
 
@@ -640,6 +644,9 @@ def _case_u09_pop_guard_and_ble_keepalive(
         total_abi += emu.abi_checked_calls
         t09_checked = True
 
+    stress_res = run_pop_stress_tests(xcod, baseline_xcod, is_full)
+    total_abi += stress_res.pop("stress_abi_checked_calls")
+
     return {
         "t01_i2s_exit_idempotent_ok": True,
         "t02_reinit_order_and_tbl_0e_ok": True,
@@ -650,6 +657,7 @@ def _case_u09_pop_guard_and_ble_keepalive(
         "t07_bal_mono_regression_ok": t07_checked,
         "t08_mp3_prompt_mute_skip_ok": True,
         "t09_ble_f23_usb_ram_keepalive_ok": t09_checked,
+        **stress_res,
         "abi_checked_calls": total_abi,
     }
 

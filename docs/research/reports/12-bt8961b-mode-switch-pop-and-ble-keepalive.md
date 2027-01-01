@@ -89,3 +89,49 @@
   - `v2-lite`：`62` 条补丁（`1,971 B` 变更），`.fot` SHA-256 `14aa8121758f97e3114ce4737156863a01903079279a851144523f2c27d92958`
   - `v2-full`：`96` 条补丁（`6,563 B` 变更），`.fot` SHA-256 `77fdbb27ae05af1ff9d878ce6a5176f5810ca1787980cc3e4e3b45ede6c3c595`
   - `v2-debug`：`101` 条补丁（`7,695 B` 变更），`.fot` SHA-256 `6b3116127278837a6d4b475d228585342548fadbc0b0eee95468d87977657e49`
+
+---
+
+## 五、W125A 全通路跨采样率热切、`MSG 0x793` 纵深保护、功放静音原子性与 `T-10..T-15` 回归追加记录 [实证]
+
+### 5.1 实机爆音根因闭环与调用上下文线程安全证明
+
+1. **BT→USB 切源后 1–2 s 单次爆音（`"砰"`）双方向根因实证**：
+   - `func_usb_enter`（`0x1001FC9E..0x1001FCBE`）原顺序为 `usb_dev_init(6)` → `0x1001FCA8` `stock_audio_i2s_reset()`（内部调用 `0x10027022(0)` 将 `SYS+0x52` 置为 `0` [48 kHz] 而不更新 `SYS+0x53`）→ `0x1001FCB6` `rt_thread_mdelay(400)`；旧补丁在 `0x1001FCA8` 处仅等待 `25 ms` 即于 `mdelay(400)` 之前解除 `ACM8625S` 静音；
+   - 随后在 `400 ms` USB 枚举窗内主机下发 UAC1 `96 kHz`（`0x1000C4D2 ude_set_spr_user` → `0x10027022(0x0A)`），直接调用 ROM `dac_spr_set`（`0x000E034C`）并将 `SYS+0x52` 改为 `0x0A` 而未静音功放、未同步 `SYS+0x53`；
+   - 约 `1,000 ms` 后 `func_process`（`0x1001DDEA..0x1001DE1C`）检测到 `SYS+0x52 != SYS+0x53` 并投递 **`MSG 0x793`**，`func_message`（`0x1001E1DC`）在音频流播放中直接调用未受保护的 `stock_acm_init_all(16)`，引发二次硬复位爆音并洗掉 `v2-full+` 平衡与单声道设置；
+   - 反汇编 `stock_acm_init_all`（`0x1001D9E4..0x1001DA02`）实证：原厂仅以 **`SYS+0x52 == 0x0A`** 划分 `96 kHz` 族（`96k`/`88.2k`，经 `0x10027022` 统一归一化至 `SYS+0x52 = 0x0A`）与 `48 kHz` 族（`48k`/`44.1k` 等，归一化至 `SYS+0x52 = 0x00`），且 `stock_acm_init_all` 开头同步 `SYS+0x53 = SYS+0x52`。
+2. **线程 vs 硬中断（ISR）上下文反汇编实证**：
+   - 追踪 `0x1000D5FA`（USB EP0 分发器，调用 `0x10089778 → 0x1000C4D2 → 0x10027022` 与 `0x1000DBB2 → 0x1000D068 SET_INTERFACE`）上游调用者：唯一调用点为 `RAM 0x00027F08`（位于 RT-Thread 工作线程循环 `0x00027E22..0x00027F32`，通过 `0x000842D4` `rt_mq_recv(mq=*(0x14404), timeout=-1)` 阻塞取事件并喂狗 `WDTCON=0x0A`），USB 硬件 ISR 仅通过 `0x000842D0` `rt_mq_send` 投递 1 B 事件码；
+   - 核验 `0x10027022` 全部 17 处 XIP 调用点及 `RAM 0x00025442`（`usb_2_i2s_spr_set`，调用 `printf` 与 XIP 函数）：**全部运行在 RT-Thread 线程上下文**，无硬 ISR 调用，可安全执行 `rt_thread_mdelay` 让出调度与 I2C 软静音；
+   - `0x1000D068`（`SET_INTERFACE` `set_spk_bits`/`set_mic_bits`）仅在 `is_mic == 0` 且位深实际变更（`16/24/32-bit`，Alt 0 停流不进入）时执行 `0x1000D02E`（`memset(0x69618, 0, 0x1800)` 清 UAC PCM 环缓冲），不触碰 I2S 时钟与 `ACM8625S`，枚举期间又被 `400 ms` `POP_ENTER_DEFER` 全程静音覆盖，无需在 `ude` 线程额外交织 I2C 写；
+   - `stock_eq_apply`（`0x100215C0`）被实时 PEQ 滑块（`MSG 0x794` @ `0x1001E1F8`、`GAIA F5 0x0A06` @ `0x10028016`）与预设切换共用，且仅更新 HiFi4 DSP Biquad 系数而不复位 I2S/功放，故刻意不包裹 15 ms 功放静音以保证实时 PEQ 拖动零卡顿。
+
+### 5.2 新增三版本纯净洞位 `C20`、4 处锚点演进与 5 项嵌入式鲁棒不变量
+
+- **新增洞位 `C20`**（`XCOD 0x023CBC..0x023DF3`，VA `0x10023CBC..0x10023DF3`，`312 B`，跨 `1.2.3`/`1.2.4`/`1.2.5` 全零、0 指令/指针引用、4 B 对齐、严格位于 `lock_code_fota` 之外，全三档共享）：
+  - `v2-lite` 占用 `266/312 B`（余 `46 B`），`v2-full`/`v2-debug` 占用 `306/312 B`（余 `6 B`）；
+  - `C18` 收缩至 `308/316 B`（余 `8 B`），`C19` 承接 `v2_acm_p0`/`v2_acm_p4` 后为 `116/216 B`（`v2-lite`）/ `214/216 B`（`v2-full+`），`C11` `432/436 B`、`C14` `356/360 B`、`C8` `456/484 B`（`v2-full`）/ `480/484 B`（`v2-debug`）。
+- **新增 / 迁移锚点（全仓增至 28 洞 / 70 锚点）**：
+  - `pop_acm_reinit_dirty`（`0x01D704`, 4 B `e702c208` → `j v2_pop_reinit_if_dirty`）：脏标志 `*(u8*)0x4E569 != 0` 时嵌套持锁 `POP_DEFER_UNMUTE` 贯穿 `stock_acm_init_all(16)` → 原厂 `0x1001D71E..0x1001D738`（含 `0xde07b7b3` + `i2s_cfg_init`）→ `v2-full+` 平衡/单声道恢复 → `mdelay(15)` → 最外层受控解静音；
+  - `pop_msg793_safe`（`0x01E1DC`, 4 B `eff00ffc` → `jal ra, v2_pop_msg793_safe`）：全三档纵深防护 USB、BT LDAC、光纤/同轴 S/PDIF 采样率切换，嵌套持锁 `POP_DEFER_UNMUTE` → 幂等软静音 → `stock_acm_init_all(16)` → `i2s_cfg_init(0x1420C)` → `v2-full+` 平衡/单声道恢复 → `mdelay(15)` → 最外层受控解静音；
+  - `pop_usb_enter_settle`（迁移至 `0x01FCB6`, 8 B `977000f0e780a032` → `jal ra, v2_pop_usb_enter; c.nop; c.nop`）：完整执行 `rt_thread_mdelay(400)` 期间保持双片 `0x0E` 静音，枚举结束后再核验 `SYS+0x52 == SYS+0x53`（若失配则在静音窗内重载功放与平衡/单声道），随后 `mdelay(25)`、清 `POP_ENTER_DEFER` 并单次受控解静音；
+  - `pop_sr_set_safe`（`0x027022`, 4 B `e7024208` → `j v2_pop_sr_set`）：ROM `dac_spr_set`（`0x000E034C`）前强制幂等软静音（`0x0F→15 ms→0x0E`）；跨族（`48k ↔ 96k`）在静音窗内立即重载功放表与平衡/单声道并同步 `SYS+0x53`；同族（`44.1k ↔ 48k` / `88.2k ↔ 96k`）跳过 300 ms 全复位，仅同步 `SYS+0x53 = SYS+0x52` + `15 ms` PLL 稳态，彻底消除 1,000 ms 后误触 `MSG 0x793`。
+- **5 项全通路嵌入式鲁棒不变量**：
+  1. **嵌套 `POP_DEFER_UNMUTE` 所有权安全**：`v2_pop_defer_enter_t1` / `v2_pop_defer_exit` 记录外层原 bit 0 状态，仅最外层拥有者负责清位与解静音，嵌套调用（如 `v2_acm_reinit_with_bal → v2_acm_i2s_reinit_safe → audio_i2s_reset → v2_pop_sr_set` 与 `v2_pop_reapply_amp_state → v2_apply_mono_downmix`）绝不提前解静音、绝不泄漏 `POP_DEFER_UNMUTE = 1`；
+  2. **双重静音幂等**：`v2_acm_soft_mute_delay` 见 `POP_ACM_MUTED == 1` 零毫秒直返，连续事件不叠加延时；
+  3. **严格 Page-0 卫生**：`v2_acm_apply_bal_chip` 与 `v2_apply_mono_downmix` 每次写完 `P04` 后经 `v2_acm_p0` 强制双片归位 `P00:00 = 0`，且每次 `P00:04` 写前必先显式写 `P00:00 = 0`；
+  4. **全局 `P04` 静音原子性**：`v2_apply_lr_balance`、`v2_apply_mono_downmix` 与 `v2_acm_reinit_with_bal` 全部纳入嵌套 `POP_DEFER_UNMUTE` + `0x0F→15 ms→0x0E` 软静音包裹，严禁在 Play 态直接写 `P04:20..2F` 或 `P04:7C..83`；
+  5. **全三档 `T-10..T-15` Unicorn 压测全绿**（`firmware/tools/unicorn_verify/checks_pop_stress.py`）：
+     - `T-10`：非桩化 `audio_i2s_reset (0x100270EC)` + 4 种 `BT(96k/48k) → USB(48k/96k)` 枚举窗注入 `0x1000C4D2` + 真实 `func_process` `1,000 ms` 巡检（0 次 `MSG 0x793`、解静音前 100% `SYS+0x52 == SYS+0x53`）及 `v2_pop_usb_enter` 旁路兜底；
+     - `T-11`：`0x10027022` 跨族/同族热切与 `MSG 0x793`（`0x1001E1DA`）在用户静音/非静音双态下严格验证 `0x0F→15 ms→0x0E` 先于 `0x000E034C`、同族 0 次全表复位、平衡/单声道无损保留；
+     - `T-12`：状态化 `AcmBusMonitor` 对 `v2_apply_lr_balance`、`v2_apply_mono_downmix`、`v2_acm_reinit_with_bal` 逐字节强验全局 `P04` 静音不变量与 `P00:00 == 0` 归位；
+     - `T-13`：`acm_i2s_reinit_if_dirty`（`0x1001D704`）验证 `dirty==0` 零操作与 `dirty==1` 时 `i2s_cfg_init + balance/mono + 15 ms` 先于解静音；
+     - `T-14`：逆向升级冷启（真实 20 KiB NOR 脏 `0x800` 含 `6×0xFF` + 未初始化 `0xC0/0xD0/0x840` → `v2-lite`/`v2-full`/`v2-debug`）验证 0 次 Flash 写、0 处 E-20 极点发散、紧接 BT→USB 96k 全链路 0 次延迟 `MSG 0x793`；
+     - `T-15`：采样率风暴（`48k→96k→44.1k→88.2k→48k`）+ 故意脏 `Page=4` 投毒 + 双重静音幂等 + 嵌套 `POP_DEFER_UNMUTE` 所有权压测（用户静音/非静音双态全绿）。
+
+### 5.3 W125A 三档最新补丁产物摘要（基线 `MM3A-1.2.5.fot`）
+
+- `v2-lite`：`67` 条补丁（`2,264 B` 变更），`.fot` SHA-256 `ac07a165b6fd060a9333b9a893b203ca2ea789d9e98e05383a50e30f0227cf14`
+- `v2-full`：`100` 条补丁（`6,960 B` 变更），`.fot` SHA-256 `894051fd4937df2b8b1b97e53d9c98a20f3053dacfbc3844d798112218fcd0b9`
+- `v2-debug`：`105` 条补丁（`8,092 B` 变更），`.fot` SHA-256 `0dd9435deebe777aff274770a0dd2132b1e3eda16a1a2af2697e5b5dc29871cd`

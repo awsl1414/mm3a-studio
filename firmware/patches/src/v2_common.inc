@@ -91,7 +91,8 @@
 .equ OFF_DEFAULT_LO,          0x50C    /* 0x4E50C: SYS+0x20 */
 .equ OFF_TIMER_LO,            0x514    /* 0x4E514: SYS+0x28 */
 .equ LDAC_EN_LO,              0x53B    /* 0x4E53B: SYS+0x4F */
-.equ SAMPLE_RATE_LO,          0x53E    /* 0x4E53E: SYS+0x52 */
+.equ SAMPLE_RATE_LO,          0x53E    /* 0x4E53E: SYS+0x52（当前采样率） */
+.equ SAMPLE_RATE_PREV_LO,     0x53F    /* 0x4E53F: SYS+0x53（上次同步采样率，func_process 1 s 比对源） */
 .equ LED_STATE_LO,            0x547    /* 0x4E547: SYS+0x5B */
 .equ LED_BLANK_LO,            0x548    /* 0x4E548: SYS+0x5C */
 .equ PROMPT_MUTE_LO,          0x54C    /* 0x4E54C: SYS+0x60 */
@@ -99,6 +100,7 @@
 .equ SOURCE_LO,               0x557    /* 0x4E557: SOURCE */
 .equ AWAKE_LO,                0x55A    /* 0x4E55A: SYS+0x6E */
 .equ ANALOG_SILENCE_LO,       0x55E    /* 0x4E55E: SYS+0x72 */
+.equ ACM_DIRTY_LO,            0x569    /* 0x4E569: SYS+0x7D（acm_i2s_reinit_if_dirty 脏标志） */
 .equ SYS_FLAGS_LO,            0x575    /* 0x4E575: SYS+0x89（bit1=0x02 为原厂 sys_cb.mute，getter 0x100041BA/RAM 0x24DBA；勿读 0x4E56D SYS+0x81） */
 .equ SYS_MUTE_BIT,            2        /* 0x4E575 bit1（0x02） */
 

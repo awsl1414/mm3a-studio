@@ -561,10 +561,16 @@ def run_u07_matrix_c_acoustic(_make_harness, _hid, _f31) -> int:
             r_m = _f31(emu_ac, 0x0F, bytes([0x02, 0x01]))
             assert r_m == bytes([0x00, 0x1D, 0x3F, 0x0F, 0x02, 0x01])
         evs = [ev for ev in st_ac["events"] if ev[0] != "gaia_send"]
-        assert evs[0] == ("acm_mute",), f"{trigger} 单声道开首事件必须为 acm_mute：{evs[:3]}"
+        # W125A：软静音斜坡 (0x58/0x5C P00:04=0x0F -> mdelay(15) -> acm_mute) 必须在全部 P04 写之前完成，且末尾归位 P00:00=0 后解静音
+        assert ("i2c_write", 0x58, 4, 0x0F) in evs and ("i2c_write", 0x5C, 4, 0x0F) in evs
+        mute_idx = evs.index(("acm_mute",))
+        first_p04_idx = next(i for i, ev in enumerate(evs) if ev[0] == "i2c_write" and ev[2] == 0x20)
+        assert mute_idx < first_p04_idx, f"{trigger} 单声道 P04 写入早于 acm_mute：{evs[:10]}"
         assert evs[-1] == ("acm_unmute",), f"{trigger} 单声道开尾事件必须为 acm_unmute：{evs[-3:]}"
-        assert all(ev[0] == "i2c_write" for ev in evs[1:-1]) and len(evs) == 1 + 34 + 1
-        mono_regs = {(c, r): v for c, r, v in st_ac["i2c_writes"] if r != 0}
+        assert st_ac["acm_page"].get(0x58) == 0 and st_ac["acm_page"].get(0x5C) == 0, (
+            f"{trigger} 单声道结束后未归位 Page 0：{st_ac['acm_page']}"
+        )
+        mono_regs = {(c, r): v for c, r, v in st_ac["i2c_writes"] if 0x20 <= r <= 0x2F}
         for chip in (0x58, 0x5C):
             words = [struct.unpack(">I", bytes(mono_regs[(chip, b + i)] for i in range(4)))[0] for b in (0x20, 0x24, 0x28, 0x2C)]
             assert words == [0x005A8279, 0x005A8279, 0xFFA57D87, 0xFFA57D87]
@@ -605,19 +611,19 @@ def run_u07_matrix_c_acoustic(_make_harness, _hid, _f31) -> int:
         assert st_ac["events"][0] == ("acm_i2s_reinit",), f"{label} 未调 acm_i2s_reinit"
         bal_chips = {ev[1] for ev in st_ac["events"] if ev[0] == "i2c_write" and ev[2] == 0x7C}
         assert bal_chips == {0x58, 0x5C}, f"{label} 未重应用平衡衰减"
-        mute_idx = st_ac["events"].index(("acm_mute",))
         unmute_idx = st_ac["events"].index(("acm_unmute",))
-        assert 0 < mute_idx < unmute_idx == len(st_ac["events"]) - 1, f"{label} 单声道重应用缺少 mute/unmute 包裹"
+        assert unmute_idx == len(st_ac["events"]) - 1, f"{label} 重应用结束后应单次解静音：{st_ac['events'][-4:]}"
+        assert st_ac["acm_page"].get(0x58) == 0 and st_ac["acm_page"].get(0x5C) == 0
         mono_regs = {(c, r): v for c, r, v in st_ac["i2c_writes"] if 0x20 <= r <= 0x2F}
         for chip in (0x58, 0x5C):
             words = [struct.unpack(">I", bytes(mono_regs[(chip, b + i)] for i in range(4)))[0] for b in (0x20, 0x24, 0x28, 0x2C)]
             assert words == [0x005A8279, 0x005A8279, 0xFFA57D87, 0xFFA57D87], f"{label} 硬件混音器与 0x2BBF5 脱节"
-    # 关闭单声道并将平衡归零 (0, 0) 后，reinit 不应发多余平衡或单声道 I2C
+    # 关闭单声道并将平衡归零 (0, 0) 后，reinit 不应发多余平衡或单声道 P04 I2C
     _hid(emu_ac, bytes([0x4B, 0x01, 0x3D, 0x02, 0x02, 0x00]))
     assert emu_ac.read_u(0x2BBF5) == 0
     _hid(emu_ac, bytes([0x4B, 0x01, 0x3D, 0x05, 0x01]) + struct.pack("<HH", 0, 0))
     st_ac["events"].clear()
     emu_ac.run(FLASH + 0x24E82, stop=FLASH + 0x24E86, check_callee_saved=True)
-    assert st_ac["events"] == [("acm_i2s_reinit",)]
+    assert st_ac["events"] == [("acm_i2s_reinit",), ("acm_unmute",)]
 
     return emu_ac.abi_checked_calls
