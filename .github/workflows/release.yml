@@ -418,72 +418,10 @@ jobs:
         shell: pwsh
         env:
           TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          New-Item -ItemType Directory -Force -Path dist-release | Out-Null
-          $workTmp = Join-Path ([System.IO.Path]::GetTempPath()) ("mm3a-win-sign-" + [System.Guid]::NewGuid().ToString('N'))
-          New-Item -ItemType Directory -Force -Path $workTmp | Out-Null
-          try {
-            $tauriArgs = @(
-              '--filter', '@mm3a/studio', 'exec', 'tauri', 'build',
-              '--target', 'x86_64-pc-windows-msvc',
-              '--bundles', 'msi,nsis',
-              '--ci'
-            )
-
-            $hasUpdaterKey = -not [string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)
-            if (-not $hasUpdaterKey) {
-              Write-Host 'TAURI_SIGNING_PRIVATE_KEY not configured; disabling Tauri updater artifacts for Windows build.'
-              Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY -ErrorAction SilentlyContinue
-              Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD -ErrorAction SilentlyContinue
-              $noUpdaterOverlay = Join-Path $workTmp 'tauri.no-updater.json'
-              @{ bundle = @{ createUpdaterArtifacts = $false } } | ConvertTo-Json -Depth 4 | Set-Content -Path $noUpdaterOverlay -Encoding utf8
-              $tauriArgs += @('--config', $noUpdaterOverlay)
-            } else {
-              Write-Host 'TAURI_SIGNING_PRIVATE_KEY configured; enabling Windows NSIS updater signature (.sig).'
-            }
-
-            if (-not [string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_THUMBPRINT)) {
-              $signOverlay = Join-Path $workTmp 'tauri.winsign.json'
-              @{
-                bundle = @{
-                  windows = @{
-                    certificateThumbprint = $env:WINDOWS_CERT_THUMBPRINT
-                    digestAlgorithm = 'sha256'
-                    timestampUrl = 'http://timestamp.digicert.com'
-                  }
-                }
-              } | ConvertTo-Json -Depth 5 | Set-Content -Path $signOverlay -Encoding utf8
-              $tauriArgs += @('--config', $signOverlay)
-            } else {
-              Write-Host 'WINDOWS_CERTIFICATE_BASE64 not configured; building unsigned Windows installers...'
-            }
-
-            & pnpm @tauriArgs
-            if ($LASTEXITCODE -ne 0) {
-              throw "tauri build failed with exit code $LASTEXITCODE"
-            }
-
-            $msi = Get-ChildItem -Path 'target\x86_64-pc-windows-msvc\release\bundle\msi\*.msi' | Select-Object -First 1
-            $exe = Get-ChildItem -Path 'target\x86_64-pc-windows-msvc\release\bundle\nsis\*-setup.exe' | Select-Object -First 1
-            if (-not $msi) { throw 'Expected Windows .msi installer not found' }
-            if (-not $exe) { throw 'Expected Windows NSIS -setup.exe installer not found' }
-
-            Copy-Item -Force $msi.FullName ("dist-release\MM3A-Studio-$($env:TAG)-x64.msi")
-            Copy-Item -Force $exe.FullName ("dist-release\MM3A-Studio-$($env:TAG)-x64-setup.exe")
-
-            if ($hasUpdaterKey) {
-              $exeSigPath = "$($exe.FullName).sig"
-              if (-not (Test-Path -Path $exeSigPath -PathType Leaf)) {
-                throw "Expected Windows NSIS updater signature not found: $exeSigPath"
-              }
-              Copy-Item -Force $exeSigPath ("dist-release\MM3A-Studio-$($env:TAG)-x64-setup.exe.sig")
-            }
-          } finally {
-            Remove-Item -Recurse -Force -Path $workTmp -ErrorAction SilentlyContinue
-          }
+        run: node scripts/build_windows_release.mjs
 
       - name: Verify Windows production dist purity
         shell: pwsh
