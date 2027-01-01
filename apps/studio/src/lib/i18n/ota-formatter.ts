@@ -1,6 +1,24 @@
 import { FOT_CONSTANTS } from '../constants';
 import type { FotPrecheckErrorCode, OtaStatusNotice } from '../stores/ota.svelte';
+import type { FirmwareTrack } from '../types';
 import type { Messages } from './types';
+
+function isV2FirmwareTrack(track: FirmwareTrack | null | undefined): boolean {
+  return track === 'V2Lite' || track === 'V2Full' || track === 'V2Debug';
+}
+
+export function formatOtaCompletedBanner(
+  sourceTrack: FirmwareTrack | null | undefined,
+  m: Messages,
+): string {
+  if (sourceTrack === 'Stock125') {
+    return m.firmware.progress.completedFromStock125Banner;
+  }
+  if (isV2FirmwareTrack(sourceTrack)) {
+    return m.firmware.progress.completedFromV2Banner;
+  }
+  return m.firmware.progress.completedBanner;
+}
 
 export function formatFotPrecheckError(
   errorCode: FotPrecheckErrorCode,
@@ -80,6 +98,12 @@ export function formatOtaStatusNotice(
     case 'post_commit_hold_active':
       return m.firmware.statusNotices.postCommitHoldActive(notice.remainingSec);
     case 'ota_completed':
+      if (notice.sourceTrack === 'Stock125') {
+        return m.firmware.statusNotices.otaCompletedFromStock125(notice.target);
+      }
+      if (isV2FirmwareTrack(notice.sourceTrack)) {
+        return m.firmware.statusNotices.otaCompletedFromV2(notice.target);
+      }
       return m.firmware.statusNotices.otaCompleted(notice.target);
     case 'ota_failed':
       return m.firmware.statusNotices.otaFailed(notice.message);

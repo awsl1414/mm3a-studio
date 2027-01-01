@@ -35,7 +35,7 @@ use mm3a_protocol::constants::{
 };
 use mm3a_protocol::{
     ApoPeqDocument, AutoEqOptions, FilterType, FrPoint, PeqBand, ProtocolError, clamp_pre_gain_db,
-    format_apo_text, hid, parse_apo_peq_with_limit, solve_autoeq, solve_autoeq_with_target_points,
+    format_apo_text, hid, parse_apo_peq_all_enabled, solve_autoeq, solve_autoeq_with_target_points,
 };
 use serde_json::{Value, json};
 
@@ -277,22 +277,27 @@ pub fn import_apo_text_command(
     }
     let effective_limit = max_bands.clamp(1, PEQ_BAND_COUNT_MAX);
 
-    let doc = parse_apo_peq_with_limit(text, effective_limit).map_err(|err| match err {
-        ProtocolError::InvalidParameter {
-            field: "apo.bands",
-            reason,
-        } => CommandError::invalid_args(
-            reason,
+    let doc = parse_apo_peq_all_enabled(text).map_err(|err| {
+        CommandError::invalid_args(
+            err.to_string(),
+            Some(json!({ "reason": "apo_parse_error" })),
+        )
+    })?;
+
+    if doc.bands.len() > effective_limit {
+        return Err(CommandError::invalid_args(
+            format!(
+                "启用滤波器段数 {} 超过当前设备硬件上限 {effective_limit} 段（拒绝静默截断）",
+                doc.bands.len()
+            ),
             Some(json!({
                 "reason": "peq_band_count_invalid",
+                "actualCount": doc.bands.len(),
                 "expectedCount": effective_limit,
+                "maxBands": effective_limit,
             })),
-        ),
-        other => CommandError::invalid_args(
-            other.to_string(),
-            Some(json!({ "reason": "apo_parse_error" })),
-        ),
-    })?;
+        ));
+    }
 
     if doc.bands.is_empty() && doc.preamp_db.is_none() {
         return Err(CommandError::invalid_args(
@@ -659,20 +664,22 @@ pub fn format_acm_register_snapshot(
 ) -> I2cRegisterSnapshotDto {
     let bus_address = format!("0x{addr:02X}");
     let channel_label = if addr == ACM8625S_ADDR_MASTER_RIGHT {
-        "Right / Master".to_owned()
+        "右声道 · 主箱".to_owned()
     } else {
-        "Left / Slave".to_owned()
+        "左声道 · 副箱".to_owned()
     };
+    let page_hex = format!("0x{page:02X}");
     let reg_hex = format!("0x{reg:02X}");
     let value_hex = format!("0x{value:02X}");
     let decoded = if is_write {
-        format!("Written {value_hex} (Page 0x{page:02X})")
+        format!("已写入 {value_hex}（Page {page_hex} 偏移 {reg_hex}）")
     } else {
-        format!("Readback Page 0x{page:02X} {reg_hex}")
+        format!("实读 Page {page_hex} 偏移 {reg_hex}")
     };
     I2cRegisterSnapshotDto {
         bus_address,
         channel_label,
+        page_hex: Some(page_hex),
         reg_hex: reg_hex.clone(),
         name: format!("PAGE_{page:02X} / REG_{reg_hex}"),
         value_hex,
@@ -1901,7 +1908,7 @@ impl CommunityBridge {
             req.tag.trim().to_owned()
         };
         let summary = if req.summary.trim().is_empty() {
-            "MM3A Studio 8-band PEQ".to_owned()
+            format!("MM3A Studio {}-band PEQ", req.bands.len())
         } else {
             req.summary.trim().to_owned()
         };

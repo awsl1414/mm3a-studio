@@ -358,6 +358,45 @@ const fn default_true() -> bool {
     true
 }
 
+/// 依据当前应用版本决定是否默认接收 Pre-release（`0.x` 预发布阶段默认 `true`，`>= 1.0.0` 正式版默认 `false`）。
+pub fn default_include_prereleases_for_version(version: &str) -> bool {
+    let trimmed = version.trim().trim_start_matches(['v', 'V']);
+    let Some(major_str) = trimmed.split('.').next() else {
+        return true;
+    };
+    let Ok(major) = major_str.parse::<u64>() else {
+        return true;
+    };
+    major == 0 || trimmed.contains('-')
+}
+
+fn default_include_prereleases() -> bool {
+    default_include_prereleases_for_version(env!("CARGO_PKG_VERSION"))
+}
+
+/// 应用自升级偏好配置（跨端持久化，旧版偏好缺省字段向后兼容）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct AppUpdatePreferences {
+    #[serde(default = "default_true")]
+    pub auto_check_on_startup: bool,
+    #[serde(default = "default_include_prereleases")]
+    pub include_prereleases: bool,
+    #[serde(default)]
+    pub skipped_version: Option<String>,
+}
+
+impl Default for AppUpdatePreferences {
+    fn default() -> Self {
+        Self {
+            auto_check_on_startup: true,
+            include_prereleases: default_include_prereleases(),
+            skipped_version: None,
+        }
+    }
+}
+
 /// 系统通知分类开关配置（全默认开启，旧版偏好缺省字段向后兼容）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -446,6 +485,8 @@ pub struct StudioPreferences {
     pub glass_mode: GlassSurfaceMode,
     #[serde(default)]
     pub glass_intensity: GlassIntensity,
+    #[serde(default)]
+    pub app_update: AppUpdatePreferences,
 }
 
 impl Default for StudioPreferences {
@@ -468,6 +509,7 @@ impl Default for StudioPreferences {
             festive_easter_eggs_enabled: true,
             glass_mode: GlassSurfaceMode::Liquid,
             glass_intensity: GlassIntensity::Balanced,
+            app_update: AppUpdatePreferences::default(),
         }
     }
 }
@@ -815,5 +857,48 @@ mod tests {
         assert!(encoded.contains("\"glass_intensity\":\"subtle\""));
         let decoded: StudioPreferences = serde_json::from_str(&encoded).unwrap();
         assert_eq!(decoded, prefs);
+    }
+
+    #[test]
+    fn app_update_preferences_defaults_serialization_and_backward_compat() {
+        assert!(default_include_prereleases_for_version("0.1.0"));
+        assert!(default_include_prereleases_for_version("v0.9.3"));
+        assert!(default_include_prereleases_for_version("1.0.0-rc.1"));
+        assert!(!default_include_prereleases_for_version("1.0.0"));
+        assert!(!default_include_prereleases_for_version("v2.3.4"));
+
+        let defaults = AppUpdatePreferences::default();
+        assert!(defaults.auto_check_on_startup);
+        assert_eq!(
+            defaults.include_prereleases,
+            default_include_prereleases_for_version(env!("CARGO_PKG_VERSION"))
+        );
+        assert_eq!(defaults.skipped_version, None);
+
+        let partial: AppUpdatePreferences = serde_json::from_str("{}").unwrap();
+        assert_eq!(partial, defaults);
+
+        let custom = AppUpdatePreferences {
+            auto_check_on_startup: false,
+            include_prereleases: false,
+            skipped_version: Some("0.2.0".to_owned()),
+        };
+        let encoded = serde_json::to_string(&custom).unwrap();
+        assert!(encoded.contains("\"autoCheckOnStartup\":false"));
+        assert!(encoded.contains("\"includePrereleases\":false"));
+        assert!(encoded.contains("\"skippedVersion\":\"0.2.0\""));
+        let decoded: AppUpdatePreferences = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, custom);
+
+        // 旧版 StudioPreferences 缺少 app_update 时自动补全默认值
+        let legacy_json = r#"{
+            "theme": "sakura-sky",
+            "pure_monitor_mode": false,
+            "minimize_to_tray": true,
+            "launch_at_login": false,
+            "auto_reconnect_on_wake": true
+        }"#;
+        let parsed: StudioPreferences = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(parsed.app_update, AppUpdatePreferences::default());
     }
 }

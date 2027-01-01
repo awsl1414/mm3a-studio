@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use mm3a_core::{StudioPreferences, StudioTheme};
+use mm3a_core::{AppUpdatePreferences, StudioPreferences, StudioTheme};
 use serde_json::json;
 
 use crate::error::CommandError;
@@ -209,6 +209,55 @@ impl StudioState {
             snapshot,
             preferences: next_prefs,
             changed: true,
+            prev_launch_at_login,
+        })
+    }
+
+    /// 异步保存应用自升级偏好（归一化 `skippedVersion`，无变化时短路零写盘，严格锁外原子落盘）。
+    pub async fn set_app_update_preferences_with_change_async(
+        &self,
+        mut app_update: AppUpdatePreferences,
+    ) -> Result<PreferenceUpdateOutcome, CommandError> {
+        app_update.skipped_version = app_update.skipped_version.and_then(|raw| {
+            let trimmed = raw.trim().trim_start_matches(['v', 'V']);
+            if trimmed.is_empty() || trimmed.len() > 64 {
+                None
+            } else {
+                Some(trimmed.to_owned())
+            }
+        });
+        let _write_guard = self.pref_write_lock.lock().await;
+        let (next_prefs, prev_launch_at_login) = {
+            let guard = self.lock()?;
+            if guard.preferences.app_update == app_update {
+                return Ok(PreferenceUpdateOutcome {
+                    snapshot: guard.clone(),
+                    preferences: guard.preferences.clone(),
+                    changed: false,
+                    #[cfg(any(desktop, test))]
+                    prev_launch_at_login: guard.preferences.launch_at_login,
+                });
+            }
+            let mut prefs = guard.preferences.clone();
+            let prev_launch = prefs.launch_at_login;
+            prefs.app_update = app_update;
+            (prefs, prev_launch)
+        };
+        #[cfg(not(any(desktop, test)))]
+        let _ = prev_launch_at_login;
+        self.save_preferences_off_lock_async(next_prefs.to_studio_preferences())
+            .await?;
+        let snapshot = {
+            let mut guard = self.lock()?;
+            guard.preferences = next_prefs.clone();
+            guard.revision = guard.revision.saturating_add(1);
+            guard.clone()
+        };
+        Ok(PreferenceUpdateOutcome {
+            snapshot,
+            preferences: next_prefs,
+            changed: true,
+            #[cfg(any(desktop, test))]
             prev_launch_at_login,
         })
     }

@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FOT_CONSTANTS } from '../constants';
 import { enUS, zhCN } from '../i18n';
+import { formatOtaCompletedBanner, formatOtaStatusNotice } from '../i18n/ota-formatter';
 import { MockStudioTransport } from '../mock-transport';
 import { OTA_SAFETY_STEP_COUNT, OtaStore, precheckFotBuffer } from '../stores/ota.svelte';
+import type { FirmwareTrack } from '../types';
 
 function makeValidFotBuffer(): ArrayBuffer {
   const buf = new ArrayBuffer(FOT_CONSTANTS.EXPECTED_SIZE);
@@ -309,6 +311,73 @@ describe('OtaStore BLE FF15 安全清单与 .fot 门禁', () => {
     vi.advanceTimersByTime(5_500);
     expect(store.otaProgress.phase).toBe('completed');
     expect((await transport.getStudioSnapshot()).firmwareTrack).toBe('Stock125');
+
+    store.destroy();
+  });
+
+  it('按刷前源轨道分流升级完成指引：原厂 1.2.5 首刷提示长按旋钮 2–3 秒开机，v2 轨道提示约 6 秒自动重启', async () => {
+    vi.useFakeTimers();
+    let currentTrack: FirmwareTrack = 'Stock125';
+    const store = new OtaStore({
+      getSourceTrack: () => currentTrack,
+    });
+
+    // 1. 从官方 1.2.5 首刷 v2-full：刷前锁定 sourceTrack='Stock125'，即便刷后设备已切为 V2Full 仍显示长按旋钮 2–3 秒指引
+    const stockTransport = new MockStudioTransport('Stock125');
+    await store.buildOfflinePatch(stockTransport, 'v2-full', '/firmware/MM3A-1.2.5.fot', false);
+    for (let i = 0; i < OTA_SAFETY_STEP_COUNT; i++) {
+      store.toggleStep(i);
+    }
+    await store.startBleFf15Ota(stockTransport);
+    expect(store.sourceTrack).toBe('Stock125');
+    // 模拟设备重启后快照切到新轨道
+    currentTrack = 'V2Full';
+    vi.advanceTimersByTime(5_500);
+    expect(store.otaProgress.phase).toBe('completed');
+    const stockNotice = store.statusNotice;
+    expect(stockNotice).toEqual({
+      kind: 'ota_completed',
+      target: 'v2-full',
+      sourceTrack: 'Stock125',
+    });
+
+    const stockBannerZh = formatOtaCompletedBanner(store.sourceTrack, zhCN);
+    const stockBannerEn = formatOtaCompletedBanner(store.sourceTrack, enUS);
+    expect(stockBannerZh).toContain('长按音箱旋钮 2–3 秒');
+    expect(stockBannerEn).toContain('2-3 seconds');
+    if (stockNotice) {
+      const stockNoticeZh = formatOtaStatusNotice(stockNotice, zhCN, (n) => String(n));
+      expect(stockNoticeZh).toContain('2–3 秒');
+    }
+
+    // 2. 从已装 v2-full 回滚官方 1.2.5：刷前锁定 sourceTrack='V2Full'，完成后提示约 6 秒自动重启免按键
+    const v2Transport = new MockStudioTransport('V2Full');
+    store.selectRollbackStock125();
+    await store.inspectFotPath(v2Transport, '/firmware/MM3A-1.2.5.fot');
+    await store.startBleFf15Ota(v2Transport);
+    expect(store.sourceTrack).toBe('V2Full');
+    vi.advanceTimersByTime(5_500);
+    expect(store.otaProgress.phase).toBe('completed');
+    const v2Notice = store.statusNotice;
+    expect(v2Notice).toEqual({
+      kind: 'ota_completed',
+      target: 'stock-1.2.5',
+      sourceTrack: 'V2Full',
+    });
+
+    const v2BannerZh = formatOtaCompletedBanner(store.sourceTrack, zhCN);
+    const v2BannerEn = formatOtaCompletedBanner(store.sourceTrack, enUS);
+    expect(v2BannerZh).toContain('6 秒');
+    expect(v2BannerZh).toContain('无需按键');
+    expect(v2BannerEn).toContain('6 seconds');
+    if (v2Notice) {
+      const v2NoticeZh = formatOtaStatusNotice(v2Notice, zhCN, (n) => String(n));
+      expect(v2NoticeZh).toContain('6 秒');
+    }
+
+    // 3. 源轨道未知时安全回退通用完成文案
+    expect(formatOtaCompletedBanner(null, zhCN)).toBe(zhCN.firmware.progress.completedBanner);
+    expect(formatOtaCompletedBanner(null, enUS)).toBe(enUS.firmware.progress.completedBanner);
 
     store.destroy();
   });

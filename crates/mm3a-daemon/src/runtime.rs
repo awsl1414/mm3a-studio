@@ -591,7 +591,7 @@ impl DaemonRuntime {
             && self.controller.needs_capability_probe()
             && !self.is_ota_in_progress()
         {
-            let _ = self.controller.probe_capabilities().await;
+            let _ = self.controller.probe_capabilities_if_needed().await;
         }
         let caps = self.controller.capabilities();
         let devices = if has_hid || has_ble {
@@ -859,6 +859,8 @@ impl DaemonRuntime {
             bands: Vec<PeqBand>,
             #[serde(default = "default_sample_rate_hz")]
             sample_rate_hz: f64,
+            #[serde(default)]
+            pre_gain_db: Option<f32>,
             #[serde(default = "default_true")]
             persist: bool,
         }
@@ -868,7 +870,12 @@ impl DaemonRuntime {
         };
         match self
             .controller
-            .apply_peq_bands(&parsed.bands, parsed.sample_rate_hz, parsed.persist)
+            .apply_peq_bands_with_pre_gain(
+                &parsed.bands,
+                parsed.sample_rate_hz,
+                parsed.pre_gain_db,
+                parsed.persist,
+            )
             .await
         {
             Ok(headroom_db) => {
@@ -1768,8 +1775,11 @@ impl DaemonRuntime {
                 .flash_fot_ble(&fot_bytes, ctx, &cfg, Some(progress_tx))
                 .await;
             if outcome.is_ok() {
-                // OTA 刷写完成后设备即将重启至新固件轨道，显式卸载旧 BLE 句柄触发重连复探。
-                controller.detach_ble().await;
+                // OTA 刷写完成后设备即将重启至新固件轨道，显式断开并卸载旧 BLE 句柄触发干净重连复探。
+                controller.disconnect_ble().await;
+            } else {
+                // 若 OTA 因 BLE 写入超时或链路断连失败，立即清理失效句柄以解除占用并允许重连。
+                let _ = controller.prune_disconnected_ble().await;
             }
             let mut st = ota_status
                 .lock()
@@ -2186,16 +2196,32 @@ pub fn map_core_error(err: CoreError) -> RpcErrorObject {
             feature,
             required,
             current,
-        } => RpcErrorObject {
-            code: RpcErrorCode::UnsupportedCapability,
-            message,
-            recoverable: true,
-            details: Some(json!({
-                "feature": feature,
-                "requiredTrack": required,
-                "currentTrack": current,
-            })),
-        },
+        } => {
+            if feature == "hid_debug_only" {
+                RpcErrorObject {
+                    code: RpcErrorCode::UnsupportedCapability,
+                    message,
+                    recoverable: true,
+                    details: Some(json!({
+                        "reason": "hid_debug_requires_usb",
+                        "feature": "debug_ram_snapshot",
+                        "requiredTrack": required,
+                        "currentTrack": current,
+                    })),
+                }
+            } else {
+                RpcErrorObject {
+                    code: RpcErrorCode::UnsupportedCapability,
+                    message,
+                    recoverable: true,
+                    details: Some(json!({
+                        "feature": feature,
+                        "requiredTrack": required,
+                        "currentTrack": current,
+                    })),
+                }
+            }
+        }
         CoreError::InvalidPeqBandCount { expected, actual } => RpcErrorObject {
             code: RpcErrorCode::InvalidArgs,
             message,

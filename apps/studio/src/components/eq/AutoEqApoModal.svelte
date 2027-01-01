@@ -10,6 +10,7 @@ import {
   Wand2,
   X,
 } from '@lucide/svelte';
+import { tick } from 'svelte';
 import {
   AUTOEQ_LIMITS,
   AUTOEQ_TARGET_CURVES,
@@ -68,6 +69,7 @@ let activeTab = $state<'autoeq' | 'apo'>('autoeq');
 
 // AutoEQ 状态
 let frFileInput: HTMLInputElement | null = $state(null);
+let autoEqResultEl: HTMLDivElement | null = $state(null);
 let autoEqMeasurementText = $state('');
 let autoEqTargetCurve = $state<AutoEqTargetCurve>('monitor');
 let autoEqFreqRange = $state<AutoEqFreqRangeId>('full');
@@ -91,64 +93,48 @@ let modalError = $state<CommandError | null>(null);
 let hardwareBandLimit = $derived(eqWorkbenchStore.hardwareBandLimit);
 
 $effect(() => {
-  if (open) {
-    activeTab = initialTab;
-    modalError = null;
-    const preferred = MM3A_BAND_COUNT_PRESETS.reduce<Mm3aBandCountPresetId>(
-      (best, preset) =>
-        preset.count <= hardwareBandLimit && preset.count <= eqWorkbenchStore.bands.length
-          ? preset.count
-          : best,
-      PEQ_LIMITS.BAND_COUNT,
-    );
-    autoEqBandCount = preferred;
-  }
+  if (!open) return;
+  activeTab = initialTab;
+  modalError = null;
+  autoEqBandCount = MM3A_BAND_COUNT_PRESETS.reduce<Mm3aBandCountPresetId>(
+    (best, p) =>
+      p.count <= hardwareBandLimit && p.count <= eqWorkbenchStore.bands.length ? p.count : best,
+    PEQ_LIMITS.BAND_COUNT,
+  );
 });
 
 $effect(() => {
-  if (autoEqBandCount > hardwareBandLimit) {
-    autoEqBandCount = PEQ_LIMITS.BAND_COUNT;
-  }
+  if (autoEqBandCount > hardwareBandLimit) autoEqBandCount = PEQ_LIMITS.BAND_COUNT;
 });
 
-$effect(() => {
-  return () => {
-    if (apoCopyTimer) {
-      clearTimeout(apoCopyTimer);
-      apoCopyTimer = null;
-    }
-  };
+$effect(() => () => {
+  if (apoCopyTimer) clearTimeout(apoCopyTimer);
+  apoCopyTimer = null;
 });
 
 // 大体积 FR CSV（> 16 KB）采用 180 ms 防抖 + Web Worker + 请求序号防乱序解析，避免输入期主线程阻塞
 $effect(() => {
   const text = autoEqMeasurementText;
   const seq = ++frParseRequestSeq;
-
   if (!text.trim()) {
     parsedMeasurementCount = 0;
     return;
   }
-
   if (text.length <= WORKER_FR_PARSE_THRESHOLD_BYTES) {
     parsedMeasurementCount = parseFrequencyResponseText(text).length;
     return;
   }
-
   const controller = new AbortController();
   const timer = setTimeout(() => {
     void acousticDspClient
       .parseFrequencyResponse(text, { signal: controller.signal })
       .then((res) => {
-        if (seq === frParseRequestSeq) {
-          parsedMeasurementCount = res.count;
-        }
+        if (seq === frParseRequestSeq) parsedMeasurementCount = res.count;
       })
       .catch(() => {
-        // 过期请求被新输入主动取消时忽略，由最新一次解析结果覆盖
+        // 过期请求被新输入主动取消时忽略
       });
   }, FR_PARSE_DEBOUNCE_MS);
-
   return () => {
     clearTimeout(timer);
     controller.abort();
@@ -203,26 +189,21 @@ async function handleSolveAutoEq(): Promise<void> {
   autoEqSolving = true;
   modalError = null;
   try {
-    const customPoints =
-      useWorkbenchTarget && eqWorkbenchStore.activeTargetPoints
-        ? eqWorkbenchStore.activeTargetPoints
-        : null;
-    const rangeBounds = FREQ_RANGE_BOUNDS[autoEqFreqRange];
     const solveRequest: AutoEqSolveRequest & { bandCount: number } = {
       measurementText: autoEqMeasurementText,
       targetCurve: autoEqTargetCurve,
       maxBoostDb: autoEqMaxBoostDb,
       sampleRateHz: deviceStore.snapshot.stream.sampleRateHz,
-      customTargetPoints: customPoints,
+      customTargetPoints: useWorkbenchTarget ? eqWorkbenchStore.activeTargetPoints : null,
       bandCount: Math.min(autoEqBandCount, hardwareBandLimit),
-      ...rangeBounds,
+      ...FREQ_RANGE_BOUNDS[autoEqFreqRange],
     };
     const result = await deviceStore.solveAutoEq(solveRequest);
     if (result) {
       autoEqSolution = result;
-    } else if (deviceStore.lastError) {
-      modalError = deviceStore.lastError;
-    }
+      await tick();
+      autoEqResultEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    } else if (deviceStore.lastError) modalError = deviceStore.lastError;
   } finally {
     autoEqSolving = false;
   }
@@ -238,14 +219,15 @@ function loadAutoEqIntoWorkbench(): void {
   onOpenChange(false);
 }
 
-async function handleApplyAutoEq(): Promise<void> {
-  if (!autoEqSolution || !deviceStore.canEditPeq) return;
+async function applyToHardwareAndClose(
+  op: () => Promise<boolean>,
+  fallbackMessage: string,
+): Promise<void> {
   modalError = null;
-  const ok = await deviceStore.applyAutoEqSolution(autoEqSolution);
-  if (!ok) {
+  if (!(await op())) {
     modalError = deviceStore.lastError ?? {
       code: 'INTERNAL_ERROR',
-      message: 'Failed to apply AutoEQ solution',
+      message: fallbackMessage,
       recoverable: true,
     };
     return;
@@ -258,14 +240,20 @@ async function handleApplyAutoEq(): Promise<void> {
   onOpenChange(false);
 }
 
+async function handleApplyAutoEq(): Promise<void> {
+  if (!autoEqSolution || !deviceStore.canWritePeqHardware) return;
+  const sol = autoEqSolution;
+  await applyToHardwareAndClose(
+    () => deviceStore.applyAutoEqSolution(sol),
+    'Failed to apply AutoEQ solution',
+  );
+}
+
 async function handleImportApo(): Promise<void> {
   modalError = null;
   const result = await deviceStore.importApoText(apoText);
-  if (result) {
-    apoPreview = result;
-  } else if (deviceStore.lastError) {
-    modalError = deviceStore.lastError;
-  }
+  if (result) apoPreview = result;
+  else if (deviceStore.lastError) modalError = deviceStore.lastError;
 }
 
 function loadApoIntoWorkbench(): void {
@@ -275,30 +263,29 @@ function loadApoIntoWorkbench(): void {
 }
 
 async function handleApplyApoPreview(): Promise<void> {
-  if (!apoPreview || !deviceStore.canEditPeq) return;
-  modalError = null;
+  if (!apoPreview || !deviceStore.canWritePeqHardware) return;
+  const preview = apoPreview;
   const persist = deviceStore.getSwitchPersistenceMode('peq_profile') === 'persistent';
-  const ok = await deviceStore.applyPeqBands(apoPreview.bands, apoPreview.safePreGainDb, persist);
-  if (!ok) {
-    modalError = deviceStore.lastError ?? {
-      code: 'INTERNAL_ERROR',
-      message: 'Failed to apply APO preview',
-      recoverable: true,
-    };
-    return;
-  }
-  eqWorkbenchStore.syncFromDevice(
-    deviceStore.snapshot.peqBands,
-    deviceStore.snapshot.preGainDb,
-    true,
+  await applyToHardwareAndClose(
+    () => deviceStore.applyPeqBands(preview.bands, preview.safePreGainDb, persist),
+    'Failed to apply APO preview',
   );
-  onOpenChange(false);
 }
 
-function handleExportApo(): void {
-  apoText = serializeBandsToApoText(eqWorkbenchStore.bands, eqWorkbenchStore.preGainDb);
+async function handleExportApo(): Promise<void> {
   apoPreview = null;
   modalError = null;
+  const payload = eqWorkbenchStore.buildHardwarePayload();
+  const exported = await deviceStore.exportApoText(payload.bands, payload.preGainDb);
+  if (exported !== null) {
+    apoText = exported;
+    return;
+  }
+  if (deviceStore.isPreviewMode) {
+    apoText = serializeBandsToApoText(eqWorkbenchStore.bands, eqWorkbenchStore.preGainDb);
+  } else if (deviceStore.lastError) {
+    modalError = deviceStore.lastError;
+  }
 }
 
 async function handleCopyApoText(): Promise<void> {
@@ -438,62 +425,121 @@ async function handleCopyApoText(): Promise<void> {
           <span class="pt-1 text-xs whitespace-nowrap text-studio-muted">
             {m.eq.autoeq.targetCurveLabel}{m.eq.autoeq.labelColon}
           </span>
-          <LiquidGlassSegment
-            items={targetCurveItems}
-            value={activeTargetCurveOption}
-            layout="wrap"
-            role="radiogroup"
-            ariaLabel={m.eq.autoeq.targetCurveLabel}
-            slotName="autoeq-target-curves"
-            accent={useWorkbenchTarget ? 'emerald' : 'amber'}
-            trackClass="rounded-[var(--studio-radius-control)] p-0.5"
-            itemClass="flex items-center justify-center rounded-[var(--studio-radius-control)] px-2.5 py-1 text-[11px] font-medium"
-            onChange={(next) => {
-              if (next === '__workbench__') {
-                useWorkbenchTarget = true;
-              } else {
-                autoEqTargetCurve = next;
-                useWorkbenchTarget = false;
-              }
-            }}
-          >
-            {#snippet item({ item: entry, active })}
-              <span
-                class={active
-                  ? entry.id === '__workbench__'
-                    ? 'text-accent-emerald'
-                    : 'text-accent-amber'
-                  : 'text-studio-muted'}
-              >
-                {entry.id === '__workbench__'
-                  ? m.eq.autoeq.workbenchTargetLabel
-                  : m.eq.autoeq.targetCurves[entry.id]}
-              </span>
-            {/snippet}
-          </LiquidGlassSegment>
+          {#if deviceStore.extendedPlatform.formFactor === 'mobile'}
+            <div
+              role="radiogroup"
+              aria-label={m.eq.autoeq.targetCurveLabel}
+              class="flex flex-wrap gap-1.5"
+            >
+              {#each targetCurveItems as entry (entry.id)}
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={activeTargetCurveOption === entry.id}
+                  onclick={() => {
+                    if (entry.id === '__workbench__') {
+                      useWorkbenchTarget = true;
+                    } else {
+                      autoEqTargetCurve = entry.id;
+                      useWorkbenchTarget = false;
+                    }
+                  }}
+                  class={`studio-focus-ring rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                    activeTargetCurveOption === entry.id
+                      ? entry.id === '__workbench__'
+                        ? 'border-accent-emerald/60 bg-accent-emerald/16 text-accent-emerald'
+                        : 'border-accent-amber/60 bg-accent-amber/16 text-accent-amber'
+                      : 'border-[var(--studio-card-border-soft)] bg-studio-surface text-studio-muted'
+                  }`}
+                >
+                  {entry.id === '__workbench__'
+                    ? m.eq.autoeq.workbenchTargetLabel
+                    : m.eq.autoeq.targetCurves[entry.id]}
+                </button>
+              {/each}
+            </div>
+          {:else}
+            <LiquidGlassSegment
+              items={targetCurveItems}
+              value={activeTargetCurveOption}
+              layout="wrap"
+              role="radiogroup"
+              ariaLabel={m.eq.autoeq.targetCurveLabel}
+              slotName="autoeq-target-curves"
+              accent={useWorkbenchTarget ? 'emerald' : 'amber'}
+              trackClass="rounded-[var(--studio-radius-control)] p-0.5"
+              itemClass="flex items-center justify-center rounded-[var(--studio-radius-control)] px-2.5 py-1 text-[11px] font-medium"
+              onChange={(next) => {
+                if (next === '__workbench__') {
+                  useWorkbenchTarget = true;
+                } else {
+                  autoEqTargetCurve = next;
+                  useWorkbenchTarget = false;
+                }
+              }}
+            >
+              {#snippet item({ item: entry, active })}
+                <span
+                  class={active
+                    ? entry.id === '__workbench__'
+                      ? 'text-accent-emerald'
+                      : 'text-accent-amber'
+                    : 'text-studio-muted'}
+                >
+                  {entry.id === '__workbench__'
+                    ? m.eq.autoeq.workbenchTargetLabel
+                    : m.eq.autoeq.targetCurves[entry.id]}
+                </span>
+              {/snippet}
+            </LiquidGlassSegment>
+          {/if}
 
           <!-- 拟合频段区间选择器（透传 minFreqHz / maxFreqHz 至 solveAutoEq） -->
           <span class="pt-1 text-xs whitespace-nowrap text-studio-muted">
             {m.eq.autoeq.freqRangeLabel}{m.eq.autoeq.labelColon}
           </span>
-          <LiquidGlassSegment
-            items={FREQ_RANGE_ITEMS}
-            value={autoEqFreqRange}
-            layout="wrap"
-            role="radiogroup"
-            ariaLabel={m.eq.autoeq.freqRangeLabel}
-            slotName="autoeq-freq-range"
-            accent="cyan"
-            trackClass="rounded-[var(--studio-radius-control)] p-0.5"
-            itemClass="flex items-center justify-center rounded-[var(--studio-radius-control)] px-2.5 py-1 text-[11px] font-medium"
-            onChange={(next) => (autoEqFreqRange = next)}
-          >
-            {#snippet item({ item: entry, active })}
-              <span class={active ? 'text-accent-cyan' : 'text-studio-muted'}>
-                {getFreqRangeLabel(entry.id)}
-              </span>
-            {/snippet}
-          </LiquidGlassSegment>
+          {#if deviceStore.extendedPlatform.formFactor === 'mobile'}
+            <div
+              role="radiogroup"
+              aria-label={m.eq.autoeq.freqRangeLabel}
+              class="flex flex-wrap gap-1.5"
+            >
+              {#each FREQ_RANGE_ITEMS as entry (entry.id)}
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={autoEqFreqRange === entry.id}
+                  onclick={() => (autoEqFreqRange = entry.id)}
+                  class={`studio-focus-ring rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                    autoEqFreqRange === entry.id
+                      ? 'border-accent-cyan/60 bg-accent-cyan/16 text-accent-cyan'
+                      : 'border-[var(--studio-card-border-soft)] bg-studio-surface text-studio-muted'
+                  }`}
+                >
+                  {getFreqRangeLabel(entry.id)}
+                </button>
+              {/each}
+            </div>
+          {:else}
+            <LiquidGlassSegment
+              items={FREQ_RANGE_ITEMS}
+              value={autoEqFreqRange}
+              layout="wrap"
+              role="radiogroup"
+              ariaLabel={m.eq.autoeq.freqRangeLabel}
+              slotName="autoeq-freq-range"
+              accent="cyan"
+              trackClass="rounded-[var(--studio-radius-control)] p-0.5"
+              itemClass="flex items-center justify-center rounded-[var(--studio-radius-control)] px-2.5 py-1 text-[11px] font-medium"
+              onChange={(next) => (autoEqFreqRange = next)}
+            >
+              {#snippet item({ item: entry, active })}
+                <span class={active ? 'text-accent-cyan' : 'text-studio-muted'}>
+                  {getFreqRangeLabel(entry.id)}
+                </span>
+              {/snippet}
+            </LiquidGlassSegment>
+          {/if}
 
           <!-- 求解目标段数选择器（按当前硬件段数上限 8 / 18 动态开放） -->
           <span class="pt-1 text-xs whitespace-nowrap text-studio-muted">
@@ -555,15 +601,37 @@ async function handleCopyApoText(): Promise<void> {
       </div>
 
       {#if autoEqSolution}
-        <div class="space-y-2 rounded-[var(--studio-radius-inner)] border border-accent-emerald/45 bg-accent-emerald/10 p-3 text-xs">
-          <p class="font-mono text-accent-emerald tabular-nums">
-            {m.eq.autoeq.rmsComparison(
-              autoEqSolution.rmsErrorBeforeDb.toFixed(2),
-              autoEqSolution.rmsErrorAfterDb.toFixed(2),
-              autoEqSolution.recommendedPreGainDb.toFixed(1),
-              autoEqSolution.pointCount,
-            )}
-          </p>
+        <div
+          bind:this={autoEqResultEl}
+          data-testid="autoeq-solution-summary"
+          class="space-y-2 rounded-[var(--studio-radius-inner)] border border-accent-emerald/45 bg-accent-emerald/10 p-3 text-xs"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <p class="font-mono text-accent-emerald tabular-nums">
+              {m.eq.autoeq.rmsComparison(
+                autoEqSolution.rmsErrorBeforeDb.toFixed(2),
+                autoEqSolution.rmsErrorAfterDb.toFixed(2),
+                autoEqSolution.recommendedPreGainDb.toFixed(1),
+                autoEqSolution.pointCount,
+              )}
+            </p>
+            <span
+              data-testid="autoeq-fit-quality-badge"
+              class={`inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10.5px] font-semibold ${
+                autoEqSolution.rmsErrorAfterDb < 0.5
+                  ? 'border-accent-emerald/55 bg-accent-emerald/16 text-accent-emerald'
+                  : autoEqSolution.rmsErrorAfterDb < 1.5
+                    ? 'border-accent-cyan/55 bg-accent-cyan/14 text-accent-cyan'
+                    : 'border-accent-amber/55 bg-accent-amber/14 text-accent-amber'
+              }`}
+            >
+              {autoEqSolution.rmsErrorAfterDb < 0.5
+                ? m.eq.autoeq.qualityExcellent
+                : autoEqSolution.rmsErrorAfterDb < 1.5
+                  ? m.eq.autoeq.qualityGood
+                  : m.eq.autoeq.qualityFair}
+            </span>
+          </div>
           <MiniCurveSparkline
             bands={autoEqSolution.bands}
             preGainDb={autoEqSolution.recommendedPreGainDb}
@@ -581,7 +649,7 @@ async function handleCopyApoText(): Promise<void> {
             </button>
             <button
               type="button"
-              disabled={!deviceStore.canEditPeq}
+              disabled={!deviceStore.canWritePeqHardware}
               onclick={() => void handleApplyAutoEq()}
               class="studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-full border border-transparent bg-accent-emerald px-3.5 py-1.5 text-xs font-semibold text-studio-on-accent transition-opacity hover:opacity-90"
             >
@@ -591,18 +659,6 @@ async function handleCopyApoText(): Promise<void> {
           </div>
         </div>
       {/if}
-
-      <div class="flex justify-end">
-        <button
-          type="button"
-          disabled={autoEqSolving || !autoEqMeasurementText.trim()}
-          onclick={() => void handleSolveAutoEq()}
-          class="studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-full border border-transparent bg-accent-amber px-4 py-2 text-xs font-semibold text-studio-on-accent transition-opacity hover:opacity-90"
-        >
-          <Wand2 class="h-3.5 w-3.5" />
-          <span>{autoEqSolving ? m.eq.autoeq.solvingButton : m.eq.autoeq.solveButton}</span>
-        </button>
-      </div>
     </div>
   {:else}
     <div class="space-y-3">
@@ -620,7 +676,7 @@ async function handleCopyApoText(): Promise<void> {
           </button>
           <button
             type="button"
-            onclick={handleExportApo}
+            onclick={() => void handleExportApo()}
             class="inline-flex items-center gap-1 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3 py-1 text-[11px] font-medium text-studio-ink transition-colors hover:bg-studio-elevated"
           >
             <FileDown class="h-3.5 w-3.5 text-accent-cyan" />
@@ -685,7 +741,7 @@ async function handleCopyApoText(): Promise<void> {
             </button>
             <button
               type="button"
-              disabled={!deviceStore.canEditPeq}
+              disabled={!deviceStore.canWritePeqHardware}
               onclick={() => void handleApplyApoPreview()}
               class="studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-full border border-transparent bg-accent-cyan px-3.5 py-1.5 text-xs font-semibold text-studio-on-accent transition-opacity hover:opacity-90"
             >
@@ -695,18 +751,30 @@ async function handleCopyApoText(): Promise<void> {
           </div>
         </div>
       {/if}
-
-      <div class="flex justify-end">
-        <button
-          type="button"
-          disabled={!apoText.trim()}
-          onclick={() => void handleImportApo()}
-          class="studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-full border border-transparent bg-accent-amber px-4 py-2 text-xs font-semibold text-studio-on-accent transition-opacity hover:opacity-90"
-        >
-          <FileUp class="h-3.5 w-3.5" />
-          <span>{m.eq.apo.importButton}</span>
-        </button>
-      </div>
     </div>
   {/if}
+
+  {#snippet footer()}
+    {#if activeTab === 'autoeq'}
+      <button
+        type="button"
+        disabled={autoEqSolving || !autoEqMeasurementText.trim()}
+        onclick={() => void handleSolveAutoEq()}
+        class="studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-full border border-transparent bg-accent-amber px-4 py-2 text-xs font-semibold text-studio-on-accent transition-opacity hover:opacity-90"
+      >
+        <Wand2 class="h-3.5 w-3.5" />
+        <span>{autoEqSolving ? m.eq.autoeq.solvingButton : m.eq.autoeq.solveButton}</span>
+      </button>
+    {:else}
+      <button
+        type="button"
+        disabled={!apoText.trim()}
+        onclick={() => void handleImportApo()}
+        class="studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-full border border-transparent bg-accent-amber px-4 py-2 text-xs font-semibold text-studio-on-accent transition-opacity hover:opacity-90"
+      >
+        <FileUp class="h-3.5 w-3.5" />
+        <span>{m.eq.apo.importButton}</span>
+      </button>
+    {/if}
+  {/snippet}
 </AppModal>

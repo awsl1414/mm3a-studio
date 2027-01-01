@@ -8,7 +8,7 @@ use mm3a_protocol::constants::{
     GAIA_OP_CODE_MASK, GAIA_OP_ERROR_BIT, GAIA_PDU_HEADER_LEN, HID_OP_READ, HID_OP_WRITE,
     HID_REPORT_ID, HID_REPORT_LEN, HID_STALE_DRAIN_LIMIT,
 };
-use mm3a_protocol::{GaiaFeature, gaia_ops};
+use mm3a_protocol::{GaiaFeature, InputSource, gaia_ops};
 use mm3a_transport::{
     ActivationFence, BleTransport, HidTransport, IdentityRejection, TransportError,
 };
@@ -19,6 +19,8 @@ use crate::error::CoreError;
 
 /// 单次 HID 读默认超时（ms）。
 pub const DEFAULT_HID_READ_TIMEOUT_MS: u64 = 250;
+/// 触发双片 `ACM8625S` I2C 重初始化（1,845 对寄存器写入）的 USB HID 指令读回超时（ms，实机常超 250 ms）。
+pub const DEFAULT_HID_I2C_REINIT_TIMEOUT_MS: u64 = 1_500;
 /// 触发双片 `ACM8625S` I2C 重初始化（1,845 对寄存器写入）的 BLE GAIA 指令专用超时（ms）。
 pub const DEFAULT_BLE_I2C_REINIT_TIMEOUT_MS: u64 = 2_500;
 /// 连续查询指令默认间隔（ms）。
@@ -27,8 +29,12 @@ pub const DEFAULT_QUERY_GAP_MS: u64 = 50;
 pub const DEFAULT_PEQ_BAND_DELAY_MS: u64 = 25;
 /// 切换 `EQ_ACTIVE` 预设后默认稳定等待时长（ms）。
 pub const DEFAULT_EQ_PRESET_SETTLE_MS: u64 = 150;
-/// 连续 BLE `GAIA F23` 输入源切换间的最小硬件稳定冷却间隔（ms），避免背靠背 `func_switch` 饿死或拉断 BLE 链路。
-pub const DEFAULT_INPUT_SWITCH_SETTLE_MS: u64 = 400;
+/// 连续 BLE `GAIA F23` 输入源切换间的默认最小硬件稳定冷却间隔（ms），匹配真实固件 `cm_sync + mp3_res_play + 1845 I2C` 窗口。
+pub const DEFAULT_INPUT_SWITCH_SETTLE_MS: u64 = 900;
+/// 切回蓝牙（`MODE 4`）后的硬件稳定冷却间隔（ms，额外覆盖 Classic BT 重连提示音窗口）。
+pub const DEFAULT_BT_INPUT_SWITCH_SETTLE_MS: u64 = 1_150;
+/// 切至非蓝牙源（USB/AUX/OPT/COAX）后的硬件稳定冷却间隔（ms）。
+pub const DEFAULT_NON_BT_INPUT_SWITCH_SETTLE_MS: u64 = 850;
 /// 触发 `HID 0x01` Flash 提交后默认稳定等待时长（ms）。
 pub const DEFAULT_FLASH_COMMIT_SETTLE_MS: u64 = 200;
 /// 设备打开或系统唤醒后默认稳定等待时长（ms）。
@@ -37,6 +43,8 @@ pub const DEFAULT_OPEN_OR_WAKE_SETTLE_MS: u64 = 1_000;
 pub const STOCK_PRE_GAIN_MIN_INTERVAL_MS: u64 = 500;
 /// 用户实时交互写入后，后台 3 秒轮询自动退避让路的静默窗口（ms）。
 pub const DEFAULT_USER_OP_BACKOFF_MS: u64 = 1_500;
+/// 切源完成后的后台轮询静默保护窗（ms，防止后台快照/VU 刷新打满固件 4 槽 BLE RX 队列）。
+pub const DEFAULT_INPUT_SWITCH_POLL_QUIET_MS: u64 = 2_200;
 /// 离线单测模式下的 HID 读超时（ms）。
 const TEST_HID_READ_TIMEOUT_MS: u64 = 50;
 
@@ -108,11 +116,20 @@ impl UserOpBackoff {
 }
 
 static GLOBAL_USER_OP_BACKOFF: UserOpBackoff = UserOpBackoff::new();
+static GLOBAL_INPUT_SWITCH_BACKOFF: UserOpBackoff = UserOpBackoff::new();
 
 /// 记录一次进程级用户交互写入，令后台 3 秒轮询在 1.5 秒内自动退避。
 #[inline]
 pub fn record_user_control_op() {
     GLOBAL_USER_OP_BACKOFF.record_now();
+}
+
+/// 记录一次输入源切换操作，激活 `>= 2,000 ms` 的切源后后台轮询静默保护窗。
+#[inline]
+pub fn record_input_switch_op() {
+    let now = current_unix_ms();
+    GLOBAL_USER_OP_BACKOFF.record_at(now);
+    GLOBAL_INPUT_SWITCH_BACKOFF.record_at(now);
 }
 
 /// 读取最近一次用户控制写入的毫秒时间戳。
@@ -121,10 +138,17 @@ pub fn last_user_control_op_ms() -> u64 {
     GLOBAL_USER_OP_BACKOFF.last_user_op_ms()
 }
 
-/// 判断后台 3 秒轮询当前是否应因最近 1,500 ms 内的用户控制写入而退避让路。
+/// 判断后台 3 秒轮询当前是否应因最近用户控制写入或切源保护窗而退避让路。
 #[inline]
 pub fn should_backoff_background_poll() -> bool {
     GLOBAL_USER_OP_BACKOFF.should_backoff(DEFAULT_USER_OP_BACKOFF_MS)
+        || GLOBAL_INPUT_SWITCH_BACKOFF.should_backoff(DEFAULT_INPUT_SWITCH_POLL_QUIET_MS)
+}
+
+/// 判断当前是否处于切源后的后台轮询静默保护窗内（`>= 2,000 ms`）。
+#[inline]
+pub fn should_backoff_input_switch_poll() -> bool {
+    GLOBAL_INPUT_SWITCH_BACKOFF.should_backoff(DEFAULT_INPUT_SWITCH_POLL_QUIET_MS)
 }
 
 /// 按自定义窗口判断后台轮询是否应退避让路。
@@ -138,6 +162,8 @@ pub fn should_backoff_background_poll_within(window_ms: u64) -> bool {
 pub struct ControllerTiming {
     /// 单次 HID 读超时（默认 `250 ms`）。
     pub hid_read_timeout_ms: u64,
+    /// 触发双 `ACM8625S` I2C 重初始化的 USB HID 指令读回超时（默认 `1_500 ms`）。
+    pub hid_i2c_reinit_timeout_ms: u64,
     /// 触发双 `ACM8625S` I2C 重初始化的 BLE GAIA 指令超时（默认 `2_500 ms`）。
     pub ble_i2c_reinit_timeout_ms: u64,
     /// 连续查询指令间隔（默认 `50 ms`）。
@@ -146,7 +172,7 @@ pub struct ControllerTiming {
     pub peq_band_delay_ms: u64,
     /// 切换 `EQ_ACTIVE` 预设后稳定等待时长（默认 `150 ms`）。
     pub eq_preset_settle_ms: u64,
-    /// 连续 BLE `GAIA F23` 输入源切换间的最小硬件冷却间隔（默认 `400 ms`）。
+    /// 连续 BLE `GAIA F23` 输入源切换间的最小硬件冷却间隔（默认 `900 ms`）。
     pub input_switch_settle_ms: u64,
     /// 触发 `HID 0x01` Flash 提交后稳定等待时长（默认 `200 ms`）。
     pub flash_commit_settle_ms: u64,
@@ -160,6 +186,7 @@ impl Default for ControllerTiming {
     fn default() -> Self {
         Self {
             hid_read_timeout_ms: DEFAULT_HID_READ_TIMEOUT_MS,
+            hid_i2c_reinit_timeout_ms: DEFAULT_HID_I2C_REINIT_TIMEOUT_MS,
             ble_i2c_reinit_timeout_ms: DEFAULT_BLE_I2C_REINIT_TIMEOUT_MS,
             query_gap_ms: DEFAULT_QUERY_GAP_MS,
             peq_band_delay_ms: DEFAULT_PEQ_BAND_DELAY_MS,
@@ -177,6 +204,7 @@ impl ControllerTiming {
     pub const fn fast_for_tests() -> Self {
         Self {
             hid_read_timeout_ms: TEST_HID_READ_TIMEOUT_MS,
+            hid_i2c_reinit_timeout_ms: TEST_HID_READ_TIMEOUT_MS,
             ble_i2c_reinit_timeout_ms: TEST_HID_READ_TIMEOUT_MS,
             query_gap_ms: 0,
             peq_band_delay_ms: 0,
@@ -195,6 +223,9 @@ pub(crate) struct SessionState {
     pub ble: Option<Arc<dyn BleTransport>>,
     pub last_stock_pre_gain_write: Option<Instant>,
     pub last_ble_input_switch_at: Option<Instant>,
+    pub last_ble_input_switch_target: Option<InputSource>,
+    /// 本连接代际内是否已确认固件 RAM `V2_FLAG_USB_KEEPALIVE` 处于激活态（建链/断连/重启后清零）。
+    pub usb_keepalive_ram_armed: bool,
     pub multipoint_labs_enabled: bool,
     pub ldac_enabled: Option<bool>,
 }
@@ -220,6 +251,8 @@ impl SessionManager {
                 ble,
                 last_stock_pre_gain_write: None,
                 last_ble_input_switch_at: None,
+                last_ble_input_switch_target: None,
+                usb_keepalive_ram_armed: false,
                 multipoint_labs_enabled: false,
                 ldac_enabled: None,
             }),
@@ -297,11 +330,22 @@ pub(crate) async fn hid_exchange_locked(
     if let Some(buf) = reply {
         let expected_cmd = request[2];
         if buf[0] == HID_REPORT_ID && buf[1] == HID_OP_READ && buf[2] != expected_cmd {
+            tracing::warn!(
+                expected = format_args!("0x{expected_cmd:02X}"),
+                actual = format_args!("0x{:02X}", buf[2]),
+                "检测到 USB HID 命令串包"
+            );
             return Err(CoreError::HidCommandCollision {
                 expected: expected_cmd,
                 actual: buf[2],
             });
         }
+    } else {
+        tracing::debug!(
+            cmd = format_args!("0x{:02X}", request[2]),
+            timeout_ms,
+            "USB HID 读回超时"
+        );
     }
     Ok(reply)
 }
@@ -398,12 +442,24 @@ pub(crate) async fn ble_gaia_exchange_locked(
         };
 
         let Some(rsp) = ble.read_gaia_notification(wait_ms).await? else {
+            tracing::debug!(
+                feature = format_args!("0x{:02X}", pdu.get(2).copied().unwrap_or(0)),
+                op = format_args!("0x{:02X}", pdu.get(3).copied().unwrap_or(0)),
+                timeout_ms,
+                "BLE GAIA 通知等待超时"
+            );
             return Ok(None);
         };
         if gaia_response_matches_request(pdu, &rsp) {
             return Ok(Some(rsp));
         }
     }
+    tracing::debug!(
+        feature = format_args!("0x{:02X}", pdu.get(2).copied().unwrap_or(0)),
+        op = format_args!("0x{:02X}", pdu.get(3).copied().unwrap_or(0)),
+        timeout_ms,
+        "BLE GAIA 通知在排空窗口内未收到匹配回包"
+    );
     Ok(None)
 }
 

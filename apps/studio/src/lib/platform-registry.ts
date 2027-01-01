@@ -335,7 +335,8 @@ export type SettingsCardId =
   | 'window_and_tray'
   | 'desktop_mascot'
   | 'ai_hub'
-  | 'storage_backup';
+  | 'storage_backup'
+  | 'app_update';
 
 export interface SettingsCardDescriptor {
   readonly id: SettingsCardId;
@@ -376,6 +377,7 @@ export const SETTINGS_CARD_REGISTRY: readonly SettingsCardDescriptor[] = [
   },
   { id: 'ai_hub', order: 10, requires: () => true },
   { id: 'storage_backup', order: 11, requires: () => true },
+  { id: 'app_update', order: 12, requires: () => true },
 ] as const;
 
 export function resolveDesktopNav(ctx: CapabilityContext): DesktopNavEntryDescriptor[] {

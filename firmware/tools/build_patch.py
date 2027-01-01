@@ -82,6 +82,8 @@ SECTION_TO_CAVE_ID: dict[str, str] = {
     ".cave_c15": "C15",
     ".cave_c16": "C16",
     ".cave_c17": "C17",
+    ".cave_c18": "C18",
+    ".cave_c19": "C19",
     ".cave_m1": "M1",
     ".cave_m2": "M2",
     ".cave_m3": "M3",

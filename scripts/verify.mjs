@@ -55,7 +55,8 @@ function parseArgs(argv) {
 }
 
 function resolveLocalBin(name) {
-  const candidate = resolve(process.cwd(), 'node_modules', '.bin', name);
+  const binName = process.platform === 'win32' ? `${name}.cmd` : name;
+  const candidate = resolve(process.cwd(), 'node_modules', '.bin', binName);
   if (existsSync(candidate)) {
     return { cmd: candidate, prefixArgs: [] };
   }
@@ -295,8 +296,16 @@ function runCommand(cmd, args) {
 
     let child;
     try {
+      const needsWinShell =
+        process.platform === 'win32' &&
+        (cmd === 'pnpm' || cmd.endsWith('.cmd') || cmd.endsWith('.bat'));
       child = spawn(cmd, args, {
-        env: process.env,
+        env: {
+          ...process.env,
+          PYTHONUTF8: '1',
+          PYTHONIOENCODING: 'utf-8',
+        },
+        shell: needsWinShell,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
     } catch (err) {

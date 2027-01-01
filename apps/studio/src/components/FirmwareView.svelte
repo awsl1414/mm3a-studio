@@ -19,6 +19,7 @@ import { FOT_CONSTANTS } from '../lib/constants';
 import { formatCommandError } from '../lib/i18n';
 import {
   formatFotPrecheckError,
+  formatOtaCompletedBanner,
   formatOtaPreflightCheckDetail,
   formatOtaStatusNotice,
 } from '../lib/i18n/ota-formatter';
@@ -58,6 +59,23 @@ let remainingSafetyChecks = $derived(
 let step1Ready = $derived(otaStore.fotValidated);
 let step2Ready = $derived(Boolean(otaStore.preflight?.ready));
 let step3Ready = $derived(remainingSafetyChecks === 0);
+let detectedPatchProfile = $derived(
+  otaStore.inspectedPatch?.valid && otaStore.inspectedPatch.detectedProfile !== 'unknown'
+    ? otaStore.inspectedPatch.detectedProfile
+    : null,
+);
+let profileMismatch = $derived(
+  detectedPatchProfile !== null && detectedPatchProfile !== otaStore.selectedTarget,
+);
+
+function alignTargetToDetectedProfile(): void {
+  if (!detectedPatchProfile) return;
+  if (detectedPatchProfile === 'stock-1.2.5') {
+    otaStore.selectRollbackStock125();
+  } else {
+    otaStore.selectTarget(detectedPatchProfile);
+  }
+}
 
 // OTA 启动或进入保连倒计时时自动聚焦至 Step 3
 $effect(() => {
@@ -98,6 +116,7 @@ let statusMessage = $derived(
     ? formatOtaStatusNotice(otaStore.statusNotice, m, (n) => viewI18n.formatNumber(n))
     : null,
 );
+let completedBannerMessage = $derived(formatOtaCompletedBanner(otaStore.sourceTrack, m));
 let showProgressCard = $derived(
   otaStore.otaProgress.blocksSent > 0 ||
     otaStore.isOtaActive ||
@@ -182,7 +201,8 @@ async function handleRunPreflight(): Promise<void> {
 
 async function handleStartOta(): Promise<void> {
   if (!otaStore.canStartFlash) return;
-  await otaStore.startBleFf15Ota();
+  const sourceTrack = deviceStore.snapshot.connected ? deviceStore.snapshot.firmwareTrack : null;
+  await otaStore.startBleFf15Ota(undefined, sourceTrack);
 }
 </script>
 
@@ -197,9 +217,11 @@ async function handleStartOta(): Promise<void> {
         <div>
           <div class="flex items-center gap-2">
             <span class="text-xs text-studio-muted">{m.firmware.currentVersionLabel}</span>
-            <span class="font-mono text-[11px] text-studio-subtle">
-              {m.firmware.versionLine(displayedFirmwareVersion)}
-            </span>
+            {#if deviceStore.isOnline}
+              <span class="font-mono text-[11px] text-studio-subtle">
+                {m.firmware.versionLine(displayedFirmwareVersion)}
+              </span>
+            {/if}
           </div>
           <h2 class="text-sm font-bold text-studio-ink">
             {deviceStore.isOnline ? trackCopy.label : m.common.firmwareBadge.offlineLabel}
@@ -274,7 +296,11 @@ async function handleStartOta(): Promise<void> {
       class="studio-focus-ring flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border-soft)] bg-studio-panel px-4 py-2.5 text-left text-xs transition-colors hover:bg-studio-surface"
     >
       <span class="flex min-w-0 items-center gap-2">
-        <CheckCircle2 class={`h-3.5 w-3.5 shrink-0 ${step1Ready ? 'text-accent-emerald' : 'text-studio-subtle'}`} />
+        {#if step1Ready}
+          <CheckCircle2 class="h-3.5 w-3.5 shrink-0 text-accent-emerald" />
+        {:else}
+          <AlertTriangle class="h-3.5 w-3.5 shrink-0 text-accent-amber" />
+        {/if}
         <span class="font-semibold text-studio-ink">1. {m.firmware.flow.step1Short}</span>
         <span class="truncate font-mono text-[11px] text-studio-muted">{step1SummaryText}</span>
       </span>
@@ -292,7 +318,11 @@ async function handleStartOta(): Promise<void> {
       class="studio-focus-ring flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border-soft)] bg-studio-panel px-4 py-2.5 text-left text-xs transition-colors hover:bg-studio-surface"
     >
       <span class="flex min-w-0 items-center gap-2">
-        <CheckCircle2 class={`h-3.5 w-3.5 shrink-0 ${step2Ready ? 'text-accent-emerald' : 'text-studio-subtle'}`} />
+        {#if step2Ready}
+          <CheckCircle2 class="h-3.5 w-3.5 shrink-0 text-accent-emerald" />
+        {:else}
+          <AlertTriangle class="h-3.5 w-3.5 shrink-0 text-accent-amber" />
+        {/if}
         <span class="font-semibold text-studio-ink">2. {m.firmware.flow.step2Short}</span>
         <span class="truncate text-[11px] text-studio-muted">{step2SummaryText}</span>
       </span>
@@ -538,6 +568,30 @@ async function handleStartOta(): Promise<void> {
         </div>
       {/if}
 
+      {#if profileMismatch && detectedPatchProfile}
+        <StatusBanner
+          variant="warning"
+          compact
+          title={m.firmware.flow.profileMismatchTitle}
+          testId="firmware-profile-mismatch-banner"
+        >
+          {#snippet icon()}
+            <AlertTriangle class="mt-0.5 h-4 w-4 text-accent-amber" />
+          {/snippet}
+          <p>{m.firmware.flow.profileMismatchBody(otaStore.selectedTarget, detectedPatchProfile)}</p>
+          {#snippet action()}
+            <button
+              type="button"
+              disabled={isOtaLocked}
+              onclick={alignTargetToDetectedProfile}
+              class="studio-btn-primary studio-focus-ring shrink-0 rounded-full bg-accent-amber px-3 py-1 text-[11px] font-semibold text-studio-on-accent"
+            >
+              {m.firmware.flow.alignTargetButton(detectedPatchProfile)}
+            </button>
+          {/snippet}
+        </StatusBanner>
+      {/if}
+
       {#if otaCommandErrorMessage}
         <p class="rounded-[var(--studio-radius-control)] border border-accent-rose/45 bg-accent-rose/10 px-2.5 py-1.5 text-xs text-accent-rose">
           {otaCommandErrorMessage}
@@ -585,6 +639,25 @@ async function handleStartOta(): Promise<void> {
           </span>
         </button>
       {/snippet}
+
+      {#if profileMismatch && detectedPatchProfile}
+        <StatusBanner variant="warning" compact title={m.firmware.flow.profileMismatchTitle}>
+          {#snippet icon()}
+            <AlertTriangle class="mt-0.5 h-4 w-4 text-accent-amber" />
+          {/snippet}
+          <p>{m.firmware.flow.profileMismatchBody(otaStore.selectedTarget, detectedPatchProfile)}</p>
+          {#snippet action()}
+            <button
+              type="button"
+              disabled={isOtaLocked}
+              onclick={alignTargetToDetectedProfile}
+              class="studio-btn-primary studio-focus-ring shrink-0 rounded-full bg-accent-amber px-3 py-1 text-[11px] font-semibold text-studio-on-accent"
+            >
+              {m.firmware.flow.alignTargetButton(detectedPatchProfile)}
+            </button>
+          {/snippet}
+        </StatusBanner>
+      {/if}
 
       {#if otaStore.preflight}
         <div class="space-y-2.5 rounded-[var(--studio-radius-inner)] border-0 bg-studio-surface p-3.5 text-xs">
@@ -753,8 +826,11 @@ async function handleStartOta(): Promise<void> {
               <p class="text-studio-ink">{m.firmware.progress.holdWarning}</p>
             </StatusBanner>
           {:else if otaStore.otaProgress.phase === 'completed'}
-            <div class="rounded-[var(--studio-radius-inner)] border border-accent-emerald/45 bg-accent-emerald/12 px-3 py-2 text-xs text-accent-emerald">
-              {m.firmware.progress.completedBanner}
+            <div
+              data-testid="firmware-ota-completed-banner"
+              class="rounded-[var(--studio-radius-inner)] border border-accent-emerald/45 bg-accent-emerald/12 px-3 py-2 text-xs leading-relaxed text-accent-emerald"
+            >
+              {completedBannerMessage}
             </div>
           {:else if otaStore.otaProgress.phase === 'preview_simulated'}
             <StatusBanner variant="info" compact>

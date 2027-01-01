@@ -25,6 +25,10 @@ import {
 } from '../lib/ambient-effects-engine';
 import { advanceExtendedOnlySecretKeywordBuffer, isEditableEventTarget } from '../lib/easter-eggs';
 import { getPropArtwork, resolveArtworkPaint } from '../lib/easter-eggs/index';
+import {
+  buildActiveShowBannerView,
+  buildCommemorativeCardView,
+} from '../lib/easter-eggs/view-models';
 import { ambientStore, i18nStore, themeStore } from '../lib/stores';
 import type { FallingDropItem, FallingDropKind } from '../lib/stores/ambient.svelte';
 import type { FestivalId } from '../lib/types';
@@ -94,55 +98,9 @@ let visibleDrops = $derived(
       })),
 );
 
-let cardView = $derived.by(() => {
-  const card = ambientStore.commemorativeCard;
-  if (suppressed || !card) return null;
-  const eggs = m.easterEggs;
-  if (card.source === 'overdrive') {
-    return {
-      badge: eggs.theater.overdriveBadge,
-      title: eggs.moods.secret_overdrive.badge,
-      body: eggs.theater.overdriveBody,
-      meta: null as string | null,
-      accentHex: card.accentHex,
-    };
-  }
-  if (card.source === 'badge' && card.quoteIndex !== null) {
-    const quote = eggs.secretQuotes[card.quoteIndex % eggs.secretQuotes.length];
-    return {
-      badge: eggs.theater.badgeCardTitle,
-      title: `#${String(card.quoteIndex + 1).padStart(2, '0')}`,
-      body: quote,
-      meta: null as string | null,
-      accentHex: card.accentHex,
-    };
-  }
-  if (card.source === 'keyword' && card.keyword) {
-    const festName = card.festivalId ? eggs.festivals[card.festivalId].name : null;
-    return {
-      badge: festName ?? eggs.theater.badgeCardTitle,
-      title: card.keyword.toUpperCase(),
-      body: eggs.theater.keywords[card.keyword],
-      meta: null as string | null,
-      accentHex: card.accentHex,
-    };
-  }
-  if (card.festivalId) {
-    const fest = eggs.festivals[card.festivalId];
-    const body =
-      card.festivalId === 'christmas' && card.openedDropCount > 1
-        ? eggs.giftDrop.surprises[(card.openedDropCount - 2) % eggs.giftDrop.surprises.length]
-        : fest.dropSurprise;
-    return {
-      badge: fest.name,
-      title: fest.dropName,
-      body,
-      meta: eggs.theater.openedCounter(card.openedDropCount),
-      accentHex: card.accentHex,
-    };
-  }
-  return null;
-});
+let showBanner = $derived(buildActiveShowBannerView(ambientStore.activeShow, suppressed, m));
+
+let cardView = $derived(buildCommemorativeCardView(ambientStore.commemorativeCard, suppressed, m));
 
 function buildEngineConfig(): AmbientEngineConfig {
   return {
@@ -525,7 +483,7 @@ onMount(() => {
   pageHidden = typeof document !== 'undefined' && document.hidden;
 
   if (!ambientStore.isEffectivelySuppressed(themeStore.pureMonitorMode)) {
-    ambientStore.maybeAutoTriggerTodayFestival();
+    ambientStore.maybePrepareTodayFestivalInvite();
   }
 
   return () => {
@@ -541,7 +499,7 @@ onMount(() => {
 <svelte:document onvisibilitychange={handleVisibilityChange} />
 <svelte:window onkeydown={handleWindowKeydown} />
 
-{#if showCanvas || visibleDrops.length > 0 || cardView !== null}
+{#if showCanvas || visibleDrops.length > 0 || cardView !== null || showBanner !== null}
   <div
     bind:this={containerEl}
     data-testid="ambient-effects-overlay"
@@ -554,6 +512,33 @@ onMount(() => {
         class="block h-full w-full"
         aria-hidden="true"
       ></canvas>
+    {/if}
+
+    {#if showBanner}
+      <div class="pointer-events-none fixed inset-x-0 top-[64px] z-40 flex justify-center px-3">
+        <div
+          role="status"
+          data-testid="easter-egg-show-banner"
+          class="studio-surface-glass studio-glass-floating ambient-card-enter pointer-events-auto flex max-w-[min(560px,calc(100vw-2rem))] items-center gap-2 rounded-full border border-[var(--studio-card-border)] bg-studio-surface/92 py-1 pr-1.5 pl-3 text-xs shadow-lg backdrop-blur-xl"
+          style={`border-color:${showBanner.accentHex}55;`}
+        >
+          <Sparkles class="h-3.5 w-3.5 shrink-0" style={`color:${showBanner.accentHex};`} />
+          <span class="shrink-0 font-semibold" style={`color:${showBanner.accentHex};`}>
+            {showBanner.badge}
+          </span>
+          <span class="shrink-0 text-studio-subtle" aria-hidden="true">·</span>
+          <span class="min-w-0 truncate text-studio-muted">{showBanner.body}</span>
+          <button
+            type="button"
+            data-testid="easter-egg-show-stop-btn"
+            aria-label={m.easterEggs.theater.showStopAria}
+            onclick={() => ambientStore.stopActiveShow()}
+            class="studio-focus-ring ml-1 inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[var(--studio-card-border-soft)] bg-studio-elevated/90 px-2.5 py-0.5 text-[11px] font-medium text-studio-ink transition-colors hover:border-accent-cyan/50 hover:text-accent-cyan"
+          >
+            <span>{m.easterEggs.theater.showStopButton}</span>
+          </button>
+        </div>
+      </div>
     {/if}
 
     {#each visibleDrops as { drop, artwork, festivalCopy, swayOffset, gid, wobbling } (drop.id)}

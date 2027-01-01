@@ -1,0 +1,29 @@
+# Enforce consistent LF line endings across macOS, Linux, and Windows CI/dev.
+* text=auto eol=lf
+
+# Windows batch / PowerShell scripts expect CRLF.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# Binary assets must never be line-ending transformed.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.gif binary
+*.ico binary
+*.icns binary
+*.pdf binary
+*.ttf binary
+*.otf binary
+*.woff binary
+*.woff2 binary
+*.zip binary
+*.gz binary
+*.tar binary
+*.apk binary
+*.ipa binary
+*.dmg binary
+*.msi binary
+*.exe binary

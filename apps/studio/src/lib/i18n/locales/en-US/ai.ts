@@ -31,6 +31,7 @@ export const ai = {
     quickStartLabel: 'Quick Templates',
     presetLabel: 'Provider Templates',
     presetLocalBadge: 'Local',
+    presetSelfHostedBadge: 'LAN / Self-hosted',
     presetCloudBadge: 'Cloud',
     presets: {
       openai_responses: 'OpenAI Responses',
@@ -86,12 +87,16 @@ export const ai = {
     editTitle: 'Edit Model Profile',
     subtitle: 'Configure protocol, endpoint, and models',
     protocolLabel: 'Protocol',
+    protocolHint:
+      'Pick OpenAI Chat for compatible gateways, or OpenAI Responses for newer official endpoints.',
     templatesLabel: 'Templates',
     nameLabel: 'Profile Name',
     namePlaceholder: 'Example: Primary Gemini / Local Ollama',
     baseUrlLabel: 'Base URL',
     baseUrlPlaceholder: 'https://api.openai.com/v1 or http://127.0.0.1:11434/v1',
     baseUrlGeminiHint: 'API keys are sent via HTTP headers, not inside the URL',
+    plainHttpNotice:
+      'Using unencrypted HTTP transport. Prefer trusted LAN or self-hosted endpoints.',
     timeoutLabel: 'Timeout (ms)',
     apiKeyLabel: 'API Key (Stored Locally)',
     apiKeyPlaceholder: 'Enter key (leave blank for local models)',

@@ -390,7 +390,47 @@ export interface ScrollRevealOptions {
   delayMs?: number;
 }
 
+const fastDomReads: Array<() => void> = [];
+const fastDomWrites: Array<() => void> = [];
+let fastDomRaf = 0;
+
+function flushFastDom() {
+  fastDomRaf = 0;
+  const reads = fastDomReads.splice(0);
+  const writes = fastDomWrites.splice(0);
+  for (const fn of reads) {
+    fn();
+  }
+  for (const fn of writes) {
+    fn();
+  }
+}
+
+/**
+ * 批量先读后写调度器（FastDOM）：把同帧内所有组件的几何测量集中到单次布局读取，
+ * 随后统一写入样式，消除多实例挂载时的连续强制同步回流（保持 TBT = 0 ms）。
+ */
+export function scheduleFastDom(read: () => void, write: () => void): () => void {
+  let cancelled = false;
+  const guardedRead = () => {
+    if (!cancelled) read();
+  };
+  const guardedWrite = () => {
+    if (!cancelled) write();
+  };
+  fastDomReads.push(guardedRead);
+  fastDomWrites.push(guardedWrite);
+  if (fastDomRaf === 0 && typeof window !== 'undefined') {
+    fastDomRaf = window.requestAnimationFrame(flushFastDom);
+  }
+  return () => {
+    cancelled = true;
+  };
+}
+
 let sharedRevealObserver: IntersectionObserver | null = null;
+const pendingRevealNodes = new Set<HTMLElement>();
+let revealBatchRaf = 0;
 
 function getRevealObserver(): IntersectionObserver | null {
   if (typeof window === 'undefined' || !('IntersectionObserver' in window)) {
@@ -416,6 +456,37 @@ function getRevealObserver(): IntersectionObserver | null {
   return sharedRevealObserver;
 }
 
+function flushPendingReveals() {
+  revealBatchRaf = 0;
+  const observer = getRevealObserver();
+  if (!observer || pendingRevealNodes.size === 0) {
+    pendingRevealNodes.clear();
+    return;
+  }
+  const thresholdY = window.innerHeight * 0.94;
+  // 批量先读后写，彻底消除首屏挂载阶段 25+ 次写后读强制同步回流（TBT = 0 ms）
+  const visibleNodes: HTMLElement[] = [];
+  const hiddenNodes: HTMLElement[] = [];
+  for (const node of pendingRevealNodes) {
+    if (!node.isConnected) continue;
+    const rect = node.getBoundingClientRect();
+    if (rect.top < thresholdY && rect.bottom > 0) {
+      visibleNodes.push(node);
+    } else {
+      hiddenNodes.push(node);
+    }
+  }
+  pendingRevealNodes.clear();
+
+  for (const node of visibleNodes) {
+    node.dataset.reveal = 'visible';
+  }
+  for (const node of hiddenNodes) {
+    node.dataset.reveal = 'hidden';
+    observer.observe(node);
+  }
+}
+
 /**
  * 轻量交错入场 Attachment：纯 GPU translate3d + opacity，单次触发零闪烁，首屏内元素立即显现。
  */
@@ -436,16 +507,13 @@ export function scrollReveal(options: ScrollRevealOptions = {}): Attachment<HTML
       return;
     }
 
-    const rect = node.getBoundingClientRect();
-    if (rect.top < window.innerHeight * 0.94 && rect.bottom > 0) {
-      node.dataset.reveal = 'visible';
-      return;
+    pendingRevealNodes.add(node);
+    if (revealBatchRaf === 0) {
+      revealBatchRaf = window.requestAnimationFrame(flushPendingReveals);
     }
 
-    node.dataset.reveal = 'hidden';
-    observer.observe(node);
-
     return () => {
+      pendingRevealNodes.delete(node);
       observer.unobserve(node);
     };
   };

@@ -400,6 +400,12 @@ export const easterEggs = {
     'soundwave-fireflies': '光粒正跟着声场轻轻呼吸，听见音乐流动的感觉真好。',
   },
   theater: {
+    invitePillLabel: (festivalName: string) => `${festivalName}限定彩蛋 · 点此开启`,
+    inviteDismissAria: '关闭节日彩蛋提示',
+    showBadgeLabel: (festivalName: string) => `${festivalName}限定彩蛋`,
+    showStopButton: '收起',
+    showStopAria: '收起当前彩蛋演出',
+    badgeRippleSubline: '近场声学涟漪正在轻盈散开',
     cardDismissAria: '关闭彩蛋纪念卡',
     overdriveBadge: 'VDSF 全息超频',
     overdriveBody: '全宽声学频谱与星尘激光已完成扫描，欢迎进入沉浸监听视界。',

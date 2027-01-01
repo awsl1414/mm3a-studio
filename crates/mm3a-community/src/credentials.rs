@@ -9,7 +9,9 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fs::{self, File, OpenOptions};
+#[cfg(unix)]
+use std::fs::File;
+use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -811,6 +813,7 @@ fn enforce_dir_permissions_0700(path: &Path) -> Result<(), CommunityError> {
 }
 
 #[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)]
 fn enforce_dir_permissions_0700(_path: &Path) -> Result<(), CommunityError> {
     Ok(())
 }
@@ -827,6 +830,7 @@ fn enforce_file_permissions_0600(path: &Path) -> Result<(), CommunityError> {
 }
 
 #[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)]
 fn enforce_file_permissions_0600(_path: &Path) -> Result<(), CommunityError> {
     Ok(())
 }
@@ -842,6 +846,7 @@ fn sync_parent_dir(dir: &Path) -> Result<(), CommunityError> {
 }
 
 #[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)]
 fn sync_parent_dir(_dir: &Path) -> Result<(), CommunityError> {
     Ok(())
 }

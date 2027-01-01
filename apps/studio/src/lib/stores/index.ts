@@ -26,10 +26,13 @@ import { QuickPeqStore } from './quick-peq.svelte';
 import { StorageBackupStore } from './storage-backup.svelte';
 import { ThemeStore } from './theme.svelte';
 import { ToastStore } from './toast.svelte';
+import { AppUpdaterStore, type AppUpdateStatus } from './updater.svelte';
 
 export {
   AiStore,
   AmbientStore,
+  AppUpdaterStore,
+  type AppUpdateStatus,
   AutomationStore,
   aiStore,
   BUILTIN_MOTION_STYLE_IDS,
@@ -58,9 +61,19 @@ export {
 
 export const logsStore = new LogsStore();
 export const toastStore = new ToastStore();
-export const otaStore = new OtaStore();
+export const otaStore = new OtaStore({
+  getSourceTrack: () =>
+    deviceStore.snapshot.connected ? deviceStore.snapshot.firmwareTrack : null,
+});
 export const storageBackupStore = new StorageBackupStore();
 export const notificationsStore = new NotificationsStore();
+export const updaterStore = new AppUpdaterStore({
+  isOtaInProgress: () => otaStore.isOtaActive || otaStore.isPostCommitHolding,
+  onPreferencesSynced: (prefs) => {
+    themeStore.appUpdate = { ...prefs };
+  },
+  onLog: (level, scope, message) => logsStore.push(level, scope, message),
+});
 
 export const communityStore = new CommunityStore({
   logs: logsStore,
@@ -184,6 +197,7 @@ export const deviceStore = new DeviceStore({
       return;
     }
     themeStore.applyPreferences(prefs);
+    updaterStore.applyPreferencesFromHost(prefs.appUpdate);
   },
   onOtaStatusSynced: (ota) => {
     otaStore.syncOtaStatus(ota);
@@ -265,25 +279,31 @@ export async function mountStudioStores(windowKind: StudioWindowKind = 'main'): 
     } else {
       themeStore.applyPreferences(deviceStore.snapshot.preferences);
     }
+    updaterStore.applyPreferencesFromHost(deviceStore.snapshot.preferences.appUpdate);
     if (gen !== mountGeneration) {
       return;
     }
 
-    // 亮窗后后台并发水合非首屏必需 Store（快捷键、调音工作台、AI 助手），绝不阻塞首帧 Ready-to-Show。
+    // 亮窗后后台并发水合非首屏必需 Store（快捷键、调音工作台、AI 助手、应用自升级静默检新），绝不阻塞首帧 Ready-to-Show。
     if (windowKind === 'main') {
       void themeStore.maybeDispatchTemporalGreeting(transport, i18nStore.m);
       const deferredTasks: Promise<unknown>[] = [
         eqWorkbenchStore.attachTransport(transport),
         aiStore.attachTransport(transport),
+        updaterStore.attach({ scheduleStartup: true }),
       ];
       if (!isMobileRuntime) {
-        deferredTasks.push(automationStore.attachTransport(transport));
+        deferredTasks.push(
+          automationStore.attachTransport(transport),
+          ambientStore.attachTransport(transport),
+        );
       }
       void Promise.allSettled(deferredTasks).then(() => {
         if (gen !== mountGeneration) {
           automationStore.destroy();
           eqWorkbenchStore.destroy();
           aiStore.destroy();
+          updaterStore.destroy();
         }
       });
     } else if (windowKind === 'popover') {
@@ -355,4 +375,5 @@ export function unmountStudioStores(): void {
   quickPeqStore.destroy();
   eqWorkbenchStore.destroy();
   aiStore.destroy();
+  updaterStore.destroy();
 }

@@ -28,6 +28,9 @@ import type {
   AiStatusDto,
   ApoImportResult,
   AppSceneRule,
+  AppUpdateCheckResultDto,
+  AppUpdateInstallResultDto,
+  AppUpdatePreferencesDto,
   AutoEqSolveRequest,
   AutoEqSolveResult,
   AutomationStateDto,
@@ -577,6 +580,19 @@ export class TracingStudioTransport implements StudioTransport {
     );
   }
 
+  setUsbKeepalive(enabled: boolean, persist: boolean): Promise<StudioSnapshotDto> {
+    return this.traceCall('setUsbKeepalive', [enabled, persist], async () => {
+      if (!this.inner.setUsbKeepalive) {
+        throw {
+          code: 'UNSUPPORTED_CAPABILITY',
+          message: 'setUsbKeepalive is unavailable on this transport',
+          recoverable: true,
+        } satisfies CommandError;
+      }
+      return this.inner.setUsbKeepalive(enabled, persist);
+    });
+  }
+
   setLdacEnabled(enabled: boolean): Promise<StudioSnapshotDto> {
     return this.traceCall('setLdacEnabled', [enabled], () => this.inner.setLdacEnabled(enabled));
   }
@@ -591,6 +607,90 @@ export class TracingStudioTransport implements StudioTransport {
     return this.traceCall('setVisualPreferences', [preferences], () =>
       this.inner.setVisualPreferences(preferences),
     );
+  }
+
+  checkAppUpdate(includePrereleases?: boolean): Promise<AppUpdateCheckResultDto> {
+    return this.traceCall('checkAppUpdate', [includePrereleases], async () => {
+      if (!this.inner.checkAppUpdate) {
+        throw {
+          code: 'UNSUPPORTED_CAPABILITY',
+          message: 'checkAppUpdate is unavailable on this transport',
+          recoverable: true,
+          details: { reason: 'app_update_unavailable' },
+        } satisfies CommandError;
+      }
+      return this.inner.checkAppUpdate(includePrereleases);
+    });
+  }
+
+  installAppUpdate(autoRestart?: boolean): Promise<AppUpdateInstallResultDto> {
+    return this.traceCall('installAppUpdate', [autoRestart], async () => {
+      if (!this.inner.installAppUpdate) {
+        throw {
+          code: 'UNSUPPORTED_CAPABILITY',
+          message: 'installAppUpdate is unavailable on this transport',
+          recoverable: true,
+          details: { reason: 'app_update_unavailable' },
+        } satisfies CommandError;
+      }
+      return this.inner.installAppUpdate(autoRestart);
+    });
+  }
+
+  restartToApplyUpdate(): Promise<void> {
+    return this.traceCall('restartToApplyUpdate', [], async () => {
+      if (!this.inner.restartToApplyUpdate) {
+        throw {
+          code: 'UNSUPPORTED_CAPABILITY',
+          message: 'restartToApplyUpdate is unavailable on this transport',
+          recoverable: true,
+          details: { reason: 'app_update_not_ready' },
+        } satisfies CommandError;
+      }
+      return this.inner.restartToApplyUpdate();
+    });
+  }
+
+  getAppUpdatePreferences(): Promise<AppUpdatePreferencesDto> {
+    return this.traceCall('getAppUpdatePreferences', [], async () => {
+      if (!this.inner.getAppUpdatePreferences) {
+        throw {
+          code: 'UNSUPPORTED_CAPABILITY',
+          message: 'getAppUpdatePreferences is unavailable on this transport',
+          recoverable: true,
+          details: { reason: 'app_update_unavailable' },
+        } satisfies CommandError;
+      }
+      return this.inner.getAppUpdatePreferences();
+    });
+  }
+
+  setAppUpdatePreferences(preferences: AppUpdatePreferencesDto): Promise<AppUpdatePreferencesDto> {
+    return this.traceCall('setAppUpdatePreferences', [preferences], async () => {
+      if (!this.inner.setAppUpdatePreferences) {
+        throw {
+          code: 'UNSUPPORTED_CAPABILITY',
+          message: 'setAppUpdatePreferences is unavailable on this transport',
+          recoverable: true,
+          details: { reason: 'app_update_unavailable' },
+        } satisfies CommandError;
+      }
+      return this.inner.setAppUpdatePreferences(preferences);
+    });
+  }
+
+  openAppUpdateUrl(url: string): Promise<string> {
+    return this.traceCall('openAppUpdateUrl', [url], async () => {
+      if (!this.inner.openAppUpdateUrl) {
+        throw {
+          code: 'UNSUPPORTED_CAPABILITY',
+          message: 'openAppUpdateUrl is unavailable on this transport',
+          recoverable: true,
+          details: { reason: 'app_update_unavailable' },
+        } satisfies CommandError;
+      }
+      return this.inner.openAppUpdateUrl(url);
+    });
   }
 
   setFirmwareTrackPreview(track: FirmwareTrack): Promise<StudioSnapshotDto> {
@@ -869,6 +969,28 @@ export class TracingStudioTransport implements StudioTransport {
 
   readDebugRamSnapshot(): Promise<DebugRamSnapshotDto> {
     return this.traceCall('readDebugRamSnapshot', [], () => this.inner.readDebugRamSnapshot());
+  }
+
+  getDebugAgentArmed(): Promise<boolean> {
+    return this.traceCall('getDebugAgentArmed', [], async () => {
+      if (!this.inner.getDebugAgentArmed) {
+        return false;
+      }
+      return this.inner.getDebugAgentArmed();
+    });
+  }
+
+  setDebugAgentArmed(armed: boolean): Promise<boolean> {
+    return this.traceCall('setDebugAgentArmed', [armed], async () => {
+      if (!this.inner.setDebugAgentArmed) {
+        throw {
+          code: 'UNSUPPORTED_CAPABILITY',
+          message: 'setDebugAgentArmed is unavailable on this transport',
+          recoverable: true,
+        } satisfies CommandError;
+      }
+      return this.inner.setDebugAgentArmed(armed);
+    });
   }
 
   getPowerLifecycleStatus(): Promise<PowerLifecycleStatusDto> {

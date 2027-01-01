@@ -10,9 +10,15 @@ export function pickText(text: BiText, locale: SiteLocale): string {
 }
 
 export const REPO_URL = 'https://github.com/awsl1414/mm3a-studio';
+export const ISSUES_URL = 'https://github.com/awsl1414/mm3a-studio/issues';
+export const HOMEBREW_TAP_URL = 'https://github.com/awsl1414/homebrew-tap';
+export const HOMEBREW_CASK_SNIPPET = 'brew install --cask awsl1414/tap/mm3a-studio';
+export const HOMEBREW_CLI_SNIPPET = 'brew install awsl1414/tap/mm3a-cli';
 export const RELEASES_URL = 'https://github.com/awsl1414/mm3a-studio/releases/latest';
 export const RELEASES_ALL_URL = 'https://github.com/awsl1414/mm3a-studio/releases';
 export const RELEASES_API_URL = 'https://api.github.com/repos/awsl1414/mm3a-studio/releases/latest';
+export const RELEASES_LIST_API_URL =
+  'https://api.github.com/repos/awsl1414/mm3a-studio/releases?per_page=1';
 export const DOCS_SPEC_URL =
   'https://github.com/awsl1414/mm3a-studio/blob/main/docs/HARDWARE_PROTOCOL_SPEC.md';
 export const DOCS_FEATURE_URL =
@@ -24,11 +30,12 @@ export interface NavLinkItem {
 }
 
 export const NAV_LINKS: readonly NavLinkItem[] = [
-  { href: '#features', label: { zh: '核心特性', en: 'Capabilities' } },
+  { href: '#compare', label: { zh: '功能对比', en: 'Compare' } },
+  { href: '#features', label: { zh: '核心特性', en: 'Features' } },
   { href: '#platforms', label: { zh: '多端体验', en: 'Platforms' } },
-  { href: '#firmware', label: { zh: '固件对比', en: 'Firmware' } },
+  { href: '#firmware', label: { zh: '固件进化', en: 'Firmware' } },
   { href: '#download', label: { zh: '立即下载', en: 'Download' } },
-  { href: '#faq', label: { zh: '常见问题', en: 'FAQ' } },
+  { href: '#sponsor', label: { zh: '赞赏支持', en: 'Sponsor' } },
 ];
 
 export interface MetricItem {
@@ -40,35 +47,419 @@ export interface MetricItem {
 
 export const HERO_METRICS: readonly MetricItem[] = [
   {
-    id: 'platforms',
-    value: { zh: '5 端 + CLI', en: '5 + CLI' },
-    label: { zh: '全平台原生覆盖', en: 'Native Platforms' },
+    id: 'perf',
+    value: { zh: '0.54% CPU · 420 ms', en: '0.54% CPU · 420 ms' },
+    label: { zh: '原生轻盈极速建链', en: 'Ultra-Light Native Core' },
     detail: {
-      zh: 'macOS / Win / Linux / Android / iOS',
-      en: 'macOS / Win / Linux / Android / iOS',
+      zh: '后台极低占用 · USB-C / BLE 自动仲裁',
+      en: '0.54% idle CPU · 420 ms cold-start link',
     },
   },
   {
     id: 'peq',
-    value: { zh: '18 段 PEQ', en: '18-Band' },
-    label: { zh: '120fps 参数均衡', en: '120fps Parametric EQ' },
-    detail: { zh: '对称 18 段均衡 + 0.05 dB 平衡', en: 'Symmetric 18-band EQ & 0.05 dB balance' },
-  },
-  {
-    id: 'ota',
-    value: { zh: '纯蓝牙 OTA', en: 'Wireless OTA' },
-    label: { zh: '安全无线固件升级', en: 'Safe Bluetooth OTA' },
+    value: { zh: '18 段 PEQ · 0.05 dB', en: '18-Band · 0.05 dB' },
+    label: { zh: '演播室级硅片声学精控', en: 'Studio-Grade Precision' },
     detail: {
-      zh: '7 项离线仿真门禁 + 原厂回滚保护',
-      en: '7/7 offline simulation checks & rollback',
+      zh: '1.43 ms AutoEQ + 房间扫频安全护栏',
+      en: '1.43 ms AutoEQ & room-sweep safety guard',
     },
   },
   {
-    id: 'privacy',
-    value: { zh: '零遥测', en: '0 Telemetry' },
-    label: { zh: '开源透明离线优先', en: 'Open Source & Local-First' },
-    detail: { zh: '离线本地存储，无强制联网', en: 'Offline local storage, no forced cloud' },
+    id: 'ota',
+    value: { zh: '纯蓝牙 OTA · 7+1 仿真', en: 'BLE OTA · 7+1 Sim' },
+    label: { zh: '离线防变砖无线升级', en: 'Safe Wireless Firmware' },
+    detail: {
+      zh: 'BLE FF15 安全写入 + 一键回滚原厂',
+      en: 'BLE FF15 wireless update & clean rollback',
+    },
   },
+  {
+    id: 'open',
+    value: { zh: '5 端 + CLI · 零遥测', en: '5 + CLI · 0 Telemetry' },
+    label: { zh: '开源透明与自升级溯源', en: 'Open Source & Verified' },
+    detail: {
+      zh: 'Homebrew 一键装 · SLSA 构建溯源',
+      en: 'Homebrew Tap · GitHub SLSA provenance',
+    },
+  },
+];
+
+export type CompareColumnId = 'official' | 'studio-stock' | 'studio-lite' | 'studio-full';
+export type CompareStatusLevel = 'none' | 'limited' | 'native' | 'unlock';
+
+export interface CompareColumnMeta {
+  id: CompareColumnId;
+  title: BiText;
+  subtitle: BiText;
+  badge?: BiText;
+  highlighted?: boolean;
+}
+
+export interface CompareCellSpec {
+  level: CompareStatusLevel;
+  summary: BiText;
+}
+
+export interface CompareDimensionRow {
+  id:
+    | 'platforms'
+    | 'stability'
+    | 'acoustics-clean'
+    | 'peq-pro'
+    | 'hardware-precision'
+    | 'community-ai'
+    | 'ota-supply'
+    | 'desktop-privacy';
+  title: BiText;
+  tagline: BiText;
+  cells: Record<CompareColumnId, CompareCellSpec>;
+}
+
+export const COMPARE_STATUS_LABELS: Record<CompareStatusLevel, BiText> = {
+  none: { zh: '不支持', en: 'Unsupported' },
+  limited: { zh: '受限', en: 'Limited' },
+  native: { zh: '原生增强', en: 'Native Upgrade' },
+  unlock: { zh: '固件独占解锁', en: 'v2 Exclusive' },
+};
+
+export const COMPARE_BENCHMARKS: readonly { value: string; label: BiText }[] = [
+  { value: '0.54%', label: { zh: '后台极低 CPU 占用', en: 'Idle Background CPU' } },
+  { value: '420 ms', label: { zh: '冷启动建链响应', en: 'Cold-Start Connect' } },
+  { value: '1.43 ms', label: { zh: '18 段 AutoEQ 求解', en: 'AutoEQ Solver Time' } },
+  { value: '< 0.00003 dB', label: { zh: '双功放平衡量化误差', en: 'Balance Quant Error' } },
+];
+
+export const COMPARE_COLUMNS: readonly CompareColumnMeta[] = [
+  {
+    id: 'official',
+    title: { zh: '原厂 App + 原厂固件', en: 'Official App + Stock FW' },
+    subtitle: { zh: '基础移动端控制基准', en: 'Mobile-only baseline' },
+  },
+  {
+    id: 'studio-stock',
+    title: { zh: 'MM3A Studio + 原厂固件', en: 'MM3A Studio + Stock FW' },
+    subtitle: { zh: '零改动开箱即用', en: 'Zero-flash out of box' },
+    badge: { zh: '免刷机即享', en: 'Zero-Flash' },
+  },
+  {
+    id: 'studio-lite',
+    title: { zh: 'MM3A Studio + v2-lite', en: 'MM3A Studio + v2-lite' },
+    subtitle: { zh: '轻量稳健核心补丁', en: 'Minimal rock-solid patch' },
+    badge: { zh: '纯净无损 / 防爆音', en: 'Pure & Pop-Free' },
+  },
+  {
+    id: 'studio-full',
+    title: { zh: 'MM3A Studio + v2-full', en: 'MM3A Studio + v2-full' },
+    subtitle: { zh: '全维度解锁完全体', en: 'Complete studio unlock' },
+    badge: { zh: '旗舰全能', en: 'Flagship' },
+    highlighted: true,
+  },
+];
+
+export const COMPARE_DIMENSIONS: readonly CompareDimensionRow[] = [
+  {
+    id: 'platforms',
+    title: { zh: '全平台与形态', en: 'Platforms & Form Factors' },
+    tagline: { zh: '从手机单一遥控到全端工作台', en: 'From mobile-only to every desk & phone' },
+    cells: {
+      official: {
+        level: 'limited',
+        summary: {
+          zh: '仅手机 App，无桌面端与命令行',
+          en: 'Mobile app only; no desktop or CLI',
+        },
+      },
+      'studio-stock': {
+        level: 'native',
+        summary: {
+          zh: 'macOS / Win / Linux 桌面三窗 + iOS 液态玻璃 + Android BLE/OTG + mm3a-cli / 守护进程',
+          en: 'macOS / Win / Linux 3-window desktop + iOS Liquid Glass + Android BLE/OTG + mm3a-cli / daemon',
+        },
+      },
+      'studio-lite': {
+        level: 'native',
+        summary: {
+          zh: '全 5 端原生 + CLI / 守护进程，解锁系统原生音量键直控',
+          en: 'All 5 native apps + CLI / daemon with native OS volume keys',
+        },
+      },
+      'studio-full': {
+        level: 'unlock',
+        summary: {
+          zh: '全 5 端 + CLI / 守护进程，按真实固件能力自动解锁全套专业控制台',
+          en: 'All 5 apps + CLI / daemon with full capability-adaptive pro controls',
+        },
+      },
+    },
+  },
+  {
+    id: 'stability',
+    title: { zh: '连接与切换稳定性', en: 'Connection & Switching' },
+    tagline: { zh: '桌面高频使用不断联、秒级响应', en: 'Rock-solid dual link & instant wake' },
+    cells: {
+      official: {
+        level: 'limited',
+        summary: {
+          zh: '单蓝牙控制易断联，实体旋钮盲切，桌面快切 USB 偶发掉线',
+          en: 'Single BLE link; rear knob cycling; rapid USB switch drops',
+        },
+      },
+      'studio-stock': {
+        level: 'native',
+        summary: {
+          zh: 'USB-C + BLE 双轨自动仲裁 · 0.54% 后台 CPU · 420 ms 冷启建链',
+          en: 'USB-C + BLE auto arbitration · 0.54% idle CPU · 420 ms cold-start link',
+        },
+      },
+      'studio-lite': {
+        level: 'unlock',
+        summary: {
+          zh: 'C13 硬件防抖根治快切 USB 断联 + 5 路输入源一键直切',
+          en: 'C13 hardware debounce fixes USB drops + direct 5-input switching',
+        },
+      },
+      'studio-full': {
+        level: 'unlock',
+        summary: {
+          zh: 'C13 防抖 + 5 路直切 + 开机默认输入源 + 蓝牙后台保活',
+          en: 'C13 debounce + 5-input direct + power-on default + BLE keepalive',
+        },
+      },
+    },
+  },
+  {
+    id: 'acoustics-clean',
+    title: { zh: '听感与杂音根治', en: 'Acoustic Polish & Anti-Pop' },
+    tagline: { zh: '消除切源爆音与调音瞬态冲击', en: 'Silent transitions with zero pop shocks' },
+    cells: {
+      official: {
+        level: 'limited',
+        summary: {
+          zh: '切换输入源或写入 EQ 时偶发爆音与电流杂音',
+          en: 'Occasional audible pops on source switch or EQ writes',
+        },
+      },
+      'studio-stock': {
+        level: 'native',
+        summary: {
+          zh: '蓝牙写入 PEQ 前自动 PRE_GAIN 预压增益，显著抑制写段爆音',
+          en: 'Automatic PRE_GAIN headroom ducking before Bluetooth EQ writes',
+        },
+      },
+      'studio-lite': {
+        level: 'unlock',
+        summary: {
+          zh: '固件级软静音斜坡（Soft-Mute Ramp）消除切源爆音 + PRE_GAIN 预压',
+          en: 'Firmware Soft-Mute Ramp eliminates switch pops + PRE_GAIN ducking',
+        },
+      },
+      'studio-full': {
+        level: 'unlock',
+        summary: {
+          zh: '全通路软静音斜坡 + 跨模静音保护 + PRE_GAIN 零冲击丝滑切换',
+          en: 'Full-path Soft-Mute Ramp + cross-mode mute guard + PRE_GAIN protection',
+        },
+      },
+    },
+  },
+  {
+    id: 'peq-pro',
+    title: { zh: 'PEQ 与专业声学', en: 'PEQ & Pro Acoustics' },
+    tagline: {
+      zh: '频响可视、AutoEQ 求解与存储寿命守护',
+      en: 'Visual FR, AutoEQ & flash-free tuning',
+    },
+    cells: {
+      official: {
+        level: 'limited',
+        summary: {
+          zh: '8–9 段受限滑块，无实时频响曲线、无导入导出与房间校准',
+          en: '8–9 limited sliders; no live FR graph, file import, or room sweep',
+        },
+      },
+      'studio-stock': {
+        level: 'native',
+        summary: {
+          zh: '60fps 实时频响图 + 削波预警 + APO/REW .txt 导入导出 + 1.43 ms AutoEQ + 房间扫频护栏',
+          en: '60fps live FR + clip alert + APO/REW .txt I/O + 1.43 ms AutoEQ + room-sweep guard',
+        },
+      },
+      'studio-lite': {
+        level: 'native',
+        summary: {
+          zh: '8 段 RAM 零磨损实时试听 + APO/REW + 1.43 ms AutoEQ + 房间扫频护栏',
+          en: '8-band RAM-only preview + APO/REW + 1.43 ms AutoEQ + room-sweep guard',
+        },
+      },
+      'studio-full': {
+        level: 'unlock',
+        summary: {
+          zh: '18 段硬件 PEQ + RAM 零磨损试听（不烧 Flash）+ 2.5 kHz 分频防烧高音保护',
+          en: '18-band hardware PEQ + RAM-only audition (zero flash wear) + 2.5 kHz tweeter guard',
+        },
+      },
+    },
+  },
+  {
+    id: 'hardware-precision',
+    title: { zh: '原厂缺失硬件精控', en: 'Hardware Precision Controls' },
+    tagline: {
+      zh: '释放双功放硅片与指示灯的全部潜力',
+      en: 'Unlocking dual-amp silicon & LED precision',
+    },
+    cells: {
+      official: {
+        level: 'none',
+        summary: {
+          zh: '无左右声道平衡、无单声道监听、仅指示灯基础开关',
+          en: 'No L/R balance, no mono monitoring, basic LED on/off only',
+        },
+      },
+      'studio-stock': {
+        level: 'limited',
+        summary: {
+          zh: '蓝牙声道互换 + 永久静音提示音 + LDAC 开关 + 定时关机（自动拦截磨损写盘）',
+          en: 'BT L/R swap + persistent prompt mute + LDAC + sleep timer (flash-wear guard)',
+        },
+      },
+      'studio-lite': {
+        level: 'native',
+        summary: {
+          zh: '纯内存系统音量键 + 有线/蓝牙声道互换 + 关闭无信号自动待机',
+          en: 'RAM-only OS volume keys + USB/BT channel swap + disable idle auto-sleep',
+        },
+      },
+      'studio-full': {
+        level: 'unlock',
+        summary: {
+          zh: '0.05 dB 硅片级左右平衡（< 0.00003 dB）+ -3 dB 单声道监听 + 持久互换 + 指示灯调光/熄灯 + 绝对/相对步进音量 + 一键清配对表（v2-debug 另含寄存器/EP0 日志）',
+          en: '0.05 dB silicon L/R balance (< 0.00003 dB) + -3 dB mono sum + persistent swap + LED dim/off + abs/rel step volume + pairing clear (v2-debug adds register/EP0 logs)',
+        },
+      },
+    },
+  },
+  {
+    id: 'community-ai',
+    title: { zh: '官方社区与只读 AI', en: 'Community Hub & Read-Only AI' },
+    tagline: {
+      zh: '安心试听社区曲线，克制只读的声学顾问',
+      en: 'Lossless audition sandbox & safe AI advisor',
+    },
+    cells: {
+      official: {
+        level: 'limited',
+        summary: {
+          zh: '社区试听易直接覆盖原配置，无 AI 声学顾问',
+          en: 'Auditioning overwrites current EQ; no AI acoustic advisor',
+        },
+      },
+      'studio-stock': {
+        level: 'native',
+        summary: {
+          zh: '社区沙盒试听退出 100% 无损还原 + 多协议只读 AI（云端/局域网模型，物理级只读防火墙）',
+          en: 'Sandbox audition restores 100% losslessly + cloud/LAN read-only AI firewall',
+        },
+      },
+      'studio-lite': {
+        level: 'native',
+        summary: {
+          zh: '社区沙盒 100% 无损还原 + 云端 / 局域网多协议只读 AI 声学顾问',
+          en: '100% lossless audition sandbox + cloud & LAN read-only AI advisor',
+        },
+      },
+      'studio-full': {
+        level: 'unlock',
+        summary: {
+          zh: '18 段社区曲线完整直通试听（退出无损还原）+ 云端/局域网只读 AI 声学顾问',
+          en: 'Full 18-band Hub curve sandbox audition + cloud/LAN read-only AI advisor',
+        },
+      },
+    },
+  },
+  {
+    id: 'ota-supply',
+    title: { zh: '安全 OTA 与自升级', en: 'Safe OTA & Supply Chain' },
+    tagline: {
+      zh: '每版固件经过仿真验证，安装包全程可溯源',
+      en: 'Simulation-gated firmware & verifiable releases',
+    },
+    cells: {
+      official: {
+        level: 'limited',
+        summary: {
+          zh: '封闭黑盒固件，仅官方单向升级且不可回滚',
+          en: 'Closed black-box firmware; one-way updates with no rollback',
+        },
+      },
+      'studio-stock': {
+        level: 'native',
+        summary: {
+          zh: '内置 GitHub 自升级 + SLSA 溯源 + SHA-256 校验 + Homebrew 一键安装',
+          en: 'Built-in GitHub updater + SLSA provenance + SHA-256 + Homebrew Tap',
+        },
+      },
+      'studio-lite': {
+        level: 'unlock',
+        summary: {
+          zh: '开源补丁 + Unicorn 7+1 离线防变砖仿真 + BLE FF15 纯无线 OTA（自动拦截 AUX/USB 风险）+ 回滚',
+          en: 'Open patches + Unicorn 7+1 brick-prevention sim + BLE FF15 OTA (AUX/USB guard) + rollback',
+        },
+      },
+      'studio-full': {
+        level: 'unlock',
+        summary: {
+          zh: 'Unicorn 7+1 离线仿真 + BLE FF15 安全无线 OTA + 免按键热重启 + 一键回滚原厂',
+          en: 'Unicorn 7+1 sim + BLE FF15 wireless OTA + auto reboot + 1-click official rollback',
+        },
+      },
+    },
+  },
+  {
+    id: 'desktop-privacy',
+    title: { zh: '桌面材质与隐私', en: 'Desktop Craft & Privacy' },
+    tagline: {
+      zh: '系统级液态玻璃美学与零遥测本地隐私',
+      en: 'Native Liquid Glass craft & zero telemetry',
+    },
+    cells: {
+      official: {
+        level: 'none',
+        summary: {
+          zh: '无桌面体验，依赖云端账号体系',
+          en: 'No desktop experience; cloud account centric',
+        },
+      },
+      'studio-stock': {
+        level: 'native',
+        summary: {
+          zh: 'macOS 原生液态玻璃三档可调 + 全局快捷键 + 伴听桌宠 + Keychain 密钥隔离 + 100% 开源零遥测',
+          en: 'macOS 3-level Liquid Glass + global hotkeys + companion mascot + Keychain isolation + 0 telemetry',
+        },
+      },
+      'studio-lite': {
+        level: 'native',
+        summary: {
+          zh: '原生液态玻璃三档可调 + 纯净监听模式 + Keychain 隔离 + 100% 开源零遥测',
+          en: '3-level Liquid Glass + Pure Monitor Mode + Keychain isolation + 0 telemetry',
+        },
+      },
+      'studio-full': {
+        level: 'native',
+        summary: {
+          zh: '原生液态玻璃三档可调 + 实时音频电平灯效联动 + 伴听桌宠 + Keychain 隔离 + 100% 开源零遥测',
+          en: '3-level Liquid Glass + live VU LED sync + companion mascot + Keychain isolation + 0 telemetry',
+        },
+      },
+    },
+  },
+];
+
+export const SPONSOR_QR_SRC = './sponsor/wechat-reward.jpg';
+
+export const SPONSOR_TRUST_PILLS: readonly BiText[] = [
+  { zh: '100% 开源免费 · MIT', en: '100% Open Source · MIT' },
+  { zh: '零广告 · 零遥测埋点', en: 'Zero Ads · Zero Telemetry' },
+  { zh: '固件补丁公开可复现', en: 'Reproducible Firmware Patches' },
 ];
 
 export interface HardwareInputPreview {
@@ -474,8 +865,8 @@ export const FIRMWARE_TRACKS: readonly FirmwareTrackMeta[] = [
       en: 'Essential upgrade: OS volume keys & 5-input switch',
     },
     description: {
-      zh: '精简稳健的核心增强版：恢复电脑系统原生音量键控制（纯内存实时调节）、开放 USB 与蓝牙五路输入源直切、关闭无信号自动待机，并内置防异常重启的无线升级保护。',
-      en: 'Minimal, high-confidence upgrade: restores native OS volume keys with RAM-resident control, adds direct 5-input switching over USB and Bluetooth, disables idle auto-sleep, and guards OTA reboots.',
+      zh: '精简稳健的核心增强版：恢复电脑系统原生音量键控制（纯内存实时调节）、开放五路软静音防杂音直切、关闭无信号自动待机，并内置防异常重启的无线升级保护。',
+      en: 'Minimal, high-confidence upgrade: restores native OS volume keys with RAM-resident control, adds pop-suppressed 5-input switching, disables idle auto-sleep, and guards OTA reboots.',
     },
     flashPolicy: {
       zh: '系统音量键与软件音量全程在内存中实时生效，不写入内置存储',
@@ -491,8 +882,8 @@ export const FIRMWARE_TRACKS: readonly FirmwareTrackMeta[] = [
       en: 'Complete studio unlock: 18-band PEQ & full control',
     },
     description: {
-      zh: '原生解锁对称 18 段参数均衡、0.05 dB 演播室级左右平衡、全输入硬件主音量、面板全彩指示灯调光与夜间熄灯、自定义休眠超时、真 60/80 ms 蓝牙低延迟游戏模式与全模式蓝牙后台控制。',
-      en: 'Unlocks symmetric 18-band PEQ, 0.05 dB studio L/R balance, cross-input master volume, full-color LED dimming & blackout, custom auto-sleep timeout, 60/80 ms BT game mode, and always-on Bluetooth control.',
+      zh: '原生解锁对称 18 段参数均衡、0.05 dB 左右平衡、全输入硬件主音量、软静音防杂音切源与跨模静音保护、全彩指示灯调光、自定义休眠、60/80 ms 游戏模式与蓝牙后台保活。',
+      en: 'Unlocks symmetric 18-band PEQ, 0.05 dB L/R balance, master volume, pop-suppressed switching with mute guard, RGB LED dimming, custom sleep timeout, 60/80 ms game mode, and BLE keepalive.',
     },
     flashPolicy: {
       zh: '调音编辑期 100% 暂存内存，仅在您手动点击「保存」时写入一次存储',
@@ -688,6 +1079,7 @@ export interface DownloadCardSpec {
   requirements: BiText;
   transport: BiText;
   actionLabel: BiText;
+  brewCommand?: string;
   secondaryHref?: string;
   secondaryLabel?: BiText;
   secondaryNote: BiText;
@@ -709,6 +1101,7 @@ export const DOWNLOAD_CARDS: readonly DownloadCardSpec[] = [
       en: 'USB Wired · OS Volume Keys · Bluetooth',
     },
     actionLabel: { zh: '下载 macOS DMG', en: 'Download macOS DMG' },
+    brewCommand: HOMEBREW_CASK_SNIPPET,
     secondaryNote: {
       zh: '三窗口形态（主控台 + 托盘浮窗 + 透明桌宠）',
       en: '3 windows: Studio, Tray Popover & Mascot',
@@ -805,6 +1198,7 @@ export const DOWNLOAD_CARDS: readonly DownloadCardSpec[] = [
       en: 'Single-owner local daemon · Scriptable',
     },
     actionLabel: { zh: '下载 CLI 发行包', en: 'Download CLI Binaries' },
+    brewCommand: HOMEBREW_CLI_SNIPPET,
     secondaryNote: {
       zh: '适配 Raycast、Alfred、Stream Deck 与 Wayland',
       en: 'Built for Raycast, Alfred, Stream Deck & Wayland',
@@ -861,8 +1255,8 @@ export const FAQ_ITEMS: readonly FaqItem[] = [
       en: 'Why must I unplug the USB-C cable before running wireless firmware updates?',
     },
     answer: {
-      zh: '音箱芯片在固件写入期间仅在内存中保留蓝牙升级通道，不包含 USB 有线通信代码。如果在擦写期间插着 USB-C 线并触发数据通信，可能导致升级中断。因此软件严格禁止有线刷机，并要求在稳定蓝牙连接与交流供电下完成纯蓝牙无线升级，提交确认后自动保持连接至少 5 秒。',
-      en: 'During firmware writes, the speaker keeps only the Bluetooth upgrade routine locked in memory—not the USB stack. USB activity during erase or write can interrupt the update. Wired flashing is therefore strictly disabled; updates run exclusively over Bluetooth with USB-C unplugged and a ≥ 5 second post-commit hold.',
+      zh: '音箱芯片在固件写入期间仅在内存中保留蓝牙升级通道，不包含 USB 有线通信代码。如果在擦写期间插着 USB-C 线并触发数据通信，可能导致升级中断。因此软件严格禁止有线刷机，并要求在稳定蓝牙连接与交流供电下完成纯蓝牙无线升级，提交确认后自动保持连接至少 5 秒（首次从原厂 1.2.5 升级完成后会停在蓝灯待机，长按旋钮 2–3 秒即可开机；后续 v2 版本间升级均自动免按键重启）。',
+      en: 'During firmware writes, the speaker keeps only the Bluetooth upgrade routine locked in memory—not the USB stack. USB activity during erase or write can interrupt the update. Wired flashing is therefore strictly disabled; updates run exclusively over Bluetooth with USB-C unplugged and a ≥ 5 second post-commit hold (first upgrade from official 1.2.5 ends in solid-blue standby—hold the knob for 2–3 seconds to power on; subsequent v2 upgrades reboot automatically).',
     },
   },
   {
@@ -883,8 +1277,8 @@ export const FAQ_ITEMS: readonly FaqItem[] = [
       en: 'Are my EQ presets, room measurements, or AI chats uploaded anywhere?',
     },
     answer: {
-      zh: '软件本身零内置遥测、零统计埋点，偏好设置与调音预设全部保存在离线本地存储中。仅当您主动登录水月雨社区账号同步调音，或主动配置自定义 AI 接口（OpenAI / Claude / Gemini）发起听感咨询时，才会向您指定的端点发起请求；AI 助手严格保持只读，不会自动改写硬件参数。',
-      en: 'MM3A Studio includes zero telemetry or analytics; preferences and presets stay in offline local storage. Network requests occur only when you explicitly sign into MOONDROP Hub or send a query to your own configured AI provider (OpenAI, Claude, or Gemini). The AI assistant is strictly read-only.',
+      zh: '软件本身零内置遥测、零统计埋点，偏好设置与调音预设全部保存在离线本地存储中。仅当您主动登录水月雨社区账号同步调音，或主动配置自定义云端/局域网 AI 接口发起听感咨询时，才会向您指定的端点发起请求；AI 助手严格保持只读，不会自动改写硬件参数。',
+      en: 'MM3A Studio includes zero telemetry or analytics; preferences and presets stay in offline local storage. Network requests occur only when you explicitly sign into MOONDROP Hub or send a query to your own configured cloud or LAN AI provider. The AI assistant is strictly read-only.',
     },
   },
   {
@@ -894,8 +1288,8 @@ export const FAQ_ITEMS: readonly FaqItem[] = [
       en: 'Which speaker models are supported, and what works without flashing?',
     },
     answer: {
-      zh: '本工具专攻水月雨 MOONDROP MM3A（型号 MD-SP-007）。即使完全不刷机停留在原厂 1.2.5，您依然可以开箱使用 8 段自定义参数均衡与防爆音保护、蓝牙左右声道互换、永久提示音静音、Sony LDAC 开关、房间麦克风校准与官方社区调音库。',
-      en: 'Built specifically for MOONDROP MM3A (MD-SP-007). Without flashing (on stock 1.2.5), you still get 8-band PEQ with anti-pop ducking, Bluetooth L/R swap, persistent prompt mute, Sony LDAC toggle, room sweep calibration, and MOONDROP Hub community presets.',
+      zh: '本工具专攻水月雨 MOONDROP MM3A（型号 MD-SP-007）。即使完全不刷机停留在原厂 1.2.5，您依然可以开箱使用 8 段自定义参数均衡与防爆音保护、AutoEQ 与房间校准、蓝牙左右声道互换、永久提示音静音、Sony LDAC 开关、社区沙盒无损试听与多协议只读 AI 助手。',
+      en: 'Built specifically for MOONDROP MM3A (MD-SP-007). Without flashing (on stock 1.2.5), you still get 8-band PEQ with anti-pop ducking, AutoEQ & room calibration, Bluetooth L/R swap, persistent prompt mute, Sony LDAC toggle, lossless Hub sandbox auditioning, and the read-only AI advisor.',
     },
   },
   {

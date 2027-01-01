@@ -14,6 +14,7 @@ import {
   SPRING_PILL,
   SPRING_SIZE,
   type SpringState1D,
+  scheduleFastDom,
   scrollReveal,
   spotlightCard,
   stepSpring1D,
@@ -24,9 +25,6 @@ import SiteSpringSegment, { type SpringSegmentOption } from './ui/SiteSpringSegm
 let selectedTrack = $state<FirmwareTrackId>('v2-full');
 let techSpecOpen = $state(false);
 let isZh = $derived(siteState.locale === 'zh-CN');
-let trackMeta = $derived(
-  FIRMWARE_TRACKS.find((track) => track.id === selectedTrack) ?? FIRMWARE_TRACKS[2],
-);
 
 let trackOptions = $derived<readonly SpringSegmentOption<FirmwareTrackId>[]>(
   FIRMWARE_TRACKS.map((track) => ({
@@ -174,6 +172,19 @@ $effect(() => {
   if (!matrixWrapEl) {
     return;
   }
+  if (!colInitialized) {
+    return scheduleFastDom(
+      () => {
+        measureMatrixColumns();
+      },
+      () => {
+        const m = colMetrics.get(active);
+        if (!m) return;
+        colInitialized = true;
+        snapColumnSweep(m);
+      },
+    );
+  }
   if (colMetrics.size === 0) {
     measureMatrixColumns();
   }
@@ -181,8 +192,7 @@ $effect(() => {
   if (!m) {
     return;
   }
-  if (!colInitialized || prefersReducedMotion()) {
-    colInitialized = true;
+  if (prefersReducedMotion()) {
     snapColumnSweep(m);
     return;
   }
@@ -283,41 +293,47 @@ $effect(() => {
       {@attach scrollReveal({ delayMs: 90 })}
       class="site-card site-card-spotlight mt-5 p-5 sm:p-6"
     >
-      {#key selectedTrack}
-        <div class="panel-cross-enter flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
-          <div class="max-w-[760px]">
-            <div class="flex items-center gap-2.5">
-              <h3 class="font-metrology text-lg font-bold text-[var(--ink)]">
-                {pickText(trackMeta.name, siteState.locale)}
-              </h3>
-              {#if trackMeta.badge}
-                <span
-                  class="rounded-full bg-[var(--accent-soft)] px-2.5 py-0.5 text-xs font-medium text-[var(--accent)]"
-                >
-                  {pickText(trackMeta.badge, siteState.locale)}
-                </span>
-              {/if}
-            </div>
-            <p class="mt-2 text-sm leading-relaxed text-[var(--ink-secondary)]">
-              {pickText(trackMeta.description, siteState.locale)}
-            </p>
-          </div>
-
+      <div class="stable-stack">
+        {#each FIRMWARE_TRACKS as track (track.id)}
           <div
-            class="flex shrink-0 items-start gap-2.5 rounded-[var(--r-inner)] border border-[var(--border)] bg-[var(--bg-subtle)] px-4 py-3 lg:max-w-[340px]"
+            data-active={track.id === selectedTrack ? 'true' : 'false'}
+            aria-hidden={track.id !== selectedTrack ? 'true' : undefined}
+            class="stable-stack-item flex flex-col justify-between gap-4 lg:flex-row lg:items-center"
           >
-            <ShieldCheck size={18} aria-hidden="true" class="mt-0.5 shrink-0 text-[var(--safe)]" />
-            <div class="text-xs leading-relaxed text-[var(--ink)]">
-              <div class="font-semibold text-[var(--safe)]">
-                {isZh ? '内置存储保护策略' : 'Onboard Memory Protection'}
+            <div class="max-w-[760px]">
+              <div class="flex items-center gap-2.5">
+                <h3 class="font-metrology text-lg font-bold text-[var(--ink)]">
+                  {pickText(track.name, siteState.locale)}
+                </h3>
+                {#if track.badge}
+                  <span
+                    class="rounded-full bg-[var(--accent-soft)] px-2.5 py-0.5 text-xs font-medium text-[var(--accent)]"
+                  >
+                    {pickText(track.badge, siteState.locale)}
+                  </span>
+                {/if}
               </div>
-              <div class="mt-0.5 text-[var(--ink-secondary)]">
-                {pickText(trackMeta.flashPolicy, siteState.locale)}
+              <p class="mt-2 text-sm leading-relaxed text-[var(--ink-secondary)]">
+                {pickText(track.description, siteState.locale)}
+              </p>
+            </div>
+
+            <div
+              class="flex shrink-0 items-start gap-2.5 rounded-[var(--r-inner)] border border-[var(--border)] bg-[var(--bg-subtle)] px-4 py-3 lg:max-w-[340px]"
+            >
+              <ShieldCheck size={18} aria-hidden="true" class="mt-0.5 shrink-0 text-[var(--safe)]" />
+              <div class="text-xs leading-relaxed text-[var(--ink)]">
+                <div class="font-semibold text-[var(--safe)]">
+                  {isZh ? '内置存储保护策略' : 'Onboard Memory Protection'}
+                </div>
+                <div class="mt-0.5 text-[var(--ink-secondary)]">
+                  {pickText(track.flashPolicy, siteState.locale)}
+                </div>
               </div>
             </div>
           </div>
-        </div>
-      {/key}
+        {/each}
+      </div>
 
       <!-- 桌面端四列完整能力矩阵（滑移光学列高光束） -->
       <div bind:this={matrixWrapEl} class="relative mt-6 hidden overflow-x-clip lg:block">
@@ -395,33 +411,41 @@ $effect(() => {
         </table>
       </div>
 
-      <!-- 移动端紧凑视图：展示当前选中轨道的全部能力，零横向滚动 -->
+      <!-- 移动端紧凑视图：CSS Grid 叠层锁定四档状态列宽与行高，切轨零折行跳变 -->
       <div class="mt-5 divide-y divide-[var(--border-subtle)] lg:hidden">
         {#each FIRMWARE_MATRIX as row, rowIdx (rowIdx)}
           <div class="flex items-start justify-between gap-3 py-3 text-xs">
-            <span class="font-medium text-[var(--ink)]">
+            <span class="min-w-0 font-medium text-[var(--ink)]">
               {pickText(row.feature, siteState.locale)}
             </span>
-            <span class="inline-flex shrink-0 items-center gap-1 text-right">
-              {#if row.status[selectedTrack].level === 'yes'}
-                <Check size={13} aria-hidden="true" class="text-[var(--safe)]" />
-                <span class="font-medium text-[var(--ink)]">
-                  {pickText(row.status[selectedTrack].label, siteState.locale)}
+            <span class="stable-inline-stack shrink-0 justify-items-end text-right">
+              {#each FIRMWARE_TRACKS as track (track.id)}
+                <span
+                  data-active={track.id === selectedTrack ? 'true' : 'false'}
+                  aria-hidden={track.id !== selectedTrack ? 'true' : undefined}
+                  class="stable-stack-item inline-flex items-center justify-end gap-1 text-right"
+                >
+                  {#if row.status[track.id].level === 'yes'}
+                    <Check size={13} aria-hidden="true" class="shrink-0 text-[var(--safe)]" />
+                    <span class="font-medium text-[var(--ink)]">
+                      {pickText(row.status[track.id].label, siteState.locale)}
+                    </span>
+                  {:else if row.status[track.id].level === 'labs'}
+                    <FlaskConical size={13} aria-hidden="true" class="shrink-0 text-[var(--warm)]" />
+                    <span class="font-medium text-[var(--ink)]">
+                      {pickText(row.status[track.id].label, siteState.locale)}
+                    </span>
+                  {:else if row.status[track.id].level === 'partial'}
+                    <span class="text-[var(--ink-secondary)]">
+                      {pickText(row.status[track.id].label, siteState.locale)}
+                    </span>
+                  {:else}
+                    <span class="text-[var(--ink-muted)]">
+                      {pickText(row.status[track.id].label, siteState.locale)}
+                    </span>
+                  {/if}
                 </span>
-              {:else if row.status[selectedTrack].level === 'labs'}
-                <FlaskConical size={13} aria-hidden="true" class="text-[var(--warm)]" />
-                <span class="font-medium text-[var(--ink)]">
-                  {pickText(row.status[selectedTrack].label, siteState.locale)}
-                </span>
-              {:else if row.status[selectedTrack].level === 'partial'}
-                <span class="text-[var(--ink-secondary)]">
-                  {pickText(row.status[selectedTrack].label, siteState.locale)}
-                </span>
-              {:else}
-                <span class="text-[var(--ink-muted)]">
-                  {pickText(row.status[selectedTrack].label, siteState.locale)}
-                </span>
-              {/if}
+              {/each}
             </span>
           </div>
         {/each}

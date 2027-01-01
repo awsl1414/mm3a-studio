@@ -37,7 +37,9 @@ export const automation = {
     subtitle: '随前台软件自动切源与音效',
     ruleAriaLabel: (appName: string) => `场景规则 ${appName}`,
     activeRuleBadge: '已命中',
-    testProcessPlaceholder: '输入进程名测试（如 cs2、reaper）',
+    backgroundHint:
+      '需保持应用在后台驻留（可最小化至菜单栏或托盘），前台切换至 Safari、Music、IINA 等应用时会自动匹配规则。',
+    testProcessPlaceholder: '输入进程名测试（如 Safari、Music、IINA、cs2）',
     testProcessButton: '测试',
   },
   cli: {

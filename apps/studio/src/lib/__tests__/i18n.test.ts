@@ -52,6 +52,7 @@ const ALL_ERROR_CODES: readonly ErrorCode[] = [
   'PROTOCOL_ERROR',
   'FOT_VALIDATION_FAILED',
   'OTA_PREFLIGHT_FAILED',
+  'OTA_IN_PROGRESS_BLOCKED',
   'TRANSPORT_IO',
   'DAEMON_UNAVAILABLE',
   'INTERNAL_ERROR',
@@ -151,7 +152,7 @@ describe('强类型 i18n 双语字典防漏翻、零中文残留与安全红线�
       expect(enText.trim().length).toBeGreaterThan(0);
       expect(enText).not.toMatch(CJK_REGEX);
       // 未覆盖分支必须保留底层技术原文兜底
-      if (code !== 'FLASH_PROTECTION_BLOCKED') {
+      if (code !== 'FLASH_PROTECTION_BLOCKED' && code !== 'OTA_IN_PROGRESS_BLOCKED') {
         expect(zhText).toContain(`raw-${code.toLowerCase()}`);
         expect(enText).toContain(`raw-${code.toLowerCase()}`);
       }
@@ -1261,5 +1262,22 @@ describe('终端用户 UI 文案专业度与防内部工程泄漏门禁', () => 
 
     expect(starlightTypoFiles).toEqual([]);
     expect(inlineLocaleSvelteViolations).toEqual([]);
+  });
+
+  it('peq_band_count_invalid 在 18 段设备上准确读取 maxBands/expectedCount 展示上限 18 而非写死 8', () => {
+    const errWithMaxBands = {
+      code: 'INVALID_ARGS' as const,
+      message: 'APO document has 19 active filters',
+      recoverable: true,
+      details: { reason: 'peq_band_count_invalid', actualCount: 19, maxBands: 18 },
+    };
+    const zh = formatCommandError(errWithMaxBands, zhCN, 'zh-CN');
+    const en = formatCommandError(errWithMaxBands, enUS, 'en-US');
+    expect(zh).toContain('18');
+    expect(zh).toContain('19');
+    expect(zh).not.toContain('恰好 8');
+    expect(en).toContain('18');
+    expect(en).toContain('19');
+    expect(en).not.toContain('exactly 8');
   });
 });

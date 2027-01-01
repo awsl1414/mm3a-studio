@@ -50,8 +50,10 @@ export interface SweepAnalysisOptions {
   prePeakWindowMs?: number;
   /** 主峰后时域窗长（ms），覆盖直达声与桌面近场早期反射（默认 45 ms）。 */
   postPeakWindowMs?: number;
-  /** 最小有效信号峰值（线性幅度），低于此值判定麦克风无声或未接通。 */
+  /** 最小有效信号峰值（线性幅度），低于此值判定麦克风无声或仅环境底噪。 */
   minSignalPeak?: number;
+  /** 最低有效脉冲信噪比（dB），低于此值判定为静音或无效噪声录音。 */
+  minSnrDb?: number;
 }
 
 export interface RoomSweepAnalysisResult {
@@ -325,7 +327,8 @@ export function analyzeLogSweepRecording(
   options?: SweepAnalysisOptions,
 ): RoomSweepAnalysisResult {
   const sampleRateHz = signals.config.sampleRateHz;
-  const minSignalPeak = options?.minSignalPeak ?? 1e-4;
+  const minSignalPeak = options?.minSignalPeak ?? 2e-3;
+  const minSnrDb = options?.minSnrDb ?? 8.0;
 
   if (recorded.length < signals.sweep.length) {
     throw new RoomSweepError(
@@ -397,6 +400,12 @@ export function analyzeLogSweepRecording(
         ),
     ),
   );
+  if (!Number.isFinite(snrEstimateDb) || snrEstimateDb < minSnrDb) {
+    throw new RoomSweepError(
+      'signal_too_quiet',
+      `Sweep SNR (${snrEstimateDb.toFixed(1)} dB) is below the minimum valid threshold (${minSnrDb} dB).`,
+    );
+  }
 
   // 3. 对实测与参考 IR 施加完全一致的非对称 Hann 时域窗并做 FFT，自校准消除扫频淡入淡出纹波
   const preSamples = Math.max(

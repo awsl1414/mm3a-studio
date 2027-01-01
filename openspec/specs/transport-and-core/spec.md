@@ -39,18 +39,32 @@
 - **THEN** 控制器 MUST 立即拒绝该请求并返回 `CoreError::StaleGeneration`
 
 ### Requirement: 支持纯 BLE 能力探测、WebHID 串包检测与写后对账
-`Mm3aController::probe_capabilities()` MUST 支持纯 BLE 通道（面向 iOS 及蓝牙无线模式），通过 `F0 CORE`/`F23`/`F30`/`F31` 判定 `FirmwareTrack`；HID 读回发现 `buf[2] != expected_cmd` MUST 返回显式 WebHID 串包冲突错误；关键写入 MUST 执行读回对账（`PRE_GAIN` 允许 `<= 0.03 dB` 量化容差）。
+`Mm3aController::probe_capabilities()` MUST 支持纯 BLE 通道（面向 iOS 及蓝牙无线模式），通过 `F0 CORE`/`F23`/`F30`/`F31` 判定 `FirmwareTrack`；在非蓝牙输入源背景态下，新版 `v2` 固件放行严格 4 字节只读 `F0 CORE`（`op ∈ {0x01, 0x04, 0x05}`）直接完成型号与版本核验，同时对尚未放行 `F0` 返回 Guard v2 `ATT 0x08` 的旧版 `v2-full`/`v2-debug` 保留 `F31 op 0x07` 紧凑快照容错回退（`F31` 同样不可用时严格 fail-closed）。HID 读回发现 `buf[2] != expected_cmd` MUST 返回显式 WebHID 串包冲突错误；关键写入 MUST 执行读回对账（`PRE_GAIN` 允许 `<= 0.03 dB` 量化容差）。
 
 #### Scenario: 仅连接 BLE 时准确探测 v2-full 能力
 - **WHEN** 在无 USB HID 的 iOS 环境下连接已刷 `v2-full` 的 MM3A 并调用 `probe_capabilities()`
 - **THEN** 控制器 MUST 通过 BLE GAIA 识别为 `FirmwareTrack::CustomV2Full` 并解锁无线控制位图
+
+#### Scenario: 切源抖动期间 F31 首次超时不误降级为 V2Lite
+- **WHEN** `probe_via_ble()` 探测 `F31 op 0x07` 首次发生瞬态超时抖动（生产时序读超时 `>= 1,000 ms`）
+- **THEN** 控制器 MUST 执行短退避复探，避免误将 `V2Full` 静默降级为 `V2Lite`
+
+### Requirement: BLE 非 BT 背景态 FF14 懒订阅与快速切源防断联保护
+`NativeBleTransport` 与 `mm3a-core` SHALL 在非蓝牙背景态下消除重连死锁与快速切源 USB 断联：
+- `NativeBleTransport` 连接期 MUST 仅强制订阅 GAIA TX (`1102`)；对 OTA TX (`FF14`) 在命中 Guard v2 `ATT 0x08` 时暂置未订阅并在进入蓝牙 OTA 写入前按需懒订阅；
+- `SessionState` MUST 在当前连接代际内缓存 `usb_keepalive_ram_armed` 避免重复抢发 `F31 op 0x09`；BLE 切源交互读超时 MUST 放宽至 `1,200 ms` 并支持 3 次退避重试（`250 / 400 / 600 ms`）；
+- 成功切源后 MUST 进入实例级后台轮询静默保护窗（`>= 2,000 ms`），避免非强制轮询插队抢锁；上层 `device_service` 严禁因单次 `ble_timeout` 自杀式踢断健康 BLE 句柄（须连续 `>= 3` 次超时且轻量探活失败后才驱逐）。
+
+#### Scenario: 连续快速切源遇到固件忙超时不踢断健康 BLE 连接
+- **WHEN** 纯 BLE 模式下快速连续切换输入源且单次交互出现 `ble_timeout`
+- **THEN** `device_service` MUST 保留当前健康 BLE 句柄，切源通道通过缓存保活与退避重试平稳恢复，零重连死锁
 
 #### Scenario: 浏览器 WebHID 并发占用触发显式串包告警
 - **WHEN** 发送 `HID 0x0F` GET 后排空读之外收到 `4B 80 23 02 ...` 非预期命令回包
 - **THEN** 控制器 MUST 返回显式串包冲突错误并提示关闭浏览器版 MOONDROP Hub
 
 ### Requirement: PEQ 安全写入与异步 BLE FF15 OTA 驱动必须具备故障恢复与不可取消保连
-`apply_peq_bands` MUST 前置校验 `0..=7` 频段完整性、强守原厂 Flash 磨损防护、在异常时自动恢复 `-128.0 dB` 压低前的 `PRE_GAIN`，且 `v2` 保存仅发单次 `0x01`。异步 OTA 驱动 MUST 核验 GAIA `CORE`、蓝牙模式、拔 USB-C、交流供电稳定与 `fsync` 回执，经 `watch` 流上报进度，并在 `90 8B FF` 后通过不可取消守卫保连 `>= 5_000 ms`。
+`apply_peq_bands` MUST 前置校验 `0..=7` 频段完整性、强守原厂 Flash 磨损防护、在异常时自动恢复 `-128.0 dB` 压低前的 `PRE_GAIN`，且 `v2` 保存仅发单次 `0x01`。异步 OTA 驱动 MUST 核验 GAIA `CORE`、蓝牙模式、拔 USB-C、交流供电稳定与 `fsync` 回执，采用实机验证的 `20 ms` 默认分片流控（macOS CoreBluetooth 具备 `1 s` 写卡顿自恢复与 `10 s` 写入硬超时），经 `watch` 流上报进度，并在 `90 8B FF` 后通过不可取消守卫保连 `>= 5_000 ms`。
 
 #### Scenario: PEQ 中途写入失败自动恢复 PRE_GAIN
 - **WHEN** `apply_peq_bands` 已将 `PRE_GAIN` 压低至 `-128.0 dB` 并在写入第 4 段时遭遇传输超时

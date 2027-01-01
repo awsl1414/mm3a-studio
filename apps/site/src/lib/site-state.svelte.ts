@@ -147,8 +147,17 @@ class SiteState {
     document.documentElement.lang = this.locale;
     document.title =
       this.locale === 'zh-CN'
-        ? 'MM3A Studio — 为 MOONDROP MM3A 打造的跨平台声学监听工作台'
-        : 'MM3A Studio — Cross-Platform Acoustic Studio for MOONDROP MM3A';
+        ? 'MM3A Studio — 水月雨 MOONDROP MM3A 跨平台声学监听工作台与 18 段 PEQ 固件平台'
+        : 'MM3A Studio — Cross-Platform Acoustic Studio & 18-Band PEQ Firmware Suite for MOONDROP MM3A';
+    const descEl = document.querySelector('meta[name="description"]');
+    if (descEl) {
+      descEl.setAttribute(
+        'content',
+        this.locale === 'zh-CN'
+          ? 'MM3A Studio 是面向水月雨 MOONDROP MM3A (MD-SP-007) 桌面监听音箱的开源跨平台控制工作台与自定义固件 v2 平台，支持 macOS 液态玻璃、Windows、Linux、Android、iOS、CLI 与 Homebrew 一键安装，解锁 18 段硬件 PEQ、1.43 ms AutoEQ、0.05 dB 硅片级左右平衡、软静音防爆音与纯蓝牙安全 OTA。'
+          : 'MM3A Studio is an open-source cross-platform acoustic studio and custom firmware v2 platform for MOONDROP MM3A (MD-SP-007) desktop monitors, featuring macOS Liquid Glass, Windows, Linux, Android, iOS, CLI, Homebrew Tap, 18-band hardware PEQ, 1.43 ms AutoEQ, 0.05 dB balance, pop-free switching, and safe Bluetooth OTA.',
+      );
+    }
   }
 }
 

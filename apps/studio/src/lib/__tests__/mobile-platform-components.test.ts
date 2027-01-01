@@ -164,7 +164,7 @@ describe('platform-registry：5 端能力真值表与声明式裁剪注册表', 
       'device_hub',
       'settings',
     ]);
-    expect(SETTINGS_CARD_REGISTRY).toHaveLength(11);
+    expect(SETTINGS_CARD_REGISTRY).toHaveLength(12);
 
     // 桌面 macOS：包含全部 7 项导航，设置页剔除 linux_usb_auth
     const macNav = resolveDesktopNav({ platform: PLATFORM_CAPABILITY_MATRIX.macos });
@@ -220,6 +220,7 @@ describe('platform-registry：5 端能力真值表与声明式裁剪注册表', 
         'community_region',
         'ai_hub',
         'storage_backup',
+        'app_update',
       ]);
     }
 

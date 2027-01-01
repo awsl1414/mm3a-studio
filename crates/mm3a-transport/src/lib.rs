@@ -895,6 +895,116 @@ mod tests {
         assert_eq!(b3.v2_flags, b2.v2_flags);
     }
 
+    #[cfg(feature = "mock")]
+    #[tokio::test]
+    async fn mock_transport_enforces_non_bt_guard_f0_allowlist_and_f23_idempotent_mode() {
+        use mm3a_protocol::constants::BLE_ATT_ERR_INSUFFICIENT_AUTH;
+        use mm3a_protocol::{FirmwareTrack, InputSource, gaia};
+
+        // 1. 三档 v2 在非蓝牙背景态放行严格 4 字节只读 F0 CORE (op ∈ {0x01, 0x04, 0x05})，
+        //    严格拒绝其它 op (0x00/0x02/0x03/0x06/0x07/0x0F) 及 len != 4 的帧（ATT 0x08）。
+        for track in [
+            FirmwareTrack::V2Lite,
+            FirmwareTrack::V2Full,
+            FirmwareTrack::V2Debug,
+        ] {
+            let mock = InMemoryMockTransport::new(track);
+            mock.set_input_source_for_test(InputSource::Aux);
+
+            for allowed in [
+                vec![0x00, 0x1D, 0x00, 0x01],
+                gaia::f0_get_device_name(),
+                gaia::f0_get_firmware_version(),
+            ] {
+                BleTransport::write_gaia(&mock, &allowed)
+                    .await
+                    .expect("非蓝牙背景态应放行 4 B 只读 F0 CORE");
+                let rsp = BleTransport::read_gaia_notification(&mock, 50)
+                    .await
+                    .unwrap()
+                    .expect("允许的 F0 CORE 应返回响应");
+                assert_eq!(rsp[2], 0x01);
+                assert_eq!(rsp[3], allowed[3]);
+            }
+
+            for denied in [
+                vec![0x00, 0x1D, 0x00, 0x00],
+                vec![0x00, 0x1D, 0x00, 0x02],
+                vec![0x00, 0x1D, 0x00, 0x03],
+                vec![0x00, 0x1D, 0x00, 0x06],
+                vec![0x00, 0x1D, 0x00, 0x07],
+                vec![0x00, 0x1D, 0x00, 0x0F],
+                vec![0x00, 0x1D, 0x00, 0x01, 0x00],
+                vec![0x00, 0x1D, 0x00, 0x04, 0x00],
+                vec![0x00, 0x1D, 0x00, 0x05, 0x00],
+            ] {
+                let err = BleTransport::write_gaia(&mock, &denied)
+                    .await
+                    .expect_err("非蓝牙背景态必须拒绝非白名单 F0 op 或 len != 4");
+                assert!(matches!(
+                    err,
+                    TransportError::BleAttRejected {
+                        att_error_code: BLE_ATT_ERR_INSUFFICIENT_AUTH,
+                        ..
+                    }
+                ));
+            }
+
+            // 切回蓝牙态后，F0 其它 op 不再触发 Guard ATT 0x08。
+            mock.set_input_source_for_test(InputSource::Bluetooth);
+            BleTransport::write_gaia(&mock, &[0x00, 0x1D, 0x00, 0x07])
+                .await
+                .expect("蓝牙态不应触发 Guard ATT 0x08");
+        }
+
+        // 2. F23 SET 同源幂等性：USB MODE 6 与 USB MODE 19 下重复发送 F23 SET USB 必须保持原 MODE 不重置。
+        for usb_mode in [6_u8, 19_u8] {
+            let mock = InMemoryMockTransport::new(FirmwareTrack::V2Full);
+            mock.set_input_source_and_mode_for_test(InputSource::Usb, usb_mode);
+
+            BleTransport::write_gaia(&mock, &gaia::f23_set_input_source(InputSource::Usb))
+                .await
+                .unwrap();
+            let ack = BleTransport::read_gaia_notification(&mock, 50)
+                .await
+                .unwrap()
+                .expect("F23 SET 应返回 4 B 空载荷 ACK");
+            assert_eq!(ack, vec![0x00, 0x1D, 0x2F, 0x02]);
+            assert_eq!(mock.internal_mode(), usb_mode);
+
+            // F31 op 0x07 紧凑快照也必须回读出未改变的 MODE。
+            BleTransport::write_gaia(&mock, &gaia::f31_get_compact_snapshot())
+                .await
+                .unwrap();
+            let snap_rsp = BleTransport::read_gaia_notification(&mock, 50)
+                .await
+                .unwrap()
+                .unwrap();
+            let snap =
+                gaia::decode_f31_compact_snapshot_response(&snap_rsp, "1.2.5-v2-full").unwrap();
+            assert_eq!(snap.source, InputSource::Usb);
+            assert_eq!(snap.internal_mode, usb_mode);
+        }
+
+        // 跨源切换（USB MODE 19 -> AUX MODE 7 -> USB MODE 6）按新输入源更新 MODE。
+        let mock = InMemoryMockTransport::new(FirmwareTrack::V2Full);
+        mock.set_input_source_and_mode_for_test(InputSource::Usb, 19);
+        BleTransport::write_gaia(&mock, &gaia::f23_set_input_source(InputSource::Aux))
+            .await
+            .unwrap();
+        let _ = BleTransport::read_gaia_notification(&mock, 50)
+            .await
+            .unwrap();
+        assert_eq!(mock.internal_mode(), InputSource::Aux.internal_mode());
+        BleTransport::write_gaia(&mock, &gaia::f23_set_input_source(InputSource::Usb))
+            .await
+            .unwrap();
+        let _ = BleTransport::read_gaia_notification(&mock, 50)
+            .await
+            .unwrap();
+        assert_eq!(mock.internal_mode(), InputSource::Usb.internal_mode());
+    }
+
     #[cfg(feature = "native-ble")]
     #[test]
     fn native_ble_service_filter_and_mtu_fallback() {

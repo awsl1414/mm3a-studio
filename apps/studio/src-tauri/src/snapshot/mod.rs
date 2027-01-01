@@ -4,13 +4,13 @@ pub mod model;
 pub mod validators;
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use mm3a_community::{CredentialStore, InMemoryCredentialStore};
 use mm3a_core::{
-    InMemoryPreferenceStore, Mm3aController, NotificationPreferences, PreferenceStore,
-    StudioLocale, StudioPreferences,
+    AppUpdatePreferences, InMemoryPreferenceStore, Mm3aController, NotificationPreferences,
+    PreferenceStore, StudioLocale, StudioPreferences,
 };
 #[cfg(desktop)]
 use mm3a_daemon::DaemonRpcBackend;
@@ -102,9 +102,13 @@ pub struct StudioState {
     pub(crate) discovery_lock: tokio::sync::Mutex<()>,
     pub(crate) ble_scan_in_progress: AtomicBool,
     pub(crate) auto_reconnect_in_flight: AtomicBool,
+    /// 纯 BLE 模式下连续 `ble_timeout` 硬超时计数器：用于防止单次固件忙超时误杀健康 BLE 连接。
+    pub(crate) consecutive_ble_timeouts: AtomicU32,
     pub(crate) preview_active: Mutex<bool>,
     #[cfg(any(desktop, test))]
     pub(crate) debug_registers: Mutex<Vec<I2cRegisterSnapshotDto>>,
+    #[cfg(any(desktop, test))]
+    pub(crate) preview_debug_agent_armed: AtomicBool,
     #[cfg(feature = "dev-debug")]
     pub(crate) dev_debug: crate::dev_debug::DevDebugState,
 }
@@ -211,9 +215,12 @@ impl StudioState {
             discovery_lock: tokio::sync::Mutex::new(()),
             ble_scan_in_progress: AtomicBool::new(false),
             auto_reconnect_in_flight: AtomicBool::new(false),
+            consecutive_ble_timeouts: AtomicU32::new(0),
             preview_active: Mutex::new(false),
             #[cfg(any(desktop, test))]
             debug_registers: Mutex::new(Vec::new()),
+            #[cfg(any(desktop, test))]
+            preview_debug_agent_armed: AtomicBool::new(false),
             #[cfg(feature = "dev-debug")]
             dev_debug: crate::dev_debug::DevDebugState::new(),
         }
@@ -282,9 +289,12 @@ impl StudioState {
             discovery_lock: tokio::sync::Mutex::new(()),
             ble_scan_in_progress: AtomicBool::new(false),
             auto_reconnect_in_flight: AtomicBool::new(false),
+            consecutive_ble_timeouts: AtomicU32::new(0),
             preview_active: Mutex::new(false),
             #[cfg(any(desktop, test))]
             debug_registers: Mutex::new(Vec::new()),
+            #[cfg(any(desktop, test))]
+            preview_debug_agent_armed: AtomicBool::new(false),
             #[cfg(feature = "dev-debug")]
             dev_debug: crate::dev_debug::DevDebugState::new(),
         }
@@ -343,9 +353,12 @@ impl StudioState {
             discovery_lock: tokio::sync::Mutex::new(()),
             ble_scan_in_progress: AtomicBool::new(false),
             auto_reconnect_in_flight: AtomicBool::new(false),
+            consecutive_ble_timeouts: AtomicU32::new(0),
             preview_active: Mutex::new(true),
             #[cfg(any(desktop, test))]
             debug_registers: Mutex::new(Vec::new()),
+            #[cfg(any(desktop, test))]
+            preview_debug_agent_armed: AtomicBool::new(false),
             #[cfg(feature = "dev-debug")]
             dev_debug: crate::dev_debug::DevDebugState::new(),
         }
@@ -376,9 +389,12 @@ impl StudioState {
             discovery_lock: tokio::sync::Mutex::new(()),
             ble_scan_in_progress: AtomicBool::new(false),
             auto_reconnect_in_flight: AtomicBool::new(false),
+            consecutive_ble_timeouts: AtomicU32::new(0),
             preview_active: Mutex::new(false),
             #[cfg(any(desktop, test))]
             debug_registers: Mutex::new(Vec::new()),
+            #[cfg(any(desktop, test))]
+            preview_debug_agent_armed: AtomicBool::new(false),
             #[cfg(feature = "dev-debug")]
             dev_debug: crate::dev_debug::DevDebugState::new(),
         }
@@ -514,9 +530,14 @@ impl StudioState {
         Ok(snapshot)
     }
 
+    pub(crate) fn reset_consecutive_ble_timeouts(&self) {
+        self.consecutive_ble_timeouts.store(0, Ordering::Release);
+    }
+
     pub(crate) fn transition_disconnected_if_needed(
         &self,
     ) -> Result<StudioSnapshotDto, CommandError> {
+        self.reset_consecutive_ble_timeouts();
         let (snapshot, vu_cleared) = {
             let mut guard = self.lock()?;
             let mut vu_cleared = false;
@@ -590,6 +611,18 @@ impl StudioState {
         self.inner
             .lock()
             .is_ok_and(|g| is_ota_phase_active(&g.ota.phase))
+    }
+
+    /// 语义别名：供应用自升级安全门禁（ADR-005）查询当前是否正在执行 BLE `FF15` OTA。
+    pub fn is_ota_in_progress(&self) -> bool {
+        self.is_ota_active()
+    }
+
+    pub fn app_update_preferences(&self) -> AppUpdatePreferences {
+        self.inner.lock().map_or_else(
+            |_| AppUpdatePreferences::default(),
+            |g| g.preferences.app_update.clone(),
+        )
     }
 
     #[cfg(any(desktop, test))]

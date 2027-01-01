@@ -7,7 +7,7 @@ pub mod ota_service;
 pub mod preferences_service;
 pub mod storage_service;
 
-#[cfg(all(desktop, test))]
+#[cfg(all(unix, desktop, test))]
 pub use discovery_loop::run_daemon_event_loop;
 #[cfg(desktop)]
 pub use discovery_loop::run_host_connection_loop;

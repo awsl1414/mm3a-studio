@@ -383,14 +383,31 @@ describe('DeviceStore 初始化竞态、revision 去重、错误处理与 Flash 
     expect(exported).toContain('Preamp:');
     expect(exported).toContain('Filter 1:');
 
-    // 超过 8 段必须拒绝（绝不静默截断）
+    // V2Full（18 段上限）允许 9 段导入，但超过 18 段（19 段）必须拒绝并上报上限 18
     const nineBands = Array.from(
       { length: 9 },
       (_, i) => `Filter ${i + 1}: ON PK Fc ${100 * (i + 1)} Hz Gain -1.0 dB Q 1.0`,
     ).join('\n');
-    const rejected = await store.importApoText(nineBands);
-    expect(rejected).toBeNull();
+    const acceptedNine = await store.importApoText(nineBands);
+    expect(acceptedNine?.activeBandCount).toBe(9);
+    expect(acceptedNine?.bands).toHaveLength(9);
+
+    const nineteenBands = Array.from(
+      { length: 19 },
+      (_, i) => `Filter ${i + 1}: ON PK Fc ${100 * (i + 1)} Hz Gain -1.0 dB Q 1.0`,
+    ).join('\n');
+    const rejected19 = await store.importApoText(nineteenBands);
+    expect(rejected19).toBeNull();
     expect(store.lastError?.code).toBe('INVALID_ARGS');
+    expect(store.lastError?.details?.expectedCount).toBe(18);
+    expect(store.lastError?.details?.maxBands).toBe(18);
+
+    // 切至 8 段设备（V2Lite）后，9 段必须拒绝并上报上限 8（绝不静默截断）
+    await store.switchFirmwareTrackPreview('V2Lite');
+    const rejected9OnLite = await store.importApoText(nineBands);
+    expect(rejected9OnLite).toBeNull();
+    expect(store.lastError?.code).toBe('INVALID_ARGS');
+    expect(store.lastError?.details?.expectedCount).toBe(8);
   });
 
   it('蓝牙一拖二 Labs 强制 LDAC 互斥，且 HID 0x05 未二次确认必被拒绝', async () => {
@@ -1385,63 +1402,98 @@ describe('DeviceStore 初始化竞态、revision 去重、错误处理与 Flash 
     store.destroy();
   });
 
-  it('快速连续点击输入源（Aux -> Optical -> Coax）走 single-flight latest-wins 合并并跳过中间源', async () => {
-    const base = new MockStudioTransport('V2Full');
-    const dispatched: string[] = [];
-    const resolvers: Array<() => void> = [];
+  it('120 ms 意图合并防抖合并连点为单次 IPC、同源短路零 IPC、且在途期间改选走 single-flight latest-wins', async () => {
+    vi.useFakeTimers();
+    try {
+      const base = new MockStudioTransport('V2Full');
+      const dispatched: string[] = [];
+      const resolvers: Array<() => void> = [];
 
-    const slowInputTransport = delegateTransport(base, {
-      setInputSource: (src) => {
-        dispatched.push(src);
-        return new Promise<StudioSnapshotDto>((resolve) => {
-          resolvers.push(() => {
-            void base.setInputSource(src).then(resolve);
+      const slowInputTransport = delegateTransport(base, {
+        setInputSource: (src) => {
+          dispatched.push(src);
+          return new Promise<StudioSnapshotDto>((resolve) => {
+            resolvers.push(() => {
+              void base.setInputSource(src).then(resolve);
+            });
           });
-        });
-      },
-    });
+        },
+      });
 
-    const store = new DeviceStore({ transport: slowInputTransport, logs: new LogsStore() });
-    await store.init();
+      const store = new DeviceStore({ transport: slowInputTransport, logs: new LogsStore() });
+      await store.init();
+      const initialSource = store.snapshot.inputSource;
 
-    const p1 = store.setInputSource('Aux');
-    expect(store.inputSwitchBusy).toBe(true);
-    expect(store.pendingInputSource).toBe('Aux');
-    expect(store.displayedInputSource).toBe('Aux');
+      // 1. 同源点击直接短路，零 IPC、零延迟
+      await store.setInputSource(initialSource);
+      expect(dispatched).toEqual([]);
+      expect(store.inputSwitchBusy).toBe(false);
 
-    const p2 = store.setInputSource('Optical');
-    expect(store.pendingInputSource).toBe('Optical');
+      // 2. 120 ms 意图合并窗口内连点 Aux -> Optical -> Coax，立即乐观高亮最新目标且合并为单次 Coax IPC
+      const p1 = store.setInputSource('Aux');
+      expect(store.inputSwitchBusy).toBe(true);
+      expect(store.displayedInputSource).toBe('Aux');
+      expect(dispatched).toEqual([]);
 
-    const p3 = store.setInputSource('Coax');
-    expect(store.pendingInputSource).toBe('Coax');
-    expect(store.displayedInputSource).toBe('Coax');
-    expect(dispatched).toEqual(['Aux']);
+      await vi.advanceTimersByTimeAsync(50);
+      const p2 = store.setInputSource('Optical');
+      expect(store.displayedInputSource).toBe('Optical');
+      expect(dispatched).toEqual([]);
 
-    // 释放第一次请求（Aux），队列应直接跳过 Optical 仅派发最新目标 Coax
-    resolvers.shift()?.();
-    for (let i = 0; i < 6; i++) {
-      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(50);
+      const p3 = store.setInputSource('Coax');
+      expect(store.displayedInputSource).toBe('Coax');
+      expect(dispatched).toEqual([]);
+
+      // 满 120 ms 静止窗口后仅发出 1 次 Coax IPC（跳过中间 Aux/Optical）
+      await vi.advanceTimersByTimeAsync(120);
+      expect(dispatched).toEqual(['Coax']);
+      expect(store.inputSwitchBusy).toBe(true);
+
+      // 3. 在途期间改选 Aux -> Usb：single-flight latest-wins 跳过 Aux 仅排空最终目标 Usb
+      const p4 = store.setInputSource('Aux');
+      const p5 = store.setInputSource('Usb');
+      expect(store.displayedInputSource).toBe('Usb');
+      expect(dispatched).toEqual(['Coax']);
+
+      resolvers.shift()?.();
+      for (let i = 0; i < 6; i++) {
+        await Promise.resolve();
+      }
+      expect(dispatched).toEqual(['Coax', 'Usb']);
+      expect(store.inputSwitchBusy).toBe(true);
+
+      resolvers.shift()?.();
+      await Promise.all([p1, p2, p3, p4, p5]);
+
+      expect(dispatched).toEqual(['Coax', 'Usb']);
+      expect(store.inputSwitchBusy).toBe(false);
+      expect(store.pendingInputSource).toBeNull();
+      expect(store.snapshot.inputSource).toBe('Usb');
+      expect(store.displayedInputSource).toBe('Usb');
+
+      // 4. 120 ms 内点击 Aux 后折返回当前源 Usb，直接短路取消定时器且零新增 IPC
+      const p6 = store.setInputSource('Aux');
+      expect(store.displayedInputSource).toBe('Aux');
+      await vi.advanceTimersByTimeAsync(40);
+      await store.setInputSource('Usb');
+      await p6;
+      await vi.advanceTimersByTimeAsync(200);
+      expect(dispatched).toEqual(['Coax', 'Usb']);
+      expect(store.inputSwitchBusy).toBe(false);
+      expect(store.pendingInputSource).toBeNull();
+      store.destroy();
+    } finally {
+      vi.useRealTimers();
     }
-    expect(dispatched).toEqual(['Aux', 'Coax']);
-    expect(store.inputSwitchBusy).toBe(true);
-
-    // 释放第二次请求（Coax）
-    resolvers.shift()?.();
-    await Promise.all([p1, p2, p3]);
-
-    expect(dispatched).toEqual(['Aux', 'Coax']);
-    expect(store.inputSwitchBusy).toBe(false);
-    expect(store.pendingInputSource).toBeNull();
-    expect(store.snapshot.inputSource).toBe('Coax');
-    expect(store.displayedInputSource).toBe('Coax');
-    store.destroy();
   });
 
-  it('切源失败时清空 pendingInputSource，并在 TRANSPORT_IO 时触发单次防抖快照刷新脱离僵尸态', async () => {
+  it('切源失败时清空 pendingInputSource，豁免单次 ble_timeout 盲刷新，真实断连触发单次防抖快照刷新', async () => {
     vi.useFakeTimers();
     try {
       const base = new MockStudioTransport('V2Full');
       let refreshCount = 0;
+      let failReason: 'ble_timeout' | 'transport_io' = 'ble_timeout';
       const disconnectedSnap = createDisconnectedSnapshot();
       disconnectedSnap.revision = 99;
 
@@ -1456,9 +1508,12 @@ describe('DeviceStore 初始化竞态、revision 去重、错误处理与 Flash 
         setInputSource: async () => {
           throw {
             code: 'TRANSPORT_IO',
-            message: 'BLE link disconnected',
+            message:
+              failReason === 'ble_timeout'
+                ? 'BLE response timed out during switch'
+                : 'BLE link disconnected',
             recoverable: true,
-            details: { reason: 'transport_io' },
+            details: { reason: failReason },
           };
         },
       });
@@ -1468,7 +1523,23 @@ describe('DeviceStore 初始化竞态、revision 去重、错误处理与 Flash 
       expect(store.isOnline).toBe(true);
       expect(refreshCount).toBe(1);
 
-      await store.setInputSource('Optical');
+      // 1. 单次 ble_timeout 且仍在线：豁免 150 ms 盲刷新，不把健康连接闪断
+      const pTimeout = store.setInputSource('Aux');
+      await vi.advanceTimersByTimeAsync(120);
+      await pTimeout;
+      expect(store.pendingInputSource).toBeNull();
+      expect(store.inputSwitchBusy).toBe(false);
+      expect(store.lastError?.details?.reason).toBe('ble_timeout');
+
+      await vi.advanceTimersByTimeAsync(300);
+      expect(refreshCount).toBe(1);
+      expect(store.isOnline).toBe(true);
+
+      // 2. 真实 transport_io 断连：触发单次 150 ms 防抖刷新并脱离僵尸态
+      failReason = 'transport_io';
+      const pDisconnect = store.setInputSource('Optical');
+      await vi.advanceTimersByTimeAsync(120);
+      await pDisconnect;
       expect(store.pendingInputSource).toBeNull();
       expect(store.inputSwitchBusy).toBe(false);
       expect(store.lastError?.code).toBe('TRANSPORT_IO');
@@ -1528,6 +1599,45 @@ describe('DeviceStore 初始化竞态、revision 去重、错误处理与 Flash 
       ),
     ).toBe(true);
     toast.destroy();
+    store.destroy();
+  });
+
+  it('注入 TRANSPORT_IO 硬件链路异常后收到新 revision 在线快照立即清除红灯恢复绿灯', async () => {
+    const transport = new MockStudioTransport('V2Full');
+    const store = new DeviceStore({ transport, logs: new LogsStore() });
+    await store.init();
+    expect(store.hardwareError).toBeNull();
+
+    store.reportError({
+      code: 'TRANSPORT_IO',
+      message: 'USB HID link dropped temporarily',
+      recoverable: true,
+      details: { reason: 'hid_not_connected' },
+    });
+    expect(store.hardwareError?.code).toBe('TRANSPORT_IO');
+
+    // 收到新 revision 的 connected: true 快照（自动重连成功），硬件红灯必须立即清除
+    const reconnectedSnap = structuredClone(store.snapshot);
+    reconnectedSnap.revision += 1;
+    reconnectedSnap.connected = true;
+    expect(store.applySnapshot(reconnectedSnap)).toBe(true);
+    expect(store.hardwareError).toBeNull();
+    expect(store.lastError).toBeNull();
+
+    // 非硬件链路错误（例如参数校验失败）不应被在线快照误清
+    store.reportError({
+      code: 'INVALID_ARGS',
+      message: 'invalid gain',
+      recoverable: true,
+      details: { reason: 'peq_gain_out_of_range' },
+    });
+    expect(store.hardwareError).toBeNull();
+    const nextOnlineSnap = structuredClone(reconnectedSnap);
+    nextOnlineSnap.revision += 1;
+    nextOnlineSnap.connected = true;
+    expect(store.applySnapshot(nextOnlineSnap)).toBe(true);
+    expect(store.lastError?.code).toBe('INVALID_ARGS');
+
     store.destroy();
   });
 });

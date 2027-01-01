@@ -6,6 +6,8 @@ export const consoleMessages = {
     authorizingButton: '授权中…',
     copyCommandButton: '复制命令',
     retryButton: '重试连接',
+    mobileOfflineTitle: '尚未连接到音箱',
+    mobileOfflineRetry: '重试扫描',
   },
   inputMatrix: {
     title: '输入源',
@@ -40,6 +42,7 @@ export const consoleMessages = {
     relativeUnmuteOnUpDesc: '关闭后可静音预调音量',
     relativeUnmuteOnUpAriaLabel: '调大音量时自动取消静音',
     relativeModeHint: '基于当前实时音量增量加减，不覆盖旋钮或蓝牙调节，仅本次生效。',
+    relativeTempOnlyHint: '临时 = 断电还原、不耗闪存；如需开机记住音量，请切至绝对模式并选持久。',
     lrBalanceLabel: '左右平衡',
     lrBalanceCenter: '居中 0.00 dB',
     lrBalanceReset: '归零',
@@ -75,7 +78,7 @@ export const consoleMessages = {
     namePlaceholder: '输入名称（如：深夜书桌 / 清透人声）',
     saveCurrentButton: '保存',
     workbenchSummary: (activeBands: number, preGainText: string) =>
-      `当前调音台：${activeBands} 段有效 · 余量 ${preGainText} dB`,
+      `当前调音台：${activeBands} 段有效 · 预增益 ${preGainText} dB`,
     addToQuick: '加入',
     addedToQuick: '已加入',
     favoritesEmptyHint: '暂无社区收藏，可前往社区收藏后再固定',

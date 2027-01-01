@@ -155,6 +155,7 @@ fn canonical_contract_fixture() -> StudioContractFixture {
                     "56 32 01 3A B0 04 A8 F8 FA FC 01 00 00 00 00 4D".to_owned(),
                 ),
             ])),
+            debug_agent_armed: None,
         },
         sample_ai_status: {
             let mut status = mm3a_ai::AiConfig {
@@ -1802,14 +1803,24 @@ async fn dangerous_hid_0x05_multipoint_mutex_and_acm_i2c_guards_enforced() {
         .await
         .unwrap();
     assert_eq!(written.bus_address, "0x58");
+    assert_eq!(written.channel_label, "右声道 · 主箱");
     assert_eq!(written.reg_hex, "0x01");
     assert_eq!(written.value_hex, "0x12");
+    assert_eq!(written.decoded, "已写入 0x12（Page 0x00 偏移 0x01）");
+
+    let left_read = state
+        .read_acm_i2c_register_async("0x5C", 0x04, 0x7C)
+        .await
+        .unwrap();
+    assert_eq!(left_read.bus_address, "0x5C");
+    assert_eq!(left_read.channel_label, "左声道 · 副箱");
+    assert_eq!(left_read.decoded, "实读 Page 0x04 偏移 0x7C");
 
     let ram = state.read_debug_ram_snapshot_async().await.unwrap();
     assert_eq!(ram.firmware_track, FirmwareTrack::V2Debug);
     assert_ne!(ram.nvram_page0_hex, "");
     assert!(ram.v2_cfg_crc8_hex.starts_with("0x"));
-    assert_eq!(ram.registers.len(), 1);
+    assert_eq!(ram.registers.len(), 2);
 
     // 7. 非 V2Debug 轨道拒绝 debug_ram_snapshot 与 acm_i2c_debug
     let full_state = StudioState::with_track(FirmwareTrack::V2Full);
@@ -1856,9 +1867,9 @@ fn build_offline_patch_fot_enforces_stock_125_baseline_and_uses_full_builtin_bun
     let lite_bundle = mm3a_fot::builtin_patch_bundle("v2-lite", false).unwrap();
     let full_bundle = mm3a_fot::builtin_patch_bundle("v2-full", false).unwrap();
     let debug_bundle = mm3a_fot::builtin_patch_bundle("v2-debug", false).unwrap();
-    assert_eq!(lite_bundle.patches.len(), 41);
-    assert_eq!(full_bundle.patches.len(), 75);
-    assert_eq!(debug_bundle.patches.len(), 80);
+    assert_eq!(lite_bundle.patches.len(), 62);
+    assert_eq!(full_bundle.patches.len(), 96);
+    assert_eq!(debug_bundle.patches.len(), 101);
 
     let tmp_dir = unique_temp_dir("m3-baseline-lock");
     std::fs::create_dir_all(&tmp_dir).unwrap();
@@ -1902,7 +1913,7 @@ fn build_offline_patch_fot_enforces_stock_125_baseline_and_uses_full_builtin_bun
         assert_eq!(built.sha256, expected_sha);
         assert_eq!(
             built.sha256,
-            "425d3ffae3f9274bd638ccdb76d4c29ec9b879b9a104be63ef482bbcdec02430"
+            "77fdbb27ae05af1ff9d878ce6a5176f5810ca1787980cc3e4e3b45ede6c3c595"
         );
     }
 
@@ -6244,4 +6255,642 @@ async fn rollback_launch_at_login_preserves_concurrent_theme_glass_and_locale_up
         mm3a_core::GlassSurfaceMode::Frosted
     );
     assert_eq!(rolled_back.preferences.locale, StudioLocale::EnUs);
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn pure_ble_single_timeout_keeps_healthy_link_and_evicts_only_after_three_dead_timeouts() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use mm3a_core::{ControllerTiming, InMemoryPreferenceStore, Mm3aController};
+    use mm3a_protocol::{GaiaFeature, gaia_ops};
+    use mm3a_transport::{
+        BleDeviceIdentity, BleTransport, BoxFuture, InMemoryMockTransport, TransportError,
+    };
+
+    struct TimeoutControllableBle {
+        inner: InMemoryMockTransport,
+        connected: AtomicBool,
+        timeout_all_gaia: AtomicBool,
+        f0_probe_count: AtomicUsize,
+        f31_liveness_count: AtomicUsize,
+    }
+
+    impl TimeoutControllableBle {
+        fn new() -> Self {
+            Self {
+                inner: InMemoryMockTransport::new(FirmwareTrack::V2Full),
+                connected: AtomicBool::new(true),
+                timeout_all_gaia: AtomicBool::new(false),
+                f0_probe_count: AtomicUsize::new(0),
+                f31_liveness_count: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    impl BleTransport for TimeoutControllableBle {
+        fn write_gaia<'a>(&'a self, pdu: &'a [u8]) -> BoxFuture<'a, Result<(), TransportError>> {
+            let pdu_vec = pdu.to_vec();
+            Box::pin(async move {
+                if !self.connected.load(Ordering::Acquire) {
+                    return Err(TransportError::Disconnected);
+                }
+                if pdu_vec.len() >= 4
+                    && pdu_vec[2] == GaiaFeature::Core.request_byte()
+                    && pdu_vec[3] == gaia_ops::F0_GET_DEVICE_NAME
+                {
+                    self.f0_probe_count.fetch_add(1, Ordering::AcqRel);
+                }
+                if pdu_vec.len() >= 4
+                    && pdu_vec[2] == GaiaFeature::UnifiedV2.request_byte()
+                    && pdu_vec[3] == gaia_ops::F31_GET_COMPACT_SNAPSHOT
+                {
+                    self.f31_liveness_count.fetch_add(1, Ordering::AcqRel);
+                }
+                if self.timeout_all_gaia.load(Ordering::Acquire) {
+                    return Ok(());
+                }
+                BleTransport::write_gaia(&self.inner, &pdu_vec).await
+            })
+        }
+
+        fn read_gaia_notification(
+            &self,
+            timeout_ms: u64,
+        ) -> BoxFuture<'_, Result<Option<Vec<u8>>, TransportError>> {
+            Box::pin(async move {
+                if !self.connected.load(Ordering::Acquire) {
+                    return Err(TransportError::Disconnected);
+                }
+                if self.timeout_all_gaia.load(Ordering::Acquire) {
+                    return Ok(None);
+                }
+                BleTransport::read_gaia_notification(&self.inner, timeout_ms).await
+            })
+        }
+
+        fn write_ota<'a>(&'a self, data: &'a [u8]) -> BoxFuture<'a, Result<(), TransportError>> {
+            BleTransport::write_ota(&self.inner, data)
+        }
+
+        fn read_ota_notification(
+            &self,
+            timeout_ms: u64,
+        ) -> BoxFuture<'_, Result<Option<Vec<u8>>, TransportError>> {
+            BleTransport::read_ota_notification(&self.inner, timeout_ms)
+        }
+
+        fn identity(&self) -> Option<&BleDeviceIdentity> {
+            BleTransport::identity(&self.inner)
+        }
+
+        fn negotiated_mtu(&self) -> usize {
+            BleTransport::negotiated_mtu(&self.inner)
+        }
+
+        fn is_connected(&self) -> bool {
+            self.connected.load(Ordering::Acquire)
+        }
+
+        fn disconnect(&self) -> BoxFuture<'_, Result<(), TransportError>> {
+            Box::pin(async move {
+                self.connected.store(false, Ordering::Release);
+                Ok(())
+            })
+        }
+    }
+
+    let ble = Arc::new(TimeoutControllableBle::new());
+    let ctrl = Arc::new(Mm3aController::with_timing(
+        None,
+        Some(ble.clone()),
+        ControllerTiming::fast_for_tests(),
+    ));
+    // 开启 native_discovery 以覆盖原来 reconcile_after_control_error 误杀健康 BLE 的真实生产路径。
+    let state = StudioState::new_with_backends(
+        Arc::new(InMemoryPreferenceStore::default()),
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        Some(ctrl.clone()),
+        None,
+        unique_temp_dir("ble-timeout-guard"),
+        false,
+        true,
+    );
+
+    // 1. 首次刷新完成唯一一次能力探测；后续常规刷新不再重跑 probe_capabilities()（F0 次数保持 1）。
+    let snap1 = state.refresh_snapshot_async().await.unwrap();
+    assert!(snap1.connected);
+    assert_eq!(snap1.firmware_track, FirmwareTrack::V2Full);
+    assert!(!ctrl.needs_capability_probe());
+    assert_eq!(ble.f0_probe_count.load(Ordering::Acquire), 1);
+
+    let snap2 = state.refresh_snapshot_async().await.unwrap();
+    assert!(snap2.connected);
+    assert_eq!(
+        ble.f0_probe_count.load(Ordering::Acquire),
+        1,
+        "常规刷新不得重复重跑 probe_capabilities()"
+    );
+
+    // 2. 注入单次与第 2 次 ble_timeout（底层 BLE 连接原子位仍为 true）：绝不踢断健康连接，保持在线。
+    ble.timeout_all_gaia.store(true, Ordering::Release);
+    let err1 = state
+        .set_input_source_async(InputSource::Usb)
+        .await
+        .unwrap_err();
+    assert_eq!(err1.code, ErrorCode::TransportIo);
+    assert_eq!(error_reason(&err1), Some("ble_timeout"));
+    assert!(state.snapshot().unwrap().connected);
+    assert_eq!(ctrl.transport_status().await, (false, true));
+    assert!(ble.is_connected());
+
+    let err2 = state
+        .set_input_source_async(InputSource::Aux)
+        .await
+        .unwrap_err();
+    assert_eq!(error_reason(&err2), Some("ble_timeout"));
+    assert!(state.snapshot().unwrap().connected);
+    assert_eq!(ctrl.transport_status().await, (false, true));
+
+    // 3. 模拟设备恢复响应后，第 3 次 reconcile 轻探活 F31 op 0x07 命中：清零连续超时计数并保持在线。
+    ble.timeout_all_gaia.store(false, Ordering::Release);
+    let liveness_before = ble.f31_liveness_count.load(Ordering::Acquire);
+    let reconciled_alive = state.reconcile_after_control_error(&err2).await;
+    assert!(reconciled_alive.is_none());
+    assert!(ble.f31_liveness_count.load(Ordering::Acquire) > liveness_before);
+    assert!(state.snapshot().unwrap().connected);
+    assert_eq!(ctrl.transport_status().await, (false, true));
+
+    // 4. 连续 3 次硬超时且轻探活同样失败时，驱逐陈旧句柄并收敛为离线态。
+    ble.timeout_all_gaia.store(true, Ordering::Release);
+    assert!(state.reconcile_after_control_error(&err2).await.is_none());
+    assert!(state.reconcile_after_control_error(&err2).await.is_none());
+    let evicted = state.reconcile_after_control_error(&err2).await;
+    assert!(evicted.is_some());
+    assert!(!state.snapshot().unwrap().connected);
+    assert_eq!(ctrl.transport_status().await, (false, false));
+}
+
+#[tokio::test]
+async fn refresh_from_controller_skips_poll_during_input_switch_quiet_window() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use mm3a_core::{ControllerTiming, InMemoryPreferenceStore, Mm3aController};
+    use mm3a_transport::{
+        BleDeviceIdentity, BleTransport, BoxFuture, InMemoryMockTransport, TransportError,
+    };
+
+    struct CountingBle {
+        inner: InMemoryMockTransport,
+        gaia_writes: AtomicUsize,
+    }
+
+    impl BleTransport for CountingBle {
+        fn write_gaia<'a>(&'a self, pdu: &'a [u8]) -> BoxFuture<'a, Result<(), TransportError>> {
+            self.gaia_writes.fetch_add(1, Ordering::AcqRel);
+            BleTransport::write_gaia(&self.inner, pdu)
+        }
+
+        fn read_gaia_notification(
+            &self,
+            timeout_ms: u64,
+        ) -> BoxFuture<'_, Result<Option<Vec<u8>>, TransportError>> {
+            BleTransport::read_gaia_notification(&self.inner, timeout_ms)
+        }
+
+        fn write_ota<'a>(&'a self, data: &'a [u8]) -> BoxFuture<'a, Result<(), TransportError>> {
+            BleTransport::write_ota(&self.inner, data)
+        }
+
+        fn read_ota_notification(
+            &self,
+            timeout_ms: u64,
+        ) -> BoxFuture<'_, Result<Option<Vec<u8>>, TransportError>> {
+            BleTransport::read_ota_notification(&self.inner, timeout_ms)
+        }
+
+        fn identity(&self) -> Option<&BleDeviceIdentity> {
+            BleTransport::identity(&self.inner)
+        }
+
+        fn negotiated_mtu(&self) -> usize {
+            BleTransport::negotiated_mtu(&self.inner)
+        }
+
+        fn is_connected(&self) -> bool {
+            BleTransport::is_connected(&self.inner)
+        }
+
+        fn disconnect(&self) -> BoxFuture<'_, Result<(), TransportError>> {
+            BleTransport::disconnect(&self.inner)
+        }
+    }
+
+    let ble = Arc::new(CountingBle {
+        inner: InMemoryMockTransport::new(FirmwareTrack::V2Full),
+        gaia_writes: AtomicUsize::new(0),
+    });
+    // 使用生产非零 input_switch_settle_ms 启用切源后 2,200 ms 静默保护窗。
+    let ctrl = Arc::new(Mm3aController::with_timing(
+        None,
+        Some(ble.clone()),
+        ControllerTiming::default(),
+    ));
+    let state = StudioState::production(
+        Arc::new(InMemoryPreferenceStore::default()),
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        Some(ctrl.clone()),
+        None,
+        unique_temp_dir("quiet-window"),
+    );
+
+    let initial = state.refresh_snapshot_async().await.unwrap();
+    assert!(initial.connected);
+    let after_switch = state
+        .set_input_source_async(InputSource::Optical)
+        .await
+        .unwrap();
+    assert_eq!(after_switch.input_source, InputSource::Optical);
+    assert!(ctrl.is_in_input_switch_quiet_window());
+
+    let writes_before = ble.gaia_writes.load(Ordering::Acquire);
+    let cached = state.refresh_snapshot_async().await.unwrap();
+    assert_eq!(cached.input_source, InputSource::Optical);
+    assert_eq!(
+        ble.gaia_writes.load(Ordering::Acquire),
+        writes_before,
+        "切源静默保护窗内的非强制刷新必须直接返回缓存快照，零额外 BLE 写包"
+    );
+}
+
+#[tokio::test]
+async fn ota_preflight_blocks_non_bluetooth_input_source_over_ble() {
+    let tmp_dir = unique_temp_dir("w84a-ota-preflight-aux");
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let fot_path = tmp_dir.join("synthetic-valid.fot");
+    std::fs::write(&fot_path, build_synthetic_stock_fot_for_tests()).unwrap();
+
+    let mock = Arc::new(mm3a_transport::InMemoryMockTransport::new(
+        FirmwareTrack::V2Full,
+    ));
+    mock.set_input_source_for_test(InputSource::Aux);
+    let ctrl = Arc::new(mm3a_core::Mm3aController::with_timing(
+        None,
+        Some(mock.clone()),
+        mm3a_core::ControllerTiming::fast_for_tests(),
+    ));
+    let state = StudioState::production(
+        Arc::new(mm3a_core::InMemoryPreferenceStore::default()),
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        Some(ctrl),
+        None,
+        tmp_dir.join("out"),
+    );
+
+    let preflight_aux = state
+        .run_ota_preflight(&fot_path.display().to_string())
+        .await
+        .unwrap();
+    assert!(!preflight_aux.ready, "AUX 输入源下必须拦截 OTA 预检");
+    assert_eq!(
+        preflight_aux.blocking_reason.as_deref(),
+        Some("not_in_bluetooth_mode")
+    );
+    let ble_check = preflight_aux
+        .checks
+        .iter()
+        .find(|c| c.id == "ble_link")
+        .expect("ble_link check must exist");
+    assert!(!ble_check.passed, "非蓝牙输入源时 ble_link 必须为失败");
+    assert!(
+        ble_check.detail.contains("蓝牙"),
+        "应提示先切回蓝牙模式，实际：{}",
+        ble_check.detail
+    );
+
+    // 切回蓝牙输入源后再次运行预检，应立即就绪通过
+    mock.set_input_source_for_test(InputSource::Bluetooth);
+    let preflight_bt = state
+        .run_ota_preflight(&fot_path.display().to_string())
+        .await
+        .unwrap();
+    assert!(preflight_bt.ready, "切回蓝牙模式后纯 BLE 预检必须通过");
+    assert_eq!(preflight_bt.blocking_reason, None);
+    let ble_check_bt = preflight_bt
+        .checks
+        .iter()
+        .find(|c| c.id == "ble_link")
+        .expect("ble_link check must exist");
+    assert!(ble_check_bt.passed);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn apo_import_overflow_19_bands_reports_exact_actual_count_and_supports_bom_lsq_hsq() {
+    use std::fmt::Write as _;
+
+    let state = StudioState::with_track(FirmwareTrack::V2Full);
+    let mut text_19 = String::from("\u{FEFF}Preamp: -4.0 dB\n");
+    for i in 1..=19 {
+        let freq = 40 + i * 100;
+        let _ = writeln!(
+            text_19,
+            "Filter {i}: ON PK Fc {freq} Hz Gain 1.5 dB Q 1.414"
+        );
+    }
+    let err = state.import_apo_text(&text_19).unwrap_err();
+    assert_eq!(error_reason(&err), Some("peq_band_count_invalid"));
+    let details = err.details.as_ref().expect("details must exist");
+    assert_eq!(
+        details
+            .get("actualCount")
+            .and_then(serde_json::Value::as_u64),
+        Some(19)
+    );
+    assert_eq!(
+        details
+            .get("expectedCount")
+            .and_then(serde_json::Value::as_u64),
+        Some(18)
+    );
+    assert_eq!(
+        details.get("maxBands").and_then(serde_json::Value::as_u64),
+        Some(18)
+    );
+
+    let bom_lsq_hsq = "\u{FEFF}Preamp: -2.0 dB\n\
+        Filter 1: ON LSQ Fc 90 Hz Gain 2.0 dB Q 0.707\n\
+        Filter 2: ON HSQ Fc 8000 Hz Gain -1.0 dB Q 0.800\n\
+        Filter 3: ON LPQ Fc 16000 Hz Q 0.707\n";
+    let imported = state.import_apo_text(bom_lsq_hsq).unwrap();
+    assert_eq!(imported.active_band_count, 3);
+    assert_eq!(imported.bands[0].filter_type, FilterType::LowShelf);
+    assert_eq!(imported.bands[1].filter_type, FilterType::HighShelf);
+    assert_eq!(imported.bands[2].filter_type, FilterType::LowPass);
+    assert!((imported.bands[2].q - 0.707).abs() < 1e-4);
+
+    let exported = state
+        .export_apo_text(&imported.bands[..3], imported.safe_pre_gain_db)
+        .unwrap();
+    assert!(exported.contains("Filter 3: ON LPQ Fc 16000 Hz Q 0.707"));
+    assert!(!exported.contains("ON LPQ Fc 16000 Hz Gain"));
+}
+
+#[tokio::test]
+async fn debug_agent_arm_disarm_i2c_page_hex_ram_snapshot_and_ble_usb_error() {
+    // 1. USB v2-debug：Arm/Disarm、I2C pageHex 与 RAM 快照 debugAgentArmed
+    let mock = Arc::new(mm3a_transport::InMemoryMockTransport::new(
+        FirmwareTrack::V2Debug,
+    ));
+    let ctrl = Arc::new(mm3a_core::Mm3aController::with_timing(
+        Some(mock.clone()),
+        None,
+        mm3a_core::ControllerTiming::fast_for_tests(),
+    ));
+    let state = StudioState::production(
+        Arc::new(mm3a_core::InMemoryPreferenceStore::default()),
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        Some(ctrl),
+        None,
+        unique_temp_dir("w84a-debug-usb"),
+    );
+    let _ = state.refresh_snapshot_async().await.unwrap();
+
+    assert!(!state.get_debug_agent_armed_async().await.unwrap());
+    assert!(state.set_debug_agent_armed_async(true).await.unwrap());
+    assert!(state.get_debug_agent_armed_async().await.unwrap());
+
+    let reg_snap = state
+        .read_acm_i2c_register_async("0x58", 0x04, 0x20)
+        .await
+        .unwrap();
+    assert_eq!(reg_snap.page_hex.as_deref(), Some("0x04"));
+    assert_eq!(reg_snap.reg_hex, "0x20");
+
+    let ram_snap = state.read_debug_ram_snapshot_async().await.unwrap();
+    assert_eq!(ram_snap.debug_agent_armed, Some(true));
+
+    assert!(!state.set_debug_agent_armed_async(false).await.unwrap());
+    assert!(!state.get_debug_agent_armed_async().await.unwrap());
+
+    // 2. 纯 BLE v2-debug：get/set_debug_agent_armed 返回 hid_debug_requires_usb 且文案明确指向 USB-C
+    let ble_mock = Arc::new(mm3a_transport::InMemoryMockTransport::new(
+        FirmwareTrack::V2Debug,
+    ));
+    let ble_ctrl = Arc::new(mm3a_core::Mm3aController::with_timing(
+        None,
+        Some(ble_mock),
+        mm3a_core::ControllerTiming::fast_for_tests(),
+    ));
+    let ble_state = StudioState::production(
+        Arc::new(mm3a_core::InMemoryPreferenceStore::default()),
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        Some(ble_ctrl),
+        None,
+        unique_temp_dir("w84a-debug-ble"),
+    );
+    let _ = ble_state.refresh_snapshot_async().await.unwrap();
+
+    let get_err = ble_state.get_debug_agent_armed_async().await.unwrap_err();
+    assert_eq!(error_reason(&get_err), Some("hid_debug_requires_usb"));
+    assert!(get_err.message.contains("USB-C"));
+    assert!(!get_err.message.contains("需要固件轨道 V2Debug"));
+
+    let set_err = ble_state
+        .set_debug_agent_armed_async(true)
+        .await
+        .unwrap_err();
+    assert_eq!(error_reason(&set_err), Some("hid_debug_requires_usb"));
+    assert!(set_err.message.contains("USB-C"));
+}
+
+#[tokio::test]
+async fn usb_keepalive_toggle_updates_v2_flags_bit5_and_persists_when_requested() {
+    use mm3a_protocol::V2_FLAG_USB_KEEPALIVE;
+
+    let mock = Arc::new(mm3a_transport::InMemoryMockTransport::new(
+        FirmwareTrack::V2Full,
+    ));
+    let ctrl = Arc::new(mm3a_core::Mm3aController::with_timing(
+        Some(mock.clone()),
+        None,
+        mm3a_core::ControllerTiming::fast_for_tests(),
+    ));
+    let state = StudioState::production(
+        Arc::new(mm3a_core::InMemoryPreferenceStore::default()),
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        Some(ctrl),
+        None,
+        unique_temp_dir("w84a-usb-keepalive"),
+    );
+    let _ = state.refresh_snapshot_async().await.unwrap();
+
+    // 1. 持久开启 USB 保持蓝牙连接 -> RAM 与 NVRAM bit5 同时置位
+    let enabled_snap = state.set_usb_keepalive_async(true, true).await.unwrap();
+    assert_ne!(enabled_snap.boot_config.v2_flags & V2_FLAG_USB_KEEPALIVE, 0);
+    assert!(mock.nvram_cfg().usb_keepalive_enabled());
+
+    // 2. 临时关闭 -> 仅清 RAM bit5，不覆盖 NVRAM
+    let temp_off = state.set_usb_keepalive_async(false, false).await.unwrap();
+    assert_eq!(temp_off.boot_config.v2_flags & V2_FLAG_USB_KEEPALIVE, 0);
+    assert!(mock.nvram_cfg().usb_keepalive_enabled());
+
+    // 3. 持久关闭 -> RAM 与 NVRAM bit5 同时清零
+    let persist_off = state.set_usb_keepalive_async(false, true).await.unwrap();
+    assert_eq!(persist_off.boot_config.v2_flags & V2_FLAG_USB_KEEPALIVE, 0);
+    assert!(!mock.nvram_cfg().usb_keepalive_enabled());
+}
+
+#[tokio::test]
+async fn off_timer_enforces_firmware_max_254_minutes() {
+    let preview = StudioState::with_track(FirmwareTrack::V2Full);
+    let sync_err = preview.set_off_timer(true, 255).unwrap_err();
+    assert_eq!(error_reason(&sync_err), Some("off_timer_minutes_invalid"));
+
+    let async_err = preview.set_off_timer_async(true, 255).await.unwrap_err();
+    assert_eq!(error_reason(&async_err), Some("off_timer_minutes_invalid"));
+
+    let ok_254 = preview.set_off_timer_async(true, 254).await.unwrap();
+    assert!(ok_254.sleep.off_timer_enabled);
+    assert_eq!(ok_254.sleep.off_timer_minutes, 254);
+}
+
+#[test]
+fn bt_stream_reflects_live_negotiated_codec_and_rate_instead_of_static_ldac_96k() {
+    let mut snap =
+        StudioSnapshotDto::for_track(FirmwareTrack::V2Full, PlatformCapabilities::for_os("macos"));
+    snap.input_source = InputSource::Bluetooth;
+    snap.ldac_enabled = true;
+
+    // 1. macOS 协商 AAC（bt_codec=2）且采样率 48 kHz：绝不能因静态 ldac_enabled=true 显示 96 kHz / LDAC
+    snap.vu = Some(mm3a_protocol::StereoVuTelemetry {
+        left_peak: 1_000,
+        right_peak: 1_000,
+        average_peak: 1_000,
+        sample_rate_hz: Some(48_000),
+        clipping: false,
+        bt_state: Some(2),
+        bt_codec: Some(2),
+        bt_latency_ms: Some(120),
+        bt_game_mode: Some(false),
+        bt_link_count: Some(1),
+        max_peq_bands: Some(18),
+        ext_cap_bits: Some(1),
+    });
+    snap.refresh_stream();
+    assert_eq!(snap.stream.sample_rate_hz, 48_000);
+    assert_eq!(snap.stream.codec_label, "AAC 256 kbps");
+
+    // 2. 协商 SBC（bt_codec=1）且上报 44.1 kHz：保持 44.1 kHz 与 SBC
+    if let Some(ref mut vu) = snap.vu {
+        vu.bt_codec = Some(1);
+        vu.sample_rate_hz = Some(44_100);
+    }
+    snap.refresh_stream();
+    assert_eq!(snap.stream.sample_rate_hz, 44_100);
+    assert_eq!(snap.stream.codec_label, "SBC");
+
+    // 3. 真实协商 LDAC（bt_codec=5）且 96 kHz：如实显示 96 kHz 与 Sony LDAC
+    if let Some(ref mut vu) = snap.vu {
+        vu.bt_codec = Some(5);
+        vu.sample_rate_hz = Some(96_000);
+    }
+    snap.refresh_stream();
+    assert_eq!(snap.stream.sample_rate_hz, 96_000);
+    assert_eq!(snap.stream.codec_label, "Sony LDAC 990 kbps");
+
+    // 4. 无 bt_codec 但硬件实报 48 kHz：如实显示 48 kHz 且不虚标 Sony LDAC 990 kbps
+    if let Some(ref mut vu) = snap.vu {
+        vu.bt_codec = None;
+        vu.sample_rate_hz = Some(48_000);
+    }
+    snap.refresh_stream();
+    assert_eq!(snap.stream.sample_rate_hz, 48_000);
+    assert_ne!(snap.stream.codec_label, "Sony LDAC 990 kbps");
+}
+
+#[tokio::test]
+async fn tracing_emits_structured_logs_for_studio_and_mm3a_core_under_rust_log_filter() {
+    use mm3a_community::InMemoryCredentialStore;
+    use mm3a_core::{ControllerTiming, InMemoryPreferenceStore, Mm3aController};
+    use mm3a_transport::InMemoryMockTransport;
+    use std::io;
+    use std::sync::{Arc, Mutex};
+    use tracing_subscriber::fmt::MakeWriter;
+
+    #[derive(Clone, Default)]
+    struct SharedLogBuffer(Arc<Mutex<Vec<u8>>>);
+
+    struct SharedLogWriter(Arc<Mutex<Vec<u8>>>);
+
+    impl io::Write for SharedLogWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if let Ok(mut guard) = self.0.lock() {
+                guard.extend_from_slice(buf);
+            }
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> MakeWriter<'a> for SharedLogBuffer {
+        type Writer = SharedLogWriter;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            SharedLogWriter(Arc::clone(&self.0))
+        }
+    }
+
+    let buffer = SharedLogBuffer::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::new("info,mm3a_core=debug"))
+        .with_ansi(false)
+        .with_writer(buffer.clone())
+        .finish();
+    let dispatch = tracing::Dispatch::new(subscriber);
+
+    let mock_transport = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Debug));
+    let ctrl = Arc::new(Mm3aController::with_timing(
+        Some(mock_transport.clone()),
+        Some(mock_transport),
+        ControllerTiming::fast_for_tests(),
+    ));
+    let state = StudioState::new_with_backends_and_prefs(
+        Arc::new(InMemoryPreferenceStore::default()),
+        None,
+        Arc::new(InMemoryCredentialStore::new()),
+        Some(Arc::clone(&ctrl)),
+        None,
+        unique_temp_dir("w86a-tracing-test"),
+        false,
+        false,
+    );
+
+    let dispatch_guard = tracing::dispatcher::set_default(&dispatch);
+    let _ = ctrl.probe_capabilities().await.expect("probe capabilities");
+    let _ = state
+        .set_input_source_async(InputSource::Usb)
+        .await
+        .expect("set input source");
+    let _ = state
+        .set_debug_agent_armed_async(true)
+        .await
+        .expect("arm debug agent");
+    drop(dispatch_guard);
+
+    let output = String::from_utf8(buffer.0.lock().expect("lock log buffer").clone())
+        .expect("utf-8 tracing output");
+
+    assert!(
+        output.contains("mm3a-core 能力探测完成") || output.contains("开始 USB HID 固件轨道探测"),
+        "expected mm3a_core debug log, got:\n{output}"
+    );
+    assert!(
+        output.contains("收到输入源切换请求") && output.contains("切换调试代理武装状态"),
+        "expected mm3a_studio_lib info logs, got:\n{output}"
+    );
 }

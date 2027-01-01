@@ -197,11 +197,16 @@ impl ReconnectCoordinator {
     /// 处理系统休眠事件：立即推进围栏代际并挂起在途旧请求。
     pub fn handle_sleep(&self) -> ReconnectOutcome {
         let generation = self.controller.invalidate_for_sleep();
+        tracing::info!(generation, "系统休眠，已推进会话围栏代际");
         ReconnectOutcome::Suspended { generation }
     }
 
     /// 处理系统唤醒事件：等待 `wake_settle_ms` 后执行退避重连并重采物理身份。
     pub async fn handle_wake_and_reconnect(&self) -> Result<ReconnectOutcome, CoreError> {
+        tracing::info!(
+            wake_settle_ms = self.policy.wake_settle_ms,
+            "系统唤醒，准备等待硬件稳定并执行重连"
+        );
         if self.policy.wake_settle_ms > 0 {
             tokio::time::sleep(Duration::from_millis(self.policy.wake_settle_ms)).await;
         }
@@ -250,16 +255,30 @@ impl ReconnectCoordinator {
         let mut last_err: Option<CoreError> = None;
 
         for attempt in 0..max_attempts {
+            tracing::debug!(
+                attempt = attempt + 1,
+                max_attempts,
+                "扫描并尝试重连 MM3A 设备"
+            );
             match self.scan_and_attach_once().await {
                 Ok(Some(connected)) => return Ok(connected),
                 Ok(None) => {}
                 Err(err) => {
+                    tracing::warn!(
+                        attempt = attempt + 1,
+                        error = %err,
+                        "MM3A 重连尝试失败"
+                    );
                     last_err = Some(err);
                 }
             }
             if attempt + 1 < max_attempts {
                 let delay = self.policy.backoff_for_attempt(attempt);
                 if !delay.is_zero() {
+                    tracing::debug!(
+                        backoff_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
+                        "等待退避后再次重连 MM3A 设备"
+                    );
                     tokio::time::sleep(delay).await;
                 }
             }
@@ -314,6 +333,13 @@ impl ReconnectCoordinator {
             .active_unit_key
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(unit_key.clone());
+        tracing::info!(
+            unit_key = %unit_key,
+            generation = generation.0,
+            track = ?capabilities.track,
+            max_peq_bands = capabilities.max_peq_bands,
+            "设备挂载并完成能力探测"
+        );
 
         Ok(ReconnectOutcome::Connected {
             unit_key,

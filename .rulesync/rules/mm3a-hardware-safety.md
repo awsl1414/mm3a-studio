@@ -7,7 +7,7 @@ globs: ["crates/**", "firmware/**", "docs/HARDWARE_PROTOCOL_SPEC.md", "api/**", 
 
 # MM3A 硬件安全与协议红线
 
-涉 HID、BLE GAIA、UAC1、NVRAM、`.fot`、OTA 或 DSP 寄存器实现必守本文件与 `docs/HARDWARE_PROTOCOL_SPEC.md`（E-01..E-16）。
+涉 HID、BLE GAIA、UAC1、NVRAM、`.fot`、OTA 或 DSP 寄存器实现必守本文件与 `docs/HARDWARE_PROTOCOL_SPEC.md`（E-01..E-19）。
 
 ## 1. SPI NOR Flash 寿命保护（ADR-002 / E-06 / E-07）
 
@@ -20,8 +20,9 @@ globs: ["crates/**", "firmware/**", "docs/HARDWARE_PROTOCOL_SPEC.md", "api/**", 
 
 ## 3. BLE `FF15` OTA 防变砖（ADR-005 / E-13 / E-15）
 
-- `XCOD`（`NOR 0x002000..0x09A7FF`）单 Bank 无硬件救砖，仅开放 **BLE `FF15`**（`token=0xFFFFFFFF` 禁跨端续传）：① Auth `CC AA 55 EE 12 19 E4` 无回复；② `91 00 01` → 严检 `91 00 01 40 00`；③ 9 B Start `91 01 02 40 00 <token:u32 LE>` → 14 B 回复严检 `cursor==0`/`block==512`/`ready==1`，分片按 `min(244, peer_limit, local_mtu_payload)` 钳位（`<20 B` 拒）；④ `A0`/`20` `seq` 从 `2` 起 `mod 256`，每块严检 `90 <blk_seq> <status>`（`blk_seq==(block_idx+2)&0xFF`），终块 1,674 严检 **`90 8B FF`**；⑤ 收到 `90 8B FF` 后独立不可取消任务保连 BLE **≥ 5 s** 绝不主动断连。
-- 刷前必经 GAIA `F0 CORE`、蓝牙模式、拔 USB-C、交流供电、`fsync` 回执，前端 5 项清单默认全未勾选；全链路永封有线 `MSC 0xF0`/`HID 0x3A`；上机前过 6 重静态+Unicorn 门禁。
+- `XCOD`（`NOR 0x002000..0x09A7FF`）单 Bank 无硬件救砖，仅开放 **BLE `FF15`**（`token=0xFFFFFFFF` 禁跨端续传）：① Auth `CC AA 55 EE 12 19 E4` 无回复；② `91 00 01` → 严检 `91 00 01 40 00`；③ 9 B Start `91 01 02 40 00 <token:u32 LE>` → 14 B 回复严检 `cursor==0`/`block==512`/`ready==1`，分片按 `min(244, peer_limit, local_mtu_payload)` 钳位（`<20 B` 拒）；④ `A0`/`20` `seq` 从 `2` 起 `mod 256`，默认流控 **`20 ms`**（搭配 macOS `1 s` 写卡顿自恢复与 `10 s` 写入硬超时），每块严检 `90 <blk_seq> <status>`（`blk_seq==(block_idx+2)&0xFF`），终块 1,674 严检 **`90 8B FF`**；⑤ 收到 `90 8B FF` 后独立不可取消任务保连 BLE **≥ 5 s** 绝不主动断连（原厂 `1.2.5` 首刷蓝灯常亮须长按旋钮 2–3 s 开机，`v2` Module D `sw_reset_kick(4)` 免按键冷启，E-17）。
+- 刷前必经 GAIA `F0 CORE`、蓝牙模式、拔 USB-C、交流供电、`fsync` 回执，前端 5 项清单默认全未勾选；全链路永封有线 `MSC 0xF0`/`HID 0x3A`；上机前过 6 重静态+Unicorn（Check 1..7 + `Case U-01..U-07`/`U-09`/`U-RT`）门禁。
+- **BLE `FF14` 懒订阅与切源稳态保护**：非 BT 背景态建链命中 Guard v2 `ATT 0x08` 时暂缓 `FF14` 订阅（仅强制 `1102`，进入蓝牙 OTA 前按需补订）；单次 `ble_timeout` 禁触发踢断与盲刷新。
 
 ## 4. 协议与身份安全（ADR-007）
 
@@ -33,5 +34,6 @@ globs: ["crates/**", "firmware/**", "docs/HARDWARE_PROTOCOL_SPEC.md", "api/**", 
 ## 5. 持久/临时三层治理、固件边界与 `v2-debug` 护栏
 
 - **三层策略与原子音量**：`switch_persistence_policy_for_track` 区分双模式（`persist=0` RAM / `1` NVRAM）、仅持久（`v2-lite` `LR_REVERSE`）与强制临时（冷启归零、零 Flash 写：`MonoDownmix`/`OffTimer`/`DebugAgentArm`/`muted`）；禁跨功能借道（`OffTimer` 不借 `AutoSleep`）；音量步进/静音直调原子原语（`HID 0x24`/`F31 op 0x04` 绝对、相对 `0xFE`、静音翻转 `0xFF 0x02`，`muted` 永不持久化）。
-- **固件明确边界（零盲猜）**：USB `s2>=4 && s2>=4+in[3]`；布尔严格 `0|1`；`HID 0x25`/`F31 op 0x06` 支持 `mode∈{0,1,2}`（`mode=2` VU 律动 `bit6=0x40` 与 `bit2=0x04` 严格互斥拒 `0x44`，`bri=0` 恒黑）；`HID 0x26` 仅 `len==0` 或 `page∈{0,1}` 禁静默回退；`Guard v2 <= 12 B`、拒 `F5 op==0` 与非 BT 背景态 `F31 op 0x0C..0x0E`；`F31 op 0x0E` 先回包再调 `0x1005E66C`；`0x021F02` 与一拖二清 `*(u16*)0x17E4E` LDAC bit 6；`v2_acm_reinit_with_bal` 保持硬件矩阵与 RAM 一致。
+- **固件明确边界（零盲猜）**：USB `s2>=4 && s2>=4+in[3]`；布尔严格 `0|1`；`HID 0x25`/`F31 op 0x06` 支持 `mode∈{0,1,2}`（`mode=2` VU 律动 `bit6=0x40` 与 `bit2=0x04` 严格互斥拒 `0x44`，`bri=0` 恒黑）；`HID 0x26` 仅 `len==0` 或 `page∈{0,1}` 禁静默回退；`Guard v2 <= 12 B`（`F5 0x0A06` 放行 `15..=20 B`），非 BT 背景态放行严格 4 B 只读 `F0 CORE`（`op∈{0x01,0x04,0x05}`，`v2-lite` AUX/OPT/COAX 同放行，拒其它 `F0`/非 4 B）、`F23 SET` 同源幂等保原 `MODE`（防 USB `MODE 6` 误回写 `MODE 19` 重启控制器），`v2-full+` 下 BLE（`s2==1`）`F23 SET USB` 固件级原子置位易失 RAM `0x0002BBE3|=0x20`（0 Flash 写，SPP/非 USB 不改）、拒 `F5 op==0` 与非 BT 背景态 `F31 op 0x0C..0x0E`；`F31 op 0x0E` 先回包再调 `0x1005E66C`；`0x021F02` 与一拖二清 `*(u16*)0x17E4E` LDAC bit 6；`v2_acm_reinit_with_bal` 保持硬件矩阵与 RAM 一致。
+- **切模式防杂音软静音抑制与跨模静音保护（`C18`/`C19`，全三档共 27 洞 / 67 锚点，`62/96/101` 补丁）**：4 张 `ACM8625S` 初始化表末（`0x08FB35`/`0x0909A1`/`0x09180D`/`0x092679`）改 `0x0E` 防提前 `Play`；`C18`（316 B）+ `C19`（216 B）经易失字节 `0x0002BBDF` 维护 `POP_DEFER_UNMUTE`/`POP_ACM_MUTED`/`POP_ENTER_DEFER`，强制 `0x0F→15 ms→0x0E` 幂等软静音斜坡、翻转 `v2_acm_i2s_reinit_safe` 时序、补 4 路 Exit 软静音与 USB/AUX/SPDIF Enter 稳态延时（`25/40/30 ms`）、物理键常态跳过冗余重刷；`func_run_pre`（`0x1001E460`）严禁清除用户静音位 `0x4E575 bit 1` 并经 `hw_spk_unmute`（`0x10024742`）同步解静音；`PROMPT_MUTE==1` 时 `0x100236DE` 直跳 `0x1002377A` 跳过空等且完整恢复 `dac_dvol` 等栈态；改 `C18`/`C19` 必过 Unicorn `Case U-09`（T-01..T-09）。
 - **`v2-debug` `C10` I2C 双层护栏与 `C15` EP0 追踪（仅 `v2-debug`，`v2-lite`/`v2-full` `C7`/`C10`/`C15` 全零）**：`HID 0x3D sub 0x80/0x81` 受 `HID 0x3E sub 0` 武装门控；同步拦截 `reg==0x00` 切页、闭区间重叠、`P05..P09`/`P04:0x8C..0xFF`/`P0A:0x00..0x77`/`P0C:0xD4..0xFF`/`P0D`/`P0E:0x00..0x27` DRC、`P01:0x02`、`P00:0xFC..0xFE`、`P00:0x0F/0x10 > 0xCF`、`P04:0x20..0x2F` 原子 16 B（`0<=ch1<=0x00B4CE08` 免疫 `INT32_MIN` 且 `ch2==-ch1`）、`P04:0x7C..0x83` 原子 8 B（`0<=bal_ch1<=0x00800000` 且 `bal_ch2==bal_ch1`）；写后必读 `HID 0x3E sub 1` 核验 `0xD1`/`0xDE`/`0xDF`，快照先读 `RingLog` 再 `sub 2` peek 防 `0xE2` 冲刷；`C15` 挂钩 `0x1000DA08`/`0x1000DCE4` 仅武装入环 `0xC1..0xC4`/`0xCE`（未武装 0 写）。

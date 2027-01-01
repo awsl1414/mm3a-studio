@@ -81,6 +81,32 @@ const KV_KEY_VOLUME_CONTROL_MODE = 'console.volume_control_mode';
 const KV_KEY_VOLUME_UNMUTE_ON_UP = 'console.volume_unmute_on_up';
 const VOLUME_DELTA_NOTICE_TTL_MS = 2_800;
 const DISCONNECT_REFRESH_DEBOUNCE_MS = 150;
+const INPUT_SWITCH_INTENT_DEBOUNCE_MS = 120;
+const PURE_BLE_SWITCH_TAIL_WINDOW_MS = 2_000;
+const PURE_BLE_RETRY_BACKOFF_MS = 350;
+
+const HARDWARE_LINK_ERROR_CODES = new Set<CommandError['code']>([
+  'TRANSPORT_IO',
+  'DEVICE_NOT_FOUND',
+  'DAEMON_UNAVAILABLE',
+  'IDENTITY_REJECTED',
+  'PROTOCOL_ERROR',
+]);
+
+const NON_HARDWARE_LINK_REASONS = new Set<string>([
+  'hid_debug_requires_usb',
+  'acm_i2c_debug_guard',
+  'acm8625s_debug_guard_blocked',
+  'acm8625s_i2c_nack',
+  'ble_guard_non_bt_rejected',
+  'lr_reverse_temporary_requires_usb',
+  'flash_wear_guard',
+  'unsupported_capability',
+  'dangerous_confirm_required',
+  'dangerous_action_unconfirmed',
+  'multipoint_ldac_mutex',
+  'multipoint_ldac_conflict',
+]);
 
 export type VolumeControlMode = 'absolute' | 'relative';
 
@@ -189,6 +215,18 @@ function visualPreferencesEqual(a: VisualPreferencesDto, b: VisualPreferencesDto
         na.trayMinimizeHintShown !== nb.trayMinimizeHintShown ||
         (na.lastGreetingNoticeKey ?? null) !== (nb.lastGreetingNoticeKey ?? null) ||
         !shallowRecordEqual(na.categories, nb.categories)))
+  ) {
+    return false;
+  }
+  const ua = a.appUpdate;
+  const ub = b.appUpdate;
+  if (
+    Boolean(ua) !== Boolean(ub) ||
+    (ua &&
+      ub &&
+      (ua.autoCheckOnStartup !== ub.autoCheckOnStartup ||
+        ua.includePrereleases !== ub.includePrereleases ||
+        (ua.skippedVersion ?? null) !== (ub.skippedVersion ?? null)))
   ) {
     return false;
   }
@@ -429,7 +467,7 @@ export class DeviceStore {
   private balanceLastDispatchedSeq = 0;
   private balanceDragging = false;
   private balanceInFlight = false;
-  private balanceQueued: { value: number; seq: number } | null = null;
+  private balanceQueued: { value: number; seq: number; persist: boolean } | null = null;
   private balanceFlushPromise: Promise<boolean> | null = null;
 
   private ledThrottleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -437,30 +475,29 @@ export class DeviceStore {
   private ledLastDispatchedSeq = 0;
   private ledDragging = false;
   private ledInFlight = false;
-  private ledQueued: { value: number; seq: number } | null = null;
+  private ledQueued: { value: number; seq: number; persist: boolean } | null = null;
   private ledFlushPromise: Promise<boolean> | null = null;
+  private lastNonZeroLedBrightness: number = LED_DEFAULTS.DEFAULT_BRIGHTNESS;
 
-  // 输入源快速切换 single-flight latest-wins 合并队列与断连防抖同步定时器
+  // 输入源 120 ms 意图合并防抖 + single-flight latest-wins 队列与断连防抖同步定时器
   private inputSwitchInFlight = false;
   private inputSwitchQueued: InputSource | null = null;
   private inputSwitchFlushPromise: Promise<void> | null = null;
+  private inputSwitchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private inputSwitchDebounceTarget: InputSource | null = null;
+  private inputSwitchDebounceWaiters: Array<() => void> = [];
+  private lastPureBleInputSwitchAt = 0;
   private disconnectRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 
   isOnline = $derived(this.snapshot.connected);
   /**
-   * 仅反映音箱真实硬件连接/传输异常，严禁被社区 HTTP 错误（`community_*` / `scope === 'community'`）
-   * 或非硬件操作错误误污染左下角硬件状态灯。
+   * 仅反映音箱真实硬件连接/传输异常，严格隔离参数校验（`INVALID_ARGS`）、能力门控、
+   * 调试护栏（`hid_debug_requires_usb` / `acm_i2c_debug_guard`）以及社区/AI 错误，
+   * 绝不误污染左下角硬件状态灯。
    */
-  hardwareError = $derived.by<CommandError | null>(() => {
-    const err = this.lastError;
-    if (!err) return null;
-    const reason = typeof err.details?.reason === 'string' ? err.details.reason : '';
-    const scope = typeof err.details?.scope === 'string' ? err.details.scope : '';
-    if (scope === 'community' || reason.startsWith('community_')) {
-      return null;
-    }
-    return err;
-  });
+  hardwareError = $derived.by<CommandError | null>(() =>
+    this.isHardwareLinkError(this.lastError) ? this.lastError : null,
+  );
   capabilities = $derived<DeviceCapabilities>(this.snapshot.capabilities);
   platform = $derived<PlatformCapabilities>(this.snapshot.platform);
   extendedPlatform = $derived.by<ExtendedPlatformCapabilities>(() => {
@@ -529,6 +566,9 @@ export class DeviceStore {
   );
   /** 在线但无 USB HID 链路（纯 BLE）：用于如实约束纯 BLE 仅支持持久模式的开关（如 lr_reverse）。 */
   isPureBleConnection = $derived(this.isOnline && !this.canControlOffTimer);
+  private activeTransportLogLevel = $derived<'USB' | 'BLE'>(
+    this.isPureBleConnection ? 'BLE' : 'USB',
+  );
   canControlLedRgb = $derived(
     this.isOnline &&
       (this.snapshot.capabilities.supports_hid_led_rgb ||
@@ -578,6 +618,10 @@ export class DeviceStore {
   canToggleLdac = $derived(this.isOnline && !this.snapshot.multipointEnabled);
   canTriggerDangerPowerOff = $derived(this.isOnline);
   isDebugTrack = $derived(this.isOnline && this.snapshot.firmwareTrack === 'V2Debug');
+  canUseUsbDebug = $derived(this.isDebugTrack && !this.isPureBleConnection);
+  usbKeepaliveEnabled = $derived(
+    ((this.snapshot.bootConfig?.v2_flags ?? 0) & V2_FLAG_USB_KEEPALIVE) !== 0,
+  );
   telemetryCodecLabel = $derived(decodeBtCodecLabel(this.vuTelemetry?.bt_codec));
 
   displayedInputSource = $derived<InputSource>(
@@ -732,6 +776,9 @@ export class DeviceStore {
   }
   set debugRegisters(value: I2cRegisterSnapshot[]) {
     this.debug.registers = value;
+  }
+  get debugAgentArmed(): boolean {
+    return this.debug.debugAgentArmed;
   }
 
   constructor(options: DeviceStoreOptions) {
@@ -996,6 +1043,13 @@ export class DeviceStore {
     this.balanceQueued = null;
     this.ledQueued = null;
     this.inputSwitchQueued = null;
+    this.inputSwitchDebounceTarget = null;
+    if (this.inputSwitchDebounceTimer) {
+      clearTimeout(this.inputSwitchDebounceTimer);
+      this.inputSwitchDebounceTimer = null;
+    }
+    this.resolveInputSwitchDebounceWaiters();
+    this.inputSwitchBusy = false;
     this.pendingVolume = null;
     this.pendingBalanceDb = null;
     this.pendingLedBrightness = null;
@@ -1173,6 +1227,94 @@ export class DeviceStore {
     );
   }
 
+  private shouldPersistLrBalance(): boolean {
+    const entry = policyEntryForTrack('lr_balance', this.snapshot.firmwareTrack, {
+      pureBle: this.isPureBleConnection,
+    });
+    return (
+      entry.policy === 'persistent_only' ||
+      (entry.policy === 'dual_mode' && this.getSwitchPersistenceMode('lr_balance') === 'persistent')
+    );
+  }
+
+  private shouldPersistLedState(): boolean {
+    const entry = policyEntryForTrack('led_state', this.snapshot.firmwareTrack, {
+      pureBle: this.isPureBleConnection,
+    });
+    return (
+      entry.policy === 'persistent_only' ||
+      (entry.policy === 'dual_mode' && this.getSwitchPersistenceMode('led_state') === 'persistent')
+    );
+  }
+
+  /**
+   * 纯蓝牙切源期间排队等待切源完成，防止并发下发音量/静音命令在切源长尾窗口触发 `TRANSPORT_IO`。
+   */
+  private async waitForPureBleInputSwitchSettle(): Promise<void> {
+    if (!this.isPureBleConnection) return;
+    if (this.inputSwitchDebounceTimer !== null) {
+      await new Promise<void>((resolve) => {
+        this.inputSwitchDebounceWaiters.push(resolve);
+      });
+    }
+    if (this.inputSwitchFlushPromise) {
+      await this.inputSwitchFlushPromise;
+    }
+  }
+
+  private runPureBleAwareControlCommand(
+    logSource: string,
+    action: (transport: StudioTransport) => Promise<StudioSnapshotDto>,
+    onSuccess?: (snap: StudioSnapshotDto) => void,
+  ): Promise<boolean> {
+    if (!this.isPureBleConnection) {
+      return this.runCommand(logSource, action, onSuccess);
+    }
+    return this.runPureBleAwareControlCommandAsync(logSource, action, onSuccess);
+  }
+
+  private async runPureBleAwareControlCommandAsync(
+    logSource: string,
+    action: (transport: StudioTransport) => Promise<StudioSnapshotDto>,
+    onSuccess?: (snap: StudioSnapshotDto) => void,
+  ): Promise<boolean> {
+    await this.waitForPureBleInputSwitchSettle();
+    if (!this.transport) {
+      return this.runCommand(logSource, action, onSuccess);
+    }
+    const inPureBleTail =
+      this.isPureBleConnection &&
+      Date.now() - this.lastPureBleInputSwitchAt <= PURE_BLE_SWITCH_TAIL_WINDOW_MS;
+    if (!inPureBleTail) {
+      return this.runCommand(logSource, action, onSuccess);
+    }
+    const startErrorSeq = this.errorSeq;
+    try {
+      const updated = await action(this.transport);
+      if (this.errorSeq === startErrorSeq) {
+        this.lastError = null;
+      }
+      this.applySnapshot(updated);
+      onSuccess?.(updated);
+      return true;
+    } catch (err) {
+      const normalized = normalizeCommandError(err);
+      if (normalized.code === 'TRANSPORT_IO') {
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, PURE_BLE_RETRY_BACKOFF_MS);
+        });
+        await this.waitForPureBleInputSwitchSettle();
+        return this.runCommand(logSource, action, onSuccess);
+      }
+      this.recordError(normalized);
+      this.logs.push('WARN', logSource, `${normalized.code}: ${normalized.message}`);
+      if (this.shouldTriggerDisconnectRefresh(normalized)) {
+        this.scheduleDisconnectRefresh();
+      }
+      return false;
+    }
+  }
+
   private previewPlatformOverride: ExtendedPlatformCapabilities | null =
     import.meta.env.DEV || __MM3A_DEV_BUNDLE__ || !isTauriRuntime()
       ? parsePreviewPlatformQuery()
@@ -1248,6 +1390,11 @@ export class DeviceStore {
 
     this.lastAppliedRevision = Math.max(this.lastAppliedRevision, effective.revision);
 
+    // 自动重连或链路恢复收到新版本在线快照时，立即清除陈旧硬件链路异常以恢复绿色状态灯。
+    if (effective.connected && this.isHardwareLinkError(this.lastError)) {
+      this.lastError = null;
+    }
+
     if (wasHydrated && !forceRehydrate && !deviceChanged && !prefsChanged && !otaChanged) {
       this.applyVuTelemetry(effective.vu);
       return true;
@@ -1284,6 +1431,24 @@ export class DeviceStore {
     this.lastError = null;
   }
 
+  private isHardwareLinkError(err: CommandError | null): boolean {
+    if (!err) return false;
+    if (!HARDWARE_LINK_ERROR_CODES.has(err.code)) {
+      return false;
+    }
+    const reason = typeof err.details?.reason === 'string' ? err.details.reason : '';
+    const scope = typeof err.details?.scope === 'string' ? err.details.scope : '';
+    return !(
+      scope === 'community' ||
+      scope === 'ai' ||
+      scope === 'debug' ||
+      scope === 'validation' ||
+      reason.startsWith('community_') ||
+      reason.startsWith('ai_') ||
+      NON_HARDWARE_LINK_REASONS.has(reason)
+    );
+  }
+
   clearCommunityAuthError(): void {
     this.community.clearAuthError();
   }
@@ -1307,6 +1472,14 @@ export class DeviceStore {
     this.toast?.pushNotice(notice);
   }
 
+  private resolveInputSwitchDebounceWaiters(): void {
+    if (this.inputSwitchDebounceWaiters.length === 0) return;
+    const waiters = this.inputSwitchDebounceWaiters.splice(0);
+    for (const resolve of waiters) {
+      resolve();
+    }
+  }
+
   private shouldTriggerDisconnectRefresh(err: CommandError): boolean {
     if (!this.isOnline) return false;
     const reason = typeof err.details?.reason === 'string' ? err.details.reason : '';
@@ -1315,7 +1488,9 @@ export class DeviceStore {
       scope === 'community' ||
       reason.startsWith('community_') ||
       reason === 'ble_guard_non_bt_rejected' ||
-      reason === 'acm8625s_i2c_nack'
+      reason === 'acm8625s_i2c_nack' ||
+      // 单次切源固件忙导致的 ble_timeout 不应触发 150 ms 盲刷新，避免与后端单飞状态机抢锁。
+      reason === 'ble_timeout'
     ) {
       return false;
     }
@@ -1380,9 +1555,13 @@ export class DeviceStore {
       'HID 0x4B',
       (t) => t.getStudioSnapshot(),
       (snap) => {
+        const transportLevel =
+          snap.transportMode === 'ble_gatt' || snap.transportMode === 'preview_ble_gatt'
+            ? 'BLE'
+            : 'USB';
         this.logs.push(
-          'USB',
-          'HID 0x4B',
+          transportLevel,
+          transportLevel === 'BLE' ? 'BLE' : 'HID 0x4B',
           `Snapshot rev=${snap.revision} fw=${snap.firmwareVersion}`,
         );
         if (!options?.silent) {
@@ -1402,20 +1581,28 @@ export class DeviceStore {
     return this.linuxUsb.installUdevRules();
   }
 
-  setInputSource(input: InputSource): Promise<void> {
-    this.pendingInputSource = input;
+  private dispatchInputSwitchSingleFlight(initialTarget: InputSource): Promise<void> {
     if (this.inputSwitchInFlight) {
-      this.inputSwitchQueued = input;
+      this.inputSwitchQueued = initialTarget;
       return this.inputSwitchFlushPromise ?? Promise.resolve();
+    }
+    if (initialTarget === this.snapshot.inputSource) {
+      this.pendingInputSource = null;
+      this.inputSwitchBusy = false;
+      return Promise.resolve();
     }
     this.inputSwitchInFlight = true;
     this.inputSwitchBusy = true;
     const promise = (async (): Promise<void> => {
-      let next: InputSource | null = input;
+      let next: InputSource | null = initialTarget;
       try {
         while (next !== null) {
           const current: InputSource = next;
           this.inputSwitchQueued = null;
+          if (current === this.snapshot.inputSource) {
+            next = this.inputSwitchQueued;
+            continue;
+          }
           const willAutoEnableUsbKeepBle =
             current === 'Usb' &&
             this.isPureBleConnection &&
@@ -1426,7 +1613,11 @@ export class DeviceStore {
             (t) => t.setInputSource(current),
             () => {
               const meta = INPUT_SOURCE_MAP[current];
-              this.logs.push('USB', 'CMD_INPUT', `Input -> ${meta.shortLabel}`);
+              this.logs.push(
+                this.activeTransportLogLevel,
+                'CMD_INPUT',
+                `Input -> ${meta.shortLabel}`,
+              );
               if (this.inputSwitchQueued === null) {
                 this.notify({ kind: 'input_switched', input: current });
               }
@@ -1436,9 +1627,15 @@ export class DeviceStore {
             },
           );
           if (!ok) {
+            const reason =
+              typeof this.lastError?.details?.reason === 'string'
+                ? this.lastError.details.reason
+                : '';
             const fatalDisconnect =
+              !this.isOnline ||
               this.lastError?.code === 'DEVICE_NOT_FOUND' ||
-              this.lastError?.code === 'DAEMON_UNAVAILABLE';
+              this.lastError?.code === 'DAEMON_UNAVAILABLE' ||
+              (this.lastError?.code === 'TRANSPORT_IO' && reason !== 'ble_timeout');
             if (fatalDisconnect || this.inputSwitchQueued === null) {
               this.inputSwitchQueued = null;
               break;
@@ -1448,13 +1645,70 @@ export class DeviceStore {
         }
       } finally {
         this.inputSwitchInFlight = false;
-        this.inputSwitchBusy = false;
         this.inputSwitchFlushPromise = null;
-        this.pendingInputSource = null;
+        if (this.isPureBleConnection) {
+          this.lastPureBleInputSwitchAt = Date.now();
+        }
+        if (!this.inputSwitchDebounceTimer) {
+          this.inputSwitchBusy = false;
+          this.pendingInputSource = null;
+        }
       }
     })();
     this.inputSwitchFlushPromise = promise;
     return promise;
+  }
+
+  /**
+   * 120 ms 意图合并防抖 + 0 延迟乐观高亮 + single-flight latest-wins 切源状态机：
+   * - 用户 300 ms 内连点多路输入源时立即高亮最新目标，仅在 120 ms 静止后发单次最终 IPC（免中间跳与 NOR 磨损）；
+   * - 最终合并目标等于当前 `snapshot.inputSource` 且无在途请求时直接短路零 IPC；
+   * - 请求在途期间改选新目标则覆盖排队的最新目标并在当前跳结束后排空。
+   */
+  setInputSource(input: InputSource): Promise<void> {
+    if (this.inputSwitchInFlight) {
+      this.pendingInputSource = input;
+      this.inputSwitchQueued = input;
+      return this.inputSwitchFlushPromise ?? Promise.resolve();
+    }
+
+    // 合并目标回到当前硬件源且无在途请求：取消待发防抖并零 IPC 短路。
+    if (input === this.snapshot.inputSource) {
+      if (this.inputSwitchDebounceTimer) {
+        clearTimeout(this.inputSwitchDebounceTimer);
+        this.inputSwitchDebounceTimer = null;
+      }
+      this.inputSwitchDebounceTarget = null;
+      this.pendingInputSource = null;
+      this.inputSwitchBusy = false;
+      this.resolveInputSwitchDebounceWaiters();
+      return Promise.resolve();
+    }
+
+    this.pendingInputSource = input;
+    this.inputSwitchBusy = true;
+    this.inputSwitchDebounceTarget = input;
+
+    if (this.inputSwitchDebounceTimer) {
+      clearTimeout(this.inputSwitchDebounceTimer);
+    }
+
+    return new Promise<void>((resolve) => {
+      this.inputSwitchDebounceWaiters.push(resolve);
+      this.inputSwitchDebounceTimer = setTimeout(() => {
+        this.inputSwitchDebounceTimer = null;
+        const target = this.inputSwitchDebounceTarget;
+        this.inputSwitchDebounceTarget = null;
+        const finishWaiters = () => this.resolveInputSwitchDebounceWaiters();
+        if (target === null || target === this.snapshot.inputSource) {
+          this.pendingInputSource = null;
+          this.inputSwitchBusy = false;
+          finishWaiters();
+          return;
+        }
+        void this.dispatchInputSwitchSingleFlight(target).finally(finishWaiters);
+      }, INPUT_SWITCH_INTENT_DEBOUNCE_MS);
+    });
   }
 
   beginVolumeDrag(): void {
@@ -1510,7 +1764,7 @@ export class DeviceStore {
           const current = next;
           this.volumeQueued = null;
           this.volumeLastDispatchedSeq = current.seq;
-          lastOk = await this.runCommand(
+          lastOk = await this.runPureBleAwareControlCommand(
             'MASTER_VOL',
             (t) =>
               current.persist
@@ -1629,7 +1883,7 @@ export class DeviceStore {
     }
     this.pendingVolume = null;
     const unmuteOnUp = this.volumeUnmuteOnUp;
-    return this.runCommand(
+    return this.runPureBleAwareControlCommand(
       'MASTER_VOL_STEP',
       (t) => t.stepMasterVolume(delta, unmuteOnUp),
       (snap) => {
@@ -1664,7 +1918,7 @@ export class DeviceStore {
     const targetMuted = !(this.pendingMute ?? this.snapshot.muted);
     this.pendingMute = targetMuted;
     return this.controlWriteQueue.enqueue('mute', async () => {
-      const ok = await this.runCommand(
+      const ok = await this.runPureBleAwareControlCommand(
         'SOFT_MUTE',
         (t) => t.setMute(targetMuted),
         (snap) => {
@@ -1735,7 +1989,7 @@ export class DeviceStore {
           }),
         (snap) => {
           this.logs.push(
-            'USB',
+            this.activeTransportLogLevel,
             'OFF_TIMER',
             `OFF_TIMER enabled=${snap.sleep.off_timer_enabled} minutes=${snap.sleep.off_timer_minutes} (temporary)`,
           );
@@ -1788,57 +2042,65 @@ export class DeviceStore {
       await this.setLrBalance(commitValue);
       return;
     }
+    const persist = this.shouldPersistLrBalance();
     if (this.balanceThrottleTimer) {
       clearTimeout(this.balanceThrottleTimer);
       this.balanceThrottleTimer = null;
       if (this.pendingBalanceDb !== null) {
-        await this.dispatchBalanceSingleFlight(this.pendingBalanceDb, this.balanceSeq);
+        await this.dispatchBalanceSingleFlight(this.pendingBalanceDb, this.balanceSeq, persist);
       }
       return;
     }
     if (this.balanceInFlight) {
-      if (this.pendingBalanceDb !== null && this.balanceSeq > this.balanceLastDispatchedSeq) {
-        this.balanceQueued = { value: this.pendingBalanceDb, seq: this.balanceSeq };
+      if (
+        this.pendingBalanceDb !== null &&
+        (this.balanceSeq > this.balanceLastDispatchedSeq || persist)
+      ) {
+        this.balanceQueued = { value: this.pendingBalanceDb, seq: this.balanceSeq, persist };
       }
       await this.balanceFlushPromise;
       return;
     }
     if (this.pendingBalanceDb !== null) {
-      if (this.balanceLastDispatchedSeq < this.balanceSeq) {
-        await this.dispatchBalanceSingleFlight(this.pendingBalanceDb, this.balanceSeq);
+      if (this.balanceLastDispatchedSeq < this.balanceSeq || persist) {
+        await this.dispatchBalanceSingleFlight(this.pendingBalanceDb, this.balanceSeq, persist);
       } else {
         this.pendingBalanceDb = null;
       }
     }
   }
 
-  private dispatchBalanceSingleFlight(value: number, seq: number): Promise<boolean> {
+  private dispatchBalanceSingleFlight(
+    value: number,
+    seq: number,
+    persist = false,
+  ): Promise<boolean> {
     if (this.balanceInFlight) {
-      this.balanceQueued = { value, seq };
+      this.balanceQueued = { value, seq, persist };
       return this.balanceFlushPromise ?? Promise.resolve(true);
     }
     this.balanceInFlight = true;
     const promise = (async (): Promise<boolean> => {
       let lastOk = true;
-      let next: { value: number; seq: number } | null = { value, seq };
+      let next: { value: number; seq: number; persist: boolean } | null = { value, seq, persist };
       try {
         while (next) {
           const current = next;
           this.balanceQueued = null;
           this.balanceLastDispatchedSeq = current.seq;
-          const balanceMode = this.getSwitchPersistenceMode('lr_balance');
+          const persistence: SwitchPersistenceMode = current.persist ? 'persistent' : 'temporary';
           lastOk = await this.runCommand(
             'FINE_TRIM',
             (t) =>
               t.setSwitchWithPersistence({
                 action: { switchId: 'lr_balance', balanceDb: current.value },
-                persistence: balanceMode,
+                persistence,
               }),
             (snap) => {
               this.logs.push(
                 'I2C',
                 'FINE_TRIM',
-                `LR_BALANCE=${snap.lrBalanceDb.toFixed(2)} dB (${balanceMode})`,
+                `LR_BALANCE=${snap.lrBalanceDb.toFixed(2)} dB (${persistence})`,
               );
             },
           );
@@ -1849,7 +2111,7 @@ export class DeviceStore {
             this.pendingBalanceDb !== null &&
             !this.balanceThrottleTimer
           ) {
-            next = { value: this.pendingBalanceDb, seq: this.balanceSeq };
+            next = { value: this.pendingBalanceDb, seq: this.balanceSeq, persist: false };
           } else {
             next = null;
           }
@@ -1871,6 +2133,7 @@ export class DeviceStore {
     return promise;
   }
 
+  /** 高频拖动左右平衡滑块期间恒定仅写 RAM 临时态（`persist: false`），松手提交时才按策略写盘。 */
   previewLrBalance(balanceDb: number): void {
     if (!this.canControlBalanceAndMono) return;
     const quantized =
@@ -1881,12 +2144,12 @@ export class DeviceStore {
     this.balanceThrottleTimer = setTimeout(() => {
       this.balanceThrottleTimer = null;
       if (this.pendingBalanceDb !== null) {
-        void this.dispatchBalanceSingleFlight(this.pendingBalanceDb, this.balanceSeq);
+        void this.dispatchBalanceSingleFlight(this.pendingBalanceDb, this.balanceSeq, false);
       }
     }, UI_THROTTLE_MS.BALANCE);
   }
 
-  async setLrBalance(balanceDb: number): Promise<boolean> {
+  async setLrBalance(balanceDb: number, persist?: boolean): Promise<boolean> {
     this.balanceDragging = false;
     if (this.balanceThrottleTimer) {
       clearTimeout(this.balanceThrottleTimer);
@@ -1896,7 +2159,8 @@ export class DeviceStore {
       Math.round(balanceDb * LR_BALANCE_LIMITS.STEPS_PER_DB) / LR_BALANCE_LIMITS.STEPS_PER_DB;
     this.pendingBalanceDb = quantized;
     const seq = ++this.balanceSeq;
-    return this.dispatchBalanceSingleFlight(quantized, seq);
+    const resolvedPersist = persist ?? this.shouldPersistLrBalance();
+    return this.dispatchBalanceSingleFlight(quantized, seq, resolvedPersist);
   }
 
   async toggleMonoDownmix(): Promise<void> {
@@ -1937,7 +2201,11 @@ export class DeviceStore {
             persistence: mode,
           }),
         () => {
-          this.logs.push('USB', 'BT_LATENCY', `BT_GAME_60MS=${next ? 'ON' : 'OFF'} (${mode})`);
+          this.logs.push(
+            this.activeTransportLogLevel,
+            'BT_LATENCY',
+            `BT_GAME_60MS=${next ? 'ON' : 'OFF'} (${mode})`,
+          );
           if (!this.controlWriteQueue.hasPending('bt_game_mode')) {
             this.notify({ kind: 'bt_game_mode_changed', enabled: next });
           }
@@ -1985,7 +2253,11 @@ export class DeviceStore {
       'PRE_GAIN',
       (t) => t.setPreGainDb(clamped),
       (snap) => {
-        this.logs.push('USB', 'PRE_GAIN', `PRE_GAIN=${snap.preGainDb.toFixed(2)} dB`);
+        this.logs.push(
+          this.activeTransportLogLevel,
+          'PRE_GAIN',
+          `PRE_GAIN=${snap.preGainDb.toFixed(2)} dB`,
+        );
       },
     );
   }
@@ -1999,7 +2271,7 @@ export class DeviceStore {
         this.logs.push(
           'I2C',
           'PEQ_ATOMIC',
-          `Atomic 8-band PEQ + PRE_GAIN=${snap.preGainDb.toFixed(1)} dB (persist=${persist})`,
+          `Atomic ${bands.length}-band PEQ + PRE_GAIN=${snap.preGainDb.toFixed(1)} dB (persist=${persist})`,
         );
       },
     );
@@ -2061,62 +2333,78 @@ export class DeviceStore {
       await this.commitLedBrightness(commitValue);
       return;
     }
+    const persist = this.shouldPersistLedState();
     if (this.ledThrottleTimer) {
       clearTimeout(this.ledThrottleTimer);
       this.ledThrottleTimer = null;
       if (this.pendingLedBrightness !== null) {
-        await this.dispatchLedBrightnessSingleFlight(this.pendingLedBrightness, this.ledSeq);
+        await this.dispatchLedBrightnessSingleFlight(
+          this.pendingLedBrightness,
+          this.ledSeq,
+          persist,
+        );
       }
       return;
     }
     if (this.ledInFlight) {
-      if (this.pendingLedBrightness !== null && this.ledSeq > this.ledLastDispatchedSeq) {
-        this.ledQueued = { value: this.pendingLedBrightness, seq: this.ledSeq };
+      if (
+        this.pendingLedBrightness !== null &&
+        (this.ledSeq > this.ledLastDispatchedSeq || persist)
+      ) {
+        this.ledQueued = { value: this.pendingLedBrightness, seq: this.ledSeq, persist };
       }
       await this.ledFlushPromise;
       return;
     }
     if (this.pendingLedBrightness !== null) {
-      if (this.ledLastDispatchedSeq < this.ledSeq) {
-        await this.dispatchLedBrightnessSingleFlight(this.pendingLedBrightness, this.ledSeq);
+      if (this.ledLastDispatchedSeq < this.ledSeq || persist) {
+        await this.dispatchLedBrightnessSingleFlight(
+          this.pendingLedBrightness,
+          this.ledSeq,
+          persist,
+        );
       } else {
         this.pendingLedBrightness = null;
       }
     }
   }
 
-  private dispatchLedBrightnessSingleFlight(value: number, seq: number): Promise<boolean> {
+  private dispatchLedBrightnessSingleFlight(
+    value: number,
+    seq: number,
+    persist = false,
+  ): Promise<boolean> {
     if (this.ledInFlight) {
-      this.ledQueued = { value, seq };
+      this.ledQueued = { value, seq, persist };
       return this.ledFlushPromise ?? Promise.resolve(true);
     }
     this.ledInFlight = true;
     const promise = (async (): Promise<boolean> => {
       let lastOk = true;
-      let next: { value: number; seq: number } | null = { value, seq };
+      let next: { value: number; seq: number; persist: boolean } | null = { value, seq, persist };
       try {
         while (next) {
           const current = next;
           this.ledQueued = null;
           this.ledLastDispatchedSeq = current.seq;
-          const ledMode = this.getSwitchPersistenceMode('led_state');
+          const persistence: SwitchPersistenceMode = current.persist ? 'persistent' : 'temporary';
           const nextLed: LedConfig = {
             ...this.snapshot.led,
             brightness: current.value,
-            persist: ledMode === 'persistent',
+            persist: current.persist,
           };
           lastOk = await this.runCommand(
             'WS2812B',
             (t) =>
               t.setSwitchWithPersistence({
                 action: { switchId: 'led_state', led: nextLed },
-                persistence: ledMode,
+                persistence,
               }),
             (snap) => {
               this.logs.push(
                 'INFO',
                 'WS2812B',
-                `LED brightness=${snap.led.brightness}/${LED_DEFAULTS.BRIGHTNESS_MAX} customRGB=${snap.led.custom_rgb_enabled} (${rgbToHex(snap.led.r, snap.led.g, snap.led.b)}, ${ledMode})`,
+                `LED brightness=${snap.led.brightness}/${LED_DEFAULTS.BRIGHTNESS_MAX} customRGB=${snap.led.custom_rgb_enabled} (${rgbToHex(snap.led.r, snap.led.g, snap.led.b)}, ${persistence})`,
               );
             },
           );
@@ -2127,7 +2415,7 @@ export class DeviceStore {
             this.pendingLedBrightness !== null &&
             !this.ledThrottleTimer
           ) {
-            next = { value: this.pendingLedBrightness, seq: this.ledSeq };
+            next = { value: this.pendingLedBrightness, seq: this.ledSeq, persist: false };
           } else {
             next = null;
           }
@@ -2149,6 +2437,7 @@ export class DeviceStore {
     return promise;
   }
 
+  /** 高频拖动 LED 亮度滑块期间恒定仅写 RAM 临时态（`persist: false`），松手提交时才按策略写盘。 */
   previewLedBrightness(brightness: number): void {
     if (!this.canControlLedRgb) return;
     const clamped = Math.round(
@@ -2160,12 +2449,12 @@ export class DeviceStore {
     this.ledThrottleTimer = setTimeout(() => {
       this.ledThrottleTimer = null;
       if (this.pendingLedBrightness !== null) {
-        void this.dispatchLedBrightnessSingleFlight(this.pendingLedBrightness, this.ledSeq);
+        void this.dispatchLedBrightnessSingleFlight(this.pendingLedBrightness, this.ledSeq, false);
       }
     }, UI_THROTTLE_MS.LED_BRIGHTNESS);
   }
 
-  async commitLedBrightness(brightness: number): Promise<boolean> {
+  async commitLedBrightness(brightness: number, persist?: boolean): Promise<boolean> {
     this.ledDragging = false;
     if (this.ledThrottleTimer) {
       clearTimeout(this.ledThrottleTimer);
@@ -2174,9 +2463,29 @@ export class DeviceStore {
     const clamped = Math.round(
       Math.max(LED_DEFAULTS.BRIGHTNESS_MIN, Math.min(LED_DEFAULTS.BRIGHTNESS_MAX, brightness)),
     );
+    if (clamped > LED_DEFAULTS.BRIGHTNESS_MIN) {
+      this.lastNonZeroLedBrightness = clamped;
+    }
     this.pendingLedBrightness = clamped;
     const seq = ++this.ledSeq;
-    return this.dispatchLedBrightnessSingleFlight(clamped, seq);
+    const resolvedPersist = persist ?? this.shouldPersistLedState();
+    return this.dispatchLedBrightnessSingleFlight(clamped, seq, resolvedPersist);
+  }
+
+  /**
+   * 夜间熄屏 / 托盘指示灯开关：仅切换亮度并记忆熄屏前亮度，完整保留当前灯效模式与 RGB 色彩。
+   */
+  async toggleLedBlackout(blackout?: boolean): Promise<boolean> {
+    if (!this.canControlLedBlackout) return false;
+    const currentBrightness = this.displayedLedBrightness;
+    if (currentBrightness > LED_DEFAULTS.BRIGHTNESS_MIN) {
+      this.lastNonZeroLedBrightness = currentBrightness;
+    }
+    const shouldBlackout = blackout ?? currentBrightness > LED_DEFAULTS.BRIGHTNESS_MIN;
+    const nextBrightness = shouldBlackout
+      ? LED_DEFAULTS.BRIGHTNESS_MIN
+      : Math.max(LED_DEFAULTS.MIN_RESTORE_BRIGHTNESS, this.lastNonZeroLedBrightness);
+    return this.updateLed({ brightness: nextBrightness });
   }
 
   async updateLed(partial: Partial<LedConfig>): Promise<boolean> {
@@ -2251,7 +2560,7 @@ export class DeviceStore {
           }),
         (snap) => {
           this.logs.push(
-            'USB',
+            this.activeTransportLogLevel,
             'POWER_MGR',
             `AUTO_SLEEP enabled=${snap.sleep.auto_sleep_enabled} timeout=${snap.sleep.timeout_sec}s (${sleepMode})`,
           );
@@ -2277,7 +2586,11 @@ export class DeviceStore {
             persistence: mode,
           }),
         () => {
-          this.logs.push('USB', 'PROMPT_TONE', `PROMPT_TONE_MUTED=${next} (${mode})`);
+          this.logs.push(
+            this.activeTransportLogLevel,
+            'PROMPT_TONE',
+            `PROMPT_TONE_MUTED=${next} (${mode})`,
+          );
         },
       );
       if (!this.controlWriteQueue.hasPending('prompt_tone_muted')) {
@@ -2297,9 +2610,44 @@ export class DeviceStore {
           persistence: mode,
         }),
       () => {
-        this.logs.push('USB', 'NVRAM', `BOOT_DEFAULT_INPUT=${source ?? 'FOLLOW_LAST'} (${mode})`);
+        this.logs.push(
+          this.activeTransportLogLevel,
+          'NVRAM',
+          `BOOT_DEFAULT_INPUT=${source ?? 'FOLLOW_LAST'} (${mode})`,
+        );
         this.notify({ kind: 'boot_default_input_changed', source });
       },
+    );
+  }
+
+  async setUsbKeepalive(enabled: boolean, persist?: boolean): Promise<boolean> {
+    const resolvedPersist =
+      persist ?? this.getSwitchPersistenceMode('boot_default_input') === 'persistent';
+    return this.controlWriteQueue.enqueue('usb_keepalive', () =>
+      this.runCommand(
+        'BOOT_CFG',
+        async (t) => {
+          if (!t.setUsbKeepalive) {
+            throw {
+              code: 'UNSUPPORTED_CAPABILITY',
+              message: 'setUsbKeepalive is unavailable on this transport',
+              recoverable: true,
+              details: { reason: 'unsupported_capability', feature: 'boot_default_input' },
+            } satisfies CommandError;
+          }
+          return t.setUsbKeepalive(enabled, resolvedPersist);
+        },
+        () => {
+          this.logs.push(
+            this.activeTransportLogLevel,
+            'NVRAM',
+            `USB_KEEPALIVE=${enabled ? 'ON' : 'OFF'} (${resolvedPersist ? 'persistent' : 'temporary'})`,
+          );
+          if (!this.controlWriteQueue.hasPending('usb_keepalive')) {
+            this.notify({ kind: 'usb_keepalive_changed', enabled });
+          }
+        },
+      ),
     );
   }
 
@@ -2311,7 +2659,11 @@ export class DeviceStore {
         'BT_CODEC',
         (t) => t.setLdacEnabled(next),
         () => {
-          this.logs.push('USB', 'BT_CODEC', `SONY_LDAC=${next ? 'ON' : 'OFF'}`);
+          this.logs.push(
+            this.activeTransportLogLevel,
+            'BT_CODEC',
+            `SONY_LDAC=${next ? 'ON' : 'OFF'}`,
+          );
         },
       );
       if (!this.controlWriteQueue.hasPending('ldac')) {
@@ -2392,14 +2744,15 @@ export class DeviceStore {
 
   async applyAutoEqSolution(solution: AutoEqSolveResult): Promise<boolean> {
     const clamped = clampPreGainDb(solution.recommendedPreGainDb);
+    const persist = this.getSwitchPersistenceMode('peq_profile') === 'persistent';
     return this.runCommand(
       'AUTOEQ',
-      (t) => t.applyPeqBands(solution.bands, clamped, true),
+      (t) => t.applyPeqBands(solution.bands, clamped, persist),
       (snap) => {
         this.logs.push(
           'I2C',
           'AUTOEQ',
-          `Applied ${solution.targetCurve} 8-band PEQ + PRE_GAIN=${snap.preGainDb.toFixed(1)} dB`,
+          `Applied ${solution.targetCurve} ${solution.bands.length}-band PEQ + PRE_GAIN=${snap.preGainDb.toFixed(1)} dB (persist=${persist})`,
         );
         this.notify({ kind: 'autoeq_applied', targetCurve: solution.targetCurve });
       },
@@ -2429,15 +2782,23 @@ export class DeviceStore {
     }
   }
 
-  async exportCurrentApoText(): Promise<string | null> {
+  async exportApoText(bands: PeqBand[], preGainDb: number): Promise<string | null> {
     const text = await this.runTransportQuery('APO_EXPORT', (t) =>
-      t.exportApoText(this.snapshot.peqBands, this.snapshot.preGainDb),
+      t.exportApoText(bands, clampPreGainDb(preGainDb)),
     );
     if (text !== null) {
-      this.logs.push('INFO', 'APO_EXPORT', 'Exported 8-band Equalizer APO / REW text');
+      this.logs.push(
+        'INFO',
+        'APO_EXPORT',
+        `Exported ${bands.length}-band Equalizer APO / REW text`,
+      );
       this.notify({ kind: 'apo_exported' });
     }
     return text;
+  }
+
+  async exportCurrentApoText(): Promise<string | null> {
+    return this.exportApoText(this.snapshot.peqBands, this.snapshot.preGainDb);
   }
 
   // ── 社区领域动作委托（唯一实现位于 CommunityStore） ──
@@ -2544,7 +2905,7 @@ export class DeviceStore {
       'BT_CTRL',
       (t) => t.btEnterPairing(),
       () => {
-        this.logs.push('USB', 'BT_CTRL', 'Bluetooth pairing mode triggered');
+        this.logs.push(this.activeTransportLogLevel, 'BT_CTRL', 'Bluetooth pairing mode triggered');
         this.notify({ kind: 'bt_pairing_entered' });
       },
     );
@@ -2555,7 +2916,7 @@ export class DeviceStore {
       'BT_CTRL',
       (t) => t.btClearPdl(),
       () => {
-        this.logs.push('USB', 'BT_CTRL', 'Bluetooth PDL cleared');
+        this.logs.push(this.activeTransportLogLevel, 'BT_CTRL', 'Bluetooth PDL cleared');
         this.notify({ kind: 'bt_pdl_cleared' });
       },
     );
@@ -2596,7 +2957,7 @@ export class DeviceStore {
         }),
       (snap) => {
         this.logs.push(
-          'USB',
+          this.activeTransportLogLevel,
           'BT_MULTIPOINT',
           `BT_MULTIPOINT_LABS=${snap.multipointEnabled ? 'ON' : 'OFF'} (LDAC=${snap.ldacEnabled ? 'ON' : 'OFF'}, ${mode})`,
         );
@@ -2626,6 +2987,14 @@ export class DeviceStore {
 
   readDebugRamSnapshot(): Promise<DebugRamSnapshotDto | null> {
     return this.debug.readRamSnapshot();
+  }
+
+  refreshDebugAgentArmed(): Promise<boolean | null> {
+    return this.debug.refreshDebugAgentArmed();
+  }
+
+  setDebugAgentArmed(armed: boolean): Promise<boolean | null> {
+    return this.debug.setDebugAgentArmed(armed);
   }
 
   // ── 窗口宿主生命周期 ──

@@ -25,7 +25,12 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 /// BLE `FF15` 相邻 Write-Without-Response 分片默认节流间隔（ms）。
-pub const OTA_DEFAULT_PACKET_PACING_MS: u64 = 4;
+///
+/// 实机 macOS `CoreBluetooth` 连续 1,674 块长包流式刷写实证：
+/// - `4 ms` 易顶满无回执发送队列触发 `canSendWriteWithoutResponse` 阻塞；
+/// - `12 ms` 仍在约第 1,370/1,674 块处偶发 1 次超时；
+/// - `20 ms` 在多次连续 1,674 块全量刷写中 100% 零超时通过。
+pub const OTA_DEFAULT_PACKET_PACING_MS: u64 = 20;
 /// BLE `FF15` 单块 ACK 默认等待超时（ms，避免官方 APK 10 s 脆弱超时）。
 pub const OTA_DEFAULT_ACK_TIMEOUT_MS: u64 = 90_000;
 /// 收到 `90 8B FF` 后保连守卫进度刷新轮询间隔（ms）。
@@ -39,7 +44,7 @@ pub struct OtaConfig {
     pub token: u32,
     /// 收到 `90 8B FF` 后主机必须维持 BLE 连接的最短时长（`>= 5_000 ms`）。
     pub post_commit_hold_ms: u64,
-    /// 相邻 ATT Write-Without-Response 分片之间的间隔（射频环境下建议 `4 ms`）。
+    /// 相邻 ATT Write-Without-Response 分片之间的间隔（默认 `20 ms`，实机 macOS `CoreBluetooth` 零超时）。
     pub packet_pacing_ms: u64,
     /// 单块 ACK 等待超时（建议 `90_000 ms`，避免官方 APK 10 s 脆弱超时）。
     pub ack_timeout_ms: u64,
@@ -508,10 +513,9 @@ pub async fn run_ble_ota_with_progress(
             );
             tokio::time::sleep(remaining.min(tick)).await;
         }
-        // 保连期满后若设备仍未自行断连，此时方可安全清理连接。
-        if guard_ble.is_connected() {
-            let _ = guard_ble.disconnect().await;
-        }
+        // 保连期满（或设备已自主断连退出保连循环）后统一执行幂等断开，
+        // 确保底层 CoreBluetooth 外设句柄与通知泵彻底释放，避免残留状态干扰下一次重连。
+        let _ = guard_ble.disconnect().await;
     });
 
     // 保连守卫已生效后再更新回执为 commit_confirmed 并 fsync；若写盘失败仍先等满保连期再报错。

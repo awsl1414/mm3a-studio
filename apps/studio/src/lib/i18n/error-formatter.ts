@@ -30,6 +30,15 @@ function resolveTrackLabel(trackKey: unknown, m: Messages): string {
   return asString(trackKey, 'v2');
 }
 
+function extractActualCountFromMessage(message: string): number | undefined {
+  const match =
+    message.match(/(?:got|actual|provided|解析出|实际(?:传入)?|当前提供了?)\s*[:：=]?\s*(\d+)/i) ??
+    message.match(/(\d+)\s*(?:bands|filters|个频段|段)/i);
+  if (!match) return undefined;
+  const parsed = Number(match[1]);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
 /**
  * 将后端结构化 `CommandError`（`code + details.reason`）映射为当前语言的本地化文案；
  * 未覆盖的分支回退至 `errors.byCode[code]` 并保留原始技术信息，绝不吞错。
@@ -88,11 +97,19 @@ export function formatCommandError(error: CommandError, m: Messages, locale: Stu
         formatNum(details.minSec, locale, String(SLEEP_UI_LIMITS.MIN_CUSTOM_SEC)),
         formatNum(details.maxSec, locale, String(SLEEP_UI_LIMITS.MAX_CUSTOM_SEC)),
       );
-    case 'peq_band_count_invalid':
+    case 'peq_band_count_invalid': {
+      const actualRaw =
+        details.actualCount ??
+        details.actual_count ??
+        details.count ??
+        extractActualCountFromMessage(error.message);
+      const expectedRaw =
+        details.expectedCount ?? details.expected_count ?? details.maxBands ?? details.max_bands;
       return r.peq_band_count_invalid(
-        formatNum(details.actualCount, locale, '?'),
-        formatNum(details.expectedCount, locale, String(PEQ_LIMITS.BAND_COUNT)),
+        formatNum(actualRaw, locale, '0'),
+        formatNum(expectedRaw, locale, String(PEQ_LIMITS.BAND_COUNT)),
       );
+    }
     case 'peq_band_index_duplicate':
       return r.peq_band_index_duplicate(formatNum(details.duplicateIndex, locale, '?'));
     case 'peq_bands_invalid':
@@ -299,8 +316,34 @@ export function formatCommandError(error: CommandError, m: Messages, locale: Stu
       return r.linux_udev_install_failed;
     case 'invalid_custom_theme':
       return r.invalid_custom_theme;
+    case 'ota_in_progress_blocked':
+      return r.ota_in_progress_blocked;
+    case 'app_update_network_failed':
+      return r.app_update_network_failed;
+    case 'app_update_rate_limited':
+      return r.app_update_rate_limited;
+    case 'app_update_decode_failed':
+      return r.app_update_decode_failed;
+    case 'app_update_url_rejected':
+      return r.app_update_url_rejected;
+    case 'app_update_signature_failed':
+      return r.app_update_signature_failed;
+    case 'app_update_unavailable':
+      return r.app_update_unavailable;
+    case 'app_update_in_progress':
+      return r.app_update_in_progress;
+    case 'app_update_not_ready':
+      return r.app_update_not_ready;
+    case 'app_update_open_url_failed':
+      return r.app_update_open_url_failed;
+    case 'mobile_auto_install_unsupported':
+      return r.mobile_auto_install_unsupported;
     default:
       break;
+  }
+
+  if (error.code === 'OTA_IN_PROGRESS_BLOCKED') {
+    return r.ota_in_progress_blocked;
   }
 
   if (error.code === 'FLASH_PROTECTION_BLOCKED') {

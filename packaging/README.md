@@ -19,13 +19,14 @@
 
 ## 权限、签名与产物索引
 
-| 平台目录               | 关键配置文件                                                                                               | 核心权限 / 签名要点                                                                                                                                                  |
-| ---------------------- | ---------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [linux/](./linux/)     | `70-mm3a-studio.rules`、`mm3a-daemon.service`、`WAYLAND_HOTKEYS.md`                                        | `udev` 精确匹配 `35d8:012e`（`MODE="0660", TAG+="uaccess"`，前缀 `< 73` 早于 `73-seat-late.rules`）；systemd 用户单元 `UMask=0077`；Wayland 经 Portal/CLI 绑定快捷键 |
-| [macos/](./macos/)     | `Entitlements.plist`、`SIGNING_AND_NOTARIZATION.md`（plist 源见 `apps/studio/src-tauri/Info.macos.plist`） | **禁用 App Sandbox**；免费 Personal Team 固定 `Apple Development` 本地签名（免付费公证；公开发布才需 Developer ID）                                                  |
-| [windows/](./windows/) | `README.md`                                                                                                | 免驱 HID/UAC 1.0 + WinRT BLE + WebView2 运行时说明 + NSIS/MSI 打包流程                                                                                               |
-| [android/](./android/) | `AndroidManifest.mm3a-overlay.xml`、`usb_device_filter.xml`、`kotlin/`、`ANDROID_BUILD.md`                 | API 31+ `BLUETOOTH_SCAN`（`neverForLocation`）+ `BLUETOOTH_CONNECT` + `UsbManager` HID `0x4B` Kotlin 桥接（`13784:302`）                                             |
-| [ios/](./ios/)         | `IOS_BUILD.md`（plist 唯一源见 `apps/studio/src-tauri/Info.ios.plist`）                                    | `NSBluetoothAlwaysUsageDescription` + 纯 BLE GATT；零 MFi、无 `ExternalAccessory`、支持免费 Personal Team 调试                                                       |
+| 平台目录                 | 关键配置文件                                                                                               | 核心权限 / 签名要点                                                                                                                                                  |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [linux/](./linux/)       | `70-mm3a-studio.rules`、`mm3a-daemon.service`、`WAYLAND_HOTKEYS.md`                                        | `udev` 精确匹配 `35d8:012e`（`MODE="0660", TAG+="uaccess"`，前缀 `< 73` 早于 `73-seat-late.rules`）；systemd 用户单元 `UMask=0077`；Wayland 经 Portal/CLI 绑定快捷键 |
+| [macos/](./macos/)       | `Entitlements.plist`、`SIGNING_AND_NOTARIZATION.md`（plist 源见 `apps/studio/src-tauri/Info.macos.plist`） | **禁用 App Sandbox**；免费 Personal Team 固定 `Apple Development` 本地签名（免付费公证；公开发布才需 Developer ID）                                                  |
+| [windows/](./windows/)   | `README.md`                                                                                                | 免驱 HID/UAC 1.0 + WinRT BLE + WebView2 运行时说明 + NSIS/MSI 打包流程                                                                                               |
+| [android/](./android/)   | `AndroidManifest.mm3a-overlay.xml`、`usb_device_filter.xml`、`kotlin/`、`ANDROID_BUILD.md`                 | API 31+ `BLUETOOTH_SCAN`（`neverForLocation`）+ `BLUETOOTH_CONNECT` + `UsbManager` HID `0x4B` Kotlin 桥接（`13784:302`）                                             |
+| [ios/](./ios/)           | `IOS_BUILD.md`（plist 唯一源见 `apps/studio/src-tauri/Info.ios.plist`）                                    | `NSBluetoothAlwaysUsageDescription` + 纯 BLE GATT；零 MFi、无 `ExternalAccessory`、支持免费 Personal Team 调试                                                       |
+| [homebrew/](./homebrew/) | `Casks/mm3a-studio.rb`、`Formula/mm3a-cli.rb`、`README.md`（由 `scripts/render_homebrew_tap.mjs` 渲染）    | 官方 Homebrew Tap（`awsl1414/homebrew-tap`）仓内镜像与校验基准；`release.yml` 发版后自动按 `SHA256SUMS.txt` 渲染并同步                                               |
 
 ## 常用构建与配置校验命令
 

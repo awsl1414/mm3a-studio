@@ -6,7 +6,9 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(unix)]
+use serde_json::json;
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -870,4 +872,110 @@ fn cli_v2_lite_mock_enforces_feature_matrix_and_lr_persistent_only() {
         assert_eq!(env["ok"], false);
         assert_eq!(env["error"]["code"], "UNSUPPORTED_CAPABILITY");
     }
+}
+
+fn build_apo_fixture(band_count: usize) -> String {
+    use std::fmt::Write as _;
+    let mut text = String::from("Preamp: 2.5 dB\n");
+    for idx in 1..=band_count {
+        let freq = 40 + idx * 350;
+        let _ = writeln!(text, "Filter {idx}: ON PK Fc {freq} Hz Gain 1.5 dB Q 1.40");
+    }
+    text
+}
+
+#[test]
+fn peq_import_apo_tracks_device_max_peq_bands_for_v2debug_and_stock125() {
+    let apo_18_path = temp_path("apo-18-bands.txt");
+    let apo_19_path = temp_path("apo-19-bands.txt");
+    let apo_9_path = temp_path("apo-9-bands.txt");
+    fs::write(&apo_18_path, build_apo_fixture(18)).expect("write 18-band APO");
+    fs::write(&apo_19_path, build_apo_fixture(19)).expect("write 19-band APO");
+    fs::write(&apo_9_path, build_apo_fixture(9)).expect("write 9-band APO");
+
+    // 1. --mock-track v2debug 自动探测 18 段上限，接受合法 18 段 APO 文件（无需额外 --apply 或 --max-bands）
+    let out_18 = bin()
+        .args([
+            "--mock-track",
+            "v2debug",
+            "peq",
+            "import-apo",
+            "--input",
+            apo_18_path.to_str().expect("utf-8 path"),
+            "--json",
+        ])
+        .output()
+        .expect("run 18-band import-apo on v2debug");
+    let env_18 = parse_and_validate_envelope(&out_18);
+    assert_eq!(env_18["ok"], true);
+    assert_eq!(env_18["command"], "peq.import-apo");
+    assert_eq!(env_18["data"]["maxBands"], 18);
+    assert_eq!(env_18["data"]["enabledBandCount"], 18);
+
+    // 2. --mock-track v2debug 对 19 段 APO 文件报错信息准确指出上限为 18 段
+    let out_19 = bin()
+        .args([
+            "--mock-track",
+            "v2debug",
+            "peq",
+            "import-apo",
+            "--input",
+            apo_19_path.to_str().expect("utf-8 path"),
+            "--json",
+        ])
+        .output()
+        .expect("run 19-band import-apo on v2debug");
+    let env_19 = parse_and_validate_envelope(&out_19);
+    assert_eq!(env_19["ok"], false);
+    assert_eq!(env_19["error"]["code"], "INVALID_ARGS");
+    let msg_19 = env_19["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        msg_19.contains("18 段"),
+        "v2debug 拒绝 19 段 APO 时必须明确指出上限为 18 段，实际: {msg_19}"
+    );
+
+    // 3. --mock-track stock125 仍按 8 段拦截 9 段 APO 文件
+    let stock_out = bin()
+        .args([
+            "--mock-track",
+            "stock125",
+            "peq",
+            "import-apo",
+            "--input",
+            apo_9_path.to_str().expect("utf-8 path"),
+            "--json",
+        ])
+        .output()
+        .expect("run 9-band import-apo on stock125");
+    let stock_env = parse_and_validate_envelope(&stock_out);
+    assert_eq!(stock_env["ok"], false);
+    assert_eq!(stock_env["error"]["code"], "INVALID_ARGS");
+    let stock_msg = stock_env["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        stock_msg.contains("8 段"),
+        "stock125 拒绝 9 段 APO 时必须明确指出上限为 8 段，实际: {stock_msg}"
+    );
+
+    // 4. 显式 --max-bands 18 覆盖生效
+    let out_override = bin()
+        .args([
+            "--mock-track",
+            "stock125",
+            "peq",
+            "import-apo",
+            "--input",
+            apo_18_path.to_str().expect("utf-8 path"),
+            "--max-bands",
+            "18",
+            "--json",
+        ])
+        .output()
+        .expect("run import-apo with explicit --max-bands 18");
+    let env_override = parse_and_validate_envelope(&out_override);
+    assert_eq!(env_override["ok"], true);
+    assert_eq!(env_override["data"]["maxBands"], 18);
+
+    let _ = fs::remove_file(apo_18_path);
+    let _ = fs::remove_file(apo_19_path);
+    let _ = fs::remove_file(apo_9_path);
 }

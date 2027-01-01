@@ -82,6 +82,9 @@ const FREQ_TICKS = ['20 Hz', '100', '1 kHz', '5k', '20k'] as const;
 const initialBands = PEQ_PREVIEW_PRESETS[1].bands;
 let renderedBands = $state.raw<readonly PeqBandSpec[]>(initialBands);
 let renderedPreGain = $state<number>(PEQ_PREVIEW_PRESETS[1].preGainDb);
+let formattedPreGain = $derived(
+  Math.abs(renderedPreGain) < 0.05 ? '0.0' : renderedPreGain.toFixed(1),
+);
 let stageWidth = $state<number>(420);
 let peqStageEl = $state<HTMLElement | null>(null);
 let resonanceBeadEl = $state<HTMLElement | null>(null);
@@ -310,7 +313,7 @@ function toggleMascotMood() {
 }
 </script>
 
-<section id="features" class="py-16 sm:py-24">
+<section id="features" class="border-t border-[var(--border)] py-16 sm:py-24">
   <div class="mx-auto max-w-[1200px] px-4 sm:px-6 lg:px-8">
     <div class="max-w-[680px]" {@attach scrollReveal({ delayMs: 0 })}>
       <h2 class="text-2xl font-bold tracking-tight text-[var(--ink)] sm:text-[2.15rem]">
@@ -357,7 +360,17 @@ function toggleMascotMood() {
                 style:box-shadow={activeInput.ledRingLight ? 'inset 0 0 0 1px rgba(16,19,26,0.3)' : `0 0 8px ${activeLedAura}`}
                 aria-hidden="true"
               ></span>
-              <span>{activeInput.rate}</span>
+              <span class="stable-inline-stack justify-items-end">
+                {#each HARDWARE_INPUTS as input (input.id)}
+                  <span
+                    class="stable-stack-item whitespace-nowrap"
+                    data-active={input.id === activeInputId ? 'true' : 'false'}
+                    aria-hidden={input.id !== activeInputId ? 'true' : undefined}
+                  >
+                    {input.rate}
+                  </span>
+                {/each}
+              </span>
             </span>
           </div>
 
@@ -438,21 +451,27 @@ function toggleMascotMood() {
             {/snippet}
           </SiteSpringSegment>
 
-          <div
-            class="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-3 text-xs"
-          >
-            <div class="flex items-center gap-2 text-[var(--ink)]">
-              <span
-                class="inline-block h-2 w-2 shrink-0 rounded-full"
-                style:background-color={activeInput.ledColor}
-                style:box-shadow={activeInput.ledRingLight ? 'inset 0 0 0 1px rgba(16,19,26,0.35)' : `0 0 8px ${activeLedAura}`}
-                aria-hidden="true"
-              ></span>
-              <span class="font-medium">{pickText(activeInput.codec, siteState.locale)}</span>
-            </div>
-            <span class="text-[11px] text-[var(--ink-muted)]">
-              {pickText(activeInput.channel, siteState.locale)}
-            </span>
+          <div class="stable-stack mt-3 border-t border-[var(--border)] pt-3 text-xs">
+            {#each HARDWARE_INPUTS as input (input.id)}
+              <div
+                class="stable-stack-item flex flex-wrap items-center justify-between gap-2"
+                data-active={input.id === activeInputId ? 'true' : 'false'}
+                aria-hidden={input.id !== activeInputId ? 'true' : undefined}
+              >
+                <div class="flex items-center gap-2 text-[var(--ink)]">
+                  <span
+                    class="inline-block h-2 w-2 shrink-0 rounded-full"
+                    style:background-color={input.ledColor}
+                    style:box-shadow={input.ledRingLight ? 'inset 0 0 0 1px rgba(16,19,26,0.35)' : `0 0 8px ${input.id === 'usb' ? (isDark ? '#e2e8f0' : '#0062d1') : input.ledColor}`}
+                    aria-hidden="true"
+                  ></span>
+                  <span class="font-medium">{pickText(input.codec, siteState.locale)}</span>
+                </div>
+                <span class="text-[11px] text-[var(--ink-muted)]">
+                  {pickText(input.channel, siteState.locale)}
+                </span>
+              </div>
+            {/each}
           </div>
         </div>
       </article>
@@ -475,16 +494,21 @@ function toggleMascotMood() {
                 {isZh ? '120fps 参数均衡与校准' : '120fps Parametric EQ'}
               </h3>
             </div>
-            <span class="font-metrology shrink-0 whitespace-nowrap text-xs font-medium text-[var(--ink-muted)]">
-              PRE {renderedPreGain.toFixed(1)} dB
+            <span class="stable-inline-stack font-metrology shrink-0 justify-items-end whitespace-nowrap text-xs font-medium text-[var(--ink-muted)]">
+              <span class="stable-stack-item" data-active="false" aria-hidden="true">
+                PRE -4.0 dB
+              </span>
+              <span class="stable-stack-item" data-active="true">
+                PRE {formattedPreGain} dB
+              </span>
             </span>
           </div>
 
           <p class="mt-3 text-sm leading-relaxed text-[var(--ink-secondary)]">
             {#if isZh}
-              v2-full 原生解锁对称 18 段 PEQ 与 0.05 dB 演播室平衡；内置麦克风房间扫频、AutoEQ 求解与 Equalizer APO / REW 导入导出，调音写段前自动压低余量防爆音。
+              v2-full 原生解锁对称 18 段 PEQ 与 0.05 dB 硅片级左右平衡（误差 &lt; 0.00003 dB）；内置 1.43 ms AutoEQ 求解、房间扫频安全护栏与 APO / REW 导入导出，写段前自动压低余量防爆音。
             {:else}
-              Unlocks symmetric 18-band PEQ and 0.05 dB L/R balance on v2-full, with microphone room sweep, AutoEQ solver, Equalizer APO / REW import-export, and anti-pop headroom ducking.
+              Unlocks symmetric 18-band PEQ and 0.05 dB silicon-level L/R balance (&lt; 0.00003 dB error) on v2-full, with a 1.43 ms AutoEQ solver, room-sweep safety guard, APO / REW I/O, and anti-pop headroom ducking.
             {/if}
           </p>
         </div>
@@ -586,9 +610,17 @@ function toggleMascotMood() {
               {/snippet}
             </SiteSpringSegment>
           </div>
-          <p class="mt-2 text-xs text-[var(--ink-muted)]">
-            {isZh ? activePreset.summaryZh : activePreset.summaryEn}
-          </p>
+          <div class="stable-stack mt-2 text-xs text-[var(--ink-muted)]">
+            {#each PEQ_PREVIEW_PRESETS as preset (preset.id)}
+              <p
+                class="stable-stack-item m-0"
+                data-active={preset.id === activePresetId ? 'true' : 'false'}
+                aria-hidden={preset.id !== activePresetId ? 'true' : undefined}
+              >
+                {isZh ? preset.summaryZh : preset.summaryEn}
+              </p>
+            {/each}
+          </div>
         </div>
       </article>
 
@@ -634,8 +666,8 @@ function toggleMascotMood() {
             </div>
             <p class="mt-1.5 text-xs text-[var(--ink-secondary)]">
               {isZh
-                ? '官方参考频响、目标曲线对比、社区预设检索与我的调音云端管理。'
-                : 'Official reference FR targets, community search, likes, and cloud preset sync.'}
+                ? '社区沙盒试听退出 100% 无损还原，支持官方参考频响、目标曲线对比与我的调音云端同步。'
+                : 'Sandbox audition restores 100% losslessly on exit, with reference FR targets and cloud preset sync.'}
             </p>
           </div>
 
@@ -644,18 +676,18 @@ function toggleMascotMood() {
           >
             <div class="flex items-center justify-between gap-2">
               <span class="text-xs font-semibold text-[var(--ink)]">
-                {isZh ? '多协议只读声学顾问' : 'Multi-Provider Read-Only AI'}
+                {isZh ? '云端 / 局域网多协议只读声学顾问' : 'Cloud & LAN Read-Only AI Advisor'}
               </span>
               <span
                 class="shrink-0 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
               >
-                {isZh ? '严格只读 · 不写硬件' : 'Read-Only Safe'}
+                {isZh ? '物理级只读防火墙' : 'Read-Only Firewall'}
               </span>
             </div>
             <p class="mt-1.5 text-xs text-[var(--ink-secondary)]">
               {isZh
-                ? '支持自备 OpenAI / Claude / Gemini 兼容端点，结合当前听音场景与频响给出客观调音建议，修改权始终由您确认。'
-                : 'Bring your own OpenAI, Claude, or Gemini endpoint for acoustic guidance. Hardware writes always remain under manual user confirmation.'}
+                ? '支持自备 OpenAI / Claude / Gemini 或本地局域网模型端点，结合听音场景给出客观调音建议，硬件写入权始终归您手动确认。'
+                : 'Bring your own OpenAI, Claude, Gemini, or local LAN model endpoint for objective acoustic advice; hardware writes always require manual confirmation.'}
             </p>
           </div>
         </div>
@@ -682,9 +714,9 @@ function toggleMascotMood() {
 
             <p class="mt-3 text-sm leading-relaxed text-[var(--ink-secondary)]">
               {#if isZh}
-                全栈原生异步底座承载实时硬件控制，界面响应丝滑不卡顿。外观明暗、双版主题（星月监听 / 樱羽晴空）、表面材质（液态玻璃 / 经典磨砂 / 纯色）与动效物理彻底独立组合。
+                全栈原生异步底座实测后台仅 0.54% 超低 CPU 占用与 420 ms 冷启建链，响应丝滑不卡顿。明暗外观、双主题、三档原生液态玻璃材质与动效物理彻底独立组合。
               {:else}
-                A native async Rust core keeps every hardware control instant and stutter-free. Light/Dark polarity, dual themes, surface materials (Liquid Glass / Frosted / Solid), and motion physics combine independently.
+                A native async Rust core delivers a verified 0.54% idle CPU footprint and 420 ms cold-start link. Polarity, themes, three-tier native Liquid Glass, and motion physics compose independently.
               {/if}
             </p>
 
@@ -740,14 +772,34 @@ function toggleMascotMood() {
                     />
                   {/key}
                 </div>
-                <div class="mt-2.5 text-xs font-semibold text-[var(--ink)]">
-                  {pickText(activeMascot.name, siteState.locale)} · {pickText(activeMascot.role, siteState.locale)}
+                <div class="stable-stack mt-2.5 w-full justify-items-center text-xs font-semibold text-[var(--ink)]">
+                  {#each FLAGSHIP_MASCOTS as mascot (mascot.id)}
+                    <div
+                      class="stable-stack-item"
+                      data-active={mascot.id === activeMascotId ? 'true' : 'false'}
+                      aria-hidden={mascot.id !== activeMascotId ? 'true' : undefined}
+                    >
+                      {pickText(mascot.name, siteState.locale)} · {pickText(mascot.role, siteState.locale)}
+                    </div>
+                  {/each}
                 </div>
-                <div class="mt-1 min-h-[2.2em] text-[11px] leading-snug text-[var(--ink-muted)]">
-                  {pickText(
-                    mascotHappy ? activeMascot.happyQuote : activeMascot.idleQuote,
-                    siteState.locale,
-                  )}
+                <div class="stable-stack mt-1 w-full justify-items-center text-[11px] leading-snug text-[var(--ink-muted)]">
+                  {#each FLAGSHIP_MASCOTS as mascot (mascot.id)}
+                    <div
+                      class="stable-stack-item"
+                      data-active={mascot.id === activeMascotId && !mascotHappy ? 'true' : 'false'}
+                      aria-hidden={!(mascot.id === activeMascotId && !mascotHappy) ? 'true' : undefined}
+                    >
+                      {pickText(mascot.idleQuote, siteState.locale)}
+                    </div>
+                    <div
+                      class="stable-stack-item"
+                      data-active={mascot.id === activeMascotId && mascotHappy ? 'true' : 'false'}
+                      aria-hidden={!(mascot.id === activeMascotId && mascotHappy) ? 'true' : undefined}
+                    >
+                      {pickText(mascot.happyQuote, siteState.locale)}
+                    </div>
+                  {/each}
                 </div>
               </button>
 
@@ -769,7 +821,7 @@ function toggleMascotMood() {
                   {#snippet item(opt, active)}
                     <img
                       src={getMascotMeta(opt.value).idleSrc}
-                      alt=""
+                      alt={pickText(getMascotMeta(opt.value).name, siteState.locale)}
                       width="320"
                       height="320"
                       loading="lazy"

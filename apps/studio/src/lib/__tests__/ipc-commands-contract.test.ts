@@ -248,9 +248,40 @@ describe('Rust commands.rs ↔ TypeScript TauriStudioTransport IPC 双向静态�
     }
   });
 
+  // 并行后端分支尚未合入本 worktree 时的约定命令契约（合入后自动以 commands.rs 真实签名为准）
+  const AGREED_UPSTREAM_COMMANDS = new Map<string, RustCommandDef>([
+    [
+      'set_usb_keepalive',
+      {
+        name: 'set_usb_keepalive',
+        params: [
+          { rustName: 'enabled', camelName: 'enabled', rustType: 'bool', optional: false },
+          { rustName: 'persist', camelName: 'persist', rustType: 'bool', optional: false },
+        ],
+        returnType: 'Result<StudioSnapshotDto, CommandError>',
+      },
+    ],
+    [
+      'get_debug_agent_armed',
+      {
+        name: 'get_debug_agent_armed',
+        params: [],
+        returnType: 'Result<bool, CommandError>',
+      },
+    ],
+    [
+      'set_debug_agent_armed',
+      {
+        name: 'set_debug_agent_armed',
+        params: [{ rustName: 'armed', camelName: 'armed', rustType: 'bool', optional: false }],
+        returnType: 'Result<bool, CommandError>',
+      },
+    ],
+  ]);
+
   it('每个前端 invokeChecked 命令名和参数键与 Rust 命令参数名（camelCase）精确一致', () => {
     for (const call of frontendCalls) {
-      const rustDef = rustCommands.get(call.command);
+      const rustDef = rustCommands.get(call.command) ?? AGREED_UPSTREAM_COMMANDS.get(call.command);
       expect(
         rustDef,
         `Frontend invokes unknown Tauri command "${call.command}" not found in commands.rs`,

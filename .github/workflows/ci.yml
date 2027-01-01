@@ -18,6 +18,8 @@ concurrency:
 env:
   ACTIONLINT_VERSION: 1.7.12
   ACTIONLINT_LINUX_AMD64_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: utf-8
 
 jobs:
   lint-workflows:
@@ -48,6 +50,11 @@ jobs:
           - windows-latest
     runs-on: ${{ matrix.os }}
     steps:
+      - name: Disable git core.autocrlf on Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        run: git config --global core.autocrlf false
+
       - name: Checkout repository
         uses: actions/checkout@v7
 
@@ -61,7 +68,7 @@ jobs:
           cache: pnpm
 
       - name: Setup Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: "3.13"
 
@@ -92,7 +99,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             pkg-config libudev-dev libhidapi-dev libdbus-1-dev \
-            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+            librsvg2-dev libssl-dev libxdo-dev patchelf clang lld llvm
 
       - name: Install Node dependencies
         shell: bash
@@ -108,7 +116,16 @@ jobs:
         shell: bash
         run: make verify
 
-      - name: Run cross-platform Rust, Web, and Firmware checks (macOS/Windows)
+      - name: Verify product website (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          make site-check
+          make site-build
+          pnpm exec biome check --error-on-warnings apps/site
+
+      - name: Run cross-platform Rust, Web, Site, and Firmware checks (macOS/Windows)
         if: runner.os != 'Linux'
         shell: bash
         run: |
@@ -117,3 +134,6 @@ jobs:
           node scripts/verify.mjs --only rust
           node scripts/verify.mjs --only web
           node scripts/verify.mjs --only firmware
+          pnpm run site:check
+          pnpm run site:build
+          pnpm exec biome check --error-on-warnings apps/site

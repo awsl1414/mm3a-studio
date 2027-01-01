@@ -88,9 +88,13 @@ audio_feature:
     lbu  a3, 4(s0)
     li   a4, 5
     bgeu a3, a4, .Lf23_err_param
+    /* 幂等护栏：目标输入源与当前 SOURCE 一致时保持原 MODE（对齐 HID 0x2D，避免 USB MODE 6 被回写 MODE 19 重启控制器） */
+    mv   a4, t3
+    beq  a3, a2, .Lf23_set_ack
     la   a4, gaia_source_modes
     add  a4, a4, a3
     lbu  a4, 0(a4)                     /* target_mode */
+.Lf23_set_ack:
     sb   a4, 9(sp)                     /* 暂存 target_mode */
     sb   t3, 10(sp)                    /* 暂存原 MODE 快照 */
     sb   zero, 3(sp)                   /* 空载荷响应 */
@@ -110,7 +114,11 @@ audio_feature:
     bne  a4, a3, .Lf23_epilogue        /* 已被实体按键修改则放弃覆盖 */
     lbu  a4, 9(sp)
     sb   a4, MODE_LO(t2)
+#ifdef V2_ENABLE_FULL
+    j    v2_f23_ble_usb_keepalive      /* 纯 BLE 切 USB 原子置位 RAM V2_FLAG_USB_KEEPALIVE (0 Flash 写) */
+#else
     j    .Lf23_epilogue
+#endif
 
 .Lf23_err_param:
     li   a3, 5

@@ -16,6 +16,7 @@ import {
   type AiProfileValidationErrorCode,
 } from '../../lib/controllers/ai-profile-form.svelte';
 import { formatCommandError, i18nStore } from '../../lib/i18n';
+import { deviceStore } from '../../lib/stores';
 import type { AiStore } from '../../lib/stores/ai.svelte';
 import type {
   AiModelProfileSummaryDto,
@@ -88,6 +89,17 @@ let validationError = $derived(
 let storeErrorText = $derived(
   store.lastError ? formatCommandError(store.lastError, i18nStore.m, i18nStore.locale) : null,
 );
+let isMobileFormFactor = $derived(deviceStore.extendedPlatform.formFactor === 'mobile');
+let isNonLocalPlainHttp = $derived.by(() => {
+  const raw = form.baseUrl.trim();
+  if (!raw.toLowerCase().startsWith('http://')) return false;
+  try {
+    const host = new URL(raw).hostname.toLowerCase();
+    return host !== 'localhost' && host !== '127.0.0.1' && host !== '::1' && host !== '[::1]';
+  } catch {
+    return false;
+  }
+});
 </script>
 
 <AppModal
@@ -125,7 +137,9 @@ let storeErrorText = $derived(
               }`}
             >
               {preset.isLocal
-                ? i18nStore.m.ai.settings.presetLocalBadge
+                ? isMobileFormFactor
+                  ? i18nStore.m.ai.settings.presetSelfHostedBadge
+                  : i18nStore.m.ai.settings.presetLocalBadge
                 : i18nStore.m.ai.settings.presetCloudBadge}
             </span>
           </button>
@@ -154,6 +168,7 @@ let storeErrorText = $derived(
           </span>
         {/snippet}
       </LiquidGlassSegment>
+      <p class="text-[10.5px] leading-snug text-studio-subtle">{m.protocolHint}</p>
     </div>
 
     <div class="grid gap-3 rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border-soft)] bg-studio-surface p-3 sm:grid-cols-2">
@@ -190,6 +205,9 @@ let storeErrorText = $derived(
         />
         {#if form.providerKind === 'google_gemini'}
           <span class="block text-[10px] text-accent-cyan">{m.baseUrlGeminiHint}</span>
+        {/if}
+        {#if isNonLocalPlainHttp}
+          <span class="block text-[10px] text-accent-amber">{m.plainHttpNotice}</span>
         {/if}
       </label>
 

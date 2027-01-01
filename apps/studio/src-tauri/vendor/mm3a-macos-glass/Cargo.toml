@@ -1,11 +1,12 @@
 [package]
 name = "mm3a-macos-glass"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 license = "MIT"
 description = "Isolated modern objc2 bridge for macOS 26/27 NSGlassEffectView and NSVisualEffectView fallback"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSColor",
@@ -25,12 +26,18 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "NSArray",
     "NSEnumerator",
     "NSGeometry",
+    "NSNotification",
     "NSObject",
+    "NSOperation",
     "NSString",
     "NSUserDefaults",
     "NSValue",
+    "block2",
 ] }
-objc2-quartz-core = { version = "0.3", default-features = false, features = ["CALayer"] }
+objc2-quartz-core = { version = "0.3", default-features = false, features = [
+    "CALayer",
+    "objc2-core-foundation",
+] }
 
 [lints.rust]
 deprecated = "deny"

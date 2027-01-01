@@ -38,7 +38,7 @@ function withTempProject(files, fn) {
   }
 }
 
-test('RULE_DEFINITIONS 包含全部 20 条 error 架构红线与 2 条 warning 护栏', () => {
+test('RULE_DEFINITIONS 包含全部 21 条 error 架构红线与 2 条 warning 护栏', () => {
   const ids = new Set(RULE_DEFINITIONS.map((r) => r.id));
   const requiredErrors = [
     'tw4-double-transform',
@@ -61,6 +61,7 @@ test('RULE_DEFINITIONS 包含全部 20 条 error 架构红线与 2 条 warning �
     'no-svg-blur-filter-in-hot-chart',
     'no-untracked-effect-reflow-loop',
     'no-unbounded-component-bloat',
+    'no-descender-clip-leading-none',
   ];
   for (const id of requiredErrors) {
     const def = RULE_DEFINITIONS.find((r) => r.id === id);
@@ -1451,6 +1452,51 @@ test('no-unbounded-component-bloat: 新组件 >320L 报错、>220L 警告、<=22
       assert.equal(report.summary.errors, 1);
       assert.equal(report.violations[0].file, ratchetFile);
       assert.equal(report.violations[0].severity, 'error');
+    },
+  );
+});
+
+// ============================================================================
+// Rule 21 (error): no-descender-clip-leading-none
+// ============================================================================
+
+test('no-descender-clip-leading-none: 拦截同一 class 混用 truncate/overflow-hidden 与 leading-none，放行 leading-snug 与独立使用', () => {
+  withTempProject(
+    {
+      'apps/studio/src/components/GoodText.svelte': `
+<span class="min-w-0 flex-1 truncate text-center leading-snug">v2-debug</span>
+<span class="truncate text-xs leading-tight">gallery</span>
+<span class="overflow-hidden whitespace-nowrap leading-4">typography</span>
+<span class="rounded-full px-1.5 py-0.5 text-[9px] leading-none">OK</span>
+<!-- arch-guard-ignore: no-descender-clip-leading-none (仅测试显式白名单放行语义) -->
+<span class="truncate leading-none">ignored</span>
+`,
+      'apps/studio/src/components/BadText.svelte': `
+<span class="min-w-0 flex-1 truncate text-center leading-none">v2-debug</span>
+<div class="overflow-hidden text-xs leading-none">g/p/q/y/j</div>
+<span class="truncate leading-[1]">tight-1</span>
+<span class={\`truncate \${isCompact ? 'leading-none' : 'leading-snug'}\`}>dynamic</span>
+`,
+    },
+    (rootDir) => {
+      const report = runArchitectureAudit({
+        rootDir,
+        ruleFilter: new Set(['no-descender-clip-leading-none']),
+      });
+      const goodHits = report.violations.filter((v) => v.file.endsWith('GoodText.svelte'));
+      assert.deepEqual(
+        goodHits,
+        [],
+        `安全行高、无裁剪场景及显式白名单不应误报：${JSON.stringify(goodHits)}`,
+      );
+
+      const badHits = report.violations.filter((v) => v.file.endsWith('BadText.svelte'));
+      assert.equal(badHits.length, 4, `应拦截 4 处下伸部裁切风险：${JSON.stringify(badHits)}`);
+      assert.deepEqual(
+        badHits.map((v) => v.line),
+        [2, 3, 4, 5],
+      );
+      assert.ok(badHits.every((v) => v.severity === 'error'));
     },
   );
 });

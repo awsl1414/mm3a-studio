@@ -33,23 +33,116 @@ use crate::debug_guard::{
 use crate::error::CoreError;
 use crate::probe::ble_mandatory_read_timeout_ms;
 use crate::session::{
-    ControllerTiming, DEFAULT_FLASH_COMMIT_SETTLE_MS, SessionState, ble_gaia_exchange_locked,
-    ble_gaia_write_locked, hid_exchange_locked, hid_write_locked, record_user_control_op,
+    ControllerTiming, DEFAULT_BT_INPUT_SWITCH_SETTLE_MS, DEFAULT_FLASH_COMMIT_SETTLE_MS,
+    DEFAULT_HID_READ_TIMEOUT_MS, DEFAULT_INPUT_SWITCH_SETTLE_MS,
+    DEFAULT_NON_BT_INPUT_SWITCH_SETTLE_MS, SessionState, ble_gaia_exchange_locked,
+    ble_gaia_write_locked, hid_exchange_locked, hid_write_locked, record_input_switch_op,
+    record_user_control_op,
 };
 
-/// 蓝牙 `GAIA F23 SET` 命中固件切换过渡窗口（`0x07 IN_PROGRESS`）时的有界退避重试窗口（ms）。
-const F23_IN_PROGRESS_RETRY_BACKOFFS_MS: [u64; 4] = [200, 250, 300, 350];
+/// 纯 BLE 切源路径（`F31 op 0x08`/`op 0x09`/`F23 SET`）最小读超时（ms），覆盖真实固件切源主循环黑洞。
+const BLE_INPUT_SWITCH_READ_TIMEOUT_MS: u64 = 1_200;
+/// 纯 BLE 切源路径遇到 `BleResponseTimeout` 或 `0x07 IN_PROGRESS` 时的有界退避重试窗口（ms，最多 3 次）。
+const BLE_INPUT_SWITCH_RETRY_BACKOFFS_MS: [u64; 3] = [250, 400, 600];
 
-fn f23_in_progress_retry_delay_ms(timing: ControllerTiming, retry_idx: usize) -> u64 {
+const fn ble_input_switch_read_timeout_ms(timing: ControllerTiming) -> u64 {
+    if timing.hid_read_timeout_ms >= DEFAULT_HID_READ_TIMEOUT_MS
+        && timing.hid_read_timeout_ms < BLE_INPUT_SWITCH_READ_TIMEOUT_MS
+    {
+        BLE_INPUT_SWITCH_READ_TIMEOUT_MS
+    } else {
+        timing.hid_read_timeout_ms
+    }
+}
+
+fn ble_input_switch_retry_delay_ms(timing: ControllerTiming, retry_idx: usize) -> u64 {
     if timing.flash_commit_settle_ms == 0 {
         return 0;
     }
-    let base_ms = F23_IN_PROGRESS_RETRY_BACKOFFS_MS[retry_idx];
+    let base_ms = BLE_INPUT_SWITCH_RETRY_BACKOFFS_MS[retry_idx];
     if timing.flash_commit_settle_ms == DEFAULT_FLASH_COMMIT_SETTLE_MS {
         base_ms
     } else {
         base_ms.saturating_mul(timing.flash_commit_settle_ms) / DEFAULT_FLASH_COMMIT_SETTLE_MS
     }
+}
+
+fn ble_input_switch_settle_ms(timing: ControllerTiming, last_target: Option<InputSource>) -> u64 {
+    if timing.input_switch_settle_ms == 0 {
+        return 0;
+    }
+    if timing.input_switch_settle_ms == DEFAULT_INPUT_SWITCH_SETTLE_MS {
+        return match last_target {
+            Some(InputSource::Bluetooth) => DEFAULT_BT_INPUT_SWITCH_SETTLE_MS,
+            _ => DEFAULT_NON_BT_INPUT_SWITCH_SETTLE_MS,
+        };
+    }
+    timing.input_switch_settle_ms
+}
+
+async fn ble_input_switch_exchange_with_retry<T, F>(
+    ble: &dyn mm3a_transport::BleTransport,
+    pdu: &[u8],
+    operation: &'static str,
+    timing: ControllerTiming,
+    mut decode: F,
+) -> Result<T, CoreError>
+where
+    F: FnMut(&[u8]) -> Result<T, ProtocolError>,
+{
+    let timeout_ms = ble_input_switch_read_timeout_ms(timing);
+    let max_retries = BLE_INPUT_SWITCH_RETRY_BACKOFFS_MS.len();
+
+    for attempt in 0..=max_retries {
+        if !ble.is_connected() {
+            return Err(CoreError::Transport(TransportError::Disconnected));
+        }
+        record_user_control_op();
+        let retryable_err = if let Some(rsp) =
+            ble_gaia_exchange_locked(ble, pdu, timeout_ms).await?
+        {
+            match decode(&rsp) {
+                Ok(value) => return Ok(value),
+                Err(err @ ProtocolError::GaiaOperationInProgress { .. }) => CoreError::from(err),
+                Err(err) => return Err(err.into()),
+            }
+        } else {
+            if !ble.is_connected() {
+                return Err(CoreError::Transport(TransportError::Disconnected));
+            }
+            CoreError::BleResponseTimeout {
+                operation,
+                timeout_ms,
+            }
+        };
+
+        if attempt >= max_retries {
+            return Err(retryable_err);
+        }
+        if !ble.is_connected() {
+            return Err(CoreError::Transport(TransportError::Disconnected));
+        }
+        let delay_ms = ble_input_switch_retry_delay_ms(timing, attempt);
+        if delay_ms > 0 {
+            record_user_control_op();
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            record_user_control_op();
+        }
+    }
+
+    Err(CoreError::BleResponseTimeout {
+        operation,
+        timeout_ms,
+    })
+}
+
+/// 纯 BLE 多段 PEQ 写入中间帧（含越过触发 `stock_eq_apply` 的第 8 段 `index=7`）的防削波预闪避基线（dB）。
+const BLE_PEQ_DUCK_PRE_GAIN_DB: f32 = -24.0;
+
+fn hid_i2c_reinit_timeout_ms(timing: ControllerTiming) -> u64 {
+    timing
+        .hid_i2c_reinit_timeout_ms
+        .max(timing.hid_read_timeout_ms)
 }
 
 fn ble_i2c_reinit_timeout_ms(timing: ControllerTiming) -> u64 {
@@ -258,17 +351,23 @@ pub(crate) async fn read_all_peq_bands_locked(
 
 /// 按官方 `duckPreGainOnEqWrite` 防爆音规程与真实设备能力 `caps.max_peq_bands`（`8` 或 `18`）写入 `PEQ`：
 /// 1. 接受 `1..=max_peq_bands` 段顺序频段，并确定性补齐未用槽位为 `PeqBand::off(idx)` 至 `max_peq_bands`（彻底清除旧 18 段残留）；
-/// 2. USB 路径：在 `Stock125` 下强守磨损限频，读原 `PRE_GAIN` → 压低至 `-128.0 dB` → 写入全量 `0..max_peq_bands`（任一段失败自动恢复）→ 写回防削波余量并对账 → `persist` 时单次 `HID 0x01`；
-/// 3. BLE 路径：以修正后 7 B 大端格式经 `F5 0x0A06` 写入全量 `0..max_peq_bands`（附防削波 `PRE_GAIN <= 0.0 dB`），`persist` 时发送单次 `F31 op 0x10` 刷盘。
+/// 2. 统一计算最终防削波余量 `final_pre_gain = auto_headroom_db.min(override_pre_gain_db).clamp(-128.0, 0.0)`；
+/// 3. USB 路径：在 `Stock125` 下强守磨损限频，读原 `PRE_GAIN` → 压低至 `-128.0 dB` → 写入全量 `0..max_peq_bands`（任一段失败自动恢复）→ 在单次 `HID 0x01` 刷盘**之前**写入并回读对账 `final_pre_gain`；
+/// 4. BLE 路径：前 `max_bands - 1` 段（尤其越过触发固件 `stock_eq_apply` 的第 8 段 `index=7` 期间）携带保守防削波预闪避值，末段恢复最终 `final_pre_gain`，`persist` 时发送单次 `F31 op 0x10` 刷盘。
 #[allow(clippy::too_many_lines)]
-pub(crate) async fn apply_peq_bands_locked(
+pub(crate) async fn apply_peq_bands_with_pre_gain_locked(
     state: &mut SessionState,
     caps: &DeviceCapabilities,
     timing: ControllerTiming,
     bands: &[PeqBand],
     sample_rate_hz: f64,
+    override_pre_gain_db: Option<f32>,
     persist: bool,
 ) -> Result<f32, CoreError> {
+    if let Some(user_pg) = override_pre_gain_db {
+        let _ = encode_pre_gain_q88_strict(user_pg)?;
+    }
+
     let max_bands = usize::from(caps.max_peq_bands).clamp(PEQ_BAND_COUNT, PEQ_BAND_COUNT_MAX);
     #[allow(clippy::cast_possible_truncation)]
     let max_bands_u8 = max_bands as u8;
@@ -311,7 +410,18 @@ pub(crate) async fn apply_peq_bands_locked(
         full_bands.push(PeqBand::off(idx as u8));
     }
 
-    let headroom_db = recommended_pre_gain_db(&full_bands, sample_rate_hz);
+    let auto_headroom_db = recommended_pre_gain_db(&full_bands, sample_rate_hz)
+        .clamp(PRE_GAIN_MIN_DB, PRE_GAIN_MAX_DB);
+    let raw_final_pre_gain = match override_pre_gain_db {
+        Some(user_pg) => auto_headroom_db.min(user_pg),
+        None => auto_headroom_db,
+    }
+    .clamp(PRE_GAIN_MIN_DB, PRE_GAIN_MAX_DB);
+    let final_pre_gain_db = if raw_final_pre_gain == 0.0 {
+        0.0
+    } else {
+        raw_final_pre_gain
+    };
 
     if state.hid.is_some() {
         let mut encoded_bands = Vec::with_capacity(max_bands);
@@ -356,7 +466,7 @@ pub(crate) async fn apply_peq_bands_locked(
             return Err(err);
         }
 
-        if let Err(err) = write_pre_gain_and_reconcile(hid, headroom_db, timing).await {
+        if let Err(err) = write_pre_gain_and_reconcile(hid, final_pre_gain_db, timing).await {
             // 写回余量或读回对账失败时同样恢复进入前的 PRE_GAIN，绝不遗留 -128 dB 静音态。
             if let Ok(restore_prev) = hid::encode_pre_gain_write(prev_pre_gain_db) {
                 let _ = hid_write_locked(hid, &restore_prev).await;
@@ -372,16 +482,27 @@ pub(crate) async fn apply_peq_bands_locked(
             }
         }
 
-        return Ok(headroom_db);
+        return Ok(final_pre_gain_db);
     }
 
     let ble = state
         .ble
         .as_deref()
         .ok_or(CoreError::NoTransportConnected)?;
+    // 纯 BLE 多段写入前防削波预闪避：前 N-1 段（特别是越过触发 stock_eq_apply 的 index=7 时）
+    // 压低至安全闪避余量，仅在最后一段写入时恢复最终 final_pre_gain_db，消除新旧曲线混叠削波。
+    let ble_duck_pre_gain_db = (final_pre_gain_db - 12.0)
+        .min(BLE_PEQ_DUCK_PRE_GAIN_DB)
+        .clamp(PRE_GAIN_MIN_DB, PRE_GAIN_MAX_DB);
+    let last_idx = full_bands.len().saturating_sub(1);
     let mut encoded_pdus = Vec::with_capacity(max_bands);
-    for band in &full_bands {
-        encoded_pdus.push(gaia::f5_set_peq_band_ext(band, headroom_db, false)?);
+    for (idx, band) in full_bands.iter().enumerate() {
+        let frame_pre_gain_db = if idx == last_idx {
+            final_pre_gain_db
+        } else {
+            ble_duck_pre_gain_db
+        };
+        encoded_pdus.push(gaia::f5_set_peq_band_ext(band, frame_pre_gain_db, false)?);
     }
     for pdu in &encoded_pdus {
         ble_gaia_write_locked(ble, pdu).await?;
@@ -403,7 +524,7 @@ pub(crate) async fn apply_peq_bands_locked(
             tokio::time::sleep(Duration::from_millis(timing.flash_commit_settle_ms)).await;
         }
     }
-    Ok(headroom_db)
+    Ok(final_pre_gain_db)
 }
 
 pub(crate) async fn set_lr_reverse_with_persistence_locked(
@@ -427,12 +548,12 @@ pub(crate) async fn set_lr_reverse_with_persistence_locked(
     {
         let frame = hid::encode_lr_reverse_write_with_persistence(reversed, resolved)?;
         hid_write_locked(hid, &frame).await?;
+        // HID 0x30 会触发双 ACM8625S I2C 寄存器重刷，读回必须使用专用长超时（>= 1,200 ms）。
+        let timeout_ms = hid_i2c_reinit_timeout_ms(timing);
         let read_req = hid::encode_hid_read(HidCommand::LrReverse, &[])?;
-        let rsp = hid_exchange_locked(hid, &read_req, timing.hid_read_timeout_ms)
+        let rsp = hid_exchange_locked(hid, &read_req, timeout_ms)
             .await?
-            .ok_or(CoreError::Transport(TransportError::Timeout {
-                timeout_ms: timing.hid_read_timeout_ms,
-            }))?;
+            .ok_or(CoreError::Transport(TransportError::Timeout { timeout_ms }))?;
         let actual = hid::decode_lr_reverse_v2_response(&rsp)?;
         if actual != reversed {
             return Err(CoreError::ReadbackVerificationFailed {
@@ -501,14 +622,17 @@ pub(crate) async fn set_input_source_locked(
     {
         let frame = hid::encode_input_source_write(source)?;
         hid_write_locked(hid, &frame).await?;
+        record_input_switch_op();
         return Ok(());
     }
     if caps.supports_ble_gaia_f23 && state.ble.is_some() {
-        // 连续 BLE F23 切源强制遵守最小硬件稳定冷却间隔，防止背靠背 func_switch 饿死或拉断 BLE 链路。
-        if timing.input_switch_settle_ms > 0
+        // 连续 BLE F23 切源强制遵守硬件稳定冷却间隔（切 BT 1,150 ms / 其余源 850 ms），
+        // 匹配固件 cm_sync + mp3_res_play + 1,845 对 ACM8625S I2C 重初始化真实耗时。
+        let settle_ms = ble_input_switch_settle_ms(timing, state.last_ble_input_switch_target);
+        if settle_ms > 0
             && let Some(last_switch) = state.last_ble_input_switch_at
         {
-            let min_gap = Duration::from_millis(timing.input_switch_settle_ms);
+            let min_gap = Duration::from_millis(settle_ms);
             let elapsed = last_switch.elapsed();
             if elapsed < min_gap {
                 record_user_control_op();
@@ -517,23 +641,43 @@ pub(crate) async fn set_input_source_locked(
             }
         }
 
-        // 纯 BLE 切至 USB DAC 前，在 v2-full+ 上以 Temporary 模式开启 RAM 中的 V2_FLAG_USB_KEEPALIVE (0x20)：
-        // v2_apply_boot 会在 ACK 前同步写入 RAM 0x0002BBE3 供实时保活判定读取，同时避免紧接 F23 切源前触发背靠背阻塞 NOR Flash cm_sync 与无谓磨损，也不篡改用户保存的开机偏好。
-        if source == InputSource::Usb && state.hid.is_none() && caps.supports_ble_gaia_f31 {
-            record_user_control_op();
-            let boot_cfg = read_boot_config_locked(state, caps, timing).await?;
-            if !boot_cfg.usb_keepalive_enabled() {
-                record_user_control_op();
-                let _ = set_boot_config_with_persistence_locked(
-                    state,
-                    caps,
-                    timing,
+        // 纯 BLE 首次切至 USB DAC 前，在 v2-full+ 上确保 RAM 中的 V2_FLAG_USB_KEEPALIVE (0x20) 激活；
+        // 本连接代际一旦确认或成功武装即缓存 usb_keepalive_ram_armed = true，后续快速切回 USB
+        // 免去重复的 F31 op 0x08 + 0x09 两次串行往返，直接单包 F23 SET 与 AUX/OPT/COAX 同速。
+        if source == InputSource::Usb
+            && state.hid.is_none()
+            && caps.supports_ble_gaia_f31
+            && !state.usb_keepalive_ram_armed
+        {
+            let Some(ble) = state.ble.as_deref() else {
+                return Err(CoreError::BleNotConnected);
+            };
+            let boot_cfg = ble_input_switch_exchange_with_retry(
+                ble,
+                &gaia::f31_get_boot_config(),
+                "GAIA F31 op 0x08 BOOT_CONFIG",
+                timing,
+                gaia::decode_f31_boot_config_response,
+            )
+            .await?;
+            if boot_cfg.usb_keepalive_enabled() {
+                state.usb_keepalive_ram_armed = true;
+            } else {
+                let arm_pdu = gaia::f31_set_boot_config_with_persistence(
                     boot_cfg.boot_default_source,
                     V2_FLAG_USB_KEEPALIVE,
                     V2_FLAG_USB_KEEPALIVE,
                     PersistenceMode::Temporary,
+                )?;
+                let _ = ble_input_switch_exchange_with_retry(
+                    ble,
+                    &arm_pdu,
+                    "GAIA F31 op 0x09 BOOT_CONFIG",
+                    timing,
+                    gaia::decode_f31_boot_config_response,
                 )
                 .await?;
+                state.usb_keepalive_ram_armed = true;
             }
         }
 
@@ -541,41 +685,56 @@ pub(crate) async fn set_input_source_locked(
             return Err(CoreError::BleNotConnected);
         };
         let pdu = gaia::f23_set_input_source(source);
-        let timeout_ms = ble_mandatory_read_timeout_ms(timing.hid_read_timeout_ms);
-        for attempt in 0..=F23_IN_PROGRESS_RETRY_BACKOFFS_MS.len() {
-            record_user_control_op();
-            let rsp = ble_gaia_exchange_locked(ble, &pdu, timeout_ms)
-                .await?
-                .ok_or(CoreError::BleResponseTimeout {
-                    operation: "GAIA F23 INPUT_SOURCE",
-                    timeout_ms,
-                })?;
-            match gaia::decode_f23_set_input_source_response(&rsp) {
-                Ok(_) => {
-                    state.last_ble_input_switch_at = Some(Instant::now());
-                    // 切源完成后刷新用户操作时间戳，确保后台 VU/快照轮询在整个稳定窗口内保持退避。
-                    record_user_control_op();
-                    return Ok(());
-                }
-                Err(ProtocolError::GaiaOperationInProgress { .. })
-                    if attempt < F23_IN_PROGRESS_RETRY_BACKOFFS_MS.len() =>
-                {
-                    let delay_ms = f23_in_progress_retry_delay_ms(timing, attempt);
-                    if delay_ms > 0 {
-                        record_user_control_op();
-                        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-                        record_user_control_op();
-                    }
-                }
-                Err(err) => return Err(err.into()),
-            }
-        }
+        ble_input_switch_exchange_with_retry(
+            ble,
+            &pdu,
+            "GAIA F23 INPUT_SOURCE",
+            timing,
+            gaia::decode_f23_set_input_source_response,
+        )
+        .await?;
+        state.last_ble_input_switch_at = Some(Instant::now());
+        state.last_ble_input_switch_target = Some(source);
+        // 切源完成后激活 >= 2,000 ms 后台轮询静默保护窗，防止后台快照/VU 刷新灌满固件 4 槽 RX 队列。
+        record_input_switch_op();
+        return Ok(());
     }
     Err(CoreError::UnsupportedByFirmwareTrack {
         feature: "input_source",
         required: FirmwareTrack::V2Lite,
         current: caps.track,
     })
+}
+
+/// 单包轻探活：在连续 BLE 超时后校验底层 GATT 链路与固件主循环是否仍能响应。
+pub(crate) async fn probe_ble_liveness_locked(
+    state: &SessionState,
+    caps: &DeviceCapabilities,
+    timing: ControllerTiming,
+) -> Result<bool, CoreError> {
+    let Some(ble) = state.ble.as_deref() else {
+        return Ok(false);
+    };
+    if !ble.is_connected() {
+        return Ok(false);
+    }
+    let timeout_ms = ble_mandatory_read_timeout_ms(timing.hid_read_timeout_ms);
+    if caps.supports_ble_gaia_f31 {
+        let req = gaia::f31_get_compact_snapshot();
+        return Ok(ble_gaia_exchange_locked(ble, &req, timeout_ms)
+            .await?
+            .is_some());
+    }
+    if caps.supports_ble_gaia_f23 {
+        let req = gaia::f23_get_input_source();
+        return Ok(ble_gaia_exchange_locked(ble, &req, timeout_ms)
+            .await?
+            .is_some());
+    }
+    let req = gaia::f0_get_device_name();
+    Ok(ble_gaia_exchange_locked(ble, &req, timeout_ms)
+        .await?
+        .is_some())
 }
 
 pub(crate) async fn set_eq_preset_locked(
@@ -755,8 +914,9 @@ async fn populate_stock_or_lite_ble_snapshot(
 /// 在不支持 `HID 0x26` / `GAIA F31` 原子快照的固件轨道（`Stock125` / `V2Lite`）上，
 /// 仅使用 100% 只读指令（BLE `F0`/`F5`/`F14`/`F16`/`F30` 及 `v2-lite` `F23`/`HID 0x30`）组合采集真实设备快照。
 ///
-/// 在 `v2-lite` 非蓝牙背景态下，固件 `M1` 守卫仅放行 `F23` 并拦截其余 GAIA 指令（ATT `0x08`）；
-/// 因此优先读取 `F23` 判定真实输入源，一旦确认处于非蓝牙背景态或收到 `M1` 拒绝即优雅跳过非 `F23` 查询，
+/// 在 `v2-lite` 非蓝牙背景态（AUX/光纤/同轴）下，固件 `M1 + C1` 守卫放行 `F23` 与严格 4 字节只读 `F0 CORE`
+/// （`op ∈ {0x01, 0x04, 0x05}`）并拦截其余 GAIA 指令（`F5`/`F14`/`F16`/`F30` 等回 ATT `0x08`）；
+/// 因此优先读取 `F23` 判定真实输入源，一旦确认处于非蓝牙背景态或收到守卫拒绝即优雅跳过非 `F23` 查询，
 /// 避免级联快照硬失败。
 pub(crate) async fn read_stock_or_lite_snapshot_locked(
     state: &SessionState,
@@ -1428,12 +1588,12 @@ pub(crate) async fn set_lr_balance_with_persistence_locked(
     if let Some(hid) = state.hid.as_deref() {
         let frame = hid::encode_lr_balance_write_with_persistence(left_db, right_db, resolved)?;
         hid_write_locked(hid, &frame).await?;
+        // HID 0x3D sub 1 会经 I2C 重写双片 ACM8625S 衰减寄存器，使用专用长超时。
+        let timeout_ms = hid_i2c_reinit_timeout_ms(timing);
         let req = hid::encode_lr_balance_read()?;
-        let rsp = hid_exchange_locked(hid, &req, timing.hid_read_timeout_ms)
+        let rsp = hid_exchange_locked(hid, &req, timeout_ms)
             .await?
-            .ok_or(CoreError::Transport(TransportError::Timeout {
-                timeout_ms: timing.hid_read_timeout_ms,
-            }))?;
+            .ok_or(CoreError::Transport(TransportError::Timeout { timeout_ms }))?;
         return Ok(hid::decode_lr_balance_response(&rsp)?);
     }
     let ble = state
@@ -1462,12 +1622,12 @@ pub(crate) async fn set_mono_downmix_locked(
     if let Some(hid) = state.hid.as_deref() {
         let frame = hid::encode_mono_downmix_write(enabled)?;
         hid_write_locked(hid, &frame).await?;
+        // HID 0x3D sub 2 会触发双 ACM8625S I2C 重初始化，读回必须使用专用长超时（>= 1,200 ms）。
+        let timeout_ms = hid_i2c_reinit_timeout_ms(timing);
         let req = hid::encode_mono_downmix_read()?;
-        let rsp = hid_exchange_locked(hid, &req, timing.hid_read_timeout_ms)
+        let rsp = hid_exchange_locked(hid, &req, timeout_ms)
             .await?
-            .ok_or(CoreError::Transport(TransportError::Timeout {
-                timeout_ms: timing.hid_read_timeout_ms,
-            }))?;
+            .ok_or(CoreError::Transport(TransportError::Timeout { timeout_ms }))?;
         let actual = hid::decode_mono_downmix_response(&rsp)?;
         if actual != enabled {
             return Err(CoreError::ReadbackVerificationFailed {
@@ -2077,7 +2237,8 @@ pub(crate) async fn debug_acm_i2c_write_locked(
     let frame = hid::encode_hid_write(HidCommand::AcousticCalib, &payload)?;
     hid_write_locked(hid, &frame).await?;
 
-    // 写后闭环核验：读取 HID 0x3E sub 1 校验最新环日志事件（0xD1 成功 / 0xDE NACK / 0xDF 固件护栏拦截）。
+    // 写后闭环核验：读取 HID 0x3E sub 1 校验本次写入推进的环日志窗口内出现 0xD1 且无 0xDE/0xDF，
+    // 兼容并发到达的 C15 EP0 事件（0xC1..0xC4/0xCE）排在 0xD1 之后，避免误报写失败。
     let ring_req = hid::encode_debug_agent_ring_log_read()?;
     let ring_rsp = hid_exchange_locked(hid, &ring_req, timing.hid_read_timeout_ms)
         .await?
@@ -2090,27 +2251,47 @@ pub(crate) async fn debug_acm_i2c_write_locked(
             "ACM8625S I2C 写入未产生固件环日志记录（调试代理可能已被解除武装），拒绝上报成功",
         ));
     }
-    let latest_idx =
-        (usize::from(ring.head) + HID_DEBUG_AGENT_RING_LOG_LEN - 1) % HID_DEBUG_AGENT_RING_LOG_LEN;
-    match ring.entries[latest_idx] {
-        V2_DBG_EVT_I2C_WRITE => Ok(AcmI2cWriteResult {
+    let ring_len = HID_DEBUG_AGENT_RING_LOG_LEN;
+    let start = usize::from(head_before) % ring_len;
+    let end = usize::from(ring.head) % ring_len;
+    let delta = (end + ring_len - start) % ring_len;
+    let window_len = if delta == 0 { ring_len } else { delta };
+    let mut saw_write = false;
+    let mut saw_nack = false;
+    let mut saw_block = false;
+    for offset in 0..window_len {
+        let slot = (start + offset) % ring_len;
+        match ring.entries[slot] {
+            V2_DBG_EVT_I2C_WRITE => saw_write = true,
+            V2_DBG_EVT_I2C_NACK => saw_nack = true,
+            V2_DBG_EVT_I2C_BLOCK => saw_block = true,
+            _ => {}
+        }
+    }
+    if saw_nack {
+        return Err(CoreError::acm_i2c_nack(req.chip_addr, req.page, req.reg));
+    }
+    if saw_block {
+        return Err(CoreError::debug_guard_violation(format!(
+            "固件 C10 硬安全护栏拦截了 ACM8625S I2C 写入（环日志事件 0xDF，chip=0x{:02X}, page=0x{:02X}, reg=0x{:02X}）",
+            req.chip_addr, req.page, req.reg
+        )));
+    }
+    if saw_write {
+        return Ok(AcmI2cWriteResult {
             chip_addr: req.chip_addr,
             page: req.page,
             reg: req.reg,
             bytes_written: req.data.len(),
             audited: true,
-        }),
-        V2_DBG_EVT_I2C_NACK => Err(CoreError::acm_i2c_nack(req.chip_addr, req.page, req.reg)),
-        V2_DBG_EVT_I2C_BLOCK => Err(CoreError::debug_guard_violation(format!(
-            "固件 C10 硬安全护栏拦截了 ACM8625S I2C 写入（环日志事件 0xDF，chip=0x{:02X}, page=0x{:02X}, reg=0x{:02X}）",
-            req.chip_addr, req.page, req.reg
-        ))),
-        other => Err(CoreError::ReadbackVerificationFailed {
-            field: "HID 0x3E RING_LOG",
-            expected: format!("0x{V2_DBG_EVT_I2C_WRITE:02X}"),
-            actual: format!("0x{other:02X}"),
-        }),
+        });
     }
+    let latest_idx = (end + ring_len - 1) % ring_len;
+    Err(CoreError::ReadbackVerificationFailed {
+        field: "HID 0x3E RING_LOG",
+        expected: format!("0x{V2_DBG_EVT_I2C_WRITE:02X}"),
+        actual: format!("0x{:02X}", ring.entries[latest_idx]),
+    })
 }
 
 #[allow(clippy::too_many_lines)]

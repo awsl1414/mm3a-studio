@@ -31,6 +31,7 @@ pub(crate) fn is_daemon_transport_failure(err: &DaemonError) -> bool {
 
 impl StudioState {
     pub(crate) async fn release_controller_transports(&self) {
+        self.reset_consecutive_ble_timeouts();
         if let Some(ctrl) = &self.controller {
             let (has_hid, has_ble) = ctrl.transport_status().await;
             if has_hid {

@@ -241,9 +241,9 @@ struct Cli {
     #[arg(long, global = true)]
     daemon_endpoint: Option<PathBuf>,
 
-    /// `mock` 后端模拟的固件能力轨道（仅显式 `--backend mock` 生效）
-    #[arg(long, value_enum, default_value_t = MockTrackArg::V2full, global = true)]
-    mock_track: MockTrackArg,
+    /// `mock` 后端模拟的固件能力轨道（传入该参数且 `--backend` 为 `auto` 时自动启用 `mock` 后端）
+    #[arg(long, value_enum, global = true)]
+    mock_track: Option<MockTrackArg>,
 
     #[command(subcommand)]
     command: Commands,
@@ -600,7 +600,7 @@ enum PeqCommands {
         /// Equalizer APO / REW 文本文件路径
         #[arg(long)]
         input: PathBuf,
-        /// 可选最大频段上限（`1..=18`，未传时 `--apply` 跟随设备能力、离线默认 8 段）
+        /// 可选最大频段上限（`1..=18`，未传时自动探测当前设备能力，离线无设备时默认 8 段）
         #[arg(long, value_parser = clap::value_parser!(u8).range(1..=18))]
         max_bands: Option<u8>,
         /// 导入校验后立即安全下发至设备
@@ -1881,16 +1881,25 @@ fn run_peq_command(
                     Some(json!({ "input": input.display().to_string() })),
                 )
             })?;
-            let mut maybe_dev = if *apply {
-                Some(create_backend(backend, daemon_endpoint, mock_track)?)
-            } else {
-                None
-            };
+            let mut maybe_dev =
+                if *apply || (max_bands.is_none() && matches!(backend, BackendMode::Mock)) {
+                    Some(create_backend(backend, daemon_endpoint, mock_track)?)
+                } else if max_bands.is_none() {
+                    create_backend(backend, daemon_endpoint, mock_track).ok()
+                } else {
+                    None
+                };
             let effective_limit = match max_bands {
                 Some(limit) => usize::from(*limit),
                 None => {
                     if let Some(dev) = maybe_dev.as_mut() {
-                        usize::from(dev.probe()?.capabilities.max_peq_bands)
+                        if *apply || matches!(backend, BackendMode::Mock) {
+                            usize::from(dev.probe()?.capabilities.max_peq_bands)
+                        } else {
+                            dev.probe().map_or(PEQ_BAND_COUNT, |p| {
+                                usize::from(p.capabilities.max_peq_bands)
+                            })
+                        }
                     } else {
                         PEQ_BAND_COUNT
                     }
@@ -2035,18 +2044,36 @@ fn run_command(cli: &Cli) -> Result<(Value, String), CliError> {
             } => cmd_protocol_nvram_ext_encode(*ext_flags, *left_trim_steps, *right_trim_steps),
             ProtocolCommands::NvramExtDecode { hex } => cmd_protocol_nvram_ext_decode(hex),
         },
-        Commands::Device { action } => run_device_command(
-            cli.backend,
-            cli.daemon_endpoint.clone(),
-            cli.mock_track,
-            action,
-        ),
-        Commands::Peq { action } => run_peq_command(
-            cli.backend,
-            cli.daemon_endpoint.clone(),
-            cli.mock_track,
-            action,
-        ),
+        Commands::Device { action } => {
+            let effective_backend =
+                if matches!(cli.backend, BackendMode::Auto) && cli.mock_track.is_some() {
+                    BackendMode::Mock
+                } else {
+                    cli.backend
+                };
+            let resolved_mock_track = cli.mock_track.unwrap_or(MockTrackArg::V2full);
+            run_device_command(
+                effective_backend,
+                cli.daemon_endpoint.clone(),
+                resolved_mock_track,
+                action,
+            )
+        }
+        Commands::Peq { action } => {
+            let effective_backend =
+                if matches!(cli.backend, BackendMode::Auto) && cli.mock_track.is_some() {
+                    BackendMode::Mock
+                } else {
+                    cli.backend
+                };
+            let resolved_mock_track = cli.mock_track.unwrap_or(MockTrackArg::V2full);
+            run_peq_command(
+                effective_backend,
+                cli.daemon_endpoint.clone(),
+                resolved_mock_track,
+                action,
+            )
+        }
         Commands::Community { action } => match action {
             CommunityCommands::Status { region } => community_cmd::cmd_status(*region),
             CommunityCommands::Login {

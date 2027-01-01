@@ -87,12 +87,19 @@ onMount(() => {
     return;
   }
   let disposed = false;
-  const rafId = requestAnimationFrame(() => {
-    if (!disposed) kickOffDeferredLoads();
-  });
+  let kicked = false;
+  const runDeferredOnce = () => {
+    if (disposed || kicked) return;
+    kicked = true;
+    kickOffDeferredLoads();
+  };
+  const rafId = requestAnimationFrame(runDeferredOnce);
+  // 窗口遮挡态下 rAF 可能被节流挂起，增加 50 ms 定时器兜底保障预设抽屉与社区画廊稳定挂载。
+  const fallbackTimer = setTimeout(runDeferredOnce, 50);
   return () => {
     disposed = true;
     cancelAnimationFrame(rafId);
+    clearTimeout(fallbackTimer);
   };
 });
 
@@ -223,6 +230,14 @@ async function handleOpenPresets(): Promise<void> {
             onchange={handleBandPresetSelect}
             class="studio-focus-ring h-7 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-2.5 font-mono text-[11px] font-semibold text-studio-ink tabular-nums focus:border-accent-cyan/60 focus:outline-none"
           >
+            {#if !bandPresetOptions.some((opt) => opt.preset.count === eqWorkbenchStore.bands.length)}
+              <option
+                value={eqWorkbenchStore.bands.length}
+                class="bg-studio-panel text-studio-ink"
+              >
+                {m.eq.workbench.bandPresets.chipLabel(eqWorkbenchStore.bands.length)}
+              </option>
+            {/if}
             {#each bandPresetOptions as opt (opt.preset.count)}
               <option
                 value={opt.preset.count}
@@ -385,20 +400,38 @@ async function handleOpenPresets(): Promise<void> {
                 <span class="font-mono tabular-nums">
                   {m.eq.community.preGainTag(eqWorkbenchStore.preGainDb.toFixed(1))}
                 </span>
+                <span aria-hidden="true">·</span>
+                <span class="text-accent-cyan">{m.eq.workbench.previewOnlyHint}</span>
               </div>
             </div>
           </div>
 
-          <button
-            type="button"
-            title={m.eq.workbench.clearPreviewSource}
-            aria-label={m.eq.workbench.clearPreviewSource}
-            onclick={() => eqWorkbenchStore.clearPreviewSource()}
-            class="studio-focus-ring inline-flex shrink-0 items-center gap-1 rounded-full border border-accent-cyan/35 bg-studio-surface/90 px-2.5 py-1 text-[11px] font-medium text-accent-cyan transition-colors hover:bg-accent-cyan/18"
-          >
-            <X class="h-3 w-3 shrink-0" />
-            <span>{m.eq.workbench.clearPreviewSource}</span>
-          </button>
+          <div class="flex shrink-0 items-center gap-1.5">
+            {#if deviceStore.canWritePeqHardware}
+              <button
+                type="button"
+                data-testid="eq-preview-quick-write-btn"
+                onclick={() =>
+                  void eqWorkbenchStore.writeToDevice(
+                    deviceStore.getSwitchPersistenceMode('peq_profile') === 'persistent',
+                  )}
+                class="studio-focus-ring inline-flex shrink-0 items-center gap-1 rounded-full border border-transparent bg-accent-cyan px-2.5 py-1 text-[11px] font-semibold text-studio-on-accent transition-opacity hover:opacity-90"
+              >
+                <span>{m.eq.rail.write}</span>
+              </button>
+            {/if}
+            <button
+              type="button"
+              data-testid="eq-preview-exit-btn"
+              title={m.eq.workbench.clearPreviewSource}
+              aria-label={m.eq.workbench.clearPreviewSource}
+              onclick={() => eqWorkbenchStore.clearPreviewSource()}
+              class="studio-focus-ring inline-flex shrink-0 items-center gap-1 rounded-full border border-accent-cyan/35 bg-studio-surface/90 px-2.5 py-1 text-[11px] font-medium text-accent-cyan transition-colors hover:bg-accent-cyan/18"
+            >
+              <X class="h-3 w-3 shrink-0" />
+              <span>{m.eq.workbench.clearPreviewSource}</span>
+            </button>
+          </div>
         </div>
       {/if}
 
@@ -411,6 +444,11 @@ async function handleOpenPresets(): Promise<void> {
             <span class="text-[11px] font-medium text-studio-subtle">
               {m.eq.workbench.preGainShort}
             </span>
+            <InfoTip
+              text={m.eq.workbench.preGainTip}
+              title={m.eq.workbench.preGainShort}
+              testId="eq-pregain-tip"
+            />
             <div class="inline-flex items-center rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-0.5 py-0.5">
               <button
                 type="button"
@@ -456,6 +494,11 @@ async function handleOpenPresets(): Promise<void> {
           <span class="text-[11px] font-medium text-studio-subtle">
             {m.eq.workbench.normalizeLabel}
           </span>
+          <InfoTip
+            text={m.eq.workbench.normalizeTip}
+            title={m.eq.workbench.normalizeLabel}
+            testId="eq-normalize-tip"
+          />
 
           <LiquidGlassSegment
             items={normalizeModeItems}

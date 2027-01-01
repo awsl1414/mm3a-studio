@@ -9,9 +9,11 @@ import {
   RefreshCw,
   Settings,
   Sliders,
+  Sparkles,
   Terminal,
   Wifi,
   WifiOff,
+  X,
 } from '@lucide/svelte';
 import { onMount } from 'svelte';
 import BrandMark from './components/BrandMark.svelte';
@@ -24,7 +26,14 @@ import { FIRMWARE_TRACKS } from './lib/constants';
 import { AppShellController } from './lib/controllers/app-shell-controller.svelte';
 import { attachGlassPointerSpecular } from './lib/glass-pointer';
 import type { MobileDeviceHubSubpage } from './lib/platform-registry';
-import { deviceStore, i18nStore, mascotStore, themeStore } from './lib/stores';
+import {
+  ambientStore,
+  deviceStore,
+  i18nStore,
+  mascotStore,
+  themeStore,
+  updaterStore,
+} from './lib/stores';
 import type { NavSection } from './lib/types';
 
 const DEVICE_HUB_SUBPAGES: ReadonlyArray<{ id: MobileDeviceHubSubpage }> = [
@@ -46,6 +55,28 @@ let systemNavItems = $derived(
   shell.visibleNavItems.filter((item) => NAV_GROUP_SYSTEM.has(item.id)),
 );
 let debugNavItems = $derived(shell.visibleNavItems.filter((item) => item.id === 'debug'));
+let festivalInviteView = $derived.by(() => {
+  const invite = ambientStore.pendingFestivalInvite;
+  if (
+    !invite ||
+    themeStore.pureMonitorMode ||
+    !shell.resolvedPlatform.supportsAmbientParticles ||
+    ambientStore.activeShow !== null
+  ) {
+    return null;
+  }
+  const fest = m.easterEggs.festivals[invite.festivalId];
+  return {
+    label: m.easterEggs.theater.invitePillLabel(fest.name),
+    title: fest.greeting,
+    accentHex: invite.accentHex,
+  };
+});
+
+function handleAcceptFestivalInvite(): void {
+  shell.preloadDesktopExclusiveChunks();
+  ambientStore.acceptFestivalInvite();
+}
 
 onMount(() => shell.mount());
 
@@ -241,6 +272,15 @@ $effect(() => {
           </div>
         </div>
 
+        {#if deviceStore.isOnline && deviceStore.isDebugTrack && deviceStore.isPureBleConnection}
+          <p
+            data-testid="mobile-status-debug-usb-hint"
+            class="rounded-[var(--studio-radius-inner)] border border-accent-cyan/35 bg-accent-cyan/10 px-3 py-2 text-xs leading-relaxed text-accent-cyan"
+          >
+            {m.common.connectionSheet.debugRequiresDesktopUsb}
+          </p>
+        {/if}
+
         {#if deviceStore.isPreviewMode}
           <div class="space-y-1.5 rounded-[var(--studio-radius-inner)] border-0 bg-studio-surface p-3">
             <div class="text-[11px] font-semibold text-studio-muted">
@@ -420,6 +460,13 @@ $effect(() => {
                   >
                     {m.common.nav[entry.id].label}
                   </span>
+                  {#if entry.id === 'settings' && updaterStore.hasVisibleUpdate && !themeStore.pureMonitorMode}
+                    <span
+                      data-testid="settings-nav-update-dot"
+                      aria-label={m.settings.appUpdate.navUpdateDotAriaLabel}
+                      class="h-2 w-2 shrink-0 rounded-full bg-accent-amber"
+                    ></span>
+                  {/if}
                 {/snippet}
               </LiquidGlassSegment>
             </div>
@@ -464,7 +511,40 @@ $effect(() => {
           {/if}
         </nav>
 
-        <div class="shrink-0 space-y-2 border-t border-studio-border p-2.5">
+        <div class="relative shrink-0 space-y-2 border-t border-studio-border p-2.5">
+          {#if festivalInviteView}
+            <div
+              data-testid="festival-invite-pill"
+              role="region"
+              aria-label={festivalInviteView.label}
+              class="studio-surface-glass studio-glass-floating pointer-events-auto absolute right-2.5 bottom-full left-2.5 z-40 mb-2 flex items-center gap-1 rounded-full border border-[var(--studio-card-border)] bg-studio-surface/94 py-1 pr-1 pl-2.5 shadow-lg backdrop-blur-xl"
+              style={`border-color:${festivalInviteView.accentHex}55;`}
+            >
+              <button
+                type="button"
+                data-testid="festival-invite-accept"
+                title={festivalInviteView.title}
+                onclick={handleAcceptFestivalInvite}
+                class="studio-focus-ring flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-full py-0.5 text-left text-[11px] font-medium text-studio-ink transition-colors hover:text-accent-cyan"
+              >
+                <Sparkles
+                  class="h-3.5 w-3.5 shrink-0"
+                  style={`color:${festivalInviteView.accentHex};`}
+                />
+                <span class="truncate">{festivalInviteView.label}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="festival-invite-dismiss"
+                aria-label={m.easterEggs.theater.inviteDismissAria}
+                onclick={() => ambientStore.dismissFestivalInvite()}
+                class="studio-focus-ring flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-studio-muted transition-colors hover:bg-studio-elevated hover:text-studio-ink"
+              >
+                <X class="h-3 w-3" />
+              </button>
+            </div>
+          {/if}
+
           {#if shell.resolvedPlatform.supportsDesktopMascot}
             <div
               data-testid="studio-assistant-slot-shell"

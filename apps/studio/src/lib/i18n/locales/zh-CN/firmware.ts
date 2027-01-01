@@ -14,6 +14,10 @@ export const firmware = {
     summaryNotReady: '尚未选择固件',
     summaryPreflightPending: '待运行连接预检',
     rollbackBuildHint: '已选择官方 1.2.5 回滚，请直接选择本地官方 .fot 并校验。',
+    profileMismatchTitle: '所选目标轨道与固件文件不一致',
+    profileMismatchBody: (selected: string, detected: string) =>
+      `当前选择的目标轨道为 ${selected}，但已校验固件为 ${detected}，请在刷写前对齐目标版本。`,
+    alignTargetButton: (detected: string) => `切至 ${detected}`,
   },
   profiles: {
     'v2-full': {
@@ -28,7 +32,7 @@ export const firmware = {
     },
     'v2-debug': {
       title: 'v2-debug',
-      badge: '开发',
+      badge: '高级诊断',
       summary: '在 v2-full 上开放功放总线与诊断快照',
     },
     'stock-1.2.5': {
@@ -101,6 +105,9 @@ export const firmware = {
     holdTitle: (sec: number) => `传输完成 · 请保持连接等待重启：剩余 ${sec} 秒`,
     holdWarning: '请勿断开蓝牙、关闭应用或断电，等待倒计时结束让音箱完成校验并自动重启。',
     completedBanner: '升级完成，等待音箱自动重启上线。',
+    completedFromStock125Banner:
+      '升级完成。首次从原厂 1.2.5 升级后音箱会停留在蓝灯常亮待机状态，请长按音箱旋钮 2–3 秒即可正常开机进入新版固件（短按无效，无需拔插电源）。',
+    completedFromV2Banner: '升级完成。音箱将在约 6 秒内自动重启并重新连接，全程无需按键操作。',
     previewSimulatedBanner: '界面预览模拟完成，未写入真实硬件。',
     failedBanner: (detail: string) => `升级中断：${detail}`,
   },
@@ -148,6 +155,10 @@ export const firmware = {
     otaStreaming: (target: string) => `正在传输固件（${target}），请勿断电`,
     postCommitHoldActive: (sec: number) => `传输完成，保持蓝牙连接等待重启（剩余 ${sec} 秒）`,
     otaCompleted: (target: string) => `升级完成（${target}），等待设备上线`,
+    otaCompletedFromStock125: (target: string) =>
+      `升级完成（${target}），请长按音箱旋钮 2–3 秒开机进入新版固件`,
+    otaCompletedFromV2: (target: string) =>
+      `升级完成（${target}），音箱将在约 6 秒内自动重启并重连`,
     otaFailed: (detail: string) => `升级失败：${detail}`,
     previewSimulated: (target: string) => `预览模拟完成（${target}）`,
     previewSwitched: (target: string) => `预览模式已切换至 ${target}`,

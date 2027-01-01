@@ -12,9 +12,9 @@ use mm3a_core::session::should_backoff_background_poll;
 #[cfg(desktop)]
 use mm3a_daemon::{DaemonRpcBackend, EventTopic};
 
-#[cfg(all(desktop, test))]
+#[cfg(all(unix, desktop, test))]
 const DAEMON_RECONNECT_INITIAL_MS: u64 = 1_000;
-#[cfg(all(desktop, test))]
+#[cfg(all(unix, desktop, test))]
 const DAEMON_RECONNECT_MAX_MS: u64 = 10_000;
 #[cfg(desktop)]
 const DIRECT_DISCOVERY_POLL_INTERVAL_MS: u64 = 3_000;
@@ -22,7 +22,7 @@ const DIRECT_DISCOVERY_POLL_INTERVAL_MS: u64 = 3_000;
 const DIRECT_DISCOVERY_BLE_SCAN_EVERY_TICKS: u64 = 3;
 
 /// 后台持久订阅 `mm3a-daemon` 热插拔与快照变更事件（失败指数退避重连，绝不阻塞宿主启动）。
-#[cfg(all(desktop, test))]
+#[cfg(all(unix, desktop, test))]
 pub async fn run_daemon_event_loop<F, Fut>(
     daemon: DaemonRpcBackend,
     mut on_refresh: F,

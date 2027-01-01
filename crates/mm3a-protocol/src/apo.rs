@@ -100,21 +100,10 @@ impl ApoPeqDocument {
     }
 }
 
-/// 按指定设备段数上限（`1..=18`）解析 Equalizer APO 或 REW 导出的文本配置文件。
-///
-/// 超过 `max_bands` 个启用段时返回明确 `ProtocolError::InvalidParameter`，绝不静默截断。
+/// 解析 Equalizer APO / REW 文本中的全部启用滤波器与 `Preamp`（不做设备段数上限截断，供上层获取精确超限段数）。
 #[allow(clippy::cast_possible_truncation)]
-pub fn parse_apo_peq_with_limit(
-    input: &str,
-    max_bands: usize,
-) -> Result<ApoPeqDocument, ProtocolError> {
-    if max_bands == 0 || max_bands > PEQ_BAND_COUNT_MAX {
-        return Err(ProtocolError::InvalidParameter {
-            field: "max_bands",
-            reason: format!("期望范围 1..={PEQ_BAND_COUNT_MAX}，实际为 {max_bands}"),
-        });
-    }
-
+pub fn parse_apo_peq_all_enabled(input: &str) -> Result<ApoPeqDocument, ProtocolError> {
+    let input = input.strip_prefix('\u{FEFF}').unwrap_or(input);
     let mut preamp_db: Option<f32> = None;
     let mut bands: Vec<PeqBand> = Vec::new();
 
@@ -135,17 +124,9 @@ pub fn parse_apo_peq_with_limit(
 
         if lower.starts_with("filter") && no_comment.contains(':') {
             if let Some(mut band) = parse_filter_line(no_comment, line_no + 1)? {
-                if bands.len() >= max_bands {
-                    return Err(ProtocolError::InvalidParameter {
-                        field: "apo.bands",
-                        reason: format!(
-                            "第 {} 行启用滤波器超出当前设备硬件上限 {max_bands} 段（拒绝静默截断）",
-                            line_no + 1
-                        ),
-                    });
-                }
-                band.index = bands.len() as u8;
-                validate_peq_band_with_limit(&band, max_bands as u8)?;
+                band.index = 0;
+                validate_peq_band_with_limit(&band, PEQ_BAND_COUNT_MAX as u8)?;
+                band.index = u8::try_from(bands.len()).unwrap_or(u8::MAX);
                 bands.push(band);
             }
             continue;
@@ -163,6 +144,34 @@ pub fn parse_apo_peq_with_limit(
     }
 
     Ok(ApoPeqDocument { preamp_db, bands })
+}
+
+/// 按指定设备段数上限（`1..=18`）解析 Equalizer APO 或 REW 导出的文本配置文件。
+///
+/// 超过 `max_bands` 个启用段时返回明确 `ProtocolError::InvalidParameter`，绝不静默截断。
+#[allow(clippy::cast_possible_truncation)]
+pub fn parse_apo_peq_with_limit(
+    input: &str,
+    max_bands: usize,
+) -> Result<ApoPeqDocument, ProtocolError> {
+    if max_bands == 0 || max_bands > PEQ_BAND_COUNT_MAX {
+        return Err(ProtocolError::InvalidParameter {
+            field: "max_bands",
+            reason: format!("期望范围 1..={PEQ_BAND_COUNT_MAX}，实际为 {max_bands}"),
+        });
+    }
+
+    let doc = parse_apo_peq_all_enabled(input)?;
+    if doc.bands.len() > max_bands {
+        return Err(ProtocolError::InvalidParameter {
+            field: "apo.bands",
+            reason: format!(
+                "启用滤波器段数 {} 超过当前设备硬件上限 {max_bands} 段（拒绝静默截断）",
+                doc.bands.len()
+            ),
+        });
+    }
+    Ok(doc)
 }
 
 /// 以默认 8 段上限解析 Equalizer APO 或 REW 导出的文本配置文件。
@@ -330,14 +339,14 @@ fn parse_filter_line(line: &str, line_no: usize) -> Result<Option<PeqBand>, Prot
     let filter_type = match type_tok.as_str() {
         "NONE" | "NO" | "OFF" => return Ok(None),
         "PK" | "PEQ" => FilterType::Peaking,
-        "LS" | "LSC" => {
-            // 兼容 `LSC 6dB` / `LSC 12dB` 坡度后缀。
+        "LS" | "LSC" | "LSQ" => {
+            // 兼容 `LSC 6dB` / `LSC 12dB` 坡度后缀及 REW `LSQ` 令牌。
             if pos < tokens.len() && tokens[pos].to_ascii_lowercase().ends_with("db") {
                 pos += 1;
             }
             FilterType::LowShelf
         }
-        "HS" | "HSC" => {
+        "HS" | "HSC" | "HSQ" => {
             if pos < tokens.len() && tokens[pos].to_ascii_lowercase().ends_with("db") {
                 pos += 1;
             }

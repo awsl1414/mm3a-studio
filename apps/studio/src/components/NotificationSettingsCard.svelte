@@ -11,7 +11,7 @@ import {
 } from '@lucide/svelte';
 import { onMount } from 'svelte';
 import { formatCommandError } from '../lib/i18n';
-import { notificationsStore, themeStore } from '../lib/stores';
+import { deviceStore, notificationsStore, themeStore } from '../lib/stores';
 import type { NotificationCategoryPreferencesDto } from '../lib/types';
 import { useViewI18n } from '../lib/view-active-context';
 import StudioSwitch from './StudioSwitch.svelte';
@@ -31,6 +31,24 @@ const viewI18n = useViewI18n();
 let m = $derived(viewI18n.m);
 let copy = $derived(m.settings.notifications);
 let prefs = $derived(themeStore.notifications);
+let visibleCategories = $derived.by(() => {
+  const platform = deviceStore.extendedPlatform;
+  return CATEGORY_ORDER.filter((key) => {
+    switch (key) {
+      case 'deviceEvents':
+      case 'otaEvents':
+        return true;
+      case 'automationAndPower':
+        return platform.supportsGlobalShortcuts;
+      case 'careGreetings':
+        return platform.supportsDesktopMascot;
+      case 'trayHints':
+        return platform.supportsTray;
+      default:
+        return false;
+    }
+  });
+});
 let permission = $derived(notificationsStore.permission);
 let checkingPermission = $derived(notificationsStore.checkingPermission);
 let requestingPermission = $derived(notificationsStore.requestingPermission);
@@ -211,7 +229,7 @@ onMount(() => {
 
   <div class="space-y-2">
     <p class="px-1 text-[11px] font-medium text-studio-subtle">{copy.categoriesHeading}</p>
-    {#each CATEGORY_ORDER as key (key)}
+    {#each visibleCategories as key (key)}
       <SettingRow
         surface="subtle"
         title={copy.categories[key].title}

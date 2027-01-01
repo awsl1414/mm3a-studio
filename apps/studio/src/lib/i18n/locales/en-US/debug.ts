@@ -8,6 +8,7 @@ export const debug = {
     filterAll: 'All Buses',
     columns: {
       i2cAddress: 'I2C Addr',
+      page: 'Page',
       channelRole: 'Channel / Role',
       register: 'Reg',
       field: 'Field',
@@ -21,8 +22,21 @@ export const debug = {
       'MM3A runs Dual ACM8625S (0x58 Right Master / 0x5C Left Slave) with a 2.5 kHz 4th-order active crossover. Never invert Ch1 tweeter or Ch2 woofer individually; L/R swap is restricted to paired Page 0x04 (0x20..0x2F) mixers.',
     requiresDebugTitle: 'v2-debug Firmware Required',
     requiresDebugBody: 'Guarded I2C read/write and RAM snapshots require v2-debug firmware',
+    pureBleRequiresUsbTitle:
+      'Connected over Bluetooth only; plug in USB-C to enable hardware diagnostics',
+    pureBleRequiresUsbBody:
+      'I2C register read/write, debug agent arming, and RAM snapshots require a wired USB-C HID connection.',
     goToFirmwareButton: 'Open Firmware',
     i2cFormTitle: 'ACM8625S I2C Read / Write',
+    agentArmedBadge: 'Agent Armed',
+    agentDisarmedBadge: 'Agent Disarmed',
+    agentArmSwitchLabel: 'Arm / Disarm',
+    agentArmSwitchAria: 'Toggle debug agent armed state',
+    safeReadPresetsLabel: 'Read-only presets:',
+    writeConfirmTitle: 'Confirm ACM8625S Register Write',
+    writeConfirmSubtitle:
+      'Verify target bus, page, register, and byte value before writing to the amplifier.',
+    writeConfirmAction: 'Confirm Write',
     busLabel: 'Amp Bus',
     busRightMaster: '0x58 (Right Master)',
     busLeftSlave: '0x5C (Left Slave)',
@@ -84,6 +98,7 @@ export const debug = {
   logs: {
     title: 'Live Transport Logs',
     filterAll: 'All',
+    exportButton: 'Export Logs',
     clearButton: 'Clear',
     emptyPrompt: 'No log entries yet',
   },

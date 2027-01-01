@@ -16,6 +16,10 @@ export const firmware = {
     summaryNotReady: 'No image selected',
     summaryPreflightPending: 'Precheck pending',
     rollbackBuildHint: 'Stock 1.2.5 rollback selected; pick and verify your local official .fot.',
+    profileMismatchTitle: 'Selected target does not match verified image',
+    profileMismatchBody: (selected: string, detected: string) =>
+      `Selected target is ${selected}, but the verified firmware file is ${detected}. Align the target before flashing.`,
+    alignTargetButton: (detected: string) => `Switch to ${detected}`,
   },
   profiles: {
     'v2-full': {
@@ -30,7 +34,7 @@ export const firmware = {
     },
     'v2-debug': {
       title: 'v2-debug',
-      badge: 'Developer',
+      badge: 'Diagnostics',
       summary: 'Adds amplifier bus access and diagnostic snapshots',
     },
     'stock-1.2.5': {
@@ -104,6 +108,10 @@ export const firmware = {
     holdWarning:
       'Do not disconnect Bluetooth, close the app or unplug power. Wait for automatic reboot.',
     completedBanner: 'Upgrade finished; waiting for speaker to reconnect.',
+    completedFromStock125Banner:
+      'Upgrade finished. After the first upgrade from Stock 1.2.5, the speaker stays in solid-blue standby; press and hold the knob for 2-3 seconds to power on into the new firmware (short press has no effect; no need to unplug power).',
+    completedFromV2Banner:
+      'Upgrade finished. The speaker will reboot and reconnect automatically in about 6 seconds with no button press needed.',
     previewSimulatedBanner: 'Preview simulation complete; no hardware written.',
     failedBanner: (detail: string) => `Upgrade stopped: ${detail}`,
   },
@@ -154,6 +162,10 @@ export const firmware = {
     postCommitHoldActive: (sec: number) =>
       `Transfer complete; keep Bluetooth connected for reboot (${sec}s)`,
     otaCompleted: (target: string) => `Upgrade finished (${target}); waiting for reconnect`,
+    otaCompletedFromStock125: (target: string) =>
+      `Upgrade finished (${target}); press and hold the knob for 2-3 seconds to power on`,
+    otaCompletedFromV2: (target: string) =>
+      `Upgrade finished (${target}); speaker will auto-reboot and reconnect in about 6 seconds`,
     otaFailed: (detail: string) => `Upgrade failed: ${detail}`,
     previewSimulated: (target: string) => `Preview simulation complete (${target})`,
     previewSwitched: (target: string) => `Preview switched to ${target}`,

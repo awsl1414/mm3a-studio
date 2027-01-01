@@ -27,6 +27,7 @@ mod switch_policy;
 mod tests;
 #[cfg(desktop)]
 mod tray;
+mod updater;
 
 #[cfg(desktop)]
 use std::path::PathBuf;
@@ -291,6 +292,7 @@ fn setup_studio_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
     }
     app.manage(glass_runtime);
     app.manage(notifications::NotificationRuntimeState::default());
+    app.manage(updater::AppUpdaterRuntimeState::default());
 
     let ai_secrets_path = storage_paths
         .as_ref()
@@ -411,7 +413,11 @@ fn setup_studio_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
 
         app.manage(tray::MainWindowReadyState::default());
         app.manage(mascot::MascotWindowManager::default());
-        power_events::desktop::spawn_desktop_power_monitor(app.handle().clone(), power_coordinator);
+        let power_monitor_guard = power_events::desktop::spawn_desktop_power_monitor(
+            app.handle().clone(),
+            power_coordinator,
+        );
+        app.manage(power_monitor_guard);
         let fg_detector = Arc::new(automation_runtime::PlatformForegroundDetector::new(
             env_probe,
         ));
@@ -421,11 +427,19 @@ fn setup_studio_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
             fg_detector,
         );
         tray::setup_desktop_tray(app)?;
+        tracing::info!(
+            allow_preview,
+            "mm3a-studio 桌面端初始化完成：主窗生命周期、托盘与桌宠管理器已就绪"
+        );
     }
 
     #[cfg(not(desktop))]
     {
         spawn_mobile_ble_monitor(app.handle().clone());
+        tracing::info!(
+            allow_preview,
+            "mm3a-studio 移动端初始化完成：BLE 监测已启动"
+        );
     }
 
     #[cfg(target_os = "ios")]
@@ -446,6 +460,17 @@ fn setup_studio_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 #[allow(clippy::too_many_lines)]
 pub fn run() {
+    let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn"));
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(env_filter)
+        .with_writer(std::io::stderr)
+        .try_init();
+    tracing::info!(
+        version = env!("CARGO_PKG_VERSION"),
+        "启动 mm3a-studio 宿主进程"
+    );
+
     let builder = tauri::Builder::default().plugin(tauri_plugin_notification::init());
 
     #[cfg(target_os = "ios")]
@@ -457,7 +482,9 @@ pub fn run() {
             let _ = tray::focus_main_window(app);
         }))
         .plugin(tauri_plugin_positioner::init())
-        .plugin(tauri_plugin_dialog::init());
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build());
 
     let builder = builder.setup(setup_studio_app);
 
@@ -481,11 +508,18 @@ pub fn run() {
         commands::set_bt_game_mode,
         commands::set_prompt_tone_muted,
         commands::set_boot_default_input,
+        commands::set_usb_keepalive,
         commands::set_ldac_enabled,
         commands::get_switch_policy_table,
         commands::set_switch_with_persistence,
         commands::set_minimize_to_tray,
         commands::set_visual_preferences,
+        commands::check_app_update,
+        commands::install_app_update,
+        commands::restart_to_apply_update,
+        commands::get_app_update_preferences,
+        commands::set_app_update_preferences,
+        commands::open_app_update_url,
         commands::set_firmware_track_preview,
         commands::open_main_window,
         commands::notify_main_window_ready,
@@ -538,6 +572,8 @@ pub fn run() {
         commands::read_acm_i2c_register,
         commands::write_acm_i2c_register,
         commands::read_debug_ram_snapshot,
+        commands::get_debug_agent_armed,
+        commands::set_debug_agent_armed,
         commands::get_power_lifecycle_status,
         commands::get_automation_state,
         commands::sync_automation_config,
@@ -624,11 +660,18 @@ pub fn run() {
         commands::set_bt_game_mode,
         commands::set_prompt_tone_muted,
         commands::set_boot_default_input,
+        commands::set_usb_keepalive,
         commands::set_ldac_enabled,
         commands::get_switch_policy_table,
         commands::set_switch_with_persistence,
         commands::set_minimize_to_tray,
         commands::set_visual_preferences,
+        commands::check_app_update,
+        commands::install_app_update,
+        commands::restart_to_apply_update,
+        commands::get_app_update_preferences,
+        commands::set_app_update_preferences,
+        commands::open_app_update_url,
         commands::set_firmware_track_preview,
         commands::open_main_window,
         commands::notify_main_window_ready,
@@ -681,6 +724,8 @@ pub fn run() {
         commands::read_acm_i2c_register,
         commands::write_acm_i2c_register,
         commands::read_debug_ram_snapshot,
+        commands::get_debug_agent_armed,
+        commands::set_debug_agent_armed,
         commands::get_power_lifecycle_status,
         commands::get_automation_state,
         commands::sync_automation_config,
@@ -758,11 +803,18 @@ pub fn run() {
         commands::set_bt_game_mode,
         commands::set_prompt_tone_muted,
         commands::set_boot_default_input,
+        commands::set_usb_keepalive,
         commands::set_ldac_enabled,
         commands::get_switch_policy_table,
         commands::set_switch_with_persistence,
         commands::set_minimize_to_tray,
         commands::set_visual_preferences,
+        commands::check_app_update,
+        commands::install_app_update,
+        commands::restart_to_apply_update,
+        commands::get_app_update_preferences,
+        commands::set_app_update_preferences,
+        commands::open_app_update_url,
         commands::set_firmware_track_preview,
         commands::get_liquid_glass_capabilities,
         commands::apply_window_liquid_glass,
@@ -877,11 +929,18 @@ pub fn run() {
         commands::set_bt_game_mode,
         commands::set_prompt_tone_muted,
         commands::set_boot_default_input,
+        commands::set_usb_keepalive,
         commands::set_ldac_enabled,
         commands::get_switch_policy_table,
         commands::set_switch_with_persistence,
         commands::set_minimize_to_tray,
         commands::set_visual_preferences,
+        commands::check_app_update,
+        commands::install_app_update,
+        commands::restart_to_apply_update,
+        commands::get_app_update_preferences,
+        commands::set_app_update_preferences,
+        commands::open_app_update_url,
         commands::set_firmware_track_preview,
         commands::get_liquid_glass_capabilities,
         commands::apply_window_liquid_glass,
@@ -975,6 +1034,11 @@ pub fn run() {
                     event,
                     tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
                 ) {
+                    if let Some(power_guard) =
+                        app_handle.try_state::<power_events::desktop::DesktopPowerMonitorGuard>()
+                    {
+                        power_guard.stop();
+                    }
                     mascot::destroy_mascot_window(app_handle);
                 }
                 #[cfg(not(desktop))]

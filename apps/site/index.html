@@ -3,29 +3,159 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>MM3A Studio — 为 MOONDROP MM3A 打造的跨平台声学监听工作台</title>
+    <title>MM3A Studio — 水月雨 MOONDROP MM3A 跨平台声学监听工作台与 18 段 PEQ 固件平台</title>
     <meta
       name="description"
-      content="MM3A Studio 是面向水月雨 MOONDROP MM3A (MD-SP-007) 桌面有源监听音箱的开源跨平台控制工作台、社区客户端与自定义固件 v2 安全无线升级平台，覆盖 macOS、Windows、Linux、Android、iOS 与 CLI。"
+      content="MM3A Studio 是面向水月雨 MOONDROP MM3A (MD-SP-007) 桌面监听音箱的开源跨平台控制工作台与自定义固件 v2 平台，支持 macOS 液态玻璃、Windows、Linux、Android、iOS、CLI 与 Homebrew 一键安装，解锁 18 段硬件 PEQ、1.43 ms AutoEQ、0.05 dB 硅片级左右平衡、软静音防爆音与纯蓝牙安全 OTA。"
     />
+    <meta
+      name="keywords"
+      content="MOONDROP MM3A, 水月雨 MM3A, MD-SP-007, MM3A Studio, 18 段 PEQ, AutoEQ, 参数均衡器, 桌面监听音箱控制, 自定义固件, BLE OTA, macOS 液态玻璃, Homebrew, iOS, Android, Windows, Linux"
+    />
+    <meta name="robots" content="index, follow, max-image-preview:large" />
+    <meta name="author" content="awsl1414" />
+    <link rel="canonical" href="https://awsl1414.github.io/mm3a-studio/" />
+    <link rel="manifest" href="./site.webmanifest" />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <link rel="apple-touch-icon" href="./favicon.svg" />
+
     <meta name="theme-color" content="#f4f5f8" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#0b0e14" media="(prefers-color-scheme: dark)" />
+
     <meta property="og:type" content="website" />
-    <meta property="og:title" content="MM3A Studio — 跨平台声学监听工作台与固件进化平台" />
+    <meta property="og:site_name" content="MM3A Studio" />
+    <meta property="og:title" content="MM3A Studio — MOONDROP MM3A 跨平台声学监听工作台与固件进化平台" />
     <meta
       property="og:description"
-      content="全 5 端原生覆盖、18 段 120fps 参数均衡、五路硬件切源、MOONDROP Hub 社区直连与纯蓝牙安全无线固件升级。独立开源社区项目。"
+      content="全 5 端原生覆盖（macOS / Windows / Linux / Android / iOS）与 CLI，0.54% 超低后台 CPU、18 段硬件 PEQ、0.05 dB 硅片平衡、AutoEQ、社区沙盒无损试听、只读 AI 顾问与纯蓝牙安全 OTA。"
     />
-    <meta property="og:image" content="./media/macos-console-dark.webp" />
-    <meta property="og:url" content="https://github.com/awsl1414/mm3a-studio" />
+    <meta property="og:url" content="https://awsl1414.github.io/mm3a-studio/" />
+    <meta property="og:image" content="https://awsl1414.github.io/mm3a-studio/og-cover.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="MM3A Studio 跨平台声学监听工作台封面：展示 macOS 桌面主控台、iOS 18 段参数均衡界面与核心声学规格"
+    />
+    <meta property="og:locale" content="zh_CN" />
+    <meta property="og:locale:alternate" content="en_US" />
+
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="MM3A Studio — MOONDROP MM3A 跨平台声学监听工作台" />
     <meta
       name="twitter:description"
-      content="macOS / Windows / Linux / Android / iOS / CLI 全端覆盖，18 段参数均衡、纯蓝牙无线升级与内置存储寿命保护。"
+      content="macOS 液态玻璃 / Windows / Linux / Android / iOS / CLI 全端原生，18 段硬件 PEQ、0.05 dB 平衡、1.43 ms AutoEQ 与纯蓝牙安全无线 OTA。"
     />
-    <meta name="twitter:image" content="./media/macos-console-dark.webp" />
-    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <meta name="twitter:image" content="https://awsl1414.github.io/mm3a-studio/og-cover.png" />
+    <meta
+      name="twitter:image:alt"
+      content="MM3A Studio 跨平台声学监听工作台封面与界面预览"
+    />
+
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        "name": "MM3A Studio",
+        "alternateName": ["水月雨 MM3A 声学监听工作台", "MOONDROP MM3A Studio"],
+        "description": "面向水月雨 MOONDROP MM3A (MD-SP-007) 桌面有源监听音箱的开源跨平台控制工作台、官方社区客户端、只读 AI 声学助手与自定义固件 v2 安全无线升级平台。",
+        "operatingSystem": "macOS, Windows, Linux, Android, iOS",
+        "applicationCategory": "MultimediaApplication",
+        "softwareVersion": "1.0.0",
+        "url": "https://awsl1414.github.io/mm3a-studio/",
+        "downloadUrl": "https://github.com/awsl1414/mm3a-studio/releases/latest",
+        "codeRepository": "https://github.com/awsl1414/mm3a-studio",
+        "license": "https://github.com/awsl1414/mm3a-studio/blob/main/LICENSE",
+        "image": "https://awsl1414.github.io/mm3a-studio/og-cover.png",
+        "author": {
+          "@type": "Person",
+          "name": "awsl1414",
+          "url": "https://github.com/awsl1414"
+        },
+        "offers": [
+          {
+            "@type": "Offer",
+            "price": "0",
+            "priceCurrency": "CNY",
+            "availability": "https://schema.org/InStock"
+          },
+          {
+            "@type": "Offer",
+            "price": "0",
+            "priceCurrency": "USD",
+            "availability": "https://schema.org/InStock"
+          }
+        ],
+        "featureList": [
+          "macOS 液态玻璃三窗口桌面端、Windows、Linux、Android、iOS 与 CLI 全平台原生覆盖",
+          "USB-C 与蓝牙双轨自动仲裁，0.54% 超低后台 CPU 占用与 420 ms 冷启建链",
+          "v2-full 原生解锁对称 18 段硬件 PEQ、RAM 零磨损试听与 2.5 kHz 分频防烧高音保护",
+          "1.43 ms AutoEQ 求解、房间麦克风扫频护栏与 Equalizer APO / REW 导入导出",
+          "0.05 dB 硅片级左右声道平衡、-3 dB 单声道相位监听与持久左右声道互换",
+          "软静音斜坡消除切源爆音、C13 防抖根治快切 USB 断联与原生系统音量键直控",
+          "MOONDROP Hub 社区沙盒试听 100% 无损还原与局域网/云端多协议只读 AI 声学助手",
+          "Unicorn 7+1 离线防变砖仿真门禁、BLE FF15 纯蓝牙安全 OTA、SLSA 溯源与 Homebrew 一键安装"
+        ]
+      }
+    </script>
+
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "FAQPage",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "为什么原厂 1.2.5 固件禁用软件连续拖动音量？",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "MM3A 的内置存储芯片不可更换，而原厂 1.2.5 的软件调音接口每次写入都会直接擦写存储扇区，高频拖动音量滑块会快速消耗存储寿命。MM3A Studio 在原厂轨道下主动启用防存储磨损保护；升级至 v2-lite 或 v2-full 后，即可解锁纯内存实时调节的系统原生音量键与全输入软件主音量。"
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "为什么无线固件升级前必须拔掉 USB-C 数据线？",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "音箱芯片在固件写入期间仅在内存中保留蓝牙升级通道，不包含 USB 有线通信代码。如果在擦写期间插着 USB-C 线并触发数据通信，可能导致升级中断。因此软件严格禁止有线刷机，并要求在稳定蓝牙连接与交流供电下完成纯蓝牙无线升级，提交确认后自动保持连接至少 5 秒。"
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "为什么软件和仓库里不直接附带官方固件？",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "为尊重上游版权与固件完整边界，MM3A Studio 绝不分发任何官方专有固件文件。自定义固件 v2 通过声明式补丁引擎在您的本机离线生成：只需导入您本地的官方 1.2.5 原厂镜像，软件会在核验文件完整性与硬件型号后自动本地合成。"
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "我的调音预设、校准曲线或 AI 对话会上传吗？",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "软件本身零内置遥测、零统计埋点，偏好设置与调音预设全部保存在离线本地存储中。仅当您主动登录水月雨社区账号同步调音，或主动配置自定义云端/局域网 AI 接口发起听感咨询时，才会向您指定的端点发起请求；AI 助手严格保持只读，不会自动改写硬件参数。"
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "支持哪些音箱型号？不刷机能用哪些功能？",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "本工具专攻水月雨 MOONDROP MM3A（型号 MD-SP-007）。即使完全不刷机停留在原厂 1.2.5，您依然可以开箱使用 8 段自定义参数均衡与防爆音保护、AutoEQ 与房间校准、蓝牙左右声道互换、永久提示音静音、Sony LDAC 开关、社区沙盒无损试听与多协议只读 AI 助手。"
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "这是水月雨官方软件吗？如何反馈使用问题？",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "不是。MM3A Studio 是由社区独立发起与维护的开源项目，与水月雨（MOONDROP）无任何商业或官方隶属关系。所有协议研究文档、离线仿真测试套件与完整源代码均公开托管在 GitHub，欢迎在 Issues 提交真机日志或参与贡献。"
+            }
+          }
+        ]
+      }
+    </script>
+
     <script>
       (() => {
         try {

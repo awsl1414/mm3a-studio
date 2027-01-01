@@ -12,6 +12,7 @@ import {
 import { scrollReveal } from '../lib/site-motion';
 import { siteState } from '../lib/site-state.svelte';
 import BrandMark from './BrandMark.svelte';
+import SponsorSection from './SponsorSection.svelte';
 
 let openFaqId = $state<string | null>(FAQ_ITEMS[0].id);
 let isZh = $derived(siteState.locale === 'zh-CN');
@@ -84,7 +85,9 @@ function toggleFaq(id: string) {
   </div>
 </section>
 
-<footer class="border-t border-[var(--border)] bg-[var(--bg-subtle)] py-12">
+<SponsorSection />
+
+<footer class="border-t border-[var(--border)] bg-[var(--bg)] py-12">
   <div class="mx-auto max-w-[1200px] px-4 sm:px-6 lg:px-8">
     <div class="flex flex-col justify-between gap-8 md:flex-row md:items-start">
       <div class="max-w-[520px]">
@@ -103,6 +106,24 @@ function toggleFaq(id: string) {
       </div>
 
       <div class="flex flex-wrap gap-x-6 gap-y-2.5 text-xs font-medium">
+        <a
+          href="#compare"
+          class="footer-link inline-flex items-center gap-1 text-[var(--ink-secondary)] no-underline hover:text-[var(--ink)]"
+        >
+          <span>{isZh ? '功能对比' : 'Compare'}</span>
+        </a>
+        <a
+          href="#faq"
+          class="footer-link inline-flex items-center gap-1 text-[var(--ink-secondary)] no-underline hover:text-[var(--ink)]"
+        >
+          <span>{isZh ? '常见问题' : 'FAQ'}</span>
+        </a>
+        <a
+          href="#sponsor"
+          class="footer-link inline-flex items-center gap-1 text-[var(--ink-secondary)] no-underline hover:text-[var(--ink)]"
+        >
+          <span>{isZh ? '赞赏支持' : 'Sponsor'}</span>
+        </a>
         <a
           href={REPO_URL}
           target="_blank"

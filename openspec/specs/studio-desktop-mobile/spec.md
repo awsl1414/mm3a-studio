@@ -79,3 +79,13 @@
 #### Scenario: 持续推送 VU 电平期间不触发全量快照重绘
 - **WHEN** 后端以 20–50 Hz 持续发送 `studio://vu-telemetry` 事件且设备控制状态未变化
 - **THEN** 前端 MUST 仅更新 VU 遥测消费状态而不改写全量快照 `revision` 或干扰正在编辑的控件草稿
+
+### Requirement: 全端 GitHub Releases 自升级必须支持双轨验签与 OTA 期间硬拦截
+`apps/studio` SHALL 集成基于 GitHub Releases 与 `latest.json` 清单的全端应用自升级机制（桌面端 `tauri-plugin-updater` + Ed25519 Minisign 验签，移动端检新与更新引导）：
+- 桌面端 MUST 支持 `Stable` / `Pre-release` 双轨切换，并在 `.github/workflows/release.yml` 自动产出带签名 `latest.json`；
+- 在 BLE `FF15` OTA 刷机活跃期间，应用升级安装与重启动作 MUST 被硬拦截，严禁中断固件刷写或破坏 `>= 5 s` 保连窗口；
+- 前端 `DeviceStore` 对快速输入源切换 MUST 执行 `120 ms` 意图合并防抖，且单次 `ble_timeout` 不得触发 `150 ms` 盲刷新抢锁。
+
+#### Scenario: BLE OTA 刷机活跃期间阻断应用自升级安装
+- **WHEN** 检测到 `otaActive == true` 时用户或自动检查触发应用更新安装
+- **THEN** 更新器 MUST 硬拦截并返回结构化阻断错误，绝不终止当前 BLE OTA 会话

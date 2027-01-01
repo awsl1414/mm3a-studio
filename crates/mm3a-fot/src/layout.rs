@@ -119,8 +119,8 @@ pub const XRES_SILENT_PROMPT_TARGETS: [&str; 7] = [
 /// `XRES` 中受保护的 `HiFi4` DSP 固件条目（必须保证字节偏移与内容零位移）。
 pub const XRES_HIFI4_PROTECTED_ENTRIES: [&str; 2] = ["hifi4_iram.bin", "hifi4_sram.bin"];
 
-/// `firmware/baselines/manifest.json` 登记的 `1.2.5` 固件全零代码洞总数（`R0..R2/C1..C17/M1..M5`）。
-pub const EXPECTED_CODE_CAVE_COUNT: usize = 25;
+/// `firmware/baselines/manifest.json` 登记的 `1.2.5` 固件全零代码洞总数（`R0..R2/C1..C19/M1..M5`）。
+pub const EXPECTED_CODE_CAVE_COUNT: usize = 27;
 
 /// `nvramLayoutPeqExt`（Page 8 `0x840..0x88B`）常量唯一归口。
 pub const V2_NVRAM_PEQ_EXT_PAGE: u8 = 8;

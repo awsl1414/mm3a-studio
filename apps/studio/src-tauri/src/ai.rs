@@ -955,6 +955,7 @@ fn enforce_dir_permissions_0700(dir: &Path) -> Result<(), CommandError> {
 }
 
 #[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)]
 fn enforce_dir_permissions_0700(_dir: &Path) -> Result<(), CommandError> {
     Ok(())
 }
@@ -967,6 +968,7 @@ fn enforce_file_permissions_0600(path: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)]
 fn enforce_file_permissions_0600(_path: &Path) -> std::io::Result<()> {
     Ok(())
 }

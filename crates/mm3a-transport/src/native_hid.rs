@@ -413,6 +413,7 @@ pub fn discover_mm3a_hid_devices() -> Result<Vec<DiscoveredHidDevice>, Transport
             identity,
         });
     }
+    tracing::debug!(count = discovered.len(), "完成 USB HID 物理设备探测");
     Ok(discovered)
 }
 
@@ -450,6 +451,11 @@ impl NativeHidTransport {
     /// 按设备路径打开物理 MM3A HID 接口，强制执行 Report Descriptor `0x4B` 校验并启动阻塞 I/O 工作线程。
     pub fn open_path(path: &str, identity: PhysicalDeviceIdentity) -> Result<Self, TransportError> {
         identity.verify_usb_device_fail_closed()?;
+        tracing::info!(
+            interface_path = %path,
+            has_serial = identity.usb_serial.is_some(),
+            "打开原生 USB HID 设备通道"
+        );
         let c_path = CString::new(path).map_err(|err| TransportError::Io {
             message: format!("无效的 HID 设备路径 `{path}`：{err}"),
         })?;

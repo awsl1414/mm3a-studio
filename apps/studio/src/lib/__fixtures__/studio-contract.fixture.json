@@ -154,7 +154,12 @@
       "ambientEffectIntensity": "balanced",
       "festiveEasterEggsEnabled": true,
       "glassMode": "liquid",
-      "glassIntensity": "balanced"
+      "glassIntensity": "balanced",
+      "appUpdate": {
+        "autoCheckOnStartup": true,
+        "includePrereleases": false,
+        "skippedVersion": null
+      }
     }
   },
   "mobileIosPlatform": {
@@ -415,7 +420,12 @@
     "ambientEffectIntensity": "balanced",
     "festiveEasterEggsEnabled": true,
     "glassMode": "liquid",
-    "glassIntensity": "balanced"
+    "glassIntensity": "balanced",
+    "appUpdate": {
+      "autoCheckOnStartup": true,
+      "includePrereleases": false,
+      "skippedVersion": null
+    }
   },
   "communityAuthCommands": [
     "community_send_email_code",

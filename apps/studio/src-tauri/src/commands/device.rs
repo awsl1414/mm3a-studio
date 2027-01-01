@@ -118,7 +118,7 @@ pub(super) async fn set_input_source(
 ) -> Result<StudioSnapshotDto, CommandError> {
     let started = trace_clock();
     let prev_rev = state.snapshot_revision();
-    let res = state.set_input_source_async(input_source).await;
+    let res = state.set_input_source_raw_async(input_source).await;
     finish_snapshot_command(app, state, "set_input_source", started, prev_rev, res).await
 }
 
@@ -270,6 +270,18 @@ pub(super) async fn set_boot_default_input(
         .set_boot_default_input_async(boot_default_source)
         .await;
     finish_snapshot_command(app, state, "set_boot_default_input", started, prev_rev, res).await
+}
+
+pub(super) async fn set_usb_keepalive(
+    app: &AppHandle,
+    state: &StudioState,
+    enabled: bool,
+    persist: bool,
+) -> Result<StudioSnapshotDto, CommandError> {
+    let started = trace_clock();
+    let prev_rev = state.snapshot_revision();
+    let res = state.set_usb_keepalive_async(enabled, persist).await;
+    finish_snapshot_command(app, state, "set_usb_keepalive", started, prev_rev, res).await
 }
 
 pub(super) async fn set_ldac_enabled(
@@ -436,6 +448,37 @@ pub(super) async fn read_debug_ram_snapshot(
         started,
         &res,
         serde_json::json!({}),
+    );
+    res
+}
+
+#[cfg(desktop)]
+pub(super) async fn get_debug_agent_armed(state: &StudioState) -> Result<bool, CommandError> {
+    let started = trace_clock();
+    let res = state.get_debug_agent_armed_async().await;
+    trace_generic_command(
+        state,
+        "get_debug_agent_armed",
+        started,
+        &res,
+        serde_json::json!({}),
+    );
+    res
+}
+
+#[cfg(desktop)]
+pub(super) async fn set_debug_agent_armed(
+    state: &StudioState,
+    armed: bool,
+) -> Result<bool, CommandError> {
+    let started = trace_clock();
+    let res = state.set_debug_agent_armed_async(armed).await;
+    trace_generic_command(
+        state,
+        "set_debug_agent_armed",
+        started,
+        &res,
+        serde_json::json!({ "armed": armed }),
     );
     res
 }

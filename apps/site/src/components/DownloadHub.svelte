@@ -20,6 +20,9 @@ import {
 import {
   CLI_INSTALL_SNIPPET,
   DOWNLOAD_CARDS,
+  HOMEBREW_CASK_SNIPPET,
+  HOMEBREW_CLI_SNIPPET,
+  HOMEBREW_TAP_URL,
   pickText,
   RELEASES_ALL_URL,
   SHA256_VERIFY_SNIPPET,
@@ -32,11 +35,12 @@ import SiteTactileButton from './ui/SiteTactileButton.svelte';
 
 type DownloadFilter = 'all' | 'desktop' | 'mobile' | 'cli';
 type VerifyShell = 'unix' | 'windows';
+type CopyTarget = 'cli' | 'sha' | 'brew-cask' | 'brew-cli' | 'card-macos-brew' | 'card-cli-brew';
 
 let manifest = $state<ReleaseManifestState>(createFallbackReleaseManifest());
 let checkingRelease = $state(false);
 let checkFeedback = $state<'idle' | 'hydrated' | 'fallback'>('idle');
-let copiedBox = $state<'cli' | 'sha' | null>(null);
+let copiedBox = $state<CopyTarget | null>(null);
 let activeFilter = $state<DownloadFilter>('all');
 let verifyShell = $state<VerifyShell>(siteState.visitorPlatform === 'windows' ? 'windows' : 'unix');
 
@@ -62,21 +66,25 @@ let verifyShellOptions = $derived<readonly SpringSegmentOption<VerifyShell>[]>([
   { value: 'windows', label: 'Windows' },
 ]);
 
-let filteredCards = $derived.by(() => {
-  if (activeFilter === 'all') return DOWNLOAD_CARDS;
-  if (activeFilter === 'desktop') {
-    return DOWNLOAD_CARDS.filter((c) => c.id === 'macos' || c.id === 'windows' || c.id === 'linux');
-  }
-  if (activeFilter === 'mobile') {
-    return DOWNLOAD_CARDS.filter((c) => c.id === 'android' || c.id === 'ios');
-  }
-  return DOWNLOAD_CARDS.filter((c) => c.id === 'cli');
-});
-
 let activeShaSnippet = $derived(
   verifyShell === 'windows' ? SHA256_VERIFY_WIN_SNIPPET : SHA256_VERIFY_SNIPPET,
 );
 let activeCliInstallSnippet = $derived(pickText(CLI_INSTALL_SNIPPET, siteState.locale));
+
+function matchesDownloadFilter(
+  cardId: (typeof DOWNLOAD_CARDS)[number]['id'],
+  filter: DownloadFilter,
+): boolean {
+  if (filter === 'all') return true;
+  if (filter === 'desktop') return cardId === 'macos' || cardId === 'windows' || cardId === 'linux';
+  if (filter === 'mobile') return cardId === 'android' || cardId === 'ios';
+  return cardId === 'cli';
+}
+
+function formatAssetSummary(fileName: string, sizeBytes: number | null): string {
+  const formattedSize = formatBytes(sizeBytes);
+  return formattedSize ? `${fileName} ·\u00a0${formattedSize.replace(' ', '\u00a0')}` : fileName;
+}
 
 async function refreshFromGithubReleases() {
   if (checkingRelease) {
@@ -97,14 +105,20 @@ function isRecommendedCard(matchPlatforms: readonly VisitorPlatform[]): boolean 
   return matchPlatforms.includes(siteState.visitorPlatform);
 }
 
-function splitAssetTokens(fileName: string): string[] {
-  return fileName
-    .split(' / ')
-    .map((part) => part.trim())
-    .filter((part) => part.length > 0);
-}
+let downloadCardViews = $derived(
+  DOWNLOAD_CARDS.map((card) => {
+    const isMatched = matchesDownloadFilter(card.id, activeFilter);
+    const isFocusedRing =
+      activeFilter === 'all' ? isRecommendedCard(card.matchPlatforms) : isMatched;
+    const asset = manifest.assets[card.assetSlot];
+    const assetSummary = formatAssetSummary(asset.fileName, asset.sizeBytes);
+    const brewCopyTarget: CopyTarget | null =
+      card.id === 'macos' ? 'card-macos-brew' : card.id === 'cli' ? 'card-cli-brew' : null;
+    return { card, isMatched, isFocusedRing, asset, assetSummary, brewCopyTarget };
+  }),
+);
 
-async function copySnippet(content: string, box: 'cli' | 'sha') {
+async function copySnippet(content: string, box: CopyTarget) {
   try {
     await navigator.clipboard.writeText(content);
     copiedBox = box;
@@ -162,14 +176,30 @@ async function copySnippet(content: string, box: 'cli' | 'sha') {
             aria-hidden="true"
             class={checkingRelease ? 'animate-spin' : ''}
           />
-          <span>
-            {#if checkingRelease}
+          <span class="stable-inline-stack justify-items-center">
+            <span
+              class="stable-stack-item whitespace-nowrap"
+              data-active={checkingRelease ? 'true' : 'false'}
+              aria-hidden={!checkingRelease ? 'true' : undefined}
+            >
               {isZh ? '正在同步 Releases…' : 'Syncing Releases…'}
-            {:else if manifest.tagName}
-              {isZh ? `已同步 ${manifest.tagName}` : `Synced ${manifest.tagName}`}
-            {:else}
+            </span>
+            <span
+              class="stable-stack-item whitespace-nowrap"
+              data-active={!checkingRelease && Boolean(manifest.tagName) ? 'true' : 'false'}
+              aria-hidden={checkingRelease || !manifest.tagName ? 'true' : undefined}
+            >
+              {isZh
+                ? `已同步 ${manifest.tagName ?? 'v1.0.0'}`
+                : `Synced ${manifest.tagName ?? 'v1.0.0'}`}
+            </span>
+            <span
+              class="stable-stack-item whitespace-nowrap"
+              data-active={!checkingRelease && !manifest.tagName ? 'true' : 'false'}
+              aria-hidden={checkingRelease || Boolean(manifest.tagName) ? 'true' : undefined}
+            >
               {isZh ? '同步最新版本号' : 'Check Latest Version'}
-            {/if}
+            </span>
           </span>
         </SiteTactileButton>
 
@@ -205,35 +235,60 @@ async function copySnippet(content: string, box: 'cli' | 'sha') {
           itemClass="whitespace-nowrap rounded-full px-3 py-1 text-xs font-medium"
         >
           {#snippet item(opt, active)}
-            <span
-              class={[
-                'relative z-10',
-                active ? 'font-semibold text-[var(--ink)]' : 'text-[var(--ink-secondary)]',
-              ]}
-            >
-              {opt.label}
+            <span class="stable-inline-stack relative z-10 justify-items-center">
+              <span class="stable-stack-item font-semibold" data-active="false" aria-hidden="true">
+                {opt.label}
+              </span>
+              <span
+                class={[
+                  'stable-stack-item',
+                  active ? 'font-semibold text-[var(--ink)]' : 'text-[var(--ink-secondary)]',
+                ]}
+                data-active="true"
+              >
+                {opt.label}
+              </span>
             </span>
           {/snippet}
         </SiteSpringSegment>
 
-        <span class="font-metrology rounded-full bg-[var(--safe-soft)] px-2.5 py-0.5 font-semibold text-[var(--safe)]">
-          {manifest.tagName ?? 'GitHub Releases · Latest'}
+        <span class="stable-inline-stack font-metrology justify-items-center rounded-full bg-[var(--safe-soft)] px-2.5 py-0.5 font-semibold text-[var(--safe)]">
+          <span class="stable-stack-item whitespace-nowrap" data-active="false" aria-hidden="true">
+            GitHub Releases · Latest
+          </span>
+          <span class="stable-stack-item whitespace-nowrap" data-active="true">
+            {manifest.tagName ? `GitHub Releases · ${manifest.tagName}` : 'GitHub Releases · Latest'}
+          </span>
         </span>
 
-        <span class="text-[var(--ink-secondary)]">
-          {#if manifest.source === 'github-api' && manifest.publishedAt}
+        <span class="stable-stack text-[var(--ink-secondary)]">
+          <span
+            class="stable-stack-item"
+            data-active={manifest.source === 'github-api' && Boolean(manifest.publishedAt) ? 'true' : 'false'}
+            aria-hidden={!(manifest.source === 'github-api' && Boolean(manifest.publishedAt)) ? 'true' : undefined}
+          >
             {isZh
-              ? `已同步 API · 发布日期 ${manifest.publishedAt}`
-              : `Synced from API · Published ${manifest.publishedAt}`}
-          {:else if checkFeedback === 'fallback'}
+              ? `已同步 API · 发布日期 ${manifest.publishedAt ?? '2026-01-01'}`
+              : `Synced from API · Published ${manifest.publishedAt ?? '2026-01-01'}`}
+          </span>
+          <span
+            class="stable-stack-item"
+            data-active={!(manifest.source === 'github-api' && Boolean(manifest.publishedAt)) && checkFeedback === 'fallback' ? 'true' : 'false'}
+            aria-hidden={!(!(manifest.source === 'github-api' && Boolean(manifest.publishedAt)) && checkFeedback === 'fallback') ? 'true' : undefined}
+          >
             {isZh
               ? '当前尚未发布正式 Tag 或网络受限，已保留标准 GitHub Releases 资产入口'
               : 'No published tag returned or offline — using canonical GitHub Releases links'}
-          {:else}
+          </span>
+          <span
+            class="stable-stack-item"
+            data-active={!(manifest.source === 'github-api' && Boolean(manifest.publishedAt)) && checkFeedback !== 'fallback' ? 'true' : 'false'}
+            aria-hidden={!(!(manifest.source === 'github-api' && Boolean(manifest.publishedAt)) && checkFeedback !== 'fallback') ? 'true' : undefined}
+          >
             {isZh
               ? '应用内更新与离线安装统一指向 awsl1414/mm3a-studio Releases'
               : 'In-app updates and installers pull from awsl1414/mm3a-studio Releases'}
-          {/if}
+          </span>
         </span>
       </div>
 
@@ -248,17 +303,19 @@ async function copySnippet(content: string, box: 'cli' | 'sha') {
       </a>
     </div>
 
-    <!-- 6 张对称全平台下载卡（macOS / Windows / Linux / Android / iOS / CLI） -->
-    <div class="mt-6 grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-3">
-      {#each filteredCards as card, idx (card.id)}
+    <!-- 6 张对称全平台下载卡（常驻等高网格 + 按平台平滑聚焦高亮，切换零坍塌跳变） -->
+    <div class="mt-6 grid auto-rows-fr grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-3">
+      {#each downloadCardViews as { card, isMatched, isFocusedRing, asset, assetSummary, brewCopyTarget }, idx (card.id)}
         <article
           {@attach spotlightCard}
           {@attach scrollReveal({ delayMs: idx * 50 })}
+          data-filter-match={isMatched ? 'true' : 'false'}
           class={[
-            'site-card site-card-spotlight panel-cross-enter flex flex-col justify-between p-6',
-            isRecommendedCard(card.matchPlatforms)
+            'site-card site-card-spotlight download-card flex flex-col justify-between p-6',
+            isFocusedRing
               ? 'ring-2 ring-[var(--accent)] ring-offset-2 ring-offset-[var(--bg-subtle)]'
               : '',
+            !isMatched ? 'download-card-dimmed' : '',
           ]}
         >
           <div>
@@ -267,7 +324,7 @@ async function copySnippet(content: string, box: 'cli' | 'sha') {
                 <span
                   class={[
                     'inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl',
-                    isRecommendedCard(card.matchPlatforms)
+                    isFocusedRing
                       ? 'bg-[var(--accent)] text-[var(--on-accent)]'
                       : 'bg-[var(--bg-subtle)] text-[var(--ink)]',
                   ]}
@@ -318,23 +375,15 @@ async function copySnippet(content: string, box: 'cli' | 'sha') {
                   {pickText(card.transport, siteState.locale)}
                 </dd>
               </div>
-              <div class="flex items-baseline justify-between gap-3">
-                <dt class="shrink-0 text-[var(--ink-muted)]">
+              <div class="flex items-start justify-between gap-3">
+                <dt class="shrink-0 pt-px text-[var(--ink-muted)]">
                   {isZh ? '资产' : 'Asset'}
                 </dt>
-                <dd class="font-metrology m-0 flex min-w-0 flex-wrap justify-end gap-x-1 text-right text-[11px] leading-snug text-[var(--ink-muted)]">
-                  {#each splitAssetTokens(manifest.assets[card.assetSlot].fileName) as token, idx (`${idx}-${token}`)}
-                    <span class={idx > 0 ? 'whitespace-nowrap' : 'max-w-full break-words'}>
-                      {#if idx > 0}
-                        <span aria-hidden="true">{'/\u00a0'}</span>
-                      {/if}{token}
-                    </span>
-                  {/each}
-                  {#if formatBytes(manifest.assets[card.assetSlot].sizeBytes)}
-                    <span class="whitespace-nowrap">
-                      · {formatBytes(manifest.assets[card.assetSlot].sizeBytes)}
-                    </span>
-                  {/if}
+                <dd
+                  title={assetSummary}
+                  class="font-metrology m-0 line-clamp-2 min-h-[2.75em] min-w-0 break-words text-right text-[11px] leading-snug text-[var(--ink-muted)]"
+                >
+                  {assetSummary}
                 </dd>
               </div>
             </dl>
@@ -346,10 +395,10 @@ async function copySnippet(content: string, box: 'cli' | 'sha') {
             </p>
             <div class="flex items-center gap-2">
               <SiteTactileButton
-                href={manifest.assets[card.assetSlot].downloadUrl}
+                href={asset.downloadUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                variant={isRecommendedCard(card.matchPlatforms) ? 'primary' : 'secondary'}
+                variant={isFocusedRing ? 'primary' : 'secondary'}
                 size="card"
                 iconMotion="download"
                 className="min-w-0 flex-1 px-3 text-xs sm:text-[13px]"
@@ -358,7 +407,39 @@ async function copySnippet(content: string, box: 'cli' | 'sha') {
                 <span>{pickText(card.actionLabel, siteState.locale)}</span>
               </SiteTactileButton>
 
-              {#if card.secondaryHref && card.secondaryLabel}
+              {#if card.brewCommand && brewCopyTarget}
+                <SiteTactileButton
+                  variant="outline"
+                  size="card"
+                  title={card.brewCommand}
+                  ariaLabel={isZh ? `复制 Homebrew 命令：${card.brewCommand}` : `Copy Homebrew command: ${card.brewCommand}`}
+                  onclick={() => {
+                    if (card.brewCommand) {
+                      copySnippet(card.brewCommand, brewCopyTarget);
+                    }
+                  }}
+                  className="shrink-0 px-2.5 text-xs"
+                >
+                  <span class="stable-inline-stack justify-items-center">
+                    <span
+                      class="stable-stack-item inline-flex items-center gap-1.5"
+                      data-active={copiedBox === brewCopyTarget ? 'true' : 'false'}
+                      aria-hidden={copiedBox !== brewCopyTarget ? 'true' : undefined}
+                    >
+                      <span class="icon-spring-pop inline-flex"><Check size={13} aria-hidden="true" /></span>
+                      <span>{isZh ? '已复制' : 'Copied'}</span>
+                    </span>
+                    <span
+                      class="stable-stack-item inline-flex items-center gap-1.5"
+                      data-active={copiedBox !== brewCopyTarget ? 'true' : 'false'}
+                      aria-hidden={copiedBox === brewCopyTarget ? 'true' : undefined}
+                    >
+                      <Copy size={13} aria-hidden="true" />
+                      <span class="font-metrology">brew</span>
+                    </span>
+                  </span>
+                </SiteTactileButton>
+              {:else if card.secondaryHref && card.secondaryLabel}
                 <SiteTactileButton
                   href={card.secondaryHref}
                   target="_blank"
@@ -376,6 +457,135 @@ async function copySnippet(content: string, box: 'cli' | 'sha') {
           </div>
         </article>
       {/each}
+    </div>
+
+    <!-- Homebrew Tap 快捷安装条（零跳变宽锁复制按钮 + 对称双栏） -->
+    <div
+      {@attach spotlightCard}
+      {@attach scrollReveal({ delayMs: 50 })}
+      class="site-card site-card-spotlight mt-6 p-5 sm:p-6"
+    >
+      <div class="flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--ink)]">
+            <Terminal size={16} aria-hidden="true" class="text-[var(--accent)]" />
+            <span>{isZh ? 'Homebrew 快捷安装（官方 Tap）' : 'Install via Homebrew Tap'}</span>
+          </span>
+          <span
+            class="font-metrology rounded-full bg-[var(--accent-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent)]"
+          >
+            awsl1414/tap
+          </span>
+        </div>
+
+        <a
+          href={HOMEBREW_TAP_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          class="font-metrology inline-flex shrink-0 items-center gap-1 text-xs text-[var(--accent)] no-underline hover:underline"
+        >
+          <span>awsl1414/homebrew-tap</span>
+          <ArrowUpRight size={12} aria-hidden="true" />
+        </a>
+      </div>
+
+      <p class="mt-2 text-xs leading-relaxed text-[var(--ink-secondary)]">
+        {#if isZh}
+          支持 macOS（Apple Silicon）桌面应用 Cask 与 macOS / Linux CLI &amp; 守护进程 Formula，每次 GitHub Release 自动同步版本与 SHA-256 校验和。
+        {:else}
+          Supports the macOS (Apple Silicon) desktop Cask and macOS / Linux CLI &amp; daemon Formula, automatically synced with SHA-256 checksums on every GitHub Release.
+        {/if}
+      </p>
+
+      <div class="mt-4 grid auto-rows-fr grid-cols-1 gap-3.5 lg:grid-cols-2">
+        <div
+          class="flex flex-col justify-between gap-2 rounded-[var(--r-inner)] border border-[var(--border)] bg-[var(--bg-subtle)] px-3.5 py-3"
+        >
+          <div class="flex items-center justify-between gap-2 text-[11px] text-[var(--ink-muted)]">
+            <span class="font-semibold text-[var(--ink)]">
+              {isZh ? 'macOS 桌面应用（Apple Silicon）' : 'macOS Desktop App (Apple Silicon)'}
+            </span>
+            <span class="font-metrology shrink-0">Cask</span>
+          </div>
+          <div class="flex items-center justify-between gap-2.5">
+            <div class="sha-code-scroll min-w-0 flex-1 overflow-x-auto">
+              <code class="font-metrology block whitespace-nowrap text-xs text-[var(--ink)]">
+                {HOMEBREW_CASK_SNIPPET}
+              </code>
+            </div>
+            <SiteTactileButton
+              variant="secondary"
+              size="sm"
+              ariaLabel={isZh ? '复制 macOS Homebrew Cask 安装命令' : 'Copy macOS Homebrew Cask command'}
+              onclick={() => copySnippet(HOMEBREW_CASK_SNIPPET, 'brew-cask')}
+              className="shrink-0"
+            >
+              <span class="stable-inline-stack justify-items-center">
+                <span
+                  class="stable-stack-item inline-flex items-center gap-1.5"
+                  data-active={copiedBox === 'brew-cask' ? 'true' : 'false'}
+                  aria-hidden={copiedBox !== 'brew-cask' ? 'true' : undefined}
+                >
+                  <span class="icon-spring-pop inline-flex"><Check size={13} aria-hidden="true" /></span>
+                  <span>{isZh ? '已复制' : 'Copied'}</span>
+                </span>
+                <span
+                  class="stable-stack-item inline-flex items-center gap-1.5"
+                  data-active={copiedBox !== 'brew-cask' ? 'true' : 'false'}
+                  aria-hidden={copiedBox === 'brew-cask' ? 'true' : undefined}
+                >
+                  <Copy size={13} aria-hidden="true" />
+                  <span>{isZh ? '复制' : 'Copy'}</span>
+                </span>
+              </span>
+            </SiteTactileButton>
+          </div>
+        </div>
+
+        <div
+          class="flex flex-col justify-between gap-2 rounded-[var(--r-inner)] border border-[var(--border)] bg-[var(--bg-subtle)] px-3.5 py-3"
+        >
+          <div class="flex items-center justify-between gap-2 text-[11px] text-[var(--ink-muted)]">
+            <span class="font-semibold text-[var(--ink)]">
+              {isZh ? 'CLI & 守护进程（macOS / Linux）' : 'CLI & Daemon (macOS / Linux)'}
+            </span>
+            <span class="font-metrology shrink-0">Formula</span>
+          </div>
+          <div class="flex items-center justify-between gap-2.5">
+            <div class="sha-code-scroll min-w-0 flex-1 overflow-x-auto">
+              <code class="font-metrology block whitespace-nowrap text-xs text-[var(--ink)]">
+                {HOMEBREW_CLI_SNIPPET}
+              </code>
+            </div>
+            <SiteTactileButton
+              variant="secondary"
+              size="sm"
+              ariaLabel={isZh ? '复制 CLI Homebrew Formula 安装命令' : 'Copy CLI Homebrew Formula command'}
+              onclick={() => copySnippet(HOMEBREW_CLI_SNIPPET, 'brew-cli')}
+              className="shrink-0"
+            >
+              <span class="stable-inline-stack justify-items-center">
+                <span
+                  class="stable-stack-item inline-flex items-center gap-1.5"
+                  data-active={copiedBox === 'brew-cli' ? 'true' : 'false'}
+                  aria-hidden={copiedBox !== 'brew-cli' ? 'true' : undefined}
+                >
+                  <span class="icon-spring-pop inline-flex"><Check size={13} aria-hidden="true" /></span>
+                  <span>{isZh ? '已复制' : 'Copied'}</span>
+                </span>
+                <span
+                  class="stable-stack-item inline-flex items-center gap-1.5"
+                  data-active={copiedBox !== 'brew-cli' ? 'true' : 'false'}
+                  aria-hidden={copiedBox === 'brew-cli' ? 'true' : undefined}
+                >
+                  <Copy size={13} aria-hidden="true" />
+                  <span>{isZh ? '复制' : 'Copy'}</span>
+                </span>
+              </span>
+            </SiteTactileButton>
+          </div>
+        </div>
+      </div>
     </div>
 
     <!-- CLI 源码安装 & SHA-256 完整性校验条 -->
@@ -396,13 +606,24 @@ async function copySnippet(content: string, box: 'cli' | 'sha') {
             size="sm"
             onclick={() => copySnippet(activeCliInstallSnippet, 'cli')}
           >
-            {#if copiedBox === 'cli'}
-              <span class="icon-spring-pop inline-flex"><Check size={13} aria-hidden="true" /></span>
-              <span>{isZh ? '已复制' : 'Copied'}</span>
-            {:else}
-              <Copy size={13} aria-hidden="true" />
-              <span>{isZh ? '复制命令' : 'Copy'}</span>
-            {/if}
+            <span class="stable-inline-stack justify-items-center">
+              <span
+                class="stable-stack-item inline-flex items-center gap-1.5"
+                data-active={copiedBox === 'cli' ? 'true' : 'false'}
+                aria-hidden={copiedBox !== 'cli' ? 'true' : undefined}
+              >
+                <span class="icon-spring-pop inline-flex"><Check size={13} aria-hidden="true" /></span>
+                <span>{isZh ? '已复制' : 'Copied'}</span>
+              </span>
+              <span
+                class="stable-stack-item inline-flex items-center gap-1.5"
+                data-active={copiedBox !== 'cli' ? 'true' : 'false'}
+                aria-hidden={copiedBox === 'cli' ? 'true' : undefined}
+              >
+                <Copy size={13} aria-hidden="true" />
+                <span>{isZh ? '复制命令' : 'Copy'}</span>
+              </span>
+            </span>
           </SiteTactileButton>
         </div>
         <pre class="font-metrology m-0 overflow-x-auto p-5 text-xs leading-relaxed text-slate-200"><code>{activeCliInstallSnippet}</code></pre>
@@ -431,17 +652,25 @@ async function copySnippet(content: string, box: 'cli' | 'sha') {
               itemClass="whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-medium"
             >
               {#snippet item(opt, active)}
-                <span class={['relative z-10', active ? 'font-semibold text-[var(--ink)]' : 'text-[var(--ink-muted)]']}>
-                  {opt.label}
+                <span class="stable-inline-stack relative z-10 justify-items-center">
+                  <span class="stable-stack-item font-semibold" data-active="false" aria-hidden="true">
+                    {opt.label}
+                  </span>
+                  <span
+                    class={['stable-stack-item', active ? 'font-semibold text-[var(--ink)]' : 'text-[var(--ink-muted)]']}
+                    data-active="true"
+                  >
+                    {opt.label}
+                  </span>
                 </span>
               {/snippet}
             </SiteSpringSegment>
           </div>
           <p class="mt-2.5 text-xs leading-relaxed text-[var(--ink-secondary)]">
             {#if isZh}
-              每次 GitHub Release 均附带 SHA256SUMS.txt 校验清单与完整变更日志。桌面与移动端升级只需覆盖安装对应平台最新发行包，离线本地调音库与偏好设置自动保留。
+              每次 GitHub Release 均附带 SHA256SUMS.txt 校验清单、GitHub SLSA 构建溯源与完整变更日志；桌面端内置安全自升级检测，离线本地调音库与偏好设置自动保留。
             {:else}
-              Every GitHub Release publishes SHA256SUMS.txt and a full changelog. Upgrading desktop or mobile preserves your offline local EQ library and settings seamlessly.
+              Every GitHub Release ships with SHA256SUMS.txt, SLSA build provenance, and a full changelog. Built-in desktop auto-update checks preserve your offline local EQ library and settings seamlessly.
             {/if}
           </p>
         </div>
@@ -449,12 +678,23 @@ async function copySnippet(content: string, box: 'cli' | 'sha') {
         <div
           class="mt-4 flex flex-col items-stretch gap-2.5 rounded-[var(--r-inner)] border border-[var(--border)] bg-[var(--bg-subtle)] px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-2"
         >
-          <div class="min-w-0 flex-1 overflow-x-auto">
-            <code
-              class="font-metrology block whitespace-nowrap text-[11px] text-[var(--ink)] sm:text-xs"
-            >
-              {activeShaSnippet}
-            </code>
+          <div class="sha-code-scroll min-w-0 flex-1 overflow-x-auto">
+            <div class="stable-stack">
+              <code
+                class="stable-stack-item font-metrology block whitespace-nowrap text-[11px] text-[var(--ink)] sm:text-xs"
+                data-active={verifyShell === 'unix' ? 'true' : 'false'}
+                aria-hidden={verifyShell !== 'unix' ? 'true' : undefined}
+              >
+                {SHA256_VERIFY_SNIPPET}
+              </code>
+              <code
+                class="stable-stack-item font-metrology block whitespace-nowrap text-[11px] text-[var(--ink)] sm:text-xs"
+                data-active={verifyShell === 'windows' ? 'true' : 'false'}
+                aria-hidden={verifyShell !== 'windows' ? 'true' : undefined}
+              >
+                {SHA256_VERIFY_WIN_SNIPPET}
+              </code>
+            </div>
           </div>
           <SiteTactileButton
             variant="secondary"
@@ -462,16 +702,59 @@ async function copySnippet(content: string, box: 'cli' | 'sha') {
             onclick={() => copySnippet(activeShaSnippet, 'sha')}
             className="shrink-0 self-end sm:self-auto"
           >
-            {#if copiedBox === 'sha'}
-              <span class="icon-spring-pop inline-flex"><Check size={13} aria-hidden="true" /></span>
-              <span>{isZh ? '已复制' : 'Copied'}</span>
-            {:else}
-              <Copy size={13} aria-hidden="true" />
-              <span>{isZh ? '复制' : 'Copy'}</span>
-            {/if}
+            <span class="stable-inline-stack justify-items-center">
+              <span
+                class="stable-stack-item inline-flex items-center gap-1.5"
+                data-active={copiedBox === 'sha' ? 'true' : 'false'}
+                aria-hidden={copiedBox !== 'sha' ? 'true' : undefined}
+              >
+                <span class="icon-spring-pop inline-flex"><Check size={13} aria-hidden="true" /></span>
+                <span>{isZh ? '已复制' : 'Copied'}</span>
+              </span>
+              <span
+                class="stable-stack-item inline-flex items-center gap-1.5"
+                data-active={copiedBox !== 'sha' ? 'true' : 'false'}
+                aria-hidden={copiedBox === 'sha' ? 'true' : undefined}
+              >
+                <Copy size={13} aria-hidden="true" />
+                <span>{isZh ? '复制' : 'Copy'}</span>
+              </span>
+            </span>
           </SiteTactileButton>
         </div>
       </div>
     </div>
   </div>
 </section>
+
+<style>
+  .download-card {
+    transition:
+      opacity 220ms var(--ease-out),
+      border-color 240ms var(--ease-out),
+      box-shadow 260ms var(--ease-out);
+  }
+
+  .download-card-dimmed {
+    opacity: 0.42;
+  }
+
+  .download-card-dimmed:hover,
+  .download-card-dimmed:focus-within {
+    opacity: 0.92;
+  }
+
+  .sha-code-scroll {
+    scrollbar-width: none;
+  }
+
+  .sha-code-scroll::-webkit-scrollbar {
+    display: none;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .download-card {
+      transition-duration: 0.01ms;
+    }
+  }
+</style>

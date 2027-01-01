@@ -2,6 +2,7 @@ import { readBootHint, writeBootHint } from '../boot-hint';
 import {
   BUILTIN_THEME_PALETTES,
   COMMUNITY_REGIONS,
+  createDefaultAppUpdatePreferences,
   createDefaultNotificationPreferences,
   DEFAULT_APPEARANCE_MODE,
   DEFAULT_THEME_ID,
@@ -35,6 +36,7 @@ import {
   type AmbientEffectIntensity,
   type AmbientVisualEffect,
   type AppearanceMode,
+  type AppUpdatePreferencesDto,
   type AssistantMood,
   type AvatarErrorCode,
   type CommandError,
@@ -47,6 +49,7 @@ import {
   isAmbientEffectIntensity,
   isAmbientVisualEffect,
   isAppearanceMode,
+  isAppUpdatePreferencesDto,
   isCustomThemeDefinition,
   isCustomThemeTokens,
   isNotificationPreferencesDto,
@@ -319,6 +322,7 @@ function customThemesEqual(
 
 function serializePreferencesSignature(prefs: VisualPreferencesDto): string {
   const n = prefs.notifications;
+  const u = prefs.appUpdate;
   const customSig = (prefs.customThemes ?? [])
     .map(
       (t) =>
@@ -345,6 +349,9 @@ function serializePreferencesSignature(prefs: VisualPreferencesDto): string {
     n
       ? `${n.enabled ? 1 : 0}${n.trayMinimizeHintShown ? 1 : 0}:${n.lastGreetingNoticeKey ?? ''}:${n.categories.deviceEvents ? 1 : 0}${n.categories.otaEvents ? 1 : 0}${n.categories.automationAndPower ? 1 : 0}${n.categories.careGreetings ? 1 : 0}${n.categories.trayHints ? 1 : 0}`
       : '',
+    u
+      ? `${u.autoCheckOnStartup ? 1 : 0}${u.includePrereleases ? 1 : 0}:${u.skippedVersion ?? ''}`
+      : '',
     customSig,
   ].join('|');
 }
@@ -369,6 +376,7 @@ export class ThemeStore {
   festiveEasterEggsEnabled = $state<boolean>(true);
   glassMode = $state<GlassSurfaceMode>('liquid');
   glassIntensity = $state<GlassIntensity>('balanced');
+  appUpdate = $state<AppUpdatePreferencesDto>(createDefaultAppUpdatePreferences());
   communityDefaultRegion = $state<CommunityRegion>('cn');
   customAssistantAvatar = $state<string | null>(null);
   avatarErrorCode = $state<AvatarErrorCode | null>(null);
@@ -849,6 +857,13 @@ export class ThemeStore {
       this.glassMode !== nextGlassMode || this.glassIntensity !== nextGlassIntensity;
     this.glassMode = nextGlassMode;
     this.glassIntensity = nextGlassIntensity;
+    if (isAppUpdatePreferencesDto(prefs.appUpdate)) {
+      this.appUpdate = {
+        autoCheckOnStartup: prefs.appUpdate.autoCheckOnStartup,
+        includePrereleases: prefs.appUpdate.includePrereleases,
+        skippedVersion: prefs.appUpdate.skippedVersion ?? null,
+      };
+    }
 
     this.lastAuthoritativePrefs = this.toPreferencesDto();
     this.lastAppliedPrefsSignature = incomingSig;
@@ -887,6 +902,11 @@ export class ThemeStore {
       festiveEasterEggsEnabled: this.festiveEasterEggsEnabled,
       glassMode: this.glassMode,
       glassIntensity: this.glassIntensity,
+      appUpdate: {
+        autoCheckOnStartup: this.appUpdate.autoCheckOnStartup,
+        includePrereleases: this.appUpdate.includePrereleases,
+        skippedVersion: this.appUpdate.skippedVersion,
+      },
     };
   }
 

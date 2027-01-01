@@ -39,10 +39,10 @@ export const Y_RANGE_TICKS: Readonly<Record<YRangeOption, readonly number[]>> = 
 
 export const CHART_W = 840;
 export const CHART_H = 310;
-export const PAD_L = 46;
-export const PAD_R = 12;
+export const PAD_L = 54;
+export const PAD_R = 20;
 export const PAD_T = 28;
-export const PAD_B = 22;
+export const PAD_B = 28;
 export const PLOT_W = CHART_W - PAD_L - PAD_R;
 export const PLOT_H = CHART_H - PAD_T - PAD_B;
 export const CHART_CURVE_SAMPLE_COUNT = 196;
@@ -559,7 +559,7 @@ export function renderEqChartCanvas(
     ctx.font = `${isRef ? '600' : '500'} 11px ${theme.fontMono}`;
     ctx.textAlign = 'end';
     const label = state.normalizeMode === 'relative' && db > 0 ? `+${db}` : `${db}`;
-    ctx.fillText(label, PAD_L - 7, y);
+    ctx.fillText(label, PAD_L - 12, y);
     ctx.restore();
   }
 
@@ -578,7 +578,7 @@ export function renderEqChartCanvas(
     ctx.font = `500 11px ${theme.fontMono}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'alphabetic';
-    ctx.fillText(tick.label, tick.x, CHART_H - 5);
+    ctx.fillText(tick.label, tick.x, CHART_H - 6);
     ctx.restore();
   }
 

@@ -1,0 +1,1361 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0; empty derives v<Cargo.toml version>)"
+        required: false
+        type: string
+        default: ""
+      prerelease:
+        description: "Publish as a GitHub Pre-release"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Resolve release metadata and validate versions
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          node - <<'NODE'
+          const fs = require('node:fs');
+
+          const cargoToml = fs.readFileSync('Cargo.toml', 'utf8');
+          const wsBlockMatch = cargoToml.match(/\[workspace\.package\][\s\S]*?(?=\n\[|$)/);
+          if (!wsBlockMatch) {
+            throw new Error('Cargo.toml missing [workspace.package]');
+          }
+          const cargoVerMatch = wsBlockMatch[0].match(/^\s*version\s*=\s*"([^"]+)"/m);
+          if (!cargoVerMatch) {
+            throw new Error('Cargo.toml [workspace.package] missing version');
+          }
+          const cargoVersion = cargoVerMatch[1].trim();
+
+          const eventName = process.env.EVENT_NAME || '';
+          const refName = (process.env.REF_NAME || '').trim();
+          const inputTag = (process.env.INPUT_TAG || '').trim();
+          const inputPrerelease = (process.env.INPUT_PRERELEASE || '').trim();
+
+          let tag;
+          if (eventName === 'push') {
+            tag = refName;
+          } else {
+            tag = inputTag || `v${cargoVersion}`;
+          }
+
+          if (!/^v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(tag)) {
+            throw new Error(`Invalid release tag format: "${tag}" (expected SemVer prefixed with "v")`);
+          }
+          const version = tag.slice(1);
+
+          const manifestChecks = [
+            { path: 'Cargo.toml', version: cargoVersion },
+            { path: 'package.json', version: JSON.parse(fs.readFileSync('package.json', 'utf8')).version },
+            { path: 'apps/studio/package.json', version: JSON.parse(fs.readFileSync('apps/studio/package.json', 'utf8')).version },
+            { path: 'apps/studio/src-tauri/tauri.conf.json', version: JSON.parse(fs.readFileSync('apps/studio/src-tauri/tauri.conf.json', 'utf8')).version },
+            { path: 'apps/site/package.json', version: JSON.parse(fs.readFileSync('apps/site/package.json', 'utf8')).version },
+          ];
+
+          const mismatches = manifestChecks.filter((entry) => entry.version !== version);
+          if (mismatches.length > 0) {
+            const detail = mismatches.map((m) => `  - ${m.path}: "${m.version}" != "${version}"`).join('\n');
+            throw new Error(`Release version mismatch for tag ${tag}:\n${detail}`);
+          }
+
+          const tagImpliesPrerelease = /^v0\./.test(tag) || /-(alpha|beta|rc)/i.test(tag);
+          const isPrerelease = inputPrerelease === 'true' || tagImpliesPrerelease;
+
+          const outPath = process.env.GITHUB_OUTPUT;
+          if (!outPath) {
+            throw new Error('GITHUB_OUTPUT is not set');
+          }
+          fs.appendFileSync(outPath, `tag=${tag}\nversion=${version}\nprerelease=${isPrerelease}\n`);
+          console.log(`Resolved release: tag=${tag}, version=${version}, prerelease=${isPrerelease}`);
+          NODE
+
+      - name: Install Node dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify repository governance and website build
+        run: |
+          set -euo pipefail
+          make sync
+          make check
+          make site-check
+          make site-build
+
+  build-macos:
+    needs: prepare
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-release-aarch64
+
+      - name: Install Node dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Setup Apple signing keychain and notarization credentials
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
+        run: |
+          set -euo pipefail
+          SIGNING_TMP="$(mktemp -d "${RUNNER_TEMP}/mm3a-macos-sign.XXXXXX")"
+          echo "MM3A_MACOS_SIGNING_TMP=${SIGNING_TMP}" >> "${GITHUB_ENV}"
+
+          if [ -z "${APPLE_CERTIFICATE}" ]; then
+            echo "APPLE_CERTIFICATE not configured; macOS DMG and CLI will use ad-hoc signing."
+            echo "MM3A_MACOS_CERT_IMPORTED=false" >> "${GITHUB_ENV}"
+            echo "MM3A_MACOS_NOTARY_MODE=none" >> "${GITHUB_ENV}"
+            exit 0
+          fi
+
+          echo "Importing Apple Developer signing certificate into temporary keychain..."
+          CERT_PATH="${SIGNING_TMP}/build_certificate.p12"
+          KEYCHAIN_PATH="${SIGNING_TMP}/app-signing.keychain-db"
+          KEYCHAIN_PASS="$(openssl rand -hex 24)"
+          printf '%s' "${APPLE_CERTIFICATE}" | base64 --decode > "${CERT_PATH}"
+          chmod 600 "${CERT_PATH}"
+
+          security create-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+          security set-keychain-settings -lut 21600 "${KEYCHAIN_PATH}"
+          security unlock-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+          security import "${CERT_PATH}" \
+            -P "${APPLE_CERTIFICATE_PASSWORD}" \
+            -A -t cert -f pkcs12 -k "${KEYCHAIN_PATH}"
+          security set-key-partition-list \
+            -S apple-tool:,apple: -k "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+          security list-keychains -d user -s "${KEYCHAIN_PATH}" login.keychain-db
+          rm -f "${CERT_PATH}"
+
+          {
+            echo "MM3A_MACOS_KEYCHAIN_PATH=${KEYCHAIN_PATH}"
+            echo "MM3A_MACOS_CERT_IMPORTED=true"
+          } >> "${GITHUB_ENV}"
+
+          if [ -n "${APPLE_API_ISSUER}" ] && [ -n "${APPLE_API_KEY}" ] && [ -n "${APPLE_API_KEY_BASE64}" ]; then
+            API_KEY_PATH="${SIGNING_TMP}/AuthKey_${APPLE_API_KEY}.p8"
+            printf '%s' "${APPLE_API_KEY_BASE64}" | base64 --decode > "${API_KEY_PATH}"
+            chmod 600 "${API_KEY_PATH}"
+            {
+              echo "APPLE_API_KEY_PATH=${API_KEY_PATH}"
+              echo "MM3A_MACOS_NOTARY_MODE=api-key"
+            } >> "${GITHUB_ENV}"
+            echo "Configured macOS notarization via App Store Connect API Key."
+          elif [ -n "${APPLE_ID}" ] && [ -n "${APPLE_PASSWORD}" ] && [ -n "${APPLE_TEAM_ID}" ]; then
+            echo "MM3A_MACOS_NOTARY_MODE=apple-id" >> "${GITHUB_ENV}"
+            echo "Configured macOS notarization via Apple ID app-specific password."
+          else
+            echo "MM3A_MACOS_NOTARY_MODE=none" >> "${GITHUB_ENV}"
+            echo "Signing certificate imported without notarization credentials; notarization will be skipped."
+          fi
+
+      - name: Build macOS Apple Silicon DMG
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist-release
+
+          BUILD_TMP="$(mktemp -d)"
+          trap 'rm -rf "${BUILD_TMP}"' EXIT
+          EXTRA_CONFIGS=()
+
+          if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+            echo "TAURI_SIGNING_PRIVATE_KEY configured; enabling macOS Tauri updater bundle (.app.tar.gz + .sig)."
+            MACOS_BUNDLES="dmg,app"
+          else
+            echo "TAURI_SIGNING_PRIVATE_KEY not configured; disabling Tauri updater artifacts for macOS build."
+            unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+            NO_UPDATER_CFG="${BUILD_TMP}/tauri.no-updater.json"
+            printf '%s\n' '{"bundle":{"createUpdaterArtifacts":false}}' > "${NO_UPDATER_CFG}"
+            EXTRA_CONFIGS+=(--config "${NO_UPDATER_CFG}")
+            MACOS_BUNDLES="dmg"
+          fi
+
+          if [ "${MM3A_MACOS_CERT_IMPORTED:-false}" = "true" ]; then
+            case "${MM3A_MACOS_NOTARY_MODE:-none}" in
+              api-key)
+                unset APPLE_ID APPLE_PASSWORD
+                ;;
+              apple-id)
+                unset APPLE_API_ISSUER APPLE_API_KEY APPLE_API_KEY_PATH
+                ;;
+              *)
+                unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID \
+                  APPLE_API_ISSUER APPLE_API_KEY APPLE_API_KEY_PATH
+                ;;
+            esac
+
+            pnpm --filter @mm3a/studio exec tauri build \
+              --target aarch64-apple-darwin \
+              --bundles "${MACOS_BUNDLES}" \
+              "${EXTRA_CONFIGS[@]}" \
+              --ci
+          else
+            echo "APPLE_CERTIFICATE not configured; building ad-hoc signed macOS DMG..."
+            unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY \
+              APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID \
+              APPLE_API_ISSUER APPLE_API_KEY APPLE_API_KEY_PATH
+            ADHOC_CFG="${BUILD_TMP}/tauri.adhoc.json"
+            printf '%s\n' '{"bundle":{"macOS":{"signingIdentity":"-"}}}' > "${ADHOC_CFG}"
+            pnpm --filter @mm3a/studio exec tauri build \
+              --target aarch64-apple-darwin \
+              --bundles "${MACOS_BUNDLES}" \
+              --config "${GITHUB_WORKSPACE}/apps/studio/src-tauri/tauri.macos.conf.json" \
+              --config "${ADHOC_CFG}" \
+              "${EXTRA_CONFIGS[@]}" \
+              --ci
+          fi
+
+          DMG_SRC="$(find target/aarch64-apple-darwin/release/bundle/dmg -maxdepth 1 -type f -name '*.dmg' | sort | head -n 1 || true)"
+          if [ -z "${DMG_SRC}" ] || [ ! -s "${DMG_SRC}" ]; then
+            echo "Expected macOS DMG not found under target/aarch64-apple-darwin/release/bundle/dmg" >&2
+            exit 1
+          fi
+          cp -f "${DMG_SRC}" "dist-release/MM3A-Studio-${TAG}-aarch64.dmg"
+
+          if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+            UPDATER_TAR="$(find target/aarch64-apple-darwin/release/bundle/macos -maxdepth 1 -type f -name '*.app.tar.gz' | sort | head -n 1 || true)"
+            UPDATER_SIG="${UPDATER_TAR}.sig"
+            if [ -z "${UPDATER_TAR}" ] || [ ! -s "${UPDATER_TAR}" ] || [ ! -s "${UPDATER_SIG}" ]; then
+              echo "Expected macOS updater archive (.app.tar.gz and .sig) not found under target/aarch64-apple-darwin/release/bundle/macos" >&2
+              exit 1
+            fi
+            cp -f "${UPDATER_TAR}" "dist-release/MM3A-Studio-${TAG}-aarch64.app.tar.gz"
+            cp -f "${UPDATER_SIG}" "dist-release/MM3A-Studio-${TAG}-aarch64.app.tar.gz.sig"
+          fi
+
+      - name: Build macOS CLI and daemon archive
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          set -euo pipefail
+          cargo build --release --target aarch64-apple-darwin -p mm3a-cli -p mm3a-daemon
+
+          if [ "${MM3A_MACOS_CERT_IMPORTED:-false}" = "true" ] && [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+            echo "Signing macOS CLI and daemon binaries with Developer ID..."
+            for bin_name in mm3a-cli mm3a-daemon; do
+              bin_path="target/aarch64-apple-darwin/release/${bin_name}"
+              codesign --force --options runtime --timestamp \
+                --sign "${APPLE_SIGNING_IDENTITY}" \
+                "${bin_path}"
+              codesign --verify --strict --verbose=2 "${bin_path}"
+            done
+          else
+            echo "APPLE_SIGNING_IDENTITY or certificate not configured; keeping ad-hoc macOS CLI binaries."
+          fi
+
+          tar -czf "dist-release/mm3a-cli-${TAG}-macos-aarch64.tar.gz" \
+            -C target/aarch64-apple-darwin/release \
+            mm3a-cli mm3a-daemon
+          ls -lh dist-release
+
+      - name: Clean up macOS signing keychain and temporary credentials
+        if: always()
+        run: |
+          set -euo pipefail
+          if [ -n "${MM3A_MACOS_KEYCHAIN_PATH:-}" ] && [ -f "${MM3A_MACOS_KEYCHAIN_PATH}" ]; then
+            security delete-keychain "${MM3A_MACOS_KEYCHAIN_PATH}" || true
+          fi
+          if [ -n "${MM3A_MACOS_SIGNING_TMP:-}" ] && [ -d "${MM3A_MACOS_SIGNING_TMP}" ]; then
+            rm -rf "${MM3A_MACOS_SIGNING_TMP}"
+          fi
+
+      - name: Upload macOS release artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-macos
+          path: dist-release/*
+          if-no-files-found: error
+
+  build-windows:
+    needs: prepare
+    runs-on: windows-latest
+    steps:
+      - name: Disable git core.autocrlf on Windows
+        shell: bash
+        run: git config --global core.autocrlf false
+
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-release-x64
+
+      - name: Install Node dependencies
+        shell: pwsh
+        run: pnpm install --frozen-lockfile
+
+      - name: Import Windows code-signing certificate
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_BASE64 }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_CERTIFICATE_BASE64)) {
+            Write-Host 'WINDOWS_CERTIFICATE_BASE64 not configured; Windows installers and CLI will remain unsigned.'
+            exit 0
+          }
+
+          Write-Host 'Importing Windows code-signing certificate into CurrentUser\My store...'
+          $workTmp = Join-Path $env:RUNNER_TEMP ("mm3a-win-cert-" + [System.Guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Force -Path $workTmp | Out-Null
+          try {
+            $pfxPath = Join-Path $workTmp 'cert.pfx'
+            [System.IO.File]::WriteAllBytes($pfxPath, [System.Convert]::FromBase64String($env:WINDOWS_CERTIFICATE_BASE64))
+            $securePass = ConvertTo-SecureString -String $env:WINDOWS_CERTIFICATE_PASSWORD -Force -AsPlainText
+            $imported = Import-PfxCertificate -FilePath $pfxPath -CertStoreLocation Cert:\CurrentUser\My -Password $securePass
+            "WINDOWS_CERT_THUMBPRINT=$($imported.Thumbprint)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          } finally {
+            Remove-Item -Recurse -Force -Path $workTmp -ErrorAction SilentlyContinue
+          }
+
+      - name: Build Windows x64 MSI and NSIS installers
+        shell: pwsh
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path dist-release | Out-Null
+          $workTmp = Join-Path ([System.IO.Path]::GetTempPath()) ("mm3a-win-sign-" + [System.Guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Force -Path $workTmp | Out-Null
+          try {
+            $tauriArgs = @(
+              '--filter', '@mm3a/studio', 'exec', 'tauri', 'build',
+              '--target', 'x86_64-pc-windows-msvc',
+              '--bundles', 'msi,nsis',
+              '--ci'
+            )
+
+            $hasUpdaterKey = -not [string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)
+            if (-not $hasUpdaterKey) {
+              Write-Host 'TAURI_SIGNING_PRIVATE_KEY not configured; disabling Tauri updater artifacts for Windows build.'
+              Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY -ErrorAction SilentlyContinue
+              Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD -ErrorAction SilentlyContinue
+              $noUpdaterOverlay = Join-Path $workTmp 'tauri.no-updater.json'
+              @{ bundle = @{ createUpdaterArtifacts = $false } } | ConvertTo-Json -Depth 4 | Set-Content -Path $noUpdaterOverlay -Encoding utf8
+              $tauriArgs += @('--config', $noUpdaterOverlay)
+            } else {
+              Write-Host 'TAURI_SIGNING_PRIVATE_KEY configured; enabling Windows NSIS updater signature (.sig).'
+            }
+
+            if (-not [string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_THUMBPRINT)) {
+              $signOverlay = Join-Path $workTmp 'tauri.winsign.json'
+              @{
+                bundle = @{
+                  windows = @{
+                    certificateThumbprint = $env:WINDOWS_CERT_THUMBPRINT
+                    digestAlgorithm = 'sha256'
+                    timestampUrl = 'http://timestamp.digicert.com'
+                  }
+                }
+              } | ConvertTo-Json -Depth 5 | Set-Content -Path $signOverlay -Encoding utf8
+              $tauriArgs += @('--config', $signOverlay)
+            } else {
+              Write-Host 'WINDOWS_CERTIFICATE_BASE64 not configured; building unsigned Windows installers...'
+            }
+
+            & pnpm @tauriArgs
+            if ($LASTEXITCODE -ne 0) {
+              throw "tauri build failed with exit code $LASTEXITCODE"
+            }
+
+            $msi = Get-ChildItem -Path 'target\x86_64-pc-windows-msvc\release\bundle\msi\*.msi' | Select-Object -First 1
+            $exe = Get-ChildItem -Path 'target\x86_64-pc-windows-msvc\release\bundle\nsis\*-setup.exe' | Select-Object -First 1
+            if (-not $msi) { throw 'Expected Windows .msi installer not found' }
+            if (-not $exe) { throw 'Expected Windows NSIS -setup.exe installer not found' }
+
+            Copy-Item -Force $msi.FullName ("dist-release\MM3A-Studio-$($env:TAG)-x64.msi")
+            Copy-Item -Force $exe.FullName ("dist-release\MM3A-Studio-$($env:TAG)-x64-setup.exe")
+
+            if ($hasUpdaterKey) {
+              $exeSigPath = "$($exe.FullName).sig"
+              if (-not (Test-Path -Path $exeSigPath -PathType Leaf)) {
+                throw "Expected Windows NSIS updater signature not found: $exeSigPath"
+              }
+              Copy-Item -Force $exeSigPath ("dist-release\MM3A-Studio-$($env:TAG)-x64-setup.exe.sig")
+            }
+          } finally {
+            Remove-Item -Recurse -Force -Path $workTmp -ErrorAction SilentlyContinue
+          }
+
+      - name: Build Windows CLI and daemon archive
+        shell: pwsh
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --release --target x86_64-pc-windows-msvc -p mm3a-cli -p mm3a-daemon
+          if ($LASTEXITCODE -ne 0) {
+            throw "cargo build failed with exit code $LASTEXITCODE"
+          }
+
+          $cliBin = 'target\x86_64-pc-windows-msvc\release\mm3a-cli.exe'
+          $daemonBin = 'target\x86_64-pc-windows-msvc\release\mm3a-daemon.exe'
+
+          if (-not [string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_THUMBPRINT)) {
+            $signtoolCmd = Get-Command signtool.exe -ErrorAction SilentlyContinue
+            if ($signtoolCmd) {
+              $signtool = $signtoolCmd.Source
+            } else {
+              $kitRoot = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+              $signtool = Get-ChildItem -Path $kitRoot -Filter 'signtool.exe' -Recurse -ErrorAction SilentlyContinue |
+                Where-Object { $_.FullName -match '\\x64\\signtool\.exe$' } |
+                Sort-Object FullName -Descending |
+                Select-Object -First 1 -ExpandProperty FullName
+            }
+            if (-not $signtool) {
+              throw 'signtool.exe not found in PATH or Windows Kits 10 bin directory'
+            }
+
+            Write-Host "Signing Windows CLI and daemon binaries using $signtool..."
+            foreach ($binPath in @($cliBin, $daemonBin)) {
+              & $signtool sign /sha1 $env:WINDOWS_CERT_THUMBPRINT /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $binPath
+              if ($LASTEXITCODE -ne 0) {
+                throw "signtool sign failed for $binPath with exit code $LASTEXITCODE"
+              }
+              & $signtool verify /pa /v $binPath
+              if ($LASTEXITCODE -ne 0) {
+                throw "signtool verify failed for $binPath with exit code $LASTEXITCODE"
+              }
+            }
+          } else {
+            Write-Host 'WINDOWS_CERTIFICATE_BASE64 not configured; skipping signtool signing for Windows CLI binaries.'
+          }
+
+          Compress-Archive `
+            -Path $cliBin, $daemonBin `
+            -DestinationPath ("dist-release\mm3a-cli-$($env:TAG)-windows-x64.zip") `
+            -Force
+          Get-ChildItem dist-release
+
+      - name: Clean up Windows code-signing certificate
+        if: always()
+        shell: pwsh
+        run: |
+          if (-not [string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_THUMBPRINT)) {
+            Remove-Item -Path ("Cert:\CurrentUser\My\$($env:WINDOWS_CERT_THUMBPRINT)") -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-windows
+          path: dist-release/*
+          if-no-files-found: error
+
+  build-linux:
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-release-x86_64
+
+      - name: Install Linux Tauri and bundling dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libudev-dev libhidapi-dev libdbus-1-dev \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+            librsvg2-dev libssl-dev libxdo-dev patchelf rpm file \
+            squashfs-tools desktop-file-utils
+          sudo apt-get install -y --no-install-recommends libfuse2t64 \
+            || sudo apt-get install -y --no-install-recommends libfuse2 \
+            || true
+
+      - name: Install Node dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build Linux DEB, RPM, and AppImage packages
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist-release
+
+          BUILD_TMP="$(mktemp -d)"
+          trap 'rm -rf "${BUILD_TMP}"' EXIT
+          EXTRA_CONFIGS=()
+
+          if [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+            echo "TAURI_SIGNING_PRIVATE_KEY not configured; disabling Tauri updater artifacts for Linux build."
+            unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+            NO_UPDATER_CFG="${BUILD_TMP}/tauri.no-updater.json"
+            printf '%s\n' '{"bundle":{"createUpdaterArtifacts":false}}' > "${NO_UPDATER_CFG}"
+            EXTRA_CONFIGS+=(--config "${NO_UPDATER_CFG}")
+          else
+            echo "TAURI_SIGNING_PRIVATE_KEY configured; enabling Linux AppImage updater signature (.sig)."
+          fi
+
+          pnpm --filter @mm3a/studio exec tauri build \
+            --target x86_64-unknown-linux-gnu \
+            --bundles deb,rpm,appimage \
+            "${EXTRA_CONFIGS[@]}" \
+            --ci
+
+          DEB_SRC="$(find target/x86_64-unknown-linux-gnu/release/bundle/deb -maxdepth 1 -type f -name '*.deb' | sort | head -n 1 || true)"
+          RPM_SRC="$(find target/x86_64-unknown-linux-gnu/release/bundle/rpm -maxdepth 1 -type f -name '*.rpm' | sort | head -n 1 || true)"
+          APPIMAGE_SRC="$(find target/x86_64-unknown-linux-gnu/release/bundle/appimage -maxdepth 1 -type f -name '*.AppImage' | sort | head -n 1 || true)"
+
+          if [ -z "${DEB_SRC}" ] || [ ! -s "${DEB_SRC}" ]; then
+            echo "Expected Linux .deb package not found" >&2
+            exit 1
+          fi
+          if [ -z "${RPM_SRC}" ] || [ ! -s "${RPM_SRC}" ]; then
+            echo "Expected Linux .rpm package not found" >&2
+            exit 1
+          fi
+          if [ -z "${APPIMAGE_SRC}" ] || [ ! -s "${APPIMAGE_SRC}" ]; then
+            echo "Expected Linux .AppImage package not found" >&2
+            exit 1
+          fi
+
+          cp -f "${DEB_SRC}" "dist-release/MM3A-Studio-${TAG}-amd64.deb"
+          cp -f "${RPM_SRC}" "dist-release/MM3A-Studio-${TAG}-x86_64.rpm"
+          cp -f "${APPIMAGE_SRC}" "dist-release/MM3A-Studio-${TAG}-amd64.AppImage"
+
+          if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+            APPIMAGE_SIG="${APPIMAGE_SRC}.sig"
+            if [ ! -s "${APPIMAGE_SIG}" ]; then
+              echo "Expected Linux AppImage updater signature not found: ${APPIMAGE_SIG}" >&2
+              exit 1
+            fi
+            cp -f "${APPIMAGE_SIG}" "dist-release/MM3A-Studio-${TAG}-amd64.AppImage.sig"
+          fi
+
+      - name: Build Linux CLI and daemon archive
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          cargo build --release --target x86_64-unknown-linux-gnu -p mm3a-cli -p mm3a-daemon
+          tar -czf "dist-release/mm3a-cli-${TAG}-linux-x86_64.tar.gz" \
+            -C target/x86_64-unknown-linux-gnu/release \
+            mm3a-cli mm3a-daemon
+          ls -lh dist-release
+
+      - name: Upload Linux release artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-linux
+          path: dist-release/*
+          if-no-files-found: error
+
+  build-android:
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: android-release-aarch64
+
+      - name: Configure Android SDK and NDK
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "${SDK_ROOT}" ]; then
+            echo "Android SDK directory not found: ${SDK_ROOT}" >&2
+            exit 1
+          fi
+
+          NDK_DIR="$(find "${SDK_ROOT}/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1 || true)"
+          if [ -z "${NDK_DIR}" ] || [ ! -d "${NDK_DIR}" ]; then
+            echo "Android NDK not found under ${SDK_ROOT}/ndk" >&2
+            exit 1
+          fi
+
+          BUILD_TOOLS_DIR="$(find "${SDK_ROOT}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1 || true)"
+          if [ -z "${BUILD_TOOLS_DIR}" ] || [ ! -d "${BUILD_TOOLS_DIR}" ]; then
+            echo "Android build-tools not found under ${SDK_ROOT}/build-tools" >&2
+            exit 1
+          fi
+
+          {
+            echo "ANDROID_HOME=${SDK_ROOT}"
+            echo "ANDROID_SDK_ROOT=${SDK_ROOT}"
+            echo "NDK_HOME=${NDK_DIR}"
+            echo "ANDROID_NDK_HOME=${NDK_DIR}"
+          } >> "${GITHUB_ENV}"
+          echo "${BUILD_TOOLS_DIR}" >> "${GITHUB_PATH}"
+          echo "${SDK_ROOT}/platform-tools" >> "${GITHUB_PATH}"
+
+          echo "ANDROID_HOME=${SDK_ROOT}"
+          echo "NDK_HOME=${NDK_DIR}"
+          echo "BUILD_TOOLS_DIR=${BUILD_TOOLS_DIR}"
+
+      - name: Install Node dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Sync Android USB OTG overlay and manifest permissions
+        run: |
+          set -euo pipefail
+          ANDROID_GEN_DIR="apps/studio/src-tauri/gen/android"
+          if [ ! -d "${ANDROID_GEN_DIR}" ]; then
+            pnpm --filter @mm3a/studio exec tauri android init --ci --skip-targets-install
+          fi
+
+          mkdir -p "${ANDROID_GEN_DIR}/app/src/main/res/xml"
+          mkdir -p "${ANDROID_GEN_DIR}/app/src/main/java/com/mm3a/studio"
+          cp -f packaging/android/usb_device_filter.xml \
+            "${ANDROID_GEN_DIR}/app/src/main/res/xml/usb_device_filter.xml"
+          cp -Rf packaging/android/kotlin/com/mm3a/studio/. \
+            "${ANDROID_GEN_DIR}/app/src/main/java/com/mm3a/studio/"
+
+          python3 - "${ANDROID_GEN_DIR}/app/src/main/AndroidManifest.xml" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          ANDROID_NS = "http://schemas.android.com/apk/res/android"
+          TOOLS_NS = "http://schemas.android.com/tools"
+          ET.register_namespace("android", ANDROID_NS)
+          ET.register_namespace("tools", TOOLS_NS)
+
+          manifest_path = Path(sys.argv[1])
+          tree = ET.parse(manifest_path)
+          root = tree.getroot()
+          name_attr = f"{{{ANDROID_NS}}}name"
+
+          existing_perms = {
+              el.attrib.get(name_attr)
+              for el in root.findall("uses-permission")
+          }
+          if "android.permission.RECORD_AUDIO" not in existing_perms:
+              perm = ET.Element("uses-permission", {name_attr: "android.permission.RECORD_AUDIO"})
+              root.insert(0, perm)
+              tree.write(manifest_path, encoding="utf-8", xml_declaration=True)
+              print("Added android.permission.RECORD_AUDIO to AndroidManifest.xml")
+          else:
+              print("android.permission.RECORD_AUDIO already present in AndroidManifest.xml")
+          PY
+
+      - name: Build, 16 KB page-align, and sign ARM64 release APK
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          MM3A_BUILD_TARGET: mobile
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist-release
+
+          pnpm --filter @mm3a/studio exec tauri android build \
+            --apk \
+            --target aarch64 \
+            --ci
+
+          UNSIGNED_APK="$(find apps/studio/src-tauri/gen/android/app/build/outputs/apk -type f -path '*/release/*.apk' | sort | head -n 1 || true)"
+          if [ -z "${UNSIGNED_APK}" ] || [ ! -s "${UNSIGNED_APK}" ]; then
+            echo "Expected unsigned release APK not found" >&2
+            exit 1
+          fi
+
+          if [ -z "${ANDROID_KEYSTORE_BASE64}" ] || [ -z "${ANDROID_KEYSTORE_PASSWORD}" ] || [ -z "${ANDROID_KEY_ALIAS}" ] || [ -z "${ANDROID_KEY_PASSWORD}" ]; then
+            echo "Missing required Android signing secrets (ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD)" >&2
+            exit 1
+          fi
+
+          WORK_TMP="$(mktemp -d)"
+          trap 'rm -rf "${WORK_TMP}"' EXIT
+          KEYSTORE_PATH="${WORK_TMP}/release.keystore"
+          ALIGNED_APK="${WORK_TMP}/aligned.apk"
+          SIGNED_APK="dist-release/MM3A-Studio-${TAG}-arm64-v8a.apk"
+
+          printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${KEYSTORE_PATH}"
+
+          zipalign -P 16 -f -v 4 "${UNSIGNED_APK}" "${ALIGNED_APK}"
+          zipalign -c -P 16 -v 4 "${ALIGNED_APK}"
+
+          apksigner sign \
+            --ks "${KEYSTORE_PATH}" \
+            --ks-key-alias "${ANDROID_KEY_ALIAS}" \
+            --ks-pass "env:ANDROID_KEYSTORE_PASSWORD" \
+            --key-pass "env:ANDROID_KEY_PASSWORD" \
+            --out "${SIGNED_APK}" \
+            "${ALIGNED_APK}"
+
+          apksigner verify --verbose --print-certs "${SIGNED_APK}"
+          ls -lh dist-release
+
+      - name: Upload Android release artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-android
+          path: dist-release/*
+          if-no-files-found: error
+
+  build-ios:
+    needs: prepare
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ios-release-aarch64
+
+      - name: Install Node dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build iOS ARM64 app and package IPA
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          MM3A_BUILD_TARGET: mobile
+          IOS_CERTIFICATE_BASE64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
+          IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+          IOS_PROVISION_PROFILE_BASE64: ${{ secrets.IOS_PROVISION_PROFILE_BASE64 }}
+          IOS_TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
+          IOS_EXPORT_METHOD: ${{ secrets.IOS_EXPORT_METHOD }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist-release
+
+          if [ ! -d apps/studio/src-tauri/gen/apple ]; then
+            pnpm --filter @mm3a/studio exec tauri ios init --ci --skip-targets-install
+          fi
+
+          if [ -n "${IOS_CERTIFICATE_BASE64}" ] && [ -n "${IOS_CERTIFICATE_PASSWORD}" ] && [ -n "${IOS_PROVISION_PROFILE_BASE64}" ] && [ -n "${IOS_TEAM_ID}" ]; then
+            echo "iOS signing secrets detected; archiving and exporting signed IPA..."
+            WORK_TMP="$(mktemp -d "${RUNNER_TEMP}/mm3a-ios-sign.XXXXXX")"
+            KEYCHAIN_PATH="${WORK_TMP}/ios-signing.keychain-db"
+            INSTALLED_PROFILE=""
+            cleanup_ios() {
+              if [ -f "${KEYCHAIN_PATH}" ]; then
+                security delete-keychain "${KEYCHAIN_PATH}" || true
+              fi
+              if [ -n "${INSTALLED_PROFILE}" ] && [ -f "${INSTALLED_PROFILE}" ]; then
+                rm -f "${INSTALLED_PROFILE}" || true
+              fi
+              rm -rf "${WORK_TMP}"
+            }
+            trap cleanup_ios EXIT
+
+            CERT_PATH="${WORK_TMP}/ios_cert.p12"
+            PROFILE_PATH="${WORK_TMP}/profile.mobileprovision"
+            KEYCHAIN_PASS="$(openssl rand -hex 24)"
+
+            printf '%s' "${IOS_CERTIFICATE_BASE64}" | base64 --decode > "${CERT_PATH}"
+            printf '%s' "${IOS_PROVISION_PROFILE_BASE64}" | base64 --decode > "${PROFILE_PATH}"
+            chmod 600 "${CERT_PATH}" "${PROFILE_PATH}"
+
+            security create-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+            security set-keychain-settings -lut 21600 "${KEYCHAIN_PATH}"
+            security unlock-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+            security import "${CERT_PATH}" \
+              -P "${IOS_CERTIFICATE_PASSWORD}" \
+              -A -t cert -f pkcs12 -k "${KEYCHAIN_PATH}"
+            security set-key-partition-list \
+              -S apple-tool:,apple: -k "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+            security list-keychains -d user -s "${KEYCHAIN_PATH}" login.keychain-db
+            rm -f "${CERT_PATH}"
+
+            IOS_SIGN_IDENTITY="$(security find-identity -v -p codesigning "${KEYCHAIN_PATH}" | awk -F'"' '/"/{print $2; exit}')"
+            if [ -z "${IOS_SIGN_IDENTITY}" ]; then
+              echo "No valid iOS code-signing identity found in imported .p12 certificate" >&2
+              exit 1
+            fi
+
+            PROFILE_PLIST="${WORK_TMP}/profile.plist"
+            security cms -D -i "${PROFILE_PATH}" > "${PROFILE_PLIST}"
+
+            # Xcode 15.3+/16+ deprecated ad-hoc/app-store/development in favor of release-testing/app-store-connect/debugging.
+            RAW_EXPORT_METHOD="${IOS_EXPORT_METHOD:-release-testing}"
+            case "${RAW_EXPORT_METHOD}" in
+              release-testing|app-store-connect|debugging|enterprise)
+                EXPORT_METHOD="${RAW_EXPORT_METHOD}"
+                ;;
+              ad-hoc)
+                echo "Mapping legacy IOS_EXPORT_METHOD=ad-hoc to modern Xcode value release-testing."
+                EXPORT_METHOD="release-testing"
+                ;;
+              app-store)
+                echo "Mapping legacy IOS_EXPORT_METHOD=app-store to modern Xcode value app-store-connect."
+                EXPORT_METHOD="app-store-connect"
+                ;;
+              development)
+                echo "Mapping legacy IOS_EXPORT_METHOD=development to modern Xcode value debugging."
+                EXPORT_METHOD="debugging"
+                ;;
+              *)
+                echo "Unsupported IOS_EXPORT_METHOD: ${RAW_EXPORT_METHOD} (expected release-testing, app-store-connect, debugging, or enterprise)" >&2
+                exit 1
+                ;;
+            esac
+
+            EXPORT_OPTIONS_PLIST="${WORK_TMP}/ExportOptions.plist"
+            PROFILE_META_ENV="${WORK_TMP}/profile_meta.env"
+            python3 - "${PROFILE_PLIST}" "${EXPORT_OPTIONS_PLIST}" "${PROFILE_META_ENV}" "${IOS_TEAM_ID}" "${EXPORT_METHOD}" <<'PY'
+          import plistlib
+          import shlex
+          import sys
+          from pathlib import Path
+
+          profile_plist = Path(sys.argv[1])
+          export_plist = Path(sys.argv[2])
+          meta_env = Path(sys.argv[3])
+          team_id = sys.argv[4]
+          export_method = sys.argv[5]
+
+          with profile_plist.open("rb") as f:
+              profile = plistlib.load(f)
+
+          profile_uuid = str(profile.get("UUID", "")).strip()
+          profile_name = str(profile.get("Name", "")).strip()
+          if not profile_uuid or not profile_name:
+              raise SystemExit("Provisioning profile missing UUID or Name")
+
+          app_id = str(profile.get("Entitlements", {}).get("application-identifier", "")).strip()
+          if "." in app_id:
+              bundle_id = app_id.split(".", 1)[1]
+          else:
+              bundle_id = "com.mm3a.studio"
+          if bundle_id == "*" or "*" in bundle_id:
+              bundle_id = "com.mm3a.studio"
+
+          export_options = {
+              "method": export_method,
+              "signingStyle": "manual",
+              "teamID": team_id,
+              "provisioningProfiles": {bundle_id: profile_name},
+              "stripSwiftSymbols": True,
+          }
+          with export_plist.open("wb") as f:
+              plistlib.dump(export_options, f, fmt=plistlib.FMT_XML, sort_keys=False)
+
+          meta_env.write_text(
+              f"PROFILE_UUID={shlex.quote(profile_uuid)}\n"
+              f"PROFILE_NAME={shlex.quote(profile_name)}\n"
+              f"IOS_BUNDLE_ID={shlex.quote(bundle_id)}\n",
+              encoding="utf-8",
+          )
+          PY
+
+            # shellcheck source=/dev/null
+            source "${PROFILE_META_ENV}"
+
+            PROFILES_DIR="${HOME}/Library/MobileDevice/Provisioning Profiles"
+            mkdir -p "${PROFILES_DIR}"
+            INSTALLED_PROFILE="${PROFILES_DIR}/${PROFILE_UUID}.mobileprovision"
+            cp -f "${PROFILE_PATH}" "${INSTALLED_PROFILE}"
+
+            XCODEPROJ="$(find apps/studio/src-tauri/gen/apple -maxdepth 2 -type d -name '*.xcodeproj' | sort | head -n 1 || true)"
+            if [ -z "${XCODEPROJ}" ] || [ ! -d "${XCODEPROJ}" ]; then
+              echo "Expected Xcode project not found under apps/studio/src-tauri/gen/apple" >&2
+              exit 1
+            fi
+
+            XCODE_SCHEME="$(xcodebuild -list -json -project "${XCODEPROJ}" | python3 -c '
+          import json, sys
+          schemes = json.load(sys.stdin).get("project", {}).get("schemes", [])
+          ios_schemes = [s for s in schemes if s.endswith("_iOS") or "iOS" in s]
+          selected = ios_schemes[0] if ios_schemes else (schemes[0] if schemes else "")
+          if not selected:
+              raise SystemExit("No Xcode schemes found")
+          print(selected)
+          ')"
+
+            pnpm --filter @mm3a/studio run build
+
+            ARCHIVE_PATH="${WORK_TMP}/MM3A-Studio.xcarchive"
+            EXPORT_DIR="${WORK_TMP}/export"
+            mkdir -p "${EXPORT_DIR}"
+
+            xcodebuild archive \
+              -project "${XCODEPROJ}" \
+              -scheme "${XCODE_SCHEME}" \
+              -sdk iphoneos \
+              -configuration Release \
+              -destination "generic/platform=iOS" \
+              -archivePath "${ARCHIVE_PATH}" \
+              DEVELOPMENT_TEAM="${IOS_TEAM_ID}" \
+              CODE_SIGN_STYLE=Manual \
+              CODE_SIGN_IDENTITY="${IOS_SIGN_IDENTITY}" \
+              PROVISIONING_PROFILE_SPECIFIER="${PROFILE_NAME}" \
+              PRODUCT_BUNDLE_IDENTIFIER="${IOS_BUNDLE_ID}" \
+              OTHER_CODE_SIGN_FLAGS="--keychain ${KEYCHAIN_PATH}"
+
+            xcodebuild -exportArchive \
+              -archivePath "${ARCHIVE_PATH}" \
+              -exportOptionsPlist "${EXPORT_OPTIONS_PLIST}" \
+              -exportPath "${EXPORT_DIR}"
+
+            EXPORTED_IPA="$(find "${EXPORT_DIR}" -maxdepth 2 -type f -name '*.ipa' | sort | head -n 1 || true)"
+            if [ -z "${EXPORTED_IPA}" ] || [ ! -s "${EXPORTED_IPA}" ]; then
+              echo "Expected signed IPA not found under ${EXPORT_DIR}" >&2
+              exit 1
+            fi
+
+            OUT_IPA="${GITHUB_WORKSPACE}/dist-release/MM3A-Studio-${TAG}-ios.ipa"
+            cp -f "${EXPORTED_IPA}" "${OUT_IPA}"
+            grep -q 'Payload/.*\.app/Info\.plist' < <(unzip -l "${OUT_IPA}")
+            grep -q 'Payload/.*\.app/embedded\.mobileprovision' < <(unzip -l "${OUT_IPA}")
+            ls -lh dist-release
+          else
+            if [ -n "${IOS_CERTIFICATE_BASE64}${IOS_CERTIFICATE_PASSWORD}${IOS_PROVISION_PROFILE_BASE64}${IOS_TEAM_ID}" ]; then
+              echo "Only partial iOS signing secrets are configured; falling back to unsigned IPA build."
+            else
+              echo "iOS signing secrets not configured; building unsigned iOS ARM64 IPA..."
+            fi
+
+            pnpm --filter @mm3a/studio exec tauri ios build \
+              --target aarch64 \
+              --no-sign \
+              --ci
+
+            OUT_IPA="${GITHUB_WORKSPACE}/dist-release/MM3A-Studio-${TAG}-ios-unsigned.ipa"
+            BUILT_IPA="$(find apps/studio/src-tauri/gen/apple/build -type f -name '*.ipa' | sort | head -n 1 || true)"
+
+            if [ -n "${BUILT_IPA}" ] && [ -s "${BUILT_IPA}" ]; then
+              cp -f "${BUILT_IPA}" "${OUT_IPA}"
+            else
+              APP_BUNDLE="$(find apps/studio/src-tauri/gen/apple/build -type d -name '*.app' | sort | head -n 1 || true)"
+              if [ -z "${APP_BUNDLE}" ] || [ ! -d "${APP_BUNDLE}" ]; then
+                echo "Expected iOS .app bundle not found under apps/studio/src-tauri/gen/apple/build" >&2
+                exit 1
+              fi
+              STAGE_DIR="$(mktemp -d)"
+              trap 'rm -rf "${STAGE_DIR}"' EXIT
+              mkdir -p "${STAGE_DIR}/Payload"
+              cp -a "${APP_BUNDLE}" "${STAGE_DIR}/Payload/"
+              (
+                cd "${STAGE_DIR}"
+                zip -qr "${OUT_IPA}" Payload
+              )
+            fi
+
+            if [ ! -s "${OUT_IPA}" ]; then
+              echo "Generated IPA is missing or empty: ${OUT_IPA}" >&2
+              exit 1
+            fi
+            grep -q 'Payload/.*\.app/Info\.plist' < <(unzip -l "${OUT_IPA}")
+            ls -lh dist-release
+          fi
+
+      - name: Upload iOS release artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-ios
+          path: dist-release/*
+          if-no-files-found: error
+
+  publish:
+    needs:
+      - prepare
+      - build-macos
+      - build-windows
+      - build-linux
+      - build-android
+      - build-ios
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: release-assets
+          pattern: release-*
+          merge-multiple: true
+
+      - name: Extract changelog notes and generate Tauri updater latest.json
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          python3 - "${VERSION}" "${TAG}" <<'PY'
+          import re
+          import sys
+          from pathlib import Path
+
+          version, tag = sys.argv[1], sys.argv[2]
+          changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
+          header_re = re.compile(rf"^## \[{re.escape(version)}\].*$", re.MULTILINE)
+          match = header_re.search(changelog)
+
+          if match:
+              start = match.end()
+              next_match = re.search(r"^## \[", changelog[start:], re.MULTILINE)
+              section = changelog[start : start + next_match.start()] if next_match else changelog[start:]
+              notes_body = section.strip()
+          else:
+              notes_body = f"MM3A Studio {tag} 多平台发行版构建产物。"
+
+          Path("updater-notes.txt").write_text(f"{notes_body}\n", encoding="utf-8")
+          PY
+
+          node scripts/generate_updater_manifest.mjs \
+            --version "${VERSION}" \
+            --tag "${TAG}" \
+            --assets-dir release-assets \
+            --repo "${REPO}" \
+            --notes-file updater-notes.txt \
+            --allow-empty
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          ls -lh release-assets
+          (
+            cd release-assets
+            LC_ALL=C sha256sum -- * | sort -k2 > SHA256SUMS.txt
+          )
+          cat release-assets/SHA256SUMS.txt
+
+      - name: Attest build provenance for all release assets
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: release-assets/*
+
+      - name: Render full GitHub Release notes
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          python3 - "${TAG}" "${REPO}" <<'PY'
+          import sys
+          import textwrap
+          from pathlib import Path
+
+          tag, repo = sys.argv[1], sys.argv[2]
+          notes_body = Path("updater-notes.txt").read_text(encoding="utf-8").strip()
+
+          assets_dir = Path("release-assets")
+          updater_ready = (assets_dir / "latest.json").is_file()
+          updater_status = (
+              "已签发 Ed25519 Minisign `latest.json`（支持桌面端应用内自动验签自升级）"
+              if updater_ready
+              else "未配置 `TAURI_SIGNING_PRIVATE_KEY`（桌面端应用内将自动引导前往本页手动下载）"
+          )
+          ios_signed = (assets_dir / f"MM3A-Studio-{tag}-ios.ipa").is_file()
+          ios_asset = f"MM3A-Studio-{tag}-ios.ipa" if ios_signed else f"MM3A-Studio-{tag}-ios-unsigned.ipa"
+          ios_status = (
+              "正式签名 IPA（`xcodebuild archive` + `-exportArchive`）"
+              if ios_signed
+              else "未签名 IPA（支持 AltStore / SideStore / Sideloadly / Xcode Personal Team 侧载）"
+          )
+
+          install_notes = textwrap.dedent(
+              f"""
+              ---
+
+              ### 7 组签名、自升级与构建证明状态（Signing & Updater Matrix）
+
+              | 平台 / 产物 | 分发包 | 签名与防篡改状态 |
+              | --- | --- | --- |
+              | **全端构建证明** | 全部发行包 + `latest.json` + `SHA256SUMS.txt` | **已签发 GitHub Sigstore / SLSA Build Provenance** |
+              | **桌面应用自升级** | `latest.json` + `.app.tar.gz.sig` / `-setup.exe.sig` / `.AppImage.sig` | {updater_status} |
+              | **Android** | `MM3A-Studio-{tag}-arm64-v8a.apk` | **正式发布签名**（4096-bit RSA PKCS12 + 16 KB ELF 页对齐 + `apksigner verify`） |
+              | **macOS** | `MM3A-Studio-{tag}-aarch64.dmg` / `mm3a-cli-{tag}-macos-aarch64.tar.gz` | 条件自动签名（已配 Developer ID 时自动签名/公证；未配证书时为 Ad-hoc） |
+              | **Windows** | `MM3A-Studio-{tag}-x64.msi` / `x64-setup.exe` / `mm3a-cli-{tag}-windows-x64.zip` | 条件自动签名（已配 Authenticode 证书时 `signtool` SHA-256 加签；未配时无签） |
+              | **Linux** | `.deb` / `.rpm` / `.AppImage` / `mm3a-cli-{tag}-linux-x86_64.tar.gz` | GitHub Sigstore / SLSA 构建证明 + `SHA256SUMS.txt` |
+              | **iOS** | `{ios_asset}` | {ios_status} |
+
+              ### 验证下载包（Verify Integrity & Provenance）
+
+              使用 [GitHub CLI (`gh`)](https://cli.github.com/) 可对本页任意发行包或 `SHA256SUMS.txt` 进行零信任 Sigstore / SLSA 来源验证：
+
+              ```bash
+              gh attestation verify <downloaded-file> -R {repo}
+              ```
+
+              同时可校验 `SHA256SUMS.txt`：
+              - macOS：`shasum -a 256 -c SHA256SUMS.txt`
+              - Linux：`sha256sum -c SHA256SUMS.txt`
+
+              ### 安装与平台说明（Installation Notes）
+
+              - **Android（`MM3A-Studio-{tag}-arm64-v8a.apk`）**：已使用正式发布密钥签名并通过 16 KB 页对齐校验，支持 BLE 与 USB-C OTG 双通道。
+              - **macOS（`MM3A-Studio-{tag}-aarch64.dmg`）**：若为 Ad-hoc 签名首次打开触发 Gatekeeper 提示，可执行 `xattr -cr "/Applications/MM3A Studio.app"` 后启动。
+              - **Windows（`MM3A-Studio-{tag}-x64.msi` / `MM3A-Studio-{tag}-x64-setup.exe`）**：未配置代码签名证书时 Windows SmartScreen 可能提示未知发布者，建议先用 `gh attestation verify` 验签后再点击「更多信息 → 仍要运行」。
+              - **Linux（`.deb` / `.rpm` / `.AppImage`）**：`.deb` 与 `.rpm` 自动安装并重载免 Root USB 规则（`35d8:012e`）；便携版 `.AppImage` 用户可运行 `packaging/linux/install-udev.sh` 完成授权。
+              - **iOS（`{ios_asset}`）**：纯 BLE GATT（零 MFi）；详细验签与全端证书接入指南见 [`docs/RELEASE_SIGNING.md`](https://github.com/{repo}/blob/{tag}/docs/RELEASE_SIGNING.md)。
+              """
+          ).strip()
+
+          Path("release-notes.md").write_text(
+              f"{notes_body}\n\n{install_notes}\n",
+              encoding="utf-8",
+          )
+          PY
+          cat release-notes.md
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: MM3A Studio ${{ needs.prepare.outputs.tag }}
+          prerelease: ${{ needs.prepare.outputs.prerelease == 'true' }}
+          body_path: release-notes.md
+          files: release-assets/*
+          fail_on_unmatched_files: true
+
+      - name: Upload release checksums artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-checksums
+          path: release-assets/SHA256SUMS.txt
+          if-no-files-found: error
+
+  update-homebrew-tap:
+    needs:
+      - prepare
+      - publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Download release checksums artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: release-checksums
+          path: release-checksums
+
+      - name: Render Homebrew tap files
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          SOURCE_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          node scripts/render_homebrew_tap.mjs \
+            --version "${VERSION}" \
+            --checksums release-checksums/SHA256SUMS.txt \
+            --out-dir homebrew-tap-rendered \
+            --repo "${SOURCE_REPO}"
+          node scripts/render_homebrew_tap.mjs \
+            --version "${VERSION}" \
+            --checksums release-checksums/SHA256SUMS.txt \
+            --out-dir homebrew-tap-rendered \
+            --repo "${SOURCE_REPO}" \
+            --check
+
+      - name: Upload rendered Homebrew tap artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: homebrew-tap-${{ needs.prepare.outputs.tag }}
+          path: homebrew-tap-rendered
+          if-no-files-found: error
+
+      - name: Sync rendered files to awsl1414/homebrew-tap
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAP_REPO: awsl1414/homebrew-tap
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ -z "${HOMEBREW_TAP_TOKEN}" ]; then
+            echo "HOMEBREW_TAP_TOKEN secret is not configured; skipping automatic push to ${TAP_REPO}."
+            echo "Download the 'homebrew-tap-${TAG}' workflow artifact to update ${TAP_REPO} manually."
+            if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+              {
+                echo "### Homebrew Tap Sync Skipped"
+                echo ""
+                echo "- \`HOMEBREW_TAP_TOKEN\` is not configured in repository secrets."
+                echo "- Rendered tap files were uploaded as workflow artifact \`homebrew-tap-${TAG}\`."
+              } >> "${GITHUB_STEP_SUMMARY}"
+            fi
+            exit 0
+          fi
+
+          WORK_TMP="$(mktemp -d)"
+          trap 'rm -rf "${WORK_TMP}"' EXIT
+          TAP_DIR="${WORK_TMP}/homebrew-tap"
+          AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${HOMEBREW_TAP_TOKEN}" | base64 | tr -d '\n')"
+
+          git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" \
+            clone "https://github.com/${TAP_REPO}.git" "${TAP_DIR}"
+
+          mkdir -p "${TAP_DIR}/Casks" "${TAP_DIR}/Formula"
+          cp -f homebrew-tap-rendered/Casks/mm3a-studio.rb "${TAP_DIR}/Casks/mm3a-studio.rb"
+          cp -f homebrew-tap-rendered/Formula/mm3a-cli.rb "${TAP_DIR}/Formula/mm3a-cli.rb"
+          cp -f homebrew-tap-rendered/README.md "${TAP_DIR}/README.md"
+
+          cd "${TAP_DIR}"
+          if [ -z "$(git status --porcelain -- Casks/mm3a-studio.rb Formula/mm3a-cli.rb README.md)" ]; then
+            echo "${TAP_REPO} is already up to date for ${TAG}."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/mm3a-studio.rb Formula/mm3a-cli.rb README.md
+          git commit -m "chore(release): update mm3a-studio & mm3a-cli to ${TAG}"
+          git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" \
+            push origin HEAD

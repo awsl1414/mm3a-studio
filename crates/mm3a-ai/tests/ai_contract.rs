@@ -939,6 +939,7 @@ async fn local_mock_http_all_four_protocols_and_model_discovery_end_to_end() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn secret_key_zeroize_and_https_transport_enforcement() {
     use mm3a_ai::{is_loopback_base_url, validate_remote_transport_security};
     use zeroize::{Zeroize, ZeroizeOnDrop};
@@ -962,22 +963,38 @@ fn secret_key_zeroize_and_https_transport_enforcement() {
     assert!(!is_loopback_base_url("http://localhost@evil.com/v1"));
     assert!(!is_loopback_base_url("http://localhost.evil.com/v1"));
 
-    // 2. 携带非空 API Key 时，非本地回环强制 https://
-    assert!(validate_remote_transport_security("https://api.openai.com/v1", true).is_ok());
-    assert!(validate_remote_transport_security("http://127.0.0.1:11434/v1", true).is_ok());
-    assert!(validate_remote_transport_security("http://localhost:11434/v1", true).is_ok());
-    assert!(validate_remote_transport_security("http://[::1]:11434/v1", true).is_ok());
-    // 无密钥的局域网本地推理服务允许 http://
-    assert!(validate_remote_transport_security("http://192.168.1.50:11434/v1", false).is_ok());
-
-    for insecure in [
-        "http://api.openai.com/v1",
+    // 2. 允许 http://（含局域网与自定义中转）及 https://，但仍严格拦截非法协议、userinfo 与查询参数密钥泄漏
+    for allowed in [
+        "https://api.openai.com/v1",
+        "http://127.0.0.1:11434/v1",
+        "http://localhost:11434/v1",
+        "http://[::1]:11434/v1",
+        "http://192.168.255.155:11434/v1",
+        "http://10.0.0.2:8080/v1",
+        "http://172.16.1.1:8000/v1",
+        "http://server.local:11434/v1",
         "http://relay.example.com:8080/v1",
-        "http://localhost@evil.com/v1",
-        "http://localhost.evil.com/v1",
     ] {
-        let err = validate_remote_transport_security(insecure, true)
-            .expect_err("non-loopback http with api key must fail");
+        assert!(
+            validate_remote_transport_security(allowed, true).is_ok(),
+            "http/https AI endpoint must be allowed: {allowed}"
+        );
+        assert!(
+            validate_remote_transport_security(allowed, false).is_ok(),
+            "http/https AI endpoint without key must be allowed: {allowed}"
+        );
+    }
+
+    for unsafe_url in [
+        "ftp://relay.example.com/v1",
+        "file:///etc/passwd",
+        "http://localhost@evil.com/v1",
+        "https://user:pass@api.openai.com/v1",
+        "http://192.168.1.50:8080/v1?key=sk-leak",
+        "https://api.example.com/v1?api_key=sk-leak",
+    ] {
+        let err = validate_remote_transport_security(unsafe_url, true)
+            .expect_err("unsafe scheme, userinfo, or query-string api key must fail");
         assert!(
             matches!(
                 err,
@@ -986,11 +1003,11 @@ fn secret_key_zeroize_and_https_transport_enforcement() {
                     ..
                 }
             ),
-            "unexpected error for {insecure}: {err:?}"
+            "unexpected error for {unsafe_url}: {err:?}"
         );
     }
 
-    // 3. 通过 Orchestrator 保存带密钥的明文 http:// 非本机配置必被拦截
+    // 3. 通过 Orchestrator 保存带 userinfo 的配置必被拦截，而合法 http://（含局域网）配置可直接保存
     let orch = AiOrchestrator::default();
     for bad_userinfo in [
         "https://user:pass@api.openai.com/v1",
@@ -1023,27 +1040,42 @@ fn secret_key_zeroize_and_https_transport_enforcement() {
         );
     }
 
-    let save_err = orch
+    let lan_status = orch
         .upsert_profile(UpsertAiProfileRequest {
             id: None,
-            name: "Insecure Relay".to_owned(),
+            name: "LAN HTTP Gateway".to_owned(),
             provider_kind: AiProviderKind::OpenAiChatCompletions,
-            base_url: "http://relay.example.com/v1".to_owned(),
-            model: "gpt-4o-mini".to_owned(),
-            available_models: vec!["gpt-4o-mini".to_owned()],
+            base_url: "http://192.168.255.155:8080/v1".to_owned(),
+            model: "qwen2.5:14b".to_owned(),
+            available_models: vec!["qwen2.5:14b".to_owned()],
             timeout_ms: DEFAULT_AI_TIMEOUT_MS,
-            api_key: Some("sk-must-not-go-over-plaintext-http".to_owned()),
+            api_key: Some("sk-lan-gateway-test-1234".to_owned()),
             clear_api_key: false,
             set_active: true,
         })
-        .expect_err("saving plaintext http profile with api key must fail");
-    assert!(matches!(
-        save_err,
-        AiError::InvalidConfig {
-            field: "base_url",
-            ..
-        }
-    ));
+        .expect("saving http LAN gateway profile with api key must succeed");
+    assert_eq!(lan_status.profiles.len(), 1);
+    assert_eq!(
+        lan_status.profiles[0].base_url,
+        "http://192.168.255.155:8080/v1"
+    );
+    assert!(lan_status.profiles[0].has_api_key);
+
+    let custom_http_status = orch
+        .upsert_profile(UpsertAiProfileRequest {
+            id: None,
+            name: "Custom HTTP Relay".to_owned(),
+            provider_kind: AiProviderKind::OpenAiChatCompletions,
+            base_url: "http://relay.example.com:8080/v1".to_owned(),
+            model: "gpt-4o-mini".to_owned(),
+            available_models: vec!["gpt-4o-mini".to_owned()],
+            timeout_ms: DEFAULT_AI_TIMEOUT_MS,
+            api_key: Some("sk-custom-http-relay-5678".to_owned()),
+            clear_api_key: false,
+            set_active: false,
+        })
+        .expect("saving custom http relay profile with api key must succeed");
+    assert_eq!(custom_http_status.profiles.len(), 2);
 }
 
 #[cfg(feature = "client")]
@@ -1114,5 +1146,262 @@ async fn remote_http_client_blocks_redirects_to_prevent_auth_header_leak() {
         trap_hits.load(Ordering::SeqCst),
         0,
         "redirect target must receive 0 requests so Authorization header is never leaked"
+    );
+}
+
+#[test]
+fn reasoning_budget_exhaustion_produces_actionable_chinese_diagnostic_across_all_four_protocols() {
+    // 1. OpenAI Chat Completions: finish_reason="length" + content="" + reasoning_content="..."
+    let openai_chat_exhausted = serde_json::json!({
+        "model": "hy4.1-flash-free",
+        "choices": [{
+            "finish_reason": "length",
+            "message": {
+                "role": "assistant",
+                "content": "",
+                "reasoning_content": "先分析用户对 200Hz 清晰度的声学需求..."
+            }
+        }]
+    });
+    let err = parse_openai_chat_content(&openai_chat_exhausted)
+        .expect_err("thinking budget exhaustion must fail with clear diagnostic");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("模型思考过程耗尽输出预算"),
+        "expected reasoning exhaustion diagnostic, got: {msg}"
+    );
+    assert!(
+        !msg.contains("返回空内容"),
+        "must not report generic empty-content error: {msg}"
+    );
+
+    // 2. OpenAI Responses API: status="incomplete" + max_output_tokens + reasoning item
+    let openai_responses_exhausted = serde_json::json!({
+        "model": "o3-mini",
+        "status": "incomplete",
+        "incomplete_details": { "reason": "max_output_tokens" },
+        "output": [
+            { "type": "reasoning", "summary": [] }
+        ]
+    });
+    let err = parse_openai_responses_content(&openai_responses_exhausted)
+        .expect_err("responses reasoning exhaustion must fail cleanly");
+    assert!(
+        err.to_string().contains("模型思考过程耗尽输出预算"),
+        "unexpected responses error: {err}"
+    );
+
+    // 3. Anthropic Messages: stop_reason="max_tokens" + thinking block only
+    let anthropic_exhausted = serde_json::json!({
+        "model": "claude-sonnet-4-5",
+        "stop_reason": "max_tokens",
+        "content": [
+            { "type": "thinking", "thinking": "Evaluating PEQ bands..." }
+        ]
+    });
+    let err = parse_anthropic_messages_content(&anthropic_exhausted)
+        .expect_err("anthropic thinking exhaustion must fail cleanly");
+    assert!(
+        err.to_string().contains("模型思考过程耗尽输出预算"),
+        "unexpected anthropic error: {err}"
+    );
+
+    // 4. Google Gemini: finishReason="MAX_TOKENS" + thought part only
+    let gemini_exhausted = serde_json::json!({
+        "modelVersion": "models/gemini-2.5-flash",
+        "candidates": [{
+            "finishReason": "MAX_TOKENS",
+            "content": {
+                "parts": [
+                    { "thought": true, "text": "Analyzing room modes..." }
+                ]
+            }
+        }],
+        "usageMetadata": { "thoughtsTokenCount": 256 }
+    });
+    let err = parse_google_gemini_content(&gemini_exhausted)
+        .expect_err("gemini thinking exhaustion must fail cleanly");
+    assert!(
+        err.to_string().contains("模型思考过程耗尽输出预算"),
+        "unexpected gemini error: {err}"
+    );
+}
+
+#[cfg(feature = "client")]
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn reasoning_model_test_connection_succeeds_and_suggest_peq_reports_budget_exhaustion() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    async fn spawn_multi_shot_json_server(
+        responses: Vec<String>,
+    ) -> (String, tokio::task::JoinHandle<Vec<String>>) {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind multi-shot mock server");
+        let addr = listener.local_addr().expect("mock local addr");
+        let handle = tokio::spawn(async move {
+            let mut captured = Vec::with_capacity(responses.len());
+            for body in responses {
+                let (mut socket, _) = listener.accept().await.expect("accept mock request");
+                let mut raw = Vec::new();
+                let mut chunk = [0_u8; 4096];
+                let mut expected_total: Option<usize> = None;
+                loop {
+                    let n = socket.read(&mut chunk).await.expect("read mock request");
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&chunk[..n]);
+                    if expected_total.is_none()
+                        && let Some(header_end) = raw.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        let header_str = String::from_utf8_lossy(&raw[..header_end]);
+                        let content_len = header_str
+                            .lines()
+                            .find_map(|line| {
+                                let (k, v) = line.split_once(':')?;
+                                k.eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse::<usize>().ok())
+                                    .flatten()
+                            })
+                            .unwrap_or(0);
+                        expected_total = Some(header_end + 4 + content_len);
+                    }
+                    if expected_total.is_some_and(|total| raw.len() >= total) {
+                        break;
+                    }
+                }
+                captured.push(String::from_utf8_lossy(&raw).into_owned());
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                socket
+                    .write_all(resp.as_bytes())
+                    .await
+                    .expect("write mock response");
+            }
+            captured
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    let exhausted_body = serde_json::json!({
+        "model": "hy4.1-flash-free",
+        "choices": [{
+            "finish_reason": "length",
+            "message": {
+                "role": "assistant",
+                "content": "",
+                "reasoning_content": "Thinking about how to answer ping concisely..."
+            }
+        }]
+    })
+    .to_string();
+
+    // 1. 首次 256 token 耗尽于思考过程，自动以 1024 重试并连通成功
+    let ok_retry_body = serde_json::json!({
+        "model": "hy4.1-flash-free",
+        "choices": [{
+            "finish_reason": "stop",
+            "message": {
+                "role": "assistant",
+                "content": "{\"ok\":true}",
+                "reasoning_content": "Done thinking."
+            }
+        }]
+    })
+    .to_string();
+    let (base1, handle1) =
+        spawn_multi_shot_json_server(vec![exhausted_body.clone(), ok_retry_body]).await;
+    let orch = AiOrchestrator::default();
+    let (conn1, _) = orch
+        .test_connection_with(Some(&TestAiConnectionRequest {
+            profile_id: None,
+            draft: Some(AiProfileDraft {
+                provider_kind: AiProviderKind::OpenAiChatCompletions,
+                base_url: format!("{base1}/v1"),
+                model: "hy4.1-flash-free".to_owned(),
+                timeout_ms: DEFAULT_AI_TIMEOUT_MS,
+                api_key: Some("sk-thinking-test-1111".to_owned()),
+                inherit_key_from_profile_id: None,
+            }),
+        }))
+        .await
+        .expect("thinking model connection test must succeed after 1024 retry");
+    assert!(conn1.ok);
+    assert_eq!(conn1.model_echo.as_deref(), Some("hy4.1-flash-free"));
+    let reqs1 = handle1.await.expect("join server 1");
+    assert_eq!(reqs1.len(), 2);
+    assert!(
+        reqs1[0].contains("\"max_tokens\":256"),
+        "first probe must use max_tokens=256: {}",
+        reqs1[0]
+    );
+    assert!(
+        reqs1[1].contains("\"max_tokens\":1024"),
+        "retry probe must use max_tokens=1024: {}",
+        reqs1[1]
+    );
+
+    // 2. 即使 1024 重试仍耗尽于思考过程，HTTP 200 有效推理响应仍应视为连通通过并回显模型名
+    let (base2, handle2) =
+        spawn_multi_shot_json_server(vec![exhausted_body.clone(), exhausted_body.clone()]).await;
+    let (conn2, _) = orch
+        .test_connection_with(Some(&TestAiConnectionRequest {
+            profile_id: None,
+            draft: Some(AiProfileDraft {
+                provider_kind: AiProviderKind::OpenAiChatCompletions,
+                base_url: format!("{base2}/v1"),
+                model: "hy4.1-flash-free".to_owned(),
+                timeout_ms: DEFAULT_AI_TIMEOUT_MS,
+                api_key: Some("sk-thinking-test-2222".to_owned()),
+                inherit_key_from_profile_id: None,
+            }),
+        }))
+        .await
+        .expect("heavy thinking model returning HTTP 200 reasoning must pass connection test");
+    assert!(conn2.ok);
+    assert_eq!(conn2.model_echo.as_deref(), Some("hy4.1-flash-free"));
+    assert!(conn2.message.contains("思考型模型"));
+    let _ = handle2.await.expect("join server 2");
+
+    // 3. suggest_peq（禁用本地回退）应发送 max_tokens=4096 并在思考耗尽时精准返回清晰错误
+    let (base3, handle3) = spawn_multi_shot_json_server(vec![exhausted_body]).await;
+    let orch_peq = AiOrchestrator::default();
+    orch_peq
+        .upsert_profile(UpsertAiProfileRequest {
+            id: Some("thinking-chat".to_owned()),
+            name: "Thinking Chat".to_owned(),
+            provider_kind: AiProviderKind::OpenAiChatCompletions,
+            base_url: format!("{base3}/v1"),
+            model: "hy4.1-flash-free".to_owned(),
+            available_models: vec!["hy4.1-flash-free".to_owned()],
+            timeout_ms: DEFAULT_AI_TIMEOUT_MS,
+            api_key: Some("sk-thinking-test-3333".to_owned()),
+            clear_api_key: false,
+            set_active: true,
+        })
+        .expect("upsert thinking profile");
+    let peq_err = orch_peq
+        .suggest_peq(&AiPeqRequest {
+            prompt: "让低频更紧致，人声稍微靠前".to_owned(),
+            context: AiAcousticContext::default(),
+            allow_fallback: false,
+        })
+        .await
+        .expect_err("suggest_peq must surface reasoning exhaustion error");
+    assert!(
+        matches!(peq_err, AiError::ProtocolDecode { ref message } if message.contains("模型思考过程耗尽输出预算")),
+        "expected ProtocolDecode with reasoning budget diagnostic, got {peq_err:?}"
+    );
+    let reqs3 = handle3.await.expect("join server 3");
+    assert!(
+        reqs3[0].contains("\"max_tokens\":4096"),
+        "suggest_peq must use max_tokens=4096: {}",
+        reqs3[0]
     );
 }

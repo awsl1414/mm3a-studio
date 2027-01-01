@@ -293,7 +293,7 @@ export class DevLabController {
     } else if (preset === 'v2-full-18') {
       engine.applyScenario({ track: 'V2Full', online: true, peqBandCount: 18 });
     } else {
-      engine.applyScenario({ track: 'V2Debug', online: true, peqBandCount: 8 });
+      engine.applyScenario({ track: 'V2Debug', online: true, peqBandCount: 18 });
     }
     this.statusLine = `轨道已切换：${preset}`;
   }

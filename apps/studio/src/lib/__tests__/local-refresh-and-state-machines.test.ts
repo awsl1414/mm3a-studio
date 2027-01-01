@@ -232,37 +232,67 @@ describe('局部刷新隔离、幂等 DOM/存储守卫与全栈状态机并发�
     store.destroy();
   });
 
-  it('DeviceStore.setInputSource 瞬时失败继续排空最新排队输入源，致命断连则丢弃队列', async () => {
-    const base = new MockStudioTransport('V2Full');
-    const attempted: string[] = [];
-    let rejectFirst!: (err: unknown) => void;
+  it('DeviceStore.setInputSource 瞬时 ble_timeout 继续排空最新排队输入源，真实断连则干净收尾丢弃队列', async () => {
+    vi.useFakeTimers();
+    try {
+      const base = new MockStudioTransport('V2Full');
+      const attempted: string[] = [];
+      let rejectFirst!: (err: unknown) => void;
+      let rejectDisconnect!: (err: unknown) => void;
 
-    const flakyTransport = Object.create(base) as StudioTransport;
-    flakyTransport.setInputSource = (src) => {
-      attempted.push(src);
-      if (attempted.length === 1) {
-        return new Promise<StudioSnapshotDto>((_, reject) => {
-          rejectFirst = reject;
-        });
-      }
-      return base.setInputSource(src);
-    };
+      const flakyTransport = Object.create(base) as StudioTransport;
+      flakyTransport.setInputSource = (src) => {
+        attempted.push(src);
+        if (attempted.length === 1) {
+          return new Promise<StudioSnapshotDto>((_, reject) => {
+            rejectFirst = reject;
+          });
+        }
+        if (attempted.length === 3) {
+          return new Promise<StudioSnapshotDto>((_, reject) => {
+            rejectDisconnect = reject;
+          });
+        }
+        return base.setInputSource(src);
+      };
 
-    const store = new DeviceStore({ transport: flakyTransport, logs: new LogsStore() });
-    await store.init();
+      const store = new DeviceStore({ transport: flakyTransport, logs: new LogsStore() });
+      await store.init();
 
-    const p1 = store.setInputSource('Aux');
-    const p2 = store.setInputSource('Optical');
-    rejectFirst({
-      code: 'TRANSPORT_IO',
-      message: 'Transient HID timeout',
-      recoverable: true,
-    });
-    await Promise.all([p1, p2]);
+      // 1. 首跳 Aux 发出后在途改选 Optical；Aux 命中瞬时 ble_timeout 且仍在线时继续排空 Optical。
+      const p1 = store.setInputSource('Aux');
+      await vi.advanceTimersByTimeAsync(120);
+      const p2 = store.setInputSource('Optical');
+      rejectFirst({
+        code: 'TRANSPORT_IO',
+        message: 'Transient BLE timeout',
+        recoverable: true,
+        details: { reason: 'ble_timeout' },
+      });
+      await Promise.all([p1, p2]);
 
-    expect(attempted).toEqual(['Aux', 'Optical']);
-    expect(store.snapshot.inputSource).toBe('Optical');
-    store.destroy();
+      expect(attempted).toEqual(['Aux', 'Optical']);
+      expect(store.snapshot.inputSource).toBe('Optical');
+
+      // 2. 在途遇到真实断连（非 ble_timeout 的 TRANSPORT_IO）：立即丢弃后续排队 Coax，严禁盲发。
+      const p3 = store.setInputSource('Aux');
+      await vi.advanceTimersByTimeAsync(120);
+      const p4 = store.setInputSource('Coax');
+      rejectDisconnect({
+        code: 'TRANSPORT_IO',
+        message: 'BLE peripheral disconnected',
+        recoverable: true,
+        details: { reason: 'transport_io' },
+      });
+      await Promise.all([p3, p4]);
+
+      expect(attempted).toEqual(['Aux', 'Optical', 'Aux']);
+      expect(store.pendingInputSource).toBeNull();
+      expect(store.inputSwitchBusy).toBe(false);
+      store.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('DeviceStore 断连与切轨清理全部乐观态并通知 EqWorkbenchStore 清理跨设备预览与 A/B 态', async () => {

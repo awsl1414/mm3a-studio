@@ -4,7 +4,12 @@
  * - 浏览器端按需静默探测 GitHub Releases API，若存在已发布版本则自动水合真实版本号、资产直链、体积与发布日期；
  * - 若离线、404 或限流，则静默保留静态占位清单，绝不阻塞页面或产生控制台报错。
  */
-import { RELEASES_ALL_URL, RELEASES_API_URL, RELEASES_URL } from './site-data';
+import {
+  RELEASES_ALL_URL,
+  RELEASES_API_URL,
+  RELEASES_LIST_API_URL,
+  RELEASES_URL,
+} from './site-data';
 
 export type ReleaseAssetSlotId =
   'macos' | 'android' | 'ios' | 'windows' | 'linux' | 'cli' | 'checksums';
@@ -37,6 +42,8 @@ interface GithubReleasePayload {
   tag_name?: string;
   published_at?: string;
   html_url?: string;
+  draft?: boolean;
+  prerelease?: boolean;
   assets?: GithubReleaseAsset[];
 }
 
@@ -167,7 +174,10 @@ export function hydrateReleaseManifestFromPayload(
       android: pick('android', (n) => n.endsWith('.apk')),
       ios: pick('ios', (n) => n.endsWith('.ipa')),
       windows: pick('windows', (n) => n.endsWith('.msi') || n.endsWith('.exe')),
-      linux: pick('linux', (n) => n.endsWith('.appimage') || n.endsWith('.deb')),
+      linux: pick(
+        'linux',
+        (n) => n.endsWith('.appimage') || n.endsWith('.deb') || n.endsWith('.rpm'),
+      ),
       cli: pick('cli', (n) => n.includes('cli') && (n.endsWith('.tar.gz') || n.endsWith('.zip'))),
       checksums: pick('checksums', (n) => n.includes('sha256') && n.endsWith('.txt')),
     },
@@ -177,21 +187,39 @@ export function hydrateReleaseManifestFromPayload(
 export async function fetchLatestReleaseManifest(
   signal?: AbortSignal,
 ): Promise<ReleaseManifestState | null> {
+  const headers = {
+    Accept: 'application/vnd.github+json',
+  };
+
   try {
-    const response = await fetch(RELEASES_API_URL, {
-      headers: {
-        Accept: 'application/vnd.github+json',
-      },
-      signal,
-    });
-    if (!response.ok) {
+    const response = await fetch(RELEASES_API_URL, { headers, signal });
+    if (response.ok) {
+      const payload = (await response.json()) as GithubReleasePayload;
+      if (payload && typeof payload === 'object' && !payload.draft && payload.tag_name) {
+        return hydrateReleaseManifestFromPayload(payload);
+      }
+    }
+
+    // 仅存在 Pre-release 时 /releases/latest 返回 404，自动回退拉取最新非草稿发行版。
+    const listResponse = await fetch(RELEASES_LIST_API_URL, { headers, signal });
+    if (!listResponse.ok) {
       return null;
     }
-    const payload = (await response.json()) as GithubReleasePayload;
-    if (!payload || typeof payload !== 'object' || !payload.tag_name) {
+    const list = (await listResponse.json()) as unknown;
+    if (!Array.isArray(list)) {
       return null;
     }
-    return hydrateReleaseManifestFromPayload(payload);
+    const latest = list.find(
+      (item): item is GithubReleasePayload =>
+        Boolean(item) &&
+        typeof item === 'object' &&
+        !(item as GithubReleasePayload).draft &&
+        Boolean((item as GithubReleasePayload).tag_name),
+    );
+    if (!latest) {
+      return null;
+    }
+    return hydrateReleaseManifestFromPayload(latest);
   } catch {
     return null;
   }

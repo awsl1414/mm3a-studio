@@ -56,7 +56,7 @@ pub enum CoreError {
     )]
     FlashWearGuardBlocked { reason: &'static str },
 
-    #[error("功能 `{feature}` 需要固件轨道 {required:?}（当前轨道：{current:?}）")]
+    #[error("{}", format_unsupported_by_firmware_track(feature, *required, *current))]
     UnsupportedByFirmwareTrack {
         feature: &'static str,
         required: FirmwareTrack,
@@ -68,6 +68,18 @@ pub enum CoreError {
 
     #[error("PEQ 频段集合校验失败：{reason}")]
     InvalidPeqBands { reason: String },
+}
+
+fn format_unsupported_by_firmware_track(
+    feature: &str,
+    required: FirmwareTrack,
+    current: FirmwareTrack,
+) -> String {
+    if feature == "hid_debug_only" {
+        return "免拆调试功能（HID 0x3E / ACM8625S I2C）需要 USB-C 有线连接，纯蓝牙模式下不可用"
+            .to_owned();
+    }
+    format!("功能 `{feature}` 需要固件轨道 {required:?}（当前轨道：{current:?}）")
 }
 
 impl CoreError {

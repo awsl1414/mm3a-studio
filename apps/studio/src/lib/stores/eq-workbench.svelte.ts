@@ -113,7 +113,7 @@ function clampFreqHz(freq: number): number {
 function clampQ(q: number): number {
   if (!Number.isFinite(q)) return 1.0;
   const clamped = Math.max(PEQ_LIMITS.Q_MIN, Math.min(PEQ_LIMITS.Q_MAX, q));
-  return Math.round(clamped * 100) / 100;
+  return Math.round(clamped * 1000) / 1000;
 }
 
 function clampGainDb(gain: number): number {
@@ -297,6 +297,7 @@ export class EqWorkbenchStore {
 
   private hasSyncedOnce = false;
   private abDraftBackup: { preGainDb: number; bands: WorkspacePeqBand[] } | null = null;
+  private prePreviewDraft: HistorySnapshot | null = null;
   private catalogFetchPromise: Promise<void> | null = null;
   private officialCatalogLoadedAt: number | null = null;
   private attachedTransport: StudioTransport | null = null;
@@ -590,6 +591,7 @@ export class EqWorkbenchStore {
     this.activeCuratedPresetId = null;
     this.previewSourceLabel = null;
     this.previewSourceMeta = null;
+    this.prePreviewDraft = null;
     this.globalBypass = false;
     return true;
   }
@@ -809,6 +811,7 @@ export class EqWorkbenchStore {
     this.selectedBandIndex = 0;
     this.previewSourceLabel = null;
     this.previewSourceMeta = null;
+    this.prePreviewDraft = null;
     this.activeCuratedPresetId = null;
   }
 
@@ -1119,6 +1122,12 @@ export class EqWorkbenchStore {
   ): void {
     if (bands.length === 0) return;
     this.clearAbOverlayOnEdit();
+    // 首次进入外部预览前备份原始草稿，退出预览时完整还原；连续预览多个预设保留最初草稿。
+    if (sourceLabel && this.prePreviewDraft === null) {
+      this.prePreviewDraft = this.captureHistorySnapshot();
+    } else if (!sourceLabel) {
+      this.prePreviewDraft = null;
+    }
     this.pushHistory();
     this.bands = toWorkspaceBands(bands);
     this.preGainDb = Math.round(clampPreGainDb(preGainDb) * 100) / 100;
@@ -1136,6 +1145,18 @@ export class EqWorkbenchStore {
   }
 
   clearPreviewSource(): void {
+    if (this.prePreviewDraft) {
+      const backup = this.prePreviewDraft;
+      this.prePreviewDraft = null;
+      this.clearAbOverlayOnEdit();
+      this.bands = cloneWorkspaceBands(backup.bands);
+      this.preGainDb = backup.preGainDb;
+      this.selectedBandIndex = Math.max(
+        0,
+        Math.min(this.bands.length - 1, backup.selectedBandIndex),
+      );
+      this.activeCuratedPresetId = backup.activeCuratedPresetId;
+    }
     this.previewSourceLabel = null;
     this.previewSourceMeta = null;
   }
@@ -1143,6 +1164,7 @@ export class EqWorkbenchStore {
   /** 设备断连或固件轨切换时清理跨设备过期的 A/B 与预览来源标签，保留草稿数值避免丢数据。 */
   clearDeviceTransientState(): void {
     this.clearAbOverlayOnEdit();
+    this.prePreviewDraft = null;
     this.previewSourceLabel = null;
     this.previewSourceMeta = null;
   }
@@ -1186,6 +1208,7 @@ export class EqWorkbenchStore {
         this.selectedBandIndex = clampedIndex;
       }
       if (force) {
+        this.prePreviewDraft = null;
         this.previewSourceLabel = null;
         this.previewSourceMeta = null;
       }
@@ -1289,6 +1312,7 @@ export class EqWorkbenchStore {
       this.clearAbOverlayOnEdit();
       this.baselineBands = cloneWorkspaceBands(this.bands);
       this.baselinePreGainDb = payload.preGainDb;
+      this.prePreviewDraft = null;
       this.previewSourceLabel = null;
       this.previewSourceMeta = null;
     }

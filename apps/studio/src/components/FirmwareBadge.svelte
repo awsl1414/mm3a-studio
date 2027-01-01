@@ -141,7 +141,7 @@ function handleAuthorizeLinuxUsb(): void {
 
       <span
         data-testid="topbar-firmware-label"
-        class="min-w-0 flex-1 truncate text-center leading-none"
+        class="min-w-0 flex-1 truncate text-center leading-snug"
       >
         {pillLabel}
       </span>

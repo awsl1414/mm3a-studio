@@ -277,8 +277,12 @@ function handleBackupFileChange(event: Event): void {
 
   <!-- 恢复策略与导入入口 -->
   <div class="space-y-3 rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border-soft)] bg-studio-surface p-3.5">
-    <SettingRow surface="plain" title={copy.importTitle} description={copy.importDesc}>
-      {#snippet control()}
+    <div class="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+      <div class="min-w-0">
+        <p class="text-xs font-medium text-studio-ink">{copy.importTitle}</p>
+        <p class="mt-0.5 text-[11px] leading-snug text-studio-muted">{copy.importDesc}</p>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
         <button
           type="button"
           data-testid="backup-pick-file-btn"
@@ -302,8 +306,8 @@ function handleBackupFileChange(event: Event): void {
           <Upload class="h-3.5 w-3.5 text-accent-amber" />
           <span>{copy.pasteToggleButton}</span>
         </button>
-      {/snippet}
-    </SettingRow>
+      </div>
+    </div>
 
     <input
       bind:this={fileInput}
@@ -337,6 +341,14 @@ function handleBackupFileChange(event: Event): void {
           </span>
         {/snippet}
       </LiquidGlassSegment>
+      {#if importMode === 'replace_all'}
+        <p
+          data-testid="backup-replace-warning"
+          class="rounded-[var(--studio-radius-inner)] border border-accent-amber/45 bg-accent-amber/10 px-3 py-2 text-[11px] leading-relaxed text-accent-amber"
+        >
+          {copy.replaceAllWarning}
+        </p>
+      {/if}
     </div>
 
     {#if pasteOpen}

@@ -214,10 +214,21 @@ let activeTrayEqPreset = $derived(
         <div class="mb-1.5 flex items-center justify-between text-[10.5px] text-studio-subtle">
           <span class="font-medium">{m.common.tray.inputSwitchTitle}</span>
           {#if deviceStore.isOnline}
-            <span class="font-mono text-studio-muted">
-              {deviceStore.canSwitchInput
-                ? m.common.inputs[deviceStore.displayedInputSource].label
-                : m.common.requiresTrack.v2Lite}
+            <span
+              aria-busy={deviceStore.inputSwitchBusy}
+              class="inline-flex items-center gap-1 font-mono text-studio-muted"
+            >
+              {#if deviceStore.inputSwitchBusy}
+                <span
+                  class="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-accent-amber"
+                  aria-hidden="true"
+                ></span>
+              {/if}
+              <span>
+                {deviceStore.canSwitchInput
+                  ? m.common.inputs[deviceStore.displayedInputSource].label
+                  : m.common.requiresTrack.v2Lite}
+              </span>
             </span>
           {/if}
         </div>
@@ -450,14 +461,7 @@ let activeTrayEqPreset = $derived(
           type="button"
           disabled={!deviceStore.canControlLedBlackout}
           aria-pressed={ledLit && deviceStore.canControlLedBlackout}
-          onclick={() =>
-            void deviceStore.updateLed({
-              mode: 'stock',
-              brightness: ledLit
-                ? LED_DEFAULTS.BRIGHTNESS_MIN
-                : LED_DEFAULTS.DEFAULT_BRIGHTNESS,
-              custom_rgb_enabled: false,
-            })}
+          onclick={() => void deviceStore.toggleLedBlackout(ledLit)}
           class={`studio-btn-glass studio-focus-ring flex items-center justify-between rounded-[var(--studio-radius-inner)] border px-2.5 py-2 text-[11px] font-medium ${
             !deviceStore.canControlLedBlackout
               ? 'cursor-not-allowed border-[var(--studio-card-border-soft)] bg-studio-panel/65 text-studio-disabled'
@@ -507,8 +511,16 @@ let activeTrayEqPreset = $derived(
       </section>
 
       <section>
-        <div class="mb-1.5 text-[10.5px] font-medium text-studio-subtle">
-          {m.common.tray.eqPresetTitle}
+        <div class="mb-1.5 flex items-center justify-between gap-2 text-[10.5px] font-medium text-studio-subtle">
+          <span>{m.common.tray.eqPresetTitle}</span>
+          {#if deviceStore.isOnline && deviceStore.snapshot.eqPreset === 'CustomPeq'}
+            <span
+              data-testid="tray-custom-peq-badge"
+              class="rounded-full border border-accent-cyan/45 bg-accent-cyan/12 px-2 py-0.5 text-[10px] font-semibold text-accent-cyan"
+            >
+              {m.common.eqPresets.CustomPeq.trayLabel}
+            </span>
+          {/if}
         </div>
         <LiquidGlassSegment
           items={trayEqItems}

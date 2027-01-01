@@ -3,6 +3,7 @@
 #[cfg(desktop)]
 use std::sync::Arc;
 
+use mm3a_core::AppUpdatePreferences;
 use tauri::AppHandle;
 #[cfg(desktop)]
 use tauri::Emitter;
@@ -29,6 +30,7 @@ use crate::power_events::{PowerLifecycleCoordinator, PowerLifecycleStatusDto};
 #[cfg(desktop)]
 use crate::state::{SnapshotNotifier, StudioSnapshotDto};
 use crate::state::{StudioState, VisualPreferencesDto};
+use crate::updater::{self, AppUpdateCheckResult, AppUpdateInstallResult, AppUpdaterRuntimeState};
 
 use super::{broadcast_preferences, trace_clock, trace_generic_command};
 #[cfg(desktop)]
@@ -90,6 +92,89 @@ pub(super) async fn set_visual_preferences(
     }
     broadcast_preferences(app, &prefs);
     Ok(prefs)
+}
+
+pub(super) fn get_app_update_preferences(state: &StudioState) -> AppUpdatePreferences {
+    state.app_update_preferences()
+}
+
+pub(super) async fn set_app_update_preferences(
+    app: &AppHandle,
+    state: &StudioState,
+    preferences: AppUpdatePreferences,
+) -> Result<AppUpdatePreferences, CommandError> {
+    let outcome = state
+        .set_app_update_preferences_with_change_async(preferences)
+        .await?;
+    if outcome.changed {
+        broadcast_preferences(app, &outcome.preferences);
+    }
+    Ok(outcome.preferences.app_update)
+}
+
+pub(super) async fn check_app_update(
+    app: &AppHandle,
+    state: &StudioState,
+    updater_state: &AppUpdaterRuntimeState,
+    include_prereleases: Option<bool>,
+) -> Result<AppUpdateCheckResult, CommandError> {
+    let started = trace_clock();
+    let res = updater::check_app_update(app, state, updater_state, include_prereleases).await;
+    trace_generic_command(
+        state,
+        "check_app_update",
+        started,
+        &res,
+        serde_json::json!({
+            "includePrereleases": include_prereleases,
+            "updateAvailable": res.as_ref().ok().map(|r| r.update_available),
+        }),
+    );
+    res
+}
+
+pub(super) async fn install_app_update(
+    app: &AppHandle,
+    state: &StudioState,
+    updater_state: &AppUpdaterRuntimeState,
+    auto_restart: Option<bool>,
+) -> Result<AppUpdateInstallResult, CommandError> {
+    let started = trace_clock();
+    let restart = auto_restart.unwrap_or(false);
+    let res = updater::download_and_install_app_update(app, state, updater_state, restart).await;
+    trace_generic_command(
+        state,
+        "install_app_update",
+        started,
+        &res,
+        serde_json::json!({
+            "autoRestart": restart,
+        }),
+    );
+    res
+}
+
+pub(super) async fn restart_to_apply_update(
+    app: &AppHandle,
+    state: &StudioState,
+    updater_state: &AppUpdaterRuntimeState,
+) -> Result<(), CommandError> {
+    let started = trace_clock();
+    let res = updater::restart_to_apply_update(app, state, updater_state).await;
+    trace_generic_command(
+        state,
+        "restart_to_apply_update",
+        started,
+        &res,
+        serde_json::json!({}),
+    );
+    res
+}
+
+pub(super) async fn open_app_update_url(url: String) -> Result<String, CommandError> {
+    tokio::task::spawn_blocking(move || updater::open_app_update_url_blocking(&url))
+        .await
+        .map_err(|err| CommandError::internal(format!("异步打开应用更新链接任务异常：{err}")))?
 }
 
 #[cfg(desktop)]

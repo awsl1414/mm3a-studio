@@ -332,11 +332,13 @@ onMount(() => {
         : 'border-[var(--studio-card-border)]',
     ]}
   >
-    <div class="flex h-5 shrink-0 items-center justify-between gap-1.5">
-      <div class="flex min-w-0 items-center gap-1.5">
+    <div class="flex h-5 shrink-0 items-center justify-between gap-1">
+      <div class="flex min-w-0 items-center gap-1">
         <span
           data-testid="mascot-header-name"
-          class="truncate text-[11px] font-semibold text-studio-ink"
+          class={`text-[11px] font-semibold text-studio-ink ${
+            isSpeakerMuted ? 'shrink-0 whitespace-nowrap' : 'truncate'
+          }`}
           title={displayName}
         >
           {headerDisplayName}
@@ -349,7 +351,7 @@ onMount(() => {
               onclick={() => void deviceStore.toggleMute()}
               title={mascotCopy.slot.unmuteSpeakerTooltip}
               aria-label={mascotCopy.slot.unmuteSpeakerTooltip}
-              class={`studio-focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-1.5 py-0.5 font-mono text-[9px] leading-none font-semibold transition-colors hover:bg-accent-rose/24 ${EXPRESSION_CHIP_CLASS.muted}`}
+              class={`studio-focus-ring inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded-full border px-1.5 py-0.5 font-mono text-[9px] leading-none font-semibold transition-colors hover:bg-accent-rose/24 ${EXPRESSION_CHIP_CLASS.muted}`}
             >
               <VolumeX class="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
               <span>{mascotCopy.expressions.muted.chip}</span>
@@ -358,7 +360,7 @@ onMount(() => {
             <span
               data-testid="mascot-speaker-muted-chip"
               title={mascotCopy.slot.speakerMutedReadonlyTooltip}
-              class={`inline-flex shrink-0 items-center gap-1 rounded-full border px-1.5 py-0.5 font-mono text-[9px] leading-none font-semibold ${EXPRESSION_CHIP_CLASS.muted}`}
+              class={`inline-flex shrink-0 items-center gap-0.5 rounded-full border px-1.5 py-0.5 font-mono text-[9px] leading-none font-semibold ${EXPRESSION_CHIP_CLASS.muted}`}
             >
               <VolumeX class="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
               <span>{mascotCopy.expressions.muted.chip}</span>

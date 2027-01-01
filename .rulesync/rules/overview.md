@@ -11,7 +11,7 @@ globs: ["**/*"]
 
 ## 1. 技术栈与文档地图（单一职责）
 
-- **栈**：Rust Ed 2024（`unsafe_code="forbid"`, `mm3a-{protocol,fot,transport,community,ai,storage,core,daemon,cli}`）；Tauri 2（Rust DTO 单源 + 夹具，`objc2` `mm3a-macos-glass` + `tauri-plugin-notification`）；Svelte 5 + TS + Vite 8 + Tailwind v4 + `bits-ui` + Vitest + Biome 2.6；BT8961B RV32IMC 补丁 + `uv` Unicorn 7/7；`rulesync` + `OpenSpec 2.x`。
+- **栈**：Rust Ed 2024（`unsafe_code="forbid"`, `mm3a-{protocol,fot,transport,community,ai,storage,core,daemon,cli}`）；Tauri 2（Rust DTO 单源 + 夹具，`objc2` `mm3a-macos-glass` + `tauri-plugin-notification` + `tauri-plugin-updater`）；Svelte 5 + TS + Vite 8 + Tailwind v4 + `bits-ui` + Vitest + Biome 2.6；BT8961B RV32IMC 补丁（27 洞 / 67 锚点，`62/96/101`）+ `uv` Unicorn（Check 1..7 + `U-09`）；`rulesync` + `OpenSpec 2.x`。
 - `README.md` / `docs/{FEATURE_TREE,ARCHITECTURE,ROADMAP}.md`：快速开始、5 端功能与非目标、Monorepo/守护进程架构与里程碑。
 - `docs/HARDWARE_PROTOCOL_SPEC.md` & `docs/research/README.md`：硬件 BOM、`.fot`、HID `0x4B`、UAC1 FU2、GAIA、`FF15` OTA、`v2` 布局、勘误 E-01..E-19 与逆向索引唯一真相源。
 - `docs/MOONDROP_COMMUNITY_API.md` & `api/`：社区 OpenAPI 3.1、`cli-json/`、`daemon-rpc/` 权威 Schema。

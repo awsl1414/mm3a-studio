@@ -1737,6 +1737,19 @@ def _case_u04_guard_v2_and_gaia_f31(xcod: bytes, is_full: bool, profile_id: int)
         emu.u.mem_write(0x64100, pdu)
         return emu.run(FLASH + 0x590BC, stop=DONE, args=(1, handle, phase, offset, 0x64100, len(pdu)), seed_sentinels=True)
 
+    def source_pkt_check(pdu: bytes) -> int:
+        """直接调用 M1 `source_packet`（`0x1001C874` 或按符号入口）不现实，经 `queue_guard` / `attr_guard` 校验；
+        同时对 `C4` `v2_bg_packet_allowlist` (`0x1001C960`) 直接校验精确返回 `t3 == 0` / `t3 == 1`。
+        """
+        emu.u.mem_write(0x64100, pdu)
+        emu.u.reg_write(A4, 0x64100)
+        emu.u.reg_write(A5, len(pdu))
+        emu.u.reg_write(T1, DONE)
+        emu.u.reg_write(T3, 0xDEAD)
+        emu.u.reg_write(T4, 0xBEEF)
+        emu.u.emu_start(FLASH + 0x1C960, DONE, count=5000)
+        return emu.u.reg_read(T3) & 0xFFFFFFFF
+
     # 非稳定蓝牙态（AUX：MODE=7, SOURCE=2）
     emu.write_u(0x4E4C0, 7, 1)
     emu.write_u(0x4E557, 2, 1)
@@ -1744,32 +1757,44 @@ def _case_u04_guard_v2_and_gaia_f31(xcod: bytes, is_full: bool, profile_id: int)
     assert emu.run(FLASH + 0x22648, stop=DONE) == 0, "AUX 下 Classic classic_guard 必须拦截"
     assert att_write(0x11, b"\x01\x00") == 0, "TX CCCD 订阅必须放行"
     assert att_write(0x12, bytes.fromhex("001d2e01")) == 0, "F23 GET 必须放行"
-    assert att_write(0x12, bytes.fromhex("001d0004")) == 8, "GAIA CORE 必须拦截"
+    # 严格 4 字节只读 GAIA F0 CORE：op ∈ {0x01, 0x04, 0x05} 放行（v2-lite 与 v2-full+ 一致）
+    f0_allowed = (
+        bytes.fromhex("001d0001"),  # GET_SUPPORTED_FEATURES (ROM 23 B)
+        bytes.fromhex("001d0004"),  # GET_DEVICE_NAME (xcfg_cb 0x402CA "MOONDROP MM3A")
+        bytes.fromhex("001d0005"),  # GET_APPLICATION_VERSION (ROM "1.2.5")
+    )
+    f0_denied = (
+        bytes.fromhex("001d0000"),    # GET_API_VERSION (未列入白名单)
+        bytes.fromhex("001d0002"),    # no-op
+        bytes.fromhex("001d0003"),    # GET_SERIAL_NUMBER
+        bytes.fromhex("001d0006"),    # reserved
+        bytes.fromhex("001d0007"),    # REGISTER_NOTIFICATION (读 4(s0))
+        bytes.fromhex("001d000c"),    # GET_TRANSPORT_INFO (读 4(s0))
+        bytes.fromhex("001d000d"),    # SET_TRANSPORT_PARAM (读 4(s0))
+        bytes.fromhex("001d000f"),    # LOCAL_BD_ADDR (查 BT 栈)
+        bytes.fromhex("001d000100"),  # len == 5 严禁放行
+        bytes.fromhex("001d000400"),  # len == 5 严禁放行
+        bytes.fromhex("001d000500"),  # len == 5 严禁放行
+        bytes.fromhex("001d00"),      # len == 3 严禁放行
+    )
+    for pdu in f0_allowed:
+        assert att_write(0x12, pdu) == 0, f"非 BT 背景态应放行 4 B 只读 F0 CORE：{pdu.hex()}"
+        if is_full:
+            assert source_pkt_check(pdu) == 0, f"C4 allowlist 对 {pdu.hex()} 必须返回 t3==0"
+    for pdu in f0_denied:
+        assert att_write(0x12, pdu) == 8, f"非 BT 背景态必须拦截 F0 CORE：{pdu.hex()}"
+        if is_full:
+            assert source_pkt_check(pdu) == 1, f"C4 allowlist 对 {pdu.hex()} 必须精确返回 t3==1"
     assert att_write(0x12, bytes.fromhex("001d3001")) == 8, "F24 必须拦截"
     assert att_write(0x12, bytes.fromhex("001d2001")) == 8, "F16 必须拦截"
+    assert att_write(0x12, bytes.fromhex("001d1c01")) == 8, "F14 必须拦截"
     assert att_write(0x12, bytes.fromhex("001d2e01"), phase=1) == 8, "Prepared Write 必须拦截"
 
-    if not is_full:
-        return {"aux_ff15_blocked": True, "aux_f23_allowed": True, "aux_core_blocked": True}
-
-    # v2-full+ Guard v2 白名单：F30/F5/F31 放行
-    assert att_write(0x12, bytes.fromhex("001d3c01")) == 0, "Guard v2 应放行 F30 GET"
-    assert att_write(0x12, bytes.fromhex("001d0a02")) == 0, "Guard v2 应放行 F5 GET"
-    assert att_write(0x12, bytes.fromhex("001d0a060000" + "00" * 12)) == 0, "Guard v2 应放行 F5 18B PEQ"
-    assert att_write(0x12, bytes.fromhex("001d3e07")) == 0, "Guard v2 应放行 F31 op 0x07"
-
-    # USB 模式（MODE=6, SOURCE=1）联动 usb_keepalive_en (flags bit 5)
-    emu.write_u(0x4E4C0, 6, 1)
-    emu.write_u(0x4E557, 1, 1)
-    emu.u.mem_write(0x2BBE0, fot_tool.encode_v2_cfg(fot_tool.V2Cfg(flags=0x00)))
-    assert att_write(0x12, bytes.fromhex("001d3e07")) == 8, "usb_keepalive_en=0 时 USB 下应拒 F31"
-    emu.u.mem_write(0x2BBE0, fot_tool.encode_v2_cfg(fot_tool.V2Cfg(flags=0x20)))
-    assert att_write(0x12, bytes.fromhex("001d3e07")) == 0, "usb_keepalive_en=1 时 USB 下应放行 F31"
-
-    # GAIA F31 (0x3E/0x3F) 端到端分发（op 0x01..0x09，确保 op 0x07 严格 ==20 B）
+    # GAIA F0 CORE 只读端到端执行验证 + GAIA F23 幂等与跨源切换回归（全 3 档共有）
     emu_g = RV32Emulator(xcod)
     emu_g.write_u(0x40428, 1, 1)
     emu_g.write_u(0x14281, 14, 1)
+    emu_g.u.mem_write(0x402CA, b"MOONDROP MM3A\x00")
     emu_g.u.mem_write(0x2BBE0, fot_tool.encode_v2_cfg(fot_tool.V2Cfg(flags=0x02, sleep_timeout_sec=300, led_brightness=200)))
     emu_g.write_u(0x4E4F1, 10, 1)
     emu_g.write_u(0x4E53E, 10, 1)
@@ -1789,6 +1814,91 @@ def _case_u04_guard_v2_and_gaia_f31(xcod: bytes, is_full: bool, profile_id: int)
         True,
     )[2]
     emu_g.custom_hooks[FLASH + 0x307B8] = lambda e, _a: (e.record("cm_sync"), e.ret(0), True)[2]
+
+    def send_gaia_raw(pdu: bytes) -> bytes:
+        emu_g.ble_notifications.clear()
+        emu_g.u.mem_write(0x38004, pdu)
+        emu_g.run(FLASH + 0x28176, stop=DONE, args=(0x38004, len(pdu), 1), seed_sentinels=True)
+        assert len(emu_g.ble_notifications) == 1, f"GAIA {pdu.hex()} 未返回单帧通知：{emu_g.ble_notifications}"
+        return emu_g.ble_notifications[0]
+
+    # 1) 实证 F0 op 0x01 / 0x04 / 0x05 在非 BT MODE=19 下 100% 纯只读、零 Flash 写、零 MODE/SOURCE 篡改
+    emu_g.write_u(0x4E4C0, 19, 1)
+    emu_g.write_u(0x4E557, 1, 1)
+    emu_g.calls.clear()
+    rsp_f0_01 = send_gaia_raw(bytes.fromhex("001d0001"))
+    assert rsp_f0_01[:4] == bytes.fromhex("001d0101") and len(rsp_f0_01) == 27
+    assert rsp_f0_01[4:] == xcod[0x932A8 : 0x932A8 + 23]
+    rsp_f0_04 = send_gaia_raw(bytes.fromhex("001d0004"))
+    assert rsp_f0_04 == bytes.fromhex("001d0104") + b"MOONDROP MM3A"
+    rsp_f0_05 = send_gaia_raw(bytes.fromhex("001d0005"))
+    assert rsp_f0_05 == bytes.fromhex("001d0105") + b"1.2.5"
+    assert not emu_g.calls.get("cm_write") and not emu_g.calls.get("cm_sync")
+    assert emu_g.read_u(0x4E4C0) == 19 and emu_g.read_u(0x4E557) == 1
+
+    # 2) GAIA F23 SET 幂等护栏与跨源切换回归（对齐 HID 0x2D）
+    # USB 激活态 (MODE=6, SOURCE=1) 重复下发 F23 SET USB -> 保持 MODE=6（严禁回写 MODE=19 重启 USB 控制器）
+    emu_g.write_u(0x4E4C0, 6, 1)
+    emu_g.write_u(0x4E557, 1, 1)
+    assert send_gaia_raw(bytes.fromhex("001d2e0201")) == bytes.fromhex("001d2f02")
+    assert emu_g.read_u(0x4E4C0) == 6, "USB MODE 6 下 F23 SET USB 必须幂等保持 MODE=6"
+    # USB 等待态 (MODE=19, SOURCE=1) 重复下发 F23 SET USB -> 保持 MODE=19
+    emu_g.write_u(0x4E4C0, 19, 1)
+    emu_g.write_u(0x4E557, 1, 1)
+    assert send_gaia_raw(bytes.fromhex("001d2e0201")) == bytes.fromhex("001d2f02")
+    assert emu_g.read_u(0x4E4C0) == 19
+    # 跨源切换：BT(4,0)->USB(19), USB(6,1)->BT(4), USB(6,1)->AUX(7)
+    emu_g.write_u(0x4E4C0, 4, 1)
+    emu_g.write_u(0x4E557, 0, 1)
+    assert send_gaia_raw(bytes.fromhex("001d2e0201")) == bytes.fromhex("001d2f02")
+    assert emu_g.read_u(0x4E4C0) == 19
+    emu_g.write_u(0x4E4C0, 6, 1)
+    emu_g.write_u(0x4E557, 1, 1)
+    assert send_gaia_raw(bytes.fromhex("001d2e0200")) == bytes.fromhex("001d2f02")
+    assert emu_g.read_u(0x4E4C0) == 4
+    emu_g.write_u(0x4E4C0, 6, 1)
+    emu_g.write_u(0x4E557, 1, 1)
+    assert send_gaia_raw(bytes.fromhex("001d2e0202")) == bytes.fromhex("001d2f02")
+    assert emu_g.read_u(0x4E4C0) == 7
+
+    if not is_full:
+        # v2-lite USB 隐私守卫：MODE 6 / MODE 19 下 F0 与 F23 必须全部拦截
+        for usb_mode in (6, 19):
+            emu.write_u(0x4E4C0, usb_mode, 1)
+            emu.write_u(0x4E557, 1, 1)
+            assert att_write(0x12, bytes.fromhex("001d2e01")) == 8, f"v2-lite USB MODE {usb_mode} 必须拦截 F23"
+            for pdu in f0_allowed:
+                assert att_write(0x12, pdu) == 8, f"v2-lite USB MODE {usb_mode} 必须拦截 F0 {pdu.hex()}"
+        return {
+            "aux_ff15_blocked": True,
+            "aux_f23_allowed": True,
+            "aux_f0_readonly_allowed": True,
+            "usb_privacy_guard_blocked": True,
+            "f23_usb_mode6_idempotent": True,
+        }
+
+    # v2-full+ Guard v2 白名单：F30/F5/F31 放行
+    assert att_write(0x12, bytes.fromhex("001d3c01")) == 0, "Guard v2 应放行 F30 GET"
+    assert att_write(0x12, bytes.fromhex("001d0a02")) == 0, "Guard v2 应放行 F5 GET"
+    assert att_write(0x12, bytes.fromhex("001d0a060000" + "00" * 12)) == 0, "Guard v2 应放行 F5 18B PEQ"
+    assert att_write(0x12, bytes.fromhex("001d3e07")) == 0, "Guard v2 应放行 F31 op 0x07"
+
+    # USB 模式（MODE=6 与 MODE=19, SOURCE=1）联动 usb_keepalive_en (flags bit 5)
+    for usb_mode in (6, 19):
+        emu.write_u(0x4E4C0, usb_mode, 1)
+        emu.write_u(0x4E557, 1, 1)
+        emu.u.mem_write(0x2BBE0, fot_tool.encode_v2_cfg(fot_tool.V2Cfg(flags=0x00)))
+        assert att_write(0x12, bytes.fromhex("001d3e07")) == 8, f"usb_keepalive_en=0 时 MODE {usb_mode} 应拒 F31"
+        for pdu in f0_allowed:
+            assert att_write(0x12, pdu) == 8, f"usb_keepalive_en=0 时 MODE {usb_mode} 应拒 F0 {pdu.hex()}"
+        emu.u.mem_write(0x2BBE0, fot_tool.encode_v2_cfg(fot_tool.V2Cfg(flags=0x20)))
+        assert att_write(0x12, bytes.fromhex("001d3e07")) == 0, f"usb_keepalive_en=1 时 MODE {usb_mode} 应放行 F31"
+        for pdu in f0_allowed:
+            assert att_write(0x12, pdu) == 0, f"usb_keepalive_en=1 时 MODE {usb_mode} 应放行 F0 {pdu.hex()}"
+        for pdu in f0_denied:
+            assert att_write(0x12, pdu) == 8, f"usb_keepalive_en=1 时 MODE {usb_mode} 必须拒绝 F0 {pdu.hex()}"
+
+    # GAIA F31 (0x3E/0x3F) 端到端分发（op 0x01..0x09，确保 op 0x07 严格 ==20 B）
     emu_g.custom_hooks[FLASH + 0x21020] = lambda e, _a: (e.write_u(0x4E4F1, e.u.reg_read(A0) & 0xFF, 1), e.ret(0), True)[2]
     def on_uac_mute_g(e: RV32Emulator, _a: int) -> bool:
         m = e.u.reg_read(A0) & 0xFF
@@ -3462,24 +3572,41 @@ def _case_u07_adversarial_boundary_matrix(
         emu_g.u.mem_write(0x64100, pdu)
         return emu_g.run(FLASH + 0x590BC, stop=DONE, args=(1, 0x12, 0, 0, 0x64100, len(pdu)), seed_sentinels=True)
 
-    # AUX (MODE=7, SOURCE=2): 0x01..0x0B & 0x0F..0x10 全部放行，0x0C/0x0D/0x0E/0x00/0x11/F16/F24/CORE 全部 ATT 0x08
+    # AUX (MODE=7, SOURCE=2): F0 4 B op∈{0x01,0x04,0x05}、F31 op 0x01..0x0B & 0x0F..0x10 全部放行，
+    # F0 其它 op/len!=4、F31 0x0C/0x0D/0x0E/0x00/0x11、F14/F16/F24 全部 ATT 0x08
     emu_g.write_u(0x4E4C0, 7, 1)
     emu_g.write_u(0x4E557, 2, 1)
     guard_cases = 0
+    for f0_ok in (
+        bytes([0x00, 0x1D, 0x00, 0x01]),
+        bytes([0x00, 0x1D, 0x00, 0x04]),
+        bytes([0x00, 0x1D, 0x00, 0x05]),
+    ):
+        assert _att(f0_ok) == 0, f"AUX Guard v2 应放行 4 B 只读 F0 CORE：{f0_ok.hex()}"
+        guard_cases += 1
     for op in (*range(0x01, 0x0C), 0x0F, 0x10):
         assert _att(bytes([0x00, 0x1D, 0x3E, op])) == 0, f"AUX Guard v2 应放行 F31 op {op:#x}"
         guard_cases += 1
     for denied in (
-        bytes([0x00, 0x1D, 0x0A, 0x00]),  # F5 op=0 拒绝
-        bytes([0x00, 0x1D, 0x0A, 0x07]),  # F5 op=7 拒绝
+        bytes([0x00, 0x1D, 0x00, 0x00]),       # F0 op=0x00 拒绝
+        bytes([0x00, 0x1D, 0x00, 0x02]),       # F0 op=0x02 拒绝
+        bytes([0x00, 0x1D, 0x00, 0x03]),       # F0 op=0x03 拒绝
+        bytes([0x00, 0x1D, 0x00, 0x06]),       # F0 op=0x06 拒绝
+        bytes([0x00, 0x1D, 0x00, 0x07]),       # F0 op=0x07 拒绝
+        bytes([0x00, 0x1D, 0x00, 0x0F]),       # F0 op=0x0F 拒绝
+        bytes([0x00, 0x1D, 0x00, 0x01, 0x00]), # F0 len=5 拒绝
+        bytes([0x00, 0x1D, 0x00, 0x04, 0x00]), # F0 len=5 拒绝
+        bytes([0x00, 0x1D, 0x00, 0x05, 0x00]), # F0 len=5 拒绝
+        bytes([0x00, 0x1D, 0x0A, 0x00]),       # F5 op=0 拒绝
+        bytes([0x00, 0x1D, 0x0A, 0x07]),       # F5 op=7 拒绝
         bytes([0x00, 0x1D, 0x3E, 0x00]),
         bytes([0x00, 0x1D, 0x3E, 0x0C, 0x01]),
         bytes([0x00, 0x1D, 0x3E, 0x0D, 0x01]),
         bytes([0x00, 0x1D, 0x3E, 0x0E]),
         bytes([0x00, 0x1D, 0x3E, 0x11]),
-        bytes([0x00, 0x1D, 0x20, 0x01]),  # F16
-        bytes([0x00, 0x1D, 0x30, 0x01]),  # F24
-        bytes([0x00, 0x1D, 0x00, 0x04]),  # CORE
+        bytes([0x00, 0x1D, 0x1C, 0x01]),       # F14
+        bytes([0x00, 0x1D, 0x20, 0x01]),       # F16
+        bytes([0x00, 0x1D, 0x30, 0x01]),       # F24
     ):
         assert _att(denied) == 8, f"AUX Guard v2 必须拒绝 {denied.hex()}"
         guard_cases += 1
@@ -3891,6 +4018,436 @@ def _case_urt_dual_slot_roundtrip(
     }
 
 
+def _case_u09_pop_guard_and_ble_keepalive(
+    xcod: bytes,
+    baseline_xcod: bytes,
+    is_full: bool,
+) -> dict:
+    """Case U-09：切模式防杂音软静音抑制 (T-01..T-07)、PROMPT_MUTE 跳播 (T-08) 与 BLE F23 USB RAM 保活 (T-09)。"""
+    # 0) 静态核验 4 张 1,845 对初始化表：前 3,689 B 零改动，仅末对 P00:04 由 0x03 改为 0x0E
+    for tbl_off in (0x08ECCC, 0x08FB38, 0x0909A4, 0x091810):
+        end_off = tbl_off + 2 * ACM_INIT_TABLE_PAIRS - 1
+        assert xcod[tbl_off:end_off] == baseline_xcod[tbl_off:end_off], (
+            f"ACM 初始化表主体在 {tbl_off:#x} 被意外修改"
+        )
+        assert xcod[end_off - 1] == 0x04 and xcod[end_off] == 0x0E, (
+            f"ACM 初始化表末 @ {end_off:#x} 必须为 (0x04, 0x0E)"
+        )
+
+    def decode_jal_target(hook_off: int) -> int:
+        w = int.from_bytes(xcod[hook_off : hook_off + 4], "little")
+        assert (w & 0x7F) == 0x6F, f"预期 {hook_off:#x} 为 JAL/J 指令，实际 0x{w:08X}"
+        imm = (
+            (((w >> 31) & 1) << 20)
+            | (((w >> 12) & 0xFF) << 12)
+            | (((w >> 20) & 1) << 11)
+            | (((w >> 21) & 0x3FF) << 1)
+        )
+        if imm & (1 << 20):
+            imm -= 1 << 21
+        return _u32(FLASH + hook_off + imm)
+
+    def make_emu() -> tuple[RV32Emulator, list[tuple]]:
+        emu = RV32Emulator(xcod)
+        events: list[tuple] = []
+
+        def on_i2c_write(e: RV32Emulator, _a: int) -> bool:
+            chip = e.u.reg_read(A0) & 0xFF
+            reg = e.u.reg_read(A1) & 0xFF
+            val = e.u.reg_read(A2) & 0xFF
+            events.append(("i2c", chip, reg, val))
+            e.ret(0)
+            return True
+
+        def on_mdelay(e: RV32Emulator, _a: int) -> bool:
+            events.append(("mdelay", e.u.reg_read(A0)))
+            e.ret(0)
+            return True
+
+        def on_busy_delay(e: RV32Emulator, _a: int) -> bool:
+            events.append(("busy_delay", e.u.reg_read(A0)))
+            e.ret(0)
+            return True
+
+        def on_acm_table(e: RV32Emulator, _a: int) -> bool:
+            chip = e.u.reg_read(A0) & 0xFF
+            cnt = e.u.reg_read(A1)
+            ptr = e.u.reg_read(A2)
+            last_reg = e.read_u(ptr + (cnt - 1) * 2, 1)
+            last_val = e.read_u(ptr + (cnt - 1) * 2 + 1, 1)
+            events.append(("acm_tbl", chip, cnt, last_reg, last_val))
+            e.ret(0)
+            return True
+
+        def on_bfclr_d6e8(e: RV32Emulator, addr: int) -> bool:
+            e.u.reg_write(A5, e.u.reg_read(A5) & 0xFFFF8000)
+            e.u.reg_write(PC, addr + 4)
+            return True
+
+        emu.custom_hooks[FLASH + 0x1D77C] = on_i2c_write
+        emu.custom_hooks[0x00026FE0] = on_mdelay
+        emu.custom_hooks[0x00026FFA] = on_busy_delay
+        emu.custom_hooks[FLASH + 0x1D6A6] = lambda e, _a: (events.append(("acm_i2c_init",)), e.ret(0), True)[2]
+        emu.custom_hooks[FLASH + 0x1D7C4] = on_acm_table
+        emu.custom_hooks[FLASH + 0x1D7F0] = lambda e, _a: (events.append(("acm_set_vol", e.u.reg_read(A0))), e.ret(0), True)[2]
+        emu.custom_hooks[FLASH + 0x1D6E8] = on_bfclr_d6e8
+        emu.custom_hooks[FLASH + 0x23DF4] = lambda e, _a: (events.append(("i2s_exit",)), e.ret(0), True)[2]
+        emu.custom_hooks[FLASH + 0x23ECA] = lambda e, _a: (events.append(("i2s_cfg_init", e.u.reg_read(A0))), e.ret(0), True)[2]
+        emu.custom_hooks[FLASH + 0x270EC] = lambda e, _a: (events.append(("audio_i2s_reset",)), e.ret(0), True)[2]
+        emu.custom_hooks[FLASH + 0x89910] = lambda e, _a: (events.append(("usb_uac_stop",)), e.ret(0), True)[2]
+        emu.custom_hooks[FLASH + 0x20C28] = lambda e, _a: (events.append(("aux_get_ch",)), e.ret(0x5A), True)[2]
+        emu.custom_hooks[FLASH + 0x20E74] = lambda e, _a: (
+            events.append(("aux_adc_enable", e.u.reg_read(A0), e.u.reg_read(A1), e.u.reg_read(A2))),
+            e.ret(0),
+            True,
+        )[2]
+        emu.custom_hooks[FLASH + 0x34A9A] = lambda e, _a: (events.append(("spdif_exit_hw",)), e.ret(0), True)[2]
+        emu.custom_hooks[FLASH + 0x345A2] = lambda e, _a: (events.append(("spdif_rx_enable",)), e.ret(0), True)[2]
+        emu.custom_hooks[FLASH + 0x2DACE] = lambda e, _a: (events.append(("dac_dvol", e.u.reg_read(A0))), e.ret(0), True)[2]
+        return emu, events
+
+    total_abi = 0
+
+    # --- T-01: v2_i2s_exit_safe (0x1001D73C) 严格序与第二次幂等跳过 ---
+    emu, ev = make_emu()
+    emu.write_u(0x0002BBDF, 0, 1)
+    emu.run(FLASH + 0x1D73C, stop=DONE, seed_sentinels=True)
+    expected_t01 = [
+        ("i2c", 0x58, 0, 0),
+        ("i2c", 0x58, 4, 0x0F),
+        ("i2c", 0x5C, 0, 0),
+        ("i2c", 0x5C, 4, 0x0F),
+        ("mdelay", 15),
+        ("i2c", 0x58, 0, 0),
+        ("i2c", 0x58, 4, 0x0E),
+        ("i2c", 0x5C, 0, 0),
+        ("i2c", 0x5C, 4, 0x0E),
+        ("i2s_exit",),
+    ]
+    assert ev == expected_t01, f"T-01 首次 i2s_exit 序列异常：{ev}"
+    assert emu.read_u(0x0002BBDF, 1) == 0x02, "T-01 应置位 POP_ACM_MUTED"
+    ev.clear()
+    emu.run(FLASH + 0x1D73C, stop=DONE, seed_sentinels=True)
+    assert ev == [("i2s_exit",)], f"T-01 第二次连续调用应幂等跳过 I2C/mdelay：{ev}"
+    total_abi += emu.abi_checked_calls
+
+    # --- T-02: v2_acm_i2s_reinit_safe (0x1001D6DA) 翻转顺序、零提前 0x03、I2S+15ms 后解静音 ---
+    emu, ev = make_emu()
+    emu.write_u(0x0002BBDF, 0, 1)
+    emu.write_u(0x4E575, 0, 1)
+    emu.write_u(0x4E53E, 0x0A, 1)  # 96 kHz 分支
+    emu.write_u(0x4E4C0, 4, 1)     # BT 模式
+    emu.write_u(0x1420C, 0x8000, 2)
+    emu.run(FLASH + 0x1D6DA, stop=DONE, seed_sentinels=True)
+    unmute_idxs = [i for i, e in enumerate(ev) if e[0] == "i2c" and e[2] == 4 and e[3] == 0x03]
+    cfg_idx = next(i for i, e in enumerate(ev) if e[0] == "i2s_cfg_init")
+    rst_idx = next(i for i, e in enumerate(ev) if e[0] == "audio_i2s_reset")
+    tbl_1845 = [e for e in ev if e[0] == "acm_tbl" and e[2] == ACM_INIT_TABLE_PAIRS]
+    assert len(tbl_1845) == 2 and all(e[3] == 0x04 and e[4] == 0x0E for e in tbl_1845), (
+        f"T-02 1845 对表末必须保持 0x0E：{tbl_1845}"
+    )
+    assert len(unmute_idxs) == 2, f"T-02 结束时应且仅应对双片写 2 次 P00:04=0x03：{unmute_idxs}"
+    assert cfg_idx < rst_idx < unmute_idxs[0], f"T-02 时序错误：cfg={cfg_idx}, rst={rst_idx}, unmute={unmute_idxs}"
+    assert ("mdelay", 15) in ev[rst_idx : unmute_idxs[0]], "T-02 缺少 audio_i2s_reset 后 mdelay(15)"
+    # 严禁在 reinit 期间写除 P00:00 / P00:04 外的任何 I2C 寄存器
+    for e in ev:
+        if e[0] == "i2c":
+            assert e[2] in (0, 4), f"T-02 越界写入 ACM 寄存器：{e}"
+    assert emu.read_u(0x0002BBDF, 1) == 0, f"T-02 返回后状态字节未清零：{emu.read_u(0x0002BBDF, 1):#x}"
+    assert emu.read_u(0x1420C, 2) == 0x82D8, f"T-02 0x1420C 应保留 bit15 并置 0x2D8：{emu.read_u(0x1420C, 2):#x}"
+    total_abi += emu.abi_checked_calls
+
+    # --- T-03: 物理键去冗余 (0x1001E326) ---
+    btn_guard_va = decode_jal_target(0x01E326)
+    emu, ev = make_emu()
+    init_calls: list[int] = []
+    emu.custom_hooks[FLASH + 0x1D99C] = lambda e, _a: (init_calls.append(e.u.reg_read(A0)), e.ret(0), True)[2]
+    emu.write_u(0x0002BBDF, 0, 1)
+    emu.write_u(0x4E55A, 1, 1)  # 常态已唤醒
+    emu.u.reg_write(A0, 16)
+    emu.run(btn_guard_va, stop=DONE, seed_sentinels=True)
+    assert init_calls == [], f"T-03 常态物理键不应调用 acm_init_all：{init_calls}"
+    assert ("mdelay", 15) in ev and ("i2c", 0x5C, 4, 0x0E) in ev, f"T-03 常态应仅软静音：{ev}"
+    ev.clear()
+    emu.write_u(0x0002BBDF, 0, 1)
+    emu.write_u(0x4E55A, 0, 1)  # 待机唤醒
+    emu.u.reg_write(A0, 16)
+    emu.run(btn_guard_va, stop=DONE, seed_sentinels=True)
+    assert init_calls == [16], f"T-03 待机唤醒应调用 acm_init_all(16)：{init_calls}"
+    total_abi += emu.abi_checked_calls
+
+    # --- T-04: USB 6 退出 -> func_run_pre(AUX 7) -> reinit(不提前解静音) -> AUX 进入(40ms 后解静音) + 其余 3 路 ---
+    usb_exit_va = decode_jal_target(0x01FCCC)
+    run_pre_va = decode_jal_target(0x01E460)
+    aux_enter_va = decode_jal_target(0x01E5FA)
+    aux_exit_va = decode_jal_target(0x01E606)
+    bt_exit_va = decode_jal_target(0x01EC50)
+    spdif_exit_va = decode_jal_target(0x01FAC6)
+    spdif_enter_va = decode_jal_target(0x01FAA8)
+    usb_enter_va = decode_jal_target(0x01FCA8)
+
+    emu, ev = make_emu()
+    emu.write_u(0x0002BBDF, 0, 1)
+    emu.write_u(0x4E575, 0, 1)
+    emu.write_u(0x4E53E, 0x0A, 1)
+    # 1) USB 退出
+    emu.run(usb_exit_va, stop=DONE, seed_sentinels=True)
+    uac_idx = next(i for i, e in enumerate(ev) if e[0] == "usb_uac_stop")
+    assert ("i2c", 0x5C, 4, 0x0E) in ev[:uac_idx], f"T-04 USB 停 UAC 前必须已完成 0x0E 静音：{ev}"
+    # 2) func_run_pre 切至 AUX (MODE 7)
+    ev.clear()
+    emu.write_u(0x4E4C0, 7, 1)
+    emu.run(run_pre_va, stop=DONE, seed_sentinels=True)
+    assert (emu.read_u(0x0002BBDF, 1) & 0x04) == 0x04, "T-04 AUX 进入前应置 POP_ENTER_DEFER"
+    # 3) mp3_res_play 尾部执行 v2_acm_i2s_reinit_safe：因 POP_ENTER_DEFER==1 绝不提前解静音
+    emu.run(FLASH + 0x1D6DA, stop=DONE, seed_sentinels=True)
+    assert not any(e[0] == "i2c" and e[2] == 4 and e[3] == 0x03 for e in ev), (
+        f"T-04 AUX 开启 ADC 前严禁解静音：{ev}"
+    )
+    # 4) AUX 开启 ADC -> mdelay(40) -> 解静音 0x03
+    ev.clear()
+    emu.u.reg_write(A0, 0x11)
+    emu.u.reg_write(A1, 0x22)
+    emu.u.reg_write(A2, 0x33)
+    emu.run(aux_enter_va, stop=DONE, seed_sentinels=True)
+    adc_idx = next(i for i, e in enumerate(ev) if e == ("aux_adc_enable", 0x11, 0x22, 0x33))
+    d40_idx = next(i for i, e in enumerate(ev) if e == ("mdelay", 40))
+    unm_idx = next(i for i, e in enumerate(ev) if e == ("i2c", 0x58, 4, 0x03))
+    assert adc_idx < d40_idx < unm_idx, f"T-04 AUX 进入序错误：{ev}"
+    assert emu.read_u(0x0002BBDF, 1) == 0, "T-04 AUX 进入完成后标志应归零"
+    # 5) AUX 退出返回值 a0 透传 + BT 退出 dac_dvol(0) + SPDIF 退出/进入 (30 ms)
+    ev.clear()
+    emu.run(aux_exit_va, stop=DONE, seed_sentinels=True)
+    assert emu.u.reg_read(A0) == 0x5A, "T-04 aux_exit 必须保留 stock_aux_get_ch 返回值 a0"
+    emu.write_u(0x0002BBDF, 0, 1)
+    ev.clear()
+    emu.u.reg_write(A0, 0x99)
+    emu.run(bt_exit_va, stop=DONE, seed_sentinels=True)
+    assert ("dac_dvol", 0) in ev and ("i2c", 0x5C, 4, 0x0E) in ev[: ev.index(("dac_dvol", 0))]
+    emu.write_u(0x0002BBDF, 0, 1)
+    ev.clear()
+    emu.run(spdif_exit_va, stop=DONE, seed_sentinels=True)
+    assert ("i2c", 0x5C, 4, 0x0E) in ev[: ev.index(("spdif_exit_hw",))]
+    ev.clear()
+    emu.write_u(0x4E4C0, 9, 1)
+    emu.run(run_pre_va, stop=DONE, seed_sentinels=True)
+    emu.run(spdif_enter_va, stop=DONE, seed_sentinels=True)
+    assert ev.index(("spdif_rx_enable",)) < ev.index(("mdelay", 30)) < ev.index(("i2c", 0x58, 4, 0x03))
+    assert emu.read_u(0x0002BBDF, 1) == 0
+    total_abi += emu.abi_checked_calls
+
+    # --- T-05: MODE 19 -> MODE 6 (无 mp3_res_play 路径) ---
+    emu, ev = make_emu()
+    emu.write_u(0x0002BBDF, 0, 1)
+    emu.write_u(0x4E575, 0, 1)
+    emu.write_u(0x4E4C0, 6, 1)
+    emu.run(run_pre_va, stop=DONE, seed_sentinels=True)
+    assert emu.read_u(0x0002BBDF, 1) == (0x04 | 0x02), "T-05 进 MODE 6 应置 POP_ENTER_DEFER 并完成预静音"
+    assert ("i2c", 0x5C, 4, 0x0E) in ev
+    ev.clear()
+    emu.run(usb_enter_va, stop=DONE, seed_sentinels=True)
+    assert ev.index(("audio_i2s_reset",)) < ev.index(("mdelay", 25)) < ev.index(("i2c", 0x58, 4, 0x03))
+    assert emu.read_u(0x0002BBDF, 1) == 0, "T-05 MODE 19->6 结束后绝不卡死静音"
+    total_abi += emu.abi_checked_calls
+
+    # --- T-06: 用户手动静音跨模式不变量保护 + hw_spk_unmute 同步解静音 ---
+    emu, ev = make_emu()
+    emu.custom_hooks[FLASH + 0x248EA] = lambda e, _a: (e.ret(0), True)[1]  # func_run_pre 内 cm_sync 桩
+    emu.u.mem_write(0x000E07D6, b"\x82\x80")
+    emu.custom_hooks[0x000E07D6] = lambda e, _a: (ev.append(("rom_dac_unmute",)), e.ret(0), True)[2]
+    emu.write_u(0x0002BBDF, 0, 1)
+    emu.write_u(0x4E575, 0x4B, 1)  # bit1=1 (静音), 保留 0x49
+    emu.write_u(0x6200C, 1, 1)
+    emu.write_u(0x4E4FD, 12, 1)    # SYS+0x11 = 12
+    emu.write_u(0x4E4C0, 7, 1)     # 切 AUX
+    emu.run(FLASH + 0x1E42C, stop=DONE, seed_sentinels=True)
+    assert (emu.read_u(0x4E575, 1) & 0x02) == 0x02, "T-06 func_run_pre 严禁清除用户静音位 0x4E575 bit1"
+    assert emu.read_u(0x6200C, 1) == 1, "T-06 严禁污染 UAC_MUTE (0x6200C)"
+    emu.run(FLASH + 0x1D6DA, stop=DONE, seed_sentinels=True)
+    emu.u.reg_write(A0, 1)
+    emu.u.reg_write(A1, 2)
+    emu.u.reg_write(A2, 3)
+    emu.run(aux_enter_va, stop=DONE, seed_sentinels=True)
+    assert not any(e[0] == "i2c" and e[2] == 4 and e[3] == 0x03 for e in ev), (
+        f"T-06 用户静音态切模式后严禁突然解静音出声：{ev}"
+    )
+    assert (emu.read_u(0x0002BBDF, 1) & 0x02) == 0x02, "T-06 静音态切模式后 POP_ACM_MUTED 应保持为 1"
+    # 用户显式解除静音：调用原厂 hw_spk_unmute (0x10024716) -> 同步恢复 ACM8625S 0x03
+    ev.clear()
+    emu.run(FLASH + 0x24716, stop=DONE, seed_sentinels=True)
+    assert (emu.read_u(0x4E575, 1) & 0x02) == 0, "T-06 hw_spk_unmute 后应清零 0x4E575 bit1"
+    assert ("rom_dac_unmute",) in ev and ("dac_dvol", 12) in ev
+    assert ("i2c", 0x58, 4, 0x03) in ev and ("i2c", 0x5C, 4, 0x03) in ev, (
+        f"T-06 用户解除静音时必须同步解除 ACM8625S 静音：{ev}"
+    )
+    assert emu.read_u(0x0002BBDF, 1) == 0
+    total_abi += emu.abi_checked_calls
+
+    # --- T-07: v2-full / v2-debug 平衡 + 单声道回归（含 0 触碰 P06..P09 分频与 ENTER_DEFER 协同） ---
+    t07_checked = False
+    if is_full:
+        reinit_bal_va = decode_jal_target(0x0237C0)
+        emu, ev = make_emu()
+        emu.write_u(0x0002BBDF, 0, 1)
+        emu.write_u(0x4E575, 0, 1)
+        emu.write_u(0x4E53E, 0x0A, 1)
+        emu.write_u(0x0002BBF6, 40, 2)  # left_trim_steps = 40
+        emu.write_u(0x0002BBF8, 0, 2)
+        emu.write_u(0x0002BBF5, 1, 1)   # mono = 1
+        emu.run(reinit_bal_va, stop=DONE, seed_sentinels=True)
+        # 解析页状态，校验 P04:7C..83 平衡、P04:20..2F 单声道反相与 P06..P09 零写入
+        page_by_chip = {0x58: 0, 0x5C: 0}
+        p04_writes: dict[tuple[int, int], int] = {}
+        for e in ev:
+            if e[0] == "i2c":
+                _, chip, reg, val = e
+                if reg == 0:
+                    page_by_chip[chip] = val
+                else:
+                    pg = page_by_chip[chip]
+                    assert pg not in (6, 7, 8, 9), f"T-07 严禁触碰分频页 P{pg:02d}：{e}"
+                    if pg == 4:
+                        p04_writes[(chip, reg)] = val
+        assert all((0x5C, r) in p04_writes for r in range(0x7C, 0x84)), "T-07 缺少左箱 P04:7C..83 平衡写入"
+        assert all((c, r) in p04_writes for c in (0x58, 0x5C) for r in range(0x20, 0x30)), (
+            "T-07 缺少双箱 P04:20..2F 单声道混音矩阵写入"
+        )
+        # Ch2 低音必须保持 180° 反相 (-0.7071 = 0xFFA57D87)
+        assert bytes(p04_writes[(0x58, r)] for r in range(0x28, 0x2C)) == bytes.fromhex("ffa57d87")
+        assert ev[-1] == ("i2c", 0x5C, 4, 0x03), f"T-07 末尾应解静音：{ev[-4:]}"
+        # POP_ENTER_DEFER==1 + mono==1 时，v2_acm_reinit_with_bal 严禁提前解静音
+        ev.clear()
+        emu.write_u(0x0002BBDF, 0x04 | 0x02, 1)
+        emu.run(reinit_bal_va, stop=DONE, seed_sentinels=True)
+        assert not any(e[0] == "i2c" and e[2] == 4 and e[3] == 0x03 for e in ev), (
+            "T-07 POP_ENTER_DEFER==1 时 mono 下混不得提前解静音"
+        )
+        total_abi += emu.abi_checked_calls
+        t07_checked = True
+
+    # --- T-08: PROMPT_MUTE == 1 跳过 mp3_res_play 播放循环，保留全部状态恢复与 EQ/ACM 收尾 ---
+    for muted_flag in (1, 0):
+        emu, ev = make_emu()
+        emu.custom_hooks[FLASH + 0x1D704] = lambda e, _a: (ev.append(("reinit_dirty",)), e.ret(0), True)[2]
+        emu.custom_hooks[FLASH + 0x2DAEE] = lambda e, _a: (e.ret(0x4321), True)[1]
+        emu.custom_hooks[0x00025E0C] = lambda e, _a: (e.ret(0x77), True)[1]
+        emu.custom_hooks[FLASH + 0x1E802] = lambda e, _a: (ev.append(("set_s5", e.u.reg_read(A0))), e.ret(0), True)[2]
+        emu.custom_hooks[FLASH + 0x21530] = lambda e, _a: (ev.append(("eq_dis",)), e.ret(0), True)[2]
+        emu.custom_hooks[FLASH + 0x215C0] = lambda e, _a: (ev.append(("eq_apply", e.u.reg_read(A0))), e.ret(0), True)[2]
+        emu.custom_hooks[0x00024DAC] = lambda e, _a: (ev.append(("tmp_unmute",)), e.ret(0), True)[2]
+        emu.custom_hooks[0x00024D9C] = lambda e, _a: (ev.append(("restore_mute",)), e.ret(0), True)[2]
+        emu.custom_hooks[FLASH + 0x319AC] = lambda e, _a: (e.ret(0), True)[1]
+        emu.custom_hooks[FLASH + 0x319C8] = lambda e, _a: (ev.append(("audio_clr", e.u.reg_read(A0))), e.ret(0), True)[2]
+        emu.custom_hooks[0x00024648] = lambda e, _a: (ev.append(("set_prompt_vol", e.u.reg_read(A0))), e.ret(0), True)[2]
+        emu.custom_hooks[FLASH + 0x325D6] = lambda e, _a: (ev.append(("mp3_start",)), e.ret(0), True)[2]
+        emu.custom_hooks[FLASH + 0x325F2] = lambda e, _a: (ev.append(("mp3_stop",)), e.ret(0), True)[2]
+        emu.custom_hooks[FLASH + 0x1D6DA] = lambda e, _a: (ev.append(("acm_reinit_end",)), e.ret(0), True)[2]
+
+        emu.write_u(0x0002BBDF, 0, 1)
+        emu.write_u(0x4E500, 0, 1)        # SYS+0x14 bit0 == 0 -> 执行 eq_dis / eq_apply
+        emu.write_u(0x4E4F4, 3, 1)        # EQ_ACTIVE = 3
+        emu.write_u(0x4E4F1, 10, 1)       # MASTER_VOL = 10
+        emu.write_u(0x4E575, 0x02, 1)     # 用户静音态
+        emu.write_u(0x4E550, 1, 1)        # SYS+0x64 = 1 (提示音模块已初始化)
+        emu.write_u(0x4E54C, muted_flag, 1)  # PROMPT_MUTE
+        emu.write_u(0x4E54E, 14, 1)       # SYS+0x62 = 提示音音量 14
+        emu.u.reg_write(A0, 0x11003240)
+        emu.u.reg_write(A1, 160)
+        emu.run(FLASH + 0x2364E, stop=DONE, seed_sentinels=True)
+
+        assert emu.read_u(0x142B8, 1) == 0 and emu.read_u(0x142B9, 1) == 0, "T-08 0x142B8/B9 未清零"
+        assert (emu.read_u(0x4E575, 1) & 0x02) == 0x02, "T-08 sys_cb.mute 未恢复"
+        assert ("restore_mute",) in ev, "T-08 必须恢复 ROM DAC 静音"
+        assert ("set_s5", 0x77) in ev, "T-08 必须恢复 s5"
+        assert ("dac_dvol", 0x4321) in ev, "T-08 必须恢复 s4 (dac_dvol)"
+        assert ("eq_apply", 3) in ev, "T-08 必须保留 stock_eq_apply"
+        assert ("acm_reinit_end",) in ev, "T-08 必须保留结尾 acm_i2s_reinit"
+        if muted_flag == 1:
+            assert ("mp3_start",) not in ev and ("mp3_stop",) not in ev, (
+                f"T-08 PROMPT_MUTE==1 应跳过 mp3 播放循环：{ev}"
+            )
+            assert not any(e[0] == "set_prompt_vol" for e in ev), f"T-08 静音态不应调 set_prompt_vol：{ev}"
+        else:
+            assert ("set_prompt_vol", 14) in ev and ("mp3_start",) in ev and ("mp3_stop",) in ev, (
+                f"T-08 PROMPT_MUTE==0 应正常播提示音：{ev}"
+            )
+        total_abi += emu.abi_checked_calls
+
+    # --- T-09: BLE F23 SET USB 自动置位易失 RAM V2_FLAG_USB_KEEPALIVE (0x0002BBE3 |= 0x20, 0 Flash 写) ---
+    t09_checked = False
+    if is_full:
+        emu, _ = make_emu()
+        ble_pkts: list[bytes] = []
+        flash_ops: list[str] = []
+        emu.custom_hooks[FLASH + 0x58EB4] = lambda e, _a: (
+            ble_pkts.append(bytes(e.u.mem_read(e.u.reg_read(A0), e.u.reg_read(A1)))),
+            e.ret(1),
+            True,
+        )[2]
+        emu.custom_hooks[0x0002B0D8] = lambda e, _a: (e.ret(1), True)[1]
+        # SPP 发送桩：返回 0 表示发送成功
+        emu.custom_hooks[FLASH + 0x27850] = lambda e, _a: (
+            ble_pkts.append(bytes(e.u.mem_read(e.u.reg_read(A0), e.u.reg_read(A1)))),
+            e.ret(1 if e.u.reg_read(S2) == 1 else 0),
+            True,
+        )[2]
+        emu.custom_hooks[FLASH + 0x308CA] = lambda e, _a: (flash_ops.append("cm_write"), e.ret(0), True)[2]
+        emu.custom_hooks[FLASH + 0x307B8] = lambda e, _a: (flash_ops.append("cm_sync"), e.ret(0), True)[2]
+
+        def send_f23_set(transport: int, target_src: int) -> None:
+            pdu = bytes([0x00, 0x1D, 0x2E, 0x02, target_src])
+            emu.u.mem_write(0x52000, pdu)
+            emu.u.reg_write(A0, 0x52000)
+            emu.u.reg_write(A1, len(pdu))
+            emu.u.reg_write(A2, transport)
+            emu.run(FLASH + 0x28176, stop=DONE, seed_sentinels=True)
+
+        # (a) BLE (s2=1) F23 SET USB -> RAM 0x0002BBE3 |= 0x20, 0 Flash 写, is_background(19)==1
+        emu.write_u(0x0002BBE3, 0x00, 1)
+        emu.write_u(0x4E557, 0, 1)  # SOURCE = BT
+        emu.write_u(0x4E4C0, 4, 1)  # MODE = 4
+        send_f23_set(1, 1)
+        assert emu.read_u(0x4E4C0, 1) == 19, "T-09a BLE F23 SET USB 应切 MODE 19"
+        assert (emu.read_u(0x0002BBE3, 1) & 0x20) == 0x20, "T-09a BLE F23 SET USB 必须自动置位 RAM V2_FLAG_USB_KEEPALIVE"
+        assert flash_ops == [], f"T-09a 仅允许易失 RAM 置位，禁止写 Flash：{flash_ops}"
+        # 复验 is_background(19) 在 RAM 保活置位后返回 t1==1（绝不触发 bt_off）
+        emu.u.reg_write(A5, 19)
+        emu.run(FLASH + 0x242E0, stop=DONE, seed_sentinels=True)
+        assert emu.u.reg_read(T1) == 1, "T-09a 置位后 is_background(19) 必须返回 1"
+
+        # (b) BLE (s2=1) F23 SET AUX -> 不误置 USB keepalive
+        emu.write_u(0x0002BBE3, 0x00, 1)
+        emu.write_u(0x4E557, 0, 1)
+        emu.write_u(0x4E4C0, 4, 1)
+        send_f23_set(1, 2)
+        assert emu.read_u(0x4E4C0, 1) == 7
+        assert (emu.read_u(0x0002BBE3, 1) & 0x20) == 0, "T-09b 非 USB 目标不得误置 USB keepalive"
+
+        # (c) SPP (s2=0) F23 SET USB -> 不置 BLE USB keepalive
+        emu.write_u(0x0002BBE3, 0x00, 1)
+        emu.write_u(0x4E557, 0, 1)
+        emu.write_u(0x4E4C0, 4, 1)
+        send_f23_set(0, 1)
+        assert emu.read_u(0x4E4C0, 1) == 19
+        assert (emu.read_u(0x0002BBE3, 1) & 0x20) == 0, "T-09c Classic SPP 路径不应置位 BLE USB keepalive"
+        assert flash_ops == []
+        total_abi += emu.abi_checked_calls
+        t09_checked = True
+
+    return {
+        "t01_i2s_exit_idempotent_ok": True,
+        "t02_reinit_order_and_tbl_0e_ok": True,
+        "t03_btn_guard_ok": True,
+        "t04_4mode_exit_enter_settle_ok": True,
+        "t05_mode19_to_6_ok": True,
+        "t06_user_mute_invariant_ok": True,
+        "t07_bal_mono_regression_ok": t07_checked,
+        "t08_mp3_prompt_mute_skip_ok": True,
+        "t09_ble_f23_usb_ram_keepalive_ok": t09_checked,
+        "abi_checked_calls": total_abi,
+    }
+
+
 def check_patched_fot_regression(
     patched_path: Path,
     baseline_fot: fot_tool.FotImage,
@@ -3973,6 +4530,10 @@ def check_patched_fot_regression(
     u07_res = _case_u07_adversarial_boundary_matrix(
         patched_img.xcod, is_full, is_debug, profile.v2_profile_id
     )
+    # Case U-09: 切模式防杂音软静音抑制 + PROMPT_MUTE 跳过空等 + BLE F23 USB RAM 保活
+    u09_res = _case_u09_pop_guard_and_ble_keepalive(
+        patched_img.xcod, baseline_fot.xcod, is_full
+    )
     # Case U-RT: 1,674 块双槽往返 + XRES 静音包校验
     urt_res = _case_urt_dual_slot_roundtrip(
         baseline_fot.raw,
@@ -3998,6 +4559,7 @@ def check_patched_fot_regression(
         "u05": u05_res,
         "u06": u06_res,
         "u07": u07_res,
+        "u09": u09_res,
         "urt": urt_res,
     }
 
@@ -4211,10 +4773,15 @@ def check_7_peq_18band_end_to_end(xcod_125: bytes, fot_125: bytes) -> dict:
         assert sram_sha == base_hifi4_sram_sha, f"{pname} 意外修改了 hifi4_sram.bin"
         assert iram_sha == base_hifi4_iram_sha, f"{pname} 意外修改了 hifi4_iram.bin"
         for tbl_off in (0x08ECCC, 0x08FB38, 0x0909A4, 0x091810):
-            assert (
-                pimg.xcod[tbl_off : tbl_off + 2 * ACM_INIT_TABLE_PAIRS]
-                == xcod_125[tbl_off : tbl_off + 2 * ACM_INIT_TABLE_PAIRS]
-            ), f"{pname} 意外修改了 ACM8625S 分频表 @ {tbl_off:#x}"
+            # 前 3,689 B（全部 P04 混音、P06..P09 30 段二分频 biquad 与 DRC/AGL）必须 100% 零改动；
+            # 仅允许表末单字节 P00:04 由原厂 0x03 (Play) 改为 0x0E (MUTE|Hi-Z) 消除提前解静音。
+            end_off = tbl_off + 2 * ACM_INIT_TABLE_PAIRS - 1
+            assert pimg.xcod[tbl_off:end_off] == xcod_125[tbl_off:end_off], (
+                f"{pname} 意外修改了 ACM8625S 分频表主体 @ {tbl_off:#x}"
+            )
+            assert pimg.xcod[end_off - 1] == 0x04 and pimg.xcod[end_off] == 0x0E, (
+                f"{pname} 表末 P00:04 应为 0x0E，实际为 ({pimg.xcod[end_off - 1]:#x}, {pimg.xcod[end_off]:#x})"
+            )
         for off in range(0x01B200, 0x01BC00):
             if off not in allowed_fota_offs:
                 assert pimg.xcod[off] == xcod_125[off], (
@@ -4534,6 +5101,9 @@ def check_7_peq_18band_end_to_end(xcod_125: bytes, fot_125: bytes) -> dict:
             return emu.run(FLASH + 0x590BC, stop=DONE, args=(1, 0x12, 0, 0, 0x64100, len(pdu)), seed_sentinels=True)
 
         for ok_pdu in (
+            bytes([0x00, 0x1D, 0x00, 0x01]),
+            bytes([0x00, 0x1D, 0x00, 0x04]),
+            bytes([0x00, 0x1D, 0x00, 0x05]),
             bytes([0x00, 0x1D, 0x0A, 0x05]),
             bytes([0x00, 0x1D, 0x0A, 0x05, 0x00]),
             bytes([0x00, 0x1D, 0x0A, 0x05, 0x01]),
@@ -4545,6 +5115,14 @@ def check_7_peq_18band_end_to_end(xcod_125: bytes, fot_125: bytes) -> dict:
             assert att_check(ok_pdu) == 0, f"Guard v2 应放行：{ok_pdu.hex()}"
             total_boundary_cases += 1
         for deny_pdu in (
+            bytes([0x00, 0x1D, 0x00, 0x00]),
+            bytes([0x00, 0x1D, 0x00, 0x02]),
+            bytes([0x00, 0x1D, 0x00, 0x03]),
+            bytes([0x00, 0x1D, 0x00, 0x06]),
+            bytes([0x00, 0x1D, 0x00, 0x07]),
+            bytes([0x00, 0x1D, 0x00, 0x01, 0x00]),
+            bytes([0x00, 0x1D, 0x00, 0x04, 0x00]),
+            bytes([0x00, 0x1D, 0x00, 0x05, 0x00]),
             bytes([0x00, 0x1D, 0x0A]),
             bytes([0x00, 0x1D, 0x0A, 0x05, 0x02]),
             bytes([0x00, 0x1D, 0x0A, 0x05, 0xFF]),
@@ -4960,6 +5538,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  [PASS] Case U-05 (Module D 防蓝灯死机): {rp['u05']}")
         print(f"  [PASS] Case U-06 (v2.1 扩展与调试代理): {rp['u06']}")
         print(f"  [PASS] Case U-07 (全边界/对抗/SP+s0..s11 不变量矩阵): {rp['u07']}")
+        print(f"  [PASS] Case U-09 (防爆音时序/静音跳播/BLE F23 USB 保活): {rp['u09']}")
         print(f"  [PASS] Case U-RT (1674 块双槽往返与静音包): {rp['urt']}")
         return 0
 
@@ -5025,12 +5604,13 @@ def main(argv: list[str] | None = None) -> int:
             out_fot.write_bytes(patched_bytes)
             rp = check_patched_fot_regression(out_fot, baseline_img, pname)
             u07 = rp["u07"]
-            abi_n = u07.get("abi_checked_calls", u07.get("abi_sp_s0_s11_verified_calls", 0))
+            u09 = rp["u09"]
+            abi_n = u07.get("abi_checked_calls", u07.get("abi_sp_s0_s11_verified_calls", 0)) + u09.get("abi_checked_calls", 0)
             extra = f", i2c_blk={u07['debug_i2c_guard_blocks']}" if pname == "v2-debug" else ""
             profile_summaries.append(
-                f"{pname}(sha={rp['patched_sha256'][:12]}, diff={rp['xcod_diff_bytes']}B, abi={abi_n}{extra})"
+                f"{pname}(sha={rp['patched_sha256'][:12]}, diff={rp['xcod_diff_bytes']}B, abi={abi_n}, u09=ok{extra})"
             )
-    print(f"[PASS] Check 6 — 全三档自定义固件 Unicorn U-01..U-07/U-RT 对抗门禁: {', '.join(profile_summaries)}")
+    print(f"[PASS] Check 6 — 全三档自定义固件 Unicorn U-01..U-07/U-09/U-RT 对抗门禁: {', '.join(profile_summaries)}")
 
     r7 = check_7_peq_18band_end_to_end(r1["xcod_125"], r1["fot_125"])
     print(

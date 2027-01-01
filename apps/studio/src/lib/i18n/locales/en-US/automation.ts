@@ -40,7 +40,9 @@ export const automation = {
     subtitle: 'Auto-switch input and EQ by active app',
     ruleAriaLabel: (appName: string) => `Scene rule for ${appName}`,
     activeRuleBadge: 'Active',
-    testProcessPlaceholder: 'Process name (e.g. cs2, reaper)',
+    backgroundHint:
+      'Keep Studio running in the background (menu bar or tray). Rules trigger automatically when apps like Safari, Music, or IINA take focus.',
+    testProcessPlaceholder: 'Process name (e.g. Safari, Music, IINA, cs2)',
     testProcessButton: 'Test',
   },
   cli: {

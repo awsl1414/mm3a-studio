@@ -1,7 +1,7 @@
 # Maintainer: mm3a-studio contributors <https://github.com/awsl1414/mm3a-studio>
 
 pkgname=mm3a-studio
-pkgver=0.1.0
+pkgver=1.0.0
 pkgrel=1
 pkgdesc='MOONDROP MM3A (MD-SP-007) desktop studio, single-owner daemon, and CLI'
 arch=('x86_64' 'aarch64')

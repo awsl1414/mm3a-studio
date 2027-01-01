@@ -43,6 +43,7 @@ import CustomThemeEditor from './CustomThemeEditor.svelte';
 import DataBackupCard from './DataBackupCard.svelte';
 import GlassSurfaceCard from './GlassSurfaceCard.svelte';
 import NotificationSettingsCard from './NotificationSettingsCard.svelte';
+import AppUpdateCard from './settings/AppUpdateCard.svelte';
 import StudioSwitch from './StudioSwitch.svelte';
 import {
   AppModal,
@@ -808,6 +809,8 @@ function handleImportTheme(): void {
       {/if}
 
       <NotificationSettingsCard />
+
+      <AppUpdateCard />
 
       <DataBackupCard />
 

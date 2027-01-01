@@ -901,20 +901,22 @@ pub fn apply_window_glass(
 
 /// 按当前运行时记忆的液态玻璃配置，为指定窗口标签重放原生材质（供启动初始化与主窗口关闭重建后调用）。
 #[cfg(desktop)]
+#[cfg_attr(not(target_os = "macos"), allow(clippy::unnecessary_wraps))]
 pub fn reapply_window_liquid_glass_for_label(
     app: &AppHandle,
     label: &str,
 ) -> Result<LiquidGlassCapabilitiesDto, CommandError> {
     let runtime_state = app.try_state::<LiquidGlassRuntimeState>();
-    let effective = runtime_state.as_deref().map_or_else(
-        LiquidGlassApplyRequest::default_native,
-        LiquidGlassRuntimeState::effective_request,
-    );
-    let system_scheme = detect_system_color_scheme(app);
-    let params = resolve_window_glass_params_with_system_scheme(label, &effective, system_scheme)?;
 
     #[cfg(target_os = "macos")]
     {
+        let effective = runtime_state.as_deref().map_or_else(
+            LiquidGlassApplyRequest::default_native,
+            LiquidGlassRuntimeState::effective_request,
+        );
+        let system_scheme = detect_system_color_scheme(app);
+        let params =
+            resolve_window_glass_params_with_system_scheme(label, &effective, system_scheme)?;
         let Some(state) = runtime_state.as_deref() else {
             return Err(CommandError::internal("原生液态玻璃运行时状态尚未注册"));
         };
@@ -928,13 +930,7 @@ pub fn reapply_window_liquid_glass_for_label(
 
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (
-            params.enabled,
-            params.mode.as_str(),
-            params.corner_radius,
-            params.is_popover,
-            params.eligible,
-        );
+        let _ = label;
         if let Some(state) = runtime_state.as_deref() {
             state.set_active(false);
         }
@@ -944,20 +940,22 @@ pub fn reapply_window_liquid_glass_for_label(
 
 /// 异步重放单窗口原生玻璃材质（供 `async` Tauri 命令在 Tokio worker 上无阻塞调用）。
 #[cfg(desktop)]
+#[cfg_attr(not(target_os = "macos"), allow(clippy::unnecessary_wraps))]
 pub async fn reapply_window_liquid_glass_for_label_async(
     app: &AppHandle,
     label: &str,
 ) -> Result<LiquidGlassCapabilitiesDto, CommandError> {
     let runtime_state = app.try_state::<LiquidGlassRuntimeState>();
-    let effective = runtime_state.as_deref().map_or_else(
-        LiquidGlassApplyRequest::default_native,
-        LiquidGlassRuntimeState::effective_request,
-    );
-    let system_scheme = detect_system_color_scheme(app);
-    let params = resolve_window_glass_params_with_system_scheme(label, &effective, system_scheme)?;
 
     #[cfg(target_os = "macos")]
     {
+        let effective = runtime_state.as_deref().map_or_else(
+            LiquidGlassApplyRequest::default_native,
+            LiquidGlassRuntimeState::effective_request,
+        );
+        let system_scheme = detect_system_color_scheme(app);
+        let params =
+            resolve_window_glass_params_with_system_scheme(label, &effective, system_scheme)?;
         let Some(state) = runtime_state.as_deref() else {
             return Err(CommandError::internal("原生液态玻璃运行时状态尚未注册"));
         };
@@ -971,13 +969,8 @@ pub async fn reapply_window_liquid_glass_for_label_async(
 
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (
-            params.enabled,
-            params.mode.as_str(),
-            params.corner_radius,
-            params.is_popover,
-            params.eligible,
-        );
+        let _ = label;
+        tokio::task::yield_now().await;
         if let Some(state) = runtime_state.as_deref() {
             state.set_active(false);
         }

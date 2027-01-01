@@ -32,6 +32,7 @@ export type ErrorCode =
   | 'PROTOCOL_ERROR'
   | 'FOT_VALIDATION_FAILED'
   | 'OTA_PREFLIGHT_FAILED'
+  | 'OTA_IN_PROGRESS_BLOCKED'
   | 'TRANSPORT_IO'
   | 'DAEMON_UNAVAILABLE'
   | 'INTERNAL_ERROR';
@@ -396,6 +397,7 @@ export interface DebugRamSnapshotDto {
   btLinkCount: number | null;
   sampleRateHz: number | null;
   registers: I2cRegisterSnapshot[];
+  debugAgentArmed?: boolean;
   ringLogHead?: number | null;
   ringLogHex?: string | null;
   ringLogEvents?: DebugRingEventDto[] | null;
@@ -603,6 +605,45 @@ export interface ToastItem {
   createdAt: number;
 }
 
+export interface AppUpdatePreferencesDto {
+  autoCheckOnStartup: boolean;
+  includePrereleases: boolean;
+  skippedVersion: string | null;
+}
+
+export type AppUpdateProgressStage =
+  'downloading' | 'verifying' | 'installing' | 'ready_to_restart';
+
+export interface AppUpdateCheckResultDto {
+  currentVersion: string;
+  latestVersion: string | null;
+  tagName: string | null;
+  updateAvailable: boolean;
+  isPrerelease: boolean;
+  canAutoInstall: boolean;
+  releaseNotes: string | null;
+  publishedAt: string | null;
+  releaseUrl: string;
+  manifestUrl: string | null;
+  androidApkUrl: string | null;
+  checkedAtMs: number;
+  platform: string;
+}
+
+export interface AppUpdateProgressEventDto {
+  stage: AppUpdateProgressStage;
+  version: string;
+  downloadedBytes: number;
+  totalBytes: number | null;
+  percent: number | null;
+}
+
+export interface AppUpdateInstallResultDto {
+  installedVersion: string;
+  readyToRestart: boolean;
+  restarted: boolean;
+}
+
 export interface VisualPreferencesDto {
   theme: StudioThemeId;
   appearanceMode: AppearanceMode;
@@ -622,6 +663,7 @@ export interface VisualPreferencesDto {
   festiveEasterEggsEnabled: boolean;
   glassMode: GlassSurfaceMode;
   glassIntensity: GlassIntensity;
+  appUpdate?: AppUpdatePreferencesDto;
 }
 
 /** 与 `apps/studio/src-tauri/src/state.rs::StudioSnapshotDto` 严格 1:1 对齐。 */
@@ -908,7 +950,9 @@ export type ActionNotice =
   | { kind: 'i2c_register_read'; busAddress: '0x58' | '0x5C'; regHex: string }
   | { kind: 'i2c_register_written'; busAddress: '0x58' | '0x5C'; regHex: string }
   | { kind: 'debug_ram_snapshot_captured' }
+  | { kind: 'debug_agent_armed_changed'; armed: boolean }
   | { kind: 'boot_default_input_changed'; source: InputSource | null }
+  | { kind: 'usb_keepalive_changed'; enabled: boolean }
   | { kind: 'automation_saved' }
   | { kind: 'hotkey_triggered'; action: HotkeyActionKey }
   | { kind: 'scene_rule_triggered'; appName: string }
@@ -958,7 +1002,7 @@ export interface CommunityPreset {
 export interface DebugLogEntry {
   id: number;
   timestamp: string;
-  level: 'INFO' | 'I2C' | 'USB' | 'WARN';
+  level: 'INFO' | 'I2C' | 'USB' | 'BLE' | 'WARN';
   source: string;
   message: string;
 }
@@ -966,6 +1010,7 @@ export interface DebugLogEntry {
 export interface I2cRegisterSnapshot {
   busAddress: '0x58' | '0x5C';
   channelLabel: string;
+  pageHex?: string;
   regHex: string;
   name: string;
   valueHex: string;
@@ -1117,6 +1162,7 @@ const VALID_ERROR_CODES = new Set<string>([
   'PROTOCOL_ERROR',
   'FOT_VALIDATION_FAILED',
   'OTA_PREFLIGHT_FAILED',
+  'OTA_IN_PROGRESS_BLOCKED',
   'TRANSPORT_IO',
   'DAEMON_UNAVAILABLE',
   'INTERNAL_ERROR',
@@ -1200,6 +1246,17 @@ export function isAmbientEffectIntensity(value: unknown): value is AmbientEffect
   return typeof value === 'string' && VALID_AMBIENT_INTENSITIES.has(value);
 }
 
+export function isAppUpdatePreferencesDto(value: unknown): value is AppUpdatePreferencesDto {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.autoCheckOnStartup === 'boolean' &&
+    typeof value.includePrereleases === 'boolean' &&
+    (value.skippedVersion === null ||
+      value.skippedVersion === undefined ||
+      typeof value.skippedVersion === 'string')
+  );
+}
+
 export function isVisualPreferencesDto(value: unknown): value is VisualPreferencesDto {
   if (!isRecord(value)) return false;
   return (
@@ -1226,7 +1283,8 @@ export function isVisualPreferencesDto(value: unknown): value is VisualPreferenc
     (value.glassMode === 'off' || value.glassMode === 'frosted' || value.glassMode === 'liquid') &&
     (value.glassIntensity === 'subtle' ||
       value.glassIntensity === 'balanced' ||
-      value.glassIntensity === 'vivid')
+      value.glassIntensity === 'vivid') &&
+    (value.appUpdate === undefined || isAppUpdatePreferencesDto(value.appUpdate))
   );
 }
 
@@ -1259,6 +1317,9 @@ export function isDebugRamSnapshotDto(value: unknown): value is DebugRamSnapshot
     (value.sampleRateHz !== null && typeof value.sampleRateHz !== 'number') ||
     !Array.isArray(value.registers)
   ) {
+    return false;
+  }
+  if (value.debugAgentArmed !== undefined && typeof value.debugAgentArmed !== 'boolean') {
     return false;
   }
   if (

@@ -17,6 +17,7 @@ import {
 } from '@lucide/svelte';
 import { AiSettingsController } from '../lib/controllers/ai-settings-controller.svelte';
 import { formatCommandError } from '../lib/i18n';
+import { deviceStore } from '../lib/stores';
 import { type AiStore, aiStore } from '../lib/stores/ai.svelte';
 import type { AiProviderPresetDto, AiStatusDto } from '../lib/types';
 import { useViewI18n } from '../lib/view-active-context';
@@ -56,6 +57,20 @@ const ctrl = new AiSettingsController({
 let errorMessage = $derived(
   store.lastError ? formatCommandError(store.lastError, viewI18n.m, viewI18n.locale) : null,
 );
+let isMobileFormFactor = $derived(deviceStore.extendedPlatform.formFactor === 'mobile');
+let supportsDesktopMascot = $derived(
+  deviceStore.extendedPlatform.supportsDesktopMascot && !__MM3A_MOBILE_BUILD__,
+);
+let isQuickDraftPlainHttp = $derived.by(() => {
+  const raw = ctrl.quickDraftBaseUrl.trim();
+  if (!raw.toLowerCase().startsWith('http://')) return false;
+  try {
+    const host = new URL(raw).hostname.toLowerCase();
+    return host !== 'localhost' && host !== '127.0.0.1' && host !== '::1' && host !== '[::1]';
+  } catch {
+    return false;
+  }
+});
 </script>
 
 <SectionCard title={m.title} subtitle={m.subtitle} infoTip={m.safetyNote} headingLevel="h3">
@@ -229,7 +244,11 @@ let errorMessage = $derived(
                       : 'bg-accent-amber/12 text-accent-amber'
                   }`}
                 >
-                  {preset.isLocal ? m.presetLocalBadge : m.presetCloudBadge}
+                  {preset.isLocal
+                    ? isMobileFormFactor
+                      ? m.presetSelfHostedBadge
+                      : m.presetLocalBadge
+                    : m.presetCloudBadge}
                 </span>
               </button>
             {/each}
@@ -293,6 +312,11 @@ let errorMessage = $derived(
                   placeholder={editorCopy.baseUrlPlaceholder}
                   class="w-full rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border)] bg-studio-elevated px-2.5 py-1.5 text-xs text-studio-ink placeholder:text-studio-muted/70 focus:border-accent-cyan focus:outline-none"
                 />
+                {#if isQuickDraftPlainHttp}
+                  <span class="block text-[10px] text-accent-amber">
+                    {editorCopy.plainHttpNotice}
+                  </span>
+                {/if}
               </label>
 
               <label class="space-y-1 sm:col-span-2">
@@ -520,16 +544,18 @@ let errorMessage = $derived(
   <div class="space-y-2">
     <p class="text-[11px] font-medium text-studio-muted">{m.capabilitiesHeading}</p>
     <div class="space-y-2">
-      <SettingRow title={m.mascotChatTitle} description={m.mascotChatDesc} surface="subtle">
-        {#snippet control()}
-          <StudioSwitch
-            checked={store.status.enableMascotChat}
-            label={m.mascotChatTitle}
-            disabled={store.saving}
-            onChange={(next) => void ctrl.updateCapabilities({ enableMascotChat: next })}
-          />
-        {/snippet}
-      </SettingRow>
+      {#if supportsDesktopMascot}
+        <SettingRow title={m.mascotChatTitle} description={m.mascotChatDesc} surface="subtle">
+          {#snippet control()}
+            <StudioSwitch
+              checked={store.status.enableMascotChat}
+              label={m.mascotChatTitle}
+              disabled={store.saving}
+              onChange={(next) => void ctrl.updateCapabilities({ enableMascotChat: next })}
+            />
+          {/snippet}
+        </SettingRow>
+      {/if}
 
       <SettingRow title={m.peqAssistantTitle} description={m.peqAssistantDesc} surface="subtle">
         {#snippet control()}
@@ -561,7 +587,7 @@ let errorMessage = $derived(
         surface="subtle"
         testId="ai-scene-routing-disclosure"
       >
-        <div class="grid gap-2.5 sm:grid-cols-3">
+        <div class={`grid gap-2.5 ${supportsDesktopMascot ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
           <label class="space-y-1">
             <span class="block text-[11px] font-medium text-studio-muted">{m.scenePeqLabel}</span>
             <select
@@ -578,21 +604,23 @@ let errorMessage = $derived(
             </select>
           </label>
 
-          <label class="space-y-1">
-            <span class="block text-[11px] font-medium text-studio-muted">{m.sceneMascotLabel}</span>
-            <select
-              value={store.status.featureBindings.mascotChatProfileId ?? ''}
-              disabled={store.saving}
-              onchange={(e) =>
-                void ctrl.updateSceneBinding('mascotChatProfileId', e.currentTarget.value)}
-              class="studio-disabled-surface w-full rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border)] bg-studio-elevated px-2.5 py-1.5 text-xs text-studio-ink focus:border-accent-cyan focus:outline-none"
-            >
-              <option value="">{m.sceneFollowActive}</option>
-              {#each store.status.profiles as profile (profile.id)}
-                <option value={profile.id}>{profile.name} ({profile.model})</option>
-              {/each}
-            </select>
-          </label>
+          {#if supportsDesktopMascot}
+            <label class="space-y-1">
+              <span class="block text-[11px] font-medium text-studio-muted">{m.sceneMascotLabel}</span>
+              <select
+                value={store.status.featureBindings.mascotChatProfileId ?? ''}
+                disabled={store.saving}
+                onchange={(e) =>
+                  void ctrl.updateSceneBinding('mascotChatProfileId', e.currentTarget.value)}
+                class="studio-disabled-surface w-full rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border)] bg-studio-elevated px-2.5 py-1.5 text-xs text-studio-ink focus:border-accent-cyan focus:outline-none"
+              >
+                <option value="">{m.sceneFollowActive}</option>
+                {#each store.status.profiles as profile (profile.id)}
+                  <option value={profile.id}>{profile.name} ({profile.model})</option>
+                {/each}
+              </select>
+            </label>
+          {/if}
 
           <label class="space-y-1">
             <span class="block text-[11px] font-medium text-studio-muted">

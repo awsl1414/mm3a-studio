@@ -1,5 +1,11 @@
 /* MOONDROP MM3A 统一固件 v2/v2.1/v2-debug 共享常量与 RAM/NVRAM 偏移定义 */
 
+/* R0 末尾保留 1 B 易失防爆音状态字节（0x0002BBDF，.fot 内保持全零，冷启自动清零） */
+.equ V2_POP_FLAGS_OFF,        -0x421   /* 0x0002BBDF: bit0=DEFER_UNMUTE, bit1=ACM_MUTED, bit2=ENTER_DEFER */
+.equ POP_DEFER_UNMUTE,        0x01
+.equ POP_ACM_MUTED,           0x02
+.equ POP_ENTER_DEFER,         0x04
+
 /* R1 共享 RWX RAM 镜像（0x0002BBE0..0x0002BBFF，相对 0x0002C000 的负偏移） */
 .equ V2_RAM_HI,               0x2C
 .equ V2_CFG_MAGIC_OFF,        -0x420   /* 0x0002BBE0: u16 LE magic = 0x3256 ("V2") */

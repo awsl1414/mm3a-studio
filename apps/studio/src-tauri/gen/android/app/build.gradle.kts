@@ -18,7 +18,7 @@ android {
     compileSdk = 37
     namespace = "com.mm3a.studio"
     defaultConfig {
-        manifestPlaceholders["usesCleartextTraffic"] = "false"
+        manifestPlaceholders["usesCleartextTraffic"] = "true"
         applicationId = "com.mm3a.studio"
         minSdk = 24
         targetSdk = 37

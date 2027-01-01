@@ -162,21 +162,14 @@ final class MM3ANativeTabBarController: UITabBarController, UITabBarControllerDe
   }
 
   func updateTabTitles(_ items: [(id: String, title: String, sfSymbol: String)]) {
-    let applyUpdates = { [weak self] in
-      guard let self else { return }
-      for item in items {
-        if let tab = self.tabLookup[item.id] {
-          tab.title = item.title
-          if let image = UIImage(systemName: item.sfSymbol) {
-            tab.image = image
-          }
+    // 同步主线程更新避免引用 iOS 27 专属的 performBatchUpdates，兼容 Xcode 26 SDK 编译
+    for item in items {
+      if let tab = self.tabLookup[item.id] {
+        tab.title = item.title
+        if let image = UIImage(systemName: item.sfSymbol) {
+          tab.image = image
         }
       }
-    }
-    if #available(iOS 27.0, *) {
-      self.performBatchUpdates(applyUpdates)
-    } else {
-      applyUpdates()
     }
   }
 

@@ -3,6 +3,7 @@
 //! - Windows：Named Pipe（基于 `tokio::net::windows::named_pipe`，无需额外第三方依赖）。
 
 use std::collections::HashSet;
+#[cfg(unix)]
 use std::path::PathBuf;
 use std::sync::Arc;
 

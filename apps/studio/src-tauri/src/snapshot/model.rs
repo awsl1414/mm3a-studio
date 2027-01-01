@@ -3,9 +3,9 @@
 use std::sync::Arc;
 
 use mm3a_core::{
-    AmbientEffectIntensity, AmbientVisualEffect, AppearanceMode, CustomThemeDefinition,
-    GlassIntensity, GlassSurfaceMode, NotificationPreferences, StudioLocale, StudioPreferences,
-    StudioTheme,
+    AmbientEffectIntensity, AmbientVisualEffect, AppUpdatePreferences, AppearanceMode,
+    CustomThemeDefinition, GlassIntensity, GlassSurfaceMode, NotificationPreferences, StudioLocale,
+    StudioPreferences, StudioTheme,
 };
 use mm3a_fot::{FOT_BLOCKS, FOT_SIZE, ROM_PRODUCT_ID};
 use mm3a_protocol::constants::{
@@ -32,6 +32,10 @@ const DEFAULT_PEQ_FREQS_HZ: [u16; PEQ_BAND_COUNT] =
 const AUDIO_BIT_DEPTH_24: u8 = 24;
 pub(crate) const SAMPLE_RATE_48K_HZ: u32 = 48_000;
 const SAMPLE_RATE_96K_HZ: u32 = 96_000;
+const BT_CODEC_IDLE_SEID: u8 = 0;
+const BT_CODEC_SBC_SEID: u8 = 1;
+const BT_CODEC_AAC_SEID: u8 = 2;
+const BT_CODEC_LDAC_SEID: u8 = 5;
 
 /// 判断 OTA 状态阶段是否处于禁止中断/退出的高危活动期（握手、传输或 ≥5 秒保连期）。
 pub fn is_ota_phase_active(phase: &str) -> bool {
@@ -146,6 +150,8 @@ pub struct VisualPreferencesDto {
     pub glass_mode: GlassSurfaceMode,
     #[serde(default)]
     pub glass_intensity: GlassIntensity,
+    #[serde(default)]
+    pub app_update: AppUpdatePreferences,
 }
 
 impl VisualPreferencesDto {
@@ -169,6 +175,7 @@ impl VisualPreferencesDto {
             festive_easter_eggs_enabled: prefs.festive_easter_eggs_enabled,
             glass_mode: prefs.glass_mode,
             glass_intensity: prefs.glass_intensity,
+            app_update: prefs.app_update.clone(),
         }
     }
 
@@ -191,6 +198,7 @@ impl VisualPreferencesDto {
             festive_easter_eggs_enabled: self.festive_easter_eggs_enabled,
             glass_mode: self.glass_mode,
             glass_intensity: self.glass_intensity,
+            app_update: self.app_update.clone(),
         }
     }
 }
@@ -369,21 +377,51 @@ impl StudioSnapshotDto {
                 codec_label: "UAC 1.0 PCM".to_owned(),
                 link_label: format!("{USB_VID:04X}:{USB_PID:04X}"),
             },
-            InputSource::Bluetooth => AudioStreamInfoDto {
-                transport: "BT".to_owned(),
-                bit_depth: AUDIO_BIT_DEPTH_24,
-                sample_rate_hz: if self.ldac_enabled {
-                    SAMPLE_RATE_96K_HZ
-                } else {
-                    SAMPLE_RATE_48K_HZ
-                },
-                codec_label: if self.ldac_enabled {
-                    "Sony LDAC 990 kbps".to_owned()
-                } else {
-                    "AAC 256 kbps".to_owned()
-                },
-                link_label: "BLE GATT".to_owned(),
-            },
+            InputSource::Bluetooth => {
+                let live_codec = self.vu.and_then(|v| v.bt_codec);
+                let live_rate = self.vu.and_then(|v| v.sample_rate_hz).filter(|&r| r > 0);
+                // 优先采信硬件实时协商的 A2DP SEID（SBC=1 / AAC=2 / LDAC=5）与真实采样率；
+                // 在 macOS 等仅协商 AAC/SBC 的宿主上，即使音箱静态开启 ldac_enabled=true，
+                // 也绝不虚标 96 kHz 或 Sony LDAC。
+                let (codec_label, fallback_rate_hz) = match live_codec {
+                    Some(BT_CODEC_SBC_SEID) => ("SBC".to_owned(), SAMPLE_RATE_48K_HZ),
+                    Some(BT_CODEC_AAC_SEID) => ("AAC 256 kbps".to_owned(), SAMPLE_RATE_48K_HZ),
+                    Some(BT_CODEC_LDAC_SEID) => {
+                        ("Sony LDAC 990 kbps".to_owned(), SAMPLE_RATE_96K_HZ)
+                    }
+                    Some(BT_CODEC_IDLE_SEID) => {
+                        let label = if self.ldac_enabled {
+                            "Sony LDAC (Standby)".to_owned()
+                        } else {
+                            "AAC (Standby)".to_owned()
+                        };
+                        (label, SAMPLE_RATE_48K_HZ)
+                    }
+                    Some(other) => (format!("A2DP SEID#{other}"), SAMPLE_RATE_48K_HZ),
+                    None => {
+                        if live_rate.is_some_and(|r| r < SAMPLE_RATE_96K_HZ) {
+                            ("AAC / SBC".to_owned(), SAMPLE_RATE_48K_HZ)
+                        } else if self.ldac_enabled {
+                            ("Sony LDAC 990 kbps".to_owned(), SAMPLE_RATE_96K_HZ)
+                        } else {
+                            ("AAC 256 kbps".to_owned(), SAMPLE_RATE_48K_HZ)
+                        }
+                    }
+                };
+                let sample_rate_hz = match live_codec {
+                    Some(BT_CODEC_SBC_SEID | BT_CODEC_AAC_SEID) => {
+                        live_rate.map_or(SAMPLE_RATE_48K_HZ, |r| r.min(SAMPLE_RATE_48K_HZ))
+                    }
+                    _ => live_rate.unwrap_or(fallback_rate_hz),
+                };
+                AudioStreamInfoDto {
+                    transport: "BT".to_owned(),
+                    bit_depth: AUDIO_BIT_DEPTH_24,
+                    sample_rate_hz,
+                    codec_label,
+                    link_label: "BLE GATT".to_owned(),
+                }
+            }
             InputSource::Aux => AudioStreamInfoDto {
                 transport: "AUX".to_owned(),
                 bit_depth: AUDIO_BIT_DEPTH_24,
@@ -480,8 +518,25 @@ impl StudioSnapshotDto {
         if let Some(rate) = hw
             .sample_rate_hz
             .or_else(|| self.vu.and_then(|v| v.sample_rate_hz))
+            .filter(|&r| r > 0)
         {
-            self.stream.sample_rate_hz = rate;
+            let clamped_rate = if self.input_source == InputSource::Bluetooth
+                && matches!(
+                    self.vu.and_then(|v| v.bt_codec),
+                    Some(BT_CODEC_SBC_SEID | BT_CODEC_AAC_SEID)
+                ) {
+                rate.min(SAMPLE_RATE_48K_HZ)
+            } else {
+                rate
+            };
+            self.stream.sample_rate_hz = clamped_rate;
+            if self.input_source == InputSource::Bluetooth
+                && self.vu.and_then(|v| v.bt_codec).is_none()
+                && clamped_rate < SAMPLE_RATE_96K_HZ
+                && self.stream.codec_label == "Sony LDAC 990 kbps"
+            {
+                "AAC / SBC".clone_into(&mut self.stream.codec_label);
+            }
         }
     }
 

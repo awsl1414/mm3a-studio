@@ -283,11 +283,13 @@ function handleApplyVolumeAdvice(advice: Exclude<VolumeAdaptationAdvice, 'none'>
                 {card.copy.name}
               </div>
               <div class="mt-0.5 flex flex-wrap items-center gap-1 text-[10px]">
-                <span
-                  class="rounded-full border border-[var(--studio-card-border-soft)] bg-studio-bg px-1.5 py-0.5 font-mono font-medium text-studio-muted tabular-nums"
-                >
-                  {m.eq.curatedPresets.bandCount(card.preset.activeBandCount)}
-                </span>
+                {#if !card.copy.name.includes(m.eq.curatedPresets.bandCount(card.preset.activeBandCount))}
+                  <span
+                    class="rounded-full border border-[var(--studio-card-border-soft)] bg-studio-bg px-1.5 py-0.5 font-mono font-medium text-studio-muted tabular-nums"
+                  >
+                    {m.eq.curatedPresets.bandCount(card.preset.activeBandCount)}
+                  </span>
+                {/if}
                 <span
                   class={`rounded-full border px-1.5 py-0.5 font-medium tabular-nums ${
                     card.preset.volumeBand === 'high_spl'

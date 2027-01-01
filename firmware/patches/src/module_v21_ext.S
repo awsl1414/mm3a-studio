@@ -133,7 +133,7 @@ v2_apply_mono_downmix:
     c.addi s3, 4
     andi a4, s3, 8
     c.bnez a4, .Lmb_c
-    jal  ra, stock_acm_unmute
+    jal  ra, v2_acm_init_unmute_gate
 .Lmono_ok:
     c.li a0, 0
     jalr zero, tp, 0xb2

@@ -22,6 +22,8 @@ export class DebugStore {
   ramSnapshot = $state<DebugRamSnapshotDto | null>(null);
   registers = $state<I2cRegisterSnapshot[]>([]);
   loadingRamSnapshot = $state(false);
+  debugAgentArmed = $state(false);
+  armingBusy = $state(false);
 
   private transport: StudioTransport | null = null;
   private readonly logs: LogsStore;
@@ -29,6 +31,7 @@ export class DebugStore {
   private readonly onSuccessClearError?: () => void;
   private readonly onNotice?: (notice: ActionNotice) => void;
   private readonly ramSnapshotGate = new LatestRequestGate();
+  private readonly armedGate = new LatestRequestGate();
 
   constructor(options: DebugStoreOptions) {
     this.logs = options.logs;
@@ -43,7 +46,9 @@ export class DebugStore {
 
   destroy(): void {
     this.ramSnapshotGate.invalidate();
+    this.armedGate.invalidate();
     this.loadingRamSnapshot = false;
+    this.armingBusy = false;
     this.transport = null;
   }
 
@@ -88,13 +93,16 @@ export class DebugStore {
       t.readAcmI2cRegister(busAddress, page, reg),
     );
     if (result) {
-      this.upsertRegister(result);
+      const pageHex = result.pageHex ?? `0x${page.toString(16).toUpperCase().padStart(2, '0')}`;
+      const normalizedEntry: I2cRegisterSnapshot = { ...result, pageHex };
+      this.upsertRegister(normalizedEntry);
       this.logs.push(
         'I2C',
         `ACM8625S@${busAddress}`,
-        `READ page=0x${page.toString(16).toUpperCase().padStart(2, '0')} ${result.regHex} -> ${result.valueHex}`,
+        `READ page=${pageHex} ${normalizedEntry.regHex} -> ${normalizedEntry.valueHex}`,
       );
-      this.onNotice?.({ kind: 'i2c_register_read', busAddress, regHex: result.regHex });
+      this.onNotice?.({ kind: 'i2c_register_read', busAddress, regHex: normalizedEntry.regHex });
+      return normalizedEntry;
     }
     return result;
   }
@@ -109,15 +117,60 @@ export class DebugStore {
       t.writeAcmI2cRegister(busAddress, page, reg, value),
     );
     if (result) {
-      this.upsertRegister(result);
+      const pageHex = result.pageHex ?? `0x${page.toString(16).toUpperCase().padStart(2, '0')}`;
+      const normalizedEntry: I2cRegisterSnapshot = { ...result, pageHex };
+      this.upsertRegister(normalizedEntry);
       this.logs.push(
         'I2C',
         `ACM8625S@${busAddress}`,
-        `WRITE page=0x${page.toString(16).toUpperCase().padStart(2, '0')} ${result.regHex}=${result.valueHex}`,
+        `WRITE page=${pageHex} ${normalizedEntry.regHex}=${normalizedEntry.valueHex}`,
       );
-      this.onNotice?.({ kind: 'i2c_register_written', busAddress, regHex: result.regHex });
+      this.onNotice?.({ kind: 'i2c_register_written', busAddress, regHex: normalizedEntry.regHex });
+      return normalizedEntry;
     }
     return result;
+  }
+
+  async refreshDebugAgentArmed(): Promise<boolean | null> {
+    const ticket = this.armedGate.next();
+    try {
+      const armed = await this.runQuery(
+        'DEBUG_AGENT',
+        async (t) => (t.getDebugAgentArmed ? t.getDebugAgentArmed() : false),
+        () => this.armedGate.isLatest(ticket),
+      );
+      if (armed !== null && this.armedGate.isLatest(ticket)) {
+        this.debugAgentArmed = armed;
+      }
+      return armed;
+    } finally {
+      this.armedGate.settle(ticket);
+    }
+  }
+
+  async setDebugAgentArmed(armed: boolean): Promise<boolean | null> {
+    this.armingBusy = true;
+    try {
+      const next = await this.runQuery('DEBUG_AGENT', async (t) => {
+        if (!t.setDebugAgentArmed) {
+          throw {
+            code: 'UNSUPPORTED_CAPABILITY',
+            message: 'Debug agent arming is unavailable on this transport',
+            recoverable: true,
+            details: { reason: 'unsupported_capability', feature: 'acm_i2c_debug' },
+          } satisfies CommandError;
+        }
+        return t.setDebugAgentArmed(armed);
+      });
+      if (next !== null) {
+        this.debugAgentArmed = next;
+        this.logs.push('INFO', 'DEBUG_AGENT', `Debug agent ${next ? 'ARMED' : 'DISARMED'}`);
+        this.onNotice?.({ kind: 'debug_agent_armed_changed', armed: next });
+      }
+      return next;
+    } finally {
+      this.armingBusy = false;
+    }
   }
 
   async readRamSnapshot(): Promise<DebugRamSnapshotDto | null> {
@@ -131,7 +184,13 @@ export class DebugStore {
       );
       if (snapshot && this.ramSnapshotGate.isLatest(ticket)) {
         this.ramSnapshot = snapshot;
-        this.registers = snapshot.registers.map((item) => ({ ...item }));
+        if (typeof snapshot.debugAgentArmed === 'boolean') {
+          this.debugAgentArmed = snapshot.debugAgentArmed;
+        }
+        this.registers = snapshot.registers.map((item) => ({
+          ...item,
+          pageHex: item.pageHex ?? '0x00',
+        }));
         this.logs.push(
           'INFO',
           'DEBUG_RAM',
@@ -149,13 +208,18 @@ export class DebugStore {
   }
 
   private upsertRegister(entry: I2cRegisterSnapshot): void {
+    const entryPage = entry.pageHex ?? '0x00';
+    const normalized: I2cRegisterSnapshot = { ...entry, pageHex: entryPage };
     const idx = this.registers.findIndex(
-      (item) => item.busAddress === entry.busAddress && item.regHex === entry.regHex,
+      (item) =>
+        item.busAddress === normalized.busAddress &&
+        (item.pageHex ?? '0x00') === entryPage &&
+        item.regHex === normalized.regHex,
     );
     if (idx >= 0) {
-      this.registers = this.registers.map((item, i) => (i === idx ? entry : item));
+      this.registers = this.registers.map((item, i) => (i === idx ? normalized : item));
     } else {
-      this.registers = [entry, ...this.registers];
+      this.registers = [normalized, ...this.registers];
     }
   }
 }

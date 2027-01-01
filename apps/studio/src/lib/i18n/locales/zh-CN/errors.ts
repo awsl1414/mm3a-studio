@@ -8,6 +8,7 @@ export const errors = {
     PROTOCOL_ERROR: '设备通信响应异常，操作已取消',
     FOT_VALIDATION_FAILED: '固件文件校验未通过，请确认文件完整且适配 MM3A',
     OTA_PREFLIGHT_FAILED: '无线蓝牙升级前置检查未通过',
+    OTA_IN_PROGRESS_BLOCKED: '音箱正在进行无线蓝牙升级，当前操作已暂停',
     TRANSPORT_IO: '设备连接通信异常或超时',
     DAEMON_UNAVAILABLE: '本地设备后台服务未运行或暂时不可用',
     INTERNAL_ERROR: '应用内部状态异常，请刷新后重试',
@@ -23,7 +24,7 @@ export const errors = {
     lr_balance: '左右精细平衡',
     mono_downmix: '单声道监听缩混',
     boot_default_input: '开机默认输入源设置',
-    bt_game_mode: '60ms 蓝牙游戏低延迟模式',
+    bt_game_mode: '游戏低延迟（60–80ms）模式',
     bt_advanced_ctrl: '蓝牙配对与历史列表管理',
     bt_multipoint_labs: '蓝牙一拖二开关',
     vu_telemetry: '实时立体声电平与蓝牙状态监测',
@@ -52,9 +53,9 @@ export const errors = {
     auto_sleep_timeout_out_of_range: (timeoutSec: string, minSec: string, maxSec: string) =>
       `自动休眠时长需为 0（原厂默认）或 ${minSec}–${maxSec} 秒，当前为 ${timeoutSec} 秒。`,
     peq_band_count_invalid: (actualCount: string, expectedCount: string) =>
-      `批量均衡写入需要恰好 ${expectedCount} 个频段，当前提供了 ${actualCount} 个。`,
+      `当前设备最多支持 ${expectedCount} 个均衡频段，当前提供了 ${actualCount} 个。`,
     peq_band_index_duplicate: (duplicateIndex: string) =>
-      `均衡频段编号重复（Band #${duplicateIndex}），请确保 0..7 唯一。`,
+      `均衡频段编号重复（Band #${duplicateIndex}），请确保各频段编号唯一。`,
     peq_bands_invalid: (detail: string) => `均衡参数校验未通过：${detail}`,
     forbidden_command: (cmd: string) => `安全策略已阻止受限指令 ${cmd}，该操作不在允许范围内。`,
     lr_balance_out_of_range: (balanceDb: string, minDb: string, maxDb: string) =>
@@ -91,7 +92,7 @@ export const errors = {
     acm_i2c_debug_guard: '功放调试安全策略已拦截越界地址或受保护的音频分频寄存器写入。',
     acm8625s_i2c_nack: '功放寄存器写入未收到硬件确认响应，操作未生效。请检查设备连接状态后重试。',
     ble_guard_non_bt_rejected:
-      '音箱当前未处于蓝牙输入模式，蓝牙无线控制暂不可用。请先切换至蓝牙输入，或改用 USB-C 连接后再试。',
+      '音箱当前未处于蓝牙输入模式，此项蓝牙无线操作暂不可用。请先切换至蓝牙输入，或改用 USB-C 连接后再试。',
     lr_reverse_temporary_requires_usb:
       '纯蓝牙连接下左右声道互换仅支持持久保存，临时生效模式需连接 USB-C 数据线后使用。',
     hid_debug_requires_usb:
@@ -160,6 +161,19 @@ export const errors = {
       '当前 Linux 环境未找到图形化系统授权组件，请在设置页复制备用终端命令完成授权。',
     linux_udev_install_failed: '安装 Linux USB 访问规则失败，请尝试复制备用终端命令手动执行。',
     invalid_custom_theme: '自定义主题配置包含无效名称或非法颜色值，请检查所有 #RRGGBB 色值后重试。',
+    ota_in_progress_blocked:
+      '音箱正在执行无线蓝牙固件升级，升级与保连完成前已暂停应用安装与重启操作，请稍后再试。',
+    app_update_network_failed: '连接 GitHub Releases 失败或超时，请检查网络环境后重试。',
+    app_update_rate_limited: 'GitHub Releases 访问频率暂时受限，请稍后再试或前往发布页查看。',
+    app_update_decode_failed: '无法解析更新版本信息，请稍后重试或前往发布页查看。',
+    app_update_url_rejected: '更新链接未通过官方域名安全校验，已拒绝访问。',
+    app_update_signature_failed:
+      '更新包数字签名校验未通过，已终止安装，请稍后重试或前往发布页核对。',
+    app_update_unavailable: '当前暂未发现可自动安装的更新包，请先重新检查更新或前往发布页下载。',
+    app_update_in_progress: '已有应用更新下载安装任务正在进行中，请等待当前任务完成。',
+    app_update_not_ready: '尚未完成新版本安装，请先下载并安装更新包后再重启。',
+    app_update_open_url_failed: '无法自动拉起系统浏览器，请手动访问官方发布页。',
+    mobile_auto_install_unsupported: '移动端请通过安装包链接或官方发布页完成更新。',
   },
   fallbackWithDetail: (baseMessage: string, technicalDetail: string) =>
     `${baseMessage}（${technicalDetail}）`,

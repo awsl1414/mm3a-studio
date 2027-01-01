@@ -104,6 +104,7 @@ onMount(() => ctrl.mount());
   aria-label={ariaLabel}
   data-ui-primitive="liquid-card-selector"
   data-liquid-segment-slot={slotName}
+  data-has-thumb={ctrl.measuredReady && ctrl.hasSelection ? '1' : '0'}
   data-kbd-focus={ctrl.keyboardFocusVisible ? '1' : '0'}
   style:--lg-card-accent={accentColor}
   class={`lg-card-grid relative isolate grid gap-2.5 overflow-visible ${columnsClass}`.trim()}
@@ -208,8 +209,21 @@ onMount(() => ctrl.mount());
     background-color: color-mix(in oklab, var(--lg-card-accent) 6%, var(--color-studio-panel));
   }
 
+  .lg-card-grid[data-has-thumb='1'] .lg-card-btn-selected {
+    background-color: transparent;
+  }
+
   :global(:root[data-scheme='dark']) .lg-card-btn-selected {
     background-color: color-mix(in oklab, var(--lg-card-accent) 10%, var(--color-studio-surface));
+    color: var(--color-studio-ink);
+  }
+
+  :global(:root[data-scheme='dark']) .lg-card-grid[data-has-thumb='1'] .lg-card-btn-selected {
+    background-color: transparent;
+  }
+
+  :global(:root[data-glass='off'][data-scheme='dark']) .lg-card-thumb-off {
+    background-color: color-mix(in oklab, var(--lg-card-accent) 14%, var(--color-studio-elevated));
   }
 
   @media (prefers-color-scheme: dark) {

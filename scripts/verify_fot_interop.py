@@ -778,6 +778,30 @@ def find_official_baseline() -> Path | None:
 
 def verify_committed_patch_bundles_ssot() -> None:
     """校验仓库已提交的 firmware/patches/bundles/{v2-lite,v2-full,v2-debug}.json 与 build_patch.py 导出零漂移。"""
+    import shutil
+
+    llvm_tools = ("clang", "ld.lld", "llvm-objcopy", "llvm-objdump")
+    extra_llvm_dirs = (
+        Path("/opt/homebrew/opt/llvm/bin"),
+        Path("/usr/local/opt/llvm/bin"),
+    )
+    missing_llvm = []
+    for tool in llvm_tools:
+        found = shutil.which(tool)
+        if not found:
+            for d in extra_llvm_dirs:
+                cand = d / tool
+                if cand.is_file() and os.access(cand, os.X_OK):
+                    found = str(cand)
+                    break
+        if not found:
+            missing_llvm.append(tool)
+    if missing_llvm and os.environ.get("MM3A_REQUIRE_UNICORN") != "1":
+        print(
+            f"ℹ 跳过 PatchBundleSpec 重编译漂移校验（当前环境未安装 LLVM：{', '.join(missing_llvm)}；设置 MM3A_REQUIRE_UNICORN=1 可强制失败）"
+        )
+        return
+
     py_exe = sys.executable
     build_script = TOOLS_DIR / "build_patch.py"
     profiles_dir = REPO_ROOT / "firmware" / "patches" / "profiles"

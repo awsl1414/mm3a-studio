@@ -657,6 +657,8 @@ pub struct StartBleOtaRequest {
 pub struct I2cRegisterSnapshotDto {
     pub bus_address: String,
     pub channel_label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_hex: Option<String>,
     pub reg_hex: String,
     pub name: String,
     pub value_hex: String,
@@ -700,6 +702,8 @@ pub struct DebugRamSnapshotDto {
     pub ring_log_events: Option<Vec<DebugRingEventDto>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub regions_raw_hex: Option<BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub debug_agent_armed: Option<bool>,
 }
 
 /// 策略驱动开关写入载荷（与 `SwitchControlId` 一一对应）。

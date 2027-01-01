@@ -1,4 +1,5 @@
 import {
+  APP_UPDATE_CONSTANTS,
   AUDIO_DEFAULTS,
   AUTOEQ_LIMITS,
   BT_CODEC_CODES,
@@ -7,6 +8,7 @@ import {
   capabilitiesForTrack,
   clampPreGainDb,
   computeSteppedVolume,
+  createDefaultAppUpdatePreferences,
   createDefaultNotificationPreferences,
   createFlatPeqBands,
   DEFAULT_PEQ_FREQS_HZ,
@@ -67,6 +69,9 @@ import type {
   AiStatusDto,
   ApoImportResult,
   AppSceneRule,
+  AppUpdateCheckResultDto,
+  AppUpdateInstallResultDto,
+  AppUpdatePreferencesDto,
   AutoEqSolveRequest,
   AutoEqSolveResult,
   AutoEqTargetCurve,
@@ -307,8 +312,8 @@ const APO_TYPE_REVERSE: Record<FilterType, string> = {
   Peaking: 'PK',
   LowShelf: 'LS',
   HighShelf: 'HS',
-  LowPass: 'LP',
-  HighPass: 'HP',
+  LowPass: 'LPQ',
+  HighPass: 'HPQ',
   Off: 'PK',
 };
 
@@ -713,8 +718,12 @@ export class MockStudioTransport implements StudioTransport {
     createInitialMockCommunityComments(),
   );
   private myPresetIds = new Set<string>();
+  private debugAgentArmed = false;
   private registers: Map<string, I2cRegisterSnapshot> = new Map(
-    DEV_MOCK_I2C_REGISTERS.map((entry) => [`${entry.busAddress}:${entry.regHex}`, { ...entry }]),
+    DEV_MOCK_I2C_REGISTERS.map((entry) => [
+      `${entry.busAddress}:${entry.pageHex ?? '0x00'}:${entry.regHex}`,
+      { ...entry },
+    ]),
   );
 
   constructor(initialTrack: FirmwareTrack = 'V2Full', options?: MockStudioTransportOptions) {
@@ -1804,6 +1813,27 @@ export class MockStudioTransport implements StudioTransport {
     });
   }
 
+  async setUsbKeepalive(enabled: boolean, _persist: boolean): Promise<StudioSnapshotDto> {
+    await this.beforeRpcCall('setUsbKeepalive');
+    if (
+      !this.state.capabilities.supports_hid_boot_config &&
+      !this.state.capabilities.supports_ble_gaia_f31
+    ) {
+      throw makeError('UNSUPPORTED_CAPABILITY', 'usb_keepalive requires V2Full', {
+        reason: 'unsupported_capability',
+        feature: 'boot_default_input',
+        requiredTrack: 'V2Full',
+        currentTrack: this.state.firmwareTrack,
+      });
+    }
+    return this.commit((snap) => {
+      const nextFlags = enabled
+        ? snap.bootConfig.v2_flags | V2_FLAG_USB_KEEPALIVE
+        : snap.bootConfig.v2_flags & ~V2_FLAG_USB_KEEPALIVE;
+      snap.bootConfig = { ...snap.bootConfig, v2_flags: nextFlags };
+    });
+  }
+
   async setLdacEnabled(enabled: boolean): Promise<StudioSnapshotDto> {
     await this.beforeRpcCall('setLdacEnabled');
     return this.commit((snap) => {
@@ -1873,6 +1903,13 @@ export class MockStudioTransport implements StudioTransport {
       festiveEasterEggsEnabled: preferences.festiveEasterEggsEnabled ?? true,
       glassMode: preferences.glassMode ?? 'liquid',
       glassIntensity: preferences.glassIntensity ?? 'balanced',
+      appUpdate: preferences.appUpdate
+        ? {
+            autoCheckOnStartup: preferences.appUpdate.autoCheckOnStartup,
+            includePrereleases: preferences.appUpdate.includePrereleases,
+            skippedVersion: preferences.appUpdate.skippedVersion ?? null,
+          }
+        : createDefaultAppUpdatePreferences(),
     };
     const snap = this.commit((s) => {
       s.preferences = nextPrefs;
@@ -1887,6 +1924,77 @@ export class MockStudioTransport implements StudioTransport {
       payload: structuredClone(out),
     });
     return out;
+  }
+
+  async checkAppUpdate(): Promise<AppUpdateCheckResultDto> {
+    await this.beforeRpcCall('checkAppUpdate');
+    return {
+      currentVersion: APP_UPDATE_CONSTANTS.CURRENT_VERSION,
+      latestVersion: null,
+      tagName: null,
+      updateAvailable: false,
+      isPrerelease: false,
+      canAutoInstall: false,
+      releaseNotes: null,
+      publishedAt: null,
+      releaseUrl: APP_UPDATE_CONSTANTS.RELEASES_URL,
+      manifestUrl: null,
+      androidApkUrl: null,
+      checkedAtMs: Date.now(),
+      platform: 'linux',
+    };
+  }
+
+  async installAppUpdate(): Promise<AppUpdateInstallResultDto> {
+    await this.beforeRpcCall('installAppUpdate');
+    throw makeError(
+      'UNSUPPORTED_CAPABILITY',
+      'Preview environment does not support native app self-update installation',
+      { reason: 'app_update_unavailable' },
+    );
+  }
+
+  async restartToApplyUpdate(): Promise<void> {
+    await this.beforeRpcCall('restartToApplyUpdate');
+    throw makeError(
+      'UNSUPPORTED_CAPABILITY',
+      'Preview environment does not support native restart',
+      {
+        reason: 'app_update_not_ready',
+      },
+    );
+  }
+
+  async getAppUpdatePreferences(): Promise<AppUpdatePreferencesDto> {
+    await this.beforeRpcCall('getAppUpdatePreferences');
+    return structuredClone(this.state.preferences.appUpdate ?? createDefaultAppUpdatePreferences());
+  }
+
+  async setAppUpdatePreferences(
+    preferences: AppUpdatePreferencesDto,
+  ): Promise<AppUpdatePreferencesDto> {
+    await this.beforeRpcCall('setAppUpdatePreferences');
+    const normalized: AppUpdatePreferencesDto = {
+      autoCheckOnStartup: Boolean(preferences.autoCheckOnStartup),
+      includePrereleases: Boolean(preferences.includePrereleases),
+      skippedVersion: preferences.skippedVersion?.trim() || null,
+    };
+    const snap = this.commit((s) => {
+      s.preferences = {
+        ...s.preferences,
+        appUpdate: normalized,
+      };
+    });
+    const out = structuredClone(snap.preferences);
+    for (const listener of this.prefListeners) {
+      listener(structuredClone(out));
+    }
+    return structuredClone(normalized);
+  }
+
+  async openAppUpdateUrl(url: string): Promise<string> {
+    await this.beforeRpcCall('openAppUpdateUrl');
+    return url;
   }
 
   async setFirmwareTrackPreview(track: FirmwareTrack): Promise<StudioSnapshotDto> {
@@ -2134,14 +2242,16 @@ export class MockStudioTransport implements StudioTransport {
       parsedActive.push(band);
     }
 
-    if (parsedActive.length > PEQ_LIMITS.BAND_COUNT) {
+    const maxBands = this.state.capabilities.max_peq_bands;
+    if (parsedActive.length > maxBands) {
       throw makeError(
         'INVALID_ARGS',
-        `APO document has ${parsedActive.length} active filters, exceeding MM3A 8-band hardware limit`,
+        `APO document has ${parsedActive.length} active filters, exceeding MM3A ${maxBands}-band hardware limit`,
         {
           reason: 'peq_band_count_invalid',
           actualCount: parsedActive.length,
-          expectedCount: PEQ_LIMITS.BAND_COUNT,
+          expectedCount: maxBands,
+          maxBands,
         },
       );
     }
@@ -2151,13 +2261,16 @@ export class MockStudioTransport implements StudioTransport {
       });
     }
 
-    const padded: PeqBand[] = createFlatPeqBands().map((fallback, idx) => {
-      const found = parsedActive[idx];
-      if (found) {
-        return { ...found, index: idx };
-      }
-      return { ...fallback, index: idx, filter_type: 'Off', gain_db: 0 };
-    });
+    const padded: PeqBand[] =
+      parsedActive.length > PEQ_LIMITS.BAND_COUNT
+        ? parsedActive.map((band, idx) => ({ ...band, index: idx }))
+        : createFlatPeqBands().map((fallback, idx) => {
+            const found = parsedActive[idx];
+            if (found) {
+              return { ...found, index: idx };
+            }
+            return { ...fallback, index: idx, filter_type: 'Off', gain_db: 0 };
+          });
 
     const autoHeadroom = recommendedPreGainDb(padded, this.state.stream.sampleRateHz);
     const clampedPositivePreamp = rawPreampDb !== null && rawPreampDb > PEQ_LIMITS.PRE_GAIN_MAX;
@@ -2180,9 +2293,15 @@ export class MockStudioTransport implements StudioTransport {
     for (const band of [...bands].sort((a, b) => a.index - b.index)) {
       const state = band.filter_type === 'Off' ? 'OFF' : 'ON';
       const code = APO_TYPE_REVERSE[band.filter_type] ?? 'PK';
-      lines.push(
-        `Filter ${band.index + 1}: ${state} ${code} Fc ${Math.round(band.freq_hz)} Hz Gain ${band.gain_db.toFixed(1)} dB Q ${band.q.toFixed(2)}`,
-      );
+      if (band.filter_type === 'LowPass' || band.filter_type === 'HighPass') {
+        lines.push(
+          `Filter ${band.index + 1}: ${state} ${code} Fc ${Math.round(band.freq_hz)} Hz Q ${band.q.toFixed(3)}`,
+        );
+      } else {
+        lines.push(
+          `Filter ${band.index + 1}: ${state} ${code} Fc ${Math.round(band.freq_hz)} Hz Gain ${band.gain_db.toFixed(1)} dB Q ${band.q.toFixed(3)}`,
+        );
+      }
     }
     return lines.join('\n');
   }
@@ -2958,18 +3077,20 @@ export class MockStudioTransport implements StudioTransport {
     }
     const validPage = validateByteParam('page', page);
     const validReg = validateByteParam('reg', reg);
+    const pageHex = `0x${validPage.toString(16).toUpperCase().padStart(2, '0')}`;
     const regHex = `0x${validReg.toString(16).toUpperCase().padStart(2, '0')}`;
-    const existing = this.registers.get(`${busAddress}:${regHex}`);
+    const existing = this.registers.get(`${busAddress}:${pageHex}:${regHex}`);
     if (existing) {
       return { ...existing };
     }
     return {
       busAddress,
-      channelLabel: busAddress === '0x58' ? 'Right / Master' : 'Left / Slave',
+      channelLabel: busAddress === '0x58' ? '右声道 · 主箱' : '左声道 · 副箱',
+      pageHex,
       regHex,
       name: `PAGE_${validPage.toString(16).toUpperCase().padStart(2, '0')} / REG_${regHex}`,
       valueHex: '0x00',
-      decoded: `Readback Page 0x${validPage.toString(16).toUpperCase().padStart(2, '0')} ${regHex}`,
+      decoded: `实读 Page ${pageHex} 偏移 ${regHex}`,
     };
   }
 
@@ -2991,18 +3112,39 @@ export class MockStudioTransport implements StudioTransport {
     const validPage = validateByteParam('page', page);
     const validReg = validateByteParam('reg', reg);
     const validVal = validateByteParam('value', value);
+    const pageHex = `0x${validPage.toString(16).toUpperCase().padStart(2, '0')}`;
     const regHex = `0x${validReg.toString(16).toUpperCase().padStart(2, '0')}`;
     const valHex = `0x${validVal.toString(16).toUpperCase().padStart(2, '0')}`;
     const entry: I2cRegisterSnapshot = {
       busAddress,
-      channelLabel: busAddress === '0x58' ? 'Right / Master' : 'Left / Slave',
+      channelLabel: busAddress === '0x58' ? '右声道 · 主箱' : '左声道 · 副箱',
+      pageHex,
       regHex,
       name: `PAGE_${validPage.toString(16).toUpperCase().padStart(2, '0')} / REG_${regHex}`,
       valueHex: valHex,
-      decoded: `Written ${valHex} (Page 0x${validPage.toString(16).toUpperCase().padStart(2, '0')})`,
+      decoded: `已写入 ${valHex}（Page ${pageHex} 偏移 ${regHex}）`,
     };
-    this.registers.set(`${busAddress}:${regHex}`, entry);
+    this.registers.set(`${busAddress}:${pageHex}:${regHex}`, entry);
     return { ...entry };
+  }
+
+  async getDebugAgentArmed(): Promise<boolean> {
+    await this.beforeRpcCall('getDebugAgentArmed');
+    return this.debugAgentArmed;
+  }
+
+  async setDebugAgentArmed(armed: boolean): Promise<boolean> {
+    await this.beforeRpcCall('setDebugAgentArmed');
+    if (this.state.firmwareTrack !== 'V2Debug') {
+      throw makeError('UNSUPPORTED_CAPABILITY', 'acm_i2c_debug requires V2Debug', {
+        reason: 'unsupported_capability',
+        feature: 'acm_i2c_debug',
+        requiredTrack: 'V2Debug',
+        currentTrack: this.state.firmwareTrack,
+      });
+    }
+    this.debugAgentArmed = armed;
+    return this.debugAgentArmed;
   }
 
   async readDebugRamSnapshot(): Promise<DebugRamSnapshotDto> {
@@ -3037,6 +3179,7 @@ export class MockStudioTransport implements StudioTransport {
       btLinkCount: this.state.vu?.bt_link_count ?? 1,
       sampleRateHz: this.state.stream.sampleRateHz,
       registers: [...this.registers.values()].map((item) => ({ ...item })),
+      debugAgentArmed: this.debugAgentArmed,
       ringLogHead: 2,
       ringLogHex: '02 E1 D1 00 00 00',
       ringLogEvents: [

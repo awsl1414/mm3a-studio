@@ -1,0 +1,21 @@
+{
+  "name": "MM3A Studio — MOONDROP MM3A 跨平台声学监听工作台",
+  "short_name": "MM3A Studio",
+  "description": "面向水月雨 MOONDROP MM3A (MD-SP-007) 桌面有源监听音箱的开源跨平台控制工作台、社区客户端与自定义固件 v2 安全无线升级平台。",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0b0e14",
+  "theme_color": "#0b0e14",
+  "lang": "zh-CN",
+  "categories": ["music", "utilities", "productivity"],
+  "icons": [
+    {
+      "src": "./favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

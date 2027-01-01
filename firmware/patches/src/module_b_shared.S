@@ -162,33 +162,51 @@ v2_read_led_5b:
     c.addi a0, 1
     j    v2_copy_bytes
 #else
-/* v2-lite F23 校验（放于 C5 闲置空间，保持 M1 <= 252 B） */
+.section .cave_c1, "ax"
+/* v2-lite 非蓝牙背景态（AUX/OPT/COAX，USB 已由 usb_source_guard 拦截）白名单：
+ * 仅放行 F23 (0x2E GET/SET) 与严格 4 B 只读 F0 CORE (0x00, op ∈ {0x01, 0x04, 0x05})。
+ * 位于 C1 闲置区（v2-lite 下 C1 剩余 >290 B），避免挤占 M1/C5 洞位。
+ */
 .globl source_packet_f23_check
 source_packet_f23_check:
+    li   t3, 4
+    bltu a5, t3, .Lsp_deny
     lbu  t3, 0(a4)
     bnez t3, .Lsp_deny
     lbu  t3, 1(a4)
     addi t3, t3, -0x1D
     bnez t3, .Lsp_deny
     lbu  t3, 2(a4)
+    lbu  t4, 3(a4)
+    beqz t3, .Lsp_f0
     addi t3, t3, -0x2E
     bnez t3, .Lsp_deny
-    lbu  t3, 3(a4)
-    addi t4, a5, -4
-    beqz t4, .Lf23_get_chk
-    addi t4, a5, -5
+    addi t3, a5, -4
+    beqz t3, .Lf23_get_chk
+    li   t3, 5
+    bne  a5, t3, .Lsp_deny
+    addi t4, t4, -2
     bnez t4, .Lsp_deny
-    addi t3, t3, -2
-    bnez t3, .Lsp_deny
     lbu  t3, 4(a4)
     sltiu t3, t3, 5
     xori t3, t3, 1
     jr   t1
 .Lf23_get_chk:
-    addi t3, t3, -1
-    snez t3, t3
+    addi t4, t4, -1
+    snez t3, t4
     jr   t1
+.Lsp_f0:
+    /* 1.2.5 反汇编实证（0x100278D0）：仅 op 0x01(特性表)/0x04(型号)/0x05(版本) 100% 纯只读 */
+    addi t4, t4, -1
+    beqz t4, .Lsp_len4
+    addi t4, t4, -3
+    sltiu t3, t4, 2
+    bnez t3, .Lsp_len4
 .Lsp_deny:
     li   t3, 1
+    jr   t1
+.Lsp_len4:
+    addi t3, a5, -4
+    snez t3, t3
     jr   t1
 #endif

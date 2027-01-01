@@ -1,5 +1,6 @@
 <script lang="ts">
 import { Bot, Check, ChevronDown, Cpu, Settings2, Sparkles } from '@lucide/svelte';
+import { deviceStore } from '../../lib/stores';
 import type { AiStore } from '../../lib/stores/ai.svelte';
 import type { AiProviderKind } from '../../lib/types';
 import { useViewI18n } from '../../lib/view-active-context';
@@ -17,6 +18,7 @@ let rootEl = $state<HTMLDivElement | null>(null);
 const viewI18n = useViewI18n();
 let m = $derived(viewI18n.m.ai.peqAssistant);
 let protocols = $derived(viewI18n.m.ai.protocols);
+let isMobileFormFactor = $derived(deviceStore.extendedPlatform.formFactor === 'mobile');
 
 let effectiveProfile = $derived(store.effectiveProfileFor('peq_assistant'));
 let pinnedProfileId = $derived(store.status.featureBindings.peqAssistantProfileId ?? null);
@@ -96,9 +98,20 @@ function handleManageClick(): void {
   </button>
 
   {#if open}
+    {#if isMobileFormFactor}
+      <button
+        type="button"
+        aria-label={viewI18n.m.common.actions.closeDialogAriaLabel}
+        onclick={() => (open = false)}
+        class="fixed inset-0 z-[55] bg-black/40 backdrop-blur-[2px]"
+      ></button>
+    {/if}
     <div
       role="menu"
-      class="studio-surface-glass studio-glass-floating absolute right-0 z-30 mt-2 w-72 space-y-2 rounded-[var(--studio-radius-card)] border border-studio-border bg-studio-panel p-2.5 text-studio-ink shadow-xl sm:w-80"
+      data-testid="ai-quick-model-switcher-menu"
+      class={isMobileFormFactor
+        ? 'studio-surface-glass studio-glass-floating fixed inset-x-4 bottom-[max(1rem,env(safe-area-inset-bottom))] z-[60] mx-auto max-w-[calc(100vw-2rem)] space-y-2 rounded-[var(--studio-radius-card)] border border-studio-border bg-studio-panel p-3 text-studio-ink shadow-2xl'
+        : 'studio-surface-glass studio-glass-floating absolute right-0 z-30 mt-2 w-72 max-w-[calc(100vw-2rem)] space-y-2 rounded-[var(--studio-radius-card)] border border-studio-border bg-studio-panel p-2.5 text-studio-ink shadow-xl sm:w-80'}
     >
       {#if pinnedProfile}
         <div

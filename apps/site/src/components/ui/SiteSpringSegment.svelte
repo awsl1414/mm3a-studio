@@ -7,6 +7,7 @@ import {
   SPRING_PRESS,
   SPRING_SIZE,
   type SpringState1D,
+  scheduleFastDom,
   spawnAcousticRipple,
   stepSpring1D,
   supportsFinePointer,
@@ -448,11 +449,22 @@ $effect(() => {
   if (!trackEl) {
     return;
   }
+  if (!initializedSnap) {
+    return scheduleFastDom(
+      () => {
+        prevLabelSignature = sig;
+        measureAllBoxes();
+      },
+      () => {
+        flyToActiveIndex(true);
+      },
+    );
+  }
   if (sig !== prevLabelSignature) {
     prevLabelSignature = sig;
     measureAllBoxes();
   }
-  flyToActiveIndex(!initializedSnap);
+  flyToActiveIndex(false);
 });
 
 $effect(() => {

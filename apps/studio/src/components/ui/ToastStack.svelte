@@ -58,7 +58,9 @@ let visibleToasts = $derived(
   <!-- 顶栏正下方居中轻薄 Liquid Glass 胶囊微反馈栈：避开右上连接详情浮窗、左下角助教与底部 EQ 推子 -->
   <div
     data-testid="studio-toast-stack"
-    class="pointer-events-none fixed top-[64px] left-1/2 z-[60] flex w-[min(calc(100vw-2rem),24rem)] -translate-x-1/2 flex-col items-center gap-2"
+    class={`pointer-events-none fixed left-1/2 z-[60] flex w-[min(calc(100vw-2rem),24rem)] -translate-x-1/2 flex-col items-center gap-2 ${
+      deviceStore.activeSection === 'debug' ? 'bottom-5' : 'top-[64px]'
+    }`}
     aria-live="polite"
   >
     {#each visibleToasts as { item, text } (item.id)}

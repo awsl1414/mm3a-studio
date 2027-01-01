@@ -8,6 +8,8 @@ export const consoleMessages = {
     authorizingButton: 'Authorizing...',
     copyCommandButton: 'Copy Command',
     retryButton: 'Retry',
+    mobileOfflineTitle: 'Speaker Not Connected',
+    mobileOfflineRetry: 'Retry Scan',
   },
   inputMatrix: {
     title: 'Input Source',
@@ -45,6 +47,8 @@ export const consoleMessages = {
     relativeUnmuteOnUpAriaLabel: 'Automatically unmute when stepping volume up',
     relativeModeHint:
       'Steps incrementally from the live level without overriding knob or Bluetooth changes; session only.',
+    relativeTempOnlyHint:
+      'Temp resets on power off with no storage wear. Switch to Absolute mode and choose Saved to keep volume on boot.',
     lrBalanceLabel: 'L/R Balance',
     lrBalanceCenter: 'Center 0.00 dB',
     lrBalanceReset: 'Reset',
@@ -81,7 +85,7 @@ export const consoleMessages = {
     namePlaceholder: 'Name (e.g. Late Night Desk / Crisp Vocal)',
     saveCurrentButton: 'Save',
     workbenchSummary: (activeBands: number, preGainText: string) =>
-      `Workbench: ${activeBands} active · Pre ${preGainText} dB`,
+      `Workbench: ${activeBands} active · Pre-Gain ${preGainText} dB`,
     addToQuick: 'Add',
     addedToQuick: 'Added',
     favoritesEmptyHint: 'No community favorites yet. Favorite a tuning in the community first',

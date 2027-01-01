@@ -22,6 +22,7 @@ use mm3a_ai::{
     AiConnectionTestResult, AiDiagnosticAdvice, AiDiagnosticRequest, AiMascotReply,
     AiMascotRequest, AiPeqRequest, AiPeqSuggestion,
 };
+use mm3a_core::AppUpdatePreferences;
 use mm3a_protocol::{EqPreset, FirmwareTrack, InputSource, LedConfig, PeqBand, SleepConfig};
 use mm3a_storage::{
     AiConversation, AiMessage, AiScene, AssetBlobMeta, BlobPurpose, CachedCommunityRegion,
@@ -60,6 +61,7 @@ use crate::state::{
     OtaStatusDto, StorageMaintenanceState, StudioSnapshotDto, StudioState, VisualPreferencesDto,
 };
 use crate::switch_policy::SwitchPolicyEntry;
+use crate::updater::{AppUpdateCheckResult, AppUpdateInstallResult, AppUpdaterRuntimeState};
 
 #[cfg(test)]
 pub(crate) use storage::decode_asset_data_url_bytes;
@@ -235,6 +237,7 @@ pub(crate) async fn finish_snapshot_command(
     trace_snapshot_command(state, name, started, &res);
     match res {
         Ok(snapshot) => {
+            state.reset_consecutive_ble_timeouts();
             if snapshot.revision != prev_revision {
                 broadcast_snapshot(app, &snapshot);
             }
@@ -466,6 +469,16 @@ pub async fn set_boot_default_input(
 }
 
 #[tauri::command]
+pub async fn set_usb_keepalive(
+    app: AppHandle,
+    state: State<'_, StudioState>,
+    enabled: bool,
+    persist: bool,
+) -> Result<StudioSnapshotDto, CommandError> {
+    device::set_usb_keepalive(&app, &state, enabled, persist).await
+}
+
+#[tauri::command]
 pub async fn set_ldac_enabled(
     app: AppHandle,
     state: State<'_, StudioState>,
@@ -572,6 +585,21 @@ pub async fn read_debug_ram_snapshot(
     state: State<'_, StudioState>,
 ) -> Result<DebugRamSnapshotDto, CommandError> {
     device::read_debug_ram_snapshot(&state).await
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+pub async fn get_debug_agent_armed(state: State<'_, StudioState>) -> Result<bool, CommandError> {
+    device::get_debug_agent_armed(&state).await
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+pub async fn set_debug_agent_armed(
+    state: State<'_, StudioState>,
+    armed: bool,
+) -> Result<bool, CommandError> {
+    device::set_debug_agent_armed(&state, armed).await
 }
 
 // ============================================================================
@@ -863,6 +891,54 @@ pub async fn set_visual_preferences(
     preferences: VisualPreferencesDto,
 ) -> Result<VisualPreferencesDto, CommandError> {
     preferences_ui::set_visual_preferences(&app, &state, preferences).await
+}
+
+#[tauri::command]
+pub async fn check_app_update(
+    app: AppHandle,
+    state: State<'_, StudioState>,
+    updater_state: State<'_, AppUpdaterRuntimeState>,
+    include_prereleases: Option<bool>,
+) -> Result<AppUpdateCheckResult, CommandError> {
+    preferences_ui::check_app_update(&app, &state, &updater_state, include_prereleases).await
+}
+
+#[tauri::command]
+pub async fn install_app_update(
+    app: AppHandle,
+    state: State<'_, StudioState>,
+    updater_state: State<'_, AppUpdaterRuntimeState>,
+    auto_restart: Option<bool>,
+) -> Result<AppUpdateInstallResult, CommandError> {
+    preferences_ui::install_app_update(&app, &state, &updater_state, auto_restart).await
+}
+
+#[tauri::command]
+pub async fn restart_to_apply_update(
+    app: AppHandle,
+    state: State<'_, StudioState>,
+    updater_state: State<'_, AppUpdaterRuntimeState>,
+) -> Result<(), CommandError> {
+    preferences_ui::restart_to_apply_update(&app, &state, &updater_state).await
+}
+
+#[tauri::command]
+pub fn get_app_update_preferences(state: State<'_, StudioState>) -> AppUpdatePreferences {
+    preferences_ui::get_app_update_preferences(&state)
+}
+
+#[tauri::command]
+pub async fn set_app_update_preferences(
+    app: AppHandle,
+    state: State<'_, StudioState>,
+    preferences: AppUpdatePreferences,
+) -> Result<AppUpdatePreferences, CommandError> {
+    preferences_ui::set_app_update_preferences(&app, &state, preferences).await
+}
+
+#[tauri::command]
+pub async fn open_app_update_url(url: String) -> Result<String, CommandError> {
+    preferences_ui::open_app_update_url(url).await
 }
 
 #[cfg(desktop)]

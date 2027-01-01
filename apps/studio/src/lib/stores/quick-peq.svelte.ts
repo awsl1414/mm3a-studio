@@ -76,7 +76,7 @@ function clampFreqHz(freq: number, fallback: number): number {
 
 function clampQ(q: number): number {
   if (!Number.isFinite(q)) return 1.0;
-  return Math.round(Math.max(PEQ_LIMITS.Q_MIN, Math.min(PEQ_LIMITS.Q_MAX, q)) * 100) / 100;
+  return Math.round(Math.max(PEQ_LIMITS.Q_MIN, Math.min(PEQ_LIMITS.Q_MAX, q)) * 1000) / 1000;
 }
 
 function clampGainDb(gain: number): number {

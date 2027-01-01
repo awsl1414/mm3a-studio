@@ -10,7 +10,7 @@ import {
 import type { FilterType } from '../../lib/types';
 import { parseStrictPeqFrequency } from '../../lib/validation';
 import { createActiveGate, useViewActive, useViewI18n } from '../../lib/view-active-context';
-import { LiquidGlassSegment } from '../ui';
+import { InfoTip, LiquidGlassSegment } from '../ui';
 
 type StripViewMode = 'bank1' | 'bank2' | 'dual';
 
@@ -29,6 +29,7 @@ const SINGLE_ROW_GRID_COLS: Readonly<Record<number, string>> = {
   6: '@[820px]:grid-cols-6',
   7: '@[820px]:grid-cols-7',
   8: '@[820px]:grid-cols-8',
+  9: '@[820px]:grid-cols-9',
 };
 
 let scrollViewport: HTMLDivElement | null = $state(null);
@@ -79,7 +80,7 @@ $effect(() => {
   // 点选频响图任意节点时自动切换至对应 Bank，避免干扰用户在双行展开或手动浏览 Bank 时的状态
   const selected = eqWorkbenchStore.selectedBandIndex;
   const total = eqWorkbenchStore.bands.length;
-  if (total <= PEQ_LIMITS.BAND_COUNT) {
+  if (total <= CHANNEL_STRIP_BANK_SIZE) {
     lastSyncedSelectedIndex = selected;
     return;
   }
@@ -209,15 +210,15 @@ function handleQInputCommit(index: number, event: Event): void {
   if (!band) return;
   const parsed = Number(input.value);
   if (!Number.isFinite(parsed)) {
-    input.value = band.q.toFixed(2);
+    input.value = String(Math.round(band.q * 1000) / 1000);
     return;
   }
   const clamped = Math.max(
     PEQ_LIMITS.Q_MIN,
-    Math.min(PEQ_LIMITS.Q_MAX, Math.round(parsed * 100) / 100),
+    Math.min(PEQ_LIMITS.Q_MAX, Math.round(parsed * 1000) / 1000),
   );
   eqWorkbenchStore.updateBand(index, { q: clamped }, true);
-  input.value = clamped.toFixed(2);
+  input.value = Math.round(clamped * 1000) % 10 !== 0 ? clamped.toFixed(3) : clamped.toFixed(2);
 }
 
 function handleFaderInput(index: number, event: Event): void {
@@ -237,10 +238,10 @@ const filterPath = (type: FilterType): string => FILTER_ICON_PATHS[type];
 
 let totalBands = $derived.by(gate(() => eqWorkbenchStore.bands.length));
 let displayedSelectedBandIndex = $derived.by(gate(() => eqWorkbenchStore.selectedBandIndex));
-let isMultiBank = $derived(totalBands > PEQ_LIMITS.BAND_COUNT);
+let isMultiBank = $derived(totalBands > CHANNEL_STRIP_BANK_SIZE);
 let useResponsiveFullGrid = $derived(!isMultiBank);
 let singleRowGridColsClass = $derived(
-  SINGLE_ROW_GRID_COLS[Math.max(1, Math.min(PEQ_LIMITS.BAND_COUNT, totalBands))] ??
+  SINGLE_ROW_GRID_COLS[Math.max(1, Math.min(CHANNEL_STRIP_BANK_SIZE, totalBands))] ??
     '@[820px]:grid-cols-8',
 );
 
@@ -290,41 +291,52 @@ function handleStripViewModeChange(next: StripViewMode): void {
 </script>
 
 <div data-testid="eq-channel-strip" class="@container relative min-w-0">
-  {#if isMultiBank}
-    <div
-      data-testid="eq-bank-switcher"
-      class="mb-2 flex h-7 flex-wrap items-center justify-between gap-2"
-    >
-      <LiquidGlassSegment
-        items={STRIP_VIEW_ITEMS}
-        value={stripViewMode}
-        layout="fit"
-        role="tablist"
-        ariaLabel={m.eq.channel.bankSwitcherAria}
-        slotName="eq-channel-bank-switcher"
-        accent="cyan"
-        trackClass="h-7 rounded-full p-0.5 text-[10.5px] [--lg-seg-track-radius:9999px] [--lg-seg-thumb-radius:9999px]"
-        itemClass="flex h-6 items-center justify-center rounded-full px-2.5 font-mono font-medium tabular-nums"
-        onChange={handleStripViewModeChange}
-      >
-        {#snippet item({ item: entry, active })}
-          <span class={active ? 'text-accent-cyan' : 'text-studio-muted'}>
-            {#if entry.id === 'bank1'}
-              {m.eq.channel.bankRange(1, CHANNEL_STRIP_BANK_SIZE)}
-            {:else if entry.id === 'bank2'}
-              {m.eq.channel.bankRange(CHANNEL_STRIP_BANK_SIZE + 1, totalBands)}
-            {:else}
-              {m.eq.channel.dualRowLabel}
-            {/if}
-          </span>
-        {/snippet}
-      </LiquidGlassSegment>
+  <div class="mb-2 flex min-h-7 flex-wrap items-center justify-between gap-2">
+    {#if isMultiBank}
+      <div data-testid="eq-bank-switcher" class="flex flex-wrap items-center gap-2">
+        <LiquidGlassSegment
+          items={STRIP_VIEW_ITEMS}
+          value={stripViewMode}
+          layout="fit"
+          role="tablist"
+          ariaLabel={m.eq.channel.bankSwitcherAria}
+          slotName="eq-channel-bank-switcher"
+          accent="cyan"
+          trackClass="h-7 rounded-full p-0.5 text-[10.5px] [--lg-seg-track-radius:9999px] [--lg-seg-thumb-radius:9999px]"
+          itemClass="flex h-6 items-center justify-center rounded-full px-2.5 font-mono font-medium tabular-nums"
+          onChange={handleStripViewModeChange}
+        >
+          {#snippet item({ item: entry, active })}
+            <span class={active ? 'text-accent-cyan' : 'text-studio-muted'}>
+              {#if entry.id === 'bank1'}
+                {m.eq.channel.bankRange(1, CHANNEL_STRIP_BANK_SIZE)}
+              {:else if entry.id === 'bank2'}
+                {m.eq.channel.bankRange(CHANNEL_STRIP_BANK_SIZE + 1, totalBands)}
+              {:else}
+                {m.eq.channel.dualRowLabel}
+              {/if}
+            </span>
+          {/snippet}
+        </LiquidGlassSegment>
+        <span class="font-mono text-[10.5px] text-studio-subtle tabular-nums">
+          #{displayedSelectedBandIndex + 1} / {totalBands}
+        </span>
+      </div>
+    {:else}
+      <div></div>
+    {/if}
 
-      <span class="font-mono text-[10.5px] text-studio-subtle tabular-nums">
-        #{displayedSelectedBandIndex + 1} / {totalBands}
+    <div class="flex flex-wrap items-center gap-3 text-[11px] text-studio-subtle">
+      <span class="inline-flex items-center gap-1">
+        <span>{m.eq.channel.filterLabel}</span>
+        <InfoTip text={m.eq.channel.filterTip} title={m.eq.channel.filterLabel} />
+      </span>
+      <span class="inline-flex items-center gap-1">
+        <span>{m.eq.channel.qLabel}</span>
+        <InfoTip text={m.eq.channel.qTip} title={m.eq.channel.qLabel} />
       </span>
     </div>
-  {/if}
+  </div>
 
   {#if !isMultiBank && canScrollLeft}
     <button
@@ -638,7 +650,9 @@ function handleStripViewModeChange(next: StripViewMode): void {
             <input
               type="text"
               inputmode="decimal"
-              value={item.band.q.toFixed(2)}
+              value={Math.round(item.band.q * 1000) % 10 !== 0
+                ? item.band.q.toFixed(3)
+                : item.band.q.toFixed(2)}
               aria-label={`${m.eq.channel.qLabel} #${item.index + 1}`}
               onchange={(e) => handleQInputCommit(item.index, e)}
               onwheel={(e) => handleQWheel(item.index, e)}

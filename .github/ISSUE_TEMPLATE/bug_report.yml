@@ -1,0 +1,86 @@
+name: Bug Report / 问题反馈
+description: Report a bug in MM3A Studio, CLI/Daemon, or Custom Firmware v2 / 报告应用、CLI 或固件问题
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！请尽量补充平台、固件轨道与连接方式信息，帮助我们快速定位问题。
+        Thanks for reporting! Providing your platform, firmware track, and connection mode helps us reproduce quickly.
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: 操作系统 / Platform
+      options:
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Windows (x64)
+        - Linux (x86_64)
+        - Android (ARM64)
+        - iOS
+        - mm3a-cli / mm3a-daemon
+    validations:
+      required: true
+
+  - type: dropdown
+    id: firmware_track
+    attributes:
+      label: 音箱固件轨道 / Speaker Firmware Track
+      options:
+        - 原厂 1.2.5 / Stock 1.2.5
+        - v2-lite
+        - v2-full
+        - v2-debug
+        - 未知 / Unknown
+    validations:
+      required: true
+
+  - type: dropdown
+    id: transport
+    attributes:
+      label: 连接方式 / Connection Transport
+      options:
+        - USB-C HID
+        - BLE GATT
+        - USB-C HID + BLE 双轨 / Dual
+        - Android USB-C OTG HID
+        - 离线预览 / Offline Preview
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: MM3A Studio 版本 / App Version
+      placeholder: e.g. v0.1.0 / commit sha
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述与复现步骤 / Description & Steps to Reproduce
+      description: 请描述期望行为、实际表现及最小复现步骤。
+      placeholder: |
+        1. 连接音箱方式...
+        2. 执行操作...
+        3. 实际结果 vs 期望结果...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 诊断日志或错误码 / Diagnostic Logs or Error Codes (Optional)
+      description: 请粘贴已脱敏的错误码或日志（勿包含 API Key、社区 Token 或个人路径）。
+      render: text
+
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: 安全确认 / Safety Checklist
+      options:
+        - label: 我已确认未上传任何官方专有固件文件（*.fot / *.bin / *.elf）或明文密钥 / I confirm no proprietary firmware binaries or secrets are attached.
+          required: true

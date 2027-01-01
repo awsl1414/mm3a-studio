@@ -63,6 +63,8 @@ struct MockState {
     device_model_name: String,
     firmware_version: String,
     source: InputSource,
+    /// 当前内部硬件模式值（如 USB 激活态 `MODE 6` vs 挂起态 `MODE 19`），用于对齐 `F23 SET` 同源幂等守卫。
+    internal_mode: u8,
     master_volume: u8,
     muted: bool,
     eq_preset: EqPreset,
@@ -167,6 +169,7 @@ impl InMemoryMockTransport {
                 device_model_name: "MOONDROP MM3A".to_owned(),
                 firmware_version: version.to_owned(),
                 source: InputSource::Usb,
+                internal_mode: InputSource::Usb.internal_mode(),
                 master_volume: 10,
                 muted: false,
                 eq_preset: EqPreset::Monitor,
@@ -472,12 +475,32 @@ impl InMemoryMockTransport {
             .insert((feature_req_byte, op), status_code);
     }
 
-    /// 供单测直接设定当前输入源（用于验证 Guard v2 在蓝牙态 vs 非蓝牙背景态行为）。
+    /// 供单测直接设定当前输入源（同步刷新默认 `internal_mode`，用于验证 Guard v2 在蓝牙态 vs 非蓝牙背景态行为）。
     pub fn set_input_source_for_test(&self, source: InputSource) {
+        let mut st = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        st.source = source;
+        st.internal_mode = source.internal_mode();
+    }
+
+    /// 供单测直接设定当前输入源与精确内部 `MODE`（如 USB `MODE 6` vs `MODE 19`），用于验证 `F23 SET` 同源幂等守卫。
+    pub fn set_input_source_and_mode_for_test(&self, source: InputSource, internal_mode: u8) {
+        let mut st = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        st.source = source;
+        st.internal_mode = internal_mode;
+    }
+
+    /// 返回当前模拟设备的内部 `MODE` 字节（`SYS 0x4E4C0`）。
+    pub fn internal_mode(&self) -> u8 {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .source = source;
+            .internal_mode
     }
 
     /// 供单测向 5 字节环形日志推入自定义事件码。
@@ -811,7 +834,7 @@ impl InMemoryMockTransport {
         r1_block[27..32].copy_from_slice(&st.debug_ring_log);
 
         let mut sys_block = [0_u8; 256];
-        sys_block[0x00] = st.source.internal_mode(); // 0x4E4C0 MODE
+        sys_block[0x00] = st.internal_mode; // 0x4E4C0 MODE
         sys_block[0x31] = st.master_volume; // 0x4E4F1 master_volume
         sys_block[0x34] = st.eq_preset.as_u8(); // 0x4E4F4 EQ_ACTIVE
         sys_block[0x7B] = u8::from(st.ldac_enabled); // 0x4E53B LDAC
@@ -1104,8 +1127,10 @@ impl InMemoryMockTransport {
             (HID_OP_WRITE, c) if c == HidCommand::InputSource.as_u8() => {
                 if st.track != FirmwareTrack::Stock125
                     && let Ok(src) = InputSource::try_from(frame[4])
+                    && src != st.source
                 {
                     st.source = src;
+                    st.internal_mode = src.internal_mode();
                 }
             }
             (HID_OP_READ, c) if c == HidCommand::OffTimer.as_u8() => {
@@ -1174,7 +1199,7 @@ impl InMemoryMockTransport {
                     reply[4] = V2_SNAPSHOT_PAGE0_MAGIC;
                     reply[5] = Self::profile_id(st.track);
                     reply[6] = st.source.as_u8();
-                    reply[7] = st.source.internal_mode();
+                    reply[7] = st.internal_mode;
                     reply[8] = st.master_volume;
                     reply[9] = u8::from(st.muted);
                     reply[10] = st.eq_preset.as_u8();
@@ -1472,6 +1497,17 @@ impl InMemoryMockTransport {
         };
         match (pdu[2], pdu[3]) {
             // F0 CORE
+            (f, gaia_ops::F0_GET_API_FEATURES) if f == GaiaFeature::Core.request_byte() => {
+                let mut rsp = vec![
+                    GAIA_VENDOR_HI,
+                    GAIA_VENDOR_LO,
+                    GaiaFeature::Core.response_byte(),
+                    gaia_ops::F0_GET_API_FEATURES,
+                ];
+                // 对齐 ROM 0x100932A8 23 字节只读特性表响应长度。
+                rsp.extend_from_slice(&[0u8; 23]);
+                st.gaia_rx_queue.push_back(rsp);
+            }
             (f, gaia_ops::F0_GET_DEVICE_NAME) if f == GaiaFeature::Core.request_byte() => {
                 let mut rsp = vec![
                     GAIA_VENDOR_HI,
@@ -1680,7 +1716,12 @@ impl InMemoryMockTransport {
                     && pdu.len() >= 5 =>
             {
                 if let Ok(src) = InputSource::try_from(pdu[4]) {
-                    st.source = src;
+                    // 对齐 W73 固件 mm3a_switch_gaia.S 同源幂等护栏：目标输入源与当前一致时保持原 MODE，
+                    // 防止 USB MODE 6 被误回写 MODE 19 重启 USB 控制器。
+                    if src != st.source {
+                        st.source = src;
+                        st.internal_mode = src.internal_mode();
+                    }
                     // 对齐实机固件 mm3a_switch_gaia.S (.Lf23_set)：返回 4 字节空载荷 ACK (00 1D 2F 02)。
                     st.gaia_rx_queue.push_back(vec![
                         GAIA_VENDOR_HI,
@@ -1886,7 +1927,7 @@ impl InMemoryMockTransport {
                     V2_SNAPSHOT_PAGE0_MAGIC,
                     Self::profile_id(st.track),
                     st.source.as_u8(),
-                    st.source.internal_mode(),
+                    st.internal_mode,
                     st.master_volume,
                     u8::from(st.muted),
                     st.eq_preset.as_u8(),
@@ -2298,29 +2339,51 @@ impl GaiaTransport for InMemoryMockTransport {
             if !st.ble_connected {
                 return Err(TransportError::Disconnected);
             }
-            // 对齐固件 Guard v2 (`module_c_guard_v2.S`)：非蓝牙输入源背景态严格拒绝 F31 op 0x0C/0x0D/0x0E (ATT 0x08)。
+            // 对齐固件非蓝牙背景态 Guard（module_c_guard_v2.S 与 v2-lite module_b_shared.S）：
+            // 1) F0 CORE 仅放行严格 4 字节只读 op ∈ {0x01, 0x04, 0x05}，拒绝其它 op 或 len != 4（ATT 0x08）；
+            // 2) v2-full / v2-debug 严格拒绝 F31 op 0x0C/0x0D/0x0E（ATT 0x08）。
             let is_v2_full_like =
                 matches!(st.track, FirmwareTrack::V2Full | FirmwareTrack::V2Debug);
-            if is_v2_full_like
+            if st.track != FirmwareTrack::Stock125
                 && st.source != InputSource::Bluetooth
                 && pdu.len() >= GAIA_PDU_HEADER_LEN
                 && pdu[0] == GAIA_VENDOR_HI
                 && pdu[1] == GAIA_VENDOR_LO
-                && pdu[2] == GaiaFeature::UnifiedV2.request_byte()
             {
-                let rejected_op = match pdu[3] {
-                    gaia_ops::F31_BT_ENTER_PAIRING => Some("GAIA F31 op 0x0C BT_ENTER_PAIRING"),
-                    gaia_ops::F31_BT_CLEAR_PDL => Some("GAIA F31 op 0x0D BT_CLEAR_PDL"),
-                    gaia_ops::F31_BT_MULTIPOINT_LABS => Some("GAIA F31 op 0x0E BT_MULTIPOINT_LABS"),
-                    _ => None,
-                };
-                if let Some(operation) = rejected_op {
-                    st.gaia_tx_log.push(pdu.to_vec());
-                    return Err(TransportError::BleAttRejected {
-                        att_error_code: BLE_ATT_ERR_INSUFFICIENT_AUTH,
-                        operation,
-                        hint: "设备当前处于非蓝牙输入源背景态，固件 Guard v2 拒绝经 BLE 执行蓝牙控制操作（ATT 0x08）；请先切换至蓝牙输入源，或通过 USB HID 0x3C 执行",
-                    });
+                if pdu[2] == GaiaFeature::Core.request_byte() {
+                    let allowed_f0 = pdu.len() == GAIA_PDU_HEADER_LEN
+                        && matches!(
+                            pdu[3],
+                            gaia_ops::F0_GET_API_FEATURES
+                                | gaia_ops::F0_GET_DEVICE_NAME
+                                | gaia_ops::F0_GET_FIRMWARE_VERSION
+                        );
+                    if !allowed_f0 {
+                        st.gaia_tx_log.push(pdu.to_vec());
+                        return Err(TransportError::BleAttRejected {
+                            att_error_code: BLE_ATT_ERR_INSUFFICIENT_AUTH,
+                            operation: "GAIA F0 CORE",
+                            hint: "设备当前处于非蓝牙输入源背景态，固件 Guard v2 仅放行严格 4 字节只读 GAIA F0 CORE (op 0x01/0x04/0x05)，拒绝其它 F0 指令或非 4 字节帧（ATT 0x08）",
+                        });
+                    }
+                }
+                if is_v2_full_like && pdu[2] == GaiaFeature::UnifiedV2.request_byte() {
+                    let rejected_op = match pdu[3] {
+                        gaia_ops::F31_BT_ENTER_PAIRING => Some("GAIA F31 op 0x0C BT_ENTER_PAIRING"),
+                        gaia_ops::F31_BT_CLEAR_PDL => Some("GAIA F31 op 0x0D BT_CLEAR_PDL"),
+                        gaia_ops::F31_BT_MULTIPOINT_LABS => {
+                            Some("GAIA F31 op 0x0E BT_MULTIPOINT_LABS")
+                        }
+                        _ => None,
+                    };
+                    if let Some(operation) = rejected_op {
+                        st.gaia_tx_log.push(pdu.to_vec());
+                        return Err(TransportError::BleAttRejected {
+                            att_error_code: BLE_ATT_ERR_INSUFFICIENT_AUTH,
+                            operation,
+                            hint: "设备当前处于非蓝牙输入源背景态，固件 Guard v2 拒绝经 BLE 执行蓝牙控制操作（ATT 0x08）；请先切换至蓝牙输入源，或通过 USB HID 0x3C 执行",
+                        });
+                    }
                 }
             }
             st.gaia_tx_log.push(pdu.to_vec());

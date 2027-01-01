@@ -1,6 +1,7 @@
 import { DEFAULT_LOCALE } from './i18n/types';
 import { type InitialPlatformOs, inferInitialPlatformOs } from './transport';
 import type {
+  AppUpdatePreferencesDto,
   AutoEqTargetCurve,
   CommunityPreset,
   CommunityRegion,
@@ -263,9 +264,9 @@ export const SLEEP_UI_LIMITS = {
   DEFAULT_TIMEOUT_SEC: 1_200,
   MIN_CUSTOM_SEC: 60,
   MAX_CUSTOM_SEC: 65_534,
-  SLIDER_MIN_MINUTES: 5,
+  SLIDER_MIN_MINUTES: 1,
   SLIDER_MAX_MINUTES: 120,
-  SLIDER_STEP_MINUTES: 5,
+  SLIDER_STEP_MINUTES: 1,
   SECONDS_PER_MINUTE: 60,
 } as const;
 
@@ -285,6 +286,21 @@ export const TOAST_TIMING_MS = {
 } as const;
 
 export const TOAST_MAX_VISIBLE = 2;
+
+export const APP_UPDATE_CONSTANTS = {
+  CURRENT_VERSION: '1.0.0',
+  GITHUB_REPO: 'awsl1414/mm3a-studio',
+  RELEASES_URL: 'https://github.com/awsl1414/mm3a-studio/releases',
+  STARTUP_CHECK_DELAY_MS: 4_000,
+} as const;
+
+export function createDefaultAppUpdatePreferences(): AppUpdatePreferencesDto {
+  return {
+    autoCheckOnStartup: true,
+    includePrereleases: false,
+    skippedVersion: null,
+  };
+}
 
 export function createDefaultNotificationPreferences(): NotificationPreferencesDto {
   return {
@@ -1113,6 +1129,7 @@ export function createDisconnectedSnapshot(): StudioSnapshotDto {
       festiveEasterEggsEnabled: true,
       glassMode: 'liquid',
       glassIntensity: 'balanced',
+      appUpdate: createDefaultAppUpdatePreferences(),
     },
   };
 }

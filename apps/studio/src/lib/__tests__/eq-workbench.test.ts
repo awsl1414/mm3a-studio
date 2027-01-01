@@ -907,4 +907,30 @@ describe('18 段硬件 PEQ 能力发现、MM3A 段数预设、Bank 分组与社�
 
     deviceStore.destroy();
   });
+
+  it('clampQ 保留 3 位小数精度且离线 APO 导出器对齐 Rust LPQ/HPQ 无 Gain 与 3 位 Q 格式', () => {
+    const butterworthQ = 707 / 1000;
+    const store = new EqWorkbenchStore({ getHardwareBandLimit: () => 18 });
+    store.updateBand(
+      0,
+      { filter_type: 'HighPass', freq_hz: 45, q: butterworthQ, gain_db: 0 },
+      true,
+    );
+    store.updateBand(
+      1,
+      { filter_type: 'LowPass', freq_hz: 16_000, q: butterworthQ, gain_db: 0 },
+      true,
+    );
+    store.updateBand(2, { filter_type: 'Peaking', freq_hz: 160, q: 2.345, gain_db: -2.5 }, true);
+
+    expect(store.bands[0].q).toBe(butterworthQ);
+    expect(store.bands[1].q).toBe(butterworthQ);
+    expect(store.bands[2].q).toBe(2.345);
+
+    const apo = serializeBandsToApoText(store.bands.slice(0, 3), -1.5);
+    expect(apo).toContain('Filter 1: ON HPQ Fc 45 Hz Q 0.707');
+    expect(apo).toContain('Filter 2: ON LPQ Fc 16000 Hz Q 0.707');
+    expect(apo).toContain('Filter 3: ON PK Fc 160 Hz Gain -2.5 dB Q 2.345');
+    expect(apo).not.toMatch(/ON (?:HPQ|LPQ)[^\n]*Gain/);
+  });
 });

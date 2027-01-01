@@ -6,7 +6,7 @@ pub use crate::services::StorageMaintenanceState;
 pub(crate) use crate::services::backend_router::{
     require_daemon_rpc_bool, require_daemon_rpc_u8, require_daemon_rpc_u16,
 };
-#[cfg(all(desktop, test))]
+#[cfg(all(unix, desktop, test))]
 pub use crate::services::run_daemon_event_loop;
 #[cfg(desktop)]
 pub use crate::services::run_host_connection_loop;

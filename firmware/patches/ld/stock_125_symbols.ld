@@ -23,9 +23,11 @@ stock_i2c_stop             = 0x1001D53C;
 stock_i2c_write_byte       = 0x1001D58E;
 stock_i2c_read_byte        = 0x1001D61C;
 stock_acm_i2s_reinit       = 0x1001D6DA;
+stock_acm_i2s_reinit_tail  = 0x1001D6E2;
 stock_acm_i2c_write_reg    = 0x1001D77C;
 stock_acm_mute             = 0x1001D92C;
 stock_acm_unmute           = 0x1001D964;
+stock_acm_init_all         = 0x1001D99C;
 
 /* 主循环、msg 0x794、背景保活与模式切换 */
 stock_msg794_done          = 0x1001DF5C;
@@ -41,6 +43,8 @@ stock_hid09_set_resume     = 0x1001FF0A;
 stock_hid09_post_794       = 0x1001FF5E;
 
 /* 音量、DSP、BLE OTA、队列与 NVRAM */
+stock_aux_get_ch           = 0x10020C28;
+stock_aux_adc_enable       = 0x10020E74;
 stock_bsp_set_volume       = 0x10021020;
 stock_eq_apply             = 0x100215C0;
 stock_ota_cb_resume        = 0x100216BA;
@@ -49,11 +53,15 @@ stock_ota_disc_cleanup     = 0x100219CE;
 stock_app_pump             = 0x10021ACC;
 stock_cleanup_ui           = 0x10021FC2;
 stock_classic_cb_resume    = 0x1002264C;
+stock_mp3_play_resume      = 0x100236E2;
+stock_mp3_play_restore     = 0x1002377A;
+stock_i2s_exit             = 0x10023DF4;
 stock_eq_cm_save           = 0x100249A4;
 stock_prompt_nvram_load    = 0x10024B30;
 stock_peq_calc_biquad      = 0x10026178;
 stock_peq_cm_save          = 0x10026996;
 stock_peq_cm_load          = 0x100269AE;
+stock_audio_i2s_reset      = 0x100270EC;
 stock_gaia_send            = 0x10027850;
 stock_gaia_f5_send         = 0x10027F08;
 stock_gaia_f5_ret0         = 0x10027F0E;
@@ -63,11 +71,15 @@ stock_gaia_dispatch        = 0x10028176;
 stock_gaia_dispatch_resume = 0x100281B4;
 stock_led_rgb_commit       = 0x100284C0;
 stock_led_update           = 0x10028560;
+stock_dac_dvol             = 0x1002DACE;
 stock_bt_enter_pairing     = 0x1002F5B0;
 stock_bt_send_msg          = 0x1002F5B0;
 stock_cm_sync              = 0x100307B8;
 stock_cm_read              = 0x10030868;
 stock_cm_write             = 0x100308CA;
+stock_spdif_rx_enable      = 0x100345A2;
+stock_spdif_exit_hw        = 0x10034A9A;
+stock_usb_uac_stop         = 0x10089910;
 stock_peq_flat_10bands     = 0x10093088;
 
 /* BLE ATT 与蓝牙栈 v2.1 控制接口 */

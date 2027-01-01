@@ -143,12 +143,14 @@ class TestManifestLoader(unittest.TestCase):
         self.assertEqual(mf.schema_version, 1)
         self.assertEqual(mf.expected_fot_size_bytes, 857088)
         self.assertEqual(mf.rom_product_id, 0xC6A3A868)
-        self.assertEqual(len(mf.code_caves), 25)
+        self.assertEqual(len(mf.code_caves), 27)
         for cid, exp in (
             ("R2", (0x0033B4, 0x0033FF, 76)),
             ("M4", (0x01EE80, 0x01EFEB, 364)),
             ("C16", (0x02FCD8, 0x02FDFF, 296)),
             ("C17", (0x030098, 0x0301F3, 348)),
+            ("C18", (0x01A6C4, 0x01A7FF, 316)),
+            ("C19", (0x02F628, 0x02F6FF, 216)),
             ("C9", (0x04422C, 0x0443FF, 468)),
             ("C10", (0x01BC44, 0x01BDFF, 444)),
             ("C11", (0x04194C, 0x041AFF, 436)),

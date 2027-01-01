@@ -1,0 +1,50 @@
+name: Feature Request / 功能建议
+description: Propose a new capability or UX improvement for MM3A Studio / 提出新功能或体验改进建议
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提交前建议先查阅 [docs/FEATURE_TREE.md](../../docs/FEATURE_TREE.md) 了解现有能力矩阵与显式非目标边界。
+        Please check [docs/FEATURE_TREE.md](../../docs/FEATURE_TREE.md) for current capabilities and explicit non-goals.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: 所属模块 / Area
+      options:
+        - Desktop UI (macOS / Windows / Linux)
+        - Mobile UI (iOS / Android)
+        - PEQ / AutoEQ / Room Calibration
+        - Custom Firmware v2 & Safe BLE OTA
+        - MOONDROP Hub Community
+        - Read-Only AI Acoustic Assistant
+        - mm3a-cli / mm3a-daemon / Automation
+        - Documentation / Packaging
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: 使用场景与痛点 / Problem Statement
+      description: 你在日常使用 MOONDROP MM3A 时遇到了什么痛点？
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望方案 / Proposed Solution
+      description: 描述你期望的交互方式、行为或 CLI 参数。
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: alignment
+    attributes:
+      label: 硬件边界确认 / Hardware Boundary Check
+      options:
+        - label: 我已确认该建议不违背硬件安全红线（不含 USB 有线刷机、原厂 Flash 磨损或虚假编解码开关） / I confirm this request respects hardware safety guardrails and non-goals.
+          required: true

@@ -7,11 +7,11 @@ use std::sync::{Arc, Mutex};
 
 use mm3a_core::{OtaConfig, OtaPreFlightContext, OtaProgress, OtaState};
 #[cfg(desktop)]
-use mm3a_daemon::{
-    DaemonRpcBackend, EventTopic, NativeDiscoverySource, OtaSessionStatus, RpcMethod,
-    refresh_native_transports,
-};
+use mm3a_daemon::{DaemonRpcBackend, EventTopic, OtaSessionStatus, RpcMethod};
+#[cfg(all(desktop, not(test)))]
+use mm3a_daemon::{NativeDiscoverySource, refresh_native_transports};
 use mm3a_fot::{FOT_BLOCKS, FOT_SIZE, detect_fot_profile_from_bytes, inspect_fot};
+use mm3a_protocol::InputSource;
 use mm3a_protocol::constants::OTA_MIN_POST_COMMIT_HOLD_MS;
 use serde_json::{Value, json};
 
@@ -34,6 +34,16 @@ const OTA_SAFETY_CHECKLIST_LEN: usize = 5;
 const OTA_TRACKER_POLL_INTERVAL_MS: u64 = 120;
 #[cfg(desktop)]
 const OTA_TRACKER_MAX_CONSECUTIVE_ERRORS: u8 = 5;
+
+const fn input_source_zh_label(source: InputSource) -> &'static str {
+    match source {
+        InputSource::Bluetooth => "蓝牙",
+        InputSource::Usb => "USB-C",
+        InputSource::Aux => "AUX 模拟输入",
+        InputSource::Optical => "光纤",
+        InputSource::Coax => "同轴",
+    }
+}
 
 impl StudioState {
     /// 异步校验 `.fot` 文件（`spawn_blocking` 卸载 857 KB 读取 + 全量 CRC-16/SHA-256/XRES）。
@@ -110,63 +120,100 @@ impl StudioState {
             }
         };
 
-        let (ble_connected, usb_disconnected, gaia_core_verified, daemon_unreachable) =
-            if self.is_preview_active() {
-                let snap = self.lock()?;
-                let usb_off = !snap.transport_mode.contains("usb");
-                let ble = snap.connected && usb_off;
-                (ble, usb_off, ble, false)
-            } else {
-                #[cfg(feature = "dev-debug")]
-                let dev_mock_ctrl = self.dev_debug.mock_controller();
-                #[cfg(not(feature = "dev-debug"))]
-                let dev_mock_ctrl: Option<Arc<mm3a_core::Mm3aController>> = None;
+        let fallback_source = self.lock()?.input_source;
+        let (
+            ble_connected,
+            usb_disconnected,
+            gaia_core_verified,
+            daemon_unreachable,
+            current_source,
+        ) = if self.is_preview_active() {
+            let snap = self.lock()?;
+            let usb_off = !snap.transport_mode.contains("usb");
+            let ble = snap.connected && usb_off;
+            (ble, usb_off, ble, false, snap.input_source)
+        } else {
+            #[cfg(feature = "dev-debug")]
+            let dev_mock_ctrl = self.dev_debug.mock_controller();
+            #[cfg(not(feature = "dev-debug"))]
+            let dev_mock_ctrl: Option<Arc<mm3a_core::Mm3aController>> = None;
 
-                if let Some(mock_ctrl) = dev_mock_ctrl {
-                    let (has_hid, has_ble) = mock_ctrl.transport_status().await;
-                    (has_ble, !has_hid, has_ble, false)
-                } else {
-                    #[cfg(desktop)]
-                    let daemon_result = if let Some(daemon) = &self.daemon_backend
-                        && (self.probe_daemon_reachable(daemon).await || self.controller.is_none())
-                    {
-                        Some(
-                            if let Ok((hid_connected, ble_connected)) =
-                                query_daemon_transport_status(daemon).await
-                            {
-                                (ble_connected, !hid_connected, ble_connected, false)
-                            } else {
-                                self.set_daemon_reachable(false);
-                                (false, false, false, true)
-                            },
-                        )
-                    } else {
-                        None
-                    };
-                    #[cfg(not(desktop))]
-                    let daemon_result: Option<(bool, bool, bool, bool)> = None;
-
-                    if let Some(res) = daemon_result {
-                        res
-                    } else if let Some(ctrl) = &self.controller {
-                        self.refresh_in_process_controller_if_enabled(ctrl, false)
-                            .await;
-                        let (_, has_ble_after_usb) = ctrl.transport_status().await;
-                        if !has_ble_after_usb {
-                            self.refresh_in_process_controller_if_enabled(ctrl, true)
-                                .await;
-                        }
-                        let (has_hid, has_ble) = ctrl.transport_status().await;
-                        (has_ble, !has_hid, has_ble, false)
-                    } else {
-                        (false, true, false, false)
+            if let Some(mock_ctrl) = dev_mock_ctrl {
+                let (has_hid, has_ble) = mock_ctrl.transport_status().await;
+                let source = if has_ble {
+                    if mock_ctrl.needs_capability_probe() {
+                        let _ = mock_ctrl.probe_capabilities().await;
                     }
-                }
-            };
+                    mock_ctrl
+                        .read_device_snapshot("1.2.5")
+                        .await
+                        .map_or(fallback_source, |s| s.source)
+                } else {
+                    fallback_source
+                };
+                (has_ble, !has_hid, has_ble, false, source)
+            } else {
+                #[cfg(desktop)]
+                let daemon_result = if let Some(daemon) = &self.daemon_backend
+                    && (self.probe_daemon_reachable(daemon).await || self.controller.is_none())
+                {
+                    Some(
+                        if let Ok((hid_connected, ble_connected)) =
+                            query_daemon_transport_status(daemon).await
+                        {
+                            let source = if ble_connected {
+                                daemon
+                                    .snapshot()
+                                    .await
+                                    .map_or(fallback_source, |(_, s)| s.source)
+                            } else {
+                                fallback_source
+                            };
+                            (ble_connected, !hid_connected, ble_connected, false, source)
+                        } else {
+                            self.set_daemon_reachable(false);
+                            (false, false, false, true, fallback_source)
+                        },
+                    )
+                } else {
+                    None
+                };
+                #[cfg(not(desktop))]
+                let daemon_result: Option<(bool, bool, bool, bool, InputSource)> = None;
 
+                if let Some(res) = daemon_result {
+                    res
+                } else if let Some(ctrl) = &self.controller {
+                    self.refresh_in_process_controller_if_enabled(ctrl, false)
+                        .await;
+                    let (_, has_ble_after_usb) = ctrl.transport_status().await;
+                    if !has_ble_after_usb {
+                        self.refresh_in_process_controller_if_enabled(ctrl, true)
+                            .await;
+                    }
+                    let (has_hid, has_ble) = ctrl.transport_status().await;
+                    let source = if has_ble {
+                        if ctrl.needs_capability_probe() {
+                            let _ = ctrl.probe_capabilities().await;
+                        }
+                        ctrl.read_device_snapshot("1.2.5")
+                            .await
+                            .map_or(fallback_source, |s| s.source)
+                    } else {
+                        fallback_source
+                    };
+                    (has_ble, !has_hid, has_ble, false, source)
+                } else {
+                    (false, true, false, false, fallback_source)
+                }
+            }
+        };
+
+        let in_bluetooth_mode = current_source == InputSource::Bluetooth;
+        let ble_link_ready = ble_connected && in_bluetooth_mode;
         let battery_or_ac_stable = ble_connected && !daemon_unreachable;
         let ready = !daemon_unreachable
-            && ble_connected
+            && ble_link_ready
             && usb_disconnected
             && gaia_core_verified
             && battery_or_ac_stable
@@ -180,6 +227,8 @@ impl StudioState {
             Some("ble_not_connected".to_owned())
         } else if !usb_disconnected {
             Some("usb_still_connected".to_owned())
+        } else if !in_bluetooth_mode {
+            Some("not_in_bluetooth_mode".to_owned())
         } else if !gaia_core_verified {
             Some("gaia_core_unverified".to_owned())
         } else {
@@ -189,12 +238,17 @@ impl StudioState {
         let checks = vec![
             OtaPreflightCheckItemDto {
                 id: "ble_link".to_owned(),
-                passed: ble_connected,
+                passed: ble_link_ready,
                 detail: if daemon_unreachable {
                     "Local device service is unreachable; cannot verify Bluetooth upgrade link"
                         .to_owned()
-                } else if ble_connected {
+                } else if ble_link_ready {
                     "Wireless Bluetooth upgrade link ready".to_owned()
+                } else if ble_connected {
+                    format!(
+                        "当前音箱处于{}输入源，无线固件升级仅支持蓝牙模式，请先切回蓝牙模式后再试",
+                        input_source_zh_label(current_source)
+                    )
                 } else {
                     "Bluetooth upgrade link not connected".to_owned()
                 },
@@ -238,6 +292,15 @@ impl StudioState {
                 detail: fot_detail,
             },
         ];
+
+        tracing::info!(
+            ready,
+            fot_verified,
+            ble_connected,
+            usb_disconnected,
+            blocking_reason = ?blocking_reason,
+            "完成 BLE FF15 OTA 预检"
+        );
 
         Ok(OtaPreflightDto {
             ready,
@@ -349,6 +412,12 @@ impl StudioState {
                         Some(json!({ "reason": "usb_still_connected" })),
                     ));
                 }
+                if preflight.blocking_reason.as_deref() == Some("not_in_bluetooth_mode") {
+                    return Err(CommandError::ota_preflight_failed(
+                        "当前音箱未处于蓝牙模式，请先切回蓝牙模式后再启动无线固件升级",
+                        Some(json!({ "reason": "not_in_bluetooth_mode" })),
+                    ));
+                }
                 if !preflight.ready {
                     return Err(CommandError::ota_preflight_failed(
                         "BLE FF15 OTA 刷前安全预检未通过",
@@ -361,6 +430,10 @@ impl StudioState {
                     ));
                 }
 
+                let current_source = daemon
+                    .snapshot()
+                    .await
+                    .map_or_else(|_| InputSource::Bluetooth, |(_, s)| s.source);
                 let receipt_path = self
                     .offline_builds_dir
                     .join(format!("ota-receipt-{}.json", std::process::id()));
@@ -369,6 +442,7 @@ impl StudioState {
                         RpcMethod::OtaStart,
                         json!({
                             "fotPath": trimmed_path,
+                            "currentSource": current_source,
                             "usbCableDisconnected": preflight.usb_disconnected,
                             "acPowerStable": true,
                             "receiptPath": receipt_path.display().to_string(),
@@ -403,7 +477,7 @@ impl StudioState {
             ActiveBackend::Controller(ctrl) => {
                 if self.native_discovery_enabled() && !self.is_ota_active() {
                     let _guard = self.discovery_lock.lock().await;
-                    #[cfg(desktop)]
+                    #[cfg(all(desktop, not(test)))]
                     {
                         let source = NativeDiscoverySource::default();
                         let _ = refresh_native_transports(&ctrl, &source, false).await;

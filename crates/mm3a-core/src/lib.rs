@@ -12,7 +12,7 @@ pub mod prefs;
 pub mod probe;
 pub mod session;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use mm3a_protocol::constants::HID_REPORT_LEN;
@@ -46,11 +46,12 @@ pub use ota::{
     run_ble_ota, run_ble_ota_with_progress, validate_ota_preflight,
 };
 pub use prefs::{
-    AmbientEffectIntensity, AmbientVisualEffect, AppearanceMode, CustomThemeDefinition,
-    CustomThemeTokens, CustomThemeVariants, GlassIntensity, GlassSurfaceMode,
-    InMemoryPreferenceStore, NotificationCategoryPreferences, NotificationPreferences,
-    PreferenceError, PreferenceStore, StudioLocale, StudioPreferences, StudioTheme,
-    ThemeBaseScheme, derive_complementary_custom_tokens, is_valid_hex_color,
+    AmbientEffectIntensity, AmbientVisualEffect, AppUpdatePreferences, AppearanceMode,
+    CustomThemeDefinition, CustomThemeTokens, CustomThemeVariants, GlassIntensity,
+    GlassSurfaceMode, InMemoryPreferenceStore, NotificationCategoryPreferences,
+    NotificationPreferences, PreferenceError, PreferenceStore, StudioLocale, StudioPreferences,
+    StudioTheme, ThemeBaseScheme, default_include_prereleases_for_version,
+    derive_complementary_custom_tokens, is_valid_hex_color,
 };
 pub use session::{ControllerTiming, STOCK_PRE_GAIN_MIN_INTERVAL_MS, SessionGeneration};
 
@@ -74,6 +75,8 @@ pub struct Mm3aController {
     probed_meta: Mutex<ProbedDeviceMeta>,
     /// 热插拔挂载或传输拓扑变更后置位，提示守护进程尽快复探真实固件轨道。
     capabilities_stale: AtomicBool,
+    /// 本控制器实例最近一次成功执行输入源切换的 Unix 毫秒时间戳（用于实例级切源静默保护窗，零跨测试污染）。
+    last_input_switch_ms: AtomicU64,
 }
 
 impl std::fmt::Debug for Mm3aController {
@@ -89,6 +92,10 @@ impl std::fmt::Debug for Mm3aController {
             .field("capabilities", &self.capabilities())
             .field("probed_meta", &meta)
             .field("capabilities_stale", &self.needs_capability_probe())
+            .field(
+                "last_input_switch_ms",
+                &self.last_input_switch_ms.load(Ordering::Acquire),
+            )
             .finish()
     }
 }
@@ -109,7 +116,8 @@ impl Mm3aController {
             timing,
             capabilities: Mutex::new(DeviceCapabilities::for_track(FirmwareTrack::Stock125)),
             probed_meta: Mutex::new(ProbedDeviceMeta::default()),
-            capabilities_stale: AtomicBool::new(false),
+            capabilities_stale: AtomicBool::new(true),
+            last_input_switch_ms: AtomicU64::new(0),
         }
     }
 
@@ -122,8 +130,10 @@ impl Mm3aController {
         SessionGeneration(self.session.current_bound_generation())
     }
 
-    /// 系统休眠或连接失效时调用：推进代际并使在途旧请求立即报 `CoreError::StaleGeneration`。
+    /// 系统休眠或连接失效时调用：推进代际使在途旧请求立即报 `CoreError::StaleGeneration`，
+    /// 并标记能力轨道失效，确保唤醒重连后重新实测硬件而不是读取休眠前缓存。
     pub fn invalidate_for_sleep(&self) -> u64 {
+        self.capabilities_stale.store(true, Ordering::Release);
         self.session.fence.invalidate_for_sleep()
     }
 
@@ -182,6 +192,46 @@ impl Mm3aController {
         self.capabilities_stale.load(Ordering::Acquire)
     }
 
+    /// 标记当前已缓存的能力轨道失效，要求下一次显式刷新重新执行能力探测。
+    pub fn mark_capabilities_stale(&self) {
+        self.capabilities_stale.store(true, Ordering::Release);
+    }
+
+    /// 判断本控制器实例是否仍处于切源后的后台轮询静默保护窗内（`>= 2,000 ms`）。
+    ///
+    /// 离线单元测试使用 `ControllerTiming::fast_for_tests()`（`input_switch_settle_ms == 0`）时关闭保护窗，
+    /// 避免阻塞测试紧接切源后的即时快照读回校验。
+    pub fn is_in_input_switch_quiet_window(&self) -> bool {
+        if self.timing.input_switch_settle_ms == 0 {
+            return false;
+        }
+        let last_ms = self.last_input_switch_ms.load(Ordering::Acquire);
+        if last_ms == 0 {
+            return false;
+        }
+        session::current_unix_ms().saturating_sub(last_ms)
+            < session::DEFAULT_INPUT_SWITCH_POLL_QUIET_MS
+    }
+
+    /// 发送单包轻量探活查询（`F31 op 0x07` / `F23` / `F0`），核实底层 BLE 连接是否仍可正常响应。
+    pub async fn is_ble_responsive(&self) -> bool {
+        if self.session.verify_current_live().is_err() {
+            return false;
+        }
+        let caps = self.capabilities();
+        let mut st = self.session.state.lock().await;
+        if self.session.verify_current_live().is_err() {
+            return false;
+        }
+        match commands::probe_ble_liveness_locked(&st, &caps, self.timing).await {
+            Ok(alive) => alive,
+            Err(err) => {
+                self.evict_ble_if_disconnected(&mut st, &err);
+                false
+            }
+        }
+    }
+
     /// 运行时热插拔替换 USB HID 传输句柄，并重置能力矩阵为保守 `Stock125`。
     pub async fn attach_hid(&self, hid: Arc<dyn HidTransport>) {
         let mut st = self.session.state.lock().await;
@@ -204,43 +254,83 @@ impl Mm3aController {
         self.capabilities_stale.store(true, Ordering::Release);
     }
 
-    /// 运行时热插拔替换 BLE 传输句柄；若当前无 USB HID，则同步将轨道重置为保守 `Stock125` 等待复探。
+    /// 运行时热插拔替换 BLE 传输句柄；若当前无 USB HID，则同步将轨道重置为保守 `Stock125` 等待复探，
+    /// 并在释放会话锁后显式断开被替换的旧句柄，避免底层 `CoreBluetooth` 外设残留。
+    ///
+    /// 当已存在已探测的 USB HID 句柄时（双链路补链），不清空已有 USB 能力矩阵与探测元数据，
+    /// 避免冷启动 BLE 补链阶段反复打断并重跑相同的 USB HID 固件轨道探测。
     pub async fn attach_ble(&self, ble: Arc<dyn BleTransport>) {
-        let mut st = self.session.state.lock().await;
-        st.ble = Some(ble);
-        st.multipoint_labs_enabled = false;
-        st.ldac_enabled = None;
-        if st.hid.is_none() {
-            *self
-                .capabilities
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                DeviceCapabilities::for_track(FirmwareTrack::Stock125);
+        let prev = {
+            let mut st = self.session.state.lock().await;
+            let replaced = st.ble.replace(Arc::clone(&ble));
+            st.last_ble_input_switch_at = None;
+            st.last_ble_input_switch_target = None;
+            st.usb_keepalive_ram_armed = false;
+            st.multipoint_labs_enabled = false;
+            st.ldac_enabled = None;
+            if st.hid.is_none() {
+                *self
+                    .capabilities
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                    DeviceCapabilities::for_track(FirmwareTrack::Stock125);
+                self.clear_probed_meta();
+                self.capabilities_stale.store(true, Ordering::Release);
+            }
+            self.last_input_switch_ms.store(0, Ordering::Release);
+            replaced
+        };
+        if let Some(old_ble) = prev
+            && !Arc::ptr_eq(&old_ble, &ble)
+        {
+            let _ = old_ble.disconnect().await;
         }
-        self.clear_probed_meta();
-        self.capabilities_stale.store(true, Ordering::Release);
     }
 
+    /// 卸载当前 BLE 传输句柄并释放底层连接（锁外调用 `disconnect()` 防止阻塞会话锁）。
     pub async fn detach_ble(&self) {
-        let mut st = self.session.state.lock().await;
-        st.ble = None;
-        st.last_ble_input_switch_at = None;
-        self.clear_probed_meta();
-        self.capabilities_stale.store(true, Ordering::Release);
+        let prev = {
+            let mut st = self.session.state.lock().await;
+            st.last_ble_input_switch_at = None;
+            st.last_ble_input_switch_target = None;
+            st.usb_keepalive_ram_armed = false;
+            st.multipoint_labs_enabled = false;
+            st.ldac_enabled = None;
+            if st.hid.is_none() {
+                self.clear_probed_meta();
+                self.capabilities_stale.store(true, Ordering::Release);
+            }
+            self.last_input_switch_ms.store(0, Ordering::Release);
+            st.ble.take()
+        };
+        if let Some(ble) = prev {
+            let _ = ble.disconnect().await;
+        }
+    }
+
+    fn take_disconnected_ble_locked(
+        &self,
+        st: &mut session::SessionState,
+    ) -> Option<Arc<dyn BleTransport>> {
+        if st.ble.as_ref().is_some_and(|ble| !ble.is_connected()) {
+            st.last_ble_input_switch_at = None;
+            st.last_ble_input_switch_target = None;
+            st.usb_keepalive_ram_armed = false;
+            st.multipoint_labs_enabled = false;
+            st.ldac_enabled = None;
+            if st.hid.is_none() {
+                self.clear_probed_meta();
+                self.capabilities_stale.store(true, Ordering::Release);
+            }
+            self.last_input_switch_ms.store(0, Ordering::Release);
+            st.ble.take()
+        } else {
+            None
+        }
     }
 
     fn prune_disconnected_ble_locked(&self, st: &mut session::SessionState) -> bool {
-        if st.ble.as_ref().is_some_and(|ble| !ble.is_connected()) {
-            st.ble = None;
-            st.last_ble_input_switch_at = None;
-            st.multipoint_labs_enabled = false;
-            st.ldac_enabled = None;
-            self.clear_probed_meta();
-            self.capabilities_stale.store(true, Ordering::Release);
-            true
-        } else {
-            false
-        }
+        self.take_disconnected_ble_locked(st).is_some()
     }
 
     /// 当控制命令遇到真实 BLE 断连时，立即从会话槽位驱逐陈旧外设句柄，防止持续向死句柄写入。
@@ -248,33 +338,37 @@ impl Mm3aController {
         if matches!(err, CoreError::Transport(TransportError::Disconnected)) {
             st.ble = None;
             st.last_ble_input_switch_at = None;
+            st.last_ble_input_switch_target = None;
+            st.usb_keepalive_ram_armed = false;
             st.multipoint_labs_enabled = false;
             st.ldac_enabled = None;
-            self.clear_probed_meta();
-            self.capabilities_stale.store(true, Ordering::Release);
+            if st.hid.is_none() {
+                self.clear_probed_meta();
+                self.capabilities_stale.store(true, Ordering::Release);
+            }
+            self.last_input_switch_ms.store(0, Ordering::Release);
         } else {
             let _ = self.prune_disconnected_ble_locked(st);
         }
     }
 
-    /// 清理已断开但仍滞留在会话槽位中的 BLE 传输句柄，避免重连前残留陈旧状态。
+    /// 清理已断开但仍滞留在会话槽位中的 BLE 传输句柄，并在锁外触发幂等 `disconnect()` 释放底层外设资源。
     pub async fn prune_disconnected_ble(&self) -> bool {
-        let mut st = self.session.state.lock().await;
-        self.prune_disconnected_ble_locked(&mut st)
+        let prev = {
+            let mut st = self.session.state.lock().await;
+            self.take_disconnected_ble_locked(&mut st)
+        };
+        if let Some(ble) = prev {
+            let _ = ble.disconnect().await;
+            true
+        } else {
+            false
+        }
     }
 
-    /// 主动断开并卸载当前 BLE 传输句柄（用于 CLI/会话优雅退出，释放系统 GATT 连接）。
+    /// 主动断开并卸载当前 BLE 传输句柄（用于 CLI/会话优雅退出与 OTA 完成后释放系统 GATT 连接）。
     pub async fn disconnect_ble(&self) {
-        let ble = {
-            let mut st = self.session.state.lock().await;
-            st.last_ble_input_switch_at = None;
-            self.clear_probed_meta();
-            self.capabilities_stale.store(true, Ordering::Release);
-            st.ble.take()
-        };
-        if let Some(ble) = ble {
-            let _ = ble.disconnect().await;
-        }
+        self.detach_ble().await;
     }
 
     /// 查询当前控制器已挂载的传输连接状态 `(has_hid, has_ble)`。
@@ -286,12 +380,10 @@ impl Mm3aController {
         )
     }
 
-    /// 探测当前设备固件能力轨道（支持 USB+BLE、纯 USB 与纯 BLE 三拓扑）。
-    pub async fn probe_capabilities(&self) -> Result<DeviceCapabilities, CoreError> {
-        self.session.verify_current_live()?;
-        let st = self.session.state.lock().await;
-        self.session.verify_current_live()?;
-
+    async fn probe_capabilities_locked(
+        &self,
+        st: &session::SessionState,
+    ) -> Result<DeviceCapabilities, CoreError> {
         let outcome = if let Some(hid) = st.hid.as_deref() {
             probe::probe_via_usb(hid, self.timing).await?
         } else if let Some(ble) = st.ble.as_deref() {
@@ -312,16 +404,49 @@ impl Mm3aController {
             firmware_version: outcome.firmware_version,
         };
         self.capabilities_stale.store(false, Ordering::Release);
+        tracing::debug!(
+            track = ?outcome.capabilities.track,
+            max_peq_bands = outcome.capabilities.max_peq_bands,
+            firmware_version = ?self.probed_firmware_version(),
+            "mm3a-core 能力探测完成"
+        );
         Ok(outcome.capabilities)
+    }
+
+    /// 探测当前设备固件能力轨道（支持 USB+BLE、纯 USB 与纯 BLE 三拓扑，始终执行实机探测）。
+    pub async fn probe_capabilities(&self) -> Result<DeviceCapabilities, CoreError> {
+        self.session.verify_current_live()?;
+        let st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        self.probe_capabilities_locked(&st).await
+    }
+
+    /// 仅在当前连接代际尚未完成有效能力探测（`needs_capability_probe() == true`）时执行探测；
+    /// 通过会话锁内双重检查消除冷启动并发刷新与热插拔补链触发的重复 USB HID 探测。
+    pub async fn probe_capabilities_if_needed(&self) -> Result<DeviceCapabilities, CoreError> {
+        self.session.verify_current_live()?;
+        if !self.needs_capability_probe() {
+            return Ok(self.capabilities());
+        }
+        let st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        if !self.needs_capability_probe() {
+            return Ok(self.capabilities());
+        }
+        self.probe_capabilities_locked(&st).await
     }
 
     /// 读取 `HID 0x26 page=0` 或 `BLE GAIA F31 op 0x07` 原子状态快照。
     pub async fn read_v2_snapshot(&self, fw_version: &str) -> Result<DeviceSnapshot, CoreError> {
         self.session.verify_current_live()?;
         let caps = self.capabilities();
-        let st = self.session.state.lock().await;
+        let mut st = self.session.state.lock().await;
         self.session.verify_current_live()?;
-        commands::read_v2_snapshot_locked(&st, &caps, self.timing, fw_version).await
+        let snap = commands::read_v2_snapshot_locked(&st, &caps, self.timing, fw_version).await?;
+        if snap.usb_keepalive_enabled {
+            st.usb_keepalive_ram_armed = true;
+        }
+        Ok(snap)
     }
 
     /// 按当前固件轨道能力读取全只读设备快照：
@@ -358,9 +483,11 @@ impl Mm3aController {
     pub async fn read_boot_config(&self) -> Result<BootConfig, CoreError> {
         self.session.verify_current_live()?;
         let caps = self.capabilities();
-        let st = self.session.state.lock().await;
+        let mut st = self.session.state.lock().await;
         self.session.verify_current_live()?;
-        commands::read_boot_config_locked(&st, &caps, self.timing).await
+        let cfg = commands::read_boot_config_locked(&st, &caps, self.timing).await?;
+        st.usb_keepalive_ram_armed = cfg.usb_keepalive_enabled();
+        Ok(cfg)
     }
 
     /// 写入 `v2-full` 开机默认输入源与持久化标志位（`HID 0x29` / `GAIA F31 op 0x09`）。
@@ -372,9 +499,9 @@ impl Mm3aController {
     ) -> Result<BootConfig, CoreError> {
         self.session.verify_current_live()?;
         let caps = self.capabilities();
-        let st = self.session.state.lock().await;
+        let mut st = self.session.state.lock().await;
         self.session.verify_current_live()?;
-        commands::set_boot_config_locked(
+        let cfg = commands::set_boot_config_locked(
             &st,
             &caps,
             self.timing,
@@ -382,7 +509,9 @@ impl Mm3aController {
             flags_mask,
             flags_val,
         )
-        .await
+        .await?;
+        st.usb_keepalive_ram_armed = cfg.usb_keepalive_enabled();
+        Ok(cfg)
     }
 
     /// 写入 `v2-full` 开机默认输入源与标志位并显式指定持久性模式（`Temporary` / `Persistent`）。
@@ -395,9 +524,9 @@ impl Mm3aController {
     ) -> Result<BootConfig, CoreError> {
         self.session.verify_current_live()?;
         let caps = self.capabilities();
-        let st = self.session.state.lock().await;
+        let mut st = self.session.state.lock().await;
         self.session.verify_current_live()?;
-        commands::set_boot_config_with_persistence_locked(
+        let cfg = commands::set_boot_config_with_persistence_locked(
             &st,
             &caps,
             self.timing,
@@ -406,7 +535,9 @@ impl Mm3aController {
             flags_val,
             persistence,
         )
-        .await
+        .await?;
+        st.usb_keepalive_ram_armed = cfg.usb_keepalive_enabled();
+        Ok(cfg)
     }
 
     /// 设置提示音静音与音量（严格处理勘误 E-12 的 HID `0x2B` 与 GAIA `F14` 极性差异）。
@@ -771,23 +902,45 @@ impl Mm3aController {
         commands::set_pre_gain_db_locked(&mut st, &caps, self.timing, db, purpose).await
     }
 
-    /// 按官方 `duckPreGainOnEqWrite` 防爆音规程写入 8 段 `PEQ`（失败自动恢复 `-128.0 dB`、`v2` 单次 `0x01` 提交）。
+    /// 按官方 `duckPreGainOnEqWrite` 防爆音规程写入多段 `PEQ`（自动计算防削波余量，`v2` 单次 `0x01` 提交）。
     pub async fn apply_peq_bands(
         &self,
         bands: &[PeqBand],
         sample_rate_hz: f64,
         persist: bool,
     ) -> Result<f32, CoreError> {
+        self.apply_peq_bands_with_pre_gain(bands, sample_rate_hz, None, persist)
+            .await
+    }
+
+    /// 按官方防爆音规程写入多段 `PEQ` 并原子融合可选用户手动预增益（取自动余量与手动预增益的更保守值，
+    /// USB 在单次 `HID 0x01` 刷盘前写入并回读对账，纯 BLE 中间帧预闪避、末帧落定最终预增益）。
+    pub async fn apply_peq_bands_with_pre_gain(
+        &self,
+        bands: &[PeqBand],
+        sample_rate_hz: f64,
+        override_pre_gain_db: Option<f32>,
+        persist: bool,
+    ) -> Result<f32, CoreError> {
         self.session.verify_current_live()?;
         let caps = self.capabilities();
         let mut st = self.session.state.lock().await;
         self.session.verify_current_live()?;
-        commands::apply_peq_bands_locked(
+        tracing::debug!(
+            band_count = bands.len(),
+            sample_rate_hz,
+            override_pre_gain_db = ?override_pre_gain_db,
+            persist,
+            track = ?caps.track,
+            "mm3a-core 下发多段 PEQ"
+        );
+        commands::apply_peq_bands_with_pre_gain_locked(
             &mut st,
             &caps,
             self.timing,
             bands,
             sample_rate_hz,
+            override_pre_gain_db,
             persist,
         )
         .await
@@ -828,11 +981,21 @@ impl Mm3aController {
         let caps = self.capabilities();
         let mut st = self.session.state.lock().await;
         self.session.verify_current_live()?;
+        tracing::debug!(?source, track = ?caps.track, "mm3a-core 下发输入源切换");
         let res = commands::set_input_source_locked(&mut st, &caps, self.timing, source).await;
-        if let Err(ref err) = res {
-            self.evict_ble_if_disconnected(&mut st, err);
+        match res {
+            Ok(()) => {
+                self.last_input_switch_ms
+                    .store(session::current_unix_ms(), Ordering::Release);
+                tracing::info!(?source, "mm3a-core 输入源切换完成");
+                Ok(())
+            }
+            Err(err) => {
+                tracing::warn!(?source, error = %err, "mm3a-core 输入源切换失败");
+                self.evict_ble_if_disconnected(&mut st, &err);
+                Err(err)
+            }
         }
-        res
     }
 
     /// 切换 EQ 预设槽位。
@@ -986,7 +1149,7 @@ impl Mm3aController {
         progress_tx: Option<watch::Sender<OtaProgress>>,
     ) -> Result<OtaReport, CoreError> {
         self.session.verify_current_live()?;
-        let st = self.session.state.lock().await;
+        let mut st = self.session.state.lock().await;
         self.session.verify_current_live()?;
         // 物理 USB HID 句柄仍挂载时无条件拦截 BLE OTA，绝不盲信调用方声明的 usb_cable_disconnected。
         if st.hid.is_some() {
@@ -997,7 +1160,16 @@ impl Mm3aController {
             .as_ref()
             .map(Arc::clone)
             .ok_or(CoreError::BleNotConnected)?;
-        Ok(run_ble_ota_with_progress(ble, fot_bytes, ctx, cfg, progress_tx).await?)
+        let res = run_ble_ota_with_progress(ble, fot_bytes, ctx, cfg, progress_tx).await;
+        st.usb_keepalive_ram_armed = false;
+        st.last_ble_input_switch_at = None;
+        st.last_ble_input_switch_target = None;
+        self.capabilities_stale.store(true, Ordering::Release);
+        self.last_input_switch_ms.store(0, Ordering::Release);
+        if res.is_err() {
+            let _ = self.prune_disconnected_ble_locked(&mut st);
+        }
+        Ok(res?)
     }
 }
 
@@ -2974,13 +3146,13 @@ mod tests {
         assert!(!snap.lr_reverse);
         assert!(!snap.prompt_tone_muted);
 
-        // 验证 BLE 必回包超时策略：生产默认 250 ms 放宽至 500 ms，测试 50 ms 保持 50 ms。
+        // 验证 BLE 必回包超时策略：生产默认 250 ms 放宽至 1,000 ms，测试 50 ms 保持 50 ms。
         assert_eq!(
             probe::ble_mandatory_read_timeout_ms(session::DEFAULT_HID_READ_TIMEOUT_MS),
-            500
+            1_000
         );
         assert_eq!(probe::ble_mandatory_read_timeout_ms(50), 50);
-        assert_eq!(probe::ble_mandatory_read_timeout_ms(800), 800);
+        assert_eq!(probe::ble_mandatory_read_timeout_ms(1_500), 1_500);
 
         // 模拟 v2-lite 纯 BLE：F31 静默、F23 返回真实输入源、F30/F5/F14/F16 完整回读。
         let lite_mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Lite));
@@ -3157,7 +3329,17 @@ mod tests {
                     .in_bt_mode
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if !is_bt && pdu.len() >= 4 && pdu[2] != GaiaFeature::AudioResource.request_byte() {
+                let allowed_non_bt_f0 = pdu.len() == 4
+                    && pdu[2] == GaiaFeature::Core.request_byte()
+                    && matches!(
+                        pdu[3],
+                        mm3a_protocol::gaia_ops::F0_GET_API_FEATURES
+                            | mm3a_protocol::gaia_ops::F0_GET_DEVICE_NAME
+                            | mm3a_protocol::gaia_ops::F0_GET_FIRMWARE_VERSION
+                    );
+                let allowed_non_bt = pdu.len() >= 4
+                    && (pdu[2] == GaiaFeature::AudioResource.request_byte() || allowed_non_bt_f0);
+                if !is_bt && !allowed_non_bt {
                     self.blocked_attempts
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -3165,7 +3347,7 @@ mod tests {
                     return Err(TransportError::BleAttRejected {
                         att_error_code: BLE_ATT_ERR_INSUFFICIENT_AUTH,
                         operation: "GAIA_RX_1101",
-                        hint: "v2-lite M1 非蓝牙背景态拦截非 F23 GAIA 指令",
+                        hint: "v2-lite M1+C1 非蓝牙背景态仅放行 F23 与 4 B 只读 F0 CORE",
                     });
                 }
                 if pdu.len() >= 5
@@ -3302,7 +3484,7 @@ mod tests {
             FirmwareTrack::V2Lite
         );
 
-        // 切入 Aux 非蓝牙背景态：M1 仅放行 F23，拦截 F0/F5/F14/F16/F30。
+        // 切入 Aux 非蓝牙背景态：M1+C1 仅放行 F23 与 4 B 只读 F0 CORE，拦截 F5/F14/F16/F30。
         ctrl.set_input_source(InputSource::Aux).await.unwrap();
         let aux_snap = ctrl.read_device_snapshot("1.2.5-v2-lite").await.unwrap();
         assert_eq!(aux_snap.track, FirmwareTrack::V2Lite);
@@ -3314,7 +3496,7 @@ mod tests {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .is_empty(),
-            "v2-lite 确认处于 Aux 非蓝牙背景态后不应再发送被 M1 拦截的非 F23 GAIA 查询"
+            "v2-lite 确认处于 Aux 非蓝牙背景态后不应再发送被 M1+C1 拦截的 F5/F14/F16/F30 查询"
         );
 
         // 切回蓝牙后立即恢复完整只读快照采集。
@@ -3531,7 +3713,7 @@ mod tests {
                     && p[3] == mm3a_protocol::gaia_ops::F23_SET_INPUT_SOURCE
             })
             .count();
-        assert_eq!(f23_count, 5, "1 次首发 + 4 次有界重试 = 5 次，严禁死循环");
+        assert_eq!(f23_count, 4, "1 次首发 + 3 次有界重试 = 4 次，严禁死循环");
     }
 
     #[tokio::test]
@@ -3679,5 +3861,842 @@ mod tests {
             (false, false),
             "真实 BLE 断连后必须立即从会话驱逐陈旧 BLE 句柄"
         );
+    }
+
+    #[test]
+    fn ota_default_config_uses_corebluetooth_safe_packet_pacing() {
+        let cfg = OtaConfig::default();
+        assert_eq!(cfg.packet_pacing_ms, ota::OTA_DEFAULT_PACKET_PACING_MS);
+        assert_eq!(cfg.packet_pacing_ms, 20);
+    }
+
+    #[tokio::test]
+    async fn detach_and_replace_ble_explicitly_disconnects_previous_handle() {
+        let first = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full));
+        let second = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full));
+        let ctrl = Mm3aController::with_timing(
+            None,
+            Some(first.clone()),
+            ControllerTiming::fast_for_tests(),
+        );
+
+        assert!(mm3a_transport::BleTransport::is_connected(&*first));
+        ctrl.attach_ble(second.clone()).await;
+        assert!(
+            !mm3a_transport::BleTransport::is_connected(&*first),
+            "attach_ble 替换旧 BLE 句柄时必须主动 disconnect 释放旧外设连接"
+        );
+        assert!(mm3a_transport::BleTransport::is_connected(&*second));
+
+        ctrl.detach_ble().await;
+        assert!(
+            !mm3a_transport::BleTransport::is_connected(&*second),
+            "detach_ble 必须显式 disconnect 释放底层 BLE 外设连接"
+        );
+        assert_eq!(ctrl.transport_status().await, (false, false));
+    }
+
+    #[tokio::test]
+    async fn flash_fot_ble_evicts_handle_when_write_ota_times_out_and_disconnects() {
+        use mm3a_transport::{BleDeviceIdentity, BleTransport, BoxFuture};
+        use std::sync::atomic::AtomicBool;
+
+        struct TimeoutOtaBleTransport {
+            inner: InMemoryMockTransport,
+            connected: AtomicBool,
+        }
+
+        impl TimeoutOtaBleTransport {
+            fn new() -> Self {
+                let inner = InMemoryMockTransport::new(FirmwareTrack::V2Full);
+                inner.set_input_source_for_test(InputSource::Bluetooth);
+                Self {
+                    inner,
+                    connected: AtomicBool::new(true),
+                }
+            }
+        }
+
+        impl BleTransport for TimeoutOtaBleTransport {
+            fn write_gaia<'a>(
+                &'a self,
+                pdu: &'a [u8],
+            ) -> BoxFuture<'a, Result<(), TransportError>> {
+                BleTransport::write_gaia(&self.inner, pdu)
+            }
+
+            fn read_gaia_notification(
+                &self,
+                timeout_ms: u64,
+            ) -> BoxFuture<'_, Result<Option<Vec<u8>>, TransportError>> {
+                BleTransport::read_gaia_notification(&self.inner, timeout_ms)
+            }
+
+            fn write_ota<'a>(
+                &'a self,
+                _data: &'a [u8],
+            ) -> BoxFuture<'a, Result<(), TransportError>> {
+                Box::pin(async move {
+                    self.connected.store(false, Ordering::Release);
+                    Err(TransportError::Timeout { timeout_ms: 10_000 })
+                })
+            }
+
+            fn read_ota_notification(
+                &self,
+                timeout_ms: u64,
+            ) -> BoxFuture<'_, Result<Option<Vec<u8>>, TransportError>> {
+                BleTransport::read_ota_notification(&self.inner, timeout_ms)
+            }
+
+            fn identity(&self) -> Option<&BleDeviceIdentity> {
+                BleTransport::identity(&self.inner)
+            }
+
+            fn negotiated_mtu(&self) -> usize {
+                BleTransport::negotiated_mtu(&self.inner)
+            }
+
+            fn is_connected(&self) -> bool {
+                self.connected.load(Ordering::Acquire)
+            }
+
+            fn disconnect(&self) -> BoxFuture<'_, Result<(), TransportError>> {
+                Box::pin(async move {
+                    self.connected.store(false, Ordering::Release);
+                    Ok(())
+                })
+            }
+        }
+
+        let ble = Arc::new(TimeoutOtaBleTransport::new());
+        let ctrl = Mm3aController::with_timing(None, Some(ble), ControllerTiming::fast_for_tests());
+        let fot = build_default_synthetic_fot();
+        let receipt_path = unique_receipt_path("write-ota-timeout");
+        let ctx = OtaPreFlightContext {
+            current_source: InputSource::Bluetooth,
+            usb_cable_disconnected: true,
+            ac_power_stable: true,
+            receipt_path: Some(receipt_path.clone()),
+        };
+        let cfg = OtaConfig {
+            packet_pacing_ms: 0,
+            ..OtaConfig::default()
+        };
+
+        let err = ctrl.flash_fot_ble(&fot, ctx, &cfg, None).await.unwrap_err();
+        assert!(matches!(
+            err,
+            CoreError::Ota(OtaError::Transport(TransportError::Timeout {
+                timeout_ms: 10_000
+            }))
+        ));
+        assert_eq!(
+            ctrl.transport_status().await,
+            (false, false),
+            "write_ota 超时断连后必须立即驱逐陈旧 BLE 句柄，绝不锁死后续重连"
+        );
+        let _ = std::fs::remove_file(&receipt_path);
+    }
+
+    #[tokio::test(start_paused = true)]
+    #[allow(clippy::too_many_lines)]
+    async fn pure_ble_rapid_20_switches_under_950ms_blackout_reuses_keepalive_without_disconnect() {
+        use std::sync::atomic::AtomicUsize;
+
+        use mm3a_protocol::{GaiaFeature, V2_FLAG_USB_KEEPALIVE, gaia_ops};
+        use mm3a_transport::{BleDeviceIdentity, BoxFuture};
+        use tokio::time::Instant;
+
+        /// 模拟真实 v2-full 固件在每次 F23 SET 后进入 950 ms 主循环黑洞（期间 GAIA 无响应，
+        /// 若切 USB 时 RAM `V2_FLAG_USB_KEEPALIVE` 未武装则模拟固件 `bt_off()` 永久断连）。
+        struct BlackoutFirmwareMockBle {
+            inner: InMemoryMockTransport,
+            connected: AtomicBool,
+            blackout_until: Mutex<Option<Instant>>,
+            f31_boot_read_count: AtomicUsize,
+            f31_boot_write_count: AtomicUsize,
+            usb_keepalive_armed: AtomicBool,
+            bt_off_triggered: AtomicBool,
+        }
+
+        impl BlackoutFirmwareMockBle {
+            fn new() -> Self {
+                Self {
+                    inner: InMemoryMockTransport::new(FirmwareTrack::V2Full),
+                    connected: AtomicBool::new(true),
+                    blackout_until: Mutex::new(None),
+                    f31_boot_read_count: AtomicUsize::new(0),
+                    f31_boot_write_count: AtomicUsize::new(0),
+                    usb_keepalive_armed: AtomicBool::new(false),
+                    bt_off_triggered: AtomicBool::new(false),
+                }
+            }
+
+            fn in_blackout(&self) -> bool {
+                self.blackout_until
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .is_some_and(|until| Instant::now() < until)
+            }
+        }
+
+        impl BleTransport for BlackoutFirmwareMockBle {
+            fn write_gaia<'a>(
+                &'a self,
+                pdu: &'a [u8],
+            ) -> BoxFuture<'a, Result<(), TransportError>> {
+                let pdu_vec = pdu.to_vec();
+                Box::pin(async move {
+                    if !self.connected.load(Ordering::Acquire) {
+                        return Err(TransportError::Disconnected);
+                    }
+                    if self.in_blackout() {
+                        // 固件主循环被 cm_sync + mp3_res_play + 1845 I2C 阻塞，期间不回包。
+                        return Ok(());
+                    }
+                    if pdu_vec.len() >= 4
+                        && pdu_vec[2] == GaiaFeature::UnifiedV2.request_byte()
+                        && pdu_vec[3] == gaia_ops::F31_GET_BOOT_CONFIG
+                    {
+                        self.f31_boot_read_count.fetch_add(1, Ordering::AcqRel);
+                    }
+                    if pdu_vec.len() >= 7
+                        && pdu_vec[2] == GaiaFeature::UnifiedV2.request_byte()
+                        && pdu_vec[3] == gaia_ops::F31_SET_BOOT_CONFIG
+                    {
+                        self.f31_boot_write_count.fetch_add(1, Ordering::AcqRel);
+                        let flags_mask = pdu_vec[5];
+                        let flags_val = pdu_vec[6];
+                        if (flags_mask & V2_FLAG_USB_KEEPALIVE) != 0 {
+                            self.usb_keepalive_armed
+                                .store((flags_val & V2_FLAG_USB_KEEPALIVE) != 0, Ordering::Release);
+                        }
+                    }
+                    // 检查切 USB 时 RAM V2_FLAG_USB_KEEPALIVE 是否已武装；若未武装模拟 bt_off() 断连。
+                    if pdu_vec.len() >= 5
+                        && pdu_vec[2] == GaiaFeature::AudioResource.request_byte()
+                        && pdu_vec[3] == gaia_ops::F23_SET_INPUT_SOURCE
+                        && pdu_vec[4] == InputSource::Usb.as_u8()
+                        && !self.usb_keepalive_armed.load(Ordering::Acquire)
+                    {
+                        self.bt_off_triggered.store(true, Ordering::Release);
+                        self.connected.store(false, Ordering::Release);
+                        return Err(TransportError::Disconnected);
+                    }
+
+                    BleTransport::write_gaia(&self.inner, &pdu_vec).await?;
+
+                    // F23 SET ACK 入队后，主循环立刻进入 950 ms 阻塞黑洞（切 BT 甚至长达 1,100 ms）。
+                    if pdu_vec.len() >= 5
+                        && pdu_vec[2] == GaiaFeature::AudioResource.request_byte()
+                        && pdu_vec[3] == gaia_ops::F23_SET_INPUT_SOURCE
+                    {
+                        let blackout_ms = if pdu_vec[4] == InputSource::Bluetooth.as_u8() {
+                            1_100
+                        } else {
+                            950
+                        };
+                        *self
+                            .blackout_until
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                            Some(Instant::now() + Duration::from_millis(blackout_ms));
+                    }
+                    Ok(())
+                })
+            }
+
+            fn read_gaia_notification(
+                &self,
+                timeout_ms: u64,
+            ) -> BoxFuture<'_, Result<Option<Vec<u8>>, TransportError>> {
+                Box::pin(async move {
+                    if !self.connected.load(Ordering::Acquire) {
+                        return Err(TransportError::Disconnected);
+                    }
+                    let pkt = BleTransport::read_gaia_notification(&self.inner, 0).await?;
+                    if pkt.is_some() {
+                        return Ok(pkt);
+                    }
+                    if timeout_ms > 0 {
+                        tokio::time::sleep(Duration::from_millis(timeout_ms)).await;
+                    }
+                    Ok(None)
+                })
+            }
+
+            fn write_ota<'a>(
+                &'a self,
+                data: &'a [u8],
+            ) -> BoxFuture<'a, Result<(), TransportError>> {
+                BleTransport::write_ota(&self.inner, data)
+            }
+
+            fn read_ota_notification(
+                &self,
+                timeout_ms: u64,
+            ) -> BoxFuture<'_, Result<Option<Vec<u8>>, TransportError>> {
+                BleTransport::read_ota_notification(&self.inner, timeout_ms)
+            }
+
+            fn identity(&self) -> Option<&BleDeviceIdentity> {
+                BleTransport::identity(&self.inner)
+            }
+
+            fn negotiated_mtu(&self) -> usize {
+                BleTransport::negotiated_mtu(&self.inner)
+            }
+
+            fn is_connected(&self) -> bool {
+                self.connected.load(Ordering::Acquire)
+            }
+
+            fn disconnect(&self) -> BoxFuture<'_, Result<(), TransportError>> {
+                Box::pin(async move {
+                    self.connected.store(false, Ordering::Release);
+                    Ok(())
+                })
+            }
+        }
+
+        let ble = Arc::new(BlackoutFirmwareMockBle::new());
+        let ctrl =
+            Mm3aController::with_timing(None, Some(ble.clone()), ControllerTiming::default());
+        assert!(ctrl.needs_capability_probe());
+        let caps = ctrl.probe_capabilities().await.unwrap();
+        assert_eq!(caps.track, FirmwareTrack::V2Full);
+        assert!(!ctrl.needs_capability_probe());
+
+        let sequence = [
+            InputSource::Usb,
+            InputSource::Aux,
+            InputSource::Usb,
+            InputSource::Optical,
+            InputSource::Usb,
+            InputSource::Coax,
+            InputSource::Usb,
+            InputSource::Bluetooth,
+            InputSource::Usb,
+            InputSource::Aux,
+            InputSource::Optical,
+            InputSource::Coax,
+            InputSource::Usb,
+            InputSource::Bluetooth,
+            InputSource::Aux,
+            InputSource::Usb,
+            InputSource::Optical,
+            InputSource::Bluetooth,
+            InputSource::Coax,
+            InputSource::Usb,
+        ];
+        assert_eq!(sequence.len(), 20);
+
+        for target in sequence {
+            ctrl.set_input_source(target)
+                .await
+                .unwrap_or_else(|err| panic!("切源至 {target:?} 不得失败：{err}"));
+            assert!(ble.is_connected(), "切源至 {target:?} 后必须保持 BLE 在线");
+            assert!(!ble.bt_off_triggered.load(Ordering::Acquire));
+        }
+
+        // 8 次切入 USB 仅在首次执行了 1 次 F31 op 0x08 + op 0x09，其余 7 次命中 RAM 缓存单包直发！
+        assert_eq!(ble.f31_boot_read_count.load(Ordering::Acquire), 1);
+        assert_eq!(ble.f31_boot_write_count.load(Ordering::Acquire), 1);
+        assert_eq!(ctrl.transport_status().await, (false, true));
+        assert!(ctrl.is_in_input_switch_quiet_window());
+    }
+
+    #[tokio::test]
+    async fn pure_ble_switch_immediately_returns_disconnected_when_link_drops() {
+        use std::sync::atomic::AtomicUsize;
+
+        use mm3a_transport::{BleDeviceIdentity, BoxFuture};
+
+        struct DroppingBleTransport {
+            inner: InMemoryMockTransport,
+            connected: AtomicBool,
+            f23_write_count: AtomicUsize,
+        }
+
+        impl DroppingBleTransport {
+            fn new() -> Self {
+                Self {
+                    inner: InMemoryMockTransport::new(FirmwareTrack::V2Full),
+                    connected: AtomicBool::new(true),
+                    f23_write_count: AtomicUsize::new(0),
+                }
+            }
+        }
+
+        impl BleTransport for DroppingBleTransport {
+            fn write_gaia<'a>(
+                &'a self,
+                pdu: &'a [u8],
+            ) -> BoxFuture<'a, Result<(), TransportError>> {
+                let pdu_vec = pdu.to_vec();
+                Box::pin(async move {
+                    if !self.connected.load(Ordering::Acquire) {
+                        return Err(TransportError::Disconnected);
+                    }
+                    if pdu_vec.len() >= 4
+                        && pdu_vec[2] == mm3a_protocol::GaiaFeature::AudioResource.request_byte()
+                    {
+                        self.f23_write_count.fetch_add(1, Ordering::AcqRel);
+                        // 模拟发送 F23 后底层链路立即断开（无响应且 connected 翻 false）。
+                        self.connected.store(false, Ordering::Release);
+                        return Ok(());
+                    }
+                    BleTransport::write_gaia(&self.inner, &pdu_vec).await
+                })
+            }
+
+            fn read_gaia_notification(
+                &self,
+                timeout_ms: u64,
+            ) -> BoxFuture<'_, Result<Option<Vec<u8>>, TransportError>> {
+                Box::pin(async move {
+                    if !self.connected.load(Ordering::Acquire) {
+                        return Ok(None);
+                    }
+                    BleTransport::read_gaia_notification(&self.inner, timeout_ms).await
+                })
+            }
+
+            fn write_ota<'a>(
+                &'a self,
+                data: &'a [u8],
+            ) -> BoxFuture<'a, Result<(), TransportError>> {
+                BleTransport::write_ota(&self.inner, data)
+            }
+
+            fn read_ota_notification(
+                &self,
+                timeout_ms: u64,
+            ) -> BoxFuture<'_, Result<Option<Vec<u8>>, TransportError>> {
+                BleTransport::read_ota_notification(&self.inner, timeout_ms)
+            }
+
+            fn identity(&self) -> Option<&BleDeviceIdentity> {
+                BleTransport::identity(&self.inner)
+            }
+
+            fn negotiated_mtu(&self) -> usize {
+                BleTransport::negotiated_mtu(&self.inner)
+            }
+
+            fn is_connected(&self) -> bool {
+                self.connected.load(Ordering::Acquire)
+            }
+
+            fn disconnect(&self) -> BoxFuture<'_, Result<(), TransportError>> {
+                Box::pin(async move {
+                    self.connected.store(false, Ordering::Release);
+                    Ok(())
+                })
+            }
+        }
+
+        let ble = Arc::new(DroppingBleTransport::new());
+        let ctrl = Mm3aController::with_timing(
+            None,
+            Some(ble.clone()),
+            ControllerTiming::fast_for_tests(),
+        );
+        ctrl.probe_capabilities().await.unwrap();
+
+        let err = ctrl.set_input_source(InputSource::Aux).await.unwrap_err();
+        assert!(matches!(
+            err,
+            CoreError::Transport(TransportError::Disconnected)
+        ));
+        assert_eq!(
+            ble.f23_write_count.load(Ordering::Acquire),
+            1,
+            "底层已真断连时必须立刻中止，严禁盲目重试"
+        );
+        assert_eq!(ctrl.transport_status().await, (false, false));
+    }
+
+    #[tokio::test]
+    async fn apply_peq_bands_with_pre_gain_writes_conservative_pre_gain_before_usb_flash_save() {
+        let mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full));
+        let ctrl = Mm3aController::with_timing(
+            Some(mock.clone()),
+            None,
+            ControllerTiming::fast_for_tests(),
+        );
+        ctrl.probe_capabilities().await.unwrap();
+
+        let mut bands: Vec<PeqBand> = (0..18)
+            .map(|idx| PeqBand::flat(idx, 60 + u16::from(idx) * 200))
+            .collect();
+        bands[0].gain_db = 4.0;
+
+        let applied = ctrl
+            .apply_peq_bands_with_pre_gain(&bands, 48_000.0, Some(-10.0), true)
+            .await
+            .unwrap();
+        assert!((applied - (-10.0)).abs() < 1e-4);
+        assert_eq!(mock.current_pre_gain_60th(), -600);
+
+        // 严格核验线序：最终 -10.0 dB PRE_GAIN 写入必须早于单次 HID 0x01 EqSaveFlash 落盘。
+        let tx = mock.hid_tx_log();
+        let save_positions: Vec<usize> = tx
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| {
+                f[1] == mm3a_protocol::constants::HID_OP_WRITE
+                    && f[2] == mm3a_protocol::HidCommand::EqSaveFlash.as_u8()
+            })
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(save_positions.len(), 1, "应仅发送单次 HID 0x01 落盘");
+        let save_pos = save_positions[0];
+
+        let final_pg_write_pos = tx
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, f)| {
+                f[1] == mm3a_protocol::constants::HID_OP_WRITE
+                    && f[2] == mm3a_protocol::HidCommand::PreGain.as_u8()
+            })
+            .map(|(i, _)| i)
+            .expect("必须存在 PRE_GAIN 写入帧");
+        assert!(
+            final_pg_write_pos < save_pos,
+            "最终 PRE_GAIN ({final_pg_write_pos}) 必须在 HID 0x01 ({save_pos}) 之前写入"
+        );
+    }
+
+    #[tokio::test]
+    async fn apply_peq_bands_ble_18band_ducks_index7_and_applies_conservative_pre_gain_on_final_frame()
+     {
+        let mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full));
+        let ctrl = Mm3aController::with_timing(
+            None,
+            Some(mock.clone()),
+            ControllerTiming::fast_for_tests(),
+        );
+        ctrl.probe_capabilities().await.unwrap();
+
+        let mut bands: Vec<PeqBand> = (0..18)
+            .map(|idx| PeqBand::flat(idx, 60 + u16::from(idx) * 200))
+            .collect();
+        bands[0].gain_db = 4.0;
+
+        let applied = ctrl
+            .apply_peq_bands_with_pre_gain(&bands, 48_000.0, Some(-10.0), true)
+            .await
+            .unwrap();
+        assert!((applied - (-10.0)).abs() < 1e-4);
+        assert_eq!(mock.current_pre_gain_60th(), -600);
+
+        let f5_frames: Vec<(f32, PeqBand, bool)> = mock
+            .gaia_tx_log()
+            .into_iter()
+            .filter_map(|pdu| mm3a_protocol::gaia::decode_f5_peq_band_request_ext(&pdu).ok())
+            .collect();
+        assert_eq!(f5_frames.len(), 18, "纯 BLE 应连续下发全部 18 段 PEQ");
+
+        // 越过触发固件 stock_eq_apply 的第 8 段（index=7）及前 17 段期间必须携带防削波预闪避预增益。
+        let (pg_idx7, band_idx7, _) = f5_frames[7];
+        assert_eq!(band_idx7.index, 7);
+        assert!(
+            pg_idx7 <= -22.0,
+            "index=7 中间帧应携带预闪避预增益（<= -22 dB），实际为 {pg_idx7} dB"
+        );
+        for (idx, (pg, band, _)) in f5_frames.iter().enumerate().take(17) {
+            assert_eq!(usize::from(band.index), idx);
+            assert!(
+                *pg <= -22.0,
+                "第 {idx} 段中间帧应携带预闪避预增益，实际为 {pg} dB"
+            );
+        }
+
+        // 末帧（index=17）恢复最终保守手动预增益 -10.0 dB，绝不静默丢弃。
+        let (pg_last, band_last, _) = f5_frames[17];
+        assert_eq!(band_last.index, 17);
+        assert!(
+            (pg_last - (-10.0)).abs() < 0.05,
+            "末帧必须恢复最终 -10.0 dB 预增益，实际为 {pg_last} dB"
+        );
+    }
+
+    #[tokio::test]
+    async fn hid_i2c_reinit_commands_use_extended_read_timeout() {
+        use mm3a_transport::{BoxFuture, PhysicalDeviceIdentity};
+
+        struct TimeoutSpyHid {
+            inner: InMemoryMockTransport,
+            observed_timeouts: Mutex<Vec<u64>>,
+        }
+
+        impl HidTransport for TimeoutSpyHid {
+            fn write_report<'a>(
+                &'a self,
+                frame: &'a [u8; HID_REPORT_LEN],
+            ) -> BoxFuture<'a, Result<(), TransportError>> {
+                HidTransport::write_report(&self.inner, frame)
+            }
+
+            fn read_report(
+                &self,
+                timeout_ms: u64,
+            ) -> BoxFuture<'_, Result<Option<[u8; HID_REPORT_LEN]>, TransportError>> {
+                self.observed_timeouts
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(timeout_ms);
+                HidTransport::read_report(&self.inner, timeout_ms)
+            }
+
+            fn drain_stale_reports(
+                &self,
+                max_reads: usize,
+            ) -> BoxFuture<'_, Result<usize, TransportError>> {
+                HidTransport::drain_stale_reports(&self.inner, max_reads)
+            }
+
+            fn identity(&self) -> Option<&PhysicalDeviceIdentity> {
+                HidTransport::identity(&self.inner)
+            }
+        }
+
+        let spy = Arc::new(TimeoutSpyHid {
+            inner: InMemoryMockTransport::new(FirmwareTrack::V2Full),
+            observed_timeouts: Mutex::new(Vec::new()),
+        });
+        let timing = ControllerTiming {
+            query_gap_ms: 0,
+            peq_band_delay_ms: 0,
+            eq_preset_settle_ms: 0,
+            flash_commit_settle_ms: 0,
+            open_or_wake_settle_ms: 0,
+            ..ControllerTiming::default()
+        };
+        let ctrl = Mm3aController::with_timing(Some(spy.clone()), None, timing);
+        ctrl.probe_capabilities().await.unwrap();
+
+        spy.observed_timeouts.lock().unwrap().clear();
+        let mono = ctrl.set_mono_downmix(true).await.unwrap();
+        assert!(mono);
+        let mono_timeouts = spy.observed_timeouts.lock().unwrap().clone();
+        assert!(
+            mono_timeouts.iter().any(|&t| t >= 1_200),
+            "USB HID mono_downmix 读回超时必须 >= 1,200 ms，实际：{mono_timeouts:?}"
+        );
+
+        spy.observed_timeouts.lock().unwrap().clear();
+        ctrl.set_lr_reverse(true).await.unwrap();
+        let lr_timeouts = spy.observed_timeouts.lock().unwrap().clone();
+        assert!(
+            lr_timeouts.iter().any(|&t| t >= 1_200),
+            "USB HID lr_reverse 读回超时必须 >= 1,200 ms，实际：{lr_timeouts:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn debug_acm_i2c_write_tolerates_concurrent_c15_ep0_event_after_0xd1_and_still_rejects_nack()
+     {
+        use mm3a_transport::{BoxFuture, PhysicalDeviceIdentity};
+
+        struct ConcurrentEp0Hid {
+            inner: InMemoryMockTransport,
+            inject_ep0_after_i2c_write: AtomicBool,
+        }
+
+        impl HidTransport for ConcurrentEp0Hid {
+            fn write_report<'a>(
+                &'a self,
+                frame: &'a [u8; HID_REPORT_LEN],
+            ) -> BoxFuture<'a, Result<(), TransportError>> {
+                let is_i2c_write = frame[1] == mm3a_protocol::constants::HID_OP_WRITE
+                    && frame[2] == mm3a_protocol::HidCommand::AcousticCalib.as_u8()
+                    && frame[4] == crate::debug_guard::HID_DEBUG_SUBOP_ACM_I2C_WRITE;
+                let frame_copy = *frame;
+                Box::pin(async move {
+                    HidTransport::write_report(&self.inner, &frame_copy).await?;
+                    if is_i2c_write && self.inject_ep0_after_i2c_write.load(Ordering::Acquire) {
+                        // 模拟并发 USB C15 EP0 事件（0xC1）紧随 0xD1/0xDE 入环。
+                        self.inner.push_debug_ring_event_for_test(0xC1);
+                    }
+                    Ok(())
+                })
+            }
+
+            fn read_report(
+                &self,
+                timeout_ms: u64,
+            ) -> BoxFuture<'_, Result<Option<[u8; HID_REPORT_LEN]>, TransportError>> {
+                HidTransport::read_report(&self.inner, timeout_ms)
+            }
+
+            fn drain_stale_reports(
+                &self,
+                max_reads: usize,
+            ) -> BoxFuture<'_, Result<usize, TransportError>> {
+                HidTransport::drain_stale_reports(&self.inner, max_reads)
+            }
+
+            fn identity(&self) -> Option<&PhysicalDeviceIdentity> {
+                HidTransport::identity(&self.inner)
+            }
+        }
+
+        let hid = Arc::new(ConcurrentEp0Hid {
+            inner: InMemoryMockTransport::new(FirmwareTrack::V2Debug),
+            inject_ep0_after_i2c_write: AtomicBool::new(true),
+        });
+        let ctrl = Mm3aController::with_timing(
+            Some(hid.clone()),
+            None,
+            ControllerTiming::fast_for_tests(),
+        );
+        ctrl.probe_capabilities().await.unwrap();
+
+        let req = AcmI2cWriteRequest {
+            chip_addr: ACM8625S_ADDR_MASTER_RIGHT,
+            page: 0x00,
+            reg: 0x40,
+            data: vec![0x12],
+            acknowledge_crossover_guard: true,
+        };
+        let res = ctrl
+            .debug_acm_i2c_write(&req)
+            .await
+            .expect("0xD1 后紧跟并发 C15 0xC1 时仍应判定写成功");
+        assert!(res.audited);
+
+        // 若窗口内出现 0xDE NACK（即使紧跟 0xC1），仍必须严格报 AcmI2cNack。
+        hid.inner
+            .inject_acm_i2c_nack(ACM8625S_ADDR_MASTER_RIGHT, 0x00, 0x41);
+        let nack_req = AcmI2cWriteRequest {
+            chip_addr: ACM8625S_ADDR_MASTER_RIGHT,
+            page: 0x00,
+            reg: 0x41,
+            data: vec![0x34],
+            acknowledge_crossover_guard: true,
+        };
+        let nack_err = ctrl.debug_acm_i2c_write(&nack_req).await.unwrap_err();
+        assert!(nack_err.is_acm_i2c_nack());
+    }
+
+    #[tokio::test]
+    async fn hid_debug_only_error_message_specifies_usb_without_self_contradiction() {
+        let ble = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Debug));
+        let ctrl = Mm3aController::with_timing(None, Some(ble), ControllerTiming::fast_for_tests());
+        ctrl.probe_capabilities().await.unwrap();
+
+        let err = ctrl.debug_agent_status().await.unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("USB-C"),
+            "纯 BLE 调调试代理必须明确提示需要 USB-C 连接，实际：{msg}"
+        );
+        assert!(
+            !msg.contains("需要固件轨道 V2Debug"),
+            "不得出现自相矛盾的轨道提示，实际：{msg}"
+        );
+    }
+
+    #[tokio::test]
+    async fn cold_start_usb_probe_dedups_concurrent_and_ble_supplement_but_reprobes_after_hotplug()
+    {
+        use std::sync::atomic::AtomicUsize;
+
+        use mm3a_transport::{BoxFuture, HidTransport, PhysicalDeviceIdentity};
+
+        struct CountingHidTransport {
+            inner: InMemoryMockTransport,
+            fw_version_reads: AtomicUsize,
+        }
+
+        impl CountingHidTransport {
+            fn new(track: FirmwareTrack) -> Self {
+                Self {
+                    inner: InMemoryMockTransport::new(track),
+                    fw_version_reads: AtomicUsize::new(0),
+                }
+            }
+
+            fn probe_count(&self) -> usize {
+                self.fw_version_reads.load(Ordering::Acquire)
+            }
+        }
+
+        impl HidTransport for CountingHidTransport {
+            fn write_report<'a>(
+                &'a self,
+                frame: &'a [u8; HID_REPORT_LEN],
+            ) -> BoxFuture<'a, Result<(), TransportError>> {
+                if frame[0] == 0x4B && frame[2] == HidCommand::FirmwareVersion as u8 {
+                    self.fw_version_reads.fetch_add(1, Ordering::AcqRel);
+                }
+                self.inner.write_report(frame)
+            }
+
+            fn read_report(
+                &self,
+                timeout_ms: u64,
+            ) -> BoxFuture<'_, Result<Option<[u8; HID_REPORT_LEN]>, TransportError>> {
+                self.inner.read_report(timeout_ms)
+            }
+
+            fn identity(&self) -> Option<&PhysicalDeviceIdentity> {
+                HidTransport::identity(&self.inner)
+            }
+        }
+
+        let hid1 = Arc::new(CountingHidTransport::new(FirmwareTrack::V2Full));
+        let ctrl = Arc::new(Mm3aController::with_timing(
+            Some(hid1.clone()),
+            None,
+            ControllerTiming::fast_for_tests(),
+        ));
+
+        // 1. 冷启动并发调用 probe_capabilities_if_needed：锁内双重检查仅执行 1 次 USB 探测。
+        let (c1, c2) = tokio::join!(
+            ctrl.probe_capabilities_if_needed(),
+            ctrl.probe_capabilities_if_needed()
+        );
+        assert_eq!(c1.unwrap().track, FirmwareTrack::V2Full);
+        assert_eq!(c2.unwrap().track, FirmwareTrack::V2Full);
+        assert_eq!(hid1.probe_count(), 1, "并发冷启探测必须严格去重为 1 次");
+        assert!(!ctrl.needs_capability_probe());
+
+        // 2. 双链路补挂 BLE 与后续卸载 BLE：USB 句柄未变，严禁重复打断重探 USB 轨道。
+        let ble = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full));
+        ctrl.attach_ble(ble).await;
+        assert!(
+            !ctrl.needs_capability_probe(),
+            "已有已探测 USB 句柄时补挂 BLE 不得标记能力失效"
+        );
+        let after_ble = ctrl.probe_capabilities_if_needed().await.unwrap();
+        assert_eq!(after_ble.track, FirmwareTrack::V2Full);
+        assert_eq!(hid1.probe_count(), 1, "BLE 补链后不得重复执行 USB 探测");
+
+        ctrl.detach_ble().await;
+        assert!(!ctrl.needs_capability_probe());
+        let _ = ctrl.probe_capabilities_if_needed().await.unwrap();
+        assert_eq!(hid1.probe_count(), 1);
+
+        // 3. 系统休眠唤醒后必须重新探测，绝不盲信休眠前缓存。
+        ctrl.invalidate_for_sleep();
+        assert!(ctrl.needs_capability_probe());
+        let _ = ctrl.reactivate();
+        let _ = ctrl.probe_capabilities_if_needed().await.unwrap();
+        assert_eq!(hid1.probe_count(), 2, "休眠唤醒后必须重新执行 1 次探测");
+
+        // 4. 物理热插拔 / 重启升级固件轨道后（detach_hid -> attach_hid）必须重探新句柄，绝不读脏缓存。
+        ctrl.detach_hid().await;
+        assert!(ctrl.needs_capability_probe());
+        let hid2 = Arc::new(CountingHidTransport::new(FirmwareTrack::V2Debug));
+        ctrl.attach_hid(hid2.clone()).await;
+        assert!(ctrl.needs_capability_probe());
+        let upgraded = ctrl.probe_capabilities_if_needed().await.unwrap();
+        assert_eq!(upgraded.track, FirmwareTrack::V2Debug);
+        assert_eq!(hid2.probe_count(), 1);
     }
 }

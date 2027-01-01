@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 官方产品页与下载中心 / Official Website & Downloads
+    url: https://awsl1414.github.io/mm3a-studio/
+    about: 查看完整功能矩阵、全 6 端安装包与签名验证说明 / Feature showcase, 6-target downloads & verification guide.
+  - name: 硬件协议规范与显式非目标 / Hardware Spec & Non-Goals
+    url: https://github.com/awsl1414/mm3a-studio/blob/main/docs/FEATURE_TREE.md
+    about: 核对硬件能力真相源与不予实现的非目标清单 / Check hardware truth source and explicit non-goals.
+  - name: 安全漏洞私密报告 / Report a Security Vulnerability
+    url: https://github.com/awsl1414/mm3a-studio/security/advisories/new
+    about: 涉及密钥、OTA 安全或高危漏洞请勿公开建 Issue，请走私密通道 / Report security issues privately.

@@ -2,6 +2,7 @@
 import { ArrowDownToLine, Menu, Monitor, Moon, Sun, X } from '@lucide/svelte';
 import { untrack } from 'svelte';
 import { NAV_LINKS, pickText, REPO_URL } from '../lib/site-data';
+import { scheduleFastDom } from '../lib/site-motion';
 import { type AppearanceMode, type SiteLocale, siteState } from '../lib/site-state.svelte';
 import BrandMark from './BrandMark.svelte';
 import SiteSpringSegment, { type SpringSegmentOption } from './ui/SiteSpringSegment.svelte';
@@ -224,9 +225,8 @@ $effect(() => {
   };
 
   syncScrollNow = syncScrollState;
-  measureGeometry();
-  // 初次同步需脱离 reactive 追踪，避免 activeSection 变化触发 effect 清理并误解锁定
-  untrack(syncScrollState);
+  // 初次同步经 FastDOM 与其他分段器共享单次布局读取，避免挂载期连续同步回流
+  const cancelInitialMeasure = scheduleFastDom(measureGeometry, () => untrack(syncScrollState));
 
   const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(onResize) : null;
   ro?.observe(document.body);
@@ -239,6 +239,7 @@ $effect(() => {
   window.addEventListener('keydown', onKeyDown);
 
   return () => {
+    cancelInitialMeasure();
     syncScrollNow = null;
     if (rafId !== 0) {
       window.cancelAnimationFrame(rafId);
@@ -295,16 +296,22 @@ function handleWindowKeydown(event: KeyboardEvent) {
           variant="nav"
           ariaLabel={isZh ? '主导航' : 'Primary navigation'}
           containerClass="rounded-full border border-[var(--border)] bg-[var(--bg-subtle)] p-1 gap-0.5"
-          itemClass="rounded-full px-3.5 py-1.5 text-sm font-medium whitespace-nowrap"
+          itemClass="rounded-full px-2.5 py-1.5 text-[13px] font-medium whitespace-nowrap xl:px-3.5 xl:text-sm"
         >
         {#snippet item(opt, active)}
-          <span
-            class={[
-              'relative z-10 transition-colors duration-150',
-              active ? 'text-[var(--ink)] font-semibold' : 'text-[var(--ink-secondary)]',
-            ]}
-          >
-            {opt.label}
+          <span class="stable-inline-stack relative z-10 justify-items-center">
+            <span class="stable-stack-item font-semibold" data-active="false" aria-hidden="true">
+              {opt.label}
+            </span>
+            <span
+              class={[
+                'stable-stack-item transition-colors duration-150',
+                active ? 'text-[var(--ink)] font-semibold' : 'text-[var(--ink-secondary)]',
+              ]}
+              data-active="true"
+            >
+              {opt.label}
+            </span>
           </span>
         {/snippet}
       </SiteSpringSegment>
@@ -323,13 +330,19 @@ function handleWindowKeydown(event: KeyboardEvent) {
         itemClass="inline-flex h-7 min-w-[30px] items-center justify-center rounded-full px-2 text-xs font-medium"
       >
         {#snippet item(opt, active)}
-          <span
-            class={[
-              'relative z-10',
-              active ? 'font-semibold text-[var(--ink)]' : 'text-[var(--ink-muted)]',
-            ]}
-          >
-            {opt.label}
+          <span class="stable-inline-stack relative z-10 justify-items-center">
+            <span class="stable-stack-item font-semibold" data-active="false" aria-hidden="true">
+              {opt.label}
+            </span>
+            <span
+              class={[
+                'stable-stack-item',
+                active ? 'font-semibold text-[var(--ink)]' : 'text-[var(--ink-muted)]',
+              ]}
+              data-active="true"
+            >
+              {opt.label}
+            </span>
           </span>
         {/snippet}
       </SiteSpringSegment>

@@ -477,7 +477,10 @@ impl DirectBackend {
         let mut snapshot = if needs_retry {
             let settle_ms = self.controller.timing().eq_preset_settle_ms;
             if settle_ms > 0 {
-                let _ = self.block_on(tokio::time::sleep(Duration::from_millis(settle_ms)));
+                // `tokio::time::sleep` 必须在 `block_on` 内部求值，否则在同步 CLI 线程直接触发无 Tokio reactor Panic。
+                let _ = self.block_on(async move {
+                    tokio::time::sleep(Duration::from_millis(settle_ms)).await;
+                });
             }
             self.read_snapshot_best_effort(caps)
                 .or(first)
@@ -2478,5 +2481,49 @@ mod tests {
         assert!(snap.ldac_hires);
         assert!(!snap.lr_reverse);
         assert!(!snap.prompt_tone_muted);
+    }
+
+    #[test]
+    fn direct_backend_retry_settle_sleep_does_not_panic_outside_tokio_reactor() {
+        let mut timing = ControllerTiming::fast_for_tests();
+        timing.eq_preset_settle_ms = 5;
+
+        // 1. 临时 runtime（runtime == None）路径：同步线程触发 needs_retry 等待绝不 Panic。
+        let mock_ephemeral = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full));
+        let backend_ephemeral = DirectBackend::with_controller(Mm3aController::with_timing(
+            Some(mock_ephemeral.clone()),
+            Some(mock_ephemeral),
+            timing,
+        ));
+        let caps_ephemeral = backend_ephemeral.require_device_probe().unwrap();
+        let res_ephemeral = backend_ephemeral.build_mutation_result_with_expected_preset(
+            &caps_ephemeral,
+            "set_eq_preset",
+            "00".to_owned(),
+            Some(EqPreset::Cinema),
+        );
+        assert!(res_ephemeral.applied);
+        assert_eq!(res_ephemeral.snapshot.eq_preset, EqPreset::Cinema);
+
+        // 2. 持久化 runtime（runtime == Some）路径：真实 CLI 切源/切 EQ 重试等待绝不 Panic。
+        let rt = build_persistent_runtime().unwrap();
+        let mock_persistent = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full));
+        let backend_persistent = DirectBackend {
+            runtime: Some(rt),
+            controller: Mm3aController::with_timing(
+                Some(mock_persistent.clone()),
+                Some(mock_persistent),
+                timing,
+            ),
+        };
+        let caps_persistent = backend_persistent.require_device_probe().unwrap();
+        let res_persistent = backend_persistent.build_mutation_result_with_expected_preset(
+            &caps_persistent,
+            "set_eq_preset",
+            "00".to_owned(),
+            Some(EqPreset::Music),
+        );
+        assert!(res_persistent.applied);
+        assert_eq!(res_persistent.snapshot.eq_preset, EqPreset::Music);
     }
 }

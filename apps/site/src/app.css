@@ -171,12 +171,16 @@
 
 html {
   scroll-behavior: smooth;
-  scroll-padding-top: 84px;
+  scroll-padding-top: 72px;
   background-color: var(--bg);
   color: var(--ink);
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
+}
+
+section[id] {
+  scroll-margin-top: 72px;
 }
 
 body {
@@ -434,6 +438,36 @@ a {
   animation: panel-cross-slide 340ms var(--ease-out) both;
 }
 
+/* CSS Grid 叠层零跳变容器：所有状态项共享同一网格单元，由最大项自然撑出统一尺寸 */
+.stable-stack {
+  display: grid;
+}
+
+.stable-inline-stack {
+  display: inline-grid;
+  align-items: center;
+}
+
+.stable-stack > .stable-stack-item,
+.stable-inline-stack > .stable-stack-item {
+  grid-area: 1 / 1;
+}
+
+.stable-stack > .stable-stack-item[data-active="false"],
+.stable-inline-stack > .stable-stack-item[data-active="false"] {
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+  user-select: none;
+}
+
+.stable-stack > .stable-stack-item[data-active="true"],
+.stable-inline-stack > .stable-stack-item[data-active="true"] {
+  visibility: visible;
+  opacity: 1;
+  transition: opacity 200ms var(--ease-out);
+}
+
 /* 手风琴平滑展开（零高度硬跳） */
 .accordion-panel {
   display: grid;
@@ -446,6 +480,7 @@ a {
 }
 
 .accordion-inner {
+  min-height: 0;
   overflow: hidden;
 }
 
@@ -482,6 +517,8 @@ a {
   }
 
   .pressable,
+  .stable-stack > .stable-stack-item[data-active="true"],
+  .stable-inline-stack > .stable-stack-item[data-active="true"],
   .accordion-panel,
   .accordion-content,
   .site-card,

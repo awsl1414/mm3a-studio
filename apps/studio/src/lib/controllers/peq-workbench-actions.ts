@@ -149,7 +149,7 @@ export function createMobilePeqActions(
       if (callbacks.onApplyBandCountTemplate) {
         callbacks.onApplyBandCountTemplate(count, nextBands);
       } else {
-        stores.loadExternalPreset(nextBands, 0, callbacks.getTemplateLabel(count));
+        stores.loadExternalPreset(nextBands, 0, null);
       }
       callbacks.closeTemplateSheet();
     },

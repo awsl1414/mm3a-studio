@@ -2,6 +2,7 @@ import { FOT_CONSTANTS } from '../constants';
 import { normalizeCommandError, type StudioTransport } from '../transport';
 import type {
   CommandError,
+  FirmwareTrack,
   OtaPreflightDto,
   OtaStatusDto,
   OtaTargetProfile,
@@ -47,7 +48,7 @@ export type OtaStatusNotice =
   | { kind: 'preflight_blocked'; reason: string }
   | { kind: 'ota_in_progress'; phase: 'handshaking' | 'streaming'; target: OtaTargetProfile }
   | { kind: 'post_commit_hold_active'; remainingSec: number }
-  | { kind: 'ota_completed'; target: OtaTargetProfile }
+  | { kind: 'ota_completed'; target: OtaTargetProfile; sourceTrack?: FirmwareTrack | null }
   | { kind: 'ota_failed'; message: string }
   | { kind: 'preview_simulated'; target: OtaTargetProfile }
   | { kind: 'preview_switched'; target: OtaTargetProfile }
@@ -126,6 +127,8 @@ export class OtaStore {
   isBuildingPatch = $state(false);
   isRunningPreflight = $state(false);
   isFlashing = $state(false);
+  /** 刷写发起前记录的设备源轨道（用于升级完成后按原厂 1.2.5 与 v2 轨道分流精确重启指引）。 */
+  sourceTrack = $state<FirmwareTrack | null>(null);
   lastError = $state<CommandError | null>(null);
   statusNotice = $state<OtaStatusNotice | null>(null);
   otaProgress = $state<OtaStatusDto>({
@@ -138,10 +141,15 @@ export class OtaStore {
   });
 
   private transport: StudioTransport | null = null;
+  private readonly getSourceTrack: (() => FirmwareTrack | null) | null;
   private holdTimer: ReturnType<typeof setInterval> | null = null;
   private holdEndsAtMs: number | null = null;
   private readonly inspectGate = new LatestRequestGate();
   private readonly preflightGate = new LatestRequestGate();
+
+  constructor(options: { getSourceTrack?: () => FirmwareTrack | null } = {}) {
+    this.getSourceTrack = options.getSourceTrack ?? null;
+  }
 
   attachTransport(transport: StudioTransport | null): void {
     this.transport = transport;
@@ -241,7 +249,11 @@ export class OtaStore {
         holdRemainingMs: 0,
       };
       if (status.phase === 'completed') {
-        this.statusNotice = { kind: 'ota_completed', target: this.selectedTarget };
+        this.statusNotice = {
+          kind: 'ota_completed',
+          target: this.selectedTarget,
+          sourceTrack: this.sourceTrack,
+        };
       } else if (status.phase === 'failed') {
         this.statusNotice = {
           kind: 'ota_failed',
@@ -260,6 +272,9 @@ export class OtaStore {
     }
 
     if (status.phase === 'handshaking' || status.phase === 'streaming') {
+      if (this.sourceTrack === null && !this.isOtaActive) {
+        this.sourceTrack = this.getSourceTrack?.() ?? null;
+      }
       if (
         prev.phase === status.phase &&
         prev.blocksSent === status.blocksSent &&
@@ -547,7 +562,10 @@ export class OtaStore {
    * 启动受安全门禁保护的 BLE FF15 OTA 传输；强制 5 项清单全勾选，
    * 并在收到 90 8B FF 终块确认后锁定不可中断的 >= 5 秒保连倒计时。
    */
-  async startBleFf15Ota(explicitTransport?: StudioTransport): Promise<OtaStatusDto | null> {
+  async startBleFf15Ota(
+    explicitTransport?: StudioTransport,
+    explicitSourceTrack?: FirmwareTrack | null,
+  ): Promise<OtaStatusDto | null> {
     const transport = this.resolveTransport(explicitTransport);
     if (!transport || !this.canStartFlash) return null;
     const checklistTuple: readonly [boolean, boolean, boolean, boolean, boolean] = [
@@ -557,6 +575,8 @@ export class OtaStore {
       Boolean(this.checklist[3]),
       Boolean(this.checklist[4]),
     ];
+    this.sourceTrack =
+      explicitSourceTrack !== undefined ? explicitSourceTrack : (this.getSourceTrack?.() ?? null);
     this.isFlashing = true;
     this.lastError = null;
     try {
@@ -607,7 +627,11 @@ export class OtaStore {
           minPostCommitHoldMs: enforcedMinHold,
           holdRemainingMs: 0,
         };
-        this.statusNotice = { kind: 'ota_completed', target: this.selectedTarget };
+        this.statusNotice = {
+          kind: 'ota_completed',
+          target: this.selectedTarget,
+          sourceTrack: this.sourceTrack,
+        };
       } else if (status.phase === 'failed') {
         this.stopHoldTimerOnly();
         this.otaProgress = {
@@ -667,7 +691,11 @@ export class OtaStore {
           phase: 'completed',
           holdRemainingMs: 0,
         };
-        this.statusNotice = { kind: 'ota_completed', target: this.selectedTarget };
+        this.statusNotice = {
+          kind: 'ota_completed',
+          target: this.selectedTarget,
+          sourceTrack: this.sourceTrack,
+        };
         return;
       }
       this.otaProgress = {

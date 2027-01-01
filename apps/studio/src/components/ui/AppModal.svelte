@@ -68,73 +68,79 @@ function handleOpenChange(nextOpen: boolean): void {
 }
 </script>
 
-{#if isMobileFormFactor}
-  <MobileBottomSheet
-    {open}
-    onOpenChange={handleOpenChange}
-    {title}
-    {subtitle}
-    {tone}
-    {maxWidth}
-    {closeDisabled}
-    closeAriaLabel={resolvedCloseLabel}
-    {icon}
-    {children}
-    {footer}
-  />
-{:else}
-<Dialog.Root {open} onOpenChange={handleOpenChange}>
-  <Dialog.Portal>
-    <Dialog.Overlay class="studio-modal-overlay fixed inset-0 z-50 bg-black/55 backdrop-blur-sm" />
-    <Dialog.Content
-      data-ui-primitive="app-modal"
-      tabindex={-1}
-      onOpenAutoFocus={(e) => {
-        e.preventDefault();
-        (e.currentTarget as HTMLElement | null)?.focus({ preventScroll: true });
-      }}
-      escapeKeydownBehavior={closeDisabled ? 'ignore' : 'close'}
-      interactOutsideBehavior={closeDisabled ? 'ignore' : 'close'}
-      class={`studio-modal-panel studio-surface-glass studio-glass-floating fixed top-1/2 left-1/2 z-50 w-[calc(100vw-2rem)] ${MAX_WIDTH_CLASSES[maxWidth]} -translate-x-1/2 -translate-y-1/2 space-y-4 rounded-[var(--studio-radius-sheet)] border ${TONE_CLASSES[tone]} bg-studio-panel p-5 text-studio-ink shadow-2xl outline-none`}
-    >
-      <div class="flex items-start justify-between gap-3">
-        <div class="flex min-w-0 items-start gap-3">
-          {#if icon}
-            <div class="mt-0.5 shrink-0">
-              {@render icon()}
+{#if open}
+  {#if isMobileFormFactor}
+    <MobileBottomSheet
+      {open}
+      onOpenChange={handleOpenChange}
+      {title}
+      {subtitle}
+      {tone}
+      {maxWidth}
+      {closeDisabled}
+      closeAriaLabel={resolvedCloseLabel}
+      {icon}
+      {children}
+      {footer}
+    />
+  {:else}
+    <Dialog.Root {open} onOpenChange={handleOpenChange}>
+      <Dialog.Portal>
+        <Dialog.Overlay class="studio-modal-overlay fixed inset-0 z-50 bg-black/55 backdrop-blur-sm" />
+        <Dialog.Content
+          data-ui-primitive="app-modal"
+          tabindex={-1}
+          onOpenAutoFocus={(e) => {
+            e.preventDefault();
+            (e.currentTarget as HTMLElement | null)?.focus({ preventScroll: true });
+          }}
+          escapeKeydownBehavior={closeDisabled ? 'ignore' : 'close'}
+          interactOutsideBehavior={closeDisabled ? 'ignore' : 'close'}
+          class={`studio-modal-panel studio-surface-glass studio-glass-floating fixed top-1/2 left-1/2 z-50 flex max-h-[88vh] w-[calc(100vw-2rem)] ${MAX_WIDTH_CLASSES[maxWidth]} -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-[var(--studio-radius-sheet)] border ${TONE_CLASSES[tone]} bg-studio-panel text-studio-ink shadow-2xl outline-none`}
+        >
+          <div class="flex shrink-0 items-start justify-between gap-3 px-5 pt-5 pb-3">
+            <div class="flex min-w-0 items-start gap-3">
+              {#if icon}
+                <div class="mt-0.5 shrink-0">
+                  {@render icon()}
+                </div>
+              {/if}
+              <div class="min-w-0 space-y-1.5">
+                <Dialog.Title class="break-words text-sm font-bold text-studio-ink">
+                  {title}
+                </Dialog.Title>
+                {#if subtitle}
+                  <Dialog.Description class="break-words text-xs leading-relaxed text-studio-muted">
+                    {subtitle}
+                  </Dialog.Description>
+                {/if}
+              </div>
+            </div>
+
+            <Dialog.Close
+              disabled={closeDisabled}
+              aria-label={resolvedCloseLabel}
+              class="studio-focus-ring studio-disabled-surface shrink-0 cursor-pointer rounded-full p-1.5 text-studio-subtle transition-colors hover:bg-studio-surface hover:text-studio-ink"
+            >
+              <X class="h-4 w-4" />
+            </Dialog.Close>
+          </div>
+
+          <div
+            class={`min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-5 ${
+              footer ? 'pb-3' : 'pb-5'
+            }`}
+          >
+            {@render children()}
+          </div>
+
+          {#if footer}
+            <div class="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-[var(--studio-card-border-soft)] bg-studio-surface/60 px-5 py-3">
+              {@render footer()}
             </div>
           {/if}
-          <div class="min-w-0 space-y-1.5">
-            <Dialog.Title class="break-words text-sm font-bold text-studio-ink">
-              {title}
-            </Dialog.Title>
-            {#if subtitle}
-              <Dialog.Description class="break-words text-xs leading-relaxed text-studio-muted">
-                {subtitle}
-              </Dialog.Description>
-            {/if}
-          </div>
-        </div>
-
-        <Dialog.Close
-          disabled={closeDisabled}
-          aria-label={resolvedCloseLabel}
-          class="studio-focus-ring studio-disabled-surface shrink-0 cursor-pointer rounded-full p-1.5 text-studio-subtle transition-colors hover:bg-studio-surface hover:text-studio-ink"
-        >
-          <X class="h-4 w-4" />
-        </Dialog.Close>
-      </div>
-
-      <div class="space-y-3">
-        {@render children()}
-      </div>
-
-      {#if footer}
-        <div class="flex flex-wrap items-center justify-end gap-2">
-          {@render footer()}
-        </div>
-      {/if}
-    </Dialog.Content>
-  </Dialog.Portal>
-</Dialog.Root>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  {/if}
 {/if}

@@ -24,7 +24,8 @@ import {
   type PropArtworkId,
   type ShowId,
 } from '../easter-eggs/index';
-import { AmbientStore } from '../stores/ambient.svelte';
+import { MockStudioTransport } from '../mock-transport';
+import { AmbientStore, KV_KEY_FESTIVAL_INVITE_SEEN_DAY } from '../stores/ambient.svelte';
 import type { FestivalId } from '../types';
 
 function createSeededRng(seed = 1337): () => number {
@@ -106,8 +107,7 @@ describe('双层插件化注册表架构（AmbientModeRegistry × EasterEggShowR
       const plugin = easterEggShowRegistry.getFestival(festivalId);
       expect(plugin, `缺少节日剧场插件: ${festivalId}`).not.toBeNull();
       expect(plugin?.propPool.length ?? 0).toBeGreaterThanOrEqual(1);
-      expect(plugin?.durationSec).toBeGreaterThanOrEqual(10);
-      expect(plugin?.durationSec).toBeLessThanOrEqual(14);
+      expect(plugin?.durationSec).toBe(7.5);
     }
     expect(easterEggShowRegistry.has('overdrive')).toBe(true);
     expect(easterEggShowRegistry.has('badge-ripple')).toBe(true);
@@ -175,7 +175,7 @@ describe('EasterEggDirector 三幕有限生命周期与 0 逐帧渐变/文字 GP
 
     const observedActs = new Set<string>();
     const stepDt = 0.05;
-    for (let i = 0; i < 270; i++) {
+    for (let i = 0; i < 165; i++) {
       stepAmbientEngine(state, { dtSec: stepDt }, rng);
       const snap = getActiveTheaterSnapshot(state);
       if (snap) observedActs.add(snap.act);
@@ -185,7 +185,7 @@ describe('EasterEggDirector 三幕有限生命周期与 0 逐帧渐变/文字 GP
     expect(observedActs.has('climax')).toBe(true);
     expect(observedActs.has('finale')).toBe(true);
 
-    // 超过 12.5s 后必须完全停机、清空剧场所有粒子与烟花弹，恢复 0 RAF / 0% GPU
+    // 超过 7.5s 后必须完全停机、清空剧场所有粒子与烟花弹，恢复 0 RAF / 0% GPU
     expect(isTheaterActive(state)).toBe(false);
     expect(state.theater.particles).toHaveLength(0);
     expect(state.theater.shells).toHaveLength(0);
@@ -361,28 +361,81 @@ describe('AmbientStore 常驻/剧场严格隔离、10 口令分类与自然日�
     store.destroy();
   });
 
-  it('自然日首访自动放映同一天仅触发 1 次，跨日重新触发，且绝不改写常驻 effect', () => {
-    const midAutumnDay = new Date(2026, 8, 25, 19, 0);
-    const store = new AmbientStore({
-      nowProvider: () => midAutumnDay,
+  it('节日首访仅激活克制邀请胶囊而不自动抛洒粒子，接受/关闭后写入 SQLite KV 当日重启不再重复弹出', async () => {
+    const newYearDay = new Date(2027, 0, 1, 9, 30);
+    const transport = new MockStudioTransport('V2Full', { enableBroadcastChannel: false });
+    const storeA = new AmbientStore({
+      nowProvider: () => newYearDay,
       rng: createSeededRng(909),
     });
 
-    expect(store.effect).toBe('off');
-    expect(store.maybeAutoTriggerTodayFestival(midAutumnDay)).toBe(true);
-    expect(store.activeShow?.showId).toBe('mid-autumn');
-    expect(store.effect).toBe('off');
+    await storeA.attachTransport(transport);
+    // 节日当天首访仅激活克制邀请胶囊，绝不自动启动全屏剧场或向主控台抛洒道具
+    expect(storeA.effect).toBe('off');
+    expect(storeA.activeShow).toBeNull();
+    expect(storeA.fallingDrops).toHaveLength(0);
+    expect(storeA.pendingFestivalInvite?.festivalId).toBe('new-year');
 
-    // 同日二次进入不再重复放映
-    expect(store.maybeAutoTriggerTodayFestival(midAutumnDay)).toBe(false);
+    // 点击接受邀请才启动剧场并将当天 dayKey 持久化写入 SQLite KV
+    const drops = storeA.acceptFestivalInvite();
+    expect(storeA.pendingFestivalInvite).toBeNull();
+    expect(storeA.activeShow?.showId).toBe('new-year');
+    expect(storeA.activeShow?.durationMs).toBe(7_500);
+    expect(storeA.effect).toBe('off');
+    expect(drops.length).toBeGreaterThan(0);
+    // 全部掉落道具横向坐标严格分布在左右边缘安全带 [5%, 16%] ∪ [84%, 95%]
+    for (const item of drops) {
+      const inSafeEdge =
+        (item.xPct >= 5 && item.xPct <= 16) || (item.xPct >= 84 && item.xPct <= 95);
+      expect(inSafeEdge, `道具横向坐标 ${item.xPct}% 超出左右边缘安全带`).toBe(true);
+    }
 
-    // 跨日到国庆节自动放映 1 次
-    const nationalDay = new Date(2026, 9, 1, 10, 0);
-    expect(store.maybeAutoTriggerTodayFestival(nationalDay)).toBe(true);
-    expect(store.activeShow?.showId).toBe('national-day');
-    expect(store.effect).toBe('off');
+    // 点击「收起」立即结束剧场并归零所有道具与状态
+    storeA.stopActiveShow();
+    expect(storeA.activeShow).toBeNull();
+    expect(storeA.fallingDrops).toHaveLength(0);
 
-    store.destroy();
+    await Promise.resolve();
+    await Promise.resolve();
+    const kvEntries = await transport.storageGetKvNamespace('theme');
+    expect(kvEntries.find((e) => e.key === KV_KEY_FESTIVAL_INVITE_SEEN_DAY)?.value).toBe(
+      '2027-01-01:new-year',
+    );
+
+    // 模拟当日重启：水合 SQLite KV 后绝不再弹出邀请胶囊，也绝不自动播放
+    const storeB = new AmbientStore({
+      nowProvider: () => newYearDay,
+      rng: createSeededRng(910),
+    });
+    await storeB.attachTransport(transport);
+    expect(storeB.pendingFestivalInvite).toBeNull();
+    expect(storeB.activeShow).toBeNull();
+    expect(storeB.maybePrepareTodayFestivalInvite(newYearDay)).toBe(false);
+
+    // 跨日到国庆节后重新弹出克制邀请，且用户点关闭后当日落盘不再重复弹出
+    const nationalDay = new Date(2027, 9, 1, 10, 0);
+    expect(storeB.maybePrepareTodayFestivalInvite(nationalDay)).toBe(true);
+    expect(storeB.pendingFestivalInvite?.festivalId).toBe('national-day');
+    expect(storeB.activeShow).toBeNull();
+
+    storeB.dismissFestivalInvite();
+    expect(storeB.pendingFestivalInvite).toBeNull();
+    expect(storeB.activeShow).toBeNull();
+    expect(storeB.maybePrepareTodayFestivalInvite(nationalDay)).toBe(false);
+
+    await Promise.resolve();
+    await Promise.resolve();
+    const storeC = new AmbientStore({
+      nowProvider: () => nationalDay,
+      rng: createSeededRng(911),
+    });
+    await storeC.attachTransport(transport);
+    expect(storeC.pendingFestivalInvite).toBeNull();
+    expect(storeC.activeShow).toBeNull();
+
+    storeA.destroy();
+    storeB.destroy();
+    storeC.destroy();
   });
 
   it('点击节日道具与触发 overdrive/badge-ripple 均正确弹出非阻塞纪念卡并自动回收', () => {

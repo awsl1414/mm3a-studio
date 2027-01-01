@@ -14,7 +14,8 @@ pub mod pregain;
 pub mod types;
 
 pub use apo::{
-    ApoPeqDocument, export_apo_peq, format_apo_text, parse_apo_peq_with_limit, parse_apo_text,
+    ApoPeqDocument, export_apo_peq, format_apo_text, parse_apo_peq_all_enabled,
+    parse_apo_peq_with_limit, parse_apo_text,
 };
 pub use autoeq::{
     AutoEqOptions, AutoEqSolution, FrPoint, TargetCurveProfile, solve_autoeq,
@@ -1912,5 +1913,51 @@ Filter 8: ON None
         assert_eq!(safe18[17].filter_type, FilterType::Off);
         let exported = export_apo_peq(&safe18, Some(safe_pg)).unwrap();
         assert!(exported.contains("Filter 18: OFF None"));
+    }
+
+    #[test]
+    fn apo_parser_strips_bom_supports_lsq_hsq_and_roundtrips_lpq_q_precision() {
+        let bom_doc = "\u{FEFF}Preamp: -3.5 dB\n\
+            Filter 1: ON LSQ Fc 80 Hz Gain 2.5 dB Q 0.707\n\
+            Filter 2: ON HSQ Fc 8500 Hz Gain -1.5 dB Q 0.850\n\
+            Filter 3: ON LPQ Fc 18000 Hz Q 0.707\n\
+            Filter 4: ON HPQ Fc 35 Hz Q 0.707\n";
+        let parsed =
+            parse_apo_peq_with_limit(bom_doc, 8).expect("BOM + LSQ/HSQ/LPQ/HPQ must parse");
+        assert_eq!(parsed.preamp_db, Some(-3.5));
+        assert_eq!(parsed.bands.len(), 4);
+        assert_eq!(parsed.bands[0].filter_type, FilterType::LowShelf);
+        assert_eq!(parsed.bands[1].filter_type, FilterType::HighShelf);
+        assert_eq!(parsed.bands[2].filter_type, FilterType::LowPass);
+        assert!((parsed.bands[2].q - 0.707).abs() < 1e-4);
+        assert_eq!(parsed.bands[3].filter_type, FilterType::HighPass);
+
+        let exported = export_apo_peq(&parsed.bands, Some(-3.5)).expect("export must succeed");
+        assert!(exported.contains("Filter 3: ON LPQ Fc 18000 Hz Q 0.707"));
+        assert!(!exported.contains("ON LPQ Fc 18000 Hz Gain"));
+        assert!(exported.contains("Filter 4: ON HPQ Fc 35 Hz Q 0.707"));
+        assert!(!exported.contains("ON HPQ Fc 35 Hz Gain"));
+
+        let reparsed = parse_apo_peq_with_limit(&exported, 8).expect("roundtrip must parse");
+        assert_eq!(reparsed.bands.len(), 4);
+        assert!((reparsed.bands[2].q - 0.707).abs() < 1e-4);
+        assert!((reparsed.bands[3].q - 0.707).abs() < 1e-4);
+
+        // 19 段启用滤波器应由 parse_apo_peq_all_enabled 精确计数为 19 且由 limit=18 拒绝
+        let mut apo_19 = String::from("\u{FEFF}Preamp: -4.0 dB\n");
+        for i in 1..=19 {
+            let freq = 30 + i * 100;
+            let _ = writeln!(apo_19, "Filter {i}: ON PK Fc {freq} Hz Gain 1.0 dB Q 1.414");
+        }
+        let all = parse_apo_peq_all_enabled(&apo_19).expect("unbounded parse counts all 19");
+        assert_eq!(all.bands.len(), 19);
+        let err = parse_apo_peq_with_limit(&apo_19, 18).unwrap_err();
+        assert!(matches!(
+            err,
+            ProtocolError::InvalidParameter {
+                field: "apo.bands",
+                ..
+            }
+        ));
     }
 }

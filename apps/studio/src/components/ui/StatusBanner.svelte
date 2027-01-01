@@ -8,6 +8,7 @@ interface Props {
   role?: 'status' | 'alert' | 'note';
   title?: string;
   compact?: boolean;
+  testId?: string;
   class?: string;
   icon?: Snippet;
   action?: Snippet;
@@ -19,6 +20,7 @@ let {
   role,
   title,
   compact = false,
+  testId,
   class: className = '',
   icon,
   action,
@@ -50,6 +52,7 @@ let paddingClass = $derived(
 
 <section
   data-ui-primitive="status-banner"
+  data-testid={testId}
   data-banner-variant={variant}
   role={resolvedRole}
   class={`border text-xs ${CONTAINER_CLASSES[variant]} ${paddingClass} ${className}`.trim()}

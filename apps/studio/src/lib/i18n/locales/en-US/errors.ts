@@ -11,6 +11,7 @@ export const errors = {
     PROTOCOL_ERROR: 'Unexpected device response; action canceled',
     FOT_VALIDATION_FAILED: 'Firmware file verification failed; confirm the file is valid for MM3A',
     OTA_PREFLIGHT_FAILED: 'Wireless Bluetooth upgrade precheck failed',
+    OTA_IN_PROGRESS_BLOCKED: 'Action paused while speaker wireless firmware upgrade is in progress',
     TRANSPORT_IO: 'Device connection error or timeout',
     DAEMON_UNAVAILABLE: 'Local background device service is unavailable',
     INTERNAL_ERROR: 'Internal application error; refresh and try again',
@@ -26,7 +27,7 @@ export const errors = {
     lr_balance: 'Fine L/R balance',
     mono_downmix: 'Mono monitor downmix',
     boot_default_input: 'Power-on default input setting',
-    bt_game_mode: '60ms Bluetooth low-latency game mode',
+    bt_game_mode: 'Bluetooth low-latency game mode (60–80ms)',
     bt_advanced_ctrl: 'Bluetooth pairing & history management',
     bt_multipoint_labs: 'Bluetooth Multipoint toggle',
     vu_telemetry: 'Live stereo level & Bluetooth status metering',
@@ -55,9 +56,9 @@ export const errors = {
     auto_sleep_timeout_out_of_range: (timeoutSec: string, minSec: string, maxSec: string) =>
       `Auto-sleep timeout must be 0 (stock default) or ${minSec}–${maxSec} seconds, got ${timeoutSec}s.`,
     peq_band_count_invalid: (actualCount: string, expectedCount: string) =>
-      `Batch EQ update requires exactly ${expectedCount} bands, got ${actualCount}.`,
+      `This device supports up to ${expectedCount} EQ bands, got ${actualCount}.`,
     peq_band_index_duplicate: (duplicateIndex: string) =>
-      `Duplicate PEQ band index detected: Band #${duplicateIndex}. Indices 0..7 must be unique.`,
+      `Duplicate PEQ band index detected: Band #${duplicateIndex}. Band indices must be unique.`,
     peq_bands_invalid: (detail: string) => `PEQ band validation failed: ${detail}`,
     forbidden_command: (cmd: string) =>
       `Safety policy blocked restricted command ${cmd}; this action is not permitted.`,
@@ -100,7 +101,7 @@ export const errors = {
     acm8625s_i2c_nack:
       'Amplifier register write did not receive hardware acknowledgement and was not applied. Check the device connection and try again.',
     ble_guard_non_bt_rejected:
-      'Bluetooth wireless control is unavailable while the speaker is on a non-Bluetooth input. Switch to Bluetooth input or connect via USB-C and try again.',
+      'This Bluetooth wireless action is unavailable while the speaker is on a non-Bluetooth input. Switch to Bluetooth input or connect via USB-C and try again.',
     lr_reverse_temporary_requires_usb:
       'Over Bluetooth only, L/R channel swap supports persistent saving only. Connect via USB-C to use session-only mode.',
     hid_debug_requires_usb:
@@ -192,6 +193,26 @@ export const errors = {
       'Failed to install Linux USB access rules. Try copying the fallback terminal command in Settings.',
     invalid_custom_theme:
       'Custom theme contains an invalid name or color value. Check all #RRGGBB hex colors and try again.',
+    ota_in_progress_blocked:
+      'App installation and restart are paused while speaker wireless firmware upgrade is active. Wait for completion and retry.',
+    app_update_network_failed:
+      'Unable to reach GitHub Releases or the request timed out. Check your connection and retry.',
+    app_update_rate_limited:
+      'GitHub Releases API rate limit reached. Try again later or open the release page directly.',
+    app_update_decode_failed:
+      'Unable to read release metadata from GitHub. Try again later or open the release page.',
+    app_update_url_rejected:
+      'The update link did not match the official repository allowlist and was blocked.',
+    app_update_signature_failed:
+      'Update package signature verification failed; installation was canceled for safety.',
+    app_update_unavailable:
+      'No auto-installable update is currently available. Check for updates again or open the release page.',
+    app_update_in_progress: 'An app update download or installation is already running.',
+    app_update_not_ready: 'Install the update package before restarting the application.',
+    app_update_open_url_failed:
+      'Unable to open the system browser automatically. Visit the official release page manually.',
+    mobile_auto_install_unsupported:
+      'Use the package download link or official release page to update on mobile.',
   },
   fallbackWithDetail: (baseMessage: string, technicalDetail: string) =>
     `${baseMessage} (${technicalDetail})`,

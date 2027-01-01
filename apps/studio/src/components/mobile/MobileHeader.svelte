@@ -108,7 +108,7 @@ let resolvedStatusAria = $derived(statusAriaLabel ?? mobileCopy.statusPillAriaLa
             <Lock class="h-3.5 w-3.5" />
           {/if}
         </span>
-        <span class="truncate leading-none">{trackLabel}</span>
+        <span class="truncate leading-snug">{trackLabel}</span>
         {#if onStatusClick}
           <ChevronRight class="h-3 w-3 shrink-0 text-studio-subtle" aria-hidden="true" />
         {/if}

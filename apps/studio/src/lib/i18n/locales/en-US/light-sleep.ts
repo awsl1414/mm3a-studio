@@ -29,6 +29,7 @@ export const lightSleep = {
     autoSleepAriaLabel: 'Auto sleep toggle',
     sleepDurationLabel: 'Idle Timeout',
     sleepDurationValue: (minutes: number, _seconds: number) => `${minutes} min`,
+    sleepStockDefaultValue: (minutes: number) => `Default (~${minutes} min)`,
     sleepDisabledValue: 'Always Awake',
     sleepDurationAriaLabel: 'Idle sleep timeout',
     offTimerTitle: 'Sleep Timer',
@@ -43,10 +44,15 @@ export const lightSleep = {
     promptToneAriaLabel: 'Mute voice prompts',
     bootDefaultTitle: 'Power-On Default Input',
     followLastShutdown: 'Last',
-    btGameTitle: '60ms Low-Latency Mode',
-    btGameDesc: 'Reduce wireless audio delay',
-    btGameInfoTip: 'Lowers Bluetooth audio latency for gaming and video. Requires v2-full.',
-    btGameAriaLabel: '60ms low-latency mode toggle',
+    usbKeepBleTitle: 'Keep Bluetooth Ready on USB',
+    usbKeepBleDesc:
+      'Keeps Bluetooth control active during USB playback for mobile or wireless control',
+    usbKeepBleAriaLabel: 'Keep Bluetooth ready on USB toggle',
+    btGameTitle: 'Low-Latency Mode (60–80ms)',
+    btGameDesc: 'Reduce wireless audio delay (~60ms SBC / ~80ms AAC)',
+    btGameInfoTip:
+      'Lowers Bluetooth audio latency (~60ms SBC / ~80ms AAC) for gaming and video. Requires v2-full.',
+    btGameAriaLabel: 'Low-latency mode (60–80ms) toggle',
     ldacTitle: 'Sony LDAC',
     ldacDesc: 'Up to 990 kbps',
     ldacMultipointDisabledHint: 'Unavailable with Multipoint',
@@ -66,6 +72,12 @@ export const lightSleep = {
     btMaintenanceLabel: 'Pairing & Reset',
     btEnterPairingButton: 'Pair Mode',
     btClearPdlButton: 'Clear List',
+    btClearPdlModalTitle: 'Clear Bluetooth Pairing List',
+    btClearPdlModalBody:
+      'This immediately disconnects Bluetooth and erases all saved paired devices from the speaker.',
+    btClearPdlModalHint:
+      'You will need to re-pair phones or computers afterward. Wired USB audio is unaffected.',
+    btClearPdlConfirmAction: 'Clear Pairing List',
     btResetPowerOffButton: 'Reset & Power Off',
     btResetModalTitle: 'Clear Bluetooth Pairings & Power Off',
     btResetModalBody:

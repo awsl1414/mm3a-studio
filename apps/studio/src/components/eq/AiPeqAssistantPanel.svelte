@@ -34,6 +34,7 @@ interface Props {
   currentBands?: readonly PeqBand[];
   maxBands?: number;
   defaultExpanded?: boolean;
+  hideCollapseToggle?: boolean;
   onLoadPreview?: (payload: AiPeqPreviewPayload) => void;
   onOpenSettings?: () => void;
 }
@@ -44,6 +45,7 @@ let {
   currentBands,
   maxBands,
   defaultExpanded = false,
+  hideCollapseToggle = false,
   onLoadPreview,
   onOpenSettings,
 }: Props = $props();
@@ -190,22 +192,24 @@ function formatGain(gainDb: number): string {
     </div>
 
     <div class="flex flex-wrap items-center gap-2">
-      <button
-        type="button"
-        aria-expanded={expanded}
-        onclick={() => {
-          expanded = !expanded;
-        }}
-        class="studio-btn-glass studio-focus-ring inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3 py-1.5 text-xs font-medium text-studio-ink hover:border-accent-cyan/60"
-      >
-        <Wand2 class="h-3.5 w-3.5 text-accent-cyan" />
-        <span>{expanded ? m.collapseButton : m.expandButton}</span>
-        {#if expanded}
-          <ChevronUp class="h-3.5 w-3.5 text-studio-muted" />
-        {:else}
-          <ChevronDown class="h-3.5 w-3.5 text-studio-muted" />
-        {/if}
-      </button>
+      {#if !hideCollapseToggle}
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onclick={() => {
+            expanded = !expanded;
+          }}
+          class="studio-btn-glass studio-focus-ring inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3 py-1.5 text-xs font-medium text-studio-ink hover:border-accent-cyan/60"
+        >
+          <Wand2 class="h-3.5 w-3.5 text-accent-cyan" />
+          <span>{expanded ? m.collapseButton : m.expandButton}</span>
+          {#if expanded}
+            <ChevronUp class="h-3.5 w-3.5 text-studio-muted" />
+          {:else}
+            <ChevronDown class="h-3.5 w-3.5 text-studio-muted" />
+          {/if}
+        </button>
+      {/if}
 
       <AiQuickModelSwitcher {store} onOpenSettings={handleOpenSettings} />
     </div>
@@ -307,7 +311,41 @@ function formatGain(gainDb: number): string {
               </div>
             </div>
 
-            <div class="max-h-72 overflow-auto rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border-soft)] bg-studio-bg/60">
+            <!-- 窄屏紧凑双行卡片列表 + 桌面端 6 列表格，避免移动端 6 列挤压折行 -->
+            <div class="max-h-72 divide-y divide-studio-border-soft/60 overflow-y-auto rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border-soft)] bg-studio-bg/60 sm:hidden">
+              {#each suggestion.bands as band (band.index)}
+                <div class="space-y-1 px-2.5 py-2 text-[11px]">
+                  <div class="flex items-center justify-between gap-2">
+                    <div class="flex items-center gap-1.5 font-mono">
+                      <span class="text-studio-muted">#{band.index + 1}</span>
+                      <span class="font-semibold text-studio-ink">{band.freqHz} Hz</span>
+                      <span class="rounded bg-studio-elevated px-1 py-0.5 text-[10px] text-studio-muted">
+                        {band.filterType}
+                      </span>
+                    </div>
+                    <div class="flex items-center gap-2 font-mono tabular-nums">
+                      <span
+                        class={`font-semibold ${
+                          band.gainDb > 0
+                            ? 'text-accent-amber'
+                            : band.gainDb < 0
+                              ? 'text-accent-cyan'
+                              : 'text-studio-muted'
+                        }`}
+                      >
+                        {formatGain(band.gainDb)}
+                      </span>
+                      <span class="text-studio-muted">Q {band.q.toFixed(2)}</span>
+                    </div>
+                  </div>
+                  {#if band.purpose}
+                    <p class="text-[10.5px] leading-snug text-studio-muted">{band.purpose}</p>
+                  {/if}
+                </div>
+              {/each}
+            </div>
+
+            <div class="hidden max-h-72 overflow-auto rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border-soft)] bg-studio-bg/60 sm:block">
               <table class="w-full text-left text-[11px]">
                 <thead class="border-b border-studio-border-soft text-studio-muted">
                   <tr>

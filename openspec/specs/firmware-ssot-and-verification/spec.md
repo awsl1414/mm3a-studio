@@ -7,11 +7,11 @@
 ## Requirements
 
 ### Requirement: firmware/baselines/manifest.json 必须是固件工程的唯一机器可读真相源
-`firmware/baselines/manifest.json` SHALL 保持 `schemaVersion: 1` 向后兼容，统一承载全部 15 个零冲突 `codeCaves`（精确对齐蓝图 11，含 `M1`/`M2`/`M4`/`M5` 修正边界）、`nvramLayout`（Page 0 `0xC0..0xCF`, `v2_cfg_t` 16 B, CRC-8 `poly 0x07`）、`patchAnchors` 与 `forbiddenCommands`（`HID 0x3A` / `MSC 0xF0`），由 Python 工具链与 `mm3a-fot` 共同消费。
+`firmware/baselines/manifest.json` SHALL 保持 `schemaVersion: 1` 向后兼容，统一承载全部 27 个零冲突 `codeCaves`（`R0..R2`/`C1..C19`/`M1..M5`，精确对齐蓝图 11 与报告 12）、`nvramLayout`（Page 0 `0xC0..0xCF`, `v2_cfg_t` 16 B, CRC-8 `poly 0x07`）、67 处 `patchAnchors` 与 `forbiddenCommands`（`HID 0x3A` / `MSC 0xF0`），由 Python 工具链与 `mm3a-fot` 共同消费。
 
-#### Scenario: 上游固件差分脚本从 manifest.json 加载精确 15 个代码洞
+#### Scenario: 上游固件差分脚本从 manifest.json 加载精确 27 个代码洞
 - **WHEN** 运行 `python3 firmware/tools/check_upstream_firmware.py --check-local` 或 `--diff-fot`
-- **THEN** 脚本 MUST 校验 `manifest.json` 全部洞位无重叠并按其中精确边界（包括 `M4: 0x01EE80..0x01EFEB`）扫描目标 `.fot`
+- **THEN** 脚本 MUST 校验 `manifest.json` 全部洞位无重叠并按其中精确边界（包括 `M4: 0x01EE80..0x01EFEB`、`C18: 0x01A6C4..0x01A7FF`、`C19: 0x02F628..0x02F6FF`）扫描目标 `.fot`
 
 ### Requirement: 声明式固件补丁编排与 build_patch.py 静态门禁
 `firmware/patches/profiles/{v2-lite,v2-full,v2-debug}.toml` 与 `firmware/tools/build_patch.py` SHALL 以声明式配置驱动补丁构建（`v2-debug` 对应 `v2_profile_id == 3` 且不含任何有线刷机），并强制校验基线 SHA-256、锚点原字节、洞位全零无重叠、禁止命中 `forbiddenCommands` 以及 `boot_loader`/`INFO`/`XRES` 零修改。

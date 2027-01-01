@@ -467,8 +467,19 @@ export class EasterEggDirector {
       }
     }
 
+    const safeW = Math.max(1, width);
+    const safeH = Math.max(1, height);
     for (const p of stage.particles) {
       if (p.alpha <= 0.005) continue;
+      // 中央核心控件与数字阅读区降低粒子不透明度，仅左右/上下边缘安全带保留饱满质感，避免压字干扰操作。
+      const edgeDistX = Math.abs(p.x / safeW - 0.5) * 2;
+      const edgeDistY = Math.abs(p.y / safeH - 0.5) * 2;
+      const edgeFactor = clampNumber(Math.max(edgeDistX, edgeDistY * 0.82), 0, 1);
+      const centerFade =
+        edgeFactor >= 0.68 ? 1 : 0.34 + 0.66 * (edgeFactor / 0.68) * (edgeFactor / 0.68);
+      const effectiveAlpha = p.alpha * centerFade;
+      if (effectiveAlpha <= 0.005) continue;
+
       const flipScale =
         p.flipSpeed !== 0 ? 0.28 + 0.72 * Math.abs(Math.cos(p.flipPhase)) : undefined;
       if (
@@ -478,7 +489,7 @@ export class EasterEggDirector {
           p.x,
           p.y,
           p.size,
-          p.alpha,
+          effectiveAlpha,
           p.color,
           p.secondaryColor,
           {
@@ -496,7 +507,7 @@ export class EasterEggDirector {
       ctx.translate(p.x, p.y);
       if (p.rotation !== 0) ctx.rotate(p.rotation);
       if (flipScale !== undefined) ctx.scale(1, flipScale);
-      ctx.globalAlpha = p.alpha;
+      ctx.globalAlpha = effectiveAlpha;
       ctx.fillStyle = p.color;
       ctx.beginPath();
       ctx.arc(0, 0, Math.max(1.8, p.size * 0.48), 0, Math.PI * 2);

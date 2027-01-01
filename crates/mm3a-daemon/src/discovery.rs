@@ -254,6 +254,7 @@ pub async fn refresh_transports_with_source(
     let _ = controller.prune_disconnected_ble().await;
     let (cur_hid, cur_ble) = controller.transport_status().await;
 
+    let mut attempted_probe = false;
     if !cur_hid && !cur_ble {
         let coordinator = ReconnectCoordinator::new(
             Arc::clone(controller),
@@ -265,12 +266,13 @@ pub async fn refresh_transports_with_source(
             },
         );
         let _ = coordinator.scan_and_attach_once().await;
+        attempted_probe = true;
     }
 
     let (after_hid, after_ble) = controller.transport_status().await;
     let transport_changed = after_hid != had_hid || after_ble != had_ble;
-    if (after_hid || after_ble) && (transport_changed || controller.needs_capability_probe()) {
-        let _ = controller.probe_capabilities().await;
+    if (after_hid || after_ble) && !attempted_probe && controller.needs_capability_probe() {
+        let _ = controller.probe_capabilities_if_needed().await;
     }
 
     transport_changed || controller.track() != prev_track
@@ -279,7 +281,8 @@ pub async fn refresh_transports_with_source(
 /// 按当前传输挂载态增量刷新真实 USB HID / BLE 连接，返回挂载状态或固件轨道是否发生变化。
 ///
 /// - 物理 USB 拔出或 BLE 链路断开时立即清理失效句柄，确保 `device.list` 返回真实连接态且允许安全 BLE OTA；
-/// - 断开态或半连接态时按需重扫并挂载新接入的原生传输句柄，挂载后立即复探能力轨道消除重启后旧轨道滞后。
+/// - 断开态或半连接态时按需重扫并挂载新接入的原生传输句柄，仅在能力矩阵失效时执行唯一一次探测，
+///   彻底消除冷启动 USB 建链与 BLE 补链阶段的重复 USB HID 探测。
 pub async fn refresh_native_transports(
     controller: &Arc<Mm3aController>,
     source: &NativeDiscoverySource,
@@ -295,8 +298,9 @@ pub async fn refresh_native_transports(
     }
 
     let (cur_hid, cur_ble) = controller.transport_status().await;
+    let mut attempted_probe = false;
 
-    // 2. 全断开态：按需通过 ReconnectCoordinator 执行单次探测挂载。
+    // 2. 全断开态：按需通过 ReconnectCoordinator 执行单次探测挂载，或仅挂载快速 USB HID。
     if !cur_hid && !cur_ble {
         if allow_ble_scan {
             let coordinator = ReconnectCoordinator::new(
@@ -309,12 +313,12 @@ pub async fn refresh_native_transports(
                 },
             );
             let _ = coordinator.scan_and_attach_once().await;
+            attempted_probe = true;
         } else if is_any_mm3a_hid_present().await == Some(true)
             && let Some(first) = discover_and_open_native_hid().await.into_iter().next()
         {
             controller.attach_hid(first.transport).await;
             let _ = controller.reactivate();
-            let _ = controller.probe_capabilities().await;
         }
     } else {
         // 3. 半连接态补齐缺失通道（如先插 USB 后开蓝牙，或纯 BLE 后补插 USB）。
@@ -323,25 +327,24 @@ pub async fn refresh_native_transports(
             && let Some(first) = discover_and_open_native_hid().await.into_iter().next()
         {
             controller.attach_hid(first.transport).await;
-            let _ = controller.probe_capabilities().await;
         }
-        if !cur_ble
-            && allow_ble_scan
-            && let Some(first) = discover_and_open_native_ble(source.ble_scan_timeout())
-                .await
-                .into_iter()
-                .next()
-        {
-            controller.attach_ble(first.transport).await;
-            let _ = controller.probe_capabilities().await;
+        if !cur_ble && allow_ble_scan {
+            let mut ble_list = discover_and_open_native_ble(source.ble_scan_timeout()).await;
+            if !ble_list.is_empty() {
+                let first = ble_list.remove(0);
+                controller.attach_ble(first.transport).await;
+                for extra in ble_list {
+                    let _ = extra.transport.disconnect().await;
+                }
+            }
         }
     }
 
     let (after_hid, after_ble) = controller.transport_status().await;
     let transport_changed = after_hid != had_hid || after_ble != had_ble;
-    if (after_hid || after_ble) && (transport_changed || controller.needs_capability_probe()) {
-        // 拓扑变化或首次挂载探针瞬时失败后立即补探，确保 device.list 反映真实固件轨道。
-        let _ = controller.probe_capabilities().await;
+    if (after_hid || after_ble) && !attempted_probe && controller.needs_capability_probe() {
+        // 仅在本次调用尚未探测且能力矩阵失效（新挂 USB / 切回纯 BLE / 上次探针瞬时失败）时补探一次。
+        let _ = controller.probe_capabilities_if_needed().await;
     }
     transport_changed || controller.track() != prev_track
 }
@@ -472,5 +475,105 @@ mod tests {
         assert_eq!(ctrl.track(), FirmwareTrack::V2Full);
         assert_eq!(ctrl.capabilities().max_peq_bands, 18);
         assert!(!ctrl.needs_capability_probe());
+    }
+
+    #[tokio::test]
+    async fn refresh_transports_probes_usb_hid_only_once_on_cold_start() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use mm3a_core::ControllerTiming;
+        use mm3a_protocol::HidCommand;
+        use mm3a_protocol::constants::HID_REPORT_LEN;
+        use mm3a_transport::{PhysicalDeviceIdentity, TransportError};
+
+        struct CountingUsbHid {
+            inner: InMemoryMockTransport,
+            fw_reads: AtomicUsize,
+        }
+
+        impl CountingUsbHid {
+            fn new(track: FirmwareTrack) -> Self {
+                Self {
+                    inner: InMemoryMockTransport::new(track),
+                    fw_reads: AtomicUsize::new(0),
+                }
+            }
+        }
+
+        impl HidTransport for CountingUsbHid {
+            fn write_report<'a>(
+                &'a self,
+                frame: &'a [u8; HID_REPORT_LEN],
+            ) -> BoxFuture<'a, Result<(), TransportError>> {
+                if frame[0] == 0x4B && frame[2] == HidCommand::FirmwareVersion as u8 {
+                    self.fw_reads.fetch_add(1, Ordering::AcqRel);
+                }
+                self.inner.write_report(frame)
+            }
+
+            fn read_report(
+                &self,
+                timeout_ms: u64,
+            ) -> BoxFuture<'_, Result<Option<[u8; HID_REPORT_LEN]>, TransportError>> {
+                self.inner.read_report(timeout_ms)
+            }
+
+            fn identity(&self) -> Option<&PhysicalDeviceIdentity> {
+                HidTransport::identity(&self.inner)
+            }
+        }
+
+        struct FixedUsbSource {
+            hid: Arc<CountingUsbHid>,
+        }
+
+        impl DeviceDiscoverySource for FixedUsbSource {
+            fn scan_devices(&self) -> BoxFuture<'_, Result<Vec<DiscoveredTransports>, CoreError>> {
+                let hid = Arc::clone(&self.hid);
+                Box::pin(async move {
+                    Ok(vec![DiscoveredTransports {
+                        info: DiscoveredDeviceInfo {
+                            unit_key: "usb-path:/mock/usb/mm3a/coldstart".to_owned(),
+                            transport_kind: DiscoveryTransportKind::UsbHid,
+                            advertised_name: Some("MOONDROP MM3A".to_owned()),
+                            hid_available: true,
+                            ble_available: false,
+                        },
+                        hid: Some(hid),
+                        ble: None,
+                    }])
+                })
+            }
+        }
+
+        let hid = Arc::new(CountingUsbHid::new(FirmwareTrack::V2Full));
+        let ctrl = Arc::new(Mm3aController::with_timing(
+            None,
+            None,
+            ControllerTiming::fast_for_tests(),
+        ));
+        let source = Arc::new(FixedUsbSource {
+            hid: Arc::clone(&hid),
+        });
+
+        // 冷启动首次挂载：只允许执行 1 次 USB HID 固件轨道探测（消除此前 transport_changed 引发的二次重探）。
+        assert!(refresh_transports_with_source(&ctrl, source.clone()).await);
+        assert_eq!(ctrl.track(), FirmwareTrack::V2Full);
+        assert_eq!(
+            hid.fw_reads.load(Ordering::Acquire),
+            1,
+            "冷启动首次挂载必须仅执行 1 次 USB 探测"
+        );
+
+        // 稳态重复刷新与补挂 BLE：均不得再次触发 USB 探测。
+        assert!(!refresh_transports_with_source(&ctrl, source.clone()).await);
+        ctrl.attach_ble(Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full)))
+            .await;
+        assert!(!refresh_transports_with_source(&ctrl, source).await);
+        assert_eq!(
+            hid.fw_reads.load(Ordering::Acquire),
+            1,
+            "稳态刷新与 BLE 补链后累计 USB 探测次数仍须为 1"
+        );
     }
 }

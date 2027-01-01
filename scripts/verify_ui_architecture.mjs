@@ -23,8 +23,9 @@
  *  18. no-svg-blur-filter-in-hot-chart        (error)   禁止高频图表/电平表组件使用 <feGaussianBlur / <feDropShadow
  *  19. no-untracked-effect-reflow-loop        (error)   禁止 $effect 内未包裹 untrack 的同步布局回流读写循环
  *  20. no-unbounded-component-bloat           (error)   限制 .svelte <script> 逻辑行数（>320L error / >220L warn，存量严格只减不增）
- *  21. no-uncontrolled-focus-within-ring      (warning) 提示将 :focus-within 可见聚焦环收敛为 :has(:focus-visible)
- *  22. no-ungated-hover-transform             (warning) 提示将 CSS :hover 位移/缩放包裹于 @media (hover: hover)
+ *  21. no-descender-clip-leading-none         (error)   禁止同一 class 混用 truncate/overflow-hidden 与 leading-none（避免裁切字母下伸部）
+ *  22. no-uncontrolled-focus-within-ring      (warning) 提示将 :focus-within 可见聚焦环收敛为 :has(:focus-visible)
+ *  23. no-ungated-hover-transform             (warning) 提示将 CSS :hover 位移/缩放包裹于 @media (hover: hover)
  *
  * 显式白名单注释协议（必须给出明确规则 ID 与括号内非空理由，仅作用于同行或下一行）：
  *   CSS/JS/TS/Rust: /* arch-guard-ignore: <ruleId> (<reason>) *\/ 或 // arch-guard-ignore: <ruleId> (<reason>)
@@ -147,6 +148,12 @@ export const RULE_DEFINITIONS = [
     severity: 'error',
     summary:
       '限制单个 .svelte 文件 <script> 行数（>320L error / >220L warn，存量按只减不增上限收敛）',
+  },
+  {
+    id: 'no-descender-clip-leading-none',
+    severity: 'error',
+    summary:
+      '禁止在同一 class 中混用 truncate / overflow-hidden 与 leading-none，避免裁切 g/p/q/y/j 等拉丁字母下伸部',
   },
   {
     id: 'no-uncontrolled-focus-within-ring',
@@ -1285,6 +1292,26 @@ function auditSvelteFile({ fullPath, relFile, globalClassTransformRules, record 
           suppressions,
         });
       }
+    }
+
+    // Rule 21: no-descender-clip-leading-none（避免 truncate/overflow-hidden + leading-none 裁切字母下伸部）
+    const clipTokenMatch = classText.match(
+      /(?:^|[\s"'`:![])((?:[a-z0-9-]+:)*(?:truncate|overflow-hidden))(?=$|[\s"'`\]])/,
+    );
+    const tightLeadingMatch = classText.match(
+      /(?:^|[\s"'`:![])((?:[a-z0-9-]+:)*(?:leading-none|leading-\[1(?:\.0+)?\]))(?=$|[\s"'`\]])/,
+    );
+    if (clipTokenMatch && tightLeadingMatch) {
+      record({
+        ruleId: 'no-descender-clip-leading-none',
+        file: relFile,
+        line: tag.line,
+        snippet: lineSnippet(lines, tag.line),
+        reason: `元素 \`<${tag.tagName}>\` 同时使用了裁剪类 \`${clipTokenMatch[1]}\` 与紧行高 \`${tightLeadingMatch[1]}\`，会截断 g/p/q/y/j 等拉丁字母下伸部`,
+        fixHint:
+          '将 `leading-none`（或 `leading-[1]`）替换为 `leading-snug` 或 `leading-tight` / 显式足够行高（如 `leading-4`），保持外层胶囊高度不变。',
+        suppressions,
+      });
     }
 
     // Rule 1A & 1B: tw4-double-transform

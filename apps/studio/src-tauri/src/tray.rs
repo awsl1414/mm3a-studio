@@ -542,6 +542,7 @@ pub fn notify_main_window_ready(app: &AppHandle) -> bool {
         let _ = main_window.unminimize();
         let _ = main_window.set_focus();
     }
+    tracing::info!(should_focus, "主窗口首帧就绪并完成展现");
     schedule_post_ready_prewarm(app);
     true
 }
@@ -730,6 +731,17 @@ fn attach_popover_window_events(
     });
 }
 
+/// 检测进程启动参数是否显式请求静默自启（仅 `--silent` 时抑制首帧聚焦，用户主动启动恒聚焦防 macOS 遮挡空白）。
+pub fn is_silent_launch_args<I, S>(args: I) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    args.into_iter()
+        .skip(1)
+        .any(|arg| arg.as_ref().eq_ignore_ascii_case("--silent"))
+}
+
 pub fn setup_desktop_tray(app: &mut App) -> tauri::Result<()> {
     let strings = tray_strings(current_locale(app.handle()));
     let is_wayland = is_wayland_session();
@@ -740,8 +752,16 @@ pub fn setup_desktop_tray(app: &mut App) -> tauri::Result<()> {
     let tracker = Arc::clone(&popover_runtime.tracker);
     app.manage(popover_runtime);
 
+    // 仅在显式 `--silent` 静默自启时传 `focus_on_ready = false`；用户主动冷启恒传 `true`，
+    // 防止 macOS 下主窗被最大化应用遮挡导致 WKWebView 挂起呈现整窗纯灰空白。
+    let focus_on_ready = !is_silent_launch_args(std::env::args());
     if let Some(main_window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
-        attach_main_window_lifecycle(app.handle(), &main_window, strings.main_window_title, false);
+        attach_main_window_lifecycle(
+            app.handle(),
+            &main_window,
+            strings.main_window_title,
+            focus_on_ready,
+        );
     }
 
     let menu = build_tray_menu(app.handle(), strings)?;
@@ -977,5 +997,22 @@ mod tests {
             !default_permissions.contains(&"core:window:allow-set-ignore-cursor-events"),
             "default.json 供移动端共用，禁止混入桌面专属 `core:window:allow-set-ignore-cursor-events`"
         );
+    }
+
+    #[test]
+    fn silent_launch_args_control_focus_on_ready() {
+        assert!(!is_silent_launch_args(["mm3a-studio"]));
+        assert!(!is_silent_launch_args(["mm3a-studio", "--profile", "dev"]));
+        assert!(is_silent_launch_args(["mm3a-studio", "--silent"]));
+        assert!(is_silent_launch_args(["mm3a-studio", "--SILENT"]));
+
+        // 正常用户主动冷启：focus_on_ready = true（首帧就绪时聚焦主窗防 macOS 遮挡空白）
+        let ready = MainWindowReadyState::default();
+        ready.reset_for_new_window(!is_silent_launch_args(["mm3a-studio"]));
+        assert_eq!(ready.claim_initial_show(), Some(true));
+
+        // 静默自启（--silent）：focus_on_ready = false
+        ready.reset_for_new_window(!is_silent_launch_args(["mm3a-studio", "--silent"]));
+        assert_eq!(ready.claim_initial_show(), Some(false));
     }
 }

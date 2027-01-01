@@ -43,6 +43,7 @@ const viewI18n = useViewI18n();
 let m = $derived(viewI18n.m);
 let busy = $derived(deviceStore.communityLoading);
 let presets = $derived(deviceStore.sortedCommunityPresets);
+let isMobileFormFactor = $derived(deviceStore.extendedPlatform.formFactor === 'mobile');
 
 const SCOPES: readonly CommunityScope[] = ['all', 'featured', 'favorites', 'mine'];
 const SCOPE_ITEMS = SCOPES.map((scope) => ({ id: scope }));
@@ -190,11 +191,12 @@ function handleOpenPublishRequest(): void {
       <LiquidGlassSegment
         items={SCOPE_ITEMS}
         value={deviceStore.communityScope}
-        layout="fit"
+        layout={isMobileFormFactor ? 'equal' : 'fit'}
         role="tablist"
         ariaLabel={m.eq.community.title}
         slotName="community-scope-tabs"
         accent="cyan"
+        class={isMobileFormFactor ? 'w-full' : ''}
         trackClass="max-w-full rounded-full p-0.5 [--lg-seg-track-radius:9999px] [--lg-seg-thumb-radius:9999px]"
         itemClass="flex items-center justify-center rounded-full px-3 py-1.5 text-xs font-medium"
         onChange={handleScopeChange}

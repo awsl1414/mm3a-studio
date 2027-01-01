@@ -140,8 +140,8 @@ const APO_FILTER_CODE_MAP: Readonly<Record<FilterType, string>> = {
   Peaking: 'PK',
   LowShelf: 'LS',
   HighShelf: 'HS',
-  LowPass: 'LP',
-  HighPass: 'HP',
+  LowPass: 'LPQ',
+  HighPass: 'HPQ',
   Off: 'PK',
 };
 
@@ -996,14 +996,19 @@ export function serializeBandsToApoText(bands: readonly PeqBandLike[], preGainDb
     const q = Math.max(PEQ_LIMITS.Q_MIN, Math.min(PEQ_LIMITS.Q_MAX, band.q));
     const isActive = band.enabled !== false && band.filter_type !== 'Off';
 
+    const isPassFilter = band.filter_type === 'LowPass' || band.filter_type === 'HighPass';
     if (isActive) {
       activeSeq += 1;
       lines.push(
-        `Filter ${activeSeq}: ON ${code} Fc ${freq} Hz Gain ${gain.toFixed(1)} dB Q ${q.toFixed(2)}`,
+        isPassFilter
+          ? `Filter ${activeSeq}: ON ${code} Fc ${freq} Hz Q ${q.toFixed(3)}`
+          : `Filter ${activeSeq}: ON ${code} Fc ${freq} Hz Gain ${gain.toFixed(1)} dB Q ${q.toFixed(3)}`,
       );
     } else {
       lines.push(
-        `# Bypassed Band ${idx + 1}: OFF ${code} Fc ${freq} Hz Gain ${gain.toFixed(1)} dB Q ${q.toFixed(2)}`,
+        isPassFilter
+          ? `# Bypassed Band ${idx + 1}: OFF ${code} Fc ${freq} Hz Q ${q.toFixed(3)}`
+          : `# Bypassed Band ${idx + 1}: OFF ${code} Fc ${freq} Hz Gain ${gain.toFixed(1)} dB Q ${q.toFixed(3)}`,
       );
     }
   }

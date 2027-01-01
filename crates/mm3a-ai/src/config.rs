@@ -946,22 +946,17 @@ pub fn is_loopback_base_url(trimmed_url: &str) -> bool {
     host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1"
 }
 
-/// 强制要求携带真实 API Key 的非本机回环端点必须使用 `https://`，防止明文 HTTP 泄漏密钥。
+/// 校验远端 AI 服务端传输地址安全性：
+/// - 允许显式配置 `http://` 与 `https://`（兼容本机、局域网自建网关与自定义 HTTP 中转）；
+/// - 严格拦截非 `http`/`https` 协议（`ftp://`/`file://` 等）、内嵌 userinfo（`@`）及查询参数拼接 API Key。
 pub fn validate_remote_transport_security(
     trimmed_url: &str,
-    has_api_key: bool,
+    _has_api_key: bool,
 ) -> Result<(), AiError> {
-    if !has_api_key || trimmed_url.is_empty() {
+    if trimmed_url.is_empty() {
         return Ok(());
     }
-    let lower = trimmed_url.to_ascii_lowercase();
-    if lower.starts_with("http://") && !is_loopback_base_url(trimmed_url) {
-        return Err(AiError::InvalidConfig {
-            field: "base_url",
-            reason: "携带 API 密钥访问非本机服务时必须使用 https:// 加密连接，禁止通过明文 http:// 发送密钥".to_owned(),
-        });
-    }
-    Ok(())
+    validate_base_url(trimmed_url)
 }
 
 pub(crate) fn validate_model_id(model: &str) -> Result<(), AiError> {

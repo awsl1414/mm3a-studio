@@ -42,6 +42,7 @@ const VENDOR_LO: u8 = (GAIA_VENDOR_ID & 0xFF) as u8;
 
 /// 各 `BLE GAIA` Feature 下的操作码常量集合（F0/F5/F14/F16/F23/F24/F30/F31）。
 pub mod gaia_ops {
+    pub const F0_GET_API_FEATURES: u8 = 0x01;
     pub const F0_GET_DEVICE_NAME: u8 = 0x04;
     pub const F0_GET_FIRMWARE_VERSION: u8 = 0x05;
 

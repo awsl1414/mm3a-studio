@@ -60,6 +60,7 @@ impl DaemonClient {
         };
         #[cfg(windows)]
         let boxed: Box<dyn AsyncDuplexStream> = {
+            tokio::task::yield_now().await;
             let name = endpoint_path.to_string_lossy().to_string();
             let stream = tokio::net::windows::named_pipe::ClientOptions::new().open(&name)?;
             Box::new(stream)

@@ -7,9 +7,10 @@
 //! 3. 收到系统唤醒（`DidWake`）后严格等待 `wake_settle_ms`（默认 `1_000 ms`）让 USB 控制器与蓝牙栈重新枚举，
 //!    随后激活新代际并触发设备重连与双窗口快照刷新；
 //! 4. 跨平台原生监听策略：
-//!    - Linux：`org.freedesktop.login1.Manager::PrepareForSleep`（优先 `gdbus monitor`，回退 `dbus-monitor`）；
-//!    - macOS：系统电源日志流（`log stream` 过滤 `com.apple.iokit.powermanagement`）；
-//!    - Windows：PowerShell `.NET SystemEvents.PowerModeChanged`；
+//!    - Linux：`org.freedesktop.login1.Manager::PrepareForSleep`（优先 `gdbus monitor`，回退 `dbus-monitor`，退出时强制 `kill + wait` 杜绝孤儿进程）；
+//!    - macOS：`mm3a-macos-glass` 原生 `NSWorkspace.sharedWorkspace().notificationCenter()` 订阅
+//!      `NSWorkspaceWillSleepNotification` / `NSWorkspaceDidWakeNotification`（0 子进程、0.0% 闲置 CPU、退出时完整 `removeObserver:`）；
+//!    - Windows：PowerShell `.NET SystemEvents.PowerModeChanged`（退出时强制 `kill + wait` 杜绝孤儿进程）；
 //!    - 全平台兜底：单调时钟与挂钟漂移检测（`>= 15 s` 跳变自动合成休眠/唤醒恢复，保障受限容器/桌面环境不漏事件）。
 
 use std::future::Future;
@@ -46,7 +47,7 @@ pub enum PowerEventKind {
 #[serde(rename_all = "snake_case")]
 pub enum PowerEventSource {
     LinuxLogindDbus,
-    MacOsPowerLog,
+    MacOsWorkspace,
     WindowsPowerEvents,
     MobileAppLifecycle,
     WallClockJumpFallback,
@@ -344,30 +345,21 @@ impl LinuxDbusLineParser {
     }
 }
 
-/// 解析 macOS `log stream` / `pmset` 电源状态切换日志行。
-#[cfg(any(target_os = "macos", test))]
-pub fn parse_macos_power_line(line: &str) -> Option<PowerEvent> {
-    let lower = line.to_ascii_lowercase();
-    if lower.contains("entering sleep state")
-        || lower.contains("clamshell sleep")
-        || lower.contains("software sleep")
-        || lower.contains("system will sleep")
-    {
-        return Some(PowerEvent {
+/// 将 macOS 原生 `NSWorkspace` 休眠 / 唤醒通知映射为统一 [`PowerEvent`]。
+#[cfg(target_os = "macos")]
+pub(crate) fn map_macos_workspace_power_event(
+    event: mm3a_macos_glass::MacOsPowerEvent,
+) -> PowerEvent {
+    match event {
+        mm3a_macos_glass::MacOsPowerEvent::WillSleep => PowerEvent {
             kind: PowerEventKind::WillSleep,
-            source: PowerEventSource::MacOsPowerLog,
-        });
-    }
-    if lower.contains("wake from")
-        || lower.contains("darkwake to fullwake")
-        || lower.contains("system did wake")
-    {
-        return Some(PowerEvent {
+            source: PowerEventSource::MacOsWorkspace,
+        },
+        mm3a_macos_glass::MacOsPowerEvent::DidWake => PowerEvent {
             kind: PowerEventKind::DidWake,
-            source: PowerEventSource::MacOsPowerLog,
-        });
+            source: PowerEventSource::MacOsWorkspace,
+        },
     }
-    None
 }
 
 /// 解析 Windows `SystemEvents.PowerModeChanged` 输出行。
@@ -397,7 +389,7 @@ pub const fn platform_power_backend_name() -> &'static str {
     }
     #[cfg(target_os = "macos")]
     {
-        "macos_power_log+wallclock"
+        "macos_nsworkspace+wallclock"
     }
     #[cfg(target_os = "windows")]
     {
@@ -411,9 +403,16 @@ pub const fn platform_power_backend_name() -> &'static str {
 
 #[cfg(desktop)]
 pub mod desktop {
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     use std::io::{BufRead, BufReader};
+    #[cfg(any(target_os = "linux", target_os = "windows", test))]
+    use std::process::Child;
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     use std::process::{Command, Stdio};
     use std::sync::Arc;
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos", test))]
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant, SystemTime};
 
     use tauri::{AppHandle, Emitter, Manager};
@@ -426,24 +425,119 @@ pub mod desktop {
     use crate::commands::broadcast_snapshot;
     use crate::state::{SnapshotNotifier, StudioState};
 
-    /// 在独立后台线程启动平台原生电源事件监听（零 `unsafe`，命令缺失时优雅退回墙钟跳变兜底）。
-    fn spawn_native_os_power_reader(tx: mpsc::UnboundedSender<PowerEvent>) {
+    /// 受管外部电源监控子进程槽位（用于 Linux `gdbus`/`dbus-monitor` 与 Windows `powershell`）：
+    /// 任何退出、通道关闭或 `Drop` 路径均强制执行 `kill() + wait()`，防止阻塞在 `read()` 的子进程泄漏为孤儿。
+    #[cfg(any(target_os = "linux", target_os = "windows", test))]
+    #[derive(Default)]
+    pub(crate) struct ManagedChildProcess {
+        child: Mutex<Option<Child>>,
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "windows", test))]
+    impl ManagedChildProcess {
+        pub(crate) fn install(&self, child: Child) {
+            let prev = self
+                .child
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .replace(child);
+            if let Some(mut stale) = prev {
+                let _ = stale.kill();
+                let _ = stale.wait();
+            }
+        }
+
+        pub(crate) fn kill_and_wait(&self) {
+            let taken = self
+                .child
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            if let Some(mut child) = taken {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+
+        #[cfg(test)]
+        pub(crate) fn is_tracking_child(&self) -> bool {
+            self.child
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_some()
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "windows", test))]
+    impl Drop for ManagedChildProcess {
+        fn drop(&mut self) {
+            self.kill_and_wait();
+        }
+    }
+
+    /// 桌面端电源监听生命周期守卫：
+    /// 托管在 Tauri `App` 状态中，应用退出（`ExitRequested` / `Exit`）或 `Drop` 时自动停止监听，
+    /// macOS 侧完整调用 `removeObserver:`，Linux/Windows 侧强制 `kill + wait` 子进程，零泄漏。
+    pub struct DesktopPowerMonitorGuard {
+        shutdown: Arc<AtomicBool>,
+        coordinator: Arc<PowerLifecycleCoordinator>,
+        #[cfg(target_os = "macos")]
+        macos_observer: Mutex<Option<mm3a_macos_glass::MacOsPowerObserver>>,
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        managed_child: Arc<ManagedChildProcess>,
+    }
+
+    impl DesktopPowerMonitorGuard {
+        /// 幂等停止原生电源监听与兜底检测任务。
+        pub fn stop(&self) {
+            self.shutdown.store(true, Ordering::Release);
+            self.coordinator.set_monitoring_active(false);
+            #[cfg(target_os = "macos")]
+            if let Some(observer) = self
+                .macos_observer
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+            {
+                observer.stop();
+            }
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
+            self.managed_child.kill_and_wait();
+        }
+    }
+
+    impl Drop for DesktopPowerMonitorGuard {
+        fn drop(&mut self) {
+            self.stop();
+        }
+    }
+
+    /// 在独立后台线程启动 Linux / Windows 原生电源事件子进程监听（退出时强制 `kill + wait` 零孤儿）。
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    fn spawn_native_os_power_reader(
+        tx: mpsc::UnboundedSender<PowerEvent>,
+        shutdown: Arc<AtomicBool>,
+        managed_child: Arc<ManagedChildProcess>,
+    ) {
         let _ = std::thread::Builder::new()
             .name("mm3a-power-monitor".to_owned())
             .spawn(move || {
                 #[cfg(target_os = "linux")]
-                run_linux_reader(&tx);
-
-                #[cfg(target_os = "macos")]
-                run_macos_reader(&tx);
+                run_linux_reader(&tx, &shutdown, &managed_child);
 
                 #[cfg(target_os = "windows")]
-                run_windows_reader(&tx);
+                run_windows_reader(&tx, &shutdown, &managed_child);
+
+                managed_child.kill_and_wait();
             });
     }
 
     #[cfg(target_os = "linux")]
-    fn run_linux_reader(tx: &mpsc::UnboundedSender<PowerEvent>) {
+    fn run_linux_reader(
+        tx: &mpsc::UnboundedSender<PowerEvent>,
+        shutdown: &AtomicBool,
+        managed_child: &ManagedChildProcess,
+    ) {
         use super::LinuxDbusLineParser;
 
         let attempts: [(&str, &[&str]); 2] = [
@@ -468,6 +562,9 @@ pub mod desktop {
         ];
 
         for (bin, args) in attempts {
+            if shutdown.load(Ordering::Acquire) {
+                return;
+            }
             let Ok(mut child) = Command::new(bin)
                 .args(args)
                 .stdout(Stdio::piped())
@@ -478,70 +575,50 @@ pub mod desktop {
             };
             let Some(stdout) = child.stdout.take() else {
                 let _ = child.kill();
+                let _ = child.wait();
                 continue;
             };
+            managed_child.install(child);
+            if shutdown.load(Ordering::Acquire) {
+                managed_child.kill_and_wait();
+                return;
+            }
             let mut parser = LinuxDbusLineParser::default();
             let reader = BufReader::new(stdout);
             for line_res in reader.lines() {
+                if shutdown.load(Ordering::Acquire) {
+                    managed_child.kill_and_wait();
+                    return;
+                }
                 let Ok(line) = line_res else {
                     break;
                 };
                 if let Some(evt) = parser.feed_line(&line)
                     && tx.send(evt).is_err()
                 {
-                    let _ = child.kill();
+                    managed_child.kill_and_wait();
                     return;
                 }
             }
-            let _ = child.wait();
+            managed_child.kill_and_wait();
         }
-    }
-
-    #[cfg(target_os = "macos")]
-    fn run_macos_reader(tx: &mpsc::UnboundedSender<PowerEvent>) {
-        use super::parse_macos_power_line;
-
-        let Ok(mut child) = Command::new("log")
-            .args([
-                "stream",
-                "--style",
-                "compact",
-                "--predicate",
-                "subsystem == \"com.apple.iokit.powermanagement\" OR eventMessage CONTAINS \"Entering Sleep\" OR eventMessage CONTAINS \"Wake from\"",
-            ])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-        else {
-            return;
-        };
-        let Some(stdout) = child.stdout.take() else {
-            let _ = child.kill();
-            return;
-        };
-        let reader = BufReader::new(stdout);
-        for line_res in reader.lines() {
-            let Ok(line) = line_res else {
-                break;
-            };
-            if let Some(evt) = parse_macos_power_line(&line)
-                && tx.send(evt).is_err()
-            {
-                let _ = child.kill();
-                return;
-            }
-        }
-        let _ = child.wait();
     }
 
     #[cfg(target_os = "windows")]
-    fn run_windows_reader(tx: &mpsc::UnboundedSender<PowerEvent>) {
+    fn run_windows_reader(
+        tx: &mpsc::UnboundedSender<PowerEvent>,
+        shutdown: &AtomicBool,
+        managed_child: &ManagedChildProcess,
+    ) {
         use std::os::windows::process::CommandExt;
 
         use super::parse_windows_power_line;
 
+        if shutdown.load(Ordering::Acquire) {
+            return;
+        }
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let script = r#"
+        let script = r"
 Add-Type -AssemblyName System.Windows.Forms
 $handler = [Microsoft.Win32.PowerModeChangedEventHandler]{
   param($s, $e)
@@ -550,7 +627,7 @@ $handler = [Microsoft.Win32.PowerModeChangedEventHandler]{
 }
 [Microsoft.Win32.SystemEvents]::add_PowerModeChanged($handler)
 [System.Windows.Forms.Application]::Run()
-"#;
+";
         let Ok(mut child) = Command::new("powershell")
             .args(["-NoProfile", "-NonInteractive", "-Command", script])
             .creation_flags(CREATE_NO_WINDOW)
@@ -562,36 +639,37 @@ $handler = [Microsoft.Win32.PowerModeChangedEventHandler]{
         };
         let Some(stdout) = child.stdout.take() else {
             let _ = child.kill();
+            let _ = child.wait();
             return;
         };
+        managed_child.install(child);
+        if shutdown.load(Ordering::Acquire) {
+            managed_child.kill_and_wait();
+            return;
+        }
         let reader = BufReader::new(stdout);
         for line_res in reader.lines() {
+            if shutdown.load(Ordering::Acquire) {
+                managed_child.kill_and_wait();
+                return;
+            }
             let Ok(line) = line_res else {
                 break;
             };
             if let Some(evt) = parse_windows_power_line(&line)
                 && tx.send(evt).is_err()
             {
-                let _ = child.kill();
+                managed_child.kill_and_wait();
                 return;
             }
         }
-        let _ = child.wait();
+        managed_child.kill_and_wait();
     }
 
-    /// 启动桌面端休眠/唤醒监听与 `1000 ms` `ActivationFence` 恢复调度循环。
-    pub fn spawn_desktop_power_monitor(
-        app_handle: AppHandle,
-        coordinator: Arc<PowerLifecycleCoordinator>,
+    fn spawn_wall_clock_fallback_task(
+        fallback_tx: mpsc::UnboundedSender<PowerEvent>,
+        shutdown: Arc<AtomicBool>,
     ) {
-        coordinator.set_monitoring_active(true);
-        let (tx, mut rx) = mpsc::unbounded_channel::<PowerEvent>();
-
-        // 1. OS 原生电源事件监听线程
-        spawn_native_os_power_reader(tx.clone());
-
-        // 2. 全平台通用挂钟跳变兜底任务（防止受限环境丢失休眠唤醒信号）
-        let fallback_tx = tx;
         tauri::async_runtime::spawn(async move {
             let threshold = Duration::from_secs(DEFAULT_WALL_CLOCK_JUMP_THRESHOLD_SEC);
             let mut prev_mono = Instant::now();
@@ -601,6 +679,9 @@ $handler = [Microsoft.Win32.PowerModeChangedEventHandler]{
 
             loop {
                 ticker.tick().await;
+                if shutdown.load(Ordering::Acquire) || fallback_tx.is_closed() {
+                    break;
+                }
                 let now_mono = Instant::now();
                 let now_wall = SystemTime::now();
                 if super::detect_wall_clock_sleep_jump(
@@ -619,10 +700,19 @@ $handler = [Microsoft.Win32.PowerModeChangedEventHandler]{
                 prev_wall = now_wall;
             }
         });
+    }
 
-        // 3. 异步消费电源事件并执行 1000 ms 稳定恢复与快照广播
+    fn spawn_power_event_consumer_task(
+        app_handle: AppHandle,
+        coordinator: Arc<PowerLifecycleCoordinator>,
+        mut rx: mpsc::UnboundedReceiver<PowerEvent>,
+        shutdown: Arc<AtomicBool>,
+    ) {
         tauri::async_runtime::spawn(async move {
             while let Some(evt) = rx.recv().await {
+                if shutdown.load(Ordering::Acquire) {
+                    break;
+                }
                 match evt.kind {
                     PowerEventKind::WillSleep => {
                         let status = coordinator.handle_sleep(evt.source);
@@ -672,6 +762,61 @@ $handler = [Microsoft.Win32.PowerModeChangedEventHandler]{
                 }
             }
         });
+    }
+
+    /// 启动桌面端休眠/唤醒监听与 `1000 ms` `ActivationFence` 恢复调度循环。
+    ///
+    /// 返回 [`DesktopPowerMonitorGuard`] 交由 Tauri 宿主托管，退出时显式注销原生监听并回收全部子进程。
+    pub fn spawn_desktop_power_monitor(
+        app_handle: AppHandle,
+        coordinator: Arc<PowerLifecycleCoordinator>,
+    ) -> DesktopPowerMonitorGuard {
+        coordinator.set_monitoring_active(true);
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::unbounded_channel::<PowerEvent>();
+
+        // 1. OS 原生电源事件监听（macOS 走零子进程 NSWorkspace 通知中心；Linux/Windows 走受管子进程）
+        #[cfg(target_os = "macos")]
+        let macos_observer = {
+            let native_tx = tx.clone();
+            let shutdown_cb = Arc::clone(&shutdown);
+            mm3a_macos_glass::register_power_observer(move |event| {
+                if !shutdown_cb.load(Ordering::Acquire) {
+                    let _ = native_tx.send(super::map_macos_workspace_power_event(event));
+                }
+            })
+        };
+
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        let managed_child = {
+            let child_slot = Arc::new(ManagedChildProcess::default());
+            spawn_native_os_power_reader(
+                tx.clone(),
+                Arc::clone(&shutdown),
+                Arc::clone(&child_slot),
+            );
+            child_slot
+        };
+
+        // 2. 全平台通用挂钟跳变兜底任务（防止受限环境丢失休眠唤醒信号）
+        spawn_wall_clock_fallback_task(tx, Arc::clone(&shutdown));
+
+        // 3. 异步消费电源事件并执行 1000 ms 稳定恢复与快照广播
+        spawn_power_event_consumer_task(
+            app_handle,
+            Arc::clone(&coordinator),
+            rx,
+            Arc::clone(&shutdown),
+        );
+
+        DesktopPowerMonitorGuard {
+            shutdown,
+            coordinator,
+            #[cfg(target_os = "macos")]
+            macos_observer: Mutex::new(Some(macos_observer)),
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
+            managed_child,
+        }
     }
 }
 
@@ -951,21 +1096,6 @@ mod tests {
         );
 
         assert_eq!(
-            parse_macos_power_line("2026-12-29 Entering Sleep state due to Clamshell Sleep"),
-            Some(PowerEvent {
-                kind: PowerEventKind::WillSleep,
-                source: PowerEventSource::MacOsPowerLog,
-            })
-        );
-        assert_eq!(
-            parse_macos_power_line("2026-12-29 Wake from Deep Idle [CDNVA]"),
-            Some(PowerEvent {
-                kind: PowerEventKind::DidWake,
-                source: PowerEventSource::MacOsPowerLog,
-            })
-        );
-
-        assert_eq!(
             parse_windows_power_line("SUSPEND"),
             Some(PowerEvent {
                 kind: PowerEventKind::WillSleep,
@@ -1000,5 +1130,69 @@ mod tests {
             wall_t1_sleep,
             Duration::from_secs(15)
         ));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_nsworkspace_power_mapping_and_observer_lifecycle_are_clean() {
+        assert_eq!(platform_power_backend_name(), "macos_nsworkspace+wallclock");
+        assert_eq!(
+            map_macos_workspace_power_event(mm3a_macos_glass::MacOsPowerEvent::WillSleep),
+            PowerEvent {
+                kind: PowerEventKind::WillSleep,
+                source: PowerEventSource::MacOsWorkspace,
+            }
+        );
+        assert_eq!(
+            map_macos_workspace_power_event(mm3a_macos_glass::MacOsPowerEvent::DidWake),
+            PowerEvent {
+                kind: PowerEventKind::DidWake,
+                source: PowerEventSource::MacOsWorkspace,
+            }
+        );
+
+        let observer = mm3a_macos_glass::register_power_observer(|_| {});
+        assert!(observer.is_active());
+        observer.stop();
+        assert!(!observer.is_active());
+        // 幂等二次停止不得触发重复注销或异常。
+        observer.stop();
+    }
+
+    #[cfg(all(unix, desktop))]
+    #[test]
+    fn managed_child_process_kills_and_reaps_child_on_stop_without_orphan_leak() {
+        use std::process::{Command, Stdio};
+
+        let managed = desktop::ManagedChildProcess::default();
+        let child = Command::new("/bin/sleep")
+            .arg("30")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn /bin/sleep for orphan-guard regression");
+        let pid = child.id();
+        managed.install(child);
+        assert!(managed.is_tracking_child());
+
+        let started = Instant::now();
+        managed.kill_and_wait();
+        assert!(!managed.is_tracking_child());
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "kill_and_wait 必须在秒级内终止并回收子进程"
+        );
+
+        // 确认进程已彻底退出且不存在僵尸/孤儿残留（`kill -0` 返回非零退出码）。
+        let alive = Command::new("/bin/kill")
+            .args(["-0", &pid.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .expect("check child pid liveness");
+        assert!(
+            !alive.success(),
+            "托管子进程 pid={pid} 在 kill_and_wait 后不得继续存活"
+        );
     }
 }

@@ -4,7 +4,14 @@ import { onMount } from 'svelte';
 import { automationStore, deviceStore } from '../lib/stores';
 import { useViewI18n } from '../lib/view-active-context';
 import StudioSwitch from './StudioSwitch.svelte';
-import { DisclosureSection, PageContainer, SectionCard, SettingRow, StatusBanner } from './ui';
+import {
+  DisclosureSection,
+  InfoTip,
+  PageContainer,
+  SectionCard,
+  SettingRow,
+  StatusBanner,
+} from './ui';
 
 const COPY_FEEDBACK_DURATION_MS = 1_600;
 
@@ -201,6 +208,9 @@ async function handleSimulateForeground(): Promise<void> {
     >
       {#snippet icon()}
         <AppWindow class="mt-0.5 h-4 w-4 text-accent-cyan" />
+      {/snippet}
+      {#snippet titleBadge()}
+        <InfoTip text={m.automation.scenes.backgroundHint} title={m.automation.scenes.title} />
       {/snippet}
 
       {#if runtimeStatus.foregroundMonitorMode === 'wayland_limited'}

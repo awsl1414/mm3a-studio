@@ -3,12 +3,14 @@ import {
   ArrowLeftRight,
   AudioLines,
   Plus,
+  RefreshCw,
   Settings2,
   ShieldAlert,
   SlidersHorizontal,
   Volume2,
   VolumeX,
   Waves,
+  WifiOff,
 } from '@lucide/svelte';
 import type { Component } from 'svelte';
 import {
@@ -147,6 +149,7 @@ let consoleState = $derived.by(
       showStockFlashGuard: deviceStore.showStockFlashGuard,
       isV2LiteUacVolumeOnly: deviceStore.isV2LiteUacVolumeOnly,
       displayedInputSource: deviceStore.displayedInputSource,
+      inputSwitchBusy: deviceStore.inputSwitchBusy,
       activeInputShortLabel: deviceStore.activeInputMeta.shortLabel,
       displayedVolume: deviceStore.displayedVolume,
       masterVolumeMax: snap.masterVolumeMax,
@@ -221,6 +224,31 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
 
   {#if consoleState.hydrated && !consoleState.isOnline && !__MM3A_MOBILE_BUILD__ && linuxUsbDenied && LazyLinuxUsbAuthCard}
     <LazyLinuxUsbAuthCard variant="inline" onRetry={() => void deviceStore.refreshSnapshot()} />
+  {:else if isMobileFormFactor && consoleState.hydrated && !consoleState.isOnline}
+    <div
+      data-testid="console-mobile-offline-guide"
+      class="flex items-center justify-between gap-2.5 rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border)] bg-studio-panel px-3.5 py-2.5 text-xs shadow-[var(--studio-card-shadow)]"
+    >
+      <div class="flex min-w-0 items-center gap-2">
+        <WifiOff class="h-4 w-4 shrink-0 text-studio-subtle" aria-hidden="true" />
+        <div class="min-w-0">
+          <p class="font-semibold text-studio-ink">{m.console.offlineGuide.mobileOfflineTitle}</p>
+          <p class="truncate text-[11px] text-studio-muted">
+            {resolvedPlatform.supportsUsbHid
+              ? m.common.firmwareBadge.offlineSummary
+              : m.common.firmwareBadge.offlineSummaryBleOnly}
+          </p>
+        </div>
+      </div>
+      <button
+        type="button"
+        onclick={() => void deviceStore.refreshSnapshot()}
+        class="studio-btn-secondary studio-focus-ring inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3 text-xs font-medium text-studio-ink"
+      >
+        <RefreshCw class="h-3.5 w-3.5 text-accent-cyan" aria-hidden="true" />
+        <span>{m.console.offlineGuide.mobileOfflineRetry}</span>
+      </button>
+    </div>
   {/if}
 
   <SectionCard headingLevel="h2" title={m.console.inputMatrix.title}>
@@ -234,8 +262,19 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
 
     {#snippet headerRight()}
       {#if consoleState.isOnline}
-        <span class="rounded-full bg-studio-surface px-2.5 py-1 font-mono text-[11px] font-medium whitespace-nowrap text-studio-muted">
-          {m.console.inputMatrix.currentBadge(consoleState.activeInputShortLabel, activeInputCopy.ledName)}
+        <span
+          aria-busy={consoleState.inputSwitchBusy}
+          class="inline-flex items-center gap-1.5 rounded-full bg-studio-surface px-2.5 py-1 font-mono text-[11px] font-medium whitespace-nowrap text-studio-muted"
+        >
+          {#if consoleState.inputSwitchBusy}
+            <span
+              class="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-accent-amber"
+              aria-hidden="true"
+            ></span>
+          {/if}
+          <span>
+            {m.console.inputMatrix.currentBadge(consoleState.activeInputShortLabel, activeInputCopy.ledName)}
+          </span>
         </span>
       {/if}
     {/snippet}
@@ -245,7 +284,9 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
       value={consoleState.isOnline ? consoleState.displayedInputSource : null}
       disabled={!consoleState.canSwitchInput}
       accent="amber"
-      columnsClass={isMobileFormFactor ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-5'}
+      columnsClass={isMobileFormFactor
+        ? 'grid-cols-2 [&>button:last-of-type:nth-of-type(odd)]:col-span-2'
+        : 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-5'}
       cardClass={isMobileFormFactor
         ? 'min-h-[60px] items-start p-3.5 text-left'
         : 'items-start p-3 text-left'}
@@ -434,12 +475,18 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
               {formattedVolumeDeltaNotice}
             </span>
           {:else if consoleState.canControlMasterVolume}
-            <span
-              title={m.common.persistence.temporaryOnlyTooltip}
-              class="inline-flex shrink-0 items-center rounded-full border border-accent-cyan/35 bg-accent-cyan/10 px-2.5 py-0.5 text-[10px] font-medium text-accent-cyan"
-            >
-              {m.common.persistence.temporaryOnlyBadge}
-            </span>
+            <div class="inline-flex shrink-0 items-center gap-1">
+              <span
+                title={m.console.gainAndImage.relativeTempOnlyHint}
+                class="inline-flex shrink-0 items-center rounded-full border border-accent-cyan/35 bg-accent-cyan/10 px-2.5 py-0.5 text-[10px] font-medium text-accent-cyan"
+              >
+                {m.common.persistence.temporaryOnlyBadge}
+              </span>
+              <InfoTip
+                text={m.console.gainAndImage.relativeTempOnlyHint}
+                title={m.common.persistence.temporaryOnlyBadge}
+              />
+            </div>
           {/if}
         </div>
 
@@ -487,8 +534,8 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
                 aria-pressed={consoleState.canControlMasterVolume &&
                   consoleState.displayedVolume === target.step}
                 onclick={() => void deviceStore.commitMasterVolume(target.step)}
-                class={`studio-btn-glass studio-focus-ring studio-disabled-surface inline-flex items-center justify-center rounded-full border font-mono text-xs font-semibold tabular-nums ${
-                  isMobileFormFactor ? 'min-h-11' : 'min-h-8'
+                class={`studio-btn-glass studio-focus-ring studio-disabled-surface inline-flex items-center justify-center rounded-full border px-1.5 font-mono font-semibold whitespace-nowrap tabular-nums ${
+                  isMobileFormFactor ? 'min-h-11 text-[11px]' : 'min-h-8 text-xs'
                 } ${
                   consoleState.canControlMasterVolume && consoleState.displayedVolume === target.step
                     ? 'border-accent-amber/60 bg-accent-amber/15 text-accent-amber'

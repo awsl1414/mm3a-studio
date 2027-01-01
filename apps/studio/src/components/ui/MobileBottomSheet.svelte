@@ -27,6 +27,7 @@ interface Props {
   closeAriaLabel?: string;
   dragHandleAriaLabel?: string;
   testId?: string;
+  heightClass?: string;
   icon?: Snippet;
   children: Snippet;
   footer?: Snippet;
@@ -51,6 +52,7 @@ let {
   closeAriaLabel,
   dragHandleAriaLabel,
   testId = 'mobile-bottom-sheet',
+  heightClass,
   icon,
   children,
   footer,
@@ -265,6 +267,7 @@ function finishDragGesture(event: PointerEvent, cancelled: boolean): void {
 }
 </script>
 
+{#if open}
 <Dialog.Root {open} onOpenChange={handleOpenChange}>
   <Dialog.Portal>
     <Dialog.Overlay
@@ -284,6 +287,7 @@ function finishDragGesture(event: PointerEvent, cancelled: boolean): void {
       style={dragOffsetY !== 0 ? `transform: translate3d(0, ${dragOffsetY}px, 0);` : undefined}
       class={[
         'mobile-sheet-panel fixed inset-x-0 bottom-0 z-50 flex max-h-[90dvh] w-full flex-col overflow-hidden rounded-t-[var(--studio-radius-sheet)] border bg-studio-panel text-studio-ink shadow-2xl outline-none',
+        heightClass,
         'sm:inset-0 sm:m-auto sm:h-fit sm:max-h-[85dvh] sm:w-[calc(100vw-2rem)] sm:rounded-[var(--studio-radius-card)]',
         TABLET_MAX_WIDTH_CLASSES[maxWidth],
         TONE_CLASSES[tone],
@@ -362,6 +366,7 @@ function finishDragGesture(event: PointerEvent, cancelled: boolean): void {
     </Dialog.Content>
   </Dialog.Portal>
 </Dialog.Root>
+{/if}
 
 <style>
   @keyframes mobile-sheet-enter {

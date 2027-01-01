@@ -198,7 +198,7 @@ const actions = createMobilePeqActions(
     onApplyBandCountTemplate: (c, next) =>
       props.onApplyBandCountTemplate
         ? props.onApplyBandCountTemplate(c, next)
-        : eqWorkbenchStore.loadExternalPreset(next, 0, copy.templateBandsText(c)),
+        : eqWorkbenchStore.loadExternalPreset(next, 0, null),
     onPreGainChange: (db, h) =>
       props.onPreGainChange ? props.onPreGainChange(db, h) : eqWorkbenchStore.setPreGain(db, h),
     onToggleAb: () =>
@@ -292,26 +292,41 @@ function getCuratedPresetName(presetId: string): string {
                 {eqWorkbenchStore.previewSourceMeta.author}
               </p>
             {/if}
+            <p class="mt-0.5 text-[10.5px] leading-snug text-studio-muted">
+              {i18nStore.m.eq.workbench.previewOnlyHint}
+            </p>
           </div>
         </div>
-        <button
-          type="button"
-          aria-label={i18nStore.m.eq.workbench.clearPreviewSource}
-          title={i18nStore.m.eq.workbench.clearPreviewSource}
-          onclick={() => eqWorkbenchStore.clearPreviewSource()}
-          class="studio-focus-ring inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-accent-cyan hover:bg-accent-cyan/20"
-        >
-          <X class="h-3.5 w-3.5" aria-hidden="true" />
-        </button>
+        <div class="flex shrink-0 items-center gap-1">
+          {#if resolvedCanEdit}
+            <button
+              type="button"
+              disabled={writing}
+              onclick={() => void actions.writeToDevice()}
+              class="studio-focus-ring inline-flex min-h-[28px] items-center rounded-full bg-accent-amber px-2.5 text-[10.5px] font-semibold text-studio-on-accent"
+            >
+              {copy.writeLabel}
+            </button>
+          {/if}
+          <button
+            type="button"
+            aria-label={i18nStore.m.eq.workbench.clearPreviewSource}
+            title={i18nStore.m.eq.workbench.clearPreviewSource}
+            onclick={() => eqWorkbenchStore.clearPreviewSource()}
+            class="studio-focus-ring inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-accent-cyan hover:bg-accent-cyan/20"
+          >
+            <X class="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        </div>
       </div>
     {/if}
 
-    <!-- 吸顶频响画布槽（旗舰屏 220–240px，360px 底线 210px） -->
+    <!-- 吸顶频响画布槽（外层不透明底遮罩彻底防止滚屏时下方胶囊从顶部圆角漏出残影） -->
     <div
       data-testid="mobile-peq-chart-sticky"
-      class="mobile-peq-chart-sticky sticky top-0 z-20 overflow-hidden rounded-[var(--studio-radius-card)] border border-[var(--studio-card-border)] bg-studio-panel/95 shadow-[var(--studio-card-shadow)] backdrop-blur-md"
+      class="mobile-peq-chart-sticky sticky top-0 z-20 -mx-1 bg-studio-bg px-1 pt-0.5 pb-1"
     >
-      <div class="mobile-peq-chart-frame flex w-full flex-col">
+      <div class="mobile-peq-chart-frame flex w-full flex-col overflow-hidden rounded-[var(--studio-radius-card)] border border-[var(--studio-card-border)] bg-studio-panel shadow-[var(--studio-card-shadow)]">
         {#if props.chart}
           {@render props.chart()}
         {:else}
@@ -707,6 +722,7 @@ function getCuratedPresetName(presetId: string): string {
   onOpenChange={(next) => (toolsSheetOpen = next)}
   title={copy.toolsSheetTitle}
   maxWidth="lg"
+  heightClass="h-[78dvh]"
   testId="mobile-peq-tools-sheet"
 >
   {#snippet icon()}
@@ -804,6 +820,7 @@ function getCuratedPresetName(presetId: string): string {
         context={aiAcousticContext}
         currentBands={resolvedBands}
         defaultExpanded={true}
+        hideCollapseToggle={true}
         onLoadPreview={actions.loadAiPreview}
         onOpenSettings={() => {
           toolsSheetOpen = false;
@@ -943,32 +960,24 @@ function getCuratedPresetName(presetId: string): string {
   }
 
   .mobile-peq-chart-frame {
-    height: 210px;
-    min-height: 210px;
-    max-height: 210px;
+    --mobile-eq-plot-height: 170px;
   }
 
   @container mobile-peq-workbench (min-width: 375px) {
     .mobile-peq-chart-frame {
-      height: 224px;
-      min-height: 220px;
-      max-height: 228px;
+      --mobile-eq-plot-height: 178px;
     }
   }
 
   @container mobile-peq-workbench (min-width: 416px) {
     .mobile-peq-chart-frame {
-      height: 240px;
-      min-height: 236px;
-      max-height: 244px;
+      --mobile-eq-plot-height: 186px;
     }
   }
 
   @container mobile-peq-workbench (min-width: 640px) {
     .mobile-peq-chart-frame {
-      height: 262px;
-      min-height: 256px;
-      max-height: 268px;
+      --mobile-eq-plot-height: 204px;
     }
 
     .mobile-peq-editor-grid {

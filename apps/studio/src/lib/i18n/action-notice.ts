@@ -66,10 +66,14 @@ export function formatActionNotice(notice: ActionNotice, m: Messages): string {
       return n.i2cRegisterWritten(notice.busAddress, notice.regHex);
     case 'debug_ram_snapshot_captured':
       return n.debugRamSnapshotCaptured;
+    case 'debug_agent_armed_changed':
+      return notice.armed ? n.debugAgentArmed : n.debugAgentDisarmed;
     case 'boot_default_input_changed':
       return n.bootDefaultInputChanged(
         notice.source ? m.common.inputs[notice.source].label : n.followLastSource,
       );
+    case 'usb_keepalive_changed':
+      return notice.enabled ? n.usbKeepaliveEnabled : n.usbKeepaliveDisabled;
     case 'automation_saved':
       return n.automationSaved;
     case 'hotkey_triggered':

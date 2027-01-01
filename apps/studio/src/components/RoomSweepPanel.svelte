@@ -1,6 +1,7 @@
 <script lang="ts">
-import { AlertTriangle, Mic, Square } from '@lucide/svelte';
+import { AlertTriangle, Info, Mic, Square, Volume2 } from '@lucide/svelte';
 import { onMount } from 'svelte';
+import { createFlatPeqBands } from '../lib/constants';
 import {
   captureRoomLogSweep,
   type RoomSweepAnalysisResult,
@@ -8,6 +9,7 @@ import {
   type RoomSweepPhase,
 } from '../lib/room-sweep';
 import { deviceStore } from '../lib/stores';
+import type { PeqBand } from '../lib/types';
 import { useViewI18n } from '../lib/view-active-context';
 
 interface Props {
@@ -25,6 +27,14 @@ let abortController: AbortController | null = null;
 
 const viewI18n = useViewI18n();
 let m = $derived(viewI18n.m);
+let isSpeakerMuted = $derived(deviceStore.isOnline && deviceStore.snapshot.muted);
+let hasNonFlatHardwarePeq = $derived(
+  deviceStore.isOnline &&
+    (Math.abs(deviceStore.snapshot.preGainDb) > 0.05 ||
+      deviceStore.snapshot.peqBands.some(
+        (b) => b.filter_type !== 'Off' && Math.abs(b.gain_db) > 0.05,
+      )),
+);
 
 onMount(() => {
   return () => {
@@ -70,12 +80,37 @@ function mapSweepError(err: unknown): string {
 
 async function startSweep(): Promise<void> {
   if (running) return;
+  if (isSpeakerMuted) {
+    sweepError = m.eq.autoeq.roomSweep.mutedGuardWarning;
+    return;
+  }
   sweepError = null;
   running = true;
   progress = 0.05;
   phase = 'preparing';
   const ctrl = new AbortController();
   abortController = ctrl;
+
+  // 若当前音箱已加载非平直 PEQ，扫频前自动切为临时平直直通（persist=false 仅 RAM），测完或中止后还原，避免二次补偿失真。
+  let bypassSnapshot: { bands: PeqBand[]; preGainDb: number } | null = null;
+  if (hasNonFlatHardwarePeq && deviceStore.canWritePeqHardware && !deviceStore.flashWearOnPreGain) {
+    const savedBands = deviceStore.snapshot.peqBands.map((b) => ({ ...b }));
+    const savedPreGain = deviceStore.snapshot.preGainDb;
+    const flatBands = createFlatPeqBands().slice(0, savedBands.length);
+    while (flatBands.length < savedBands.length) {
+      flatBands.push({
+        index: flatBands.length,
+        freq_hz: 1_000,
+        q: 1.0,
+        gain_db: 0,
+        filter_type: 'Off',
+      });
+    }
+    const bypassed = await deviceStore.applyPeqBands(flatBands, 0, false);
+    if (bypassed) {
+      bypassSnapshot = { bands: savedBands, preGainDb: savedPreGain };
+    }
+  }
 
   try {
     const result = await captureRoomLogSweep({
@@ -92,6 +127,9 @@ async function startSweep(): Promise<void> {
     sweepError = mapSweepError(err);
     phase = null;
   } finally {
+    if (bypassSnapshot) {
+      await deviceStore.applyPeqBands(bypassSnapshot.bands, bypassSnapshot.preGainDb, false);
+    }
     running = false;
     abortController = null;
   }
@@ -126,12 +164,46 @@ function cancelSweep(): void {
     {:else}
       <button
         type="button"
+        disabled={isSpeakerMuted}
         onclick={() => void startSweep()}
-        class="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-accent-cyan/50 bg-accent-cyan/12 px-2.5 py-1.5 text-[11px] font-semibold text-accent-cyan hover:bg-accent-cyan/20"
+        class="studio-focus-ring studio-disabled-surface inline-flex shrink-0 items-center gap-1.5 rounded-full border border-accent-cyan/50 bg-accent-cyan/12 px-2.5 py-1.5 text-[11px] font-semibold text-accent-cyan hover:bg-accent-cyan/20"
       >
         <Mic class="h-3 w-3" />
         <span>{m.eq.autoeq.roomSweep.startButton}</span>
       </button>
+    {/if}
+  </div>
+
+  <!-- 声学前置安全护栏（低音量提醒 / 静音拦截 / 非平直 PEQ 自动临时直通说明） -->
+  <div
+    data-testid="room-sweep-safety-notice"
+    class="space-y-1.5 rounded-[var(--studio-radius-control)] border border-studio-border-soft bg-studio-surface/75 px-2.5 py-2 text-[11px] leading-snug text-studio-muted"
+  >
+    <p class="flex items-start gap-1.5">
+      <Info class="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-cyan" />
+      <span>{m.eq.autoeq.roomSweep.volumeSafetyHint}</span>
+    </p>
+    {#if isSpeakerMuted}
+      <div class="flex flex-wrap items-center justify-between gap-2 rounded-[var(--studio-radius-control)] border border-accent-amber/45 bg-accent-amber/10 px-2 py-1 text-accent-amber">
+        <span class="flex items-center gap-1.5">
+          <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
+          <span>{m.eq.autoeq.roomSweep.mutedGuardWarning}</span>
+        </span>
+        <button
+          type="button"
+          onclick={() => void deviceStore.toggleMute()}
+          class="inline-flex items-center gap-1 rounded-full border border-accent-amber/55 bg-studio-surface px-2 py-0.5 text-[10.5px] font-semibold text-accent-amber hover:bg-accent-amber/15"
+        >
+          <Volume2 class="h-3 w-3" />
+          <span>{m.eq.autoeq.roomSweep.unmuteAction}</span>
+        </button>
+      </div>
+    {/if}
+    {#if hasNonFlatHardwarePeq}
+      <p class="flex items-start gap-1.5 text-accent-amber">
+        <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" />
+        <span>{m.eq.autoeq.roomSweep.autoBypassPeqNotice}</span>
+      </p>
     {/if}
   </div>
 

@@ -73,7 +73,33 @@ export class EqChartCanvasLifecycle {
       return;
     }
     const canvasEl = this.opts.getCanvasEl();
-    if (!canvasEl || this.canvasCssWidth <= 0 || this.canvasCssHeight <= 0) return;
+    if (!canvasEl) return;
+    const stageEl = this.opts.getStageEl();
+    if (stageEl) {
+      const rect = stageEl.getBoundingClientRect();
+      const measuredW = rect.width > 0 ? rect.width : stageEl.clientWidth;
+      const measuredH = rect.height > 0 ? rect.height : stageEl.clientHeight;
+      if (measuredW > 0 && measuredH > 0) {
+        const rawDpr =
+          typeof window !== 'undefined' && Number.isFinite(window.devicePixelRatio)
+            ? window.devicePixelRatio
+            : 1;
+        const nextDpr = Math.max(1, Math.min(3, rawDpr));
+        const nextCssW = Math.max(1, Math.round(measuredW));
+        const nextCssH = Math.max(1, Math.round(measuredH));
+        if (
+          nextCssW !== this.canvasCssWidth ||
+          nextCssH !== this.canvasCssHeight ||
+          nextDpr !== this.canvasDpr
+        ) {
+          this.canvasDpr = nextDpr;
+          this.canvasCssWidth = nextCssW;
+          this.canvasCssHeight = nextCssH;
+          this.opts.onResized?.();
+        }
+      }
+    }
+    if (this.canvasCssWidth <= 0 || this.canvasCssHeight <= 0) return;
     const expectedBackingW = Math.max(1, Math.round(this.canvasCssWidth * this.canvasDpr));
     const expectedBackingH = Math.max(1, Math.round(this.canvasCssHeight * this.canvasDpr));
     if (canvasEl.width !== expectedBackingW) canvasEl.width = expectedBackingW;
@@ -83,7 +109,7 @@ export class EqChartCanvasLifecycle {
     if (!ctx) return;
     this.cachedCanvasCtx = ctx;
     if (this.themeDirty) {
-      this.cachedTheme = chartGeo.resolveEqChartCanvasTheme(this.opts.getStageEl());
+      this.cachedTheme = chartGeo.resolveEqChartCanvasTheme(stageEl);
       this.themeDirty = false;
     }
     chartGeo.renderEqChartCanvas(
@@ -151,26 +177,18 @@ export class EqChartCanvasLifecycle {
       return;
     }
     this.cancelInactiveEviction();
-    if (this.canvasBackingEvicted) {
-      if (this.canvasCssWidth > 0 && this.canvasCssHeight > 0) {
-        // 首帧激活同步恢复背缓冲并立即重绘，避免隐藏驱逐后出现空白闪烁。
-        this.paintNow();
-        return;
-      }
-      const r = this.opts.getStageEl()?.getBoundingClientRect();
-      if (r && r.width > 0 && r.height > 0) {
-        this.syncSize(r.width, r.height);
-        this.paintNow();
-      }
-      return;
-    }
-    if (!this.canvasDirtyWhileInactive && this.hasPaintedCanvas) return;
-    if (this.canvasCssWidth > 0 && this.canvasCssHeight > 0) {
-      this.scheduleDraw();
-      return;
-    }
+    this.themeDirty = true;
+    this.canvasDirtyWhileInactive = true;
     const r = this.opts.getStageEl()?.getBoundingClientRect();
-    if (r && r.width > 0 && r.height > 0) this.syncSize(r.width, r.height);
+    if (r && r.width > 0 && r.height > 0) {
+      this.syncSize(r.width, r.height);
+    }
+    if (this.canvasBackingEvicted && this.canvasCssWidth > 0 && this.canvasCssHeight > 0) {
+      // 首帧激活同步恢复背缓冲并立即重绘，避免隐藏驱逐后出现空白闪烁。
+      this.paintNow();
+    }
+    // 再合批一次 rAF 测量与重绘，兜底保活容器从 display:none 恢复布局晚一拍的场景。
+    this.scheduleDraw();
   }
 
   markThemeDirty(): void {
@@ -193,11 +211,24 @@ export class EqChartCanvasLifecycle {
     let ro: ResizeObserver | null = null;
     if (stageEl) {
       const rect = stageEl.getBoundingClientRect();
-      this.syncSize(rect.width || chartGeo.CHART_W, rect.height || chartGeo.CHART_H);
+      if (rect.width > 0 && rect.height > 0) {
+        this.syncSize(rect.width, rect.height);
+        // 遮挡或弱帧环境下 rAF 可能被宿主挂起，挂载测得有效尺寸后同步直绘首帧避免白板。
+        this.paintNow();
+      } else if (this.opts.isViewActive()) {
+        this.syncSize(chartGeo.CHART_W, chartGeo.CHART_H);
+        this.paintNow();
+      }
       if (typeof ResizeObserver !== 'undefined') {
         ro = new ResizeObserver((entries) => {
-          if (this.opts.isViewActive() && entries[0]) {
-            this.syncSize(entries[0].contentRect.width, entries[0].contentRect.height);
+          const entry = entries[0];
+          if (!entry) return;
+          const w = entry.contentRect.width;
+          const h = entry.contentRect.height;
+          if (this.opts.isViewActive() && w > 0 && h > 0) {
+            this.canvasDirtyWhileInactive = true;
+            this.syncSize(w, h);
+            this.scheduleDraw();
           }
         });
         ro.observe(stageEl);

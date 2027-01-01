@@ -942,6 +942,9 @@ pub async fn apply_mock_fault(
             frame[1] = HID_OP_READ;
             frame[2] = collided_cmd;
             transport.inject_hid_collision(target_cmd, frame);
+            if target_cmd == HidCommand::FirmwareVersion.as_u8() {
+                controller.mark_capabilities_stale();
+            }
             (
                 "hidCollision",
                 json!({

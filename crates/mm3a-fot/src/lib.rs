@@ -78,6 +78,14 @@ mod tests {
             (0x0003_0098, 0x0003_01F3)
         );
         assert_eq!(
+            manifest.cave_by_id("C18").unwrap().xcod_range().unwrap(),
+            (0x0001_A6C4, 0x0001_A7FF)
+        );
+        assert_eq!(
+            manifest.cave_by_id("C19").unwrap().xcod_range().unwrap(),
+            (0x0002_F628, 0x0002_F6FF)
+        );
+        assert_eq!(
             manifest.nvram_layout_peq_ext.nvram_page,
             V2_NVRAM_PEQ_EXT_PAGE
         );

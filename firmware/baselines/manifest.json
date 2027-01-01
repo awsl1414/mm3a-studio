@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-30",
+  "updatedAt": "2027-01-01",
   "product": {
     "name": "MOONDROP MM3A",
     "model": "MD-SP-007",
@@ -129,7 +129,7 @@
       "runtimeVaEndHex": "0x1000BFFF",
       "sizeBytes": 468,
       "region": "xip_text",
-      "purpose": "v2 HID 高低位分发（0x39、0x01/0x04 真实刷盘）及 0x24/0x25/0x26/0x29/0x2A/0x2E 处理器"
+      "purpose": "v2 HID 高低位分发（0x39、0x01/0x04 真实刷盘）及 0x24/0x25/0x26/0x29/0x2A/0x2E 处理器（v2-lite 复用闲置尾部承载非蓝牙背景态 F23 + F0 严格 4 B 只读白名单）"
     },
     {
       "id": "C2",
@@ -143,6 +143,19 @@
       "sizeBytes": 492,
       "region": "xip_text",
       "purpose": "v2_msg794_guard、v2_bt_disc_timeout、v2_cfg_boot_load、v2_boot_src_override、v2_led_filter_commit 与 v2_cfg_save_sync + CRC-8（尾部附加 v2_set_eq_custom 与 v2_peq_r2_crc）"
+    },
+    {
+      "id": "C18",
+      "label": "C18 (切模式防杂音软静音抑制核心)",
+      "owner": "v2-lite",
+      "module": "Module Pop Guard",
+      "xcodStartHex": "0x01A6C4",
+      "xcodEndHex": "0x01A7FF",
+      "runtimeVaStartHex": "0x1001A6C4",
+      "runtimeVaEndHex": "0x1001A7FF",
+      "sizeBytes": 316,
+      "region": "xip_text",
+      "purpose": "全三档共享（位于 lock_code_fota 之外，跨 1.2.3/1.2.4/1.2.5 全零、0 引用）：双 ACM8625S 软静音斜坡 (0x0F->15ms->0x0E) 幂等状态机、v2_acm_i2s_reinit_safe 时序翻转、物理键去冗余、用户手动静音跨模保护与 hw_spk_unmute 同步解静音"
     },
     {
       "id": "C7",
@@ -220,7 +233,7 @@
       "runtimeVaEndHex": "0x1001C9FF",
       "sizeBytes": 160,
       "region": "xip_text",
-      "purpose": "v2_bg_packet_allowlist（从 0x1C874 挂载）：非 BT 模式放行 F23/F30/F5/F31 并联动 usb_keepalive_en"
+      "purpose": "v2_bg_packet_allowlist（从 0x1C874 挂载）：非 BT 模式放行严格 4 B 只读 F0 CORE (op ∈ {0x01, 0x04, 0x05})、F23/F30/F5/F31 并联动 usb_keepalive_en"
     },
     {
       "id": "M2",
@@ -272,7 +285,7 @@
       "runtimeVaEndHex": "0x1001EFEB",
       "sizeBytes": 364,
       "region": "xip_text",
-      "purpose": "BLE/SPP GAIA Feature 23 (0x2E) 输入源直切与 spp_guard"
+      "purpose": "BLE/SPP GAIA Feature 23 (0x2E) 输入源直切（含同源幂等护栏防 USB MODE 6 误切 MODE 19 重启控制器）与 spp_guard"
     },
     {
       "id": "M5",
@@ -286,6 +299,19 @@
       "sizeBytes": 198,
       "region": "xip_text",
       "purpose": "is_background、ka_mode、ka_exit 与 ka_tick 背景 BLE 保活"
+    },
+    {
+      "id": "C19",
+      "label": "C19 (切模式 4 路包装、静音跳过空等与 BLE F23 USB 保活)",
+      "owner": "v2-lite",
+      "module": "Module Pop Guard",
+      "xcodStartHex": "0x02F628",
+      "xcodEndHex": "0x02F6FF",
+      "runtimeVaStartHex": "0x1002F628",
+      "runtimeVaEndHex": "0x1002F6FF",
+      "sizeBytes": 216,
+      "region": "xip_text",
+      "purpose": "全三档共享（跨 1.2.3/1.2.4/1.2.5 全零、0 引用）：USB/AUX/SPDIF/BT 4 路退出软静音与 3 路切入稳态延时包装、PROMPT_MUTE==1 跳过 mp3_res_play 播放循环及 v2-full+ BLE F23 SET USB 易失 RAM 自动保活"
     },
     {
       "id": "C16",
@@ -799,6 +825,42 @@
       "purpose": "跳往 iCache 锁定区 Cave C3 (0x1001BA08)，防止已提交后断连误调 unlock_code_fota 引发蓝灯死机"
     },
     {
+      "id": "pop_acm_i2s_reinit",
+      "module": "Module Pop Guard",
+      "xcodOffsetHex": "0x01D6DA",
+      "runtimeVaHex": "0x1001D6DA",
+      "lengthBytes": 4,
+      "stockBytesHex": "e702c208",
+      "purpose": "翻转 stock_acm_i2s_reinit 错误顺序：置 POP_DEFER_UNMUTE -> acm_init_all(16) 全程保持 0x0E -> 重配 I2S 与复位时钟 -> 15 ms 稳定后再按稳态受控解静音"
+    },
+    {
+      "id": "pop_i2s_exit_mute",
+      "module": "Module Pop Guard",
+      "xcodOffsetHex": "0x01D73C",
+      "runtimeVaHex": "0x1001D73C",
+      "lengthBytes": 4,
+      "stockBytesHex": "6f60806b",
+      "purpose": "挂钩 i2s_exit thunk：写 I2SCON0=0 硬杀时钟前先执行双片 ACM8625S 软静音斜坡 (0x0F->15ms->0x0E)"
+    },
+    {
+      "id": "pop_acm_mute_soft",
+      "module": "Module Pop Guard",
+      "xcodOffsetHex": "0x01D9EC",
+      "runtimeVaHex": "0x1001D9EC",
+      "lengthBytes": 4,
+      "stockBytesHex": "eff01ff4",
+      "purpose": "acm_init_all 开头改为幂等软静音斜坡 v2_acm_soft_mute_delay，避免 0 ms 硬切 Hi-Z/复位产生喀哒声"
+    },
+    {
+      "id": "pop_acm_unmute_gate",
+      "module": "Module Pop Guard",
+      "xcodOffsetHex": "0x01DA88",
+      "runtimeVaHex": "0x1001DA88",
+      "lengthBytes": 4,
+      "stockBytesHex": "eff0dfed",
+      "purpose": "acm_init_all 结尾受 POP_DEFER_UNMUTE / POP_ENTER_DEFER 与用户静音位门控，避免提前解静音"
+    },
+    {
       "id": "keepalive_tick",
       "module": "mm3a-switch",
       "xcodOffsetHex": "0x01DDDC",
@@ -817,6 +879,24 @@
       "purpose": "门控 msg 0x794，阻止 HID 0x23/0x09/0x0F 即时擦写 SPI NOR Flash（ADR-002 / E-06）"
     },
     {
+      "id": "pop_btn_acm_guard",
+      "module": "Module Pop Guard",
+      "xcodOffsetHex": "0x01E326",
+      "runtimeVaHex": "0x1001E326",
+      "lengthBytes": 4,
+      "stockBytesHex": "eff06fe7",
+      "purpose": "物理模式键去冗余：常态 (0x4E55A!=0) 跳过 300 ms 冗余 acm_init_all 仅执行软静音，待机唤醒 (0x4E55A==0) 正常初始化"
+    },
+    {
+      "id": "pop_keep_user_mute",
+      "module": "Module Pop Guard",
+      "xcodOffsetHex": "0x01E460",
+      "runtimeVaHex": "0x1001E460",
+      "lengthBytes": 4,
+      "stockBytesHex": "ef60a02e",
+      "purpose": "替换 func_run_pre 中无条件清除 0x4E575 bit1 的 clear_mute_flag 调用，跨模式保护用户手动静音并维护 AUX/SPDIF/USB 模式切入延时门控"
+    },
+    {
       "id": "keepalive_mode",
       "module": "mm3a-switch",
       "xcodOffsetHex": "0x01E4EA",
@@ -826,6 +906,24 @@
       "purpose": "模式切换时背景 BLE 保活挂钩（ka_mode）"
     },
     {
+      "id": "pop_aux_enter_settle",
+      "module": "Module Pop Guard",
+      "xcodOffsetHex": "0x01E5FA",
+      "runtimeVaHex": "0x1001E5FA",
+      "lengthBytes": 4,
+      "stockBytesHex": "ef20b007",
+      "purpose": "AUX MODE 7 开启模拟 ADC 期间保持 ACM8625S 静音，rt_thread_mdelay(40) 待直流偏置充电稳定后解静音"
+    },
+    {
+      "id": "pop_aux_exit",
+      "module": "Module Pop Guard",
+      "xcodOffsetHex": "0x01E606",
+      "runtimeVaHex": "0x1001E606",
+      "lengthBytes": 4,
+      "stockBytesHex": "ef202062",
+      "purpose": "AUX MODE 7 退出关闭模拟 ADC/I2S 前先执行双片 ACM8625S 软静音"
+    },
+    {
       "id": "bt_disconnect_timeout",
       "module": "Module B",
       "xcodOffsetHex": "0x01E92C",
@@ -833,6 +931,15 @@
       "lengthBytes": 4,
       "stockBytesHex": "1307400b",
       "purpose": "动态控制 180 s 蓝牙断连自动关机（依 v2_cfg_ram.flags.auto_sleep_enabled 决定 180 或 -1）"
+    },
+    {
+      "id": "pop_bt_exit",
+      "module": "Module Pop Guard",
+      "xcodOffsetHex": "0x01EC50",
+      "runtimeVaHex": "0x1001EC50",
+      "lengthBytes": 4,
+      "stockBytesHex": "efe0f067",
+      "purpose": "BT MODE 4 退出挂起 A2DP 前先软静音 ACM8625S 再执行 dac_dvol(0)"
     },
     {
       "id": "keepalive_exit",
@@ -851,6 +958,42 @@
       "lengthBytes": 2,
       "stockBytesHex": "09e9",
       "purpose": "USB 插线等待态 Mode 19 -> 6 自动激活修复"
+    },
+    {
+      "id": "pop_spdif_enter_settle",
+      "module": "Module Pop Guard",
+      "xcodOffsetHex": "0x01FAA8",
+      "runtimeVaHex": "0x1001FAA8",
+      "lengthBytes": 4,
+      "stockBytesHex": "ef40b12f",
+      "purpose": "SPDIF MODE 8/9 使能 RX 期间保持 ACM8625S 静音，rt_thread_mdelay(30) 待时钟/首帧稳定后解静音"
+    },
+    {
+      "id": "pop_spdif_exit",
+      "module": "Module Pop Guard",
+      "xcodOffsetHex": "0x01FAC6",
+      "runtimeVaHex": "0x1001FAC6",
+      "lengthBytes": 4,
+      "stockBytesHex": "ef40517d",
+      "purpose": "SPDIF MODE 8/9 退出关闭 RX/I2S 前先执行双片 ACM8625S 软静音"
+    },
+    {
+      "id": "pop_usb_enter_settle",
+      "module": "Module Pop Guard",
+      "xcodOffsetHex": "0x01FCA8",
+      "runtimeVaHex": "0x1001FCA8",
+      "lengthBytes": 4,
+      "stockBytesHex": "ef704044",
+      "purpose": "USB MODE 6 启动 UAC 并复位 I2S 后 rt_thread_mdelay(25) 稳定再受控解静音（覆盖 MODE 19 -> 6 路径）"
+    },
+    {
+      "id": "pop_usb_exit",
+      "module": "Module Pop Guard",
+      "xcodOffsetHex": "0x01FCCC",
+      "runtimeVaHex": "0x1001FCCC",
+      "lengthBytes": 4,
+      "stockBytesHex": "ef905644",
+      "purpose": "USB MODE 6 退出停止 UAC 与复位 I2S 前先执行双片 ACM8625S 软静音"
     },
     {
       "id": "hid09_get_18band",
@@ -925,6 +1068,15 @@
       "purpose": "非稳定蓝牙模式下封锁 Classic SPP/Vendor 隧道（classic_guard）"
     },
     {
+      "id": "mp3_prompt_mute_skip",
+      "module": "Module Pop Guard",
+      "xcodOffsetHex": "0x0236DE",
+      "runtimeVaHex": "0x100236DE",
+      "lengthBytes": 4,
+      "stockBytesHex": "83470406",
+      "purpose": "mp3_res_play 中 PROMPT_MUTE(0x4E54C)!=0 时跳过无效 MP3 播放循环直达 0x1002377A 状态恢复与 EQ/ACM 收尾，压缩 300 ms–1.2 s 切模黑洞"
+    },
+    {
       "id": "sr_acm_i2s_reinit",
       "module": "Module NVRAM Ext",
       "xcodOffsetHex": "0x0237C0",
@@ -932,6 +1084,15 @@
       "lengthBytes": 4,
       "stockBytesHex": "ef90bff1",
       "purpose": "采样率切换调用 stock_acm_i2s_reinit 后自动重应用非零 L/R 平衡衰减"
+    },
+    {
+      "id": "pop_unmute_sync_acm",
+      "module": "Module Pop Guard",
+      "xcodOffsetHex": "0x024742",
+      "runtimeVaHex": "0x10024742",
+      "lengthBytes": 4,
+      "stockBytesHex": "ef90c038",
+      "purpose": "hw_spk_unmute 调用 dac_dvol 后若 ACM8625S 仍处于静音态 (POP_ACM_MUTED==1) 则同步解除静音，防止静音态切模式后解静音无声"
     },
     {
       "id": "boot_nvram_load",
@@ -1058,6 +1219,42 @@
       "lengthBytes": 4,
       "stockBytesHex": "e702a202",
       "purpose": "BLE ATT 写入入口白名单拦截（非稳定蓝牙拒绝非法写入并回 ATT 0x08）"
+    },
+    {
+      "id": "acm_tbl_96k_l_end",
+      "module": "Module Pop Guard",
+      "xcodOffsetHex": "0x08FB35",
+      "runtimeVaHex": "0x1008FB35",
+      "lengthBytes": 1,
+      "stockBytesHex": "03",
+      "purpose": "ACM8625S 96k L 初始化表末 P00:04 由 0x03(Play) 改为 0x0E(MUTE|Hi-Z)，杜绝双片初始化未完成前提前解静音"
+    },
+    {
+      "id": "acm_tbl_48k_l_end",
+      "module": "Module Pop Guard",
+      "xcodOffsetHex": "0x0909A1",
+      "runtimeVaHex": "0x100909A1",
+      "lengthBytes": 1,
+      "stockBytesHex": "03",
+      "purpose": "ACM8625S 48k L 初始化表末 P00:04 由 0x03 改为 0x0E"
+    },
+    {
+      "id": "acm_tbl_96k_r_end",
+      "module": "Module Pop Guard",
+      "xcodOffsetHex": "0x09180D",
+      "runtimeVaHex": "0x1009180D",
+      "lengthBytes": 1,
+      "stockBytesHex": "03",
+      "purpose": "ACM8625S 96k R 初始化表末 P00:04 由 0x03 改为 0x0E"
+    },
+    {
+      "id": "acm_tbl_48k_r_end",
+      "module": "Module Pop Guard",
+      "xcodOffsetHex": "0x092679",
+      "runtimeVaHex": "0x10092679",
+      "lengthBytes": 1,
+      "stockBytesHex": "03",
+      "purpose": "ACM8625S 48k R 初始化表末 P00:04 由 0x03 改为 0x0E"
     }
   ],
   "forbiddenCommands": [

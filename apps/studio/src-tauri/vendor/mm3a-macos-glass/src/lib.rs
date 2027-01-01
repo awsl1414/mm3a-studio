@@ -7,17 +7,24 @@
 #![cfg(target_os = "macos")]
 
 use std::ffi::c_void;
+use std::ptr::NonNull;
+use std::sync::{Arc, Mutex};
 
+use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyClass, AnyObject};
+use objc2::runtime::{AnyClass, AnyObject, ProtocolObject};
 use objc2::{MainThreadMarker, msg_send, sel};
 use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSColor, NSUserInterfaceItemIdentification, NSView,
     NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
-    NSWindow, NSWindowOrderingMode, NSWorkspace,
+    NSWindow, NSWindowOrderingMode, NSWorkspace, NSWorkspaceDidWakeNotification,
+    NSWorkspaceWillSleepNotification,
 };
 use objc2_core_foundation::CGFloat;
-use objc2_foundation::{NSInteger, NSNumber, NSString, NSUserDefaults, ns_string};
+use objc2_foundation::{
+    NSInteger, NSNotification, NSNotificationCenter, NSNumber, NSObjectProtocol, NSString,
+    NSUserDefaults, ns_string,
+};
 use objc2_quartz_core::kCACornerCurveContinuous;
 
 const MANAGED_GLASS_VIEW_ID: &str = "mm3a.studio.nativeGlassView";
@@ -121,6 +128,125 @@ pub fn frontmost_application_name() -> Option<String> {
             }
         }
         None
+    })
+}
+
+/// macOS `NSWorkspace` 原生系统休眠 / 唤醒通知类型。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MacOsPowerEvent {
+    WillSleep,
+    DidWake,
+}
+
+struct PowerObserverHandles {
+    notification_center: Retained<NSNotificationCenter>,
+    will_sleep: Retained<ProtocolObject<dyn NSObjectProtocol>>,
+    did_wake: Retained<ProtocolObject<dyn NSObjectProtocol>>,
+}
+
+// SAFETY: `NSNotificationCenter` 的 observer 注册与 `removeObserver:` 均为线程安全 Foundation API，
+// 且 `PowerObserverHandles` 受外层 `Mutex<Option<_>>` 独占串行保护，仅在注册和注销时访问。
+unsafe impl Send for PowerObserverHandles {}
+
+/// macOS `NSWorkspace.sharedWorkspace().notificationCenter()` 原生休眠 / 唤醒监听句柄。
+///
+/// 全程事件驱动（0 子进程、0 后台轮询线程、0.0% 闲置 CPU），在 [`Self::stop`] 或 [`Drop`] 时
+/// 自动执行 `removeObserver:` 释放观察者与闭包的强引用，彻底杜绝通知泄漏与孤儿进程。
+pub struct MacOsPowerObserver {
+    handles: Mutex<Option<PowerObserverHandles>>,
+}
+
+impl std::fmt::Debug for MacOsPowerObserver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MacOsPowerObserver")
+            .field("active", &self.is_active())
+            .finish()
+    }
+}
+
+impl MacOsPowerObserver {
+    /// 返回当前观察者是否仍处于已注册状态。
+    pub fn is_active(&self) -> bool {
+        self.handles
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
+    }
+
+    /// 幂等注销 `NSWorkspace` 休眠与唤醒观察者并释放内部回调闭包。
+    pub fn stop(&self) {
+        let taken = self
+            .handles
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(handles) = taken {
+            objc2::rc::autoreleasepool(|_| unsafe {
+                handles
+                    .notification_center
+                    .removeObserver(handles.will_sleep.as_ref());
+                handles
+                    .notification_center
+                    .removeObserver(handles.did_wake.as_ref());
+            });
+        }
+    }
+}
+
+impl Drop for MacOsPowerObserver {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn register_power_observer_on_center(
+    notification_center: Retained<NSNotificationCenter>,
+    on_event: Arc<dyn Fn(MacOsPowerEvent) + Send + Sync>,
+) -> MacOsPowerObserver {
+    let cb_sleep = Arc::clone(&on_event);
+    let will_sleep_block = RcBlock::new(move |_notification: NonNull<NSNotification>| {
+        cb_sleep(MacOsPowerEvent::WillSleep);
+    });
+    let cb_wake = on_event;
+    let did_wake_block = RcBlock::new(move |_notification: NonNull<NSNotification>| {
+        cb_wake(MacOsPowerEvent::DidWake);
+    });
+
+    let (will_sleep, did_wake) = unsafe {
+        let will_sleep = notification_center.addObserverForName_object_queue_usingBlock(
+            Some(NSWorkspaceWillSleepNotification),
+            None,
+            None,
+            &will_sleep_block,
+        );
+        let did_wake = notification_center.addObserverForName_object_queue_usingBlock(
+            Some(NSWorkspaceDidWakeNotification),
+            None,
+            None,
+            &did_wake_block,
+        );
+        (will_sleep, did_wake)
+    };
+
+    MacOsPowerObserver {
+        handles: Mutex::new(Some(PowerObserverHandles {
+            notification_center,
+            will_sleep,
+            did_wake,
+        })),
+    }
+}
+
+/// 订阅 macOS `NSWorkspace.sharedWorkspace().notificationCenter()` 的原生系统休眠与唤醒通知。
+///
+/// 回调在投递线程（通常为 `AppKit` 主事件循环）同步执行，调用方应仅做非阻塞通道发送等 O(1) 操作。
+pub fn register_power_observer<F>(on_event: F) -> MacOsPowerObserver
+where
+    F: Fn(MacOsPowerEvent) + Send + Sync + 'static,
+{
+    objc2::rc::autoreleasepool(|_| {
+        let center = NSWorkspace::sharedWorkspace().notificationCenter();
+        register_power_observer_on_center(center, Arc::new(on_event))
     })
 }
 
@@ -418,4 +544,97 @@ pub fn apply_window_glass(
 
     window.invalidateShadow();
     Ok(backend)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn power_observer_delivers_sleep_and_wake_and_unregisters_on_stop_and_drop() {
+        let center = NSNotificationCenter::new();
+        let received = Arc::new(Mutex::new(Vec::<MacOsPowerEvent>::new()));
+
+        // 1. 显式 stop() 路径：注册期间精准收到 WillSleep / DidWake，stop() 后彻底注销且幂等。
+        let received_cb = Arc::clone(&received);
+        let observer = register_power_observer_on_center(
+            center.clone(),
+            Arc::new(move |evt| {
+                received_cb
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(evt);
+            }),
+        );
+        assert!(observer.is_active());
+
+        unsafe {
+            center.postNotificationName_object(NSWorkspaceWillSleepNotification, None);
+            center.postNotificationName_object(NSWorkspaceDidWakeNotification, None);
+        }
+        assert_eq!(
+            *received
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            vec![MacOsPowerEvent::WillSleep, MacOsPowerEvent::DidWake]
+        );
+
+        observer.stop();
+        assert!(!observer.is_active());
+        observer.stop();
+
+        unsafe {
+            center.postNotificationName_object(NSWorkspaceWillSleepNotification, None);
+            center.postNotificationName_object(NSWorkspaceDidWakeNotification, None);
+        }
+        assert_eq!(
+            received
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .len(),
+            2
+        );
+
+        // 2. Drop 路径：离开作用域后自动 removeObserver，后续投递不再触发回调。
+        {
+            let received_drop = Arc::clone(&received);
+            let _scoped = register_power_observer_on_center(
+                center.clone(),
+                Arc::new(move |evt| {
+                    received_drop
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push(evt);
+                }),
+            );
+            unsafe {
+                center.postNotificationName_object(NSWorkspaceWillSleepNotification, None);
+            }
+        }
+        assert_eq!(
+            received
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .len(),
+            3
+        );
+        unsafe {
+            center.postNotificationName_object(NSWorkspaceDidWakeNotification, None);
+        }
+        assert_eq!(
+            received
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .len(),
+            3
+        );
+    }
+
+    #[test]
+    fn workspace_power_observer_registers_and_stops_cleanly() {
+        let observer = register_power_observer(|_| {});
+        assert!(observer.is_active());
+        observer.stop();
+        assert!(!observer.is_active());
+    }
 }

@@ -442,6 +442,12 @@ export const easterEggs = {
       'Soft light motes are breathing with the soundstage—lovely to watch music come alive.',
   },
   theater: {
+    invitePillLabel: (festivalName: string) => `${festivalName} Egg · Play`,
+    inviteDismissAria: 'Dismiss seasonal easter egg invite',
+    showBadgeLabel: (festivalName: string) => `${festivalName} Easter Egg`,
+    showStopButton: 'Dismiss',
+    showStopAria: 'Stop current easter egg show',
+    badgeRippleSubline: 'Nearfield acoustic ripples are drifting across the stage',
     cardDismissAria: 'Dismiss surprise card',
     overdriveBadge: 'VDSF Holographic Overdrive',
     overdriveBody:

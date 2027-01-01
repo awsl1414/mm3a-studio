@@ -14,7 +14,7 @@ import { evaluateWorkbenchCurves, PeqBandDeltaCache } from '../../lib/peq-math';
 import { deviceStore, eqWorkbenchStore, themeStore } from '../../lib/stores';
 import type { FilterType } from '../../lib/types';
 import { createActiveGate, useViewActive, useViewI18n } from '../../lib/view-active-context';
-import { LiquidGlassSegment } from '../ui';
+import { InfoTip, LiquidGlassSegment } from '../ui';
 
 let { touchMode, chartHeightPx, hideLegend = false }: { touchMode?: boolean; chartHeightPx?: number; hideLegend?: boolean } = $props();
 const FILTER_SHORT_MAP = Object.fromEntries(FILTER_TYPE_OPTIONS.map((o) => [o.id, o.short])) as Readonly<Record<FilterType, string>>;
@@ -161,7 +161,16 @@ $effect(() => {
   untrack(() => canvasLifecycle.markThemeDirty());
 });
 $effect(() => {
-  void [evaluated, chartMeta, activeZoneKey, eqWorkbenchStore.selectedBandIndex, clippingPeakMarker, gesture.hoverPoint];
+  void [
+    evaluated,
+    chartMeta,
+    bandHandles,
+    eqWorkbenchStore.effectivePreviewBands.length,
+    activeZoneKey,
+    eqWorkbenchStore.selectedBandIndex,
+    clippingPeakMarker,
+    gesture.hoverPoint,
+  ];
   untrack(() => canvasLifecycle.markDataDirty());
 });
 
@@ -176,33 +185,48 @@ onMount(() => {
 
 <div
   data-touch-mode={effectiveTouchMode ? '1' : '0'}
-  class={`relative flex flex-1 flex-col overflow-hidden bg-studio-bg/92 ${
-    effectiveTouchMode ? 'h-full' : 'rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border)]'
+  class={`relative flex flex-col overflow-hidden bg-studio-bg/92 ${
+    effectiveTouchMode
+      ? 'w-full'
+      : 'flex-1 rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border)]'
   }`}
 >
   <!-- 画布顶部精炼工具条：防削波警示条 / 状态微标 + 纵轴量程缩放 -->
   <div
-    class={`flex flex-wrap items-center justify-between gap-2 border-b border-studio-border-soft/80 bg-studio-surface/75 ${
-      effectiveTouchMode ? 'px-2 py-1' : 'px-2.5 py-1.5'
+    class={`flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-studio-border-soft/80 bg-studio-surface/75 ${
+      effectiveTouchMode ? 'px-2 py-1' : 'gap-2 px-2.5 py-1.5'
     }`}
   >
-    <div class="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+    <div
+      class={effectiveTouchMode && chartMeta.isEffectiveClipping
+        ? 'basis-full w-full'
+        : 'flex min-w-0 flex-1 flex-wrap items-center gap-1.5'}
+    >
       {#if chartMeta.isEffectiveClipping}
         <div
           role="status"
           data-testid="eq-clipping-banner"
-          class="flex flex-wrap items-center gap-2 rounded-full border border-accent-rose/50 bg-accent-rose/12 px-2.5 py-0.5 text-[10.5px] text-studio-ink"
+          class={`flex items-center gap-1.5 rounded-[var(--studio-radius-control)] border border-accent-rose/50 bg-accent-rose/12 text-[10.5px] text-studio-ink ${
+            effectiveTouchMode
+              ? 'w-full flex-nowrap justify-between px-2 py-1'
+              : 'flex-wrap px-2.5 py-0.5'
+          }`}
         >
-          <span class="inline-flex items-center gap-1 font-medium text-accent-rose">
+          <span class="inline-flex min-w-0 items-center gap-1 font-medium text-accent-rose">
             <AlertTriangle class="h-3 w-3 shrink-0" />
-            <span class="tabular-nums">
+            <span class={effectiveTouchMode ? 'whitespace-nowrap tabular-nums' : 'truncate tabular-nums'}>
               {m.eq.proToolbar.clippingWarning(`+${chartMeta.headroom.netPeakDb.toFixed(1)} dB`)}
             </span>
+            <InfoTip
+              text={m.eq.proToolbar.clippingInfoTip}
+              title={m.eq.proToolbar.alignPreGain}
+              testId="eq-clipping-tip"
+            />
           </span>
           <button
             type="button"
             onclick={() => eqWorkbenchStore.applySuggestedPreGain()}
-            class="studio-focus-ring inline-flex items-center gap-1 rounded-full border border-accent-rose/55 bg-accent-rose/18 px-2 py-0.5 text-[10px] font-semibold text-accent-rose transition-colors hover:bg-accent-rose/28"
+            class="studio-focus-ring inline-flex shrink-0 items-center gap-1 rounded-[var(--studio-radius-control)] border border-accent-rose/55 bg-accent-rose/18 px-2 py-0.5 text-[10px] font-semibold whitespace-nowrap text-accent-rose transition-colors hover:bg-accent-rose/28"
           >
             <ShieldCheck class="h-3 w-3" />
             <span>{m.eq.proToolbar.alignPreGain}</span>
@@ -223,7 +247,11 @@ onMount(() => {
       {/if}
     </div>
 
-    <div class="flex shrink-0 items-center gap-1.5">
+    <div
+      class={effectiveTouchMode
+        ? 'ml-auto flex shrink-0 items-center gap-1.5'
+        : 'flex shrink-0 items-center gap-1.5'}
+    >
       {#if !effectiveTouchMode}
         <span class="text-[10px] font-medium text-studio-subtle">
           {m.eq.proToolbar.yRangeLabel}
@@ -250,13 +278,17 @@ onMount(() => {
     </div>
   </div>
 
-  <div class="relative flex min-h-0 flex-1 flex-col">
+  <div class={effectiveTouchMode ? 'relative flex shrink-0 flex-col' : 'relative flex min-h-0 flex-1 flex-col'}>
     <!-- 双层渲染容器：底层高 DPI GPU Canvas2D 曲线与网格 + 顶层极轻无障碍命中与手柄层 -->
     <div
       bind:this={plotStageEl}
-      style={chartHeightPx ? `height: ${chartHeightPx}px;` : undefined}
+      style={chartHeightPx
+        ? `height: ${chartHeightPx}px;`
+        : effectiveTouchMode
+          ? 'height: var(--mobile-eq-plot-height, 178px);'
+          : undefined}
       class={effectiveTouchMode
-        ? 'relative aspect-[840/310] min-h-[168px] w-full flex-1'
+        ? 'relative w-full shrink-0'
         : 'relative aspect-[840/310] max-h-[420px] min-h-[256px] w-full flex-1'}
     >
       <canvas
@@ -449,7 +481,7 @@ onMount(() => {
     {#if !hideLegend}
       <div
         data-testid="eq-chart-legend"
-        class="absolute bottom-6 left-13 hidden flex-wrap items-center gap-1 rounded-[var(--studio-radius-control)] border border-studio-border-soft bg-studio-surface/92 px-2 py-1 text-[10.5px] shadow-sm sm:flex"
+        class="absolute bottom-8 left-15 hidden flex-wrap items-center gap-1 rounded-[var(--studio-radius-control)] border border-studio-border-soft bg-studio-surface/92 px-2 py-1 text-[10.5px] shadow-sm sm:flex"
       >
       <button
         type="button"
@@ -533,6 +565,33 @@ onMount(() => {
     </div>
     {/if}
   </div>
+
+  <!-- 移动端紧凑彩色点图例条（原始 / 均衡后 / 目标 / 0 dBFS） -->
+  {#if !hideLegend && effectiveTouchMode}
+    <div
+      data-testid="eq-chart-mobile-legend"
+      class="flex shrink-0 flex-wrap items-center justify-center gap-x-3 gap-y-1 border-t border-studio-border-soft/70 bg-studio-surface/70 px-2.5 py-1 text-[10px] text-studio-muted sm:hidden"
+    >
+      <span class="inline-flex items-center gap-1">
+        <span class="h-2 w-2 rounded-full" style="background: var(--eq-curve-original);"></span>
+        <span>{m.eq.targetLibrary.curveOriginal}</span>
+      </span>
+      <span class="inline-flex items-center gap-1">
+        <span class="h-2 w-2 rounded-full" style="background: var(--eq-curve-equalized);"></span>
+        <span>{m.eq.targetLibrary.curveEqualized}</span>
+      </span>
+      {#if chartMeta.hasActiveTargetPoints}
+        <span class="inline-flex items-center gap-1">
+          <span class="h-2 w-2 rounded-full" style="background: var(--eq-curve-target);"></span>
+          <span>{m.eq.targetLibrary.curveTarget}</span>
+        </span>
+      {/if}
+      <span class="inline-flex items-center gap-1">
+        <span class="h-2 w-2 rounded-full bg-accent-rose"></span>
+        <span class="font-mono">0 dBFS</span>
+      </span>
+    </div>
+  {/if}
 </div>
 
 <style>

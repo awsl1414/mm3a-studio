@@ -78,7 +78,7 @@ mm3a-studio/
 │   ├── mm3a-daemon/             # 本地单拥有者守护进程（Unix Socket 0600 / Windows Named Pipe NDJSON RPC）
 │   └── mm3a-cli/                # 独立 CLI 客户端（DeviceBackend + 稳定 --json 信封）
 ├── firmware/
-│   ├── baselines/               # manifest.json 唯一真相源（25 洞位 / 48 锚点 / NVRAM / 禁令）与 SOP
+│   ├── baselines/               # manifest.json 唯一真相源（27 洞位 / 67 锚点 / NVRAM / 禁令）与 SOP
 │   ├── patches/profiles/        # 声明式 v2-lite / v2-full / v2-debug TOML 补丁配置
 │   └── tools/                   # build_patch.py、check_upstream_firmware.py、Unicorn 仿真与单测
 ├── packaging/                   # 全 5 平台系统集成与打包配置（Linux / macOS / Windows / Android / iOS）
@@ -103,7 +103,7 @@ mm3a-studio/
 
 1. **连接探测序列**：
    - USB HID 通道：发送 `OP=0x80` 只读探测 `0x0C`（固件版本字符串）、`0x26`（`v2` 原子快照）、`0x30`（检查 `reply[3] == 0x01` 以通过官方 `Gu()` 校验）、`0x39`（检查 `Gu()` 响应）。
-   - BLE GAIA 通道：查询 `F0 CORE` 型号与版本，探测 `F23`（输入源）、`F30`（L/R）、`F31`（`v2-full` 统一扩展）。
+   - BLE GAIA 通道：查询 `F0 CORE` 型号与版本（新版 `v2` 非蓝牙背景态放行严格 4 字节只读 `F0 op ∈ {0x01, 0x04, 0x05}`；对尚未放行 `F0` 返回 `ATT 0x08` 的旧版 `v2-full`/`v2-debug` 自动回退至 `F31 op 0x07` 紧凑快照），再依次探测 `F31`（`v2-full`/`v2-debug`）、`F23`（`v2-lite`）与 `F30`（`Stock125`）。
 2. **轨道判定**：
    - **Track A（原厂 `1.2.5`）**：`HID 0x26` 无响应、`0x30` `reply[3] == 0x00`、`0x39` 丢弃 → 自动将 `flash_wear_on_pre_gain = true` 置位，**锁定高频 `0x23` 音量拖动**，启用 BLE `F14`/`F16`/`F24`/`F30`/`F5` 能力。
    - **Track B（`v2-lite`）**：检测到 UAC1 FU2 / `0x30` 修复 / `0x2D` 切换且无 `0x26` 快照 → 解锁原生音量、零磨损 `0x23`、5 路输入直切与 L/R 修复。
@@ -156,6 +156,8 @@ mm3a-studio/
 5. **休眠/唤醒代际围栏（`ActivationFence`）**：休眠前同步递增代际号并取消在途请求；**`deactivate(oldGen)` 在非活跃态下必须是幂等空操作**；唤醒后等待 `1000 ms` 再重采物理祖先节点。
 6. **写后对账与 `1/60 dB` 量化容差**：关键写入执行读回对账（超时不盲目重放写操作）；`PRE_GAIN` 读回允许 `1/60 dB` 量化偏差（`≤ 0.03 dB`），`-32768` 与 `0` 精确匹配；检测到意外 `CMD` 回包时提示用户关闭浏览器版 MOONDROP Hub WebHID。
 7. **PEQ 防爆音写入规程**：写 8 段（原厂/`v2-lite`）或对称 18 段（`v2-full`/`v2-debug`）PEQ (`0x09`) 时强制执行 `duckPreGainOnEqWrite`（先压低 `-128.0 dB` → 间隔 25 ms 写段 → 恢复钳位至 `≤ 0 dB` 的余量 → 仅用户保存时发 `0x01`/`0x04`）。
+8. **BLE 非 BT 懒订阅与快速切源防断联**：`NativeBleTransport` 连接期仅强制订阅 GAIA TX (`1102`)，OTA TX (`FF14`) 在 Guard v2 返回 `ATT 0x08` 时暂缓并在进入蓝牙 OTA 前按需补订；`SessionState` 缓存 `usb_keepalive_ram_armed`，切源交互读超时放宽至 `1,200 ms`（3 次退避重试 `250/400/600 ms`）并设 `>= 2,000 ms` 静默保护窗；`probe_via_ble` 对 `F31 op 0x07` 首次超时执行短退避复探防止误降级 `V2Full→V2Lite`；`device_service` 严禁因单次 `ble_timeout` 驱逐健康 BLE 句柄（须连续 `>= 3` 次超时且探活失败）；前端 `DeviceStore` 执行 `120 ms` 输入切换意图合并防抖。
+9. **全端 GitHub Releases 自升级与 OTA 硬拦截**：桌面端集成 `tauri-plugin-updater`（Ed25519 Minisign 验签、`Stable`/`Pre-release` 双轨、`release.yml` 签名产出 `latest.json`），移动端提供检新与下载引导；BLE `FF15` OTA 活跃期间硬拦截一切应用升级安装与重启。
 
 ---
 

@@ -36,11 +36,12 @@ import {
   stepGainLinear,
   stepQLinear,
 } from '../../lib/controllers/peq-workbench-actions';
+import { getMessages } from '../../lib/i18n';
 import { i18nStore } from '../../lib/stores';
 import type { WorkbenchBandPatch } from '../../lib/stores/eq-workbench.svelte';
 import type { FilterType, StudioLocale, WorkspacePeqBand } from '../../lib/types';
 import StudioSwitch from '../StudioSwitch.svelte';
-import { StudioSlider } from '../ui';
+import { InfoTip, StudioSlider } from '../ui';
 import { BAND_NODE_COLORS } from './EqFrequencyChart.svelte';
 
 interface Props {
@@ -80,6 +81,7 @@ let lastBandKey = '';
 const hold = createHoldRepeater();
 
 let resolvedLocale = $derived<StudioLocale>(locale ?? i18nStore.locale);
+let channelCopy = $derived(getMessages(resolvedLocale).eq.channel);
 let copy = $derived(getMobileBandInspectorCopy(resolvedLocale));
 let resolvedAccent = $derived(
   accentColor ?? BAND_NODE_COLORS[bandIndex % BAND_NODE_COLORS.length] ?? 'var(--color-accent-cyan)',
@@ -213,29 +215,35 @@ function focusOnMount(node: HTMLInputElement): void {
   </div>
 
   <!-- 6 枚滤波器类型胶囊（单行均分不折行） -->
-  <div
-    role="group"
-    aria-label={copy.filterGroupAria}
-    data-testid="inspector-filter-types"
-    class="grid grid-cols-6 gap-1.5"
-  >
-    {#each FILTER_TYPE_OPTIONS as opt (opt.id)}
-      <button
-        type="button"
-        {disabled}
-        data-filter-type={opt.id}
-        aria-pressed={band.filter_type === opt.id}
-        onclick={() => handleSelectFilterType(opt.id)}
-        class={[
-          'studio-focus-ring studio-disabled-surface inline-flex min-h-[40px] items-center justify-center rounded-[var(--studio-radius-control)] border px-1 text-xs font-semibold whitespace-nowrap transition-colors',
-          band.filter_type === opt.id
-            ? 'border-accent-cyan/65 bg-accent-cyan/15 text-accent-cyan'
-            : 'border-transparent bg-studio-surface text-studio-muted hover:text-studio-ink',
-        ]}
-      >
-        {opt.short}
-      </button>
-    {/each}
+  <div class="space-y-1.5">
+    <div class="flex items-center gap-1">
+      <span class="text-xs font-semibold text-studio-muted">{channelCopy.filterLabel}</span>
+      <InfoTip text={channelCopy.filterTip} title={channelCopy.filterLabel} />
+    </div>
+    <div
+      role="group"
+      aria-label={copy.filterGroupAria}
+      data-testid="inspector-filter-types"
+      class="grid grid-cols-6 gap-1.5"
+    >
+      {#each FILTER_TYPE_OPTIONS as opt (opt.id)}
+        <button
+          type="button"
+          {disabled}
+          data-filter-type={opt.id}
+          aria-pressed={band.filter_type === opt.id}
+          onclick={() => handleSelectFilterType(opt.id)}
+          class={[
+            'studio-focus-ring studio-disabled-surface inline-flex min-h-[40px] items-center justify-center rounded-[var(--studio-radius-control)] border px-1 text-xs font-semibold whitespace-nowrap transition-colors',
+            band.filter_type === opt.id
+              ? 'border-accent-cyan/65 bg-accent-cyan/15 text-accent-cyan'
+              : 'border-transparent bg-studio-surface text-studio-muted hover:text-studio-ink',
+          ]}
+        >
+          {opt.short}
+        </button>
+      {/each}
+    </div>
   </div>
 
   <!-- 1. 增益 Gain（-18..+12 dB，±0.2 dB 零点磁吸） -->
@@ -400,7 +408,10 @@ function focusOnMount(node: HTMLInputElement): void {
   <!-- 3. 品质因数 Q（0.10..10.00 真对数 Log10 滑块） -->
   <div class="space-y-1.5">
     <div class="flex items-center justify-between gap-2">
-      <span class="text-xs font-semibold text-studio-muted">{copy.qLabel}</span>
+      <div class="inline-flex items-center gap-1">
+        <span class="text-xs font-semibold text-studio-muted">{copy.qLabel}</span>
+        <InfoTip text={channelCopy.qTip} title={channelCopy.qLabel} />
+      </div>
       {#if editingField === 'q'}
         <input
           {@attach focusOnMount}

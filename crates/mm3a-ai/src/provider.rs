@@ -995,10 +995,43 @@ impl AiProvider for OfflineRuleProvider {
 // 4 大协议 JSON 响应解析、模型发现解析与提示词构造（零网络依赖，全 feature 编译与单测覆盖）
 // ============================================================================
 
-/// 从 `OpenAI` 新协议 `POST {base}/responses` JSON 响应中提取文本内容与回显模型名。
-///
-/// 同时支持顶层快捷字段 `output_text` 与标准 `output[].content[].text` 数组提取。
-pub fn parse_openai_responses_content(body: &Value) -> Result<(String, Option<String>), AiError> {
+const REASONING_BUDGET_EXHAUSTED_MESSAGE: &str =
+    "模型思考过程耗尽输出预算，未能生成最终回复，请换用更快的非思考模型或重试";
+
+#[cfg(feature = "client")]
+const MAX_TOKENS_TEST_CONNECTION: u32 = 256;
+#[cfg(feature = "client")]
+const MAX_TOKENS_TEST_CONNECTION_RETRY: u32 = 1024;
+#[cfg(feature = "client")]
+const MAX_TOKENS_MASCOT_INTERACT: u32 = 768;
+#[cfg(feature = "client")]
+const MAX_TOKENS_DIAGNOSE_ISSUE: u32 = 1536;
+#[cfg(feature = "client")]
+const MAX_TOKENS_SUGGEST_PEQ: u32 = 4096;
+
+enum ParsedProviderText {
+    Content {
+        text: String,
+        model_echo: Option<String>,
+    },
+    ReasoningBudgetExhausted {
+        #[cfg_attr(not(feature = "client"), allow(dead_code))]
+        model_echo: Option<String>,
+    },
+}
+
+impl ParsedProviderText {
+    fn into_content_result(self) -> Result<(String, Option<String>), AiError> {
+        match self {
+            Self::Content { text, model_echo } => Ok((text, model_echo)),
+            Self::ReasoningBudgetExhausted { .. } => Err(AiError::ProtocolDecode {
+                message: REASONING_BUDGET_EXHAUSTED_MESSAGE.to_owned(),
+            }),
+        }
+    }
+}
+
+fn parse_openai_responses_detailed(body: &Value) -> Result<ParsedProviderText, AiError> {
     let model_echo = body
         .get("model")
         .and_then(Value::as_str)
@@ -1012,24 +1045,49 @@ pub fn parse_openai_responses_content(body: &Value) -> Result<(String, Option<St
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        return Ok((direct.to_owned(), model_echo));
+        return Ok(ParsedProviderText::Content {
+            text: direct.to_owned(),
+            model_echo,
+        });
     }
 
-    let output_items = body
-        .get("output")
-        .and_then(Value::as_array)
-        .ok_or_else(|| AiError::ProtocolDecode {
+    let is_incomplete_max_tokens = body.get("status").and_then(Value::as_str) == Some("incomplete")
+        && body
+            .get("incomplete_details")
+            .and_then(|details| details.get("reason"))
+            .and_then(Value::as_str)
+            == Some("max_output_tokens");
+    let usage_reasoning_tokens = body
+        .get("usage")
+        .and_then(|u| u.get("output_tokens_details"))
+        .and_then(|d| d.get("reasoning_tokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+
+    let Some(output_items) = body.get("output").and_then(Value::as_array) else {
+        if is_incomplete_max_tokens || usage_reasoning_tokens > 0 {
+            return Ok(ParsedProviderText::ReasoningBudgetExhausted { model_echo });
+        }
+        return Err(AiError::ProtocolDecode {
             message: "OpenAI Responses 响应缺少 output_text 与 output 数组".to_owned(),
-        })?;
+        });
+    };
 
     let mut joined = String::new();
+    let mut has_reasoning_item = usage_reasoning_tokens > 0;
     for item in output_items {
+        if item.get("type").and_then(Value::as_str) == Some("reasoning") {
+            has_reasoning_item = true;
+            continue;
+        }
         if let Some(parts) = item.get("content").and_then(Value::as_array) {
             for part in parts {
-                let is_text_part = matches!(
-                    part.get("type").and_then(Value::as_str),
-                    None | Some("output_text" | "text")
-                );
+                let part_type = part.get("type").and_then(Value::as_str);
+                if matches!(part_type, Some("reasoning" | "thinking")) {
+                    has_reasoning_item = true;
+                    continue;
+                }
+                let is_text_part = matches!(part_type, None | Some("output_text" | "text"));
                 if is_text_part
                     && let Some(text) = part.get("text").and_then(Value::as_str)
                     && !text.trim().is_empty()
@@ -1051,16 +1109,28 @@ pub fn parse_openai_responses_content(body: &Value) -> Result<(String, Option<St
     }
 
     if joined.trim().is_empty() {
+        if has_reasoning_item || is_incomplete_max_tokens {
+            return Ok(ParsedProviderText::ReasoningBudgetExhausted { model_echo });
+        }
         return Err(AiError::ProtocolDecode {
             message: "OpenAI Responses 响应未包含非空输出文本".to_owned(),
         });
     }
 
-    Ok((joined, model_echo))
+    Ok(ParsedProviderText::Content {
+        text: joined,
+        model_echo,
+    })
 }
 
-/// 从 `OpenAI` 经典协议 `POST {base}/chat/completions` JSON 响应中提取文本内容与回显模型名。
-pub fn parse_openai_chat_content(body: &Value) -> Result<(String, Option<String>), AiError> {
+/// 从 `OpenAI` 新协议 `POST {base}/responses` JSON 响应中提取文本内容与回显模型名。
+///
+/// 同时支持顶层快捷字段 `output_text` 与标准 `output[].content[].text` 数组提取。
+pub fn parse_openai_responses_content(body: &Value) -> Result<(String, Option<String>), AiError> {
+    parse_openai_responses_detailed(body)?.into_content_result()
+}
+
+fn parse_openai_chat_detailed(body: &Value) -> Result<ParsedProviderText, AiError> {
     let model_echo = body
         .get("model")
         .and_then(Value::as_str)
@@ -1068,20 +1138,39 @@ pub fn parse_openai_chat_content(body: &Value) -> Result<(String, Option<String>
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
 
-    let message = body
+    let choice = body
         .get("choices")
         .and_then(Value::as_array)
         .and_then(|arr| arr.first())
-        .and_then(|choice| choice.get("message"))
         .ok_or_else(|| AiError::ProtocolDecode {
             message: "OpenAI Chat 响应缺少 choices[0].message 字段".to_owned(),
         })?;
+    let message = choice
+        .get("message")
+        .ok_or_else(|| AiError::ProtocolDecode {
+            message: "OpenAI Chat 响应缺少 choices[0].message 字段".to_owned(),
+        })?;
+    let finish_reason = choice.get("finish_reason").and_then(Value::as_str);
 
-    let content = match message.get("content") {
-        Some(Value::String(s)) => s.clone(),
+    let mut content_has_reasoning = false;
+    let (content, has_content_field) = match message.get("content") {
+        Some(Value::String(s)) => (s.clone(), true),
         Some(Value::Array(parts)) => {
             let mut joined = String::new();
             for part in parts {
+                let part_type = part.get("type").and_then(Value::as_str);
+                if matches!(part_type, Some("reasoning" | "thinking")) {
+                    let has_text = part
+                        .get("text")
+                        .or_else(|| part.get("thinking"))
+                        .or_else(|| part.get("reasoning"))
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.trim().is_empty());
+                    if has_text {
+                        content_has_reasoning = true;
+                    }
+                    continue;
+                }
                 if let Some(text) = part.get("text").and_then(Value::as_str) {
                     if !joined.is_empty() {
                         joined.push('\n');
@@ -1089,8 +1178,9 @@ pub fn parse_openai_chat_content(body: &Value) -> Result<(String, Option<String>
                     joined.push_str(text);
                 }
             }
-            joined
+            (joined, true)
         }
+        None | Some(Value::Null) => (String::new(), false),
         _ => {
             return Err(AiError::ProtocolDecode {
                 message: "OpenAI Chat 响应缺少文本内容".to_owned(),
@@ -1098,17 +1188,45 @@ pub fn parse_openai_chat_content(body: &Value) -> Result<(String, Option<String>
         }
     };
 
+    let has_reasoning_field = message
+        .get("reasoning_content")
+        .or_else(|| message.get("reasoning"))
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    let usage_reasoning_tokens = body
+        .get("usage")
+        .and_then(|u| u.get("completion_tokens_details"))
+        .and_then(|d| d.get("reasoning_tokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let has_reasoning = content_has_reasoning || has_reasoning_field || usage_reasoning_tokens > 0;
+
     if content.trim().is_empty() {
+        if has_reasoning || finish_reason == Some("length") {
+            return Ok(ParsedProviderText::ReasoningBudgetExhausted { model_echo });
+        }
+        if !has_content_field {
+            return Err(AiError::ProtocolDecode {
+                message: "OpenAI Chat 响应缺少文本内容".to_owned(),
+            });
+        }
         return Err(AiError::ProtocolDecode {
             message: "OpenAI Chat 响应返回空内容".to_owned(),
         });
     }
 
-    Ok((content, model_echo))
+    Ok(ParsedProviderText::Content {
+        text: content,
+        model_echo,
+    })
 }
 
-/// 从 Anthropic `POST {base}/messages` JSON 响应中提取文本内容与回显模型名。
-pub fn parse_anthropic_messages_content(body: &Value) -> Result<(String, Option<String>), AiError> {
+/// 从 `OpenAI` 经典协议 `POST {base}/chat/completions` JSON 响应中提取文本内容与回显模型名。
+pub fn parse_openai_chat_content(body: &Value) -> Result<(String, Option<String>), AiError> {
+    parse_openai_chat_detailed(body)?.into_content_result()
+}
+
+fn parse_anthropic_messages_detailed(body: &Value) -> Result<ParsedProviderText, AiError> {
     let model_echo = body
         .get("model")
         .and_then(Value::as_str)
@@ -1124,28 +1242,46 @@ pub fn parse_anthropic_messages_content(body: &Value) -> Result<(String, Option<
         })?;
 
     let mut joined = String::new();
+    let mut has_thinking_block = false;
     for block in blocks {
-        if block.get("type").and_then(Value::as_str) == Some("text")
-            && let Some(text) = block.get("text").and_then(Value::as_str)
-        {
-            if !joined.is_empty() {
-                joined.push('\n');
+        match block.get("type").and_then(Value::as_str) {
+            Some("text") => {
+                if let Some(text) = block.get("text").and_then(Value::as_str) {
+                    if !joined.is_empty() {
+                        joined.push('\n');
+                    }
+                    joined.push_str(text);
+                }
             }
-            joined.push_str(text);
+            Some("thinking" | "redacted_thinking") => {
+                has_thinking_block = true;
+            }
+            _ => {}
         }
     }
 
     if joined.trim().is_empty() {
+        let hit_max_tokens = body.get("stop_reason").and_then(Value::as_str) == Some("max_tokens");
+        if has_thinking_block || hit_max_tokens {
+            return Ok(ParsedProviderText::ReasoningBudgetExhausted { model_echo });
+        }
         return Err(AiError::ProtocolDecode {
             message: "Anthropic 响应未包含非空 text 块".to_owned(),
         });
     }
 
-    Ok((joined, model_echo))
+    Ok(ParsedProviderText::Content {
+        text: joined,
+        model_echo,
+    })
 }
 
-/// 从 Google Gemini `POST {base}/models/{model}:generateContent` JSON 响应中提取文本内容与模型版本。
-pub fn parse_google_gemini_content(body: &Value) -> Result<(String, Option<String>), AiError> {
+/// 从 Anthropic `POST {base}/messages` JSON 响应中提取文本内容与回显模型名。
+pub fn parse_anthropic_messages_content(body: &Value) -> Result<(String, Option<String>), AiError> {
+    parse_anthropic_messages_detailed(body)?.into_content_result()
+}
+
+fn parse_google_gemini_detailed(body: &Value) -> Result<ParsedProviderText, AiError> {
     let model_echo = body
         .get("modelVersion")
         .or_else(|| body.get("model"))
@@ -1154,49 +1290,68 @@ pub fn parse_google_gemini_content(body: &Value) -> Result<(String, Option<Strin
         .filter(|s| !s.is_empty())
         .map(|s| s.strip_prefix("models/").unwrap_or(s).to_owned());
 
-    let parts = body
+    let candidate = body
         .get("candidates")
         .and_then(Value::as_array)
         .and_then(|arr| arr.first())
-        .and_then(|cand| cand.get("content"))
-        .and_then(|content| content.get("parts"))
-        .and_then(Value::as_array)
         .ok_or_else(|| AiError::ProtocolDecode {
             message: "Google Gemini 响应缺少 candidates[0].content.parts 字段".to_owned(),
         })?;
+    let finish_reason = candidate.get("finishReason").and_then(Value::as_str);
+    let thoughts_token_count = body
+        .get("usageMetadata")
+        .and_then(|u| u.get("thoughtsTokenCount"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+
+    let Some(parts) = candidate
+        .get("content")
+        .and_then(|content| content.get("parts"))
+        .and_then(Value::as_array)
+    else {
+        if finish_reason == Some("MAX_TOKENS") || thoughts_token_count > 0 {
+            return Ok(ParsedProviderText::ReasoningBudgetExhausted { model_echo });
+        }
+        return Err(AiError::ProtocolDecode {
+            message: "Google Gemini 响应缺少 candidates[0].content.parts 字段".to_owned(),
+        });
+    };
 
     let mut answer_parts = String::new();
-    let mut fallback_parts = String::new();
+    let mut has_thought_parts = thoughts_token_count > 0;
     for part in parts {
         if let Some(text) = part.get("text").and_then(Value::as_str)
             && !text.trim().is_empty()
         {
-            let is_thought = part.get("thought").and_then(Value::as_bool) == Some(true);
-            let target = if is_thought {
-                &mut fallback_parts
+            if part.get("thought").and_then(Value::as_bool) == Some(true) {
+                has_thought_parts = true;
             } else {
-                &mut answer_parts
-            };
-            if !target.is_empty() {
-                target.push('\n');
+                if !answer_parts.is_empty() {
+                    answer_parts.push('\n');
+                }
+                answer_parts.push_str(text);
             }
-            target.push_str(text);
         }
     }
 
-    let final_text = if answer_parts.trim().is_empty() {
-        fallback_parts
-    } else {
-        answer_parts
-    };
-
-    if final_text.trim().is_empty() {
+    if answer_parts.trim().is_empty() {
+        if has_thought_parts || finish_reason == Some("MAX_TOKENS") {
+            return Ok(ParsedProviderText::ReasoningBudgetExhausted { model_echo });
+        }
         return Err(AiError::ProtocolDecode {
             message: "Google Gemini 响应未包含非空文本内容".to_owned(),
         });
     }
 
-    Ok((final_text, model_echo))
+    Ok(ParsedProviderText::Content {
+        text: answer_parts,
+        model_echo,
+    })
+}
+
+/// 从 Google Gemini `POST {base}/models/{model}:generateContent` JSON 响应中提取文本内容与模型版本。
+pub fn parse_google_gemini_content(body: &Value) -> Result<(String, Option<String>), AiError> {
+    parse_google_gemini_detailed(body)?.into_content_result()
 }
 
 /// 从 `OpenAI` 兼容 `GET {base}/models` 响应解析可用模型列表。
@@ -1807,13 +1962,13 @@ impl OpenAiResponsesProvider {
         format!("{root}/models")
     }
 
-    async fn complete_json(
+    async fn complete_json_detailed(
         &self,
         system: &str,
         user: &str,
         max_tokens: u32,
         temperature: f32,
-    ) -> Result<(String, Option<String>), AiError> {
+    ) -> Result<ParsedProviderText, AiError> {
         let url = self.responses_url();
         let body_with_format = build_openai_responses_payload(
             &self.model,
@@ -1825,7 +1980,7 @@ impl OpenAiResponsesProvider {
         );
 
         match self.post_json(&url, &body_with_format).await {
-            Ok(val) => parse_openai_responses_content(&val),
+            Ok(val) => parse_openai_responses_detailed(&val),
             Err(AiError::HttpStatus {
                 status: 400,
                 ref body_preview,
@@ -1841,10 +1996,22 @@ impl OpenAiResponsesProvider {
                     false,
                 );
                 let val = self.post_json(&url, &body_plain).await?;
-                parse_openai_responses_content(&val)
+                parse_openai_responses_detailed(&val)
             }
             Err(err) => Err(err),
         }
+    }
+
+    async fn complete_json(
+        &self,
+        system: &str,
+        user: &str,
+        max_tokens: u32,
+        temperature: f32,
+    ) -> Result<(String, Option<String>), AiError> {
+        self.complete_json_detailed(system, user, max_tokens, temperature)
+            .await?
+            .into_content_result()
     }
 
     async fn post_json(&self, url: &str, payload: &Value) -> Result<Value, AiError> {
@@ -1868,7 +2035,9 @@ impl AiProvider for OpenAiResponsesProvider {
     ) -> BoxFuture<'a, Result<AiMascotReply, AiError>> {
         Box::pin(async move {
             let (system, user) = build_mascot_prompts(req);
-            let (content, _) = self.complete_json(&system, &user, 220, 0.7).await?;
+            let (content, _) = self
+                .complete_json(&system, &user, MAX_TOKENS_MASCOT_INTERACT, 0.7)
+                .await?;
             parse_mascot_json(&content, AiReplySource::RemoteLlm)
         })
     }
@@ -1879,7 +2048,9 @@ impl AiProvider for OpenAiResponsesProvider {
     ) -> BoxFuture<'a, Result<AiPeqSuggestion, AiError>> {
         Box::pin(async move {
             let (system, user) = build_peq_prompts(req);
-            let (content, _) = self.complete_json(&system, &user, 1400, 0.35).await?;
+            let (content, _) = self
+                .complete_json(&system, &user, MAX_TOKENS_SUGGEST_PEQ, 0.35)
+                .await?;
             parse_peq_json_with_limit(
                 &content,
                 AiReplySource::RemoteLlm,
@@ -1894,7 +2065,9 @@ impl AiProvider for OpenAiResponsesProvider {
     ) -> BoxFuture<'a, Result<AiDiagnosticAdvice, AiError>> {
         Box::pin(async move {
             let (system, user) = build_diagnostic_prompts(req);
-            let (content, _) = self.complete_json(&system, &user, 480, 0.2).await?;
+            let (content, _) = self
+                .complete_json(&system, &user, MAX_TOKENS_DIAGNOSE_ISSUE, 0.2)
+                .await?;
             parse_diagnostic_json(&content, AiReplySource::RemoteLlm)
         })
     }
@@ -1902,15 +2075,45 @@ impl AiProvider for OpenAiResponsesProvider {
     fn test_connection(&self) -> BoxFuture<'_, Result<AiConnectionTestResult, AiError>> {
         Box::pin(async move {
             let started = Instant::now();
-            let (_content, model_echo) = self
-                .complete_json("Return strictly JSON {\"ok\":true}.", "ping", 32, 0.0)
-                .await?;
+            let (model_echo, reasoning_model) = match self
+                .complete_json_detailed(
+                    "Return strictly JSON {\"ok\":true}.",
+                    "ping",
+                    MAX_TOKENS_TEST_CONNECTION,
+                    0.0,
+                )
+                .await?
+            {
+                ParsedProviderText::Content { model_echo, .. } => (model_echo, false),
+                ParsedProviderText::ReasoningBudgetExhausted { model_echo } => match self
+                    .complete_json_detailed(
+                        "Return strictly JSON {\"ok\":true}.",
+                        "ping",
+                        MAX_TOKENS_TEST_CONNECTION_RETRY,
+                        0.0,
+                    )
+                    .await
+                {
+                    Ok(ParsedProviderText::Content {
+                        model_echo: retry_echo,
+                        ..
+                    }) => (retry_echo.or(model_echo), false),
+                    Ok(ParsedProviderText::ReasoningBudgetExhausted {
+                        model_echo: retry_echo,
+                    }) => (retry_echo.or(model_echo), true),
+                    Err(_) => (model_echo, true),
+                },
+            };
             let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
             Ok(AiConnectionTestResult {
                 ok: true,
                 latency_ms,
                 model_echo: model_echo.or_else(|| Some(self.model.clone())),
-                message: "OpenAI Responses 服务连接正常。".to_owned(),
+                message: if reasoning_model {
+                    "OpenAI Responses 服务连接正常（检测到思考型模型响应）。".to_owned()
+                } else {
+                    "OpenAI Responses 服务连接正常。".to_owned()
+                },
             })
         })
     }
@@ -1994,13 +2197,13 @@ impl OpenAiChatCompletionsProvider {
         format!("{root}/models")
     }
 
-    async fn complete_json(
+    async fn complete_json_detailed(
         &self,
         system: &str,
         user: &str,
         max_tokens: u32,
         temperature: f32,
-    ) -> Result<(String, Option<String>), AiError> {
+    ) -> Result<ParsedProviderText, AiError> {
         let url = self.chat_url();
         let body_with_format = serde_json::json!({
             "model": self.model,
@@ -2014,7 +2217,7 @@ impl OpenAiChatCompletionsProvider {
         });
 
         match self.post_chat(&url, &body_with_format).await {
-            Ok(val) => parse_openai_chat_content(&val),
+            Ok(val) => parse_openai_chat_detailed(&val),
             Err(AiError::HttpStatus {
                 status: 400,
                 ref body_preview,
@@ -2032,10 +2235,22 @@ impl OpenAiChatCompletionsProvider {
                     "max_tokens": max_tokens
                 });
                 let val = self.post_chat(&url, &body_plain).await?;
-                parse_openai_chat_content(&val)
+                parse_openai_chat_detailed(&val)
             }
             Err(err) => Err(err),
         }
+    }
+
+    async fn complete_json(
+        &self,
+        system: &str,
+        user: &str,
+        max_tokens: u32,
+        temperature: f32,
+    ) -> Result<(String, Option<String>), AiError> {
+        self.complete_json_detailed(system, user, max_tokens, temperature)
+            .await?
+            .into_content_result()
     }
 
     async fn post_chat(&self, url: &str, payload: &Value) -> Result<Value, AiError> {
@@ -2059,7 +2274,9 @@ impl AiProvider for OpenAiChatCompletionsProvider {
     ) -> BoxFuture<'a, Result<AiMascotReply, AiError>> {
         Box::pin(async move {
             let (system, user) = build_mascot_prompts(req);
-            let (content, _) = self.complete_json(&system, &user, 220, 0.7).await?;
+            let (content, _) = self
+                .complete_json(&system, &user, MAX_TOKENS_MASCOT_INTERACT, 0.7)
+                .await?;
             parse_mascot_json(&content, AiReplySource::RemoteLlm)
         })
     }
@@ -2070,7 +2287,9 @@ impl AiProvider for OpenAiChatCompletionsProvider {
     ) -> BoxFuture<'a, Result<AiPeqSuggestion, AiError>> {
         Box::pin(async move {
             let (system, user) = build_peq_prompts(req);
-            let (content, _) = self.complete_json(&system, &user, 1400, 0.35).await?;
+            let (content, _) = self
+                .complete_json(&system, &user, MAX_TOKENS_SUGGEST_PEQ, 0.35)
+                .await?;
             parse_peq_json_with_limit(
                 &content,
                 AiReplySource::RemoteLlm,
@@ -2085,7 +2304,9 @@ impl AiProvider for OpenAiChatCompletionsProvider {
     ) -> BoxFuture<'a, Result<AiDiagnosticAdvice, AiError>> {
         Box::pin(async move {
             let (system, user) = build_diagnostic_prompts(req);
-            let (content, _) = self.complete_json(&system, &user, 480, 0.2).await?;
+            let (content, _) = self
+                .complete_json(&system, &user, MAX_TOKENS_DIAGNOSE_ISSUE, 0.2)
+                .await?;
             parse_diagnostic_json(&content, AiReplySource::RemoteLlm)
         })
     }
@@ -2093,15 +2314,45 @@ impl AiProvider for OpenAiChatCompletionsProvider {
     fn test_connection(&self) -> BoxFuture<'_, Result<AiConnectionTestResult, AiError>> {
         Box::pin(async move {
             let started = Instant::now();
-            let (_content, model_echo) = self
-                .complete_json("Return strictly JSON {\"ok\":true}.", "ping", 32, 0.0)
-                .await?;
+            let (model_echo, reasoning_model) = match self
+                .complete_json_detailed(
+                    "Return strictly JSON {\"ok\":true}.",
+                    "ping",
+                    MAX_TOKENS_TEST_CONNECTION,
+                    0.0,
+                )
+                .await?
+            {
+                ParsedProviderText::Content { model_echo, .. } => (model_echo, false),
+                ParsedProviderText::ReasoningBudgetExhausted { model_echo } => match self
+                    .complete_json_detailed(
+                        "Return strictly JSON {\"ok\":true}.",
+                        "ping",
+                        MAX_TOKENS_TEST_CONNECTION_RETRY,
+                        0.0,
+                    )
+                    .await
+                {
+                    Ok(ParsedProviderText::Content {
+                        model_echo: retry_echo,
+                        ..
+                    }) => (retry_echo.or(model_echo), false),
+                    Ok(ParsedProviderText::ReasoningBudgetExhausted {
+                        model_echo: retry_echo,
+                    }) => (retry_echo.or(model_echo), true),
+                    Err(_) => (model_echo, true),
+                },
+            };
             let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
             Ok(AiConnectionTestResult {
                 ok: true,
                 latency_ms,
                 model_echo: model_echo.or_else(|| Some(self.model.clone())),
-                message: "OpenAI Chat 兼容服务连接正常。".to_owned(),
+                message: if reasoning_model {
+                    "OpenAI Chat 兼容服务连接正常（检测到思考型模型响应）。".to_owned()
+                } else {
+                    "OpenAI Chat 兼容服务连接正常。".to_owned()
+                },
             })
         })
     }
@@ -2189,13 +2440,13 @@ impl AnthropicMessagesProvider {
         }
     }
 
-    async fn complete_json(
+    async fn complete_json_detailed(
         &self,
         system: &str,
         user: &str,
         max_tokens: u32,
         temperature: f32,
-    ) -> Result<(String, Option<String>), AiError> {
+    ) -> Result<ParsedProviderText, AiError> {
         let url = self.messages_url();
         let payload = serde_json::json!({
             "model": self.model,
@@ -2217,7 +2468,19 @@ impl AnthropicMessagesProvider {
         }
 
         let val = send_and_decode_json(req, self.timeout_ms).await?;
-        parse_anthropic_messages_content(&val)
+        parse_anthropic_messages_detailed(&val)
+    }
+
+    async fn complete_json(
+        &self,
+        system: &str,
+        user: &str,
+        max_tokens: u32,
+        temperature: f32,
+    ) -> Result<(String, Option<String>), AiError> {
+        self.complete_json_detailed(system, user, max_tokens, temperature)
+            .await?
+            .into_content_result()
     }
 }
 
@@ -2233,7 +2496,9 @@ impl AiProvider for AnthropicMessagesProvider {
     ) -> BoxFuture<'a, Result<AiMascotReply, AiError>> {
         Box::pin(async move {
             let (system, user) = build_mascot_prompts(req);
-            let (content, _) = self.complete_json(&system, &user, 220, 0.7).await?;
+            let (content, _) = self
+                .complete_json(&system, &user, MAX_TOKENS_MASCOT_INTERACT, 0.7)
+                .await?;
             parse_mascot_json(&content, AiReplySource::RemoteLlm)
         })
     }
@@ -2244,7 +2509,9 @@ impl AiProvider for AnthropicMessagesProvider {
     ) -> BoxFuture<'a, Result<AiPeqSuggestion, AiError>> {
         Box::pin(async move {
             let (system, user) = build_peq_prompts(req);
-            let (content, _) = self.complete_json(&system, &user, 1400, 0.35).await?;
+            let (content, _) = self
+                .complete_json(&system, &user, MAX_TOKENS_SUGGEST_PEQ, 0.35)
+                .await?;
             parse_peq_json_with_limit(
                 &content,
                 AiReplySource::RemoteLlm,
@@ -2259,7 +2526,9 @@ impl AiProvider for AnthropicMessagesProvider {
     ) -> BoxFuture<'a, Result<AiDiagnosticAdvice, AiError>> {
         Box::pin(async move {
             let (system, user) = build_diagnostic_prompts(req);
-            let (content, _) = self.complete_json(&system, &user, 480, 0.2).await?;
+            let (content, _) = self
+                .complete_json(&system, &user, MAX_TOKENS_DIAGNOSE_ISSUE, 0.2)
+                .await?;
             parse_diagnostic_json(&content, AiReplySource::RemoteLlm)
         })
     }
@@ -2267,15 +2536,45 @@ impl AiProvider for AnthropicMessagesProvider {
     fn test_connection(&self) -> BoxFuture<'_, Result<AiConnectionTestResult, AiError>> {
         Box::pin(async move {
             let started = Instant::now();
-            let (_content, model_echo) = self
-                .complete_json("Return strictly JSON {\"ok\":true}.", "ping", 32, 0.0)
-                .await?;
+            let (model_echo, reasoning_model) = match self
+                .complete_json_detailed(
+                    "Return strictly JSON {\"ok\":true}.",
+                    "ping",
+                    MAX_TOKENS_TEST_CONNECTION,
+                    0.0,
+                )
+                .await?
+            {
+                ParsedProviderText::Content { model_echo, .. } => (model_echo, false),
+                ParsedProviderText::ReasoningBudgetExhausted { model_echo } => match self
+                    .complete_json_detailed(
+                        "Return strictly JSON {\"ok\":true}.",
+                        "ping",
+                        MAX_TOKENS_TEST_CONNECTION_RETRY,
+                        0.0,
+                    )
+                    .await
+                {
+                    Ok(ParsedProviderText::Content {
+                        model_echo: retry_echo,
+                        ..
+                    }) => (retry_echo.or(model_echo), false),
+                    Ok(ParsedProviderText::ReasoningBudgetExhausted {
+                        model_echo: retry_echo,
+                    }) => (retry_echo.or(model_echo), true),
+                    Err(_) => (model_echo, true),
+                },
+            };
             let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
             Ok(AiConnectionTestResult {
                 ok: true,
                 latency_ms,
                 model_echo: model_echo.or_else(|| Some(self.model.clone())),
-                message: "Anthropic 服务连接正常。".to_owned(),
+                message: if reasoning_model {
+                    "Anthropic 服务连接正常（检测到思考型模型响应）。".to_owned()
+                } else {
+                    "Anthropic 服务连接正常。".to_owned()
+                },
             })
         })
     }
@@ -2369,13 +2668,13 @@ impl GoogleGeminiProvider {
         }
     }
 
-    async fn complete_json(
+    async fn complete_json_detailed(
         &self,
         system: &str,
         user: &str,
         max_tokens: u32,
         temperature: f32,
-    ) -> Result<(String, Option<String>), AiError> {
+    ) -> Result<ParsedProviderText, AiError> {
         let url = self.generate_content_url();
         let payload = build_google_gemini_payload(system, user, max_tokens, temperature);
         let mut req = self.client.post(&url).json(&payload);
@@ -2384,7 +2683,19 @@ impl GoogleGeminiProvider {
             req = req.header("x-goog-api-key", self.api_key.expose());
         }
         let val = send_and_decode_json(req, self.timeout_ms).await?;
-        parse_google_gemini_content(&val)
+        parse_google_gemini_detailed(&val)
+    }
+
+    async fn complete_json(
+        &self,
+        system: &str,
+        user: &str,
+        max_tokens: u32,
+        temperature: f32,
+    ) -> Result<(String, Option<String>), AiError> {
+        self.complete_json_detailed(system, user, max_tokens, temperature)
+            .await?
+            .into_content_result()
     }
 }
 
@@ -2400,7 +2711,9 @@ impl AiProvider for GoogleGeminiProvider {
     ) -> BoxFuture<'a, Result<AiMascotReply, AiError>> {
         Box::pin(async move {
             let (system, user) = build_mascot_prompts(req);
-            let (content, _) = self.complete_json(&system, &user, 220, 0.7).await?;
+            let (content, _) = self
+                .complete_json(&system, &user, MAX_TOKENS_MASCOT_INTERACT, 0.7)
+                .await?;
             parse_mascot_json(&content, AiReplySource::RemoteLlm)
         })
     }
@@ -2411,7 +2724,9 @@ impl AiProvider for GoogleGeminiProvider {
     ) -> BoxFuture<'a, Result<AiPeqSuggestion, AiError>> {
         Box::pin(async move {
             let (system, user) = build_peq_prompts(req);
-            let (content, _) = self.complete_json(&system, &user, 1400, 0.35).await?;
+            let (content, _) = self
+                .complete_json(&system, &user, MAX_TOKENS_SUGGEST_PEQ, 0.35)
+                .await?;
             parse_peq_json_with_limit(
                 &content,
                 AiReplySource::RemoteLlm,
@@ -2426,7 +2741,9 @@ impl AiProvider for GoogleGeminiProvider {
     ) -> BoxFuture<'a, Result<AiDiagnosticAdvice, AiError>> {
         Box::pin(async move {
             let (system, user) = build_diagnostic_prompts(req);
-            let (content, _) = self.complete_json(&system, &user, 480, 0.2).await?;
+            let (content, _) = self
+                .complete_json(&system, &user, MAX_TOKENS_DIAGNOSE_ISSUE, 0.2)
+                .await?;
             parse_diagnostic_json(&content, AiReplySource::RemoteLlm)
         })
     }
@@ -2434,15 +2751,45 @@ impl AiProvider for GoogleGeminiProvider {
     fn test_connection(&self) -> BoxFuture<'_, Result<AiConnectionTestResult, AiError>> {
         Box::pin(async move {
             let started = Instant::now();
-            let (_content, model_echo) = self
-                .complete_json("Return strictly JSON {\"ok\":true}.", "ping", 32, 0.0)
-                .await?;
+            let (model_echo, reasoning_model) = match self
+                .complete_json_detailed(
+                    "Return strictly JSON {\"ok\":true}.",
+                    "ping",
+                    MAX_TOKENS_TEST_CONNECTION,
+                    0.0,
+                )
+                .await?
+            {
+                ParsedProviderText::Content { model_echo, .. } => (model_echo, false),
+                ParsedProviderText::ReasoningBudgetExhausted { model_echo } => match self
+                    .complete_json_detailed(
+                        "Return strictly JSON {\"ok\":true}.",
+                        "ping",
+                        MAX_TOKENS_TEST_CONNECTION_RETRY,
+                        0.0,
+                    )
+                    .await
+                {
+                    Ok(ParsedProviderText::Content {
+                        model_echo: retry_echo,
+                        ..
+                    }) => (retry_echo.or(model_echo), false),
+                    Ok(ParsedProviderText::ReasoningBudgetExhausted {
+                        model_echo: retry_echo,
+                    }) => (retry_echo.or(model_echo), true),
+                    Err(_) => (model_echo, true),
+                },
+            };
             let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
             Ok(AiConnectionTestResult {
                 ok: true,
                 latency_ms,
                 model_echo: model_echo.or_else(|| Some(self.model.clone())),
-                message: "Google Gemini 服务连接正常。".to_owned(),
+                message: if reasoning_model {
+                    "Google Gemini 服务连接正常（检测到思考型模型响应）。".to_owned()
+                } else {
+                    "Google Gemini 服务连接正常。".to_owned()
+                },
             })
         })
     }

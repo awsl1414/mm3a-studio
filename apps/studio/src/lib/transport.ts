@@ -19,6 +19,9 @@ import {
   type AiStatusDto,
   type ApoImportResult,
   type AppSceneRule,
+  type AppUpdateCheckResultDto,
+  type AppUpdateInstallResultDto,
+  type AppUpdatePreferencesDto,
   type AutoEqSolveRequest,
   type AutoEqSolveResult,
   type AutomationStateDto,
@@ -249,9 +252,16 @@ export interface StudioTransport {
   setBtGameMode(enabled: boolean): Promise<StudioSnapshotDto>;
   setPromptToneMuted(muted: boolean): Promise<StudioSnapshotDto>;
   setBootDefaultInput(bootDefaultSource: InputSource | null): Promise<StudioSnapshotDto>;
+  setUsbKeepalive?(enabled: boolean, persist: boolean): Promise<StudioSnapshotDto>;
   setLdacEnabled(enabled: boolean): Promise<StudioSnapshotDto>;
   setMinimizeToTray(enabled: boolean): Promise<VisualPreferencesDto>;
   setVisualPreferences(preferences: VisualPreferencesDto): Promise<VisualPreferencesDto>;
+  checkAppUpdate?(includePrereleases?: boolean): Promise<AppUpdateCheckResultDto>;
+  installAppUpdate?(autoRestart?: boolean): Promise<AppUpdateInstallResultDto>;
+  restartToApplyUpdate?(): Promise<void>;
+  getAppUpdatePreferences?(): Promise<AppUpdatePreferencesDto>;
+  setAppUpdatePreferences?(preferences: AppUpdatePreferencesDto): Promise<AppUpdatePreferencesDto>;
+  openAppUpdateUrl?(url: string): Promise<string>;
   setFirmwareTrackPreview?(track: FirmwareTrack): Promise<StudioSnapshotDto>;
   openMainWindow(): Promise<void>;
   notifyMainWindowReady?(): Promise<void>;
@@ -320,6 +330,8 @@ export interface StudioTransport {
     value: number,
   ): Promise<I2cRegisterSnapshot>;
   readDebugRamSnapshot(): Promise<DebugRamSnapshotDto>;
+  getDebugAgentArmed?(): Promise<boolean>;
+  setDebugAgentArmed?(armed: boolean): Promise<boolean>;
 
   // 电源生命周期与桌面自动化调度器
   getPowerLifecycleStatus(): Promise<PowerLifecycleStatusDto>;
@@ -682,6 +694,10 @@ export class TauriStudioTransport implements StudioTransport {
     return invokeChecked<StudioSnapshotDto>('set_boot_default_input', { bootDefaultSource });
   }
 
+  setUsbKeepalive(enabled: boolean, persist: boolean): Promise<StudioSnapshotDto> {
+    return invokeChecked<StudioSnapshotDto>('set_usb_keepalive', { enabled, persist });
+  }
+
   setLdacEnabled(enabled: boolean): Promise<StudioSnapshotDto> {
     return invokeChecked<StudioSnapshotDto>('set_ldac_enabled', { enabled });
   }
@@ -692,6 +708,34 @@ export class TauriStudioTransport implements StudioTransport {
 
   setVisualPreferences(preferences: VisualPreferencesDto): Promise<VisualPreferencesDto> {
     return invokeChecked<VisualPreferencesDto>('set_visual_preferences', { preferences });
+  }
+
+  checkAppUpdate(includePrereleases?: boolean): Promise<AppUpdateCheckResultDto> {
+    return invokeChecked<AppUpdateCheckResultDto>('check_app_update', {
+      includePrereleases: includePrereleases ?? null,
+    });
+  }
+
+  installAppUpdate(autoRestart?: boolean): Promise<AppUpdateInstallResultDto> {
+    return invokeChecked<AppUpdateInstallResultDto>('install_app_update', {
+      autoRestart: autoRestart ?? false,
+    });
+  }
+
+  restartToApplyUpdate(): Promise<void> {
+    return invokeChecked<void>('restart_to_apply_update');
+  }
+
+  getAppUpdatePreferences(): Promise<AppUpdatePreferencesDto> {
+    return invokeChecked<AppUpdatePreferencesDto>('get_app_update_preferences');
+  }
+
+  setAppUpdatePreferences(preferences: AppUpdatePreferencesDto): Promise<AppUpdatePreferencesDto> {
+    return invokeChecked<AppUpdatePreferencesDto>('set_app_update_preferences', { preferences });
+  }
+
+  openAppUpdateUrl(url: string): Promise<string> {
+    return invokeChecked<string>('open_app_update_url', { url });
   }
 
   setFirmwareTrackPreview(track: FirmwareTrack): Promise<StudioSnapshotDto> {
@@ -910,6 +954,14 @@ export class TauriStudioTransport implements StudioTransport {
 
   readDebugRamSnapshot(): Promise<DebugRamSnapshotDto> {
     return invokeChecked<DebugRamSnapshotDto>('read_debug_ram_snapshot');
+  }
+
+  getDebugAgentArmed(): Promise<boolean> {
+    return invokeChecked<boolean>('get_debug_agent_armed');
+  }
+
+  setDebugAgentArmed(armed: boolean): Promise<boolean> {
+    return invokeChecked<boolean>('set_debug_agent_armed', { armed });
   }
 
   getPowerLifecycleStatus(): Promise<PowerLifecycleStatusDto> {
