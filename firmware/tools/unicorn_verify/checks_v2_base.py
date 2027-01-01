@@ -440,7 +440,7 @@ def _case_u03_sleep_led_nvram(xcod: bytes, is_full: bool) -> dict:
         expected_raw_rgb: tuple[int, int, int],
         ticks: int = 12,
     ) -> list[tuple[int, int, int]]:
-        emu_mt = RV32Emulator(xcod)
+        emu_mt = RV32Emulator(xcod, track_seen_offs=True)
         emu_mt.u.mem_write(0x2BBE0, fot_tool.encode_v2_cfg(cfg))
         emu_mt.write_u(0x4E547, led_state, 1)  # LED_STATE (2=USB 白灯, 6=BT 蓝灯)
         emu_mt.write_u(0x4E548, 0, 1)          # LED_BLANK = 0

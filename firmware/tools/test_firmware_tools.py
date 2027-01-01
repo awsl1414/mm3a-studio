@@ -595,13 +595,41 @@ Idx Name              Size     VMA      Type
                 self.assertEqual(rc_bad, 1, f"{bad_path.name} 应优雅返回 1")
                 self.assertIn(expected_substr, err_bad.getvalue())
 
+    def test_direct_elf32_extraction_matches_llvm_objcopy(self) -> None:
+        if not build_patch.llvm_toolchain_available():
+            self.skipTest("需要 LLVM/LLD RV32IMC 工具链以交叉验证纯 Python ELF32 提取与 llvm-objcopy")
+        clang_bin = build_patch.resolve_llvm_tool("clang") or "clang"
+        lld_bin = build_patch.resolve_llvm_tool("ld.lld") or "ld.lld"
+        for pname in ("v2-lite", "v2-full", "v2-debug"):
+            prof = build_patch.load_profile(self.profiles_dir / f"{pname}.toml", self.manifest)
+            with tempfile.TemporaryDirectory(prefix=f"mm3a_elf_ab_{pname}_") as td:
+                td_path = Path(td)
+                elf_path = build_patch._compile_asm_to_elf(prof, td_path, clang_bin, lld_bin)
+                direct_secs = build_patch._extract_elf32_alloc_sections(elf_path.read_bytes())
+                objcopy_secs = build_patch._extract_elf32_sections_via_objcopy(elf_path, td_path)
+                self.assertGreaterEqual(len(direct_secs), 30)
+                self.assertEqual(
+                    [(n, sz, vma, blob) for n, sz, vma, blob in direct_secs],
+                    objcopy_secs,
+                    f"{pname} 纯 Python ELF32 段提取与 llvm-objcopy 结果逐字节不一致",
+                )
+
     def test_export_patch_bundle_deterministic_schema(self) -> None:
         if not build_patch.llvm_toolchain_available():
             self.skipTest("当前环境未安装 clang/ld.lld，跳过 PatchBundleSpec 导出测试")
         for pname, expected_id in (("v2-lite", 1), ("v2-full", 2), ("v2-debug", 3)):
             prof = build_patch.load_profile(self.profiles_dir / f"{pname}.toml", self.manifest)
-            b1 = build_patch.export_patch_bundle(prof, self.manifest, enable_xres_silent_pack=False)
-            b2 = build_patch.export_patch_bundle(prof, self.manifest, enable_xres_silent_pack=False)
+            # 每次至少执行一次冷编译 (use_cache=False) 与一次缓存复用 (use_cache=True) 交叉比对；
+            # v2-lite 额外执行第二次冷编译以验证并行 clang 两次冷产物 100% 确定性一致。
+            b1 = build_patch.export_patch_bundle(
+                prof, self.manifest, enable_xres_silent_pack=False, use_cache=False
+            )
+            b2 = build_patch.export_patch_bundle(
+                prof,
+                self.manifest,
+                enable_xres_silent_pack=False,
+                use_cache=(pname != "v2-lite"),
+            )
             self.assertEqual(b1, b2, f"{pname} PatchBundleSpec 导出必须确定性一致")
             self.assertEqual(b1["profileId"], pname)
             self.assertEqual(b1["v2ProfileId"], expected_id)

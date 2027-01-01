@@ -26,6 +26,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ProcessPoolExecutor
 import os
 from pathlib import Path
 import subprocess
@@ -52,6 +53,31 @@ from .rom_stubs import (
     build_patch,
     fot_tool,
 )
+
+def _resolve_worker_count(cli_workers: int | None) -> int:
+    if cli_workers is not None:
+        return max(1, cli_workers)
+    env_val = os.environ.get("MM3A_UNICORN_WORKERS")
+    if env_val:
+        try:
+            return max(1, int(env_val))
+        except ValueError:
+            pass
+    return min(5, max(2, (os.cpu_count() or 4) // 2))
+
+
+def _worker_check6_profile(pname: str, out_fot_str: str, fot_125: bytes) -> dict:
+    baseline_img = fot_tool.parse_fot(fot_125)
+    return check_patched_fot_regression(Path(out_fot_str), baseline_img, pname)
+
+
+def _worker_check7(xcod_125: bytes, fot_125: bytes) -> dict:
+    return check_7_peq_18band_end_to_end(xcod_125, fot_125)
+
+
+def _worker_check8(xcod_125: bytes, fot_125: bytes) -> dict:
+    return check_8_u10_downgrade_safety(xcod_125, fot_125)
+
 
 def _resolve_firmware_dir(cli_dir: Path | None) -> Path:
     if cli_dir is not None:
@@ -121,6 +147,12 @@ def main(argv: list[str] | None = None) -> int:
         "--require-firmware",
         action="store_true",
         help="当缺少原厂 .fot 文件或仿真依赖时以非零退出码失败",
+    )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=None,
+        help="Check 6..8 并行进程数（覆盖环境变量 MM3A_UNICORN_WORKERS；传 1 可串行调试）",
     )
     parser.add_argument("--verbose", action="store_true", help="输出完整 UAC 描述符十六进制转储与补丁表")
     args = parser.parse_args(argv)
@@ -236,27 +268,57 @@ def main(argv: list[str] | None = None) -> int:
         f"mute/unmute={r5['ep0_mute_calls']}, cm_write={r5['ep0_cm_write_count']}, cm_sync={r5['ep0_cm_sync_count']}"
     )
 
-    # Check 6: 全三档自定义固件 (v2-lite / v2-full / v2-debug) 全量 Unicorn 回归与对抗门禁（每次 make verify 必跑）
+    # Check 6..8: 先在主进程一次性编译并缓存全部三档固件，再按配置并发或串行执行 5 组独立重型 Unicorn 校验套件
     baseline_img = fot_tool.parse_fot(r1["fot_125"])
-    profile_summaries: list[str] = []
+    profile_order = ("v2-lite", "v2-full", "v2-debug")
+    workers = _resolve_worker_count(args.workers)
     with tempfile.TemporaryDirectory(prefix="mm3a-unicorn-all-profiles-") as td:
         td_path = Path(td)
-        for pname in ("v2-lite", "v2-full", "v2-debug"):
+        out_fots: dict[str, Path] = {}
+        for pname in profile_order:
             prof = build_patch.load_profile(DEFAULT_PROFILES_DIR / f"{pname}.toml", MANIFEST)
             patched_bytes, _audit = build_patch.build_patched_fot(prof, r1["fot_125"], MANIFEST)
             out_fot = td_path / f"MM3A-{pname}.fot"
             out_fot.write_bytes(patched_bytes)
-            rp = check_patched_fot_regression(out_fot, baseline_img, pname)
-            u07 = rp["u07"]
-            u09 = rp["u09"]
-            abi_n = u07.get("abi_checked_calls", u07.get("abi_sp_s0_s11_verified_calls", 0)) + u09.get("abi_checked_calls", 0)
-            extra = f", i2c_blk={u07['debug_i2c_guard_blocks']}" if pname == "v2-debug" else ""
-            profile_summaries.append(
-                f"{pname}(sha={rp['patched_sha256'][:12]}, diff={rp['xcod_diff_bytes']}B, abi={abi_n}, u09=ok{extra})"
-            )
+            out_fots[pname] = out_fot
+
+        if workers <= 1:
+            check6_results = {
+                pname: check_patched_fot_regression(out_fots[pname], baseline_img, pname)
+                for pname in profile_order
+            }
+            r7 = check_7_peq_18band_end_to_end(r1["xcod_125"], r1["fot_125"])
+            r8 = check_8_u10_downgrade_safety(r1["xcod_125"], r1["fot_125"])
+        else:
+            with ProcessPoolExecutor(max_workers=workers) as pool:
+                # 重负载优先入队，最大化多核负载均衡
+                f_c8 = pool.submit(_worker_check8, r1["xcod_125"], r1["fot_125"])
+                f_c7 = pool.submit(_worker_check7, r1["xcod_125"], r1["fot_125"])
+                f_c6 = {
+                    pname: pool.submit(
+                        _worker_check6_profile,
+                        pname,
+                        str(out_fots[pname]),
+                        r1["fot_125"],
+                    )
+                    for pname in ("v2-debug", "v2-full", "v2-lite")
+                }
+                check6_results = {pname: f_c6[pname].result() for pname in profile_order}
+                r7 = f_c7.result()
+                r8 = f_c8.result()
+
+    profile_summaries: list[str] = []
+    for pname in profile_order:
+        rp = check6_results[pname]
+        u07 = rp["u07"]
+        u09 = rp["u09"]
+        abi_n = u07.get("abi_checked_calls", u07.get("abi_sp_s0_s11_verified_calls", 0)) + u09.get("abi_checked_calls", 0)
+        extra = f", i2c_blk={u07['debug_i2c_guard_blocks']}" if pname == "v2-debug" else ""
+        profile_summaries.append(
+            f"{pname}(sha={rp['patched_sha256'][:12]}, diff={rp['xcod_diff_bytes']}B, abi={abi_n}, u09=ok{extra})"
+        )
     print(f"[PASS] Check 6 — 全三档自定义固件 Unicorn U-01..U-07/U-09/U-RT 对抗门禁: {', '.join(profile_summaries)}")
 
-    r7 = check_7_peq_18band_end_to_end(r1["xcod_125"], r1["fot_125"])
     print(
         f"[PASS] Check 7 — 对称 18 段硬件 PEQ 端到端真字节与双盲对抗门禁: "
         f"v2-lite 隔离={list(r7['lite_isolated_caves'])}, hifi4_sram 零改动={r7['hifi4_sram_unchanged']}, "
@@ -264,7 +326,6 @@ def main(argv: list[str] | None = None) -> int:
         f"Page 8 故障矩阵={r7['nvram_page8_corrupt_cases']} 项, 边界对抗={r7['boundary_cases']} 项, ABI={r7['abi_checked_calls']} 次"
     )
 
-    r8 = check_8_u10_downgrade_safety(r1["xcod_125"], r1["fot_125"])
     rp_red = r8["red_probe_stock_125"]
     ota3 = r8["ota_3round"]
     print(

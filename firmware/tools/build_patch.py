@@ -18,7 +18,9 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -28,6 +30,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import tomllib
 from typing import Any
 
@@ -245,6 +248,20 @@ def _vma_to_xcod_offset(vma: int) -> int:
 
 ALLOC_SECTION_TYPES = frozenset({"TEXT", "DATA", "BSS"})
 
+ELF_MAGIC = b"\x7fELF"
+ELFCLASS32 = 1
+ELFDATA2LSB = 1
+SHT_PROGBITS = 1
+SHF_ALLOC = 0x2
+
+PATCH_CACHE_VERSION = 1
+PATCH_CACHE_DIR_NAME = "mm3a-patch-cache-v1"
+_ASM_PATCH_MEM_CACHE: dict[str, tuple[PatchEntry, ...]] = {}
+_ASM_PATCH_MEM_LOCK = threading.Lock()
+_TOOL_VERSION_CACHE: dict[str, str] = {}
+_TOOL_VERSION_LOCK = threading.Lock()
+_SELF_SCRIPT_SHA256: str | None = None
+
 
 def _parse_objdump_alloc_sections(stdout: str) -> list[tuple[str, int, int]]:
     """解析 llvm-objdump -h 输出中的全部非空 ALLOC（代码/数据/BSS）段，禁止白名单静默丢弃孤儿段。"""
@@ -273,9 +290,316 @@ def _parse_objdump_alloc_sections(stdout: str) -> list[tuple[str, int, int]]:
     return sections
 
 
+def _extract_elf32_alloc_sections(elf_bytes: bytes) -> list[tuple[str, int, int, bytes | None]]:
+    """纯 Python 解析 ELF32 小端节头表并提取全部非空 SHF_ALLOC 段（零 llvm-objcopy 子进程开销）。
+
+    对于 SHT_PROGBITS 返回段原始字节切片；对于非 PROGBITS（例如 SHT_NOBITS/.bss）返回 None，
+    保留完整的孤儿段与非法段类型拦截语义。
+    """
+    if len(elf_bytes) < 52:
+        raise ValueError(f"ELF32 文件过短：{len(elf_bytes)} B")
+    (
+        e_ident,
+        _e_type,
+        _e_machine,
+        _e_version,
+        _e_entry,
+        _e_phoff,
+        e_shoff,
+        _e_flags,
+        _e_ehsize,
+        _e_phentsize,
+        _e_phnum,
+        e_shentsize,
+        e_shnum,
+        e_shstrndx,
+    ) = struct.unpack_from("<16sHHIIIIIHHHHHH", elf_bytes, 0)
+    if e_ident[:4] != ELF_MAGIC or e_ident[4] != ELFCLASS32 or e_ident[5] != ELFDATA2LSB:
+        raise ValueError(f"非法 ELF32 小端文件头：{e_ident[:8].hex()}")
+    if e_shentsize < 40 or e_shnum == 0:
+        raise ValueError(f"非法 ELF32 节表参数：shentsize={e_shentsize}, shnum={e_shnum}")
+    if e_shoff + e_shnum * e_shentsize > len(elf_bytes):
+        raise ValueError("ELF32 节头表越出文件边界")
+    if e_shstrndx >= e_shnum:
+        raise ValueError(f"非法 ELF32 节名字符串表索引：{e_shstrndx} >= {e_shnum}")
+
+    str_shdr_off = e_shoff + e_shstrndx * e_shentsize
+    _, _, _, _, str_off, str_size, _, _, _, _ = struct.unpack_from("<IIIIIIIIII", elf_bytes, str_shdr_off)
+    if str_off + str_size > len(elf_bytes):
+        raise ValueError("ELF32 .shstrtab 越出文件边界")
+    shstrtab = elf_bytes[str_off : str_off + str_size]
+
+    sections: list[tuple[str, int, int, bytes | None]] = []
+    for idx in range(e_shnum):
+        shdr_off = e_shoff + idx * e_shentsize
+        (
+            sh_name,
+            sh_type,
+            sh_flags,
+            sh_addr,
+            sh_offset,
+            sh_size,
+            _sh_link,
+            _sh_info,
+            _sh_addralign,
+            _sh_entsize,
+        ) = struct.unpack_from("<IIIIIIIIII", elf_bytes, shdr_off)
+        if (sh_flags & SHF_ALLOC) == 0 or sh_size == 0:
+            continue
+        if sh_name >= len(shstrtab):
+            raise ValueError(f"ELF32 节名偏移越界：{sh_name}")
+        nul_pos = shstrtab.find(b"\x00", sh_name)
+        name_bytes = shstrtab[sh_name:] if nul_pos < 0 else shstrtab[sh_name:nul_pos]
+        sec_name = name_bytes.decode("utf-8", errors="strict")
+        if sh_type == SHT_PROGBITS:
+            if sh_offset + sh_size > len(elf_bytes):
+                raise ValueError(f"ELF32 段 {sec_name} 越出文件边界：0x{sh_offset:x}+{sh_size}")
+            blob: bytes | None = elf_bytes[sh_offset : sh_offset + sh_size]
+        else:
+            blob = None
+        sections.append((sec_name, sh_size, sh_addr, blob))
+    return sections
+
+
+def _extract_elf32_sections_via_objcopy(elf_path: Path, work_dir: Path) -> list[tuple[str, int, int, bytes]]:
+    """通过 llvm-objdump + llvm-objcopy 提取全部非空 ALLOC 段，供单测交叉验证与直接 ELF32 解析逐字节一致。"""
+    objdump_bin = resolve_llvm_tool("llvm-objdump") or "llvm-objdump"
+    objcopy_bin = resolve_llvm_tool("llvm-objcopy") or "llvm-objcopy"
+    hdr_res = subprocess.run(
+        [objdump_bin, "-h", str(elf_path)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    sections = _parse_objdump_alloc_sections(hdr_res.stdout)
+
+    def _extract_one(item: tuple[int, tuple[str, int, int]]) -> tuple[int, tuple[str, int, int, bytes]]:
+        idx, (sec_name, sec_size, sec_vma) = item
+        bin_path = work_dir / f"{idx:03d}_{sec_name.lstrip('.')}.bin"
+        objcopy_res = subprocess.run(
+            [objcopy_bin, "-O", "binary", "-j", sec_name, str(elf_path), str(bin_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if objcopy_res.returncode != 0:
+            raise RuntimeError(f"提取段 {sec_name} 失败：{objcopy_res.stderr.strip()}")
+        blob = bin_path.read_bytes()
+        if len(blob) != sec_size:
+            raise RuntimeError(f"段 {sec_name} 提取字节数异常：预期 {sec_size} B，实际 {len(blob)} B")
+        return idx, (sec_name, sec_size, sec_vma, blob)
+
+    max_workers = min(max(1, len(sections)), max(2, os.cpu_count() or 4))
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        extracted = list(pool.map(_extract_one, enumerate(sections)))
+    extracted.sort(key=lambda pair: pair[0])
+    return [entry for _, entry in extracted]
+
+
+def _get_tool_version(tool_bin: str) -> str:
+    with _TOOL_VERSION_LOCK:
+        cached = _TOOL_VERSION_CACHE.get(tool_bin)
+        if cached is not None:
+            return cached
+    res = subprocess.run([tool_bin, "--version"], capture_output=True, text=True, check=False)
+    ver = (res.stdout.strip().splitlines()[0] if res.stdout.strip() else res.stderr.strip()) or "unknown"
+    with _TOOL_VERSION_LOCK:
+        _TOOL_VERSION_CACHE[tool_bin] = ver
+    return ver
+
+
+def _self_script_sha256() -> str:
+    global _SELF_SCRIPT_SHA256
+    if _SELF_SCRIPT_SHA256 is None:
+        _SELF_SCRIPT_SHA256 = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    return _SELF_SCRIPT_SHA256
+
+
+def _file_sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _patch_cache_dir() -> Path:
+    override = os.environ.get("MM3A_PATCH_CACHE_DIR")
+    if override:
+        return Path(override)
+    return Path(tempfile.gettempdir()) / PATCH_CACHE_DIR_NAME
+
+
+def _compute_asm_cache_key(
+    profile: ResolvedProfile,
+    manifest: manifest_loader.FirmwareManifest,
+    clang_bin: str,
+    lld_bin: str,
+) -> str:
+    assert profile.asm is not None
+    asm = profile.asm
+    # 收集所有直接输入以及 include_dirs / linker_script 目录中的相关文件，杜绝嵌套 .inc/.ld 漏检。
+    aux_files: set[Path] = {asm.linker_script}
+    for base_dir in (*asm.include_dirs, asm.linker_script.parent):
+        if base_dir.is_dir():
+            for child in base_dir.rglob("*"):
+                if child.is_file():
+                    aux_files.add(child.resolve())
+    if profile.path.is_file():
+        aux_files.add(profile.path.resolve())
+        for toml_file in profile.path.parent.glob("*.toml"):
+            if toml_file.is_file():
+                aux_files.add(toml_file.resolve())
+
+    payload = {
+        "cacheVersion": PATCH_CACHE_VERSION,
+        "scriptSha256": _self_script_sha256(),
+        "clangVersion": _get_tool_version(clang_bin),
+        "lldVersion": _get_tool_version(lld_bin),
+        "profileId": profile.profile_id,
+        "requiredCaves": list(profile.required_caves),
+        "defines": list(asm.defines),
+        "linkerScript": [str(asm.linker_script), _file_sha256(asm.linker_script)],
+        "sources": [[str(p), _file_sha256(p)] for p in asm.sources],
+        "auxFiles": [[str(p), _file_sha256(p)] for p in sorted(aux_files)],
+        "manifestCaves": [
+            [c.id, c.module, c.xcod_start, c.size_bytes] for c in manifest.code_caves
+        ],
+        "manifestAnchors": [
+            [a.id, a.module, a.xcod_offset, a.stock_bytes.hex()] for a in manifest.patch_anchors
+        ],
+        "extraHooks": [
+            [off, hid, hmod, exp.hex()]
+            for off, (hid, hmod, exp) in sorted(EXTRA_HOOK_SPECS.items())
+        ],
+    }
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _load_cached_asm_patches(cache_key: str) -> list[PatchEntry] | None:
+    with _ASM_PATCH_MEM_LOCK:
+        mem_hit = _ASM_PATCH_MEM_CACHE.get(cache_key)
+        if mem_hit is not None:
+            return list(mem_hit)
+
+    cache_file = _patch_cache_dir() / f"{cache_key}.json"
+    if not cache_file.is_file():
+        return None
+    try:
+        data = json.loads(cache_file.read_text(encoding="utf-8"))
+        if data.get("cacheVersion") != PATCH_CACHE_VERSION or data.get("cacheKey") != cache_key:
+            return None
+        entries = tuple(
+            PatchEntry(
+                id=str(item["id"]),
+                module=str(item["module"]),
+                xcod_offset=int(item["xcod_offset"]),
+                expect_bytes=bytes.fromhex(str(item["expect_bytes_hex"])),
+                patch_bytes=bytes.fromhex(str(item["patch_bytes_hex"])),
+                description=str(item["description"]),
+                anchor=item.get("anchor"),
+                cave=item.get("cave"),
+            )
+            for item in data["entries"]
+        )
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+    with _ASM_PATCH_MEM_LOCK:
+        _ASM_PATCH_MEM_CACHE[cache_key] = entries
+    return list(entries)
+
+
+def _store_cached_asm_patches(cache_key: str, entries: list[PatchEntry]) -> None:
+    entries_tuple = tuple(entries)
+    with _ASM_PATCH_MEM_LOCK:
+        _ASM_PATCH_MEM_CACHE[cache_key] = entries_tuple
+
+    try:
+        cache_dir = _patch_cache_dir()
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        final_path = cache_dir / f"{cache_key}.json"
+        tmp_path = cache_dir / f"{cache_key}.json.tmp.{os.getpid()}.{threading.get_ident()}"
+        payload = {
+            "cacheVersion": PATCH_CACHE_VERSION,
+            "cacheKey": cache_key,
+            "entries": [
+                {
+                    "id": p.id,
+                    "module": p.module,
+                    "xcod_offset": p.xcod_offset,
+                    "expect_bytes_hex": p.expect_bytes.hex(),
+                    "patch_bytes_hex": p.patch_bytes.hex(),
+                    "description": p.description,
+                    "anchor": p.anchor,
+                    "cave": p.cave,
+                }
+                for p in entries_tuple
+            ],
+        }
+        tmp_path.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+        os.replace(tmp_path, final_path)
+    except OSError:
+        # 磁盘缓存写入失败不影响内存缓存与正确性
+        pass
+
+
+def _compile_asm_to_elf(
+    profile: ResolvedProfile,
+    td_path: Path,
+    clang_bin: str,
+    lld_bin: str,
+) -> Path:
+    """并发调用 clang -c 汇编各独立 .S 文件，并按确定性源码顺序调用 ld.lld 链接为 ELF32。"""
+    assert profile.asm is not None
+    asm = profile.asm
+    common_flags: list[str] = [clang_bin, *RV32_CLANG_TARGET_ARGS]
+    for inc in asm.include_dirs:
+        common_flags.extend(["-I", str(inc)])
+    for define in asm.defines:
+        common_flags.append(f"-D{define}")
+
+    def _assemble_one(item: tuple[int, Path]) -> tuple[int, str]:
+        idx, src_path = item
+        obj_path = td_path / f"{idx:02d}_{src_path.stem}.o"
+        cmd = [*common_flags, "-c", str(src_path), "-o", str(obj_path)]
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if res.returncode != 0:
+            raise RuntimeError(f"RV32IMC 编译失败（{src_path.name}）：\n{res.stderr.strip()}")
+        return idx, str(obj_path)
+
+    indexed_sources = list(enumerate(asm.sources))
+    if len(indexed_sources) <= 1:
+        assembled = [_assemble_one(item) for item in indexed_sources]
+    else:
+        max_workers = min(len(indexed_sources), max(2, os.cpu_count() or 4))
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            assembled = list(pool.map(_assemble_one, indexed_sources))
+    assembled.sort(key=lambda pair: pair[0])
+    objs = [obj_path for _, obj_path in assembled]
+
+    elf_path = td_path / f"{profile.profile_id}.elf"
+    link_cmd = [
+        lld_bin,
+        *RV32_LLD_ARGS,
+        "-L",
+        str(asm.linker_script.parent),
+        "-T",
+        str(asm.linker_script),
+        *objs,
+        "-o",
+        str(elf_path),
+    ]
+    link_res = subprocess.run(link_cmd, capture_output=True, text=True, check=False)
+    if link_res.returncode != 0:
+        raise RuntimeError(
+            f"RV32IMC 链接失败（{profile.profile_id}）：\n{link_res.stderr.strip()}"
+        )
+    return elf_path
+
+
 def compile_asm_patches(
     profile: ResolvedProfile,
     manifest: manifest_loader.FirmwareManifest,
+    *,
+    use_cache: bool = True,
 ) -> list[PatchEntry]:
     """编译 Profile 声明的 RV32IMC .S 源码并转为带洞位/锚点校验的 PatchEntry 列表。"""
     if profile.asm is None:
@@ -288,74 +612,32 @@ def compile_asm_patches(
 
     clang_bin = resolve_llvm_tool("clang") or "clang"
     lld_bin = resolve_llvm_tool("ld.lld") or "ld.lld"
-    objdump_bin = resolve_llvm_tool("llvm-objdump") or "llvm-objdump"
-    objcopy_bin = resolve_llvm_tool("llvm-objcopy") or "llvm-objcopy"
+
+    cache_key = _compute_asm_cache_key(profile, manifest, clang_bin, lld_bin)
+    if use_cache:
+        cached = _load_cached_asm_patches(cache_key)
+        if cached is not None:
+            return cached
 
     anchors_by_off = {a.xcod_offset: a for a in manifest.patch_anchors}
     required_cave_set = set(profile.required_caves)
-    asm = profile.asm
     compiled: list[PatchEntry] = []
 
     with tempfile.TemporaryDirectory(prefix=f"mm3a_{profile.profile_id}_") as td:
         td_path = Path(td)
-        objs: list[str] = []
-        for idx, src_path in enumerate(asm.sources):
-            obj_path = td_path / f"{idx:02d}_{src_path.stem}.o"
-            cmd = [clang_bin, *RV32_CLANG_TARGET_ARGS]
-            for inc in asm.include_dirs:
-                cmd.extend(["-I", str(inc)])
-            for define in asm.defines:
-                cmd.append(f"-D{define}")
-            cmd.extend(["-c", str(src_path), "-o", str(obj_path)])
-            res = subprocess.run(cmd, capture_output=True, text=True, check=False)
-            if res.returncode != 0:
-                raise RuntimeError(f"RV32IMC 编译失败（{src_path.name}）：\n{res.stderr.strip()}")
-            objs.append(str(obj_path))
+        elf_path = _compile_asm_to_elf(profile, td_path, clang_bin, lld_bin)
+        sections = _extract_elf32_alloc_sections(elf_path.read_bytes())
 
-        elf_path = td_path / f"{profile.profile_id}.elf"
-        link_cmd = [
-            lld_bin,
-            *RV32_LLD_ARGS,
-            "-L",
-            str(asm.linker_script.parent),
-            "-T",
-            str(asm.linker_script),
-            *objs,
-            "-o",
-            str(elf_path),
-        ]
-        link_res = subprocess.run(link_cmd, capture_output=True, text=True, check=False)
-        if link_res.returncode != 0:
-            raise RuntimeError(
-                f"RV32IMC 链接失败（{profile.profile_id}）：\n{link_res.stderr.strip()}"
-            )
-
-        hdr_res = subprocess.run(
-            [objdump_bin, "-h", str(elf_path)],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        sections = _parse_objdump_alloc_sections(hdr_res.stdout)
-
-        for sec_name, sec_size, sec_vma in sections:
+        for sec_name, sec_size, sec_vma, blob in sections:
             if sec_name not in SECTION_TO_CAVE_ID and not sec_name.startswith(".hook_"):
                 raise ValueError(
                     f"未识别的非空代码/数据段（疑似遗漏 .section 的孤儿段）："
                     f"{sec_name} @ 0x{sec_vma:08X}（{sec_size} B）"
                 )
-            bin_path = td_path / f"{sec_name.lstrip('.')}.bin"
-            objcopy_res = subprocess.run(
-                [objcopy_bin, "-O", "binary", "-j", sec_name, str(elf_path), str(bin_path)],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            if objcopy_res.returncode != 0:
-                raise RuntimeError(
-                    f"提取段 {sec_name} 失败：{objcopy_res.stderr.strip()}"
+            if blob is None:
+                raise ValueError(
+                    f"段 {sec_name} @ 0x{sec_vma:08X} 不是 SHT_PROGBITS（{sec_size} B），禁止写入固件"
                 )
-            blob = bin_path.read_bytes()
             if len(blob) != sec_size:
                 raise RuntimeError(
                     f"段 {sec_name} 提取字节数异常：预期 {sec_size} B，实际 {len(blob)} B"
@@ -438,6 +720,7 @@ def compile_asm_patches(
             else:
                 raise ValueError(f"未识别的非空代码段：{sec_name} @ 0x{sec_vma:08X}")
 
+    _store_cached_asm_patches(cache_key, compiled)
     return compiled
 
 
@@ -446,11 +729,12 @@ def resolve_executable_patches(
     manifest: manifest_loader.FirmwareManifest,
     *,
     compile_asm: bool = True,
+    use_cache: bool = True,
 ) -> tuple[PatchEntry, ...]:
     """合并静态 TOML [[patches]] 与 RV32IMC 编译产物，并校验无重复 ID、无字节重叠。"""
     all_patches = list(profile.patches)
     if compile_asm and profile.asm is not None:
-        all_patches.extend(compile_asm_patches(profile, manifest))
+        all_patches.extend(compile_asm_patches(profile, manifest, use_cache=use_cache))
 
     seen_ids: set[str] = set()
     for p in all_patches:
@@ -573,12 +857,15 @@ def export_patch_bundle(
     manifest: manifest_loader.FirmwareManifest,
     *,
     enable_xres_silent_pack: bool = False,
+    use_cache: bool = True,
 ) -> dict[str, Any]:
     """导出与 Rust mm3a-fot::patcher PatchBundleSpec 对齐的确定性纯 JSON 补丁包。"""
     ver = manifest.version_by_id(profile.baseline_version)
     if ver is None:
         raise ValueError(f"manifest 未收录基线版本：{profile.baseline_version}")
-    resolved_patches = resolve_executable_patches(profile, manifest, compile_asm=True)
+    resolved_patches = resolve_executable_patches(
+        profile, manifest, compile_asm=True, use_cache=use_cache
+    )
 
     return {
         "schemaVersion": PATCH_BUNDLE_SCHEMA_VERSION,
@@ -891,6 +1178,7 @@ def build_patched_fot(
     *,
     verify_baseline_sha: bool = True,
     xres_silent_pack: bool = False,
+    use_cache: bool = True,
 ) -> tuple[bytes, dict[str, Any]]:
     """执行 6 重静态安全门禁并构建补丁 .fot，返回 (rebuilt_fot_bytes, audit_manifest)。"""
     # 门禁 1：基线 .fot 全套 E-10 完整性与 SHA-256 精确匹配
@@ -941,7 +1229,9 @@ def build_patched_fot(
     cave_stat_by_id = {c["id"]: c for c in cave_stats}
 
     # 门禁 4：编译 RV32IMC 源码、逐条核验 expect_bytes 与基线原字节 100% 匹配并应用补丁
-    executable_patches = resolve_executable_patches(profile, manifest, compile_asm=True)
+    executable_patches = resolve_executable_patches(
+        profile, manifest, compile_asm=True, use_cache=use_cache
+    )
     patched_xcod = bytearray(baseline_img.xcod)
     applied_records: list[dict[str, Any]] = []
     total_changed_bytes = 0

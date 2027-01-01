@@ -1,7 +1,9 @@
 """面向 MM3A RV32IMC XCOD 例程的 Unicorn 仿真器核心与 v2 硬件桩脚手架。"""
 from __future__ import annotations
 
+import os
 import struct
+from typing import Any, Callable
 
 from .bluetrum_isa import _u32, emulate_bluetrum_custom_insn
 from .rom_stubs import (
@@ -12,6 +14,8 @@ from .rom_stubs import (
     FLASH,
     PC,
     RA,
+    ROM_HOOK_BEGIN,
+    ROM_HOOK_END,
     ROM_POP,
     ROM_PUSH,
     ROM_STUBS,
@@ -23,6 +27,7 @@ from .rom_stubs import (
     TP_BASE,
     UC_ARCH_RISCV,
     UC_HOOK_CODE,
+    UC_HOOK_INTR,
     UC_MODE_RISCV32,
     Uc,
     _attach_real_bt_dispatch,
@@ -30,12 +35,84 @@ from .rom_stubs import (
     handle_rom_stub,
 )
 
+# RISC-V 规范 Illegal Instruction 异常号（Bluetrum 私有扩展指令全部落入该异常）
+RISCV_EXCP_ILLEGAL_INST = 2
+
+
+class _CustomHookMap(dict[int, Callable[..., Any]]):
+    """自动同步单地址 UC_HOOK_CODE 与精确 JIT 缓存失效的 custom_hooks 字典。"""
+
+    def __init__(self, emu: RV32Emulator) -> None:
+        super().__init__()
+        self._emu = emu
+        self._handles: dict[int, int] = {}
+
+    def _register_addr(self, addr: int) -> None:
+        if self._emu._use_global_hook or addr in self._handles:
+            return
+        handle = self._emu.u.hook_add(
+            UC_HOOK_CODE,
+            self._emu._on_custom_hook,
+            begin=addr,
+            end=addr,
+        )
+        self._handles[addr] = handle
+        self._emu.u.ctl_remove_cache(addr, addr + 4)
+
+    def _unregister_addr(self, addr: int) -> None:
+        handle = self._handles.pop(addr, None)
+        if handle is not None:
+            self._emu.u.hook_del(handle)
+            self._emu.u.ctl_remove_cache(addr, addr + 4)
+
+    def __setitem__(self, addr: int, fn: Callable[..., Any]) -> None:
+        super().__setitem__(addr, fn)
+        self._register_addr(addr)
+
+    def __delitem__(self, addr: int) -> None:
+        super().__delitem__(addr)
+        self._unregister_addr(addr)
+
+    def pop(self, addr: int, *args: Any) -> Any:
+        had_key = addr in self
+        val = super().pop(addr, *args)
+        if had_key:
+            self._unregister_addr(addr)
+        return val
+
+    def popitem(self) -> tuple[int, Callable[..., Any]]:
+        addr, fn = super().popitem()
+        self._unregister_addr(addr)
+        return addr, fn
+
+    def clear(self) -> None:
+        addrs = list(self._handles.keys())
+        super().clear()
+        for addr in addrs:
+            self._unregister_addr(addr)
+
+    def update(self, *args: Any, **kwargs: Any) -> None:
+        temp = dict(*args, **kwargs)
+        for addr, fn in temp.items():
+            self[addr] = fn
+
+    def setdefault(self, addr: int, default: Any = None) -> Any:
+        if addr not in self:
+            self[addr] = default
+        return self[addr]
+
 
 class RV32Emulator:
     """面向 MM3A 1.2.5 XCOD 例程的可复用 Unicorn RV32IMC 仿真脚手架。"""
 
-    def __init__(self, xcod: bytes) -> None:
+    def __init__(self, xcod: bytes, *, track_seen_offs: bool = False) -> None:
         self.xcod = xcod
+        self._strict_global = os.environ.get("MM3A_UNICORN_STRICT_GLOBAL_HOOK") == "1"
+        self._track_seen_offs = bool(track_seen_offs)
+        self._use_global_hook = self._strict_global or self._track_seen_offs
+        self._in_run = False
+        self._unhandled_intr: tuple[int, int] | None = None
+
         self.u = Uc(UC_ARCH_RISCV, UC_MODE_RISCV32)
         self.u.mem_map(0, 0x100000)
         self.u.mem_map(FLASH, 0xA0000)
@@ -53,13 +130,46 @@ class RV32Emulator:
         self.hid_replies: list[bytes] = []
         self.ble_notifications: list[bytes] = []
         self.calls: dict[str, list[tuple[int, ...]]] = {}
-        self.custom_hooks: dict[int, callable] = {}
+        self.custom_hooks: dict[int, Callable[..., Any]] = _CustomHookMap(self)
         self.stopped_by_hook: bool = False
         self.abi_checked_calls: int = 0
 
         self.u.reg_write(TP, TP_BASE)
         self.u.reg_write(SP, STACK_TOP)
-        self.u.hook_add(UC_HOOK_CODE, self._on_code)
+        if self._use_global_hook:
+            self.u.hook_add(UC_HOOK_CODE, self._on_code)
+        else:
+            # 精确分层钩子：零全局逐指令回调，仅在 Mask ROM 桩区间、动态注册的 custom_hooks 单地址
+            # 以及 Bluetrum 自定义扩展指令触发的非法指令异常 (intno=2) 处进入 Python。
+            self.u.hook_add(
+                UC_HOOK_CODE,
+                self._on_rom_hook,
+                begin=ROM_HOOK_BEGIN,
+                end=ROM_HOOK_END,
+            )
+            self.u.hook_add(UC_HOOK_INTR, self._on_intr)
+            raw_mem_write = self.u.mem_write
+
+            def _tracked_mem_write(address: int, data: bytes) -> None:
+                raw_mem_write(address, data)
+                if not self._in_run and (
+                    address >= FLASH
+                    or 0x84000 <= address < 0x85000
+                    or 0xE0000 <= address < 0xE1000
+                    or 0x16000 <= address < 0x18000
+                    or 0x20C00 <= address < 0x2BC00
+                ):
+                    self.u.ctl_remove_cache(address, max(address + len(data), address + 4))
+
+            self.u.mem_write = _tracked_mem_write  # type: ignore[method-assign]
+
+    def invalidate_code_cache(self, start: int | None = None, end: int | None = None) -> None:
+        """显式失效指定区间的 Unicorn JIT 翻译块缓存；省略参数时失效全地址空间。"""
+        if start is None or end is None:
+            self.u.ctl_remove_cache(FLASH, FLASH + 0xA0000)
+            self.u.ctl_remove_cache(0, 0x100000)
+        else:
+            self.u.ctl_remove_cache(start, end)
 
     def read_u(self, addr: int, n: int = 1) -> int:
         return int.from_bytes(self.u.mem_read(addr, n), "little")
@@ -89,6 +199,33 @@ class RV32Emulator:
         if addr >= FLASH:
             self.seen_offs.add(addr - FLASH)
 
+    def _on_custom_hook(self, u: Uc, addr: int, size: int, _user) -> None:
+        fn = self.custom_hooks.get(addr)
+        if fn is not None and fn(self, addr):
+            return
+        if handle_rom_stub(self, u, addr):
+            return
+        emulate_bluetrum_custom_insn(self, u, addr, size)
+
+    def _on_rom_hook(self, u: Uc, addr: int, _size: int, _user) -> None:
+        if addr in self.custom_hooks:
+            return
+        handle_rom_stub(self, u, addr)
+
+    def _on_intr(self, u: Uc, intno: int, _user) -> None:
+        if intno == RISCV_EXCP_ILLEGAL_INST:
+            # QEMU RISC-V 在触发 ILLEGAL_INST 异常进入 UC_HOOK_INTR 时 PC 已前推至 fault_addr + 4。
+            fault_addr = u.reg_read(PC) - 4
+            if (
+                fault_addr >= FLASH
+                or 0x16000 <= fault_addr < 0x18000
+                or 0x20C00 <= fault_addr < 0x2BC00
+            ):
+                if emulate_bluetrum_custom_insn(self, u, fault_addr, 4):
+                    return
+        self._unhandled_intr = (intno, u.reg_read(PC))
+        u.emu_stop()
+
     def run(
         self,
         start: int,
@@ -100,13 +237,17 @@ class RV32Emulator:
         check_callee_saved: bool | None = None,
         seed_sentinels: bool = False,
     ) -> int:
-        self.u.ctl_remove_cache(FLASH, FLASH + 0xA0000)
-        self.u.ctl_remove_cache(0, 0x100000)
+        if self._strict_global:
+            self.invalidate_code_cache()
+        elif stop != DONE:
+            # 精确失效覆盖 mid-function stop 地址的单个 TB，防止旧 TB 跨越新停止点。
+            self.u.ctl_remove_cache(stop, stop + 4)
         self.u.reg_write(RA, stop)
         self.u.reg_write(SP, STACK_TOP)
         self.u.reg_write(TP, TP_BASE)
         self.frames.clear()
         self.stopped_by_hook = False
+        self._unhandled_intr = None
         if seed_sentinels:
             for idx, reg in enumerate(S_REGS):
                 self.u.reg_write(reg, 0x5A10_0000 | (idx + 1))
@@ -115,11 +256,19 @@ class RV32Emulator:
         enforce_abi = (stop == DONE and not expect_halt) if check_callee_saved is None else check_callee_saved
         entry_sp = self.u.reg_read(SP)
         entry_s = tuple(self.u.reg_read(r) for r in S_REGS)
+        self._in_run = True
         try:
             self.u.emu_start(start, stop, count=max_insns)
         except Exception as exc:
             pc = self.u.reg_read(PC)
             raise RuntimeError(f"Unicorn 在 PC={pc:#010x}（off={pc - FLASH:#x}）执行 {start:#x} 时发生故障") from exc
+        finally:
+            self._in_run = False
+        if self._unhandled_intr is not None:
+            intno, fault_pc = self._unhandled_intr
+            raise RuntimeError(
+                f"Unicorn 在 PC={fault_pc:#010x}（off={fault_pc - FLASH:#x}）执行 {start:#x} 时触发未处理异常 intno={intno}"
+            )
         pc = self.u.reg_read(PC)
         if pc != stop and not (expect_halt and self.stopped_by_hook):
             raise RuntimeError(f"未到达停止点 stop={stop:#x}，实际停在 PC={pc:#x}")

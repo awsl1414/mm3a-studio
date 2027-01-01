@@ -39,7 +39,15 @@ UAC_VOL_STEPS = 17
 
 try:
     from capstone import Cs, CS_ARCH_RISCV, CS_MODE_RISCV32, CS_MODE_RISCVC
-    from unicorn import Uc, UC_ARCH_RISCV, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_MODE_RISCV32
+    from unicorn import (
+        Uc,
+        UC_ARCH_RISCV,
+        UC_HOOK_CODE,
+        UC_HOOK_INTR,
+        UC_HOOK_MEM_READ,
+        UC_HOOK_MEM_WRITE,
+        UC_MODE_RISCV32,
+    )
     from unicorn.riscv_const import (
         UC_RISCV_REG_A0 as A0,
         UC_RISCV_REG_A1 as A1,
@@ -77,7 +85,7 @@ except ImportError as exc:
     A0 = A1 = A2 = A3 = A4 = A5 = PC = RA = 0
     S0 = S1 = S2 = S3 = S4 = S5 = S6 = S7 = S8 = S9 = S10 = S11 = SP = T0 = T1 = T2 = T3 = T4 = TP = 0
     CS_ARCH_RISCV = CS_MODE_RISCV32 = CS_MODE_RISCVC = 0
-    UC_ARCH_RISCV = UC_HOOK_CODE = UC_HOOK_MEM_READ = UC_HOOK_MEM_WRITE = UC_MODE_RISCV32 = 0
+    UC_ARCH_RISCV = UC_HOOK_CODE = UC_HOOK_INTR = UC_HOOK_MEM_READ = UC_HOOK_MEM_WRITE = UC_MODE_RISCV32 = 0
 
 FLASH = XCOD_XIP_BASE_VA
 TP_BASE = 0x84800
@@ -135,6 +143,8 @@ ROM_STUBS = {
     0x84CD8,  # __extendsfdf2 (IEEE-754 float -> double)
     0x84CDC,  # __clzsi2（前导零计数，供软浮点例程调用）
 }
+ROM_HOOK_BEGIN = min(ROM_PUSH | ROM_POP | ROM_STUBS)
+ROM_HOOK_END = max(ROM_PUSH | ROM_POP | ROM_STUBS)
 
 
 STOCK_SW_RESET_KICK_BYTES = bytes.fromhex(

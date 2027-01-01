@@ -217,7 +217,7 @@ def check_2_acm8625s_crossover_safety(xcod: bytes) -> dict:
 
 # Check 3：Unicorn 执行 USB HID 0x4B 分发器（0x1000C048）
 def check_3_hid_4b_unicorn(xcod: bytes) -> dict:
-    emu = RV32Emulator(xcod)
+    emu = RV32Emulator(xcod, track_seen_offs=True)
 
     def on_hid_send(e: RV32Emulator, _addr: int) -> bool:
         buf, length = e.u.reg_read(A0), e.u.reg_read(A1)
