@@ -163,6 +163,8 @@ export class DeviceStore extends DeviceActionDelegates {
   isOtaLocked = $derived(this.flags.isOtaLocked);
   flashWearOnPreGain = $derived(this.flags.flashWearOnPreGain);
   showStockFlashGuard = $derived(this.flags.showStockFlashGuard);
+  stockVolumeNoticeKind = $derived(this.flags.stockVolumeNoticeKind);
+  canReadMasterVolume = $derived(this.flags.canReadMasterVolume);
   canSwitchInput = $derived(this.flags.canSwitchInput);
   canControlMasterVolume = $derived(this.flags.canControlMasterVolume);
   isV2LiteUacVolumeOnly = $derived(this.flags.isV2LiteUacVolumeOnly);

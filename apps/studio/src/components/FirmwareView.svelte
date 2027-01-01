@@ -154,6 +154,9 @@ let showProgressCard = $derived(
     otaStore.isPostCommitHolding ||
     ['completed', 'failed', 'preview_simulated'].includes(otaStore.otaProgress.phase),
 );
+let showRollbackPeqCleanNote = $derived(
+  otaStore.selectedTarget === 'stock-1.2.5' || otaStore.selectedTarget === 'v2-lite',
+);
 
 let step1SummaryText = $derived.by(() => {
   const sourceLabel = formatOtaPreparedSourceLabel(otaStore.preparedSource, m);
@@ -500,6 +503,22 @@ async function handleStartOta(): Promise<void> {
         {/each}
       </div>
 
+      <div
+        data-testid="firmware-post-flash-recovery-card"
+        class="mt-3 rounded-[var(--studio-radius-inner)] border border-accent-cyan/35 bg-accent-cyan/8 px-3.5 py-3 text-xs leading-relaxed"
+      >
+        <p class="font-semibold text-studio-ink">{m.firmware.step2.postFlashRecoveryTitle}</p>
+        <p class="mt-1 text-studio-muted">{m.firmware.step2.postFlashRecoveryBody}</p>
+        {#if showRollbackPeqCleanNote}
+          <p
+            data-testid="firmware-rollback-peq-note"
+            class="mt-2 border-t border-accent-cyan/25 pt-2 text-studio-ink"
+          >
+            {m.firmware.step2.rollbackPeqCleanNote}
+          </p>
+        {/if}
+      </div>
+
       {#if showProgressCard}
         <div class="mt-4 space-y-2.5 rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border)] bg-studio-surface p-3.5">
           <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -556,6 +575,7 @@ async function handleStartOta(): Promise<void> {
                 <Clock class="mt-0.5 h-4 w-4 animate-pulse text-accent-rose" />
               {/snippet}
               <p class="text-studio-ink">{m.firmware.progress.holdWarning}</p>
+              <p class="mt-1 text-[11px] text-studio-muted">{m.firmware.step2.postFlashRecoveryBody}</p>
             </StatusBanner>
           {:else if otaStore.otaProgress.phase === 'completed'}
             <div

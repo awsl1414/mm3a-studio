@@ -10,6 +10,7 @@ import {
   ShieldAlert,
   Sparkles,
 } from '@lucide/svelte';
+import { APP_UPDATE_CONSTANTS } from '../../lib/constants';
 import { formatCommandError } from '../../lib/i18n';
 import { deviceStore, updaterStore } from '../../lib/stores';
 import { useViewI18n } from '../../lib/view-active-context';
@@ -149,16 +150,28 @@ function handleOpenUrl(url: string): void {
     {/snippet}
 
     {#snippet headerRight()}
-      <button
-        type="button"
-        data-testid="app-update-check-btn"
-        disabled={updaterStore.isBusy}
-        onclick={handleCheck}
-        class="studio-btn-secondary studio-focus-ring studio-disabled-surface inline-flex items-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3.5 py-1.5 text-xs font-medium text-studio-muted hover:text-studio-ink"
-      >
-        <RefreshCw class={`h-3.5 w-3.5 ${status === 'checking' ? 'animate-spin' : ''}`} />
-        <span>{status === 'checking' ? copy.checkingButton : copy.checkButton}</span>
-      </button>
+      <div class="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          data-testid="app-update-releases-link-btn"
+          onclick={() => handleOpenUrl(APP_UPDATE_CONSTANTS.RELEASES_URL)}
+          class="studio-btn-secondary studio-focus-ring inline-flex items-center gap-1 rounded-full border border-transparent px-2.5 py-1.5 text-xs font-medium text-studio-muted hover:text-accent-cyan"
+        >
+          <ExternalLink class="h-3.5 w-3.5" />
+          <span>{copy.openReleasesLinkLabel}</span>
+        </button>
+
+        <button
+          type="button"
+          data-testid="app-update-check-btn"
+          disabled={updaterStore.isBusy}
+          onclick={handleCheck}
+          class="studio-btn-secondary studio-focus-ring studio-disabled-surface inline-flex items-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3.5 py-1.5 text-xs font-medium text-studio-muted hover:text-studio-ink"
+        >
+          <RefreshCw class={`h-3.5 w-3.5 ${status === 'checking' ? 'animate-spin' : ''}`} />
+          <span>{status === 'checking' ? copy.checkingButton : copy.checkButton}</span>
+        </button>
+      </div>
     {/snippet}
 
     {#if isOtaBlocked}

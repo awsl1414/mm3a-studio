@@ -21,7 +21,14 @@ export const consoleMessages = {
     muteAction: 'Mute',
     flashGuardTitle: 'Use speaker knob on stock firmware',
     flashGuardBody:
-      'To preserve built-in storage lifespan on stock firmware, use the speaker knob or OS volume. Upgrade to v2 to unlock software volume control and OS volume sync.',
+      'This input does not expose software volume control on stock 1.2.5—use the speaker knob. Bluetooth mode supports OS volume keys directly; upgrade to v2 for full in-app volume control.',
+    flashGuardUsbTitle: 'Use speaker knob on stock USB',
+    flashGuardUsbBody:
+      'Stock 1.2.5 does not expose OS volume control in USB mode—use the speaker knob. Bluetooth mode supports OS volume keys directly; upgrade to v2-lite to unlock USB volume keys and app slider controls.',
+    flashGuardBtTitle: 'Use OS volume keys or knob on stock Bluetooth',
+    flashGuardBtBody:
+      'Use your computer or phone volume keys directly in Bluetooth mode. The in-app absolute slider and fine control require upgrading to v2-lite.',
+    volumeUnreadableLabel: 'No readback',
     upgradeToV2Lite: 'Upgrade',
     v2LiteUacTitle: 'Use OS volume or knob on v2-lite',
     v2LiteUacBody:
@@ -62,7 +69,7 @@ export const consoleMessages = {
     lrSwapTitle: 'L/R Channel Swap',
     lrSwapDescHid: 'Swap left and right channels when the main right speaker is on the left',
     lrSwapDescBle:
-      'Switches over Bluetooth on stock firmware; upgrade to v2 for direct USB control',
+      'Switches over Bluetooth on stock firmware and resets on power off; upgrade to v2 for direct USB control and boot persistence',
     lrSwapBleOnlyBadge: 'BT Only',
     lrSwapAriaLabel: 'L/R channel swap',
     quickEqTitle: 'Quick EQ',

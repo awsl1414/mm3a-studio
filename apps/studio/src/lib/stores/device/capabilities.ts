@@ -7,10 +7,14 @@ import { isTauriRuntime } from '../../transport';
 import type { DeviceCapabilities, PlatformCapabilities, StudioSnapshotDto } from '../../types';
 import { isOtaPhaseActive } from '../ota-helpers';
 
+export type StockVolumeNoticeKind = 'usb' | 'bluetooth' | 'other';
+
 export interface DerivedDeviceFlags {
   isOtaLocked: boolean;
   flashWearOnPreGain: boolean;
   showStockFlashGuard: boolean;
+  stockVolumeNoticeKind: StockVolumeNoticeKind;
+  canReadMasterVolume: boolean;
   canSwitchInput: boolean;
   canControlMasterVolume: boolean;
   isV2LiteUacVolumeOnly: boolean;
@@ -33,6 +37,31 @@ export interface DerivedDeviceFlags {
   canTriggerDangerPowerOff: boolean;
   isDebugTrack: boolean;
   canUseUsbDebug: boolean;
+}
+
+export function resolveStockVolumeNoticeKind(
+  snapshot: Pick<StudioSnapshotDto, 'inputSource' | 'transportMode' | 'stream'>,
+): StockVolumeNoticeKind {
+  if (snapshot.inputSource === 'Bluetooth') return 'bluetooth';
+  if (snapshot.inputSource === 'Usb') return 'usb';
+  if (
+    snapshot.inputSource === 'Aux' ||
+    snapshot.inputSource === 'Optical' ||
+    snapshot.inputSource === 'Coax'
+  ) {
+    return 'other';
+  }
+  const transport = snapshot.stream.transport.toLowerCase();
+  if (transport === 'usb' || snapshot.transportMode === 'usb_hid') return 'usb';
+  if (
+    transport === 'ble' ||
+    snapshot.transportMode === 'ble_gaia' ||
+    snapshot.transportMode === 'ble_gatt' ||
+    snapshot.transportMode === 'preview_ble_gatt'
+  ) {
+    return 'bluetooth';
+  }
+  return 'other';
 }
 
 export function deriveDeviceFlags(snapshot: StudioSnapshotDto): DerivedDeviceFlags {
@@ -60,6 +89,10 @@ export function deriveDeviceFlags(snapshot: StudioSnapshotDto): DerivedDeviceFla
     isOtaLocked,
     flashWearOnPreGain: hasWearBug,
     showStockFlashGuard: isOnline && hasWearBug,
+    stockVolumeNoticeKind: resolveStockVolumeNoticeKind(snapshot),
+    canReadMasterVolume:
+      isOnline &&
+      (caps.supports_hid_snapshot || caps.supports_hid_master_vol || caps.supports_ble_gaia_f31),
     canSwitchInput: canMutate && (caps.supports_hid_input_switch || caps.supports_ble_gaia_f23),
     canControlMasterVolume:
       canMutate && !hasWearBug && (caps.supports_hid_master_vol || caps.supports_ble_gaia_f31),

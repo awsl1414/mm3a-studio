@@ -441,10 +441,12 @@ async function handleOffTimerToggle(checked: boolean): Promise<void> {
             <span class="flex flex-wrap items-center gap-2">
               <Power class="h-3.5 w-3.5 text-accent-emerald" />
               <span>{m.lightSleep.sleepAndLabs.bootDefaultTitle}</span>
-              <PersistencePolicyControl
-                switchId="boot_default_input"
-                disabled={!lightState.canControlBootConfig}
-              />
+              {#if lightState.canControlBootConfig}
+                <PersistencePolicyControl
+                  switchId="boot_default_input"
+                  disabled={!lightState.canControlBootConfig}
+                />
+              {/if}
             </span>
             {#if lightState.isOnline && !lightState.canControlBootConfig}
               <span class="rounded-full border border-accent-amber/40 bg-accent-amber/10 px-2 py-0.5 text-[10px] text-accent-amber">
@@ -530,10 +532,12 @@ async function handleOffTimerToggle(checked: boolean): Promise<void> {
             infoTip={m.lightSleep.sleepAndLabs.autoSleepDesc}
           >
             {#snippet badge()}
-              <PersistencePolicyControl
-                switchId="auto_sleep"
-                disabled={!lightState.canControlAutoSleep}
-              />
+              {#if lightState.canControlAutoSleep}
+                <PersistencePolicyControl
+                  switchId="auto_sleep"
+                  disabled={!lightState.canControlAutoSleep}
+                />
+              {/if}
             {/snippet}
             {#snippet control()}
               <StudioSwitch

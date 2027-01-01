@@ -322,6 +322,7 @@ export const settings = {
     restartButton: '立即重启生效',
     downloadApkButton: '下载安装包',
     openReleaseButton: '前往发布页',
+    openReleasesLinkLabel: 'GitHub Releases',
     skipVersionButton: '忽略此版本',
     clearSkipButton: '恢复提醒',
     prereleaseBadge: '预发布版',

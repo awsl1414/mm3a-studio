@@ -19,7 +19,14 @@ export const consoleMessages = {
     muteAction: '静音',
     flashGuardTitle: '原厂模式请用旋钮调音',
     flashGuardBody:
-      '为延长原厂固件内置存储寿命，请使用音箱旋钮或系统音量调节；升级至 v2 固件后解锁软件音量控制与系统音量同步。',
+      '原厂 1.2.5 下该输入源未开放软件音量控制，请使用音箱旋钮调节；蓝牙模式下可直接用系统音量键，升级至 v2 固件可解锁完整软件音量控制。',
+    flashGuardUsbTitle: '原厂 USB 需用旋钮调音',
+    flashGuardUsbBody:
+      '原厂 1.2.5 的 USB 模式未开放系统音量控制，请使用音箱旋钮；蓝牙模式下可直接用系统音量键，升级 v2-lite 可解锁 USB 键盘音量键与应用滑块。',
+    flashGuardBtTitle: '原厂蓝牙可用系统音量键或旋钮',
+    flashGuardBtBody:
+      '蓝牙模式下可直接按电脑或手机音量键调音，应用内绝对滑块与精细控音需升级 v2-lite。',
+    volumeUnreadableLabel: '不可回读',
     upgradeToV2Lite: '升级解锁',
     v2LiteUacTitle: '请用系统音量或旋钮调节',
     v2LiteUacBody:
@@ -55,7 +62,7 @@ export const consoleMessages = {
     title: '声学与快捷音效',
     lrSwapTitle: '左右声道互换',
     lrSwapDescHid: '主箱摆放在桌面左侧时一键翻转左右声道输出',
-    lrSwapDescBle: '原厂固件仅通过蓝牙切换声道，升级 v2 固件后支持 USB 直控',
+    lrSwapDescBle: '原厂固件仅通过蓝牙切换声道且断电恢复，升级 v2 后支持 USB 直控与开机保持',
     lrSwapBleOnlyBadge: '仅蓝牙',
     lrSwapAriaLabel: '左右声道互换',
     quickEqTitle: '快捷音效',

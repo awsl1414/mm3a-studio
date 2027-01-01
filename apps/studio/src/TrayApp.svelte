@@ -75,6 +75,13 @@ let ledLit = $derived(deviceStore.displayedLedBrightness > LED_DEFAULTS.BRIGHTNE
 let sampleRateKhz = $derived(
   (deviceStore.snapshot.stream.sampleRateHz / 1_000).toFixed(1).replace(/\.0$/, ''),
 );
+let stockFlashGuardShort = $derived(
+  deviceStore.stockVolumeNoticeKind === 'usb'
+    ? m.common.tray.flashGuardShortUsb
+    : deviceStore.stockVolumeNoticeKind === 'bluetooth'
+      ? m.common.tray.flashGuardShortBt
+      : m.common.tray.flashGuardShort,
+);
 let displayedVolumeDb = $derived(volumeStepToDb(deviceStore.displayedVolume));
 let formattedError = $derived(
   deviceStore.hardwareError
@@ -337,7 +344,7 @@ async function applyQuickPeqProfile(profile: QuickPeqProfile): Promise<void> {
           <div class="flex items-center justify-between gap-2 text-[11px] text-accent-rose">
             <div class="flex min-w-0 items-start gap-1.5">
               <ShieldAlert class="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <span class="leading-snug">{m.common.tray.flashGuardShort}</span>
+              <span class="leading-snug">{stockFlashGuardShort}</span>
             </div>
             <button
               type="button"

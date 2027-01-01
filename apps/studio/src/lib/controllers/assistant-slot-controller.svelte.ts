@@ -1,4 +1,5 @@
 import { VU_METER_CONFIG } from '../constants';
+import type { Messages } from '../i18n';
 import {
   type MascotDepartureReason,
   PET_MACHINE_CONSTANTS,
@@ -630,4 +631,67 @@ export class AssistantSlotController {
     if (!this.deps.deviceStore.navigateSection(target)) return;
     this.bubbleOpen = false;
   }
+}
+
+export function resolveSlotDisplayLine(options: {
+  avatarErrorMessage: string | null;
+  steppingOut: boolean;
+  activeSection: string;
+  expression: MascotExpression;
+  isOnline: boolean;
+  customGreeting: string | null;
+  pureMonitorMode: boolean;
+  ambientEffect: string;
+  activeFestival: string | null;
+  expressionLine: string;
+  m: Messages;
+}): string {
+  const {
+    avatarErrorMessage,
+    steppingOut,
+    activeSection,
+    expression,
+    isOnline,
+    customGreeting,
+    pureMonitorMode,
+    ambientEffect,
+    activeFestival,
+    expressionLine,
+    m,
+  } = options;
+  if (avatarErrorMessage) return avatarErrorMessage;
+  if (steppingOut) return m.mascot.slot.departingHint;
+  if (
+    activeSection === 'firmware' &&
+    expression !== 'ota_escort' &&
+    expression !== 'muted' &&
+    expression !== 'happy_tap' &&
+    expression !== 'secret_overdrive'
+  ) {
+    return m.easterEggs.mascot.slot.firmwareIdleLine;
+  }
+  if (!isOnline && expression === 'calm') {
+    return m.easterEggs.assistantSlot.offlineStandbyLine;
+  }
+  if (customGreeting && (expression === 'calm' || expression === 'happy_tap')) {
+    return customGreeting;
+  }
+  if (
+    !pureMonitorMode &&
+    (expression === 'calm' || expression === 'happy_tap' || expression === 'listening')
+  ) {
+    if (ambientEffect === 'festive-seasonal' && activeFestival) {
+      const fest = activeFestival as keyof typeof m.easterEggs.festivals;
+      return m.easterEggs.festivals[fest].miaLine;
+    }
+    if (ambientEffect !== 'off' && ambientEffect !== 'festive-seasonal') {
+      const eff = ambientEffect as keyof typeof m.easterEggs.ambientMiaLines;
+      return m.easterEggs.ambientMiaLines[eff];
+    }
+    if (activeFestival && expression === 'calm') {
+      const fest = activeFestival as keyof typeof m.easterEggs.festivals;
+      return m.easterEggs.festivals[fest].miaLine;
+    }
+  }
+  return expressionLine;
 }

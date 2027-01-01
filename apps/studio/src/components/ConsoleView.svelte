@@ -2,9 +2,7 @@
 import {
   ArrowLeftRight,
   AudioLines,
-  Plus,
   RefreshCw,
-  Settings2,
   ShieldAlert,
   SlidersHorizontal,
   Volume2,
@@ -25,6 +23,7 @@ import { deviceStore, eqWorkbenchStore, quickPeqStore } from '../lib/stores';
 import type { QuickPeqProfile } from '../lib/stores/quick-peq.svelte';
 import { isQuickPeqProfileActive } from '../lib/stores/quick-peq.svelte';
 import { createActiveGate, useViewActive, useViewI18n } from '../lib/view-active-context';
+import ConsoleQuickPeqSection from './console/ConsoleQuickPeqSection.svelte';
 import PersistencePolicyControl from './PersistencePolicyControl.svelte';
 import QuickPeqManagerModal from './QuickPeqManagerModal.svelte';
 import StudioSwitch from './StudioSwitch.svelte';
@@ -128,6 +127,8 @@ let consoleState = $derived.by(
       canWritePeqHardware: deviceStore.canWritePeqHardware,
       supportsHidLrReverse: deviceStore.capabilities.supports_hid_lr_reverse,
       showStockFlashGuard: deviceStore.showStockFlashGuard,
+      stockVolumeNoticeKind: deviceStore.stockVolumeNoticeKind,
+      canReadMasterVolume: deviceStore.canReadMasterVolume,
       isV2LiteUacVolumeOnly: deviceStore.isV2LiteUacVolumeOnly,
       displayedInputSource: deviceStore.displayedInputSource,
       inputSwitchBusy: deviceStore.inputSwitchBusy,
@@ -179,6 +180,24 @@ let displayedVolumeDb = $derived(volumeStepToDb(consoleState.displayedVolume));
 let displayedVolumePercent = $derived(
   Math.round((consoleState.displayedVolume / Math.max(1, consoleState.masterVolumeMax)) * 100),
 );
+let stockFlashGuardCopy = $derived.by(() => {
+  if (consoleState.stockVolumeNoticeKind === 'usb') {
+    return {
+      title: m.console.gainAndImage.flashGuardUsbTitle,
+      body: m.console.gainAndImage.flashGuardUsbBody,
+    };
+  }
+  if (consoleState.stockVolumeNoticeKind === 'bluetooth') {
+    return {
+      title: m.console.gainAndImage.flashGuardBtTitle,
+      body: m.console.gainAndImage.flashGuardBtBody,
+    };
+  }
+  return {
+    title: m.console.gainAndImage.flashGuardTitle,
+    body: m.console.gainAndImage.flashGuardBody,
+  };
+});
 let activeVolumeModeHint = $derived(
   consoleState.volumeControlMode === 'absolute'
     ? m.console.gainAndImage.absoluteModeHint
@@ -337,14 +356,16 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
 
       {#if consoleState.hydrated && consoleState.showStockFlashGuard}
         <div
+          data-testid="console-stock-volume-notice"
+          data-stock-volume-kind={consoleState.stockVolumeNoticeKind}
           class="flex flex-wrap items-center justify-between gap-2 rounded-[var(--studio-radius-inner)] border border-accent-rose/40 bg-accent-rose/10 px-3 py-2 text-xs"
         >
           <div class="flex min-w-0 items-center gap-1.5">
             <ShieldAlert class="h-3.5 w-3.5 shrink-0 text-accent-rose" />
-            <span class="font-medium text-studio-ink">{m.console.gainAndImage.flashGuardTitle}</span>
+            <span class="font-medium text-studio-ink">{stockFlashGuardCopy.title}</span>
             <InfoTip
-              text={m.console.gainAndImage.flashGuardBody}
-              title={m.console.gainAndImage.flashGuardTitle}
+              text={stockFlashGuardCopy.body}
+              title={stockFlashGuardCopy.title}
             />
           </div>
           <button
@@ -420,9 +441,14 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
 
         <div class="mb-2.5 flex min-h-[36px] flex-wrap items-center justify-between gap-2">
           <div class="flex shrink-0 items-baseline gap-2 font-mono tabular-nums">
-            <span class="min-w-[4.75rem] text-2xl font-bold text-studio-ink">
+            <span
+              data-testid="console-volume-primary"
+              class="min-w-[4.75rem] text-2xl font-bold text-studio-ink"
+            >
               {#if !consoleState.isOnline}
                 --
+              {:else if !consoleState.canReadMasterVolume}
+                —
               {:else if consoleState.showStockFlashGuard || consoleState.isV2LiteUacVolumeOnly}
                 {m.common.states.locked}
               {:else if consoleState.muted}
@@ -431,8 +457,21 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
                 {displayedVolumePercent}%
               {/if}
             </span>
-            <span class="min-w-[6.75rem] text-xs text-accent-amber">
-              {consoleState.displayedVolume}/{consoleState.masterVolumeMax} · {displayedVolumeDb.toFixed(1)} dB
+            <span
+              data-testid="console-volume-secondary"
+              class={`min-w-[6.75rem] text-xs ${
+                consoleState.isOnline && consoleState.canReadMasterVolume
+                  ? 'text-accent-amber'
+                  : 'text-studio-subtle'
+              }`}
+            >
+              {#if !consoleState.isOnline}
+                —
+              {:else if !consoleState.canReadMasterVolume}
+                {m.console.gainAndImage.volumeUnreadableLabel}
+              {:else}
+                {consoleState.displayedVolume}/{consoleState.masterVolumeMax} · {displayedVolumeDb.toFixed(1)} dB
+              {/if}
             </span>
           </div>
 
@@ -581,11 +620,12 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
           <div class="flex flex-wrap items-center gap-2">
             <SlidersHorizontal class="h-3.5 w-3.5 text-accent-cyan" />
             <span class="text-xs font-medium text-studio-ink">{m.console.gainAndImage.lrBalanceLabel}</span>
-            <PersistencePolicyControl
-              switchId="lr_balance"
-              disabled={!consoleState.canControlBalanceAndMono}
-            />
-            {#if consoleState.isOnline && !consoleState.canControlBalanceAndMono}
+            {#if consoleState.canControlBalanceAndMono}
+              <PersistencePolicyControl
+                switchId="lr_balance"
+                disabled={!consoleState.canControlBalanceAndMono}
+              />
+            {:else if consoleState.isOnline}
               <span class="rounded-full border border-accent-amber/40 bg-accent-amber/10 px-2 py-0.5 text-[10px] text-accent-amber">
                 {m.common.requiresTrack.v2Full}
               </span>
@@ -635,7 +675,13 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
           class="border-t border-studio-border-soft pt-3"
         >
           {#snippet badge()}
-            <PersistencePolicyControl switchId="mono_downmix" disabled={!consoleState.canControlBalanceAndMono} />
+            {#if consoleState.canControlBalanceAndMono}
+              <PersistencePolicyControl switchId="mono_downmix" disabled={!consoleState.canControlBalanceAndMono} />
+            {:else if consoleState.isOnline}
+              <span class="rounded-full border border-accent-amber/40 bg-accent-amber/10 px-2 py-0.5 text-[10px] text-accent-amber">
+                {m.common.requiresTrack.v2Full}
+              </span>
+            {/if}
           {/snippet}
           {#snippet control()}
             <StudioSwitch
@@ -706,90 +752,16 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
             {/snippet}
           </LiquidGlassSegment>
 
-          <div class="mt-3 border-t border-studio-border-soft pt-3">
-            <div class="mb-2 flex items-center justify-between gap-2">
-              <div class="flex min-w-0 items-center gap-1.5">
-                <span class="truncate text-[11px] font-semibold text-studio-ink">
-                  {m.console.quickPeq.sectionTitle}
-                </span>
-                {#if consoleState.quickPeqCount > 0}
-                  <span class="rounded-full bg-studio-panel px-1.5 py-0.5 font-mono text-[10px] text-studio-subtle tabular-nums">
-                    {consoleState.quickPeqCount}
-                  </span>
-                {/if}
-              </div>
-              <button
-                type="button"
-                data-testid="console-quick-peq-manage-btn"
-                onclick={() => openQuickPeqManager(consoleState.quickPeqCount === 0 ? 'workbench' : 'curated')}
-                class="studio-btn-secondary studio-focus-ring inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--studio-card-border)] bg-studio-panel px-2.5 py-1 text-[10.5px] font-medium text-studio-muted hover:text-studio-ink"
-              >
-                <Settings2 class="h-3 w-3" />
-                <span>{m.console.quickPeq.manageButton}</span>
-              </button>
-            </div>
-
-            {#if consoleState.quickPeqEmpty}
-              <button
-                type="button"
-                onclick={() => openQuickPeqManager('workbench')}
-                class="studio-focus-ring flex w-full items-center justify-center gap-1.5 rounded-[var(--studio-radius-control)] border border-dashed border-[var(--studio-card-border)] bg-studio-panel/60 px-3 py-2 text-[11px] font-medium text-studio-muted transition-colors hover:border-accent-cyan/50 hover:text-accent-cyan"
-              >
-                <Plus class="h-3.5 w-3.5" />
-                <span>{m.console.quickPeq.emptyAddButton}</span>
-              </button>
-            {:else}
-              <div
-                class={isMobileFormFactor
-                  ? 'flex snap-x snap-proximity gap-2 overflow-x-auto overscroll-x-contain pb-1'
-                  : 'grid grid-cols-2 gap-1.5'}
-              >
-                {#each quickPeqRows as { profile, active, pending } (profile.id)}
-                  <div
-                    data-testid="console-quick-peq-item"
-                    class={`flex min-w-0 items-center rounded-full border transition-colors ${
-                      isMobileFormFactor ? 'min-h-[44px] shrink-0 snap-center' : ''
-                    } ${
-                      active
-                        ? 'border-accent-cyan/55 bg-accent-cyan/14 text-accent-cyan'
-                        : 'border-[var(--studio-card-border)] bg-studio-panel text-studio-ink hover:border-studio-muted/50'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      disabled={pending}
-                      title={consoleState.canWritePeqHardware
-                        ? m.console.quickPeq.applyTooltip(profile.name)
-                        : m.console.quickPeq.previewTooltip(profile.name)}
-                      onclick={() => void applyQuickPeqProfile(profile)}
-                      class="studio-focus-ring flex min-w-0 flex-1 items-center gap-1.5 rounded-l-full px-2.5 py-1.5 text-left text-[11px] font-medium"
-                    >
-                      <span
-                        class={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                          active ? 'bg-accent-cyan' : 'bg-studio-border'
-                        }`}
-                      ></span>
-                      <span class="truncate">{profile.name}</span>
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`${m.console.quickPeq.editInWorkbenchTooltip} ${profile.name}`}
-                      title={m.console.quickPeq.editInWorkbenchTooltip}
-                      onclick={() => editQuickPeqInWorkbench(profile)}
-                      class="studio-focus-ring shrink-0 rounded-r-full px-2 py-1.5 text-studio-subtle transition-colors hover:text-accent-amber"
-                    >
-                      <SlidersHorizontal class="h-3 w-3" />
-                    </button>
-                  </div>
-                {/each}
-              </div>
-              {#if !consoleState.canWritePeqHardware}
-                <p class="mt-1.5 text-[10.5px] leading-snug text-studio-subtle">
-                  {m.console.quickPeq.previewOnlyHint}
-                </p>
-              {/if}
-            {/if}
-          </div>
+          <ConsoleQuickPeqSection
+            rows={quickPeqRows}
+            quickPeqCount={consoleState.quickPeqCount}
+            quickPeqEmpty={consoleState.quickPeqEmpty}
+            canWritePeqHardware={consoleState.canWritePeqHardware}
+            {isMobileFormFactor}
+            onOpenManager={openQuickPeqManager}
+            onApplyProfile={(profile) => void applyQuickPeqProfile(profile)}
+            onEditInWorkbench={editQuickPeqInWorkbench}
+          />
         </div>
 
         <SettingRow

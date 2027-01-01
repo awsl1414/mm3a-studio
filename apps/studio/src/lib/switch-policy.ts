@@ -79,6 +79,32 @@ export function policyEntryForTrack(
   return SWITCH_PERSISTENCE_POLICIES[id];
 }
 
+export interface DisplaySwitchPolicyEntry extends SwitchPolicyEntry {
+  /** 覆盖默认徽章语义（例如原厂 1.2.5 左右声道互换为纯内存临时生效，断电恢复）。 */
+  readonly displayBadge?: 'session_only';
+}
+
+/**
+ * 面向 UI 徽章与提示的真实持久化语义派生。
+ * 保持 `policyEntryForTrack` / `switchPolicyTableForTrack` 与 Rust 契约夹具 1:1 对齐；
+ * 仅在此修正原厂 1.2.5 左右声道互换（BLE GAIA F30 为纯 RAM 临时生效，断电恢复）的界面展示真相。
+ */
+export function displayPersistencePolicyForTrack(
+  id: SwitchControlId,
+  track: FirmwareTrack = 'V2Full',
+  options?: SwitchPolicyOptions,
+): DisplaySwitchPolicyEntry {
+  if (id === 'lr_reverse' && track === 'Stock125') {
+    return {
+      id,
+      policy: 'temporary_only',
+      defaultMode: 'temporary',
+      displayBadge: 'session_only',
+    };
+  }
+  return policyEntryForTrack(id, track, options);
+}
+
 /** 导出指定固件轨道下全部 13 项开关的完整策略表（与 Rust `switch_policy_table_for_track` 逐项 1:1 对齐）。 */
 export function switchPolicyTableForTrack(
   track: FirmwareTrack,

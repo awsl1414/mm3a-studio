@@ -194,6 +194,8 @@ export const easterEggs = {
       desktopStatusDockSide: 'Peeking beside the Quick Control popover',
       desktopStatusListening: 'Grooving along to your live audio stream',
       desktopStatusOta: 'Quietly escorting your wireless firmware session',
+      firmwareIdleLine:
+        'Follow the steps to prepare and verify; escort begins once flashing starts',
       unmuteSpeakerTooltip: 'Click to unmute speaker',
       speakerMutedReadonlyTooltip: 'Speaker is muted; use the speaker knob to unmute',
     },

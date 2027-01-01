@@ -330,6 +330,8 @@ export function resolveTemporalGreetingId(now: Date = new Date()): TemporalGreet
   return null;
 }
 
+const ACTIVE_OTA_PHASES = new Set<string>(['handshaking', 'streaming', 'post_commit_hold']);
+
 export function deriveAssistantMood(params: {
   theme: StudioThemeId;
   activeSection: NavSection;
@@ -340,7 +342,7 @@ export function deriveAssistantMood(params: {
   if (theme === 'vdsf-overdrive') {
     return 'secret_overdrive';
   }
-  if (activeSection === 'firmware') {
+  if (ACTIVE_OTA_PHASES.has(snapshot.ota.phase)) {
     return 'ota_escort';
   }
   if (snapshot.capabilities.has_stock_pre_gain_flash_wear_bug) {
@@ -358,8 +360,6 @@ export function deriveAssistantMood(params: {
   }
   return 'calm';
 }
-
-const ACTIVE_OTA_PHASES = new Set<string>(['handshaking', 'streaming', 'post_commit_hold']);
 
 /**
  * 融合设备在线状态、静音、VU 活跃度、OTA 阶段、页面上下文、原厂保护、深夜时段与点击抚摸反应，
@@ -395,7 +395,7 @@ export function deriveMascotExpression(params: {
     return 'secret_overdrive';
   }
   const effectiveOtaPhase = otaPhase ?? snapshot.ota.phase;
-  if (ACTIVE_OTA_PHASES.has(effectiveOtaPhase) || activeSection === 'firmware') {
+  if (ACTIVE_OTA_PHASES.has(effectiveOtaPhase)) {
     return 'ota_escort';
   }
   if (snapshot.connected && snapshot.muted) {

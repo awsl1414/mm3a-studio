@@ -191,6 +191,7 @@ export const easterEggs = {
       desktopStatusDockSide: '正在快捷浮窗旁探头陪伴',
       desktopStatusListening: '正戴着耳机随音乐打拍子',
       desktopStatusOta: '正在桌面静默护航升级流程',
+      firmwareIdleLine: '按步骤完成准备与预检，开始升级后全程护航',
       unmuteSpeakerTooltip: '点击恢复音箱出声',
       speakerMutedReadonlyTooltip: '音箱当前处于静音状态，请使用音箱旋钮解除静音',
     },

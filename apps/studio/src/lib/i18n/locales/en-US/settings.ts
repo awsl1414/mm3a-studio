@@ -325,6 +325,7 @@ export const settings = {
     restartButton: 'Restart to Apply',
     downloadApkButton: 'Download APK',
     openReleaseButton: 'View Release Page',
+    openReleasesLinkLabel: 'GitHub Releases',
     skipVersionButton: 'Skip This Version',
     clearSkipButton: 'Restore Reminder',
     prereleaseBadge: 'Pre-release',

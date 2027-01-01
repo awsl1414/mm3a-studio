@@ -336,12 +336,31 @@ describe('deriveMascotExpression 10 种实时状态表情派生与优先级验�
       }),
     ).toBe('guarding_flash');
 
-    // 7. ota_escort（固件页或 OTA 活跃阶段）
+    // 7. ota_escort（仅在 OTA 活跃阶段进入；空闲浏览固件页绝不误报护航中）
+    expect(
+      deriveAssistantMood({
+        theme: 'starlight-monitor',
+        activeSection: 'firmware',
+        snapshot: onlineSnap,
+        now: daytime,
+      }),
+    ).toBe('calm');
     expect(
       deriveMascotExpression({
-        baseMood: 'ota_escort',
+        baseMood: 'calm',
         snapshot: onlineSnap,
         activeSection: 'firmware',
+        otaPhase: 'idle',
+        now: daytime,
+      }),
+    ).toBe('calm');
+    expect(
+      deriveAssistantMood({
+        theme: 'starlight-monitor',
+        activeSection: 'firmware',
+        snapshot: createConnectedSnapshot({
+          ota: { ...onlineSnap.ota, phase: 'streaming' },
+        }),
         now: daytime,
       }),
     ).toBe('ota_escort');

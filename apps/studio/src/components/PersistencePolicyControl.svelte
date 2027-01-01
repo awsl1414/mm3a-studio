@@ -1,7 +1,7 @@
 <script lang="ts">
 import { deviceStore } from '../lib/stores';
 import {
-  policyEntryForTrack,
+  displayPersistencePolicyForTrack,
   type SwitchControlId,
   type SwitchPersistenceMode,
 } from '../lib/switch-policy';
@@ -19,7 +19,7 @@ let { switchId, disabled = false, onModeChange }: Props = $props();
 const viewI18n = useViewI18n();
 let m = $derived(viewI18n.m);
 let policyEntry = $derived(
-  policyEntryForTrack(switchId, deviceStore.snapshot.firmwareTrack, {
+  displayPersistencePolicyForTrack(switchId, deviceStore.snapshot.firmwareTrack, {
     pureBle: deviceStore.isPureBleConnection,
   }),
 );
@@ -69,10 +69,14 @@ function selectMode(mode: SwitchPersistenceMode): void {
   </LiquidGlassSegment>
 {:else if policyEntry.policy === 'temporary_only'}
   <span
-    title={m.common.persistence.temporaryOnlyTooltip}
+    title={policyEntry.displayBadge === 'session_only'
+      ? m.common.persistence.sessionOnlyTooltip
+      : m.common.persistence.temporaryOnlyTooltip}
     class="inline-flex shrink-0 items-center rounded-full border border-accent-cyan/35 bg-accent-cyan/10 px-2 py-0.5 text-[10px] font-medium text-accent-cyan"
   >
-    {m.common.persistence.temporaryOnlyBadge}
+    {policyEntry.displayBadge === 'session_only'
+      ? m.common.persistence.sessionOnlyBadge
+      : m.common.persistence.temporaryOnlyBadge}
   </span>
 {:else}
   <span

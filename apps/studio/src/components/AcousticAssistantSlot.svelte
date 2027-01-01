@@ -14,7 +14,10 @@ import {
 } from '@lucide/svelte';
 import { onMount, untrack } from 'svelte';
 import { INPUT_SOURCE_MAP, MASCOT_SLOT_HEIGHTS } from '../lib/constants';
-import { AssistantSlotController } from '../lib/controllers/assistant-slot-controller.svelte';
+import {
+  AssistantSlotController,
+  resolveSlotDisplayLine,
+} from '../lib/controllers/assistant-slot-controller.svelte';
 import {
   formatDepartureNote,
   formatDepartureTag,
@@ -103,36 +106,21 @@ let avatarErrorMessage = $derived(
   mascotStore.avatarErrorCode ? m.easterEggs.avatarErrors[mascotStore.avatarErrorCode] : null,
 );
 
-let displayLine = $derived.by(() => {
-  if (avatarErrorMessage) return avatarErrorMessage;
-  if (ctrl.steppingOut) return storyCopy.slot.departingHint;
-  if (!deviceStore.isOnline && ctrl.expression === 'calm') {
-    return m.easterEggs.assistantSlot.offlineStandbyLine;
-  }
-  if (
-    mascotStore.customGreeting &&
-    (ctrl.expression === 'calm' || ctrl.expression === 'happy_tap')
-  ) {
-    return mascotStore.customGreeting;
-  }
-  if (
-    !themeStore.pureMonitorMode &&
-    (ctrl.expression === 'calm' ||
-      ctrl.expression === 'happy_tap' ||
-      ctrl.expression === 'listening')
-  ) {
-    if (ambientStore.effect === 'festive-seasonal' && ambientStore.activeFestival) {
-      return m.easterEggs.festivals[ambientStore.activeFestival].miaLine;
-    }
-    if (ambientStore.effect !== 'off' && ambientStore.effect !== 'festive-seasonal') {
-      return m.easterEggs.ambientMiaLines[ambientStore.effect];
-    }
-    if (ambientStore.activeFestival && ctrl.expression === 'calm') {
-      return m.easterEggs.festivals[ambientStore.activeFestival].miaLine;
-    }
-  }
-  return expressionCopy.line;
-});
+let displayLine = $derived(
+  resolveSlotDisplayLine({
+    avatarErrorMessage,
+    steppingOut: ctrl.steppingOut,
+    activeSection: deviceStore.activeSection,
+    expression: ctrl.expression,
+    isOnline: deviceStore.isOnline,
+    customGreeting: mascotStore.customGreeting,
+    pureMonitorMode: themeStore.pureMonitorMode,
+    ambientEffect: ambientStore.effect,
+    activeFestival: ambientStore.activeFestival,
+    expressionLine: expressionCopy.line,
+    m,
+  }),
+);
 
 let departureTagText = $derived(formatDepartureTag(mascotStore.departureReason, m));
 

@@ -86,7 +86,7 @@ export const firmware = {
     pickBaselineTitle: '选择官方基线 MM3A-1.2.5.fot',
     pickImageTitle: '选择本地 .fot 固件文件',
     silentPackTitle: '静音提示音包',
-    silentPackDesc: '替换开关机与切源语音为静音',
+    silentPackDesc: '替换开关机与切源提示音为静音',
     buildButton: (profile: string) => `构建 ${profile}`,
     buildingButton: '构建校验中…',
     inspectPathButton: '校验文件',
@@ -178,6 +178,11 @@ export const firmware = {
       auto_cache: (version: string) => `已加载本地缓存官方 ${version} 固件并通过完整性校验`,
     },
     singleBankNotice: '升级将原地覆写设备存储且不支持有线恢复，中途请勿断电或切源',
+    postFlashRecoveryTitle: '刷完若蓝灯常亮或自动关机怎么办',
+    postFlashRecoveryBody:
+      '从原厂 1.2.5 无线升级完成后，音箱偶尔会出现蓝灯常亮未自动重启或自动关机。若进度满 100% 后超过 10 秒仍未自动重连，长按音箱旋钮 2–3 秒重新开机（或断电 5 秒后重通电）即可直接进入新固件，切勿恐慌或反复重刷。升级至 v2 系列固件后已内置重启保护，后续升级不再出现此现象。',
+    rollbackPeqCleanNote:
+      '目标为原厂 1.2.5 或 v2-lite 时，升级前会自动将自定义 PEQ 切回监听平直并清洗兼容段，确保回滚原厂无爆音。',
     startFlashButton: (target: string) => `开始无线升级（${target}）`,
   },
   precheckErrors: {

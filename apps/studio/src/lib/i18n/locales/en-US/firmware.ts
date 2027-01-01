@@ -93,7 +93,7 @@ export const firmware = {
     pickBaselineTitle: 'Select Official Baseline MM3A-1.2.5.fot',
     pickImageTitle: 'Select Local .fot Firmware Image',
     silentPackTitle: 'Silent Prompt Pack',
-    silentPackDesc: 'Replace startup and input voice prompts with silence',
+    silentPackDesc: 'Replace startup and input prompt tones with silence',
     buildButton: (profile: string) => `Build ${profile}`,
     buildingButton: 'Building...',
     inspectPathButton: 'Verify File',
@@ -191,6 +191,11 @@ export const firmware = {
     },
     singleBankNotice:
       'Upgrades overwrite storage in place with no wired recovery; do not cut power or switch source.',
+    postFlashRecoveryTitle: 'What if the speaker stays solid blue or powers off after flashing',
+    postFlashRecoveryBody:
+      'After a wireless upgrade from Stock 1.2.5, the speaker may occasionally stay on a solid blue LED or power off instead of restarting. If it does not reconnect within 10 seconds after reaching 100%, press and hold the speaker knob for 2–3 seconds (or unplug power for 5 seconds and reconnect) to boot straight into the new firmware without re-flashing. Updating to v2 adds reboot protection so future updates restart normally.',
+    rollbackPeqCleanNote:
+      'When targeting Stock 1.2.5 or v2-lite, custom PEQ is automatically switched back to Monitor Flat and incompatible bands are cleared before flashing to prevent pops on rollback.',
     startFlashButton: (target: string) => `Start Wireless Upgrade (${target})`,
   },
   precheckErrors: {
