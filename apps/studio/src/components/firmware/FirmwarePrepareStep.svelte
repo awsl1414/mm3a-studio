@@ -81,7 +81,9 @@ let targetProfiles = $derived(
 let hasCachedBaseline = $derived(Boolean(otaStore.officialCacheStatus?.hasCachedBaseline));
 let cachedBaselinePath = $derived(otaStore.officialCacheStatus?.cachedBaselinePath ?? null);
 let isStockTarget = $derived(otaStore.selectedTarget === 'stock-1.2.5');
-let controlsDisabled = $derived(isOtaLocked || otaStore.isPreparingOfficial);
+let controlsDisabled = $derived(
+  isOtaLocked || otaStore.isPreparingOfficial || otaStore.isBuildingPatch,
+);
 let showAutoReadyCard = $derived(
   Boolean(otaStore.inspectedPatch?.valid) &&
     (otaStore.preparedSource === 'auto_cache' || otaStore.preparedSource === 'auto_download') &&

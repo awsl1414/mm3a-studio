@@ -11,7 +11,7 @@ import {
 import { onMount } from 'svelte';
 import { formatCommandError } from '../lib/i18n';
 import { storageBackupStore } from '../lib/stores';
-import type { StorageImportMode, StorageImportReportDto } from '../lib/types';
+import type { CommandError, StorageImportMode, StorageImportReportDto } from '../lib/types';
 import { useViewI18n } from '../lib/view-active-context';
 import { KeyValueRow, LiquidGlassSegment, SectionCard, SettingRow } from './ui';
 
@@ -24,6 +24,7 @@ let importMode = $state<StorageImportMode>('merge_keep_newer');
 let pasteOpen = $state(false);
 let pasteText = $state('');
 let fileInput: HTMLInputElement | null = null;
+let localFileError = $state<CommandError | null>(null);
 
 const viewI18n = useViewI18n();
 let m = $derived(viewI18n.m);
@@ -129,6 +130,9 @@ let feedbackMessage = $derived.by(() => {
 });
 
 let errorMessage = $derived.by(() => {
+  if (localFileError) {
+    return formatCommandError(localFileError, m, viewI18n.locale);
+  }
   if (storageBackupStore.feedback?.kind === 'empty_input') {
     return copy.emptyInputError;
   }
@@ -140,10 +144,12 @@ let errorMessage = $derived.by(() => {
 onMount(() => storageBackupStore.watchMaintenanceReport());
 
 async function handleExport(): Promise<void> {
+  localFileError = null;
   await storageBackupStore.exportBundle();
 }
 
 async function runImport(rawJson: string): Promise<void> {
+  localFileError = null;
   const report = await storageBackupStore.importBundle(rawJson, importMode);
   if (report) {
     pasteText = '';
@@ -152,17 +158,29 @@ async function runImport(rawJson: string): Promise<void> {
 }
 
 async function handleRunMaintenance(): Promise<void> {
+  localFileError = null;
   await storageBackupStore.runMaintenance(true);
 }
 
-function handleBackupFileChange(event: Event): void {
+async function handleBackupFileChange(event: Event): Promise<void> {
   const input = event.currentTarget as HTMLInputElement | null;
   const file = input?.files?.[0];
-  if (input) {
-    input.value = '';
+  localFileError = null;
+  try {
+    if (!file) return;
+    const text = await file.text();
+    await runImport(text);
+  } catch (err) {
+    localFileError = {
+      code: 'INTERNAL_ERROR',
+      message: err instanceof Error ? err.message : String(err),
+      recoverable: true,
+    };
+  } finally {
+    if (input) {
+      input.value = '';
+    }
   }
-  if (!file) return;
-  void file.text().then((text) => runImport(text));
 }
 </script>
 

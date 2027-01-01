@@ -360,13 +360,9 @@ export class DeviceStore extends DeviceActionDelegates {
           this.applyVuTelemetry(vu);
         },
         onNavigate: (tab) => {
-          if (tab !== 'firmware' && this.isOtaLocked) {
+          if (!this.navigateSection(tab)) {
             this.activeSection = 'firmware';
-            this.toast?.pushNotice({ kind: 'ota_navigation_locked' });
-            this.logs.push('WARN', 'OTA_GUARD', `Navigation to ${tab} blocked while OTA active`);
-            return;
           }
-          this.activeSection = tab;
         },
         onPowerLifecycle: (status) => {
           this.powerLifecycle = status;
@@ -548,6 +544,16 @@ export class DeviceStore extends DeviceActionDelegates {
   clearError(): void {
     this.lastError = null;
   }
+  navigateSection(next: NavSection): boolean {
+    if (next !== 'firmware' && this.isOtaLocked) {
+      this.toast?.pushNotice({ kind: 'ota_navigation_locked' });
+      this.logs.push('WARN', 'OTA_GUARD', `Navigation to ${next} blocked while OTA active`);
+      return false;
+    }
+    this.activeSection = next;
+    return true;
+  }
+
   reportError(err: CommandError): void {
     this.recordError(err);
   }

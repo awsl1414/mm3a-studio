@@ -64,6 +64,7 @@ async function handleSubmit(): Promise<void> {
   {onOpenChange}
   title={m.eq.community.modalTitlePublish}
   maxWidth="md"
+  closeDisabled={submitting}
 >
   {#snippet icon()}
     <Send class="h-4 w-4 text-accent-cyan" />
@@ -150,8 +151,9 @@ async function handleSubmit(): Promise<void> {
             {#each suggestedTags as item (item.uuid)}
               <button
                 type="button"
+                disabled={submitting}
                 onclick={() => (tag = item.title)}
-                class={`rounded-full border px-2.5 py-0.5 text-[10.5px] transition-colors ${
+                class={`studio-disabled-surface rounded-full border px-2.5 py-0.5 text-[10.5px] transition-colors ${
                   tag === item.title
                     ? 'border-accent-cyan/60 bg-accent-cyan/14 text-accent-cyan'
                     : 'border-[var(--studio-card-border-soft)] bg-studio-surface text-studio-muted hover:text-studio-ink'

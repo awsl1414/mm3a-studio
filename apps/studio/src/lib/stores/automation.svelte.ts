@@ -138,6 +138,7 @@ export class AutomationStore {
   sceneRules = $state<AppSceneRule[]>(DEFAULT_SCENE_RULES.map((item) => ({ ...item })));
   runtimeStatus = $state<AutomationRuntimeStatusDto>({ ...DEFAULT_RUNTIME_STATUS });
   syncing = $state(false);
+  evaluating = $state(false);
 
   private transport: StudioTransport | null = null;
   private unlistenAutomation: (() => void) | null = null;
@@ -267,7 +268,8 @@ export class AutomationStore {
   }
 
   async evaluateForegroundApp(processName: string, audioOutput?: string | null): Promise<boolean> {
-    if (!this.transport) return false;
+    if (this.evaluating || !this.transport) return false;
+    this.evaluating = true;
     try {
       const updated = await this.transport.evaluateForegroundApp(processName, audioOutput);
       this.applyState(updated);
@@ -275,6 +277,8 @@ export class AutomationStore {
     } catch (err) {
       this.onError?.(normalizeCommandError(err));
       return false;
+    } finally {
+      this.evaluating = false;
     }
   }
 

@@ -1,6 +1,5 @@
 <script lang="ts">
 import {
-  AlertCircle,
   BellOff,
   Bluetooth,
   Gamepad2,
@@ -8,7 +7,6 @@ import {
   MoonStar,
   Palette,
   Power,
-  ShieldAlert,
   Sparkles,
   Timer,
   Trash2,
@@ -23,15 +21,14 @@ import {
   rgbToHex,
   SLEEP_UI_LIMITS,
 } from '../lib/constants';
-import { formatCommandError } from '../lib/i18n';
 import { deviceStore, themeStore } from '../lib/stores';
 import type { InputSource, LedMode } from '../lib/types';
 import { createActiveGate, useViewActive, useViewI18n } from '../lib/view-active-context';
 import DangerPowerOffModal from './DangerPowerOffModal.svelte';
+import LightSleepConfirmModals from './LightSleepConfirmModals.svelte';
 import PersistencePolicyControl from './PersistencePolicyControl.svelte';
 import StudioSwitch from './StudioSwitch.svelte';
 import {
-  AppModal,
   LiquidGlassSegment,
   PageContainer,
   SectionCard,
@@ -55,16 +52,37 @@ const BOOT_DEFAULT_ITEMS: ReadonlyArray<{ id: BootDefaultOptionId }> = [
 ];
 
 let showMultipointModal = $state(false);
-let multipointAckRisk = $state(false);
-let multipointDisableLdac = $state(false);
-let multipointSubmitting = $state(false);
-let multipointModalError = $state<string | null>(null);
 let showClearPdlModal = $state(false);
-let clearPdlSubmitting = $state(false);
 let showBtResetModal = $state(false);
 let draftRgbHex = $state<string | null>(null);
 let draftSleepMinutes = $state<number | null>(null);
+let isEditingColor = false;
+let isDraggingSleep = false;
+let prevSnapTrack = '';
+let prevLedRgbKey = '';
+let prevSleepTimeoutSec = -1;
 let pendingOffTimerEnabled = $state<boolean | null>(null);
+
+$effect(() => {
+  const snap = deviceStore.snapshot;
+  const trackKey = `${snap.connected ? 1 : 0}|${snap.firmwareTrack}`;
+  const rgbKey = `${snap.led.r},${snap.led.g},${snap.led.b}`;
+  const timeoutSec = snap.sleep.timeout_sec;
+  const contextChanged = !snap.connected || (prevSnapTrack !== '' && prevSnapTrack !== trackKey);
+  if (contextChanged) {
+    draftRgbHex = null;
+    draftSleepMinutes = null;
+    isEditingColor = false;
+    isDraggingSleep = false;
+  } else {
+    if (prevLedRgbKey !== '' && prevLedRgbKey !== rgbKey && !isEditingColor) draftRgbHex = null;
+    if (prevSleepTimeoutSec !== -1 && prevSleepTimeoutSec !== timeoutSec && !isDraggingSleep)
+      draftSleepMinutes = null;
+  }
+  prevSnapTrack = trackKey;
+  prevLedRgbKey = rgbKey;
+  prevSleepTimeoutSec = timeoutSec;
+});
 
 function handleMultipointToggle(nextEnabled: boolean): void {
   if (!deviceStore.canUseBtAdvanced) return;
@@ -72,31 +90,7 @@ function handleMultipointToggle(nextEnabled: boolean): void {
     void deviceStore.setMultipointLabs(false, true, false);
     return;
   }
-  multipointAckRisk = false;
-  multipointDisableLdac = false;
-  multipointModalError = null;
   showMultipointModal = true;
-}
-function handleMultipointOpenChange(open: boolean): void {
-  if (multipointSubmitting) return;
-  showMultipointModal = open;
-  if (!open) {
-    multipointAckRisk = false;
-    multipointDisableLdac = false;
-    multipointModalError = null;
-  }
-}
-async function confirmEnableMultipointLabs(): Promise<void> {
-  if (!multipointAckRisk || !multipointDisableLdac || multipointSubmitting) return;
-  multipointSubmitting = true;
-  multipointModalError = null;
-  try {
-    if (await deviceStore.setMultipointLabs(true, true, true)) handleMultipointOpenChange(false);
-    else if (deviceStore.lastError)
-      multipointModalError = formatCommandError(deviceStore.lastError, m, viewI18n.locale);
-  } finally {
-    multipointSubmitting = false;
-  }
 }
 const isViewActive = useViewActive();
 const gate = createActiveGate(isViewActive);
@@ -188,6 +182,7 @@ async function selectCustomHex(hex: string): Promise<boolean> {
   });
 }
 async function handleColorCommit(event: Event): Promise<void> {
+  isEditingColor = false;
   const input = event.currentTarget as HTMLInputElement;
   draftRgbHex = input.value;
   const ok = await selectCustomHex(input.value);
@@ -195,6 +190,7 @@ async function handleColorCommit(event: Event): Promise<void> {
   if (!ok) input.value = lightState.committedRgbHex;
 }
 async function handleSleepTimeoutCommit(minutes: number): Promise<void> {
+  isDraggingSleep = false;
   draftSleepMinutes = minutes;
   await deviceStore.updateSleep({ timeout_sec: minutes * SLEEP_UI_LIMITS.SECONDS_PER_MINUTE });
   draftSleepMinutes = null;
@@ -208,15 +204,6 @@ async function handleOffTimerToggle(checked: boolean): Promise<void> {
     );
   } finally {
     pendingOffTimerEnabled = null;
-  }
-}
-async function confirmClearBtPdl(): Promise<void> {
-  if (clearPdlSubmitting) return;
-  clearPdlSubmitting = true;
-  try {
-    if (await deviceStore.btClearPdl()) showClearPdlModal = false;
-  } finally {
-    clearPdlSubmitting = false;
   }
 }
 </script>
@@ -404,7 +391,16 @@ async function confirmClearBtPdl(): Promise<void> {
                   type="color"
                   disabled={!lightState.canControlLedRgb}
                   value={lightState.displayedRgbHex}
+                  onfocus={() => (isEditingColor = true)}
                   oninput={(e) => (draftRgbHex = (e.currentTarget as HTMLInputElement).value)}
+                  onblur={() => {
+                    isEditingColor = false;
+                    draftRgbHex = null;
+                  }}
+                  oncancel={() => {
+                    isEditingColor = false;
+                    draftRgbHex = null;
+                  }}
                   onchange={handleColorCommit}
                   class="h-4 w-5 cursor-pointer bg-transparent disabled:cursor-not-allowed"
                 />
@@ -579,6 +575,12 @@ async function confirmClearBtPdl(): Promise<void> {
               value={lightState.displayedSleepMinutes}
               ariaLabel={m.lightSleep.sleepAndLabs.sleepDurationAriaLabel}
               accentColor="var(--color-accent-cyan)"
+              onpointerdown={() => (isDraggingSleep = true)}
+              onpointerup={() => (isDraggingSleep = false)}
+              onpointercancel={() => {
+                isDraggingSleep = false;
+                draftSleepMinutes = null;
+              }}
               oninput={(minutes) => (draftSleepMinutes = minutes)}
               onchange={(val) => void handleSleepTimeoutCommit(val)}
             />
@@ -779,112 +781,12 @@ async function confirmClearBtPdl(): Promise<void> {
   </div>
 </PageContainer>
 
-<AppModal
-  open={showMultipointModal}
-  onOpenChange={handleMultipointOpenChange}
-  title={m.lightSleep.sleepAndLabs.multipointModalTitle}
-  subtitle={m.lightSleep.sleepAndLabs.multipointModalBody}
-  tone="default"
-  closeDisabled={multipointSubmitting}
->
-  {#snippet icon()}
-    <ShieldAlert class="h-5 w-5 text-accent-amber" />
-  {/snippet}
-
-  <div class="space-y-2">
-    <label class="flex cursor-pointer items-start gap-2.5 rounded-[var(--studio-radius-inner)] border-0 bg-studio-surface p-3 text-xs text-studio-ink">
-      <input
-        type="checkbox"
-        disabled={multipointSubmitting}
-        checked={multipointAckRisk}
-        onchange={(e) => (multipointAckRisk = (e.currentTarget as HTMLInputElement).checked)}
-        class="mt-0.5 h-4 w-4 accent-[var(--color-accent-amber)]"
-      />
-      <span>{m.lightSleep.sleepAndLabs.multipointAckRiskLabel}</span>
-    </label>
-
-    <label class="flex cursor-pointer items-start gap-2.5 rounded-[var(--studio-radius-inner)] border-0 bg-studio-surface p-3 text-xs text-studio-ink">
-      <input
-        type="checkbox"
-        disabled={multipointSubmitting}
-        checked={multipointDisableLdac}
-        onchange={(e) =>
-          (multipointDisableLdac = (e.currentTarget as HTMLInputElement).checked)}
-        class="mt-0.5 h-4 w-4 accent-[var(--color-accent-amber)]"
-      />
-      <span>{m.lightSleep.sleepAndLabs.multipointDisableLdacLabel}</span>
-    </label>
-  </div>
-
-  {#if multipointModalError}
-    <div
-      role="alert"
-      class="flex items-start gap-2 rounded-[var(--studio-radius-inner)] border border-accent-rose/55 bg-accent-rose/12 px-3 py-2 text-xs text-accent-rose"
-    >
-      <AlertCircle class="mt-0.5 h-4 w-4 shrink-0" />
-      <span>{multipointModalError}</span>
-    </div>
-  {/if}
-
-  {#snippet footer()}
-    <button
-      type="button"
-      disabled={multipointSubmitting}
-      onclick={() => handleMultipointOpenChange(false)}
-      class="studio-btn-secondary studio-focus-ring studio-disabled-surface rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-4 py-1.5 text-xs font-medium text-studio-muted hover:text-studio-ink"
-    >
-      {m.lightSleep.sleepAndLabs.multipointCancel}
-    </button>
-    <button
-      type="button"
-      disabled={!multipointAckRisk || !multipointDisableLdac || multipointSubmitting}
-      onclick={() => void confirmEnableMultipointLabs()}
-      class="studio-btn-primary studio-focus-ring studio-disabled-accent rounded-full border border-transparent bg-accent-amber px-4 py-1.5 text-xs font-semibold text-studio-on-accent"
-    >
-      {m.lightSleep.sleepAndLabs.multipointConfirmEnable}
-    </button>
-  {/snippet}
-</AppModal>
-
-<AppModal
-  open={showClearPdlModal}
-  onOpenChange={(next) => {
-    if (!clearPdlSubmitting) showClearPdlModal = next;
-  }}
-  title={m.lightSleep.sleepAndLabs.btClearPdlModalTitle}
-  subtitle={m.lightSleep.sleepAndLabs.btClearPdlModalBody}
-  tone="danger"
-  closeDisabled={clearPdlSubmitting}
->
-  {#snippet icon()}
-    <ShieldAlert class="h-5 w-5 text-accent-rose" />
-  {/snippet}
-
-  <p class="rounded-[var(--studio-radius-inner)] border border-accent-rose/35 bg-accent-rose/8 px-3 py-2 text-xs leading-relaxed text-studio-ink">
-    {m.lightSleep.sleepAndLabs.btClearPdlModalHint}
-  </p>
-
-  {#snippet footer()}
-    <button
-      type="button"
-      disabled={clearPdlSubmitting}
-      onclick={() => (showClearPdlModal = false)}
-      class="studio-btn-secondary studio-focus-ring studio-disabled-surface rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-4 py-1.5 text-xs font-medium text-studio-muted hover:text-studio-ink"
-    >
-      {m.lightSleep.sleepAndLabs.multipointCancel}
-    </button>
-    <button
-      type="button"
-      data-testid="device-bt-clear-pdl-confirm-btn"
-      disabled={clearPdlSubmitting}
-      onclick={() => void confirmClearBtPdl()}
-      class="studio-btn-danger studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-full border border-transparent bg-[#e11d48] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#be123c]"
-    >
-      <Trash2 class="h-3.5 w-3.5" />
-      <span>{m.lightSleep.sleepAndLabs.btClearPdlConfirmAction}</span>
-    </button>
-  {/snippet}
-</AppModal>
+<LightSleepConfirmModals
+  {showMultipointModal}
+  {showClearPdlModal}
+  onMultipointOpenChange={(open) => (showMultipointModal = open)}
+  onClearPdlOpenChange={(open) => (showClearPdlModal = open)}
+/>
 
 <DangerPowerOffModal
   open={showBtResetModal}

@@ -79,11 +79,11 @@ async function copyCliSnippet(): Promise<void> {
       copyTimer = null;
     }, COPY_FEEDBACK_DURATION_MS);
   } catch (err) {
-    deviceStore.lastError = {
+    deviceStore.reportError({
       code: 'INTERNAL_ERROR',
       message: err instanceof Error ? err.message : 'Clipboard write failed',
       recoverable: true,
-    };
+    });
   }
 }
 
@@ -100,17 +100,17 @@ async function copySingleCliCommand(actionKey: string, cmd: string): Promise<voi
       cliCopyTimer = null;
     }, COPY_FEEDBACK_DURATION_MS);
   } catch (err) {
-    deviceStore.lastError = {
+    deviceStore.reportError({
       code: 'INTERNAL_ERROR',
       message: err instanceof Error ? err.message : 'Clipboard write failed',
       recoverable: true,
-    };
+    });
   }
 }
 
 async function handleSimulateForeground(): Promise<void> {
   const trimmed = testProcessName.trim();
-  if (!trimmed) return;
+  if (!trimmed || automationStore.evaluating || deviceStore.isOtaLocked) return;
   await automationStore.evaluateForegroundApp(trimmed);
 }
 </script>
@@ -261,7 +261,7 @@ async function handleSimulateForeground(): Promise<void> {
         <button
           type="button"
           data-testid="scene-test-btn"
-          disabled={!testProcessName.trim()}
+          disabled={!testProcessName.trim() || automationStore.evaluating || deviceStore.isOtaLocked}
           onclick={() => void handleSimulateForeground()}
           class="studio-btn-glass studio-focus-ring studio-disabled-surface inline-flex items-center gap-1.5 rounded-full border border-accent-cyan/45 bg-accent-cyan/12 px-3.5 py-1.5 text-xs font-medium text-accent-cyan hover:bg-accent-cyan/20"
         >

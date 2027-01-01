@@ -49,6 +49,7 @@ let {
 
 let likePopping = $state(false);
 let favPopping = $state(false);
+let confirmingDelete = $state(false);
 
 const viewI18n = useViewI18n();
 let m = $derived(viewI18n.m);
@@ -151,16 +152,43 @@ function handleTogglePinToConsole(): void {
         </span>
 
         {#if canDelete && onDelete}
-          <button
-            type="button"
-            disabled={busy}
-            aria-label={`${m.eq.community.deletePreset} ${preset.title}`}
-            title={m.eq.community.deletePreset}
-            onclick={() => onDelete(preset.id)}
-            class="studio-focus-ring rounded-full p-1 text-studio-subtle transition-colors hover:bg-accent-rose/15 hover:text-accent-rose disabled:cursor-not-allowed disabled:text-studio-disabled"
-          >
-            <Trash2 class="h-3.5 w-3.5" />
-          </button>
+          {#if confirmingDelete}
+            <div class="inline-flex items-center gap-1" data-testid="community-delete-confirm-group">
+              <button
+                type="button"
+                disabled={busy}
+                data-testid="community-delete-confirm-btn"
+                onclick={() => {
+                  confirmingDelete = false;
+                  onDelete(preset.id);
+                }}
+                class="studio-focus-ring rounded-full border border-accent-rose/55 bg-accent-rose/18 px-2 py-0.5 text-[10px] font-semibold text-accent-rose transition-colors hover:bg-accent-rose/28 disabled:cursor-not-allowed disabled:text-studio-disabled"
+              >
+                {m.eq.community.confirmDeletePreset}
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                data-testid="community-delete-cancel-btn"
+                onclick={() => (confirmingDelete = false)}
+                class="studio-focus-ring rounded-full border border-[var(--studio-card-border-soft)] bg-studio-bg px-2 py-0.5 text-[10px] text-studio-muted transition-colors hover:text-studio-ink disabled:cursor-not-allowed disabled:text-studio-disabled"
+              >
+                {m.eq.community.cancelDeletePreset}
+              </button>
+            </div>
+          {:else}
+            <button
+              type="button"
+              disabled={busy}
+              data-testid="community-delete-trigger-btn"
+              aria-label={`${m.eq.community.deletePreset} ${preset.title}`}
+              title={m.eq.community.deletePreset}
+              onclick={() => (confirmingDelete = true)}
+              class="studio-focus-ring rounded-full p-1 text-studio-subtle transition-colors hover:bg-accent-rose/15 hover:text-accent-rose disabled:cursor-not-allowed disabled:text-studio-disabled"
+            >
+              <Trash2 class="h-3.5 w-3.5" />
+            </button>
+          {/if}
         {/if}
       </div>
     </div>

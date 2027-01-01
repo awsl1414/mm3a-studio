@@ -317,7 +317,12 @@ $effect(() => {
 
 // 主题变更时仅标脏色板，严禁在 onclick/$effect 内同步 getComputedStyle 触发 forcedStyleAndLayout。
 $effect(() => {
-  void [themeStore.activeThemeId, themeStore.customThemes, themeStore.systemScheme];
+  void [
+    themeStore.activeThemeId,
+    themeStore.customThemes,
+    themeStore.systemScheme,
+    themeStore.resolvedScheme,
+  ];
   untrack(() => {
     paletteDirty = true;
     if (viewActive) scheduleCanvasPaint(true);

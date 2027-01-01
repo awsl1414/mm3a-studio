@@ -24,6 +24,8 @@ export const eq = {
     normalizeModeAbsolute: 'Absolute',
     normalizeModeRelative: 'Relative',
     normalizeReset: 'Reset alignment',
+    normalizeDbAriaLabel: 'Normalize reference level (dB)',
+    normalizeHzAriaLabel: 'Normalize reference frequency (Hz)',
     preGainShort: 'Pre-Gain',
     preGainTip:
       'Attenuates overall level before EQ boosts to keep peaks below 0 dBFS and prevent clipping.',
@@ -87,6 +89,7 @@ export const eq = {
     curveStash: 'Stash',
     emptyTargets: 'No matching curves. Try another keyword or import CSV / TXT.',
     loadingOfficial: 'Loading official targets...',
+    parseCurveFileError: 'Failed to parse curve file',
   },
   channel: {
     filterLabel: 'Filter',
@@ -464,6 +467,8 @@ export const eq = {
     writingToDevice: 'Writing...',
     writeUnavailableHint: 'Connect speaker to write directly, or load into preview first',
     deletePreset: 'Delete Preset',
+    confirmDeletePreset: 'Confirm',
+    cancelDeletePreset: 'Cancel',
     bandCountTag: (count: number) => `${count}B`,
     preGainTag: (db: string) => `Pre-Gain ${db} dB`,
     downloadsLabel: (count: number) => `${count} DL`,

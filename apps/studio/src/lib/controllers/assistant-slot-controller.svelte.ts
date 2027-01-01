@@ -625,8 +625,9 @@ export class AssistantSlotController {
   }
 
   switchQuickSection(): void {
-    this.deps.deviceStore.activeSection =
+    const target =
       this.deps.deviceStore.activeSection === 'eq_community' ? 'console' : 'eq_community';
+    if (!this.deps.deviceStore.navigateSection(target)) return;
     this.bubbleOpen = false;
   }
 }

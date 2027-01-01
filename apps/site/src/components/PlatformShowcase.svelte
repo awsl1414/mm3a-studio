@@ -463,12 +463,12 @@ make install-udev</code></pre>
                   <div class="w-full max-w-[280px] space-y-3">
                     <div class="rounded-[var(--r-inner)] border border-[var(--border)] bg-[var(--bg-subtle)] p-4">
                       <div class="text-xs font-semibold text-[var(--accent)]">
-                        {isZh ? '蓝牙无线 + USB-C 有线双通道' : 'Bluetooth + USB-C OTG Dual Link'}
+                        {isZh ? '蓝牙无线路径 · 有线直连筹备中' : 'Bluetooth Path · USB-C OTG Planned'}
                       </div>
                       <p class="mt-1.5 text-xs leading-relaxed text-[var(--ink-secondary)]">
                         {isZh
-                          ? '日常无线连接蓝牙低功耗，插上 USB-C 转接线即可切换有线直连进行高频电平观测与快速调参。'
-                          : 'Use Bluetooth wirelessly day to day, or plug in a USB-C OTG cable for high-rate wired telemetry and rapid tuning.'}
+                          ? '当前版本提供完整调音工作台预览、水月雨社区与蓝牙路径界面；USB-C OTG 有线直连将在后续版本逐步开放。'
+                          : 'Current builds include full tuning workbench previews, MOONDROP Hub sync, and the Bluetooth path UI; USB-C OTG wired direct control is planned for a later release.'}
                       </p>
                     </div>
                     <div class="rounded-[var(--r-inner)] border border-[var(--border)] bg-[var(--bg-subtle)] p-4">

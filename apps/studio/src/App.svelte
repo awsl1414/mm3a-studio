@@ -395,23 +395,30 @@ $effect(() => {
                 ariaLabel={m.common.navGroups.listen}
                 slotName="main-nav-listen"
                 accent="amber"
+                disabled={shell.isOtaNavLocked}
                 trackClass="gap-0.5 [--lg-seg-thumb-radius:var(--studio-radius-inner)]"
                 itemClass="flex h-[34px] w-full items-center gap-2.5 rounded-[var(--studio-radius-inner)] px-2.5 text-left"
-                onChange={(next) => (deviceStore.activeSection = next)}
+                onChange={(next) => deviceStore.navigateSection(next)}
               >
                 {#snippet item({ item: entry, active, hovered })}
                   <span
-                    class={active
-                      ? 'text-accent-amber'
-                      : hovered
-                        ? 'text-studio-ink'
-                        : 'text-studio-subtle'}
+                    class={shell.isOtaNavLocked
+                      ? 'text-studio-disabled'
+                      : active
+                        ? 'text-accent-amber'
+                        : hovered
+                          ? 'text-studio-ink'
+                          : 'text-studio-subtle'}
                   >
                     {@render navIcon(entry.id)}
                   </span>
                   <span
                     class={`min-w-0 flex-1 truncate text-[13px] font-medium ${
-                      active || hovered ? 'text-studio-ink' : 'text-studio-muted'
+                      shell.isOtaNavLocked
+                        ? 'text-studio-disabled'
+                        : active || hovered
+                          ? 'text-studio-ink'
+                          : 'text-studio-muted'
                     }`}
                   >
                     {m.common.nav[entry.id].label}
@@ -439,23 +446,30 @@ $effect(() => {
                 ariaLabel={m.common.navGroups.system}
                 slotName="main-nav-system"
                 accent="amber"
+                disabled={shell.isOtaNavLocked}
                 trackClass="gap-0.5 [--lg-seg-thumb-radius:var(--studio-radius-inner)]"
                 itemClass="flex h-[34px] w-full items-center gap-2.5 rounded-[var(--studio-radius-inner)] px-2.5 text-left"
-                onChange={(next) => (deviceStore.activeSection = next)}
+                onChange={(next) => deviceStore.navigateSection(next)}
               >
                 {#snippet item({ item: entry, active, hovered })}
                   <span
-                    class={active
-                      ? 'text-accent-amber'
-                      : hovered
-                        ? 'text-studio-ink'
-                        : 'text-studio-subtle'}
+                    class={shell.isOtaNavLocked
+                      ? 'text-studio-disabled'
+                      : active
+                        ? 'text-accent-amber'
+                        : hovered
+                          ? 'text-studio-ink'
+                          : 'text-studio-subtle'}
                   >
                     {@render navIcon(entry.id)}
                   </span>
                   <span
                     class={`min-w-0 flex-1 truncate text-[13px] font-medium ${
-                      active || hovered ? 'text-studio-ink' : 'text-studio-muted'
+                      shell.isOtaNavLocked
+                        ? 'text-studio-disabled'
+                        : active || hovered
+                          ? 'text-studio-ink'
+                          : 'text-studio-muted'
                     }`}
                   >
                     {m.common.nav[entry.id].label}
@@ -484,23 +498,30 @@ $effect(() => {
                 ariaLabel={m.common.nav.debug.label}
                 slotName="main-nav-debug"
                 accent="amber"
+                disabled={shell.isOtaNavLocked}
                 trackClass="gap-0.5 [--lg-seg-thumb-radius:var(--studio-radius-inner)]"
                 itemClass="flex h-[34px] w-full items-center gap-2.5 rounded-[var(--studio-radius-inner)] px-2.5 text-left"
-                onChange={(next) => (deviceStore.activeSection = next)}
+                onChange={(next) => deviceStore.navigateSection(next)}
               >
                 {#snippet item({ item: entry, active, hovered })}
                   <span
-                    class={active
-                      ? 'text-accent-amber'
-                      : hovered
-                        ? 'text-studio-ink'
-                        : 'text-studio-subtle'}
+                    class={shell.isOtaNavLocked
+                      ? 'text-studio-disabled'
+                      : active
+                        ? 'text-accent-amber'
+                        : hovered
+                          ? 'text-studio-ink'
+                          : 'text-studio-subtle'}
                   >
                     {@render navIcon(entry.id)}
                   </span>
                   <span
                     class={`min-w-0 flex-1 truncate text-[13px] font-medium ${
-                      active || hovered ? 'text-studio-ink' : 'text-studio-muted'
+                      shell.isOtaNavLocked
+                        ? 'text-studio-disabled'
+                        : active || hovered
+                          ? 'text-studio-ink'
+                          : 'text-studio-muted'
                     }`}
                   >
                     {m.common.nav[entry.id].label}
@@ -716,15 +737,16 @@ $effect(() => {
               ariaLabel={m.common.mobileNavAriaLabel}
               slotName="mobile-nav-rail"
               accent="amber"
+              disabled={shell.isOtaNavLocked}
               trackClass="w-full gap-0.5 [--lg-seg-thumb-radius:var(--studio-radius-control)]"
               itemClass="flex min-h-11 min-w-11 flex-col items-center justify-center gap-0.5 rounded-[var(--studio-radius-control)] py-1 text-center text-[10px] font-medium"
-              onChange={(next) => (deviceStore.activeSection = next)}
+              onChange={(next) => deviceStore.navigateSection(next)}
             >
               {#snippet item({ item: entry, active })}
-                <span class={active ? 'text-accent-amber' : 'text-studio-muted'}>
+                <span class={shell.isOtaNavLocked ? 'text-studio-disabled' : active ? 'text-accent-amber' : 'text-studio-muted'}>
                   {@render navIcon(entry.id)}
                 </span>
-                <span class={active ? 'text-accent-amber' : 'text-studio-muted'}>
+                <span class={shell.isOtaNavLocked ? 'text-studio-disabled' : active ? 'text-accent-amber' : 'text-studio-muted'}>
                   {m.common.nav[entry.id].mobileLabel}
                 </span>
               {/snippet}

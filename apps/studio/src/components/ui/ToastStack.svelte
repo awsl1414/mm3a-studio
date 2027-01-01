@@ -59,7 +59,9 @@ let visibleToasts = $derived(
   <div
     data-testid="studio-toast-stack"
     class={`pointer-events-none fixed left-1/2 z-[60] flex w-[min(calc(100vw-2rem),24rem)] -translate-x-1/2 flex-col items-center gap-2 ${
-      deviceStore.activeSection === 'debug' ? 'bottom-5' : 'top-[64px]'
+      deviceStore.activeSection === 'debug'
+        ? 'bottom-5'
+        : 'top-[calc(env(safe-area-inset-top,0px)+64px)]'
     }`}
     aria-live="polite"
   >

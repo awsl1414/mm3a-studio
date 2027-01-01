@@ -496,32 +496,32 @@ export const PLATFORM_TABS: readonly PlatformShowcaseTab[] = [
     id: 'android',
     label: { zh: 'Android', en: 'Android' },
     title: {
-      zh: '蓝牙无线与 USB-C 有线双通道控制',
-      en: 'Bluetooth Wireless + USB-C Wired Mobile App',
+      zh: '原生 Android 移动控制台（蓝牙路径与完整调音界面）',
+      en: 'Native Android Console (Bluetooth Path & Tuning UI)',
     },
     subtitle: {
-      zh: '适配 Android 10–17 全面屏；日常用蓝牙躺着调音，插上 USB-C 转接线即刻切换有线直连，全程无需 Root。',
-      en: 'Built for Android 10–17 Edge-to-Edge screens: tune wirelessly over Bluetooth on the couch, or plug in a USB-C cable for direct wired control—no root needed.',
+      zh: '适配 Android 10–17 全面屏，提供与桌面端一致的调音预览与社区界面并规划蓝牙无线路径；USB-C OTG 有线直连仍在筹备中。',
+      en: 'Built for Android 10–17 Edge-to-Edge screens with desktop-parity tuning previews, Hub UI, and Bluetooth wireless path. USB-C OTG wired direct control is planned and not yet enabled.',
     },
     highlights: [
       {
-        zh: '蓝牙无线与 USB-C 有线自动识别切换，插拔顺滑不断联',
-        en: 'Automatic switching between Bluetooth and USB-C OTG with zero root required',
+        zh: '提供触控调音预览与蓝牙无线路径界面，免 Root 安装即用（USB-C 有线直连筹备中）',
+        en: 'Touch tuning preview and Bluetooth path UI with zero root required (USB-C OTG planned)',
       },
       {
-        zh: '与桌面端共享完整调音体验，支持登录水月雨社区同步收藏曲线',
-        en: 'Full tuning parity with desktop plus MOONDROP Hub cloud preset sync',
+        zh: '与桌面端共享调音工作台布局，支持登录水月雨社区浏览与同步收藏曲线',
+        en: 'Shared tuning workbench layout with MOONDROP Hub cloud preset browsing and sync',
       },
       {
-        zh: '支持纯蓝牙无线固件升级，一键自动获取官方基线并校验合成，手机端也能轻松完成',
-        en: 'Built-in wireless update wizard auto-fetches and verifies the official baseline right on Android',
+        zh: '集成固件升级向导界面，支持预览流程与官方基线状态（完整桌面端另支持本地导入与离线合成）',
+        en: 'Includes the guided update wizard UI and baseline status (desktop also adds local import and offline build)',
       },
       {
         zh: '原生 ARM64 安装包，兼容最新 Android 15–17 系统规范',
         en: 'Native ARM64 APK ready for modern Android 15–17 devices',
       },
     ],
-    specs: ['ARM64 APK', 'Android 10–17', 'Bluetooth + USB-C'],
+    specs: ['ARM64 APK', 'Android 10–17', 'Bluetooth Path'],
     kind: 'android',
   },
   {
@@ -997,16 +997,19 @@ export const DOWNLOAD_CARDS: readonly DownloadCardSpec[] = [
       zh: 'Android 10–17 · 全面屏适配',
       en: 'Android 10–17 · Edge-to-Edge UI',
     },
-    transport: { zh: '蓝牙无线 + USB-C 有线双通道', en: 'Bluetooth Wireless + USB-C OTG' },
-    verificationStatus: {
-      zh: '已实机验证（实体 MM3A）',
-      en: 'Hardware verified (MM3A)',
+    transport: {
+      zh: '蓝牙无线路径（USB-C 有线直连筹备中）',
+      en: 'Bluetooth path (USB-C OTG planned)',
     },
-    verificationTone: 'hardware',
+    verificationStatus: {
+      zh: 'CI 构建与界面预览验证',
+      en: 'CI build & UI preview verified',
+    },
+    verificationTone: 'ci',
     actionLabel: { zh: '下载 Android APK', en: 'Download Android APK' },
     secondaryNote: {
-      zh: '免 Root 支持蓝牙调音、社区与 USB-C 直连',
-      en: 'Rootless Bluetooth tuning, Hub & USB-C OTG',
+      zh: '免 Root 原生 ARM64 包，提供调音预览、社区与蓝牙路径（USB-C 直连筹备中）',
+      en: 'Rootless ARM64 APK with tuning preview, Hub & Bluetooth path (USB-C OTG planned)',
     },
   },
   {
@@ -1109,7 +1112,7 @@ export const FAQ_ITEMS: readonly FaqItem[] = [
     },
     answer: {
       zh: '完全可以。装好 MM3A Studio 连上音箱就能直接用：支持在电脑与手机上查看实时频响曲线、使用原厂 8 段参数均衡与一键 AutoEQ、房间麦克风校准、水月雨社区无损试听、只读 AI 声学顾问、永久关闭提示音、Sony LDAC 开关与蓝牙左右声道互换，而且软件会自动帮您保护音箱内置存储寿命。',
-      en: 'Yes! Out of the box on official 1.2.5 firmware, you get desktop and mobile control, 8-band PEQ with live curves, one-click AutoEQ, room calibration, lossless MOONDROP Hub auditioning, the read-only AI advisor, persistent prompt mute, Sony LDAC toggle, and Bluetooth L/R channel swap—all with automatic memory-wear protection.',
+      en: 'Yes. Out of the box on official 1.2.5 firmware, you get desktop control, mobile preview UI, 8-band PEQ with live curves, one-click AutoEQ, room calibration on supported hosts, lossless MOONDROP Hub auditioning, the read-only AI advisor, persistent prompt mute, Sony LDAC toggle, and Bluetooth L/R channel swap—all with automatic memory-wear protection.',
     },
   },
   {
@@ -1130,8 +1133,8 @@ export const FAQ_ITEMS: readonly FaqItem[] = [
       en: 'Is wireless Bluetooth updating safe, and why must I unplug USB-C first?',
     },
     answer: {
-      zh: '非常安全。每版固件出厂前都会经过全自动离线防变砖模拟验证，升级完成后也随时可以一键无损恢复原厂 1.2.5。由于音箱在写入新固件期间只保留了蓝牙升级通道，如果在写入时插着 USB-C 线可能引发通信中断，所以升级向导会严格禁止有线刷机，并引导您在稳定电源下先拔掉 USB-C 线再完成纯蓝牙无线更新（首次从原厂升级后音箱会停在蓝灯待机，长按背面旋钮 2–3 秒即可开机；后续 v2 版本间升级均会自动重启）。',
-      en: 'Yes. Every firmware build passes automated offline anti-brick verification before release, and you can restore official 1.2.5 losslessly anytime. Because the speaker only keeps its Bluetooth updater active during writes, USB activity could interrupt the process—so the wizard disables wired flashing and asks you to unplug USB-C first (after your very first upgrade from official 1.2.5, the speaker pauses on a solid blue light—hold the knob for 2–3 seconds to power on; future v2 updates reboot automatically).',
+      zh: '非常安全。每版固件出厂前都会经过全自动离线安全模拟验证，升级完成后也随时可以一键无损恢复原厂 1.2.5。由于音箱在写入新固件期间只保留了蓝牙升级通道，如果在写入时插着 USB-C 线可能引发通信中断，所以升级向导会严格禁止有线刷机，并引导您在稳定电源下先拔掉 USB-C 线再完成纯蓝牙无线更新（首次从原厂升级后音箱会停在蓝灯待机，长按背面旋钮 2–3 秒即可开机；后续 v2 版本间升级均会自动重启）。',
+      en: 'Yes. Every firmware build passes automated offline safety verification before release, and you can restore official 1.2.5 losslessly anytime. Because the speaker only keeps its Bluetooth updater active during writes, USB activity could interrupt the process—so the wizard disables wired flashing and asks you to unplug USB-C first (after your very first upgrade from official 1.2.5, the speaker pauses on a solid blue light—hold the knob for 2–3 seconds to power on; future v2 updates reboot automatically).',
     },
   },
   {
@@ -1141,8 +1144,8 @@ export const FAQ_ITEMS: readonly FaqItem[] = [
       en: 'Why are official firmware files not bundled—do I need to find them myself?',
     },
     answer: {
-      zh: '为了尊重水月雨官方版权并保持透明合规，仓库和安装包不内置官方专有固件文件。不过您完全不用四处找包——在桌面、Android 与 iOS 端打开升级向导，即可一键匿名从水月雨官方源下载 1.2.5 基线、自动完成完整性与 SHA-256 校验并缓存本地，自动合成目标固件或直接恢复原厂 1.2.5；离线环境下也保留本地导入兜底。',
-      en: 'To respect upstream copyright and stay transparent, the repo and installers never bundle proprietary firmware binaries. Still, you never need to hunt for files: open the update wizard on desktop, Android, or iOS to anonymously download the official 1.2.5 baseline from MOONDROP, verify integrity and SHA-256 automatically, cache it locally, and build your target image or restore stock. Local offline .fot import stays available as a fallback.',
+      zh: '为了尊重水月雨官方版权并保持透明合规，仓库和安装包不内置官方专有固件文件。不过您完全不用四处找包——在桌面端打开升级向导即可一键匿名从水月雨官方源下载 1.2.5 基线、自动完成完整性与 SHA-256 校验并缓存本地，自动合成目标固件或直接恢复原厂 1.2.5；离线环境下桌面端也保留本地导入方式（移动端离线导入正在完善中）。',
+      en: 'To respect upstream copyright and stay transparent, the repo and installers never bundle proprietary firmware binaries. Still, you never need to hunt for files: open the update wizard on desktop to anonymously download the official 1.2.5 baseline from MOONDROP, verify integrity and SHA-256 automatically, cache it locally, and build your target image or restore stock. Local offline .fot import remains available on desktop while mobile offline import is being finalized.',
     },
   },
   {

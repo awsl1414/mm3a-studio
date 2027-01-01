@@ -94,7 +94,9 @@ let displayedDiagnostics = $derived.by(gate(() => deviceStore.snapshot.diagnosti
 let displayedFlashWear = $derived.by(gate(() => deviceStore.flashWearOnPreGain));
 let displayedIsDebugTrack = $derived.by(gate(() => deviceStore.isDebugTrack));
 let displayedIsPureBle = $derived(deviceStore.isPureBleConnection);
-let displayedCanUseUsbDebug = $derived(displayedIsDebugTrack && !displayedIsPureBle);
+let displayedCanUseUsbDebug = $derived(
+  displayedIsDebugTrack && !displayedIsPureBle && !deviceStore.isOtaLocked,
+);
 let displayedRamSnapshot = $derived.by(gate(() => debugStore.ramSnapshot));
 let effectiveRegisters = $derived.by(
   gate(() => (debugStore.registers.length > 0 ? debugStore.registers : previewRegisters)),
@@ -220,7 +222,7 @@ function ringEventLabel(name: string): string {
       {#snippet action()}
         <button
           type="button"
-          onclick={() => (deviceStore.activeSection = 'firmware')}
+          onclick={() => deviceStore.navigateSection('firmware')}
           class="studio-btn-primary studio-focus-ring shrink-0 rounded-full bg-accent-amber px-3.5 py-1.5 text-xs font-semibold text-studio-on-accent"
         >
           {m.debug.ampBus.goToFirmwareButton}

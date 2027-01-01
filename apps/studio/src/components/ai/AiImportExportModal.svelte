@@ -1,7 +1,9 @@
 <script lang="ts">
 import { AlertTriangle, CheckCircle2, Copy, Download, FileJson, Upload } from '@lucide/svelte';
+import { untrack } from 'svelte';
 import { formatCommandError, i18nStore } from '../../lib/i18n';
 import type { AiStore } from '../../lib/stores/ai.svelte';
+import { downloadTextFile } from '../../lib/utils/file-download';
 import AppModal from '../ui/AppModal.svelte';
 import StatusBanner from '../ui/StatusBanner.svelte';
 
@@ -19,31 +21,42 @@ let copiedNotice = $state(false);
 let localError = $state<string | null>(null);
 let importSummary = $state<{ imported: number; skipped: number } | null>(null);
 let fileInputEl = $state<HTMLInputElement | null>(null);
-let lastOpenKey = '';
+let lastOpenModeKey = '';
 
 let m = $derived(i18nStore.m.ai.importExport);
 
+// 打开或切换 mode 时重置反馈，避免导入导致 profiles.length 变化时误清 importSummary。
 $effect(() => {
   if (!open) {
-    lastOpenKey = '';
+    lastOpenModeKey = '';
     return;
   }
-  const key = `${mode}|${store.status.profiles.length}`;
-  if (key === lastOpenKey) return;
-  lastOpenKey = key;
-  copiedNotice = false;
-  localError = null;
-  importSummary = null;
+  const key = mode;
+  if (key === lastOpenModeKey) return;
+  lastOpenModeKey = key;
+  untrack(() => {
+    copiedNotice = false;
+    localError = null;
+    importSummary = null;
+    jsonText = '';
+  });
+});
 
-  if (mode === 'export') {
+// 导出视图独立同步最新 profiles JSON，与导入结果摘要完全解耦。
+$effect(() => {
+  if (!open || mode !== 'export') return;
+  void store.status.profiles;
+  let cancelled = false;
+  untrack(() => {
     void store.exportProfilesJson().then((exported) => {
-      if (exported !== null) {
+      if (!cancelled && exported !== null) {
         jsonText = exported;
       }
     });
-  } else {
-    jsonText = '';
-  }
+  });
+  return () => {
+    cancelled = true;
+  };
 });
 
 async function handleCopy(): Promise<void> {
@@ -58,13 +71,7 @@ async function handleCopy(): Promise<void> {
 
 function handleDownload(): void {
   if (!jsonText.trim()) return;
-  const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = 'mm3a-ai-profiles.json';
-  anchor.click();
-  URL.revokeObjectURL(url);
+  downloadTextFile(jsonText, 'mm3a-ai-profiles.json', 'application/json;charset=utf-8');
 }
 
 async function handleFileChange(event: Event): Promise<void> {
@@ -73,9 +80,14 @@ async function handleFileChange(event: Event): Promise<void> {
   if (!file) return;
   localError = null;
   importSummary = null;
-  jsonText = await file.text();
-  if (target) {
-    target.value = '';
+  try {
+    jsonText = await file.text();
+  } catch (err) {
+    localError = err instanceof Error ? err.message : m.emptyJsonError;
+  } finally {
+    if (target) {
+      target.value = '';
+    }
   }
 }
 
@@ -107,6 +119,7 @@ let storeErrorText = $derived(
   title={mode === 'export' ? m.exportTitle : m.importTitle}
   subtitle={mode === 'export' ? m.exportSubtitle : m.importSubtitle}
   maxWidth="md"
+  closeDisabled={store.saving}
 >
   {#snippet icon()}
     <div

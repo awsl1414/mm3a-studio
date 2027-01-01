@@ -139,13 +139,25 @@ const stepPreGain = (delta: number) =>
   eqWorkbenchStore.setPreGain(clampWorkbenchPreGainStep(eqWorkbenchStore.preGainDb, delta), true);
 
 function handleNormalizeDbChange(event: Event): void {
-  const clamped = clampNormalizeDbInput(Number((event.currentTarget as HTMLInputElement).value));
-  if (clamped !== null) eqWorkbenchStore.setNormalizeDb(clamped);
+  const input = event.currentTarget as HTMLInputElement;
+  const clamped = clampNormalizeDbInput(Number(input.value));
+  if (clamped !== null) {
+    eqWorkbenchStore.setNormalizeDb(clamped);
+    input.value = String(clamped);
+  } else {
+    input.value = String(eqWorkbenchStore.normalizeDb);
+  }
 }
 
 function handleNormalizeHzChange(event: Event): void {
-  const clamped = clampNormalizeHzInput(Number((event.currentTarget as HTMLInputElement).value));
-  if (clamped !== null) eqWorkbenchStore.setNormalizeHz(clamped);
+  const input = event.currentTarget as HTMLInputElement;
+  const clamped = clampNormalizeHzInput(Number(input.value));
+  if (clamped !== null) {
+    eqWorkbenchStore.setNormalizeHz(clamped);
+    input.value = String(clamped);
+  } else {
+    input.value = String(eqWorkbenchStore.normalizeHz);
+  }
 }
 
 function loadPreviewAndScroll(
@@ -202,7 +214,7 @@ async function handleOpenPresets(): Promise<void> {
     <MobilePeqWorkbench
       onOpenAutoEq={() => openAutoEqModal('autoeq')}
       onOpenApo={() => openAutoEqModal('apo')}
-      onOpenSettings={() => (deviceStore.activeSection = 'settings')}
+      onOpenSettings={() => deviceStore.navigateSection('settings')}
     />
   {:else}
     <!-- 专业声学参数均衡调音台 -->
@@ -457,9 +469,10 @@ async function handleOpenPresets(): Promise<void> {
             <div class="inline-flex items-center rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-0.5 py-0.5">
               <button
                 type="button"
+                disabled={eqWorkbenchStore.preGainDb <= PEQ_LIMITS.PRE_GAIN_MIN}
                 aria-label={`-${m.eq.workbench.preGainShort}`}
                 onclick={() => stepPreGain(-0.5)}
-                class="inline-flex h-5 w-5 items-center justify-center rounded-full text-studio-subtle transition-colors hover:bg-studio-elevated hover:text-studio-ink"
+                class="studio-focus-ring inline-flex h-5 w-5 items-center justify-center rounded-full text-studio-subtle transition-colors hover:bg-studio-elevated hover:text-studio-ink disabled:cursor-not-allowed disabled:text-studio-disabled"
               >
                 <Minus class="h-3 w-3" />
               </button>
@@ -535,7 +548,7 @@ async function handleOpenPresets(): Promise<void> {
                 step="1"
                 value={eqWorkbenchStore.normalizeDb}
                 onchange={handleNormalizeDbChange}
-                aria-label="Normalize dB"
+                aria-label={m.eq.workbench.normalizeDbAriaLabel}
                 class="w-11 rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border)] bg-studio-surface px-1.5 py-0.5 text-center text-studio-ink focus:border-accent-cyan/60 focus:outline-none"
               />
               <span>dB @</span>
@@ -546,7 +559,7 @@ async function handleOpenPresets(): Promise<void> {
                 step="50"
                 value={eqWorkbenchStore.normalizeHz}
                 onchange={handleNormalizeHzChange}
-                aria-label="Normalize Hz"
+                aria-label={m.eq.workbench.normalizeHzAriaLabel}
                 class="w-14 rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border)] bg-studio-surface px-1.5 py-0.5 text-center text-studio-ink focus:border-accent-cyan/60 focus:outline-none"
               />
               <span>Hz</span>

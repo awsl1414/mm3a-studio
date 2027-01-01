@@ -200,6 +200,7 @@ onMount(() => () => form.destroy());
   onOpenChange={(nextOpen) => form.handleModalOpenChange(nextOpen)}
   title={m.eq.community.modalTitleAuth}
   maxWidth="md"
+  closeDisabled={busy}
 >
   {#snippet icon()}
     <UserCheck class="h-4 w-4 text-accent-amber" />

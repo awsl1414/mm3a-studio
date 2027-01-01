@@ -48,7 +48,7 @@ async function handleFileChange(event: Event): Promise<void> {
     eqWorkbenchStore.importCustomTargetFile(displayName, text);
     uploadError = null;
   } catch (err) {
-    uploadError = err instanceof Error ? err.message : 'Failed to parse curve file';
+    uploadError = err instanceof Error ? err.message : m.eq.targetLibrary.parseCurveFileError;
   }
   input.value = '';
 }

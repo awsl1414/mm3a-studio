@@ -10,7 +10,7 @@ import {
   Wand2,
   X,
 } from '@lucide/svelte';
-import { tick } from 'svelte';
+import { tick, untrack } from 'svelte';
 import {
   AUTOEQ_LIMITS,
   AUTOEQ_TARGET_CURVES,
@@ -89,18 +89,24 @@ let apoPreview = $state<ApoImportResult | null>(null);
 let apoCopied = $state(false);
 let apoCopyTimer: ReturnType<typeof setTimeout> | null = null;
 let modalError = $state<CommandError | null>(null);
-
+let applying = $state(false);
+let prevOpen = false;
 let hardwareBandLimit = $derived(eqWorkbenchStore.hardwareBandLimit);
 
 $effect(() => {
-  if (!open) return;
-  activeTab = initialTab;
-  modalError = null;
-  autoEqBandCount = MM3A_BAND_COUNT_PRESETS.reduce<Mm3aBandCountPresetId>(
-    (best, p) =>
-      p.count <= hardwareBandLimit && p.count <= eqWorkbenchStore.bands.length ? p.count : best,
-    PEQ_LIMITS.BAND_COUNT,
-  );
+  const isOpen = open;
+  const justOpened = isOpen && !prevOpen;
+  prevOpen = isOpen;
+  if (!justOpened) return;
+  untrack(() => {
+    activeTab = initialTab;
+    modalError = null;
+    autoEqBandCount = MM3A_BAND_COUNT_PRESETS.reduce<Mm3aBandCountPresetId>(
+      (best, p) =>
+        p.count <= hardwareBandLimit && p.count <= eqWorkbenchStore.bands.length ? p.count : best,
+      PEQ_LIMITS.BAND_COUNT,
+    );
+  });
 });
 
 $effect(() => {
@@ -224,25 +230,31 @@ async function applyToHardwareAndClose(
   op: () => Promise<boolean>,
   fallbackMessage: string,
 ): Promise<void> {
+  if (applying) return;
+  applying = true;
   modalError = null;
-  if (!(await op())) {
-    modalError = deviceStore.lastError ?? {
-      code: 'INTERNAL_ERROR',
-      message: fallbackMessage,
-      recoverable: true,
-    };
-    return;
+  try {
+    if (!(await op())) {
+      modalError = deviceStore.lastError ?? {
+        code: 'INTERNAL_ERROR',
+        message: fallbackMessage,
+        recoverable: true,
+      };
+      return;
+    }
+    eqWorkbenchStore.syncFromDevice(
+      deviceStore.snapshot.peqBands,
+      deviceStore.snapshot.preGainDb,
+      true,
+    );
+    onOpenChange(false);
+  } finally {
+    applying = false;
   }
-  eqWorkbenchStore.syncFromDevice(
-    deviceStore.snapshot.peqBands,
-    deviceStore.snapshot.preGainDb,
-    true,
-  );
-  onOpenChange(false);
 }
 
 async function handleApplyAutoEq(): Promise<void> {
-  if (!autoEqSolution || !deviceStore.canWritePeqHardware) return;
+  if (applying || !autoEqSolution || !deviceStore.canWritePeqHardware) return;
   const sol = autoEqSolution;
   await applyToHardwareAndClose(
     () => deviceStore.applyAutoEqSolution(sol),
@@ -264,7 +276,7 @@ function loadApoIntoWorkbench(): void {
 }
 
 async function handleApplyApoPreview(): Promise<void> {
-  if (!apoPreview || !deviceStore.canWritePeqHardware) return;
+  if (applying || !apoPreview || !deviceStore.canWritePeqHardware) return;
   const preview = apoPreview;
   const persist = deviceStore.getSwitchPersistenceMode('peq_profile') === 'persistent';
   await applyToHardwareAndClose(
@@ -316,6 +328,7 @@ async function handleCopyApoText(): Promise<void> {
   title={activeTab === 'autoeq' ? m.eq.autoeq.title : m.eq.apo.title}
   subtitle={activeTab === 'autoeq' ? m.eq.autoeq.subtitle : m.eq.apo.subtitle}
   maxWidth="lg"
+  closeDisabled={applying || autoEqSolving}
 >
   {#snippet icon()}
     {#if activeTab === 'autoeq'}
@@ -650,7 +663,7 @@ async function handleCopyApoText(): Promise<void> {
             </button>
             <button
               type="button"
-              disabled={!deviceStore.canWritePeqHardware}
+              disabled={applying || !deviceStore.canWritePeqHardware}
               onclick={() => void handleApplyAutoEq()}
               class="studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-full border border-transparent bg-accent-emerald px-3.5 py-1.5 text-xs font-semibold text-studio-on-accent transition-opacity hover:opacity-90"
             >
@@ -742,7 +755,7 @@ async function handleCopyApoText(): Promise<void> {
             </button>
             <button
               type="button"
-              disabled={!deviceStore.canWritePeqHardware}
+              disabled={applying || !deviceStore.canWritePeqHardware}
               onclick={() => void handleApplyApoPreview()}
               class="studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-full border border-transparent bg-accent-cyan px-3.5 py-1.5 text-xs font-semibold text-studio-on-accent transition-opacity hover:opacity-90"
             >

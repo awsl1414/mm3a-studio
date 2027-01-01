@@ -13,24 +13,25 @@ let { controlsDisabled, isStockTarget, cachedBaselinePath }: Props = $props();
 
 const viewI18n = useViewI18n();
 let m = $derived(viewI18n.m);
+let busyDisabled = $derived(controlsDisabled || otaStore.isBuildingPatch);
 
 async function handleBrowseBaselineFot(): Promise<void> {
-  if (controlsDisabled) return;
+  if (busyDisabled) return;
   await otaStore.pickBaselineFot(m.firmware.builder.pickBaselineTitle);
 }
 
 function handleFillCachedBaseline(): void {
-  if (controlsDisabled || !cachedBaselinePath) return;
+  if (busyDisabled || !cachedBaselinePath) return;
   otaStore.baselineFotPath = cachedBaselinePath;
 }
 
 async function handleInspectPath(): Promise<void> {
-  if (controlsDisabled || !otaStore.baselineFotPath.trim()) return;
+  if (busyDisabled || !otaStore.baselineFotPath.trim()) return;
   await otaStore.inspectFotPath(otaStore.baselineFotPath);
 }
 
 async function handleBuildOfflinePatch(): Promise<void> {
-  if (controlsDisabled || otaStore.selectedTarget === 'stock-1.2.5') return;
+  if (busyDisabled || otaStore.selectedTarget === 'stock-1.2.5') return;
   await otaStore.buildOfflinePatch(
     otaStore.selectedTarget,
     otaStore.baselineFotPath,
@@ -55,7 +56,7 @@ async function handleBuildOfflinePatch(): Promise<void> {
       {#if cachedBaselinePath && otaStore.baselineFotPath.trim() !== cachedBaselinePath}
         <button
           type="button"
-          disabled={controlsDisabled}
+          disabled={busyDisabled}
           onclick={handleFillCachedBaseline}
           class="studio-focus-ring cursor-pointer text-[11px] font-medium text-accent-cyan hover:underline"
         >
@@ -67,14 +68,14 @@ async function handleBuildOfflinePatch(): Promise<void> {
       <input
         id="baseline-fot-path"
         type="text"
-        disabled={controlsDisabled}
+        disabled={busyDisabled}
         bind:value={otaStore.baselineFotPath}
         placeholder={m.firmware.builder.baselinePathPlaceholder}
         class="studio-focus-ring studio-disabled-input min-w-0 flex-1 rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border)] bg-studio-bg px-3 py-2 font-mono text-xs text-studio-ink placeholder:text-studio-subtle"
       />
       <button
         type="button"
-        disabled={controlsDisabled}
+        disabled={busyDisabled}
         onclick={() => void handleBrowseBaselineFot()}
         class="studio-btn-secondary studio-focus-ring studio-disabled-surface inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-panel px-3.5 py-2 text-xs font-medium text-studio-ink hover:bg-studio-elevated"
       >
@@ -89,7 +90,7 @@ async function handleBuildOfflinePatch(): Promise<void> {
       <label class="flex cursor-pointer items-center gap-2 text-xs text-studio-ink">
         <input
           type="checkbox"
-          disabled={controlsDisabled}
+          disabled={busyDisabled}
           bind:checked={otaStore.xresSilentPack}
           class="h-4 w-4 accent-[var(--color-accent-amber)]"
         />
@@ -104,7 +105,7 @@ async function handleBuildOfflinePatch(): Promise<void> {
     <div class="flex items-center gap-2">
       <button
         type="button"
-        disabled={controlsDisabled || !otaStore.baselineFotPath.trim()}
+        disabled={busyDisabled || !otaStore.baselineFotPath.trim()}
         onclick={() => void handleInspectPath()}
         class="studio-btn-secondary studio-focus-ring studio-disabled-surface inline-flex items-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-panel px-3.5 py-1.5 text-xs font-medium text-studio-ink hover:bg-studio-elevated"
       >
@@ -115,7 +116,7 @@ async function handleBuildOfflinePatch(): Promise<void> {
       {#if !isStockTarget}
         <button
           type="button"
-          disabled={controlsDisabled || otaStore.isBuildingPatch || !otaStore.baselineFotPath.trim()}
+          disabled={busyDisabled || !otaStore.baselineFotPath.trim()}
           onclick={() => void handleBuildOfflinePatch()}
           class="studio-btn-primary studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-full bg-accent-amber px-4 py-1.5 text-xs font-semibold text-studio-on-accent"
         >

@@ -50,11 +50,13 @@ function handleWindowKeydown(event: KeyboardEvent): void {
 }
 
 async function selectOffline(): Promise<void> {
+  if (store.saving) return;
   await store.activateProfile(null, null);
   open = false;
 }
 
 async function selectProfileModel(profileId: string, model: string): Promise<void> {
+  if (store.saving) return;
   await store.activateProfile(profileId, model);
   open = false;
 }
@@ -124,8 +126,9 @@ function handleManageClick(): void {
       <button
         type="button"
         role="menuitem"
+        disabled={store.saving}
         onclick={() => void selectOffline()}
-        class={`flex w-full items-start justify-between gap-2 rounded-[var(--studio-radius-inner)] border px-2.5 py-2 text-left transition-colors ${
+        class={`studio-disabled-surface flex w-full items-start justify-between gap-2 rounded-[var(--studio-radius-inner)] border px-2.5 py-2 text-left transition-colors ${
           !store.isRemoteActive
             ? 'border-accent-amber/60 bg-accent-amber/12 text-studio-ink'
             : 'border-studio-border-soft bg-studio-surface text-studio-muted hover:border-studio-border hover:text-studio-ink'
@@ -166,8 +169,9 @@ function handleManageClick(): void {
                   <button
                     type="button"
                     role="menuitem"
+                    disabled={store.saving}
                     onclick={() => void selectProfileModel(profile.id, profile.model)}
-                    class="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                    class="flex min-w-0 flex-1 items-center gap-1.5 text-left disabled:cursor-not-allowed disabled:text-studio-disabled"
                   >
                     <Sparkles class="h-3 w-3 shrink-0 text-accent-cyan" />
                     <span class="truncate text-xs font-semibold text-studio-ink">
@@ -187,8 +191,9 @@ function handleManageClick(): void {
                       <button
                         type="button"
                         role="menuitem"
+                        disabled={store.saving}
                         onclick={() => void selectProfileModel(profile.id, candidateModel)}
-                        class={`rounded-full border px-2 py-0.5 font-mono text-[10px] transition-colors ${
+                        class={`studio-disabled-surface rounded-full border px-2 py-0.5 font-mono text-[10px] transition-colors ${
                           store.isRemoteActive &&
                           store.status.activeProfileId === profile.id &&
                           profile.model === candidateModel

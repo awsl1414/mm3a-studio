@@ -97,7 +97,7 @@ function openQuickPeqManager(tab: 'workbench' | 'curated' | 'favorites' = 'workb
 
 function editQuickPeqInWorkbench(profile: QuickPeqProfile): void {
   eqWorkbenchStore.loadExternalPreset(profile.bands, profile.preGainDb, profile.name);
-  deviceStore.activeSection = 'eq_community';
+  deviceStore.navigateSection('eq_community');
 }
 
 async function applyQuickPeqProfile(profile: QuickPeqProfile): Promise<void> {
@@ -349,7 +349,7 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
           </div>
           <button
             type="button"
-            onclick={() => (deviceStore.activeSection = 'firmware')}
+            onclick={() => deviceStore.navigateSection('firmware')}
             class="studio-btn-primary studio-focus-ring shrink-0 rounded-full bg-accent-amber px-3 py-1 text-[11px] font-semibold text-studio-on-accent"
           >
             {m.console.gainAndImage.upgradeToV2Lite}
@@ -369,7 +369,7 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
           </div>
           <button
             type="button"
-            onclick={() => (deviceStore.activeSection = 'firmware')}
+            onclick={() => deviceStore.navigateSection('firmware')}
             class="studio-btn-primary studio-focus-ring shrink-0 rounded-full bg-accent-cyan px-3 py-1 text-[11px] font-semibold text-studio-on-accent"
           >
             {m.console.gainAndImage.upgradeToV2Full}
@@ -668,7 +668,7 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
             </div>
             <button
               type="button"
-              onclick={() => (deviceStore.activeSection = 'eq_community')}
+              onclick={() => deviceStore.navigateSection('eq_community')}
               class="text-[11px] font-medium text-accent-amber hover:underline"
             >
               {m.console.quickToggles.openPeqLink}

@@ -95,7 +95,7 @@ function mapSweepError(err: unknown): string {
 }
 
 async function startSweep(): Promise<void> {
-  if (running) return;
+  if (running || deviceStore.isOtaLocked) return;
   if (isSpeakerMuted) {
     sweepError = m.eq.autoeq.roomSweep.mutedGuardWarning;
     return;
@@ -193,7 +193,7 @@ function cancelSweep(): void {
     {:else}
       <button
         type="button"
-        disabled={isSpeakerMuted}
+        disabled={isSpeakerMuted || deviceStore.isOtaLocked}
         onclick={() => void startSweep()}
         class="studio-focus-ring studio-disabled-surface inline-flex shrink-0 items-center gap-1.5 rounded-full border border-accent-cyan/50 bg-accent-cyan/12 px-2.5 py-1.5 text-[11px] font-semibold text-accent-cyan hover:bg-accent-cyan/20"
       >

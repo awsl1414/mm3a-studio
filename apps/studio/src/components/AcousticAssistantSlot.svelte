@@ -297,8 +297,8 @@ onMount(() => {
 
         <button
           type="button"
-          onclick={() => ctrl.switchQuickSection()}
-          class="inline-flex items-center gap-1 rounded-full border border-[var(--studio-card-border)] bg-studio-bg px-2.5 py-1 text-[10px] font-medium text-studio-ink transition-colors hover:bg-studio-panel"
+          disabled={deviceStore.isOtaLocked} onclick={() => ctrl.switchQuickSection()}
+          class="studio-disabled-surface inline-flex items-center gap-1 rounded-full border border-[var(--studio-card-border)] bg-studio-bg px-2.5 py-1 text-[10px] font-medium text-studio-ink transition-colors hover:bg-studio-panel"
         >
           <Sliders class="h-3 w-3 text-accent-cyan" />
           <span>

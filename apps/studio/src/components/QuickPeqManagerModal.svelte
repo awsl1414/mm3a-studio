@@ -13,6 +13,7 @@ import {
   Waves,
   X,
 } from '@lucide/svelte';
+import { untrack } from 'svelte';
 import { MM3A_CURATED_PRESETS, type Mm3aCuratedPreset } from '../lib/mm3a-peq-presets';
 import { deviceStore, eqWorkbenchStore, i18nStore, quickPeqStore } from '../lib/stores';
 import {
@@ -80,8 +81,13 @@ const SOURCE_TABS = [
   { id: 'favorites' as const },
 ];
 
+let prevOpen = false;
 $effect(() => {
-  if (open) {
+  const isOpen = open;
+  const justOpened = isOpen && !prevOpen;
+  prevOpen = isOpen;
+  if (!justOpened) return;
+  untrack(() => {
     activeTab = initialTab;
     formError = null;
     editError = null;
@@ -92,7 +98,7 @@ $effect(() => {
     if (deviceStore.communitySession.signedIn && !deviceStore.hasLoadedFavoritePresets) {
       void deviceStore.refreshFavoriteCommunityPresets();
     }
-  }
+  });
 });
 
 function formatErrorReason(reason: QuickPeqErrorReason): string {
@@ -190,7 +196,7 @@ function commitRename(id: string): void {
 
 function jumpToCommunityFavorites(): void {
   deviceStore.setCommunityScope('favorites');
-  deviceStore.activeSection = 'eq_community';
+  if (!deviceStore.navigateSection('eq_community')) return;
   onOpenChange(false);
 }
 </script>

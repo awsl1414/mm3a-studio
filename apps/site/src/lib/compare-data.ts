@@ -116,7 +116,10 @@ export const FULL_COMPARE_CATEGORIES: readonly FullCompareCategory[] = [
       {
         id: 'mobile-apps',
         label: { zh: '手机和平板端应用', en: 'Mobile Native Apps' },
-        hint: { zh: 'iOS 纯蓝牙 / Android 蓝牙 + USB-C', en: 'iOS Bluetooth / Android BT + USB-C' },
+        hint: {
+          zh: 'iOS / Android 蓝牙路径与预览（USB-C 有线直连筹备中）',
+          en: 'iOS & Android Bluetooth path & preview (USB-C OTG planned)',
+        },
         cells: {
           official: { tone: 'muted', text: { zh: '基础手机 App', en: 'Basic phone app' } },
           'studio-stock': {
@@ -699,8 +702,8 @@ export const FULL_COMPARE_CATEGORIES: readonly FullCompareCategory[] = [
       {
         id: 'offline-sim',
         label: {
-          zh: '出厂前全自动离线防变砖模拟验证',
-          en: 'Automated Offline Anti-Brick Verification',
+          zh: '出厂前全自动离线安全模拟验证',
+          en: 'Automated Offline Safety Verification',
         },
         cells: {
           official: { tone: 'none', text: { zh: '—', en: '—' } },
@@ -714,11 +717,11 @@ export const FULL_COMPARE_CATEGORIES: readonly FullCompareCategory[] = [
           },
           'v2-full': {
             tone: 'accent',
-            text: { zh: '每版出厂前全自动防变砖验证', en: 'Automated pre-release check' },
+            text: { zh: '每版出厂前全自动安全校验', en: 'Automated pre-release check' },
           },
           'v2-debug': {
             tone: 'check',
-            text: { zh: '每版出厂前全自动防变砖验证', en: 'Automated pre-release check' },
+            text: { zh: '每版出厂前全自动安全校验', en: 'Automated pre-release check' },
           },
         },
       },
