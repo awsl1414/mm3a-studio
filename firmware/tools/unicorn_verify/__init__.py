@@ -24,6 +24,7 @@ from .checks_core import (
     load_uac_fu_patch,
     parse_usb_cfg_descriptor,
 )
+from .checks_downgrade_safety import check_8_u10_downgrade_safety
 from .checks_extended import (
     _case_u02_module_b_hid_and_flash,
     _case_u03_sleep_led_nvram,
@@ -39,7 +40,13 @@ from .checks_extended import (
 from .checks_peq18 import check_7_peq_18band_end_to_end
 from .cli import _resolve_firmware_dir, main
 from .emulator import RV32Emulator, create_v2_harness
-from .peq18_biquad import _assert_biquad_stable, _fw_biquad_mag_db, _rbj_biquad_fw_order
+from .peq18_biquad import (
+    _assert_biquad_stable,
+    _biquad_max_pole_radius,
+    _fw_biquad_mag_db,
+    _rbj_biquad_fw_order,
+    _simulate_biquad_cascade,
+)
 from .rom_stubs import (
     A0,
     A1,
@@ -128,9 +135,10 @@ __all__ = [
     "ROM_POP", "ROM_POP_REGS", "ROM_PUSH", "ROM_PUSH_REGS", "ROM_STUBS",
     "RV32Emulator", "STACK_TOP", "TP_BASE", "UAC_FU_PATCH", "XCOD_XIP_BASE_VA",
     "STOCK_SW_RESET_KICK_BYTES", "SW_RESET_KICK_RAM_START", "SW_RESET_KICK_RAM_END",
-    "apply_uac_fu_patch", "check_1_fot_diff_xres", "check_2_acm8625s_crossover_safety",
+    "apply_uac_fu_patch", "_assert_biquad_stable", "_biquad_max_pole_radius", "_simulate_biquad_cascade",
+    "check_1_fot_diff_xres", "check_2_acm8625s_crossover_safety",
     "check_3_hid_4b_unicorn", "check_4_ble_gaia_unicorn", "check_5_uac_fu_restoration_and_ep0",
-    "check_7_peq_18band_end_to_end", "check_patched_fot_regression",
+    "check_7_peq_18band_end_to_end", "check_8_u10_downgrade_safety", "check_patched_fot_regression",
     "create_v2_harness", "emulate_bluetrum_custom_insn", "handle_rom_stub",
     "load_uac_fu_patch", "main", "parse_usb_cfg_descriptor",
 ]

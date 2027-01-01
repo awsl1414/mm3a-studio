@@ -60,6 +60,20 @@ def emulate_bluetrum_custom_insn(emu: object, u: Uc, addr: int, size: int) -> bo
         u.reg_write(A4, _u32(ptr - 2))
         u.reg_write(PC, addr + 4)
         return True
+    # Bluetrum 自定义后增无符号半字加载（lhu rd, (rs1); rs1 += sext12(imm)），
+    # 实证见 cm_init (0x10030AF8: 0x0026D70B, 0x10030B06: 0x0029D50B)。
+    if opcode == 0x0B and f3 == 5:
+        rd = (word >> 7) & 0x1F
+        rs1 = (word >> 15) & 0x1F
+        imm = (word >> 20) & 0xFFF
+        if imm & 0x800:
+            imm -= 0x1000
+        ptr = u.reg_read(A0 - 10 + rs1)
+        val = emu.read_u(ptr, 2)
+        u.reg_write(A0 - 10 + rd, _u32(val))
+        u.reg_write(A0 - 10 + rs1, _u32(ptr + imm))
+        u.reg_write(PC, addr + 4)
+        return True
     # Bluetrum 自定义位域清零/置位指令（经 1.2.5 反汇编实证：sw_reset_kick / sw_reset_source_get / power_on_check_do）：
     #   0xca873733: a4 &= ~(0x1F << 8)   [RAM 0x0002887C sw_reset_kick]
     #   0xc2c74733: a4 |= BIT(12)        [RAM 0x00028884 sw_reset_kick]

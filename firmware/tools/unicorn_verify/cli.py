@@ -28,6 +28,7 @@ from __future__ import annotations
 import argparse
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 
@@ -38,6 +39,7 @@ from .checks_core import (
     check_4_ble_gaia_unicorn,
     check_5_uac_fu_restoration_and_ep0,
 )
+from .checks_downgrade_safety import check_8_u10_downgrade_safety
 from .checks_extended import check_patched_fot_regression
 from .checks_peq18 import check_7_peq_18band_end_to_end
 from .rom_stubs import (
@@ -57,6 +59,27 @@ def _resolve_firmware_dir(cli_dir: Path | None) -> Path:
     env_dir = os.environ.get("MM3A_OFFICIAL_FW_DIR")
     if env_dir:
         return Path(env_dir)
+    if DEFAULT_FIRMWARE_DIR.is_dir() and any((DEFAULT_FIRMWARE_DIR / f).is_file() for f in REQUIRED_FOT_FILES):
+        return DEFAULT_FIRMWARE_DIR
+    # 在 git worktree 中自动回退探测主仓库的只读 firmware/assets/official/ 目录（与 verify.mjs 一致）
+    try:
+        probe = subprocess.run(
+            ["git", "rev-parse", "--git-common-dir"],
+            cwd=DEFAULT_FIRMWARE_DIR.parent.parent,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if probe.returncode == 0 and probe.stdout.strip():
+            common_dir = Path(probe.stdout.strip())
+            if not common_dir.is_absolute():
+                common_dir = (DEFAULT_FIRMWARE_DIR.parent.parent / common_dir).resolve()
+            if common_dir.name == ".git":
+                main_fw_dir = common_dir.parent / "firmware" / "assets" / "official"
+                if main_fw_dir.is_dir():
+                    return main_fw_dir
+    except OSError:
+        pass
     return DEFAULT_FIRMWARE_DIR
 
 
@@ -241,6 +264,18 @@ def main(argv: list[str] | None = None) -> int:
         f"Page 8 故障矩阵={r7['nvram_page8_corrupt_cases']} 项, 边界对抗={r7['boundary_cases']} 项, ABI={r7['abi_checked_calls']} 次"
     )
 
+    r8 = check_8_u10_downgrade_safety(r1["xcod_125"], r1["fot_125"])
+    rp_red = r8["red_probe_stock_125"]
+    ota3 = r8["ota_3round"]
+    print(
+        f"[PASS] Check 8 (Case U-10) — 跨轨 NVRAM 降级回滚安全、极点/4096 点时域冲激与三轮 2MB OTA 门禁: "
+        f"红灯反证(1.2.5 |z|={rp_red['pole_radius']}, 5采样峰值={rp_red['impulse_m60dbfs_peak_5samples']}), "
+        f"降级矩阵={r8['downgrade_matrix_cases']} 组(max|z|={r8['max_pole_radius']}<0.9999, "
+        f"4096点max峰值={r8['max_time_domain_peak']}<1.0), "
+        f"v2-lite 恶意注入拦截={r8['v2_lite_guard']['malicious_cases_blocked_48k']} 项, "
+        f"3轮OTA={ota3['total_blocks']} 块槽序={ota3['slot_sequence']}, ABI={r8['abi_checked_calls']} 次"
+    )
+
     if args.verbose:
         print("\n--- UAC Feature Unit ID=2 恢复补丁（10 条指令，改动 13 字节） ---")
         for off, old_h, new_h, old_a, new_a in r5["patched_asm"]:
@@ -249,5 +284,5 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\n补丁后配置描述符（{len(r5['patched_desc'])} B）:\n  {r5['patched_desc'].hex()}")
         print(f"\nEP0 SET_CUR 17 档轨迹:\n  {r5['ep0_vol_trace']}")
 
-    print("=== 全部 7 项验证通过 ===")
+    print("=== 全部 8 项验证通过 ===")
     return 0

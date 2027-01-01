@@ -609,6 +609,22 @@ Idx Name              Size     VMA      Type
             self.assertGreaterEqual(len(b1["patches"]), 41)
             anchors = {chunk["anchor"]: chunk for chunk in b1["patches"] if chunk.get("anchor")}
             self.assertIn("ota_wdt_hard_reset", anchors, f"{pname} 缺少 .hook_01b6ca 硬复位钩子")
+            self.assertIn("peq_18band_biquad_safe", anchors, f"{pname} 缺少全三档共享 .hook_026918 Biquad 安全护栏")
+            biquad_safe_hook = anchors["peq_18band_biquad_safe"]
+            self.assertEqual(biquad_safe_hook["xcodOffset"], 0x026918)
+            self.assertEqual(len(biquad_safe_hook["patchBytes"]), 4)
+            if pname == "v2-lite":
+                for isolated_cave in ("R2", "C16", "C17", "C7", "C10", "C15"):
+                    self.assertNotIn(isolated_cave, b1["requiredCaves"])
+            else:
+                c12_hex = "".join(
+                    chunk["patchBytesHex"] for chunk in b1["patches"] if chunk.get("cave") == "C12"
+                )
+                self.assertIn(
+                    "03e81000000000",
+                    c12_hex,
+                    f"{pname} C12 缺少 Page 8 0x800 安全直通段模板 Peaking(1000Hz, Q=1.0, 0dB)",
+                )
             hard_rst = anchors["ota_wdt_hard_reset"]
             self.assertEqual(hard_rst["xcodOffset"], 0x01B6CA)
             self.assertEqual(len(hard_rst["patchBytes"]), 14)
@@ -1093,6 +1109,31 @@ class TestUpstreamChecksAndDiff(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             rc = unicorn_verify.main(["--firmware-dir", td, "--require-firmware"])
             self.assertEqual(rc, 1)
+
+    def test_biquad_pole_and_time_domain_probe_sensitivity(self) -> None:
+        from unicorn_verify.peq18_biquad import (
+            _assert_biquad_stable,
+            _biquad_max_pole_radius,
+            _simulate_biquad_cascade,
+        )
+
+        # 红灯探针灵敏度：原厂 1.2.5 对 0xFF 输出 [0x7FFFFFFF; 5] 必须检出极点 > 16 且 5 采样爆轨
+        red_words = (0x7FFFFFFF, 0x7FFFFFFF, 0x7FFFFFFF, 0x7FFFFFFF, 0x7FFFFFFF)
+        self.assertGreater(_biquad_max_pole_radius(red_words), 16.0)
+        with self.assertRaises(AssertionError):
+            _assert_biquad_stable(red_words, "red-probe")
+        imp = [10.0 ** (-60.0 / 20.0)] + [0.0] * 15
+        y_red = _simulate_biquad_cascade([red_words], imp)
+        self.assertGreater(max(abs(v) for v in y_red[:5]), 1.0)
+
+        # 绿灯探针：精确单位直通 [0x08000000, 0, 0, 0, 0] 极点为 0 且 4,096 采样点精确无失真直通
+        unity_words = (0x08000000, 0, 0, 0, 0)
+        self.assertEqual(_biquad_max_pole_radius(unity_words), 0.0)
+        self.assertEqual(_assert_biquad_stable(unity_words, "unity-probe"), 0.0)
+        imp_4096 = [10.0 ** (-60.0 / 20.0)] + [0.0] * 4095
+        y_unity = _simulate_biquad_cascade([unity_words] * 18, imp_4096)
+        self.assertAlmostEqual(y_unity[0], imp_4096[0], places=12)
+        self.assertEqual(max(abs(v) for v in y_unity[1:]), 0.0)
 
 
 if __name__ == "__main__":

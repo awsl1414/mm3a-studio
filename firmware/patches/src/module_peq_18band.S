@@ -1,15 +1,16 @@
 /* 对称 18 段硬件 PEQ 模块（洞位 C16/C17 + R2 RAM 镜像，仅 v2-full / v2-debug 启用）
  * - 重定向 0x10026746 扩展 10 段源表（0x10093088 -> R2+4 0x00017FB8）
- * - 挂钩 0x10026918 拦截 type_internal > 4 (Off=0xFF)、freq == 0、freq >= Fs/2 (或负/NaN) 及 q <= 0，
- *   安全输出 Q5.27 单位传递函数 [0x08000000, 0, 0, 0, 0]，防止除零发散或 Nyquist 单位圆双极点
- * - Page 8 0x840..0x88B (v2_peq_ext_t, 76 B, CRC-8/SMBUS) 冷启校验与单次 cm_sync 原子刷盘
+ * - 全三档 0x10026918 安全护栏 v2_peq_biquad_safe 已下沉至共享模块 module_peq_biquad_safe.S (C18)
+ * - Page 8 0x840..0x88B (v2_peq_ext_t, 76 B, CRC-8/SMBUS) 冷启校验与单次 cm_sync 原子刷盘；
+ *   落盘 0x800 前在栈副本上将段 0..7 中的 type>4 (含 0xFF Off) / freq==0 / q==0 防御性清洗为
+ *   原厂 1.2.5 安全直通 Peaking (1000 Hz, Q=1.0, 0 dB)，避免回滚原厂 1.2.5 后触发 E-20 炸音
  * - USB HID 0x09 (0..=17)、BLE GAIA F5 0x0A05 (page=0/1)、F5 0x0A06 (0..=17 纯 RAM) 与 F31 op 0x10
  */
 #include "v2_common.inc"
 
 #ifdef V2_ENABLE_FULL
 
-/* ===== 9 处精确补丁锚点（对应 firmware/baselines/manifest.json）===== */
+/* ===== 8 处 18 段专属精确补丁锚点（0x026918 由全三档共享模块 module_peq_biquad_safe.S 挂载）===== */
 .section .hook_01fe26, "ax"
     j    v2_hid09_get_hook
 
@@ -27,9 +28,6 @@
 
 .section .hook_0267ae, "ax"
     addi s11, t3, V2_PEQ_EXT_BANDS_OFF
-
-.section .hook_026918, "ax"
-    jal  ra, v2_peq_biquad_safe
 
 .section .hook_027654, "ax"
     jal  ra, v2_peq_boot_load
@@ -116,6 +114,44 @@ v2_hid09_trigger_hook:
     j    stock_hid09_epilogue
 1:
     j    stock_hid09_post_794
+
+/* 将原厂 1.2.5 100% 安全的零增益直通段 Peaking (1000 Hz, Q=1.0, 0 dB) 写入 s0[0..6]（尾调 v2_copy_bytes） */
+.globl v2_peq_fill_flat
+v2_peq_fill_flat:
+    c.mv a0, s0
+    la   a1, .Lflat_band_1k_q1
+    c.li a2, 7
+    j    v2_copy_bytes
+.Lflat_band_1k_q1:
+    .byte 0x03, 0xE8, 0x10, 0x00, 0x00, 0x00, 0x00
+
+.section .cave_c19_peq, "ax"
+
+/* 遍历 60 B 栈副本中的段 0..7 (buf[4..59])：凡 type_internal > 4 (含 0xFF Off) 或 freq==0 或 q==0
+ * 均规范化为原厂 1.2.5 精确单位直通 Peaking (1000 Hz, Q=1.0, 0 dB)，返回 a0=buf, a2=60。
+ * 绝不修改 RAM 0x24FF0 本体，仅保护落盘 NVRAM Page 8 0x800 的跨轨回滚安全性（E-20）。
+ */
+.globl v2_peq_sanitize_8bands
+v2_peq_sanitize_8bands:
+    jalr t0, tp, 0x84                  /* push ra, s0 */
+    addi s0, a0, 4                     /* band 0 ptr */
+    c.li a3, 8                         /* 8 bands */
+.Lsan_loop:
+    lbu  a4, 4(s0)                     /* type_internal */
+    c.li a5, 5
+    bgeu a4, a5, .Lsan_fix             /* type > 4 (含 0xFF Off) */
+    c.mv t0, s0
+    jal  ra, v2_peq_chk_fq             /* freq == 0 || q == 0 -> a4 == 0 */
+    c.bnez a4, .Lsan_next
+.Lsan_fix:
+    jal  ra, v2_peq_fill_flat
+.Lsan_next:
+    c.addi s0, 7
+    c.addi a3, -1
+    c.bnez a3, .Lsan_loop
+    addi a0, s0, -60                   /* 还原 buf 首址 (buf + 4 + 8*7 - 60) */
+    li   a2, 60
+    jalr zero, tp, 0xbe                /* pop ra, s0, ret */
 
 /* ===== 洞位 C16（0x1002FCD8..0x1002FDFF，296 B）：公共段址 + 段校验 + HID 0x09 SET + Page 8 NVRAM ===== */
 .section .cave_c16, "ax"
@@ -241,7 +277,7 @@ v2_peq_boot_load:
 .Lpeq_done:
     jalr zero, tp, 0xbe
 
-/* Page 8 原子提交（归一化 0x24FF0[0..1]={0x00,0x07}，写 0x800 60 B + 0x840 76 B + 单次 cm_sync） */
+/* Page 8 原子提交（归一化 0x24FF0[0..1]={0x00,0x07}，经栈副本清洗 0..7 后写 0x800 60 B + 0x840 76 B + 单次 cm_sync） */
 .globl v2_peq_save_all_sync
 v2_peq_save_all_sync:
     jalr t0, tp, 0x84                  /* push ra, s0 */
@@ -252,10 +288,7 @@ v2_peq_save_all_sync:
     c.jal .Lband_base                  /* a0 = 0x24FF0 */
     li   a4, 0x0700                    /* 防御性归一化头字节 0x24FF0[0]=0x00, 0x24FF0[1]=0x07 */
     sh   a4, 0(a0)
-    c.li a1, 1
-    c.slli a1, 11                      /* 0x800 */
-    li   a2, 60
-    jal  ra, stock_cm_write
+    jal  ra, v2_peq_write_800_safe
 
     c.jal .Lr2_cm_args
     jal  ra, stock_cm_write
@@ -393,28 +426,21 @@ v2_gaia_f5_0a06_hook:
 .Lf5_ret0:
     j    stock_gaia_f5_ret0
 
-/* 0x10026918 最终安全护栏：type_internal > 4 (含 Off=0xFF)、freq == 0、freq >= Fs/2 (或负/NaN) 或 q <= 0
- * 均强制输出精确 Q5.27 单位传递函数 [0x08000000, 0, 0, 0, 0]，防止除零发散与 Nyquist 双极点。
- * 调用点 (a1,a2)=double(freq/Fs), (a3,a4)=double(q), a7=type_internal；
- * t0 在 0x10026178 入口立即被 jalr t0, tp, -0x60 覆写，可安全用作临时寄存器。
- */
-.globl v2_peq_biquad_safe
-v2_peq_biquad_safe:
-    c.li t0, 4
-    bltu t0, a7, 1f                    /* type_internal > 4 (含 0xFF Off) */
-    c.beqz a2, 1f                      /* freq == 0 -> f_norm == +0.0 */
-    lui  t0, 0x3FE00                   /* IEEE-754 double +0.5 高 32 位 */
-    bgeu a2, t0, 1f                    /* freq >= Fs/2 (24k@48k, 48k@96k) 或负/Inf/NaN */
-    blez a4, 1f                        /* q <= 0 (含 q == 0) */
-    j    stock_peq_calc_biquad
-1:
-    lui  a1, 0x8000                    /* 0x08000000 = 1.0 (Q5.27) */
-    c.sw a1, 0(a0)
-    c.li a1, 0
-    c.sw a1, 4(a0)
-    c.sw a1, 8(a0)
-    c.sw a1, 12(a0)
-    c.sw a1, 16(a0)
-    ret
+/* 64 B 对齐栈副本安全落盘 Page 8 0x800 (60 B)：保留 RAM 0x24FF0，仅清洗写盘副本中的 0xFF/零频/零Q（E-20） */
+.globl v2_peq_write_800_safe
+v2_peq_write_800_safe:
+    jalr t0, tp, 0x8c                  /* push ra */
+    addi sp, sp, -64
+    c.mv a1, a0                        /* src = 0x24FF0 */
+    c.mv a0, sp                        /* dst = sp */
+    li   a2, 60
+    jal  ra, v2_copy_bytes
+    c.mv a0, sp
+    jal  ra, v2_peq_sanitize_8bands    /* 返 a0 = sp, a2 = 60 */
+    c.li a1, 1
+    c.slli a1, 11                      /* 0x800 */
+    jal  ra, stock_cm_write
+    addi sp, sp, 64
+    jalr zero, tp, 0xc2                /* pop ra, ret */
 
 #endif

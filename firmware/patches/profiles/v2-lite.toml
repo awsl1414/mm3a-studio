@@ -20,6 +20,7 @@ enabled = [
   "module_c_mm3a_switch_core",
   "module_d_ota_disc_guard",
   "module_pop_guard",
+  "module_peq_biquad_safe",
 ]
 
 [module_status]
@@ -30,6 +31,7 @@ module_b_static_no_idle = "executable"
 module_c_mm3a_switch_core = "executable"
 module_d_ota_disc_guard = "executable"
 module_pop_guard = "executable"
+module_peq_biquad_safe = "executable"
 
 [caves]
 # 仅占用 v2-lite 必需的 11 个代码洞 + R1 共享零初始化 RAM 镜像；保留 R0/C4/C6/C7/C8 等 100% 全零。
@@ -50,6 +52,12 @@ sources = [
   "../src/mm3a_switch_gaia.S",
   "../src/mm3a_switch_keepalive.S",
   "../src/module_pop_guard.S",
+  "../src/module_peq_biquad_safe.S",
+]
+
+[anchors]
+planned = [
+  "peq_18band_biquad_safe",
 ]
 
 # Module A：13 B 原地补丁，恢复原厂 SDK 保留于 0x1000EC9C 的 UAC1 Feature Unit ID=2（勘误 E-03）。

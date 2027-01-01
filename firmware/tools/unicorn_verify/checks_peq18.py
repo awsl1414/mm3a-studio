@@ -72,7 +72,6 @@ def check_7_peq_18band_end_to_end(xcod_125: bytes, fot_125: bytes) -> dict:
         "hid09_trigger_18band",
         "peq_18band_s11_hi",
         "peq_18band_s11_lo",
-        "peq_18band_biquad_safe",
         "peq_18band_boot_load",
         "gaia_f5_0a05_18band",
         "gaia_f5_0a06_18band",
@@ -83,6 +82,30 @@ def check_7_peq_18band_end_to_end(xcod_125: bytes, fot_125: bytes) -> dict:
             lite_img.xcod[anc.xcod_offset : anc.xcod_offset + anc.length_bytes]
             == anc.stock_bytes
         ), f"v2-lite 不得改动 18 段 PEQ 锚点 {aid}"
+    # 全三档共享护栏：v2-lite 必须同样挂载 0x10026918 -> C18 v2_peq_biquad_safe（E-20）
+    safe_anc = MANIFEST.anchor_by_id("peq_18band_biquad_safe")
+    c18_cave = MANIFEST.cave_by_id("C18")
+    assert safe_anc is not None and c18_cave is not None
+    assert (
+        lite_img.xcod[safe_anc.xcod_offset : safe_anc.xcod_offset + safe_anc.length_bytes]
+        != safe_anc.stock_bytes
+    ), "v2-lite 必须挂钩 peq_18band_biquad_safe (0x10026918)"
+    w_jal = int.from_bytes(
+        lite_img.xcod[safe_anc.xcod_offset : safe_anc.xcod_offset + 4], "little"
+    )
+    assert (w_jal & 0x7F) == 0x6F, f"v2-lite 0x10026918 必须为 JAL 指令：0x{w_jal:08X}"
+    j_imm = (
+        (((w_jal >> 31) & 1) << 20)
+        | (((w_jal >> 12) & 0xFF) << 12)
+        | (((w_jal >> 20) & 1) << 11)
+        | (((w_jal >> 21) & 0x3FF) << 1)
+    )
+    if j_imm & (1 << 20):
+        j_imm -= 1 << 21
+    lite_safe_target = safe_anc.xcod_offset + j_imm
+    assert c18_cave.xcod_start <= lite_safe_target <= c18_cave.xcod_end, (
+        f"v2-lite 0x10026918 目标 {lite_safe_target:#x} 必须落入共享洞位 C18"
+    )
 
     # 校验 v2-lite 绝不上报 18 段 PEQ 能力（HID 0x26 无回复，F31 0x07 无回复，F5 0x0A05 page=1 仍仅回 60 B 原厂表）
     emu_lite = RV32Emulator(lite_img.xcod)
@@ -766,6 +789,43 @@ def check_7_peq_18band_end_to_end(xcod_125: bytes, fot_125: bytes) -> dict:
         r_off_p1 = send_gaia(bytes([0x00, 0x1D, 0x0A, 0x05, 0x01]))
         assert all(r_off_p0[0][8 + k * 7 + 4] == 0xFF for k in range(8))
         assert all(r_off_p1[0][8 + k * 7 + 4] == 0xFF for k in range(10))
+
+        # (F2) 纵深防御刷盘清洗证明（E-20）：全 18 段为 Off 时落盘 F31 op 0x10，
+        #      RAM 0x24FF0 会话态保留 0xFF，但落盘 NVRAM 0x800 (段 0..7) 严禁残留任何 0xFF，
+        #      必须全部规范化为原厂 1.2.5 安全单位直通 Peaking (1000 Hz, Q=1.0, 0 dB)！
+        expected_flat_7b = bytes([0x03, 0xE8, 0x10, 0x00, 0x00, 0x00, 0x00])
+        ram_base_before_save = bytes(emu.u.mem_read(0x24FF0, 60))
+        emu.calls.clear()
+        rsp_save_off = send_gaia(bytes([0x00, 0x1D, 0x3E, 0x10]))
+        assert rsp_save_off == [bytes([0x00, 0x1D, 0x3F, 0x10, 0x01])]
+        assert len(emu.calls.get("cm_sync", [])) == 1
+        assert bytes(emu.u.mem_read(0x24FF0, 60)) == b"\x00\x07" + ram_base_before_save[2:], (
+            "刷盘清洗必须在栈副本执行，严禁篡改 RAM 0x24FF0 的当前会话 Off 状态"
+        )
+        sanitized_800 = nvram_store[0x800]
+        assert sanitized_800[:2] == b"\x00\x07"
+        for k in range(8):
+            band_bytes = sanitized_800[4 + k * 7 : 4 + (k + 1) * 7]
+            assert band_bytes == expected_flat_7b, (
+                f"{pname} Page 8 0x800 段 {k} 刷盘未清洗为安全直通 Peaking：{band_bytes.hex()}"
+            )
+            assert band_bytes[4] != 0xFF
+        # 扩展段 8..17 (Page 8 0x840) 原厂 1.2.5 永不读取，合法保留 Off(0xFF) 且 CRC-8 完整
+        saved_ext_off = nvram_store[0x840]
+        assert all(saved_ext_off[4 + k * 7 + 4] == 0xFF for k in range(10))
+        assert saved_ext_off[75] == fot_tool.crc8_smbus(saved_ext_off[:75])
+        # 验证清洗后的 0x800 载入 RAM 经 0x10026746 声学响应仍 100% 为精确 0.000 dB 单位直通且稳定
+        emu.u.mem_write(0x24FF0, sanitized_800)
+        ipc_captures.clear()
+        emu.run(FLASH + 0x26746, stop=DONE, max_insns=8000000, seed_sentinels=True)
+        san_blob = ipc_captures[0][4]
+        for s_idx in range(18):
+            fw_w = struct.unpack_from("<5i", san_blob, 4 + s_idx * 20)
+            _assert_biquad_stable(fw_w, f"{pname}/sanitized800/slot={s_idx}")
+            assert abs(_fw_biquad_mag_db(fw_w, 1000.0)) < 1e-3
+            assert abs(_fw_biquad_mag_db(fw_w, 100.0)) < 1e-3
+            assert abs(_fw_biquad_mag_db(fw_w, 10000.0)) < 1e-3
+        total_boundary_cases += 8
 
         # (G) 能力位核验：HID 0x26 page=1 p[11]==18, p[12]==0x01 与 F31 op 0x07 (p[15] & 0x10) != 0
         r26_p1, _ = send_hid(bytes([HID_REPORT_ID, HID_OP_READ, 0x26, 0x01, 0x01]))

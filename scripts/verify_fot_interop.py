@@ -636,7 +636,77 @@ def verify_rust_protocol_vs_unicorn_firmware(cli_bin: Path, official: Path) -> N
         assert saved_peq_ext is not None and len(saved_peq_ext) == 76, (
             f"F31 op 0x10 未写出 76 B Page 8 0x840 扩展 PEQ：{saved_peq_ext}"
         )
+        assert saved_peq_ext[:4] == b"PE\x01\x00", f"v2_peq_ext_t 头字节异常：{saved_peq_ext[:4].hex()}"
+        assert saved_peq_ext[74] == 0 and saved_peq_ext[75] == fot_tool.crc8_smbus(saved_peq_ext[:75]), (
+            "v2_peq_ext_t 保留字节或 CRC-8/SMBUS 与 Python 校验不一致"
+        )
+        saved_peq_base = st_ble["nvram"].get(0x800)
+        assert saved_peq_base is not None and len(saved_peq_base) == 60, (
+            f"F31 op 0x10 未写出 60 B Page 8 0x800 基础 PEQ：{saved_peq_base}"
+        )
+        assert saved_peq_base[:2] == b"\x00\x07", f"Page 8 0x800 头字节异常：{saved_peq_base[:2].hex()}"
+        for b_idx in range(8):
+            assert saved_peq_base[4 + b_idx * 7 + 4] != 0xFF, (
+                f"Page 8 0x800 段 {b_idx} 违反零 0xFF 不变量"
+            )
         responses["nvram_peq_ext_from_ble_save"] = saved_peq_ext
+
+        # U-11 跨轨回滚闭环：将 Rust 编码的 Off (0xFF) 帧（由 f5_0a06_set_15 的真实 Off 7B 载荷映射到段 0..7）
+        # 经 v2-full 与 v2-debug 落盘至 Page 8 0x800，验证 0x800 零 0xFF 不变量且回灌官方 1.2.5 真二进制极点全部稳定！
+        rust_off_band_7b = req_frames["f5_0a06_set_15"][8:15]
+        assert rust_off_band_7b[4] == 0xFF, f"Rust wire_codec_interop band 15 应为 Off (0xFF)：{rust_off_band_7b.hex()}"
+        expected_flat_7b = bytes([0x03, 0xE8, 0x10, 0x00, 0x00, 0x00, 0x00])
+        stock_xcod = fot_tool.parse_fot(official.read_bytes()).xcod
+        for pname_u11, xcod_u11 in (("v2-full", full_xcod), ("v2-debug", debug_xcod)):
+            emu_u11, st_u11 = uverify.create_v2_harness(xcod_u11)
+            emu_u11.custom_hooks[uverify.FLASH + 0x215C0] = lambda e, _a: (e.ret(0), True)[1]
+            emu_u11.u.mem_write(0x24FF0, stock_xcod[0x930D0 : 0x930D0 + 60])
+            # 先写入 Rust 真实编码的 0..7 段，再将段 2、段 5、段 7 替换为 Rust 真实编码的 Off 7B
+            for idx in range(8):
+                pdu_b = bytearray(req_frames[f"f5_0a06_set_{idx}"])
+                if idx in (2, 5, 7):
+                    pdu_b[8:15] = rust_off_band_7b
+                emu_u11.ble_notifications.clear()
+                emu_u11.u.mem_write(0x38004, bytes(pdu_b))
+                emu_u11.run(
+                    uverify.FLASH + 0x28176,
+                    stop=uverify.DONE,
+                    args=(0x38004, len(pdu_b), 1),
+                    seed_sentinels=True,
+                )
+                assert emu_u11.ble_notifications == []
+            assert send_f31(emu_u11, req_frames["f31_10_eq_save"]) == bytes([0x00, 0x1D, 0x3F, 0x10, 0x01])
+            nv800 = st_u11["nvram"][0x800]
+            assert len(nv800) == 60 and nv800[:2] == b"\x00\x07"
+            for idx in range(8):
+                slot_7b = nv800[4 + idx * 7 : 4 + (idx + 1) * 7]
+                assert slot_7b[4] != 0xFF and slot_7b[4] <= 4, (
+                    f"[U-11 {pname_u11}] Page 8 0x800 段 {idx} 残留非法类型：{slot_7b.hex()}"
+                )
+                if idx in (2, 5, 7):
+                    assert slot_7b == expected_flat_7b, (
+                        f"[U-11 {pname_u11}] Off 段 {idx} 未归一化为安全直通：{slot_7b.hex()}"
+                    )
+            # 直接灌入未打补丁官方 1.2.5 真二进制计算 48k/96k Biquad 并校验极点 |z|_max < 0.9999
+            emu_stk = uverify.RV32Emulator(stock_xcod)
+            ipc_caps: list[bytes] = []
+            emu_stk.custom_hooks[uverify.FLASH + 0x23166] = lambda e, _a: (
+                ipc_caps.append(bytes(e.u.mem_read(e.u.reg_read(uverify.A0), 4 + e.u.reg_read(uverify.A1) * 20))),
+                e.ret(0),
+                True,
+            )[2]
+            emu_stk.write_u(0x4E53B, 1, 1)
+            emu_stk.u.mem_write(0x24FF0, nv800)
+            for sr_code in (0, 10):
+                emu_stk.write_u(0x4E53E, sr_code, 1)
+                ipc_caps.clear()
+                emu_stk.run(uverify.FLASH + 0x26746, stop=uverify.DONE, max_insns=8_000_000, seed_sentinels=True)
+                assert len(ipc_caps) == 2 and ipc_caps[0] == ipc_caps[1]
+                for s_i in range(18):
+                    import struct as _struct
+
+                    w5 = _struct.unpack_from("<5i", ipc_caps[0], 4 + s_i * 20)
+                    uverify._assert_biquad_stable(w5, f"U-11/{pname_u11}->stock125/sr={sr_code}/s={s_i}")
 
         # 反向闭环：在全新冷启 Unicorn 实例中将 Rust V2PeqExtNvram::encode 产出的 76 B 写入
         # NVRAM Page 8 0x840，清空 R2 后执行真实固件 v2_peq_boot_load (0x10027642)，验证 0 写盘且 R2 逐字节一致。
@@ -770,6 +840,23 @@ def find_official_baseline() -> Path | None:
     if env_dir:
         candidates.append(Path(env_dir) / "MM3A-1.2.5.fot")
     candidates.append(REPO_ROOT / "firmware" / "assets" / "official" / "MM3A-1.2.5.fot")
+    # 在 git worktree 中自动回退探测主仓库的只读 firmware/assets/official/（与 verify.mjs 一致）
+    try:
+        probe = subprocess.run(
+            ["git", "rev-parse", "--git-common-dir"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if probe.returncode == 0 and probe.stdout.strip():
+            common_dir = Path(probe.stdout.strip())
+            if not common_dir.is_absolute():
+                common_dir = (REPO_ROOT / common_dir).resolve()
+            if common_dir.name == ".git":
+                candidates.append(common_dir.parent / "firmware" / "assets" / "official" / "MM3A-1.2.5.fot")
+    except OSError:
+        pass
     for path in candidates:
         if path.is_file():
             return path
@@ -854,59 +941,64 @@ def verify_committed_patch_bundles_ssot() -> None:
 
 
 def compare_patched_fot_python_vs_rust(cli_bin: Path, official: Path) -> None:
-    """验证 Python build_patch.py 与 Rust mm3a-cli fot build 对 v2-full (+ XRES 静音包) 产出逐字节一致。"""
+    """验证 Python build_patch.py 与 Rust mm3a-cli fot build 对全三档 v2-lite/v2-full(+silent)/v2-debug 逐字节一致。"""
     py_exe = sys.executable
-    profile_toml = REPO_ROOT / "firmware" / "patches" / "profiles" / "v2-full.toml"
+    profiles_dir = REPO_ROOT / "firmware" / "patches" / "profiles"
+    bundles_dir = REPO_ROOT / "firmware" / "patches" / "bundles"
     build_script = TOOLS_DIR / "build_patch.py"
     unicorn_script = TOOLS_DIR / "mm3a_unicorn_verify.py"
 
     with tempfile.TemporaryDirectory(prefix="mm3a-patch-interop-") as td:
         tmp_dir = Path(td)
-        py_full = tmp_dir / "py-v2-full.fot"
-        bundle_full = tmp_dir / "bundle-v2-full.json"
-        rs_full = tmp_dir / "rs-v2-full.fot"
+        rs_built: dict[str, Path] = {}
 
-        subprocess.run(
-            [
-                py_exe,
-                str(build_script),
-                "--profile",
-                str(profile_toml),
-                "--baseline",
-                str(official),
-                "--out",
-                str(py_full),
-                "--export-bundle",
-                str(bundle_full),
-            ],
-            cwd=REPO_ROOT,
-            check=True,
-            stdout=subprocess.DEVNULL,
-        )
-        run_cli_json(
-            cli_bin,
-            [
-                "fot",
-                "build",
-                "--baseline",
-                str(official),
-                "--bundle",
-                str(bundle_full),
-                "--output",
-                str(rs_full),
-            ],
-        )
-        py_full_bytes = py_full.read_bytes()
-        rs_full_bytes = rs_full.read_bytes()
-        assert py_full_bytes == rs_full_bytes, (
-            f"[v2-full] Python 与 Rust 构建产物不一致：py={fot_tool.sha256_hex(py_full_bytes)} "
-            f"rs={fot_tool.sha256_hex(rs_full_bytes)}"
-        )
-        print(
-            f"✓ v2-full 离线补丁构建跨语言逐字节一致：sha256={fot_tool.sha256_hex(rs_full_bytes)[:16]}..."
-        )
+        for profile_id in ("v2-lite", "v2-full", "v2-debug"):
+            profile_toml = profiles_dir / f"{profile_id}.toml"
+            committed_bundle = bundles_dir / f"{profile_id}.json"
+            py_out = tmp_dir / f"py-{profile_id}.fot"
+            rs_out = tmp_dir / f"rs-{profile_id}.fot"
 
-        # 同时校验 --xres-silent-pack 逐字节一致
+            subprocess.run(
+                [
+                    py_exe,
+                    str(build_script),
+                    "--profile",
+                    str(profile_toml),
+                    "--baseline",
+                    str(official),
+                    "--out",
+                    str(py_out),
+                ],
+                cwd=REPO_ROOT,
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+            run_cli_json(
+                cli_bin,
+                [
+                    "fot",
+                    "build",
+                    "--baseline",
+                    str(official),
+                    "--bundle",
+                    str(committed_bundle),
+                    "--output",
+                    str(rs_out),
+                ],
+            )
+            py_bytes = py_out.read_bytes()
+            rs_bytes = rs_out.read_bytes()
+            assert py_bytes == rs_bytes, (
+                f"[{profile_id}] Python 与 Rust 构建产物不一致：py={fot_tool.sha256_hex(py_bytes)} "
+                f"rs={fot_tool.sha256_hex(rs_bytes)}"
+            )
+            rs_built[profile_id] = rs_out
+            print(
+                f"✓ {profile_id} 离线补丁构建跨语言逐字节一致：sha256={fot_tool.sha256_hex(rs_bytes)[:16]}..."
+            )
+
+        # 同时校验 v2-full --xres-silent-pack 逐字节一致
+        profile_toml = profiles_dir / "v2-full.toml"
         py_silent = tmp_dir / "py-v2-full-silent.fot"
         bundle_silent = tmp_dir / "bundle-v2-full-silent.json"
         rs_silent = tmp_dir / "rs-v2-full-silent.fot"
@@ -954,7 +1046,7 @@ def compare_patched_fot_python_vs_rust(cli_bin: Path, official: Path) -> None:
             f"sha256={fot_tool.sha256_hex(rs_silent_bytes)[:16]}..."
         )
 
-        # 若当前 Python 环境具备 unicorn + capstone，直接对 Rust 构建的 v2-full (+ silent) 跑全套 U-01..U-06 + U-RT
+        # 若当前 Python 环境具备 unicorn + capstone，直接对 Rust 构建的 v2-full (+ silent) 与 v2-lite 跑 Unicorn 门禁
         require_unicorn = os.environ.get("MM3A_REQUIRE_UNICORN") == "1"
         has_sim = (
             subprocess.run(
@@ -978,7 +1070,7 @@ def compare_patched_fot_python_vs_rust(cli_bin: Path, official: Path) -> None:
                     "--profile",
                     "v2-full",
                     "--patched-fot",
-                    str(rs_full),
+                    str(rs_built["v2-full"]),
                     "--silent-fot",
                     str(rs_silent),
                 ],
@@ -986,7 +1078,21 @@ def compare_patched_fot_python_vs_rust(cli_bin: Path, official: Path) -> None:
                 check=True,
                 stdout=subprocess.DEVNULL,
             )
-            print("✓ Rust 构建的 v2-full (+ silent) 通过 Unicorn RV32IMC Case U-01..U-06 与 U-RT 1,674 块往返")
+            subprocess.run(
+                [
+                    py_exe,
+                    str(unicorn_script),
+                    "--require-firmware",
+                    "--profile",
+                    "v2-lite",
+                    "--patched-fot",
+                    str(rs_built["v2-lite"]),
+                ],
+                cwd=REPO_ROOT,
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+            print("✓ Rust 构建的 v2-lite 与 v2-full (+ silent) 通过 Unicorn RV32IMC 全套回归与 U-RT 往返")
 
 
 def main() -> int:

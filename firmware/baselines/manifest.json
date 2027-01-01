@@ -155,7 +155,7 @@
       "runtimeVaEndHex": "0x1001A7FF",
       "sizeBytes": 316,
       "region": "xip_text",
-      "purpose": "全三档共享（位于 lock_code_fota 之外，跨 1.2.3/1.2.4/1.2.5 全零、0 引用）：双 ACM8625S 软静音斜坡 (0x0F->15ms->0x0E) 幂等状态机、v2_acm_i2s_reinit_safe 时序翻转、物理键去冗余、用户手动静音跨模保护与 hw_spk_unmute 同步解静音"
+      "purpose": "全三档共享（位于 lock_code_fota 之外，跨 1.2.3/1.2.4/1.2.5 全零、0 引用）：双 ACM8625S 软静音斜坡 (0x0F->15ms->0x0E) 幂等状态机、v2_acm_i2s_reinit_safe 时序翻转、物理键去冗余、用户手动静音跨模保护、hw_spk_unmute 同步解静音，及尾部全三档共享 PEQ Biquad 安全护栏 v2_peq_biquad_safe（42 B，封堵原厂 E-20 0xFF 零除炸音）"
     },
     {
       "id": "C7",
@@ -311,7 +311,7 @@
       "runtimeVaEndHex": "0x1002F6FF",
       "sizeBytes": 216,
       "region": "xip_text",
-      "purpose": "全三档共享（跨 1.2.3/1.2.4/1.2.5 全零、0 引用）：USB/AUX/SPDIF/BT 4 路退出软静音与 3 路切入稳态延时包装、PROMPT_MUTE==1 跳过 mp3_res_play 播放循环及 v2-full+ BLE F23 SET USB 易失 RAM 自动保活"
+      "purpose": "全三档共享（跨 1.2.3/1.2.4/1.2.5 全零、0 引用）：USB/AUX/SPDIF/BT 4 路退出软静音与 3 路切入稳态延时包装、PROMPT_MUTE==1 跳过 mp3_res_play 播放循环，及 v2-full+ 尾部 BLE F23 SET USB 易失 RAM 自动保活与 Page 8 0x800 刷盘 0..7 槽位清洗循环 v2_peq_sanitize_8bands"
     },
     {
       "id": "C16",
@@ -337,7 +337,7 @@
       "runtimeVaEndHex": "0x100301F3",
       "sizeBytes": 348,
       "region": "xip_text",
-      "purpose": "BLE GAIA F5 0x0A05/0x0A06 18 段分页与校验、短帧越界防护与 0x10026918 单位传递安全护栏 v2_peq_biquad_safe"
+      "purpose": "BLE GAIA F5 0x0A05/0x0A06 18 段分页与校验、短帧越界防护与 Page 8 0x800 栈副本安全落盘清洗包装 v2_peq_write_800_safe（E-20 跨轨回滚纵深防御）"
     },
     {
       "id": "C14",
@@ -415,7 +415,7 @@
       "runtimeVaEndHex": "0x10064DFF",
       "sizeBytes": 420,
       "region": "xip_text",
-      "purpose": "统一 v2_apply_mute / v2_apply_vol（绝对/相对步进/原子静音翻转）、LED 律动与 HID 0x09 触发钩子 v2_hid09_trigger_hook"
+      "purpose": "统一 v2_apply_mute / v2_apply_vol（绝对/相对步进/原子静音翻转）、LED 律动、HID 0x09 触发钩子 v2_hid09_trigger_hook 与 0x800 刷盘安全直通段填充助手 v2_peq_fill_flat"
     },
     {
       "id": "C6",
@@ -1141,12 +1141,12 @@
     },
     {
       "id": "peq_18band_biquad_safe",
-      "module": "Module PEQ 18-Band",
+      "module": "Module PEQ Biquad Safe",
       "xcodOffsetHex": "0x026918",
       "runtimeVaHex": "0x10026918",
       "lengthBytes": 4,
       "stockBytesHex": "eff01f86",
-      "purpose": "挂钩 0x10026178 调用点：type_internal>4(Off) 直写 Q5.27 单位传递 [0x08000000,0,0,0,0]"
+      "purpose": "全三档共享安全护栏（C18 v2_peq_biquad_safe）：挂钩 0x10026178 调用点，拦截 type_internal>4(含 0xFF Off)/freq==0/freq>=Fs/2/q<=0，直写 Q5.27 单位传递 [0x08000000,0,0,0,0]（封堵 E-20）"
     },
     {
       "id": "peq_18band_boot_load",
