@@ -139,8 +139,21 @@ test('buildArchPacmanPackage + CLI --verify: 生成兼容 pacman 的 x86_64 与 
       assert.ok(verified.entries.includes('usr/bin/mm3a-cli'));
       assert.ok(verified.entries.includes('usr/lib/udev/rules.d/70-mm3a-studio.rules'));
       assert.ok(verified.entries.includes('usr/lib/systemd/user/mm3a-daemon.service'));
+      assert.ok(verified.entries.includes('usr/share/mm3a-studio/install-source.txt'));
       assert.ok(verified.entries.includes('usr/share/applications/mm3a-studio.desktop'));
       assert.ok(verified.entries.includes('usr/share/icons/hicolor/32x32/apps/mm3a-studio.png'));
+
+      const decompressed = spawnSync('zstd', ['-dc', '--', outPkg], {
+        maxBuffer: 64 * 1024 * 1024,
+      });
+      assert.equal(decompressed.status, 0);
+      const markerRes = spawnSync(
+        'bsdtar',
+        ['-xOf', '-', 'usr/share/mm3a-studio/install-source.txt'],
+        { input: decompressed.stdout, encoding: 'utf8' },
+      );
+      assert.equal(markerRes.status, 0, markerRes.stderr);
+      assert.equal(markerRes.stdout, 'pacman\n');
 
       const cliRes = spawnSync(process.execPath, [SCRIPT_PATH, '--verify', outPkg], {
         encoding: 'utf8',
@@ -208,4 +221,9 @@ test('packaging/linux/PKGBUILD 显式使用 _tagver、desktop 入口与 hicolor 
   assert.match(pkgbuild, /icons\/hicolor\/32x32\/apps\/mm3a-studio\.png/);
   assert.match(pkgbuild, /icons\/hicolor\/128x128\/apps\/mm3a-studio\.png/);
   assert.match(pkgbuild, /icons\/hicolor\/256x256\/apps\/mm3a-studio\.png/);
+  assert.match(
+    pkgbuild,
+    /printf 'pacman\\n' > "\$\{pkgdir\}\/usr\/share\/mm3a-studio\/install-source\.txt"/,
+  );
+  assert.match(pkgbuild, /chmod 644 "\$\{pkgdir\}\/usr\/share\/mm3a-studio\/install-source\.txt"/);
 });

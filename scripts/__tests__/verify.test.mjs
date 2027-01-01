@@ -7,6 +7,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   readlinkSync,
   realpathSync,
   rmSync,
@@ -232,4 +233,25 @@ test('findFirmwarePythonFiles: 递归扫描子目录并排除 __pycache__', () =
   } finally {
     rmSync(tmpRoot, { recursive: true, force: true });
   }
+});
+
+test('worktree-setup.sh: COMMON_DIR 识别 POSIX 与 Windows Git Bash 盘符绝对路径，不误拼相对前缀', () => {
+  const scriptText = readFileSync(SETUP_SCRIPT, 'utf8');
+  const caseMatch = scriptText.match(/case "\$COMMON_DIR" in[\s\S]*?esac/);
+  assert.ok(caseMatch, '未在 scripts/worktree-setup.sh 中找到 case "$COMMON_DIR" 归一化块');
+
+  const snippet = `${caseMatch[0]}\nprintf '%s' "$COMMON_DIR"`;
+  const resolveCommonDir = (currentRoot, commonDir) => {
+    const res = spawnSync('bash', ['-c', snippet], {
+      encoding: 'utf8',
+      env: { ...process.env, CURRENT_ROOT: currentRoot, COMMON_DIR: commonDir },
+    });
+    assert.equal(res.status, 0, res.stderr || res.stdout);
+    return res.stdout;
+  };
+
+  assert.equal(resolveCommonDir('/tmp/child', '/tmp/main/.git'), '/tmp/main/.git');
+  assert.equal(resolveCommonDir('/c/work/child', 'C:/work/main/.git'), 'C:/work/main/.git');
+  assert.equal(resolveCommonDir('/c/work/child', 'D:\\work\\main\\.git'), 'D:\\work\\main\\.git');
+  assert.equal(resolveCommonDir('/tmp/child', '../main/.git'), '/tmp/child/../main/.git');
 });

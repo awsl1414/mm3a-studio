@@ -55,6 +55,10 @@ package() {
   install -Dm644 "packaging/linux/70-mm3a-studio.rules" "${pkgdir}/usr/lib/udev/rules.d/70-mm3a-studio.rules"
   install -Dm644 "packaging/linux/mm3a-daemon.service" "${pkgdir}/usr/lib/systemd/user/mm3a-daemon.service"
 
+  install -dm755 "${pkgdir}/usr/share/mm3a-studio"
+  printf 'pacman\n' > "${pkgdir}/usr/share/mm3a-studio/install-source.txt"
+  chmod 644 "${pkgdir}/usr/share/mm3a-studio/install-source.txt"
+
   if [[ -f "LICENSE" ]]; then
     install -Dm644 "LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
   fi

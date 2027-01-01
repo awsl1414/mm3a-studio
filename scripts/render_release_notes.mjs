@@ -175,9 +175,13 @@ export function renderReleaseNotes({
       : '暂未提供';
 
   const updaterReady = existsSync(path.join(assetsDir, 'latest.json'));
+  const hasGpgAsc = existsSync(path.join(assetsDir, 'SHA256SUMS.txt.asc'));
   const updaterStatus = updaterReady
-    ? '已签发 `latest.json`（支持桌面端应用内自动验签自升级）'
+    ? '已签发 `latest.json`（仅直接安装包支持应用内自动验签自升级）'
     : '未配置签名密钥（桌面端应用内将自动引导前往本页手动下载）';
+  const gpgStatus = hasGpgAsc
+    ? '已签发 `SHA256SUMS.txt.asc`（GPG 分离签名）'
+    : '可选（未配置 `GPG_PRIVATE_KEY` 时跳过，可依赖 Sigstore 构建证明与 `SHA256SUMS.txt`）';
   const iosStatus = hasIosSigned
     ? '正式签名 IPA（`xcodebuild archive` + `-exportArchive`）'
     : hasIosUnsigned
@@ -189,7 +193,7 @@ export function renderReleaseNotes({
 
   const macHomebrewNote = isPrerelease
     ? 'Homebrew：仅正式版自动同步，预览版请直接下载上方 DMG'
-    : 'Homebrew：`brew tap awsl1414/tap && brew trust awsl1414/tap && brew install --cask mm3a-studio`';
+    : 'Homebrew（由 Homebrew 更新）：`brew tap awsl1414/tap && brew trust awsl1414/tap && brew install --cask mm3a-studio`';
 
   const previewBanner = isPrerelease
     ? [
@@ -207,10 +211,10 @@ export function renderReleaseNotes({
     '',
     '| 平台 | 架构 / 发行版 | 推荐与直链 |',
     '| --- | --- | --- |',
-    `| **macOS** | Apple Silicon（M 系列芯片） | **推荐**：${linkOrDash(files.macDmg, files.macDmg)}<br>${macHomebrewNote} |`,
+    `| **macOS** | Apple Silicon（M 系列芯片） | **推荐（支持应用内自升级）**：${linkOrDash(files.macDmg, files.macDmg)}<br>${macHomebrewNote} |`,
     `| **Windows** | x64（64 位） | **推荐（支持应用内自升级）**：${linkOrDash(files.winExe, files.winExe)}<br>企业静默部署：${linkOrDash(files.winMsi, files.winMsi)} |`,
-    `| **Linux** | **x86_64（常用 PC）** | **通用便携版（推荐，支持自升级）**：${linkOrDash(files.linuxX64AppImage, files.linuxX64AppImage)}<br>Debian / Ubuntu：${linkOrDash(files.linuxX64Deb, files.linuxX64Deb)}<br>Arch Linux / Manjaro：${linkOrDash(files.linuxX64Pacman, files.linuxX64Pacman)}<br>Fedora / openSUSE：${linkOrDash(files.linuxX64Rpm, files.linuxX64Rpm)} |`,
-    `| **Linux** | **ARM64（树莓派 / ARM 笔记本 / Arch ARM）** | **通用便携版（推荐，支持自升级）**：${linkOrDash(files.linuxArmAppImage, files.linuxArmAppImage)}<br>Debian / Ubuntu：${linkOrDash(files.linuxArmDeb, files.linuxArmDeb)}<br>Arch Linux ARM：${linkOrDash(files.linuxArmPacman, files.linuxArmPacman)}<br>Fedora / RHEL：${linkOrDash(files.linuxArmRpm, files.linuxArmRpm)} |`,
+    `| **Linux** | **x86_64（常用 PC）** | **通用便携版（推荐，支持应用内自升级）**：${linkOrDash(files.linuxX64AppImage, files.linuxX64AppImage)}<br>Debian / Ubuntu（由 APT/包管理器更新）：${linkOrDash(files.linuxX64Deb, files.linuxX64Deb)}<br>Arch Linux / Manjaro（由 Pacman/AUR 更新）：${linkOrDash(files.linuxX64Pacman, files.linuxX64Pacman)}<br>Fedora / openSUSE（由 DNF/Zypper 更新）：${linkOrDash(files.linuxX64Rpm, files.linuxX64Rpm)} |`,
+    `| **Linux** | **ARM64（树莓派 / ARM 笔记本 / Arch ARM）** | **通用便携版（推荐，支持应用内自升级）**：${linkOrDash(files.linuxArmAppImage, files.linuxArmAppImage)}<br>Debian / Ubuntu（由 APT/包管理器更新）：${linkOrDash(files.linuxArmDeb, files.linuxArmDeb)}<br>Arch Linux ARM（由 Pacman/AUR 更新）：${linkOrDash(files.linuxArmPacman, files.linuxArmPacman)}<br>Fedora / RHEL（由 DNF/RPM 更新）：${linkOrDash(files.linuxArmRpm, files.linuxArmRpm)} |`,
     `| **Android** | ARM64（\`arm64-v8a\`） | **推荐**：${linkOrDash(files.androidApk, files.androidApk)} |`,
     `| **iOS** | ARM64 | ${iosDownload} |`,
     `| **命令行工具** | \`mm3a-cli\` + \`mm3a-daemon\` | macOS ARM64：${linkOrDash(files.macCli, files.macCli)}<br>Windows x64：${linkOrDash(files.winCli, files.winCli)}<br>Linux x86_64：${linkOrDash(files.linuxX64Cli, files.linuxX64Cli)}<br>Linux ARM64：${linkOrDash(files.linuxArmCli, files.linuxArmCli)} |`,
@@ -221,16 +225,21 @@ export function renderReleaseNotes({
     ? `## 更新内容\n\n${collapseDetails ? formatChangelogBlock(bodyText) : bodyText}`
     : '';
 
+  const aurPkgNote = isPrerelease ? '预览版 `mm3a-studio-pre-bin`' : '正式版 `mm3a-studio-bin`';
+
   const installDetails = [
     '<details>',
-    '<summary>安装说明（macOS / Windows / Linux / Android / iOS）</summary>',
+    '<summary>安装与升级说明（macOS / Windows / Linux / Android / iOS）</summary>',
     '',
+    '- **升级方式区分**：',
+    '  - **直接安装包（支持应用内验签自升级）**：macOS `.dmg`、Windows `-setup.exe`、Linux `.AppImage`；',
+    `  - **包管理器安装（由对应包管理器统一更新）**：Homebrew Cask、Arch Linux Pacman / AUR（${aurPkgNote}）、Debian / Ubuntu \`.deb\` 与 Fedora / RHEL \`.rpm\`。`,
     `- **macOS（\`${files.macDmg}\`）**：若为未公证构建首次打开遇到系统提示，可执行 \`xattr -cr "/Applications/MM3A Studio.app"\` 后启动。`,
     `- **Windows（\`${files.winExe}\` / \`${files.winMsi}\`）**：若未配置代码签名证书，SmartScreen 可能提示未知发布者，可先参考下方验签信息核验后再点击「更多信息 → 仍要运行」。`,
     '- **Linux（`.AppImage` / `.deb` / `.pkg.tar.zst` / `.rpm`）**：',
     '  - **Arch Linux / Manjaro / Arch Linux ARM**：使用 `sudo pacman -U MM3A-Studio-<tag>-<arch>.pkg.tar.zst` 安装（自动安装 udev 规则与 `mm3a-daemon` systemd 用户单元）；如需启用后台守护进程可执行 `systemctl --user enable --now mm3a-daemon.service`。',
-    '  - **Debian / Ubuntu / Fedora**：安装 `.deb` 或 `.rpm` 后自动配置免 Root USB 访问权限；',
-    '  - **便携版 `.AppImage`**：赋予可执行权限后直接运行，如需 USB 直连可运行 `packaging/linux/install-udev.sh` 完成授权。',
+    '  - **Debian / Ubuntu / Fedora**：安装 `.deb` 或 `.rpm` 后自动配置免 Root USB 访问权限，后续请通过对应包管理器升级；',
+    '  - **便携版 `.AppImage`**：赋予可执行权限后直接运行并支持应用内验签自升级，如需 USB 直连可运行 `packaging/linux/install-udev.sh` 完成授权。',
     `- **Android（\`${files.androidApk}\`）**：正式发布签名包，适配最新 Android 机型，支持蓝牙与 USB-C OTG 双通道连接。`,
     `- **iOS（\`${iosAsset}\`）**：纯蓝牙无线直连（无需 MFi 认证）；未签名包支持 AltStore / SideStore / Sideloadly / Xcode Personal Team 侧载。`,
     '',
@@ -243,9 +252,12 @@ export function renderReleaseNotes({
     '',
     '#### 签名、自升级与构建证明状态',
     '',
+    '> 预览版（`vX.Y.Z-rc.N`）与正式版（`vX.Y.Z`）共享完全一致的签名、校验清单与构建证明矩阵。',
+    '',
     '| 平台 / 产物 | 分发包 | 签名与防篡改状态 |',
     '| --- | --- | --- |',
     '| **全端构建证明** | 全部发行包 + `latest.json` + `SHA256SUMS.txt` | **已签发 GitHub Sigstore / SLSA Build Provenance** |',
+    `| **校验清单 GPG 签名** | \`SHA256SUMS.txt.asc\` | ${gpgStatus} |`,
     `| **桌面应用自升级** | \`latest.json\` + \`.app.tar.gz.sig\` / \`-setup.exe.sig\` / \`.AppImage.sig\`（x86_64 & ARM64） | ${updaterStatus} |`,
     `| **Android** | \`${files.androidApk}\` | 正式发布签名安装包 |`,
     `| **macOS** | \`${files.macDmg}\` / \`${files.macCli}\` | 条件自动签名（已配 Developer ID 时自动签名/公证；未配证书时为 Ad-hoc） |`,
@@ -264,6 +276,7 @@ export function renderReleaseNotes({
     '同时可校验 `SHA256SUMS.txt`：',
     '- macOS：`shasum -a 256 -c SHA256SUMS.txt --ignore-missing`',
     '- Linux：`sha256sum -c --ignore-missing SHA256SUMS.txt`',
+    ...(hasGpgAsc ? ['- GPG 验签：`gpg --verify SHA256SUMS.txt.asc SHA256SUMS.txt`'] : []),
     '',
     `详细验签与证书接入指南见 [\`docs/RELEASE_SIGNING.md\`](https://github.com/${cleanRepo}/blob/${cleanTag}/docs/RELEASE_SIGNING.md)。`,
     '',

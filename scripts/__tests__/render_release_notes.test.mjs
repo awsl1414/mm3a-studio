@@ -105,9 +105,16 @@ test('renderReleaseNotes: 全量产物下输出 clash-verge-rev 风格推荐下�
     assert.match(md, /xattr -cr/);
     assert.match(md, /install-udev\.sh/);
     assert.match(md, /<details>\n<summary>展开本版完整更新日志<\/summary>/);
-    assert.match(md, /<summary>安装说明（macOS \/ Windows \/ Linux \/ Android \/ iOS）<\/summary>/);
+    assert.match(
+      md,
+      /<summary>安装与升级说明（macOS \/ Windows \/ Linux \/ Android \/ iOS）<\/summary>/,
+    );
+    assert.match(md, /直接安装包（支持应用内验签自升级）/);
+    assert.match(md, /包管理器安装（由对应包管理器统一更新）/);
+    assert.match(md, /预览版（`vX\.Y\.Z-rc\.N`）与正式版（`vX\.Y\.Z`）共享完全一致的签名/);
     assert.match(md, /<summary>开发者验签与构建证明（Sigstore \+ SHA256SUMS\.txt）<\/summary>/);
     assert.match(md, /gh attestation verify <downloaded-file> -R awsl1414\/mm3a-studio/);
+    assert.doesNotMatch(md, /SHA256SUMS\.txt\.asc`（GPG 分离签名）/);
     assert.doesNotMatch(md, /暂未提供/);
     assert.doesNotMatch(md, /W119A/);
   });
@@ -205,6 +212,7 @@ test('renderReleaseNotes: stable vs prerelease 双通道渲染与非法/冲突�
     const preTag = 'v1.1.0-rc.1';
     touch(assetsDir, `MM3A-Studio-${preTag}-aarch64.dmg`);
     touch(assetsDir, 'latest.json');
+    touch(assetsDir, 'SHA256SUMS.txt.asc');
 
     const preMd = renderReleaseNotes({
       tag: preTag,
@@ -222,6 +230,8 @@ test('renderReleaseNotes: stable vs prerelease 双通道渲染与非法/冲突�
     assert.match(preMd, /mm3a-studio-pre-bin/);
     assert.match(preMd, /mm3a-studio-bin/);
     assert.match(preMd, /Homebrew：仅正式版自动同步/);
+    assert.match(preMd, /已签发 `SHA256SUMS\.txt\.asc`/);
+    assert.match(preMd, /gpg --verify SHA256SUMS\.txt\.asc SHA256SUMS\.txt/);
 
     const stableMd = renderReleaseNotes({
       tag: 'v1.1.0',

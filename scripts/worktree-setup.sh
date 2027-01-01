@@ -29,7 +29,7 @@ cd "$CURRENT_ROOT"
 
 COMMON_DIR="$(git rev-parse --git-common-dir)"
 case "$COMMON_DIR" in
-  /*) ;;
+  /* | [A-Za-z]:/* | [A-Za-z]:\\*) ;;
   *) COMMON_DIR="$CURRENT_ROOT/$COMMON_DIR" ;;
 esac
 COMMON_DIR_ABS="$(cd "$COMMON_DIR" && pwd -P)"

@@ -1201,19 +1201,32 @@ jobs:
           TAG: ${{ needs.prepare.outputs.tag }}
           VERSION: ${{ needs.prepare.outputs.version }}
           REPO: ${{ github.repository }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: |
           set -euo pipefail
           node scripts/render_release_notes.mjs \
             --tag "${TAG}" \
             --repo "${REPO}" \
             --updater-notes-out updater-notes.txt
-          node scripts/generate_updater_manifest.mjs \
-            --version "${VERSION}" \
-            --tag "${TAG}" \
-            --assets-dir release-assets \
-            --repo "${REPO}" \
-            --notes-file updater-notes.txt \
-            --allow-empty
+          if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+            echo "TAURI_SIGNING_PRIVATE_KEY configured; requiring all four desktop updater signatures."
+            node scripts/generate_updater_manifest.mjs \
+              --version "${VERSION}" \
+              --tag "${TAG}" \
+              --assets-dir release-assets \
+              --repo "${REPO}" \
+              --notes-file updater-notes.txt \
+              --require-all-platforms
+          else
+            echo "TAURI_SIGNING_PRIVATE_KEY not configured; allowing empty updater manifest."
+            node scripts/generate_updater_manifest.mjs \
+              --version "${VERSION}" \
+              --tag "${TAG}" \
+              --assets-dir release-assets \
+              --repo "${REPO}" \
+              --notes-file updater-notes.txt \
+              --allow-empty
+          fi
 
       - name: Generate SHA256SUMS.txt
         run: |
@@ -1224,6 +1237,38 @@ jobs:
             LC_ALL=C sha256sum -- * | sort -k2 > SHA256SUMS.txt
           )
           cat release-assets/SHA256SUMS.txt
+
+      - name: Sign SHA256SUMS.txt with GPG (optional)
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GPG_PRIVATE_KEY:-}" ]; then
+            echo "GPG_PRIVATE_KEY not configured; skipping optional SHA256SUMS.txt.asc signature."
+            exit 0
+          fi
+          GPG_TMP="$(mktemp -d)"
+          trap 'rm -rf "${GPG_TMP}"' EXIT
+          chmod 700 "${GPG_TMP}"
+          export GNUPGHOME="${GPG_TMP}"
+          printf '%s' "${GPG_PRIVATE_KEY}" | gpg --batch --import
+          GPG_KEY_FPR="$(gpg --list-secret-keys --with-colons | awk -F: '$1 == "fpr" && !found {print $10; found=1}')"
+          if [ -z "${GPG_KEY_FPR}" ]; then
+            echo "Imported GPG_PRIVATE_KEY contains no secret key fingerprint" >&2
+            exit 1
+          fi
+          GPG_PASS_OPTS=()
+          if [ -n "${GPG_PASSPHRASE:-}" ]; then
+            printf '%s' "${GPG_PASSPHRASE}" > "${GPG_TMP}/passphrase"
+            chmod 600 "${GPG_TMP}/passphrase"
+            GPG_PASS_OPTS=(--passphrase-file "${GPG_TMP}/passphrase")
+          fi
+          gpg --batch --yes --pinentry-mode loopback "${GPG_PASS_OPTS[@]}" \
+            --local-user "${GPG_KEY_FPR}" --armor --detach-sign \
+            --output release-assets/SHA256SUMS.txt.asc release-assets/SHA256SUMS.txt
+          gpg --batch --verify release-assets/SHA256SUMS.txt.asc release-assets/SHA256SUMS.txt
+          ls -lh release-assets/SHA256SUMS.txt.asc
 
       - name: Attest build provenance for all release assets
         uses: actions/attest-build-provenance@v4

@@ -49,6 +49,15 @@ const SUPPORTED_ARCHES = new Set(['x86_64', 'aarch64']);
 export const STABLE_VERSION_RE = /^[0-9]+\.[0-9]+\.[0-9]+$/;
 export const RC_VERSION_RE = /^[0-9]+\.[0-9]+\.[0-9]+-rc\.[1-9][0-9]*$/;
 const REQUIRED_METADATA_ORDER = ['.PKGINFO', '.MTREE', '.INSTALL'];
+const REQUIRED_PAYLOAD_FILES = [
+  'usr/bin/mm3a-studio',
+  'usr/bin/mm3a-daemon',
+  'usr/bin/mm3a-cli',
+  'usr/lib/udev/rules.d/70-mm3a-studio.rules',
+  'usr/lib/systemd/user/mm3a-daemon.service',
+  'usr/share/mm3a-studio/install-source.txt',
+];
+const INSTALL_SOURCE_REL = 'usr/share/mm3a-studio/install-source.txt';
 const REQUIRED_PKGINFO_KEYS = [
   'pkgname',
   'pkgbase',
@@ -320,17 +329,16 @@ export function verifyPacmanPackage(pkgPath) {
   }
 
   const entrySet = new Set(entries);
-  const requiredPayload = [
-    'usr/bin/mm3a-studio',
-    'usr/bin/mm3a-daemon',
-    'usr/bin/mm3a-cli',
-    'usr/lib/udev/rules.d/70-mm3a-studio.rules',
-    'usr/lib/systemd/user/mm3a-daemon.service',
-  ];
-  for (const rel of requiredPayload) {
+  for (const rel of REQUIRED_PAYLOAD_FILES) {
     if (!entrySet.has(rel)) {
       throw new Error(`Missing required payload file "${rel}" in ${pkgPath}`);
     }
+  }
+  const installSourceText = pipeDecompressZstdToBsdtar(pkgPath, ['-xOf', '-', INSTALL_SOURCE_REL]);
+  if (installSourceText !== 'pacman\n') {
+    throw new Error(
+      `Invalid ${INSTALL_SOURCE_REL} content in ${pkgPath}: expected "pacman\\n", got ${JSON.stringify(installSourceText)}`,
+    );
   }
 
   const hasDesktop = entries.some(
@@ -526,14 +534,13 @@ export function buildArchPacmanPackage({
       );
     }
 
+    const installSourcePath = path.join(pkgRoot, INSTALL_SOURCE_REL);
+    mkdirSync(path.dirname(installSourcePath), { recursive: true });
+    writeFileSync(installSourcePath, 'pacman\n', { encoding: 'utf8', mode: 0o644 });
+    chmodSync(installSourcePath, 0o644);
+
     // 检查必需负载文件是否已就绪
-    for (const rel of [
-      'usr/bin/mm3a-studio',
-      'usr/bin/mm3a-daemon',
-      'usr/bin/mm3a-cli',
-      'usr/lib/udev/rules.d/70-mm3a-studio.rules',
-      'usr/lib/systemd/user/mm3a-daemon.service',
-    ]) {
+    for (const rel of REQUIRED_PAYLOAD_FILES) {
       const abs = path.join(pkgRoot, rel);
       if (!existsSync(abs)) {
         throw new Error(`Missing required staged file "${rel}" before packing`);
