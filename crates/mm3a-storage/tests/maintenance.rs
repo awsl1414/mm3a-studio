@@ -365,3 +365,51 @@ fn maintenance_never_touches_config_dir_or_secret_files_and_checkpoints_wal() {
     assert!(!report_json.contains("sk-never-touch-me"));
     assert!(!report_json.contains("tok-never-touch-me"));
 }
+
+#[test]
+fn stale_atomic_temp_fot_files_are_cleaned_while_active_and_valid_fots_stay() {
+    let ws = TempWorkspace::new("stale-fot-tmp");
+    let paths = ws.paths();
+    let (engine, _) =
+        StorageEngine::open_with_maintenance(paths.clone(), "0.2.0").expect("open engine");
+
+    let official_dir = paths.data_dir.join("firmware").join("official");
+    let patched_dir = paths.data_dir.join("firmware").join("patched");
+    fs::create_dir_all(&official_dir).expect("create official dir");
+    fs::create_dir_all(&patched_dir).expect("create patched dir");
+
+    let stale_time = SystemTime::now()
+        .checked_sub(Duration::from_mins(10))
+        .expect("compute 10 min ago");
+    let fresh_time = SystemTime::now()
+        .checked_sub(Duration::from_secs(15))
+        .expect("compute 15 sec ago");
+
+    let stale_official_tmp = official_dir.join("MM3A-1.2.5.fot.tmp.12345.0");
+    let active_official_tmp = official_dir.join("MM3A-1.2.5.fot.tmp.12345.1");
+    let valid_official = official_dir.join("MM3A-1.2.5.fot");
+    let stale_patched_tmp = patched_dir.join("MM3A-1.2.5-v2-full.fot.tmp.23456.2");
+    let stale_offline_tmp = paths.offline_builds_dir().join("build.fot.tmp.34567.3");
+
+    for (path, bytes, mtime) in [
+        (&stale_official_tmp, 1_024_usize, stale_time),
+        (&active_official_tmp, 2_048_usize, fresh_time),
+        (&valid_official, 4_096_usize, stale_time),
+        (&stale_patched_tmp, 1_536_usize, stale_time),
+        (&stale_offline_tmp, 512_usize, stale_time),
+    ] {
+        fs::write(path, vec![0x5A_u8; bytes]).expect("write test artifact");
+        set_file_mtime(path, mtime);
+    }
+
+    let report = engine
+        .run_maintenance_now("0.2.0", false)
+        .expect("run regular maintenance");
+    assert!(!stale_official_tmp.exists(), "过期 official .tmp.<pid>.<seq> 应被回收");
+    assert!(!stale_patched_tmp.exists(), "过期 patched .tmp.<pid>.<seq> 应被回收");
+    assert!(!stale_offline_tmp.exists(), "过期 offline-builds .tmp.<pid>.<seq> 应被回收");
+    assert!(active_official_tmp.exists(), "活跃在途 .tmp.<pid>.<seq> 必须保留");
+    assert!(valid_official.exists(), "正式缓存 MM3A-1.2.5.fot 必须保留");
+    assert_eq!(report.stale_cache_files_removed, 3);
+    assert!(report.bytes_freed >= 1_024 + 1_536 + 512);
+}

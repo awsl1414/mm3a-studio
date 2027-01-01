@@ -772,4 +772,73 @@ describe('FirmwareView 3 步向导门控与自动连接预检', () => {
     expect(host.querySelector('[data-testid="firmware-ota-completed-banner"]')).not.toBeNull();
     expect(host.textContent).toContain('1674 / 1674');
   });
+
+  it('已缓存 1.2.5 且选中原厂 1.2.5 时仍保留检查官方更新入口，下载 1.2.6 后全链路展示准确版本', async () => {
+    vi.spyOn(transport, 'getOfficialFirmwareCacheStatus').mockResolvedValueOnce({
+      hasCachedBaseline: true,
+      baselineVersion: '1.2.5',
+      cachedBaselinePath: '/mock/firmware/official/MM3A-1.2.5.fot',
+      cachedBaselineSizeBytes: FOT_CONSTANTS.EXPECTED_SIZE,
+      cachedBaselineSha256: 'abc',
+      latestOfficialVersion: '1.2.5',
+      latestOfficialDesc: null,
+      hasNewerOfficialVersion: false,
+    });
+    const prepareSpy = vi
+      .spyOn(transport, 'prepareOfficialFirmware')
+      .mockResolvedValueOnce({
+        inspect: {
+          path: '/mock/firmware/official/MM3A-1.2.6.fot',
+          fileName: 'MM3A-1.2.6.fot',
+          sizeBytes: FOT_CONSTANTS.EXPECTED_SIZE,
+          magicValid: true,
+          bootTag: FOT_CONSTANTS.BOOT_TAG,
+          romProductId: '0xC6A3A868',
+          crcValid: true,
+          sha256: 'sha-126',
+          detectedProfile: 'unknown',
+          xresSilentPack: false,
+          valid: true,
+          rejectionReason: null,
+        },
+        fromCache: false,
+        baselinePath: '/mock/firmware/official/MM3A-1.2.6.fot',
+        baselineVersion: '1.2.6',
+        latestOfficialVersion: '1.2.6',
+        latestOfficialDesc: 'Official 1.2.6',
+        hasNewerOfficialVersion: true,
+      });
+    vi.spyOn(transport, 'runOtaPreflight').mockResolvedValueOnce(makeReadyPreflight());
+
+    instance = mount(FirmwareView, { target: host });
+    await flushAsyncTicks();
+    otaStore.selectRollbackStock125();
+    flushSync();
+
+    const checkBtn = host.querySelector<HTMLButtonElement>(
+      '[data-testid="firmware-auto-redownload-btn"]',
+    );
+    expect(checkBtn).not.toBeNull();
+    expect(checkBtn?.textContent?.trim()).toBe('检查官方更新');
+
+    // 点击「检查官方更新」应触发 forceRedownload: true 联网重新探测
+    checkBtn?.click();
+    await flushAsyncTicks();
+    expect(prepareSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ targetProfile: 'stock-1.2.5', forceRedownload: true }),
+    );
+
+    // 进入 Step 2 -> Step 3 验证摘要条、04 安全清单与开始刷机按钮均显示「原厂 1.2.6」而非 unknown/1.2.5
+    getStepPill(2)?.click();
+    await flushAsyncTicks();
+    getStepPill(3)?.click();
+    flushSync();
+
+    expect(host.textContent).toContain('原厂 1.2.6');
+    expect(host.textContent).not.toContain('已校验 · unknown');
+    expect(host.querySelector('[data-testid="firmware-safety-step-3"]')?.textContent).toContain(
+      '已从官方源下载官方 1.2.6 固件并通过完整性校验',
+    );
+    expect(host.textContent).toContain('开始无线升级（原厂 1.2.6）');
+  });
 });

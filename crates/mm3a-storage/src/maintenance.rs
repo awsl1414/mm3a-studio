@@ -329,35 +329,55 @@ fn hook_cleanup_interrupted_blob_temp_files(engine: &StorageEngine) -> StorageRe
     Ok(freed)
 }
 
-fn hook_cleanup_offline_build_temp_files(engine: &StorageEngine) -> StorageResult<u64> {
-    let Some(paths) = engine.paths() else {
-        return Ok(0);
-    };
-    let offline_dir = paths.offline_builds_dir();
-    if !offline_dir.is_dir() {
-        return Ok(0);
-    }
+fn firmware_temp_scan_dirs(paths: &StoragePaths) -> [PathBuf; 3] {
+    [
+        paths.offline_builds_dir(),
+        paths.data_dir.join("firmware").join("official"),
+        paths.data_dir.join("firmware").join("patched"),
+    ]
+}
 
+fn is_temp_artifact_name(name: &str) -> bool {
+    name.contains(".tmp.") || has_extension_ci(name, "tmp") || has_extension_ci(name, "part")
+}
+
+fn cleanup_stale_temp_artifacts_in_dir(dir: &Path, max_age: Duration) -> StorageResult<(usize, u64)> {
+    if !dir.is_dir() {
+        return Ok((0, 0));
+    }
+    let mut removed = 0_usize;
     let mut freed = 0_u64;
-    for entry in fs::read_dir(&offline_dir)
-        .map_err(|err| StorageError::io("scan offline_builds_dir for temp files", err))?
-    {
-        let entry = entry.map_err(|err| StorageError::io("read offline_builds_dir entry", err))?;
+    for entry in fs::read_dir(dir).map_err(|err| StorageError::io("scan dir for temp files", err))? {
+        let entry = entry.map_err(|err| StorageError::io("read dir temp entry", err))?;
         let file_name = entry.file_name();
         let Some(name) = file_name.to_str() else {
             continue;
         };
-        if !has_extension_ci(name, "tmp") && !has_extension_ci(name, "part") {
+        if !is_temp_artifact_name(name) {
             continue;
         }
         if let Ok(meta) = entry.metadata()
             && meta.is_file()
+            && is_older_than(&meta, max_age)
             && remove_file_ignoring_not_found(&entry.path())?
         {
+            removed = removed.saturating_add(1);
             freed = freed.saturating_add(meta.len());
         }
     }
+    Ok((removed, freed))
+}
 
+fn hook_cleanup_offline_build_temp_files(engine: &StorageEngine) -> StorageResult<u64> {
+    let Some(paths) = engine.paths() else {
+        return Ok(0);
+    };
+    let max_age = Duration::from_secs(STALE_TEMP_BLOB_AGE_SECS);
+    let mut freed = 0_u64;
+    for dir in firmware_temp_scan_dirs(paths) {
+        let (_, dir_freed) = cleanup_stale_temp_artifacts_in_dir(&dir, max_age)?;
+        freed = freed.saturating_add(dir_freed);
+    }
     Ok(freed)
 }
 
@@ -421,14 +441,30 @@ fn cleanup_stale_cache_files(
     };
 
     let max_age = Duration::from_secs(STALE_CACHE_MAX_AGE_SECS);
+    let temp_max_age = Duration::from_secs(STALE_TEMP_BLOB_AGE_SECS);
     let mut removed = 0_usize;
     let mut freed = 0_u64;
 
     let offline_dir = paths.offline_builds_dir();
     if offline_dir.is_dir() {
+        let (temp_count, temp_bytes) =
+            cleanup_stale_temp_artifacts_in_dir(&offline_dir, temp_max_age)?;
+        removed = removed.saturating_add(temp_count);
+        freed = freed.saturating_add(temp_bytes);
         let (count, bytes) = cleanup_directory_files(&offline_dir, aggressive, max_age, false)?;
         removed = removed.saturating_add(count);
         freed = freed.saturating_add(bytes);
+    }
+
+    // 仅回收 data_dir/firmware/{official,patched} 下的过期崩溃临时文件，绝不删正式校验通过的 .fot 基线或补丁。
+    for fw_subdir in [
+        paths.data_dir.join("firmware").join("official"),
+        paths.data_dir.join("firmware").join("patched"),
+    ] {
+        let (temp_count, temp_bytes) =
+            cleanup_stale_temp_artifacts_in_dir(&fw_subdir, temp_max_age)?;
+        removed = removed.saturating_add(temp_count);
+        freed = freed.saturating_add(temp_bytes);
     }
 
     if paths.cache_dir.is_dir() {

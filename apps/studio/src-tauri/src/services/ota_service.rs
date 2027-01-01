@@ -398,7 +398,8 @@ impl StudioState {
         fot_bytes: Vec<u8>,
         on_snapshot_updated: Option<SnapshotNotifier>,
     ) -> Result<(Option<StudioSnapshotDto>, OtaStatusDto), CommandError> {
-        if self.native_discovery_enabled() && !self.ota_in_progress.load(std::sync::atomic::Ordering::Acquire) {
+        // 调用方已持有唯一 ota_guard，直接做一次不阻塞扫描的快速原生链路刷新以感知刚拔除的 USB-C 或新连 BLE。
+        if self.native_discovery_enabled() {
             let _guard = self.discovery_lock.lock().await;
             #[cfg(all(desktop, not(test)))]
             {

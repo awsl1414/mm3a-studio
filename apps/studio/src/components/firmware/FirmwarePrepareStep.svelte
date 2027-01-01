@@ -14,7 +14,7 @@ import {
 import { onMount } from 'svelte';
 import { FOT_CONSTANTS } from '../../lib/constants';
 import { formatCommandError } from '../../lib/i18n';
-import { formatFotPrecheckError } from '../../lib/i18n/ota-formatter';
+import { formatFotPrecheckError, formatOtaDetectedProfileLabel } from '../../lib/i18n/ota-formatter';
 import { deviceStore, otaStore } from '../../lib/stores';
 import {
   isFirmwareVersionGreater,
@@ -296,7 +296,7 @@ function switchToImportMode(): void {
         {/if}
 
         <div class="flex flex-wrap items-center gap-2">
-          {#if hasCachedBaseline && !isStockTarget}
+          {#if hasCachedBaseline}
             <button
               type="button"
               data-testid="firmware-auto-redownload-btn"
@@ -307,7 +307,11 @@ function switchToImportMode(): void {
               }`}
             >
               <RefreshCw class="h-3.5 w-3.5 text-accent-cyan" />
-              <span>{m.firmware.autoFetch.actionRedownload}</span>
+              <span>
+                {isStockTarget
+                  ? m.firmware.autoFetch.actionCheckUpdates
+                  : m.firmware.autoFetch.actionRedownload}
+              </span>
             </button>
           {/if}
 
@@ -394,7 +398,12 @@ function switchToImportMode(): void {
             {#if otaStore.inspectedPatch}
               <p class="font-mono text-[11px] text-accent-cyan tabular-nums">
                 {m.firmware.builder.verifiedMeta(
-                  otaStore.inspectedPatch.detectedProfile,
+                  formatOtaDetectedProfileLabel(
+                    otaStore.inspectedPatch.detectedProfile,
+                    otaStore.selectedTarget,
+                    otaStore.preparedBaselineVersion,
+                    m,
+                  ),
                   viewI18n.formatNumber(otaStore.inspectedPatch.sizeBytes),
                   otaStore.inspectedPatch.romProductId,
                   otaStore.inspectedPatch.bootTag,

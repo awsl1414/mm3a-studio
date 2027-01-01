@@ -138,7 +138,7 @@ async fn daemon_disconnect_falls_back_fail_closed_and_syncs_eq_peq_and_events() 
         tmp_dir.join("out"),
     ));
     let _ = state
-        .set_visual_preferences(VisualPreferencesDto {
+        .set_visual_preferences_async(VisualPreferencesDto {
             theme: StudioTheme::SakuraSky,
             locale: StudioLocale::EnUs,
             overdrive_unlocked: false,
@@ -148,6 +148,7 @@ async fn daemon_disconnect_falls_back_fail_closed_and_syncs_eq_peq_and_events() 
             auto_reconnect_on_wake: true,
             ..VisualPreferencesDto::default()
         })
+        .await
         .unwrap();
 
     let online = state.refresh_snapshot_async().await.unwrap();

@@ -78,19 +78,42 @@ pub(crate) fn write_bytes_atomically(path: &Path, data: &[u8]) -> Result<(), Com
             tmp_path.display()
         )));
     }
-    if let Err(rename_err) = fs::rename(&tmp_path, path) {
-        let fallback_res = (|| -> std::io::Result<()> {
-            let mut dst = File::create(path)?;
-            dst.write_all(data)?;
-            dst.sync_all()
-        })();
-        let _ = fs::remove_file(&tmp_path);
-        fallback_res.map_err(|write_err| {
-            CommandError::internal(format!(
-                "落盘离线固件 `{}` 失败（rename: {rename_err}; fallback: {write_err}）",
+    if let Err(first_err) = fs::rename(&tmp_path, path) {
+        let mut last_err = first_err;
+        let mut replaced = false;
+        // Windows 下目标已存在或被瞬时句柄占用时短重试原子替换，绝不退回 File::create 原地截断写。
+        for _ in 0..3 {
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            match fs::rename(&tmp_path, path) {
+                Ok(()) => {
+                    replaced = true;
+                    break;
+                }
+                Err(err) => last_err = err,
+            }
+        }
+        if !replaced && path.exists() {
+            let backup_path = next_atomic_temp_path(path);
+            if fs::rename(path, &backup_path).is_ok() {
+                match fs::rename(&tmp_path, path) {
+                    Ok(()) => {
+                        let _ = fs::remove_file(&backup_path);
+                        replaced = true;
+                    }
+                    Err(err) => {
+                        last_err = err;
+                        let _ = fs::rename(&backup_path, path);
+                    }
+                }
+            }
+        }
+        if !replaced {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(CommandError::internal(format!(
+                "原子替换离线固件 `{}` 失败：{last_err}",
                 path.display()
-            ))
-        })?;
+            )));
+        }
     }
     Ok(())
 }

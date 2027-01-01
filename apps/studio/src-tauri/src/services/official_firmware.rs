@@ -90,10 +90,10 @@ fn official_baseline_path(firmware_root: &Path) -> PathBuf {
 fn pick_latest_official_release(entries: &[OtaReleaseEntry]) -> Option<&OtaReleaseEntry> {
     entries
         .iter()
+        .filter(|entry| entry.is_mm3a_release() && entry.status != Some(0))
         .filter_map(|entry| parse_firmware_version(&entry.version).map(|ver| (ver, entry)))
         .max_by(|(va, ea), (vb, eb)| {
             va.cmp(vb)
-                .then_with(|| ea.is_mm3a_release().cmp(&eb.is_mm3a_release()))
                 .then_with(|| (ea.status == Some(1)).cmp(&(eb.status == Some(1))))
         })
         .map(|(_, entry)| entry)
@@ -154,10 +154,10 @@ fn to_inspect_dto(path: &Path, bytes: &[u8]) -> Result<PatchFotInspectDto, Comma
 fn persist_verified_download_sync(
     firmware_root: &Path,
     target_version: &str,
-    bytes: &[u8],
+    bytes: Vec<u8>,
     require_known_125_sha: bool,
-) -> Result<PathBuf, CommandError> {
-    let info = inspect_fot(bytes)?;
+) -> Result<(PathBuf, Vec<u8>), CommandError> {
+    let info = inspect_fot(&bytes)?;
     if !info.integrity_ok {
         return Err(CommandError::fot_validation_failed(
             "官方固件完整性校验未通过，已停止保存",
@@ -179,8 +179,8 @@ fn persist_verified_download_sync(
     }
     let safe_ver = sanitize_version_for_filename(target_version);
     let dest_path = official_dir(firmware_root).join(format!("MM3A-{safe_ver}.fot"));
-    write_bytes_atomically(&dest_path, bytes)?;
-    Ok(dest_path)
+    write_bytes_atomically(&dest_path, &bytes)?;
+    Ok((dest_path, bytes))
 }
 
 fn synthesize_target_sync(
@@ -200,7 +200,10 @@ fn synthesize_target_sync(
     } else {
         ""
     };
-    let file_name = format!("MM3A-{}{suffix}.fot", target_profile.as_str());
+    let file_name = format!(
+        "MM3A-{BASELINE_OFFICIAL_VERSION}-{}{suffix}.fot",
+        target_profile.as_str()
+    );
     let out_path = patched_dir(firmware_root).join(&file_name);
     write_bytes_atomically(&out_path, &artifact.fot_bytes)?;
     let persisted = fs::read(&out_path).map_err(|err| {
@@ -269,6 +272,8 @@ impl StudioState {
         &self,
         req: PrepareOfficialFirmwareRequest,
     ) -> Result<PreparedOfficialFirmwareDto, CommandError> {
+        // 单飞串行互斥：覆盖缓存复验、下载、原子落盘与补丁合成，杜绝多窗/并发写盘竞态。
+        let _prepare_guard = self.firmware_prepare_lock.lock().await;
         self.reset_terminal_ota_status_if_idle();
         let firmware_root = self.firmware_dir.clone();
         let want_latest_stock =
@@ -323,12 +328,11 @@ impl StudioState {
                 let downloaded = client.download_official_ota_fot(&entry).await?;
                 let root_for_save = firmware_root.clone();
                 let ver_for_save = target_version.clone();
-                let bytes_for_save = downloaded.clone();
-                let saved_path = tokio::task::spawn_blocking(move || {
+                let (saved_path, verified_bytes) = tokio::task::spawn_blocking(move || {
                     persist_verified_download_sync(
                         &root_for_save,
                         &ver_for_save,
-                        &bytes_for_save,
+                        downloaded,
                         require_known_125_sha,
                     )
                 })
@@ -337,7 +341,7 @@ impl StudioState {
                     CommandError::internal(format!("异步校验与缓存官方固件异常：{err}"))
                 })??;
 
-                (downloaded, saved_path, target_version, false, summary)
+                (verified_bytes, saved_path, target_version, false, summary)
             };
 
         let root_for_build = firmware_root;

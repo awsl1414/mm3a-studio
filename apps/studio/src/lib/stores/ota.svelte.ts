@@ -73,6 +73,7 @@ export class OtaStore {
   latestOfficialVersion = $state<string | null>(null);
   latestOfficialDesc = $state<string | null>(null);
   hasNewerOfficialVersion = $state(false);
+  preparedBaselineVersion = $state<string | null>(null);
   preparedSource = $state<PreparedFirmwareSource | null>(null);
   isRunningPreflight = $state(false);
   isFlashing = $state(false);
@@ -264,6 +265,7 @@ export class OtaStore {
     const result = precheckFotBuffer(fileName, buffer);
     this.fotCheck = result;
     this.inspectedPatch = null;
+    this.preparedBaselineVersion = null;
     this.preparedSource = result.valid ? 'local_import' : null;
     this.preflight = null;
     this.resetFirmwareStepIfChanged(prevSource, prevPath, this.preparedSource, this.activeFotPath);
@@ -353,6 +355,7 @@ export class OtaStore {
       const prevSource = this.preparedSource;
       const prevPath = this.activeFotPath;
       this.inspectedPatch = inspected;
+      this.preparedBaselineVersion = null;
       this.preparedSource = inspected.valid ? 'local_import' : null;
       this.fotCheck = toBasicFotCheck(inspected.valid, inspected.fileName, inspected.sizeBytes);
       this.preflight = null;
@@ -375,6 +378,7 @@ export class OtaStore {
         this.lastError = normalizeCommandError(err);
         this.inspectedPatch = null;
         this.fotCheck = null;
+        this.preparedBaselineVersion = null;
         this.preparedSource = null;
         this.preflight = null;
         this.resetFirmwareStepIfChanged(prevSource, prevPath, null, '');
@@ -430,6 +434,7 @@ export class OtaStore {
       this.baselineFotPath = baselinePath;
       this.xresSilentPack = xresSilentPack;
       this.inspectedPatch = built;
+      this.preparedBaselineVersion = built.valid ? OFFICIAL_BASELINE_VERSION : null;
       this.preparedSource = built.valid ? 'local_build' : null;
       this.fotCheck = toBasicFotCheck(built.valid, built.fileName, built.sizeBytes);
       this.preflight = null;
@@ -526,6 +531,7 @@ export class OtaStore {
         prepared.inspect.sizeBytes,
       );
       this.preflight = null;
+      this.preparedBaselineVersion = prepared.inspect.valid ? prepared.baselineVersion : null;
       this.preparedSource = prepared.inspect.valid
         ? prepared.fromCache
           ? 'auto_cache'
@@ -781,6 +787,7 @@ export class OtaStore {
     const prevPath = this.activeFotPath;
     this.fotCheck = null;
     this.inspectedPatch = null;
+    this.preparedBaselineVersion = null;
     this.preparedSource = null;
     this.preflight = null;
     this.resetFirmwareStepIfChanged(prevSource, prevPath, null, '');

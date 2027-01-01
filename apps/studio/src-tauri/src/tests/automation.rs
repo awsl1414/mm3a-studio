@@ -311,8 +311,8 @@ fn notification_gate_enforces_cooldown_and_permissions() {
     );
 }
 
-#[test]
-fn notification_runtime_tracks_connection_and_ota_edges_and_persists_once() {
+#[tokio::test]
+async fn notification_runtime_tracks_connection_and_ota_edges_and_persists_once() {
     let runtime = NotificationRuntimeState::default();
     // 首次快照仅建立基线，不触发启动连断风暴。
     assert_eq!(runtime.observe_connection_edge(false), None);
@@ -334,14 +334,15 @@ fn notification_runtime_tracks_connection_and_ota_edges_and_persists_once() {
 
     // 持久化幂等校验：首次落盘递增 revision，重复调用不写盘。
     let state = StudioState::with_track(FirmwareTrack::V2Full);
-    let first_tray = state.mark_tray_minimize_hint_shown().unwrap();
+    let first_tray = state.mark_tray_minimize_hint_shown().await.unwrap();
     assert!(first_tray.is_some());
     assert!(state.notification_preferences().tray_minimize_hint_shown);
-    let second_tray = state.mark_tray_minimize_hint_shown().unwrap();
+    let second_tray = state.mark_tray_minimize_hint_shown().await.unwrap();
     assert!(second_tray.is_none());
 
     let first_greeting = state
-        .record_greeting_notice_key("2026-12-30:late-night")
+        .record_greeting_notice_key_async("2026-12-30:late-night")
+        .await
         .unwrap();
     assert!(first_greeting.is_some());
     assert_eq!(
@@ -352,7 +353,8 @@ fn notification_runtime_tracks_connection_and_ota_edges_and_persists_once() {
         Some("2026-12-30:late-night")
     );
     let second_greeting = state
-        .record_greeting_notice_key("2026-12-30:late-night")
+        .record_greeting_notice_key_async("2026-12-30:late-night")
+        .await
         .unwrap();
     assert!(second_greeting.is_none());
 }

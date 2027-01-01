@@ -371,11 +371,15 @@ impl CommunityBridge {
             let _ = client.restore_session().await;
             let _ = client.logout().await;
         }
-        // 仅当期间没有发生更新的 login/logout 时清理 OS Keyring，避免误删刚登录的新账号凭据。
+        // 仅当期间没有发生更新的 login/logout 时在 spawn_blocking 中清理 OS Keyring，避免阻塞异步工作线程或误删新账号凭据。
         if self.lock_cache()?.auth_epoch == logout_epoch {
-            for region in CommunityRegion::ALL {
-                let _ = self.credential_store.delete(region);
-            }
+            let store = Arc::clone(&self.credential_store);
+            let _ = tokio::task::spawn_blocking(move || {
+                for region in CommunityRegion::ALL {
+                    let _ = store.delete(region);
+                }
+            })
+            .await;
         }
         Ok(signed_out)
     }

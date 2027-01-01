@@ -59,6 +59,8 @@ export const firmware = {
     actionDownloadStock: 'Download Official 1.2.5',
     actionDownloadLatestStock: (version: string) => `Download Official ${version}`,
     actionRedownload: 'Redownload',
+    actionCheckUpdates: 'Check Official Updates',
+    stockVersionLabel: (version: string) => `Stock ${version}`,
     actionPreparing: 'Fetching and verifying firmware...',
     readyTitle: 'Firmware Ready',
     readyFromCache: 'From local cache',
@@ -182,9 +184,10 @@ export const firmware = {
       local_build: 'Built target firmware offline with integrity verified',
     },
     safetyStepStockFirmwareBySource: {
-      auto_download:
-        'Downloaded official 1.2.5 firmware from official source with integrity verified',
-      auto_cache: 'Loaded cached official 1.2.5 firmware with integrity verified',
+      auto_download: (version: string) =>
+        `Downloaded official ${version} firmware from official source with integrity verified`,
+      auto_cache: (version: string) =>
+        `Loaded cached official ${version} firmware with integrity verified`,
     },
     singleBankNotice:
       'Upgrades overwrite storage in place with no wired recovery; do not cut power or switch source.',

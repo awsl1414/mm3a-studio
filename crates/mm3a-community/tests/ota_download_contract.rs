@@ -233,6 +233,8 @@ fn make_ota_entry(
         desc: String::new(),
         status: Some(1),
         size_bytes,
+        product_uuid: None,
+        parent_uuid: None,
     }
 }
 
@@ -342,5 +344,48 @@ async fn download_official_ota_fot_enforces_size_bounds_redirects_and_http_error
     assert!(matches!(
         client.download_official_ota_fot(&gone).await,
         Err(CommunityError::NotFound { .. })
+    ));
+}
+
+#[tokio::test]
+async fn download_official_ota_fot_classifies_waf_html_as_retryable_transport_and_keeps_e10_decode() {
+    let (cdn_base, _hits) = spawn_server(|target| match target {
+        "/ota-config-file/waf-header.fot" => StubResp {
+            status: 200,
+            reason: "OK",
+            content_type: "text/html; charset=utf-8",
+            extra_headers: Vec::new(),
+            body: b"<html><body>blocked</body></html>".to_vec(),
+        },
+        "/ota-config-file/waf-body.fot" => StubResp::bin(
+            200,
+            b"  \n<!DOCTYPE html><html>challenge</html>".to_vec(),
+        ),
+        "/ota-config-file/e10-qualcomm.fot" => {
+            let mut body = vec![0_u8; usize::try_from(MISLABELED_122_SIZE_BYTES).unwrap_or(1_701_412)];
+            body[..8].copy_from_slice(b"APPUHDR5");
+            StubResp::bin(200, body)
+        }
+        _ => StubResp::bin(404, Vec::new()),
+    })
+    .await;
+
+    let client = client_for_local_base(&cdn_base, &cdn_base);
+    let waf_header = make_ota_entry("wh", "1.2.5", "ota-config-file/waf-header.fot", None);
+    assert!(matches!(
+        client.download_official_ota_fot(&waf_header).await,
+        Err(CommunityError::Transport { .. })
+    ));
+
+    let waf_body = make_ota_entry("wb", "1.2.5", "ota-config-file/waf-body.fot", None);
+    assert!(matches!(
+        client.download_official_ota_fot(&waf_body).await,
+        Err(CommunityError::Transport { .. })
+    ));
+
+    let e10 = make_ota_entry("e10", "1.2.5", "ota-config-file/e10-qualcomm.fot", None);
+    assert!(matches!(
+        client.download_official_ota_fot(&e10).await,
+        Err(CommunityError::Decode { .. })
     ));
 }

@@ -532,6 +532,7 @@ export class ThemeStore {
     notice: ActionNotice,
     nextActiveId?: string,
   ): void {
+    this.captureAuthoritativeBaselineIfNeeded();
     this.previewOverride = null;
     this.customThemes = nextThemes;
     if (nextActiveId !== undefined) this.activeThemeId = nextActiveId;
@@ -632,12 +633,14 @@ export class ThemeStore {
   }
 
   setAutoReconnectOnWake(enabled: boolean): void {
+    this.captureAuthoritativeBaselineIfNeeded();
     this.autoReconnectOnWake = enabled;
     void this.persistPreferencesToHost();
   }
 
   setAmbientEffect(effect: AmbientVisualEffect): void {
     if (!isAmbientVisualEffect(effect) || this.ambientEffect === effect) return;
+    this.captureAuthoritativeBaselineIfNeeded();
     this.ambientEffect = effect;
     this.writeLocalPreferencesCache();
     void this.persistPreferencesToHost();
@@ -645,6 +648,7 @@ export class ThemeStore {
 
   setAmbientEffectIntensity(intensity: AmbientEffectIntensity): void {
     if (!isAmbientEffectIntensity(intensity) || this.ambientEffectIntensity === intensity) return;
+    this.captureAuthoritativeBaselineIfNeeded();
     this.ambientEffectIntensity = intensity;
     this.writeLocalPreferencesCache();
     void this.persistPreferencesToHost();
@@ -652,6 +656,7 @@ export class ThemeStore {
 
   setFestiveEasterEggsEnabled(enabled: boolean): void {
     if (this.festiveEasterEggsEnabled === enabled) return;
+    this.captureAuthoritativeBaselineIfNeeded();
     this.festiveEasterEggsEnabled = enabled;
     this.writeLocalPreferencesCache();
     void this.persistPreferencesToHost();
@@ -659,6 +664,7 @@ export class ThemeStore {
 
   setNotificationsEnabled(enabled: boolean): void {
     if (this.notifications.enabled === enabled) return;
+    this.captureAuthoritativeBaselineIfNeeded();
     this.notifications = { ...cloneNotificationPrefs(this.notifications), enabled };
     this.writeLocalPreferencesCache();
     void this.persistPreferencesToHost();
@@ -669,6 +675,7 @@ export class ThemeStore {
     enabled: boolean,
   ): void {
     if (this.notifications.categories[category] === enabled) return;
+    this.captureAuthoritativeBaselineIfNeeded();
     const next = cloneNotificationPrefs(this.notifications);
     next.categories[category] = enabled;
     this.notifications = next;

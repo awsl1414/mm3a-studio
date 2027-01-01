@@ -3,10 +3,12 @@ import { FOT_CONSTANTS } from '../constants';
 import { enUS, zhCN } from '../i18n';
 import {
   formatOtaCompletedBanner,
+  formatOtaDetectedProfileLabel,
   formatOtaFirmwareSafetyStep,
   formatOtaPreparedSourceLabel,
   formatOtaSafetySteps,
   formatOtaStatusNotice,
+  formatOtaTargetDisplayLabel,
 } from '../i18n/ota-formatter';
 import { MockStudioTransport } from '../mock-transport';
 import {
@@ -1207,5 +1209,51 @@ describe('OtaStore BLE FF15 安全清单与 .fot 门禁', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('下载官方 1.2.6 原厂固件后准确显示版本号，不误标为 1.2.5 或 unknown', async () => {
+    const transport = new MockStudioTransport('Stock125');
+    vi.spyOn(transport, 'prepareOfficialFirmware').mockResolvedValueOnce({
+      inspect: {
+        path: '/mock/firmware/official/MM3A-1.2.6.fot',
+        fileName: 'MM3A-1.2.6.fot',
+        sizeBytes: FOT_CONSTANTS.EXPECTED_SIZE,
+        magicValid: true,
+        bootTag: FOT_CONSTANTS.BOOT_TAG,
+        romProductId: '0xC6A3A868',
+        crcValid: true,
+        sha256: 'sha-126',
+        detectedProfile: 'unknown',
+        xresSilentPack: false,
+        valid: true,
+        rejectionReason: null,
+      },
+      fromCache: false,
+      baselinePath: '/mock/firmware/official/MM3A-1.2.6.fot',
+      baselineVersion: '1.2.6',
+      latestOfficialVersion: '1.2.6',
+      latestOfficialDesc: 'Official 1.2.6',
+      hasNewerOfficialVersion: true,
+    });
+
+    const store = new OtaStore();
+    store.attachTransport(transport);
+    store.selectRollbackStock125();
+    const prepared = await store.prepareOfficialFirmware({ preferLatestStock: true });
+    expect(prepared?.baselineVersion).toBe('1.2.6');
+    expect(store.preparedBaselineVersion).toBe('1.2.6');
+    expect(formatOtaDetectedProfileLabel('unknown', 'stock-1.2.5', store.preparedBaselineVersion, zhCN)).toBe('原厂 1.2.6');
+    expect(formatOtaDetectedProfileLabel('unknown', 'stock-1.2.5', store.preparedBaselineVersion, enUS)).toBe('Stock 1.2.6');
+    expect(formatOtaTargetDisplayLabel('stock-1.2.5', store.preparedBaselineVersion, zhCN)).toBe('原厂 1.2.6');
+    expect(formatOtaTargetDisplayLabel('stock-1.2.5', store.preparedBaselineVersion, enUS)).toBe('Stock 1.2.6');
+    expect(
+      formatOtaFirmwareSafetyStep(store.preparedSource, zhCN, 'stock-1.2.5', store.preparedBaselineVersion),
+    ).toBe('已从官方源下载官方 1.2.6 固件并通过完整性校验');
+    expect(
+      formatOtaFirmwareSafetyStep(store.preparedSource, enUS, 'stock-1.2.5', store.preparedBaselineVersion),
+    ).toBe('Downloaded official 1.2.6 firmware from official source with integrity verified');
+    store.clearFot();
+    expect(store.preparedBaselineVersion).toBeNull();
+    store.destroy();
   });
 });

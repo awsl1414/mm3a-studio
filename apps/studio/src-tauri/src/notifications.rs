@@ -375,17 +375,25 @@ pub fn dispatch(
                 runtime.record_cooldown(cooldown_key, now);
             }
 
-            // 深夜伴听 / 节日问候自然日去重持久化，防止刷新或重开窗口再次弹出。
+            // 深夜伴听 / 节日问候自然日去重异步落盘，统一使用 pref_write_lock 避免双锁竞争与主线程 fsync。
             if req.category == NotificationCategoryDto::CareGreetings
                 && let Some(key) = req
                     .dedupe_key
                     .as_deref()
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                && let Ok(Some((snap, updated_prefs))) = state.record_greeting_notice_key(key)
             {
-                broadcast_snapshot(app, &snap);
-                broadcast_preferences(app, &updated_prefs);
+                let app_for_save = app.clone();
+                let key_owned = key.to_owned();
+                tauri::async_runtime::spawn(async move {
+                    if let Some(st) = app_for_save.try_state::<StudioState>()
+                        && let Ok(Some((snap, updated_prefs))) =
+                            st.record_greeting_notice_key_async(&key_owned).await
+                    {
+                        broadcast_snapshot(&app_for_save, &snap);
+                        broadcast_preferences(&app_for_save, &updated_prefs);
+                    }
+                });
             }
 
             NotificationDispatchResultDto {
@@ -564,12 +572,12 @@ pub fn notify_ota_exit_blocked(
     dispatch(app, state, &req)
 }
 
-/// 主窗口首次最小化到系统托盘的一次性提示（成功送达后持久化 `tray_minimize_hint_shown = true`）。
+/// 主窗口首次最小化到系统托盘的一次性异步提示（全程在异步任务执行，零主线程 fsync 阻塞）。
 #[cfg(desktop)]
-pub fn notify_first_minimize_to_tray(
-    app: &AppHandle,
-    state: &StudioState,
-) -> NotificationDispatchResultDto {
+pub async fn notify_first_minimize_to_tray_async(app: AppHandle) {
+    let Some(state) = app.try_state::<StudioState>() else {
+        return;
+    };
     let (title, body) = match state.locale() {
         StudioLocale::ZhCn => (
             "MM3A Studio 已最小化到托盘".to_owned(),
@@ -588,14 +596,13 @@ pub fn notify_first_minimize_to_tray(
         dedupe_key: Some(TRAY_MINIMIZE_HINT_DEDUPE_KEY.to_owned()),
         cooldown_ms: None,
     };
-    let res = dispatch(app, state, &req);
+    let res = dispatch_async(&app, &state, &req).await;
     if res.sent
-        && let Ok(Some((snap, prefs))) = state.mark_tray_minimize_hint_shown()
+        && let Ok(Some((snap, prefs))) = state.mark_tray_minimize_hint_shown().await
     {
-        broadcast_snapshot(app, &snap);
-        broadcast_preferences(app, &prefs);
+        broadcast_snapshot(&app, &snap);
+        broadcast_preferences(&app, &prefs);
     }
-    res
 }
 
 /// 前台应用自动切换场景的系统通知入口（供 `automation_runtime.rs` 调用，3 秒冷却）。

@@ -725,10 +725,11 @@ pub async fn publish_community_preset(
 #[cfg(desktop)]
 #[tauri::command]
 pub async fn build_offline_patch_fot(
+    app: AppHandle,
     state: State<'_, StudioState>,
     req: BuildPatchFotRequest,
 ) -> Result<PatchFotInspectDto, CommandError> {
-    ota_firmware::build_offline_patch_fot(&state, req).await
+    ota_firmware::build_offline_patch_fot(&app, &state, req).await
 }
 
 #[cfg(desktop)]
@@ -742,10 +743,11 @@ pub async fn pick_fot_file(
 
 #[tauri::command]
 pub async fn inspect_fot_file(
+    app: AppHandle,
     state: State<'_, StudioState>,
     path: String,
 ) -> Result<PatchFotInspectDto, CommandError> {
-    ota_firmware::inspect_fot_file(&state, path).await
+    ota_firmware::inspect_fot_file(&app, &state, path).await
 }
 
 #[tauri::command]
@@ -766,10 +768,11 @@ pub async fn prepare_official_firmware(
 
 #[tauri::command]
 pub async fn run_ota_preflight(
+    app: AppHandle,
     state: State<'_, StudioState>,
     fot_path: String,
 ) -> Result<OtaPreflightDto, CommandError> {
-    ota_firmware::run_ota_preflight(&state, fot_path).await
+    ota_firmware::run_ota_preflight(&app, &state, fot_path).await
 }
 
 #[tauri::command]

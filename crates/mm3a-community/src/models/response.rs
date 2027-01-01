@@ -100,6 +100,10 @@ pub struct OtaReleaseEntry {
     pub status: Option<i32>,
     #[serde(default)]
     pub size_bytes: Option<u64>,
+    #[serde(default)]
+    pub product_uuid: Option<String>,
+    #[serde(default)]
+    pub parent_uuid: Option<String>,
 }
 
 impl OtaReleaseEntry {
@@ -171,8 +175,16 @@ impl OtaReleaseEntry {
     pub fn is_mm3a_release(&self) -> bool {
         let name_lower = self.name.to_ascii_lowercase();
         let file_lower = self.file.to_ascii_lowercase();
+        let matches_product_uuid = |candidate: Option<&str>| {
+            candidate.is_some_and(|u| {
+                u.trim()
+                    .eq_ignore_ascii_case(mm3a_protocol::constants::MM3A_PRODUCT_UUID)
+            })
+        };
         name_lower.contains("mm3a")
             || name_lower.contains("md-sp-007")
+            || matches_product_uuid(self.product_uuid.as_deref())
+            || matches_product_uuid(self.parent_uuid.as_deref())
             || self.uuid.eq_ignore_ascii_case(MM3A_OFFICIAL_125_UUID)
             || self.uuid.eq_ignore_ascii_case(MISLABELED_122_UUID)
             || file_lower.contains(MISLABELED_122_FILE_MARKER)
@@ -191,14 +203,14 @@ pub struct OtaCatalogFilterReport {
 
 /// 将合法 MM3A `.fot` 发布与异常/误标条目分离，并记录每条拒收原因。
 ///
-/// 对于 `name` 非空且不匹配 MM3A / `MD-SP-007` 或已知 MM3A/E-10 UUID 的其他产品条目
-/// （如 `EDGE2`、`MOCA`）直接忽略，避免污染 `accepted` 或 `rejected_mislabeled`。
+/// 强制要求条目明确匹配 MM3A / `MD-SP-007`、`productUuid`/`parentUuid` 或已知 MM3A/E-10 UUID，
+/// 绝不放行 `name` 为空且无 MM3A 身份特征的其他产品条目。
 pub fn filter_mm3a_ota_releases(entries: Vec<OtaReleaseEntry>) -> OtaCatalogFilterReport {
     let mut accepted = Vec::new();
     let mut rejected_mislabeled = Vec::new();
     let mut rejection_reasons = BTreeMap::new();
     for entry in entries {
-        if !entry.name.trim().is_empty() && !entry.is_mm3a_release() {
+        if !entry.is_mm3a_release() {
             continue;
         }
         if let Some(reason) = entry.rejection_reason() {
@@ -608,57 +620,34 @@ impl RawTagItem {
 mod tests {
     use super::*;
 
+    fn mk_entry(uuid: &str, name: &str, version: &str, file: &str) -> OtaReleaseEntry {
+        OtaReleaseEntry {
+            uuid: uuid.to_owned(),
+            name: name.to_owned(),
+            version: version.to_owned(),
+            file: file.to_owned(),
+            desc: String::new(),
+            status: Some(1),
+            size_bytes: None,
+            product_uuid: None,
+            parent_uuid: None,
+        }
+    }
+
     #[test]
     fn filters_out_mislabeled_122_and_bad_size_ota_entries() {
-        let raw = vec![
-            OtaReleaseEntry {
-                uuid: "1ce5db76-aa13-4e9f-a9b6-00b756142dcb".to_owned(),
-                name: "MM3A 1.2.5".to_owned(),
-                version: "1.2.5".to_owned(),
-                file: "ota-config-file/SUt5OPW3Gc9Ami4Xk2Kr6.fot".to_owned(),
-                desc: "Dim LED + +3dB".to_owned(),
-                status: Some(1),
-                size_bytes: Some(EXPECTED_MM3A_FOT_SIZE_BYTES),
-            },
-            OtaReleaseEntry {
-                uuid: MISLABELED_122_UUID.to_owned(),
-                name: "MM3A".to_owned(),
-                version: "1.2.2".to_owned(),
-                file: "ota-config-file/JKyA4194V462DruyI36F6.bin".to_owned(),
-                desc: String::new(),
-                status: Some(1),
-                size_bytes: Some(MISLABELED_122_SIZE_BYTES),
-            },
-            OtaReleaseEntry {
-                uuid: "bad-size-entry".to_owned(),
-                name: "MM3A 9.9.9".to_owned(),
-                version: "9.9.9".to_owned(),
-                file: "ota-config-file/wrong-size.fot".to_owned(),
-                desc: String::new(),
-                status: Some(1),
-                size_bytes: Some(123_456),
-            },
-            OtaReleaseEntry {
-                uuid: "bad-ext-entry".to_owned(),
-                name: "MM3A 1.2.6".to_owned(),
-                version: "1.2.6".to_owned(),
-                file: "ota-config-file/firmware.bin?sig=abc".to_owned(),
-                desc: String::new(),
-                status: Some(1),
-                size_bytes: Some(EXPECTED_MM3A_FOT_SIZE_BYTES),
-            },
-            OtaReleaseEntry {
-                uuid: "qualcomm-size-disguised-as-fot".to_owned(),
-                name: "MM3A 1.2.6".to_owned(),
-                version: "1.2.6".to_owned(),
-                file: "ota-config-file/disguised.fot".to_owned(),
-                desc: String::new(),
-                status: Some(1),
-                size_bytes: Some(MISLABELED_122_SIZE_BYTES),
-            },
-        ];
+        let mut e1 = mk_entry("1ce5db76-aa13-4e9f-a9b6-00b756142dcb", "MM3A 1.2.5", "1.2.5", "ota-config-file/SUt5OPW3Gc9Ami4Xk2Kr6.fot");
+        e1.size_bytes = Some(EXPECTED_MM3A_FOT_SIZE_BYTES);
+        let mut e2 = mk_entry(MISLABELED_122_UUID, "MM3A", "1.2.2", "ota-config-file/JKyA4194V462DruyI36F6.bin");
+        e2.size_bytes = Some(MISLABELED_122_SIZE_BYTES);
+        let mut e3 = mk_entry("bad-size-entry", "MM3A 9.9.9", "9.9.9", "ota-config-file/wrong-size.fot");
+        e3.size_bytes = Some(123_456);
+        let mut e4 = mk_entry("bad-ext-entry", "MM3A 1.2.6", "1.2.6", "ota-config-file/firmware.bin?sig=abc");
+        e4.size_bytes = Some(EXPECTED_MM3A_FOT_SIZE_BYTES);
+        let mut e5 = mk_entry("qualcomm-size-disguised-as-fot", "MM3A 1.2.6", "1.2.6", "ota-config-file/disguised.fot");
+        e5.size_bytes = Some(MISLABELED_122_SIZE_BYTES);
 
-        let report = filter_mm3a_ota_releases(raw);
+        let report = filter_mm3a_ota_releases(vec![e1, e2, e3, e4, e5]);
         assert_eq!(report.accepted.len(), 1);
         assert_eq!(report.accepted[0].version, "1.2.5");
         assert_eq!(
@@ -674,80 +663,44 @@ mod tests {
 
     #[test]
     fn filters_out_other_products_and_selects_official_mm3a_release_by_priority() {
-        let raw = vec![
-            OtaReleaseEntry {
-                uuid: "edge2-125".to_owned(),
-                name: "EDGE2 1.2.5".to_owned(),
-                version: "1.2.5".to_owned(),
-                file: "ota-config-file/edge2.fot".to_owned(),
-                desc: String::new(),
-                status: Some(1),
-                size_bytes: Some(EXPECTED_MM3A_FOT_SIZE_BYTES),
-            },
-            OtaReleaseEntry {
-                uuid: "moca-125".to_owned(),
-                name: "MOCA 1.2.5".to_owned(),
-                version: "1.2.5".to_owned(),
-                file: "ota-config-file/moca.bin".to_owned(),
-                desc: String::new(),
-                status: Some(1),
-                size_bytes: None,
-            },
-            OtaReleaseEntry {
-                uuid: "mm3a-125-inactive".to_owned(),
-                name: "MM3A 1.2.5 beta".to_owned(),
-                version: "1.2.5".to_owned(),
-                file: "ota-config-file/beta.fot".to_owned(),
-                desc: String::new(),
-                status: Some(0),
-                size_bytes: None,
-            },
-            OtaReleaseEntry {
-                uuid: "md-sp-007-125".to_owned(),
-                name: "MD-SP-007 1.2.5".to_owned(),
-                version: "1.2.5".to_owned(),
-                file: "ota-config-file/mdsp007.fot".to_owned(),
-                desc: String::new(),
-                status: Some(1),
-                size_bytes: None,
-            },
-            OtaReleaseEntry {
-                uuid: MM3A_OFFICIAL_125_UUID.to_owned(),
-                name: "MM3A 1.2.5".to_owned(),
-                version: "1.2.5".to_owned(),
-                file: "ota-config-file/SUt5OPW3Gc9Ami4Xk2Kr6.fot".to_owned(),
-                desc: "official".to_owned(),
-                status: Some(1),
-                size_bytes: None,
-            },
-            OtaReleaseEntry {
-                uuid: "legacy-empty-name-124".to_owned(),
-                name: String::new(),
-                version: "1.2.4".to_owned(),
-                file: "ota-config-file/legacy124.fot".to_owned(),
-                desc: String::new(),
-                status: Some(1),
-                size_bytes: Some(EXPECTED_MM3A_FOT_SIZE_BYTES),
-            },
-        ];
+        let mm3a_pid = mm3a_protocol::constants::MM3A_PRODUCT_UUID;
+        let mut edge2 = mk_entry("edge2-125", "EDGE2 1.2.5", "1.2.5", "ota-config-file/edge2.fot");
+        edge2.size_bytes = Some(EXPECTED_MM3A_FOT_SIZE_BYTES);
+        let moca = mk_entry("moca-125", "MOCA 1.2.5", "1.2.5", "ota-config-file/moca.bin");
+        let mut inactive = mk_entry("mm3a-125-inactive", "MM3A 1.2.5 beta", "1.2.5", "ota-config-file/beta.fot");
+        inactive.status = Some(0);
+        let mdsp = mk_entry("md-sp-007-125", "MD-SP-007 1.2.5", "1.2.5", "ota-config-file/mdsp007.fot");
+        let official = mk_entry(MM3A_OFFICIAL_125_UUID, "MM3A 1.2.5", "1.2.5", "ota-config-file/SUt5OPW3Gc9Ami4Xk2Kr6.fot");
+        let mut other = mk_entry("unrelated-empty-name-200", "", "2.0.0", "ota-config-file/other200.fot");
+        other.product_uuid = Some("other-product-uuid".to_owned());
+        let mut by_prod = mk_entry("mm3a-empty-name-by-product-uuid", "", "1.2.6", "ota-config-file/mm3a126.fot");
+        by_prod.product_uuid = Some(mm3a_pid.to_owned());
+        let mut by_parent = mk_entry("mm3a-empty-name-by-parent-uuid", "", "1.2.4", "ota-config-file/mm3a124.fot");
+        by_parent.parent_uuid = Some(mm3a_pid.to_owned());
 
-        let report = filter_mm3a_ota_releases(raw);
-        assert_eq!(report.accepted.len(), 4);
+        let report = filter_mm3a_ota_releases(vec![
+            edge2, moca, inactive, mdsp, official, other, by_prod, by_parent,
+        ]);
+        assert_eq!(report.accepted.len(), 5);
         assert_eq!(report.rejected_mislabeled.len(), 0);
-        assert!(
-            report
-                .accepted
-                .iter()
-                .all(|e| !e.name.contains("EDGE2") && !e.name.contains("MOCA"))
-        );
+        assert!(report.accepted.iter().all(|e| {
+            !e.name.contains("EDGE2")
+                && !e.name.contains("MOCA")
+                && e.uuid != "unrelated-empty-name-200"
+        }));
 
         let selected =
             select_mm3a_official_release(&report, " 1.2.5 ").expect("应精准选中 MM3A 1.2.5");
         assert_eq!(selected.uuid, MM3A_OFFICIAL_125_UUID);
         assert_eq!(
-            select_mm3a_official_release(&report, "1.2.4").map(|e| e.uuid.as_str()),
-            Some("legacy-empty-name-124")
+            select_mm3a_official_release(&report, "1.2.6").map(|e| e.uuid.as_str()),
+            Some("mm3a-empty-name-by-product-uuid")
         );
+        assert_eq!(
+            select_mm3a_official_release(&report, "1.2.4").map(|e| e.uuid.as_str()),
+            Some("mm3a-empty-name-by-parent-uuid")
+        );
+        assert!(select_mm3a_official_release(&report, "2.0.0").is_none());
         assert!(select_mm3a_official_release(&report, "").is_none());
         assert!(select_mm3a_official_release(&report, "9.9.9").is_none());
     }

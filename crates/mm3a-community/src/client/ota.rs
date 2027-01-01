@@ -10,6 +10,7 @@ use super::http::read_bounded_response_bytes;
 use super::presets::{
     ALLOWED_OFFICIAL_CDN_HOSTS, validate_and_resolve_cdn_file_url, validate_official_cdn_parsed_url,
 };
+use super::DEFAULT_OTA_DOWNLOAD_TIMEOUT;
 
 /// 官方 `.fot` 下载有界读取上限（2 MiB，防止上游异常超大文件导致 OOM）。
 pub(super) const MAX_OTA_FOT_BYTES: usize = 2 * 1024 * 1024;
@@ -80,12 +81,38 @@ impl CommunityClient {
         validate_official_cdn_parsed_url(&parsed, &self.cdn_base, "file")?;
 
         let resp = self
-            .send_json_request(self.media_http.get(parsed), label)
+            .send_json_request(
+                self.media_http
+                    .get(parsed)
+                    .timeout(DEFAULT_OTA_DOWNLOAD_TIMEOUT),
+                label,
+            )
             .await?;
         // 严格收紧落地主机白名单：不允许经由 API 域名的重定向策略混入非静态 CDN 主机。
         validate_official_cdn_parsed_url(resp.url(), &self.cdn_base, "file")?;
 
+        // CDN/WAF 拦截页常返回 HTTP 200 text/html；将其映射为可 failover 的 Transport 错误以便切换备用官方 CDN。
+        let content_type_is_html = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(is_html_content_type);
+        if content_type_is_html {
+            return Err(CommunityError::Transport {
+                endpoint: label.to_owned(),
+                message: "CDN 返回非预期的 HTML 拦截页面（text/html），尝试切换备用官方 CDN"
+                    .to_owned(),
+            });
+        }
+
         let bytes = read_bounded_response_bytes(resp, MAX_OTA_FOT_BYTES, label).await?;
+        if looks_like_html_payload(&bytes) {
+            return Err(CommunityError::Transport {
+                endpoint: label.to_owned(),
+                message: "CDN 响应载荷为 HTML 页面而非 .fot 二进制固件，尝试切换备用官方 CDN"
+                    .to_owned(),
+            });
+        }
         let actual_len = bytes.len() as u64;
         if actual_len != EXPECTED_MM3A_FOT_SIZE_BYTES {
             return Err(CommunityError::Decode {
@@ -97,6 +124,17 @@ impl CommunityClient {
         }
         Ok(bytes)
     }
+}
+
+fn is_html_content_type(raw: &str) -> bool {
+    let lower = raw.to_ascii_lowercase();
+    lower.contains("text/html") || lower.contains("application/xhtml")
+}
+
+fn looks_like_html_payload(bytes: &[u8]) -> bool {
+    let trimmed = bytes.iter().copied().skip_while(u8::is_ascii_whitespace);
+    let prefix: Vec<u8> = trimmed.take(16).map(|b| b.to_ascii_lowercase()).collect();
+    prefix.starts_with(b"<html") || prefix.starts_with(b"<!doctype")
 }
 
 /// 安全拦截或体积/解码校验失败不得静默回退至另一 CDN，避免掩盖 E-10 或 SSRF 异常。
@@ -155,5 +193,25 @@ mod tests {
         assert!(
             alternate_official_cdn_url("https://evil.example.com/ota-config-file/a.fot").is_none()
         );
+    }
+
+    #[test]
+    fn detects_cdn_waf_html_responses_without_matching_binary_headers() {
+        assert!(is_html_content_type("text/html; charset=utf-8"));
+        assert!(is_html_content_type("Application/XHTML+xml"));
+        assert!(!is_html_content_type("application/octet-stream"));
+
+        assert!(looks_like_html_payload(b"<!DOCTYPE html><html><body>WAF</body></html>"));
+        assert!(looks_like_html_payload(b"  \r\n  <html>forbidden</html>"));
+        assert!(!looks_like_html_payload(b"APPUHDR5\x00\x01\x02"));
+        assert!(!looks_like_html_payload(b"\x55\xaa\x01\x02"));
+        assert!(!is_non_retryable_fot_error(&CommunityError::Transport {
+            endpoint: "GET cdn/ota-config-file".to_owned(),
+            message: "waf html".to_owned(),
+        }));
+        assert!(is_non_retryable_fot_error(&CommunityError::Decode {
+            endpoint: "GET cdn/ota-config-file".to_owned(),
+            message: "e10 wrong size".to_owned(),
+        }));
     }
 }

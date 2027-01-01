@@ -15,10 +15,12 @@ import { untrack } from 'svelte';
 import { formatCommandError } from '../lib/i18n';
 import {
   formatOtaCompletedBanner,
+  formatOtaDetectedProfileLabel,
   formatOtaPreflightCheckDetail,
   formatOtaPreparedSourceLabel,
   formatOtaSafetySteps,
   formatOtaStatusNotice,
+  formatOtaTargetDisplayLabel,
 } from '../lib/i18n/ota-formatter';
 import { buildOtaLinkKey, deviceStore, otaStore } from '../lib/stores';
 import {
@@ -60,7 +62,12 @@ let wizard = $derived(deriveOtaWizard(wizardInputs, wizardState.activeStep));
 let activeStep = $derived(wizardState.activeStep);
 let isOtaLocked = $derived(wizard.isOtaLocked);
 let safetySteps = $derived(
-  formatOtaSafetySteps(otaStore.preparedSource, m, otaStore.selectedTarget),
+  formatOtaSafetySteps(
+    otaStore.preparedSource,
+    m,
+    otaStore.selectedTarget,
+    otaStore.preparedBaselineVersion,
+  ),
 );
 let remainingSafetyChecks = $derived(wizard.remainingSafetyChecks);
 let step1Ready = $derived(wizard.step1Ready);
@@ -152,7 +159,12 @@ let step1SummaryText = $derived.by(() => {
   const sourceLabel = formatOtaPreparedSourceLabel(otaStore.preparedSource, m);
   if (otaStore.inspectedPatch) {
     const meta = m.firmware.builder.verifiedMeta(
-      otaStore.inspectedPatch.detectedProfile,
+      formatOtaDetectedProfileLabel(
+        otaStore.inspectedPatch.detectedProfile,
+        otaStore.selectedTarget,
+        otaStore.preparedBaselineVersion,
+        m,
+      ),
       viewI18n.formatNumber(otaStore.inspectedPatch.sizeBytes),
       otaStore.inspectedPatch.romProductId,
       otaStore.inspectedPatch.bootTag,
@@ -595,7 +607,15 @@ async function handleStartOta(): Promise<void> {
             }`}
           >
             <UploadCloud class="h-4 w-4" />
-            <span>{m.firmware.step2.startFlashButton(otaStore.selectedTarget)}</span>
+            <span>
+              {m.firmware.step2.startFlashButton(
+                formatOtaTargetDisplayLabel(
+                  otaStore.selectedTarget,
+                  otaStore.preparedBaselineVersion,
+                  m,
+                ),
+              )}
+            </span>
           </button>
         </div>
       </div>

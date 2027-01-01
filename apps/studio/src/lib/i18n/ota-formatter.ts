@@ -1,11 +1,12 @@
 import { FOT_CONSTANTS } from '../constants';
-import type {
-  FotPrecheckErrorCode,
-  OtaStatusNotice,
-  OtaTargetProfile,
-  PreparedFirmwareSource,
+import {
+  type FotPrecheckErrorCode,
+  OFFICIAL_BASELINE_VERSION,
+  type OtaStatusNotice,
+  type OtaTargetProfile,
+  type PreparedFirmwareSource,
 } from '../stores/ota.svelte';
-import type { FirmwareTrack } from '../types';
+import type { DetectedFotProfile, FirmwareTrack } from '../types';
 import type { Messages } from './types';
 
 function isV2FirmwareTrack(track: FirmwareTrack | null | undefined): boolean {
@@ -20,20 +21,50 @@ export function formatOtaPreparedSourceLabel(
   return m.firmware.autoFetch.sourceLabels[preparedSource];
 }
 
+export function formatOtaTargetDisplayLabel(
+  targetProfile: OtaTargetProfile,
+  baselineVersion: string | null | undefined,
+  m: Messages,
+): string {
+  if (targetProfile === 'stock-1.2.5' && baselineVersion && baselineVersion.trim()) {
+    return m.firmware.autoFetch.stockVersionLabel(baselineVersion.trim());
+  }
+  return targetProfile;
+}
+
+export function formatOtaDetectedProfileLabel(
+  detectedProfile: DetectedFotProfile,
+  targetProfile: OtaTargetProfile,
+  baselineVersion: string | null | undefined,
+  m: Messages,
+): string {
+  if (
+    detectedProfile === 'unknown' &&
+    targetProfile === 'stock-1.2.5' &&
+    baselineVersion &&
+    baselineVersion.trim()
+  ) {
+    return m.firmware.autoFetch.stockVersionLabel(baselineVersion.trim());
+  }
+  return detectedProfile;
+}
+
 export function formatOtaFirmwareSafetyStep(
   preparedSource: PreparedFirmwareSource | null,
   m: Messages,
   targetProfile?: OtaTargetProfile | null,
+  baselineVersion?: string | null,
 ): string {
   if (!preparedSource) {
     return m.firmware.step2.safetySteps[3];
   }
   if (targetProfile === 'stock-1.2.5') {
+    const resolvedVersion = baselineVersion?.trim() || OFFICIAL_BASELINE_VERSION;
     if (preparedSource === 'auto_cache') {
-      return m.firmware.step2.safetyStepStockFirmwareBySource.auto_cache;
+      return m.firmware.step2.safetyStepStockFirmwareBySource.auto_cache(resolvedVersion);
     }
     if (preparedSource === 'auto_download') {
-      return m.firmware.step2.safetyStepStockFirmwareBySource.auto_download;
+      return m.firmware.step2.safetyStepStockFirmwareBySource.auto_download(resolvedVersion);
     }
   }
   return m.firmware.step2.safetyStepFirmwareBySource[preparedSource];
@@ -43,12 +74,13 @@ export function formatOtaSafetySteps(
   preparedSource: PreparedFirmwareSource | null,
   m: Messages,
   targetProfile?: OtaTargetProfile | null,
+  baselineVersion?: string | null,
 ): readonly [string, string, string, string, string] {
   return [
     m.firmware.step2.safetySteps[0],
     m.firmware.step2.safetySteps[1],
     m.firmware.step2.safetySteps[2],
-    formatOtaFirmwareSafetyStep(preparedSource, m, targetProfile),
+    formatOtaFirmwareSafetyStep(preparedSource, m, targetProfile, baselineVersion),
     m.firmware.step2.safetySteps[4],
   ];
 }

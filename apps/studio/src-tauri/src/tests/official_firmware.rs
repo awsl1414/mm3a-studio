@@ -173,7 +173,7 @@ async fn prepare_official_firmware_rejects_tampered_125_and_tracks_newer_officia
         err.message
     );
     assert!(!tmp_dir.join("official").join("MM3A-1.2.5.fot").exists());
-    assert!(!tmp_dir.join("patched").join("MM3A-v2-full.fot").exists());
+    assert!(!tmp_dir.join("patched").join("MM3A-1.2.5-v2-full.fot").exists());
 
     // 2. 即便 1.2.5 校验失败，探测到的 1.2.6 官方新版信息也应被正确记录
     let cache_status = state.get_official_firmware_cache_status().await.unwrap();
@@ -214,6 +214,91 @@ async fn prepare_official_firmware_rejects_tampered_125_and_tracks_newer_officia
     let corrupt_status = state.get_official_firmware_cache_status().await.unwrap();
     assert!(!corrupt_status.has_cached_baseline);
 
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn prepare_official_firmware_ignores_draft_and_non_mm3a_entries_and_serializes_concurrent_calls() {
+    let tmp_dir = unique_temp_dir("auto-fot-draft-and-singleflight");
+    let synthetic = build_synthetic_stock_fot_for_tests();
+    let catalog = serde_json::json!({
+        "code": 0,
+        "data": [
+            {
+                "uuid": "54d58cd1-e5a6-4b11-94e8-8cf61923d4f3",
+                "name": "MM3A 1.2.5",
+                "version": "1.2.5",
+                "file": "/ota-config-file/mm3a-125.fot",
+                "desc": "Stock 1.2.5",
+                "status": 1,
+                "sizeBytes": mm3a_fot::FOT_SIZE
+            },
+            {
+                "uuid": "draft-126",
+                "name": "MM3A 1.2.6",
+                "version": "1.2.6",
+                "file": "/ota-config-file/mm3a-126-draft.fot",
+                "desc": "Draft 1.2.6",
+                "status": 0,
+                "sizeBytes": mm3a_fot::FOT_SIZE
+            },
+            {
+                "uuid": "empty-name-other-200",
+                "name": "",
+                "version": "2.0.0",
+                "file": "/ota-config-file/other-200.fot",
+                "desc": "Unrelated empty name",
+                "status": 1,
+                "sizeBytes": mm3a_fot::FOT_SIZE
+            }
+        ]
+    })
+    .to_string();
+
+    let mut files = HashMap::new();
+    files.insert("/ota-config-file/mm3a-125.fot".to_owned(), synthetic);
+    let server = spawn_stub_ota_server(catalog, files).await;
+
+    let state = Arc::new(
+        StudioState::with_community_api_base(
+            Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+            server.base_url.clone(),
+        )
+        .with_firmware_dir(tmp_dir.clone()),
+    );
+
+    let (r1, r2) = tokio::join!(
+        state.prepare_official_firmware(PrepareOfficialFirmwareRequest {
+            target_profile: OtaTargetProfile::V2Full,
+            xres_silent_pack: false,
+            force_redownload: false,
+            prefer_latest_stock: false,
+        }),
+        state.prepare_official_firmware(PrepareOfficialFirmwareRequest {
+            target_profile: OtaTargetProfile::V2Full,
+            xres_silent_pack: false,
+            force_redownload: false,
+            prefer_latest_stock: false,
+        })
+    );
+    assert!(r1.is_err());
+    assert!(r2.is_err());
+
+    let status = state.get_official_firmware_cache_status().await.unwrap();
+    assert_eq!(status.latest_official_version.as_deref(), Some("1.2.5"));
+    assert!(!status.has_newer_official_version);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn write_bytes_atomically_replaces_existing_file_cleanly() {
+    let tmp_dir = unique_temp_dir("atomic-replace");
+    let target = tmp_dir.join("MM3A-1.2.5.fot");
+    crate::bridge::write_bytes_atomically(&target, b"first-version-bytes").unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"first-version-bytes");
+    crate::bridge::write_bytes_atomically(&target, b"second-version-payload").unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"second-version-payload");
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
@@ -278,6 +363,7 @@ async fn prepare_official_firmware_downloads_caches_hits_zero_network_and_locks_
         .unwrap();
     assert!(!first.from_cache);
     assert_eq!(first.baseline_version, "1.2.5");
+    assert_eq!(first.inspect.file_name, "MM3A-1.2.5-v2-full.fot");
     assert_eq!(first.inspect.detected_profile, DetectedFotProfile::V2Full);
     assert_eq!(first.latest_official_version.as_deref(), Some("1.2.6"));
     assert!(first.has_newer_official_version);
@@ -295,6 +381,7 @@ async fn prepare_official_firmware_downloads_caches_hits_zero_network_and_locks_
         .await
         .unwrap();
     assert!(second.from_cache);
+    assert_eq!(second.inspect.file_name, "MM3A-1.2.5-v2-lite-silent.fot");
     assert_eq!(second.inspect.detected_profile, DetectedFotProfile::V2Lite);
     assert!(second.inspect.xres_silent_pack);
     assert!(second.has_newer_official_version);

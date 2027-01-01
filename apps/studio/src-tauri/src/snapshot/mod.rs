@@ -97,8 +97,6 @@ pub struct StudioState {
     pub(crate) pref_store: Arc<dyn PreferenceStore>,
     /// 专用异步写盘串行锁：保障偏好原子写盘顺序一致，绝不持有 `inner` 快照锁跨越 `sync_all()`。
     pub(crate) pref_write_lock: tokio::sync::Mutex<()>,
-    /// 供极少数同步上下文/单测落盘使用的串行锁，同样与 `inner` 快照锁物理隔离。
-    pub(crate) pref_sync_write_lock: Mutex<()>,
     /// 跨窗口偏好单调递增版本号与有界提交历史（支持并发全量请求的三路差量合并，防丢更新）。
     pub(crate) pref_revision: AtomicU64,
     pub(crate) pref_history: Mutex<VecDeque<VisualPreferencesDto>>,
@@ -111,6 +109,8 @@ pub struct StudioState {
     pub(crate) daemon_reachable: Arc<AtomicBool>,
     pub(crate) offline_builds_dir: PathBuf,
     pub(crate) firmware_dir: PathBuf,
+    /// 单飞串行锁：保护官方固件下载、校验、缓存落盘与补丁合成全程互斥。
+    pub(crate) firmware_prepare_lock: Arc<tokio::sync::Mutex<()>>,
     pub(crate) official_probe_cache:
         Mutex<crate::services::official_firmware::OfficialProbeSummary>,
     pub(crate) allow_preview: bool,
@@ -227,7 +227,6 @@ impl StudioState {
             vu_notifier: Mutex::new(None),
             pref_store,
             pref_write_lock: tokio::sync::Mutex::new(()),
-            pref_sync_write_lock: Mutex::new(()),
             pref_revision: AtomicU64::new(0),
             pref_history,
             community,
@@ -235,6 +234,7 @@ impl StudioState {
             daemon_backend,
             daemon_reachable: Arc::new(AtomicBool::new(false)),
             firmware_dir: offline_builds_dir.join("firmware"),
+            firmware_prepare_lock: Arc::new(tokio::sync::Mutex::new(())),
             official_probe_cache: Mutex::new(
                 crate::services::official_firmware::OfficialProbeSummary::default(),
             ),
@@ -313,12 +313,12 @@ impl StudioState {
             vu_notifier: Mutex::new(None),
             pref_store,
             pref_write_lock: tokio::sync::Mutex::new(()),
-            pref_sync_write_lock: Mutex::new(()),
             pref_revision: AtomicU64::new(0),
             pref_history,
             community,
             controller,
             firmware_dir: offline_builds_dir.join("firmware"),
+            firmware_prepare_lock: Arc::new(tokio::sync::Mutex::new(())),
             official_probe_cache: Mutex::new(
                 crate::services::official_firmware::OfficialProbeSummary::default(),
             ),
@@ -383,7 +383,6 @@ impl StudioState {
             vu_notifier: Mutex::new(None),
             pref_store,
             pref_write_lock: tokio::sync::Mutex::new(()),
-            pref_sync_write_lock: Mutex::new(()),
             pref_revision: AtomicU64::new(0),
             pref_history,
             community: CommunityBridge::new(Arc::new(InMemoryCredentialStore::new())),
@@ -394,6 +393,7 @@ impl StudioState {
             daemon_reachable: Arc::new(AtomicBool::new(false)),
             offline_builds_dir: default_offline_builds_dir(None),
             firmware_dir: default_offline_builds_dir(None).join("firmware"),
+            firmware_prepare_lock: Arc::new(tokio::sync::Mutex::new(())),
             official_probe_cache: Mutex::new(
                 crate::services::official_firmware::OfficialProbeSummary::default(),
             ),
@@ -428,7 +428,6 @@ impl StudioState {
             vu_notifier: Mutex::new(None),
             pref_store: Arc::new(InMemoryPreferenceStore::default()),
             pref_write_lock: tokio::sync::Mutex::new(()),
-            pref_sync_write_lock: Mutex::new(()),
             pref_revision: AtomicU64::new(0),
             pref_history,
             community: CommunityBridge::with_api_base(credential_store, Some(api_base)),
@@ -439,6 +438,7 @@ impl StudioState {
             daemon_reachable: Arc::new(AtomicBool::new(false)),
             offline_builds_dir: default_offline_builds_dir(None),
             firmware_dir: default_offline_builds_dir(None).join("firmware"),
+            firmware_prepare_lock: Arc::new(tokio::sync::Mutex::new(())),
             official_probe_cache: Mutex::new(
                 crate::services::official_firmware::OfficialProbeSummary::default(),
             ),

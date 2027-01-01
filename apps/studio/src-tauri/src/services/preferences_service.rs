@@ -22,10 +22,10 @@ fn preferences_content_equal(a: &VisualPreferencesDto, b: &VisualPreferencesDto)
 }
 
 fn merge_field<T: PartialEq + Clone>(base: &T, current: &T, incoming: &T) -> T {
-    if incoming != base {
-        incoming.clone()
-    } else {
+    if incoming == base {
         current.clone()
+    } else {
+        incoming.clone()
     }
 }
 
@@ -220,6 +220,7 @@ pub(crate) fn validate_and_normalize_visual_preferences(
 
 /// 偏好写入结果，附带是否发生实质变更及写前 `launch_at_login` 状态，便于调用方跳过无变更广播并原子回滚。
 pub struct PreferenceUpdateOutcome {
+    #[cfg(test)]
     pub snapshot: StudioSnapshotDto,
     pub preferences: VisualPreferencesDto,
     pub changed: bool,
@@ -228,7 +229,7 @@ pub struct PreferenceUpdateOutcome {
 }
 
 impl StudioState {
-    /// 锁外异步原子落盘：持 `pref_write_lock` 串行化磁盘写入，期间绝不持有 `inner` 快照锁。
+    /// 异步落盘：持 `pref_write_lock` 串行化磁盘写入，期间绝不持有 `inner` 快照锁。
     async fn save_preferences_off_lock_async(
         &self,
         prefs: StudioPreferences,
@@ -240,7 +241,7 @@ impl StudioState {
             .map_err(|err| CommandError::internal(err.to_string()))
     }
 
-    /// 锁外同步落盘（供单测与极少数同步回调使用，仍严禁持有 `inner` 锁跨越 `pref_store.save`）。
+    #[cfg(test)]
     fn save_preferences_off_lock_blocking(
         &self,
         prefs: &StudioPreferences,
@@ -299,6 +300,7 @@ impl StudioState {
             let guard = self.lock()?;
             if guard.preferences.minimize_to_tray == enabled {
                 return Ok(PreferenceUpdateOutcome {
+                    #[cfg(test)]
                     snapshot: guard.clone(),
                     preferences: guard.preferences.clone(),
                     changed: false,
@@ -316,7 +318,10 @@ impl StudioState {
         self.save_preferences_off_lock_async(next_prefs.to_studio_preferences())
             .await?;
         let (snapshot, committed_prefs) = self.commit_preferences_locked(next_prefs, false)?;
+        #[cfg(not(test))]
+        let _ = snapshot;
         Ok(PreferenceUpdateOutcome {
+            #[cfg(test)]
             snapshot,
             preferences: committed_prefs,
             changed: true,
@@ -361,8 +366,10 @@ impl StudioState {
             normalized
         };
         if preferences_content_equal(&current_prefs, &merged) {
+            #[cfg(test)]
             let snapshot = self.lock()?.clone();
             return Ok(PreferenceUpdateOutcome {
+                #[cfg(test)]
                 snapshot,
                 preferences: current_prefs,
                 changed: false,
@@ -375,7 +382,10 @@ impl StudioState {
         self.save_preferences_off_lock_async(merged.to_studio_preferences())
             .await?;
         let (snapshot, committed_prefs) = self.commit_preferences_locked(merged, false)?;
+        #[cfg(not(test))]
+        let _ = snapshot;
         Ok(PreferenceUpdateOutcome {
+            #[cfg(test)]
             snapshot,
             preferences: committed_prefs,
             changed: true,
@@ -414,6 +424,7 @@ impl StudioState {
             let guard = self.lock()?;
             if guard.preferences.launch_at_login == prev_launch_at_login {
                 return Ok(PreferenceUpdateOutcome {
+                    #[cfg(test)]
                     snapshot: guard.clone(),
                     preferences: guard.preferences.clone(),
                     changed: false,
@@ -427,7 +438,10 @@ impl StudioState {
         self.save_preferences_off_lock_async(next_prefs.to_studio_preferences())
             .await?;
         let (snapshot, committed_prefs) = self.commit_preferences_locked(next_prefs, false)?;
+        #[cfg(not(test))]
+        let _ = snapshot;
         Ok(PreferenceUpdateOutcome {
+            #[cfg(test)]
             snapshot,
             preferences: committed_prefs,
             changed: true,
@@ -453,6 +467,7 @@ impl StudioState {
             let guard = self.lock()?;
             if guard.preferences.app_update == app_update {
                 return Ok(PreferenceUpdateOutcome {
+                    #[cfg(test)]
                     snapshot: guard.clone(),
                     preferences: guard.preferences.clone(),
                     changed: false,
@@ -470,7 +485,10 @@ impl StudioState {
         self.save_preferences_off_lock_async(next_prefs.to_studio_preferences())
             .await?;
         let (snapshot, committed_prefs) = self.commit_preferences_locked(next_prefs, false)?;
+        #[cfg(not(test))]
+        let _ = snapshot;
         Ok(PreferenceUpdateOutcome {
+            #[cfg(test)]
             snapshot,
             preferences: committed_prefs,
             changed: true,
@@ -515,10 +533,7 @@ impl StudioState {
         &self,
         enabled: bool,
     ) -> Result<(StudioSnapshotDto, VisualPreferencesDto), CommandError> {
-        let _write_guard = self
-            .pref_sync_write_lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _write_guard = self.pref_write_lock.blocking_lock();
         let next_prefs = {
             let guard = self.lock()?;
             let mut prefs = guard.preferences.clone();
@@ -535,23 +550,17 @@ impl StudioState {
         preferences: VisualPreferencesDto,
     ) -> Result<(StudioSnapshotDto, VisualPreferencesDto), CommandError> {
         let normalized = validate_and_normalize_visual_preferences(preferences)?;
-        let _write_guard = self
-            .pref_sync_write_lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _write_guard = self.pref_write_lock.blocking_lock();
         self.save_preferences_off_lock_blocking(&normalized.to_studio_preferences())?;
         self.commit_preferences_locked(normalized, true)
     }
 
-    /// 首次最小化到托盘一次性去重标记（严格锁外落盘，绝不持有 `inner` 跨越 `pref_store.save`）。
+    /// 首次最小化到托盘一次性去重标记（统一经 `pref_write_lock` + `spawn_blocking` 异步原子落盘）。
     #[cfg(any(desktop, test))]
-    pub fn mark_tray_minimize_hint_shown(
+    pub async fn mark_tray_minimize_hint_shown(
         &self,
     ) -> Result<Option<(StudioSnapshotDto, VisualPreferencesDto)>, CommandError> {
-        let _write_guard = self
-            .pref_sync_write_lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _write_guard = self.pref_write_lock.lock().await;
         let next_prefs = {
             let guard = self.lock()?;
             if guard.preferences.notifications.tray_minimize_hint_shown {
@@ -561,40 +570,8 @@ impl StudioState {
             prefs.notifications.tray_minimize_hint_shown = true;
             prefs
         };
-        self.save_preferences_off_lock_blocking(&next_prefs.to_studio_preferences())?;
-        let (snapshot, committed_prefs) = self.commit_preferences_locked(next_prefs, false)?;
-        Ok(Some((snapshot, committed_prefs)))
-    }
-
-    /// 同步记录问候自然日去重键（严格锁外落盘，供同步后台通知边沿与单测使用）。
-    pub fn record_greeting_notice_key(
-        &self,
-        key: &str,
-    ) -> Result<Option<(StudioSnapshotDto, VisualPreferencesDto)>, CommandError> {
-        let trimmed = key.trim();
-        if trimmed.is_empty() {
-            return Ok(None);
-        }
-        let _write_guard = self
-            .pref_sync_write_lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let next_prefs = {
-            let guard = self.lock()?;
-            if guard
-                .preferences
-                .notifications
-                .last_greeting_notice_key
-                .as_deref()
-                == Some(trimmed)
-            {
-                return Ok(None);
-            }
-            let mut prefs = guard.preferences.clone();
-            prefs.notifications.last_greeting_notice_key = Some(trimmed.to_owned());
-            prefs
-        };
-        self.save_preferences_off_lock_blocking(&next_prefs.to_studio_preferences())?;
+        self.save_preferences_off_lock_async(next_prefs.to_studio_preferences())
+            .await?;
         let (snapshot, committed_prefs) = self.commit_preferences_locked(next_prefs, false)?;
         Ok(Some((snapshot, committed_prefs)))
     }

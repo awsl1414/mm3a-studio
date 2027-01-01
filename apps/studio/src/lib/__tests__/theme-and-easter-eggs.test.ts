@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { readBootHint, writeBootHint } from '../boot-hint';
 import { BUILTIN_THEME_PALETTES, deriveComplementaryPalette } from '../constants';
 import {
@@ -806,5 +806,43 @@ describe('ThemeStore 与 Konami / 主题彩蛋边界', () => {
 
     main.destroy();
     popover.destroy();
+  });
+
+  it('W113B 7 处 setter 首帧写盘失败前均捕获基线并完整回滚', async () => {
+    const failingTransport = new MockStudioTransport('V2Full');
+    vi.spyOn(failingTransport, 'setVisualPreferences').mockRejectedValue(
+      new Error('disk full'),
+    );
+
+    const store = new ThemeStore({ logs: new LogsStore(), i18n: new I18nStore() });
+    await store.attachTransport(failingTransport);
+
+    // 尚未收到宿主权威广播（lastAuthoritativePrefs 为 null），直接调用各 setter 并等待回滚
+    store.setAutoReconnectOnWake(false);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(store.autoReconnectOnWake).toBe(true);
+
+    store.setAmbientEffect('starlight-aurora');
+    await new Promise((r) => setTimeout(r, 0));
+    expect(store.ambientEffect).toBe('off');
+
+    const initialIntensity = store.ambientEffectIntensity;
+    store.setAmbientEffectIntensity(initialIntensity === 'vivid' ? 'subtle' : 'vivid');
+    await new Promise((r) => setTimeout(r, 0));
+    expect(store.ambientEffectIntensity).toBe(initialIntensity);
+
+    store.setFestiveEasterEggsEnabled(false);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(store.festiveEasterEggsEnabled).toBe(true);
+
+    store.setNotificationsEnabled(false);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(store.notifications.enabled).toBe(true);
+
+    store.setNotificationCategory('otaEvents', false);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(store.notifications.categories.otaEvents).toBe(true);
+
+    store.destroy();
   });
 });

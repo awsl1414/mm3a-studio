@@ -21,6 +21,17 @@ pub(super) async fn get_official_firmware_cache_status(
     state.get_official_firmware_cache_status().await
 }
 
+fn broadcast_if_ota_reset(app: &AppHandle, state: &StudioState, prev_ota_phase: Option<&str>) {
+    if matches!(
+        prev_ota_phase,
+        Some("completed" | "failed" | "preview_simulated")
+    ) && let Ok(snapshot) = state.snapshot()
+        && snapshot.ota.phase == "idle"
+    {
+        broadcast_snapshot(app, &snapshot);
+    }
+}
+
 pub(super) async fn prepare_official_firmware(
     app: &AppHandle,
     state: &StudioState,
@@ -31,14 +42,7 @@ pub(super) async fn prepare_official_firmware(
     let target_profile = req.target_profile;
     let force_redownload = req.force_redownload;
     let res = state.prepare_official_firmware(req).await;
-    if matches!(
-        prev_ota_phase.as_deref(),
-        Some("completed" | "failed" | "preview_simulated")
-    ) && let Ok(snapshot) = state.snapshot()
-        && snapshot.ota.phase == "idle"
-    {
-        broadcast_snapshot(app, &snapshot);
-    }
+    broadcast_if_ota_reset(app, state, prev_ota_phase.as_deref());
     trace_generic_command(
         state,
         "prepare_official_firmware",
@@ -56,10 +60,14 @@ pub(super) async fn prepare_official_firmware(
 
 #[cfg(desktop)]
 pub(super) async fn build_offline_patch_fot(
+    app: &AppHandle,
     state: &StudioState,
     req: BuildPatchFotRequest,
 ) -> Result<PatchFotInspectDto, CommandError> {
-    state.build_offline_patch_fot_async(req).await
+    let prev_ota_phase = state.snapshot().ok().map(|s| s.ota.phase);
+    let res = state.build_offline_patch_fot_async(req).await;
+    broadcast_if_ota_reset(app, state, prev_ota_phase.as_deref());
+    res
 }
 
 #[cfg(desktop)]
@@ -97,18 +105,25 @@ pub(super) async fn pick_fot_file(
 }
 
 pub(super) async fn inspect_fot_file(
+    app: &AppHandle,
     state: &StudioState,
     path: String,
 ) -> Result<PatchFotInspectDto, CommandError> {
-    state.inspect_fot_file_async(path).await
+    let prev_ota_phase = state.snapshot().ok().map(|s| s.ota.phase);
+    let res = state.inspect_fot_file_async(path).await;
+    broadcast_if_ota_reset(app, state, prev_ota_phase.as_deref());
+    res
 }
 
 pub(super) async fn run_ota_preflight(
+    app: &AppHandle,
     state: &StudioState,
     fot_path: String,
 ) -> Result<OtaPreflightDto, CommandError> {
     let started = trace_clock();
+    let prev_ota_phase = state.snapshot().ok().map(|s| s.ota.phase);
     let res = state.run_ota_preflight(&fot_path).await;
+    broadcast_if_ota_reset(app, state, prev_ota_phase.as_deref());
     trace_generic_command(
         state,
         "run_ota_preflight",

@@ -37,6 +37,8 @@ use http::{
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// 默认单次请求总超时（20 秒）。
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(20);
+/// 官方 `.fot` 固件下载单次请求超时（45 秒，适配弱网与移动端）。
+pub const DEFAULT_OTA_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(45);
 /// 默认 `User-Agent` 标识。
 pub const DEFAULT_USER_AGENT: &str = concat!("mm3a-studio/", env!("CARGO_PKG_VERSION"));
 
