@@ -6,11 +6,11 @@
     <title>MM3A Studio — 水月雨 MOONDROP MM3A 跨平台监听控制软件与 18 段 PEQ 调音工作台</title>
     <meta
       name="description"
-      content="MM3A Studio 是面向水月雨 MOONDROP MM3A (MD-SP-007) 桌面监听音箱的开源免费跨平台控制软件，支持 macOS、Windows、Linux、Android、iOS、命令行与 Homebrew 一键安装。免刷机开箱可用，并支持纯蓝牙无线安全升级解锁 18 段硬件 PEQ、一键 AutoEQ、0.05 dB 左右声道平衡与切源防爆音。"
+      content="MM3A Studio 是面向水月雨 MOONDROP MM3A (MD-SP-007) 桌面监听音箱的开源免费跨平台控制软件，覆盖 macOS、Windows、Linux（含 ARM64 / Pacman / AUR 双通道）、Android、iOS 与命令行，提供稳定版与预览版双通道更新。免刷机开箱可用，并支持纯蓝牙无线安全升级解锁 18 段硬件 PEQ、一键 AutoEQ、0.05 dB 左右声道平衡与切源防爆音。"
     />
     <meta
       name="keywords"
-      content="水月雨 MM3A, MOONDROP MM3A, MD-SP-007, MM3A Studio, 18 段 PEQ, AutoEQ, 参数均衡器, 桌面监听音箱软件, 防爆音, 纯蓝牙无线升级, macOS, Windows, Linux, Android, iOS, 开源免费, Homebrew"
+      content="水月雨 MM3A, MOONDROP MM3A, MD-SP-007, MM3A Studio, 18 段 PEQ, AutoEQ, 参数均衡器, 桌面监听音箱软件, 防爆音, 纯蓝牙无线升级, macOS, Windows, Linux ARM64, Pacman, AUR, Android, iOS, 开源免费, Homebrew"
     />
     <meta name="robots" content="index, follow, max-image-preview:large" />
     <meta name="author" content="awsl1414" />
@@ -61,7 +61,7 @@
         "description": "面向水月雨 MOONDROP MM3A (MD-SP-007) 桌面有源监听音箱的开源免费跨平台控制软件、水月雨社区客户端、只读 AI 声学助手与纯蓝牙无线安全升级平台。",
         "operatingSystem": "macOS, Windows, Linux, Android, iOS",
         "applicationCategory": "MultimediaApplication",
-        "softwareVersion": "1.0.0",
+        "softwareVersion": "1.0.0-rc.1",
         "url": "https://awsl1414.github.io/mm3a-studio/",
         "downloadUrl": "https://github.com/awsl1414/mm3a-studio/releases/latest",
         "codeRepository": "https://github.com/awsl1414/mm3a-studio",
@@ -166,6 +166,14 @@
             "acceptedAnswer": {
               "@type": "Answer",
               "text": "不会。软件完全开源且零统计、零广告、零后台上报，您的调音预设与偏好全部保存在本地。只有当您主动登录水月雨社区同步收藏，或主动填写自己的 AI 接口发起咨询时，才会连接您指定的服务；并且 AI 顾问严格保持只读，不会改动音箱设置。"
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "稳定版和预览版有什么区别？怎么选择与切换？",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "稳定版（vX.Y.Z）追求长期稳定，由 Homebrew 与 Arch Linux 的 mm3a-studio-bin 默认跟进。预览版（vX.Y.Z-rc.N）提供新版本候选功能提前体验；当存在更新的预览版时，下载中心会自动出现通道切换开关，桌面端可在「设置 → 应用更新」开启「接收预览版更新」，Arch Linux 可用 mm3a-studio-pre-bin 独立追踪。两条通道严格隔离、互不干扰。"
             }
           },
           {

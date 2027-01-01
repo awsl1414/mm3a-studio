@@ -235,8 +235,8 @@ class SiteState {
         descEl.setAttribute(
           'content',
           this.locale === 'zh-CN'
-            ? 'MM3A Studio 是面向水月雨 MOONDROP MM3A (MD-SP-007) 桌面监听音箱的开源免费跨平台控制软件，支持 macOS、Windows、Linux、Android、iOS、命令行与 Homebrew 一键安装。免刷机开箱可用，并支持纯蓝牙无线安全升级解锁 18 段硬件 PEQ、一键 AutoEQ、0.05 dB 左右声道平衡与切源防爆音。'
-            : 'MM3A Studio is a free, open-source cross-platform control studio for MOONDROP MM3A (MD-SP-007) desktop monitors on macOS, Windows, Linux, Android, iOS, and CLI. Works zero-flash out of the box, with safe wireless Bluetooth updates to unlock 18-band hardware PEQ, one-click AutoEQ, 0.05 dB L/R balance, and pop-free switching.',
+            ? 'MM3A Studio 是面向水月雨 MOONDROP MM3A (MD-SP-007) 桌面监听音箱的开源免费跨平台控制软件，覆盖 macOS、Windows、Linux（含 ARM64 / Pacman / AUR 双通道）、Android、iOS 与命令行，提供稳定版与预览版双通道更新。免刷机开箱可用，并支持纯蓝牙无线安全升级解锁 18 段硬件 PEQ、一键 AutoEQ、0.05 dB 左右声道平衡与切源防爆音。'
+            : 'MM3A Studio is a free, open-source cross-platform control studio for MOONDROP MM3A (MD-SP-007) desktop monitors across macOS, Windows, Linux (including ARM64, Pacman, and dual AUR packages), Android, iOS, and CLI, with isolated stable and preview channels. Works zero-flash out of the box, with safe wireless Bluetooth updates to unlock 18-band hardware PEQ, one-click AutoEQ, 0.05 dB L/R balance, and pop-free switching.',
         );
       }
     }

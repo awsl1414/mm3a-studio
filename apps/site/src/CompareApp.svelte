@@ -529,7 +529,7 @@ function handleWindowKeydown(event: KeyboardEvent) {
             onclick={closeMenu}
             class="mt-1 flex items-center justify-between rounded-xl border border-[var(--border)] px-3 py-2.5 text-sm font-semibold text-[var(--accent)] no-underline"
           >
-            <span>{isZh ? '立即下载 v1.0.0' : 'Download v1.0.0'}</span>
+            <span>{isZh ? '立即下载' : 'Download Now'}</span>
             <ArrowDownToLine size={15} aria-hidden="true" />
           </a>
         </nav>
@@ -762,9 +762,9 @@ function handleWindowKeydown(event: KeyboardEvent) {
             </h2>
             <p class="mt-3 mb-0 text-sm text-[var(--ink-secondary)] sm:text-base">
               {#if isZh}
-                从免刷机直接上手，到纯蓝牙无线升级解锁 18 段专业调音，全 5 端原生安装包与 Homebrew 一键获取。
+                从免刷机直接上手，到纯蓝牙无线升级解锁 18 段专业调音，全 5 端（含 Linux ARM64 / Pacman）原生安装包、稳定与预览双通道及 Homebrew 一键获取。
               {:else}
-                Start zero-flash today or unlock full 18-band hardware PEQ wirelessly anytime—native installers across all 5 platforms.
+                Start zero-flash today or unlock full 18-band hardware PEQ wirelessly anytime—native installers across all 5 platforms (including Linux ARM64 & Pacman), dual stable/preview channels, and Homebrew.
               {/if}
             </p>
 
@@ -776,7 +776,7 @@ function handleWindowKeydown(event: KeyboardEvent) {
                 iconMotion="download"
               >
                 <ArrowDownToLine size={16} aria-hidden="true" />
-                <span>{isZh ? '免费下载 v1.0.0' : 'Download v1.0.0 Free'}</span>
+                <span>{isZh ? '免费下载' : 'Download Free'}</span>
               </SiteTactileButton>
 
               <SiteTactileButton href="./" variant="secondary" size="lg">

@@ -62,7 +62,7 @@ export const FULL_TRACKS: readonly FullTrackMeta[] = [
   {
     id: 'v2-full',
     shortTitle: { zh: 'v2-full', en: 'v2-full' },
-    title: { zh: 'Studio + v2-full', en: 'v2-full' },
+    title: { zh: 'Studio + v2-full', en: 'Studio + v2-full' },
     subtitle: { zh: '全能旗舰版', en: 'Complete edition' },
     badge: { zh: '推荐', en: 'Recommended' },
     highlighted: true,
@@ -87,12 +87,15 @@ export const FULL_COMPARE_CATEGORIES: readonly FullCompareCategory[] = [
       zh: '官方提供手机 App 与浏览器网页版；MM3A Studio 扩展到桌面、手机与命令行全 5 端原生覆盖，离线可用且有线蓝牙协同。',
       en: 'Go beyond mobile app and web browser tabs with native desktop, mobile, and CLI control—offline-ready with seamless USB and Bluetooth switching.',
     },
-    dimensionTag: { zh: '6 项对比', en: '6 items' },
+    dimensionTag: { zh: '7 项对比', en: '7 items' },
     rows: [
       {
         id: 'desktop-apps',
         label: { zh: '电脑桌面控制软件', en: 'Native Desktop Studio' },
-        hint: { zh: 'macOS / Windows / Linux', en: 'macOS / Windows / Linux' },
+        hint: {
+          zh: 'macOS / Windows / Linux (x86_64 & ARM64)',
+          en: 'macOS / Windows / Linux (x86_64 & ARM64)',
+        },
         cells: {
           official: { tone: 'muted', text: { zh: '浏览器网页版', en: 'Web browser tab' } },
           'studio-stock': {
@@ -110,6 +113,45 @@ export const FULL_COMPARE_CATEGORIES: readonly FullCompareCategory[] = [
           'v2-debug': {
             tone: 'labs',
             text: { zh: '额外开放调试诊断面板', en: 'Includes debug panel' },
+          },
+        },
+      },
+      {
+        id: 'linux-packages',
+        label: { zh: 'Linux 全架构与原生包', en: 'Linux Arches & Native Packages' },
+        hint: {
+          zh: 'x86_64 & ARM64 · AppImage / DEB / Pacman (.pkg.tar.zst) / RPM · AUR 双通道',
+          en: 'x86_64 & ARM64 · AppImage / DEB / Pacman (.pkg.tar.zst) / RPM · Dual AUR',
+        },
+        cells: {
+          official: { tone: 'muted', text: { zh: '仅网页版（无原生包）', en: 'Web tab only' } },
+          'studio-stock': {
+            tone: 'check',
+            text: {
+              zh: 'x86_64/ARM64 · 全格式免 Root',
+              en: 'x86_64/ARM64 · Rootless',
+            },
+          },
+          'v2-lite': {
+            tone: 'check',
+            text: {
+              zh: 'x86_64/ARM64 · 全格式免 Root',
+              en: 'x86_64/ARM64 · Rootless',
+            },
+          },
+          'v2-full': {
+            tone: 'accent',
+            text: {
+              zh: '全架构 · AUR 正式/预览双包',
+              en: 'All arches · Dual AUR',
+            },
+          },
+          'v2-debug': {
+            tone: 'check',
+            text: {
+              zh: '同全能版（含 ARM64）',
+              en: 'Same as v2-full (incl. ARM64)',
+            },
           },
         },
       },
@@ -683,7 +725,7 @@ export const FULL_COMPARE_CATEGORIES: readonly FullCompareCategory[] = [
       zh: '全 5 端支持一键自动获取官方基线并 SHA-256 校验合成，经离线仿真验证后纯蓝牙无线升级，并自动兼容官方新版。',
       en: 'All 5 platforms auto-fetch and SHA-256 verify the official baseline locally, pass offline simulation, update wirelessly over Bluetooth, and stay safe on newer stock firmware.',
     },
-    dimensionTag: { zh: '6 项对比', en: '6 items' },
+    dimensionTag: { zh: '7 项对比', en: '7 items' },
     rows: [
       {
         id: 'declarative-patch',
@@ -825,28 +867,65 @@ export const FULL_COMPARE_CATEGORIES: readonly FullCompareCategory[] = [
         },
       },
       {
+        id: 'dual-channel',
+        label: {
+          zh: '稳定 / 预览双通道应用更新',
+          en: 'Stable & Preview Update Channels',
+        },
+        hint: {
+          zh: '稳定版 vX.Y.Z 与预览版 vX.Y.Z-rc.N 严格隔离 · Homebrew 仅追稳定版',
+          en: 'Stable vX.Y.Z & preview vX.Y.Z-rc.N isolated · Homebrew tracks stable only',
+        },
+        cells: {
+          official: {
+            tone: 'muted',
+            text: { zh: '仅单一商店更新', en: 'Single store channel' },
+          },
+          'studio-stock': {
+            tone: 'check',
+            text: { zh: '设置内开关接收预览版', en: 'In-app preview opt-in' },
+          },
+          'v2-lite': {
+            tone: 'check',
+            text: { zh: '设置内开关接收预览版', en: 'In-app preview opt-in' },
+          },
+          'v2-full': {
+            tone: 'accent',
+            text: { zh: '双通道严格隔离 · 一键切换', en: 'Isolated channels · 1-tap opt-in' },
+          },
+          'v2-debug': {
+            tone: 'check',
+            text: { zh: '双通道严格隔离 · 一键切换', en: 'Isolated channels · 1-tap opt-in' },
+          },
+        },
+      },
+      {
         id: 'supply-chain',
         label: {
-          zh: '应用更新提醒、校验清单与 Homebrew',
-          en: 'In-App Updates, Checksums & Homebrew',
+          zh: '校验清单、Homebrew 与 AUR 双通道',
+          en: 'Checksums, Homebrew & Dual AUR',
+        },
+        hint: {
+          zh: 'mm3a-studio-bin（稳定）与 mm3a-studio-pre-bin（预览）独立追踪',
+          en: 'mm3a-studio-bin (stable) & mm3a-studio-pre-bin (preview)',
         },
         cells: {
           official: { tone: 'muted', text: { zh: '仅应用商店分发', en: 'App store only' } },
           'studio-stock': {
             tone: 'check',
-            text: { zh: '更新提醒 · 校验和 · Brew', en: 'Updater · Checksums · Brew' },
+            text: { zh: 'SHA-256 · Brew · AUR 双包', en: 'SHA-256 · Brew · Dual AUR' },
           },
           'v2-lite': {
             tone: 'check',
-            text: { zh: '更新提醒 · 校验和 · Brew', en: 'Updater · Checksums · Brew' },
+            text: { zh: 'SHA-256 · Brew · AUR 双包', en: 'SHA-256 · Brew · Dual AUR' },
           },
           'v2-full': {
             tone: 'accent',
-            text: { zh: 'SHA-256 校验 · 自动提醒 · Brew', en: 'SHA-256 · Updater · Brew' },
+            text: { zh: 'SHA-256 · Brew · AUR 双包', en: 'SHA-256 · Brew · Dual AUR' },
           },
           'v2-debug': {
             tone: 'check',
-            text: { zh: 'SHA-256 校验 · 自动提醒 · Brew', en: 'SHA-256 · Updater · Brew' },
+            text: { zh: 'SHA-256 · Brew · AUR 双包', en: 'SHA-256 · Brew · Dual AUR' },
           },
         },
       },

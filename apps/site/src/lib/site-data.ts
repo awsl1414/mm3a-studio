@@ -61,7 +61,7 @@ export const HERO_METRICS: readonly MetricItem[] = [
   {
     id: 'open',
     value: { zh: '开源免费', en: 'Open Source' },
-    label: { zh: '零广告 · 零遥测 · 本地优先', en: 'Zero ads · Zero telemetry' },
+    label: { zh: '稳定 · 预览双通道 · 零遥测', en: 'Stable & preview · Zero telemetry' },
   },
 ];
 
@@ -349,8 +349,8 @@ export const PLATFORM_TABS: readonly PlatformShowcaseTab[] = [
     label: { zh: 'Linux', en: 'Linux' },
     title: { zh: 'x86_64 与 ARM64 全覆盖，免 Root', en: 'x86_64 & ARM64, Rootless USB' },
     subtitle: {
-      zh: '原生适配 PipeWire / ALSA，提供 AppImage、DEB、Pacman 与 RPM 安装包。',
-      en: 'PipeWire & ALSA ready with AppImage, DEB, Pacman, and RPM packages.',
+      zh: '原生适配 PipeWire / ALSA，提供 AppImage、DEB、Pacman 与 RPM，Arch 支持 AUR 正式与预览双包。',
+      en: 'PipeWire & ALSA ready with AppImage, DEB, Pacman, RPM, and dual stable/preview AUR packages.',
     },
     specs: [
       { zh: 'x86_64 / ARM64', en: 'x86_64 / ARM64' },
@@ -626,6 +626,17 @@ export const FAQ_ITEMS: readonly FaqItem[] = [
     answer: {
       zh: '不会。软件开源且零统计、零广告、零后台上报，预设与偏好全存本机。只有主动登录水月雨社区或填入自有 AI 接口时才会发起对应请求，且 AI 严格只读。',
       en: 'Never. MM3A Studio is open source with zero analytics, zero ads, and local-first storage. Network traffic occurs only when you sign into MOONDROP Hub or query your own AI endpoint, and AI remains strictly read-only.',
+    },
+  },
+  {
+    id: 'release-channels',
+    question: {
+      zh: '稳定版和预览版有什么区别？怎么选择与切换？',
+      en: 'What is the difference between Stable and Preview, and how do I switch?',
+    },
+    answer: {
+      zh: '稳定版（vX.Y.Z）追求长期稳定，由 Homebrew 与 Arch Linux 的 mm3a-studio-bin 默认跟进。预览版（vX.Y.Z-rc.N）提供新版本候选功能提前体验；当存在更新的预览版时，下载中心会自动出现通道切换开关，桌面端可在「设置 → 应用更新」开启「接收预览版更新」，Arch Linux 可用 mm3a-studio-pre-bin 独立追踪。两条通道严格隔离、互不干扰。',
+      en: 'Stable releases (vX.Y.Z) prioritize long-term reliability and are tracked by Homebrew and Arch Linux mm3a-studio-bin. Preview releases (vX.Y.Z-rc.N) offer early access to upcoming candidate features; when a newer preview exists, the download center automatically reveals a channel switcher, desktop users can enable "Receive preview updates" in Settings → Updates, and Arch Linux users can track mm3a-studio-pre-bin separately. Both channels remain strictly isolated.',
     },
   },
   {
