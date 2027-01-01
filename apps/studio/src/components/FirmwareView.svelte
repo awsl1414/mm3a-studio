@@ -6,6 +6,7 @@ import {
   Clock,
   Cpu,
   Loader2,
+  Power,
   ShieldAlert,
   ShieldCheck,
   UploadCloud,
@@ -441,6 +442,20 @@ async function handleStartOta(): Promise<void> {
         </p>
       {/if}
 
+      {#if !step2Ready}
+        <StatusBanner
+          variant="info"
+          compact
+          testId="firmware-step2-blue-led-tip"
+          title={m.firmware.preflight.blueLedTipTitle}
+        >
+          {#snippet icon()}
+            <Power class="mt-0.5 h-4 w-4 text-accent-cyan" />
+          {/snippet}
+          <p class="text-studio-ink">{m.firmware.preflight.blueLedTipBody}</p>
+        </StatusBanner>
+      {/if}
+
       {#if !isMobileFormFactor}
         <div class="flex flex-wrap items-center justify-between gap-2 border-t border-studio-border-soft pt-3">
           <div class="text-[11px] text-studio-muted">
@@ -580,9 +595,51 @@ async function handleStartOta(): Promise<void> {
           {:else if otaStore.otaProgress.phase === 'completed'}
             <div
               data-testid="firmware-ota-completed-banner"
-              class="rounded-[var(--studio-radius-inner)] border border-accent-emerald/45 bg-accent-emerald/12 px-3 py-2 text-xs leading-relaxed text-accent-emerald"
+              role="status"
+              class={`rounded-[var(--studio-radius-inner)] border px-4 py-3.5 text-xs leading-relaxed ${
+                otaStore.sourceTrack === 'Stock125'
+                  ? 'border-accent-amber/60 bg-accent-amber/12 text-studio-ink ring-1 ring-accent-amber/25'
+                  : 'border-accent-emerald/50 bg-accent-emerald/12 text-studio-ink'
+              }`}
             >
-              {completedBannerMessage}
+              <div class="flex items-start gap-3">
+                <span
+                  class={`mt-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border ${
+                    otaStore.sourceTrack === 'Stock125'
+                      ? 'border-accent-amber/45 bg-accent-amber/20 text-accent-amber'
+                      : 'border-accent-emerald/40 bg-accent-emerald/20 text-accent-emerald'
+                  }`}
+                >
+                  {#if otaStore.sourceTrack === 'Stock125'}
+                    <Power class="h-4 w-4" />
+                  {:else}
+                    <CheckCircle2 class="h-4 w-4" />
+                  {/if}
+                </span>
+                <div class="min-w-0 space-y-1">
+                  <p
+                    class={`text-sm font-bold leading-snug ${
+                      otaStore.sourceTrack === 'Stock125'
+                        ? 'text-accent-amber'
+                        : 'text-accent-emerald'
+                    }`}
+                  >
+                    {otaStore.sourceTrack === 'Stock125'
+                      ? m.firmware.progress.completedFromStock125Title
+                      : otaStore.sourceTrack === 'V2Lite' ||
+                          otaStore.sourceTrack === 'V2Full' ||
+                          otaStore.sourceTrack === 'V2Debug'
+                        ? m.firmware.progress.completedFromV2Title
+                        : m.firmware.progress.completedTitle}
+                  </p>
+                  <p class="text-xs leading-relaxed text-studio-ink">{completedBannerMessage}</p>
+                  {#if otaStore.sourceTrack === 'V2Lite' || otaStore.sourceTrack === 'V2Full' || otaStore.sourceTrack === 'V2Debug'}
+                    <p class="pt-0.5 text-[11px] text-studio-muted">
+                      {m.firmware.progress.completedFromV2Fallback}
+                    </p>
+                  {/if}
+                </div>
+              </div>
             </div>
           {:else if otaStore.otaProgress.phase === 'preview_simulated'}
             <StatusBanner variant="info" compact>

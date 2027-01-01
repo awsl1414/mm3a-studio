@@ -43,6 +43,7 @@ export interface OtaWizardStepDescriptor {
 
 export interface OtaWizardDerived {
   readonly isOtaLocked: boolean;
+  readonly keepStep3VisibleForResult: boolean;
   readonly detectedPatchProfile: OtaTargetProfile | null;
   readonly profileMismatch: boolean;
   readonly step1Ready: boolean;
@@ -118,6 +119,12 @@ export function deriveOtaWizard(
   const detectedPatchProfile = detectPatchProfile(inputs);
   const profileMismatch =
     detectedPatchProfile !== null && detectedPatchProfile !== inputs.selectedTarget;
+  // 终态（完成/失败/预览模拟）且前置镜像仍匹配时，断连不将用户踢离步骤 3，确保恢复指引可见。
+  const hasTerminalResult =
+    inputs.otaProgress.phase === 'completed' ||
+    inputs.otaProgress.phase === 'failed' ||
+    inputs.otaProgress.phase === 'preview_simulated';
+  const keepStep3VisibleForResult = hasTerminalResult && step1Ready && !profileMismatch;
   const canEnterStep2 = step1Ready && !profileMismatch && !isOtaLocked;
   const canEnterStep3 = step1Ready && step2Ready && !profileMismatch && !isOtaLocked;
   const canStartFlash = step1Ready && step2Ready && !profileMismatch && step3Ready && !isOtaLocked;
@@ -125,6 +132,7 @@ export function deriveOtaWizard(
 
   return {
     isOtaLocked,
+    keepStep3VisibleForResult,
     detectedPatchProfile,
     profileMismatch,
     step1Ready,
@@ -150,6 +158,7 @@ export function deriveOtaWizard(
 function clampActiveStep(requested: OtaWizardStep, derived: OtaWizardDerived): OtaWizardStep {
   if (derived.isOtaLocked) return 3;
   if (requested > 1 && !derived.step1Ready) return 1;
+  if (requested === 3 && derived.keepStep3VisibleForResult) return 3;
   if (requested === 3 && (!derived.step2Ready || derived.profileMismatch)) return 2;
   if (requested === 2 && derived.profileMismatch) return 1;
   return requested;
@@ -216,7 +225,9 @@ export function transitionOtaWizard(
     shouldClearPreflightError = true;
   }
 
-  const shouldInspect = nextStep === 2 || inputs.isMobileFormFactor;
+  // 终态展示期间不主动触发预检（runPreflight 会重置终态进度，冲掉完成后的蓝灯长按指引）。
+  const shouldInspect =
+    nextStep === 2 || (inputs.isMobileFormFactor && !baseDerived.keepStep3VisibleForResult);
   const shouldRunAutoPreflight =
     Boolean(key) &&
     shouldInspect &&

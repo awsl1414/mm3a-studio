@@ -231,4 +231,59 @@ describe('ota-wizard-machine 状态机全矩阵（桌面 + 移动）', () => {
     expect(res.derived.showStep2).toBe(true);
     expect(res.derived.showStep3).toBe(true);
   });
+
+  it('终态（completed/failed/preview_simulated）断连时驻留 Step 3 展示恢复指引，且禁用刷写与自动预检', () => {
+    const step3State = { ...createInitialOtaWizardState(), activeStep: 3 as OtaWizardStep };
+
+    for (const phase of ['completed', 'failed', 'preview_simulated'] as const) {
+      for (const isMobileFormFactor of [false, true]) {
+        const disconnectedAfterTerminal = makeInputs({
+          isMobileFormFactor,
+          preflight: null,
+          otaProgress: makeIdleOta(phase, 0),
+          otaLinkKey: '2|none|Usb|Stock125|0',
+        });
+        const res = transitionOtaWizard(
+          step3State,
+          { type: 'reconcile_inputs' },
+          disconnectedAfterTerminal,
+        );
+        expect(res.state.activeStep).toBe(3);
+        expect(res.derived.keepStep3VisibleForResult).toBe(true);
+        expect(res.derived.showStep3).toBe(true);
+        expect(res.derived.canStartFlash).toBe(false);
+        expect(res.derived.steps[0].disabled).toBe(false);
+        expect(res.derived.steps[1].disabled).toBe(false);
+        expect(res.derived.steps[2].disabled).toBe(true);
+        expect(res.shouldRunAutoPreflight).toBe(false);
+      }
+    }
+
+    // 负向门禁回归：idle 阶段断连仍必须回退 Step 2 并禁用 Step 3
+    const disconnectedIdle = makeInputs({
+      preflight: null,
+      otaProgress: makeIdleOta('idle', 0),
+      otaLinkKey: '2|none|Usb|Stock125|0',
+    });
+    const idleRes = transitionOtaWizard(step3State, { type: 'reconcile_inputs' }, disconnectedIdle);
+    expect(idleRes.state.activeStep).toBe(2);
+    expect(idleRes.derived.keepStep3VisibleForResult).toBe(false);
+    expect(idleRes.derived.steps[2].disabled).toBe(true);
+    expect(idleRes.derived.canStartFlash).toBe(false);
+
+    // 档位不匹配时即使处于 completed 也不锁定驻留 Step 3
+    const mismatchAfterComplete = makeInputs({
+      selectedTarget: 'v2-full',
+      inspectedPatch: makeInspect('v2-lite'),
+      preflight: null,
+      otaProgress: makeIdleOta('completed', 0),
+    });
+    const mismatchRes = transitionOtaWizard(
+      step3State,
+      { type: 'reconcile_inputs' },
+      mismatchAfterComplete,
+    );
+    expect(mismatchRes.derived.keepStep3VisibleForResult).toBe(false);
+    expect(mismatchRes.state.activeStep).toBe(2);
+  });
 });

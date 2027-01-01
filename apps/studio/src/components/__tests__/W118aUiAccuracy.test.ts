@@ -1,6 +1,6 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { APP_UPDATE_CONSTANTS, capabilitiesForTrack } from '../../lib/constants';
+import { APP_UPDATE_CONSTANTS, capabilitiesForTrack, FOT_CONSTANTS } from '../../lib/constants';
 import { enUS, zhCN } from '../../lib/i18n';
 import {
   deviceStore,
@@ -62,6 +62,12 @@ describe('W118A: apps/studio 交互细节、能力真相与固件恢复说明回
   let origSection: typeof deviceStore.activeSection;
   let origTarget: typeof otaStore.selectedTarget;
   let origOtaProgress: typeof otaStore.otaProgress;
+  let origFotCheck: typeof otaStore.fotCheck;
+  let origInspectedPatch: typeof otaStore.inspectedPatch;
+  let origActiveFotPath: typeof otaStore.activeFotPath;
+  let origPreflight: typeof otaStore.preflight;
+  let origSourceTrack: typeof otaStore.sourceTrack;
+  let origChecklist: boolean[];
   let origPureMonitor: boolean;
   let instance: ReturnType<typeof mount> | null = null;
 
@@ -73,6 +79,12 @@ describe('W118A: apps/studio 交互细节、能力真相与固件恢复说明回
     origSection = deviceStore.activeSection;
     origTarget = otaStore.selectedTarget;
     origOtaProgress = { ...otaStore.otaProgress };
+    origFotCheck = otaStore.fotCheck;
+    origInspectedPatch = otaStore.inspectedPatch;
+    origActiveFotPath = otaStore.activeFotPath;
+    origPreflight = otaStore.preflight;
+    origSourceTrack = otaStore.sourceTrack;
+    origChecklist = [...otaStore.checklist];
     origPureMonitor = themeStore.pureMonitorMode;
     i18nStore.setLocale('zh-CN');
     themeStore.pureMonitorMode = false;
@@ -91,6 +103,12 @@ describe('W118A: apps/studio 交互细节、能力真相与固件恢复说明回
     deviceStore.activeSection = origSection;
     otaStore.selectedTarget = origTarget;
     otaStore.otaProgress = origOtaProgress;
+    otaStore.fotCheck = origFotCheck;
+    otaStore.inspectedPatch = origInspectedPatch;
+    otaStore.activeFotPath = origActiveFotPath;
+    otaStore.preflight = origPreflight;
+    otaStore.sourceTrack = origSourceTrack;
+    otaStore.checklist = origChecklist;
     themeStore.pureMonitorMode = origPureMonitor;
     i18nStore.setLocale('zh-CN');
     vi.restoreAllMocks();
@@ -257,6 +275,148 @@ describe('W118A: apps/studio 交互细节、能力真相与固件恢复说明回
 
       expect(host.querySelector('[data-testid="firmware-rollback-peq-note"]')).not.toBeNull();
       expect(host.textContent).toContain('监听平直');
+    });
+
+    it('FirmwareView 从原厂 1.2.5 刷完且蓝牙断连后仍驻留 Step 3 展示蓝灯长按开机指引', () => {
+      deviceStore.snapshot = makeSnapshotFor('Stock125', {
+        inputSource: 'Bluetooth',
+        transportMode: 'ble_gaia',
+      });
+      otaStore.selectedTarget = 'v2-full';
+      otaStore.activeFotPath = '/tmp/mm3a-v2-full.fot';
+      otaStore.inspectedPatch = {
+        valid: true,
+        fileName: 'mm3a-v2-full.fot',
+        path: '/tmp/mm3a-v2-full.fot',
+        sizeBytes: FOT_CONSTANTS.EXPECTED_SIZE,
+        sha256: 'abc123',
+        romProductId: '0x1234',
+        bootTag: FOT_CONSTANTS.BOOT_TAG,
+        crcValid: true,
+        magicValid: true,
+        rejectionReason: null,
+        detectedProfile: 'v2-full',
+        xresSilentPack: false,
+      };
+      otaStore.preflight = {
+        ready: true,
+        fotPath: '/tmp/mm3a-v2-full.fot',
+        bleConnected: true,
+        usbDisconnected: true,
+        gaiaCoreVerified: true,
+        batteryOrAcStable: true,
+        fotVerified: true,
+        checks: [],
+        blockingReason: null,
+        warnings: [],
+      };
+      otaStore.sourceTrack = 'Stock125';
+      otaStore.otaProgress = {
+        ...otaStore.otaProgress,
+        phase: 'post_commit_hold',
+        blocksSent: FOT_CONSTANTS.BLOCKS,
+        totalBlocks: FOT_CONSTANTS.BLOCKS,
+        holdRemainingMs: 1000,
+      };
+
+      instance = mount(FirmwareView, { target: host });
+      flushSync();
+
+      otaStore.otaProgress = {
+        ...otaStore.otaProgress,
+        phase: 'completed',
+        blocksSent: FOT_CONSTANTS.BLOCKS,
+        totalBlocks: FOT_CONSTANTS.BLOCKS,
+        holdRemainingMs: 0,
+      };
+      deviceStore.snapshot = makeSnapshotFor('Stock125', {
+        connected: false,
+        inputSource: 'Usb',
+        transportMode: 'none',
+      });
+      otaStore.preflight = null;
+      flushSync();
+
+      const completedBanner = host.querySelector('[data-testid="firmware-ota-completed-banner"]');
+      expect(completedBanner).not.toBeNull();
+      expect(completedBanner?.textContent).toContain('升级已完成 · 请长按音箱旋钮 2–3 秒开机');
+      expect(completedBanner?.textContent).toContain('长按音箱旋钮 2–3 秒');
+      expect(completedBanner?.textContent).toContain('短按无效');
+      expect(
+        host.querySelector('[data-testid="firmware-post-flash-recovery-card"]'),
+      ).not.toBeNull();
+      expect(host.querySelector('[data-testid="firmware-step-2"]')).toBeNull();
+
+      otaStore.sourceTrack = 'V2Full';
+      flushSync();
+      expect(completedBanner?.textContent).toContain('升级已完成 · 音箱约 6 秒后自动重启');
+      expect(completedBanner?.textContent).toContain('长按音箱旋钮 2–3 秒');
+    });
+
+    it('FirmwareView 步骤 2 在蓝牙未就绪时常显蓝灯常亮长按开机提示', () => {
+      deviceStore.snapshot = makeSnapshotFor('Stock125', {
+        connected: false,
+        inputSource: 'Usb',
+        transportMode: 'none',
+      });
+      otaStore.selectedTarget = 'v2-full';
+      otaStore.activeFotPath = '/tmp/mm3a-v2-full.fot';
+      otaStore.inspectedPatch = {
+        valid: true,
+        fileName: 'mm3a-v2-full.fot',
+        path: '/tmp/mm3a-v2-full.fot',
+        sizeBytes: FOT_CONSTANTS.EXPECTED_SIZE,
+        sha256: 'abc123',
+        romProductId: '0x1234',
+        bootTag: FOT_CONSTANTS.BOOT_TAG,
+        crcValid: true,
+        magicValid: true,
+        rejectionReason: null,
+        detectedProfile: 'v2-full',
+        xresSilentPack: false,
+      };
+      otaStore.preflight = null;
+      otaStore.otaProgress = {
+        ...otaStore.otaProgress,
+        phase: 'idle',
+        blocksSent: 0,
+        holdRemainingMs: 0,
+      };
+      vi.spyOn(otaStore, 'runPreflight').mockResolvedValue(null);
+
+      instance = mount(FirmwareView, { target: host });
+      flushSync();
+
+      host
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="firmware-wizard-stepper"] button[data-wizard-step="2"]',
+        )
+        ?.click();
+      flushSync();
+
+      const tip = host.querySelector('[data-testid="firmware-step2-blue-led-tip"]');
+      expect(tip).not.toBeNull();
+      expect(tip?.textContent).toContain('刚刷完固件但蓝灯常亮连不上？');
+      expect(tip?.textContent).toContain('长按音箱旋钮 2–3 秒');
+
+      i18nStore.setLocale('en-US');
+      flushSync();
+      expect(tip?.textContent).toContain('Press and hold the speaker knob for 2-3 seconds');
+
+      otaStore.preflight = {
+        ready: true,
+        fotPath: '/tmp/mm3a-v2-full.fot',
+        bleConnected: true,
+        usbDisconnected: true,
+        gaiaCoreVerified: true,
+        batteryOrAcStable: true,
+        fotVerified: true,
+        checks: [],
+        blockingReason: null,
+        warnings: [],
+      };
+      flushSync();
+      expect(host.querySelector('[data-testid="firmware-step2-blue-led-tip"]')).toBeNull();
     });
 
     it('AcousticAssistantSlot 在固件页空闲态展示准备引导，仅活跃刷写态展示升级护航中', () => {

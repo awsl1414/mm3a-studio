@@ -100,6 +100,9 @@ export const firmware = {
     runningButton: '检查中…',
     passedBadge: '预检通过',
     blockedBadge: '存在未就绪项',
+    blueLedTipTitle: '刚刷完固件但蓝灯常亮连不上？',
+    blueLedTipBody:
+      '首次从原厂 1.2.5 升级完成后，音箱会停留在蓝灯常亮待机态并断开蓝牙（短按无效）。请长按音箱旋钮 2–3 秒重新开机即可直接进入新版固件，无需重刷。',
     checks: {
       ble_link: {
         passed: '蓝牙升级通道已就绪',
@@ -141,10 +144,14 @@ export const firmware = {
       `无线传输中：${sent} / ${total} 块（${percent}%），请保持供电与蓝牙稳定…`,
     holdTitle: (sec: number) => `传输完成 · 请保持连接等待重启：剩余 ${sec} 秒`,
     holdWarning: '请勿断开蓝牙、关闭应用或断电，等待倒计时结束让音箱完成校验并自动重启。',
+    completedTitle: '升级已完成',
     completedBanner: '升级完成，等待音箱自动重启上线。',
+    completedFromStock125Title: '升级已完成 · 请长按音箱旋钮 2–3 秒开机',
     completedFromStock125Banner:
-      '升级完成。首次从原厂 1.2.5 升级后音箱会停留在蓝灯常亮待机状态，请长按音箱旋钮 2–3 秒即可正常开机进入新版固件（短按无效，无需拔插电源）。',
-    completedFromV2Banner: '升级完成。音箱将在约 6 秒内自动重启并重新连接，全程无需按键操作。',
+      '首次从原厂 1.2.5 升级完成后，音箱会断开蓝牙并停留在蓝灯常亮待机状态（短按无效）。请长按音箱旋钮 2–3 秒重新开机进入新版固件，无需拔插电源或重刷。',
+    completedFromV2Title: '升级已完成 · 音箱约 6 秒后自动重启',
+    completedFromV2Banner: '音箱将在约 6 秒内自动重启并重新连接，全程无需按键操作。',
+    completedFromV2Fallback: '若超过 15 秒仍蓝灯常亮未重连，长按音箱旋钮 2–3 秒开机即可。',
     previewSimulatedBanner: '界面预览模拟完成，未写入真实硬件。',
     failedBanner: (detail: string) => `升级中断：${detail}`,
   },

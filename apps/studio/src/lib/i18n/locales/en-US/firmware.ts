@@ -107,6 +107,9 @@ export const firmware = {
     runningButton: 'Checking...',
     passedBadge: 'Ready',
     blockedBadge: 'Action Needed',
+    blueLedTipTitle: 'Stuck on a solid blue LED after flashing?',
+    blueLedTipBody:
+      'After the first upgrade from Stock 1.2.5, the speaker stays in solid-blue standby and disconnects Bluetooth (short press has no effect). Press and hold the speaker knob for 2-3 seconds to power on directly into the new firmware without re-flashing.',
     checks: {
       ble_link: {
         passed: 'Bluetooth upgrade link ready',
@@ -149,11 +152,16 @@ export const firmware = {
     holdTitle: (sec: number) => `Transfer Complete · Keep Connected for Reboot: ${sec}s`,
     holdWarning:
       'Do not disconnect Bluetooth, close the app or unplug power. Wait for automatic reboot.',
+    completedTitle: 'Update Complete',
     completedBanner: 'Upgrade finished; waiting for speaker to reconnect.',
+    completedFromStock125Title: 'Update Complete · Hold Knob 2-3s to Power On',
     completedFromStock125Banner:
-      'Upgrade finished. After the first upgrade from Stock 1.2.5, the speaker stays in solid-blue standby; press and hold the knob for 2-3 seconds to power on into the new firmware (short press has no effect; no need to unplug power).',
+      'After the first upgrade from Stock 1.2.5, the speaker disconnects Bluetooth and stays in solid-blue standby (short press has no effect). Press and hold the knob for 2-3 seconds to power on into the new firmware; no need to unplug power or re-flash.',
+    completedFromV2Title: 'Update Complete · Rebooting in About 6s',
     completedFromV2Banner:
-      'Upgrade finished. The speaker will reboot and reconnect automatically in about 6 seconds with no button press needed.',
+      'The speaker will reboot and reconnect automatically in about 6 seconds with no button press needed.',
+    completedFromV2Fallback:
+      'If the LED stays solid blue past 15 seconds without reconnecting, press and hold the knob for 2-3 seconds to power on.',
     previewSimulatedBanner: 'Preview simulation complete; no hardware written.',
     failedBanner: (detail: string) => `Upgrade stopped: ${detail}`,
   },
