@@ -111,18 +111,34 @@ pub(super) struct RefreshedSnapshot<'a> {
     pub(super) clear_missing_vu: bool,
 }
 
+fn reconcile_fallback_input_source(snap: &mut StudioSnapshotDto, data: &RefreshedSnapshot<'_>) {
+    if !data.has_hid
+        && data.transport_mode == "ble_gaia"
+        && data.track == FirmwareTrack::Stock125
+    {
+        // 原厂 1.2.5 仅在蓝牙模式响应 BLE GATT，瞬时超时降级时绝不能残留 disconnected() 的 Usb 默认值。
+        snap.input_source = InputSource::Bluetooth;
+    } else if data.has_hid && data.transport_mode == "usb_hid" {
+        snap.input_source = InputSource::Usb;
+    }
+}
+
 /// 当异步回读期间已发生更新的用户写操作（`control_write_epoch` 变化）时，
 /// 仅更新非冲突的链路/能力/VU 遥测元数据，严禁以过时回读覆盖新编辑的硬件控制字段。
 pub(super) fn apply_refreshed_metadata_only(
     snap: &mut StudioSnapshotDto,
     data: &RefreshedSnapshot<'_>,
 ) {
+    let was_disconnected_or_switched_track = !snap.connected || snap.firmware_track != data.track;
     snap.connected = true;
     data.transport_mode.clone_into(&mut snap.transport_mode);
     snap.can_control_off_timer = data.has_hid;
     snap.firmware_track = data.track;
     firmware_version_for_track(data.track).clone_into(&mut snap.firmware_version);
     snap.capabilities = data.caps.clone();
+    if was_disconnected_or_switched_track || data.track == FirmwareTrack::Stock125 {
+        reconcile_fallback_input_source(snap, data);
+    }
     if let Some(t) = data.vu {
         snap.vu = Some(t);
     } else if data.clear_missing_vu {
@@ -134,6 +150,9 @@ pub(super) fn apply_refreshed_metadata_only(
 /// 将已读取的硬件快照（或降级能力 + VU 遥测）与可选 PEQ 缓存统一合并入本地快照。
 pub(super) fn apply_refreshed_snapshot(snap: &mut StudioSnapshotDto, data: &RefreshedSnapshot<'_>) {
     if let Some(hw) = data.hw_snap {
+        if data.clear_missing_vu && data.vu.is_none() && hw.vu.is_none() {
+            snap.vu = None;
+        }
         snap.apply_hardware_snapshot(hw, data.vu, data.transport_mode, data.has_hid);
     } else {
         snap.connected = true;
@@ -142,6 +161,7 @@ pub(super) fn apply_refreshed_snapshot(snap: &mut StudioSnapshotDto, data: &Refr
         snap.firmware_track = data.track;
         firmware_version_for_track(data.track).clone_into(&mut snap.firmware_version);
         snap.capabilities = data.caps.clone();
+        reconcile_fallback_input_source(snap, data);
         if let Some(t) = data.vu {
             if let Some(gm) = t.bt_game_mode {
                 snap.bt_game_mode = gm;

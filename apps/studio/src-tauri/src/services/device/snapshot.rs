@@ -94,14 +94,10 @@ impl StudioState {
     > {
         let fw_ver = firmware_version_for_track(caps.track);
         let can_snap = caps.supports_hid_snapshot || caps.supports_ble_gaia_f31;
-        let hw_snap = if can_snap {
-            match ctrl.read_v2_snapshot(fw_ver).await {
-                Ok(snap) => Some(snap),
-                Err(err @ CoreError::HidCommandCollision { .. }) => return Err(err.into()),
-                Err(_) => None,
-            }
-        } else {
-            None
+        let hw_snap = match ctrl.read_device_snapshot(fw_ver).await {
+            Ok(snap) => Some(snap),
+            Err(err @ CoreError::HidCommandCollision { .. }) => return Err(err.into()),
+            Err(_) => None,
         };
         let vu = if can_snap {
             match ctrl.read_vu_telemetry().await {
@@ -112,7 +108,7 @@ impl StudioState {
         } else {
             None
         };
-        if hw_snap.is_some() || vu.is_some() || !caps.supports_ble_gaia_f31 {
+        if hw_snap.is_some() || vu.is_some() || transport_mode != "ble_gaia" {
             self.reset_consecutive_ble_timeouts();
         }
         let (prev_connected, prev_track) =

@@ -100,17 +100,23 @@ struct TimeoutControllableBle {
     inner: mm3a_transport::InMemoryMockTransport,
     connected: std::sync::atomic::AtomicBool,
     timeout_all_gaia: std::sync::atomic::AtomicBool,
+    fail_all_gaia_io: std::sync::atomic::AtomicBool,
     f0_probe_count: std::sync::atomic::AtomicUsize,
     f31_liveness_count: std::sync::atomic::AtomicUsize,
 }
 
 impl TimeoutControllableBle {
     fn new() -> Self {
+        Self::with_track(FirmwareTrack::V2Full)
+    }
+
+    fn with_track(track: FirmwareTrack) -> Self {
         use std::sync::atomic::{AtomicBool, AtomicUsize};
         Self {
-            inner: mm3a_transport::InMemoryMockTransport::new(FirmwareTrack::V2Full),
+            inner: mm3a_transport::InMemoryMockTransport::new(track),
             connected: AtomicBool::new(true),
             timeout_all_gaia: AtomicBool::new(false),
+            fail_all_gaia_io: AtomicBool::new(false),
             f0_probe_count: AtomicUsize::new(0),
             f31_liveness_count: AtomicUsize::new(0),
         }
@@ -140,6 +146,11 @@ impl mm3a_transport::BleTransport for TimeoutControllableBle {
                 && pdu_vec[3] == gaia_ops::F31_GET_COMPACT_SNAPSHOT
             {
                 self.f31_liveness_count.fetch_add(1, Ordering::AcqRel);
+            }
+            if self.fail_all_gaia_io.load(Ordering::Acquire) {
+                return Err(mm3a_transport::TransportError::Io {
+                    message: "injected ble io error".to_owned(),
+                });
             }
             if self.timeout_all_gaia.load(Ordering::Acquire) {
                 return Ok(());
@@ -459,4 +470,144 @@ fn bt_stream_reflects_live_negotiated_codec_and_rate_instead_of_static_ldac_96k(
     snap.refresh_stream();
     assert_eq!(snap.stream.sample_rate_hz, 48_000);
     assert_ne!(snap.stream.codec_label, "Sony LDAC 990 kbps");
+}
+
+fn new_ble_or_usb_studio(
+    hid: Option<Arc<dyn mm3a_transport::HidTransport>>,
+    ble: Option<Arc<dyn mm3a_transport::BleTransport>>,
+    tag: &str,
+) -> (Arc<mm3a_core::Mm3aController>, StudioState) {
+    let ctrl = Arc::new(mm3a_core::Mm3aController::with_timing(
+        hid,
+        ble,
+        mm3a_core::ControllerTiming::fast_for_tests(),
+    ));
+    let state = StudioState::production(
+        Arc::new(mm3a_core::InMemoryPreferenceStore::default()),
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        Some(ctrl.clone()),
+        None,
+        unique_temp_dir(tag),
+    );
+    (ctrl, state)
+}
+
+async fn seed_stock125_ble_state(mock: &mm3a_transport::InMemoryMockTransport) {
+    use mm3a_protocol::gaia;
+    use mm3a_transport::BleTransport;
+
+    let writes = [
+        gaia::f5_set_eq_preset(EqPreset::Cinema),
+        gaia::f30_set_lr_reverse(true),
+        gaia::f14_set_prompt_tone(false, 0, 0).unwrap(),
+        gaia::f16_set_ldac(true),
+    ];
+    for pdu in writes {
+        BleTransport::write_gaia(mock, &pdu).await.unwrap();
+        let _ = BleTransport::read_gaia_notification(mock, 50)
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn stock125_pure_ble_and_pure_usb_refresh_report_true_input_source() {
+    use mm3a_transport::InMemoryMockTransport;
+
+    let ble_mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::Stock125));
+    seed_stock125_ble_state(&ble_mock).await;
+    let (_ble_ctrl, ble_state) = new_ble_or_usb_studio(None, Some(ble_mock), "w113-stock-ble");
+    let ble_snap = ble_state.refresh_snapshot_async().await.unwrap();
+    assert!(ble_snap.connected);
+    assert_eq!(ble_snap.firmware_track, FirmwareTrack::Stock125);
+    assert_eq!(ble_snap.input_source, InputSource::Bluetooth);
+    assert_eq!(ble_snap.stream.transport, "BT");
+    assert_eq!(ble_snap.eq_preset, EqPreset::Cinema);
+    assert!(ble_snap.lr_reverse);
+    assert!(ble_snap.prompt_tone_muted);
+    assert!(ble_snap.ldac_enabled);
+
+    let usb_mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::Stock125));
+    let (_usb_ctrl, usb_state) = new_ble_or_usb_studio(Some(usb_mock), None, "w113-stock-usb");
+    let usb_snap = usb_state.refresh_snapshot_async().await.unwrap();
+    assert!(usb_snap.connected);
+    assert_eq!(usb_snap.firmware_track, FirmwareTrack::Stock125);
+    assert_eq!(usb_snap.input_source, InputSource::Usb);
+    assert_eq!(usb_snap.stream.transport, "USB");
+}
+
+#[tokio::test]
+async fn v2_lite_pure_ble_refresh_follows_f23_input_source_truth() {
+    use mm3a_transport::InMemoryMockTransport;
+
+    let ble_mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Lite));
+    ble_mock.set_input_source_for_test(InputSource::Aux);
+    let (_ctrl, state) = new_ble_or_usb_studio(None, Some(ble_mock.clone()), "w113-lite-f23");
+
+    let aux_snap = state.refresh_snapshot_async().await.unwrap();
+    assert!(aux_snap.connected);
+    assert_eq!(aux_snap.firmware_track, FirmwareTrack::V2Lite);
+    assert_eq!(aux_snap.input_source, InputSource::Aux);
+    assert_eq!(aux_snap.stream.transport, "AUX");
+
+    ble_mock.set_input_source_for_test(InputSource::Bluetooth);
+    let bt_snap = state.refresh_snapshot_async().await.unwrap();
+    assert_eq!(bt_snap.input_source, InputSource::Bluetooth);
+    assert_eq!(bt_snap.stream.transport, "BT");
+}
+
+#[tokio::test]
+async fn rollback_from_v2_full_to_stock125_pure_ble_clears_stale_vu_and_usb_source() {
+    use mm3a_transport::InMemoryMockTransport;
+
+    let v2_hid = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full));
+    let (ctrl, state) = new_ble_or_usb_studio(Some(v2_hid), None, "w113-rollback-q5");
+    let v2_snap = state.refresh_snapshot_async().await.unwrap();
+    assert!(v2_snap.connected);
+    assert_eq!(v2_snap.firmware_track, FirmwareTrack::V2Full);
+    assert_eq!(v2_snap.input_source, InputSource::Usb);
+    assert!(v2_snap.vu.is_some(), "V2Full 刷新后应包含真实 VU 遥测");
+
+    let stock_ble = Arc::new(InMemoryMockTransport::new(FirmwareTrack::Stock125));
+    ctrl.detach_hid().await;
+    ctrl.attach_ble(stock_ble).await;
+
+    let stock_snap = state.refresh_snapshot_async().await.unwrap();
+    assert!(stock_snap.connected);
+    assert_eq!(stock_snap.firmware_track, FirmwareTrack::Stock125);
+    assert!(
+        stock_snap.vu.is_none(),
+        "从 V2Full 刷回 Stock125 后必须清空旧 VU 遥测，避免污染流信息"
+    );
+    assert_eq!(stock_snap.input_source, InputSource::Bluetooth);
+    assert_eq!(stock_snap.stream.transport, "BT");
+}
+
+#[tokio::test]
+async fn stock125_pure_ble_snapshot_failure_corrects_usb_fallback_and_keeps_timeout_streak() {
+    use std::sync::atomic::Ordering;
+
+    let ble = Arc::new(TimeoutControllableBle::with_track(FirmwareTrack::Stock125));
+    let (_ctrl, state) = new_ble_or_usb_studio(None, Some(ble.clone()), "w113-stock-fallback");
+    let initial = state.refresh_snapshot_async().await.unwrap();
+    assert_eq!(initial.input_source, InputSource::Bluetooth);
+
+    state
+        .mutate(|s| {
+            s.input_source = InputSource::Usb;
+            s.refresh_stream();
+            Ok(())
+        })
+        .unwrap();
+    state.consecutive_ble_timeouts.store(2, Ordering::Release);
+    ble.fail_all_gaia_io.store(true, Ordering::Release);
+
+    let fallback = state.refresh_snapshot_async().await.unwrap();
+    assert_eq!(fallback.input_source, InputSource::Bluetooth);
+    assert_eq!(fallback.stream.transport, "BT");
+    assert_eq!(
+        state.consecutive_ble_timeouts.load(Ordering::Acquire),
+        2,
+        "纯 BLE 读快照失败时严禁误清零 BLE 连续超时计数器"
+    );
 }
