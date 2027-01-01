@@ -281,7 +281,15 @@ async fn step_master_volume_toggle_mute_and_switch_persistence_enforce_guards() 
         switch_policy_table_for_track(FirmwareTrack::V2Full).len(),
         13
     );
-    // V2Lite 下 lr_reverse 如实透出 PersistentOnly，绝不伪装支持临时模式
+    // Stock125 下 lr_reverse 如实透出 TemporaryOnly，V2Lite 下如实透出 PersistentOnly
+    let stock_table = switch_policy_table_for_track(FirmwareTrack::Stock125);
+    let stock_lr = stock_table
+        .iter()
+        .find(|e| e.id == SwitchControlId::LrReverse)
+        .unwrap();
+    assert_eq!(stock_lr.policy, SwitchPersistencePolicy::TemporaryOnly);
+    assert_eq!(stock_lr.default_mode, SwitchPersistenceMode::Temporary);
+
     let lite_table = switch_policy_table_for_track(FirmwareTrack::V2Lite);
     let lite_lr = lite_table
         .iter()

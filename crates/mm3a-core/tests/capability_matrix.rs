@@ -67,6 +67,26 @@ async fn stock125_blocks_interactive_hid_0x23_and_master_volume_flash_wear() {
         .await
         .expect_err("高频 PeqHeadroom 写入必须被限频拦截");
     assert!(err_rapid.is_flash_protection_blocked());
+
+    // 原厂 1.2.5 的 BLE GAIA F30 仅写 RAM（TemporaryOnly）：默认与 Temporary 放行，Persistent 明确拒绝。
+    let lr_persist_err = ctrl
+        .set_lr_reverse_with_persistence(true, PersistenceMode::Persistent)
+        .await
+        .expect_err("原厂 1.2.5 必须拦截持久 LrReverse");
+    assert!(matches!(
+        lr_persist_err,
+        CoreError::UnsupportedByFirmwareTrack {
+            feature: "lr_reverse_persistent",
+            required: FirmwareTrack::V2Lite,
+            current: FirmwareTrack::Stock125,
+        }
+    ));
+    ctrl.set_lr_reverse_with_persistence(true, PersistenceMode::Temporary)
+        .await
+        .expect("原厂 1.2.5 纯 RAM 临时 LrReverse 应放行");
+    ctrl.set_lr_reverse(false)
+        .await
+        .expect("原厂 1.2.5 默认 LrReverse 应走 Temporary 并放行");
 }
 
 #[tokio::test]

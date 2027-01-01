@@ -420,6 +420,29 @@ async fn w8_audit_regression_gaia_errors_and_persistence_gates() {
 }
 
 #[tokio::test]
+async fn stock125_lr_reverse_is_temporary_only_over_ble_gaia() {
+    let stock_mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::Stock125));
+    let stock_ctrl =
+        Mm3aController::with_timing(None, Some(stock_mock), ControllerTiming::fast_for_tests());
+    stock_ctrl.probe_capabilities().await.unwrap();
+    assert!(matches!(
+        stock_ctrl
+            .set_lr_reverse_with_persistence(true, PersistenceMode::Persistent)
+            .await,
+        Err(CoreError::UnsupportedByFirmwareTrack {
+            feature: "lr_reverse_persistent",
+            required: FirmwareTrack::V2Lite,
+            current: FirmwareTrack::Stock125,
+        })
+    ));
+    stock_ctrl
+        .set_lr_reverse_with_persistence(true, PersistenceMode::Temporary)
+        .await
+        .unwrap();
+    stock_ctrl.set_lr_reverse(false).await.unwrap();
+}
+
+#[tokio::test]
 async fn w8_audit_regression_persistence_and_ble_debug_gates() {
     let lite_mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Lite));
     let lite_ctrl = Mm3aController::with_timing(

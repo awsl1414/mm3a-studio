@@ -153,6 +153,22 @@ fn assert_core_error_reasons() {
             },
             "ble_timeout",
         ),
+        (
+            CoreError::UnsupportedByFirmwareTrack {
+                feature: "lr_reverse_persistent",
+                required: FirmwareTrack::V2Lite,
+                current: FirmwareTrack::Stock125,
+            },
+            "lr_reverse_persistent",
+        ),
+        (
+            CoreError::UnsupportedByFirmwareTrack {
+                feature: "lr_reverse_temporary (纯 BLE GAIA F30 仅支持持久模式，临时模式需 USB HID 0x30)",
+                required: FirmwareTrack::V2Full,
+                current: FirmwareTrack::V2Full,
+            },
+            "lr_reverse_temporary_requires_usb",
+        ),
     ];
     for (err, expected) in cases {
         assert_eq!(error_reason(&CommandError::from(err)), Some(expected));

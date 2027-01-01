@@ -33,16 +33,19 @@ pub struct PersistenceFlags {
 }
 
 impl PersistenceFlags {
-    pub fn resolve(self, feature: SwitchFeature) -> Result<PersistenceMode, CliError> {
-        let requested = if self.persist {
+    pub const fn requested(self) -> Option<PersistenceMode> {
+        if self.persist {
             Some(PersistenceMode::Persistent)
         } else if self.temporary {
             Some(PersistenceMode::Temporary)
         } else {
             None
-        };
+        }
+    }
+
+    pub fn resolve(self, feature: SwitchFeature) -> Result<PersistenceMode, CliError> {
         switch_persistence_policy(feature)
-            .resolve(requested)
+            .resolve(self.requested())
             .map_err(CliError::from)
     }
 }

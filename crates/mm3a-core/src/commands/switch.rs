@@ -125,9 +125,13 @@ pub(crate) async fn set_lr_reverse_with_persistence_locked(
 ) -> Result<(), CoreError> {
     let track_policy = switch_persistence_policy_for_track(SwitchFeature::LrReverse, caps.track);
     if !track_policy.supports(persistence) {
+        let (feature, required) = match persistence {
+            PersistenceMode::Persistent => ("lr_reverse_persistent", FirmwareTrack::V2Lite),
+            PersistenceMode::Temporary => ("lr_reverse_temporary", FirmwareTrack::V2Full),
+        };
         return Err(CoreError::UnsupportedByFirmwareTrack {
-            feature: "lr_reverse_temporary",
-            required: FirmwareTrack::V2Full,
+            feature,
+            required,
             current: caps.track,
         });
     }
@@ -155,9 +159,9 @@ pub(crate) async fn set_lr_reverse_with_persistence_locked(
     }
 
     let ble = state.ble.as_deref().ok_or(CoreError::BleNotConnected)?;
-    // 固件真相源（module_b_shared.S::v2_gaia_f30_lr_hook）：纯 BLE GAIA F30 硬编码 persist=1 写 NVRAM，
-    // 不存在临时 L/R 反转原语，严禁静默落入持久写盘。
-    if resolved == PersistenceMode::Temporary {
+    // 固件真相源（module_b_shared.S::v2_gaia_f30_lr_hook）：v2 纯 BLE GAIA F30 硬编码 persist=1 写 NVRAM，
+    // 不存在临时 L/R 反转原语，严禁静默落入持久写盘；原厂 1.2.5 的 F30 仅写 RAM 0x4E551（Temporary）。
+    if caps.track != FirmwareTrack::Stock125 && resolved == PersistenceMode::Temporary {
         return Err(CoreError::UnsupportedByFirmwareTrack {
             feature: "lr_reverse_temporary (纯 BLE GAIA F30 仅支持持久模式，临时模式需 USB HID 0x30)",
             required: FirmwareTrack::V2Full,
@@ -195,7 +199,7 @@ pub(crate) async fn set_lr_reverse_locked(
         caps,
         timing,
         reversed,
-        switch_persistence_policy(SwitchFeature::LrReverse).default_mode(),
+        switch_persistence_policy_for_track(SwitchFeature::LrReverse, caps.track).default_mode(),
     )
     .await
 }

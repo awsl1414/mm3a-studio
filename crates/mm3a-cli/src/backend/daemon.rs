@@ -137,14 +137,18 @@ impl DeviceBackend for DaemonRpcBackend {
     fn set_lr_with_persistence(
         &mut self,
         reversed: bool,
-        persistence: PersistenceMode,
+        persistence: Option<PersistenceMode>,
     ) -> BoxFuture<'_, Result<DeviceMutationResult, CliError>> {
         Box::pin(async move {
-            let (_, val) = self
-                .inner
-                .set_lr_reverse_with_persistence(reversed, persistence, None)
-                .await
-                .map_err(CliError::from)?;
+            let (_, val) = match persistence {
+                Some(mode) => {
+                    self.inner
+                        .set_lr_reverse_with_persistence(reversed, mode, None)
+                        .await
+                }
+                None => self.inner.set_lr_reverse(reversed, None).await,
+            }
+            .map_err(CliError::from)?;
             serde_json::from_value(val).map_err(|err| {
                 CliError::protocol_error(
                     format!("解析 device.set_lr_reverse 结果失败：{err}"),

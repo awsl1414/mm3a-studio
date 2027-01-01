@@ -54,7 +54,7 @@ pub enum SwitchPersistencePolicy {
     DualMode,
     /// 强制仅临时生效，断电或重启后自动恢复默认（如单声道监听、关机定时、调试代理）。
     TemporaryOnly,
-    /// 仅支持持久保存（如 `v2-lite` / 原厂的 `lr_reverse`）。
+    /// 仅支持持久保存（如 `v2-lite` 的 `lr_reverse` 与原厂/`v2-lite` 的 `prompt_tone_muted`）。
     PersistentOnly,
 }
 
@@ -279,6 +279,44 @@ mod tests {
                 SwitchPersistenceMode::Persistent
             );
         }
+    }
+
+    #[test]
+    fn stock125_exposes_lr_reverse_as_temporary_only() {
+        let entry = policy_entry_for_track(SwitchControlId::LrReverse, FirmwareTrack::Stock125);
+        assert_eq!(entry.policy, SwitchPersistencePolicy::TemporaryOnly);
+        assert_eq!(entry.default_mode, SwitchPersistenceMode::Temporary);
+        assert_eq!(
+            resolve_switch_persistence_for_track(
+                SwitchControlId::LrReverse,
+                FirmwareTrack::Stock125,
+                None,
+            )
+            .unwrap(),
+            SwitchPersistenceMode::Temporary
+        );
+        assert_eq!(
+            resolve_switch_persistence_for_track(
+                SwitchControlId::LrReverse,
+                FirmwareTrack::Stock125,
+                Some(SwitchPersistenceMode::Temporary),
+            )
+            .unwrap(),
+            SwitchPersistenceMode::Temporary
+        );
+        let err = resolve_switch_persistence_for_track(
+            SwitchControlId::LrReverse,
+            FirmwareTrack::Stock125,
+            Some(SwitchPersistenceMode::Persistent),
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.details
+                .as_ref()
+                .and_then(|d| d.get("reason"))
+                .and_then(serde_json::Value::as_str),
+            Some("switch_persistence_temporary_only")
+        );
     }
 
     #[test]

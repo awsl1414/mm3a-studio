@@ -247,22 +247,31 @@ impl DeviceBackend for MockBackend {
     fn set_lr_with_persistence(
         &mut self,
         reversed: bool,
-        persistence: PersistenceMode,
+        persistence: Option<PersistenceMode>,
     ) -> BoxFuture<'_, Result<DeviceMutationResult, CliError>> {
         let res = (|| {
             let track_policy = switch_persistence_policy_for_track(
                 SwitchFeature::LrReverse,
                 self.capabilities.track,
             );
-            if !track_policy.supports(persistence) {
-                return Err(self.unsupported_track_err(
-                    "当前固件轨道下左右声道互换（HID 0x30 / GAIA F30）仅支持持久保存，临时模式需要自定义固件 v2-full",
-                    "custom_v2_full",
-                    "lr_reverse_temporary",
-                ));
+            let resolved = persistence.unwrap_or_else(|| track_policy.default_mode());
+            if !track_policy.supports(resolved) {
+                let (required, feature, msg) = match resolved {
+                    PersistenceMode::Persistent => (
+                        "custom_v2_lite",
+                        "lr_reverse_persistent",
+                        "原厂 1.2.5 下左右声道互换（GAIA F30）仅写入 RAM（断电不保存），持久保存需要自定义固件 v2-lite 及以上",
+                    ),
+                    PersistenceMode::Temporary => (
+                        "custom_v2_full",
+                        "lr_reverse_temporary",
+                        "当前固件轨道下左右声道互换（HID 0x30 / GAIA F30）仅支持持久保存，临时模式需要自定义固件 v2-full",
+                    ),
+                };
+                return Err(self.unsupported_track_err(msg, required, feature));
             }
             let frame_hex = if self.capabilities.supports_hid_lr_reverse {
-                let frame = hid::encode_lr_reverse_write_with_persistence(reversed, persistence)?;
+                let frame = hid::encode_lr_reverse_write_with_persistence(reversed, resolved)?;
                 bytes_to_hex(&frame[..6])
             } else {
                 bytes_to_hex(&gaia::f30_set_lr_reverse(reversed))

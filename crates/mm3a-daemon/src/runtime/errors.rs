@@ -195,10 +195,19 @@ fn map_unsupported_capability(
             "requiredTrack": required,
             "currentTrack": current,
         })
-    } else if feature == "lr_reverse_temporary_requires_usb" {
+    } else if feature.starts_with("lr_reverse_temporary")
+        && (feature.contains("纯 BLE") || feature.contains("USB HID"))
+    {
         json!({
             "reason": "lr_reverse_temporary_requires_usb",
-            "feature": "lr_reverse",
+            "feature": "lr_reverse_temporary",
+            "requiredTrack": required,
+            "currentTrack": current,
+        })
+    } else if feature == "lr_reverse_persistent" {
+        json!({
+            "reason": "lr_reverse_persistent",
+            "feature": "lr_reverse_persistent",
             "requiredTrack": required,
             "currentTrack": current,
         })

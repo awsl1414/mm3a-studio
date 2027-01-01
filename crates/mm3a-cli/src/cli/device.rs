@@ -248,10 +248,16 @@ async fn handle_channel_and_gain_commands(
     match action {
         DeviceCommands::LrReverse { state, persistence }
         | DeviceCommands::SetLr { state, persistence } => {
-            let mode = persistence.resolve(SwitchFeature::LrReverse)?;
-            let res = dev.set_lr_with_persistence(state.as_bool(), mode).await?;
+            let requested = persistence.requested();
+            let res = dev
+                .set_lr_with_persistence(state.as_bool(), requested)
+                .await?;
+            let mode_text = match requested {
+                Some(mode) => format!("{mode:?}"),
+                None => "track_default".to_owned(),
+            };
             let text = format!(
-                "已设置 L/R 互换：{} persistence={mode:?}（帧 {}）",
+                "已设置 L/R 互换：{} persistence={mode_text}（帧 {}）",
                 res.snapshot.lr_reverse, res.transport_frame_hex
             );
             let val = serde_json::to_value(res)

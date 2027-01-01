@@ -3,7 +3,7 @@
 use mm3a_core::CoreError;
 use mm3a_protocol::{
     InputSource, MuteAction, PersistenceMode, SwitchFeature, VolumeCommand, gaia, hid,
-    switch_persistence_policy,
+    switch_persistence_policy, switch_persistence_policy_for_track,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -215,18 +215,10 @@ impl DaemonRuntime {
             Ok(p) => p,
             Err(err) => return RpcResponse::err(id, self.current_revision(), err),
         };
-        let persistence =
-            match switch_persistence_policy(SwitchFeature::LrReverse).resolve(parsed.persistence) {
-                Ok(m) => m,
-                Err(err) => {
-                    return RpcResponse::err(
-                        id,
-                        self.current_revision(),
-                        map_core_error(CoreError::Protocol(err)),
-                    );
-                }
-            };
         let caps = self.controller.capabilities();
+        let persistence = parsed.persistence.unwrap_or_else(|| {
+            switch_persistence_policy_for_track(SwitchFeature::LrReverse, caps.track).default_mode()
+        });
         let frame_hex = if caps.supports_hid_lr_reverse {
             hid::encode_lr_reverse_write_with_persistence(parsed.reversed, persistence)
                 .map_or_default(|f| bytes_to_hex(&f[..6]))

@@ -160,6 +160,21 @@ async fn assert_cell_core_invariants(
             assert_eq!(snap.capabilities.max_peq_bands, 8);
             let vol_err = state.set_master_volume_async(8, false).await.unwrap_err();
             assert_eq!(vol_err.code, ErrorCode::FlashProtectionBlocked);
+            let lr_persist_err = state
+                .set_lr_reverse_with_persistence_async(
+                    true,
+                    crate::switch_policy::SwitchPersistenceMode::Persistent,
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(lr_persist_err.code, ErrorCode::UnsupportedCapability);
+            assert_eq!(error_reason(&lr_persist_err), Some("lr_reverse_persistent"));
+            if topology != TransportTopology::UsbOnly {
+                let lr_ok = state.set_lr_reverse_async(true).await.unwrap();
+                assert!(lr_ok.lr_reverse);
+                let lr_reset = state.set_lr_reverse_async(false).await.unwrap();
+                assert!(!lr_reset.lr_reverse);
+            }
         }
         FirmwareTrack::V2Lite => {
             assert_eq!(snap.capabilities.max_peq_bands, 8);
@@ -174,6 +189,20 @@ async fn assert_cell_core_invariants(
         }
         FirmwareTrack::V2Full | FirmwareTrack::V2Debug => {
             assert_eq!(snap.capabilities.max_peq_bands, 18);
+            if topology == TransportTopology::BleOnly {
+                let lr_err = state
+                    .set_lr_reverse_with_persistence_async(
+                        true,
+                        crate::switch_policy::SwitchPersistenceMode::Temporary,
+                    )
+                    .await
+                    .unwrap_err();
+                assert_eq!(lr_err.code, ErrorCode::UnsupportedCapability);
+                assert_eq!(
+                    error_reason(&lr_err),
+                    Some("lr_reverse_temporary_requires_usb")
+                );
+            }
         }
     }
 

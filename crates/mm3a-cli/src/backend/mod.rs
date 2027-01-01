@@ -226,16 +226,13 @@ pub trait DeviceBackend: Send {
 
     #[cfg(all(test, feature = "mock"))]
     fn set_lr(&mut self, reversed: bool) -> BoxFuture<'_, Result<DeviceMutationResult, CliError>> {
-        self.set_lr_with_persistence(
-            reversed,
-            switch_persistence_policy(SwitchFeature::LrReverse).default_mode(),
-        )
+        self.set_lr_with_persistence(reversed, None)
     }
 
     fn set_lr_with_persistence(
         &mut self,
         reversed: bool,
-        persistence: PersistenceMode,
+        persistence: Option<PersistenceMode>,
     ) -> BoxFuture<'_, Result<DeviceMutationResult, CliError>>;
 
     fn set_lr_balance(

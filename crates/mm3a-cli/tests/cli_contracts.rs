@@ -772,6 +772,51 @@ fn protocol_nvram_ext_encode_and_decode_align_with_w2_layout() {
 }
 
 #[test]
+fn cli_stock125_mock_enforces_lr_temporary_only() {
+    // 原厂 1.2.5 下 L/R 互换为 TemporaryOnly：默认与 --temporary 成功，--persist 明确拒收
+    for extra in [&[][..], &["--temporary"][..]] {
+        let mut args = vec![
+            "device",
+            "--backend",
+            "mock",
+            "--mock-track",
+            "stock125",
+            "lr-reverse",
+            "on",
+        ];
+        args.extend_from_slice(extra);
+        args.push("--json");
+        let out = bin().args(&args).output().unwrap();
+        let env = parse_and_validate_envelope(&out);
+        assert_eq!(env["ok"], true, "stock125 lr-reverse {extra:?} 应成功");
+    }
+    let stock_lr_persist = bin()
+        .args([
+            "device",
+            "--backend",
+            "mock",
+            "--mock-track",
+            "stock125",
+            "lr-reverse",
+            "on",
+            "--persist",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    let stock_lr_persist_env = parse_and_validate_envelope(&stock_lr_persist);
+    assert_eq!(stock_lr_persist_env["ok"], false);
+    assert_eq!(
+        stock_lr_persist_env["error"]["code"],
+        "UNSUPPORTED_CAPABILITY"
+    );
+    assert_eq!(
+        stock_lr_persist_env["error"]["details"]["feature"],
+        "lr_reverse_persistent"
+    );
+}
+
+#[test]
 fn cli_v2_lite_mock_enforces_feature_matrix_and_lr_persistent_only() {
     // 1. v2lite 允许 5 路输入切换、持久 L/R 反转与易失 PRE_GAIN
     for src in ["bluetooth", "usb", "aux", "optical", "coax"] {

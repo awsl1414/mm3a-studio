@@ -9,7 +9,10 @@ use crate::dto::{SwitchActionPayload, SwitchPersistenceRequest};
 use crate::error::CommandError;
 use crate::services::backend_router::ActiveBackend;
 use crate::snapshot::{StudioSnapshotDto, StudioState};
-use crate::switch_policy::{SwitchPersistenceMode, resolve_switch_persistence_for_track};
+use crate::switch_policy::{
+    SwitchControlId, SwitchPersistenceMode, policy_entry_for_track,
+    resolve_switch_persistence_for_track,
+};
 
 impl StudioState {
     pub fn set_input_source(
@@ -262,7 +265,9 @@ impl StudioState {
         &self,
         reversed: bool,
     ) -> Result<StudioSnapshotDto, CommandError> {
-        self.set_lr_reverse_with_persistence_async(reversed, SwitchPersistenceMode::Persistent)
+        let track = self.lock()?.firmware_track;
+        let default_mode = policy_entry_for_track(SwitchControlId::LrReverse, track).default_mode;
+        self.set_lr_reverse_with_persistence_async(reversed, default_mode)
             .await
     }
 

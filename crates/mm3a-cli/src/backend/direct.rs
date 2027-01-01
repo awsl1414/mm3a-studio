@@ -11,7 +11,8 @@ use mm3a_core::{
 };
 use mm3a_protocol::{
     BootConfig, DeviceCapabilities, DeviceSnapshot, EqPreset, InputSource, LedConfig, PeqBand,
-    PersistenceMode, StereoVuTelemetry, VolumeCommand, gaia, hid,
+    PersistenceMode, StereoVuTelemetry, SwitchFeature, VolumeCommand, gaia, hid,
+    switch_persistence_policy_for_track,
 };
 use serde_json::{Value, json};
 
@@ -213,16 +214,20 @@ impl DeviceBackend for DirectBackend {
     fn set_lr_with_persistence(
         &mut self,
         reversed: bool,
-        persistence: PersistenceMode,
+        persistence: Option<PersistenceMode>,
     ) -> BoxFuture<'_, Result<DeviceMutationResult, CliError>> {
         Box::pin(async move {
             let caps = self.require_device_probe().await?;
+            let resolved = persistence.unwrap_or_else(|| {
+                switch_persistence_policy_for_track(SwitchFeature::LrReverse, caps.track)
+                    .default_mode()
+            });
             self.controller
-                .set_lr_reverse_with_persistence(reversed, persistence)
+                .set_lr_reverse_with_persistence(reversed, resolved)
                 .await
                 .map_err(CliError::from)?;
             let frame_hex = if caps.supports_hid_lr_reverse {
-                hid::encode_lr_reverse_write_with_persistence(reversed, persistence)
+                hid::encode_lr_reverse_write_with_persistence(reversed, resolved)
                     .map_or_default(|f| bytes_to_hex(&f[..6]))
             } else {
                 bytes_to_hex(&gaia::f30_set_lr_reverse(reversed))

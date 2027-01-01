@@ -222,6 +222,7 @@ pub fn normalize_core_feature_key(feature: &str) -> &'static str {
     match trimmed {
         "input_source_switch" => return "input_source_switch",
         "lr_reverse" => return "lr_reverse",
+        "lr_reverse_persistent" => return "lr_reverse_persistent",
         "lr_reverse_temporary" => return "lr_reverse_temporary",
         "auto_sleep" => return "auto_sleep",
         "led_rgb_dimming" => return "led_rgb_dimming",
@@ -239,6 +240,9 @@ pub fn normalize_core_feature_key(feature: &str) -> &'static str {
         _ => {}
     }
 
+    if trimmed.starts_with("lr_reverse_persistent") {
+        return "lr_reverse_persistent";
+    }
     if trimmed.starts_with("lr_reverse_temporary") {
         return "lr_reverse_temporary";
     }
@@ -591,6 +595,18 @@ fn map_unsupported_track(
     required: FirmwareTrack,
     current: FirmwareTrack,
 ) -> CommandError {
+    if feature.starts_with("lr_reverse_persistent") {
+        return CommandError::with_details(
+            ErrorCode::UnsupportedCapability,
+            message,
+            json!({
+                "reason": "lr_reverse_persistent",
+                "feature": "lr_reverse_persistent",
+                "requiredTrack": required,
+                "currentTrack": current,
+            }),
+        );
+    }
     if feature.starts_with("lr_reverse_temporary")
         && (feature.contains("纯 BLE") || feature.contains("USB HID"))
     {
