@@ -643,6 +643,12 @@ impl StudioSnapshotDto {
     pub fn canonical_contract_sample() -> Self {
         let platform = PlatformCapabilities::for_os("linux");
         let mut snap = Self::for_track(FirmwareTrack::V2Full, platform);
+        // 契约样本必须独立于当前 crate 是否为 `-rc.N` 预览版，显式固定稳定通道默认值。
+        snap.preferences.app_update = AppUpdatePreferences {
+            auto_check_on_startup: true,
+            include_prereleases: false,
+            skipped_version: None,
+        };
         snap.vu = Some(StereoVuTelemetry {
             left_peak: 14_200,
             right_peak: 13_800,

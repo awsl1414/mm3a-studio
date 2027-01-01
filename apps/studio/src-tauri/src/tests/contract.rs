@@ -198,6 +198,11 @@ fn canonical_contract_fixture() -> StudioContractFixture {
             minimize_to_tray: true,
             launch_at_login: false,
             auto_reconnect_on_wake: true,
+            app_update: mm3a_core::AppUpdatePreferences {
+                auto_check_on_startup: true,
+                include_prereleases: false,
+                skipped_version: None,
+            },
             ..VisualPreferencesDto::default()
         },
         community_auth_commands: vec![

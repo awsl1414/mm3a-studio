@@ -194,7 +194,9 @@ test('buildArchPacmanPackage: 缺少必需文件或非法架构时 fail-closed �
 
 test('packaging/linux/PKGBUILD 显式使用 _tagver、desktop 入口与 hicolor 图标', () => {
   const pkgbuild = readFileSync(PKGBUILD_PATH, 'utf8');
-  assert.match(pkgbuild, /^_tagver=1\.0\.0$/m);
+  const rootPkg = JSON.parse(readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
+  const escapedTagver = rootPkg.version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  assert.match(pkgbuild, new RegExp(`^_tagver=${escapedTagver}$`, 'm'));
   assert.match(
     pkgbuild,
     /^source=\("\$\{pkgname\}-\$\{_tagver\}\.tar\.gz::\$\{url\}\/archive\/refs\/tags\/v\$\{_tagver\}\.tar\.gz"\)$/m,

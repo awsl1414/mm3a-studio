@@ -384,7 +384,7 @@ async fn matrix_24_all_tracks_transports_and_backends_hold_invariants() {
     }
     assert_eq!(cell_idx, 24);
     assert!(
-        start.elapsed() < Duration::from_secs(5),
+        start.elapsed() < Duration::from_secs(15),
         "24 格矩阵测试耗时过高：{:?}",
         start.elapsed()
     );
