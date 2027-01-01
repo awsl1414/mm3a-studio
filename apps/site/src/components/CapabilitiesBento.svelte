@@ -129,8 +129,8 @@ function toggleMascotMood() {
 
           <p class="mt-3 text-sm text-[var(--ink-secondary)]">
             {isZh
-              ? '点选色标直切 5 路输入，自带防爆音与键盘音量键。'
-              : 'Click any color-coded source directly—pop-free with OS volume keys.'}
+              ? '点选色标直切 5 路输入，跨采样率切换全程软静音防爆音。'
+              : 'Click any source directly—pop-free soft-mute across 48k/96k rate changes.'}
           </p>
         </div>
 
@@ -254,7 +254,7 @@ function toggleMascotMood() {
           </p>
         </div>
         <div class="text-xs text-[var(--ink-muted)]">
-          {isZh ? '严格只读 · 改动由你亲手确认' : 'Strictly read-only · You stay in control'}
+          {isZh ? '严格只读 · 内置声学与功能词典' : 'Read-only · Built-in Audio & App Glossary'}
         </div>
       </article>
     </div>
@@ -269,7 +269,7 @@ function toggleMascotMood() {
       <div class="flex flex-col items-start justify-between gap-6 md:flex-row md:items-center">
         <div class="max-w-[540px]">
           <div class="flex items-center gap-2.5">
-            <span class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--sakura-soft)] text-[var(--sakura)]">
+            <span class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--r-control)] bg-[var(--sakura-soft)] text-[var(--sakura)]">
               <Cpu size={16} aria-hidden="true" />
             </span>
             <h3 class="text-base font-semibold text-[var(--ink)]">

@@ -298,10 +298,10 @@ export const FULL_COMPARE_CATEGORIES: readonly FullCompareCategory[] = [
     navLabel: { zh: '声学与调音', en: 'Acoustics' },
     title: { zh: '专业 PEQ 调音与防爆音保护', en: 'Pro PEQ & Pop-Free Protection' },
     subtitle: {
-      zh: '实时频响曲线、一键 AutoEQ、内存即时试听与静音无爆音切换，放心精调每一段声音。',
-      en: 'Live frequency curves, one-click AutoEQ, zero-wear RAM preview, and pop-free switching for stress-free tuning.',
+      zh: '实时频响曲线、一键 AutoEQ、内存即时试听、实时直通对比与全通路防爆音保护，放心精调每一段声音。',
+      en: 'Live frequency curves, one-click AutoEQ, zero-wear RAM preview, live Bypass A/B, and full-path anti-pop protection for stress-free tuning.',
     },
-    dimensionTag: { zh: '5 项对比', en: '5 items' },
+    dimensionTag: { zh: '6 项对比', en: '6 items' },
     rows: [
       {
         id: 'peq-bands',
@@ -323,6 +323,33 @@ export const FULL_COMPARE_CATEGORIES: readonly FullCompareCategory[] = [
           'v2-debug': {
             tone: 'check',
             text: { zh: '原生对称 18 段专业 PEQ', en: 'Symmetric 18-band PEQ' },
+          },
+        },
+      },
+      {
+        id: 'peq-bypass',
+        label: { zh: 'PEQ 实时直通（Bypass）原声 A/B 对比', en: 'Live PEQ Bypass (A/B Compare)' },
+        hint: {
+          zh: '一键切回平直原声快速对比听感，v2 下全程内存切换不损耗存储',
+          en: 'Flip cleanly between tuned and flat sound in memory with zero storage wear on v2',
+        },
+        cells: {
+          official: { tone: 'none', text: { zh: '—', en: '—' } },
+          'studio-stock': {
+            tone: 'check',
+            text: { zh: '支持临时切平直对比', en: 'Temporary flat compare' },
+          },
+          'v2-lite': {
+            tone: 'check',
+            text: { zh: '纯内存无损实时直通', en: 'Lossless RAM bypass' },
+          },
+          'v2-full': {
+            tone: 'accent',
+            text: { zh: '纯内存无损原声 A/B 对比', en: 'Lossless RAM A/B compare' },
+          },
+          'v2-debug': {
+            tone: 'check',
+            text: { zh: '纯内存无损原声 A/B 对比', en: 'Lossless RAM A/B compare' },
           },
         },
       },
@@ -354,7 +381,11 @@ export const FULL_COMPARE_CATEGORIES: readonly FullCompareCategory[] = [
       },
       {
         id: 'anti-pop',
-        label: { zh: '切源与调音防爆音保护', en: 'Anti-Pop & Soft-Mute Protection' },
+        label: { zh: '切源与跨采样率防爆音保护', en: 'Anti-Pop & Cross-Sample-Rate Soft-Mute' },
+        hint: {
+          zh: 'USB / 蓝牙 / 光纤 / 同轴实时切 48k ↔ 96k、平衡与单声道切换全程软静音保护',
+          en: 'Soft-mute protection across 48k ↔ 96k switches, balance, and mono toggles on all inputs',
+        },
         cells: {
           official: {
             tone: 'muted',
@@ -366,15 +397,15 @@ export const FULL_COMPARE_CATEGORIES: readonly FullCompareCategory[] = [
           },
           'v2-lite': {
             tone: 'check',
-            text: { zh: '共享调音防爆音护栏 + 切源软静音', en: 'EQ anti-pop guard + soft-mute' },
+            text: { zh: '切源与跨采样率软静音', en: 'Switch & rate soft-mute' },
           },
           'v2-full': {
             tone: 'accent',
-            text: { zh: '共享调音护栏 + 全通路零爆音', en: 'EQ anti-pop + full zero-pop' },
+            text: { zh: '全通路跨采样率零爆音', en: 'Full-path 48/96k zero-pop' },
           },
           'v2-debug': {
             tone: 'check',
-            text: { zh: '共享调音护栏 + 全通路零爆音', en: 'EQ anti-pop + full zero-pop' },
+            text: { zh: '全通路跨采样率零爆音', en: 'Full-path 48/96k zero-pop' },
           },
         },
       },
@@ -603,8 +634,32 @@ export const FULL_COMPARE_CATEGORIES: readonly FullCompareCategory[] = [
       zh: '放心试听社区大神的调音不怕覆盖自己的配置，搭配只读 AI 听感顾问与零追踪隐私保护。',
       en: 'Audition community presets without losing your own tuning, get read-only AI guidance, and keep everything private.',
     },
-    dimensionTag: { zh: '4 项对比', en: '4 items' },
+    dimensionTag: { zh: '5 项对比', en: '5 items' },
     rows: [
+      {
+        id: 'glossary',
+        label: { zh: '内置「声学与功能词典」', en: 'Built-In Audio & App Glossary' },
+        hint: {
+          zh: '通用音响名词与软件专属功能双分类速查，桌面与手机全 5 端可用',
+          en: 'Two-category quick reference for PEQ, Q, clipping, Bypass & more across all 5 apps',
+        },
+        cells: {
+          official: { tone: 'none', text: { zh: '—', en: '—' } },
+          'studio-stock': {
+            tone: 'check',
+            text: { zh: '双分类速查（全 5 端）', en: 'Dual-tab guide (5 apps)' },
+          },
+          'v2-lite': {
+            tone: 'check',
+            text: { zh: '双分类速查（全 5 端）', en: 'Dual-tab guide (5 apps)' },
+          },
+          'v2-full': {
+            tone: 'accent',
+            text: { zh: '18 段与全部专业术语速查', en: 'Full PEQ & feature glossary' },
+          },
+          'v2-debug': { tone: 'check', text: { zh: '同全能旗舰版', en: 'Same as v2-full' } },
+        },
+      },
       {
         id: 'hub-sandbox',
         label: { zh: '水月雨社区无损沙盒试听', en: 'MOONDROP Hub Lossless Audition' },

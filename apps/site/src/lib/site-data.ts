@@ -131,10 +131,10 @@ export const COMPARE_SUMMARY_ROWS: readonly CompareSummaryRow[] = [
     title: { zh: '参数调音', en: 'Acoustic EQ' },
     cells: {
       official: { text: { zh: '8 段基础滑块', en: '8-band sliders' }, muted: true },
-      'studio-stock': { text: { zh: '8 段曲线 · AutoEQ', en: '8-band · AutoEQ' } },
-      'studio-lite': { text: { zh: '8 段内存即时试听', en: '8-band RAM preview' } },
+      'studio-stock': { text: { zh: '8 段曲线 · 直通 · AutoEQ', en: '8-band · Bypass · AutoEQ' } },
+      'studio-lite': { text: { zh: '8 段内存试听与直通', en: '8-band RAM & Bypass' } },
       'studio-full': {
-        text: { zh: '18 段 PEQ · 高音保护', en: '18-band PEQ · Guard' },
+        text: { zh: '18 段 · 实时直通对比', en: '18-band · Live Bypass' },
         checked: true,
       },
     },
@@ -145,9 +145,9 @@ export const COMPARE_SUMMARY_ROWS: readonly CompareSummaryRow[] = [
     cells: {
       official: { text: { zh: '旋钮循环 · 偶发爆音', en: 'Knob cycle · Pops' }, muted: true },
       'studio-stock': { text: { zh: '防削波 · 双模协同', en: 'Anti-clip · Dual-link' } },
-      'studio-lite': { text: { zh: '切源与调音防爆音', en: 'Pop-free switching' } },
+      'studio-lite': { text: { zh: '切源与跨采样率防爆音', en: 'Switch & rate soft-mute' } },
       'studio-full': {
-        text: { zh: '全通路零爆音 · 直切', en: 'Zero-pop · 5-input' },
+        text: { zh: '全通路跨采样率防爆音', en: 'Full-path 48/96k safe' },
         checked: true,
       },
     },
@@ -170,10 +170,10 @@ export const COMPARE_SUMMARY_ROWS: readonly CompareSummaryRow[] = [
     title: { zh: '社区与 AI', en: 'Hub & AI' },
     cells: {
       official: { text: { zh: '试听覆盖原调音', en: 'Overwrites EQ' }, muted: true },
-      'studio-stock': { text: { zh: '无损试听 · 只读 AI', en: 'Lossless Hub · AI' } },
-      'studio-lite': { text: { zh: '无损试听 · 只读 AI', en: 'Lossless Hub · AI' } },
+      'studio-stock': { text: { zh: '无损试听 · 词典 · AI', en: 'Hub · Glossary · AI' } },
+      'studio-lite': { text: { zh: '无损试听 · 词典 · AI', en: 'Hub · Glossary · AI' } },
       'studio-full': {
-        text: { zh: '18 段直通 · 只读 AI', en: '18-band Hub · AI' },
+        text: { zh: '18 段无损 · 词典 · AI', en: '18-band · Glossary · AI' },
         checked: true,
       },
     },
@@ -460,13 +460,13 @@ export const FIRMWARE_TRACKS: readonly FirmwareTrackMeta[] = [
     name: { zh: 'v2-lite 轻量版', en: 'v2-lite' },
     tagline: { zh: '修好爆音、断联与 USB 音量', en: 'Pop-free & USB OS keys' },
     points: [
-      { zh: '切源与调音全程防爆音', en: 'Pop-free switch & EQ' },
+      { zh: '切源与 48k/96k 防爆音', en: 'Pop-free switch & rate' },
       { zh: '解锁 USB 键盘音量键', en: 'USB keyboard volume keys' },
       { zh: '双模声道互换开机保持', en: 'Persistent L/R swap' },
     ],
     flashPolicy: {
-      zh: '音量与 8 段试听全程在内存中即时生效，随时支持一键清洗回滚原厂 1.2.5。',
-      en: 'Volume and 8-band previews run in memory with 1-click clean rollback to stock 1.2.5.',
+      zh: '音量与 8 段试听（含实时直通对比）全程在内存中即时生效，随时支持一键清洗回滚原厂 1.2.5。',
+      en: 'Volume and 8-band previews (including live Bypass A/B) run in memory with 1-click clean rollback to stock 1.2.5.',
     },
   },
   {
@@ -475,7 +475,7 @@ export const FIRMWARE_TRACKS: readonly FirmwareTrackMeta[] = [
     badge: { zh: '推荐', en: 'Recommended' },
     tagline: { zh: '解锁全部专业调音与硬件精控', en: 'Full pro EQ & hardware control' },
     points: [
-      { zh: '原生 18 段 PEQ 与防爆音', en: 'Native 18-band PEQ' },
+      { zh: '原生 18 段与实时直通', en: '18-band PEQ & Bypass' },
       { zh: '0.05 dB 精细声道平衡', en: '0.05 dB L/R balance' },
       { zh: '5 路直切与面板无级调光', en: '5-input & LED dimming' },
     ],
@@ -558,8 +558,30 @@ export const FAQ_ITEMS: readonly FaqItem[] = [
       en: 'What if the speaker stays solid blue or powers off after a wireless update reaches 100%?',
     },
     answer: {
-      zh: '原厂 1.2.5 升级完成后偶尔会出现蓝灯常亮未自动重启或自动关机，属于正常收尾现象并非损坏。请先保持连接等待约 5–10 秒；若仍未自动重启，长按音箱旋钮 2–3 秒重新开机（或断电 5 秒后重新通电）即可正常进入新固件。升级到 v2 系列固件后已内置重启护栏，后续升级不再出现此现象。',
-      en: 'Occasionally after upgrading from stock 1.2.5, the speaker pauses on a solid blue light or powers off instead of rebooting—this is harmless and the speaker is not damaged. Keep Bluetooth connected for 5–10 seconds; if it does not reboot, hold the speaker knob for 2–3 seconds (or unplug power for 5 seconds) to boot into the new firmware. Once on v2, a built-in reboot guard prevents this on future updates.',
+      zh: '首次从原厂 1.2.5 升级到 100% 后，音箱可能会断开蓝牙并停留在蓝灯常亮待机或自动关机，属于正常收尾现象并非损坏（此时短按旋钮无效）。无需拔插电源或反复重刷，直接长按音箱旋钮 2–3 秒重新开机即可进入新固件（若仍无反应可断电 5 秒后重新通电）。升级到 v2 系列固件后已内置重启护栏，后续升级不再出现此现象。',
+      en: 'After the first upgrade from stock 1.2.5 reaches 100%, the speaker may disconnect Bluetooth and pause on a solid blue light or power off—this is harmless and not a defect (short presses will not wake it). Without unplugging power or reflashing, hold the speaker knob for 2–3 seconds to boot cleanly into the new firmware (or unplug power for 5 seconds if needed). Once on v2, a built-in reboot guard prevents this on future updates.',
+    },
+  },
+  {
+    id: 'auto-sleep-standby',
+    question: {
+      zh: '无信号自动休眠和常亮待机怎么选？小音量时开头会漏音吗？',
+      en: 'Should I choose auto-sleep or always-on standby, and what about low-volume wakeups?',
+    },
+    answer: {
+      zh: '原厂 1.2.5 固定约 19 分钟无信号自动待机，不支持关闭；v2-lite 默认保持常亮待机（关闭无信号自动休眠）；v2-full 可在「设备 → 电源与休眠」自由开关无信号自动休眠或自定义超时时长。若你习惯极小音量听歌，且在自动休眠唤醒瞬间感觉第一拍声音偏轻或被吞掉，建议切换为常亮待机，或适当提高播放器音量后再用音箱旋钮压低听感音量。',
+      en: 'Stock 1.2.5 uses a fixed ~19-minute no-signal standby that cannot be disabled. v2-lite keeps always-on standby (idle sleep off), while v2-full lets you toggle no-signal auto-sleep or set a custom timeout under Device → Power & Sleep. If you listen at very low levels and notice clipped first syllables when waking from standby, switch to always-on standby—or raise your playback volume slightly and turn down the speaker knob instead.',
+    },
+  },
+  {
+    id: 'game-mode-ldac',
+    question: {
+      zh: '蓝牙游戏低延迟和 Sony LDAC 有什么区别？能同时用吗？',
+      en: 'How do Bluetooth game low-latency mode and Sony LDAC differ?',
+    },
+    answer: {
+      zh: 'Sony LDAC 专注音乐高码率传输（最高 96 kHz）；游戏低延迟模式（需 v2-full）则用于打游戏或看视频，可将蓝牙延迟从常规约 280 ms 降至约 60 ms（SBC）或 80 ms（AAC）。若开启实验性的蓝牙一拖二多点连接，系统会自动关闭 Sony LDAC 并回退到 AAC / SBC 以保证双设备连接稳定。MM3A 硬件支持的是 Sony LDAC，不虚标其他音频编码。',
+      en: 'Sony LDAC prioritizes high-bitrate music playback up to 96 kHz, while Game Low-Latency mode (on v2-full) cuts Bluetooth delay from roughly 280 ms to about 60 ms (SBC) or 80 ms (AAC) for gaming and video. When enabling the experimental Bluetooth Multipoint toggle, Sony LDAC is automatically turned off in favor of AAC / SBC for rock-solid dual-device stability. MM3A hardware supports Sony LDAC—with zero fake codec switches.',
     },
   },
   {

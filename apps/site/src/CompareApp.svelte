@@ -726,7 +726,7 @@ function handleWindowKeydown(event: KeyboardEvent) {
                   {#each FULL_TRACKS as track (track.id)}
                     <div
                       class={[
-                        'flex items-start justify-between gap-3 rounded-lg px-2.5 py-1.5 text-xs',
+                        'flex items-start justify-between gap-3 rounded-md px-2.5 py-1.5 text-xs',
                         track.highlighted ? 'compare-mobile-flagship' : '',
                       ]}
                     >

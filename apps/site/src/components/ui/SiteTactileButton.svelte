@@ -196,7 +196,7 @@ let maxOffset = $derived(variant === 'code' || size === 'sm' ? 2.5 : 4.5);
 
     /* 暗色代码块操作按钮 */
     .tactile-btn-code {
-      border-radius: 10px;
+      border-radius: var(--r-control);
       min-height: 30px;
       padding: 0 0.7rem;
       font-size: 0.75rem;

@@ -240,7 +240,7 @@ async function copyText(text: string, target: 'cli' | 'udev') {
                         ? 'DEB / RPM / Pacman 安装包自动写入免 Root USB 规则，便携版可执行下方命令一键授权。'
                         : 'DEB, RPM & Pacman configure rootless USB automatically; portable builds run one command.'}
                     </p>
-                    <div class="overflow-hidden rounded-[var(--r-inner)] border border-[var(--border)] bg-[var(--surface-code)] text-[var(--ink-code)]">
+                    <div class="overflow-hidden rounded-[18px] border border-[var(--border)] bg-[var(--surface-code)] text-[var(--ink-code)]">
                       <div class="flex items-center justify-between border-b border-white/10 px-3.5 py-2">
                         <span class="font-metrology flex items-center gap-1.5 text-[11px] text-slate-300">
                           <Terminal size={12} aria-hidden="true" />
@@ -292,8 +292,8 @@ async function copyText(text: string, target: 'cli' | 'udev') {
                       layout="stack"
                       radius="10px"
                       ariaLabel={isZh ? 'iOS 界面预览切换' : 'iOS preview switcher'}
-                      containerClass="w-full gap-1.5 rounded-[16px] border border-[var(--border)] bg-[var(--bg-subtle)] p-1.5"
-                      itemClass="flex w-full items-center justify-between rounded-[10px] px-3.5 py-2.5 text-left text-sm font-medium"
+                      containerClass="w-full gap-1 rounded-[var(--r-inner)] border border-[var(--border)] bg-[var(--bg-subtle)] p-1"
+                      itemClass="flex w-full items-center justify-between rounded-[var(--r-control)] px-3.5 py-2.5 text-left text-sm font-medium"
                     >
                       {#snippet item(opt, active)}
                         <span class={['relative z-10', active ? 'font-semibold text-[var(--ink)]' : 'text-[var(--ink-secondary)]']}>
@@ -318,7 +318,7 @@ async function copyText(text: string, target: 'cli' | 'udev') {
                   </div>
                 </div>
               {:else}
-                <div class="overflow-hidden rounded-[var(--r-inner)] border border-[var(--border)] bg-[var(--surface-code)] text-[var(--ink-code)] shadow-md">
+                <div class="overflow-hidden rounded-[18px] border border-[var(--border)] bg-[var(--surface-code)] text-[var(--ink-code)] shadow-md">
                   <div class="flex items-center justify-between border-b border-white/10 px-4 py-2.5">
                     <span class="font-metrology text-xs text-slate-300">mm3a-cli --json</span>
                     <SiteTactileButton

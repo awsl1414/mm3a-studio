@@ -268,8 +268,8 @@ $effect(() => {
 
     <p class="mt-3 text-sm text-[var(--ink-secondary)]">
       {isZh
-        ? '内存即时试听不损存储，支持 AutoEQ 与房间校准。'
-        : 'Zero-wear RAM preview with one-click AutoEQ and room calibration.'}
+        ? '内存即时试听与实时直通对比，支持 AutoEQ 与房间校准。'
+        : 'Zero-wear RAM preview & live Bypass A/B, with AutoEQ and room calibration.'}
     </p>
   </div>
 
