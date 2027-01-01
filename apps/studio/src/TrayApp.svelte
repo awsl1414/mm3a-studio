@@ -28,6 +28,7 @@ import {
   INPUT_SOURCE_MAP,
   INPUT_SOURCES,
   LED_DEFAULTS,
+  resolveMasterVolumeMax,
   SLEEP_UI_LIMITS,
   volumeStepToDb,
 } from './lib/constants';
@@ -83,6 +84,12 @@ let stockFlashGuardShort = $derived(
 );
 let displayedVolumeDb = $derived(
   volumeStepToDb(deviceStore.displayedVolume, deviceStore.snapshot.masterVolumeMax),
+);
+let displayedVolumePercent = $derived(
+  Math.round(
+    (deviceStore.displayedVolume / resolveMasterVolumeMax(deviceStore.snapshot.masterVolumeMax)) *
+      100,
+  ),
 );
 let formattedError = $derived(
   deviceStore.hardwareError
@@ -386,6 +393,7 @@ async function applyQuickPeqProfile(profile: QuickPeqProfile): Promise<void> {
             <div class="flex min-w-0 items-center gap-1.5">
               <button
                 type="button"
+                data-testid="tray-mute-btn"
                 disabled={!deviceStore.canControlMasterVolume}
                 onclick={() => void deviceStore.toggleMute()}
                 class={`studio-btn-glass studio-focus-ring studio-disabled-surface inline-flex items-center gap-1 rounded-full border px-2 py-1 text-[11px] font-medium ${
@@ -405,6 +413,7 @@ async function applyQuickPeqProfile(profile: QuickPeqProfile): Promise<void> {
 
               <button
                 type="button"
+                data-testid="tray-volume-mode-toggle"
                 disabled={!deviceStore.canControlMasterVolume}
                 title={m.common.tray.volumeModeToggleTooltip}
                 aria-label={m.common.tray.volumeModeToggleTooltip}
@@ -420,7 +429,10 @@ async function applyQuickPeqProfile(profile: QuickPeqProfile): Promise<void> {
               </button>
             </div>
 
-            <div class="min-w-[6.25rem] text-right font-mono text-xs tabular-nums">
+            <div
+              data-testid="tray-volume-readout"
+              class="min-w-[6.75rem] shrink-0 whitespace-nowrap text-right font-mono text-xs tabular-nums"
+            >
               <span class="font-bold text-studio-ink">
                 {deviceStore.displayedVolume}/{deviceStore.snapshot.masterVolumeMax}
               </span>
@@ -430,24 +442,47 @@ async function applyQuickPeqProfile(profile: QuickPeqProfile): Promise<void> {
             </div>
           </div>
 
-          <StudioSlider
-            min={0}
-            max={deviceStore.snapshot.masterVolumeMax}
-            step={1}
-            disabled={!deviceStore.canControlMasterVolume}
-            value={deviceStore.displayedVolume}
-            ariaLabel={m.common.tray.volumeSliderAriaLabel}
-            accentColor="var(--color-accent-amber)"
-            onpointerdown={() => deviceStore.beginVolumeDrag()}
-            onpointerup={() => void deviceStore.endVolumeDrag()}
-            onpointercancel={() => void deviceStore.endVolumeDrag()}
-            oninput={(val) => deviceStore.previewMasterVolume(val)}
-            onchange={(val) => void deviceStore.commitMasterVolume(val)}
-          />
+          {#if deviceStore.volumeControlMode === 'absolute'}
+            <StudioSlider
+              min={0}
+              max={deviceStore.snapshot.masterVolumeMax}
+              step={1}
+              disabled={!deviceStore.canControlMasterVolume}
+              value={deviceStore.displayedVolume}
+              ariaLabel={m.common.tray.volumeSliderAriaLabel}
+              accentColor="var(--color-accent-amber)"
+              onpointerdown={() => deviceStore.beginVolumeDrag()}
+              onpointerup={() => void deviceStore.endVolumeDrag()}
+              onpointercancel={() => void deviceStore.endVolumeDrag(undefined, { cancelled: true })}
+              oninput={(val) => deviceStore.previewMasterVolume(val)}
+              onchange={(val) => void deviceStore.commitMasterVolume(val)}
+            />
+          {:else}
+            <div
+              role="progressbar"
+              data-testid="tray-relative-volume-bar"
+              aria-label={m.console.gainAndImage.relativeIndicatorAriaLabel}
+              aria-valuemin={0}
+              aria-valuemax={deviceStore.snapshot.masterVolumeMax}
+              aria-valuenow={deviceStore.displayedVolume}
+              class="relative h-2 w-full overflow-hidden rounded-full border-0 bg-studio-elevated"
+            >
+              <div
+                class={`h-full rounded-full transition-[width] duration-150 ${
+                  !deviceStore.canControlMasterVolume
+                    ? 'bg-studio-border'
+                    : deviceStore.snapshot.muted
+                      ? 'bg-accent-rose/70'
+                      : 'bg-accent-amber'
+                }`}
+                style:width={`${displayedVolumePercent}%`}
+              ></div>
+            </div>
 
-          <div class="mt-2">
-            <VolumeStepControls compact showMuteButton={false} />
-          </div>
+            <div class="mt-2">
+              <VolumeStepControls compact showMuteButton={false} />
+            </div>
+          {/if}
         {/if}
       </section>
 

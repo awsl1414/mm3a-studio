@@ -358,3 +358,138 @@ async fn notification_runtime_tracks_connection_and_ota_edges_and_persists_once(
         .unwrap();
     assert!(second_greeting.is_none());
 }
+
+#[test]
+fn hotkey_recommended_cli_delta_tracks_live_master_volume_max() {
+    use crate::automation_runtime::{
+        AutomationRuntime, DEFAULT_FOREGROUND_DEBOUNCE_MS, DesktopEnvironmentProbe, HotkeyAction,
+    };
+
+    let env = DesktopEnvironmentProbe {
+        os: "linux".to_owned(),
+        is_mobile: false,
+        is_wayland: true,
+        wayland_compositor: Some("gnome".to_owned()),
+    };
+    let runtime = AutomationRuntime::new(env, None, DEFAULT_FOREGROUND_DEBOUNCE_MS);
+
+    assert_eq!(
+        HotkeyAction::VolumeStepDown2.recommended_cli_command(100),
+        "mm3a-cli device set-volume --delta -5"
+    );
+    assert_eq!(
+        HotkeyAction::VolumeStepUp2.recommended_cli_command(100),
+        "mm3a-cli device set-volume --delta +5"
+    );
+    assert_eq!(
+        HotkeyAction::VolumeStepDown2.recommended_cli_command(16),
+        "mm3a-cli device set-volume --delta -2"
+    );
+    assert_eq!(
+        HotkeyAction::VolumeStepUp2.recommended_cli_command(16),
+        "mm3a-cli device set-volume --delta +2"
+    );
+
+    let state_fine = runtime.state().unwrap();
+    assert!(
+        state_fine
+            .status
+            .recommended_cli_commands
+            .iter()
+            .any(|c| c.action_key == HotkeyAction::VolumeStepUp2
+                && c.cli_command == "mm3a-cli device set-volume --delta +5")
+    );
+    assert!(
+        state_fine
+            .status
+            .recommended_cli_commands
+            .iter()
+            .any(|c| c.action_key == HotkeyAction::VolumeStepDown2
+                && c.cli_command == "mm3a-cli device set-volume --delta -5")
+    );
+
+    runtime.sync_master_volume_max(16);
+    let state_legacy = runtime.state().unwrap();
+    assert!(
+        state_legacy
+            .status
+            .recommended_cli_commands
+            .iter()
+            .any(|c| c.action_key == HotkeyAction::VolumeStepUp2
+                && c.cli_command == "mm3a-cli device set-volume --delta +2")
+    );
+    assert!(
+        state_legacy
+            .status
+            .recommended_cli_commands
+            .iter()
+            .any(|c| c.action_key == HotkeyAction::VolumeStepDown2
+                && c.cli_command == "mm3a-cli device set-volume --delta -2")
+    );
+}
+
+#[tokio::test]
+async fn hotkey_volume_step_honors_persisted_unmute_on_up() {
+    use mm3a_storage::{KvNamespace, StorageEngine, StoragePaths, now_unix_ms};
+
+    use crate::automation_runtime::{
+        AutomationRuntime, CONSOLE_VOLUME_UNMUTE_ON_UP_KV_KEY, DEFAULT_FOREGROUND_DEBOUNCE_MS,
+        DesktopEnvironmentProbe, HotkeyAction,
+    };
+
+    let tmp_dir = unique_temp_dir("automation-unmute-on-up");
+    let storage = Arc::new(StorageEngine::open(StoragePaths::under_root(&tmp_dir)).unwrap());
+    let runtime = AutomationRuntime::new(
+        DesktopEnvironmentProbe {
+            os: "linux".to_owned(),
+            is_mobile: false,
+            is_wayland: false,
+            wayland_compositor: None,
+        },
+        Some(Arc::clone(&storage)),
+        DEFAULT_FOREGROUND_DEBOUNCE_MS,
+    );
+
+    let studio = StudioState::with_track(FirmwareTrack::V2Full);
+    let muted = studio.toggle_mute_async().await.unwrap();
+    assert!(muted.muted);
+    let vol_before = muted.master_volume;
+
+    storage
+        .set_kv(
+            CONSOLE_VOLUME_UNMUTE_ON_UP_KV_KEY,
+            KvNamespace::Console,
+            &serde_json::json!(false),
+            now_unix_ms(),
+        )
+        .unwrap();
+    let after_keep_mute = runtime
+        .execute_hotkey_action(&studio, HotkeyAction::VolumeStepUp2)
+        .await
+        .unwrap();
+    assert_eq!(after_keep_mute.master_volume, (vol_before + 5).min(100));
+    assert!(
+        after_keep_mute.muted,
+        "volumeUnmuteOnUp=false 时快捷键上调音量不应擅自取消静音"
+    );
+
+    storage
+        .set_kv(
+            CONSOLE_VOLUME_UNMUTE_ON_UP_KV_KEY,
+            KvNamespace::Console,
+            &serde_json::json!(true),
+            now_unix_ms(),
+        )
+        .unwrap();
+    let after_unmute = runtime
+        .execute_hotkey_action(&studio, HotkeyAction::VolumeStepUp1)
+        .await
+        .unwrap();
+    assert_eq!(
+        after_unmute.master_volume,
+        (after_keep_mute.master_volume + 1).min(100)
+    );
+    assert!(!after_unmute.muted);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

@@ -674,3 +674,54 @@ async fn w10_audit_fixes_fail_closed_boundaries_and_structured_errors() {
     assert_eq!(bad_u16.code, ErrorCode::ProtocolError);
     assert_eq!(error_reason(&bad_u16), Some("daemon_rpc_protocol_error"));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn daemon_temporary_volume_write_applies_authoritative_rpc_response() {
+    let tmp_dir = unique_temp_dir("daemon-temp-vol-authoritative");
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let sock_guard = ShortUdsPath::new("tv");
+    let sock_path = sock_guard.path().to_path_buf();
+
+    let transport = Arc::new(mm3a_transport::InMemoryMockTransport::new(
+        FirmwareTrack::V2Full,
+    ));
+    let ctrl = Arc::new(mm3a_core::Mm3aController::with_timing(
+        Some(transport.clone()),
+        Some(transport.clone()),
+        mm3a_core::ControllerTiming::fast_for_tests(),
+    ));
+    let (backend, shutdown_tx, server_task) = spawn_test_daemon_uds(sock_path.clone(), ctrl).await;
+
+    let state = StudioState::production(
+        Arc::new(mm3a_core::InMemoryPreferenceStore::default()),
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        None,
+        Some(backend),
+        tmp_dir.join("out"),
+    );
+
+    let initial = state.refresh_snapshot_async().await.unwrap();
+    assert_eq!(initial.master_volume_max, 100);
+
+    // 静音后执行临时绝对音量写入（persist=false），权威回包应回填 volume / muted / maxVolume 且零 NVRAM 落盘
+    let muted = state.toggle_mute_async().await.unwrap();
+    assert!(muted.muted);
+
+    let after_temp = state.set_master_volume_async(42, false).await.unwrap();
+    assert_eq!(after_temp.master_volume, 42);
+    assert_eq!(after_temp.master_volume_max, 100);
+    assert!(!after_temp.muted);
+    assert_eq!(transport.nvram_master_vol(), None);
+
+    // 音量写 0（persist=false）后应回填权威静音/档位
+    let after_zero = state.set_master_volume_async(0, false).await.unwrap();
+    assert_eq!(after_zero.master_volume, 0);
+    assert_eq!(after_zero.master_volume_max, 100);
+    assert_eq!(transport.nvram_master_vol(), None);
+
+    let _ = shutdown_tx.send(true);
+    let _ = server_task.await;
+    let _ = std::fs::remove_file(&sock_path);
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

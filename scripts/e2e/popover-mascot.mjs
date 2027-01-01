@@ -55,9 +55,37 @@ export async function runPopoverMascotSuites({
       if ((await getActiveSegmentId(cdp, 'tray-eq-presets')) !== eqId) eqClickOk = false;
     }
 
-    const volBefore = await cdp.evaluate(
-      `Number(document.querySelector('input[type="range"]')?.value ?? -1)`,
+    const modeInitial = await cdp.evaluate(`(() => {
+      const range = document.querySelector('input[type="range"]');
+      const relBar = document.querySelector('[data-testid="tray-relative-volume-bar"]');
+      const toggle = document.querySelector('[data-testid="tray-volume-mode-toggle"]');
+      return {
+        hasSlider: Boolean(range),
+        hasRelBar: Boolean(relBar),
+        hasToggle: Boolean(toggle),
+        volBefore: Number(range?.value ?? -1),
+        maxVol: Number(range?.max ?? 0),
+      };
+    })()`);
+    const volBefore = modeInitial.volBefore;
+
+    // 切换至相对音量模式，校验滑块切换为进度条 + 步进按钮，并校验 +1 精确步进
+    await cdp.evaluate(
+      `document.querySelector('[data-testid="tray-volume-mode-toggle"]')?.click()`,
     );
+    await waitFrames(cdp, 3);
+    const modeRelative = await cdp.evaluate(`(() => {
+      const range = document.querySelector('input[type="range"]');
+      const relBar = document.querySelector('[data-testid="tray-relative-volume-bar"]');
+      const stepUp = Array.from(document.querySelectorAll('button')).find(
+        (b) => (b.textContent || '').trim() === '+1',
+      );
+      return {
+        sliderHidden: !range,
+        hasRelBar: Boolean(relBar),
+        hasStepUp: Boolean(stepUp),
+      };
+    })()`);
     await cdp.evaluate(`(() => {
       const stepUp = Array.from(document.querySelectorAll('button')).find(
         (b) => (b.textContent || '').trim() === '+1',
@@ -66,30 +94,96 @@ export async function runPopoverMascotSuites({
     })()`);
     await waitFrames(cdp, 3);
     const volAfter = await cdp.evaluate(
-      `Number(document.querySelector('input[type="range"]')?.value ?? -1)`,
+      `Number(document.querySelector('[data-testid="tray-relative-volume-bar"]')?.getAttribute('aria-valuenow') ?? -1)`,
     );
+
+    // 切回绝对音量模式，校验滑块恢复且数值与相对步进一致
+    await cdp.evaluate(
+      `document.querySelector('[data-testid="tray-volume-mode-toggle"]')?.click()`,
+    );
+    await waitFrames(cdp, 3);
+    const modeRestored = await cdp.evaluate(`(() => {
+      const range = document.querySelector('input[type="range"]');
+      const relBar = document.querySelector('[data-testid="tray-relative-volume-bar"]');
+      return {
+        hasSlider: Boolean(range),
+        relBarHidden: !relBar,
+        sliderVol: Number(range?.value ?? -1),
+      };
+    })()`);
+    const expectedVolAfter = Math.min(modeInitial.maxVol || 100, volBefore + 1);
+    const modeToggleOk =
+      modeInitial.hasSlider &&
+      !modeInitial.hasRelBar &&
+      modeInitial.hasToggle &&
+      modeRelative.sliderHidden &&
+      modeRelative.hasRelBar &&
+      modeRelative.hasStepUp &&
+      modeRestored.hasSlider &&
+      modeRestored.relBarHidden &&
+      modeRestored.sliderVol === volAfter;
+
+    // 在 100/100 满格极限字符串下校验读数保持单行不折行，随后恢复音量
+    const readoutSingleLineAtMax = await (async () => {
+      await cdp.evaluate(`(() => {
+        const range = document.querySelector('input[type="range"]');
+        if (!range) return;
+        const maxVal = range.max || '100';
+        range.value = maxVal;
+        range.dispatchEvent(new Event('input', { bubbles: true }));
+        range.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`);
+      await waitFrames(cdp, 3);
+      const check = await cdp.evaluate(`(() => {
+        const readout = document.querySelector('[data-testid="tray-volume-readout"]');
+        if (!readout) return { ok: false, text: '', height: -1 };
+        const rect = readout.getBoundingClientRect();
+        const text = (readout.textContent || '').replace(/\\s+/g, ' ').trim();
+        return {
+          ok: text.includes('100/100') && rect.height > 0 && rect.height <= 24,
+          text,
+          height: Math.round(rect.height * 100) / 100,
+        };
+      })()`);
+      await cdp.evaluate(`((restoreVal) => {
+        const range = document.querySelector('input[type="range"]');
+        if (!range) return;
+        range.value = String(restoreVal);
+        range.dispatchEvent(new Event('input', { bubbles: true }));
+        range.dispatchEvent(new Event('change', { bubbles: true }));
+      })(${JSON.stringify(volAfter)})`);
+      await waitFrames(cdp, 3);
+      return check;
+    })();
 
     const muteToggleOk = await (async () => {
       const clicked1 = await cdp.evaluate(`(() => {
-        const btn = Array.from(document.querySelectorAll('button')).find(
-          (b) =>
-            (b.textContent || '').includes('主音量') ||
-            (b.textContent || '').includes('Master') ||
-            (b.textContent || '').includes('静音') ||
-            (b.textContent || '').includes('Muted'),
-        );
+        const btn =
+          document.querySelector('[data-testid="tray-mute-btn"]') ||
+          Array.from(document.querySelectorAll('button')).find(
+            (b) =>
+              (b.textContent || '').includes('主音量') ||
+              (b.textContent || '').includes('Volume') ||
+              (b.textContent || '').includes('Master') ||
+              (b.textContent || '').includes('静音') ||
+              (b.textContent || '').includes('Muted'),
+          );
         if (!btn) return false;
         btn.click();
         return true;
       })()`);
       await waitFrames(cdp, 3);
-      const isMuted = await cdp.evaluate(
-        `(document.body.textContent || '').includes('已静音') || (document.body.textContent || '').includes('Muted')`,
-      );
+      const isMuted = await cdp.evaluate(`(() => {
+        const btn = document.querySelector('[data-testid="tray-mute-btn"]');
+        const label = btn ? btn.textContent || '' : document.body.textContent || '';
+        return label.includes('已静音') || label.includes('Muted');
+      })()`);
       await cdp.evaluate(`(() => {
-        const btn = Array.from(document.querySelectorAll('button')).find(
-          (b) => (b.textContent || '').includes('已静音') || (b.textContent || '').includes('Muted'),
-        );
+        const btn =
+          document.querySelector('[data-testid="tray-mute-btn"]') ||
+          Array.from(document.querySelectorAll('button')).find(
+            (b) => (b.textContent || '').includes('已静音') || (b.textContent || '').includes('Muted'),
+          );
         btn?.click();
       })()`);
       await waitFrames(cdp, 3);
@@ -153,13 +247,15 @@ export async function runPopoverMascotSuites({
 
     record(
       `Tray-${trayCase.label}`,
-      '360x520 flush fit, zero overflow, no late-night row, clicks, offline gate & contrast OK',
+      '360x520 flush fit, zero overflow, mode toggle, exact +1 delta, 100/100 single-line readout, offline gate & contrast OK',
       zeroGapFlush &&
         zeroOverflow &&
         !trayAudit.hasLateNightRow &&
         inputSwitches.every(Boolean) &&
         eqClickOk &&
-        volAfter !== volBefore &&
+        modeToggleOk &&
+        volAfter === expectedVolAfter &&
+        readoutSingleLineAtMax.ok &&
         muteToggleOk &&
         trayOfflineControls.volAbsentOrDisabled &&
         trayOfflineControls.inputCount >= 5 &&
@@ -167,7 +263,7 @@ export async function runPopoverMascotSuites({
         trayOfflineControls.allEqDisabled &&
         trayLowOpacity.length === 0 &&
         trayOfflineLowOpacity.length === 0,
-      `rect=${trayAudit.left},${trayAudit.top} ${trayAudit.width}x${trayAudit.height}, overflow=${!zeroOverflow}, lateNight=${trayAudit.hasLateNightRow}, vol=${volBefore}->${volAfter}, mute=${muteToggleOk}, offlineGate=${trayOfflineControls.volAbsentOrDisabled}/${trayOfflineControls.allInputsDisabled}/${trayOfflineControls.allEqDisabled}, lowOpacity=${trayLowOpacity.length + trayOfflineLowOpacity.length}`,
+      `rect=${trayAudit.left},${trayAudit.top} ${trayAudit.width}x${trayAudit.height}, overflow=${!zeroOverflow}, lateNight=${trayAudit.hasLateNightRow}, modeToggle=${modeToggleOk}, vol=${volBefore}->${volAfter} (expect ${expectedVolAfter}), readout100=${readoutSingleLineAtMax.ok}(${readoutSingleLineAtMax.height}px "${readoutSingleLineAtMax.text}"), mute=${muteToggleOk}, offlineGate=${trayOfflineControls.volAbsentOrDisabled}/${trayOfflineControls.allInputsDisabled}/${trayOfflineControls.allEqDisabled}, lowOpacity=${trayLowOpacity.length + trayOfflineLowOpacity.length}`,
     );
 
     await delay(320);

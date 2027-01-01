@@ -2,7 +2,7 @@ import type { Messages } from '../../types';
 
 export const automation = {
   status: {
-    nativeActiveBadge: 'Listener Active',
+    nativeActiveBadge: 'In-App Shortcuts Ready',
     waylandFallbackBadge: 'Wayland Mode',
     mobileBadge: 'Mobile',
     waylandBannerTitle: 'Wayland Session',
@@ -10,24 +10,27 @@ export const automation = {
       'Bind the mm3a-cli commands below in your desktop shortcuts; in-app hotkeys still work when focused.',
     waylandFocusLimitedHint:
       'Active window inspection is restricted; test or trigger scene rules manually below.',
-    activeBannerTitle: 'Shortcuts Active',
-    activeBannerBody: (hotkeyCount: number) => `${hotkeyCount} hotkeys enabled`,
+    activeBannerTitle: 'In-App Shortcuts Ready',
+    activeBannerBody: (hotkeyCount: number) =>
+      `${hotkeyCount} hotkeys enabled (active when Studio or Quick Panel is focused; use CLI below for system-wide binding)`,
     lastTriggered: (appName: string) => `Last: ${appName}`,
     noSceneTriggeredYet: 'Last: none',
     powerRecoveryLabel: (settleMs: number, wakes: number) =>
       `Wake settle ${settleMs} ms · ${wakes} recoveries`,
   },
   hotkeys: {
-    title: 'Global Shortcuts',
+    title: 'Keyboard Shortcuts',
     subtitle: 'Volume, mute, source and blackout hotkeys',
     triggerNowButton: 'Test',
     copyCliButton: 'Copy CLI',
     copiedCliButton: 'Copied',
+    volumeStepDown: (delta: number) => `Volume -${delta}`,
+    volumeStepUp: (delta: number) => `Volume +${delta}`,
     actions: {
-      volumeStepDown2: 'Volume -2',
+      volumeStepDown2: 'Volume -5',
       volumeStepDown1: 'Volume -1',
       volumeStepUp1: 'Volume +1',
-      volumeStepUp2: 'Volume +2',
+      volumeStepUp2: 'Volume +5',
       toggleMute: 'Toggle Mute',
       switchUsb: 'Switch to USB',
       switchBluetooth: 'Switch to Bluetooth',

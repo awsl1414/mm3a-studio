@@ -28,7 +28,7 @@ export interface DeviceSliderHost {
   getPendingLed: () => number | null;
   setPendingLed: (v: number | null) => void;
   setVolumeDeltaNotice: (n: VolumeDeltaNotice | null) => void;
-  notifyVolumeStepped: (delta: number, volume: number) => void;
+  notifyVolumeStepped: (delta: number, volume: number, maxVolume: number) => void;
   recordError: (err: CommandError) => void;
   runCommand: (
     logSource: string,
@@ -155,12 +155,13 @@ export class DeviceSliderController {
     return this.volumeLane.commit(Math.round(Math.max(0, Math.min(maxVol, volume))), persist);
   }
 
-  async endVolumeDrag(commitValue?: number): Promise<void> {
+  async endVolumeDrag(commitValue?: number, options?: { cancelled?: boolean }): Promise<void> {
+    const persist = !options?.cancelled && this.host.shouldPersistControl('master_volume');
     if (commitValue !== undefined) {
-      await this.setVolume(commitValue, this.host.shouldPersistControl('master_volume'));
+      await this.setVolume(commitValue, persist);
       return;
     }
-    await this.volumeLane.endDrag(false);
+    await this.volumeLane.endDrag(persist);
   }
 
   async stepVolume(delta: number): Promise<boolean> {
@@ -187,7 +188,7 @@ export class DeviceSliderController {
           'ACM8625S',
           `MasterVol step(${delta > 0 ? `+${delta}` : delta}, unmuteOnUp=${unmuteOnUp ? '1' : '0'}) -> ${snap.masterVolume}/${snap.masterVolumeMax} (${snap.volumeDb.toFixed(1)} dB)`,
         );
-        this.host.notifyVolumeStepped(delta, snap.masterVolume);
+        this.host.notifyVolumeStepped(delta, snap.masterVolume, snap.masterVolumeMax);
       },
     );
   }

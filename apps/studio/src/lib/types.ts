@@ -146,7 +146,7 @@ export type ActionNotice =
   | { kind: 'snapshot_refreshed' }
   | { kind: 'input_switched'; input: G.InputSource }
   | { kind: 'usb_keep_ble_auto_enabled' }
-  | { kind: 'volume_stepped'; delta: number; volume: number }
+  | { kind: 'volume_stepped'; delta: number; volume: number; maxVolume?: number }
   | { kind: 'mute_changed'; muted: boolean }
   | { kind: 'lr_reverse_changed'; reversed: boolean }
   | { kind: 'mono_downmix_changed'; enabled: boolean }
@@ -178,7 +178,7 @@ export type ActionNotice =
   | { kind: 'boot_default_input_changed'; source: G.InputSource | null }
   | { kind: 'usb_keepalive_changed'; enabled: boolean }
   | { kind: 'automation_saved' }
-  | { kind: 'hotkey_triggered'; action: G.HotkeyActionKey }
+  | { kind: 'hotkey_triggered'; action: G.HotkeyActionKey; maxVolume?: number }
   | { kind: 'scene_rule_triggered'; appName: string }
   | { kind: 'firmware_preview_switched'; track: G.FirmwareTrack }
   | { kind: 'theme_changed'; theme: G.StudioThemeId }

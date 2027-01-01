@@ -57,6 +57,7 @@ import {
   type DeviceContextResetReason,
   type DeviceStoreOptions,
   isHardwareLinkError,
+  KV_KEY_SWITCH_PERSISTENCE_MODES,
   KV_KEY_VOLUME_CONTROL_MODE,
   KV_KEY_VOLUME_UNMUTE_ON_UP,
   platformEqual,
@@ -446,6 +447,9 @@ export class DeviceStore extends DeviceActionDelegates {
           setVolumeUnmuteOnUp: (enabled) => {
             this.volumeUnmuteOnUp = enabled;
           },
+          setSwitchPersistenceModes: (modes) => {
+            this.switchPersistenceModes = modes;
+          },
         }),
       );
     }
@@ -608,8 +612,8 @@ export class DeviceStore extends DeviceActionDelegates {
   beginVolumeDrag(): void {
     if (this.canControlMasterVolume) this.sliders.volumeLane.beginDrag();
   }
-  endVolumeDrag(commitValue?: number): Promise<void> {
-    return this.sliders.endVolumeDrag(commitValue);
+  endVolumeDrag(commitValue?: number, options?: { cancelled?: boolean }): Promise<void> {
+    return this.sliders.endVolumeDrag(commitValue, options);
   }
   previewMasterVolume(volume: number): void {
     this.sliders.previewVolume(volume);
@@ -677,7 +681,18 @@ export class DeviceStore extends DeviceActionDelegates {
       })
     )
       return false;
-    this.switchPersistenceModes = { ...this.switchPersistenceModes, [id]: mode };
+    if (this.switchPersistenceModes[id] === mode) return true;
+    const prev = this.switchPersistenceModes;
+    const next = { ...prev, [id]: mode };
+    this.switchPersistenceModes = next;
+    this.persistConsoleKv(
+      KV_KEY_SWITCH_PERSISTENCE_MODES,
+      next,
+      () => {
+        if (this.switchPersistenceModes === next) this.switchPersistenceModes = prev;
+      },
+      'switchPersistenceModes',
+    );
     return true;
   }
   applySwitchWithPersistence(

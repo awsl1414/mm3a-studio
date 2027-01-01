@@ -167,9 +167,18 @@ impl StudioState {
         &self,
         res: &serde_json::Value,
     ) -> Result<StudioSnapshotDto, CommandError> {
+        self.apply_daemon_volume_rpc_result_for(res, "device.apply_volume_command")
+    }
+
+    #[cfg(desktop)]
+    fn apply_daemon_volume_rpc_result_for(
+        &self,
+        res: &serde_json::Value,
+        rpc_method: &'static str,
+    ) -> Result<StudioSnapshotDto, CommandError> {
         self.set_daemon_reachable(true);
-        let applied_vol = require_daemon_rpc_u8(res, "device.apply_volume_command", "volume")?;
-        let applied_muted = require_daemon_rpc_bool(res, "device.apply_volume_command", "muted")?;
+        let applied_vol = require_daemon_rpc_u8(res, rpc_method, "volume")?;
+        let applied_muted = require_daemon_rpc_bool(res, rpc_method, "muted")?;
         let applied_max = res
             .get("maxVolume")
             .and_then(serde_json::Value::as_u64)
@@ -326,21 +335,13 @@ impl StudioState {
                     daemon.set_master_volume(volume, mute_override, None).await
                 };
                 match res {
-                    Ok((_, val)) if persist => {
-                        let applied = self.apply_daemon_volume_rpc_result(&val);
-                        self.finish_real_hardware_volume_write(applied, true, true)
-                    }
-                    Ok(_) => {
-                        self.set_daemon_reachable(true);
-                        let applied = self.mark_connected_and_mutate(true, |snap| {
-                            let effective_max = effective_master_volume_max(snap.master_volume_max);
-                            snap.master_volume = volume.min(effective_max);
-                            snap.volume_db =
-                                volume_step_to_db_for_max(snap.master_volume, effective_max);
-                            if volume > 0 {
-                                snap.muted = false;
-                            }
-                        });
+                    Ok((_, val)) => {
+                        let rpc_method = if persist {
+                            "device.apply_volume_command"
+                        } else {
+                            "device.set_master_volume"
+                        };
+                        let applied = self.apply_daemon_volume_rpc_result_for(&val, rpc_method);
                         self.finish_real_hardware_volume_write(applied, true, true)
                     }
                     Err(err) => {

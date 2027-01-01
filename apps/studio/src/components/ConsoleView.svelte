@@ -472,7 +472,7 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
             </span>
             <span
               data-testid="console-volume-secondary"
-              class={`min-w-[6.75rem] text-xs ${
+              class={`min-w-[6.75rem] shrink-0 whitespace-nowrap text-xs ${
                 consoleState.isOnline && consoleState.canReadMasterVolume
                   ? 'text-accent-amber'
                   : 'text-studio-subtle'
@@ -534,7 +534,7 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
             accentColor="var(--color-accent-amber)"
             onpointerdown={() => deviceStore.beginVolumeDrag()}
             onpointerup={() => void deviceStore.endVolumeDrag()}
-            onpointercancel={() => void deviceStore.endVolumeDrag()}
+            onpointercancel={() => void deviceStore.endVolumeDrag(undefined, { cancelled: true })}
             oninput={handleVolumeInput}
             onchange={handleVolumeCommit}
           />

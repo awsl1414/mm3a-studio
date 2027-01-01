@@ -211,8 +211,10 @@ export const easterEggs = {
       menuOpenConsole: '展开主控台',
       menuRecallHome: '回到主程序',
       reactions: {
-        volumeChanged: (step: number) => `音量已调至 ${step} 档，节奏刚刚好 ♪`,
-        volumeHighCare: (step: number) => `当前音量 ${step} 档偏高，近场聆听记得呵护双耳`,
+        volumeChanged: (step: number, maxStep = 100) =>
+          `音量已调至 ${step}/${maxStep}，节奏刚刚好 ♪`,
+        volumeHighCare: (step: number, maxStep = 100) =>
+          `当前音量 ${step}/${maxStep} 偏高，近场聆听记得呵护双耳`,
         muted: '嘘，已切至静音，随时点击恢复出声',
         unmuted: '声音回来啦，继续陪伴近场监听 ♪',
         inputSwitched: (sourceLabel: string) => `已切至 ${sourceLabel} 通道，准备好迎接好声音`,

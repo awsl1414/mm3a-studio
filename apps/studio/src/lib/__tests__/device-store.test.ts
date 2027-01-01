@@ -1322,6 +1322,41 @@ describe('DeviceStore 初始化竞态、revision 去重、错误处理与 Flash 
     expect(store.volumeControlMode).toBe('absolute');
     expect(store.volumeUnmuteOnUp).toBe(false);
 
+    // 4. switchPersistenceModes 跨窗 L2 存储持久化与 studio://storage-changed 自动同步
+    expect(peerStore.getSwitchPersistenceMode('master_volume')).toBe('persistent');
+    peerStore.setSwitchPersistenceMode('master_volume', 'temporary');
+    await new Promise((r) => setTimeout(r, 10));
+    expect(store.getSwitchPersistenceMode('master_volume')).toBe('temporary');
+
+    store.setSwitchPersistenceMode('master_volume', 'persistent');
+    store.setSwitchPersistenceMode('lr_balance', 'temporary');
+    await new Promise((r) => setTimeout(r, 10));
+    expect(peerStore.getSwitchPersistenceMode('master_volume')).toBe('persistent');
+    expect(peerStore.getSwitchPersistenceMode('lr_balance')).toBe('temporary');
+
+    // 新挂起的第三窗口（模拟托盘浮窗后启动）应自动从 SQLite console 命名空间恢复持久化模式
+    const lateTrayStore = new DeviceStore({ transport, logs: new LogsStore() });
+    await lateTrayStore.init();
+    expect(lateTrayStore.getSwitchPersistenceMode('master_volume')).toBe('persistent');
+    expect(lateTrayStore.getSwitchPersistenceMode('lr_balance')).toBe('temporary');
+    expect(await lateTrayStore.commitMasterVolume(24)).toBe(true);
+    expect(setVolSpy).toHaveBeenLastCalledWith(24, true);
+    expect(transport.getPersistedMasterVolume()).toBe(24);
+
+    // 5. endVolumeDrag() 在 persistent 模式下正常松手（pointerup）应落盘，pointercancel 仅临时冲刷
+    lateTrayStore.beginVolumeDrag();
+    lateTrayStore.previewMasterVolume(33);
+    await lateTrayStore.endVolumeDrag();
+    expect(setVolSpy).toHaveBeenLastCalledWith(33, true);
+    expect(transport.getPersistedMasterVolume()).toBe(33);
+
+    lateTrayStore.beginVolumeDrag();
+    lateTrayStore.previewMasterVolume(39);
+    await lateTrayStore.endVolumeDrag(undefined, { cancelled: true });
+    expect(setVolSpy).toHaveBeenLastCalledWith(39, false);
+    expect(transport.getPersistedMasterVolume()).toBe(33);
+
+    lateTrayStore.destroy();
     peerStore.destroy();
     store.destroy();
   });

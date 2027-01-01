@@ -316,12 +316,6 @@ export const common = {
       `Decrease volume by ${steps} ${steps === 1 ? 'step' : 'steps'}`,
     stepUpAriaLabel: (steps: number) =>
       `Increase volume by ${steps} ${steps === 1 ? 'step' : 'steps'}`,
-    stepDown3AriaLabel: 'Decrease volume by 3 steps',
-    stepDown2AriaLabel: 'Decrease volume by 2 steps',
-    stepDown1AriaLabel: 'Decrease volume by 1 step',
-    stepUp1AriaLabel: 'Increase volume by 1 step',
-    stepUp2AriaLabel: 'Increase volume by 2 steps',
-    stepUp3AriaLabel: 'Increase volume by 3 steps',
     muteToggleAriaLabel: 'Toggle mute',
   },
   persistence: {
@@ -376,7 +370,8 @@ export const common = {
     inputSwitched: (label: string) => `Switched to ${label}`,
     usbKeepBleAutoEnabled:
       'Auto-enabled "Keep Bluetooth in USB Mode" to prevent disconnect when switching to USB over Bluetooth',
-    volumeStepped: (deltaText: string, volume: number) => `Volume ${deltaText} (step ${volume})`,
+    volumeStepped: (deltaText: string, volume: number, maxVolume = 100) =>
+      `Volume ${deltaText} (${volume}/${maxVolume})`,
     muted: 'Muted',
     unmuted: 'Unmuted',
     lrReversed: 'L/R channel swap on',

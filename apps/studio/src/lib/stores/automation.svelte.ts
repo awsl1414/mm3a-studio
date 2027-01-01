@@ -245,7 +245,7 @@ export class AutomationStore {
 
   async triggerHotkey(
     action: HotkeyActionKey,
-    options?: { isOtaLocked?: boolean },
+    options?: { isOtaLocked?: boolean; maxVolume?: number },
   ): Promise<boolean> {
     if (options?.isOtaLocked && action !== 'openTray') {
       this.onError?.({
@@ -258,8 +258,12 @@ export class AutomationStore {
     }
     if (!this.transport) return false;
     try {
-      await this.transport.triggerHotkeyAction(action);
-      this.onNotice?.({ kind: 'hotkey_triggered', action });
+      const snap = await this.transport.triggerHotkeyAction(action);
+      this.onNotice?.({
+        kind: 'hotkey_triggered',
+        action,
+        maxVolume: options?.maxVolume ?? snap.masterVolumeMax,
+      });
       return true;
     } catch (err) {
       this.onError?.(normalizeCommandError(err));

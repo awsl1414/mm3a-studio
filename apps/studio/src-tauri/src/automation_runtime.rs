@@ -38,6 +38,8 @@ pub const FOREGROUND_POLL_INTERVAL_MS: u64 = 1_000;
 pub const AUTOMATION_EVENT: &str = "studio://automation-event";
 /// L2 SQLite `app_kv_state` 存储桌面自动化配置的键名。
 pub const AUTOMATION_KV_KEY: &str = "desktop.automation_config";
+/// L2 SQLite `app_kv_state`（`console` 命名空间）存储「调大音量时自动解除静音」偏好的键名（与前端 `KV_KEY_VOLUME_UNMUTE_ON_UP` 1:1 对齐）。
+pub const CONSOLE_VOLUME_UNMUTE_ON_UP_KV_KEY: &str = "console.volume_unmute_on_up";
 
 const DEFAULT_LED_RESTORE_BRIGHTNESS: u8 = 168;
 
@@ -76,18 +78,21 @@ impl HotkeyAction {
         }
     }
 
-    /// 生成与 `mm3a-cli` 对齐的等效命令行（供 Linux Wayland 桌面快捷键或外部脚本直接绑定）。
-    pub const fn recommended_cli_command(self) -> &'static str {
-        match self {
-            Self::ToggleMute => "mm3a-cli device mute --toggle",
-            Self::VolumeStepDown2 => "mm3a-cli device set-volume --delta -2",
-            Self::VolumeStepDown1 => "mm3a-cli device set-volume --delta -1",
-            Self::VolumeStepUp1 => "mm3a-cli device set-volume --delta +1",
-            Self::VolumeStepUp2 => "mm3a-cli device set-volume --delta +2",
-            Self::SwitchUsb => "mm3a-cli device set-source usb",
-            Self::SwitchBluetooth => "mm3a-cli device set-source bluetooth",
-            Self::ToggleLedBlackout => "mm3a-cli device set-led --toggle-blackout",
-            Self::OpenTray => "mm3a-cli daemon ping",
+    /// 生成与 `mm3a-cli` 对齐的等效命令行（供 Linux Wayland 桌面快捷键或外部脚本直接绑定），
+    /// 并按当前硬件主音量上限动态匹配大步增量（`>= 100` 档为 `±5`，旧版 `16` 档为 `±2`）。
+    pub const fn recommended_cli_command(self, max_vol: u8) -> &'static str {
+        match (self, self.resolve_volume_delta(max_vol)) {
+            (Self::ToggleMute, _) => "mm3a-cli device mute --toggle",
+            (Self::VolumeStepDown2, Some(-5)) => "mm3a-cli device set-volume --delta -5",
+            (Self::VolumeStepDown2, _) => "mm3a-cli device set-volume --delta -2",
+            (Self::VolumeStepDown1, _) => "mm3a-cli device set-volume --delta -1",
+            (Self::VolumeStepUp1, _) => "mm3a-cli device set-volume --delta +1",
+            (Self::VolumeStepUp2, Some(5)) => "mm3a-cli device set-volume --delta +5",
+            (Self::VolumeStepUp2, _) => "mm3a-cli device set-volume --delta +2",
+            (Self::SwitchUsb, _) => "mm3a-cli device set-source usb",
+            (Self::SwitchBluetooth, _) => "mm3a-cli device set-source bluetooth",
+            (Self::ToggleLedBlackout, _) => "mm3a-cli device set-led --toggle-blackout",
+            (Self::OpenTray, _) => "mm3a-cli daemon ping",
         }
     }
 }
@@ -667,16 +672,17 @@ struct RuntimeInner {
     scene_rules: Vec<SceneRuleDto>,
     engine: AutomationEngine,
     status: AutomationRuntimeStatusDto,
+    last_max_vol: u8,
 }
 
-fn build_cli_mappings(hotkeys: &[HotkeyBindingDto]) -> Vec<HotkeyCliMappingDto> {
+fn build_cli_mappings(hotkeys: &[HotkeyBindingDto], max_vol: u8) -> Vec<HotkeyCliMappingDto> {
     hotkeys
         .iter()
         .filter(|item| item.enabled)
         .map(|item| HotkeyCliMappingDto {
             action_key: item.action_key,
             shortcut: item.shortcut.clone(),
-            cli_command: item.action_key.recommended_cli_command().to_owned(),
+            cli_command: item.action_key.recommended_cli_command(max_vol).to_owned(),
         })
         .collect()
 }
@@ -728,7 +734,8 @@ impl AutomationRuntime {
             .collect();
         let engine = AutomationEngine::new(core_rules).with_debounce_ms(debounce_ms);
         let registered_hotkey_count = loaded.hotkeys.iter().filter(|h| h.enabled).count();
-        let recommended_cli_commands = build_cli_mappings(&loaded.hotkeys);
+        let initial_max_vol = MASTER_VOL_MAX_FINE;
+        let recommended_cli_commands = build_cli_mappings(&loaded.hotkeys, initial_max_vol);
 
         let status = AutomationRuntimeStatusDto {
             shortcut_backend,
@@ -753,6 +760,7 @@ impl AutomationRuntime {
                 scene_rules: loaded.scene_rules,
                 engine,
                 status,
+                last_max_vol: initial_max_vol,
             })),
             storage,
             has_enabled_scene_rules: AtomicBool::new(has_enabled_scene_rules),
@@ -790,7 +798,8 @@ impl AutomationRuntime {
             guard.engine.set_rules(core_rules);
             guard.status.registered_hotkey_count =
                 loaded.hotkeys.iter().filter(|h| h.enabled).count();
-            guard.status.recommended_cli_commands = build_cli_mappings(&loaded.hotkeys);
+            let max_vol = guard.last_max_vol;
+            guard.status.recommended_cli_commands = build_cli_mappings(&loaded.hotkeys, max_vol);
             guard.hotkeys = loaded.hotkeys;
             guard.scene_rules = loaded.scene_rules;
             AutomationStateDto {
@@ -819,6 +828,37 @@ impl AutomationRuntime {
             scene_rules: guard.scene_rules.clone(),
             status: guard.status.clone(),
         })
+    }
+
+    /// 同步当前实时硬件主音量上限并刷新 `recommended_cli_commands` 步进增量（零 DTO 变更）。
+    pub fn sync_master_volume_max(&self, max_vol: u8) {
+        if max_vol == 0 {
+            return;
+        }
+        if let Ok(mut guard) = self.inner.lock()
+            && guard.last_max_vol != max_vol
+        {
+            guard.last_max_vol = max_vol;
+            guard.status.recommended_cli_commands = build_cli_mappings(&guard.hotkeys, max_vol);
+        }
+    }
+
+    /// 读取 L2 SQLite `console` 命名空间中的 `console.volume_unmute_on_up` 偏好；
+    /// 缺失或未挂载存储时默认 `true`，与前端 `DeviceStore` 初始语义保持一致。
+    async fn resolve_volume_unmute_on_up(&self) -> bool {
+        let Some(storage) = self.storage.as_ref().map(Arc::clone) else {
+            return true;
+        };
+        tokio::task::spawn_blocking(move || {
+            storage
+                .get_kv(CONSOLE_VOLUME_UNMUTE_ON_UP_KV_KEY)
+                .ok()
+                .flatten()
+                .and_then(|entry| entry.value.as_bool())
+                .unwrap_or(true)
+        })
+        .await
+        .unwrap_or(true)
     }
 
     pub fn has_enabled_scene_rules(&self) -> bool {
@@ -887,7 +927,8 @@ impl AutomationRuntime {
                 scene_rules.iter().map(SceneRuleDto::to_core_rule).collect();
             guard.engine.set_rules(core_rules);
             guard.status.registered_hotkey_count = hotkeys.iter().filter(|h| h.enabled).count();
-            guard.status.recommended_cli_commands = build_cli_mappings(&hotkeys);
+            let max_vol = guard.last_max_vol;
+            guard.status.recommended_cli_commands = build_cli_mappings(&hotkeys, max_vol);
             guard.hotkeys = hotkeys;
             guard.scene_rules = scene_rules;
 
@@ -932,7 +973,8 @@ impl AutomationRuntime {
                 scene_rules.iter().map(SceneRuleDto::to_core_rule).collect();
             guard.engine.set_rules(core_rules);
             guard.status.registered_hotkey_count = hotkeys.iter().filter(|h| h.enabled).count();
-            guard.status.recommended_cli_commands = build_cli_mappings(&hotkeys);
+            let max_vol = guard.last_max_vol;
+            guard.status.recommended_cli_commands = build_cli_mappings(&hotkeys, max_vol);
             guard.hotkeys = hotkeys;
             guard.scene_rules = scene_rules;
 
@@ -963,8 +1005,10 @@ impl AutomationRuntime {
             | HotkeyAction::VolumeStepUp1
             | HotkeyAction::VolumeStepUp2 => {
                 let max_vol = studio.snapshot()?.master_volume_max;
+                self.sync_master_volume_max(max_vol);
                 let delta = action.resolve_volume_delta(max_vol).unwrap_or(1);
-                studio.step_master_volume_async(delta, true).await?
+                let unmute_on_up = self.resolve_volume_unmute_on_up().await;
+                studio.step_master_volume_async(delta, unmute_on_up).await?
             }
             HotkeyAction::SwitchUsb => studio.set_input_source_async(InputSource::Usb).await?,
             HotkeyAction::SwitchBluetooth => {
@@ -997,6 +1041,11 @@ impl AutomationRuntime {
 
         if let Ok(mut guard) = self.inner.lock() {
             guard.status.last_hotkey_action = Some(action);
+            if updated.master_volume_max > 0 && guard.last_max_vol != updated.master_volume_max {
+                guard.last_max_vol = updated.master_volume_max;
+                guard.status.recommended_cli_commands =
+                    build_cli_mappings(&guard.hotkeys, updated.master_volume_max);
+            }
         }
         Ok(updated)
     }

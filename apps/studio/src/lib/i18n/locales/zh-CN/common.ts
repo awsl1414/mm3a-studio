@@ -310,12 +310,6 @@ export const common = {
     groupAriaLabel: '主音量步进与静音控制',
     stepDownAriaLabel: (steps: number) => `音量降低 ${steps} 档`,
     stepUpAriaLabel: (steps: number) => `音量提高 ${steps} 档`,
-    stepDown3AriaLabel: '音量降低 3 档',
-    stepDown2AriaLabel: '音量降低 2 档',
-    stepDown1AriaLabel: '音量降低 1 档',
-    stepUp1AriaLabel: '音量提高 1 档',
-    stepUp2AriaLabel: '音量提高 2 档',
-    stepUp3AriaLabel: '音量提高 3 档',
     muteToggleAriaLabel: '切换静音状态',
   },
   persistence: {
@@ -366,7 +360,8 @@ export const common = {
     snapshotRefreshed: '已刷新设备状态',
     inputSwitched: (label: string) => `已切换至 ${label}`,
     usbKeepBleAutoEnabled: '已自动开启「USB 模式保持蓝牙连接」，防止纯蓝牙切换至 USB 时断连',
-    volumeStepped: (deltaText: string, volume: number) => `音量 ${deltaText}，当前 ${volume} 档`,
+    volumeStepped: (deltaText: string, volume: number, maxVolume = 100) =>
+      `音量 ${deltaText}，当前 ${volume}/${maxVolume}`,
     muted: '已静音',
     unmuted: '已取消静音',
     lrReversed: '已开启左右声道互换',

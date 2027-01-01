@@ -16,6 +16,7 @@ import type { ToastStore } from '../toast.svelte';
 
 export const KV_KEY_VOLUME_CONTROL_MODE = 'console.volume_control_mode';
 export const KV_KEY_VOLUME_UNMUTE_ON_UP = 'console.volume_unmute_on_up';
+export const KV_KEY_SWITCH_PERSISTENCE_MODES = 'console.switch_persistence_modes';
 export const VOLUME_DELTA_NOTICE_TTL_MS = 2_800;
 export const DISCONNECT_REFRESH_DEBOUNCE_MS = 150;
 export const INPUT_SWITCH_INTENT_DEBOUNCE_MS = 200;

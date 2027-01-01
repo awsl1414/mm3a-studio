@@ -1,7 +1,9 @@
 <script lang="ts">
 import { AppWindow, Check, Copy, Info, Keyboard, Play, TerminalSquare } from '@lucide/svelte';
 import { onMount } from 'svelte';
+import { getVolumeStepDeltas, resolveMasterVolumeMax } from '../lib/constants';
 import { automationStore, deviceStore } from '../lib/stores';
+import type { HotkeyActionKey } from '../lib/types';
 import { useViewI18n } from '../lib/view-active-context';
 import StudioSwitch from './StudioSwitch.svelte';
 import {
@@ -42,11 +44,34 @@ onMount(() => {
   };
 });
 
+let maxVolume = $derived(resolveMasterVolumeMax(deviceStore.snapshot.masterVolumeMax));
+let largeVolumeStep = $derived(Math.max(...getVolumeStepDeltas(maxVolume, false)));
+
+function resolveHotkeyLabel(actionKey: HotkeyActionKey): string {
+  if (actionKey === 'volumeStepDown2') return m.automation.hotkeys.volumeStepDown(largeVolumeStep);
+  if (actionKey === 'volumeStepDown1') return m.automation.hotkeys.volumeStepDown(1);
+  if (actionKey === 'volumeStepUp1') return m.automation.hotkeys.volumeStepUp(1);
+  if (actionKey === 'volumeStepUp2') return m.automation.hotkeys.volumeStepUp(largeVolumeStep);
+  return m.automation.hotkeys.actions[actionKey];
+}
+
+function resolveHotkeyCliCommand(actionKey: HotkeyActionKey): string | null {
+  const fromHost = cliMappingByAction.get(actionKey) ?? null;
+  if (!fromHost) return null;
+  if (actionKey === 'volumeStepDown2') {
+    return `mm3a-cli device set-volume --delta -${largeVolumeStep}`;
+  }
+  if (actionKey === 'volumeStepUp2') {
+    return `mm3a-cli device set-volume --delta +${largeVolumeStep}`;
+  }
+  return fromHost;
+}
+
 let hotkeyItems = $derived(
   automationStore.hotkeys.map((item) => ({
     ...item,
-    actionLabel: m.automation.hotkeys.actions[item.actionKey],
-    cliCommand: cliMappingByAction.get(item.actionKey) ?? null,
+    actionLabel: resolveHotkeyLabel(item.actionKey),
+    cliCommand: resolveHotkeyCliCommand(item.actionKey),
   })),
 );
 
@@ -172,6 +197,7 @@ async function handleSimulateForeground(): Promise<void> {
                 onclick={() =>
                   void automationStore.triggerHotkey(item.actionKey, {
                     isOtaLocked: deviceStore.isOtaLocked,
+                    maxVolume,
                   })}
                 class="studio-btn-secondary studio-focus-ring studio-disabled-surface inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--studio-card-border)] bg-studio-bg text-accent-amber hover:border-studio-muted/45 hover:bg-studio-elevated"
               >

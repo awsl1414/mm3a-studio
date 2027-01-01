@@ -1,3 +1,9 @@
+import {
+  createDefaultSwitchPersistenceModes,
+  SWITCH_POLICY_LIST,
+  type SwitchControlId,
+  type SwitchPersistenceMode,
+} from '../../switch-policy';
 import { normalizeCommandError, type StudioTransport } from '../../transport';
 import type {
   NavSection,
@@ -9,10 +15,28 @@ import type {
 import type { LatestRequestGate } from '../../utils/latest-request-gate';
 import type { LogsStore } from '../logs.svelte';
 import {
+  KV_KEY_SWITCH_PERSISTENCE_MODES,
   KV_KEY_VOLUME_CONTROL_MODE,
   KV_KEY_VOLUME_UNMUTE_ON_UP,
   type VolumeControlMode,
 } from './equality';
+
+export function parseSwitchPersistenceModes(
+  raw: unknown,
+): Record<SwitchControlId, SwitchPersistenceMode> {
+  const next = createDefaultSwitchPersistenceModes();
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return next;
+  }
+  const record = raw as Record<string, unknown>;
+  for (const entry of SWITCH_POLICY_LIST) {
+    const val = record[entry.id];
+    if (val === 'temporary' || val === 'persistent') {
+      next[entry.id] = val;
+    }
+  }
+  return next;
+}
 
 export async function subscribeDeviceEvents(params: {
   transport: StudioTransport;
@@ -71,6 +95,7 @@ export async function reloadConsoleStorage(params: {
   logs: LogsStore;
   setVolumeControlMode: (mode: VolumeControlMode) => void;
   setVolumeUnmuteOnUp: (enabled: boolean) => void;
+  setSwitchPersistenceModes: (modes: Record<SwitchControlId, SwitchPersistenceMode>) => void;
 }): Promise<void> {
   if (!params.transport.storageGetKvNamespace) return;
   const ticket = params.gate.next();
@@ -84,6 +109,10 @@ export async function reloadConsoleStorage(params: {
     const unmuteEntry = entries.find((e) => e.key === KV_KEY_VOLUME_UNMUTE_ON_UP);
     if (unmuteEntry && typeof unmuteEntry.value === 'boolean') {
       params.setVolumeUnmuteOnUp(unmuteEntry.value);
+    }
+    const persistenceEntry = entries.find((e) => e.key === KV_KEY_SWITCH_PERSISTENCE_MODES);
+    if (persistenceEntry) {
+      params.setSwitchPersistenceModes(parseSwitchPersistenceModes(persistenceEntry.value));
     }
   } catch (err) {
     params.logs.push(

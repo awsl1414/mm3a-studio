@@ -946,9 +946,10 @@ pub fn get_power_lifecycle_status(
 #[cfg(desktop)]
 #[tauri::command]
 pub fn get_automation_state(
+    state: State<'_, StudioState>,
     automation: State<'_, Arc<AutomationRuntime>>,
 ) -> Result<AutomationStateDto, CommandError> {
-    preferences_ui::get_automation_state(&automation)
+    preferences_ui::get_automation_state(&state, &automation)
 }
 
 #[cfg(desktop)]

@@ -19,17 +19,29 @@ import type { DeviceHandlers } from './device';
 import type { PeqHandlers } from './peq';
 import { clone, type MockContext, makeError } from './state';
 
-const CLI_MAP: Record<HotkeyActionKey, string> = {
-  volumeStepDown2: 'mm3a-cli device set-volume --delta -2',
-  volumeStepDown1: 'mm3a-cli device set-volume --delta -1',
-  volumeStepUp1: 'mm3a-cli device set-volume --delta +1',
-  volumeStepUp2: 'mm3a-cli device set-volume --delta +2',
-  toggleMute: 'mm3a-cli device mute --toggle',
-  switchUsb: 'mm3a-cli device set-source usb',
-  switchBluetooth: 'mm3a-cli device set-source bluetooth',
-  toggleLedBlackout: 'mm3a-cli device set-led --toggle-blackout',
-  openTray: 'mm3a-cli daemon ping',
-};
+function cliCommandForAction(action: HotkeyActionKey, maxVol: number): string {
+  const largeStep = maxVol >= PEQ_LIMITS.MASTER_VOL_MAX_FINE ? 5 : 2;
+  switch (action) {
+    case 'volumeStepDown2':
+      return `mm3a-cli device set-volume --delta -${largeStep}`;
+    case 'volumeStepDown1':
+      return 'mm3a-cli device set-volume --delta -1';
+    case 'volumeStepUp1':
+      return 'mm3a-cli device set-volume --delta +1';
+    case 'volumeStepUp2':
+      return `mm3a-cli device set-volume --delta +${largeStep}`;
+    case 'toggleMute':
+      return 'mm3a-cli device mute --toggle';
+    case 'switchUsb':
+      return 'mm3a-cli device set-source usb';
+    case 'switchBluetooth':
+      return 'mm3a-cli device set-source bluetooth';
+    case 'toggleLedBlackout':
+      return 'mm3a-cli device set-led --toggle-blackout';
+    case 'openTray':
+      return 'mm3a-cli daemon ping';
+  }
+}
 
 const emitAutomation = (ctx: MockContext): AutomationStateDto => {
   const enabled = ctx.automationState.hotkeys.filter((h) => h.enabled);
@@ -37,7 +49,7 @@ const emitAutomation = (ctx: MockContext): AutomationStateDto => {
   ctx.automationState.status.recommendedCliCommands = enabled.map((h) => ({
     actionKey: h.actionKey,
     shortcut: h.shortcut,
-    cliCommand: CLI_MAP[h.actionKey],
+    cliCommand: cliCommandForAction(h.actionKey, ctx.state.masterVolumeMax),
   }));
   const out = clone(ctx.automationState);
   ctx.automationBus.emit(out);
@@ -377,11 +389,14 @@ export function createSystemHandlers(
       await ctx.beforeRpcCall('triggerHotkeyAction');
       let snap: StudioSnapshotDto;
       const largeStep = ctx.state.masterVolumeMax >= PEQ_LIMITS.MASTER_VOL_MAX_FINE ? 5 : 2;
+      const unmuteEntry = ctx.storageKv.get('console.volume_unmute_on_up');
+      const unmuteOnUp = typeof unmuteEntry?.value === 'boolean' ? unmuteEntry.value : true;
       if (action === 'toggleMute') snap = await dev.toggleMute();
-      else if (action === 'volumeStepDown2') snap = await dev.stepMasterVolume(-largeStep);
-      else if (action === 'volumeStepDown1') snap = await dev.stepMasterVolume(-1);
-      else if (action === 'volumeStepUp1') snap = await dev.stepMasterVolume(1);
-      else if (action === 'volumeStepUp2') snap = await dev.stepMasterVolume(largeStep);
+      else if (action === 'volumeStepDown2')
+        snap = await dev.stepMasterVolume(-largeStep, unmuteOnUp);
+      else if (action === 'volumeStepDown1') snap = await dev.stepMasterVolume(-1, unmuteOnUp);
+      else if (action === 'volumeStepUp1') snap = await dev.stepMasterVolume(1, unmuteOnUp);
+      else if (action === 'volumeStepUp2') snap = await dev.stepMasterVolume(largeStep, unmuteOnUp);
       else if (action === 'switchUsb') snap = await dev.setInputSource('Usb');
       else if (action === 'switchBluetooth') snap = await dev.setInputSource('Bluetooth');
       else if (action === 'toggleLedBlackout') {

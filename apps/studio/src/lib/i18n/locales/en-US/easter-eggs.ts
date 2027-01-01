@@ -215,9 +215,10 @@ export const easterEggs = {
       menuOpenConsole: 'Open Main Console',
       menuRecallHome: 'Return to Studio',
       reactions: {
-        volumeChanged: (step: number) => `Volume set to step ${step}, right in the sweet spot ♪`,
-        volumeHighCare: (step: number) =>
-          `Step ${step} is quite loud for nearfield listening, please take care of your ears`,
+        volumeChanged: (step: number, maxStep = 100) =>
+          `Volume set to ${step}/${maxStep}, right in the sweet spot ♪`,
+        volumeHighCare: (step: number, maxStep = 100) =>
+          `Volume ${step}/${maxStep} is quite loud for nearfield listening, please take care of your ears`,
         muted: 'Shh, output is muted right now. Tap anytime to resume',
         unmuted: 'Sound is back, continuing your listening session ♪',
         inputSwitched: (sourceLabel: string) => `Switched to ${sourceLabel} input, ready to listen`,

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { enUS, zhCN } from '../i18n';
+import { enUS, formatActionNotice, zhCN } from '../i18n';
 import { MockStudioTransport } from '../mock-transport';
 import { AutomationStore } from '../stores/automation.svelte';
 import { DeviceStore } from '../stores/device.svelte';
@@ -112,6 +112,44 @@ describe('开关持久化策略元数据表、桌面快捷键与自动化调度�
 
     expect(await automation.triggerHotkey('toggleMute')).toBe(true);
     expect(device.snapshot.muted).toBe(true);
+
+    // 100 档精细模式下推荐 CLI 命令应同步生成 --delta -5 / +5
+    expect(
+      automation.runtimeStatus.recommendedCliCommands.find((c) => c.actionKey === 'volumeStepUp2')
+        ?.cliCommand,
+    ).toBe('mm3a-cli device set-volume --delta +5');
+    expect(
+      automation.runtimeStatus.recommendedCliCommands.find((c) => c.actionKey === 'volumeStepDown2')
+        ?.cliCommand,
+    ).toBe('mm3a-cli device set-volume --delta -5');
+
+    // 关闭 volumeUnmuteOnUp 后，静音态触发音量 +5 快捷键应保持静音
+    device.setVolumeUnmuteOnUp(false);
+    await new Promise((r) => setTimeout(r, 10));
+    const volWhileMuted = device.snapshot.masterVolume;
+    expect(await automation.triggerHotkey('volumeStepUp2')).toBe(true);
+    expect(device.snapshot.masterVolume).toBe(Math.min(maxVol, volWhileMuted + 5));
+    expect(device.snapshot.muted).toBe(true);
+
+    // volume_stepped 与 hotkey_triggered 提示文案应显式附带上限与动态步幅
+    expect(
+      formatActionNotice({ kind: 'volume_stepped', delta: 5, volume: 75, maxVolume: 100 }, zhCN),
+    ).toBe('音量 +5，当前 75/100');
+    expect(
+      formatActionNotice({ kind: 'volume_stepped', delta: -1, volume: 12, maxVolume: 16 }, enUS),
+    ).toBe('Volume -1 (12/16)');
+    expect(
+      formatActionNotice(
+        { kind: 'hotkey_triggered', action: 'volumeStepUp2', maxVolume: 100 },
+        zhCN,
+      ),
+    ).toBe('已执行：音量 +5');
+    expect(
+      formatActionNotice(
+        { kind: 'hotkey_triggered', action: 'volumeStepDown2', maxVolume: 16 },
+        enUS,
+      ),
+    ).toBe('Triggered: Volume -2');
 
     // 窗口键盘拦截：非输入框焦点下响应 Ctrl+Alt+Down，输入框焦点下不拦截
     const inputEl = document.createElement('input');

@@ -236,8 +236,12 @@ pub(super) fn get_power_lifecycle_status(
 
 #[cfg(desktop)]
 pub(super) fn get_automation_state(
+    state: &StudioState,
     automation: &AutomationRuntime,
 ) -> Result<AutomationStateDto, CommandError> {
+    if let Ok(snap) = state.snapshot() {
+        automation.sync_master_volume_max(snap.master_volume_max);
+    }
     automation.state()
 }
 
@@ -251,6 +255,9 @@ pub(super) async fn sync_automation_config(
     let started = trace_clock();
     let hotkey_count = req.hotkeys.len();
     let rule_count = req.scene_rules.len();
+    if let Ok(snap) = state.snapshot() {
+        automation.sync_master_volume_max(snap.master_volume_max);
+    }
     let res = automation
         .sync_config_async(req.hotkeys, req.scene_rules)
         .await;

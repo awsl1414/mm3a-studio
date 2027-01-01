@@ -1,5 +1,16 @@
-import type { ActionNotice } from '../types';
+import { getVolumeStepDeltas, resolveMasterVolumeMax } from '../constants';
+import type { ActionNotice, HotkeyActionKey } from '../types';
 import type { Messages } from './types';
+
+function formatHotkeyActionLabel(action: HotkeyActionKey, m: Messages, maxVolume?: number): string {
+  const deltas = getVolumeStepDeltas(resolveMasterVolumeMax(maxVolume), false);
+  const largeStep = Math.max(...deltas);
+  if (action === 'volumeStepDown2') return m.automation.hotkeys.volumeStepDown(largeStep);
+  if (action === 'volumeStepDown1') return m.automation.hotkeys.volumeStepDown(1);
+  if (action === 'volumeStepUp1') return m.automation.hotkeys.volumeStepUp(1);
+  if (action === 'volumeStepUp2') return m.automation.hotkeys.volumeStepUp(largeStep);
+  return m.automation.hotkeys.actions[action];
+}
 
 /** 将结构化 `ActionNotice` 格式化为当前语言下的消费级提示文案。 */
 export function formatActionNotice(notice: ActionNotice, m: Messages): string {
@@ -15,6 +26,7 @@ export function formatActionNotice(notice: ActionNotice, m: Messages): string {
       return n.volumeStepped(
         notice.delta > 0 ? `+${notice.delta}` : String(notice.delta),
         notice.volume,
+        resolveMasterVolumeMax(notice.maxVolume),
       );
     case 'mute_changed':
       return notice.muted ? n.muted : n.unmuted;
@@ -81,7 +93,7 @@ export function formatActionNotice(notice: ActionNotice, m: Messages): string {
     case 'automation_saved':
       return n.automationSaved;
     case 'hotkey_triggered':
-      return n.hotkeyTriggered(m.automation.hotkeys.actions[notice.action]);
+      return n.hotkeyTriggered(formatHotkeyActionLabel(notice.action, m, notice.maxVolume));
     case 'scene_rule_triggered':
       return n.sceneRuleTriggered(notice.appName);
     case 'firmware_preview_switched':

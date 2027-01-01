@@ -119,7 +119,8 @@ export function createDeviceControllers(host: DeviceWiringHost): {
     getPendingLed: host.getPendingLed,
     setPendingLed: host.setPendingLed,
     setVolumeDeltaNotice: host.setVolumeDeltaNotice,
-    notifyVolumeStepped: (delta, volume) => host.notify({ kind: 'volume_stepped', delta, volume }),
+    notifyVolumeStepped: (delta, volume, maxVolume) =>
+      host.notify({ kind: 'volume_stepped', delta, volume, maxVolume }),
     recordError: host.recordError,
     runCommand: (src, action, onSuccess) => commandRunner.runCommand(src, action, onSuccess),
     runPureBleAwareControlCommand: (src, action, onSuccess) =>

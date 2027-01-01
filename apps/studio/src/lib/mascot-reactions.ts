@@ -1,5 +1,5 @@
 import type { MascotPose } from '../components/mascot/mascot-art-palettes';
-import { INPUT_SOURCE_MAP } from './constants';
+import { INPUT_SOURCE_MAP, resolveMasterVolumeMax } from './constants';
 import type { Messages } from './i18n';
 import {
   isOtaPhaseActive,
@@ -39,6 +39,7 @@ export interface MascotHardwareReaction {
   particleKind: MascotParticleBurstKind;
   ledColorHex: string;
   volumeStep?: number;
+  maxVolumeSteps?: number;
   inputSource?: InputSource;
 }
 
@@ -134,8 +135,9 @@ export function diffSnapshotToReaction(
 
   // 5. 主音量调节：大音量（≥85% 上限且上调）触发护耳提醒，正常区间打拍子律动
   if (prev.masterVolume !== next.masterVolume) {
+    const maxVolumeSteps = resolveMasterVolumeMax(next.masterVolumeMax);
     if (
-      isHighVolumeCare(next.masterVolume, next.masterVolumeMax) &&
+      isHighVolumeCare(next.masterVolume, maxVolumeSteps) &&
       next.masterVolume > prev.masterVolume
     ) {
       return {
@@ -145,6 +147,7 @@ export function diffSnapshotToReaction(
         particleKind: 'none',
         ledColorHex,
         volumeStep: next.masterVolume,
+        maxVolumeSteps,
       };
     }
     return {
@@ -154,6 +157,7 @@ export function diffSnapshotToReaction(
       particleKind: next.masterVolume > 0 ? 'notes' : 'none',
       ledColorHex,
       volumeStep: next.masterVolume,
+      maxVolumeSteps,
     };
   }
 
@@ -195,10 +199,15 @@ export function formatReactionMessage(
 ): string {
   const copy = messages.easterEggs.mascot.desktopPet.reactions;
   switch (reaction.kind) {
-    case 'volume_normal':
-      return copy.volumeChanged(reaction.volumeStep ?? 0);
-    case 'volume_high_care':
-      return copy.volumeHighCare(reaction.volumeStep ?? HIGH_VOLUME_CARE_STEP);
+    case 'volume_normal': {
+      const maxSteps = resolveMasterVolumeMax(reaction.maxVolumeSteps);
+      return copy.volumeChanged(reaction.volumeStep ?? 0, maxSteps);
+    }
+    case 'volume_high_care': {
+      const maxSteps = resolveMasterVolumeMax(reaction.maxVolumeSteps);
+      const fallbackStep = Math.ceil(maxSteps * HIGH_VOLUME_CARE_RATIO);
+      return copy.volumeHighCare(reaction.volumeStep ?? fallbackStep, maxSteps);
+    }
     case 'muted':
       return copy.muted;
     case 'unmuted':
