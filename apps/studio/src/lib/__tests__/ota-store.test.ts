@@ -1,7 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FOT_CONSTANTS } from '../constants';
 import { enUS, zhCN } from '../i18n';
-import { formatOtaCompletedBanner, formatOtaStatusNotice } from '../i18n/ota-formatter';
+import {
+  formatOtaCompletedBanner,
+  formatOtaFirmwareSafetyStep,
+  formatOtaPreparedSourceLabel,
+  formatOtaSafetySteps,
+  formatOtaStatusNotice,
+} from '../i18n/ota-formatter';
 import { MockStudioTransport } from '../mock-transport';
 import {
   isFirmwareVersionGreater,
@@ -308,9 +314,14 @@ describe('OtaStore BLE FF15 安全清单与 .fot 门禁', () => {
     expect(store.lastError?.details?.targetProfile).toBe('stock-1.2.5');
     expect(store.lastError?.details?.detectedProfile).toBe('v2-lite');
 
-    // 5. 加载官方 MM3A-1.2.5.fot 后成功回滚
+    // 5. 加载官方 MM3A-1.2.5.fot 后（更换固件来源/路径会重置第 04 项确认，需重新勾选）成功回滚
     const inspectedStock = await store.inspectFotPath(transport, '/firmware/MM3A-1.2.5.fot');
     expect(inspectedStock?.detectedProfile).toBe('stock-1.2.5');
+    expect(store.preparedSource).toBe('local_import');
+    expect(store.checklist[3]).toBe(false);
+    expect(store.canStartFlash).toBe(false);
+    store.toggleStep(3);
+    expect(store.canStartFlash).toBe(true);
     const rollbackStatus = await store.startBleFf15Ota(transport);
     expect(rollbackStatus?.phase).toBe('post_commit_hold');
     vi.advanceTimersByTime(5_500);
@@ -359,6 +370,8 @@ describe('OtaStore BLE FF15 安全清单与 .fot 门禁', () => {
     const v2Transport = new MockStudioTransport('V2Full');
     store.selectRollbackStock125();
     await store.inspectFotPath(v2Transport, '/firmware/MM3A-1.2.5.fot');
+    expect(store.checklist[3]).toBe(false);
+    store.toggleStep(3);
     await store.startBleFf15Ota(v2Transport);
     expect(store.sourceTrack).toBe('V2Full');
     vi.advanceTimersByTime(5_500);
@@ -401,11 +414,11 @@ describe('OtaStore BLE FF15 安全清单与 .fot 门禁', () => {
     const initialStatus = await store.refreshOfficialCacheStatus();
     expect(initialStatus?.hasCachedBaseline).toBe(false);
 
-    // 首次自动获取：fromCache=false，自动填充 inspectedPatch / fotCheck / baselineFotPath
+    // 首次自动获取：fromCache=false，自动填充 inspectedPatch / fotCheck / baselineFotPath / preparedSource
     const first = await store.prepareOfficialFirmware();
     expect(first?.fromCache).toBe(false);
     expect(store.fotValidated).toBe(true);
-    expect(store.preparedFromCache).toBe(false);
+    expect(store.preparedSource).toBe('auto_download');
     expect(store.officialCacheStatus?.hasCachedBaseline).toBe(true);
     expect(store.statusNotice?.kind).toBe('official_prepared');
     if (store.statusNotice?.kind === 'official_prepared') {
@@ -420,7 +433,7 @@ describe('OtaStore BLE FF15 安全清单与 .fot 门禁', () => {
     store.selectTarget('v2-lite');
     const second = await store.prepareOfficialFirmware();
     expect(second?.fromCache).toBe(true);
-    expect(store.preparedFromCache).toBe(true);
+    expect(store.preparedSource).toBe('auto_cache');
     expect(store.inspectedPatch?.detectedProfile).toBe('v2-lite');
     expect(store.statusNotice?.kind).toBe('official_prepared');
     if (store.statusNotice?.kind === 'official_prepared') {
@@ -432,7 +445,7 @@ describe('OtaStore BLE FF15 安全清单与 .fot 门禁', () => {
     // forceRedownload 绕过缓存
     const forced = await store.prepareOfficialFirmware({ forceRedownload: true });
     expect(forced?.fromCache).toBe(false);
-    expect(store.preparedFromCache).toBe(false);
+    expect(store.preparedSource).toBe('auto_download');
 
     // 失败路径不吞错
     transport.injectNextError('prepareOfficialFirmware', {
@@ -532,15 +545,132 @@ describe('OtaStore BLE FF15 安全清单与 .fot 门禁', () => {
     const forbiddenTerms = ['BLE FF15', 'GAIA', '0xC6A3A868', 'E-10', 'SHA-256', 'XRES', 'W108'];
     const combinedCopy = [
       ...Object.values(zhCN.firmware.autoFetch).map((v) =>
-        typeof v === 'function' ? v('v2-full', '857,088') : v,
+        typeof v === 'function' ? v('v2-full', '857,088') : typeof v === 'string' ? v : '',
       ),
+      ...Object.values(zhCN.firmware.autoFetch.sourceLabels),
+      ...Object.values(zhCN.firmware.step2.safetyStepFirmwareBySource),
       ...Object.values(enUS.firmware.autoFetch).map((v) =>
-        typeof v === 'function' ? v('v2-full', '857,088') : v,
+        typeof v === 'function' ? v('v2-full', '857,088') : typeof v === 'string' ? v : '',
       ),
+      ...Object.values(enUS.firmware.autoFetch.sourceLabels),
+      ...Object.values(enUS.firmware.step2.safetyStepFirmwareBySource),
     ].join(' ');
     for (const term of forbiddenTerms) {
       expect(combinedCopy).not.toContain(term);
     }
+
+    store.destroy();
+  });
+
+  it('preparedSource 在四种准备来源间切换与清空时准确流转，且 Step 3 第 04 项与确认态实时同步', async () => {
+    const transport = new MockStudioTransport('Stock125');
+    const store = new OtaStore();
+    store.attachTransport(transport);
+
+    expect(store.preparedSource).toBeNull();
+    expect(formatOtaPreparedSourceLabel(null, zhCN)).toBeNull();
+    expect(formatOtaSafetySteps(null, zhCN)).toHaveLength(OTA_SAFETY_STEP_COUNT);
+    expect(formatOtaSafetySteps(null, enUS)).toHaveLength(OTA_SAFETY_STEP_COUNT);
+    expect(formatOtaFirmwareSafetyStep(null, zhCN)).toBe('已准备好目标固件并通过完整性校验');
+    expect(formatOtaFirmwareSafetyStep(null, enUS)).toBe(
+      'Target firmware is prepared and passed integrity verification',
+    );
+
+    // 1. 在线下载 -> auto_download
+    await store.prepareOfficialFirmware();
+    expect(store.preparedSource).toBe('auto_download');
+    expect(formatOtaFirmwareSafetyStep(store.preparedSource, zhCN)).toBe(
+      '已从官方源下载并准备好目标固件，且通过完整性校验',
+    );
+    expect(formatOtaFirmwareSafetyStep(store.preparedSource, enUS)).toBe(
+      'Downloaded and prepared target firmware from official source with integrity verified',
+    );
+    expect(formatOtaPreparedSourceLabel(store.preparedSource, zhCN)).toBe('官方源下载');
+    expect(formatOtaPreparedSourceLabel(store.preparedSource, enUS)).toBe('Official download');
+
+    // 模拟用户运行预检并勾选全部 5 项安全确认
+    await store.runPreflight();
+    expect(store.preflight?.ready).toBe(true);
+    for (let i = 0; i < OTA_SAFETY_STEP_COUNT; i++) {
+      store.toggleStep(i);
+    }
+    expect(store.allChecked).toBe(true);
+
+    // 2. 切换目标并命中缓存 -> auto_cache（重置预检与第 04 项勾选，保留其余 4 项）
+    store.selectTarget('v2-lite');
+    await store.prepareOfficialFirmware();
+    expect(store.preparedSource).toBe('auto_cache');
+    expect(store.preflight).toBeNull();
+    expect(store.checklist[3]).toBe(false);
+    expect(store.checklist[0]).toBe(true);
+    expect(formatOtaFirmwareSafetyStep(store.preparedSource, zhCN)).toBe(
+      '已使用本地缓存官方基线生成目标固件，并通过完整性校验',
+    );
+    expect(formatOtaFirmwareSafetyStep(store.preparedSource, enUS)).toBe(
+      'Prepared target firmware from cached official baseline with integrity verified',
+    );
+
+    // 3. 导入本地字节流 -> local_import（再次勾选第 04 项后切换验证自动复位）
+    store.toggleStep(3);
+    store.inspectFotBytes('MM3A-1.2.5.fot', makeValidFotBuffer());
+    expect(store.preparedSource).toBe('local_import');
+    expect(store.checklist[3]).toBe(false);
+    expect(formatOtaFirmwareSafetyStep(store.preparedSource, zhCN)).toBe(
+      '已导入本地 .fot 固件并通过完整性校验',
+    );
+    expect(formatOtaFirmwareSafetyStep(store.preparedSource, enUS)).toBe(
+      'Imported local .fot firmware with integrity verified',
+    );
+
+    // 4. 离线构建 -> local_build
+    store.toggleStep(3);
+    const built = await store.buildOfflinePatch('v2-full', '/firmware/MM3A-1.2.5.fot', false);
+    expect(built).not.toBeNull();
+    expect(store.preparedSource).toBe('local_build');
+    expect(store.checklist[3]).toBe(false);
+    expect(formatOtaFirmwareSafetyStep(store.preparedSource, zhCN)).toBe(
+      '已完成本地离线构建目标固件并通过完整性校验',
+    );
+    expect(formatOtaFirmwareSafetyStep(store.preparedSource, enUS)).toBe(
+      'Built target firmware offline with integrity verified',
+    );
+
+    // 5. inspectFotPath 失败时清理残留的有效状态与 preparedSource
+    store.toggleStep(3);
+    await store.runPreflight();
+    expect(store.preflight?.ready).toBe(true);
+    transport.injectNextError('inspectFotFile', {
+      code: 'FOT_VALIDATION_FAILED',
+      message: 'invalid file',
+      recoverable: true,
+      details: { reason: 'fot_io_error' },
+    });
+    const failedInspect = await store.inspectFotPath('/missing/bad.fot');
+    expect(failedInspect).toBeNull();
+    expect(store.fotValidated).toBe(false);
+    expect(store.preparedSource).toBeNull();
+    expect(store.preflight).toBeNull();
+    expect(store.checklist[3]).toBe(false);
+
+    // 6. clearFot 复位为 null 且保持文案一致
+    store.inspectFotBytes('MM3A-1.2.5.fot', makeValidFotBuffer());
+    expect(store.preparedSource).toBe('local_import');
+    store.toggleStep(3);
+    store.clearFot();
+    expect(store.preparedSource).toBeNull();
+    expect(store.checklist[3]).toBe(false);
+
+    // 7. 验证关键双语汇总与回滚提示不再强假定本地 .fot
+    expect(zhCN.firmware.profiles['stock-1.2.5'].summary).toContain('自动获取');
+    expect(enUS.firmware.profiles['stock-1.2.5'].summary.toLowerCase()).toContain('auto-fetch');
+    expect(zhCN.firmware.flow.rollbackBuildHint).toContain('自动获取');
+    expect(enUS.firmware.flow.rollbackBuildHint).toContain('Auto Fetch');
+    expect(zhCN.firmware.preflight.checks.fot_gate.passed).not.toContain('本地 .fot');
+    expect(enUS.firmware.preflight.checks.fot_gate.passed.toLowerCase()).not.toContain(
+      'local .fot',
+    );
+    expect(zhCN.firmware.statusNotices.rollbackSelected).toContain('自动获取');
+    expect(enUS.firmware.statusNotices.rollbackSelected.toLowerCase()).toContain('auto-fetch');
 
     store.destroy();
   });

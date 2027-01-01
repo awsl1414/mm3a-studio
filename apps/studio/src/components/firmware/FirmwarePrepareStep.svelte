@@ -21,6 +21,7 @@ import {
   OFFICIAL_BASELINE_VERSION,
   OTA_TARGET_PROFILE_IDS,
   type OtaTargetProfile,
+  type PreparedFirmwareSource,
 } from '../../lib/stores/ota.svelte';
 import { useViewI18n } from '../../lib/view-active-context';
 import { LiquidCardSelector, LiquidGlassSegment, SectionCard, StatusBanner } from '../ui';
@@ -49,8 +50,14 @@ let {
 const viewI18n = useViewI18n();
 let m = $derived(viewI18n.m);
 
+function inferSourceModeFromStore(source: PreparedFirmwareSource | null): FirmwareSourceMode {
+  if (source === 'local_import') return 'import';
+  if (source === 'local_build') return 'build';
+  return 'auto';
+}
+
 let fotFileInput = $state<HTMLInputElement | null>(null);
-let sourceMode = $state<FirmwareSourceMode>('auto');
+let sourceMode = $state<FirmwareSourceMode>(inferSourceModeFromStore(otaStore.preparedSource));
 
 let resolvedPlatform = $derived(deviceStore.extendedPlatform);
 let supportsBuild = $derived(resolvedPlatform.supportsOfflineFirmwareBuild);
@@ -77,7 +84,7 @@ let isStockTarget = $derived(otaStore.selectedTarget === 'stock-1.2.5');
 let controlsDisabled = $derived(isOtaLocked || otaStore.isPreparingOfficial);
 let showAutoReadyCard = $derived(
   Boolean(otaStore.inspectedPatch?.valid) &&
-    otaStore.preparedFromCache !== null &&
+    (otaStore.preparedSource === 'auto_cache' || otaStore.preparedSource === 'auto_download') &&
     !profileMismatch,
 );
 let showNewerDeviceStockBanner = $derived(
@@ -347,7 +354,7 @@ function switchToImportMode(): void {
               <CheckCircle2 class="h-4 w-4 shrink-0 text-accent-emerald" />
               <span class="font-semibold text-accent-emerald">{m.firmware.autoFetch.readyTitle}</span>
               <span class="rounded-full border border-accent-emerald/35 bg-studio-panel px-2 py-0.5 text-[10px] font-medium text-accent-emerald">
-                {otaStore.preparedFromCache
+                {otaStore.preparedSource === 'auto_cache'
                   ? m.firmware.autoFetch.readyFromCache
                   : m.firmware.autoFetch.readyFromDownload}
               </span>

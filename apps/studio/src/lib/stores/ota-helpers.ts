@@ -1,5 +1,5 @@
 import { FOT_CONSTANTS } from '../constants';
-import type { FirmwareTrack, OtaTargetProfile, PatchProfileId } from '../types';
+import type { FirmwareTrack, OtaStatusDto, OtaTargetProfile, PatchProfileId } from '../types';
 
 export const OTA_TARGET_PROFILE_IDS: readonly OtaTargetProfile[] = [
   'v2-full',
@@ -14,6 +14,9 @@ export const OFFICIAL_BASELINE_VERSION = '1.2.5';
 
 export type FotPrecheckErrorCode =
   'mislabeled_qualcomm_e10' | 'invalid_size' | 'invalid_magic' | 'invalid_product_id';
+
+export type PreparedFirmwareSource =
+  'auto_download' | 'auto_cache' | 'local_import' | 'local_build';
 
 export interface FotPrecheckResult {
   valid: boolean;
@@ -51,6 +54,54 @@ export type OtaStatusNotice =
   | { kind: 'preview_simulated'; target: OtaTargetProfile }
   | { kind: 'preview_switched'; target: OtaTargetProfile }
   | { kind: 'ready_for_ble_flash' };
+
+export function isSameOtaStatus(
+  prev: OtaStatusDto,
+  next: OtaStatusDto,
+  minHoldMs: number,
+  holdRemainingMs: number,
+): boolean {
+  return (
+    prev.phase === next.phase &&
+    prev.blocksSent === next.blocksSent &&
+    prev.totalBlocks === next.totalBlocks &&
+    prev.minPostCommitHoldMs === minHoldMs &&
+    prev.holdRemainingMs === holdRemainingMs &&
+    prev.lastError === next.lastError
+  );
+}
+
+export function isTerminalOtaPhase(phase: OtaStatusDto['phase']): boolean {
+  return (
+    phase === 'completed' || phase === 'failed' || phase === 'idle' || phase === 'preview_simulated'
+  );
+}
+
+export function resolveTerminalOtaNotice(
+  status: OtaStatusDto,
+  prevPhase: OtaStatusDto['phase'],
+  selectedTarget: OtaTargetProfile,
+  sourceTrack: FirmwareTrack | null,
+  currentNotice: OtaStatusNotice | null,
+): OtaStatusNotice | null {
+  if (status.phase === 'completed') {
+    return { kind: 'ota_completed', target: selectedTarget, sourceTrack };
+  }
+  if (status.phase === 'failed') {
+    return { kind: 'ota_failed', message: status.lastError ?? 'BLE FF15 OTA failed' };
+  }
+  if (status.phase === 'preview_simulated') {
+    return { kind: 'preview_simulated', target: selectedTarget };
+  }
+  if (
+    prevPhase === 'post_commit_hold' ||
+    prevPhase === 'handshaking' ||
+    prevPhase === 'streaming'
+  ) {
+    return null;
+  }
+  return currentNotice;
+}
 
 /**
  * 解析固件语义版本号（支持 `v1.2.5`、`1.2.5`、`1.3`），非法格式返回 `null`。

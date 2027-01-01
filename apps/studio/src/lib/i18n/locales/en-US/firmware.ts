@@ -14,9 +14,10 @@ export const firmware = {
     sourceAutoTab: 'Auto Fetch',
     sourceImportTab: 'Import .fot',
     sourceBuildTab: 'Local Baseline Build',
-    summaryNotReady: 'No image selected',
+    summaryNotReady: 'No firmware prepared',
     summaryPreflightPending: 'Precheck pending',
-    rollbackBuildHint: 'Stock 1.2.5 rollback selected; pick and verify your local official .fot.',
+    rollbackBuildHint:
+      'Stock 1.2.5 rollback selected; switch to Auto Fetch to download it, or verify a local official .fot below.',
     profileMismatchTitle: 'Selected target does not match verified image',
     profileMismatchBody: (selected: string, detected: string) =>
       `Selected target is ${selected}, but the verified firmware file is ${detected}. Align the target before flashing.`,
@@ -41,7 +42,8 @@ export const firmware = {
     'stock-1.2.5': {
       title: 'Stock 1.2.5',
       badge: 'Rollback',
-      summary: 'Restore official factory firmware from local .fot',
+      summary:
+        'Auto-fetch official 1.2.5 firmware to restore factory state (local import also supported)',
     },
   },
   autoFetch: {
@@ -60,6 +62,12 @@ export const firmware = {
     readyTitle: 'Firmware Ready',
     readyFromCache: 'From local cache',
     readyFromDownload: 'Downloaded & verified',
+    sourceLabels: {
+      auto_download: 'Official download',
+      auto_cache: 'Cached baseline',
+      local_import: 'Local import',
+      local_build: 'Offline build',
+    },
     readyMeta: (fileName: string, sizeFormatted: string) =>
       `${fileName} · ${sizeFormatted} B integrity verified`,
     errorTitle: 'Automatic Download Failed',
@@ -113,12 +121,12 @@ export const firmware = {
         failed: 'Connect Bluetooth and verify AC power',
       },
       fot_gate: {
-        passed: 'Local .fot integrity verified',
-        failed: 'Firmware missing or unverified',
+        passed: 'Target firmware integrity verified',
+        failed: 'Firmware not prepared or unverified',
       },
     },
     blockingReasons: {
-      fot_not_verified: 'firmware image missing or unverified',
+      fot_not_verified: 'firmware not prepared or unverified',
       daemon_unavailable: 'local background service unavailable',
       ble_not_connected: 'Bluetooth upgrade link not connected',
       usb_still_connected: 'unplug USB-C data cable first',
@@ -161,9 +169,16 @@ export const firmware = {
       'Speaker is in Bluetooth mode (solid blue LED) and other host apps are closed',
       'USB-C data cable is physically unplugged (wireless Bluetooth upgrade only)',
       'Speaker is connected to stable AC mains power throughout the upgrade',
-      'Local .fot firmware image is loaded and integrity verified',
+      'Target firmware is prepared and passed integrity verification',
       'Keep power and Bluetooth connected for >= 5 seconds after transfer for reboot',
     ] as const,
+    safetyStepFirmwareBySource: {
+      auto_download:
+        'Downloaded and prepared target firmware from official source with integrity verified',
+      auto_cache: 'Prepared target firmware from cached official baseline with integrity verified',
+      local_import: 'Imported local .fot firmware with integrity verified',
+      local_build: 'Built target firmware offline with integrity verified',
+    },
     singleBankNotice:
       'Upgrades overwrite storage in place with no wired recovery; do not cut power or switch source.',
     startFlashButton: (target: string) => `Start Wireless Upgrade (${target})`,
@@ -197,7 +212,8 @@ export const firmware = {
       silentSuffix: string,
     ) => `Prepared ${fileName} from cached ${baselineVersion} (${profile}${silentSuffix})`,
     silentPackSuffix: ' + Silent',
-    rollbackSelected: 'Switched to Stock 1.2.5 rollback; load official firmware file',
+    rollbackSelected:
+      'Switched to Stock 1.2.5 rollback; auto-fetch official firmware or import a local file',
     preflightReady: 'All prechecks passed; ready to confirm',
     preflightBlocked: (reason: string) => `Precheck failed: ${reason}`,
     otaHandshaking: (target: string) => `Starting Bluetooth upgrade (${target})...`,

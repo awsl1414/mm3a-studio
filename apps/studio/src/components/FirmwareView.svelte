@@ -14,6 +14,8 @@ import {
 import {
   formatOtaCompletedBanner,
   formatOtaPreflightCheckDetail,
+  formatOtaPreparedSourceLabel,
+  formatOtaSafetySteps,
   formatOtaStatusNotice,
 } from '../lib/i18n/ota-formatter';
 import { deviceStore, otaStore } from '../lib/stores';
@@ -32,9 +34,8 @@ let isMobileFormFactor = $derived(resolvedPlatform.formFactor === 'mobile');
 let isOtaLocked = $derived(
   otaStore.isOtaActive || otaStore.isFlashing || otaStore.isPostCommitHolding,
 );
-let remainingSafetyChecks = $derived(
-  Math.max(0, m.firmware.step2.safetySteps.length - otaStore.checkedCount),
-);
+let safetySteps = $derived(formatOtaSafetySteps(otaStore.preparedSource, m));
+let remainingSafetyChecks = $derived(Math.max(0, safetySteps.length - otaStore.checkedCount));
 let step1Ready = $derived(otaStore.fotValidated);
 let step2Ready = $derived(Boolean(otaStore.preflight?.ready));
 let step3Ready = $derived(remainingSafetyChecks === 0);
@@ -85,16 +86,19 @@ let showProgressCard = $derived(
 );
 
 let step1SummaryText = $derived.by(() => {
+  const sourceLabel = formatOtaPreparedSourceLabel(otaStore.preparedSource, m);
   if (otaStore.inspectedPatch) {
-    return m.firmware.builder.verifiedMeta(
+    const meta = m.firmware.builder.verifiedMeta(
       otaStore.inspectedPatch.detectedProfile,
       viewI18n.formatNumber(otaStore.inspectedPatch.sizeBytes),
       otaStore.inspectedPatch.romProductId,
       otaStore.inspectedPatch.bootTag,
     );
+    return sourceLabel ? `${meta} · ${sourceLabel}` : meta;
   }
   if (otaStore.fotCheck?.valid) {
-    return `${otaStore.fotCheck.fileName} · ${viewI18n.formatNumber(otaStore.fotCheck.sizeBytes)} B`;
+    const meta = `${otaStore.fotCheck.fileName} · ${viewI18n.formatNumber(otaStore.fotCheck.sizeBytes)} B`;
+    return sourceLabel ? `${meta} · ${sourceLabel}` : meta;
   }
   return `${otaStore.selectedTarget} · ${m.firmware.flow.summaryNotReady}`;
 });
@@ -389,12 +393,12 @@ async function handleStartOta(): Promise<void> {
           </button>
         {/if}
         <span class="font-mono text-xs text-studio-muted tabular-nums">
-          {m.firmware.step2.checkedProgress(otaStore.checkedCount, m.firmware.step2.safetySteps.length)}
+          {m.firmware.step2.checkedProgress(otaStore.checkedCount, safetySteps.length)}
         </span>
       {/snippet}
 
       <div class="space-y-2">
-        {#each m.firmware.step2.safetySteps as step, idx (idx)}
+        {#each safetySteps as step, idx (idx)}
           <label
             data-testid={`firmware-safety-step-${idx}`}
             class={`flex items-start gap-3 rounded-[var(--studio-radius-inner)] border border-transparent px-3.5 transition-colors ${

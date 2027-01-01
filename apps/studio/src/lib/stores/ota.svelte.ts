@@ -16,12 +16,16 @@ import {
   type FotPrecheckErrorCode,
   type FotPrecheckResult,
   isFirmwareVersionGreater,
+  isSameOtaStatus,
+  isTerminalOtaPhase,
   OFFICIAL_BASELINE_VERSION,
   OTA_SAFETY_STEP_COUNT,
   OTA_TARGET_PROFILE_IDS,
   type OtaStatusNotice,
+  type PreparedFirmwareSource,
   parseFirmwareVersion,
   precheckFotBuffer,
+  resolveTerminalOtaNotice,
 } from './ota-helpers';
 
 export {
@@ -33,6 +37,7 @@ export {
   OTA_TARGET_PROFILE_IDS,
   type OtaStatusNotice,
   type OtaTargetProfile,
+  type PreparedFirmwareSource,
   parseFirmwareVersion,
   precheckFotBuffer,
 };
@@ -52,7 +57,7 @@ export class OtaStore {
   latestOfficialVersion = $state<string | null>(null);
   latestOfficialDesc = $state<string | null>(null);
   hasNewerOfficialVersion = $state(false);
-  preparedFromCache = $state<boolean | null>(null);
+  preparedSource = $state<PreparedFirmwareSource | null>(null);
   isRunningPreflight = $state(false);
   isFlashing = $state(false);
   /** 刷写发起前记录的设备源轨道（用于升级完成后按原厂 1.2.5 与 v2 轨道分流精确重启指引）。 */
@@ -158,49 +163,19 @@ export class OtaStore {
       status.minPostCommitHoldMs,
     );
 
-    if (
-      status.phase === 'completed' ||
-      status.phase === 'failed' ||
-      status.phase === 'idle' ||
-      status.phase === 'preview_simulated'
-    ) {
-      if (
-        prev.phase === status.phase &&
-        prev.blocksSent === status.blocksSent &&
-        prev.totalBlocks === status.totalBlocks &&
-        prev.minPostCommitHoldMs === enforcedMinHold &&
-        prev.holdRemainingMs === 0 &&
-        prev.lastError === status.lastError &&
-        this.holdEndsAtMs === null
-      ) {
+    if (isTerminalOtaPhase(status.phase)) {
+      if (isSameOtaStatus(prev, status, enforcedMinHold, 0) && this.holdEndsAtMs === null) {
         return;
       }
       this.stopHoldTimerOnly();
-      this.otaProgress = {
-        ...status,
-        minPostCommitHoldMs: enforcedMinHold,
-        holdRemainingMs: 0,
-      };
-      if (status.phase === 'completed') {
-        this.statusNotice = {
-          kind: 'ota_completed',
-          target: this.selectedTarget,
-          sourceTrack: this.sourceTrack,
-        };
-      } else if (status.phase === 'failed') {
-        this.statusNotice = {
-          kind: 'ota_failed',
-          message: status.lastError ?? 'BLE FF15 OTA failed',
-        };
-      } else if (status.phase === 'preview_simulated') {
-        this.statusNotice = { kind: 'preview_simulated', target: this.selectedTarget };
-      } else if (
-        prevPhase === 'post_commit_hold' ||
-        prevPhase === 'handshaking' ||
-        prevPhase === 'streaming'
-      ) {
-        this.statusNotice = null;
-      }
+      this.otaProgress = { ...status, minPostCommitHoldMs: enforcedMinHold, holdRemainingMs: 0 };
+      this.statusNotice = resolveTerminalOtaNotice(
+        status,
+        prevPhase,
+        this.selectedTarget,
+        this.sourceTrack,
+        this.statusNotice,
+      );
       return;
     }
 
@@ -208,23 +183,11 @@ export class OtaStore {
       if (this.sourceTrack === null && !this.isOtaActive) {
         this.sourceTrack = this.getSourceTrack?.() ?? null;
       }
-      if (
-        prev.phase === status.phase &&
-        prev.blocksSent === status.blocksSent &&
-        prev.totalBlocks === status.totalBlocks &&
-        prev.minPostCommitHoldMs === enforcedMinHold &&
-        prev.holdRemainingMs === 0 &&
-        prev.lastError === status.lastError &&
-        this.holdEndsAtMs === null
-      ) {
+      if (isSameOtaStatus(prev, status, enforcedMinHold, 0) && this.holdEndsAtMs === null) {
         return;
       }
       this.stopHoldTimerOnly();
-      this.otaProgress = {
-        ...status,
-        minPostCommitHoldMs: enforcedMinHold,
-        holdRemainingMs: 0,
-      };
+      this.otaProgress = { ...status, minPostCommitHoldMs: enforcedMinHold, holdRemainingMs: 0 };
       this.statusNotice = {
         kind: 'ota_in_progress',
         phase: status.phase,
@@ -248,14 +211,7 @@ export class OtaStore {
           status.holdRemainingMs > 0 && status.holdRemainingMs < localRemaining
             ? status.holdRemainingMs
             : localRemaining;
-        if (
-          prev.phase !== status.phase ||
-          prev.blocksSent !== status.blocksSent ||
-          prev.totalBlocks !== status.totalBlocks ||
-          prev.minPostCommitHoldMs !== enforcedMinHold ||
-          prev.holdRemainingMs !== effectiveMs ||
-          prev.lastError !== status.lastError
-        ) {
+        if (!isSameOtaStatus(prev, status, enforcedMinHold, effectiveMs)) {
           this.otaProgress = {
             ...status,
             minPostCommitHoldMs: enforcedMinHold,
@@ -269,14 +225,7 @@ export class OtaStore {
       return;
     }
 
-    if (
-      prev.phase === status.phase &&
-      prev.blocksSent === status.blocksSent &&
-      prev.totalBlocks === status.totalBlocks &&
-      prev.minPostCommitHoldMs === enforcedMinHold &&
-      prev.holdRemainingMs === status.holdRemainingMs &&
-      prev.lastError === status.lastError
-    ) {
+    if (isSameOtaStatus(prev, status, enforcedMinHold, status.holdRemainingMs)) {
       return;
     }
 
@@ -286,12 +235,29 @@ export class OtaStore {
     };
   }
 
+  private resetFirmwareStepIfChanged(
+    prevSource: PreparedFirmwareSource | null,
+    prevPath: string,
+    nextSource: PreparedFirmwareSource | null,
+    nextPath: string,
+  ): void {
+    const changed =
+      (prevSource !== null && prevSource !== nextSource) ||
+      (prevPath !== '' && prevPath !== nextPath);
+    if (changed && this.checklist[3]) {
+      this.checklist = this.checklist.map((val, idx) => (idx === 3 ? false : val));
+    }
+  }
+
   inspectFotBytes(fileName: string, buffer: ArrayBuffer): FotPrecheckResult {
+    const prevSource = this.preparedSource;
+    const prevPath = this.activeFotPath;
     const result = precheckFotBuffer(fileName, buffer);
     this.fotCheck = result;
     this.inspectedPatch = null;
-    this.preparedFromCache = null;
+    this.preparedSource = result.valid ? 'local_import' : null;
     this.preflight = null;
+    this.resetFirmwareStepIfChanged(prevSource, prevPath, this.preparedSource, this.activeFotPath);
     this.lastError = null;
     this.statusNotice = result.valid
       ? { kind: 'fot_valid', fileName, sizeBytes: result.sizeBytes }
@@ -374,8 +340,10 @@ export class OtaStore {
       if (!this.inspectGate.isLatest(ticket)) {
         return inspected;
       }
+      const prevSource = this.preparedSource;
+      const prevPath = this.activeFotPath;
       this.inspectedPatch = inspected;
-      this.preparedFromCache = null;
+      this.preparedSource = inspected.valid ? 'local_import' : null;
       this.fotCheck = {
         valid: inspected.valid,
         fileName: inspected.fileName,
@@ -383,6 +351,12 @@ export class OtaStore {
         errorCode: null,
       };
       this.preflight = null;
+      this.resetFirmwareStepIfChanged(
+        prevSource,
+        prevPath,
+        this.preparedSource,
+        this.activeFotPath,
+      );
       this.statusNotice = {
         kind: 'fot_valid',
         fileName: inspected.fileName,
@@ -391,8 +365,14 @@ export class OtaStore {
       return inspected;
     } catch (err) {
       if (this.inspectGate.isLatest(ticket)) {
+        const prevSource = this.preparedSource;
+        const prevPath = this.activeFotPath;
         this.lastError = normalizeCommandError(err);
         this.inspectedPatch = null;
+        this.fotCheck = null;
+        this.preparedSource = null;
+        this.preflight = null;
+        this.resetFirmwareStepIfChanged(prevSource, prevPath, null, '');
       }
       return null;
     } finally {
@@ -438,11 +418,13 @@ export class OtaStore {
       });
       this.inspectGate.invalidate();
       this.preflightGate.invalidate();
+      const prevSource = this.preparedSource;
+      const prevPath = this.activeFotPath;
       this.selectedTarget = profile;
       this.baselineFotPath = baselinePath;
       this.xresSilentPack = xresSilentPack;
       this.inspectedPatch = built;
-      this.preparedFromCache = null;
+      this.preparedSource = built.valid ? 'local_build' : null;
       this.fotCheck = {
         valid: built.valid,
         fileName: built.fileName,
@@ -450,6 +432,12 @@ export class OtaStore {
         errorCode: null,
       };
       this.preflight = null;
+      this.resetFirmwareStepIfChanged(
+        prevSource,
+        prevPath,
+        this.preparedSource,
+        this.activeFotPath,
+      );
       this.statusNotice = {
         kind: 'patch_built',
         fileName: built.fileName,
@@ -527,6 +515,8 @@ export class OtaStore {
       this.preflightGate.invalidate();
       this.cacheStatusGate.invalidate();
 
+      const prevSource = this.preparedSource;
+      const prevPath = this.activeFotPath;
       this.inspectedPatch = prepared.inspect;
       this.fotCheck = {
         valid: prepared.inspect.valid,
@@ -535,7 +525,17 @@ export class OtaStore {
         errorCode: null,
       };
       this.preflight = null;
-      this.preparedFromCache = prepared.fromCache;
+      this.preparedSource = prepared.inspect.valid
+        ? prepared.fromCache
+          ? 'auto_cache'
+          : 'auto_download'
+        : null;
+      this.resetFirmwareStepIfChanged(
+        prevSource,
+        prevPath,
+        this.preparedSource,
+        this.activeFotPath,
+      );
       if (prepared.baselineVersion === OFFICIAL_BASELINE_VERSION) {
         this.baselineFotPath = prepared.baselinePath;
         this.officialCacheStatus = {
@@ -779,10 +779,13 @@ export class OtaStore {
 
   clearFot(): void {
     if (this.isOtaActive || this.isFlashing) return;
+    const prevSource = this.preparedSource;
+    const prevPath = this.activeFotPath;
     this.fotCheck = null;
     this.inspectedPatch = null;
-    this.preparedFromCache = null;
+    this.preparedSource = null;
     this.preflight = null;
+    this.resetFirmwareStepIfChanged(prevSource, prevPath, null, '');
     this.lastError = null;
     this.statusNotice = null;
   }

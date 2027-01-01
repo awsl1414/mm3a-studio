@@ -12,9 +12,10 @@ export const firmware = {
     sourceAutoTab: '自动获取',
     sourceImportTab: '导入本地 .fot',
     sourceBuildTab: '本地基线离线构建',
-    summaryNotReady: '尚未选择固件',
+    summaryNotReady: '尚未准备固件',
     summaryPreflightPending: '待运行连接预检',
-    rollbackBuildHint: '已选择官方 1.2.5 回滚，请直接选择本地官方 .fot 并校验。',
+    rollbackBuildHint:
+      '已选择官方 1.2.5 回滚，可切至「自动获取」下载官方固件，或在下方选择本地官方 .fot 校验。',
     profileMismatchTitle: '所选目标轨道与固件文件不一致',
     profileMismatchBody: (selected: string, detected: string) =>
       `当前选择的目标轨道为 ${selected}，但已校验固件为 ${detected}，请在刷写前对齐目标版本。`,
@@ -39,7 +40,7 @@ export const firmware = {
     'stock-1.2.5': {
       title: '原厂 1.2.5',
       badge: '回滚',
-      summary: '通过本地官方固件安全恢复出厂状态',
+      summary: '自动获取官方 1.2.5 固件安全恢复出厂状态（也支持本地导入）',
     },
   },
   autoFetch: {
@@ -57,6 +58,12 @@ export const firmware = {
     readyTitle: '固件已就绪',
     readyFromCache: '来自本机缓存',
     readyFromDownload: '已从官方源下载并校验',
+    sourceLabels: {
+      auto_download: '官方源下载',
+      auto_cache: '本地缓存基线',
+      local_import: '本地导入',
+      local_build: '离线构建',
+    },
     readyMeta: (fileName: string, sizeFormatted: string) =>
       `${fileName} · ${sizeFormatted} B 完整性校验通过`,
     errorTitle: '自动获取固件失败',
@@ -107,12 +114,12 @@ export const firmware = {
         failed: '请先连接蓝牙并确认稳定交流供电',
       },
       fot_gate: {
-        passed: '本地 .fot 固件校验通过',
-        failed: '固件未加载或校验未通过',
+        passed: '目标固件校验通过',
+        failed: '固件尚未就绪或校验未通过',
       },
     },
     blockingReasons: {
-      fot_not_verified: '固件未加载或校验未通过',
+      fot_not_verified: '固件尚未就绪或校验未通过',
       daemon_unavailable: '本地后台服务未连接',
       ble_not_connected: '尚未连接蓝牙升级通道',
       usb_still_connected: '请先物理拔除 USB-C 数据线',
@@ -153,9 +160,15 @@ export const firmware = {
       '音箱已切至蓝牙模式（蓝灯常亮），且未连接其他控制端',
       '已物理拔除音箱背部 USB-C 数据线（仅支持无线蓝牙升级）',
       '已接入稳定交流电源，升级全程确保不断电',
-      '已加载本地 .fot 固件并通过完整性校验',
+      '已准备好目标固件并通过完整性校验',
       '传输完成后保持供电与蓝牙连接至少 5 秒，等待音箱自动重启',
     ] as const,
+    safetyStepFirmwareBySource: {
+      auto_download: '已从官方源下载并准备好目标固件，且通过完整性校验',
+      auto_cache: '已使用本地缓存官方基线生成目标固件，并通过完整性校验',
+      local_import: '已导入本地 .fot 固件并通过完整性校验',
+      local_build: '已完成本地离线构建目标固件并通过完整性校验',
+    },
     singleBankNotice: '升级将原地覆写设备存储且不支持有线恢复，中途请勿断电或切源',
     startFlashButton: (target: string) => `开始无线升级（${target}）`,
   },
@@ -186,7 +199,7 @@ export const firmware = {
       silentSuffix: string,
     ) => `已使用本地缓存 ${baselineVersion} 就绪：${fileName}（${profile}${silentSuffix}）`,
     silentPackSuffix: ' + 静音',
-    rollbackSelected: '已切换至官方 1.2.5 回滚，请加载官方固件文件',
+    rollbackSelected: '已切换至官方 1.2.5 回滚，可自动获取官方固件或导入本地文件',
     preflightReady: '预检全部通过，可继续安全确认',
     preflightBlocked: (reason: string) => `预检未通过：${reason}`,
     otaHandshaking: (target: string) => `正在连接蓝牙升级（${target}）…`,

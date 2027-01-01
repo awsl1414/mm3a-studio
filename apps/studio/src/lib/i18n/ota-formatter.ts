@@ -1,10 +1,45 @@
 import { FOT_CONSTANTS } from '../constants';
-import type { FotPrecheckErrorCode, OtaStatusNotice } from '../stores/ota.svelte';
+import type {
+  FotPrecheckErrorCode,
+  OtaStatusNotice,
+  PreparedFirmwareSource,
+} from '../stores/ota.svelte';
 import type { FirmwareTrack } from '../types';
 import type { Messages } from './types';
 
 function isV2FirmwareTrack(track: FirmwareTrack | null | undefined): boolean {
   return track === 'V2Lite' || track === 'V2Full' || track === 'V2Debug';
+}
+
+export function formatOtaPreparedSourceLabel(
+  preparedSource: PreparedFirmwareSource | null,
+  m: Messages,
+): string | null {
+  if (!preparedSource) return null;
+  return m.firmware.autoFetch.sourceLabels[preparedSource];
+}
+
+export function formatOtaFirmwareSafetyStep(
+  preparedSource: PreparedFirmwareSource | null,
+  m: Messages,
+): string {
+  if (!preparedSource) {
+    return m.firmware.step2.safetySteps[3];
+  }
+  return m.firmware.step2.safetyStepFirmwareBySource[preparedSource];
+}
+
+export function formatOtaSafetySteps(
+  preparedSource: PreparedFirmwareSource | null,
+  m: Messages,
+): readonly [string, string, string, string, string] {
+  return [
+    m.firmware.step2.safetySteps[0],
+    m.firmware.step2.safetySteps[1],
+    m.firmware.step2.safetySteps[2],
+    formatOtaFirmwareSafetyStep(preparedSource, m),
+    m.firmware.step2.safetySteps[4],
+  ];
 }
 
 export function formatOtaCompletedBanner(
