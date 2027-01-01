@@ -512,6 +512,12 @@ export function buildGroups({ onlyGroups }) {
           cmd: 'node',
           args: ['scripts/verify_rust_architecture.mjs'],
         },
+        // 零豁免防假绿灯硬门禁（待同波次并行修复合入 dev 后全面零违规通过）
+        {
+          label: 'node scripts/verify_anti_false_green.mjs',
+          cmd: 'node',
+          args: ['scripts/verify_anti_false_green.mjs'],
+        },
         { label: 'cargo fmt --check', cmd: 'cargo', args: ['fmt', '--check'] },
         {
           label: 'cargo clippy --workspace --all-targets -- -D warnings',
@@ -576,6 +582,17 @@ export function buildGroups({ onlyGroups }) {
         label: 'node scripts/verify_rust_architecture.mjs',
         cmd: 'node',
         args: ['scripts/verify_rust_architecture.mjs'],
+      },
+      {
+        label: 'node scripts/verify_workflow_hygiene.mjs',
+        cmd: 'node',
+        args: ['scripts/verify_workflow_hygiene.mjs'],
+      },
+      // 零豁免防假绿灯硬门禁（待同波次并行修复合入 dev 后全面零违规通过）
+      {
+        label: 'node scripts/verify_anti_false_green.mjs',
+        cmd: 'node',
+        args: ['scripts/verify_anti_false_green.mjs'],
       },
       {
         label: 'agents-md-byte-budget',

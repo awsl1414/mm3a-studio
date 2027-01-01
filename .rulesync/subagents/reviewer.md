@@ -22,9 +22,12 @@ claudecode:
    - **复用与旧债清零**：无重复造轮子、无并存历史兼容壳或临时草稿入仓；
    - **DTO 单源零漂移**：`162` 个 Rust DTO ↔ `types.generated.ts`（`make check-dto` 已接入 `make verify` 串行 `after` 阶段强校验）与 `studio-contract.fixture.json` 双向一致；
    - **途中 Bug 链式排查**：修改途中发现的 Bug 必须沿上下游与同类模式排查并补回归测试，严禁局部打补丁或跳过。
-4. **状态机三表与五象限测试强制核查（硬阻断）**：
+4. **状态机三表、红灯先行、24 格接缝与反假绿灯强制核查（硬阻断）**：
    - 改动涉及多步向导、跨窗同步或异步硬件/网络写操作时，核验超过 2 步的流程是否抽离无副作用纯 TS 状态机（`*-machine.ts`），是否具备前置守卫 / 外部扰动失效 / 锁定免疫三表约束与 Q1..Q5 五象限测试；
-   - **若缺少负向禁用门禁（Q2）、TOCTOU 后端复检（Q3）、代际守卫（`epoch` / `LatestRequestGate`，Q4）或连续多轮与后端快照回推测试（Q5），直接判不通过（P0 阻断）**。
+   - **红灯先行与禁照实现补单测**：核验修 Bug 或负向门禁提交是否具备先于修复失败（Red）的回归证据，严禁靠过度 `vi.spyOn` 绕过真实评估链补假绿灯；
+   - **24 格接缝矩阵必审**：改动轨道能力、传输识别、PEQ 水合、Daemon 探测或 OTA 状态机时，必须核验 `seam-snapshot-matrix.test.ts`（`4 轨道 × 3 传输 × 2 后端`）与递归扫描的 `ipc-commands-contract.test.ts` 全绿；
+   - **反假绿灯零吞错与工作流卫生**：严禁新增 `let Ok(...) = daemon.*.await else { return self.transition_disconnected`、`let _ = .*set_always_on_top`、组件手写 `URL.createObjectURL`/`revokeObjectURL` 或 `.github/workflows/*.yml` `> 30` 有效行无单测内联块（核对 `verify_anti_false_green.mjs` 与 `verify_workflow_hygiene.mjs` 全绿且零新增豁免）；
+   - **若缺少负向禁用门禁（Q2）、TOCTOU 后端复检（Q3）、代际守卫（`epoch` / `LatestRequestGate`，Q4）、连续多轮与后端快照回推测试（Q5）、红灯先行证据或反假绿灯零吞错，直接判不通过（P0 阻断）**。
 5. **SSOT、架构、分层、i18n 与用户文案合规**：
    - `mm3a-protocol` 零 I/O；传输 Trait 对象安全；两级 Fail-Closed 身份门控；`src-tauri` 零平行状态/策略表、严格 CSP、最小 `capabilities/`；生产 Rust 零 `unsafe`/`unwrap`/`expect`/`panic!` 与字符串匹配错误分类；`.svelte` 禁直调 Tauri IPC / `.getTransport()`；生产 `dist` 零 Mock/调试残留；
    - 常量归口单一源（零跨层魔术数字）；i18n 零硬编码、`i18n.test.ts` 全键对齐零残留汉字；

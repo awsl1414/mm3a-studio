@@ -43,6 +43,10 @@ globs: ["Cargo.toml", "crates/**", "apps/**", "biome.json"]
   3. **Q3 外部扰动 TOCTOU**（断连/切源/切轨/切号/切页/休眠中途扰动时前端即时失效 + 后端 Fail-Closed 实查）；
   4. **Q4 并发与慢请求竞态**（双并发互斥、慢响应晚归经 `epoch`/`LatestRequestGate` 丢弃、资源 `try/finally` 释放）；
   5. **Q5 连续多轮与后端快照回推**（Round 1 达 `completed`/`failed` 终态后不重启应用直入 Round 2，验证终态归零且周期性后端 `StudioSnapshotDto` 回推绝不复活上一轮状态）。
+- **红灯先行（Failure-First TDD）与反假绿灯零吞错**：
+  - **红灯先行、禁止照实现补单测**：修 Bug 或新增负向门禁时，必须先写至少 1 条在未修复前真实失败（Red）的复现/门禁测试，严禁写完实现后再用过度 `vi.spyOn` 对着代码镜像补绿灯；
+  - **24 格跨层接缝矩阵**：涉及轨道能力、传输识别、PEQ 水合、Daemon 探测或 OTA 状态的改动，必须通过前端 `seam-snapshot-matrix.test.ts`（`4 轨道 × 3 传输 × 2 后端`，直驱真实 Store 零绕路）与递归扫描的 `ipc-commands-contract.test.ts`；
+  - **零吞错与工作流卫生硬门禁**：严禁在生产路径用 `let Ok(...) = daemon.*.await else { return self.transition_disconnected` 吞掉业务错误、禁在 `tray.rs`/`mascot/anchor.rs` 用 `let _ = .*set_always_on_top` 静默丢错、禁组件手写 `URL.createObjectURL`/`revokeObjectURL`、禁在 `.github/workflows/*.yml` 新增 `> 30` 有效行无单测内联脚本或回归旧版动作（由 `scripts/verify_anti_false_green.mjs` 与 `scripts/verify_workflow_hygiene.mjs` 强制拦截）。
 
 ## 5. i18n 与 SSOT 常量
 

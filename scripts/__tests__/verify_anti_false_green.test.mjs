@@ -1,0 +1,196 @@
+#!/usr/bin/env node
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { ANTI_FALSE_GREEN_RULES, runAntiFalseGreenAudit } from '../verify_anti_false_green.mjs';
+
+function withTempProject(files, fn) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'mm3a-anti-fg-'));
+  try {
+    for (const [relPath, content] of Object.entries(files)) {
+      const fullPath = path.join(dir, relPath);
+      mkdirSync(path.dirname(fullPath), { recursive: true });
+      writeFileSync(fullPath, content, 'utf8');
+    }
+    return fn(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('ANTI_FALSE_GREEN_RULES 包含全部 4 条零豁免 error 红线', () => {
+  assert.deepEqual(
+    ANTI_FALSE_GREEN_RULES.map((r) => r.id),
+    [
+      'no-swallowed-daemon-error-as-offline',
+      'no-silent-always-on-top',
+      'no-site-copy-regression',
+      'no-component-object-url-export',
+    ],
+  );
+  for (const rule of ANTI_FALSE_GREEN_RULES) {
+    assert.equal(rule.severity, 'error');
+  }
+});
+
+test('no-swallowed-daemon-error-as-offline: 精准拦截 snapshot.rs 吞错假离线，放行显式错误分支与注释/测试', () => {
+  withTempProject(
+    {
+      'apps/studio/src-tauri/src/services/device/snapshot.rs': `
+pub async fn bad(&self, daemon: &Client) -> Snapshot {
+    let Ok((_rev, track, caps)) = daemon.probe().await else {
+        return self.transition_disconnected_if_needed();
+    };
+    self.build(track, caps)
+}
+`,
+    },
+    (rootDir) => {
+      const res = runAntiFalseGreenAudit({ rootDir });
+      assert.equal(res.ok, false);
+      assert.equal(res.violations.length, 1);
+      assert.equal(res.violations[0].ruleId, 'no-swallowed-daemon-error-as-offline');
+    },
+  );
+
+  withTempProject(
+    {
+      'apps/studio/src-tauri/src/services/device/snapshot.rs': `
+pub async fn good(&self, daemon: &Client) -> Snapshot {
+    // let Ok((_rev, track, caps)) = daemon.probe().await else { return self.transition_disconnected_if_needed(); };
+    match daemon.probe().await {
+        Ok((_rev, track, caps)) => self.build(track, caps),
+        Err(err) if err.is_ota_in_progress() => self.keep_online_locked(),
+        Err(_) => self.transition_disconnected_if_needed(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    async fn ignored() {
+        let Ok((_rev, track, caps)) = daemon.probe().await else {
+            return self.transition_disconnected_if_needed();
+        };
+    }
+}
+`,
+    },
+    (rootDir) => {
+      const res = runAntiFalseGreenAudit({ rootDir });
+      assert.equal(res.ok, true);
+    },
+  );
+});
+
+test('no-silent-always-on-top: 拦截 tray.rs 与 mascot/anchor.rs 静默吞错，放行显式日志处理', () => {
+  withTempProject(
+    {
+      'apps/studio/src-tauri/src/tray.rs': `
+fn apply(window: &WebviewWindow, pinned: bool) {
+    let _ = window.set_always_on_top(pinned);
+}
+`,
+      'apps/studio/src-tauri/src/mascot/anchor.rs': `
+fn raise(win: &WebviewWindow) {
+    let _ = win.set_always_on_top(false);
+    let _ = win.set_always_on_top(true);
+}
+`,
+    },
+    (rootDir) => {
+      const res = runAntiFalseGreenAudit({ rootDir });
+      assert.equal(res.ok, false);
+      assert.equal(res.violations.length, 3);
+      assert.ok(res.violations.every((v) => v.ruleId === 'no-silent-always-on-top'));
+    },
+  );
+
+  withTempProject(
+    {
+      'apps/studio/src-tauri/src/tray.rs': `
+fn apply(window: &WebviewWindow, pinned: bool) {
+    // let _ = window.set_always_on_top(pinned);
+    if let Err(err) = window.set_always_on_top(pinned) {
+        tracing::warn!(%err, pinned, "set_always_on_top failed");
+    }
+}
+`,
+      'apps/studio/src-tauri/src/mascot/anchor.rs': `
+fn raise(win: &WebviewWindow) {
+    if let Err(err) = win.set_always_on_top(true) {
+        tracing::warn!(%err, "mascot always_on_top failed");
+    }
+}
+`,
+    },
+    (rootDir) => {
+      const res = runAntiFalseGreenAudit({ rootDir });
+      assert.equal(res.ok, true);
+    },
+  );
+});
+
+test('no-site-copy-regression: 拦截 变砖/anti-brick/！/Wxx/PRP-xx，排除逻辑 ! 与注释及 URL', () => {
+  withTempProject(
+    {
+      'apps/site/index.html': `
+<!-- 内部注释 W114 变砖 PRP-100 ！ 不应报警 -->
+<p>离线防变砖验证！</p>
+<p>详情参考 W115 与 PRP-100</p>
+`,
+      'apps/site/compare.html': `<p>anti-brick protection</p>`,
+      'apps/site/src/lib/ok.ts': `
+// 注释里的 变砖 anti-brick W99 PRP-12 ！ 不应报警
+export function check(ready: boolean, url = 'https://example.com/a') {
+  if (!ready) return url;
+  return '安全可靠的无线升级流程';
+}
+`,
+      'apps/site/src/lib/ok.test.ts': `export const sample = '变砖 W123 ！';`,
+    },
+    (rootDir) => {
+      const res = runAntiFalseGreenAudit({ rootDir });
+      assert.equal(res.ok, false);
+      assert.ok(res.violations.every((v) => v.ruleId === 'no-site-copy-regression'));
+      assert.equal(res.violations.length, 5);
+      assert.ok(res.violations.some((v) => v.message.includes('变砖')));
+      assert.ok(res.violations.some((v) => v.message.includes('anti-brick')));
+      assert.ok(res.violations.some((v) => v.message.includes('！')));
+      assert.ok(res.violations.some((v) => v.message.includes('W<n>')));
+      assert.ok(res.violations.some((v) => v.message.includes('PRP-<n>')));
+    },
+  );
+});
+
+test('no-component-object-url-export: 拦截 .svelte 组件内手写 URL.createObjectURL/revokeObjectURL，放行注释与统一导出', () => {
+  withTempProject(
+    {
+      'apps/studio/src/components/ai/BadModal.svelte': `
+<script lang="ts">
+  function exportJson(blob: Blob) {
+    const url = URL.createObjectURL(blob);
+    URL.revokeObjectURL(url);
+  }
+</script>
+`,
+      'apps/studio/src/components/ai/GoodModal.svelte': `
+<script lang="ts">
+  // 禁止 URL.createObjectURL(blob)
+  import { downloadTextFile } from '../../lib/utils/download';
+  function exportJson(text: string) {
+    return downloadTextFile('profiles.json', text);
+  }
+</script>
+`,
+    },
+    (rootDir) => {
+      const res = runAntiFalseGreenAudit({ rootDir });
+      assert.equal(res.ok, false);
+      assert.equal(res.violations.length, 2);
+      assert.ok(res.violations.every((v) => v.ruleId === 'no-component-object-url-export'));
+      assert.ok(res.violations.every((v) => v.file.endsWith('BadModal.svelte')));
+    },
+  );
+});

@@ -1,9 +1,60 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { extname, join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-const COMMANDS_RS_PATH = resolve(import.meta.dirname, '../../../src-tauri/src/commands.rs');
-const TRANSPORT_TS_PATH = resolve(import.meta.dirname, '../transport.ts');
+const SRC_TAURI_DIR = resolve(import.meta.dirname, '../../../src-tauri/src');
+const COMMANDS_RS_PATH = join(SRC_TAURI_DIR, 'commands.rs');
+const COMMANDS_DIR_PATH = join(SRC_TAURI_DIR, 'commands');
+const LIB_DIR_PATH = resolve(import.meta.dirname, '..');
+const TRANSPORT_TS_PATH = join(LIB_DIR_PATH, 'transport.ts');
+const TRANSPORT_DIR_PATH = join(LIB_DIR_PATH, 'transport');
+
+function collectFilesRecursive(dir: string, extension: string): string[] {
+  if (!existsSync(dir) || !statSync(dir).isDirectory()) return [];
+  const results: string[] = [];
+  const stack = [dir];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (!current) continue;
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      const fullPath = join(current, entry.name);
+      if (entry.isDirectory()) {
+        stack.push(fullPath);
+      } else if (entry.isFile() && extname(entry.name) === extension) {
+        results.push(fullPath);
+      }
+    }
+  }
+  return results.sort();
+}
+
+function collectRustCommandSources(): string[] {
+  const files: string[] = [];
+  if (existsSync(COMMANDS_RS_PATH)) files.push(COMMANDS_RS_PATH);
+  files.push(...collectFilesRecursive(COMMANDS_DIR_PATH, '.rs'));
+  return files;
+}
+
+function collectTransportSources(): string[] {
+  const files: string[] = [];
+  if (existsSync(TRANSPORT_TS_PATH)) files.push(TRANSPORT_TS_PATH);
+  if (existsSync(LIB_DIR_PATH) && statSync(LIB_DIR_PATH).isDirectory()) {
+    for (const entry of readdirSync(LIB_DIR_PATH, { withFileTypes: true })) {
+      if (
+        entry.isFile() &&
+        entry.name.startsWith('transport-') &&
+        entry.name.endsWith('.ts') &&
+        !entry.name.endsWith('.test.ts')
+      ) {
+        files.push(join(LIB_DIR_PATH, entry.name));
+      }
+    }
+  }
+  files.push(
+    ...collectFilesRecursive(TRANSPORT_DIR_PATH, '.ts').filter((p) => !p.endsWith('.test.ts')),
+  );
+  return [...new Set(files)].sort();
+}
 
 interface RustCommandParam {
   rustName: string;
@@ -182,34 +233,40 @@ function extractObjectLiteralKeys(objectSource: string): string[] {
   return keys;
 }
 
-function parseFrontendInvokes(source: string): FrontendInvokeCall[] {
+function parseFrontendInvokes(source: string, requireClassAnchor = false): FrontendInvokeCall[] {
   const classIdx = source.indexOf('export class TauriStudioTransport');
-  if (classIdx < 0) {
+  if (classIdx < 0 && requireClassAnchor) {
     throw new Error('Could not locate TauriStudioTransport in transport.ts');
   }
-  const classBody = source.slice(classIdx);
+  const scanBody = classIdx >= 0 ? source.slice(classIdx) : source;
   const calls: FrontendInvokeCall[] = [];
   const marker = 'invokeChecked<';
   let searchFrom = 0;
 
   while (true) {
-    const startIdx = classBody.indexOf(marker, searchFrom);
+    const startIdx = scanBody.indexOf(marker, searchFrom);
     if (startIdx < 0) break;
 
+    const prevSlice = scanBody.slice(Math.max(0, startIdx - 16), startIdx);
+    if (/\bfunction\s+$/.test(prevSlice)) {
+      searchFrom = startIdx + marker.length;
+      continue;
+    }
+
     const typeOpenIdx = startIdx + marker.length - 1;
-    const typeCloseIdx = findMatchingDelimiter(classBody, typeOpenIdx, '<', '>');
+    const typeCloseIdx = findMatchingDelimiter(scanBody, typeOpenIdx, '<', '>');
     if (typeCloseIdx < 0) break;
-    const typeArg = classBody
+    const typeArg = scanBody
       .slice(typeOpenIdx + 1, typeCloseIdx)
       .replace(/\s+/g, ' ')
       .trim();
 
-    const callOpenIdx = classBody.indexOf('(', typeCloseIdx + 1);
+    const callOpenIdx = scanBody.indexOf('(', typeCloseIdx + 1);
     if (callOpenIdx < 0) break;
-    const callCloseIdx = findMatchingDelimiter(classBody, callOpenIdx, '(', ')');
+    const callCloseIdx = findMatchingDelimiter(scanBody, callOpenIdx, '(', ')');
     if (callCloseIdx < 0) break;
 
-    const rawArgs = classBody.slice(callOpenIdx + 1, callCloseIdx).trim();
+    const rawArgs = scanBody.slice(callOpenIdx + 1, callCloseIdx).trim();
     const argParts = splitTopLevelCommas(rawArgs);
     const cmdMatch = /^['"]([a-zA-Z0-9_]+)['"]$/.exec(argParts[0] ?? '');
     if (cmdMatch) {
@@ -231,9 +288,48 @@ function parseFrontendInvokes(source: string): FrontendInvokeCall[] {
   return calls;
 }
 
-describe('Rust commands.rs ↔ TypeScript TauriStudioTransport IPC 双向静态契约', () => {
-  const rustCommands = parseRustCommands(readFileSync(COMMANDS_RS_PATH, 'utf8'));
-  const frontendCalls = parseFrontendInvokes(readFileSync(TRANSPORT_TS_PATH, 'utf8'));
+function loadAllRustCommands(files: string[]): Map<string, RustCommandDef> {
+  const merged = new Map<string, RustCommandDef>();
+  for (const file of files) {
+    const parsed = parseRustCommands(readFileSync(file, 'utf8'));
+    for (const [name, def] of parsed) {
+      if (merged.has(name)) {
+        throw new Error(`Duplicate #[tauri::command] "${name}" detected in ${file}`);
+      }
+      merged.set(name, def);
+    }
+  }
+  return merged;
+}
+
+function loadAllFrontendInvokes(files: string[]): FrontendInvokeCall[] {
+  const allCalls: FrontendInvokeCall[] = [];
+  let sawClass = false;
+  for (const file of files) {
+    const source = readFileSync(file, 'utf8');
+    if (source.includes('export class TauriStudioTransport')) {
+      sawClass = true;
+    }
+    allCalls.push(...parseFrontendInvokes(source, false));
+  }
+  if (!sawClass) {
+    throw new Error('Could not locate TauriStudioTransport across transport*.ts files');
+  }
+  return allCalls;
+}
+
+describe('Rust commands.rs + commands/**/*.rs ↔ TypeScript transport*.ts IPC 双向静态契约', () => {
+  const rustFiles = collectRustCommandSources();
+  const transportFiles = collectTransportSources();
+  const rustCommands = loadAllRustCommands(rustFiles);
+  const frontendCalls = loadAllFrontendInvokes(transportFiles);
+
+  it('递归扫描同时覆盖 commands.rs / commands/**/*.rs 与 transport.ts / transport*.ts', () => {
+    expect(rustFiles).toContain(COMMANDS_RS_PATH);
+    expect(rustFiles.length).toBeGreaterThanOrEqual(2);
+    expect(transportFiles).toContain(TRANSPORT_TS_PATH);
+    expect(transportFiles.length).toBeGreaterThanOrEqual(2);
+  });
 
   it('成功解析全部 Rust #[tauri::command] 与前端 TauriStudioTransport 调用且无遗漏', () => {
     expect(rustCommands.size).toBeGreaterThanOrEqual(55);
