@@ -43,7 +43,7 @@ const DEFAULT_SERVICE_FILE = path.join(
   'mm3a-daemon.service',
 );
 const DEFAULT_LICENSE_FILE = path.join(DEFAULT_REPO_ROOT, 'LICENSE');
-const DEFAULT_PACKAGER = 'mm3a-studio CI <https://github.com/awsl1414/mm3a-studio>';
+const DEFAULT_PACKAGER = 'logan_reed <liulingzhang.work@icloud.com>';
 
 const SUPPORTED_ARCHES = new Set(['x86_64', 'aarch64']);
 const SEMVER_RE = /^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
