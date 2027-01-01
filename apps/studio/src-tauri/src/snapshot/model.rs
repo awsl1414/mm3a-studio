@@ -711,6 +711,7 @@ impl StudioOtaGuard {
         }
     }
 
+    #[cfg(desktop)]
     pub(crate) fn disarm(&mut self) {
         self.rollback_on_drop = false;
     }

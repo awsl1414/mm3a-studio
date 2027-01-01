@@ -223,6 +223,8 @@ impl Mm3aController {
         st.hid = Some(hid);
         st.multipoint_labs_enabled = false;
         st.ldac_enabled = None;
+        st.hid_vu_v21_support
+            .store(session::HID_VU_V21_UNKNOWN, Ordering::Release);
         self.sync_transport_mirrors_locked(&st);
         self.reset_capabilities_conservative();
     }
@@ -230,6 +232,8 @@ impl Mm3aController {
     pub async fn detach_hid(&self) {
         let mut st = self.session.state.lock().await;
         st.hid = None;
+        st.hid_vu_v21_support
+            .store(session::HID_VU_V21_UNKNOWN, Ordering::Release);
         self.sync_transport_mirrors_locked(&st);
         if st.ble.is_none() {
             self.reset_capabilities_conservative();
@@ -379,6 +383,8 @@ impl Mm3aController {
         st: &session::SessionState,
     ) -> Result<DeviceCapabilities, CoreError> {
         let outcome = if let Some(hid) = st.hid.as_deref() {
+            st.hid_vu_v21_support
+                .store(session::HID_VU_V21_UNKNOWN, Ordering::Release);
             probe::probe_via_usb(hid, self.timing).await?
         } else if let Some(ble) = st.ble.as_deref() {
             probe::probe_via_ble(ble, self.timing).await?

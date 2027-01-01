@@ -1,7 +1,7 @@
 //! 单拥有者异步串行会话调度、代际围栏核验、Fail-Closed 身份门控与完整时序配置。
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mm3a_protocol::constants::{
@@ -27,6 +27,8 @@ pub const DEFAULT_BLE_I2C_REINIT_TIMEOUT_MS: u64 = 2_500;
 pub const DEFAULT_QUERY_GAP_MS: u64 = 50;
 /// 多段 `PEQ` 相邻频段写入默认间隔（ms）。
 pub const DEFAULT_PEQ_BAND_DELAY_MS: u64 = 25;
+/// 初始化多段 `PEQ` 回读（`HID 0x09`）相邻频段间的协作让步间隔（ms），避免打爆单核 RV32 音频主循环。
+pub const DEFAULT_PEQ_READ_GAP_MS: u64 = 6;
 /// 切换 `EQ_ACTIVE` 预设后默认稳定等待时长（ms）。
 pub const DEFAULT_EQ_PRESET_SETTLE_MS: u64 = 150;
 /// 连续 BLE `GAIA F23` 输入源切换间的默认最小硬件稳定冷却间隔（ms），匹配真实固件 `cm_sync + mp3_res_play + 1845 I2C` 窗口。
@@ -170,6 +172,8 @@ pub struct ControllerTiming {
     pub query_gap_ms: u64,
     /// 多段 `PEQ` 相邻频段写入间隔（默认 `25 ms`）。
     pub peq_band_delay_ms: u64,
+    /// 初始化多段 `PEQ` 回读相邻频段协作让步间隔（默认 `6 ms`，离线单测为 `0 ms`）。
+    pub peq_read_gap_ms: u64,
     /// 切换 `EQ_ACTIVE` 预设后稳定等待时长（默认 `150 ms`）。
     pub eq_preset_settle_ms: u64,
     /// 连续 BLE `GAIA F23` 输入源切换间的最小硬件冷却间隔（默认 `900 ms`）。
@@ -190,6 +194,7 @@ impl Default for ControllerTiming {
             ble_i2c_reinit_timeout_ms: DEFAULT_BLE_I2C_REINIT_TIMEOUT_MS,
             query_gap_ms: DEFAULT_QUERY_GAP_MS,
             peq_band_delay_ms: DEFAULT_PEQ_BAND_DELAY_MS,
+            peq_read_gap_ms: DEFAULT_PEQ_READ_GAP_MS,
             eq_preset_settle_ms: DEFAULT_EQ_PRESET_SETTLE_MS,
             input_switch_settle_ms: DEFAULT_INPUT_SWITCH_SETTLE_MS,
             flash_commit_settle_ms: DEFAULT_FLASH_COMMIT_SETTLE_MS,
@@ -208,6 +213,7 @@ impl ControllerTiming {
             ble_i2c_reinit_timeout_ms: TEST_HID_READ_TIMEOUT_MS,
             query_gap_ms: 0,
             peq_band_delay_ms: 0,
+            peq_read_gap_ms: 0,
             eq_preset_settle_ms: 0,
             input_switch_settle_ms: 0,
             flash_commit_settle_ms: 0,
@@ -216,6 +222,11 @@ impl ControllerTiming {
         }
     }
 }
+
+/// 会话级 `v2.1 HID 0x3B`（VU 遥测）探测缓存状态。
+pub(crate) const HID_VU_V21_UNKNOWN: u8 = 0;
+pub(crate) const HID_VU_V21_SUPPORTED: u8 = 1;
+pub(crate) const HID_VU_V21_UNSUPPORTED: u8 = 2;
 
 /// 由单拥有者异步互斥锁保护的动态传输句柄、限频与互斥护栏状态。
 pub(crate) struct SessionState {
@@ -228,6 +239,8 @@ pub(crate) struct SessionState {
     pub usb_keepalive_ram_armed: bool,
     pub multipoint_labs_enabled: bool,
     pub ldac_enabled: Option<bool>,
+    /// 本次 USB HID 会话内对 `v2.1 HID 0x3B` 的探测缓存（`UNKNOWN`/`SUPPORTED`/`UNSUPPORTED`）。
+    pub hid_vu_v21_support: AtomicU8,
 }
 
 /// 代际绑定句柄，用于在休眠或热插拔后拦截旧代际在途请求。
@@ -255,6 +268,7 @@ impl SessionManager {
                 usb_keepalive_ram_armed: false,
                 multipoint_labs_enabled: false,
                 ldac_enabled: None,
+                hid_vu_v21_support: AtomicU8::new(HID_VU_V21_UNKNOWN),
             }),
             fence,
             bound_generation: AtomicU64::new(initial_gen),

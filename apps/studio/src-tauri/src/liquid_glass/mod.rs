@@ -38,12 +38,13 @@ pub use apply::{
 };
 #[cfg(any(not(target_os = "macos"), test))]
 pub use params::BACKEND_WEB_LIQUID_GLASS;
+#[cfg(target_os = "macos")]
+pub use params::is_glass_eligible_window;
 pub use params::normalize_apply_request;
 #[cfg(any(target_os = "macos", test))]
 pub use params::{
     BACKEND_MACOS_NS_GLASS, BACKEND_MACOS_VISUAL_EFFECT_FALLBACK, ResolvedGlassStyle,
-    ResolvedWindowGlassParams, is_glass_eligible_window,
-    resolve_window_glass_params_with_system_scheme,
+    ResolvedWindowGlassParams, resolve_window_glass_params_with_system_scheme,
 };
 #[cfg(test)]
 pub use params::{DEFAULT_POPOVER_CORNER_RADIUS_PX, resolve_window_tauri_theme};

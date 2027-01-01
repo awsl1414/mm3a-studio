@@ -1,5 +1,7 @@
 //! 设备原子快照、只读降级快照、立体声 VU 遥测与 BLE 轻探活查询。
 
+use std::sync::atomic::Ordering;
+
 use mm3a_protocol::constants::{HID_SNAPSHOT_PAGE_STATUS, HID_SNAPSHOT_PAGE_VU};
 use mm3a_protocol::{
     DeviceCapabilities, DeviceSnapshot, EqPreset, FirmwareTrack, HidCommand, InputSource,
@@ -10,7 +12,8 @@ use mm3a_transport::TransportError;
 use crate::error::CoreError;
 use crate::probe::ble_mandatory_read_timeout_ms;
 use crate::session::{
-    ControllerTiming, SessionState, ble_gaia_exchange_locked, hid_exchange_locked,
+    ControllerTiming, HID_VU_V21_SUPPORTED, HID_VU_V21_UNSUPPORTED, SessionState,
+    ble_gaia_exchange_locked, hid_exchange_locked,
 };
 
 /// 单包轻探活：在连续 BLE 超时后校验底层 GATT 链路与固件主循环是否仍能响应。
@@ -287,19 +290,35 @@ pub(crate) async fn read_vu_telemetry_locked(
         });
     }
     if let Some(hid) = state.hid.as_deref() {
+        let cached = state.hid_vu_v21_support.load(Ordering::Acquire);
+        let mut timed_out_unconfirmed = false;
+
         // 优先查询 v2.1 HID 0x3B（只读遥测，严禁用活跃流 bt_codec 或 bt_link_count 污染配置态开关）。
-        let v21_req = hid::encode_vu_telemetry_v21_read()?;
-        if let Some(v21_rsp) =
-            hid_exchange_locked(hid, &v21_req, timing.hid_read_timeout_ms).await?
-        {
-            match hid::decode_vu_telemetry_v21_response(&v21_rsp) {
-                Ok(vu) => return Ok(vu),
-                Err(ProtocolError::HidResponseMismatch {
-                    expected_cmd,
-                    actual_cmd,
-                    ..
-                }) if expected_cmd == actual_cmd => {}
-                Err(err) => return Err(CoreError::Protocol(err)),
+        // 一旦在当前会话内确认设备不支持 0x3B，后续轮询直接走 0x26 page=1，消除重复 250 ms 超时损耗。
+        if cached != HID_VU_V21_UNSUPPORTED {
+            let v21_req = hid::encode_vu_telemetry_v21_read()?;
+            match hid_exchange_locked(hid, &v21_req, timing.hid_read_timeout_ms).await? {
+                Some(v21_rsp) => match hid::decode_vu_telemetry_v21_response(&v21_rsp) {
+                    Ok(vu) => {
+                        state
+                            .hid_vu_v21_support
+                            .store(HID_VU_V21_SUPPORTED, Ordering::Release);
+                        return Ok(vu);
+                    }
+                    Err(ProtocolError::HidResponseMismatch {
+                        expected_cmd,
+                        actual_cmd,
+                        ..
+                    }) if expected_cmd == actual_cmd => {
+                        state
+                            .hid_vu_v21_support
+                            .store(HID_VU_V21_UNSUPPORTED, Ordering::Release);
+                    }
+                    Err(err) => return Err(CoreError::Protocol(err)),
+                },
+                None => {
+                    timed_out_unconfirmed = cached != HID_VU_V21_SUPPORTED;
+                }
             }
         }
 
@@ -310,7 +329,14 @@ pub(crate) async fn read_vu_telemetry_locked(
             .ok_or(CoreError::Transport(TransportError::Timeout {
                 timeout_ms: timing.hid_read_timeout_ms,
             }))?;
-        return Ok(hid::decode_vu_telemetry_response(&rsp)?);
+        let vu = hid::decode_vu_telemetry_response(&rsp)?;
+        if timed_out_unconfirmed {
+            // 首次探测 0x3B 超时但 0x26 page=1 正常应答，说明设备为 v2.0 固件，缓存避免后续反复超时。
+            state
+                .hid_vu_v21_support
+                .store(HID_VU_V21_UNSUPPORTED, Ordering::Release);
+        }
+        return Ok(vu);
     }
 
     let ble = state

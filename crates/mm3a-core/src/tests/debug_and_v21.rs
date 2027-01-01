@@ -499,3 +499,188 @@ async fn hid_debug_only_error_message_specifies_usb_without_self_contradiction()
         "不得出现自相矛盾的轨道提示，实际：{msg}"
     );
 }
+
+#[derive(Clone, Copy)]
+enum Vu3BTestMode {
+    Supported,
+    Timeout,
+    ShortMismatch,
+}
+
+struct Vu3BControlHid {
+    inner: InMemoryMockTransport,
+    mode: Mutex<Vu3BTestMode>,
+    arm_drop_next_3b: std::sync::atomic::AtomicBool,
+    drop_next_3b: std::sync::atomic::AtomicBool,
+    vu3b_tx_count: std::sync::atomic::AtomicUsize,
+    vu26_tx_count: std::sync::atomic::AtomicUsize,
+    inject_short_rsp: std::sync::atomic::AtomicBool,
+}
+
+impl Vu3BControlHid {
+    fn new(mode: Vu3BTestMode) -> Self {
+        Self {
+            inner: InMemoryMockTransport::new(FirmwareTrack::V2Full),
+            mode: Mutex::new(mode),
+            arm_drop_next_3b: std::sync::atomic::AtomicBool::new(false),
+            drop_next_3b: std::sync::atomic::AtomicBool::new(false),
+            vu3b_tx_count: std::sync::atomic::AtomicUsize::new(0),
+            vu26_tx_count: std::sync::atomic::AtomicUsize::new(0),
+            inject_short_rsp: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+}
+
+impl mm3a_transport::HidTransport for Vu3BControlHid {
+    fn write_report<'a>(
+        &'a self,
+        frame: &'a [u8; mm3a_protocol::constants::HID_REPORT_LEN],
+    ) -> mm3a_transport::BoxFuture<'a, Result<(), mm3a_transport::TransportError>> {
+        use std::sync::atomic::Ordering;
+
+        use mm3a_protocol::HidCommand;
+        use mm3a_protocol::constants::{HID_OP_READ, HID_REPORT_ID, HID_SNAPSHOT_PAGE_VU};
+
+        if frame[0] == HID_REPORT_ID
+            && frame[1] == HID_OP_READ
+            && frame[2] == HidCommand::VuTelemetry.as_u8()
+        {
+            self.vu3b_tx_count.fetch_add(1, Ordering::AcqRel);
+            let mode = *self.mode.lock().unwrap();
+            match mode {
+                Vu3BTestMode::Timeout => {
+                    self.drop_next_3b.store(true, Ordering::Release);
+                    return Box::pin(async { Ok(()) });
+                }
+                Vu3BTestMode::ShortMismatch => {
+                    self.inject_short_rsp.store(true, Ordering::Release);
+                    return Box::pin(async { Ok(()) });
+                }
+                Vu3BTestMode::Supported => {
+                    if self.arm_drop_next_3b.swap(false, Ordering::AcqRel) {
+                        self.drop_next_3b.store(true, Ordering::Release);
+                        return Box::pin(async { Ok(()) });
+                    }
+                }
+            }
+        } else if frame[0] == HID_REPORT_ID
+            && frame[1] == HID_OP_READ
+            && frame[2] == HidCommand::StatusSnapshot.as_u8()
+            && frame[3] >= 1
+            && frame[4] == HID_SNAPSHOT_PAGE_VU
+        {
+            self.vu26_tx_count.fetch_add(1, Ordering::AcqRel);
+        }
+        self.inner.write_report(frame)
+    }
+
+    fn read_report(
+        &self,
+        timeout_ms: u64,
+    ) -> mm3a_transport::BoxFuture<
+        '_,
+        Result<
+            Option<[u8; mm3a_protocol::constants::HID_REPORT_LEN]>,
+            mm3a_transport::TransportError,
+        >,
+    > {
+        use std::sync::atomic::Ordering;
+
+        use mm3a_protocol::HidCommand;
+        use mm3a_protocol::constants::{HID_OP_READ, HID_REPORT_ID, HID_REPORT_LEN};
+
+        if self.inject_short_rsp.swap(false, Ordering::AcqRel) {
+            let mut rsp = [0_u8; HID_REPORT_LEN];
+            rsp[0] = HID_REPORT_ID;
+            rsp[1] = HID_OP_READ;
+            rsp[2] = HidCommand::VuTelemetry.as_u8();
+            rsp[3] = 2;
+            return Box::pin(async move { Ok(Some(rsp)) });
+        }
+        if self.drop_next_3b.swap(false, Ordering::AcqRel) {
+            return Box::pin(async { Ok(None) });
+        }
+        self.inner.read_report(timeout_ms)
+    }
+
+    fn identity(&self) -> Option<&mm3a_transport::PhysicalDeviceIdentity> {
+        mm3a_transport::HidTransport::identity(&self.inner)
+    }
+}
+
+#[tokio::test]
+async fn read_vu_telemetry_caches_v20_missing_0x3b_and_resets_on_reattach() {
+    use std::sync::atomic::Ordering;
+
+    // 1. Stock125 与 V2Lite 在入口直接按能力轨道拒绝，绝不发 0x3B 或 0x26。
+    for track in [FirmwareTrack::Stock125, FirmwareTrack::V2Lite] {
+        let mock = Arc::new(InMemoryMockTransport::new(track));
+        let ctrl = Mm3aController::with_timing(
+            Some(mock.clone()),
+            None,
+            ControllerTiming::fast_for_tests(),
+        );
+        ctrl.probe_capabilities().await.unwrap();
+        let before = mock.hid_tx_log().len();
+        assert!(matches!(
+            ctrl.read_vu_telemetry().await,
+            Err(CoreError::UnsupportedByFirmwareTrack { .. })
+        ));
+        assert_eq!(mock.hid_tx_log().len(), before);
+    }
+
+    // 2. v2.0（0x3B 超时、0x26 page=1 正常）：首次探测 0x3B 后缓存为不支持，后续零额外 0x3B 帧。
+    let v20 = Arc::new(Vu3BControlHid::new(Vu3BTestMode::Timeout));
+    let ctrl =
+        Mm3aController::with_timing(Some(v20.clone()), None, ControllerTiming::fast_for_tests());
+    ctrl.probe_capabilities().await.unwrap();
+    v20.vu26_tx_count.store(0, Ordering::Release);
+
+    let _ = ctrl.read_vu_telemetry().await.unwrap();
+    assert_eq!(v20.vu3b_tx_count.load(Ordering::Acquire), 1);
+    assert_eq!(v20.vu26_tx_count.load(Ordering::Acquire), 1);
+
+    let _ = ctrl.read_vu_telemetry().await.unwrap();
+    let _ = ctrl.read_vu_telemetry().await.unwrap();
+    assert_eq!(
+        v20.vu3b_tx_count.load(Ordering::Acquire),
+        1,
+        "缓存后不得再次发送 HID 0x3B 触发 250 ms 超时"
+    );
+    assert_eq!(v20.vu26_tx_count.load(Ordering::Acquire), 3);
+
+    // 3. 热插拔重挂 USB HID 后必须清空缓存并重新探测。
+    ctrl.attach_hid(v20.clone()).await;
+    ctrl.probe_capabilities().await.unwrap();
+    v20.vu26_tx_count.store(0, Ordering::Release);
+    let _ = ctrl.read_vu_telemetry().await.unwrap();
+    assert_eq!(v20.vu3b_tx_count.load(Ordering::Acquire), 2);
+    assert_eq!(v20.vu26_tx_count.load(Ordering::Acquire), 1);
+
+    // 4. v2.0 短错包回应（expected_cmd == actual_cmd）同样立即缓存为不支持。
+    let v20_short = Arc::new(Vu3BControlHid::new(Vu3BTestMode::ShortMismatch));
+    ctrl.attach_hid(v20_short.clone()).await;
+    ctrl.probe_capabilities().await.unwrap();
+    let _ = ctrl.read_vu_telemetry().await.unwrap();
+    let _ = ctrl.read_vu_telemetry().await.unwrap();
+    assert_eq!(v20_short.vu3b_tx_count.load(Ordering::Acquire), 1);
+
+    // 5. v2.1 已确认支持后，偶发单次 0x3B 超时仅本次回退 0x26 page=1，不永久禁用 0x3B。
+    let v21 = Arc::new(Vu3BControlHid::new(Vu3BTestMode::Supported));
+    ctrl.attach_hid(v21.clone()).await;
+    ctrl.probe_capabilities().await.unwrap();
+    v21.vu26_tx_count.store(0, Ordering::Release);
+
+    let _ = ctrl.read_vu_telemetry().await.unwrap();
+    assert_eq!(v21.vu3b_tx_count.load(Ordering::Acquire), 1);
+    assert_eq!(v21.vu26_tx_count.load(Ordering::Acquire), 0);
+
+    v21.arm_drop_next_3b.store(true, Ordering::Release);
+    let _ = ctrl.read_vu_telemetry().await.unwrap();
+    assert_eq!(v21.vu3b_tx_count.load(Ordering::Acquire), 2);
+    assert_eq!(v21.vu26_tx_count.load(Ordering::Acquire), 1);
+
+    let _ = ctrl.read_vu_telemetry().await.unwrap();
+    assert_eq!(v21.vu3b_tx_count.load(Ordering::Acquire), 3);
+    assert_eq!(v21.vu26_tx_count.load(Ordering::Acquire), 1);
+}

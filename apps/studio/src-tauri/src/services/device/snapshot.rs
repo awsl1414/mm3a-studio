@@ -5,7 +5,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use mm3a_core::{CoreError, Mm3aController};
 #[cfg(all(desktop, not(test)))]
-use mm3a_daemon::{NativeDiscoverySource, refresh_native_transports};
+use mm3a_daemon::NativeDiscoverySource;
+#[cfg(all(desktop, not(test)))]
+use mm3a_daemon::discovery::refresh_native_transports_with_settle;
 use mm3a_protocol::{
     DeviceCapabilities, DeviceSnapshot, FirmwareTrack, PeqBand, StereoVuTelemetry,
 };
@@ -30,6 +32,14 @@ impl Drop for BleScanFlagGuard<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct ControllerRefreshOptions {
+    allow_native_discovery: bool,
+    allow_ble_scan: bool,
+    respect_input_switch_quiet: bool,
+    bypass_usb_settle: bool,
+}
+
 impl StudioState {
     /// 异步刷新真实后端状态（优先运行中的 `mm3a-daemon`，不可达时自动回退进程内 `Mm3aController`；失败保持 Fail-Closed 离线态）。
     #[cfg(test)]
@@ -41,6 +51,7 @@ impl StudioState {
         &self,
         ctrl: &Arc<Mm3aController>,
         allow_ble_scan: bool,
+        bypass_usb_settle: bool,
     ) {
         if self.is_ota_active() {
             return;
@@ -69,11 +80,17 @@ impl StudioState {
             #[cfg(all(desktop, not(test)))]
             {
                 let source = NativeDiscoverySource::default();
-                let _ = refresh_native_transports(ctrl, &source, allow_ble_scan).await;
+                let _ = refresh_native_transports_with_settle(
+                    ctrl,
+                    &source,
+                    allow_ble_scan,
+                    bypass_usb_settle,
+                )
+                .await;
             }
             #[cfg(not(all(desktop, not(test))))]
             {
-                let _ = (ctrl, allow_ble_scan);
+                let _ = (ctrl, allow_ble_scan, bypass_usb_settle);
             }
         }
     }
@@ -169,14 +186,12 @@ impl StudioState {
     async fn refresh_from_controller(
         &self,
         ctrl: &Arc<Mm3aController>,
-        allow_native_discovery: bool,
-        allow_ble_scan: bool,
-        respect_input_switch_quiet: bool,
+        opts: ControllerRefreshOptions,
     ) -> Result<StudioSnapshotDto, CommandError> {
         // 用户刚完成输入源切换处于固件静默保护窗内时，非强制刷新直接返回缓存快照，
         // 避免前端 150 ms 盲刷新或后台轮询插队抢锁、灌满固件 4 槽 BLE RX 队列。
-        if respect_input_switch_quiet
-            && !allow_ble_scan
+        if opts.respect_input_switch_quiet
+            && !opts.allow_ble_scan
             && !ctrl.needs_capability_probe()
             && ctrl.is_in_input_switch_quiet_window()
             && let Ok(cached) = self.snapshot()
@@ -185,9 +200,13 @@ impl StudioState {
             return Ok(cached);
         }
 
-        if allow_native_discovery {
-            self.run_native_discovery_if_available(ctrl, allow_ble_scan)
-                .await;
+        if opts.allow_native_discovery {
+            self.run_native_discovery_if_available(
+                ctrl,
+                opts.allow_ble_scan,
+                opts.bypass_usb_settle,
+            )
+            .await;
         }
         let (has_hid, has_ble) = ctrl.transport_status().await;
         if !has_hid && !has_ble {
@@ -200,7 +219,7 @@ impl StudioState {
             (false, false) => "disconnected",
         };
         let Some(caps) = self
-            .probe_or_reuse_controller_capabilities(ctrl, allow_native_discovery)
+            .probe_or_reuse_controller_capabilities(ctrl, opts.allow_native_discovery)
             .await?
         else {
             return self.transition_disconnected_if_needed();
@@ -371,9 +390,19 @@ impl StudioState {
         })
     }
 
+    #[cfg(any(desktop, feature = "dev-debug", test))]
     pub async fn refresh_snapshot_with_ble_scan(
         &self,
         allow_ble_scan: bool,
+    ) -> Result<StudioSnapshotDto, CommandError> {
+        self.refresh_snapshot_with_ble_scan_internal(allow_ble_scan, false)
+            .await
+    }
+
+    async fn refresh_snapshot_with_ble_scan_internal(
+        &self,
+        allow_ble_scan: bool,
+        bypass_usb_settle: bool,
     ) -> Result<StudioSnapshotDto, CommandError> {
         if self.is_preview_active() || self.is_ota_active() {
             return self.snapshot();
@@ -381,7 +410,15 @@ impl StudioState {
         #[cfg(feature = "dev-debug")]
         if let Some(mock_ctrl) = self.dev_debug.mock_controller() {
             return self
-                .refresh_from_controller(&mock_ctrl, false, allow_ble_scan, true)
+                .refresh_from_controller(
+                    &mock_ctrl,
+                    ControllerRefreshOptions {
+                        allow_native_discovery: false,
+                        allow_ble_scan,
+                        respect_input_switch_quiet: true,
+                        bypass_usb_settle,
+                    },
+                )
                 .await;
         }
         #[cfg(desktop)]
@@ -397,9 +434,12 @@ impl StudioState {
             return self
                 .refresh_from_controller(
                     ctrl,
-                    self.native_discovery_enabled(),
-                    allow_ble_scan,
-                    true,
+                    ControllerRefreshOptions {
+                        allow_native_discovery: self.native_discovery_enabled(),
+                        allow_ble_scan,
+                        respect_input_switch_quiet: true,
+                        bypass_usb_settle,
+                    },
                 )
                 .await;
         }
@@ -421,8 +461,20 @@ impl StudioState {
         on_snapshot_updated: Option<&SnapshotNotifier>,
         allow_ble_scan: bool,
     ) -> Result<StudioSnapshotDto, CommandError> {
+        self.refresh_snapshot_with_notifier_internal(on_snapshot_updated, allow_ble_scan, false)
+            .await
+    }
+
+    async fn refresh_snapshot_with_notifier_internal(
+        &self,
+        on_snapshot_updated: Option<&SnapshotNotifier>,
+        allow_ble_scan: bool,
+        bypass_usb_settle: bool,
+    ) -> Result<StudioSnapshotDto, CommandError> {
         let prev_revision = self.lock()?.revision;
-        let updated = self.refresh_snapshot_with_ble_scan(allow_ble_scan).await?;
+        let updated = self
+            .refresh_snapshot_with_ble_scan_internal(allow_ble_scan, bypass_usb_settle)
+            .await?;
         if updated.revision != prev_revision
             && let Some(cb) = on_snapshot_updated
         {
@@ -432,7 +484,7 @@ impl StudioState {
     }
 
     /// 面向前端主动拉取或点击「立即重试连接 / 刷新设备」：
-    /// 若存在真实后端，先清除手动预览覆写；仅执行快速非阻塞的 daemon/USB HID 探测并立即返回权威快照。
+    /// 若存在真实后端，先清除手动预览覆写；仅执行快速非阻塞的 daemon/USB HID 探测（绕过后台避让等待）并立即返回权威快照。
     pub async fn refresh_snapshot_for_user_request(
         &self,
         on_snapshot_updated: Option<&SnapshotNotifier>,
@@ -446,7 +498,7 @@ impl StudioState {
             *flag = false;
             self.set_peq_bands_hydrated(false);
         }
-        self.refresh_snapshot_with_notifier_and_ble(on_snapshot_updated, false)
+        self.refresh_snapshot_with_notifier_internal(on_snapshot_updated, false, true)
             .await
     }
 }

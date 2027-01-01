@@ -254,6 +254,7 @@ impl StudioState {
         }
     }
 
+    #[cfg(any(desktop, test))]
     pub(super) async fn finalize_control_result(
         &self,
         res: Result<StudioSnapshotDto, CommandError>,

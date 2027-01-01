@@ -477,3 +477,76 @@ async fn stock125_usb_apply_peq_never_writes_minus_128db_mute_to_flash() {
         "Stock125 USB apply_peq 仅应写入 1 次最终 PRE_GAIN"
     );
 }
+
+#[tokio::test]
+async fn read_all_peq_bands_spaces_consecutive_hid_reads_cooperatively() {
+    use std::sync::Mutex;
+    use std::time::Instant;
+
+    use mm3a_transport::{BoxFuture, HidTransport, PhysicalDeviceIdentity};
+
+    struct TimestampSpyHid {
+        inner: InMemoryMockTransport,
+        peq_read_times: Mutex<Vec<Instant>>,
+    }
+
+    impl HidTransport for TimestampSpyHid {
+        fn write_report<'a>(
+            &'a self,
+            frame: &'a [u8; HID_REPORT_LEN],
+        ) -> BoxFuture<'a, Result<(), TransportError>> {
+            if frame[0] == 0x4B
+                && frame[1] == mm3a_protocol::constants::HID_OP_READ
+                && frame[2] == HidCommand::PeqBand.as_u8()
+            {
+                self.peq_read_times
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(Instant::now());
+            }
+            self.inner.write_report(frame)
+        }
+
+        fn read_report(
+            &self,
+            timeout_ms: u64,
+        ) -> BoxFuture<'_, Result<Option<[u8; HID_REPORT_LEN]>, TransportError>> {
+            self.inner.read_report(timeout_ms)
+        }
+
+        fn identity(&self) -> Option<&PhysicalDeviceIdentity> {
+            HidTransport::identity(&self.inner)
+        }
+    }
+
+    assert_eq!(
+        ControllerTiming::default().peq_read_gap_ms,
+        crate::session::DEFAULT_PEQ_READ_GAP_MS
+    );
+    assert_eq!(ControllerTiming::default().peq_read_gap_ms, 6);
+    assert_eq!(ControllerTiming::fast_for_tests().peq_read_gap_ms, 0);
+
+    let spy = Arc::new(TimestampSpyHid {
+        inner: InMemoryMockTransport::new(FirmwareTrack::V2Full),
+        peq_read_times: Mutex::new(Vec::new()),
+    });
+    let mut timing = ControllerTiming::fast_for_tests();
+    timing.peq_read_gap_ms = 4;
+    let ctrl = Mm3aController::with_timing(Some(spy.clone()), None, timing);
+    ctrl.probe_capabilities().await.unwrap();
+
+    let bands = ctrl.read_all_peq_bands().await.unwrap();
+    assert_eq!(bands.len(), 18);
+
+    let times = spy
+        .peq_read_times
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    assert_eq!(times.len(), 18);
+    let span = times[17].saturating_duration_since(times[0]);
+    assert!(
+        span >= std::time::Duration::from_millis(55),
+        "18 段 PEQ 协作回读总跨度应覆盖 17 个让步间隔（预期 >=55ms），实际：{span:?}"
+    );
+}

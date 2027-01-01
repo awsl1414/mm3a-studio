@@ -156,6 +156,9 @@ pub(crate) async fn read_all_peq_bands_locked(
     if let Some(hid) = state.hid.as_deref() {
         let mut bands = Vec::with_capacity(max_bands);
         for idx in 0..max_bands {
+            if idx > 0 && timing.peq_read_gap_ms > 0 {
+                tokio::time::sleep(Duration::from_millis(timing.peq_read_gap_ms)).await;
+            }
             #[allow(clippy::cast_possible_truncation)]
             let req = hid::encode_peq_band_read(idx as u8)?;
             let rsp = hid_exchange_locked(hid, &req, timing.hid_read_timeout_ms)

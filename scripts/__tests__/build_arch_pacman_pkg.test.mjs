@@ -111,7 +111,10 @@ test('toPacmanPkgver 与 renderPkgInfo: 仅允许 X.Y.Z 与 X.Y.Z-rc.N 并生成
   assert.match(pkgInfo, /^depend = webkit2gtk-4\.1$/m);
 });
 
-test('buildArchPacmanPackage + CLI --verify: 生成兼容 pacman 的 x86_64 与 aarch64 .pkg.tar.zst', () => {
+test('buildArchPacmanPackage + CLI --verify: 生成兼容 pacman 的 x86_64 与 aarch64 .pkg.tar.zst', {
+  skip:
+    process.platform === 'win32' ? 'Windows 环境不打包 Arch Pacman 归档，缺少 bsdtar/zstd' : false,
+}, () => {
   withTempDir((tmpDir) => {
     const { stageDir, daemonBin, cliBin } = createFakeStage(tmpDir);
     for (const arch of ['x86_64', 'aarch64']) {

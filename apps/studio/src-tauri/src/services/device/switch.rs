@@ -82,6 +82,7 @@ impl StudioState {
         }
     }
 
+    #[cfg(any(desktop, test))]
     pub async fn set_input_source_async(
         &self,
         input_source: InputSource,
