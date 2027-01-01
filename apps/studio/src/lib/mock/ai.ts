@@ -138,12 +138,13 @@ export function createAiHandlers(ctx: MockContext): AiHandlers {
     async upsertAiProfile(req) {
       await ctx.beforeRpcCall('upsertAiProfile');
       const name = req.name.trim();
+      const timeoutMs = req.timeoutMs ?? 20_000;
       if (!name || name.length > 64) throw aiErr('Profile name must be 1..=64 chars', 'name');
-      if (req.timeoutMs < 2_000 || req.timeoutMs > 120_000)
-        throw aiErr(`Invalid timeout: ${req.timeoutMs}`, 'timeout_ms');
+      if (timeoutMs < 2_000 || timeoutMs > 120_000)
+        throw aiErr(`Invalid timeout: ${timeoutMs}`, 'timeout_ms');
       validateBaseUrl(req.baseUrl);
       const baseUrl = req.baseUrl.trim().replace(/\/+$/, '');
-      const availableModels = dedupe(req.model, req.availableModels);
+      const availableModels = dedupe(req.model, req.availableModels ?? []);
       const model = req.model.trim() || availableModels[0] || '';
       const reqId = req.id?.trim() || null;
       const idx = reqId ? ctx.aiStatus.profiles.findIndex((p) => p.id === reqId) : -1;
@@ -164,7 +165,7 @@ export function createAiHandlers(ctx: MockContext): AiHandlers {
         baseUrl,
         model,
         availableModels,
-        timeoutMs: req.timeoutMs,
+        timeoutMs,
         hasApiKey: Boolean(secret),
         apiKeyMask: maskKey(secret),
         lastTestOk: changed ? null : (prev?.lastTestOk ?? null),

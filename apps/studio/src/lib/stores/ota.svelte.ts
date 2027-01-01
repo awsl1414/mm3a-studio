@@ -583,7 +583,7 @@ export class OtaStore {
       const status = await transport.startBleFf15Ota({
         fotPath: this.activeFotPath,
         targetProfile: this.selectedTarget,
-        safetyChecklist: checklistTuple,
+        safetyChecklist: [...checklistTuple],
       });
       const enforcedMinHold = Math.max(
         FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,

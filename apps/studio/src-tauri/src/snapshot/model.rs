@@ -47,6 +47,7 @@ pub type SnapshotNotifier = Arc<dyn Fn(&StudioSnapshotDto) + Send + Sync>;
 
 /// 面向前端的只读 OTA 刷机进度投影。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct OtaStatusDto {
     pub phase: String,
@@ -72,6 +73,7 @@ impl Default for OtaStatusDto {
 
 /// 面向免拆诊断台的只读硬件与容器摘要（严禁写反双 ACM8625S 地址或误称 EP0）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct DiagnosticSummaryDto {
     pub usb_vid_pid: String,
@@ -103,6 +105,7 @@ impl Default for DiagnosticSummaryDto {
 
 /// 当前音频链路与编解码摘要（严守勘误 E-04 Sony LDAC 与 E-05 UAC 1.0）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct AudioStreamInfoDto {
     pub transport: String,
@@ -118,6 +121,7 @@ const fn default_true() -> bool {
 
 /// 跨双窗口同步的视觉、语言与桌面行为偏好（直接复用 `mm3a_core::StudioTheme` 与 `StudioLocale`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct VisualPreferencesDto {
     pub theme: StudioTheme,
@@ -211,6 +215,7 @@ impl Default for VisualPreferencesDto {
 
 /// 统一的 MM3A Studio 强类型 IPC 状态快照（唯一真相源）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct StudioSnapshotDto {
     pub revision: u64,

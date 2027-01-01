@@ -52,6 +52,7 @@ pub(crate) const ALLOWED_GLASS_WINDOWS: [&str; 2] = [
 
 /// 前端查询原生液态玻璃能力与当前激活状态的强类型 DTO。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct LiquidGlassCapabilitiesDto {
     pub native_supported: bool,
@@ -80,13 +81,23 @@ impl LiquidGlassCapabilitiesDto {
 
 /// 应用窗口液态玻璃材质的请求参数（供 `main` 与 `popover` 双窗统一调用，全扩展字段向后兼容）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct LiquidGlassApplyRequest {
     pub enabled: bool,
+    #[cfg_attr(feature = "dto-schema", schemars(with = "mm3a_core::GlassSurfaceMode"))]
     pub mode: String,
     #[serde(default)]
+    #[cfg_attr(
+        feature = "dto-schema",
+        schemars(with = "Option<mm3a_core::GlassIntensity>")
+    )]
     pub intensity: Option<String>,
     #[serde(default)]
+    #[cfg_attr(
+        feature = "dto-schema",
+        schemars(with = "Option<mm3a_core::ThemeBaseScheme>")
+    )]
     pub color_scheme: Option<String>,
     #[serde(default)]
     pub tint_hex: Option<String>,

@@ -27,7 +27,7 @@ use super::{
 };
 use crate::error::CommandError;
 use crate::state::StudioState;
-use crate::tray::{MAIN_WINDOW_LABEL, POPOVER_WINDOW_LABEL, tray_strings};
+use crate::tray::{MAIN_WINDOW_LABEL, POPOVER_WINDOW_LABEL};
 
 const PARABOLIC_ARC_LIFT_PX: f64 = 28.0;
 const HOP_OUT_INITIAL_PAINT_DELAY: Duration = Duration::from_millis(32);
@@ -494,7 +494,6 @@ pub fn notify_mascot_ready(app: &AppHandle) -> MascotDesktopStateDto {
 
 /// 同步桌面桌宠原生窗口标题语言。
 pub fn sync_mascot_window_locale(app: &AppHandle, locale: mm3a_core::StudioLocale) {
-    let _ = tray_strings(locale);
     if let Some(win) = app.get_webview_window(MASCOT_WINDOW_LABEL) {
         let _ = win.set_title(mascot_title(locale));
     }

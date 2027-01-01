@@ -31,7 +31,9 @@ function makePreset(overrides: Partial<CommunityPresetRemoteDto> = {}): Communit
       },
     ],
     preGainDb: -2.0,
+    authorAvatarUrl: null,
     authorAvatarDataUrl: null,
+    createdAt: null,
     ...overrides,
   };
 }

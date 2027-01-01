@@ -42,6 +42,7 @@ const DEFAULT_LED_RESTORE_BRIGHTNESS: u8 = 168;
 
 /// 统一快捷键动作枚举（与前端 `HotkeyActionKey` 1:1 对齐）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub enum HotkeyAction {
     ToggleMute,
@@ -74,6 +75,7 @@ impl HotkeyAction {
 
 /// 快捷键绑定条目 DTO。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct HotkeyBindingDto {
     pub id: String,
@@ -84,6 +86,7 @@ pub struct HotkeyBindingDto {
 
 /// 前台应用自动场景规则 DTO（与前端 `AppSceneRule` 对齐）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SceneRuleDto {
     pub id: String,
@@ -124,6 +127,7 @@ impl SceneRuleDto {
 
 /// 全局快捷键运行后端模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ShortcutBackendMode {
     NativeActive,
@@ -133,6 +137,7 @@ pub enum ShortcutBackendMode {
 
 /// 前台应用窗口监听运行模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ForegroundMonitorMode {
     ActivePolling,
@@ -142,6 +147,7 @@ pub enum ForegroundMonitorMode {
 
 /// 已启用快捷键对应的 `mm3a-cli` 命令映射（用于 Wayland 降级或脚本导出）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct HotkeyCliMappingDto {
     pub action_key: HotkeyAction,
@@ -151,6 +157,7 @@ pub struct HotkeyCliMappingDto {
 
 /// 自动化运行时状态只读投影。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct AutomationRuntimeStatusDto {
     pub shortcut_backend: ShortcutBackendMode,
@@ -171,6 +178,7 @@ pub struct AutomationRuntimeStatusDto {
 
 /// 完整自动化状态（配置 + 实时运行状态）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct AutomationStateDto {
     pub hotkeys: Vec<HotkeyBindingDto>,

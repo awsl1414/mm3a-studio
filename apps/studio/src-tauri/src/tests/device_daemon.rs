@@ -588,3 +588,72 @@ async fn tracing_emits_structured_logs_for_studio_and_mm3a_core_under_rust_log_f
         "expected mm3a_studio_lib info logs, got:\n{output}"
     );
 }
+
+#[cfg(all(desktop, unix))]
+#[tokio::test]
+async fn set_usb_keepalive_async_propagates_daemon_decode_error_without_local_fallback() {
+    use mm3a_protocol::V2_FLAG_USB_KEEPALIVE;
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+    use tokio::net::UnixListener;
+
+    let tmp_dir = unique_temp_dir("keepalive-bad-json");
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let sock_guard = ShortUdsPath::new("ka");
+    let sock_path = sock_guard.path().to_path_buf();
+    let listener = UnixListener::bind(&sock_path).unwrap();
+
+    // 启动伪造守护进程：对 device.set_boot_config 返回缺少 BootConfig 字段的畸形结果
+    let server = tokio::spawn(async move {
+        if let Ok((stream, _)) = listener.accept().await {
+            let (reader, mut writer) = stream.into_split();
+            let mut lines = BufReader::new(reader).lines();
+            if let Ok(Some(line)) = lines.next_line().await {
+                let req: serde_json::Value = serde_json::from_str(&line).unwrap_or_default();
+                let req_id = req.get("id").cloned().unwrap_or(serde_json::json!(1));
+                let malformed_resp = serde_json::json!({
+                    "id": req_id,
+                    "ok": true,
+                    "revision": 2,
+                    "result": { "unexpected": "not_a_boot_config" }
+                });
+                let mut payload = serde_json::to_string(&malformed_resp).unwrap();
+                payload.push('\n');
+                let _ = writer.write_all(payload.as_bytes()).await;
+                let _ = writer.flush().await;
+            }
+        }
+    });
+
+    let backend = mm3a_daemon::DaemonRpcBackend::new(&sock_path, "mm3a-studio-keepalive-test");
+    let state = StudioState::production(
+        Arc::new(mm3a_core::InMemoryPreferenceStore::default()),
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        None,
+        Some(backend),
+        tmp_dir.join("out"),
+    );
+
+    let flags_before = state.snapshot().unwrap().boot_config.v2_flags;
+    assert_eq!(flags_before & V2_FLAG_USB_KEEPALIVE, 0);
+
+    let err = state
+        .set_usb_keepalive_async(true, true)
+        .await
+        .expect_err("畸形 BootConfig 响应严禁静默回退本地 bit");
+    assert_eq!(err.code, ErrorCode::ProtocolError);
+    assert_eq!(
+        err.details
+            .as_ref()
+            .and_then(|d| d.get("reason"))
+            .and_then(serde_json::Value::as_str),
+        Some("daemon_rpc_protocol_error")
+    );
+    assert_eq!(
+        state.snapshot().unwrap().boot_config.v2_flags & V2_FLAG_USB_KEEPALIVE,
+        0,
+        "解码失败后不得静默篡改本地 v2_flags"
+    );
+
+    let _ = server.await;
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

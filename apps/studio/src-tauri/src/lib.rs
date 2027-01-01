@@ -29,6 +29,9 @@ mod tests;
 mod tray;
 mod updater;
 
+#[cfg(feature = "dto-schema")]
+pub use dto::export_studio_dto_schema_json;
+
 #[cfg(desktop)]
 use std::path::PathBuf;
 use std::sync::Arc;

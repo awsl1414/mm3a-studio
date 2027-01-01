@@ -299,12 +299,12 @@ export function createSystemHandlers(
           reason: 'invalid_glass_mode',
           mode: req.mode,
         });
-      if (req.intensity !== undefined && !GLASS_INTENSITIES.has(req.intensity))
+      if (req.intensity != null && !GLASS_INTENSITIES.has(req.intensity))
         throw makeError('INVALID_ARGS', `Invalid glass intensity: ${String(req.intensity)}`, {
           reason: 'invalid_glass_intensity',
           intensity: req.intensity,
         });
-      if (req.colorScheme !== undefined && !GLASS_SCHEMES.has(req.colorScheme))
+      if (req.colorScheme != null && !GLASS_SCHEMES.has(req.colorScheme))
         throw makeError('INVALID_ARGS', `Invalid color scheme: ${String(req.colorScheme)}`, {
           reason: 'invalid_glass_color_scheme',
           colorScheme: req.colorScheme,
@@ -502,7 +502,10 @@ export function createSystemHandlers(
     },
     async recallDesktopMascot() {
       await ctx.beforeRpcCall('recallDesktopMascot');
-      ctx.mascotCommandBus.emit({ action: 'return_home' }, false);
+      ctx.mascotCommandBus.emit(
+        { action: 'return_home', targetLogicalX: null, targetLogicalY: null, reducedMotion: false },
+        false,
+      );
       return updateMascot(ctx, { active: false, dockedToPopover: false, dockEdge: null });
     },
     async getDesktopMascotState() {

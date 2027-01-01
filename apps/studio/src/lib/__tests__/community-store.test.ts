@@ -31,6 +31,8 @@ function makePreset(id: string, title = 'Desktop Flat'): CommunityPresetRemoteDt
     favorited: false,
     verified: false,
     isFeatured: false,
+    authorAvatarUrl: null,
+    authorAvatarDataUrl: null,
     createdAt: '2026-12-01T00:00:00Z',
   };
 }
@@ -75,6 +77,14 @@ describe('CommunityStore 上游异常降级与本地隔离', () => {
       accountHint: 'a***@example.com',
       nickname: 'DeskUser',
       expiresAtEpochSec: 1_900_000_000,
+      username: null,
+      userUuid: null,
+      email: null,
+      bio: null,
+      avatarUrl: null,
+      avatarDataUrl: null,
+      publishedCount: null,
+      favoritesCount: null,
     });
     vi.spyOn(transport, 'listCommunityPresets').mockResolvedValue({
       items: [makePreset('p-1')],

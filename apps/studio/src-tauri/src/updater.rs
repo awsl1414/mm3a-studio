@@ -77,6 +77,7 @@ pub struct GitHubReleaseRecord {
 
 /// `check_app_update` 强类型响应 DTO（桌面端与移动端共用单源契约）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct AppUpdateCheckResult {
     pub current_version: String,
@@ -94,10 +95,23 @@ pub struct AppUpdateCheckResult {
     pub platform: String,
 }
 
+/// `app-update-progress` 阶段字面量契约（与运行时发送值严格 1:1 对齐）。
+#[cfg(feature = "dto-schema")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AppUpdateProgressStage {
+    Downloading,
+    Verifying,
+    Installing,
+    ReadyToRestart,
+}
+
 /// `app-update-progress` 实时进度事件载荷。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct AppUpdateProgressEvent {
+    #[cfg_attr(feature = "dto-schema", schemars(with = "AppUpdateProgressStage"))]
     pub stage: String,
     pub version: String,
     pub downloaded_bytes: u64,
@@ -107,6 +121,7 @@ pub struct AppUpdateProgressEvent {
 
 /// `install_app_update` 安装结果 DTO。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct AppUpdateInstallResult {
     pub installed_version: String,

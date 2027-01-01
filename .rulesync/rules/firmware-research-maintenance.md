@@ -27,7 +27,7 @@ globs: ["docs/research/**", "docs/HARDWARE_PROTOCOL_SPEC.md", "firmware/**", "py
 
 - **唯一源与 6 重门禁**：`manifest.json` 经 `firmware/tools/manifest_loader.py` 与 `mm3a-fot` 编译期嵌入消费（禁硬编码副本）；补丁经 `firmware/patches/profiles/{v2-lite,v2-full,v2-debug}.toml` + `build_patch.py` 过 6 重静态门禁（E-10+SHA-256、禁令、洞位全零无重叠、`expect_bytes`、不可变区零改动、`repack_fot` 回读）。
 - **双盲对抗审计与真字节闭环**：新增固件钩子/洞位/指令须经独立反汇编与 Unicorn 边界故障注入（寄存器活性与 `sp`/`s0..s11` ABI、洞位零引用与档位隔离、`C3` PC 隔离与正负冷启门禁对抗、NVRAM 损坏零写回、I2C 多阶段 NACK 总线释放、状态重初始化一致性、边界笛卡尔积与畸形帧压测）；涉线协议或 NVRAM 结构体必过 **Rust `mm3a-protocol` 真实编码 → Unicorn 编译 `.fot` → Rust 解码** 与 `scripts/verify_fot_interop.py`。
-- **`uv` 仿真**：`uv sync --group sim` 安装 `.venv/`，`scripts/verify.mjs` 自动用 `.venv/bin/python` 跑 Unicorn 全量门禁（Check 1..7 + `Case U-01..U-07`/`U-09`/`U-RT`）。
+- **`uv` 仿真**：`uv sync --group sim` 安装 `.venv/`，`scripts/verify.mjs` 自动用 `.venv/bin/python` 跑 `firmware/tools/unicorn_verify/` 模块包全量门禁（Check 1..7 + `Case U-01..U-07`/`U-09`/`U-RT`）。
 
 ## 4. 官方固件更新闭环
 

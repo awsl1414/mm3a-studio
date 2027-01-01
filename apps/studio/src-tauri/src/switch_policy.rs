@@ -18,6 +18,7 @@ use crate::error::CommandError;
 
 /// 开关写入持久化模式：临时生效（掉电恢复）或持久保存（开机保持）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum SwitchPersistenceMode {
     Temporary,
@@ -46,6 +47,7 @@ impl SwitchPersistenceMode {
 
 /// 单个设备开关所支持的持久化策略类别（与前端 `SwitchPersistencePolicy` 对齐）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum SwitchPersistencePolicy {
     /// 支持在「临时生效」与「持久保存」之间切换。
@@ -58,6 +60,7 @@ pub enum SwitchPersistencePolicy {
 
 /// 受持久化策略治理的全部设备开关标识符。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum SwitchControlId {
     LrReverse,
@@ -114,6 +117,7 @@ impl SwitchControlId {
 
 /// 单项开关策略元数据描述（用于跨端一致性校验与策略查询）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SwitchPolicyEntry {
     pub id: SwitchControlId,

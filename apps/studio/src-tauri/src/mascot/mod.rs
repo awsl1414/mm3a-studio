@@ -74,6 +74,7 @@ pub const fn mascot_window_transparent() -> bool {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct MascotLogicalRectDto {
     pub x: f64,
@@ -83,6 +84,7 @@ pub struct MascotLogicalRectDto {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct MascotSpawnAnchorDto {
     pub slot_x: f64,
@@ -94,6 +96,7 @@ pub struct MascotSpawnAnchorDto {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct MascotHitRectDto {
     pub x: f64,
@@ -103,6 +106,7 @@ pub struct MascotHitRectDto {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 #[allow(clippy::enum_variant_names)]
 pub enum MascotDockEdge {
@@ -113,6 +117,7 @@ pub enum MascotDockEdge {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct WindowAnchorRectDto {
     pub visible: bool,
@@ -136,16 +141,27 @@ impl Default for WindowAnchorRectDto {
     }
 }
 
+#[cfg(feature = "dto-schema")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum PopoverDockFacing {
+    Left,
+    Right,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct PopoverDockPoseDto {
     pub edge: MascotDockEdge,
     pub logical_x: f64,
     pub logical_y: f64,
+    #[cfg_attr(feature = "dto-schema", schemars(with = "PopoverDockFacing"))]
     pub facing: &'static str,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum MascotAnchorReason {
     PopoverShown,
@@ -159,6 +175,7 @@ pub enum MascotAnchorReason {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct MascotAnchorEventDto {
     pub seq: u64,
@@ -169,9 +186,20 @@ pub struct MascotAnchorEventDto {
     pub recommended_dock: Option<PopoverDockPoseDto>,
 }
 
+#[cfg(feature = "dto-schema")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MascotCommandAction {
+    HopOut,
+    ReturnHome,
+    SyncPose,
+}
+
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct MascotCommandEventDto {
+    #[cfg_attr(feature = "dto-schema", schemars(with = "MascotCommandAction"))]
     pub action: &'static str,
     pub target_logical_x: Option<f64>,
     pub target_logical_y: Option<f64>,
@@ -179,6 +207,7 @@ pub struct MascotCommandEventDto {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct MascotTransitionPhaseEventDto {
     pub phase: &'static str,
@@ -187,6 +216,7 @@ pub struct MascotTransitionPhaseEventDto {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct MascotNearHomeSlotEventDto {
     pub near: bool,
@@ -194,6 +224,7 @@ pub struct MascotNearHomeSlotEventDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct MascotDesktopStateDto {
     pub supported: bool,

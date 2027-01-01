@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 /// 稳定机器可读错误码（与 `api/cli-json/error-codes.schema.json` 一致）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ErrorCode {
     InvalidArgs,
@@ -33,12 +34,17 @@ pub enum ErrorCode {
 
 /// 跨 Tauri IPC 返回的结构化错误载荷，严禁返回裸字符串或静默吞错。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct CommandError {
     pub code: ErrorCode,
     pub message: String,
     pub recoverable: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(
+        feature = "dto-schema",
+        schemars(with = "Option<serde_json::Map<String, Value>>")
+    )]
     pub details: Option<Value>,
 }
 

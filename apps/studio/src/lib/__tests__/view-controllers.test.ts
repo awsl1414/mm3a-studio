@@ -70,6 +70,9 @@ function makeCommunityPreset(
       { index: 0, freq_hz: 100, q: 1.0, gain_db: 2.5, filter_type: 'Peaking' },
       { index: 1, freq_hz: 1000, q: 1.0, gain_db: 0, filter_type: 'Peaking' },
     ],
+    authorAvatarUrl: null,
+    authorAvatarDataUrl: null,
+    createdAt: null,
     ...overrides,
   };
 }

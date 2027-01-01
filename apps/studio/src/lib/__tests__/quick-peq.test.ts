@@ -44,6 +44,9 @@ function makeCommunityPreset(
     verified: true,
     bands,
     preGainDb: -1.0,
+    authorAvatarUrl: null,
+    authorAvatarDataUrl: null,
+    createdAt: null,
     ...overrides,
   };
 }

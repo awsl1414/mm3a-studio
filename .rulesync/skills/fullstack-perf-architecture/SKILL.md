@@ -56,7 +56,8 @@ tokio::task::spawn_blocking(move || store.save(&next_prefs))
 - **路由缓存**：后台连接维护任务周期性刷新 `daemon_reachable: AtomicBool`；热路径（音量滑块、PEQ 拖拽、LED）直接 `Relaxed/Acquire` 读取布尔位决定路由，RPC 返回连接错误时立即 `store(false, Release)` 并无感回退进程内 `Mm3aController`，禁止每次控制前串行 `daemon.ping().await`。
 - **前台交互退避**：在核心控制器维护 `last_user_op_ms: AtomicU64`；用户触发滑块/写入时写入当前毫秒时间戳，后台 3 s 轮询/发现循环若发现 `now - last_user_op_ms < 1_500` 直接跳过本轮，避免争抢设备串行锁。
 - **冷启动异步化**：应用初始化仅读一次偏好文件与完成轻量 SQLite WAL/迁移即可展示窗口；整库维护清理、孤儿 Blob 回收与 OS Keyring 凭据预热延迟 `~3 s` 后在后台 `spawn_blocking` 执行。
-- **后端四层目录约定**：`commands/`（薄 IPC 适配与 `spawn_blocking`）→ `services/`（用例编排、后端路由、退避发现）→ `snapshot/`（纯内存读模型与校验）→ `platform/`（原生窗口/玻璃/托盘/udev/Keyring）。
+- **后端四层目录约定（`apps/studio/src-tauri/src/`）**：`commands/`（薄 IPC 适配与 `spawn_blocking`）→ `services/device/` & `services/`（用例编排、后端路由、退避发现）→ `bridge/` & `snapshot/`（跨 Crate 桥接、纯内存读模型与校验）→ 原生适配（`liquid_glass/`、`mascot/`、`tray.rs`、`ios_tabbar.rs`、`linux_udev.rs`、`keyring_backend.rs`、`notifications.rs`、`autostart.rs`、`power_events.rs`、`updater.rs`）与 `tests/`。
+- **核心 Crate 模块化目录**：`crates/mm3a-{core,cli,ai,daemon,community,protocol,transport}/src/`。
 
 ---
 
@@ -76,9 +77,9 @@ tokio::task::spawn_blocking(move || store.save(&next_prefs))
 
 - **`VuMeter`**：优先单高 DPI `<canvas>` 批绘左右声道分段与峰值保持落点（仅电平变化时重绘，静态 0 CPU）；或使用固定渐变槽 + 2 条 `transform: scaleX()` 合成器遮罩条，杜绝 48 个 `<div>` 高频切换 Tailwind `class`。
 - **`MiniCurveSparkline`**：按 `(bandsSignature, sampleRateHz)` 做 **LRU 记忆化缓存**，长列表卡片（如社区 40~100 张预设卡）结合 `IntersectionObserver` 懒渲染，滚出视口不占用重渲染资源。
-- **`AmbientEffectsCanvas`（Sprite Atlas）**：主题/季节切换时一次性将雪花、花瓣、星芒、光晕、字符粒子预烘焙到离屏 `OffscreenCanvas` 图集；主动画循环 100% 改为纯 `ctx.drawImage(atlas, sx, sy, sw, sh, dx, dy, dw, dh)`，实现 **0 每帧渐变创建、0 `fillText`、0 GC 抖动**；超高粒子密度场景可进一步升级 WebGL2 `drawArraysInstanced`。
+- **`AmbientEffectsCanvas`（Sprite Atlas，`apps/studio/src/lib/ambient-engine/`，兼容门面 `ambient-effects-engine.ts`）**：主题/季节切换时一次性将雪花、花瓣、星芒、光晕、字符粒子预烘焙到离屏 `OffscreenCanvas` 图集；主动画循环 100% 改为纯 `ctx.drawImage(atlas, sx, sy, sw, sh, dx, dy, dw, dh)`，实现 **0 每帧渐变创建、0 `fillText`、0 GC 抖动**；超高粒子密度场景可进一步升级 WebGL2 `drawArraysInstanced`。
 
-### 2.3 WebGL2 液态玻璃零停顿清单（`liquid-glass-gl.ts`）
+### 2.3 WebGL2 液态玻璃零停顿清单（`apps/studio/src/lib/liquid-glass/`，兼容门面 `liquid-glass-gl.ts`）
 
 - 追踪每张纹理的 `(lastW, lastH)`：尺寸不变时一律走 **`gl.texSubImage2D`** 复用显存，仅尺寸变化时才调 `gl.texImage2D`；
 - CSS 颜色解析探针用 `Map<string, RGBA>` 缓存结果，杜绝重复 `getImageData(0, 0, 1, 1)`；
@@ -128,11 +129,11 @@ self.postMessage({ seq, ok: true, impulse: impulse.buffer }, [impulse.buffer]);
 .svelte 视图（仅渲染/交互事件，script <= 320L，目标 <= 220L）
   ↓ 调用动作 / 读取派生状态
 lib/controllers/*.svelte.ts（复杂页面编排、手势/弹簧状态机、表单草稿）
-  + 专责领域 Store（device / community / ota / ai / storage-backup / notifications / theme）
+  + 专责领域 Store（stores/device/、stores/theme/、community / ota / ai / storage-backup / notifications / glass / ambient / mascot）
   ↓ 唯一 IPC 抽象接口
 lib/transport*.ts（全仓生产代码唯一允许 import @tauri-apps/api/* 的网关）
   ↓
-Tauri IPC / Mock 适配器（Mock 严禁进入生产 dist）
+Tauri IPC / Mock 适配器（lib/mock/ + mock-transport.ts，严禁进入生产 dist）
 ```
 
 ### 4.2 `LatestRequestGate` 防竞态乱序模板
@@ -249,8 +250,9 @@ export function resolveSurfaceConfig(
 ## 6. 性能剖析、验证与门禁命令
 
 - **架构与静态守门**：
-  - `make ui-arch-verify`（或 `pnpm run verify:ui-arch`）：检查 UI 分层、GPU 热路径禁令、`<script>` 行数与 Tailwind/WKWebView 规范；
-  - `node scripts/verify_rust_architecture.mjs`（若仓库已启用）：检查阻塞型同步 `#[tauri::command]` 与持锁阻塞 I/O；
+  - `make ui-arch-verify`（或 `pnpm run verify:ui-arch`）：运行 `scripts/verify_ui_architecture.mjs`（规则源 `scripts/ui-arch/`），检查 UI 分层、GPU 热路径禁令、`<script>` 与 `800 L` 棘轮及 Tailwind/WKWebView 规范；
+  - `node scripts/verify_rust_architecture.mjs`：检查阻塞型同步 `#[tauri::command]`、持锁阻塞 I/O、`600/800 L`、`too_many_lines` 棘轮、零新增 `block_on` 与 Cargo Feature/TLS 隔离；
+  - `node --test scripts/__tests__/*.test.mjs`：运行全部门禁与工具脚本单测；
   - `make check`：校验 `rulesync doctor` 零警告与零同步漂移。
 - **前端与几何/纯净度回归**：
   - `pnpm run lint && pnpm run web:check && pnpm --filter @mm3a/studio test`

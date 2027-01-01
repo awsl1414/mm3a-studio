@@ -36,6 +36,7 @@ pub const POWER_LIFECYCLE_EVENT: &str = "studio://power-event";
 
 /// 系统电源事件类别。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum PowerEventKind {
     WillSleep,
@@ -44,6 +45,7 @@ pub enum PowerEventKind {
 
 /// 电源事件采集来源。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum PowerEventSource {
     LinuxLogindDbus,
@@ -65,6 +67,7 @@ pub struct PowerEvent {
 
 /// 对前端暴露的电源生命周期状态投影。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct PowerLifecycleStatusDto {
     pub backend: String,

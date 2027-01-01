@@ -2622,6 +2622,7 @@ dependencies = [
  "mm3a-storage",
  "mm3a-transport",
  "reqwest",
+ "schemars 1.2.3",
  "semver",
  "serde",
  "serde_json",

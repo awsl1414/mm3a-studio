@@ -1,6 +1,6 @@
 .DEFAULT_GOAL := help
 
-.PHONY: help ensure-deps install skills-install skill-add sync check \
+.PHONY: help ensure-deps install skills-install skill-add sync check sync-dto check-dto \
 	spec-list spec-specs spec-status spec-doctor spec-context spec-validate spec-view spec-new spec-archive \
 	api-validate rust-fmt rust-clippy rust-test \
 	web-dev web-check web-build site-dev site-check site-build site-preview ui-arch-verify ui-geometry-verify ui-mobile-geometry-verify ui-e2e-verify ui-native-verify ui-ai-audit studio-dist-purity \
@@ -38,6 +38,12 @@ sync: ensure-deps ## 同步多 Agent 配置并刷新 OpenSpec 技能
 
 check: ensure-deps ## 检查 Agent 配置健康度与同步漂移
 	pnpm run check:agents
+
+sync-dto: ## 从 Rust DTO 自动生成前端 apps/studio/src/lib/types.generated.ts
+	node scripts/generate_studio_types.mjs
+
+check-dto: ## 校验 Rust DTO 与前端 types.generated.ts 零漂移
+	node scripts/generate_studio_types.mjs --check
 
 spec-list: ensure-deps ## 查看进行中的 OpenSpec 变更
 	pnpm exec openspec list

@@ -89,6 +89,14 @@ export class CommunityStore {
     accountHint: null,
     nickname: null,
     expiresAtEpochSec: null,
+    username: null,
+    userUuid: null,
+    email: null,
+    bio: null,
+    avatarUrl: null,
+    avatarDataUrl: null,
+    publishedCount: null,
+    favoritesCount: null,
   });
   presets = $state<CommunityPresetRemoteDto[]>([]);
   authError = $state<CommandError | null>(null);

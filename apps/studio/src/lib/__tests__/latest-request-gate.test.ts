@@ -49,6 +49,9 @@ function makePreset(id: string, title: string): CommunityPresetRemoteDto {
     isFeatured: false,
     preGainDb: -2.0,
     bands: [],
+    authorAvatarUrl: null,
+    authorAvatarDataUrl: null,
+    createdAt: null,
   };
 }
 

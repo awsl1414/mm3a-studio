@@ -2,7 +2,7 @@
 root: false
 targets: ["antigravity-cli", "claudecode", "cursor"]
 description: "mm3a-studio 全栈高性能 SLA、Async-First 非阻塞后端、GPU 渲染优先、务实 Worker/WASM 算力卸载与 UI/逻辑严格解耦铁律"
-globs: ["apps/studio/**", "crates/**", "scripts/verify_*_architecture.mjs"]
+globs: ["apps/studio/**", "crates/**", "scripts/verify_*_architecture.mjs", "scripts/ui-arch/**", "scripts/lib/**"]
 ---
 
 # 全栈高性能、GPU 优先与 UI/逻辑严格解耦规范
@@ -31,7 +31,7 @@ globs: ["apps/studio/**", "crates/**", "scripts/verify_*_architecture.mjs"]
 ## 3. GPU 优先渲染管线（60/120fps）
 
 1. **高频图形优先 GPU 合成路径**：
-   - 频响图表（`EqFrequencyChart`）、电平表（`VuMeter`）、氛围粒子（`AmbientEffectsCanvas`）与液态玻璃（`liquid-glass-gl.ts`）必须走 **GPU 加速 Canvas2D / WebGL2 / 合成器 `transform: translate3d/scaleX`** 管线；
+   - 频响图表（`EqFrequencyChart`）、电平表（`VuMeter`）、氛围粒子（`AmbientEffectsCanvas` + `lib/ambient-engine/`）与液态玻璃（`lib/liquid-glass/`）必须走 **GPU 加速 Canvas2D / WebGL2 / 合成器 `transform: translate3d/scaleX`** 管线；
    - 氛围粒子使用初始化阶段预烘焙的 **离屏 Sprite Atlas 纹理图集**（主循环仅 `drawImage` 贴图，禁止每帧创建渐变对象或调用 `fillText`）；
    - WebGL2 纹理刷新尺寸未变时必须复用显存走 **`gl.texSubImage2D`**，禁止反复 `gl.texImage2D` 触发显存重分配。
 2. **渲染热路径硬禁令**：

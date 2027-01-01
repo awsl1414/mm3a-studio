@@ -21,6 +21,21 @@ dev-debug = [
     "mm3a-daemon/mock",
     "tauri/devtools",
 ]
+dto-schema = [
+    "dep:schemars",
+    "mm3a-protocol/schemars",
+    "mm3a-fot/schemars",
+    "mm3a-transport/schemars",
+    "mm3a-core/schemars",
+    "mm3a-community/schemars",
+    "mm3a-ai/schemars",
+    "mm3a-storage/schemars",
+]
+
+[[example]]
+name = "export_studio_dto_schema"
+path = "examples/export_studio_dto_schema.rs"
+required-features = ["dto-schema"]
 
 [dependencies]
 mm3a-protocol.workspace = true
@@ -33,6 +48,7 @@ mm3a-transport = { workspace = true, default-features = false }
 tauri = { version = "2.13.1", features = ["image-png", "macos-private-api"] }
 tauri-plugin-notification = "2.8.1"
 reqwest.workspace = true
+schemars = { workspace = true, optional = true }
 semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true

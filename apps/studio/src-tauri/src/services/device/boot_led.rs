@@ -17,6 +17,23 @@ use crate::services::backend_router::{require_daemon_rpc_bool, require_daemon_rp
 use crate::snapshot::{StudioSnapshotDto, StudioState};
 use crate::switch_policy::SwitchPersistenceMode;
 
+/// 严格解码守护进程 `device.set_boot_config` 返回的 `BootConfig`；畸形载荷 Fail-Closed 透传错误。
+#[cfg(desktop)]
+pub(crate) fn decode_daemon_boot_config(
+    val: serde_json::Value,
+    method: &'static str,
+) -> Result<mm3a_protocol::BootConfig, CommandError> {
+    serde_json::from_value::<mm3a_protocol::BootConfig>(val).map_err(|err| {
+        CommandError::protocol_error(
+            format!("守护进程 `{method}` 返回的 BootConfig 载荷解析失败：{err}"),
+            Some(json!({
+                "reason": "daemon_rpc_protocol_error",
+                "method": method,
+            })),
+        )
+    })
+}
+
 impl StudioState {
     pub fn set_led_state(&self, led: LedConfig) -> Result<StudioSnapshotDto, CommandError> {
         let led = led.normalized();
@@ -373,20 +390,10 @@ impl StudioState {
                 {
                     Ok((_, val)) => {
                         self.set_daemon_reachable(true);
-                        let readback =
-                            serde_json::from_value::<mm3a_protocol::BootConfig>(val).ok();
+                        let cfg = decode_daemon_boot_config(val, "device.set_boot_config")?;
                         self.mark_connected_and_mutate(true, |snap| {
-                            if let Some(cfg) = readback {
-                                snap.boot_config = cfg;
-                                snap.prompt_tone_muted = cfg.prompt_tone_muted;
-                            } else {
-                                if enabled {
-                                    snap.boot_config.v2_flags |= V2_FLAG_USB_KEEPALIVE;
-                                } else {
-                                    snap.boot_config.v2_flags &= !V2_FLAG_USB_KEEPALIVE;
-                                }
-                                snap.sync_boot_flags();
-                            }
+                            snap.boot_config = cfg;
+                            snap.prompt_tone_muted = cfg.prompt_tone_muted;
                         })
                     }
                     Err(err) => {
@@ -424,5 +431,32 @@ impl StudioState {
             }
             ActiveBackend::Preview | ActiveBackend::None => self.set_usb_keepalive(enabled),
         }
+    }
+}
+
+#[cfg(all(test, desktop))]
+mod tests {
+    use super::decode_daemon_boot_config;
+    use crate::error::ErrorCode;
+
+    #[test]
+    fn decode_daemon_boot_config_rejects_malformed_json_without_fallback() {
+        let malformed = serde_json::json!({ "unexpected": true });
+        let err = decode_daemon_boot_config(malformed, "device.set_boot_config").unwrap_err();
+        assert_eq!(err.code, ErrorCode::ProtocolError);
+        assert_eq!(
+            err.details
+                .as_ref()
+                .and_then(|d| d.get("reason"))
+                .and_then(serde_json::Value::as_str),
+            Some("daemon_rpc_protocol_error")
+        );
+        assert_eq!(
+            err.details
+                .as_ref()
+                .and_then(|d| d.get("method"))
+                .and_then(serde_json::Value::as_str),
+            Some("device.set_boot_config")
+        );
     }
 }

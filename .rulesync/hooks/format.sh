@@ -40,7 +40,7 @@ if command -v pnpm >/dev/null 2>&1 && [ -d node_modules/.bin ]; then
   web_files=()
   while IFS= read -r f; do
     [ -n "$f" ] && web_files+=("$f")
-  done < <(collect_changed_files '\.(ts|svelte|json|css)$')
+  done < <(collect_changed_files '\.(ts|svelte|mjs|json|jsonc|css)$')
   if [ "${#web_files[@]}" -gt 0 ]; then
     pnpm exec biome check --write --files-ignore-unknown=true --no-errors-on-unmatched "${web_files[@]}" >/dev/null
   fi

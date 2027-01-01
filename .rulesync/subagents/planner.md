@@ -11,15 +11,15 @@ claudecode:
 
 ## 开始规划前必读
 - 查阅 `docs/FEATURE_TREE.md`（产品边界与显式非目标）、`docs/ARCHITECTURE.md`（Monorepo、双轨能力模型、双窗口与 5 端传输）、`docs/ROADMAP.md`（演进阶段）、`openspec/specs/`（已归档主规格）。
-- 凡涉及硬件、HID/GAIA/UAC1、NVRAM、`.fot`、OTA 或 DSP，必读 `docs/HARDWARE_PROTOCOL_SPEC.md`（含勘误 E-01..E-16）与 `firmware/baselines/manifest.json`。
-- 凡涉及水月雨社区、账号同步、CLI JSON 或守护进程 RPC，必读 `docs/MOONDROP_COMMUNITY_API.md` 与 `api/` 权威契约。
-- 对照 `.rulesync/rules/` 全部工程规范（含唯一真相源、i18n 零硬编码、禁止魔术数字、生产零 `unwrap`/`expect` 与硬件安全红线）。
+- 凡涉及硬件、HID/GAIA/UAC1、NVRAM、`.fot`、OTA 或 DSP，必读 `docs/HARDWARE_PROTOCOL_SPEC.md`（含勘误 E-01..E-19）、`docs/REAL_DEVICE_VERIFICATION_SOP.md` 与 `firmware/baselines/manifest.json`。
+- 凡涉及水月雨社区、账号同步、CLI JSON 或守护进程 RPC，必读 `docs/MOONDROP_COMMUNITY_API.md` 与 `api/` 权威契约；涉及 Android 构建必读 `packaging/android/ANDROID_BUILD.md`。
+- 对照 `.rulesync/rules/` 全部工程规范（SSOT、i18n 零硬编码、无魔术数字、生产零 `unwrap`/`expect`、硬件安全与 `performance-and-decoupling.md` 反熵增六道防线）。
 
 ## 输出要求
-1. **改动范围与影响面**：列出精确文件路径、受影响 crate / app / firmware 工具与 5 端联动范围；明确跨层常量与 i18n 文案落点，禁止新增平行模型或跨层魔术数字副本。
-2. **安全与架构权衡**：评估 SPI NOR Flash 磨损、OTA 防变砖边界、单拥有者并发、对象安全 Trait、CSP 最小权限、双轨自适应及 API-First 契约需求；确认未混入显式非目标。
-3. **OpenSpec 草案**：给出 `proposal.md`（含 `## Why`、`## What Changes`、非目标）、Delta Spec（使用 `## ADDED/MODIFIED/REMOVED Requirements` 与 `SHALL`/`MUST` Scenario）及可独立验证的 `tasks.md` 拆解（末项须包含 `make verify`）。
-4. **验证与回滚方案**：标明离线单测、Vitest/契约夹具测试、Python↔Rust 互验、Unicorn 仿真门禁、实机验证项与回滚路径。
+1. **改动范围、复用与粒度核对**：列出精确文件路径、受影响 crate / app / firmware 工具与 5 端联动范围；明确跨层常量与 i18n 文案落点，禁止新增平行模型或魔术数字副本。**先查全仓复用再新建**（如 `redact.ts`、CDP 工具、数学求值），若目标文件接近 `600 L` 软预警或达到 `800 L` 硬红线必须**先拆模块再加功能**，替换旧方案同步计划删旧债。
+2. **安全、DTO 与架构权衡**：评估 SPI NOR Flash 磨损、OTA 防变砖边界、单拥有者并发、对象安全 Trait、CSP 最小权限、Cargo Feature/TLS 隔离、双轨自适应及 API-First / Rust DTO 单源契约需求（`api/` 与 `make sync-dto` / `make check-dto`）；确认未混入显式非目标。
+3. **OpenSpec 草案与分支纪律**：确认在 `dev` 日常分支推进（`main` 稳发，遵守「3+1 消化节拍」）；给出 `proposal.md`（含 `## Why`、`## What Changes`、非目标）、Delta Spec（`## ADDED/MODIFIED/REMOVED Requirements` 与 `SHALL`/`MUST` Scenario）及可独立验证的 `tasks.md` 拆解（末项须含 `make verify` 与完成后 `make spec-archive` 归档闭环）。
+4. **验证与回滚方案**：标明离线单测、`node --test scripts/__tests__/*.test.mjs`、Vitest/契约夹具测试、Python↔Rust 互验、Unicorn 仿真门禁（Check 1..7 + `U-09`/`U-RT`）、实机验证项与回滚路径。
 
 ## 严格边界
 - 严禁修改任何业务代码或配置文件，仅输出分析与可执行方案。

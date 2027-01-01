@@ -23,6 +23,7 @@ use crate::switch_policy::{SwitchControlId, SwitchPersistenceMode};
 
 /// 运行平台形态因子（驱动桌面双窗/三窗外壳与移动端自适应外壳）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum PlatformFormFactor {
     Desktop,
@@ -31,6 +32,7 @@ pub enum PlatformFormFactor {
 
 /// 全 5 端平台能力向量（13 字段单源契约，供桌面与 Android/iOS 移动端按能力裁剪界面）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct PlatformCapabilities {
     pub os: String,
@@ -181,6 +183,7 @@ impl PlatformCapabilities {
 
 /// `AutoEQ` 内置 4 组目标参考曲线（对齐 `TargetCurveProfile`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum AutoEqTargetCurve {
     Hifi,
@@ -202,6 +205,7 @@ impl AutoEqTargetCurve {
 
 /// 单个频响 `(freqHz, splDb)` 采样点 DTO（用于 `AutoEQ` 自定义目标点表与官方频响目录）。
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct FrPointDto {
     pub freq_hz: f64,
@@ -210,6 +214,7 @@ pub struct FrPointDto {
 
 /// `solve_autoeq` 请求载荷。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct AutoEqSolveRequest {
     pub measurement_text: String,
@@ -230,6 +235,7 @@ pub struct AutoEqSolveRequest {
 
 /// `solve_autoeq` 响应载荷。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct AutoEqSolveResult {
     pub bands: Vec<PeqBand>,
@@ -242,6 +248,7 @@ pub struct AutoEqSolveResult {
 
 /// `import_apo_text` 响应载荷。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ApoImportResult {
     pub bands: Vec<PeqBand>,
@@ -253,6 +260,7 @@ pub struct ApoImportResult {
 
 /// 前端社区区域枚举（`'cn' | 'en' | 'jp' | 'kr'`）。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum CommunityRegionDto {
     #[default]
@@ -291,6 +299,7 @@ impl CommunityRegionDto {
 
 /// 社区登录方式（`'password' | 'code'`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum CommunityAuthMode {
     Password,
@@ -299,6 +308,7 @@ pub enum CommunityAuthMode {
 
 /// 社区登录会话只读投影（严禁包含明文密码或 Token）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct CommunitySessionDto {
     pub signed_in: bool,
@@ -346,6 +356,7 @@ impl Default for CommunitySessionDto {
 
 /// `login_community` 请求载荷（手动脱敏 `Debug`，严禁打印 `secret`）。
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct CommunityLoginRequest {
     pub region: CommunityRegionDto,
@@ -367,6 +378,7 @@ impl fmt::Debug for CommunityLoginRequest {
 
 /// `community_register` 请求载荷（手动脱敏 `Debug`，严禁打印 `password` 与 `code`）。
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct CommunityRegisterRequest {
     pub region: CommunityRegionDto,
@@ -390,6 +402,7 @@ impl fmt::Debug for CommunityRegisterRequest {
 
 /// `community_register` 响应 DTO（仅返回脱敏邮箱提示，不回显凭据）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct CommunityRegisterResultDto {
     pub region: CommunityRegionDto,
@@ -399,6 +412,7 @@ pub struct CommunityRegisterResultDto {
 
 /// 社区远端 PEQ 调音预设 DTO。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct CommunityPresetRemoteDto {
     pub id: String,
@@ -433,6 +447,7 @@ pub struct CommunityPresetRemoteDto {
 
 /// `list_community_presets` 分页响应 DTO（含服务端总数与翻页游标信息）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct CommunityPresetPageDto {
     pub items: Vec<CommunityPresetRemoteDto>,
@@ -444,6 +459,7 @@ pub struct CommunityPresetPageDto {
 
 /// `toggle_community_like` 响应 DTO。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct CommunityLikeResultDto {
     pub liked: bool,
@@ -452,6 +468,7 @@ pub struct CommunityLikeResultDto {
 
 /// `toggle_community_favorite` 响应 DTO。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct CommunityFavoriteResultDto {
     pub favorited: bool,
@@ -460,6 +477,7 @@ pub struct CommunityFavoriteResultDto {
 
 /// `list_community_comments` / `post_community_comment` 单条社区评论 DTO。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct CommunityCommentDto {
     pub id: String,
@@ -473,6 +491,7 @@ pub struct CommunityCommentDto {
 
 /// `list_community_tags` 单条社区标签 DTO。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct CommunityTagDto {
     pub uuid: String,
@@ -483,6 +502,7 @@ pub struct CommunityTagDto {
 
 /// 官方/社区参考曲线目录单条 DTO。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ReferenceCurveCatalogItemDto {
     pub uuid: String,
@@ -495,6 +515,7 @@ pub struct ReferenceCurveCatalogItemDto {
 
 /// `fetch_official_fr_catalog` 响应 DTO（包含 MM3A 官方原始频响点表与参考曲线目录）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct OfficialFrCatalogDto {
     pub mm3a_original_points: Vec<FrPointDto>,
@@ -503,6 +524,7 @@ pub struct OfficialFrCatalogDto {
 
 /// `publish_community_preset` 请求 DTO。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct PublishPresetRequest {
     pub title: String,
@@ -517,6 +539,7 @@ pub struct PublishPresetRequest {
 #[cfg(any(desktop, test))]
 #[allow(clippy::enum_variant_names)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 pub enum PatchProfileId {
     #[serde(rename = "v2-lite")]
     V2Lite,
@@ -539,6 +562,7 @@ impl PatchProfileId {
 
 /// BLE `FF15` OTA 刷机/回滚目标档位（含原厂 `stock-1.2.5` 回滚）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 pub enum OtaTargetProfile {
     #[serde(rename = "v2-lite")]
     V2Lite,
@@ -563,6 +587,7 @@ impl OtaTargetProfile {
 
 /// `.fot` 镜像探测到的固件档位。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 pub enum DetectedFotProfile {
     #[serde(rename = "v2-lite")]
     V2Lite,
@@ -591,6 +616,7 @@ impl DetectedFotProfile {
 /// `build_offline_patch_fot` 请求 DTO。
 #[cfg(any(desktop, test))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct BuildPatchFotRequest {
     pub profile: PatchProfileId,
@@ -600,6 +626,7 @@ pub struct BuildPatchFotRequest {
 
 /// `inspect_fot_file` 与 `build_offline_patch_fot` 统一校验结果 DTO。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct PatchFotInspectDto {
     pub path: String,
@@ -618,6 +645,7 @@ pub struct PatchFotInspectDto {
 
 /// OTA 刷前单项预检结论。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct OtaPreflightCheckItemDto {
     pub id: String,
@@ -627,6 +655,7 @@ pub struct OtaPreflightCheckItemDto {
 
 /// `run_ota_preflight` 响应 DTO。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct OtaPreflightDto {
     pub ready: bool,
@@ -642,6 +671,7 @@ pub struct OtaPreflightDto {
 
 /// `start_ble_ff15_ota` 请求 DTO。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct StartBleOtaRequest {
     pub fot_path: String,
@@ -650,11 +680,23 @@ pub struct StartBleOtaRequest {
     pub safety_checklist: Vec<bool>,
 }
 
+/// 双 `ACM8625S` 功放 7-bit I2C 总线地址白名单（右声道主机 `0x58` / 左声道从机 `0x5C`）。
+#[cfg(all(any(desktop, test), feature = "dto-schema"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub enum AcmI2cBusAddress {
+    #[serde(rename = "0x58")]
+    RightMaster,
+    #[serde(rename = "0x5C")]
+    LeftSlave,
+}
+
 /// 免拆机调试台 `ACM8625S` I2C 寄存器快照 DTO（对齐前端 `I2cRegisterSnapshot`）。
 #[cfg(any(desktop, test))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct I2cRegisterSnapshotDto {
+    #[cfg_attr(feature = "dto-schema", schemars(with = "AcmI2cBusAddress"))]
     pub bus_address: String,
     pub channel_label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -668,6 +710,7 @@ pub struct I2cRegisterSnapshotDto {
 /// `v2-debug` 5 字节环形诊断日志单条解码事件 DTO（对齐 `mm3a_protocol::DebugRingEvent`）。
 #[cfg(any(desktop, test))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct DebugRingEventDto {
     pub slot: u8,
@@ -680,6 +723,7 @@ pub struct DebugRingEventDto {
 /// `read_debug_ram_snapshot` 响应 DTO（对齐前端 `DebugRamSnapshotDto`）。
 #[cfg(any(desktop, test))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct DebugRamSnapshotDto {
     pub captured_at: String,
@@ -708,6 +752,7 @@ pub struct DebugRamSnapshotDto {
 
 /// 策略驱动开关写入载荷（与 `SwitchControlId` 一一对应）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(tag = "switchId", rename_all = "snake_case")]
 pub enum SwitchActionPayload {
     LrReverse {
@@ -768,6 +813,7 @@ impl SwitchActionPayload {
 
 /// `set_switch_with_persistence` 请求载荷。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SwitchPersistenceRequest {
     pub action: SwitchActionPayload,
@@ -778,6 +824,7 @@ pub struct SwitchPersistenceRequest {
 /// `sync_automation_config` 请求载荷。
 #[cfg(desktop)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SyncAutomationConfigRequest {
     pub hotkeys: Vec<HotkeyBindingDto>,
@@ -787,6 +834,7 @@ pub struct SyncAutomationConfigRequest {
 /// `evaluate_foreground_app` 请求载荷。
 #[cfg(desktop)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct EvaluateForegroundAppRequest {
     pub process_name: String,
@@ -796,6 +844,7 @@ pub struct EvaluateForegroundAppRequest {
 
 /// 系统通知分类（与 `NotificationPreferences.categories` 及测试通道严格对齐）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub enum NotificationCategoryDto {
     DeviceEvents,
@@ -821,6 +870,7 @@ impl NotificationCategoryDto {
 
 /// 操作系统原生通知权限状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub enum NotificationPermissionDto {
     Granted,
@@ -831,6 +881,7 @@ pub enum NotificationPermissionDto {
 
 /// 系统通知被策略拦截或发送失败的结构化原因码。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub enum NotificationSkipReasonDto {
     DisabledByUser,
@@ -844,6 +895,7 @@ pub enum NotificationSkipReasonDto {
 
 /// `send_system_notification` 请求载荷。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SendSystemNotificationRequest {
     pub category: NotificationCategoryDto,
@@ -857,6 +909,7 @@ pub struct SendSystemNotificationRequest {
 
 /// `send_system_notification` 响应载荷（绝不静默吞错）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct NotificationDispatchResultDto {
     pub sent: bool,
@@ -888,6 +941,7 @@ pub type AiImportProfilesResultDto = AiImportProfilesResult;
 
 /// 跨三窗实时刷新事件 `studio://storage-changed` 的变更域枚举。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum StorageChangedDomainDto {
     PeqProfiles,
@@ -902,6 +956,7 @@ pub enum StorageChangedDomainDto {
 
 /// 跨三窗实时刷新事件 `studio://storage-changed` 载荷。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct StorageChangedEventDto {
     pub domain: StorageChangedDomainDto,
@@ -915,3 +970,294 @@ pub struct StorageChangedEventDto {
 
 /// `storage_get_maintenance_report` 与 `storage_run_maintenance_now` 返回的结构化维护报告 DTO（与 `mm3a_storage::MaintenanceReport` 同源）。
 pub type MaintenanceReportDto = MaintenanceReport;
+
+#[cfg(feature = "dto-schema")]
+mod schema_export {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use schemars::{JsonSchema, SchemaGenerator, generate::SchemaSettings};
+    use serde_json::{Value, json};
+
+    use super::{
+        ApoImportResult, AutoEqSolveRequest, AutoEqSolveResult, AutoEqTargetCurve,
+        CommunityAuthMode, CommunityCommentDto, CommunityFavoriteResultDto, CommunityLikeResultDto,
+        CommunityLoginRequest, CommunityPresetPageDto, CommunityPresetRemoteDto,
+        CommunityRegionDto, CommunityRegisterRequest, CommunityRegisterResultDto,
+        CommunitySessionDto, CommunityTagDto, DetectedFotProfile, FrPointDto,
+        NotificationCategoryDto, NotificationDispatchResultDto, NotificationPermissionDto,
+        NotificationSkipReasonDto, OfficialFrCatalogDto, OtaPreflightCheckItemDto, OtaPreflightDto,
+        OtaTargetProfile, PatchFotInspectDto, PlatformCapabilities, PlatformFormFactor,
+        PublishPresetRequest, ReferenceCurveCatalogItemDto, SendSystemNotificationRequest,
+        StartBleOtaRequest, StorageChangedDomainDto, StorageChangedEventDto, SwitchActionPayload,
+        SwitchPersistenceRequest,
+    };
+
+    struct SchemaRegistry {
+        ser_gen: SchemaGenerator,
+        de_gen: SchemaGenerator,
+        exports: BTreeMap<String, Value>,
+        de_def_names: BTreeSet<String>,
+    }
+
+    impl SchemaRegistry {
+        fn new() -> Self {
+            Self {
+                ser_gen: SchemaSettings::default().for_serialize().into_generator(),
+                de_gen: SchemaSettings::default().for_deserialize().into_generator(),
+                exports: BTreeMap::new(),
+                de_def_names: BTreeSet::new(),
+            }
+        }
+
+        /// 注册 Rust → TS 输出/状态/事件 DTO（`Contract::Serialize`：所有必然序列化的字段均为必填）。
+        fn register_out<T: JsonSchema>(&mut self, ts_name: &str) {
+            let subschema = self.ser_gen.subschema_for::<T>();
+            if let Ok(val) = serde_json::to_value(subschema) {
+                self.exports.insert(ts_name.to_owned(), val);
+            }
+        }
+
+        /// 注册 TS → Rust 请求/输入 DTO（`Contract::Deserialize`：带 `#[serde(default)]` 或 `Option` 的字段可选）。
+        fn register_in<T: JsonSchema>(&mut self, ts_name: &str) {
+            let subschema = self.de_gen.subschema_for::<T>();
+            if let Ok(val) = serde_json::to_value(subschema) {
+                if let Some(def_name) = val
+                    .get("$ref")
+                    .and_then(Value::as_str)
+                    .and_then(|s| s.strip_prefix("#/$defs/"))
+                {
+                    self.de_def_names.insert(def_name.to_owned());
+                }
+                self.exports.insert(ts_name.to_owned(), val);
+            }
+        }
+
+        fn into_json(self) -> Result<String, serde_json::Error> {
+            let mut defs: BTreeMap<String, Value> = self
+                .ser_gen
+                .definitions()
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+
+            for (k, v) in self.de_gen.definitions() {
+                if self.de_def_names.contains(k) || !defs.contains_key(k) {
+                    defs.insert(k.clone(), v.clone());
+                }
+            }
+
+            serde_json::to_string_pretty(&json!({
+                "schemaVersion": 1,
+                "exports": self.exports,
+                "$defs": defs,
+            }))
+        }
+    }
+
+    fn register_protocol_and_core_dtos(reg: &mut SchemaRegistry) {
+        reg.register_out::<mm3a_protocol::InputSource>("InputSource");
+        reg.register_out::<mm3a_protocol::EqPreset>("EqPreset");
+        reg.register_out::<mm3a_protocol::FilterType>("FilterType");
+        reg.register_out::<mm3a_protocol::FirmwareTrack>("FirmwareTrack");
+        reg.register_out::<mm3a_protocol::DeviceCapabilities>("DeviceCapabilities");
+        reg.register_out::<mm3a_protocol::PeqBand>("PeqBand");
+        reg.register_out::<mm3a_protocol::LedMode>("LedMode");
+        reg.register_out::<mm3a_protocol::LedConfig>("LedConfig");
+        reg.register_out::<mm3a_protocol::SleepConfig>("SleepConfig");
+        reg.register_out::<mm3a_protocol::BootConfig>("BootConfig");
+        reg.register_out::<mm3a_protocol::StereoVuTelemetry>("StereoVuTelemetry");
+
+        reg.register_out::<mm3a_core::StudioTheme>("StudioThemeId");
+        reg.register_out::<mm3a_core::StudioLocale>("StudioLocale");
+        reg.register_out::<mm3a_core::AmbientVisualEffect>("AmbientVisualEffect");
+        reg.register_out::<mm3a_core::AmbientEffectIntensity>("AmbientEffectIntensity");
+        reg.register_out::<mm3a_core::ThemeBaseScheme>("ThemeBaseScheme");
+        reg.register_out::<mm3a_core::AppearanceMode>("AppearanceMode");
+        reg.register_out::<mm3a_core::CustomThemeTokens>("CustomThemeTokens");
+        reg.register_out::<mm3a_core::CustomThemeVariants>("CustomThemeVariants");
+        reg.register_out::<mm3a_core::CustomThemeDefinition>("CustomThemeDefinition");
+        reg.register_out::<mm3a_core::GlassSurfaceMode>("GlassSurfaceMode");
+        reg.register_out::<mm3a_core::GlassIntensity>("GlassIntensity");
+        reg.register_out::<mm3a_core::NotificationCategoryPreferences>(
+            "NotificationCategoryPreferencesDto",
+        );
+        reg.register_out::<mm3a_core::NotificationPreferences>("NotificationPreferencesDto");
+        reg.register_out::<mm3a_core::AppUpdatePreferences>("AppUpdatePreferencesDto");
+    }
+
+    fn register_ai_dtos(reg: &mut SchemaRegistry) {
+        reg.register_out::<mm3a_ai::AiProviderKind>("AiProviderKind");
+        reg.register_out::<mm3a_ai::AiFeatureKind>("AiFeatureKind");
+        reg.register_out::<mm3a_ai::AiReplySource>("AiReplySource");
+        reg.register_out::<mm3a_ai::AiMascotMood>("AiMascotMood");
+        reg.register_out::<mm3a_ai::AiMascotPose>("AiMascotPose");
+        reg.register_out::<mm3a_ai::AiMascotInteractionKind>("AiMascotInteractionKind");
+        reg.register_out::<mm3a_ai::AiFeatureBindings>("AiFeatureBindingsDto");
+        reg.register_out::<mm3a_ai::AiProviderPreset>("AiProviderPresetDto");
+        reg.register_out::<mm3a_ai::AiModelProfileSummary>("AiModelProfileSummaryDto");
+        reg.register_out::<mm3a_ai::AiSecretStorageBackend>("AiSecretStorageBackend");
+        reg.register_out::<mm3a_ai::AiConfigStatus>("AiStatusDto");
+        reg.register_in::<mm3a_ai::SaveAiConfigRequest>("SaveAiConfigRequest");
+        reg.register_in::<mm3a_ai::UpsertAiProfileRequest>("UpsertAiProfileRequest");
+        reg.register_in::<mm3a_ai::AiProfileDraft>("AiProfileDraftDto");
+        reg.register_in::<mm3a_ai::TestAiConnectionRequest>("TestAiConnectionRequest");
+        reg.register_in::<mm3a_ai::FetchAiModelsRequest>("FetchAiModelsRequest");
+        reg.register_out::<mm3a_ai::AiDiscoveredModel>("AiDiscoveredModelDto");
+        reg.register_out::<mm3a_ai::AiModelDiscoveryResult>("AiModelDiscoveryResultDto");
+        reg.register_out::<mm3a_ai::AiImportProfilesResult>("AiImportProfilesResultDto");
+        reg.register_in::<mm3a_ai::AiAcousticContext>("AiAcousticContextDto");
+        reg.register_in::<mm3a_ai::AiMascotRequest>("AiMascotRequestDto");
+        reg.register_out::<mm3a_ai::AiMascotReply>("AiMascotReplyDto");
+        reg.register_out::<mm3a_ai::AiPeqBandProposal>("AiPeqBandProposalDto");
+        reg.register_in::<mm3a_ai::AiPeqRequest>("AiPeqRequestDto");
+        reg.register_out::<mm3a_ai::AiPeqSuggestion>("AiPeqSuggestionDto");
+        reg.register_in::<mm3a_ai::AiDiagnosticRequest>("AiDiagnosticRequestDto");
+        reg.register_out::<mm3a_ai::AiDiagnosticAdvice>("AiDiagnosticAdviceDto");
+        reg.register_out::<mm3a_ai::AiConnectionTestResult>("AiConnectionTestResultDto");
+    }
+
+    fn register_storage_dtos(reg: &mut SchemaRegistry) {
+        reg.register_out::<mm3a_storage::PeqProfileKind>("StoragePeqProfileKind");
+        reg.register_out::<mm3a_storage::PeqSourceKind>("StoragePeqSourceKind");
+        reg.register_out::<mm3a_storage::StoredPeqBand>("StoredPeqBandDto");
+        reg.register_out::<mm3a_storage::PeqProfile>("StoragePeqProfileDto");
+        reg.register_out::<mm3a_storage::CustomTargetCurve>("StorageCustomTargetCurveDto");
+        reg.register_out::<mm3a_storage::MeasurementChannelMode>("StorageMeasurementChannelMode");
+        reg.register_out::<mm3a_storage::RoomMeasurement>("StorageRoomMeasurementDto");
+        reg.register_out::<mm3a_storage::CommunityFavoriteCacheEntry>(
+            "StorageCommunityFavoriteEntryDto",
+        );
+        reg.register_out::<mm3a_storage::AiScene>("StorageAiScene");
+        reg.register_out::<mm3a_storage::AiMessageRole>("StorageAiMessageRole");
+        reg.register_out::<mm3a_storage::AiMessageSource>("StorageAiMessageSource");
+        reg.register_out::<mm3a_storage::AiConversation>("StorageAiConversationDto");
+        reg.register_out::<mm3a_storage::AiMessage>("StorageAiMessageDto");
+        reg.register_out::<mm3a_storage::KvNamespace>("StorageKvNamespace");
+        reg.register_out::<mm3a_storage::KvEntry>("StorageKvEntryDto");
+        reg.register_out::<mm3a_storage::BlobPurpose>("StorageBlobPurpose");
+        reg.register_out::<mm3a_storage::AssetBlobMeta>("StorageAssetBlobMetaDto");
+        reg.register_out::<mm3a_storage::ImportMode>("StorageImportMode");
+        reg.register_out::<mm3a_storage::ImportReport>("StorageImportReportDto");
+        reg.register_out::<mm3a_storage::StorageStats>("StorageStatsDto");
+        reg.register_out::<mm3a_storage::MaintenanceReport>("MaintenanceReportDto");
+    }
+
+    fn register_studio_shared_dtos(reg: &mut SchemaRegistry) {
+        reg.register_out::<crate::error::ErrorCode>("ErrorCode");
+        reg.register_out::<crate::error::CommandError>("CommandError");
+        reg.register_out::<PlatformFormFactor>("PlatformFormFactor");
+        reg.register_out::<PlatformCapabilities>("PlatformCapabilities");
+        reg.register_out::<AutoEqTargetCurve>("AutoEqTargetCurve");
+        reg.register_out::<FrPointDto>("FrPointDto");
+        reg.register_in::<AutoEqSolveRequest>("AutoEqSolveRequest");
+        reg.register_out::<AutoEqSolveResult>("AutoEqSolveResult");
+        reg.register_out::<ApoImportResult>("ApoImportResult");
+        reg.register_out::<CommunityRegionDto>("CommunityRegion");
+        reg.register_out::<CommunityAuthMode>("CommunityAuthMode");
+        reg.register_out::<CommunitySessionDto>("CommunitySessionDto");
+        reg.register_in::<CommunityLoginRequest>("CommunityLoginRequest");
+        reg.register_in::<CommunityRegisterRequest>("CommunityRegisterRequest");
+        reg.register_out::<CommunityRegisterResultDto>("CommunityRegisterResultDto");
+        reg.register_out::<CommunityPresetRemoteDto>("CommunityPresetRemoteDto");
+        reg.register_out::<CommunityPresetPageDto>("CommunityPresetPageDto");
+        reg.register_out::<CommunityLikeResultDto>("CommunityLikeResultDto");
+        reg.register_out::<CommunityFavoriteResultDto>("CommunityFavoriteResultDto");
+        reg.register_out::<CommunityCommentDto>("CommunityCommentDto");
+        reg.register_out::<CommunityTagDto>("CommunityTagDto");
+        reg.register_out::<ReferenceCurveCatalogItemDto>("ReferenceCurveCatalogItemDto");
+        reg.register_out::<OfficialFrCatalogDto>("OfficialFrCatalogDto");
+        reg.register_in::<PublishPresetRequest>("PublishPresetRequest");
+        reg.register_out::<OtaTargetProfile>("OtaTargetProfile");
+        reg.register_out::<DetectedFotProfile>("DetectedFotProfile");
+        reg.register_out::<PatchFotInspectDto>("PatchFotInspectDto");
+        reg.register_out::<OtaPreflightCheckItemDto>("OtaPreflightCheckItemDto");
+        reg.register_out::<OtaPreflightDto>("OtaPreflightDto");
+        reg.register_in::<StartBleOtaRequest>("StartBleOtaRequest");
+        reg.register_out::<crate::switch_policy::SwitchPersistenceMode>("SwitchPersistenceMode");
+        reg.register_out::<crate::switch_policy::SwitchPersistencePolicy>(
+            "SwitchPersistencePolicy",
+        );
+        reg.register_out::<crate::switch_policy::SwitchControlId>("SwitchControlId");
+        reg.register_out::<crate::switch_policy::SwitchPolicyEntry>("SwitchPolicyEntry");
+        reg.register_in::<SwitchActionPayload>("SwitchActionPayload");
+        reg.register_in::<SwitchPersistenceRequest>("SwitchPersistenceRequest");
+        reg.register_out::<NotificationCategoryDto>("NotificationCategory");
+        reg.register_out::<NotificationPermissionDto>("NotificationPermission");
+        reg.register_out::<NotificationSkipReasonDto>("NotificationSkipReason");
+        reg.register_in::<SendSystemNotificationRequest>("SendSystemNotificationRequest");
+        reg.register_out::<NotificationDispatchResultDto>("NotificationDispatchResultDto");
+        reg.register_out::<StorageChangedDomainDto>("StorageChangedDomain");
+        reg.register_out::<StorageChangedEventDto>("StorageChangedEventDto");
+        reg.register_out::<crate::snapshot::model::AudioStreamInfoDto>("AudioStreamInfoDto");
+        reg.register_out::<crate::snapshot::OtaStatusDto>("OtaStatusDto");
+        reg.register_out::<crate::snapshot::model::DiagnosticSummaryDto>("DiagnosticSummaryDto");
+        reg.register_out::<crate::snapshot::VisualPreferencesDto>("VisualPreferencesDto");
+        reg.register_out::<crate::snapshot::StudioSnapshotDto>("StudioSnapshotDto");
+        reg.register_out::<crate::liquid_glass::LiquidGlassCapabilitiesDto>(
+            "LiquidGlassCapabilitiesDto",
+        );
+        reg.register_in::<crate::liquid_glass::LiquidGlassApplyRequest>("LiquidGlassApplyRequest");
+        reg.register_out::<crate::updater::AppUpdateProgressStage>("AppUpdateProgressStage");
+        reg.register_out::<crate::updater::AppUpdateCheckResult>("AppUpdateCheckResultDto");
+        reg.register_out::<crate::updater::AppUpdateProgressEvent>("AppUpdateProgressEventDto");
+        reg.register_out::<crate::updater::AppUpdateInstallResult>("AppUpdateInstallResultDto");
+        reg.register_out::<crate::power_events::PowerEventKind>("PowerEventKind");
+        reg.register_out::<crate::power_events::PowerEventSource>("PowerEventSource");
+        reg.register_out::<crate::power_events::PowerLifecycleStatusDto>("PowerLifecycleStatusDto");
+    }
+
+    #[cfg(desktop)]
+    fn register_studio_desktop_dtos(reg: &mut SchemaRegistry) {
+        reg.register_out::<super::PatchProfileId>("PatchProfileId");
+        reg.register_in::<super::BuildPatchFotRequest>("BuildPatchFotRequest");
+        reg.register_out::<super::I2cRegisterSnapshotDto>("I2cRegisterSnapshot");
+        reg.register_out::<super::DebugRingEventDto>("DebugRingEventDto");
+        reg.register_out::<super::DebugRamSnapshotDto>("DebugRamSnapshotDto");
+        reg.register_in::<super::SyncAutomationConfigRequest>("SyncAutomationConfigRequest");
+        reg.register_in::<super::EvaluateForegroundAppRequest>("EvaluateForegroundAppRequest");
+        reg.register_out::<crate::linux_udev::LinuxUsbPermissionState>("LinuxUsbPermissionState");
+        reg.register_out::<crate::linux_udev::LinuxUsbPermissionStatusDto>(
+            "LinuxUsbPermissionStatusDto",
+        );
+        reg.register_out::<crate::linux_udev::LinuxUsbAuthResultDto>("LinuxUsbAuthResultDto");
+        reg.register_out::<crate::mascot::MascotDockEdge>("MascotDockEdge");
+        reg.register_out::<crate::mascot::MascotLogicalRectDto>("MascotLogicalRectDto");
+        reg.register_in::<crate::mascot::MascotSpawnAnchorDto>("MascotSpawnAnchorDto");
+        reg.register_out::<crate::mascot::MascotHitRectDto>("MascotHitRectDto");
+        reg.register_out::<crate::mascot::WindowAnchorRectDto>("WindowAnchorRectDto");
+        reg.register_out::<crate::mascot::PopoverDockPoseDto>("PopoverDockPoseDto");
+        reg.register_out::<crate::mascot::MascotAnchorReason>("MascotAnchorReason");
+        reg.register_out::<crate::mascot::MascotAnchorEventDto>("MascotAnchorEventDto");
+        reg.register_out::<crate::mascot::MascotCommandEventDto>("MascotCommandEventDto");
+        reg.register_out::<crate::mascot::MascotDesktopStateDto>("MascotDesktopStateDto");
+        reg.register_out::<crate::automation_runtime::HotkeyAction>("HotkeyActionKey");
+        reg.register_out::<crate::automation_runtime::HotkeyBindingDto>("HotkeyBinding");
+        reg.register_in::<crate::automation_runtime::SceneRuleDto>("AppSceneRule");
+        reg.register_out::<crate::automation_runtime::ShortcutBackendMode>("ShortcutBackendMode");
+        reg.register_out::<crate::automation_runtime::ForegroundMonitorMode>(
+            "ForegroundMonitorMode",
+        );
+        reg.register_out::<crate::automation_runtime::HotkeyCliMappingDto>("HotkeyCliMappingDto");
+        reg.register_out::<crate::automation_runtime::AutomationRuntimeStatusDto>(
+            "AutomationRuntimeStatusDto",
+        );
+        reg.register_out::<crate::automation_runtime::AutomationStateDto>("AutomationStateDto");
+    }
+
+    pub fn export_json() -> Result<String, serde_json::Error> {
+        let mut reg = SchemaRegistry::new();
+        register_protocol_and_core_dtos(&mut reg);
+        register_ai_dtos(&mut reg);
+        register_storage_dtos(&mut reg);
+        register_studio_shared_dtos(&mut reg);
+        #[cfg(desktop)]
+        register_studio_desktop_dtos(&mut reg);
+        reg.into_json()
+    }
+}
+
+/// 导出全量前端共享 Tauri IPC DTO 的确定性 JSON Schema（供 `scripts/generate_studio_types.mjs` 消费）。
+#[cfg(feature = "dto-schema")]
+pub fn export_studio_dto_schema_json() -> Result<String, serde_json::Error> {
+    schema_export::export_json()
+}

@@ -26,6 +26,7 @@ const MANUAL_UDEV_INSTALL_COMMAND: &str = "sudo install -Dm644 packaging/linux/7
 
 /// Linux USB 设备访问权限四态枚举。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum LinuxUsbPermissionState {
     NotApplicable,
@@ -36,6 +37,7 @@ pub enum LinuxUsbPermissionState {
 
 /// Linux USB 权限检测快照 DTO（跨 IPC 返回给前端设置页、主控台与托盘浮窗）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct LinuxUsbPermissionStatusDto {
     pub supported: bool,
@@ -50,6 +52,7 @@ pub struct LinuxUsbPermissionStatusDto {
 
 /// Linux `pkexec` 一键授权执行结果 DTO。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct LinuxUsbAuthResultDto {
     pub authorized: bool,

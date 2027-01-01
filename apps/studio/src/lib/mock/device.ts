@@ -262,7 +262,7 @@ export function createDeviceHandlers(ctx: MockContext): DeviceHandlers {
         case 'mono_downmix':
           return h.setMonoDownmix(a.enabled);
         case 'boot_default_input':
-          return h.setBootDefaultInput(a.bootDefaultSource);
+          return h.setBootDefaultInput(a.bootDefaultSource ?? null);
         case 'multipoint_labs':
           return h.setMultipointLabs(a.enabled, a.acknowledgeLabsRisk, a.disableLdacAutomatically);
         case 'off_timer': {
