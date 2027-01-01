@@ -38,7 +38,9 @@ keyring = "4.2.0"
 tracing = "0.1.45"
 
 [workspace.lints.rust]
-unsafe_code = "forbid"
+# 默认禁止隐式 unsafe；仅在确有必要的 OS FFI / 底层硬件边界允许局部 #[allow(unsafe_code)] 并附 // SAFETY 说明。
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
 deprecated = "deny"
 deprecated_in_future = "deny"
 

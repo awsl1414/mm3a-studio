@@ -31,7 +31,7 @@ claudecode:
    - **反假绿灯零吞错与工作流卫生**：严禁新增 `let Ok(...) = daemon.*.await else { return self.transition_disconnected`、`let _ = .*set_always_on_top`、组件手写 `URL.createObjectURL`/`revokeObjectURL` 或 `.github/workflows/*.yml` `> 30` 有效行无单测内联块（核对 `verify_anti_false_green.mjs` 与 `verify_workflow_hygiene.mjs` 全绿且零新增豁免）；
    - **若缺少负向禁用门禁（Q2）、TOCTOU 后端复检（Q3）、代际守卫（`epoch` / `LatestRequestGate`，Q4）、连续多轮与后端快照回推测试（Q5）、红灯先行证据或反假绿灯零吞错，直接判不通过（P0 阻断）**。
 5. **SSOT、架构、分层、i18n 与用户文案合规**：
-   - `mm3a-protocol` 零 I/O；传输 Trait 对象安全；两级 Fail-Closed 身份门控；`src-tauri` 零平行状态/策略表、严格 CSP、最小 `capabilities/`；生产 Rust 零 `unsafe`/`unwrap`/`expect`/`panic!` 与字符串匹配错误分类；`.svelte` 禁直调 Tauri IPC / `.getTransport()`；生产 `dist` 零 Mock/调试残留；
+   - `mm3a-protocol` 零 I/O；传输 Trait 对象安全；两级 Fail-Closed 身份门控；`src-tauri` 零平行状态/策略表、严格 CSP、最小 `capabilities/`；生产 Rust 零 `unwrap`/`expect`/`panic!` 与字符串匹配错误分类，必要 `unsafe` 须最小作用域且附 `// SAFETY:` 不变量证明；`.svelte` 禁直调 Tauri IPC / `.getTransport()`；生产 `dist` 零 Mock/调试残留；
    - 常量归口单一源（零跨层魔术数字）；i18n 零硬编码、`i18n.test.ts` 全键对齐零残留汉字；
    - **用户文案合规（对齐 `ui-copy-standards.md`）**：UI、`apps/site`、`README*.md`、`CHANGELOG.md`/Release 严禁外泄内部波次号（`Wxx`/`REQ-*`）、协议/寄存器/补丁黑话、测试 KPI 表、多余 `!`/`！` 或首屏文字墙。
 6. **治理与语言合规**：仅改 `.rulesync/` 源头（未手改生成目录）、未提交 `*.fot`/`*.bin`/`.venv/`；开发者与用户阅读内容使用准确简体中文且专有名词准确，面向 Agent 内容使用最适合 Agent 的语言。

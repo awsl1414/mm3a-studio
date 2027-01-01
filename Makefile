@@ -2,11 +2,13 @@
 
 .PHONY: help ensure-deps install skills-install skill-add sync check sync-dto check-dto \
 	spec-list spec-specs spec-status spec-doctor spec-context spec-validate spec-view spec-new spec-archive \
-	api-validate rust-fmt rust-clippy rust-test \
-	web-dev web-check web-build site-dev site-check site-build site-preview ui-arch-verify ui-geometry-verify ui-mobile-geometry-verify ui-e2e-verify ui-native-verify ui-ai-audit studio-dist-purity \
+	api-validate rust-fmt rust-clippy rust-test rust-arch-verify workflow-verify anti-false-green scripts-test \
+	web-dev web-check web-test web-build site-dev site-test site-check site-build site-verify site-preview \
+	ui-arch-verify ui-geometry-verify ui-mobile-geometry-verify ui-e2e-verify ui-e2e-fast ui-native-verify ui-ai-audit studio-dist-purity \
 	studio-debug-scenarios studio-debug-inspect studio-debug-matrix studio-tauri-dev-debug \
-	lint format tauri-dev tauri-build tauri-build-dev-dmg ios-sim-check ios-sim-build ios-sim-install install-udev bump-version check-version \
-	firmware-check firmware-test firmware-baseline-check firmware-upstream-check fot-interop verify clean clean-artifacts clean-mobile-gen
+	lint format tauri-dev tauri-build tauri-build-dev-dmg ios-check ios-sim-check ios-sim-build ios-sim-install install-udev bump-version check-version \
+	firmware-check firmware-test firmware-unicorn firmware-baseline-check firmware-upstream-check fot-interop \
+	verify verify-unicorn verify-rust verify-web verify-firmware pre-release-check clean clean-artifacts clean-mobile-gen
 
 PYTHON := $(if $(wildcard .venv/bin/python3),.venv/bin/python3,python3)
 
@@ -17,9 +19,12 @@ SKILL  ?=
 VERSION ?=
 ARGS   ?=
 
-help: ## 显示常用操作列表
-	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
-		awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-22s\033[0m %s\n", $$1, $$2}'
+help: ## 显示分组常用命令列表
+	@awk 'BEGIN {FS = ":.*?## "} \
+		/^##@/ {printf "\n\033[1;33m%s\033[0m\n", substr($$0, 5)} \
+		/^[a-zA-Z0-9_-]+:.*?## / {printf "  \033[36m%-26s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+
+##@ 治理与规范（Agent / OpenSpec / DTO）
 
 ensure-deps:
 	@if [ ! -d node_modules/.bin ]; then pnpm install --frozen-lockfile; fi
@@ -76,6 +81,8 @@ spec-archive: ensure-deps ## 归档已完成变更（用法: make spec-archive C
 	@test -n "$(CHANGE)" || (echo "请指定 CHANGE，例如: make spec-archive CHANGE=my-change" && exit 1)
 	pnpm exec openspec archive $(CHANGE)
 
+##@ Rust 与静态门禁
+
 api-validate: ensure-deps ## 校验 api/**/*.json（OpenAPI 3.1 与 JSON Schema 基本不变量）
 	node scripts/verify.mjs --only api
 
@@ -87,6 +94,20 @@ rust-clippy: ## 运行 Rust Clippy 严格静态检查（含 --all-features）
 
 rust-test: ## 运行 Rust Workspace 单元测试（含 --all-features）
 	@if [ -f Cargo.toml ]; then cargo test --workspace --all-features; else echo "skip rust-test (no Cargo.toml yet)"; fi
+
+rust-arch-verify: ## 运行 Rust 架构与特征隔离守门员（支持 ARGS="--json"）
+	node scripts/verify_rust_architecture.mjs $(ARGS)
+
+workflow-verify: ## 运行 GitHub Actions 工作流卫生与棘轮校验
+	node scripts/verify_workflow_hygiene.mjs
+
+anti-false-green: ## 运行防假绿灯与防吞错四条红线校验
+	node scripts/verify_anti_false_green.mjs
+
+scripts-test: ## 运行全量 scripts/__tests__/*.test.mjs 自动化脚本单测
+	node --test scripts/__tests__/*.test.mjs
+
+##@ 前端 Studio 与官网
 
 lint: ensure-deps ## 运行 Biome 静态检查与格式校验
 	pnpm run lint
@@ -100,11 +121,17 @@ web-dev: ensure-deps ## 启动 @mm3a/studio 前端开发服务器
 web-check: ensure-deps ## 运行 @mm3a/studio 类型与 Svelte 5 检查
 	pnpm run web:check
 
+web-test: ensure-deps ## 运行 @mm3a/studio 全量 Vitest 单元测试
+	pnpm --filter @mm3a/studio test
+
 web-build: ensure-deps ## 构建 @mm3a/studio 前端生产包
 	pnpm run web:build
 
 site-dev: ensure-deps ## 启动 @mm3a/site 产品官网开发服务器（http://localhost:4173，支持 ARGS="--host"）
 	pnpm --filter @mm3a/site exec vite --port 4173 $(ARGS)
+
+site-test: ensure-deps ## 运行 @mm3a/site 官网单元测试
+	pnpm --filter @mm3a/site test
 
 site-check: ensure-deps ## 运行 @mm3a/site 类型与 Svelte 5 检查
 	pnpm run site:check
@@ -112,8 +139,13 @@ site-check: ensure-deps ## 运行 @mm3a/site 类型与 Svelte 5 检查
 site-build: ensure-deps ## 构建 @mm3a/site 产品官网生产包
 	pnpm run site:build
 
+site-verify: site-test site-check site-build ## 一键校验产品官网（单测 + 类型检查 + 生产构建 + Biome）
+	pnpm exec biome check --error-on-warnings apps/site
+
 site-preview: site-build ## 构建并启动 @mm3a/site 产品官网生产预览（http://localhost:4174，支持 ARGS="--host"）
 	pnpm --filter @mm3a/site exec vite preview --port 4174 $(ARGS)
+
+##@ UI 质检与桌面联调
 
 ui-arch-verify: ensure-deps ## 运行 Tailwind v4 / WKWebView / 原生玻璃静态 UI 架构守门员（支持 ARGS="--json"）
 	node scripts/verify_ui_architecture.mjs $(ARGS)
@@ -124,8 +156,11 @@ ui-geometry-verify: ensure-deps ## 运行全 7 页 + 托盘浮窗真实浏览器
 ui-mobile-geometry-verify: ensure-deps ## 运行现代旗舰手机优先 5 视口移动几何与单入口零桌宠裁剪门禁
 	node scripts/verify_studio_mobile_geometry.mjs
 
-ui-e2e-verify: ensure-deps ## 运行端到端实操点击 + 多分辨率视觉/动效/对比度自动化测试套件
+ui-e2e-verify: ensure-deps ## 运行端到端实操点击 + 多分辨率视觉/动效/对比度自动化测试套件（含截图）
 	node scripts/verify_studio_e2e_ux.mjs $(ARGS)
+
+ui-e2e-fast: ensure-deps ## 快速运行端到端实操断言（跳过构建与 PNG 导出）
+	node scripts/verify_studio_e2e_ux.mjs --no-screenshots --skip-build $(ARGS)
 
 ui-native-verify: ensure-deps ## 运行原生 macOS Tauri 三窗系统实拍验证并自动串联确定性像素门禁（隔离真机 v2full）
 	node scripts/verify_studio_native_macos.mjs --run-ai-judge $(ARGS)
@@ -148,6 +183,8 @@ studio-debug-matrix: ensure-deps ## 运行 Studio 多场景/主题/语言调试�
 studio-tauri-dev-debug: ensure-deps ## 启动带 dev-debug 特性的 Tauri 2 桌面联调模式
 	pnpm run studio:tauri:dev:debug
 
+##@ 桌面 / 移动端构建与发版
+
 tauri-dev: ensure-deps ## 启动 Tauri 2 桌面开发模式
 	pnpm run tauri:dev
 
@@ -156,6 +193,10 @@ tauri-build: ensure-deps ## 构建 Tauri 2 桌面安装包
 
 tauri-build-dev-dmg: ensure-deps ## 构建 macOS arm64 开发版 DMG（含 dev-debug 后端与 DevLab 前端调试台）
 	pnpm run tauri:build:dev:dmg
+
+ios-check: ## 校验 Rust iOS 真机与模拟器双目标交叉编译（零警告）
+	cargo check --manifest-path apps/studio/src-tauri/Cargo.toml --target aarch64-apple-ios-sim
+	cargo check --manifest-path apps/studio/src-tauri/Cargo.toml --target aarch64-apple-ios
 
 ios-sim-check: ## 校验 Rust aarch64-apple-ios-sim 交叉编译
 	cargo check --manifest-path apps/studio/src-tauri/Cargo.toml --target aarch64-apple-ios-sim
@@ -179,18 +220,23 @@ ios-sim-install: ## 安装并启动 iOS Simulator .app 至已开机模拟器（�
 install-udev: ## 安装 Linux USB udev 规则（35d8:012e，0660 + uaccess）并即时重载
 	./packaging/linux/install-udev.sh
 
-bump-version: ## 同步全部 6 处版本号真相源（用法: make bump-version VERSION=1.1.0-beta.1 [ARGS="--dry-run"]）
-	@test -n "$(VERSION)" || (echo "请指定 VERSION，例如: make bump-version VERSION=1.1.0-beta.1" && exit 1)
+bump-version: ## 同步全部 6 处版本号真相源（用法: make bump-version VERSION=1.0.0-rc.4 [ARGS="--dry-run"]）
+	@test -n "$(VERSION)" || (echo "请指定 VERSION，例如: make bump-version VERSION=1.0.0-rc.4 或 1.0.0" && exit 1)
 	node scripts/bump_version.mjs $(VERSION) $(ARGS)
 
 check-version: ## 校验全部 6 处版本号真相源一致性
 	node scripts/bump_version.mjs --check
+
+##@ 固件工具与 Unicorn 离线仿真
 
 firmware-check: ## 语法校验 firmware/tools/*.py 工具脚本与本地固件基线台账
 	@if ls firmware/tools/*.py >/dev/null 2>&1; then $(PYTHON) -m py_compile firmware/tools/*.py && $(PYTHON) firmware/tools/check_upstream_firmware.py --check-local && $(PYTHON) firmware/tools/build_patch.py --validate-profiles; else echo "skip firmware-check (no firmware/tools/*.py yet)"; fi
 
 firmware-test: ## 运行 firmware/tools 离线单元测试套件
 	$(PYTHON) -m unittest discover -s firmware/tools -p 'test_*.py'
+
+firmware-unicorn: ## 强制运行全三档 Unicorn 离线仿真门禁（Check 1..8 + U-09/U-10/U-11/U-RT）
+	MM3A_REQUIRE_UNICORN=1 $(PYTHON) firmware/tools/mm3a_unicorn_verify.py $(ARGS)
 
 firmware-baseline-check: ## 校验 firmware/baselines/manifest.json 及本地缓存官方 .fot 完整性
 	$(PYTHON) firmware/tools/check_upstream_firmware.py --check-local
@@ -201,8 +247,24 @@ firmware-upstream-check: ## 联网查询水月雨官方目录，探测未收录�
 fot-interop: ## 运行 Python ↔ Rust 跨语言 .fot 与 v2_cfg_t 互验
 	$(PYTHON) scripts/verify_fot_interop.py
 
+##@ 一站式验证与清理
+
 verify: ensure-deps ## 一站式并行校验（Agent + OpenSpec + API + Rust + Web + Firmware + 跨语言互验）
 	pnpm run verify
+
+verify-unicorn: ensure-deps ## 全量验证金字塔并强制开启 Unicorn 三档仿真（发版前推荐）
+	MM3A_REQUIRE_UNICORN=1 pnpm run verify
+
+verify-rust: ensure-deps ## 仅运行 Rust 组校验（fmt + clippy + no-default + test）
+	node scripts/verify.mjs --only rust
+
+verify-web: ensure-deps ## 仅运行 Web 组校验（Biome + UI 架构 + scripts 单测 + check + Vitest + build + purity）
+	node scripts/verify.mjs --only web
+
+verify-firmware: ensure-deps ## 仅运行固件组校验并强制开启 Unicorn 仿真
+	MM3A_REQUIRE_UNICORN=1 node scripts/verify.mjs --only firmware
+
+pre-release-check: check check-version check-dto workflow-verify anti-false-green verify-unicorn site-verify ui-e2e-fast ios-check ## 发版前全量门禁一站式总检（11/11 + 官网 + E2E + iOS 双目标）
 
 clean: ## 清理本地构建产物
 	rm -rf bin apps/studio/dist apps/site/dist firmware/out

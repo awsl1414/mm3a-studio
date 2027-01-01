@@ -25,7 +25,7 @@ description: 快速汇总 mm3a-studio 的单一职责文档地图、三层规则
    - **规格治理（`OpenSpec 2.x`）**：`openspec/specs/` 存已归档主规格，`openspec/changes/` 存进行中变更四件套。
 
 3. **拆解后的代码与固件分层**：
-   - **Rust Workspace（9 Crate）**：`crates/mm3a-{core,cli,ai,daemon,community,protocol,transport,fot,storage}/src/`（Edition 2024，`unsafe_code = "forbid"`，生产代码零 `unwrap`/`expect`）；
+   - **Rust Workspace（9 Crate）**：`crates/mm3a-{core,cli,ai,daemon,community,protocol,transport,fot,storage}/src/`（Edition 2024，默认 `unsafe_code = "deny"` 必要 FFI 边界可最小范围豁免并附 `// SAFETY:`，生产代码零 `unwrap`/`expect`）；
    - **Tauri 2 桌面/移动应用（`apps/studio/`）**：
      - 后端 `src-tauri/src/{commands,services/device,bridge,snapshot,mascot,liquid_glass,tests}/` 及 `services/official_firmware.rs`（全 5 端匿名自动下载官方 `1.2.5` 基线 + E-10/SSRF/SHA-256 校验缓存 + 本地合成 `v2-*`）；
      - 前端 `src/lib/{liquid-glass,ambient-engine,mock,controllers,dev,visual,ui-engines,utils,workers}/`、`src/lib/stores/{device,theme}/`、`src/lib/types.generated.ts`（162 DTO 自动生成）、`src/components/{ui,firmware}/`；
