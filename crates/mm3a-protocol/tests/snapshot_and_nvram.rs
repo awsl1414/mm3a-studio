@@ -1,6 +1,9 @@
 //! `mm3a-protocol` 黑盒集成测试：24 B 原子快照、20 B 紧凑快照与 `v2_cfg_t` / `v2_cfg_ext` / `v2_peq_ext_t` NVRAM 编解码。
 
-use mm3a_protocol::constants::HID_REPORT_LEN;
+use mm3a_protocol::constants::{
+    COMPACT_CAP_FINE_VOL_100, COMPACT_CAP_PEQ_18BAND, COMPACT_LDAC_HIRES_BIT, HID_CAP_FINE_VOL_100,
+    HID_CAP_PEQ_18BAND, HID_REPORT_LEN, MASTER_VOL_MAX_FINE, MASTER_VOL_MAX_LEGACY, SYS52_RATE_96K,
+};
 use mm3a_protocol::{
     FilterType, FirmwareTrack, InputSource, LedConfig, LedMode, PeqBand, ProtocolError,
     STOCK_PEQ_EXT_DEFAULT_FREQS_HZ, V2_EXT_FLAG_BT_GAME_MODE, V2_EXT_FLAG_MULTIPOINT_LABS,
@@ -98,9 +101,15 @@ fn hid_24b_snapshot_decodes_tracks_flags_bounds_and_rejects_corrupt_fields() {
         })
     ));
 
-    // master_volume > 16 与错误 snapshot 魔数必须 Fail-Closed 拒收。
+    // v2.2 精细音量（0..=100）合法解码；master_volume > 100 与错误 snapshot 魔数必须 Fail-Closed 拒收。
+    let mut fine_vol = snap;
+    fine_vol[8] = 85;
+    let decoded_fine = hid::decode_status_snapshot_response(&fine_vol, "1.2.5-v2-debug").unwrap();
+    assert_eq!(decoded_fine.master_volume, 85);
+    assert_eq!(decoded_fine.master_volume_max, MASTER_VOL_MAX_FINE);
+
     let mut bad_vol = snap;
-    bad_vol[8] = 17;
+    bad_vol[8] = 101;
     assert!(matches!(
         hid::decode_status_snapshot_response(&bad_vol, "1.2.5-v2-debug"),
         Err(ProtocolError::InvalidParameter {
@@ -141,20 +150,110 @@ fn hid_24b_page1_vu_and_gaia_20b_compact_snapshot_decoders() {
     assert_eq!(vu.bt_state, Some(0x02));
     assert_eq!(vu.max_peq_bands, Some(18));
     assert_eq!(vu.ext_cap_bits, Some(0x0001));
+    assert!(!vu.supports_fine_vol_100());
+    assert_eq!(vu.reported_master_vol_max(), None);
 
-    // BLE GAIA F31 op 0x07 20 B 紧凑快照（含 bit7=LDAC、bit4=18band、low4=采样率）。
+    // v2.2 HID 0x26 page=1：p[12] = PEQ_18BAND | FINE_VOL_100 (0x03)，p[13] = 100 (0x64)。
+    let mut vu_fine_rsp = vu_rsp;
+    #[allow(clippy::cast_possible_truncation)]
+    {
+        vu_fine_rsp[16] = (HID_CAP_PEQ_18BAND as u8) | HID_CAP_FINE_VOL_100;
+    }
+    vu_fine_rsp[17] = MASTER_VOL_MAX_FINE;
+    let vu_fine = hid::decode_vu_telemetry_response(&vu_fine_rsp).unwrap();
+    assert!(vu_fine.supports_fine_vol_100());
+    assert_eq!(vu_fine.reported_master_vol_max(), Some(MASTER_VOL_MAX_FINE));
+    assert_eq!(vu_fine.ext_cap_bits, Some(0x6403));
+
+    // HID 0x24 GET 响应解码：16 档旧固件与 100 档 v2.2 固件均合法，vol > max_vol 或 max_vol 越界拒收。
+    let mut vol16 = [0_u8; HID_REPORT_LEN];
+    vol16[..7].copy_from_slice(&[0x4B, 0x80, 0x24, 3, 14, 0, MASTER_VOL_MAX_LEGACY]);
+    assert_eq!(
+        hid::decode_master_vol_response(&vol16).unwrap(),
+        (14, false, 16)
+    );
+    let mut vol100 = [0_u8; HID_REPORT_LEN];
+    vol100[..7].copy_from_slice(&[0x4B, 0x80, 0x24, 3, 73, 1, MASTER_VOL_MAX_FINE]);
+    assert_eq!(
+        hid::decode_master_vol_response(&vol100).unwrap(),
+        (73, true, 100)
+    );
+    let mut vol_oob = [0_u8; HID_REPORT_LEN];
+    vol_oob[..7].copy_from_slice(&[0x4B, 0x80, 0x24, 3, 17, 0, MASTER_VOL_MAX_LEGACY]);
+    assert!(matches!(
+        hid::decode_master_vol_response(&vol_oob),
+        Err(ProtocolError::InvalidParameter {
+            field: "master_volume",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn gaia_20b_compact_snapshot_and_f31_master_vol_decoders() {
+    // BLE GAIA F31 op 0x07 20 B 紧凑快照（旧版 16 档，未置位 bit5）。
     let pg = (-120_i16).to_be_bytes();
     let compact = [
-        0x00, 0x1D, 0x3F, 0x07, 0x20, 2, 0, 4, 14, 0, 63, pg[0], pg[1], 1, 0x27, 180, 1, 2, 3, 0x9A,
+        0x00,
+        0x1D,
+        0x3F,
+        0x07,
+        0x20,
+        2,
+        0,
+        4,
+        14,
+        0,
+        63,
+        pg[0],
+        pg[1],
+        1,
+        0x27,
+        180,
+        1,
+        2,
+        3,
+        COMPACT_LDAC_HIRES_BIT | COMPACT_CAP_PEQ_18BAND | SYS52_RATE_96K,
     ];
     assert_eq!(compact.len(), 20);
     let snap = gaia::decode_f31_compact_snapshot_response(&compact, "1.2.5-v2").unwrap();
     assert_eq!(snap.track, FirmwareTrack::V2Full);
     assert_eq!(snap.master_volume, 14);
+    assert_eq!(snap.master_volume_max, MASTER_VOL_MAX_LEGACY);
     assert!((snap.pre_gain_db - (-2.0)).abs() < 1e-4);
     assert_eq!(snap.sample_rate_hz, Some(96_000));
     assert!(snap.ldac_hires);
     assert_eq!(snap.max_peq_bands, Some(18));
+
+    // BLE GAIA F31 op 0x07 v2.2 精细音量（置位 bit5=0x20，允许 vol=82）；未置位 bit5 时 vol=82 必拒收。
+    let mut compact_fine = compact;
+    compact_fine[8] = 82;
+    assert!(matches!(
+        gaia::decode_f31_compact_snapshot_response(&compact_fine, "1.2.5-v2"),
+        Err(ProtocolError::InvalidParameter {
+            field: "master_volume",
+            ..
+        })
+    ));
+    compact_fine[19] |= COMPACT_CAP_FINE_VOL_100;
+    let snap_fine = gaia::decode_f31_compact_snapshot_response(&compact_fine, "1.2.5-v2").unwrap();
+    assert_eq!(snap_fine.master_volume, 82);
+    assert_eq!(snap_fine.master_volume_max, MASTER_VOL_MAX_FINE);
+
+    // BLE GAIA F31 op 0x03 GET / op 0x04 SET 解码覆盖 16 档与 100 档。
+    assert_eq!(
+        gaia::decode_f31_master_vol_response(&[0x00, 0x1D, 0x3F, 0x03, 14, 0, 16]).unwrap(),
+        (14, false, 16)
+    );
+    assert_eq!(
+        gaia::decode_f31_master_vol_response(&[0x00, 0x1D, 0x3F, 0x03, 88, 1, 100]).unwrap(),
+        (88, true, 100)
+    );
+    assert_eq!(
+        gaia::decode_f31_master_vol_response(&[0x00, 0x1D, 0x3F, 0x04, 88, 0]).unwrap(),
+        (88, false, 100)
+    );
+    assert!(gaia::decode_f31_master_vol_response(&[0x00, 0x1D, 0x3F, 0x03, 17, 0, 16]).is_err());
 
     assert_eq!(sample_rate_from_sys52(0), Some(48_000));
     assert_eq!(sample_rate_from_sys52(1), Some(44_100));

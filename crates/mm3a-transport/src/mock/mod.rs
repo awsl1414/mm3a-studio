@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use mm3a_protocol::constants::{
     BLE_ATT_HEADER_LEN, GAIA_SERVICE_UUID, HID_DEBUG_AGENT_RING_LOG_LEN, HID_OP_WRITE,
-    HID_REPORT_LEN, OTA_MAX_ATT_PAYLOAD, OTA_SERVICE_UUID, USB_PID, USB_VID,
+    HID_REPORT_LEN, MASTER_VOL_MAX_FINE, OTA_MAX_ATT_PAYLOAD, OTA_SERVICE_UUID, USB_PID, USB_VID,
 };
 use mm3a_protocol::{FirmwareTrack, HidCommand, InputSource, V2NvramConfig, V2NvramExtConfig};
 use tokio::time::Instant;
@@ -96,6 +96,18 @@ impl InMemoryMockTransport {
     #[must_use]
     pub fn with_legacy_8band_v2full(self, legacy: bool) -> Self {
         self.lock_state().legacy_8band_v2full = legacy;
+        self
+    }
+
+    /// 模拟指定主音量上限的固件（例如 `16` 表示旧版 `v2.0`/`v2.1` 16 档固件，`100` 表示 `v2.2+` 精细主音量固件）。
+    #[must_use]
+    pub fn with_master_vol_max(self, max_vol: u8) -> Self {
+        let clamped = max_vol.clamp(1, MASTER_VOL_MAX_FINE);
+        {
+            let mut st = self.lock_state();
+            st.master_vol_max = clamped;
+            st.master_volume = st.master_volume.min(clamped);
+        }
         self
     }
 

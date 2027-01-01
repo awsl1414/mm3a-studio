@@ -3,13 +3,13 @@
 use mm3a_protocol::constants::{
     BOOT_SOURCE_FOLLOW_LAST, HID_ACOUSTIC_SUBOP_LR_BALANCE, HID_ACOUSTIC_SUBOP_MONO_DOWNMIX,
     HID_BT_CTRL_SUBOP_CLEAR_PDL, HID_BT_CTRL_SUBOP_ENTER_PAIRING, HID_BT_CTRL_SUBOP_GAME_MODE,
-    HID_BT_CTRL_SUBOP_MULTIPOINT_LABS, HID_CAP_PEQ_18BAND, HID_DEBUG_SUBOP_ACM_I2C_READ,
-    HID_DEBUG_SUBOP_ACM_I2C_WRITE, HID_HEADER_LEN, HID_MAX_PAYLOAD_LEN, HID_OP_READ, HID_OP_WRITE,
-    HID_PEQ_BAND_PAYLOAD_LEN, HID_PRE_GAIN_RSP_LEN, HID_REPORT_ID, HID_REPORT_LEN,
-    HID_SNAPSHOT_PAGE_STATUS, HID_SNAPSHOT_PAGE_VU, HID_SNAPSHOT_PAYLOAD_LEN, LR_BALANCE_MAX_STEPS,
-    MASTER_VOL_MAX, PEQ_BAND_COUNT, PEQ_BAND_COUNT_MAX, Q88_SCALE_F32, Q88_SCALE_F64,
-    SLEEP_TIMEOUT_MAX_SEC, SLEEP_TIMEOUT_MIN_SEC, STOCK_OFF_TIMER_DISABLED_BUG, SYS52_RATE_96K,
-    V2_SNAPSHOT_PAGE0_MAGIC, V2_SNAPSHOT_PAGE1_MAGIC,
+    HID_BT_CTRL_SUBOP_MULTIPOINT_LABS, HID_CAP_FINE_VOL_100, HID_CAP_PEQ_18BAND,
+    HID_DEBUG_SUBOP_ACM_I2C_READ, HID_DEBUG_SUBOP_ACM_I2C_WRITE, HID_HEADER_LEN,
+    HID_MAX_PAYLOAD_LEN, HID_OP_READ, HID_OP_WRITE, HID_PEQ_BAND_PAYLOAD_LEN, HID_PRE_GAIN_RSP_LEN,
+    HID_REPORT_ID, HID_REPORT_LEN, HID_SNAPSHOT_PAGE_STATUS, HID_SNAPSHOT_PAGE_VU,
+    HID_SNAPSHOT_PAYLOAD_LEN, LR_BALANCE_MAX_STEPS, PEQ_BAND_COUNT, PEQ_BAND_COUNT_MAX,
+    Q88_SCALE_F32, Q88_SCALE_F64, SLEEP_TIMEOUT_MAX_SEC, SLEEP_TIMEOUT_MIN_SEC,
+    STOCK_OFF_TIMER_DISABLED_BUG, SYS52_RATE_96K, V2_SNAPSHOT_PAGE0_MAGIC, V2_SNAPSHOT_PAGE1_MAGIC,
 };
 use mm3a_protocol::{
     EqPreset, FilterType, FirmwareTrack, HidCommand, InputSource, PeqBand,
@@ -251,7 +251,7 @@ fn handle_hid_v2_device_config(
             push_reply(
                 st,
                 reply,
-                &[st.master_volume, u8::from(st.muted), MASTER_VOL_MAX],
+                &[st.master_volume, u8::from(st.muted), st.master_vol_max],
             );
         }
         (HID_OP_WRITE, c) if c == HidCommand::MasterVol.as_u8() => {
@@ -347,13 +347,21 @@ fn handle_hid_status_snapshot(
             reply[12] = SYS52_RATE_96K;
             reply[13] = 0;
             reply[14] = 1;
-            if !st.legacy_8band_v2full {
+            let mut cap_lo = 0_u8;
+            let mut cap_hi = 0_u8;
+            if st.supports_18band() {
                 #[allow(clippy::cast_possible_truncation)]
                 {
                     reply[15] = PEQ_BAND_COUNT_MAX as u8;
+                    cap_lo |= HID_CAP_PEQ_18BAND as u8;
                 }
-                reply[16..18].copy_from_slice(&HID_CAP_PEQ_18BAND.to_le_bytes());
             }
+            if st.supports_fine_vol_100() {
+                cap_lo |= HID_CAP_FINE_VOL_100;
+                cap_hi = st.master_vol_max;
+            }
+            reply[16] = cap_lo;
+            reply[17] = cap_hi;
         } else {
             reply[4] = V2_SNAPSHOT_PAGE0_MAGIC;
             reply[5] = st.profile_id();

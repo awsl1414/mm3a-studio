@@ -519,11 +519,11 @@ fn cli_volume_delta_mute_toggle_persistence_flags_and_debug_subcommands() {
                 "v2full",
                 "volume",
                 "--set",
-                "14",
+                "75",
                 "--persist",
                 "--json",
             ],
-            14,
+            75,
             false,
         ),
         (
@@ -562,10 +562,11 @@ fn cli_volume_delta_mute_toggle_persistence_flags_and_debug_subcommands() {
         assert_eq!(env["ok"], true);
         assert_eq!(env["command"], "device.volume");
         assert_eq!(env["data"]["snapshot"]["master_volume"], expected_vol);
+        assert_eq!(env["data"]["snapshot"]["master_volume_max"], 100);
         assert_eq!(env["data"]["snapshot"]["muted"], expected_mute);
     }
 
-    // delta = 17 越界必须返回 INVALID_ARGS (2)
+    // delta = 101 越界必须返回 INVALID_ARGS (2)
     let bad_delta = bin()
         .args([
             "device",
@@ -575,7 +576,7 @@ fn cli_volume_delta_mute_toggle_persistence_flags_and_debug_subcommands() {
             "v2full",
             "volume",
             "--delta",
-            "17",
+            "101",
             "--json",
         ])
         .output()

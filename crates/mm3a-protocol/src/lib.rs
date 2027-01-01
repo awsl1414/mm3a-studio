@@ -15,6 +15,7 @@ pub mod policy;
 pub mod pregain;
 pub mod snapshot;
 pub mod types;
+pub mod volume_wire;
 
 pub use apo::{
     ApoPeqDocument, export_apo_peq, format_apo_text, parse_apo_peq_all_enabled,
@@ -25,7 +26,7 @@ pub use autoeq::{
     solve_autoeq_with_target_points,
 };
 pub use capabilities::{DeviceCapabilities, FirmwareTrack};
-pub use constants::ProtocolInfo;
+pub use constants::{ProtocolInfo, master_volume_range_db, master_volume_step_to_db};
 pub use dsp::{BiquadCoeffs, cascade_magnitude_db, recommended_pre_gain_db};
 pub use error::ProtocolError;
 pub use gaia::{GaiaFeature, GaiaPdu, gaia_ops};

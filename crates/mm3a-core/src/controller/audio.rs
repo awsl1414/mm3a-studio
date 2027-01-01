@@ -273,7 +273,7 @@ impl Mm3aController {
         res
     }
 
-    /// 相对步进 `v2-full` 易失硬件主音量（严格校验 `delta ∈ -16..=16`，零 Flash 擦写）。
+    /// 相对步进 `v2-full` 易失硬件主音量（按设备实测 `master_vol_max` 严格校验 `-max_vol..=+max_vol`，零 Flash 擦写）。
     pub async fn step_master_volume(
         &self,
         delta: i8,
@@ -292,7 +292,7 @@ impl Mm3aController {
             .await
     }
 
-    /// 调节 `v2-full` 易失硬件主音量（`0..=16`）与静音状态（零 Flash 擦写）。
+    /// 调节 `v2-full` 易失硬件主音量（按设备实测 `0..=master_vol_max`）与静音状态（零 Flash 擦写）。
     pub async fn set_master_volume(&self, volume: u8, mute: Option<bool>) -> Result<(), CoreError> {
         self.session.verify_current_live()?;
         let caps = self.capabilities();

@@ -5,7 +5,9 @@
 
 use std::fmt;
 
-use mm3a_protocol::constants::{PEQ_BAND_COUNT, PEQ_BAND_COUNT_MAX};
+use mm3a_protocol::constants::{
+    MASTER_VOL_MAX_FINE, MASTER_VOL_MAX_LEGACY, PEQ_BAND_COUNT, PEQ_BAND_COUNT_MAX,
+};
 use mm3a_protocol::{FilterType, PeqBand};
 use serde::{Deserialize, Serialize};
 
@@ -100,6 +102,9 @@ pub struct AiAcousticContext {
     pub connected: bool,
     pub input_source: String,
     pub master_volume: u8,
+    /// 设备真实主音量档位上限（`16` 为原厂/旧版，`100` 为 `v2.2+` 精细主音量；缺省按 `master_volume` 推导保底）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub master_volume_max: Option<u8>,
     pub muted: bool,
     pub eq_preset: String,
     pub firmware_track: String,
@@ -118,6 +123,7 @@ impl Default for AiAcousticContext {
             connected: false,
             input_source: "Usb".to_owned(),
             master_volume: 10,
+            master_volume_max: None,
             muted: false,
             eq_preset: "Monitor".to_owned(),
             firmware_track: "V2Full".to_owned(),
@@ -139,6 +145,38 @@ impl AiAcousticContext {
         self.max_peq_bands
             .map_or(PEQ_BAND_COUNT, usize::from)
             .clamp(PEQ_BAND_COUNT, PEQ_BAND_COUNT_MAX)
+    }
+
+    /// 返回经硬件边界钳位（`1..=100`）后的有效主音量档位上限。
+    ///
+    /// 缺省时默认按传统 `16` 档解析；若 `master_volume > 16` 且未传上限，则自动按 `100` 档精细刻度解释，
+    /// 避免在混合版本上下文下误将 100 档音量视作超过 100%。
+    pub fn resolved_master_volume_max(&self) -> u8 {
+        let fallback = if self.master_volume > MASTER_VOL_MAX_LEGACY {
+            MASTER_VOL_MAX_FINE
+        } else {
+            MASTER_VOL_MAX_LEGACY
+        };
+        self.master_volume_max
+            .filter(|&v| v > 0)
+            .unwrap_or(fallback)
+            .clamp(1, MASTER_VOL_MAX_FINE)
+    }
+
+    /// 返回归一化后的主音量比例（`0.0..=1.0`），与底层是 16 档还是 100 档解耦。
+    pub fn master_volume_ratio(&self) -> f32 {
+        let max_vol = self.resolved_master_volume_max();
+        f32::from(self.master_volume.min(max_vol)) / f32::from(max_vol)
+    }
+
+    /// 返回四舍五入后的主音量百分比（`0..=100`）。
+    pub fn master_volume_percent(&self) -> u8 {
+        let max_vol = u16::from(self.resolved_master_volume_max());
+        let vol = u16::from(self.master_volume).min(max_vol);
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            ((vol * 100 + max_vol / 2) / max_vol) as u8
+        }
     }
 }
 

@@ -137,7 +137,12 @@
           "required": ["kind", "level", "mute", "persistence"],
           "properties": {
             "kind": { "const": "absolute" },
-            "level": { "type": "integer", "minimum": 0, "maximum": 16 },
+            "level": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100,
+              "description": "目标硬件主音量档位（v2.2+ 精细主音量固件 0..=100，旧版/原厂 0..=16；运行时按 live capabilities.master_vol_max 强校验）。"
+            },
             "mute": { "$ref": "#/$defs/MuteAction" },
             "persistence": { "$ref": "#/$defs/PersistenceMode" }
           }
@@ -148,7 +153,12 @@
           "required": ["kind", "delta", "unmute_on_up"],
           "properties": {
             "kind": { "const": "relative_step" },
-            "delta": { "type": "integer", "minimum": -16, "maximum": 16 },
+            "delta": {
+              "type": "integer",
+              "minimum": -100,
+              "maximum": 100,
+              "description": "相对步进偏移量（v2.2+ -100..=100，旧版 -16..=16；运行时按 live capabilities.master_vol_max 强校验）。"
+            },
             "unmute_on_up": { "type": "boolean" }
           }
         },
@@ -568,7 +578,8 @@
       "result": {
         "track": "custom_v2_full",
         "inputSource": "usb",
-        "masterVolume": 10
+        "masterVolume": 10,
+        "maxVolume": 100
       }
     },
     {

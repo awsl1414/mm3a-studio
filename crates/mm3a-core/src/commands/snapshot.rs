@@ -67,7 +67,9 @@ pub(crate) async fn read_v2_snapshot_locked(
             .ok_or(CoreError::Transport(TransportError::Timeout {
                 timeout_ms: timing.hid_read_timeout_ms,
             }))?;
-        return Ok(hid::decode_status_snapshot_response(&rsp, fw_version)?);
+        let mut snap = hid::decode_status_snapshot_response(&rsp, fw_version)?;
+        snap.master_volume_max = caps.master_vol_max;
+        return Ok(snap);
     }
     let ble = state.ble.as_deref().ok_or(CoreError::BleNotConnected)?;
     let timeout_ms = ble_mandatory_read_timeout_ms(timing.hid_read_timeout_ms);
@@ -221,6 +223,7 @@ pub(crate) async fn read_stock_or_lite_snapshot_locked(
         source: default_source,
         internal_mode: default_source.internal_mode(),
         master_volume: 10,
+        master_volume_max: caps.master_vol_max,
         muted: false,
         eq_preset: EqPreset::Monitor,
         pre_gain_db: 0.0,

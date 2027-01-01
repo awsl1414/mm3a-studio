@@ -9,19 +9,18 @@ use crate::constants::{
     HID_DEBUG_AGENT_ARM_RSP_LEN, HID_DEBUG_AGENT_PEEK_MAX_LEN, HID_DEBUG_AGENT_PEEK_MIN_LEN,
     HID_DEBUG_AGENT_RING_LOG_LEN, HID_DEBUG_AGENT_RING_LOG_RSP_LEN, HID_DEBUG_AGENT_SUBOP_ARM,
     HID_DEBUG_AGENT_SUBOP_RAM_PEEK, HID_DEBUG_AGENT_SUBOP_RING_LOG, HID_HEADER_LEN,
-    HID_LED_CTRL_RSP_LEN, HID_LR_BALANCE_RSP_LEN, HID_MASTER_VOL_MUTE_ONLY_SENTINEL,
-    HID_MASTER_VOL_RELATIVE_SENTINEL, HID_MASTER_VOL_RSP_LEN, HID_MAX_PAYLOAD_LEN,
+    HID_LED_CTRL_RSP_LEN, HID_LR_BALANCE_RSP_LEN, HID_MASTER_VOL_RSP_LEN, HID_MAX_PAYLOAD_LEN,
     HID_MONO_DOWNMIX_RSP_LEN, HID_OFF_TIMER_V2_RSP_LEN, HID_OP_READ, HID_OP_WRITE,
     HID_PEQ_BAND_PAYLOAD_LEN, HID_PRE_GAIN_RSP_LEN, HID_REPORT_ID, HID_REPORT_LEN,
     HID_SLEEP_TIMEOUT_RSP_LEN, HID_SNAPSHOT_PAGE_STATUS, HID_SNAPSHOT_PAGE_VU,
     HID_SNAPSHOT_PAYLOAD_LEN, HID_VU_TELEMETRY_V21_RSP_LEN, LR_BALANCE_ATTEN_MAX_DB,
-    LR_BALANCE_ATTEN_MIN_DB, LR_BALANCE_MAX_STEPS, LR_BALANCE_STEP_DB, MASTER_VOL_MAX,
-    OFF_TIMER_MAX_MINUTES, OFF_TIMER_MIN_MINUTES, PEQ_BAND_COUNT_MAX, PEQ_BAND_MAX_INDEX_EXT,
-    PEQ_FREQ_MAX_HZ, PEQ_FREQ_MIN_HZ, PEQ_GAIN_MAX_DB, PEQ_GAIN_MIN_DB, PEQ_Q_MAX, PEQ_Q_MIN,
-    PROMPT_TONE_VOLUME_MAX, Q88_SCALE_F64, SLEEP_TIMEOUT_MAX_SEC, SLEEP_TIMEOUT_MIN_SEC,
-    SLEEP_TIMEOUT_STOCK_DEFAULT_SEC, STOCK_OFF_TIMER_DISABLED_BUG, V2_PROFILE_ID_DEBUG,
-    V2_PROFILE_ID_FULL, V2_PROFILE_ID_LITE, V2_SNAPSHOT_PAGE0_MAGIC, V2_SNAPSHOT_PAGE1_MAGIC,
-    VU_CLIPPING_PEAK_THRESHOLD,
+    LR_BALANCE_ATTEN_MIN_DB, LR_BALANCE_MAX_STEPS, LR_BALANCE_STEP_DB, MASTER_VOL_MAX_FINE,
+    MASTER_VOL_MAX_LEGACY, OFF_TIMER_MAX_MINUTES, OFF_TIMER_MIN_MINUTES, PEQ_BAND_COUNT_MAX,
+    PEQ_BAND_MAX_INDEX_EXT, PEQ_FREQ_MAX_HZ, PEQ_FREQ_MIN_HZ, PEQ_GAIN_MAX_DB, PEQ_GAIN_MIN_DB,
+    PEQ_Q_MAX, PEQ_Q_MIN, PROMPT_TONE_VOLUME_MAX, Q88_SCALE_F64, SLEEP_TIMEOUT_MAX_SEC,
+    SLEEP_TIMEOUT_MIN_SEC, SLEEP_TIMEOUT_STOCK_DEFAULT_SEC, STOCK_OFF_TIMER_DISABLED_BUG,
+    V2_PROFILE_ID_DEBUG, V2_PROFILE_ID_FULL, V2_PROFILE_ID_LITE, V2_SNAPSHOT_PAGE0_MAGIC,
+    V2_SNAPSHOT_PAGE1_MAGIC, VU_CLIPPING_PEAK_THRESHOLD,
 };
 use crate::error::ProtocolError;
 use crate::nvram::{
@@ -33,10 +32,11 @@ use crate::pregain::{
 };
 use crate::types::{
     BootConfig, DangerousActionConfirm, DebugAgentStatus, DebugCommand, DebugRingLog,
-    DeviceSnapshot, EqPreset, FilterType, FirmwareTrack, InputSource, LedConfig, LedMode,
-    MuteAction, PeqBand, PersistenceMode, SleepConfig, StereoVuTelemetry, VolumeCommand,
-    sample_rate_from_sys52,
+    DeviceSnapshot, EqPreset, FilterType, FirmwareTrack, InputSource, LedConfig, LedMode, PeqBand,
+    PersistenceMode, SleepConfig, StereoVuTelemetry, VolumeCommand, sample_rate_from_sys52,
 };
+pub use crate::volume_wire::decode_volume_command_payload;
+use crate::volume_wire::{encode_volume_command_payload, validate_master_vol_get_triplet};
 
 /// 统一的 `USB HID 0x4B` 命令 ID（勘误 E-16 无冲突命名空间，永久排除 `0x3A`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -462,102 +462,6 @@ pub fn decode_eq_active_response(buf: &[u8]) -> Result<EqPreset, ProtocolError> 
     EqPreset::try_from(rsp.raw[4])
 }
 
-/// 将强类型 [`VolumeCommand`] 编码为 `HID 0x24` / `GAIA F31 op 0x04` 共享线协议载荷。
-///
-/// - `Absolute`: `[level, mute_action, persist]`（3 B）
-/// - `RelativeStep`: `[0xFE, delta_i8_as_u8, unmute_on_up]`（3 B）
-/// - `MuteOnly`: `[0xFF, mute_action]`（2 B）
-pub(crate) fn encode_volume_command_payload(cmd: VolumeCommand) -> Result<Vec<u8>, ProtocolError> {
-    cmd.validate()?;
-    match cmd {
-        VolumeCommand::Absolute {
-            level,
-            mute,
-            persistence,
-        } => Ok(vec![level, mute.as_u8(), persistence.as_u8()]),
-        VolumeCommand::RelativeStep {
-            delta,
-            unmute_on_up,
-        } => Ok(vec![
-            HID_MASTER_VOL_RELATIVE_SENTINEL,
-            delta.to_ne_bytes()[0],
-            u8::from(unmute_on_up),
-        ]),
-        VolumeCommand::MuteOnly(action) => {
-            Ok(vec![HID_MASTER_VOL_MUTE_ONLY_SENTINEL, action.as_u8()])
-        }
-    }
-}
-
-/// 解码 `HID 0x24` / `GAIA F31 op 0x04` 写入载荷为强类型 [`VolumeCommand`]（向后兼容 1..=3 B 旧格式）。
-pub fn decode_volume_command_payload(payload: &[u8]) -> Result<VolumeCommand, ProtocolError> {
-    if payload.is_empty() {
-        return Err(ProtocolError::InvalidParameter {
-            field: "master_vol_payload",
-            reason: "主音量写入载荷不能为空".to_owned(),
-        });
-    }
-    match payload[0] {
-        HID_MASTER_VOL_RELATIVE_SENTINEL => {
-            if payload.len() < 2 {
-                return Err(ProtocolError::InvalidParameter {
-                    field: "delta",
-                    reason: "相对音量步进（0xFE）缺少 delta 字节".to_owned(),
-                });
-            }
-            let delta = i8::from_ne_bytes([payload[1]]);
-            let unmute_on_up = if payload.len() >= 3 {
-                if payload[2] > 1 {
-                    return Err(ProtocolError::InvalidEnumValue {
-                        kind: "UnmuteOnUp",
-                        value: payload[2],
-                    });
-                }
-                payload[2] == 1
-            } else {
-                true
-            };
-            let cmd = VolumeCommand::RelativeStep {
-                delta,
-                unmute_on_up,
-            };
-            cmd.validate()?;
-            Ok(cmd)
-        }
-        HID_MASTER_VOL_MUTE_ONLY_SENTINEL => {
-            if payload.len() < 2 {
-                return Err(ProtocolError::InvalidParameter {
-                    field: "mute_action",
-                    reason: "仅静音操作（0xFF）缺少 mute 动作字节".to_owned(),
-                });
-            }
-            let action = MuteAction::try_from(payload[1])?;
-            let cmd = VolumeCommand::MuteOnly(action);
-            cmd.validate()?;
-            Ok(cmd)
-        }
-        level => {
-            let mute = if payload.len() >= 2 {
-                MuteAction::try_from(payload[1])?
-            } else {
-                MuteAction::Unchanged
-            };
-            let persistence = if payload.len() >= 3 {
-                PersistenceMode::try_from(payload[2])?
-            } else {
-                PersistenceMode::Temporary
-            };
-            let cmd = VolumeCommand::Absolute {
-                level,
-                mute,
-                persistence,
-            };
-            cmd.validate()?;
-            Ok(cmd)
-        }
-    }
-}
-
 /// 使用强类型 [`VolumeCommand`] 编码 `MASTER_VOL`（`0x24`）写入帧（支持绝对/相对/仅静音翻转与持久性）。
 pub fn encode_master_vol_command(
     cmd: VolumeCommand,
@@ -575,13 +479,7 @@ pub fn decode_master_vol_response(buf: &[u8]) -> Result<(u8, bool, u8), Protocol
         HID_MASTER_VOL_RSP_LEN,
     )?;
     let p = rsp.payload();
-    if p[0] > MASTER_VOL_MAX {
-        return Err(ProtocolError::InvalidParameter {
-            field: "master_volume",
-            reason: format!("期望范围 0..={MASTER_VOL_MAX}，实际为 {}", p[0]),
-        });
-    }
-    Ok((p[0], p[1] != 0, p[2]))
+    validate_master_vol_get_triplet(p[0], p[1], p[2])
 }
 
 pub fn encode_led_ctrl_write(cfg: &LedConfig) -> Result<[u8; HID_REPORT_LEN], ProtocolError> {
@@ -928,12 +826,17 @@ pub fn decode_status_snapshot_response(
     let source = InputSource::try_from(p[2])?;
     let internal_mode = p[3];
     let master_volume = p[4];
-    if master_volume > MASTER_VOL_MAX {
+    if master_volume > MASTER_VOL_MAX_FINE {
         return Err(ProtocolError::InvalidParameter {
             field: "master_volume",
-            reason: format!("期望范围 0..={MASTER_VOL_MAX}，实际为 {master_volume}"),
+            reason: format!("期望范围 0..={MASTER_VOL_MAX_FINE}，实际为 {master_volume}"),
         });
     }
+    let master_volume_max = if master_volume > MASTER_VOL_MAX_LEGACY {
+        MASTER_VOL_MAX_FINE
+    } else {
+        MASTER_VOL_MAX_LEGACY
+    };
     let muted = p[5] != 0;
     let eq_preset = EqPreset::try_from(p[6])?;
     let pre_gain_60th = i16::from_be_bytes([p[7], p[8]]);
@@ -964,6 +867,7 @@ pub fn decode_status_snapshot_response(
         source,
         internal_mode,
         master_volume,
+        master_volume_max,
         muted,
         eq_preset,
         pre_gain_db: sixtieth_db_to_db(pre_gain_60th),
@@ -1005,7 +909,8 @@ pub fn decode_status_snapshot_response(
 /// - `p[9]` `clipping`（`0|1`）
 /// - `p[10]` `bt_state`
 /// - `p[11]` `max_peq_bands`（`18` 表示 18 段固件，`0` 表示旧版固件）
-/// - `p[12..14]` `ext_cap_bits: u16 LE`（`bit0 = HID_CAP_PEQ_18BAND`）
+/// - `p[12]` 扩展能力位图低字节（`bit0 = HID_CAP_PEQ_18BAND`，`bit1 = HID_CAP_FINE_VOL_100`）
+/// - `p[13]` 精确主音量上限（`bit1` 置位时为 `100`，旧固件为 `0`）
 pub fn decode_vu_telemetry_response(buf: &[u8]) -> Result<StereoVuTelemetry, ProtocolError> {
     let rsp = decode_hid_response_strict(
         buf,

@@ -193,19 +193,22 @@ async fn volume_commands_step_pre_gain_and_persistence_semantics() {
         Some(mock.clone()),
         ControllerTiming::fast_for_tests(),
     );
-    ctrl.probe_capabilities().await.unwrap();
+    let caps = ctrl.probe_capabilities().await.unwrap();
+    assert_eq!(caps.master_vol_max, 100);
 
+    // 1. v2.2 精细主音量（0..=100）：相对步进钳位与 -100..=+100 边界
     assert_eq!(ctrl.step_master_volume(4, true).await.unwrap(), (14, false));
     assert_eq!(
-        ctrl.step_master_volume(16, true).await.unwrap(),
-        (16, false)
+        ctrl.step_master_volume(100, true).await.unwrap(),
+        (100, false)
     );
     assert_eq!(
-        ctrl.step_master_volume(-16, true).await.unwrap(),
+        ctrl.step_master_volume(-100, true).await.unwrap(),
         (0, false)
     );
-    assert!(ctrl.step_master_volume(17, true).await.is_err());
-    assert!(ctrl.step_master_volume(-17, true).await.is_err());
+    assert!(ctrl.step_master_volume(101, true).await.is_err());
+    assert!(ctrl.step_master_volume(-101, true).await.is_err());
+    assert!(ctrl.set_master_volume(101, None).await.is_err());
 
     assert_eq!(ctrl.toggle_mute().await.unwrap(), (0, true));
     assert_eq!(ctrl.step_master_volume(5, true).await.unwrap(), (5, false));
@@ -217,15 +220,42 @@ async fn volume_commands_step_pre_gain_and_persistence_semantics() {
     assert_eq!(mock.nvram_write_count(), 0);
     assert_eq!(
         ctrl.apply_volume_command(VolumeCommand::Absolute {
-            level: 9,
+            level: 68,
             mute: MuteAction::Unmute,
             persistence: PersistenceMode::Persistent,
         })
         .await
         .unwrap(),
-        (9, false)
+        (68, false)
     );
     assert_eq!(mock.nvram_write_count(), 1);
+    let snap = ctrl.read_v2_snapshot("1.2.5-v2-full").await.unwrap();
+    assert_eq!(snap.master_volume, 68);
+    assert_eq!(snap.master_volume_max, 100);
+
+    // 2. 旧版 v2.0/v2.1 16 档设备：必须按 live probe 约束在 0..=16 / -16..=+16，绝不放行 17。
+    let legacy_mock =
+        Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full).with_master_vol_max(16));
+    let legacy_ctrl = Mm3aController::with_timing(
+        Some(legacy_mock.clone()),
+        Some(legacy_mock),
+        ControllerTiming::fast_for_tests(),
+    );
+    let legacy_caps = legacy_ctrl.probe_capabilities().await.unwrap();
+    assert_eq!(legacy_caps.master_vol_max, 16);
+    assert_eq!(
+        legacy_ctrl.step_master_volume(16, true).await.unwrap(),
+        (16, false)
+    );
+    assert_eq!(
+        legacy_ctrl.step_master_volume(-16, true).await.unwrap(),
+        (0, false)
+    );
+    assert!(legacy_ctrl.step_master_volume(17, true).await.is_err());
+    assert!(legacy_ctrl.step_master_volume(-17, true).await.is_err());
+    assert!(legacy_ctrl.set_master_volume(17, None).await.is_err());
+    let legacy_snap = legacy_ctrl.read_v2_snapshot("1.2.5-v2-full").await.unwrap();
+    assert_eq!(legacy_snap.master_volume_max, 16);
 
     // step_pre_gain_db 在 v2 上零磨损并严格钳位至 [-128.0, 0.0] dB
     let pg1 = ctrl

@@ -28,14 +28,14 @@ fn check_master_volume_capability(caps: &DeviceCapabilities) -> Result<(), CoreE
     Ok(())
 }
 
-/// 通过强类型 [`VolumeCommand`] 统一执行绝对设定、相对步进（`-16..=16`）或仅静音翻转（USB `HID 0x24` / BLE `F31 op 0x04`）。
+/// 通过强类型 [`VolumeCommand`] 统一执行绝对设定、相对步进（按设备实测 `-max_vol..=+max_vol`）或仅静音翻转（USB `HID 0x24` / BLE `F31 op 0x04`）。
 pub(crate) async fn apply_volume_command_locked(
     state: &SessionState,
     caps: &DeviceCapabilities,
     timing: ControllerTiming,
     cmd: VolumeCommand,
 ) -> Result<(u8, bool), CoreError> {
-    cmd.validate()?;
+    cmd.validate_for_max(caps.master_vol_max)?;
     check_master_volume_capability(caps)?;
     if let Some(hid) = state.hid.as_deref() {
         let frame = hid::encode_master_vol_command(cmd)?;

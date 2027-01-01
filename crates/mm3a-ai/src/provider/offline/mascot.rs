@@ -94,22 +94,24 @@ fn chat_candidates(
         lower_msg,
         &["音量", "静音", "volume", "mute", "loud", "quiet"],
     ) {
+        let max_vol = req.context.resolved_master_volume_max();
+        let pct = req.context.master_volume_percent();
         (
             AiMascotMood::Calm,
             AiMascotPose::Listen,
             if en {
                 vec![
                     format!(
-                        "Current level is step {} on {} input. Adjust gently to keep a comfortable nearfield balance.",
-                        req.context.master_volume, req.context.input_source
+                        "Current level is {}/{} ({pct}%) on {} input. Adjust gently to keep a comfortable nearfield balance.",
+                        req.context.master_volume, max_vol, req.context.input_source
                     ),
                     "Nearfield desktop listening usually feels clearest at moderate levels with relaxed dynamics.".to_owned(),
                 ]
             } else {
                 vec![
                     format!(
-                        "当前是 {} 输入、音量 {} 档，近场桌面聆听保持适中声压会更清晰耐听。",
-                        req.context.input_source, req.context.master_volume
+                        "当前是 {} 输入、音量 {}/{}（{pct}%），近场桌面聆听保持适中声压会更清晰耐听。",
+                        req.context.input_source, req.context.master_volume, max_vol
                     ),
                     "需要安静思考时可以一键静音，回来再轻轻推回熟悉的监听音量。".to_owned(),
                 ]
@@ -245,14 +247,16 @@ fn time_of_day_candidates(
             },
         )
     } else if hour < 18 {
+        let max_vol = req.context.resolved_master_volume_max();
+        let pct = req.context.master_volume_percent();
         (
             AiMascotMood::Focused,
             AiMascotPose::Listen,
             if en {
                 vec![
                     format!(
-                        "Afternoon focus mode on {} input, volume step {}. Balanced tone keeps long sessions comfortable.",
-                        req.context.input_source, req.context.master_volume
+                        "Afternoon focus mode on {} input, volume {}/{} ({pct}%). Balanced tone keeps long sessions comfortable.",
+                        req.context.input_source, req.context.master_volume, max_vol
                     ),
                     "Steady afternoon rhythm. Let me know if vocals need a touch more clarity."
                         .to_owned(),
@@ -260,8 +264,8 @@ fn time_of_day_candidates(
             } else {
                 vec![
                     format!(
-                        "午后专注时光，当前 {} 输入、音量 {} 档，均衡听感久听不易疲劳。",
-                        req.context.input_source, req.context.master_volume
+                        "午后专注时光，当前 {} 输入、音量 {}/{}（{pct}%），均衡听感久听不易疲劳。",
+                        req.context.input_source, req.context.master_volume, max_vol
                     ),
                     "下午好，正在留意当前声场平衡，想微调人声或低频随时叫我。".to_owned(),
                 ]

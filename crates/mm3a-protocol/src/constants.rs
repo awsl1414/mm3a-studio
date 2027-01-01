@@ -41,10 +41,10 @@ pub const HID_MASTER_VOL_MUTE_ONLY_SENTINEL: u8 = 0xFF;
 pub const HID_MASTER_VOL_MUTE_UNCHANGED: u8 = 0xFF;
 /// `HID 0x24` / `GAIA F31` 写主音量时表示翻转当前静音态的操作码（`2`）。
 pub const HID_MASTER_VOL_MUTE_TOGGLE: u8 = 0x02;
-/// `VolumeCommand::RelativeStep` 允许的最小相对步进（`-16`）。
-pub const MASTER_VOL_DELTA_MIN: i8 = -16;
-/// `VolumeCommand::RelativeStep` 允许的最大相对步进（`+16`）。
-pub const MASTER_VOL_DELTA_MAX: i8 = 16;
+/// `VolumeCommand::RelativeStep` 允许的最小相对步进（`-100`，具体设备边界由 `validate_for_max` 约束）。
+pub const MASTER_VOL_DELTA_MIN: i8 = -100;
+/// `VolumeCommand::RelativeStep` 允许的最大相对步进（`+100`，具体设备边界由 `validate_for_max` 约束）。
+pub const MASTER_VOL_DELTA_MAX: i8 = 100;
 /// 开机默认输入源哨兵值：沿用关机前的最后输入源。
 pub const BOOT_SOURCE_FOLLOW_LAST: u8 = 0xFF;
 
@@ -219,10 +219,14 @@ pub const GAIA_F31_COMPACT_SNAPSHOT_PAYLOAD_LEN: usize = 16;
 pub const COMPACT_SR_CODE_MASK: u8 = 0x0F;
 /// GAIA F31 紧凑快照 `sr_ldac` 字节中 18 段硬件 PEQ 能力位（bit 4）。
 pub const COMPACT_CAP_PEQ_18BAND: u8 = 0x10;
+/// GAIA F31 紧凑快照 `sr_ldac` 字节中 `0..=100` 精细主音量能力位（bit 5）。
+pub const COMPACT_CAP_FINE_VOL_100: u8 = 0x20;
 /// GAIA F31 紧凑快照 `sr_ldac` 字节中 LDAC 高解析标志位（最高位）。
 pub const COMPACT_LDAC_HIRES_BIT: u8 = 0x80;
 /// `HID 0x26 page=1` 扩展能力位图 `p[12..14]` 中 18 段硬件 PEQ 能力位（bit 0）。
 pub const HID_CAP_PEQ_18BAND: u16 = 0x0001;
+/// `HID 0x26 page=1` 扩展能力位图低字节 `p[12]` 中 `0..=100` 精细主音量能力位（bit 1，精确上限位于 `p[13]`）。
+pub const HID_CAP_FINE_VOL_100: u8 = 0x02;
 
 /// BLE FOTA GATT 服务 UUID（`0000FF12-...`）。
 pub const OTA_SERVICE_UUID: &str = "0000FF12-0000-1000-8000-00805F9B34FB";
@@ -273,10 +277,43 @@ pub const OTA_DEFAULT_TOKEN: u32 = 0xFFFF_FFFF;
 /// 收到 `90 8B FF` 后主机端必须维持 BLE 连接的最短时长，防止原厂 1.2.5 蓝灯死机。
 pub const OTA_MIN_POST_COMMIT_HOLD_MS: u64 = 5_000;
 
-/// 硬件主音量档位数（`0..=16`，对应 `-45.0..=0.0 dB`）。
-pub const MASTER_VOL_MAX: u8 = 16;
-/// 硬件主音量总衰减跨度（dB，`0..=16` 对应 `-45.0..=0.0 dB`）。
-pub const MASTER_VOL_RANGE_DB: f32 = 45.0;
+/// 原厂 `1.2.5` 与旧版 `v2.0`/`v2.1` 硬件主音量档位上限（`0..=16`，对应 `-45.0..=0.0 dB`）。
+pub const MASTER_VOL_MAX_LEGACY: u8 = 16;
+/// 统一自定义固件 `v2.2+` 精细硬件主音量档位上限（`0..=100`，`0.50 dB/步`，对应 `-50.0..=0.0 dB`）。
+pub const MASTER_VOL_MAX_FINE: u8 = 100;
+/// 历史基线硬件主音量上限常量别名（`16`，供原厂/旧版保守默认值与兼容调用方使用）。
+pub const MASTER_VOL_MAX: u8 = MASTER_VOL_MAX_LEGACY;
+/// 原厂与旧版 16 档主音量总衰减跨度（dB，`0..=16` 对应 `-45.0..=0.0 dB`）。
+pub const MASTER_VOL_RANGE_DB_LEGACY: f32 = 45.0;
+/// `v2.2+` 100 档精细主音量总衰减跨度（dB，`0..=100` 对应 `-50.0..=0.0 dB`，`0.50 dB/步`）。
+pub const MASTER_VOL_RANGE_DB_FINE: f32 = 50.0;
+/// 历史基线主音量衰减跨度常量别名（`45.0 dB`）。
+pub const MASTER_VOL_RANGE_DB: f32 = MASTER_VOL_RANGE_DB_LEGACY;
+
+/// 返回指定主音量档位上限对应的总衰减跨度（dB：`>= 100` 档返回 `50.0`，否则返回 `45.0`）。
+pub const fn master_volume_range_db(max_vol: u8) -> f32 {
+    if max_vol >= MASTER_VOL_MAX_FINE {
+        MASTER_VOL_RANGE_DB_FINE
+    } else {
+        MASTER_VOL_RANGE_DB_LEGACY
+    }
+}
+
+/// 将硬件主音量档位确定性映射为有限显示衰减值（dB，SSOT）。
+///
+/// - `max_vol == 100`（`v2.2+` 精细主音量）：线性 `0.50 dB/步`，`0..=100` 映射至 `-50.0..=0.0 dB`；
+/// - `max_vol == 16`（原厂 `1.2.5` / 旧版 `v2.0`/`v2.1`）：线性 `-45.0..=0.0 dB`；
+/// - 异常 `max_vol == 0` 输入时回退按传统 16 档跨度计算，永不产生 `NaN` 或 `-inf`。
+pub fn master_volume_step_to_db(step: u8, max_vol: u8) -> f32 {
+    let effective_max = if max_vol == 0 {
+        MASTER_VOL_MAX_LEGACY
+    } else {
+        max_vol
+    };
+    let range_db = master_volume_range_db(effective_max);
+    let clamped = step.min(effective_max);
+    (f32::from(clamped) / f32::from(effective_max)) * range_db - range_db
+}
 /// 左右声道平衡微调下限（dB）。
 pub const LR_BALANCE_MIN_DB: f32 = -6.0;
 /// 左右声道平衡微调上限（dB）。
@@ -408,8 +445,10 @@ pub const ROM_PRODUCT_ID: u32 = 0xC6A3_A868;
 /// ROM Product ID 的兼容别名，保持单一常量来源。
 pub const FOT_ROM_PRODUCT_ID: u32 = ROM_PRODUCT_ID;
 
-/// 原厂 NVRAM Page 0 `0x04` 硬件主音量持久键（`HID 0x24` / `F31 op 0x04` `persist=1` 落点）。
+/// 原厂 NVRAM Page 0 `0x04` 硬件主音量持久键（始终钳位在 `0..=16` 以保证刷回原厂安全）。
 pub const V2_VOL_NVRAM_KEY: u8 = 0x04;
+/// 统一自定义固件 `v2.2+` NVRAM Page 0 `0xE0..0xE1` 精细主音量双字节槽位（`[fine_vol, fine_vol ^ 0xA5]`）。
+pub const V2_VOL_FINE_NVRAM_KEY: u8 = 0xE0;
 /// 原厂 NVRAM Page 0 `0xF7` Sony LDAC 开关持久键。
 pub const V2_LDAC_NVRAM_KEY: u8 = 0xF7;
 /// 统一固件 `v2` NVRAM Page 0 `0xC0..0xCF`（`v2_cfg_t`）魔数（ASCII `"V2"` 小端 `0x3256`）。
@@ -463,6 +502,7 @@ pub struct ProtocolInfo {
     pub pre_gain_min_db: f32,
     pub pre_gain_max_db: f32,
     pub master_vol_max: u8,
+    pub master_vol_max_fine: u8,
     pub peq_band_count: usize,
     pub peq_band_count_max: usize,
     pub audio_usb_class: String,
@@ -493,7 +533,8 @@ impl Default for ProtocolInfo {
             fot_rom_product_id: ROM_PRODUCT_ID,
             pre_gain_min_db: PRE_GAIN_MIN_DB,
             pre_gain_max_db: PRE_GAIN_MAX_DB,
-            master_vol_max: MASTER_VOL_MAX,
+            master_vol_max: MASTER_VOL_MAX_LEGACY,
+            master_vol_max_fine: MASTER_VOL_MAX_FINE,
             peq_band_count: PEQ_BAND_COUNT,
             peq_band_count_max: PEQ_BAND_COUNT_MAX,
             audio_usb_class: "UAC 1.0 (16/24-bit, 44.1/48/88.2/96 kHz)".to_owned(),

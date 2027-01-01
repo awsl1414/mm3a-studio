@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use mm3a_core::ClearBtPairConfirmation;
-use mm3a_protocol::constants::{MASTER_VOL_DELTA_MAX, MASTER_VOL_DELTA_MIN, MASTER_VOL_MAX};
+use mm3a_protocol::constants::{MASTER_VOL_DELTA_MAX, MASTER_VOL_DELTA_MIN};
 use mm3a_protocol::{
     LedConfig, LedMode, MuteAction, SwitchFeature, V2_FLAG_BOOT_SOURCE_OVERRIDE,
     V2_FLAG_PROMPT_TONE_MUTED, VolumeCommand,
@@ -118,12 +118,13 @@ async fn handle_read_commands(
         DeviceCommands::Status => {
             let st = dev.status().await?;
             let text = format!(
-                "后端: {}  轨道: {:?} ({})  输入源: {:?}  主音量: {}/{MASTER_VOL_MAX}  静音: {}",
+                "后端: {}  轨道: {:?} ({})  输入源: {:?}  主音量: {}/{}  静音: {}",
                 st.backend,
                 st.track,
                 st.snapshot.firmware_version,
                 st.snapshot.source,
                 st.snapshot.master_volume,
+                st.snapshot.master_volume_max,
                 st.snapshot.muted,
             );
             let val = serde_json::to_value(st)
@@ -133,11 +134,12 @@ async fn handle_read_commands(
         DeviceCommands::Snapshot => {
             let snap = dev.snapshot().await?;
             let text = format!(
-                "轨道: {:?} ({})  输入源: {:?}  主音量: {}/{MASTER_VOL_MAX}  静音: {}  L/R 互换: {}  PRE_GAIN: {:.2} dB",
+                "轨道: {:?} ({})  输入源: {:?}  主音量: {}/{}  静音: {}  L/R 互换: {}  PRE_GAIN: {:.2} dB",
                 snap.track,
                 snap.firmware_version,
                 snap.source,
                 snap.master_volume,
+                snap.master_volume_max,
                 snap.muted,
                 snap.lr_reverse,
                 snap.pre_gain_db,
@@ -230,8 +232,11 @@ async fn handle_source_and_volume_commands(
                 .await
                 .map_err(map_stock_volume_flash_guard)?;
             let text = format!(
-                "已设置主音量：{}/{MASTER_VOL_MAX} 静音={}（帧 {}）",
-                res.snapshot.master_volume, res.snapshot.muted, res.transport_frame_hex
+                "已设置主音量：{}/{} 静音={}（帧 {}）",
+                res.snapshot.master_volume,
+                res.snapshot.master_volume_max,
+                res.snapshot.muted,
+                res.transport_frame_hex
             );
             let val = serde_json::to_value(res)
                 .map_err(|err| CliError::internal_error(err.to_string()))?;
@@ -330,14 +335,14 @@ async fn handle_volume_command(
     } else if let Some(mute_arg) = mute {
         if persistence.persist {
             return Err(CliError::invalid_args(
-                "仅静音切换（--mute）为易失操作，不能同时指定 --persist；请配合 --set <0..16> 使用",
+                "仅静音切换（--mute）为易失操作，不能同时指定 --persist；请配合 --set <0..100> 使用",
                 None,
             ));
         }
         VolumeCommand::MuteOnly(MuteAction::from(mute_arg))
     } else {
         return Err(CliError::invalid_args(
-            "必须指定 <0..16>、--set <0..16>、--delta <-16..16> 或 --mute <on|off|toggle> 之一",
+            "必须指定 <0..100>、--set <0..100>、--delta <-100..100> 或 --mute <on|off|toggle> 之一",
             None,
         ));
     };
@@ -346,8 +351,11 @@ async fn handle_volume_command(
         .await
         .map_err(map_stock_volume_flash_guard)?;
     let text = format!(
-        "已调节主音量：{}/{MASTER_VOL_MAX} 静音={}（帧 {}）",
-        res.snapshot.master_volume, res.snapshot.muted, res.transport_frame_hex
+        "已调节主音量：{}/{} 静音={}（帧 {}）",
+        res.snapshot.master_volume,
+        res.snapshot.master_volume_max,
+        res.snapshot.muted,
+        res.transport_frame_hex
     );
     let val = serde_json::to_value(res).map_err(|err| CliError::internal_error(err.to_string()))?;
     Ok((val, text))

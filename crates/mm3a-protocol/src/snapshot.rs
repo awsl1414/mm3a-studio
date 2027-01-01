@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::capabilities::FirmwareTrack;
 use crate::constants::{
-    LED_BRIGHTNESS_MAX, SYS52_RATE_44K1, SYS52_RATE_48K, SYS52_RATE_88K2, SYS52_RATE_96K,
-    V2_NVRAM_DEFAULT_CUSTOM_RGB,
+    HID_CAP_FINE_VOL_100, LED_BRIGHTNESS_MAX, MASTER_VOL_MAX_FINE, MASTER_VOL_MAX_LEGACY,
+    SYS52_RATE_44K1, SYS52_RATE_48K, SYS52_RATE_88K2, SYS52_RATE_96K, V2_NVRAM_DEFAULT_CUSTOM_RGB,
 };
 use crate::error::ProtocolError;
 use crate::nvram::{
@@ -36,9 +36,42 @@ pub struct StereoVuTelemetry {
     /// `HID 0x26 page=1` `p[11]` 上报的硬件 PEQ 频段上限（旧固件全零时为 `None`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_peq_bands: Option<u8>,
-    /// `HID 0x26 page=1` `p[12..14]` 上报的扩展能力位图（`bit0 = HID_CAP_PEQ_18BAND`）。
+    /// `HID 0x26 page=1` `p[12..14]` 上报的扩展能力位图（`p[12]`：`bit0 = HID_CAP_PEQ_18BAND`，`bit1 = HID_CAP_FINE_VOL_100`；`p[13]`：精确主音量上限）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ext_cap_bits: Option<u16>,
+}
+
+impl StereoVuTelemetry {
+    /// 判断 `HID 0x26 page=1` 扩展能力字节 `p[12]` 是否置位 `HID_CAP_FINE_VOL_100`（`0x02`）。
+    pub const fn supports_fine_vol_100(&self) -> bool {
+        match self.ext_cap_bits {
+            Some(bits) => (bits.to_le_bytes()[0] & HID_CAP_FINE_VOL_100) != 0,
+            None => false,
+        }
+    }
+
+    /// 从 `HID 0x26 page=1` `p[12..14]` 解析固件实报的精细主音量档位上限。
+    ///
+    /// 仅当 `p[12] & HID_CAP_FINE_VOL_100 != 0` 时返回 `Some(max_vol)`（优先取 `p[13] ∈ 1..=100`，若 `p[13] == 0` 回退 `100`）；
+    /// 未置位时返回 `None`，避免对旧版 `v2.0`/`v2.1` 固件伪造 100 档能力。
+    pub const fn reported_master_vol_max(&self) -> Option<u8> {
+        let Some(bits) = self.ext_cap_bits else {
+            return None;
+        };
+        let [cap_lo, reported] = bits.to_le_bytes();
+        if (cap_lo & HID_CAP_FINE_VOL_100) == 0 {
+            return None;
+        }
+        if reported >= 1 && reported <= MASTER_VOL_MAX_FINE {
+            Some(reported)
+        } else {
+            Some(MASTER_VOL_MAX_FINE)
+        }
+    }
+}
+
+const fn default_snapshot_master_volume_max() -> u8 {
+    MASTER_VOL_MAX_LEGACY
 }
 
 /// 开机默认输入源与持久化标志位配置（`HID 0x29` / `BLE GAIA F31 op 0x08/0x09`）。
@@ -219,6 +252,9 @@ pub struct DeviceSnapshot {
     pub source: InputSource,
     pub internal_mode: u8,
     pub master_volume: u8,
+    /// 硬件主音量上限（原厂 `1.2.5` / 旧版 `v2.0`/`v2.1` 为 `16`，`v2.2+` 精细主音量固件为 `100`）。
+    #[serde(default = "default_snapshot_master_volume_max")]
+    pub master_volume_max: u8,
     pub muted: bool,
     pub eq_preset: EqPreset,
     pub pre_gain_db: f32,

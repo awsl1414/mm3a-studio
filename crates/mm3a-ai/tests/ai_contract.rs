@@ -480,6 +480,7 @@ fn offline_rule_engine_covers_bilingual_mascot_peq_keywords_and_diagnostics() {
             connected: true,
             input_source: "Usb".to_owned(),
             master_volume: 10,
+            master_volume_max: None,
             muted: false,
             eq_preset: "Monitor".to_owned(),
             firmware_track: "V2Full".to_owned(),
@@ -549,11 +550,46 @@ fn offline_rule_engine_covers_bilingual_mascot_peq_keywords_and_diagnostics() {
             connected: true,
             muted: true,
             master_volume: 0,
+            master_volume_max: Some(100),
             ..AiAcousticContext::default()
         },
         allow_fallback: true,
     });
     assert_ne!(diag.steps.len(), 0);
+    assert!(
+        diag.steps
+            .iter()
+            .any(|s| s.contains("38") && s.contains("62"))
+    );
+}
+
+#[test]
+fn acoustic_context_normalizes_legacy_16_and_fine_100_volume_ratios() {
+    let legacy_ctx = AiAcousticContext {
+        master_volume: 8,
+        master_volume_max: Some(16),
+        ..AiAcousticContext::default()
+    };
+    assert_eq!(legacy_ctx.resolved_master_volume_max(), 16);
+    assert_eq!(legacy_ctx.master_volume_percent(), 50);
+    assert!((legacy_ctx.master_volume_ratio() - 0.5).abs() < 1e-4);
+
+    let fine_ctx = AiAcousticContext {
+        master_volume: 75,
+        master_volume_max: Some(100),
+        ..AiAcousticContext::default()
+    };
+    assert_eq!(fine_ctx.resolved_master_volume_max(), 100);
+    assert_eq!(fine_ctx.master_volume_percent(), 75);
+    assert!((fine_ctx.master_volume_ratio() - 0.75).abs() < 1e-4);
+
+    let inferred_fine_ctx = AiAcousticContext {
+        master_volume: 40,
+        master_volume_max: None,
+        ..AiAcousticContext::default()
+    };
+    assert_eq!(inferred_fine_ctx.resolved_master_volume_max(), 100);
+    assert_eq!(inferred_fine_ctx.master_volume_percent(), 40);
 }
 
 struct FailingMockProvider;

@@ -7,7 +7,8 @@ use mm3a_core::{
     AcmI2cReadRequest, AcmI2cWriteRequest, ClearBtPairConfirmation, RamSnapshotRegion,
 };
 use mm3a_protocol::constants::{
-    HID_CAP_PEQ_18BAND, HID_DEBUG_AGENT_RING_LOG_LEN, HID_REPORT_LEN, MASTER_VOL_MAX,
+    HID_CAP_FINE_VOL_100, HID_CAP_PEQ_18BAND, HID_DEBUG_AGENT_RING_LOG_LEN, HID_REPORT_LEN,
+    MASTER_VOL_MAX_FINE,
 };
 use mm3a_protocol::{
     BootConfig, DangerousActionConfirm, DeviceCapabilities, DeviceSnapshot, EqPreset,
@@ -43,15 +44,19 @@ pub struct MockBackend {
 
 impl MockBackend {
     pub fn new(track: FirmwareTrack) -> Self {
-        let capabilities = DeviceCapabilities::for_track(track);
+        let mut capabilities = DeviceCapabilities::for_track(track);
         let fw_version = firmware_label(track);
         let is_full = matches!(track, FirmwareTrack::V2Full | FirmwareTrack::V2Debug);
+        if is_full {
+            capabilities.master_vol_max = MASTER_VOL_MAX_FINE;
+        }
         let snapshot = DeviceSnapshot {
             track,
             firmware_version: fw_version.to_owned(),
             source: InputSource::Usb,
             internal_mode: InputSource::Usb.internal_mode(),
             master_volume: 10,
+            master_volume_max: capabilities.master_vol_max,
             muted: false,
             eq_preset: EqPreset::Monitor,
             pre_gain_db: -3.0,
@@ -216,7 +221,22 @@ impl DeviceBackend for MockBackend {
                 }),
                 bt_game_mode: Some(self.bt_game_mode),
                 max_peq_bands: Some(self.capabilities.max_peq_bands),
-                ext_cap_bits: (self.capabilities.max_peq_bands > 8).then_some(HID_CAP_PEQ_18BAND),
+                ext_cap_bits: {
+                    let mut cap_lo = 0_u8;
+                    let mut cap_hi = 0_u8;
+                    if self.capabilities.max_peq_bands > 8 {
+                        #[allow(clippy::cast_possible_truncation)]
+                        {
+                            cap_lo |= HID_CAP_PEQ_18BAND as u8;
+                        }
+                    }
+                    if self.capabilities.master_vol_max >= MASTER_VOL_MAX_FINE {
+                        cap_lo |= HID_CAP_FINE_VOL_100;
+                        cap_hi = self.capabilities.master_vol_max;
+                    }
+                    let bits = u16::from_le_bytes([cap_lo, cap_hi]);
+                    (bits != 0).then_some(bits)
+                },
             })
         };
         Box::pin(ready(res))
@@ -354,7 +374,8 @@ impl DeviceBackend for MockBackend {
         cmd: VolumeCommand,
     ) -> BoxFuture<'_, Result<DeviceMutationResult, CliError>> {
         let res = (|| {
-            cmd.validate()?;
+            let max_vol = self.capabilities.master_vol_max;
+            cmd.validate_for_max(max_vol)?;
             if !self.capabilities.supports_hid_master_vol
                 && !self.capabilities.supports_ble_gaia_f31
             {
@@ -379,7 +400,7 @@ impl DeviceBackend for MockBackend {
             let frame = hid::encode_master_vol_command(cmd)?;
             match cmd {
                 VolumeCommand::Absolute { level, mute, .. } => {
-                    self.snapshot.master_volume = level.min(MASTER_VOL_MAX);
+                    self.snapshot.master_volume = level.min(max_vol);
                     apply_mute_action(&mut self.snapshot.muted, mute);
                 }
                 VolumeCommand::RelativeStep {
@@ -387,7 +408,7 @@ impl DeviceBackend for MockBackend {
                     unmute_on_up,
                 } => {
                     let next = (i16::from(self.snapshot.master_volume) + i16::from(delta))
-                        .clamp(0, i16::from(MASTER_VOL_MAX));
+                        .clamp(0, i16::from(max_vol));
                     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                     {
                         self.snapshot.master_volume = next as u8;

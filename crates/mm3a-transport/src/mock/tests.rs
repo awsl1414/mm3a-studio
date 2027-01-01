@@ -207,6 +207,45 @@ async fn mock_transport_simulates_volume_commands_and_nvram_persistence() {
     let (vol_after, muted_after) = read_master_vol(&mock).await;
     assert_eq!(vol_after, 7);
     assert!(!muted_after, "重启后静音态必须恒为 false（D-01/D-15）");
+
+    // v2.2 默认 100 档精细音量：支持 0..=100 绝对设定与 -100..=+100 相对步进，并通过 HID 0x24 / 0x26 page=1 / F31 op 0x07 广播能力位。
+    mock.write_report(
+        &hid::encode_master_vol_command(VolumeCommand::Absolute {
+            level: 85,
+            mute: MuteAction::Unmute,
+            persistence: PersistenceMode::Temporary,
+        })
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    mock.write_report(&hid::encode_hid_read(HidCommand::MasterVol, &[]).unwrap())
+        .await
+        .unwrap();
+    let (v100, m100, max100) =
+        hid::decode_master_vol_response(&mock.read_report(50).await.unwrap().unwrap()).unwrap();
+    assert_eq!((v100, m100, max100), (85, false, 100));
+
+    // 旧版 16 档模拟固件（with_master_vol_max(16)）：HID 0x24 报 max=16 且拒收 level > 16。
+    let legacy = InMemoryMockTransport::new(FirmwareTrack::V2Full).with_master_vol_max(16);
+    legacy
+        .write_report(
+            &hid::encode_master_vol_command(VolumeCommand::Absolute {
+                level: 50,
+                mute: MuteAction::Unmute,
+                persistence: PersistenceMode::Temporary,
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    legacy
+        .write_report(&hid::encode_hid_read(HidCommand::MasterVol, &[]).unwrap())
+        .await
+        .unwrap();
+    let (v16, _, max16) =
+        hid::decode_master_vol_response(&legacy.read_report(50).await.unwrap().unwrap()).unwrap();
+    assert_eq!((v16, max16), (10, 16));
 }
 
 async fn read_master_vol(mock: &InMemoryMockTransport) -> (u8, bool) {

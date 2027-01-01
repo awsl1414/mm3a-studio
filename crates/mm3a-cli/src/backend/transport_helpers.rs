@@ -104,12 +104,14 @@ pub const fn firmware_label(track: FirmwareTrack) -> &'static str {
 }
 
 pub fn conservative_stock_snapshot(track: FirmwareTrack, fw_version: &str) -> DeviceSnapshot {
+    let caps = DeviceCapabilities::for_track(track);
     DeviceSnapshot {
         track,
         firmware_version: fw_version.to_owned(),
         source: InputSource::Usb,
         internal_mode: InputSource::Usb.internal_mode(),
         master_volume: 10,
+        master_volume_max: caps.master_vol_max,
         muted: false,
         eq_preset: EqPreset::Monitor,
         pre_gain_db: 0.0,
@@ -129,7 +131,7 @@ pub fn conservative_stock_snapshot(track: FirmwareTrack, fw_version: &str) -> De
         usb_keepalive_enabled: false,
         awake: true,
         active_boot_slot: None,
-        max_peq_bands: Some(DeviceCapabilities::for_track(track).max_peq_bands),
+        max_peq_bands: Some(caps.max_peq_bands),
         vu: None,
     }
 }

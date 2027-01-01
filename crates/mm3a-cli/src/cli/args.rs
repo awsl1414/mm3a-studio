@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
 use mm3a_core::RamSnapshotRegion;
 use mm3a_protocol::constants::{
-    AUTOEQ_DEFAULT_MAX_BOOST_DB, AUTOEQ_DEFAULT_SAMPLE_RATE_HZ, LED_BRIGHTNESS_MAX, MASTER_VOL_MAX,
+    AUTOEQ_DEFAULT_MAX_BOOST_DB, AUTOEQ_DEFAULT_SAMPLE_RATE_HZ, LED_BRIGHTNESS_MAX,
+    MASTER_VOL_MAX_FINE,
 };
 use mm3a_protocol::{
     InputSource, LedMode, PersistenceMode, SwitchFeature, TargetCurveProfile,
@@ -372,15 +373,15 @@ pub enum DeviceCommands {
         #[arg(value_enum)]
         source: SourceArg,
     },
-    /// 调节硬件主音量（支持位置参数或 `--set <0..16>` / `--delta <-16..16>` / `--mute on|off|toggle` + `--persist|--temporary`）
+    /// 调节硬件主音量（支持位置参数或 `--set <0..100>` / `--delta <-100..100>` / `--mute on|off|toggle` + `--persist|--temporary`，旧版 16 档固件按实测上限拦截）
     Volume {
-        /// 兼容位置参数：直接设定绝对主音量档位（`0..=16`）
-        #[arg(value_parser = clap::value_parser!(u8).range(0..=i64::from(MASTER_VOL_MAX)))]
+        /// 兼容位置参数：直接设定绝对主音量档位（`0..=100`，旧版固件 `0..=16`）
+        #[arg(value_parser = clap::value_parser!(u8).range(0..=i64::from(MASTER_VOL_MAX_FINE)))]
         volume: Option<u8>,
-        /// 设定绝对主音量档位（`0..=16`）
-        #[arg(long, conflicts_with_all = ["volume", "delta"], value_parser = clap::value_parser!(u8).range(0..=i64::from(MASTER_VOL_MAX)))]
+        /// 设定绝对主音量档位（`0..=100`，旧版固件 `0..=16`）
+        #[arg(long, conflicts_with_all = ["volume", "delta"], value_parser = clap::value_parser!(u8).range(0..=i64::from(MASTER_VOL_MAX_FINE)))]
         set: Option<u8>,
-        /// 相对步进主音量（`-16..=16`，零 Flash 磨损）
+        /// 相对步进主音量（`-100..=100`，旧版固件 `-16..=16`，零 Flash 磨损）
         #[arg(long, allow_hyphen_values = true, conflicts_with_all = ["volume", "set", "mute", "persist"])]
         delta: Option<i8>,
         /// 步进调大音量时保持静音（默认调大自动取消静音）
@@ -397,7 +398,7 @@ pub enum DeviceCommands {
         #[arg(value_enum)]
         state: MuteArg,
     },
-    /// 调节 `v2-full` 易失硬件主音量（`0..=16`，兼容历史别名）
+    /// 调节 `v2-full` 易失硬件主音量（`0..=100` / 旧版 `0..=16`，兼容历史别名）
     SetVolume {
         volume: u8,
         #[arg(long)]

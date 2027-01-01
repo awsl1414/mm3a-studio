@@ -9,11 +9,10 @@ pub use crate::capabilities::{DeviceCapabilities, FirmwareTrack};
 use crate::constants::{
     HID_DEBUG_AGENT_RING_LOG_LEN, HID_MASTER_VOL_MUTE_TOGGLE, HID_MASTER_VOL_MUTE_UNCHANGED,
     INTERNAL_MODE_AUX, INTERNAL_MODE_BT, INTERNAL_MODE_COAX, INTERNAL_MODE_OPTICAL,
-    INTERNAL_MODE_USB, INTERNAL_MODE_USB_WAIT_ENUM, MASTER_VOL_DELTA_MAX, MASTER_VOL_DELTA_MIN,
-    MASTER_VOL_MAX, V2_DBG_EVT_ARM, V2_DBG_EVT_DISARM, V2_DBG_EVT_EP0_GET_CUR,
-    V2_DBG_EVT_EP0_GET_RANGE, V2_DBG_EVT_EP0_OTHER, V2_DBG_EVT_EP0_SET_MUTE,
-    V2_DBG_EVT_EP0_SET_VOL, V2_DBG_EVT_I2C_BLOCK, V2_DBG_EVT_I2C_NACK, V2_DBG_EVT_I2C_READ,
-    V2_DBG_EVT_I2C_WRITE, V2_DBG_EVT_PEEK,
+    INTERNAL_MODE_USB, INTERNAL_MODE_USB_WAIT_ENUM, MASTER_VOL_DELTA_MAX, MASTER_VOL_MAX_FINE,
+    V2_DBG_EVT_ARM, V2_DBG_EVT_DISARM, V2_DBG_EVT_EP0_GET_CUR, V2_DBG_EVT_EP0_GET_RANGE,
+    V2_DBG_EVT_EP0_OTHER, V2_DBG_EVT_EP0_SET_MUTE, V2_DBG_EVT_EP0_SET_VOL, V2_DBG_EVT_I2C_BLOCK,
+    V2_DBG_EVT_I2C_NACK, V2_DBG_EVT_I2C_READ, V2_DBG_EVT_I2C_WRITE, V2_DBG_EVT_PEEK,
 };
 use crate::error::ProtocolError;
 pub use crate::policy::{
@@ -73,13 +72,13 @@ impl TryFrom<u8> for MuteAction {
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum VolumeCommand {
-    /// 设定绝对硬件主音量档位（`0..=16`）、静音动作与持久性模式。
+    /// 设定绝对硬件主音量档位（线协议允许 `0..=100`，运行时受设备真实 `max_vol` 约束）、静音动作与持久性模式。
     Absolute {
         level: u8,
         mute: MuteAction,
         persistence: PersistenceMode,
     },
-    /// 相对步进硬件主音量（严格校验 `delta ∈ -16..=16`，零 Flash 磨损）。
+    /// 相对步进硬件主音量（线协议允许 `delta ∈ -100..=100`，运行时受 `-max_vol..=+max_vol` 约束，零 Flash 磨损）。
     RelativeStep { delta: i8, unmute_on_up: bool },
     /// 仅变更静音态而不改变当前音量档位（线协议 `vol = 0xFF`）。
     MuteOnly(MuteAction),
@@ -105,24 +104,39 @@ impl VolumeCommand {
         Self::MuteOnly(MuteAction::Toggle)
     }
 
-    /// 校验命令参数边界（`level <= 16`、`delta ∈ -16..=16`）。
+    /// 线协议边界校验（`level <= 100`、`delta ∈ -100..=100`，防止与 `0xFE`/`0xFF` 哨兵冲突）。
+    ///
+    /// 控制器在面向具体已连接设备下发前必须调用 [`Self::validate_for_max`] 按真实 `max_vol`（`16` 或 `100`）复检。
     pub fn validate(self) -> Result<(), ProtocolError> {
+        self.validate_for_max(MASTER_VOL_MAX_FINE)
+    }
+
+    /// 按目标设备实测主音量上限 `max_vol`（`1..=100`，通常为 `16` 或 `100`）执行严格边界校验。
+    pub fn validate_for_max(self, max_vol: u8) -> Result<(), ProtocolError> {
+        if !(1..=MASTER_VOL_MAX_FINE).contains(&max_vol) {
+            return Err(ProtocolError::InvalidParameter {
+                field: "master_vol_max",
+                reason: format!("期望范围 1..={MASTER_VOL_MAX_FINE}，实际为 {max_vol}"),
+            });
+        }
         match self {
             Self::Absolute { level, .. } => {
-                if level > MASTER_VOL_MAX {
+                if level > max_vol {
                     return Err(ProtocolError::InvalidParameter {
                         field: "volume",
-                        reason: format!("期望范围 0..={MASTER_VOL_MAX}，实际为 {level}"),
+                        reason: format!("期望范围 0..={max_vol}，实际为 {level}"),
                     });
                 }
                 Ok(())
             }
             Self::RelativeStep { delta, .. } => {
-                if !(MASTER_VOL_DELTA_MIN..=MASTER_VOL_DELTA_MAX).contains(&delta) {
+                let max_delta = i8::try_from(max_vol).unwrap_or(MASTER_VOL_DELTA_MAX);
+                let min_delta = -max_delta;
+                if !(min_delta..=max_delta).contains(&delta) {
                     return Err(ProtocolError::InvalidParameter {
                         field: "delta",
                         reason: format!(
-                            "期望相对步进范围 {MASTER_VOL_DELTA_MIN}..={MASTER_VOL_DELTA_MAX}，实际为 {delta}"
+                            "期望相对步进范围 {min_delta}..={max_delta}，实际为 {delta}"
                         ),
                     });
                 }

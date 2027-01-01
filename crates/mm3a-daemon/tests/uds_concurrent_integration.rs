@@ -589,23 +589,39 @@ async fn uds_volume_command_persistence_modes_and_debug_agent_0x3e_endpoints() {
     let (shutdown_tx, handle, _runtime) = spawn_daemon(sock.clone(), FirmwareTrack::V2Debug).await;
     let backend = DaemonRpcBackend::new(&sock, "test-w3-client");
 
-    // 1. 强类型 VolumeCommand（相对步进 + 静音翻转 + 持久绝对值）
+    // 1. 强类型 VolumeCommand（相对步进 + 静音翻转 + 精细 0..=100 绝对设定 + 越界拒收）
     let (_, step_res) = backend
         .apply_volume_command(VolumeCommand::relative_step(3, true), None)
         .await
         .unwrap();
     assert_eq!(step_res["volume"], json!(13));
     assert_eq!(step_res["muted"], json!(false));
+    assert_eq!(step_res["maxVolume"], json!(100));
+
+    let (_, fine_res) = backend
+        .apply_volume_command(
+            VolumeCommand::absolute(
+                75,
+                mm3a_protocol::MuteAction::Unmute,
+                PersistenceMode::Temporary,
+            ),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(fine_res["volume"], json!(75));
+    assert_eq!(fine_res["maxVolume"], json!(100));
 
     let (_, toggle_res) = backend
         .apply_volume_command(VolumeCommand::toggle_mute(), None)
         .await
         .unwrap();
     assert_eq!(toggle_res["muted"], json!(true));
+    assert_eq!(toggle_res["maxVolume"], json!(100));
 
-    // delta = 17 越界必须拒绝
+    // delta = 101 越界必须拒绝
     let bad_step = backend
-        .apply_volume_command(VolumeCommand::relative_step(17, true), None)
+        .apply_volume_command(VolumeCommand::relative_step(101, true), None)
         .await
         .unwrap_err();
     assert!(matches!(

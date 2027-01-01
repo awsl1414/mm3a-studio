@@ -14,15 +14,17 @@ pub(super) fn generate_diagnostic_advice(req: &AiDiagnosticRequest) -> AiDiagnos
     collect_symptom_steps(req, &lower, en, &mut steps);
 
     if steps.is_empty() {
+        let max_vol = req.context.resolved_master_volume_max();
+        let pct = req.context.master_volume_percent();
         steps.push(if en {
             format!(
-                "Current status: {} input, volume step {}, {} EQ preset.",
-                req.context.input_source, req.context.master_volume, req.context.eq_preset
+                "Current status: {} input, volume {}/{} ({pct}%), {} EQ preset.",
+                req.context.input_source, req.context.master_volume, max_vol, req.context.eq_preset
             )
         } else {
             format!(
-                "当前只读状态：{} 输入、音量 {} 档、{} 曲线模式。",
-                req.context.input_source, req.context.master_volume, req.context.eq_preset
+                "当前只读状态：{} 输入、音量 {}/{}（{pct}%）、{} 曲线模式。",
+                req.context.input_source, req.context.master_volume, max_vol, req.context.eq_preset
             )
         });
         steps.push(if en {
@@ -63,10 +65,17 @@ fn collect_state_steps(req: &AiDiagnosticRequest, en: bool, steps: &mut Vec<Stri
         });
     }
     if req.context.master_volume == 0 {
+        let max_vol = u16::from(req.context.resolved_master_volume_max());
+        let low = ((max_vol * 38) / 100).max(1);
+        let high = ((max_vol * 62) / 100).max(low + 1);
         steps.push(if en {
-            "Master volume is at 0. Raise volume gradually to steps 6 to 10 for normal nearfield listening.".to_owned()
+            format!(
+                "Master volume is at 0. Raise volume gradually to steps {low} to {high} (~40% to 60%) for normal nearfield listening."
+            )
         } else {
-            "当前主音量为 0 档，建议逐步调高至 6 至 10 档再检查播放输出。".to_owned()
+            format!(
+                "当前主音量为 0，建议逐步调高至 {low} 至 {high} 档（约 40% 至 60%）再检查播放输出。"
+            )
         });
     }
 }

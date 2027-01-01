@@ -4,9 +4,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use mm3a_protocol::constants::{
     BOOT_SOURCE_FOLLOW_LAST, FOT_BLOCKS, GAIA_VENDOR_ID, HID_DEBUG_AGENT_RING_LOG_LEN,
-    HID_REPORT_LEN, HID_VU_TELEMETRY_V21_RSP_LEN, MASTER_VOL_MAX, OTA_DATA_SEQ_START,
-    OTA_MAX_ATT_PAYLOAD, PEQ_BAND_COUNT_MAX, SYS52_RATE_96K, V2_PROFILE_ID_DEBUG,
-    V2_PROFILE_ID_FULL, V2_PROFILE_ID_LITE, V2_SNAPSHOT_PAGE0_MAGIC,
+    HID_REPORT_LEN, HID_VU_TELEMETRY_V21_RSP_LEN, MASTER_VOL_MAX_FINE, MASTER_VOL_MAX_LEGACY,
+    OTA_DATA_SEQ_START, OTA_MAX_ATT_PAYLOAD, PEQ_BAND_COUNT_MAX, SYS52_RATE_96K,
+    V2_PROFILE_ID_DEBUG, V2_PROFILE_ID_FULL, V2_PROFILE_ID_LITE, V2_SNAPSHOT_PAGE0_MAGIC,
 };
 use mm3a_protocol::{
     EqPreset, FirmwareTrack, InputSource, LedConfig, LedMode, MuteAction, PeqBand, PersistenceMode,
@@ -34,6 +34,7 @@ pub(super) struct MockState {
     /// 当前内部硬件模式值（如 USB 激活态 `MODE 6` vs 挂起态 `MODE 19`），用于对齐 `F23 SET` 同源幂等守卫。
     pub(super) internal_mode: u8,
     pub(super) master_volume: u8,
+    pub(super) master_vol_max: u8,
     pub(super) muted: bool,
     pub(super) eq_preset: EqPreset,
     pub(super) pre_gain_60th: i16,
@@ -103,6 +104,12 @@ impl MockState {
             FirmwareTrack::V2Full => "1.2.5-v2-full",
             FirmwareTrack::V2Debug => "1.2.5-v2-debug",
         };
+        let master_vol_max = match track {
+            FirmwareTrack::Stock125 => MASTER_VOL_MAX_LEGACY,
+            FirmwareTrack::V2Lite | FirmwareTrack::V2Full | FirmwareTrack::V2Debug => {
+                MASTER_VOL_MAX_FINE
+            }
+        };
         let peq_bands: [PeqBand; PEQ_BAND_COUNT_MAX] = std::array::from_fn(|i| {
             #[allow(clippy::cast_possible_truncation)]
             PeqBand::flat(i as u8, 100 * (i as u16 + 1))
@@ -114,6 +121,7 @@ impl MockState {
             source: InputSource::Usb,
             internal_mode: InputSource::Usb.internal_mode(),
             master_volume: 10,
+            master_vol_max,
             muted: false,
             eq_preset: EqPreset::Monitor,
             pre_gain_60th: 0,
@@ -182,6 +190,10 @@ impl MockState {
 
     pub(super) fn supports_18band(&self) -> bool {
         self.is_v2_full_like() && !self.legacy_8band_v2full
+    }
+
+    pub(super) fn supports_fine_vol_100(&self) -> bool {
+        self.master_vol_max >= MASTER_VOL_MAX_FINE
     }
 
     pub(super) fn push_debug_ring_event(&mut self, evt: u8) {
@@ -293,16 +305,20 @@ impl MockState {
         let Ok(cmd) = hid::decode_volume_command_payload(payload) else {
             return false;
         };
+        if cmd.validate_for_max(self.master_vol_max).is_err() {
+            return false;
+        }
+        let max_vol = self.master_vol_max;
         match cmd {
             VolumeCommand::Absolute {
                 level,
                 mute,
                 persistence,
             } => {
-                self.master_volume = level.min(MASTER_VOL_MAX);
+                self.master_volume = level.min(max_vol);
                 self.apply_mute_action(mute);
                 if persistence == PersistenceMode::Persistent {
-                    // 协议契约：仅将 1 B 主音量写入原厂 Page 0 0x04，绝不持久化静音态。
+                    // 协议契约：持久化当前精细/传统主音量（原厂 Page 0 0x04 保持 0..=16 回滚安全），绝不持久化静音态。
                     self.nvram_master_vol = Some(self.master_volume);
                     self.nvram_write_count = self.nvram_write_count.saturating_add(1);
                 }
@@ -311,8 +327,8 @@ impl MockState {
                 delta,
                 unmute_on_up,
             } => {
-                let next = (i16::from(self.master_volume) + i16::from(delta))
-                    .clamp(0, i16::from(MASTER_VOL_MAX));
+                let next =
+                    (i16::from(self.master_volume) + i16::from(delta)).clamp(0, i16::from(max_vol));
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 {
                     self.master_volume = next as u8;

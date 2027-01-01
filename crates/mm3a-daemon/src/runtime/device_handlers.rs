@@ -137,6 +137,14 @@ impl DaemonRuntime {
         action: &str,
         cmd: VolumeCommand,
     ) -> RpcResponse {
+        let max_vol = self.controller.capabilities().master_vol_max;
+        if let Err(err) = cmd.validate_for_max(max_vol) {
+            return RpcResponse::err(
+                id,
+                self.current_revision(),
+                map_core_error(CoreError::Protocol(err)),
+            );
+        }
         let frame_hex = hid::encode_master_vol_command(cmd)
             .map_or_default(|f| bytes_to_hex(&f[..4 + usize::from(f[3])]));
         match self.controller.apply_volume_command(cmd).await {
@@ -145,6 +153,7 @@ impl DaemonRuntime {
                 if let Some(obj) = rsp.result.as_mut().and_then(Value::as_object_mut) {
                     obj.insert("volume".to_owned(), json!(volume));
                     obj.insert("muted".to_owned(), json!(muted));
+                    obj.insert("maxVolume".to_owned(), json!(max_vol));
                 }
                 rsp
             }

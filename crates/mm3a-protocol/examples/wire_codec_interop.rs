@@ -15,8 +15,8 @@ use std::io::{self, Read as _};
 use std::process::ExitCode;
 
 use mm3a_protocol::constants::{
-    HID_DEBUG_SUBOP_ACM_I2C_READ, HID_DEBUG_SUBOP_ACM_I2C_WRITE, HID_OP_READ,
-    HID_SNAPSHOT_PAGE_STATUS, HID_SNAPSHOT_PAGE_VU,
+    HID_CAP_PEQ_18BAND, HID_DEBUG_SUBOP_ACM_I2C_READ, HID_DEBUG_SUBOP_ACM_I2C_WRITE, HID_OP_READ,
+    HID_SNAPSHOT_PAGE_STATUS, HID_SNAPSHOT_PAGE_VU, MASTER_VOL_MAX_FINE, MASTER_VOL_MAX_LEGACY,
 };
 use mm3a_protocol::gaia::{self, gaia_ops};
 use mm3a_protocol::hid;
@@ -142,6 +142,22 @@ fn dump_requests() -> Result<(), String> {
     push_hid(
         "hid_24_get",
         hid::encode_hid_read(HidCommand::MasterVol, &[]),
+    )?;
+    // v2.2 精细主音量（0..=100）互操作向量（供 Unicorn v2.2 固件可选消费校验）
+    push_hid(
+        "hid_24_set_fine_abs",
+        hid::encode_master_vol_command(VolumeCommand::Absolute {
+            level: 75,
+            mute: MuteAction::Unmute,
+            persistence: PersistenceMode::Temporary,
+        }),
+    )?;
+    push_hid(
+        "hid_24_set_fine_rel_up",
+        hid::encode_master_vol_command(VolumeCommand::RelativeStep {
+            delta: 10,
+            unmute_on_up: true,
+        }),
     )?;
     push_hid(
         "hid_25_set",
@@ -291,6 +307,23 @@ fn dump_requests() -> Result<(), String> {
         gaia::f31_set_master_vol_command(VolumeCommand::MuteOnly(MuteAction::Toggle))
             .map_err(|e| format!("f31_04_toggle: {e}"))?,
     );
+    push_gaia(
+        "f31_04_fine_abs",
+        gaia::f31_set_master_vol_command(VolumeCommand::Absolute {
+            level: 65,
+            mute: MuteAction::Unmute,
+            persistence: PersistenceMode::Temporary,
+        })
+        .map_err(|e| format!("f31_04_fine_abs: {e}"))?,
+    );
+    push_gaia(
+        "f31_04_fine_rel",
+        gaia::f31_set_master_vol_command(VolumeCommand::RelativeStep {
+            delta: -15,
+            unmute_on_up: true,
+        })
+        .map_err(|e| format!("f31_04_fine_rel: {e}"))?,
+    );
     push_gaia("f31_05_get", gaia::f31_get_led_ctrl());
     push_gaia(
         "f31_06_set",
@@ -431,14 +464,27 @@ fn verify_responses() -> Result<usize, String> {
     let mut checked = 0_usize;
 
     // 1. HID 0x24: abs(11) -> rel(+2)=13 -> toggle(muted=true) -> rel(-1, keep muted)=12
+    //    兼容旧版 16 档与 v2.2 100 档固件。
     let (vol, muted, max_vol) = hid::decode_master_vol_response(require_bytes(&map, "hid_24_get")?)
         .map_err(|e| format!("hid_24_get 解码失败: {e}"))?;
-    if (vol, muted, max_vol) != (12, true, 16) {
+    if (vol, muted) != (12, true) || !matches!(max_vol, MASTER_VOL_MAX_LEGACY | MASTER_VOL_MAX_FINE)
+    {
         return Err(format!(
-            "hid_24_get 状态不匹配: got=({vol}, {muted}, {max_vol}), want=(12, true, 16)"
+            "hid_24_get 状态不匹配: got=({vol}, {muted}, {max_vol}), want=(12, true, 16|100)"
         ));
     }
     checked += 1;
+
+    if let Some(fine_bytes) = map.get("hid_24_get_fine") {
+        let (fvol, fmuted, fmax) = hid::decode_master_vol_response(fine_bytes)
+            .map_err(|e| format!("hid_24_get_fine 解码失败: {e}"))?;
+        if (fvol, fmuted, fmax) != (85, false, MASTER_VOL_MAX_FINE) {
+            return Err(format!(
+                "hid_24_get_fine 状态不匹配: got=({fvol}, {fmuted}, {fmax}), want=(85, false, 100)"
+            ));
+        }
+        checked += 1;
+    }
 
     // 2. HID 0x25 LED
     let led = hid::decode_led_ctrl_response(require_bytes(&map, "hid_25_get")?)
@@ -466,11 +512,18 @@ fn verify_responses() -> Result<usize, String> {
 
     let vu_p1 = hid::decode_vu_telemetry_response(require_bytes(&map, "hid_26_page1")?)
         .map_err(|e| format!("hid_26_page1 解码失败: {e}"))?;
+    let fine_vol_consistent = if max_vol == MASTER_VOL_MAX_FINE {
+        vu_p1.supports_fine_vol_100()
+            && vu_p1.reported_master_vol_max() == Some(MASTER_VOL_MAX_FINE)
+    } else {
+        !vu_p1.supports_fine_vol_100()
+    };
     if vu_p1.left_peak != 0xFF00
         || !vu_p1.clipping
         || vu_p1.sample_rate_hz != Some(96_000)
         || vu_p1.max_peq_bands != Some(18)
-        || vu_p1.ext_cap_bits != Some(0x0001)
+        || (vu_p1.ext_cap_bits.unwrap_or(0) & HID_CAP_PEQ_18BAND) == 0
+        || !fine_vol_consistent
     {
         return Err(format!("hid_26_page1 字段不匹配: {vu_p1:?}"));
     }
@@ -655,10 +708,21 @@ fn verify_responses() -> Result<usize, String> {
 
     let (fv, fm, fmax) = gaia::decode_f31_master_vol_response(require_bytes(&map, "f31_03_get")?)
         .map_err(|e| format!("f31_03_get 解码失败: {e}"))?;
-    if (fv, fm, fmax) != (12, true, 16) {
+    if (fv, fm) != (12, true) || !matches!(fmax, MASTER_VOL_MAX_LEGACY | MASTER_VOL_MAX_FINE) {
         return Err(format!("f31_03_get 字段不匹配: ({fv}, {fm}, {fmax})"));
     }
     checked += 1;
+
+    if let Some(f31_fine) = map.get("f31_03_get_fine") {
+        let (fine_vol, fine_muted, fine_max) = gaia::decode_f31_master_vol_response(f31_fine)
+            .map_err(|e| format!("f31_03_get_fine 解码失败: {e}"))?;
+        if (fine_vol, fine_muted, fine_max) != (50, false, MASTER_VOL_MAX_FINE) {
+            return Err(format!(
+                "f31_03_get_fine 字段不匹配: ({fine_vol}, {fine_muted}, {fine_max})"
+            ));
+        }
+        checked += 1;
+    }
 
     let (fv4, fm4, _) = gaia::decode_f31_master_vol_response(require_bytes(&map, "f31_04_toggle")?)
         .map_err(|e| format!("f31_04_toggle 解码失败: {e}"))?;
@@ -681,6 +745,7 @@ fn verify_responses() -> Result<usize, String> {
     .map_err(|e| format!("f31_07_get 解码失败: {e}"))?;
     if fsnap.track != FirmwareTrack::V2Full
         || fsnap.master_volume != 12
+        || fsnap.master_volume_max != fmax
         || !fsnap.muted
         || fsnap.max_peq_bands != Some(18)
     {

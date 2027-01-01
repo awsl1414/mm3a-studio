@@ -13,7 +13,7 @@ use crate::constants::{
     GAIA_PDU_HEADER_LEN, GAIA_VENDOR_ID, HID_ACOUSTIC_SUBOP_LR_BALANCE,
     HID_ACOUSTIC_SUBOP_MONO_DOWNMIX, HID_BOOT_CONFIG_RSP_LEN, HID_BT_CTRL_ACTION_CONFIRM,
     HID_LED_CTRL_RSP_LEN, HID_LR_BALANCE_RSP_LEN, HID_MONO_DOWNMIX_RSP_LEN,
-    HID_SLEEP_TIMEOUT_RSP_LEN, HID_VU_TELEMETRY_V21_RSP_LEN, MASTER_VOL_MAX, PEQ_BAND_COUNT,
+    HID_SLEEP_TIMEOUT_RSP_LEN, HID_VU_TELEMETRY_V21_RSP_LEN, MASTER_VOL_MAX_FINE, PEQ_BAND_COUNT,
     PEQ_BAND_COUNT_MAX, PEQ_BAND_EXT_COUNT, PEQ_BAND_MAX_INDEX, PEQ_BAND_MAX_INDEX_EXT,
     PEQ_FREQ_MAX_HZ, PEQ_FREQ_MIN_HZ, PEQ_GAIN_MAX_DB, PEQ_GAIN_MIN_DB, PEQ_Q_MAX, PEQ_Q_MIN,
     PROMPT_TONE_VOLUME_MAX, Q12_SCALE_F32, Q12_SCALE_F64, RFCOMM_GAIA_FLAGS_ZERO,
@@ -24,8 +24,7 @@ use crate::constants::{
 use crate::error::ProtocolError;
 use crate::hid::{
     decode_lr_balance_attenuation_steps, decode_vu_telemetry_v21_payload,
-    encode_lr_balance_attenuation_steps, encode_volume_command_payload,
-    validate_peq_band_with_limit,
+    encode_lr_balance_attenuation_steps, validate_peq_band_with_limit,
 };
 use crate::nvram::{
     V2_FLAG_AUTO_SLEEP, V2_FLAG_LED_MODE_MASK, V2_FLAG_PROMPT_TONE_MUTED, V2_FLAG_USB_KEEPALIVE,
@@ -36,6 +35,10 @@ use crate::types::{
     BootConfig, DeviceSnapshot, EqPreset, FilterType, FirmwareTrack, InputSource, LedConfig,
     LedMode, PeqBand, PersistenceMode, SleepConfig, StereoVuTelemetry, VolumeCommand,
     sample_rate_from_sys52,
+};
+use crate::volume_wire::{
+    encode_volume_command_payload, validate_compact_snapshot_vol, validate_master_vol_get_triplet,
+    validate_master_vol_set_pair,
 };
 
 const VENDOR_HI: u8 = (GAIA_VENDOR_ID >> 8) as u8;
@@ -991,10 +994,10 @@ pub fn f31_get_master_vol() -> Vec<u8> {
 }
 
 pub fn f31_set_master_vol(volume: u8, mute: Option<bool>) -> Result<Vec<u8>, ProtocolError> {
-    if volume > MASTER_VOL_MAX {
+    if volume > MASTER_VOL_MAX_FINE {
         return Err(ProtocolError::InvalidParameter {
             field: "volume",
-            reason: format!("期望范围 0..={MASTER_VOL_MAX}，实际为 {volume}"),
+            reason: format!("期望范围 0..={MASTER_VOL_MAX_FINE}，实际为 {volume}"),
         });
     }
     let mut payload = vec![volume];
@@ -1029,22 +1032,15 @@ pub fn decode_f31_master_vol_response(bytes: &[u8]) -> Result<(u8, bool, u8), Pr
         });
     }
     check_gaia_error_bit(&pdu, GaiaFeature::UnifiedV2)?;
-    let (vol, mute, max) = match (pdu.op, pdu.payload.as_slice()) {
-        (gaia_ops::F31_GET_MASTER_VOL, [v, m, max]) => (*v, *m != 0, *max),
-        (gaia_ops::F31_SET_MASTER_VOL, [v, m]) => (*v, *m != 0, MASTER_VOL_MAX),
-        _ => {
-            return Err(ProtocolError::InvalidGaiaPdu {
-                reason: "非预期的 F31 主音量响应长度或操作码".to_owned(),
-            });
+    match (pdu.op, pdu.payload.as_slice()) {
+        (gaia_ops::F31_GET_MASTER_VOL, [v, m, max]) => {
+            validate_master_vol_get_triplet(*v, *m, *max)
         }
-    };
-    if vol > MASTER_VOL_MAX {
-        return Err(ProtocolError::InvalidParameter {
-            field: "master_volume",
-            reason: format!("期望范围 0..={MASTER_VOL_MAX}，实际为 {vol}"),
-        });
+        (gaia_ops::F31_SET_MASTER_VOL, [v, m]) => validate_master_vol_set_pair(*v, *m),
+        _ => Err(ProtocolError::InvalidGaiaPdu {
+            reason: "非预期的 F31 主音量响应长度或操作码".to_owned(),
+        }),
     }
-    Ok((vol, mute, max))
 }
 
 pub fn f31_get_led_ctrl() -> Vec<u8> {
@@ -1146,12 +1142,6 @@ pub fn decode_f31_compact_snapshot_response(
     let source = InputSource::try_from(p[2])?;
     let internal_mode = p[3];
     let master_volume = p[4];
-    if master_volume > MASTER_VOL_MAX {
-        return Err(ProtocolError::InvalidParameter {
-            field: "master_volume",
-            reason: format!("期望范围 0..={MASTER_VOL_MAX}，实际为 {master_volume}"),
-        });
-    }
     let muted = p[5] != 0;
     let eq_preset = EqPreset::try_from(p[6])?;
     let pre_gain_60th = i16::from_be_bytes([p[7], p[8]]);
@@ -1159,6 +1149,7 @@ pub fn decode_f31_compact_snapshot_response(
     let v2_flags = p[10];
     let led_mode = LedMode::from_v2_flags(v2_flags)?;
     let sr_ldac = p[15];
+    let master_volume_max = validate_compact_snapshot_vol(master_volume, sr_ldac)?;
     let sample_rate_hz = sample_rate_from_sys52(sr_ldac & COMPACT_SR_CODE_MASK);
     let ldac_hires = (sr_ldac & COMPACT_LDAC_HIRES_BIT) != 0;
     #[allow(clippy::cast_possible_truncation)]
@@ -1174,6 +1165,7 @@ pub fn decode_f31_compact_snapshot_response(
         source,
         internal_mode,
         master_volume,
+        master_volume_max,
         muted,
         eq_preset,
         pre_gain_db: sixtieth_db_to_db(pre_gain_60th),

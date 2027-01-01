@@ -31,6 +31,7 @@ async fn stock125_blocks_interactive_hid_0x23_and_master_volume_flash_wear() {
     );
     let caps = ctrl.probe_capabilities().await.expect("原厂探测应成功");
     assert_eq!(caps.track, FirmwareTrack::Stock125);
+    assert_eq!(caps.master_vol_max, 16);
     assert!(caps.has_stock_pre_gain_flash_wear_bug);
 
     let err_vol = ctrl

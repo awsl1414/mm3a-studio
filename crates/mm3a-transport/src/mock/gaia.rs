@@ -1,12 +1,12 @@
 //! 模拟 `BLE GAIA` 协议分发与非蓝牙背景态 Guard v2 门控。
 
 use mm3a_protocol::constants::{
-    BLE_ATT_ERR_INSUFFICIENT_AUTH, BOOT_SOURCE_FOLLOW_LAST, COMPACT_CAP_PEQ_18BAND,
-    COMPACT_LDAC_HIRES_BIT, GAIA_ERR_INVALID_PARAMETER, GAIA_F30_STATUS_TAG, GAIA_OP_ERROR_BIT,
-    GAIA_PDU_HEADER_LEN, HID_ACOUSTIC_SUBOP_LR_BALANCE, HID_ACOUSTIC_SUBOP_MONO_DOWNMIX,
-    LR_BALANCE_MAX_STEPS, MASTER_VOL_MAX, PEQ_BAND_COUNT, PEQ_BAND_COUNT_MAX, Q12_SCALE_F64,
-    SIXTIETH_DB_SCALE_F64, SLEEP_TIMEOUT_MAX_SEC, SLEEP_TIMEOUT_MIN_SEC, SYS52_RATE_96K,
-    V2_SNAPSHOT_PAGE0_MAGIC,
+    BLE_ATT_ERR_INSUFFICIENT_AUTH, BOOT_SOURCE_FOLLOW_LAST, COMPACT_CAP_FINE_VOL_100,
+    COMPACT_CAP_PEQ_18BAND, COMPACT_LDAC_HIRES_BIT, GAIA_ERR_INVALID_PARAMETER,
+    GAIA_F30_STATUS_TAG, GAIA_OP_ERROR_BIT, GAIA_PDU_HEADER_LEN, HID_ACOUSTIC_SUBOP_LR_BALANCE,
+    HID_ACOUSTIC_SUBOP_MONO_DOWNMIX, LR_BALANCE_MAX_STEPS, PEQ_BAND_COUNT, PEQ_BAND_COUNT_MAX,
+    Q12_SCALE_F64, SIXTIETH_DB_SCALE_F64, SLEEP_TIMEOUT_MAX_SEC, SLEEP_TIMEOUT_MIN_SEC,
+    SYS52_RATE_96K, V2_SNAPSHOT_PAGE0_MAGIC,
 };
 use mm3a_protocol::{
     EqPreset, FirmwareTrack, GaiaFeature, InputSource, PeqBand, V2_EXT_FLAG_BT_GAME_MODE,
@@ -354,7 +354,7 @@ fn handle_f31_config(st: &mut MockState, op: u8, pdu: &[u8]) -> bool {
                 st,
                 f,
                 op,
-                &[st.master_volume, u8::from(st.muted), MASTER_VOL_MAX],
+                &[st.master_volume, u8::from(st.muted), st.master_vol_max],
             );
         }
         gaia_ops::F31_SET_MASTER_VOL if pdu.len() >= 5 => {
@@ -397,6 +397,9 @@ fn handle_f31_snapshot_and_vu(st: &mut MockState, op: u8) -> bool {
             };
             if st.supports_18band() {
                 sr_ldac |= COMPACT_CAP_PEQ_18BAND;
+            }
+            if st.supports_fine_vol_100() {
+                sr_ldac |= COMPACT_CAP_FINE_VOL_100;
             }
             let payload = [
                 V2_SNAPSHOT_PAGE0_MAGIC,

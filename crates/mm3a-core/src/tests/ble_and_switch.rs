@@ -34,6 +34,7 @@ async fn ble_only_f31_boot_config_volume_led_and_sleep_roundtrip() {
         .await
         .expect("纯 BLE v2-full 探测应成功");
     assert!(caps.supports_ble_gaia_f31);
+    assert_eq!(caps.master_vol_max, 100);
 
     let boot_cfg = ctrl
         .read_boot_config()
@@ -41,9 +42,9 @@ async fn ble_only_f31_boot_config_volume_led_and_sleep_roundtrip() {
         .expect("纯 BLE 应经 GAIA F31 op 0x08 读取开机配置");
     assert_eq!(boot_cfg.boot_default_source, None);
 
-    ctrl.set_master_volume(11, Some(false))
+    ctrl.set_master_volume(73, Some(false))
         .await
-        .expect("纯 BLE F31 设置主音量应成功");
+        .expect("纯 BLE F31 设置精细主音量应成功");
     ctrl.set_led_config(&mm3a_protocol::LedConfig::from_mode(
         mm3a_protocol::LedMode::VuRhythm,
         64,
@@ -60,13 +61,24 @@ async fn ble_only_f31_boot_config_volume_led_and_sleep_roundtrip() {
         .read_v2_snapshot("1.2.5-v2")
         .await
         .expect("纯 BLE F31 op 0x07 快照读回应成功");
-    assert_eq!(snap.master_volume, 11);
+    assert_eq!(snap.master_volume, 73);
+    assert_eq!(snap.master_volume_max, 100);
     assert!(!snap.muted);
     assert_eq!(snap.led.mode, mm3a_protocol::LedMode::VuRhythm);
     assert!(!snap.led.custom_rgb_enabled);
     assert_eq!(snap.led.brightness, 64);
     assert_eq!((snap.led.r, snap.led.g, snap.led.b), (56, 189, 248));
     assert!(snap.sleep.auto_sleep_enabled);
+
+    // 旧版 16 档纯 BLE 固件：探测 master_vol_max == 16，拒绝 17 档写入。
+    let legacy_ble =
+        Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full).with_master_vol_max(16));
+    let legacy_ctrl = Mm3aController::new(None, Some(legacy_ble));
+    let legacy_caps = legacy_ctrl.probe_capabilities().await.unwrap();
+    assert_eq!(legacy_caps.master_vol_max, 16);
+    assert!(legacy_ctrl.set_master_volume(17, None).await.is_err());
+    let legacy_snap = legacy_ctrl.read_v2_snapshot("1.2.5-v2").await.unwrap();
+    assert_eq!(legacy_snap.master_volume_max, 16);
 }
 
 #[tokio::test]

@@ -2,6 +2,12 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::constants::MASTER_VOL_MAX_LEGACY;
+
+const fn default_master_vol_max() -> u8 {
+    MASTER_VOL_MAX_LEGACY
+}
+
 /// 探测到的固件能力轨道（ADR-001）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -23,6 +29,9 @@ pub struct DeviceCapabilities {
     pub track: FirmwareTrack,
     /// 设备当前固件实际支持的硬件 PEQ 频段上限（原厂/`v2-lite` 为 `8`，`v2-full`/`v2-debug` 为 `18`）。
     pub max_peq_bands: u8,
+    /// 设备当前固件实测支持的主音量档位上限（原厂 `1.2.5` 与旧版 `v2.0`/`v2.1` 为 `16`，经在线探测确认 `v2.2+` 精细主音量后升级为 `100`）。
+    #[serde(default = "default_master_vol_max")]
+    pub master_vol_max: u8,
     pub supports_uac_master_vol: bool,
     pub supports_volatile_pre_gain: bool,
     pub supports_explicit_flash_save: bool,
@@ -53,6 +62,7 @@ impl DeviceCapabilities {
             FirmwareTrack::Stock125 => Self {
                 track,
                 max_peq_bands: 8,
+                master_vol_max: MASTER_VOL_MAX_LEGACY,
                 supports_uac_master_vol: false,
                 supports_volatile_pre_gain: false,
                 supports_explicit_flash_save: false,
@@ -77,6 +87,7 @@ impl DeviceCapabilities {
             FirmwareTrack::V2Lite => Self {
                 track,
                 max_peq_bands: 8,
+                master_vol_max: MASTER_VOL_MAX_LEGACY,
                 supports_uac_master_vol: true,
                 supports_volatile_pre_gain: true,
                 supports_explicit_flash_save: true,
@@ -101,6 +112,8 @@ impl DeviceCapabilities {
             FirmwareTrack::V2Full | FirmwareTrack::V2Debug => Self {
                 track,
                 max_peq_bands: 18,
+                // 默认保守为 16 档，避免对旧版 v2.0/v2.1 固件伪造 100 档能力；经 live probe 核验后升级为 100。
+                master_vol_max: MASTER_VOL_MAX_LEGACY,
                 supports_uac_master_vol: true,
                 supports_volatile_pre_gain: true,
                 supports_explicit_flash_save: true,

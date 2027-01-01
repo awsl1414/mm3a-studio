@@ -1,10 +1,11 @@
 //! `mm3a-protocol` 黑盒集成测试：`switch_persistence_policy_for_track` 三分法策略矩阵、能力矩阵、音量命令与诊断事件。
 
-use mm3a_protocol::constants::BLE_GAIA_MAX_RX_LEN;
+use mm3a_protocol::constants::{BLE_GAIA_MAX_RX_LEN, MASTER_VOL_MAX_FINE, MASTER_VOL_MAX_LEGACY};
 use mm3a_protocol::{
     DebugRingEvent, DebugRingLog, DeviceCapabilities, FirmwareTrack, LedMode, MuteAction,
     PersistenceMode, ProtocolError, ProtocolInfo, SwitchFeature, SwitchPersistencePolicy,
-    VolumeCommand, gaia, hid, switch_persistence_policy, switch_persistence_policy_for_track,
+    VolumeCommand, gaia, hid, master_volume_range_db, master_volume_step_to_db,
+    switch_persistence_policy, switch_persistence_policy_for_track,
 };
 
 const ALL_TRACKS: [FirmwareTrack; 4] = [
@@ -136,6 +137,7 @@ fn switch_persistence_policy_for_track_exhaustive_matrix() {
 fn device_capabilities_matrix_aligns_with_all_four_tracks() {
     let stock = DeviceCapabilities::for_track(FirmwareTrack::Stock125);
     assert_eq!(stock.max_peq_bands, 8);
+    assert_eq!(stock.master_vol_max, MASTER_VOL_MAX_LEGACY);
     assert!(stock.has_stock_pre_gain_flash_wear_bug);
     assert!(stock.has_stock_off_timer_readback_bug);
     assert!(!stock.supports_uac_master_vol);
@@ -144,6 +146,7 @@ fn device_capabilities_matrix_aligns_with_all_four_tracks() {
 
     let lite = DeviceCapabilities::for_track(FirmwareTrack::V2Lite);
     assert_eq!(lite.max_peq_bands, 8);
+    assert_eq!(lite.master_vol_max, MASTER_VOL_MAX_LEGACY);
     assert!(!lite.has_stock_pre_gain_flash_wear_bug);
     assert!(lite.has_stock_off_timer_readback_bug);
     assert!(lite.supports_uac_master_vol);
@@ -154,6 +157,8 @@ fn device_capabilities_matrix_aligns_with_all_four_tracks() {
     for track in [FirmwareTrack::V2Full, FirmwareTrack::V2Debug] {
         let caps = DeviceCapabilities::for_track(track);
         assert_eq!(caps.max_peq_bands, 18);
+        // 未经在线探测前保守为 16 档，绝不对旧版 v2.0/v2.1 固件伪造 100 档能力。
+        assert_eq!(caps.master_vol_max, MASTER_VOL_MAX_LEGACY);
         assert!(!caps.has_stock_pre_gain_flash_wear_bug);
         assert!(!caps.has_stock_off_timer_readback_bug);
         assert!(caps.supports_hid_snapshot);
@@ -163,11 +168,25 @@ fn device_capabilities_matrix_aligns_with_all_four_tracks() {
 
     assert_eq!(ProtocolInfo::default().peq_band_count, 8);
     assert_eq!(ProtocolInfo::default().peq_band_count_max, 18);
+    assert_eq!(ProtocolInfo::default().master_vol_max, 16);
+    assert_eq!(ProtocolInfo::default().master_vol_max_fine, 100);
+
+    // master_volume_step_to_db 覆盖 16 档与 100 档以及异常 0 保护。
+    assert!((master_volume_range_db(16) - 45.0).abs() < 1e-4);
+    assert!((master_volume_range_db(100) - 50.0).abs() < 1e-4);
+    assert!((master_volume_step_to_db(0, 16) - (-45.0)).abs() < 1e-4);
+    assert!((master_volume_step_to_db(16, 16) - 0.0).abs() < 1e-4);
+    assert!((master_volume_step_to_db(0, 100) - (-50.0)).abs() < 1e-4);
+    assert!((master_volume_step_to_db(1, 100) - (-49.5)).abs() < 1e-4);
+    assert!((master_volume_step_to_db(50, 100) - (-25.0)).abs() < 1e-4);
+    assert!((master_volume_step_to_db(100, 100) - 0.0).abs() < 1e-4);
+    assert!((master_volume_step_to_db(120, 100) - 0.0).abs() < 1e-4);
+    assert!(master_volume_step_to_db(5, 0).is_finite());
 }
 
 #[test]
 fn volume_command_boundary_validation_across_hid_and_gaia() {
-    for delta in [-16_i8, -1, 0, 1, 16] {
+    for delta in [-100_i8, -16, -1, 0, 1, 16, 100] {
         let cmd = VolumeCommand::RelativeStep {
             delta,
             unmute_on_up: true,
@@ -188,7 +207,8 @@ fn volume_command_boundary_validation_across_hid_and_gaia() {
         assert_eq!(hid::decode_volume_command_payload(&f31[4..]).unwrap(), cmd);
     }
 
-    for bad_delta in [-17_i8, 17, i8::MIN, i8::MAX] {
+    // 线协议校验拒绝超出 -100..=100 的相对步进；validate_for_max(16) 额外拒绝超出 -16..=16 的相对步进。
+    for bad_delta in [-101_i8, 101, i8::MIN, i8::MAX] {
         assert!(matches!(
             hid::encode_master_vol_command(VolumeCommand::RelativeStep {
                 delta: bad_delta,
@@ -204,29 +224,69 @@ fn volume_command_boundary_validation_across_hid_and_gaia() {
             Err(ProtocolError::InvalidParameter { field: "delta", .. })
         ));
     }
-
-    for persistence in [PersistenceMode::Temporary, PersistenceMode::Persistent] {
-        let cmd = VolumeCommand::Absolute {
-            level: 16,
-            mute: MuteAction::Toggle,
-            persistence,
+    for legacy_bad_delta in [-17_i8, 17, 50, -100] {
+        let cmd = VolumeCommand::RelativeStep {
+            delta: legacy_bad_delta,
+            unmute_on_up: true,
         };
-        let f = hid::encode_master_vol_command(cmd).unwrap();
-        assert_eq!(
-            &f[..7],
-            &[0x4B, 0x01, 0x24, 0x03, 16, 2, persistence.as_u8()]
-        );
-        assert_eq!(hid::decode_volume_command_payload(&f[4..7]).unwrap(), cmd);
+        assert!(cmd.validate().is_ok());
+        assert!(matches!(
+            cmd.validate_for_max(MASTER_VOL_MAX_LEGACY),
+            Err(ProtocolError::InvalidParameter { field: "delta", .. })
+        ));
+    }
+}
+
+#[test]
+fn volume_command_absolute_mute_and_device_max_validation() {
+    for level in [0_u8, 16, 50, MASTER_VOL_MAX_FINE] {
+        for persistence in [PersistenceMode::Temporary, PersistenceMode::Persistent] {
+            let cmd = VolumeCommand::Absolute {
+                level,
+                mute: MuteAction::Toggle,
+                persistence,
+            };
+            let f = hid::encode_master_vol_command(cmd).unwrap();
+            assert_eq!(
+                &f[..7],
+                &[0x4B, 0x01, 0x24, 0x03, level, 2, persistence.as_u8()]
+            );
+            assert_eq!(hid::decode_volume_command_payload(&f[4..7]).unwrap(), cmd);
+        }
     }
 
     assert!(matches!(
-        hid::encode_master_vol_command(VolumeCommand::Absolute {
+        VolumeCommand::Absolute {
             level: 17,
+            mute: MuteAction::Unchanged,
+            persistence: PersistenceMode::Temporary,
+        }
+        .validate_for_max(MASTER_VOL_MAX_LEGACY),
+        Err(ProtocolError::InvalidParameter {
+            field: "volume",
+            ..
+        })
+    ));
+    assert!(matches!(
+        hid::encode_master_vol_command(VolumeCommand::Absolute {
+            level: 101,
             mute: MuteAction::Unchanged,
             persistence: PersistenceMode::Temporary,
         }),
         Err(ProtocolError::InvalidParameter {
             field: "volume",
+            ..
+        })
+    ));
+    assert!(matches!(
+        VolumeCommand::Absolute {
+            level: 0,
+            mute: MuteAction::Unchanged,
+            persistence: PersistenceMode::Temporary,
+        }
+        .validate_for_max(0),
+        Err(ProtocolError::InvalidParameter {
+            field: "master_vol_max",
             ..
         })
     ));
