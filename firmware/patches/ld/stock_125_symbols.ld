@@ -3,6 +3,7 @@
 /* RAM 重定位休眠路径（XCOD 0x03400..0x0AFFF -> RAM 0x00024000..0x0002BBFF） */
 stock_sleep_resume         = 0x000244E2;
 stock_sleep_exit           = 0x00024524;
+stock_vol_do_resume        = 0x00024682;
 stock_rt_thread_mdelay     = 0x00026FE0;
 stock_ble_link_ready       = 0x0002B0D8;
 
@@ -46,6 +47,7 @@ stock_hid09_post_794       = 0x1001FF5E;
 /* 音量、DSP、BLE OTA、队列与 NVRAM */
 stock_aux_get_ch           = 0x10020C28;
 stock_aux_adc_enable       = 0x10020E74;
+stock_change_vol_resume    = 0x10020FC8;
 stock_bsp_set_volume       = 0x10021020;
 stock_eq_apply             = 0x100215C0;
 stock_ota_cb_resume        = 0x100216BA;
@@ -83,6 +85,7 @@ stock_cm_write             = 0x100308CA;
 stock_spdif_rx_enable      = 0x100345A2;
 stock_spdif_exit_hw        = 0x10034A9A;
 stock_usb_uac_stop         = 0x10089910;
+stock_vol_q15_table        = 0x1009282C;
 stock_peq_flat_10bands     = 0x10093088;
 
 /* BLE ATT 与蓝牙栈 v2.1 控制接口 */

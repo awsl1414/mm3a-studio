@@ -127,7 +127,7 @@ v2_apply_sleep_tmo_buf:
 
 .section .cave_c13_rd, "ax"
 
-/* v2_read_vol_3b(a0=dst): [vol, mute, 16]（出口保留 a3=SYS_HI<<12） */
+/* v2_read_vol_3b(a0=dst): [vol, mute, max_vol]（出口保留 a3=SYS_HI<<12） */
 .globl v2_read_vol_3b
 v2_read_vol_3b:
     lui  a3, SYS_HI
@@ -137,7 +137,8 @@ v2_read_vol_3b:
     c.srli a4, 1
     c.andi a4, 1
     sb   a4, 1(a0)
-    c.li a4, 16
+    lui  a4, 0x40
+    lbu  a4, 0x2b7(a4)
     sb   a4, 2(a0)
     ret
 
@@ -301,7 +302,7 @@ v2_fill_status_snapshot:
     c.beqz a5, 3f
     ori  a4, a4, 0x80
 3:
-    ori  a4, a4, V2_COMPACT_CAP_PEQ_18
+    ori  a4, a4, V2_COMPACT_CAP_PEQ_18 | V2_COMPACT_CAP_FINE_VOL_100
     sb   a4, 15(s0)
 4:
     jalr zero, tp, 0xba

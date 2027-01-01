@@ -312,12 +312,17 @@ def main(argv: list[str] | None = None) -> int:
         rp = check6_results[pname]
         u07 = rp["u07"]
         u09 = rp["u09"]
-        abi_n = u07.get("abi_checked_calls", u07.get("abi_sp_s0_s11_verified_calls", 0)) + u09.get("abi_checked_calls", 0)
+        u12 = rp["u12"]
+        abi_n = (
+            u07.get("abi_checked_calls", u07.get("abi_sp_s0_s11_verified_calls", 0))
+            + u09.get("abi_checked_calls", 0)
+            + u12.get("abi_checked_calls", 0)
+        )
         extra = f", i2c_blk={u07['debug_i2c_guard_blocks']}" if pname == "v2-debug" else ""
         profile_summaries.append(
-            f"{pname}(sha={rp['patched_sha256'][:12]}, diff={rp['xcod_diff_bytes']}B, abi={abi_n}, u09=ok{extra})"
+            f"{pname}(sha={rp['patched_sha256'][:12]}, diff={rp['xcod_diff_bytes']}B, abi={abi_n}, u09=ok, u12=ok{extra})"
         )
-    print(f"[PASS] Check 6 — 全三档自定义固件 Unicorn U-01..U-07/U-09/U-RT 对抗门禁: {', '.join(profile_summaries)}")
+    print(f"[PASS] Check 6 — 全三档自定义固件 Unicorn U-01..U-07/U-09/U-12/U-RT 对抗门禁: {', '.join(profile_summaries)}")
 
     print(
         f"[PASS] Check 7 — 对称 18 段硬件 PEQ 端到端真字节与双盲对抗门禁: "
@@ -327,6 +332,7 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     rp_red = r8["red_probe_stock_125"]
+    fvr = r8["fine_vol_rollback"]
     ota3 = r8["ota_3round"]
     print(
         f"[PASS] Check 8 (Case U-10) — 跨轨 NVRAM 降级回滚安全、极点/4096 点时域冲激与三轮 2MB OTA 门禁: "
@@ -334,6 +340,7 @@ def main(argv: list[str] | None = None) -> int:
         f"降级矩阵={r8['downgrade_matrix_cases']} 组(max|z|={r8['max_pole_radius']}<0.9999, "
         f"4096点max峰值={r8['max_time_domain_peak']}<1.0), "
         f"v2-lite 恶意注入拦截={r8['v2_lite_guard']['malicious_cases_blocked_48k']} 项, "
+        f"精细音量回滚={fvr['rollback_pairs']} (升级8->50={fvr['first_upgrade_8_to_50']}), "
         f"3轮OTA={ota3['total_blocks']} 块槽序={ota3['slot_sequence']}, ABI={r8['abi_checked_calls']} 次"
     )
 

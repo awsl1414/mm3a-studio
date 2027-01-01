@@ -151,7 +151,7 @@ v2_cfg_boot_load:
 2:
     jal  ra, v2_cfg_ext_boot_load
 #endif
-    jalr zero, tp, 0xbe
+    j    v2_vol_boot_restore_and_ret
 
 #ifdef V2_ENABLE_FULL
 /* 7. WS2812B 亮度缩放、自定义 24-bit RGB (mode=1) 与音乐 VU 律动 (mode=2) 过滤（钩子 0x0285B8）

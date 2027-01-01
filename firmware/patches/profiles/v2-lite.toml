@@ -21,6 +21,7 @@ enabled = [
   "module_d_ota_disc_guard",
   "module_pop_guard",
   "module_peq_biquad_safe",
+  "module_fine_vol",
 ]
 
 [module_status]
@@ -32,10 +33,11 @@ module_c_mm3a_switch_core = "executable"
 module_d_ota_disc_guard = "executable"
 module_pop_guard = "executable"
 module_peq_biquad_safe = "executable"
+module_fine_vol = "executable"
 
 [caves]
-# 仅占用 v2-lite 必需的 12 个代码洞 + R1 共享零初始化 RAM 镜像；保留 R0/C4/C6/C7/C8 等 100% 全零。
-required = ["R1", "C1", "C2", "C3", "C5", "C18", "C19", "C20", "M1", "M2", "M3", "M4", "M5"]
+# 仅占用 v2-lite 必需的 13 个代码洞 + R1 共享零初始化 RAM 镜像；保留 R0/C4/C6/C7/C8 等 100% 全零。
+required = ["R1", "C1", "C2", "C3", "C5", "C18", "C19", "C20", "C21", "M1", "M2", "M3", "M4", "M5"]
 
 [asm]
 linker_script = "../ld/v2_layout.ld"
@@ -53,11 +55,21 @@ sources = [
   "../src/mm3a_switch_keepalive.S",
   "../src/module_pop_guard.S",
   "../src/module_peq_biquad_safe.S",
+  "../src/module_fine_vol.S",
 ]
 
 [anchors]
 planned = [
   "peq_18band_biquad_safe",
+  "vol_do_q15",
+  "uac_vol_set_cur",
+  "uac_vol_init_cur",
+  "uac_vol_range",
+  "vol_avrcp_q15",
+  "bsp_vol_inc",
+  "bsp_vol_dec",
+  "nvram_vol_save",
+  "vol_max_init",
 ]
 
 # Module A：13 B 原地补丁，恢复原厂 SDK 保留于 0x1000EC9C 的 UAC1 Feature Unit ID=2（勘误 E-03）。

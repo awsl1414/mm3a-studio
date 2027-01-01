@@ -12,6 +12,7 @@ from .checks_adversarial import (
     _verify_xres_silent_pack_against_baseline,
 )
 from .checks_core import _assert_uac_fu2_descriptor, _verify_uac_ep0_on_xcod
+from .checks_fine_vol import _case_u12_fine_volume_suite
 from .checks_ota_guard import (
     _case_u05_module_d_ota_disc_guard,
     _run_ota_reset_with_bts_hazard,
@@ -727,7 +728,9 @@ def check_patched_fot_regression(
 
     # Case U-01: Module A UAC1 FU2（v2-debug 同时验证未武装 0 日志与武装 0xC1..0xC4/0xCE 全矩阵）
     patched_desc, patched_parsed = _assert_uac_fu2_descriptor(patched_img.xcod)
-    ep0_res = _verify_uac_ep0_on_xcod(patched_img.xcod, is_debug=is_debug)
+    ep0_res = _verify_uac_ep0_on_xcod(patched_img.xcod, is_debug=is_debug, fine_vol=True)
+    # Case U-12: 全三档 0..100 精细主音量引擎（0.50 dB/步、AVRCP、旋钮 +-2、UAC 零越界、冷启升级/恢复）
+    u12_res = _case_u12_fine_volume_suite(patched_img.xcod, is_full)
     # Case U-02: Module B 零磨损 + HID 扩展
     u02_res = _case_u02_module_b_hid_and_flash(patched_img.xcod, is_full, profile.v2_profile_id)
     # Case U-03: R0/R1 动态休眠、LED 与冷启 NVRAM
@@ -774,5 +777,6 @@ def check_patched_fot_regression(
         "u06": u06_res,
         "u07": u07_res,
         "u09": u09_res,
+        "u12": u12_res,
         "urt": urt_res,
     }

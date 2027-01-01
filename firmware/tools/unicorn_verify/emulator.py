@@ -314,6 +314,7 @@ def create_v2_harness(xcod: bytes) -> tuple[RV32Emulator, dict[str, object]]:
         },
     }
     emu.u.mem_write(0x2BBE0, state["nvram"][0xC0])
+    emu.write_u(0x402B7, 100, 1)
     emu.write_u(0x40428, 1, 1)
     emu.write_u(0x14281, 14, 1)
     emu.write_u(0x14280, 0x10, 1)

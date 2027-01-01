@@ -44,7 +44,15 @@
 .equ V2_PEQ_EXT_SCHEMA_VER,   1
 .equ V2_PEQ_MAX_BANDS,        18
 .equ V2_CAP_PEQ_18BAND,       0x01     /* HID 0x26 page=1 p[12] bit0 */
+.equ V2_CAP_FINE_VOL_100,     0x02     /* HID 0x26 page=1 p[12] bit1 */
 .equ V2_COMPACT_CAP_PEQ_18,   0x10     /* GAIA F31 op 0x07 p[15] bit4 */
+.equ V2_COMPACT_CAP_FINE_VOL_100, 0x20 /* GAIA F31 op 0x07 p[15] bit5 */
+
+/* 0..100 精细主音量常量（0.50 dB/步，回滚安全双 NVRAM） */
+.equ V2_VOL_FINE_MAX,         100
+.equ V2_VOL_FINE_NVRAM_KEY,   0xE0     /* Page 0 0xE0..0xE1: [vol_100, vol_100 ^ 0xA5] */
+.equ V2_VOL_FINE_XOR_MASK,    0xA5
+.equ V2_VOL_HALF_DB_MUL_K,    0xF1ADF93D /* round(10^(-0.50/20) * 2^32) */
 
 /* v2_cfg_t flags 位掩码（对齐 manifest.json nvramLayout.flagBits） */
 .equ V2_FLAG_LR_REVERSE,      0x01
@@ -86,8 +94,9 @@
 .equ SYS_HI,                  0x4E
 .equ MODE_LO,                 0x4C0    /* 0x4E4C0: MODE */
 .equ SYS_LO,                  0x4EC    /* 0x4E4EC: SYSTEM */
-.equ MASTER_VOL_LO,           0x4F1    /* 0x4E4F1: master volume (0..16) */
+.equ MASTER_VOL_LO,           0x4F1    /* 0x4E4F1: master volume (0..100) */
 .equ EQ_ACTIVE_LO,            0x4F4    /* 0x4E4F4: EQ_ACTIVE */
+.equ VOL_OFFSET_LO,           0x4FA    /* 0x4E4FA: SYS+0x0E (xcfg vol_offset_0, 实机=1) */
 .equ OFF_DEFAULT_LO,          0x50C    /* 0x4E50C: SYS+0x20 */
 .equ OFF_TIMER_LO,            0x514    /* 0x4E514: SYS+0x28 */
 .equ LDAC_EN_LO,              0x53B    /* 0x4E53B: SYS+0x4F */

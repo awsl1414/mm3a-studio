@@ -827,11 +827,12 @@ def check_7_peq_18band_end_to_end(xcod_125: bytes, fot_125: bytes) -> dict:
             assert abs(_fw_biquad_mag_db(fw_w, 10000.0)) < 1e-3
         total_boundary_cases += 8
 
-        # (G) 能力位核验：HID 0x26 page=1 p[11]==18, p[12]==0x01 与 F31 op 0x07 (p[15] & 0x10) != 0
+        # (G) 能力位核验：HID 0x26 page=1 p[11]==18, p[12]==0x03 (PEQ18|FINE_VOL_100), p[13]==100 与 F31 op 0x07 (p[15] & 0x30) == 0x30
+        emu.write_u(0x402B7, 100, 1)
         r26_p1, _ = send_hid(bytes([HID_REPORT_ID, HID_OP_READ, 0x26, 0x01, 0x01]))
-        assert r26_p1 is not None and r26_p1[15] == 18 and r26_p1[16] == 0x01
+        assert r26_p1 is not None and r26_p1[15] == 18 and r26_p1[16] == 0x03 and r26_p1[17] == 100
         r_f31_07 = send_gaia(bytes([0x00, 0x1D, 0x3E, 0x07]))
-        assert len(r_f31_07) == 1 and (r_f31_07[0][19] & 0x10) == 0x10
+        assert len(r_f31_07) == 1 and (r_f31_07[0][19] & 0x30) == 0x30
         total_abi_calls += emu.abi_checked_calls
 
     return {

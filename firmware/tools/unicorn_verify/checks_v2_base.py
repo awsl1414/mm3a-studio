@@ -238,21 +238,22 @@ def _case_u02_module_b_hid_and_flash(xcod: bytes, is_full: bool, profile_id: int
         r2e_on, _ = send_hid(bytes([HID_REPORT_ID, HID_OP_READ, 0x2E, 0x00]))
         assert r2e_on is not None and r2e_on[:6] == bytes([0x4B, 0x80, 0x2E, 0x02, 0x01, 30])
 
-        # HID 0x24 易失主音量与静音（零 Flash 写盘，验证冷启 SPK_MUTE_LO=1 且 0x4E575[1]=0 时上报 muted=0）
+        # HID 0x24 易失主音量与静音（零 Flash 写盘，动态上报 VOL_MAX=100，验证冷启 SPK_MUTE_LO=1 且 0x4E575[1]=0 时上报 muted=0）
+        emu.write_u(0x402B7, 100, 1)
         emu.write_u(0x4E4F1, 12, 1)
         emu.write_u(0x4E56D, 1, 1)
         emu.write_u(0x4E575, 0x00, 1)
         emu.write_u(0x6200C, 0, 1)
         r24_boot, _ = send_hid(bytes([HID_REPORT_ID, HID_OP_READ, 0x24, 0x00]))
-        assert r24_boot is not None and r24_boot[:7] == bytes([0x4B, 0x80, 0x24, 0x03, 12, 0, 16])
+        assert r24_boot is not None and r24_boot[:7] == bytes([0x4B, 0x80, 0x24, 0x03, 12, 0, 100])
         emu.calls.clear()
-        send_hid(bytes([HID_REPORT_ID, HID_OP_WRITE, 0x24, 0x02, 12, 1]))
-        assert emu.calls.get("bsp_set_volume") == [(12,)]
+        send_hid(bytes([HID_REPORT_ID, HID_OP_WRITE, 0x24, 0x02, 75, 1]))
+        assert emu.calls.get("bsp_set_volume") == [(75,)]
         assert len(emu.calls.get("uac_mute", [])) == 1
         assert "cm_sync" not in emu.calls
         assert (emu.read_u(0x4E575) & 0x02) == 0x02
         r24, _ = send_hid(bytes([HID_REPORT_ID, HID_OP_READ, 0x24, 0x00]))
-        assert r24 is not None and r24[:7] == bytes([0x4B, 0x80, 0x24, 0x03, 12, 1, 16])
+        assert r24 is not None and r24[:7] == bytes([0x4B, 0x80, 0x24, 0x03, 75, 1, 100])
 
         # HID 0x26 page=0 24 B 快照与 page=1 VU 遥测（SYS+0x52 96 kHz = 10）
         emu.write_u(0x4E53E, 10, 1)  # 96 kHz
@@ -262,12 +263,12 @@ def _case_u02_module_b_hid_and_flash(xcod: bytes, is_full: bool, profile_id: int
         emu.write_u(0x14368, 0x5678, 2)
         r26_p0, _ = send_hid(bytes([HID_REPORT_ID, HID_OP_READ, 0x26, 0x00]))
         assert r26_p0 is not None and r26_p0[:6] == bytes([0x4B, 0x80, 0x26, 24, 0x20, profile_id])
-        assert r26_p0[4 + 4] == 12 and r26_p0[4 + 17] == 10 and r26_p0[4 + 18] == 1
+        assert r26_p0[4 + 4] == 75 and r26_p0[4 + 17] == 10 and r26_p0[4 + 18] == 1
         r26_p1, _ = send_hid(bytes([HID_REPORT_ID, HID_OP_READ, 0x26, 0x01, 0x01]))
         assert r26_p1 is not None and r26_p1[:6] == bytes([0x4B, 0x80, 0x26, 24, 0x21, 0x01])
         assert struct.unpack_from("<HHHBB", r26_p1, 6) == (0x1234, 0xFE10, 0x5678, 10, 0x02)
         assert r26_p1[14] == 2  # bt_conn_state
-        assert r26_p1[15] == 18 and r26_p1[16] == 0x01  # max_peq_bands=18, CAP_PEQ_18BAND
+        assert r26_p1[15] == 18 and r26_p1[16] == 0x03 and r26_p1[17] == 100  # max_peq_bands=18, CAP_PEQ_18BAND|CAP_FINE_VOL_100, vol_max=100
         extra = {
             "hid_39_get": r39[:5].hex(),
             "hid_2e_off": r2e_off[:6].hex(),
@@ -732,6 +733,7 @@ def _case_u04_guard_v2_and_gaia_f31(xcod: bytes, is_full: bool, profile_id: int)
             assert att_write(0x12, pdu) == 8, f"usb_keepalive_en=1 时 MODE {usb_mode} 必须拒绝 F0 {pdu.hex()}"
 
     # GAIA F31 (0x3E/0x3F) 端到端分发（op 0x01..0x09，确保 op 0x07 严格 ==20 B）
+    emu_g.write_u(0x402B7, 100, 1)
     emu_g.custom_hooks[FLASH + 0x21020] = lambda e, _a: (e.write_u(0x4E4F1, e.u.reg_read(A0) & 0xFF, 1), e.ret(0), True)[2]
     def on_uac_mute_g(e: RV32Emulator, _a: int) -> bool:
         m = e.u.reg_read(A0) & 0xFF
@@ -775,16 +777,18 @@ def _case_u04_guard_v2_and_gaia_f31(xcod: bytes, is_full: bool, profile_id: int)
     r_sslp_bad = send_f31(0x02, bytes([1]) + struct.pack("<H", 30))
     assert r_sslp_bad == bytes([0x00, 0x1D, 0x3F, 0x82, 0x05])
     assert len(emu_g.calls.get("cm_sync", [])) == 0
-    r_vol = send_f31(0x04, bytes([14, 0]))
-    assert r_vol == bytes([0x00, 0x1D, 0x3F, 0x04, 14, 0])
+    r_vol = send_f31(0x04, bytes([75, 0]))
+    assert r_vol == bytes([0x00, 0x1D, 0x3F, 0x04, 75, 0])
+    r_gvol = send_f31(0x03)
+    assert r_gvol == bytes([0x00, 0x1D, 0x3F, 0x03, 75, 0, 100])
     r_led = send_f31(0x06, bytes([1, 128, 10, 20, 30, 0]))
     assert r_led == bytes([0x00, 0x1D, 0x3F, 0x06, 1, 128, 10, 20, 30])
     r_snap = send_f31(0x07)
     assert len(r_snap) == 20 and r_snap[:6] == bytes([0x00, 0x1D, 0x3F, 0x07, 0x20, profile_id])
-    assert r_snap[19] == (0x80 | 0x10 | 10)  # ldac=1, cap_peq_18band=1, sr=10 (96 kHz)
+    assert r_snap[19] == (0x80 | 0x20 | 0x10 | 10)  # ldac=1, cap_fine_vol_100=1, cap_peq_18band=1, sr=10 (96 kHz)
     r_boot = send_f31(0x09, bytes([2, 0x28, 0x28]))
     assert r_boot[:5] == bytes([0x00, 0x1D, 0x3F, 0x09, 2])
-    r_bad = send_f31(0x04, bytes([99]))
+    r_bad = send_f31(0x04, bytes([101]))
     assert r_bad == bytes([0x00, 0x1D, 0x3F, 0x84, 0x05])
 
     return {

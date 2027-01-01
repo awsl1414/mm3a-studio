@@ -225,10 +225,7 @@ v2_hid_26_status_snap:
     jal  ra, v2_fill_vu_core
     jal  ra, stock_bt_conn_state
     sb   a0, 14(sp)
-    c.li a4, V2_PEQ_MAX_BANDS
-    sb   a4, 15(sp)
-    c.li a4, V2_CAP_PEQ_18BAND
-    sb   a4, 16(sp)
+    jal  ra, v2_hid26_p1_caps
     c.j  .Lhid_snd
 1:
     c.li a1, 0

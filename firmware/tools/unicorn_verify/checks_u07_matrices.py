@@ -97,29 +97,29 @@ def run_u07_matrix_a_volume(_make_harness, _hid, _f31) -> tuple[int, int]:
         return ok, rsp
 
     for ch in ("hid", "ble"):
-        # 下溢钳位：cur=0 + (-1 / -16) -> 0
-        for delta in (-1, -16):
+        # 下溢钳位：cur=0 + (-1 / -100) -> 0
+        for delta in (-1, -100):
             emu_vol.write_u(0x4E4F1, 0, 1)
             ok, rsp = _run_vol(ch, bytes([0xFE, delta & 0xFF]))
             assert ok and emu_vol.read_u(0x4E4F1) == 0 and "cm_sync" not in emu_vol.calls
             if rsp:
                 assert rsp == bytes([0x00, 0x1D, 0x3F, 0x04, 0, (emu_vol.read_u(0x4E575) >> 1) & 1])
-        # 上溢钳位：cur=16 + (+1 / +16) -> 16
-        for delta in (1, 16):
-            emu_vol.write_u(0x4E4F1, 16, 1)
+        # 上溢钳位：cur=100 + (+1 / +100) -> 100
+        for delta in (1, 100):
+            emu_vol.write_u(0x4E4F1, 100, 1)
             ok, rsp = _run_vol(ch, bytes([0xFE, delta & 0xFF]))
-            assert ok and emu_vol.read_u(0x4E4F1) == 16 and "cm_sync" not in emu_vol.calls
+            assert ok and emu_vol.read_u(0x4E4F1) == 100 and "cm_sync" not in emu_vol.calls
             if rsp:
-                assert rsp == bytes([0x00, 0x1D, 0x3F, 0x04, 16, (emu_vol.read_u(0x4E575) >> 1) & 1])
+                assert rsp == bytes([0x00, 0x1D, 0x3F, 0x04, 100, (emu_vol.read_u(0x4E575) >> 1) & 1])
         # delta=0 不改值
-        emu_vol.write_u(0x4E4F1, 9, 1)
+        emu_vol.write_u(0x4E4F1, 55, 1)
         ok, rsp = _run_vol(ch, bytes([0xFE, 0]))
-        assert ok and emu_vol.read_u(0x4E4F1) == 9 and "cm_sync" not in emu_vol.calls
-        # 越界 delta (+17 / -17 / -128 / +127) 全部拒绝且不改动状态
-        for bad_d in (17, -17, -128, 127):
-            emu_vol.write_u(0x4E4F1, 9, 1)
+        assert ok and emu_vol.read_u(0x4E4F1) == 55 and "cm_sync" not in emu_vol.calls
+        # 越界 delta (+101 / -101 / -128 / +127) 全部拒绝且不改动状态
+        for bad_d in (101, -101, -128, 127):
+            emu_vol.write_u(0x4E4F1, 55, 1)
             ok, rsp = _run_vol(ch, bytes([0xFE, bad_d & 0xFF]))
-            assert emu_vol.read_u(0x4E4F1) == 9 and "bsp_set_volume" not in emu_vol.calls and "cm_sync" not in emu_vol.calls
+            assert emu_vol.read_u(0x4E4F1) == 55 and "bsp_set_volume" not in emu_vol.calls and "cm_sync" not in emu_vol.calls
             if ch == "ble":
                 assert not ok and rsp == bytes([0x00, 0x1D, 0x3F, 0x84, 0x05])
         # muted (0x4E575 bit1=1) + delta=+1 + unmute_on_up=1 / 省略 -> 自动解除静音（保留其它标志位 0x49）
@@ -161,7 +161,7 @@ def run_u07_matrix_a_volume(_make_harness, _hid, _f31) -> tuple[int, int]:
         assert ok and emu_vol.read_u(0x4E4F1) == 7 and emu_vol.read_u(0x4E575) == 0x00 and emu_vol.read_u(0x4E56D) == 0 and "bsp_set_volume" not in emu_vol.calls
         if rsp:
             assert rsp == bytes([0x00, 0x1D, 0x3F, 0x04, 7, 0])
-        # 0xFF mute=3 / 0xFF / 截断 len=1 与 0xFE 截断 len=1 / unmute_on_up>=2、vol=17/253、vol=10 mute=3、persist=2 全部拒绝
+        # 0xFF mute=3 / 0xFF / 截断 len=1 与 0xFE 截断 len=1 / unmute_on_up>=2、vol=101/253、vol=50 mute=3、persist=2 全部拒绝
         for bad_payload in (
             b"",
             bytes([0xFE]),
@@ -172,32 +172,32 @@ def run_u07_matrix_a_volume(_make_harness, _hid, _f31) -> tuple[int, int]:
             bytes([0xFF]),
             bytes([0xFF, 3]),
             bytes([0xFF, 0xFF]),
-            bytes([17]),
+            bytes([101]),
             bytes([253]),
-            bytes([10, 3]),
-            bytes([10, 0xFF, 2]),
+            bytes([50, 3]),
+            bytes([50, 0xFF, 2]),
         ):
-            emu_vol.write_u(0x4E4F1, 7, 1)
+            emu_vol.write_u(0x4E4F1, 35, 1)
             emu_vol.write_u(0x4E575, 0x02, 1)
             emu_vol.write_u(0x4E56D, 1, 1)
             emu_vol.write_u(0x6200C, 1, 1)
             ok, rsp = _run_vol(ch, bad_payload)
-            assert emu_vol.read_u(0x4E4F1) == 7 and emu_vol.read_u(0x4E575) == 0x02 and emu_vol.read_u(0x4E56D) == 1 and emu_vol.read_u(0x6200C) == 1
+            assert emu_vol.read_u(0x4E4F1) == 35 and emu_vol.read_u(0x4E575) == 0x02 and emu_vol.read_u(0x4E56D) == 1 and emu_vol.read_u(0x6200C) == 1
             assert "bsp_set_volume" not in emu_vol.calls and "uac_mute" not in emu_vol.calls and "cm_sync" not in emu_vol.calls
             if ch == "ble":
                 assert not ok and rsp == bytes([0x00, 0x1D, 0x3F, 0x84, 0x05])
-        # vol=10 mute=0xFF persist=0 -> cm_sync == 0；persist=1 -> cm_sync == 1
-        ok, rsp = _run_vol(ch, bytes([10, 0xFF, 0]))
-        assert ok and emu_vol.read_u(0x4E4F1) == 10 and "cm_sync" not in emu_vol.calls
-        ok, rsp = _run_vol(ch, bytes([10, 0xFF, 1]))
-        assert ok and emu_vol.read_u(0x4E4F1) == 10 and len(emu_vol.calls.get("cm_sync", [])) == 1
-        assert (4, 1) in emu_vol.calls.get("cm_write", [])
-        # vol=11 mute=2 (abs + 原子静音翻转)
+        # vol=62 mute=0xFF persist=0 -> cm_sync == 0；persist=1 -> 写双键 (0x04=10, 0xE0=[62, 62^0xA5]) + cm_sync == 1
+        ok, rsp = _run_vol(ch, bytes([62, 0xFF, 0]))
+        assert ok and emu_vol.read_u(0x4E4F1) == 62 and "cm_sync" not in emu_vol.calls
+        ok, rsp = _run_vol(ch, bytes([62, 0xFF, 1]))
+        assert ok and emu_vol.read_u(0x4E4F1) == 62 and len(emu_vol.calls.get("cm_sync", [])) == 1
+        assert (4, 1) in emu_vol.calls.get("cm_write", []) and (0xE0, 2) in emu_vol.calls.get("cm_write", [])
+        # vol=75 mute=2 (abs + 原子静音翻转)
         emu_vol.write_u(0x4E575, 0x00, 1)
         emu_vol.write_u(0x4E56D, 1, 1)
         emu_vol.write_u(0x6200C, 0, 1)
-        ok, rsp = _run_vol(ch, bytes([11, 2]))
-        assert ok and emu_vol.read_u(0x4E4F1) == 11 and emu_vol.read_u(0x4E575) == 0x02 and "cm_sync" not in emu_vol.calls
+        ok, rsp = _run_vol(ch, bytes([75, 2]))
+        assert ok and emu_vol.read_u(0x4E4F1) == 75 and emu_vol.read_u(0x4E575) == 0x02 and "cm_sync" not in emu_vol.calls
 
     return vol_cases, emu_vol.abi_checked_calls
 
@@ -241,9 +241,9 @@ def run_u07_matrix_a_boot_mute(_make_harness, _hid, _f31) -> tuple[int, int]:
         assert hid_snap is not None and hid_snap[4 + 4] == 8 and hid_snap[4 + 5] == 0, (
             f"冷启 0x4E56D=1,0x4E575={init_flags:#04x} 下 HID 0x26 误报 muted={hid_snap[9]}"
         )
-        assert _f31(emu_bm, 0x03) == bytes([0x00, 0x1D, 0x3F, 0x03, 8, 0, 16])
+        assert _f31(emu_bm, 0x03) == bytes([0x00, 0x1D, 0x3F, 0x03, 8, 0, 100])
         r24_g = _hid(emu_bm, bytes([0x4B, 0x80, 0x24, 0x00]))
-        assert r24_g is not None and r24_g[:7] == bytes([0x4B, 0x80, 0x24, 0x03, 8, 0, 16])
+        assert r24_g is not None and r24_g[:7] == bytes([0x4B, 0x80, 0x24, 0x03, 8, 0, 100])
         # 冷启态音量步进 (+1, unmute_on_up=1) 不应误触发 hw_spk_unmute
         r_up = _f31(emu_bm, 0x04, bytes([0xFE, 1, 1]))
         assert r_up == bytes([0x00, 0x1D, 0x3F, 0x04, 9, 0])

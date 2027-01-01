@@ -25,6 +25,7 @@ from .rom_stubs import (
     HID_OP_WRITE,
     HID_REPORT_ID,
     MANIFEST,
+    S0,
     S1,
     build_patch,
     fot_tool,
@@ -206,7 +207,9 @@ def _drive_v2_dirty_nvram_session(
         return list(emu.ble_notifications)
 
     # 1) 写入全量非 PEQ 真实用户偏好（音量/LED/休眠/平衡/单声道/开机配置/游戏模式/LDAC）并落盘
-    send_hid(bytes([HID_REPORT_ID, HID_OP_WRITE, 0x24, 0x03, 10, 0x00, 0x01]))  # 音量=10, persist=1
+    # vol=62 (62%) -> 回滚安全 key 0x04 = (62*16+50)//100 = 10，key 0xE0 = [62, 62^0xA5]
+    emu.write_u(0x402B7, 100, 1)
+    send_hid(bytes([HID_REPORT_ID, HID_OP_WRITE, 0x24, 0x03, 62, 0x00, 0x01]))  # 音量=62, persist=1
     send_hid(bytes([HID_REPORT_ID, HID_OP_WRITE, 0x25, 0x06, 0x01, 180, 12, 34, 56, 0x01]))  # LED CustomRgb
     send_hid(bytes([HID_REPORT_ID, HID_OP_WRITE, 0x2A, 0x03]) + struct.pack("<HB", 600, 0x01))  # 休眠 600s
     send_hid(bytes([HID_REPORT_ID, HID_OP_WRITE, 0x39, 0x02, 0x01, 0x01]))  # auto_sleep=1
@@ -529,6 +532,104 @@ def _verify_three_round_ota_2mb_flash(
     }
 
 
+def _verify_fine_vol_rollback_safety(v2_xcod: bytes, stock_125_xcod: bytes) -> dict:
+    """原厂 1.2.5 主音量回滚安全硬门禁（防 100% 满音爆轰 + cm_page_check 零抹页 + 首次升级 8->50）。"""
+    # 0) 负例红灯证明：若 key 0x04 误写 > 16 (如 35)，原厂 1.2.5 0x10024888..0x100248AA 会重置为 xcfg_default_vol=16 (100% 满音爆轰!)
+    nor_red = bytearray(b"\xFF" * NVRAM_NOR_SIZE)
+    emu_red = RV32Emulator(stock_125_xcod)
+    _attach_real_nor_20k(emu_red, nor_red)
+    _init_cm_on_nor_20k(emu_red)
+    emu_red.write_u(0x64200, 35, 1)
+    emu_red.run(FLASH + 0x308CA, stop=DONE, args=(0x64200, 0x04, 1), max_insns=500_000)
+    emu_red.write_u(0x402B7, 16, 1)  # VOL_MAX = 16
+    emu_red.write_u(0x402B8, 16, 1)  # xcfg_default_vol = 16 (100% MAX BLAST!)
+    emu_red.write_u(0x402B9, 5, 1)   # xcfg_min_vol = 5
+    emu_red.u.reg_write(S0, 0x4E4EC)
+    emu_red.u.reg_write(S1, 0x402A8)
+    emu_red.run(FLASH + 0x24888, stop=FLASH + 0x248AA, max_insns=500_000)
+    assert emu_red.read_u(0x4E4F1) == 16, (
+        f"红灯反证失效：原厂 1.2.5 读 key 0x04=35 应爆轰至 16，实际 {emu_red.read_u(0x4E4F1)}"
+    )
+
+    # 1) 正例矩阵：v2 持久化 vol ∈ {35, 50, 100} -> 校验 NOR Page 0 key 0x04 ∈ {6, 8, 16} (<=16)
+    #    随后直接引导未打补丁原厂 1.2.5 执行真 cm_init (含 cm_page_check) + 0x10024888..0x100248AA，
+    #    证明原厂精准停在安全缩放响度 {6, 8, 16}，绝不爆轰 16！
+    rollback_pairs: list[tuple[int, int]] = []
+    for fine_v, exp_v16 in ((35, 6), (50, 8), (100, 16)):
+        nor_20k = bytearray(b"\xFF" * NVRAM_NOR_SIZE)
+        emu_v2, _ = create_v2_harness(v2_xcod)
+        for key_hook in (FLASH + 0x30868, FLASH + 0x308CA, FLASH + 0x307B8):
+            emu_v2.custom_hooks.pop(key_hook, None)
+        _attach_real_nor_20k(emu_v2, nor_20k)
+        emu_v2.write_u(0x402B7, 100, 1)
+        _init_cm_on_nor_20k(emu_v2)
+
+        pkt = bytes([HID_REPORT_ID, HID_OP_WRITE, 0x24, 0x03, fine_v, 0xFF, 0x01]).ljust(64, b"\x00")
+        emu_v2.u.mem_write(0x64000, pkt)
+        emu_v2.run(FLASH + 0x0C048, stop=DONE, args=(0x64000, 64), max_insns=1_000_000, seed_sentinels=True)
+
+        # 直接以未打补丁官方 1.2.5 挂载该 20 KiB NOR Flash 执行冷启
+        emu_stk = RV32Emulator(stock_125_xcod)
+        _attach_real_nor_20k(emu_stk, bytearray(nor_20k))
+        emu_stk.write_u(0x402B7, 16, 1)  # 原厂 VOL_MAX = 16
+        emu_stk.write_u(0x402B8, 16, 1)  # xcfg_default_vol = 16
+        emu_stk.write_u(0x402B9, 5, 1)   # xcfg_min_vol = 5
+        _init_cm_on_nor_20k(emu_stk)     # 触发真实 cm_page_check (0x100245F4)
+
+        emu_stk.run(FLASH + 0x30868, stop=DONE, args=(0x64344, 0x04, 1), max_insns=500_000)
+        got_k04 = emu_stk.read_u(0x64344, 1)
+        assert got_k04 == exp_v16 and got_k04 <= 16, (
+            f"v2 vol={fine_v} -> key 0x04={got_k04} != {exp_v16}"
+        )
+        emu_stk.run(FLASH + 0x30868, stop=DONE, args=(0x64348, 0xE0, 2), max_insns=500_000)
+        assert bytes(emu_stk.u.mem_read(0x64348, 2)) == bytes([fine_v, fine_v ^ 0xA5])
+
+        emu_stk.write_u(0x4E4F1, 0, 1)
+        emu_stk.u.reg_write(S0, 0x4E4EC)
+        emu_stk.u.reg_write(S1, 0x402A8)
+        emu_stk.run(FLASH + 0x24888, stop=FLASH + 0x248AA, max_insns=500_000)
+        stock_boot_vol = emu_stk.read_u(0x4E4F1)
+        assert stock_boot_vol == exp_v16, (
+            f"原厂 1.2.5 回滚冷启音量异常（v2={fine_v}）：实际 {stock_boot_vol} != 预期 {exp_v16}"
+        )
+        rollback_pairs.append((fine_v, stock_boot_vol))
+
+    # 2) 原厂 1.2.5 (key 0x04 = 8, 0xE0 空白) 首次升级冷启 v2 -> 自动无损恢复为 50 且零写盘
+    nor_upg = bytearray(b"\xFF" * NVRAM_NOR_SIZE)
+    emu_orig = RV32Emulator(stock_125_xcod)
+    _attach_real_nor_20k(emu_orig, nor_upg)
+    _init_cm_on_nor_20k(emu_orig)
+    emu_orig.write_u(0x64200, 8, 1)
+    emu_orig.run(FLASH + 0x308CA, stop=DONE, args=(0x64200, 0x04, 1), max_insns=500_000)
+    emu_orig.run(FLASH + 0x307B8, stop=DONE, max_insns=1_000_000)
+
+    emu_up = RV32Emulator(v2_xcod)
+    nor_up_copy = bytearray(nor_upg)
+    nor_stats = _attach_real_nor_20k(emu_up, nor_up_copy)
+    emu_up.custom_hooks[FLASH + 0x24B30] = lambda e, _a: (e.ret(0), True)[1]
+    emu_up.write_u(0x402B7, 100, 1)
+    emu_up.write_u(0x402B8, 16, 1)
+    emu_up.write_u(0x402B9, 5, 1)
+    _init_cm_on_nor_20k(emu_up)
+    nor_stats["programs"] = 0
+    nor_stats["erases"] = 0
+    emu_up.u.reg_write(S0, 0x4E4EC)
+    emu_up.u.reg_write(S1, 0x402A8)
+    emu_up.run(FLASH + 0x24888, stop=FLASH + 0x248AA, max_insns=500_000)
+    assert emu_up.read_u(0x4E4F1) == 8
+    emu_up.u.reg_write(S1, 0x4E4EC)
+    emu_up.run(FLASH + 0x24E34, stop=FLASH + 0x24E38, max_insns=1_000_000, check_callee_saved=True)
+    assert emu_up.read_u(0x4E4F1) == 50, f"首次升级应将 8 换算为 50，实际 {emu_up.read_u(0x4E4F1)}"
+    assert emu_up.read_i16(0x6200A) == -6400
+    assert nor_stats["programs"] == 0 and nor_stats["erases"] == 0, "冷启升级不得触发 NOR 擦写"
+
+    return {
+        "red_probe_stock_blast_vol": 16,
+        "rollback_pairs": rollback_pairs,
+        "first_upgrade_8_to_50": True,
+    }
+
+
 def check_8_u10_downgrade_safety(xcod_125: bytes, fot_125: bytes) -> dict:
     """Case U-10（Check 8）：红灯反证 + 跨轨道 20 KiB NOR 降级极点/4,096 点时域冲激 + v2-lite 护栏 + 三轮 2 MB OTA。"""
     # 1) 红灯验证基线断言（确保检测探针 100% 敏锐，绝非假绿灯）
@@ -570,7 +671,10 @@ def check_8_u10_downgrade_safety(xcod_125: bytes, fot_125: bytes) -> dict:
     lite_guard = _verify_v2_lite_biquad_safe_guard(built_xcod["v2-lite"])
     total_abi += lite_guard["abi_checked_calls"]
 
-    # 4) 三轮 2 MB Flash OTA 完整仿真（1.2.5 -> v2-full -> 1.2.5 -> 1.2.5）
+    # 4) 0..100 精细主音量回滚至原厂 1.2.5 安全门禁（防 100% 满音爆轰 + 首次升级 8->50）
+    fine_vol_rollback = _verify_fine_vol_rollback_safety(built_xcod["v2-full"], xcod_125)
+
+    # 5) 三轮 2 MB Flash OTA 完整仿真（1.2.5 -> v2-full -> 1.2.5 -> 1.2.5）
     assert saved_nor_for_ota is not None
     ota_3round = _verify_three_round_ota_2mb_flash(fot_125, built_raw["v2-full"], saved_nor_for_ota)
 
@@ -581,6 +685,7 @@ def check_8_u10_downgrade_safety(xcod_125: bytes, fot_125: bytes) -> dict:
         "max_time_domain_peak": round(max_peak_all, 6),
         "time_domain_samples": TIME_DOMAIN_SAMPLES,
         "v2_lite_guard": lite_guard,
+        "fine_vol_rollback": fine_vol_rollback,
         "ota_3round": ota_3round,
         "abi_checked_calls": total_abi,
     }

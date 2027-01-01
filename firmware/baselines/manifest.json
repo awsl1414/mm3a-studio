@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2027-01-01",
+  "updatedAt": "2027-01-02",
   "product": {
     "name": "MOONDROP MM3A",
     "model": "MD-SP-007",
@@ -312,6 +312,19 @@
       "sizeBytes": 198,
       "region": "xip_text",
       "purpose": "is_background、ka_mode、ka_exit 与 ka_tick 背景 BLE 保活"
+    },
+    {
+      "id": "C21",
+      "label": "C21 (全三档 0..100 精细主音量与回滚安全双 NVRAM 引擎)",
+      "owner": "v2-lite",
+      "module": "Module Fine Volume",
+      "xcodStartHex": "0x0244BC",
+      "xcodEndHex": "0x0245F3",
+      "runtimeVaStartHex": "0x100244BC",
+      "runtimeVaEndHex": "0x100245F3",
+      "sizeBytes": 312,
+      "region": "xip_text",
+      "purpose": "全三档共享（位于 lock_code_fota 之外，跨 1.2.3/1.2.4/1.2.5 全零、0 引用）：0..100 零 LUT mulhu Q15 (0.50 dB/步) 增益引擎、AVRCP 音量钩子、UAC1 GET_CUR 实时同步、回滚安全双 NVRAM (0x04<=16 + 0xE0..0xE1) 懒写与冷启恢复，及 v2-full+ HID 0x26 page=1 能力位助手"
     },
     {
       "id": "C19",
@@ -694,6 +707,15 @@
       "purpose": "模拟/USB/BT 输入无信号待机阈值加载（原 0x473 = 1,139 s）"
     },
     {
+      "id": "vol_do_q15",
+      "module": "Module Fine Volume",
+      "xcodOffsetHex": "0x003A58",
+      "runtimeVaHex": "0x00024658",
+      "lengthBytes": 12,
+      "stockBytesHex": "97d0ff0fe780e08d1307c003",
+      "purpose": "挂钩 RAM bsp_set_volume_do：调用 C21 v2_vol_to_q15 计算 0..100 (0.50 dB/步) Q15 并跳过原厂 17 级查表"
+    },
+    {
       "id": "hid_hi_dispatch",
       "module": "Module B",
       "xcodOffsetHex": "0x00C076",
@@ -791,6 +813,33 @@
       "lengthBytes": 162,
       "stockBytesHex": "93073003",
       "purpose": "13 B 原地补丁区间（0x00C58A..0x00C62A），恢复 UAC1 Feature Unit ID=2（0x1000EC9C，193 B -> 203 B，勘误 E-03）"
+    },
+    {
+      "id": "uac_vol_set_cur",
+      "module": "Module Fine Volume",
+      "xcodOffsetHex": "0x00CE60",
+      "runtimeVaHex": "0x1000CE60",
+      "lengthBytes": 22,
+      "stockBytesHex": "03c56601d84e239586001316150032979387070019e5",
+      "purpose": "以闭式 (s0 + 0x3240) >> 7 替换原厂 UAC1 SET_CUR 51 项倒序查表循环（杜绝 VOL_MAX=100 越界读）并同步 0x6200A"
+    },
+    {
+      "id": "uac_vol_init_cur",
+      "module": "Module Fine Volume",
+      "xcodOffsetHex": "0x00D186",
+      "runtimeVaHex": "0x1000D186",
+      "lengthBytes": 14,
+      "stockBytesHex": "5c4ca306a40006053e9583170500",
+      "purpose": "USB UAC1 初始化按 (vol - 100) << 7 闭式填充 0x6200D/0x6200A，消除 vol > 50 时的查表越界"
+    },
+    {
+      "id": "uac_vol_range",
+      "module": "Module Fine Volume",
+      "xcodOffsetHex": "0x00D29C",
+      "runtimeVaHex": "0x1000D29C",
+      "lengthBytes": 2,
+      "stockBytesHex": "00d3",
+      "purpose": "将 UAC1 FU2 扬声器音量 MIN 由 0xD300 (-45.00 dB) 扩展至 0xCE00 (-50.00 dB)，对齐 100 x 0.50 dB"
     },
     {
       "id": "ep0_uac_get_trace",
@@ -1054,6 +1103,33 @@
       "purpose": "USB HID 0x09 SET 触发条件扩为 band==7 || band==17 || in[6]==1（纯 RAM 生效）"
     },
     {
+      "id": "vol_avrcp_q15",
+      "module": "Module Fine Volume",
+      "xcodOffsetHex": "0x020F8E",
+      "runtimeVaHex": "0x10020F8E",
+      "lengthBytes": 4,
+      "stockBytesHex": "eff09ffa",
+      "purpose": "挂钩 bsp_change_volume (AVRCP)：经 C21 同步 UAC1 GET_CUR 并调用 v2_vol_to_q15 驱动统一 24-bit soft_vol"
+    },
+    {
+      "id": "bsp_vol_inc",
+      "module": "Module Fine Volume",
+      "xcodOffsetHex": "0x021086",
+      "runtimeVaHex": "0x10021086",
+      "lengthBytes": 2,
+      "stockBytesHex": "0505",
+      "purpose": "物理后置旋钮步进递增由 +1 改为 +2（1.0 dB/格，50 格满量程，上限动态钳位至 0x402B7）"
+    },
+    {
+      "id": "bsp_vol_dec",
+      "module": "Module Fine Volume",
+      "xcodOffsetHex": "0x021092",
+      "runtimeVaHex": "0x10021092",
+      "lengthBytes": 8,
+      "stockBytesHex": "01c57d151375f50f",
+      "purpose": "物理后置旋钮步进递减由 -1 改为 -2（vol >= 2 ? vol - 2 : 0，原地 8 B 无下溢）"
+    },
+    {
       "id": "ble_ota_guard",
       "module": "mm3a-switch",
       "xcodOffsetHex": "0x0216B6",
@@ -1124,6 +1200,24 @@
       "lengthBytes": 4,
       "stockBytesHex": "ef90c038",
       "purpose": "hw_spk_unmute 调用 dac_dvol 后若 ACM8625S 仍处于静音态 (POP_ACM_MUTED==1) 则同步解除静音，防止静音态切模式后解静音无声"
+    },
+    {
+      "id": "nvram_vol_save",
+      "module": "Module Fine Volume",
+      "xcodOffsetHex": "0x0247F8",
+      "runtimeVaHex": "0x100247F8",
+      "lengthBytes": 4,
+      "stockBytesHex": "37e50400",
+      "purpose": "挂钩 nvram_vol_save 懒写：同步 UAC1 GET_CUR，写回滚安全 key 0x04 (0..16) 与精细音量 key 0xE0..0xE1 ([vol, vol^0xA5])"
+    },
+    {
+      "id": "vol_max_init",
+      "module": "Module Fine Volume",
+      "xcodOffsetHex": "0x024C14",
+      "runtimeVaHex": "0x10024C14",
+      "lengthBytes": 8,
+      "stockBytesHex": "414799c213070002",
+      "purpose": "冷启初始化 VOL_MAX (*(u8*)0x402B7) 为 100 (0x64)，同步设 HFP 缩放系数 *(u8*)0x4E4FB = 6 并保持 0x402B8/0x402BA 安全"
     },
     {
       "id": "boot_nvram_load",

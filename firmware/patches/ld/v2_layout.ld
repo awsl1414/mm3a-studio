@@ -14,6 +14,7 @@ SECTIONS {
     .hook_0038de 0x000244DE : { KEEP(*(.hook_0038de)) } :ram
     .hook_003914 0x00024514 : { KEEP(*(.hook_003914)) } :ram
     .hook_003986 0x00024586 : { KEEP(*(.hook_003986)) } :ram
+    .hook_003a58 0x00024658 : { KEEP(*(.hook_003a58)) } :ram
     .cave_r0     0x0002BB90 : { KEEP(*(.cave_r0)) }     :ram
 
     /* ===== XIP Flash 区（0x1000BE2C..0x10065DFF，按 VMA 严格升序）===== */
@@ -28,6 +29,9 @@ SECTIONS {
     .hook_00c0e8 0x1000C0E8 : { KEEP(*(.hook_00c0e8)) } :xip
     .hook_00c0ec 0x1000C0EC : { KEEP(*(.hook_00c0ec)) } :xip
     .hook_00c0f4 0x1000C0F4 : { KEEP(*(.hook_00c0f4)) } :xip
+    .hook_00ce60 0x1000CE60 : { KEEP(*(.hook_00ce60)) } :xip
+    .hook_00d186 0x1000D186 : { KEEP(*(.hook_00d186)) } :xip
+    .hook_00d29c 0x1000D29C : { KEEP(*(.hook_00d29c)) } :xip
     .hook_00da08 0x1000DA08 : { KEEP(*(.hook_00da08)) } :xip
     .hook_00dce4 0x1000DCE4 : { KEEP(*(.hook_00dce4)) } :xip
     .cave_c2     0x10019A14 : { KEEP(*(.cave_c2)) KEEP(*(.cave_c2_helpers)) } :xip
@@ -69,6 +73,9 @@ SECTIONS {
     .hook_01fe26 0x1001FE26 : { KEEP(*(.hook_01fe26)) } :xip
     .hook_01fee8 0x1001FEE8 : { KEEP(*(.hook_01fee8)) } :xip
     .hook_01ff5a 0x1001FF5A : { KEEP(*(.hook_01ff5a)) } :xip
+    .hook_020f8e 0x10020F8E : { KEEP(*(.hook_020f8e)) } :xip
+    .hook_021086 0x10021086 : { KEEP(*(.hook_021086)) } :xip
+    .hook_021092 0x10021092 : { KEEP(*(.hook_021092)) } :xip
     .hook_0216b6 0x100216B6 : { KEEP(*(.hook_0216b6)) } :xip
     .hook_02186a 0x1002186A : { KEEP(*(.hook_02186a)) } :xip
     .hook_021f02 0x10021F02 : { KEEP(*(.hook_021f02)) } :xip
@@ -78,7 +85,10 @@ SECTIONS {
     .hook_0237c0 0x100237C0 : { KEEP(*(.hook_0237c0)) } :xip
     .cave_c20    0x10023CBC : { KEEP(*(.cave_c20)) KEEP(*(.cave_c20_full)) } :xip
     .cave_m5     0x100242E0 : { KEEP(*(.cave_m5)) }     :xip
+    .cave_c21    0x100244BC : { KEEP(*(.cave_c21)) }    :xip
     .hook_024742 0x10024742 : { KEEP(*(.hook_024742)) } :xip
+    .hook_0247f8 0x100247F8 : { KEEP(*(.hook_0247f8)) } :xip
+    .hook_024c14 0x10024C14 : { KEEP(*(.hook_024c14)) } :xip
     .hook_024c6e 0x10024C6E : { KEEP(*(.hook_024c6e)) } :xip
     .hook_024e34 0x10024E34 : { KEEP(*(.hook_024e34)) } :xip
     .hook_024e82 0x10024E82 : { KEEP(*(.hook_024e82)) } :xip

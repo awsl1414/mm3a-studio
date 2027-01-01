@@ -189,9 +189,10 @@ v2_apply_vol:
     li   a4, V2_VOL_MODE_MUTE_ONLY
     beq  s2, a4, .Lv_mute_only
 
-    /* 绝对模式：0..16，先校验全部可选字节再变更状态 */
-    c.li a4, 17
-    bgeu s2, a4, .Lv_err
+    /* 绝对模式：0..VOL_MAX (0..100)，先校验全部可选字节再变更状态 */
+    lui  a4, 0x40
+    lbu  a4, 0x2b7(a4)
+    bltu a4, s2, .Lv_err
     c.li a4, 2
     bltu s1, a4, .Lv_abs_run
     lbu  a3, 1(s0)
@@ -220,22 +221,20 @@ v2_apply_vol:
     bltu s1, a4, .Lv_ok
     lbu  a4, 2(s0)
     c.beqz a4, .Lv_ok
-    lui  a0, SYS_HI
-    addi a0, a0, MASTER_VOL_LO
-    c.li a1, V2_VOL_NVRAM_KEY
-    c.li a2, 1
-    jal  ra, stock_cm_write
+    jal  ra, v2_nvram_vol_save
     jal  ra, stock_cm_sync
     c.j  .Lv_ok
 
 .Lv_rel:
-    /* 相对步进模式：0xFE, delta:i8 (-16..+16), unmute_on_up?(默认1)，先全量校验再生效（零副作用） */
+    /* 相对步进模式：0xFE, delta:i8 (-VOL_MAX..+VOL_MAX), unmute_on_up?(默认1)，先全量校验再生效（零副作用） */
     c.li a4, 2
     bltu s1, a4, .Lv_err
     lb   s2, 1(s0)
-    addi a4, s2, 16
-    li   a5, 33
-    bgeu a4, a5, .Lv_err
+    lui  t0, 0x40
+    lbu  t0, 0x2b7(t0)
+    add  a4, s2, t0
+    slli a5, t0, 1
+    bltu a5, a4, .Lv_err
     c.li a5, 3
     bltu s1, a5, 22f
     lbu  a4, 2(s0)
@@ -248,9 +247,8 @@ v2_apply_vol:
     bgez a0, 3f
     c.li a0, 0
 3:
-    c.li a4, 16
-    bge  a4, a0, 4f
-    c.li a0, 16
+    bge  t0, a0, 4f
+    c.mv a0, t0
 4:
     jal  ra, stock_bsp_set_volume
     bge  zero, s2, .Lv_ok

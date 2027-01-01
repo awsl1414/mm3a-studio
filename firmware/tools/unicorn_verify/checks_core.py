@@ -33,6 +33,7 @@ from .rom_stubs import (
     S2,
     UAC_VOL_MIN_Q88,
     UAC_VOL_STEPS,
+    UC_HOOK_MEM_READ,
     USB_DESC_CONFIGURATION,
     USB_DESC_CS_ENDPOINT,
     USB_DESC_CS_INTERFACE,
@@ -579,14 +580,18 @@ def _run_get_cfg_descriptor(xcod: bytes, cfg_mask: int = 0x06) -> bytes:
     return bytes(emu.u.mem_read(0x68000, w_total))
 
 
-def _verify_uac_ep0_on_xcod(xcod: bytes, *, is_debug: bool = False) -> dict:
+def _verify_uac_ep0_on_xcod(xcod: bytes, *, is_debug: bool = False, fine_vol: bool = False) -> dict:
     emu = RV32Emulator(xcod)
-    emu.write_u(0x402B7, 16, 1)
-    emu.write_u(0x4E4F1, 8, 1)
-    emu.write_u(0x62016, 16, 1)
+    max_vol = 100 if fine_vol else 16
+    init_vol = 50 if fine_vol else 8
+    init_cur_q88 = -6400 if fine_vol else -2792
+    expected_min_q88 = -12800 if fine_vol else UAC_VOL_MIN_Q88
+    emu.write_u(0x402B7, max_vol, 1)
+    emu.write_u(0x4E4F1, init_vol, 1)
+    emu.write_u(0x62016, max_vol, 1)
     emu.write_u(0x6201C, FLASH + 0x0D270, 4)
-    emu.write_u(0x6200D, 8, 1)
-    emu.write_u(0x6200A, struct.unpack("<H", struct.pack("<h", -2792))[0], 2)
+    emu.write_u(0x6200D, init_vol, 1)
+    emu.write_u(0x6200A, struct.unpack("<H", struct.pack("<h", init_cur_q88))[0], 2)
     emu.write_u(0x6200C, 0, 1)
     # 初始化 v2-debug RAM 调试块为未武装（v2_debug_armed = 0）且环日志全零
     emu.write_u(0x2BBF4, 0, 1)
@@ -599,9 +604,14 @@ def _verify_uac_ep0_on_xcod(xcod: bytes, *, is_debug: bool = False) -> dict:
     emu.write_u(ep0_ctx + 0x00, usb_sie, 4)
     emu.write_u(ep0_ctx + 0x08, ep0_buf, 4)
 
+    cm_writes_data: list[tuple[int, bytes]] = []
+
     def stub_ret0(name: str):
         def _hook(e: RV32Emulator, _addr: int) -> bool:
-            e.record(name, e.u.reg_read(A0), e.u.reg_read(A1), e.u.reg_read(A2))
+            a0, a1, a2 = e.u.reg_read(A0), e.u.reg_read(A1), e.u.reg_read(A2)
+            e.record(name, a0, a1, a2)
+            if name == "cm_write":
+                cm_writes_data.append((a1, bytes(e.u.mem_read(a0, a2))))
             e.ret(0)
             return True
         return _hook
@@ -635,8 +645,10 @@ def _verify_uac_ep0_on_xcod(xcod: bytes, *, is_debug: bool = False) -> dict:
     get_res = struct.unpack("<h", ep0_uac_get(0x84, 2, 2))[0]
     get_cur_vol = struct.unpack("<h", ep0_uac_get(0x81, 2, 2))[0]
     get_cur_mute = ep0_uac_get(0x81, 1, 1)[0]
-    assert (get_min, get_max, get_res) == (UAC_VOL_MIN_Q88, 0, 1)
-    assert get_cur_vol == -2792 and get_cur_mute == 0
+    assert (get_min, get_max, get_res) == (expected_min_q88, 0, 1), (
+        f"UAC1 MIN/MAX/RES 异常：{(get_min, get_max, get_res)} != {(expected_min_q88, 0, 1)}"
+    )
+    assert get_cur_vol == init_cur_q88 and get_cur_mute == 0
 
     def ep0_uac_set(cs: int, payload: bytes) -> None:
         emu.write_u(ep0_ctx + 0x18, 0, 1)
@@ -658,9 +670,23 @@ def _verify_uac_ep0_on_xcod(xcod: bytes, *, is_debug: bool = False) -> dict:
         emu.run(FLASH + 0x0D6F4, stop=FLASH + 0x0D728)
         assert emu.read_u(ep0_ctx + 0x18) == 0
 
-    uac_table = struct.unpack_from(f"<{UAC_VOL_STEPS}h", xcod, 0x0D270)
+    if fine_vol:
+        uac_table = tuple((step - 100) * 128 for step in range(101))
+    else:
+        uac_table = struct.unpack_from(f"<{UAC_VOL_STEPS}h", xcod, 0x0D270)
+    uac_oob_reads: list[int] = []
+    h_oob = None
+    if fine_vol:
+        h_oob = emu.u.hook_add(
+            UC_HOOK_MEM_READ,
+            lambda _u, _acc, addr, _sz, _val, _usr: uac_oob_reads.append(addr),
+            begin=FLASH + 0x0D1C4,
+            end=FLASH + 0x0D290,
+        )
+
     vol_trace = []
     emu.calls.clear()
+    cm_writes_data.clear()
     for exp_step, db_q88 in enumerate(uac_table):
         emu.calls.pop("soft_vol_set_target", None)
         ep0_uac_set(2, struct.pack("<h", db_q88))
@@ -671,13 +697,24 @@ def _verify_uac_ep0_on_xcod(xcod: bytes, *, is_debug: bool = False) -> dict:
         assert struct.unpack("<h", ep0_uac_get(0x81, 2, 2))[0] == db_q88
         vol_trace.append((exp_step, db_q88, hex(got_q15)))
 
-    max_step = UAC_VOL_STEPS - 1
+    if h_oob is not None:
+        emu.u.hook_del(h_oob)
+        assert not uac_oob_reads, f"UAC1 SET_CUR 越界读取旧查表区：{[hex(a) for a in uac_oob_reads]}"
+
+    max_step = len(uac_table) - 1
     ep0_uac_set(2, struct.pack("<h", 0))
     assert emu.read_u(0x4E4F1) == max_step and emu.calls["soft_vol_set_target"][-1][0] == 0x65AB
     assert vol_trace[0][2] == "0x0" and vol_trace[max_step][2] == "0x65ab"
 
+    # 越界值 (+1.0 dB / -51.0 dB) 拒绝，不改变当前音量与 0x6200A
     ep0_uac_set(2, struct.pack("<h", 256))
     assert emu.read_u(0x4E4F1) == max_step and emu.read_i16(0x6200A) == 0
+    if fine_vol:
+        ep0_uac_set(2, struct.pack("<h", -13056))
+        assert emu.read_u(0x4E4F1) == max_step and emu.read_i16(0x6200A) == 0
+        # 校验非 UAC 路径 (bsp_set_volume(37)) 后 UAC1 GET_CUR 实时同步为 (37-100)*128 = -8064
+        emu.run(FLASH + 0x21020, stop=DONE, args=(37,))
+        assert emu.read_u(0x4E4F1) == 37 and struct.unpack("<h", ep0_uac_get(0x81, 2, 2))[0] == (37 - 100) * 128
 
     ep0_uac_set(1, b"\x01")
     assert emu.read_u(0x6200C) == 1 and ep0_uac_get(0x81, 1, 1)[0] == 1
@@ -687,7 +724,18 @@ def _verify_uac_ep0_on_xcod(xcod: bytes, *, is_debug: bool = False) -> dict:
     assert emu.read_u(0x6200C) == 0 and ep0_uac_get(0x81, 1, 1)[0] == 0
     assert len(emu.calls.get("hw_spk_unmute", [])) == 1
 
-    assert len(emu.calls.get("cm_write", [])) == UAC_VOL_STEPS and all(c == (0x4E4F1, 4, 1) for c in emu.calls["cm_write"])
+    if fine_vol:
+        # 101 步扫描 + 1 次 bsp_set_volume(37) -> 每次写 key 0x04 (<=16) 与 key 0xE0 (2 B)
+        key04_writes = [blob for key, blob in cm_writes_data if key == 0x04]
+        key_e0_writes = [blob for key, blob in cm_writes_data if key == 0xE0]
+        assert len(key04_writes) == 102 and all(len(b) == 1 and b[0] <= 16 for b in key04_writes)
+        assert len(key_e0_writes) == 102 and all(
+            len(b) == 2 and b[0] <= 100 and (b[0] ^ 0xA5) == b[1] for b in key_e0_writes
+        )
+    else:
+        assert len(emu.calls.get("cm_write", [])) == UAC_VOL_STEPS and all(
+            c == (0x4E4F1, 4, 1) for c in emu.calls["cm_write"]
+        )
     assert "cm_sync" not in emu.calls, f"UAC 音量/静音操作意外触发了 SPI NOR Flash 同步：{emu.calls}"
     # 未武装（v2_debug_armed == 0）下全量 EP0 必须产生 0 次环形日志写入
     assert emu.read_u(0x2BBFA) == 0 and bytes(emu.u.mem_read(0x2BBFB, 5)) == b"\x00" * 5, (
@@ -748,14 +796,15 @@ def _verify_uac_ep0_on_xcod(xcod: bytes, *, is_debug: bool = False) -> dict:
         assert emu.read_u(0x6200C) == 1
         assert read_ring_snapshot() == (1, bytes([0xC1, 0, 0, 0, 0]))
         # 2) SET_VOL (0xC2)
-        run_ep0_set_checked(2, struct.pack("<h", uac_table[8]))
-        assert emu.read_u(0x4E4F1) == 8
+        dbg_vol_idx = 50 if fine_vol else 8
+        run_ep0_set_checked(2, struct.pack("<h", uac_table[dbg_vol_idx]))
+        assert emu.read_u(0x4E4F1) == dbg_vol_idx
         assert read_ring_snapshot() == (2, bytes([0xC1, 0xC2, 0, 0, 0]))
         # 3) GET_CUR cs=1 (0xC3)
         assert run_ep0_get_checked(0x81, 1, 1, stop_off=0x0DA48)[0] == 1
         assert read_ring_snapshot() == (3, bytes([0xC1, 0xC2, 0xC3, 0, 0]))
         # 4) GET_MIN / GET_MAX / GET_RES (0xC4)
-        assert struct.unpack("<h", run_ep0_get_checked(0x82, 2, 2, stop_off=0x0DA7E))[0] == UAC_VOL_MIN_Q88
+        assert struct.unpack("<h", run_ep0_get_checked(0x82, 2, 2, stop_off=0x0DA7E))[0] == expected_min_q88
         assert read_ring_snapshot() == (4, bytes([0xC1, 0xC2, 0xC3, 0xC4, 0]))
         # 5) OTHER: GET_CUR cs=3 -> 0xCE（填满第 5 槽并回绕 head=0）
         run_ep0_get_checked(0x81, 3, 2, stop_off=None)
@@ -763,7 +812,7 @@ def _verify_uac_ep0_on_xcod(xcod: bytes, *, is_debug: bool = False) -> dict:
         # 6..9) 环回绕覆写验证：GET_MAX(0xC4), GET_RES(0xC4), GET_CUR cs=2(0xC3), OTHER(bReq=0x85 -> 0xCE), OTHER(SET cs=3 -> 0xCE)
         assert struct.unpack("<h", run_ep0_get_checked(0x83, 2, 2, stop_off=0x0DA7E))[0] == 0
         assert struct.unpack("<h", run_ep0_get_checked(0x84, 2, 2, stop_off=0x0DA7E))[0] == 1
-        assert struct.unpack("<h", run_ep0_get_checked(0x81, 2, 2, stop_off=0x0DA7E))[0] == uac_table[8]
+        assert struct.unpack("<h", run_ep0_get_checked(0x81, 2, 2, stop_off=0x0DA7E))[0] == uac_table[dbg_vol_idx]
         run_ep0_get_checked(0x85, 2, 2, stop_off=None)
         run_ep0_set_checked(3, b"\x00", run_data_stage=False)
         assert read_ring_snapshot() == (0, bytes([0xC4, 0xC4, 0xC3, 0xCE, 0xCE]))
