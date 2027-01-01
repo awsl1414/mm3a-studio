@@ -71,8 +71,8 @@ export const HERO_METRICS: readonly MetricItem[] = [
     value: { zh: '纯蓝牙无线升级', en: 'Wireless Bluetooth Update' },
     label: { zh: '离线验证，随时恢复原厂', en: 'Verified Safe & Reversible' },
     detail: {
-      zh: '出厂前全自动离线防变砖模拟验证',
-      en: 'Automated offline anti-brick verification',
+      zh: '一键自动获取基线，离线模拟验证',
+      en: '1-click fetch, offline verified',
     },
   },
   {
@@ -154,7 +154,7 @@ export const COMPARE_SUMMARY_ROWS: readonly CompareSummaryRow[] = [
       official: { text: { zh: '8–9 段基础滑块', en: '8–9 basic sliders' }, muted: true },
       'studio-stock': { text: { zh: '实时频响曲线 · 一键 AutoEQ', en: 'Live curve · AutoEQ' } },
       'studio-lite': {
-        text: { zh: '8 段内存即时试听（零磨损）', en: '8-band instant RAM preview' },
+        text: { zh: '8 段内存即时试听', en: '8-band instant RAM preview' },
       },
       'studio-full': {
         text: { zh: '18 段专业 PEQ · 高音安全保护', en: '18-band PEQ · Tweeter guard' },
@@ -231,15 +231,15 @@ export const COMPARE_SUMMARY_ROWS: readonly CompareSummaryRow[] = [
         muted: true,
       },
       'studio-stock': {
-        text: { zh: '应用内自动提醒更新 · 开源可查', en: 'In-app update check · open source' },
+        text: { zh: '自动感知新版 · 开源可查', en: 'Auto compat check · open source' },
       },
       'studio-lite': {
-        text: { zh: '离线防变砖 · 纯蓝牙无线升级', en: 'Offline verified · wireless update' },
+        text: { zh: '一键取包合成 · 无线升级', en: '1-click fetch & build · wireless' },
       },
       'studio-full': {
         text: {
-          zh: '升级免按键重启 · 随时一键恢复原厂',
-          en: 'Auto-reboot · 1-click stock restore',
+          zh: '一键取包恢复 · 兼容官方新版',
+          en: '1-click restore & newer FW safe',
         },
         checked: true,
       },
@@ -513,6 +513,10 @@ export const PLATFORM_TABS: readonly PlatformShowcaseTab[] = [
         en: 'Full tuning parity with desktop plus MOONDROP Hub cloud preset sync',
       },
       {
+        zh: '支持纯蓝牙无线固件升级，一键自动获取官方基线并校验合成，手机端也能轻松完成',
+        en: 'Built-in wireless update wizard auto-fetches and verifies the official baseline right on Android',
+      },
+      {
         zh: '原生 ARM64 安装包，兼容最新 Android 15–17 系统规范',
         en: 'Native ARM64 APK ready for modern Android 15–17 devices',
       },
@@ -541,8 +545,8 @@ export const PLATFORM_TABS: readonly PlatformShowcaseTab[] = [
         en: 'Touch-friendly parametric EQ curve editor with lossless MOONDROP Hub auditioning',
       },
       {
-        zh: '内置纯蓝牙无线固件升级与一键恢复原厂向导，一部手机即可搞定',
-        en: 'Built-in wireless Bluetooth update wizard and one-tap stock firmware restore',
+        zh: '内置纯蓝牙无线固件升级向导，一键自动获取官方基线并合成或恢复原厂，一部手机即可搞定',
+        en: 'Built-in wireless update wizard auto-fetches & verifies the official baseline to build or restore stock from your phone',
       },
     ],
     specs: ['iPhone & iPad', 'iOS 17–27', 'Bluetooth Wireless'],
@@ -707,8 +711,8 @@ export const FIRMWARE_TRACKS: readonly FirmwareTrackMeta[] = [
       en: 'Includes every feature from v2-full plus non-invasive runtime logs and amplifier status monitoring for hardware developers and enthusiasts (not needed for everyday listening).',
     },
     flashPolicy: {
-      zh: '完整保留内存试听与高音分频保护，同样从您本地原厂文件安全生成',
-      en: 'Keeps all memory-wear and tweeter protections intact; built locally from your baseline',
+      zh: '完整保留内存试听与高音分频保护，一键自动获取并校验官方基线后合成（支持离线导入）',
+      en: 'Keeps memory-wear and tweeter protections intact; auto-fetches and verifies the official baseline locally (offline import fallback)',
     },
   },
 ];
@@ -875,20 +879,23 @@ export const OTA_SAFETY_STEPS: readonly OtaSafetyStep[] = [
   {
     step: '02',
     title: {
-      zh: '出厂前全自动离线防变砖模拟验证',
-      en: 'Automated Offline Anti-Brick Verification',
+      zh: '一键自动获取官方基线并多重校验',
+      en: 'One-Click Verified Fetch & Offline Checks',
     },
     detail: {
-      zh: '每一版固件在发布前都会通过全自动离线模拟验证，逐项跑通开机、切源、调音与升级流程；本机合成时还会自动校验原厂文件防误选错包。',
-      en: 'Every firmware build passes automated offline simulation of boot, input switching, EQ, and update flows before release, plus automatic file verification on your machine.',
+      zh: '全 5 端均可一键匿名从水月雨官方源下载 1.2.5 基线、完成完整性与 SHA-256 校验并缓存本地，自动合成目标固件（保留离线导入兜底）；每版发布前均通过全自动离线模拟验证。',
+      en: 'All 5 platforms anonymously download the official 1.2.5 baseline from MOONDROP, verify integrity and SHA-256, cache it locally, and build your image (with offline import fallback)—all backed by automated offline simulation.',
     },
   },
   {
     step: '03',
-    title: { zh: '随时可一键无损恢复原厂固件', en: 'One-Click Lossless Stock Firmware Restore' },
+    title: {
+      zh: '随时恢复原厂，自动兼容官方新版',
+      en: 'Restorable Anytime & Newer FW Compatible',
+    },
     detail: {
-      zh: '无线写入完成后，向导会自动保持连接等待音箱平稳重启；无论何时想回到出厂状态，都可以用本地原厂 1.2.5 文件一键无损恢复。',
-      en: 'After flashing completes, the wizard holds the Bluetooth link briefly for a clean reboot. Want to go back? Restore official 1.2.5 losslessly with one click anytime.',
+      zh: '无线写入完成后保持连接等待平稳重启；随时可一键无损恢复原厂 1.2.5。若官方发布新版固件，客户端会自动感知且不对不兼容新版误打补丁，并安全进入原厂兼容模式。',
+      en: 'After flashing, the wizard holds the link briefly for a clean reboot. Restore stock 1.2.5 anytime in one click—and if MOONDROP ships a newer version, the app detects it and runs safely in stock compatibility mode.',
     },
   },
 ];
@@ -1130,12 +1137,23 @@ export const FAQ_ITEMS: readonly FaqItem[] = [
   {
     id: 'no-binary',
     question: {
-      zh: '为什么软件安装包里没有直接自带官方固件？',
-      en: 'Why are official firmware files not bundled inside the app?',
+      zh: '为什么安装包里没有自带官方固件？需要我自己找包吗？',
+      en: 'Why are official firmware files not bundled—do I need to find them myself?',
     },
     answer: {
-      zh: '为了尊重水月雨官方版权并保证透明合规，MM3A Studio 绝不直接分发任何官方专有固件文件。需要升级时，只需在软件里导入您本地保存的官方 1.2.5 原厂文件，软件会在自动校验文件完整无误后，离线在您的电脑或手机本地合成新固件。',
-      en: 'To respect upstream copyright and stay fully transparent, MM3A Studio never redistributes proprietary firmware binaries. When you decide to upgrade, simply select your local official 1.2.5 file and the app verifies it and builds the updated firmware offline on your own device.',
+      zh: '为了尊重水月雨官方版权并保持透明合规，仓库和安装包不内置官方专有固件文件。不过您完全不用四处找包——在桌面、Android 与 iOS 端打开升级向导，即可一键匿名从水月雨官方源下载 1.2.5 基线、自动完成完整性与 SHA-256 校验并缓存本地，自动合成目标固件或直接恢复原厂 1.2.5；离线环境下也保留本地导入兜底。',
+      en: 'To respect upstream copyright and stay transparent, the repo and installers never bundle proprietary firmware binaries. Still, you never need to hunt for files: open the update wizard on desktop, Android, or iOS to anonymously download the official 1.2.5 baseline from MOONDROP, verify integrity and SHA-256 automatically, cache it locally, and build your target image or restore stock. Local offline .fot import stays available as a fallback.',
+    },
+  },
+  {
+    id: 'newer-official',
+    question: {
+      zh: '水月雨发布官方新版固件时会不会误打补丁？',
+      en: 'What happens if MOONDROP releases a newer official firmware?',
+    },
+    answer: {
+      zh: '不会。自定义固件基于已校验的 1.2.5 基线构建，客户端内置官方新版感知机制，不会向不兼容的新版固件误打补丁。如果您的音箱已经升级到较新的原厂版本，软件会自动以原厂安全兼容模式运行；同时项目端每日自动巡检官方固件目录，及时提醒维护者适配更新。',
+      en: 'No incompatible patch will ever be applied. Custom v2 builds stay anchored to the verified 1.2.5 baseline, and the app automatically detects newer official releases. Speakers running newer stock firmware stay safely in stock compatibility mode, while the project monitors the official firmware catalog daily to prepare future updates.',
     },
   },
   {

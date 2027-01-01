@@ -411,7 +411,7 @@ export const FULL_COMPARE_CATEGORIES: readonly FullCompareCategory[] = [
           },
           'v2-lite': {
             tone: 'check',
-            text: { zh: '键盘直控（零存储磨损）', en: 'Zero-wear OS volume keys' },
+            text: { zh: '键盘直控（内存实时生效）', en: 'RAM-only OS volume keys' },
           },
           'v2-full': {
             tone: 'accent',
@@ -665,10 +665,10 @@ export const FULL_COMPARE_CATEGORIES: readonly FullCompareCategory[] = [
     navLabel: { zh: '升级与安全', en: 'Safety & Updates' },
     title: { zh: '无线升级安全保障与透明分发', en: 'Safe Wireless Updates & Transparency' },
     subtitle: {
-      zh: '每一版固件出厂前都经过全自动离线防变砖模拟验证，全程纯蓝牙安全升级，随时可一键恢复原厂。',
-      en: 'Every firmware build passes automated offline anti-brick verification, updates wirelessly over Bluetooth, and restores stock anytime.',
+      zh: '全 5 端支持一键自动获取官方基线并 SHA-256 校验合成，经离线仿真验证后纯蓝牙无线升级，并自动兼容官方新版。',
+      en: 'All 5 platforms auto-fetch and SHA-256 verify the official baseline locally, pass offline simulation, update wirelessly over Bluetooth, and stay safe on newer stock firmware.',
     },
-    dimensionTag: { zh: '5 项对比', en: '5 items' },
+    dimensionTag: { zh: '6 项对比', en: '6 items' },
     rows: [
       {
         id: 'declarative-patch',
@@ -681,15 +681,18 @@ export const FULL_COMPARE_CATEGORIES: readonly FullCompareCategory[] = [
           },
           'v2-lite': {
             tone: 'check',
-            text: { zh: '本机基于原厂文件开源合成', en: 'Built locally from stock file' },
+            text: { zh: '一键获取并校验官方基线合成', en: '1-click fetch, verify & build' },
           },
           'v2-full': {
             tone: 'accent',
-            text: { zh: '自动校验原厂文件 · 本地合成', en: 'Verified local build' },
+            text: {
+              zh: '一键获取 · SHA-256 校验 · 离线兜底',
+              en: '1-click fetch · SHA-256 · fallback',
+            },
           },
           'v2-debug': {
             tone: 'labs',
-            text: { zh: '自动校验原厂文件 · 调试构建', en: 'Verified debug build' },
+            text: { zh: '一键获取并校验 · 调试构建', en: '1-click fetch & debug build' },
           },
         },
       },
@@ -757,7 +760,7 @@ export const FULL_COMPARE_CATEGORIES: readonly FullCompareCategory[] = [
           'studio-stock': { tone: 'muted', text: { zh: '当前即原厂状态', en: 'Already on stock' } },
           'v2-lite': {
             tone: 'check',
-            text: { zh: '用原厂文件无损恢复', en: 'Lossless stock restore' },
+            text: { zh: '一键获取并无损恢复', en: '1-click fetch & restore' },
           },
           'v2-full': {
             tone: 'accent',
@@ -766,6 +769,39 @@ export const FULL_COMPARE_CATEGORIES: readonly FullCompareCategory[] = [
           'v2-debug': {
             tone: 'check',
             text: { zh: '随时一键无损恢复原厂', en: '1-click stock restore' },
+          },
+        },
+      },
+      {
+        id: 'upstream-compat',
+        label: {
+          zh: '官方新版固件感知与安全兼容',
+          en: 'Newer Official FW Awareness & Compat',
+        },
+        hint: {
+          zh: '不向不兼容新版误打补丁，每日自动巡检官方目录',
+          en: 'Avoids incompatible patching; daily upstream catalog check',
+        },
+        cells: {
+          official: {
+            tone: 'muted',
+            text: { zh: '单向升级无回退', en: 'One-way official update' },
+          },
+          'studio-stock': {
+            tone: 'check',
+            text: { zh: '自动感知 · 安全兼容模式', en: 'Auto-detect · safe compat' },
+          },
+          'v2-lite': {
+            tone: 'check',
+            text: { zh: '锁定 1.2.5 基线防误刷', en: 'Anchored to 1.2.5 baseline' },
+          },
+          'v2-full': {
+            tone: 'accent',
+            text: { zh: '安全兼容 + 每日巡检适配提醒', en: 'Safe compat + daily watch' },
+          },
+          'v2-debug': {
+            tone: 'check',
+            text: { zh: '安全兼容 + 每日巡检适配提醒', en: 'Safe compat + daily watch' },
           },
         },
       },

@@ -240,9 +240,9 @@ $effect(() => {
       </h2>
       <p class="mt-3 text-base text-[var(--ink-secondary)]">
         {#if isZh}
-          完全不强制刷机——连上音箱后软件会自动识别当前版本。不想折腾可以直接留在原厂 1.2.5 开箱即用；想解决爆音或解锁 18 段调音，再按需一键纯蓝牙无线升级，随时都能无损恢复原厂。
+          完全不强制刷机——连上音箱后软件会自动识别当前版本。不想折腾可以直接留在原厂 1.2.5 开箱即用；想解决爆音或解锁 18 段调音，全 5 端均可一键自动获取官方基线并安全升级（也支持官方新版安全兼容与随时恢复原厂）。
         {:else}
-          Flashing is completely optional—MM3A Studio adapts automatically when your speaker connects. Stay on stock 1.2.5 with zero changes, or upgrade wirelessly over Bluetooth whenever you want more control.
+          Flashing is completely optional—MM3A Studio adapts automatically when your speaker connects. Stay on stock 1.2.5 with zero changes, or auto-fetch the verified official baseline on any of the 5 platforms to upgrade wirelessly (safe compatibility with newer stock firmware included).
         {/if}
       </p>
     </div>
@@ -461,7 +461,7 @@ $effect(() => {
           {isZh ? '无线升级安心吗？3 重用户级安全保障' : 'Safe Wireless Updates — 3 Built-In Safeguards'}
         </h3>
         <span class="text-xs font-medium text-[var(--safe)]">
-          {isZh ? '纯蓝牙无线升级 · 随时可恢复原厂' : 'Wireless Bluetooth Update · Restorable Anytime'}
+          {isZh ? '全 5 端一键取包 · 随时可恢复原厂' : '1-Click Fetch on All 5 Platforms · Restorable Anytime'}
         </span>
       </div>
 

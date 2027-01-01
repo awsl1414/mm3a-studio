@@ -50,16 +50,16 @@
 
 > **Zero Forced Flashing**: Install and control your stock MM3A speaker immediately with no firmware changes. Whenever you want 18-band hardware EQ, pop-free source switching, and precision L/R balance, upgrade wirelessly over Bluetooth—and restore stock firmware anytime.
 
-| Feature           | Stock App      | No-Flash Stock       | With v2 Firmware     |
-| :---------------- | :------------- | :------------------- | :------------------- |
-| Platforms         | Mobile only    | Desktop, Mobile, CLI | All + live telemetry |
-| Hardware EQ       | 9-band sliders | 8-band FR + AutoEQ   | 18-band + room cal   |
-| Source Switching  | Pops & drops   | Dual USB + BT link   | Pop-free, rock-solid |
-| Hardware Controls | Basic only     | L/R swap, mute beeps | OS vol, balance, LED |
-| Community & AI    | Overwrites EQ  | Safe audition + AI   | 18-band AI guidance  |
-| Safety & Privacy  | Closed source  | Open source, private | Safe OTA + rollback  |
+| Feature           | Stock App      | No-Flash Stock       | With v2 Firmware         |
+| :---------------- | :------------- | :------------------- | :----------------------- |
+| Platforms         | Mobile only    | Desktop, Mobile, CLI | All + live telemetry     |
+| Hardware EQ       | 9-band sliders | 8-band FR + AutoEQ   | 18-band + room cal       |
+| Source Switching  | Pops & drops   | Dual USB + BT link   | Pop-free, rock-solid     |
+| Hardware Controls | Basic only     | L/R swap, mute beeps | OS vol, balance, LED     |
+| Community & AI    | Overwrites EQ  | Safe audition + AI   | 18-band AI guidance      |
+| Safety & Privacy  | Closed source  | Open source, private | 1-click fetch & rollback |
 
-Two optional wireless firmware tracks are available: **v2-lite** focuses on pop-free soft-mute switching, direct 5-input switching, and native OS volume keys; **v2-full** unlocks full 18-band hardware EQ, 0.05 dB L/R balance, mono monitoring, and LED dimming/blackout—with one-click rollback to stock anytime.
+Two optional wireless firmware tracks are available: **v2-lite** focuses on pop-free soft-mute switching, direct 5-input switching, and native OS volume keys; **v2-full** unlocks full 18-band hardware EQ, 0.05 dB L/R balance, mono monitoring, and LED dimming/blackout. All 5 platforms support one-click verified fetch of the official `1.2.5` baseline, lossless stock rollback anytime, and automatic compatibility when MOONDROP releases newer official firmware.
 
 👉 **[View the Full 8-Category Feature & Firmware Comparison Matrix (including Developer Debug track) →](https://awsl1414.github.io/mm3a-studio/compare.html)**
 
@@ -109,10 +109,11 @@ Download pre-built official packages from [**GitHub Releases (v1.0.0)**](https:/
 ### Two Ways to Use It (Decide in 10 Seconds)
 
 - **Plug-and-Play on Stock Firmware (Recommended for Beginners)**: Install the app, connect over USB-C or Bluetooth, and start right away—no firmware changes needed to control your speaker, tune 8-band EQ with AutoEQ, audition MOONDROP community presets safely, and consult the read-only AI acoustic advisor.
-- **Unlock Full Hardware Potential Wirelessly (Recommended for Enthusiasts)**: Open the built-in Firmware Upgrade Wizard, unplug the USB-C cable as guided, and upgrade safely over Bluetooth:
+- **Unlock Full Hardware Potential Wirelessly (Recommended for Enthusiasts)**: Open the built-in Firmware Upgrade Wizard on desktop, Android, or iOS, unplug the USB-C cable as guided, and upgrade safely over Bluetooth:
+  - **One-Click Official Baseline Fetch & Verification (All 5 Platforms)**: No need to hunt down `.fot` files—anonymously download the official `1.2.5` baseline from MOONDROP inside the app, verify integrity and SHA-256 automatically, cache it locally, and build your target image or restore stock (zero proprietary binaries are bundled in the repo or installers; offline local `.fot` import remains available as a fallback).
   - **`v2-lite` (Clean & Pop-Free)**: Smooth soft-mute transitions that eliminate switching pops and thumps, native desktop keyboard volume keys, and direct 5-input switching.
   - **`v2-full` (Full Unlock)**: Includes everything in `v2-lite` plus 18-band hardware EQ (real-time preview runs in speaker memory without wearing out storage chip lifespan), 0.05 dB precision L/R balance, mono monitoring, LED dimming/blackout, and low-latency Bluetooth gaming mode.
-  - You can restore official MOONDROP stock firmware over Bluetooth in one click at any time.
+  - **Newer Official Firmware Awareness & Rollback**: When MOONDROP releases a newer official firmware, the app detects it automatically and avoids applying incompatible patches; speakers on newer stock firmware run in safe compatibility mode while the project watches the upstream catalog daily. One-click rollback to official `1.2.5` over Bluetooth is available anytime.
 
 ---
 
@@ -141,8 +142,8 @@ Download pre-built official packages from [**GitHub Releases (v1.0.0)**](https:/
 ## 🛡️ Built for Peace of Mind
 
 - **Lightweight & Effortless**: Virtually zero background power draw on desktop, quick connection on launch, and fluid real-time dragging across all 18 EQ bands—with native macOS Liquid Glass, one-click Pure Monitor mode, and battery-friendly mobile apps.
-- **Multi-Layer Anti-Brick Safety**: Automatically checks your connection before wireless upgrades (blocking risky AUX or wired USB states); protects your tweeters with built-in crossover safety limits and anti-clipping pre-gain; every firmware release passes offline anti-brick simulation checks and supports one-click rollback to stock firmware.
-- **Read-Only AI Advisor — Suggestions Only, Never Touches Hardware**: Supports OpenAI, Anthropic, Gemini, and local models to explain frequency curves and diagnose muddy vocals or boomy bass; architecturally isolated from hardware writes so it can never alter your speaker without you.
+- **Multi-Layer Anti-Brick Safety & Upstream Compatibility**: All 5 platforms support one-click anonymous fetch of the official `1.2.5` baseline with SHA-256 verification and local synthesis (zero proprietary binaries bundled, offline import fallback kept). Connection checks block risky AUX or wired USB states; tweeter crossover safety limits and anti-clipping pre-gain protect drivers; every firmware release passes offline simulation checks and restores stock in one click. Newer official firmware automatically runs in safe stock compatibility mode, backed by daily upstream catalog monitoring.
+- **Read-Only AI Advisor — Suggestions Only**: Supports OpenAI, Anthropic, Gemini, and local models to explain frequency curves and diagnose muddy vocals or boomy bass; architecturally isolated from hardware writes so it only provides tuning suggestions.
 - **100% Open Source, Free & Zero Telemetry**: Credentials and API keys stay encrypted in your operating system keychain and are never sent to third parties; exiting community preset previews restores your previous tuning completely; honest hardware controls with zero fake switches. _(Independent community project, not affiliated with MOONDROP.)_
 
 ---

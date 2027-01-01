@@ -98,9 +98,9 @@ function toggleFaq(id: string) {
 
         <p class="mt-3 text-xs leading-relaxed text-[var(--ink-secondary)]">
           {#if isZh}
-            独立开源社区项目，与水月雨（MOONDROP）官方无隶属或背书关系，所有产品名与商标归各自权利人所有。项目不分发官方专有固件文件，如需升级自定义固件，均由您本地提供的官方 1.2.5 原厂文件校验后离线合成。
+            独立开源社区项目，与水月雨（MOONDROP）官方无隶属或背书关系，所有产品名与商标归各自权利人所有。仓库与安装包不内置官方专有固件文件；应用内支持一键匿名从官方源获取并校验 1.2.5 基线后本地合成，也保留本地离线导入。
           {:else}
-            Independent open-source community project, not affiliated with or endorsed by MOONDROP. All product names and trademarks belong to their respective owners. Proprietary firmware binaries are never redistributed; optional custom builds are generated locally from your verified official 1.2.5 baseline.
+            Independent open-source community project, not affiliated with or endorsed by MOONDROP. All product names and trademarks belong to their respective owners. Proprietary firmware binaries are never bundled; the app anonymously fetches and verifies the official 1.2.5 baseline locally with offline import kept as fallback.
           {/if}
         </p>
       </div>
