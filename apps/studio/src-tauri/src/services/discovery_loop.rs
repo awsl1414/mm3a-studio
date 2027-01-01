@@ -114,13 +114,12 @@ impl HandoffSignal {
 
     pub(crate) fn take_due_proactive_ble_scan(&self) -> bool {
         let due = self.proactive_ble_due_ms.load(Ordering::Acquire);
-        if due > 0 && self.now_ms() >= due {
-            self.proactive_ble_due_ms
+        due > 0
+            && self.now_ms() >= due
+            && self
+                .proactive_ble_due_ms
                 .compare_exchange(due, 0, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
-        } else {
-            false
-        }
     }
 
     pub(crate) fn next_wake_delay(&self, poll_interval: Duration) -> Option<Duration> {
