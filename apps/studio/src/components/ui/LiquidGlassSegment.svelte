@@ -680,6 +680,16 @@ onMount(() => ctrl.mount());
     transition: color 140ms ease;
   }
 
+  /* WebGL2 透镜模式下禁用按钮及子元素颜色渐变，确保切换首帧 uFront 捕获与落位 DOM 1:1 零闪色 */
+  .lg-seg-track[data-optical-engine='webgl2'] .lg-seg-btn,
+  .lg-seg-track[data-optical-engine='webgl2'] .lg-seg-btn :global(*),
+  .lg-seg-track:global([data-gl-active='1']) .lg-seg-btn,
+  .lg-seg-track:global([data-gl-active='1']) .lg-seg-btn :global(*),
+  .lg-seg-track[data-dragging='1'] .lg-seg-btn,
+  .lg-seg-track[data-dragging='1'] .lg-seg-btn :global(*) {
+    transition-property: none;
+  }
+
   /* 仅键盘导航显式触发焦点轮廓，防止点击滑移中提前画出实边框抢戏 */
   .lg-seg-track[data-kbd-focus='1'] .lg-seg-btn:focus-visible {
     box-shadow: 0 0 0 2px color-mix(in oklab, var(--color-accent-cyan) 72%, transparent);

@@ -488,10 +488,12 @@ export class LiquidSegmentController<T extends string> {
     });
     this.glDropletAlpha = dropletState.glDropletAlpha;
     this.thumbDomOpacity = dropletState.thumbDomOpacity;
-    // 底栏透镜与底层静息胶囊共享同一钳位几何盒，杜绝尾段交叉融合期双胶囊错位重影。
-    if (caps?.clampToTrackBounds && dropletState.box) {
-      this.thumbX = dropletState.box.centerX - w * 0.5;
-      this.thumbY = dropletState.box.centerY - h * 0.5;
+    // WebGL2 透镜与底层静息胶囊共享同一缩放/钳位盒，杜绝尾段交叉融合期双胶囊错位重影。
+    if (dropletState.box) {
+      if (caps?.clampToTrackBounds) {
+        this.thumbX = dropletState.box.centerX - w * 0.5;
+        this.thumbY = dropletState.box.centerY - h * 0.5;
+      }
       this.thumbScaleX = dropletState.box.scaleX;
       this.thumbScaleY = dropletState.box.scaleY;
     }

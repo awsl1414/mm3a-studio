@@ -221,6 +221,9 @@ void main() {
   float ny = local.y / max(uHalf.y, 1e-3);
   float nx = local.x / max(uHalf.x, 1e-3);
 
+  float restFill = smoothstep(0.0, 0.74, uFrost);
+  float clearPhase = smoothstep(0.18, 0.72, 1.0 - uFrost);
+
   float sh = 0.0;
   if (mask < 1.0) {
     float edgeFade = smoothstep(0.0, 10.0, borderPx);
@@ -239,7 +242,7 @@ void main() {
         : (1.0 - smoothstep(-1.0 * uCssPx, restSoft, shape(local - vec2(0.0, 1.2 * uCssPx)))) *
           mix(0.055, 0.22, uIsDark) *
           smoothstep(-0.5 * uCssPx, 1.5 * uCssPx, dist) *
-          uFrost *
+          restFill *
           edgeFade;
     sh = max(sh, restSh);
   }
@@ -287,17 +290,17 @@ void main() {
     glass *= dim(1.0 - vec3(1.0, 1.0, 0.86) * top);
 
     // 浮起态清透液态玻璃本体微光层（亮色轻盈白晶通透、暗色高光珠光通透），
-    // 确立“浮于轨道之上”的清晰层次，同时大幅收窄与静息胶囊的明度差以消除落位跳变
-    float liftTint = mix(0.26, 0.24, uIsDark) * (1.0 - uFrost) * uStrength;
+    // 落位进入交叉窗口前完全收敛至静息胶囊外观，消除普通分段与侧栏的落位闪跳
+    float liftTint = mix(0.26, 0.24, uIsDark) * clearPhase * uStrength;
     glass = mix(glass, uColor, liftTint);
-    float domeSheen = (1.0 - smoothstep(-1.0, -0.14, ny)) * mix(0.14, 0.11, uIsDark) * (1.0 - uFrost) * uStrength;
+    float domeSheen = (1.0 - smoothstep(-1.0, -0.14, ny)) * mix(0.14, 0.11, uIsDark) * clearPhase * uStrength;
     glass = mix(glass, vec3(1.0), domeSheen);
 
-    // 静息态融合：uFrost -> 1 时精确匹配 CSS .lg-seg-thumb-liquid 的 180deg 顶部高光渐变与底色
+    // 静息态融合：落位进入交叉窗口前完全收敛至 CSS .lg-seg-thumb-liquid 的 180deg 顶部高光渐变与底色
     vec3 restPill = uColor;
     float restTopSheen = (1.0 - smoothstep(-1.0, 0.16, ny)) * mix(0.32, 0.14, uIsDark);
     restPill = mix(restPill, vec3(1.0), restTopSheen);
-    glass = mix(glass, restPill, uFrost);
+    glass = mix(glass, restPill, restFill);
   }
 
   // 严格贴缘的轻薄内折射阴影（仅收敛于外周薄倒角带，绝不渗入中心文字区导致发灰）
@@ -329,8 +332,8 @@ void main() {
     : vec3(1.0);
   glass += rimCol * (rimLine * rimDir * uRim + fresnel * front * uFresnel * step(0.001, uRim));
 
-  // 浮起态 0.65px 极细晶边轮廓线（tabLens 在落位交叉窗口前平滑消隐，杜绝暗色模式亮环突灭）
-  float hairlinePhase = uTab.x > 0.0 ? smoothstep(0.22, 0.70, 1.0 - uFrost) : (1.0 - uFrost);
+  // 浮起态 0.65px 极细晶边轮廓线（落位交叉窗口前平滑消隐，杜绝亮/暗主题亮环突灭）
+  float hairlinePhase = smoothstep(0.22, 0.70, 1.0 - uFrost);
   float edgeHairline = smoothstep(-0.75 * uCssPx - aa, -0.75 * uCssPx + aa, dist) * hairlinePhase * uStrength;
   vec3 hairlineCol = mix(vec3(0.12, 0.16, 0.24), vec3(1.0), uIsDark);
   glass = mix(glass, hairlineCol, edgeHairline * mix(0.15, 0.22, uIsDark));
@@ -346,22 +349,22 @@ void main() {
   // 底部微弱暖焦散（仅落于底缘薄弧）
   glass += vec3(1.0, 0.94, 0.88) * smoothstep(0.76, 0.98, depth) * down * uCaustic;
 
-  // 静息态 0.5px 极细外轮廓与 1px 顶沿冰晶高光（随 uFrost 渐变，与静息 CSS 胶囊 1:1 衔接）
+  // 静息态 0.5px 极细外轮廓与 1px 顶沿冰晶高光（随 restFill 在交叉窗口前就位，与静息 CSS 胶囊 1:1 衔接）
   if (uFrost > 0.001) {
     float restTopLine = (1.0 - smoothstep(0.0, 1.2 * uCssPx, abs(dist + 0.6 * uCssPx))) * up;
     float restTopAlpha = uTab.x > 0.0 ? mix(0.36, 0.16, uIsDark) : mix(0.65, 0.22, uIsDark);
-    glass = mix(glass, vec3(1.0), restTopLine * restTopAlpha * uFrost);
+    glass = mix(glass, vec3(1.0), restTopLine * restTopAlpha * restFill);
     if (uRestBorder.a > 0.001) {
       float borderMask = smoothstep(-0.65 * uCssPx - aa, -0.65 * uCssPx + aa, dist);
-      glass = mix(glass, uRestBorder.rgb, borderMask * uRestBorder.a * uFrost);
+      glass = mix(glass, uRestBorder.rgb, borderMask * uRestBorder.a * restFill);
     }
   }
 
   vec4 col = mix(outsideCol, vec4(clamp(glass, 0.0, 1.0), 1.0), mask);
 
-  // 前景文字/图标/状态条单次合成：中心零双绘发粗、1:1 原生锐利度，仅极薄外缘呈现棱镜折光，落位无缝交接
+  // 前景文字/图标/状态条单次合成：中心零双绘发粗、1:1 原生锐利度，交叉窗口前完全无边缘衰减以与 DOM 1:1 衔接
   if (uTab.x <= 0.0) {
-    float fgMask = (1.0 - smoothstep(0.62, 0.98, bendEdge) * (1.0 - uFrost)) * mask;
+    float fgMask = (1.0 - smoothstep(0.62, 0.98, bendEdge) * clearPhase) * mask;
     vec4 fg = fgBent(uCenter + magnified, bend, split * (1.0 - uFrost)) * fgMask;
     col = fg + col * (1.0 - fg.a);
   }

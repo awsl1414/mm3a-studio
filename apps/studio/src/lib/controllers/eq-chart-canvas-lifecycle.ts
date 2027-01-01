@@ -1,6 +1,18 @@
 import * as chartGeo from '../peq-chart-geometry';
 
 export const EQ_CHART_INACTIVE_EVICT_MS = 2_500;
+/** 频响图 Canvas2D 背缓冲 DPR 上限（与 VuMeter 对齐，避免 2.75x/3x 高分移动屏像素填充率暴涨）。 */
+export const EQ_CHART_MAX_DPR = 2;
+
+export function resolveEqChartDpr(rawDpr?: number): number {
+  const candidate =
+    typeof rawDpr === 'number' && Number.isFinite(rawDpr)
+      ? rawDpr
+      : typeof window !== 'undefined' && Number.isFinite(window.devicePixelRatio)
+        ? window.devicePixelRatio
+        : 1;
+  return Math.max(1, Math.min(EQ_CHART_MAX_DPR, candidate));
+}
 
 export interface EqChartCanvasLifecycleOptions {
   getCanvasEl: () => HTMLCanvasElement | null;
@@ -80,11 +92,7 @@ export class EqChartCanvasLifecycle {
       const measuredW = rect.width > 0 ? rect.width : stageEl.clientWidth;
       const measuredH = rect.height > 0 ? rect.height : stageEl.clientHeight;
       if (measuredW > 0 && measuredH > 0) {
-        const rawDpr =
-          typeof window !== 'undefined' && Number.isFinite(window.devicePixelRatio)
-            ? window.devicePixelRatio
-            : 1;
-        const nextDpr = Math.max(1, Math.min(3, rawDpr));
+        const nextDpr = resolveEqChartDpr();
         const nextCssW = Math.max(1, Math.round(measuredW));
         const nextCssH = Math.max(1, Math.round(measuredH));
         if (
@@ -142,11 +150,7 @@ export class EqChartCanvasLifecycle {
   syncSize(width: number, height: number): void {
     const canvasEl = this.opts.getCanvasEl();
     if (!canvasEl || !this.opts.isViewActive() || width <= 0 || height <= 0) return;
-    const rawDpr =
-      typeof window !== 'undefined' && Number.isFinite(window.devicePixelRatio)
-        ? window.devicePixelRatio
-        : 1;
-    const nextDpr = Math.max(1, Math.min(3, rawDpr));
+    const nextDpr = resolveEqChartDpr();
     const nextCssW = Math.max(1, Math.round(width));
     const nextCssH = Math.max(1, Math.round(height));
     const backingW = Math.round(nextCssW * nextDpr);

@@ -222,7 +222,7 @@ describe('liquid-glass MIT 移植 WebGL2 光学透镜引擎：中心澄澈、边
     expect(LIQUID_GLASS_FRAGMENT_SHADER).toContain(
       '1.0 - smoothstep(0.0, bevel * uEdgeBand, -dist)',
     );
-    expect(LIQUID_GLASS_FRAGMENT_SHADER).toContain('glass = mix(glass, restPill, uFrost);');
+    expect(LIQUID_GLASS_FRAGMENT_SHADER).toContain('glass = mix(glass, restPill, restFill);');
     expect(LIQUID_GLASS_FRAGMENT_SHADER).toContain(
       'vec4 fg = fgBent(uCenter + magnified, bend, split * (1.0 - uFrost)) * fgMask;',
     );

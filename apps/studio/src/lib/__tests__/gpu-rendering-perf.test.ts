@@ -429,7 +429,7 @@ describe('liquid-glass texSubImage2D 零重分配、颜色探针缓存与落位�
     const second = parseCssColorToRgb01('#38b6ff');
     expect(second).toBe(first);
 
-    expect(LIQUID_GLASS_FRAGMENT_SHADER).toContain('glass = mix(glass, restPill, uFrost);');
+    expect(LIQUID_GLASS_FRAGMENT_SHADER).toContain('glass = mix(glass, restPill, restFill);');
     expect(LIQUID_GLASS_FRAGMENT_SHADER).toContain(
       'vec4 fg = fgBent(uCenter + magnified, bend, split * (1.0 - uFrost)) * fgMask;',
     );

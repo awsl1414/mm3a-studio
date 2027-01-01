@@ -162,11 +162,9 @@ onMount(() => ctrl.mount());
       } border outline-none ${cardClass} ${
         entry.itemDisabled
           ? 'cursor-not-allowed border-transparent bg-studio-surface/70 text-studio-disabled'
-          : entry.selected && !ctrl.isFlying
+          : entry.selected
             ? SELECTED_CLASSES[accent]
-            : entry.selected
-              ? 'border-transparent bg-studio-surface/90 text-studio-ink'
-              : 'border-transparent bg-studio-surface text-studio-muted hover:border-studio-border/70 hover:bg-studio-elevated/65 hover:text-studio-ink'
+            : 'border-transparent bg-studio-surface text-studio-muted hover:border-studio-border/70 hover:bg-studio-elevated/65 hover:text-studio-ink'
       }`.trim()}
     >
       {@render renderItem(entry.item, entry.selected, entry.itemDisabled)}
@@ -266,6 +264,7 @@ onMount(() => ctrl.mount());
       inset 0 1px 0 0 color-mix(in oklab, #ffffff 78%, var(--lg-card-accent)),
       0 0 0 1.5px color-mix(in oklab, var(--lg-card-accent) 62%, transparent),
       0 10px 26px -14px color-mix(in oklab, var(--lg-card-accent) 42%, transparent);
+    transition: box-shadow 180ms var(--ease-out-strong);
   }
 
   :global(:root[data-scheme='dark']) .lg-card-thumb-liquid {
@@ -300,25 +299,60 @@ onMount(() => ctrl.mount());
     }
   }
 
-  /* 正常滑移态保持一致色系抬升，严禁混入降级青/琥珀双色边造成落位闪跳 */
+  /* 滑移态始终保持在卡片文字之下（z-index: 2）与同极性倒角高光，杜绝深色白边闪跳与落位层级突弹 */
   .lg-card-thumb-liquid.lg-card-thumb-flying {
-    z-index: 15;
+    z-index: 2;
     box-shadow:
-      inset 0 1px 0 0 color-mix(in oklab, #ffffff 82%, var(--lg-card-accent)),
-      0 0 0 1.5px color-mix(in oklab, var(--lg-card-accent) 72%, transparent),
+      inset 0 1px 0 0 color-mix(in oklab, #ffffff 80%, var(--lg-card-accent)),
+      0 0 0 1.5px color-mix(in oklab, var(--lg-card-accent) 68%, transparent),
       0 12px 28px -12px color-mix(in oklab, var(--lg-card-accent) 44%, transparent);
   }
 
-  /* 仅无 WebGL2 退化态（.lg-card-thumb-fallback-live）允许使用 CSS 冰晶彩边与重投影 */
-  .lg-card-thumb-liquid.lg-card-thumb-fallback-live {
-    z-index: 15;
+  :global(:root[data-scheme='dark']) .lg-card-thumb-liquid.lg-card-thumb-flying {
+    z-index: 2;
     box-shadow:
-      inset 0 1.5px 0 0 color-mix(in oklab, #ffffff 90%, var(--lg-card-accent)),
-      inset 1.5px 0 0 0 color-mix(in oklab, #ffffff 52%, var(--color-accent-cyan)),
-      inset -1.5px 0 0 0 color-mix(in oklab, #ffffff 46%, var(--color-accent-amber)),
+      inset 0 1px 0 0 rgba(255, 255, 255, 0.26),
+      0 0 0 1.5px color-mix(in oklab, var(--lg-card-accent) 74%, transparent),
+      0 12px 28px -12px color-mix(in oklab, var(--lg-card-accent) 52%, transparent);
+  }
+
+  /* 仅无 WebGL2 退化态（.lg-card-thumb-fallback-live）允许使用 CSS 冰晶高光边与克制投影，同样不覆压文字 */
+  .lg-card-thumb-liquid.lg-card-thumb-fallback-live {
+    z-index: 2;
+    box-shadow:
+      inset 0 1px 0 0 color-mix(in oklab, #ffffff 84%, var(--lg-card-accent)),
       0 0 0 1.5px var(--lg-droplet-rim-outer, color-mix(in oklab, #ffffff 55%, var(--lg-card-accent))),
-      0 20px 40px -10px var(--lg-droplet-shadow, color-mix(in oklab, #02040a 54%, transparent)),
-      0 6px 14px -4px var(--lg-droplet-shadow, color-mix(in oklab, #02040a 32%, transparent));
+      0 14px 30px -12px var(--lg-droplet-shadow, color-mix(in oklab, #02040a 36%, transparent));
+  }
+
+  :global(:root[data-scheme='dark']) .lg-card-thumb-liquid.lg-card-thumb-fallback-live {
+    z-index: 2;
+    box-shadow:
+      inset 0 1px 0 0 rgba(255, 255, 255, 0.3),
+      0 0 0 1.5px color-mix(in oklab, var(--lg-card-accent) 76%, rgba(255, 255, 255, 0.24)),
+      0 14px 30px -12px var(--lg-droplet-shadow, rgba(0, 0, 0, 0.52));
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :global(:root:not([data-scheme])) .lg-card-thumb-liquid.lg-card-thumb-flying {
+      z-index: 2;
+      box-shadow:
+        inset 0 1px 0 0 rgba(255, 255, 255, 0.26),
+        0 0 0 1.5px color-mix(in oklab, var(--lg-card-accent) 74%, transparent),
+        0 12px 28px -12px color-mix(in oklab, var(--lg-card-accent) 52%, transparent);
+    }
+
+    :global(:root:not([data-scheme])) .lg-card-thumb-liquid.lg-card-thumb-fallback-live {
+      z-index: 2;
+      box-shadow:
+        inset 0 1px 0 0 rgba(255, 255, 255, 0.3),
+        0 0 0 1.5px color-mix(in oklab, var(--lg-card-accent) 76%, rgba(255, 255, 255, 0.24)),
+        0 14px 30px -12px var(--lg-droplet-shadow, rgba(0, 0, 0, 0.52));
+    }
+  }
+
+  :global(:root[data-motion-style='minimal']) .lg-card-thumb-liquid {
+    transition: none;
   }
 
   .lg-card-thumb-frosted {

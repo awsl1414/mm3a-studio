@@ -546,6 +546,65 @@
 }
 
 /* ============================================================================
+ * 4b. 移动端与 Android WebView 模糊半径封顶（削减多遍 Skia Kawase 填充率，保留通透磨砂感）
+ * ============================================================================ */
+
+:root[data-form-factor="mobile"] {
+  --lg-blur: 14px;
+  --lg-blur-floating: 16px;
+}
+
+:root[data-form-factor="mobile"][data-glass-intensity="vivid"] {
+  --lg-blur: 16px;
+  --lg-blur-floating: 18px;
+}
+
+:root[data-os="android"],
+:root[data-os="android"][data-form-factor="mobile"] {
+  --lg-blur: 10px;
+  --lg-blur-floating: 10px;
+  --lg-saturate: 140%;
+}
+
+:root[data-os="android"][data-glass-intensity="subtle"] {
+  --lg-blur: 8px;
+  --lg-blur-floating: 8px;
+  --lg-saturate: 130%;
+}
+
+:root[data-os="android"][data-glass-intensity="vivid"] {
+  --lg-blur: 12px;
+  --lg-blur-floating: 12px;
+  --lg-saturate: 150%;
+}
+
+:root[data-os="android"][data-glass="frosted"] .studio-surface-glass,
+:root[data-os="android"][data-glass="frosted"] .studio-glass-chrome,
+:root[data-os="android"][data-glass="frosted"] .studio-glass-floating {
+  -webkit-backdrop-filter: blur(10px) saturate(135%);
+  backdrop-filter: blur(10px) saturate(135%);
+}
+
+:root[data-os="android"] .backdrop-blur-md,
+:root[data-os="android"] .backdrop-blur-xl {
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+}
+
+:root[data-os="android"] .backdrop-blur-sm {
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+}
+
+/* 滚动容器内粘性操作条在 Android 关闭逐帧背景模糊，改用高实度磨砂底避免滚动卡顿 */
+:root[data-os="android"] .mobile-peq-action-bar.studio-surface-glass,
+:root[data-os="android"][data-glass] .mobile-peq-action-bar.studio-surface-glass {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background-color: color-mix(in oklab, var(--color-studio-panel) 96%, transparent);
+}
+
+/* ============================================================================
  * 5. macOS 26/27 原生 NSGlassEffectView 透出与防双重模糊死灰雾规则
  * 底层 NSGlassEffectView 已执行唯一一次高质量 GPU 背景折射模糊，
  * Web 侧窗体外壳、侧栏与托盘外壳必须关闭冗余 CSS backdrop-filter。
@@ -634,7 +693,10 @@
 
   :root .backdrop-blur-sm,
   :root .backdrop-blur-md,
-  :root .backdrop-blur-xl {
+  :root .backdrop-blur-xl,
+  :root[data-os] .backdrop-blur-sm,
+  :root[data-os] .backdrop-blur-md,
+  :root[data-os] .backdrop-blur-xl {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }

@@ -132,37 +132,39 @@ export function resolveLensOpticalProfile(
 ): GlOpticalProfile {
   const pc = Math.max(0, Math.min(1, Number.isFinite(pressClear) ? pressClear : 0));
   const scale = resolveIntensityScale(intensity);
+  const isTabMode = mode === 'tab';
+  // 落位尾段（pc < 0.20）前平滑消融浮起边框、色散、微放大与投影，使普通分段与 tabLens 跨画布交接均零亮边/投影突跳。
+  const chromePhase = smoothstep(0.2, 0.68, pc);
+  const refractPhase = isTabMode ? pc : smoothstep(0.18, 0.68, pc);
   const refractBase =
     (LENS_OPTICS.refractRest + (LENS_OPTICS.refractOpen - LENS_OPTICS.refractRest) * pc) *
     OPTICS_SCALE *
-    (0.06 + 0.94 * pc);
+    (isTabMode ? 0.06 + 0.94 * pc : refractPhase);
   const surfaceBoost = surface === 'dock' ? 1.06 : surface === 'loupe' ? 1.1 : 1.0;
   const vdsfDispBoost = isVdsf ? 1.2 : 1.0;
   const darkRimBoost = isDark ? 1.12 : 1.0;
 
-  const isTabMode = mode === 'tab';
-  // tabLens 落位尾段（pc < 0.20）前平滑消融浮起边框、色散与投影，避免跨画布交接时出现亮边/投影突跳。
-  const tabChrome = isTabMode ? smoothstep(0.2, 0.68, pc) : pc;
   return {
     bevel: LENS_OPTICS.bevelRest + (LENS_OPTICS.bevelOpen - LENS_OPTICS.bevelRest) * pc,
     edgeBand: LENS_OPTICS.edgeBand,
     bendCurve: LENS_OPTICS.bendCurve,
     refract: refractBase * scale * surfaceBoost,
-    magnify: LENS_OPTICS.magnifyOpen * tabChrome * (0.85 + 0.15 * scale),
+    magnify: LENS_OPTICS.magnifyOpen * chromePhase * (0.85 + 0.15 * scale),
     dispersion:
-      Math.round(LENS_OPTICS.dispersionOpen * tabChrome * scale * vdsfDispBoost * 1000) / 1000,
-    rim: LENS_OPTICS.rim * tabChrome * scale * darkRimBoost * (isTabMode ? 0.82 : 1.0),
+      Math.round(LENS_OPTICS.dispersionOpen * chromePhase * scale * vdsfDispBoost * 1000) / 1000,
+    rim: LENS_OPTICS.rim * chromePhase * scale * darkRimBoost * (isTabMode ? 0.82 : 1.0),
     rimWidth: LENS_OPTICS.rimWidth,
-    fresnel: LENS_OPTICS.fresnel * scale * (isTabMode ? tabChrome : 1.0),
-    inner: LENS_OPTICS.inner * tabChrome * (isDark ? 0.72 : 1.0) * scale * (isTabMode ? 0.45 : 1.0),
-    topRefl: LENS_OPTICS.topRefl * tabChrome * (isDark ? 0.55 : 0.78) * scale,
-    topBase: LENS_OPTICS.topBase * tabChrome * (isDark ? 0.5 : 0.8),
+    fresnel: LENS_OPTICS.fresnel * scale * chromePhase,
+    inner:
+      LENS_OPTICS.inner * chromePhase * (isDark ? 0.72 : 1.0) * scale * (isTabMode ? 0.45 : 1.0),
+    topRefl: LENS_OPTICS.topRefl * chromePhase * (isDark ? 0.55 : 0.78) * scale,
+    topBase: LENS_OPTICS.topBase * chromePhase * (isDark ? 0.5 : 0.8),
     caustic:
-      LENS_OPTICS.caustic * tabChrome * (isDark ? 0.65 : 0.95) * scale * (isTabMode ? 0.35 : 1.0),
+      LENS_OPTICS.caustic * chromePhase * (isDark ? 0.65 : 0.95) * scale * (isTabMode ? 0.35 : 1.0),
     shadow:
       LENS_OPTICS.shadowAlpha *
-      (0.55 + 0.45 * tabChrome) *
-      tabChrome *
+      (0.55 + 0.45 * chromePhase) *
+      chromePhase *
       (isDark ? 1.35 : 1.0) *
       (isTabMode ? 0.55 : 1.0),
     shadowSoftness: LENS_OPTICS.shadowSoftness * (0.6 + 0.4 * pc) * (isTabMode ? 0.7 : 1.0),

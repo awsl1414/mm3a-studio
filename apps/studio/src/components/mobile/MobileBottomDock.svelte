@@ -275,13 +275,18 @@ $effect(() => {
     transition: none;
   }
 
-  /* 与系统底部手势指示条保持清晰呼吸距离；Android 额外保障 >= 22px 离底余量，绝不与手势横条碰撞 */
+  /* 与系统底部手势指示条保持清晰呼吸距离；消费 Android 原生注入的 --android-safe-bottom 且不与 env() 叠加双倍内边距 */
   .mobile-bottom-dock-anchor {
-    bottom: max(14px, calc(env(safe-area-inset-bottom, 0px) + 6px));
+    bottom: max(
+      14px,
+      calc(max(env(safe-area-inset-bottom, 0px), var(--android-safe-bottom, 0px)) + 6px)
+    );
   }
 
   :global(:root[data-os='android']) .mobile-bottom-dock-anchor {
-    bottom: calc(max(env(safe-area-inset-bottom, 0px), 12px) + 10px);
+    bottom: calc(
+      max(12px, max(env(safe-area-inset-bottom, 0px), var(--android-safe-bottom, 0px))) + 10px
+    );
   }
 
   /* 纯净 Apple 悬浮液态胶囊底栏：固定悬浮不承载页面纵向滚动，禁用原生手势劫持、长按选字与菜单。 */

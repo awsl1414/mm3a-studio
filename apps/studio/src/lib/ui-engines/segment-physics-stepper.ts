@@ -84,6 +84,11 @@ const DOCK_LIFT_SETTLE_SPRING: Readonly<SpringConfig> = {
   stiffness: 250,
   damping: 31.7,
 };
+/** 普通分段透镜落位融合弹簧（临界阻尼 ζ ≈ 1.0，单调平滑退火至静息丸，零反跳重闪）。 */
+const CONTROL_LIFT_SETTLE_SPRING: Readonly<SpringConfig> = {
+  stiffness: 290,
+  damping: 34.1,
+};
 
 export function createInitialSegmentPhysicsState(): SegmentPhysicsState {
   return {
@@ -238,7 +243,11 @@ export function stepSegmentPhysicsFrame(
         : 0;
   state.targetLift = desiredLift;
   const liftSpring =
-    desiredLift === 0 && ctx.variant === 'dock' ? DOCK_LIFT_SETTLE_SPRING : LIQUID_LIFT_SPRING;
+    desiredLift === 0
+      ? ctx.variant === 'dock'
+        ? DOCK_LIFT_SETTLE_SPRING
+        : CONTROL_LIFT_SETTLE_SPRING
+      : LIQUID_LIFT_SPRING;
   state.springLift = stepSpring1D(state.springLift, state.targetLift, dt, liftSpring);
 
   const geometrySettled =
@@ -308,9 +317,8 @@ export function resolveRenderedLensBox(params: {
   caps?: LensMotionCaps;
   externalStretch?: ExternalLensStretch;
 }): ComputedLensBox {
-  // tabLens 落位尾段进入交叉融合前平滑收敛至 1:1 静息尺寸，消除 WebGL2 与底层 CSS 胶囊双边重影。
-  const isTabMode = params.caps?.lensMode === 'tab';
-  const scalePhase = isTabMode ? smoothstepHandoff(0.2, 0.72, params.liftRatio) : 1;
+  // 落位尾段进入交叉融合前平滑收敛至 1:1 静息尺寸，消除 WebGL2 与底层 CSS 胶囊双边重影。
+  const scalePhase = smoothstepHandoff(0.2, 0.72, params.liftRatio);
   const extSx = 1 + ((params.externalStretch?.sx ?? 1) - 1) * scalePhase;
   const extSy = 1 + ((params.externalStretch?.sy ?? 1) - 1) * scalePhase;
   const baseScaleX = 1 + (params.scaleX - 1) * scalePhase;

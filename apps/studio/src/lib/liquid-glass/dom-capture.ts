@@ -36,18 +36,88 @@ function isVisibleColor(color: string | null | undefined): boolean {
   return true;
 }
 
-function findOpaqueBackgroundColor(startEl: Element | null, fallback: string): string {
-  if (typeof window === 'undefined' || typeof getComputedStyle !== 'function') return fallback;
+function rgb01ToCss(rgb: Rgb): string {
+  const r = Math.max(0, Math.min(255, Math.round(rgb[0] * 255)));
+  const g = Math.max(0, Math.min(255, Math.round(rgb[1] * 255)));
+  const b = Math.max(0, Math.min(255, Math.round(rgb[2] * 255)));
+  return `rgb(${r}, ${g}, ${b})`;
+}
+
+/**
+ * 自底向上合成轨道祖先链上的半透明表面（如桌面侧栏 `.studio-glass-chrome` 或原生玻璃侧栏），
+ * 避免半透明 `<aside>` 被跳过后误落回底层窗口背景导致裸轨（`bare=true`）落位色差。
+ */
+function resolveBackingSurfaceRgb(
+  startEl: Element | null,
+  fallbackCss: string,
+  fallbackRgb: Rgb,
+): { css: string; rgb: Rgb } {
+  if (typeof window === 'undefined' || typeof getComputedStyle !== 'function') {
+    const rgb = parseCssColorToRgb01(fallbackCss, fallbackRgb);
+    return { css: rgb01ToCss(rgb), rgb };
+  }
+  const translucentLayers: Rgba[] = [];
+  let baseRgb: Rgb | null = null;
   let el: Element | null = startEl;
   for (let depth = 0; el && depth < 10; depth += 1) {
     const bg = getComputedStyle(el).backgroundColor;
     if (isVisibleColor(bg)) {
-      const rgba = parseCssColorToRgba01(bg, [0, 0, 0, 0]);
-      if (rgba[3] > 0.92) return bg;
+      const rgba = resolveAnyCssColorToRgba01(bg, [0, 0, 0, 0]);
+      if (rgba[3] > 0.92) {
+        baseRgb = [rgba[0], rgba[1], rgba[2]];
+        break;
+      }
+      if (rgba[3] > 0.02) {
+        translucentLayers.push(rgba);
+      }
     }
     el = el.parentElement;
   }
-  return fallback;
+  let composited = baseRgb ?? parseCssColorToRgb01(fallbackCss, fallbackRgb);
+  for (let i = translucentLayers.length - 1; i >= 0; i -= 1) {
+    composited = compositeRgbaOverRgb(translucentLayers[i], composited);
+  }
+  return { css: rgb01ToCss(composited), rgb: composited };
+}
+
+/**
+ * 在 `.lg-seg-thumb` 尚未挂载（如 `value === null` 跨组切换首帧）时，
+ * 精确复现 `.lg-seg-thumb-liquid` 的强调色混合公式，消除静息丸落位色差。
+ */
+function resolveFallbackRestingThumbRgb(
+  trackEl: HTMLElement,
+  accentExpr: string,
+  accentRgb: Rgb,
+  isDark: boolean,
+  trackRgb: Rgb,
+): Rgb {
+  const resolvedAccent = resolveCssColorValue(accentExpr, trackEl, isDark ? '#67d5f7' : '#0062d1');
+  if (isDark) {
+    const alpha = 0.06 + 0.94 * 0.12;
+    const analytical: Rgba = [
+      (0.06 * accentRgb[0] + 0.94 * 0.12) / alpha,
+      (0.06 * accentRgb[1] + 0.94 * 0.12) / alpha,
+      (0.06 * accentRgb[2] + 0.94 * 0.12) / alpha,
+      alpha,
+    ];
+    const mixed = resolveAnyCssColorToRgba01(
+      `color-mix(in oklab, ${resolvedAccent} 6%, rgba(255, 255, 255, 0.12))`,
+      analytical,
+    );
+    return compositeRgbaOverRgb(mixed[3] > 0.01 ? mixed : analytical, trackRgb);
+  }
+  const alpha = 0.045 + 0.955 * 0.9;
+  const analytical: Rgba = [
+    (0.045 * accentRgb[0] + 0.955 * 0.9) / alpha,
+    (0.045 * accentRgb[1] + 0.955 * 0.9) / alpha,
+    (0.045 * accentRgb[2] + 0.955 * 0.9) / alpha,
+    alpha,
+  ];
+  const mixed = resolveAnyCssColorToRgba01(
+    `color-mix(in oklab, ${resolvedAccent} 4.5%, rgba(255, 255, 255, 0.9))`,
+    analytical,
+  );
+  return compositeRgbaOverRgb(mixed[3] > 0.01 ? mixed : analytical, trackRgb);
 }
 
 function drawRoundedBox(
@@ -477,17 +547,30 @@ export function captureSegmentSceneTextures(options: {
     trackEl,
     themeCtx.isDark ? '#14161c' : '#f2f2f7',
   );
+  const studioSurface = resolveCssColorValue(
+    'var(--color-studio-surface)',
+    trackEl,
+    themeCtx.isDark ? '#231f30' : '#f5f6fa',
+  );
   const studioPanel = resolveCssColorValue(
     'var(--color-studio-panel)',
     trackEl,
     themeCtx.isDark ? '#22242c' : '#ffffff',
   );
-  const outerBgCss =
-    variant === 'dock' ? studioBg : findOpaqueBackgroundColor(trackEl.parentElement, studioPanel);
-  const surfaceRgb = parseCssColorToRgb01(
-    outerBgCss,
-    themeCtx.isDark ? [0.1, 0.11, 0.14] : [0.95, 0.95, 0.97],
-  );
+  const defaultSurfaceRgb: Rgb = themeCtx.isDark ? [0.1, 0.11, 0.14] : [0.95, 0.95, 0.97];
+  const backingSurface =
+    variant === 'dock'
+      ? {
+          css: studioBg,
+          rgb: parseCssColorToRgb01(studioBg, defaultSurfaceRgb),
+        }
+      : resolveBackingSurfaceRgb(
+          trackEl.parentElement,
+          bare ? studioSurface : studioPanel,
+          defaultSurfaceRgb,
+        );
+  const outerBgCss = backingSurface.css;
+  const surfaceRgb = backingSurface.rgb;
 
   const capsuleEl: Element =
     bare && variant === 'dock'
@@ -533,9 +616,13 @@ export function captureSegmentSceneTextures(options: {
       trackRgb,
     );
   } else {
-    restingThumbRgb = themeCtx.isDark
-      ? compositeRgbaOverRgb([1, 1, 1, 0.16], trackRgb)
-      : [0.985, 0.988, 0.996];
+    restingThumbRgb = resolveFallbackRestingThumbRgb(
+      trackEl,
+      accentExpr,
+      themeCtx.accentRgb,
+      themeCtx.isDark,
+      trackRgb,
+    );
   }
 
   const restingBorderRgba: Rgba =

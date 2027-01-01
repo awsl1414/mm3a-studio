@@ -107,7 +107,7 @@ export class DropletCanvasLifecycle {
   private sceneDirty = true;
   private isVisible = false;
   private scrollSyncUnbind: (() => void) | null = null;
-  private transitionRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+  private invalidateEpoch = 0;
   private readonly telemetryGate = new DropletTelemetryGate();
 
   private bleed: CanvasBleedMetrics = {
@@ -273,10 +273,7 @@ export class DropletCanvasLifecycle {
     this.prewarmCancel = null;
     this.recaptureCancel?.();
     this.recaptureCancel = null;
-    if (this.transitionRefreshTimer !== null) {
-      clearTimeout(this.transitionRefreshTimer);
-      this.transitionRefreshTimer = null;
-    }
+    this.invalidateEpoch += 1;
     this.prewarmScheduled = false;
   }
 
@@ -359,19 +356,13 @@ export class DropletCanvasLifecycle {
 
   invalidateScene(): void {
     this.sceneDirty = true;
-    // 子按钮若含 Tailwind transition-colors（约 150ms），在飞行末段补一次原位纹理刷新，确保落位颜色与 DOM 1:1 一致
-    if (this.transitionRefreshTimer !== null) {
-      clearTimeout(this.transitionRefreshTimer);
-      this.transitionRefreshTimer = null;
-    }
-    if (typeof window !== 'undefined') {
-      this.transitionRefreshTimer = setTimeout(() => {
-        this.transitionRefreshTimer = null;
-        if (this.isVisible) {
-          this.sceneDirty = true;
-        }
-      }, 155);
-    }
+    // 在 Svelte 完成本轮微任务 DOM 提交后立即标记脏帧，确保同步 prepareForInteraction 之后的下一帧即刷新最新前景文字色
+    const epoch = ++this.invalidateEpoch;
+    queueMicrotask(() => {
+      if (epoch === this.invalidateEpoch && this.isVisible) {
+        this.sceneDirty = true;
+      }
+    });
   }
 
   prepareForInteraction(): OpticalEngineKind {
@@ -557,10 +548,7 @@ export class DropletCanvasLifecycle {
   hideAndSettle(): void {
     this.scrollSyncUnbind?.();
     this.scrollSyncUnbind = null;
-    if (this.transitionRefreshTimer !== null) {
-      clearTimeout(this.transitionRefreshTimer);
-      this.transitionRefreshTimer = null;
-    }
+    this.invalidateEpoch += 1;
     if (!this.isVisible && !this.telemetryGate.isGlActive) {
       this.flushPendingAsyncPrewarm();
       return;
