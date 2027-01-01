@@ -179,7 +179,7 @@ All source code, free installers, wireless firmware tools, and documentation rem
 
 <br />
 
-The core engine is written in **Rust Edition 2024** (`unsafe_code = "deny"`, zero `unwrap()`/`panic!`, with minimal `// SAFETY:` FFI strictly isolated inside `mm3a-macos-glass`, `mm3a-ios-tabbar`, and `mm3a-os-audio`), paired with **Tauri 2 + Svelte 5** frontends. The custom firmware toolchain builds declarative offline patches for **BT8961B (RV32IMC) + dual ACM8625S** gated by instruction-level Unicorn simulation; this repository never distributes proprietary firmware binaries (`*.fot` / `*.bin` / `*.elf`).
+The core engine is written in **Rust Edition 2024** (`unsafe_code = "deny"`, zero `unwrap()`/`panic!`, with minimal `// SAFETY:` FFI strictly isolated inside `mm3a-macos-glass`, `mm3a-ios-tabbar`, and `mm3a-os-audio`), paired with **Tauri 2 + Svelte 5** frontends (whose WebGL2 optical liquid glass renderer and mobile tab-bar motion are ported and adapted under the MIT License from [`bilalgursen/liquid-glass`](https://github.com/bilalgursen/liquid-glass); attribution preserved in `apps/studio/src/lib/liquid-glass/LICENSE-UPSTREAM-MIT.txt`). The custom firmware toolchain builds declarative offline patches for **BT8961B (RV32IMC) + dual ACM8625S** gated by instruction-level Unicorn simulation; this repository never distributes proprietary firmware binaries (`*.fot` / `*.bin` / `*.elf`).
 
 ```mermaid
 flowchart LR
@@ -287,5 +287,5 @@ node scripts/verify.mjs --only firmware
 | [CHANGELOG.md](./CHANGELOG.md)                                                 | Release history & detailed engineering changelog                                      |
 
 <div align="center">
-  <sub>Licensed under the <strong>MIT License</strong> · Independent open-source community project, not affiliated with or endorsed by MOONDROP. All product names and trademarks belong to their respective owners.</sub>
+  <sub>Licensed under the <strong>MIT License</strong> · Liquid glass optical engine &amp; tab-bar motion adapted from <a href="https://github.com/bilalgursen/liquid-glass">bilalgursen/liquid-glass</a> (MIT) · Independent open-source community project, not affiliated with or endorsed by MOONDROP. All product names and trademarks belong to their respective owners.</sub>
 </div>

@@ -21,7 +21,11 @@
 
 1. **排版节奏**：中文界面采用清晰无衬线体（`PingFang SC` / `Noto Sans SC`），采样率、分贝（dB）、频率（Hz）与固件版本号强制使用等宽字体 + `tabular-nums`，并辅以克制的研究所微标签（如 `VDSF // LAB`、`PHASE 01`）。
 2. **动效与无障碍**：默认微动效时长控制在 `120ms–220ms`；系统开启 `prefers-reduced-motion: reduce` 时，所有呼吸光晕、频谱流光与悬浮动画自动降级为静态呈现。
-3. **安全警示优先**：内置存储保护提示、无线固件升级安全步骤与高风险二次确认弹窗，在任何主题（含隐藏主题）下均须保持 ≥ WCAG AA 对比度与冷静清晰的可读性。
+3. **WebGL2 液态玻璃光学与移动端悬浮底栏（MIT 致谢）**：
+   - 前端液态玻璃折射引擎（`apps/studio/src/lib/liquid-glass/`）与移动端悬浮底栏物理（`apps/studio/src/lib/mobile/{tab-bar-motion,dock-motion-driver}.ts`）基于 **MIT 协议**移植适配自 [`bilalgursen/liquid-glass`](https://github.com/bilalgursen/liquid-glass)（commit `64e81488d06060c6e5d3a4625a25d8fcf31afc0b`，授权全文见 `apps/studio/src/lib/liquid-glass/LICENSE-UPSTREAM-MIT.txt`）；
+   - **中心清澈与薄倒角微折射**：透镜中心高原区保持 1:1 澄澈无色散与零速度拖影，折射、微弱色散与窄镜面高光严格收敛于外周薄倒角带，纹理支持最高 `3×` DPR 清晰呈现；
+   - **零跳变衔接与静息零开销**：通过连续光学包络（`computeHandoffEnvelope`）在落位尾段平滑还原静息胶囊与选中文字，消除亚像素跳变并在静止后完全退场归零 GPU；移动端悬浮底栏采用纯净通透无杂色胶囊造型，配合 `tabLens` 与速度拉伸/越界回弹实现静止与滑动视觉合一。
+4. **安全警示优先**：内置存储保护提示、无线固件升级安全步骤与高风险二次确认弹窗，在任何主题（含隐藏主题）下均须保持 ≥ WCAG AA 对比度与冷静清晰的可读性。
 
 ---
 

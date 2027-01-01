@@ -72,7 +72,7 @@ mm3a-studio/
 ├── apps/
 │   ├── site/                    # @mm3a/site: 双语产品官网（GitHub Pages 自动部署）
 │   └── studio/                  # @mm3a/studio: Tauri 2 + Svelte 5 + Vite 8 + Tailwind v4
-│       ├── src/                 # 桌面三窗与移动视图、components/{ui,firmware}/、lib/{liquid-glass,ambient-engine,mock,controllers,dev,stores/{device,theme},types.generated.ts}
+│       ├── src/                 # 桌面三窗与移动视图、components/{ui,firmware,mobile}/、lib/{liquid-glass,mobile,ui-engines,ambient-engine,mock,controllers,dev,stores/{device,theme},types.generated.ts}
 │       └── src-tauri/           # 子模块化 Rust 壳层（commands/、services/device/、services/official_firmware.rs、bridge/、snapshot/、mascot/、liquid_glass/、vendor/{mm3a-macos-glass,mm3a-ios-tabbar,mm3a-os-audio}/、tests/）
 ├── crates/                      # 9 个子模块化 Rust Crate（生产文件受 600/800 L 门禁约束）
 │   ├── mm3a-protocol/           # 无 I/O 纯协议、v2_cfg_t 与声学数学库（原生支持 wasm32-unknown-unknown）
@@ -144,6 +144,7 @@ mm3a-studio/
 - **`popover`（Tray Quick Popover）**：轻量化托盘快捷浮窗，常驻渲染高频操作（输入源直切、主音量与静音、L/R 互换、EQ 预设切换、LED 开关/全黑、休眠开关与设备连接态）。
 - **`mascot`（独立透明桌宠窗口）**：260×280 逻辑像素无边框透明置顶窗口，内置米娅/小晴/露娜三位原创透明 WebP 旗舰伙伴，支持零 `unsafe` 透明区鼠标穿透、四向停靠托盘浮窗、硬件实时联动与可选 AI 情境短气泡；macOS 原生液态玻璃（`mm3a-macos-glass`）仅作用于 `main` 与 `popover`，严禁作用于 `mascot`。
 - 三个窗口共享同一 Rust `mm3a-core` 实例与单拥有者设备队列，通过 Tauri Event 广播增量快照，绝不各自持有独立 HID/BLE 句柄；系统通知统一走 Rust 单通道 `tauri-plugin-notification`；跨平台开机自启经 `autostart.rs`（macOS `LaunchAgent` / Windows `HKCU\...\Run` / Linux XDG `.desktop`）由 `spawn_blocking` 原子同步并支持失败回滚。
+- **WebGL2 液态玻璃光学引擎与移动端底栏物理（MIT 上游移植）**：前端液态玻璃渲染核 `apps/studio/src/lib/liquid-glass/{optical-constants,droplet-lifecycle,shaders,renderer,geometry,dom-capture,scissor,engine,types,index}.ts` 与移动端悬浮底栏物理驱动 `apps/studio/src/lib/mobile/{tab-bar-motion,dock-motion-driver}.ts` 均基于 **MIT 协议**移植适配自 [`bilalgursen/liquid-glass`](https://github.com/bilalgursen/liquid-glass)（commit `64e81488d06060c6e5d3a4625a25d8fcf31afc0b`，授权全文见 `apps/studio/src/lib/liquid-glass/LICENSE-UPSTREAM-MIT.txt`）；配合拆解后的 `apps/studio/src/lib/ui-engines/{liquid-segment-controller.svelte,segment-dom-mount,segment-physics-stepper,segment-pointer-session,segment-selection-sync,thumb-dom-sync}.ts` 实现中心 1:1 清晰高原、边缘薄倒角微折射、最高 `3×` DPR 清晰字形、`computeHandoffEnvelope()` 落位零跳变衔接与静息 0% GPU 开销（历史兼容入口 `liquid-glass-gl.ts` 与 `dom-extractors.ts` 及对应 3 条遗留文件行数棘轮均已移除）。
 
 ### 5.2 各平台传输与系统集成要点
 

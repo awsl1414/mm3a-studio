@@ -20,7 +20,11 @@
 | **硬件调试**   | `debug`        | **显式开发者诊断入口**（侧栏底部次级分组；全应用唯一允许展示芯片型号、I2C 地址、寄存器与原始协议日志的页面）                                                | 仅桌面端                     |
 
 - **桌面侧栏与顶栏骨架**：侧栏宽 `224px (w-56)`，采用单行分组导航（取消重复第 2 行副标题），底部提供单行紧凑硬件链路微条；顶栏恒定 `52px` 仅展示页面标题与右侧单一规范连接胶囊（`ConnectionPill`，点击展开连接详情 Popover 含重试/固件入口/Linux USB 授权）。
-- **移动 4-Tab 统一心智**：Android 悬浮液态药丸与 iOS 原生 `UITabBar` 共享唯一词条源（`common.mobileTabs`）：**`主控` / `调音` / `设备` / `设置`**（英文：`Console` / `EQ` / `Device` / `Settings`）。
+- **移动 4-Tab 统一心智与悬浮液态底栏**：Android 悬浮液态胶囊与 iOS 原生 `UITabBar` 共享唯一词条源（`common.mobileTabs`）：**`主控` / `调音` / `设备` / `设置`**（英文：`Console` / `EQ` / `Device` / `Settings`）。WebView 悬浮底栏（`MobileBottomDock.svelte` + `apps/studio/src/lib/mobile/{tab-bar-motion,dock-motion-driver}.ts`）采用纯净通透无彩色光晕胶囊造型，遵循四项硬约束：
+  1. **系统手势条安全避让**：底部保持清晰呼吸间距（`max(14px, safe-area-inset-bottom + 6px)`；Android 额外保证 `calc(max(safe-area-inset-bottom, 12px) + 10px)` 即 `>= 22px` 离底余量），绝不遮挡或压住系统底部手势横线；
+  2. **透镜内界约束**：启用 `lensMode="tab"` 与 `MOBILE_DOCK_LENS_CAPS`（`clampToTrackBounds: true`、`maxLiftScaleX: 1.09`、`maxLiftScaleY: 1.15`、`restSync: true`），透镜浮升严格收敛于底栏内界；
+  3. **跟手拖拽、速度拉伸与越界回弹**：水平滑动期间实时驱动速度拉伸（横向轻度拉长、纵向微收束）与边缘橡胶过拉回弹，并在 `pointercancel` / `lostpointercapture` / `blur` / OTA 锁定态下可靠归零复位；
+  4. **静止与滑动视觉合一**：透镜滑移或拖拽预览期间自动将外部底层标签退回中性色（消除新旧两枚 Tab 同时亮色重影），并通过 `computeHandoffEnvelope()` 实现落位零跳变无缝衔接与静息 0% GPU 开销。
 
 ### 1.2 顶栏（Header）克制红线
 

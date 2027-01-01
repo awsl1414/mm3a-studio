@@ -179,7 +179,7 @@ brew upgrade --cask mm3a-studio && brew upgrade mm3a-cli
 
 <br />
 
-核心引擎基于 **Rust Edition 2024**（工作区启用 `unsafe_code = "deny"` 与零 `unwrap()`/`panic!`，仅原生 FFI 隔离 crate `mm3a-macos-glass`、`mm3a-ios-tabbar`、`mm3a-os-audio` 允许最小范围 `unsafe` 并附 `// SAFETY:` 不变量说明），前端采用 **Tauri 2 + Svelte 5**，自定义固件工具链针对 **BT8961B（RV32IMC）+ 双 ACM8625S** 实现离线补丁构建与 Unicorn 指令级防变砖仿真门禁；仓库绝不包含任何官方专有二进制镜像（`*.fot` / `*.bin` / `*.elf`）。
+核心引擎基于 **Rust Edition 2024**（工作区启用 `unsafe_code = "deny"` 与零 `unwrap()`/`panic!`，仅原生 FFI 隔离 crate `mm3a-macos-glass`、`mm3a-ios-tabbar`、`mm3a-os-audio` 允许最小范围 `unsafe` 并附 `// SAFETY:` 不变量说明），前端采用 **Tauri 2 + Svelte 5**（其中 WebGL2 液态玻璃光学着色器与移动端底栏物理基于 MIT 协议移植适配自 [`bilalgursen/liquid-glass`](https://github.com/bilalgursen/liquid-glass)，保留原始授权于 `apps/studio/src/lib/liquid-glass/LICENSE-UPSTREAM-MIT.txt`），自定义固件工具链针对 **BT8961B（RV32IMC）+ 双 ACM8625S** 实现离线补丁构建与 Unicorn 指令级防变砖仿真门禁；仓库绝不包含任何官方专有二进制镜像（`*.fot` / `*.bin` / `*.elf`）。
 
 ```mermaid
 flowchart LR
@@ -287,5 +287,5 @@ node scripts/verify.mjs --only firmware   # 固件工具 + Profile + Unicorn + �
 | [CHANGELOG.md](./CHANGELOG.md)                                                 | 版本发布历史与完整变更记录                                        |
 
 <div align="center">
-  <sub>Licensed under the <strong>MIT License</strong> · 独立开源社区项目，与水月雨（MOONDROP）官方无隶属或背书关系，所有产品名与商标归各自权利人所有。</sub>
+  <sub>Licensed under the <strong>MIT License</strong> · 液态玻璃光学引擎与底栏动效致谢 <a href="https://github.com/bilalgursen/liquid-glass">bilalgursen/liquid-glass</a>（MIT） · 独立开源社区项目，与水月雨（MOONDROP）官方无隶属或背书关系，所有产品名与商标归各自权利人所有。</sub>
 </div>

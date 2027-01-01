@@ -366,8 +366,8 @@ export const PLATFORM_TABS: readonly PlatformShowcaseTab[] = [
     label: { zh: 'Android', en: 'Android' },
     title: { zh: '纯蓝牙无线控制台与无线升级', en: 'Bluetooth Console & Wireless OTA' },
     subtitle: {
-      zh: '全面屏原生体验，随时蓝牙调音、社区试听与升级固件（暂不含 USB 有线控制）。',
-      en: 'Edge-to-edge native app for Bluetooth tuning, Hub presets, AI, and OTA (Bluetooth only).',
+      zh: '全面屏悬浮液态底栏，随时蓝牙调音、社区试听与升级固件（暂不含 USB 有线控制）。',
+      en: 'Floating liquid glass dock for Bluetooth tuning, Hub presets, AI, and OTA (Bluetooth only).',
     },
     specs: [
       { zh: 'ARM64 APK', en: 'ARM64 APK' },
@@ -381,8 +381,8 @@ export const PLATFORM_TABS: readonly PlatformShowcaseTab[] = [
     label: { zh: 'iOS', en: 'iOS' },
     title: { zh: '纯蓝牙直连，原生液态玻璃底栏', en: 'Pure Bluetooth, Native Glass Tabs' },
     subtitle: {
-      zh: '免转接头直连音箱，四页底栏覆盖主控、18 段曲线、灯效与无线升级。',
-      en: 'No dongles needed—four native tabs for control, 18-band PEQ, LED, and wireless OTA.',
+      zh: '免转接头直连音箱，悬浮液态底栏顺滑切换主控、18 段曲线、灯效与无线升级。',
+      en: 'No dongles needed—floating liquid glass tabs for control, 18-band PEQ, LED, and wireless OTA.',
     },
     specs: [
       { zh: 'iOS 17–27', en: 'iOS 17–27' },

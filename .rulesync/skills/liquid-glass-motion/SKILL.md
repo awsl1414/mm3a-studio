@@ -17,16 +17,24 @@ description: mm3a-studio 的 macOS 26/27 官方级双层防直透液态玻璃架
    - 液态玻璃重点承载于左侧导航栏、顶栏、托盘浮窗 `TrayApp`、弹窗 `AppModal`、微提示 `ToastStack`、分段滑块、卡片选择器、开关与玻璃操作按钮；
    - 仅真实 macOS Tauri Overlay 窗口挂载 `data-macos-overlay="1"` 并在侧栏顶部预留交通灯 `data-tauri-drag-region` 安全区，普通浏览器 / Headless Chrome 保持 0 px 跳变。
 
-## 2. WebGL2 液滴折射滑移物理引擎（`LiquidGlassSegment` / `LiquidCardSelector`）
+## 2. WebGL2 液滴折射滑移物理引擎（`LiquidGlassSegment` / `LiquidCardSelector` / `MobileBottomDock`）
 
 1. **严禁在 `value` 变更响应中调用 `snapToRect` 覆盖起点**：
    - `measureRects(snapToActiveIfIdle = false)` 仅在首次挂载、`reducedMotion` 或 `ResizeObserver` 尺寸改变且静止时同步坐标；
    - `$effect` 响应 `value` 切换时先刷新几何，再由 `animateToIndex()` / `flyToIndex()` 从当前坐标与速度平滑起跳，保证连续滑移且随时可打断。
-2. **全局单例 WebGL2 渲染核与连续落地**：
-   - 光学折射由 `apps/studio/src/lib/liquid-glass/`（`engine.ts`/`renderer.ts`/`shaders.ts`/`geometry.ts`/`scissor.ts`/`dom-capture.ts`/`dom-extractors.ts`，兼容入口 `liquid-glass-gl.ts`）经 `sharedLiquidGlassRenderer` 与 `LiquidGlassDropletCanvas.svelte` 直出，不再使用旧式 SVG `<feDisplacementMap>` 折射滤镜；
-   - 弹簧常量归口 `apps/studio/src/lib/spring-physics.ts`：`LIQUID_POSITION_SPRING`（`stiffness: 250, damping: 21`）、`FROSTED_POSITION_SPRING`（临界阻尼无过冲）；`off` 模式走平滑 CSS 位移；
-   - GPU 着色器落地收尾须经平滑光学包络（`settleEnv`）连续归零折射位移、穹顶曲率、色散与投影，严禁阈值硬切断崖；
-   - 非 WebGL2 `css-fallback` 态须严格限定于显式降级类名下，严禁在 GPU 淡出窗口泄露为中间态；关闭材质（`off`）仅禁用光学特效，绝不阉割交互动效物理。
+2. **MIT 移植 WebGL2 光学渲染核与 SSOT 模块地图**：
+   - 光学折射与弹簧模型基于 MIT 协议移植适配自 `bilalgursen/liquid-glass`（commit `64e81488d06060c6e5d3a4625a25d8fcf31afc0b`，原始授权见 `apps/studio/src/lib/liquid-glass/LICENSE-UPSTREAM-MIT.txt`）；
+   - 单一真相源模块地图：`apps/studio/src/lib/liquid-glass/{optical-constants,droplet-lifecycle,shaders,renderer,geometry,dom-capture,scissor,engine,types,index}.ts`（经 `sharedLiquidGlassRenderer` 与 `LiquidGlassDropletCanvas.svelte` 直出，不再使用旧式 SVG `<feDisplacementMap>` 折射滤镜）；
+   - 已彻底删除历史过渡入口 `apps/studio/src/lib/liquid-glass-gl.ts` 与 `apps/studio/src/lib/liquid-glass/dom-extractors.ts`，并同步将分段控制器拆分为 `apps/studio/src/lib/ui-engines/{liquid-segment-controller.svelte,segment-dom-mount,segment-physics-stepper,segment-pointer-session,segment-selection-sync,thumb-dom-sync}.ts`；**已移除全部 3 条遗留 UI 架构文件行数棘轮**（`liquid-segment-controller.svelte.ts`、`spring-physics.ts`、`LiquidGlassDropletCanvas.svelte`）；
+   - 光学特性：中心高原区保持 **1:1 清澈清晰（零色散、零速度拖影）**，物理折射、微妙边缘色散与窄镜面高光严格收敛于**外周薄倒角带**；纹理采样上限放宽至 **`3×` DPR**（`MAX_DEVICE_PIXEL_RATIO = 3`），保障 macOS Retina 与高分移动端字形锐利。
+3. **落位零跳变衔接（`computeHandoffEnvelope`）与弹簧归口**：
+   - 弹簧与解析阻尼积分归口 `apps/studio/src/lib/spring-physics.ts`（含 `AnalyticalSpring`、`LIQUID_POSITION_SPRING` `stiffness: 250, damping: 21`、`FROSTED_POSITION_SPRING` 临界阻尼无过冲等）；上游角频率/阻尼比参数 `UPSTREAM_SPRINGS` 与三档缩放 `GLASS_INTENSITY_SCALES` 归口 `optical-constants.ts`；
+   - `computeHandoffEnvelope()`（`HANDOFF_CROSSFADE_END = 0.14`、`HANDOFF_SETTLE_EPSILON = 0.008`）按连续光学包络同步推进 `pressClear` / `frost`（`1 - pressClear`）/ `gpuAlpha` / `thumbOpacity`，杜绝双胶囊重影、阈值硬切断崖与落位亚像素跳变，静息后归零退场实现 **0% 空闲 GPU 开销**；
+   - 非 WebGL2 `css-fallback` 态严格限定于显式降级类名下，关闭材质（`off`）仅禁用光学特效，绝不阉割交互动效物理。
+4. **移动端悬浮液态底栏（`lensMode="tab"`）**：
+   - 物理核心与 DOM 驱动归口于 `apps/studio/src/lib/mobile/{tab-bar-motion,dock-motion-driver}.ts`（移植自上游 `glass-tab-bar-motion.ts`，复用 `stepAnalyticalSpring`）；
+   - `MOBILE_DOCK_LENS_CAPS` 启用 `lensMode: 'tab'`、`clampToTrackBounds: true`、`maxLiftScaleX: 1.09`、`maxLiftScaleY: 1.15`、`restSync: true`：静止与滑动视觉 1:1 合一，拖拽支持速度拉伸与轨道越界橡胶回弹，且严格约束在底栏内界不遮挡系统手势指示条；
+   - `shouldPreferCssDropletEngine()` 在 Android WebView 中保留普通分段走 CSS，同时对常驻悬浮底栏（`dock` / `tab` 模式，静息 0% GPU）放行原生高 DPI WebGL2 `tabLens`。
 
 ## 3. 全应用动效规范
 
