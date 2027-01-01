@@ -1,6 +1,6 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { capabilitiesForTrack } from '../../lib/constants';
+import { capabilitiesForTrack, V2_FLAG_USB_KEEPALIVE } from '../../lib/constants';
 import { enUS, zhCN } from '../../lib/i18n';
 import { deviceStore, eqWorkbenchStore, i18nStore } from '../../lib/stores';
 import type { FirmwareTrack, PeqBand, StudioSnapshotDto } from '../../lib/types';
@@ -292,5 +292,42 @@ describe('W128A: UX 文案防误导、LDAC 低延迟双开提示与 PEQ 实时�
     const notice = host.querySelector('[data-testid="bt-ldac-low-latency-notice"]');
     expect(notice).not.toBeNull();
     expect(notice?.querySelector('span')?.className).toContain('break-words');
+  });
+
+  it('6. LightSleepView 在 USB 模式保持蓝牙连接开启时显示双同名输出设备提醒，关闭即隐藏（桌面与移动端通用）', () => {
+    const base = makeSnapshot('V2Full');
+    deviceStore.snapshot = makeSnapshot('V2Full', {
+      bootConfig: {
+        ...base.bootConfig,
+        v2_flags: base.bootConfig.v2_flags & ~V2_FLAG_USB_KEEPALIVE,
+      },
+    });
+    instance = mount(LightSleepView, { target: host });
+    flushSync();
+
+    expect(host.querySelector('[data-testid="usb-keepalive-dual-device-notice"]')).toBeNull();
+    const infoTipBtn = host.querySelector(
+      `[aria-label="${zhCN.lightSleep.sleepAndLabs.usbKeepBleTitle}"]`,
+    );
+    expect(infoTipBtn).not.toBeNull();
+
+    deviceStore.snapshot = makeSnapshot('V2Full', {
+      bootConfig: {
+        ...base.bootConfig,
+        v2_flags: base.bootConfig.v2_flags | V2_FLAG_USB_KEEPALIVE,
+      },
+    });
+    flushSync();
+
+    const notice = host.querySelector('[data-testid="usb-keepalive-dual-device-notice"]');
+    expect(notice).not.toBeNull();
+    expect(notice?.textContent).toContain('注意区分设备');
+    expect(notice?.textContent).toContain('USB 有线');
+    expect(notice?.querySelector('span')?.className).toContain('break-words');
+
+    i18nStore.setLocale('en-US');
+    flushSync();
+    expect(notice?.textContent).toContain('Watch for duplicate outputs');
+    expect(notice?.textContent).toContain('MOONDROP MM3A');
   });
 });

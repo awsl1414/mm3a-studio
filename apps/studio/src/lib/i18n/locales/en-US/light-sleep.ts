@@ -49,6 +49,8 @@ export const lightSleep = {
     usbKeepBleTitle: 'Keep Bluetooth Ready on USB',
     usbKeepBleDesc:
       'Keeps Bluetooth control active during USB playback for mobile or wireless control',
+    usbKeepBleDualDeviceNotice:
+      'Watch for duplicate outputs: With this enabled, your OS audio output list shows two "MOONDROP MM3A" devices (USB and Bluetooth). While in USB mode, make sure to select the USB output—the Bluetooth entry will stay silent.',
     usbKeepBleAriaLabel: 'Keep Bluetooth ready on USB toggle',
     btGameTitle: 'Low-Latency Mode (60–80ms)',
     btGameDesc: 'Reduce wireless audio delay (~60ms SBC / ~80ms AAC)',

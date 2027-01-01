@@ -488,6 +488,7 @@ async function handleOffTimerToggle(checked: boolean): Promise<void> {
         <SettingRow
           title={m.lightSleep.sleepAndLabs.usbKeepBleTitle}
           description={m.lightSleep.sleepAndLabs.usbKeepBleDesc}
+          infoTip={m.lightSleep.sleepAndLabs.usbKeepBleDualDeviceNotice}
         >
           {#snippet icon()}
             <Bluetooth class="h-4 w-4 text-accent-cyan" />
@@ -508,6 +509,13 @@ async function handleOffTimerToggle(checked: boolean): Promise<void> {
             />
           {/snippet}
         </SettingRow>
+
+        {#if lightState.usbKeepaliveEnabled}
+          <div data-testid="usb-keepalive-dual-device-notice" role="status" class="flex items-start gap-2 rounded-[var(--studio-radius-inner)] border border-accent-amber/35 bg-accent-amber/8 px-3 py-2 text-[11px] leading-relaxed text-studio-muted">
+            <Info class="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-amber" />
+            <span class="min-w-0 break-words">{m.lightSleep.sleepAndLabs.usbKeepBleDualDeviceNotice}</span>
+          </div>
+        {/if}
       </SectionCard>
     </div>
 

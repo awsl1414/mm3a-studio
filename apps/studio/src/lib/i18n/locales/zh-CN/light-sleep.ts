@@ -45,6 +45,8 @@ export const lightSleep = {
     followLastShutdown: '上次',
     usbKeepBleTitle: 'USB 模式保持蓝牙连接',
     usbKeepBleDesc: '有线 USB 输入时保持蓝牙待机，方便手机与无线控制随时接入',
+    usbKeepBleDualDeviceNotice:
+      '注意区分设备：开启后系统声音输出列表会同时出现「USB 有线」与「蓝牙」两个同名 MM3A 设备；当前在 USB 模式下请务必选中 USB 输出（选到蓝牙通道不会出声）。',
     usbKeepBleAriaLabel: 'USB 模式保持蓝牙连接开关',
     btGameTitle: '游戏低延迟（60–80ms）',
     btGameDesc: '降低音画延迟（SBC ~60ms / AAC ~80ms）',
