@@ -66,6 +66,7 @@ tokio = { workspace = true, features = ["test-util"] }
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 keyring.workspace = true
 mm3a-daemon = { workspace = true, default-features = false, features = ["native-hid", "native-ble"] }
+mm3a-os-audio = { path = "vendor/mm3a-os-audio" }
 mm3a-transport = { workspace = true, features = ["native-hid", "native-ble"] }
 tauri = { version = "2.13.1", features = ["macos-private-api", "tray-icon"] }
 tauri-plugin-dialog = "2.9.0"

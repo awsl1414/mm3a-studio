@@ -1,9 +1,13 @@
 //! 主音量、原子步进、静音翻转、左右声道平衡与单声道下混控制。
 
 use std::sync::Arc;
+#[cfg(desktop)]
+use std::sync::{Mutex, OnceLock};
 
 use mm3a_core::Mm3aController;
 use mm3a_core::session::record_user_control_op;
+#[cfg(desktop)]
+use mm3a_protocol::InputSource;
 use mm3a_protocol::constants::MASTER_VOL_MAX;
 use mm3a_protocol::{FirmwareTrack, MuteAction, PersistenceMode, VolumeCommand};
 use serde_json::json;
@@ -18,7 +22,111 @@ use crate::snapshot::{
 };
 use crate::switch_policy::SwitchPersistenceMode;
 
+#[cfg(desktop)]
+#[derive(Default)]
+struct CoalescedOsAudioSync {
+    pending: Option<mm3a_os_audio::OsAudioSyncTarget>,
+    in_flight: bool,
+}
+
+#[cfg(desktop)]
+fn os_audio_sync_queue() -> &'static Mutex<CoalescedOsAudioSync> {
+    static QUEUE: OnceLock<Mutex<CoalescedOsAudioSync>> = OnceLock::new();
+    QUEUE.get_or_init(|| Mutex::new(CoalescedOsAudioSync::default()))
+}
+
+#[cfg(desktop)]
+fn merge_sync_target(
+    prev: Option<mm3a_os_audio::OsAudioSyncTarget>,
+    next: mm3a_os_audio::OsAudioSyncTarget,
+) -> mm3a_os_audio::OsAudioSyncTarget {
+    match prev {
+        Some(existing) => mm3a_os_audio::OsAudioSyncTarget {
+            volume_step: next.volume_step.or(existing.volume_step),
+            muted: next.muted.or(existing.muted),
+        },
+        None => next,
+    }
+}
+
+#[cfg(desktop)]
+fn transport_mode_has_usb(transport_mode: &str) -> bool {
+    matches!(transport_mode, "usb_hid" | "usb_hid+ble_gaia")
+}
+
+/// 严格守卫 Studio → 操作系统 USB 音频端点同步条件：
+/// 仅在桌面端真实硬件后端（非预览、非 `dev-debug` 内存 Mock）、固件支持 UAC1 主音量
+/// （`v2-lite`/`v2-full`/`v2-debug`，排除原厂 `1.2.5`）、当前存在 USB 链路且输入源为 `USB` 时允许同步。
+#[cfg(desktop)]
+pub(crate) fn should_sync_os_usb_audio(
+    is_real_hardware_backend: bool,
+    is_dev_mock_active: bool,
+    snap: &StudioSnapshotDto,
+) -> bool {
+    is_real_hardware_backend
+        && !is_dev_mock_active
+        && snap.connected
+        && snap.capabilities.supports_uac_master_vol
+        && transport_mode_has_usb(&snap.transport_mode)
+        && snap.input_source == InputSource::Usb
+}
+
 impl StudioState {
+    #[cfg(desktop)]
+    fn enqueue_os_usb_audio_sync(
+        &self,
+        snap: &StudioSnapshotDto,
+        sync_volume: bool,
+        sync_mute: bool,
+    ) {
+        // 单元测试（含 InMemoryMockTransport 与测试 UDS 守护进程）绝不触碰开发者宿主机音量。
+        if cfg!(test) {
+            return;
+        }
+        if !should_sync_os_usb_audio(true, self.has_dev_mock_controller(), snap) {
+            return;
+        }
+        let target = mm3a_os_audio::OsAudioSyncTarget {
+            volume_step: sync_volume.then_some(snap.master_volume),
+            muted: sync_mute.then_some(snap.muted),
+        };
+        if target.volume_step.is_none() && target.muted.is_none() {
+            return;
+        }
+
+        let should_spawn = {
+            let Ok(mut state) = os_audio_sync_queue().lock() else {
+                return;
+            };
+            state.pending = Some(merge_sync_target(state.pending, target));
+            if state.in_flight {
+                false
+            } else {
+                state.in_flight = true;
+                true
+            }
+        };
+
+        if should_spawn {
+            tokio::task::spawn_blocking(drain_os_usb_audio_sync_queue);
+        }
+    }
+
+    #[cfg_attr(not(desktop), allow(clippy::unused_self))]
+    fn finish_real_hardware_volume_write(
+        &self,
+        res: Result<StudioSnapshotDto, CommandError>,
+        sync_volume: bool,
+        sync_mute: bool,
+    ) -> Result<StudioSnapshotDto, CommandError> {
+        #[cfg(desktop)]
+        if let Ok(ref snap) = res {
+            self.enqueue_os_usb_audio_sync(snap, sync_volume, sync_mute);
+        }
+        #[cfg(not(desktop))]
+        let _ = (sync_volume, sync_mute);
+        res
+    }
     fn apply_volume_pair(
         &self,
         mark_connected: bool,
@@ -186,30 +294,37 @@ impl StudioState {
                     daemon.set_master_volume(volume, mute_override, None).await
                 };
                 match res {
-                    Ok((_, val)) if persist => self.apply_daemon_volume_rpc_result(&val),
+                    Ok((_, val)) if persist => {
+                        let applied = self.apply_daemon_volume_rpc_result(&val);
+                        self.finish_real_hardware_volume_write(applied, true, true)
+                    }
                     Ok(_) => {
                         self.set_daemon_reachable(true);
-                        self.mark_connected_and_mutate(true, |snap| {
+                        let applied = self.mark_connected_and_mutate(true, |snap| {
                             snap.master_volume = volume;
                             snap.volume_db = volume_step_to_db(volume);
                             if volume > 0 {
                                 snap.muted = false;
                             }
-                        })
+                        });
+                        self.finish_real_hardware_volume_write(applied, true, true)
                     }
                     Err(err) => {
                         if let Some(ctrl) = self.fallback_on_daemon_error(&err).await {
-                            return self
+                            let applied = self
                                 .apply_volume_on_controller(ctrl, volume, mute_override, persist)
                                 .await;
+                            return self.finish_real_hardware_volume_write(applied, true, true);
                         }
                         Err(err.into())
                     }
                 }
             }
             ActiveBackend::Controller(ctrl) => {
-                self.apply_volume_on_controller(ctrl, volume, mute_override, persist)
-                    .await
+                let applied = self
+                    .apply_volume_on_controller(ctrl, volume, mute_override, persist)
+                    .await;
+                self.finish_real_hardware_volume_write(applied, true, true)
             }
             ActiveBackend::Preview | ActiveBackend::None => {
                 self.set_master_volume_preview(volume, persist)
@@ -224,18 +339,23 @@ impl StudioState {
         match self.resolve_active_backend().await {
             #[cfg(desktop)]
             ActiveBackend::Daemon(daemon) => match daemon.apply_volume_command(cmd, None).await {
-                Ok((_, res)) => self.apply_daemon_volume_rpc_result(&res),
+                Ok((_, res)) => {
+                    let applied = self.apply_daemon_volume_rpc_result(&res);
+                    self.finish_real_hardware_volume_write(applied, false, true)
+                }
                 Err(err) => {
                     if let Some(ctrl) = self.fallback_on_daemon_error(&err).await {
                         let (level, applied_muted) = ctrl.apply_volume_command(cmd).await?;
-                        return self.apply_volume_pair(false, level, applied_muted);
+                        let applied = self.apply_volume_pair(false, level, applied_muted);
+                        return self.finish_real_hardware_volume_write(applied, false, true);
                     }
                     Err(err.into())
                 }
             },
             ActiveBackend::Controller(ctrl) => {
                 let (level, applied_muted) = ctrl.apply_volume_command(cmd).await?;
-                self.apply_volume_pair(false, level, applied_muted)
+                let applied = self.apply_volume_pair(false, level, applied_muted);
+                self.finish_real_hardware_volume_write(applied, false, true)
             }
             ActiveBackend::Preview | ActiveBackend::None => self.set_mute(muted),
         }
@@ -267,12 +387,16 @@ impl StudioState {
             ActiveBackend::Daemon(daemon) => {
                 let cmd = VolumeCommand::relative_step(delta, unmute_on_up);
                 match daemon.apply_volume_command(cmd, None).await {
-                    Ok((_, res)) => self.apply_daemon_volume_rpc_result(&res),
+                    Ok((_, res)) => {
+                        let applied = self.apply_daemon_volume_rpc_result(&res);
+                        self.finish_real_hardware_volume_write(applied, true, true)
+                    }
                     Err(err) => {
                         if let Some(ctrl) = self.fallback_on_daemon_error(&err).await {
                             let (level, muted) =
                                 ctrl.step_master_volume(delta, unmute_on_up).await?;
-                            return self.apply_volume_pair(false, level, muted);
+                            let applied = self.apply_volume_pair(false, level, muted);
+                            return self.finish_real_hardware_volume_write(applied, true, true);
                         }
                         Err(err.into())
                     }
@@ -280,7 +404,8 @@ impl StudioState {
             }
             ActiveBackend::Controller(ctrl) => {
                 let (level, muted) = ctrl.step_master_volume(delta, unmute_on_up).await?;
-                self.apply_volume_pair(false, level, muted)
+                let applied = self.apply_volume_pair(false, level, muted);
+                self.finish_real_hardware_volume_write(applied, true, true)
             }
             ActiveBackend::Preview | ActiveBackend::None => self.mutate_connected(|snap| {
                 if snap.capabilities.has_stock_pre_gain_flash_wear_bug {
@@ -323,11 +448,15 @@ impl StudioState {
                     .apply_volume_command(VolumeCommand::MuteOnly(MuteAction::Toggle), None)
                     .await
                 {
-                    Ok((_, res)) => self.apply_daemon_volume_rpc_result(&res),
+                    Ok((_, res)) => {
+                        let applied = self.apply_daemon_volume_rpc_result(&res);
+                        self.finish_real_hardware_volume_write(applied, false, true)
+                    }
                     Err(err) => {
                         if let Some(ctrl) = self.fallback_on_daemon_error(&err).await {
                             let (level, muted) = ctrl.toggle_mute().await?;
-                            return self.apply_volume_pair(false, level, muted);
+                            let applied = self.apply_volume_pair(false, level, muted);
+                            return self.finish_real_hardware_volume_write(applied, false, true);
                         }
                         Err(err.into())
                     }
@@ -335,7 +464,8 @@ impl StudioState {
             }
             ActiveBackend::Controller(ctrl) => {
                 let (level, muted) = ctrl.toggle_mute().await?;
-                self.apply_volume_pair(false, level, muted)
+                let applied = self.apply_volume_pair(false, level, muted);
+                self.finish_real_hardware_volume_write(applied, false, true)
             }
             ActiveBackend::Preview | ActiveBackend::None => {
                 let next_muted = {
@@ -431,5 +561,124 @@ impl StudioState {
             }
             ActiveBackend::Preview | ActiveBackend::None => self.set_mono_downmix(enabled),
         }
+    }
+}
+
+#[cfg(desktop)]
+fn drain_os_usb_audio_sync_queue() {
+    loop {
+        let next_target = {
+            let Ok(mut state) = os_audio_sync_queue().lock() else {
+                return;
+            };
+            let Some(target) = state.pending.take() else {
+                state.in_flight = false;
+                return;
+            };
+            target
+        };
+
+        match mm3a_os_audio::sync_mm3a_usb_audio(next_target) {
+            Ok(outcome) => {
+                tracing::debug!(
+                    ?next_target,
+                    ?outcome,
+                    "完成 Studio -> 操作系统 USB 音频端点同步"
+                );
+            }
+            Err(err) => {
+                tracing::debug!(
+                    ?next_target,
+                    error = %err,
+                    "Studio -> 操作系统 USB 音频端点同步已忽略（best-effort）"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(all(desktop, test))]
+mod os_audio_sync_tests {
+    use mm3a_protocol::{FirmwareTrack, InputSource};
+
+    use super::{merge_sync_target, should_sync_os_usb_audio};
+    use crate::snapshot::{PlatformCapabilities, StudioSnapshotDto};
+
+    fn make_usb_snapshot(
+        track: FirmwareTrack,
+        transport_mode: &str,
+        input: InputSource,
+    ) -> StudioSnapshotDto {
+        let mut snap = StudioSnapshotDto::for_track(track, PlatformCapabilities::current());
+        snap.connected = true;
+        transport_mode.clone_into(&mut snap.transport_mode);
+        snap.input_source = input;
+        snap
+    }
+
+    #[test]
+    fn eligibility_guard_allows_only_real_v2_usb_active_source() {
+        for track in [
+            FirmwareTrack::V2Lite,
+            FirmwareTrack::V2Full,
+            FirmwareTrack::V2Debug,
+        ] {
+            let usb_only = make_usb_snapshot(track, "usb_hid", InputSource::Usb);
+            let dual_link = make_usb_snapshot(track, "usb_hid+ble_gaia", InputSource::Usb);
+            assert!(should_sync_os_usb_audio(true, false, &usb_only));
+            assert!(should_sync_os_usb_audio(true, false, &dual_link));
+        }
+
+        // Stock 1.2.5 无 UAC1 FU2，禁止同步
+        let stock = make_usb_snapshot(FirmwareTrack::Stock125, "usb_hid", InputSource::Usb);
+        assert!(!should_sync_os_usb_audio(true, false, &stock));
+
+        // 预览 / 无后端 / dev-debug Mock 禁止同步
+        let valid = make_usb_snapshot(FirmwareTrack::V2Full, "usb_hid", InputSource::Usb);
+        assert!(!should_sync_os_usb_audio(false, false, &valid));
+        assert!(!should_sync_os_usb_audio(true, true, &valid));
+
+        // 非 USB 链路或断连禁止同步
+        for bad_mode in ["ble_gaia", "disconnected", "powered_off", "preview_usb_hid"] {
+            let snap = make_usb_snapshot(FirmwareTrack::V2Full, bad_mode, InputSource::Usb);
+            assert!(!should_sync_os_usb_audio(true, false, &snap));
+        }
+        let mut disconnected = valid.clone();
+        disconnected.connected = false;
+        assert!(!should_sync_os_usb_audio(true, false, &disconnected));
+
+        // 非 USB 输入源绝不触碰系统音频
+        for non_usb_input in [
+            InputSource::Bluetooth,
+            InputSource::Optical,
+            InputSource::Coax,
+            InputSource::Aux,
+        ] {
+            let snap = make_usb_snapshot(FirmwareTrack::V2Full, "usb_hid", non_usb_input);
+            assert!(!should_sync_os_usb_audio(true, false, &snap));
+        }
+    }
+
+    #[test]
+    fn coalescing_merge_preserves_independent_volume_and_mute_updates() {
+        let vol = mm3a_os_audio::OsAudioSyncTarget {
+            volume_step: Some(10),
+            muted: None,
+        };
+        let mute = mm3a_os_audio::OsAudioSyncTarget {
+            volume_step: None,
+            muted: Some(true),
+        };
+        let merged = merge_sync_target(Some(vol), mute);
+        assert_eq!(merged.volume_step, Some(10));
+        assert_eq!(merged.muted, Some(true));
+
+        let newer_vol = mm3a_os_audio::OsAudioSyncTarget {
+            volume_step: Some(12),
+            muted: Some(false),
+        };
+        let merged2 = merge_sync_target(Some(merged), newer_vol);
+        assert_eq!(merged2.volume_step, Some(12));
+        assert_eq!(merged2.muted, Some(false));
     }
 }

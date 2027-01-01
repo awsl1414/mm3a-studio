@@ -2585,6 +2585,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "mm3a-os-audio"
+version = "1.0.0"
+dependencies = [
+ "windows",
+]
+
+[[package]]
 name = "mm3a-protocol"
 version = "1.0.0-rc.3"
 dependencies = [
@@ -2618,6 +2625,7 @@ dependencies = [
  "mm3a-fot",
  "mm3a-ios-tabbar",
  "mm3a-macos-glass",
+ "mm3a-os-audio",
  "mm3a-protocol",
  "mm3a-storage",
  "mm3a-transport",
