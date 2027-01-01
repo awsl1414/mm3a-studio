@@ -578,9 +578,9 @@ async fn controller_ble_ota_failure_transitions_snapshot_to_failed_and_unlocks_e
     let fot_path = tmp_dir.join("synthetic-valid.fot");
     std::fs::write(&fot_path, build_synthetic_stock_fot_for_tests()).unwrap();
 
-    // 纯 BLE 在线但处于非蓝牙输入模式（默认 Usb）→ 触发 NotInBluetoothMode，验证 reason 与 failed 终态
+    // 纯 BLE 在线但处于非蓝牙输入模式（V2Full 默认 Usb，真实支持 F31/F23 读源）→ 触发 NotInBluetoothMode，验证 reason 与 failed 终态
     let mock = Arc::new(mm3a_transport::InMemoryMockTransport::new(
-        FirmwareTrack::Stock125,
+        FirmwareTrack::V2Full,
     ));
     let ctrl = Arc::new(mm3a_core::Mm3aController::with_timing(
         None,
@@ -728,5 +728,224 @@ async fn ota_preflight_blocks_non_bluetooth_input_source_over_ble() {
         .expect("ble_link check must exist");
     assert!(ble_check_bt.passed);
 
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn controller_toctou_blocks_ota_after_preflight_when_source_or_link_changes() {
+    use crate::dto::{OtaTargetProfile, StartBleOtaRequest};
+
+    let tmp_dir = unique_temp_dir("w111-ctrl-toctou");
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let fot_path = tmp_dir.join("synthetic-valid.fot");
+    std::fs::write(&fot_path, build_synthetic_stock_fot_for_tests()).unwrap();
+
+    // 先在纯蓝牙 + Bluetooth 输入源跑通预检
+    let mock = Arc::new(mm3a_transport::InMemoryMockTransport::new(
+        FirmwareTrack::V2Full,
+    ));
+    mock.set_input_source_for_test(InputSource::Bluetooth);
+    let ctrl = Arc::new(mm3a_core::Mm3aController::with_timing(
+        None,
+        Some(mock.clone()),
+        mm3a_core::ControllerTiming::fast_for_tests(),
+    ));
+    let state = StudioState::production(
+        Arc::new(mm3a_core::InMemoryPreferenceStore::default()),
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        Some(ctrl.clone()),
+        None,
+        tmp_dir.join("out"),
+    );
+
+    let ok_preflight = state
+        .run_ota_preflight(&fot_path.display().to_string())
+        .await
+        .unwrap();
+    assert!(ok_preflight.ready, "纯蓝牙预检应先通过");
+
+    // 紧接着直接切换硬件输入源为 Usb / Aux / Optical / Coax，不刷新 StudioState 缓存快照直接调用 start_ble_ff15_ota
+    for source in [
+        InputSource::Usb,
+        InputSource::Aux,
+        InputSource::Optical,
+        InputSource::Coax,
+    ] {
+        mock.set_input_source_for_test(source);
+        let err = state
+            .start_ble_ff15_ota(&StartBleOtaRequest {
+                fot_path: fot_path.display().to_string(),
+                target_profile: OtaTargetProfile::V2Full,
+                safety_checklist: vec![true; 5],
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::OtaPreflightFailed, "source={source:?}");
+        assert_eq!(
+            error_reason(&err),
+            Some("not_in_bluetooth_mode"),
+            "source={source:?}"
+        );
+        assert_eq!(state.ota_status().phase, "failed");
+    }
+
+    // 保持输入源为 Bluetooth，但插入 USB-C HID -> 必须以 usb_still_connected 拦截
+    mock.set_input_source_for_test(InputSource::Bluetooth);
+    let usb_ctrl = Arc::new(mm3a_core::Mm3aController::with_timing(
+        Some(mock.clone()),
+        Some(mock),
+        mm3a_core::ControllerTiming::fast_for_tests(),
+    ));
+    let usb_state = StudioState::production(
+        Arc::new(mm3a_core::InMemoryPreferenceStore::default()),
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        Some(usb_ctrl),
+        None,
+        tmp_dir.join("out-usb"),
+    );
+    let usb_err = usb_state
+        .start_ble_ff15_ota(&StartBleOtaRequest {
+            fot_path: fot_path.display().to_string(),
+            target_profile: OtaTargetProfile::V2Full,
+            safety_checklist: vec![true; 5],
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(usb_err.code, ErrorCode::OtaPreflightFailed);
+    assert_eq!(error_reason(&usb_err), Some("usb_still_connected"));
+    assert_eq!(usb_state.ota_status().phase, "failed");
+
+    // 断开 BLE（controller 仍挂载但无传输句柄）-> 必须以 OTA_PREFLIGHT_FAILED (ble_not_connected) 拦截
+    let disconnected_ctrl = Arc::new(mm3a_core::Mm3aController::with_timing(
+        None,
+        None,
+        mm3a_core::ControllerTiming::fast_for_tests(),
+    ));
+    let disc_state = StudioState::production(
+        Arc::new(mm3a_core::InMemoryPreferenceStore::default()),
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        Some(disconnected_ctrl),
+        None,
+        tmp_dir.join("out-disc"),
+    );
+    let disc_err = disc_state
+        .start_ble_ff15_ota(&StartBleOtaRequest {
+            fot_path: fot_path.display().to_string(),
+            target_profile: OtaTargetProfile::V2Full,
+            safety_checklist: vec![true; 5],
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(disc_err.code, ErrorCode::OtaPreflightFailed);
+    assert_eq!(error_reason(&disc_err), Some("ble_not_connected"));
+    assert_eq!(disc_state.ota_status().phase, "failed");
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn daemon_uds_toctou_blocks_ota_after_preflight_when_source_or_link_changes() {
+    use crate::dto::{OtaTargetProfile, StartBleOtaRequest};
+
+    let tmp_dir = unique_temp_dir("w111-daemon-toctou");
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let fot_path = tmp_dir.join("synthetic-valid.fot");
+    std::fs::write(&fot_path, build_synthetic_stock_fot_for_tests()).unwrap();
+
+    let mock = Arc::new(mm3a_transport::InMemoryMockTransport::new(
+        FirmwareTrack::V2Full,
+    ));
+    mock.set_input_source_for_test(InputSource::Bluetooth);
+    let ctrl = Arc::new(mm3a_core::Mm3aController::with_timing(
+        None,
+        Some(mock.clone()),
+        mm3a_core::ControllerTiming::fast_for_tests(),
+    ));
+    let sock = ShortUdsPath::new("w11");
+    let (backend, shutdown_tx, server_task) =
+        spawn_test_daemon_uds(sock.path().to_path_buf(), ctrl).await;
+
+    let state = StudioState::production(
+        Arc::new(mm3a_core::InMemoryPreferenceStore::default()),
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        None,
+        Some(backend),
+        tmp_dir.join("out"),
+    );
+
+    let ok_preflight = state
+        .run_ota_preflight(&fot_path.display().to_string())
+        .await
+        .unwrap();
+    assert!(ok_preflight.ready, "daemon 纯蓝牙预检应先通过");
+
+    // 紧接着切为 Usb / Aux 后直接调用 start_ble_ff15_ota -> daemon 实时拦截
+    for source in [InputSource::Usb, InputSource::Aux] {
+        mock.set_input_source_for_test(source);
+        let err = state
+            .start_ble_ff15_ota(&StartBleOtaRequest {
+                fot_path: fot_path.display().to_string(),
+                target_profile: OtaTargetProfile::V2Full,
+                safety_checklist: vec![true; 5],
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::OtaPreflightFailed, "source={source:?}");
+        assert_eq!(
+            error_reason(&err),
+            Some("not_in_bluetooth_mode"),
+            "source={source:?}"
+        );
+        assert_eq!(state.ota_status().phase, "failed");
+    }
+
+    // 断开 daemon 服务 -> 立即以 DAEMON_UNAVAILABLE 拦截
+    let _ = shutdown_tx.send(true);
+    let _ = server_task.await;
+    let offline_err = state
+        .start_ble_ff15_ota(&StartBleOtaRequest {
+            fot_path: fot_path.display().to_string(),
+            target_profile: OtaTargetProfile::V2Full,
+            safety_checklist: vec![true; 5],
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(offline_err.code, ErrorCode::DaemonUnavailable);
+
+    // 新起一个同时挂载 USB HID 与 BLE 的 daemon -> 即使输入源为 Bluetooth 也必须拦截
+    let usb_mock = Arc::new(mm3a_transport::InMemoryMockTransport::new(
+        FirmwareTrack::V2Full,
+    ));
+    usb_mock.set_input_source_for_test(InputSource::Bluetooth);
+    let usb_ctrl = Arc::new(mm3a_core::Mm3aController::with_timing(
+        Some(usb_mock.clone()),
+        Some(usb_mock),
+        mm3a_core::ControllerTiming::fast_for_tests(),
+    ));
+    let hid_uds = ShortUdsPath::new("w1u");
+    let (usb_backend, usb_tx, usb_task) =
+        spawn_test_daemon_uds(hid_uds.path().to_path_buf(), usb_ctrl).await;
+    let usb_state = StudioState::production(
+        Arc::new(mm3a_core::InMemoryPreferenceStore::default()),
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        None,
+        Some(usb_backend),
+        tmp_dir.join("out-usb"),
+    );
+    let usb_err = usb_state
+        .start_ble_ff15_ota(&StartBleOtaRequest {
+            fot_path: fot_path.display().to_string(),
+            target_profile: OtaTargetProfile::V2Full,
+            safety_checklist: vec![true; 5],
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(usb_err.code, ErrorCode::OtaPreflightFailed);
+    assert_eq!(error_reason(&usb_err), Some("usb_still_connected"));
+    assert_eq!(usb_state.ota_status().phase, "failed");
+
+    let _ = usb_tx.send(true);
+    let _ = usb_task.await;
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }

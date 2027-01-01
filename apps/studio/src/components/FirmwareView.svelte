@@ -20,7 +20,7 @@ import {
   formatOtaSafetySteps,
   formatOtaStatusNotice,
 } from '../lib/i18n/ota-formatter';
-import { deviceStore, otaStore } from '../lib/stores';
+import { buildOtaLinkKey, deviceStore, otaStore } from '../lib/stores';
 import type { CommandError } from '../lib/types';
 import { useViewI18n } from '../lib/view-active-context';
 import FirmwarePrepareStep from './firmware/FirmwarePrepareStep.svelte';
@@ -52,12 +52,9 @@ let wizardSteps = $derived(
       (stepNum === 1 && step1Ready) ||
       (stepNum === 2 && step2Ready) ||
       (stepNum === 3 && step3Ready),
-    label:
-      stepNum === 1
-        ? m.firmware.flow.step1Short
-        : stepNum === 2
-          ? m.firmware.flow.step2Short
-          : m.firmware.flow.step3Short,
+    label: [m.firmware.flow.step1Short, m.firmware.flow.step2Short, m.firmware.flow.step3Short][
+      stepNum - 1
+    ],
   })),
 );
 let detectedPatchProfile = $derived(
@@ -70,9 +67,10 @@ let profileMismatch = $derived(
 );
 let canEnterStep2 = $derived(step1Ready && !profileMismatch && !isOtaLocked);
 let canEnterStep3 = $derived(step1Ready && step2Ready && !profileMismatch && !isOtaLocked);
-let preflightImageKey = $derived(
+let otaLinkKey = $derived(buildOtaLinkKey(deviceStore.snapshot, deviceStore.isPreviewMode));
+let preflightAutoKey = $derived(
   step1Ready && otaStore.activeFotPath
-    ? `${otaStore.activeFotPath}::${otaStore.preparedSource ?? ''}::${otaStore.inspectedPatch?.sha256 ?? ''}::${otaStore.inspectedPatch?.xresSilentPack ? '1' : '0'}`
+    ? `${otaStore.activeFotPath}::${otaStore.preparedSource ?? ''}::${otaStore.inspectedPatch?.sha256 ?? ''}::${otaStore.inspectedPatch?.xresSilentPack ? '1' : '0'}::${otaLinkKey}`
     : '',
 );
 let preflightButtonLabel = $derived(
@@ -99,24 +97,24 @@ function alignTargetToDetectedProfile(): void {
   }
 }
 
-// OTA 启动或保连期间恒锁定 Step 3；非锁定状态下若前置条件失效则安全回退。
+// 监听实时设备拓扑指纹变化：非 OTA 锁定期间立即失效陈旧预检并重置强相关确认项。
 $effect(() => {
-  if (isOtaLocked) {
-    activeStep = 3;
-    return;
-  }
-  if (activeStep > 1 && !step1Ready) {
-    activeStep = 1;
-    return;
-  }
-  if (activeStep === 3 && (!step2Ready || profileMismatch)) {
-    activeStep = 2;
-  }
+  const linkKey = otaLinkKey;
+  untrack(() => {
+    if (otaStore.syncDeviceLinkState(linkKey)) lastPreflightError = null;
+  });
 });
 
-// 进入 Step 2（或移动端固件就绪）时自动运行一次只读预检；同一镜像已尝试过则绝不循环重跑。
+// OTA 启动或保连期间恒锁定 Step 3；非锁定状态下若前置条件失效则安全回退。
 $effect(() => {
-  const key = preflightImageKey;
+  if (isOtaLocked) activeStep = 3;
+  else if (activeStep > 1 && !step1Ready) activeStep = 1;
+  else if (activeStep === 3 && (!step2Ready || profileMismatch)) activeStep = 2;
+});
+
+// 进入 Step 2（或移动端固件就绪）时按「镜像 + 设备拓扑」自动运行一次只读预检；同一组合绝不循环重跑。
+$effect(() => {
+  const key = preflightAutoKey;
   if (!key) {
     autoPreflightAttemptedKey = '';
     lastPreflightError = null;
@@ -159,9 +157,7 @@ let showProgressCard = $derived(
   otaStore.otaProgress.blocksSent > 0 ||
     otaStore.isOtaActive ||
     otaStore.isPostCommitHolding ||
-    otaStore.otaProgress.phase === 'completed' ||
-    otaStore.otaProgress.phase === 'failed' ||
-    otaStore.otaProgress.phase === 'preview_simulated',
+    ['completed', 'failed', 'preview_simulated'].includes(otaStore.otaProgress.phase),
 );
 
 let step1SummaryText = $derived.by(() => {
@@ -204,11 +200,7 @@ function selectStep(step: WizardStep): void {
 async function handleRunPreflight(): Promise<void> {
   if (isOtaLocked || !step1Ready || otaStore.isRunningPreflight) return;
   const report = await otaStore.runPreflight();
-  if (report) {
-    lastPreflightError = null;
-  } else if (otaStore.lastError) {
-    lastPreflightError = otaStore.lastError;
-  }
+  lastPreflightError = report ? null : (otaStore.lastError ?? lastPreflightError);
 }
 
 async function handleStartOta(): Promise<void> {

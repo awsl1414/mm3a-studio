@@ -5,7 +5,7 @@ import { createDisconnectedSnapshot, FOT_CONSTANTS } from '../constants';
 import { MockStudioTransport } from '../mock-transport';
 import { PLATFORM_CAPABILITY_MATRIX } from '../platform-registry';
 import { deviceStore, i18nStore, otaStore } from '../stores';
-import type { CommandError, OtaPreflightDto } from '../types';
+import type { CommandError, InputSource, OtaPreflightDto } from '../types';
 
 function makeValidFotBuffer(): ArrayBuffer {
   const buf = new ArrayBuffer(FOT_CONSTANTS.EXPECTED_SIZE);
@@ -21,23 +21,31 @@ function makeValidFotBuffer(): ArrayBuffer {
   return buf;
 }
 
-function makeBlockedPreflight(): OtaPreflightDto {
+function makeBlockedPreflight(
+  reason: string = 'usb_still_connected',
+  overrides: Partial<OtaPreflightDto> = {},
+): OtaPreflightDto {
   return {
     ready: false,
     fotPath: '/mock/firmware/patched/MM3A-v2-full.fot',
-    usbDisconnected: false,
-    bleConnected: true,
-    gaiaCoreVerified: true,
-    batteryOrAcStable: true,
+    usbDisconnected: reason !== 'usb_still_connected',
+    bleConnected: reason !== 'ble_not_connected',
+    gaiaCoreVerified: reason !== 'ble_not_connected',
+    batteryOrAcStable: reason !== 'ble_not_connected',
     fotVerified: true,
-    blockingReason: 'usb_still_connected',
+    blockingReason: reason,
     checks: [
       { id: 'fot_gate', passed: true, detail: 'ok' },
-      { id: 'ble_link', passed: true, detail: 'ok' },
-      { id: 'usb_unplugged', passed: false, detail: 'usb still connected' },
-      { id: 'gaia_core', passed: true, detail: 'ok' },
-      { id: 'ac_power', passed: true, detail: 'ok' },
+      {
+        id: 'ble_link',
+        passed: reason !== 'ble_not_connected' && reason !== 'not_in_bluetooth_mode',
+        detail: 'ble check',
+      },
+      { id: 'usb_unplugged', passed: reason !== 'usb_still_connected', detail: 'usb check' },
+      { id: 'gaia_core', passed: reason !== 'ble_not_connected', detail: 'gaia check' },
+      { id: 'ac_power', passed: reason !== 'ble_not_connected', detail: 'ac check' },
     ],
+    ...overrides,
   };
 }
 
@@ -98,6 +106,7 @@ describe('FirmwareView 3 步向导门控与自动连接预检', () => {
       firmwareTrack: 'Stock125',
       firmwareVersion: '1.2.5',
       transportMode: 'ble_gatt',
+      inputSource: 'Bluetooth',
       platform: { ...PLATFORM_CAPABILITY_MATRIX.macos },
     };
   });
@@ -357,5 +366,294 @@ describe('FirmwareView 3 步向导门控与自动连接预检', () => {
         ?.textContent?.trim(),
     ).toBe('重新预检');
     expect(host.querySelector('[data-testid="firmware-next-step3-btn"]')).toBeNull();
+  });
+
+  it('W111 场景 1-4：蓝牙预检通过后切 Usb/Aux/Optical/Coax、插 USB-C（usb/dual）或断连均立即失效重检并拦截', async () => {
+    const preflightSpy = vi
+      .spyOn(transport, 'runOtaPreflight')
+      .mockResolvedValueOnce(makeReadyPreflight())
+      .mockResolvedValue(makeBlockedPreflight('not_in_bluetooth_mode'));
+
+    instance = mount(FirmwareView, { target: host });
+    await otaStore.prepareOfficialFirmware();
+    flushSync();
+
+    getStepPill(2)?.click();
+    await flushAsyncTicks();
+    expect(preflightSpy).toHaveBeenCalledTimes(1);
+    expect(otaStore.preflight?.ready).toBe(true);
+    expect(getStepPill(3)?.disabled).toBe(false);
+
+    const transitions: Array<{
+      patch: Partial<typeof deviceStore.snapshot>;
+      reason: string;
+    }> = [
+      { patch: { inputSource: 'Usb' as InputSource }, reason: 'not_in_bluetooth_mode' },
+      { patch: { inputSource: 'Aux' as InputSource }, reason: 'not_in_bluetooth_mode' },
+      { patch: { inputSource: 'Optical' as InputSource }, reason: 'not_in_bluetooth_mode' },
+      { patch: { inputSource: 'Coax' as InputSource }, reason: 'not_in_bluetooth_mode' },
+      {
+        patch: { inputSource: 'Bluetooth' as InputSource, transportMode: 'usb_hid' },
+        reason: 'usb_still_connected',
+      },
+      {
+        patch: { inputSource: 'Bluetooth' as InputSource, transportMode: 'usb+ble' },
+        reason: 'usb_still_connected',
+      },
+      {
+        patch: {
+          connected: false,
+          inputSource: 'Bluetooth' as InputSource,
+          transportMode: 'disconnected',
+        },
+        reason: 'ble_not_connected',
+      },
+    ];
+
+    let expectedCalls = 1;
+    for (const { patch, reason } of transitions) {
+      preflightSpy.mockResolvedValueOnce(makeBlockedPreflight(reason));
+      deviceStore.snapshot = { ...deviceStore.snapshot, ...patch };
+      await flushAsyncTicks(6);
+      expectedCalls += 1;
+      expect(preflightSpy).toHaveBeenCalledTimes(expectedCalls);
+      expect(otaStore.preflight?.ready).toBe(false);
+      expect(otaStore.preflight?.blockingReason).toBe(reason);
+      expect(getStepPill(3)?.disabled).toBe(true);
+      expect(
+        host.querySelector<HTMLButtonElement>('[data-testid="firmware-next-step3-btn"]')?.disabled,
+      ).toBe(true);
+    }
+  });
+
+  it('W111 场景 5-6：Step 3 已勾选 01/02 后切 USB/断连自动重置勾选并回退 Step 2；切回纯蓝牙自动重检转绿放行', async () => {
+    const preflightSpy = vi
+      .spyOn(transport, 'runOtaPreflight')
+      .mockResolvedValueOnce(makeReadyPreflight())
+      .mockResolvedValueOnce(makeBlockedPreflight('usb_still_connected'))
+      .mockResolvedValueOnce(makeReadyPreflight())
+      .mockResolvedValueOnce(makeBlockedPreflight('ble_not_connected'))
+      .mockResolvedValueOnce(makeReadyPreflight());
+
+    instance = mount(FirmwareView, { target: host });
+    await otaStore.prepareOfficialFirmware();
+    flushSync();
+
+    // 进入 Step 2 -> 预检通过 -> 进入 Step 3 并勾完 5 项
+    getStepPill(2)?.click();
+    await flushAsyncTicks();
+    getStepPill(3)?.click();
+    flushSync();
+    for (let i = 0; i < 5; i += 1) otaStore.toggleStep(i);
+    flushSync();
+    expect(getStepPill(3)?.dataset.active).toBe('1');
+    expect(otaStore.allChecked).toBe(true);
+
+    // 切到 USB：立即失效、重置 01/02、回退 Step 2 并自动重检展示 USB 阻塞
+    deviceStore.snapshot = {
+      ...deviceStore.snapshot,
+      transportMode: 'usb+ble',
+      inputSource: 'Usb',
+    };
+    await flushAsyncTicks(8);
+    expect(getStepPill(2)?.dataset.active).toBe('1');
+    expect(otaStore.checklist).toEqual([false, false, true, true, true]);
+    expect(otaStore.preflight?.ready).toBe(false);
+    expect(
+      host.querySelector<HTMLButtonElement>('[data-testid="firmware-next-step3-btn"]')?.disabled,
+    ).toBe(true);
+
+    // 反向恢复：拔线切回纯蓝牙 -> 自动重检转绿并放行 Step 3
+    deviceStore.snapshot = {
+      ...deviceStore.snapshot,
+      transportMode: 'ble_gatt',
+      inputSource: 'Bluetooth',
+    };
+    await flushAsyncTicks(8);
+    expect(preflightSpy).toHaveBeenCalledTimes(3);
+    expect(otaStore.preflight?.ready).toBe(true);
+    expect(getStepPill(3)?.disabled).toBe(false);
+    expect(
+      host.querySelector<HTMLButtonElement>('[data-testid="firmware-next-step3-btn"]')?.disabled,
+    ).toBe(false);
+
+    // 再进入 Step 3 勾选 01/02 后断连 -> 同样自动回退 Step 2 并重置 01/02
+    getStepPill(3)?.click();
+    flushSync();
+    otaStore.toggleStep(0);
+    otaStore.toggleStep(1);
+    deviceStore.snapshot = {
+      ...deviceStore.snapshot,
+      connected: false,
+      transportMode: 'disconnected',
+    };
+    await flushAsyncTicks(8);
+    expect(getStepPill(2)?.dataset.active).toBe('1');
+    expect(otaStore.checklist[0]).toBe(false);
+    expect(otaStore.checklist[1]).toBe(false);
+    expect(otaStore.preflight?.blockingReason).toBe('ble_not_connected');
+
+    // 重新连接纯蓝牙 -> 再次自动转绿
+    deviceStore.snapshot = { ...deviceStore.snapshot, connected: true, transportMode: 'ble_gatt' };
+    await flushAsyncTicks(8);
+    expect(preflightSpy).toHaveBeenCalledTimes(5);
+    expect(otaStore.preflight?.ready).toBe(true);
+  });
+
+  it('W111 场景 7-9：慢蓝牙预检竞态被丢弃、同连接态报错不循环重试、firmwareTrack 变化触发失效重检', async () => {
+    let resolveSlowBt!: (v: OtaPreflightDto) => void;
+    const preflightSpy = vi
+      .spyOn(transport, 'runOtaPreflight')
+      .mockReturnValueOnce(
+        new Promise<OtaPreflightDto>((r) => {
+          resolveSlowBt = r;
+        }),
+      )
+      .mockResolvedValueOnce(makeBlockedPreflight('usb_still_connected'))
+      .mockRejectedValueOnce({
+        code: 'DAEMON_UNAVAILABLE',
+        message: 'daemon down',
+        recoverable: true,
+        details: { reason: 'daemon_unavailable' },
+      } satisfies CommandError)
+      .mockResolvedValueOnce(makeReadyPreflight());
+
+    instance = mount(FirmwareView, { target: host });
+    await otaStore.prepareOfficialFirmware();
+    flushSync();
+
+    // 7. Step 2 启动慢蓝牙预检，尚未返回时切 USB -> 迟到蓝牙 ready:true 被彻底丢弃
+    getStepPill(2)?.click();
+    await flushAsyncTicks(4);
+    expect(preflightSpy).toHaveBeenCalledTimes(1);
+
+    deviceStore.snapshot = {
+      ...deviceStore.snapshot,
+      transportMode: 'usb+ble',
+      inputSource: 'Usb',
+    };
+    await flushAsyncTicks(8);
+    expect(preflightSpy).toHaveBeenCalledTimes(2);
+    expect(otaStore.preflight?.ready).toBe(false);
+
+    resolveSlowBt(makeReadyPreflight());
+    await flushAsyncTicks(6);
+    expect(otaStore.preflight?.ready).toBe(false);
+    expect(otaStore.preflight?.blockingReason).toBe('usb_still_connected');
+
+    // 8. 切换新连接态后预检抛出 RPC 错误 -> 绝不无限重试
+    deviceStore.snapshot = {
+      ...deviceStore.snapshot,
+      transportMode: 'ble_gatt',
+      inputSource: 'Aux',
+    };
+    await flushAsyncTicks(10);
+    expect(preflightSpy).toHaveBeenCalledTimes(3);
+    expect(host.querySelector('[data-testid="firmware-preflight-error-banner"]')).not.toBeNull();
+
+    // 9. firmwareTrack 变化触发失效并自动重检一次
+    deviceStore.snapshot = {
+      ...deviceStore.snapshot,
+      firmwareTrack: 'V2Full',
+      inputSource: 'Bluetooth',
+    };
+    await flushAsyncTicks(8);
+    expect(preflightSpy).toHaveBeenCalledTimes(4);
+    expect(host.querySelector('[data-testid="firmware-preflight-error-banner"]')).toBeNull();
+    expect(otaStore.preflight?.ready).toBe(true);
+  });
+
+  it('W111 场景 10：OTA 锁定态（handshaking/streaming/post_commit_hold）期间断连/切源绝不清状态或离开 Step 3', async () => {
+    const preflightSpy = vi
+      .spyOn(transport, 'runOtaPreflight')
+      .mockResolvedValue(makeReadyPreflight());
+
+    instance = mount(FirmwareView, { target: host });
+    await otaStore.prepareOfficialFirmware();
+    flushSync();
+
+    getStepPill(2)?.click();
+    await flushAsyncTicks();
+    getStepPill(3)?.click();
+    flushSync();
+    for (let i = 0; i < 5; i += 1) otaStore.toggleStep(i);
+    expect(preflightSpy).toHaveBeenCalledTimes(1);
+
+    for (const phase of ['handshaking', 'streaming', 'post_commit_hold'] as const) {
+      otaStore.syncOtaStatus({
+        phase,
+        blocksSent: phase === 'handshaking' ? 0 : 200,
+        totalBlocks: FOT_CONSTANTS.BLOCKS,
+        minPostCommitHoldMs: FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+        holdRemainingMs: phase === 'post_commit_hold' ? 5_000 : 0,
+        lastError: null,
+      });
+      flushSync();
+      deviceStore.snapshot = {
+        ...deviceStore.snapshot,
+        connected: phase === 'streaming',
+        transportMode: phase === 'handshaking' ? 'disconnected' : 'usb+ble',
+        inputSource: phase === 'post_commit_hold' ? 'Usb' : 'Aux',
+      };
+      await flushAsyncTicks(6);
+      expect(getStepPill(3)?.dataset.active).toBe('1');
+      expect(otaStore.preflight?.ready).toBe(true);
+      expect(otaStore.allChecked).toBe(true);
+      expect(preflightSpy).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('W111 场景 11：移动端同屏蓝牙预检通过后切 USB/断连立即失效重检并锁死升级按钮', async () => {
+    deviceStore.snapshot = {
+      ...deviceStore.snapshot,
+      platform: { ...PLATFORM_CAPABILITY_MATRIX.ios },
+    };
+    const preflightSpy = vi
+      .spyOn(transport, 'runOtaPreflight')
+      .mockResolvedValueOnce(makeReadyPreflight())
+      .mockResolvedValueOnce(makeBlockedPreflight('usb_still_connected'))
+      .mockResolvedValueOnce(makeBlockedPreflight('ble_not_connected'));
+
+    instance = mount(FirmwareView, { target: host });
+    await otaStore.prepareOfficialFirmware();
+    await flushAsyncTicks();
+
+    expect(preflightSpy).toHaveBeenCalledTimes(1);
+    expect(otaStore.preflight?.ready).toBe(true);
+
+    for (let i = 0; i < 5; i += 1) otaStore.toggleStep(i);
+    flushSync();
+    const startBtn = host.querySelector<HTMLButtonElement>(
+      '[data-testid="firmware-step-3"] button',
+    );
+    expect(startBtn?.disabled).toBe(false);
+
+    // 切到 USB -> 预检失效重检、01/02 复位、升级按钮立即锁死
+    deviceStore.snapshot = {
+      ...deviceStore.snapshot,
+      transportMode: 'usb+ble',
+      inputSource: 'Usb',
+    };
+    await flushAsyncTicks(8);
+    expect(preflightSpy).toHaveBeenCalledTimes(2);
+    expect(otaStore.preflight?.ready).toBe(false);
+    expect(otaStore.checklist[0]).toBe(false);
+    expect(otaStore.checklist[1]).toBe(false);
+    expect(startBtn?.disabled).toBe(true);
+    expect(host.querySelector('[data-testid="firmware-step-2"]')?.textContent).toContain(
+      '检测到 USB-C 仍连接，请先拔除',
+    );
+
+    // 断连 -> 再次失效重检并保持锁死
+    deviceStore.snapshot = {
+      ...deviceStore.snapshot,
+      connected: false,
+      transportMode: 'disconnected',
+      inputSource: 'Bluetooth',
+    };
+    await flushAsyncTicks(8);
+    expect(preflightSpy).toHaveBeenCalledTimes(3);
+    expect(otaStore.preflight?.blockingReason).toBe('ble_not_connected');
+    expect(startBtn?.disabled).toBe(true);
   });
 });

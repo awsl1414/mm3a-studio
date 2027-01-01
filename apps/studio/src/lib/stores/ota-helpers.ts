@@ -1,5 +1,11 @@
 import { FOT_CONSTANTS } from '../constants';
-import type { FirmwareTrack, OtaStatusDto, OtaTargetProfile, PatchProfileId } from '../types';
+import type {
+  FirmwareTrack,
+  InputSource,
+  OtaStatusDto,
+  OtaTargetProfile,
+  PatchProfileId,
+} from '../types';
 
 export const OTA_TARGET_PROFILE_IDS: readonly OtaTargetProfile[] = [
   'v2-full',
@@ -54,6 +60,166 @@ export type OtaStatusNotice =
   | { kind: 'preview_simulated'; target: OtaTargetProfile }
   | { kind: 'preview_switched'; target: OtaTargetProfile }
   | { kind: 'ready_for_ble_flash' };
+
+export interface OtaLinkSnapshot {
+  connected: boolean;
+  transportMode: string;
+  inputSource: InputSource;
+  firmwareTrack: FirmwareTrack;
+  previewMode?: boolean;
+}
+
+/**
+ * 将底层 `transportMode` 规范化为影响 OTA 安全预检的四态分类（`ble`/`usb`/`dual`/`disconnected`）。
+ */
+export function classifyOtaTransportMode(connected: boolean, transportMode: string): string {
+  if (!connected) return 'disconnected';
+  const lower = transportMode.trim().toLowerCase();
+  if (!lower || lower === 'disconnected' || lower === 'powered_off') return 'disconnected';
+  const hasUsb = lower.includes('usb') || lower.includes('hid');
+  const hasBle = lower.includes('ble') || lower.includes('gaia') || lower.includes('gatt');
+  if (lower.includes('dual') || (hasUsb && hasBle)) return 'dual';
+  if (hasUsb) return 'usb';
+  if (hasBle) return 'ble';
+  return lower;
+}
+
+/**
+ * 构建用于判定 OTA 预检结果是否失效的实时设备拓扑指纹。
+ */
+export function buildOtaLinkKey(snapshot: OtaLinkSnapshot, previewMode?: boolean): string {
+  const mode = classifyOtaTransportMode(snapshot.connected, snapshot.transportMode);
+  const preview = previewMode ?? snapshot.previewMode ?? false;
+  return `${snapshot.connected ? '1' : '0'}|${mode}|${snapshot.inputSource}|${snapshot.firmwareTrack}|${preview ? '1' : '0'}`;
+}
+
+export function isPreflightNotice(notice: OtaStatusNotice | null): boolean {
+  return notice?.kind === 'preflight_ready' || notice?.kind === 'preflight_blocked';
+}
+
+export function resetLinkDependentChecklist(checklist: readonly boolean[]): boolean[] {
+  if (!checklist[0] && !checklist[1]) return [...checklist];
+  return checklist.map((val, idx) => (idx === 0 || idx === 1 ? false : val));
+}
+
+export function createIdleOtaProgress(): OtaStatusDto {
+  return {
+    phase: 'idle',
+    blocksSent: 0,
+    totalBlocks: FOT_CONSTANTS.BLOCKS,
+    minPostCommitHoldMs: FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+    holdRemainingMs: 0,
+    lastError: null,
+  };
+}
+
+export function toBasicFotCheck(
+  valid: boolean,
+  fileName: string,
+  sizeBytes: number,
+): FotPrecheckResult {
+  return { valid, fileName, sizeBytes, errorCode: null };
+}
+
+export function buildCachedBaselineStatus(
+  prepared: {
+    baselineVersion: string;
+    baselinePath: string;
+    latestOfficialVersion: string | null;
+    latestOfficialDesc: string | null;
+    hasNewerOfficialVersion: boolean;
+    inspect: { sizeBytes: number; sha256: string };
+  },
+  requestedTarget: OtaTargetProfile,
+  existingSha256: string | null,
+): {
+  hasCachedBaseline: boolean;
+  baselineVersion: string;
+  cachedBaselinePath: string;
+  cachedBaselineSizeBytes: number;
+  cachedBaselineSha256: string | null;
+  latestOfficialVersion: string | null;
+  latestOfficialDesc: string | null;
+  hasNewerOfficialVersion: boolean;
+} {
+  return {
+    hasCachedBaseline: true,
+    baselineVersion: prepared.baselineVersion,
+    cachedBaselinePath: prepared.baselinePath,
+    cachedBaselineSizeBytes: prepared.inspect.sizeBytes,
+    cachedBaselineSha256:
+      requestedTarget === 'stock-1.2.5' ? prepared.inspect.sha256 : existingSha256,
+    latestOfficialVersion: prepared.latestOfficialVersion,
+    latestOfficialDesc: prepared.latestOfficialDesc,
+    hasNewerOfficialVersion: prepared.hasNewerOfficialVersion,
+  };
+}
+
+export function normalizeStartOtaStatus(
+  status: OtaStatusDto,
+  selectedTarget: OtaTargetProfile,
+  sourceTrack: FirmwareTrack | null,
+): {
+  nextStatus: OtaStatusDto;
+  startHoldMs: number | null;
+  notice: OtaStatusNotice | null;
+  useSyncFallback: boolean;
+} {
+  const enforcedMinHold = Math.max(
+    FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+    status.minPostCommitHoldMs,
+  );
+  if (status.phase === 'post_commit_hold') {
+    const holdMs = Math.max(
+      FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+      status.holdRemainingMs || enforcedMinHold,
+    );
+    return {
+      nextStatus: { ...status, minPostCommitHoldMs: enforcedMinHold, holdRemainingMs: holdMs },
+      startHoldMs: holdMs,
+      notice: null,
+      useSyncFallback: false,
+    };
+  }
+  const normalized: OtaStatusDto = {
+    ...status,
+    minPostCommitHoldMs: enforcedMinHold,
+    holdRemainingMs: 0,
+  };
+  if (status.phase === 'handshaking' || status.phase === 'streaming') {
+    return {
+      nextStatus: normalized,
+      startHoldMs: null,
+      notice: { kind: 'ota_in_progress', phase: status.phase, target: selectedTarget },
+      useSyncFallback: false,
+    };
+  }
+  if (status.phase === 'preview_simulated') {
+    return {
+      nextStatus: normalized,
+      startHoldMs: null,
+      notice: { kind: 'preview_simulated', target: selectedTarget },
+      useSyncFallback: false,
+    };
+  }
+  if (status.phase === 'completed') {
+    return {
+      nextStatus: normalized,
+      startHoldMs: null,
+      notice: { kind: 'ota_completed', target: selectedTarget, sourceTrack },
+      useSyncFallback: false,
+    };
+  }
+  if (status.phase === 'failed') {
+    return {
+      nextStatus: normalized,
+      startHoldMs: null,
+      notice: { kind: 'ota_failed', message: status.lastError ?? 'BLE FF15 OTA failed' },
+      useSyncFallback: false,
+    };
+  }
+  return { nextStatus: status, startHoldMs: null, notice: null, useSyncFallback: true };
+}
 
 export function isSameOtaStatus(
   prev: OtaStatusDto,

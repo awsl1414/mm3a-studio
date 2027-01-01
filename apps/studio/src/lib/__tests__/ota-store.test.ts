@@ -10,12 +10,14 @@ import {
 } from '../i18n/ota-formatter';
 import { MockStudioTransport } from '../mock-transport';
 import {
+  buildOtaLinkKey,
+  classifyOtaTransportMode,
   isFirmwareVersionGreater,
   OTA_SAFETY_STEP_COUNT,
   OtaStore,
   precheckFotBuffer,
 } from '../stores/ota.svelte';
-import type { FirmwareTrack, PreparedOfficialFirmwareDto } from '../types';
+import type { FirmwareTrack, OtaPreflightDto, PreparedOfficialFirmwareDto } from '../types';
 
 function makeValidFotBuffer(): ArrayBuffer {
   const buf = new ArrayBuffer(FOT_CONSTANTS.EXPECTED_SIZE);
@@ -671,6 +673,184 @@ describe('OtaStore BLE FF15 安全清单与 .fot 门禁', () => {
     );
     expect(zhCN.firmware.statusNotices.rollbackSelected).toContain('自动获取');
     expect(enUS.firmware.statusNotices.rollbackSelected.toLowerCase()).toContain('auto-fetch');
+
+    store.destroy();
+  });
+
+  it('W111 拓扑指纹与 TOCTOU 失效保护：切源/插线/断连/切轨道即失效，慢竞态丢弃且 OTA 锁定态免疫', async () => {
+    const btSnap = {
+      connected: true,
+      transportMode: 'ble_gatt',
+      inputSource: 'Bluetooth' as const,
+      firmwareTrack: 'Stock125' as const,
+    };
+    expect(classifyOtaTransportMode(false, 'ble_gatt')).toBe('disconnected');
+    expect(classifyOtaTransportMode(true, 'ble_gatt')).toBe('ble');
+    expect(classifyOtaTransportMode(true, 'usb_hid')).toBe('usb');
+    expect(classifyOtaTransportMode(true, 'usb+ble')).toBe('dual');
+    expect(classifyOtaTransportMode(true, 'dual')).toBe('dual');
+
+    const kBt = buildOtaLinkKey(btSnap, false);
+    expect(kBt).toBe('1|ble|Bluetooth|Stock125|0');
+    expect(buildOtaLinkKey({ ...btSnap, inputSource: 'Usb' }, false)).not.toBe(kBt);
+    expect(buildOtaLinkKey({ ...btSnap, inputSource: 'Aux' }, false)).not.toBe(kBt);
+    expect(buildOtaLinkKey({ ...btSnap, inputSource: 'Optical' }, false)).not.toBe(kBt);
+    expect(buildOtaLinkKey({ ...btSnap, inputSource: 'Coax' }, false)).not.toBe(kBt);
+    expect(buildOtaLinkKey({ ...btSnap, transportMode: 'usb_hid' }, false)).not.toBe(kBt);
+    expect(buildOtaLinkKey({ ...btSnap, transportMode: 'usb+ble' }, false)).not.toBe(kBt);
+    expect(buildOtaLinkKey({ ...btSnap, connected: false }, false)).not.toBe(kBt);
+    expect(buildOtaLinkKey({ ...btSnap, firmwareTrack: 'V2Full' }, false)).not.toBe(kBt);
+    expect(buildOtaLinkKey(btSnap, true)).not.toBe(kBt);
+
+    let liveLinkKey = kBt;
+    const transport = new MockStudioTransport('Stock125');
+    const store = new OtaStore({ getLinkKey: () => liveLinkKey });
+    store.attachTransport(transport);
+    store.inspectFotBytes('MM3A-1.2.5-v2-full.fot', makeValidFotBuffer());
+
+    // 1. 首次建立拓扑指纹并跑通预检与 5 项勾选
+    expect(store.syncDeviceLinkState(kBt)).toBe(false);
+    const btPreflight = await store.runPreflight();
+    expect(btPreflight?.ready).toBe(true);
+    expect(store.statusNotice).toEqual({ kind: 'preflight_ready' });
+    for (let i = 0; i < OTA_SAFETY_STEP_COUNT; i += 1) {
+      store.toggleStep(i);
+    }
+    expect(store.allChecked).toBe(true);
+
+    // 2. 相同拓扑指纹不会误清预检或勾选
+    expect(store.syncDeviceLinkState(kBt)).toBe(false);
+    expect(store.preflight?.ready).toBe(true);
+    expect(store.allChecked).toBe(true);
+
+    // 3. 切到 USB：立即清空预检与过期 preflight_ready 提示，仅重置 01/02 强相关勾选
+    const kUsb = buildOtaLinkKey({ ...btSnap, inputSource: 'Usb' }, false);
+    liveLinkKey = kUsb;
+    expect(store.syncDeviceLinkState(kUsb)).toBe(true);
+    expect(store.preflight).toBeNull();
+    expect(store.statusNotice).toBeNull();
+    expect(store.checklist).toEqual([false, false, true, true, true]);
+    expect(store.canStartFlash).toBe(false);
+
+    // 4. 慢预检竞态（LatestRequestGate）：蓝牙挂起未返回时切到 USB，迟到的蓝牙 ready:true 必须被丢弃
+    let resolveSlowBt!: (v: OtaPreflightDto) => void;
+    let resolveFastUsb!: (v: OtaPreflightDto) => void;
+    const slowBt = new Promise<OtaPreflightDto>((r) => {
+      resolveSlowBt = r;
+    });
+    const fastUsb = new Promise<OtaPreflightDto>((r) => {
+      resolveFastUsb = r;
+    });
+    const preflightSpy = vi
+      .spyOn(transport, 'runOtaPreflight')
+      .mockReturnValueOnce(slowBt)
+      .mockReturnValueOnce(fastUsb);
+
+    liveLinkKey = kBt;
+    store.syncDeviceLinkState(kBt);
+    const pBt = store.runPreflight();
+    expect(store.isRunningPreflight).toBe(true);
+
+    liveLinkKey = kUsb;
+    store.syncDeviceLinkState(kUsb);
+    // 切换拓扑后必须立即解除 isRunningPreflight，防止后续重检被锁死
+    expect(store.isRunningPreflight).toBe(false);
+
+    const pUsb = store.runPreflight();
+    expect(store.isRunningPreflight).toBe(true);
+    resolveFastUsb({
+      ready: false,
+      fotPath: store.activeFotPath,
+      bleConnected: true,
+      usbDisconnected: false,
+      gaiaCoreVerified: true,
+      batteryOrAcStable: true,
+      fotVerified: true,
+      blockingReason: 'usb_still_connected',
+      checks: [],
+    });
+    await pUsb;
+    expect(store.preflight?.ready).toBe(false);
+    expect(store.isRunningPreflight).toBe(false);
+
+    resolveSlowBt({
+      ready: true,
+      fotPath: store.activeFotPath,
+      bleConnected: true,
+      usbDisconnected: true,
+      gaiaCoreVerified: true,
+      batteryOrAcStable: true,
+      fotVerified: true,
+      blockingReason: null,
+      checks: [],
+    });
+    await pBt;
+    expect(store.preflight?.ready).toBe(false);
+    expect(store.preflight?.blockingReason).toBe('usb_still_connected');
+    expect(preflightSpy).toHaveBeenCalledTimes(2);
+
+    // 5. getLinkKey 双保险：即使未显式调 syncDeviceLinkState，await 期间发生拓扑漂移仍丢弃过期结果
+    let resolveDrift!: (v: OtaPreflightDto) => void;
+    preflightSpy.mockReturnValueOnce(
+      new Promise<OtaPreflightDto>((r) => {
+        resolveDrift = r;
+      }),
+    );
+    liveLinkKey = kBt;
+    store.syncDeviceLinkState(kBt);
+    const pDrift = store.runPreflight();
+    liveLinkKey = buildOtaLinkKey({ ...btSnap, inputSource: 'Aux' }, false);
+    resolveDrift({
+      ready: true,
+      fotPath: store.activeFotPath,
+      bleConnected: true,
+      usbDisconnected: true,
+      gaiaCoreVerified: true,
+      batteryOrAcStable: true,
+      fotVerified: true,
+      blockingReason: null,
+      checks: [],
+    });
+    await pDrift;
+    expect(store.preflight).toBeNull();
+
+    // 6. OTA 锁定态绝对免疫：handshaking / streaming / post_commit_hold 期间断连或切源绝不清状态
+    for (const phase of ['handshaking', 'streaming', 'post_commit_hold'] as const) {
+      store.syncOtaStatus({
+        phase: 'idle',
+        blocksSent: 0,
+        totalBlocks: FOT_CONSTANTS.BLOCKS,
+        minPostCommitHoldMs: FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+        holdRemainingMs: 0,
+        lastError: null,
+      });
+      store.preflight = {
+        ready: true,
+        fotPath: store.activeFotPath,
+        bleConnected: true,
+        usbDisconnected: true,
+        gaiaCoreVerified: true,
+        batteryOrAcStable: true,
+        fotVerified: true,
+        blockingReason: null,
+        checks: [],
+      };
+      store.checklist = [true, true, true, true, true];
+      store.syncOtaStatus({
+        phase,
+        blocksSent: phase === 'handshaking' ? 0 : 100,
+        totalBlocks: FOT_CONSTANTS.BLOCKS,
+        minPostCommitHoldMs: FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+        holdRemainingMs: phase === 'post_commit_hold' ? 5_000 : 0,
+        lastError: null,
+      });
+      expect(
+        store.syncDeviceLinkState(buildOtaLinkKey({ ...btSnap, connected: false }, false)),
+      ).toBe(false);
+      expect(store.invalidatePreflightOnLinkChange()).toBe(false);
+      expect(store.preflight?.ready).toBe(true);
+      expect(store.checklist).toEqual([true, true, true, true, true]);
+    }
 
     store.destroy();
   });

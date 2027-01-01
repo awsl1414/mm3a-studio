@@ -21,7 +21,7 @@ import {
   motionStore,
 } from './motion.svelte';
 import { NotificationsStore } from './notifications.svelte';
-import { OtaStore } from './ota.svelte';
+import { buildOtaLinkKey, OtaStore } from './ota.svelte';
 import { QuickPeqStore } from './quick-peq.svelte';
 import { StorageBackupStore } from './storage-backup.svelte';
 import { ThemeStore } from './theme.svelte';
@@ -37,6 +37,7 @@ export {
   aiStore,
   BUILTIN_MOTION_STYLE_IDS,
   type BuiltinMotionStyleId,
+  buildOtaLinkKey,
   CommunityStore,
   DEFAULT_MOTION_STYLE_ID,
   DebugStore,
@@ -64,6 +65,7 @@ export const toastStore = new ToastStore();
 export const otaStore = new OtaStore({
   getSourceTrack: () =>
     deviceStore.snapshot.connected ? deviceStore.snapshot.firmwareTrack : null,
+  getLinkKey: () => buildOtaLinkKey(deviceStore.snapshot, deviceStore.isPreviewMode),
 });
 export const storageBackupStore = new StorageBackupStore();
 export const notificationsStore = new NotificationsStore();
@@ -209,6 +211,7 @@ export const deviceStore = new DeviceStore({
     otaStore.syncOtaStatus(ota);
   },
   onSnapshotSynced: (snap) => {
+    otaStore.syncDeviceLinkState(buildOtaLinkKey(snap, deviceStore.isPreviewMode));
     const presetChangedToBuiltin =
       deviceStore.isPreviewMode &&
       lastSyncedEqPreset !== null &&
