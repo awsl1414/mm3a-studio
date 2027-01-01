@@ -778,24 +778,197 @@ class TestUpstreamChecksAndDiff(unittest.TestCase):
         with mock.patch.object(upstream, "fetch_json", side_effect=make_fetcher(known_ota)):
             self.assertEqual(upstream.cmd_fetch_catalog(self.manifest_path, timeout=5), 0)
 
-        # 新版本 -> 10
-        ota_with_new = list(known_ota) + [
+        # 新版本（模拟线上真实全零 parentUuid 仅靠 name 匹配 MM3A）+ 过滤非 MM3A 产品 -> 10
+        ota_with_new = [
+            {
+                "uuid": item["uuid"],
+                "version": item["version"],
+                "name": item["name"],
+                "file": item["file"],
+                "parentUuid": upstream.ZERO_UUID,
+                "desc": "",
+                "status": 1,
+            }
+            for item in known_ota
+        ] + [
+            {
+                "uuid": "00000000-0000-0000-0000-000000000099",
+                "version": "1.9.0",
+                "name": "EDGE2",
+                "file": "ota-config-file/other-product.fot",
+                "parentUuid": upstream.ZERO_UUID,
+                "desc": "other model",
+                "status": 1,
+            },
             {
                 "uuid": "00000000-0000-0000-0000-000000000001",
                 "version": "1.2.6",
                 "name": "MM3A 1.2.6",
                 "file": "ota-config-file/new.fot",
-                "productUuid": mf.product_uuid,
-            }
+                "parentUuid": upstream.ZERO_UUID,
+                "desc": "1. fix minor bug",
+                "status": 1,
+            },
         ]
-        with mock.patch.object(upstream, "fetch_json", side_effect=make_fetcher(ota_with_new)):
-            self.assertEqual(upstream.cmd_fetch_catalog(self.manifest_path, timeout=5), 10)
+        with tempfile.TemporaryDirectory() as td:
+            json_path = Path(td) / "report.json"
+            with mock.patch.object(upstream, "fetch_json", side_effect=make_fetcher(ota_with_new)):
+                rc = upstream.cmd_fetch_catalog(self.manifest_path, timeout=5, json_out=json_path)
+            self.assertEqual(rc, 10)
+            rep = json.loads(json_path.read_text(encoding="utf-8"))
+            self.assertEqual(rep["status"], "update_detected")
+            self.assertEqual(rep["exitCode"], 10)
+            self.assertIsNone(rep["errorKind"])
+            self.assertEqual(rep["baselineVersion"], mf.current_patch_baseline)
+            self.assertTrue(rep["checkedAt"].endswith("Z"))
+            self.assertEqual(rep["catalogStats"]["nonMm3aFiltered"], 1)
+            self.assertEqual(rep["catalogStats"]["knownBaseline"], len(mf.firmware_versions))
+            self.assertEqual(len(rep["rejectedE10"]), 1)
+            self.assertEqual(rep["rejectedE10"][0]["version"], "1.2.2")
+            self.assertEqual(len(rep["newReleases"]), 1)
+            self.assertEqual(rep["newReleases"][0]["version"], "1.2.6")
+            self.assertTrue(rep["newReleases"][0]["e10Passed"])
+            self.assertEqual(rep["replacedEntries"], [])
+            self.assertEqual(rep["endpointErrors"], [])
 
         # 原地替换 remoteFile -> 10
         ota_replaced = copy.deepcopy(known_ota)
         ota_replaced[0]["file"] = "ota-config-file/replaced.fot"
         with mock.patch.object(upstream, "fetch_json", side_effect=make_fetcher(ota_replaced)):
             self.assertEqual(upstream.cmd_fetch_catalog(self.manifest_path, timeout=5), 10)
+
+    def test_fetch_catalog_envelope_code_error_and_json_out(self) -> None:
+        def fake_nonzero_code(url: str, timeout: int = 15):
+            if "products/all" in url:
+                return {"code": 500, "desc": "boom", "data": []}
+            return {"code": 0, "data": []}
+
+        with tempfile.TemporaryDirectory() as td:
+            json_path = Path(td) / "err.json"
+            with mock.patch.object(upstream, "fetch_json", side_effect=fake_nonzero_code):
+                rc = upstream.cmd_fetch_catalog(self.manifest_path, timeout=5, json_out=json_path)
+            self.assertEqual(rc, upstream.EXIT_NETWORK_OR_SCHEMA)
+            rep = json.loads(json_path.read_text(encoding="utf-8"))
+            self.assertEqual(rep["status"], "error")
+            self.assertEqual(rep["exitCode"], 2)
+            self.assertEqual(rep["errorKind"], upstream.ERROR_KIND_SCHEMA)
+            self.assertTrue(any(e["fatal"] and e["endpoint"] == "products" for e in rep["endpointErrors"]))
+
+    def test_fetch_catalog_aux_http_400_non_fatal_and_waf_html_classification(self) -> None:
+        mf = self.manifest
+        known_ota = [
+            {
+                "uuid": item.uuid,
+                "version": item.version,
+                "name": item.catalog_name,
+                "file": item.remote_file,
+                "parentUuid": upstream.ZERO_UUID,
+            }
+            for item in (*mf.firmware_versions, *mf.rejected_entries)
+        ]
+        products = [{"uuid": mf.product_uuid, "freqResponse": "freq-response-file/uWXLfdybbi00Q90ZTYmDL.txt"}]
+
+        def aux_400_fetcher(url: str, timeout: int = 15, **_kwargs):
+            if "products/all" in url:
+                return {"code": 0, "data": products}
+            if "ota-configs/all" in url:
+                return {"code": 0, "data": known_ota}
+            if "ota-config-equalizers" in url or "ota-config-voices" in url:
+                raise upstream.UpstreamFetchError(
+                    upstream.ERROR_KIND_SCHEMA, "HTTP 400: Bad Request", http_status=400, attempts=1
+                )
+            return {"code": 0, "data": []}
+
+        with tempfile.TemporaryDirectory() as td:
+            out_path = Path(td) / "aux_warn.json"
+            with mock.patch.object(upstream, "fetch_json", side_effect=aux_400_fetcher):
+                rc = upstream.cmd_fetch_catalog(self.manifest_path, timeout=5, json_out=out_path)
+            self.assertEqual(rc, upstream.EXIT_OK)
+            rep = json.loads(out_path.read_text(encoding="utf-8"))
+            self.assertEqual(rep["status"], "ok")
+            self.assertEqual(rep["catalogStats"]["endpointsFailedAux"], 2)
+            self.assertEqual(rep["auxiliarySummary"]["otaConfigEqualizers"]["errorKind"], "auxiliary_bad_request")
+
+        def waf_fetcher(url: str, timeout: int = 15, **_kwargs):
+            raise upstream.UpstreamFetchError(
+                upstream.ERROR_KIND_WAF_HTML,
+                "响应疑似 WAF/CDN HTML 拦截页面",
+                http_status=200,
+                attempts=1,
+            )
+
+        with tempfile.TemporaryDirectory() as td:
+            out_path = Path(td) / "waf.json"
+            with mock.patch.object(upstream, "fetch_json", side_effect=waf_fetcher):
+                rc = upstream.cmd_fetch_catalog(self.manifest_path, timeout=5, json_out=out_path)
+            self.assertEqual(rc, upstream.EXIT_NETWORK_OR_SCHEMA)
+            rep = json.loads(out_path.read_text(encoding="utf-8"))
+            self.assertEqual(rep["errorKind"], upstream.ERROR_KIND_WAF_HTML)
+
+    def test_fetch_json_retries_transient_503_and_network_error(self) -> None:
+        import urllib.error
+
+        sleeps: list[float] = []
+        calls = 0
+
+        class FakeResp:
+            status = 200
+            headers = {"Content-Type": "application/json"}
+
+            def read(self) -> bytes:
+                return json.dumps({"code": 0, "data": [{"uuid": "ok"}]}).encode("utf-8")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        def flaky_urlopen(_req, timeout=25):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise urllib.error.HTTPError(
+                    url="https://example.invalid/api",
+                    code=503,
+                    msg="Service Unavailable",
+                    hdrs={},  # type: ignore[arg-type]
+                    fp=None,
+                )
+            if calls == 2:
+                raise urllib.error.URLError("temporary reset")
+            return FakeResp()
+
+        with mock.patch.object(upstream.urllib.request, "urlopen", side_effect=flaky_urlopen):
+            payload = upstream.fetch_json(
+                "https://example.invalid/api",
+                timeout=25,
+                retries=3,
+                backoff_sec=3.0,
+                sleep_fn=sleeps.append,
+            )
+        self.assertEqual(calls, 3)
+        self.assertEqual(sleeps, [3.0, 6.0])
+        self.assertEqual(payload, {"code": 0, "data": [{"uuid": "ok"}]})
+
+        # HTML WAF 响应应立即分类为 waf_or_html_block，不与 JSON schema 错误混淆
+        class FakeHtmlResp:
+            status = 200
+            headers = {"Content-Type": "text/html; charset=utf-8"}
+
+            def read(self) -> bytes:
+                return b"<!doctype html><html><script>acw_sc__v2='x'</script></html>"
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        with mock.patch.object(upstream.urllib.request, "urlopen", return_value=FakeHtmlResp()):
+            with self.assertRaises(upstream.UpstreamFetchError) as ctx:
+                upstream.fetch_json("https://example.invalid/api", retries=3, sleep_fn=sleeps.append)
+        self.assertEqual(ctx.exception.error_kind, upstream.ERROR_KIND_WAF_HTML)
 
     def test_check_local_empty_dir_and_strict(self) -> None:
         with tempfile.TemporaryDirectory() as td:

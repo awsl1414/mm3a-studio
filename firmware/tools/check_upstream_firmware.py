@@ -3,24 +3,30 @@
 
 常用用法：
   python3 firmware/tools/check_upstream_firmware.py --check-local [--strict]
-  python3 firmware/tools/check_upstream_firmware.py --fetch-catalog
+  python3 firmware/tools/check_upstream_firmware.py --fetch-catalog [--json] [--json-out <path>]
+  python3 firmware/tools/check_upstream_firmware.py --json-out <path>
   python3 firmware/tools/check_upstream_firmware.py --diff-fot <旧基线.fot> <新版.fot>
 
 退出码约定：
   0  - 校验通过 / 线上无未收录新版 / 差异安全无冲突
   1  - --check-local 校验失败（或 --strict 缺失基线） / --diff-fot 发现洞位冲突或锚点漂移
-  2  - 网络请求失败或上游 API Schema 异常（含核心端点返回空列表）
+  2  - 网络请求失败或上游 API Schema 异常（含核心端点返回空列表、非零业务码或 WAF/HTML 拦截）
   10 - --fetch-catalog 发现未收录新版官方固件或已收录条目的 remoteFile 被原地替换
   20 - --diff-fot 高危阻断：boot_loader / boot_header / region_table 发生字节变动
 """
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
+import http.client
 import json
 import os
 from pathlib import Path
 import sys
+import time
+from typing import Any, Callable
 import urllib.error
+import urllib.parse
 import urllib.request
 
 TOOLS_DIR = Path(__file__).resolve().parent
@@ -33,7 +39,25 @@ EXIT_CHECK_OR_CONFLICT = 1
 EXIT_NETWORK_OR_SCHEMA = 2
 EXIT_UPSTREAM_UPDATE = 10
 EXIT_CRITICAL_BOOT_DIFF = 20
-DEFAULT_HTTP_TIMEOUT_SEC = 15
+DEFAULT_HTTP_TIMEOUT_SEC = 25
+DEFAULT_HTTP_RETRIES = 3
+DEFAULT_RETRY_BACKOFF_SEC = 3.0
+MAX_RETRY_AFTER_SEC = 30.0
+RETRYABLE_HTTP_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
+
+# 面向海外 GitHub Actions runner 经阿里云 ESA 访问时的标准请求头，避免因过简头触发 WAF 误拦。
+DEFAULT_HTTP_HEADERS: dict[str, str] = {
+    "User-Agent": (
+        "Mozilla/5.0 (compatible; mm3a-studio-baseline-checker/1.0; "
+        "+https://github.com/awsl1414/mm3a-studio)"
+    ),
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+}
+
+ZERO_UUID = "00000000-0000-0000-0000-000000000000"
+MM3A_NAME_MARKERS = ("mm3a", "md-sp-007")
+WAF_HTML_MARKERS = ("acw_sc__v2", "cdn_sec_tc", "cloudflare", "captcha", "<html", "<!doctype")
 
 # --fetch-catalog 中必须返回非空列表的核心端点（防止 Schema 变更返回空列表误绿）。
 CORE_NONEMPTY_ENDPOINTS = ("products", "otaConfigs")
@@ -44,6 +68,11 @@ AUXILIARY_ENDPOINTS = (
     "otaConfigAppResources",
     "promptToneOtas",
 )
+
+ERROR_KIND_TRANSIENT = "transient_network"
+ERROR_KIND_WAF_HTML = "waf_or_html_block"
+ERROR_KIND_SCHEMA = "schema_or_contract"
+ERROR_KIND_AUX_BAD_REQUEST = "auxiliary_bad_request"
 
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
@@ -170,24 +199,166 @@ def cmd_check_local(manifest_path: Path, fw_dir_arg: str | None, *, strict: bool
     return EXIT_OK
 
 
-def fetch_json(url: str, timeout: int = DEFAULT_HTTP_TIMEOUT_SEC) -> object:
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": "mm3a-studio-baseline-checker/0.2",
-            "Accept": "application/json",
-        },
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+class UpstreamFetchError(Exception):
+    """上游 API 请求或响应解析错误，携带稳定分类字段供 JSON 报告与 CI 决策消费。"""
+
+    def __init__(
+        self,
+        error_kind: str,
+        message: str,
+        *,
+        http_status: int | None = None,
+        attempts: int = 1,
+    ) -> None:
+        super().__init__(message)
+        self.error_kind = error_kind
+        self.message = message
+        self.http_status = http_status
+        self.attempts = attempts
+
+
+def _is_html_or_waf_body(body_text: str, content_type: str = "") -> bool:
+    ctype = content_type.lower()
+    if "text/html" in ctype or "application/xhtml" in ctype:
+        return True
+    sample = body_text.lstrip()[:512].lower()
+    if sample.startswith("<"):
+        return True
+    return any(marker in sample for marker in WAF_HTML_MARKERS)
+
+
+def _parse_retry_after(header_value: str | None) -> float | None:
+    if not header_value:
+        return None
+    raw = header_value.strip()
+    if raw.isdigit():
+        return min(float(raw), MAX_RETRY_AFTER_SEC)
+    return None
+
+
+def _compute_backoff_delay(
+    attempt: int,
+    backoff_sec: float,
+    retry_after: float | None = None,
+) -> float:
+    if retry_after is not None and retry_after >= 0:
+        return retry_after
+    return backoff_sec * (2 ** (attempt - 1))
+
+
+def fetch_json(
+    url: str,
+    timeout: int = DEFAULT_HTTP_TIMEOUT_SEC,
+    *,
+    retries: int = DEFAULT_HTTP_RETRIES,
+    backoff_sec: float = DEFAULT_RETRY_BACKOFF_SEC,
+    extra_headers: dict[str, str] | None = None,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> object:
+    """请求上游 JSON 接口；对网络抖动/超时/429/5xx 执行有界指数退避重试并分类错误。"""
+    headers = dict(DEFAULT_HTTP_HEADERS)
+    if extra_headers:
+        headers.update(extra_headers)
+    max_attempts = max(1, retries)
+
+    for attempt in range(1, max_attempts + 1):
+        req = urllib.request.Request(url, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw_bytes = resp.read()
+                content_type = resp.headers.get("Content-Type", "")
+                text = raw_bytes.decode("utf-8", errors="replace")
+                if _is_html_or_waf_body(text, content_type):
+                    snippet = " ".join(text.split())[:120]
+                    raise UpstreamFetchError(
+                        ERROR_KIND_WAF_HTML,
+                        f"响应疑似 WAF/CDN HTML 拦截页面（Content-Type={content_type or 'unknown'}）：{snippet}",
+                        http_status=getattr(resp, "status", 200),
+                        attempts=attempt,
+                    )
+                try:
+                    return json.loads(text)
+                except json.JSONDecodeError as exc:
+                    raise UpstreamFetchError(
+                        ERROR_KIND_SCHEMA,
+                        f"JSON 解码失败：{exc}",
+                        http_status=getattr(resp, "status", 200),
+                        attempts=attempt,
+                    ) from exc
+        except UpstreamFetchError:
+            raise
+        except urllib.error.HTTPError as exc:
+            body_text = ""
+            content_type = ""
+            try:
+                content_type = exc.headers.get("Content-Type", "") if exc.headers else ""
+                body_text = exc.read().decode("utf-8", errors="replace")
+            except OSError:
+                pass
+            retry_after = _parse_retry_after(
+                exc.headers.get("Retry-After") if exc.headers else None
+            )
+            if exc.code in RETRYABLE_HTTP_STATUS_CODES:
+                if attempt < max_attempts:
+                    sleep_fn(_compute_backoff_delay(attempt, backoff_sec, retry_after))
+                    continue
+                raise UpstreamFetchError(
+                    ERROR_KIND_TRANSIENT,
+                    f"HTTP {exc.code}: {exc.reason}（已重试 {attempt} 次）",
+                    http_status=exc.code,
+                    attempts=attempt,
+                ) from exc
+            if _is_html_or_waf_body(body_text, content_type):
+                snippet = " ".join(body_text.split())[:120]
+                raise UpstreamFetchError(
+                    ERROR_KIND_WAF_HTML,
+                    f"HTTP {exc.code} 疑似 WAF/CDN 拦截（{snippet}）",
+                    http_status=exc.code,
+                    attempts=attempt,
+                ) from exc
+            raise UpstreamFetchError(
+                ERROR_KIND_SCHEMA,
+                f"HTTP {exc.code}: {exc.reason}",
+                http_status=exc.code,
+                attempts=attempt,
+            ) from exc
+        except (
+            urllib.error.URLError,
+            TimeoutError,
+            ConnectionError,
+            http.client.HTTPException,
+            OSError,
+        ) as exc:
+            if attempt < max_attempts:
+                sleep_fn(_compute_backoff_delay(attempt, backoff_sec))
+                continue
+            raise UpstreamFetchError(
+                ERROR_KIND_TRANSIENT,
+                f"网络/超时异常：{exc}（已重试 {attempt} 次）",
+                http_status=None,
+                attempts=attempt,
+            ) from exc
+
+    raise UpstreamFetchError(ERROR_KIND_TRANSIENT, "请求失败：超出最大重试次数", attempts=max_attempts)
 
 
 def extract_items(payload: object, *, endpoint_name: str = "endpoint", allow_empty: bool = False) -> list[dict]:
-    """从 API 响应中提取 dict 条目列表；Schema 不符或核心端点为空时抛 ValueError。"""
+    """从 API 响应中提取 dict 条目列表；校验信封 code 与结构，Schema 不符或核心端点为空时抛 ValueError。"""
     if isinstance(payload, list):
         raw_items = payload
-    elif isinstance(payload, dict) and isinstance(payload.get("data"), list):
-        raw_items = payload["data"]
+    elif isinstance(payload, dict):
+        if "code" in payload:
+            code = payload.get("code")
+            if isinstance(code, bool) or code != 0:
+                raise ValueError(
+                    f"端点 {endpoint_name} 返回非零业务码：code={code!r}, desc={payload.get('desc')!r}"
+                )
+        data = payload.get("data")
+        if not isinstance(data, list):
+            raise ValueError(
+                f"端点 {endpoint_name} 响应 Schema 异常：期望 JSON 数组或包含 data 数组的对象"
+            )
+        raw_items = data
     else:
         raise ValueError(f"端点 {endpoint_name} 响应 Schema 异常：期望 JSON 数组或包含 data 数组的对象")
 
@@ -201,21 +372,23 @@ def extract_items(payload: object, *, endpoint_name: str = "endpoint", allow_emp
 
 def _entry_product_uuids(entry: dict) -> set[str]:
     uuids: set[str] = set()
-    for key in ("productUuid", "product_uuid", "productId"):
+    for key in ("productUuid", "product_uuid", "productId", "parentUuid", "parent_uuid"):
         val = entry.get(key)
-        if isinstance(val, str) and val:
+        if isinstance(val, str) and val and val != ZERO_UUID:
             uuids.add(val)
     prod = entry.get("product")
     if isinstance(prod, dict):
         val = prod.get("uuid")
-        if isinstance(val, str) and val:
+        if isinstance(val, str) and val and val != ZERO_UUID:
             uuids.add(val)
     products = entry.get("products")
     if isinstance(products, list):
         for p in products:
-            if isinstance(p, dict) and isinstance(p.get("uuid"), str):
-                uuids.add(p["uuid"])
-            elif isinstance(p, str) and p:
+            if isinstance(p, dict):
+                val = p.get("uuid")
+                if isinstance(val, str) and val and val != ZERO_UUID:
+                    uuids.add(val)
+            elif isinstance(p, str) and p and p != ZERO_UUID:
                 uuids.add(p)
     return uuids
 
@@ -228,129 +401,343 @@ def _entry_remote_file(entry: dict) -> str:
     return ""
 
 
-def cmd_fetch_catalog(manifest_path: Path, timeout: int) -> int:
+def _rejected_file_markers(manifest: Any) -> tuple[str, ...]:
+    markers: list[str] = []
+    for item in manifest.rejected_entries:
+        stem = Path(item.remote_file.split("?", 1)[0].split("#", 1)[0]).stem.lower()
+        if stem and len(stem) >= 8:
+            markers.append(stem)
+    return tuple(markers)
+
+
+def _is_mm3a_ota_entry(
+    entry: dict,
+    *,
+    product_uuid: str,
+    known_ota_uuids: set[str],
+    rejected_markers: tuple[str, ...],
+) -> bool:
+    """对齐 crates/mm3a-community 的 MM3A 匹配规则：兼容线上 ota-configs/all 全零 parentUuid 现状。"""
+    uid = str(entry.get("uuid", ""))
+    if uid in known_ota_uuids:
+        return True
+    if product_uuid in _entry_product_uuids(entry):
+        return True
+    name_lower = str(entry.get("name", "")).lower()
+    if any(marker in name_lower for marker in MM3A_NAME_MARKERS):
+        return True
+    file_lower = _entry_remote_file(entry).lower()
+    if file_lower and any(marker in file_lower for marker in rejected_markers):
+        return True
+    return False
+
+
+def _e10_precheck_metadata(
+    entry: dict,
+    *,
+    rejected_versions: set[str],
+    rejected_markers: tuple[str, ...],
+) -> tuple[bool, str | None]:
+    """对未收录的新 MM3A 条目执行勘误 E-10 元数据预检（扩展名/误标版本/已知坏文件特征）。"""
+    version = str(entry.get("version", "")).strip()
+    remote_file = _entry_remote_file(entry)
+    file_lower = remote_file.lower()
+    file_no_query = file_lower.split("?", 1)[0].split("#", 1)[0]
+
+    if version in rejected_versions or any(m in file_lower for m in rejected_markers):
+        return False, f"勘误 E-10：命中已知误标高通固件特征（version={version!r}, file={remote_file!r}）"
+    if not file_no_query.endswith(".fot"):
+        return False, f"勘误 E-10：固件文件扩展名不是 .fot（{remote_file or '<empty>'}）"
+    return True, None
+
+
+def _build_endpoint_request(
+    api_base: str,
+    ep_name: str,
+    raw_path: str,
+    *,
+    product_uuid: str,
+    baseline_version: str,
+) -> tuple[str, dict[str, str] | None]:
+    url = api_base + raw_path.lstrip("/")
+    extra_headers: dict[str, str] | None = None
+    query: dict[str, str] = {}
+
+    if ep_name == "otaConfigAppResources":
+        query = {"productUuid": product_uuid, "version": baseline_version}
+    elif ep_name == "promptToneOtas":
+        query = {"productUuid": product_uuid, "sku": ""}
+        extra_headers = {"language": "zh"}
+    elif ep_name in ("otaConfigEqualizers", "otaConfigVoices"):
+        query = {"productUuid": product_uuid, "version": baseline_version}
+
+    if query:
+        sep = "&" if "?" in url else "?"
+        url = f"{url}{sep}{urllib.parse.urlencode(query)}"
+    return url, extra_headers
+
+
+def _emit_report(report: dict[str, Any], *, json_out: Path | None, json_stdout: bool) -> None:
+    if json_out is not None:
+        json_out.parent.mkdir(parents=True, exist_ok=True)
+        json_out.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    if json_stdout:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+
+
+def _record_endpoint_error(
+    endpoint_errors: list[dict[str, Any]],
+    auxiliary_summary: dict[str, dict[str, Any]],
+    *,
+    ep_name: str,
+    url: str,
+    is_core: bool,
+    error_kind: str,
+    http_status: int | None,
+    attempts: int,
+    message: str,
+) -> None:
+    if not is_core and http_status == 400 and error_kind == ERROR_KIND_SCHEMA:
+        error_kind = ERROR_KIND_AUX_BAD_REQUEST
+    endpoint_errors.append(
+        {"endpoint": ep_name, "url": url, "fatal": is_core, "errorKind": error_kind,
+         "httpStatus": http_status, "attempts": attempts, "message": message}
+    )
+    if not is_core:
+        auxiliary_summary[ep_name] = {
+            "ok": False, "totalCount": 0, "relatedCount": 0,
+            "httpStatus": http_status, "errorKind": error_kind,
+        }
+
+
+def _classify_fatal_error_kind(endpoint_errors: list[dict[str, Any]]) -> str | None:
+    fatal_kinds = [e["errorKind"] for e in endpoint_errors if e.get("fatal")]
+    if not fatal_kinds:
+        return None
+    if ERROR_KIND_SCHEMA in fatal_kinds:
+        return ERROR_KIND_SCHEMA
+    return ERROR_KIND_WAF_HTML if ERROR_KIND_WAF_HTML in fatal_kinds else ERROR_KIND_TRANSIENT
+
+
+def _call_fetch_endpoint(
+    url: str, *, timeout: int, retries: int, backoff_sec: float, extra_headers: dict[str, str] | None
+) -> object:
+    """调用 fetch_json；兼容外部单测对 fetch_json(url, timeout=...) 的精简签名 mock。"""
+    if retries == DEFAULT_HTTP_RETRIES and backoff_sec == DEFAULT_RETRY_BACKOFF_SEC and not extra_headers:
+        return fetch_json(url, timeout=timeout)
+    try:
+        return fetch_json(url, timeout=timeout, retries=retries, backoff_sec=backoff_sec, extra_headers=extra_headers)
+    except TypeError:
+        return fetch_json(url, timeout=timeout)
+
+
+def _print_catalog_summary(
+    report: dict[str, Any], known_baseline_total: int, endpoints_checked: int
+) -> None:
+    stats = report["catalogStats"]
+    print(f"官方目录检索完成（共巡检 {endpoints_checked} 个端点，productUuid={report['productUuid']}）：")
+    print(
+        f"  [otaConfigs] 总计 {stats['totalOtaConfigs']} 条，精确匹配 MM3A {stats['matchedMm3a']} 条"
+        f"（已过滤非 MM3A {stats['nonMm3aFiltered']} 条；基线 {stats['knownBaseline']}/{known_baseline_total}，"
+        f"E-10 拦截 {len(report['rejectedE10'])}，新发现 {stats['newReleases']}，原地替换 {stats['replacedEntries']}）"
+    )
+    freq = report["freqResponse"]
+    if freq["foundProduct"]:
+        print(
+            f"  ! 官方产品频响曲线已更新：{freq['baselineFile']} -> {freq['remoteFile']}"
+            if freq["updated"] else "  [products] MM3A 产品频响曲线与本地基线一致"
+        )
+    else:
+        print("  ! 警告：products 列表中未找到 MM3A productUuid", file=sys.stderr)
+    for ep_name in AUXILIARY_ENDPOINTS:
+        s = report["auxiliarySummary"].get(ep_name)
+        if not s:
+            continue
+        if s["ok"]:
+            print(f"  [{ep_name}] 总计 {s['totalCount']} 条，匹配 MM3A 相关 {s['relatedCount']} 条")
+        else:
+            print(f"  ! [{ep_name}] 辅助端点未返回数据（非阻断，{s['errorKind']}）：HTTP {s['httpStatus']}")
+    if report["replacedEntries"]:
+        print("\n! 高危告警：以下已收录 UUID 的 remoteFile 被官方原地替换：", file=sys.stderr)
+        for rep in report["replacedEntries"]:
+            print(f"  - {rep['label']} (uuid={rep['uuid']}): {rep['oldFile']} -> {rep['newFile']}", file=sys.stderr)
+    if report["newReleases"]:
+        print("\n! 发现未收录的新官方固件条目（请按 firmware/baselines/UPSTREAM_UPDATE_SOP.md 跟进）：")
+        for entry in report["newReleases"]:
+            tag = "E-10 元数据预检通过" if entry["e10Passed"] else f"E-10 拦截：{entry['e10Reason']}"
+            print(
+                f"  - version={entry['version']!r} name={entry['name']!r} uuid={entry['uuid']!r} [{tag}]\n"
+                f"    下载链接：{entry['downloadUrl'] or '(无文件字段)'}\n    发布说明：{entry['desc'] or '(空)'}"
+            )
+    if report["exitCode"] == EXIT_OK:
+        print("✓ 线上暂无未收录的 MM3A 新固件或原地替换，当前基线已是最新。")
+
+
+def cmd_fetch_catalog(
+    manifest_path: Path,
+    timeout: int,
+    *,
+    retries: int = DEFAULT_HTTP_RETRIES,
+    backoff_sec: float = DEFAULT_RETRY_BACKOFF_SEC,
+    json_out: Path | None = None,
+    json_stdout: bool = False,
+) -> int:
     manifest = manifest_loader.load_manifest(manifest_path, repo_root=REPO_ROOT)
     api_base = manifest.catalog_api_base.rstrip("/") + "/"
     cdn_base = manifest.cdn_base.rstrip("/") + "/"
+    checked_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     known_by_uuid = {item.uuid: item for item in manifest.firmware_versions}
     rejected_by_uuid = {item.uuid: item for item in manifest.rejected_entries}
     known_ota_uuids = set(known_by_uuid) | set(rejected_by_uuid)
+    rejected_versions = {item.version.strip() for item in manifest.rejected_entries}
+    rejected_markers = _rejected_file_markers(manifest)
     product_uuid = manifest.product_uuid
 
     payloads: dict[str, list[dict]] = {}
-    all_endpoints = [ep for ep in CORE_NONEMPTY_ENDPOINTS if ep in manifest.endpoints]
-    for ep in AUXILIARY_ENDPOINTS:
-        if ep in manifest.endpoints:
-            all_endpoints.append(ep)
-    for ep in manifest.endpoints:
-        if ep not in all_endpoints:
-            all_endpoints.append(ep)
+    endpoint_errors: list[dict[str, Any]] = []
+    auxiliary_summary: dict[str, dict[str, Any]] = {}
+    all_endpoints = [ep for ep in (*CORE_NONEMPTY_ENDPOINTS, *AUXILIARY_ENDPOINTS) if ep in manifest.endpoints]
+    all_endpoints.extend(ep for ep in manifest.endpoints if ep not in all_endpoints)
 
     for ep_name in all_endpoints:
-        ep_url = api_base + manifest.endpoints[ep_name].lstrip("/")
+        is_core = ep_name in CORE_NONEMPTY_ENDPOINTS
+        ep_url, extra_headers = _build_endpoint_request(
+            api_base, ep_name, manifest.endpoints[ep_name],
+            product_uuid=product_uuid, baseline_version=manifest.current_patch_baseline,
+        )
         try:
-            raw_payload = fetch_json(ep_url, timeout=timeout)
-            payloads[ep_name] = extract_items(
-                raw_payload,
-                endpoint_name=ep_name,
-                allow_empty=(ep_name not in CORE_NONEMPTY_ENDPOINTS),
+            raw_payload = _call_fetch_endpoint(
+                ep_url, timeout=timeout, retries=retries, backoff_sec=backoff_sec, extra_headers=extra_headers
+            )
+            payloads[ep_name] = extract_items(raw_payload, endpoint_name=ep_name, allow_empty=not is_core)
+        except UpstreamFetchError as exc:
+            _record_endpoint_error(
+                endpoint_errors, auxiliary_summary, ep_name=ep_name, url=ep_url, is_core=is_core,
+                error_kind=exc.error_kind, http_status=exc.http_status, attempts=exc.attempts, message=exc.message,
             )
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, ValueError) as exc:
-            print(f"✗ 拉取或解析端点 {ep_name}（{ep_url}）失败：{exc}", file=sys.stderr)
-            return EXIT_NETWORK_OR_SCHEMA
+            kind = ERROR_KIND_TRANSIENT if isinstance(exc, (urllib.error.URLError, TimeoutError)) else ERROR_KIND_SCHEMA
+            _record_endpoint_error(
+                endpoint_errors, auxiliary_summary, ep_name=ep_name, url=ep_url, is_core=is_core,
+                error_kind=kind, http_status=None, attempts=1, message=str(exc),
+            )
+
+    fatal_errors = [e for e in endpoint_errors if e["fatal"]]
+    if fatal_errors:
+        report: dict[str, Any] = {
+            "status": "error", "exitCode": EXIT_NETWORK_OR_SCHEMA,
+            "errorKind": _classify_fatal_error_kind(endpoint_errors), "checkedAt": checked_at,
+            "baselineVersion": manifest.current_patch_baseline, "productUuid": product_uuid,
+            "catalogStats": {
+                "endpointsChecked": len(all_endpoints), "endpointsFailedFatal": len(fatal_errors),
+                "endpointsFailedAux": len(endpoint_errors) - len(fatal_errors),
+                "totalProducts": len(payloads.get("products", [])),
+                "totalOtaConfigs": len(payloads.get("otaConfigs", [])),
+            },
+            "newReleases": [], "replacedEntries": [], "rejectedE10": [],
+            "endpointErrors": endpoint_errors, "auxiliarySummary": auxiliary_summary, "freqResponse": None,
+        }
+        _emit_report(report, json_out=json_out, json_stdout=json_stdout)
+        if not json_stdout:
+            for err in fatal_errors:
+                print(f"✗ 拉取或解析核心端点 {err['endpoint']}（{err['url']}）失败 [{err['errorKind']}]：{err['message']}", file=sys.stderr)
+        return EXIT_NETWORK_OR_SCHEMA
 
     ota_items_all = payloads.get("otaConfigs", [])
     matched_ota = [
-        item
-        for item in ota_items_all
-        if product_uuid in _entry_product_uuids(item) or item.get("uuid") in known_ota_uuids
+        item for item in ota_items_all
+        if _is_mm3a_ota_entry(item, product_uuid=product_uuid, known_ota_uuids=known_ota_uuids, rejected_markers=rejected_markers)
     ]
-
-    new_entries: list[dict] = []
-    replaced_entries: list[tuple[str, str, str, str]] = []  # (label, uuid, old_file, new_file)
+    new_releases: list[dict[str, Any]] = []
+    replaced_entries: list[dict[str, Any]] = []
+    rejected_e10: list[dict[str, Any]] = []
+    known_baseline_matched = 0
+    known_rejected_matched = 0
 
     for item in matched_ota:
         uid = str(item.get("uuid", ""))
         remote_file = _entry_remote_file(item)
+        dl_url = cdn_base + remote_file.lstrip("/") if remote_file else ""
         if uid in known_by_uuid:
+            known_baseline_matched += 1
             expected = known_by_uuid[uid].remote_file
             if expected and remote_file and remote_file != expected:
-                replaced_entries.append(
-                    (f"基线 v{known_by_uuid[uid].version}", uid, expected, remote_file)
-                )
+                replaced_entries.append({
+                    "label": f"基线 v{known_by_uuid[uid].version}", "kind": "baseline_replaced",
+                    "uuid": uid, "version": known_by_uuid[uid].version,
+                    "oldFile": expected, "newFile": remote_file, "newDownloadUrl": dl_url,
+                })
         elif uid in rejected_by_uuid:
-            expected = rejected_by_uuid[uid].remote_file
-            if expected and remote_file and remote_file != expected:
-                replaced_entries.append(
-                    (f"黑名单 v{rejected_by_uuid[uid].version}", uid, expected, remote_file)
-                )
+            known_rejected_matched += 1
+            rej = rejected_by_uuid[uid]
+            rejected_e10.append({
+                "uuid": uid, "version": str(item.get("version") or rej.version),
+                "name": str(item.get("name") or rej.catalog_name),
+                "remoteFile": remote_file or rej.remote_file, "source": "manifest_blacklist", "reason": rej.reason,
+            })
+            if rej.remote_file and remote_file and remote_file != rej.remote_file:
+                replaced_entries.append({
+                    "label": f"黑名单 v{rej.version}", "kind": "rejected_replaced",
+                    "uuid": uid, "version": rej.version,
+                    "oldFile": rej.remote_file, "newFile": remote_file, "newDownloadUrl": dl_url,
+                })
         else:
-            new_entries.append(item)
+            e10_ok, e10_reason = _e10_precheck_metadata(
+                item, rejected_versions=rejected_versions, rejected_markers=rejected_markers
+            )
+            rec = {
+                "uuid": uid, "version": str(item.get("version", "")), "name": str(item.get("name", "")),
+                "remoteFile": remote_file, "downloadUrl": dl_url, "desc": str(item.get("desc") or ""),
+                "status": item.get("status"), "e10Passed": e10_ok, "e10Reason": e10_reason,
+            }
+            new_releases.append(rec)
+            if not e10_ok:
+                rejected_e10.append({
+                    "uuid": uid, "version": rec["version"], "name": rec["name"],
+                    "remoteFile": remote_file, "source": "new_entry_blocked_e10",
+                    "reason": e10_reason or "未通过 E-10 预检",
+                })
 
-    print(f"官方目录检索完成（共巡检 {len(all_endpoints)} 个端点，productUuid={product_uuid}）：")
-    print(
-        f"  [otaConfigs] 总计 {len(ota_items_all)} 条，精确匹配 MM3A {len(matched_ota)} 条"
-        f"（基线 {len(known_by_uuid)}，黑名单 {len(rejected_by_uuid)}，"
-        f"新发现 {len(new_entries)}，原地替换 {len(replaced_entries)}）"
-    )
-
+    ref_freq = next((a.remote_file for a in manifest.reference_assets if a.id == "mm3a-freq-response"), None)
+    freq_info: dict[str, Any] = {"foundProduct": False, "baselineFile": ref_freq, "remoteFile": None, "updated": False}
     for prod in payloads.get("products", []):
         if prod.get("uuid") == product_uuid:
-            ref_freq = next(
-                (a.remote_file for a in manifest.reference_assets if a.id == "mm3a-freq-response"),
-                None,
-            )
-            remote_freq = prod.get("freqResponse")
-            if ref_freq and remote_freq and remote_freq != ref_freq:
-                print(f"  ! 官方产品频响曲线已更新：{ref_freq} -> {remote_freq}")
-            else:
-                print("  [products] MM3A 产品频响曲线与本地基线一致")
+            rf = prod.get("freqResponse")
+            freq_info = {"foundProduct": True, "baselineFile": ref_freq, "remoteFile": rf, "updated": bool(ref_freq and rf and rf != ref_freq)}
             break
-    else:
-        print("  ! 警告：products 列表中未找到 MM3A productUuid", file=sys.stderr)
 
-    # 巡检其余 4 个辅助端点（均衡器/语音/App 资源/提示音）。
     for ep_name in AUXILIARY_ENDPOINTS:
         if ep_name not in payloads:
             continue
         ep_items = payloads[ep_name]
-        related = [
-            it
-            for it in ep_items
+        related = sum(
+            1 for it in ep_items
             if product_uuid in _entry_product_uuids(it)
-            or any(
-                str(it.get(k, "")) in known_ota_uuids
-                for k in ("otaConfigUuid", "ota_config_uuid", "otaUuid")
-            )
-        ]
-        print(f"  [{ep_name}] 总计 {len(ep_items)} 条，匹配 MM3A 相关 {len(related)} 条")
+            or any(str(it.get(k, "")) in known_ota_uuids for k in ("otaConfigUuid", "ota_config_uuid", "otaUuid"))
+            or str(it.get("uri", "")).startswith("/bluetrumusb")
+        )
+        auxiliary_summary[ep_name] = {"ok": True, "totalCount": len(ep_items), "relatedCount": related, "httpStatus": 200, "errorKind": None}
 
-    has_alert = False
-    if replaced_entries:
-        has_alert = True
-        print("\n! 高危告警：以下已收录 UUID 的 remoteFile 被官方原地替换：", file=sys.stderr)
-        for label, uid, old_f, new_f in replaced_entries:
-            print(f"  - {label} (uuid={uid}): {old_f} -> {new_f}", file=sys.stderr)
-
-    if new_entries:
-        has_alert = True
-        print("\n! 发现未收录的新官方固件条目（请按 firmware/baselines/UPSTREAM_UPDATE_SOP.md 跟进）：")
-        for entry in new_entries:
-            remote_file = _entry_remote_file(entry)
-            dl_url = cdn_base + remote_file.lstrip("/") if remote_file else "(无文件字段)"
-            print(
-                f"  - version={entry.get('version')!r} name={entry.get('name')!r} "
-                f"uuid={entry.get('uuid')!r}\n"
-                f"    下载链接：{dl_url}\n"
-                f"    发布说明：{entry.get('desc') or '(空)'}"
-            )
-
-    if has_alert:
-        return EXIT_UPSTREAM_UPDATE
-
-    print("✓ 线上暂无未收录的 MM3A 新固件或原地替换，当前基线已是最新。")
-    return EXIT_OK
+    has_alert = bool(replaced_entries or new_releases)
+    exit_code = EXIT_UPSTREAM_UPDATE if has_alert else EXIT_OK
+    report = {
+        "status": "update_detected" if has_alert else "ok", "exitCode": exit_code, "errorKind": None,
+        "checkedAt": checked_at, "baselineVersion": manifest.current_patch_baseline, "productUuid": product_uuid,
+        "catalogStats": {
+            "endpointsChecked": len(all_endpoints), "endpointsFailedFatal": 0, "endpointsFailedAux": len(endpoint_errors),
+            "totalProducts": len(payloads.get("products", [])), "totalOtaConfigs": len(ota_items_all),
+            "matchedMm3a": len(matched_ota), "nonMm3aFiltered": len(ota_items_all) - len(matched_ota),
+            "knownBaseline": known_baseline_matched, "knownRejected": known_rejected_matched,
+            "newReleases": len(new_releases), "replacedEntries": len(replaced_entries),
+        },
+        "newReleases": new_releases, "replacedEntries": replaced_entries, "rejectedE10": rejected_e10,
+        "endpointErrors": endpoint_errors, "auxiliarySummary": auxiliary_summary, "freqResponse": freq_info,
+    }
+    _emit_report(report, json_out=json_out, json_stdout=json_stdout)
+    if not json_stdout:
+        _print_catalog_summary(report, len(known_by_uuid), len(all_endpoints))
+    return exit_code
 
 
 def _format_spans(spans: list[tuple[int, int]], *, limit: int = 8) -> str:
@@ -587,7 +974,30 @@ def build_parser() -> argparse.ArgumentParser:
         "--timeout",
         type=int,
         default=DEFAULT_HTTP_TIMEOUT_SEC,
-        help=f"线上目录请求超时时间（秒，默认 {DEFAULT_HTTP_TIMEOUT_SEC}）",
+        help=f"线上目录单次请求超时时间（秒，默认 {DEFAULT_HTTP_TIMEOUT_SEC}）",
+    )
+    parser.add_argument(
+        "--retries",
+        type=int,
+        default=DEFAULT_HTTP_RETRIES,
+        help=f"线上目录瞬态失败最大尝试次数（默认 {DEFAULT_HTTP_RETRIES}）",
+    )
+    parser.add_argument(
+        "--retry-backoff",
+        type=float,
+        default=DEFAULT_RETRY_BACKOFF_SEC,
+        help=f"线上目录指数退避基准秒数（默认 {DEFAULT_RETRY_BACKOFF_SEC}，依次 3s/6s）",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="以结构化 JSON 输出 --fetch-catalog 巡检报告至 stdout",
+    )
+    parser.add_argument(
+        "--json-out",
+        type=Path,
+        default=None,
+        help="将 --fetch-catalog 结构化 JSON 报告写入指定路径",
     )
     parser.add_argument(
         "--strict",
@@ -595,7 +1005,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="在 --check-local 模式下，若目录缺失、为空或缺少当前基线则以非零退出码失败",
     )
 
-    mode = parser.add_mutually_exclusive_group(required=True)
+    mode = parser.add_mutually_exclusive_group(required=False)
     mode.add_argument(
         "--check-local",
         action="store_true",
@@ -604,13 +1014,13 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument(
         "--fetch-catalog",
         action="store_true",
-        help="联网巡检 manifest.json 声明的全部 6 个官方目录端点，探测新固件或原地替换",
+        help="联网巡检 manifest.json 声明的全部 6 个官方目录端点，探测新固件或原地替换（未指定模式时默认启用）",
     )
     mode.add_argument(
         "--diff-fot",
         nargs=2,
         metavar=("OLD_FOT", "NEW_FOT"),
-        help="对比两版官方 .fot 精确字节区间，阻断引导区变更并核查全部 25 洞与锚点漂移",
+        help="对比两版官方 .fot 精确字节区间，阻断引导区变更并核查全部 27 洞与锚点漂移",
     )
     return parser
 
@@ -621,12 +1031,17 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.check_local:
         return cmd_check_local(args.manifest, args.firmware_dir, strict=args.strict)
-    if args.fetch_catalog:
-        return cmd_fetch_catalog(args.manifest, args.timeout)
     if args.diff_fot:
         old_path, new_path = (Path(p).resolve() for p in args.diff_fot)
         return cmd_diff_fot(args.manifest, old_path, new_path)
-    return EXIT_NETWORK_OR_SCHEMA
+    return cmd_fetch_catalog(
+        args.manifest,
+        args.timeout,
+        retries=args.retries,
+        backoff_sec=args.retry_backoff,
+        json_out=args.json_out,
+        json_stdout=args.json,
+    )
 
 
 if __name__ == "__main__":
