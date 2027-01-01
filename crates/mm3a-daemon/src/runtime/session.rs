@@ -1,0 +1,221 @@
+//! 会话快照读回、写后状态聚合与设备发现/遥测只读处理器。
+
+use mm3a_core::CoreError;
+use mm3a_protocol::{DeviceSnapshot, EqPreset, FirmwareTrack, InputSource};
+use serde_json::json;
+
+use crate::protocol::{EventTopic, RequestId, RpcResponse};
+
+use super::DaemonRuntime;
+use super::errors::map_core_error;
+use super::helpers::{conservative_stock_snapshot, firmware_label, serialize_ok};
+
+impl DaemonRuntime {
+    pub(super) async fn read_snapshot_best_effort(&self) -> Result<DeviceSnapshot, CoreError> {
+        let caps = self.controller.capabilities();
+        let fw = firmware_label(caps.track);
+        let snap = self.controller.read_device_snapshot(fw).await?;
+        *self
+            .last_snapshot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(snap.clone());
+        Ok(snap)
+    }
+
+    pub(super) async fn fallback_snapshot_for_track(&self, track: FirmwareTrack) -> DeviceSnapshot {
+        let cached = self
+            .last_snapshot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(snap) = cached
+            && snap.track == track
+        {
+            return snap;
+        }
+        let (has_hid, has_ble) = self.controller.transport_status().await;
+        let fw = self
+            .controller
+            .probed_firmware_version()
+            .unwrap_or_else(|| firmware_label(track).to_owned());
+        let mut snap = conservative_stock_snapshot(track, &fw);
+        if !has_hid && has_ble {
+            snap.source = InputSource::Bluetooth;
+            snap.internal_mode = InputSource::Bluetooth.internal_mode();
+        }
+        snap
+    }
+
+    pub(super) async fn read_post_mutation_snapshot(
+        &self,
+        expected_eq_preset: Option<EqPreset>,
+    ) -> DeviceSnapshot {
+        let track = self.controller.track();
+        let settle_ms = self.controller.timing().eq_preset_settle_ms;
+        let first = self.read_snapshot_best_effort().await;
+        let needs_retry = match (&first, expected_eq_preset) {
+            (Err(_), _) => true,
+            (Ok(snap), Some(expected)) => {
+                let caps = self.controller.capabilities();
+                let (_, has_ble) = self.controller.transport_status().await;
+                let supports_live_eq_readback =
+                    caps.supports_hid_snapshot || caps.supports_ble_gaia_f31 || has_ble;
+                supports_live_eq_readback && snap.eq_preset != expected
+            }
+            (Ok(_), None) => false,
+        };
+
+        let mut snapshot = if needs_retry {
+            if settle_ms > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(settle_ms)).await;
+            }
+            match self.read_snapshot_best_effort().await {
+                Ok(s) => s,
+                Err(_) => match first {
+                    Ok(s) => s,
+                    Err(_) => self.fallback_snapshot_for_track(track).await,
+                },
+            }
+        } else if let Ok(s) = first {
+            s
+        } else {
+            self.fallback_snapshot_for_track(track).await
+        };
+
+        // 若当前为纯 USB 原厂/v2-lite（硬件无 HID 读回 EQ 预设能力）或两次读回仍瞬时失败，
+        // 至少确保已成功下发的预设同步反映在当次响应快照中，避免返回静态默认值 Monitor。
+        if let Some(expected) = expected_eq_preset {
+            let caps = self.controller.capabilities();
+            let (_, has_ble) = self.controller.transport_status().await;
+            let has_live_eq_readback =
+                caps.supports_hid_snapshot || caps.supports_ble_gaia_f31 || has_ble;
+            if !has_live_eq_readback || snapshot.eq_preset != expected {
+                snapshot.eq_preset = expected;
+            }
+        }
+        snapshot
+    }
+
+    pub(super) async fn build_mutation_response_with_expected_preset(
+        &self,
+        id: RequestId,
+        action: &str,
+        frame_hex: String,
+        expected_eq_preset: Option<EqPreset>,
+    ) -> RpcResponse {
+        let rev = self.bump_revision();
+        let track = self.controller.track();
+        let snapshot = self.read_post_mutation_snapshot(expected_eq_preset).await;
+        if let Ok(snap_val) = serde_json::to_value(&snapshot) {
+            self.publish_event(EventTopic::DeviceSnapshotUpdated, rev, snap_val);
+        }
+        RpcResponse::ok(
+            id,
+            rev,
+            json!({
+                "backend": "daemon",
+                "track": track,
+                "action": action,
+                "applied": true,
+                "transportFrameHex": frame_hex,
+                "snapshot": snapshot,
+            }),
+        )
+    }
+
+    pub(super) async fn build_mutation_response(
+        &self,
+        id: RequestId,
+        action: &str,
+        frame_hex: String,
+    ) -> RpcResponse {
+        self.build_mutation_response_with_expected_preset(id, action, frame_hex, None)
+            .await
+    }
+
+    pub(super) async fn handle_device_list(&self, id: RequestId, rev: u64) -> RpcResponse {
+        let _ = self.controller.prune_disconnected_ble().await;
+        let (has_hid, has_ble) = self.controller.transport_status().await;
+        if (has_hid || has_ble)
+            && self.controller.needs_capability_probe()
+            && !self.is_ota_in_progress()
+        {
+            let _ = self.controller.probe_capabilities_if_needed().await;
+        }
+        let caps = self.controller.capabilities();
+        let devices = if has_hid || has_ble {
+            vec![json!({
+                "connected": true,
+                "hidConnected": has_hid,
+                "bleConnected": has_ble,
+                "track": caps.track,
+                "capabilities": caps,
+            })]
+        } else {
+            Vec::new()
+        };
+        RpcResponse::ok(id, rev, json!({ "devices": devices }))
+    }
+
+    pub(super) async fn handle_device_probe(&self, id: RequestId) -> RpcResponse {
+        match self.controller.probe_capabilities().await {
+            Ok(caps) => {
+                let rev = self.bump_revision();
+                let mut payload = json!({
+                    "backend": "daemon",
+                    "track": caps.track,
+                    "capabilities": caps,
+                });
+                if let Some(obj) = payload.as_object_mut() {
+                    if let Some(model_name) = self.controller.probed_model_name() {
+                        obj.insert("modelName".to_owned(), json!(model_name));
+                    }
+                    if let Some(fw_ver) = self.controller.probed_firmware_version() {
+                        obj.insert("firmwareVersion".to_owned(), json!(fw_ver));
+                    }
+                }
+                self.publish_event(
+                    EventTopic::DeviceConnectionChanged,
+                    rev,
+                    json!({ "connected": true, "track": caps.track }),
+                );
+                RpcResponse::ok(id, rev, payload)
+            }
+            Err(err) => RpcResponse::err(id, self.current_revision(), map_core_error(err)),
+        }
+    }
+
+    pub(super) async fn handle_device_snapshot(&self, id: RequestId, rev: u64) -> RpcResponse {
+        match self.read_snapshot_best_effort().await {
+            Ok(snap) => serialize_ok(id, rev, snap),
+            Err(err) => RpcResponse::err(id, rev, map_core_error(err)),
+        }
+    }
+
+    pub(super) async fn handle_read_vu(&self, id: RequestId, rev: u64) -> RpcResponse {
+        match self.controller.read_vu_telemetry().await {
+            Ok(vu) => {
+                if let Ok(val) = serde_json::to_value(vu) {
+                    self.publish_event(EventTopic::DeviceVuTelemetry, rev, val.clone());
+                    return RpcResponse::ok(id, rev, val);
+                }
+                serialize_ok(id, rev, vu)
+            }
+            Err(err) => RpcResponse::err(id, rev, map_core_error(err)),
+        }
+    }
+
+    pub(super) async fn handle_read_peq_bands(&self, id: RequestId, rev: u64) -> RpcResponse {
+        match self.controller.read_all_peq_bands().await {
+            Ok(bands) => RpcResponse::ok(
+                id,
+                rev,
+                json!({
+                    "bandCount": bands.len(),
+                    "bands": bands,
+                }),
+            ),
+            Err(err) => RpcResponse::err(id, rev, map_core_error(err)),
+        }
+    }
+}

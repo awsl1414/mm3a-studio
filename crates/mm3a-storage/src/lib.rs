@@ -6,6 +6,12 @@
 //! - `data_dir/blobs/` 独立二进制资产目录（Magic Bytes 校验、安全 SVG 过滤、SHA-256 寻址与引用计数 GC）；
 //! - AI 对话历史防明文密钥泄漏护栏；
 //! - 物理隔离 L4 密钥的脱敏整库导出与幂等导入（[`StorageExportBundleV1`]）。
+//!
+//! # 异步执行边界
+//!
+//! 本 crate 刻意保持纯同步实现（不引入异步运行时依赖），内部 `SQLITE_BUSY` 退避重试使用
+//! `std::thread::sleep`。在 `Tokio` / `Tauri` 等异步上下文中调用 [`StorageEngine`] 方法时，
+//! 必须通过 `tokio::task::spawn_blocking` 移交至阻塞线程池，严禁直接阻塞 async worker 线程。
 
 pub mod ai_history;
 pub mod blobs;
@@ -73,6 +79,10 @@ pub use peq::{
 use blobs::BlobBackend;
 
 /// `SQLITE_BUSY` 有界退避重试间隔序列（最多重试 3 次：20 ms / 50 ms / 120 ms）。
+///
+/// 设计约束：仅作为 `PRAGMA busy_timeout` 之外的二次有界退避保护（例如写事务升级争用）。
+/// 此处的 `std::thread::sleep` 必须运行在同步线程或 `spawn_blocking` 阻塞线程池内，
+/// 不得在异步执行器工作线程上直接调用。
 const BUSY_RETRY_BACKOFF_MS: [u64; 3] = [20, 50, 120];
 
 /// 获取当前系统 Unix 毫秒时间戳（无 `unwrap`）。
@@ -594,82 +604,164 @@ impl StorageEngine {
     // -------------------------------------------------------------------------
 
     /// 在 `BEGIN IMMEDIATE` 写事务内执行闭包，遇 `SQLITE_BUSY` 最多退避重试 3 次。
+    ///
+    /// 调用约束：内部退避睡眠位于同步阻塞上下文，异步调用方必须经 `spawn_blocking` 调度。
     fn with_write_tx<T, F>(&self, mut op: F) -> StorageResult<T>
     where
         F: FnMut(&Transaction<'_>) -> StorageResult<T>,
     {
-        let max_attempts = BUSY_RETRY_BACKOFF_MS.len() + 1;
-        for attempt in 0..max_attempts {
-            let outcome = {
-                let mut conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned {
-                    context: "acquire sqlite write connection",
-                })?;
-                let tx_res = conn
-                    .transaction_with_behavior(TransactionBehavior::Immediate)
-                    .map_err(|err| StorageError::from_sqlite("begin immediate transaction", err));
-                match tx_res {
-                    Ok(tx) => match op(&tx) {
-                        Ok(value) => tx
-                            .commit()
-                            .map(|()| value)
-                            .map_err(|err| StorageError::from_sqlite("commit transaction", err)),
-                        Err(err) => Err(err),
-                    },
-                    Err(err) => Err(err),
-                }
-            };
-
-            match outcome {
-                Ok(val) => return Ok(val),
-                Err(StorageError::Busy { detail, .. }) => {
-                    if let Some(&delay_ms) = BUSY_RETRY_BACKOFF_MS.get(attempt) {
-                        thread::sleep(Duration::from_millis(delay_ms));
-                        continue;
-                    }
-                    let attempts = u8::try_from(max_attempts).unwrap_or(u8::MAX);
-                    return Err(StorageError::Busy { attempts, detail });
-                }
-                Err(err) => return Err(err),
-            }
-        }
-
-        Err(StorageError::Busy {
-            attempts: u8::try_from(max_attempts).unwrap_or(u8::MAX),
-            detail: "SQLITE_BUSY retry loop exhausted".to_owned(),
+        retry_on_busy(|| {
+            let mut conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned {
+                context: "acquire sqlite write connection",
+            })?;
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|err| StorageError::from_sqlite("begin immediate transaction", err))?;
+            let value = op(&tx)?;
+            tx.commit()
+                .map(|()| value)
+                .map_err(|err| StorageError::from_sqlite("commit transaction", err))
         })
     }
 
     /// 在只读连接上执行闭包，遇 `SQLITE_BUSY` 最多退避重试 3 次。
+    ///
+    /// 调用约束：内部退避睡眠位于同步阻塞上下文，异步调用方必须经 `spawn_blocking` 调度。
     pub(crate) fn with_read_conn<T, F>(&self, mut op: F) -> StorageResult<T>
     where
         F: FnMut(&Connection) -> StorageResult<T>,
     {
-        let max_attempts = BUSY_RETRY_BACKOFF_MS.len() + 1;
-        for attempt in 0..max_attempts {
-            let outcome = {
-                let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned {
-                    context: "acquire sqlite read connection",
-                })?;
-                op(&conn)
-            };
-
-            match outcome {
-                Ok(val) => return Ok(val),
-                Err(StorageError::Busy { detail, .. }) => {
-                    if let Some(&delay_ms) = BUSY_RETRY_BACKOFF_MS.get(attempt) {
-                        thread::sleep(Duration::from_millis(delay_ms));
-                        continue;
-                    }
-                    let attempts = u8::try_from(max_attempts).unwrap_or(u8::MAX);
-                    return Err(StorageError::Busy { attempts, detail });
-                }
-                Err(err) => return Err(err),
-            }
-        }
-
-        Err(StorageError::Busy {
-            attempts: u8::try_from(max_attempts).unwrap_or(u8::MAX),
-            detail: "SQLITE_BUSY retry loop exhausted".to_owned(),
+        retry_on_busy(|| {
+            let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned {
+                context: "acquire sqlite read connection",
+            })?;
+            op(&conn)
         })
+    }
+}
+
+/// 针对 `SQLITE_BUSY` 执行有界同步退避重试（20 ms / 50 ms / 120 ms）。
+///
+/// 之所以使用 `std::thread::sleep` 而非异步定时器：
+/// 1. `mm3a-storage` 静态打包 `rusqlite` 且零异步运行时依赖，供桌面 / 移动 / CLI 多端统一复用；
+/// 2. 每次重试前均已释放 `Mutex<Connection>` 锁，避免持锁睡眠扩大争用窗口；
+/// 3. 异步宿主（如 Tauri `commands/storage.rs`、`ai.rs`、`automation_runtime.rs` 与 `dev_debug.rs`）
+///    统一经 `tokio::task::spawn_blocking` 将本路径隔离在阻塞线程池内执行。
+fn retry_on_busy<T, F>(mut op: F) -> StorageResult<T>
+where
+    F: FnMut() -> StorageResult<T>,
+{
+    let max_attempts = BUSY_RETRY_BACKOFF_MS.len() + 1;
+    let max_attempts_u8 = u8::try_from(max_attempts).unwrap_or(u8::MAX);
+    for attempt in 0..max_attempts {
+        match op() {
+            Ok(val) => return Ok(val),
+            Err(StorageError::Busy { detail, .. }) => {
+                if let Some(&delay_ms) = BUSY_RETRY_BACKOFF_MS.get(attempt) {
+                    thread::sleep(Duration::from_millis(delay_ms));
+                    continue;
+                }
+                return Err(StorageError::Busy {
+                    attempts: max_attempts_u8,
+                    detail,
+                });
+            }
+            Err(err) => return Err(err),
+        }
+    }
+
+    Err(StorageError::Busy {
+        attempts: max_attempts_u8,
+        detail: "SQLITE_BUSY retry loop exhausted".to_owned(),
+    })
+}
+
+#[cfg(test)]
+mod busy_retry_tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Instant;
+
+    use super::*;
+
+    #[test]
+    fn retry_on_busy_recovers_after_transient_contention_and_respects_attempt_cap() {
+        let calls = AtomicUsize::new(0);
+        let start = Instant::now();
+        let value = retry_on_busy(|| {
+            let idx = calls.fetch_add(1, Ordering::SeqCst);
+            if idx < 2 {
+                Err(StorageError::Busy {
+                    attempts: 1,
+                    detail: "simulated transient SQLITE_BUSY".to_owned(),
+                })
+            } else {
+                Ok("recovered")
+            }
+        })
+        .expect("前两次忙等重试后应成功恢复");
+        assert_eq!(value, "recovered");
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        // 前两次退避分别为 20 ms + 50 ms = 70 ms
+        assert!(start.elapsed() >= Duration::from_millis(60));
+
+        let exhausted_calls = AtomicUsize::new(0);
+        let err = retry_on_busy::<(), _>(|| {
+            exhausted_calls.fetch_add(1, Ordering::SeqCst);
+            Err(StorageError::Busy {
+                attempts: 1,
+                detail: "persistent lock".to_owned(),
+            })
+        })
+        .expect_err("持续 SQLITE_BUSY 必须在有限次重试后返回错误");
+        assert_eq!(exhausted_calls.load(Ordering::SeqCst), 4);
+        assert!(matches!(err, StorageError::Busy { attempts: 4, .. }));
+    }
+
+    #[test]
+    fn retry_on_busy_does_not_sleep_on_non_busy_errors_and_leaves_peer_thread_responsive() {
+        let peer_ticks = Arc::new(AtomicUsize::new(0));
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let ticks_worker = Arc::clone(&peer_ticks);
+        let done_worker = Arc::clone(&done);
+
+        // 模拟异步执行器工作线程持续推进，验证阻塞线程上的退避睡眠不会拖住同进程其他工作线程。
+        let peer = thread::spawn(move || {
+            while !done_worker.load(Ordering::Relaxed) {
+                ticks_worker.fetch_add(1, Ordering::Relaxed);
+                thread::sleep(Duration::from_millis(5));
+            }
+        });
+
+        let attempts = AtomicUsize::new(0);
+        let res = retry_on_busy(|| {
+            if attempts.fetch_add(1, Ordering::SeqCst) < 2 {
+                Err(StorageError::Busy {
+                    attempts: 1,
+                    detail: "contended".to_owned(),
+                })
+            } else {
+                Ok(42)
+            }
+        });
+        done.store(true, Ordering::Relaxed);
+        peer.join().expect("peer worker join");
+        assert_eq!(res.expect("应成功"), 42);
+        assert!(
+            peer_ticks.load(Ordering::Relaxed) >= 4,
+            "阻塞重试期间并行工作线程应持续推进，实际 tick={}",
+            peer_ticks.load(Ordering::Relaxed)
+        );
+
+        let non_busy_calls = AtomicUsize::new(0);
+        let err = retry_on_busy::<(), _>(|| {
+            non_busy_calls.fetch_add(1, Ordering::SeqCst);
+            Err(StorageError::LockPoisoned {
+                context: "test non-busy",
+            })
+        })
+        .expect_err("非忙等错误不得触发退避重试");
+        assert_eq!(non_busy_calls.load(Ordering::SeqCst), 1);
+        assert!(matches!(err, StorageError::LockPoisoned { .. }));
     }
 }

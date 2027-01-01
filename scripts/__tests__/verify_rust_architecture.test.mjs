@@ -8,6 +8,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { AGENTS_MD_MAX_BYTES, validateAgentsMdBudget } from '../verify.mjs';
 import {
+  MAX_CLIPPY_TOO_MANY_LINES_ALLOWS,
   parseRustSuppressions,
   RUST_RULE_DEFINITIONS,
   runRustArchitectureAudit,
@@ -33,9 +34,15 @@ function withTempProject(files, fn) {
   }
 }
 
-test('RUST_RULE_DEFINITIONS 包含全部 2 条 Rust 后端非阻塞 error 红线', () => {
+test('RUST_RULE_DEFINITIONS 包含全部 5 条 Rust 架构与反膨胀 error 红线', () => {
   const ids = RUST_RULE_DEFINITIONS.map((r) => r.id);
-  assert.deepEqual(ids, ['no-blocking-sync-tauri-command', 'no-lock-across-blocking-io']);
+  assert.deepEqual(ids, [
+    'no-blocking-sync-tauri-command',
+    'no-lock-across-blocking-io',
+    'no-whole-window-clear-glass',
+    'no-unconditional-set-theme-override',
+    'clippy-too-many-lines-ratchet',
+  ]);
   for (const def of RUST_RULE_DEFINITIONS) {
     assert.equal(def.severity, 'error');
   }
@@ -313,6 +320,121 @@ pub fn bad_cmd() {
     `真实仓库应 0 错误：${JSON.stringify(repoReport.violations)}`,
   );
   assert.equal(repoReport.summary.warnings, 0);
+  assert.ok(repoReport.summary.clippyTooManyLinesAllows <= MAX_CLIPPY_TOO_MANY_LINES_ALLOWS);
+});
+
+test('no-whole-window-clear-glass: 拦截 liquid_glass.rs 与 mm3a-macos-glass 中启用 Clear 风格，放行 Regular 与测试代码', () => {
+  withTempProject(
+    {
+      'apps/studio/src-tauri/src/liquid_glass.rs': `
+// 注释里提到 ResolvedGlassStyle::Clear 不应误报
+fn resolve_native_optics() -> ResolvedGlassStyle {
+    ResolvedGlassStyle::Clear
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn test_never_clear() {
+        let _ = ResolvedGlassStyle::Clear;
+    }
+}
+`,
+      'apps/studio/src-tauri/vendor/mm3a-macos-glass/src/lib.rs': `
+pub enum NativeGlassStyle {
+    Regular,
+    Clear,
+}
+fn apply_good(style: NativeGlassStyle) -> NativeGlassStyle {
+    match style {
+        NativeGlassStyle::Regular | NativeGlassStyle::Clear => NativeGlassStyle::Regular,
+    }
+}
+fn apply_bad(config: &NativeGlassConfig) -> isize {
+    config.style.as_raw()
+}
+`,
+    },
+    (rootDir) => {
+      const report = runRustArchitectureAudit({ rootDir });
+      const hits = report.violations.filter((v) => v.ruleId === 'no-whole-window-clear-glass');
+      assert.equal(hits.length, 2);
+      assert.equal(hits[0].file, 'apps/studio/src-tauri/src/liquid_glass.rs');
+      assert.equal(hits[0].line, 4);
+      assert.equal(hits[1].file, 'apps/studio/src-tauri/vendor/mm3a-macos-glass/src/lib.rs');
+      assert.equal(hits[1].line, 12);
+    },
+  );
+});
+
+test('no-unconditional-set-theme-override: 拦截无 follow_system 检查直接 set_theme(Some(...))，放行经 follow_system 解析的调用', () => {
+  withTempProject(
+    {
+      'apps/studio/src-tauri/src/liquid_glass.rs': `
+fn apply_good(window: &WebviewWindow, params: &Params) {
+    let _ = window.set_theme(params.window_theme);
+}
+
+fn apply_guarded(window: &WebviewWindow, follow_system: bool) {
+    if !follow_system {
+        let _ = window.set_theme(Some(tauri::Theme::Dark));
+    }
+}
+
+fn apply_bad(window: &WebviewWindow) {
+    let _ = window.set_theme(Some(tauri::Theme::Dark));
+}
+
+fn apply_bad_unused_flag(window: &WebviewWindow, follow_system: bool) {
+    let _ = follow_system;
+    let _ = window.set_theme(Some(tauri::Theme::Light));
+}
+`,
+    },
+    (rootDir) => {
+      const report = runRustArchitectureAudit({ rootDir });
+      const hits = report.violations.filter(
+        (v) => v.ruleId === 'no-unconditional-set-theme-override',
+      );
+      assert.equal(hits.length, 2);
+      assert.equal(hits[0].file, 'apps/studio/src-tauri/src/liquid_glass.rs');
+      assert.equal(hits[0].line, 13);
+      assert.equal(hits[1].line, 18);
+    },
+  );
+});
+
+test('clippy-too-many-lines-ratchet: 精准统计多 lint / 多行 / inner attribute 并阻断超限膨胀', () => {
+  withTempProject(
+    {
+      'crates/demo/src/lib.rs': `
+#![allow(clippy::too_many_lines)]
+// #[allow(clippy::too_many_lines)] in comment must be ignored
+#[allow(clippy::cast_possible_truncation, clippy::too_many_lines)]
+pub fn a() {}
+#[allow(
+    clippy::missing_errors_doc,
+    clippy::too_many_lines
+)]
+pub fn b() {
+    let _s = "#[allow(clippy::too_many_lines)]";
+}
+`,
+    },
+    (rootDir) => {
+      const okReport = runRustArchitectureAudit({ rootDir, maxTooManyLinesAllows: 3 });
+      assert.equal(okReport.summary.clippyTooManyLinesAllows, 3);
+      assert.equal(okReport.summary.errors, 0);
+
+      const failReport = runRustArchitectureAudit({ rootDir, maxTooManyLinesAllows: 2 });
+      assert.equal(failReport.summary.clippyTooManyLinesAllows, 3);
+      const hits = failReport.violations.filter(
+        (v) => v.ruleId === 'clippy-too-many-lines-ratchet',
+      );
+      assert.equal(hits.length, 1);
+      assert.match(hits[0].reason, /超过棘轮上限 2/);
+    },
+  );
 });
 
 // ============================================================================

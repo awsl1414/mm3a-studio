@@ -458,7 +458,14 @@ export class CommunityStore {
     if (transport.storageSetKvEntry) {
       void transport
         .storageSetKvEntry(KV_KEY_LOCAL_FAVORITE_IDS, 'community', [...ids])
-        .catch(() => undefined);
+        .catch((err) => {
+          const normalized = normalizeCommandError(err);
+          this.logs.push(
+            'WARN',
+            'STORAGE',
+            `persist local favorite ids failed: ${normalized.code}: ${normalized.message}`,
+          );
+        });
     }
     if (transport.storageSyncCommunityFavorites) {
       const presetMap = new Map<string, CommunityPresetRemoteDto>();
@@ -474,7 +481,14 @@ export class CommunityStore {
         }
       });
       if (cacheEntries.length > 0) {
-        void transport.storageSyncCommunityFavorites(cacheEntries, null).catch(() => undefined);
+        void transport.storageSyncCommunityFavorites(cacheEntries, null).catch((err) => {
+          const normalized = normalizeCommandError(err);
+          this.logs.push(
+            'WARN',
+            'STORAGE',
+            `sync community favorites cache failed: ${normalized.code}: ${normalized.message}`,
+          );
+        });
       }
     }
   }
@@ -790,6 +804,10 @@ export class CommunityStore {
           if (mineRes.status === 'fulfilled') {
             this.myPresets = mineRes.value;
             this.hasLoadedMyPresets = true;
+          } else {
+            const err = this.tagCommunityError(normalizeCommandError(mineRes.reason));
+            this.logs.push('WARN', 'MOONDROP_HUB', `${err.code}: ${err.message}`);
+            batchError = batchError ?? err;
           }
           if (favsRes.status === 'fulfilled') {
             const normalizedFavs = favsRes.value.map((item) => ({
@@ -826,6 +844,10 @@ export class CommunityStore {
               ...this.session,
               favoritesCount: normalizedFavs.length,
             };
+          } else {
+            const err = this.tagCommunityError(normalizeCommandError(favsRes.reason));
+            this.logs.push('WARN', 'MOONDROP_HUB', `${err.code}: ${err.message}`);
+            batchError = batchError ?? err;
           }
         } else {
           this.myPresets = [];
@@ -1242,7 +1264,14 @@ export class CommunityStore {
       this.favoritePresets = this.favoritePresets.map(incrementDownloads);
       this.myPresets = this.myPresets.map(incrementDownloads);
       if (this.transport?.recordCommunityDownload) {
-        void this.transport.recordCommunityDownload(preset.id).catch(() => undefined);
+        void this.transport.recordCommunityDownload(preset.id).catch((err) => {
+          const normalized = normalizeCommandError(err);
+          this.logs.push(
+            'WARN',
+            'MOONDROP_HUB',
+            `record download count failed: ${normalized.code}: ${normalized.message}`,
+          );
+        });
       }
     }
     return ok;

@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="apps/site/public/favicon.svg" alt="MM3A Studio Logo" width="76" height="76" />
+<img src="apps/studio/public/favicon.svg" alt="MM3A Studio Logo" width="76" height="76" />
 
 <h1>MM3A Studio</h1>
 
@@ -28,6 +28,10 @@
   <img src="https://img.shields.io/badge/Platforms-macOS%20%7C%20Win%20%7C%20Linux%20%7C%20Android%20%7C%20iOS-1e293b?style=flat-square" alt="Platforms" />
   <a href="https://github.com/awsl1414/homebrew-tap"><img src="https://img.shields.io/badge/Homebrew-awsl1414%2Ftap-f59e0b?style=flat-square&logo=homebrew&logoColor=white" alt="Homebrew Tap" /></a>
   <img src="https://img.shields.io/badge/License-MIT-10b981?style=flat-square" alt="MIT License" />
+</p>
+
+<p>
+  <sub><strong>Unofficial Notice:</strong> Independent open-source community project, not affiliated with or endorsed by MOONDROP. All product names and trademarks belong to their respective owners.</sub>
 </p>
 
 <br />
@@ -66,8 +70,9 @@ Two optional wireless firmware tracks are available: **v2-lite** focuses on pop-
 ### Option 1: One-Line Install via Homebrew (macOS / Linux)
 
 ```bash
-# Add the official tap and install the desktop app (macOS Apple Silicon)
+# Add the community tap and trust it (required once on Homebrew 5.x)
 brew tap awsl1414/tap
+brew trust awsl1414/tap
 brew install --cask mm3a-studio
 
 # Install the standalone CLI tool (macOS / Linux)
@@ -89,6 +94,17 @@ Download pre-built official packages from [**GitHub Releases (v1.0.0)**](https:/
 | **Android** | `MM3A-Studio-v1.0.0-arm64-v8a.apk`          | Wireless Bluetooth & wired USB-C (OTG) direct connection, release-signed installer                                                                                                      |
 | **iOS**     | `MM3A-Studio-v1.0.0-ios*.ipa`               | Pure wireless Bluetooth connection (no cable needed), sideloadable with a free personal Apple ID                                                                                        |
 | **CLI**     | `mm3a-cli-v1.0.0-<target>.tar.gz` / `.zip`  | Scriptable automation with standard JSON output for Raycast, Alfred, and Stream Deck                                                                                                    |
+
+### Platform Support & Verification Status
+
+| Platform                  | Verification Status         | Notes                                              |
+| :------------------------ | :-------------------------- | :------------------------------------------------- |
+| **macOS (Apple Silicon)** | Hardware verified           | Tested on physical MM3A via USB, BLE & v2 OTA      |
+| **Android (ARM64)**       | Hardware verified           | Tested on physical MM3A via BLE, USB-C & v2 OTA    |
+| **iOS (Sideload)**        | Simulator & CI verified     | Personal Apple ID sideload, BLE feedback welcome   |
+| **Windows (x64)**         | CI build / feedback welcome | Automated builds pass, awaiting more real hardware |
+| **Linux (x64)**           | CI build / feedback welcome | Automated builds pass, awaiting more distros       |
+| **CLI (`mm3a-cli`)**      | Verified on macOS           | Windows and Linux binaries built via CI            |
 
 ### Two Ways to Use It (Decide in 10 Seconds)
 
@@ -264,5 +280,5 @@ node scripts/verify.mjs --only firmware
 | [CHANGELOG.md](./CHANGELOG.md)                                                 | Release history & detailed engineering changelog                                      |
 
 <div align="center">
-  <sub>Licensed under the <strong>MIT License</strong> · Crafted for MOONDROP MM3A enthusiasts worldwide</sub>
+  <sub>Licensed under the <strong>MIT License</strong> · Independent open-source community project, not affiliated with or endorsed by MOONDROP. All product names and trademarks belong to their respective owners.</sub>
 </div>

@@ -8,11 +8,11 @@ repository.workspace = true
 description = "跨平台对象安全异步 HID/BLE/GAIA 传输层 trait、两级 fail-closed 物理设备识别与 ActivationFence 门控"
 
 [features]
-default = ["schemars"]
+default = []
 schemars = ["dep:schemars", "mm3a-protocol/schemars"]
 mock = ["dep:tokio"]
-native-hid = ["dep:hidapi", "dep:tokio"]
-native-ble = ["dep:btleplug", "dep:futures-core", "dep:tokio", "tokio/rt"]
+native-hid = ["dep:hidapi", "dep:tokio", "dep:tracing"]
+native-ble = ["dep:btleplug", "dep:futures-core", "dep:tokio", "tokio/rt", "dep:tracing"]
 
 [dependencies]
 btleplug = { workspace = true, optional = true }
@@ -23,7 +23,7 @@ schemars = { workspace = true, optional = true }
 serde.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, optional = true }
-tracing.workspace = true
+tracing = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util"] }

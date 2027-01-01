@@ -14,7 +14,6 @@ use mm3a_community::{
 use mm3a_storage::StoragePaths;
 use serde_json::{Value, json};
 
-use crate::backend::run_async;
 use crate::error::CliError;
 
 /// `community` 区域 CLI 参数。
@@ -123,7 +122,7 @@ pub fn cmd_status(region_arg: RegionArg) -> Result<(Value, String), CliError> {
     Ok((data, text))
 }
 
-pub fn cmd_login(
+pub async fn cmd_login(
     region_arg: RegionArg,
     account: &str,
     password_env: Option<&str>,
@@ -152,7 +151,7 @@ pub fn cmd_login(
         account: trimmed_account.to_owned(),
         password,
     };
-    let tokens = run_async(client.login(&req))??;
+    let tokens = client.login(&req).await?;
     let hint = mask_account_hint(trimmed_account);
 
     // 严格脱敏：响应中绝不回显 password、accessToken 或 refreshToken。
@@ -171,10 +170,10 @@ pub fn cmd_login(
     Ok((data, text))
 }
 
-pub fn cmd_logout(region_arg: RegionArg) -> Result<(Value, String), CliError> {
+pub async fn cmd_logout(region_arg: RegionArg) -> Result<(Value, String), CliError> {
     let api_region = region_arg.to_api_region();
     let (client, store) = build_client(api_region)?;
-    let existing = run_async(client.restore_session())??;
+    let existing = client.restore_session().await?;
     if existing.is_none() {
         store.delete(api_region)?;
         let data = json!({
@@ -189,7 +188,7 @@ pub fn cmd_logout(region_arg: RegionArg) -> Result<(Value, String), CliError> {
         ));
     }
 
-    let logout_result = run_async(client.logout())?;
+    let logout_result = client.logout().await;
     if let Err(err) = logout_result {
         let _ = store.delete(api_region);
         return Err(err.into());
@@ -206,7 +205,7 @@ pub fn cmd_logout(region_arg: RegionArg) -> Result<(Value, String), CliError> {
     ))
 }
 
-pub fn cmd_list(
+pub async fn cmd_list(
     region_arg: RegionArg,
     query: Option<String>,
     page: Option<u32>,
@@ -221,7 +220,7 @@ pub fn cmd_list(
         model: Some("MM3A".to_owned()),
         ..PeqListQuery::default()
     };
-    let resp = run_async(client.list_peq_configs(&list_query))??;
+    let resp = client.list_peq_configs(&list_query).await?;
     let count = resp.list.len();
     let total = resp.total;
     let data = serde_json::to_value(resp)
@@ -230,15 +229,15 @@ pub fn cmd_list(
     Ok((data, text))
 }
 
-pub fn cmd_like(region_arg: RegionArg, id: &str) -> Result<(Value, String), CliError> {
+pub async fn cmd_like(region_arg: RegionArg, id: &str) -> Result<(Value, String), CliError> {
     let trimmed = id.trim();
     if trimmed.is_empty() {
         return Err(CliError::invalid_args("社区 PEQ 配置 ID 不能为空", None));
     }
     let api_region = region_arg.to_api_region();
     let (client, _store) = build_client(api_region)?;
-    let _ = run_async(client.restore_session())??;
-    let raw = run_async(client.add_peq_like(trimmed))??;
+    let _ = client.restore_session().await?;
+    let raw = client.add_peq_like(trimmed).await?;
     let data = json!({
         "region": region_arg.as_key(),
         "id": trimmed,

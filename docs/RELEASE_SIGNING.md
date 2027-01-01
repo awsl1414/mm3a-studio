@@ -2,7 +2,7 @@
 
 本文档为 `mm3a-studio` 发行版（GitHub Releases）全端代码签名、GitHub Sigstore / SLSA 构建证明、用户侧验签命令以及维护者一键导入 GitHub Secrets 的单一职责权威指南。
 
-> **本地免费开发签名说明**：本机自用构建（macOS 免费 Personal Team、iOS 7 天免费侧载、Android Debug 签名）分别维护在 [packaging/macos/SIGNING_AND_NOTARIZATION.md](../packaging/macos/SIGNING_AND_NOTARIZATION.md)、[packaging/ios/IOS_BUILD.md](../packaging/ios/IOS_BUILD.md) 与 [docs/ANDROID_BUILD.md](./ANDROID_BUILD.md)，与本公开发行签名文档互不重复。
+> **本地免费开发签名说明**：本机自用构建（macOS 免费 Personal Team、iOS 7 天免费侧载、Android Debug 签名）分别维护在 [packaging/macos/SIGNING_AND_NOTARIZATION.md](../packaging/macos/SIGNING_AND_NOTARIZATION.md)、[packaging/ios/IOS_BUILD.md](../packaging/ios/IOS_BUILD.md) 与 [packaging/android/ANDROID_BUILD.md](../packaging/android/ANDROID_BUILD.md)，与本公开发行签名文档互不重复。
 
 ---
 
@@ -165,3 +165,10 @@ scripts/configure_signing_secrets.sh homebrew
 2. **离线双份异地备份**：Android Release Keystore（一旦丢失将导致无法覆盖升级既有 APK）、Tauri Minisign 自升级私钥（一旦丢失将导致既有桌面端无法自动验签升级）与 Apple/Windows 私钥必须至少保存两份加密备份（例如：受主密码保护的密码管理器 + 离线加密存储介质），并分别保管密钥文件与口令。
 3. **最小权限与定期轮换**：`HOMEBREW_TAP_TOKEN` 必须使用单仓最小权限 Fine-grained PAT 并设置过期提醒；Apple App Store Connect API Key 与分发证书临近到期前，通过 `scripts/configure_signing_secrets.sh` 平滑轮换。
 4. **泄露应急响应**：一旦怀疑任意证书或 Token 泄露，须立即在对应发证机构（Apple Developer / CA / GitHub）吊销凭据、覆盖对应 GitHub Secret，并在下一次发布公告中说明吊销范围。
+
+---
+
+## 5. GitHub 仓库门面与社交预览图提醒
+
+- **Social Preview 横幅（需网页端手动上传）**：仓库内已维护 `docs/assets/showcase/social-preview.png`（`1280 × 640 px` PNG，2:1 OpenGraph 标准尺寸）。GitHub 暂未开放 Social Preview 的 REST/CLI 上传接口，维护者需在 `https://github.com/awsl1414/mm3a-studio/settings` → **General → Social preview → Edit → Upload an image...** 手动上传。
+- **仓库展示开关检查**：确认 Settings → General → Features 已按需开启 **Sponsorships**（配合 `.github/FUNDING.yml` 点亮 Sponsor 按钮）与可选的 **Discussions**；正式版发版后勾选 `Set as the latest release` 并分别在浅色/深色模式下核对 `README.md` 与 `README.en.md` 展示效果。

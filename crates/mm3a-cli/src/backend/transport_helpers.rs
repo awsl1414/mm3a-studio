@@ -1,0 +1,197 @@
+//! 原生传输发现、通用十六进制编码、调试环形日志格式化与离线降级快照辅助函数。
+
+use std::fmt::Write as _;
+use std::sync::Arc;
+#[cfg(feature = "native-ble")]
+use std::time::Duration;
+
+use mm3a_protocol::{
+    DebugRingLog, DeviceCapabilities, DeviceSnapshot, EqPreset, FirmwareTrack, InputSource,
+    LedConfig, SleepConfig,
+};
+use mm3a_transport::{BleTransport, HidTransport};
+use serde_json::{Value, json};
+
+use crate::error::CliError;
+
+/// 原生 BLE 扫描短超时（ms），兼顾 macOS `CoreBluetooth` 广播间隔与离线快速返回。
+#[cfg(feature = "native-ble")]
+pub const DIRECT_BLE_SCAN_TIMEOUT: Duration = Duration::from_millis(2_000);
+
+pub fn native_discovery_disabled() -> bool {
+    matches!(
+        std::env::var_os("MM3A_DISABLE_NATIVE_DISCOVERY")
+            .as_deref()
+            .and_then(std::ffi::OsStr::to_str),
+        Some("1" | "true")
+    )
+}
+
+#[cfg(feature = "native-hid")]
+pub async fn discover_first_native_hid() -> Option<Arc<dyn HidTransport>> {
+    // USB HID 枚举与打开属于同步系统调用，卸载至 blocking 池避免阻塞异步运行时工作线程。
+    tokio::task::spawn_blocking(|| {
+        let devices = mm3a_transport::native_hid::discover_mm3a_hid_devices().ok()?;
+        for dev in devices {
+            if dev.identity.verify_usb_device_fail_closed().is_err() {
+                continue;
+            }
+            if let Ok(transport) =
+                mm3a_transport::native_hid::NativeHidTransport::open_discovered(&dev)
+            {
+                return Some(Arc::new(transport) as Arc<dyn HidTransport>);
+            }
+        }
+        None
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+#[cfg(not(feature = "native-hid"))]
+pub async fn discover_first_native_hid() -> Option<Arc<dyn HidTransport>> {
+    None
+}
+
+#[cfg(feature = "native-ble")]
+pub async fn discover_first_native_ble() -> Option<Arc<dyn BleTransport>> {
+    let scan_total = DIRECT_BLE_SCAN_TIMEOUT.saturating_add(Duration::from_secs(8));
+    let Ok(Ok(peripherals)) = tokio::time::timeout(
+        scan_total,
+        mm3a_transport::native_ble::scan_mm3a_ble_peripherals(DIRECT_BLE_SCAN_TIMEOUT),
+    )
+    .await
+    else {
+        return None;
+    };
+
+    let mut selected: Option<Arc<dyn BleTransport>> = None;
+    for item in peripherals {
+        if selected.is_some() || item.identity.verify_ble_fail_closed().is_err() {
+            mm3a_transport::native_ble::disconnect_discovered_peripheral(&item.peripheral).await;
+            continue;
+        }
+        if let Ok(Ok(transport)) = tokio::time::timeout(
+            Duration::from_secs(5),
+            mm3a_transport::native_ble::NativeBleTransport::connect(
+                item.peripheral.clone(),
+                item.identity.advertised_name.clone(),
+            ),
+        )
+        .await
+        {
+            selected = Some(Arc::new(transport) as Arc<dyn BleTransport>);
+        } else {
+            mm3a_transport::native_ble::disconnect_discovered_peripheral(&item.peripheral).await;
+        }
+    }
+    selected
+}
+
+#[cfg(not(feature = "native-ble"))]
+pub async fn discover_first_native_ble() -> Option<Arc<dyn BleTransport>> {
+    None
+}
+
+pub const fn firmware_label(track: FirmwareTrack) -> &'static str {
+    match track {
+        FirmwareTrack::Stock125 => "1.2.5",
+        FirmwareTrack::V2Lite => "1.2.5-v2-lite",
+        FirmwareTrack::V2Full => "1.2.5-v2-full",
+        FirmwareTrack::V2Debug => "1.2.5-v2-debug",
+    }
+}
+
+pub fn conservative_stock_snapshot(track: FirmwareTrack, fw_version: &str) -> DeviceSnapshot {
+    DeviceSnapshot {
+        track,
+        firmware_version: fw_version.to_owned(),
+        source: InputSource::Usb,
+        internal_mode: InputSource::Usb.internal_mode(),
+        master_volume: 10,
+        muted: false,
+        eq_preset: EqPreset::Monitor,
+        pre_gain_db: 0.0,
+        lr_reverse: false,
+        led: LedConfig::default(),
+        led_state: None,
+        sleep: SleepConfig {
+            auto_sleep_enabled: false,
+            timeout_sec: 0,
+            off_timer_enabled: false,
+            off_timer_minutes: 0,
+        },
+        sample_rate_hz: None,
+        ldac_hires: false,
+        prompt_tone_muted: false,
+        boot_default_source: None,
+        usb_keepalive_enabled: false,
+        awake: true,
+        active_boot_slot: None,
+        max_peq_bands: Some(DeviceCapabilities::for_track(track).max_peq_bands),
+        vu: None,
+    }
+}
+
+pub fn attach_backend_rev(val: &mut Value, backend: &str, revision: u64) {
+    if let Some(obj) = val.as_object_mut() {
+        obj.entry("backend".to_owned())
+            .or_insert_with(|| json!(backend));
+        obj.insert("revision".to_owned(), json!(revision));
+    }
+}
+
+pub fn bytes_to_hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+#[cfg(feature = "mock")]
+pub const fn track_label(track: FirmwareTrack) -> &'static str {
+    match track {
+        FirmwareTrack::Stock125 => "stock_125",
+        FirmwareTrack::V2Lite => "custom_v2_lite",
+        FirmwareTrack::V2Full => "custom_v2_full",
+        FirmwareTrack::V2Debug => "custom_v2_debug",
+    }
+}
+
+/// 统一构造 `HID 0x05` 危险操作未确认错误（勘误 E-11）。
+pub fn clear_bt_pair_unconfirmed_error() -> CliError {
+    CliError::invalid_args(
+        "原厂 HID 0x05 会清空蓝牙配对表并立即关机（勘误 E-11），必须传入 --confirm-clear-and-power-off",
+        Some(json!({
+            "errataRef": "E-11",
+            "requiredFlag": "--confirm-clear-and-power-off",
+        })),
+    )
+}
+
+/// 统一将 `HID 0x3E sub 1` 环形日志格式化为 JSON 对象（供直连与 Mock 共享）。
+pub fn format_debug_ring_log(backend: &str, ring: DebugRingLog) -> Value {
+    let decoded_events: Vec<Value> = ring
+        .chronological_entries()
+        .into_iter()
+        .map(|(slot, raw, evt)| {
+            json!({
+                "slot": slot,
+                "rawByte": raw,
+                "rawHex": format!("0x{raw:02X}"),
+                "category": evt.category(),
+                "name": evt.code_name(),
+                "event": evt,
+            })
+        })
+        .collect();
+    json!({
+        "backend": backend,
+        "head": ring.head,
+        "entries": ring.entries,
+        "entriesHex": bytes_to_hex(&ring.entries),
+        "decodedEvents": decoded_events,
+    })
+}

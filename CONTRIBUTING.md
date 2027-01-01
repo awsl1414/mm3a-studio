@@ -6,25 +6,52 @@ Thanks for your interest in contributing to **MM3A Studio**! Bug reports, acoust
 
 ---
 
-## 1. 快速环境准备 / Local Environment Setup
+## 1. 分层本地开发路径 / Layered Local Setup
 
-| 工具 / Tool          | 用途 / Purpose                               | 推荐版本 / Recommended               |
-| :------------------- | :------------------------------------------- | :----------------------------------- |
-| **Rust (`rustup`)**  | Edition 2024 后端 9 Crates 与 Tauri 2 壳层   | Latest stable (`rustfmt`, `clippy`)  |
-| **Node.js + `pnpm`** | Svelte 5 前端、`apps/site`、Biome 与验证脚本 | Node 24+ · `pnpm 12+`                |
-| **Python + `uv`**    | BT8961B 离线补丁工具链与 Unicorn 仿真        | Python 3.13+ · `uv sync --group sim` |
+无需一上来安装全部工具链。按你要修改的范围选择最短路径即可 / Pick the smallest setup for what you are changing:
+
+| 贡献路径 / Path                                 | 仅需工具 / Required Tools                                | 启动与常用命令 / Commands                                            |
+| :---------------------------------------------- | :------------------------------------------------------- | :------------------------------------------------------------------- |
+| **文档 / 官网 (`apps/site`)**                   | Node 24+ · `pnpm 12+`                                    | `pnpm install && pnpm --filter @mm3a/site dev`                       |
+| **前端 UI (`apps/studio` 浏览器预览与 Vitest)** | Node 24+ · `pnpm 12+`（无需 Rust / Python）              | `pnpm --filter @mm3a/studio dev` / `pnpm --filter @mm3a/studio test` |
+| **Rust 核心 Crates / CLI**                      | Rust stable（`rustfmt`、`clippy`）                       | `cargo test --workspace`                                             |
+| **完整桌面构建 / 固件补丁与 Unicorn 仿真**      | 上述全部 + Tauri 系统依赖 + Python 3.13+/`uv` + LLVM/LLD | `uv sync --group sim && make sync && make verify`                    |
+
+### 各路径常用命令 / Quick Commands
+
+**1) 只改文档或官网 (`apps/site`)**
 
 ```bash
-# 1. 克隆仓库并安装依赖
-git clone https://github.com/awsl1414/mm3a-studio.git
-cd mm3a-studio
+pnpm install
+pnpm --filter @mm3a/site dev
+pnpm run site:check && pnpm run site:build
+```
+
+**2) 只改前端 UI (`apps/studio`)**
+
+```bash
+pnpm install
+pnpm --filter @mm3a/studio dev          # 浏览器预览（无需 Rust / Python）
+pnpm --filter @mm3a/studio check        # Svelte 5 与 TypeScript 检查
+pnpm --filter @mm3a/studio test         # Vitest 单元测试
+```
+
+**3) 只改 Rust 核心 Crates / CLI**
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+**4) 完整桌面构建 / 固件补丁与 Unicorn 仿真**
+
+按 [Tauri 2 前置依赖文档](https://v2.tauri.app/start/prerequisites/) 安装系统依赖，并确保本机已安装 LLVM/LLD（`clang`、`ld.lld`、`llvm-objcopy`、`llvm-objdump`）与 `uv`：
+
+```bash
 pnpm install
 uv sync --group sim
-
-# 2. 同步多 Agent 治理文件（如使用 AI 辅助开发）
 make sync
-
-# 3. 运行全量 9 组验证金字塔
 make verify
 ```
 

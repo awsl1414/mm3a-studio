@@ -12,8 +12,10 @@ export function pickText(text: BiText, locale: SiteLocale): string {
 export const REPO_URL = 'https://github.com/awsl1414/mm3a-studio';
 export const ISSUES_URL = 'https://github.com/awsl1414/mm3a-studio/issues';
 export const HOMEBREW_TAP_URL = 'https://github.com/awsl1414/homebrew-tap';
-export const HOMEBREW_CASK_SNIPPET = 'brew install --cask awsl1414/tap/mm3a-studio';
-export const HOMEBREW_CLI_SNIPPET = 'brew install awsl1414/tap/mm3a-cli';
+export const HOMEBREW_CASK_SNIPPET =
+  'brew tap awsl1414/tap\nbrew trust awsl1414/tap\nbrew install --cask mm3a-studio';
+export const HOMEBREW_CLI_SNIPPET =
+  'brew tap awsl1414/tap\nbrew trust awsl1414/tap\nbrew install mm3a-cli';
 export const RELEASES_URL = 'https://github.com/awsl1414/mm3a-studio/releases/latest';
 export const RELEASES_ALL_URL = 'https://github.com/awsl1414/mm3a-studio/releases';
 export const RELEASES_API_URL = 'https://api.github.com/repos/awsl1414/mm3a-studio/releases/latest';
@@ -891,6 +893,8 @@ export const OTA_SAFETY_STEPS: readonly OtaSafetyStep[] = [
   },
 ];
 
+export type VerificationTone = 'hardware' | 'simulator' | 'ci';
+
 export interface DownloadCardSpec {
   id: 'macos' | 'windows' | 'linux' | 'android' | 'ios' | 'cli';
   assetSlot: 'macos' | 'windows' | 'linux' | 'android' | 'ios' | 'cli';
@@ -899,6 +903,8 @@ export interface DownloadCardSpec {
   format: BiText;
   requirements: BiText;
   transport: BiText;
+  verificationStatus: BiText;
+  verificationTone: VerificationTone;
   actionLabel: BiText;
   brewCommand?: string;
   secondaryHref?: string;
@@ -921,6 +927,11 @@ export const DOWNLOAD_CARDS: readonly DownloadCardSpec[] = [
       zh: 'USB 有线直连 · 键盘音量键 · 蓝牙',
       en: 'USB Wired · OS Volume Keys · Bluetooth',
     },
+    verificationStatus: {
+      zh: '已实机验证（实体 MM3A）',
+      en: 'Hardware verified (MM3A)',
+    },
+    verificationTone: 'hardware',
     actionLabel: { zh: '下载 macOS 版', en: 'Download macOS DMG' },
     brewCommand: HOMEBREW_CASK_SNIPPET,
     secondaryNote: {
@@ -939,6 +950,11 @@ export const DOWNLOAD_CARDS: readonly DownloadCardSpec[] = [
       zh: '多声卡精准识别 · USB 有线 · 蓝牙',
       en: 'Multi-DAC Detection · USB Wired · Bluetooth',
     },
+    verificationStatus: {
+      zh: 'CI 打包构建 · 欢迎反馈',
+      en: 'CI build · Feedback welcome',
+    },
+    verificationTone: 'ci',
     actionLabel: { zh: '下载 Windows 安装包', en: 'Download Windows Installer' },
     secondaryNote: {
       zh: '支持静默托盘驻留、开机自启与全局热键',
@@ -953,6 +969,11 @@ export const DOWNLOAD_CARDS: readonly DownloadCardSpec[] = [
     format: { zh: 'AppImage / DEB / RPM', en: 'AppImage / DEB / RPM' },
     requirements: { zh: 'Ubuntu / Fedora / Arch (x64)', en: 'Ubuntu / Fedora / Arch (x64)' },
     transport: { zh: 'PipeWire / ALSA · 免 Root USB 权限', en: 'PipeWire / ALSA · Rootless USB' },
+    verificationStatus: {
+      zh: 'CI 打包构建 · 欢迎反馈',
+      en: 'CI build · Feedback welcome',
+    },
+    verificationTone: 'ci',
     actionLabel: { zh: '下载 Linux 安装包', en: 'Download Linux Package' },
     secondaryNote: {
       zh: 'DEB / RPM 自动配好免 Root USB 权限',
@@ -970,6 +991,11 @@ export const DOWNLOAD_CARDS: readonly DownloadCardSpec[] = [
       en: 'Android 10–17 · Edge-to-Edge UI',
     },
     transport: { zh: '蓝牙无线 + USB-C 有线双通道', en: 'Bluetooth Wireless + USB-C OTG' },
+    verificationStatus: {
+      zh: '已实机验证（实体 MM3A）',
+      en: 'Hardware verified (MM3A)',
+    },
+    verificationTone: 'hardware',
     actionLabel: { zh: '下载 Android APK', en: 'Download Android APK' },
     secondaryNote: {
       zh: '免 Root 支持蓝牙调音、社区与 USB-C 直连',
@@ -993,6 +1019,11 @@ export const DOWNLOAD_CARDS: readonly DownloadCardSpec[] = [
       zh: '纯蓝牙无线直连（无需转接头）',
       en: 'Pure Bluetooth Wireless (No Adapters)',
     },
+    verificationStatus: {
+      zh: '模拟器与 CI 验证（侧载）',
+      en: 'Simulator & CI verified',
+    },
+    verificationTone: 'simulator',
     actionLabel: { zh: '获取 iOS 发行包', en: 'Get iOS Release' },
     secondaryHref: `${REPO_URL}/blob/main/packaging/README.md`,
     secondaryLabel: { zh: '安装指南', en: 'Setup Guide' },
@@ -1018,6 +1049,11 @@ export const DOWNLOAD_CARDS: readonly DownloadCardSpec[] = [
       zh: '稳定 --json 输出 · 后台单连接协同',
       en: 'Structured --json · Single-owner daemon',
     },
+    verificationStatus: {
+      zh: 'macOS 已实机 · 其余 CI 构建',
+      en: 'macOS verified · Win/Linux CI',
+    },
+    verificationTone: 'hardware',
     actionLabel: { zh: '下载命令行工具', en: 'Download CLI Binaries' },
     brewCommand: HOMEBREW_CLI_SNIPPET,
     secondaryNote: {

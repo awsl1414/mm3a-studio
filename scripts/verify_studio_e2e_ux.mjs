@@ -12,12 +12,24 @@
 
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import http from 'node:http';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+import {
+  CdpClient,
+  delay,
+  detectBrowserBinary,
+  formatTable,
+  getFreePort,
+  navigateAndReady as harnessNavigateAndReady,
+  setViewport as harnessSetViewport,
+  waitForSelector as harnessWaitForSelector,
+  waitFrames as harnessWaitFrames,
+  stopProcessTree,
+  waitForHttpOk,
+  waitForPageTarget,
+} from './lib/cdp-harness.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -103,293 +115,17 @@ function parseArgs(argv) {
   return { screenshotDir, saveScreenshots, skipBuild, dpr };
 }
 
-function delay(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function getFreePort() {
-  return new Promise((resolve, reject) => {
-    const server = net.createServer();
-    server.unref();
-    server.on('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      const addr = server.address();
-      if (!addr || typeof addr === 'string') {
-        server.close();
-        reject(new Error('无法获取空闲监听端口'));
-        return;
-      }
-      const { port } = addr;
-      server.close(() => resolve(port));
-    });
+const waitForSelector = (cdp, selector, timeoutMs = 10_000) =>
+  harnessWaitForSelector(cdp, selector, timeoutMs, 80);
+const waitFrames = (cdp, count = 4) => harnessWaitFrames(cdp, count, 45);
+const setViewport = (cdp, width, height, dpr, mobile = false) =>
+  harnessSetViewport(cdp, width, height, { dpr, mobile, frames: 4 });
+const navigateAndReady = (cdp, url, readySelector) =>
+  harnessNavigateAndReady(cdp, url, readySelector, {
+    timeoutMs: 15_000,
+    waitDevReady: true,
+    frames: 5,
   });
-}
-
-function detectBrowserBinary() {
-  const envCandidates = [process.env.CHROME_PATH, process.env.CHROMIUM_PATH].filter(Boolean);
-  for (const candidate of envCandidates) {
-    if (fs.existsSync(candidate)) {
-      return candidate;
-    }
-  }
-
-  const commandNames = [
-    'google-chrome-stable',
-    'google-chrome',
-    'chromium',
-    'chromium-browser',
-    'microsoft-edge-stable',
-    'microsoft-edge',
-  ];
-
-  const locator = process.platform === 'win32' ? 'where' : 'which';
-  for (const name of commandNames) {
-    const res = spawnSync(locator, [name], { encoding: 'utf8' });
-    if (res.status === 0 && res.stdout) {
-      const firstLine = res.stdout.trim().split(/\r?\n/)[0]?.trim();
-      if (firstLine && fs.existsSync(firstLine)) {
-        return firstLine;
-      }
-    }
-  }
-
-  const absolutePaths = [
-    '/usr/bin/google-chrome-stable',
-    '/usr/bin/google-chrome',
-    '/usr/bin/chromium',
-    '/usr/bin/chromium-browser',
-    '/snap/bin/chromium',
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    '/Applications/Chromium.app/Contents/MacOS/Chromium',
-  ];
-
-  for (const absPath of absolutePaths) {
-    if (fs.existsSync(absPath)) {
-      return absPath;
-    }
-  }
-
-  return null;
-}
-
-function httpGetText(url) {
-  return new Promise((resolve, reject) => {
-    const req = http.get(url, (res) => {
-      let body = '';
-      res.setEncoding('utf8');
-      res.on('data', (chunk) => {
-        body += chunk;
-      });
-      res.on('end', () => {
-        resolve({ statusCode: res.statusCode ?? 0, body });
-      });
-    });
-    req.on('error', reject);
-    req.setTimeout(3_000, () => {
-      req.destroy(new Error(`HTTP GET timeout: ${url}`));
-    });
-  });
-}
-
-async function waitForHttpOk(url, timeoutMs, label) {
-  const deadline = Date.now() + timeoutMs;
-  let lastError = null;
-  while (Date.now() < deadline) {
-    try {
-      const { statusCode, body } = await httpGetText(url);
-      if (statusCode >= 200 && statusCode < 400) {
-        return body;
-      }
-      lastError = new Error(`HTTP ${statusCode}`);
-    } catch (err) {
-      lastError = err;
-    }
-    await delay(150);
-  }
-  throw new Error(`等待 ${label} (${url}) 超时: ${lastError?.message ?? 'unknown'}`);
-}
-
-class CdpClient {
-  constructor(wsUrl) {
-    this.wsUrl = wsUrl;
-    this.ws = null;
-    this.nextId = 1;
-    this.pending = new Map();
-    this.listeners = new Map();
-  }
-
-  async connect() {
-    await new Promise((resolve, reject) => {
-      const ws = new WebSocket(this.wsUrl);
-      this.ws = ws;
-      ws.addEventListener('open', () => resolve(), { once: true });
-      ws.addEventListener('error', (err) => reject(err), { once: true });
-      ws.addEventListener('message', (event) => {
-        const msg = JSON.parse(String(event.data));
-        if (typeof msg.id === 'number') {
-          const entry = this.pending.get(msg.id);
-          if (!entry) return;
-          this.pending.delete(msg.id);
-          if (msg.error) {
-            entry.reject(new Error(`CDP ${entry.method} failed: ${msg.error.message}`));
-          } else {
-            entry.resolve(msg.result ?? {});
-          }
-          return;
-        }
-        if (msg.method) {
-          const handlers = this.listeners.get(msg.method);
-          if (handlers) {
-            for (const handler of handlers) {
-              handler(msg.params ?? {});
-            }
-          }
-        }
-      });
-      ws.addEventListener('close', () => {
-        for (const entry of this.pending.values()) {
-          entry.reject(new Error('CDP WebSocket closed unexpectedly'));
-        }
-        this.pending.clear();
-      });
-    });
-  }
-
-  on(method, handler) {
-    const set = this.listeners.get(method) ?? new Set();
-    set.add(handler);
-    this.listeners.set(method, set);
-  }
-
-  send(method, params = {}) {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-      return Promise.reject(new Error(`CDP socket not open for ${method}`));
-    }
-    const id = this.nextId++;
-    return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject, method });
-      this.ws.send(JSON.stringify({ id, method, params }));
-    });
-  }
-
-  async evaluate(expression) {
-    const res = await this.send('Runtime.evaluate', {
-      expression,
-      awaitPromise: true,
-      returnByValue: true,
-    });
-    if (res.exceptionDetails) {
-      const desc =
-        res.exceptionDetails.exception?.description ??
-        res.exceptionDetails.text ??
-        'Runtime.evaluate exception';
-      throw new Error(desc);
-    }
-    return res.result?.value;
-  }
-
-  close() {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.close();
-    }
-  }
-}
-
-function killProcessTree(proc) {
-  if (!proc || proc.killed || proc.exitCode !== null) return;
-  try {
-    if (process.platform !== 'win32' && proc.pid) {
-      process.kill(-proc.pid, 'SIGTERM');
-    } else {
-      proc.kill('SIGTERM');
-    }
-  } catch {
-    // 忽略进程已退出的竞态错误
-  }
-}
-
-async function stopProcessTree(proc, timeoutMs = 2_000) {
-  if (!proc || proc.exitCode !== null) return;
-  killProcessTree(proc);
-  const deadline = Date.now() + timeoutMs;
-  while (proc.exitCode === null && Date.now() < deadline) {
-    await delay(50);
-  }
-  if (proc.exitCode === null) {
-    try {
-      if (process.platform !== 'win32' && proc.pid) {
-        process.kill(-proc.pid, 'SIGKILL');
-      } else {
-        proc.kill('SIGKILL');
-      }
-    } catch {
-      // 忽略进程已退出的竞态错误
-    }
-  }
-}
-
-function formatTable(headers, rows) {
-  const widths = headers.map((h, i) =>
-    Math.max(h.length, ...rows.map((r) => String(r[i] ?? '').length)),
-  );
-  const line = (cols) => `| ${cols.map((c, i) => String(c ?? '').padEnd(widths[i])).join(' | ')} |`;
-  const sep = `|-${widths.map((w) => '-'.repeat(w)).join('-|-')}-|`;
-  return [line(headers), sep, ...rows.map(line)].join('\n');
-}
-
-async function waitForSelector(cdp, selector, timeoutMs = 10_000) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const found = await cdp.evaluate(
-      `Boolean(document.querySelector(${JSON.stringify(selector)}))`,
-    );
-    if (found) return;
-    await delay(80);
-  }
-  throw new Error(`等待元素超时: ${selector}`);
-}
-
-async function waitFrames(cdp, count = 4) {
-  await cdp.evaluate(`new Promise((resolve) => {
-    let remaining = ${count};
-    function step() {
-      if (--remaining <= 0) {
-        setTimeout(resolve, 45);
-      } else {
-        requestAnimationFrame(step);
-      }
-    }
-    requestAnimationFrame(step);
-  })`);
-}
-
-async function setViewport(cdp, width, height, dpr, mobile = false) {
-  await cdp.send('Emulation.setDeviceMetricsOverride', {
-    width,
-    height,
-    deviceScaleFactor: dpr,
-    mobile,
-  });
-  await waitFrames(cdp, 4);
-}
-
-async function navigateAndReady(cdp, url, readySelector) {
-  await cdp.send('Page.navigate', { url });
-  await waitForSelector(cdp, readySelector, 15_000);
-  await cdp.evaluate(`(async () => {
-    const deadline = Date.now() + 5000;
-    while (
-      (!window.__MM3A_DEV__ || typeof window.__MM3A_DEV__.ready !== 'function') &&
-      Date.now() < deadline
-    ) {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
-    if (window.__MM3A_DEV__ && typeof window.__MM3A_DEV__.ready === 'function') {
-      await window.__MM3A_DEV__.ready();
-    }
-  })()`);
-  await waitFrames(cdp, 5);
-}
 
 async function getElementCenter(cdp, selector, scrollIntoView = true) {
   const box = await cdp.evaluate(`(() => {
@@ -1081,16 +817,7 @@ async function run() {
       },
     );
 
-    const cdpListBody = await waitForHttpOk(
-      `http://127.0.0.1:${cdpPort}/json/list`,
-      15_000,
-      'Chrome CDP endpoint',
-    );
-    const targets = JSON.parse(cdpListBody);
-    const pageTarget = targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
-    if (!pageTarget) {
-      throw new Error(`未找到可用 CDP page target: ${cdpListBody}`);
-    }
+    const pageTarget = await waitForPageTarget(cdpPort, 15_000);
 
     cdp = new CdpClient(pageTarget.webSocketDebuggerUrl);
     await cdp.connect();

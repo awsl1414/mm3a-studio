@@ -37,6 +37,24 @@
 - NVRAM `v2_cfg_t` 位于 Page 0 空闲区 `0xC0..0xCF`（16 B，魔数 `0x3256 ("V2")`，`schema_ver=1`，CRC-8/SMBUS `poly 0x07`）。刷回原厂 `1.2.5` 时自动忽略该区域，零副作用。
 - 可选 **`--xres-silent-pack`**（默认关闭）：仅原地改写 `XRES.bin` 163 项目录表中 7 个提示音条目（`en_connected/disconnect/max_vol/mode_change/pairing/poweroff/poweron.mp3`）重定向至 `en_aux_mode.mp3`（`0x11003240, 160 B`），严格校验 163 项顺序与 `hifi4_iram.bin`（`0x1BF60`）/`hifi4_sram.bin`（`0x1C580`）零位移。
 
+## 为什么 `firmware/patches/bundles/*.json` 会入库 Git
+
+仓库内已提交的 `firmware/patches/bundles/{v2-lite,v2-full,v2-debug}.json` 是**确定性预编译补丁契约（`PatchBundleSpec`）**，入库出于以下工程原因：
+
+1. **客户端离线零依赖合成**：跨平台客户端（macOS / Windows / Linux / Android / iOS）与 `mm3a-cli` 只需读取对应 JSON，即可在终端用户本机无 Python、LLVM（`clang`/`ld.lld`）与 Unicorn 的环境下，通过 Rust `mm3a-fot::patcher` 基于用户本地提供的官方 `MM3A-1.2.5.fot` 离线生成自定义 `.fot` 镜像。
+2. **不包含任何官方专有二进制**：bundle 中仅包含本仓库开源汇编源码（`firmware/patches/src/*.S`）编译出的补丁指令增量、洞位地址、钩子位置与元数据，不含任何官方原厂固件镜像内容。
+3. **自动逐字节一致性校验**：`scripts/verify_fot_interop.py` 会在检测到 LLVM（或设置 `MM3A_REQUIRE_UNICORN=1`）时，重新执行 `build_patch.py --profile ... --export-bundle ...`，并对规范化 JSON 做逐字节比对，保证入库文件与 `src/*.S` + `profiles/*.toml` 零漂移。
+
+修改 `firmware/patches/src/*.S` 或 `firmware/patches/profiles/*.toml` 后，请重新导出全部 3 档 bundle 并一并提交：
+
+```bash
+for p in v2-lite v2-full v2-debug; do
+  python3 firmware/tools/build_patch.py \
+    --profile "firmware/patches/profiles/${p}.toml" \
+    --export-bundle "firmware/patches/bundles/${p}.json"
+done
+```
+
 ## 工具链与常用验证命令
 
 - **`firmware/tools/build_patch.py`**：调用 `clang --target=riscv32 -march=rv32imc -mabi=ilp32` + `ld.lld` + `llvm-objcopy` 编译声明式 Profile，执行 6 重静态安全门禁，支持 `--xres-silent-pack` 与 `--export-bundle <bundle.json>`（导出与 Rust `mm3a-fot::patcher` `PatchBundleSpec` 对齐的确定性纯 JSON 补丁包）。

@@ -375,6 +375,23 @@ async function copySnippet(content: string, box: CopyTarget) {
                   {pickText(card.transport, siteState.locale)}
                 </dd>
               </div>
+              <div class="flex items-baseline justify-between gap-3">
+                <dt class="shrink-0 text-[var(--ink-muted)]">
+                  {isZh ? '验证' : 'Status'}
+                </dt>
+                <dd
+                  class={[
+                    'm-0 text-right text-[11px] font-medium',
+                    card.verificationTone === 'hardware'
+                      ? 'text-[var(--safe)]'
+                      : card.verificationTone === 'simulator'
+                        ? 'text-[var(--accent)]'
+                        : 'text-[var(--ink-secondary)]',
+                  ]}
+                >
+                  {pickText(card.verificationStatus, siteState.locale)}
+                </dd>
+              </div>
               <div class="flex items-start justify-between gap-3">
                 <dt class="shrink-0 pt-px text-[var(--ink-muted)]">
                   {isZh ? '资产' : 'Asset'}
@@ -469,7 +486,7 @@ async function copySnippet(content: string, box: CopyTarget) {
         <div class="flex flex-wrap items-center gap-2">
           <span class="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--ink)]">
             <Terminal size={16} aria-hidden="true" class="text-[var(--accent)]" />
-            <span>{isZh ? 'Homebrew 快捷安装（官方 Tap）' : 'Install via Homebrew Tap'}</span>
+            <span>{isZh ? 'Homebrew 快捷安装（社区 Tap）' : 'Install via Homebrew Tap'}</span>
           </span>
           <span
             class="font-metrology rounded-full bg-[var(--accent-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent)]"
@@ -491,9 +508,12 @@ async function copySnippet(content: string, box: CopyTarget) {
 
       <p class="mt-2 text-xs leading-relaxed text-[var(--ink-secondary)]">
         {#if isZh}
-          支持 macOS（Apple Silicon）桌面应用 Cask 与 macOS / Linux CLI &amp; 守护进程 Formula，每次 GitHub Release 自动同步版本与 SHA-256 校验和。
+          支持 macOS（Apple Silicon）桌面应用 Cask 与 macOS / Linux CLI &amp; 守护进程 Formula；Homebrew 5.x 首次安装第三方源需先执行一次
+          <code class="font-metrology text-[var(--ink)]">brew trust awsl1414/tap</code>。
         {:else}
-          Supports the macOS (Apple Silicon) desktop Cask and macOS / Linux CLI &amp; daemon Formula, automatically synced with SHA-256 checksums on every GitHub Release.
+          Supports the macOS (Apple Silicon) desktop Cask and macOS / Linux CLI &amp; daemon Formula. On Homebrew 5.x, run
+          <code class="font-metrology text-[var(--ink)]">brew trust awsl1414/tap</code>
+          once before installing from a third-party tap.
         {/if}
       </p>
 
@@ -507,11 +527,9 @@ async function copySnippet(content: string, box: CopyTarget) {
             </span>
             <span class="font-metrology shrink-0">Cask</span>
           </div>
-          <div class="flex items-center justify-between gap-2.5">
+          <div class="flex items-end justify-between gap-2.5">
             <div class="sha-code-scroll min-w-0 flex-1 overflow-x-auto">
-              <code class="font-metrology block whitespace-nowrap text-xs text-[var(--ink)]">
-                {HOMEBREW_CASK_SNIPPET}
-              </code>
+              <pre class="font-metrology m-0 text-xs leading-relaxed text-[var(--ink)]"><code>{HOMEBREW_CASK_SNIPPET}</code></pre>
             </div>
             <SiteTactileButton
               variant="secondary"
@@ -551,11 +569,9 @@ async function copySnippet(content: string, box: CopyTarget) {
             </span>
             <span class="font-metrology shrink-0">Formula</span>
           </div>
-          <div class="flex items-center justify-between gap-2.5">
+          <div class="flex items-end justify-between gap-2.5">
             <div class="sha-code-scroll min-w-0 flex-1 overflow-x-auto">
-              <code class="font-metrology block whitespace-nowrap text-xs text-[var(--ink)]">
-                {HOMEBREW_CLI_SNIPPET}
-              </code>
+              <pre class="font-metrology m-0 text-xs leading-relaxed text-[var(--ink)]"><code>{HOMEBREW_CLI_SNIPPET}</code></pre>
             </div>
             <SiteTactileButton
               variant="secondary"

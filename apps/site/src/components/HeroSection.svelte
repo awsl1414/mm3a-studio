@@ -212,7 +212,7 @@ const attachHeroAmbientPointer: Attachment<HTMLElement> = (node) => {
         <span class="font-metrology whitespace-nowrap">MOONDROP MM3A · MD-SP-007</span>
         <span class="hidden text-[var(--border-strong)] sm:inline" aria-hidden="true">/</span>
         <span class="hidden whitespace-nowrap sm:inline">
-          {isZh ? '水月雨 MM3A 开源免费控制软件' : 'Free Open-Source Control Suite for MM3A'}
+          {isZh ? '非官方开源社区项目 · 适配水月雨 MM3A' : 'Unofficial Open-Source Community App'}
         </span>
       </div>
 

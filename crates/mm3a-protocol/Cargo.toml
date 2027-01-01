@@ -8,7 +8,7 @@ repository.workspace = true
 description = "纯逻辑、零 I/O 的水月雨 MM3A (MD-SP-007) USB HID、BLE GAIA 与 DSP 协议单一事实源"
 
 [features]
-default = ["schemars"]
+default = []
 schemars = ["dep:schemars"]
 
 [dependencies]

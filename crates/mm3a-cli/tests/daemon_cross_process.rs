@@ -14,11 +14,7 @@ use mm3a_fot::layout::{
     XRES_SILENT_TARGET_NAME, XRES_SILENT_TARGET_SIZE, XRES_SIZE,
 };
 use mm3a_fot::patcher::{PatchBundleSpec, PatchChunk};
-#[allow(dead_code)]
-#[path = "../src/synthetic_fot.rs"]
-mod synthetic_fot;
-
-use mm3a_fot::{baseline_manifest, sha256_hex};
+use mm3a_fot::{baseline_manifest, build_synthetic_fot, sha256_hex};
 use mm3a_protocol::dsp::cascade_magnitude_db;
 use mm3a_protocol::{FilterType, PeqBand};
 use serde_json::Value;
@@ -887,7 +883,7 @@ fn build_synthetic_patch_inputs() -> (Vec<u8>, PatchBundleSpec) {
             .copy_from_slice(&size.to_le_bytes());
     }
 
-    let stock = synthetic_fot::build_synthetic_fot_with_payloads(&xcod, &xres);
+    let stock = build_synthetic_fot(&xcod, &xres);
     let baseline_sha256 = sha256_hex(&stock);
     let bundle = PatchBundleSpec {
         profile_id: "v2-lite".to_owned(),

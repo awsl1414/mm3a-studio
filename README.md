@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="apps/site/public/favicon.svg" alt="MM3A Studio Logo" width="76" height="76" />
+<img src="apps/studio/public/favicon.svg" alt="MM3A Studio Logo" width="76" height="76" />
 
 <h1>MM3A Studio</h1>
 
@@ -28,6 +28,10 @@
   <img src="https://img.shields.io/badge/Platforms-macOS%20%7C%20Win%20%7C%20Linux%20%7C%20Android%20%7C%20iOS-1e293b?style=flat-square" alt="Platforms" />
   <a href="https://github.com/awsl1414/homebrew-tap"><img src="https://img.shields.io/badge/Homebrew-awsl1414%2Ftap-f59e0b?style=flat-square&logo=homebrew&logoColor=white" alt="Homebrew Tap" /></a>
   <img src="https://img.shields.io/badge/License-MIT-10b981?style=flat-square" alt="MIT License" />
+</p>
+
+<p>
+  <sub><strong>非官方声明：</strong>本项目为独立开源社区项目，与水月雨（MOONDROP）官方无隶属或背书关系；所有产品名与商标归各自权利人所有。</sub>
 </p>
 
 <br />
@@ -66,8 +70,9 @@
 ### 方式一：Homebrew 一键安装（macOS / Linux）
 
 ```bash
-# 添加官方源并安装桌面端（macOS Apple Silicon）
+# 添加社区 Tap 并授信（Homebrew 5.x 首次安装需执行一次 trust）
 brew tap awsl1414/tap
+brew trust awsl1414/tap
 brew install --cask mm3a-studio
 
 # 安装独立命令行工具（macOS / Linux）
@@ -89,6 +94,17 @@ brew upgrade --cask mm3a-studio && brew upgrade mm3a-cli
 | **Android**       | `MM3A-Studio-v1.0.0-arm64-v8a.apk`          | 支持蓝牙无线与 USB-C 数据线直连（OTG），正式签名安装包，适配主流安卓手机                                                                   |
 | **iOS**           | `MM3A-Studio-v1.0.0-ios*.ipa`               | 纯蓝牙无线直连（无需数据线），支持使用个人免费 Apple ID 侧载安装，适配原生液态玻璃底栏                                                     |
 | **命令行（CLI）** | `mm3a-cli-v1.0.0-<target>.tar.gz` / `.zip`  | 支持脚本自动化与标准 JSON 输出，轻松接入 Raycast、Alfred 与 Stream Deck                                                                    |
+
+### 各平台支持与验证状态
+
+| 平台                      | 验证状态                   | 说明                                         |
+| :------------------------ | :------------------------- | :------------------------------------------- |
+| **macOS (Apple Silicon)** | 已实机验证                 | 实体 MM3A 已验证 USB、蓝牙与自定义固件升级   |
+| **Android (ARM64)**       | 已实机验证                 | 实体 MM3A 已验证蓝牙、USB-C 与自定义固件升级 |
+| **iOS (侧载)**            | 模拟器与 CI 验证           | 个人签名侧载可用，欢迎真机蓝牙体验反馈       |
+| **Windows (x64)**         | CI 打包构建 / 欢迎实机反馈 | 自动构建与基础测试通过，待更多真机覆盖       |
+| **Linux (x64)**           | CI 打包构建 / 欢迎实机反馈 | 自动构建与基础测试通过，待更多发行版覆盖     |
+| **命令行 (CLI)**          | macOS 已实机验证           | Windows 与 Linux 已通过 CI 打包构建          |
 
 ### 两种使用方式（10 秒选好不纠结）
 
@@ -264,5 +280,5 @@ node scripts/verify.mjs --only firmware   # 固件工具 + Profile + Unicorn + �
 | [CHANGELOG.md](./CHANGELOG.md)                                                 | 版本发布历史与完整变更记录                                        |
 
 <div align="center">
-  <sub>Licensed under the <strong>MIT License</strong> · Crafted for MOONDROP MM3A enthusiasts worldwide</sub>
+  <sub>Licensed under the <strong>MIT License</strong> · 独立开源社区项目，与水月雨（MOONDROP）官方无隶属或背书关系，所有产品名与商标归各自权利人所有。</sub>
 </div>

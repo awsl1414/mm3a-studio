@@ -6,6 +6,8 @@ on:
       - main
     paths:
       - "apps/site/**"
+      - "apps/studio/src/assets/mascot/**"
+      - "apps/studio/public/favicon.svg"
       - ".github/workflows/site-pages.yml"
   release:
     types:

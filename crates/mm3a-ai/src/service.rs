@@ -12,8 +12,8 @@ use std::sync::{Arc, RwLock};
 use mm3a_protocol::constants::AUTOEQ_DEFAULT_SAMPLE_RATE_HZ;
 
 use crate::config::{
-    AiConfig, AiConfigStatus, AiFeatureKind, AiModelProfile, AiProfileExportBundle, AiProviderKind,
-    AiSecretKey, DEFAULT_AI_TIMEOUT_MS,
+    AiConfig, AiConfigStatus, AiFeatureKind, AiModelProfile, AiProfileExportBundle, AiSecretKey,
+    DEFAULT_AI_TIMEOUT_MS,
 };
 use crate::error::AiError;
 use crate::guard::{
@@ -25,12 +25,7 @@ use crate::models::{
     AiProfileDraft, AiReplySource, FetchAiModelsRequest, SaveAiConfigRequest,
     TestAiConnectionRequest, UpsertAiProfileRequest,
 };
-use crate::provider::{AiProvider, OfflineRuleProvider};
-#[cfg(feature = "client")]
-use crate::provider::{
-    AnthropicMessagesProvider, GoogleGeminiProvider, OpenAiChatCompletionsProvider,
-    OpenAiResponsesProvider,
-};
+use crate::provider::{AiProvider, OfflineRuleProvider, build_provider};
 
 /// 多模型 AI 基座统一编排服务。
 pub struct AiOrchestrator {
@@ -374,7 +369,7 @@ impl AiOrchestrator {
         if let Some(custom) = &self.custom_provider {
             return custom.list_models().await;
         }
-        let provider = build_discovery_provider(&profile)?;
+        let provider = build_provider(&profile, true)?;
         provider.list_models().await
     }
 
@@ -526,7 +521,7 @@ impl AiOrchestrator {
         if let Some(custom) = &self.custom_provider {
             return Ok(Arc::clone(custom));
         }
-        build_remote_provider(profile)
+        build_provider(profile, false)
     }
 }
 
@@ -632,108 +627,6 @@ fn resolve_discovery_profile(
     profile.normalize();
     profile.validate_for_model_discovery()?;
     Ok(profile)
-}
-
-fn build_remote_provider(profile: &AiModelProfile) -> Result<Arc<dyn AiProvider>, AiError> {
-    match profile.provider_kind {
-        AiProviderKind::OfflineRule => Ok(Arc::new(OfflineRuleProvider::new())),
-        AiProviderKind::OpenAiResponses => {
-            #[cfg(feature = "client")]
-            {
-                Ok(Arc::new(OpenAiResponsesProvider::from_profile(profile)?))
-            }
-            #[cfg(not(feature = "client"))]
-            {
-                Err(AiError::ClientFeatureDisabled)
-            }
-        }
-        AiProviderKind::OpenAiChatCompletions => {
-            #[cfg(feature = "client")]
-            {
-                Ok(Arc::new(OpenAiChatCompletionsProvider::from_profile(
-                    profile,
-                )?))
-            }
-            #[cfg(not(feature = "client"))]
-            {
-                Err(AiError::ClientFeatureDisabled)
-            }
-        }
-        AiProviderKind::AnthropicMessages => {
-            #[cfg(feature = "client")]
-            {
-                Ok(Arc::new(AnthropicMessagesProvider::from_profile(profile)?))
-            }
-            #[cfg(not(feature = "client"))]
-            {
-                Err(AiError::ClientFeatureDisabled)
-            }
-        }
-        AiProviderKind::GoogleGemini => {
-            #[cfg(feature = "client")]
-            {
-                Ok(Arc::new(GoogleGeminiProvider::from_profile(profile)?))
-            }
-            #[cfg(not(feature = "client"))]
-            {
-                Err(AiError::ClientFeatureDisabled)
-            }
-        }
-    }
-}
-
-fn build_discovery_provider(profile: &AiModelProfile) -> Result<Arc<dyn AiProvider>, AiError> {
-    match profile.provider_kind {
-        AiProviderKind::OfflineRule => Ok(Arc::new(OfflineRuleProvider::new())),
-        AiProviderKind::OpenAiResponses => {
-            #[cfg(feature = "client")]
-            {
-                Ok(Arc::new(
-                    OpenAiResponsesProvider::from_profile_for_discovery(profile)?,
-                ))
-            }
-            #[cfg(not(feature = "client"))]
-            {
-                Err(AiError::ClientFeatureDisabled)
-            }
-        }
-        AiProviderKind::OpenAiChatCompletions => {
-            #[cfg(feature = "client")]
-            {
-                Ok(Arc::new(
-                    OpenAiChatCompletionsProvider::from_profile_for_discovery(profile)?,
-                ))
-            }
-            #[cfg(not(feature = "client"))]
-            {
-                Err(AiError::ClientFeatureDisabled)
-            }
-        }
-        AiProviderKind::AnthropicMessages => {
-            #[cfg(feature = "client")]
-            {
-                Ok(Arc::new(
-                    AnthropicMessagesProvider::from_profile_for_discovery(profile)?,
-                ))
-            }
-            #[cfg(not(feature = "client"))]
-            {
-                Err(AiError::ClientFeatureDisabled)
-            }
-        }
-        AiProviderKind::GoogleGemini => {
-            #[cfg(feature = "client")]
-            {
-                Ok(Arc::new(GoogleGeminiProvider::from_profile_for_discovery(
-                    profile,
-                )?))
-            }
-            #[cfg(not(feature = "client"))]
-            {
-                Err(AiError::ClientFeatureDisabled)
-            }
-        }
-    }
 }
 
 fn build_copy_name(original: &str) -> String {

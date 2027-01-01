@@ -1,13 +1,17 @@
 #!/usr/bin/env node
 /**
- * MM3A Studio Rust 后端 Async-First 与锁粒度静态架构守门员（零依赖静态分析器）。
+ * MM3A Studio Rust 后端静态架构守门员（零依赖静态分析器）。
  *
- * 覆盖 Tauri 2 Rust 后端两条高危阻塞红线：
- *   1. no-blocking-sync-tauri-command (error) 禁止非 async #[tauri::command] 调用阻塞 I/O 或重计算
- *   2. no-lock-across-blocking-io     (error) 禁止持有 std::sync::MutexGuard 跨越磁盘/Keyring 阻塞 I/O
+ * 覆盖 5 条高危红线与反膨胀棘轮门禁：
+ *   1. no-blocking-sync-tauri-command    (error) 禁止非 async #[tauri::command] 调用阻塞 I/O 或重计算
+ *   2. no-lock-across-blocking-io        (error) 禁止持有 std::sync::MutexGuard 跨越磁盘/Keyring 阻塞 I/O
+ *   3. no-whole-window-clear-glass       (error) 禁止整窗液态玻璃启用 Clear 直透风格
+ *   4. no-unconditional-set-theme-override (error) 禁止无 follow_system 检查直接 set_theme(Some(...))
+ *   5. clippy-too-many-lines-ratchet     (error) #[allow(clippy::too_many_lines)] 全仓计数只减不增
  *
  * 显式白名单注释协议（必须给出明确规则 ID 与括号内非空理由，仅作用于同行或下一行）：
  *   Rust: // arch-guard-ignore: <ruleId> (<reason>) 或 /* arch-guard-ignore: <ruleId> (<reason>) *\/
+ *   （注：clippy-too-many-lines-ratchet 为全仓上限棘轮，不支持行级跳过。）
  */
 
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
@@ -15,10 +19,21 @@ import { extname, join, relative, resolve, sep } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+import {
+  findBalancedBrace,
+  skipRustAttributes,
+  stripRustCommentsAndLiterals,
+  stripRustTestItems,
+} from './lib/rust-lexer.mjs';
+
+export { stripRustCommentsAndLiterals, stripRustTestItems };
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = resolve(__filename, '..');
 const DEFAULT_ROOT_DIR = resolve(__dirname, '..');
+
+/** 全仓 `#[allow(...clippy::too_many_lines...)]` / `#![allow(...)]` 棘轮硬上限（只准降不准涨）。 */
+export const MAX_CLIPPY_TOO_MANY_LINES_ALLOWS = 89;
 
 export const RUST_RULE_DEFINITIONS = [
   {
@@ -33,9 +48,27 @@ export const RUST_RULE_DEFINITIONS = [
     summary:
       '禁止持有 std::sync::MutexGuard 期间执行 sync_all/fs 读写/Keyring 等阻塞 I/O（专用 spawn_blocking io_lock 与 StorageEngine 除外）',
   },
+  {
+    id: 'no-whole-window-clear-glass',
+    severity: 'error',
+    summary: '禁止 liquid_glass.rs 与 mm3a-macos-glass 在整窗液态玻璃上启用 Clear 直透风格',
+  },
+  {
+    id: 'no-unconditional-set-theme-override',
+    severity: 'error',
+    summary: '禁止无 follow_system 检查直接调用 set_theme(Some(...)) 强钉 NSWindow.appearance',
+  },
+  {
+    id: 'clippy-too-many-lines-ratchet',
+    severity: 'error',
+    summary: `全仓 Rust clippy::too_many_lines 豁免数不得超过棘轮上限（当前上限 ${MAX_CLIPPY_TOO_MANY_LINES_ALLOWS}）`,
+  },
 ];
 
 const KNOWN_RULE_IDS = new Set(RUST_RULE_DEFINITIONS.map((r) => r.id));
+const SUPPRESSIBLE_RULE_IDS = new Set(
+  RUST_RULE_DEFINITIONS.filter((r) => r.id !== 'clippy-too-many-lines-ratchet').map((r) => r.id),
+);
 
 function toPosix(p) {
   return p.split(sep).join('/');
@@ -91,11 +124,13 @@ function lineSnippet(lines, lineNum) {
   return trimmed.length > 160 ? `${trimmed.slice(0, 157)}...` : trimmed;
 }
 
-function collectRustFiles(dir) {
+function collectRustFiles(dir, { includeTests = false } = {}) {
   if (!existsSync(dir) || !statSync(dir).isDirectory()) return [];
   const results = [];
   const stack = [dir];
-  const ignoreDirs = new Set(['target', 'node_modules', 'tests']);
+  const ignoreDirs = includeTests
+    ? new Set(['target', 'node_modules'])
+    : new Set(['target', 'node_modules', 'tests']);
   while (stack.length > 0) {
     const current = stack.pop();
     for (const entry of readdirSync(current, { withFileTypes: true })) {
@@ -105,9 +140,10 @@ function collectRustFiles(dir) {
         }
       } else if (entry.isFile() && extname(entry.name).toLowerCase() === '.rs') {
         if (
-          entry.name === 'tests.rs' ||
-          entry.name.endsWith('_test.rs') ||
-          entry.name.endsWith('_tests.rs')
+          !includeTests &&
+          (entry.name === 'tests.rs' ||
+            entry.name.endsWith('_test.rs') ||
+            entry.name.endsWith('_tests.rs'))
         ) {
           continue;
         }
@@ -132,7 +168,7 @@ export function parseRustSuppressions(content) {
     for (const match of lineText.matchAll(pattern)) {
       const ruleId = match[1].trim();
       const reason = match[2].trim();
-      if (!KNOWN_RULE_IDS.has(ruleId)) continue;
+      if (!SUPPRESSIBLE_RULE_IDS.has(ruleId)) continue;
       if (reason.replace(/\s+/g, '').length < 4) continue;
 
       const addLine = (target) => {
@@ -156,202 +192,6 @@ export function parseRustSuppressions(content) {
 function isSuppressed(suppressions, line, ruleId) {
   const set = suppressions.get(line);
   return set ? set.has(ruleId) : false;
-}
-
-/**
- * 行号保持的 Rust 词法清理器：剥离行注释与嵌套块注释；
- * 当 `stripLiterals` 为 true 时同步抹除原始字符串、普通字符串与字符字面量（保留生命周期 `'a`）。
- */
-export function stripRustCommentsAndLiterals(src, { stripLiterals = true } = {}) {
-  const out = [];
-  const n = src.length;
-  let i = 0;
-
-  const pushBlank = (ch) => {
-    out.push(ch === '\n' ? '\n' : ' ');
-  };
-
-  while (i < n) {
-    const ch = src[i];
-    const next = src[i + 1];
-
-    // 行注释
-    if (ch === '/' && next === '/') {
-      while (i < n && src[i] !== '\n') {
-        out.push(' ');
-        i += 1;
-      }
-      continue;
-    }
-
-    // 嵌套块注释
-    if (ch === '/' && next === '*') {
-      let depth = 1;
-      out.push(' ', ' ');
-      i += 2;
-      while (i < n && depth > 0) {
-        if (src[i] === '/' && src[i + 1] === '*') {
-          depth += 1;
-          out.push(' ', ' ');
-          i += 2;
-        } else if (src[i] === '*' && src[i + 1] === '/') {
-          depth -= 1;
-          out.push(' ', ' ');
-          i += 2;
-        } else {
-          pushBlank(src[i]);
-          i += 1;
-        }
-      }
-      continue;
-    }
-
-    // 原始字符串 r#"..."# / br#"..."# / c"..." / cr#"..."#
-    if (
-      (ch === 'r' || ch === 'b' || ch === 'c') &&
-      (next === '"' || next === '#' || next === 'r')
-    ) {
-      const rawMatch = src.slice(i).match(/^(?:[bc]?r|b|c)(#*)"/);
-      if (rawMatch) {
-        const prefixLen = rawMatch[0].length;
-        const closing = `"${rawMatch[1]}`;
-        for (let k = 0; k < prefixLen; k += 1) {
-          if (stripLiterals) pushBlank(src[i + k]);
-          else out.push(src[i + k]);
-        }
-        i += prefixLen;
-        while (i < n) {
-          if (src.startsWith(closing, i)) {
-            for (let k = 0; k < closing.length; k += 1) {
-              if (stripLiterals) pushBlank(src[i + k]);
-              else out.push(src[i + k]);
-            }
-            i += closing.length;
-            break;
-          }
-          if (stripLiterals) pushBlank(src[i]);
-          else out.push(src[i]);
-          i += 1;
-        }
-        continue;
-      }
-    }
-
-    // 普通字符串
-    if (ch === '"') {
-      if (stripLiterals) out.push(' ');
-      else out.push(ch);
-      i += 1;
-      while (i < n) {
-        const c = src[i];
-        if (c === '\\' && i + 1 < n) {
-          if (stripLiterals) {
-            pushBlank(c);
-            pushBlank(src[i + 1]);
-          } else {
-            out.push(c, src[i + 1]);
-          }
-          i += 2;
-          continue;
-        }
-        if (stripLiterals) pushBlank(c);
-        else out.push(c);
-        i += 1;
-        if (c === '"') break;
-      }
-      continue;
-    }
-
-    // 字符字面量（如 '{', '}', '"', '\\', '\x7f', '\u{1F600}'），跳过生命周期 'a / 'static
-    if (ch === "'") {
-      if (next === '\\') {
-        const endQuote = src.indexOf("'", i + 2);
-        if (endQuote !== -1 && endQuote - i <= 12 && !src.slice(i, endQuote).includes('\n')) {
-          for (let k = i; k <= endQuote; k += 1) {
-            if (stripLiterals) pushBlank(src[k]);
-            else out.push(src[k]);
-          }
-          i = endQuote + 1;
-          continue;
-        }
-      } else if (next && next !== '\n' && next !== "'" && src[i + 2] === "'") {
-        if (stripLiterals) out.push(' ', ' ', ' ');
-        else out.push(ch, next, "'");
-        i += 3;
-        continue;
-      }
-    }
-
-    out.push(ch);
-    i += 1;
-  }
-
-  return out.join('');
-}
-
-function findBalancedBrace(codeOnly, openBraceIdx) {
-  let depth = 0;
-  for (let i = openBraceIdx; i < codeOnly.length; i += 1) {
-    const ch = codeOnly[i];
-    if (ch === '{') depth += 1;
-    else if (ch === '}') {
-      depth -= 1;
-      if (depth === 0) return i;
-    }
-  }
-  return -1;
-}
-
-/**
- * 行号保持地抹除 `#[cfg(test)]` 修饰的模块、函数与声明（输入已剥离注释与字面量）。
- */
-export function stripRustTestItems(codeOnly) {
-  const chars = [...codeOnly];
-  const re = /#\[cfg\(\s*test\s*\)\]/g;
-  const n = codeOnly.length;
-
-  for (const match of codeOnly.matchAll(re)) {
-    let idx = match.index + match[0].length;
-    while (idx < n) {
-      while (idx < n && /\s/.test(codeOnly[idx])) idx += 1;
-      if (codeOnly[idx] === '#' && codeOnly[idx + 1] === '[') {
-        let depth = 0;
-        while (idx < n) {
-          if (codeOnly[idx] === '[') depth += 1;
-          else if (codeOnly[idx] === ']') {
-            depth -= 1;
-            if (depth === 0) {
-              idx += 1;
-              break;
-            }
-          }
-          idx += 1;
-        }
-      } else {
-        break;
-      }
-    }
-
-    while (idx < n && codeOnly[idx] !== '{' && codeOnly[idx] !== ';') {
-      idx += 1;
-    }
-    if (idx >= n) break;
-
-    if (codeOnly[idx] === ';') {
-      for (let k = match.index; k <= idx; k += 1) {
-        if (chars[k] !== '\n') chars[k] = ' ';
-      }
-      continue;
-    }
-
-    const endBrace = findBalancedBrace(codeOnly, idx);
-    const end = endBrace === -1 ? n : endBrace + 1;
-    for (let k = match.index; k < end; k += 1) {
-      if (chars[k] !== '\n') chars[k] = ' ';
-    }
-  }
-
-  return chars.join('');
 }
 
 const SYNC_TAURI_BLOCKING_PATTERNS = [
@@ -388,31 +228,6 @@ const SYNC_TAURI_BLOCKING_PATTERNS = [
     label: 'ai.* blocking profile/keyring op',
   },
 ];
-
-function skipRustAttributes(code, startIdx) {
-  let idx = startIdx;
-  const n = code.length;
-  while (idx < n) {
-    while (idx < n && /\s/.test(code[idx])) idx += 1;
-    if (code[idx] === '#' && code[idx + 1] === '[') {
-      let depth = 0;
-      while (idx < n) {
-        if (code[idx] === '[') depth += 1;
-        else if (code[idx] === ']') {
-          depth -= 1;
-          if (depth === 0) {
-            idx += 1;
-            break;
-          }
-        }
-        idx += 1;
-      }
-    } else {
-      break;
-    }
-  }
-  return idx;
-}
 
 /**
  * 规则 1：扫描非 async `#[tauri::command]`，拦截其中调用的阻塞 I/O 或重计算原语。
@@ -598,13 +413,152 @@ function auditLockAcrossBlockingIo({ prodCode, relFile, lines, suppressions, rec
 }
 
 /**
+ * 规则 3 & 4：扫描液态玻璃 Clear 直透与无 conditional guard 的 `set_theme(Some(...))`。
+ */
+function auditRustGlassAndTheme({ prodCode, relFile, lines, suppressions, record }) {
+  const isGlassFile = relFile.endsWith('liquid_glass.rs') || relFile.includes('mm3a-macos-glass/');
+  const isTauriSrc = relFile.startsWith('apps/studio/src-tauri/src/');
+  const prodLines = prodCode.split('\n');
+
+  if (isGlassFile) {
+    const isVendorBridge = relFile.includes('mm3a-macos-glass/');
+    for (let i = 0; i < prodLines.length; i += 1) {
+      const lineText = prodLines[i];
+      const lineNum = i + 1;
+      const violation = !isVendorBridge
+        ? /\b(?:ResolvedGlassStyle|NativeGlassStyle)::Clear\b|\bNSGlassEffectViewStyleClear\b/.test(
+            lineText,
+          )
+        : /=>\s*(?:NativeGlassStyle|Self)::Clear\b/.test(lineText) ||
+          /\bstyle\s*:\s*NativeGlassStyle::Clear\b/.test(lineText) ||
+          /\bsetStyle\s*:\s*1\b/.test(lineText) ||
+          /\bNSGlassEffectViewStyleClear\b/.test(lineText) ||
+          /\bconfig\.style\.as_raw\(\)/.test(lineText);
+
+      if (violation) {
+        record({
+          ruleId: 'no-whole-window-clear-glass',
+          file: relFile,
+          line: lineNum,
+          snippet: lineSnippet(lines, lineNum),
+          reason: !isVendorBridge
+            ? '整窗映射使用了 `Clear` 透字玻璃风格，会导致 macOS 26/27 背后终端文字锐利直透干扰阅读'
+            : 'macOS 原生玻璃桥接层允许将 `Clear (1)` 透传给 `NSGlassEffectView`，会导致整窗背后文字直透',
+          fixHint: !isVendorBridge
+            ? '主窗与托盘浮窗全档位一律使用 `ResolvedGlassStyle::Regular` / `NativeGlassStyle::Regular` + 双层 `NSVisualEffectView` 基底。'
+            : '在 `apply_ns_glass_effect` 中强制将 `NativeGlassStyle::Regular | NativeGlassStyle::Clear` 收敛为 `NativeGlassStyle::Regular` (0)。',
+          suppressions,
+        });
+      }
+    }
+  }
+
+  if (isTauriSrc) {
+    const setThemeRe = /\.set_theme\s*\(\s*Some\s*\(/g;
+    for (const match of prodCode.matchAll(setThemeRe)) {
+      const lineNum = lineNumberAt(prodCode, match.index);
+      const prefix = prodCode.slice(0, match.index);
+      const fnMatches = [...prefix.matchAll(/\bfn\s+[a-zA-Z_][a-zA-Z0-9_]*/g)];
+      const fnStartIdx = fnMatches.length > 0 ? fnMatches[fnMatches.length - 1].index : 0;
+      const fnBodyBeforeCall = prefix.slice(fnStartIdx);
+      if (!/\b(?:if|match)\b[^{;]*\bfollow_system\b/.test(fnBodyBeforeCall)) {
+        record({
+          ruleId: 'no-unconditional-set-theme-override',
+          file: relFile,
+          line: lineNum,
+          snippet: lineSnippet(lines, lineNum),
+          reason:
+            '未检查 `follow_system` 即直接调用 `set_theme(Some(...))`，会强钉 macOS `NSWindow.appearance` 导致「跟随系统主题」锁死',
+          fixHint:
+            '经 `resolve_window_tauri_theme(follow_system, &color_scheme)` 计算 `Option<tauri::Theme>` 后调用 `window.set_theme(window_theme)`（跟随系统时传 `None`）。',
+          suppressions,
+        });
+      }
+    }
+  }
+}
+
+/**
+ * 规则 5（反膨胀棘轮）：统计全仓 `#[allow(...clippy::too_many_lines...)]` 与 `#![allow(...)]` 豁免总数。
+ */
+export function auditClippyTooManyLinesRatchet({
+  absRoot,
+  maxAllows = MAX_CLIPPY_TOO_MANY_LINES_ALLOWS,
+  record,
+}) {
+  const candidates = [
+    ...collectRustFiles(resolve(absRoot, 'crates'), { includeTests: true }),
+    ...collectRustFiles(resolve(absRoot, 'apps', 'studio', 'src-tauri'), { includeTests: true }),
+  ];
+
+  const attrRe = /#!?\[(?:allow|expect)\(([^)]*)\)\]/g;
+  const perFile = [];
+  let total = 0;
+
+  for (const fullPath of candidates) {
+    const raw = readFileSync(fullPath, 'utf8');
+    if (!raw.includes('too_many_lines')) continue;
+    const codeOnly = stripRustCommentsAndLiterals(raw, { stripLiterals: true });
+    let fileCount = 0;
+    let firstLine = 1;
+    for (const match of codeOnly.matchAll(attrRe)) {
+      if (/\bclippy::too_many_lines\b/.test(match[1])) {
+        if (fileCount === 0) firstLine = lineNumberAt(codeOnly, match.index);
+        fileCount += 1;
+      }
+    }
+    if (fileCount > 0) {
+      total += fileCount;
+      perFile.push({
+        file: toPosix(relative(absRoot, fullPath)),
+        count: fileCount,
+        line: firstLine,
+      });
+    }
+  }
+
+  if (total > maxAllows) {
+    perFile.sort((a, b) => b.count - a.count || a.file.localeCompare(b.file));
+    const topHint = perFile
+      .slice(0, 5)
+      .map((entry) => `${entry.file}(${entry.count})`)
+      .join(', ');
+    record({
+      ruleId: 'clippy-too-many-lines-ratchet',
+      file: perFile[0]?.file ?? 'Cargo.toml',
+      line: perFile[0]?.line ?? 1,
+      snippet: `clippy::too_many_lines allows: ${total} / max ${maxAllows}`,
+      reason: `全仓 Rust \`clippy::too_many_lines\` 豁免总数升至 ${total}，超过棘轮上限 ${maxAllows}（新增 ${total - maxAllows} 处）；Top 文件：${topHint}`,
+      fixHint:
+        '禁止继续新增 `#[allow(clippy::too_many_lines)]`，请拆分超长函数或子模块；拆分后同步调低 `MAX_CLIPPY_TOO_MANY_LINES_ALLOWS`。',
+      suppressions: new Map(),
+    });
+  }
+
+  return { total, maxAllows, scanned: candidates.length, perFile };
+}
+
+/**
  * 执行 Tauri Rust 后端静态架构审计。
  */
-export function runRustArchitectureAudit({ rootDir = DEFAULT_ROOT_DIR, ruleFilter = null } = {}) {
+export function runRustArchitectureAudit({
+  rootDir = DEFAULT_ROOT_DIR,
+  ruleFilter = null,
+  maxTooManyLinesAllows = MAX_CLIPPY_TOO_MANY_LINES_ALLOWS,
+} = {}) {
   const start = performance.now();
   const absRoot = resolve(rootDir);
   const tauriSrcDir = resolve(absRoot, 'apps', 'studio', 'src-tauri', 'src');
-  const rustFiles = collectRustFiles(tauriSrcDir);
+  const glassVendorDir = resolve(
+    absRoot,
+    'apps',
+    'studio',
+    'src-tauri',
+    'vendor',
+    'mm3a-macos-glass',
+    'src',
+  );
+  const rustFiles = [...collectRustFiles(tauriSrcDir), ...collectRustFiles(glassVendorDir)];
 
   const violations = [];
   let suppressedCount = 0;
@@ -635,9 +589,18 @@ export function runRustArchitectureAudit({ rootDir = DEFAULT_ROOT_DIR, ruleFilte
     const codeOnly = stripRustCommentsAndLiterals(raw, { stripLiterals: true });
     const prodCode = stripRustTestItems(codeOnly);
 
-    auditBlockingSyncTauriCommands({ prodCode, relFile, lines, suppressions, record });
-    auditLockAcrossBlockingIo({ prodCode, relFile, lines, suppressions, record });
+    if (relFile.startsWith('apps/studio/src-tauri/src/')) {
+      auditBlockingSyncTauriCommands({ prodCode, relFile, lines, suppressions, record });
+      auditLockAcrossBlockingIo({ prodCode, relFile, lines, suppressions, record });
+    }
+    auditRustGlassAndTheme({ prodCode, relFile, lines, suppressions, record });
   }
+
+  const ratchet = auditClippyTooManyLinesRatchet({
+    absRoot,
+    maxAllows: maxTooManyLinesAllows,
+    record,
+  });
 
   violations.sort((a, b) => {
     if (a.severity !== b.severity) return a.severity === 'error' ? -1 : 1;
@@ -655,6 +618,7 @@ export function runRustArchitectureAudit({ rootDir = DEFAULT_ROOT_DIR, ruleFilte
     rootDir: toPosix(absRoot),
     scannedFiles: {
       rust: rustFiles.length,
+      ratchetRust: ratchet.scanned,
       total: rustFiles.length,
     },
     durationMs,
@@ -663,6 +627,8 @@ export function runRustArchitectureAudit({ rootDir = DEFAULT_ROOT_DIR, ruleFilte
       errors: errorCount,
       warnings: warningCount,
       suppressed: suppressedCount,
+      clippyTooManyLinesAllows: ratchet.total,
+      clippyTooManyLinesLimit: ratchet.maxAllows,
     },
     violations,
   };
@@ -733,8 +699,9 @@ function parseCliArgs(argv) {
 }
 
 function printHumanReport(report) {
-  const { errors, warnings, suppressed } = report.summary;
-  const stats = `扫描 Rust ${report.scannedFiles.rust} 个文件，耗时 ${report.durationMs.toFixed(1)}ms`;
+  const { errors, warnings, suppressed, clippyTooManyLinesAllows, clippyTooManyLinesLimit } =
+    report.summary;
+  const stats = `扫描 Rust ${report.scannedFiles.rust} 个文件，too_many_lines 豁免 ${clippyTooManyLinesAllows}/${clippyTooManyLinesLimit}，耗时 ${report.durationMs.toFixed(1)}ms`;
 
   if (errors === 0 && warnings === 0) {
     const supNote = suppressed > 0 ? `，白名单放行 ${suppressed} 处` : '';

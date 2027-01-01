@@ -8,7 +8,7 @@ repository.workspace = true
 description = "API-First 的 MOONDROP Hub 固件目录、社区 PEQ、频响曲线与账号认证模型库"
 
 [features]
-default = ["client", "schemars"]
+default = ["client"]
 client = ["dep:reqwest", "dep:rustls", "dep:tokio", "dep:webpki-roots"]
 schemars = ["dep:schemars"]
 

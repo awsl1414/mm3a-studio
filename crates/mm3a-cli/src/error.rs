@@ -210,46 +210,49 @@ impl From<ProtocolError> for CliError {
     }
 }
 
+fn map_core_guard_error(err: &CoreError) -> Option<CliError> {
+    if err.is_identity_rejected() {
+        return Some(CliError::new(
+            CliErrorCode::IdentityRejected,
+            err.to_string(),
+            true,
+            Some(json!({ "reason": "identity_rejected" })),
+        ));
+    }
+    if err.is_multipoint_ldac_conflict() {
+        return Some(CliError::unsupported_capability(
+            err.to_string(),
+            Some(json!({ "reason": "multipoint_ldac_conflict" })),
+        ));
+    }
+    if err.is_debug_guard_violation() {
+        return Some(CliError::invalid_args(
+            err.to_string(),
+            Some(json!({ "reason": "acm8625s_debug_guard_blocked" })),
+        ));
+    }
+    if err.is_acm_i2c_nack() {
+        return Some(CliError::transport_io(
+            err.to_string(),
+            Some(json!({ "reason": "acm8625s_i2c_nack" })),
+        ));
+    }
+    if err.is_ble_guard_non_bt_rejected() {
+        return Some(CliError::transport_io(
+            err.to_string(),
+            Some(json!({
+                "reason": "ble_guard_non_bt_rejected",
+                "attErrorCode": "0x08",
+            })),
+        ));
+    }
+    None
+}
+
 impl From<CoreError> for CliError {
-    #[allow(clippy::too_many_lines)]
     fn from(err: CoreError) -> Self {
-        let is_identity = err.is_identity_rejected();
-        let is_multipoint_conflict = err.is_multipoint_ldac_conflict();
-        let is_debug_guard = err.is_debug_guard_violation();
-        if is_identity {
-            return Self::new(
-                CliErrorCode::IdentityRejected,
-                err.to_string(),
-                true,
-                Some(json!({ "reason": "identity_rejected" })),
-            );
-        }
-        if is_multipoint_conflict {
-            return Self::unsupported_capability(
-                err.to_string(),
-                Some(json!({ "reason": "multipoint_ldac_conflict" })),
-            );
-        }
-        if is_debug_guard {
-            return Self::invalid_args(
-                err.to_string(),
-                Some(json!({ "reason": "acm8625s_debug_guard_blocked" })),
-            );
-        }
-        if err.is_acm_i2c_nack() {
-            return Self::transport_io(
-                err.to_string(),
-                Some(json!({ "reason": "acm8625s_i2c_nack" })),
-            );
-        }
-        if err.is_ble_guard_non_bt_rejected() {
-            return Self::transport_io(
-                err.to_string(),
-                Some(json!({
-                    "reason": "ble_guard_non_bt_rejected",
-                    "attErrorCode": "0x08",
-                })),
-            );
+        if let Some(mapped) = map_core_guard_error(&err) {
+            return mapped;
         }
         match err {
             CoreError::HidNotConnected

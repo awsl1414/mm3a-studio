@@ -8,7 +8,7 @@ repository.workspace = true
 description = "MM3A Studio 可扩展 AI 基座（多服务商协议、离线确定性引擎与硬件安全防火墙）"
 
 [features]
-default = ["client", "schemars"]
+default = ["client"]
 client = ["dep:reqwest", "dep:rustls", "dep:webpki-roots"]
 schemars = ["dep:schemars"]
 

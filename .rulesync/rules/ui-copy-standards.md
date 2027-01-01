@@ -2,7 +2,7 @@
 root: false
 targets: ["antigravity-cli", "claudecode", "cursor"]
 description: "终端产品文案、对外展示文档与阅读体验规范（禁止内部任务号、开发黑话、测试 KPI 与首屏文字墙外泄）"
-globs: ["apps/studio/**", "apps/site/**", "crates/mm3a-cli/**", "README.md", "README.en.md", "CHANGELOG.md", "docs/VISUAL_DESIGN_AND_EASTER_EGGS.md", "docs/GITHUB_SEO_CHECKLIST.md"]
+globs: ["apps/studio/**", "apps/site/**", "crates/mm3a-cli/**", "README.md", "README.en.md", "CHANGELOG.md", "docs/VISUAL_DESIGN_AND_EASTER_EGGS.md"]
 ---
 
 # 终端产品文案、对外文档与阅读体验规范

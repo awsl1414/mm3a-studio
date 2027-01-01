@@ -43,6 +43,7 @@ url.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+mm3a-fot = { workspace = true, features = ["test-utils"] }
 mm3a-transport = { workspace = true, features = ["mock"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
@@ -54,7 +55,7 @@ tauri-plugin-dialog = "2.9.0"
 tauri-plugin-positioner = { version = "2.4.0", features = ["tray-icon"] }
 tauri-plugin-process = "2.4.0"
 tauri-plugin-single-instance = "2.5.5"
-tauri-plugin-updater = { version = "2.14.1", default-features = false, features = ["rustls-tls", "system-proxy", "zip"] }
+tauri-plugin-updater = { version = "2.14.1", default-features = false, features = ["system-proxy", "zip"] }
 
 [target.'cfg(target_os = "ios")'.dependencies]
 mm3a-ios-tabbar = { path = "vendor/mm3a-ios-tabbar" }

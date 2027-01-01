@@ -8,7 +8,7 @@ repository.workspace = true
 description = "纯逻辑、零 I/O 的中科蓝讯 MM3A .fot 固件容器解析、校验、重打包与 BLE FF15 OTA 状态机库"
 
 [features]
-default = ["schemars"]
+default = []
 schemars = ["dep:schemars", "mm3a-protocol/schemars"]
 test-utils = []
 

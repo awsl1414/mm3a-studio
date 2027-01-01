@@ -1,0 +1,391 @@
+//! `Mm3aController` 快照、蓝牙进阶、系统配置与 `BLE FF15 OTA` API。
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use mm3a_protocol::{
+    BootConfig, DeviceSnapshot, InputSource, LedConfig, PersistenceMode, StereoVuTelemetry,
+};
+use tokio::sync::watch;
+
+use super::Mm3aController;
+use crate::commands::{self, ClearBtPairConfirmation};
+use crate::error::CoreError;
+use crate::ota::{
+    OtaConfig, OtaError, OtaPreFlightContext, OtaProgress, OtaReport, run_ble_ota_with_progress,
+};
+
+impl Mm3aController {
+    /// 读取 `HID 0x26 page=0` 或 `BLE GAIA F31 op 0x07` 原子状态快照。
+    pub async fn read_v2_snapshot(&self, fw_version: &str) -> Result<DeviceSnapshot, CoreError> {
+        self.session.verify_current_live()?;
+        let caps = self.capabilities();
+        let mut st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        let snap = commands::read_v2_snapshot_locked(&st, &caps, self.timing, fw_version).await?;
+        if snap.usb_keepalive_enabled {
+            st.usb_keepalive_ram_armed = true;
+        }
+        Ok(snap)
+    }
+
+    /// 按当前固件轨道能力读取全只读设备快照：
+    /// - `V2Full`/`V2Debug` 走 `HID 0x26` / `GAIA F31` 原子快照；
+    /// - `Stock125`/`V2Lite` 仅发送只读查询（BLE `F0`/`F5`/`F14`/`F16`/`F30` 及 `v2-lite` `F23`/`HID 0x30`）组合真实状态。
+    pub async fn read_device_snapshot(
+        &self,
+        fallback_fw_version: &str,
+    ) -> Result<DeviceSnapshot, CoreError> {
+        self.session.verify_current_live()?;
+        let caps = self.capabilities();
+        let fw_version = self
+            .probed_firmware_version()
+            .unwrap_or_else(|| fallback_fw_version.to_owned());
+        let st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        if caps.supports_hid_snapshot || caps.supports_ble_gaia_f31 {
+            commands::read_v2_snapshot_locked(&st, &caps, self.timing, &fw_version).await
+        } else {
+            commands::read_stock_or_lite_snapshot_locked(&st, &caps, self.timing, &fw_version).await
+        }
+    }
+
+    /// 读取 `HID 0x3B`（`v2.1` 含蓝牙编解码/延迟/游戏模式/连接数）、`HID 0x26 page=1` 或 `BLE F31 op 0x0A` 实时立体声 VU 遥测。
+    pub async fn read_vu_telemetry(&self) -> Result<StereoVuTelemetry, CoreError> {
+        self.session.verify_current_live()?;
+        let caps = self.capabilities();
+        let st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        commands::read_vu_telemetry_locked(&st, &caps, self.timing).await
+    }
+
+    /// 读取 `HID 0x29` 开机默认输入源与标志位配置。
+    pub async fn read_boot_config(&self) -> Result<BootConfig, CoreError> {
+        self.session.verify_current_live()?;
+        let caps = self.capabilities();
+        let mut st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        let cfg = commands::read_boot_config_locked(&st, &caps, self.timing).await?;
+        st.usb_keepalive_ram_armed = cfg.usb_keepalive_enabled();
+        Ok(cfg)
+    }
+
+    /// 写入 `v2-full` 开机默认输入源与持久化标志位（`HID 0x29` / `GAIA F31 op 0x09`）。
+    pub async fn set_boot_config(
+        &self,
+        boot_default_source: Option<InputSource>,
+        flags_mask: u8,
+        flags_val: u8,
+    ) -> Result<BootConfig, CoreError> {
+        self.session.verify_current_live()?;
+        let caps = self.capabilities();
+        let mut st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        let cfg = commands::set_boot_config_locked(
+            &st,
+            &caps,
+            self.timing,
+            boot_default_source,
+            flags_mask,
+            flags_val,
+        )
+        .await?;
+        st.usb_keepalive_ram_armed = cfg.usb_keepalive_enabled();
+        Ok(cfg)
+    }
+
+    /// 写入 `v2-full` 开机默认输入源与标志位并显式指定持久性模式（`Temporary` / `Persistent`）。
+    pub async fn set_boot_config_with_persistence(
+        &self,
+        boot_default_source: Option<InputSource>,
+        flags_mask: u8,
+        flags_val: u8,
+        persistence: PersistenceMode,
+    ) -> Result<BootConfig, CoreError> {
+        self.session.verify_current_live()?;
+        let caps = self.capabilities();
+        let mut st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        let cfg = commands::set_boot_config_with_persistence_locked(
+            &st,
+            &caps,
+            self.timing,
+            boot_default_source,
+            flags_mask,
+            flags_val,
+            persistence,
+        )
+        .await?;
+        st.usb_keepalive_ram_armed = cfg.usb_keepalive_enabled();
+        Ok(cfg)
+    }
+
+    /// 设置提示音静音与音量（严格处理勘误 E-12 的 HID `0x2B` 与 GAIA `F14` 极性差异）。
+    pub async fn set_prompt_tone(&self, muted: bool, volume: u8) -> Result<(), CoreError> {
+        self.session.verify_current_live()?;
+        let st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        commands::set_prompt_tone_locked(&st, muted, volume).await
+    }
+
+    /// 按固件真实能力设置提示音静音与持久性模式（`v2-full+` 经 `boot_config` + 运行时通道双模式支持）。
+    pub async fn set_prompt_tone_with_persistence(
+        &self,
+        muted: bool,
+        volume: u8,
+        persistence: PersistenceMode,
+    ) -> Result<(), CoreError> {
+        self.session.verify_current_live()?;
+        let caps = self.capabilities();
+        let st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        commands::set_prompt_tone_with_persistence_locked(
+            &st,
+            &caps,
+            self.timing,
+            muted,
+            volume,
+            persistence,
+        )
+        .await
+    }
+
+    /// 设置倒计时关机定时器（`HID 0x2E`）。
+    pub async fn set_off_timer(&self, enabled: bool, minutes: u8) -> Result<(), CoreError> {
+        self.session.verify_current_live()?;
+        let st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        commands::set_off_timer_locked(&st, enabled, minutes).await
+    }
+
+    /// 开关 Sony LDAC 96 kHz（`BLE GAIA F16`），受蓝牙一拖二 Labs 内存互斥护栏保护。
+    pub async fn set_ldac(&self, enabled: bool) -> Result<(), CoreError> {
+        self.session.verify_current_live()?;
+        let caps = self.capabilities();
+        let mut st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        commands::set_ldac_locked(&mut st, &caps, enabled).await
+    }
+
+    /// 立即关机（USB `HID 0x2F` 或 BLE `GAIA F24`）。
+    pub async fn power_off(&self) -> Result<(), CoreError> {
+        self.session.verify_current_live()?;
+        let st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        commands::power_off_locked(&st).await
+    }
+
+    /// 原厂 `HID 0x05`：清空蓝牙配对表并立即关机（勘误 E-11，仅接受显式 `ClearBtPairConfirmation::Confirmed`）。
+    pub async fn clear_bt_pair_and_power_off(
+        &self,
+        confirm: ClearBtPairConfirmation,
+    ) -> Result<(), CoreError> {
+        self.session.verify_current_live()?;
+        let st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        commands::clear_bt_pair_and_power_off_locked(&st, confirm).await
+    }
+
+    /// 开关 `v2.1` 蓝牙低延迟游戏模式（返回 `(enabled, latency_ms)`）。
+    pub async fn set_bt_game_mode(&self, enabled: bool) -> Result<(bool, u16), CoreError> {
+        self.session.verify_current_live()?;
+        let caps = self.capabilities();
+        let st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        commands::set_bt_game_mode_locked(&st, &caps, self.timing, enabled).await
+    }
+
+    /// 使用强类型 [`PersistenceMode`] 开关 `v2.1` 蓝牙低延迟游戏模式。
+    pub async fn set_bt_game_mode_with_persistence(
+        &self,
+        enabled: bool,
+        persistence: PersistenceMode,
+    ) -> Result<(bool, u16), CoreError> {
+        self.session.verify_current_live()?;
+        let caps = self.capabilities();
+        let st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        commands::set_bt_game_mode_with_persistence_locked(
+            &st,
+            &caps,
+            self.timing,
+            enabled,
+            persistence,
+        )
+        .await
+    }
+
+    /// 触发 `v2.1` 远程进入蓝牙配对模式（`HID 0x3C sub_op=0x02` / `GAIA F31 op 0x0C`）。
+    pub async fn bt_enter_pairing(&self) -> Result<(), CoreError> {
+        self.session.verify_current_live()?;
+        let caps = self.capabilities();
+        let st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        commands::bt_enter_pairing_locked(&st, &caps, self.timing).await
+    }
+
+    /// 触发 `v2.1` 不关机清除蓝牙配对表 PDL（`HID 0x3C sub_op=0x03` / `GAIA F31 op 0x0D`）。
+    pub async fn bt_clear_pdl(&self) -> Result<(), CoreError> {
+        self.session.verify_current_live()?;
+        let caps = self.capabilities();
+        let st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        commands::bt_clear_pdl_locked(&st, &caps, self.timing).await
+    }
+
+    /// 开关 `v2.1` 蓝牙一拖二 Labs 实验模式（强制校验风险确认与 Sony LDAC 内存保护互斥策略）。
+    pub async fn set_multipoint_labs(
+        &self,
+        enabled: bool,
+        acknowledge_labs_risk: bool,
+        disable_ldac_automatically: bool,
+    ) -> Result<(bool, bool), CoreError> {
+        self.session.verify_current_live()?;
+        let caps = self.capabilities();
+        let mut st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        commands::set_multipoint_labs_locked(
+            &mut st,
+            &caps,
+            self.timing,
+            enabled,
+            acknowledge_labs_risk,
+            disable_ldac_automatically,
+        )
+        .await
+    }
+
+    /// 使用强类型 [`PersistenceMode`] 开关 `v2.1` 蓝牙一拖二 Labs 实验模式。
+    pub async fn set_multipoint_labs_with_persistence(
+        &self,
+        enabled: bool,
+        acknowledge_labs_risk: bool,
+        disable_ldac_automatically: bool,
+        persistence: PersistenceMode,
+    ) -> Result<(bool, bool), CoreError> {
+        self.session.verify_current_live()?;
+        let caps = self.capabilities();
+        let mut st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        commands::set_multipoint_labs_with_persistence_locked(
+            &mut st,
+            &caps,
+            self.timing,
+            enabled,
+            acknowledge_labs_risk,
+            disable_ldac_automatically,
+            persistence,
+        )
+        .await
+    }
+
+    /// 配置 `v2-full` WS2812B 调光与自定义 24-bit RGB。
+    pub async fn set_led_config(&self, cfg: &LedConfig) -> Result<(), CoreError> {
+        self.session.verify_current_live()?;
+        let caps = self.capabilities();
+        let st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        commands::set_led_config_locked(&st, &caps, self.timing, cfg).await
+    }
+
+    /// 使用强类型 [`PersistenceMode`] 配置 `v2-full` WS2812B LED。
+    pub async fn set_led_config_with_persistence(
+        &self,
+        cfg: &LedConfig,
+        persistence: PersistenceMode,
+    ) -> Result<(), CoreError> {
+        let mut adjusted = *cfg;
+        adjusted.persist = persistence.as_bool();
+        self.set_led_config(&adjusted).await
+    }
+
+    /// 开关 `v2-full` 动态自动休眠。
+    pub async fn set_auto_sleep(&self, enabled: bool) -> Result<(), CoreError> {
+        self.session.verify_current_live()?;
+        let caps = self.capabilities();
+        let st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        commands::set_auto_sleep_locked(&st, &caps, self.timing, enabled).await
+    }
+
+    /// 使用强类型 [`PersistenceMode`] 开关 `v2-full` 动态自动休眠。
+    pub async fn set_auto_sleep_with_persistence(
+        &self,
+        enabled: bool,
+        persistence: PersistenceMode,
+    ) -> Result<(), CoreError> {
+        self.session.verify_current_live()?;
+        let caps = self.capabilities();
+        let st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        commands::set_auto_sleep_with_persistence_locked(
+            &st,
+            &caps,
+            self.timing,
+            enabled,
+            persistence,
+        )
+        .await
+    }
+
+    /// 设置 `v2-full` 自动休眠超时秒数（`HID 0x2A` / `GAIA F31 op 0x02`）。
+    pub async fn set_sleep_timeout(&self, timeout_sec: u16) -> Result<(), CoreError> {
+        self.session.verify_current_live()?;
+        let caps = self.capabilities();
+        let st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        commands::set_sleep_timeout_locked(&st, &caps, self.timing, timeout_sec).await
+    }
+
+    /// 使用强类型 [`PersistenceMode`] 设置 `v2-full` 自动休眠超时秒数。
+    pub async fn set_sleep_timeout_with_persistence(
+        &self,
+        timeout_sec: u16,
+        persistence: PersistenceMode,
+    ) -> Result<(), CoreError> {
+        self.session.verify_current_live()?;
+        let caps = self.capabilities();
+        let st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        commands::set_sleep_timeout_with_persistence_locked(
+            &st,
+            &caps,
+            self.timing,
+            timeout_sec,
+            persistence,
+        )
+        .await
+    }
+
+    /// 通过 `BLE FF15` 执行安全固件刷写（独占单拥有者锁，支持实时 `watch` 进度）。
+    pub async fn flash_fot_ble(
+        &self,
+        fot_bytes: &[u8],
+        ctx: OtaPreFlightContext,
+        cfg: &OtaConfig,
+        progress_tx: Option<watch::Sender<OtaProgress>>,
+    ) -> Result<OtaReport, CoreError> {
+        self.session.verify_current_live()?;
+        let mut st = self.session.state.lock().await;
+        self.session.verify_current_live()?;
+        // 物理 USB HID 句柄仍挂载时无条件拦截 BLE OTA，绝不盲信调用方声明的 usb_cable_disconnected。
+        if st.hid.is_some() {
+            return Err(OtaError::UsbCableStillConnected.into());
+        }
+        let ble = st
+            .ble
+            .as_ref()
+            .map(Arc::clone)
+            .ok_or(CoreError::BleNotConnected)?;
+        let res = run_ble_ota_with_progress(ble, fot_bytes, ctx, cfg, progress_tx).await;
+        st.usb_keepalive_ram_armed = false;
+        st.last_ble_input_switch_at = None;
+        st.last_ble_input_switch_target = None;
+        self.capabilities_stale.store(true, Ordering::Release);
+        self.last_input_switch_ms.store(0, Ordering::Release);
+        if res.is_err() {
+            let _ = self.prune_disconnected_ble_locked(&mut st);
+        }
+        Ok(res?)
+    }
+}

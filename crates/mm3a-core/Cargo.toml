@@ -8,7 +8,7 @@ repository.workspace = true
 description = "统一双轨单拥有者 MM3A 控制器：含 SPI NOR Flash 磨损防护、安全 PEQ 闪避恢复与异步 BLE FF15 OTA 驱动"
 
 [features]
-default = ["schemars"]
+default = []
 schemars = [
   "dep:schemars",
   "mm3a-fot/schemars",

@@ -7,15 +7,25 @@
  * 运行时错误、自定义异步表达式求值与 PNG 截图，以及实时查询 Vite Dev Bridge。
  */
 
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+import {
+  CdpClient,
+  delay,
+  detectBrowserBinary,
+  getFreePort as harnessGetFreePort,
+  setViewport as harnessSetViewport,
+  waitForHttpOk as harnessWaitForHttpOk,
+  waitForPageTarget as harnessWaitForPageTarget,
+  stopProcessTree,
+  waitFrames,
+} from './lib/cdp-harness.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -321,9 +331,13 @@ class CliError extends Error {
   }
 }
 
-function delay(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
+const createCliError = (code, message) => new CliError(code, message);
+const getFreePort = () => harnessGetFreePort({ createError: createCliError });
+const waitForHttpOk = (url, timeoutMs, label) =>
+  harnessWaitForHttpOk(url, timeoutMs, label, { createError: createCliError });
+const waitForPageTarget = (cdpPort, timeoutMs = 15_000) =>
+  harnessWaitForPageTarget(cdpPort, timeoutMs, { createError: createCliError });
+const setViewport = (cdp, width, height) => harnessSetViewport(cdp, width, height, { frames: 2 });
 
 function logVerbose(enabled, message) {
   if (enabled) {
@@ -474,71 +488,6 @@ function writeJson(payload) {
   process.stdout.write(`${JSON.stringify(redactSensitivePayload(payload), null, 2)}\n`);
 }
 
-function getFreePort() {
-  return new Promise((resolve, reject) => {
-    const server = net.createServer();
-    server.unref();
-    server.on('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      const addr = server.address();
-      if (!addr || typeof addr === 'string') {
-        server.close();
-        reject(new CliError('PORT_ALLOC_FAILED', 'Unable to allocate a free local TCP port'));
-        return;
-      }
-      const { port } = addr;
-      server.close(() => resolve(port));
-    });
-  });
-}
-
-function detectBrowserBinary() {
-  const envCandidates = [process.env.CHROME_PATH, process.env.CHROMIUM_PATH].filter(Boolean);
-  for (const candidate of envCandidates) {
-    if (fs.existsSync(candidate)) {
-      return candidate;
-    }
-  }
-
-  const commandNames = [
-    'google-chrome-stable',
-    'google-chrome',
-    'chromium',
-    'chromium-browser',
-    'microsoft-edge-stable',
-    'microsoft-edge',
-  ];
-
-  const locator = process.platform === 'win32' ? 'where' : 'which';
-  for (const name of commandNames) {
-    const res = spawnSync(locator, [name], { encoding: 'utf8' });
-    if (res.status === 0 && res.stdout) {
-      const firstLine = res.stdout.trim().split(/\r?\n/)[0]?.trim();
-      if (firstLine && fs.existsSync(firstLine)) {
-        return firstLine;
-      }
-    }
-  }
-
-  const absolutePaths = [
-    '/usr/bin/google-chrome-stable',
-    '/usr/bin/google-chrome',
-    '/usr/bin/chromium',
-    '/usr/bin/chromium-browser',
-    '/snap/bin/chromium',
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    '/Applications/Chromium.app/Contents/MacOS/Chromium',
-  ];
-
-  for (const absPath of absolutePaths) {
-    if (fs.existsSync(absPath)) {
-      return absPath;
-    }
-  }
-
-  return null;
-}
-
 function httpRequest(
   urlString,
   { method = 'GET', headers = {}, body = undefined, timeoutMs = 5_000 } = {},
@@ -574,52 +523,6 @@ function httpRequest(
     }
     req.end();
   });
-}
-
-async function waitForHttpOk(url, timeoutMs, label) {
-  const deadline = Date.now() + timeoutMs;
-  let lastError = null;
-  while (Date.now() < deadline) {
-    try {
-      const { statusCode, body } = await httpRequest(url, { timeoutMs: 3_000 });
-      if (statusCode >= 200 && statusCode < 400) {
-        return body;
-      }
-      lastError = new Error(`HTTP ${statusCode}`);
-    } catch (err) {
-      lastError = err;
-    }
-    await delay(150);
-  }
-  throw new CliError(
-    'SERVER_READY_TIMEOUT',
-    `Timed out waiting for ${label} (${url}): ${lastError?.message ?? 'unknown'}`,
-  );
-}
-
-function killProcessTree(proc, signal = 'SIGTERM') {
-  if (!proc || proc.exitCode !== null) return;
-  try {
-    if (process.platform !== 'win32' && proc.pid) {
-      process.kill(-proc.pid, signal);
-    } else {
-      proc.kill(signal);
-    }
-  } catch {
-    // Process may have already exited.
-  }
-}
-
-async function stopProcessTree(proc, timeoutMs = 2_000) {
-  if (!proc || proc.exitCode !== null) return;
-  killProcessTree(proc, 'SIGTERM');
-  const deadline = Date.now() + timeoutMs;
-  while (proc.exitCode === null && Date.now() < deadline) {
-    await delay(50);
-  }
-  if (proc.exitCode === null) {
-    killProcessTree(proc, 'SIGKILL');
-  }
 }
 
 export function parseViewport(raw, windowKind = 'main') {
@@ -775,119 +678,6 @@ function parseNonNegativeIntOption(raw, name, fallback = undefined) {
     throw new CliError('INVALID_ARG', `Option --${name} must be a non-negative integer: ${raw}`);
   }
   return num;
-}
-
-class CdpClient {
-  constructor(wsUrl) {
-    this.wsUrl = wsUrl;
-    this.ws = null;
-    this.nextId = 1;
-    this.pending = new Map();
-    this.listeners = new Map();
-  }
-
-  async connect() {
-    await new Promise((resolve, reject) => {
-      const ws = new WebSocket(this.wsUrl);
-      this.ws = ws;
-      ws.addEventListener('open', () => resolve(), { once: true });
-      ws.addEventListener('error', (err) => reject(err), { once: true });
-      ws.addEventListener('message', (event) => {
-        const msg = JSON.parse(String(event.data));
-        if (typeof msg.id === 'number') {
-          const entry = this.pending.get(msg.id);
-          if (!entry) return;
-          this.pending.delete(msg.id);
-          if (msg.error) {
-            entry.reject(new CliError('CDP_ERROR', `CDP ${entry.method}: ${msg.error.message}`));
-          } else {
-            entry.resolve(msg.result ?? {});
-          }
-          return;
-        }
-        if (msg.method) {
-          const handlers = this.listeners.get(msg.method);
-          if (handlers) {
-            for (const handler of handlers) {
-              handler(msg.params ?? {});
-            }
-          }
-        }
-      });
-      ws.addEventListener('close', () => {
-        for (const entry of this.pending.values()) {
-          entry.reject(new CliError('CDP_CLOSED', 'CDP WebSocket closed unexpectedly'));
-        }
-        this.pending.clear();
-      });
-    });
-  }
-
-  on(method, handler) {
-    const set = this.listeners.get(method) ?? new Set();
-    set.add(handler);
-    this.listeners.set(method, set);
-    return () => {
-      set.delete(handler);
-    };
-  }
-
-  send(method, params = {}) {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-      return Promise.reject(new CliError('CDP_CLOSED', `CDP socket not open for ${method}`));
-    }
-    const id = this.nextId++;
-    return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject, method });
-      this.ws.send(JSON.stringify({ id, method, params }));
-    });
-  }
-
-  async evaluate(expression) {
-    const res = await this.send('Runtime.evaluate', {
-      expression,
-      awaitPromise: true,
-      returnByValue: true,
-    });
-    if (res.exceptionDetails) {
-      const desc =
-        res.exceptionDetails.exception?.description ??
-        res.exceptionDetails.text ??
-        'Runtime.evaluate exception';
-      throw new CliError('EVAL_FAILED', desc);
-    }
-    return res.result?.value;
-  }
-
-  close() {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.close();
-    }
-  }
-}
-
-async function waitFrames(cdp, count = 3) {
-  await cdp.evaluate(`new Promise((resolve) => {
-    let remaining = ${count};
-    function step() {
-      if (--remaining <= 0) {
-        setTimeout(resolve, 40);
-      } else {
-        requestAnimationFrame(step);
-      }
-    }
-    requestAnimationFrame(step);
-  })`);
-}
-
-async function setViewport(cdp, width, height) {
-  await cdp.send('Emulation.setDeviceMetricsOverride', {
-    width,
-    height,
-    deviceScaleFactor: 1,
-    mobile: false,
-  });
-  await waitFrames(cdp, 2);
 }
 
 async function waitForPageReady(cdp, timeoutMs = 15_000) {
@@ -1200,18 +990,9 @@ async function withBrowserSession({ url, initialViewport, verbose }, runFn) {
       },
     );
 
-    const cdpListBody = await waitForHttpOk(
-      `http://127.0.0.1:${cdpPort}/json/list`,
-      15_000,
-      'Chrome CDP endpoint',
-    );
-    const targets = JSON.parse(cdpListBody);
-    const pageTarget = targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
-    if (!pageTarget) {
-      throw new CliError('CDP_TARGET_NOT_FOUND', 'No page target exposed by Chrome CDP');
-    }
+    const pageTarget = await waitForPageTarget(cdpPort, 15_000);
 
-    cdp = new CdpClient(pageTarget.webSocketDebuggerUrl);
+    cdp = new CdpClient(pageTarget.webSocketDebuggerUrl, { createError: createCliError });
     await cdp.connect();
     await cdp.send('Page.enable');
     await cdp.send('Runtime.enable');

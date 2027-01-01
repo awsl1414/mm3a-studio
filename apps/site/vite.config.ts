@@ -119,9 +119,107 @@ function createLucideDirectImportsPlugin(): Plugin {
   };
 }
 
+const STUDIO_ROOT = resolve(import.meta.dirname, '..', 'studio');
+
+const SHARED_STUDIO_ASSETS: ReadonlyArray<{ dest: string; src: string; contentType: string }> = [
+  {
+    dest: 'favicon.svg',
+    src: resolve(STUDIO_ROOT, 'public/favicon.svg'),
+    contentType: 'image/svg+xml; charset=utf-8',
+  },
+  {
+    dest: 'media/haru-portrait-happy.webp',
+    src: resolve(STUDIO_ROOT, 'src/assets/mascot/haru/portrait-happy.webp'),
+    contentType: 'image/webp',
+  },
+  {
+    dest: 'media/haru-portrait-idle.webp',
+    src: resolve(STUDIO_ROOT, 'src/assets/mascot/haru/portrait-idle.webp'),
+    contentType: 'image/webp',
+  },
+  {
+    dest: 'media/luna-portrait-happy.webp',
+    src: resolve(STUDIO_ROOT, 'src/assets/mascot/luna/portrait-happy.webp'),
+    contentType: 'image/webp',
+  },
+  {
+    dest: 'media/luna-portrait-idle.webp',
+    src: resolve(STUDIO_ROOT, 'src/assets/mascot/luna/portrait-idle.webp'),
+    contentType: 'image/webp',
+  },
+  {
+    dest: 'media/macos-mascot-idle.webp',
+    src: resolve(STUDIO_ROOT, 'src/assets/mascot/mia/pet-listen.webp'),
+    contentType: 'image/webp',
+  },
+  {
+    dest: 'media/mia-portrait-happy.webp',
+    src: resolve(STUDIO_ROOT, 'src/assets/mascot/mia/portrait-happy.webp'),
+    contentType: 'image/webp',
+  },
+  {
+    dest: 'media/mia-portrait-idle.webp',
+    src: resolve(STUDIO_ROOT, 'src/assets/mascot/mia/portrait-idle.webp'),
+    contentType: 'image/webp',
+  },
+];
+
+/**
+ * 构建与开发期直接复用 apps/studio 内的图标与角色立绘，消除双份静态资产入库。
+ */
+function createSharedStudioAssetsPlugin(): Plugin {
+  const assetByDest = new Map(SHARED_STUDIO_ASSETS.map((asset) => [asset.dest, asset]));
+
+  return {
+    name: 'mm3a-site-shared-studio-assets',
+    buildStart() {
+      for (const asset of SHARED_STUDIO_ASSETS) {
+        if (!existsSync(asset.src)) {
+          this.error(`[shared-studio-assets] 缺少源静态资产: ${asset.src} (目标: ${asset.dest})`);
+        }
+      }
+    },
+    configureServer(server) {
+      const normalizedBase = server.config.base.startsWith('/')
+        ? server.config.base.replace(/\/+$/, '')
+        : '';
+      server.middlewares.use((req, res, next) => {
+        const rawUrl = req.url?.split('?')[0];
+        if (!rawUrl) {
+          next();
+          return;
+        }
+        const stripped =
+          normalizedBase && rawUrl.startsWith(`${normalizedBase}/`)
+            ? rawUrl.slice(normalizedBase.length)
+            : rawUrl;
+        const dest = stripped.replace(/^\/+/, '');
+        const asset = assetByDest.get(dest);
+        if (!asset || !existsSync(asset.src)) {
+          next();
+          return;
+        }
+        res.statusCode = 200;
+        res.setHeader('Content-Type', asset.contentType);
+        res.end(readFileSync(asset.src));
+      });
+    },
+    generateBundle() {
+      for (const asset of SHARED_STUDIO_ASSETS) {
+        this.emitFile({
+          type: 'asset',
+          fileName: asset.dest,
+          source: readFileSync(asset.src),
+        });
+      }
+    },
+  };
+}
+
 export default defineConfig(({ command }) => ({
   base: process.env.VITE_BASE_PATH ?? './',
   plugins: [
+    createSharedStudioAssetsPlugin(),
     createLucideDirectImportsPlugin(),
     tailwindcss(),
     svelte({

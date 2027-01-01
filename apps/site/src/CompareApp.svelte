@@ -830,9 +830,9 @@ function handleWindowKeydown(event: KeyboardEvent) {
 
       <p class="mt-5 mb-0 text-xs leading-relaxed text-[var(--ink-muted)]">
         {#if isZh}
-          独立开源社区项目，非水月雨官方出品。仓库绝不分发任何官方专有固件二进制，所有自定义固件均由用户本地校验官方基线镜像合成。
+          独立开源社区项目，与水月雨（MOONDROP）官方无隶属或背书关系，所有产品名与商标归各自权利人所有。仓库不分发官方专有固件二进制，所有自定义固件均由用户本地校验官方基线镜像合成。
         {:else}
-          Independent open-source community project, not affiliated with MOONDROP. Proprietary firmware binaries are never redistributed; custom images are built locally from verified user-supplied baselines.
+          Independent open-source community project, not affiliated with or endorsed by MOONDROP. All product names and trademarks belong to their respective owners. Proprietary firmware binaries are never redistributed; custom images are built locally from verified user-supplied baselines.
         {/if}
       </p>
     </div>

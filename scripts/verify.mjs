@@ -547,14 +547,20 @@ function buildGroups({ only }) {
         customFn: () => validateAgentsMdBudget(cwd),
       },
       {
-        label:
-          'node --test scripts/__tests__/verify_ui_architecture.test.mjs scripts/__tests__/verify_rust_architecture.test.mjs',
-        cmd: 'node',
-        args: [
-          '--test',
-          'scripts/__tests__/verify_ui_architecture.test.mjs',
-          'scripts/__tests__/verify_rust_architecture.test.mjs',
-        ],
+        label: 'scripts/__tests__/*.test.mjs（全量脚本单测）',
+        ...(() => {
+          const testsDir = resolve(cwd, 'scripts', '__tests__');
+          const testFiles = existsSync(testsDir)
+            ? readdirSync(testsDir)
+                .filter((entry) => entry.endsWith('.test.mjs'))
+                .sort()
+                .map((entry) => join('scripts', '__tests__', entry))
+            : [];
+          return {
+            cmd: 'node',
+            args: ['--test', ...testFiles],
+          };
+        })(),
       },
       {
         label: 'pnpm --filter @mm3a/studio check',

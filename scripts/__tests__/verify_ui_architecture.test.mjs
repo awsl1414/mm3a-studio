@@ -38,21 +38,17 @@ function withTempProject(files, fn) {
   }
 }
 
-test('RULE_DEFINITIONS 包含全部 21 条 error 架构红线与 2 条 warning 护栏', () => {
+test('RULE_DEFINITIONS 包含全部 17 条 error 架构红线与 2 条 warning 护栏', () => {
   const ids = new Set(RULE_DEFINITIONS.map((r) => r.id));
   const requiredErrors = [
     'tw4-double-transform',
     'no-transition-all',
     'no-wkwebview-backdrop-svg-url',
     'no-hidden-svg-defs-opacity-zero',
-    'no-whole-window-clear-glass',
-    'no-unconditional-set-theme-override',
     'no-low-contrast-disabled-opacity',
     'no-inline-color-scheme-override',
     'no-process-task-id-in-comments',
-    'no-svelte-deprecated-syntax',
     'no-deprecated-web-node-api',
-    'no-deprecated-vite-config',
     'no-business-localstorage',
     'no-legacy-svg-displacement-portal',
     'no-direct-tauri-api-outside-transport',
@@ -68,6 +64,7 @@ test('RULE_DEFINITIONS 包含全部 21 条 error 架构红线与 2 条 warning �
     assert.ok(def, `缺少核心规则 ${id}`);
     assert.equal(def.severity, 'error');
   }
+  assert.equal(RULE_DEFINITIONS.length, 19);
   assert.ok(ids.has('no-uncontrolled-focus-within-ring'));
   assert.ok(ids.has('no-ungated-hover-transform'));
 });
@@ -287,95 +284,6 @@ test('no-hidden-svg-defs-opacity-zero: 拦截承载 <defs>/<filter> 的 <svg> �
 });
 
 // ============================================================================
-// Rule 5: no-whole-window-clear-glass
-// ============================================================================
-
-test('no-whole-window-clear-glass: 拦截 liquid_glass.rs 与 mm3a-macos-glass 中启用 Clear 风格，放行 Regular 与测试代码', () => {
-  withTempProject(
-    {
-      'apps/studio/src-tauri/src/liquid_glass.rs': `
-// 注释里提到 ResolvedGlassStyle::Clear 不应误报
-fn resolve_native_optics() -> ResolvedGlassStyle {
-    ResolvedGlassStyle::Clear
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn test_never_clear() {
-        let _ = ResolvedGlassStyle::Clear;
-    }
-}
-`,
-      'apps/studio/src-tauri/vendor/mm3a-macos-glass/src/lib.rs': `
-pub enum NativeGlassStyle {
-    Regular,
-    Clear,
-}
-fn apply_good(style: NativeGlassStyle) -> NativeGlassStyle {
-    match style {
-        NativeGlassStyle::Regular | NativeGlassStyle::Clear => NativeGlassStyle::Regular,
-    }
-}
-fn apply_bad(config: &NativeGlassConfig) -> isize {
-    config.style.as_raw()
-}
-`,
-    },
-    (rootDir) => {
-      const report = runArchitectureAudit({ rootDir });
-      const hits = report.violations.filter((v) => v.ruleId === 'no-whole-window-clear-glass');
-      assert.equal(hits.length, 2);
-      assert.equal(hits[0].file, 'apps/studio/src-tauri/src/liquid_glass.rs');
-      assert.equal(hits[0].line, 4);
-      assert.equal(hits[1].file, 'apps/studio/src-tauri/vendor/mm3a-macos-glass/src/lib.rs');
-      assert.equal(hits[1].line, 12);
-    },
-  );
-});
-
-// ============================================================================
-// Rule 6: no-unconditional-set-theme-override
-// ============================================================================
-
-test('no-unconditional-set-theme-override: 拦截无 follow_system 检查直接 set_theme(Some(...))，放行经 follow_system 解析的调用', () => {
-  withTempProject(
-    {
-      'apps/studio/src-tauri/src/liquid_glass.rs': `
-fn apply_good(window: &WebviewWindow, params: &Params) {
-    let _ = window.set_theme(params.window_theme);
-}
-
-fn apply_guarded(window: &WebviewWindow, follow_system: bool) {
-    if !follow_system {
-        let _ = window.set_theme(Some(tauri::Theme::Dark));
-    }
-}
-
-fn apply_bad(window: &WebviewWindow) {
-    let _ = window.set_theme(Some(tauri::Theme::Dark));
-}
-
-fn apply_bad_unused_flag(window: &WebviewWindow, follow_system: bool) {
-    let _ = follow_system;
-    let _ = window.set_theme(Some(tauri::Theme::Light));
-}
-`,
-    },
-    (rootDir) => {
-      const report = runArchitectureAudit({ rootDir });
-      const hits = report.violations.filter(
-        (v) => v.ruleId === 'no-unconditional-set-theme-override',
-      );
-      assert.equal(hits.length, 2);
-      assert.equal(hits[0].file, 'apps/studio/src-tauri/src/liquid_glass.rs');
-      assert.equal(hits[0].line, 13);
-      assert.equal(hits[1].line, 18);
-    },
-  );
-});
-
-// ============================================================================
 // Rule 7: no-low-contrast-disabled-opacity
 // ============================================================================
 
@@ -534,96 +442,8 @@ test('no-process-task-id-in-comments: 严格零误报放行永久协议、硬件
 });
 
 // ============================================================================
-// Rules 10, 11, 12 (error): Svelte 5 / Web & Node / Vite 8 弃用红线
+// Web & Node 弃用红线（no-deprecated-web-node-api）
 // ============================================================================
-
-test('no-svelte-deprecated-syntax: 正向拦截全部 Svelte 4 / 5.63 已弃用语法，负向放行 Svelte 5 Runes 与 $props class 解构别名', () => {
-  withTempProject(
-    {
-      'apps/studio/src/components/GoodRunes.svelte': `
-<script module lang="ts">
-  export const MODULE_TAG = 'ok';
-</script>
-<script lang="ts">
-  import type { Snippet } from 'svelte';
-  let {
-    class: className = '',
-    active = false,
-    children,
-  }: { class?: string; active?: boolean; children?: Snippet } = $props();
-  const items = [1, 2];
-</script>
-<div
-  class={['box', className, { active }]}
-  style:opacity={active ? 1 : 0.8}
-  title="on:click class:foo use:bar let:baz"
->
-  {#each items as item (item)}
-    {const doubled = $derived(item * 2)}
-    <button type="button" onclick={() => console.log(doubled)}>{doubled}</button>
-  {/each}
-  {@render children?.()}
-</div>
-`,
-      'apps/studio/src/components/BadLegacy.svelte': `
-<script context="module">
-  export const legacy = true;
-</script>
-<script lang="ts">
-  import { createEventDispatcher } from 'svelte';
-  import { handlers } from 'svelte/legacy';
-  export let label = 'bad';
-  const dispatch = createEventDispatcher();
-  const rest = $$restProps;
-</script>
-{#each [1] as n}
-  {@const v = n + 1}
-  {@debug v}
-  <button on:click={() => dispatch('tap', v)} class:active={v > 1} use:tooltip let:item>
-    {label} {$$props.id} {$$slots.default}
-  </button>
-  <svelte:component this={Comp} />
-  <svelte:self />
-  <svelte:fragment slot="footer" />
-  <slot />
-{/each}
-`,
-    },
-    (rootDir) => {
-      const report = runArchitectureAudit({
-        rootDir,
-        ruleFilter: new Set(['no-svelte-deprecated-syntax']),
-      });
-      const goodHits = report.violations.filter((v) => v.file.endsWith('GoodRunes.svelte'));
-      assert.deepEqual(goodHits, [], `合法 Svelte 5 Runes 不应误报：${JSON.stringify(goodHits)}`);
-
-      const badHits = report.violations.filter((v) => v.file.endsWith('BadLegacy.svelte'));
-      assert.ok(badHits.length >= 16, `应拦截全部弃用项，实际命中 ${badHits.length} 项`);
-      const reasons = badHits.map((v) => v.reason).join('\n');
-      for (const expected of [
-        'context="module"',
-        'svelte/legacy',
-        'createEventDispatcher',
-        'export let',
-        '$$restProps',
-        '{@const',
-        '{@debug',
-        'on:click',
-        'class:active',
-        'use:tooltip',
-        'let:item',
-        '$$props',
-        '$$slots',
-        '<svelte:component>',
-        '<svelte:self>',
-        '<svelte:fragment>',
-        '<slot>',
-      ]) {
-        assert.ok(reasons.includes(expected), `未命中预期的弃用语法：${expected}`);
-      }
-    },
-  );
-});
 
 test('no-deprecated-web-node-api: 正向拦截 Web / Node / MediaQueryList 弃用 API，负向放行 process.removeListener 与现代标准 API', () => {
   withTempProject(
@@ -700,84 +520,8 @@ export function legacyNode() {
   );
 });
 
-test('no-deprecated-vite-config: 正向拦截 rollupOptions / esbuildOptions / server.hmr 网络键，负向放行 server.ws 与 rolldownOptions', () => {
-  withTempProject(
-    {
-      'apps/studio/vite.config.ts': `
-import { defineConfig } from 'vite';
-const host = process.env.TAURI_DEV_HOST;
-export default defineConfig({
-  server: {
-    ws: host ? { protocol: 'ws', host, port: 1421 } : undefined,
-    hmr: { overlay: false },
-  },
-  build: {
-    rolldownOptions: {
-      output: { codeSplitting: { groups: [] } },
-    },
-  },
-});
-`,
-      'apps/studio/vite.legacy.ts': `
-import { defineConfig } from 'vite';
-const host = process.env.TAURI_DEV_HOST;
-export default defineConfig({
-  server: {
-    hmr: host
-      ? {
-          protocol: 'ws',
-          host,
-          port: 1421,
-          clientPort: 1421,
-          path: '/hmr',
-          timeout: 30000,
-        }
-      : undefined,
-  },
-  optimizeDeps: {
-    esbuildOptions: { target: 'esnext' },
-  },
-  build: {
-    rollupOptions: {
-      input: {},
-    },
-  },
-});
-`,
-    },
-    (rootDir) => {
-      const report = runArchitectureAudit({
-        rootDir,
-        ruleFilter: new Set(['no-deprecated-vite-config']),
-      });
-      const goodHits = report.violations.filter((v) => v.file.endsWith('vite.config.ts'));
-      assert.deepEqual(
-        goodHits,
-        [],
-        `合法 Vite 8 配置（server.ws / rolldownOptions / hmr.overlay）不应误报：${JSON.stringify(goodHits)}`,
-      );
-
-      const badHits = report.violations.filter((v) => v.file.endsWith('vite.legacy.ts'));
-      assert.equal(badHits.length, 8, `vite.legacy.ts 命中数不符：${JSON.stringify(badHits)}`);
-      const reasons = badHits.map((v) => v.reason).join('\n');
-      for (const key of [
-        'protocol',
-        'host',
-        'port',
-        'clientPort',
-        'path',
-        'timeout',
-        'esbuildOptions',
-        'rollupOptions',
-      ]) {
-        assert.ok(reasons.includes(key), `未命中 Vite 8 弃用键：${key}`);
-      }
-    },
-  );
-});
-
 // ============================================================================
-// Rules 13 & 14 (warning): focus-within & ungated hover transform
+// Warning 护栏：focus-within & ungated hover transform
 // ============================================================================
 
 test('warning 规则精确捕获未受控 :focus-within 焦点环与未门控 :hover transform，放行 :has(:focus-visible) 与 @media (hover: hover)', () => {

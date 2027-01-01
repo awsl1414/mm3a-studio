@@ -6,7 +6,7 @@
 	web-dev web-check web-build site-dev site-check site-build site-preview ui-arch-verify ui-geometry-verify ui-mobile-geometry-verify ui-e2e-verify ui-native-verify ui-ai-audit studio-dist-purity \
 	studio-debug-scenarios studio-debug-inspect studio-debug-matrix studio-tauri-dev-debug \
 	lint format tauri-dev tauri-build tauri-build-dev-dmg ios-sim-check ios-sim-build ios-sim-install install-udev \
-	firmware-check firmware-test firmware-baseline-check firmware-upstream-check fot-interop verify clean clean-artifacts
+	firmware-check firmware-test firmware-baseline-check firmware-upstream-check fot-interop verify clean clean-artifacts clean-mobile-gen
 
 PYTHON := $(if $(wildcard .venv/bin/python3),.venv/bin/python3,python3)
 
@@ -200,3 +200,15 @@ clean-artifacts: ## 使用 kache 清理过期 Rust 编译单元与孤立 worktre
 	else \
 		echo "skip clean-artifacts (kache not installed; run 'cargo clean' if needed)"; \
 	fi
+
+clean-mobile-gen: ## 安全清理未跟踪的移动端 gen/ 与 iOS 插件本地构建缓存（保留工程骨架）
+	rm -rf \
+		apps/studio/src-tauri/gen/android/app/build \
+		apps/studio/src-tauri/gen/android/.gradle \
+		apps/studio/src-tauri/gen/android/local.properties \
+		apps/studio/src-tauri/gen/android/app/src/main/jniLibs \
+		apps/studio/src-tauri/gen/android/app/src/main/assets \
+		apps/studio/src-tauri/gen/apple/build \
+		apps/studio/src-tauri/vendor/mm3a-ios-tabbar/.tauri \
+		apps/studio/src-tauri/vendor/mm3a-ios-tabbar/ios/.build \
+		apps/studio/src-tauri/vendor/mm3a-ios-tabbar/ios/.swiftpm
