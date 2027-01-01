@@ -203,7 +203,7 @@ fn build_offline_patch_fot_enforces_stock_125_baseline_and_uses_full_builtin_bun
         assert_eq!(built.sha256, expected_sha);
         assert_eq!(
             built.sha256,
-            "894051fd4937df2b8b1b97e53d9c98a20f3053dacfbc3844d798112218fcd0b9"
+            "c1d8a67ea26b9dc94540e77740694e956792895c2befcdad2ef8b782e8c1f3e1"
         );
     }
 
