@@ -2,16 +2,19 @@
 /**
  * MM3A Studio Rust 后端静态架构守门员（零依赖静态分析器）。
  *
- * 覆盖 5 条高危红线与反膨胀棘轮门禁：
+ * 覆盖 8 条高危红线与反膨胀棘轮门禁：
  *   1. no-blocking-sync-tauri-command    (error) 禁止非 async #[tauri::command] 调用阻塞 I/O 或重计算
  *   2. no-lock-across-blocking-io        (error) 禁止持有 std::sync::MutexGuard 跨越磁盘/Keyring 阻塞 I/O
  *   3. no-whole-window-clear-glass       (error) 禁止整窗液态玻璃启用 Clear 直透风格
  *   4. no-unconditional-set-theme-override (error) 禁止无 follow_system 检查直接 set_theme(Some(...))
  *   5. clippy-too-many-lines-ratchet     (error) #[allow(clippy::too_many_lines)] 全仓计数只减不增
+ *   6. rust-file-line-limit              (error) 生产 .rs 单文件硬红线 800 L（存量棘轮只减不增）
+ *   7. no-prod-block-on                  (error) 异步生产 Rust 禁止新增 block_on 调用
+ *   8. cargo-feature-isolation           (error) Cargo Feature 防泄漏与禁引入 rustls-tls 门禁
  *
  * 显式白名单注释协议（必须给出明确规则 ID 与括号内非空理由，仅作用于同行或下一行）：
  *   Rust: // arch-guard-ignore: <ruleId> (<reason>) 或 /* arch-guard-ignore: <ruleId> (<reason>) *\/
- *   （注：clippy-too-many-lines-ratchet 为全仓上限棘轮，不支持行级跳过。）
+ *   （注：棘轮与 Cargo Feature 门禁不支持行级跳过。）
  */
 
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
@@ -33,7 +36,49 @@ const __dirname = resolve(__filename, '..');
 const DEFAULT_ROOT_DIR = resolve(__dirname, '..');
 
 /** 全仓 `#[allow(...clippy::too_many_lines...)]` / `#![allow(...)]` 棘轮硬上限（只准降不准涨）。 */
-export const MAX_CLIPPY_TOO_MANY_LINES_ALLOWS = 65;
+export const MAX_CLIPPY_TOO_MANY_LINES_ALLOWS = 36;
+
+/** 生产 `.rs` 单文件硬红线（软预警 600 L，硬阻断 800 L；确保单次完整阅读）。 */
+export const MAX_RUST_FILE_LINES = 800;
+
+/** 存量超 800 L 生产 `.rs` 文件的显式递减棘轮上限（只准降不准涨，拆完即移除）。 */
+export const RUST_FILE_LINE_RATCHET_LIMITS = new Map([
+  ['crates/mm3a-transport/src/mock.rs', 2505],
+  ['crates/mm3a-protocol/src/gaia.rs', 1594],
+  ['crates/mm3a-protocol/src/hid.rs', 1591],
+  ['crates/mm3a-transport/src/native_ble.rs', 1548],
+  ['apps/studio/src-tauri/src/dev_debug.rs', 1512],
+  ['apps/studio/src-tauri/src/commands.rs', 1502],
+  ['apps/studio/src-tauri/src/automation_runtime.rs', 1457],
+  ['apps/studio/src-tauri/src/tray.rs', 1239],
+  ['apps/studio/src-tauri/src/power_events.rs', 1198],
+  ['crates/mm3a-community/src/credentials.rs', 1127],
+  ['apps/studio/src-tauri/src/updater.rs', 1090],
+  ['crates/mm3a-transport/src/lib.rs', 1035],
+  ['crates/mm3a-ai/src/config.rs', 1014],
+  ['apps/studio/src-tauri/src/ai.rs', 974],
+  ['crates/mm3a-community/src/auth.rs', 932],
+  ['apps/studio/src-tauri/src/dto.rs', 917],
+  ['crates/mm3a-core/src/prefs.rs', 904],
+  ['apps/studio/src-tauri/src/error.rs', 897],
+  ['apps/studio/src-tauri/src/services/ota_service.rs', 856],
+  ['crates/mm3a-storage/src/blobs.rs', 852],
+  ['crates/mm3a-core/src/probe.rs', 834],
+]);
+
+/** 允许在生产代码中调用 `block_on` 的显式白名单（文件路径 -> 最大允许处数；当前 0 处）。 */
+export const PROD_BLOCK_ON_ALLOWLIST = new Map();
+
+/** 禁止将 `schemars` 放入 `[features].default` 的核心库 Crate 清单。 */
+export const CORE_LIBRARY_CRATES_NO_DEFAULT_SCHEMARS = [
+  'mm3a-protocol',
+  'mm3a-fot',
+  'mm3a-transport',
+  'mm3a-community',
+  'mm3a-ai',
+  'mm3a-storage',
+  'mm3a-core',
+];
 
 export const RUST_RULE_DEFINITIONS = [
   {
@@ -63,11 +108,32 @@ export const RUST_RULE_DEFINITIONS = [
     severity: 'error',
     summary: `全仓 Rust clippy::too_many_lines 豁免数不得超过棘轮上限（当前上限 ${MAX_CLIPPY_TOO_MANY_LINES_ALLOWS}）`,
   },
+  {
+    id: 'rust-file-line-limit',
+    severity: 'error',
+    summary: `生产 .rs 单文件不得超过 ${MAX_RUST_FILE_LINES} 行（存量文件受只减不增棘轮白名单锁定）`,
+  },
+  {
+    id: 'no-prod-block-on',
+    severity: 'error',
+    summary: '异步生产 Rust 代码禁止新增 block_on 调用（测试与显式白名单桥接除外）',
+  },
+  {
+    id: 'cargo-feature-isolation',
+    severity: 'error',
+    summary:
+      'src-tauri 禁含 rustls-tls、mm3a-daemon 的 clap 须为 optional = true、核心库 default 禁含 schemars',
+  },
 ];
 
 const KNOWN_RULE_IDS = new Set(RUST_RULE_DEFINITIONS.map((r) => r.id));
+const NON_SUPPRESSIBLE_RULE_IDS = new Set([
+  'clippy-too-many-lines-ratchet',
+  'rust-file-line-limit',
+  'cargo-feature-isolation',
+]);
 const SUPPRESSIBLE_RULE_IDS = new Set(
-  RUST_RULE_DEFINITIONS.filter((r) => r.id !== 'clippy-too-many-lines-ratchet').map((r) => r.id),
+  RUST_RULE_DEFINITIONS.filter((r) => !NON_SUPPRESSIBLE_RULE_IDS.has(r.id)).map((r) => r.id),
 );
 
 function toPosix(p) {
@@ -538,6 +604,275 @@ export function auditClippyTooManyLinesRatchet({
   return { total, maxAllows, scanned: candidates.length, perFile };
 }
 
+function countSourceLines(raw) {
+  if (raw.length === 0) return 0;
+  return raw.replace(/\r?\n$/, '').split('\n').length;
+}
+
+function collectWorkspaceProdRustFiles(absRoot) {
+  const results = [];
+  const cratesDir = resolve(absRoot, 'crates');
+  if (existsSync(cratesDir) && statSync(cratesDir).isDirectory()) {
+    for (const entry of readdirSync(cratesDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      results.push(...collectRustFiles(resolve(cratesDir, entry.name, 'src')));
+    }
+  }
+  results.push(...collectRustFiles(resolve(absRoot, 'apps', 'studio', 'src-tauri', 'src')));
+  return results.sort();
+}
+
+function stripTomlComments(raw) {
+  return raw
+    .split('\n')
+    .map((line) => {
+      let inDouble = false;
+      let inSingle = false;
+      for (let i = 0; i < line.length; i += 1) {
+        const ch = line[i];
+        if (ch === '\\' && inDouble) {
+          i += 1;
+          continue;
+        }
+        if (ch === '"' && !inSingle) inDouble = !inDouble;
+        else if (ch === "'" && !inDouble) inSingle = !inSingle;
+        else if (ch === '#' && !inDouble && !inSingle) {
+          return line.slice(0, i);
+        }
+      }
+      return line;
+    })
+    .join('\n');
+}
+
+function findTomlSection(stripped, sectionName) {
+  const headerRe = new RegExp(`^\\s*\\[${escapeRegExp(sectionName)}\\]\\s*$`, 'm');
+  const match = headerRe.exec(stripped);
+  if (!match) return null;
+  const bodyStart = match.index + match[0].length;
+  const nextHeaderMatch = /^\s*\[/m.exec(stripped.slice(bodyStart));
+  const bodyEnd = nextHeaderMatch ? bodyStart + nextHeaderMatch.index : stripped.length;
+  return {
+    text: stripped.slice(bodyStart, bodyEnd),
+    startLine: lineNumberAt(stripped, bodyStart),
+  };
+}
+
+function parseTomlDefaultFeatures(stripped) {
+  const features = findTomlSection(stripped, 'features');
+  if (!features) return null;
+  const defaultRe = /^\s*default\s*=\s*\[([\s\S]*?)\]/m;
+  const match = defaultRe.exec(features.text);
+  if (!match) return null;
+  const items = [...match[1].matchAll(/["']([^"']+)["']/g)].map((m) => m[1]);
+  const line = features.startLine + lineNumberAt(features.text, match.index) - 1;
+  return { items, line };
+}
+
+/**
+ * 规则 6（反膨胀棘轮）：生产 `.rs` 单文件硬上限 800 L，存量超限文件受显式递减白名单约束。
+ */
+export function auditRustFileLineLimit({
+  absRoot,
+  prodRustFiles,
+  maxLines = MAX_RUST_FILE_LINES,
+  ratchetLimits = RUST_FILE_LINE_RATCHET_LIMITS,
+  record,
+}) {
+  let overLimitCount = 0;
+  for (const fullPath of prodRustFiles) {
+    const relFile = toPosix(relative(absRoot, fullPath));
+    const raw = readFileSync(fullPath, 'utf8');
+    const lineCount = countSourceLines(raw);
+    const ratchetLimit = ratchetLimits.get(relFile);
+    if (lineCount > maxLines) overLimitCount += 1;
+
+    if (ratchetLimit !== undefined) {
+      if (lineCount > ratchetLimit) {
+        record({
+          ruleId: 'rust-file-line-limit',
+          file: relFile,
+          line: lineCount,
+          snippet: `${lineCount} lines / ratchet max ${ratchetLimit} lines (hard limit ${maxLines})`,
+          reason: `存量超限文件 \`${relFile}\` 增至 ${lineCount} 行，超出只减不增棘轮上限 ${ratchetLimit} 行`,
+          fixHint:
+            '请先拆分子模块减负，再追加功能；拆分后同步调低或移除 `RUST_FILE_LINE_RATCHET_LIMITS`。',
+          suppressions: new Map(),
+        });
+      }
+    } else if (lineCount > maxLines) {
+      record({
+        ruleId: 'rust-file-line-limit',
+        file: relFile,
+        line: lineCount,
+        snippet: `${lineCount} lines / max ${maxLines} lines`,
+        reason: `生产 Rust 文件 \`${relFile}\` 共 ${lineCount} 行，超出单文件硬红线 ${maxLines} 行`,
+        fixHint: '按职责拆分为多个 < 600 L 子模块，确保任何 Agent 单次 read_file 完整阅读。',
+        suppressions: new Map(),
+      });
+    }
+  }
+  return { scanned: prodRustFiles.length, overLimitCount };
+}
+
+/**
+ * 规则 7：扫描生产 `.rs` 文件中的 `block_on(` 调用，严防同步阻塞运行时回流。
+ */
+export function auditProdBlockOn({
+  absRoot,
+  prodRustFiles,
+  allowlist = PROD_BLOCK_ON_ALLOWLIST,
+  record,
+}) {
+  let totalHits = 0;
+  for (const fullPath of prodRustFiles) {
+    const relFile = toPosix(relative(absRoot, fullPath));
+    const raw = readFileSync(fullPath, 'utf8');
+    if (!raw.includes('block_on')) continue;
+
+    const lines = raw.split('\n');
+    const suppressions = parseRustSuppressions(raw);
+    const codeOnly = stripRustCommentsAndLiterals(raw, { stripLiterals: true });
+    const prodCode = stripRustTestItems(codeOnly);
+    const matches = [];
+
+    for (const match of prodCode.matchAll(/\bblock_on\s*\(/g)) {
+      const before = prodCode.slice(Math.max(0, match.index - 16), match.index);
+      if (/\bfn\s+$/.test(before)) continue;
+      matches.push(match);
+    }
+
+    const allowedCount = allowlist.get(relFile) ?? 0;
+    totalHits += matches.length;
+    if (matches.length <= allowedCount) continue;
+
+    for (const match of matches) {
+      const line = lineNumberAt(prodCode, match.index);
+      record({
+        ruleId: 'no-prod-block-on',
+        file: relFile,
+        line,
+        snippet: lineSnippet(lines, line),
+        reason: `生产 Rust 代码检测到 \`block_on(\` 调用（允许 ${allowedCount} 处，实测 ${matches.length} 处），易在异步运行时内引发死锁或阻塞`,
+        fixHint:
+          '将调用链改为 `async fn` 并使用 `.await`；确属同步边界桥接时须经评审登记至 `PROD_BLOCK_ON_ALLOWLIST`。',
+        suppressions,
+      });
+    }
+  }
+  return { scanned: prodRustFiles.length, totalHits };
+}
+
+/**
+ * 规则 8：解析校验 Cargo Feature 隔离（禁 `rustls-tls`、`clap` 保持可选、核心库 `default` 禁 `schemars`）。
+ */
+export function auditCargoFeatureIsolation({ absRoot, record }) {
+  let scanned = 0;
+
+  const tauriCargoPath = resolve(absRoot, 'apps', 'studio', 'src-tauri', 'Cargo.toml');
+  if (existsSync(tauriCargoPath)) {
+    scanned += 1;
+    const relFile = toPosix(relative(absRoot, tauriCargoPath));
+    const raw = readFileSync(tauriCargoPath, 'utf8');
+    const lines = raw.split('\n');
+    const stripped = stripTomlComments(raw);
+    for (const match of stripped.matchAll(/\brustls-tls\b/g)) {
+      const line = lineNumberAt(stripped, match.index);
+      record({
+        ruleId: 'cargo-feature-isolation',
+        file: relFile,
+        line,
+        snippet: lineSnippet(lines, line),
+        reason:
+          '桌面端 `src-tauri/Cargo.toml` 启用了 `rustls-tls`，易引入双 TLS 密码库（ring + aws-lc-rs）并增大体积',
+        fixHint: '移除 `rustls-tls` 特性，统一复用工作区既定 TLS 栈配置。',
+        suppressions: new Map(),
+      });
+    }
+  }
+
+  const daemonCargoPath = resolve(absRoot, 'crates', 'mm3a-daemon', 'Cargo.toml');
+  if (existsSync(daemonCargoPath)) {
+    scanned += 1;
+    const relFile = toPosix(relative(absRoot, daemonCargoPath));
+    const raw = readFileSync(daemonCargoPath, 'utf8');
+    const lines = raw.split('\n');
+    const stripped = stripTomlComments(raw);
+
+    const defaultFeatures = parseTomlDefaultFeatures(stripped);
+    if (defaultFeatures?.items.some((item) => item === 'clap' || item === 'dep:clap')) {
+      record({
+        ruleId: 'cargo-feature-isolation',
+        file: relFile,
+        line: defaultFeatures.line,
+        snippet: lineSnippet(lines, defaultFeatures.line),
+        reason:
+          '`mm3a-daemon` 的 `[features].default` 直接包含了 `clap`，会导致作为库依赖时泄漏 CLI 参数解析器',
+        fixHint: '将 `clap` 保持在 `bin = ["dep:clap"]` 特性门控下，不要直接写入 `default`。',
+        suppressions: new Map(),
+      });
+    }
+
+    const depsSection = findTomlSection(stripped, 'dependencies');
+    const clapLineMatch = depsSection ? /^\s*clap\s*=\s*(.+)$/m.exec(depsSection.text) : null;
+    const clapSubSection = findTomlSection(stripped, 'dependencies.clap');
+
+    if (clapLineMatch) {
+      const line = depsSection.startLine + lineNumberAt(depsSection.text, clapLineMatch.index) - 1;
+      if (!/\boptional\s*=\s*true\b/.test(clapLineMatch[1])) {
+        record({
+          ruleId: 'cargo-feature-isolation',
+          file: relFile,
+          line,
+          snippet: lineSnippet(lines, line),
+          reason: '`mm3a-daemon` 的 `clap` 依赖缺少 `optional = true`，会强制污染所有库级消费方',
+          fixHint:
+            '改为 `clap = { workspace = true, optional = true }` 并经 `bin = ["dep:clap"]` 门控。',
+          suppressions: new Map(),
+        });
+      }
+    } else if (clapSubSection) {
+      if (!/^\s*optional\s*=\s*true\s*$/m.test(clapSubSection.text)) {
+        record({
+          ruleId: 'cargo-feature-isolation',
+          file: relFile,
+          line: clapSubSection.startLine,
+          snippet: lineSnippet(lines, clapSubSection.startLine),
+          reason: '`mm3a-daemon` 的 `[dependencies.clap]` 缺少 `optional = true`',
+          fixHint:
+            '在 `[dependencies.clap]` 中设置 `optional = true` 并经 `bin = ["dep:clap"]` 门控。',
+          suppressions: new Map(),
+        });
+      }
+    }
+  }
+
+  for (const crateName of CORE_LIBRARY_CRATES_NO_DEFAULT_SCHEMARS) {
+    const cargoPath = resolve(absRoot, 'crates', crateName, 'Cargo.toml');
+    if (!existsSync(cargoPath)) continue;
+    scanned += 1;
+    const relFile = toPosix(relative(absRoot, cargoPath));
+    const raw = readFileSync(cargoPath, 'utf8');
+    const lines = raw.split('\n');
+    const stripped = stripTomlComments(raw);
+    const defaultFeatures = parseTomlDefaultFeatures(stripped);
+    if (defaultFeatures?.items.some((item) => /\bschemars\b/.test(item))) {
+      record({
+        ruleId: 'cargo-feature-isolation',
+        file: relFile,
+        line: defaultFeatures.line,
+        snippet: lineSnippet(lines, defaultFeatures.line),
+        reason: `核心库 \`${crateName}\` 的 \`[features].default\` 泄漏了 \`schemars\``,
+        fixHint:
+          '将 `schemars` 从 `default` 移除，仅保留独立的 `schemars = ["dep:schemars", ...]` 特性。',
+        suppressions: new Map(),
+      });
+    }
+  }
+
+  return { scanned };
+}
+
 /**
  * 执行 Tauri Rust 后端静态架构审计。
  */
@@ -545,6 +880,9 @@ export function runRustArchitectureAudit({
   rootDir = DEFAULT_ROOT_DIR,
   ruleFilter = null,
   maxTooManyLinesAllows = MAX_CLIPPY_TOO_MANY_LINES_ALLOWS,
+  maxRustFileLines = MAX_RUST_FILE_LINES,
+  rustFileLineRatchetLimits = RUST_FILE_LINE_RATCHET_LIMITS,
+  prodBlockOnAllowlist = PROD_BLOCK_ON_ALLOWLIST,
 } = {}) {
   const start = performance.now();
   const absRoot = resolve(rootDir);
@@ -559,6 +897,7 @@ export function runRustArchitectureAudit({
     'src',
   );
   const rustFiles = [...collectRustFiles(tauriSrcDir), ...collectRustFiles(glassVendorDir)];
+  const prodRustFiles = collectWorkspaceProdRustFiles(absRoot);
 
   const violations = [];
   let suppressedCount = 0;
@@ -601,6 +940,20 @@ export function runRustArchitectureAudit({
     maxAllows: maxTooManyLinesAllows,
     record,
   });
+  const fileLineAudit = auditRustFileLineLimit({
+    absRoot,
+    prodRustFiles,
+    maxLines: maxRustFileLines,
+    ratchetLimits: rustFileLineRatchetLimits,
+    record,
+  });
+  const blockOnAudit = auditProdBlockOn({
+    absRoot,
+    prodRustFiles,
+    allowlist: prodBlockOnAllowlist,
+    record,
+  });
+  const cargoAudit = auditCargoFeatureIsolation({ absRoot, record });
 
   violations.sort((a, b) => {
     if (a.severity !== b.severity) return a.severity === 'error' ? -1 : 1;
@@ -618,7 +971,9 @@ export function runRustArchitectureAudit({
     rootDir: toPosix(absRoot),
     scannedFiles: {
       rust: rustFiles.length,
+      workspaceProdRust: prodRustFiles.length,
       ratchetRust: ratchet.scanned,
+      cargoManifests: cargoAudit.scanned,
       total: rustFiles.length,
     },
     durationMs,
@@ -629,6 +984,8 @@ export function runRustArchitectureAudit({
       suppressed: suppressedCount,
       clippyTooManyLinesAllows: ratchet.total,
       clippyTooManyLinesLimit: ratchet.maxAllows,
+      rustFilesOverLimit: fileLineAudit.overLimitCount,
+      prodBlockOnCount: blockOnAudit.totalHits,
     },
     violations,
   };
@@ -699,9 +1056,16 @@ function parseCliArgs(argv) {
 }
 
 function printHumanReport(report) {
-  const { errors, warnings, suppressed, clippyTooManyLinesAllows, clippyTooManyLinesLimit } =
-    report.summary;
-  const stats = `扫描 Rust ${report.scannedFiles.rust} 个文件，too_many_lines 豁免 ${clippyTooManyLinesAllows}/${clippyTooManyLinesLimit}，耗时 ${report.durationMs.toFixed(1)}ms`;
+  const {
+    errors,
+    warnings,
+    suppressed,
+    clippyTooManyLinesAllows,
+    clippyTooManyLinesLimit,
+    rustFilesOverLimit,
+    prodBlockOnCount,
+  } = report.summary;
+  const stats = `扫描 Rust ${report.scannedFiles.workspaceProdRust} 个生产文件 / Cargo ${report.scannedFiles.cargoManifests} 份，too_many_lines 豁免 ${clippyTooManyLinesAllows}/${clippyTooManyLinesLimit}，超 800 L 白名单 ${rustFilesOverLimit} 个，block_on ${prodBlockOnCount} 处，耗时 ${report.durationMs.toFixed(1)}ms`;
 
   if (errors === 0 && warnings === 0) {
     const supNote = suppressed > 0 ? `，白名单放行 ${suppressed} 处` : '';

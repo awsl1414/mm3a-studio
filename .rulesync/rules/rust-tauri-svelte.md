@@ -19,7 +19,8 @@ globs: ["Cargo.toml", "crates/**", "apps/**", "biome.json"]
   - `mm3a-core`：单拥有者 `Mm3aController`、`ActivationFence`、探测、写后对账、偏好（`StudioLocale`/通知）、`debug_guard.rs` 与 OTA（≥5 s 不可取消保连）。
   - `mm3a-daemon`：单拥有者本地 RPC（UDS `0600`/Named Pipe，对齐 `api/daemon-rpc/rpc.schema.json`），托管会话/事件/`set_off_timer`/原子音量。
   - `mm3a-cli`：`--json` 对齐 `api/cli-json/` `1.0.0` 信封与 11 错误码，`DeviceBackend` 兼容直连/`mm3a-daemon`/Mock。
-- **质量与特性**：`unsafe_code="forbid"`、`clippy::pedantic="warn"`；`tokio` 默认仅 `["sync","time"]`，`client`/`mock`/`schemars`/`test-utils` 均 feature-gated；生产路径（含 `src-tauri`）禁 `unwrap()`/`expect()`/`panic!` 与字符串匹配错误分类；须过 `cargo fmt --check`、`clippy --all-targets`（默认与 `--all-features`, `-D warnings`）、核心 crate `--no-default-features` 与 `cargo test --workspace --all-features`。
+- **质量与特性**：`unsafe_code="forbid"`、`clippy::pedantic="warn"`；`tokio` 默认仅 `["sync","time"]`，`client`/`mock`/`schemars`/`test-utils` 均 feature-gated；库 Crate `default` features 禁含 `clap`/`mock`/`schemars`，桌面生产构建禁双 TLS（`ring`+`aws-lc-rs`，`src-tauri` 禁引入 `rustls-tls`）；生产路径（含 `src-tauri`）禁 `unwrap()`/`expect()`/`panic!` 与字符串匹配错误分类，异步生产代码禁新增 `block_on`，禁新增 `#[allow(clippy::too_many_lines)]`；生产 `.rs` 单文件软预警 `600 L`、硬红线 `800 L`（超限先拆模块）；须过 `cargo fmt --check`、`clippy --all-targets`（默认与 `--all-features`, `-D warnings`）、核心 crate `--no-default-features`、`node scripts/verify_rust_architecture.mjs` 与 `cargo test --workspace --all-features`。
+- **反熵增协作节拍**：新增基础设施前先全仓查复用、替换旧方案时同步删旧债且草稿不入主仓；`main` 稳发、`dev` 日常推进，每 3 个功能波次或发版合入前执行 1 次去重/减负/依赖/OpenSpec/文档巡检；途中发现 Bug 必须沿上下游与同类模式链式排查并补回归测试（完整细则见 `performance-and-decoupling`）。
 
 ## 2. Tauri 2 全 5 平台、Async-First 与 IPC
 

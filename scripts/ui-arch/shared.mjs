@@ -92,6 +92,11 @@ export const RULE_DEFINITIONS = [
       '限制单个 .svelte 文件 <script> 行数（>320L error / >220L warn，存量按只减不增上限收敛）',
   },
   {
+    id: 'no-unbounded-file-bloat',
+    severity: 'error',
+    summary: '限制前端生产 .ts/.svelte 单文件行数不得超过 800 L（存量按只减不增棘轮上限收敛）',
+  },
+  {
     id: 'no-descender-clip-leading-none',
     severity: 'error',
     summary:

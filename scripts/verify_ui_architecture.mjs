@@ -41,11 +41,14 @@ import {
 import {
   auditBusinessWebStorage,
   auditDirectTauriApiUsage,
+  auditFrontendFileLineLimits,
   auditGlSyncStalls,
   auditSvelteDecouplingAndPerf,
   COMPONENT_SCRIPT_ERROR_MAX_LINES,
   COMPONENT_SCRIPT_RATCHET_LIMITS,
   COMPONENT_SCRIPT_WARN_MAX_LINES,
+  FRONTEND_FILE_ERROR_MAX_LINES,
+  FRONTEND_FILE_RATCHET_LIMITS,
 } from './ui-arch/svelte-perf-rules.mjs';
 
 export {
@@ -53,6 +56,8 @@ export {
   COMPONENT_SCRIPT_RATCHET_LIMITS,
   COMPONENT_SCRIPT_WARN_MAX_LINES,
   extractCommentLines,
+  FRONTEND_FILE_ERROR_MAX_LINES,
+  FRONTEND_FILE_RATCHET_LIMITS,
   matchProcessTaskIdInComment,
   parseCssRules,
   parseSuppressions,
@@ -149,6 +154,7 @@ export function runArchitectureAudit({ rootDir = DEFAULT_ROOT_DIR, ruleFilter = 
   const scannedBusinessWebStorage = auditBusinessWebStorage({ rootDir: absRoot, record });
   const scannedDirectTauriApi = auditDirectTauriApiUsage({ rootDir: absRoot, record });
   const scannedGlSyncStalls = auditGlSyncStalls({ rootDir: absRoot, record });
+  const scannedFrontendFiles = auditFrontendFileLineLimits({ rootDir: absRoot, record });
 
   violations.sort((a, b) => {
     if (a.severity !== b.severity) return a.severity === 'error' ? -1 : 1;
@@ -172,6 +178,7 @@ export function runArchitectureAudit({ rootDir = DEFAULT_ROOT_DIR, ruleFilter = 
       businessWebStorage: scannedBusinessWebStorage,
       directTauriApi: scannedDirectTauriApi,
       glSyncStalls: scannedGlSyncStalls,
+      frontendFiles: scannedFrontendFiles,
       total:
         cssFiles.length +
         svelteFiles.length +

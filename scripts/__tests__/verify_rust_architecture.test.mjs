@@ -8,8 +8,11 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { AGENTS_MD_MAX_BYTES, validateAgentsMdBudget } from '../verify.mjs';
 import {
+  CORE_LIBRARY_CRATES_NO_DEFAULT_SCHEMARS,
   MAX_CLIPPY_TOO_MANY_LINES_ALLOWS,
+  MAX_RUST_FILE_LINES,
   parseRustSuppressions,
+  RUST_FILE_LINE_RATCHET_LIMITS,
   RUST_RULE_DEFINITIONS,
   runRustArchitectureAudit,
   stripRustCommentsAndLiterals,
@@ -34,7 +37,7 @@ function withTempProject(files, fn) {
   }
 }
 
-test('RUST_RULE_DEFINITIONS 包含全部 5 条 Rust 架构与反膨胀 error 红线', () => {
+test('RUST_RULE_DEFINITIONS 包含全部 8 条 Rust 架构与反膨胀 error 红线', () => {
   const ids = RUST_RULE_DEFINITIONS.map((r) => r.id);
   assert.deepEqual(ids, [
     'no-blocking-sync-tauri-command',
@@ -42,6 +45,9 @@ test('RUST_RULE_DEFINITIONS 包含全部 5 条 Rust 架构与反膨胀 error 红
     'no-whole-window-clear-glass',
     'no-unconditional-set-theme-override',
     'clippy-too-many-lines-ratchet',
+    'rust-file-line-limit',
+    'no-prod-block-on',
+    'cargo-feature-isolation',
   ]);
   for (const def of RUST_RULE_DEFINITIONS) {
     assert.equal(def.severity, 'error');
@@ -321,6 +327,12 @@ pub fn bad_cmd() {
   );
   assert.equal(repoReport.summary.warnings, 0);
   assert.ok(repoReport.summary.clippyTooManyLinesAllows <= MAX_CLIPPY_TOO_MANY_LINES_ALLOWS);
+  assert.equal(repoReport.summary.prodBlockOnCount, 0);
+  assert.equal(
+    repoReport.scannedFiles.cargoManifests,
+    2 + CORE_LIBRARY_CRATES_NO_DEFAULT_SCHEMARS.length,
+    '应校验 src-tauri、mm3a-daemon 及全部核心库 Cargo.toml',
+  );
 });
 
 test('no-whole-window-clear-glass: 拦截 liquid_glass.rs 与 mm3a-macos-glass 中启用 Clear 风格，放行 Regular 与测试代码', () => {
@@ -482,4 +494,170 @@ test('validateAgentsMdBudget: 校验 AGENTS.md 字节上限（<= 6500 B）并拦
 
   const realRes = validateAgentsMdBudget(REPO_ROOT);
   assert.equal(realRes.ok, true, `真实仓库 AGENTS.md 应满足预算：${realRes.stderr ?? ''}`);
+});
+
+// ============================================================================
+// Rules 6, 7, 8: rust-file-line-limit, no-prod-block-on, cargo-feature-isolation
+// ============================================================================
+
+test('rust-file-line-limit: 新文件超 800 L 阻断，存量白名单只减不增，测试文件排除', () => {
+  const makeLines = (n) =>
+    `${Array.from({ length: n }, (_, i) => `const _V${i}: u8 = 0;`).join('\n')}\n`;
+  const [ratchetFile, ratchetLimit] = [...RUST_FILE_LINE_RATCHET_LIMITS.entries()][0];
+
+  withTempProject(
+    {
+      'crates/demo/src/ok.rs': makeLines(MAX_RUST_FILE_LINES),
+      'crates/demo/src/tests/big_test.rs': makeLines(MAX_RUST_FILE_LINES + 50),
+      'crates/demo/src/foo_test.rs': makeLines(MAX_RUST_FILE_LINES + 50),
+      'crates/demo/src/too_big.rs': makeLines(MAX_RUST_FILE_LINES + 1),
+      [ratchetFile]: makeLines(ratchetLimit),
+    },
+    (rootDir) => {
+      const report = runRustArchitectureAudit({
+        rootDir,
+        ruleFilter: new Set(['rust-file-line-limit']),
+      });
+      assert.equal(report.summary.errors, 1);
+      assert.equal(report.violations[0].file, 'crates/demo/src/too_big.rs');
+      assert.equal(report.violations[0].ruleId, 'rust-file-line-limit');
+    },
+  );
+
+  withTempProject(
+    {
+      [ratchetFile]: makeLines(ratchetLimit + 1),
+    },
+    (rootDir) => {
+      const report = runRustArchitectureAudit({
+        rootDir,
+        ruleFilter: new Set(['rust-file-line-limit']),
+      });
+      assert.equal(report.summary.errors, 1);
+      assert.equal(report.violations[0].file, ratchetFile);
+    },
+  );
+});
+
+test('no-prod-block-on: 拦截生产 Rust block_on 调用，放行注释、字符串、函数定义、测试块与白名单', () => {
+  withTempProject(
+    {
+      'crates/demo/src/good.rs': `
+// rt.block_on(async {})
+pub fn doc_only() {
+    let _s = "runtime.block_on(fut)";
+}
+pub fn block_on<T>(v: T) -> T { v }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn ok_in_test() {
+        let _ = rt.block_on(async {});
+    }
+}
+`,
+      'crates/demo/src/bad.rs': `
+pub fn sync_bridge(rt: &tokio::runtime::Runtime) {
+    let _ = rt.block_on(async { 1 });
+}
+`,
+      'apps/studio/src-tauri/src/bad_tauri.rs': `
+pub fn bad_exec() {
+    let _ = futures::executor::block_on(async { 2 });
+}
+`,
+    },
+    (rootDir) => {
+      const report = runRustArchitectureAudit({
+        rootDir,
+        ruleFilter: new Set(['no-prod-block-on']),
+      });
+      assert.equal(report.summary.errors, 2);
+      assert.deepEqual(
+        report.violations.map((v) => v.file),
+        ['apps/studio/src-tauri/src/bad_tauri.rs', 'crates/demo/src/bad.rs'],
+      );
+      assert.equal(report.summary.prodBlockOnCount, 2);
+
+      const allowlisted = runRustArchitectureAudit({
+        rootDir,
+        ruleFilter: new Set(['no-prod-block-on']),
+        prodBlockOnAllowlist: new Map([
+          ['crates/demo/src/bad.rs', 1],
+          ['apps/studio/src-tauri/src/bad_tauri.rs', 1],
+        ]),
+      });
+      assert.equal(allowlisted.summary.errors, 0);
+    },
+  );
+});
+
+test('cargo-feature-isolation: 拦截 rustls-tls、非 optional clap 与核心库 default schemars，放行注释与合规配置', () => {
+  withTempProject(
+    {
+      'apps/studio/src-tauri/Cargo.toml': `
+[dependencies]
+# 注释里提及 rustls-tls 不应误报
+reqwest = { workspace = true }
+`,
+      'crates/mm3a-daemon/Cargo.toml': `
+[features]
+default = ["bin"]
+bin = ["dep:clap"]
+[dependencies]
+clap = { workspace = true, optional = true }
+`,
+      'crates/mm3a-protocol/Cargo.toml': `
+[features]
+default = []
+schemars = ["dep:schemars"]
+`,
+    },
+    (rootDir) => {
+      const report = runRustArchitectureAudit({
+        rootDir,
+        ruleFilter: new Set(['cargo-feature-isolation']),
+      });
+      assert.equal(report.summary.errors, 0);
+      assert.equal(report.scannedFiles.cargoManifests, 3);
+    },
+  );
+
+  withTempProject(
+    {
+      'apps/studio/src-tauri/Cargo.toml': `
+[dependencies]
+reqwest = { workspace = true, features = ["rustls-tls"] }
+`,
+      'crates/mm3a-daemon/Cargo.toml': `
+[features]
+default = ["clap"]
+[dependencies]
+clap = { workspace = true }
+`,
+      'crates/mm3a-core/Cargo.toml': `
+[features]
+default = [
+  "schemars",
+]
+`,
+    },
+    (rootDir) => {
+      const report = runRustArchitectureAudit({
+        rootDir,
+        ruleFilter: new Set(['cargo-feature-isolation']),
+      });
+      assert.equal(report.summary.errors, 4, JSON.stringify(report.violations));
+      assert.deepEqual(
+        report.violations.map((v) => v.file),
+        [
+          'apps/studio/src-tauri/Cargo.toml',
+          'crates/mm3a-core/Cargo.toml',
+          'crates/mm3a-daemon/Cargo.toml',
+          'crates/mm3a-daemon/Cargo.toml',
+        ],
+      );
+    },
+  );
 });

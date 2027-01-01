@@ -11,6 +11,8 @@ import {
   COMPONENT_SCRIPT_RATCHET_LIMITS,
   COMPONENT_SCRIPT_WARN_MAX_LINES,
   extractCommentLines,
+  FRONTEND_FILE_ERROR_MAX_LINES,
+  FRONTEND_FILE_RATCHET_LIMITS,
   matchProcessTaskIdInComment,
   parseSuppressions,
   RULE_DEFINITIONS,
@@ -38,7 +40,7 @@ function withTempProject(files, fn) {
   }
 }
 
-test('RULE_DEFINITIONS 包含全部 17 条 error 架构红线与 2 条 warning 护栏', () => {
+test('RULE_DEFINITIONS 包含全部 18 条 error 架构红线与 2 条 warning 护栏', () => {
   const ids = new Set(RULE_DEFINITIONS.map((r) => r.id));
   const requiredErrors = [
     'tw4-double-transform',
@@ -57,6 +59,7 @@ test('RULE_DEFINITIONS 包含全部 17 条 error 架构红线与 2 条 warning �
     'no-svg-blur-filter-in-hot-chart',
     'no-untracked-effect-reflow-loop',
     'no-unbounded-component-bloat',
+    'no-unbounded-file-bloat',
     'no-descender-clip-leading-none',
   ];
   for (const id of requiredErrors) {
@@ -64,7 +67,7 @@ test('RULE_DEFINITIONS 包含全部 17 条 error 架构红线与 2 条 warning �
     assert.ok(def, `缺少核心规则 ${id}`);
     assert.equal(def.severity, 'error');
   }
-  assert.equal(RULE_DEFINITIONS.length, 19);
+  assert.equal(RULE_DEFINITIONS.length, 20);
   assert.ok(ids.has('no-uncontrolled-focus-within-ring'));
   assert.ok(ids.has('no-ungated-hover-transform'));
 });
@@ -1241,6 +1244,50 @@ test('no-descender-clip-leading-none: 拦截同一 class 混用 truncate/overflo
         [2, 3, 4, 5],
       );
       assert.ok(badHits.every((v) => v.severity === 'error'));
+    },
+  );
+});
+
+// ============================================================================
+// Rule 22 (error): no-unbounded-file-bloat
+// ============================================================================
+
+test('no-unbounded-file-bloat: 新前端文件超 800 L 阻断，存量棘轮只减不增，排除测试/生成类型/i18n', () => {
+  const makeLines = (n) =>
+    `${Array.from({ length: n }, (_, i) => `export const v${i} = ${i};`).join('\n')}\n`;
+  const [ratchetFile, ratchetLimit] = [...FRONTEND_FILE_RATCHET_LIMITS.entries()][0];
+
+  withTempProject(
+    {
+      'apps/studio/src/lib/ok.ts': makeLines(FRONTEND_FILE_ERROR_MAX_LINES),
+      'apps/studio/src/lib/__tests__/big.test.ts': makeLines(FRONTEND_FILE_ERROR_MAX_LINES + 50),
+      'apps/studio/src/lib/types.generated.ts': makeLines(FRONTEND_FILE_ERROR_MAX_LINES + 50),
+      'apps/studio/src/lib/i18n/locales/zh-CN.ts': makeLines(FRONTEND_FILE_ERROR_MAX_LINES + 50),
+      'apps/studio/src/lib/too-big.ts': makeLines(FRONTEND_FILE_ERROR_MAX_LINES + 1),
+      [ratchetFile]: makeLines(ratchetLimit),
+    },
+    (rootDir) => {
+      const report = runArchitectureAudit({
+        rootDir,
+        ruleFilter: new Set(['no-unbounded-file-bloat']),
+      });
+      assert.equal(report.summary.errors, 1);
+      assert.equal(report.violations[0].file, 'apps/studio/src/lib/too-big.ts');
+      assert.equal(report.violations[0].ruleId, 'no-unbounded-file-bloat');
+    },
+  );
+
+  withTempProject(
+    {
+      [ratchetFile]: makeLines(ratchetLimit + 1),
+    },
+    (rootDir) => {
+      const report = runArchitectureAudit({
+        rootDir,
+        ruleFilter: new Set(['no-unbounded-file-bloat']),
+      });
+      assert.equal(report.summary.errors, 1);
+      assert.equal(report.violations[0].file, ratchetFile);
     },
   );
 });

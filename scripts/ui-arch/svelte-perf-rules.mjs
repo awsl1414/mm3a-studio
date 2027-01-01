@@ -33,6 +33,32 @@ const WEB_STORAGE_ACCESS_PATTERN = /\b(localStorage|sessionStorage)\b/g;
 export const COMPONENT_SCRIPT_ERROR_MAX_LINES = 320;
 export const COMPONENT_SCRIPT_WARN_MAX_LINES = 220;
 
+export const FRONTEND_FILE_ERROR_MAX_LINES = 800;
+
+export const FRONTEND_FILE_RATCHET_LIMITS = new Map([
+  ['apps/studio/src/lib/types.ts', 1904],
+  ['apps/studio/src/lib/ui-engines/liquid-segment-controller.svelte.ts', 1704],
+  ['apps/studio/src/lib/dev/tracing-transport.ts', 1613],
+  ['apps/studio/src/lib/stores/eq-workbench.svelte.ts', 1354],
+  ['apps/studio/src/lib/stores/community.svelte.ts', 1279],
+  ['apps/studio/src/lib/transport.ts', 1275],
+  ['apps/studio/src/lib/easter-eggs/prop-artwork.ts', 1233],
+  ['apps/studio/src/lib/controllers/mascot-pet-controller.svelte.ts', 1164],
+  ['apps/studio/src/lib/constants.ts', 1135],
+  ['apps/studio/src/lib/mascot-pet-machine.ts', 1054],
+  ['apps/studio/src/lib/peq-math.ts', 1017],
+  ['apps/studio/src/components/eq/MobilePeqWorkbench.svelte', 1002],
+  ['apps/studio/src/components/AmbientEffectsCanvas.svelte', 920],
+  ['apps/studio/src/components/SettingsView.svelte', 901],
+  ['apps/studio/src/components/LightSleepView.svelte', 892],
+  ['apps/studio/src/components/FirmwareView.svelte', 888],
+  ['apps/studio/src/lib/stores/mascot.svelte.ts', 888],
+  ['apps/studio/src/lib/spring-physics.ts', 849],
+  ['apps/studio/src/lib/stores/ambient.svelte.ts', 839],
+  ['apps/studio/src/components/ConsoleView.svelte', 835],
+  ['apps/studio/src/components/AcousticAssistantSlot.svelte', 825],
+]);
+
 export const COMPONENT_SCRIPT_RATCHET_LIMITS = new Map([
   ['apps/studio/src/components/AmbientEffectsCanvas.svelte', 550],
   ['apps/studio/src/components/ui/LiquidGlassDropletCanvas.svelte', 517],
@@ -68,6 +94,59 @@ const JS_CONTROL_KEYWORDS = new Set([
   'await',
   'case',
 ]);
+
+export function auditFrontendFileLineLimits({
+  rootDir,
+  maxLines = FRONTEND_FILE_ERROR_MAX_LINES,
+  ratchetLimits = FRONTEND_FILE_RATCHET_LIMITS,
+  record,
+}) {
+  const studioSrc = resolve(rootDir, 'apps', 'studio', 'src');
+  const candidates = collectFiles(studioSrc, new Set(['.ts', '.svelte'])).filter((fullPath) => {
+    const rel = toPosix(relative(rootDir, fullPath));
+    return (
+      !rel.includes('/__tests__/') &&
+      !rel.endsWith('/types.generated.ts') &&
+      !rel.includes('/i18n/locales/')
+    );
+  });
+
+  for (const fullPath of candidates) {
+    const relFile = toPosix(relative(rootDir, fullPath));
+    const source = readFileSync(fullPath, 'utf8');
+    const lineCount = source.length === 0 ? 0 : source.replace(/\r?\n$/, '').split('\n').length;
+    const ratchetLimit = ratchetLimits.get(relFile);
+
+    if (ratchetLimit !== undefined) {
+      if (lineCount > ratchetLimit) {
+        record({
+          ruleId: 'no-unbounded-file-bloat',
+          severity: 'error',
+          file: relFile,
+          line: lineCount,
+          snippet: `${lineCount} lines / ratchet max ${ratchetLimit} lines (hard limit ${maxLines})`,
+          reason: `存量超限前端文件 \`${relFile}\` 增至 ${lineCount} 行，超出只减不增棘轮上限 ${ratchetLimit} 行`,
+          fixHint:
+            '请先按职责拆分模块减负，再追加功能；拆分后同步调低或移除 `FRONTEND_FILE_RATCHET_LIMITS`。',
+          suppressions: new Map(),
+        });
+      }
+    } else if (lineCount > maxLines) {
+      record({
+        ruleId: 'no-unbounded-file-bloat',
+        severity: 'error',
+        file: relFile,
+        line: lineCount,
+        snippet: `${lineCount} lines / max ${maxLines} lines`,
+        reason: `前端生产文件 \`${relFile}\` 共 ${lineCount} 行，超出单文件硬红线 ${maxLines} 行`,
+        fixHint: '按职责拆分为多个 < 600 L 模块，确保任何 Agent 单次 read_file 完整阅读。',
+        suppressions: new Map(),
+      });
+    }
+  }
+
+  return candidates.length;
+}
 
 export function auditBusinessWebStorage({ rootDir, record }) {
   const studioSrc = resolve(rootDir, 'apps', 'studio', 'src');
