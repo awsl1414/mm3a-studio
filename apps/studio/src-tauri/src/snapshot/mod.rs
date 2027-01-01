@@ -8,6 +8,7 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use mm3a_core::{
     AppUpdatePreferences, Mm3aController, NotificationPreferences, PreferenceStore, StudioLocale,
@@ -104,6 +105,12 @@ pub struct StudioState {
     pub(crate) ota_in_progress: Arc<AtomicBool>,
     /// 硬件控制写代际计数器：每次用户写操作开始与落盘时递增，拦截异步慢回读覆盖新编辑。
     pub(crate) control_write_epoch: AtomicU64,
+    /// 单调时钟原点（免疫系统时间跳变，用于切源交接宽限期截止时刻计算）。
+    pub(crate) monotonic_origin: Instant,
+    /// 主动切源交接宽限期单调截止时间（相对 `monotonic_origin` 的毫秒偏移；`0` 表示未激活）。
+    pub(crate) input_switch_grace_until_ms: AtomicU64,
+    /// 后端输入源切换单飞 latest-wins 合并器（统一承接主窗、托盘、快捷键与前台自动化请求）。
+    pub(crate) input_switch_coalescer: crate::services::device::InputSwitchCoalescer,
     pub(crate) preview_active: Mutex<bool>,
     #[cfg(any(desktop, test))]
     pub(crate) debug_registers: Mutex<Vec<I2cRegisterSnapshotDto>>,
@@ -335,6 +342,7 @@ impl StudioState {
         &self,
         on_snapshot: Option<&SnapshotNotifier>,
     ) -> Result<StudioSnapshotDto, CommandError> {
+        self.clear_input_switch_grace_window();
         #[cfg(desktop)]
         self.set_daemon_reachable(false);
         let snap = self.transition_disconnected_if_needed()?;
@@ -426,6 +434,49 @@ impl StudioState {
 
     pub(crate) fn bump_control_write_epoch(&self) -> u64 {
         self.control_write_epoch.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    #[inline]
+    pub(crate) fn monotonic_now_ms(&self) -> u64 {
+        u64::try_from(self.monotonic_origin.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// 单调延长主动切源交接宽限期（仅 `fetch_max` 延长，绝不回缩已有更长窗口）。
+    pub(crate) fn extend_input_switch_grace_window(&self, grace_ms: u64) -> u64 {
+        if grace_ms == 0 {
+            return self.input_switch_grace_remaining_ms();
+        }
+        let deadline = self.monotonic_now_ms().saturating_add(grace_ms).max(1);
+        self.input_switch_grace_until_ms
+            .fetch_max(deadline, Ordering::AcqRel);
+        self.input_switch_grace_remaining_ms()
+    }
+
+    #[inline]
+    pub(crate) fn is_in_input_switch_grace_window(&self) -> bool {
+        let until = self.input_switch_grace_until_ms.load(Ordering::Acquire);
+        until > 0 && self.monotonic_now_ms() < until
+    }
+
+    #[inline]
+    pub(crate) fn input_switch_grace_remaining_ms(&self) -> u64 {
+        let until = self.input_switch_grace_until_ms.load(Ordering::Acquire);
+        until.saturating_sub(self.monotonic_now_ms())
+    }
+
+    pub(crate) fn clear_input_switch_grace_window(&self) {
+        self.input_switch_grace_until_ms.store(0, Ordering::Release);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_input_switch_grace_window_for_test(&self, grace_ms: u64) {
+        if grace_ms == 0 {
+            self.clear_input_switch_grace_window();
+            return;
+        }
+        let deadline = self.monotonic_now_ms().saturating_add(grace_ms).max(1);
+        self.input_switch_grace_until_ms
+            .store(deadline, Ordering::Release);
     }
 
     /// 语义别名：供应用自升级安全门禁（ADR-005）查询当前是否正在执行 BLE `FF15` OTA。

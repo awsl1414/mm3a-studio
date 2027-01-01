@@ -16,6 +16,10 @@ use super::{RefreshedSnapshot, apply_refreshed_metadata_only, apply_refreshed_sn
 use crate::error::CommandError;
 #[cfg(desktop)]
 use crate::error::ErrorCode;
+use crate::services::discovery_loop::{
+    clear_input_switch_handoff_reattach, clear_proactive_ble_discovery,
+    request_input_switch_handoff_reattach,
+};
 use crate::snapshot::{
     SnapshotNotifier, StudioSnapshotDto, StudioState, firmware_version_for_track,
     normalize_display_peq_bands,
@@ -188,12 +192,17 @@ impl StudioState {
         ctrl: &Arc<Mm3aController>,
         opts: ControllerRefreshOptions,
     ) -> Result<StudioSnapshotDto, CommandError> {
-        // 用户刚完成输入源切换处于固件静默保护窗内时，非强制刷新直接返回缓存快照，
-        // 避免前端 150 ms 盲刷新或后台轮询插队抢锁、灌满固件 4 槽 BLE RX 队列。
+        let (initial_has_hid, initial_has_ble) = ctrl.transport_status().await;
+        let in_grace = self.is_in_input_switch_grace_window();
+        let in_quiet = ctrl.is_in_input_switch_quiet_window() || in_grace;
+        // 用户刚完成输入源切换且当前仍有活跃传输链路时，静默保护窗内的非强制刷新直接返回缓存快照，
+        // 避免前端盲刷新或后台轮询插队抢锁、灌满固件 4 槽 BLE RX 队列；
+        // 若双通道均为空（物理交接空窗），则不短路发现步骤以尽快完成 300 ms 快速重挂。
         if opts.respect_input_switch_quiet
             && !opts.allow_ble_scan
+            && (initial_has_hid || initial_has_ble)
             && !ctrl.needs_capability_probe()
-            && ctrl.is_in_input_switch_quiet_window()
+            && in_quiet
             && let Ok(cached) = self.snapshot()
             && cached.connected
         {
@@ -201,16 +210,30 @@ impl StudioState {
         }
 
         if opts.allow_native_discovery {
+            // 切源宽限期内保留 USB 800 ms 建流避让门控，避免刷新撞上 usbaudiod 建流瞬间。
+            let effective_bypass_usb_settle = opts.bypass_usb_settle && !in_grace;
             self.run_native_discovery_if_available(
                 ctrl,
                 opts.allow_ble_scan,
-                opts.bypass_usb_settle,
+                effective_bypass_usb_settle,
             )
             .await;
         }
         let (has_hid, has_ble) = ctrl.transport_status().await;
         if !has_hid && !has_ble {
+            if self.is_in_input_switch_grace_window()
+                && let Ok(cached) = self.snapshot()
+                && cached.connected
+            {
+                request_input_switch_handoff_reattach(self.input_switch_grace_remaining_ms());
+                return Ok(cached);
+            }
+            clear_input_switch_handoff_reattach();
             return self.transition_disconnected_if_needed();
+        }
+        clear_input_switch_handoff_reattach();
+        if has_ble {
+            clear_proactive_ble_discovery();
         }
         let transport_mode = match (has_hid, has_ble) {
             (true, true) => "usb_hid+ble_gaia",
@@ -222,6 +245,13 @@ impl StudioState {
             .probe_or_reuse_controller_capabilities(ctrl, opts.allow_native_discovery)
             .await?
         else {
+            if self.is_in_input_switch_grace_window()
+                && let Ok(cached) = self.snapshot()
+                && cached.connected
+            {
+                request_input_switch_handoff_reattach(self.input_switch_grace_remaining_ms());
+                return Ok(cached);
+            }
             return self.transition_disconnected_if_needed();
         };
         let epoch_before = self.control_write_epoch();
@@ -302,28 +332,28 @@ impl StudioState {
     }
 
     #[cfg(desktop)]
-    async fn refresh_from_daemon(
+    async fn read_daemon_telemetry_and_peq(
         &self,
         daemon: &mm3a_daemon::DaemonRpcBackend,
-    ) -> Result<StudioSnapshotDto, CommandError> {
-        let (has_hid, transport_mode, caps) =
-            match Self::query_daemon_device_list_state(daemon).await {
-                Ok(Some(state)) => state,
-                Err(ErrorCode::OtaInProgressBlocked) => return self.snapshot(),
-                Ok(None) | Err(_) => return self.transition_disconnected_if_needed(),
-            };
+        caps: &DeviceCapabilities,
+        transport_mode: &str,
+        prev_connected: bool,
+        prev_track: FirmwareTrack,
+        epoch_before: u64,
+    ) -> Result<
+        Option<(
+            Option<DeviceSnapshot>,
+            Option<StereoVuTelemetry>,
+            Option<Vec<PeqBand>>,
+        )>,
+        CommandError,
+    > {
         let track = caps.track;
-        let (prev_connected, prev_track) =
-            self.lock().map_or((false, FirmwareTrack::Stock125), |s| {
-                (s.connected, s.firmware_track)
-            });
-        self.log_refresh_transition(prev_connected, transport_mode, &caps);
-        let epoch_before = self.control_write_epoch();
         let hw_snap = match daemon.snapshot().await {
             Ok((_, s)) => Some(s),
             Err(err) => {
                 if CommandError::from(err).code == ErrorCode::OtaInProgressBlocked {
-                    return self.snapshot();
+                    return Ok(None);
                 }
                 None
             }
@@ -333,7 +363,7 @@ impl StudioState {
                 Ok((_, v)) => Some(v),
                 Err(err) => {
                     if CommandError::from(err).code == ErrorCode::OtaInProgressBlocked {
-                        return self.snapshot();
+                        return Ok(None);
                     }
                     None
                 }
@@ -356,7 +386,7 @@ impl StudioState {
                 Err(err) => {
                     let cmd_err = CommandError::from(err);
                     if cmd_err.code == ErrorCode::OtaInProgressBlocked {
-                        return self.snapshot();
+                        return Ok(None);
                     }
                     self.set_peq_bands_hydrated(false);
                     tracing::warn!(
@@ -370,6 +400,67 @@ impl StudioState {
             }
         } else {
             None
+        };
+        Ok(Some((hw_snap, vu, hydrated_peq)))
+    }
+
+    #[cfg(desktop)]
+    async fn refresh_from_daemon(
+        &self,
+        daemon: &mm3a_daemon::DaemonRpcBackend,
+    ) -> Result<StudioSnapshotDto, CommandError> {
+        // 切源交接静默窗内直接返回乐观缓存快照，阻止 DeviceSnapshotUpdated 回环
+        // 向守护进程与固件 4 槽 BLE RX 队列补射 DeviceList + DeviceSnapshot + VU 三连发。
+        if self.is_in_input_switch_grace_window()
+            && let Ok(cached) = self.snapshot()
+            && cached.connected
+        {
+            return Ok(cached);
+        }
+        let (has_hid, transport_mode, caps) = match Self::query_daemon_device_list_state(daemon)
+            .await
+        {
+            Ok(Some(state)) => {
+                clear_input_switch_handoff_reattach();
+                state
+            }
+            Err(ErrorCode::OtaInProgressBlocked) => return self.snapshot(),
+            Err(ErrorCode::DaemonUnavailable) => {
+                self.clear_input_switch_grace_window();
+                clear_input_switch_handoff_reattach();
+                return self.transition_disconnected_if_needed();
+            }
+            Ok(None) | Err(_) => {
+                if self.is_in_input_switch_grace_window()
+                    && let Ok(cached) = self.snapshot()
+                    && cached.connected
+                {
+                    request_input_switch_handoff_reattach(self.input_switch_grace_remaining_ms());
+                    return Ok(cached);
+                }
+                clear_input_switch_handoff_reattach();
+                return self.transition_disconnected_if_needed();
+            }
+        };
+        let track = caps.track;
+        let (prev_connected, prev_track) =
+            self.lock().map_or((false, FirmwareTrack::Stock125), |s| {
+                (s.connected, s.firmware_track)
+            });
+        self.log_refresh_transition(prev_connected, transport_mode, &caps);
+        let epoch_before = self.control_write_epoch();
+        let Some((hw_snap, vu, hydrated_peq)) = self
+            .read_daemon_telemetry_and_peq(
+                daemon,
+                &caps,
+                transport_mode,
+                prev_connected,
+                prev_track,
+                epoch_before,
+            )
+            .await?
+        else {
+            return self.snapshot();
         };
         self.apply_or_keep_snapshot(|snap| {
             let payload = RefreshedSnapshot {
@@ -423,8 +514,13 @@ impl StudioState {
         }
         #[cfg(desktop)]
         if let Some(daemon) = &self.daemon_backend {
+            let was_daemon_reachable = self.daemon_reachable.load(Ordering::Acquire);
             if self.probe_daemon_reachable(daemon).await {
                 return self.refresh_from_daemon(daemon).await;
+            }
+            if was_daemon_reachable {
+                // 守护进程自身停止/断连并非硬件切源物理交接，清零宽限期以确保立刻 Fail-Closed 离线收敛。
+                self.clear_input_switch_grace_window();
             }
             if self.controller.is_none() {
                 return self.transition_disconnected_if_needed();

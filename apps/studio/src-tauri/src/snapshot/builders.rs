@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use mm3a_community::{CredentialStore, InMemoryCredentialStore};
 use mm3a_core::{InMemoryPreferenceStore, Mm3aController, PreferenceStore, StudioPreferences};
@@ -151,6 +152,9 @@ impl StudioState {
             peq_bands_hydrated: AtomicBool::new(false),
             ota_in_progress: Arc::new(AtomicBool::new(false)),
             control_write_epoch: AtomicU64::new(0),
+            monotonic_origin: Instant::now(),
+            input_switch_grace_until_ms: AtomicU64::new(0),
+            input_switch_coalescer: crate::services::device::InputSwitchCoalescer::new(),
             preview_active: Mutex::new(false),
             #[cfg(any(desktop, test))]
             debug_registers: Mutex::new(Vec::new()),
@@ -235,6 +239,9 @@ impl StudioState {
             peq_bands_hydrated: AtomicBool::new(false),
             ota_in_progress: Arc::new(AtomicBool::new(false)),
             control_write_epoch: AtomicU64::new(0),
+            monotonic_origin: Instant::now(),
+            input_switch_grace_until_ms: AtomicU64::new(0),
+            input_switch_coalescer: crate::services::device::InputSwitchCoalescer::new(),
             preview_active: Mutex::new(false),
             #[cfg(any(desktop, test))]
             debug_registers: Mutex::new(Vec::new()),
@@ -309,6 +316,9 @@ impl StudioState {
             peq_bands_hydrated: AtomicBool::new(false),
             ota_in_progress: Arc::new(AtomicBool::new(false)),
             control_write_epoch: AtomicU64::new(0),
+            monotonic_origin: Instant::now(),
+            input_switch_grace_until_ms: AtomicU64::new(0),
+            input_switch_coalescer: crate::services::device::InputSwitchCoalescer::new(),
             preview_active: Mutex::new(true),
             #[cfg(any(desktop, test))]
             debug_registers: Mutex::new(Vec::new()),
@@ -354,6 +364,9 @@ impl StudioState {
             peq_bands_hydrated: AtomicBool::new(false),
             ota_in_progress: Arc::new(AtomicBool::new(false)),
             control_write_epoch: AtomicU64::new(0),
+            monotonic_origin: Instant::now(),
+            input_switch_grace_until_ms: AtomicU64::new(0),
+            input_switch_coalescer: crate::services::device::InputSwitchCoalescer::new(),
             preview_active: Mutex::new(false),
             #[cfg(any(desktop, test))]
             debug_registers: Mutex::new(Vec::new()),

@@ -13,6 +13,27 @@ use mm3a_storage::StorageError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+/// 传输层错误归属通道（单通道精准驱逐，避免 HID 失效误杀健康 BLE）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TransportErrorChannel {
+    Hid,
+    Ble,
+}
+
+pub(crate) fn infer_transport_channel_from_message(message: &str) -> Option<TransportErrorChannel> {
+    let lower = message.to_ascii_lowercase();
+    let has_hid = lower.contains("hid") || lower.contains("usb");
+    let has_ble = lower.contains("ble")
+        || lower.contains("gaia")
+        || lower.contains("gatt")
+        || message.contains("蓝牙");
+    match (has_hid, has_ble) {
+        (true, false) => Some(TransportErrorChannel::Hid),
+        (false, true) => Some(TransportErrorChannel::Ble),
+        _ => None,
+    }
+}
+
 /// 稳定机器可读错误码（与 `api/cli-json/error-codes.schema.json` 一致）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
@@ -733,13 +754,20 @@ impl From<CoreError> for CommandError {
             } => Self::with_details(
                 ErrorCode::TransportIo,
                 message,
-                json!({ "reason": "ble_timeout", "operation": operation, "timeoutMs": timeout_ms }),
+                json!({ "reason": "ble_timeout", "channel": "ble", "operation": operation, "timeoutMs": timeout_ms }),
             ),
-            CoreError::Transport(_) => Self::with_details(
-                ErrorCode::TransportIo,
-                message,
-                json!({ "reason": "transport_io" }),
-            ),
+            CoreError::Transport(_) => {
+                let details = match infer_transport_channel_from_message(&message) {
+                    Some(TransportErrorChannel::Hid) => {
+                        json!({ "reason": "transport_io", "channel": "hid" })
+                    }
+                    Some(TransportErrorChannel::Ble) => {
+                        json!({ "reason": "transport_io", "channel": "ble" })
+                    }
+                    None => json!({ "reason": "transport_io" }),
+                };
+                Self::with_details(ErrorCode::TransportIo, message, details)
+            }
         }
     }
 }

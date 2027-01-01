@@ -15,7 +15,14 @@ mod dev_mock;
 mod peq;
 mod snapshot;
 mod switch;
+mod switch_coalescer;
 mod volume;
+
+#[cfg(test)]
+pub(crate) use switch::{
+    INPUT_SWITCH_GRACE_HANDOFF_MS, INPUT_SWITCH_GRACE_STANDARD_MS, plan_input_switch_grace,
+};
+pub(crate) use switch_coalescer::InputSwitchCoalescer;
 
 use mm3a_protocol::constants::{
     LR_BALANCE_MAX_DB, LR_BALANCE_MIN_DB, LR_BALANCE_STEP_DB, MASTER_VOL_MAX,

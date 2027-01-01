@@ -658,3 +658,99 @@ async fn set_usb_keepalive_async_propagates_daemon_decode_error_without_local_fa
     let _ = server.await;
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn refresh_from_daemon_short_circuits_during_input_switch_grace_window_without_poll_storm() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use mm3a_transport::{
+        BoxFuture, HidTransport, InMemoryMockTransport, PhysicalDeviceIdentity, TransportError,
+    };
+
+    struct CountingHid {
+        inner: InMemoryMockTransport,
+        io_ops: AtomicUsize,
+    }
+
+    impl HidTransport for CountingHid {
+        fn write_report<'a>(
+            &'a self,
+            report: &'a [u8; 64],
+        ) -> BoxFuture<'a, Result<(), TransportError>> {
+            self.io_ops.fetch_add(1, Ordering::AcqRel);
+            HidTransport::write_report(&self.inner, report)
+        }
+
+        fn read_report(
+            &self,
+            timeout_ms: u64,
+        ) -> BoxFuture<'_, Result<Option<[u8; 64]>, TransportError>> {
+            self.io_ops.fetch_add(1, Ordering::AcqRel);
+            HidTransport::read_report(&self.inner, timeout_ms)
+        }
+
+        fn identity(&self) -> Option<&PhysicalDeviceIdentity> {
+            HidTransport::identity(&self.inner)
+        }
+    }
+
+    let tmp_dir = unique_temp_dir("w132b-daemon-quiet");
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let sock_guard = ShortUdsPath::new("dq");
+    let sock_path = sock_guard.path().to_path_buf();
+
+    let hid = Arc::new(CountingHid {
+        inner: InMemoryMockTransport::new(FirmwareTrack::V2Full),
+        io_ops: AtomicUsize::new(0),
+    });
+    let ctrl = Arc::new(mm3a_core::Mm3aController::with_timing(
+        Some(hid.clone()),
+        None,
+        mm3a_core::ControllerTiming::fast_for_tests(),
+    ));
+    let (backend, shutdown_tx, server_task) =
+        spawn_test_daemon_uds(sock_path.clone(), Arc::clone(&ctrl)).await;
+
+    let state = StudioState::production(
+        Arc::new(mm3a_core::InMemoryPreferenceStore::default()),
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        None,
+        Some(backend),
+        tmp_dir.join("out"),
+    );
+
+    let online = state.refresh_snapshot_async().await.unwrap();
+    assert!(online.connected && online.transport_mode == "usb_hid");
+
+    // 经守护进程切源：自动武装切源宽限期，后续连续 refresh_from_daemon 必须短路返回缓存，零硬件轮询风暴。
+    let switched = state
+        .set_input_source_async(InputSource::Optical)
+        .await
+        .unwrap();
+    assert_eq!(switched.input_source, InputSource::Optical);
+    assert!(state.is_in_input_switch_grace_window());
+
+    let ops_after_switch = hid.io_ops.load(Ordering::Acquire);
+    for _ in 0..3 {
+        let cached = state.refresh_snapshot_async().await.unwrap();
+        assert!(cached.connected);
+        assert_eq!(cached.input_source, InputSource::Optical);
+    }
+    assert_eq!(
+        hid.io_ops.load(Ordering::Acquire),
+        ops_after_switch,
+        "切源静默保护窗内的 refresh_from_daemon 必须直接返回乐观缓存，零新增守护进程/硬件轮询"
+    );
+
+    // 宽限期到期且守护进程侧真实无链路后，刷新必须立即 Fail-Closed 收敛为离线态。
+    state.set_input_switch_grace_window_for_test(0);
+    ctrl.detach_hid().await;
+    let offline = state.refresh_snapshot_async().await.unwrap();
+    assert!(!offline.connected);
+    assert_eq!(offline.transport_mode, "disconnected");
+
+    let _ = shutdown_tx.send(true);
+    let _ = server_task.await;
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

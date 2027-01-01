@@ -1,18 +1,73 @@
 //! 输入源、声道反转、自动休眠、定时关机与策略驱动开关统一路由。
 
+use std::sync::Arc;
+
+use mm3a_core::Mm3aController;
 use mm3a_core::session::record_user_control_op;
 use mm3a_protocol::{FirmwareTrack, InputSource, SleepConfig};
 use serde_json::json;
 
 use super::{apply_input_source_to_snapshot, validate_off_timer, validate_sleep_timeout};
 use crate::dto::{SwitchActionPayload, SwitchPersistenceRequest};
-use crate::error::CommandError;
+use crate::error::{CommandError, ErrorCode};
 use crate::services::backend_router::ActiveBackend;
+use crate::services::discovery_loop::{
+    request_input_switch_handoff_reattach, schedule_proactive_ble_discovery_after,
+};
 use crate::snapshot::{StudioSnapshotDto, StudioState};
 use crate::switch_policy::{
     SwitchControlId, SwitchPersistenceMode, policy_entry_for_track,
     resolve_switch_persistence_for_track,
 };
+
+/// 双链路或纯 BLE 非物理交接切源的宽限期（ms）。
+pub(crate) const INPUT_SWITCH_GRACE_STANDARD_MS: u64 = 2_200;
+/// 单链路物理交接切源的宽限期（ms，覆盖 USB 卸载/重枚举 + 800 ms 建流避让或 BLE 冷启广播）。
+pub(crate) const INPUT_SWITCH_GRACE_HANDOFF_MS: u64 = 3_500;
+/// 桌面无 BLE 下切离 USB 后主动补扫 BLE 的延迟（ms），替代 9 s 周期扫。
+pub(crate) const INPUT_SWITCH_PROACTIVE_BLE_DELAY_MS: u64 = 600;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct InputSwitchGracePlan {
+    pub(crate) grace_ms: u64,
+    pub(crate) expects_physical_handoff: bool,
+    pub(crate) needs_proactive_ble_discovery: bool,
+}
+
+/// 根据当前源、目标源、固件轨与实时传输拓扑计算切源宽限期与主动补链计划。
+pub(crate) const fn plan_input_switch_grace(
+    current_source: InputSource,
+    target_source: InputSource,
+    track: FirmwareTrack,
+    has_hid: bool,
+    has_ble: bool,
+) -> InputSwitchGracePlan {
+    let leaving_usb_without_ble = !matches!(target_source, InputSource::Usb)
+        && !has_ble
+        && (matches!(current_source, InputSource::Usb) || has_hid);
+    let v2_lite_entering_usb = matches!(target_source, InputSource::Usb)
+        && matches!(track, FirmwareTrack::V2Lite)
+        && !has_hid;
+    let expects_physical_handoff = leaving_usb_without_ble || v2_lite_entering_usb;
+    InputSwitchGracePlan {
+        grace_ms: if expects_physical_handoff {
+            INPUT_SWITCH_GRACE_HANDOFF_MS
+        } else {
+            INPUT_SWITCH_GRACE_STANDARD_MS
+        },
+        expects_physical_handoff,
+        needs_proactive_ble_discovery: leaving_usb_without_ble,
+    }
+}
+
+#[cfg(desktop)]
+fn infer_snapshot_transports(snap: &StudioSnapshotDto) -> (bool, bool) {
+    let has_hid = snap.can_control_off_timer
+        || snap.transport_mode == "usb_hid"
+        || snap.transport_mode == "usb_hid+ble_gaia";
+    let has_ble = snap.transport_mode == "ble_gaia" || snap.transport_mode == "usb_hid+ble_gaia";
+    (has_hid, has_ble)
+}
 
 impl StudioState {
     pub fn set_input_source(
@@ -35,17 +90,95 @@ impl StudioState {
         })
     }
 
-    /// 内部切源实现（不含错误对账收敛），供 Tauri IPC 命令经 `finish_snapshot_command` 单点收敛。
-    pub(crate) async fn set_input_source_raw_async(
+    fn arm_input_switch_grace(&self, plan: InputSwitchGracePlan) {
+        let remaining = self.extend_input_switch_grace_window(plan.grace_ms);
+        if plan.expects_physical_handoff {
+            request_input_switch_handoff_reattach(remaining);
+        }
+        if plan.needs_proactive_ble_discovery {
+            schedule_proactive_ble_discovery_after(INPUT_SWITCH_PROACTIVE_BLE_DELAY_MS);
+        }
+    }
+
+    fn annotate_handoff_error_if_in_grace(&self, err: &mut CommandError) {
+        if !self.is_in_input_switch_grace_window() {
+            return;
+        }
+        let reason = err.detail_reason().unwrap_or("");
+        let non_handoff = matches!(
+            reason,
+            "ble_guard_non_bt_rejected"
+                | "acm8625s_i2c_nack"
+                | "ota_in_progress_blocked"
+                | "community_network_error"
+                | "community_rate_limited"
+                | "community_server_error"
+        );
+        if !non_handoff && matches!(err.code, ErrorCode::TransportIo | ErrorCode::DeviceNotFound) {
+            err.mark_switch_handoff_pending();
+        }
+    }
+
+    async fn execute_controller_input_switch(
+        &self,
+        ctrl: &Arc<Mm3aController>,
+        input_source: InputSource,
+        current_source: InputSource,
+        current_track: FirmwareTrack,
+    ) -> Result<StudioSnapshotDto, CommandError> {
+        let (has_hid, has_ble) = ctrl.transport_status().await;
+        let track = if ctrl.needs_capability_probe() {
+            current_track
+        } else {
+            ctrl.track()
+        };
+        if ctrl.timing().input_switch_settle_ms > 0 {
+            let plan =
+                plan_input_switch_grace(current_source, input_source, track, has_hid, has_ble);
+            self.arm_input_switch_grace(plan);
+        }
+        match ctrl.set_input_source(input_source).await {
+            Ok(()) => self.mark_connected_and_mutate(false, |snap| {
+                apply_input_source_to_snapshot(snap, input_source, !has_hid && has_ble, false);
+            }),
+            Err(err) => {
+                let mut cmd_err = CommandError::from(err);
+                self.annotate_handoff_error_if_in_grace(&mut cmd_err);
+                Err(cmd_err)
+            }
+        }
+    }
+
+    async fn execute_single_input_source_switch(
         &self,
         input_source: InputSource,
     ) -> Result<StudioSnapshotDto, CommandError> {
         self.begin_control_write("set_input_source")?;
         tracing::info!(?input_source, "收到输入源切换请求");
         record_user_control_op();
+        let (current_source, current_track) = self
+            .lock()
+            .map_or((InputSource::Usb, FirmwareTrack::Stock125), |s| {
+                (s.input_source, s.firmware_track)
+            });
         match self.resolve_active_backend().await {
             #[cfg(desktop)]
             ActiveBackend::Daemon(daemon) => {
+                let (snap_has_hid, snap_has_ble, snap_connected) =
+                    self.lock().map_or((false, false, false), |s| {
+                        let (h, b) = infer_snapshot_transports(&s);
+                        (h, b, s.connected)
+                    });
+                if snap_connected {
+                    let plan = plan_input_switch_grace(
+                        current_source,
+                        input_source,
+                        current_track,
+                        snap_has_hid,
+                        snap_has_ble,
+                    );
+                    self.arm_input_switch_grace(plan);
+                }
                 match daemon.set_input_source(input_source, None).await {
                     Ok(_) => {
                         self.set_daemon_reachable(true);
@@ -56,30 +189,56 @@ impl StudioState {
                     }
                     Err(err) => {
                         if let Some(ctrl) = self.fallback_on_daemon_error(&err).await {
-                            let (has_hid, has_ble) = ctrl.transport_status().await;
-                            ctrl.set_input_source(input_source).await?;
-                            return self.mark_connected_and_mutate(false, |snap| {
-                                apply_input_source_to_snapshot(
-                                    snap,
+                            return self
+                                .execute_controller_input_switch(
+                                    &ctrl,
                                     input_source,
-                                    !has_hid && has_ble,
-                                    false,
-                                );
-                            });
+                                    current_source,
+                                    current_track,
+                                )
+                                .await;
                         }
-                        Err(err.into())
+                        let mut cmd_err = CommandError::from(err);
+                        self.annotate_handoff_error_if_in_grace(&mut cmd_err);
+                        Err(cmd_err)
                     }
                 }
             }
             ActiveBackend::Controller(ctrl) => {
-                let (has_hid, has_ble) = ctrl.transport_status().await;
-                ctrl.set_input_source(input_source).await?;
-                self.mark_connected_and_mutate(false, |snap| {
-                    apply_input_source_to_snapshot(snap, input_source, !has_hid && has_ble, false);
-                })
+                self.execute_controller_input_switch(
+                    &ctrl,
+                    input_source,
+                    current_source,
+                    current_track,
+                )
+                .await
             }
-            ActiveBackend::Preview | ActiveBackend::None => self.set_input_source(input_source),
+            ActiveBackend::Preview | ActiveBackend::None => {
+                let mut res = self.set_input_source(input_source);
+                if let Err(ref mut cmd_err) = res {
+                    self.annotate_handoff_error_if_in_grace(cmd_err);
+                }
+                res
+            }
         }
+    }
+
+    /// 内部切源实现（经后端 single-flight latest-wins 合并，不含最终错误对账收敛），
+    /// 供 Tauri IPC 命令经 `finish_snapshot_command` 与 `set_input_source_async` 共用。
+    pub(crate) async fn set_input_source_raw_async(
+        &self,
+        input_source: InputSource,
+    ) -> Result<StudioSnapshotDto, CommandError> {
+        self.ensure_not_ota_active("set_input_source")?;
+        self.input_switch_coalescer
+            .run(
+                input_source,
+                |target| self.execute_single_input_source_switch(target),
+                |err| async move {
+                    let _ = self.reconcile_after_control_error(&err).await;
+                },
+            )
+            .await
     }
 
     #[cfg(any(desktop, test))]
