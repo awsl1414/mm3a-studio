@@ -12,6 +12,8 @@ mod device_daemon;
 mod errors;
 mod fixtures;
 mod harness;
+// 24 格矩阵与回滚回归依赖 Unix Domain Socket 守护进程回环，仅在 Unix 目标编译运行。
+#[cfg(unix)]
 mod matrix_24_seam;
 mod official_firmware;
 mod ota;
