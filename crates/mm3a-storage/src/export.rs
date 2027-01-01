@@ -13,8 +13,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::ai_history::{
-    AiConversation, AiMessage, assert_no_secret_leak, detect_secret_leak, list_conversations,
-    list_messages, upsert_conversation_tx, validate_ai_conversation, validate_ai_message,
+    AiConversation, AiMessage, assert_no_secret_leak, detect_secret_leak,
+    json_contains_sensitive_key, list_conversations, list_messages, upsert_conversation_tx,
+    validate_ai_conversation, validate_ai_message,
 };
 use crate::community_cache::{
     CommunityFavoriteCacheEntry, list_favorites, upsert_favorite_tx, validate_community_favorite,
@@ -265,11 +266,15 @@ pub(crate) fn build_export_bundle(
                 if detect_secret_leak(&msg.content).is_some() {
                     return false;
                 }
-                if let Some(structured) = &msg.structured_json
-                    && let Ok(serialized) = serde_json::to_string(structured)
-                    && detect_secret_leak(&serialized).is_some()
-                {
-                    return false;
+                if let Some(structured) = &msg.structured_json {
+                    if json_contains_sensitive_key(structured) {
+                        return false;
+                    }
+                    if let Ok(serialized) = serde_json::to_string(structured)
+                        && detect_secret_leak(&serialized).is_some()
+                    {
+                        return false;
+                    }
                 }
                 true
             })

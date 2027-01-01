@@ -1,15 +1,18 @@
 //! SQLite 连接 PRAGMA 初始化、`PRAGMA user_version` 显式顺序迁移、升级前备份与一致性体检。
 
-use std::fs;
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use rusqlite::backup::Backup;
 use rusqlite::{Connection, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
-use crate::error::{StorageError, StorageResult};
+use crate::error::{StorageError, StorageResult, is_sqlite_busy, is_sqlite_corrupt};
 use crate::paths::DB_FILE_NAME;
+
+static BACKUP_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// 当前引擎支持的最高 Schema 版本号。
 pub const LATEST_SCHEMA_VERSION: u32 = 1;
@@ -254,22 +257,74 @@ pub fn run_quick_check(conn: &Connection) -> StorageResult<()> {
     }
 }
 
-/// 使用 SQLite 在线备份 API（`rusqlite::backup::Backup`）将当前数据库一致备份至目标路径。
+/// 使用 SQLite 在线备份 API 将当前数据库写入同目录临时文件并原子重命名至目标路径。
 pub fn backup_database_to(conn: &Connection, dest_path: &Path) -> StorageResult<()> {
-    if let Some(parent) = dest_path.parent() {
-        fs::create_dir_all(parent).map_err(|err| StorageError::io("create backup dir", err))?;
+    let parent = dest_path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(|err| StorageError::io("create backup dir", err))?;
+
+    let seq = BACKUP_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let tmp_path = parent.join(format!(".backup-tmp-{pid}-{seq}.db"));
+
+    let backup_res = (|| -> StorageResult<()> {
+        let mut dst_conn = Connection::open(&tmp_path)
+            .map_err(|err| StorageError::from_sqlite("open backup destination", err))?;
+        let backup = Backup::new(conn, &mut dst_conn)
+            .map_err(|err| StorageError::from_sqlite("init sqlite backup", err))?;
+        backup
+            .run_to_completion(100, Duration::from_millis(5), None)
+            .map_err(|err| StorageError::from_sqlite("run sqlite backup", err))?;
+        drop(backup);
+        drop(dst_conn);
+        let file =
+            File::open(&tmp_path).map_err(|err| StorageError::io("open temp backup file", err))?;
+        file.sync_all()
+            .map_err(|err| StorageError::io("sync temp backup file", err))?;
+        Ok(())
+    })();
+
+    if let Err(err) = backup_res {
+        cleanup_backup_temp_files(&tmp_path);
+        return Err(err);
     }
 
-    let mut dst_conn = Connection::open(dest_path)
-        .map_err(|err| StorageError::from_sqlite("open backup destination", err))?;
-
-    let backup = Backup::new(conn, &mut dst_conn)
-        .map_err(|err| StorageError::from_sqlite("init sqlite backup", err))?;
-    backup
-        .run_to_completion(100, Duration::from_millis(5), None)
-        .map_err(|err| StorageError::from_sqlite("run sqlite backup", err))?;
-
+    if let Err(err) = fs::rename(&tmp_path, dest_path) {
+        cleanup_backup_temp_files(&tmp_path);
+        return Err(StorageError::io("rename temp backup file", err));
+    }
+    cleanup_backup_sidecars(&tmp_path);
     Ok(())
+}
+
+fn cleanup_backup_temp_files(tmp_path: &Path) {
+    let _ = fs::remove_file(tmp_path);
+    cleanup_backup_sidecars(tmp_path);
+}
+
+fn cleanup_backup_sidecars(base: &Path) {
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut os = base.as_os_str().to_os_string();
+        os.push(suffix);
+        let _ = fs::remove_file(PathBuf::from(os));
+    }
+}
+
+fn map_migration_err(target_version: u32, err: &rusqlite::Error) -> StorageError {
+    if is_sqlite_corrupt(err) {
+        return StorageError::CorruptDatabase {
+            detail: format!("migration v{target_version}: {err}"),
+        };
+    }
+    if is_sqlite_busy(err) {
+        return StorageError::Busy {
+            attempts: 1,
+            detail: err.to_string(),
+        };
+    }
+    StorageError::MigrationFailed {
+        target_version,
+        detail: err.to_string(),
+    }
 }
 
 /// 执行 `PRAGMA user_version` 显式顺序迁移与启动一致性体检。
@@ -308,24 +363,26 @@ pub fn open_and_migrate(
             }
             let tx = conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(|err| StorageError::MigrationFailed {
-                    target_version: target_ver,
-                    detail: err.to_string(),
-                })?;
+                .map_err(|err| map_migration_err(target_ver, &err))?;
+            // 事务内重读 user_version，防止多进程并发迁移重复执行 DDL 或回退版本。
+            let tx_ver: u32 = tx
+                .pragma_query_value(None, "user_version", |row| row.get(0))
+                .map_err(|err| map_migration_err(target_ver, &err))?;
+            if tx_ver > LATEST_SCHEMA_VERSION {
+                return Err(StorageError::UnsupportedSchemaVersion {
+                    found: tx_ver,
+                    supported: LATEST_SCHEMA_VERSION,
+                });
+            }
+            if tx_ver >= target_ver {
+                continue;
+            }
             tx.execute_batch(sql)
-                .map_err(|err| StorageError::MigrationFailed {
-                    target_version: target_ver,
-                    detail: err.to_string(),
-                })?;
+                .map_err(|err| map_migration_err(target_ver, &err))?;
             tx.pragma_update(None, "user_version", target_ver)
-                .map_err(|err| StorageError::MigrationFailed {
-                    target_version: target_ver,
-                    detail: err.to_string(),
-                })?;
-            tx.commit().map_err(|err| StorageError::MigrationFailed {
-                target_version: target_ver,
-                detail: err.to_string(),
-            })?;
+                .map_err(|err| map_migration_err(target_ver, &err))?;
+            tx.commit()
+                .map_err(|err| map_migration_err(target_ver, &err))?;
         }
     }
 

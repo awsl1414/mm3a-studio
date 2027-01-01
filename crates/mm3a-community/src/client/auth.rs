@@ -56,7 +56,7 @@ impl CommunityClient {
 
         let display_name = outcome.display_name().map(str::to_owned);
         self.auth
-            .persist_session_with_profile(
+            .replace_session_with_profile(
                 outcome.tokens.clone(),
                 Some(mask_account_hint(trimmed_account)),
                 display_name,
@@ -190,20 +190,31 @@ impl CommunityClient {
         raw_tokens.into_session_tokens(Some(refresh_token), label)
     }
 
-    /// 退出登录、清空内存令牌并同步删除 `CredentialStore` 中的持久化凭据（`POST /api/v2/account/logout`）。
+    /// 退出登录：无论远端注销或令牌状态如何，均必定清空内存令牌并删除 `CredentialStore` 持久化凭据。
     pub async fn logout(&self) -> Result<Value, CommunityError> {
         let label = "POST api/v2/account/logout";
         let url = self.community_url("v2", "account/logout");
-        let builder = self.auth_request(Method::POST, url).await?;
-        let result = self.send_for_value(builder, label).await;
-        let delete_result = self.auth.clear_and_delete().await;
-        match result {
-            Ok(val) => {
-                delete_result?;
-                Ok(val)
-            }
-            Err(err) => Err(err),
-        }
+        let remote_res = match self.auth.current().await {
+            Some(tokens) => match reqwest::header::HeaderValue::from_str(&tokens.access_token) {
+                Ok(mut token_header) => {
+                    token_header.set_sensitive(true);
+                    let builder = self
+                        .api_http
+                        .request(Method::POST, url)
+                        .bearer_auth(&tokens.access_token)
+                        .header("token", token_header);
+                    self.send_for_value(builder, label).await
+                }
+                Err(_) => Err(CommunityError::InvalidAuthInput {
+                    field: "token",
+                    reason: "会话令牌包含非法 HTTP 请求头字符".to_owned(),
+                }),
+            },
+            None => Ok(Value::Null),
+        };
+        let delete_res = self.auth.clear_and_delete().await;
+        delete_res?;
+        remote_res
     }
 
     /// 找回或重置账号密码（`PATCH /api/v2/account/forgotpass`）。

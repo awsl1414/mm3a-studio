@@ -570,31 +570,40 @@ pub(super) fn decode_list_value<T: DeserializeOwned>(
     })
 }
 
+fn check_envelope_error_code(
+    obj: &serde_json::Map<String, Value>,
+    endpoint: &str,
+) -> Result<(), CommunityError> {
+    if let Some(code) = obj.get("code").and_then(Value::as_i64)
+        && !API_SUCCESS_CODES.contains(&code)
+    {
+        let message = obj
+            .get("message")
+            .or_else(|| obj.get("desc"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("服务端返回业务错误")
+            .to_owned();
+        return Err(CommunityError::ApiError {
+            endpoint: endpoint.to_owned(),
+            code,
+            message,
+        });
+    }
+    Ok(())
+}
+
 pub(super) fn extract_envelope_payload_allow_null(
     val: Value,
     endpoint: &str,
 ) -> Result<Value, CommunityError> {
-    if let Some(obj) = val.as_object()
-        && obj.contains_key("data")
-        && (obj.contains_key("code") || obj.contains_key("desc") || obj.contains_key("message"))
-    {
-        if let Some(code) = obj.get("code").and_then(Value::as_i64)
-            && !API_SUCCESS_CODES.contains(&code)
+    if let Some(obj) = val.as_object() {
+        check_envelope_error_code(obj, endpoint)?;
+        if obj.contains_key("data")
+            && (obj.contains_key("code") || obj.contains_key("desc") || obj.contains_key("message"))
         {
-            let message = obj
-                .get("message")
-                .or_else(|| obj.get("desc"))
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or("服务端返回业务错误")
-                .to_owned();
-            return Err(CommunityError::ApiError {
-                endpoint: endpoint.to_owned(),
-                code,
-                message,
-            });
+            return Ok(obj.get("data").cloned().unwrap_or(Value::Null));
         }
-        return Ok(obj.get("data").cloned().unwrap_or(Value::Null));
     }
     Ok(val)
 }
@@ -603,38 +612,24 @@ pub(super) fn extract_envelope_payload<T: DeserializeOwned>(
     val: Value,
     endpoint: &str,
 ) -> Result<T, CommunityError> {
-    if let Some(obj) = val.as_object()
-        && obj.contains_key("data")
-        && (obj.contains_key("code") || obj.contains_key("desc") || obj.contains_key("message"))
-    {
-        if let Some(code) = obj.get("code").and_then(Value::as_i64)
-            && !API_SUCCESS_CODES.contains(&code)
+    if let Some(obj) = val.as_object() {
+        check_envelope_error_code(obj, endpoint)?;
+        if obj.contains_key("data")
+            && (obj.contains_key("code") || obj.contains_key("desc") || obj.contains_key("message"))
         {
-            let message = obj
-                .get("message")
-                .or_else(|| obj.get("desc"))
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or("服务端返回业务错误")
-                .to_owned();
-            return Err(CommunityError::ApiError {
+            let data = obj
+                .get("data")
+                .cloned()
+                .filter(|v| !v.is_null())
+                .ok_or_else(|| CommunityError::Decode {
+                    endpoint: endpoint.to_owned(),
+                    message: "响应信封缺少非空 data 字段".to_owned(),
+                })?;
+            return serde_json::from_value(data).map_err(|err| CommunityError::Decode {
                 endpoint: endpoint.to_owned(),
-                code,
-                message,
+                message: err.to_string(),
             });
         }
-        let data = obj
-            .get("data")
-            .cloned()
-            .filter(|v| !v.is_null())
-            .ok_or_else(|| CommunityError::Decode {
-                endpoint: endpoint.to_owned(),
-                message: "响应信封缺少非空 data 字段".to_owned(),
-            })?;
-        return serde_json::from_value(data).map_err(|err| CommunityError::Decode {
-            endpoint: endpoint.to_owned(),
-            message: err.to_string(),
-        });
     }
 
     serde_json::from_value(val).map_err(|err| CommunityError::Decode {

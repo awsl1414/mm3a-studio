@@ -93,24 +93,37 @@ impl BlobBackend {
         Self::Memory(Mutex::new(BTreeMap::new()))
     }
 
-    pub(crate) fn write_if_missing(&self, rel_path: &str, bytes: &[u8]) -> StorageResult<()> {
+    pub(crate) fn write_if_missing(
+        &self,
+        rel_path: &str,
+        bytes: &[u8],
+        expected_sha256: &str,
+    ) -> StorageResult<()> {
         validate_blob_rel_path(rel_path)?;
         match self {
             Self::Disk(dir) => {
                 fs::create_dir_all(dir).map_err(|err| StorageError::io("create blobs_dir", err))?;
                 let target = dir.join(rel_path);
-                if target.exists() {
+                let intact = match fs::metadata(&target) {
+                    Ok(meta)
+                        if meta.is_file()
+                            && usize::try_from(meta.len()).ok() == Some(bytes.len()) =>
+                    {
+                        fs::read(&target)
+                            .is_ok_and(|existing| compute_sha256_hex(&existing) == expected_sha256)
+                    }
+                    _ => false,
+                };
+                if intact {
                     return Ok(());
                 }
-                atomic_write_file(dir, &target, bytes)
+                atomic_write_file(dir, &target, bytes, target.exists())
             }
             Self::Memory(store) => {
                 let mut guard = store.lock().map_err(|_| StorageError::LockPoisoned {
                     context: "in-memory blob store write",
                 })?;
-                guard
-                    .entry(rel_path.to_owned())
-                    .or_insert_with(|| bytes.to_vec());
+                guard.insert(rel_path.to_owned(), bytes.to_vec());
                 Ok(())
             }
         }
@@ -227,9 +240,9 @@ pub fn sniff_and_validate_asset(bytes: &[u8]) -> StorageResult<SniffedAssetType>
 
     // 安全 SVG：合法 UTF-8 XML，且禁止脚本、javascript: 伪协议、危险嵌入标签与内联 on*= 事件属性。
     if let Ok(text) = std::str::from_utf8(bytes)
-        && is_svg_document(text)
+        && crate::svg_guard::is_svg_document(text)
     {
-        validate_safe_svg(text)?;
+        crate::svg_guard::validate_safe_svg(text)?;
         return Ok(SniffedAssetType {
             mime_type: "image/svg+xml",
             extension: "svg",
@@ -579,7 +592,12 @@ fn collect_orphan_rel_paths(
     Ok(orphans)
 }
 
-fn atomic_write_file(dir: &Path, target: &Path, bytes: &[u8]) -> StorageResult<()> {
+fn atomic_write_file(
+    dir: &Path,
+    target: &Path,
+    bytes: &[u8],
+    overwrite_corrupt: bool,
+) -> StorageResult<()> {
     let seq = TEMP_BLOB_SEQ.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
     let tmp_path = dir.join(format!(".blob-tmp-{pid}-{seq}.part"));
@@ -604,7 +622,7 @@ fn atomic_write_file(dir: &Path, target: &Path, bytes: &[u8]) -> StorageResult<(
 
     if let Err(err) = fs::rename(&tmp_path, target) {
         let _ = fs::remove_file(&tmp_path);
-        if target.exists() {
+        if !overwrite_corrupt && target.exists() {
             // 同 SHA-256 资产由并发写入先落盘时视为幂等成功。
             return Ok(());
         }
@@ -642,211 +660,4 @@ fn row_to_blob_meta(row: &Row<'_>) -> rusqlite::Result<StorageResult<AssetBlobMe
     })();
 
     Ok(parsed)
-}
-
-fn is_svg_document(text: &str) -> bool {
-    let mut s = text.trim_start_matches('\u{FEFF}').trim_start();
-    loop {
-        if let Some(rest) = s.strip_prefix("<?xml")
-            && let Some(end) = rest.find("?>")
-        {
-            s = rest[end + 2..].trim_start();
-            continue;
-        }
-        if let Some(rest) = s.strip_prefix("<!--")
-            && let Some(end) = rest.find("-->")
-        {
-            s = rest[end + 3..].trim_start();
-            continue;
-        }
-        break;
-    }
-
-    let lower_prefix: String = s.chars().take(5).collect::<String>().to_ascii_lowercase();
-    if !lower_prefix.starts_with("<svg") {
-        return false;
-    }
-    let after = s.as_bytes().get(4).copied();
-    matches!(after, Some(b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/'))
-}
-
-fn validate_safe_svg(text: &str) -> StorageResult<()> {
-    let lower = text.to_ascii_lowercase();
-
-    for (needle, reason) in [
-        ("<script", "SVG 禁止包含 <script 标签"),
-        ("<!entity", "SVG 禁止包含 <!ENTITY 声明"),
-        ("<foreignobject", "SVG 禁止包含 <foreignObject 嵌入标签"),
-        ("<iframe", "SVG 禁止包含 <iframe 标签"),
-        ("<object", "SVG 禁止包含 <object 标签"),
-        ("<embed", "SVG 禁止包含 <embed 标签"),
-        ("javascript:", "SVG 禁止包含 javascript: 伪协议"),
-        ("vbscript:", "SVG 禁止包含 vbscript: 伪协议"),
-        ("data:text/html", "SVG 禁止包含 data:text/html 内嵌文档"),
-    ] {
-        if lower.contains(needle) {
-            return Err(StorageError::InvalidMime {
-                reason: reason.to_owned(),
-            });
-        }
-    }
-
-    validate_svg_tag_attributes(&lower)?;
-
-    Ok(())
-}
-
-/// 扫描 `<...>` 标签内的属性名与值（每轮迭代严格推进游标）：
-/// 1. 精准拦截内联事件属性 `on[a-z]+\s*=`（不误伤 `font-weight` / `version` 等合法属性）；
-/// 2. 拦截 `href` / `xlink:href` 中利用空白/控制字符或字符实体（`&#...`）混淆的脚本协议。
-fn validate_svg_tag_attributes(lower_svg: &str) -> StorageResult<()> {
-    let bytes = lower_svg.as_bytes();
-    let len = bytes.len();
-    let mut i = 0;
-
-    while i < len {
-        if bytes[i] != b'<' {
-            i += 1;
-            continue;
-        }
-        i += 1;
-        if i >= len {
-            break;
-        }
-
-        // 跳过 XML 处理指令（`<?...?>`）、注释（`<!--...-->`）与闭合标签（`</...>`）。
-        if let Some(next_i) = skip_non_element_markup(lower_svg, i) {
-            i = next_i;
-            continue;
-        }
-
-        // 跳过开标签名称
-        while i < len && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' && bytes[i] != b'/' {
-            i += 1;
-        }
-
-        while i < len {
-            while i < len && (bytes[i].is_ascii_whitespace() || bytes[i] == b'/') {
-                i += 1;
-            }
-            if i >= len {
-                break;
-            }
-            if bytes[i] == b'>' {
-                i += 1;
-                break;
-            }
-
-            let attr_start = i;
-            while i < len
-                && !bytes[i].is_ascii_whitespace()
-                && bytes[i] != b'='
-                && bytes[i] != b'>'
-                && bytes[i] != b'/'
-            {
-                i += 1;
-            }
-            let attr_name = &lower_svg[attr_start..i];
-            if attr_name.is_empty() {
-                // 遇到异常孤立符号时强制前进一步，保证扫描必然终止。
-                i += 1;
-                continue;
-            }
-
-            while i < len && bytes[i].is_ascii_whitespace() {
-                i += 1;
-            }
-            if i >= len || bytes[i] != b'=' {
-                continue;
-            }
-            i += 1;
-            while i < len && bytes[i].is_ascii_whitespace() {
-                i += 1;
-            }
-
-            let val_str = parse_svg_attr_value(lower_svg, &mut i);
-            validate_svg_attribute(attr_name, val_str)?;
-        }
-    }
-
-    Ok(())
-}
-
-fn skip_non_element_markup(lower_svg: &str, i: usize) -> Option<usize> {
-    let bytes = lower_svg.as_bytes();
-    let len = bytes.len();
-    if bytes[i] == b'?' {
-        return Some(lower_svg[i..].find("?>").map_or(len, |end| i + end + 2));
-    }
-    if lower_svg[i..].starts_with("!--") {
-        return Some(
-            lower_svg[i + 3..]
-                .find("-->")
-                .map_or(len, |end| i + 3 + end + 3),
-        );
-    }
-    if bytes[i] == b'!' || bytes[i] == b'/' {
-        let mut cursor = i;
-        while cursor < len && bytes[cursor] != b'>' {
-            cursor += 1;
-        }
-        return Some(if cursor < len { cursor + 1 } else { len });
-    }
-    None
-}
-
-fn parse_svg_attr_value<'a>(lower_svg: &'a str, i: &mut usize) -> &'a str {
-    let bytes = lower_svg.as_bytes();
-    let len = bytes.len();
-    if *i < len && (bytes[*i] == b'"' || bytes[*i] == b'\'') {
-        let quote = bytes[*i];
-        *i += 1;
-        let val_start = *i;
-        while *i < len && bytes[*i] != quote {
-            *i += 1;
-        }
-        let slice = &lower_svg[val_start..*i];
-        if *i < len {
-            *i += 1;
-        }
-        slice
-    } else {
-        let val_start = *i;
-        while *i < len && !bytes[*i].is_ascii_whitespace() && bytes[*i] != b'>' && bytes[*i] != b'/'
-        {
-            *i += 1;
-        }
-        &lower_svg[val_start..*i]
-    }
-}
-
-fn validate_svg_attribute(attr_name: &str, val_str: &str) -> StorageResult<()> {
-    if attr_name.len() >= 3
-        && attr_name.starts_with("on")
-        && attr_name.as_bytes()[2..]
-            .iter()
-            .all(u8::is_ascii_alphabetic)
-    {
-        return Err(StorageError::InvalidMime {
-            reason: "SVG 禁止包含内联事件处理属性（on*=）".to_owned(),
-        });
-    }
-
-    if attr_name == "href" || attr_name == "xlink:href" {
-        let compact: String = val_str
-            .chars()
-            .filter(|c| !c.is_ascii_whitespace() && !c.is_ascii_control())
-            .collect();
-        if compact.starts_with("javascript:")
-            || compact.starts_with("vbscript:")
-            || compact.starts_with("data:text/html")
-            || compact.contains("&#")
-        {
-            return Err(StorageError::InvalidMime {
-                reason: "SVG 禁止在 href/xlink:href 中包含伪协议或字符实体混淆脚本".to_owned(),
-            });
-        }
-    }
-
-    Ok(())
 }

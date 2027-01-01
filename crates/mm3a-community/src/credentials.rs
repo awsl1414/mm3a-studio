@@ -397,45 +397,38 @@ impl CredentialStore for IsolatedFileCredentialStore {
     }
 
     fn delete(&self, region: CommunityRegion) -> Result<(), CommunityError> {
-        let _guard = self
-            .io_lock
-            .lock()
-            .map_err(|_| lock_poisoned_error("delete"))?;
-        let Some(mut payload) = self.read_payload_locked()? else {
+        let _guard = self.io_lock.lock().map_err(|_| lock_poisoned_error("delete"))?;
+        let Some(mut payload) = (match self.read_payload_locked() {
+            Ok(v) => v,
+            Err(CommunityError::CredentialStore { operation: "decode_file" | "validate_file", .. }) => {
+                return remove_file_and_sync(&self.file_path, &self.dir);
+            }
+            Err(err) => return Err(err),
+        }) else {
             return Ok(());
         };
-        if payload.regions.remove(region.as_str()).is_none() {
-            return Ok(());
-        }
+        if payload.regions.remove(region.as_str()).is_none() { return Ok(()); }
         if payload.regions.is_empty() {
-            match fs::remove_file(&self.file_path) {
-                Ok(()) => {
-                    sync_parent_dir(&self.dir)?;
-                    return Ok(());
-                }
-                Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
-                Err(err) => {
-                    return Err(CommunityError::CredentialStore {
-                        operation: "remove_file",
-                        message: format!("删除空凭据文件失败：{err}"),
-                    });
-                }
-            }
+            return remove_file_and_sync(&self.file_path, &self.dir);
         }
         self.write_payload_atomic_locked(&payload)
     }
 
     fn list_regions(&self) -> Result<Vec<CommunityRegion>, CommunityError> {
-        let _guard = self
-            .io_lock
-            .lock()
-            .map_err(|_| lock_poisoned_error("list_regions"))?;
-        let Some(payload) = self.read_payload_locked()? else {
-            return Ok(Vec::new());
-        };
-        Ok(canonical_regions_from_keys(
-            payload.regions.keys().map(String::as_str),
-        ))
+        let _guard = self.io_lock.lock().map_err(|_| lock_poisoned_error("list_regions"))?;
+        let Some(payload) = self.read_payload_locked()? else { return Ok(Vec::new()); };
+        Ok(canonical_regions_from_keys(payload.regions.keys().map(String::as_str)))
+    }
+}
+
+fn remove_file_and_sync(file_path: &Path, dir: &Path) -> Result<(), CommunityError> {
+    match fs::remove_file(file_path) {
+        Ok(()) => sync_parent_dir(dir),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(CommunityError::CredentialStore {
+            operation: "remove_file",
+            message: format!("删除凭据文件失败：{err}"),
+        }),
     }
 }
 

@@ -413,3 +413,67 @@ fn stale_atomic_temp_fot_files_are_cleaned_while_active_and_valid_fots_stay() {
     assert_eq!(report.stale_cache_files_removed, 3);
     assert!(report.bytes_freed >= 1_024 + 1_536 + 512);
 }
+
+#[test]
+fn w115b_corrupt_journal_quarantine_concurrent_migrate_and_corrupt_maintenance_short_circuit() {
+    use std::thread;
+
+    // P2-08: 损坏库伴随 -journal 文件时必须同步隔离归档。
+    let ws = TempWorkspace::new("w115b-corrupt-journal");
+    let paths = ws.paths();
+    paths.ensure_dirs().expect("ensure dirs");
+    fs::write(paths.db_path(), b"CORRUPT-SQLITE-HEADER-W115B").expect("write corrupt db");
+    let mut journal_os = paths.db_path().as_os_str().to_os_string();
+    journal_os.push("-journal");
+    let journal_path = PathBuf::from(journal_os);
+    fs::write(&journal_path, b"corrupt-journal-bytes").expect("write corrupt journal");
+
+    let (engine, report) =
+        StorageEngine::open_with_maintenance(paths.clone(), "0.2.0").expect("recover corrupt db");
+    assert!(report.corrupt_db_recovered);
+    assert!(!journal_path.exists(), "原 -journal 伴生文件不得残留");
+    engine.quick_check().expect("rebuilt db ok");
+
+    // P1-17: 多线程并发首次打开全新磁盘库均应通过事务内重读 user_version 干净成功。
+    let ws_race = TempWorkspace::new("w115b-concurrent-migrate");
+    let race_paths = ws_race.paths();
+    race_paths.ensure_dirs().expect("ensure race dirs");
+    let mut handles = Vec::new();
+    for _ in 0..4 {
+        let p = race_paths.clone();
+        handles.push(thread::spawn(move || {
+            let (eng, _) = StorageEngine::open_with_maintenance(p, "0.2.0")
+                .expect("concurrent open_with_maintenance must succeed");
+            assert_eq!(eng.schema_version().expect("schema version"), 1);
+        }));
+    }
+    for handle in handles {
+        handle.join().expect("join concurrent migrate worker");
+    }
+
+    // P1-17: user_version=0 但内部 btree 损坏的库必须在迁移期保留 CorruptDatabase 分类并自动自愈。
+    let ws_btree = TempWorkspace::new("w115b-corrupt-v0");
+    let btree_paths = ws_btree.paths();
+    btree_paths.ensure_dirs().expect("ensure btree dirs");
+    {
+        let conn = rusqlite::Connection::open(btree_paths.db_path()).expect("create seed db");
+        conn.execute_batch("CREATE TABLE t(x TEXT); INSERT INTO t VALUES ('seed');")
+            .expect("seed table");
+        conn.pragma_update(None, "user_version", 0_u32)
+            .expect("set user_version=0");
+    }
+    let mut raw = fs::read(btree_paths.db_path()).expect("read seed db");
+    let raw_len = raw.len();
+    if raw_len > 200 {
+        // 破坏 SQLite 首页 btree 元数据区但保留文件头魔数，使打开时触发迁移期损坏。
+        for b in &mut raw[100..160] {
+            *b = 0xFF;
+        }
+    }
+    fs::write(btree_paths.db_path(), &raw).expect("write corrupt btree db");
+    let (healed_engine, healed_report) =
+        StorageEngine::open_with_maintenance(btree_paths, "0.2.0")
+            .expect("corrupt user_version=0 db must auto-recover");
+    assert!(healed_report.corrupt_db_recovered);
+    healed_engine.quick_check().expect("healed db ok");
+}

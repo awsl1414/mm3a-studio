@@ -1405,3 +1405,224 @@ async fn reasoning_model_test_connection_succeeds_and_suggest_peq_reports_budget
         reqs3[0]
     );
 }
+
+#[test]
+fn w115b_ai_url_guard_gemini_traversal_and_json_quote_regressions() {
+    use mm3a_ai::{
+        GoogleGeminiProvider, extract_json_object, is_loopback_base_url,
+        validate_remote_transport_security,
+    };
+
+    // P1-21: 反斜杠绕过、空主机、query/fragment 必须全部拦截。
+    assert!(!is_loopback_base_url("http://evil.com\\@127.0.0.1/v1"));
+    assert!(!is_loopback_base_url("https://evil.com\\@localhost/v1"));
+    for bad_url in [
+        "https://",
+        "http://",
+        "https://api.openai.com/v1?x=1",
+        "https://api.openai.com/v1#frag",
+        "http://evil.com\\@127.0.0.1/v1",
+        "https://api.openai.com:99999/v1",
+    ] {
+        assert!(
+            validate_remote_transport_security(bad_url, false).is_err(),
+            "bad base_url must be rejected: {bad_url}"
+        );
+    }
+
+    // P1-22: Gemini model ID 拒绝路径穿越，保留合法斜杠/冒号模型名。
+    for bad_model in ["../files", "models/../../tunedModels/target", "a%2f..", "a//b"] {
+        let profile = AiModelProfile {
+            id: "gem".to_owned(),
+            name: "Gem".to_owned(),
+            provider_kind: AiProviderKind::GoogleGemini,
+            base_url: "https://generativelanguage.googleapis.com/v1beta".to_owned(),
+            model: bad_model.to_owned(),
+            available_models: Vec::new(),
+            api_key: AiSecretKey::new("AIzaTestKey1234567890"),
+            timeout_ms: DEFAULT_AI_TIMEOUT_MS,
+            last_test_ok: None,
+            last_latency_ms: None,
+        };
+        assert!(
+            profile.validate_for_save().is_err()
+                || GoogleGeminiProvider::from_profile(&profile).is_err(),
+            "traversal model ID must be rejected: {bad_model}"
+        );
+    }
+    for ok_model in ["openai/gpt-4.1-mini", "qwen2.5:7b", "gemini-2.5-flash"] {
+        let profile = AiModelProfile {
+            id: "ok".to_owned(),
+            name: "OK".to_owned(),
+            provider_kind: AiProviderKind::OpenAiChatCompletions,
+            base_url: "https://api.openai.com/v1".to_owned(),
+            model: ok_model.to_owned(),
+            available_models: Vec::new(),
+            api_key: AiSecretKey::new("sk-test-123456"),
+            timeout_ms: DEFAULT_AI_TIMEOUT_MS,
+            last_test_ok: None,
+            last_latency_ms: None,
+        };
+        assert!(
+            profile.validate_for_save().is_ok(),
+            "valid model ID must remain allowed: {ok_model}"
+        );
+    }
+
+    // P2-10: 前置散文孤立双引号不得破坏 JSON 提取。
+    let extracted =
+        extract_json_object("For 5\" nearfield monitors:\n{\"ok\":true,\"note\":\"clean\"}")
+            .expect("must extract JSON despite unmatched quote in prose");
+    assert_eq!(extracted["ok"], true);
+    assert_eq!(extracted["note"], "clean");
+}
+
+#[tokio::test]
+async fn w115b_ai_cross_origin_key_isolation_and_bounded_http_body() {
+    use mm3a_ai::{AiProfileDraft, FetchAiModelsRequest};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    // P1-19: 跨源 base_url 覆盖严禁继承已保存 API Key（draft / discovery / upsert）。
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind capture server");
+    let addr = listener.local_addr().expect("local addr");
+    let server = tokio::spawn(async move {
+        let mut captured = Vec::new();
+        for _ in 0..2 {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let mut buf = [0_u8; 4096];
+            let n = stream.read(&mut buf).await.unwrap_or(0);
+            captured.push(String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase());
+            let body = r#"{"choices":[{"message":{"content":"{\"text\":\"ok\"}"}}],"data":[]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+            let _ = stream.shutdown().await;
+        }
+        captured
+    });
+
+    let orch = AiOrchestrator::default();
+    orch.upsert_profile(UpsertAiProfileRequest {
+        id: Some("ai-openai".to_owned()),
+        name: "OpenAI".to_owned(),
+        provider_kind: AiProviderKind::OpenAiChatCompletions,
+        base_url: "https://api.openai.com/v1".to_owned(),
+        model: "gpt-4.1-mini".to_owned(),
+        available_models: vec!["gpt-4.1-mini".to_owned()],
+        timeout_ms: DEFAULT_AI_TIMEOUT_MS,
+        api_key: Some("sk-super-secret-origin-key".to_owned()),
+        clear_api_key: false,
+        set_active: true,
+    })
+    .expect("seed openai profile");
+
+    let _ = orch
+        .test_connection_with(Some(&TestAiConnectionRequest {
+            profile_id: None,
+            draft: Some(AiProfileDraft {
+                provider_kind: AiProviderKind::OpenAiChatCompletions,
+                base_url: format!("http://{addr}/v1"),
+                model: "gpt-4.1-mini".to_owned(),
+                timeout_ms: DEFAULT_AI_TIMEOUT_MS,
+                api_key: None,
+                inherit_key_from_profile_id: Some("ai-openai".to_owned()),
+            }),
+        }))
+        .await;
+    let _ = orch
+        .fetch_provider_models(&FetchAiModelsRequest {
+            profile_id: Some("ai-openai".to_owned()),
+            provider_kind: Some(AiProviderKind::OpenAiChatCompletions),
+            base_url: Some(format!("http://{addr}/v1")),
+            timeout_ms: Some(DEFAULT_AI_TIMEOUT_MS),
+            api_key: None,
+        })
+        .await;
+
+    let captured = server.await.expect("join capture server");
+    assert_eq!(captured.len(), 2);
+    for req_text in captured {
+        assert!(
+            !req_text.contains("sk-super-secret-origin-key")
+                && !req_text.contains("authorization:"),
+            "cross-origin request leaked saved API key: {req_text}"
+        );
+    }
+
+    let updated = orch
+        .upsert_profile(UpsertAiProfileRequest {
+            id: Some("ai-openai".to_owned()),
+            name: "Local Relay".to_owned(),
+            provider_kind: AiProviderKind::OpenAiChatCompletions,
+            base_url: format!("http://{addr}/v1"),
+            model: "gpt-4.1-mini".to_owned(),
+            available_models: vec![],
+            timeout_ms: DEFAULT_AI_TIMEOUT_MS,
+            api_key: None,
+            clear_api_key: false,
+            set_active: true,
+        })
+        .expect("update profile to new origin");
+    assert!(
+        !updated
+            .profiles
+            .iter()
+            .find(|p| p.id == "ai-openai")
+            .expect("ai-openai profile")
+            .has_api_key,
+        "跨源更新后绝不得保留旧源站密钥"
+    );
+}
+
+#[tokio::test]
+async fn w115b_ai_bounded_http_body_and_no_url_leak() {
+    use mm3a_ai::AiProfileDraft;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let orch = AiOrchestrator::default();
+    // P1-20: 超限 Content-Length 必须快速失败，且截断流报错不得泄露 URL。
+    let big_listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind big body server");
+    let big_addr = big_listener.local_addr().expect("big local addr");
+    let big_task = tokio::spawn(async move {
+        let (mut stream, _) = big_listener.accept().await.expect("accept big");
+        let mut buf = [0_u8; 1024];
+        let _ = stream.read(&mut buf).await;
+        let _ = stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 99999999\r\nConnection: close\r\n\r\n{")
+            .await;
+        let _ = stream.shutdown().await;
+    });
+    let big_err = orch
+        .test_connection_with(Some(&TestAiConnectionRequest {
+            profile_id: None,
+            draft: Some(AiProfileDraft {
+                provider_kind: AiProviderKind::OpenAiChatCompletions,
+                base_url: format!("http://{big_addr}/secret-path-token"),
+                model: "gpt-4.1-mini".to_owned(),
+                timeout_ms: 3_000,
+                api_key: Some("sk-local".to_owned()),
+                inherit_key_from_profile_id: None,
+            }),
+        }))
+        .await
+        .expect_err("oversized body must fail");
+    let _ = big_task.await;
+    assert!(
+        matches!(big_err, AiError::ProtocolDecode { ref message } if message.contains("超出上限")),
+        "expected oversized ProtocolDecode, got {big_err:?}"
+    );
+    assert!(
+        !big_err.to_string().contains("secret-path-token"),
+        "error message must not leak URL: {big_err}"
+    );
+}

@@ -498,49 +498,49 @@ impl AuthSessionManager {
 
     /// 写入会话令牌、脱敏账号提示与可选昵称，并同步持久化至 `CredentialStore`。
     pub async fn persist_session_with_nickname(
-        &self,
-        tokens: AccountSessionTokens,
-        account_hint: Option<String>,
-        nickname: Option<String>,
+        &self, tokens: AccountSessionTokens, account_hint: Option<String>, nickname: Option<String>,
     ) -> Result<(), crate::error::CommunityError> {
-        self.persist_session_with_profile(tokens, account_hint, nickname, None, None, None)
-            .await
+        self.persist_session_with_profile(tokens, account_hint, nickname, None, None, None).await
     }
 
-    /// 写入会话令牌、脱敏账号提示与完整资料元数据，并同步持久化至 `CredentialStore`。
+    /// 写入会话令牌与完整资料（仅在同账号刷新时沿用缺失字段；跨账号切换时无条件清空前任资料）。
+    #[allow(clippy::too_many_arguments)]
     pub async fn persist_session_with_profile(
-        &self,
-        tokens: AccountSessionTokens,
-        account_hint: Option<String>,
-        nickname: Option<String>,
-        user_uuid: Option<String>,
-        email: Option<String>,
-        avatar_path: Option<String>,
+        &self, tokens: AccountSessionTokens, account_hint: Option<String>,
+        nickname: Option<String>, user_uuid: Option<String>, email: Option<String>, avatar_path: Option<String>,
+    ) -> Result<(), crate::error::CommunityError> {
+        self.write_session_with_profile(tokens, account_hint, nickname, user_uuid, email, avatar_path, false).await
+    }
+
+    /// 新登录路径专用：无条件用新账号字段全量覆盖内存与持久化会话，绝不继承前任账号隐私资料。
+    #[allow(clippy::too_many_arguments)]
+    pub async fn replace_session_with_profile(
+        &self, tokens: AccountSessionTokens, account_hint: Option<String>,
+        nickname: Option<String>, user_uuid: Option<String>, email: Option<String>, avatar_path: Option<String>,
+    ) -> Result<(), crate::error::CommunityError> {
+        self.write_session_with_profile(tokens, account_hint, nickname, user_uuid, email, avatar_path, true).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn write_session_with_profile(
+        &self, tokens: AccountSessionTokens, account_hint: Option<String>,
+        nickname: Option<String>, user_uuid: Option<String>, email: Option<String>, avatar_path: Option<String>,
+        force_replace: bool,
     ) -> Result<(), crate::error::CommunityError> {
         let mut guard = self.state.write().await;
-        let next_hint = account_hint.or_else(|| guard.account_hint.clone());
-        let next_nickname = nickname.or_else(|| guard.nickname.clone());
-        let next_user_uuid = user_uuid.or_else(|| guard.user_uuid.clone());
-        let next_email = email.or_else(|| guard.email.clone());
-        let next_avatar_path = avatar_path.or_else(|| guard.avatar_path.clone());
+        let uuid_switched = user_uuid.as_deref().is_some_and(|n| guard.user_uuid.as_deref().is_some_and(|o| o != n));
+        let replace = force_replace || uuid_switched;
+        let next_hint = if replace { account_hint } else { account_hint.or_else(|| guard.account_hint.clone()) };
+        let next_nickname = if replace { nickname } else { nickname.or_else(|| guard.nickname.clone()) };
+        let next_user_uuid = if replace { user_uuid } else { user_uuid.or_else(|| guard.user_uuid.clone()) };
+        let next_email = if replace { email } else { email.or_else(|| guard.email.clone()) };
+        let next_avatar_path = if replace { avatar_path } else { avatar_path.or_else(|| guard.avatar_path.clone()) };
         if let Some(store) = &self.store {
-            let record = crate::credentials::StoredRegionCredentials::with_profile(
-                self.region,
-                next_hint.clone(),
-                next_nickname.clone(),
-                next_user_uuid.clone(),
-                next_email.clone(),
-                next_avatar_path.clone(),
-                tokens.clone(),
-            );
+            let record = crate::credentials::StoredRegionCredentials::with_profile(self.region, next_hint.clone(), next_nickname.clone(), next_user_uuid.clone(), next_email.clone(), next_avatar_path.clone(), tokens.clone());
             store.save(&record)?;
         }
-        guard.tokens = Some(tokens);
-        guard.account_hint = next_hint;
-        guard.nickname = next_nickname;
-        guard.user_uuid = next_user_uuid;
-        guard.email = next_email;
-        guard.avatar_path = next_avatar_path;
+        (guard.tokens, guard.account_hint, guard.nickname, guard.user_uuid, guard.email, guard.avatar_path) =
+            (Some(tokens), next_hint, next_nickname, next_user_uuid, next_email, next_avatar_path);
         Ok(())
     }
 

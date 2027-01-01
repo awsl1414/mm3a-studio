@@ -281,3 +281,187 @@ async fn schema_drift_allows_unknown_fields_and_rejects_broken_payload_cleanly()
         } if message == "上游维护中"
     ));
 }
+
+#[tokio::test]
+async fn w115b_community_error_envelope_without_data_returns_api_error() {
+    use mm3a_community::{AccountSessionTokens, CommunityCommentCreateRequest};
+
+    // P1-23: 省略 "data" 字段但含非零 code 的 JSON 错误信封一律拦截为 ApiError。
+    let base_no_data = spawn_raw_server(|| RawHttpReply {
+        status_line: "200 OK",
+        headers: vec![("Content-Type", "application/json".to_owned())],
+        body: r#"{"code":4003,"message":"敏感词拦截"}"#.as_bytes().to_vec(),
+    })
+    .await;
+    let client_no_data =
+        CommunityClient::with_base_urls(&base_no_data, &base_no_data).expect("构建客户端");
+    client_no_data
+        .auth_manager()
+        .set_session(AccountSessionTokens {
+            access_token: "tok-valid".to_owned(),
+            refresh_token: "ref-valid".to_owned(),
+            expires_at_unix_sec: u64::MAX / 2,
+        })
+        .await;
+    for err in [
+        client_no_data
+            .list_peq_configs(&PeqListQuery::for_mm3a())
+            .await
+            .expect_err("list_peq_configs must fail on non-zero code without data"),
+        client_no_data
+            .get_account_profile()
+            .await
+            .expect_err("get_account_profile must fail on non-zero code without data"),
+        client_no_data
+            .create_peq_comment_typed(&CommunityCommentCreateRequest::single("preset-1", "hello", 5))
+            .await
+            .expect_err("create_peq_comment_typed must fail on non-zero code without data"),
+    ] {
+        assert!(
+            matches!(err, CommunityError::ApiError { code: 4003, ref message, .. } if message == "敏感词拦截"),
+            "期望 ApiError(4003, 敏感词拦截)，实际：{err:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn w115b_community_account_switch_clears_previous_profile_and_logout_clears_expired() {
+    use mm3a_community::{
+        AccountLoginRequest, AccountSessionTokens, CommunityClientConfig, CommunityRegion,
+        CredentialStore, InMemoryCredentialStore,
+    };
+
+    // P1-24: 无注销切号严禁残留前任账号 email / avatar_path。
+    let call_idx = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let call_idx_srv = Arc::clone(&call_idx);
+    let base_switch = spawn_raw_server(move || {
+        let idx = call_idx_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let body = if idx == 0 {
+            r#"{"code":0,"data":{"token":"tok-a","refreshToken":"ref-a","uuid":"user-a","username":"Alice","email":"alice@example.com","profilePic":"https://cdn.example/a.png"}}"#
+        } else {
+            r#"{"code":0,"data":{"token":"tok-b","refreshToken":"ref-b","uuid":"user-b","username":"Bob"}}"#
+        };
+        RawHttpReply {
+            status_line: "200 OK",
+            headers: vec![("Content-Type", "application/json".to_owned())],
+            body: body.as_bytes().to_vec(),
+        }
+    })
+    .await;
+    let store = Arc::new(InMemoryCredentialStore::default());
+    let mut switch_cfg = CommunityClientConfig::for_region(CommunityRegion::Global);
+    switch_cfg.catalog_api_base = Some(base_switch.clone());
+    switch_cfg.community_api_base = Some(base_switch);
+    switch_cfg.credential_store = Some(store.clone());
+    let client_switch = CommunityClient::with_config(switch_cfg).expect("build switch client");
+    client_switch
+        .login_with_profile(&AccountLoginRequest {
+            account: "alice@example.com".to_owned(),
+            password: "pw".to_owned(),
+        })
+        .await
+        .expect("login A");
+    assert_eq!(
+        client_switch.auth_manager().email().await.as_deref(),
+        Some("alice@example.com")
+    );
+    client_switch
+        .login_with_profile(&AccountLoginRequest {
+            account: "bob".to_owned(),
+            password: "pw".to_owned(),
+        })
+        .await
+        .expect("login B without logout");
+    assert_eq!(client_switch.auth_manager().email().await, None);
+    assert_eq!(client_switch.auth_manager().avatar_path().await, None);
+    let saved_b = store
+        .load(CommunityRegion::Global)
+        .expect("load store")
+        .expect("saved B");
+    assert_eq!(saved_b.email, None);
+    assert_eq!(saved_b.avatar_path, None);
+
+    // P1-25: Token 过期且 /refresh 返回 401 时 logout() 仍必须清空本地会话与持久化凭据。
+    let base_logout = spawn_raw_server(|| RawHttpReply {
+        status_line: "401 Unauthorized",
+        headers: vec![("Content-Type", "application/json".to_owned())],
+        body: br#"{"code":401,"message":"expired"}"#.to_vec(),
+    })
+    .await;
+    let logout_store = Arc::new(InMemoryCredentialStore::default());
+    let client_logout = CommunityClient::with_base_urls(&base_logout, &base_logout)
+        .expect("build logout client")
+        .with_credential_store(logout_store.clone());
+    client_logout
+        .auth_manager()
+        .persist_session(
+            AccountSessionTokens {
+                access_token: "expired-tok".to_owned(),
+                refresh_token: "dead-ref".to_owned(),
+                expires_at_unix_sec: 1,
+            },
+            Some("u***".to_owned()),
+        )
+        .await
+        .expect("seed expired session");
+    let _ = client_logout.logout().await;
+    assert!(client_logout.auth_manager().current().await.is_none());
+    assert!(
+        logout_store
+            .load(CommunityRegion::Cn)
+            .expect("load after logout")
+            .is_none(),
+        "logout 必须无条件清除持久化凭据"
+    );
+}
+
+#[test]
+fn w115b_corrupt_fallback_credential_file_is_removed_on_save_and_delete() {
+    use mm3a_community::{
+        AccountSessionTokens, CommunityRegion, CredentialStore, InMemoryCredentialStore,
+        IsolatedFileCredentialStore, LayeredCredentialStore, StoredRegionCredentials,
+    };
+
+    // P1-26: 损坏回退凭据文件不得导致 LayeredCredentialStore::save 脑裂或 delete 失败。
+    let tmp_dir = std::env::temp_dir().join(format!("mm3a-w115b-cred-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let fallback = IsolatedFileCredentialStore::new(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).expect("create temp cred dir");
+    std::fs::write(fallback.file_path(), b"{corrupt").expect("write corrupt fallback");
+    assert!(fallback.file_path().exists());
+
+    let primary = Arc::new(InMemoryCredentialStore::default());
+    let layered = LayeredCredentialStore::new(Some(primary), Arc::new(fallback));
+    let creds = StoredRegionCredentials::new(
+        CommunityRegion::Global,
+        Some("b***".to_owned()),
+        AccountSessionTokens {
+            access_token: "tok-layered".to_owned(),
+            refresh_token: "ref-layered".to_owned(),
+            expires_at_unix_sec: u64::MAX / 2,
+        },
+    );
+    layered
+        .save(&creds)
+        .expect("save must succeed even when fallback file is corrupt");
+    let fallback_check = IsolatedFileCredentialStore::new(&tmp_dir);
+    assert!(
+        !fallback_check.file_path().exists(),
+        "损坏回退文件必须在 Keychain 写入成功后被清理"
+    );
+    assert_eq!(
+        layered
+            .load(CommunityRegion::Global)
+            .expect("load saved")
+            .map(|c| c.tokens.access_token),
+        Some("tok-layered".to_owned())
+    );
+
+    std::fs::write(fallback_check.file_path(), b"{corrupt-again")
+        .expect("rewrite corrupt fallback");
+    fallback_check
+        .delete(CommunityRegion::Global)
+        .expect("delete must remove corrupt file cleanly");
+    assert!(!fallback_check.file_path().exists());
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

@@ -12,6 +12,8 @@ use super::types::ParsedProviderText;
 
 const DEFAULT_USER_AGENT: &str = concat!("mm3a-studio-ai/", env!("CARGO_PKG_VERSION"));
 const MAX_ERROR_BODY_PREVIEW_CHARS: usize = 240;
+const MAX_SUCCESS_BODY_BYTES: usize = 4 * 1024 * 1024;
+const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 
 pub(super) const MAX_TOKENS_TEST_CONNECTION: u32 = 256;
 pub(super) const MAX_TOKENS_TEST_CONNECTION_RETRY: u32 = 1024;
@@ -86,15 +88,12 @@ pub(super) async fn send_and_decode_json(
     })?;
 
     let status = response.status();
-    let body_text = response.text().await.map_err(|err| {
-        if err.is_timeout() {
-            AiError::Timeout { timeout_ms }
-        } else {
-            AiError::Transport {
-                message: err.to_string(),
-            }
-        }
-    })?;
+    let max_bytes = if status.is_success() {
+        MAX_SUCCESS_BODY_BYTES
+    } else {
+        MAX_ERROR_BODY_BYTES
+    };
+    let body_text = read_bounded_body_text(response, max_bytes, timeout_ms).await?;
 
     if !status.is_success() {
         let preview = sanitize_consumer_text(&body_text, MAX_ERROR_BODY_PREVIEW_CHARS);
@@ -106,6 +105,42 @@ pub(super) async fn send_and_decode_json(
 
     serde_json::from_str::<Value>(&body_text).map_err(|err| AiError::ProtocolDecode {
         message: format!("响应体不是合法 JSON：{err}"),
+    })
+}
+
+async fn read_bounded_body_text(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+    timeout_ms: u64,
+) -> Result<String, AiError> {
+    if let Some(len) = response.content_length()
+        && usize::try_from(len).is_ok_and(|n| n > max_bytes)
+    {
+        return Err(AiError::ProtocolDecode {
+            message: format!("响应体超出上限（{max_bytes} 字节）"),
+        });
+    }
+
+    let mut buf = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|err| {
+        if err.is_timeout() {
+            AiError::Timeout { timeout_ms }
+        } else {
+            AiError::Transport {
+                message: err.without_url().to_string(),
+            }
+        }
+    })? {
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(AiError::ProtocolDecode {
+                message: format!("响应体超出上限（{max_bytes} 字节）"),
+            });
+        }
+        buf.extend_from_slice(&chunk);
+    }
+
+    String::from_utf8(buf).map_err(|_| AiError::ProtocolDecode {
+        message: "响应体不是合法 UTF-8 文本".to_owned(),
     })
 }
 

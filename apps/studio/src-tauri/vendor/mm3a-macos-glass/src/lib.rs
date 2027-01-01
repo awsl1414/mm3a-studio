@@ -480,11 +480,42 @@ fn apply_visual_effect_fallback(
     content_view.addSubview_positioned_relativeTo(&vev, NSWindowOrderingMode::Below, None);
 }
 
+/// 通过比对 `NSApplication.sharedApplication.windows` 列表验证目标指针确实为当前进程
+/// 由 `AppKit` 托管的存活 `NSWindow`（全程不解引用未验证的外部裸指针，杜绝 UB）。
+fn resolve_managed_ns_window(
+    _mtm: MainThreadMarker,
+    ns_window_ptr: *mut c_void,
+) -> Result<Retained<NSWindow>, String> {
+    if ns_window_ptr.is_null() {
+        return Err("NSWindow 指针为空".to_owned());
+    }
+    let Some(app_cls) = AnyClass::get(c"NSApplication") else {
+        return Err("当前进程未加载 NSApplication".to_owned());
+    };
+    let app: Option<Retained<AnyObject>> = unsafe { msg_send![app_cls, sharedApplication] };
+    let Some(app) = app else {
+        return Err("无法获取 NSApplication.sharedApplication".to_owned());
+    };
+    let windows: Option<Retained<objc2_foundation::NSArray<NSWindow>>> =
+        unsafe { msg_send![&app, windows] };
+    let Some(windows) = windows else {
+        return Err("无法读取 NSApplication.windows 列表".to_owned());
+    };
+    let target = ns_window_ptr.cast_const();
+    for window in &windows {
+        let candidate = Retained::as_ptr(&window).cast::<c_void>();
+        if candidate == target {
+            return Ok(window);
+        }
+    }
+    Err("目标指针不是当前 AppKit 托管的有效 NSWindow".to_owned())
+}
+
 /// 在 `AppKit` 主线程上向指定 `NSWindow` 应用或移除原生液态玻璃材质。
 ///
-/// 调用方必须确保：
-/// - 处于 macOS 主线程（`is_main_thread() == true`）；
-/// - `ns_window_ptr` 为有效的 `NSWindow*` 指针（通常来自 `tauri::WebviewWindow::ns_window()`）。
+/// 安全保证：函数内部仅通过 `NSApplication.sharedApplication.windows` 的地址等值查找
+/// 获取受托管的 `Retained<NSWindow>`，从不直接解引用传入的裸指针。
+/// 仍建议仅传入来自 `tauri::WebviewWindow::ns_window()` 的窗口句柄并在 macOS 主线程调用。
 pub fn apply_window_glass(
     ns_window_ptr: *mut c_void,
     config: &NativeGlassConfig,
@@ -492,11 +523,7 @@ pub fn apply_window_glass(
     let Some(mtm) = MainThreadMarker::new() else {
         return Err("apply_window_glass 必须在 macOS AppKit 主线程调用".to_owned());
     };
-    if ns_window_ptr.is_null() {
-        return Err("NSWindow 指针为空".to_owned());
-    }
-
-    let window: &NSWindow = unsafe { &*ns_window_ptr.cast::<NSWindow>() };
+    let window = resolve_managed_ns_window(mtm, ns_window_ptr)?;
     let Some(content_view) = window.contentView() else {
         return Err("NSWindow 缺少 contentView".to_owned());
     };

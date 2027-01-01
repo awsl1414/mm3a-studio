@@ -567,3 +567,29 @@ fn macos_config_override_enables_private_api_transparent_and_overlay_titlebar() 
     assert!(!macos_plist.contains("UIBackgroundModes"));
     assert!(!macos_plist.contains("UISupportedExternalAccessoryProtocols"));
 }
+
+#[test]
+fn applying_guard_tracks_nested_depth_without_premature_clear() {
+    let state = LiquidGlassRuntimeState::default();
+    assert!(!state.is_applying());
+
+    let outer = state.enter_applying();
+    assert!(state.is_applying());
+
+    {
+        let inner = state.enter_applying();
+        assert!(state.is_applying());
+        drop(inner);
+        assert!(
+            state.is_applying(),
+            "释放内层 ApplyingGuard 后外层仍持有时必须保持 applying=true"
+        );
+    }
+
+    assert!(state.is_applying());
+    drop(outer);
+    assert!(
+        !state.is_applying(),
+        "全部嵌套 ApplyingGuard 释放后才应回到 applying=false"
+    );
+}

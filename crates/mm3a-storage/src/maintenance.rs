@@ -156,8 +156,30 @@ impl MaintenanceCoordinator {
         let db_integrity_ok = if already_checked_on_open {
             true
         } else {
-            engine.quick_check().is_ok()
+            match engine.quick_check() {
+                Ok(()) => true,
+                Err(StorageError::CorruptDatabase { .. }) => false,
+                Err(err) => return Err(err),
+            }
         };
+        if !db_integrity_ok {
+            let storage_stats = Self::collect_storage_stats(engine).unwrap_or_default();
+            return Ok(MaintenanceReport {
+                ran_at_ms,
+                previous_app_version: None,
+                current_app_version: normalized_version,
+                schema_version: 0,
+                db_integrity_ok: false,
+                corrupt_db_recovered,
+                upgrade_hooks_ran: Vec::new(),
+                orphaned_blobs_removed: 0,
+                stale_cache_files_removed: 0,
+                stale_backups_pruned: 0,
+                bytes_freed: 0,
+                wal_checkpointed: false,
+                storage_stats,
+            });
+        }
         let schema_version = engine.schema_version()?;
 
         let (previous_app_version, upgrade_hooks_ran, hook_bytes_freed) =
@@ -247,15 +269,17 @@ fn quarantine_corrupt_database_files(db_path: &Path) -> StorageResult<PathBuf> {
     fs::rename(db_path, &quarantine_path)
         .map_err(|err| StorageError::io("quarantine corrupt sqlite database", err))?;
 
-    // 同步隔离同源 -wal / -shm 伴生文件，防止新建空库误重放损坏日志。
-    for sidecar in ["-wal", "-shm"] {
-        let src = PathBuf::from(format!("{}{sidecar}", db_path.display()));
+    // 同步隔离同源 -wal / -shm / -journal 伴生文件，防止新建空库误重放损坏日志。
+    for sidecar in ["-wal", "-shm", "-journal"] {
+        let src = sidecar_path(db_path, sidecar);
         if src.exists() {
-            let dst = PathBuf::from(format!("{}{sidecar}", quarantine_path.display()));
+            let dst = sidecar_path(&quarantine_path, sidecar);
             if let Err(err) = fs::rename(&src, &dst)
                 && err.kind() != ErrorKind::NotFound
+                && let Err(rm_err) = fs::remove_file(&src)
+                && rm_err.kind() != ErrorKind::NotFound
             {
-                let _ = fs::remove_file(&src);
+                return Err(StorageError::io("remove corrupt sqlite sidecar", rm_err));
             }
         }
     }
@@ -381,7 +405,7 @@ fn hook_cleanup_offline_build_temp_files(engine: &StorageEngine) -> StorageResul
     Ok(freed)
 }
 
-/// 扫描 `data_dir/blobs/`，清理未被 `asset_blobs` 引用的物理孤儿文件。
+/// 在 `BEGIN IMMEDIATE` 排他写事务内扫描 `data_dir/blobs/` 并清理孤儿文件，消除与 `put_blob`/`delete_blob` 的竞态。
 fn cleanup_orphaned_blobs(engine: &StorageEngine) -> StorageResult<(usize, u64)> {
     let Some(paths) = engine.paths() else {
         return Ok((0, 0));
@@ -391,44 +415,46 @@ fn cleanup_orphaned_blobs(engine: &StorageEngine) -> StorageResult<(usize, u64)>
         return Ok((0, 0));
     }
 
-    let referenced = engine.with_read_conn(query_referenced_blob_rel_paths)?;
-    let mut removed = 0_usize;
-    let mut freed = 0_u64;
+    engine.with_write_tx(|tx| {
+        let referenced = query_referenced_blob_rel_paths(tx)?;
+        let mut removed = 0_usize;
+        let mut freed = 0_u64;
 
-    for entry in fs::read_dir(&blobs_dir)
-        .map_err(|err| StorageError::io("scan blobs_dir for orphans", err))?
-    {
-        let entry = entry.map_err(|err| StorageError::io("read blobs_dir entry", err))?;
-        let meta = match entry.metadata() {
-            Ok(meta) => meta,
-            Err(err) if err.kind() == ErrorKind::NotFound => continue,
-            Err(err) => return Err(StorageError::io("stat blobs_dir entry", err)),
-        };
-        if !meta.is_file() {
-            continue;
-        }
-
-        let file_name = entry.file_name();
-        let Some(name) = file_name.to_str() else {
-            continue;
-        };
-        if referenced.contains(name) {
-            continue;
-        }
-        // 避免误删同刻并发写入中的临时分片文件。
-        if is_blob_temp_part_name(name)
-            && !is_older_than(&meta, Duration::from_secs(STALE_TEMP_BLOB_AGE_SECS))
+        for entry in fs::read_dir(&blobs_dir)
+            .map_err(|err| StorageError::io("scan blobs_dir for orphans", err))?
         {
-            continue;
+            let entry = entry.map_err(|err| StorageError::io("read blobs_dir entry", err))?;
+            let meta = match entry.metadata() {
+                Ok(meta) => meta,
+                Err(err) if err.kind() == ErrorKind::NotFound => continue,
+                Err(err) => return Err(StorageError::io("stat blobs_dir entry", err)),
+            };
+            if !meta.is_file() {
+                continue;
+            }
+
+            let file_name = entry.file_name();
+            let Some(name) = file_name.to_str() else {
+                continue;
+            };
+            if referenced.contains(name) {
+                continue;
+            }
+            // 避免误删同刻并发写入中的临时分片文件。
+            if is_blob_temp_part_name(name)
+                && !is_older_than(&meta, Duration::from_secs(STALE_TEMP_BLOB_AGE_SECS))
+            {
+                continue;
+            }
+
+            if remove_file_ignoring_not_found(&entry.path())? {
+                removed = removed.saturating_add(1);
+                freed = freed.saturating_add(meta.len());
+            }
         }
 
-        if remove_file_ignoring_not_found(&entry.path())? {
-            removed = removed.saturating_add(1);
-            freed = freed.saturating_add(meta.len());
-        }
-    }
-
-    Ok((removed, freed))
+        Ok((removed, freed))
+    })
 }
 
 /// 清理 `cache_dir/offline-builds/` 与 `cache_dir/ota-receipt-*.json` 过期临时缓存。
@@ -602,7 +628,7 @@ fn run_wal_checkpoint_and_optimize(
 ) -> StorageResult<(bool, u64)> {
     let wal_path = engine
         .paths()
-        .map(|paths| PathBuf::from(format!("{}-wal", paths.db_path().display())));
+        .map(|paths| sidecar_path(&paths.db_path(), "-wal"));
     let wal_before = wal_path
         .as_deref()
         .and_then(|path| fs::metadata(path).ok())
@@ -676,11 +702,17 @@ fn count_table(conn: &Connection, sql: &'static str) -> StorageResult<u64> {
     Ok(u64::try_from(raw).unwrap_or(0))
 }
 
+fn sidecar_path(base: &Path, suffix: &str) -> PathBuf {
+    let mut os = base.as_os_str().to_os_string();
+    os.push(suffix);
+    PathBuf::from(os)
+}
+
 fn compute_db_files_bytes(db_path: &Path) -> u64 {
     let mut total = fs::metadata(db_path).ok().map_or(0, |meta| meta.len());
-    for sidecar in ["-wal", "-shm"] {
-        let sidecar_path = PathBuf::from(format!("{}{sidecar}", db_path.display()));
-        if let Ok(meta) = fs::metadata(&sidecar_path) {
+    for sidecar in ["-wal", "-shm", "-journal"] {
+        let path = sidecar_path(db_path, sidecar);
+        if let Ok(meta) = fs::metadata(&path) {
             total = total.saturating_add(meta.len());
         }
     }
@@ -749,3 +781,7 @@ fn remove_file_ignoring_not_found(path: &Path) -> StorageResult<bool> {
         Err(err) => Err(StorageError::io("remove stale storage file", err)),
     }
 }
+
+#[cfg(test)]
+#[path = "maintenance_tests.rs"]
+mod w115b_tests;

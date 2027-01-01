@@ -258,7 +258,7 @@ pub(crate) fn upsert_custom_target_curve_tx(
             updated_at = excluded.updated_at",
         params![
             curve.id,
-            curve.name,
+            curve.name.trim(),
             points_json,
             tags_json,
             curve.source_note,
@@ -348,7 +348,7 @@ pub(crate) fn upsert_room_measurement_tx(
             updated_at = excluded.updated_at",
         params![
             measurement.id,
-            measurement.name,
+            measurement.name.trim(),
             measurement.room_label,
             measurement.channel_mode.as_str(),
             i64::from(measurement.sample_rate_hz),

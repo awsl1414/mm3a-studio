@@ -384,7 +384,7 @@ pub(crate) fn upsert_profile_tx(tx: &Transaction<'_>, profile: &PeqProfile) -> S
         params![
             profile.id,
             profile.kind.as_str(),
-            profile.name,
+            profile.name.trim(),
             profile.source_kind.as_str(),
             profile.source_id,
             i64::from(profile.band_count),

@@ -216,16 +216,20 @@ impl GoogleGeminiProvider {
     }
 
     fn new_unchecked(profile: &AiModelProfile) -> Result<Self, AiError> {
+        let model = profile
+            .model
+            .trim()
+            .strip_prefix("models/")
+            .unwrap_or(profile.model.trim())
+            .to_owned();
+        if !model.is_empty() {
+            crate::url_guard::validate_gemini_model_id(&model)?;
+        }
         let client = build_http_client(profile.timeout_ms)?;
         Ok(Self {
             client,
             base_url: profile.base_url.trim().trim_end_matches('/').to_owned(),
-            model: profile
-                .model
-                .trim()
-                .strip_prefix("models/")
-                .unwrap_or(profile.model.trim())
-                .to_owned(),
+            model,
             timeout_ms: profile.timeout_ms,
             api_key: profile.api_key.clone(),
         })

@@ -126,31 +126,43 @@ impl AiOrchestrator {
             .as_deref()
             .and_then(|id| next.profiles.iter().position(|p| p.id == id));
 
-        let (resolved_id, prev_key, prev_test_ok, prev_latency_ms) = if let Some(idx) = existing_idx
-        {
-            let existing = &next.profiles[idx];
-            (
-                existing.id.clone(),
-                existing.api_key.clone(),
-                existing.last_test_ok,
-                existing.last_latency_ms,
-            )
-        } else {
-            let id = requested_id.unwrap_or_else(|| next.next_unique_profile_id(&req.name));
-            (id, AiSecretKey::default(), None, None)
-        };
+        let (resolved_id, existing_origin, prev_key, prev_test_ok, prev_latency_ms) =
+            if let Some(idx) = existing_idx {
+                let existing = &next.profiles[idx];
+                (
+                    existing.id.clone(),
+                    Some(existing.base_url.clone()),
+                    existing.api_key.clone(),
+                    existing.last_test_ok,
+                    existing.last_latency_ms,
+                )
+            } else {
+                let id = requested_id.unwrap_or_else(|| next.next_unique_profile_id(&req.name));
+                (id, None, AiSecretKey::default(), None, None)
+            };
+
+        let candidate_base_url = req.base_url.trim().trim_end_matches('/');
+        let can_inherit_key = existing_origin
+            .as_deref()
+            .is_some_and(|old_url| crate::url_guard::same_url_origin(old_url, candidate_base_url));
 
         let next_api_key = if req.clear_api_key {
             AiSecretKey::default()
         } else if let Some(raw_key) = req.api_key {
             let trimmed = raw_key.trim();
             if trimmed.is_empty() {
-                prev_key
+                if can_inherit_key {
+                    prev_key
+                } else {
+                    AiSecretKey::default()
+                }
             } else {
                 AiSecretKey::new(trimmed)
             }
-        } else {
+        } else if can_inherit_key {
             prev_key
+        } else {
+            AiSecretKey::default()
         };
 
         let mut profile = AiModelProfile {
@@ -526,12 +538,14 @@ impl AiOrchestrator {
 }
 
 fn resolve_draft_profile(cfg: &AiConfig, draft: &AiProfileDraft) -> AiModelProfile {
+    let candidate_base_url = draft.base_url.trim().trim_end_matches('/');
     let inherited_key = draft
         .inherit_key_from_profile_id
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .and_then(|id| cfg.profile_by_id(id))
+        .filter(|p| crate::url_guard::same_url_origin(&p.base_url, candidate_base_url))
         .map_or_default(|p| p.api_key.clone());
 
     let api_key = draft
@@ -598,6 +612,7 @@ fn resolve_discovery_profile(
         .or_else(|| existing.as_ref().map(|p| p.timeout_ms))
         .unwrap_or(DEFAULT_AI_TIMEOUT_MS);
 
+    let candidate_base_url = base_url.trim().trim_end_matches('/');
     let api_key = req
         .api_key
         .as_deref()
@@ -607,6 +622,7 @@ fn resolve_discovery_profile(
             || {
                 existing
                     .as_ref()
+                    .filter(|p| crate::url_guard::same_url_origin(&p.base_url, candidate_base_url))
                     .map_or_else(AiSecretKey::default, |p| p.api_key.clone())
             },
             AiSecretKey::new,

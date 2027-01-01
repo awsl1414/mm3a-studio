@@ -241,6 +241,11 @@ pub fn validate_ai_message(msg: &AiMessage) -> StorageResult<()> {
     }
     assert_no_secret_leak(&msg.content)?;
     if let Some(structured) = &msg.structured_json {
+        if json_contains_sensitive_key(structured) {
+            return Err(StorageError::SecretLeakBlocked {
+                rule: "sensitive_json_key",
+            });
+        }
         let serialized =
             serde_json::to_string(structured).map_err(|source| StorageError::Serialization {
                 context: "serialize ai_messages.structured_json for secret scan",
@@ -249,6 +254,25 @@ pub fn validate_ai_message(msg: &AiMessage) -> StorageResult<()> {
         assert_no_secret_leak(&serialized)?;
     }
     Ok(())
+}
+
+/// 递归检测 JSON 对象中是否包含带非空字符串值的敏感凭据键名（如 `authorization`、`x-api-key`、`api_key`）。
+pub(crate) fn json_contains_sensitive_key(value: &Value) -> bool {
+    match value {
+        Value::Object(map) => map.iter().any(|(k, v)| {
+            if crate::export::is_sensitive_key_name(k) {
+                match v {
+                    Value::String(s) => !s.trim().is_empty(),
+                    Value::Object(_) | Value::Array(_) => json_contains_sensitive_key(v),
+                    _ => false,
+                }
+            } else {
+                json_contains_sensitive_key(v)
+            }
+        }),
+        Value::Array(items) => items.iter().any(json_contains_sensitive_key),
+        _ => false,
+    }
 }
 
 pub(crate) fn list_conversations(
@@ -327,7 +351,7 @@ pub(crate) fn upsert_conversation_tx(
         params![
             conv.id,
             conv.scene.as_str(),
-            conv.title,
+            conv.title.trim(),
             conv.provider_id,
             conv.model_id,
             i64::from(conv.pinned),
@@ -492,16 +516,16 @@ fn contains_authorization_bearer(text: &str) -> bool {
     let mut rest = lower.as_str();
     while let Some(pos) = rest.find("authorization") {
         let after = &rest[pos + "authorization".len()..];
-        let trimmed = after.trim_start_matches([' ', '\t']);
+        let trimmed = after.trim_start_matches([' ', '\t', '"', '\'']);
         if let Some(after_colon) = trimmed.strip_prefix(':') {
-            let after_ws = after_colon.trim_start_matches([' ', '\t']);
+            let after_ws = after_colon.trim_start_matches([' ', '\t', '"', '\'']);
             if let Some(after_bearer) = after_ws.strip_prefix("bearer")
                 && after_bearer.starts_with([' ', '\t'])
                 && after_bearer
                     .trim_start_matches([' ', '\t'])
                     .chars()
                     .next()
-                    .is_some_and(|c| !c.is_whitespace())
+                    .is_some_and(|c| !c.is_whitespace() && !matches!(c, '"' | '\'' | ',' | '}' | ']'))
             {
                 return true;
             }
@@ -516,12 +540,12 @@ fn contains_x_api_key_header(text: &str) -> bool {
     let mut rest = lower.as_str();
     while let Some(pos) = rest.find("x-api-key") {
         let after = &rest[pos + "x-api-key".len()..];
-        let trimmed = after.trim_start_matches([' ', '\t']);
+        let trimmed = after.trim_start_matches([' ', '\t', '"', '\'']);
         if let Some(after_colon) = trimmed.strip_prefix(':') {
-            let val = after_colon.trim_start_matches([' ', '\t']);
+            let val = after_colon.trim_start_matches([' ', '\t', '"', '\'']);
             let token_len = val
                 .chars()
-                .take_while(|c| !c.is_whitespace() && *c != '"' && *c != '\'' && *c != ',')
+                .take_while(|c| !c.is_whitespace() && !matches!(c, '"' | '\'' | ',' | '}' | ']'))
                 .count();
             if token_len >= 8 {
                 return true;

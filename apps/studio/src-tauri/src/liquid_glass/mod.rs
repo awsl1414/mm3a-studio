@@ -15,7 +15,7 @@ mod params;
 mod tests;
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 #[cfg(any(desktop, test))]
 use mm3a_core::AppearanceMode;
@@ -165,17 +165,17 @@ pub fn detect_system_color_scheme(app: &AppHandle) -> &'static str {
 pub struct LiquidGlassRuntimeState {
     active: AtomicBool,
     #[cfg(desktop)]
-    applying: AtomicBool,
+    applying: AtomicUsize,
     current_request: Mutex<Option<LiquidGlassApplyRequest>>,
 }
 
-#[cfg(target_os = "macos")]
-pub(super) struct ApplyingGuard<'a>(&'a AtomicBool);
+#[cfg(any(target_os = "macos", test))]
+pub(super) struct ApplyingGuard<'a>(&'a AtomicUsize);
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 impl Drop for ApplyingGuard<'_> {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
+        self.0.fetch_sub(1, Ordering::Release);
     }
 }
 
@@ -191,12 +191,12 @@ impl LiquidGlassRuntimeState {
 
     #[cfg(desktop)]
     pub fn is_applying(&self) -> bool {
-        self.applying.load(Ordering::Acquire)
+        self.applying.load(Ordering::Acquire) > 0
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", test))]
     pub(super) fn enter_applying(&self) -> ApplyingGuard<'_> {
-        self.applying.store(true, Ordering::Release);
+        self.applying.fetch_add(1, Ordering::AcqRel);
         ApplyingGuard(&self.applying)
     }
 

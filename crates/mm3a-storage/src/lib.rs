@@ -24,6 +24,7 @@ pub mod maintenance;
 pub mod migrations;
 pub mod paths;
 pub mod peq;
+mod svg_guard;
 
 use std::path::Path;
 use std::sync::Mutex;
@@ -400,7 +401,7 @@ impl StorageEngine {
     // Asset Blobs (asset_blobs + data_dir/blobs/)
     // -------------------------------------------------------------------------
 
-    /// 校验、按 SHA-256 原子落盘并登记二进制资产，提交后自动清理引用计数归零的旧孤儿文件。
+    /// 校验、按 SHA-256 原子落盘并登记二进制资产，在 `BEGIN IMMEDIATE` 内串行完成写盘与孤儿清理。
     pub fn put_blob(
         &self,
         id: &str,
@@ -415,8 +416,6 @@ impl StorageEngine {
         let sha256 = blobs::compute_sha256_hex(bytes);
         let rel_path = format!("{sha256}.{}", sniffed.extension);
 
-        self.blobs.write_if_missing(&rel_path, bytes)?;
-
         let meta = AssetBlobMeta {
             id: id.to_owned(),
             purpose,
@@ -427,11 +426,30 @@ impl StorageEngine {
             updated_at,
         };
 
-        let orphans = self.with_write_tx(|tx| blobs::upsert_blob_meta_tx(tx, &meta))?;
-        for orphan_rel in orphans {
-            self.blobs.remove_if_exists(&orphan_rel)?;
-        }
-        Ok(meta)
+        self.with_write_tx(|tx| {
+            self.blobs
+                .write_if_missing(&meta.rel_path, bytes, &meta.sha256)?;
+            let orphans = match blobs::upsert_blob_meta_tx(tx, &meta) {
+                Ok(orphans) => orphans,
+                Err(err) => {
+                    let ref_count: i64 = tx
+                        .query_row(
+                            "SELECT COUNT(*) FROM asset_blobs WHERE rel_path = ?1",
+                            [&meta.rel_path],
+                            |row| row.get(0),
+                        )
+                        .unwrap_or(1);
+                    if ref_count == 0 {
+                        let _ = self.blobs.remove_if_exists(&meta.rel_path);
+                    }
+                    return Err(err);
+                }
+            };
+            for orphan_rel in orphans {
+                self.blobs.remove_if_exists(&orphan_rel)?;
+            }
+            Ok(meta.clone())
+        })
     }
 
     pub fn get_blob_meta(&self, id: &str) -> StorageResult<Option<AssetBlobMeta>> {
@@ -490,23 +508,26 @@ impl StorageEngine {
         Ok(Some(blobs::format_blob_data_url(&meta.mime_type, &bytes)))
     }
 
-    /// 删除指定资产索引，若其底层 SHA-256 引用计数归零则同步清理物理文件。
+    /// 删除指定资产索引，并在 `BEGIN IMMEDIATE` 内串行清理引用计数归零的物理文件。
     pub fn delete_blob(&self, id: &str) -> StorageResult<bool> {
-        let (deleted, orphans) = self.with_write_tx(|tx| blobs::delete_blob_meta_tx(tx, id))?;
-        for orphan_rel in orphans {
-            self.blobs.remove_if_exists(&orphan_rel)?;
-        }
-        Ok(deleted)
+        self.with_write_tx(|tx| {
+            let (deleted, orphans) = blobs::delete_blob_meta_tx(tx, id)?;
+            for orphan_rel in orphans {
+                self.blobs.remove_if_exists(&orphan_rel)?;
+            }
+            Ok(deleted)
+        })
     }
 
-    /// 按用途删除资产索引，并清理所有引用计数归零的物理文件。
+    /// 按用途删除资产索引，并在 `BEGIN IMMEDIATE` 内串行清理引用计数归零的物理文件。
     pub fn delete_blobs_by_purpose(&self, purpose: BlobPurpose) -> StorageResult<usize> {
-        let (deleted, orphans) =
-            self.with_write_tx(|tx| blobs::delete_blobs_by_purpose_tx(tx, purpose))?;
-        for orphan_rel in orphans {
-            self.blobs.remove_if_exists(&orphan_rel)?;
-        }
-        Ok(deleted)
+        self.with_write_tx(|tx| {
+            let (deleted, orphans) = blobs::delete_blobs_by_purpose_tx(tx, purpose)?;
+            for orphan_rel in orphans {
+                self.blobs.remove_if_exists(&orphan_rel)?;
+            }
+            Ok(deleted)
+        })
     }
 
     fn read_and_verify_blob(&self, meta: &AssetBlobMeta) -> StorageResult<Vec<u8>> {

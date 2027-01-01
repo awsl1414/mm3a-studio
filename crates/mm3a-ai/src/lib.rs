@@ -11,6 +11,7 @@ pub mod guard;
 pub mod models;
 pub mod provider;
 pub mod service;
+mod url_guard;
 
 pub use config::{
     AI_CONFIG_SCHEMA_VERSION, AiConfig, AiConfigStatus, AiExportedProfile, AiFeatureBindings,

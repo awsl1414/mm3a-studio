@@ -1117,3 +1117,171 @@ fn schemars_generates_schemas_for_public_storage_dtos() {
             .contains("STORAGE_BLOB_TOO_LARGE")
     );
 }
+
+#[test]
+fn w115b_storage_secret_scan_and_unicode_trim_normalization() {
+    use mm3a_storage::ai_history::detect_secret_leak;
+
+    for raw in [
+        r#"{"Authorization":"Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig"}"#,
+        r"{'Authorization': 'Bearer test_token_123456'}",
+        r#"{"X-API-Key":"my-secret-1234"}"#,
+        r"{'x-api-key': 'abcd1234efgh'}",
+    ] {
+        assert!(detect_secret_leak(raw).is_some(), "JSON 凭据格式必须命中：{raw}");
+    }
+
+    let ws = TempWorkspace::new("w115b-storage-trim-secret");
+    let engine = StorageEngine::open(ws.paths()).expect("open engine");
+    engine
+        .upsert_ai_conversation(&AiConversation {
+            id: "conv-w115b".to_owned(),
+            scene: AiScene::PeqTuning,
+            title: format!("{}\t\n\u{3000}", "T".repeat(120)),
+            provider_id: "offline_rule".to_owned(),
+            model_id: String::new(),
+            pinned: false,
+            created_at: 100,
+            updated_at: 100,
+        })
+        .expect("trimmed 120-char title must pass CHECK");
+    assert_eq!(
+        engine.get_ai_conversation("conv-w115b").expect("get").expect("exists").title,
+        "T".repeat(120)
+    );
+    let msg_err = engine
+        .append_ai_message(&AiMessage {
+            id: "msg-json-secret".to_owned(),
+            conversation_id: "conv-w115b".to_owned(),
+            role: AiMessageRole::User,
+            content: "normal text".to_owned(),
+            source: AiMessageSource::UserInput,
+            structured_json: Some(json!({ "X-API-Key": "my-secret-1234" })),
+            created_at: 101,
+        })
+        .expect_err("structured_json with X-API-Key must be blocked");
+    assert_eq!(msg_err.code(), StorageErrorCode::StorageSecretLeakBlocked);
+
+    let padded_64 = format!("{}\t\u{3000}", "N".repeat(64));
+    let mut peq = sample_peq_profile("peq-w115b", 8, -2.0, 200);
+    peq.name.clone_from(&padded_64);
+    engine.upsert_peq_profile(&peq).expect("padded peq");
+    assert_eq!(
+        engine.get_peq_profile("peq-w115b").expect("get").expect("exists").name,
+        "N".repeat(64)
+    );
+    let pts = vec![
+        StoredFrPoint { freq_hz: 20.0, spl_db: 0.0 },
+        StoredFrPoint { freq_hz: 1_000.0, spl_db: 0.0 },
+    ];
+    engine
+        .upsert_custom_target_curve(&CustomTargetCurve {
+            id: "curve-w115b".to_owned(),
+            name: padded_64.clone(),
+            points: pts.clone(),
+            tags: vec![],
+            source_note: String::new(),
+            created_at: 200,
+            updated_at: 200,
+        })
+        .expect("padded curve");
+    assert_eq!(
+        engine.get_custom_target_curve("curve-w115b").expect("get").expect("exists").name,
+        "N".repeat(64)
+    );
+    engine
+        .upsert_room_measurement(&RoomMeasurement {
+            id: "room-w115b".to_owned(),
+            name: padded_64,
+            room_label: String::new(),
+            channel_mode: MeasurementChannelMode::Stereo,
+            sample_rate_hz: 48_000,
+            smoothing_oct: 6,
+            points: pts,
+            ir_summary: json!({}),
+            mic_cal_name: None,
+            created_at: 200,
+            updated_at: 200,
+        })
+        .expect("padded room");
+    assert_eq!(
+        engine.get_room_measurement("room-w115b").expect("get").expect("exists").name,
+        "N".repeat(64)
+    );
+}
+
+#[test]
+fn w115b_svg_namespace_blob_heal_atomic_backup_and_concurrent_gc() {
+    use std::sync::Arc;
+    use std::thread;
+
+    let ws = TempWorkspace::new("w115b-storage-blobs");
+    let engine = Arc::new(StorageEngine::open(ws.paths()).expect("open engine"));
+
+    for evil_svg in [
+        br#"<svg xmlns="http://www.w3.org/2000/svg"><x:script>alert(1)</x:script></svg>"#.as_slice(),
+        br#"<svg xmlns="http://www.w3.org/2000/svg"><a l:href="&#106;avascript:alert(1)">x</a></svg>"#.as_slice(),
+        br#"<svg xmlns="http://www.w3.org/2000/svg"><s:foreignObject><body/></s:foreignObject></svg>"#.as_slice(),
+    ] {
+        let err = engine
+            .put_blob("evil-ns-svg", BlobPurpose::CustomThemeBg, evil_svg, 300)
+            .expect_err("namespaced malicious SVG must be rejected");
+        assert_eq!(err.code(), StorageErrorCode::StorageInvalidMime);
+    }
+
+    let valid_png = minimal_png_bytes(42);
+    let meta = engine
+        .put_blob("heal-png", BlobPurpose::CustomThemeBg, &valid_png, 301)
+        .expect("put valid png");
+    let disk_path = ws.paths().blobs_dir().join(&meta.rel_path);
+    let mut corrupted = valid_png.clone();
+    let last_idx = corrupted.len() - 1;
+    corrupted[last_idx] ^= 0xFF;
+    fs::write(&disk_path, &corrupted).expect("corrupt blob on disk");
+    assert!(engine.read_blob_bytes("heal-png").is_err());
+    engine
+        .put_blob("heal-png", BlobPurpose::CustomThemeBg, &valid_png, 302)
+        .expect("re-put must heal corrupt blob");
+    let (_, healed) = engine.read_blob_bytes("heal-png").expect("healed blob");
+    assert_eq!(healed, valid_png);
+
+    let pre_import_bak = ws.paths().db_backup_path("pre-import.bak");
+    fs::write(&pre_import_bak, b"stale-corrupt-backup").expect("seed corrupt bak");
+    let bundle = engine
+        .export_bundle("0.2.0", "2026-01-01T00:00:00Z", None)
+        .expect("export bundle");
+    engine
+        .import_bundle(&bundle, ImportMode::ReplaceAll)
+        .expect("replace all with atomic backup");
+    let bak_conn = rusqlite::Connection::open(&pre_import_bak).expect("open new backup");
+    let integrity: String = bak_conn
+        .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
+        .expect("backup quick_check");
+    assert_eq!(integrity, "ok");
+
+    let shared_bytes = minimal_png_bytes(43);
+    let mut handles = Vec::new();
+    for worker in 0..4 {
+        let eng = Arc::clone(&engine);
+        let bytes = shared_bytes.clone();
+        handles.push(thread::spawn(move || {
+            let id = format!("concurrent-blob-{worker}");
+            for iter in 0..12_i64 {
+                eng.put_blob(&id, BlobPurpose::CustomThemeBg, &bytes, 400 + iter)
+                    .expect("concurrent put_blob");
+                let (_, read_back) = eng
+                    .read_blob_bytes(&id)
+                    .expect("committed blob must never vanish due to TOCTOU");
+                assert_eq!(read_back, bytes);
+                if worker % 2 == 0 {
+                    let _ = eng.run_maintenance_now("0.2.0", false);
+                } else {
+                    let _ = eng.delete_blob(&id);
+                }
+            }
+        }));
+    }
+    for handle in handles {
+        handle.join().expect("join blob concurrency worker");
+    }
+}

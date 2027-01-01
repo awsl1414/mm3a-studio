@@ -43,6 +43,13 @@ pub fn extract_json_object(raw: &str) -> Result<Value, AiError> {
     let mut start_byte: Option<usize> = None;
 
     for (byte_idx, ch) in trimmed.char_indices() {
+        if depth == 0 {
+            if ch == '{' {
+                start_byte = Some(byte_idx);
+                depth = 1;
+            }
+            continue;
+        }
         if escape_next {
             escape_next = false;
             continue;
@@ -57,13 +64,8 @@ pub fn extract_json_object(raw: &str) -> Result<Value, AiError> {
         }
         match ch {
             '"' => in_string = true,
-            '{' => {
-                if depth == 0 {
-                    start_byte = Some(byte_idx);
-                }
-                depth += 1;
-            }
-            '}' if depth > 0 => {
+            '{' => depth += 1,
+            '}' => {
                 depth -= 1;
                 if depth == 0
                     && let Some(start) = start_byte
