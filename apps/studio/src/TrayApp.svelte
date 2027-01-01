@@ -253,12 +253,18 @@ async function applyQuickPeqProfile(profile: QuickPeqProfile): Promise<void> {
 
     <div class="min-h-0 flex-1 space-y-3 overflow-x-hidden overflow-y-auto py-3 pr-0.5">
       <section>
-        <div class="mb-1.5 flex items-center justify-between text-[10.5px] text-studio-subtle">
-          <span class="font-medium">{m.common.tray.inputSwitchTitle}</span>
+        <div class="mb-1.5 flex items-center justify-between gap-2 text-[10.5px] text-studio-subtle">
+          <span class="shrink-0 font-medium">{m.common.tray.inputSwitchTitle}</span>
           {#if deviceStore.isOnline}
             <span
+              data-testid="tray-input-status-badge"
               aria-busy={deviceStore.inputSwitchBusy}
-              class="inline-flex items-center gap-1 font-mono text-studio-muted"
+              aria-live="polite"
+              class={`inline-flex h-4 min-w-0 items-center gap-1 rounded-full px-1.5 font-medium whitespace-nowrap transition-colors duration-150 ${
+                deviceStore.inputSwitchBusy
+                  ? 'bg-accent-amber/12 text-accent-amber'
+                  : 'font-mono text-studio-muted'
+              }`}
             >
               {#if deviceStore.inputSwitchBusy}
                 <span
@@ -266,10 +272,16 @@ async function applyQuickPeqProfile(profile: QuickPeqProfile): Promise<void> {
                   aria-hidden="true"
                 ></span>
               {/if}
-              <span>
-                {deviceStore.canSwitchInput
-                  ? m.common.inputs[deviceStore.displayedInputSource].label
-                  : m.common.requiresTrack.v2Lite}
+              <span class="truncate">
+                {#if !deviceStore.canSwitchInput}
+                  {m.common.requiresTrack.v2Lite}
+                {:else if deviceStore.inputSwitchBusy}
+                  {m.console.inputMatrix.switchingBadge(
+                    m.common.inputs[deviceStore.displayedInputSource].label,
+                  )}
+                {:else}
+                  {m.common.inputs[deviceStore.displayedInputSource].label}
+                {/if}
               </span>
             </span>
           {/if}

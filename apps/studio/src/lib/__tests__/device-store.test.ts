@@ -1407,7 +1407,7 @@ describe('DeviceStore 初始化竞态、revision 去重、错误处理与 Flash 
     store.destroy();
   });
 
-  it('120 ms 意图合并防抖合并连点为单次 IPC、同源短路零 IPC、且在途期间改选走 single-flight latest-wins', async () => {
+  it('200 ms 首跳意图防抖合并连点为单次 IPC、同源短路零 IPC、且在途改选走 120 ms 尾防抖 latest-wins', async () => {
     vi.useFakeTimers();
     try {
       const base = new MockStudioTransport('V2Full');
@@ -1434,28 +1434,30 @@ describe('DeviceStore 初始化竞态、revision 去重、错误处理与 Flash 
       expect(dispatched).toEqual([]);
       expect(store.inputSwitchBusy).toBe(false);
 
-      // 2. 120 ms 意图合并窗口内连点 Aux -> Optical -> Coax，立即乐观高亮最新目标且合并为单次 Coax IPC
+      // 2. 200 ms 意图合并窗口内连点 Aux -> Optical -> Coax，立即乐观高亮最新目标且合并为单次 Coax IPC
       const p1 = store.setInputSource('Aux');
       expect(store.inputSwitchBusy).toBe(true);
       expect(store.displayedInputSource).toBe('Aux');
       expect(dispatched).toEqual([]);
 
-      await vi.advanceTimersByTimeAsync(50);
+      await vi.advanceTimersByTimeAsync(80);
       const p2 = store.setInputSource('Optical');
       expect(store.displayedInputSource).toBe('Optical');
       expect(dispatched).toEqual([]);
 
-      await vi.advanceTimersByTimeAsync(50);
+      await vi.advanceTimersByTimeAsync(80);
       const p3 = store.setInputSource('Coax');
       expect(store.displayedInputSource).toBe('Coax');
       expect(dispatched).toEqual([]);
 
-      // 满 120 ms 静止窗口后仅发出 1 次 Coax IPC（跳过中间 Aux/Optical）
-      await vi.advanceTimersByTimeAsync(120);
+      // 满 199 ms 仍不派发，满 200 ms 静止窗口后仅发出 1 次 Coax IPC（跳过中间 Aux/Optical）
+      await vi.advanceTimersByTimeAsync(199);
+      expect(dispatched).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
       expect(dispatched).toEqual(['Coax']);
       expect(store.inputSwitchBusy).toBe(true);
 
-      // 3. 在途期间改选 Aux -> Usb：single-flight latest-wins 跳过 Aux 仅排空最终目标 Usb
+      // 3. 在途期间改选 Aux -> Usb：首跳完成后等待 120 ms 尾防抖，期间再次改选 Optical 则跳过 Usb
       const p4 = store.setInputSource('Aux');
       const p5 = store.setInputSource('Usb');
       expect(store.displayedInputSource).toBe('Usb');
@@ -1465,26 +1467,39 @@ describe('DeviceStore 初始化竞态、revision 去重、错误处理与 Flash 
       for (let i = 0; i < 6; i++) {
         await Promise.resolve();
       }
-      expect(dispatched).toEqual(['Coax', 'Usb']);
+      // 刚完成时处于 120 ms 尾防抖窗口，不立即派发中间目标 Usb
+      expect(dispatched).toEqual(['Coax']);
+      expect(store.inputSwitchBusy).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(60);
+      const p6 = store.setInputSource('Optical');
+      expect(store.displayedInputSource).toBe('Optical');
+      expect(dispatched).toEqual(['Coax']);
+
+      // 尾防抖定时器被重置，再过 119 ms 仍未派发，满 120 ms 后跳过 Usb 直接发 Optical
+      await vi.advanceTimersByTimeAsync(119);
+      expect(dispatched).toEqual(['Coax']);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(dispatched).toEqual(['Coax', 'Optical']);
       expect(store.inputSwitchBusy).toBe(true);
 
       resolvers.shift()?.();
-      await Promise.all([p1, p2, p3, p4, p5]);
+      await Promise.all([p1, p2, p3, p4, p5, p6]);
 
-      expect(dispatched).toEqual(['Coax', 'Usb']);
+      expect(dispatched).toEqual(['Coax', 'Optical']);
       expect(store.inputSwitchBusy).toBe(false);
       expect(store.pendingInputSource).toBeNull();
-      expect(store.snapshot.inputSource).toBe('Usb');
-      expect(store.displayedInputSource).toBe('Usb');
+      expect(store.snapshot.inputSource).toBe('Optical');
+      expect(store.displayedInputSource).toBe('Optical');
 
-      // 4. 120 ms 内点击 Aux 后折返回当前源 Usb，直接短路取消定时器且零新增 IPC
-      const p6 = store.setInputSource('Aux');
+      // 4. 200 ms 内点击 Aux 后折返回当前源 Optical，直接短路取消定时器且零新增 IPC
+      const p7 = store.setInputSource('Aux');
       expect(store.displayedInputSource).toBe('Aux');
-      await vi.advanceTimersByTimeAsync(40);
-      await store.setInputSource('Usb');
-      await p6;
-      await vi.advanceTimersByTimeAsync(200);
-      expect(dispatched).toEqual(['Coax', 'Usb']);
+      await vi.advanceTimersByTimeAsync(120);
+      await store.setInputSource('Optical');
+      await p7;
+      await vi.advanceTimersByTimeAsync(250);
+      expect(dispatched).toEqual(['Coax', 'Optical']);
       expect(store.inputSwitchBusy).toBe(false);
       expect(store.pendingInputSource).toBeNull();
       store.destroy();
@@ -1493,12 +1508,12 @@ describe('DeviceStore 初始化竞态、revision 去重、错误处理与 Flash 
     }
   });
 
-  it('切源失败时清空 pendingInputSource，豁免单次 ble_timeout 盲刷新，真实断连触发单次防抖快照刷新', async () => {
+  it('切源失败时清空 pendingInputSource，豁免 ble_timeout/switch_handoff_pending 盲刷新，真实断连触发单次防抖快照刷新', async () => {
     vi.useFakeTimers();
     try {
       const base = new MockStudioTransport('V2Full');
       let refreshCount = 0;
-      let failReason: 'ble_timeout' | 'transport_io' = 'ble_timeout';
+      let failReason: 'ble_timeout' | 'switch_handoff_pending' | 'transport_io' = 'ble_timeout';
       const disconnectedSnap = createDisconnectedSnapshot();
       disconnectedSnap.revision = 99;
 
@@ -1516,21 +1531,24 @@ describe('DeviceStore 初始化竞态、revision 去重、错误处理与 Flash 
             message:
               failReason === 'ble_timeout'
                 ? 'BLE response timed out during switch'
-                : 'BLE link disconnected',
+                : failReason === 'switch_handoff_pending'
+                  ? 'Input switch handoff pending'
+                  : 'BLE link disconnected',
             recoverable: true,
             details: { reason: failReason },
           };
         },
       });
 
-      const store = new DeviceStore({ transport: failingTransport, logs: new LogsStore() });
+      const toast = new ToastStore();
+      const store = new DeviceStore({ transport: failingTransport, logs: new LogsStore(), toast });
       await store.init();
       expect(store.isOnline).toBe(true);
       expect(refreshCount).toBe(1);
 
       // 1. 单次 ble_timeout 且仍在线：豁免 150 ms 盲刷新，不把健康连接闪断
       const pTimeout = store.setInputSource('Aux');
-      await vi.advanceTimersByTimeAsync(120);
+      await vi.advanceTimersByTimeAsync(200);
       await pTimeout;
       expect(store.pendingInputSource).toBeNull();
       expect(store.inputSwitchBusy).toBe(false);
@@ -1540,10 +1558,26 @@ describe('DeviceStore 初始化竞态、revision 去重、错误处理与 Flash 
       expect(refreshCount).toBe(1);
       expect(store.isOnline).toBe(true);
 
-      // 2. 真实 transport_io 断连：触发单次 150 ms 防抖刷新并脱离僵尸态
+      // 2. switch_handoff_pending：抑制红错 Toast、不污染 lastError、且不触发 150 ms 盲刷新
+      store.clearError();
+      toast.clear();
+      failReason = 'switch_handoff_pending';
+      const pHandoff = store.setInputSource('Coax');
+      await vi.advanceTimersByTimeAsync(200);
+      await pHandoff;
+      expect(store.pendingInputSource).toBeNull();
+      expect(store.inputSwitchBusy).toBe(false);
+      expect(store.lastError).toBeNull();
+      expect(toast.items).toHaveLength(0);
+
+      await vi.advanceTimersByTimeAsync(300);
+      expect(refreshCount).toBe(1);
+      expect(store.isOnline).toBe(true);
+
+      // 3. 真实 transport_io 断连：触发单次 150 ms 防抖刷新并脱离僵尸态
       failReason = 'transport_io';
       const pDisconnect = store.setInputSource('Optical');
-      await vi.advanceTimersByTimeAsync(120);
+      await vi.advanceTimersByTimeAsync(200);
       await pDisconnect;
       expect(store.pendingInputSource).toBeNull();
       expect(store.inputSwitchBusy).toBe(false);

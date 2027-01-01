@@ -18,7 +18,8 @@ export const KV_KEY_VOLUME_CONTROL_MODE = 'console.volume_control_mode';
 export const KV_KEY_VOLUME_UNMUTE_ON_UP = 'console.volume_unmute_on_up';
 export const VOLUME_DELTA_NOTICE_TTL_MS = 2_800;
 export const DISCONNECT_REFRESH_DEBOUNCE_MS = 150;
-export const INPUT_SWITCH_INTENT_DEBOUNCE_MS = 120;
+export const INPUT_SWITCH_INTENT_DEBOUNCE_MS = 200;
+export const INPUT_SWITCH_QUEUE_REDEBOUNCE_MS = 120;
 export const PURE_BLE_SWITCH_TAIL_WINDOW_MS = 2_000;
 export const PURE_BLE_RETRY_BACKOFF_MS = 350;
 
@@ -43,7 +44,21 @@ const NON_HARDWARE_LINK_REASONS = new Set<string>([
   'dangerous_action_unconfirmed',
   'multipoint_ldac_mutex',
   'multipoint_ldac_conflict',
+  'switch_handoff_pending',
 ]);
+
+/** 判断命令错误是否来自后端主动切源交接宽限期（可恢复收敛态，非真实断连）。 */
+export function isSwitchHandoffPendingError(err: CommandError | null): boolean {
+  return (
+    (typeof err?.details?.reason === 'string' ? err.details.reason : '') ===
+    'switch_handoff_pending'
+  );
+}
+
+/** 切源单飞循环中允许保留 queued 并继续收敛的可恢复错误原因。 */
+export function isRecoverableInputSwitchReason(reason: string): boolean {
+  return reason === 'ble_timeout' || reason === 'switch_handoff_pending';
+}
 
 export type VolumeControlMode = 'absolute' | 'relative';
 
@@ -96,7 +111,8 @@ export function shouldTriggerDisconnectRefresh(
     reason.startsWith('community_') ||
     reason === 'ble_guard_non_bt_rejected' ||
     reason === 'acm8625s_i2c_nack' ||
-    reason === 'ble_timeout'
+    reason === 'ble_timeout' ||
+    reason === 'switch_handoff_pending'
   ) {
     return false;
   }

@@ -11,6 +11,7 @@ import { LogsStore } from '../stores/logs.svelte';
 import { MascotStore } from '../stores/mascot.svelte';
 import { OtaStore } from '../stores/ota.svelte';
 import { ThemeStore } from '../stores/theme.svelte';
+import { ToastStore } from '../stores/toast.svelte';
 import type { StudioTransport } from '../transport';
 import type {
   CommandError,
@@ -232,12 +233,13 @@ describe('局部刷新隔离、幂等 DOM/存储守卫与全栈状态机并发�
     store.destroy();
   });
 
-  it('DeviceStore.setInputSource 瞬时 ble_timeout 继续排空最新排队输入源，真实断连则干净收尾丢弃队列', async () => {
+  it('DeviceStore.setInputSource 瞬时 ble_timeout/switch_handoff_pending 保留 queued 并按 120 ms 尾防抖排空，真实断连则丢弃队列', async () => {
     vi.useFakeTimers();
     try {
       const base = new MockStudioTransport('V2Full');
       const attempted: string[] = [];
       let rejectFirst!: (err: unknown) => void;
+      let rejectHandoff!: (err: unknown) => void;
       let rejectDisconnect!: (err: unknown) => void;
 
       const flakyTransport = Object.create(base) as StudioTransport;
@@ -250,18 +252,24 @@ describe('局部刷新隔离、幂等 DOM/存储守卫与全栈状态机并发�
         }
         if (attempted.length === 3) {
           return new Promise<StudioSnapshotDto>((_, reject) => {
+            rejectHandoff = reject;
+          });
+        }
+        if (attempted.length === 5) {
+          return new Promise<StudioSnapshotDto>((_, reject) => {
             rejectDisconnect = reject;
           });
         }
         return base.setInputSource(src);
       };
 
-      const store = new DeviceStore({ transport: flakyTransport, logs: new LogsStore() });
+      const toast = new ToastStore();
+      const store = new DeviceStore({ transport: flakyTransport, logs: new LogsStore(), toast });
       await store.init();
 
-      // 1. 首跳 Aux 发出后在途改选 Optical；Aux 命中瞬时 ble_timeout 且仍在线时继续排空 Optical。
+      // 1. 首跳 Aux 发出后在途改选 Optical；Aux 命中瞬时 ble_timeout 且仍在线时等待 120 ms 尾防抖后继续排空 Optical。
       const p1 = store.setInputSource('Aux');
-      await vi.advanceTimersByTimeAsync(120);
+      await vi.advanceTimersByTimeAsync(200);
       const p2 = store.setInputSource('Optical');
       rejectFirst({
         code: 'TRANSPORT_IO',
@@ -269,15 +277,40 @@ describe('局部刷新隔离、幂等 DOM/存储守卫与全栈状态机并发�
         recoverable: true,
         details: { reason: 'ble_timeout' },
       });
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+      expect(attempted).toEqual(['Aux']);
+      await vi.advanceTimersByTimeAsync(120);
       await Promise.all([p1, p2]);
 
       expect(attempted).toEqual(['Aux', 'Optical']);
       expect(store.snapshot.inputSource).toBe('Optical');
 
-      // 2. 在途遇到真实断连（非 ble_timeout 的 TRANSPORT_IO）：立即丢弃后续排队 Coax，严禁盲发。
-      const p3 = store.setInputSource('Aux');
+      // 2. 在途遇到 switch_handoff_pending：抑制红错 Toast，不清空 queued，尾防抖 120 ms 后继续排空 Coax。
+      store.clearError();
+      toast.clear();
+      const pHandoff1 = store.setInputSource('Aux');
+      await vi.advanceTimersByTimeAsync(200);
+      const pHandoff2 = store.setInputSource('Coax');
+      rejectHandoff({
+        code: 'TRANSPORT_IO',
+        message: 'Intentional switch handoff in progress',
+        recoverable: true,
+        details: { reason: 'switch_handoff_pending' },
+      });
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+      expect(store.lastError).toBeNull();
+      expect(toast.items).toHaveLength(0);
+      expect(attempted).toEqual(['Aux', 'Optical', 'Aux']);
       await vi.advanceTimersByTimeAsync(120);
-      const p4 = store.setInputSource('Coax');
+      await Promise.all([pHandoff1, pHandoff2]);
+
+      expect(attempted).toEqual(['Aux', 'Optical', 'Aux', 'Coax']);
+      expect(store.snapshot.inputSource).toBe('Coax');
+
+      // 3. 在途遇到真实断连（非可恢复原因的 TRANSPORT_IO）：立即丢弃后续排队 Usb，严禁盲发。
+      const p3 = store.setInputSource('Aux');
+      await vi.advanceTimersByTimeAsync(200);
+      const p4 = store.setInputSource('Usb');
       rejectDisconnect({
         code: 'TRANSPORT_IO',
         message: 'BLE peripheral disconnected',
@@ -286,7 +319,7 @@ describe('局部刷新隔离、幂等 DOM/存储守卫与全栈状态机并发�
       });
       await Promise.all([p3, p4]);
 
-      expect(attempted).toEqual(['Aux', 'Optical', 'Aux']);
+      expect(attempted).toEqual(['Aux', 'Optical', 'Aux', 'Coax', 'Aux']);
       expect(store.pendingInputSource).toBeNull();
       expect(store.inputSwitchBusy).toBe(false);
       store.destroy();

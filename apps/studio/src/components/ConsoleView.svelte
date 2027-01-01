@@ -263,8 +263,14 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
     {#snippet headerRight()}
       {#if consoleState.isOnline}
         <span
+          data-testid="console-input-status-badge"
           aria-busy={consoleState.inputSwitchBusy}
-          class="inline-flex items-center gap-1.5 rounded-full bg-studio-surface px-2.5 py-1 font-mono text-[11px] font-medium whitespace-nowrap text-studio-muted"
+          aria-live="polite"
+          class={`inline-flex h-6 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium whitespace-nowrap transition-colors duration-150 ${
+            consoleState.inputSwitchBusy
+              ? 'border-accent-amber/35 bg-accent-amber/10 text-accent-amber'
+              : 'border-transparent bg-studio-surface font-mono text-studio-muted'
+          }`}
         >
           {#if consoleState.inputSwitchBusy}
             <span
@@ -272,8 +278,10 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
               aria-hidden="true"
             ></span>
           {/if}
-          <span>
-            {m.console.inputMatrix.currentBadge(consoleState.activeInputShortLabel, activeInputCopy.ledName)}
+          <span class="tabular-nums">
+            {consoleState.inputSwitchBusy
+              ? m.console.inputMatrix.switchingBadge(activeInputCopy.label)
+              : m.console.inputMatrix.currentBadge(consoleState.activeInputShortLabel, activeInputCopy.ledName)}
           </span>
         </span>
       {/if}

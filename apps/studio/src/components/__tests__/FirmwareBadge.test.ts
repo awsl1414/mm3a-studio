@@ -156,6 +156,53 @@ describe('FirmwareBadge 规范连接与固件胶囊（ConnectionPill）', () => 
     expect(pill.querySelector('[data-testid="topbar-firmware-chevron-slot"]')).not.toBeNull();
   });
 
+  it('正确识别 Rust 权威 transportMode 枚举值 ble_gaia 与 usb_hid+ble_gaia（含历史兼容值）', () => {
+    deviceStore.snapshot = {
+      ...createDisconnectedSnapshot(),
+      connected: true,
+      deviceName: 'MOONDROP MM3A',
+      firmwareTrack: 'V2Full',
+      firmwareVersion: '2.0.0-full',
+      transportMode: 'ble_gaia',
+      capabilities: {
+        ...createDisconnectedSnapshot().capabilities,
+        has_stock_pre_gain_flash_wear_bug: false,
+      },
+    };
+    instance = mount(FirmwareBadge, { target: host });
+    const pill = host.querySelector<HTMLButtonElement>('[data-testid="topbar-firmware-pill"]');
+    expect(pill).not.toBeNull();
+    if (!pill) return;
+
+    expect(pill.textContent?.trim()).toBe('v2-full · 蓝牙');
+    expect(pill.title).toContain('MOONDROP MM3A · 固件 2.0.0-full · 蓝牙');
+
+    i18nStore.setLocale('en-US');
+    flushSync();
+    expect(pill.textContent?.trim()).toBe('v2-full · Bluetooth');
+
+    i18nStore.setLocale('zh-CN');
+    deviceStore.snapshot = {
+      ...deviceStore.snapshot,
+      transportMode: 'usb_hid+ble_gaia',
+    };
+    flushSync();
+    expect(pill.textContent?.trim()).toBe('v2-full · USB + 蓝牙');
+    expect(pill.title).toContain('MOONDROP MM3A · 固件 2.0.0-full · USB + 蓝牙');
+
+    i18nStore.setLocale('en-US');
+    flushSync();
+    expect(pill.textContent?.trim()).toBe('v2-full · USB + Bluetooth');
+
+    i18nStore.setLocale('zh-CN');
+    deviceStore.snapshot = {
+      ...deviceStore.snapshot,
+      transportMode: 'usb_and_ble',
+    };
+    flushSync();
+    expect(pill.textContent?.trim()).toBe('v2-full · USB + 蓝牙');
+  });
+
   it('预览态在状态胶囊右侧同行并列胶囊化固件轨道切换器', () => {
     deviceStore.isPreviewMode = true;
     instance = mount(FirmwareBadge, { target: host });

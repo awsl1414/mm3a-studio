@@ -160,9 +160,13 @@ export class AppShellController {
     if (deviceStore.snapshot.connected) {
       const stream = deviceStore.snapshot.stream;
       const khz = (stream.sampleRateHz / 1_000).toFixed(1).replace(/\.0$/, '');
-      const summary =
-        deviceStore.snapshot.transportMode === 'ble_gatt'
-          ? `${m.common.connection.transports.ble} · ${deviceStore.telemetryCodecLabel ?? stream.codecLabel}`
+      const mode = deviceStore.snapshot.transportMode;
+      const isBleOnly = mode === 'ble_gaia' || mode === 'ble_gatt';
+      const isDualTransport = mode === 'usb_hid+ble_gaia' || mode === 'usb_and_ble';
+      const summary = isBleOnly
+        ? `${m.common.connection.transports.ble} · ${deviceStore.telemetryCodecLabel ?? stream.codecLabel}`
+        : isDualTransport
+          ? `${m.common.connection.transports.usbAndBle} · ${stream.bitDepth}-bit/${khz}kHz`
           : `${stream.transport} · ${stream.bitDepth}-bit/${khz}kHz`;
       return {
         label: summary,

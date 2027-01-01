@@ -3,6 +3,7 @@ import type { CommandError, StudioSnapshotDto } from '../../types';
 import type { LogsStore } from '../logs.svelte';
 import {
   DISCONNECT_REFRESH_DEBOUNCE_MS,
+  isSwitchHandoffPendingError,
   PURE_BLE_RETRY_BACKOFF_MS,
   shouldTriggerDisconnectRefresh,
 } from './equality';
@@ -69,6 +70,11 @@ export class DeviceCommandRunner {
       return true;
     } catch (err) {
       const normalized = normalizeCommandError(err);
+      if (isSwitchHandoffPendingError(normalized)) {
+        // 主动切源宽限期内后端正在快速重挂，静默等待收敛，避免误弹红错或盲刷新打断交接。
+        this.host.logs.push('INFO', logSource, `${normalized.code}: ${normalized.message}`);
+        return false;
+      }
       this.host.recordError(normalized);
       this.host.logs.push('WARN', logSource, `${normalized.code}: ${normalized.message}`);
       if (
@@ -106,6 +112,10 @@ export class DeviceCommandRunner {
         return true;
       } catch (err) {
         const normalized = normalizeCommandError(err);
+        if (isSwitchHandoffPendingError(normalized)) {
+          this.host.logs.push('INFO', logSource, `${normalized.code}: ${normalized.message}`);
+          return false;
+        }
         if (normalized.code === 'TRANSPORT_IO') {
           await new Promise<void>((resolve) => {
             setTimeout(resolve, PURE_BLE_RETRY_BACKOFF_MS);

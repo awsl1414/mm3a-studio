@@ -14,6 +14,7 @@ export const consoleMessages = {
   inputMatrix: {
     title: 'Input Source',
     currentBadge: (shortLabel: string, ledName: string) => `${shortLabel} · ${ledName}`,
+    switchingBadge: (label: string) => `Switching · ${label}`,
   },
   gainAndImage: {
     title: 'Master Output',

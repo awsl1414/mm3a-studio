@@ -179,7 +179,7 @@ describe('Studio 前端核心防磨损、错误域隔离、调音与多端回归
       expect(store.isPureBleConnection).toBe(true);
 
       const switchPromise = store.setInputSource('Aux');
-      await vi.advanceTimersByTimeAsync(150);
+      await vi.advanceTimersByTimeAsync(200);
       const volPromise = store.stepMasterVolume(1);
       await Promise.resolve();
 

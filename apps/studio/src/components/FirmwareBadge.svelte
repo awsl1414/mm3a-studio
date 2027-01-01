@@ -37,8 +37,10 @@ let transportLabel = $derived.by(() => {
   switch (deviceStore.snapshot.transportMode) {
     case 'usb_hid':
       return m.common.connection.transports.usb;
+    case 'ble_gaia':
     case 'ble_gatt':
       return m.common.connection.transports.ble;
+    case 'usb_hid+ble_gaia':
     case 'usb_and_ble':
       return m.common.connection.transports.usbAndBle;
     default:

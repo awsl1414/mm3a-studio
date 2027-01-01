@@ -12,6 +12,7 @@ export const consoleMessages = {
   inputMatrix: {
     title: '输入源',
     currentBadge: (shortLabel: string, ledName: string) => `${shortLabel} · ${ledName}`,
+    switchingBadge: (label: string) => `切换中 · ${label}`,
   },
   gainAndImage: {
     title: '主输出',

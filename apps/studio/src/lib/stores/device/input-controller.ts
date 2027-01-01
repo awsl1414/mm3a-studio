@@ -1,7 +1,14 @@
 import { INPUT_SOURCE_MAP, V2_FLAG_USB_KEEPALIVE } from '../../constants';
+import { normalizeCommandError } from '../../transport';
 import type { CommandError, InputSource, StudioSnapshotDto } from '../../types';
 import type { DeviceActionHost } from './actions';
-import { INPUT_SWITCH_INTENT_DEBOUNCE_MS, PURE_BLE_SWITCH_TAIL_WINDOW_MS } from './equality';
+import {
+  INPUT_SWITCH_INTENT_DEBOUNCE_MS,
+  INPUT_SWITCH_QUEUE_REDEBOUNCE_MS,
+  isRecoverableInputSwitchReason,
+  isSwitchHandoffPendingError,
+  PURE_BLE_SWITCH_TAIL_WINDOW_MS,
+} from './equality';
 
 export interface InputSwitchControllerOptions {
   host: DeviceActionHost;
@@ -13,8 +20,8 @@ export interface InputSwitchControllerOptions {
 }
 
 /**
- * 120 ms 意图合并防抖 + 0 延迟乐观高亮 + single-flight latest-wins 输入源切换控制器，
- * 并在纯蓝牙切源期间对外暴露长尾稳定等待钩子。
+ * 200 ms 首跳意图合并防抖 + 0 延迟乐观高亮 + single-flight latest-wins（120 ms 尾防抖排空队列）
+ * 输入源切换控制器，并在纯蓝牙切源期间对外暴露长尾稳定等待钩子。
  */
 export class InputSwitchController {
   private inFlight = false;
@@ -22,6 +29,8 @@ export class InputSwitchController {
   private flushPromise: Promise<void> | null = null;
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private debounceTarget: InputSource | null = null;
+  private queueDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private queueDebounceResolve: ((target: InputSource | null) => void) | null = null;
   private debounceWaiters: Array<() => void> = [];
   private lastPureBleSwitchAt = 0;
 
@@ -38,6 +47,24 @@ export class InputSwitchController {
     for (const resolve of this.debounceWaiters.splice(0)) resolve();
   }
 
+  private resetQueueDebounceTimer(): void {
+    if (this.queueDebounceTimer) clearTimeout(this.queueDebounceTimer);
+    this.queueDebounceTimer = setTimeout(() => {
+      this.queueDebounceTimer = null;
+      const resolve = this.queueDebounceResolve;
+      this.queueDebounceResolve = null;
+      resolve?.(this.queued);
+    }, INPUT_SWITCH_QUEUE_REDEBOUNCE_MS);
+  }
+
+  private waitForQueueRedebounce(): Promise<InputSource | null> {
+    if (this.queued === null) return Promise.resolve(null);
+    return new Promise<InputSource | null>((resolve) => {
+      this.queueDebounceResolve = resolve;
+      this.resetQueueDebounceTimer();
+    });
+  }
+
   clear(): void {
     this.queued = null;
     this.debounceTarget = null;
@@ -45,6 +72,13 @@ export class InputSwitchController {
       clearTimeout(this.debounceTimer);
       this.debounceTimer = null;
     }
+    if (this.queueDebounceTimer) {
+      clearTimeout(this.queueDebounceTimer);
+      this.queueDebounceTimer = null;
+    }
+    const resolveQueue = this.queueDebounceResolve;
+    this.queueDebounceResolve = null;
+    resolveQueue?.(null);
     this.resolveWaiters();
     this.opts.setBusy(false);
     this.opts.setPendingInput(null);
@@ -65,6 +99,9 @@ export class InputSwitchController {
     if (this.inFlight) {
       this.opts.setPendingInput(input);
       this.queued = input;
+      if (this.queueDebounceTimer !== null) {
+        this.resetQueueDebounceTimer();
+      }
       return this.flushPromise ?? Promise.resolve();
     }
     if (input === snap.inputSource) {
@@ -128,9 +165,20 @@ export class InputSwitchController {
             this.opts.getIsPureBle() &&
             snap.capabilities.supports_ble_gaia_f31 &&
             (snap.bootConfig.v2_flags & V2_FLAG_USB_KEEPALIVE) === 0;
+          // command-runner 会抑制 switch_handoff_pending 写入 lastError，这里前置捕获以免漏判可恢复交接态。
+          let handoffPending = false;
           const ok = await this.opts.host.runCommand(
             'CMD_INPUT',
-            (t) => t.setInputSource(current),
+            async (t) => {
+              try {
+                return await t.setInputSource(current);
+              } catch (rawErr) {
+                if (isSwitchHandoffPendingError(normalizeCommandError(rawErr))) {
+                  handoffPending = true;
+                }
+                throw rawErr;
+              }
+            },
             () => {
               this.opts.host.logs.push(
                 this.opts.host.activeTransportLogLevel,
@@ -148,17 +196,23 @@ export class InputSwitchController {
           if (!ok) {
             const err = this.opts.getLastError();
             const reason = typeof err?.details?.reason === 'string' ? err.details.reason : '';
+            const recoverable = handoffPending || isRecoverableInputSwitchReason(reason);
             const fatal =
               !this.opts.getIsOnline() ||
-              err?.code === 'DEVICE_NOT_FOUND' ||
-              err?.code === 'DAEMON_UNAVAILABLE' ||
-              (err?.code === 'TRANSPORT_IO' && reason !== 'ble_timeout');
+              (!handoffPending &&
+                (err?.code === 'DEVICE_NOT_FOUND' ||
+                  err?.code === 'DAEMON_UNAVAILABLE' ||
+                  (err?.code === 'TRANSPORT_IO' && !recoverable)));
             if (fatal || this.queued === null) {
               this.queued = null;
               break;
             }
           }
-          next = this.queued;
+          if (this.queued !== null) {
+            next = await this.waitForQueueRedebounce();
+            continue;
+          }
+          next = null;
         }
       } finally {
         this.inFlight = false;
