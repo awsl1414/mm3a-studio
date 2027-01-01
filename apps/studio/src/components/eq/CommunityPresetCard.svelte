@@ -94,9 +94,17 @@ function triggerFavorite(): void {
 
 function handleTogglePinToConsole(): void {
   if (pinnedToConsole) {
-    quickPeqStore.unpinBySource('community', preset.id);
-  } else {
-    quickPeqStore.pinFromCommunityPreset(preset, deviceStore.snapshot.stream.sampleRateHz);
+    if (quickPeqStore.unpinBySource('community', preset.id)) {
+      deviceStore.notify({ kind: 'quick_peq_unpinned', title: preset.title });
+    }
+    return;
+  }
+  const result = quickPeqStore.pinFromCommunityPreset(
+    preset,
+    deviceStore.snapshot.stream.sampleRateHz,
+  );
+  if (result.ok && !result.alreadyPinned) {
+    deviceStore.notify({ kind: 'quick_peq_pinned', title: result.profile.name });
   }
 }
 </script>
@@ -338,6 +346,10 @@ function handleTogglePinToConsole(): void {
         type="button"
         data-testid="community-preset-pin-btn"
         disabled={!pinnedToConsole && !quickPeqStore.canAddMore}
+        aria-pressed={pinnedToConsole}
+        title={pinnedToConsole
+          ? m.eq.community.pinnedToConsoleTooltip
+          : m.eq.community.pinToConsoleTooltip}
         onclick={handleTogglePinToConsole}
         class={`studio-focus-ring studio-disabled-surface inline-flex items-center justify-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-medium transition-colors ${
           pinnedToConsole
@@ -346,7 +358,7 @@ function handleTogglePinToConsole(): void {
         }`}
       >
         <Pin class="h-3 w-3 shrink-0" />
-        <span class="truncate">
+        <span class="truncate whitespace-nowrap">
           {pinnedToConsole ? m.eq.community.pinnedToConsole : m.eq.community.pinToConsole}
         </span>
       </button>

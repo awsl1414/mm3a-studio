@@ -592,6 +592,8 @@ mod unix_cross_process {
             (vec!["device", "bt-clear-pdl"], "device.bt-clear-pdl"),
             (vec!["peq", "preset", "music"], "peq.preset"),
             (vec!["peq", "pre-gain", "-3.0"], "peq.pre-gain"),
+            (vec!["peq", "get"], "peq.get"),
+            (vec!["peq", "export-apo"], "peq.export-apo"),
         ] {
             let mut full_args = vec!["--backend", "daemon", "--daemon-endpoint", ep];
             full_args.extend(args);
@@ -599,6 +601,13 @@ mod unix_cross_process {
             let out = cli_bin().args(&full_args).output().unwrap();
             let env = parse_envelope(&out, Some(0));
             assert_eq!(env["command"], expected_cmd);
+            if expected_cmd == "peq.get" {
+                assert_eq!(env["data"]["bandCount"], 18);
+                assert_eq!(env["data"]["bands"].as_array().unwrap().len(), 18);
+            } else if expected_cmd == "peq.export-apo" {
+                assert_eq!(env["data"]["bandSource"], "hardware");
+                assert_eq!(env["data"]["bandCount"], 18);
+            }
         }
 
         // 一拖二 Labs + LDAC 互斥：默认自动关 LDAC 成功；--keep-ldac 被拒。

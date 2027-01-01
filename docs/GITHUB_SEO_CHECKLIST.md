@@ -1,15 +1,15 @@
 # GitHub 仓库门面与 SEO 配置清单（待授权执行）
 
-> **重要提醒**：本清单整理了 `awsl1414/mm3a-studio` 仓库的商业级 GitHub 元数据、20 个高曝光 SEO Topics、Social Preview 上传指引与精确 `gh` CLI 命令。**所有向 GitHub 远端写入的命令须经仓库维护者显式授权后执行。**
+> **重要提醒**：本清单整理了 `awsl1414/mm3a-studio` 仓库的 GitHub 门面元数据、20 个高曝光 SEO Topics、Social Preview 上传指引与精确 `gh` CLI 命令。**所有向 GitHub 远端写入的命令须经仓库维护者显式授权后执行。**
 
 ---
 
 ## 1. 仓库元数据推荐值
 
-### Repository Description（建议不超过 220 字符，兼顾中英文全球检索）
+### Repository Description（建议不超过 220 字符，面向真实用户、兼顾中英文全球检索）
 
 ```text
-All-in-one cross-platform studio (macOS/Win/Linux/Android/iOS/CLI), 18-band hardware PEQ + AutoEQ, MOONDROP Hub client & safe BLE OTA custom firmware v2 for MOONDROP MM3A (MD-SP-007) speakers. 水月雨 MM3A 全平台控台与自定义固件 v2。
+Cross-platform console for MOONDROP MM3A speakers — works out of the box, with 18-band hardware EQ, pop-free switching, AutoEQ & safe wireless firmware upgrades. 水月雨 MM3A 全平台控台，免刷机即用，支持 18 段硬件调音与无爆音切源。
 ```
 
 ### Homepage URL
@@ -49,7 +49,7 @@ https://awsl1414.github.io/mm3a-studio/
 
 ```bash
 gh repo edit awsl1414/mm3a-studio \
-  --description "All-in-one cross-platform studio (macOS/Win/Linux/Android/iOS/CLI), 18-band hardware PEQ + AutoEQ, MOONDROP Hub client & safe BLE OTA custom firmware v2 for MOONDROP MM3A (MD-SP-007) speakers. 水月雨 MM3A 全平台控台与自定义固件 v2。" \
+  --description "Cross-platform console for MOONDROP MM3A speakers — works out of the box, with 18-band hardware EQ, pop-free switching, AutoEQ & safe wireless firmware upgrades. 水月雨 MM3A 全平台控台，免刷机即用，支持 18 段硬件调音与无爆音切源。" \
   --homepage "https://awsl1414.github.io/mm3a-studio/" \
   --add-topic moondrop \
   --add-topic mm3a \
@@ -90,5 +90,5 @@ gh repo edit awsl1414/mm3a-studio \
 
 - [ ] **Sponsorships（Sponsor 按钮）**：确认 Settings → General → Features → 勾选 **Sponsorships**（推送 `.github/FUNDING.yml` 后仓库顶部自动亮起 Sponsor 按钮，直达官网赞赏区块 `https://awsl1414.github.io/mm3a-studio/#sponsor`）。
 - [ ] **GitHub Discussions（可选）**：建议在 Settings → General → Features 勾选 **Discussions**，方便社区用户分享 18 段 PEQ 调音方案与桌面搭配。
-- [ ] **GitHub Releases 置顶**：确保最新版 Release 勾选 `Set as the latest release`（或保持清晰 Pre-release 标注），配合 README 顶部 Shields.io Release 徽章自动同步。
-- [ ] **README 双语与暗黑模式预览**：推送 `main` 后分别在 GitHub 浅色模式与深色模式下打开仓库首页与 `README.en.md`，确认 `<picture>` 自动切换、Mermaid 架构图渲染及赞赏码清晰可扫。
+- [ ] **GitHub Releases 置顶**：确保 `v1.0.0` 正式版勾选 `Set as the latest release`，配合 README 顶部 Shields.io Release 徽章自动同步。
+- [ ] **README 双语与暗黑模式预览**：推送 `main` 后分别在 GitHub 浅色模式与深色模式下打开仓库首页与 `README.en.md`，确认 `<picture>` 自动切换、核心对比表左对齐清晰不挤压、底部开发者折叠块与赞赏码正常显示。

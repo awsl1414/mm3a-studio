@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="zh-CN" data-page="compare">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>完整功能与固件升级对照表 — MM3A Studio (水月雨 MOONDROP MM3A)</title>
+    <meta
+      name="description"
+      content="水月雨 MOONDROP MM3A (MD-SP-007) 完整功能对照表：一眼看懂原厂 App、免刷机直接用、轻量防爆音版（v2-lite）、全能旗舰版（v2-full）与进阶调试版（v2-debug）在全 5 端支持、18 段 PEQ、防爆音切源、0.05 dB 声道平衡、社区无损试听、只读 AI 与纯蓝牙无线安全升级上的全部区别。"
+    />
+    <meta
+      name="keywords"
+      content="水月雨 MM3A 功能对比, MOONDROP MM3A 固件对比, v2-lite vs v2-full, 18 段 PEQ, AutoEQ, 防爆音, 桌面监听音箱软件, MM3A Studio"
+    />
+    <meta name="robots" content="index, follow, max-image-preview:large" />
+    <meta name="author" content="awsl1414" />
+    <link rel="canonical" href="https://awsl1414.github.io/mm3a-studio/compare.html" />
+    <link rel="manifest" href="./site.webmanifest" />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <link rel="apple-touch-icon" href="./favicon.svg" />
+
+    <meta name="theme-color" content="#f4f5f8" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0b0e14" media="(prefers-color-scheme: dark)" />
+
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="MM3A Studio" />
+    <meta property="og:title" content="完整功能与固件升级对照表 — MM3A Studio" />
+    <meta
+      property="og:description"
+      content="清晰对照原厂 App、免刷机直接使用、轻量防爆音版、全能旗舰版与进阶调试版在 5 大日常场景下的全部功能差异。"
+    />
+    <meta property="og:url" content="https://awsl1414.github.io/mm3a-studio/compare.html" />
+    <meta property="og:image" content="https://awsl1414.github.io/mm3a-studio/og-cover.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="MM3A Studio 完整功能与固件升级对照表封面"
+    />
+    <meta property="og:locale" content="zh_CN" />
+    <meta property="og:locale:alternate" content="en_US" />
+
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="完整功能与固件升级对照表 — MM3A Studio" />
+    <meta
+      name="twitter:description"
+      content="按场景清晰对照原厂 1.2.5、免刷机 Studio、v2-lite、v2-full 与进阶调试版的全部声学调音、硬件精控与无线安全升级体验。"
+    />
+    <meta name="twitter:image" content="https://awsl1414.github.io/mm3a-studio/og-cover.png" />
+    <meta
+      name="twitter:image:alt"
+      content="MM3A Studio 完整功能与固件升级对照表"
+    />
+
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebPage",
+        "name": "完整功能与固件升级对照表 — MM3A Studio",
+        "url": "https://awsl1414.github.io/mm3a-studio/compare.html",
+        "description": "面向水月雨 MOONDROP MM3A (MD-SP-007) 用户的完整功能对照页，直观对比原厂 App、免刷机 Studio、轻量版 v2-lite、全能版 v2-full 与进阶调试版 v2-debug。",
+        "isPartOf": {
+          "@type": "WebSite",
+          "name": "MM3A Studio",
+          "url": "https://awsl1414.github.io/mm3a-studio/"
+        },
+        "breadcrumb": {
+          "@type": "BreadcrumbList",
+          "itemListElement": [
+            {
+              "@type": "ListItem",
+              "position": 1,
+              "name": "MM3A Studio",
+              "item": "https://awsl1414.github.io/mm3a-studio/"
+            },
+            {
+              "@type": "ListItem",
+              "position": 2,
+              "name": "完整功能对照表",
+              "item": "https://awsl1414.github.io/mm3a-studio/compare.html"
+            }
+          ]
+        }
+      }
+    </script>
+
+    <script>
+      (() => {
+        try {
+          const savedMode = localStorage.getItem('mm3a-site-appearance');
+          const mode =
+            savedMode === 'light' || savedMode === 'dark' || savedMode === 'system'
+              ? savedMode
+              : 'system';
+          const systemDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+          const resolved = mode === 'system' ? (systemDark ? 'dark' : 'light') : mode;
+          const root = document.documentElement;
+          root.dataset.appearance = mode;
+          root.dataset.scheme = resolved;
+
+          const savedLocale = localStorage.getItem('mm3a-site-locale');
+          if (savedLocale === 'en-US' || savedLocale === 'zh-CN') {
+            root.lang = savedLocale;
+          } else if (
+            typeof navigator !== 'undefined' &&
+            navigator.language &&
+            !navigator.language.toLowerCase().startsWith('zh')
+          ) {
+            root.lang = 'en-US';
+          }
+        } catch {
+          // 存储受限时安全回退至媒体查询
+        }
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/compare-main.ts"></script>
+  </body>
+</html>

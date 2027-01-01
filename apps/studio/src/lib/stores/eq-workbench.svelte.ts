@@ -163,17 +163,44 @@ function toWorkspaceBandsPreservingIds(
   }));
 }
 
+function isEffectivelyOffBand(band: WorkspacePeqBand | undefined): boolean {
+  return !band?.enabled || band.filter_type === 'Off';
+}
+
+function trimTrailingExtendedOffBands<T extends PeqBand & { enabled?: boolean }>(
+  bands: readonly T[],
+): T[] {
+  const limited = bands.slice(0, PEQ_LIMITS.WORKBENCH_MAX_BANDS);
+  let end = limited.length;
+  while (end > PEQ_LIMITS.BAND_COUNT) {
+    const tail = limited[end - 1];
+    if (!tail || tail.filter_type === 'Off' || tail.enabled === false) {
+      end -= 1;
+    } else {
+      break;
+    }
+  }
+  return limited.slice(0, end);
+}
+
 function bandsEqual(a: readonly WorkspacePeqBand[], b: readonly WorkspacePeqBand[]): boolean {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) {
+  const maxLen = Math.max(a.length, b.length);
+  for (let i = 0; i < maxLen; i++) {
     const ba = a[i];
     const bb = b[i];
+    const aOff = isEffectivelyOffBand(ba);
+    const bOff = isEffectivelyOffBand(bb);
+    if (aOff && bOff) {
+      continue;
+    }
+    if (aOff !== bOff || !ba || !bb) {
+      return false;
+    }
     if (
       ba.filter_type !== bb.filter_type ||
-      ba.enabled !== bb.enabled ||
       Math.abs(ba.freq_hz - bb.freq_hz) > 0.5 ||
       Math.abs(ba.q - bb.q) > 0.005 ||
-      Math.abs(ba.gain_db - bb.gain_db) > 0.01
+      Math.abs(ba.gain_db - bb.gain_db) > 0.02
     ) {
       return false;
     }
@@ -331,7 +358,7 @@ export class EqWorkbenchStore {
   exceedsHardwareLimit = $derived<boolean>(this.bands.length > this.hardwareBandLimit);
   exceedsCommunityLimit = $derived<boolean>(this.activeBandsCount > PEQ_LIMITS.BAND_COUNT);
   dirty = $derived.by<boolean>(() => {
-    if (Math.abs(this.preGainDb - this.baselinePreGainDb) > 0.01) {
+    if (Math.abs(this.preGainDb - this.baselinePreGainDb) > 0.02) {
       return true;
     }
     return !bandsEqual(this.bands, this.baselineBands);
@@ -1171,21 +1198,15 @@ export class EqWorkbenchStore {
 
   syncFromDevice(bands: readonly PeqBand[], preGainDb: number, force = false): void {
     if (bands.length === 0) return;
+    const normalizedBands = trimTrailingExtendedOffBands(bands);
     const safePreGain = Math.round(clampPreGainDb(preGainDb) * 100) / 100;
-    const incomingBaseline = toWorkspaceBandsPreservingIds(bands, this.baselineBands);
+    const incomingBaseline = toWorkspaceBandsPreservingIds(normalizedBands, this.baselineBands);
     const baselineUnchanged =
       this.hasSyncedOnce &&
       bandsEqual(this.baselineBands, incomingBaseline) &&
-      Math.abs(safePreGain - this.baselinePreGainDb) <= 0.01;
+      Math.abs(safePreGain - this.baselinePreGainDb) <= 0.02;
 
     if (baselineUnchanged && !force) {
-      if (
-        !this.dirty &&
-        bandsEqual(this.bands, incomingBaseline) &&
-        Math.abs(this.preGainDb - safePreGain) <= 0.01
-      ) {
-        return;
-      }
       return;
     }
 
@@ -1196,7 +1217,7 @@ export class EqWorkbenchStore {
 
     if (shouldOverwrite) {
       this.clearAbOverlayOnEdit();
-      const nextBands = toWorkspaceBandsPreservingIds(bands, this.bands);
+      const nextBands = toWorkspaceBandsPreservingIds(normalizedBands, this.bands);
       if (!bandsEqual(this.bands, nextBands) || this.bands.length !== nextBands.length) {
         this.bands = nextBands;
       }
@@ -1307,11 +1328,23 @@ export class EqWorkbenchStore {
   async writeToDevice(persist = true): Promise<boolean> {
     if (!this.applyToDevice) return false;
     const payload = this.buildHardwarePayload();
+    const prevBaselineBands = this.baselineBands;
+    const prevBaselinePreGain = this.baselinePreGainDb;
     const ok = await this.applyToDevice(payload.bands, payload.preGainDb, persist);
     if (ok) {
       this.clearAbOverlayOnEdit();
-      this.baselineBands = cloneWorkspaceBands(this.bands);
-      this.baselinePreGainDb = payload.preGainDb;
+      const syncedDuringWrite =
+        this.baselineBands !== prevBaselineBands ||
+        Math.abs(this.baselinePreGainDb - prevBaselinePreGain) > 0.001;
+      if (syncedDuringWrite) {
+        if (Math.abs(this.preGainDb - this.baselinePreGainDb) > 0.02) {
+          this.preGainDb = this.baselinePreGainDb;
+        }
+      } else {
+        this.baselineBands = cloneWorkspaceBands(this.bands);
+        this.baselinePreGainDb = payload.preGainDb;
+      }
+      this.hasSyncedOnce = true;
       this.prePreviewDraft = null;
       this.previewSourceLabel = null;
       this.previewSourceMeta = null;

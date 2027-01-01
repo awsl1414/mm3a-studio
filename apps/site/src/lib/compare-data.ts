@@ -1,0 +1,800 @@
+import type { BiText } from './site-data';
+
+export type FullTrackId = 'official' | 'studio-stock' | 'v2-lite' | 'v2-full' | 'v2-debug';
+export type FullCellTone = 'none' | 'muted' | 'check' | 'accent' | 'labs';
+
+export interface FullTrackMeta {
+  id: FullTrackId;
+  shortTitle: BiText;
+  title: BiText;
+  subtitle: BiText;
+  badge?: BiText;
+  highlighted?: boolean;
+  flashNote: BiText;
+}
+
+export interface FullCompareCell {
+  tone: FullCellTone;
+  text: BiText;
+}
+
+export interface FullCompareRow {
+  id: string;
+  label: BiText;
+  hint?: BiText;
+  cells: Record<FullTrackId, FullCompareCell>;
+}
+
+export type CompareCategoryId = 'platforms' | 'acoustics' | 'hardware' | 'community' | 'safety';
+
+export interface FullCompareCategory {
+  id: CompareCategoryId;
+  anchor: string;
+  navLabel: BiText;
+  title: BiText;
+  subtitle: BiText;
+  dimensionTag: BiText;
+  rows: readonly FullCompareRow[];
+}
+
+export const FULL_TRACKS: readonly FullTrackMeta[] = [
+  {
+    id: 'official',
+    shortTitle: { zh: '原厂基准', en: 'Official' },
+    title: { zh: '原厂 App + 原厂固件', en: 'Official App + Stock' },
+    subtitle: { zh: '仅手机端基础控制', en: 'Mobile-only baseline' },
+    flashNote: { zh: '原厂 1.2.5 出厂状态', en: 'Stock 1.2.5 out of box' },
+  },
+  {
+    id: 'studio-stock',
+    shortTitle: { zh: '免刷机版', en: 'Zero-Flash' },
+    title: { zh: 'Studio + 原厂（免刷机）', en: 'Studio + Stock FW' },
+    subtitle: { zh: '不改固件，装好即用', en: 'Zero-flash out of box' },
+    flashNote: { zh: '免刷机 · 自动防存储损耗', en: 'No flash · wear guard' },
+  },
+  {
+    id: 'v2-lite',
+    shortTitle: { zh: 'v2-lite', en: 'v2-lite' },
+    title: { zh: 'Studio + v2-lite', en: 'Studio + v2-lite' },
+    subtitle: { zh: '轻量防爆音版', en: 'Lightweight pop-free' },
+    flashNote: { zh: '键盘音量键 · 静音防爆音', en: 'OS volume · pop-free' },
+  },
+  {
+    id: 'v2-full',
+    shortTitle: { zh: 'v2-full', en: 'v2-full' },
+    title: { zh: 'Studio + v2-full', en: 'v2-full' },
+    subtitle: { zh: '全能旗舰版', en: 'Complete edition' },
+    badge: { zh: '推荐', en: 'Recommended' },
+    highlighted: true,
+    flashNote: { zh: '18 段 PEQ · 0.05 dB 平衡', en: '18-band · 0.05 dB balance' },
+  },
+  {
+    id: 'v2-debug',
+    shortTitle: { zh: 'v2-debug', en: 'v2-debug' },
+    title: { zh: 'Studio + v2-debug', en: 'Studio + v2-debug' },
+    subtitle: { zh: '进阶调试版（开发者）', en: 'Advanced debug (devs)' },
+    flashNote: { zh: '含全能版 + 运行日志监测', en: 'Full edition + live logs' },
+  },
+];
+
+export const FULL_COMPARE_CATEGORIES: readonly FullCompareCategory[] = [
+  {
+    id: 'platforms',
+    anchor: 'cat-platforms',
+    navLabel: { zh: '平台与连接', en: 'Platforms' },
+    title: { zh: '支持设备与连接稳定性', en: 'Platforms & Link Stability' },
+    subtitle: {
+      zh: '从只能用手机调音，升级到电脑、手机、命令行全平台原生覆盖，有线和蓝牙无缝衔接不断联。',
+      en: 'Go beyond a single phone app with native desktop, mobile, and CLI control plus seamless USB and Bluetooth switching.',
+    },
+    dimensionTag: { zh: '6 项对比', en: '6 items' },
+    rows: [
+      {
+        id: 'desktop-apps',
+        label: { zh: '电脑桌面控制软件', en: 'Native Desktop Studio' },
+        hint: { zh: 'macOS / Windows / Linux', en: 'macOS / Windows / Linux' },
+        cells: {
+          official: { tone: 'none', text: { zh: '—', en: '—' } },
+          'studio-stock': {
+            tone: 'check',
+            text: { zh: '主控台 + 托盘浮窗 + 桌宠', en: 'Studio + tray + companion' },
+          },
+          'v2-lite': {
+            tone: 'check',
+            text: { zh: '三窗口 + 系统音量键', en: '3 windows + OS keys' },
+          },
+          'v2-full': {
+            tone: 'accent',
+            text: { zh: '全套能力自动识别适配', en: 'Full capability auto-sync' },
+          },
+          'v2-debug': {
+            tone: 'labs',
+            text: { zh: '额外开放调试诊断面板', en: 'Includes debug panel' },
+          },
+        },
+      },
+      {
+        id: 'mobile-apps',
+        label: { zh: '手机和平板端应用', en: 'Mobile Native Apps' },
+        hint: { zh: 'iOS 纯蓝牙 / Android 蓝牙 + USB-C', en: 'iOS Bluetooth / Android BT + USB-C' },
+        cells: {
+          official: { tone: 'muted', text: { zh: '基础手机 App', en: 'Basic phone app' } },
+          'studio-stock': {
+            tone: 'check',
+            text: { zh: 'iOS · Android 双端原生', en: 'Native iOS & Android' },
+          },
+          'v2-lite': { tone: 'check', text: { zh: '全功能原生支持', en: 'Full native support' } },
+          'v2-full': {
+            tone: 'accent',
+            text: { zh: '18 段触屏调音工作台', en: '18-band touch workbench' },
+          },
+          'v2-debug': { tone: 'check', text: { zh: '同全能旗舰版', en: 'Same as v2-full' } },
+        },
+      },
+      {
+        id: 'cli-daemon',
+        label: { zh: '命令行与自动化脚本', en: 'CLI & Script Automation' },
+        hint: {
+          zh: '适配 Raycast / Stream Deck / 快捷键',
+          en: 'Works with Raycast, Stream Deck & hotkeys',
+        },
+        cells: {
+          official: { tone: 'none', text: { zh: '—', en: '—' } },
+          'studio-stock': {
+            tone: 'check',
+            text: { zh: '支持标准 --json 输出', en: 'Structured --json output' },
+          },
+          'v2-lite': {
+            tone: 'check',
+            text: { zh: '脚本直切输入源与音量', en: 'Input & volume scripting' },
+          },
+          'v2-full': {
+            tone: 'accent',
+            text: { zh: '全部音箱参数脚本读写', en: 'Full parameter automation' },
+          },
+          'v2-debug': {
+            tone: 'labs',
+            text: { zh: '额外支持运行日志命令', en: 'Includes log inspection CLI' },
+          },
+        },
+      },
+      {
+        id: 'dual-link',
+        label: { zh: '有线 + 蓝牙智能协同与后台轻量化', en: 'USB + Bluetooth Sync & Efficiency' },
+        hint: {
+          zh: '原生轻巧常驻省电 · 休眠秒级回连',
+          en: 'Whisper-light background · instant wake reconnect',
+        },
+        cells: {
+          official: {
+            tone: 'muted',
+            text: { zh: '单蓝牙连接，偶发断联', en: 'Single BT · drops' },
+          },
+          'studio-stock': {
+            tone: 'check',
+            text: { zh: '有线蓝牙自动切换 · 轻量省电', en: 'Auto dual-link · light' },
+          },
+          'v2-lite': {
+            tone: 'check',
+            text: { zh: '有线蓝牙协同无冲突', en: 'Conflict-free dual link' },
+          },
+          'v2-full': {
+            tone: 'accent',
+            text: { zh: '双通道协同 + 蓝牙后台保活', en: 'Dual link + BT keepalive' },
+          },
+          'v2-debug': { tone: 'check', text: { zh: '同全能旗舰版', en: 'Same as v2-full' } },
+        },
+      },
+      {
+        id: 'input-switching',
+        label: { zh: '5 路输入源切换与开机默认源', en: '5-Input Direct Switch & Boot Default' },
+        hint: { zh: '蓝牙 / USB / AUX / 光纤 / 同轴', en: 'BT / USB / AUX / OPT / COAX' },
+        cells: {
+          official: {
+            tone: 'muted',
+            text: { zh: '只能摸背面旋钮循环切换', en: 'Rear knob cycling only' },
+          },
+          'studio-stock': {
+            tone: 'muted',
+            text: { zh: '实时显示当前输入与采样率', en: 'Live input & sample rate' },
+          },
+          'v2-lite': {
+            tone: 'check',
+            text: { zh: '5 路输入桌面一键直切', en: 'Direct 5-input switch' },
+          },
+          'v2-full': {
+            tone: 'accent',
+            text: { zh: '一键直切 + 设开机默认源', en: 'Direct + power-on default' },
+          },
+          'v2-debug': {
+            tone: 'check',
+            text: { zh: '一键直切 + 设开机默认源', en: 'Direct + power-on default' },
+          },
+        },
+      },
+      {
+        id: 'usb-debounce',
+        label: { zh: '快速切源防断联', en: 'Anti-Drop Fast Switching' },
+        hint: {
+          zh: '连续快速切回 USB 不再掉线',
+          en: 'Stops drops when rapidly switching back to USB',
+        },
+        cells: {
+          official: {
+            tone: 'muted',
+            text: { zh: '快切 USB 时偶发掉线', en: 'Occasional USB drops' },
+          },
+          'studio-stock': {
+            tone: 'muted',
+            text: { zh: '断线后软件自动重连', en: 'Auto-reconnect recovery' },
+          },
+          'v2-lite': {
+            tone: 'check',
+            text: { zh: '固件级快速切源防断联', en: 'Firmware anti-drop guard' },
+          },
+          'v2-full': {
+            tone: 'accent',
+            text: { zh: '防断联 + 休眠唤醒稳连', en: 'Anti-drop + wake recovery' },
+          },
+          'v2-debug': {
+            tone: 'check',
+            text: { zh: '防断联 + 连接状态日志', en: 'Anti-drop + link logs' },
+          },
+        },
+      },
+    ],
+  },
+  {
+    id: 'acoustics',
+    anchor: 'cat-acoustics',
+    navLabel: { zh: '声学与调音', en: 'Acoustics' },
+    title: { zh: '专业 PEQ 调音与防爆音保护', en: 'Pro PEQ & Pop-Free Protection' },
+    subtitle: {
+      zh: '实时频响曲线、一键 AutoEQ、内存即时试听与静音无爆音切换，放心精调每一段声音。',
+      en: 'Live frequency curves, one-click AutoEQ, zero-wear RAM preview, and pop-free switching for stress-free tuning.',
+    },
+    dimensionTag: { zh: '5 项对比', en: '5 items' },
+    rows: [
+      {
+        id: 'peq-bands',
+        label: { zh: '硬件参数均衡（PEQ）段数', en: 'Hardware PEQ Band Count' },
+        cells: {
+          official: { tone: 'muted', text: { zh: '8–9 段基础滑块', en: '8–9 basic sliders' } },
+          'studio-stock': {
+            tone: 'check',
+            text: { zh: '8 段 + 实时频响曲线', en: '8-band + live FR curve' },
+          },
+          'v2-lite': {
+            tone: 'check',
+            text: { zh: '8 段内存即时试听', en: '8-band instant RAM preview' },
+          },
+          'v2-full': {
+            tone: 'accent',
+            text: { zh: '原生对称 18 段专业 PEQ', en: 'Symmetric 18-band PEQ' },
+          },
+          'v2-debug': {
+            tone: 'check',
+            text: { zh: '原生对称 18 段专业 PEQ', en: 'Symmetric 18-band PEQ' },
+          },
+        },
+      },
+      {
+        id: 'ram-audition',
+        label: { zh: '内存即时试听（不损耗存储寿命）', en: 'Zero-Wear Instant RAM Preview' },
+        cells: {
+          official: {
+            tone: 'muted',
+            text: { zh: '每次拖动直接写入存储', en: 'Writes to storage every drag' },
+          },
+          'studio-stock': {
+            tone: 'check',
+            text: { zh: '拦截高频写入 · 合并保存', en: 'Blocks wear · batched save' },
+          },
+          'v2-lite': {
+            tone: 'check',
+            text: { zh: '8 段全程内存试听', en: '8-band RAM-only preview' },
+          },
+          'v2-full': {
+            tone: 'accent',
+            text: { zh: '全程内存试听 · 确认再保存', en: '100% RAM · save on confirm' },
+          },
+          'v2-debug': {
+            tone: 'check',
+            text: { zh: '全程内存试听 · 确认再保存', en: '100% RAM · save on confirm' },
+          },
+        },
+      },
+      {
+        id: 'anti-pop',
+        label: { zh: '切源与调音防爆音保护', en: 'Anti-Pop & Soft-Mute Protection' },
+        cells: {
+          official: {
+            tone: 'muted',
+            text: { zh: '切源 / 调音时偶发爆音', en: 'Occasional loud pops' },
+          },
+          'studio-stock': {
+            tone: 'check',
+            text: { zh: '调音防削波预压保护', en: 'Anti-clipping gain protection' },
+          },
+          'v2-lite': {
+            tone: 'check',
+            text: { zh: '静音无爆音斜坡切换', en: 'Firmware soft-mute ramp' },
+          },
+          'v2-full': {
+            tone: 'accent',
+            text: { zh: '全通路静音无爆音 + 静音锁定', en: 'Full-path zero-pop + guard' },
+          },
+          'v2-debug': {
+            tone: 'check',
+            text: { zh: '全通路静音无爆音 + 静音锁定', en: 'Full-path zero-pop + guard' },
+          },
+        },
+      },
+      {
+        id: 'autoeq-room',
+        label: { zh: '一键 AutoEQ 与房间麦克风校准', en: 'One-Click AutoEQ & Room Calibration' },
+        hint: {
+          zh: '附带音量护栏，扫频不怕伤耳朵或音箱',
+          en: 'Includes level guard for safe room sweeps',
+        },
+        cells: {
+          official: { tone: 'none', text: { zh: '—', en: '—' } },
+          'studio-stock': {
+            tone: 'check',
+            text: { zh: '8 段自动拟合 + 扫频护栏', en: '8-band fit + sweep guard' },
+          },
+          'v2-lite': {
+            tone: 'check',
+            text: { zh: '8 段自动拟合 + 扫频护栏', en: '8-band fit + sweep guard' },
+          },
+          'v2-full': {
+            tone: 'accent',
+            text: { zh: '18 段高精度自动拟合', en: 'Full 18-band AutoEQ fit' },
+          },
+          'v2-debug': {
+            tone: 'check',
+            text: { zh: '18 段高精度自动拟合', en: 'Full 18-band AutoEQ fit' },
+          },
+        },
+      },
+      {
+        id: 'apo-crossover',
+        label: { zh: 'APO / REW 曲线互通 & 高音安全保护', en: 'APO/REW I/O & Tweeter Protection' },
+        hint: {
+          zh: '高音单元分频安全保护与削波预警',
+          en: 'Tweeter crossover protection & clipping alert',
+        },
+        cells: {
+          official: { tone: 'none', text: { zh: '—', en: '—' } },
+          'studio-stock': {
+            tone: 'check',
+            text: { zh: '导入导出 + 削波预警', en: 'APO/REW + clip warning' },
+          },
+          'v2-lite': {
+            tone: 'check',
+            text: { zh: '导入导出 + 削波预警', en: 'APO/REW + clip warning' },
+          },
+          'v2-full': {
+            tone: 'accent',
+            text: { zh: '完整互通 + 高音分频保护', en: 'Full I/O + tweeter guard' },
+          },
+          'v2-debug': {
+            tone: 'check',
+            text: { zh: '完整互通 + 高音分频保护', en: 'Full I/O + tweeter guard' },
+          },
+        },
+      },
+    ],
+  },
+  {
+    id: 'hardware',
+    anchor: 'cat-hardware',
+    navLabel: { zh: '声道与灯光', en: 'Hardware' },
+    title: { zh: '日常精细控制与硬件潜力解锁', en: 'Precision Balance, LED & Hardware Control' },
+    subtitle: {
+      zh: '把原厂藏起来的实用功能全部请上桌面：键盘音量键、0.05 dB 声道平衡、夜间指示灯调光与低延迟模式。',
+      en: 'Brings everyday controls to your fingertips: keyboard volume keys, 0.05 dB L/R balance, night LED dimming, and low-latency Bluetooth.',
+    },
+    dimensionTag: { zh: '6 项对比', en: '6 items' },
+    rows: [
+      {
+        id: 'os-volume',
+        label: {
+          zh: '电脑键盘音量键 & 全输入硬件主音量',
+          en: 'Keyboard Volume Keys & Master Volume',
+        },
+        cells: {
+          official: { tone: 'none', text: { zh: '—', en: '—' } },
+          'studio-stock': {
+            tone: 'muted',
+            text: { zh: '为护存储暂禁连续拖动', en: 'Blocked for storage safety' },
+          },
+          'v2-lite': {
+            tone: 'check',
+            text: { zh: '键盘直控（零存储磨损）', en: 'Zero-wear OS volume keys' },
+          },
+          'v2-full': {
+            tone: 'accent',
+            text: { zh: '键盘音量键 + 5 路统一精控', en: 'OS keys + all-input volume' },
+          },
+          'v2-debug': {
+            tone: 'check',
+            text: { zh: '键盘音量键 + 5 路统一精控', en: 'OS keys + all-input volume' },
+          },
+        },
+      },
+      {
+        id: 'lr-balance',
+        label: { zh: '0.05 dB 超精细左右声道平衡', en: '0.05 dB Precision L/R Balance' },
+        hint: {
+          zh: '精准修正桌面摆放不对称造成的偏音',
+          en: 'Corrects off-center desk placement accurately',
+        },
+        cells: {
+          official: { tone: 'none', text: { zh: '—', en: '—' } },
+          'studio-stock': { tone: 'none', text: { zh: '—', en: '—' } },
+          'v2-lite': { tone: 'none', text: { zh: '—', en: '—' } },
+          'v2-full': {
+            tone: 'accent',
+            text: { zh: '0.05 dB 步进硬件精调', en: '0.05 dB precision balance' },
+          },
+          'v2-debug': {
+            tone: 'check',
+            text: { zh: '0.05 dB 步进硬件精调', en: '0.05 dB precision balance' },
+          },
+        },
+      },
+      {
+        id: 'swap-mono',
+        label: { zh: '左右声道互换 & 单声道相位监听', en: 'L/R Speaker Swap & Mono Check' },
+        hint: {
+          zh: '主箱放左边或右边都能正常摆，不破坏分频',
+          en: 'Place the main speaker on either side safely',
+        },
+        cells: {
+          official: { tone: 'none', text: { zh: '—', en: '—' } },
+          'studio-stock': {
+            tone: 'muted',
+            text: { zh: '仅蓝牙临时互换', en: 'BT temporary swap' },
+          },
+          'v2-lite': { tone: 'check', text: { zh: '有线 + 蓝牙声道互换', en: 'USB + BT swap' } },
+          'v2-full': {
+            tone: 'accent',
+            text: { zh: '持久互换 + 单声道检查', en: 'Persistent swap + mono' },
+          },
+          'v2-debug': {
+            tone: 'check',
+            text: { zh: '持久互换 + 单声道检查', en: 'Persistent swap + mono' },
+          },
+        },
+      },
+      {
+        id: 'led-control',
+        label: { zh: '面板指示灯调光与夜间熄屏', en: 'Front LED Dimming & Night Blackout' },
+        cells: {
+          official: { tone: 'muted', text: { zh: '仅开 / 关两档', en: 'On / off only' } },
+          'studio-stock': { tone: 'muted', text: { zh: '仅开 / 关两档', en: 'On / off only' } },
+          'v2-lite': { tone: 'muted', text: { zh: '仅开 / 关两档', en: 'On / off only' } },
+          'v2-full': {
+            tone: 'accent',
+            text: { zh: '无级调光 · 夜间熄屏 · 律动', en: 'Dimming · night off · VU' },
+          },
+          'v2-debug': {
+            tone: 'check',
+            text: { zh: '无级调光 · 夜间熄屏 · 律动', en: 'Dimming · night off · VU' },
+          },
+        },
+      },
+      {
+        id: 'sleep-latency',
+        label: {
+          zh: '自动休眠、提示音静音与游戏低延迟',
+          en: 'Auto-Sleep, Prompt Mute & Game Mode',
+        },
+        cells: {
+          official: {
+            tone: 'muted',
+            text: { zh: '仅定时关机 · 常规延迟', en: 'Shutdown timer · standard' },
+          },
+          'studio-stock': {
+            tone: 'check',
+            text: { zh: '永久提示音静音 · LDAC', en: 'Prompt mute · LDAC' },
+          },
+          'v2-lite': {
+            tone: 'check',
+            text: { zh: '关闭无信号自动待机', en: 'Disable idle auto-sleep' },
+          },
+          'v2-full': {
+            tone: 'accent',
+            text: { zh: '自定义休眠 · 60/80 ms 游戏模式', en: 'Custom sleep · 60/80 ms' },
+          },
+          'v2-debug': {
+            tone: 'check',
+            text: { zh: '自定义休眠 · 60/80 ms 游戏模式', en: 'Custom sleep · 60/80 ms' },
+          },
+        },
+      },
+      {
+        id: 'amp-diagnostics',
+        label: { zh: '蓝牙重置与进阶运行监测', en: 'Bluetooth Reset & Advanced Monitoring' },
+        hint: {
+          zh: '清空蓝牙配对记录 / 开发者免拆机状态监测',
+          en: 'Clear pairing history / developer live diagnostics',
+        },
+        cells: {
+          official: { tone: 'none', text: { zh: '—', en: '—' } },
+          'studio-stock': { tone: 'none', text: { zh: '—', en: '—' } },
+          'v2-lite': { tone: 'none', text: { zh: '—', en: '—' } },
+          'v2-full': {
+            tone: 'muted',
+            text: { zh: '设备状态 + 一键清配对', en: 'Status + clear BT pairings' },
+          },
+          'v2-debug': {
+            tone: 'labs',
+            text: { zh: '免拆机运行日志与功放监测', en: 'Live logs & amp diagnostics' },
+          },
+        },
+      },
+    ],
+  },
+  {
+    id: 'community',
+    anchor: 'cat-community',
+    navLabel: { zh: '社区与 AI', en: 'Hub & AI' },
+    title: { zh: '水月雨社区、只读 AI 与隐私体验', en: 'MOONDROP Hub, Read-Only AI & Privacy' },
+    subtitle: {
+      zh: '放心试听社区大神的调音不怕覆盖自己的配置，搭配只读 AI 听感顾问与零追踪隐私保护。',
+      en: 'Audition community presets without losing your own tuning, get read-only AI guidance, and keep everything private.',
+    },
+    dimensionTag: { zh: '4 项对比', en: '4 items' },
+    rows: [
+      {
+        id: 'hub-sandbox',
+        label: { zh: '水月雨社区无损沙盒试听', en: 'MOONDROP Hub Lossless Audition' },
+        cells: {
+          official: {
+            tone: 'muted',
+            text: { zh: '试听直接覆盖原配置', en: 'Overwrites active EQ' },
+          },
+          'studio-stock': {
+            tone: 'check',
+            text: { zh: '退出 100% 无损还原', en: '100% lossless restore' },
+          },
+          'v2-lite': {
+            tone: 'check',
+            text: { zh: '退出 100% 无损还原', en: '100% lossless restore' },
+          },
+          'v2-full': {
+            tone: 'accent',
+            text: { zh: '18 段社区曲线无损直通', en: 'Full 18-band Hub audition' },
+          },
+          'v2-debug': {
+            tone: 'check',
+            text: { zh: '18 段社区曲线无损直通', en: 'Full 18-band Hub audition' },
+          },
+        },
+      },
+      {
+        id: 'readonly-ai',
+        label: { zh: '只读 AI 声学顾问', en: 'Read-Only AI Acoustic Advisor' },
+        hint: {
+          zh: '只给客观建议，绝不擅自改写音箱设置',
+          en: 'Strictly read-only; never changes speaker settings automatically',
+        },
+        cells: {
+          official: { tone: 'none', text: { zh: '—', en: '—' } },
+          'studio-stock': {
+            tone: 'check',
+            text: { zh: '支持云端 / 局域网模型', en: 'Cloud & local LAN models' },
+          },
+          'v2-lite': {
+            tone: 'check',
+            text: { zh: '支持云端 / 局域网模型', en: 'Cloud & local LAN models' },
+          },
+          'v2-full': {
+            tone: 'accent',
+            text: { zh: '结合 18 段曲线给出建议', en: '18-band aware advice' },
+          },
+          'v2-debug': {
+            tone: 'check',
+            text: { zh: '结合设备状态给出建议', en: 'Status-aware advice' },
+          },
+        },
+      },
+      {
+        id: 'liquid-glass',
+        label: { zh: 'macOS / iOS 原生液态玻璃外观', en: 'Native Liquid Glass Appearance' },
+        cells: {
+          official: { tone: 'none', text: { zh: '—', en: '—' } },
+          'studio-stock': {
+            tone: 'check',
+            text: { zh: '三档玻璃质感可调', en: '3 material levels' },
+          },
+          'v2-lite': {
+            tone: 'check',
+            text: { zh: '三档可调 · 纯净监听模式', en: '3 levels · Pure Mode' },
+          },
+          'v2-full': {
+            tone: 'accent',
+            text: { zh: '液态玻璃 + 实时音乐电平', en: 'Glass + live level sync' },
+          },
+          'v2-debug': {
+            tone: 'check',
+            text: { zh: '液态玻璃 + 实时音乐电平', en: 'Glass + live level sync' },
+          },
+        },
+      },
+      {
+        id: 'mascot-privacy',
+        label: {
+          zh: '桌面伴听伙伴、全局热键与零遥测隐私',
+          en: 'Companions, Hotkeys & Zero Telemetry',
+        },
+        hint: {
+          zh: '本地离线保存 · 系统安全隔离登录凭证',
+          en: 'Local-first storage · OS-secured credentials',
+        },
+        cells: {
+          official: {
+            tone: 'muted',
+            text: { zh: '无桌面端 · 依赖云账号', en: 'No desktop · cloud tied' },
+          },
+          'studio-stock': {
+            tone: 'check',
+            text: { zh: '伴听伙伴 + 热键 + 零遥测', en: 'Companion + hotkeys + 0 telemetry' },
+          },
+          'v2-lite': {
+            tone: 'check',
+            text: { zh: '伴听伙伴 + 热键 + 零遥测', en: 'Companion + hotkeys + 0 telemetry' },
+          },
+          'v2-full': {
+            tone: 'accent',
+            text: { zh: '音乐律动伙伴 · 零追踪', en: 'Music-reactive · 0 tracking' },
+          },
+          'v2-debug': {
+            tone: 'check',
+            text: { zh: '音乐律动伙伴 · 零追踪', en: 'Music-reactive · 0 tracking' },
+          },
+        },
+      },
+    ],
+  },
+  {
+    id: 'safety',
+    anchor: 'cat-safety',
+    navLabel: { zh: '升级与安全', en: 'Safety & Updates' },
+    title: { zh: '无线升级安全保障与透明分发', en: 'Safe Wireless Updates & Transparency' },
+    subtitle: {
+      zh: '每一版固件出厂前都经过全自动离线防变砖模拟验证，全程纯蓝牙安全升级，随时可一键恢复原厂。',
+      en: 'Every firmware build passes automated offline anti-brick verification, updates wirelessly over Bluetooth, and restores stock anytime.',
+    },
+    dimensionTag: { zh: '5 项对比', en: '5 items' },
+    rows: [
+      {
+        id: 'declarative-patch',
+        label: { zh: '固件来源与透明性', en: 'Firmware Transparency' },
+        cells: {
+          official: { tone: 'muted', text: { zh: '封闭不可查', en: 'Closed binary' } },
+          'studio-stock': {
+            tone: 'check',
+            text: { zh: '完全不改动原厂固件', en: 'Untouched stock FW' },
+          },
+          'v2-lite': {
+            tone: 'check',
+            text: { zh: '本机基于原厂文件开源合成', en: 'Built locally from stock file' },
+          },
+          'v2-full': {
+            tone: 'accent',
+            text: { zh: '自动校验原厂文件 · 本地合成', en: 'Verified local build' },
+          },
+          'v2-debug': {
+            tone: 'labs',
+            text: { zh: '自动校验原厂文件 · 调试构建', en: 'Verified debug build' },
+          },
+        },
+      },
+      {
+        id: 'offline-sim',
+        label: {
+          zh: '出厂前全自动离线防变砖模拟验证',
+          en: 'Automated Offline Anti-Brick Verification',
+        },
+        cells: {
+          official: { tone: 'none', text: { zh: '—', en: '—' } },
+          'studio-stock': {
+            tone: 'muted',
+            text: { zh: '免刷机不涉及', en: 'Not needed (zero-flash)' },
+          },
+          'v2-lite': {
+            tone: 'check',
+            text: { zh: '出厂前全流程模拟通过', en: 'Full offline simulation pass' },
+          },
+          'v2-full': {
+            tone: 'accent',
+            text: { zh: '每版出厂前全自动防变砖验证', en: 'Automated pre-release check' },
+          },
+          'v2-debug': {
+            tone: 'check',
+            text: { zh: '每版出厂前全自动防变砖验证', en: 'Automated pre-release check' },
+          },
+        },
+      },
+      {
+        id: 'ble-ota',
+        label: { zh: '纯蓝牙无线安全升级', en: 'Wireless Bluetooth Firmware Update' },
+        hint: {
+          zh: '升级前自动提醒拔掉 USB-C 线 · 完成后保连防中断',
+          en: 'Prompts to unplug USB-C · safe post-commit hold',
+        },
+        cells: {
+          official: {
+            tone: 'muted',
+            text: { zh: '仅官方单向升级', en: 'One-way official update' },
+          },
+          'studio-stock': {
+            tone: 'check',
+            text: { zh: '内置纯蓝牙升级向导', en: 'Built-in wireless wizard' },
+          },
+          'v2-lite': {
+            tone: 'check',
+            text: { zh: '升级前自动检查插线风险', en: 'Automatic cable-safety check' },
+          },
+          'v2-full': {
+            tone: 'accent',
+            text: { zh: '升级免按键重启 · 自动保连', en: 'Auto-reboot · safe hold' },
+          },
+          'v2-debug': {
+            tone: 'check',
+            text: { zh: '升级免按键重启 · 自动保连', en: 'Auto-reboot · safe hold' },
+          },
+        },
+      },
+      {
+        id: 'rollback',
+        label: { zh: '随时一键无损恢复原厂 1.2.5', en: 'One-Click Lossless Stock Restore' },
+        cells: {
+          official: { tone: 'none', text: { zh: '无法恢复旧版', en: 'No rollback' } },
+          'studio-stock': { tone: 'muted', text: { zh: '当前即原厂状态', en: 'Already on stock' } },
+          'v2-lite': {
+            tone: 'check',
+            text: { zh: '用原厂文件无损恢复', en: 'Lossless stock restore' },
+          },
+          'v2-full': {
+            tone: 'accent',
+            text: { zh: '随时一键无损恢复原厂', en: '1-click stock restore' },
+          },
+          'v2-debug': {
+            tone: 'check',
+            text: { zh: '随时一键无损恢复原厂', en: '1-click stock restore' },
+          },
+        },
+      },
+      {
+        id: 'supply-chain',
+        label: {
+          zh: '应用更新提醒、校验清单与 Homebrew',
+          en: 'In-App Updates, Checksums & Homebrew',
+        },
+        cells: {
+          official: { tone: 'muted', text: { zh: '仅应用商店分发', en: 'App store only' } },
+          'studio-stock': {
+            tone: 'check',
+            text: { zh: '更新提醒 · 校验和 · Brew', en: 'Updater · Checksums · Brew' },
+          },
+          'v2-lite': {
+            tone: 'check',
+            text: { zh: '更新提醒 · 校验和 · Brew', en: 'Updater · Checksums · Brew' },
+          },
+          'v2-full': {
+            tone: 'accent',
+            text: { zh: 'SHA-256 校验 · 自动提醒 · Brew', en: 'SHA-256 · Updater · Brew' },
+          },
+          'v2-debug': {
+            tone: 'check',
+            text: { zh: 'SHA-256 校验 · 自动提醒 · Brew', en: 'SHA-256 · Updater · Brew' },
+          },
+        },
+      },
+    ],
+  },
+];

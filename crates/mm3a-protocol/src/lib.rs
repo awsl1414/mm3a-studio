@@ -1960,4 +1960,65 @@ Filter 8: ON None
             }
         ));
     }
+
+    #[test]
+    fn peq_readback_decoders_tolerate_off_erased_and_zero_blank_slots() {
+        // 1. USB HID 0x09 回读：Off 零频零 Q、0xFF 擦除槽与全零空白扩展槽均安全归一化为 PeqBand::off
+        let mut hid_zero_off = [0_u8; HID_REPORT_LEN];
+        hid_zero_off[..6].copy_from_slice(&[0x4B, HID_OP_READ, 0x09, 11, 0x00, 9]);
+        hid_zero_off[14] = 0x00; // FilterType::Off, freq=0, q=0, gain=0
+        let dec_zero_off = hid::decode_peq_band_response(&hid_zero_off).unwrap();
+        assert_eq!(dec_zero_off, PeqBand::off(9));
+
+        let mut hid_erased = [0_u8; HID_REPORT_LEN];
+        hid_erased[..6].copy_from_slice(&[0x4B, HID_OP_READ, 0x09, 11, 0x00, 17]);
+        hid_erased[8..15].fill(0xFF); // 擦除态全 0xFF
+        let dec_erased = hid::decode_peq_band_response(&hid_erased).unwrap();
+        assert_eq!(dec_erased, PeqBand::off(17));
+
+        let mut hid_zero_peaking = [0_u8; HID_REPORT_LEN];
+        hid_zero_peaking[..6].copy_from_slice(&[0x4B, HID_OP_READ, 0x09, 11, 0x00, 12]);
+        hid_zero_peaking[14] = 0x02; // freq=0, q=0, gain=0 未初始化空白槽
+        let dec_zero_pk = hid::decode_peq_band_response(&hid_zero_peaking).unwrap();
+        assert_eq!(dec_zero_pk, PeqBand::off(12));
+
+        // 2. BLE GAIA F5 0x0A05 page=0/1 回读：混合有效段、Off(0xFF 含 0Hz/0Q)、全零空白槽与全 0xFF 擦除槽
+        let mut p0_notif = vec![0x00, 0x1D, 0x0B, 0x05, 0x00, 0x07];
+        p0_notif.extend_from_slice(&(-78_i16).to_be_bytes()); // -1.3 dB
+        // Band 0: 有效 Peaking 120 Hz, Q=1.5, -2.5 dB
+        p0_notif.extend_from_slice(&120_u16.to_be_bytes());
+        p0_notif.extend_from_slice(&6144_u16.to_be_bytes());
+        p0_notif.push(FilterType::Peaking.to_internal_byte());
+        p0_notif.extend_from_slice(&(-150_i16).to_be_bytes());
+        // Band 1: Off 且 freq=0, q=0
+        p0_notif.extend_from_slice(&[0, 0, 0, 0, 0xFF, 0, 0]);
+        // Band 2: 全零空白槽
+        p0_notif.extend_from_slice(&[0; 7]);
+        // Band 3..7: 全 0xFF 擦除槽
+        for _ in 3..8 {
+            p0_notif.extend_from_slice(&[0xFF; 7]);
+        }
+        let (pg0, bands0) = gaia::decode_f5_peq_all_response(&p0_notif).unwrap();
+        assert!((pg0 - (-1.3)).abs() < 0.02);
+        assert_eq!(bands0[0].filter_type, FilterType::Peaking);
+        assert_eq!(bands0[0].freq_hz, 120);
+        assert_eq!(bands0[1], PeqBand::off(1));
+        assert_eq!(bands0[2], PeqBand::off(2));
+        assert_eq!(bands0[7], PeqBand::off(7));
+
+        let mut p1_notif = vec![0x00, 0x1D, 0x0B, 0x05, 8, 17];
+        p1_notif.extend_from_slice(&(-78_i16).to_be_bytes());
+        for i in 0..10 {
+            if i == 0 {
+                p1_notif.extend_from_slice(&[0; 7]);
+            } else {
+                p1_notif.extend_from_slice(&[0xFF; 7]);
+            }
+        }
+        let (pg1, bands1) = gaia::decode_f5_peq_ext_response(&p1_notif).unwrap();
+        assert!((pg1 - (-1.3)).abs() < 0.02);
+        for (i, band) in bands1.iter().enumerate() {
+            assert_eq!(*band, PeqBand::off(u8::try_from(8 + i).unwrap()));
+        }
+    }
 }

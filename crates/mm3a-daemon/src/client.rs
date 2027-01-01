@@ -281,6 +281,15 @@ impl DaemonRpcBackend {
         Ok((rev, serde_json::from_value(val)?))
     }
 
+    pub async fn read_peq_bands(&self) -> Result<(u64, Vec<PeqBand>), DaemonError> {
+        let (rev, val) = self
+            .call_value(RpcMethod::DeviceReadPeqBands, json!({}), None)
+            .await?;
+        let bands: Vec<PeqBand> =
+            serde_json::from_value(val.get("bands").cloned().unwrap_or(Value::Null))?;
+        Ok((rev, bands))
+    }
+
     pub async fn set_input_source(
         &self,
         source: InputSource,

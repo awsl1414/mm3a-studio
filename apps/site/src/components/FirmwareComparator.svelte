@@ -23,7 +23,6 @@ import { siteState } from '../lib/site-state.svelte';
 import SiteSpringSegment, { type SpringSegmentOption } from './ui/SiteSpringSegment.svelte';
 
 let selectedTrack = $state<FirmwareTrackId>('v2-full');
-let techSpecOpen = $state(false);
 let isZh = $derived(siteState.locale === 'zh-CN');
 
 let trackOptions = $derived<readonly SpringSegmentOption<FirmwareTrackId>[]>(
@@ -237,13 +236,13 @@ $effect(() => {
   <div class="mx-auto max-w-[1200px] px-4 sm:px-6 lg:px-8">
     <div class="max-w-[700px]" {@attach scrollReveal({ delayMs: 0 })}>
       <h2 class="text-2xl font-bold tracking-tight text-[var(--ink)] sm:text-[2.15rem]">
-        {isZh ? '双轨自适应与四档固件能力对照' : 'Four firmware tracks, one adaptive workspace'}
+        {isZh ? '我需要刷固件吗？按需选择最适合你的版本' : 'Do I need to flash firmware? Pick what fits you'}
       </h2>
       <p class="mt-3 text-base text-[var(--ink-secondary)]">
         {#if isZh}
-          软件连接时自动读取音箱真实固件能力。你可以停留在原厂 1.2.5 开箱即用，也可以随时通过本地原厂镜像构建并无线升级至 v2 系列，或一键回滚原厂。
+          完全不强制刷机——连上音箱后软件会自动识别当前版本。不想折腾可以直接留在原厂 1.2.5 开箱即用；想解决爆音或解锁 18 段调音，再按需一键纯蓝牙无线升级，随时都能无损恢复原厂。
         {:else}
-          MM3A Studio probes real hardware capabilities on connect. Stay on stock 1.2.5 with zero flashing, or build and wirelessly install v2 from your local baseline with full rollback support.
+          Flashing is completely optional—MM3A Studio adapts automatically when your speaker connects. Stay on stock 1.2.5 with zero changes, or upgrade wirelessly over Bluetooth whenever you want more control.
         {/if}
       </p>
     </div>
@@ -452,17 +451,17 @@ $effect(() => {
       </div>
     </div>
 
-    <!-- 纯蓝牙安全无线升级三步顺序流程 -->
+    <!-- 纯蓝牙安全无线升级 3 条用户级安全保障 -->
     <div
       class="mt-8 rounded-[var(--r-card)] border border-[var(--border)] bg-[var(--bg-subtle)] p-6 sm:p-7"
       {@attach scrollReveal({ delayMs: 60 })}
     >
       <div class="flex flex-wrap items-center justify-between gap-2">
         <h3 class="text-base font-semibold text-[var(--ink)] sm:text-lg">
-          {isZh ? '纯蓝牙安全无线升级三步守则' : 'Three-Step Safe Bluetooth Wireless OTA Flow'}
+          {isZh ? '无线升级安心吗？3 重用户级安全保障' : 'Safe Wireless Updates — 3 Built-In Safeguards'}
         </h3>
-        <span class="text-xs font-medium text-[var(--ink-muted)]">
-          {isZh ? '7/7 离线仿真门禁通过 · 支持一键回滚' : '7/7 Offline Simulation Verified · Clean Rollback'}
+        <span class="text-xs font-medium text-[var(--safe)]">
+          {isZh ? '纯蓝牙无线升级 · 随时可恢复原厂' : 'Wireless Bluetooth Update · Restorable Anytime'}
         </span>
       </div>
 
@@ -486,56 +485,40 @@ $effect(() => {
         {/each}
       </ol>
 
-      <!-- 底层协议与校验工程参数平滑折叠区 -->
-      <div class="mt-4 rounded-[var(--r-inner)] border border-[var(--border)] bg-[var(--surface)]">
-        <button
-          type="button"
-          onclick={() => (techSpecOpen = !techSpecOpen)}
-          aria-expanded={techSpecOpen}
-          aria-controls="firmware-tech-spec-panel"
-          class="pressable flex w-full items-center justify-between gap-2 px-4 py-3 text-left text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink)]"
+      <!-- 默认收起的折叠区：仅面向开发者按需展开硬件与协议校验细节 -->
+      <details class="tech-details mt-4 rounded-[var(--r-inner)] border border-[var(--border)] bg-[var(--surface)]">
+        <summary
+          class="pressable flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 text-xs font-medium text-[var(--ink-muted)] hover:text-[var(--ink-secondary)]"
         >
           <span>
             {isZh
-              ? '展开底层协议与离线仿真校验参数（工程参考）'
-              : 'Show underlying protocol & simulation verification specs'}
+              ? '开发者技术校验细节'
+              : 'Developer verification & hardware specs'}
           </span>
-          <span
-            class="spec-chevron inline-flex shrink-0"
-            data-open={techSpecOpen ? 'true' : 'false'}
-            aria-hidden="true"
-          >
+          <span class="spec-chevron inline-flex shrink-0" aria-hidden="true">
             <ChevronDown size={15} />
           </span>
-        </button>
+        </summary>
 
-        <div
-          id="firmware-tech-spec-panel"
-          class="accordion-panel"
-          data-open={techSpecOpen ? 'true' : 'false'}
-        >
-          <div class="accordion-inner">
-            <div class="accordion-content border-t border-[var(--border-subtle)] px-4 py-3 text-xs leading-relaxed text-[var(--ink-secondary)]">
-              <p class="m-0 font-metrology text-[11px]">
-                {#if isZh}
-                  通道：BLE GATT FF15（单 Bank XCOD 原地写入，默认新会话 token 0xFFFFFFFF，提交确认帧 90 8B FF 后保连 ≥ 5 s）· 基线校验：857,088 B / FOT\0 / QUEN / ROM Product ID 0xC6A3A868 · 离线回归：Unicorn RV32IMC 7/7 · 芯片：BT8961B + 16 Mbit SPI NOR Flash + 双 ACM8625S · 控制接口：USB HID 0x4B / UAC1 FU2 / BLE GAIA。
-                {:else}
-                  Transport: BLE GATT FF15 (single-bank XCOD in-place write, fresh session token 0xFFFFFFFF, ≥ 5 s hold after 90 8B FF commit ack) · Baseline: 857,088 B / FOT\0 / QUEN / ROM Product ID 0xC6A3A868 · Offline suite: Unicorn RV32IMC 7/7 · Hardware: BT8961B + 16 Mbit SPI NOR Flash + dual ACM8625S · Control: USB HID 0x4B / UAC1 FU2 / BLE GAIA.
-                {/if}
-              </p>
-              <a
-                href={DOCS_SPEC_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                class="mt-2 inline-flex items-center gap-1 font-medium text-[var(--accent)] no-underline hover:underline"
-              >
-                <span>{isZh ? '阅读完整硬件协议规范' : 'Read full Hardware Protocol Spec'}</span>
-                <ExternalLink size={12} aria-hidden="true" />
-              </a>
-            </div>
-          </div>
+        <div class="border-t border-[var(--border-subtle)] px-4 py-3 text-xs leading-relaxed text-[var(--ink-secondary)]">
+          <p class="m-0 font-metrology text-[11px]">
+            {#if isZh}
+              通道：BLE GATT FF15（单 Bank XCOD 原地写入，新会话 token 0xFFFFFFFF，提交确认帧 90 8B FF 后保连 ≥ 5 s）· 基线校验：857,088 B / FOT\0 / QUEN / ROM Product ID 0xC6A3A868 · 离线回归：Unicorn RV32IMC 仿真门禁 · 芯片：BT8961B + 16 Mbit SPI NOR Flash + 双 ACM8625S · 控制接口：USB HID 0x4B / UAC1 FU2 / BLE GAIA。
+            {:else}
+              Transport: BLE GATT FF15 (single-bank XCOD in-place write, fresh session token 0xFFFFFFFF, ≥ 5 s hold after 90 8B FF commit ack) · Baseline: 857,088 B / FOT\0 / QUEN / ROM Product ID 0xC6A3A868 · Offline suite: Unicorn RV32IMC simulation gate · Hardware: BT8961B + 16 Mbit SPI NOR Flash + dual ACM8625S · Control: USB HID 0x4B / UAC1 FU2 / BLE GAIA.
+            {/if}
+          </p>
+          <a
+            href={DOCS_SPEC_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="mt-2 inline-flex items-center gap-1 font-medium text-[var(--accent)] no-underline hover:underline"
+          >
+            <span>{isZh ? '阅读完整硬件协议文档' : 'Read full Hardware Protocol Spec'}</span>
+            <ExternalLink size={12} aria-hidden="true" />
+          </a>
         </div>
-      </div>
+      </details>
     </div>
   </div>
 </section>
@@ -558,11 +541,15 @@ $effect(() => {
     background: linear-gradient(90deg, transparent, var(--accent), transparent);
   }
 
+  .tech-details summary::-webkit-details-marker {
+    display: none;
+  }
+
   .spec-chevron {
     transition: transform 240ms var(--ease-out);
   }
 
-  .spec-chevron[data-open="true"] {
+  .tech-details[open] .spec-chevron {
     transform: rotate(180deg);
   }
 

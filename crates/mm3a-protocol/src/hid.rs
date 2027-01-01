@@ -389,6 +389,9 @@ pub fn encode_peq_band_write(band: &PeqBand) -> Result<[u8; HID_REPORT_LEN], Pro
 }
 
 /// 解码 `PEQ_BAND`（`0x09`）读取响应（`LEN = 11`，支持 `0..=17`）。
+///
+/// 对硬件返回的 `Off`（含固件内部原始字节 `0xFF`）及空白/零初始化扩展段（`freq_hz == 0 && q_raw <= 0`）
+/// 执行安全归一化，避免单段空白参数导致整次 8/18 段回读失败。
 pub fn decode_peq_band_response(buf: &[u8]) -> Result<PeqBand, ProtocolError> {
     let rsp = decode_hid_response_strict(
         buf,
@@ -407,12 +410,37 @@ pub fn decode_peq_band_response(buf: &[u8]) -> Result<PeqBand, ProtocolError> {
     let freq_hz = u16::from_le_bytes([p[4], p[5]]);
     let q_raw = i16::from_le_bytes([p[6], p[7]]);
     let gain_raw = i16::from_le_bytes([p[8], p[9]]);
-    let filter_type = FilterType::try_from(p[10])?;
+    let raw_type = p[10];
+    if freq_hz == 0 && q_raw <= 0 && (raw_type == 0 || raw_type == 0xFF || gain_raw == 0) {
+        return Ok(PeqBand::off(index));
+    }
+    let filter_type = if raw_type == 0xFF {
+        FilterType::Off
+    } else {
+        FilterType::try_from(raw_type)?
+    };
+    let q = q88_to_db(q_raw);
+    let gain_db = q88_to_db(gain_raw);
+    if filter_type == FilterType::Off {
+        if !(PEQ_FREQ_MIN_HZ..=PEQ_FREQ_MAX_HZ).contains(&freq_hz)
+            || !(PEQ_Q_MIN..=PEQ_Q_MAX).contains(&q)
+            || !(PEQ_GAIN_MIN_DB..=PEQ_GAIN_MAX_DB).contains(&gain_db)
+        {
+            return Ok(PeqBand::off(index));
+        }
+        return Ok(PeqBand {
+            index,
+            freq_hz,
+            q,
+            gain_db,
+            filter_type: FilterType::Off,
+        });
+    }
     Ok(PeqBand {
         index,
         freq_hz,
-        q: q88_to_db(q_raw),
-        gain_db: q88_to_db(gain_raw),
+        q,
+        gain_db,
         filter_type,
     })
 }

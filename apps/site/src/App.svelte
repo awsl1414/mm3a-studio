@@ -11,13 +11,13 @@ $effect(() => {
 
   // 让首屏 Header + Hero 先完成主线程绘制，再分批挂载折线以下区块，保证首屏 TBT = 0 ms 与 CLS = 0.0000
   const loadBelowFold = async () => {
-    const [compareMod, bentoMod, platformMod] = await Promise.all([
+    const [compareMod, platformMod, bentoMod] = await Promise.all([
       import('./components/EnhancementComparison.svelte'),
-      import('./components/CapabilitiesBento.svelte'),
       import('./components/PlatformShowcase.svelte'),
+      import('./components/CapabilitiesBento.svelte'),
     ]);
     if (cancelled) return;
-    topSections = [compareMod.default, bentoMod.default, platformMod.default];
+    topSections = [compareMod.default, platformMod.default, bentoMod.default];
 
     await new Promise<void>((resolve) => {
       window.setTimeout(resolve, 0);

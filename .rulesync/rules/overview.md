@@ -28,6 +28,7 @@ globs: ["**/*"]
 6. **最新稳定版、零兼容壳与环境隔离**：优先最新稳定依赖与 API，禁 deprecated/legacy 及内部历史兼容壳/死代码（仅保留真实硬件与外部 API 契约）；Python/Unicorn 用 `uv`（`.venv/`）。
 7. **只改治理源头与资产红线**：禁手改 `AGENTS.md`/`.agents/`/`.claude/`/`.codex/`/`.cursor/`（根 `AGENTS.md` 由 `agy` 与现代 Claude Code 直接共享），改 `.rulesync/` 后运行 `make sync`；未经授权禁 `git switch`/`checkout <branch>`/`push`；禁提交 `*.fot`/`*.bin`/`*.elf`/密钥/`.env`/`.venv/`。
 8. **正交注册表与双生命周期设计**：多维可变能力（主题、材质、动效物理、常驻氛围、一次性彩蛋、AI Provider）须正交拆分为独立可插拔注册表，新增扩展仅增 1 文件 + 1 行注册且关闭材质 `off` 不阉割动效；常驻低打扰背景与一次性高光剧场严格分离，后者有限时长收尾归零 GPU 且绝不篡改既有偏好。
+9. **面向用户文案与内部工程严格分离**：所有用户可见表面（UI、官网 `apps/site`、`README*.md`、`CHANGELOG.md`/Release Notes）必须站在真实用户与产品功能视角写作，严禁外泄内部任务/波次号（`Wxx`/`REQ-*`）、底层协议/寄存器/补丁黑话与内部 QA 压测 KPI 表；首屏与 README 表格须精简左对齐防文字墙、按「价值 → 简明对比 → 下载上手 → 实拍 → 安心承诺 → 开发者专区折叠沉底」排序（细则见 `ui-copy-standards`）。
 
 ## 3. 核心命令与三层规则导航
 

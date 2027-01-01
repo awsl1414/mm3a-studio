@@ -141,5 +141,11 @@ export default defineConfig(({ command }) => ({
     target: 'es2022',
     minify: true,
     sourcemap: false,
+    rollupOptions: {
+      input: {
+        main: resolve(import.meta.dirname, 'index.html'),
+        compare: resolve(import.meta.dirname, 'compare.html'),
+      },
+    },
   },
 }));

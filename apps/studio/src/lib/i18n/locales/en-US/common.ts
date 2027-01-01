@@ -357,6 +357,9 @@ export const common = {
     ledBlackout: 'OFF',
     btGame60ms: 'Low-Latency',
     eqPresetTitle: 'Quick EQ',
+    quickPeqEmptyAction: 'Pin quick tunings in Console',
+    quickPeqOfflineHint: 'Offline or read-only; click to open in workbench',
+    quickPeqOpenWorkbenchTooltip: (name: string) => `Open in workbench: ${name}`,
     openMainConsole: 'Open Console',
   },
   notices: {
@@ -376,6 +379,8 @@ export const common = {
     offTimerEnabled: (minutes: number) => `Power-off timer set for ${minutes} min`,
     offTimerDisabled: 'Power-off timer canceled',
     eqPresetApplied: 'Quick EQ applied',
+    quickPeqPinned: (title: string) => `Pinned "${title}" to Console and Tray`,
+    quickPeqUnpinned: (title: string) => `Unpinned "${title}"`,
     communityPresetApplied: (title: string) => `Applied preset: ${title}`,
     communityPresetFailed: 'Write failed; load into workbench preview and retry',
     communitySignedIn: (region: string) => `Signed in to Hub (${region})`,

@@ -552,6 +552,8 @@ enum DeviceCommands {
 
 #[derive(Debug, Subcommand)]
 enum PeqCommands {
+    /// 从硬件回读当前全部 PEQ 频段参数（8 或 18 段）与 `PRE_GAIN`
+    Get,
     /// 切换 DSP 均衡器预设槽位
     Preset {
         #[arg(value_enum)]
@@ -830,6 +832,7 @@ fn command_name(cmd: &Commands) -> &'static str {
         },
         Commands::Device { action } => device_command_name(action),
         Commands::Peq { action } => match action {
+            PeqCommands::Get => "peq.get",
             PeqCommands::Preset { .. } => "peq.preset",
             PeqCommands::PreGain { .. } => "peq.pre-gain",
             PeqCommands::Apply { .. } => "peq.apply",
@@ -1748,6 +1751,33 @@ fn run_peq_command(
     action: &PeqCommands,
 ) -> Result<(Value, String), CliError> {
     match action {
+        PeqCommands::Get => {
+            let mut dev = create_backend(backend, daemon_endpoint, mock_track)?;
+            let probe = dev.probe()?;
+            let snap = dev.snapshot()?;
+            let bands = dev.read_peq_bands()?;
+            let active_count = bands
+                .iter()
+                .filter(|b| b.filter_type != FilterType::Off)
+                .count();
+            let data = json!({
+                "backend": probe.backend,
+                "track": probe.track,
+                "eqPreset": snap.eq_preset,
+                "preGainDb": snap.pre_gain_db,
+                "bandCount": bands.len(),
+                "activeBandCount": active_count,
+                "bands": bands,
+            });
+            let text = format!(
+                "已回读硬件 PEQ（{}/{} 段有效，PRE_GAIN={:.2} dB，预设={:?}）",
+                active_count,
+                bands.len(),
+                snap.pre_gain_db,
+                snap.eq_preset
+            );
+            Ok((data, text))
+        }
         PeqCommands::Preset { preset } => {
             let mut dev = create_backend(backend, daemon_endpoint, mock_track)?;
             let res = dev.set_eq_preset((*preset).into())?;
@@ -1931,19 +1961,11 @@ fn run_peq_command(
         }
         PeqCommands::ExportApo { output } => {
             let mut dev = create_backend(backend, daemon_endpoint, mock_track)?;
-            let probe = dev.probe()?;
-            let band_count = usize::from(probe.capabilities.max_peq_bands);
+            let _probe = dev.probe()?;
             let snap = dev.snapshot()?;
+            let bands = dev.read_peq_bands()?;
+            let band_count = bands.len();
             let safe_preamp = snap.pre_gain_db.min(0.0);
-            let bands: Vec<PeqBand> = (0..band_count)
-                .map(|idx| PeqBand {
-                    index: u8::try_from(idx).unwrap_or(0),
-                    freq_hz: 1_000,
-                    q: 1.0,
-                    gain_db: 0.0,
-                    filter_type: FilterType::Off,
-                })
-                .collect();
             let doc = ApoPeqDocument {
                 preamp_db: Some(safe_preamp),
                 bands,
@@ -1968,7 +1990,7 @@ fn run_peq_command(
                 "preampDb": safe_preamp,
                 "preset": snap.eq_preset,
                 "bandCount": band_count,
-                "bandSource": "flat_placeholder",
+                "bandSource": "hardware",
                 "outputPath": output.as_ref().map(|p| p.display().to_string()),
                 "text": text_content,
             });

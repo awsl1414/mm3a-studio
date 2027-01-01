@@ -766,3 +766,85 @@ async fn peq_preset_returns_refreshed_snapshot_and_device_list_auto_probes_after
     let _ = shutdown_tx.send(true);
     handle.await.unwrap().unwrap();
 }
+
+#[tokio::test]
+async fn daemon_read_peq_bands_rpc_roundtrips_8_and_18_band_hardware() {
+    use mm3a_protocol::{FilterType, PeqBand};
+
+    let sock = unique_socket_path("read-peq-bands");
+    let transport = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full));
+    let ctrl = Arc::new(Mm3aController::with_timing(
+        Some(transport.clone()),
+        Some(transport),
+        ControllerTiming::fast_for_tests(),
+    ));
+    let cfg = DaemonConfig {
+        endpoint: sock.clone(),
+        max_clients: 4,
+    };
+    let runtime = Arc::new(DaemonRuntime::with_controller(cfg, ctrl));
+    let server = DaemonServer::new(Arc::clone(&runtime));
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let handle = tokio::spawn(async move { server.serve_until(shutdown_rx).await });
+
+    for _ in 0..40 {
+        if DaemonClient::connect(&sock, "wait-peq").await.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let backend = DaemonRpcBackend::new(&sock, "test-read-peq");
+    let (_, track, caps) = backend.probe().await.unwrap();
+    assert_eq!(track, FirmwareTrack::V2Full);
+    assert_eq!(caps.max_peq_bands, 18);
+
+    // 写入 8 段调音（硬件自动补齐 8..=17 为 Off）并通过 device.read_peq_bands 完整回读
+    let written_bands: Vec<PeqBand> = [
+        (0, 62, 1.2, -1.5),
+        (1, 125, 1.4, -2.0),
+        (2, 250, 1.0, -1.0),
+        (3, 500, 1.0, 0.0),
+        (4, 1_000, 1.0, 0.5),
+        (5, 2_500, 1.2, 1.3),
+        (6, 6_000, 1.0, 0.8),
+        (7, 12_000, 0.9, 0.4),
+    ]
+    .into_iter()
+    .map(|(index, freq_hz, q, gain_db)| PeqBand {
+        index,
+        freq_hz,
+        q,
+        gain_db,
+        filter_type: FilterType::Peaking,
+    })
+    .collect();
+
+    let _ = backend
+        .call_value(
+            RpcMethod::PeqApplyBands,
+            json!({
+                "bands": written_bands,
+                "sampleRateHz": 48_000.0,
+                "preGainDb": -1.3,
+                "persist": true,
+            }),
+            None,
+        )
+        .await
+        .unwrap();
+
+    let (_, readback) = backend.read_peq_bands().await.unwrap();
+    assert_eq!(readback.len(), 18);
+    assert_eq!(readback[1].freq_hz, 125);
+    assert!((readback[1].gain_db - (-2.0)).abs() < 0.05);
+    assert!((readback[5].gain_db - 1.3).abs() < 0.05);
+    assert!(
+        readback[8..]
+            .iter()
+            .all(|b| b.filter_type == FilterType::Off)
+    );
+
+    let _ = shutdown_tx.send(true);
+    handle.await.unwrap().unwrap();
+}

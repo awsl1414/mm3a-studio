@@ -1,11 +1,13 @@
 import { clampPreGainDb, MM3A_BAND_COUNT_PRESETS, PEQ_LIMITS } from '../constants';
 import { enUS } from '../i18n/locales/en-US';
 import { zhCN } from '../i18n/locales/zh-CN';
-import { recommendedPreGainDb } from '../peq-math';
 import type { WorkbenchBandPatch } from '../stores/eq-workbench.svelte';
-import { isQuickPeqMatchingHardware, type QuickPeqProfile } from '../stores/quick-peq.svelte';
+import {
+  applyQuickPeqProfileToDevice,
+  isQuickPeqProfileActive,
+  type QuickPeqApplyDeps,
+} from '../stores/quick-peq.svelte';
 import type {
-  ActionNotice,
   CommunityPresetRemoteDto,
   EqPreset,
   PeqBand,
@@ -478,59 +480,11 @@ export async function selectHardwareEqPresetAndSync(
   if (!deps.canSwitchEqPreset) return false;
   await deps.setEqPreset(presetId);
   const snap = deps.getDevicePeqSnapshot();
-  deps.syncWorkbenchFromDevice(snap.bands, snap.preGainDb, true);
+  deps.syncWorkbenchFromDevice(snap.bands, snap.preGainDb, presetId === 'CustomPeq');
   return true;
 }
 
-export interface QuickPeqApplyDeps {
-  canWritePeqHardware: boolean;
-  sampleRateHz: number;
-  persistMode: 'temporary' | 'persistent';
-  applyPeqBands: (bands: PeqBand[], preGainDb: number, persist: boolean) => Promise<boolean>;
-  setActiveQuickPeqId: (id: string) => void;
-  notify: (notice: ActionNotice) => void;
-  openInWorkbench: (profile: QuickPeqProfile) => void;
-}
-
-/** 控制台快捷 PEQ 应用编排：硬件可写时自动叠加防削波余量并下发，否则转入调音台预览。 */
-export async function applyQuickPeqProfileToDevice(
-  profile: QuickPeqProfile,
-  deps: QuickPeqApplyDeps,
-): Promise<boolean> {
-  if (!deps.canWritePeqHardware) {
-    deps.openInWorkbench(profile);
-    return false;
-  }
-  const safePreGain = clampPreGainDb(
-    Math.min(profile.preGainDb, recommendedPreGainDb(profile.bands, deps.sampleRateHz)),
-  );
-  const persist = deps.persistMode === 'persistent';
-  const ok = await deps.applyPeqBands(profile.bands, safePreGain, persist);
-  if (ok) {
-    deps.setActiveQuickPeqId(profile.id);
-    deps.notify({ kind: 'eq_preset_applied', preset: 'CustomPeq' });
-  }
-  return ok;
-}
-
-export function isQuickPeqProfileActive(
-  profile: QuickPeqProfile,
-  state: {
-    isOnline: boolean;
-    eqPreset: EqPreset;
-    activeProfileId: string | null;
-    hardwareBands: readonly PeqBand[];
-    hardwarePreGainDb: number;
-  },
-): boolean {
-  if (!state.isOnline || state.eqPreset !== 'CustomPeq') {
-    return false;
-  }
-  if (state.activeProfileId === profile.id) {
-    return true;
-  }
-  return isQuickPeqMatchingHardware(profile, state.hardwareBands, state.hardwarePreGainDb);
-}
+export { applyQuickPeqProfileToDevice, isQuickPeqProfileActive, type QuickPeqApplyDeps };
 
 export function buildBandCountPresetOptions(
   currentBandCount: number,

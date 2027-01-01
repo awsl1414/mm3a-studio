@@ -26,13 +26,13 @@ function toggleFaq(id: string) {
   <div class="mx-auto max-w-[920px] px-4 sm:px-6 lg:px-8">
     <div {@attach scrollReveal({ delayMs: 0 })}>
       <h2 class="text-2xl font-bold tracking-tight text-[var(--ink)] sm:text-[2.15rem]">
-        {isZh ? '常见问题与安全边界' : 'Frequently Asked Questions'}
+        {isZh ? '常见问题' : 'Frequently Asked Questions'}
       </h2>
       <p class="mt-3 text-base text-[var(--ink-secondary)]">
         {#if isZh}
-          关于原厂存储保护、纯蓝牙无线升级、隐私与硬件支持范围的直接说明。
+          关于免刷机体验、存储寿命保护、纯蓝牙无线升级与隐私边界的直接回答。
         {:else}
-          Direct answers on onboard memory protection, Bluetooth wireless OTA, privacy, and hardware scope.
+          Straightforward answers on zero-flash use, storage protection, safe wireless updates, and privacy.
         {/if}
       </p>
     </div>
@@ -98,77 +98,107 @@ function toggleFaq(id: string) {
 
         <p class="mt-3 text-xs leading-relaxed text-[var(--ink-secondary)]">
           {#if isZh}
-            独立开源社区项目，非水月雨官方出品，与 MOONDROP 无隶属关系。仓库绝不分发任何官方专有固件二进制（*.fot / *.bin / *.elf），所有自定义固件均需用户本地提供经严格校验的官方基线镜像合成。
+            独立开源社区项目，非水月雨官方出品，与 MOONDROP 无任何官方或商业隶属关系。项目绝不分发官方专有固件文件，如需升级自定义固件，均由您本地提供的官方 1.2.5 原厂文件校验后离线合成。
           {:else}
-            Independent open-source community project, not an official MOONDROP product and not affiliated with MOONDROP. Proprietary firmware binaries (*.fot / *.bin / *.elf) are never redistributed; custom builds require a user-supplied, verified local baseline image.
+            Independent open-source community project, not an official MOONDROP product and not affiliated with MOONDROP. Proprietary firmware binaries are never redistributed; optional custom builds are generated locally from your verified official 1.2.5 baseline.
           {/if}
         </p>
       </div>
 
-      <div class="flex flex-wrap gap-x-6 gap-y-2.5 text-xs font-medium">
-        <a
-          href="#compare"
-          class="footer-link inline-flex items-center gap-1 text-[var(--ink-secondary)] no-underline hover:text-[var(--ink)]"
-        >
-          <span>{isZh ? '功能对比' : 'Compare'}</span>
-        </a>
-        <a
-          href="#faq"
-          class="footer-link inline-flex items-center gap-1 text-[var(--ink-secondary)] no-underline hover:text-[var(--ink)]"
-        >
-          <span>{isZh ? '常见问题' : 'FAQ'}</span>
-        </a>
-        <a
-          href="#sponsor"
-          class="footer-link inline-flex items-center gap-1 text-[var(--ink-secondary)] no-underline hover:text-[var(--ink)]"
-        >
-          <span>{isZh ? '赞赏支持' : 'Sponsor'}</span>
-        </a>
-        <a
-          href={REPO_URL}
-          target="_blank"
-          rel="noopener noreferrer"
-          class="footer-link inline-flex items-center gap-1 text-[var(--ink-secondary)] no-underline hover:text-[var(--ink)]"
-        >
-          <span>GitHub</span>
-          <ArrowUpRight size={13} aria-hidden="true" class="footer-link-arrow" />
-        </a>
-        <a
-          href={RELEASES_URL}
-          target="_blank"
-          rel="noopener noreferrer"
-          class="footer-link inline-flex items-center gap-1 text-[var(--ink-secondary)] no-underline hover:text-[var(--ink)]"
-        >
-          <span>{isZh ? '最新发行版' : 'Latest Release'}</span>
-          <ArrowUpRight size={13} aria-hidden="true" class="footer-link-arrow" />
-        </a>
-        <a
-          href={RELEASES_ALL_URL}
-          target="_blank"
-          rel="noopener noreferrer"
-          class="footer-link inline-flex items-center gap-1 text-[var(--ink-secondary)] no-underline hover:text-[var(--ink)]"
-        >
-          <span>{isZh ? '升级与更新日志' : 'Upgrades & Changelog'}</span>
-          <ArrowUpRight size={13} aria-hidden="true" class="footer-link-arrow" />
-        </a>
-        <a
-          href={DOCS_FEATURE_URL}
-          target="_blank"
-          rel="noopener noreferrer"
-          class="footer-link inline-flex items-center gap-1 text-[var(--ink-secondary)] no-underline hover:text-[var(--ink)]"
-        >
-          <span>{isZh ? '产品功能树' : 'Feature Tree'}</span>
-          <ArrowUpRight size={13} aria-hidden="true" class="footer-link-arrow" />
-        </a>
-        <a
-          href={DOCS_SPEC_URL}
-          target="_blank"
-          rel="noopener noreferrer"
-          class="footer-link inline-flex items-center gap-1 text-[var(--ink-secondary)] no-underline hover:text-[var(--ink)]"
-        >
-          <span>{isZh ? '硬件协议规范' : 'Hardware Protocol Spec'}</span>
-          <ArrowUpRight size={13} aria-hidden="true" class="footer-link-arrow" />
-        </a>
+      <div class="flex flex-col gap-3 md:items-end">
+        <div class="flex flex-wrap gap-x-6 gap-y-2 text-xs font-medium">
+          <a
+            href="#compare"
+            class="footer-link inline-flex items-center gap-1 text-[var(--ink-secondary)] no-underline hover:text-[var(--ink)]"
+          >
+            <span>{isZh ? '升级对比' : 'Compare'}</span>
+          </a>
+          <a
+            href="#platforms"
+            class="footer-link inline-flex items-center gap-1 text-[var(--ink-secondary)] no-underline hover:text-[var(--ink)]"
+          >
+            <span>{isZh ? '多端界面' : 'Platforms'}</span>
+          </a>
+          <a
+            href="#capabilities"
+            class="footer-link inline-flex items-center gap-1 text-[var(--ink-secondary)] no-underline hover:text-[var(--ink)]"
+          >
+            <span>{isZh ? '核心体验' : 'Features'}</span>
+          </a>
+          <a
+            href="#firmware"
+            class="footer-link inline-flex items-center gap-1 text-[var(--ink-secondary)] no-underline hover:text-[var(--ink)]"
+          >
+            <span>{isZh ? '固件选择' : 'Firmware'}</span>
+          </a>
+          <a
+            href="#download"
+            class="footer-link inline-flex items-center gap-1 text-[var(--ink-secondary)] no-underline hover:text-[var(--ink)]"
+          >
+            <span>{isZh ? '免费下载' : 'Download'}</span>
+          </a>
+          <a
+            href="#faq"
+            class="footer-link inline-flex items-center gap-1 text-[var(--ink-secondary)] no-underline hover:text-[var(--ink)]"
+          >
+            <span>{isZh ? '常见问答' : 'FAQ'}</span>
+          </a>
+          <a
+            href="#sponsor"
+            class="footer-link inline-flex items-center gap-1 text-[var(--ink-secondary)] no-underline hover:text-[var(--ink)]"
+          >
+            <span>{isZh ? '赞赏支持' : 'Sponsor'}</span>
+          </a>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-[var(--ink-muted)]">
+          <span class="font-medium">{isZh ? '开发者文档与源码：' : 'Developers & Source:'}</span>
+          <a
+            href={REPO_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="footer-link inline-flex items-center gap-1 text-[var(--ink-secondary)] no-underline hover:text-[var(--ink)]"
+          >
+            <span>GitHub</span>
+            <ArrowUpRight size={13} aria-hidden="true" class="footer-link-arrow" />
+          </a>
+          <a
+            href={RELEASES_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="footer-link inline-flex items-center gap-1 text-[var(--ink-secondary)] no-underline hover:text-[var(--ink)]"
+          >
+            <span>{isZh ? '发行版' : 'Releases'}</span>
+            <ArrowUpRight size={13} aria-hidden="true" class="footer-link-arrow" />
+          </a>
+          <a
+            href={RELEASES_ALL_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="footer-link inline-flex items-center gap-1 text-[var(--ink-secondary)] no-underline hover:text-[var(--ink)]"
+          >
+            <span>{isZh ? '更新日志' : 'Changelog'}</span>
+            <ArrowUpRight size={13} aria-hidden="true" class="footer-link-arrow" />
+          </a>
+          <a
+            href={DOCS_FEATURE_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="footer-link inline-flex items-center gap-1 text-[var(--ink-secondary)] no-underline hover:text-[var(--ink)]"
+          >
+            <span>{isZh ? '功能清单' : 'Feature List'}</span>
+            <ArrowUpRight size={13} aria-hidden="true" class="footer-link-arrow" />
+          </a>
+          <a
+            href={DOCS_SPEC_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="footer-link inline-flex items-center gap-1 text-[var(--ink-secondary)] no-underline hover:text-[var(--ink)]"
+          >
+            <span>{isZh ? '硬件协议文档' : 'Hardware Spec'}</span>
+            <ArrowUpRight size={13} aria-hidden="true" class="footer-link-arrow" />
+          </a>
+        </div>
       </div>
     </div>
 

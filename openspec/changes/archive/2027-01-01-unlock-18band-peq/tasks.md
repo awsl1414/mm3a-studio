@@ -25,4 +25,4 @@
 
 - [x] 5.1 落地 Rust 协议/控制器/Daemon/CLI/Tauri IPC 的 18 段能力自适应与 `gaia.rs` 7 B 字节序修复及跨层真字节互验
 - [x] 5.2 落地 Studio Pro PEQ 18 段调音台、MM3A 段数预设与零溢出几何门禁
-- [ ] 5.3 完成真机实测验收并归档本 OpenSpec 变更
+- [x] 5.3 完成真机实测验收并归档本 OpenSpec 变更（`W97` `ac10e9d` 实体 USB-C `mm3a-cli` 18 段 PEQ 临时写入 → 真实回读 → 恢复原态逐位校验通过，配合 `W78B` `v2-full`/`v2-debug` 真机 OTA 与 `W90` 纯蓝牙回归通过；Windows / Linux / iOS 实体真机待社区签收）

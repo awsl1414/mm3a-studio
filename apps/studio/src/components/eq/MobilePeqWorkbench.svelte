@@ -293,7 +293,9 @@ function getCuratedPresetName(presetId: string): string {
               </p>
             {/if}
             <p class="mt-0.5 text-[10.5px] leading-snug text-studio-muted">
-              {i18nStore.m.eq.workbench.previewOnlyHint}
+              {writePersist
+                ? i18nStore.m.eq.workbench.previewOnlyHintPersistent
+                : i18nStore.m.eq.workbench.previewOnlyHintTemporary}
             </p>
           </div>
         </div>

@@ -1,10 +1,16 @@
-import { beforeEach, describe, expect, it } from 'vitest';
-import { createFlatPeqBands, PEQ_LIMITS } from '../constants';
+import { flushSync, mount, unmount } from 'svelte';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import CommunityPresetCard from '../../components/eq/CommunityPresetCard.svelte';
+import TrayApp from '../../TrayApp.svelte';
+import { createDisconnectedSnapshot, createFlatPeqBands, PEQ_LIMITS } from '../constants';
+import { enUS, formatActionNotice, zhCN } from '../i18n';
 import { MM3A_CURATED_PRESETS } from '../mm3a-peq-presets';
 import { MockStudioTransport } from '../mock-transport';
+import { deviceStore, i18nStore, quickPeqStore, toastStore, unmountStudioStores } from '../stores';
 import {
   countActiveQuickPeqBands,
   isQuickPeqMatchingHardware,
+  isQuickPeqProfileActive,
   QUICK_PEQ_MAX_ITEMS,
   QuickPeqStore,
 } from '../stores/quick-peq.svelte';
@@ -238,5 +244,306 @@ describe('QuickPeqStore 主控台可编辑快捷调音配置', () => {
     ]);
     storeA.destroy();
     storeB.destroy();
+  });
+
+  it('QuickPeqStore.applyProfile 与 syncFromHardwareSnapshot 统一处理写入、离线回退与跨窗状态收敛', async () => {
+    const applyPeqBands = vi.fn().mockResolvedValue(true);
+    const onNotice = vi.fn();
+    let writable = true;
+
+    const store = new QuickPeqStore({
+      canWritePeqHardware: () => writable,
+      getSampleRateHz: () => 48_000,
+      getPersistMode: () => 'persistent',
+      applyPeqBands,
+      onNotice,
+    });
+
+    const addedA = store.add({
+      name: '低频修饰',
+      bands: createFlatPeqBands().map((b, i) =>
+        i === 0 ? { ...b, freq_hz: 90, gain_db: 4.0, q: 1.2, filter_type: 'Peaking' } : b,
+      ),
+      preGainDb: 0,
+    });
+    const addedB = store.add({
+      name: '人声突出',
+      bands: createFlatPeqBands().map((b, i) =>
+        i === 2 ? { ...b, freq_hz: 2_500, gain_db: 3.0, q: 1.5, filter_type: 'Peaking' } : b,
+      ),
+      preGainDb: -3.5,
+    });
+    if (!addedA.ok || !addedB.ok) throw new Error('expected profiles');
+
+    // 在线可写：自动叠加防削波余量并写入，设置 activeProfileId
+    const applied = await store.applyProfile(addedA.profile);
+    expect(applied).toBe(true);
+    expect(applyPeqBands).toHaveBeenCalledTimes(1);
+    const [writtenBands, writtenPreGain, writtenPersist] = applyPeqBands.mock.calls[0];
+    expect(writtenPreGain).toBeLessThan(0);
+    expect(writtenPersist).toBe(true);
+    expect(store.activeProfileId).toBe(addedA.profile.id);
+    expect(onNotice).toHaveBeenCalledWith({ kind: 'eq_preset_applied', preset: 'CustomPeq' });
+
+    // 同频段但 preGain 被防削波下调后的硬件快照仍保留 activeProfileId
+    store.syncFromHardwareSnapshot('CustomPeq', writtenBands, writtenPreGain);
+    expect(store.activeProfileId).toBe(addedA.profile.id);
+
+    // 另一窗口写入不同曲线 -> 清空陈旧 activeProfileId，避免新旧两项同时高亮
+    store.syncFromHardwareSnapshot('CustomPeq', addedB.profile.bands, addedB.profile.preGainDb);
+    expect(store.activeProfileId).toBeNull();
+
+    // 切回原厂预设 -> 清空 activeProfileId
+    store.setActiveProfileId(addedB.profile.id);
+    store.syncFromHardwareSnapshot('Monitor', addedB.profile.bands, addedB.profile.preGainDb);
+    expect(store.activeProfileId).toBeNull();
+
+    // 离线或不可写 -> 不伪造写入，走 onUnavailable 回退
+    writable = false;
+    const onUnavailable = vi.fn();
+    const fallbackRes = await store.applyProfile(addedB.profile, onUnavailable);
+    expect(fallbackRes).toBe(false);
+    expect(applyPeqBands).toHaveBeenCalledTimes(1);
+    expect(onUnavailable).toHaveBeenCalledWith(addedB.profile);
+  });
+
+  it('重启软件后仅凭硬件回读的 8/18 段曲线与预增益即可自动匹配并高亮已固定社区调音', () => {
+    const store = new QuickPeqStore({ getHardwareBandLimit: () => 8 });
+    const communityPreset = makeCommunityPreset({
+      id: 'comm-clarity-1',
+      title: '中低频修正 清透向调音',
+      preGainDb: -1.3,
+      bands: [
+        { index: 0, freq_hz: 62, q: 1.2, gain_db: -2.0, filter_type: 'Peaking' },
+        { index: 1, freq_hz: 150, q: 1.5, gain_db: -2.5, filter_type: 'Peaking' },
+        { index: 2, freq_hz: 300, q: 1.1, gain_db: -1.0, filter_type: 'Peaking' },
+        { index: 3, freq_hz: 800, q: 1.0, gain_db: 0.0, filter_type: 'Peaking' },
+        { index: 4, freq_hz: 2_000, q: 1.3, gain_db: 1.3, filter_type: 'Peaking' },
+        { index: 5, freq_hz: 4_500, q: 1.2, gain_db: 0.0, filter_type: 'Peaking' },
+        { index: 6, freq_hz: 8_000, q: 1.0, gain_db: 0.0, filter_type: 'Peaking' },
+        { index: 7, freq_hz: 12_000, q: 0.9, gain_db: 0.0, filter_type: 'Peaking' },
+      ],
+    });
+    const pinned = store.pinFromCommunityPreset(communityPreset, 48_000);
+    expect(pinned.ok).toBe(true);
+    if (!pinned.ok) return;
+    expect(pinned.profile.preGainDb).toBeCloseTo(-1.3, 1);
+
+    // 模拟冷重启：activeProfileId 为 null，仅由硬件回读的 8 段（或 18 段尾段 Off）与 -1.3 dB 自动高亮
+    expect(store.activeProfileId).toBeNull();
+    expect(
+      isQuickPeqProfileActive(pinned.profile, {
+        isOnline: true,
+        eqPreset: 'CustomPeq',
+        activeProfileId: null,
+        hardwareBands: communityPreset.bands,
+        hardwarePreGainDb: pinned.profile.preGainDb,
+      }),
+    ).toBe(true);
+
+    const hw18WithTrailingOff: PeqBand[] = [
+      ...communityPreset.bands,
+      ...Array.from({ length: 10 }, (_, idx) => ({
+        index: 8 + idx,
+        freq_hz: 1_000,
+        q: 1.0,
+        gain_db: 0,
+        filter_type: 'Off' as const,
+      })),
+    ];
+    expect(
+      isQuickPeqProfileActive(pinned.profile, {
+        isOnline: true,
+        eqPreset: 'CustomPeq',
+        activeProfileId: null,
+        hardwareBands: hw18WithTrailingOff,
+        hardwarePreGainDb: pinned.profile.preGainDb,
+      }),
+    ).toBe(true);
+
+    // 若设备处于内置 Monitor 预设，则绝不误亮快捷 PEQ 胶囊
+    expect(
+      isQuickPeqProfileActive(pinned.profile, {
+        isOnline: true,
+        eqPreset: 'Monitor',
+        activeProfileId: null,
+        hardwareBands: communityPreset.bands,
+        hardwarePreGainDb: -1.3,
+      }),
+    ).toBe(false);
+  });
+});
+
+describe('托盘浮窗「我的快捷调音」跨窗同步与社区固定轻提示', () => {
+  let host: HTMLDivElement;
+  let instance: Record<string, unknown> | null = null;
+
+  beforeEach(() => {
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    window.localStorage.clear();
+    i18nStore.setLocale('zh-CN');
+    toastStore.clear();
+    quickPeqStore.clearAll();
+  });
+
+  afterEach(() => {
+    if (instance) {
+      void unmount(instance);
+      instance = null;
+    }
+    unmountStudioStores();
+    toastStore.clear();
+    vi.restoreAllMocks();
+    host.remove();
+  });
+
+  it('TrayApp 挂载后自动同步跨窗固定调音，支持一键切换、原厂预设清空高亮与离线跳转', async () => {
+    const transport = new MockStudioTransport('V2Full');
+    vi.spyOn(deviceStore, 'init').mockImplementation(async () => {
+      // 直接以当前 MockTransport 注入 deviceStore，模拟桌面托盘浮窗完整水合链路
+      const inner = transport;
+      const snap = await inner.getStudioSnapshot();
+      deviceStore.snapshot = snap;
+      deviceStore.hydrated = true;
+      return inner;
+    });
+    const applyPeqSpy = vi
+      .spyOn(deviceStore, 'applyPeqBands')
+      .mockImplementation(async (bands, preGainDb, persist = true) => {
+        const nextSnap = await transport.applyPeqBands(bands, preGainDb, persist);
+        deviceStore.snapshot = nextSnap;
+        return true;
+      });
+    const setEqPresetSpy = vi
+      .spyOn(deviceStore, 'setEqPreset')
+      .mockImplementation(async (preset) => {
+        const nextSnap = await transport.setEqPreset(preset);
+        deviceStore.snapshot = nextSnap;
+      });
+    const focusTabSpy = vi.spyOn(deviceStore, 'focusMainWindowTab').mockResolvedValue(undefined);
+
+    instance = mount(TrayApp, { target: host });
+
+    // 空态展示轻量引导按钮，点击直达主控台 console
+    await vi.waitFor(() => {
+      expect(host.querySelector('[data-testid="tray-quick-peq-empty-btn"]')).not.toBeNull();
+    });
+    const emptyBtn = host.querySelector<HTMLButtonElement>(
+      '[data-testid="tray-quick-peq-empty-btn"]',
+    );
+    emptyBtn?.click();
+    expect(focusTabSpy).toHaveBeenCalledWith('console');
+
+    // 模拟主窗在社区点击「固定到主控台」写入 SQLite -> 触发 studio://storage-changed -> 托盘浮窗实时出现
+    const mainQuickPeq = new QuickPeqStore();
+    await mainQuickPeq.attachTransport(transport);
+    const commPreset = makeCommunityPreset({ id: 'comm-sync-1', title: '清透书桌人声' });
+    const pinRes = mainQuickPeq.pinFromCommunityPreset(commPreset, 48_000);
+    expect(pinRes.ok).toBe(true);
+
+    await vi.waitFor(() => {
+      const items = host.querySelectorAll<HTMLButtonElement>('[data-testid="tray-quick-peq-item"]');
+      expect(items).toHaveLength(1);
+      expect(items[0]?.textContent?.trim()).toBe('清透书桌人声');
+    });
+
+    // 点击快捷调音胶囊 -> 写入真实硬件、高亮当前项并展示 PEQ 徽章
+    const itemBtn = host.querySelector<HTMLButtonElement>('[data-testid="tray-quick-peq-item"]');
+    expect(itemBtn?.title).toContain('清透书桌人声');
+    itemBtn?.click();
+    await vi.waitFor(() => {
+      expect(applyPeqSpy).toHaveBeenCalledTimes(1);
+      expect(itemBtn?.getAttribute('aria-pressed')).toBe('true');
+      expect(host.querySelector('[data-testid="tray-custom-peq-badge"]')).not.toBeNull();
+    });
+
+    // 点击右上角「管理」按钮 -> 聚焦主控台 console
+    focusTabSpy.mockClear();
+    const manageBtn = host.querySelector<HTMLButtonElement>(
+      '[data-testid="tray-quick-peq-manage-btn"]',
+    );
+    manageBtn?.click();
+    expect(focusTabSpy).toHaveBeenCalledWith('console');
+
+    // 切回原厂 4 档预设 -> 同步清空 activeProfileId 并取消自定义胶囊高亮
+    const eqRadios = host.querySelectorAll<HTMLButtonElement>(
+      '[data-liquid-segment-slot="tray-eq-presets"] [role="radio"]',
+    );
+    expect(eqRadios.length).toBe(4);
+    eqRadios[0]?.click();
+    await vi.waitFor(() => {
+      expect(setEqPresetSpy).toHaveBeenCalledWith('Monitor');
+      expect(quickPeqStore.activeProfileId).toBeNull();
+      expect(itemBtn?.getAttribute('aria-pressed')).toBe('false');
+    });
+
+    // 离线态下点击快捷调音不伪造写入，改为显示克制提示并跳转主控台调音台
+    focusTabSpy.mockClear();
+    applyPeqSpy.mockClear();
+    deviceStore.snapshot = createDisconnectedSnapshot();
+    flushSync();
+    expect(host.querySelector('[data-testid="tray-quick-peq-offline-hint"]')).not.toBeNull();
+    itemBtn?.click();
+    await vi.waitFor(() => {
+      expect(applyPeqSpy).not.toHaveBeenCalled();
+      expect(focusTabSpy).toHaveBeenCalledWith('eq_community');
+    });
+
+    mainQuickPeq.destroy();
+  });
+
+  it('CommunityPresetCard 固定与取消固定均发出克制双语轻提示，无感叹号', () => {
+    const preset = makeCommunityPreset({ id: 'comm-toast-1', title: '深夜低频修饰' });
+    const notifySpy = vi.spyOn(deviceStore, 'notify');
+
+    instance = mount(CommunityPresetCard, {
+      target: host,
+      props: {
+        preset,
+        onPreview: vi.fn(),
+        onWrite: vi.fn(),
+        onToggleLike: vi.fn(),
+        onToggleFavorite: vi.fn(),
+      },
+    });
+
+    const pinBtn = host.querySelector<HTMLButtonElement>(
+      '[data-testid="community-preset-pin-btn"]',
+    );
+    expect(pinBtn).not.toBeNull();
+    expect(pinBtn?.title).toBe(zhCN.eq.community.pinToConsoleTooltip);
+
+    // 首次点击固定 -> 发出 quick_peq_pinned 提示
+    pinBtn?.click();
+    flushSync();
+    expect(notifySpy).toHaveBeenCalledWith({
+      kind: 'quick_peq_pinned',
+      title: '深夜低频修饰',
+    });
+    expect(pinBtn?.getAttribute('aria-pressed')).toBe('true');
+    expect(pinBtn?.title).toBe(zhCN.eq.community.pinnedToConsoleTooltip);
+
+    // 再次点击取消固定 -> 发出 quick_peq_unpinned 提示
+    pinBtn?.click();
+    flushSync();
+    expect(notifySpy).toHaveBeenCalledWith({
+      kind: 'quick_peq_unpinned',
+      title: '深夜低频修饰',
+    });
+    expect(pinBtn?.getAttribute('aria-pressed')).toBe('false');
+
+    // 验证中英双语提示内容清晰克制且不含感叹号
+    const zhPinned = formatActionNotice({ kind: 'quick_peq_pinned', title: 'Vocal' }, zhCN);
+    const enPinned = formatActionNotice({ kind: 'quick_peq_pinned', title: 'Vocal' }, enUS);
+    const zhUnpinned = formatActionNotice({ kind: 'quick_peq_unpinned', title: 'Vocal' }, zhCN);
+    const enUnpinned = formatActionNotice({ kind: 'quick_peq_unpinned', title: 'Vocal' }, enUS);
+    expect(zhPinned).toBe('已固定「Vocal」到主控台与托盘浮窗');
+    expect(enPinned).toBe('Pinned "Vocal" to Console and Tray');
+    expect(zhUnpinned).toBe('已取消固定「Vocal」');
+    expect(enUnpinned).toBe('Unpinned "Vocal"');
+    for (const text of [zhPinned, enPinned, zhUnpinned, enUnpinned]) {
+      expect(text).not.toMatch(/[!！]/);
+    }
   });
 });

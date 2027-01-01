@@ -15,6 +15,7 @@ use crate::constants::{
     HID_LED_CTRL_RSP_LEN, HID_LR_BALANCE_RSP_LEN, HID_MONO_DOWNMIX_RSP_LEN,
     HID_SLEEP_TIMEOUT_RSP_LEN, HID_VU_TELEMETRY_V21_RSP_LEN, MASTER_VOL_MAX, PEQ_BAND_COUNT,
     PEQ_BAND_COUNT_MAX, PEQ_BAND_EXT_COUNT, PEQ_BAND_MAX_INDEX, PEQ_BAND_MAX_INDEX_EXT,
+    PEQ_FREQ_MAX_HZ, PEQ_FREQ_MIN_HZ, PEQ_GAIN_MAX_DB, PEQ_GAIN_MIN_DB, PEQ_Q_MAX, PEQ_Q_MIN,
     PROMPT_TONE_VOLUME_MAX, Q12_SCALE_F32, Q12_SCALE_F64, RFCOMM_GAIA_FLAGS_ZERO,
     RFCOMM_GAIA_MAX_LEN, RFCOMM_GAIA_MIN_FRAME_LEN, RFCOMM_GAIA_SOF, RFCOMM_GAIA_VER_3,
     RFCOMM_GAIA_VER_4, SIXTIETH_DB_SCALE_F64, SLEEP_TIMEOUT_MAX_SEC, SLEEP_TIMEOUT_MIN_SEC,
@@ -515,6 +516,52 @@ pub(crate) fn decode_internal_peq_band_7b(
     })
 }
 
+/// 解码硬件回读的 7 B 大端 PEQ 结构（用于 `F5 0x0A05 page=0/1` 响应）：
+/// 对 `Off`（`0xFF`）及空白零初始化槽位（`freq_hz == 0 && q_q12 == 0`）执行容错归一化，
+/// 避免空白扩展段或零频/零 Q 占位导致整页回读失败。
+fn decode_internal_peq_band_7b_readback(index: u8, slice: &[u8]) -> Result<PeqBand, ProtocolError> {
+    if slice.len() != GAIA_F5_INTERNAL_BAND_LEN {
+        return Err(ProtocolError::InvalidGaiaPdu {
+            reason: format!(
+                "内部 PEQ 频段长度错误：期望 {GAIA_F5_INTERNAL_BAND_LEN}，实际 {}",
+                slice.len()
+            ),
+        });
+    }
+    let freq_hz = u16::from_be_bytes([slice[0], slice[1]]);
+    let q_q12 = u16::from_be_bytes([slice[2], slice[3]]);
+    let raw_type = slice[4];
+    let gain_60th = i16::from_be_bytes([slice[5], slice[6]]);
+    if freq_hz == 0 && q_q12 == 0 && (raw_type == 0xFF || gain_60th == 0) {
+        return Ok(PeqBand::off(index));
+    }
+    let filter_type = FilterType::from_internal_byte(raw_type)?;
+    let q = f32::from(q_q12) / Q12_SCALE_F32;
+    let gain_db = sixtieth_db_to_db(gain_60th);
+    if filter_type == FilterType::Off {
+        if !(PEQ_FREQ_MIN_HZ..=PEQ_FREQ_MAX_HZ).contains(&freq_hz)
+            || !(PEQ_Q_MIN..=PEQ_Q_MAX).contains(&q)
+            || !(PEQ_GAIN_MIN_DB..=PEQ_GAIN_MAX_DB).contains(&gain_db)
+        {
+            return Ok(PeqBand::off(index));
+        }
+        return Ok(PeqBand {
+            index,
+            freq_hz,
+            q,
+            gain_db,
+            filter_type: FilterType::Off,
+        });
+    }
+    Ok(PeqBand {
+        index,
+        freq_hz,
+        q,
+        gain_db,
+        filter_type,
+    })
+}
+
 /// 解码 `BLE GAIA F5` `0x0A05` 第 0 页 PEQ 响应（64 字节：`4 B` 头 + `60 B` `RAM 0x24FF0` 载荷，段 `0..=7`）。
 pub fn decode_f5_peq_all_response(
     bytes: &[u8],
@@ -558,7 +605,7 @@ pub fn decode_f5_peq_all_response(
         let base = GAIA_PDU_HEADER_LEN + i * GAIA_F5_INTERNAL_BAND_LEN;
         #[allow(clippy::cast_possible_truncation)]
         {
-            *slot = decode_internal_peq_band_7b(
+            *slot = decode_internal_peq_band_7b_readback(
                 i as u8,
                 &pdu.payload[base..base + GAIA_F5_INTERNAL_BAND_LEN],
             )?;
@@ -612,7 +659,7 @@ pub fn decode_f5_peq_ext_response(
         let base = GAIA_PDU_HEADER_LEN + i * GAIA_F5_INTERNAL_BAND_LEN;
         #[allow(clippy::cast_possible_truncation)]
         {
-            *slot = decode_internal_peq_band_7b(
+            *slot = decode_internal_peq_band_7b_readback(
                 (PEQ_BAND_COUNT + i) as u8,
                 &pdu.payload[base..base + GAIA_F5_INTERNAL_BAND_LEN],
             )?;

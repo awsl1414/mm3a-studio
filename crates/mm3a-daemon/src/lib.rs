@@ -105,6 +105,7 @@ mod tests {
             (RpcMethod::DaemonPing, "daemon.ping"),
             (RpcMethod::DaemonStatus, "daemon.status"),
             (RpcMethod::DeviceReadVuTelemetry, "device.read_vu_telemetry"),
+            (RpcMethod::DeviceReadPeqBands, "device.read_peq_bands"),
             (RpcMethod::DeviceSetLrBalance, "device.set_lr_balance"),
             (RpcMethod::DeviceSetMonoDownmix, "device.set_mono_downmix"),
             (RpcMethod::DeviceSetBtGameMode, "device.set_bt_game_mode"),

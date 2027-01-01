@@ -21,12 +21,9 @@ import {
   PEQ_LIMITS,
   volumeStepToDb,
 } from '../lib/constants';
-import {
-  applyQuickPeqProfileToDevice,
-  isQuickPeqProfileActive,
-} from '../lib/controllers/peq-workbench-actions';
 import { deviceStore, eqWorkbenchStore, quickPeqStore } from '../lib/stores';
 import type { QuickPeqProfile } from '../lib/stores/quick-peq.svelte';
+import { isQuickPeqProfileActive } from '../lib/stores/quick-peq.svelte';
 import { createActiveGate, useViewActive, useViewI18n } from '../lib/view-active-context';
 import PersistencePolicyControl from './PersistencePolicyControl.svelte';
 import QuickPeqManagerModal from './QuickPeqManagerModal.svelte';
@@ -48,7 +45,6 @@ const volumeModeItems = [{ id: 'absolute' as const }, { id: 'relative' as const 
 
 let showQuickPeqManagerModal = $state(false);
 let quickPeqModalInitialTab = $state<'workbench' | 'curated' | 'favorites'>('workbench');
-let applyingQuickPeqId = $state<string | null>(null);
 
 let LazyAcousticAssistantSlot = $state.raw<Component<{
   bubblePlacement?: 'top' | 'bottom';
@@ -105,22 +101,7 @@ function editQuickPeqInWorkbench(profile: QuickPeqProfile): void {
 }
 
 async function applyQuickPeqProfile(profile: QuickPeqProfile): Promise<void> {
-  if (applyingQuickPeqId) return;
-  applyingQuickPeqId = profile.id;
-  try {
-    await applyQuickPeqProfileToDevice(profile, {
-      canWritePeqHardware: deviceStore.canWritePeqHardware,
-      sampleRateHz: deviceStore.snapshot.stream.sampleRateHz,
-      persistMode: deviceStore.getSwitchPersistenceMode('peq_profile'),
-      applyPeqBands: (bands, preGainDb, persist) =>
-        deviceStore.applyPeqBands(bands, preGainDb, persist),
-      setActiveQuickPeqId: (id) => quickPeqStore.setActiveProfileId(id),
-      notify: (notice) => deviceStore.notify(notice),
-      openInWorkbench: editQuickPeqInWorkbench,
-    });
-  } finally {
-    applyingQuickPeqId = null;
-  }
+  await quickPeqStore.applyProfile(profile, editQuickPeqInWorkbench);
 }
 
 const handleVolumeInput = (value: number) => deviceStore.previewMasterVolume(value);
@@ -178,7 +159,7 @@ let quickPeqRows = $derived.by(
         hardwareBands: deviceStore.snapshot.peqBands,
         hardwarePreGainDb: deviceStore.snapshot.preGainDb,
       }),
-      pending: applyingQuickPeqId === profile.id,
+      pending: quickPeqStore.applyingProfileId === profile.id,
     })),
   ),
 );

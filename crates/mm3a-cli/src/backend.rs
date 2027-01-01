@@ -345,6 +345,7 @@ pub trait DeviceBackend {
         confirm: ClearBtPairConfirmation,
     ) -> Result<Value, CliError>;
     fn set_eq_preset(&mut self, preset: EqPreset) -> Result<DeviceMutationResult, CliError>;
+    fn read_peq_bands(&mut self) -> Result<Vec<PeqBand>, CliError>;
     fn apply_peq_bands(
         &mut self,
         bands: &[PeqBand],
@@ -956,6 +957,12 @@ impl DeviceBackend for DirectBackend {
         ))
     }
 
+    fn read_peq_bands(&mut self) -> Result<Vec<PeqBand>, CliError> {
+        let _ = self.require_device_probe()?;
+        self.block_on(self.controller.read_all_peq_bands())?
+            .map_err(CliError::from)
+    }
+
     fn apply_peq_bands(
         &mut self,
         bands: &[PeqBand],
@@ -1405,6 +1412,11 @@ impl DeviceBackend for DaemonRpcBackend {
         })
     }
 
+    fn read_peq_bands(&mut self) -> Result<Vec<PeqBand>, CliError> {
+        let (_, bands) = run_async(self.inner.read_peq_bands())?.map_err(CliError::from)?;
+        Ok(bands)
+    }
+
     fn apply_peq_bands(
         &mut self,
         bands: &[PeqBand],
@@ -1511,6 +1523,7 @@ fn track_label(track: FirmwareTrack) -> &'static str {
 pub struct MockBackend {
     capabilities: DeviceCapabilities,
     snapshot: DeviceSnapshot,
+    peq_bands: Vec<PeqBand>,
     v2_flags: u8,
     lr_balance_db: (f32, f32),
     mono_downmix: bool,
@@ -1566,9 +1579,16 @@ impl MockBackend {
         } else {
             0
         };
+        let peq_bands: Vec<PeqBand> = (0..usize::from(capabilities.max_peq_bands))
+            .map(|idx| {
+                #[allow(clippy::cast_possible_truncation)]
+                PeqBand::off(idx as u8)
+            })
+            .collect();
         Self {
             capabilities,
             snapshot,
+            peq_bands,
             v2_flags,
             lr_balance_db: (0.0, 0.0),
             mono_downmix: false,
@@ -2106,6 +2126,10 @@ impl DeviceBackend for MockBackend {
         })
     }
 
+    fn read_peq_bands(&mut self) -> Result<Vec<PeqBand>, CliError> {
+        Ok(self.peq_bands.clone())
+    }
+
     fn apply_peq_bands(
         &mut self,
         bands: &[PeqBand],
@@ -2135,6 +2159,7 @@ impl DeviceBackend for MockBackend {
             full_bands.push(PeqBand::off(idx as u8));
         }
         let headroom_db = recommended_pre_gain_db(&full_bands, sample_rate_hz);
+        self.peq_bands.clone_from(&full_bands);
         self.snapshot.pre_gain_db = headroom_db;
         self.snapshot.eq_preset = EqPreset::CustomPeq;
         Ok(json!({

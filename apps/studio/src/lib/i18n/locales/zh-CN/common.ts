@@ -353,6 +353,9 @@ export const common = {
     ledBlackout: '熄屏',
     btGame60ms: '游戏低延迟',
     eqPresetTitle: '快捷音效',
+    quickPeqEmptyAction: '去主控台固定常用调音',
+    quickPeqOfflineHint: '离线或只读状态，点击将打开调音台查看',
+    quickPeqOpenWorkbenchTooltip: (name: string) => `打开调音台查看：${name}`,
     openMainConsole: '打开主控台',
   },
   notices: {
@@ -371,6 +374,8 @@ export const common = {
     offTimerEnabled: (minutes: number) => `已设定 ${minutes} 分钟后自动关机`,
     offTimerDisabled: '已取消定时关机',
     eqPresetApplied: '已应用快捷音效',
+    quickPeqPinned: (title: string) => `已固定「${title}」到主控台与托盘浮窗`,
+    quickPeqUnpinned: (title: string) => `已取消固定「${title}」`,
     communityPresetApplied: (title: string) => `已应用调音：${title}`,
     communityPresetFailed: '写入失败，可先载入调音台预览后再试',
     communitySignedIn: (region: string) => `已登录水月雨社区（${region}）`,

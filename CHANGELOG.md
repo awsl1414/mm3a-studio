@@ -4,34 +4,39 @@
 
 ## [Unreleased]
 
-## [1.0.0] - 2027-01-01
-
-> **首个正式版（Stable Release）**：完成全 5 平台原生工作台（macOS / Windows / Linux / Android / iOS）、`mm3a-cli` / `mm3a-daemon`、BT8961B 自定义固件 `v2`（27 洞 / 67 锚点，三档补丁数 `62/96/101`）、全端自升级与商业级双语展示生态闭环；自 `1.0.0` 起应用自升级默认订阅 **Stable** 正式通道。
-
-### 新增（Added）
-
-- **全端 GitHub Releases 自升级与分发证明（W70–W77）**：桌面端集成 `tauri-plugin-updater` 与 Ed25519 Minisign 验签，支持 `Stable` / `Pre-release` 双轨切换、`.github/workflows/release.yml` 签名产出 `latest.json`，并在 BLE `FF15` OTA 刷机活跃期间硬拦截安装与重启；移动端内置新版本检测与发行包跳转引导。同步落地 Homebrew Tap 自动渲染（`mm3a-studio` Cask / `mm3a-cli` Formula）、GitHub Sigstore / SLSA 构建证明、6 端签名钩子、`docs/RELEASE_SIGNING.md` 与 `scripts/configure_signing_secrets.sh` 一键导入工具。
-- **固件 `C18`/`C19` 切模式防杂音软静音抑制与 BLE `F23 SET USB` 固件级保活（W78B）**：新增纯净 XIP 洞位 `C18`（316 B）与 `C19`（216 B，全仓共 27 洞 / 67 锚点，三档补丁数 `62/96/101`）；4 张 `ACM8625S` 初始化表末改为 `0x0E` 防提前 `Play`，落地幂等 `0x0F→15 ms→0x0E` 软静音斜坡、翻转 `v2_acm_i2s_reinit_safe` 时序、4 路 Exit 软静音与 USB/AUX/SPDIF Enter 稳态延时（`25/40/30 ms`）、物理模式键常态去冗余重刷、跨模用户手动静音保护及 `hw_spk_unmute` 同步恢复；`PROMPT_MUTE == 1` 时跳过 `mp3_res_play` 空等直跳 `0x1002377A` 完整恢复 `dac_dvol` 等栈态；`v2-full+` 下 BLE `F23 SET USB` 原子置位易失 RAM `0x0002BBE3 |= 0x20`（0 Flash 写）；Unicorn 新增 `Case U-09`（T-01..T-09）三档全绿。
-- **专业声学护栏、硬件调试台与多协议只读 AI（W84–W88）**：
-  - **`AUX` 模式 OTA 强拦截与纯蓝牙 `PRE_GAIN` 精确保序**：在 `AUX` 输入态强制阻断 BLE `FF15` OTA 启动；纯蓝牙链路写入 PEQ 增益前按安全顺序预压 `PRE_GAIN`，防止峰值削波爆音。
-  - **双 `ACM8625S` `0.05 dB` 硅片级左右平衡实证**：按右主 `0x58` / 左从 `0x5C` 寄存器实测步进与量程（理论误差 `< 0.00003 dB`），并提供 2.5 kHz 主动分频硬件禁区拦截。
-  - **房间扫频安全护栏与社区沙盒试听无损恢复**：麦克风校准扫频增加安全护栏与异常中断兜底；水月雨 Hub 社区调音试听退出 100% 无损恢复原始硬件曲线，并补齐清晰的 `预增益` 标签。
-  - **多协议只读 AI 与硬件调试台升级**：支持本地/局域网 HTTP 端点与思考型推理模型适配（严格保持只读零自动改写）；硬件调试台升级为全中文寄存器表，并在纯蓝牙只读链路下清晰隔离不可写能力。
-- **商业级双语展示、技术 SEO 与赞助生态（W91–W92）**：
-  - 重构中英双语商业级 `README.md` / `README.en.md` 与社区模板（`CONTRIBUTING.md`、`SECURITY.md`、Issue/PR 模板），首屏内置 4 列 × 8 维度完整功能增强对比矩阵与高清场景图。
-  - 官网 `apps/site` 全面补齐技术 SEO（Open Graph / Twitter Card / Canonical / JSON-LD `SoftwareApplication` + `FAQPage` / `robots.txt` / `sitemap.xml` / `site.webmanifest` / `og-cover.png`），新增 `#compare` 全维度对比区与 `#sponsor` 微信赞赏支持区块。
-
-### 优化（Changed）
-
-- **macOS 原生事件监听与冷启性能跃迁（W88）**：以原生 `NSWorkspace` 通知替代外部 `log stream` 子进程，macOS 后台整树静置 CPU 下降 **21.8×**（`11.78% → 0.54%`，`0` 孤儿进程）；去重冷启 USB 探测并将建链耗时提速 **3.27×**（`1,374 ms → 420 ms`）。
-- **节日彩蛋克制重构与全端视觉对比度提升（W86–W87）**：消除冷启突袭弹窗，改为边栏轻入口、顶部独立身份横幅与日级去重；全面修复桌面与移动端明暗主题及无玻璃模式下的高对比度可读性。
-- **产品官网零跳变与下载体验（W71）**：通过 CSS Grid 叠层消除交互布局跳变与抖动（`0.00px`），增强下载中心一键复制与平台识别体验。
-
 ### 修复（Fixed）
 
-- **四层端到端快速切源 USB 断联与非 BT 重连死锁根治（W78A）**：`NativeBleTransport` 对 `OTA TX (FF14)` 改为按需懒订阅以消除非蓝牙背景态 Guard v2 `ATT 0x08` 建链死锁；`probe_via_ble` 对 `F31 op 0x07` 瞬态超时放宽读超时（`>= 1,000 ms`）并短退避复探防止误降级 `V2Full→V2Lite`；`SessionState` 缓存 `usb_keepalive_ram_armed` 并为 BLE 切源配置 `1,200 ms` 读超时与 3 次退避重试（`250/400/600 ms`）及静默保护窗；`device_service` 严禁单次 `ble_timeout` 自杀式驱逐健康 BLE 句柄（须连续 `>= 3` 次且探活失败）；前端 `DeviceStore` 引入 `120 ms` 意图合并防抖并忽略单次 `ble_timeout` 盲刷新。
-- **BLE OTA 加固与固件 Guard 完善（W72–W73）**：收敛 macOS CoreBluetooth `20 ms` 默认流控与 `1 s`/`10 s` 写超时自恢复，补充旧版 `v2` 非蓝牙背景态 `ATT 0x08 → F31 op 0x07` 探测回退及原厂 `1.2.5` 首刷长按旋钮 2–3 s 开机引导；固件 `C1`/`C4` 放行严格 4 字节只读 `GAIA F0 CORE`（`op ∈ {0x01, 0x04, 0x05}`）并确保 `F23 SET` 同源幂等防 USB `MODE 6` 控制器重启。
-- **`mm3a-cli` Tokio 运行时 Panic 修复与状态徽章裁切门禁（W88）**：修复 `mm3a-cli` 在 `block_on` 路径调用休眠引发的运行时 Panic，补齐 Equalizer APO 18 段上限与 tracing 日志埋点；修复 `v2-debug` 顶部截断状态徽章的字形裁切（`leading-none → leading-snug`）并写入 UI 架构永久门禁。
+- **托盘快捷调音同步与浮窗显示**：主控台与菜单栏快捷浮窗的常用调音设置现已实时保持同步，并优化了 macOS 快捷浮窗在屏幕顶部附近的边界自适应，避免内容被裁切。
+- **重连真实曲线回读与预览状态提示**：应用重启或重新连接音箱后自动回读硬件当前的均衡器曲线，隔离内置预设与用户修改，并完善了多段数均衡器的预览与同步状态提示。
+
+## [1.0.0] - 2027-01-01
+
+> **MM3A Studio 1.0 首个正式版发布！** 专为水月雨 **MOONDROP MM3A（`MD-SP-007`）** 有源监听音箱打造的全平台控制工作台、18 段硬件 PEQ 声学调音中枢与开源自定义固件 `v2` 生态，现已全面覆盖 **macOS / Windows / Linux / Android / iOS** 与 **`mm3a-cli`**。
+
+### 核心亮点（Highlights）
+
+- **全 5 端原生覆盖与桌面三窗形态**：
+  - **桌面端（macOS / Windows / Linux）**：主控台 + 状态栏快捷浮窗 + 可选透明伴听桌宠三窗协同；macOS 原生适配双层液态玻璃（Liquid Glass）并提供三档材质自由切换，支持全局快捷键与系统休眠唤醒无感恢复。
+  - **移动端（Android / iOS）**：Android 支持蓝牙 + USB-C OTG 双通道直连（正式签名 ARM64 APK，16 KB 页对齐）；iOS 支持纯蓝牙无线直连（零 MFi、个人 Apple ID 即可侧载）并适配原生液态玻璃底栏。
+  - **命令行与自动化（`mm3a-cli` / `mm3a-daemon`）**：单连接复用守护进程与标准 `--json` 输出，轻松接入 Raycast、Stream Deck 与桌面脚本。
+- **免刷机即享专业声学与稳定体验（兼容原厂固件）**：
+  - 桌面端 **USB-C + 蓝牙双轨无冲突直连**，后台静置低功耗轻盈驻留，冷启建链迅速稳定。
+  - **60 fps 实时频响曲线与专业工具链**：支持削波红线预警、Equalizer APO / REW `.txt` 无损导入导出与 **实时 AutoEQ 自动拟合**。
+  - **水月雨 Hub 社区安全沙盒试听**：一键试听社区热门调音，退出试听 100% 无损还原原有曲线与预增益，绝不误覆盖个人配置。
+  - **多协议只读 AI 声学顾问**：支持 OpenAI、Anthropic、Gemini 及本地 / 局域网模型（含思考型推理模型）；物理级只读设计，只做曲线诊断与参数建议，绝不越权写入硬件。
+- **自定义固件 `v2` 解锁硬件完全体（按需可选 `v2-lite` / `v2-full` / `v2-debug`）**：
+  - **18 段原生硬件 PEQ + 内存零磨损试听**：释放双功放全部算力，高频微调直走易失内存不消耗 Flash 寿命；内置 **2.5 kHz 主动分频防烧高音护栏** 与 **房间麦克风扫频校准向导**。
+  - **全通路软静音防爆音 + 5 路输入直切防断联**：显著抑制切源与调音切换爆音，根治快速切换蓝牙 / USB / AUX / 光纤 / 同轴导致的 USB 断联，支持开机默认输入源记忆。
+  - **原厂缺失的硬件级精控**：`0.05 dB` 硅片级左右声道平衡、`-3 dB` 相位无损单声道监听、左右声道物理互换、原生系统音量键直控、指示灯亮度分级调光 / 夜间熄灯、精准步进音量与一键清空蓝牙配对表。
+- **安全护栏、自升级与开源透明**：
+  - **纯蓝牙无线安全 OTA**：自动拦截 AUX 模式或 USB 直连风险，每版固件均经离线 CPU 指令级仿真全量门禁校验，支持免按键自动重启与一键回滚原厂固件。
+  - **应用内验签自升级与全链路溯源**：1.0 起默认订阅 Stable 正式通道，内置 Ed25519 验签自升级（OTA 刷机期间硬拦截重启）、全产物 GitHub Sigstore / SLSA 构建证明与 Homebrew 一键安装（`brew tap awsl1414/tap && brew install --cask mm3a-studio`）。
+  - **100% 开源零遥测**：本地敏感凭据由系统钥匙串安全隔离，零广告、零后台上报。
+
+### 相关链接
+
+- **产品官网**：<https://awsl1414.github.io/mm3a-studio/>
+- **完整功能与固件增强对照表**：<https://awsl1414.github.io/mm3a-studio/compare.html>
 
 ## [0.1.0] - 2026-12-31
 

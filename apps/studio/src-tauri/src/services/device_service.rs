@@ -63,8 +63,9 @@ use crate::snapshot::validators::{
     validate_and_sort_peq_bands_with_limit, validate_peq_band_with_limit, validate_pre_gain_db,
 };
 use crate::snapshot::{
-    SnapshotNotifier, StudioSnapshotDto, StudioState, firmware_version_for_track, preset_gains,
-    signed_balance_to_attenuation_pair, volume_step_to_db,
+    SnapshotNotifier, StudioSnapshotDto, StudioState, firmware_version_for_track,
+    normalize_display_peq_bands, preset_gains, signed_balance_to_attenuation_pair,
+    volume_step_to_db,
 };
 use crate::switch_policy::{SwitchPersistenceMode, resolve_switch_persistence_for_track};
 
@@ -223,7 +224,34 @@ impl StudioState {
             if hw_snap.is_some() || vu.is_some() || !caps.supports_ble_gaia_f31 {
                 self.reset_consecutive_ble_timeouts();
             }
-            let prev_connected = self.lock().is_ok_and(|s| s.connected);
+            let (prev_connected, prev_track) =
+                self.lock().map_or((false, FirmwareTrack::Stock125), |s| {
+                    (s.connected, s.firmware_track)
+                });
+            // 仅在首次连机、断线重连、固件轨变化或尚未完成水合时回读硬件真实 PEQ，
+            // 正常后台/20Hz 轮询直接复用已水合缓存，避免多余 8/18 段 HID/BLE 往返。
+            let should_read_peq =
+                !prev_connected || prev_track != caps.track || !self.is_peq_bands_hydrated();
+            let hydrated_peq = if should_read_peq {
+                match ctrl.read_all_peq_bands().await {
+                    Ok(raw_bands) => {
+                        self.set_peq_bands_hydrated(true);
+                        Some(normalize_display_peq_bands(raw_bands))
+                    }
+                    Err(err) => {
+                        self.set_peq_bands_hydrated(false);
+                        tracing::warn!(
+                            error = %err,
+                            transport_mode,
+                            track = ?caps.track,
+                            "直连控制器回读硬件 PEQ 失败，将在下次刷新重试"
+                        );
+                        None
+                    }
+                }
+            } else {
+                None
+            };
             if prev_connected {
                 tracing::debug!(
                     transport_mode,
@@ -258,6 +286,9 @@ impl StudioState {
                     }
                     snap.refresh_stream();
                 }
+                if let Some(bands) = hydrated_peq.as_ref() {
+                    snap.apply_hardware_peq_bands(bands.clone());
+                }
             });
         }
         self.transition_disconnected_if_needed()
@@ -284,7 +315,10 @@ impl StudioState {
         if let Some(daemon) = &self.daemon_backend {
             if self.probe_daemon_reachable(daemon).await {
                 if let Ok((_rev, track, caps)) = daemon.probe().await {
-                    let prev_connected = self.lock().is_ok_and(|s| s.connected);
+                    let (prev_connected, prev_track) =
+                        self.lock().map_or((false, FirmwareTrack::Stock125), |s| {
+                            (s.connected, s.firmware_track)
+                        });
                     let (has_hid, _has_ble) = query_daemon_transport_status(daemon).await?;
                     if prev_connected {
                         tracing::debug!(track = ?track, has_hid, "刷新 mm3a-daemon 设备快照");
@@ -298,6 +332,27 @@ impl StudioState {
                     }
                     let hw_snap = daemon.snapshot().await.ok().map(|(_, s)| s);
                     let vu = daemon.read_vu_telemetry().await.ok().map(|(_, v)| v);
+                    let should_read_peq =
+                        !prev_connected || prev_track != track || !self.is_peq_bands_hydrated();
+                    let hydrated_peq = if should_read_peq {
+                        match daemon.read_peq_bands().await {
+                            Ok((_rev, raw_bands)) => {
+                                self.set_peq_bands_hydrated(true);
+                                Some(normalize_display_peq_bands(raw_bands))
+                            }
+                            Err(err) => {
+                                self.set_peq_bands_hydrated(false);
+                                tracing::warn!(
+                                    error = %err,
+                                    track = ?track,
+                                    "通过 mm3a-daemon 回读硬件 PEQ 失败，将在下次刷新重试"
+                                );
+                                None
+                            }
+                        }
+                    } else {
+                        None
+                    };
                     return self.apply_or_keep_snapshot(|snap| {
                         if let Some(hw) = &hw_snap {
                             snap.apply_hardware_snapshot(hw, vu, "daemon_rpc", has_hid);
@@ -316,6 +371,9 @@ impl StudioState {
                                 snap.vu = Some(t);
                             }
                             snap.refresh_stream();
+                        }
+                        if let Some(bands) = hydrated_peq.as_ref() {
+                            snap.apply_hardware_peq_bands(bands.clone());
                         }
                     });
                 }
@@ -380,6 +438,7 @@ impl StudioState {
             && let Ok(mut flag) = self.preview_active.lock()
         {
             *flag = false;
+            self.set_peq_bands_hydrated(false);
         }
         let prev_revision = self.lock()?.revision;
         let updated = self.refresh_snapshot_with_ble_scan(false).await?;
@@ -618,10 +677,11 @@ impl StudioState {
         let max_bands = usize::from(self.lock()?.capabilities.max_peq_bands);
         let sorted = validate_and_sort_peq_bands_with_limit(bands, max_bands)?;
         let valid_pre_gain = validate_pre_gain_db(pre_gain_db)?;
+        let display_bands = normalize_display_peq_bands(sorted);
         self.mutate(|snap| {
             self.ensure_connected_for_local_write(snap)?;
             snap.eq_preset = EqPreset::CustomPeq;
-            snap.peq_bands = sorted;
+            snap.peq_bands = display_bands;
             snap.pre_gain_db = valid_pre_gain;
             Ok(())
         })
@@ -800,6 +860,7 @@ impl StudioState {
         if let Ok(mut flag) = self.preview_active.lock() {
             *flag = true;
         }
+        self.set_peq_bands_hydrated(false);
         self.mutate(|snap| {
             snap.connected = true;
             snap.transport_mode = if snap.platform.supports_usb_hid {
@@ -1721,20 +1782,57 @@ impl StudioState {
         preset: EqPreset,
     ) -> Result<StudioSnapshotDto, CommandError> {
         record_user_control_op();
-        let apply_eq_snapshot = |snap: &mut StudioSnapshotDto, connected: bool| {
-            if connected {
-                snap.connected = true;
-            }
-            snap.eq_preset = preset;
-            if let Some(gains) = preset_gains(preset) {
-                for (band, gain) in snap.peq_bands.iter_mut().zip(gains) {
-                    band.gain_db = gain;
-                    band.filter_type = FilterType::Peaking;
+        let prev_preset = self.lock().ok().map(|s| s.eq_preset);
+        let should_sync_custom_peq = preset == EqPreset::CustomPeq
+            && (prev_preset != Some(EqPreset::CustomPeq) || !self.is_peq_bands_hydrated());
+
+        // 真实硬件上内置预设槽与用户自定义 PEQ 槽相互独立，切换内置预设绝不拿假曲线覆写 snap.peq_bands；
+        // 仅当切回 CustomPeq 或缓存未水合时从硬件回读最新自定义 PEQ 与 pre_gain_db。
+        let apply_hardware_eq_snapshot =
+            |snap: &mut StudioSnapshotDto,
+             connected: bool,
+             synced_bands: Option<Vec<PeqBand>>,
+             synced_pre_gain: Option<f32>| {
+                if connected {
+                    snap.connected = true;
                 }
-                let sample_rate = f64::from(snap.stream.sample_rate_hz);
-                snap.pre_gain_db = recommended_pre_gain_db(&snap.peq_bands, sample_rate);
+                snap.eq_preset = preset;
+                if let Some(bands) = synced_bands {
+                    snap.apply_hardware_peq_bands(bands);
+                }
+                if let Some(pg) = synced_pre_gain {
+                    snap.pre_gain_db = pg;
+                }
+                Ok(())
+            };
+
+        let sync_custom_on_controller = |ctrl: Arc<Mm3aController>| async move {
+            if !should_sync_custom_peq {
+                return (None, None);
             }
-            Ok(())
+            let synced_bands = match ctrl.read_all_peq_bands().await {
+                Ok(raw_bands) => {
+                    self.set_peq_bands_hydrated(true);
+                    Some(normalize_display_peq_bands(raw_bands))
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        error = %err,
+                        "切回 CustomPeq 时回读硬件 PEQ 失败，保留既有缓存"
+                    );
+                    None
+                }
+            };
+            let caps = ctrl.capabilities();
+            let synced_pre_gain = if caps.supports_hid_snapshot || caps.supports_ble_gaia_f31 {
+                ctrl.read_v2_snapshot(firmware_version_for_track(caps.track))
+                    .await
+                    .ok()
+                    .map(|hw| hw.pre_gain_db)
+            } else {
+                None
+            };
+            (synced_bands, synced_pre_gain)
         };
 
         match self.resolve_active_backend().await {
@@ -1742,19 +1840,46 @@ impl StudioState {
             ActiveBackend::Daemon(daemon) => match daemon.set_eq_preset(preset, None).await {
                 Ok(_) => {
                     self.set_daemon_reachable(true);
-                    self.mutate(|snap| apply_eq_snapshot(snap, true))
+                    let (synced_bands, synced_pre_gain) = if should_sync_custom_peq {
+                        let bands = match daemon.read_peq_bands().await {
+                            Ok((_rev, raw_bands)) => {
+                                self.set_peq_bands_hydrated(true);
+                                Some(normalize_display_peq_bands(raw_bands))
+                            }
+                            Err(err) => {
+                                tracing::warn!(
+                                    error = %err,
+                                    "通过 mm3a-daemon 切回 CustomPeq 回读 PEQ 失败，保留既有缓存"
+                                );
+                                None
+                            }
+                        };
+                        let pg = daemon.snapshot().await.ok().map(|(_, hw)| hw.pre_gain_db);
+                        (bands, pg)
+                    } else {
+                        (None, None)
+                    };
+                    self.mutate(|snap| {
+                        apply_hardware_eq_snapshot(snap, true, synced_bands, synced_pre_gain)
+                    })
                 }
                 Err(err) => {
                     if let Some(ctrl) = self.fallback_on_daemon_error(&err).await {
                         ctrl.set_eq_preset(preset).await?;
-                        return self.mutate(|snap| apply_eq_snapshot(snap, false));
+                        let (synced_bands, synced_pre_gain) = sync_custom_on_controller(ctrl).await;
+                        return self.mutate(|snap| {
+                            apply_hardware_eq_snapshot(snap, false, synced_bands, synced_pre_gain)
+                        });
                     }
                     Err(err.into())
                 }
             },
             ActiveBackend::Controller(ctrl) => {
                 ctrl.set_eq_preset(preset).await?;
-                self.mutate(|snap| apply_eq_snapshot(snap, false))
+                let (synced_bands, synced_pre_gain) = sync_custom_on_controller(ctrl).await;
+                self.mutate(|snap| {
+                    apply_hardware_eq_snapshot(snap, false, synced_bands, synced_pre_gain)
+                })
             }
             ActiveBackend::Preview | ActiveBackend::None => self.set_eq_preset(preset),
         }
@@ -1819,9 +1944,11 @@ impl StudioState {
                     persist,
                 )
                 .await?;
+            self.set_peq_bands_hydrated(true);
+            let display_bands = normalize_display_peq_bands(sorted_bands);
             self.mutate(|snap| {
                 snap.eq_preset = EqPreset::CustomPeq;
-                snap.peq_bands = sorted_bands;
+                snap.peq_bands = display_bands;
                 snap.pre_gain_db = final_pg;
                 Ok(())
             })
@@ -1845,12 +1972,14 @@ impl StudioState {
                 {
                     Ok((_, result_val)) => {
                         self.set_daemon_reachable(true);
+                        self.set_peq_bands_hydrated(true);
                         let final_pg =
                             require_daemon_rpc_f32(&result_val, "peq.apply_bands", "headroomDb")?;
+                        let display_bands = normalize_display_peq_bands(sorted);
                         self.mutate(|snap| {
                             snap.connected = true;
                             snap.eq_preset = EqPreset::CustomPeq;
-                            snap.peq_bands = sorted;
+                            snap.peq_bands = display_bands;
                             snap.pre_gain_db = final_pg;
                             Ok(())
                         })
@@ -3467,6 +3596,7 @@ impl StudioState {
     /// 同步安装初始进程内 Mock 轨道（供 `lib.rs` `setup` 读取 `MM3A_MOCK_TRACK` 时使用）。
     pub fn install_dev_mock_track_sync(&self, track: FirmwareTrack) {
         let _ = self.dev_debug.install_mock_track(track);
+        self.set_peq_bands_hydrated(false);
         let mut preview_guard = self
             .preview_active
             .lock()
@@ -3490,6 +3620,7 @@ impl StudioState {
     ) -> Result<StudioSnapshotDto, CommandError> {
         let started = std::time::Instant::now();
         let _ = self.dev_debug.install_mock_track(track);
+        self.set_peq_bands_hydrated(false);
         {
             let mut preview_guard = self
                 .preview_active
@@ -3551,6 +3682,7 @@ impl StudioState {
             request.transport_mode,
             request.online,
         );
+        self.set_peq_bands_hydrated(false);
         {
             let mut preview_guard = self
                 .preview_active

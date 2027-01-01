@@ -154,6 +154,8 @@ pub enum RpcMethod {
     DeviceSnapshot,
     #[serde(rename = "device.read_vu_telemetry")]
     DeviceReadVuTelemetry,
+    #[serde(rename = "device.read_peq_bands")]
+    DeviceReadPeqBands,
     #[serde(rename = "device.set_input_source")]
     DeviceSetInputSource,
     #[serde(rename = "device.set_master_volume")]
@@ -245,6 +247,7 @@ impl RpcMethod {
             Self::DeviceProbe => "device.probe",
             Self::DeviceSnapshot => "device.snapshot",
             Self::DeviceReadVuTelemetry => "device.read_vu_telemetry",
+            Self::DeviceReadPeqBands => "device.read_peq_bands",
             Self::DeviceSetInputSource => "device.set_input_source",
             Self::DeviceSetMasterVolume => "device.set_master_volume",
             Self::DeviceApplyVolumeCommand => "device.apply_volume_command",

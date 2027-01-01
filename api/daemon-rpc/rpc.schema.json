@@ -31,6 +31,7 @@
         "device.probe",
         "device.snapshot",
         "device.read_vu_telemetry",
+        "device.read_peq_bands",
         "device.set_input_source",
         "device.set_master_volume",
         "device.apply_volume_command",

@@ -28,6 +28,10 @@ export function formatActionNotice(notice: ActionNotice, m: Messages): string {
       return notice.enabled ? n.offTimerEnabled(notice.minutes) : n.offTimerDisabled;
     case 'eq_preset_applied':
       return n.eqPresetApplied;
+    case 'quick_peq_pinned':
+      return n.quickPeqPinned(notice.title);
+    case 'quick_peq_unpinned':
+      return n.quickPeqUnpinned(notice.title);
     case 'community_preset_applied':
       return n.communityPresetApplied(m.eq.community.presets[notice.presetId].title);
     case 'community_remote_preset_applied':

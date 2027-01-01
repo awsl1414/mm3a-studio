@@ -931,6 +931,8 @@ export type ActionNotice =
   | { kind: 'bt_game_mode_changed'; enabled: boolean }
   | { kind: 'off_timer_changed'; enabled: boolean; minutes: number }
   | { kind: 'eq_preset_applied'; preset: EqPreset }
+  | { kind: 'quick_peq_pinned'; title: string }
+  | { kind: 'quick_peq_unpinned'; title: string }
   | { kind: 'community_preset_applied'; presetId: CommunityPresetId }
   | { kind: 'community_remote_preset_applied'; title: string }
   | { kind: 'community_preset_failed' }

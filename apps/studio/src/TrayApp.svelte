@@ -9,7 +9,9 @@ import {
   MoonStar,
   Pin,
   PinOff,
+  Plus,
   RefreshCw,
+  Settings2,
   ShieldAlert,
   ShieldCheck,
   Volume2,
@@ -36,9 +38,11 @@ import {
   deviceStore,
   i18nStore,
   mountStudioStores,
+  quickPeqStore,
   themeStore,
   unmountStudioStores,
 } from './lib/stores';
+import { isQuickPeqProfileActive, type QuickPeqProfile } from './lib/stores/quick-peq.svelte';
 
 onMount(() => {
   void mountStudioStores('popover');
@@ -108,6 +112,25 @@ let activeTrayEqPreset = $derived(
     ? deviceStore.snapshot.eqPreset
     : null,
 );
+let trayQuickPeqRows = $derived(
+  quickPeqStore.profiles.map((profile) => ({
+    profile,
+    active: isQuickPeqProfileActive(profile, {
+      isOnline: deviceStore.isOnline,
+      eqPreset: deviceStore.snapshot.eqPreset,
+      activeProfileId: quickPeqStore.activeProfileId,
+      hardwareBands: deviceStore.snapshot.peqBands,
+      hardwarePreGainDb: deviceStore.snapshot.preGainDb,
+    }),
+    pending: quickPeqStore.applyingProfileId === profile.id,
+  })),
+);
+
+async function applyQuickPeqProfile(profile: QuickPeqProfile): Promise<void> {
+  await quickPeqStore.applyProfile(profile, () => {
+    void deviceStore.focusMainWindowTab('eq_community');
+  });
+}
 </script>
 
 <svelte:window onkeydown={handleKeydown} />
@@ -532,7 +555,10 @@ let activeTrayEqPreset = $derived(
           disabled={!deviceStore.canSwitchEqPreset}
           trackClass="gap-1 rounded-full p-1 [--lg-seg-track-radius:9999px] [--lg-seg-thumb-radius:9999px]"
           itemClass="flex items-center justify-center truncate rounded-full px-2 py-1.5 text-center text-[11px] font-medium"
-          onChange={(next) => void deviceStore.setEqPreset(next)}
+          onChange={(next) => {
+            quickPeqStore.setActiveProfileId(null);
+            void deviceStore.setEqPreset(next);
+          }}
         >
           {#snippet item({ item: entry, active })}
             <span
@@ -548,6 +574,81 @@ let activeTrayEqPreset = $derived(
             </span>
           {/snippet}
         </LiquidGlassSegment>
+
+        <div
+          data-testid="tray-quick-peq-section"
+          class="mt-2.5 border-t border-studio-border-soft pt-2.5"
+        >
+          <div class="mb-1.5 flex items-center justify-between gap-2 text-[10.5px]">
+            <div class="flex min-w-0 items-center gap-1.5">
+              <span class="truncate font-medium text-studio-subtle">
+                {m.console.quickPeq.sectionTitle}
+              </span>
+              {#if quickPeqStore.count > 0}
+                <span class="rounded-full bg-studio-panel px-1.5 py-0.5 font-mono text-[9.5px] text-studio-subtle tabular-nums">
+                  {quickPeqStore.count}
+                </span>
+              {/if}
+            </div>
+            <button
+              type="button"
+              data-testid="tray-quick-peq-manage-btn"
+              onclick={() => void deviceStore.focusMainWindowTab('console')}
+              class="studio-btn-glass studio-focus-ring inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--studio-card-border)] bg-studio-panel px-2 py-0.5 text-[10px] font-medium text-studio-muted hover:border-studio-muted/45 hover:text-studio-ink"
+            >
+              <Settings2 class="h-2.5 w-2.5" aria-hidden="true" />
+              <span>{m.console.quickPeq.manageButton}</span>
+            </button>
+          </div>
+
+          {#if trayQuickPeqRows.length === 0}
+            <button
+              type="button"
+              data-testid="tray-quick-peq-empty-btn"
+              onclick={() => void deviceStore.focusMainWindowTab('console')}
+              class="studio-focus-ring flex w-full items-center justify-center gap-1.5 rounded-full border border-dashed border-[var(--studio-card-border)] bg-studio-panel/60 px-2.5 py-1.5 text-[10.5px] font-medium text-studio-muted transition-colors hover:border-accent-cyan/50 hover:text-accent-cyan"
+            >
+              <Plus class="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span class="truncate">{m.common.tray.quickPeqEmptyAction}</span>
+            </button>
+          {:else}
+            <div class="grid grid-cols-2 gap-1.5">
+              {#each trayQuickPeqRows as { profile, active, pending } (profile.id)}
+                <button
+                  type="button"
+                  data-testid="tray-quick-peq-item"
+                  disabled={pending}
+                  aria-pressed={active}
+                  title={deviceStore.canWritePeqHardware
+                    ? m.console.quickPeq.applyTooltip(profile.name)
+                    : m.common.tray.quickPeqOpenWorkbenchTooltip(profile.name)}
+                  onclick={() => void applyQuickPeqProfile(profile)}
+                  class={`studio-btn-glass studio-focus-ring flex min-w-0 items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-left text-[11px] font-medium transition-colors ${
+                    active
+                      ? 'border-accent-cyan/60 bg-accent-cyan/15 text-accent-cyan'
+                      : 'border-[var(--studio-card-border)] bg-studio-panel text-studio-ink hover:border-studio-muted/45 hover:bg-studio-elevated/70'
+                  }`}
+                >
+                  <span
+                    class={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                      active ? 'bg-accent-cyan' : 'bg-studio-border'
+                    }`}
+                    aria-hidden="true"
+                  ></span>
+                  <span class="truncate">{profile.name}</span>
+                </button>
+              {/each}
+            </div>
+            {#if !deviceStore.canWritePeqHardware}
+              <p
+                data-testid="tray-quick-peq-offline-hint"
+                class="mt-1.5 text-[10px] leading-snug text-studio-subtle"
+              >
+                {m.common.tray.quickPeqOfflineHint}
+              </p>
+            {/if}
+          {/if}
+        </div>
       </section>
     </div>
 

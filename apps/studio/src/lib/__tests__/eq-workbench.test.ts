@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BAND_NODE_COLORS,
   capabilitiesForTrack,
+  createFlatPeqBands,
   MM3A_BAND_COUNT_PRESETS,
   MM3A_BASELINE_FR_POINTS,
   type Mm3aBandCountPresetId,
@@ -932,5 +933,87 @@ describe('18 段硬件 PEQ 能力发现、MM3A 段数预设、Bank 分组与社�
     expect(apo).toContain('Filter 2: ON LPQ Fc 16000 Hz Q 0.707');
     expect(apo).toContain('Filter 3: ON PK Fc 160 Hz Gain -2.5 dB Q 2.345');
     expect(apo).not.toMatch(/ON (?:HPQ|LPQ)[^\n]*Gain/);
+  });
+
+  it('冷启异步收到硬件 8/18 段曲线时完整同步且零误亮未写入，尾段 Off 与禁用段语义等价', async () => {
+    let hwLimit = 18;
+    const communityBands: PeqBand[] = [
+      { index: 0, freq_hz: 62, q: 1.2, gain_db: -2.0, filter_type: 'Peaking' },
+      { index: 1, freq_hz: 150, q: 1.5, gain_db: -2.5, filter_type: 'Peaking' },
+      { index: 2, freq_hz: 300, q: 1.1, gain_db: -1.0, filter_type: 'Peaking' },
+      { index: 3, freq_hz: 800, q: 1.0, gain_db: 0.0, filter_type: 'Peaking' },
+      { index: 4, freq_hz: 2_000, q: 1.3, gain_db: 1.3, filter_type: 'Peaking' },
+      { index: 5, freq_hz: 4_500, q: 1.2, gain_db: 0.8, filter_type: 'Peaking' },
+      { index: 6, freq_hz: 8_000, q: 1.0, gain_db: 0.5, filter_type: 'Peaking' },
+      { index: 7, freq_hz: 12_000, q: 0.9, gain_db: 0.0, filter_type: 'Peaking' },
+    ];
+    const padded18FromHw: PeqBand[] = [
+      ...communityBands,
+      ...Array.from({ length: 10 }, (_, offset) => ({
+        index: 8 + offset,
+        freq_hz: 1_000,
+        q: 1.0,
+        gain_db: 0.0,
+        filter_type: 'Off' as const,
+      })),
+    ];
+
+    const appliedSnaps: Array<{ bands: PeqBand[]; preGainDb: number }> = [];
+    const wb = new EqWorkbenchStore({
+      getHardwareBandLimit: () => hwLimit,
+      applyToDevice: async (bands, preGainDb) => {
+        appliedSnaps.push({ bands, preGainDb });
+        // 模拟真实后端写入 18 段后推送裁剪好的 8 段（或 18 段带尾部 Off）快照回流
+        wb.syncFromDevice(bands, preGainDb, false);
+        return true;
+      },
+    });
+
+    // 1. 冷启首帧收到离线默认平直快照，随后异步收到硬件回读的 18 段（8..17 为 Off）+ -1.3 dB
+    wb.syncFromDevice(createFlatPeqBands(), 0, false);
+    expect(wb.dirty).toBe(false);
+
+    wb.syncFromDevice(padded18FromHw, -1.3, false);
+    expect(wb.bands).toHaveLength(8);
+    expect(wb.bands[1].gain_db).toBe(-2.5);
+    expect(wb.preGainDb).toBe(-1.3);
+    expect(wb.dirty).toBe(false);
+
+    // 2. 写入 8 段调音到 18 段 v2-full 硬件：载荷补齐 18 段，工作台保持 8 段且 dirty === false
+    wb.updateBand(0, { gain_db: -3.2 }, true);
+    expect(wb.dirty).toBe(true);
+    const wrote = await wb.writeToDevice(true);
+    expect(wrote).toBe(true);
+    expect(appliedSnaps.at(-1)?.bands).toHaveLength(18);
+    expect(wb.bands).toHaveLength(8);
+    expect(wb.dirty).toBe(false);
+
+    // 3. UI 中旁通某段（enabled=false, filter_type='Peaking'）写入硬件后读回 FilterType::Off(Q=1.0) 不误亮未写入
+    wb.toggleBandEnabled(7);
+    expect(wb.bands[7].enabled).toBe(false);
+    expect(wb.bands[7].filter_type).toBe('Peaking');
+    const wroteBypassed = await wb.writeToDevice(false);
+    expect(wroteBypassed).toBe(true);
+    expect(wb.dirty).toBe(false);
+
+    // 4. 硬件真实启用第 12 段（索引 11）且 12..17 为 Off 时，完整保留 12 段且 dirty === false
+    const hwWith12Active = padded18FromHw.map((b, i) =>
+      i === 11
+        ? { ...b, freq_hz: 3_200, q: 1.8, gain_db: -1.6, filter_type: 'Peaking' as const }
+        : b,
+    );
+    wb.syncFromDevice(hwWith12Active, -1.6, false);
+    expect(wb.bands).toHaveLength(12);
+    expect(wb.bands[11].freq_hz).toBe(3_200);
+    expect(wb.dirty).toBe(false);
+    expect(wb.exceedsHardwareLimit).toBe(false);
+
+    const wb8 = new EqWorkbenchStore({ getHardwareBandLimit: () => 8 });
+    wb8.syncFromDevice(hwWith12Active, -1.6, false);
+    expect(wb8.bands).toHaveLength(12);
+    expect(wb8.dirty).toBe(false);
+    expect(wb8.exceedsHardwareLimit).toBe(true);
+    hwLimit = 8;
+    expect(hwLimit).toBe(8);
   });
 });

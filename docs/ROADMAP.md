@@ -39,11 +39,16 @@ flowchart LR
   - `mm3a-daemon`：本地单拥有者守护进程（Unix Domain Socket `0600` / Windows Named Pipe `\\.\pipe\mm3a-daemon`）NDJSON JSON-RPC 2.0 服务骨架与方法契约；
   - `mm3a-cli`：`DeviceBackend` 抽象（`auto`/`direct`/`daemon`/`mock`）、全局 `--json` 稳定信封、`fot`/`protocol`/`schema`/`device` 子命令及契约集成测试。
 
-## S3：桌面三窗口应用、跨平台原生能力与 SSOT 加固（核心代码已落地，待真机联调）
+## S3：桌面三窗口应用、跨平台原生能力与 SSOT 加固（macOS / Android 真机已验；Win/Linux/iOS 待真机签收）
 
 - 桌面三窗口 `apps/studio`（`main` / `popover` / 按需透明 `mascot`，Tauri 2 + Svelte 5 Runes + Vite 8 + Tailwind CSS v4 + `bits-ui`）已落地多 Store/DI、Vitest 单测、正交外观极性 × 双变体主题与自定义工坊、三位原创透明 WebP 旗舰伙伴（米娅/小晴/露娜）、独立高频 `studio://vu-telemetry` 频道、真实跨平台开机自启（macOS LaunchAgent / Windows HKCU Run / Linux XDG `.desktop`）、`automation_runtime.rs` 跨平台前台应用检测与 Wayland 优雅降级、安全清单默认未勾选与原厂 `1.2.5` 音量滑块硬锁止。
 - 验证金字塔（`scripts/verify.mjs`）已升级纳入 Rust `--all-features` 与 `--no-default-features`、API Schema 校验、条件 Vitest、跨语言 Python↔Rust `.fot`/`v2_cfg_t` 互验（`scripts/verify_fot_interop.py`）与条件 Unicorn 回归（7/7）。
-- 后续完善 **Track A（原厂 `1.2.5` 零刷机）** 真机联调：
+- **Track A（原厂 `1.2.5` 零刷机）与平台联调状态**：
+  - **macOS（USB-C + 纯蓝牙）**：已完成实体 MM3A 探测、只读快照、托盘快捷调音同步与重启/重连真实 PEQ 回读（含 `W97` `ac10e9d` USB-C `mm3a-cli` 18 段 PEQ 临时写入 → 真实回读 → 逐位恢复闭环）；
+  - **Android（小米 13 BLE / USB OTG）**：已完成 BLE + USB OTG 真机联调验证；
+  - **Windows / Linux 桌面**：CI 构建通过，待社区真机反馈；
+  - **iOS 移动端**：已完成 iOS 27.3 模拟器验证，待实体 iPhone 真机签收。
+- 核心能力范围：
   - USB 信息读取、6 组预设与自适应 PEQ（原厂/`v2-lite` 8 段，`v2-full`/`v2-debug` 原生对称 18 段；`duckPreGainOnEqWrite` 防爆音、原厂 Flash 磨损保护与禁用高频 `0x23` 拖动）；
   - BLE GAIA L/R 互换 (`F30`)、EQ/PEQ (`F5`)、永久提示音静音与音量 (`F14`)、Sony LDAC 开关 (`F16`)、远程关机 (`F24`)；
   - 水月雨 Hub 社区 PEQ 浏览/搜索/试听/一键应用、官方参考/目标曲线、账号登录与云端同步；
@@ -51,18 +56,19 @@ flowchart LR
   - 桌面自动化：全局自定义快捷键（含 Linux Wayland）、应用/场景自动触发、开机自启与静默最小化到托盘；
   - 免拆机固件调试台只读诊断视图。
 
-## S4：统一自定义固件 `v2` 与安全 OTA 刷机闭环（工具链已就绪，待真机关口）
+## S4：统一自定义固件 `v2` 与安全 OTA 刷机闭环（macOS + 实体 MM3A 真机已签收）
 
 - 已在 `firmware/` 落地声明式补丁配置 `firmware/patches/profiles/{v2-lite,v2-full,v2-debug}.toml`、`firmware/tools/build_patch.py` 静态安全门禁、动态加载 `manifest.json` 全部洞位（`R0..R2/C1..C19/M1..M5`，共 27 洞 / 67 锚点，`62/96/101` 补丁）的 `check_upstream_firmware.py` 与支持 `--patched-fot`/`--require-firmware` 的 `mm3a_unicorn_verify.py`（含对称 18 段 PEQ Check 7 与切模式防杂音/跨模静音/BLE `F23` RAM 保活 `Case U-09` 端到端仿真门禁）。
-- 后续在应用内完成一键安全 BLE `FF15` OTA 刷机与回滚向导真机联调（本地离线 `.fot` 构建器、`fsync` 回执、≥ 5 s 终块保连）。
-- **必须按序通过真机验证关口**（完整可执行步骤、判定标准与可填写签收记录表见 [REAL_DEVICE_VERIFICATION_SOP.md](./REAL_DEVICE_VERIFICATION_SOP.md)；当前全部真机项均为待实体音箱现场执行）：
-  1. **Phase 0（原厂零写入）**：原始 USB 193 B 描述符核对、只读 HID 探针、BLE `F30`/`F5`/`F14`/`F16` 实测；
-  2. **Phase 1（`v2-lite` 最小闭环）**：UAC1 FU2 16 档原生音量与静音无爆音、Mode `19 → 6` 与 5 路输入直切、HID `0x30` 修复通过 Hub `Gu()`、HID `0x23` 零磨损验证、刷回官方 `1.2.5` 回滚验证；
-  3. **Phase 2（`v2-full` 完整版）**：Module D 强制断连防蓝灯死机实测、动态自动休眠 (`0x39`/`0x2A`)、易失主音量 (`0x24`)、WS2812B LED (`0x25`)、24 B 快照 (`0x26`)、开机配置 (`0x29`) 与 BLE GAIA `F31`。
+- **实体 MM3A 真机验证进展**（详细签收摘要见 [REAL_DEVICE_VERIFICATION_SOP.md](./REAL_DEVICE_VERIFICATION_SOP.md)；未测平台与实验室探针仍保持诚实待填）：
+  1. **Phase 0（原厂零写入）**：macOS 纯蓝牙 `F0`/`F5`/`F14`/`F16`/`F30` 只读探测与快照、USB-C 基线及 `1.2.5` 回滚对比已通过；
+  2. **Phase 1（`v2-lite` 最小闭环）**：已完成实体 MM3A 6 跳真机 OTA 实测（含 `W78B` `v2-lite`/`v2-full`/`v2-debug` 与免按键 `sw_reset_kick(4)` 6–10 s 自动重启回连 + 原厂 `1.2.5` 回滚闭环）；
+  3. **Phase 2（`v2-full` / `v2-debug` 与 `v2.1`）**：`REQ-80` 双 `ACM8625S` 硅片实测通过（0.05 dB 平衡误差 `< 0.00003 dB`、`-3 dB` 单声道 180° 反相无爆音、2.5 kHz 分频 4/4 禁区拦截、`C15` EP0 追踪、USB/BLE 快速切源 24 连点 0 断联与五层消爆音、WS2812B 律动与 `v2-debug` 代理隔离）；`W90` 纯蓝牙 4 项回归 + 免按键无线刷回 `W78B v2-full` 通过；`W97`（`ac10e9d`）实体 USB-C `mm3a-cli` 18 段 PEQ 临时写入 → 真实回读 → 恢复原态逐位校验通过。
 
 ## S5：全 5 平台与已确认扩展全面落地
 
-- **全 5 平台系统集成与打包配置（配置已落盘，待真机打包实测）**：统一归口 [packaging/README.md](../packaging/README.md)，包含 Linux `udev` (`35d8:012e`, `0660`/`uaccess`) 与 systemd/Wayland 快捷键、macOS 非沙盒 `Entitlements.plist` 与固定签名指引、Windows NSIS/MSI/Named Pipe 说明、Android（BLE + USB OTG HID）与 iOS（纯 BLE GATT，零 MFi）Tauri 2 Mobile 叠加配置。
+- **全 5 平台系统集成与打包配置**：统一归口 [packaging/README.md](../packaging/README.md)，包含 Linux `udev` (`35d8:012e`, `0660`/`uaccess`) 与 systemd/Wayland 快捷键、macOS 非沙盒 `Entitlements.plist` 与固定签名指引、Windows NSIS/MSI/Named Pipe 说明、Android（BLE + USB OTG HID）与 iOS（纯 BLE GATT，零 MFi）Tauri 2 Mobile 叠加配置。
+  - **已实机验证**：macOS（USB-C + 纯蓝牙）、Android（小米 13 BLE / USB OTG）；
+  - **待社区/真机签收**：Windows、Linux 桌面（CI 构建通过，待社区真机反馈）、iOS（iOS 27.3 模拟器验证，待实体 iPhone 真机签收）。
 - **声学与硬件扩展（`v2.1` 协议扩展，严格沿用 E-16 非冲突槽位）**：
   - 实时硬件立体声 VU 表与真实采样率徽章（`0x14366/6A/68`、`SYS+0x52`，`HID 0x26 page=1` / `0x3B`）；
   - 0.05 dB 演播室级 L/R 平衡微调与一键单声道下混（`ACM8625S` `P04:0x7C..0x83` 与 `P04:0x20..0x2F`）；

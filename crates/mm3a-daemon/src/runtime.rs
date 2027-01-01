@@ -360,6 +360,7 @@ impl DaemonRuntime {
             RpcMethod::DeviceList => self.handle_device_list(id, rev).await,
             RpcMethod::DeviceSnapshot => self.handle_device_snapshot(id, rev).await,
             RpcMethod::DeviceReadVuTelemetry => self.handle_read_vu(id, rev).await,
+            RpcMethod::DeviceReadPeqBands => self.handle_read_peq_bands(id, rev).await,
             RpcMethod::PeqSolveAutoEq => self.handle_solve_autoeq(id, rev, &request.params),
             RpcMethod::PeqImportApo => self.handle_import_apo(id, rev, &request.params),
             RpcMethod::PeqExportApo => self.handle_export_apo(id, rev, &request.params),
@@ -652,6 +653,20 @@ impl DaemonRuntime {
                 }
                 serialize_ok(id, rev, vu)
             }
+            Err(err) => RpcResponse::err(id, rev, map_core_error(err)),
+        }
+    }
+
+    async fn handle_read_peq_bands(&self, id: RequestId, rev: u64) -> RpcResponse {
+        match self.controller.read_all_peq_bands().await {
+            Ok(bands) => RpcResponse::ok(
+                id,
+                rev,
+                json!({
+                    "bandCount": bands.len(),
+                    "bands": bands,
+                }),
+            ),
             Err(err) => RpcResponse::err(id, rev, map_core_error(err)),
         }
     }

@@ -28,7 +28,7 @@ use crate::error::CommandError;
 pub use model::default_peq_bands;
 pub use model::{
     OtaStatusDto, PlatformCapabilities, SnapshotNotifier, StudioSnapshotDto, VisualPreferencesDto,
-    firmware_version_for_track, is_ota_phase_active, preset_gains,
+    firmware_version_for_track, is_ota_phase_active, normalize_display_peq_bands, preset_gains,
     signed_balance_to_attenuation_pair, volume_step_to_db,
 };
 
@@ -104,6 +104,8 @@ pub struct StudioState {
     pub(crate) auto_reconnect_in_flight: AtomicBool,
     /// 纯 BLE 模式下连续 `ble_timeout` 硬超时计数器：用于防止单次固件忙超时误杀健康 BLE 连接。
     pub(crate) consecutive_ble_timeouts: AtomicU32,
+    /// 当前连接代际内是否已完成真实硬件 PEQ 频段回读水合（断连/切轨后自动清零，避免高频轮询重复读取）。
+    pub(crate) peq_bands_hydrated: AtomicBool,
     pub(crate) preview_active: Mutex<bool>,
     #[cfg(any(desktop, test))]
     pub(crate) debug_registers: Mutex<Vec<I2cRegisterSnapshotDto>>,
@@ -216,6 +218,7 @@ impl StudioState {
             ble_scan_in_progress: AtomicBool::new(false),
             auto_reconnect_in_flight: AtomicBool::new(false),
             consecutive_ble_timeouts: AtomicU32::new(0),
+            peq_bands_hydrated: AtomicBool::new(false),
             preview_active: Mutex::new(false),
             #[cfg(any(desktop, test))]
             debug_registers: Mutex::new(Vec::new()),
@@ -290,6 +293,7 @@ impl StudioState {
             ble_scan_in_progress: AtomicBool::new(false),
             auto_reconnect_in_flight: AtomicBool::new(false),
             consecutive_ble_timeouts: AtomicU32::new(0),
+            peq_bands_hydrated: AtomicBool::new(false),
             preview_active: Mutex::new(false),
             #[cfg(any(desktop, test))]
             debug_registers: Mutex::new(Vec::new()),
@@ -354,6 +358,7 @@ impl StudioState {
             ble_scan_in_progress: AtomicBool::new(false),
             auto_reconnect_in_flight: AtomicBool::new(false),
             consecutive_ble_timeouts: AtomicU32::new(0),
+            peq_bands_hydrated: AtomicBool::new(false),
             preview_active: Mutex::new(true),
             #[cfg(any(desktop, test))]
             debug_registers: Mutex::new(Vec::new()),
@@ -390,6 +395,7 @@ impl StudioState {
             ble_scan_in_progress: AtomicBool::new(false),
             auto_reconnect_in_flight: AtomicBool::new(false),
             consecutive_ble_timeouts: AtomicU32::new(0),
+            peq_bands_hydrated: AtomicBool::new(false),
             preview_active: Mutex::new(false),
             #[cfg(any(desktop, test))]
             debug_registers: Mutex::new(Vec::new()),
@@ -534,10 +540,19 @@ impl StudioState {
         self.consecutive_ble_timeouts.store(0, Ordering::Release);
     }
 
+    pub(crate) fn is_peq_bands_hydrated(&self) -> bool {
+        self.peq_bands_hydrated.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set_peq_bands_hydrated(&self, hydrated: bool) {
+        self.peq_bands_hydrated.store(hydrated, Ordering::Release);
+    }
+
     pub(crate) fn transition_disconnected_if_needed(
         &self,
     ) -> Result<StudioSnapshotDto, CommandError> {
         self.reset_consecutive_ble_timeouts();
+        self.set_peq_bands_hydrated(false);
         let (snapshot, vu_cleared) = {
             let mut guard = self.lock()?;
             let mut vu_cleared = false;

@@ -3,7 +3,9 @@ import type { Mm3aCuratedPreset } from '../mm3a-peq-presets';
 import { recommendedPreGainDb } from '../peq-math';
 import type { StudioTransport } from '../transport';
 import type {
+  ActionNotice,
   CommunityPresetRemoteDto,
+  EqPreset,
   FilterType,
   PeqBand,
   StoragePeqProfileDto,
@@ -41,6 +43,21 @@ export interface CreateQuickPeqInput {
 
 export interface QuickPeqStoreOptions {
   getHardwareBandLimit?: () => number;
+  canWritePeqHardware?: () => boolean;
+  getSampleRateHz?: () => number;
+  getPersistMode?: () => 'temporary' | 'persistent';
+  applyPeqBands?: (bands: PeqBand[], preGainDb: number, persist: boolean) => Promise<boolean>;
+  onNotice?: (notice: ActionNotice) => void;
+}
+
+export interface QuickPeqApplyDeps {
+  canWritePeqHardware: boolean;
+  sampleRateHz: number;
+  persistMode: 'temporary' | 'persistent';
+  applyPeqBands: (bands: PeqBand[], preGainDb: number, persist: boolean) => Promise<boolean>;
+  setActiveQuickPeqId: (id: string) => void;
+  notify: (notice: ActionNotice) => void;
+  openInWorkbench: (profile: QuickPeqProfile) => void;
 }
 
 export type QuickPeqErrorReason = 'empty_name' | 'duplicate_name' | 'limit_reached' | 'not_found';
@@ -241,15 +258,57 @@ export function countActiveQuickPeqBands(profile: Pick<QuickPeqProfile, 'bands'>
   return profile.bands.filter((b) => b.filter_type !== 'Off').length;
 }
 
+/** 快捷 PEQ 应用编排：硬件可写时自动叠加防削波余量并下发，否则转交回退路径（调音台预览或聚焦主窗）。 */
+export async function applyQuickPeqProfileToDevice(
+  profile: QuickPeqProfile,
+  deps: QuickPeqApplyDeps,
+): Promise<boolean> {
+  if (!deps.canWritePeqHardware) {
+    deps.openInWorkbench(profile);
+    return false;
+  }
+  const safePreGain = clampPreGainDb(
+    Math.min(profile.preGainDb, recommendedPreGainDb(profile.bands, deps.sampleRateHz)),
+  );
+  const persist = deps.persistMode === 'persistent';
+  const ok = await deps.applyPeqBands(profile.bands, safePreGain, persist);
+  if (ok) {
+    deps.setActiveQuickPeqId(profile.id);
+    deps.notify({ kind: 'eq_preset_applied', preset: 'CustomPeq' });
+  }
+  return ok;
+}
+
+/** 判断某套快捷调音在当前硬件快照下是否处于生效高亮态（支持按 ID 与真实频段参数双路对账）。 */
+export function isQuickPeqProfileActive(
+  profile: QuickPeqProfile,
+  state: {
+    isOnline: boolean;
+    eqPreset: EqPreset;
+    activeProfileId: string | null;
+    hardwareBands: readonly PeqBand[];
+    hardwarePreGainDb: number;
+  },
+): boolean {
+  if (!state.isOnline || state.eqPreset !== 'CustomPeq') {
+    return false;
+  }
+  if (state.activeProfileId === profile.id) {
+    return true;
+  }
+  return isQuickPeqMatchingHardware(profile, state.hardwareBands, state.hardwarePreGainDb);
+}
+
 /**
- * 主控台可编辑自定义快捷 PEQ 配置 Store（Svelte 5 Runes）：
+ * 主控台与托盘浮窗共用的可编辑自定义快捷 PEQ 配置 Store（Svelte 5 Runes）：
  * - 硬件仅保留 4 固定槽 + 1 个自定义 PEQ 槽，本 Store 在不伪造额外硬件槽位的前提下，
- *   允许用户管理最多 12 套常用 8 段 PEQ 快捷方案并通过真实自定义 PEQ 路径一键应用；
+ *   允许用户管理最多 12 套常用 PEQ 快捷方案并通过真实自定义 PEQ 路径一键应用；
  * - 持久化与跨窗口同步全面收口至宿主分级存储引擎（`peq_profiles` + `studio://storage-changed`）。
  */
 export class QuickPeqStore {
   profiles = $state<QuickPeqProfile[]>([]);
   activeProfileId = $state<string | null>(null);
+  applyingProfileId = $state<string | null>(null);
 
   count = $derived(this.profiles.length);
   canAddMore = $derived(this.profiles.length < QUICK_PEQ_MAX_ITEMS);
@@ -257,10 +316,25 @@ export class QuickPeqStore {
   private transport: StudioTransport | null = null;
   private unlistenStorageChanged: (() => void) | null = null;
   private syncGeneration = 0;
+  private reloadSeq = 0;
   private readonly getHardwareBandLimit?: () => number;
+  private readonly canWritePeqHardware?: () => boolean;
+  private readonly getSampleRateHz?: () => number;
+  private readonly getPersistMode?: () => 'temporary' | 'persistent';
+  private readonly applyPeqBands?: (
+    bands: PeqBand[],
+    preGainDb: number,
+    persist: boolean,
+  ) => Promise<boolean>;
+  private readonly onNotice?: (notice: ActionNotice) => void;
 
   constructor(options: QuickPeqStoreOptions = {}) {
     this.getHardwareBandLimit = options.getHardwareBandLimit;
+    this.canWritePeqHardware = options.canWritePeqHardware;
+    this.getSampleRateHz = options.getSampleRateHz;
+    this.getPersistMode = options.getPersistMode;
+    this.applyPeqBands = options.applyPeqBands;
+    this.onNotice = options.onNotice;
   }
 
   private resolveTargetBandCount(explicitMaxBands?: number): number {
@@ -300,8 +374,11 @@ export class QuickPeqStore {
   async reloadFromStorage(): Promise<void> {
     const transport = this.transport;
     if (!transport?.storageListPeqProfiles) return;
+    const gen = this.syncGeneration;
+    const seq = ++this.reloadSeq;
     try {
       const rows = await transport.storageListPeqProfiles('quick_peq');
+      if (gen !== this.syncGeneration || seq !== this.reloadSeq) return;
       const loaded: QuickPeqProfile[] = [];
       for (const row of rows) {
         const mapped = fromStorageProfileDto(row);
@@ -319,8 +396,71 @@ export class QuickPeqStore {
     }
   }
 
+  /**
+   * 统一供主控台与托盘浮窗一键应用快捷调音（并发防重入 + 自动叠加防削波余量）。
+   * 若当前设备离线或不可写，则交由调用方提供的 `onUnavailable` 处理，绝不静默伪造写入。
+   */
+  async applyProfile(
+    profile: QuickPeqProfile,
+    onUnavailable?: (profile: QuickPeqProfile) => void,
+  ): Promise<boolean> {
+    if (this.applyingProfileId) return false;
+    this.applyingProfileId = profile.id;
+    try {
+      return await applyQuickPeqProfileToDevice(profile, {
+        canWritePeqHardware: Boolean(this.canWritePeqHardware?.() && this.applyPeqBands),
+        sampleRateHz: this.getSampleRateHz?.() ?? 48_000,
+        persistMode: this.getPersistMode?.() ?? 'persistent',
+        applyPeqBands: (bands, preGainDb, persist) =>
+          this.applyPeqBands
+            ? this.applyPeqBands(bands, preGainDb, persist)
+            : Promise.resolve(false),
+        setActiveQuickPeqId: (id) => this.setActiveProfileId(id),
+        notify: (notice) => this.onNotice?.(notice),
+        openInWorkbench: (target) => onUnavailable?.(target),
+      });
+    } finally {
+      this.applyingProfileId = null;
+    }
+  }
+
+  /**
+   * 跟随跨窗广播的硬件快照收敛 `activeProfileId`：
+   * - 切回原厂固定预设时立即清空；
+   * - 另一窗口或调音台写入了不同 PEQ 频段时清空陈旧 ID，避免新旧两项同时高亮。
+   */
+  syncFromHardwareSnapshot(
+    eqPreset: EqPreset,
+    hardwareBands: readonly PeqBand[],
+    hardwarePreGainDb: number,
+  ): void {
+    if (eqPreset !== 'CustomPeq') {
+      this.activeProfileId = null;
+      return;
+    }
+    if (!this.activeProfileId || hardwareBands.length < PEQ_LIMITS.BAND_COUNT) {
+      return;
+    }
+    const active = this.findById(this.activeProfileId);
+    if (!active) {
+      this.activeProfileId = null;
+      return;
+    }
+    // 忽略应用时因自动防削波余量造成的 preGain 差异，仅校验频段参数本身是否已被外部覆盖。
+    const bandsStillMatch = isQuickPeqMatchingHardware(
+      { ...active, preGainDb: hardwarePreGainDb },
+      hardwareBands,
+      hardwarePreGainDb,
+    );
+    if (!bandsStillMatch) {
+      this.activeProfileId = null;
+    }
+  }
+
   destroy(): void {
     this.syncGeneration += 1;
+    this.reloadSeq += 1;
+    this.applyingProfileId = null;
     if (this.unlistenStorageChanged) {
       this.unlistenStorageChanged();
       this.unlistenStorageChanged = null;

@@ -5,8 +5,9 @@
 //!    `CloseRequested` 与托盘退出均严禁退出或关闭主窗，而是拉起聚焦主控台并广播阻断提示事件；
 //! 2. `main` 窗口在非 OTA 且 `minimize_to_tray == true` 时拦截 `CloseRequested` 并隐藏；
 //! 3. Linux `AppIndicator` 环境下托盘右键菜单显式提供「打开快捷控制浮窗」，保障 `popover` 必达；
-//! 4. Linux Wayland 会话避免 `Position::TrayCenter` 漂移至 `(0,0)`，改用 `TopRight`/居中回退并将
-//!    失焦防抖放宽至 320 ms；Linux 禁用无边框透明以规避 `WebKitGTK` 黑角渲染缺陷；
+//! 4. 非 Wayland 平台采用 `Position::TrayBottomCenter` 紧贴系统栏展开，并按当前屏幕 `work_area()`
+//!    执行物理像素安全区钳位，防止 macOS 刘海菜单栏、Dock 或屏幕边缘裁切浮窗标题栏与底栏；
+//!    Linux Wayland 会话改用 `TopRight`/居中回退并将失焦防抖放宽至 320 ms，禁用无边框透明规避 `WebKitGTK` 黑角；
 //! 5. 语言切换时单次事件循环内同步重建托盘菜单、Tooltip 以及 `main` / `popover` 原生窗口标题。
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -50,6 +51,70 @@ const MAIN_WINDOW_DEFAULT_SIZE: (f64, f64) = (1220.0, 780.0);
 const MAIN_WINDOW_MIN_SIZE: (f64, f64) = (920.0, 620.0);
 /// 扩大托盘浮窗尺寸至 360×520，避免英文及夜间问候态裁剪底部按钮。
 pub const POPOVER_WINDOW_SIZE: (f64, f64) = (360.0, 520.0);
+/// 托盘浮窗外框与当前屏幕可见工作区四边保持的逻辑像素安全间距。
+pub const POPOVER_WORK_AREA_MARGIN_LOGICAL: f64 = 8.0;
+
+/// 屏幕可见工作区矩形（物理像素坐标，兼容副屏负坐标）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PhysicalRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// 将托盘浮窗外框坐标（物理像素）严格钳位至当前屏幕可见工作区安全区内，
+/// 确保顶部标题栏与底部按钮绝不被 macOS 刘海菜单栏、Dock、任务栏或屏幕边缘裁切。
+pub fn clamp_popover_outer_position(
+    pos_x: i32,
+    pos_y: i32,
+    win_width: u32,
+    win_height: u32,
+    work_area: PhysicalRect,
+    scale_factor: f64,
+) -> (i32, i32) {
+    let safe_scale = if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    };
+    #[allow(clippy::cast_possible_truncation)]
+    let margin = (POPOVER_WORK_AREA_MARGIN_LOGICAL * safe_scale)
+        .round()
+        .clamp(0.0, f64::from(i32::MAX / 4)) as i32;
+
+    let work_x = i64::from(work_area.x);
+    let work_y = i64::from(work_area.y);
+    let work_w = i64::from(work_area.width);
+    let work_h = i64::from(work_area.height);
+    let win_w = i64::from(win_width);
+    let win_h = i64::from(win_height);
+    let margin_i64 = i64::from(margin);
+
+    let clamp_axis = |pos: i32, area_start: i64, area_len: i64, win_len: i64| -> i32 {
+        let min_pos = area_start + margin_i64;
+        let max_pos = area_start + area_len - win_len - margin_i64;
+        let clamped = if max_pos >= min_pos {
+            i64::from(pos).clamp(min_pos, max_pos)
+        } else {
+            // 极端小屏下优先保住左上角标题栏完整可见，且尽量不越过右下边界。
+            let tight_max = (area_start + area_len - win_len).max(area_start);
+            i64::from(pos).clamp(area_start, tight_max)
+        };
+        i32::try_from(clamped).unwrap_or_else(|_| {
+            if clamped < i64::from(i32::MIN) {
+                i32::MIN
+            } else {
+                i32::MAX
+            }
+        })
+    };
+
+    (
+        clamp_axis(pos_x, work_x, work_w, win_w),
+        clamp_axis(pos_y, work_y, work_h, win_h),
+    )
+}
 
 /// X11 / macOS / Windows 下的 `Focused(false)` 与托盘点击去重防抖窗口（180 ms）。
 pub const POPOVER_BLUR_DEBOUNCE: Duration = Duration::from_millis(180);
@@ -626,12 +691,58 @@ pub fn focus_main_window_tab(app: &AppHandle, tab: Option<&str>) -> Result<(), C
 
 fn position_popover_window(window: &WebviewWindow, is_wayland: bool) {
     if is_wayland {
-        // Wayland 不向客户端暴露托盘绝对坐标，TrayCenter 会漂移到 (0,0)，改用 TopRight 并居中兜底。
+        // Wayland 不向客户端暴露托盘绝对坐标，托盘定位会漂移到 (0,0)，改用 TopRight 并居中兜底。
         if window.move_window(Position::TopRight).is_err() {
             let _ = window.center();
         }
-    } else if window.move_window(Position::TrayCenter).is_err() {
+    } else if window.move_window(Position::TrayBottomCenter).is_err() {
         let _ = window.center();
+    }
+
+    let monitor = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten());
+    if let (Some(monitor), Ok(outer_pos)) = (monitor, window.outer_position()) {
+        let scale_factor = monitor.scale_factor();
+        let safe_scale = if scale_factor.is_finite() && scale_factor > 0.0 {
+            scale_factor
+        } else {
+            1.0
+        };
+        let outer_size = window
+            .outer_size()
+            .ok()
+            .filter(|sz| sz.width > 0 && sz.height > 0);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let (win_width, win_height) = outer_size.map_or_else(
+            || {
+                (
+                    (POPOVER_WINDOW_SIZE.0 * safe_scale).round().max(1.0) as u32,
+                    (POPOVER_WINDOW_SIZE.1 * safe_scale).round().max(1.0) as u32,
+                )
+            },
+            |sz| (sz.width, sz.height),
+        );
+        let area = monitor.work_area();
+        let work_rect = PhysicalRect {
+            x: area.position.x,
+            y: area.position.y,
+            width: area.size.width,
+            height: area.size.height,
+        };
+        let (clamped_x, clamped_y) = clamp_popover_outer_position(
+            outer_pos.x,
+            outer_pos.y,
+            win_width,
+            win_height,
+            work_rect,
+            safe_scale,
+        );
+        if (clamped_x, clamped_y) != (outer_pos.x, outer_pos.y) {
+            let _ = window.set_position(tauri::PhysicalPosition::new(clamped_x, clamped_y));
+        }
     }
 }
 
@@ -1014,5 +1125,115 @@ mod tests {
         // 静默自启（--silent）：focus_on_ready = false
         ready.reset_for_new_window(!is_silent_launch_args(["mm3a-studio", "--silent"]));
         assert_eq!(ready.claim_initial_show(), Some(false));
+    }
+
+    #[test]
+    fn clamp_popover_outer_position_protects_macos_notch_menubar_and_right_edge() {
+        // 14 寸 MacBook Pro 刘海屏（2x 缩放）：work_area.y = 74 避开顶部刘海菜单栏，底部留给 Dock。
+        let work_area = PhysicalRect {
+            x: 0,
+            y: 74,
+            width: 3_024,
+            height: 1_810,
+        };
+        let (win_w, win_h) = (720, 1_040);
+        // 8pt * 2.0 = 16px 安全边距 -> x ∈ [16, 2288], y ∈ [90, 828]。
+
+        // 顶部被菜单栏或负坐标裁切 -> 强制拉回 90px（菜单栏下方 + 8pt 间距）。
+        assert_eq!(
+            clamp_popover_outer_position(1_200, -120, win_w, win_h, work_area, 2.0),
+            (1_200, 90)
+        );
+        assert_eq!(
+            clamp_popover_outer_position(1_200, 48, win_w, win_h, work_area, 2.0),
+            (1_200, 90)
+        );
+
+        // 右上角托盘图标靠边导致浮窗右缘越出屏幕 -> 左移至 3024 - 720 - 16 = 2288。
+        assert_eq!(
+            clamp_popover_outer_position(2_650, 74, win_w, win_h, work_area, 2.0),
+            (2_288, 90)
+        );
+
+        // 已在安全区内 -> 保持原坐标不变。
+        assert_eq!(
+            clamp_popover_outer_position(1_800, 110, win_w, win_h, work_area, 2.0),
+            (1_800, 110)
+        );
+    }
+
+    #[test]
+    fn clamp_popover_outer_position_protects_bottom_dock_and_negative_secondary_display() {
+        // 左侧外接副屏（负 X 坐标，1x 缩放），底部存在 Dock/任务栏。
+        let secondary_work = PhysicalRect {
+            x: -1_920,
+            y: 25,
+            width: 1_920,
+            height: 980,
+        };
+        let (win_w, win_h) = (360, 520);
+        // margin = 8 -> x ∈ [-1912, -368], y ∈ [33, 477]。
+
+        // 底部溢出 Dock / Windows 任务栏 -> 钳位至 25 + 980 - 520 - 8 = 477。
+        assert_eq!(
+            clamp_popover_outer_position(-500, 960, win_w, win_h, secondary_work, 1.0),
+            (-500, 477)
+        );
+        // 左缘与右缘均越界 -> 分别收敛至安全边界。
+        assert_eq!(
+            clamp_popover_outer_position(-2_100, 200, win_w, win_h, secondary_work, 1.0),
+            (-1_912, 200)
+        );
+        assert_eq!(
+            clamp_popover_outer_position(-100, 200, win_w, win_h, secondary_work, 1.0),
+            (-368, 200)
+        );
+    }
+
+    #[test]
+    fn clamp_popover_outer_position_handles_small_screens_and_invalid_scale() {
+        // 极端小屏：工作区高度小于浮窗高度 -> 顶部锚定在 work_area.y，确保标题栏恒可见。
+        let tiny_work = PhysicalRect {
+            x: 0,
+            y: 38,
+            width: 340,
+            height: 480,
+        };
+        assert_eq!(
+            clamp_popover_outer_position(50, -20, 360, 520, tiny_work, 1.0),
+            (0, 38)
+        );
+        assert_eq!(
+            clamp_popover_outer_position(-50, 200, 360, 520, tiny_work, 1.0),
+            (0, 38)
+        );
+
+        // 紧贴屏：工作区刚好略大于浮窗但容不下双倍边距 -> 在 [work.y, work.y + slack] 内钳位。
+        let tight_work = PhysicalRect {
+            x: 0,
+            y: 30,
+            width: 368,
+            height: 528,
+        };
+        assert_eq!(
+            clamp_popover_outer_position(20, 10, 360, 520, tight_work, 1.0),
+            (8, 30)
+        );
+
+        // 非法 scale_factor（0 / 负数 / NaN）安全回退至 1.0（margin = 8px）。
+        let standard_work = PhysicalRect {
+            x: 0,
+            y: 24,
+            width: 1_440,
+            height: 850,
+        };
+        assert_eq!(
+            clamp_popover_outer_position(1_300, 0, 360, 520, standard_work, 0.0),
+            (1_072, 32)
+        );
+        assert_eq!(
+            clamp_popover_outer_position(1_300, 0, 360, 520, standard_work, f64::NAN),
+            (1_072, 32)
+        );
     }
 }

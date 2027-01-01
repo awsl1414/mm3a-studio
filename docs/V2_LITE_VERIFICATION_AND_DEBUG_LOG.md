@@ -1,5 +1,7 @@
 # MOONDROP MM3A `v2-lite` 刷入链路与全栈功能测试、缺陷修复与深调台账
 
+> **历史归档声明**：本文档是早期 **W4 离线 / Mock / Unicorn RV32IMC 阶段**（叠加 W5-B 原厂只读 BLE 探针）的专项审计快照，彼时尚未执行真机 OTA 刷写；文中底部签收表仅保留当时历史状态。后续实体 MM3A 音箱（含 macOS USB-C + 纯蓝牙与 Android 小米 13）的全量真机 OTA、`REQ-80` 双 `ACM8625S` 硅片、`W90` 纯蓝牙回归与 `W97` 18 段 PEQ 实测签收结果，请统一以 [ROADMAP.md](./ROADMAP.md) 与 [REAL_DEVICE_VERIFICATION_SOP.md](./REAL_DEVICE_VERIFICATION_SOP.md) 为准。
+
 > **证据边界与安全声明**：
 > - 本文档基于 `logan/w4-v2-lite-test-audit` 分支在 **离线 / Mock / Unicorn RV32IMC** 环境下完成的真实构建、跨语言互验、状态机审计与全栈回归测试编写，所有哈希、命令、测试数量与缺陷记录均为本轮实测产出，**零编造真机结果**。
 > - 本轮**严禁且未向实体 MM3A 音箱发起任何 OTA 刷机、Flash 写入、音量调节或 `HID 0x05` 指令**（原因：实体音箱当前同时连接蓝牙 + USB-C 数据线且处于夜间室内静音约束，严格执行 [REAL_DEVICE_VERIFICATION_SOP.md](./REAL_DEVICE_VERIFICATION_SOP.md) §1.5 与 ADR-005「单 Bank `XCOD` 经 BLE `FF15` 刷写前必须物理拔除 USB-C」红线）。

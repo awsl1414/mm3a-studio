@@ -109,6 +109,12 @@ export const linuxUsbStore = new LinuxUsbStore({
 
 export const quickPeqStore = new QuickPeqStore({
   getHardwareBandLimit: () => deviceStore.snapshot.capabilities.max_peq_bands,
+  canWritePeqHardware: () => deviceStore.canWritePeqHardware,
+  getSampleRateHz: () => deviceStore.snapshot.stream.sampleRateHz,
+  getPersistMode: () => deviceStore.getSwitchPersistenceMode('peq_profile'),
+  applyPeqBands: (bands, preGainDb, persist) =>
+    deviceStore.applyPeqBands(bands, preGainDb, persist),
+  onNotice: (notice) => deviceStore.notify(notice),
 });
 export const automationStore = new AutomationStore({
   onError: (err) => {
@@ -204,11 +210,13 @@ export const deviceStore = new DeviceStore({
   },
   onSnapshotSynced: (snap) => {
     const presetChangedToBuiltin =
+      deviceStore.isPreviewMode &&
       lastSyncedEqPreset !== null &&
       lastSyncedEqPreset !== snap.eqPreset &&
       snap.eqPreset !== 'CustomPeq';
     lastSyncedEqPreset = snap.eqPreset;
     eqWorkbenchStore.syncFromDevice(snap.peqBands, snap.preGainDb, presetChangedToBuiltin);
+    quickPeqStore.syncFromHardwareSnapshot(snap.eqPreset, snap.peqBands, snap.preGainDb);
   },
 });
 
@@ -265,7 +273,7 @@ export async function mountStudioStores(windowKind: StudioWindowKind = 'main'): 
     if (!isMobileRuntime) {
       criticalTasks.push(mascotStore.attachTransport(transport));
     }
-    if (windowKind === 'main') {
+    if (windowKind === 'main' || windowKind === 'popover') {
       criticalTasks.push(quickPeqStore.attachTransport(transport));
     }
 

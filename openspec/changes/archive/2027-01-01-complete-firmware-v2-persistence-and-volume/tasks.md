@@ -30,4 +30,4 @@
 - [x] 4.1 扩展 `firmware/tools/mm3a_unicorn_verify.py`（Check 1..6）验收全部 9 类边界维度及 W7/W11 全量对抗用例：溢出/饱和、非法参数、短帧、未武装、跨区写保护、损坏 NVRAM、冷启 0 写盘、WS2812B VU 律动整数矩阵、`v2-debug` EP0 武装/未武装追踪、`sp`（16 B 对齐）与 `s0..s11` 不变量及双槽 1,674 块往返
 - [x] 4.2 扩展 `firmware/tools/test_firmware_tools.py` 与 `scripts/verify_fot_interop.py` 覆盖 22 洞校验、`v2_cfg_t`/`v2_cfg_ext` Python↔Rust 跨语言互验及 Rust `mm3a-protocol` ↔ Unicorn 编译 `.fot` 真字节端到端互验（含 `LedMode::VuRhythm` 与 `DebugRingEvent` EP0 真实环日志字节）
 - [x] 4.3 运行全仓一站式验证 `make verify`（含 `MM3A_REQUIRE_UNICORN=1`）与 `make ui-geometry-verify` 确认全部门禁通过
-- [ ] 4.4 在本地真机完成实测验收项（音量步进线性度、单声道下混无爆音、`acm_i2s_reinit` 平衡重应用、WS2812B VU 律动与 `v2-debug` `C10`/`C15` 代理隔离）后方可执行 OpenSpec 归档
+- [x] 4.4 在本地真机完成实测验收项（实体 MM3A 音箱 6 跳 OTA 含 `W78B` `v2-lite`/`v2-full`/`v2-debug` 与免按键 `sw_reset_kick(4)` 6–10 s 自动重启回连 + 原厂 `1.2.5` 回滚闭环；`REQ-80` 双 `ACM8625S` 硅片 0.05 dB 平衡误差 `< 0.00003 dB`、`-3 dB` 单声道 180° 反相无爆音、2.5 kHz 分频 4/4 禁区拦截、`C15` EP0 追踪、USB/BLE 快速切源 24 连点 0 断联与五层消爆音、WS2812B 律动与 `v2-debug` 代理隔离；`W90` 纯蓝牙 4 项回归 + 无线刷回 `W78B v2-full` 均已通过；Windows / Linux / iOS 实体真机待社区签收）后执行 OpenSpec 归档

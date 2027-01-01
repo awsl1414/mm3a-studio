@@ -60,9 +60,9 @@ function handleKeydown(event: KeyboardEvent) {
 
           <p class="mt-4 text-sm leading-relaxed text-[var(--ink-secondary)] sm:text-base">
             {#if isZh}
-              MM3A Studio 全栈代码、硬件协议逆向文档、自定义固件补丁与 7+1 离线防变砖仿真套件全部开源免费，无广告、无遥测、不锁付费功能。如果它让你的桌面监听体验更顺手，欢迎在 GitHub 点亮 Star、提交真实使用反馈，或通过右侧微信赞赏码请作者喝杯咖啡，支持多平台长期适配与演进。
+              MM3A Studio 的五端应用、命令行工具、开源技术文档、自定义固件补丁与出厂前离线防变砖验证全部免费开源，无广告、无数据追踪、不设任何付费功能锁。如果它让你的桌面听音体验更顺手，欢迎在 GitHub 点亮 Star、分享使用反馈，或通过右侧微信赞赏码请作者喝杯咖啡，支持多平台长期维护与更新。
             {:else}
-              Every piece of MM3A Studio—its five native apps, protocol research docs, declarative v2 firmware patches, and 7+1 offline simulation suite—is permanently open source, ad-free, and zero-telemetry. If it improved your desk monitoring workflow, consider starring the repository, sharing feedback, or supporting ongoing maintenance via WeChat Reward.
+              Every part of MM3A Studio—all five native apps, CLI tools, open documentation, firmware patches, and automated offline verification—is permanently free, open source, ad-free, and zero-telemetry. If it made your MM3A setup more enjoyable, consider starring on GitHub, sharing feedback, or buying the author a coffee via WeChat Reward.
             {/if}
           </p>
 

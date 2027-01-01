@@ -1,5 +1,5 @@
 <script lang="ts">
-import { Cpu, Radio, SlidersHorizontal, Sparkles } from '@lucide/svelte';
+import { Bot, Cpu, Gauge, Radio, SlidersHorizontal, Sparkles } from '@lucide/svelte';
 import {
   computeCurvePaths,
   PEQ_PREVIEW_PRESETS,
@@ -313,23 +313,23 @@ function toggleMascotMood() {
 }
 </script>
 
-<section id="features" class="border-t border-[var(--border)] py-16 sm:py-24">
+<section id="capabilities" class="border-t border-[var(--border)] bg-[var(--bg-subtle)] py-16 sm:py-24">
   <div class="mx-auto max-w-[1200px] px-4 sm:px-6 lg:px-8">
     <div class="max-w-[680px]" {@attach scrollReveal({ delayMs: 0 })}>
       <h2 class="text-2xl font-bold tracking-tight text-[var(--ink)] sm:text-[2.15rem]">
-        {isZh ? '为日常桌面监听与深度调音而建' : 'Engineered for daily desk control and deep tuning'}
+        {isZh ? '每天打开电脑都会用到的 6 项好体验' : 'Six everyday upgrades you feel right away'}
       </h2>
       <p class="mt-3 text-base text-[var(--ink-secondary)]">
         {#if isZh}
-          把五路直切、防削波调音、官方社区预设与低开销桌面陪伴整合进一套统一架构。点击下方交互面板，预览真实硬件工作流。
+          把高频切源、专业调音、声道灯光精控、社区无损试听、只读 AI 顾问与轻巧隐私收纳进同一套安静克制的工作台。点击下方卡片可直接体验交互效果。
         {:else}
-          Direct hardware switching, anti-clipping parametric EQ, official community presets, and zero-clutter desktop control in one unified architecture.
+          Pop-free input switching, 18-band EQ, fine balance & LED control, lossless community auditioning, read-only AI guidance, and whisper-light privacy in one cohesive studio.
         {/if}
       </p>
     </div>
 
     <div class="mt-10 grid grid-cols-1 gap-5 lg:grid-cols-12">
-      <!-- Card 1 (7 cols): 实时主控台与五路硬件直切 + 实时 LED 光晕 -->
+      <!-- Card 1 (7 cols): 静音无爆音切源与五路直切 + 实时 LED 光晕 -->
       <article
         {@attach spotlightCard}
         {@attach scrollReveal({ delayMs: 40 })}
@@ -348,7 +348,7 @@ function toggleMascotMood() {
                 <Radio size={18} aria-hidden="true" />
               </span>
               <h3 class="text-lg font-semibold text-[var(--ink)]">
-                {isZh ? '实时主控台与五路硬件切源' : 'Live Console & 5-Input Direct Switch'}
+                {isZh ? '静音无爆音切源，告别背面盲按' : 'Pop-Free 5-Input Direct Switching'}
               </h3>
             </div>
             <span
@@ -376,9 +376,9 @@ function toggleMascotMood() {
 
           <p class="mt-3 text-sm leading-relaxed text-[var(--ink-secondary)]">
             {#if isZh}
-              直接按输入源一键直切，彻底告别反复按压实体旋钮循环试探；面板指示灯色标与实时采样率徽章同步反馈，并完整保留左右声道互换相位校正与 2.5 kHz 主动分频安全保护。
+              点一下直接切到蓝牙、USB、AUX、光纤或同轴，不用再伸手摸背面旋钮一格格盲切；切源自带软静音防爆音与快速切源防断联保护，指示灯色标与实时采样率一眼看清。
             {:else}
-              Jump straight to any of MM3A's five inputs without cycling the rear knob. Real-time front-panel LED color and sample-rate readback stay in sync with crossover-safe L/R channel swap.
+              Jump directly to Bluetooth, USB, AUX, Optical, or Coaxial with a single click—no more cycling the rear knob. Soft-mute prevents loud pops and anti-drop protection keeps rapid switches rock solid.
             {/if}
           </p>
 
@@ -386,10 +386,10 @@ function toggleMascotMood() {
           <div class="mt-5 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
             <div class="rounded-[var(--r-inner)] border border-[var(--border)] bg-[var(--bg-subtle)] px-3.5 py-2.5">
               <div class="text-xs font-semibold text-[var(--ink)]">
-                {isZh ? '系统音量键联动' : 'OS Volume Keys'}
+                {isZh ? '键盘音量键直控' : 'OS Volume Keys'}
               </div>
               <div class="mt-0.5 text-[11px] text-[var(--ink-muted)]">
-                {isZh ? '键盘直控，纯内存实时调节' : 'Keyboard control, RAM-resident'}
+                {isZh ? '内存实时生效，不损存储' : 'Keyboard keys, zero storage wear'}
               </div>
             </div>
             <div class="rounded-[var(--r-inner)] border border-[var(--border)] bg-[var(--bg-subtle)] px-3.5 py-2.5">
@@ -397,15 +397,15 @@ function toggleMascotMood() {
                 {isZh ? '开机默认输入源' : 'Power-On Default'}
               </div>
               <div class="mt-0.5 text-[11px] text-[var(--ink-muted)]">
-                {isZh ? '5 路输入任选开机即定位' : 'Boot straight to preferred input'}
+                {isZh ? '开机直达常用通道不折腾' : 'Boot straight to your main source'}
               </div>
             </div>
             <div class="rounded-[var(--r-inner)] border border-[var(--border)] bg-[var(--bg-subtle)] px-3.5 py-2.5">
               <div class="text-xs font-semibold text-[var(--ink)]">
-                {isZh ? '左右声道安全互换' : 'Safe L/R Swap'}
+                {isZh ? '快速切源防断联' : 'Anti-Drop Switching'}
               </div>
               <div class="mt-0.5 text-[11px] text-[var(--ink-muted)]">
-                {isZh ? '主副箱任摆，严守分频边界' : 'Flexible placement, crossover-safe'}
+                {isZh ? '连切 USB 不断线，休眠秒连' : 'No drops on fast USB switches'}
               </div>
             </div>
           </div>
@@ -491,24 +491,24 @@ function toggleMascotMood() {
                 <SlidersHorizontal size={18} aria-hidden="true" />
               </span>
               <h3 class="text-lg font-semibold text-[var(--ink)]">
-                {isZh ? '120fps 参数均衡与校准' : '120fps Parametric EQ'}
+                {isZh ? '18 段专业调音与实时曲线' : '18-Band Pro PEQ & Live Curve'}
               </h3>
             </div>
             <span class="stable-inline-stack font-metrology shrink-0 justify-items-end whitespace-nowrap text-xs font-medium text-[var(--ink-muted)]">
               <span class="stable-stack-item" data-active="false" aria-hidden="true">
-                PRE -4.0 dB
+                {isZh ? '余量 -4.0 dB' : 'Gain -4.0 dB'}
               </span>
               <span class="stable-stack-item" data-active="true">
-                PRE {formattedPreGain} dB
+                {isZh ? `余量 ${formattedPreGain} dB` : `Gain ${formattedPreGain} dB`}
               </span>
             </span>
           </div>
 
           <p class="mt-3 text-sm leading-relaxed text-[var(--ink-secondary)]">
             {#if isZh}
-              v2-full 原生解锁对称 18 段 PEQ 与 0.05 dB 硅片级左右平衡（误差 &lt; 0.00003 dB）；内置 1.43 ms AutoEQ 求解、房间扫频安全护栏与 APO / REW 导入导出，写段前自动压低余量防爆音。
+              实时拖动频响曲线边听边调，全程内存即时试听不损耗存储寿命；支持一键 AutoEQ、房间麦克风校准、APO / REW 曲线互通，并自带调音防削波预压与高音单元分频安全保护。
             {:else}
-              Unlocks symmetric 18-band PEQ and 0.05 dB silicon-level L/R balance (&lt; 0.00003 dB error) on v2-full, with a 1.43 ms AutoEQ solver, room-sweep safety guard, APO / REW I/O, and anti-pop headroom ducking.
+              Shape frequency response live with zero-wear instant RAM preview. Includes one-click AutoEQ, room calibration with safety limits, Equalizer APO / REW import & export, anti-clipping gain protection, and tweeter crossover safety.
             {/if}
           </p>
         </div>
@@ -624,11 +624,53 @@ function toggleMascotMood() {
         </div>
       </article>
 
-      <!-- Card 3 (5 cols): MOONDROP 官方社区直连 & AI 只读听感助手 -->
+      <!-- Card 3 (4 cols): 0.05 dB 声道平衡与夜间灯光精控 -->
       <article
         {@attach spotlightCard}
-        {@attach scrollReveal({ delayMs: 60 })}
-        class="site-card site-card-spotlight flex flex-col justify-between p-6 sm:p-7 lg:col-span-5"
+        {@attach scrollReveal({ delayMs: 40 })}
+        class="site-card site-card-spotlight flex flex-col justify-between p-6 sm:p-7 lg:col-span-4"
+      >
+        <div>
+          <div class="flex items-center gap-2.5">
+            <span
+              class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]"
+            >
+              <Gauge size={18} aria-hidden="true" />
+            </span>
+            <h3 class="text-lg font-semibold text-[var(--ink)]">
+              {isZh ? '0.05 dB 声道与灯光精控' : '0.05 dB Balance & LED Control'}
+            </h3>
+          </div>
+          <p class="mt-3 text-sm leading-relaxed text-[var(--ink-secondary)]">
+            {#if isZh}
+              桌面摆放偏左偏右？用 0.05 dB 步进精准校回结像中心；主副箱也能安全互换左右声道。夜间关灯听歌时，还能把刺眼的面板灯无级调暗或一键熄屏。
+            {:else}
+              Sitting slightly off-center? Dial your stereo center back in 0.05 dB steps, safely swap L/R speaker placement, and dim or blackout the front LED for late-night listening.
+            {/if}
+          </p>
+        </div>
+
+        <ul class="mt-5 space-y-2 border-t border-[var(--border-subtle)] pt-4 text-xs text-[var(--ink-secondary)]">
+          <li class="flex items-center justify-between gap-2">
+            <span>{isZh ? '左右声道精细平衡' : 'Precision L/R balance'}</span>
+            <span class="font-metrology font-semibold text-[var(--ink)]">0.05 dB</span>
+          </li>
+          <li class="flex items-center justify-between gap-2">
+            <span>{isZh ? '主副箱互换与单声道监听' : 'L/R swap & mono check'}</span>
+            <span class="font-medium text-[var(--ink)]">{isZh ? '持久记忆' : 'Persistent'}</span>
+          </li>
+          <li class="flex items-center justify-between gap-2">
+            <span>{isZh ? '面板指示灯 & 自动休眠' : 'Front LED & sleep timer'}</span>
+            <span class="font-medium text-[var(--ink)]">{isZh ? '无级调光 / 熄屏' : 'Dim / Blackout'}</span>
+          </li>
+        </ul>
+      </article>
+
+      <!-- Card 4 (4 cols): 水月雨社区无损试听 -->
+      <article
+        {@attach spotlightCard}
+        {@attach scrollReveal({ delayMs: 80 })}
+        class="site-card site-card-spotlight flex flex-col justify-between p-6 sm:p-7 lg:col-span-4"
       >
         <div>
           <div class="flex items-center gap-2.5">
@@ -638,69 +680,90 @@ function toggleMascotMood() {
               <Sparkles size={18} aria-hidden="true" />
             </span>
             <h3 class="text-lg font-semibold text-[var(--ink)]">
-              {isZh ? '水月雨社区直连与 AI 只读助手' : 'MOONDROP Hub & Read-Only AI'}
+              {isZh ? '水月雨社区无损试听' : 'Lossless Community Audition'}
             </h3>
           </div>
           <p class="mt-3 text-sm leading-relaxed text-[var(--ink-secondary)]">
             {#if isZh}
-              直接浏览、试听、收藏并一键应用 hub.moondroplab.tech 社区调音与参考频响；支持中国区与国际区账号云同步，并内置多协议只读声学顾问。
+              直接浏览、收藏并试听水月雨官方社区（hub.moondroplab.tech）的精选曲线，支持中国区与国际区账号云同步。试听不满意退出即 100% 无损还原，再也不怕覆盖自己的调音。
             {:else}
-              Browse, audition, and apply community PEQ curves directly from hub.moondroplab.tech with CN & Global account sync, plus a strictly read-only acoustic AI advisor.
+              Browse and audition community curves straight from hub.moondroplab.tech with CN & Global cloud sync. Exit auditioning anytime to restore your own tuning 100% losslessly.
             {/if}
           </p>
         </div>
 
-        <div class="mt-6 space-y-2.5">
-          <div
-            class="rounded-[var(--r-inner)] border border-[var(--border)] bg-[var(--bg-subtle)] p-3.5"
-          >
-            <div class="flex items-center justify-between gap-2">
-              <span class="font-metrology text-xs font-medium text-[var(--ink)]">
-                hub.moondroplab.tech
-              </span>
-              <span
-                class="shrink-0 rounded-full bg-[var(--safe-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--safe)]"
-              >
-                {isZh ? 'CN / Global 双区' : 'CN & Global Sync'}
-              </span>
-            </div>
-            <p class="mt-1.5 text-xs text-[var(--ink-secondary)]">
-              {isZh
-                ? '社区沙盒试听退出 100% 无损还原，支持官方参考频响、目标曲线对比与我的调音云端同步。'
-                : 'Sandbox audition restores 100% losslessly on exit, with reference FR targets and cloud preset sync.'}
-            </p>
+        <div class="mt-5 rounded-[var(--r-inner)] border border-[var(--border)] bg-[var(--bg-subtle)] p-3.5">
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-metrology text-xs font-medium text-[var(--ink)]">
+              hub.moondroplab.tech
+            </span>
+            <span
+              class="shrink-0 rounded-full bg-[var(--safe-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--safe)]"
+            >
+              {isZh ? '退出自动还原' : '100% Restore'}
+            </span>
           </div>
-
-          <div
-            class="rounded-[var(--r-inner)] border border-[var(--border)] bg-[var(--bg-subtle)] p-3.5"
-          >
-            <div class="flex items-center justify-between gap-2">
-              <span class="text-xs font-semibold text-[var(--ink)]">
-                {isZh ? '云端 / 局域网多协议只读声学顾问' : 'Cloud & LAN Read-Only AI Advisor'}
-              </span>
-              <span
-                class="shrink-0 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
-              >
-                {isZh ? '物理级只读防火墙' : 'Read-Only Firewall'}
-              </span>
-            </div>
-            <p class="mt-1.5 text-xs text-[var(--ink-secondary)]">
-              {isZh
-                ? '支持自备 OpenAI / Claude / Gemini 或本地局域网模型端点，结合听音场景给出客观调音建议，硬件写入权始终归您手动确认。'
-                : 'Bring your own OpenAI, Claude, Gemini, or local LAN model endpoint for objective acoustic advice; hardware writes always require manual confirmation.'}
-            </p>
-          </div>
+          <p class="mt-1.5 mb-0 text-xs text-[var(--ink-secondary)]">
+            {isZh
+              ? '支持官方参考频响对比、18 段社区曲线直通与我的收藏跨设备同步。'
+              : 'Compare target curves, audition 18-band presets, and sync your library across devices.'}
+          </p>
         </div>
       </article>
 
-      <!-- Card 4 (7 cols): 全栈原生性能 × 正交双层美学与三位旗舰声学伙伴 -->
+      <!-- Card 5 (4 cols): 只读 AI 声学顾问 -->
       <article
         {@attach spotlightCard}
-        {@attach scrollReveal({ delayMs: 130 })}
-        class="site-card site-card-spotlight flex flex-col justify-between p-6 sm:p-7 lg:col-span-7"
+        {@attach scrollReveal({ delayMs: 120 })}
+        class="site-card site-card-spotlight flex flex-col justify-between p-6 sm:p-7 lg:col-span-4"
       >
-        <div class="grid grid-cols-1 items-center gap-6 sm:grid-cols-12">
-          <div class="sm:col-span-7">
+        <div>
+          <div class="flex items-center gap-2.5">
+            <span
+              class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--warm-soft)] text-[var(--warm)]"
+            >
+              <Bot size={18} aria-hidden="true" />
+            </span>
+            <h3 class="text-lg font-semibold text-[var(--ink)]">
+              {isZh ? '只读 AI 声学顾问' : 'Read-Only AI Acoustic Advisor'}
+            </h3>
+          </div>
+          <p class="mt-3 text-sm leading-relaxed text-[var(--ink-secondary)]">
+            {#if isZh}
+              觉得人声太靠后、低频有点闷，但不知道调哪一段？直接用大白话问内置 AI 顾问。支持接入您自己的云端或本地局域网模型，给出清晰可落地的调音参考。
+            {:else}
+              Not sure which band fixes muddy bass or recessed vocals? Ask in plain language using your own OpenAI, Claude, Gemini, or local LAN model for clear, actionable tuning advice.
+            {/if}
+          </p>
+        </div>
+
+        <div class="mt-5 rounded-[var(--r-inner)] border border-[var(--border)] bg-[var(--bg-subtle)] p-3.5">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs font-semibold text-[var(--ink)]">
+              {isZh ? '严格只读 · 绝不乱改音箱' : 'Strictly Read-Only Boundary'}
+            </span>
+            <span
+              class="shrink-0 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+            >
+              {isZh ? '您来确认' : 'You Decide'}
+            </span>
+          </div>
+          <p class="mt-1.5 mb-0 text-xs text-[var(--ink-secondary)]">
+            {isZh
+              ? 'AI 仅负责分析当前曲线与听音环境，任何硬件改动都必须由您亲手确认后才会生效。'
+              : 'AI analyzes your curve and room notes only—every hardware change stays firmly in your hands.'}
+          </p>
+        </div>
+      </article>
+
+      <!-- Card 6 (12 cols): 轻巧省电、零遥测隐私与三位桌面伴听伙伴 -->
+      <article
+        {@attach spotlightCard}
+        {@attach scrollReveal({ delayMs: 80 })}
+        class="site-card site-card-spotlight flex flex-col justify-between p-6 sm:p-7 lg:col-span-12"
+      >
+        <div class="grid grid-cols-1 items-center gap-6 lg:grid-cols-12 lg:gap-10">
+          <div class="lg:col-span-7">
             <div class="flex items-center gap-2.5">
               <span
                 class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--sakura-soft)] text-[var(--sakura)]"
@@ -708,26 +771,34 @@ function toggleMascotMood() {
                 <Cpu size={18} aria-hidden="true" />
               </span>
               <h3 class="text-lg font-semibold text-[var(--ink)]">
-                {isZh ? '全栈原生性能与三位声学伙伴' : 'Native Craft & Companion Trio'}
+                {isZh ? '原生轻巧省电、零遥测隐私与桌面伙伴' : 'Whisper-Light Privacy & Optional Desk Companions'}
               </h3>
             </div>
 
             <p class="mt-3 text-sm leading-relaxed text-[var(--ink-secondary)]">
               {#if isZh}
-                全栈原生异步底座实测后台仅 0.54% 超低 CPU 占用与 420 ms 冷启建链，响应丝滑不卡顿。明暗外观、双主题、三档原生液态玻璃材质与动效物理彻底独立组合。
+                全原生桌面内核常驻后台几乎不占电不发热，零广告、零统计埋点，您的所有调音预设与偏好全留在本地。界面支持浅色 / 深色与原生液态玻璃质感自由组合，既可以安静隐身托盘，也可以唤出原创声学伙伴陪伴听歌。
               {:else}
-                A native async Rust core delivers a verified 0.54% idle CPU footprint and 420 ms cold-start link. Polarity, themes, three-tier native Liquid Glass, and motion physics compose independently.
+                A native core stays whisper-light and cool in the background with zero ads, zero telemetry, and local-first preset storage. Customize Light/Dark themes and Liquid Glass freely—or invite an optional companion onto your desk.
               {/if}
             </p>
 
             <ul class="mt-4 space-y-2 text-xs text-[var(--ink-secondary)]">
               <li class="flex items-start gap-2">
+                <span class="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--safe)]" aria-hidden="true"></span>
+                <span>
+                  {isZh
+                    ? '100% 开源免费、零后台追踪；登录凭证保存在系统安全钥匙串，离线照样全功能可用'
+                    : '100% open source with zero tracking; credentials stay in OS secure storage and core features work offline'}
+                </span>
+              </li>
+              <li class="flex items-start gap-2">
                 <span class="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--sakura)]" aria-hidden="true"></span>
                 <span>
                   {#if isZh}
-                    内置三位原创声学伙伴：星月·米娅、樱羽·小晴与<span class="whitespace-nowrap">夜航·露娜</span>，支持音频联动姿态与节日剧场
+                    内置三位原创桌面伙伴：星月·米娅、樱羽·小晴与<span class="whitespace-nowrap">夜航·露娜</span>，随音乐律动并支持导入本地自绘立绘
                   {:else}
-                    Includes three original companions—Mia, Haru & Luna—with audio-reactive poses and seasonal scenes
+                    Includes three original companions—Mia, Haru & Luna—with music-reactive poses and custom local artwork support
                   {/if}
                 </span>
               </li>
@@ -735,15 +806,15 @@ function toggleMascotMood() {
                 <span class="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)]" aria-hidden="true"></span>
                 <span>
                   {isZh
-                    ? '支持本地自定义立绘导入与「纯净监听模式」一键隐藏，绝不打扰专业工作'
-                    : 'Supports custom local artwork or one-click Pure Monitor Mode for zero distraction'}
+                    ? '专注工作或混音时，一键切入「纯净监听模式」立刻隐藏全部装饰元素'
+                    : 'Switch to Pure Monitor Mode in one click whenever you want a distraction-free workspace'}
                 </span>
               </li>
             </ul>
           </div>
 
           <!-- 三位原创旗舰伙伴交互舞台（同心圆角 + 音频光环 + 弹性切换器） -->
-          <div class="sm:col-span-5">
+          <div class="lg:col-span-5">
             <div
               style:--mascot-halo={activeMascotHalo}
               class="flex w-full flex-col items-center rounded-[var(--r-card)] border border-[var(--border)] bg-[var(--bg-subtle)] p-3 text-center"

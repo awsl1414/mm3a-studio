@@ -99,7 +99,7 @@ async function copyText(text: string, target: 'cli' | 'udev') {
 }
 </script>
 
-<section id="platforms" class="border-t border-[var(--border)] bg-[var(--bg-subtle)] py-16 sm:py-24">
+<section id="platforms" class="border-t border-[var(--border)] bg-[var(--bg)] py-16 sm:py-24">
   <div class="mx-auto max-w-[1200px] px-4 sm:px-6 lg:px-8">
     <div
       class="flex flex-col justify-between gap-5 xl:flex-row xl:items-end"
@@ -108,18 +108,16 @@ async function copyText(text: string, target: 'cli' | 'udev') {
       <div class="max-w-[540px]">
         <h2 class="text-balance text-2xl font-bold tracking-tight text-[var(--ink)] sm:text-[2.15rem]">
           {#if isZh}
-            <span class="inline-block">桌面、移动与</span><span class="inline-block">命令行，</span><span
-              class="inline-block"
-            >同一套硬件真相</span>
+            <span class="inline-block">电脑、手机与命令行，</span><span class="inline-block">每一端都原生顺手</span>
           {:else}
-            Desktop, mobile, and CLI on one shared core
+            Native on every desktop, phone, and terminal
           {/if}
         </h2>
         <p class="mt-3 text-base text-[var(--ink-secondary)]">
           {#if isZh}
-            全 5 端与 CLI 共享同一套原生协议与硬件安全校验，同时针对每个系统的窗口形态、音频接口与交互习惯做原生打磨。
+            切个标签亲眼看看不同设备上的真实界面——macOS、Windows、Linux、iOS、Android 与命令行全部按各自系统习惯原生打磨。
           {:else}
-            All five platforms and CLI share the same native protocol and hardware safety layer while adopting each OS's native windowing, audio APIs, and interaction model.
+            Switch tabs to explore the real interface on macOS, Windows, Linux, iOS, Android, and CLI—each tailored to feel right at home on its platform.
           {/if}
         </p>
       </div>
@@ -475,12 +473,12 @@ make install-udev</code></pre>
                     </div>
                     <div class="rounded-[var(--r-inner)] border border-[var(--border)] bg-[var(--bg-subtle)] p-4">
                       <div class="font-metrology text-xs font-semibold text-[var(--safe)]">
-                        16 KB Page-Size Ready
+                        {isZh ? '现代 Android 系统原生适配' : 'Modern Android Ready'}
                       </div>
                       <p class="mt-1.5 text-xs leading-relaxed text-[var(--ink-secondary)]">
                         {isZh
-                          ? 'ARM64 原生构建满足 Android 15–17 的 16 KB 内存页对齐要求与全面屏系统栏避让。'
-                          : 'Native ARM64 build complies with Android 15–17 16 KB page alignment and Edge-to-Edge insets.'}
+                          ? 'ARM64 原生打包，完整适配 Android 10–17 全面屏手势与系统状态栏避让。'
+                          : 'Native ARM64 build designed for Android 10–17 Edge-to-Edge displays and system bars.'}
                       </p>
                     </div>
                   </div>

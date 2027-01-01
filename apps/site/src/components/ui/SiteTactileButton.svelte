@@ -9,7 +9,7 @@ interface Props {
   type?: 'button' | 'submit' | 'reset';
   variant?: 'primary' | 'secondary' | 'outline' | 'ghost' | 'code';
   size?: 'sm' | 'card' | 'md' | 'lg';
-  iconMotion?: 'none' | 'download' | 'external' | 'lift';
+  iconMotion?: 'none' | 'download' | 'external' | 'forward' | 'lift';
   disabled?: boolean;
   ariaLabel?: string;
   title?: string;
@@ -333,6 +333,10 @@ let maxOffset = $derived(variant === 'code' || size === 'sm' ? 2.5 : 4.5);
 
     .tactile-icon-external:not(:disabled):hover .tactile-btn-content :global(svg:last-child) {
       transform: translate3d(2.5px, -2.5px, 0);
+    }
+
+    .tactile-icon-forward:not(:disabled):hover .tactile-btn-content :global(svg:last-child) {
+      transform: translate3d(3px, 0, 0);
     }
 
     .tactile-icon-lift:not(:disabled):hover .tactile-btn-content :global(svg:first-child) {

@@ -459,7 +459,7 @@ pub mod desktop {
             }
         }
 
-        #[cfg(test)]
+        #[cfg(all(test, unix))]
         pub(crate) fn is_tracking_child(&self) -> bool {
             self.child
                 .lock()
@@ -614,10 +614,10 @@ pub mod desktop {
 
         use super::parse_windows_power_line;
 
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         if shutdown.load(Ordering::Acquire) {
             return;
         }
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let script = r"
 Add-Type -AssemblyName System.Windows.Forms
 $handler = [Microsoft.Win32.PowerModeChangedEventHandler]{

@@ -2405,11 +2405,13 @@ async fn daemon_disconnect_falls_back_fail_closed_and_syncs_eq_peq_and_events() 
     assert_eq!(online.transport_mode, "daemon_rpc");
     assert_eq!(online.firmware_track, FirmwareTrack::V2Full);
 
-    // 2. set_eq_preset_async 守护进程分支同步 peq_bands 与推荐 pre_gain_db。
+    // 2. set_eq_preset_async 真实硬件/守护进程分支仅切换 eq_preset，绝不拿假 preset_gains 覆写 peq_bands。
+    let bands_before_music = online.peq_bands.clone();
+    let pre_gain_before_music = online.pre_gain_db;
     let after_music = state.set_eq_preset_async(EqPreset::Music).await.unwrap();
     assert_eq!(after_music.eq_preset, EqPreset::Music);
-    assert!((after_music.peq_bands[0].gain_db - 1.2).abs() < 1e-4);
-    assert!(after_music.pre_gain_db <= 0.0);
+    assert_eq!(after_music.peq_bands, bands_before_music);
+    assert!((after_music.pre_gain_db - pre_gain_before_music).abs() < 1e-4);
 
     // 3. apply_peq_bands_async 传入更保守负余量时真实同步。
     let mut bands = default_peq_bands();
@@ -6893,4 +6895,248 @@ async fn tracing_emits_structured_logs_for_studio_and_mm3a_core_under_rust_log_f
         output.contains("收到输入源切换请求") && output.contains("切换调试代理武装状态"),
         "expected mm3a_studio_lib info logs, got:\n{output}"
     );
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn hardware_peq_readback_normalization_hydration_and_preset_isolation() {
+    use mm3a_core::{ControllerTiming, InMemoryPreferenceStore, Mm3aController};
+    use mm3a_protocol::{FilterType, HidCommand, PeqBand};
+    use mm3a_transport::InMemoryMockTransport;
+
+    use crate::snapshot::normalize_display_peq_bands;
+
+    // 1. normalize_display_peq_bands：裁剪索引 >= 8 的连续尾部 Off，保留真实启用扩展段
+    let mut bands_18_with_8_active: Vec<PeqBand> = (0..8_u8)
+        .map(|i| PeqBand {
+            index: i,
+            freq_hz: 62 + u16::from(i) * 100,
+            q: 1.2,
+            gain_db: if i == 1 { -2.4 } else { 1.3 },
+            filter_type: FilterType::Peaking,
+        })
+        .collect();
+    for i in 8..18_u8 {
+        bands_18_with_8_active.push(PeqBand::off(i));
+    }
+    let trimmed_8 = normalize_display_peq_bands(bands_18_with_8_active.clone());
+    assert_eq!(trimmed_8.len(), 8);
+    assert!((trimmed_8[1].gain_db - (-2.4)).abs() < 1e-4);
+
+    let mut bands_18_with_12_active = bands_18_with_8_active.clone();
+    bands_18_with_12_active[11] = PeqBand {
+        index: 11,
+        freq_hz: 3_200,
+        q: 1.8,
+        gain_db: -1.5,
+        filter_type: FilterType::Peaking,
+    };
+    let trimmed_12 = normalize_display_peq_bands(bands_18_with_12_active);
+    assert_eq!(trimmed_12.len(), 12);
+    assert_eq!(trimmed_12[11].freq_hz, 3_200);
+    assert_eq!(trimmed_12[11].filter_type, FilterType::Peaking);
+
+    // 2. USB HID 真实写入 8 段调音 + -1.3 dB 到 v2-full，模拟“重开软件”全新 StudioState 首次连机回读
+    let usb_mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full));
+    let writer_ctrl = Mm3aController::with_timing(
+        Some(usb_mock.clone()),
+        None,
+        ControllerTiming::fast_for_tests(),
+    );
+    let _ = writer_ctrl.probe_capabilities().await.unwrap();
+    let community_8: Vec<PeqBand> = vec![
+        PeqBand {
+            index: 0,
+            freq_hz: 62,
+            q: 1.2,
+            gain_db: -2.0,
+            filter_type: FilterType::Peaking,
+        },
+        PeqBand {
+            index: 1,
+            freq_hz: 150,
+            q: 1.5,
+            gain_db: -2.5,
+            filter_type: FilterType::Peaking,
+        },
+        PeqBand {
+            index: 2,
+            freq_hz: 300,
+            q: 1.1,
+            gain_db: -1.0,
+            filter_type: FilterType::Peaking,
+        },
+        PeqBand {
+            index: 3,
+            freq_hz: 800,
+            q: 1.0,
+            gain_db: 0.0,
+            filter_type: FilterType::Peaking,
+        },
+        PeqBand {
+            index: 4,
+            freq_hz: 2_000,
+            q: 1.3,
+            gain_db: 1.3,
+            filter_type: FilterType::Peaking,
+        },
+        PeqBand {
+            index: 5,
+            freq_hz: 4_500,
+            q: 1.2,
+            gain_db: 0.0,
+            filter_type: FilterType::Peaking,
+        },
+        PeqBand {
+            index: 6,
+            freq_hz: 8_000,
+            q: 1.0,
+            gain_db: 0.0,
+            filter_type: FilterType::Peaking,
+        },
+        PeqBand {
+            index: 7,
+            freq_hz: 12_000,
+            q: 0.9,
+            gain_db: 0.0,
+            filter_type: FilterType::Peaking,
+        },
+    ];
+    let applied_pg = writer_ctrl
+        .apply_peq_bands_with_pre_gain(&community_8, 48_000.0, Some(-1.3), true)
+        .await
+        .unwrap();
+    assert!((applied_pg - (-1.3)).abs() < 0.05);
+
+    // 模拟重启软件：全新 StudioState + 新 Mm3aController 挂载同一硬件传输
+    let restarted_ctrl = Arc::new(Mm3aController::with_timing(
+        Some(usb_mock.clone()),
+        None,
+        ControllerTiming::fast_for_tests(),
+    ));
+    let state = StudioState::production(
+        Arc::new(InMemoryPreferenceStore::default()),
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        Some(Arc::clone(&restarted_ctrl)),
+        None,
+        unique_temp_dir("w97-usb-peq-readback"),
+    );
+
+    let first_snap = state.refresh_snapshot_async().await.unwrap();
+    assert!(first_snap.connected);
+    assert_eq!(first_snap.eq_preset, EqPreset::CustomPeq);
+    assert!((first_snap.pre_gain_db - (-1.3)).abs() < 0.05);
+    assert_eq!(first_snap.peq_bands.len(), 8);
+    assert_eq!(first_snap.peq_bands[1].freq_hz, 150);
+    assert!((first_snap.peq_bands[1].gain_db - (-2.5)).abs() < 0.05);
+    assert!((first_snap.peq_bands[4].gain_db - 1.3).abs() < 0.05);
+
+    // 3. 正常重复刷新（轮询）严禁重复读取 HID 0x09（零额外总线往返）
+    let peq_reads_after_hydrate = usb_mock
+        .hid_tx_log()
+        .iter()
+        .filter(|f| {
+            f[1] == mm3a_protocol::constants::HID_OP_READ && f[2] == HidCommand::PeqBand.as_u8()
+        })
+        .count();
+    let _ = state.refresh_snapshot_async().await.unwrap();
+    let _ = state.refresh_snapshot_async().await.unwrap();
+    let peq_reads_after_polling = usb_mock
+        .hid_tx_log()
+        .iter()
+        .filter(|f| {
+            f[1] == mm3a_protocol::constants::HID_OP_READ && f[2] == HidCommand::PeqBand.as_u8()
+        })
+        .count();
+    assert_eq!(
+        peq_reads_after_polling, peq_reads_after_hydrate,
+        "已水合后的常规轮询严禁重复读取 8/18 段 HID 0x09"
+    );
+
+    // 4. Bug B：真实硬件切换 Monitor/Music/Cinema/Game 绝不污染 peq_bands 与 pre_gain_db；
+    //    切回 CustomPeq 时主动回读最新硬件自定义曲线。
+    let after_cinema = state.set_eq_preset_async(EqPreset::Cinema).await.unwrap();
+    assert_eq!(after_cinema.eq_preset, EqPreset::Cinema);
+    assert_eq!(after_cinema.peq_bands.len(), 8);
+    assert!((after_cinema.peq_bands[1].gain_db - (-2.5)).abs() < 0.05);
+    assert!((after_cinema.pre_gain_db - (-1.3)).abs() < 0.05);
+
+    // 外部工具修改了硬件第 0 段增益后，用户从 Cinema 切回 CustomPeq 必须读回最新曲线
+    let mut updated_8 = community_8.clone();
+    updated_8[0].gain_db = -3.5;
+    let _ = writer_ctrl
+        .apply_peq_bands_with_pre_gain(&updated_8, 48_000.0, Some(-1.8), false)
+        .await
+        .unwrap();
+    let back_to_custom = state
+        .set_eq_preset_async(EqPreset::CustomPeq)
+        .await
+        .unwrap();
+    assert_eq!(back_to_custom.eq_preset, EqPreset::CustomPeq);
+    assert!((back_to_custom.peq_bands[0].gain_db - (-3.5)).abs() < 0.05);
+    assert!((back_to_custom.pre_gain_db - (-1.8)).abs() < 0.05);
+
+    // 5. 断连重置 peq_bands_hydrated，重连后再次从硬件完整回读
+    restarted_ctrl.detach_hid().await;
+    let offline = state.refresh_snapshot_async().await.unwrap();
+    assert!(!offline.connected);
+    assert!(!state.is_peq_bands_hydrated());
+
+    restarted_ctrl.attach_hid(usb_mock.clone()).await;
+    let reconnected = state.refresh_snapshot_async().await.unwrap();
+    assert!(reconnected.connected);
+    assert!(state.is_peq_bands_hydrated());
+    assert!((reconnected.peq_bands[0].gain_db - (-3.5)).abs() < 0.05);
+
+    // 6. 纯 BLE GATT 18 段回读（保留启用到第 12 段、裁掉 12..=17 尾部 Off）
+    let ble_mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full));
+    let ble_ctrl = Arc::new(Mm3aController::with_timing(
+        None,
+        Some(ble_mock.clone()),
+        ControllerTiming::fast_for_tests(),
+    ));
+    let _ = ble_ctrl.probe_capabilities().await.unwrap();
+    let mut ble_bands_12: Vec<PeqBand> = (0..12_u8)
+        .map(|i| PeqBand {
+            index: i,
+            freq_hz: 50 + u16::from(i) * 150,
+            q: 1.4,
+            gain_db: if i == 11 { -2.2 } else { 0.0 },
+            filter_type: FilterType::Peaking,
+        })
+        .collect();
+    ble_bands_12[9].gain_db = 1.5;
+    let _ = ble_ctrl
+        .apply_peq_bands_with_pre_gain(&ble_bands_12, 48_000.0, Some(-1.6), true)
+        .await
+        .unwrap();
+
+    let ble_state = StudioState::production(
+        Arc::new(InMemoryPreferenceStore::default()),
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        Some(Arc::new(Mm3aController::with_timing(
+            None,
+            Some(ble_mock),
+            ControllerTiming::fast_for_tests(),
+        ))),
+        None,
+        unique_temp_dir("w97-ble-peq-readback"),
+    );
+    let ble_snap = ble_state.refresh_snapshot_async().await.unwrap();
+    assert!(ble_snap.connected);
+    assert_eq!(ble_snap.peq_bands.len(), 12);
+    assert!((ble_snap.peq_bands[9].gain_db - 1.5).abs() < 0.05);
+    assert!((ble_snap.peq_bands[11].gain_db - (-2.2)).abs() < 0.05);
+
+    // 7. 预览模式仍保留 preset_gains 合成演示行为
+    let preview_state = StudioState::with_track_and_store(
+        FirmwareTrack::V2Full,
+        Arc::new(InMemoryPreferenceStore::default()),
+    );
+    let preview_music = preview_state
+        .set_eq_preset_async(EqPreset::Music)
+        .await
+        .unwrap();
+    assert_eq!(preview_music.eq_preset, EqPreset::Music);
+    assert!((preview_music.peq_bands[0].gain_db - 1.2).abs() < 1e-4);
 }

@@ -401,7 +401,11 @@ async function handleOpenPresets(): Promise<void> {
                   {m.eq.community.preGainTag(eqWorkbenchStore.preGainDb.toFixed(1))}
                 </span>
                 <span aria-hidden="true">·</span>
-                <span class="text-accent-cyan">{m.eq.workbench.previewOnlyHint}</span>
+                <span class="text-accent-cyan" data-testid="eq-preview-persistence-hint">
+                  {deviceStore.getSwitchPersistenceMode('peq_profile') === 'persistent'
+                    ? m.eq.workbench.previewOnlyHintPersistent
+                    : m.eq.workbench.previewOnlyHintTemporary}
+                </span>
               </div>
             </div>
           </div>

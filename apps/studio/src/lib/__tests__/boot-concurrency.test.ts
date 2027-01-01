@@ -160,7 +160,7 @@ describe('冷启动首帧并发水合与非关键路径解耦', () => {
     expect(themeSpy).toHaveBeenCalledTimes(1);
     expect(glassSpy).toHaveBeenCalledTimes(1);
     expect(mascotSpy).toHaveBeenCalledTimes(1);
-    expect(quickPeqSpy).not.toHaveBeenCalled();
+    expect(quickPeqSpy).toHaveBeenCalledTimes(1);
     expect(eqSpy).not.toHaveBeenCalled();
     expect(aiSpy).not.toHaveBeenCalled();
     expect(automationSpy).toHaveBeenCalledTimes(1);

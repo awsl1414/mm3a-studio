@@ -1,5 +1,5 @@
 <script lang="ts">
-import { ArrowDownToLine, ArrowUpRight, Layers } from '@lucide/svelte';
+import { ArrowDownToLine, ArrowUpRight, Sparkles } from '@lucide/svelte';
 import type { Attachment } from 'svelte/attachments';
 import { HERO_METRICS, HERO_PRIMARY_CTA, pickText, RELEASES_URL } from '../lib/site-data';
 import {
@@ -212,7 +212,7 @@ const attachHeroAmbientPointer: Attachment<HTMLElement> = (node) => {
         <span class="font-metrology whitespace-nowrap">MOONDROP MM3A · MD-SP-007</span>
         <span class="hidden text-[var(--border-strong)] sm:inline" aria-hidden="true">/</span>
         <span class="hidden whitespace-nowrap sm:inline">
-          {isZh ? '开源跨平台控制与固件平台' : 'Open-Source Control & Firmware Suite'}
+          {isZh ? '水月雨 MM3A 开源免费控制软件' : 'Free Open-Source Control Suite for MM3A'}
         </span>
       </div>
 
@@ -221,11 +221,11 @@ const attachHeroAmbientPointer: Attachment<HTMLElement> = (node) => {
         style:--hero-delay="65ms"
       >
         {#if isZh}
-          <span class="inline-block">桌面监听控制</span>与<span class="inline-block">固件进化</span>，<br
-            class="hidden sm:inline"
-          /><span class="inline-block">一次到位。</span>
+          <span class="inline-block">让你的 MM3A</span><br class="hidden sm:inline" /><span
+            class="inline-block"
+          >在电脑和手机上都顺手好听。</span>
         {:else}
-          Precision studio control &<br class="hidden sm:inline" /> firmware evolution for MM3A.
+          Make your MM3A effortless<br class="hidden sm:inline" /> on every desk and phone.
         {/if}
       </h1>
 
@@ -234,9 +234,9 @@ const attachHeroAmbientPointer: Attachment<HTMLElement> = (node) => {
         style:--hero-delay="130ms"
       >
         {#if isZh}
-          为 MOONDROP MM3A 打造的跨平台声学监听工作台与固件进化平台。开箱兼容原厂 1.2.5 并保护内置存储寿命，经纯蓝牙无线升级解锁原生系统音量键、五路切源与 18 段参数均衡。
+          告别只能手机调音、背面盲按切源与切源爆音。专为水月雨 MOONDROP MM3A 打造，免刷机开箱即可在电脑和手机上调音，还能通过纯蓝牙无线安全升级解锁键盘音量键、5 路一键直切与 18 段专业 PEQ。
         {:else}
-          A cross-platform acoustic studio and custom firmware platform built for MOONDROP MM3A. Protects onboard memory out of the box on stock 1.2.5, and unlocks native OS volume keys, 5-input direct switching, and 18-band PEQ over safe Bluetooth wireless OTA.
+          Say goodbye to phone-only control, rear-knob guesswork, and loud switching pops. Built for MOONDROP MM3A, it works zero-flash out of the box—and safely unlocks OS volume keys, 5-input direct switching, and 18-band PEQ over wireless Bluetooth.
         {/if}
       </p>
 
@@ -249,9 +249,9 @@ const attachHeroAmbientPointer: Attachment<HTMLElement> = (node) => {
           <span>{primaryCtaLabel}</span>
         </SiteTactileButton>
 
-        <SiteTactileButton href="#platforms" variant="secondary" size="lg" iconMotion="lift">
-          <Layers size={16} aria-hidden="true" />
-          <span>{isZh ? '查看全平台体验' : 'Explore All Platforms'}</span>
+        <SiteTactileButton href="#compare" variant="secondary" size="lg" iconMotion="lift">
+          <Sparkles size={16} aria-hidden="true" />
+          <span>{isZh ? '看看比官方强在哪' : "See What's Upgraded"}</span>
         </SiteTactileButton>
 
         <SiteTactileButton

@@ -24,8 +24,8 @@ export const PEQ_PREVIEW_PRESETS: readonly PeqPresetProfile[] = [
     id: 'monitor',
     labelZh: '监听平直',
     labelEn: 'Flat',
-    summaryZh: '0.0 dB 参考基线，保留 MM3A 双功放 2.5 kHz 主动分频原声响应',
-    summaryEn: '0.0 dB reference baseline preserving the native 2.5 kHz active crossover response',
+    summaryZh: '0.0 dB 平直参考基线，完整保留 MM3A 原厂主动分频的自然声底',
+    summaryEn: '0.0 dB flat reference preserving MM3A’s native active crossover sound',
     preGainDb: 0,
     bands: [
       { id: 1, freqHz: 62, gainDb: 0.0, q: 1.0, type: 'ls' },

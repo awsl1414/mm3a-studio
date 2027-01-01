@@ -10,11 +10,11 @@ use mm3a_core::{
 use mm3a_fot::{FOT_BLOCKS, FOT_SIZE, ROM_PRODUCT_ID};
 use mm3a_protocol::constants::{
     HID_REPORT_ID, HID_REPORT_LEN, MASTER_VOL_MAX, MASTER_VOL_RANGE_DB,
-    OTA_MIN_POST_COMMIT_HOLD_MS, PEQ_BAND_COUNT, USB_PID, USB_VID,
+    OTA_MIN_POST_COMMIT_HOLD_MS, PEQ_BAND_COUNT, PEQ_BAND_COUNT_MAX, USB_PID, USB_VID,
 };
 use mm3a_protocol::{
-    BootConfig, DeviceCapabilities, DeviceSnapshot, EqPreset, FirmwareTrack, InputSource,
-    LedConfig, LedMode, PeqBand, SleepConfig, StereoVuTelemetry, V2_FLAG_AUTO_SLEEP,
+    BootConfig, DeviceCapabilities, DeviceSnapshot, EqPreset, FilterType, FirmwareTrack,
+    InputSource, LedConfig, LedMode, PeqBand, SleepConfig, StereoVuTelemetry, V2_FLAG_AUTO_SLEEP,
     V2_FLAG_BOOT_SOURCE_OVERRIDE, V2_FLAG_LED_CUSTOM_RGB, V2_FLAG_LED_VU_RHYTHM,
     V2_FLAG_LR_REVERSE, V2_FLAG_PROMPT_TONE_MUTED, V2_FLAG_USB_KEEPALIVE,
 };
@@ -278,6 +278,24 @@ pub fn default_peq_bands() -> Vec<PeqBand> {
         .collect()
 }
 
+/// 将硬件回读或写入后的 PEQ 频段数组规范化为 UI 展示投影：
+/// 按索引升序排列并裁掉索引 `>= 8` 的连续尾部 `FilterType::Off` 占位段（保留 `max(8, last_non_off_index + 1)`），
+/// 使 8 段调音在 18 段硬件上干净保持 8 段，而启用了 9..=18 段时完整保留至对应段数。
+pub fn normalize_display_peq_bands(mut bands: Vec<PeqBand>) -> Vec<PeqBand> {
+    bands.sort_by_key(|b| b.index);
+    if bands.len() > PEQ_BAND_COUNT_MAX {
+        bands.truncate(PEQ_BAND_COUNT_MAX);
+    }
+    while bands.len() > PEQ_BAND_COUNT
+        && bands
+            .last()
+            .is_some_and(|band| band.filter_type == FilterType::Off)
+    {
+        bands.pop();
+    }
+    bands
+}
+
 pub fn preset_gains(preset: EqPreset) -> Option<[f32; PEQ_BAND_COUNT]> {
     match preset {
         EqPreset::Monitor | EqPreset::HiddenFlat4 | EqPreset::HiddenFlat5 => {
@@ -470,6 +488,13 @@ impl StudioSnapshotDto {
         }
         self.boot_config.v2_flags = flags;
         self.boot_config.prompt_tone_muted = self.prompt_tone_muted;
+    }
+
+    /// 将硬件回读的真实 PEQ 频段归一化并投影到快照 DTO（裁掉 18 段尾部的 `Off` 占位段）。
+    pub fn apply_hardware_peq_bands(&mut self, bands: Vec<PeqBand>) {
+        if !bands.is_empty() {
+            self.peq_bands = normalize_display_peq_bands(bands);
+        }
     }
 
     /// 将来自 `Mm3aController` 或 `mm3a-daemon` 的真实硬件快照与 `v2.1` VU 遥测投影到 UI DTO。

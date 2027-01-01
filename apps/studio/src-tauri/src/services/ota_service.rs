@@ -433,7 +433,7 @@ impl StudioState {
                 let current_source = daemon
                     .snapshot()
                     .await
-                    .map_or_else(|_| InputSource::Bluetooth, |(_, s)| s.source);
+                    .map_or(InputSource::Bluetooth, |(_, s)| s.source);
                 let receipt_path = self
                     .offline_builds_dir
                     .join(format!("ota-receipt-{}.json", std::process::id()));

@@ -277,8 +277,8 @@ async function copySnippet(content: string, box: CopyTarget) {
             aria-hidden={!(!(manifest.source === 'github-api' && Boolean(manifest.publishedAt)) && checkFeedback === 'fallback') ? 'true' : undefined}
           >
             {isZh
-              ? '当前尚未发布正式 Tag 或网络受限，已保留标准 GitHub Releases 资产入口'
-              : 'No published tag returned or offline — using canonical GitHub Releases links'}
+              ? '当前网络受限未能读取最新版本信息，点击下方按钮仍可直接前往 GitHub 下载页'
+              : 'Offline or unable to fetch latest metadata — buttons still link straight to GitHub Releases'}
           </span>
           <span
             class="stable-stack-item"
@@ -668,9 +668,9 @@ async function copySnippet(content: string, box: CopyTarget) {
           </div>
           <p class="mt-2.5 text-xs leading-relaxed text-[var(--ink-secondary)]">
             {#if isZh}
-              每次 GitHub Release 均附带 SHA256SUMS.txt 校验清单、GitHub SLSA 构建溯源与完整变更日志；桌面端内置安全自升级检测，离线本地调音库与偏好设置自动保留。
+              每次发布均附带 SHA256SUMS.txt 完整性校验清单、公开可追溯的构建记录与完整更新说明；桌面端内置自动更新提醒，升级后自动保留您的本地调音库与偏好设置。
             {:else}
-              Every GitHub Release ships with SHA256SUMS.txt, SLSA build provenance, and a full changelog. Built-in desktop auto-update checks preserve your offline local EQ library and settings seamlessly.
+              Every GitHub Release includes SHA256SUMS.txt checksums, verifiable public build records, and clear release notes. Desktop apps include update checks and keep your local EQ library intact.
             {/if}
           </p>
         </div>
