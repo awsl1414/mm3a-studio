@@ -779,7 +779,6 @@ export class MascotPetController {
             }
             this.playLandingArrival(true);
           } else if (payload.phase === 'returning') {
-            void mascotStore.reloadFromStorage('kv');
             const reason = isMascotReturnReason(payload.reason)
               ? payload.reason
               : mascotStore.returnReason;

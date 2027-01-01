@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 #[cfg(desktop)]
 use tauri::{AppHandle, Emitter, LogicalPosition, Manager, PhysicalPosition, WebviewWindow};
 
+use super::geometry::clamp_logical_to_work_area;
 #[cfg(desktop)]
 use super::geometry::{
     compute_popover_dock_pose, resolve_anchor_recommended_dock, resolve_work_area_from_rects,
@@ -13,10 +14,13 @@ use super::geometry::{
 use super::lifecycle::emit_mascot_state;
 #[cfg(desktop)]
 use super::{
-    MASCOT_ANCHOR_EVENT, MASCOT_WINDOW_LABEL, MASCOT_WINDOW_SIZE, MascotAnchorEventDto,
-    MascotAnchorReason, MascotLogicalRectDto, WindowAnchorRectDto, is_wayland_session,
+    MASCOT_ANCHOR_EVENT, MASCOT_WINDOW_LABEL, MascotAnchorEventDto, MascotAnchorReason,
+    WindowAnchorRectDto, is_wayland_session,
 };
-use super::{MascotDesktopStateDto, MascotWindowManager, PendingPopoverRestore, PopoverSyncPlan};
+use super::{
+    MASCOT_WINDOW_SIZE, MascotDesktopStateDto, MascotLogicalRectDto, MascotWindowManager,
+    PendingPopoverRestore, PopoverSyncPlan,
+};
 #[cfg(desktop)]
 use crate::tray::{MAIN_WINDOW_LABEL, POPOVER_WINDOW_LABEL};
 
@@ -119,6 +123,71 @@ impl MascotWindowManager {
         self.with_inner(|guard| {
             guard.restore_gen = guard.restore_gen.saturating_add(1);
         });
+    }
+
+    /// 休眠唤醒或外接显示器断开后将已激活桌宠坐标重钳位至最新工作区安全边界，防止桌宠滞留屏幕外。
+    pub fn reclamp_to_work_area(
+        &self,
+        work_area: MascotLogicalRectDto,
+    ) -> Option<MascotDesktopStateDto> {
+        self.with_inner(|guard| {
+            guard.work_area_cache = None;
+            let mut changed = false;
+            if let Some((px, py)) = guard.pre_dock_pos {
+                let (cx, cy) = clamp_logical_to_work_area(
+                    px,
+                    py,
+                    MASCOT_WINDOW_SIZE.0,
+                    MASCOT_WINDOW_SIZE.1,
+                    work_area,
+                );
+                if (cx - px).abs() > f64::EPSILON || (cy - py).abs() > f64::EPSILON {
+                    guard.pre_dock_pos = Some((cx, cy));
+                }
+            }
+            if !guard.active || guard.dragging {
+                return None;
+            }
+            if let (Some(x), Some(y)) = (guard.logical_x, guard.logical_y) {
+                let (cx, cy) = clamp_logical_to_work_area(
+                    x,
+                    y,
+                    MASCOT_WINDOW_SIZE.0,
+                    MASCOT_WINDOW_SIZE.1,
+                    work_area,
+                );
+                if (cx - x).abs() > f64::EPSILON || (cy - y).abs() > f64::EPSILON {
+                    guard.logical_x = Some(cx);
+                    guard.logical_y = Some(cy);
+                    changed = true;
+                }
+            }
+            changed.then(|| Self::dto_from_locked(guard))
+        })
+    }
+
+    /// 系统唤醒后强制刷新显示器工作区缓存、重钳位桌宠坐标并向三窗广播最新锚点。
+    #[cfg(desktop)]
+    pub fn reclamp_after_wake(app: &AppHandle) {
+        let Some(mgr) = app.try_state::<MascotWindowManager>() else {
+            return;
+        };
+        let state_before = mgr.snapshot_state();
+        let (target_x, target_y) = (
+            state_before.logical_x.unwrap_or(0.0),
+            state_before.logical_y.unwrap_or(0.0),
+        );
+        let work_area = resolve_work_area_for_point_inner(app, target_x, target_y, true);
+        if let Some(clamped) = mgr.reclamp_to_work_area(work_area) {
+            if !is_wayland_session()
+                && let (Some(cx), Some(cy)) = (clamped.logical_x, clamped.logical_y)
+                && let Some(win) = app.get_webview_window(MASCOT_WINDOW_LABEL)
+            {
+                let _ = win.set_position(LogicalPosition::new(cx, cy));
+            }
+            emit_mascot_state(app, &clamped);
+        }
+        broadcast_anchor_event(app, MascotAnchorReason::Sync);
     }
 }
 

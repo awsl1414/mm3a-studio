@@ -156,6 +156,8 @@ pub struct VisualPreferencesDto {
     pub glass_intensity: GlassIntensity,
     #[serde(default)]
     pub app_update: AppUpdatePreferences,
+    #[serde(default)]
+    pub preferences_revision: u64,
 }
 
 impl VisualPreferencesDto {
@@ -180,6 +182,7 @@ impl VisualPreferencesDto {
             glass_mode: prefs.glass_mode,
             glass_intensity: prefs.glass_intensity,
             app_update: prefs.app_update.clone(),
+            preferences_revision: 0,
         }
     }
 

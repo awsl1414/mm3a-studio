@@ -1234,6 +1234,7 @@ export interface VisualPreferencesDto {
   overdriveUnlocked: boolean;
   popoverAutoHideOnBlur: boolean;
   popoverPinned: boolean;
+  preferencesRevision: number;
   pureMonitorMode: boolean;
   theme: StudioThemeId;
 }

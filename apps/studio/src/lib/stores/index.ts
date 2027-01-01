@@ -110,6 +110,7 @@ export const linuxUsbStore = new LinuxUsbStore({
 });
 
 export const quickPeqStore = new QuickPeqStore({
+  logs: logsStore,
   getHardwareBandLimit: () => deviceStore.snapshot.capabilities.max_peq_bands,
   canWritePeqHardware: () => deviceStore.canWritePeqHardware,
   getSampleRateHz: () => deviceStore.snapshot.stream.sampleRateHz,
@@ -133,7 +134,7 @@ export const themeStore = new ThemeStore({
     !__MM3A_MOBILE_BUILD__ && deviceStore.extendedPlatform.formFactor !== 'mobile',
   onNotice: (notice) => deviceStore.notify(notice),
   onSecretQuote: (index) => toastStore.pushSecretQuote(index),
-  onThemeApplied: (immediate) => glassStore.notifyThemeChanged(immediate),
+  onThemeApplied: (immediate, source) => glassStore.notifyThemeChanged(immediate, source),
   onGlassPreferencesSynced: (mode, intensity) => glassStore.applyFromPreferences(mode, intensity),
   onKonamiUnlocked: () => ambientStore.triggerCelebrationBurst(undefined, undefined, 'overdrive'),
   onSecretKeyword: (keyword) => ambientStore.handleSecretKeyword(keyword),
@@ -204,7 +205,7 @@ export const deviceStore = new DeviceStore({
     if (skipInitialPreviewSync && deviceStore.isPreviewMode) {
       return;
     }
-    themeStore.applyPreferences(prefs);
+    themeStore.applyPreferences(prefs, { source: 'snapshot' });
     updaterStore.applyPreferencesFromHost(prefs.appUpdate);
   },
   onOtaStatusSynced: (ota) => {
@@ -271,7 +272,9 @@ export async function mountStudioStores(windowKind: StudioWindowKind = 'main'): 
     const criticalTasks: Promise<unknown>[] = [themeStore.attachTransport(transport)];
     // 独立透明桌宠窗口（mascot）绝不参与原生窗口液态玻璃同步，避免破坏透明穿透。
     if (windowKind !== 'mascot') {
-      criticalTasks.push(glassStore.attachTransport(transport));
+      criticalTasks.push(
+        glassStore.attachTransport(transport, { isPrimaryWindow: windowKind === 'main' }),
+      );
     }
     if (!isMobileRuntime) {
       criticalTasks.push(mascotStore.attachTransport(transport));
@@ -288,7 +291,7 @@ export async function mountStudioStores(windowKind: StudioWindowKind = 'main'): 
     if (isNativePreviewOverride) {
       await themeStore.persistPreferencesToHost();
     } else {
-      themeStore.applyPreferences(deviceStore.snapshot.preferences);
+      themeStore.applyPreferences(deviceStore.snapshot.preferences, { source: 'snapshot' });
     }
     updaterStore.applyPreferencesFromHost(deviceStore.snapshot.preferences.appUpdate);
     if (gen !== mountGeneration) {

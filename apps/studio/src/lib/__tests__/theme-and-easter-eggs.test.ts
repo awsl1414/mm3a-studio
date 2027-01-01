@@ -717,4 +717,94 @@ describe('ThemeStore 与 Konami / 主题彩蛋边界', () => {
       });
     }
   });
+
+  it('双窗并发修改 theme 与 popoverPinned 时丢弃过期 deferredBroadcast 且双方完整收敛', async () => {
+    const mainLogs = new LogsStore();
+    const popoverLogs = new LogsStore();
+    const main = new ThemeStore({ logs: mainLogs, i18n: new I18nStore() });
+    const popover = new ThemeStore({ logs: popoverLogs, i18n: new I18nStore() });
+    const base = new MockStudioTransport('V2Full', { enableBroadcastChannel: false });
+    const listeners = new Set<(prefs: VisualPreferencesDto) => void>();
+    let hostPrefs: VisualPreferencesDto = {
+      ...main.toPreferencesDto(),
+      theme: 'sakura-sky',
+      popoverPinned: true,
+      preferencesRevision: 0,
+    };
+    const history = new Map<number, VisualPreferencesDto>([[0, { ...hostPrefs }]]);
+    const emit = (prefs: VisualPreferencesDto) => {
+      for (const cb of listeners) cb({ ...prefs });
+    };
+    const mergeWrite = (incoming: VisualPreferencesDto): VisualPreferencesDto => {
+      const basePrefs = history.get(incoming.preferencesRevision ?? 0) ?? hostPrefs;
+      const merged: VisualPreferencesDto = {
+        ...hostPrefs,
+        theme: incoming.theme !== basePrefs.theme ? incoming.theme : hostPrefs.theme,
+        activeThemeId:
+          incoming.activeThemeId !== basePrefs.activeThemeId
+            ? incoming.activeThemeId
+            : hostPrefs.activeThemeId,
+        popoverPinned:
+          incoming.popoverPinned !== basePrefs.popoverPinned
+            ? incoming.popoverPinned
+            : hostPrefs.popoverPinned,
+        preferencesRevision: (hostPrefs.preferencesRevision ?? 0) + 1,
+      };
+      hostPrefs = merged;
+      history.set(merged.preferencesRevision ?? 0, { ...merged });
+      return { ...merged };
+    };
+
+    const pendingPopoverResolvers: Array<() => void> = [];
+    const makeWindowTransport = (isPopover: boolean): StudioTransport =>
+      Object.assign(Object.create(base) as StudioTransport, {
+        subscribePreferences: async (cb: (prefs: VisualPreferencesDto) => void) => {
+          listeners.add(cb);
+          return () => listeners.delete(cb);
+        },
+        setVisualPreferences: async (prefs: VisualPreferencesDto) => {
+          if (!isPopover) {
+            const committed = mergeWrite(prefs);
+            emit(committed);
+            return committed;
+          }
+          return new Promise<VisualPreferencesDto>((resolve) => {
+            pendingPopoverResolvers.push(() => {
+              const committed = mergeWrite(prefs);
+              emit(committed);
+              resolve(committed);
+            });
+          });
+        },
+      });
+
+    await main.attachTransport(makeWindowTransport(false));
+    await popover.attachTransport(makeWindowTransport(true));
+    main.applyPreferences(hostPrefs, { source: 'snapshot' });
+    popover.applyPreferences(hostPrefs, { source: 'snapshot' });
+
+    // popover 发起 popoverPinned=false（挂起在途中），期间 main 完成 theme=starlight-monitor (rev=1) 并广播
+    popover.setPopoverPinned(false);
+    main.setTheme('starlight-monitor');
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // popover 的在途写晚归 (rev=2)：必须丢弃较旧的 deferredBroadcast(rev=1)，两窗最终完全收敛
+    pendingPopoverResolvers[0]?.();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(hostPrefs.theme).toBe('starlight-monitor');
+    expect(hostPrefs.popoverPinned).toBe(false);
+    expect(hostPrefs.preferencesRevision).toBe(2);
+    expect(main.theme).toBe('starlight-monitor');
+    expect(main.popoverPinned).toBe(false);
+    expect(popover.theme).toBe('starlight-monitor');
+    expect(popover.popoverPinned).toBe(false);
+    expect(popover.preferencesRevision).toBe(2);
+
+    main.destroy();
+    popover.destroy();
+  });
 });

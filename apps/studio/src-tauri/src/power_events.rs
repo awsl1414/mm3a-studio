@@ -719,45 +719,29 @@ $handler = [Microsoft.Win32.PowerModeChangedEventHandler]{
                 match evt.kind {
                     PowerEventKind::WillSleep => {
                         let status = coordinator.handle_sleep(evt.source);
+                        if let Some(st) = app_handle.try_state::<StudioState>() {
+                            let app_emit = app_handle.clone();
+                            let notifier: SnapshotNotifier = Arc::new(move |snap| broadcast_snapshot(&app_emit, snap));
+                            let _ = st.transition_state_on_sleep(Some(&notifier));
+                        }
                         let _ = app_handle.emit(POWER_LIFECYCLE_EVENT, &status);
                     }
                     PowerEventKind::DidWake => {
-                        let coord = Arc::clone(&coordinator);
-                        let app_for_wake = app_handle.clone();
+                        let (coord, app_wake) = (Arc::clone(&coordinator), app_handle.clone());
                         tauri::async_runtime::spawn(async move {
-                            let auto_reconnect = app_for_wake
-                                .try_state::<StudioState>()
-                                .is_none_or(|st| st.auto_reconnect_on_wake());
-                            let outcome = coord
-                                .handle_wake_async(evt.source, auto_reconnect, |_new_gen| {
-                                    let app_refresh = app_for_wake.clone();
-                                    async move {
-                                        if let Some(st) = app_refresh.try_state::<StudioState>() {
-                                            let app_emit = app_refresh.clone();
-                                            let notifier: SnapshotNotifier =
-                                                Arc::new(move |snap| {
-                                                    broadcast_snapshot(&app_emit, snap);
-                                                });
-                                            let _ = st
-                                                .refresh_snapshot_with_notifier_and_ble(
-                                                    Some(&notifier),
-                                                    true,
-                                                )
-                                                .await;
-                                        }
-                                    }
-                                })
-                                .await;
+                            let auto_reconnect = app_wake.try_state::<StudioState>().is_none_or(|st| st.auto_reconnect_on_wake());
+                            let outcome = coord.handle_wake_async(evt.source, false, |_| async {}).await;
                             if matches!(outcome, super::WakeRecoveryOutcome::Recovered { .. }) {
-                                let status = coord.status();
-                                let _ = app_for_wake.emit(POWER_LIFECYCLE_EVENT, &status);
-                                if let Some(st) = app_for_wake.try_state::<StudioState>() {
+                                if let Some(st) = app_wake.try_state::<StudioState>() {
+                                    let app_emit = app_wake.clone();
+                                    let notifier: SnapshotNotifier = Arc::new(move |snap| broadcast_snapshot(&app_emit, snap));
+                                    let _ = st.reconcile_state_on_wake(auto_reconnect, Some(&notifier)).await;
+                                }
+                                crate::mascot::MascotWindowManager::reclamp_after_wake(&app_wake);
+                                let _ = app_wake.emit(POWER_LIFECYCLE_EVENT, &coord.status());
+                                if let Some(st) = app_wake.try_state::<StudioState>() {
                                     let connected = st.snapshot().is_ok_and(|snap| snap.connected);
-                                    crate::notifications::notify_power_wake_recovered(
-                                        &app_for_wake,
-                                        &st,
-                                        connected,
-                                    );
+                                    crate::notifications::notify_power_wake_recovered(&app_wake, &st, connected);
                                 }
                             }
                         });

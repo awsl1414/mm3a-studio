@@ -469,4 +469,50 @@ describe('GlassStore 正交液态玻璃状态、持久化与原生降级边界',
       }
     }
   });
+
+  it('副窗（popover）冷启与响应远端广播时仅执行只读能力刷新，严禁反向调用 applyWindowLiquidGlass', async () => {
+    const base = new MockStudioTransport('V2Full', { enableBroadcastChannel: false });
+    const getCapsSpy = vi.fn(
+      async (): Promise<LiquidGlassCapabilitiesDto> => ({
+        nativeSupported: true,
+        active: true,
+        backend: 'macos-ns-glass-effect',
+        platform: 'macos',
+      }),
+    );
+    const applySpy = vi.fn(
+      async (req: LiquidGlassApplyRequest): Promise<LiquidGlassCapabilitiesDto> => ({
+        nativeSupported: true,
+        active: req.enabled && req.mode !== 'off',
+        backend: 'macos-ns-glass-effect',
+        platform: 'macos',
+      }),
+    );
+    const macosTransport = withTransportOverrides(base, {
+      getLiquidGlassCapabilities: getCapsSpy,
+      applyWindowLiquidGlass: applySpy,
+    });
+
+    const popoverGlass = new GlassStore({
+      logs: new LogsStore(),
+      getThemeContext: () => ({ colorScheme: 'dark', tintHex: '#10141f', followSystem: false }),
+    });
+    popoverGlass.hydrateFromStorage();
+    await popoverGlass.attachTransport(macosTransport, { isPrimaryWindow: false });
+    expect(applySpy).not.toHaveBeenCalled();
+
+    popoverGlass.applyFromPreferences('frosted', 'vivid');
+    popoverGlass.notifyThemeChanged(true, 'remote');
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(popoverGlass.mode).toBe('frosted');
+    expect(popoverGlass.intensity).toBe('vivid');
+    expect(document.documentElement.dataset.glass).toBe('frosted');
+    expect(document.documentElement.dataset.glassIntensity).toBe('vivid');
+    expect(getCapsSpy).toHaveBeenCalledTimes(3);
+    expect(applySpy).not.toHaveBeenCalled();
+
+    popoverGlass.destroy();
+  });
 });

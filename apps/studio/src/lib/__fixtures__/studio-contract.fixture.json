@@ -159,7 +159,8 @@
         "autoCheckOnStartup": true,
         "includePrereleases": false,
         "skippedVersion": null
-      }
+      },
+      "preferencesRevision": 0
     }
   },
   "mobileIosPlatform": {
@@ -425,7 +426,8 @@
       "autoCheckOnStartup": true,
       "includePrereleases": false,
       "skippedVersion": null
-    }
+    },
+    "preferencesRevision": 0
   },
   "communityAuthCommands": [
     "community_send_email_code",

@@ -230,4 +230,50 @@ describe('冷启动首帧并发水合与非关键路径解耦', () => {
     await shell.ensureSectionLoaded('light_sleep');
     expect(shell.LazyLightSleepView).not.toBeNull();
   });
+
+  it('popover 冷启期间收到较新的 preferences-updated(rev=5) 时不被初始快照 S0(rev=2) 回滚', async () => {
+    const transport = new MockStudioTransport('V2Full', { enableBroadcastChannel: false });
+    const initialSnap = await transport.getStudioSnapshot();
+    const s0Prefs = {
+      ...initialSnap.preferences,
+      theme: 'sakura-sky' as const,
+      preferencesRevision: 2,
+    };
+    const p1Prefs = {
+      ...s0Prefs,
+      theme: 'starlight-monitor' as const,
+      preferencesRevision: 5,
+    };
+
+    const broadcastHolder: { emit: ((prefs: typeof p1Prefs) => void) | null } = { emit: null };
+    vi.spyOn(transport, 'subscribePreferences').mockImplementation(async (cb) => {
+      broadcastHolder.emit = cb;
+      return () => {
+        broadcastHolder.emit = null;
+      };
+    });
+    vi.spyOn(deviceStore, 'init').mockImplementation(async () => {
+      deviceStore.snapshot = { ...initialSnap, preferences: s0Prefs };
+      return transport;
+    });
+
+    const glassGate = createDeferred<void>();
+    vi.spyOn(glassStore, 'attachTransport').mockReturnValue(glassGate.promise);
+    vi.spyOn(mascotStore, 'attachTransport').mockResolvedValue(undefined);
+    vi.spyOn(quickPeqStore, 'attachTransport').mockResolvedValue(undefined);
+    vi.spyOn(automationStore, 'attachTransport').mockResolvedValue(undefined);
+
+    const mountPromise = mountStudioStores('popover');
+    await vi.waitFor(() => {
+      expect(broadcastHolder.emit).not.toBeNull();
+    });
+
+    // 在关键水合未结束前收到实时广播 P1 (rev=5)
+    broadcastHolder.emit?.(p1Prefs);
+    glassGate.resolve();
+    await mountPromise;
+
+    expect(themeStore.theme).toBe('starlight-monitor');
+    expect(themeStore.preferencesRevision).toBe(5);
+  });
 });

@@ -1130,6 +1130,7 @@ export function createDisconnectedSnapshot(): StudioSnapshotDto {
       glassMode: 'liquid',
       glassIntensity: 'balanced',
       appUpdate: createDefaultAppUpdatePreferences(),
+      preferencesRevision: 0,
     },
   };
 }

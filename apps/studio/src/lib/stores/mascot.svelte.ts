@@ -372,7 +372,6 @@ export class MascotStore {
     if (payload.phase === 'returning') {
       if (isMascotReturnReason(payload.reason)) {
         this.returnReason = payload.reason;
-        this.persistStory();
       }
       this.nearHomeSlot = false;
       this.transitionPhase = 'returning';

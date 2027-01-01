@@ -66,7 +66,7 @@ import {
   isValidThemeId,
   serializePreferencesSignature,
 } from './helpers';
-import { ThemePrefsWriter } from './prefs-writer';
+import { getPreferencesRevision, ThemePrefsWriter } from './prefs-writer';
 import { reloadThemeStorage, resolveBootHintState, type ThemeStoreOptions } from './storage';
 import { applyNormalizedPreferences, buildPreferencesDto, subscribeThemeTransport } from './sync';
 import {
@@ -115,6 +115,8 @@ export class ThemeStore {
   private lastBootHintSignature: string | null = null;
   private hasInlineCustomCssVars = false;
   private lastAuthoritativePrefs: VisualPreferencesDto | null = null;
+  preferencesRevision = 0;
+  private receivedLivePreferencesBroadcast = false;
   private readonly prefsWriter: ThemePrefsWriter;
   private readonly communityRegionGate = new LatestRequestGate();
   private readonly customThemesGate = new LatestRequestGate();
@@ -124,7 +126,7 @@ export class ThemeStore {
   private readonly i18n: I18nStore;
   private readonly onNotice?: (notice: ActionNotice) => void;
   private readonly onError?: (err: CommandError) => void;
-  private readonly onThemeApplied?: (immediate?: boolean) => void;
+  private readonly onThemeApplied?: (immediate?: boolean, source?: 'local' | 'remote') => void;
   private readonly onGlassPreferencesSynced?: (
     mode: GlassSurfaceMode,
     intensity: GlassIntensity,
@@ -152,13 +154,13 @@ export class ThemeStore {
     this.prefsWriter = new ThemePrefsWriter({
       getTransport: () => this.transport,
       logs: this.logs,
-      onSynced: (prefs) => {
+      onSynced: (prefs, source) => {
         this.lastAppliedPrefsSignature = null;
-        this.applyPreferences(prefs);
+        this.applyPreferences(prefs, { source });
       },
       onRollback: (prefs) => {
         this.lastAppliedPrefsSignature = null;
-        this.applyPreferences(prefs);
+        this.applyPreferences(prefs, { source: 'rollback' });
       },
       onClearError: () => {
         this.lastError = null;
@@ -195,7 +197,7 @@ export class ThemeStore {
     return { scheme, tokens: { ...BUILTIN_THEME_PALETTES[this.theme][scheme] } };
   }
 
-  applyDocumentTheme(): void {
+  applyDocumentTheme(source: 'local' | 'remote' = 'local'): void {
     const res = syncThemeToDocument({
       theme: this.theme,
       resolvedScheme: this.resolvedScheme,
@@ -212,7 +214,7 @@ export class ThemeStore {
     });
     this.lastAppliedDomSignature = res.lastAppliedDomSignature;
     this.hasInlineCustomCssVars = res.hasInlineCustomCssVars;
-    if (res.changed) this.onThemeApplied?.();
+    if (res.changed) this.onThemeApplied?.(undefined, source);
   }
 
   previewCustomTheme(scheme: ThemeBaseScheme, tokens: CustomThemeTokens): void {
@@ -346,22 +348,48 @@ export class ThemeStore {
     this.i18n.applyLocale(this.locale, windowKind);
   }
 
-  applyPreferences(prefs: VisualPreferencesDto): void {
-    const incomingSig = serializePreferencesSignature(prefs);
-    if (incomingSig === this.lastAppliedPrefsSignature && this.lastAppliedDomSignature !== null)
+  applyPreferences(
+    prefs: VisualPreferencesDto,
+    options?: { source?: 'live' | 'snapshot' | 'local' | 'rollback' },
+  ): void {
+    const source = options?.source ?? 'local';
+    const incomingRev = getPreferencesRevision(prefs);
+    if (source === 'live') {
+      this.receivedLivePreferencesBroadcast = true;
+    }
+    if (incomingRev > 0 && this.preferencesRevision > 0 && incomingRev < this.preferencesRevision) {
       return;
+    }
+    if (
+      source === 'snapshot' &&
+      this.receivedLivePreferencesBroadcast &&
+      incomingRev <= this.preferencesRevision
+    ) {
+      return;
+    }
+    const incomingSig = serializePreferencesSignature(prefs);
+    if (
+      incomingSig === this.lastAppliedPrefsSignature &&
+      this.lastAppliedDomSignature !== null &&
+      incomingRev <= this.preferencesRevision
+    ) {
+      return;
+    }
     const { localeChanged, glassChanged, shouldSyncHostSystemScheme } = applyNormalizedPreferences(
       this,
       prefs,
       this.hostSystemSchemeAuthoritative,
     );
+    if (incomingRev > this.preferencesRevision) {
+      this.preferencesRevision = incomingRev;
+    }
     if (shouldSyncHostSystemScheme && this.canUseHostSystemColorScheme()) {
       void this.syncSystemColorSchemeFromHost({ persistHost: false, immediateGlass: true });
     }
     this.lastAuthoritativePrefs = this.toPreferencesDto();
     this.lastAppliedPrefsSignature = incomingSig;
     this.writeLocalPreferencesCache();
-    this.applyDocumentTheme();
+    this.applyDocumentTheme(source === 'live' || source === 'snapshot' ? 'remote' : 'local');
     if (localeChanged || this.i18n.locale !== this.locale) this.i18n.applyLocale(this.locale);
     if (glassChanged) this.onGlassPreferencesSynced?.(this.glassMode, this.glassIntensity);
   }
@@ -405,12 +433,16 @@ export class ThemeStore {
     const gen = ++this.initGeneration;
     this.teardown();
     this.transport = transport;
+    this.receivedLivePreferencesBroadcast = false;
     const activeUnsubs = await subscribeThemeTransport({
       transport,
       logs: this.logs,
       isCurrent: () => gen === this.initGeneration,
       onPreferences: (prefs, sig) => {
-        if (this.prefsWriter.handleIncomingBroadcast(prefs, sig)) this.applyPreferences(prefs);
+        this.receivedLivePreferencesBroadcast = true;
+        if (this.prefsWriter.handleIncomingBroadcast(prefs, sig)) {
+          this.applyPreferences(prefs, { source: 'live' });
+        }
       },
       onSystemTheme: (scheme) => {
         if (this.appearanceMode !== 'system') return;
@@ -441,6 +473,8 @@ export class ThemeStore {
     this.avatarGate.invalidate();
     this.hostSystemSchemeAuthoritative = false;
     this.previewOverride = null;
+    this.preferencesRevision = 0;
+    this.receivedLivePreferencesBroadcast = false;
     this.prefsWriter.reset();
     this.easterEggs.reset();
     this.removeSystemSchemeListener?.();

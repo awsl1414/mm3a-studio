@@ -34,7 +34,7 @@ export interface ThemeStoreOptions {
   onNotice?: (notice: ActionNotice) => void;
   onError?: (err: CommandError) => void;
   onSecretQuote?: (index: number) => void;
-  onThemeApplied?: (immediate?: boolean) => void;
+  onThemeApplied?: (immediate?: boolean, source?: 'local' | 'remote') => void;
   onGlassPreferencesSynced?: (mode: GlassSurfaceMode, intensity: GlassIntensity) => void;
   onKonamiUnlocked?: () => void;
   onSecretKeyword?: (keyword: SecretKeywordId) => void;

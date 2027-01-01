@@ -147,12 +147,18 @@ export function createSystemHandlers(
       await ctx.beforeRpcCall('setMinimizeToTray');
       return ctx.emitPreferences(
         ctx.commit((s) => {
-          s.preferences = { ...s.preferences, minimizeToTray: enabled };
+          const nextRev = (s.preferences.preferencesRevision ?? 0) + 1;
+          s.preferences = {
+            ...s.preferences,
+            minimizeToTray: enabled,
+            preferencesRevision: nextRev,
+          };
         }).preferences,
       );
     },
     async setVisualPreferences(preferences) {
       await ctx.beforeRpcCall('setVisualPreferences');
+      const nextRev = (ctx.state.preferences.preferencesRevision ?? 0) + 1;
       const next: VisualPreferencesDto = {
         ...preferences,
         appearanceMode: preferences.appearanceMode ?? 'system',
@@ -180,6 +186,7 @@ export function createSystemHandlers(
               skippedVersion: preferences.appUpdate.skippedVersion ?? null,
             }
           : createDefaultAppUpdatePreferences(),
+        preferencesRevision: nextRev,
       };
       return ctx.emitPreferences(
         ctx.commit((s) => {

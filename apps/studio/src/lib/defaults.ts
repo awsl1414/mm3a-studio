@@ -155,6 +155,7 @@ export function createMockSnapshot(track: FirmwareTrack = 'V2Full'): StudioSnaps
       glassMode: 'liquid',
       glassIntensity: 'balanced',
       appUpdate: createDefaultAppUpdatePreferences(),
+      preferencesRevision: 0,
     },
   };
 }

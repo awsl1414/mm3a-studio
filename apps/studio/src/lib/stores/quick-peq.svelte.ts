@@ -1,9 +1,10 @@
 import { clampPreGainDb, createBypassPeqBand, createFlatPeqBands, PEQ_LIMITS } from '../constants';
 import type { Mm3aCuratedPreset } from '../mm3a-peq-presets';
 import { recommendedPreGainDb } from '../peq-math';
-import type { StudioTransport } from '../transport';
+import { normalizeCommandError, type StudioTransport } from '../transport';
 import type {
   ActionNotice,
+  CommandError,
   CommunityPresetRemoteDto,
   EqPreset,
   FilterType,
@@ -11,6 +12,7 @@ import type {
   StoragePeqProfileDto,
   StoredPeqBandDto,
 } from '../types';
+import type { LogsStore } from './logs.svelte';
 
 export const QUICK_PEQ_MAX_ITEMS = 12;
 export const QUICK_PEQ_NAME_MAX_LEN = 40;
@@ -48,6 +50,8 @@ export interface QuickPeqStoreOptions {
   getPersistMode?: () => 'temporary' | 'persistent';
   applyPeqBands?: (bands: PeqBand[], preGainDb: number, persist: boolean) => Promise<boolean>;
   onNotice?: (notice: ActionNotice) => void;
+  onError?: (err: CommandError) => void;
+  logs?: LogsStore;
 }
 
 export interface QuickPeqApplyDeps {
@@ -309,6 +313,7 @@ export class QuickPeqStore {
   profiles = $state<QuickPeqProfile[]>([]);
   activeProfileId = $state<string | null>(null);
   applyingProfileId = $state<string | null>(null);
+  lastError = $state<CommandError | null>(null);
 
   count = $derived(this.profiles.length);
   canAddMore = $derived(this.profiles.length < QUICK_PEQ_MAX_ITEMS);
@@ -317,6 +322,10 @@ export class QuickPeqStore {
   private unlistenStorageChanged: (() => void) | null = null;
   private syncGeneration = 0;
   private reloadSeq = 0;
+  private pendingWrites = 0;
+  private deferredReload = false;
+  private writeQueue: Promise<void> = Promise.resolve();
+  private lastPersistedProfiles: QuickPeqProfile[] = [];
   private readonly getHardwareBandLimit?: () => number;
   private readonly canWritePeqHardware?: () => boolean;
   private readonly getSampleRateHz?: () => number;
@@ -327,6 +336,8 @@ export class QuickPeqStore {
     persist: boolean,
   ) => Promise<boolean>;
   private readonly onNotice?: (notice: ActionNotice) => void;
+  private readonly onError?: (err: CommandError) => void;
+  private readonly logs?: LogsStore;
 
   constructor(options: QuickPeqStoreOptions = {}) {
     this.getHardwareBandLimit = options.getHardwareBandLimit;
@@ -335,6 +346,27 @@ export class QuickPeqStore {
     this.getPersistMode = options.getPersistMode;
     this.applyPeqBands = options.applyPeqBands;
     this.onNotice = options.onNotice;
+    this.onError = options.onError;
+    this.logs = options.logs;
+  }
+
+  private cloneProfiles(items: readonly QuickPeqProfile[]): QuickPeqProfile[] {
+    return items.map((item) => ({
+      ...item,
+      bands: item.bands.map((band) => ({ ...band })),
+    }));
+  }
+
+  private recordError(action: string, err: unknown): CommandError {
+    const normalized = normalizeCommandError(err);
+    this.lastError = normalized;
+    this.logs?.push('WARN', 'QUICK_PEQ', `${action} failed: ${normalized.message}`);
+    this.onError?.(normalized);
+    return normalized;
+  }
+
+  async flushWrites(): Promise<void> {
+    await this.writeQueue;
   }
 
   private resolveTargetBandCount(explicitMaxBands?: number): number {
@@ -359,6 +391,10 @@ export class QuickPeqStore {
       const unsub = await transport.subscribeStorageChanged((event) => {
         if (gen !== this.syncGeneration) return;
         if (event.domain === 'all' || event.domain === 'peq_profiles') {
+          if (this.pendingWrites > 0) {
+            this.deferredReload = true;
+            return;
+          }
           void this.reloadFromStorage();
         }
       });
@@ -388,11 +424,15 @@ export class QuickPeqStore {
         }
       }
       this.profiles = loaded;
+      this.lastPersistedProfiles = this.cloneProfiles(loaded);
+      this.lastError = null;
       if (this.activeProfileId && !loaded.some((p) => p.id === this.activeProfileId)) {
         this.activeProfileId = null;
       }
-    } catch {
-      // 读取失败保留当前内存列表，避免打断主控台交互。
+    } catch (err) {
+      if (gen === this.syncGeneration && seq === this.reloadSeq) {
+        this.recordError('reloadFromStorage', err);
+      }
     }
   }
 
@@ -460,6 +500,8 @@ export class QuickPeqStore {
   destroy(): void {
     this.syncGeneration += 1;
     this.reloadSeq += 1;
+    this.pendingWrites = 0;
+    this.deferredReload = false;
     this.applyingProfileId = null;
     if (this.unlistenStorageChanged) {
       this.unlistenStorageChanged();
@@ -468,23 +510,70 @@ export class QuickPeqStore {
     this.transport = null;
   }
 
+  private enqueueWrite(
+    action: string,
+    op: (transport: StudioTransport) => Promise<unknown>,
+    committedSnapshot: QuickPeqProfile[],
+  ): void {
+    const transport = this.transport;
+    if (!transport) return;
+    const gen = this.syncGeneration;
+    this.pendingWrites += 1;
+    this.writeQueue = this.writeQueue.then(async () => {
+      if (gen !== this.syncGeneration || !this.transport) return;
+      try {
+        await op(transport);
+        if (gen === this.syncGeneration) {
+          this.lastPersistedProfiles = this.cloneProfiles(committedSnapshot);
+          this.lastError = null;
+        }
+      } catch (err) {
+        if (gen === this.syncGeneration) {
+          this.recordError(action, err);
+          this.profiles = this.cloneProfiles(this.lastPersistedProfiles);
+          if (this.activeProfileId && !this.profiles.some((p) => p.id === this.activeProfileId)) {
+            this.activeProfileId = null;
+          }
+        }
+      } finally {
+        if (gen === this.syncGeneration) {
+          this.pendingWrites = Math.max(0, this.pendingWrites - 1);
+          if (this.pendingWrites === 0 && this.deferredReload) {
+            this.deferredReload = false;
+            void this.reloadFromStorage();
+          }
+        }
+      }
+    });
+  }
+
   private persistUpsert(profile: QuickPeqProfile, sortOrder: number): void {
     if (!this.transport?.storageUpsertPeqProfile) return;
-    void this.transport
-      .storageUpsertPeqProfile(toStorageProfileDto(profile, sortOrder))
-      .catch(() => undefined);
+    const dto = toStorageProfileDto(profile, sortOrder);
+    this.enqueueWrite(
+      'storageUpsertPeqProfile',
+      (t) => t.storageUpsertPeqProfile?.(dto) ?? Promise.resolve(),
+      this.cloneProfiles(this.profiles),
+    );
   }
 
   private persistDelete(id: string): void {
     if (!this.transport?.storageDeletePeqProfile) return;
-    void this.transport.storageDeletePeqProfile(id).catch(() => undefined);
+    this.enqueueWrite(
+      'storageDeletePeqProfile',
+      (t) => t.storageDeletePeqProfile?.(id) ?? Promise.resolve(),
+      this.cloneProfiles(this.profiles),
+    );
   }
 
   private persistOrder(): void {
     if (!this.transport?.storageReorderPeqProfiles) return;
-    void this.transport
-      .storageReorderPeqProfiles(this.profiles.map((item) => item.id))
-      .catch(() => undefined);
+    const ids = this.profiles.map((item) => item.id);
+    this.enqueueWrite(
+      'storageReorderPeqProfiles',
+      (t) => t.storageReorderPeqProfiles?.(ids) ?? Promise.resolve(),
+      this.cloneProfiles(this.profiles),
+    );
   }
 
   private hasDuplicateName(name: string, excludeId?: string): boolean {

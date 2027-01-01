@@ -551,4 +551,43 @@ describe('deriveMascotExpression 10 种实时状态表情派生与优先级验�
     controller.syncHostWindowPosition(Number.NaN, 300);
     expect(controller.currentWindowPosLogical).toEqual({ x: 120, y: 560 });
   });
+
+  it('三窗共享事件总线执行一次召回与 returning 广播时 mascot.story 仅写入一次（零写盘风暴）', async () => {
+    const transport = new MockStudioTransport('V2Full', { enableBroadcastChannel: false });
+    const phaseListeners = new Set<(event: { phase: 'returning'; reason: 'user_recall' }) => void>();
+    const storySetSpy = vi.spyOn(transport, 'storageSetKvEntry');
+    vi.spyOn(transport, 'subscribeMascotTransitionPhase').mockImplementation(async (cb) => {
+      phaseListeners.add(cb as (event: { phase: 'returning'; reason: 'user_recall' }) => void);
+      return () => {
+        phaseListeners.delete(cb as (event: { phase: 'returning'; reason: 'user_recall' }) => void);
+      };
+    });
+
+    const main = new MascotStore();
+    const popover = new MascotStore();
+    const pet = new MascotStore();
+    await Promise.all([
+      main.attachTransport(transport),
+      popover.attachTransport(transport),
+      pet.attachTransport(transport),
+    ]);
+    storySetSpy.mockClear();
+
+    await main.recallFromDesktop({ reason: 'user_recall' });
+    for (const cb of phaseListeners) {
+      cb({ phase: 'returning', reason: 'user_recall' });
+    }
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const storyWrites = storySetSpy.mock.calls.filter(([key]) => key === MASCOT_STORY_KV_KEY);
+    expect(storyWrites.length).toBeLessThanOrEqual(1);
+    expect(main.returnReason).toBe('user_recall');
+    expect(popover.returnReason).toBe('user_recall');
+    expect(pet.returnReason).toBe('user_recall');
+
+    main.destroy();
+    popover.destroy();
+    pet.destroy();
+  });
 });

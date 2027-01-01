@@ -99,6 +99,7 @@ export class GlassStore {
   nativeSyncError = $state<string | null>(null);
 
   private transport: StudioTransport | null = null;
+  private isPrimaryWindow = true;
   private syncGeneration = 0;
   private applySeq = 0;
   private lastBootHintSignature: string | null = null;
@@ -178,7 +179,7 @@ export class GlassStore {
       return;
     }
     this.themeObserver = new MutationObserver(() => {
-      if (!this.capabilities.nativeSupported) return;
+      if (!this.capabilities.nativeSupported || !this.isPrimaryWindow) return;
       const nextSig = requestSignature(this.buildApplyRequest());
       if (nextSig !== this.lastSyncedSignature) {
         this.scheduleDebouncedNativeSync();
@@ -243,11 +244,15 @@ export class GlassStore {
     }
   }
 
-  async attachTransport(transport: StudioTransport): Promise<void> {
+  async attachTransport(
+    transport: StudioTransport,
+    options?: { isPrimaryWindow?: boolean },
+  ): Promise<void> {
     const gen = ++this.syncGeneration;
     this.applySeq += 1;
     this.clearPendingDebounce();
     this.lastSyncedSignature = null;
+    this.isPrimaryWindow = options?.isPrimaryWindow ?? true;
     this.transport = transport;
     this.nativeSyncError = null;
     this.attachThemeObserver();
@@ -279,7 +284,7 @@ export class GlassStore {
           req.mode === DEFAULT_GLASS_MODE &&
           req.intensity === DEFAULT_GLASS_INTENSITY &&
           Boolean(req.followSystem);
-        if (matchesHostDefaultStartup) {
+        if (!this.isPrimaryWindow || matchesHostDefaultStartup) {
           this.lastSyncedSignature = requestSignature(req);
         } else {
           await this.syncNativeWindowGlass(true);
@@ -324,9 +329,13 @@ export class GlassStore {
     }
   }
 
-  /** 外部主题明暗、自定义背景色或 followSystem 变更时显式通知原生玻璃同步。 */
-  notifyThemeChanged(immediate = false): void {
+  /** 外部主题明暗、自定义背景色或 followSystem 变更时显式通知原生玻璃同步；副窗收到远端广播仅做只读能力刷新。 */
+  notifyThemeChanged(immediate = false, source: 'local' | 'remote' = 'local'): void {
     if (!this.capabilities.nativeSupported) return;
+    if (!this.isPrimaryWindow && source === 'remote') {
+      void this.refreshNativeCapabilities();
+      return;
+    }
     const nextSig = requestSignature(this.buildApplyRequest());
     if (nextSig !== this.lastSyncedSignature) {
       if (immediate) {
@@ -348,8 +357,11 @@ export class GlassStore {
       this.capabilities = caps;
       this.lastSyncedSignature = requestSignature(this.buildApplyRequest());
       this.applyDocumentAttributes();
-    } catch {
-      // 跨窗只读探测失败时保留现有状态，不干扰当前会话。
+    } catch (err) {
+      if (gen !== this.syncGeneration) return;
+      const normalized = normalizeCommandError(err);
+      this.nativeSyncError = normalized.message;
+      this.logs.push('WARN', 'GLASS', `refreshNativeCapabilities failed: ${normalized.message}`);
     }
   }
 
@@ -388,6 +400,7 @@ export class GlassStore {
     this.applySeq += 1;
     this.clearPendingDebounce();
     this.lastSyncedSignature = null;
+    this.isPrimaryWindow = true;
     this.transport = null;
     if (this.themeObserver) {
       this.themeObserver.disconnect();

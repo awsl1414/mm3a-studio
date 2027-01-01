@@ -52,6 +52,7 @@ export interface ThemePreferencesState {
   glassMode: GlassSurfaceMode;
   glassIntensity: GlassIntensity;
   appUpdate: AppUpdatePreferencesDto;
+  preferencesRevision: number;
 }
 
 export function buildPreferencesDto(state: ThemePreferencesState): VisualPreferencesDto {
@@ -79,6 +80,7 @@ export function buildPreferencesDto(state: ThemePreferencesState): VisualPrefere
     glassMode: state.glassMode,
     glassIntensity: state.glassIntensity,
     appUpdate: { ...state.appUpdate },
+    preferencesRevision: state.preferencesRevision,
   };
 }
 

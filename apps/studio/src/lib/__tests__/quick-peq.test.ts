@@ -549,4 +549,61 @@ describe('托盘浮窗「我的快捷调音」跨窗同步与社区固定轻提�
       expect(text).not.toMatch(/[!！]/);
     }
   });
+
+  it('storageUpsertPeqProfile 失败时暴露结构化错误并回滚列表，moveUp + rename 按序串行落盘', async () => {
+    const transport = new MockStudioTransport('V2Full', { enableBroadcastChannel: false });
+    const store = new QuickPeqStore();
+    await store.attachTransport(transport);
+
+    const addedA = store.add({ name: 'Alpha', bands: createFlatPeqBands(), preGainDb: -1 });
+    const addedB = store.add({ name: 'Beta', bands: createFlatPeqBands(), preGainDb: -2 });
+    expect(addedA.ok && addedB.ok).toBe(true);
+    await store.flushWrites();
+    if (!addedA.ok || !addedB.ok) return;
+
+    // 1. 模拟 storageUpsertPeqProfile 拒绝错误：暴露 lastError 并回滚至已持久化真值
+    const upsertSpy = vi
+      .spyOn(transport, 'storageUpsertPeqProfile')
+      .mockRejectedValueOnce(new Error('sqlite busy'));
+    const failRes = store.rename(addedA.profile.id, 'Alpha Broken');
+    expect(failRes.ok).toBe(true);
+    await store.flushWrites();
+
+    expect(store.lastError?.message).toContain('sqlite busy');
+    expect(store.findById(addedA.profile.id)?.name).toBe('Alpha');
+
+    // 2. 快速连续 moveUp + rename：reorder 必须严格先于 upsert 完成，不发生乱序覆盖
+    const order: string[] = [];
+    const reorderGate: { release: (() => void) | null } = { release: null };
+    vi.spyOn(transport, 'storageReorderPeqProfiles').mockImplementation(async (ids) => {
+      order.push('reorder:start');
+      await new Promise<void>((resolve) => {
+        reorderGate.release = resolve;
+      });
+      order.push(`reorder:done:${ids.join(',')}`);
+    });
+    upsertSpy.mockImplementation(async (dto) => {
+      order.push(`upsert:${dto.name}:${dto.sortOrder}`);
+      return dto;
+    });
+
+    expect(store.moveUp(addedB.profile.id)).toBe(true);
+    const renameRes = store.rename(addedB.profile.id, 'Beta Top');
+    expect(renameRes.ok).toBe(true);
+
+    await vi.waitFor(() => {
+      expect(order).toEqual(['reorder:start']);
+    });
+    reorderGate.release?.();
+    await store.flushWrites();
+
+    expect(order).toEqual([
+      'reorder:start',
+      `reorder:done:${addedB.profile.id},${addedA.profile.id}`,
+      'upsert:Beta Top:0',
+    ]);
+    expect(store.profiles.map((p) => p.name)).toEqual(['Beta Top', 'Alpha']);
+    expect(store.lastError).toBeNull();
+    store.destroy();
+  });
 });

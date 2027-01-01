@@ -3,8 +3,9 @@
 pub mod model;
 pub mod validators;
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use mm3a_community::{CredentialStore, InMemoryCredentialStore};
@@ -80,6 +81,14 @@ fn snapshot_equal_ignoring_vu(a: &StudioSnapshotDto, b: &StudioSnapshotDto) -> b
     *a == b_aligned
 }
 
+pub(crate) const PREF_HISTORY_CAPACITY: usize = 64;
+
+fn initial_pref_history(prefs: &VisualPreferencesDto) -> Mutex<VecDeque<VisualPreferencesDto>> {
+    let mut history = VecDeque::with_capacity(PREF_HISTORY_CAPACITY);
+    history.push_back(prefs.clone());
+    Mutex::new(history)
+}
+
 /// 进程内单拥有者宿主状态容器（兼顾真实硬件控制器 / 本地守护进程 / 隔离凭据存储 / 锁外偏好持久化）。
 pub struct StudioState {
     pub(crate) inner: Arc<Mutex<StudioSnapshotDto>>,
@@ -89,6 +98,9 @@ pub struct StudioState {
     pub(crate) pref_write_lock: tokio::sync::Mutex<()>,
     /// 供极少数同步上下文/单测落盘使用的串行锁，同样与 `inner` 快照锁物理隔离。
     pub(crate) pref_sync_write_lock: Mutex<()>,
+    /// 跨窗口偏好单调递增版本号与有界提交历史（支持并发全量请求的三路差量合并，防丢更新）。
+    pub(crate) pref_revision: AtomicU64,
+    pub(crate) pref_history: Mutex<VecDeque<VisualPreferencesDto>>,
     pub(crate) community: CommunityBridge,
     pub(crate) controller: Option<Arc<Mm3aController>>,
     #[cfg(desktop)]
@@ -200,6 +212,7 @@ impl StudioState {
         if let Some(loaded) = initial_prefs {
             snap.preferences = VisualPreferencesDto::from_studio_preferences(&loaded);
         }
+        let pref_history = initial_pref_history(&snap.preferences);
         let community = match resolve_dev_community_api_base() {
             Some(api_base) => CommunityBridge::with_api_base(credential_store, Some(api_base)),
             None => CommunityBridge::new(credential_store),
@@ -210,6 +223,8 @@ impl StudioState {
             pref_store,
             pref_write_lock: tokio::sync::Mutex::new(()),
             pref_sync_write_lock: Mutex::new(()),
+            pref_revision: AtomicU64::new(0),
+            pref_history,
             community,
             controller,
             daemon_backend,
@@ -281,6 +296,7 @@ impl StudioState {
         if let Some(loaded) = initial_prefs {
             snap.preferences = VisualPreferencesDto::from_studio_preferences(&loaded);
         }
+        let pref_history = initial_pref_history(&snap.preferences);
         let community = match resolve_dev_community_api_base() {
             Some(api_base) => CommunityBridge::with_api_base(credential_store, Some(api_base)),
             None => CommunityBridge::new(credential_store),
@@ -291,6 +307,8 @@ impl StudioState {
             pref_store,
             pref_write_lock: tokio::sync::Mutex::new(()),
             pref_sync_write_lock: Mutex::new(()),
+            pref_revision: AtomicU64::new(0),
+            pref_history,
             community,
             controller,
             firmware_dir: offline_builds_dir.join("firmware"),
@@ -350,12 +368,15 @@ impl StudioState {
         if let Ok(loaded) = pref_store.load() {
             snap.preferences = VisualPreferencesDto::from_studio_preferences(&loaded);
         }
+        let pref_history = initial_pref_history(&snap.preferences);
         Self {
             inner: Arc::new(Mutex::new(snap)),
             vu_notifier: Mutex::new(None),
             pref_store,
             pref_write_lock: tokio::sync::Mutex::new(()),
             pref_sync_write_lock: Mutex::new(()),
+            pref_revision: AtomicU64::new(0),
+            pref_history,
             community: CommunityBridge::new(Arc::new(InMemoryCredentialStore::new())),
             controller: None,
             #[cfg(desktop)]
@@ -389,14 +410,16 @@ impl StudioState {
         credential_store: Arc<dyn CredentialStore>,
         api_base: String,
     ) -> Self {
+        let initial_snap = StudioSnapshotDto::disconnected(PlatformCapabilities::current());
+        let pref_history = initial_pref_history(&initial_snap.preferences);
         Self {
-            inner: Arc::new(Mutex::new(StudioSnapshotDto::disconnected(
-                PlatformCapabilities::current(),
-            ))),
+            inner: Arc::new(Mutex::new(initial_snap)),
             vu_notifier: Mutex::new(None),
             pref_store: Arc::new(InMemoryPreferenceStore::default()),
             pref_write_lock: tokio::sync::Mutex::new(()),
             pref_sync_write_lock: Mutex::new(()),
+            pref_revision: AtomicU64::new(0),
+            pref_history,
             community: CommunityBridge::with_api_base(credential_store, Some(api_base)),
             controller: None,
             #[cfg(desktop)]
@@ -637,6 +660,40 @@ impl StudioState {
 
     pub(crate) fn snapshot_revision(&self) -> u64 {
         self.inner.lock().map_or(0, |g| g.revision)
+    }
+
+    /// 处理系统休眠时的宿主快照离线收敛与三窗广播：
+    /// 立即标记 `daemon_reachable = false` 并经 `transition_disconnected_if_needed()` 消除假在线僵尸态。
+    #[cfg(any(desktop, test))]
+    pub(crate) fn transition_state_on_sleep(
+        &self,
+        on_snapshot: Option<&SnapshotNotifier>,
+    ) -> Result<StudioSnapshotDto, CommandError> {
+        #[cfg(desktop)]
+        self.set_daemon_reachable(false);
+        let snap = self.transition_disconnected_if_needed()?;
+        if let Some(cb) = on_snapshot {
+            cb(&snap);
+        }
+        Ok(snap)
+    }
+
+    /// 处理系统唤醒后的统一轻态对账与三窗强制广播：
+    /// 即使 `auto_reconnect == false`（不触发主动 BLE 扫描），也必须执行一次链路上报对账并强制推送权威快照。
+    #[cfg(any(desktop, test))]
+    pub(crate) async fn reconcile_state_on_wake(
+        &self,
+        auto_reconnect: bool,
+        on_snapshot: Option<&SnapshotNotifier>,
+    ) -> Result<StudioSnapshotDto, CommandError> {
+        let snap = self
+            .refresh_snapshot_with_ble_scan(auto_reconnect)
+            .await
+            .or_else(|_| self.snapshot())?;
+        if let Some(cb) = on_snapshot {
+            cb(&snap);
+        }
+        Ok(snap)
     }
 
     pub(crate) fn try_acquire_auto_reconnect(&self) -> bool {
