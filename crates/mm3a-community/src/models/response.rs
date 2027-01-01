@@ -636,15 +636,40 @@ mod tests {
 
     #[test]
     fn filters_out_mislabeled_122_and_bad_size_ota_entries() {
-        let mut e1 = mk_entry("1ce5db76-aa13-4e9f-a9b6-00b756142dcb", "MM3A 1.2.5", "1.2.5", "ota-config-file/SUt5OPW3Gc9Ami4Xk2Kr6.fot");
+        let mut e1 = mk_entry(
+            "1ce5db76-aa13-4e9f-a9b6-00b756142dcb",
+            "MM3A 1.2.5",
+            "1.2.5",
+            "ota-config-file/SUt5OPW3Gc9Ami4Xk2Kr6.fot",
+        );
         e1.size_bytes = Some(EXPECTED_MM3A_FOT_SIZE_BYTES);
-        let mut e2 = mk_entry(MISLABELED_122_UUID, "MM3A", "1.2.2", "ota-config-file/JKyA4194V462DruyI36F6.bin");
+        let mut e2 = mk_entry(
+            MISLABELED_122_UUID,
+            "MM3A",
+            "1.2.2",
+            "ota-config-file/JKyA4194V462DruyI36F6.bin",
+        );
         e2.size_bytes = Some(MISLABELED_122_SIZE_BYTES);
-        let mut e3 = mk_entry("bad-size-entry", "MM3A 9.9.9", "9.9.9", "ota-config-file/wrong-size.fot");
+        let mut e3 = mk_entry(
+            "bad-size-entry",
+            "MM3A 9.9.9",
+            "9.9.9",
+            "ota-config-file/wrong-size.fot",
+        );
         e3.size_bytes = Some(123_456);
-        let mut e4 = mk_entry("bad-ext-entry", "MM3A 1.2.6", "1.2.6", "ota-config-file/firmware.bin?sig=abc");
+        let mut e4 = mk_entry(
+            "bad-ext-entry",
+            "MM3A 1.2.6",
+            "1.2.6",
+            "ota-config-file/firmware.bin?sig=abc",
+        );
         e4.size_bytes = Some(EXPECTED_MM3A_FOT_SIZE_BYTES);
-        let mut e5 = mk_entry("qualcomm-size-disguised-as-fot", "MM3A 1.2.6", "1.2.6", "ota-config-file/disguised.fot");
+        let mut e5 = mk_entry(
+            "qualcomm-size-disguised-as-fot",
+            "MM3A 1.2.6",
+            "1.2.6",
+            "ota-config-file/disguised.fot",
+        );
         e5.size_bytes = Some(MISLABELED_122_SIZE_BYTES);
 
         let report = filter_mm3a_ota_releases(vec![e1, e2, e3, e4, e5]);
@@ -664,18 +689,58 @@ mod tests {
     #[test]
     fn filters_out_other_products_and_selects_official_mm3a_release_by_priority() {
         let mm3a_pid = mm3a_protocol::constants::MM3A_PRODUCT_UUID;
-        let mut edge2 = mk_entry("edge2-125", "EDGE2 1.2.5", "1.2.5", "ota-config-file/edge2.fot");
+        let mut edge2 = mk_entry(
+            "edge2-125",
+            "EDGE2 1.2.5",
+            "1.2.5",
+            "ota-config-file/edge2.fot",
+        );
         edge2.size_bytes = Some(EXPECTED_MM3A_FOT_SIZE_BYTES);
-        let moca = mk_entry("moca-125", "MOCA 1.2.5", "1.2.5", "ota-config-file/moca.bin");
-        let mut inactive = mk_entry("mm3a-125-inactive", "MM3A 1.2.5 beta", "1.2.5", "ota-config-file/beta.fot");
+        let moca = mk_entry(
+            "moca-125",
+            "MOCA 1.2.5",
+            "1.2.5",
+            "ota-config-file/moca.bin",
+        );
+        let mut inactive = mk_entry(
+            "mm3a-125-inactive",
+            "MM3A 1.2.5 beta",
+            "1.2.5",
+            "ota-config-file/beta.fot",
+        );
         inactive.status = Some(0);
-        let mdsp = mk_entry("md-sp-007-125", "MD-SP-007 1.2.5", "1.2.5", "ota-config-file/mdsp007.fot");
-        let official = mk_entry(MM3A_OFFICIAL_125_UUID, "MM3A 1.2.5", "1.2.5", "ota-config-file/SUt5OPW3Gc9Ami4Xk2Kr6.fot");
-        let mut other = mk_entry("unrelated-empty-name-200", "", "2.0.0", "ota-config-file/other200.fot");
+        let mdsp = mk_entry(
+            "md-sp-007-125",
+            "MD-SP-007 1.2.5",
+            "1.2.5",
+            "ota-config-file/mdsp007.fot",
+        );
+        let official = mk_entry(
+            MM3A_OFFICIAL_125_UUID,
+            "MM3A 1.2.5",
+            "1.2.5",
+            "ota-config-file/SUt5OPW3Gc9Ami4Xk2Kr6.fot",
+        );
+        let mut other = mk_entry(
+            "unrelated-empty-name-200",
+            "",
+            "2.0.0",
+            "ota-config-file/other200.fot",
+        );
         other.product_uuid = Some("other-product-uuid".to_owned());
-        let mut by_prod = mk_entry("mm3a-empty-name-by-product-uuid", "", "1.2.6", "ota-config-file/mm3a126.fot");
+        let mut by_prod = mk_entry(
+            "mm3a-empty-name-by-product-uuid",
+            "",
+            "1.2.6",
+            "ota-config-file/mm3a126.fot",
+        );
         by_prod.product_uuid = Some(mm3a_pid.to_owned());
-        let mut by_parent = mk_entry("mm3a-empty-name-by-parent-uuid", "", "1.2.4", "ota-config-file/mm3a124.fot");
+        let mut by_parent = mk_entry(
+            "mm3a-empty-name-by-parent-uuid",
+            "",
+            "1.2.4",
+            "ota-config-file/mm3a124.fot",
+        );
         by_parent.parent_uuid = Some(mm3a_pid.to_owned());
 
         let report = filter_mm3a_ota_releases(vec![

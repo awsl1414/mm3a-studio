@@ -1119,7 +1119,7 @@ fn schemars_generates_schemas_for_public_storage_dtos() {
 }
 
 #[test]
-fn w115b_storage_secret_scan_and_unicode_trim_normalization() {
+fn w115b_storage_secret_scan_json_headers() {
     use mm3a_storage::ai_history::detect_secret_leak;
 
     for raw in [
@@ -1128,10 +1128,43 @@ fn w115b_storage_secret_scan_and_unicode_trim_normalization() {
         r#"{"X-API-Key":"my-secret-1234"}"#,
         r"{'x-api-key': 'abcd1234efgh'}",
     ] {
-        assert!(detect_secret_leak(raw).is_some(), "JSON 凭据格式必须命中：{raw}");
+        assert!(
+            detect_secret_leak(raw).is_some(),
+            "JSON 凭据格式必须命中：{raw}"
+        );
     }
 
-    let ws = TempWorkspace::new("w115b-storage-trim-secret");
+    let ws = TempWorkspace::new("w115b-storage-secret");
+    let engine = StorageEngine::open(ws.paths()).expect("open engine");
+    engine
+        .upsert_ai_conversation(&AiConversation {
+            id: "conv-w115b".to_owned(),
+            scene: AiScene::PeqTuning,
+            title: "secret-check".to_owned(),
+            provider_id: "offline_rule".to_owned(),
+            model_id: String::new(),
+            pinned: false,
+            created_at: 100,
+            updated_at: 100,
+        })
+        .expect("create conversation");
+    let msg_err = engine
+        .append_ai_message(&AiMessage {
+            id: "msg-json-secret".to_owned(),
+            conversation_id: "conv-w115b".to_owned(),
+            role: AiMessageRole::User,
+            content: "normal text".to_owned(),
+            source: AiMessageSource::UserInput,
+            structured_json: Some(json!({ "X-API-Key": "my-secret-1234" })),
+            created_at: 101,
+        })
+        .expect_err("structured_json with X-API-Key must be blocked");
+    assert_eq!(msg_err.code(), StorageErrorCode::StorageSecretLeakBlocked);
+}
+
+#[test]
+fn w115b_storage_unicode_trim_normalization() {
+    let ws = TempWorkspace::new("w115b-storage-trim");
     let engine = StorageEngine::open(ws.paths()).expect("open engine");
     engine
         .upsert_ai_conversation(&AiConversation {
@@ -1146,33 +1179,35 @@ fn w115b_storage_secret_scan_and_unicode_trim_normalization() {
         })
         .expect("trimmed 120-char title must pass CHECK");
     assert_eq!(
-        engine.get_ai_conversation("conv-w115b").expect("get").expect("exists").title,
+        engine
+            .get_ai_conversation("conv-w115b")
+            .expect("get")
+            .expect("exists")
+            .title,
         "T".repeat(120)
     );
-    let msg_err = engine
-        .append_ai_message(&AiMessage {
-            id: "msg-json-secret".to_owned(),
-            conversation_id: "conv-w115b".to_owned(),
-            role: AiMessageRole::User,
-            content: "normal text".to_owned(),
-            source: AiMessageSource::UserInput,
-            structured_json: Some(json!({ "X-API-Key": "my-secret-1234" })),
-            created_at: 101,
-        })
-        .expect_err("structured_json with X-API-Key must be blocked");
-    assert_eq!(msg_err.code(), StorageErrorCode::StorageSecretLeakBlocked);
 
     let padded_64 = format!("{}\t\u{3000}", "N".repeat(64));
     let mut peq = sample_peq_profile("peq-w115b", 8, -2.0, 200);
     peq.name.clone_from(&padded_64);
     engine.upsert_peq_profile(&peq).expect("padded peq");
     assert_eq!(
-        engine.get_peq_profile("peq-w115b").expect("get").expect("exists").name,
+        engine
+            .get_peq_profile("peq-w115b")
+            .expect("get")
+            .expect("exists")
+            .name,
         "N".repeat(64)
     );
     let pts = vec![
-        StoredFrPoint { freq_hz: 20.0, spl_db: 0.0 },
-        StoredFrPoint { freq_hz: 1_000.0, spl_db: 0.0 },
+        StoredFrPoint {
+            freq_hz: 20.0,
+            spl_db: 0.0,
+        },
+        StoredFrPoint {
+            freq_hz: 1_000.0,
+            spl_db: 0.0,
+        },
     ];
     engine
         .upsert_custom_target_curve(&CustomTargetCurve {
@@ -1186,7 +1221,11 @@ fn w115b_storage_secret_scan_and_unicode_trim_normalization() {
         })
         .expect("padded curve");
     assert_eq!(
-        engine.get_custom_target_curve("curve-w115b").expect("get").expect("exists").name,
+        engine
+            .get_custom_target_curve("curve-w115b")
+            .expect("get")
+            .expect("exists")
+            .name,
         "N".repeat(64)
     );
     engine
@@ -1205,7 +1244,11 @@ fn w115b_storage_secret_scan_and_unicode_trim_normalization() {
         })
         .expect("padded room");
     assert_eq!(
-        engine.get_room_measurement("room-w115b").expect("get").expect("exists").name,
+        engine
+            .get_room_measurement("room-w115b")
+            .expect("get")
+            .expect("exists")
+            .name,
         "N".repeat(64)
     );
 }

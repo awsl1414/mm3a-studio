@@ -665,14 +665,38 @@ fn dsp_low_sample_rate_extreme_gain_and_autoeq_cut_only_regressions() {
 
     // P1-06: 纯衰减模式（max_boost_db == 0）遇更深谷值时仍应削减可衰减的峰。
     let measured = vec![
-        FrPoint { freq_hz: 20.0, spl_db: 0.0 },
-        FrPoint { freq_hz: 80.0, spl_db: 0.0 },
-        FrPoint { freq_hz: 100.0, spl_db: 6.0 },
-        FrPoint { freq_hz: 130.0, spl_db: 0.0 },
-        FrPoint { freq_hz: 400.0, spl_db: 0.0 },
-        FrPoint { freq_hz: 500.0, spl_db: -8.0 },
-        FrPoint { freq_hz: 650.0, spl_db: 0.0 },
-        FrPoint { freq_hz: 20_000.0, spl_db: 0.0 },
+        FrPoint {
+            freq_hz: 20.0,
+            spl_db: 0.0,
+        },
+        FrPoint {
+            freq_hz: 80.0,
+            spl_db: 0.0,
+        },
+        FrPoint {
+            freq_hz: 100.0,
+            spl_db: 6.0,
+        },
+        FrPoint {
+            freq_hz: 130.0,
+            spl_db: 0.0,
+        },
+        FrPoint {
+            freq_hz: 400.0,
+            spl_db: 0.0,
+        },
+        FrPoint {
+            freq_hz: 500.0,
+            spl_db: -8.0,
+        },
+        FrPoint {
+            freq_hz: 650.0,
+            spl_db: 0.0,
+        },
+        FrPoint {
+            freq_hz: 20_000.0,
+            spl_db: 0.0,
+        },
     ];
     let opts = AutoEqOptions {
         max_boost_db: 0.0,
@@ -686,9 +710,18 @@ fn dsp_low_sample_rate_extreme_gain_and_autoeq_cut_only_regressions() {
 
     // P2-06: 极大有限 spl_db 经钳位后不得产出 NaN/Inf RMS。
     let huge = vec![
-        FrPoint { freq_hz: 20.0, spl_db: -1e308 },
-        FrPoint { freq_hz: 1_000.0, spl_db: 1e308 },
-        FrPoint { freq_hz: 20_000.0, spl_db: -1e200 },
+        FrPoint {
+            freq_hz: 20.0,
+            spl_db: -1e308,
+        },
+        FrPoint {
+            freq_hz: 1_000.0,
+            spl_db: 1e308,
+        },
+        FrPoint {
+            freq_hz: 20_000.0,
+            spl_db: -1e200,
+        },
     ];
     let huge_sol = solve_autoeq(&huge, TargetCurveProfile::Monitor, &opts).unwrap();
     assert!(huge_sol.rms_error_before_db.is_finite());

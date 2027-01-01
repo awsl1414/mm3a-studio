@@ -15,8 +15,7 @@ fn quarantine_moves_wal_shm_and_journal_sidecars_with_os_string_paths() {
         fs::write(sidecar_path(&db_path, ext), ext.as_bytes()).expect("write sidecar");
     }
 
-    let quarantined =
-        quarantine_corrupt_database_files(&db_path).expect("quarantine must succeed");
+    let quarantined = quarantine_corrupt_database_files(&db_path).expect("quarantine must succeed");
     assert!(quarantined.is_file());
     assert!(!db_path.exists());
     for ext in ["-wal", "-shm", "-journal"] {

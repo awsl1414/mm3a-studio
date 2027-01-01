@@ -883,13 +883,25 @@ export class TracingStudioTransport implements StudioTransport {
 
   importFotBytes(fileName: string, bytes: Uint8Array): Promise<PatchFotInspectDto> {
     return this.traceCall('importFotBytes', [fileName, bytes.byteLength], async () => {
-      if (!this.inner.importFotBytes) throw { code: 'UNSUPPORTED_CAPABILITY', message: 'importFotBytes is unavailable on this transport', recoverable: true, details: { reason: 'unsupported_capability' } } satisfies CommandError;
+      if (!this.inner.importFotBytes)
+        throw {
+          code: 'UNSUPPORTED_CAPABILITY',
+          message: 'importFotBytes is unavailable on this transport',
+          recoverable: true,
+          details: { reason: 'unsupported_capability' },
+        } satisfies CommandError;
       return this.inner.importFotBytes(fileName, bytes);
     });
   }
   exportTextFile(fileName: string, content: string): Promise<string | null> {
     return this.traceCall('exportTextFile', [fileName, content.length], async () => {
-      if (!this.inner.exportTextFile) throw { code: 'UNSUPPORTED_CAPABILITY', message: 'exportTextFile is unavailable on this transport', recoverable: true, details: { reason: 'unsupported_capability' } } satisfies CommandError;
+      if (!this.inner.exportTextFile)
+        throw {
+          code: 'UNSUPPORTED_CAPABILITY',
+          message: 'exportTextFile is unavailable on this transport',
+          recoverable: true,
+          details: { reason: 'unsupported_capability' },
+        } satisfies CommandError;
       return this.inner.exportTextFile(fileName, content);
     });
   }
@@ -1530,66 +1542,47 @@ export class TracingStudioTransport implements StudioTransport {
     );
   }
 
+  private unsupported(method: string): never {
+    throw {
+      code: 'UNSUPPORTED_CAPABILITY',
+      message: `${method} is unavailable on this transport`,
+      recoverable: true,
+      details: { reason: 'unsupported_capability' },
+    } satisfies CommandError;
+  }
+
   storageExportBundleJson(): Promise<string> {
-    return this.traceCall('storageExportBundleJson', [], async () => {
-      if (!this.inner.storageExportBundleJson) {
-        throw {
-          code: 'UNSUPPORTED_CAPABILITY',
-          message: 'storageExportBundleJson is unavailable on this transport',
-          recoverable: true,
-          details: { reason: 'unsupported_capability' },
-        } satisfies CommandError;
-      }
-      return this.inner.storageExportBundleJson();
-    });
+    return this.traceCall('storageExportBundleJson', [], async () =>
+      this.inner.storageExportBundleJson
+        ? this.inner.storageExportBundleJson()
+        : this.unsupported('storageExportBundleJson'),
+    );
   }
 
   storageImportBundleJson(
     json: string,
     mode?: StorageImportMode | null,
   ): Promise<StorageImportReportDto> {
-    return this.traceCall('storageImportBundleJson', [mode ?? 'merge_keep_newer'], async () => {
-      if (!this.inner.storageImportBundleJson) {
-        throw {
-          code: 'UNSUPPORTED_CAPABILITY',
-          message: 'storageImportBundleJson is unavailable on this transport',
-          recoverable: true,
-          details: { reason: 'unsupported_capability' },
-        } satisfies CommandError;
-      }
-      return this.inner.storageImportBundleJson(json, mode);
-    });
+    return this.traceCall('storageImportBundleJson', [mode ?? 'merge_keep_newer'], async () =>
+      this.inner.storageImportBundleJson
+        ? this.inner.storageImportBundleJson(json, mode)
+        : this.unsupported('storageImportBundleJson'),
+    );
   }
 
   storageGetMaintenanceReport(): Promise<MaintenanceReportDto> {
-    return this.traceCall('storageGetMaintenanceReport', [], async () => {
-      if (!this.inner.storageGetMaintenanceReport) {
-        throw {
-          code: 'UNSUPPORTED_CAPABILITY',
-          message: 'storageGetMaintenanceReport is unavailable on this transport',
-          recoverable: true,
-          details: { reason: 'unsupported_capability' },
-        } satisfies CommandError;
-      }
-      return this.inner.storageGetMaintenanceReport();
-    });
+    return this.traceCall('storageGetMaintenanceReport', [], async () =>
+      this.inner.storageGetMaintenanceReport
+        ? this.inner.storageGetMaintenanceReport()
+        : this.unsupported('storageGetMaintenanceReport'),
+    );
   }
 
   storageRunMaintenanceNow(aggressiveCacheCleanup?: boolean): Promise<MaintenanceReportDto> {
-    return this.traceCall(
-      'storageRunMaintenanceNow',
-      [aggressiveCacheCleanup ?? true],
-      async () => {
-        if (!this.inner.storageRunMaintenanceNow) {
-          throw {
-            code: 'UNSUPPORTED_CAPABILITY',
-            message: 'storageRunMaintenanceNow is unavailable on this transport',
-            recoverable: true,
-            details: { reason: 'unsupported_capability' },
-          } satisfies CommandError;
-        }
-        return this.inner.storageRunMaintenanceNow(aggressiveCacheCleanup);
-      },
+    return this.traceCall('storageRunMaintenanceNow', [aggressiveCacheCleanup ?? true], async () =>
+      this.inner.storageRunMaintenanceNow
+        ? this.inner.storageRunMaintenanceNow(aggressiveCacheCleanup)
+        : this.unsupported('storageRunMaintenanceNow'),
     );
   }
 }

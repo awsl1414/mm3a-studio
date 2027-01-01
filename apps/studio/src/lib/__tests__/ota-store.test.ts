@@ -1242,15 +1242,33 @@ describe('OtaStore BLE FF15 安全清单与 .fot 门禁', () => {
     const prepared = await store.prepareOfficialFirmware({ preferLatestStock: true });
     expect(prepared?.baselineVersion).toBe('1.2.6');
     expect(store.preparedBaselineVersion).toBe('1.2.6');
-    expect(formatOtaDetectedProfileLabel('unknown', 'stock-1.2.5', store.preparedBaselineVersion, zhCN)).toBe('原厂 1.2.6');
-    expect(formatOtaDetectedProfileLabel('unknown', 'stock-1.2.5', store.preparedBaselineVersion, enUS)).toBe('Stock 1.2.6');
-    expect(formatOtaTargetDisplayLabel('stock-1.2.5', store.preparedBaselineVersion, zhCN)).toBe('原厂 1.2.6');
-    expect(formatOtaTargetDisplayLabel('stock-1.2.5', store.preparedBaselineVersion, enUS)).toBe('Stock 1.2.6');
     expect(
-      formatOtaFirmwareSafetyStep(store.preparedSource, zhCN, 'stock-1.2.5', store.preparedBaselineVersion),
+      formatOtaDetectedProfileLabel('unknown', 'stock-1.2.5', store.preparedBaselineVersion, zhCN),
+    ).toBe('原厂 1.2.6');
+    expect(
+      formatOtaDetectedProfileLabel('unknown', 'stock-1.2.5', store.preparedBaselineVersion, enUS),
+    ).toBe('Stock 1.2.6');
+    expect(formatOtaTargetDisplayLabel('stock-1.2.5', store.preparedBaselineVersion, zhCN)).toBe(
+      '原厂 1.2.6',
+    );
+    expect(formatOtaTargetDisplayLabel('stock-1.2.5', store.preparedBaselineVersion, enUS)).toBe(
+      'Stock 1.2.6',
+    );
+    expect(
+      formatOtaFirmwareSafetyStep(
+        store.preparedSource,
+        zhCN,
+        'stock-1.2.5',
+        store.preparedBaselineVersion,
+      ),
     ).toBe('已从官方源下载官方 1.2.6 固件并通过完整性校验');
     expect(
-      formatOtaFirmwareSafetyStep(store.preparedSource, enUS, 'stock-1.2.5', store.preparedBaselineVersion),
+      formatOtaFirmwareSafetyStep(
+        store.preparedSource,
+        enUS,
+        'stock-1.2.5',
+        store.preparedBaselineVersion,
+      ),
     ).toBe('Downloaded official 1.2.6 firmware from official source with integrity verified');
     store.clearFot();
     expect(store.preparedBaselineVersion).toBeNull();

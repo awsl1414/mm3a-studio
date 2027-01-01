@@ -14,7 +14,10 @@ import {
 import { onMount } from 'svelte';
 import { FOT_CONSTANTS } from '../../lib/constants';
 import { formatCommandError } from '../../lib/i18n';
-import { formatFotPrecheckError, formatOtaDetectedProfileLabel } from '../../lib/i18n/ota-formatter';
+import {
+  formatFotPrecheckError,
+  formatOtaDetectedProfileLabel,
+} from '../../lib/i18n/ota-formatter';
 import { deviceStore, otaStore } from '../../lib/stores';
 import {
   isFirmwareVersionGreater,

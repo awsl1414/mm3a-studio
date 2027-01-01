@@ -38,12 +38,7 @@ export function formatOtaDetectedProfileLabel(
   baselineVersion: string | null | undefined,
   m: Messages,
 ): string {
-  if (
-    detectedProfile === 'unknown' &&
-    targetProfile === 'stock-1.2.5' &&
-    baselineVersion &&
-    baselineVersion.trim()
-  ) {
+  if (detectedProfile === 'unknown' && targetProfile === 'stock-1.2.5' && baselineVersion?.trim()) {
     return m.firmware.autoFetch.stockVersionLabel(baselineVersion.trim());
   }
   return detectedProfile;

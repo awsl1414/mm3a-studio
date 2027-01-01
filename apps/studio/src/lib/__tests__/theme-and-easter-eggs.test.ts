@@ -810,9 +810,7 @@ describe('ThemeStore 与 Konami / 主题彩蛋边界', () => {
 
   it('W113B 7 处 setter 首帧写盘失败前均捕获基线并完整回滚', async () => {
     const failingTransport = new MockStudioTransport('V2Full');
-    vi.spyOn(failingTransport, 'setVisualPreferences').mockRejectedValue(
-      new Error('disk full'),
-    );
+    vi.spyOn(failingTransport, 'setVisualPreferences').mockRejectedValue(new Error('disk full'));
 
     const store = new ThemeStore({ logs: new LogsStore(), i18n: new I18nStore() });
     await store.attachTransport(failingTransport);

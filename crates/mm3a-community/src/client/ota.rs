@@ -6,11 +6,11 @@ use crate::error::CommunityError;
 use crate::models::{EXPECTED_MM3A_FOT_SIZE_BYTES, OtaReleaseEntry, select_mm3a_official_release};
 
 use super::CommunityClient;
+use super::DEFAULT_OTA_DOWNLOAD_TIMEOUT;
 use super::http::read_bounded_response_bytes;
 use super::presets::{
     ALLOWED_OFFICIAL_CDN_HOSTS, validate_and_resolve_cdn_file_url, validate_official_cdn_parsed_url,
 };
-use super::DEFAULT_OTA_DOWNLOAD_TIMEOUT;
 
 /// 官方 `.fot` 下载有界读取上限（2 MiB，防止上游异常超大文件导致 OOM）。
 pub(super) const MAX_OTA_FOT_BYTES: usize = 2 * 1024 * 1024;
@@ -201,7 +201,9 @@ mod tests {
         assert!(is_html_content_type("Application/XHTML+xml"));
         assert!(!is_html_content_type("application/octet-stream"));
 
-        assert!(looks_like_html_payload(b"<!DOCTYPE html><html><body>WAF</body></html>"));
+        assert!(looks_like_html_payload(
+            b"<!DOCTYPE html><html><body>WAF</body></html>"
+        ));
         assert!(looks_like_html_payload(b"  \r\n  <html>forbidden</html>"));
         assert!(!looks_like_html_payload(b"APPUHDR5\x00\x01\x02"));
         assert!(!looks_like_html_payload(b"\x55\xaa\x01\x02"));

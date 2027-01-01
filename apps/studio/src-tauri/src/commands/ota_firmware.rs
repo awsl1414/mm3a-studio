@@ -108,7 +108,9 @@ fn sanitize_export_file_name(raw: &str) -> String {
     let base = raw.rsplit(['/', '\\']).next().unwrap_or(raw).trim();
     let cleaned: String = base
         .chars()
-        .filter(|ch| !ch.is_control() && !matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        .filter(|ch| {
+            !ch.is_control() && !matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+        })
         .collect();
     if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
         "mm3a-studio-export.json".to_owned()
@@ -198,7 +200,9 @@ pub(super) async fn save_text_export_file(
             crate::bridge::write_bytes_atomically(&dest_path, &data)
         })
         .await
-        .map_err(|err| CommandError::internal(format!("异步写入移动端导出文件任务异常：{err}")))??;
+        .map_err(|err| {
+            CommandError::internal(format!("异步写入移动端导出文件任务异常：{err}"))
+        })??;
         Ok(Some(path_display))
     }
 }

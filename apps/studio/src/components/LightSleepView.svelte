@@ -28,13 +28,7 @@ import DangerPowerOffModal from './DangerPowerOffModal.svelte';
 import LightSleepConfirmModals from './LightSleepConfirmModals.svelte';
 import PersistencePolicyControl from './PersistencePolicyControl.svelte';
 import StudioSwitch from './StudioSwitch.svelte';
-import {
-  LiquidGlassSegment,
-  PageContainer,
-  SectionCard,
-  SettingRow,
-  StudioSlider,
-} from './ui';
+import { LiquidGlassSegment, PageContainer, SectionCard, SettingRow, StudioSlider } from './ui';
 
 const LED_MODE_ITEMS: ReadonlyArray<{ id: LedMode }> = [
   { id: 'stock' },

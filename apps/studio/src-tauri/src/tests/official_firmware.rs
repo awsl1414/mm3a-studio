@@ -173,7 +173,12 @@ async fn prepare_official_firmware_rejects_tampered_125_and_tracks_newer_officia
         err.message
     );
     assert!(!tmp_dir.join("official").join("MM3A-1.2.5.fot").exists());
-    assert!(!tmp_dir.join("patched").join("MM3A-1.2.5-v2-full.fot").exists());
+    assert!(
+        !tmp_dir
+            .join("patched")
+            .join("MM3A-1.2.5-v2-full.fot")
+            .exists()
+    );
 
     // 2. 即便 1.2.5 校验失败，探测到的 1.2.6 官方新版信息也应被正确记录
     let cache_status = state.get_official_firmware_cache_status().await.unwrap();
@@ -218,7 +223,8 @@ async fn prepare_official_firmware_rejects_tampered_125_and_tracks_newer_officia
 }
 
 #[tokio::test]
-async fn prepare_official_firmware_ignores_draft_and_non_mm3a_entries_and_serializes_concurrent_calls() {
+async fn prepare_official_firmware_ignores_draft_and_non_mm3a_entries_and_serializes_concurrent_calls()
+ {
     let tmp_dir = unique_temp_dir("auto-fot-draft-and-singleflight");
     let synthetic = build_synthetic_stock_fot_for_tests();
     let catalog = serde_json::json!({

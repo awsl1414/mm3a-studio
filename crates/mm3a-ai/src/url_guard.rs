@@ -156,7 +156,10 @@ pub(crate) fn validate_model_id(model: &str) -> Result<(), AiError> {
                 .to_owned(),
         });
     }
-    if model.contains("..") || model.starts_with('/') || model.ends_with('/') || model.contains("//")
+    if model.contains("..")
+        || model.starts_with('/')
+        || model.ends_with('/')
+        || model.contains("//")
     {
         return Err(AiError::InvalidConfig {
             field: "model",
@@ -203,7 +206,11 @@ fn parse_host_and_port(host_port: &str, default_port: u16) -> Option<(String, u1
     if host_port.starts_with('[') {
         let close_idx = host_port.find(']')?;
         let ipv6_inner = &host_port[1..close_idx];
-        if ipv6_inner.is_empty() || !ipv6_inner.bytes().all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.') {
+        if ipv6_inner.is_empty()
+            || !ipv6_inner
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.')
+        {
             return None;
         }
         let after_bracket = &host_port[close_idx + 1..];

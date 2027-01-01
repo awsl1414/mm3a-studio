@@ -387,7 +387,9 @@ fn attach_main_close_interceptor(app: &AppHandle, main_window: &WebviewWindow) {
                     api.prevent_close();
                     let _ = main_for_close.hide();
                     let app_notify = app_for_close.clone();
-                    tauri::async_runtime::spawn(crate::notifications::notify_first_minimize_to_tray_async(app_notify));
+                    tauri::async_runtime::spawn(
+                        crate::notifications::notify_first_minimize_to_tray_async(app_notify),
+                    );
                 }
                 CloseOrQuitDecision::AllowClose | CloseOrQuitDecision::ExitApp => {
                     crate::mascot::destroy_mascot_window(&app_for_close);

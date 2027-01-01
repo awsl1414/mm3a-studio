@@ -112,10 +112,7 @@ pub(super) struct RefreshedSnapshot<'a> {
 }
 
 fn reconcile_fallback_input_source(snap: &mut StudioSnapshotDto, data: &RefreshedSnapshot<'_>) {
-    if !data.has_hid
-        && data.transport_mode == "ble_gaia"
-        && data.track == FirmwareTrack::Stock125
-    {
+    if !data.has_hid && data.transport_mode == "ble_gaia" && data.track == FirmwareTrack::Stock125 {
         // 原厂 1.2.5 仅在蓝牙模式响应 BLE GATT，瞬时超时降级时绝不能残留 disconnected() 的 Usb 默认值。
         snap.input_source = InputSource::Bluetooth;
     } else if data.has_hid && data.transport_mode == "usb_hid" {

@@ -210,8 +210,7 @@ impl Mm3aController {
     }
 
     pub(super) fn sync_transport_mirrors_locked(&self, st: &session::SessionState) {
-        self.hid_attached
-            .store(st.hid.is_some(), Ordering::Release);
+        self.hid_attached.store(st.hid.is_some(), Ordering::Release);
         self.ble_attached.store(
             st.ble.as_ref().is_some_and(|ble| ble.is_connected()),
             Ordering::Release,

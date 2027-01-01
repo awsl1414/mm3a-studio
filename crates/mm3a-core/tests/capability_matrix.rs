@@ -174,8 +174,11 @@ async fn w115a_raw_hid_guardrails_block_controlled_writes() {
     // P0-03: RawHid 写入 0x23 / 0x3D 必须被拦截且不发任何 HID 帧。
     for track in [FirmwareTrack::Stock125, FirmwareTrack::V2Debug] {
         let mock = Arc::new(InMemoryMockTransport::new(track));
-        let ctrl =
-            Mm3aController::with_timing(Some(mock.clone()), None, ControllerTiming::fast_for_tests());
+        let ctrl = Mm3aController::with_timing(
+            Some(mock.clone()),
+            None,
+            ControllerTiming::fast_for_tests(),
+        );
         let _ = ctrl.probe_capabilities().await.unwrap();
         let before_tx = mock.hid_tx_log().len();
 
@@ -219,10 +222,7 @@ async fn w115a_core_guardrail_and_snapshot_regressions() {
         ControllerTiming::fast_for_tests(),
     );
     ctrl_a.probe_capabilities().await.unwrap();
-    let (mp_on, _) = ctrl_a
-        .set_multipoint_labs(true, true, true)
-        .await
-        .unwrap();
+    let (mp_on, _) = ctrl_a.set_multipoint_labs(true, true, true).await.unwrap();
     assert!(mp_on);
     let ctrl_b_usb_bg = Mm3aController::with_timing(
         None,
@@ -233,7 +233,10 @@ async fn w115a_core_guardrail_and_snapshot_regressions() {
     let non_bt_err = ctrl_b_usb_bg.set_ldac(true).await.unwrap_err();
     assert!(non_bt_err.is_ble_guard_non_bt_rejected());
 
-    ctrl_a.set_input_source(InputSource::Bluetooth).await.unwrap();
+    ctrl_a
+        .set_input_source(InputSource::Bluetooth)
+        .await
+        .unwrap();
     let ctrl_b_bt = Mm3aController::with_timing(
         None,
         Some(shared_mock.clone()),
@@ -270,7 +273,10 @@ async fn w115a_core_guardrail_and_snapshot_regressions() {
     );
     v2_ctrl.probe_capabilities().await.unwrap();
     v2_ctrl.detach_hid().await;
-    let src_err = v2_ctrl.set_input_source(InputSource::Usb).await.unwrap_err();
+    let src_err = v2_ctrl
+        .set_input_source(InputSource::Usb)
+        .await
+        .unwrap_err();
     assert!(matches!(src_err, CoreError::NoTransportConnected));
 
     // P2-03: Stock125 纯 BLE 下 set_pre_gain_db 报 HidNotConnected 不得消耗 500ms 磨损限频配额。

@@ -285,11 +285,12 @@ impl StudioState {
         &self,
         daemon: &mm3a_daemon::DaemonRpcBackend,
     ) -> Result<StudioSnapshotDto, CommandError> {
-        let (has_hid, transport_mode, caps) = match Self::query_daemon_device_list_state(daemon).await {
-            Ok(Some(state)) => state,
-            Err(ErrorCode::OtaInProgressBlocked) => return self.snapshot(),
-            Ok(None) | Err(_) => return self.transition_disconnected_if_needed(),
-        };
+        let (has_hid, transport_mode, caps) =
+            match Self::query_daemon_device_list_state(daemon).await {
+                Ok(Some(state)) => state,
+                Err(ErrorCode::OtaInProgressBlocked) => return self.snapshot(),
+                Ok(None) | Err(_) => return self.transition_disconnected_if_needed(),
+            };
         let track = caps.track;
         let (prev_connected, prev_track) =
             self.lock().map_or((false, FirmwareTrack::Stock125), |s| {

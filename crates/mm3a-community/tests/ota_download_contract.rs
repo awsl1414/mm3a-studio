@@ -348,7 +348,8 @@ async fn download_official_ota_fot_enforces_size_bounds_redirects_and_http_error
 }
 
 #[tokio::test]
-async fn download_official_ota_fot_classifies_waf_html_as_retryable_transport_and_keeps_e10_decode() {
+async fn download_official_ota_fot_classifies_waf_html_as_retryable_transport_and_keeps_e10_decode()
+{
     let (cdn_base, _hits) = spawn_server(|target| match target {
         "/ota-config-file/waf-header.fot" => StubResp {
             status: 200,
@@ -357,12 +358,12 @@ async fn download_official_ota_fot_classifies_waf_html_as_retryable_transport_an
             extra_headers: Vec::new(),
             body: b"<html><body>blocked</body></html>".to_vec(),
         },
-        "/ota-config-file/waf-body.fot" => StubResp::bin(
-            200,
-            b"  \n<!DOCTYPE html><html>challenge</html>".to_vec(),
-        ),
+        "/ota-config-file/waf-body.fot" => {
+            StubResp::bin(200, b"  \n<!DOCTYPE html><html>challenge</html>".to_vec())
+        }
         "/ota-config-file/e10-qualcomm.fot" => {
-            let mut body = vec![0_u8; usize::try_from(MISLABELED_122_SIZE_BYTES).unwrap_or(1_701_412)];
+            let mut body =
+                vec![0_u8; usize::try_from(MISLABELED_122_SIZE_BYTES).unwrap_or(1_701_412)];
             body[..8].copy_from_slice(b"APPUHDR5");
             StubResp::bin(200, body)
         }

@@ -525,7 +525,9 @@ fn contains_authorization_bearer(text: &str) -> bool {
                     .trim_start_matches([' ', '\t'])
                     .chars()
                     .next()
-                    .is_some_and(|c| !c.is_whitespace() && !matches!(c, '"' | '\'' | ',' | '}' | ']'))
+                    .is_some_and(|c| {
+                        !c.is_whitespace() && !matches!(c, '"' | '\'' | ',' | '}' | ']')
+                    })
             {
                 return true;
             }

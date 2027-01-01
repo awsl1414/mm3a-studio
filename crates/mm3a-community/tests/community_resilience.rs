@@ -313,7 +313,9 @@ async fn w115b_community_error_envelope_without_data_returns_api_error() {
             .await
             .expect_err("get_account_profile must fail on non-zero code without data"),
         client_no_data
-            .create_peq_comment_typed(&CommunityCommentCreateRequest::single("preset-1", "hello", 5))
+            .create_peq_comment_typed(&CommunityCommentCreateRequest::single(
+                "preset-1", "hello", 5,
+            ))
             .await
             .expect_err("create_peq_comment_typed must fail on non-zero code without data"),
     ] {

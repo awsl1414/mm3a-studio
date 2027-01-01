@@ -405,10 +405,22 @@ fn stale_atomic_temp_fot_files_are_cleaned_while_active_and_valid_fots_stay() {
     let report = engine
         .run_maintenance_now("0.2.0", false)
         .expect("run regular maintenance");
-    assert!(!stale_official_tmp.exists(), "过期 official .tmp.<pid>.<seq> 应被回收");
-    assert!(!stale_patched_tmp.exists(), "过期 patched .tmp.<pid>.<seq> 应被回收");
-    assert!(!stale_offline_tmp.exists(), "过期 offline-builds .tmp.<pid>.<seq> 应被回收");
-    assert!(active_official_tmp.exists(), "活跃在途 .tmp.<pid>.<seq> 必须保留");
+    assert!(
+        !stale_official_tmp.exists(),
+        "过期 official .tmp.<pid>.<seq> 应被回收"
+    );
+    assert!(
+        !stale_patched_tmp.exists(),
+        "过期 patched .tmp.<pid>.<seq> 应被回收"
+    );
+    assert!(
+        !stale_offline_tmp.exists(),
+        "过期 offline-builds .tmp.<pid>.<seq> 应被回收"
+    );
+    assert!(
+        active_official_tmp.exists(),
+        "活跃在途 .tmp.<pid>.<seq> 必须保留"
+    );
     assert!(valid_official.exists(), "正式缓存 MM3A-1.2.5.fot 必须保留");
     assert_eq!(report.stale_cache_files_removed, 3);
     assert!(report.bytes_freed >= 1_024 + 1_536 + 512);
@@ -471,9 +483,8 @@ fn w115b_corrupt_journal_quarantine_concurrent_migrate_and_corrupt_maintenance_s
         }
     }
     fs::write(btree_paths.db_path(), &raw).expect("write corrupt btree db");
-    let (healed_engine, healed_report) =
-        StorageEngine::open_with_maintenance(btree_paths, "0.2.0")
-            .expect("corrupt user_version=0 db must auto-recover");
+    let (healed_engine, healed_report) = StorageEngine::open_with_maintenance(btree_paths, "0.2.0")
+        .expect("corrupt user_version=0 db must auto-recover");
     assert!(healed_report.corrupt_db_recovered);
     healed_engine.quick_check().expect("healed db ok");
 }

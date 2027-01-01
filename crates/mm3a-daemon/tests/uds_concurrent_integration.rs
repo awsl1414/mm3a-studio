@@ -849,6 +849,22 @@ async fn daemon_read_peq_bands_rpc_roundtrips_8_and_18_band_hardware() {
     handle.await.unwrap().unwrap();
 }
 
+async fn assert_ota_blocked_rpcs(
+    client: &mut DaemonClient,
+    calls: &[(RpcMethod, serde_json::Value)],
+) {
+    for (method, params) in calls {
+        let rsp = client.call(*method, params.clone(), None).await.unwrap();
+        assert!(!rsp.ok, "OTA 活动期间 {method:?} 必须被立即拒绝");
+        let err = rsp.error.unwrap();
+        assert_eq!(err.code, RpcErrorCode::OtaPreflightFailed);
+        assert_eq!(
+            err.details.as_ref().and_then(|d| d.get("reason")),
+            Some(&json!("ota_in_progress_blocked"))
+        );
+    }
+}
+
 #[tokio::test]
 async fn ota_in_progress_immediately_blocks_mutating_rpcs_and_foreground_automation() {
     let sock = unique_socket_path("ota-mutex");
@@ -867,18 +883,15 @@ async fn ota_in_progress_immediately_blocks_mutating_rpcs_and_foreground_automat
         enabled: true,
     }]);
 
-    // 模拟 OTA 活动状态（通过测试直接调 DaemonRuntime 的公共 UDS 写路径）
     let mut client = DaemonClient::connect(&sock, "ota-mutex-client")
         .await
         .unwrap();
-    // 借用真实 ota.start 预检失败回滚校验：先构造写锁占用场景，再验证 dispatch_mutating 快速拒绝
     let ota_fot =
         std::env::temp_dir().join(format!("mm3a-daemon-ota-mutex-{}.fot", std::process::id()));
     let receipt =
         std::env::temp_dir().join(format!("mm3a-daemon-ota-mutex-{}.json", std::process::id()));
     std::fs::write(&ota_fot, mm3a_fot::build_default_synthetic_fot()).unwrap();
 
-    // 经真实 BLE 链路启动 OTA；在刷写与保连期间所有并发写 RPC 必须立即拒绝零排队
     runtime.controller().detach_hid().await;
     let start_rsp = client
         .call(
@@ -899,30 +912,23 @@ async fn ota_in_progress_immediately_blocks_mutating_rpcs_and_foreground_automat
     assert!(start_rsp.ok, "ota.start 失败：{start_rsp:?}");
     assert!(runtime.is_ota_in_progress());
 
-    let mutating_calls = [
-        (RpcMethod::DeviceSetInputSource, json!({ "source": "Usb" })),
-        (RpcMethod::DevicePowerOff, json!({})),
-        (
-            RpcMethod::PeqApplyBands,
-            json!({
-                "bands": [],
-                "sampleRateHz": 48_000.0,
-                "preGainDb": 0.0,
-                "persist": false,
-            }),
-        ),
-    ];
-
-    for (method, params) in mutating_calls {
-        let rsp = client.call(method, params, None).await.unwrap();
-        assert!(!rsp.ok, "OTA 活动期间 {method:?} 必须被立即拒绝");
-        let err = rsp.error.unwrap();
-        assert_eq!(err.code, RpcErrorCode::OtaPreflightFailed);
-        assert_eq!(
-            err.details.as_ref().and_then(|d| d.get("reason")),
-            Some(&json!("ota_in_progress_blocked"))
-        );
-    }
+    assert_ota_blocked_rpcs(
+        &mut client,
+        &[
+            (RpcMethod::DeviceSetInputSource, json!({ "source": "Usb" })),
+            (RpcMethod::DevicePowerOff, json!({})),
+            (
+                RpcMethod::PeqApplyBands,
+                json!({
+                    "bands": [],
+                    "sampleRateHz": 48_000.0,
+                    "preGainDb": 0.0,
+                    "persist": false,
+                }),
+            ),
+        ],
+    )
+    .await;
 
     let auto_err = runtime
         .evaluate_foreground_process("cs2")
@@ -932,29 +938,32 @@ async fn ota_in_progress_immediately_blocks_mutating_rpcs_and_foreground_automat
 
     // P0-01: OTA 期间全部触碰会话锁的只读硬件 RPC 也必须立即返回 ota_in_progress_blocked，
     // 而 DeviceList / OtaStatus / DaemonPing 必须 100% 畅通无死锁。
-    let readonly_blocked = [
-        (RpcMethod::DeviceProbe, json!({})),
-        (RpcMethod::DeviceSnapshot, json!({})),
-        (RpcMethod::DeviceReadVuTelemetry, json!({})),
-        (RpcMethod::DeviceReadPeqBands, json!({})),
-        (RpcMethod::DebugAgentStatus, json!({})),
-        (RpcMethod::DebugRingLog, json!({})),
-        (RpcMethod::DebugRamSnapshot, json!({ "regions": [] })),
-    ];
     let t_ota = std::time::Instant::now();
-    for (method, params) in readonly_blocked {
-        let rsp = client.call(method, params, None).await.unwrap();
-        assert!(!rsp.ok, "OTA 活动期间只读硬件 RPC {method:?} 必须被立即拒绝");
-        let err = rsp.error.unwrap();
-        assert_eq!(err.code, RpcErrorCode::OtaPreflightFailed);
-        assert_eq!(
-            err.details.as_ref().and_then(|d| d.get("reason")),
-            Some(&json!("ota_in_progress_blocked"))
-        );
-    }
-    let ping_rsp = client.call(RpcMethod::DaemonPing, json!({}), None).await.unwrap();
-    let status_rsp = client.call(RpcMethod::OtaStatus, json!({}), None).await.unwrap();
-    let list_rsp = client.call(RpcMethod::DeviceList, json!({}), None).await.unwrap();
+    assert_ota_blocked_rpcs(
+        &mut client,
+        &[
+            (RpcMethod::DeviceProbe, json!({})),
+            (RpcMethod::DeviceSnapshot, json!({})),
+            (RpcMethod::DeviceReadVuTelemetry, json!({})),
+            (RpcMethod::DeviceReadPeqBands, json!({})),
+            (RpcMethod::DebugAgentStatus, json!({})),
+            (RpcMethod::DebugRingLog, json!({})),
+            (RpcMethod::DebugRamSnapshot, json!({ "regions": [] })),
+        ],
+    )
+    .await;
+    let ping_rsp = client
+        .call(RpcMethod::DaemonPing, json!({}), None)
+        .await
+        .unwrap();
+    let status_rsp = client
+        .call(RpcMethod::OtaStatus, json!({}), None)
+        .await
+        .unwrap();
+    let list_rsp = client
+        .call(RpcMethod::DeviceList, json!({}), None)
+        .await
+        .unwrap();
     assert!(ping_rsp.ok && status_rsp.ok && list_rsp.ok);
     assert!(t_ota.elapsed() < Duration::from_millis(500));
 

@@ -107,7 +107,8 @@ impl DaemonServer {
         use tokio::net::{UnixListener, UnixStream};
 
         let endpoint = self.runtime.config().endpoint.clone();
-        let (_lock_file, endpoint_exists) = Self::acquire_unix_endpoint_lock(endpoint.clone()).await?;
+        let (_lock_file, endpoint_exists) =
+            Self::acquire_unix_endpoint_lock(endpoint.clone()).await?;
 
         // 启动前探测并清理陈旧 socket 文件；若已有存活实例在监听则拒绝覆盖。
         if endpoint_exists {

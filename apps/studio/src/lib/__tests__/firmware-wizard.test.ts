@@ -784,30 +784,28 @@ describe('FirmwareView 3 步向导门控与自动连接预检', () => {
       latestOfficialDesc: null,
       hasNewerOfficialVersion: false,
     });
-    const prepareSpy = vi
-      .spyOn(transport, 'prepareOfficialFirmware')
-      .mockResolvedValueOnce({
-        inspect: {
-          path: '/mock/firmware/official/MM3A-1.2.6.fot',
-          fileName: 'MM3A-1.2.6.fot',
-          sizeBytes: FOT_CONSTANTS.EXPECTED_SIZE,
-          magicValid: true,
-          bootTag: FOT_CONSTANTS.BOOT_TAG,
-          romProductId: '0xC6A3A868',
-          crcValid: true,
-          sha256: 'sha-126',
-          detectedProfile: 'unknown',
-          xresSilentPack: false,
-          valid: true,
-          rejectionReason: null,
-        },
-        fromCache: false,
-        baselinePath: '/mock/firmware/official/MM3A-1.2.6.fot',
-        baselineVersion: '1.2.6',
-        latestOfficialVersion: '1.2.6',
-        latestOfficialDesc: 'Official 1.2.6',
-        hasNewerOfficialVersion: true,
-      });
+    const prepareSpy = vi.spyOn(transport, 'prepareOfficialFirmware').mockResolvedValueOnce({
+      inspect: {
+        path: '/mock/firmware/official/MM3A-1.2.6.fot',
+        fileName: 'MM3A-1.2.6.fot',
+        sizeBytes: FOT_CONSTANTS.EXPECTED_SIZE,
+        magicValid: true,
+        bootTag: FOT_CONSTANTS.BOOT_TAG,
+        romProductId: '0xC6A3A868',
+        crcValid: true,
+        sha256: 'sha-126',
+        detectedProfile: 'unknown',
+        xresSilentPack: false,
+        valid: true,
+        rejectionReason: null,
+      },
+      fromCache: false,
+      baselinePath: '/mock/firmware/official/MM3A-1.2.6.fot',
+      baselineVersion: '1.2.6',
+      latestOfficialVersion: '1.2.6',
+      latestOfficialDesc: 'Official 1.2.6',
+      hasNewerOfficialVersion: true,
+    });
     vi.spyOn(transport, 'runOtaPreflight').mockResolvedValueOnce(makeReadyPreflight());
 
     instance = mount(FirmwareView, { target: host });

@@ -1431,7 +1431,12 @@ fn w115b_ai_url_guard_gemini_traversal_and_json_quote_regressions() {
     }
 
     // P1-22: Gemini model ID 拒绝路径穿越，保留合法斜杠/冒号模型名。
-    for bad_model in ["../files", "models/../../tunedModels/target", "a%2f..", "a//b"] {
+    for bad_model in [
+        "../files",
+        "models/../../tunedModels/target",
+        "a%2f..",
+        "a//b",
+    ] {
         let profile = AiModelProfile {
             id: "gem".to_owned(),
             name: "Gem".to_owned(),

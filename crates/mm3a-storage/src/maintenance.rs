@@ -365,13 +365,18 @@ fn is_temp_artifact_name(name: &str) -> bool {
     name.contains(".tmp.") || has_extension_ci(name, "tmp") || has_extension_ci(name, "part")
 }
 
-fn cleanup_stale_temp_artifacts_in_dir(dir: &Path, max_age: Duration) -> StorageResult<(usize, u64)> {
+fn cleanup_stale_temp_artifacts_in_dir(
+    dir: &Path,
+    max_age: Duration,
+) -> StorageResult<(usize, u64)> {
     if !dir.is_dir() {
         return Ok((0, 0));
     }
     let mut removed = 0_usize;
     let mut freed = 0_u64;
-    for entry in fs::read_dir(dir).map_err(|err| StorageError::io("scan dir for temp files", err))? {
+    for entry in
+        fs::read_dir(dir).map_err(|err| StorageError::io("scan dir for temp files", err))?
+    {
         let entry = entry.map_err(|err| StorageError::io("read dir temp entry", err))?;
         let file_name = entry.file_name();
         let Some(name) = file_name.to_str() else {

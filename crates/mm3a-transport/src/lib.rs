@@ -298,8 +298,16 @@ mod tests {
         for short in [0_usize, 1, 4, 63] {
             assert!(native_hid::validate_hid_write_len(short).is_err());
         }
-        assert!(native_hid::validate_hid_read_len(0, [0; 64]).unwrap().is_none());
-        assert!(native_hid::validate_hid_read_len(64, [7; 64]).unwrap().is_some());
+        assert!(
+            native_hid::validate_hid_read_len(0, [0; 64])
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            native_hid::validate_hid_read_len(64, [7; 64])
+                .unwrap()
+                .is_some()
+        );
         for short in [1_usize, 4, 63] {
             assert!(native_hid::validate_hid_read_len(short, [0; 64]).is_err());
         }

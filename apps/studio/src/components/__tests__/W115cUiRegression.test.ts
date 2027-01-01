@@ -21,8 +21,8 @@ import AiQuickModelSwitcher from '../ai/AiQuickModelSwitcher.svelte';
 import DataBackupCard from '../DataBackupCard.svelte';
 import DebugView from '../DebugView.svelte';
 import EqCommunityView from '../EqCommunityView.svelte';
-import CommunityPresetCard from '../eq/CommunityPresetCard.svelte';
 import AutoEqApoModal from '../eq/AutoEqApoModal.svelte';
+import CommunityPresetCard from '../eq/CommunityPresetCard.svelte';
 import FirmwarePrepareStep from '../firmware/FirmwarePrepareStep.svelte';
 import LightSleepView from '../LightSleepView.svelte';
 import QuickPeqManagerModal from '../QuickPeqManagerModal.svelte';
@@ -171,8 +171,11 @@ describe('W115C 前端 UI 与安全锁回归测试', () => {
     instance = mount(DebugView, { target: host });
     flushSync();
 
-    const buttons = Array.from(host.querySelectorAll<HTMLButtonElement>('button')).filter((b) =>
-      b.textContent?.includes('读取') || b.textContent?.includes('写入') || b.textContent?.includes('快照'),
+    const buttons = Array.from(host.querySelectorAll<HTMLButtonElement>('button')).filter(
+      (b) =>
+        b.textContent?.includes('读取') ||
+        b.textContent?.includes('写入') ||
+        b.textContent?.includes('快照'),
     );
     expect(buttons.length).toBeGreaterThan(0);
     for (const btn of buttons) {
@@ -197,14 +200,16 @@ describe('W115C 前端 UI 与安全锁回归测试', () => {
     let resolveEval!: () => void;
     const evalPromise = new Promise<void>((r) => (resolveEval = r));
     const mockTransport = new MockStudioTransport('V2Full');
-    const evalSpy = vi.spyOn(mockTransport, 'evaluateForegroundApp').mockImplementation(async () => {
-      await evalPromise;
-      return {
-        hotkeys: automationStore.hotkeys,
-        sceneRules: automationStore.sceneRules,
-        status: automationStore.runtimeStatus,
-      };
-    });
+    const evalSpy = vi
+      .spyOn(mockTransport, 'evaluateForegroundApp')
+      .mockImplementation(async () => {
+        await evalPromise;
+        return {
+          hotkeys: automationStore.hotkeys,
+          sceneRules: automationStore.sceneRules,
+          status: automationStore.runtimeStatus,
+        };
+      });
     await automationStore.attachTransport(mockTransport);
 
     const p1 = automationStore.evaluateForegroundApp('spotify');
@@ -287,7 +292,9 @@ describe('W115C 前端 UI 与安全锁回归测试', () => {
     flushSync();
 
     const buttons = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button'));
-    const confirmBtn = buttons.find((b) => b.textContent?.includes(i18nStore.m.ai.importExport.importConfirmButton));
+    const confirmBtn = buttons.find((b) =>
+      b.textContent?.includes(i18nStore.m.ai.importExport.importConfirmButton),
+    );
     expect(confirmBtn).not.toBeUndefined();
     confirmBtn?.click();
     await flushAsync();
@@ -320,14 +327,18 @@ describe('W115C 前端 UI 与安全锁回归测试', () => {
     expect(curatedTab).not.toBeUndefined();
     curatedTab?.click();
     flushSync();
-    expect(curatedTab?.getAttribute('aria-checked') ?? curatedTab?.getAttribute('aria-selected')).toBeTruthy();
+    expect(
+      curatedTab?.getAttribute('aria-checked') ?? curatedTab?.getAttribute('aria-selected'),
+    ).toBeTruthy();
 
     eqWorkbenchStore.previewSourceLabel = 'Changed Label';
     flushSync();
-    const stillCurated = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).find(
-      (b) => b.textContent?.includes(i18nStore.m.console.quickPeq.tabCurated),
-    );
-    expect(stillCurated?.getAttribute('aria-checked') ?? stillCurated?.getAttribute('aria-selected')).toBe('true');
+    const stillCurated = Array.from(
+      document.body.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((b) => b.textContent?.includes(i18nStore.m.console.quickPeq.tabCurated));
+    expect(
+      stillCurated?.getAttribute('aria-checked') ?? stillCurated?.getAttribute('aria-selected'),
+    ).toBe('true');
   });
 
   it('P1-6: AutoEqApoModal 打开后修改工作台频段不会重置 activeTab', () => {
@@ -353,7 +364,9 @@ describe('W115C 前端 UI 与安全锁回归测试', () => {
 
     eqWorkbenchStore.addBand();
     flushSync();
-    expect(apoTab?.getAttribute('aria-checked') ?? apoTab?.getAttribute('aria-selected')).toBe('true');
+    expect(apoTab?.getAttribute('aria-checked') ?? apoTab?.getAttribute('aria-selected')).toBe(
+      'true',
+    );
   });
 
   it('P1-7: ToastStack 非 debug 页使用 env(safe-area-inset-top,0px)+64px 偏移', () => {
@@ -479,7 +492,9 @@ describe('W115C 前端 UI 与安全锁回归测试', () => {
 
     expect(trigger?.disabled).toBe(true);
     const menuItems = Array.from(
-      host.querySelectorAll<HTMLButtonElement>('[data-testid="ai-quick-model-switcher-menu"] button[role="menuitem"]'),
+      host.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="ai-quick-model-switcher-menu"] button[role="menuitem"]',
+      ),
     );
     expect(menuItems.length).toBeGreaterThan(0);
     for (const item of menuItems) {

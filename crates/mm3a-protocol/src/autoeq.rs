@@ -354,7 +354,10 @@ pub fn solve_autoeq_with_target_points(
         let mut worst_actionable = 0.0_f64;
         for (i, (&des, &cur)) in desired.iter().zip(&combined).enumerate() {
             let actionable = (des - cur)
-                .clamp(f64::from(AUTOEQ_MIN_GAIN_DB), f64::from(options.max_boost_db))
+                .clamp(
+                    f64::from(AUTOEQ_MIN_GAIN_DB),
+                    f64::from(options.max_boost_db),
+                )
                 .abs();
             if actionable > worst_actionable {
                 worst_actionable = actionable;
@@ -569,7 +572,9 @@ fn sanitize_curve(field: &'static str, points: &[FrPoint]) -> Result<Vec<FrPoint
         }
         cleaned.push(FrPoint {
             freq_hz: pt.freq_hz,
-            spl_db: pt.spl_db.clamp(-AUTOEQ_SPL_ABS_LIMIT_DB, AUTOEQ_SPL_ABS_LIMIT_DB),
+            spl_db: pt
+                .spl_db
+                .clamp(-AUTOEQ_SPL_ABS_LIMIT_DB, AUTOEQ_SPL_ABS_LIMIT_DB),
         });
     }
     cleaned.sort_by(|a, b| a.freq_hz.total_cmp(&b.freq_hz));

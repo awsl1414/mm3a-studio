@@ -1180,13 +1180,21 @@ describe('MobileBandInspector 与 MobilePeqWorkbench 触控交互', () => {
       host.querySelector<HTMLButtonElement>('[data-testid="mobile-peq-template-trigger"]')?.click();
       flushSync();
       for (const count of [10, 12, 16, 18]) {
-        const btn = document.body.querySelector<HTMLButtonElement>(`[data-template-count="${count}"]`);
+        const btn = document.body.querySelector<HTMLButtonElement>(
+          `[data-template-count="${count}"]`,
+        );
         expect(btn?.disabled).toBe(true);
       }
-      expect(document.body.querySelector<HTMLButtonElement>('[data-template-count="8"]')?.disabled).toBe(false);
+      expect(
+        document.body.querySelector<HTMLButtonElement>('[data-template-count="8"]')?.disabled,
+      ).toBe(false);
       host.querySelector<HTMLButtonElement>('[data-testid="mobile-peq-headroom-btn"]')?.click();
       flushSync();
-      const buttons = [...document.body.querySelectorAll<HTMLButtonElement>('[data-testid="mobile-peq-headroom-sheet"] button')];
+      const buttons = [
+        ...document.body.querySelectorAll<HTMLButtonElement>(
+          '[data-testid="mobile-peq-headroom-sheet"] button',
+        ),
+      ];
       const tempBtn = buttons.find((b) => b.textContent?.includes('临时'));
       const persistBtn = buttons.find((b) => b.textContent?.includes('持久'));
       expect(tempBtn?.getAttribute('aria-pressed')).toBe('true');

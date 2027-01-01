@@ -547,12 +547,7 @@ impl DeviceBackend for DirectBackend {
             let _ = self.require_device_probe().await?;
             let headroom_db = self
                 .controller
-                .apply_peq_bands_with_pre_gain(
-                    bands,
-                    sample_rate_hz,
-                    override_pre_gain_db,
-                    persist,
-                )
+                .apply_peq_bands_with_pre_gain(bands, sample_rate_hz, override_pre_gain_db, persist)
                 .await
                 .map_err(CliError::from)?;
             Ok(json!({

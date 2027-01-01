@@ -491,8 +491,6 @@ async fn read_from_queue_reports_disconnected_when_timeout_hits_after_drop() {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         flag.store(false, Ordering::Release);
     });
-    let err = read_from_queue(&queue, &connected, 100)
-        .await
-        .unwrap_err();
+    let err = read_from_queue(&queue, &connected, 100).await.unwrap_err();
     assert_eq!(err, TransportError::Disconnected);
 }

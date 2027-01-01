@@ -122,6 +122,9 @@ mod tests {
             let err = parse_hex_bytes(bad).unwrap_err();
             assert_eq!(err.code, CliErrorCode::InvalidArgs);
         }
-        assert_eq!(parse_hex_bytes("0xDE:AD-BE ef").unwrap(), vec![0xDE, 0xAD, 0xBE, 0xEF]);
+        assert_eq!(
+            parse_hex_bytes("0xDE:AD-BE ef").unwrap(),
+            vec![0xDE, 0xAD, 0xBE, 0xEF]
+        );
     }
 }

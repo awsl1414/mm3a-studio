@@ -338,12 +338,13 @@ pub async fn run_ble_ota_with_progress(
         }),
     };
     let name_req = gaia::f0_get_device_name();
-    let name_rsp = crate::session::ble_gaia_exchange_locked(ble.as_ref(), &name_req, cfg.ack_timeout_ms)
-        .await
-        .map_err(map_ble_err)?
-        .ok_or(OtaError::Transport(TransportError::Timeout {
-            timeout_ms: cfg.ack_timeout_ms,
-        }))?;
+    let name_rsp =
+        crate::session::ble_gaia_exchange_locked(ble.as_ref(), &name_req, cfg.ack_timeout_ms)
+            .await
+            .map_err(map_ble_err)?
+            .ok_or(OtaError::Transport(TransportError::Timeout {
+                timeout_ms: cfg.ack_timeout_ms,
+            }))?;
     let device_model = gaia::decode_f0_device_name_response(&name_rsp)?;
     if device_model != "MOONDROP MM3A" {
         return Err(OtaError::CoreModelMismatch {
@@ -352,12 +353,13 @@ pub async fn run_ble_ota_with_progress(
     }
 
     let ver_req = gaia::f0_get_firmware_version();
-    let ver_rsp = crate::session::ble_gaia_exchange_locked(ble.as_ref(), &ver_req, cfg.ack_timeout_ms)
-        .await
-        .map_err(map_ble_err)?
-        .ok_or(OtaError::Transport(TransportError::Timeout {
-            timeout_ms: cfg.ack_timeout_ms,
-        }))?;
+    let ver_rsp =
+        crate::session::ble_gaia_exchange_locked(ble.as_ref(), &ver_req, cfg.ack_timeout_ms)
+            .await
+            .map_err(map_ble_err)?
+            .ok_or(OtaError::Transport(TransportError::Timeout {
+                timeout_ms: cfg.ack_timeout_ms,
+            }))?;
     let source_firmware_version = gaia::decode_f0_firmware_version_response(&ver_rsp)?;
 
     // 首字节 FF15 写入前先 fsync 落盘 transfer_pending 刷机回执。
