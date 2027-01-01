@@ -873,8 +873,8 @@ export const FULL_COMPARE_CATEGORIES: readonly FullCompareCategory[] = [
           en: 'Stable & Preview Update Channels',
         },
         hint: {
-          zh: '稳定版 vX.Y.Z 与预览版 vX.Y.Z-rc.N 严格隔离 · Homebrew 仅追稳定版',
-          en: 'Stable vX.Y.Z & preview vX.Y.Z-rc.N isolated · Homebrew tracks stable only',
+          zh: '稳定版 vX.Y.Z 与预览版 vX.Y.Z-rc.N 同等完整签名与构建溯源 · Homebrew 仅追稳定版',
+          en: 'Stable vX.Y.Z & preview vX.Y.Z-rc.N share identical signing & provenance · Homebrew tracks stable only',
         },
         cells: {
           official: {
@@ -891,41 +891,41 @@ export const FULL_COMPARE_CATEGORIES: readonly FullCompareCategory[] = [
           },
           'v2-full': {
             tone: 'accent',
-            text: { zh: '双通道严格隔离 · 一键切换', en: 'Isolated channels · 1-tap opt-in' },
+            text: { zh: '双通道隔离 · 同等签名溯源', en: 'Isolated · equal provenance' },
           },
           'v2-debug': {
             tone: 'check',
-            text: { zh: '双通道严格隔离 · 一键切换', en: 'Isolated channels · 1-tap opt-in' },
+            text: { zh: '双通道隔离 · 同等签名溯源', en: 'Isolated · equal provenance' },
           },
         },
       },
       {
         id: 'supply-chain',
         label: {
-          zh: '校验清单、Homebrew 与 AUR 双通道',
-          en: 'Checksums, Homebrew & Dual AUR',
+          zh: '校验清单、构建溯源与包管理器更新',
+          en: 'Checksums, Provenance & Package Updates',
         },
         hint: {
-          zh: 'mm3a-studio-bin（稳定）与 mm3a-studio-pre-bin（预览）独立追踪',
-          en: 'mm3a-studio-bin (stable) & mm3a-studio-pre-bin (preview)',
+          zh: 'Homebrew / Pacman / AUR / DEB / RPM 托管更新 · DMG / .exe / AppImage 验签自升级',
+          en: 'Managed via Homebrew / Pacman / AUR / DEB / RPM · Verified auto-update for DMG / .exe / AppImage',
         },
         cells: {
           official: { tone: 'muted', text: { zh: '仅应用商店分发', en: 'App store only' } },
           'studio-stock': {
             tone: 'check',
-            text: { zh: 'SHA-256 · Brew · AUR 双包', en: 'SHA-256 · Brew · Dual AUR' },
+            text: { zh: 'SHA-256 · Sigstore · 托管更新', en: 'SHA-256 · Sigstore · Pkg-managed' },
           },
           'v2-lite': {
             tone: 'check',
-            text: { zh: 'SHA-256 · Brew · AUR 双包', en: 'SHA-256 · Brew · Dual AUR' },
+            text: { zh: 'SHA-256 · Sigstore · 托管更新', en: 'SHA-256 · Sigstore · Pkg-managed' },
           },
           'v2-full': {
             tone: 'accent',
-            text: { zh: 'SHA-256 · Brew · AUR 双包', en: 'SHA-256 · Brew · Dual AUR' },
+            text: { zh: 'SHA-256 · Sigstore · 托管更新', en: 'SHA-256 · Sigstore · Pkg-managed' },
           },
           'v2-debug': {
             tone: 'check',
-            text: { zh: 'SHA-256 · Brew · AUR 双包', en: 'SHA-256 · Brew · Dual AUR' },
+            text: { zh: 'SHA-256 · Sigstore · 托管更新', en: 'SHA-256 · Sigstore · Pkg-managed' },
           },
         },
       },

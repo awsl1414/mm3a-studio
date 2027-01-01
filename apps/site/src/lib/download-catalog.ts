@@ -53,7 +53,7 @@ export const RELEASE_ASSET_CATALOG: readonly ReleaseAssetCatalogMeta[] = [
     slotId: 'macos-arm64-dmg',
     platform: { zh: 'macOS', en: 'macOS' },
     arch: 'Apple Silicon (ARM64)',
-    format: { zh: 'DMG 安装镜像', en: 'DMG Disk Image' },
+    format: { zh: 'DMG 安装镜像（自升级）', en: 'DMG Disk Image (Auto-Update)' },
     recommended: true,
   },
   {
@@ -73,7 +73,7 @@ export const RELEASE_ASSET_CATALOG: readonly ReleaseAssetCatalogMeta[] = [
     slotId: 'linux-x64-appimage',
     platform: { zh: 'Linux', en: 'Linux' },
     arch: 'x86_64',
-    format: { zh: 'AppImage（通用·自升级）', en: 'AppImage (Universal)' },
+    format: { zh: 'AppImage（通用·自升级）', en: 'AppImage (Auto-Update)' },
     recommended: true,
   },
   {
@@ -98,7 +98,7 @@ export const RELEASE_ASSET_CATALOG: readonly ReleaseAssetCatalogMeta[] = [
     slotId: 'linux-arm64-appimage',
     platform: { zh: 'Linux', en: 'Linux' },
     arch: 'ARM64',
-    format: { zh: 'AppImage（通用·自升级）', en: 'AppImage (Universal)' },
+    format: { zh: 'AppImage（通用·自升级）', en: 'AppImage (Auto-Update)' },
     recommended: true,
   },
   {

@@ -635,8 +635,19 @@ export const FAQ_ITEMS: readonly FaqItem[] = [
       en: 'What is the difference between Stable and Preview, and how do I switch?',
     },
     answer: {
-      zh: '稳定版（vX.Y.Z）追求长期稳定，由 Homebrew 与 Arch Linux 的 mm3a-studio-bin 默认跟进。预览版（vX.Y.Z-rc.N）提供新版本候选功能提前体验；当存在更新的预览版时，下载中心会自动出现通道切换开关，桌面端可在「设置 → 应用更新」开启「接收预览版更新」，Arch Linux 可用 mm3a-studio-pre-bin 独立追踪。两条通道严格隔离、互不干扰。',
-      en: 'Stable releases (vX.Y.Z) prioritize long-term reliability and are tracked by Homebrew and Arch Linux mm3a-studio-bin. Preview releases (vX.Y.Z-rc.N) offer early access to upcoming candidate features; when a newer preview exists, the download center automatically reveals a channel switcher, desktop users can enable "Receive preview updates" in Settings → Updates, and Arch Linux users can track mm3a-studio-pre-bin separately. Both channels remain strictly isolated.',
+      zh: '稳定版（vX.Y.Z）追求长期稳定，由 Homebrew 与 Arch Linux 的 mm3a-studio-bin 默认跟进。预览版（vX.Y.Z-rc.N）提供新版本候选功能提前体验，且与正式版享有同等完整的应用自升级签名、Android 发布签名、SHA-256 校验与 Sigstore 构建溯源证明。当存在更新的预览版时，下载中心会自动出现通道切换开关，桌面端可在「设置 → 应用更新」开启「接收预览版更新」，Arch Linux 可用 mm3a-studio-pre-bin 独立追踪。两条通道严格隔离、互不干扰。',
+      en: 'Stable releases (vX.Y.Z) prioritize long-term reliability and are tracked by Homebrew and Arch Linux mm3a-studio-bin. Preview releases (vX.Y.Z-rc.N) offer early access to upcoming candidate features and carry the exact same complete app auto-update signing, Android release signing, SHA-256 checksums, and Sigstore build provenance as stable releases. When a newer preview exists, the download center automatically reveals a channel switcher, desktop users can enable "Receive preview updates" in Settings → Updates, and Arch Linux users can track mm3a-studio-pre-bin separately. Both channels remain strictly isolated.',
+    },
+  },
+  {
+    id: 'package-manager-updates',
+    question: {
+      zh: '通过 Homebrew、AUR、DEB 或 RPM 安装的版本怎么更新？',
+      en: 'How do updates work for Homebrew, Pacman/AUR, DEB, or RPM installs?',
+    },
+    answer: {
+      zh: '通过包管理器（Homebrew / Pacman / AUR / DEB / RPM）安装的版本由对应包管理器统一更新（如 brew upgrade --cask mm3a-studio、yay -Syu mm3a-studio-bin 或预览版 mm3a-studio-pre-bin、apt / dnf 升级）；应用内仍会提醒新版本并给出对应升级命令，不原地覆写托管文件。直接安装包（macOS DMG、Windows .exe 与 Linux AppImage）支持应用内验签一键自升级。',
+      en: 'Package-manager installs (Homebrew, Pacman/AUR, DEB, and RPM) are updated through their respective package managers (e.g. brew upgrade --cask mm3a-studio, yay -Syu mm3a-studio-bin or mm3a-studio-pre-bin, apt, or dnf). The app still notifies you of new versions with the matching upgrade command and does not overwrite managed files. Direct installers (macOS DMG, Windows .exe, and Linux AppImage) support signature-verified one-click in-app auto-updates.',
     },
   },
   {

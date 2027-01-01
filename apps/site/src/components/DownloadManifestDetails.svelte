@@ -94,6 +94,11 @@ async function copyCmd(content: string, key: 'sha-unix' | 'sha-win') {
             <ArrowUpRight size={12} aria-hidden="true" />
           </a>
         </div>
+        <p class="m-0 text-[var(--ink-muted)]">
+          {isZh
+            ? '预览版（vX.Y.Z-rc.N）与正式版（vX.Y.Z）享有同等完整的应用自升级签名、Android 发布签名、SHA-256 校验与 Sigstore 构建溯源证明。'
+            : 'Preview (vX.Y.Z-rc.N) and stable (vX.Y.Z) releases carry identical app auto-update signing, Android release signing, SHA-256 checksums, and Sigstore build provenance.'}
+        </p>
         <div class="flex flex-wrap items-center gap-3 text-[var(--ink-secondary)]">
           <button
             type="button"

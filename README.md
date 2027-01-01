@@ -82,20 +82,22 @@ brew install mm3a-cli
 brew upgrade --cask mm3a-studio && brew upgrade mm3a-cli
 ```
 
+> **包管理器托管更新**：通过 Homebrew 安装的版本由 Homebrew 统一更新（应用内仍会提醒新版本并给出对应升级命令，不原地覆写托管文件）；Arch Linux / AUR、DEB 与 RPM 同理。
+
 ### 方式二：下载全 6 端正式版安装包（`v1.0.0`）
 
-> **双通道更新**：日常使用默认接收**正式版（Stable）**；如果你想提前体验新功能，可在桌面端「设置 → 应用更新」中开启「接收预览版更新」（预览版为 `vX.Y.Z-rc.N`，Arch Linux 用户可使用 `mm3a-studio-pre-bin` 追踪预览通道，正式版用户继续使用 `mm3a-studio-bin`）。
+> **双通道更新与同等签名**：日常使用默认接收**正式版（`vX.Y.Z`）**；如需提前体验新功能，可在桌面端「设置 → 应用更新」开启「接收预览版更新」（预览版为 `vX.Y.Z-rc.N`，Arch Linux 可使用 `mm3a-studio-pre-bin` 独立追踪，正式版用户继续使用 `mm3a-studio-bin`）。预览版与正式版享有同等完整的应用自升级签名、Android 发布签名、SHA-256 校验与 Sigstore 构建溯源证明。
 
 前往 [**GitHub Releases（v1.0.0）**](https://github.com/awsl1414/mm3a-studio/releases) 或 [**官方产品页**](https://awsl1414.github.io/mm3a-studio/) 下载对应平台的正式版安装包：
 
-| 平台              | 正式版安装包（v1.0.0）                         | 特点与首次打开提示                                                                                                                                  |
-| :---------------- | :--------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **macOS**         | `MM3A-Studio-v1.0.0-aarch64.dmg`               | 支持 USB-C 与蓝牙双连接，内置应用内自动更新；首次打开若系统提示无法验证开发者，在终端运行 `xattr -cr "/Applications/MM3A Studio.app"` 即可          |
-| **Windows**       | `MM3A-Studio-v1.0.0-x64-setup.exe` / `.msi`    | 支持 USB-C 与蓝牙双连接，内置应用内自动更新、开机自启与托盘快捷浮窗                                                                                 |
-| **Linux**         | `.AppImage` / `.deb` / `.pkg.tar.zst` / `.rpm` | 支持 **x86_64** 与 **ARM64**；安装包自动配置免管理员 USB 权限，Arch Linux 提供原生 Pacman 包（正式 `mm3a-studio-bin` / 预览 `mm3a-studio-pre-bin`） |
-| **Android**       | `MM3A-Studio-v1.0.0-arm64-v8a.apk`             | 支持蓝牙无线与 USB-C 数据线直连（OTG），正式签名安装包，适配主流安卓手机                                                                            |
-| **iOS**           | `MM3A-Studio-v1.0.0-ios*.ipa`                  | 纯蓝牙无线直连（无需数据线），支持使用个人免费 Apple ID 侧载安装，适配原生液态玻璃底栏                                                              |
-| **命令行（CLI）** | `mm3a-cli-v1.0.0-<target>.tar.gz` / `.zip`     | 支持脚本自动化与标准 JSON 输出，轻松接入 Raycast、Alfred 与 Stream Deck                                                                             |
+| 平台              | 正式版安装包（v1.0.0）                         | 特点与首次打开提示                                                                                                                                                                                                               |
+| :---------------- | :--------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **macOS**         | `MM3A-Studio-v1.0.0-aarch64.dmg`               | 支持 USB-C 与蓝牙双连接；直接安装 DMG 支持应用内验签一键自升级（Homebrew 版请用 `brew upgrade --cask mm3a-studio` 更新）；首次打开若系统提示无法验证开发者，在终端运行 `xattr -cr "/Applications/MM3A Studio.app"` 即可          |
+| **Windows**       | `MM3A-Studio-v1.0.0-x64-setup.exe` / `.msi`    | 支持 USB-C 与蓝牙双连接；`.exe` 支持应用内验签一键自升级，内置开机自启与托盘快捷浮窗（`.msi` 适合企业或管理工具更新）                                                                                                            |
+| **Linux**         | `.AppImage` / `.deb` / `.pkg.tar.zst` / `.rpm` | 支持 **x86_64** 与 **ARM64**；`AppImage` 支持应用内验签一键自升级，安装包自动配置免管理员 USB 权限；`DEB` / `Pacman` / `AUR` / `RPM` 由包管理器统一更新（如 `yay -Syu mm3a-studio-bin` 或 `mm3a-studio-pre-bin`、`apt` / `dnf`） |
+| **Android**       | `MM3A-Studio-v1.0.0-arm64-v8a.apk`             | 支持蓝牙无线与 USB-C 数据线直连（OTG），正式签名安装包，适配主流安卓手机                                                                                                                                                         |
+| **iOS**           | `MM3A-Studio-v1.0.0-ios*.ipa`                  | 纯蓝牙无线直连（无需数据线），支持使用个人免费 Apple ID 侧载安装，适配原生液态玻璃底栏                                                                                                                                           |
+| **命令行（CLI）** | `mm3a-cli-v1.0.0-<target>.tar.gz` / `.zip`     | 支持脚本自动化与标准 JSON 输出，轻松接入 Raycast、Alfred 与 Stream Deck                                                                                                                                                          |
 
 ### 各平台支持与验证状态
 
@@ -227,14 +229,14 @@ flowchart LR
 
 <br />
 
-全部 GitHub Releases 发行包、`latest.json` 与 `SHA256SUMS.txt` 均附带 **GitHub Sigstore / SLSA 构建证明**，可使用官方 `gh` 一键验真：
+全部 GitHub Releases 发行包（含正式版 `vX.Y.Z` 与预览版 `vX.Y.Z-rc.N`）、`latest.json` 与 `SHA256SUMS.txt` 均享有同等完整的 **GitHub Sigstore / SLSA 构建溯源证明**、SHA-256 校验与 Android 发布签名，可使用官方 `gh` 一键验真：
 
 ```bash
 gh attestation verify MM3A-Studio-v1.0.0-aarch64.dmg -R awsl1414/mm3a-studio
 gh attestation verify SHA256SUMS.txt -R awsl1414/mm3a-studio
 ```
 
-桌面端内置基于 `tauri-plugin-updater` 的 **Ed25519 Minisign 验签自升级**（支持 `Stable` / `Pre-release` 双轨切换），并在无线固件升级期间自动硬拦截更新安装与重启。完整签名与验签速查见 [docs/RELEASE_SIGNING.md](./docs/RELEASE_SIGNING.md)。
+桌面端直接安装包（macOS `DMG` / Windows `.exe` / Linux `AppImage`）内置基于 `tauri-plugin-updater` 的 **Ed25519 Minisign 验签一键自升级**（正式版与预览版双轨同等签名），并在无线固件升级期间自动拦截更新安装与重启。通过包管理器（Homebrew / Pacman / AUR / DEB / RPM）安装的版本由对应包管理器统一更新，应用内仅提醒新版本并给出对应升级命令，不原地覆写托管文件。完整签名与验签速查见 [docs/RELEASE_SIGNING.md](./docs/RELEASE_SIGNING.md)。
 
 </details>
 

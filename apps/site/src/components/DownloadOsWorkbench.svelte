@@ -120,32 +120,34 @@ let linuxInstallHint = $derived.by(() => {
             : 'Install on Arch Linux / Manjaro',
         cmd: `sudo pacman -U ./${file}`,
         note: isZh
-          ? '安装时自动配置免 Root USB 权限规则，支持 Arch 与 Arch ARM。AUR 双通道：正式版 mm3a-studio-bin，预览版 mm3a-studio-pre-bin。'
-          : 'Configures rootless USB rules for Arch and Arch ARM. AUR packages: mm3a-studio-bin (stable) and mm3a-studio-pre-bin (preview).',
+          ? '自动配置免 Root USB 权限规则，支持 Arch 与 Arch ARM。AUR 双通道：正式版 mm3a-studio-bin，预览版 mm3a-studio-pre-bin。由 Pacman / AUR 统一更新（如 yay -Syu mm3a-studio-bin 或 mm3a-studio-pre-bin）；应用内会提醒新版本并给出升级命令，不原地覆写托管文件。'
+          : 'Configures rootless USB rules for Arch and Arch ARM. AUR: mm3a-studio-bin (stable) and mm3a-studio-pre-bin (preview). Updated by Pacman / AUR (e.g. yay -Syu mm3a-studio-bin or mm3a-studio-pre-bin); the app notifies with the upgrade command without overwriting managed files.',
       };
     case 'deb':
       return {
         label: isZh ? 'Debian / Ubuntu 安装命令' : 'Install on Debian / Ubuntu',
         cmd: `sudo apt install ./${file}`,
         note: isZh
-          ? '自动补齐依赖并写入免 Root USB 权限规则。'
-          : 'Resolves dependencies and installs rootless USB permissions.',
+          ? '自动补齐依赖并写入免 Root USB 权限规则。由 APT / DEB 统一更新（如 sudo apt install ./新版本.deb）；应用内会提醒新版本并给出升级命令，不原地覆写托管文件。'
+          : 'Resolves dependencies and installs rootless USB rules. Updated via APT / DEB (e.g. sudo apt install ./new.deb); the app notifies with the upgrade command without overwriting managed files.',
       };
     case 'rpm':
       return {
         label: isZh ? 'Fedora / openSUSE / RHEL 安装命令' : 'Install on Fedora / openSUSE',
         cmd: `sudo dnf install ./${file}`,
         note: isZh
-          ? '自动配置免 Root USB 权限规则。'
-          : 'Automatically configures rootless USB device rules.',
+          ? '自动配置免 Root USB 权限规则。由 DNF / RPM 统一更新（如 sudo dnf upgrade ./新版本.rpm）；应用内会提醒新版本并给出升级命令，不原地覆写托管文件。'
+          : 'Configures rootless USB device rules. Updated via DNF / RPM (e.g. sudo dnf upgrade ./new.rpm); the app notifies with the upgrade command without overwriting managed files.',
       };
     case 'appimage':
       return {
-        label: isZh ? '便携运行（支持应用内自升级）' : 'Run portable AppImage (auto-update)',
+        label: isZh
+          ? '便携运行（支持应用内验签自升级）'
+          : 'Run portable AppImage (verified auto-update)',
         cmd: `chmod +x ${file} && ./${file}`,
         note: isZh
-          ? '免安装即开即用；如需免 Root USB 权限，可在仓库目录运行 make install-udev。'
-          : 'Portable with built-in auto-update; run make install-udev for rootless USB.',
+          ? '免安装即开即用，支持应用内验签一键自升级；如需免 Root USB 权限，可在仓库目录运行 make install-udev。'
+          : 'Portable with verified one-click in-app auto-update; run make install-udev for rootless USB.',
       };
   }
 });
@@ -248,8 +250,8 @@ function sizeText(sizeBytes: number | null): string {
               </div>
               <p class="mt-1.5 mb-0 text-xs text-[var(--ink-secondary)]">
                 {isZh
-                  ? '支持 macOS 14–27，包含主控台、菜单栏小窗与可选透明桌面伙伴。'
-                  : 'macOS 14–27 with Studio, Menu Bar Popover, and optional Desktop Companion.'}
+                  ? '支持 macOS 14–27，包含主控台、菜单栏小窗与可选透明桌面伙伴；直接安装 DMG 支持应用内验签一键自升级。'
+                  : 'macOS 14–27 with Studio, Menu Bar Popover, and optional Desktop Companion; direct DMG installs support verified one-click auto-update.'}
               </p>
             </div>
           </div>
@@ -288,6 +290,11 @@ function sizeText(sizeBytes: number | null): string {
               {/if}
             </div>
             <pre class="font-metrology mt-1.5 mb-0 overflow-x-auto text-xs text-[var(--ink-secondary)]"><code>{HOMEBREW_CASK_SNIPPET}</code></pre>
+            <p class="mt-1.5 mb-0 text-xs text-[var(--ink-muted)]">
+              {isZh
+                ? '通过 Homebrew 安装的版本由 brew upgrade --cask mm3a-studio 统一更新；应用内仍会提醒新版本并给出命令，不原地覆写托管文件。'
+                : 'Homebrew installs update via brew upgrade --cask mm3a-studio; the app still notifies you with the command without overwriting managed files.'}
+            </p>
           </div>
 
           <SiteTactileButton
@@ -353,11 +360,11 @@ function sizeText(sizeBytes: number | null): string {
             <p class="mt-1.5 mb-0 text-xs text-[var(--ink-secondary)]">
               {windowsFormat === 'exe'
                 ? isZh
-                  ? '双击一步安装，内置应用内自动更新检查，升级自动保留本地调音库。'
-                  : 'One-click setup with built-in update checks while preserving your local EQ library.'
+                  ? '双击一步安装，支持应用内验签一键自升级，升级自动保留本地调音库。'
+                  : 'One-click setup with verified in-app auto-update while preserving your local EQ library.'
                 : isZh
-                  ? '标准 Windows Installer 格式，适合企业域控或静默部署场景。'
-                  : 'Standard Windows Installer package for managed or silent enterprise deployment.'}
+                  ? '标准 Windows Installer 格式，适合企业域控或静默部署，随管理工具或新包覆盖更新。'
+                  : 'Standard Windows Installer package for managed or silent enterprise deployment; update via your deployment tool or newer MSI.'}
             </p>
           </div>
 
@@ -682,8 +689,8 @@ function sizeText(sizeBytes: number | null): string {
     {#if isPreview && (activeTab === 'macos' || activeTab === 'windows' || activeTab === 'linux')}
       <p class="mt-4 border-t border-[var(--border-subtle)] pt-3.5 text-xs text-[var(--ink-muted)]">
         {isZh
-          ? '预览版基于 dev 分支构建。桌面端可在「设置 → 应用更新」开启「接收预览版更新」，自动接收后续候选版本。'
-          : 'Preview builds come from dev. On desktop, enable "Receive preview updates" in Settings → Updates to follow future releases.'}
+          ? '预览版（vX.Y.Z-rc.N）基于 dev 分支构建，与正式版（vX.Y.Z）享有同等完整的应用自升级签名、Android 发布签名、SHA-256 校验与 Sigstore 构建溯源证明。桌面端可在「设置 → 应用更新」开启「接收预览版更新」。'
+          : 'Preview builds (vX.Y.Z-rc.N) come from dev and carry the same complete app auto-update signing, Android release signing, SHA-256 checksums, and Sigstore build provenance as stable releases (vX.Y.Z). On desktop, enable "Receive preview updates" in Settings → Updates.'}
       </p>
     {/if}
   </div>

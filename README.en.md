@@ -82,20 +82,22 @@ brew install mm3a-cli
 brew upgrade --cask mm3a-studio && brew upgrade mm3a-cli
 ```
 
+> **Package-Manager Updates**: Homebrew installs are updated via Homebrew (the app still notifies you of new releases with the matching upgrade command and does not overwrite managed files). The same applies to Arch Linux / AUR, DEB, and RPM packages.
+
 ### Option 2: Download Official `v1.0.0` Installers (All 6 Platforms)
 
-> **Dual Release Channels**: Everyday users receive **Stable** releases by default. To try upcoming features early, toggle **Receive preview updates** in **Settings → App Updates** on desktop (preview builds use `vX.Y.Z-rc.N` tags; Arch Linux users can track previews via `mm3a-studio-pre-bin` while stable users stay on `mm3a-studio-bin`).
+> **Dual Release Channels & Equal Signing**: Everyday users receive **Stable (`vX.Y.Z`)** releases by default. To try upcoming features early, enable **Receive preview updates** in **Settings → App Updates** on desktop (preview builds use `vX.Y.Z-rc.N`; Arch Linux users can track previews via `mm3a-studio-pre-bin` while stable users stay on `mm3a-studio-bin`). Preview and stable releases carry the same complete app auto-update signing, Android release signing, SHA-256 checksums, and Sigstore build provenance.
 
 Download pre-built official packages from [**GitHub Releases (v1.0.0)**](https://github.com/awsl1414/mm3a-studio/releases) or the [**Official Website**](https://awsl1414.github.io/mm3a-studio/):
 
-| Platform    | Official Release (`v1.0.0`)                    | Highlights & First-Launch Tips                                                                                                                                                             |
-| :---------- | :--------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **macOS**   | `MM3A-Studio-v1.0.0-aarch64.dmg`               | USB-C & Bluetooth dual connection with built-in auto-updates; if macOS warns about an unverified developer on first launch, run `xattr -cr "/Applications/MM3A Studio.app"` in Terminal    |
-| **Windows** | `MM3A-Studio-v1.0.0-x64-setup.exe` / `.msi`    | USB-C & Bluetooth dual connection with built-in auto-updates, startup launch, and tray popover                                                                                             |
-| **Linux**   | `.AppImage` / `.deb` / `.pkg.tar.zst` / `.rpm` | Supports **x86_64** and **ARM64**; packages configure non-root USB access automatically, with native Arch Linux Pacman packages (stable `mm3a-studio-bin` / preview `mm3a-studio-pre-bin`) |
-| **Android** | `MM3A-Studio-v1.0.0-arm64-v8a.apk`             | Wireless Bluetooth & wired USB-C (OTG) direct connection, release-signed installer                                                                                                         |
-| **iOS**     | `MM3A-Studio-v1.0.0-ios*.ipa`                  | Pure wireless Bluetooth connection (no cable needed), sideloadable with a free personal Apple ID                                                                                           |
-| **CLI**     | `mm3a-cli-v1.0.0-<target>.tar.gz` / `.zip`     | Scriptable automation with standard JSON output for Raycast, Alfred, and Stream Deck                                                                                                       |
+| Platform    | Official Release (`v1.0.0`)                    | Highlights & First-Launch Tips                                                                                                                                                                                                                                                         |
+| :---------- | :--------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **macOS**   | `MM3A-Studio-v1.0.0-aarch64.dmg`               | USB-C & Bluetooth dual connection; direct DMG installs support signature-verified one-click auto-updates (update Homebrew installs via `brew upgrade --cask mm3a-studio`); if macOS warns on first launch, run `xattr -cr "/Applications/MM3A Studio.app"`                             |
+| **Windows** | `MM3A-Studio-v1.0.0-x64-setup.exe` / `.msi`    | USB-C & Bluetooth dual connection; `.exe` supports signature-verified one-click auto-updates with startup launch and tray popover (`.msi` updates via your deployment tool or newer MSI)                                                                                               |
+| **Linux**   | `.AppImage` / `.deb` / `.pkg.tar.zst` / `.rpm` | Supports **x86_64** and **ARM64**; `AppImage` supports signature-verified one-click auto-updates, packages configure non-root USB access; `DEB` / `Pacman` / `AUR` / `RPM` update via their package managers (e.g. `yay -Syu mm3a-studio-bin` or `mm3a-studio-pre-bin`, `apt` / `dnf`) |
+| **Android** | `MM3A-Studio-v1.0.0-arm64-v8a.apk`             | Wireless Bluetooth & wired USB-C (OTG) direct connection, release-signed installer                                                                                                                                                                                                     |
+| **iOS**     | `MM3A-Studio-v1.0.0-ios*.ipa`                  | Pure wireless Bluetooth connection (no cable needed), sideloadable with a free personal Apple ID                                                                                                                                                                                       |
+| **CLI**     | `mm3a-cli-v1.0.0-<target>.tar.gz` / `.zip`     | Scriptable automation with standard JSON output for Raycast, Alfred, and Stream Deck                                                                                                                                                                                                   |
 
 ### Platform Support & Verification Status
 
@@ -227,14 +229,14 @@ flowchart LR
 
 <br />
 
-Every GitHub Release package, `latest.json`, and `SHA256SUMS.txt` ships with official **GitHub Sigstore / SLSA Build Provenance** attestations verifiable via `gh`:
+Every GitHub Release package (both stable `vX.Y.Z` and preview `vX.Y.Z-rc.N`), `latest.json`, and `SHA256SUMS.txt` ships with identical **GitHub Sigstore / SLSA Build Provenance** attestations, SHA-256 checksums, and Android release signing, verifiable via `gh`:
 
 ```bash
 gh attestation verify MM3A-Studio-v1.0.0-aarch64.dmg -R awsl1414/mm3a-studio
 gh attestation verify SHA256SUMS.txt -R awsl1414/mm3a-studio
 ```
 
-Desktop builds include `tauri-plugin-updater` with **Ed25519 Minisign** signature verification (`Stable` / `Pre-release` channels) and automatically block app updates or restarts while a wireless firmware upgrade is in progress. See [docs/RELEASE_SIGNING.md](./docs/RELEASE_SIGNING.md) for the complete signing and verification guide.
+Direct desktop installers (macOS `DMG`, Windows `.exe`, and Linux `AppImage`) include `tauri-plugin-updater` with **Ed25519 Minisign** signature-verified one-click auto-updates (equally signed on both stable and preview channels) and block app updates or restarts while a wireless firmware upgrade is in progress. Package-manager installs (Homebrew, Pacman, AUR, DEB, and RPM) are updated through their respective package managers; the app only notifies you with the matching upgrade command without overwriting managed files. See [docs/RELEASE_SIGNING.md](./docs/RELEASE_SIGNING.md) for the complete signing and verification guide.
 
 </details>
 

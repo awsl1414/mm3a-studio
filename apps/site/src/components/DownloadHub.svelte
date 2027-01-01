@@ -72,7 +72,9 @@ let recommendedMeta = $derived.by(() => {
       return {
         osLabel: 'macOS',
         archLabel: 'Apple Silicon (ARM64)',
-        formatLabel: isZh ? 'DMG 安装镜像 · 推荐' : 'DMG Disk Image · Recommended',
+        formatLabel: isZh
+          ? 'DMG 安装镜像 · 支持验签自升级'
+          : 'DMG Disk Image · Verified Auto-Update',
         note: isZh
           ? 'macOS 14–27 原生液态玻璃，USB 有线与蓝牙双模直控'
           : 'Native Liquid Glass on macOS 14–27 with USB & Bluetooth',
@@ -81,7 +83,7 @@ let recommendedMeta = $derived.by(() => {
       return {
         osLabel: 'Windows',
         archLabel: 'x86_64 (x64)',
-        formatLabel: isZh ? 'EXE 安装包 · 支持应用内自升级' : 'EXE Installer · Auto-Update',
+        formatLabel: isZh ? 'EXE 安装包 · 支持验签自升级' : 'EXE Installer · Verified Auto-Update',
         note: isZh
           ? 'Windows 10/11 多声卡精准识别，托盘常驻与全局热键'
           : 'Windows 10/11 multi-DAC lock, system tray & global hotkeys',
@@ -90,7 +92,9 @@ let recommendedMeta = $derived.by(() => {
       return {
         osLabel: 'Linux',
         archLabel: a === 'arm64' ? 'ARM64 (aarch64)' : 'x86_64 (amd64)',
-        formatLabel: isZh ? 'AppImage 通用推荐 · 支持自升级' : 'AppImage Universal · Auto-Update',
+        formatLabel: isZh
+          ? 'AppImage 通用推荐 · 支持验签自升级'
+          : 'AppImage Universal · Verified Auto-Update',
         note: isZh
           ? '开箱适配 PipeWire / ALSA，下方可切换 DEB / Pacman / RPM'
           : 'PipeWire & ALSA ready; switch to DEB, Pacman, or RPM below',
@@ -172,8 +176,8 @@ async function copyHeroBrew() {
         <p class="mt-2.5 text-base text-[var(--ink-secondary)]">
           {#if isPreviewChannel && manifest.tagName}
             {isZh
-              ? `当前为预览版 ${manifest.tagName}${manifest.publishedAt ? ` · ${manifest.publishedAt}` : ''}（基于 dev 分支构建，提前体验候选特性），桌面端可在「设置 → 应用更新」开启「接收预览版更新」。`
-              : `Preview ${manifest.tagName}${manifest.publishedAt ? ` · ${manifest.publishedAt}` : ''}, built from dev for early access to candidate features. On desktop, enable "Receive preview updates" in Settings → Updates.`}
+              ? `当前为预览版 ${manifest.tagName}${manifest.publishedAt ? ` · ${manifest.publishedAt}` : ''}（基于 dev 分支构建，与正式版享有同等完整签名与构建溯源）；桌面端可在「设置 → 应用更新」开启「接收预览版更新」。`
+              : `Preview ${manifest.tagName}${manifest.publishedAt ? ` · ${manifest.publishedAt}` : ''}, built from dev with the same complete signing and build provenance as stable releases. On desktop, enable "Receive preview updates" in Settings → Updates.`}
           {:else if manifest.tagName}
             {isZh
               ? `当前版本 ${manifest.tagName}${manifest.publishedAt ? ` · ${manifest.publishedAt}` : ''}，经 GitHub Releases 透明分发。`
