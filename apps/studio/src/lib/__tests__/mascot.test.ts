@@ -554,7 +554,9 @@ describe('deriveMascotExpression 10 种实时状态表情派生与优先级验�
 
   it('三窗共享事件总线执行一次召回与 returning 广播时 mascot.story 仅写入一次（零写盘风暴）', async () => {
     const transport = new MockStudioTransport('V2Full', { enableBroadcastChannel: false });
-    const phaseListeners = new Set<(event: { phase: 'returning'; reason: 'user_recall' }) => void>();
+    const phaseListeners = new Set<
+      (event: { phase: 'returning'; reason: 'user_recall' }) => void
+    >();
     const storySetSpy = vi.spyOn(transport, 'storageSetKvEntry');
     vi.spyOn(transport, 'subscribeMascotTransitionPhase').mockImplementation(async (cb) => {
       phaseListeners.add(cb as (event: { phase: 'returning'; reason: 'user_recall' }) => void);

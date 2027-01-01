@@ -1125,13 +1125,28 @@ async fn ota_active_blocks_all_control_and_automation_writes_in_all_three_phases
         assert!(state.is_ota_active());
 
         let errs = vec![
-            state.set_input_source_async(InputSource::Usb).await.unwrap_err(),
+            state
+                .set_input_source_async(InputSource::Usb)
+                .await
+                .unwrap_err(),
             state.set_master_volume_async(8, false).await.unwrap_err(),
             state.toggle_mute_async().await.unwrap_err(),
-            state.set_eq_preset_async(EqPreset::Monitor).await.unwrap_err(),
-            state.apply_peq_bands_async(default_peq_bands(), 0.0, false).await.unwrap_err(),
-            state.clear_bt_pair_and_power_off_async(true).await.unwrap_err(),
-            runtime.execute_hotkey_action(&state, HotkeyAction::ToggleMute).await.unwrap_err(),
+            state
+                .set_eq_preset_async(EqPreset::Monitor)
+                .await
+                .unwrap_err(),
+            state
+                .apply_peq_bands_async(default_peq_bands(), 0.0, false)
+                .await
+                .unwrap_err(),
+            state
+                .clear_bt_pair_and_power_off_async(true)
+                .await
+                .unwrap_err(),
+            runtime
+                .execute_hotkey_action(&state, HotkeyAction::ToggleMute)
+                .await
+                .unwrap_err(),
             runtime
                 .evaluate_foreground_process(&state, "cs2", None, Some(1_000))
                 .await
@@ -1169,7 +1184,9 @@ async fn concurrent_controller_ota_start_rejects_second_call_with_ota_in_progres
     let fot_path = tmp_dir.join("synthetic-valid.fot");
     std::fs::write(&fot_path, build_synthetic_stock_fot_for_tests()).unwrap();
 
-    let mock_ble = Arc::new(mm3a_transport::InMemoryMockTransport::new(FirmwareTrack::V2Full));
+    let mock_ble = Arc::new(mm3a_transport::InMemoryMockTransport::new(
+        FirmwareTrack::V2Full,
+    ));
     mock_ble.set_input_source_for_test(InputSource::Bluetooth);
     let ctrl = Arc::new(mm3a_core::Mm3aController::with_timing(
         None,
@@ -1199,13 +1216,23 @@ async fn concurrent_controller_ota_start_rejects_second_call_with_ota_in_progres
     assert!(!state.is_ota_active());
 
     // 真实并发双呼 tokio::join!：至少一条必须被原子互斥锁以 OTA_IN_PROGRESS_BLOCKED 拦截
-    let (r1, r2) = tokio::join!(state.start_ble_ff15_ota(&req), state.start_ble_ff15_ota(&req));
+    let (r1, r2) = tokio::join!(
+        state.start_ble_ff15_ota(&req),
+        state.start_ble_ff15_ota(&req)
+    );
     let blocked_count = [r1, r2]
         .iter()
         .filter(|r| matches!(r, Err(e) if e.code == ErrorCode::OtaInProgressBlocked))
         .count();
-    assert_eq!(blocked_count, 1, "并发双呼必须恰有一条被原子 OTA 锁立即拦截");
-    assert!(!state.ota_in_progress.load(std::sync::atomic::Ordering::Acquire));
+    assert_eq!(
+        blocked_count, 1,
+        "并发双呼必须恰有一条被原子 OTA 锁立即拦截"
+    );
+    assert!(
+        !state
+            .ota_in_progress
+            .load(std::sync::atomic::Ordering::Acquire)
+    );
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }

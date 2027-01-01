@@ -374,17 +374,18 @@ describe('局部刷新隔离、幂等 DOM/存储守卫与全栈状态机并发�
     expect(errors).toHaveLength(1);
     expect(store.lastError?.message).toBe('disk full');
 
-    // 2. 写盘在途期间收到另一窗口的跨窗广播 -> 写盘完成后对齐跨窗变更
+    // 2. 写盘在途期间收到另一窗口更高 preferencesRevision 的跨窗广播 -> 写盘完成后对齐跨窗变更
     shouldFail = false;
     store.selectTheme('starlight-monitor');
     const peerBroadcast: VisualPreferencesDto = {
       ...store.toPreferencesDto(),
       locale: 'en-US',
+      preferencesRevision: 2,
     };
     for (const listener of prefListeners) {
       listener(peerBroadcast);
     }
-    resolveWrite({ ...store.toPreferencesDto() });
+    resolveWrite({ ...store.toPreferencesDto(), preferencesRevision: 1 });
     await Promise.resolve();
     await Promise.resolve();
     expect(store.locale).toBe('en-US');

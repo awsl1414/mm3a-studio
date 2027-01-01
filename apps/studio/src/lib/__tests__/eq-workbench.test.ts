@@ -600,6 +600,7 @@ describe('DeviceStore 社区全栈数据层（范围/排序/标签/游客与云�
     expect(signedIn).toBe(true);
     expect(store.communitySession.avatarDataUrl?.startsWith('data:image/svg+xml')).toBe(true);
     expect(store.communitySession.username).toBe('acoustic_dev');
+    await store.refreshCommunityAll();
 
     const favBefore = store.communityPresets[0].favoritesCount;
     await store.toggleCommunityFavorite(store.communityPresets[0].id);

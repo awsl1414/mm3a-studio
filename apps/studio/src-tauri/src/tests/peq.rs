@@ -640,7 +640,12 @@ async fn control_write_epoch_prevents_stale_readback_overwrite() {
     // 过时回读到达时必须被 control_write_epoch 拦下，严禁覆写新编辑曲线与预设
     let stale_bands = default_peq_bands();
     let after_stale = state
-        .apply_hardware_eq_preset_for_test(EqPreset::Monitor, Some(stale_bands), Some(0.0), epoch_before)
+        .apply_hardware_eq_preset_for_test(
+            EqPreset::Monitor,
+            Some(stale_bands),
+            Some(0.0),
+            epoch_before,
+        )
         .unwrap();
     assert_eq!(after_stale.eq_preset, EqPreset::CustomPeq);
     assert!((after_stale.peq_bands[0].gain_db - 4.0).abs() < 0.05);

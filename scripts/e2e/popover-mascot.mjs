@@ -122,6 +122,21 @@ export async function runPopoverMascotSuites({
     await cdp.evaluate(`window.__MM3A_DEV__.applyScenario('offline')`);
     await waitFrames(cdp, 4);
     const trayOfflineLowOpacity = await auditNoLowOpacityControls(cdp);
+    const trayOfflineControls = await cdp.evaluate(`(() => {
+      const vol = document.querySelector('input[type="range"]');
+      const inputs = Array.from(
+        document.querySelectorAll('[data-liquid-segment-slot="tray-input-matrix"] button[role="radio"]'),
+      );
+      const eqRadios = Array.from(
+        document.querySelectorAll('[data-liquid-segment-slot="tray-eq-presets"] button[role="radio"]'),
+      );
+      return {
+        volAbsentOrDisabled: !vol || Boolean(vol.disabled),
+        inputCount: inputs.length,
+        allInputsDisabled: inputs.every((b) => Boolean(b.disabled)),
+        allEqDisabled: eqRadios.length === 0 || eqRadios.every((b) => Boolean(b.disabled)),
+      };
+    })()`);
     await cdp.evaluate(`window.__MM3A_DEV__.applyScenario('v2-full')`);
     await waitFrames(cdp, 4);
 
@@ -138,7 +153,7 @@ export async function runPopoverMascotSuites({
 
     record(
       `Tray-${trayCase.label}`,
-      '360x520 flush fit, zero overflow, no late-night row, clicks & contrast OK',
+      '360x520 flush fit, zero overflow, no late-night row, clicks, offline gate & contrast OK',
       zeroGapFlush &&
         zeroOverflow &&
         !trayAudit.hasLateNightRow &&
@@ -146,9 +161,13 @@ export async function runPopoverMascotSuites({
         eqClickOk &&
         volAfter !== volBefore &&
         muteToggleOk &&
+        trayOfflineControls.volAbsentOrDisabled &&
+        trayOfflineControls.inputCount >= 5 &&
+        trayOfflineControls.allInputsDisabled &&
+        trayOfflineControls.allEqDisabled &&
         trayLowOpacity.length === 0 &&
         trayOfflineLowOpacity.length === 0,
-      `rect=${trayAudit.left},${trayAudit.top} ${trayAudit.width}x${trayAudit.height}, overflow=${!zeroOverflow}, lateNight=${trayAudit.hasLateNightRow}, vol=${volBefore}->${volAfter}, mute=${muteToggleOk}, lowOpacity=${trayLowOpacity.length + trayOfflineLowOpacity.length}`,
+      `rect=${trayAudit.left},${trayAudit.top} ${trayAudit.width}x${trayAudit.height}, overflow=${!zeroOverflow}, lateNight=${trayAudit.hasLateNightRow}, vol=${volBefore}->${volAfter}, mute=${muteToggleOk}, offlineGate=${trayOfflineControls.volAbsentOrDisabled}/${trayOfflineControls.allInputsDisabled}/${trayOfflineControls.allEqDisabled}, lowOpacity=${trayLowOpacity.length + trayOfflineLowOpacity.length}`,
     );
 
     await delay(320);

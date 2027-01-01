@@ -3,7 +3,6 @@ import {
   clampPreGainDb,
   createBypassPeqBand,
   createFlatPeqBands,
-  DEFAULT_PEQ_FREQS_HZ,
   EXTENDED_PEQ_DEFAULT_FREQS_HZ,
   getMm3aBandCountPreset,
   MM3A_BASELINE_FR_POINTS,
@@ -25,13 +24,45 @@ import type {
   FrPointDto,
   PeqBand,
   StashedEqPreset,
-  StorageCustomTargetCurveDto,
-  StoragePeqProfileDto,
   TargetCurveItem,
   WorkspacePeqBand,
 } from '../types';
 import { LatestRequestGate } from '../utils/latest-request-gate';
+import {
+  bandsEqual,
+  CHANNEL_STRIP_BANK_SIZE,
+  type ChannelStripBankId,
+  type CommunityPeqPayload,
+  clampFreqHz,
+  clampGainDb,
+  clampQ,
+  cloneWorkspaceBands,
+  type HardwarePeqPayload,
+  nextBandId,
+  type PreviewSourceMeta,
+  resolveChannelStripBank,
+  stashFromStorageDto,
+  stashToStorageDto,
+  targetCurveFromStorageDto,
+  targetCurveToStorageDto,
+  toWorkspaceBands,
+  toWorkspaceBandsPreservingIds,
+  trimTrailingExtendedOffBands,
+  type WorkbenchBandPatch,
+  type WorkbenchCurveVisibility,
+} from './eq-workbench-helpers';
 import type { LogsStore } from './logs.svelte';
+
+export {
+  CHANNEL_STRIP_BANK_SIZE,
+  type ChannelStripBankId,
+  type CommunityPeqPayload,
+  type HardwarePeqPayload,
+  type PreviewSourceMeta,
+  resolveChannelStripBank,
+  type WorkbenchBandPatch,
+  type WorkbenchCurveVisibility,
+};
 
 const MAX_HISTORY_ENTRIES = 50;
 const MAX_STASH_ENTRIES = 6;
@@ -40,41 +71,6 @@ const DEFAULT_NORMALIZE_HZ = 500;
 const MIN_NORMALIZE_DB = 20;
 const MAX_NORMALIZE_DB = 120;
 const OFFICIAL_FR_CATALOG_TTL_MS = 5 * 60 * 1_000;
-
-export interface WorkbenchCurveVisibility {
-  original: boolean;
-  equalized: boolean;
-  peqOnly: boolean;
-  target: boolean;
-  stash: boolean;
-  selectedBand: boolean;
-}
-
-export type WorkbenchBandPatch = Partial<
-  Pick<WorkspacePeqBand, 'freq_hz' | 'q' | 'gain_db' | 'filter_type' | 'enabled'>
->;
-
-export interface HardwarePeqPayload {
-  bands: PeqBand[];
-  preGainDb: number;
-  truncatedCount: number;
-}
-
-export interface CommunityPeqPayload {
-  ok: boolean;
-  bands: PeqBand[];
-  preGainDb: number;
-  exceededActiveCount: number;
-}
-
-export type ChannelStripBankId = 'bank1' | 'bank2';
-
-/** 多段推子台分组归属：段索引 `0..8` 归入 Bank 1–9，`9..17` 归入 Bank 10–18。 */
-export const CHANNEL_STRIP_BANK_SIZE = 9;
-
-export function resolveChannelStripBank(selectedIndex: number): ChannelStripBankId {
-  return selectedIndex >= CHANNEL_STRIP_BANK_SIZE ? 'bank2' : 'bank1';
-}
 
 interface HistorySnapshot {
   bands: WorkspacePeqBand[];
@@ -85,199 +81,12 @@ interface HistorySnapshot {
   previewSourceMeta: PreviewSourceMeta | null;
 }
 
-export interface PreviewSourceMeta {
-  title: string;
-  author?: string | null;
-  summary?: string | null;
-  presetId?: string | null;
-}
-
 export interface EqWorkbenchStoreOptions {
   getTransport?: () => StudioTransport | null;
   getSampleRateHz?: () => number;
   getHardwareBandLimit?: () => number;
   applyToDevice?: (bands: PeqBand[], preGainDb: number, persist: boolean) => Promise<boolean>;
   logs?: LogsStore;
-}
-
-let bandIdCounter = 0;
-
-function nextBandId(): string {
-  bandIdCounter += 1;
-  return `wb-band-${bandIdCounter}`;
-}
-
-function clampFreqHz(freq: number): number {
-  if (!Number.isFinite(freq)) return DEFAULT_PEQ_FREQS_HZ[0];
-  return Math.round(Math.max(PEQ_LIMITS.FREQ_MIN, Math.min(PEQ_LIMITS.FREQ_MAX, freq)));
-}
-
-function clampQ(q: number): number {
-  if (!Number.isFinite(q)) return 1.0;
-  const clamped = Math.max(PEQ_LIMITS.Q_MIN, Math.min(PEQ_LIMITS.Q_MAX, q));
-  return Math.round(clamped * 1000) / 1000;
-}
-
-function clampGainDb(gain: number): number {
-  if (!Number.isFinite(gain)) return 0.0;
-  const clamped = Math.max(PEQ_LIMITS.GAIN_MIN, Math.min(PEQ_LIMITS.GAIN_MAX, gain));
-  return Math.round(clamped * 10) / 10;
-}
-
-function cloneWorkspaceBands(bands: readonly WorkspacePeqBand[]): WorkspacePeqBand[] {
-  return bands.map((band, index) => ({
-    ...band,
-    index,
-  }));
-}
-
-function toWorkspaceBands(
-  bands: readonly (PeqBand & { id?: string; enabled?: boolean })[],
-): WorkspacePeqBand[] {
-  const limited = bands.slice(0, PEQ_LIMITS.WORKBENCH_MAX_BANDS);
-  return limited.map((band, index) => ({
-    id: typeof band.id === 'string' && band.id.length > 0 ? band.id : nextBandId(),
-    index,
-    freq_hz: clampFreqHz(band.freq_hz),
-    q: clampQ(band.q),
-    gain_db: clampGainDb(band.gain_db),
-    filter_type: band.filter_type,
-    enabled: band.enabled ?? band.filter_type !== 'Off',
-  }));
-}
-
-function toWorkspaceBandsPreservingIds(
-  bands: readonly (PeqBand & { id?: string; enabled?: boolean })[],
-  existing: readonly WorkspacePeqBand[],
-): WorkspacePeqBand[] {
-  const limited = bands.slice(0, PEQ_LIMITS.WORKBENCH_MAX_BANDS);
-  return limited.map((band, index) => ({
-    id:
-      typeof band.id === 'string' && band.id.length > 0
-        ? band.id
-        : (existing[index]?.id ?? nextBandId()),
-    index,
-    freq_hz: clampFreqHz(band.freq_hz),
-    q: clampQ(band.q),
-    gain_db: clampGainDb(band.gain_db),
-    filter_type: band.filter_type,
-    enabled: band.enabled ?? band.filter_type !== 'Off',
-  }));
-}
-
-function isEffectivelyOffBand(band: WorkspacePeqBand | undefined): boolean {
-  return !band?.enabled || band.filter_type === 'Off';
-}
-
-function trimTrailingExtendedOffBands<T extends PeqBand & { enabled?: boolean }>(
-  bands: readonly T[],
-): T[] {
-  const limited = bands.slice(0, PEQ_LIMITS.WORKBENCH_MAX_BANDS);
-  let end = limited.length;
-  while (end > PEQ_LIMITS.BAND_COUNT) {
-    const tail = limited[end - 1];
-    if (!tail || tail.filter_type === 'Off' || tail.enabled === false) {
-      end -= 1;
-    } else {
-      break;
-    }
-  }
-  return limited.slice(0, end);
-}
-
-function bandsEqual(a: readonly WorkspacePeqBand[], b: readonly WorkspacePeqBand[]): boolean {
-  const maxLen = Math.max(a.length, b.length);
-  for (let i = 0; i < maxLen; i++) {
-    const ba = a[i];
-    const bb = b[i];
-    const aOff = isEffectivelyOffBand(ba);
-    const bOff = isEffectivelyOffBand(bb);
-    if (aOff && bOff) {
-      continue;
-    }
-    if (aOff !== bOff || !ba || !bb) {
-      return false;
-    }
-    if (
-      ba.filter_type !== bb.filter_type ||
-      Math.abs(ba.freq_hz - bb.freq_hz) > 0.5 ||
-      Math.abs(ba.q - bb.q) > 0.005 ||
-      Math.abs(ba.gain_db - bb.gain_db) > 0.02
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function stashToStorageDto(entry: StashedEqPreset, sortOrder: number): StoragePeqProfileDto {
-  const ts = Date.parse(entry.createdAt);
-  const now = Number.isFinite(ts) ? ts : Date.now();
-  return {
-    id: entry.id,
-    kind: 'stash',
-    name: entry.name.slice(0, 64),
-    sourceKind: 'custom',
-    sourceId: null,
-    bandCount: entry.bands.length,
-    preGainDb: clampPreGainDb(entry.preGainDb),
-    bands: entry.bands.map((band, index) => ({
-      index,
-      freqHz: clampFreqHz(band.freq_hz),
-      q: clampQ(band.q),
-      gainDb: clampGainDb(band.gain_db),
-      filterType: band.filter_type,
-      enabled: band.enabled,
-    })),
-    tags: [],
-    sortOrder,
-    isPinnedConsole: false,
-    createdAt: now,
-    updatedAt: now,
-  };
-}
-
-function stashFromStorageDto(dto: StoragePeqProfileDto): StashedEqPreset {
-  return {
-    id: dto.id,
-    name: dto.name,
-    createdAt: new Date(dto.createdAt || Date.now()).toISOString(),
-    preGainDb: clampPreGainDb(dto.preGainDb),
-    bands: toWorkspaceBands(
-      dto.bands.map((b, index) => ({
-        index,
-        freq_hz: b.freqHz,
-        q: b.q,
-        gain_db: b.gainDb,
-        filter_type: b.filterType,
-        enabled: b.enabled,
-      })),
-    ),
-  };
-}
-
-function targetCurveToStorageDto(item: TargetCurveItem): StorageCustomTargetCurveDto {
-  const now = Date.now();
-  return {
-    id: item.id,
-    name: item.name.slice(0, 64),
-    points: item.points.map((p) => ({ freqHz: p.freqHz, splDb: p.splDb })),
-    tags: [...(item.tags ?? ['Custom'])],
-    sourceNote: '',
-    createdAt: now,
-    updatedAt: now,
-  };
-}
-
-function targetCurveFromStorageDto(dto: StorageCustomTargetCurveDto): TargetCurveItem | null {
-  if (!dto.id.trim() || !dto.name.trim() || dto.points.length < 2) return null;
-  return {
-    id: dto.id,
-    name: dto.name,
-    group: 'mine',
-    points: dto.points.map((p) => ({ freqHz: p.freqHz, splDb: p.splDb })),
-    tags: dto.tags.length > 0 ? [...dto.tags] : ['Custom'],
-  };
 }
 
 /**
@@ -1289,7 +1098,11 @@ export class EqWorkbenchStore {
     const truncatedCount = Math.max(0, enabledActive.length - limit);
 
     const hwBands: PeqBand[] = selected.map((src, index) => ({
-      index, freq_hz: clampFreqHz(src.freq_hz), q: clampQ(src.q), gain_db: clampGainDb(src.gain_db), filter_type: src.enabled ? src.filter_type : 'Off',
+      index,
+      freq_hz: clampFreqHz(src.freq_hz),
+      q: clampQ(src.q),
+      gain_db: clampGainDb(src.gain_db),
+      filter_type: src.enabled ? src.filter_type : 'Off',
     }));
     return { bands: hwBands, preGainDb: safePreGain, truncatedCount };
   }
@@ -1300,11 +1113,24 @@ export class EqWorkbenchStore {
     const safePreGain = Math.round(clampPreGainDb(this.preGainDb) * 100) / 100;
     const activeBands = this.bands.filter((b) => b.enabled && b.filter_type !== 'Off');
     if (activeBands.length > communityLimit) {
-      return { ok: false, bands: [], preGainDb: safePreGain, exceededActiveCount: activeBands.length - communityLimit };
+      return {
+        ok: false,
+        bands: [],
+        preGainDb: safePreGain,
+        exceededActiveCount: activeBands.length - communityLimit,
+      };
     }
     const bands: PeqBand[] = Array.from({ length: communityLimit }, (_, i) => {
       const src = activeBands[i];
-      return src ? { index: i, freq_hz: clampFreqHz(src.freq_hz), q: clampQ(src.q), gain_db: clampGainDb(src.gain_db), filter_type: src.filter_type } : createBypassPeqBand(i);
+      return src
+        ? {
+            index: i,
+            freq_hz: clampFreqHz(src.freq_hz),
+            q: clampQ(src.q),
+            gain_db: clampGainDb(src.gain_db),
+            filter_type: src.filter_type,
+          }
+        : createBypassPeqBand(i);
     });
     return { ok: true, bands, preGainDb: safePreGain, exceededActiveCount: 0 };
   }
@@ -1317,18 +1143,39 @@ export class EqWorkbenchStore {
     this.isWritingHardware = true;
     try {
       const ok = await this.applyToDevice(payload.bands, payload.preGainDb, persist);
-      if (!ok) { this.lastWriteTruncatedCount = 0; return { ok: false, truncatedCount: 0 }; }
+      if (!ok) {
+        this.lastWriteTruncatedCount = 0;
+        return { ok: false, truncatedCount: 0 };
+      }
       this.clearAbOverlayOnEdit();
-      const syncedDuringWrite = this.baselineBands !== prevBaselineBands || Math.abs(this.baselinePreGainDb - prevBaselinePreGain) > 0.001;
-      if (syncedDuringWrite) { if (Math.abs(this.preGainDb - this.baselinePreGainDb) > 0.02) this.preGainDb = this.baselinePreGainDb; }
-      else { this.baselineBands = cloneWorkspaceBands(this.bands); this.baselinePreGainDb = payload.preGainDb; }
+      const syncedDuringWrite =
+        this.baselineBands !== prevBaselineBands ||
+        Math.abs(this.baselinePreGainDb - prevBaselinePreGain) > 0.001;
+      if (syncedDuringWrite) {
+        if (Math.abs(this.preGainDb - this.baselinePreGainDb) > 0.02)
+          this.preGainDb = this.baselinePreGainDb;
+      } else {
+        this.baselineBands = cloneWorkspaceBands(this.bands);
+        this.baselinePreGainDb = payload.preGainDb;
+      }
       this.hasSyncedOnce = true;
-      this.prePreviewDraft = null; this.previewSourceLabel = null; this.previewSourceMeta = null;
+      this.prePreviewDraft = null;
+      this.previewSourceLabel = null;
+      this.previewSourceMeta = null;
       this.lastWriteTruncatedCount = payload.truncatedCount;
-      if (payload.truncatedCount > 0) this.logs?.push('WARN', 'EQ_WRITE', `Hardware PEQ write truncated ${payload.truncatedCount} band(s) (limit=${this.hardwareBandLimit})`);
+      if (payload.truncatedCount > 0)
+        this.logs?.push(
+          'WARN',
+          'EQ_WRITE',
+          `Hardware PEQ write truncated ${payload.truncatedCount} band(s) (limit=${this.hardwareBandLimit})`,
+        );
       return { ok: true, truncatedCount: payload.truncatedCount };
-    } finally { this.isWritingHardware = false; }
+    } finally {
+      this.isWritingHardware = false;
+    }
   }
 
-  async writeToDevice(persist = true): Promise<boolean> { return (await this.writeToDeviceWithReport(persist)).ok; }
+  async writeToDevice(persist = true): Promise<boolean> {
+    return (await this.writeToDeviceWithReport(persist)).ok;
+  }
 }

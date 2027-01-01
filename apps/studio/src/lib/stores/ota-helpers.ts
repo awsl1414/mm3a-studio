@@ -401,3 +401,79 @@ export function precheckFotBuffer(fileName: string, buffer: ArrayBuffer): FotPre
     errorCode: null,
   };
 }
+
+export function buildStartOtaMismatchError(
+  targetProfile: OtaTargetProfile,
+  detectedProfile: OtaTargetProfile,
+): import('../types').CommandError {
+  return {
+    code: 'FOT_VALIDATION_FAILED',
+    message: 'Selected target profile does not match firmware image',
+    recoverable: true,
+    details: { reason: 'ota_target_profile_mismatch', targetProfile, detectedProfile },
+  };
+}
+
+export function buildStartOtaPreflightError(reason: string): import('../types').CommandError {
+  return {
+    code: 'OTA_PREFLIGHT_FAILED',
+    message: 'OTA preflight checks have not passed',
+    recoverable: true,
+    details: { reason },
+  };
+}
+
+export function buildOtaChecklistTuple(
+  checklist: readonly boolean[],
+): [boolean, boolean, boolean, boolean, boolean] {
+  return [
+    Boolean(checklist[0]),
+    Boolean(checklist[1]),
+    Boolean(checklist[2]),
+    Boolean(checklist[3]),
+    Boolean(checklist[4]),
+  ];
+}
+
+export function buildOfficialPreparedNotice(
+  prepared: import('../types').PreparedOfficialFirmwareDto,
+  profile: OtaTargetProfile,
+): OtaStatusNotice {
+  return {
+    kind: 'official_prepared',
+    fileName: prepared.inspect.fileName,
+    profile,
+    fromCache: prepared.fromCache,
+    baselineVersion: prepared.baselineVersion,
+    xresSilentPack: prepared.inspect.xresSilentPack,
+  };
+}
+
+export function buildHoldProgressSnapshot(
+  prev: OtaStatusDto,
+  remainingMs: number,
+  enforceMinHold: boolean,
+): { status: OtaStatusDto; notice: OtaStatusNotice } {
+  return {
+    status: {
+      ...prev,
+      phase: 'post_commit_hold',
+      minPostCommitHoldMs: enforceMinHold
+        ? Math.max(FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS, prev.minPostCommitHoldMs)
+        : prev.minPostCommitHoldMs,
+      holdRemainingMs: remainingMs,
+    },
+    notice: { kind: 'post_commit_hold_active', remainingSec: Math.ceil(remainingMs / 1_000) },
+  };
+}
+
+export function isFotResetNeeded(
+  prevSource: PreparedFirmwareSource | null,
+  prevPath: string,
+  nextSource: PreparedFirmwareSource | null,
+  nextPath: string,
+): boolean {
+  return (
+    (prevSource !== null && prevSource !== nextSource) || (prevPath !== '' && prevPath !== nextPath)
+  );
+}

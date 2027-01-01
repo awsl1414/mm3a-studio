@@ -872,8 +872,10 @@ async fn ota_in_progress_immediately_blocks_mutating_rpcs_and_foreground_automat
         .await
         .unwrap();
     // 借用真实 ota.start 预检失败回滚校验：先构造写锁占用场景，再验证 dispatch_mutating 快速拒绝
-    let ota_fot = std::env::temp_dir().join(format!("mm3a-daemon-ota-mutex-{}.fot", std::process::id()));
-    let receipt = std::env::temp_dir().join(format!("mm3a-daemon-ota-mutex-{}.json", std::process::id()));
+    let ota_fot =
+        std::env::temp_dir().join(format!("mm3a-daemon-ota-mutex-{}.fot", std::process::id()));
+    let receipt =
+        std::env::temp_dir().join(format!("mm3a-daemon-ota-mutex-{}.json", std::process::id()));
     std::fs::write(&ota_fot, mm3a_fot::build_default_synthetic_fot()).unwrap();
 
     // 经真实 BLE 链路启动 OTA；在刷写与保连期间所有并发写 RPC 必须立即拒绝零排队

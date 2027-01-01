@@ -444,7 +444,7 @@ async fn identical_visual_preferences_short_circuit_without_disk_write_or_revisi
         .await
         .unwrap();
     assert!(!noop.changed);
-    assert_eq!(noop.snapshot.revision, initial.revision);
+    assert_eq!(state.snapshot().unwrap().revision, initial.revision);
     assert_eq!(store.save_count.load(Ordering::Acquire), 0);
 
     let noop_tray = state
@@ -452,7 +452,7 @@ async fn identical_visual_preferences_short_circuit_without_disk_write_or_revisi
         .await
         .unwrap();
     assert!(!noop_tray.changed);
-    assert_eq!(noop_tray.snapshot.revision, initial.revision);
+    assert_eq!(state.snapshot().unwrap().revision, initial.revision);
     assert_eq!(store.save_count.load(Ordering::Acquire), 0);
 
     let mut modified = initial.preferences.clone();
@@ -462,7 +462,8 @@ async fn identical_visual_preferences_short_circuit_without_disk_write_or_revisi
         .await
         .unwrap();
     assert!(applied.changed);
-    assert_eq!(applied.snapshot.revision, initial.revision + 1);
+    let applied_rev = state.snapshot().unwrap().revision;
+    assert_eq!(applied_rev, initial.revision + 1);
     assert_eq!(store.save_count.load(Ordering::Acquire), 1);
 
     let second_noop = state
@@ -470,7 +471,7 @@ async fn identical_visual_preferences_short_circuit_without_disk_write_or_revisi
         .await
         .unwrap();
     assert!(!second_noop.changed);
-    assert_eq!(second_noop.snapshot.revision, applied.snapshot.revision);
+    assert_eq!(state.snapshot().unwrap().revision, applied_rev);
     assert_eq!(store.save_count.load(Ordering::Acquire), 1);
 }
 

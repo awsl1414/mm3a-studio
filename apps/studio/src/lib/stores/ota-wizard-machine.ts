@@ -142,16 +142,12 @@ export function deriveOtaWizard(
     ],
     showStep1: inputs.isMobileFormFactor || activeStep === 1,
     showStep2:
-      activeStep === 2 ||
-      (inputs.isMobileFormFactor && (step1Ready || Boolean(inputs.preflight))),
+      activeStep === 2 || (inputs.isMobileFormFactor && (step1Ready || Boolean(inputs.preflight))),
     showStep3: inputs.isMobileFormFactor || activeStep === 3,
   };
 }
 
-function clampActiveStep(
-  requested: OtaWizardStep,
-  derived: OtaWizardDerived,
-): OtaWizardStep {
+function clampActiveStep(requested: OtaWizardStep, derived: OtaWizardDerived): OtaWizardStep {
   if (derived.isOtaLocked) return 3;
   if (requested > 1 && !derived.step1Ready) return 1;
   if (requested === 3 && (!derived.step2Ready || derived.profileMismatch)) return 2;

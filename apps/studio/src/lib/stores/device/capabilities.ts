@@ -36,8 +36,7 @@ export interface DerivedDeviceFlags {
 }
 
 export function deriveDeviceFlags(snapshot: StudioSnapshotDto): DerivedDeviceFlags {
-  const isOtaLocked =
-    isOtaPhaseActive(snapshot.ota.phase) || snapshot.ota.holdRemainingMs > 0;
+  const isOtaLocked = isOtaPhaseActive(snapshot.ota.phase) || snapshot.ota.holdRemainingMs > 0;
   const isOnline = snapshot.connected;
   const canMutate = isOnline && !isOtaLocked;
   const caps: DeviceCapabilities = snapshot.capabilities;
@@ -77,7 +76,8 @@ export function deriveDeviceFlags(snapshot: StudioSnapshotDto): DerivedDeviceFla
     canControlLedRgb,
     canControlLedBlackout: canControlLedRgb,
     canControlBtGameMode: canControlLedRgb,
-    canControlBootConfig: canMutate && (caps.supports_hid_boot_config || caps.supports_ble_gaia_f31),
+    canControlBootConfig:
+      canMutate && (caps.supports_hid_boot_config || caps.supports_ble_gaia_f31),
     canControlBalanceAndMono:
       canMutate && (caps.supports_hid_master_vol || caps.supports_ble_gaia_f31),
     canReverseLr: canMutate && (caps.supports_hid_lr_reverse || caps.supports_ble_gaia_f30),

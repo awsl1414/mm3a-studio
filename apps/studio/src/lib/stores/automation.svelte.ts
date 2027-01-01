@@ -279,10 +279,7 @@ export class AutomationStore {
   }
 
   /** 应用获得焦点时拦截匹配已启用快捷键的按键组合（焦点在输入框内自动跳过）。 */
-  handleWindowKeydown = (
-    event: KeyboardEvent,
-    options?: { isOtaLocked?: boolean },
-  ): boolean => {
+  handleWindowKeydown = (event: KeyboardEvent, options?: { isOtaLocked?: boolean }): boolean => {
     if (isEditableEventTarget(event.target)) return false;
     const pressed = formatKeyboardEventShortcut(event);
     if (!pressed) return false;

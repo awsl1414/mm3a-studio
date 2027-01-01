@@ -9,7 +9,9 @@ use mm3a_core::{AppUpdatePreferences, NotificationPreferences, StudioPreferences
 use serde_json::json;
 
 use crate::error::CommandError;
-use crate::snapshot::{PREF_HISTORY_CAPACITY, StudioSnapshotDto, StudioState, VisualPreferencesDto};
+use crate::snapshot::{
+    PREF_HISTORY_CAPACITY, StudioSnapshotDto, StudioState, VisualPreferencesDto,
+};
 
 /// 比较两份视觉偏好的业务字段是否完全一致（忽略单调递增的 `preferences_revision`）。
 fn preferences_content_equal(a: &VisualPreferencesDto, b: &VisualPreferencesDto) -> bool {
@@ -220,8 +222,6 @@ pub(crate) fn validate_and_normalize_visual_preferences(
 
 /// 偏好写入结果，附带是否发生实质变更及写前 `launch_at_login` 状态，便于调用方跳过无变更广播并原子回滚。
 pub struct PreferenceUpdateOutcome {
-    #[cfg(test)]
-    pub snapshot: StudioSnapshotDto,
     pub preferences: VisualPreferencesDto,
     pub changed: bool,
     #[cfg(any(desktop, test))]
@@ -300,8 +300,6 @@ impl StudioState {
             let guard = self.lock()?;
             if guard.preferences.minimize_to_tray == enabled {
                 return Ok(PreferenceUpdateOutcome {
-                    #[cfg(test)]
-                    snapshot: guard.clone(),
                     preferences: guard.preferences.clone(),
                     changed: false,
                     #[cfg(any(desktop, test))]
@@ -317,12 +315,8 @@ impl StudioState {
         let _ = prev_launch_at_login;
         self.save_preferences_off_lock_async(next_prefs.to_studio_preferences())
             .await?;
-        let (snapshot, committed_prefs) = self.commit_preferences_locked(next_prefs, false)?;
-        #[cfg(not(test))]
-        let _ = snapshot;
+        let (_, committed_prefs) = self.commit_preferences_locked(next_prefs, false)?;
         Ok(PreferenceUpdateOutcome {
-            #[cfg(test)]
-            snapshot,
             preferences: committed_prefs,
             changed: true,
             #[cfg(any(desktop, test))]
@@ -337,7 +331,7 @@ impl StudioState {
         enabled: bool,
     ) -> Result<(StudioSnapshotDto, VisualPreferencesDto), CommandError> {
         let outcome = self.set_minimize_to_tray_with_change_async(enabled).await?;
-        Ok((outcome.snapshot, outcome.preferences))
+        Ok((self.snapshot()?, outcome.preferences))
     }
 
     /// 异步保存视觉与行为偏好（无变化时直接短路，零写盘、零递增 `revision`、零广播）。
@@ -366,11 +360,7 @@ impl StudioState {
             normalized
         };
         if preferences_content_equal(&current_prefs, &merged) {
-            #[cfg(test)]
-            let snapshot = self.lock()?.clone();
             return Ok(PreferenceUpdateOutcome {
-                #[cfg(test)]
-                snapshot,
                 preferences: current_prefs,
                 changed: false,
                 #[cfg(any(desktop, test))]
@@ -381,12 +371,8 @@ impl StudioState {
         let _ = prev_launch_at_login;
         self.save_preferences_off_lock_async(merged.to_studio_preferences())
             .await?;
-        let (snapshot, committed_prefs) = self.commit_preferences_locked(merged, false)?;
-        #[cfg(not(test))]
-        let _ = snapshot;
+        let (_, committed_prefs) = self.commit_preferences_locked(merged, false)?;
         Ok(PreferenceUpdateOutcome {
-            #[cfg(test)]
-            snapshot,
             preferences: committed_prefs,
             changed: true,
             #[cfg(any(desktop, test))]
@@ -424,8 +410,6 @@ impl StudioState {
             let guard = self.lock()?;
             if guard.preferences.launch_at_login == prev_launch_at_login {
                 return Ok(PreferenceUpdateOutcome {
-                    #[cfg(test)]
-                    snapshot: guard.clone(),
                     preferences: guard.preferences.clone(),
                     changed: false,
                     prev_launch_at_login,
@@ -437,12 +421,8 @@ impl StudioState {
         };
         self.save_preferences_off_lock_async(next_prefs.to_studio_preferences())
             .await?;
-        let (snapshot, committed_prefs) = self.commit_preferences_locked(next_prefs, false)?;
-        #[cfg(not(test))]
-        let _ = snapshot;
+        let (_, committed_prefs) = self.commit_preferences_locked(next_prefs, false)?;
         Ok(PreferenceUpdateOutcome {
-            #[cfg(test)]
-            snapshot,
             preferences: committed_prefs,
             changed: true,
             prev_launch_at_login,
@@ -467,8 +447,6 @@ impl StudioState {
             let guard = self.lock()?;
             if guard.preferences.app_update == app_update {
                 return Ok(PreferenceUpdateOutcome {
-                    #[cfg(test)]
-                    snapshot: guard.clone(),
                     preferences: guard.preferences.clone(),
                     changed: false,
                     #[cfg(any(desktop, test))]
@@ -484,12 +462,8 @@ impl StudioState {
         let _ = prev_launch_at_login;
         self.save_preferences_off_lock_async(next_prefs.to_studio_preferences())
             .await?;
-        let (snapshot, committed_prefs) = self.commit_preferences_locked(next_prefs, false)?;
-        #[cfg(not(test))]
-        let _ = snapshot;
+        let (_, committed_prefs) = self.commit_preferences_locked(next_prefs, false)?;
         Ok(PreferenceUpdateOutcome {
-            #[cfg(test)]
-            snapshot,
             preferences: committed_prefs,
             changed: true,
             #[cfg(any(desktop, test))]

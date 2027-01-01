@@ -1094,12 +1094,12 @@ mod tests {
         );
 
         // 幂等重复写入不触发无谓写盘与 revision 递增
-        let rev_before = outcome.snapshot.revision;
+        let rev_before = state.snapshot().unwrap().revision;
         let same = state
             .set_app_update_preferences_with_change_async(outcome.preferences.app_update.clone())
             .await
             .unwrap();
         assert!(!same.changed);
-        assert_eq!(same.snapshot.revision, rev_before);
+        assert_eq!(state.snapshot().unwrap().revision, rev_before);
     }
 }

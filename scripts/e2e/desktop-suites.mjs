@@ -23,6 +23,7 @@ import {
   waitForSelector,
   waitFrames,
 } from './assertions.mjs';
+import { runFirmwareCuj2Suite } from './firmware-suite.mjs';
 
 export async function runMainWindowSuite({ cdp, baseUrl, options, record, saveShot, screenshots }) {
   await setViewport(cdp, DESKTOP_VIEWPORT.width, DESKTOP_VIEWPORT.height, options.dpr);
@@ -132,6 +133,27 @@ export async function runMainWindowSuite({ cdp, baseUrl, options, record, saveSh
   await cdp.evaluate(`window.__MM3A_DEV__.applyScenario('offline')`);
   await waitFrames(cdp, 4);
   const offlineLowOpacityConsole = await auditNoLowOpacityControls(cdp);
+  const offlineConsoleControls = await cdp.evaluate(`(() => {
+    const activePage =
+      document.querySelector('[data-ui-primitive="page-container"]') ||
+      document.querySelector('[data-testid="studio-main"]');
+    const volRange = activePage?.querySelector('input[type="range"]');
+    const inputBtns = Array.from(
+      activePage?.querySelectorAll('[data-liquid-segment-slot="console-input-matrix"] button[role="radio"]') || [],
+    );
+    return {
+      volDisabled: Boolean(volRange?.disabled),
+      inputCount: inputBtns.length,
+      allInputsDisabled: inputBtns.every((b) => Boolean(b.disabled)),
+    };
+  })()`);
+  record(
+    'Main-1220',
+    'CUJ-1 offline fail-closed disables console volume & source controls',
+    offlineConsoleControls.volDisabled &&
+      (offlineConsoleControls.inputCount === 0 || offlineConsoleControls.allInputsDisabled),
+    JSON.stringify(offlineConsoleControls),
+  );
   await realClick(cdp, 'button[data-nav-id="light_sleep"]', { waitMs: 140 });
   const offlineLowOpacityLight = await auditNoLowOpacityControls(cdp);
   await realClick(cdp, 'button[data-nav-id="settings"]', { waitMs: 140 });
@@ -209,7 +231,7 @@ export async function runSettingsSuite({ cdp, options, record, saveShot, screens
     toId: 'vivid',
     axis: 'horizontal',
     screenshotName: '15-midflight-segment-horizontal.png',
-    scrollSelector: '[data-testid="glass-optical-lab"]',
+    scrollSelector: '[data-liquid-segment-slot="glass-surface-intensity"]',
     minMarginPx: 8,
   });
   if (horizMidflight.capturedShotPath) screenshots.push('15-midflight-segment-horizontal.png');
@@ -220,49 +242,33 @@ export async function runSettingsSuite({ cdp, options, record, saveShot, screens
     `startX=${horizMidflight.startCoord} -> mid=[${horizMidflight.midCoords.join(', ')}] -> endX=${horizMidflight.endCoord}, engine=${horizMidflight.opticalEngine}, alpha=${horizMidflight.maxDropletAlpha}, disp=${horizMidflight.maxDispersionGain}, scaleY=${horizMidflight.maxScaleY}, settled=${horizMidflight.settledGlActive}/${horizMidflight.settledDropletAlpha}, err=${horizMidflight.glErrors}`,
   );
 
-  const loupeBefore = await cdp.evaluate(`(() => {
-    const el = document.querySelector('[data-testid="glass-optical-loupe"]');
-    if (!el) throw new Error('未找到 glass-optical-loupe');
-    el.scrollIntoView({ block: 'center', behavior: 'instant' });
-    const r = el.getBoundingClientRect();
-    const stage = document.querySelector('[data-testid="glass-optical-lab"]').getBoundingClientRect();
+  // 正交契约：关闭玻璃材质（off）后，强度分段自动禁用，但动效风格（motion-kinetics-style）仍可独立切换
+  await clickSegment(cdp, 'glass-surface-mode', 'off', { waitMs: 120 });
+  const orthogonalOff = await cdp.evaluate(`(() => {
+    const intensityBtns = Array.from(
+      document.querySelectorAll('[data-liquid-segment-slot="glass-surface-intensity"] button[role="radio"]'),
+    );
+    const motionBtns = Array.from(
+      document.querySelectorAll('[data-liquid-segment-slot="motion-kinetics-style"] button[role="radio"]'),
+    );
     return {
-      cx: r.left + r.width * 0.5,
-      cy: r.top + r.height * 0.5,
-      stageLeft: stage.left,
-      stageTop: stage.top,
+      glass: document.documentElement.dataset.glass,
+      intensityAllDisabled: intensityBtns.length === 3 && intensityBtns.every((b) => Boolean(b.disabled)),
+      motionAllEnabled: motionBtns.length === 3 && motionBtns.every((b) => !b.disabled),
     };
   })()`);
-  await waitFrames(cdp, 2);
-  await realDrag(
-    cdp,
-    loupeBefore.cx,
-    loupeBefore.cy,
-    loupeBefore.stageLeft + 88,
-    loupeBefore.stageTop + 56,
-    { steps: 10, stepDelayMs: 18 },
-  );
-  const loupeAfter = await cdp.evaluate(`(() => {
-    const el = document.querySelector('[data-testid="glass-optical-loupe"]');
-    const glCanvas = document.querySelector('[data-testid="glass-optical-loupe-gl"]');
-    const r = el.getBoundingClientRect();
-    return {
-      cx: r.left + r.width * 0.5,
-      cy: r.top + r.height * 0.5,
-      opticalEngine: glCanvas ? glCanvas.dataset.opticalEngine || '' : '',
-      glReady: glCanvas ? glCanvas.dataset.glReady || '0' : '0',
-      glErrors: glCanvas ? glCanvas.dataset.glErrors || '' : '',
-    };
-  })()`);
-  const loupeMoveDist = Math.hypot(loupeAfter.cx - loupeBefore.cx, loupeAfter.cy - loupeBefore.cy);
+  await clickSegment(cdp, 'motion-kinetics-style', 'smooth', { waitMs: 100 });
+  const motionSwitched = await getActiveSegmentId(cdp, 'motion-kinetics-style');
+  await clickSegment(cdp, 'motion-kinetics-style', 'elastic-wrap', { waitMs: 100 });
+  await clickSegment(cdp, 'glass-surface-mode', 'liquid', { waitMs: 120 });
   record(
     'Settings-Glass',
-    'Optical loupe pointer drag updates transform & WebGL2 engine ready',
-    loupeMoveDist >= 15 &&
-      loupeAfter.opticalEngine === 'webgl2' &&
-      loupeAfter.glReady === '1' &&
-      loupeAfter.glErrors === '0',
-    `delta=${Math.round(loupeMoveDist)}px, engine=${loupeAfter.opticalEngine}, glReady=${loupeAfter.glReady}, glErrors=${loupeAfter.glErrors}`,
+    'CUJ-5 orthogonal glass=off disables intensity while preserving motion-kinetics-style',
+    orthogonalOff.glass === 'off' &&
+      orthogonalOff.intensityAllDisabled &&
+      orthogonalOff.motionAllEnabled &&
+      motionSwitched === 'smooth',
+    `offState=${JSON.stringify(orthogonalOff)}, motionSwitched=${motionSwitched}`,
   );
 
   const segDragBoxes = await cdp.evaluate(`(() => {
@@ -400,7 +406,7 @@ export async function runSettingsSuite({ cdp, options, record, saveShot, screens
   await realClick(cdp, '[data-testid="settings-subnav"] button[data-segment-id="appearance"]', {
     waitMs: 160,
   });
-  await scrollToCenter(cdp, '[data-testid="glass-optical-lab"]');
+  await scrollToCenter(cdp, '[data-liquid-segment-slot="glass-surface-intensity"]');
   const settingsDarkCheck = await readThemeState(cdp);
   record(
     'Settings-Theme',
@@ -431,7 +437,7 @@ export async function runSettingsSuite({ cdp, options, record, saveShot, screens
       lightCheck.bg === '#f2f2f7',
     JSON.stringify(lightCheck),
   );
-  await scrollToCenter(cdp, '[data-testid="glass-optical-lab"]');
+  await scrollToCenter(cdp, '[data-liquid-segment-slot="glass-surface-intensity"]');
   await saveShot('05-settings-glass-light-1220.png');
 
   await realClick(cdp, 'button[data-nav-id="console"]', { waitMs: 180 });
@@ -476,84 +482,8 @@ export async function runFeaturePagesSuite({ cdp, record, saveShot }) {
   await scrollMainToTop(cdp);
   await saveShot('06-lighting-vu-1220.png');
 
-  // 4.2 固件升级
-  await realClick(cdp, 'button[data-nav-id="firmware"]', { waitMs: 180 });
-  await scrollMainToTop(cdp);
-  const trackClicks = [];
-  for (const track of ['v2-lite', 'v2-full', 'v2-debug']) {
-    await cdp.evaluate(`(() => {
-      const hit = Array.from(
-        document.querySelectorAll('[data-liquid-segment-slot="firmware-target-tracks"] button[role="radio"]'),
-      ).find((b) => (b.textContent || '').toLowerCase().includes(${JSON.stringify(track)}));
-      hit?.click();
-    })()`);
-    await waitFrames(cdp, 3);
-    const selectedTrack = await cdp.evaluate(
-      `document.querySelector('[data-liquid-segment-slot="firmware-target-tracks"] button[aria-checked="true"]')?.textContent || ''`,
-    );
-    trackClicks.push(`${track}=>${selectedTrack.toLowerCase().includes(track) ? track : 'miss'}`);
-  }
-  await realClick(cdp, '[data-testid="firmware-source-mode"] button[data-segment-id="build"]', {
-    waitMs: 120,
-  });
-  const hasOfflineBuilder = await cdp.evaluate(
-    `Boolean(document.querySelector('[data-testid="firmware-offline-builder"]'))`,
-  );
-  await realClick(cdp, '[data-testid="firmware-source-mode"] button[data-segment-id="import"]', {
-    waitMs: 100,
-  });
-  const fwInitialGating = await cdp.evaluate(`({
-    step2Disabled: Boolean(document.querySelector('[data-testid="firmware-wizard-stepper"] button[data-wizard-step="2"]')?.disabled),
-    step3Disabled: Boolean(document.querySelector('[data-testid="firmware-wizard-stepper"] button[data-wizard-step="3"]')?.disabled),
-    nextStep2Disabled: Boolean(document.querySelector('[data-testid="firmware-next-step2-btn"]')?.disabled),
-  })`);
-  await realClick(cdp, '[data-testid="firmware-source-mode"] button[data-segment-id="auto"]', {
-    waitMs: 100,
-  });
-  await realClick(cdp, '[data-testid="firmware-auto-prepare-btn"]', { waitMs: 180 });
-  await waitForSelector(cdp, '[data-testid="firmware-auto-ready-card"]', 5_000);
-  await realClick(cdp, '[data-testid="firmware-next-step2-btn"]', { waitMs: 120 });
-  await waitForSelector(cdp, '[data-testid="firmware-step-2"]', 5_000);
-  await waitForSelector(cdp, '[data-testid="firmware-next-step3-btn"]:not([disabled])', 5_000);
-  const fwStep2AfterAutoPreflight = await cdp.evaluate(`({
-    rerunLabel: (document.querySelector('[data-testid="firmware-run-preflight-btn"]')?.textContent || '').trim(),
-    nextStep3Disabled: Boolean(document.querySelector('[data-testid="firmware-next-step3-btn"]')?.disabled),
-  })`);
-  await realClick(cdp, '[data-testid="firmware-next-step3-btn"]', { waitMs: 140 });
-  const fwSafetyInitial = await cdp.evaluate(`(() => {
-    const boxes = Array.from(document.querySelectorAll('section input[type="checkbox"]')).filter(
-      (cb) => /^0[1-5]\\./.test((cb.closest('label')?.textContent || '').trim()),
-    );
-    return { count: boxes.length, checkedCount: boxes.filter((b) => b.checked).length };
-  })()`);
-  record(
-    'Firmware',
-    'Strict 3-step gating & auto precheck on entering Step 2',
-    fwInitialGating.step2Disabled &&
-      fwInitialGating.step3Disabled &&
-      fwInitialGating.nextStep2Disabled &&
-      fwStep2AfterAutoPreflight.rerunLabel === '重新预检' &&
-      !fwStep2AfterAutoPreflight.nextStep3Disabled,
-    `init=${JSON.stringify(fwInitialGating)}; step2=${JSON.stringify(fwStep2AfterAutoPreflight)}`,
-  );
-  record(
-    'Firmware',
-    'All 5 OTA safety checklist checkboxes default unchecked',
-    fwSafetyInitial.count === 5 && fwSafetyInitial.checkedCount === 0,
-    `count=${fwSafetyInitial.count}, checked=${fwSafetyInitial.checkedCount}`,
-  );
-  record(
-    'Firmware',
-    '3-step wizard track cards & offline build mode toggle',
-    trackClicks.join(',') === 'v2-lite=>v2-lite,v2-full=>v2-full,v2-debug=>v2-debug' &&
-      hasOfflineBuilder,
-    `tracks=[${trackClicks.join(', ')}]; offlineBuilder=${hasOfflineBuilder}`,
-  );
-  await realClick(cdp, '[data-testid="firmware-wizard-stepper"] button[data-wizard-step="1"]', {
-    waitMs: 100,
-  });
-  await scrollMainToTop(cdp);
-  await saveShot('07-firmware-1220.png');
+  // 4.2 固件升级（三步门禁 + CUJ-2 负向门禁 + 跨轮终态归零回归）
+  await runFirmwareCuj2Suite({ cdp, record, saveShot });
 
   // 4.3 自动化与快捷键
   await realClick(cdp, 'button[data-nav-id="automation"]', { waitMs: 180 });

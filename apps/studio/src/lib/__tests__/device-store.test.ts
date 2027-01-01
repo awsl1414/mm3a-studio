@@ -470,6 +470,8 @@ describe('DeviceStore 初始化竞态、revision 去重、错误处理与 Flash 
     expect(store.communitySession.region).toBe('jp');
     expect(JSON.stringify(store.communitySession)).not.toContain(secretPassword);
     expect(logs.entries.every((e) => !e.message.includes(secretPassword))).toBe(true);
+    // 切号/切区会立即清空旧目录并在后台强制重拉，等待该次 refreshAll 收敛后再读预设
+    await store.refreshCommunityAll();
 
     const first = store.communityPresets[0];
     const likesBefore = first.likes;
@@ -731,6 +733,7 @@ describe('DeviceStore 初始化竞态、revision 去重、错误处理与 Flash 
       account: 'contract_tester',
       secret: 'Pass123456',
     });
+    await store.refreshCommunityAll();
 
     // toggleCommunityFavorite 仅原地合并 favorited/favoritesCount，绝不抹除原有预设元数据
     const original = JSON.parse(

@@ -179,6 +179,43 @@ export async function runPeqCommunitySuite({ cdp, options, record, saveShot }) {
   await waitFrames(cdp, 4);
   await saveShot('03-eq-fullscreen-1920.png');
 
+  // CUJ-3 负向门禁：退出预览必须清除来源横幅并还原进入预览前的 8 段曲线
+  const hasPreviewBannerBeforeExit = await cdp.evaluate(
+    `Boolean(document.querySelector('[data-testid="eq-preview-source-banner"]'))`,
+  );
+  await realClick(cdp, '[data-testid="eq-preview-exit-btn"]', { waitMs: 180 });
+  await waitFrames(cdp, 3);
+  const afterExitPreview = await cdp.evaluate(`(() => ({
+    hasBanner: Boolean(document.querySelector('[data-testid="eq-preview-source-banner"]')),
+    gains: Array.from({ length: 8 }, (_, i) => {
+      const inp = document.querySelector('[data-testid="eq-channel-band-' + i + '"] input[type="range"]');
+      return inp ? Number(inp.value) : null;
+    }),
+  }))()`);
+  record(
+    'Fullscreen-1920',
+    'CUJ-3 exit preview clears banner and restores pre-preview 8-band curve',
+    hasPreviewBannerBeforeExit &&
+      !afterExitPreview.hasBanner &&
+      JSON.stringify(afterExitPreview.gains) === JSON.stringify(beforePreviewGains),
+    `bannerBefore=${hasPreviewBannerBeforeExit}, bannerAfter=${afterExitPreview.hasBanner}, restored=${JSON.stringify(afterExitPreview.gains) === JSON.stringify(beforePreviewGains)}`,
+  );
+
+  // CUJ-4 / CUJ-1 负向门禁：断连态禁用 PEQ 硬件写入按钮
+  await cdp.evaluate(`window.__MM3A_DEV__.applyScenario('offline')`);
+  await waitFrames(cdp, 4);
+  const eqWriteDisabledOffline = await cdp.evaluate(
+    `Boolean(document.querySelector('[data-testid="eq-write-button"]')?.disabled)`,
+  );
+  await cdp.evaluate(`window.__MM3A_DEV__.applyScenario('v2-full')`);
+  await waitFrames(cdp, 3);
+  record(
+    'Fullscreen-1920',
+    'CUJ-3/4 offline fail-closed disables PEQ hardware write button',
+    eqWriteDisabledOffline,
+    `writeDisabledOffline=${eqWriteDisabledOffline}`,
+  );
+
   for (const fsPage of ['light_sleep', 'settings']) {
     await realClick(cdp, `button[data-nav-id="${fsPage}"]`, { waitMs: 160 });
     await scrollMainToTop(cdp);

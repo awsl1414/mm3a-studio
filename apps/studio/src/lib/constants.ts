@@ -1016,13 +1016,10 @@ export function capabilitiesForTrack(track: FirmwareTrack): DeviceCapabilities {
   };
 }
 
-/**
- * 首次握手完成前的保守离线壳状态（默认开启 Flash 保护防止误触发）。
- * 严禁在此处写入本地化占位中文；离线展示文本统一由渲染层按 `!connected` 从 `i18nStore.m` 派生。
- */
 /** 与 `crates/mm3a-protocol/src/nvram.rs::V2_FLAG_USB_KEEPALIVE` 对齐：USB 模式下保活 BLE 链路标志位（bit5）。 */
 export const V2_FLAG_USB_KEEPALIVE = 0x20;
 
+/** 首次握手完成前的保守离线壳状态（离线展示文案统一由渲染层从 `i18nStore.m` 派生）。 */
 export function createDisconnectedSnapshot(): StudioSnapshotDto {
   return {
     revision: 0,
