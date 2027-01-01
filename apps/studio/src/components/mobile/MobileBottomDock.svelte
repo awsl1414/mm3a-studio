@@ -170,6 +170,7 @@ $effect(() => {
     data-deformed={hasTrackDeform ? '1' : '0'}
     aria-label={resolvedAriaLabel}
     onpointerdown={handleDockPointerDown}
+    oncontextmenu={(e) => e.preventDefault()}
     style:transform={hasTrackDeform
       ? `translate3d(${trackDeform.translateX}px, ${trackDeform.translateY}px, 0) scaleX(${trackDeform.scaleX}) scaleY(${trackDeform.scaleY})`
       : undefined}
@@ -258,8 +259,9 @@ $effect(() => {
 </div>
 
 <style>
-  /* 透镜滑移或拖拽预览期间，透镜之外的底层 DOM 标签自动退回中性色，杜绝新旧两枚 Tab 同时亮蓝重影 */
-  :global(.mobile-bottom-dock-capsule .lg-seg-track[data-gl-active='1']) .mobile-dock-tab-content,
+  /* 透镜完全覆盖期（data-gl-covering='1'）底层 DOM 标签退回中性色防双蓝重影；
+     进入尾段交叉融合（data-gl-covering='0' 且 data-gl-active='1'）时零延迟恢复强调色，与 uFront 1:1 重合。 */
+  :global(.mobile-bottom-dock-capsule .lg-seg-track[data-gl-covering='1']) .mobile-dock-tab-content,
   :global(
       .mobile-bottom-dock-capsule
         .lg-seg-track:has(button[data-preview='1'])
@@ -267,6 +269,10 @@ $effect(() => {
     )
     .mobile-dock-tab-content {
     color: var(--color-studio-muted);
+  }
+
+  :global(.mobile-bottom-dock-capsule .lg-seg-track[data-gl-active='1']) .mobile-dock-tab-content {
+    transition: none;
   }
 
   /* 与系统底部手势指示条保持清晰呼吸距离；Android 额外保障 >= 22px 离底余量，绝不与手势横条碰撞 */
@@ -278,10 +284,13 @@ $effect(() => {
     bottom: calc(max(env(safe-area-inset-bottom, 0px), 12px) + 10px);
   }
 
-  /* 纯净 Apple 悬浮液态胶囊底栏：无彩色光晕、无过重投影，清晰承托 tabLens 光学折射 */
+  /* 纯净 Apple 悬浮液态胶囊底栏：固定悬浮不承载页面纵向滚动，禁用原生手势劫持、长按选字与菜单。 */
   .mobile-bottom-dock-capsule {
     overflow: visible;
-    touch-action: pan-y;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
     background-color: color-mix(in oklab, #ffffff 78%, transparent);
     background-image: linear-gradient(
       180deg,

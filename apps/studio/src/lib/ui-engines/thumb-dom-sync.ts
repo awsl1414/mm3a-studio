@@ -155,6 +155,7 @@ export function syncSegmentThumbDom(
 export interface TrackDatasetCache {
   opticalEngine: string;
   glActive: string;
+  glCovering: string;
   dropletAlpha: string;
   dropletScaleX: string;
   dropletScaleY: string;
@@ -166,12 +167,26 @@ export function createTrackDatasetCache(): TrackDatasetCache {
   return {
     opticalEngine: '',
     glActive: '',
+    glCovering: '',
     dropletAlpha: '',
     dropletScaleX: '',
     dropletScaleY: '',
     dispersionGain: '',
     jellyEnergy: '',
   };
+}
+
+export function syncTrackCoveringDataset(
+  cache: TrackDatasetCache,
+  trackEl: HTMLElement | null,
+  covering: boolean,
+): void {
+  if (!trackEl) return;
+  const val = covering ? '1' : '0';
+  if (cache.glCovering !== val) {
+    cache.glCovering = val;
+    trackEl.dataset.glCovering = val;
+  }
 }
 
 export function syncTrackTelemetryDataset(

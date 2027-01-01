@@ -141,24 +141,28 @@ export function resolveLensOpticalProfile(
   const darkRimBoost = isDark ? 1.12 : 1.0;
 
   const isTabMode = mode === 'tab';
+  // tabLens 落位尾段（pc < 0.20）前平滑消融浮起边框、色散与投影，避免跨画布交接时出现亮边/投影突跳。
+  const tabChrome = isTabMode ? smoothstep(0.2, 0.68, pc) : pc;
   return {
     bevel: LENS_OPTICS.bevelRest + (LENS_OPTICS.bevelOpen - LENS_OPTICS.bevelRest) * pc,
     edgeBand: LENS_OPTICS.edgeBand,
     bendCurve: LENS_OPTICS.bendCurve,
     refract: refractBase * scale * surfaceBoost,
-    magnify: LENS_OPTICS.magnifyOpen * pc * (0.85 + 0.15 * scale),
-    dispersion: Math.round(LENS_OPTICS.dispersionOpen * pc * scale * vdsfDispBoost * 1000) / 1000,
-    rim: LENS_OPTICS.rim * pc * scale * darkRimBoost * (isTabMode ? 0.82 : 1.0),
+    magnify: LENS_OPTICS.magnifyOpen * tabChrome * (0.85 + 0.15 * scale),
+    dispersion:
+      Math.round(LENS_OPTICS.dispersionOpen * tabChrome * scale * vdsfDispBoost * 1000) / 1000,
+    rim: LENS_OPTICS.rim * tabChrome * scale * darkRimBoost * (isTabMode ? 0.82 : 1.0),
     rimWidth: LENS_OPTICS.rimWidth,
-    fresnel: LENS_OPTICS.fresnel * scale,
-    inner: LENS_OPTICS.inner * pc * (isDark ? 0.72 : 1.0) * scale * (isTabMode ? 0.45 : 1.0),
-    topRefl: LENS_OPTICS.topRefl * pc * (isDark ? 0.55 : 0.78) * scale,
-    topBase: LENS_OPTICS.topBase * pc * (isDark ? 0.5 : 0.8),
-    caustic: LENS_OPTICS.caustic * pc * (isDark ? 0.65 : 0.95) * scale * (isTabMode ? 0.35 : 1.0),
+    fresnel: LENS_OPTICS.fresnel * scale * (isTabMode ? tabChrome : 1.0),
+    inner: LENS_OPTICS.inner * tabChrome * (isDark ? 0.72 : 1.0) * scale * (isTabMode ? 0.45 : 1.0),
+    topRefl: LENS_OPTICS.topRefl * tabChrome * (isDark ? 0.55 : 0.78) * scale,
+    topBase: LENS_OPTICS.topBase * tabChrome * (isDark ? 0.5 : 0.8),
+    caustic:
+      LENS_OPTICS.caustic * tabChrome * (isDark ? 0.65 : 0.95) * scale * (isTabMode ? 0.35 : 1.0),
     shadow:
       LENS_OPTICS.shadowAlpha *
-      (0.55 + 0.45 * pc) *
-      pc *
+      (0.55 + 0.45 * tabChrome) *
+      tabChrome *
       (isDark ? 1.35 : 1.0) *
       (isTabMode ? 0.55 : 1.0),
     shadowSoftness: LENS_OPTICS.shadowSoftness * (0.6 + 0.4 * pc) * (isTabMode ? 0.7 : 1.0),
@@ -180,8 +184,8 @@ export interface HandoffEnvelope {
   thumbOpacity: number;
 }
 
-/** 尾段无缝交叉衔接窗口：此时 `frost >= 0.86` 且几何已与静息胶囊贴合，消除 Canvas2D 与 DOM 字体亚像素微差。 */
-export const HANDOFF_CROSSFADE_END = 0.14;
+/** 尾段无缝交叉衔接窗口（对齐上游 COVERS = 0.25）：留足 ~150–180ms 柔顺淡出，消除底栏跨引擎切换断崖。 */
+export const HANDOFF_CROSSFADE_END = 0.26;
 export const HANDOFF_SETTLE_EPSILON = 0.008;
 
 function clamp01(v: number): number {

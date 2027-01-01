@@ -1,13 +1,14 @@
 import {
   applyRubberBand,
   type computeJellyImpactImpulse,
+  type DropletMotionProfile,
   projectInertiaPosition,
   resolveNearestEnabledIndex,
 } from '../spring-physics';
 import type { GlassSurfaceMode } from '../types';
 import type { KineticMotionSpec } from '../visual/motion-registry';
 import type { DropletCanvasHandle } from './liquid-segment-controller.svelte';
-import type { SegmentPhysicsState } from './segment-physics-stepper';
+import { applyTapFlightKick, type SegmentPhysicsState } from './segment-physics-stepper';
 
 export interface SegmentItemRect {
   x: number;
@@ -42,6 +43,10 @@ export interface SegmentPointerState<T extends string> {
   dragStartValue: T | null;
   externalValueChangedDuringDrag: boolean;
   cachedDragTrackBox: DOMRect | null;
+  pressedItemIndex: number | null;
+  pressedItemId: T | null;
+  lastHandledEvent: PointerEvent | null;
+  detachWindowListeners: (() => void) | null;
 }
 
 export function createSegmentPointerState<T extends string>(): SegmentPointerState<T> {
@@ -60,6 +65,33 @@ export function createSegmentPointerState<T extends string>(): SegmentPointerSta
     dragStartValue: null,
     externalValueChangedDuringDrag: false,
     cachedDragTrackBox: null,
+    pressedItemIndex: null,
+    pressedItemId: null,
+    lastHandledEvent: null,
+    detachWindowListeners: null,
+  };
+}
+
+export function detachPointerSessionWindowListeners<T extends string>(
+  ptr: SegmentPointerState<T>,
+): void {
+  ptr.detachWindowListeners?.();
+  ptr.detachWindowListeners = null;
+}
+
+function attachPointerSessionWindowListeners<T extends string>(host: SegmentPointerHost<T>): void {
+  detachPointerSessionWindowListeners(host.ptr);
+  if (typeof window === 'undefined') return;
+  const onMove = (e: PointerEvent) => runPointerMove(host, e);
+  const onUp = (e: PointerEvent) => runPointerUp(host, e);
+  const onCancel = (e: PointerEvent) => runPointerCancel(host, e);
+  window.addEventListener('pointermove', onMove);
+  window.addEventListener('pointerup', onUp);
+  window.addEventListener('pointercancel', onCancel);
+  host.ptr.detachWindowListeners = () => {
+    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('pointerup', onUp);
+    window.removeEventListener('pointercancel', onCancel);
   };
 }
 
@@ -71,6 +103,7 @@ export interface SegmentPointerHost<T extends string> {
     getItems: () => ReadonlyArray<SegmentItemLike<T>>;
     getValue: () => T | null;
     getOrientation: () => 'horizontal' | 'vertical';
+    getVariant: () => DropletMotionProfile;
     getDisabled: () => boolean;
     getDropletCanvas: () => DropletCanvasHandle | null;
     onChange: (next: T) => void;
@@ -96,6 +129,7 @@ export interface SegmentPointerHost<T extends string> {
     keyboardFocusVisible: boolean;
     initializedSnap: boolean;
   };
+  isSchedulerRunning: () => boolean;
   clearHover: () => void;
   measureRectsNow: (snap: boolean) => boolean;
   applyPressCompress: () => void;
@@ -153,6 +187,13 @@ export function runPointerDown<T extends string>(
 ): void {
   const trackEl = host.cfg.getTrackEl();
   if (host.cfg.getDisabled() || event.button !== 0 || !trackEl) return;
+  if (
+    host.ptr.pointerArmed &&
+    host.ptr.activePointerId !== null &&
+    host.ptr.activePointerId !== event.pointerId
+  ) {
+    return;
+  }
   host.state.keyboardFocusVisible = false;
   host.ptr.suppressNextClick = false;
   host.ptr.suppressClickUntilMs = 0;
@@ -164,12 +205,12 @@ export function runPointerDown<T extends string>(
     host.measureRectsNow(false);
   }
 
+  const isDock = host.cfg.getVariant() === 'dock';
+  const items = host.cfg.getItems();
   const targetBtn =
     event.target instanceof Element
       ? event.target.closest<HTMLButtonElement>('[data-segment-id]')
       : null;
-  const pressedInactiveItem =
-    targetBtn !== null && targetBtn.dataset.segmentId !== host.cfg.getValue();
 
   const trackBox = trackEl.getBoundingClientRect();
   const orientation = host.cfg.getOrientation();
@@ -183,20 +224,77 @@ export function runPointerDown<T extends string>(
     orientation === 'horizontal'
       ? host.phys.axisX.end.value - host.phys.axisX.start.value
       : host.phys.axisY.end.value - host.phys.axisY.start.value;
-  const inThumb =
-    !pressedInactiveItem &&
-    currentSpan > 0 &&
-    relCoord >= currentOrigin &&
-    relCoord <= currentOrigin + currentSpan;
 
-  if (!inThumb) {
-    host.state.isPressed = false;
-    host.ptr.pointerArmed = false;
-    host.ptr.activePointerId = null;
-    host.ptr.cachedDragTrackBox = null;
-    host.phys.targetOvershoot = 0;
-    if (host.state.hasLiquidOptics) host.cfg.getDropletCanvas()?.prepareForInteraction();
-    return;
+  let pressedIdx = host.state.activeIndex;
+  let grabOffset = relCoord - currentOrigin;
+
+  if (isDock) {
+    // 移动端悬浮底栏对齐 iOS 26 / 上游 GlassTabBar：按住任意启用槽位（含非激活项）立即抬升透镜并武装拖选。
+    const btnId = targetBtn?.dataset.segmentId;
+    const matchedIdx = btnId ? items.findIndex((entry) => entry.id === btnId) : -1;
+    const resolvedIdx =
+      matchedIdx >= 0
+        ? matchedIdx
+        : resolveSegmentPreviewIndex(
+            relCoord,
+            items,
+            host.state.itemRects,
+            orientation,
+            host.state.activeIndex,
+          );
+    const pressedEntry = items[resolvedIdx];
+    const pressedRect = host.state.itemRects[resolvedIdx];
+    if (!pressedEntry || pressedEntry.disabled || !pressedRect || pressedRect.w <= 0) {
+      return;
+    }
+    pressedIdx = resolvedIdx;
+    const pressedOrigin = orientation === 'horizontal' ? pressedRect.x : pressedRect.y;
+    const pressedSpan = orientation === 'horizontal' ? pressedRect.w : pressedRect.h;
+    if (pressedIdx !== host.state.activeIndex) {
+      host.state.previewId = pressedEntry.id;
+      host.phys.targetX = pressedRect.x;
+      host.phys.targetY = pressedRect.y;
+      host.phys.targetW = pressedRect.w;
+      host.phys.targetH = pressedRect.h;
+      grabOffset = Math.max(0, Math.min(pressedSpan, relCoord - pressedOrigin));
+      if (
+        host.state.isLiquidMode &&
+        !host.state.isInstantMotion &&
+        !host.state.reducedTransparency
+      ) {
+        applyTapFlightKick(host.phys, {
+          variant: 'dock',
+          isSmooth: host.state.motionSpec.indicatorStrategy === 'smooth-spring',
+          wasRunning: host.isSchedulerRunning(),
+        });
+      }
+    } else {
+      grabOffset =
+        currentSpan > 0
+          ? Math.max(0, Math.min(currentSpan, relCoord - currentOrigin))
+          : pressedSpan * 0.5;
+    }
+  } else {
+    const pressedInactiveItem =
+      targetBtn !== null && targetBtn.dataset.segmentId !== host.cfg.getValue();
+    const inThumb =
+      !pressedInactiveItem &&
+      currentSpan > 0 &&
+      relCoord >= currentOrigin &&
+      relCoord <= currentOrigin + currentSpan;
+
+    if (!inThumb) {
+      host.state.isPressed = false;
+      host.ptr.pointerArmed = false;
+      host.ptr.activePointerId = null;
+      host.ptr.pressedItemIndex = null;
+      host.ptr.pressedItemId = null;
+      host.ptr.cachedDragTrackBox = null;
+      host.phys.targetOvershoot = 0;
+      detachPointerSessionWindowListeners(host.ptr);
+      if (host.state.hasLiquidOptics) host.cfg.getDropletCanvas()?.prepareForInteraction();
+      return;
+    }
   }
 
   host.state.isPressed = true;
@@ -204,13 +302,17 @@ export function runPointerDown<T extends string>(
   if (host.state.isLiquidMode && !host.state.isInstantMotion && !host.state.reducedTransparency) {
     host.cfg.getDropletCanvas()?.prepareForInteraction();
     host.startSpringAnimation();
+  } else if (isDock && pressedIdx !== host.state.activeIndex) {
+    host.startSpringAnimation();
   } else if (host.state.motionSpec.enablePressCompress) {
     host.applyPressCompress();
   }
 
-  if (!host.state.effectiveDraggable || host.cfg.getItems().length < 2) return;
+  if (!host.state.effectiveDraggable || items.length < 2) return;
   host.ptr.pointerArmed = true;
   host.ptr.activePointerId = event.pointerId;
+  host.ptr.pressedItemIndex = pressedIdx;
+  host.ptr.pressedItemId = items[pressedIdx]?.id ?? null;
   host.ptr.cachedDragTrackBox = trackBox;
   host.ptr.dragStartValue = host.cfg.getValue();
   host.ptr.externalValueChangedDuringDrag = false;
@@ -219,7 +321,8 @@ export function runPointerDown<T extends string>(
   host.ptr.lastPointerCoord = relCoord;
   host.ptr.lastPointerTs = performance.now();
   host.ptr.pointerVelocity = 0;
-  host.ptr.dragGrabOffset = relCoord - currentOrigin;
+  host.ptr.dragGrabOffset = grabOffset;
+  attachPointerSessionWindowListeners(host);
 }
 
 export function runPointerMove<T extends string>(
@@ -228,7 +331,10 @@ export function runPointerMove<T extends string>(
 ): void {
   const trackEl = host.cfg.getTrackEl();
   if (!host.ptr.pointerArmed || event.pointerId !== host.ptr.activePointerId || !trackEl) return;
+  if (host.ptr.lastHandledEvent === event) return;
+  host.ptr.lastHandledEvent = event;
   const orientation = host.cfg.getOrientation();
+  const isDock = host.cfg.getVariant() === 'dock';
   const dx = event.clientX - host.ptr.pointerStartX;
   const dy = event.clientY - host.ptr.pointerStartY;
   const primaryDelta = orientation === 'horizontal' ? Math.abs(dx) : Math.abs(dy);
@@ -236,23 +342,31 @@ export function runPointerMove<T extends string>(
 
   if (!host.state.isDragging) {
     if (
+      !isDock &&
       crossDelta >= CROSS_SCROLL_CANCEL_PX &&
       crossDelta > primaryDelta * CROSS_SCROLL_CANCEL_RATIO
     ) {
       host.ptr.pointerArmed = false;
       host.ptr.activePointerId = null;
+      host.ptr.pressedItemIndex = null;
+      host.ptr.pressedItemId = null;
       host.ptr.cachedDragTrackBox = null;
       host.ptr.dragStartValue = null;
       host.ptr.externalValueChangedDuringDrag = false;
       host.state.isPressed = false;
+      host.state.previewId = null;
       host.phys.targetOvershoot = 0;
+      detachPointerSessionWindowListeners(host.ptr);
       host.ptr.suppressNextClick = true;
       host.ptr.suppressClickUntilMs =
         (typeof performance !== 'undefined' ? performance.now() : Date.now()) + 400;
       host.releasePressVisual();
       return;
     }
-    if (primaryDelta < DRAG_THRESHOLD_PX || primaryDelta <= crossDelta * DRAG_AXIS_LOCK_RATIO) {
+    if (
+      primaryDelta < DRAG_THRESHOLD_PX ||
+      (!isDock && primaryDelta <= crossDelta * DRAG_AXIS_LOCK_RATIO)
+    ) {
       return;
     }
     host.state.isDragging = true;
@@ -321,14 +435,60 @@ export function runPointerMove<T extends string>(
   host.startSpringAnimation();
 }
 
+export function runPointerUp<T extends string>(
+  host: SegmentPointerHost<T>,
+  event: PointerEvent,
+): void {
+  if (host.ptr.activePointerId !== null && event.pointerId !== host.ptr.activePointerId) return;
+  if (host.ptr.lastHandledEvent === event) return;
+  host.ptr.lastHandledEvent = event;
+  runFinishDrag(host, false);
+}
+
+export function runPointerCancel<T extends string>(
+  host: SegmentPointerHost<T>,
+  event: PointerEvent,
+): void {
+  if (host.ptr.activePointerId !== null && event.pointerId !== host.ptr.activePointerId) return;
+  if (host.ptr.lastHandledEvent === event) return;
+  host.ptr.lastHandledEvent = event;
+  runFinishDrag(host, true);
+}
+
+function commitDragTarget<T extends string>(
+  host: SegmentPointerHost<T>,
+  targetIdx: number,
+  targetId: T,
+  liveValue: T | null,
+): void {
+  host.animateToIndex(targetIdx);
+  if (targetId !== liveValue) {
+    const commitToken = ++host.ptr.dragCommitToken;
+    host.cfg.onChange(targetId);
+    queueMicrotask(() => {
+      if (commitToken !== host.ptr.dragCommitToken || host.state.isDragging || host.state.destroyed)
+        return;
+      if (host.cfg.getValue() !== targetId) {
+        if (host.state.hasActiveSelection) host.animateToIndex(host.state.activeIndex);
+        else {
+          host.state.initializedSnap = false;
+          host.stopAnimation();
+        }
+      }
+    });
+  }
+}
+
 export function runFinishDrag<T extends string>(
   host: SegmentPointerHost<T>,
   cancelled: boolean,
 ): void {
   const wasPressed = host.state.isPressed;
+  const isDock = host.cfg.getVariant() === 'dock';
   host.state.isPressed = false;
   host.phys.targetOvershoot = 0;
   host.ptr.cachedDragTrackBox = null;
+  detachPointerSessionWindowListeners(host.ptr);
   if (!host.ptr.pointerArmed) {
     if (wasPressed) host.releasePressVisual();
     return;
@@ -336,11 +496,15 @@ export function runFinishDrag<T extends string>(
 
   const wasDragging = host.state.isDragging;
   const pointerId = host.ptr.activePointerId;
+  const pressedIdx = host.ptr.pressedItemIndex;
+  const pressedId = host.ptr.pressedItemId;
   const startValue = host.ptr.dragStartValue;
   const liveValue = host.cfg.getValue();
   const externalChanged = host.ptr.externalValueChangedDuringDrag || liveValue !== startValue;
   host.ptr.pointerArmed = false;
   host.ptr.activePointerId = null;
+  host.ptr.pressedItemIndex = null;
+  host.ptr.pressedItemId = null;
   host.ptr.dragStartValue = null;
   host.ptr.externalValueChangedDuringDrag = false;
 
@@ -354,6 +518,29 @@ export function runFinishDrag<T extends string>(
   }
 
   if (!wasDragging) {
+    host.state.previewId = null;
+    if (isDock && pressedIdx !== null && pressedId !== null) {
+      if (cancelled) {
+        host.ptr.suppressNextClick = true;
+        host.ptr.suppressClickUntilMs =
+          (typeof performance !== 'undefined' ? performance.now() : Date.now()) + 400;
+        if (host.state.hasActiveSelection) host.animateToIndex(host.state.activeIndex);
+        else host.releasePressVisual();
+        return;
+      }
+      const pressedEntry = host.cfg.getItems()[pressedIdx];
+      if (pressedEntry && !pressedEntry.disabled && !externalChanged && pressedId !== liveValue) {
+        host.ptr.suppressNextClick = true;
+        host.ptr.suppressClickUntilMs =
+          (typeof performance !== 'undefined' ? performance.now() : Date.now()) + 400;
+        commitDragTarget(host, pressedIdx, pressedId, liveValue);
+        return;
+      }
+      if (externalChanged && host.state.hasActiveSelection) {
+        host.animateToIndex(host.state.activeIndex);
+        return;
+      }
+    }
     if (wasPressed) host.releasePressVisual();
     return;
   }
@@ -370,13 +557,19 @@ export function runFinishDrag<T extends string>(
   }
 
   const orientation = host.cfg.getOrientation();
-  const currentCenter =
-    orientation === 'horizontal'
-      ? (host.phys.axisX.start.value + host.phys.axisX.end.value) * 0.5
-      : (host.phys.axisY.start.value + host.phys.axisY.end.value) * 0.5;
-  const projectedCenter = projectInertiaPosition(currentCenter, host.ptr.pointerVelocity);
+  // 移动端底栏（dock）遵循 iOS 26 / 上游 GlassTabBar：松手严格落于手指当前高亮预览槽，不做速度超前甩飞误切邻项。
+  const targetCenter = isDock
+    ? orientation === 'horizontal'
+      ? host.phys.targetX + host.phys.targetW * 0.5
+      : host.phys.targetY + host.phys.targetH * 0.5
+    : projectInertiaPosition(
+        orientation === 'horizontal'
+          ? (host.phys.axisX.start.value + host.phys.axisX.end.value) * 0.5
+          : (host.phys.axisY.start.value + host.phys.axisY.end.value) * 0.5,
+        host.ptr.pointerVelocity,
+      );
   const targetIdx = resolveSegmentPreviewIndex(
-    projectedCenter,
+    targetCenter,
     host.cfg.getItems(),
     host.state.itemRects,
     orientation,
@@ -430,23 +623,7 @@ export function runFinishDrag<T extends string>(
     return;
   }
 
-  host.animateToIndex(targetIdx);
-  if (targetEntry.id !== liveValue) {
-    const expectedId = targetEntry.id;
-    const commitToken = ++host.ptr.dragCommitToken;
-    host.cfg.onChange(expectedId);
-    queueMicrotask(() => {
-      if (commitToken !== host.ptr.dragCommitToken || host.state.isDragging || host.state.destroyed)
-        return;
-      if (host.cfg.getValue() !== expectedId) {
-        if (host.state.hasActiveSelection) host.animateToIndex(host.state.activeIndex);
-        else {
-          host.state.initializedSnap = false;
-          host.stopAnimation();
-        }
-      }
-    });
-  }
+  commitDragTarget(host, targetIdx, targetEntry.id, liveValue);
 }
 
 export function resolveKeyboardNavigationIndex<T extends string>(

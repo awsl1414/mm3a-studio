@@ -157,3 +157,53 @@ export function snapPhysicsToRect(phys: SegmentPhysicsState, rect: SegmentItemRe
   phys.targetW = rect.w;
   phys.targetH = rect.h;
 }
+
+export function applyMeasuredRectsSnapshot<T extends string>(
+  ctrl: {
+    trackW: number;
+    trackH: number;
+    itemRects: SegmentItemRect[];
+    geometryDirty: boolean;
+    lastGeometrySig: string;
+    hoveredId: T | null;
+    hoverRect: SegmentItemRect | null;
+    hoverVisible: boolean;
+    measuredReady: boolean;
+    initializedSnap: boolean;
+    readonly activeIndex: number;
+    readonly isDragging: boolean;
+    readonly indicatorStrategy: 'elastic-wrap' | 'smooth-spring' | 'instant';
+    readonly phys: SegmentPhysicsState;
+    getItems: () => ReadonlyArray<SegmentItemLike<T>>;
+    isSchedulerRunning: () => boolean;
+    snapToRect: (rect: SegmentItemRect) => void;
+  },
+  snap: { trackW: number; trackH: number; rects: SegmentItemRect[]; sig: string },
+  snapToActiveIfIdle = false,
+): boolean {
+  ctrl.trackW = snap.trackW;
+  ctrl.trackH = snap.trackH;
+  ctrl.itemRects = snap.rects;
+  ctrl.geometryDirty = false;
+  ctrl.lastGeometrySig = snap.sig;
+  if (ctrl.hoveredId !== null) {
+    const idx = ctrl.getItems().findIndex((entry) => entry.id === ctrl.hoveredId);
+    const r = idx >= 0 ? ctrl.itemRects[idx] : null;
+    if (r && r.w > 0 && r.h > 0) ctrl.hoverRect = r;
+    else ctrl.hoverVisible = false;
+  }
+  const activeRect = ctrl.itemRects[ctrl.activeIndex];
+  if (!activeRect || activeRect.w <= 0 || activeRect.h <= 0) return false;
+  ctrl.measuredReady = true;
+  if (!ctrl.initializedSnap || ctrl.indicatorStrategy === 'instant') {
+    ctrl.initializedSnap = true;
+    ctrl.snapToRect(activeRect);
+  } else if (snapToActiveIfIdle && !ctrl.isDragging) {
+    ctrl.phys.targetX = activeRect.x;
+    ctrl.phys.targetY = activeRect.y;
+    ctrl.phys.targetW = activeRect.w;
+    ctrl.phys.targetH = activeRect.h;
+    if (!ctrl.isSchedulerRunning()) ctrl.snapToRect(activeRect);
+  }
+  return true;
+}

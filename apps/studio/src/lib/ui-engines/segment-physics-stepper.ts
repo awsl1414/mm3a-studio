@@ -21,6 +21,7 @@ import {
   LIQUID_LIFT_SPRING,
   LIQUID_TRACK_RUBBER_SPRING,
   type Spring1DState,
+  type SpringConfig,
   stepElasticWrapAxis,
   stepJellySpring1D,
   stepSpring1D,
@@ -78,6 +79,11 @@ export interface SegmentStepOutput {
 
 const TAP_FLIGHT_BOOST_MS_DOCK = 155;
 const TAP_FLIGHT_BOOST_MS_CONTROL = 135;
+/** 移动端底栏透镜落位融合弹簧（临界阻尼 ζ ≈ 1.0，对齐上游 TAB_BAR.fade 0.4s，零欠阻尼过冲断崖）。 */
+const DOCK_LIFT_SETTLE_SPRING: Readonly<SpringConfig> = {
+  stiffness: 250,
+  damping: 31.7,
+};
 
 export function createInitialSegmentPhysicsState(): SegmentPhysicsState {
   return {
@@ -231,7 +237,9 @@ export function stepSegmentPhysicsFrame(
         ? 100
         : 0;
   state.targetLift = desiredLift;
-  state.springLift = stepSpring1D(state.springLift, state.targetLift, dt, LIQUID_LIFT_SPRING);
+  const liftSpring =
+    desiredLift === 0 && ctx.variant === 'dock' ? DOCK_LIFT_SETTLE_SPRING : LIQUID_LIFT_SPRING;
+  state.springLift = stepSpring1D(state.springLift, state.targetLift, dt, liftSpring);
 
   const geometrySettled =
     isElasticWrapAxisSettled(state.axisX, state.targetX, targetEndX) &&
@@ -280,6 +288,11 @@ export interface ComputedLensBox {
   envelope: HandoffEnvelope;
 }
 
+function smoothstepHandoff(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
 /** 计算最终渲染透镜矩形：支持外部橡胶拉伸（阶段 2 `MobileBottomDock`）与可选轨道内界钳位。 */
 export function resolveRenderedLensBox(params: {
   x: number;
@@ -295,15 +308,20 @@ export function resolveRenderedLensBox(params: {
   caps?: LensMotionCaps;
   externalStretch?: ExternalLensStretch;
 }): ComputedLensBox {
-  const extSx = params.externalStretch?.sx ?? 1;
-  const extSy = params.externalStretch?.sy ?? 1;
-  const effScaleX = params.scaleX * extSx;
-  const effScaleY = params.scaleY * extSy;
+  // tabLens 落位尾段进入交叉融合前平滑收敛至 1:1 静息尺寸，消除 WebGL2 与底层 CSS 胶囊双边重影。
+  const isTabMode = params.caps?.lensMode === 'tab';
+  const scalePhase = isTabMode ? smoothstepHandoff(0.2, 0.72, params.liftRatio) : 1;
+  const extSx = 1 + ((params.externalStretch?.sx ?? 1) - 1) * scalePhase;
+  const extSy = 1 + ((params.externalStretch?.sy ?? 1) - 1) * scalePhase;
+  const baseScaleX = 1 + (params.scaleX - 1) * scalePhase;
+  const baseScaleY = 1 + (params.scaleY - 1) * scalePhase;
+  const effScaleX = baseScaleX * extSx;
+  const effScaleY = baseScaleY * extSy;
 
   let halfW = params.w * 0.5 * effScaleX;
   let halfH = params.h * 0.5 * effScaleY;
-  let centerX = params.x + params.w * 0.5 + (params.externalStretch?.tx ?? 0);
-  let centerY = params.y + params.h * 0.5 + (params.externalStretch?.ty ?? 0);
+  let centerX = params.x + params.w * 0.5 + (params.externalStretch?.tx ?? 0) * scalePhase;
+  let centerY = params.y + params.h * 0.5 + (params.externalStretch?.ty ?? 0) * scalePhase;
 
   if (params.caps?.clampToTrackBounds && params.trackW > 0 && params.trackH > 0) {
     halfW = Math.min(halfW, params.trackW * 0.5);
@@ -384,7 +402,7 @@ export function renderLensOverlayOrSettle(params: {
   caps?: LensMotionCaps;
   externalStretch?: ExternalLensStretch;
   skipSettleHide: boolean;
-}): { glDropletAlpha: number; thumbDomOpacity: number } {
+}): { glDropletAlpha: number; thumbDomOpacity: number; box: ComputedLensBox | null } {
   if (
     !params.hasLiquidOptics ||
     !params.hasActiveSelection ||
@@ -393,7 +411,7 @@ export function renderLensOverlayOrSettle(params: {
     params.h <= 0
   ) {
     if (!params.skipSettleHide) params.droplet?.hideAndSettle();
-    return { glDropletAlpha: 0, thumbDomOpacity: 1 };
+    return { glDropletAlpha: 0, thumbDomOpacity: 1, box: null };
   }
   const box = resolveRenderedLensBox({
     x: params.x,
@@ -411,7 +429,7 @@ export function renderLensOverlayOrSettle(params: {
   });
   if (box.envelope.gpuAlpha <= 0.005) {
     if (!params.skipSettleHide) params.droplet.hideAndSettle();
-    return { glDropletAlpha: 0, thumbDomOpacity: 1 };
+    return { glDropletAlpha: 0, thumbDomOpacity: 1, box: null };
   }
   const renderedEngine = params.droplet.renderFrame({
     centerX: box.centerX,
@@ -436,5 +454,6 @@ export function renderLensOverlayOrSettle(params: {
   return {
     glDropletAlpha: isGl ? box.envelope.gpuAlpha : 0,
     thumbDomOpacity: isGl ? box.envelope.thumbOpacity : 1,
+    box: isGl ? box : null,
   };
 }

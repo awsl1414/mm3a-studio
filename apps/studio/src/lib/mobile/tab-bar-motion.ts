@@ -378,7 +378,10 @@ export function createTabBarMotion(size: TabBarSize, selected: number): TabBarMo
       flex.reset();
     },
     press(p: { x: number; y: number }) {
-      const i = tabAt(p.x);
+      let i = tabAt(p.x);
+      if (i < 0 && p.x >= 0 && p.x <= at.w && at.slots.length > 0) {
+        i = nearest(p.x);
+      }
       if (i < 0 || at.slots[i]?.off) return false;
       arriving = false;
       lowering = false;

@@ -31,16 +31,20 @@ import {
 } from './segment-physics-stepper';
 import {
   createSegmentPointerState,
+  detachPointerSessionWindowListeners,
   runFinishDrag,
   runItemPointerEnter,
+  runPointerCancel,
   runPointerDown,
   runPointerMove,
+  runPointerUp,
   runSegmentKeydown,
   type SegmentItemLike,
   type SegmentItemRect,
   type SegmentPointerHost,
 } from './segment-pointer-session';
 import {
+  applyMeasuredRectsSnapshot,
   runAnimateToIndex,
   runSyncSelectionEffect,
   type SegmentSyncController,
@@ -52,6 +56,7 @@ import {
   measureSegmentTrackRects,
   projectSegmentRenderedItems,
   syncSegmentThumbDom,
+  syncTrackCoveringDataset,
   syncTrackTelemetryDataset,
 } from './thumb-dom-sync';
 
@@ -227,7 +232,7 @@ export class LiquidSegmentController<T extends string> {
   lastSyncedValue: T | null | undefined = undefined;
   destroyed = false;
   private lastRubberKey = '0,0,1,1,50% 50%';
-  private lastGeometrySig = '';
+  lastGeometrySig = '';
   private cancelPendingMeasure: (() => void) | null = null;
 
   constructor(cfg: LiquidSegmentControllerConfig<T>) {
@@ -483,9 +488,20 @@ export class LiquidSegmentController<T extends string> {
     });
     this.glDropletAlpha = dropletState.glDropletAlpha;
     this.thumbDomOpacity = dropletState.thumbDomOpacity;
+    // 底栏透镜与底层静息胶囊共享同一钳位几何盒，杜绝尾段交叉融合期双胶囊错位重影。
+    if (caps?.clampToTrackBounds && dropletState.box) {
+      this.thumbX = dropletState.box.centerX - w * 0.5;
+      this.thumbY = dropletState.box.centerY - h * 0.5;
+      this.thumbScaleX = dropletState.box.scaleX;
+      this.thumbScaleY = dropletState.box.scaleY;
+    }
 
     const nextGlVisible = this.glDropletAlpha > 0.001;
     if (this.isGlDropletVisible !== nextGlVisible) this.isGlDropletVisible = nextGlVisible;
+    const isGlCovering =
+      nextGlVisible &&
+      (this.thumbDomOpacity < 0.5 || this.isDragging || this.isPressed || remainingDist > 4);
+    syncTrackCoveringDataset(this.trackDatasetCache, this.cfg.getTrackEl(), isGlCovering);
     this.syncThumbDom();
     if (this.isFallbackLensLive) this.fallbackVisualTick += 1;
   }
@@ -500,6 +516,7 @@ export class LiquidSegmentController<T extends string> {
     this.thumbDomOpacity = 1;
     this.isGlDropletVisible = false;
     this.ptr.cachedDragTrackBox = null;
+    syncTrackCoveringDataset(this.trackDatasetCache, this.cfg.getTrackEl(), false);
     this.syncTrackDeform(0);
     this.cfg.getDropletCanvas()?.hideAndSettle();
   }
@@ -526,31 +543,7 @@ export class LiquidSegmentController<T extends string> {
     snap: { trackW: number; trackH: number; rects: SegmentItemRect[]; sig: string },
     snapToActiveIfIdle = false,
   ): boolean {
-    this.trackW = snap.trackW;
-    this.trackH = snap.trackH;
-    this.itemRects = snap.rects;
-    this.geometryDirty = false;
-    this.lastGeometrySig = snap.sig;
-    if (this.hoveredId !== null) {
-      const idx = this.cfg.getItems().findIndex((entry) => entry.id === this.hoveredId);
-      const r = idx >= 0 ? this.itemRects[idx] : null;
-      if (r && r.w > 0 && r.h > 0) this.hoverRect = r;
-      else this.hoverVisible = false;
-    }
-    const activeRect = this.itemRects[this.activeIndex];
-    if (!activeRect || activeRect.w <= 0 || activeRect.h <= 0) return false;
-    this.measuredReady = true;
-    if (!this.initializedSnap || this.motionSpec.indicatorStrategy === 'instant') {
-      this.initializedSnap = true;
-      this.snapToRect(activeRect);
-    } else if (snapToActiveIfIdle && !this.isDragging) {
-      this.phys.targetX = activeRect.x;
-      this.phys.targetY = activeRect.y;
-      this.phys.targetW = activeRect.w;
-      this.phys.targetH = activeRect.h;
-      if (!this.scheduler.isRunning()) this.snapToRect(activeRect);
-    }
-    return true;
+    return applyMeasuredRectsSnapshot(this, snap, snapToActiveIfIdle);
   }
 
   measureRectsNow(snapToActiveIfIdle = false): boolean {
@@ -616,6 +609,9 @@ export class LiquidSegmentController<T extends string> {
     this.isDragging = false;
     this.ptr.pointerArmed = false;
     this.ptr.activePointerId = null;
+    this.ptr.pressedItemIndex = null;
+    this.ptr.pressedItemId = null;
+    detachPointerSessionWindowListeners(this.ptr);
     this.stopAnimation();
   }
 
@@ -661,6 +657,7 @@ export class LiquidSegmentController<T extends string> {
       phys: this.phys,
       cfg: { ...this.cfg, computeImpact: this.cfg.physics.computeJellyImpactImpulse },
       state: this,
+      isSchedulerRunning: this.isSchedulerRunning,
       clearHover: this.clearHover,
       measureRectsNow: (snap) => this.measureRectsNow(snap),
       applyPressCompress: this.applyPressCompress,
@@ -677,6 +674,14 @@ export class LiquidSegmentController<T extends string> {
 
   handleTrackPointerMove(event: PointerEvent): void {
     runPointerMove(this.asPointerHost(), event);
+  }
+
+  handleTrackPointerUp(event: PointerEvent): void {
+    runPointerUp(this.asPointerHost(), event);
+  }
+
+  handleTrackPointerCancel(event: PointerEvent): void {
+    runPointerCancel(this.asPointerHost(), event);
   }
 
   finishDrag(cancelled: boolean): void {
@@ -699,6 +704,7 @@ export class LiquidSegmentController<T extends string> {
 
   handleTrackPointerLeave(): void {
     this.clearHover();
+    if (this.ptr.pointerArmed && this.cfg.getVariant() === 'dock') return;
     if (!this.isDragging && this.isPressed) {
       this.isPressed = false;
       this.phys.targetOvershoot = 0;
@@ -774,6 +780,7 @@ export class LiquidSegmentController<T extends string> {
       onCleanup: () => {
         this.destroyed = true;
         this.ptr.dragCommitToken += 1;
+        detachPointerSessionWindowListeners(this.ptr);
         this.cancelPendingMeasure?.();
         this.cancelPendingMeasure = null;
         this.stopAnimation();

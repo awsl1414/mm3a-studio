@@ -220,6 +220,7 @@ onMount(() => ctrl.mount());
   data-orientation={orientation}
   data-optical-engine={ctrl.effectiveOpticalEngine}
   data-gl-active="0"
+  data-gl-covering="0"
   data-droplet-alpha="0.000"
   data-droplet-scale-x="1.0000"
   data-droplet-scale-y="1.0000"
@@ -237,10 +238,10 @@ onMount(() => ctrl.mount());
   style:transform-origin={!bare && ctrl.hasTrackDeform ? ctrl.trackRubber.origin : undefined}
   onpointerdown={(e) => ctrl.handleTrackPointerDown(e)}
   onpointermove={(e) => ctrl.handleTrackPointerMove(e)}
-  onpointerup={() => ctrl.finishDrag(false)}
-  onpointercancel={() => ctrl.finishDrag(true)}
-  onlostpointercapture={() => ctrl.finishDrag(true)}
+  onpointerup={(e) => ctrl.handleTrackPointerUp(e)}
+  onpointercancel={(e) => ctrl.handleTrackPointerCancel(e)}
   onpointerleave={() => ctrl.handleTrackPointerLeave()}
+  oncontextmenu={variant === 'dock' ? (e) => e.preventDefault() : undefined}
   onfocusout={(e) => ctrl.handleTrackFocusOut(e)}
   onkeydown={(e) => ctrl.handleKeydown(e)}
 >
@@ -375,7 +376,15 @@ onMount(() => ctrl.mount());
   }
 
   .lg-seg-track[data-variant='dock'] {
-    touch-action: pan-y;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+
+  .lg-seg-track[data-variant='dock'] .lg-seg-btn {
+    touch-action: none;
+    -webkit-touch-callout: none;
   }
 
   .lg-seg-disabled {

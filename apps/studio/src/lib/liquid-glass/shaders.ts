@@ -162,11 +162,12 @@ vec3 tabSeen(vec2 p, vec2 h) {
   float inner = min(60.0, 0.15 * size) * uTab.x * tabProfile(within, min(0.1 * size, 20.0) * uTab.x);
   float below = 9.0 * uTab.y * tabProfile(within + inner, 36.0);
   vec3 ground = backdrop(tabUv(p + f.xy * (below * uTab.x - inner)));
-  // 浮起态仅对底层玻璃面施加极轻纯净晶面提亮（顶部柔和穹顶光泽），归位时按 uFrost 平滑收敛至静息胶囊色 uColor，绝不雾化前景文字与图标
-  float clearLift = (1.0 - uFrost) * uStrength;
+  // 浮起态仅对底层玻璃面施加极轻纯净晶面提亮（顶部柔和穹顶光泽），落位进入交叉窗口前完全收敛至静息胶囊色 uColor，绝不雾化前景文字与图标
+  float clearLift = smoothstep(0.18, 0.72, 1.0 - uFrost) * uStrength;
   float domeLift = (1.0 - smoothstep(-1.0, 0.25, p.y / max(h.y, 1.0))) * mix(0.10, 0.08, uIsDark);
   ground = mix(ground, mix(vec3(1.0), uColor, uIsDark * 0.5), (mix(0.10, 0.14, uIsDark) + domeLift) * clearLift);
-  ground = mix(ground, uColor, uFrost);
+  float restFill = smoothstep(0.0, 0.74, uFrost);
+  ground = mix(ground, uColor, restFill);
   float material = 0.2 * size * uTab.x * tabProfile(within, 0.16 * size);
   float content = 17.5 * uTab.x * tabProfile(within + material, 11.2);
   vec4 label = texture(uFront, tabUv((p - f.xy * (material + content)) / max(uTab.z, 1e-3)));
@@ -230,14 +231,16 @@ void main() {
       float farSh = 1.0 - smoothstep(-10.0, max(uShadowSoft * 1.5, 1.5), shape(local - vec2(0.0, uShadowOffset * 1.6)));
       sh = clamp((nearSh + farSh) * uShadow * vFade * outside, 0.0, 0.65) * edgeFade;
     }
-    // 静息态贴合投影（随 uFrost 连续接管，与 CSS .lg-seg-thumb-liquid 静息阴影无缝一致）
+    // 静息态贴合投影（仅普通分段启用；tabLens 底栏静息胶囊无外投影，避免落位退场阴影跳变）
     float restSoft = 4.0 * uCssPx;
     float restSh =
-      (1.0 - smoothstep(-1.0 * uCssPx, restSoft, shape(local - vec2(0.0, 1.2 * uCssPx)))) *
-      mix(0.055, 0.22, uIsDark) *
-      smoothstep(-0.5 * uCssPx, 1.5 * uCssPx, dist) *
-      uFrost *
-      edgeFade;
+      uTab.x > 0.0
+        ? 0.0
+        : (1.0 - smoothstep(-1.0 * uCssPx, restSoft, shape(local - vec2(0.0, 1.2 * uCssPx)))) *
+          mix(0.055, 0.22, uIsDark) *
+          smoothstep(-0.5 * uCssPx, 1.5 * uCssPx, dist) *
+          uFrost *
+          edgeFade;
     sh = max(sh, restSh);
   }
 
@@ -326,8 +329,9 @@ void main() {
     : vec3(1.0);
   glass += rimCol * (rimLine * rimDir * uRim + fresnel * front * uFresnel * step(0.001, uRim));
 
-  // 浮起态 0.65px 极细晶边轮廓线（强化亮/暗主题下的浮空边界层次，落位时平滑交接给 uRestBorder）
-  float edgeHairline = smoothstep(-0.75 * uCssPx - aa, -0.75 * uCssPx + aa, dist) * (1.0 - uFrost) * uStrength;
+  // 浮起态 0.65px 极细晶边轮廓线（tabLens 在落位交叉窗口前平滑消隐，杜绝暗色模式亮环突灭）
+  float hairlinePhase = uTab.x > 0.0 ? smoothstep(0.22, 0.70, 1.0 - uFrost) : (1.0 - uFrost);
+  float edgeHairline = smoothstep(-0.75 * uCssPx - aa, -0.75 * uCssPx + aa, dist) * hairlinePhase * uStrength;
   vec3 hairlineCol = mix(vec3(0.12, 0.16, 0.24), vec3(1.0), uIsDark);
   glass = mix(glass, hairlineCol, edgeHairline * mix(0.15, 0.22, uIsDark));
 
@@ -345,7 +349,8 @@ void main() {
   // 静息态 0.5px 极细外轮廓与 1px 顶沿冰晶高光（随 uFrost 渐变，与静息 CSS 胶囊 1:1 衔接）
   if (uFrost > 0.001) {
     float restTopLine = (1.0 - smoothstep(0.0, 1.2 * uCssPx, abs(dist + 0.6 * uCssPx))) * up;
-    glass = mix(glass, vec3(1.0), restTopLine * mix(0.65, 0.22, uIsDark) * uFrost);
+    float restTopAlpha = uTab.x > 0.0 ? mix(0.36, 0.16, uIsDark) : mix(0.65, 0.22, uIsDark);
+    glass = mix(glass, vec3(1.0), restTopLine * restTopAlpha * uFrost);
     if (uRestBorder.a > 0.001) {
       float borderMask = smoothstep(-0.65 * uCssPx - aa, -0.65 * uCssPx + aa, dist);
       glass = mix(glass, uRestBorder.rgb, borderMask * uRestBorder.a * uFrost);

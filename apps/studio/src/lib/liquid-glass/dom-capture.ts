@@ -498,7 +498,24 @@ export function captureSegmentSceneTextures(options: {
     capStyle?.backgroundColor,
     themeCtx.isDark ? [0.13, 0.14, 0.18, 0.8] : [0.92, 0.93, 0.96, 0.65],
   );
-  const trackRgb = compositeRgbaOverRgb(trackBgRgba, surfaceRgb);
+  const panelRgb = parseCssColorToRgb01(
+    studioPanel,
+    themeCtx.isDark ? [0.15, 0.16, 0.2] : [1, 1, 1],
+  );
+  const dockBackingRgb: Rgb =
+    variant === 'dock'
+      ? [
+          surfaceRgb[0] * 0.45 + panelRgb[0] * 0.55,
+          surfaceRgb[1] * 0.45 + panelRgb[1] * 0.55,
+          surfaceRgb[2] * 0.45 + panelRgb[2] * 0.55,
+        ]
+      : surfaceRgb;
+  const baseTrackRgb = compositeRgbaOverRgb(trackBgRgba, dockBackingRgb);
+  // 还原 .mobile-bottom-dock-capsule 顶向微光渐变对静息胶囊合色的轻微提亮，消除深/浅色落位色差。
+  const trackRgb =
+    variant === 'dock'
+      ? compositeRgbaOverRgb([1, 1, 1, themeCtx.isDark ? 0.05 : 0.14], baseTrackRgb)
+      : baseTrackRgb;
 
   const thumbEl = trackEl.querySelector<HTMLElement>('.lg-seg-thumb');
   const thumbStyle =
@@ -564,6 +581,23 @@ export function captureSegmentSceneTextures(options: {
           capR,
         );
         backCtx.fillStyle = capStyle.backgroundColor;
+        backCtx.fill();
+        const sheenGrad = backCtx.createLinearGradient(
+          0,
+          capRect.top - originTop,
+          0,
+          capRect.top - originTop + capRect.height,
+        );
+        sheenGrad.addColorStop(
+          0,
+          themeCtx.isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(255, 255, 255, 0.44)',
+        );
+        sheenGrad.addColorStop(
+          0.48,
+          themeCtx.isDark ? 'rgba(255, 255, 255, 0.02)' : 'rgba(255, 255, 255, 0.08)',
+        );
+        sheenGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+        backCtx.fillStyle = sheenGrad;
         backCtx.fill();
       }
       const capBw =

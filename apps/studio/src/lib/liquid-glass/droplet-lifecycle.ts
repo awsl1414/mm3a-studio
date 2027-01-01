@@ -10,6 +10,7 @@ import {
   resolveTrackCornerRadiusPx,
   scheduleDeferredGlRecapture,
   scheduleIdleTask,
+  smoothstep01,
 } from './geometry';
 import { OPTION_UNITS, resolveLensOpticalProfile } from './optical-constants';
 import { sharedLiquidGlassRenderer } from './renderer';
@@ -386,9 +387,16 @@ export class DropletCanvasLifecycle {
       return 'css-fallback';
     }
     if (!this.engine.isReadyAndAcquired()) {
-      this.pendingAsyncPrewarm = true;
-      this.schedulePrewarm(true);
-      return 'css-fallback';
+      if (this.isPinnedSlot()) {
+        if (!this.engine.ensureAcquired(true)) {
+          this.reportEngine('css-fallback', false);
+          return 'css-fallback';
+        }
+      } else {
+        this.pendingAsyncPrewarm = true;
+        this.schedulePrewarm(true);
+        return 'css-fallback';
+      }
     }
     this.engine.setActive(true);
     if (this.sceneDirty || !this.engine.hasTextures) {
@@ -512,12 +520,17 @@ export class DropletCanvasLifecycle {
       tabMode:
         frame.tabMode ??
         (profile.mode === 'tab'
-          ? {
-              lift: Math.max(frame.pressClear, 1e-4),
-              size: Math.max(0, Math.min(1, frame.lift)),
-              zoom: 1 + 0.12 * Math.max(0, Math.min(1, frame.lift)),
-              pxScale: (2 * frame.halfH) / 78,
-            }
+          ? (() => {
+              // 落位尾段进入交叉淡出前将折射与放大平稳收敛至 1:1，确保与底层 DOM 图标文字逐像素重合。
+              const refractPhase = smoothstep01(0.16, 0.72, frame.pressClear);
+              const zoomPhase = smoothstep01(0.18, 0.78, Math.max(0, Math.min(1, frame.lift)));
+              return {
+                lift: Math.max(refractPhase, 1e-4),
+                size: zoomPhase,
+                zoom: 1 + 0.12 * zoomPhase,
+                pxScale: (2 * frame.halfH) / 78,
+              };
+            })()
           : null),
       overlayLeftCss: this.overlayLeftCss + (frame.overlayShiftX ?? 0),
       overlayTopCss: this.overlayTopCss + (frame.overlayShiftY ?? 0),
