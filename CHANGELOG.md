@@ -2,6 +2,23 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 规范与语义化版本（[Semantic Versioning](https://semver.org/lang/zh-CN/)）。
 
+## [1.0.0-rc.3] - 2027-01-01
+
+> **MM3A Studio 1.0 首个全 6 平台完整发布的候选预览版（Release Candidate 3）。** 面向水月雨 **MOONDROP MM3A（`MD-SP-007`）** 有源监听音箱，一次性完整交付 **macOS / Windows（EXE + MSI）/ Linux（x86_64 & ARM64，含 Arch Linux Pacman）/ Android / iOS** 与 **`mm3a-cli`** 全套产物，并与正式版享有同等完整签名与构建溯源校验。
+
+### 核心亮点与更新（Highlights）
+
+- **全 6 平台与全架构完整交付**：
+  - **Windows x64**：同时提供支持验签自升级的 **NSIS `.exe`** 安装包与 **`.msi`** 静默部署安装包（预览版自动按 Windows Installer 规范映射 MSI 内部版本号，运行时保留真实 `1.0.0-rc.3` 版本号）；
+  - **macOS Apple Silicon**：原生双层液态玻璃（Liquid Glass）三窗工作台（主控台 + 状态栏快捷浮窗 + 可选透明桌宠），支持 DMG 安装与验签自升级；
+  - **Linux（`x86_64` & `ARM64`）**：全架构提供 AppImage（支持验签自升级）、`.deb`、`.rpm` 与内置安装来源标记的 **Arch Linux / Manjaro Pacman 包（`.pkg.tar.zst`）**；
+  - **移动端（Android / iOS）与 `mm3a-cli`**：Android 正式签名 16 KB 对齐 ARM64 APK、iOS 零 MFi 侧载 IPA 与 4 架构 `mm3a-cli` 命令行工具包。
+- **包管理器托管更新体验**：
+  - 自动识别 **Homebrew Cask**、**Arch Linux / Manjaro（Pacman / AUR 正式版 `mm3a-studio-bin` 与预览版 `mm3a-studio-pre-bin`）**、**Debian / Ubuntu（`.deb`）** 与 **Fedora / openSUSE（`.rpm`）** 安装来源；
+  - 托管安装下仍会第一时间检测并提醒新版本，展示对应包管理器升级命令与一键复制按钮，并严格禁止应用内原地覆写托管文件；独立安装包（macOS DMG、Windows `.exe`、Linux `AppImage`）继续享受签名校验的应用内一键自升级。
+- **预览版同等完整签名与全链路校验**：
+  - 预览版（`vX.Y.Z-rc.N`）与正式版（`vX.Y.Z`）享有同等完整的四端应用自升级签名（macOS / Windows / Linux x86_64 / Linux ARM64 `latest.json`）、Android 正式发布签名、`SHA256SUMS.txt` 与 GitHub Sigstore / SLSA 构建溯源证明。
+
 ## [1.0.0-rc.2] - 2027-01-01
 
 > **MM3A Studio 1.0 全平台候选预览版（Release Candidate 2）。** 在 `rc.1` 基础上完成全 6 平台构建修复、包管理器托管更新适配与预览通道同等完整签名校验，全面覆盖 **macOS / Windows / Linux（x86_64 & ARM64，含 Arch Linux Pacman）/ Android / iOS** 与 **`mm3a-cli`**。
