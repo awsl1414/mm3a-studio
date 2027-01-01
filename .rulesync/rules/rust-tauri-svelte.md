@@ -33,7 +33,18 @@ globs: ["Cargo.toml", "crates/**", "apps/**", "biome.json"]
 - **GPU 优先与原语复用**：高频图表/电平表/粒子/玻璃优先 GPU 合成管线，重计算按收益下沉 Web Worker / WASM（细则见 `performance-and-decoupling` 规则）；主视图与卡片复用 `apps/studio/src/components/ui/`（`PageContainer`/`SectionCard`/`SettingRow`/`KeyValueRow`/`StatusBanner`/`AppModal`/`LiquidGlassSegment`/`LiquidCardSelector`/`StudioSlider`/`ToastStack`），禁手写样板；布局/导航/主题/浮窗改动必过 `make ui-geometry-verify`（Headless Chromium 检 7 页×双语 0 px 跳变、`KeyValueRow` 零折行、920×620、360×520 与 260×280 桌宠零溢出）。
 - **代码质量**：遵循 `biome.json`（2 空格、100 列、单引号），提交前过 `biome check .`、`make ui-arch-verify`、`svelte-check`、Vitest、`build`；注释只写原因、约束与不变量。
 
-## 4. i18n 与 SSOT 常量
+## 4. 状态机三表先行与五象限测试红线
+
+- **三表先行（设计前强制列出）**：凡涉及多步向导、跨窗同步或异步硬件/网络写操作，编码前必须给出：① **前置守卫表**（每步入口与按钮的启用/禁用条件及前后端双重校验）；② **外部扰动失效表**（断连、切源、切轨、切号/切区、Keep-Alive 切页、系统休眠唤醒、跨窗并发触发时哪些状态必须立即失效/回退/清理）；③ **锁定免疫表**（如 OTA 刷机及 `>=5s` 保连锁定期间，免疫非目标事件并强制阻断一切硬件写 IPC / 托盘 / 快捷键 / 自动化 / 导航跳转）。
+- **显式状态机**：超过 2 步或涉及异步硬件写/刷机的向导，严禁靠多个隐式 `$effect` + 松散 `$state` 拼接；必须抽离纯 TypeScript 无副作用状态机模块（`*-machine.ts`），并配套 `State × Event` 表驱动单测。
+- **五象限测试硬门槛**：关键状态流与 Store/Service 必须覆盖全部五象限，缺一不可：
+  1. **Q1 正向主路径**（Happy Path）；
+  2. **Q2 负向禁用门禁**（前置未满足时按钮/步骤/IPC 必拒）；
+  3. **Q3 外部扰动 TOCTOU**（断连/切源/切轨/切号/切页/休眠中途扰动时前端即时失效 + 后端 Fail-Closed 实查）；
+  4. **Q4 并发与慢请求竞态**（双并发互斥、慢响应晚归经 `epoch`/`LatestRequestGate` 丢弃、资源 `try/finally` 释放）；
+  5. **Q5 连续多轮与后端快照回推**（Round 1 达 `completed`/`failed` 终态后不重启应用直入 Round 2，验证终态归零且周期性后端 `StudioSnapshotDto` 回推绝不复活上一轮状态）。
+
+## 5. i18n 与 SSOT 常量
 
 - 用户文案（含 `aria-label`/清单/彩蛋）归口 `apps/studio/src/lib/i18n/locales/`，Store 禁缓存译文；Rust 仅返 `code`+`details`，托盘/标题随 `StudioLocale` 刷新；过 `i18n.test.ts` 全键/arity/零汉字/文案门禁。
 - 常量唯一归口：`crates/mm3a-protocol/src/constants.rs`、`crates/mm3a-fot/src/layout.rs`、`apps/studio/src/lib/constants.ts`、`firmware/tools/manifest_loader.py`。

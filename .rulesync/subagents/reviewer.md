@@ -22,11 +22,14 @@ claudecode:
    - **复用与旧债清零**：无重复造轮子、无并存历史兼容壳或临时草稿入仓；
    - **DTO 单源零漂移**：`162` 个 Rust DTO ↔ `types.generated.ts`（`make check-dto` 已接入 `make verify` 串行 `after` 阶段强校验）与 `studio-contract.fixture.json` 双向一致；
    - **途中 Bug 链式排查**：修改途中发现的 Bug 必须沿上下游与同类模式排查并补回归测试，严禁局部打补丁或跳过。
-4. **SSOT、架构、分层、i18n 与用户文案合规**：
+4. **状态机三表与五象限测试强制核查（硬阻断）**：
+   - 改动涉及多步向导、跨窗同步或异步硬件/网络写操作时，核验超过 2 步的流程是否抽离无副作用纯 TS 状态机（`*-machine.ts`），是否具备前置守卫 / 外部扰动失效 / 锁定免疫三表约束与 Q1..Q5 五象限测试；
+   - **若缺少负向禁用门禁（Q2）、TOCTOU 后端复检（Q3）、代际守卫（`epoch` / `LatestRequestGate`，Q4）或连续多轮与后端快照回推测试（Q5），直接判不通过（P0 阻断）**。
+5. **SSOT、架构、分层、i18n 与用户文案合规**：
    - `mm3a-protocol` 零 I/O；传输 Trait 对象安全；两级 Fail-Closed 身份门控；`src-tauri` 零平行状态/策略表、严格 CSP、最小 `capabilities/`；生产 Rust 零 `unsafe`/`unwrap`/`expect`/`panic!` 与字符串匹配错误分类；`.svelte` 禁直调 Tauri IPC / `.getTransport()`；生产 `dist` 零 Mock/调试残留；
    - 常量归口单一源（零跨层魔术数字）；i18n 零硬编码、`i18n.test.ts` 全键对齐零残留汉字；
    - **用户文案合规（对齐 `ui-copy-standards.md`）**：UI、`apps/site`、`README*.md`、`CHANGELOG.md`/Release 严禁外泄内部波次号（`Wxx`/`REQ-*`）、协议/寄存器/补丁黑话、测试 KPI 表、多余 `!`/`！` 或首屏文字墙。
-5. **治理与语言合规**：仅改 `.rulesync/` 源头（未手改生成目录）、未提交 `*.fot`/`*.bin`/`.venv/`、全量简体中文且专有名词准确。
+6. **治理与语言合规**：仅改 `.rulesync/` 源头（未手改生成目录）、未提交 `*.fot`/`*.bin`/`.venv/`、全量简体中文且专有名词准确。
 
 ## 输出要求与边界
 - 按「P0 阻断问题 / P1 重要建议 / P2 轻微优化 / 已确认合规项」输出简洁可执行清单，每条附精确 `file:line` 与实测证据。
