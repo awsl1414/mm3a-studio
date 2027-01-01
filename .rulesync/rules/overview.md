@@ -29,7 +29,7 @@ globs: ["**/*"]
 7. **只改治理源头与资产红线**：禁手改 `AGENTS.md`/`.agents/`/`.claude/`/`.codex/`/`.cursor/`（根 `AGENTS.md` 由 `agy` 与现代 Claude Code 直接共享），改 `.rulesync/` 后运行 `make sync`；未经授权禁 `git switch`/`checkout <branch>`/`push`；禁提交 `*.fot`/`*.bin`/`*.elf`/密钥/`.env`/`.venv/`（全 5 端匿名自动下载官方 `1.2.5` 基线须过 E-10+SSRF 白名单+SHA-256，仅本地缓存）。
 8. **正交注册表与双生命周期设计**：多维可变能力（主题、材质、动效物理、常驻氛围、一次性彩蛋、AI Provider）须正交拆分为独立可插拔注册表，新增扩展仅增 1 文件 + 1 行注册且关闭材质 `off` 不阉割动效；常驻低打扰背景与一次性高光剧场严格分离，后者有限时长收尾归零 GPU 且绝不篡改既有偏好。
 9. **用户文案与工程分离**：面向用户表面（UI、`apps/site`、`README*.md`、`CHANGELOG.md`/Release）禁外泄内部波次/协议黑话与测试 KPI，首屏精简左对齐、开发者专区折叠沉底（细则见 `ui-copy-standards`）。
-10. **反熵增六道防线（Agent-First）**：软预警 `600 L` / 硬红线 `800 L`（超限先拆后改）；`too_many_lines` 棘轮只降不升、异步 Rust 禁新增 `block_on`；先查复用并同步删旧债；库 `default` 禁含 `clap`/`mock`/`schemars`、桌面禁双 TLS；`main` 稳发 / `dev` 日常 +「3+1 消化节拍」；途中 Bug 链式排查补回归（细则见 `performance-and-decoupling` 与 `rust-tauri-svelte`）。
+10. **反熵增六道防线（Agent-First）**：软预警 `600 L` / 硬红线 `800 L`（超限先拆后改）；`too_many_lines` 棘轮只降不升、异步 Rust 禁新增 `block_on`；先查复用并同步删旧债；库 `default` 禁含 `clap`/`mock`/`schemars`、桌面禁双 TLS；唯一双轨发版：正式 `vX.Y.Z`（`main`）/ 预览 `vX.Y.Z-rc.N`（`dev`）+「3+1 消化节拍」；途中 Bug 链式排查补回归（细则见 `performance-and-decoupling` 与 `rust-tauri-svelte`）。
 
 ## 3. 核心命令与三层规则导航
 

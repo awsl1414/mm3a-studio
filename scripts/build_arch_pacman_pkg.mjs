@@ -46,7 +46,8 @@ const DEFAULT_LICENSE_FILE = path.join(DEFAULT_REPO_ROOT, 'LICENSE');
 const DEFAULT_PACKAGER = 'logan_reed <liulingzhang.work@icloud.com>';
 
 const SUPPORTED_ARCHES = new Set(['x86_64', 'aarch64']);
-const SEMVER_RE = /^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+export const STABLE_VERSION_RE = /^[0-9]+\.[0-9]+\.[0-9]+$/;
+export const RC_VERSION_RE = /^[0-9]+\.[0-9]+\.[0-9]+-rc\.[1-9][0-9]*$/;
 const REQUIRED_METADATA_ORDER = ['.PKGINFO', '.MTREE', '.INSTALL'];
 const REQUIRED_PKGINFO_KEYS = [
   'pkgname',
@@ -138,20 +139,22 @@ export function parsePkgbuild(content) {
 }
 
 /**
- * 将 SemVer 版本号转换为合法 pacman `pkgver-pkgrel`（`pkgver` 段禁含 `-`）。
+ * 将确定性发版号（仅 `X.Y.Z` 或 `X.Y.Z-rc.N`，`N >= 1`）转换为合法 pacman `pkgver-pkgrel`。
  */
 export function toPacmanPkgver(rawVersion, pkgrel = '1') {
   const version = String(rawVersion ?? '')
     .trim()
     .replace(/^v/, '');
-  if (!SEMVER_RE.test(version)) {
-    throw new Error(`Invalid version "${rawVersion}": expected SemVer (e.g. 1.0.0 or 1.0.0-rc.1)`);
+  if (!STABLE_VERSION_RE.test(version) && !RC_VERSION_RE.test(version)) {
+    throw new Error(
+      `Invalid version "${rawVersion}": only "X.Y.Z" (stable) and "X.Y.Z-rc.N" (preview, N >= 1) are allowed`,
+    );
   }
   const cleanRel = String(pkgrel ?? '1').trim();
   if (!/^[0-9]+(?:\.[0-9]+)?$/.test(cleanRel)) {
     throw new Error(`Invalid pkgrel "${pkgrel}": expected positive integer`);
   }
-  const sanitized = version.replace(/\+.*$/, '').replaceAll('-', '_');
+  const sanitized = version.replace('-', '_');
   return `${sanitized}-${cleanRel}`;
 }
 

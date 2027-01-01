@@ -179,16 +179,30 @@ test('CLI 模式: 同时输出 updater-notes.txt 与 release-notes.md', () => {
   });
 });
 
-test('renderReleaseNotes: stable vs prerelease 双通道渲染与冲突参数拦截', () => {
+test('renderReleaseNotes: stable vs prerelease 双通道渲染与非法/冲突参数 Fail-Closed 拦截', () => {
   assert.equal(resolveReleaseChannel('v1.1.0'), 'stable');
-  assert.equal(resolveReleaseChannel('v1.1.0-beta.1'), 'prerelease');
-  assert.equal(resolveReleaseChannel('v1.1.0-rc.2'), 'prerelease');
-  assert.equal(resolveReleaseChannel('v0.9.0'), 'prerelease');
-  assert.equal(resolveReleaseChannel('v1.1.0', { channel: 'prerelease' }), 'prerelease');
+  assert.equal(resolveReleaseChannel('v0.9.0'), 'stable');
+  assert.equal(resolveReleaseChannel('v1.1.0-rc.1'), 'prerelease');
+  assert.equal(resolveReleaseChannel('v1.1.0-rc.12'), 'prerelease');
+  for (const invalid of [
+    'v1.1.0-alpha.1',
+    'v1.1.0-beta.1',
+    'v1.1.0-rc.0',
+    'v1.1.0-rc.01',
+    'v1.1.0-rc',
+    'v1.1.0-rc.1+build.1',
+    '1.1.0',
+  ]) {
+    assert.throws(() => resolveReleaseChannel(invalid), /Invalid release tag/);
+  }
+  assert.throws(() => resolveReleaseChannel('v1.1.0', { channel: 'prerelease' }));
+  assert.throws(() => resolveReleaseChannel('v1.1.0', { prerelease: true }));
+  assert.throws(() => resolveReleaseChannel('v1.1.0-rc.1', { channel: 'stable' }));
+  assert.throws(() => resolveReleaseChannel('v1.1.0-rc.1', { prerelease: false }));
   assert.throws(() => resolveReleaseChannel('v1.1.0', { channel: 'stable', prerelease: true }));
 
   withTempDir((assetsDir) => {
-    const preTag = 'v1.1.0-beta.1';
+    const preTag = 'v1.1.0-rc.1';
     touch(assetsDir, `MM3A-Studio-${preTag}-aarch64.dmg`);
     touch(assetsDir, 'latest.json');
 

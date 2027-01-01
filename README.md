@@ -84,7 +84,7 @@ brew upgrade --cask mm3a-studio && brew upgrade mm3a-cli
 
 ### 方式二：下载全 6 端正式版安装包（`v1.0.0`）
 
-> **双通道更新**：日常使用默认接收**正式版（Stable）**；如果你想提前体验新功能，可在桌面端「设置 → 应用更新」中开启「接收预览版更新」（预览版为 `vX.Y.Z-beta.N` / `rc.N`，Arch Linux 用户可使用 `mm3a-studio-pre-bin` 追踪预览通道，正式版用户继续使用 `mm3a-studio-bin`）。
+> **双通道更新**：日常使用默认接收**正式版（Stable）**；如果你想提前体验新功能，可在桌面端「设置 → 应用更新」中开启「接收预览版更新」（预览版为 `vX.Y.Z-rc.N`，Arch Linux 用户可使用 `mm3a-studio-pre-bin` 追踪预览通道，正式版用户继续使用 `mm3a-studio-bin`）。
 
 前往 [**GitHub Releases（v1.0.0）**](https://github.com/awsl1414/mm3a-studio/releases) 或 [**官方产品页**](https://awsl1414.github.io/mm3a-studio/) 下载对应平台的正式版安装包：
 

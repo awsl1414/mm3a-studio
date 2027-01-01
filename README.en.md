@@ -84,7 +84,7 @@ brew upgrade --cask mm3a-studio && brew upgrade mm3a-cli
 
 ### Option 2: Download Official `v1.0.0` Installers (All 6 Platforms)
 
-> **Dual Release Channels**: Everyday users receive **Stable** releases by default. To try upcoming features early, toggle **Receive preview updates** in **Settings → App Updates** on desktop (preview builds use `vX.Y.Z-beta.N` / `rc.N` tags; Arch Linux users can track previews via `mm3a-studio-pre-bin` while stable users stay on `mm3a-studio-bin`).
+> **Dual Release Channels**: Everyday users receive **Stable** releases by default. To try upcoming features early, toggle **Receive preview updates** in **Settings → App Updates** on desktop (preview builds use `vX.Y.Z-rc.N` tags; Arch Linux users can track previews via `mm3a-studio-pre-bin` while stable users stay on `mm3a-studio-bin`).
 
 Download pre-built official packages from [**GitHub Releases (v1.0.0)**](https://github.com/awsl1414/mm3a-studio/releases) or the [**Official Website**](https://awsl1414.github.io/mm3a-studio/):
 

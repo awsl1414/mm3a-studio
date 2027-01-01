@@ -26,21 +26,24 @@
 
 为隔离稳定用户体验与新功能早期尝鲜，发布流水线采用确定性双通道门禁：
 
-| 通道                       | 源分支                            | Tag 规范                                 | GitHub Release                    | Tauri 应用内自升级                            | Homebrew Tap                        | AUR 软件包            |
-| -------------------------- | --------------------------------- | ---------------------------------------- | --------------------------------- | --------------------------------------------- | ----------------------------------- | --------------------- |
-| **正式版（`stable`）**     | **仅 `main`**（强制校验祖先关系） | `vX.Y.Z`（`X >= 1`，无后缀）             | Latest Stable                     | 默认订阅（`Stable`）                          | 自动同步 `mm3a-studio` / `mm3a-cli` | `mm3a-studio-bin`     |
-| **预览版（`prerelease`）** | **`dev`**（亦兼容 `main`）        | `vX.Y.Z-beta.N` / `vX.Y.Z-rc.N` / `v0.x` | Pre-release（顶部含醒目预览提示） | 需在「设置 → 应用更新」开启「接收预览版更新」 | **跳过，绝不同步**                  | `mm3a-studio-pre-bin` |
+| 通道                       | 源分支                            | Tag 规范                | GitHub Release                    | Tauri 应用内自升级                            | Homebrew Tap                        | AUR 软件包            |
+| -------------------------- | --------------------------------- | ----------------------- | --------------------------------- | --------------------------------------------- | ----------------------------------- | --------------------- |
+| **正式版（`stable`）**     | **仅 `main`**（强制校验祖先关系） | `vX.Y.Z`                | Latest Stable                     | 默认订阅（`Stable`）                          | 自动同步 `mm3a-studio` / `mm3a-cli` | `mm3a-studio-bin`     |
+| **预览版（`prerelease`）** | **`dev`**（亦兼容 `main`）        | `vX.Y.Z-rc.N`（`N>=1`） | Pre-release（顶部含醒目预览提示） | 需在「设置 → 应用更新」开启「接收预览版更新」 | **跳过，绝不同步**                  | `mm3a-studio-pre-bin` |
 
 ### 门禁防呆规则（`.github/workflows/release.yml`）
 
-1. **渠道自动判定与互斥校验**：
-   - Tag 匹配 `-(alpha|beta|rc)` 或 `^v0\.` 时，强制判定为 `channel=prerelease`、`prerelease=true`（即使手动触发时传了 `prerelease=false` 也不会被标为正式版）。
-   - 手动触发勾选 `prerelease=true` 但 Tag 无预发布后缀且 `>= 1.0.0` 时，流水线直接报错拒绝，防止无后缀正式版号混入预览通道。
-2. **分支祖先强门禁（fail-closed）**：
+1. **唯一双轨格式与 Fail-Closed 校验**：
+   - 仅允许 **`vX.Y.Z`**（正则 `^v\d+\.\d+\.\d+$` → `channel=stable`、`prerelease=false`）与 **`vX.Y.Z-rc.N`**（正则 `^v\d+\.\d+\.\d+-rc\.[1-9]\d*$` → `channel=prerelease`、`prerelease=true`）。
+   - `-alpha`、`-beta`、`rc.0`、build metadata 及自定义后缀一律报错拒绝，不存在 `v0.x` 隐式预览特例。
+2. **`prerelease` 只读校验防呆**：
+   - 发布通道 100% 由 Tag 本身唯一决定；若手动触发 `workflow_dispatch` 时在 `vX.Y.Z` 上勾选 `prerelease=true`，流水线直接报错拒绝并提示预览版必须使用 `vX.Y.Z-rc.N`。
+   - 对 `vX.Y.Z-rc.N` 强制判定为 `channel=prerelease`、`prerelease=true`（即使未勾选 `prerelease` 也不会被标为正式版）。
+3. **分支祖先强门禁（fail-closed）**：
    - `channel=stable` 强制验证 `git merge-base --is-ancestor "${GITHUB_SHA}" origin/main`，不在 `main` 上直接失败退出。
    - `channel=prerelease` 验证提交属于 `origin/dev` 或 `origin/main`。
-3. **6 处版本号真相源一键同步与校验**：
-   - 统一使用 `make bump-version VERSION=<semver>`（底层调用 `scripts/bump_version.mjs`），一次性同步 `Cargo.toml`（仅 `[workspace.package]`）、根 `package.json`、`apps/studio/package.json`、`apps/studio/src-tauri/tauri.conf.json`、`apps/site/package.json` 与 `packaging/linux/PKGBUILD`（预发布版自动转换为 pacman 合法 `pkgver`，同时保持 `source=` 指向原始 `v<semver>` tag）。
+4. **6 处版本号真相源一键同步与校验**：
+   - 统一使用 `make bump-version VERSION=<ver>`（底层调用 `scripts/bump_version.mjs`），一次性同步 `Cargo.toml`（仅 `[workspace.package]`）、根 `package.json`、`apps/studio/package.json`、`apps/studio/src-tauri/tauri.conf.json`、`apps/site/package.json` 与 `packaging/linux/PKGBUILD`（同步 `_tagver` 原始版本号、Pacman 合法 `pkgver` 如 `1.0.0_rc.1`、`pkgrel=1`，并固定 `source=` 引用 `${_tagver}`）。
    - 脚本**绝不自动执行 `git commit` / `git tag` / `git push`**，仅输出下一步手动操作指引与 `CHANGELOG.md` 章节提醒；`release.yml` 在 `prepare` 阶段调用 `node scripts/bump_version.mjs --check --expected "${VERSION}"` 确保全部 6 处零漂移。
 
 ### 发版操作步骤
@@ -49,15 +52,15 @@
 
 ```bash
 # 1. 预览改动（不写盘），确认无误后执行同步
-make bump-version VERSION=1.1.0-beta.1 ARGS="--dry-run"
-make bump-version VERSION=1.1.0-beta.1
+make bump-version VERSION=1.1.0-rc.1 ARGS="--dry-run"
+make bump-version VERSION=1.1.0-rc.1
 make check-version
 
-# 2. 补充 CHANGELOG.md 对应 ## [1.1.0-beta.1] 章节后手动提交并打标
+# 2. 补充 CHANGELOG.md 对应 ## [1.1.0-rc.1] 章节后手动提交并打标
 git add Cargo.toml package.json apps/studio/package.json apps/studio/src-tauri/tauri.conf.json apps/site/package.json packaging/linux/PKGBUILD CHANGELOG.md
-git commit -m "chore(release): bump version to v1.1.0-beta.1"
-git tag v1.1.0-beta.1
-git push origin dev v1.1.0-beta.1
+git commit -m "chore(release): bump version to v1.1.0-rc.1"
+git tag v1.1.0-rc.1
+git push origin dev v1.1.0-rc.1
 ```
 
 **发正式版（先将 `dev` 合并回 `main`）：**

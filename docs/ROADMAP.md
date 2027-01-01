@@ -22,7 +22,7 @@ flowchart LR
 
 ## S1：治理体系与权威文档（已完成）
 
-- 完善 `.rulesync/`（规则、命令、格式化钩子、MCP、权限、规划/审查子代理、项目上下文技能），并确立 **`main`（稳定正式版 `vX.Y.Z`）/ `dev`（日常开发与预览版 `vX.Y.Z-{beta,rc}.N`）** 双分支双通道发布体系与「3+1 消化节拍」（配合 `make bump-version` 与 `release.yml` 分支强门禁）。
+- 完善 `.rulesync/`（规则、命令、格式化钩子、MCP、权限、规划/审查子代理、项目上下文技能），并确立 **`main`（稳定正式版 `vX.Y.Z`）/ `dev`（日常开发与预览版 `vX.Y.Z-rc.N`）** 双分支双通道发布体系与「3+1 消化节拍」（配合 `make bump-version` 与 `release.yml` 分支强门禁）。
 - 建立 `Makefile`、`scripts/verify.mjs`（并行门禁 + 串行 `interop`/`dto` 零漂移校验）、`.github/workflows/ci.yml`（Linux / macOS / Windows 矩阵）、`upstream-firmware-watch.yml`（每日海外抗抖动官方固件巡检）与 `.github/dependabot.yml`（覆盖 `/` 与 `/apps/studio`）。
 - 产出权威文档套件：`README.md`、`api/README.md`、`docs/FEATURE_TREE.md`、`docs/ARCHITECTURE.md`、`docs/ROADMAP.md`、`docs/HARDWARE_PROTOCOL_SPEC.md`、`docs/MOONDROP_COMMUNITY_API.md`、`docs/VISUAL_DESIGN_AND_EASTER_EGGS.md`。
 - 验收标准：`make sync`、`node scripts/verify.mjs --only agents` 与 `node scripts/verify.mjs --only spec` 退出码均为 `0`。

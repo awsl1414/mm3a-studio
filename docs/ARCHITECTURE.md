@@ -194,6 +194,6 @@ mm3a-studio/
   - 串行 `after` 阶段（避免争用 Cargo 构建锁）：`scripts/verify_fot_interop.py`（Python ↔ Rust `.fot` / `v2_cfg_t` 互验）与 **`node scripts/generate_studio_types.mjs --check`**（`162` Rust DTO ↔ `types.generated.ts` 零漂移校验）。
 - **跨平台 CI 与每日上游固件巡检（`.github/workflows/`）**：
   - `ci.yml`：含 `actionlint` 工作流检查与 `ubuntu-latest` / `macos-latest` / `windows-latest` 三平台矩阵（Linux 跑完整 `make sync && make verify`）；
-  - `release.yml` / `site-pages.yml`：双通道（`main` 正式版 `vX.Y.Z` / `dev` 预览版 `vX.Y.Z-{beta,rc}.N`）分支强门禁、全端 6 平台（含 Linux `x86_64` 与 `ARM64` `.AppImage`/`.deb`/`.pkg.tar.zst`/`.rpm`）签名发布（Ed25519 Minisign `latest.json`、Homebrew Tap 仅限正式版同步）与双语官网自动部署；
+  - `release.yml` / `site-pages.yml`：双通道（`main` 正式版 `vX.Y.Z` / `dev` 预览版 `vX.Y.Z-rc.N`）分支强门禁、全端 6 平台（含 Linux `x86_64` 与 `ARM64` `.AppImage`/`.deb`/`.pkg.tar.zst`/`.rpm`）签名发布（Ed25519 Minisign `latest.json`、Homebrew Tap 仅限正式版同步）与双语官网自动部署；
   - **`upstream-firmware-watch.yml`**：每日 `UTC 02:00`（北京时间 `10:00`）仅拉取公开 JSON 元数据巡检官方 MM3A 固件目录（**严禁在 CI 下载/缓存/提交 `.fot` 或 `.bin`**）；退出码 `10` 去重创建/更新告警 Issue，退出码 `2` 自动等待 `30s` 重试 1 次以抗海外抖动——瞬态网络/WAF 仅上传 30 天诊断 Artifact 与 `::warning::`，`schema_or_contract` 才开唯一契约告警 Issue。
 - **磁盘空间与 Rust 缓存优化（`.kache.toml`）**：仓库根目录启用 `kache` 自动共享编译单元与清理孤立 worktree `target`；日常可通过 `make clean-artifacts`（执行 `kache clean --units -y && kache clean --orphans -y`）按需回收构建空间。

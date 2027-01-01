@@ -8,7 +8,7 @@
  *   3. apps/studio/package.json
  *   4. apps/studio/src-tauri/tauri.conf.json
  *   5. apps/site/package.json
- *   6. packaging/linux/PKGBUILD（`pkgver`、`pkgrel=1` 与 `source=` tag 引用）
+ *   6. packaging/linux/PKGBUILD（`_tagver`、`pkgver`、`pkgrel=1` 与引用 `${_tagver}` 的 `source=`）
  *
  * 本脚本严禁自动执行 `git commit` / `git tag` / `git push`，仅写盘（或 `--dry-run` 预览）并打印手动指引。
  */
@@ -17,11 +17,12 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
-import { toPacmanPkgver } from './build_arch_pacman_pkg.mjs';
+import { RC_VERSION_RE, STABLE_VERSION_RE, toPacmanPkgver } from './build_arch_pacman_pkg.mjs';
 
 const DEFAULT_REPO_ROOT = path.resolve(import.meta.dirname, '..');
-const SEMVER_RE = /^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
-const PRERELEASE_TAG_RE = /^0\.|-(alpha|beta|rc)(?:[.-]|$)/i;
+const EXPECTED_PKGBUILD_SOURCE_LINE =
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: PKGBUILD Bash 变量占位符，需保持原样匹配与写入
+  'source=("${pkgname}-${_tagver}.tar.gz::${url}/archive/refs/tags/v${_tagver}.tar.gz")';
 
 const JSON_MANIFEST_PATHS = [
   'package.json',
@@ -38,9 +39,9 @@ export function normalizeSemver(rawVersion) {
   const version = String(rawVersion ?? '')
     .trim()
     .replace(/^v/, '');
-  if (!SEMVER_RE.test(version)) {
+  if (!STABLE_VERSION_RE.test(version) && !RC_VERSION_RE.test(version)) {
     throw new Error(
-      `Invalid version "${rawVersion}": expected SemVer (e.g. 1.1.0, 1.1.0-beta.1, 1.1.0-rc.1)`,
+      `Invalid version "${rawVersion}": only "X.Y.Z" (stable) and "X.Y.Z-rc.N" (preview, N >= 1) are allowed; alpha/beta/rc.0/custom suffixes are rejected`,
     );
   }
   return version;
@@ -53,7 +54,7 @@ export function toPkgbuildPkgver(rawVersion) {
 
 export function isPrereleaseVersion(rawVersion) {
   const version = normalizeSemver(rawVersion);
-  return PRERELEASE_TAG_RE.test(version);
+  return RC_VERSION_RE.test(version);
 }
 
 function readCargoWorkspaceVersion(content) {
@@ -110,9 +111,13 @@ function replaceJsonTopLevelVersion(content, relPath, nextVersion) {
 }
 
 function parsePkgbuildFields(content) {
+  const tagverMatch = /^_tagver=([^\s#]+)/m.exec(content);
   const pkgverMatch = /^pkgver=([^\s#]+)/m.exec(content);
   const pkgrelMatch = /^pkgrel=([^\s#]+)/m.exec(content);
   const sourceMatch = /^source=\(([^\n]+)\)/m.exec(content);
+  if (!tagverMatch) {
+    throw new Error('packaging/linux/PKGBUILD missing _tagver=');
+  }
   if (!pkgverMatch) {
     throw new Error('packaging/linux/PKGBUILD missing pkgver=');
   }
@@ -123,39 +128,42 @@ function parsePkgbuildFields(content) {
     throw new Error('packaging/linux/PKGBUILD missing source=(...)');
   }
   return {
+    tagver: tagverMatch[1].trim(),
     pkgver: pkgverMatch[1].trim(),
     pkgrel: pkgrelMatch[1].trim(),
     sourceLine: sourceMatch[1].trim(),
   };
 }
 
-function resolvePkgbuildSourceTag(sourceLine, pkgver) {
+function resolvePkgbuildSourceTag(sourceLine, pkgver, tagver) {
   const match = /\/archive\/refs\/tags\/(v[^"')/\s]+)\.tar\.gz/.exec(sourceLine);
   if (!match) {
     return null;
   }
-  return match[1].replace(/\$\{pkgver\}|\$pkgver/g, pkgver);
-}
-
-function buildExpectedSourceLine(nextVersion, nextPkgver) {
-  const tagRef = nextPkgver === nextVersion ? `v\${pkgver}` : `v${nextVersion}`;
-  return `source=("\${pkgname}-\${pkgver}.tar.gz::\${url}/archive/refs/tags/${tagRef}.tar.gz")`;
+  return match[1]
+    .replace(/\$\{_tagver\}|\$_tagver/g, tagver)
+    .replace(/\$\{pkgver\}|\$pkgver/g, pkgver);
 }
 
 function replacePkgbuildVersion(content, nextVersion) {
-  const { pkgver: prevPkgver, pkgrel: prevPkgrel, sourceLine } = parsePkgbuildFields(content);
+  const {
+    tagver: prevTagver,
+    pkgver: prevPkgver,
+    pkgrel: prevPkgrel,
+    sourceLine,
+  } = parsePkgbuildFields(content);
   const nextPkgver = toPkgbuildPkgver(nextVersion);
-  const expectedSourceLine = buildExpectedSourceLine(nextVersion, nextPkgver);
 
-  let updated = content.replace(/^pkgver=[^\r\n]*/m, `pkgver=${nextPkgver}`);
+  let updated = content.replace(/^_tagver=[^\r\n]*/m, `_tagver=${nextVersion}`);
+  updated = updated.replace(/^pkgver=[^\r\n]*/m, `pkgver=${nextPkgver}`);
   updated = updated.replace(/^pkgrel=[^\r\n]*/m, 'pkgrel=1');
-  updated = updated.replace(/^source=\([^\r\n]*\)/m, expectedSourceLine);
+  updated = updated.replace(/^source=\([^\r\n]*\)/m, EXPECTED_PKGBUILD_SOURCE_LINE);
 
   return {
-    previous: `${prevPkgver}-${prevPkgrel}`,
-    next: `${nextPkgver}-1`,
+    previous: `_tagver=${prevTagver}, ${prevPkgver}-${prevPkgrel}`,
+    next: `_tagver=${nextVersion}, ${nextPkgver}-1`,
     previousSource: `source=(${sourceLine})`,
-    nextSource: expectedSourceLine,
+    nextSource: EXPECTED_PKGBUILD_SOURCE_LINE,
     content: updated,
   };
 }
@@ -189,15 +197,22 @@ export function checkVersions({ rootDir = DEFAULT_REPO_ROOT, expectedVersion = '
 
   const pkgbuildPath = path.join(rootDir, 'packaging/linux/PKGBUILD');
   const pkgbuild = parsePkgbuildFields(readFileSync(pkgbuildPath, 'utf8'));
-  const resolvedSourceTag = resolvePkgbuildSourceTag(pkgbuild.sourceLine, pkgbuild.pkgver);
+  const resolvedSourceTag = resolvePkgbuildSourceTag(
+    pkgbuild.sourceLine,
+    pkgbuild.pkgver,
+    pkgbuild.tagver,
+  );
+  const actualSourceLine = `source=(${pkgbuild.sourceLine})`;
   const pkgbuildOk =
+    pkgbuild.tagver === target &&
     pkgbuild.pkgver === expectedPkgver &&
     pkgbuild.pkgrel === '1' &&
-    resolvedSourceTag === expectedSourceTag;
+    resolvedSourceTag === expectedSourceTag &&
+    actualSourceLine === EXPECTED_PKGBUILD_SOURCE_LINE;
   entries.push({
     path: 'packaging/linux/PKGBUILD',
-    actual: `pkgver=${pkgbuild.pkgver}, pkgrel=${pkgbuild.pkgrel}, tag=${resolvedSourceTag ?? '<unrecognized>'}`,
-    expected: `pkgver=${expectedPkgver}, pkgrel=1, tag=${expectedSourceTag}`,
+    actual: `_tagver=${pkgbuild.tagver}, pkgver=${pkgbuild.pkgver}, pkgrel=${pkgbuild.pkgrel}, tag=${resolvedSourceTag ?? '<unrecognized>'}, ${actualSourceLine}`,
+    expected: `_tagver=${target}, pkgver=${expectedPkgver}, pkgrel=1, tag=${expectedSourceTag}, ${EXPECTED_PKGBUILD_SOURCE_LINE}`,
     ok: pkgbuildOk,
   });
 
@@ -284,7 +299,7 @@ export function bumpVersions({ rootDir = DEFAULT_REPO_ROOT, version, dryRun = fa
 function formatNextSteps(result) {
   const tag = result.tag;
   const branch = result.prerelease ? 'dev' : 'main';
-  const channelLabel = result.prerelease ? '预览版（Pre-release）' : '正式版（Stable）';
+  const channelLabel = result.prerelease ? '预览版（vX.Y.Z-rc.N）' : '正式版（vX.Y.Z）';
   const lines = [
     '',
     `下一步手动操作指引（${channelLabel} · 目标分支 ${branch}）：`,
@@ -385,7 +400,7 @@ function main() {
       process.exit(1);
     }
     console.log(
-      `✓ All 6 version sources match ${result.version} (PKGBUILD pkgver=${result.pkgver}-1, tag=v${result.version})`,
+      `✓ All 6 version sources match ${result.version} (PKGBUILD _tagver=${result.version}, pkgver=${result.pkgver}-1, tag=v${result.version})`,
     );
     return;
   }

@@ -1,6 +1,7 @@
 # Maintainer: logan_reed <liulingzhang.work@icloud.com>
 
 pkgname=mm3a-studio
+_tagver=1.0.0
 pkgver=1.0.0
 pkgrel=1
 pkgdesc='MOONDROP MM3A (MD-SP-007) desktop studio, single-owner daemon, and CLI'
@@ -23,24 +24,24 @@ makedepends=(
 )
 install=mm3a-studio.install
 # 发布正式版本时请运行 updpkgsums 更新 sha256sums
-source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
+source=("${pkgname}-${_tagver}.tar.gz::${url}/archive/refs/tags/v${_tagver}.tar.gz")
 sha256sums=('SKIP')
 
 prepare() {
-  cd "${srcdir}/${pkgname}-${pkgver}"
+  cd "${srcdir}/${pkgname}-${_tagver}"
   pnpm install --frozen-lockfile
   cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
 }
 
 build() {
-  cd "${srcdir}/${pkgname}-${pkgver}"
+  cd "${srcdir}/${pkgname}-${_tagver}"
   # 通过 tauri build --no-bundle 构建带 custom-protocol 的桌面主程序，避免指向 devUrl。
   pnpm --filter @mm3a/studio exec tauri build --no-bundle
   cargo build --release --locked -p mm3a-daemon -p mm3a-cli
 }
 
 package() {
-  cd "${srcdir}/${pkgname}-${pkgver}"
+  cd "${srcdir}/${pkgname}-${_tagver}"
 
   install -Dm755 "target/release/mm3a-studio" "${pkgdir}/usr/bin/mm3a-studio"
   install -Dm755 "target/release/mm3a-daemon" "${pkgdir}/usr/bin/mm3a-daemon"

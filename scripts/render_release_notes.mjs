@@ -12,9 +12,10 @@ import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 
+import { RC_VERSION_RE, STABLE_VERSION_RE } from './build_arch_pacman_pkg.mjs';
+
 export const DEFAULT_REPO = 'awsl1414/mm3a-studio';
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
-const TAG_RE = /^v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 
 function escapeRegExp(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -22,14 +23,17 @@ function escapeRegExp(text) {
 
 export function validateTagAndRepo(tag, repo = DEFAULT_REPO) {
   const cleanTag = String(tag ?? '').trim();
-  if (!TAG_RE.test(cleanTag)) {
-    throw new Error(`Invalid release tag "${tag}": expected SemVer prefixed with "v"`);
+  const rawVersion = cleanTag.startsWith('v') ? cleanTag.slice(1) : '';
+  if (!STABLE_VERSION_RE.test(rawVersion) && !RC_VERSION_RE.test(rawVersion)) {
+    throw new Error(
+      `Invalid release tag "${tag}": only "vX.Y.Z" (stable) and "vX.Y.Z-rc.N" (preview, N >= 1) are allowed`,
+    );
   }
   const cleanRepo = String(repo ?? DEFAULT_REPO).trim();
   if (!REPO_RE.test(cleanRepo)) {
     throw new Error(`Invalid GitHub repository "${repo}": expected "<owner>/<repo>"`);
   }
-  return { tag: cleanTag, version: cleanTag.slice(1), repo: cleanRepo };
+  return { tag: cleanTag, version: rawVersion, repo: cleanRepo };
 }
 
 /**
@@ -79,7 +83,7 @@ function formatChangelogBlock(notesBody) {
 }
 
 export function resolveReleaseChannel(tag, { prerelease, channel } = {}) {
-  const { tag: cleanTag } = validateTagAndRepo(tag);
+  const { tag: cleanTag, version } = validateTagAndRepo(tag);
   const hasExplicitChannel = channel !== undefined && channel !== '';
   const hasExplicitPrerelease = prerelease !== undefined;
 
@@ -95,14 +99,18 @@ export function resolveReleaseChannel(tag, { prerelease, channel } = {}) {
     }
   }
 
-  if (hasExplicitChannel) {
-    return channel;
+  const derivedChannel = RC_VERSION_RE.test(version) ? 'prerelease' : 'stable';
+  if (hasExplicitChannel && channel !== derivedChannel) {
+    throw new Error(
+      `Release tag "${cleanTag}" requires channel="${derivedChannel}", got channel="${channel}" (preview tags must use vX.Y.Z-rc.N)`,
+    );
   }
-  if (hasExplicitPrerelease) {
-    return prerelease ? 'prerelease' : 'stable';
+  if (hasExplicitPrerelease && Boolean(prerelease) !== (derivedChannel === 'prerelease')) {
+    throw new Error(
+      `Release tag "${cleanTag}" requires prerelease=${derivedChannel === 'prerelease'}, got prerelease=${Boolean(prerelease)} (preview tags must use vX.Y.Z-rc.N)`,
+    );
   }
-  const tagImpliesPrerelease = /^v0\./.test(cleanTag) || /-(alpha|beta|rc)/i.test(cleanTag);
-  return tagImpliesPrerelease ? 'prerelease' : 'stable';
+  return derivedChannel;
 }
 
 /**
@@ -330,7 +338,7 @@ function parseCliArgs(argv) {
       case '-h':
       case '--help':
         console.log(
-          'Usage: node scripts/render_release_notes.mjs --tag v<semver> [--repo owner/repo] [--channel stable|prerelease] [--prerelease] [--assets-dir <dir>] [--changelog CHANGELOG.md | --notes-file <path>] [--updater-notes-out <path>] [--out <path>]',
+          'Usage: node scripts/render_release_notes.mjs --tag <vX.Y.Z|vX.Y.Z-rc.N> [--repo owner/repo] [--channel stable|prerelease] [--prerelease] [--assets-dir <dir>] [--changelog CHANGELOG.md | --notes-file <path>] [--updater-notes-out <path>] [--out <path>]',
         );
         process.exit(0);
         break;

@@ -7,12 +7,12 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v1.1.0 or v1.1.0-beta.1; empty derives v<Cargo.toml version>)"
+        description: "Release tag (only vX.Y.Z or vX.Y.Z-rc.N; empty derives v<Cargo.toml version>)"
         required: false
         type: string
         default: ""
       prerelease:
-        description: "Publish as a GitHub Pre-release (for v0.x or -alpha/-beta/-rc tags)"
+        description: "Read-only guard: channel is determined solely by tag (vX.Y.Z or vX.Y.Z-rc.N)"
         required: false
         type: boolean
         default: false
@@ -65,20 +65,26 @@ jobs:
           const tag = process.env.EVENT_NAME === 'push'
             ? (process.env.REF_NAME || '').trim()
             : (process.env.INPUT_TAG || '').trim() || `v${cargoVersion}`;
-          if (!/^v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(tag)) {
-            throw new Error(`Invalid release tag format: "${tag}" (expected SemVer prefixed with "v")`);
+          const STABLE_TAG_RE = /^v[0-9]+\.[0-9]+\.[0-9]+$/;
+          const RC_TAG_RE = /^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[1-9][0-9]*$/;
+          const isStable = STABLE_TAG_RE.test(tag);
+          const isRc = RC_TAG_RE.test(tag);
+          if (!isStable && !isRc) {
+            throw new Error(
+              `Invalid release tag format: "${tag}". Only "vX.Y.Z" (stable) and "vX.Y.Z-rc.N" (preview, N >= 1) are allowed; -alpha, -beta, rc.0, build metadata, and custom suffixes are rejected.`,
+            );
           }
           const version = tag.slice(1);
-          const hasPreSuffix = /-(alpha|beta|rc)/i.test(tag);
-          const tagImpliesPre = /^v0\./.test(tag) || hasPreSuffix;
           const inputPre = (process.env.INPUT_PRERELEASE || '').trim() === 'true';
-          if (inputPre && !tagImpliesPre) {
-            throw new Error(`Refusing to publish non-prerelease tag "${tag}" as prerelease; use a suffix like v${version}-beta.1 or v${version}-rc.1.`);
+          if (isStable && inputPre) {
+            throw new Error(
+              `Refusing to publish stable tag "${tag}" with prerelease=true; preview releases must use vX.Y.Z-rc.N (e.g. v${version}-rc.1).`,
+            );
           }
-          if (hasPreSuffix && process.env.INPUT_PRERELEASE === 'false') {
-            console.log(`Tag ${tag} includes prerelease suffix; forcing channel=prerelease.`);
+          if (isRc && process.env.INPUT_PRERELEASE === 'false') {
+            console.log(`Tag ${tag} uses vX.Y.Z-rc.N format; forcing channel=prerelease.`);
           }
-          const isPre = tagImpliesPre || inputPre;
+          const isPre = isRc;
           const channel = isPre ? 'prerelease' : 'stable';
           fs.appendFileSync(process.env.GITHUB_OUTPUT, `tag=${tag}\nversion=${version}\nchannel=${channel}\nprerelease=${isPre}\n`);
           console.log(`Resolved release: tag=${tag}, version=${version}, channel=${channel}, prerelease=${isPre}`);
@@ -100,7 +106,7 @@ jobs:
           fi
           if [ "${CHANNEL}" = "stable" ]; then
             if ! git merge-base --is-ancestor "${GITHUB_SHA}" origin/main; then
-              echo "::error::Stable release tag ${TAG} must be on branch 'main'. To cut a preview release from 'dev', use a prerelease tag such as vX.Y.Z-beta.1 or vX.Y.Z-rc.1."
+              echo "::error::Stable release tag ${TAG} must be on branch 'main'. To cut a preview release from 'dev', use vX.Y.Z-rc.N (e.g. vX.Y.Z-rc.1)."
               exit 1
             fi
             echo "Branch gate passed: stable tag ${TAG} (${GITHUB_SHA}) is an ancestor of origin/main."

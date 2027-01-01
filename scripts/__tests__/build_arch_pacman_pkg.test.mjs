@@ -79,10 +79,20 @@ test('parsePkgbuild: 从仓库 packaging/linux/PKGBUILD 精确解析 SSOT 元数
   assert.ok(meta.depends.includes('systemd-libs'));
 });
 
-test('toPacmanPkgver 与 renderPkgInfo: 规范化 prerelease 版本并生成 ALPM v2 .PKGINFO', () => {
+test('toPacmanPkgver 与 renderPkgInfo: 仅允许 X.Y.Z 与 X.Y.Z-rc.N 并生成 ALPM v2 .PKGINFO', () => {
   assert.equal(toPacmanPkgver('1.0.0', '1'), '1.0.0-1');
+  assert.equal(toPacmanPkgver('1.0.0-rc.1', '1'), '1.0.0_rc.1-1');
   assert.equal(toPacmanPkgver('v1.2.3-rc.1', '2'), '1.2.3_rc.1-2');
-  assert.throws(() => toPacmanPkgver('bad-ver', '1'), /Invalid version/);
+  for (const invalid of [
+    'bad-ver',
+    '1.0.0-alpha.1',
+    '1.0.0-beta.1',
+    '1.0.0-rc.0',
+    '1.0.0-rc.01',
+    '1.0.0-rc.1+build.1',
+  ]) {
+    assert.throws(() => toPacmanPkgver(invalid, '1'), /Invalid version/);
+  }
 
   const meta = parsePkgbuild(readFileSync(PKGBUILD_PATH, 'utf8'));
   const pkgInfo = renderPkgInfo({
@@ -138,6 +148,19 @@ test('buildArchPacmanPackage + CLI --verify: 生成兼容 pacman 的 x86_64 与 
       assert.equal(cliRes.status, 0, cliRes.stderr);
       assert.match(cliRes.stdout, /Verified pacman package/);
     }
+
+    const rcOutPkg = path.join(tmpDir, 'MM3A-Studio-v1.0.0-rc.1-x86_64.pkg.tar.zst');
+    const rcRes = buildArchPacmanPackage({
+      version: '1.0.0-rc.1',
+      arch: 'x86_64',
+      stageDir,
+      daemonPath: daemonBin,
+      cliPath: cliBin,
+      out: rcOutPkg,
+      builddate: 1798761600,
+    });
+    assert.equal(rcRes.pkgver, '1.0.0_rc.1-1');
+    verifyPacmanPackage(rcOutPkg);
   });
 });
 
@@ -169,8 +192,16 @@ test('buildArchPacmanPackage: 缺少必需文件或非法架构时 fail-closed �
   });
 });
 
-test('packaging/linux/PKGBUILD 显式安装 desktop 入口与 hicolor 图标', () => {
+test('packaging/linux/PKGBUILD 显式使用 _tagver、desktop 入口与 hicolor 图标', () => {
   const pkgbuild = readFileSync(PKGBUILD_PATH, 'utf8');
+  assert.match(pkgbuild, /^_tagver=1\.0\.0$/m);
+  assert.match(
+    pkgbuild,
+    /^source=\("\$\{pkgname\}-\$\{_tagver\}\.tar\.gz::\$\{url\}\/archive\/refs\/tags\/v\$\{_tagver\}\.tar\.gz"\)$/m,
+  );
+  const cdMatches = pkgbuild.match(/cd "\$\{srcdir\}\/\$\{pkgname\}-\$\{_tagver\}"/g) ?? [];
+  assert.equal(cdMatches.length, 3);
+  assert.doesNotMatch(pkgbuild, /cd "\$\{srcdir\}\/\$\{pkgname\}-\$\{pkgver\}"/);
   assert.match(pkgbuild, /mm3a-studio\.desktop/);
   assert.match(pkgbuild, /icons\/hicolor\/32x32\/apps\/mm3a-studio\.png/);
   assert.match(pkgbuild, /icons\/hicolor\/128x128\/apps\/mm3a-studio\.png/);
