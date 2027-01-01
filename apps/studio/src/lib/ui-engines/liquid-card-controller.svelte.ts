@@ -17,6 +17,7 @@ import {
 import { glassStore } from '../stores';
 import { motionStore } from '../stores/motion.svelte';
 import { surfaceMaterialRegistry } from '../visual/material-registry';
+import { resolveThumbDomTransform } from './thumb-dom-sync';
 
 export interface CardRect {
   x: number;
@@ -131,6 +132,7 @@ export class LiquidCardController<T extends { id: string }> {
   private hoveredCardEl: HTMLElement | null = null;
   private hoveredCardRect: DOMRect | null = null;
   private lastSyncedThumbEl: HTMLDivElement | null = null;
+  private thumbSizeOverridden = false;
   private lastThumbTransform = '';
   private lastLightX = '';
   private lastLightY = '';
@@ -158,26 +160,28 @@ export class LiquidCardController<T extends { id: string }> {
     if (!thumbEl) return;
     if (thumbEl !== this.lastSyncedThumbEl) {
       this.lastSyncedThumbEl = thumbEl;
+      this.thumbSizeOverridden = false;
       this.lastThumbTransform = '';
       this.lastLightX = '';
       this.lastLightY = '';
     }
-    const baseW = this.thumbBaseW > 0 ? this.thumbBaseW : Math.max(1, this.thumbW);
-    const baseH = this.thumbBaseH > 0 ? this.thumbBaseH : Math.max(1, this.thumbH);
-    const visW = this.thumbW * this.flightScaleX;
-    const visH = this.thumbH * this.flightScaleY;
-    const visX = this.thumbX + (this.thumbW - visW) * 0.5;
-    const visY = this.thumbY + (this.thumbH - visH) * 0.5 + this.flightFloatY;
-    const effScaleX = baseW > 0 ? visW / baseW : 1;
-    const effScaleY = baseH > 0 ? visH / baseH : 1;
-
-    const nextTransform =
-      Math.abs(effScaleX - 1) < 0.0005 && Math.abs(effScaleY - 1) < 0.0005
-        ? `translate3d(${visX.toFixed(2)}px, ${visY.toFixed(2)}px, 0)`
-        : `translate3d(${visX.toFixed(2)}px, ${visY.toFixed(2)}px, 0) scale(${effScaleX.toFixed(4)}, ${effScaleY.toFixed(4)})`;
-    if (nextTransform !== this.lastThumbTransform) {
-      this.lastThumbTransform = nextTransform;
-      thumbEl.style.transform = nextTransform;
+    const synced = resolveThumbDomTransform({
+      thumbEl,
+      baseW: this.thumbBaseW,
+      baseH: this.thumbBaseH,
+      curX: this.thumbX,
+      curY: this.thumbY,
+      curW: this.thumbW,
+      curH: this.thumbH,
+      scaleX: this.flightScaleX,
+      scaleY: this.flightScaleY,
+      floatY: this.flightFloatY,
+      wasSizeOverridden: this.thumbSizeOverridden,
+    });
+    this.thumbSizeOverridden = synced.sizeOverridden;
+    if (synced.transform !== this.lastThumbTransform) {
+      this.lastThumbTransform = synced.transform;
+      thumbEl.style.transform = synced.transform;
     }
 
     if (this.isLiquidMode) {

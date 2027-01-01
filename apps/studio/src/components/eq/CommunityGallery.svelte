@@ -288,7 +288,7 @@ function handleOpenPublishRequest(): void {
           slotName="community-tag-pills"
           accent="cyan"
           trackClass="rounded-[var(--studio-radius-control)] p-0.5"
-          itemClass="flex items-center justify-center rounded-[var(--studio-radius-control)] px-2.5 py-1 text-[11px] font-medium"
+          itemClass="flex items-center justify-center px-2.5 py-1 text-[11px] font-medium"
           onChange={(nextId) => {
             const nextTagId = nextId === ALL_TAG_ID ? null : nextId;
             deviceStore.setCommunityTag(nextTagId);

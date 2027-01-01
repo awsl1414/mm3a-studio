@@ -236,6 +236,10 @@ onMount(() => ctrl.mount());
     :global(:root:not([data-scheme])) .lg-card-btn-selected {
       background-color: color-mix(in oklab, var(--lg-card-accent) 10%, var(--color-studio-surface));
     }
+
+    :global(:root:not([data-scheme])) .lg-card-grid[data-has-thumb='1'] .lg-card-btn-selected {
+      background-color: transparent;
+    }
   }
 
   .lg-card-thumb {

@@ -302,8 +302,8 @@ function handleStripViewModeChange(next: StripViewMode): void {
           ariaLabel={m.eq.channel.bankSwitcherAria}
           slotName="eq-channel-bank-switcher"
           accent="cyan"
-          trackClass="h-7 rounded-full p-0.5 text-[10.5px] [--lg-seg-track-radius:9999px] [--lg-seg-thumb-radius:9999px]"
-          itemClass="flex h-6 items-center justify-center rounded-full px-2.5 font-mono font-medium tabular-nums"
+          trackClass="rounded-full p-0.5 text-[10.5px] [--lg-seg-track-radius:9999px] [--lg-seg-thumb-radius:9999px]"
+          itemClass="flex min-h-[22px] items-center justify-center rounded-full px-2.5 py-0.5 font-mono font-medium tabular-nums"
           onChange={handleStripViewModeChange}
         >
           {#snippet item({ item: entry, active })}

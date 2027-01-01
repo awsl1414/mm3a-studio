@@ -130,16 +130,18 @@ let concentricRadius = $derived.by(() => {
   const hasThumbVar = /--lg-seg-thumb-radius\s*:/.test(combined);
   const hasPaddingVar = /--lg-seg-track-padding\s*:/.test(combined);
   const isPill =
-    shape === 'pill' ||
-    variant === 'dock' ||
-    /(?:^|\s)rounded-full(?:\s|$)/.test(combined) ||
-    /--lg-seg-track-radius\s*:\s*9999px/.test(combined);
+    layout !== 'wrap' &&
+    (shape === 'pill' ||
+      variant === 'dock' ||
+      /(?:^|\s)rounded-full(?:\s|$)/.test(combined) ||
+      /--lg-seg-track-radius\s*:\s*9999px/.test(combined));
 
   let paddingCss: string | undefined;
   if (!hasPaddingVar) {
     if (bare) paddingCss = '0px';
     else if (/(?:^|\s)p-0\.5(?:\s|$)/.test(combined)) paddingCss = '2px';
     else if (/(?:^|\s)p-\[3px\](?:\s|$)/.test(combined)) paddingCss = '3px';
+    else if (/(?:^|\s)p-1(?:\s|$)/.test(combined)) paddingCss = '4px';
     else if (/(?:^|\s)p-1\.5(?:\s|$)/.test(combined)) paddingCss = '6px';
     else if (/(?:^|\s)p-2(?:\s|$)/.test(combined)) paddingCss = '8px';
   }
@@ -161,10 +163,12 @@ let concentricRadius = $derived.by(() => {
   return { isPill, paddingCss, trackRadiusCss, thumbRadiusCss };
 });
 let layoutClass = $derived.by(() => {
-  if (orientation === 'vertical') return 'flex flex-col gap-1';
-  if (layout === 'fit') return 'inline-flex items-center gap-1';
-  if (layout === 'wrap') return 'flex flex-wrap items-center gap-1';
-  return 'grid grid-flow-col auto-cols-fr gap-1';
+  const hasCustomGap = /(?:^|\s)gap-/.test(`${rootClass} ${trackClass}`);
+  const gap = hasCustomGap ? '' : ' gap-1';
+  if (orientation === 'vertical') return `flex flex-col${gap}`;
+  if (layout === 'fit') return `inline-flex items-center${gap}`;
+  if (layout === 'wrap') return `flex flex-wrap items-center${gap}`;
+  return `grid grid-flow-col auto-cols-fr${gap}`;
 });
 let sceneVersion = $derived(
   `${items.map((entry) => `${entry.id}:${entry.disabled ? 1 : 0}:${entry.title ?? ''}`).join('|')}|${disabled ? 1 : 0}`,
@@ -172,15 +176,11 @@ let sceneVersion = $derived(
 let hoverPillBox = $derived.by(() => {
   const rect = ctrl.hoverRect;
   if (!rect) return null;
-  const baseW = ctrl.hoverBaseW > 0 ? ctrl.hoverBaseW : rect.w;
-  const baseH = ctrl.hoverBaseH > 0 ? ctrl.hoverBaseH : rect.h;
-  const sx = baseW > 0 ? rect.w / baseW : 1;
-  const sy = baseH > 0 ? rect.h / baseH : 1;
-  const transform =
-    Math.abs(sx - 1) < 0.0005 && Math.abs(sy - 1) < 0.0005
-      ? `translate3d(${rect.x.toFixed(2)}px, ${rect.y.toFixed(2)}px, 0)`
-      : `translate3d(${rect.x.toFixed(2)}px, ${rect.y.toFixed(2)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`;
-  return { baseW, baseH, transform };
+  return {
+    w: rect.w,
+    h: rect.h,
+    transform: `translate3d(${rect.x.toFixed(2)}px, ${rect.y.toFixed(2)}px, 0)`,
+  };
 });
 
 function buttonRole(): 'radio' | 'tab' | undefined {
@@ -255,15 +255,15 @@ onMount(() => ctrl.mount());
   onfocusout={(e) => ctrl.handleTrackFocusOut(e)}
   onkeydown={(e) => ctrl.handleKeydown(e)}
 >
-  <!-- 磁吸悬停幽灵丸（常驻挂载 + 纯 GPU transform/opacity，杜绝点击或首次悬停时的 DOM 增删布局重排） -->
+  <!-- 磁吸悬停幽灵丸（直接同步真实宽高 + translate3d，严禁非等比 scale 拉伸圆角与内描边） -->
   {#if ctrl.measuredReady}
     <div
       aria-hidden="true"
       data-hover-visible={ctrl.showHoverPill && hoverPillBox && ctrl.motionSpec.enableMagneticHover ? '1' : '0'}
       data-suppressed={ctrl.isHoverSuppressed ? '1' : '0'}
       class="lg-seg-hover-pill pointer-events-none absolute top-0 left-0"
-      style:width={`${hoverPillBox?.baseW ?? ctrl.thumbBaseW}px`}
-      style:height={`${hoverPillBox?.baseH ?? ctrl.thumbBaseH}px`}
+      style:width={`${(hoverPillBox?.w ?? ctrl.thumbBaseW).toFixed(2)}px`}
+      style:height={`${(hoverPillBox?.h ?? ctrl.thumbBaseH).toFixed(2)}px`}
       style:opacity={ctrl.showHoverPill && hoverPillBox && ctrl.motionSpec.enableMagneticHover ? '1' : '0'}
       style:transform={hoverPillBox?.transform ?? 'translate3d(0px, 0px, 0)'}
     ></div>
@@ -391,11 +391,11 @@ onMount(() => ctrl.mount());
     background-color: color-mix(in oklab, var(--color-studio-surface) 64%, var(--color-studio-bg));
   }
 
-  /* 磁吸悬停幽灵丸：仅在精准指针设备上可见，纯 transform+opacity 合成过渡零触控粘滞与零布局重排 */
+  /* 磁吸悬停幽灵丸：仅在精准指针设备上可见，局部 layout/paint 隔离下直接过渡宽高以维持严格同心圆角 */
   .lg-seg-hover-pill {
     display: none;
     z-index: 1;
-    contain: layout style;
+    contain: layout style paint;
     transform-origin: 0 0;
     border-radius: var(
       --lg-seg-thumb-radius,
@@ -409,13 +409,17 @@ onMount(() => ctrl.mount());
     );
     background-color: color-mix(in oklab, var(--color-studio-ink) 5.5%, transparent);
     box-shadow: inset 0 0 0 0.5px color-mix(in oklab, var(--color-studio-ink) 7%, transparent);
-    transition-property: opacity, transform;
-    transition-duration: 140ms, 190ms;
-    transition-timing-function: ease, cubic-bezier(0.22, 1, 0.36, 1);
+    transition-property: opacity, transform, width, height;
+    transition-duration: 140ms, 190ms, 190ms, 190ms;
+    transition-timing-function:
+      ease,
+      cubic-bezier(0.22, 1, 0.36, 1),
+      cubic-bezier(0.22, 1, 0.36, 1),
+      cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   .lg-seg-hover-pill[data-suppressed='1'] {
-    transition-duration: 0ms, 0ms;
+    transition-duration: 0ms, 0ms, 0ms, 0ms;
   }
 
   @media (hover: hover) and (pointer: fine) {

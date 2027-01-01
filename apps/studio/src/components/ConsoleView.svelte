@@ -730,7 +730,7 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
             slotName="console-quick-eq"
             accent="cyan"
             disabled={!consoleState.canSwitchEqPreset}
-            trackClass="w-full gap-0.5 rounded-[var(--studio-radius-control)] p-0.5"
+            trackClass="w-full gap-1 p-1"
             itemClass="flex flex-auto items-center justify-center whitespace-nowrap px-1.5 py-1.5 text-[11px] font-medium"
             onChange={(next) => {
               if (next !== 'CustomPeq') {

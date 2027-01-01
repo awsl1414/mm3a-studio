@@ -152,18 +152,18 @@ let isNonLocalPlainHttp = $derived.by(() => {
       <LiquidGlassSegment
         items={PROTOCOL_ITEMS}
         value={form.providerKind}
+        role="radiogroup"
         ariaLabel={m.protocolLabel}
+        slotName="ai-provider-protocol"
         accent="cyan"
         layout="wrap"
         draggable={false}
+        trackClass="w-full gap-1 p-1"
+        itemClass="flex items-center justify-center whitespace-nowrap px-2.5 py-1.5 text-[11px] font-medium"
         onChange={(next) => form.setProviderKind(next)}
       >
         {#snippet item({ item: entry, active })}
-          <span
-            class={`px-2 py-1 text-[11px] font-medium ${
-              active ? 'text-studio-ink' : 'text-studio-muted'
-            }`}
-          >
+          <span class={active ? 'text-accent-cyan' : 'text-studio-muted'}>
             {protocolLabel(entry.id)}
           </span>
         {/snippet}

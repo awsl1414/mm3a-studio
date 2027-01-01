@@ -244,7 +244,7 @@ function handleApplyVolumeAdvice(advice: Exclude<VolumeAdaptationAdvice, 'none'>
       slotName="mm3a-curated-preset-categories"
       accent="cyan"
       trackClass="rounded-[var(--studio-radius-control)] p-0.5 text-[11px]"
-      itemClass="flex items-center justify-center rounded-[var(--studio-radius-control)] px-2.5 py-1 font-medium"
+      itemClass="flex items-center justify-center px-2.5 py-1 font-medium"
       onChange={(next) => (selectedCategory = next)}
     >
       {#snippet item({ item: entry, active })}

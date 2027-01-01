@@ -112,6 +112,8 @@ let canvasCssW = 0;
 let canvasCssH = 0;
 let overlayLeftCss = 0;
 let overlayTopCss = 0;
+let trackClientLeft = 0;
+let trackClientTop = 0;
 let clipRect: { left: number; top: number; right: number; bottom: number } | null = null;
 let cachedCornerRadiusPx = 9999;
 let cachedDpr = 1;
@@ -140,6 +142,8 @@ function syncOverlayGeometryFromTrack(track: HTMLElement): boolean {
   canvasCssH = geo.canvasCssH;
   overlayLeftCss = geo.overlayLeftCss;
   overlayTopCss = geo.overlayTopCss;
+  trackClientLeft = track.clientLeft || 0;
+  trackClientTop = track.clientTop || 0;
   clipRect = geo.clipRect;
   return true;
 }
@@ -349,8 +353,8 @@ export function renderFrame(frame: DropletCanvasFrame): OpticalEngineKind {
   const profile = resolveGlOpticalProfile(variant, cachedThemeCtx.isDark, cachedThemeCtx.isVdsf, speedNorm);
   const hl = frame.highlightRect
     ? ([
-        frame.highlightRect[0] + bleed.bleedLeft,
-        frame.highlightRect[1] + bleed.bleedTop,
+        frame.highlightRect[0] + trackClientLeft + bleed.bleedLeft,
+        frame.highlightRect[1] + trackClientTop + bleed.bleedTop,
         frame.highlightRect[2],
         frame.highlightRect[3],
       ] as const)
@@ -359,8 +363,8 @@ export function renderFrame(frame: DropletCanvasFrame): OpticalEngineKind {
     canvasWidthCss: canvasCssW,
     canvasHeightCss: canvasCssH,
     dpr: cachedDpr,
-    dropletCenterX: frame.centerX + bleed.bleedLeft,
-    dropletCenterY: frame.centerY + bleed.bleedTop,
+    dropletCenterX: frame.centerX + trackClientLeft + bleed.bleedLeft,
+    dropletCenterY: frame.centerY + trackClientTop + bleed.bleedTop,
     dropletHalfW: frame.halfW,
     dropletHalfH: frame.halfH,
     cornerRadius: Math.min(cachedCornerRadiusPx, Math.min(frame.halfW, frame.halfH)),

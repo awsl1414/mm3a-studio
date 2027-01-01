@@ -395,7 +395,8 @@ export function resolveTrackCornerRadiusPx(
 ): number {
   if (variant === 'dock') return 9999;
   if (typeof window === 'undefined' || typeof getComputedStyle !== 'function') return 12;
-  const target = track.querySelector('.lg-seg-thumb') ?? track;
+  const target =
+    track.querySelector('.lg-seg-thumb') ?? track.querySelector('.lg-seg-btn') ?? track;
   const parsed = Number.parseFloat(getComputedStyle(target).borderTopLeftRadius || '12');
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 12;
 }

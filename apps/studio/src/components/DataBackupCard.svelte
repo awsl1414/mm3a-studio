@@ -348,7 +348,7 @@ async function handleBackupFileChange(event: Event): Promise<void> {
         slotName="settings-backup-import-mode"
         accent="cyan"
         trackClass="gap-1 rounded-full p-1 [--lg-seg-track-radius:9999px] [--lg-seg-thumb-radius:9999px]"
-        itemClass="rounded-full px-3 py-1.5 text-xs font-medium"
+        itemClass="flex items-center justify-center rounded-full px-3 py-1.5 text-center text-xs font-medium"
         onChange={(mode) => {
           importMode = mode;
         }}

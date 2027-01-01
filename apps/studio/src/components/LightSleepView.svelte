@@ -361,7 +361,7 @@ async function handleOffTimerToggle(checked: boolean): Promise<void> {
                     disabled={!lightState.canControlLedRgb}
                     onclick={() => void selectCustomHex(hex)}
                     aria-label={m.lightSleep.led.selectColorAriaLabel(hex)}
-                    class={`studio-focus-ring rounded-full border-2 transition-transform hover:scale-110 disabled:cursor-not-allowed ${
+                    class={`studio-focus-ring rounded-full border-2 transition-transform enabled:hover:scale-110 disabled:cursor-not-allowed ${
                       lightState.isMobileFormFactor ? 'h-10 w-10' : 'h-6 w-6'
                     } ${
                       (lightState.ledMode === 'custom_rgb' || lightState.ledMode === 'vu_rhythm') &&
@@ -464,8 +464,8 @@ async function handleOffTimerToggle(checked: boolean): Promise<void> {
             slotName="boot-default-input"
             accent="emerald"
             disabled={!lightState.canControlBootConfig}
-            trackClass="w-full gap-0.5 p-1"
-            itemClass="flex flex-auto items-center justify-center whitespace-nowrap rounded-[var(--studio-radius-control)] px-2 py-1 text-[11px] font-medium"
+            trackClass="w-full gap-1 p-1"
+            itemClass="flex flex-auto items-center justify-center whitespace-nowrap px-2 py-1 text-[11px] font-medium"
             onChange={(next) =>
               void deviceStore.setBootDefaultInput(next === 'follow_last' ? null : next)}
           >

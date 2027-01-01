@@ -35,6 +35,7 @@ import {
 import { glassStore } from '../stores';
 import { motionStore } from '../stores/motion.svelte';
 import { surfaceMaterialRegistry } from '../visual/material-registry';
+import { measureSegmentTrackRects, resolveThumbDomTransform } from './thumb-dom-sync';
 
 export interface SegmentItemLike<V extends string = string> {
   id: V;
@@ -115,8 +116,6 @@ const SUPPORTS_WEBGL2 =
 export class LiquidSegmentController<T extends string> {
   hoveredId = $state<T | null>(null);
   hoverRect = $state<SegmentItemRect | null>(null);
-  hoverBaseW = $state(0);
-  hoverBaseH = $state(0);
   hoverVisible = $state(false);
   previewId = $state<T | null>(null);
   isDragging = $state(false);
@@ -303,6 +302,7 @@ export class LiquidSegmentController<T extends string> {
   private externalValueChangedDuringDrag = false;
   private cachedDragTrackBox: DOMRect | null = null;
   private lastSyncedThumbEl: HTMLDivElement | null = null;
+  private thumbSizeOverridden = false;
   private lastThumbTransform = '';
   private lastThumbOpacity = '';
   private lastFallbackLightX = '';
@@ -553,27 +553,28 @@ export class LiquidSegmentController<T extends string> {
     if (!thumbEl) return;
     if (thumbEl !== this.lastSyncedThumbEl) {
       this.lastSyncedThumbEl = thumbEl;
+      this.thumbSizeOverridden = false;
       this.lastThumbTransform = '';
       this.lastThumbOpacity = '';
       this.lastFallbackLightX = '';
       this.lastFallbackMotion = '';
     }
-    const baseW = this.thumbBaseW > 0 ? this.thumbBaseW : Math.max(1, this.thumbW);
-    const baseH = this.thumbBaseH > 0 ? this.thumbBaseH : Math.max(1, this.thumbH);
-    const visW = this.thumbW * this.thumbScaleX;
-    const visH = this.thumbH * this.thumbScaleY;
-    const visX = this.thumbX + (this.thumbW - visW) * 0.5;
-    const visY = this.thumbY + (this.thumbH - visH) * 0.5;
-    const effScaleX = baseW > 0 ? visW / baseW : 1;
-    const effScaleY = baseH > 0 ? visH / baseH : 1;
-
-    const nextTransform =
-      Math.abs(effScaleX - 1) < 0.0005 && Math.abs(effScaleY - 1) < 0.0005
-        ? `translate3d(${visX.toFixed(2)}px, ${visY.toFixed(2)}px, 0)`
-        : `translate3d(${visX.toFixed(2)}px, ${visY.toFixed(2)}px, 0) scale(${effScaleX.toFixed(4)}, ${effScaleY.toFixed(4)})`;
-    if (nextTransform !== this.lastThumbTransform) {
-      this.lastThumbTransform = nextTransform;
-      thumbEl.style.transform = nextTransform;
+    const synced = resolveThumbDomTransform({
+      thumbEl,
+      baseW: this.thumbBaseW,
+      baseH: this.thumbBaseH,
+      curX: this.thumbX,
+      curY: this.thumbY,
+      curW: this.thumbW,
+      curH: this.thumbH,
+      scaleX: this.thumbScaleX,
+      scaleY: this.thumbScaleY,
+      wasSizeOverridden: this.thumbSizeOverridden,
+    });
+    this.thumbSizeOverridden = synced.sizeOverridden;
+    if (synced.transform !== this.lastThumbTransform) {
+      this.lastThumbTransform = synced.transform;
+      thumbEl.style.transform = synced.transform;
     }
 
     const nextOpacity =
@@ -781,36 +782,12 @@ export class LiquidSegmentController<T extends string> {
   } | null {
     const trackEl = this.cfg.getTrackEl();
     if (!trackEl) return null;
-    const trackBox = trackEl.getBoundingClientRect();
-    if (trackBox.width <= 0 || trackBox.height <= 0) return null;
-
-    const items = this.cfg.getItems();
-    const buttonEls = this.cfg.getButtonEls();
-    const nextRects: SegmentItemRect[] = [];
-    for (let i = 0; i < items.length; i += 1) {
-      const btn = buttonEls[i];
-      if (!btn) {
-        nextRects.push({ x: 0, y: 0, w: 0, h: 0 });
-        continue;
-      }
-      const box = btn.getBoundingClientRect();
-      const rawScale = Number(btn.dataset.lensScale || '1');
-      const appliedScale = Number.isFinite(rawScale) && rawScale > 0.5 ? rawScale : 1;
-      const unscaledW = box.width / appliedScale;
-      const unscaledH = box.height / appliedScale;
-      nextRects.push({
-        x: box.left - trackBox.left + (box.width - unscaledW) * 0.5,
-        y: box.top - trackBox.top + (box.height - unscaledH) * 0.5,
-        w: unscaledW,
-        h: unscaledH,
-      });
-    }
-    return {
-      trackW: trackBox.width,
-      trackH: trackBox.height,
-      rects: nextRects,
-      sig: this.currentGeometrySignature(),
-    };
+    const measured = measureSegmentTrackRects(
+      trackEl,
+      this.cfg.getItems().length,
+      this.cfg.getButtonEls(),
+    );
+    return measured ? { ...measured, sig: this.currentGeometrySignature() } : null;
   }
 
   private applyRectsSnapshot(
@@ -822,6 +799,12 @@ export class LiquidSegmentController<T extends string> {
     this.itemRects = snap.rects;
     this.geometryDirty = false;
     this.lastGeometrySig = snap.sig;
+    if (this.hoveredId !== null) {
+      const hoveredIdx = this.cfg.getItems().findIndex((entry) => entry.id === this.hoveredId);
+      const hoveredRect = hoveredIdx >= 0 ? this.itemRects[hoveredIdx] : null;
+      if (hoveredRect && hoveredRect.w > 0 && hoveredRect.h > 0) this.hoverRect = hoveredRect;
+      else this.hoverVisible = false;
+    }
 
     const activeRect = this.itemRects[this.activeItemIndex()];
     if (!activeRect || activeRect.w <= 0 || activeRect.h <= 0) return false;
@@ -1165,7 +1148,9 @@ export class LiquidSegmentController<T extends string> {
     const trackBox = trackEl.getBoundingClientRect();
     const orientation = this.cfg.getOrientation();
     const relCoord =
-      orientation === 'horizontal' ? event.clientX - trackBox.left : event.clientY - trackBox.top;
+      orientation === 'horizontal'
+        ? event.clientX - trackBox.left - (trackEl.clientLeft || 0)
+        : event.clientY - trackBox.top - (trackEl.clientTop || 0);
 
     const currentOrigin =
       orientation === 'horizontal' ? this.axisX.start.value : this.axisY.start.value;
@@ -1267,7 +1252,9 @@ export class LiquidSegmentController<T extends string> {
     // 复用 pointerdown 缓存的 trackBox，消除拖拽期间逐事件 forced synchronous layout
     const trackBox = this.cachedDragTrackBox ?? trackEl.getBoundingClientRect();
     const relCoord =
-      orientation === 'horizontal' ? event.clientX - trackBox.left : event.clientY - trackBox.top;
+      orientation === 'horizontal'
+        ? event.clientX - trackBox.left - (trackEl.clientLeft || 0)
+        : event.clientY - trackBox.top - (trackEl.clientTop || 0);
     const now = performance.now();
     const dtSec = Math.max((now - this.lastPointerTs) / 1000, 1 / 240);
     const instantVel = (relCoord - this.lastPointerCoord) / dtSec;
@@ -1504,10 +1491,6 @@ export class LiquidSegmentController<T extends string> {
           if (this.hoveredId !== id || this.isHoverSuppressed) return;
           const measured = this.itemRects[idx];
           if (measured && measured.w > 0 && measured.h > 0) {
-            if (this.hoverBaseW <= 0 || this.hoverBaseH <= 0) {
-              this.hoverBaseW = measured.w;
-              this.hoverBaseH = measured.h;
-            }
             this.hoverRect = measured;
             this.hoverVisible = true;
           }
@@ -1518,10 +1501,6 @@ export class LiquidSegmentController<T extends string> {
     }
     const rect = this.itemRects[idx];
     if (rect && rect.w > 0 && rect.h > 0) {
-      if (this.hoverBaseW <= 0 || this.hoverBaseH <= 0) {
-        this.hoverBaseW = rect.w;
-        this.hoverBaseH = rect.h;
-      }
       this.hoverRect = rect;
       this.hoverVisible = true;
     }
