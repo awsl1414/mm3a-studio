@@ -1,3 +1,7 @@
+import type { DropletTelemetrySnapshot, OpticalEngineKind } from '../liquid-glass';
+import { computeProximityLensBoost, type DropletMotionProfile } from '../spring-physics';
+import type { SegmentItemLike, SegmentItemRect } from './segment-pointer-session';
+
 export interface ThumbDomTransformInput {
   thumbEl: HTMLDivElement;
   baseW: number;
@@ -65,11 +69,285 @@ export function resolveThumbDomTransform(input: ThumbDomTransformInput): ThumbDo
   return { transform, sizeOverridden };
 }
 
+export interface ThumbDomSyncCache {
+  lastSyncedThumbEl: HTMLDivElement | null;
+  thumbSizeOverridden: boolean;
+  lastThumbTransform: string;
+  lastThumbOpacity: string;
+  lastFallbackLightX: string;
+  lastFallbackMotion: string;
+}
+
+export function createThumbDomSyncCache(): ThumbDomSyncCache {
+  return {
+    lastSyncedThumbEl: null,
+    thumbSizeOverridden: false,
+    lastThumbTransform: '',
+    lastThumbOpacity: '',
+    lastFallbackLightX: '',
+    lastFallbackMotion: '',
+  };
+}
+
+export function syncSegmentThumbDom(
+  cache: ThumbDomSyncCache,
+  thumbEl: HTMLDivElement | null | undefined,
+  params: {
+    baseW: number;
+    baseH: number;
+    curX: number;
+    curY: number;
+    curW: number;
+    curH: number;
+    scaleX: number;
+    scaleY: number;
+    thumbOpacity: number;
+    isFallbackLensLive: boolean;
+    lightShiftPct: number;
+    motionEnergy: number;
+  },
+): void {
+  if (!thumbEl) return;
+  if (thumbEl !== cache.lastSyncedThumbEl) {
+    cache.lastSyncedThumbEl = thumbEl;
+    cache.thumbSizeOverridden = false;
+    cache.lastThumbTransform = '';
+    cache.lastThumbOpacity = '';
+    cache.lastFallbackLightX = '';
+    cache.lastFallbackMotion = '';
+  }
+  const synced = resolveThumbDomTransform({
+    thumbEl,
+    baseW: params.baseW,
+    baseH: params.baseH,
+    curX: params.curX,
+    curY: params.curY,
+    curW: params.curW,
+    curH: params.curH,
+    scaleX: params.scaleX,
+    scaleY: params.scaleY,
+    wasSizeOverridden: cache.thumbSizeOverridden,
+  });
+  cache.thumbSizeOverridden = synced.sizeOverridden;
+  if (synced.transform !== cache.lastThumbTransform) {
+    cache.lastThumbTransform = synced.transform;
+    thumbEl.style.transform = synced.transform;
+  }
+  const nextOpacity = params.thumbOpacity < 0.999 ? params.thumbOpacity.toFixed(3) : '';
+  if (nextOpacity !== cache.lastThumbOpacity) {
+    cache.lastThumbOpacity = nextOpacity;
+    thumbEl.style.opacity = nextOpacity;
+  }
+  if (params.isFallbackLensLive) {
+    const nextLight = `${params.lightShiftPct.toFixed(1)}%`;
+    if (nextLight !== cache.lastFallbackLightX) {
+      cache.lastFallbackLightX = nextLight;
+      thumbEl.style.setProperty('--lg-seg-light-x', nextLight);
+    }
+    const nextMotion = params.motionEnergy.toFixed(3);
+    if (nextMotion !== cache.lastFallbackMotion) {
+      cache.lastFallbackMotion = nextMotion;
+      thumbEl.style.setProperty('--lg-seg-motion', nextMotion);
+    }
+  }
+}
+
+export interface TrackDatasetCache {
+  opticalEngine: string;
+  glActive: string;
+  dropletAlpha: string;
+  dropletScaleX: string;
+  dropletScaleY: string;
+  dispersionGain: string;
+  jellyEnergy: string;
+}
+
+export function createTrackDatasetCache(): TrackDatasetCache {
+  return {
+    opticalEngine: '',
+    glActive: '',
+    dropletAlpha: '',
+    dropletScaleX: '',
+    dropletScaleY: '',
+    dispersionGain: '',
+    jellyEnergy: '',
+  };
+}
+
+export function syncTrackTelemetryDataset(
+  cache: TrackDatasetCache,
+  trackEl: HTMLElement | null,
+  hasLiquidOptics: boolean,
+  telemetry: DropletTelemetrySnapshot,
+): void {
+  if (!trackEl) return;
+  const nextEngine: OpticalEngineKind = hasLiquidOptics ? telemetry.engine : 'css-fallback';
+  const pairs: Array<[keyof TrackDatasetCache, string]> = [
+    ['opticalEngine', nextEngine],
+    ['glActive', telemetry.glActive ? '1' : '0'],
+    ['dropletAlpha', telemetry.alpha.toFixed(3)],
+    ['dropletScaleX', telemetry.scaleX.toFixed(4)],
+    ['dropletScaleY', telemetry.scaleY.toFixed(4)],
+    ['dispersionGain', telemetry.dispersionGain.toFixed(3)],
+    ['jellyEnergy', telemetry.jellyEnergy.toFixed(3)],
+  ];
+  for (const [key, val] of pairs) {
+    if (cache[key] !== val) {
+      cache[key] = val;
+      trackEl.dataset[key] = val;
+    }
+  }
+}
+
+export function projectSegmentRenderedItems<T extends string>(params: {
+  items: ReadonlyArray<SegmentItemLike<T>>;
+  value: T | null;
+  previewId: T | null;
+  disabled: boolean;
+  isFallbackLensLive: boolean;
+  orientation: 'horizontal' | 'vertical';
+  variant: DropletMotionProfile;
+  thumbX: number;
+  thumbY: number;
+  thumbW: number;
+  thumbH: number;
+  isDragging: boolean;
+  isAnimating: boolean;
+  isPressed: boolean;
+  flightEnergy: number;
+  itemRects: readonly SegmentItemRect[];
+}) {
+  if (!params.isFallbackLensLive) {
+    return params.items.map((entry, idx) => ({
+      entry,
+      idx,
+      isActive: params.value !== null && entry.id === params.value,
+      isPreview: params.previewId === entry.id,
+      isItemDisabled: params.disabled || Boolean(entry.disabled),
+      itemLensScale: 1,
+      itemLensBrightness: 1,
+    }));
+  }
+
+  const maxScaleDelta = params.variant === 'dock' ? 0.1 : 0.055;
+  const thumbCenter =
+    params.orientation === 'horizontal'
+      ? params.thumbX + params.thumbW * 0.5
+      : params.thumbY + params.thumbH * 0.5;
+  const thumbSpan = params.orientation === 'horizontal' ? params.thumbW : params.thumbH;
+  const activeEnergy = params.isDragging
+    ? 1
+    : params.isAnimating
+      ? Math.max(0.28, params.flightEnergy)
+      : params.isPressed
+        ? 0.72
+        : 0;
+
+  return params.items.map((entry, idx) => {
+    const rect = params.itemRects[idx];
+    const boost =
+      rect && rect.w > 0 && rect.h > 0
+        ? computeProximityLensBoost(
+            params.orientation === 'horizontal' ? rect.x + rect.w * 0.5 : rect.y + rect.h * 0.5,
+            thumbCenter,
+            thumbSpan,
+            activeEnergy,
+            maxScaleDelta,
+            0.1,
+          )
+        : { scale: 1, brightness: 1 };
+    return {
+      entry,
+      idx,
+      isActive: params.value !== null && entry.id === params.value,
+      isPreview: params.previewId === entry.id,
+      isItemDisabled: params.disabled || Boolean(entry.disabled),
+      itemLensScale: boost.scale,
+      itemLensBrightness: boost.brightness,
+    };
+  });
+}
+
 export interface MeasuredSegmentRect {
   x: number;
   y: number;
   w: number;
   h: number;
+}
+
+export interface ConcentricSegmentRadius {
+  isPill: boolean;
+  paddingCss?: string;
+  trackRadiusCss?: string;
+  thumbRadiusCss?: string;
+}
+
+/** 统一解析分段轨道与胶囊的同心圆角与内边距 CSS 变量，保持组件 `<script>` 精简。 */
+export function resolveConcentricSegmentRadius(params: {
+  rootClass: string;
+  trackClass: string;
+  layout: 'equal' | 'fit' | 'wrap';
+  shape?: 'rect' | 'pill';
+  variant: DropletMotionProfile;
+  orientation: 'horizontal' | 'vertical';
+  bare: boolean;
+}): ConcentricSegmentRadius {
+  const combined = `${params.rootClass} ${params.trackClass}`;
+  const hasTrackVar = /--lg-seg-track-radius\s*:/.test(combined);
+  const hasThumbVar = /--lg-seg-thumb-radius\s*:/.test(combined);
+  const hasPaddingVar = /--lg-seg-track-padding\s*:/.test(combined);
+  const hasExplicitRectRadius =
+    combined.includes('rounded-[var(--studio-radius-') ||
+    (hasTrackVar && !/--lg-seg-track-radius\s*:\s*9999px/.test(combined));
+  const isPill =
+    params.layout !== 'wrap' &&
+    params.shape !== 'rect' &&
+    (params.shape === 'pill' ||
+      params.variant === 'dock' ||
+      /(?:^|\s)rounded-full(?:\s|$)/.test(combined) ||
+      /--lg-seg-track-radius\s*:\s*9999px/.test(combined) ||
+      /--lg-seg-thumb-radius\s*:\s*9999px/.test(combined) ||
+      (params.orientation === 'horizontal' && !hasExplicitRectRadius));
+
+  let paddingCss: string | undefined;
+  if (!hasPaddingVar) {
+    if (params.bare) paddingCss = '0px';
+    else if (/(?:^|\s)p-0\.5(?:\s|$)/.test(combined)) paddingCss = '2px';
+    else if (/(?:^|\s)p-\[3px\](?:\s|$)/.test(combined)) paddingCss = '3px';
+    else if (/(?:^|\s)p-1(?:\s|$)/.test(combined)) paddingCss = '4px';
+    else if (/(?:^|\s)p-1\.5(?:\s|$)/.test(combined)) paddingCss = '6px';
+    else if (/(?:^|\s)p-2(?:\s|$)/.test(combined)) paddingCss = '8px';
+  }
+
+  let trackRadiusCss: string | undefined;
+  if (!hasTrackVar) {
+    if (isPill) trackRadiusCss = '9999px';
+    else if (combined.includes('rounded-[var(--studio-radius-control)]'))
+      trackRadiusCss = 'var(--studio-radius-control)';
+    else if (combined.includes('rounded-[var(--studio-radius-card)]'))
+      trackRadiusCss = 'var(--studio-radius-card)';
+    else if (combined.includes('rounded-[var(--studio-radius-inner)]'))
+      trackRadiusCss = 'var(--studio-radius-inner)';
+    else if (combined.includes('rounded-[var(--studio-radius-segment)]'))
+      trackRadiusCss = 'var(--studio-radius-segment)';
+  }
+
+  const thumbRadiusCss = !hasThumbVar && isPill ? '9999px' : undefined;
+  return { isPill, paddingCss, trackRadiusCss, thumbRadiusCss };
+}
+
+export function resolveSegmentLayoutClass(params: {
+  rootClass: string;
+  trackClass: string;
+  orientation: 'horizontal' | 'vertical';
+  layout: 'equal' | 'fit' | 'wrap';
+}): string {
+  const hasCustomGap = /(?:^|\s)gap-/.test(`${params.rootClass} ${params.trackClass}`);
+  const gap = hasCustomGap ? '' : ' gap-1';
+  if (params.orientation === 'vertical') return `flex flex-col${gap}`;
+  if (params.layout === 'fit') return `inline-flex items-center${gap}`;
+  if (params.layout === 'wrap') return `flex flex-wrap items-center${gap}`;
+  return `grid grid-flow-col auto-cols-fr${gap}`;
 }
 
 /**

@@ -370,7 +370,8 @@ export async function verifySegmentMidflightSlide(
       snap.opticalEngine === 'webgl2' &&
       snap.glActive === '1' &&
       snap.dropletAlpha > 0.5 &&
-      snap.dispersionGain > 0.5
+      snap.dispersionGain > 0.04 &&
+      snap.dispersionGain <= 0.35
     ) {
       capturedShotPath = await captureImmediateScreenshot(cdp, options, screenshotName);
     }
@@ -391,7 +392,20 @@ export async function verifySegmentMidflightSlide(
       : [];
     delete window.__mm3aMidflightFrames;
     const track = document.querySelector(${JSON.stringify(trackSel)});
+    const thumb = document.querySelector(${JSON.stringify(thumbSel)});
+    const activeBtn = track?.querySelector('button[data-active="1"]');
     const canvas = track?.querySelector('canvas[data-liquid-droplet-canvas="1"]');
+    const tr = thumb?.getBoundingClientRect();
+    const ar = activeBtn?.getBoundingClientRect();
+    const settleRectDeltaPx =
+      tr && ar
+        ? Math.max(
+            Math.abs(tr.left - ar.left),
+            Math.abs(tr.top - ar.top),
+            Math.abs(tr.width - ar.width),
+            Math.abs(tr.height - ar.height),
+          )
+        : 999;
     return {
       observedFrames,
       settled: {
@@ -399,6 +413,7 @@ export async function verifySegmentMidflightSlide(
         glActive: track?.dataset.glActive || '0',
         dropletAlpha: Number(track?.dataset.dropletAlpha || '0'),
         glErrors: Number(canvas?.dataset.glErrors || '0'),
+        settleRectDeltaPx: Math.round(settleRectDeltaPx * 100) / 100,
         ...readNavOverflow(track),
       },
     };
@@ -412,7 +427,8 @@ export async function verifySegmentMidflightSlide(
       s.opticalEngine === 'webgl2' &&
       s.glActive === '1' &&
       s.dropletAlpha > 0.5 &&
-      s.dispersionGain > 0.5,
+      s.dispersionGain > 0.04 &&
+      s.dispersionGain <= 0.35,
   );
   const activeSamples = allSamples.filter(
     (s) => s.opticalEngine === 'webgl2' && s.glActive === '1',
@@ -431,17 +447,23 @@ export async function verifySegmentMidflightSlide(
   );
   const navOverflowXHidden =
     (settled.navOverflowXHidden ?? true) && allSamples.every((s) => s.navOverflowXHidden !== false);
-  const scalePassed = axis === 'horizontal' ? maxScaleY > 1.12 : maxScaleX > 1.04;
+  const scalePassed =
+    axis === 'horizontal'
+      ? maxScaleY > 1.08 && maxScaleY <= 1.24
+      : maxScaleX > 1.03 && maxScaleX <= 1.14;
+  const dispersionBounded = maxDispersionGain > 0.04 && maxDispersionGain <= 0.35;
   const settledPassed =
     settled.opticalEngine === 'webgl2' &&
     settled.glActive === '0' &&
     settled.dropletAlpha === 0 &&
+    settled.settleRectDeltaPx <= 1.0 &&
     maxGlErrors === 0;
 
   return {
     passed:
       midRefractSamples.length >= 1 &&
       scalePassed &&
+      dispersionBounded &&
       settledPassed &&
       navOverflowXHidden &&
       maxNavHorizScrollbarH === 0 &&

@@ -6,7 +6,7 @@
  */
 
 import { BAND_NODE_COLORS, PEQ_LIMITS } from './constants';
-import { parseCssColorToRgb01 } from './liquid-glass-gl';
+import { parseCssColorToRgb01 } from './liquid-glass';
 import type { EvaluatedWorkbenchCurves, HeadroomAnalysis } from './peq-math';
 import type { FilterType, WorkspacePeqBand } from './types';
 

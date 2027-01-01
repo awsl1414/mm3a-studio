@@ -15,12 +15,13 @@ import {
 } from '../ambient-effects-engine';
 import { createDisconnectedSnapshot, createFlatPeqBands } from '../constants';
 import {
+  computeHandoffEnvelope,
   LIQUID_GLASS_FRAGMENT_SHADER,
   LiquidGlassGlEngine,
   parseCssColorToRgb01,
   resetColorProbeCache,
   SharedLiquidGlassGlRenderer,
-} from '../liquid-glass-gl';
+} from '../liquid-glass';
 import { isValidAvatarDataUrl, processAvatarFile } from '../mascot-avatar';
 import {
   CHART_H,
@@ -319,7 +320,7 @@ describe('氛围粒子离屏 Sprite Atlas（零逐帧渐变/文字 GC 分配）'
   });
 });
 
-describe('liquid-glass-gl texSubImage2D 零重分配、颜色探针缓存与落位平滑包络', () => {
+describe('liquid-glass texSubImage2D 零重分配、颜色探针缓存与落位平滑衔接包络', () => {
   it('同尺寸纹理刷新改走 texSubImage2D 避免 VRAM 重分配，尺寸变更时再走 texImage2D', () => {
     const texImage2D = vi.fn();
     const texSubImage2D = vi.fn();
@@ -422,14 +423,22 @@ describe('liquid-glass-gl texSubImage2D 零重分配、颜色探针缓存与落�
     sharedRenderer.dispose();
   });
 
-  it('parseCssColorToRgb01 缓存颜色解析结果且片元着色器包含 settleEnv 落位平滑包络', () => {
+  it('parseCssColorToRgb01 缓存颜色解析结果且片元着色器与包络连续收敛至静息胶囊', () => {
     resetColorProbeCache();
     const first = parseCssColorToRgb01('#38b6ff');
     const second = parseCssColorToRgb01('#38b6ff');
     expect(second).toBe(first);
 
-    expect(LIQUID_GLASS_FRAGMENT_SHADER).toContain('float settleEnv = smoothstep(0.0, 0.42');
-    expect(LIQUID_GLASS_FRAGMENT_SHADER).toContain('uLift + uMotionEnergy * 0.25');
+    expect(LIQUID_GLASS_FRAGMENT_SHADER).toContain('glass = mix(glass, restPill, uFrost);');
+    expect(LIQUID_GLASS_FRAGMENT_SHADER).toContain(
+      'vec4 fg = fgBent(uCenter + magnified, bend, split * (1.0 - uFrost)) * fgMask;',
+    );
+    const restEnv = computeHandoffEnvelope(0, 0, true);
+    expect(restEnv).toEqual({ pressClear: 0, frost: 1, gpuAlpha: 0, thumbOpacity: 1 });
+    const midEnv = computeHandoffEnvelope(0.8, 0, true);
+    expect(midEnv.gpuAlpha).toBe(1);
+    expect(midEnv.thumbOpacity).toBe(0);
+    expect(midEnv.frost).toBeCloseTo(0.2, 4);
   });
 });
 

@@ -138,12 +138,12 @@ export class LiquidGlassGlEngine {
     return ok;
   }
 
-  uploadDualTextures(inactiveSource: TexImageSource, activeSource: TexImageSource): boolean {
+  uploadDualTextures(backSource: TexImageSource, frontSource: TexImageSource): boolean {
     if (!this.ensureAcquired(true)) return false;
     const ok = this.sharedRenderer.uploadDualTextures(
       this.ownerToken,
-      inactiveSource,
-      activeSource,
+      backSource,
+      frontSource,
       this.pinned,
     );
     if (ok) {

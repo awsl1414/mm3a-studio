@@ -1,12 +1,11 @@
 import type { DropletMotionProfile } from '../spring-physics';
-import type { GlassIntensity } from '../types';
 import type {
   CanvasBleedMetrics,
-  GlOpticalProfile,
-  GlOpticalSurfaceKind,
   GlThemeContext,
   OpticalEngineKind,
   RectLike,
+  Rgb,
+  Rgba,
   TrackOverlayGeometry,
 } from './types';
 
@@ -58,7 +57,7 @@ function resolveContainerBounds(container: Element | RectLike): RectLike {
 }
 
 /**
- * 计算液滴画布安全溢血空间：水平严格钳位在视口与滚动祖先可用余量内，垂直预留膨起空间。
+ * 计算透镜画布安全溢血空间：水平严格钳位在视口与滚动祖先可用余量内，垂直预留轻柔阴影与微膨空间。
  */
 export function computeSafeBleed(
   trackRect: RectLike,
@@ -106,47 +105,6 @@ export function computeSafeBleed(
   };
 }
 
-export function resolveIntensityScale(intensity: GlassIntensity): number {
-  if (intensity === 'subtle') return 0.68;
-  if (intensity === 'vivid') return 1.28;
-  return 1.0;
-}
-
-export function resolveGlOpticalProfile(
-  surface: GlOpticalSurfaceKind,
-  isDark: boolean,
-  isVdsf: boolean,
-  speedNorm: number,
-): GlOpticalProfile {
-  const speed = Math.max(0, Math.min(1, Number.isFinite(speedNorm) ? speedNorm : 0));
-  if (surface === 'loupe') {
-    return {
-      bevelRatio: 0.38,
-      glassThickness: isVdsf ? 25.0 : 24.0,
-      domeMagnify: 0.12,
-      dispersionGain: isVdsf ? 1.02 + 0.48 * speed : 0.88 + 0.48 * speed,
-    };
-  }
-  if (surface === 'dock') {
-    const baseDisp = isVdsf ? 0.95 : isDark ? 0.85 : 0.78;
-    const speedDisp = isVdsf ? 0.55 : isDark ? 0.57 : 0.6;
-    return {
-      bevelRatio: 0.42,
-      glassThickness: isVdsf ? 26.0 : isDark ? 25.0 : 26.0,
-      domeMagnify: isVdsf ? 0.14 : isDark ? 0.13 : 0.14,
-      dispersionGain: Math.round((baseDisp + speedDisp * speed) * 1000) / 1000,
-    };
-  }
-  const baseDisp = isVdsf ? 0.95 : isDark ? 0.85 : 0.62;
-  const speedDisp = isVdsf ? 0.55 : isDark ? 0.57 : 0.5;
-  return {
-    bevelRatio: 0.36,
-    glassThickness: isVdsf ? 20.0 : 19.0,
-    domeMagnify: 0.1,
-    dispersionGain: Math.round((baseDisp + speedDisp * speed) * 1000) / 1000,
-  };
-}
-
 export function smoothstep01(edge0: number, edge1: number, x: number): number {
   if (edge0 === edge1) return x < edge0 ? 0 : 1;
   const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
@@ -155,7 +113,7 @@ export function smoothstep01(edge0: number, edge1: number, x: number): number {
 
 let colorProbeCtx: CanvasRenderingContext2D | null | undefined;
 const COLOR_PROBE_CACHE_MAX_ENTRIES = 256;
-const colorProbeCache = new Map<string, readonly [number, number, number]>();
+const colorProbeCache = new Map<string, Rgba>();
 
 function getColorProbeContext(): CanvasRenderingContext2D | null {
   if (colorProbeCtx !== undefined) return colorProbeCtx;
@@ -178,26 +136,35 @@ export function resetColorProbeCache(): void {
   colorProbeCache.clear();
 }
 
-function cacheColorProbeResult(
-  color: string,
-  rgb: readonly [number, number, number],
-): readonly [number, number, number] {
+function cacheColorProbeResult(color: string, rgba: Rgba): Rgba {
   if (colorProbeCache.size >= COLOR_PROBE_CACHE_MAX_ENTRIES) {
     const oldest = colorProbeCache.keys().next().value;
     if (oldest !== undefined) colorProbeCache.delete(oldest);
   }
-  colorProbeCache.set(color, rgb);
-  return rgb;
+  colorProbeCache.set(color, rgba);
+  return rgba;
 }
 
-/** 将 CSS 颜色字符串解析为 [0, 1] RGB 三元组，复杂色域结果按字符串缓存。 */
-export function parseCssColorToRgb01(
+function parseAlphaToken(raw: string | undefined): number {
+  if (!raw) return 1;
+  const trimmed = raw.trim();
+  if (trimmed.endsWith('%')) {
+    const pct = Number.parseFloat(trimmed);
+    return Number.isFinite(pct) ? Math.max(0, Math.min(1, pct / 100)) : 1;
+  }
+  const num = Number.parseFloat(trimmed);
+  return Number.isFinite(num) ? Math.max(0, Math.min(1, num)) : 1;
+}
+
+/** 将任意 CSS 颜色（hex / rgb / rgba / color(srgb ...) / oklch / color-mix）解析为 [0, 1] RGBA。 */
+export function parseCssColorToRgba01(
   rawColor: string | null | undefined,
-  fallback: readonly [number, number, number] = [0.0, 0.45, 0.86],
-): readonly [number, number, number] {
+  fallback: Rgba = [0, 0.45, 0.86, 1],
+): Rgba {
   if (!rawColor) return fallback;
   const color = rawColor.trim();
-  if (!color || color === 'transparent' || color === 'none') return fallback;
+  if (!color || color === 'none') return fallback;
+  if (color === 'transparent') return [0, 0, 0, 0];
 
   const cached = colorProbeCache.get(color);
   if (cached) {
@@ -212,14 +179,16 @@ export function parseCssColorToRgb01(
       Number.parseInt(hex3[1] + hex3[1], 16) / 255,
       Number.parseInt(hex3[2] + hex3[2], 16) / 255,
       Number.parseInt(hex3[3] + hex3[3], 16) / 255,
+      1,
     ]);
   }
-  const hex6 = color.match(/^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})(?:[0-9a-f]{2})?$/i);
+  const hex6 = color.match(/^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})?$/i);
   if (hex6) {
     return cacheColorProbeResult(color, [
       Number.parseInt(hex6[1], 16) / 255,
       Number.parseInt(hex6[2], 16) / 255,
       Number.parseInt(hex6[3], 16) / 255,
+      hex6[4] ? Number.parseInt(hex6[4], 16) / 255 : 1,
     ]);
   }
   const rgbMatch = color.match(
@@ -230,14 +199,18 @@ export function parseCssColorToRgb01(
       Math.max(0, Math.min(1, Number(rgbMatch[1]) / 255)),
       Math.max(0, Math.min(1, Number(rgbMatch[2]) / 255)),
       Math.max(0, Math.min(1, Number(rgbMatch[3]) / 255)),
+      parseAlphaToken(rgbMatch[4]),
     ]);
   }
-  const srgbMatch = color.match(/^color\(\s*srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)/i);
+  const srgbMatch = color.match(
+    /^color\(\s*srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.%]+))?\s*\)$/i,
+  );
   if (srgbMatch) {
     return cacheColorProbeResult(color, [
       Math.max(0, Math.min(1, Number(srgbMatch[1]))),
       Math.max(0, Math.min(1, Number(srgbMatch[2]))),
       Math.max(0, Math.min(1, Number(srgbMatch[3]))),
+      parseAlphaToken(srgbMatch[4]),
     ]);
   }
 
@@ -248,14 +221,37 @@ export function parseCssColorToRgb01(
       probe.fillStyle = color;
       probe.fillRect(0, 0, 1, 1);
       const px = probe.getImageData(0, 0, 1, 1).data;
-      if (px[3] > 0) {
-        return cacheColorProbeResult(color, [px[0] / 255, px[1] / 255, px[2] / 255]);
-      }
+      return cacheColorProbeResult(color, [px[0] / 255, px[1] / 255, px[2] / 255, px[3] / 255]);
     } catch {
       // 测试环境可能未实现 Canvas2D getImageData
     }
   }
   return fallback;
+}
+
+const rgbProjectionCache = new WeakMap<Rgba, Rgb>();
+
+/** 将 CSS 颜色字符串解析为 [0, 1] RGB 三元组，结果按 RGBA 缓存引用复用。 */
+export function parseCssColorToRgb01(
+  rawColor: string | null | undefined,
+  fallback: Rgb = [0.0, 0.45, 0.86],
+): Rgb {
+  if (!rawColor) return fallback;
+  const trimmed = rawColor.trim();
+  if (!trimmed || trimmed === 'transparent' || trimmed === 'none') return fallback;
+  const rgba = parseCssColorToRgba01(trimmed, [fallback[0], fallback[1], fallback[2], 1]);
+  if (rgba[3] <= 0.001) return fallback;
+  const cached = rgbProjectionCache.get(rgba);
+  if (cached) return cached;
+  const rgb: Rgb = [rgba[0], rgba[1], rgba[2]];
+  rgbProjectionCache.set(rgba, rgb);
+  return rgb;
+}
+
+/** 将前景色 RGBA 按标准源覆盖公式混合至不透明底色 RGB。 */
+export function compositeRgbaOverRgb(fg: Rgba, bg: Rgb): Rgb {
+  const a = Math.max(0, Math.min(1, fg[3]));
+  return [bg[0] * (1 - a) + fg[0] * a, bg[1] * (1 - a) + fg[1] * a, bg[2] * (1 - a) + fg[2] * a];
 }
 
 export function resolveCssColorValue(
@@ -389,7 +385,7 @@ export function measureTrackOverlayGeometry(
   };
 }
 
-/** 监听最近滚动祖先的被动滚动事件，确保液滴飞行期间发生滚动时立即重同步视口坐标。 */
+/** 监听最近滚动祖先的被动滚动事件，确保透镜飞行期间发生滚动时立即重同步视口坐标。 */
 export function bindOverlayScrollSync(track: HTMLElement, onScroll: () => void): () => void {
   const scroller = findNearestScrollContainer(track);
   if (!scroller) return () => {};
@@ -471,7 +467,7 @@ export function scheduleDeferredGlRecapture(options: {
   };
 }
 
-/** 液滴画布遥测边沿门控器：仅在状态切换与关键峰值推进时透传遥测，缓存 dataset 写入。 */
+/** 透镜遥测边沿门控器：仅在状态切换与关键峰值推进时透传遥测，缓存 dataset 写入。 */
 export class DropletTelemetryGate {
   private lastGlActive = false;
   private activeFlightFrames = 0;
@@ -538,9 +534,9 @@ export class DropletTelemetryGate {
       if (
         activeChanged ||
         (!this.reportedHighAlpha && params.alpha > 0.5) ||
-        params.scaleX > this.peakReportedScaleX + 0.03 ||
-        params.scaleY > this.peakReportedScaleY + 0.03 ||
-        params.dispersionGain > this.peakReportedDispersion + 0.12 ||
+        params.scaleX > this.peakReportedScaleX + 0.02 ||
+        params.scaleY > this.peakReportedScaleY + 0.02 ||
+        params.dispersionGain > this.peakReportedDispersion + 0.04 ||
         this.activeFlightFrames === 3
       ) {
         shouldEmit = true;

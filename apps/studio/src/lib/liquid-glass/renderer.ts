@@ -1,3 +1,4 @@
+import { LENS_OPTICS } from './optical-constants';
 import { bindDropletUniforms, computeDropletScissorBox, type SharedTextureSlot } from './scissor';
 import {
   compileShader,
@@ -5,7 +6,7 @@ import {
   getLoseContextExt,
   LIQUID_GLASS_FRAGMENT_SHADER,
   LIQUID_GLASS_VERTEX_SHADER,
-  setUnpackPremultiplyAlphaFalse,
+  setUnpackPremultiplyAlpha,
   uploadTextureInPlaceOrAllocate,
 } from './shaders';
 import {
@@ -30,7 +31,7 @@ interface SharedRendererListener {
 /**
  * 全局单例直出合成 WebGL2 液态光学覆层渲染器：
  * 整页仅创建 1 个永久挂于 `document.body` 的 `position: fixed` WebGL2 `<canvas>`，
- * 着色器全生命周期仅编译 1 次，零 `drawImage` 离屏回读。
+ * 着色器全生命周期仅编译 1 次，零 `drawImage` 离屏回读，原生高 DPI 清晰输出。
  */
 export class SharedLiquidGlassGlRenderer {
   private readonly maxTextureSlots: number;
@@ -142,8 +143,8 @@ export class SharedLiquidGlassGlRenderer {
       const lost = typeof this.gl.isContextLost === 'function' && this.gl.isContextLost();
       if (!lost) {
         try {
-          this.gl.deleteTexture(slot.texInactive);
-          this.gl.deleteTexture(slot.texActive);
+          this.gl.deleteTexture(slot.texBack);
+          this.gl.deleteTexture(slot.texFront);
         } catch {
           // 忽略上下文已失效时的纹理释放异常
         }
@@ -279,30 +280,52 @@ export class SharedLiquidGlassGlRenderer {
       return false;
     }
 
+    const loc = (name: string) => gl.getUniformLocation(program, name);
     this.gl = gl;
     this.program = program;
     this.vao = typeof gl.createVertexArray === 'function' ? gl.createVertexArray() : null;
     this.uniforms = {
-      uSceneInactive: gl.getUniformLocation(program, 'uSceneInactive'),
-      uSceneActive: gl.getUniformLocation(program, 'uSceneActive'),
-      uCanvasSize: gl.getUniformLocation(program, 'uCanvasSize'),
-      uDropletCenter: gl.getUniformLocation(program, 'uDropletCenter'),
-      uDropletHalfSize: gl.getUniformLocation(program, 'uDropletHalfSize'),
-      uCornerRadius: gl.getUniformLocation(program, 'uCornerRadius'),
-      uHighlightRect: gl.getUniformLocation(program, 'uHighlightRect'),
-      uHighlightMix: gl.getUniformLocation(program, 'uHighlightMix'),
-      uAlpha: gl.getUniformLocation(program, 'uAlpha'),
-      uLift: gl.getUniformLocation(program, 'uLift'),
-      uMotionEnergy: gl.getUniformLocation(program, 'uMotionEnergy'),
-      uVelocityNorm: gl.getUniformLocation(program, 'uVelocityNorm'),
-      uIntensityScale: gl.getUniformLocation(program, 'uIntensityScale'),
-      uIsDark: gl.getUniformLocation(program, 'uIsDark'),
-      uIsVdsf: gl.getUniformLocation(program, 'uIsVdsf'),
-      uAccentRgb: gl.getUniformLocation(program, 'uAccentRgb'),
-      uBevelRatio: gl.getUniformLocation(program, 'uBevelRatio'),
-      uGlassThickness: gl.getUniformLocation(program, 'uGlassThickness'),
-      uDomeMagnify: gl.getUniformLocation(program, 'uDomeMagnify'),
-      uDispersionGain: gl.getUniformLocation(program, 'uDispersionGain'),
+      uBack: loc('uBack'),
+      uFront: loc('uFront'),
+      uCanvasSize: loc('uCanvasSize'),
+      uCenter: loc('uCenter'),
+      uHalf: loc('uHalf'),
+      uUnit: loc('uUnit'),
+      uDevicePx: loc('uDevicePx'),
+      uCssPx: loc('uCssPx'),
+      uRadius: loc('uRadius'),
+      uBevel: loc('uBevel'),
+      uBand: loc('uBand'),
+      uFieldRadius: loc('uFieldRadius'),
+      uEdgeBand: loc('uEdgeBand'),
+      uBendCurve: loc('uBendCurve'),
+      uRefract: loc('uRefract'),
+      uMag: loc('uMag'),
+      uDisp: loc('uDisp'),
+      uFrost: loc('uFrost'),
+      uStrength: loc('uStrength'),
+      uRim: loc('uRim'),
+      uRimWidth: loc('uRimWidth'),
+      uFresnel: loc('uFresnel'),
+      uInner: loc('uInner'),
+      uTopRefl: loc('uTopRefl'),
+      uTopBase: loc('uTopBase'),
+      uCaustic: loc('uCaustic'),
+      uShadow: loc('uShadow'),
+      uShadowSoft: loc('uShadowSoft'),
+      uShadowOffset: loc('uShadowOffset'),
+      uLightDir: loc('uLightDir'),
+      uLightMix: loc('uLightMix'),
+      uSurface: loc('uSurface'),
+      uColor: loc('uColor'),
+      uRestBorder: loc('uRestBorder'),
+      uGlow: loc('uGlow'),
+      uTab: loc('uTab'),
+      uTabPx: loc('uTabPx'),
+      uIsDark: loc('uIsDark'),
+      uIsVdsf: loc('uIsVdsf'),
+      uAccentRgb: loc('uAccentRgb'),
+      uAlpha: loc('uAlpha'),
     };
     this.initialized = true;
     this.pipelinePrewarmed = false;
@@ -323,8 +346,8 @@ export class SharedLiquidGlassGlRenderer {
     this.textureSlots.delete(victim.owner);
     if (this.gl && !this.contextLost) {
       try {
-        this.gl.deleteTexture(victim.texInactive);
-        this.gl.deleteTexture(victim.texActive);
+        this.gl.deleteTexture(victim.texBack);
+        this.gl.deleteTexture(victim.texFront);
       } catch {
         // 忽略上下文失效异常
       }
@@ -348,22 +371,22 @@ export class SharedLiquidGlassGlRenderer {
       this.evictOldestTextureSlot();
     }
 
-    const texInactive = createLinearClampTexture(this.gl);
-    const texActive = createLinearClampTexture(this.gl);
-    if (!texInactive || !texActive) {
-      if (texInactive) this.gl.deleteTexture(texInactive);
-      if (texActive) this.gl.deleteTexture(texActive);
+    const texBack = createLinearClampTexture(this.gl);
+    const texFront = createLinearClampTexture(this.gl);
+    if (!texBack || !texFront) {
+      if (texBack) this.gl.deleteTexture(texBack);
+      if (texFront) this.gl.deleteTexture(texFront);
       return null;
     }
 
     const slot: SharedTextureSlot = {
       owner,
-      texInactive,
-      texActive,
-      texInactiveWidth: 1,
-      texInactiveHeight: 1,
-      texActiveWidth: 1,
-      texActiveHeight: 1,
+      texBack,
+      texFront,
+      texBackWidth: 1,
+      texBackHeight: 1,
+      texFrontWidth: 1,
+      texFrontHeight: 1,
       hasTextures: false,
       active: options?.active ?? false,
       pinned: options?.pinned ?? false,
@@ -412,29 +435,49 @@ export class SharedLiquidGlassGlRenderer {
       gl.disable(gl.BLEND);
       gl.useProgram(this.program);
       if (this.vao) gl.bindVertexArray(this.vao);
-      bindDropletUniforms(gl, this.uniforms, slot, {
-        canvasWidthCss: 1,
-        canvasHeightCss: 1,
-        dpr: 1,
-        dropletCenterX: 0.5,
-        dropletCenterY: 0.5,
-        dropletHalfW: 4,
-        dropletHalfH: 4,
-        cornerRadius: 1,
-        alpha: 0.01,
-        lift: 0.5,
-        motionEnergy: 0.5,
-        velocityNormX: 0,
-        velocityNormY: 0,
-        intensity: 'balanced',
-        isDark: false,
-        isVdsf: false,
-        accentRgb: [0, 0.45, 0.86],
-        bevelRatio: 0.36,
-        glassThickness: 19,
-        domeMagnify: 0.1,
-        dispersionGain: 0.7,
-      });
+      bindDropletUniforms(
+        gl,
+        this.uniforms,
+        slot,
+        {
+          canvasWidthCss: 1,
+          canvasHeightCss: 1,
+          dpr: 1,
+          unit: 0.5,
+          dropletCenterX: 0.5,
+          dropletCenterY: 0.5,
+          dropletHalfW: 4,
+          dropletHalfH: 4,
+          cornerRadius: 4,
+          alpha: 0.01,
+          pressClear: 0.5,
+          frost: 0.5,
+          strength: 0.5,
+          intensity: 'balanced',
+          isDark: false,
+          isVdsf: false,
+          accentRgb: [0, 0.45, 0.86],
+          restingThumbRgb: [1, 1, 1],
+          surfaceRgb: [0.95, 0.95, 0.97],
+          bevel: LENS_OPTICS.bevelOpen,
+          edgeBand: LENS_OPTICS.edgeBand,
+          bendCurve: LENS_OPTICS.bendCurve,
+          refract: 12,
+          magnify: 0.06,
+          dispersion: 0.06,
+          rim: 0.28,
+          rimWidth: 1,
+          fresnel: 0.02,
+          inner: 0.05,
+          topRefl: 0.15,
+          topBase: 0.01,
+          caustic: 0.04,
+          shadow: 0.06,
+          shadowSoftness: LENS_OPTICS.shadowSoftness,
+          shadowOffset: LENS_OPTICS.shadowOffset,
+        },
+        1,
+      );
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
@@ -448,35 +491,36 @@ export class SharedLiquidGlassGlRenderer {
 
   uploadDualTextures(
     owner: object,
-    inactiveSource: TexImageSource,
-    activeSource: TexImageSource,
+    backSource: TexImageSource,
+    frontSource: TexImageSource,
     pinned: boolean,
   ): boolean {
     const slot = this.ensureTextureSlot(owner, { active: true, pinned });
     if (!slot || !this.gl) return false;
     try {
-      setUnpackPremultiplyAlphaFalse(this.gl);
-      const nextInactive = uploadTextureInPlaceOrAllocate(
+      // 启用预乘 Alpha 上传，确保 uFront 透明底抗锯齿文字与背景按 Porter-Duff Source-Over 零黑边合成
+      setUnpackPremultiplyAlpha(this.gl, true);
+      const nextBack = uploadTextureInPlaceOrAllocate(
         this.gl,
         this.gl.TEXTURE0,
-        slot.texInactive,
-        inactiveSource,
-        slot.texInactiveWidth,
-        slot.texInactiveHeight,
+        slot.texBack,
+        backSource,
+        slot.texBackWidth,
+        slot.texBackHeight,
       );
-      slot.texInactiveWidth = nextInactive.width;
-      slot.texInactiveHeight = nextInactive.height;
+      slot.texBackWidth = nextBack.width;
+      slot.texBackHeight = nextBack.height;
 
-      const nextActive = uploadTextureInPlaceOrAllocate(
+      const nextFront = uploadTextureInPlaceOrAllocate(
         this.gl,
         this.gl.TEXTURE1,
-        slot.texActive,
-        activeSource,
-        slot.texActiveWidth,
-        slot.texActiveHeight,
+        slot.texFront,
+        frontSource,
+        slot.texFrontWidth,
+        slot.texFrontHeight,
       );
-      slot.texActiveWidth = nextActive.width;
-      slot.texActiveHeight = nextActive.height;
+      slot.texFrontWidth = nextFront.width;
+      slot.texFrontHeight = nextFront.height;
 
       slot.hasTextures = true;
       return true;
@@ -489,17 +533,17 @@ export class SharedLiquidGlassGlRenderer {
     const slot = this.ensureTextureSlot(owner, { active: true, pinned });
     if (!slot || !this.gl) return false;
     try {
-      setUnpackPremultiplyAlphaFalse(this.gl);
-      const nextInactive = uploadTextureInPlaceOrAllocate(
+      setUnpackPremultiplyAlpha(this.gl, true);
+      const nextBack = uploadTextureInPlaceOrAllocate(
         this.gl,
         this.gl.TEXTURE0,
-        slot.texInactive,
+        slot.texBack,
         source,
-        slot.texInactiveWidth,
-        slot.texInactiveHeight,
+        slot.texBackWidth,
+        slot.texBackHeight,
       );
-      slot.texInactiveWidth = nextInactive.width;
-      slot.texInactiveHeight = nextInactive.height;
+      slot.texBackWidth = nextBack.width;
+      slot.texBackHeight = nextBack.height;
       slot.hasTextures = true;
       return true;
     } catch {
@@ -590,7 +634,7 @@ export class SharedLiquidGlassGlRenderer {
     );
     if (scissor.w <= 0 || scissor.h <= 0) return true;
 
-    gl.viewport(0, glBottomY, pixelW, pixelH);
+    gl.viewport(glBottomY > 0 ? 0 : 0, glBottomY, pixelW, pixelH);
     if (canScissor) {
       gl.enable(gl.SCISSOR_TEST);
       gl.scissor(scissor.x, scissor.y, scissor.w, scissor.h);
@@ -598,7 +642,7 @@ export class SharedLiquidGlassGlRenderer {
 
     gl.useProgram(this.program);
     if (this.vao) gl.bindVertexArray(this.vao);
-    bindDropletUniforms(gl, this.uniforms, slot, params);
+    bindDropletUniforms(gl, this.uniforms, slot, params, safeDpr);
     // 严禁在热路径调用 gl.getError()，避免在 ANGLE Metal / WKWebView 触发同步管线屏障
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     this.pipelinePrewarmed = true;
@@ -611,8 +655,8 @@ export class SharedLiquidGlassGlRenderer {
     if (this.gl && !this.contextLost) {
       for (const slot of this.textureSlots.values()) {
         try {
-          this.gl.deleteTexture(slot.texInactive);
-          this.gl.deleteTexture(slot.texActive);
+          this.gl.deleteTexture(slot.texBack);
+          this.gl.deleteTexture(slot.texFront);
         } catch {
           // 忽略上下文失效异常
         }

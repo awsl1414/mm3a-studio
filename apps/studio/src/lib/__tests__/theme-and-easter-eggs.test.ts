@@ -11,7 +11,7 @@ import {
   SECRET_KEYWORD_METADATA,
 } from '../easter-eggs';
 import { I18nStore } from '../i18n';
-import { resolveGlThemeContext } from '../liquid-glass-gl';
+import { resolveGlThemeContext } from '../liquid-glass';
 import { MockStudioTransport } from '../mock-transport';
 import { LogsStore } from '../stores/logs.svelte';
 import { ThemeStore } from '../stores/theme.svelte';

@@ -1,7 +1,14 @@
 /**
- * 全屏大三角形顶点着色器（GLSL ES 3.00）：
- * 零顶点缓冲分配，映射屏幕左上角 (0,0) -> 右下角 (1,1)，与 Canvas2D 纹理坐标 1:1 对齐。
+ * WebGL2 液态玻璃光学透镜着色器（GLSL ES 3.00）。
+ *
+ * 移植自 `bilalgursen/liquid-glass`（MIT License，
+ * commit `64e81488d06060c6e5d3a4625a25d8fcf31afc0b`，见 `LICENSE-UPSTREAM-MIT.txt`）：
+ * - 中心高原区（`bendEdge == 0`）严格零色散、零速度拖影、1:1 高 DPI 澄澈文字与微放大；
+ * - 物理折射、微妙边缘色散与窄镜面高光严格收敛于外周薄倒角带；
+ * - 通过 `uFrost` + `uColor` + 相位锁定 `uFront` 连续退火至静息胶囊，消除落位跳变；
+ * - 内置上游 `tabLens` 双层折射分支，供阶段 2 `MobileBottomDock` 直接复用。
  */
+
 export const LIQUID_GLASS_VERTEX_SHADER = `#version 300 es
 precision highp float;
 
@@ -14,79 +21,177 @@ void main() {
 }
 `;
 
-/**
- * 3D 四次半月板高度场 + 严格 Snell 折射 + 5 通道 Cauchy 连续色散 + 速度流变剪切
- * + Schlick 菲涅耳双弧高光 + 解析悬浮投影片元着色器（GLSL ES 3.00）。
- */
 export const LIQUID_GLASS_FRAGMENT_SHADER = `#version 300 es
 precision highp float;
 
 in vec2 vUv;
 out vec4 fragColor;
 
-uniform sampler2D uSceneInactive;
-uniform sampler2D uSceneActive;
+uniform sampler2D uBack;
+uniform sampler2D uFront;
 
 uniform vec2 uCanvasSize;
-uniform vec2 uDropletCenter;
-uniform vec2 uDropletHalfSize;
-uniform float uCornerRadius;
-uniform vec4 uHighlightRect;
-uniform float uHighlightMix;
+uniform vec2 uCenter;
+uniform vec2 uHalf;
+uniform float uUnit;
+uniform float uDevicePx;
+uniform float uCssPx;
+uniform float uRadius;
+uniform float uBevel;
+uniform float uBand;
+uniform float uFieldRadius;
 
-uniform float uAlpha;
-uniform float uLift;
-uniform float uMotionEnergy;
-uniform vec2 uVelocityNorm;
-uniform float uIntensityScale;
+uniform float uEdgeBand;
+uniform float uBendCurve;
+uniform float uRefract;
+uniform float uMag;
+uniform float uDisp;
+uniform float uFrost;
+uniform float uStrength;
+
+uniform float uRim;
+uniform float uRimWidth;
+uniform float uFresnel;
+uniform float uInner;
+uniform float uTopRefl;
+uniform float uTopBase;
+uniform float uCaustic;
+
+uniform float uShadow;
+uniform float uShadowSoft;
+uniform float uShadowOffset;
+
+uniform vec2 uLightDir;
+uniform float uLightMix;
+
+uniform vec3 uSurface;
+uniform vec3 uColor;
+uniform vec4 uRestBorder;
+uniform vec4 uGlow;
+
+uniform vec4 uTab;
+uniform float uTabPx;
 
 uniform float uIsDark;
 uniform float uIsVdsf;
 uniform vec3 uAccentRgb;
-uniform float uBevelRatio;
-uniform float uGlassThickness;
-uniform float uDomeMagnify;
-uniform float uDispersionGain;
+uniform float uAlpha;
 
-float sdRoundedBox(vec2 p, vec2 b, float r) {
-  vec2 q = abs(p) - b + vec2(r);
-  return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
+vec2 toUv(vec2 designPos) {
+  vec2 cssPos = designPos * uUnit;
+  return clamp(cssPos / uCanvasSize, vec2(0.0005), vec2(0.9995));
 }
 
-vec2 calcSdfNormal(vec2 p, vec2 b, float r) {
-  const float eps = 0.75;
-  float dx = sdRoundedBox(p + vec2(eps, 0.0), b, r) - sdRoundedBox(p - vec2(eps, 0.0), b, r);
-  float dy = sdRoundedBox(p + vec2(0.0, eps), b, r) - sdRoundedBox(p - vec2(0.0, eps), b, r);
-  vec2 g = vec2(dx, dy);
-  float len = length(g);
-  return len > 1e-4 ? g / len : vec2(0.0, -1.0);
+vec3 backdrop(vec2 st) {
+  vec4 c = texture(uBack, st);
+  return c.rgb + (1.0 - c.a) * uSurface;
 }
 
-vec3 sampleDualScene(vec2 samplePx) {
-  vec2 uv = clamp(samplePx / uCanvasSize, vec2(0.001), vec2(0.999));
-  vec3 colInact = texture(uSceneInactive, uv).rgb;
-  if (uHighlightRect.z <= 0.5 || uHighlightRect.w <= 0.5 || uHighlightMix <= 0.001) {
-    return colInact;
+float roundRect(vec2 p, vec2 b, float r) {
+  vec2 q = abs(p) - b + r;
+  return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+
+float shape(vec2 p) {
+  return roundRect(p, uHalf, uRadius);
+}
+
+float field(vec2 p) {
+  return roundRect(p, uHalf, uFieldRadius);
+}
+
+float dim(float k) {
+  return pow(clamp(k, 0.0, 1.0), 1.0 / 2.2);
+}
+
+vec3 dim(vec3 k) {
+  return pow(clamp(k, 0.0, 1.0), vec3(1.0 / 2.2));
+}
+
+float height(vec2 p, float bevel) {
+  float t = pow(clamp(-shape(p) / max(bevel, 1e-3), 0.0, 1.0), 1.0 / 1.4);
+  return sqrt(1.0 - (1.0 - t) * (1.0 - t));
+}
+
+// 边缘折光采样：仅在 bend 非零（即外周薄倒角带内）触发轻微边缘色散，中心高原区 R/G/B 严格同点采样
+vec3 bent(vec2 p, vec2 bend, float split) {
+  if (dot(bend, bend) < 1e-6 || split < 1e-4) {
+    return backdrop(toUv(p + bend));
   }
-  vec2 hCenter = uHighlightRect.xy + uHighlightRect.zw * 0.5;
-  vec2 hHalf = uHighlightRect.zw * 0.5;
-  vec2 q = abs(samplePx - hCenter) - hHalf;
-  float boxDist = max(q.x, q.y);
-  float inHighlight = 1.0 - smoothstep(-1.0, 1.5, boxDist);
-  vec3 colAct = texture(uSceneActive, uv).rgb;
-  return mix(colInact, colAct, inHighlight * uHighlightMix);
+  return vec3(
+    backdrop(toUv(p + bend * (1.0 + split))).r,
+    backdrop(toUv(p + bend)).g,
+    backdrop(toUv(p + bend * (1.0 - split))).b
+  );
 }
 
-vec2 snellOffsetPx(vec3 N, float ior, float thicknessPx) {
-  vec3 I = vec3(0.0, 0.0, -1.0);
-  vec3 T = refract(I, N, 1.0 / ior);
-  float denom = max(-T.z, 0.28);
-  return (T.xy / denom) * thicknessPx;
+// 前景文字/图标/状态条单次折光采样：中心高原严格单点采样保持原生 2x/3x 锐利度，仅极薄外缘呈现细腻棱镜折光
+vec4 fgBent(vec2 p, vec2 bend, float split) {
+  if (dot(bend, bend) < 1e-6 || split < 1e-4) {
+    return texture(uFront, toUv(p + bend));
+  }
+  vec4 r = texture(uFront, toUv(p + bend * (1.0 + split)));
+  vec4 g = texture(uFront, toUv(p + bend));
+  vec4 b = texture(uFront, toUv(p + bend * (1.0 - split)));
+  float a = max(g.a, (r.a + g.a + b.a) / 3.0);
+  return vec4(r.r, g.g, b.b, clamp(a, 0.0, 1.0));
 }
 
-vec3 adjustVibrance(vec3 col, float satBoost) {
-  float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
-  return clamp(mix(vec3(luma), col, satBoost), 0.0, 1.0);
+// 上游 tabLens 光学折射（供阶段 2 MobileBottomDock 消费）
+float tabProfile(float within, float band) {
+  float t = clamp(within / max(band, 1e-4), 0.0, 1.0);
+  return 1.0 - sqrt(t * (2.0 - t));
+}
+
+vec3 tabField(vec2 p, vec2 h) {
+  float r = min(h.x, h.y);
+  vec2 v = p - clamp(p, r - h, h - r);
+  float l = length(v);
+  return vec3(l > 1e-4 ? v / l : vec2(0.0, -1.0), l - r);
+}
+
+vec2 tabUv(vec2 p) {
+  return toUv(uCenter + p * uCssPx * uTabPx);
+}
+
+vec3 tabSeen(vec2 p, vec2 h) {
+  vec3 f = tabField(p, h);
+  if (f.z >= 0.0) return backdrop(tabUv(p));
+  float within = -f.z;
+  float size = 2.0 * min(h.x, h.y);
+  float inner = min(60.0, 0.15 * size) * uTab.x * tabProfile(within, min(0.1 * size, 20.0) * uTab.x);
+  float below = 9.0 * uTab.y * tabProfile(within + inner, 36.0);
+  vec3 ground = backdrop(tabUv(p + f.xy * (below * uTab.x - inner)));
+  float material = 0.2 * size * uTab.x * tabProfile(within, 0.16 * size);
+  float content = 17.5 * uTab.x * tabProfile(within + material, 11.2);
+  vec4 label = texture(uFront, tabUv((p - f.xy * (material + content)) / max(uTab.z, 1e-3)));
+  label.rgb = min(label.rgb + label.a * uTab.w * 0.62 * max(ground - 0.06, 0.0), vec3(label.a));
+  return label.rgb + ground * (1.0 - label.a);
+}
+
+vec3 tabLens(vec2 p) {
+  vec2 h = uHalf / (uCssPx * uTabPx);
+  float px = uDevicePx / (uCssPx * uTabPx);
+  vec3 f = tabField(p, h);
+  vec2 n = f.xy;
+  float depth = max(-f.z, 0.0);
+  vec3 seen = tabSeen(p, h);
+  if (depth < 14.0) {
+    vec2 way = mat2(-0.258819, 0.965926, 0.965926, 0.258819) * n * (2.0 * min(h.x, h.y) * uTab.x / 57.0);
+    vec3 w1 = tabSeen(p + way, h);
+    vec3 c1 = tabSeen(p - way, h);
+    vec3 w2 = tabSeen(p + 2.0 * way, h);
+    vec3 c2 = tabSeen(p - 2.0 * way, h);
+    vec3 w3 = tabSeen(p + 3.0 * way, h);
+    vec3 c3 = tabSeen(p - 3.0 * way, h);
+    vec3 parted = vec3(
+      (w1.r + 2.0 * w2.r + 3.0 * w3.r) / 6.0,
+      (3.0 * seen.g + 2.0 * (w1.g + c1.g) + w2.g + c2.g) / 9.0,
+      (c1.b + 2.0 * c2.b + 3.0 * c3.b) / 6.0
+    );
+    seen = mix(seen, parted, (1.0 - depth / 14.0) * smoothstep(0.0, px, depth) * uTab.x);
+  }
+  return seen;
 }
 
 void main() {
@@ -94,143 +199,156 @@ void main() {
     discard;
   }
 
-  vec2 fragPx = vUv * uCanvasSize;
-  vec2 p = fragPx - uDropletCenter;
-  vec2 halfSize = max(uDropletHalfSize, vec2(4.0));
-  float radius = clamp(uCornerRadius, 1.0, min(halfSize.x, halfSize.y));
+  vec2 fragCss = vUv * uCanvasSize;
+  vec2 local = fragCss / uUnit - uCenter;
+  float dist = shape(local);
 
-  float d = sdRoundedBox(p, halfSize, radius);
+  float aa = max(fwidth(dist), uDevicePx * 0.75);
+  float mask = 1.0 - smoothstep(-aa, aa, dist);
 
-  // 落位平滑光学包络：浮起或运动期维持 1.0 完整光学折射，回落静止阶段连续退火至 0.0 消除落位光学断崖
-  float settleEnv = smoothstep(0.0, 0.42, clamp(uLift + uMotionEnergy * 0.25, 0.0, 1.0));
+  // 外围轻柔贴地阴影（离画布边缘平滑衰减，零硬裁切边）
+  float borderPx = min(min(fragCss.x, fragCss.y), min(uCanvasSize.x - fragCss.x, uCanvasSize.y - fragCss.y));
+  float ny = local.y / max(uHalf.y, 1e-3);
+  float nx = local.x / max(uHalf.x, 1e-3);
 
-  float shadowOffsetY = (2.8 + 3.4 * uLift) * settleEnv;
-  float dShadow = sdRoundedBox(p - vec2(0.0, shadowOffsetY), halfSize * 0.985, radius * 0.985);
-  float shadowDecay = mix(0.165, 0.118, clamp(uLift, 0.0, 1.0));
-  float shadowBaseAlpha = mix(0.085, 0.36, uIsDark) * (0.45 + 0.55 * clamp(uLift, 0.0, 1.0)) * settleEnv;
-  float outerShadowAlpha =
-    exp(-max(dShadow, 0.0) * shadowDecay) * shadowBaseAlpha * smoothstep(-1.0, 1.25, d);
-  float contactAo =
-    exp(-max(d, 0.0) * 0.72) * mix(0.042, 0.16, uIsDark) * smoothstep(-0.75, 0.75, d) * settleEnv;
-  float totalShadowA = clamp(outerShadowAlpha + contactAo, 0.0, 0.58);
-  vec3 shadowRgb = mix(vec3(0.075, 0.105, 0.165), vec3(0.01, 0.012, 0.02), uIsDark);
-
-  if (d > 26.0 && totalShadowA < 0.002) {
-    discard;
+  float sh = 0.0;
+  if (mask < 1.0) {
+    float edgeFade = smoothstep(0.0, 10.0, borderPx);
+    if (uShadow > 0.0) {
+      float vFade = smoothstep(-0.1, 0.9, ny) * 0.92 + 0.08;
+      float outside = smoothstep(-4.0, 14.0, dist);
+      float nearSh = 1.0 - smoothstep(-6.0, max(uShadowSoft, 1.0), shape(local - vec2(0.0, uShadowOffset)));
+      float farSh = 1.0 - smoothstep(-10.0, max(uShadowSoft * 1.5, 1.5), shape(local - vec2(0.0, uShadowOffset * 1.6)));
+      sh = clamp((nearSh + farSh) * uShadow * vFade * outside, 0.0, 0.65) * edgeFade;
+    }
+    // 静息态贴合投影（随 uFrost 连续接管，与 CSS .lg-seg-thumb-liquid 静息阴影无缝一致）
+    float restSoft = 4.0 * uCssPx;
+    float restSh =
+      (1.0 - smoothstep(-1.0 * uCssPx, restSoft, shape(local - vec2(0.0, 1.2 * uCssPx)))) *
+      mix(0.055, 0.22, uIsDark) *
+      smoothstep(-0.5 * uCssPx, 1.5 * uCssPx, dist) *
+      uFrost *
+      edgeFade;
+    sh = max(sh, restSh);
   }
 
-  float bodyMask = 1.0 - smoothstep(-0.75, 0.75, d);
-
-  if (bodyMask <= 0.001) {
-    float outA = totalShadowA * uAlpha;
-    fragColor = vec4(shadowRgb * outA, outA);
+  vec4 outsideCol = vec4(0.0, 0.0, 0.0, 1.0 - dim(1.0 - sh));
+  if (mask <= 0.0) {
+    if (outsideCol.a * uAlpha <= 0.001) discard;
+    fragColor = outsideCol * uAlpha;
     return;
   }
 
-  float minHalf = min(halfSize.x, halfSize.y);
-  float bevelW = clamp(minHalf * uBevelRatio, 9.5, 22.0);
-  float inward = max(-d, 0.0);
-  float t = clamp(inward / bevelW, 0.0, 1.0);
-  float oneMinusT = 1.0 - t;
-  float quartic = max(1.0 - pow(oneMinusT, 4.0), 0.025);
-  float hBevel = sqrt(quartic);
+  float bevel = max(uBevel, 2.0);
+  float e = 1.25;
+  float h = height(local, bevel);
+  vec2 grad = vec2(height(local + vec2(e, 0.0), bevel) - h, height(local + vec2(0.0, e), bevel) - h) / e;
+  vec3 normal = normalize(vec3(-grad * 42.0, 1.0));
+  float depth = clamp(1.0 - h, 0.0, 1.0);
+  float edge = 1.0 - smoothstep(0.0, bevel * uEdgeBand, -dist);
+  vec2 dir = normalize(vec2(shape(local + vec2(e, 0.0)) - dist, shape(local + vec2(0.0, e)) - dist) + 1e-6);
 
-  vec2 n2d = calcSdfNormal(p, halfSize, radius);
-  float rimMask = smoothstep(1.0, 0.0, t);
-  float slope = (t < 1.0) ? min((2.0 * pow(oneMinusT, 3.0)) / sqrt(quartic), 3.6) : 0.0;
-  float bevelSteepness = (0.72 + 0.18 * uMotionEnergy) * uIntensityScale * settleEnv;
+  vec2 magnified = local / (uMag * h + 1.0);
+  vec2 bend = vec2(0.0);
+  float bendEdge = edge;
+  float split = uDisp * 0.35;
+  vec3 glass;
 
-  vec2 rNorm = p / halfSize;
-  float radial = length(rNorm);
-  float domeMag = uDomeMagnify * (0.65 + 0.35 * clamp(uLift, 0.0, 1.0)) * uIntensityScale * settleEnv;
-  vec2 domeTilt = rNorm * domeMag * (1.0 - 0.35 * smoothstep(0.65, 1.0, radial));
-
-  vec3 N = normalize(vec3(n2d * (slope * bevelSteepness * rimMask) + domeTilt, 1.0));
-
-  float speed = min(length(uVelocityNorm), 1.0);
-  float effThickness =
-    uGlassThickness * (0.38 + 0.62 * hBevel) * (0.78 + 0.22 * clamp(uLift, 0.0, 1.0)) * uIntensityScale * settleEnv;
-
-  float dispSpan = (0.085 + 0.095 * speed + 0.055 * uIsVdsf) * uDispersionGain * uIntensityScale * settleEnv;
-  float iorR = max(1.18, 1.52 - dispSpan * 1.00);
-  float iorY = max(1.22, 1.52 - dispSpan * 0.48);
-  float iorG = 1.52;
-  float iorC = 1.52 + dispSpan * 0.56;
-  float iorB = 1.52 + dispSpan * 1.18;
-
-  vec2 velShear = uVelocityNorm * (speed * (3.6 + 4.4 * rimMask) * uDispersionGain * settleEnv);
-
-  vec2 offR = snellOffsetPx(N, iorR, effThickness) + velShear * 0.85;
-  vec2 offY = snellOffsetPx(N, iorY, effThickness) + velShear * 0.40;
-  vec2 offG = snellOffsetPx(N, iorG, effThickness);
-  vec2 offC = snellOffsetPx(N, iorC, effThickness) - velShear * 0.45;
-  vec2 offB = snellOffsetPx(N, iorB, effThickness) - velShear * 0.95;
-
-  vec2 magPull = -p * (domeMag * 0.82 * (1.0 - rimMask * 0.45));
-
-  vec3 sR = sampleDualScene(fragPx + magPull + offR);
-  vec3 sY = sampleDualScene(fragPx + magPull + offY);
-  vec3 sG = sampleDualScene(fragPx + magPull + offG);
-  vec3 sC = sampleDualScene(fragPx + magPull + offC);
-  vec3 sB = sampleDualScene(fragPx + magPull + offB);
-
-  vec3 refracted;
-  refracted.r = sR.r * 0.62 + sY.r * 0.38;
-  refracted.g = sY.g * 0.22 + sG.g * 0.56 + sC.g * 0.22;
-  refracted.b = sC.b * 0.36 + sB.b * 0.64;
-
-  refracted = adjustVibrance(refracted, mix(1.0, mix(1.10, 1.18, uIsDark), settleEnv));
-  // 亮色态保持清透光学折射中心，避免过曝成不透明纯白块；暗色态适度提亮保持水晶通透感
-  refracted = mix(refracted, refracted * 0.992 + vec3(0.006, 0.010, 0.015), (1.0 - uIsDark) * 0.48 * settleEnv);
-  refracted = mix(refracted, refracted * 1.06 + vec3(0.018), uIsDark * settleEnv);
-
-  vec3 V = vec3(0.0, 0.0, 1.0);
-  float cosTheta = clamp(dot(N, V), 0.0, 1.0);
-  float fresnel = 0.04 + 0.96 * pow(1.0 - cosTheta, 3.8);
-
-  float lightShift = clamp(uVelocityNorm.x * 0.35, -0.35, 0.35);
-  vec3 L1 = normalize(vec3(-0.28 + lightShift, -0.82, 0.50));
-  vec3 L2 = normalize(vec3(0.26 - lightShift, 0.78, 0.56));
-  vec3 H1 = normalize(L1 + V);
-  vec3 H2 = normalize(L2 + V);
-
-  float specSharp1 = pow(max(dot(N, H1), 0.0), 52.0);
-  float specBroad1 = pow(max(dot(N, H1), 0.0), 14.0);
-  float specSharp2 = pow(max(dot(N, H2), 0.0), 40.0);
-  float specBroad2 = pow(max(dot(N, H2), 0.0), 16.0);
-
-  // 高光收敛至半月板倒角弧边，中心文字区保持澄澈无白雾遮挡
-  float specStrength = mix(0.54, 0.52, uIsDark) * uIntensityScale * settleEnv;
-  vec3 specular = vec3(1.0) * (
-    (specSharp1 * 0.88 + specBroad1 * 0.16) +
-    (specSharp2 * 0.48 + specBroad2 * 0.10)
-  ) * specStrength * (0.08 + 0.92 * rimMask);
-
-  float rimRing = smoothstep(-3.2, -1.0, d) * (1.0 - smoothstep(-0.85, 0.1, d));
-  vec3 lightRimTint = mix(vec3(1.0), uAccentRgb, 0.10);
-  vec3 rimHighlightCol = mix(
-    mix(lightRimTint, vec3(1.0), uIsDark),
-    mix(vec3(1.0), uAccentRgb, 0.22),
-    uIsVdsf
-  );
-  vec3 fresnelRim = rimHighlightCol * fresnel * mix(0.36, 0.54, uIsDark) * uIntensityScale * settleEnv;
-
-  float thinOuterContour = exp(-pow((d + 0.85) / 0.85, 2.0)) * settleEnv;
-  vec3 glassCol =
-    refracted + specular + fresnelRim + rimHighlightCol * (rimRing * mix(0.36, 0.34, uIsDark) * settleEnv);
-  glassCol = mix(glassCol, glassCol * mix(0.90, 0.86, uIsDark), thinOuterContour * mix(0.36, 0.18, uIsDark));
-
-  if (uIsVdsf > 0.5) {
-    float sideSign = smoothstep(-0.6, 0.6, n2d.x);
-    vec3 neonTint = mix(vec3(0.13, 0.83, 0.93), vec3(0.91, 0.47, 0.98), sideSign);
-    glassCol += neonTint * (rimRing * 0.26 + fresnel * 0.14) * settleEnv;
+  if (uTab.x > 0.0) {
+    glass = tabLens(local / (uCssPx * uTabPx));
+  } else {
+    vec2 bendDir = dir;
+    if (uBand > 0.0) {
+      float fd = field(local);
+      bendDir = normalize(vec2(field(local + vec2(e, 0.0)) - fd, field(local + vec2(0.0, e)) - fd) + 1e-6);
+      bendEdge = 1.0 - smoothstep(0.0, uBand, -fd);
+    }
+    bend = -bendDir * uRefract * pow(bendEdge, uBendCurve);
+    glass = bent(uCenter + magnified, bend, split);
   }
 
-  glassCol = clamp(glassCol, 0.0, 1.0);
+  // 顶部极轻光学深度吸收（保留清透立体感，避免浅色模式中心发灰发闷）
+  float top = (1.0 - smoothstep(-0.05, 0.75, ny)) * (1.0 - nx * 0.12) * uTopRefl * 0.6 + uTopBase;
+  glass *= dim(1.0 - vec3(1.0, 1.0, 0.86) * top);
 
-  float finalA = clamp(max(bodyMask, totalShadowA), 0.0, 1.0) * uAlpha;
-  vec3 finalRgb = mix(shadowRgb, glassCol, bodyMask);
-  fragColor = vec4(finalRgb * finalA, finalA);
+  // 浮起态清透液态玻璃本体微光层（亮色轻盈白晶通透、暗色高光珠光通透），
+  // 确立“浮于轨道之上”的清晰层次，同时大幅收窄与静息胶囊的明度差以消除落位跳变
+  float liftTint = mix(0.26, 0.24, uIsDark) * (1.0 - uFrost) * uStrength;
+  glass = mix(glass, uColor, liftTint);
+  float domeSheen = (1.0 - smoothstep(-1.0, -0.14, ny)) * mix(0.14, 0.11, uIsDark) * (1.0 - uFrost) * uStrength;
+  glass = mix(glass, vec3(1.0), domeSheen);
+
+  // 静息态融合：uFrost -> 1 时精确匹配 CSS .lg-seg-thumb-liquid 的 180deg 顶部高光渐变与底色
+  vec3 restPill = uColor;
+  float restTopSheen = (1.0 - smoothstep(-1.0, 0.16, ny)) * mix(0.32, 0.14, uIsDark);
+  restPill = mix(restPill, vec3(1.0), restTopSheen);
+  glass = mix(glass, restPill, uFrost);
+
+  // 严格贴缘的轻薄内折射阴影（仅收敛于外周薄倒角带，绝不渗入中心文字区导致发灰）
+  float up = clamp(-dir.y, 0.0, 1.0);
+  float right = clamp(dir.x, 0.0, 1.0);
+  float left = clamp(-dir.x, 0.0, 1.0);
+  float down = clamp(dir.y, 0.0, 1.0);
+  float innerBand = smoothstep(bevel * -0.18, bevel * -0.02, dist);
+  glass *= dim(1.0 - innerBand * (up + left * 0.45 + right * 0.35 + down * 0.2) * uInner * 1.9);
+  float deepBand = smoothstep(bevel * -0.28, bevel * -0.05, dist);
+  glass *= dim(1.0 - deepBand * (left * 0.55 + right * 0.25) * uInner * 1.2);
+
+  // 锐利细边缘镜面高光 + 克制菲涅耳（对角掠光感，严格收敛在 1–2px 玻璃外沿）
+  float fresnel = pow(clamp(1.0 - normal.z, 0.0, 1.0), 5.0);
+  float rimW = max(uDevicePx * 1.15, 1.05) * uRimWidth;
+  float rimLine = 1.0 - smoothstep(0.0, rimW * 1.55, abs(dist + rimW * 1.5));
+  float fall = exp(-(local.y / 36.0) * (local.y / 36.0));
+  float studio = up * up * 0.82 + left * left * fall * 0.55 + right * right * fall * 0.65 + down * down * 0.35;
+  float lightCos = dot(dir, uLightDir);
+  float facing = clamp(lightCos, 0.0, 1.0);
+  float away = clamp(-lightCos, 0.0, 1.0);
+  float aimed = facing * facing * 0.92 + away * away * 0.52;
+  float lean = uLightMix * 0.45;
+  float rimDir = mix(studio, aimed, lean);
+  float front = mix(max(up, right), facing, lean);
+
+  vec3 rimCol = uIsVdsf > 0.5
+    ? mix(vec3(1.0), mix(vec3(0.18, 0.85, 0.96), uAccentRgb, 0.45), 0.32)
+    : vec3(1.0);
+  glass += rimCol * (rimLine * rimDir * uRim + fresnel * front * uFresnel * step(0.001, uRim));
+
+  // 浮起态 0.65px 极细晶边轮廓线（强化亮/暗主题下的浮空边界层次，落位时平滑交接给 uRestBorder）
+  float edgeHairline = smoothstep(-0.75 * uCssPx - aa, -0.75 * uCssPx + aa, dist) * (1.0 - uFrost) * uStrength;
+  vec3 hairlineCol = mix(vec3(0.12, 0.16, 0.24), vec3(1.0), uIsDark);
+  glass = mix(glass, hairlineCol, edgeHairline * mix(0.11, 0.22, uIsDark));
+
+  // 可选按压/落位微光（与上游 GLOW 同源）
+  if (uGlow.w > 0.0) {
+    vec2 gd = (local - uGlow.xy) / max(uGlow.z, 1.0);
+    float glowAt = uGlow.w * exp(-dot(gd, gd));
+    float glassL = max(dot(glass, vec3(0.2126, 0.7152, 0.0722)), 1e-4);
+    glass *= pow(glassL, 1.0 / (1.0 + glowAt)) / glassL;
+  }
+
+  // 底部微弱暖焦散（仅落于底缘薄弧）
+  glass += vec3(1.0, 0.94, 0.88) * smoothstep(0.76, 0.98, depth) * down * uCaustic;
+
+  // 静息态 0.5px 极细外轮廓与 1px 顶沿冰晶高光（随 uFrost 渐变，与静息 CSS 胶囊 1:1 衔接）
+  if (uFrost > 0.001) {
+    float restTopLine = (1.0 - smoothstep(0.0, 1.2 * uCssPx, abs(dist + 0.6 * uCssPx))) * up;
+    glass = mix(glass, vec3(1.0), restTopLine * mix(0.65, 0.22, uIsDark) * uFrost);
+    if (uRestBorder.a > 0.001) {
+      float borderMask = smoothstep(-0.65 * uCssPx - aa, -0.65 * uCssPx + aa, dist);
+      glass = mix(glass, uRestBorder.rgb, borderMask * uRestBorder.a * uFrost);
+    }
+  }
+
+  vec4 col = mix(outsideCol, vec4(clamp(glass, 0.0, 1.0), 1.0), mask);
+
+  // 前景文字/图标/状态条单次合成：中心零双绘发粗、1:1 原生锐利度，仅极薄外缘呈现棱镜折光，落位无缝交接
+  if (uTab.x <= 0.0) {
+    float fgMask = (1.0 - smoothstep(0.62, 0.98, bendEdge) * (1.0 - uFrost)) * mask;
+    vec4 fg = fgBent(uCenter + magnified, bend, split * (1.0 - uFrost)) * fgMask;
+    col = fg + col * (1.0 - fg.a);
+  }
+
+  fragColor = col * uAlpha;
 }
 `;
 
@@ -266,12 +384,12 @@ export function createLinearClampTexture(gl: WebGL2RenderingContext): WebGLTextu
   return tex;
 }
 
-export function setUnpackPremultiplyAlphaFalse(gl: WebGL2RenderingContext): void {
+export function setUnpackPremultiplyAlpha(gl: WebGL2RenderingContext, premultiply: boolean): void {
   if (
     typeof gl.pixelStorei === 'function' &&
     typeof gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL === 'number'
   ) {
-    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, premultiply);
   }
 }
 

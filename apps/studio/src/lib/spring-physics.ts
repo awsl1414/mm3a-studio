@@ -1,3 +1,5 @@
+import { resolveLensCaps } from './liquid-glass/optical-constants';
+import type { LensMotionCaps } from './liquid-glass/types';
 import type { GlassSurfaceMode } from './types';
 
 export interface SpringConfig {
@@ -10,11 +12,16 @@ export interface Spring1DState {
   velocity: number;
 }
 
-export interface StretchSquashResult {
-  scaleX: number;
-  scaleY: number;
-  /** 归一化运动能量 [0, 1]，用于驱动光学折射尺度与高光增亮。 */
-  energy: number;
+/** 上游 `bilalgursen/liquid-glass` 解析阻尼弹簧状态（MIT License）。 */
+export interface AnalyticalSpring {
+  x: number;
+  v: number;
+}
+
+/** 上游解析阻尼弹簧配置：`omega` = 角频率 (rad/s)，`zeta` = 阻尼比（< 1 欠阻尼微弹）。 */
+export interface AnalyticalSpringConfig {
+  readonly omega: number;
+  readonly zeta: number;
 }
 
 /** Apple 标志性液态水滴弹簧（ζ ≈ 0.66，滑移 ~340–420ms，带约 4%–6% 柔润回弹）。 */
@@ -35,10 +42,10 @@ export const LIQUID_DRAG_SPRING: Readonly<SpringConfig> = {
   damping: 52,
 };
 
-/** 液态水滴「突破外框膨起 / 弹性回落」独立 Z 轴浮升弹簧（ζ ≈ 0.62，柔润弹性回落贴合槽位）。 */
+/** 液态透镜浮升与落位融合弹簧（ζ ≈ 0.76，起落柔和收敛无猛冲断崖）。 */
 export const LIQUID_LIFT_SPRING: Readonly<SpringConfig> = {
   stiffness: 320,
-  damping: 22,
+  damping: 27,
 };
 
 /** 外层轨道/底栏联动橡胶过拉回弹弹簧（ζ ≈ 0.59，柔韧回弹归位）。 */
@@ -48,9 +55,8 @@ export const LIQUID_TRACK_RUBBER_SPRING: Readonly<SpringConfig> = {
 };
 
 /**
- * 液滴果冻流变形变振子（低阻尼 ζ ≈ 0.441，固有频率 ω₀ ≈ 20.98 rad/s）：
- * - 半周期反弹峰值约 ~165ms，过冲比约 ~21%；
- * - 产生 1–1.5 个自然纵横果冻回弹周期，并在 ~480–650ms 内平顺收敛。
+ * 液滴流变形变振子（欠阻尼 ζ ≈ 0.441，固有频率 ω₀ ≈ 20.98 rad/s）：
+ * 产生 1–1.5 个自然纵横回弹周期并在 ~480–650ms 内收敛。
  */
 export const LIQUID_JELLY_SPRING: Readonly<SpringConfig> = {
   stiffness: 440,
@@ -96,14 +102,11 @@ export const DRAG_INERTIA_PROJECTION_SEC = 0.08;
 
 export const SPRING_POSITION_EPSILON = 0.05;
 export const SPRING_VELOCITY_EPSILON = 0.5;
-/** 无量纲果冻应变收敛阈值（位置与速度）。 */
 export const JELLY_STRAIN_EPSILON = 0.002;
 export const JELLY_VELOCITY_EPSILON = 0.02;
-/** 无量纲果冻应变与速率安全钳位，防止极端高频甩动失真发散。 */
 export const JELLY_STRAIN_MIN = -0.18;
 export const JELLY_STRAIN_MAX = 0.3;
 export const JELLY_VELOCITY_LIMIT = 9.5;
-/** 触发果冻撞击反弹脉冲的最低反向减速度（px/s²）。 */
 export const JELLY_IMPACT_DECEL_THRESHOLD = 1800;
 
 export interface ProximityLensBoost {
@@ -112,28 +115,15 @@ export interface ProximityLensBoost {
   weight: number;
 }
 
-export interface DropletBreakoutScale {
-  scaleX: number;
-  scaleY: number;
-}
-
 export type DropletMotionProfile = 'control' | 'dock';
 
-/** 液滴耦合形变：融合「按压/飞行 Z 轴膨起」与「水平/垂直速度表面张力拉伸压缩」。 */
-export interface CoupledDropletScale {
-  scaleX: number;
-  scaleY: number;
-  /** 动态光晕与透镜强度归一化能量 [0, 1]。 */
-  opticalEnergy: number;
-}
-
-/** 3 自由度果冻流变液滴总缩放：融合 Z 轴浮升膨起、速度黏滞拉伸与低阻尼撞击回弹振子。 */
+/** 3 自由度流变液滴总缩放：融合 Z 轴克制浮起、速度黏滞拉伸与轻盈回弹振子。 */
 export interface JellyDropletScale {
   scaleX: number;
   scaleY: number;
-  /** 归一化光学能量 [0, 1]（驱动色散增益与高光亮度）。 */
+  /** 归一化光学能量 [0, 1]。 */
   opticalEnergy: number;
-  /** 归一化果冻震荡能量 [0, 1]（驱动高光微呼吸与遥测断言）。 */
+  /** 归一化震荡能量 [0, 1]。 */
   jellyEnergy: number;
 }
 
@@ -156,102 +146,43 @@ export const IDENTITY_TRACK_RUBBER_TRANSFORM: Readonly<TrackRubberTransform> = {
 };
 
 /**
- * 计算 Apple iOS/macOS 26 液态水滴「突破轨道外框包裹」的各向异性立体膨起比例：
- * - 水平滑块：垂直膨起更突出（scaleY 1.22–1.30）、水平微扩（scaleX 1.06–1.12），自然越出轨道上下边；
- * - 纵向侧栏滑块：scaleX 1.05–1.08、scaleY 1.12–1.18，浮于侧栏槽位之上；
- * - `frosted` / `off` 保持严格 1:1 刚体。
+ * 上游 `bilalgursen/liquid-glass` 解析阻尼弹簧单步推进（MIT License），
+ * 供阶段 2 `glass-tab-bar-motion.ts` 与上游弹簧参数直接消费。
  */
-export function computeDropletBreakoutScale(
-  liftRatio: number,
-  orientation: 'horizontal' | 'vertical',
-  mode: GlassSurfaceMode,
-  velocityPxPerSec = 0,
-): DropletBreakoutScale {
-  if (mode !== 'liquid' || !Number.isFinite(liftRatio)) {
-    return { scaleX: 1, scaleY: 1 };
+export function stepAnalyticalSpring(
+  s: AnalyticalSpring,
+  target: number,
+  { omega, zeta }: AnalyticalSpringConfig,
+  dt: number,
+): boolean {
+  const safeDt = Math.max(0, Math.min(dt, MAX_FRAME_DT_SEC));
+  const d = s.x - target;
+  if (zeta > 0.9995) {
+    const b = s.v + omega * d;
+    const e = Math.exp(-omega * safeDt);
+    s.x = target + (d + b * safeDt) * e;
+    s.v = (s.v - omega * b * safeDt) * e;
+  } else {
+    const wd = omega * Math.sqrt(1 - zeta * zeta);
+    const b = (s.v + zeta * omega * d) / wd;
+    const e = Math.exp(-zeta * omega * safeDt);
+    const cos = Math.cos(wd * safeDt);
+    const sin = Math.sin(wd * safeDt);
+    const x = (d * cos + b * sin) * e;
+    s.x = target + x;
+    s.v = e * wd * (b * cos - d * sin) - zeta * omega * x;
   }
-  // 允许极小负值以保留弹簧回落贴槽时的柔润呼吸感，同时严格钳位防止过度变形
-  const clampedLift = Math.max(-0.08, Math.min(1.12, liftRatio));
-  if (Math.abs(clampedLift) < 0.0005 && Math.abs(velocityPxPerSec) < 12) {
-    return { scaleX: 1, scaleY: 1 };
+  const scale = Math.max(1, Math.abs(target));
+  const settled = Math.abs(s.x - target) < 5e-4 * scale && Math.abs(s.v) < 0.005 * scale;
+  if (settled) {
+    s.x = target;
+    s.v = 0;
   }
-  const speedRatio = Number.isFinite(velocityPxPerSec)
-    ? Math.min(1, Math.abs(velocityPxPerSec) / 1600)
-    : 0;
-
-  if (orientation === 'horizontal') {
-    const scaleX = Math.max(0.98, Math.min(1.12, 1 + clampedLift * 0.082 + speedRatio * 0.032));
-    const scaleY = Math.max(0.97, Math.min(1.3, 1 + clampedLift * 0.255));
-    return {
-      scaleX: Math.round(scaleX * 10000) / 10000,
-      scaleY: Math.round(scaleY * 10000) / 10000,
-    };
-  }
-
-  const scaleX = Math.max(0.98, Math.min(1.08, 1 + clampedLift * 0.068));
-  const scaleY = Math.max(0.97, Math.min(1.18, 1 + clampedLift * 0.145 + speedRatio * 0.028));
-  return {
-    scaleX: Math.round(scaleX * 10000) / 10000,
-    scaleY: Math.round(scaleY * 10000) / 10000,
-  };
-}
-
-/**
- * 融合「按压/飞行 Z 轴膨起」与「速度表面张力拉伸压缩」的液滴耦合形变计算器：
- * - 静止按住时呈圆润丰满水滴，允许自然越出轨道上下边；
- * - 快速横扫/纵滑时沿运动轴拉长并按平方根守恒轻收垂直轴，还原液体表面张力；
- * - `frosted` / `off` / `reducedMotion` 严格退化为 1:1 刚体与零光学能量。
- */
-export function computeCoupledDropletScale(
-  liftRatio: number,
-  velocityPxPerSec: number,
-  orientation: 'horizontal' | 'vertical',
-  mode: GlassSurfaceMode,
-  profile: DropletMotionProfile = 'control',
-  reducedMotion = false,
-): CoupledDropletScale {
-  if (reducedMotion || mode !== 'liquid' || !Number.isFinite(liftRatio)) {
-    return { scaleX: 1, scaleY: 1, opticalEnergy: 0 };
-  }
-  const clampedLift = Math.max(-0.08, Math.min(1.12, liftRatio));
-  const speed = Number.isFinite(velocityPxPerSec) ? Math.abs(velocityPxPerSec) : 0;
-  if (Math.abs(clampedLift) < 0.0005 && speed < 12) {
-    return { scaleX: 1, scaleY: 1, opticalEnergy: 0 };
-  }
-
-  const speedEnergy = speed < 12 ? 0 : Math.min(1, speed / 1650);
-  const liftEnergy = Math.max(0, Math.min(1, clampedLift));
-  const opticalEnergy =
-    Math.round(Math.min(1, Math.max(liftEnergy, speedEnergy * 0.92)) * 1000) / 1000;
-
-  if (orientation === 'horizontal') {
-    const sxLift = 1 + (profile === 'dock' ? 0.135 : 0.082) * clampedLift;
-    const syLift = 1 + (profile === 'dock' ? 0.195 : 0.24) * clampedLift;
-    const stretchFactor = 1 + 0.115 * speedEnergy;
-    const scaleX = Math.max(0.97, Math.min(1.26, sxLift * stretchFactor));
-    const scaleY = Math.max(0.96, Math.min(1.28, syLift / Math.sqrt(stretchFactor)));
-    return {
-      scaleX: Math.round(scaleX * 10000) / 10000,
-      scaleY: Math.round(scaleY * 10000) / 10000,
-      opticalEnergy,
-    };
-  }
-
-  const sxLift = 1 + (profile === 'dock' ? 0.08 : 0.068) * clampedLift;
-  const syLift = 1 + (profile === 'dock' ? 0.145 : 0.135) * clampedLift;
-  const stretchFactor = 1 + 0.095 * speedEnergy;
-  const scaleY = Math.max(0.97, Math.min(1.2, syLift * stretchFactor));
-  const scaleX = Math.max(0.96, Math.min(1.12, sxLift / Math.sqrt(stretchFactor)));
-  return {
-    scaleX: Math.round(scaleX * 10000) / 10000,
-    scaleY: Math.round(scaleY * 10000) / 10000,
-    opticalEnergy,
-  };
+  return !settled;
 }
 
 /**
  * 计算拖拽越界时外层整条轨道/悬浮底栏胶囊的联动橡胶阻尼位移、微拉长与对侧锚点。
- * 向左/上拉锚定右/下端，向右/下拉锚定左/上端；`frosted` / `off` / `reducedMotion` 保持恒等变换。
  */
 export function computeDockRubberBandTransform(
   overshootPx: number,
@@ -326,23 +257,15 @@ export function computeFrameDtSec(prevTsMs: number, nowTsMs: number): number {
 }
 
 /**
- * 识别真实 Apple WebKit / WKWebView / WebKitGTK 渲染引擎（排除 Chromium / Edge / Firefox）。
- */
-export function isAppleWebKitUserAgent(ua: string): boolean {
-  if (!ua) return false;
-  return /AppleWebKit/i.test(ua) && !/Chrome|Chromium|Edg|OPR|Firefox/i.test(ua);
-}
-
-/**
- * 计算 WebKit 清透液态透镜掠过按钮槽位时的光学微放大与高光提亮权重。
+ * 计算无 WebGL2 降级态下透镜掠过按钮槽位时的微放大与提亮权重。
  */
 export function computeProximityLensBoost(
   itemCenterPx: number,
   thumbCenterPx: number,
   thumbSpanPx: number,
   activeEnergy: number,
-  maxScaleDelta = 0.085,
-  maxBrightnessDelta = 0.12,
+  maxScaleDelta = 0.06,
+  maxBrightnessDelta = 0.1,
 ): ProximityLensBoost {
   if (
     !Number.isFinite(itemCenterPx) ||
@@ -370,9 +293,7 @@ export function computeProximityLensBoost(
 }
 
 /**
- * 双时钟弹簧心跳调度器：
- * - 前台优先以 `requestAnimationFrame` 跑满 60/120Hz，并立即取消同帧兜底定时器（零额外开销）；
- * - 若 macOS WKWebView 因窗口遮挡/后台/App Nap 暂停 `rAF`，轻量 `setTimeout(32ms)` 自动接管步进直至丝滑收敛停稳。
+ * 双时钟弹簧心跳调度器：前台 60/120Hz rAF，后台/App Nap 由 32ms 定时器兜底直至归零停稳。
  */
 export function createDualClockScheduler(options: DualClockSchedulerOptions): DualClockScheduler {
   const fallbackDelayMs = Math.max(16, options.fallbackDelayMs ?? RAF_FALLBACK_TIMEOUT_MS);
@@ -477,7 +398,6 @@ export interface ElasticWrapAxisState {
 export interface ElasticWrapAxisConfig {
   leading: SpringConfig;
   trailing: SpringConfig;
-  /** 保护最小跨度（CSS px），防止极端反向甩动或半途改道时出现负宽高。 */
   minSpan?: number;
 }
 
@@ -491,10 +411,7 @@ export function createElasticWrapAxisState(start: number, end: number): ElasticW
 
 /**
  * 双边缘非对称弹性包裹求解器（Leading-Edge Shoot + Trailing-Edge Follow）：
- * - 前进方向一侧边缘采用高刚度前缘弹簧先探入目标按钮，后侧边缘以惯性阻尼滞后跟随，
- *   形成「先延展包裹目标，再弹性收束落位」的连贯运动质感；
- * - 任意时刻切回新目标均保持原边缘位置与速度连续（100% 半途可打断）；
- * - 严格维护 `end - start >= minSpan` 不变量，杜绝零宽或负宽翻转。
+ * 任意时刻切回新目标均保持原边缘位置与速度连续（100% 半途可打断），维护 `end - start >= minSpan`。
  */
 export function stepElasticWrapAxis(
   state: ElasticWrapAxisState,
@@ -508,7 +425,6 @@ export function stepElasticWrapAxis(
   const targetCenter = (targetStart + safeTargetEnd) * 0.5;
   const deltaCenter = targetCenter - currentCenter;
 
-  // 正向移动时 end 为前缘、start 为后缘；反向移动时互换；纯原地尺寸变化两端对称用前缘弹簧。
   let startCfg: SpringConfig;
   let endCfg: SpringConfig;
   if (deltaCenter > 0.5) {
@@ -533,10 +449,7 @@ export function stepElasticWrapAxis(
     nextEnd = { value: mid + half, velocity: nextEnd.velocity };
   }
 
-  return {
-    start: nextStart,
-    end: nextEnd,
-  };
+  return { start: nextStart, end: nextEnd };
 }
 
 export function isElasticWrapAxisSettled(
@@ -551,9 +464,7 @@ export function isElasticWrapAxisSettled(
   );
 }
 
-/**
- * 帧率无关的固定微步长一维物理弹簧积分器。
- */
+/** 帧率无关的 240Hz 子步一维物理弹簧积分器。 */
 export function stepSpring1D(
   state: Spring1DState,
   target: number,
@@ -572,7 +483,6 @@ export function stepSpring1D(
     const h = Math.min(remaining, MAX_SPRING_SUBSTEP_SEC);
     const displacement = value - target;
     const accel = -config.stiffness * displacement - config.damping * velocity;
-    // 半隐式 Euler（Symplectic Euler）在微步长下无条件稳定且能量守恒优异。
     velocity += accel * h;
     value += velocity * h;
     remaining -= h;
@@ -581,13 +491,9 @@ export function stepSpring1D(
   if (isSpringSettled(value, target, velocity)) {
     return { value: target, velocity: 0 };
   }
-
   return { value, velocity };
 }
 
-/**
- * 判断一维弹簧是否已完全收敛至静止阈值，供调用方及时停止 RAF 达到 0% 静息 CPU。
- */
 export function isSpringSettled(value: number, target: number, velocity: number): boolean {
   return (
     Math.abs(target - value) < SPRING_POSITION_EPSILON &&
@@ -595,18 +501,12 @@ export function isSpringSettled(value: number, target: number, velocity: number)
   );
 }
 
-/**
- * 判断无量纲果冻应变振子是否已彻底收敛。
- */
 export function isJellySpringSettled(value: number, target: number, velocity: number): boolean {
   return (
     Math.abs(target - value) < JELLY_STRAIN_EPSILON && Math.abs(velocity) < JELLY_VELOCITY_EPSILON
   );
 }
 
-/**
- * 帧率无关的 240Hz 子步无量纲果冻振子积分器，并执行安全应变/速率钳位防止发散。
- */
 export function stepJellySpring1D(
   state: Spring1DState,
   target: number,
@@ -639,13 +539,9 @@ export function stepJellySpring1D(
   if (isJellySpringSettled(value, target, velocity)) {
     return { value: target, velocity: 0 };
   }
-
   return { value, velocity };
 }
 
-/**
- * 计算当前瞬时速度对应的果冻目标应变（速度黏滞拉伸）。
- */
 export function computeJellyTargetStrain(
   velocityMainPxPerSec: number,
   orientation: 'horizontal' | 'vertical',
@@ -658,14 +554,10 @@ export function computeJellyTargetStrain(
   }
   const speed = Math.abs(velocityMainPxPerSec);
   if (speed < 18) return 0;
-  const maxStrain = orientation === 'vertical' ? 0.14 : profile === 'dock' ? 0.22 : 0.16;
+  const maxStrain = orientation === 'vertical' ? 0.09 : profile === 'dock' ? 0.2 : 0.11;
   return Math.max(0, Math.min(maxStrain, (speed / 1450) * maxStrain));
 }
 
-/**
- * 根据急停反向减速度或边界撞击速度，计算注入果冻振子的负向应变速率脉冲（Δj' <= 0）。
- * 负脉冲使高速拉长的液滴在急停/撞击瞬间沿运动轴压缩并沿垂直轴弹性冲高。
- */
 export function computeJellyImpactImpulse(
   prevVelocityPxPerSec: number,
   currVelocityPxPerSec: number,
@@ -697,20 +589,17 @@ export function computeJellyImpactImpulse(
   if (boundaryImpact && prevSpeed > 120) {
     decelMag = Math.max(decelMag, prevSpeed * 4.2);
   }
-  if (decelMag <= 0) {
-    return 0;
-  }
+  if (decelMag <= 0) return 0;
 
-  const impulse = -Math.max(0, Math.min(1, decelMag / 3600)) * 4.8;
+  const impulse = -Math.max(0, Math.min(1, decelMag / 3600)) * 4.2;
   return Math.round(impulse * 10000) / 10000;
 }
 
 /**
- * 3 自由度果冻流变液滴形变计算器：
- * - 持握态（dock）：scaleY ≈ 1.44、scaleX ≈ 1.16，饱满越出轨道上下边；
- * - 高速甩动（dock）：顺速度轴拉长至 scaleX ≈ 1.36、垂直挤压至 scaleY ≈ 1.10–1.13；
- * - 急停撞击回弹（dock）：纵向果冻冲高至 scaleY ≈ 1.48–1.49、横向收束至 scaleX ≈ 1.07–1.09；
- * - frosted / off / reducedMotion 严格退化为 1:1 刚体与零能量。
+ * 液态透镜克制浮起与速度表面张力形变计算器（参数统一收口自 `optical-constants.ts` SSOT）：
+ * - 桌面 `control`：轻盈贴轨浮起（水平 ~1.06x W / ~1.16x H，纵向 ~1.06x W / ~1.09x H）；
+ * - 移动 `dock`：iOS 26 悬浮底栏透镜抬升（~1.14x W / ~1.34x H）；
+ * - `smooth` 动效风格减半浮起且零过冲；`frosted` / `off` / `reducedMotion` 严格退化为 1:1 刚体。
  */
 export function computeRheologyDropletScale(
   liftRatio: number,
@@ -720,41 +609,42 @@ export function computeRheologyDropletScale(
   mode: GlassSurfaceMode,
   profile: DropletMotionProfile = 'control',
   reducedMotion = false,
+  caps?: LensMotionCaps,
+  restrainedMotion = false,
 ): JellyDropletScale {
   if (reducedMotion || mode !== 'liquid' || !Number.isFinite(liftRatio)) {
     return { scaleX: 1, scaleY: 1, opticalEnergy: 0, jellyEnergy: 0 };
   }
 
-  const clampedLift = Math.max(-0.08, Math.min(1.15, liftRatio));
+  const clampedLift = Math.max(-0.04, Math.min(1.08, liftRatio));
   const speed = Number.isFinite(velocityMainPxPerSec) ? Math.abs(velocityMainPxPerSec) : 0;
-  const clampedJelly = Number.isFinite(jellyStrain)
-    ? Math.max(JELLY_STRAIN_MIN, Math.min(JELLY_STRAIN_MAX, jellyStrain))
-    : 0;
+  const clampedJelly = restrainedMotion
+    ? 0
+    : Number.isFinite(jellyStrain)
+      ? Math.max(JELLY_STRAIN_MIN, Math.min(JELLY_STRAIN_MAX, jellyStrain))
+      : 0;
 
   if (Math.abs(clampedLift) < 0.0005 && speed < 12 && Math.abs(clampedJelly) < 0.0005) {
     return { scaleX: 1, scaleY: 1, opticalEnergy: 0, jellyEnergy: 0 };
   }
 
+  const swellCaps = resolveLensCaps(profile, orientation, caps);
+  const styleFactor = restrainedMotion ? 0.55 : 1.0;
   const speedNorm = speed < 12 ? 0 : Math.min(1, speed / 1450);
   const liftEnergy = Math.max(0, Math.min(1, clampedLift));
   const jellyEnergy = Math.round(Math.min(1, Math.abs(clampedJelly) / 0.16) * 1000) / 1000;
   const opticalEnergy =
-    Math.round(Math.min(1, Math.max(liftEnergy, speedNorm * 0.96, jellyEnergy * 0.85)) * 1000) /
+    Math.round(Math.min(1, Math.max(liftEnergy, speedNorm * 0.9, jellyEnergy * 0.75)) * 1000) /
     1000;
 
   if (orientation === 'horizontal') {
-    const sxGain = profile === 'dock' ? 0.16 : 0.11;
-    const syGain = profile === 'dock' ? 0.44 : 0.3;
-    const speedDomeFlatten = profile === 'dock' ? 0.56 : 0.44;
-    const jellyExpGain = profile === 'dock' ? 0.72 : 0.74;
-    const maxScaleX = profile === 'dock' ? 1.38 : 1.28;
-    const maxScaleY = profile === 'dock' ? 1.5 : 1.38;
-
-    const baseScaleX = 1 + sxGain * clampedLift;
-    const baseScaleY = 1 + syGain * clampedLift * (1 - speedDomeFlatten * speedNorm);
-    const sJelly = Math.exp(clampedJelly * jellyExpGain);
-    const scaleX = Math.max(0.94, Math.min(maxScaleX, baseScaleX * sJelly));
-    const scaleY = Math.max(0.96, Math.min(maxScaleY, baseScaleY / Math.sqrt(sJelly)));
+    const speedFlatten = profile === 'dock' ? 0.22 : 0.24;
+    const baseScaleX = 1 + swellCaps.liftX * styleFactor * clampedLift;
+    const baseScaleY =
+      1 + swellCaps.liftY * styleFactor * clampedLift * (1 - speedFlatten * speedNorm);
+    const sJelly = Math.exp(clampedJelly * swellCaps.jellyGain);
+    const scaleX = Math.max(0.96, Math.min(swellCaps.maxX, baseScaleX * sJelly));
+    const scaleY = Math.max(0.96, Math.min(swellCaps.maxY, baseScaleY / Math.sqrt(sJelly)));
     return {
       scaleX: Math.round(scaleX * 10000) / 10000,
       scaleY: Math.round(scaleY * 10000) / 10000,
@@ -763,13 +653,11 @@ export function computeRheologyDropletScale(
     };
   }
 
-  const sxGain = profile === 'dock' ? 0.09 : 0.08;
-  const syGain = profile === 'dock' ? 0.24 : 0.22;
-  const baseScaleX = 1 + sxGain * clampedLift * (1 - 0.42 * speedNorm);
-  const baseScaleY = 1 + syGain * clampedLift;
-  const sJelly = Math.exp(clampedJelly * 0.72);
-  const scaleY = Math.max(0.94, Math.min(1.36, baseScaleY * sJelly));
-  const scaleX = Math.max(0.96, Math.min(1.16, baseScaleX / Math.sqrt(sJelly)));
+  const baseScaleX = 1 + swellCaps.liftX * styleFactor * clampedLift * (1 - 0.3 * speedNorm);
+  const baseScaleY = 1 + swellCaps.liftY * styleFactor * clampedLift;
+  const sJelly = Math.exp(clampedJelly * swellCaps.jellyGain);
+  const scaleY = Math.max(0.96, Math.min(swellCaps.maxY, baseScaleY * sJelly));
+  const scaleX = Math.max(0.96, Math.min(swellCaps.maxX, baseScaleX / Math.sqrt(sJelly)));
   return {
     scaleX: Math.round(scaleX * 10000) / 10000,
     scaleY: Math.round(scaleY * 10000) / 10000,
@@ -778,45 +666,13 @@ export function computeRheologyDropletScale(
   };
 }
 
-/**
- * 体积守恒动态拉伸挤压（Stretch & Squash）：
- * 仅在 `liquid` 模式下随瞬时速度沿运动轴拉伸、垂直轴挤压；`frosted`/`off` 保持 1:1 刚体。
- */
-export function computeStretchSquash(
-  velocityPxPerSec: number,
-  orientation: 'horizontal' | 'vertical',
-  mode: GlassSurfaceMode,
-  maxStretch = 0.14,
-): StretchSquashResult {
-  if (mode !== 'liquid' || !Number.isFinite(velocityPxPerSec)) {
-    return { scaleX: 1, scaleY: 1, energy: 0 };
-  }
-
-  const speed = Math.abs(velocityPxPerSec);
-  if (speed < 12) {
-    return { scaleX: 1, scaleY: 1, energy: 0 };
-  }
-
-  const energy = Math.min(1, speed / 1600);
-  const sParallel = 1 + maxStretch * energy;
-  const sPerp = 1 / Math.sqrt(sParallel);
-
-  return orientation === 'horizontal'
-    ? { scaleX: sParallel, scaleY: sPerp, energy }
-    : { scaleX: sPerp, scaleY: sParallel, energy };
-}
-
-/**
- * Apple 标志性越界 Rubber-band 阻尼曲线。
- */
+/** Apple 标志性越界 Rubber-band 阻尼曲线。 */
 export function applyRubberBand(overshootPx: number, stiffness = 0.22, range = 60): number {
   if (!Number.isFinite(overshootPx) || overshootPx === 0) return 0;
   return (overshootPx * stiffness) / (1 + Math.abs(overshootPx) / Math.max(range, 1));
 }
 
-/**
- * 按松手瞬时速度计算 80ms 惯性落点投影坐标。
- */
+/** 按松手瞬时速度计算 80ms 惯性落点投影坐标。 */
 export function projectInertiaPosition(
   positionPx: number,
   velocityPxPerSec: number,
@@ -826,9 +682,7 @@ export function projectInertiaPosition(
   return positionPx + velocityPxPerSec * Math.max(0, projectionSec);
 }
 
-/**
- * 从候选选项中心点列表中匹配距惯性投影坐标最近的可用项索引。
- */
+/** 从候选选项中心点列表中匹配距惯性投影坐标最近的可用项索引。 */
 export function resolveNearestEnabledIndex(
   projectedCenterPx: number,
   items: ReadonlyArray<{ center: number; disabled?: boolean }>,

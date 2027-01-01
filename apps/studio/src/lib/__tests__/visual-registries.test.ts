@@ -332,7 +332,12 @@ describe('组件架构解耦行数红线与零中间态闪跳不变量', () => {
       path.resolve(import.meta.dirname, '../ui-engines/liquid-segment-controller.svelte.ts'),
       'utf8',
     );
-    expect(segCtrlSrc).toContain('smoothstep01(0.0, 0.3, activeDrive)');
+    expect(segCtrlSrc).toContain('renderLensOverlayOrSettle');
+    const optConstSrc = fs.readFileSync(
+      path.resolve(import.meta.dirname, '../liquid-glass/optical-constants.ts'),
+      'utf8',
+    );
+    expect(optConstSrc).toContain('computeHandoffEnvelope');
   });
 });
 

@@ -1,229 +1,444 @@
+/**
+ * 高 DPI 精确选项绘制管线（`paintOptions`）。
+ *
+ * 移植自 `bilalgursen/liquid-glass` 的 `glass-lens.tsx`（MIT License，
+ * commit `64e81488d06060c6e5d3a4625a25d8fcf31afc0b`，见 `LICENSE-UPSTREAM-MIT.txt`）：
+ * - 按原生 `devicePixelRatio`（支持 Retina 2x 与移动端 2.625x–3x）光栅化轨道与选项内容；
+ * - 真实保留每个元素与文字节点的 DOM 计算色、字号、字重、`letterSpacing`、`textTransform`
+ *   与精确 `fontBoundingBoxAscent`/`Descent` 基线，杜绝强制覆盖强调色造成的落位闪色；
+ * - 同步绘制内联 SVG 矢量路径，首帧即清晰呈现无异步空白；
+ * - 同时采样真实静息胶囊（`.lg-seg-thumb`）合色与细边，保证归位 `uFrost -> 1` 零跳变衔接。
+ */
+
 import type { DropletMotionProfile } from '../spring-physics';
 import {
-  type CapsuleLayer0,
-  type DrawSvgShapeOp,
-  drawRoundedRectPath,
-  extractSvgShapeOps,
-  extractTextOps,
-  findOpaqueBackgroundColor,
-  isColorTransparent,
-  type SceneDrawOp,
-} from './dom-extractors';
-import { parseCssColorToRgb01, resolveCssColorValue, resolveGlThemeContext } from './geometry';
+  compositeRgbaOverRgb,
+  parseCssColorToRgb01,
+  parseCssColorToRgba01,
+  resolveCssColorValue,
+  resolveGlThemeContext,
+} from './geometry';
 import {
   type CanvasBleedMetrics,
   type CapturedSegmentTextures,
   MAX_DEVICE_PIXEL_RATIO,
+  type Rgb,
+  type Rgba,
 } from './types';
 
-function resolveCanvasPaint(
-  ctx: CanvasRenderingContext2D,
-  paint: string,
-  op: DrawSvgShapeOp,
-  overrideColor: string | null,
-): string | CanvasGradient | null {
-  if (!paint || paint === 'none') return null;
-  if (overrideColor) return overrideColor;
-  const urlMatch = paint.match(/^url\(#([^)]+)\)$/);
-  if (!urlMatch) return paint;
-  const def = op.gradients.get(urlMatch[1]);
-  if (!def) return null;
-  const grad = ctx.createLinearGradient(
-    op.vbX + def.x1 * op.vbW,
-    op.vbY + def.y1 * op.vbH,
-    op.vbX + def.x2 * op.vbW,
-    op.vbY + def.y2 * op.vbH,
-  );
-  for (const s of def.stops) {
-    const rgb = parseCssColorToRgb01(s.color);
-    grad.addColorStop(
-      s.offset,
-      `rgba(${Math.round(rgb[0] * 255)}, ${Math.round(rgb[1] * 255)}, ${Math.round(rgb[2] * 255)}, ${s.opacity})`,
-    );
-  }
-  return grad;
+function isVisibleColor(color: string | null | undefined): boolean {
+  if (!color) return false;
+  const trimmed = color.trim().toLowerCase();
+  if (!trimmed || trimmed === 'transparent' || trimmed === 'none') return false;
+  if (/rgba\([^)]*,\s*0(?:\.0+)?\s*\)$/.test(trimmed)) return false;
+  if (/\/\s*0(?:\.0+)?%?\s*\)$/.test(trimmed)) return false;
+  return true;
 }
 
-function renderSvgShapeOp(
-  ctx: CanvasRenderingContext2D,
-  op: DrawSvgShapeOp,
-  mode: 'inactive' | 'active',
-  colors: { inactiveFg: string; activeAccent: string; disabledFg: string },
-): void {
-  ctx.save();
-  ctx.translate(op.svgX, op.svgY);
-  ctx.scale(op.scaleX, op.scaleY);
-  ctx.translate(-op.vbX, -op.vbY);
-
-  const override = !op.usesCurrentColor
-    ? null
-    : op.disabled
-      ? colors.disabledFg
-      : mode === 'active'
-        ? colors.activeAccent
-        : colors.inactiveFg;
-  const fillPaint = resolveCanvasPaint(ctx, op.fill, op, op.fill !== 'none' ? override : null);
-  const strokePaint = resolveCanvasPaint(
-    ctx,
-    op.stroke,
-    op,
-    op.stroke !== 'none' ? override : null,
-  );
-  ctx.lineWidth =
-    op.strokeWidth * (mode === 'active' && op.usesCurrentColor && !op.disabled ? 1.12 : 1.0);
-  ctx.lineCap = op.strokeLinecap;
-  ctx.lineJoin = op.strokeLinejoin;
-  if (op.strokeDasharray.length > 0) ctx.setLineDash(op.strokeDasharray);
-
-  const paintPath = (pathObj?: Path2D): void => {
-    if (fillPaint) {
-      ctx.globalAlpha = Math.max(0, Math.min(1, op.opacity * op.fillOpacity));
-      ctx.fillStyle = fillPaint;
-      if (pathObj) ctx.fill(pathObj);
-      else ctx.fill();
+function findOpaqueBackgroundColor(startEl: Element | null, fallback: string): string {
+  if (typeof window === 'undefined' || typeof getComputedStyle !== 'function') return fallback;
+  let el: Element | null = startEl;
+  for (let depth = 0; el && depth < 10; depth += 1) {
+    const bg = getComputedStyle(el).backgroundColor;
+    if (isVisibleColor(bg)) {
+      const rgba = parseCssColorToRgba01(bg, [0, 0, 0, 0]);
+      if (rgba[3] > 0.92) return bg;
     }
-    if (strokePaint) {
-      ctx.globalAlpha = Math.max(0, Math.min(1, op.opacity * op.strokeOpacity));
-      ctx.strokeStyle = strokePaint;
-      if (pathObj) ctx.stroke(pathObj);
-      else ctx.stroke();
+    el = el.parentElement;
+  }
+  return fallback;
+}
+
+function drawRoundedBox(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  radius: number,
+): void {
+  const r = Math.max(0, Math.min(radius, w * 0.5, h * 0.5));
+  ctx.beginPath();
+  if (typeof ctx.roundRect === 'function') {
+    ctx.roundRect(x, y, w, h, r);
+  } else {
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+  }
+  ctx.closePath();
+}
+
+function parsePoints(raw: string | null): Array<[number, number]> {
+  if (!raw) return [];
+  const nums = raw
+    .trim()
+    .split(/[\s,]+/)
+    .map((v) => Number.parseFloat(v))
+    .filter((n) => Number.isFinite(n));
+  const out: Array<[number, number]> = [];
+  for (let i = 0; i + 1 < nums.length; i += 2) {
+    out.push([nums[i], nums[i + 1]]);
+  }
+  return out;
+}
+
+/** 同步将内联 SVG 矢量图元光栅化到高 DPI Canvas2D（零异步 Image.onload 首帧缺失）。 */
+function paintSvgSync(
+  ctx: CanvasRenderingContext2D,
+  svg: SVGSVGElement,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  color: string,
+): void {
+  let vbX = 0;
+  let vbY = 0;
+  let vbW = w;
+  let vbH = h;
+  const vbAttr = svg.getAttribute('viewBox');
+  if (vbAttr) {
+    const parts = vbAttr
+      .trim()
+      .split(/[\s,]+/)
+      .map((p) => Number.parseFloat(p));
+    if (
+      parts.length === 4 &&
+      parts.every((n) => Number.isFinite(n)) &&
+      parts[2] > 0 &&
+      parts[3] > 0
+    ) {
+      [vbX, vbY, vbW, vbH] = parts;
+    }
+  }
+
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(w / vbW, h / vbH);
+  ctx.translate(-vbX, -vbY);
+
+  for (const el of svg.querySelectorAll('path, circle, ellipse, rect, line, polyline, polygon')) {
+    const tag = el.tagName.toLowerCase();
+    const cs = typeof getComputedStyle === 'function' ? getComputedStyle(el) : null;
+    const rawStroke = el.getAttribute('stroke') ?? svg.getAttribute('stroke') ?? '';
+    const rawFill = el.getAttribute('fill') ?? svg.getAttribute('fill') ?? '';
+    const strokeVal =
+      rawStroke === 'currentColor'
+        ? color
+        : cs?.stroke && cs.stroke !== 'none'
+          ? cs.stroke
+          : rawStroke;
+    const fillVal =
+      rawFill === 'currentColor' ? color : cs?.fill && cs.fill !== 'none' ? cs.fill : rawFill;
+    const hasStroke = Boolean(strokeVal && strokeVal !== 'none');
+    const hasFill = Boolean(fillVal && fillVal !== 'none');
+    if (!hasStroke && !hasFill) continue;
+
+    const sw = Number.parseFloat(
+      cs?.strokeWidth || el.getAttribute('stroke-width') || svg.getAttribute('stroke-width') || '2',
+    );
+    const opacity = Number.parseFloat(cs?.opacity ?? el.getAttribute('opacity') ?? '1');
+    const strokeOpacity = Number.parseFloat(
+      el.getAttribute('stroke-opacity') ?? cs?.strokeOpacity ?? '1',
+    );
+    const fillOpacity = Number.parseFloat(
+      el.getAttribute('fill-opacity') ?? cs?.fillOpacity ?? '1',
+    );
+
+    ctx.lineWidth = Number.isFinite(sw) && sw > 0 ? sw : 2;
+    ctx.lineCap = (cs?.strokeLinecap ||
+      el.getAttribute('stroke-linecap') ||
+      'round') as CanvasLineCap;
+    ctx.lineJoin = (cs?.strokeLinejoin ||
+      el.getAttribute('stroke-linejoin') ||
+      'round') as CanvasLineJoin;
+
+    const commit = (pathObj?: Path2D): void => {
+      if (hasFill) {
+        ctx.globalAlpha = Math.max(0, Math.min(1, opacity * fillOpacity));
+        ctx.fillStyle = fillVal;
+        if (pathObj) ctx.fill(pathObj);
+        else ctx.fill();
+      }
+      if (hasStroke) {
+        ctx.globalAlpha = Math.max(0, Math.min(1, opacity * strokeOpacity));
+        ctx.strokeStyle = strokeVal;
+        if (pathObj) ctx.stroke(pathObj);
+        else ctx.stroke();
+      }
+    };
+
+    if (tag === 'path') {
+      const d = el.getAttribute('d');
+      if (d && typeof Path2D !== 'undefined') commit(new Path2D(d));
+    } else if (tag === 'circle') {
+      ctx.beginPath();
+      ctx.arc(
+        Number.parseFloat(el.getAttribute('cx') || '0') || 0,
+        Number.parseFloat(el.getAttribute('cy') || '0') || 0,
+        Math.max(0, Number.parseFloat(el.getAttribute('r') || '0') || 0),
+        0,
+        Math.PI * 2,
+      );
+      commit();
+    } else if (tag === 'ellipse') {
+      ctx.beginPath();
+      ctx.ellipse(
+        Number.parseFloat(el.getAttribute('cx') || '0') || 0,
+        Number.parseFloat(el.getAttribute('cy') || '0') || 0,
+        Math.max(0, Number.parseFloat(el.getAttribute('rx') || '0') || 0),
+        Math.max(0, Number.parseFloat(el.getAttribute('ry') || '0') || 0),
+        0,
+        0,
+        Math.PI * 2,
+      );
+      commit();
+    } else if (tag === 'rect') {
+      drawRoundedBox(
+        ctx,
+        Number.parseFloat(el.getAttribute('x') || '0') || 0,
+        Number.parseFloat(el.getAttribute('y') || '0') || 0,
+        Number.parseFloat(el.getAttribute('width') || '0') || 0,
+        Number.parseFloat(el.getAttribute('height') || '0') || 0,
+        Number.parseFloat(el.getAttribute('rx') || el.getAttribute('ry') || '0') || 0,
+      );
+      commit();
+    } else if (tag === 'line') {
+      ctx.beginPath();
+      ctx.moveTo(
+        Number.parseFloat(el.getAttribute('x1') || '0') || 0,
+        Number.parseFloat(el.getAttribute('y1') || '0') || 0,
+      );
+      ctx.lineTo(
+        Number.parseFloat(el.getAttribute('x2') || '0') || 0,
+        Number.parseFloat(el.getAttribute('y2') || '0') || 0,
+      );
+      commit();
+    } else if (tag === 'polyline' || tag === 'polygon') {
+      const pts = parsePoints(el.getAttribute('points'));
+      if (pts.length > 0) {
+        ctx.beginPath();
+        ctx.moveTo(pts[0][0], pts[0][1]);
+        for (let i = 1; i < pts.length; i += 1) ctx.lineTo(pts[i][0], pts[i][1]);
+        if (tag === 'polygon') ctx.closePath();
+        commit();
+      }
+    }
+  }
+
+  ctx.restore();
+}
+
+function applyTextTransform(raw: string, transform: string): string {
+  if (transform !== 'uppercase' && transform !== 'lowercase') return raw;
+  let lang: string | undefined;
+  try {
+    const docLang = document.documentElement.lang;
+    if (docLang) lang = Intl.getCanonicalLocales(docLang)[0];
+  } catch {
+    // 非法语言标记时退回默认规则
+  }
+  return transform === 'uppercase' ? raw.toLocaleUpperCase(lang) : raw.toLocaleLowerCase(lang);
+}
+
+function shouldSkipPaintElement(el: Element): boolean {
+  if (el instanceof HTMLCanvasElement) return true;
+  if (el.hasAttribute('data-glass-highlight')) return true;
+  if (el.classList.contains('lg-seg-thumb') || el.classList.contains('lg-seg-hover-pill')) {
+    return true;
+  }
+  return false;
+}
+
+let colorProbeCtx: CanvasRenderingContext2D | null = null;
+const resolvedColorRgbaCache = new Map<string, Rgba>();
+
+/**
+ * 将含 CSS Color 4（如 `color-mix(in oklab, ...)`、`oklab(...)`）的真实计算色解析为精确 sRGB [0..1] RGBA。
+ * 仅在场景纹理捕获（冷路径）调用且命中内存缓存，绝不进入逐帧渲染热路径。
+ */
+function resolveAnyCssColorToRgba01(cssColor: string | undefined | null, fallback: Rgba): Rgba {
+  if (!cssColor) return fallback;
+  const trimmed = cssColor.trim();
+  if (!trimmed) return fallback;
+  const cached = resolvedColorRgbaCache.get(trimmed);
+  if (cached) return cached;
+  if (/^(rgba?\(|#)/i.test(trimmed)) {
+    const fast = parseCssColorToRgba01(trimmed, fallback);
+    if (resolvedColorRgbaCache.size >= 128) resolvedColorRgbaCache.clear();
+    resolvedColorRgbaCache.set(trimmed, fast);
+    return fast;
+  }
+  if (typeof document !== 'undefined') {
+    try {
+      if (!colorProbeCtx) {
+        const probe = document.createElement('canvas');
+        probe.width = 1;
+        probe.height = 1;
+        colorProbeCtx = probe.getContext('2d', { willReadFrequently: true });
+      }
+      if (colorProbeCtx) {
+        colorProbeCtx.clearRect(0, 0, 1, 1);
+        colorProbeCtx.fillStyle = trimmed;
+        colorProbeCtx.fillRect(0, 0, 1, 1);
+        const data = colorProbeCtx.getImageData(0, 0, 1, 1).data;
+        const resolved: Rgba = [data[0] / 255, data[1] / 255, data[2] / 255, data[3] / 255];
+        if (resolvedColorRgbaCache.size >= 128) resolvedColorRgbaCache.clear();
+        resolvedColorRgbaCache.set(trimmed, resolved);
+        return resolved;
+      }
+    } catch {
+      // 无 2D Canvas 像素探针环境（如 happy-dom）回退到字符串解析
+    }
+  }
+  return parseCssColorToRgba01(trimmed, fallback);
+}
+
+/**
+ * 移植自上游 `glass-lens.tsx` 的 `paintOptions`：
+ * 一次 DOM 遍历将轨道/按钮壳体背景绘入 `back`、将文字/矢量图标/内部指示条单次绘入 `front`，
+ * 彻底避免双层抗锯齿叠加发粗，保持原生 2×/3× Retina 字体锐利度与边缘折射相位一致。
+ */
+export function paintOptions(
+  back: CanvasRenderingContext2D | null,
+  front: CanvasRenderingContext2D | null,
+  root: HTMLElement,
+  originLeft: number,
+  originTop: number,
+): void {
+  const range = typeof document.createRange === 'function' ? document.createRange() : null;
+
+  const paintBox = (
+    ctx: CanvasRenderingContext2D,
+    st: CSSStyleDeclaration,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+  ): void => {
+    const fill = st.backgroundColor;
+    const bw = st.borderTopStyle === 'none' ? 0 : Number.parseFloat(st.borderTopWidth) || 0;
+    const line = bw > 0 ? st.borderTopColor : '';
+    const hasFill = isVisibleColor(fill);
+    const hasLine = isVisibleColor(line);
+    if (!hasFill && !hasLine) return;
+    const rawR = st.borderTopLeftRadius || '0';
+    const radius = rawR.endsWith('%')
+      ? (Math.min(w, h) * (Number.parseFloat(rawR) || 0)) / 100
+      : Math.min(Number.parseFloat(rawR) || 0, w * 0.5, h * 0.5);
+    if (hasFill) {
+      drawRoundedBox(ctx, x, y, w, h, radius);
+      ctx.fillStyle = fill;
+      ctx.fill();
+    }
+    if (hasLine) {
+      drawRoundedBox(
+        ctx,
+        x + bw * 0.5,
+        y + bw * 0.5,
+        Math.max(0, w - bw),
+        Math.max(0, h - bw),
+        Math.max(0, radius - bw * 0.5),
+      );
+      ctx.lineWidth = bw;
+      ctx.strokeStyle = line;
+      ctx.stroke();
     }
   };
 
-  if (op.shapeTag === 'path' && op.d && typeof Path2D !== 'undefined') {
-    paintPath(new Path2D(op.d));
-  } else if (op.shapeTag === 'circle') {
-    ctx.beginPath();
-    ctx.arc(op.attrs.cx ?? 0, op.attrs.cy ?? 0, Math.max(0, op.attrs.r ?? 0), 0, Math.PI * 2);
-    paintPath();
-  } else if (op.shapeTag === 'ellipse') {
-    ctx.beginPath();
-    ctx.ellipse(
-      op.attrs.cx ?? 0,
-      op.attrs.cy ?? 0,
-      Math.max(0, op.attrs.rx ?? 0),
-      Math.max(0, op.attrs.ry ?? 0),
-      0,
-      0,
-      Math.PI * 2,
-    );
-    paintPath();
-  } else if (op.shapeTag === 'rect') {
-    drawRoundedRectPath(
-      ctx,
-      op.attrs.x ?? 0,
-      op.attrs.y ?? 0,
-      op.attrs.width ?? 0,
-      op.attrs.height ?? 0,
-      op.attrs.rx ?? op.attrs.ry ?? 0,
-    );
-    paintPath();
-  } else if (op.shapeTag === 'line') {
-    ctx.beginPath();
-    ctx.moveTo(op.attrs.x1 ?? 0, op.attrs.y1 ?? 0);
-    ctx.lineTo(op.attrs.x2 ?? 0, op.attrs.y2 ?? 0);
-    paintPath();
-  } else if (
-    (op.shapeTag === 'polyline' || op.shapeTag === 'polygon') &&
-    op.points &&
-    op.points.length > 0
-  ) {
-    ctx.beginPath();
-    ctx.moveTo(op.points[0][0], op.points[0][1]);
-    for (let i = 1; i < op.points.length; i += 1) {
-      ctx.lineTo(op.points[i][0], op.points[i][1]);
+  const walk = (el: Element, insideButton: boolean): void => {
+    if (shouldSkipPaintElement(el)) return;
+    const st = getComputedStyle(el);
+    if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) <= 0.01) return;
+    const r = el.getBoundingClientRect();
+    const x = r.left - originLeft;
+    const y = r.top - originTop;
+    const isButton =
+      el.tagName === 'BUTTON' ||
+      el.getAttribute('role') === 'radio' ||
+      el.getAttribute('role') === 'tab';
+    const inBtn = insideButton || isButton;
+
+    if (el instanceof SVGSVGElement) {
+      if (r.width < 1 || r.height < 1) return;
+      if (front) paintSvgSync(front, el, x, y, r.width, r.height, st.color);
+      else if (back) paintSvgSync(back, el, x, y, r.width, r.height, st.color);
+      return;
     }
-    if (op.shapeTag === 'polygon') ctx.closePath();
-    paintPath();
-  }
-  ctx.restore();
+
+    if (st.display !== 'contents' && r.width > 1 && r.height > 1) {
+      if (back && (!insideButton || isButton)) {
+        paintBox(back, st, x, y, r.width, r.height);
+      }
+      // 按钮内部的小型装饰丸/强度指示条仅单次绘入 front，避免双层叠绘与发粗
+      if (front && insideButton && !isButton) {
+        paintBox(front, st, x, y, r.width, r.height);
+      } else if (back && !front && insideButton && !isButton) {
+        paintBox(back, st, x, y, r.width, r.height);
+      }
+    }
+
+    for (const n of el.childNodes) {
+      if (n instanceof Element) {
+        walk(n, inBtn);
+      } else if (n.nodeType === Node.TEXT_NODE) {
+        const rawText = (n.textContent ?? '').replace(/\s+/g, ' ').trim();
+        if (!rawText) continue;
+        let box = r;
+        if (range) {
+          try {
+            range.selectNodeContents(n);
+            const mr = range.getBoundingClientRect();
+            if (mr.width >= 1 && mr.height >= 1) box = mr;
+          } catch {
+            // 退回父元素盒坐标
+          }
+        }
+        if (box.width < 1) continue;
+        const text = applyTextTransform(rawText, st.textTransform);
+        const font = `${st.fontStyle || 'normal'} ${st.fontWeight || '500'} ${st.fontSize || '12px'} ${st.fontFamily || 'system-ui, -apple-system, sans-serif'}`;
+        const letterSpacing = st.letterSpacing === 'normal' ? '0px' : st.letterSpacing;
+
+        const targetCtx = front ?? back;
+        if (targetCtx) {
+          targetCtx.save();
+          targetCtx.font = font;
+          if ('letterSpacing' in targetCtx) {
+            (targetCtx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing =
+              letterSpacing;
+          }
+          targetCtx.textAlign = 'left';
+          targetCtx.fillStyle = st.color || '#111318';
+          const mt = targetCtx.measureText(text);
+          const hasFontMetrics =
+            typeof mt.fontBoundingBoxAscent === 'number' &&
+            typeof mt.fontBoundingBoxDescent === 'number' &&
+            mt.fontBoundingBoxAscent + mt.fontBoundingBoxDescent > 0;
+          if (hasFontMetrics) {
+            targetCtx.textBaseline = 'alphabetic';
+            const baselineY =
+              box.top -
+              originTop +
+              (box.height - mt.fontBoundingBoxAscent - mt.fontBoundingBoxDescent) * 0.5 +
+              mt.fontBoundingBoxAscent;
+            targetCtx.fillText(text, box.left - originLeft, baselineY);
+          } else {
+            targetCtx.textBaseline = 'middle';
+            targetCtx.fillText(text, box.left - originLeft, box.top - originTop + box.height * 0.5);
+          }
+          targetCtx.restore();
+        }
+      }
+    }
+  };
+
+  walk(root, false);
 }
 
-function renderSceneLayerToCanvas(
-  cssWidth: number,
-  cssHeight: number,
-  dpr: number,
-  layer0: CapsuleLayer0,
-  ops: readonly SceneDrawOp[],
-  mode: 'inactive' | 'active',
-  colors: { inactiveFg: string; secondaryFg: string; activeAccent: string; disabledFg: string },
-): HTMLCanvasElement {
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.max(1, Math.round(cssWidth * dpr));
-  canvas.height = Math.max(1, Math.round(cssHeight * dpr));
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return canvas;
-
-  ctx.save();
-  ctx.scale(dpr, dpr);
-  ctx.fillStyle = layer0.outerBg;
-  ctx.fillRect(0, 0, cssWidth, cssHeight);
-
-  if (layer0.capsuleW > 0 && layer0.capsuleH > 0) {
-    drawRoundedRectPath(
-      ctx,
-      layer0.capsuleX,
-      layer0.capsuleY,
-      layer0.capsuleW,
-      layer0.capsuleH,
-      layer0.capsuleRadius,
-    );
-    ctx.fillStyle = layer0.capsuleFill;
-    ctx.fill();
-    ctx.lineWidth = Math.max(1, layer0.capsuleBorderWidth);
-    ctx.strokeStyle = layer0.capsuleBorder;
-    ctx.stroke();
-
-    ctx.save();
-    ctx.clip();
-    ctx.strokeStyle = layer0.isDark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(255, 255, 255, 0.85)';
-    ctx.lineWidth = 1;
-    drawRoundedRectPath(
-      ctx,
-      layer0.capsuleX + 0.5,
-      layer0.capsuleY + 0.5,
-      Math.max(0, layer0.capsuleW - 1),
-      Math.max(0, layer0.capsuleH - 1),
-      Math.max(0, layer0.capsuleRadius - 0.5),
-    );
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  for (const op of ops) {
-    if (op.kind === 'circle') {
-      ctx.save();
-      ctx.beginPath();
-      ctx.arc(op.x, op.y, op.r, 0, Math.PI * 2);
-      ctx.fillStyle = op.color;
-      ctx.fill();
-      ctx.restore();
-    } else if (op.kind === 'svg-shape') {
-      renderSvgShapeOp(ctx, op, mode, colors);
-    } else {
-      ctx.save();
-      drawRoundedRectPath(ctx, op.clipX - 1, op.clipY - 1, op.clipW + 2, op.clipH + 2, 0);
-      ctx.clip();
-      ctx.font = op.font;
-      ctx.textBaseline = 'middle';
-      ctx.textAlign = 'left';
-      ctx.fillStyle =
-        op.role === 'disabled'
-          ? colors.disabledFg
-          : op.role === 'secondary'
-            ? colors.secondaryFg
-            : mode === 'active'
-              ? colors.activeAccent
-              : colors.inactiveFg;
-      ctx.fillText(op.text, op.x, op.y + op.h * 0.5);
-      ctx.restore();
-    }
-  }
-  ctx.restore();
-  return canvas;
-}
-
-/** 同步捕获分段控件双离屏场景纹理（`uSceneInactive` + `uSceneActive`），飞行期间零调用。 */
+/** 同步捕获高 DPI 双层场景纹理（`backCanvas` + `frontCanvas`）与真实静息胶囊颜色。 */
 export function captureSegmentSceneTextures(options: {
   trackEl: HTMLElement;
   buttonEls: ReadonlyArray<HTMLButtonElement | null>;
@@ -234,7 +449,7 @@ export function captureSegmentSceneTextures(options: {
   dpr?: number;
 }): CapturedSegmentTextures | null {
   if (typeof document === 'undefined' || typeof window === 'undefined') return null;
-  const { trackEl, buttonEls, bleed, variant, bare, accentExpr } = options;
+  const { trackEl, bleed, variant, bare, accentExpr } = options;
   const trackRect = trackEl.getBoundingClientRect();
   if (trackRect.width <= 0 || trackRect.height <= 0) return null;
 
@@ -258,112 +473,107 @@ export function captureSegmentSceneTextures(options: {
     trackEl,
     themeCtx.isDark ? '#22242c' : '#ffffff',
   );
-  const outerBg =
+  const outerBgCss =
     variant === 'dock' ? studioBg : findOpaqueBackgroundColor(trackEl.parentElement, studioPanel);
+  const surfaceRgb = parseCssColorToRgb01(
+    outerBgCss,
+    themeCtx.isDark ? [0.1, 0.11, 0.14] : [0.95, 0.95, 0.97],
+  );
 
   const capsuleEl: Element =
     bare && variant === 'dock'
       ? (trackEl.closest('.mobile-bottom-dock-capsule') ?? trackEl.parentElement ?? trackEl)
       : trackEl;
-  const capRect = capsuleEl.getBoundingClientRect();
   const capStyle = typeof getComputedStyle === 'function' ? getComputedStyle(capsuleEl) : null;
-  const capRadiusRaw = Number.parseFloat(capStyle?.borderTopLeftRadius || '14');
-  const layer0: CapsuleLayer0 = {
-    outerBg,
-    capsuleX: capRect.left - originLeft,
-    capsuleY: capRect.top - originTop,
-    capsuleW: capRect.width,
-    capsuleH: capRect.height,
-    capsuleRadius: Number.isFinite(capRadiusRaw)
-      ? Math.min(capRadiusRaw, Math.min(capRect.width, capRect.height) * 0.5)
-      : Math.min(capRect.width, capRect.height) * 0.5,
-    capsuleFill:
-      !isColorTransparent(capStyle?.backgroundColor) && capStyle?.backgroundColor
-        ? capStyle.backgroundColor
-        : themeCtx.isDark
-          ? 'rgba(34, 36, 44, 0.88)'
-          : 'rgba(255, 255, 255, 0.92)',
-    capsuleBorder:
-      !isColorTransparent(capStyle?.borderTopColor) && capStyle?.borderTopColor
-        ? capStyle.borderTopColor
-        : themeCtx.isDark
-          ? 'rgba(255, 255, 255, 0.16)'
-          : 'rgba(17, 19, 24, 0.12)',
-    capsuleBorderWidth: Number.parseFloat(capStyle?.borderTopWidth || '1') || 1,
-    isDark: themeCtx.isDark,
-  };
+  const trackBgRgba = resolveAnyCssColorToRgba01(
+    capStyle?.backgroundColor,
+    themeCtx.isDark ? [0.13, 0.14, 0.18, 0.8] : [0.92, 0.93, 0.96, 0.65],
+  );
+  const trackRgb = compositeRgbaOverRgb(trackBgRgba, surfaceRgb);
 
-  const ops: SceneDrawOp[] = [];
-  for (const btn of buttonEls) {
-    if (!btn) continue;
-    for (const span of btn.querySelectorAll('span')) {
-      const r = span.getBoundingClientRect();
-      if (r.width > 0 && r.height > 0 && r.width <= 16 && r.height <= 16) {
-        const cs = typeof getComputedStyle === 'function' ? getComputedStyle(span) : null;
-        if (cs && !isColorTransparent(cs.backgroundColor)) {
-          const br = Number.parseFloat(cs.borderTopLeftRadius || '0');
-          if (br >= Math.min(r.width, r.height) * 0.4) {
-            ops.push({
-              kind: 'circle',
-              x: r.left - originLeft + r.width * 0.5,
-              y: r.top - originTop + r.height * 0.5,
-              r: Math.min(r.width, r.height) * 0.5,
-              color: cs.backgroundColor,
-            });
-          }
-        }
-      }
-    }
-    for (const svg of btn.querySelectorAll('svg')) {
-      ops.push(...extractSvgShapeOps(svg, originLeft, originTop, btn.disabled));
-    }
-    ops.push(...extractTextOps(btn, originLeft, originTop, btn.disabled));
+  const thumbEl = trackEl.querySelector<HTMLElement>('.lg-seg-thumb');
+  const thumbStyle =
+    thumbEl && typeof getComputedStyle === 'function' ? getComputedStyle(thumbEl) : null;
+  let restingThumbRgb: Rgb;
+  if (thumbStyle && isVisibleColor(thumbStyle.backgroundColor)) {
+    const thumbRgba = resolveAnyCssColorToRgba01(
+      thumbStyle.backgroundColor,
+      themeCtx.isDark ? [1, 1, 1, 0.16] : [1, 1, 1, 0.92],
+    );
+    restingThumbRgb = compositeRgbaOverRgb(thumbRgba, trackRgb);
+  } else if (variant === 'dock') {
+    restingThumbRgb = compositeRgbaOverRgb(
+      themeCtx.isDark ? [1, 1, 1, 0.14] : [0.067, 0.075, 0.094, 0.065],
+      trackRgb,
+    );
+  } else {
+    restingThumbRgb = themeCtx.isDark
+      ? compositeRgbaOverRgb([1, 1, 1, 0.16], trackRgb)
+      : [0.985, 0.988, 0.996];
   }
 
-  const palette = {
-    inactiveFg: resolveCssColorValue(
-      variant === 'dock' ? 'var(--color-studio-ink)' : 'var(--color-studio-muted)',
-      trackEl,
-      themeCtx.isDark ? '#f3f5fa' : '#111318',
-    ),
-    secondaryFg: resolveCssColorValue(
-      'var(--color-studio-subtle)',
-      trackEl,
-      themeCtx.isDark ? '#9ca3af' : '#6b7280',
-    ),
-    disabledFg: resolveCssColorValue(
-      'var(--color-studio-disabled)',
-      trackEl,
-      themeCtx.isDark ? '#5a6072' : '#9ca3af',
-    ),
-    activeAccent: resolveCssColorValue(
-      accentExpr,
-      trackEl,
-      themeCtx.isDark ? '#38b6ff' : '#0062d1',
-    ),
-  };
+  const restingBorderRgba: Rgba =
+    variant === 'dock'
+      ? [0, 0, 0, 0]
+      : themeCtx.isDark
+        ? [1, 1, 1, 0.1]
+        : [0.067, 0.075, 0.094, 0.06];
+
+  const pixelW = Math.max(1, Math.round(cssWidth * dpr));
+  const pixelH = Math.max(1, Math.round(cssHeight * dpr));
+
+  const backCanvas = document.createElement('canvas');
+  backCanvas.width = pixelW;
+  backCanvas.height = pixelH;
+  const backCtx = backCanvas.getContext('2d');
+
+  const frontCanvas = document.createElement('canvas');
+  frontCanvas.width = pixelW;
+  frontCanvas.height = pixelH;
+  const frontCtx = frontCanvas.getContext('2d');
+
+  if (backCtx) {
+    backCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    backCtx.fillStyle = outerBgCss;
+    backCtx.fillRect(0, 0, cssWidth, cssHeight);
+
+    // 移动端 bare dock：先绘出外层悬浮药丸底板，确保边缘折光可见完整胶囊质感
+    if (bare && variant === 'dock' && capsuleEl !== trackEl && capStyle) {
+      const capRect = capsuleEl.getBoundingClientRect();
+      const capR = Math.min(
+        Number.parseFloat(capStyle.borderTopLeftRadius || '999') || 999,
+        capRect.width * 0.5,
+        capRect.height * 0.5,
+      );
+      if (isVisibleColor(capStyle.backgroundColor)) {
+        drawRoundedBox(
+          backCtx,
+          capRect.left - originLeft,
+          capRect.top - originTop,
+          capRect.width,
+          capRect.height,
+          capR,
+        );
+        backCtx.fillStyle = capStyle.backgroundColor;
+        backCtx.fill();
+      }
+    }
+  }
+  if (frontCtx) {
+    frontCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  paintOptions(backCtx, frontCtx, trackEl, originLeft, originTop);
 
   return {
-    inactiveCanvas: renderSceneLayerToCanvas(
-      cssWidth,
-      cssHeight,
-      dpr,
-      layer0,
-      ops,
-      'inactive',
-      palette,
-    ),
-    activeCanvas: renderSceneLayerToCanvas(
-      cssWidth,
-      cssHeight,
-      dpr,
-      layer0,
-      ops,
-      'active',
-      palette,
-    ),
+    backCanvas,
+    frontCanvas,
     cssWidth,
     cssHeight,
     dpr,
+    restingThumbRgb,
+    surfaceRgb,
+    trackRgb,
+    restingBorderRgba,
   };
 }

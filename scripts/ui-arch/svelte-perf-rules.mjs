@@ -36,7 +36,6 @@ export const COMPONENT_SCRIPT_WARN_MAX_LINES = 220;
 export const FRONTEND_FILE_ERROR_MAX_LINES = 800;
 
 export const FRONTEND_FILE_RATCHET_LIMITS = new Map([
-  ['apps/studio/src/lib/ui-engines/liquid-segment-controller.svelte.ts', 1704],
   ['apps/studio/src/lib/dev/tracing-transport.ts', 1613],
   ['apps/studio/src/lib/stores/eq-workbench.svelte.ts', 1354],
   ['apps/studio/src/lib/stores/community.svelte.ts', 1287],
@@ -51,7 +50,6 @@ export const FRONTEND_FILE_RATCHET_LIMITS = new Map([
   ['apps/studio/src/components/SettingsView.svelte', 901],
   ['apps/studio/src/components/LightSleepView.svelte', 892],
   ['apps/studio/src/lib/stores/mascot.svelte.ts', 888],
-  ['apps/studio/src/lib/spring-physics.ts', 849],
   ['apps/studio/src/lib/stores/ambient.svelte.ts', 839],
   ['apps/studio/src/components/ConsoleView.svelte', 835],
   ['apps/studio/src/components/AcousticAssistantSlot.svelte', 825],
@@ -59,7 +57,6 @@ export const FRONTEND_FILE_RATCHET_LIMITS = new Map([
 
 export const COMPONENT_SCRIPT_RATCHET_LIMITS = new Map([
   ['apps/studio/src/components/AmbientEffectsCanvas.svelte', 550],
-  ['apps/studio/src/components/ui/LiquidGlassDropletCanvas.svelte', 517],
   ['apps/studio/src/components/VuMeter.svelte', 389],
   ['apps/studio/src/components/eq/AutoEqApoModal.svelte', 321],
   ['apps/studio/src/components/eq/EqChannelStrip.svelte', 295],

@@ -2,7 +2,7 @@
 import { type Snippet, untrack } from 'svelte';
 import { getMessagesForLocale, i18nStore } from '../../lib/i18n/i18n.svelte';
 import type { StudioLocale } from '../../lib/i18n/types';
-import { sharedLiquidGlassRenderer } from '../../lib/liquid-glass-gl';
+import { sharedLiquidGlassRenderer } from '../../lib/liquid-glass';
 import type { MobileTabId } from '../../lib/platform-registry';
 import { motionStore } from '../../lib/stores/motion.svelte';
 import type { NavSection } from '../../lib/types';

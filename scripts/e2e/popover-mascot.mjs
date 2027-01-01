@@ -448,7 +448,8 @@ export async function runPopoverMascotSuites({
         snap.opticalEngine === 'webgl2' &&
         snap.glActive === '1' &&
         snap.dropletAlpha > 0.5 &&
-        snap.dispersionGain > 0.5
+        snap.dispersionGain > 0.04 &&
+        snap.dispersionGain <= 0.35
       ) {
         mobileDockMidShotPath = await captureImmediateScreenshot(
           cdp,
@@ -491,7 +492,8 @@ export async function runPopoverMascotSuites({
       s.opticalEngine === 'webgl2' &&
       s.glActive === '1' &&
       s.dropletAlpha > 0.5 &&
-      s.dispersionGain > 0.5,
+      s.dispersionGain > 0.04 &&
+      s.dispersionGain <= 0.35,
   );
   const mobileMaxScaleY = mobileDragSamples.reduce((acc, s) => Math.max(acc, s.scaleY), 1);
   const mobileMaxDisp = mobileDragSamples.reduce((acc, s) => Math.max(acc, s.dispersionGain), 0);
@@ -502,7 +504,10 @@ export async function runPopoverMascotSuites({
   );
   const mobileDockPassed =
     mobileActiveSamples.length >= 1 &&
-    mobileMaxScaleY >= 1.3 &&
+    mobileMaxScaleY >= 1.26 &&
+    mobileMaxScaleY <= 1.44 &&
+    mobileMaxDisp > 0.04 &&
+    mobileMaxDisp <= 0.35 &&
     mobileDockSettled.opticalEngine === 'webgl2' &&
     mobileDockSettled.glActive === '0' &&
     mobileDockSettled.dropletAlpha === 0 &&
@@ -513,7 +518,7 @@ export async function runPopoverMascotSuites({
 
   record(
     'Mobile-390x844',
-    'Mobile bottom dock drag mid-flight WebGL2 refraction & >=1.30x vertical swell',
+    'Mobile bottom dock drag mid-flight WebGL2 refraction & restrained Apple swell (1.26x–1.44x)',
     mobileDockPassed,
     `activeFrames=${mobileActiveSamples.length}, maxScaleY=${mobileMaxScaleY.toFixed(3)}, maxDisp=${mobileMaxDisp.toFixed(3)}, maxAlpha=${mobileMaxAlpha.toFixed(3)}, active=${mobileDockSettled.activeId}, settled=${mobileDockSettled.glActive}/${mobileDockSettled.dropletAlpha}, overflow=${mobileDockSettled.docScrollWidth}/${mobileDockSettled.docClientWidth}, err=${mobileGlErrors}`,
   );

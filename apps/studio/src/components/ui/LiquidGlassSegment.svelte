@@ -8,7 +8,12 @@ export interface LiquidGlassSegmentItem<V extends string = string> {
 
 <script lang="ts" generics="T extends string">
 import { onMount, type Snippet, untrack } from 'svelte';
-import { isPinnedLiquidSlot } from '../../lib/liquid-glass-gl';
+import {
+  type ExternalLensStretch,
+  isPinnedLiquidSlot,
+  type LensMode,
+  type LensMotionCaps,
+} from '../../lib/liquid-glass';
 import {
   computeDockRubberBandTransform,
   computeJellyImpactImpulse,
@@ -21,6 +26,10 @@ import {
   type DropletCanvasHandle,
   LiquidSegmentController,
 } from '../../lib/ui-engines/liquid-segment-controller.svelte';
+import {
+  resolveConcentricSegmentRadius,
+  resolveSegmentLayoutClass,
+} from '../../lib/ui-engines/thumb-dom-sync';
 import { useViewActive } from '../../lib/view-active-context';
 import LiquidGlassDropletCanvas from './LiquidGlassDropletCanvas.svelte';
 
@@ -41,6 +50,12 @@ interface Props {
   disabled?: boolean;
   slotName?: string;
   emitNavId?: boolean;
+  /** 可选透镜膨起上限、轨道内界钳位与静息同步配置（供阶段 2 `MobileBottomDock` 消费）。 */
+  lensCaps?: LensMotionCaps;
+  /** 可选外部橡胶拉伸因子（供阶段 2 `glass-tab-bar-motion.ts` 接入）。 */
+  externalStretch?: ExternalLensStretch;
+  /** 透镜着色分支：`'lens'`（默认分段控制透镜）或 `'tab'`（上游 `tabLens`）。 */
+  lensMode?: LensMode;
   class?: string;
   trackClass?: string;
   itemClass?: string;
@@ -85,6 +100,9 @@ let {
   disabled = false,
   slotName,
   emitNavId = false,
+  lensCaps,
+  externalStretch,
+  lensMode = 'lens',
   class: rootClass = '',
   trackClass = '',
   itemClass = '',
@@ -113,6 +131,8 @@ const ctrl = new LiquidSegmentController<T>({
   getButtonEls: () => buttonEls,
   getDropletCanvas: () => dropletCanvasRef,
   getViewActive: isViewActive,
+  getLensCaps: () => lensCaps,
+  getExternalStretch: () => externalStretch,
   onChange: (next) => onChange(next),
   onTrackDeform: (t) => onTrackDeform?.(t),
   physics: {
@@ -124,60 +144,22 @@ const ctrl = new LiquidSegmentController<T>({
 });
 
 let accentColor = $derived(ACCENT_VARS[accent]);
-let concentricRadius = $derived.by(() => {
-  const combined = `${rootClass} ${trackClass}`;
-  const hasTrackVar = /--lg-seg-track-radius\s*:/.test(combined);
-  const hasThumbVar = /--lg-seg-thumb-radius\s*:/.test(combined);
-  const hasPaddingVar = /--lg-seg-track-padding\s*:/.test(combined);
-  const hasExplicitRectRadius =
-    combined.includes('rounded-[var(--studio-radius-') ||
-    (hasTrackVar && !/--lg-seg-track-radius\s*:\s*9999px/.test(combined));
-  const isPill =
-    layout !== 'wrap' &&
-    shape !== 'rect' &&
-    (shape === 'pill' ||
-      variant === 'dock' ||
-      /(?:^|\s)rounded-full(?:\s|$)/.test(combined) ||
-      /--lg-seg-track-radius\s*:\s*9999px/.test(combined) ||
-      /--lg-seg-thumb-radius\s*:\s*9999px/.test(combined) ||
-      (orientation === 'horizontal' && !hasExplicitRectRadius));
-
-  let paddingCss: string | undefined;
-  if (!hasPaddingVar) {
-    if (bare) paddingCss = '0px';
-    else if (/(?:^|\s)p-0\.5(?:\s|$)/.test(combined)) paddingCss = '2px';
-    else if (/(?:^|\s)p-\[3px\](?:\s|$)/.test(combined)) paddingCss = '3px';
-    else if (/(?:^|\s)p-1(?:\s|$)/.test(combined)) paddingCss = '4px';
-    else if (/(?:^|\s)p-1\.5(?:\s|$)/.test(combined)) paddingCss = '6px';
-    else if (/(?:^|\s)p-2(?:\s|$)/.test(combined)) paddingCss = '8px';
-  }
-
-  let trackRadiusCss: string | undefined;
-  if (!hasTrackVar) {
-    if (isPill) trackRadiusCss = '9999px';
-    else if (combined.includes('rounded-[var(--studio-radius-control)]'))
-      trackRadiusCss = 'var(--studio-radius-control)';
-    else if (combined.includes('rounded-[var(--studio-radius-card)]'))
-      trackRadiusCss = 'var(--studio-radius-card)';
-    else if (combined.includes('rounded-[var(--studio-radius-inner)]'))
-      trackRadiusCss = 'var(--studio-radius-inner)';
-    else if (combined.includes('rounded-[var(--studio-radius-segment)]'))
-      trackRadiusCss = 'var(--studio-radius-segment)';
-  }
-
-  const thumbRadiusCss = !hasThumbVar && isPill ? '9999px' : undefined;
-  return { isPill, paddingCss, trackRadiusCss, thumbRadiusCss };
-});
-let layoutClass = $derived.by(() => {
-  const hasCustomGap = /(?:^|\s)gap-/.test(`${rootClass} ${trackClass}`);
-  const gap = hasCustomGap ? '' : ' gap-1';
-  if (orientation === 'vertical') return `flex flex-col${gap}`;
-  if (layout === 'fit') return `inline-flex items-center${gap}`;
-  if (layout === 'wrap') return `flex flex-wrap items-center${gap}`;
-  return `grid grid-flow-col auto-cols-fr${gap}`;
-});
+let concentricRadius = $derived(
+  resolveConcentricSegmentRadius({
+    rootClass,
+    trackClass,
+    layout,
+    shape,
+    variant,
+    orientation,
+    bare,
+  }),
+);
+let layoutClass = $derived(
+  resolveSegmentLayoutClass({ rootClass, trackClass, orientation, layout }),
+);
 let sceneVersion = $derived(
-  `${items.map((entry) => `${entry.id}:${entry.disabled ? 1 : 0}:${entry.title ?? ''}`).join('|')}|${disabled ? 1 : 0}`,
+  `${value ?? ''}|${items.map((entry) => `${entry.id}:${entry.disabled ? 1 : 0}:${entry.title ?? ''}`).join('|')}|${disabled ? 1 : 0}`,
 );
 let hoverPillBox = $derived.by(() => {
   const rect = ctrl.hoverRect;
@@ -298,7 +280,7 @@ onMount(() => ctrl.mount());
     </div>
   {/if}
 
-  <!-- 120fps WebGL2 真光学 Snell 折射 + 5 通道 Cauchy 色散液滴覆层（静息态 0% GPU） -->
+  <!-- 120fps WebGL2 液态玻璃光学透镜覆层（移植自 MIT bilalgursen/liquid-glass，静息态 0% GPU） -->
   <LiquidGlassDropletCanvas
     bind:this={dropletCanvasRef}
     {trackEl}
@@ -311,6 +293,7 @@ onMount(() => ctrl.mount());
     {accentColor}
     {slotName}
     {sceneVersion}
+    lensMode={lensCaps?.lensMode ?? lensMode}
     onEngineChange={(next) => ctrl.handleEngineChange(next)}
     onTelemetry={(telemetry) => ctrl.handleDropletTelemetry(telemetry)}
   />
