@@ -14,6 +14,8 @@ interface Props {
   onpointerdown?: (event: PointerEvent) => void;
   onpointerup?: (event: PointerEvent) => void;
   onpointercancel?: (event: PointerEvent) => void;
+  onlostpointercapture?: (event: PointerEvent) => void;
+  onblur?: (event: FocusEvent) => void;
 }
 
 let {
@@ -31,6 +33,8 @@ let {
   onpointerdown,
   onpointerup,
   onpointercancel,
+  onlostpointercapture,
+  onblur,
 }: Props = $props();
 
 let dragging = $state(false);
@@ -83,6 +87,20 @@ function handlePointerCancel(event: PointerEvent): void {
   onpointercancel?.(event);
 }
 
+function handleLostPointerCapture(event: PointerEvent): void {
+  const wasDragging = dragging;
+  dragging = false;
+  onlostpointercapture?.(event);
+  if (wasDragging) {
+    onpointercancel?.(event);
+  }
+}
+
+function handleBlur(event: FocusEvent): void {
+  dragging = false;
+  onblur?.(event);
+}
+
 function handleInput(event: Event): void {
   const next = Number((event.currentTarget as HTMLInputElement).value);
   oninput?.(next, event);
@@ -118,6 +136,8 @@ function handleChange(event: Event): void {
     onpointerdown={handlePointerDown}
     onpointerup={handlePointerUp}
     onpointercancel={handlePointerCancel}
+    onlostpointercapture={handleLostPointerCapture}
+    onblur={handleBlur}
     oninput={handleInput}
     onchange={handleChange}
     class="studio-fader relative z-10 w-full"

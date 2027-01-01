@@ -376,7 +376,9 @@ describe('W115C 前端 UI 与安全锁回归测试', () => {
     flushSync();
 
     const stack = host.querySelector<HTMLElement>('[data-testid="studio-toast-stack"]');
-    expect(stack?.className).toContain('top-[calc(env(safe-area-inset-top,0px)+64px)]');
+    expect(stack?.className).toContain(
+      'top-[calc(max(env(safe-area-inset-top,0px),var(--android-safe-top,0px))+64px)]',
+    );
   });
 
   it('P2-1: LightSleepView 断连后自动将草稿 RGB 与休眠分钟回滚为快照值', () => {

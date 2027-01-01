@@ -257,7 +257,7 @@ async function handleStartOta(): Promise<void> {
 
     <div
       data-testid="firmware-wizard-stepper"
-      class="grid grid-cols-1 gap-2 border-t border-studio-border-soft pt-3 sm:grid-cols-3"
+      class="grid grid-cols-3 gap-1.5 border-t border-studio-border-soft pt-3 sm:gap-2"
     >
       {#each wizardSteps as item (item.stepNum)}
         <button
@@ -266,7 +266,7 @@ async function handleStartOta(): Promise<void> {
           data-active={activeStep === item.stepNum ? '1' : '0'}
           disabled={item.disabled}
           onclick={() => selectStep(item.stepNum)}
-          class={`studio-focus-ring flex items-center gap-2 rounded-[var(--studio-radius-inner)] border px-3 py-2 text-left text-xs font-medium transition-colors ${
+          class={`studio-focus-ring flex min-h-[44px] flex-col items-center justify-center gap-1 rounded-[var(--studio-radius-inner)] border px-1.5 py-2 text-center text-[11px] font-medium transition-colors sm:min-h-0 sm:flex-row sm:justify-start sm:gap-2 sm:px-3 sm:text-left sm:text-xs ${
             activeStep === item.stepNum
               ? 'border-accent-amber/55 bg-accent-amber/12 text-studio-ink disabled:cursor-not-allowed'
               : item.disabled
@@ -293,7 +293,7 @@ async function handleStartOta(): Promise<void> {
               {item.stepNum}
             {/if}
           </span>
-          <span class="min-w-0 flex-1 truncate">
+          <span class="w-full min-w-0 truncate sm:w-auto sm:flex-1">
             {item.label}
           </span>
         </button>

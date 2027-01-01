@@ -416,8 +416,8 @@ function getCuratedPresetName(presetId: string): string {
             totalBands={resolvedBands.length}
             locale={resolvedLocale}
             onDragStart={() => eqWorkbenchStore.beginDragHistory()}
-            onUpdate={(patch, recordHistory) =>
-              actions.updateBand(resolvedSelectedIndex, patch, recordHistory)}
+            onDragEnd={() => eqWorkbenchStore.commitChange()}
+            onUpdate={(patch, recordHistory) => actions.updateBand(resolvedSelectedIndex, patch, recordHistory)}
             onToggleEnabled={() => actions.toggleBandEnabled(resolvedSelectedIndex)}
             onReset={() => actions.resetBand(resolvedSelectedIndex)}
             onRemove={() => actions.removeBand(resolvedSelectedIndex)}
@@ -494,7 +494,7 @@ function getCuratedPresetName(presetId: string): string {
     <!-- 吸底 56px 高频操作条：直通 · A/B 对比 · Pre-Gain 防削波胶囊 · 工具抽屉 · 写入音箱 -->
     <div
       data-testid="mobile-peq-action-bar"
-      class="studio-surface-glass flex min-h-[56px] items-center justify-between gap-1 rounded-[var(--studio-radius-card)] border border-[var(--studio-card-border)] bg-studio-panel/95 px-1.5 py-1.5 shadow-[var(--studio-card-shadow)] sm:gap-1.5 sm:px-2"
+      class="mobile-peq-action-bar studio-surface-glass sticky z-30 flex min-h-[56px] items-center justify-between gap-1 rounded-[var(--studio-radius-card)] border border-[var(--studio-card-border)] bg-studio-panel/95 px-1.5 py-1.5 shadow-lg sm:gap-1.5 sm:px-2"
     >
       <button
         type="button"
@@ -679,6 +679,9 @@ function getCuratedPresetName(presetId: string): string {
         step={0.1}
         ariaLabel={copy.headroomAria}
         accentColor={headroom.isClipping ? 'var(--color-accent-rose)' : 'var(--color-accent-emerald)'}
+        onpointerdown={() => eqWorkbenchStore.beginDragHistory()}
+        onpointerup={() => eqWorkbenchStore.commitChange()}
+        onpointercancel={() => eqWorkbenchStore.commitChange()}
         oninput={(val) => actions.updatePreGain(val, false)}
         onchange={(val) => actions.updatePreGain(val, true)}
       />
@@ -982,11 +985,18 @@ function getCuratedPresetName(presetId: string): string {
     }
   }
 
-  .mobile-pill-scroll {
-    scrollbar-width: none;
+  .mobile-peq-action-bar {
+    bottom: calc(5.75rem + max(env(safe-area-inset-bottom, 0px), var(--android-safe-bottom, 0px)));
   }
 
-  .mobile-pill-scroll::-webkit-scrollbar {
-    display: none;
+  :global(:root[data-os='android']) .mobile-peq-action-bar {
+    bottom: calc(6.25rem + max(env(safe-area-inset-bottom, 0px), var(--android-safe-bottom, 0px)));
   }
+
+  :global([data-native-ios-tabbar='1']) .mobile-peq-action-bar {
+    bottom: calc(var(--native-ios-tabbar-clearance, 5.75rem) + max(env(safe-area-inset-bottom, 0px), var(--android-safe-bottom, 0px)));
+  }
+
+  .mobile-pill-scroll { scrollbar-width: none; }
+  .mobile-pill-scroll::-webkit-scrollbar { display: none; }
 </style>

@@ -18,6 +18,7 @@ let { switchId, disabled = false, onModeChange }: Props = $props();
 
 const viewI18n = useViewI18n();
 let m = $derived(viewI18n.m);
+let isMobileFormFactor = $derived(deviceStore.extendedPlatform.formFactor === 'mobile');
 let policyEntry = $derived(
   displayPersistencePolicyForTrack(switchId, deviceStore.snapshot.firmwareTrack, {
     pureBle: deviceStore.isPureBleConnection,
@@ -48,7 +49,9 @@ function selectMode(mode: SwitchPersistenceMode): void {
     accent={activeMode === 'persistent' ? 'amber' : 'cyan'}
     {disabled}
     trackClass="shrink-0 rounded-full p-0.5 text-[10px] [--lg-seg-track-radius:9999px] [--lg-seg-thumb-radius:9999px]"
-    itemClass="flex items-center justify-center rounded-full px-2 py-0.5 font-medium"
+    itemClass={isMobileFormFactor
+      ? 'studio-mobile-hit-slop flex min-h-[32px] items-center justify-center rounded-full px-2.5 py-1 font-medium'
+      : 'flex items-center justify-center rounded-full px-2 py-0.5 font-medium'}
     onChange={selectMode}
   >
     {#snippet item({ item: entry, active })}

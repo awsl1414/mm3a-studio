@@ -286,7 +286,7 @@ function finishDragGesture(event: PointerEvent, cancelled: boolean): void {
       interactOutsideBehavior={closeDisabled ? 'ignore' : 'close'}
       style={dragOffsetY !== 0 ? `transform: translate3d(0, ${dragOffsetY}px, 0);` : undefined}
       class={[
-        'mobile-sheet-panel fixed inset-x-0 bottom-0 z-50 flex max-h-[90dvh] w-full flex-col overflow-hidden rounded-t-[var(--studio-radius-sheet)] border bg-studio-panel text-studio-ink shadow-2xl outline-none',
+        'mobile-sheet-panel fixed inset-x-0 bottom-0 z-50 flex max-h-[min(90dvh,calc(100dvh-max(1rem,max(env(safe-area-inset-top,0px),var(--android-safe-top,0px)))))] w-full flex-col overflow-hidden rounded-t-[var(--studio-radius-sheet)] border bg-studio-panel text-studio-ink shadow-2xl outline-none',
         heightClass,
         'sm:inset-0 sm:m-auto sm:h-fit sm:max-h-[85dvh] sm:w-[calc(100vw-2rem)] sm:rounded-[var(--studio-radius-sheet)]',
         TABLET_MAX_WIDTH_CLASSES[maxWidth],
@@ -340,7 +340,7 @@ function finishDragGesture(event: PointerEvent, cancelled: boolean): void {
             disabled={closeDisabled}
             aria-label={resolvedCloseLabel}
             data-testid={`${testId}-close`}
-            class="studio-focus-ring studio-disabled-surface inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-studio-surface text-studio-subtle transition-colors duration-150 hover:bg-studio-elevated hover:text-studio-ink"
+            class="studio-focus-ring studio-disabled-surface inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-full bg-studio-surface text-studio-subtle transition-colors duration-150 hover:bg-studio-elevated hover:text-studio-ink sm:min-h-8 sm:min-w-8"
           >
             <X class="h-4 w-4" />
           </Dialog.Close>
@@ -428,7 +428,7 @@ function finishDragGesture(event: PointerEvent, cancelled: boolean): void {
   }
 
   .mobile-sheet-safe-bottom {
-    padding-bottom: max(1rem, env(safe-area-inset-bottom));
+    padding-bottom: max(1rem, max(env(safe-area-inset-bottom, 0px), var(--android-safe-bottom, 0px)));
   }
 
   :global(:root[data-motion-style='minimal'] .mobile-sheet-panel) {

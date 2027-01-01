@@ -61,7 +61,7 @@ let visibleToasts = $derived(
     class={`pointer-events-none fixed left-1/2 z-[60] flex w-[min(calc(100vw-2rem),24rem)] -translate-x-1/2 flex-col items-center gap-2 ${
       deviceStore.activeSection === 'debug'
         ? 'bottom-5'
-        : 'top-[calc(env(safe-area-inset-top,0px)+64px)]'
+        : 'top-[calc(max(env(safe-area-inset-top,0px),var(--android-safe-top,0px))+64px)]'
     }`}
     aria-live="polite"
   >
@@ -96,7 +96,7 @@ let visibleToasts = $derived(
           type="button"
           onclick={() => handleDismiss(item)}
           aria-label={m.common.actions.dismissToastAriaLabel}
-          class="shrink-0 rounded-full p-0.5 text-studio-subtle transition-colors hover:bg-studio-panel/60 hover:text-studio-ink"
+          class="studio-focus-ring -my-1.5 -mr-1.5 inline-flex min-h-9 min-w-9 shrink-0 items-center justify-center rounded-full text-studio-subtle transition-colors hover:bg-studio-panel/60 hover:text-studio-ink sm:my-0 sm:mr-0 sm:min-h-6 sm:min-w-6"
         >
           <X class="h-3.5 w-3.5" />
         </button>

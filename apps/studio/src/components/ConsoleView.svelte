@@ -248,7 +248,7 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
       <button
         type="button"
         onclick={() => void deviceStore.refreshSnapshot()}
-        class="studio-btn-secondary studio-focus-ring inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3 text-xs font-medium text-studio-ink"
+        class="studio-btn-secondary studio-focus-ring inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3 text-xs font-medium text-studio-ink"
       >
         <RefreshCw class="h-3.5 w-3.5 text-accent-cyan" aria-hidden="true" />
         <span>{m.console.offlineGuide.mobileOfflineRetry}</span>
@@ -427,7 +427,9 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
               accent="amber"
               disabled={!consoleState.canControlMasterVolume}
               trackClass="shrink-0 rounded-full p-0.5 text-[11px] [--lg-seg-track-radius:9999px] [--lg-seg-thumb-radius:9999px]"
-              itemClass="flex items-center justify-center whitespace-nowrap rounded-full px-2.5 py-1 font-medium"
+              itemClass={isMobileFormFactor
+                ? 'flex min-h-[40px] items-center justify-center whitespace-nowrap rounded-full px-3 py-1.5 font-medium'
+                : 'flex items-center justify-center whitespace-nowrap rounded-full px-2.5 py-1 font-medium'}
               onChange={(next) => deviceStore.setVolumeControlMode(next)}
             >
               {#snippet item({ item: entry, active })}
@@ -574,7 +576,7 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
 
           {#if isMobileFormFactor}
             <div class="mt-3">
-              <VolumeStepControls showMuteButton touchFriendly />
+              <VolumeStepControls showMuteButton={false} touchFriendly />
             </div>
           {/if}
         {:else}
@@ -599,7 +601,7 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
           </div>
 
           <div class="mt-3">
-            <VolumeStepControls extended={!isMobileFormFactor} showMuteButton touchFriendly={isMobileFormFactor} />
+            <VolumeStepControls extended={!isMobileFormFactor} showMuteButton={!isMobileFormFactor} touchFriendly={isMobileFormFactor} />
           </div>
 
           <SettingRow
@@ -659,7 +661,7 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
               type="button"
               disabled={consoleState.displayedBalanceDb === 0 || !consoleState.canControlBalanceAndMono}
               onclick={() => void deviceStore.setLrBalance(0)}
-              class={`rounded-full border border-[var(--studio-card-border)] px-2 py-0.5 text-[10px] text-studio-muted transition-opacity hover:text-studio-ink ${
+              class={`studio-mobile-hit-slop rounded-full border border-[var(--studio-card-border)] px-2 py-0.5 text-[10px] text-studio-muted transition-opacity hover:text-studio-ink ${
                 consoleState.displayedBalanceDb !== 0 && consoleState.canControlBalanceAndMono
                   ? 'opacity-100'
                   : 'pointer-events-none invisible opacity-0'
@@ -733,42 +735,36 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
             <button
               type="button"
               onclick={() => deviceStore.navigateSection('eq_community')}
-              class="text-[11px] font-medium text-accent-amber hover:underline"
+              class="studio-mobile-hit-slop text-[11px] font-medium text-accent-amber hover:underline"
             >
               {m.console.quickToggles.openPeqLink}
             </button>
           </div>
 
-          <LiquidGlassSegment
-            items={quickEqItems}
-            value={consoleState.isOnline ? consoleState.eqPreset : null}
-            layout="wrap"
-            role="radiogroup"
-            ariaLabel={m.console.quickToggles.quickEqTitle}
-            slotName="console-quick-eq"
-            accent="cyan"
-            disabled={!consoleState.canSwitchEqPreset}
-            trackClass="w-full gap-1 p-1"
-            itemClass="flex flex-auto items-center justify-center whitespace-nowrap px-1.5 py-1.5 text-[11px] font-medium"
-            onChange={(next) => {
-              if (next !== 'CustomPeq') {
-                quickPeqStore.setActiveProfileId(null);
-              }
-              void deviceStore.setEqPreset(next);
-            }}
-          >
-            {#snippet item({ item: entry, active })}
-              <span
-                class={!consoleState.canSwitchEqPreset
-                  ? 'text-studio-disabled'
-                  : active
-                    ? 'text-accent-cyan'
-                    : 'text-studio-muted'}
-              >
-                {m.common.eqPresets[entry.id].label}
-              </span>
-            {/snippet}
-          </LiquidGlassSegment>
+          <div data-testid="console-quick-eq-container" class={isMobileFormFactor ? 'studio-scroll-strip-hidden -mx-1 overflow-x-auto overscroll-x-contain px-1' : ''}>
+            <LiquidGlassSegment
+              items={quickEqItems}
+              value={consoleState.isOnline ? consoleState.eqPreset : null}
+              layout={isMobileFormFactor ? 'fit' : 'wrap'}
+              role="radiogroup"
+              ariaLabel={m.console.quickToggles.quickEqTitle}
+              slotName="console-quick-eq"
+              accent="cyan"
+              disabled={!consoleState.canSwitchEqPreset}
+              trackClass={isMobileFormFactor ? 'w-max min-w-full gap-1 p-1' : 'w-full gap-1 p-1'}
+              itemClass={isMobileFormFactor ? 'flex min-h-[40px] flex-1 shrink-0 items-center justify-center whitespace-nowrap px-3 py-1.5 text-xs font-medium' : 'flex flex-auto items-center justify-center whitespace-nowrap px-1.5 py-1.5 text-[11px] font-medium'}
+              onChange={(next) => {
+                if (next !== 'CustomPeq') quickPeqStore.setActiveProfileId(null);
+                void deviceStore.setEqPreset(next);
+              }}
+            >
+              {#snippet item({ item: entry, active })}
+                <span class={!consoleState.canSwitchEqPreset ? 'text-studio-disabled' : active ? 'text-accent-cyan' : 'text-studio-muted'}>
+                  {m.common.eqPresets[entry.id].label}
+                </span>
+              {/snippet}
+            </LiquidGlassSegment>
+          </div>
 
           <ConsoleQuickPeqSection
             rows={quickPeqRows}

@@ -465,7 +465,9 @@ async function handleOffTimerToggle(checked: boolean): Promise<void> {
             accent="emerald"
             disabled={!lightState.canControlBootConfig}
             trackClass="w-full gap-1 p-1"
-            itemClass="flex flex-auto items-center justify-center whitespace-nowrap px-2 py-1 text-[11px] font-medium"
+            itemClass={lightState.isMobileFormFactor
+              ? 'flex min-h-[40px] flex-auto items-center justify-center whitespace-nowrap px-2.5 py-2 text-xs font-medium'
+              : 'flex flex-auto items-center justify-center whitespace-nowrap px-2 py-1 text-[11px] font-medium'}
             onChange={(next) =>
               void deviceStore.setBootDefaultInput(next === 'follow_last' ? null : next)}
           >
@@ -588,6 +590,7 @@ async function handleOffTimerToggle(checked: boolean): Promise<void> {
                 isDraggingSleep = false;
                 draftSleepMinutes = null;
               }}
+              onblur={() => (isDraggingSleep = false)}
               oninput={(minutes) => (draftSleepMinutes = minutes)}
               onchange={(val) => void handleSleepTimeoutCommit(val)}
             />
@@ -757,7 +760,9 @@ async function handleOffTimerToggle(checked: boolean): Promise<void> {
               data-testid="device-bt-pairing-btn"
               disabled={!lightState.canUseBtAdvanced}
               onclick={() => void deviceStore.btEnterPairing()}
-              class="studio-btn-secondary studio-focus-ring studio-disabled-surface inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3 py-1.5 text-xs font-medium text-studio-ink hover:bg-studio-elevated sm:flex-1"
+              class={`studio-btn-secondary studio-focus-ring studio-disabled-surface inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3 text-xs font-medium text-studio-ink hover:bg-studio-elevated sm:flex-1 ${
+                lightState.isMobileFormFactor ? 'min-h-[44px] py-2' : 'py-1.5'
+              }`}
             >
               <Bluetooth class="h-3.5 w-3.5 shrink-0 text-led-bt" />
               <span>{m.lightSleep.sleepAndLabs.btEnterPairingButton}</span>
@@ -770,7 +775,9 @@ async function handleOffTimerToggle(checked: boolean): Promise<void> {
               onclick={() => {
                 if (deviceStore.canUseBtAdvanced) showClearPdlModal = true;
               }}
-              class="studio-btn-secondary studio-focus-ring studio-disabled-surface inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3 py-1.5 text-xs font-medium text-studio-ink hover:bg-studio-elevated sm:flex-1"
+              class={`studio-btn-secondary studio-focus-ring studio-disabled-surface inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3 text-xs font-medium text-studio-ink hover:bg-studio-elevated sm:flex-1 ${
+                lightState.isMobileFormFactor ? 'min-h-[44px] py-2' : 'py-1.5'
+              }`}
             >
               <Trash2 class="h-3.5 w-3.5 shrink-0 text-studio-muted" />
               <span>{m.lightSleep.sleepAndLabs.btClearPdlButton}</span>
@@ -783,7 +790,9 @@ async function handleOffTimerToggle(checked: boolean): Promise<void> {
               onclick={() => {
                 if (deviceStore.canUseBtAdvanced) showBtResetModal = true;
               }}
-              class="studio-btn-danger studio-focus-ring studio-disabled-surface col-span-2 inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-full border border-accent-rose/45 bg-accent-rose/10 px-3 py-1.5 text-xs font-medium text-accent-rose hover:bg-accent-rose/20 sm:col-span-1 sm:flex-1"
+              class={`studio-btn-danger studio-focus-ring studio-disabled-surface col-span-2 inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-full border border-accent-rose/45 bg-accent-rose/10 px-3 text-xs font-medium text-accent-rose hover:bg-accent-rose/20 sm:col-span-1 sm:flex-1 ${
+                lightState.isMobileFormFactor ? 'min-h-[44px] py-2' : 'py-1.5'
+              }`}
             >
               <Power class="h-3.5 w-3.5 shrink-0" />
               <span>{m.lightSleep.sleepAndLabs.btResetPowerOffButton}</span>

@@ -282,7 +282,9 @@ describe('ToastStack 顶栏居中避让定位与 VuMeter 编解码徽章去重',
 
     const stack = host.querySelector<HTMLElement>('[data-testid="studio-toast-stack"]');
     expect(stack).not.toBeNull();
-    expect(stack?.className).toContain('top-[calc(env(safe-area-inset-top,0px)+64px)]');
+    expect(stack?.className).toContain(
+      'top-[calc(max(env(safe-area-inset-top,0px),var(--android-safe-top,0px))+64px)]',
+    );
     expect(stack?.className).toContain('left-1/2');
     expect(stack?.className).toContain('-translate-x-1/2');
     expect(stack?.className).toContain('items-center');

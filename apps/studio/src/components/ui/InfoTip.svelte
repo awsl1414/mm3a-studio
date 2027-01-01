@@ -44,7 +44,7 @@ let resolvedAriaLabel = $derived(ariaLabel ?? title ?? m.common.actions.moreInfo
     data-testid={testId}
     aria-label={resolvedAriaLabel}
     onclick={() => (open = true)}
-    class={`studio-focus-ring inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-studio-subtle transition-colors duration-150 hover:bg-studio-elevated/80 hover:text-studio-ink ${className}`.trim()}
+    class={`studio-focus-ring studio-mobile-hit-slop-icon inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-studio-subtle transition-colors duration-150 hover:bg-studio-elevated/80 hover:text-studio-ink ${className}`.trim()}
   >
     <HelpCircle class="h-3.5 w-3.5" aria-hidden="true" />
   </button>
@@ -71,7 +71,7 @@ let resolvedAriaLabel = $derived(ariaLabel ?? title ?? m.common.actions.moreInfo
       data-ui-primitive="info-tip-trigger"
       data-testid={testId}
       aria-label={resolvedAriaLabel}
-      class={`studio-focus-ring inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-studio-subtle transition-colors duration-150 hover:bg-studio-elevated/80 hover:text-studio-ink ${className}`.trim()}
+      class={`studio-focus-ring studio-mobile-hit-slop-icon inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-studio-subtle transition-colors duration-150 hover:bg-studio-elevated/80 hover:text-studio-ink ${className}`.trim()}
     >
       <HelpCircle class="h-3.5 w-3.5" aria-hidden="true" />
     </Popover.Trigger>

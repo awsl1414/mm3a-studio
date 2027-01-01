@@ -54,6 +54,7 @@ interface Props {
   locale?: StudioLocale;
   onUpdate: (patch: WorkbenchBandPatch, recordHistory?: boolean) => void;
   onDragStart?: () => void;
+  onDragEnd?: (cancelled: boolean) => void;
   onToggleEnabled: () => void;
   onReset: () => void;
   onRemove: () => void;
@@ -69,6 +70,7 @@ let {
   locale,
   onUpdate,
   onDragStart,
+  onDragEnd,
   onToggleEnabled,
   onReset,
   onRemove,
@@ -260,7 +262,7 @@ function focusOnMount(node: HTMLInputElement): void {
           bind:value={editDraft}
           onblur={() => commitDirectEdit('gain')}
           onkeydown={(e) => handleDirectKeydown('gain', e)}
-          class="studio-focus-ring h-8 w-24 rounded-[var(--studio-radius-control)] border border-accent-cyan bg-studio-bg px-2 text-right font-mono text-xs font-semibold text-studio-ink tabular-nums"
+          class="studio-focus-ring min-h-[40px] w-24 rounded-[var(--studio-radius-control)] border border-accent-cyan bg-studio-bg px-2 text-right font-mono text-xs font-semibold text-studio-ink tabular-nums"
         />
       {:else}
         <button
@@ -269,7 +271,7 @@ function focusOnMount(node: HTMLInputElement): void {
           disabled={gainControlDisabled}
           title={copy.editValueHint}
           onclick={() => beginDirectEdit('gain')}
-          class="studio-focus-ring studio-disabled-surface inline-flex h-8 items-center gap-1.5 rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border)] bg-studio-surface px-2.5 font-mono text-xs font-semibold text-studio-ink tabular-nums transition-colors hover:border-accent-cyan/50"
+          class="studio-focus-ring studio-disabled-surface inline-flex min-h-[40px] items-center gap-1.5 rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border)] bg-studio-surface px-2.5 font-mono text-xs font-semibold text-studio-ink tabular-nums transition-colors hover:border-accent-cyan/50"
         >
           <span>{formatGainDisplay(band.gain_db)}</span>
           <Pencil class="h-3 w-3 text-studio-subtle" aria-hidden="true" />
@@ -287,6 +289,8 @@ function focusOnMount(node: HTMLInputElement): void {
         onpointerup={hold.stop}
         onpointercancel={hold.stop}
         onpointerleave={hold.stop}
+        onlostpointercapture={hold.stop}
+        onblur={hold.stop}
         onclick={() => hold.handleClick(() => stepGain(-0.1), gainControlDisabled)}
         class="studio-btn-secondary studio-focus-ring studio-disabled-surface inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border)] bg-studio-surface text-studio-ink transition-colors hover:bg-studio-elevated"
       >
@@ -304,6 +308,8 @@ function focusOnMount(node: HTMLInputElement): void {
           accentColor={resolvedAccent}
           ariaLabel={copy.gainAria}
           onpointerdown={() => onDragStart?.()}
+          onpointerup={() => onDragEnd?.(false)}
+          onpointercancel={() => onDragEnd?.(true)}
           oninput={handleGainSliderInput}
           onchange={handleGainSliderInput}
         />
@@ -318,6 +324,8 @@ function focusOnMount(node: HTMLInputElement): void {
         onpointerup={hold.stop}
         onpointercancel={hold.stop}
         onpointerleave={hold.stop}
+        onlostpointercapture={hold.stop}
+        onblur={hold.stop}
         onclick={() => hold.handleClick(() => stepGain(0.1), gainControlDisabled)}
         class="studio-btn-secondary studio-focus-ring studio-disabled-surface inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border)] bg-studio-surface text-studio-ink transition-colors hover:bg-studio-elevated"
       >
@@ -340,7 +348,7 @@ function focusOnMount(node: HTMLInputElement): void {
           bind:value={editDraft}
           onblur={() => commitDirectEdit('freq')}
           onkeydown={(e) => handleDirectKeydown('freq', e)}
-          class="studio-focus-ring h-8 w-24 rounded-[var(--studio-radius-control)] border border-accent-cyan bg-studio-bg px-2 text-right font-mono text-xs font-semibold text-studio-ink tabular-nums"
+          class="studio-focus-ring min-h-[40px] w-24 rounded-[var(--studio-radius-control)] border border-accent-cyan bg-studio-bg px-2 text-right font-mono text-xs font-semibold text-studio-ink tabular-nums"
         />
       {:else}
         <button
@@ -349,7 +357,7 @@ function focusOnMount(node: HTMLInputElement): void {
           {disabled}
           title={copy.editValueHint}
           onclick={() => beginDirectEdit('freq')}
-          class="studio-focus-ring studio-disabled-surface inline-flex h-8 items-center gap-1.5 rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border)] bg-studio-surface px-2.5 font-mono text-xs font-semibold text-studio-ink tabular-nums transition-colors hover:border-accent-cyan/50"
+          class="studio-focus-ring studio-disabled-surface inline-flex min-h-[40px] items-center gap-1.5 rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border)] bg-studio-surface px-2.5 font-mono text-xs font-semibold text-studio-ink tabular-nums transition-colors hover:border-accent-cyan/50"
         >
           <span>{formatMobileFreq(band.freq_hz)}</span>
           <Pencil class="h-3 w-3 text-studio-subtle" aria-hidden="true" />
@@ -367,6 +375,8 @@ function focusOnMount(node: HTMLInputElement): void {
         onpointerup={hold.stop}
         onpointercancel={hold.stop}
         onpointerleave={hold.stop}
+        onlostpointercapture={hold.stop}
+        onblur={hold.stop}
         onclick={() => hold.handleClick(() => stepFreq(-1), disabled)}
         class="studio-btn-secondary studio-focus-ring studio-disabled-surface inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border)] bg-studio-surface text-studio-ink transition-colors hover:bg-studio-elevated"
       >
@@ -383,6 +393,8 @@ function focusOnMount(node: HTMLInputElement): void {
           accentColor="var(--color-accent-cyan)"
           ariaLabel={copy.freqAria}
           onpointerdown={() => onDragStart?.()}
+          onpointerup={() => onDragEnd?.(false)}
+          onpointercancel={() => onDragEnd?.(true)}
           oninput={handleFreqSliderInput}
           onchange={handleFreqSliderInput}
         />
@@ -397,6 +409,8 @@ function focusOnMount(node: HTMLInputElement): void {
         onpointerup={hold.stop}
         onpointercancel={hold.stop}
         onpointerleave={hold.stop}
+        onlostpointercapture={hold.stop}
+        onblur={hold.stop}
         onclick={() => hold.handleClick(() => stepFreq(1), disabled)}
         class="studio-btn-secondary studio-focus-ring studio-disabled-surface inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border)] bg-studio-surface text-studio-ink transition-colors hover:bg-studio-elevated"
       >
@@ -422,7 +436,7 @@ function focusOnMount(node: HTMLInputElement): void {
           bind:value={editDraft}
           onblur={() => commitDirectEdit('q')}
           onkeydown={(e) => handleDirectKeydown('q', e)}
-          class="studio-focus-ring h-8 w-24 rounded-[var(--studio-radius-control)] border border-accent-cyan bg-studio-bg px-2 text-right font-mono text-xs font-semibold text-studio-ink tabular-nums"
+          class="studio-focus-ring min-h-[40px] w-24 rounded-[var(--studio-radius-control)] border border-accent-cyan bg-studio-bg px-2 text-right font-mono text-xs font-semibold text-studio-ink tabular-nums"
         />
       {:else}
         <button
@@ -431,7 +445,7 @@ function focusOnMount(node: HTMLInputElement): void {
           {disabled}
           title={copy.editValueHint}
           onclick={() => beginDirectEdit('q')}
-          class="studio-focus-ring studio-disabled-surface inline-flex h-8 items-center gap-1.5 rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border)] bg-studio-surface px-2.5 font-mono text-xs font-semibold text-studio-ink tabular-nums transition-colors hover:border-accent-cyan/50"
+          class="studio-focus-ring studio-disabled-surface inline-flex min-h-[40px] items-center gap-1.5 rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border)] bg-studio-surface px-2.5 font-mono text-xs font-semibold text-studio-ink tabular-nums transition-colors hover:border-accent-cyan/50"
         >
           <span>{band.q.toFixed(2)}</span>
           <Pencil class="h-3 w-3 text-studio-subtle" aria-hidden="true" />
@@ -449,6 +463,8 @@ function focusOnMount(node: HTMLInputElement): void {
         onpointerup={hold.stop}
         onpointercancel={hold.stop}
         onpointerleave={hold.stop}
+        onlostpointercapture={hold.stop}
+        onblur={hold.stop}
         onclick={() => hold.handleClick(() => stepQ(-0.05), disabled)}
         class="studio-btn-secondary studio-focus-ring studio-disabled-surface inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border)] bg-studio-surface text-studio-ink transition-colors hover:bg-studio-elevated"
       >
@@ -465,6 +481,8 @@ function focusOnMount(node: HTMLInputElement): void {
           accentColor="var(--color-accent-amber)"
           ariaLabel={copy.qAria}
           onpointerdown={() => onDragStart?.()}
+          onpointerup={() => onDragEnd?.(false)}
+          onpointercancel={() => onDragEnd?.(true)}
           oninput={handleQSliderInput}
           onchange={handleQSliderInput}
         />
@@ -479,6 +497,8 @@ function focusOnMount(node: HTMLInputElement): void {
         onpointerup={hold.stop}
         onpointercancel={hold.stop}
         onpointerleave={hold.stop}
+        onlostpointercapture={hold.stop}
+        onblur={hold.stop}
         onclick={() => hold.handleClick(() => stepQ(0.05), disabled)}
         class="studio-btn-secondary studio-focus-ring studio-disabled-surface inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border)] bg-studio-surface text-studio-ink transition-colors hover:bg-studio-elevated"
       >

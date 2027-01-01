@@ -843,6 +843,7 @@ input[type="range"].studio-fader {
   height: 6px;
   border-radius: 9999px;
   background: var(--slider-fill-bg);
+  touch-action: none;
   outline: none;
 }
 
@@ -909,6 +910,12 @@ input[type="range"].studio-fader:disabled::-webkit-slider-thumb {
   }
 }
 
+:root[data-form-factor="mobile"] input[type="range"].studio-fader::-webkit-slider-thumb {
+  width: 22px;
+  height: 22px;
+  margin-top: -8px;
+}
+
 [data-ui-primitive="studio-slider"][data-dragging="true"]
   input[type="range"].studio-fader:not(:disabled)::-webkit-slider-thumb {
   transform: scale(1.16);
@@ -944,6 +951,11 @@ input[type="range"].studio-fader:disabled::-moz-range-thumb {
   border-color: var(--color-studio-disabled);
 }
 
+:root[data-form-factor="mobile"] input[type="range"].studio-fader::-moz-range-thumb {
+  width: 22px;
+  height: 22px;
+}
+
 [data-ui-primitive="studio-slider"][data-dragging="true"]
   input[type="range"].studio-fader:not(:disabled)::-moz-range-thumb {
   transform: scale(1.16);
@@ -952,7 +964,80 @@ input[type="range"].studio-fader:disabled::-moz-range-thumb {
     0 0 0 6px color-mix(in oklab, var(--slider-accent) 42%, transparent);
 }
 
+/* 移动端与粗指针设备将滑块热区扩至 44px 并保持 6px 视觉轨道与 22px 居中滑钮 */
+:root[data-form-factor="mobile"] [data-ui-primitive="studio-slider"] {
+  padding-block: 0;
+}
+
+:root[data-form-factor="mobile"] input[type="range"].studio-fader {
+  height: 44px;
+  background: transparent;
+  touch-action: none;
+}
+
+:root[data-form-factor="mobile"] input[type="range"].studio-fader::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--slider-fill-bg);
+}
+
+:root[data-form-factor="mobile"] input[type="range"].studio-fader::-moz-range-track {
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--slider-fill-bg);
+}
+
+:root[data-form-factor="mobile"] .studio-mobile-hit-slop {
+  position: relative;
+}
+
+:root[data-form-factor="mobile"] .studio-mobile-hit-slop::before {
+  content: "";
+  position: absolute;
+  inset: -8px -6px;
+}
+
+:root[data-form-factor="mobile"] .studio-mobile-hit-slop-icon {
+  position: relative;
+}
+
+:root[data-form-factor="mobile"] .studio-mobile-hit-slop-icon::before {
+  content: "";
+  position: absolute;
+  inset: -12px;
+}
+
+.studio-scroll-strip-hidden {
+  scrollbar-width: none;
+}
+
+.studio-scroll-strip-hidden::-webkit-scrollbar {
+  display: none;
+}
+
 @media (pointer: coarse) {
+  [data-ui-primitive="studio-slider"] {
+    padding-block: 0;
+  }
+
+  input[type="range"].studio-fader {
+    height: 44px;
+    background: transparent;
+    touch-action: none;
+  }
+
+  input[type="range"].studio-fader::-webkit-slider-runnable-track {
+    height: 6px;
+    border-radius: 9999px;
+    background: var(--slider-fill-bg);
+  }
+
+  input[type="range"].studio-fader::-moz-range-track {
+    height: 6px;
+    border-radius: 9999px;
+    background: var(--slider-fill-bg);
+  }
+
   input[type="range"].studio-fader::-webkit-slider-thumb {
     width: 22px;
     height: 22px;
@@ -962,6 +1047,26 @@ input[type="range"].studio-fader:disabled::-moz-range-thumb {
   input[type="range"].studio-fader::-moz-range-thumb {
     width: 22px;
     height: 22px;
+  }
+
+  .studio-mobile-hit-slop {
+    position: relative;
+  }
+
+  .studio-mobile-hit-slop::before {
+    content: "";
+    position: absolute;
+    inset: -8px -6px;
+  }
+
+  .studio-mobile-hit-slop-icon {
+    position: relative;
+  }
+
+  .studio-mobile-hit-slop-icon::before {
+    content: "";
+    position: absolute;
+    inset: -12px;
   }
 
   /* 防止 iOS WKWebView 在聚焦小于 16px 字号的输入框时自动缩放裁切页面 */

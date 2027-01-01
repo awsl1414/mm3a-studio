@@ -247,7 +247,7 @@ function handleImportTheme(): void {
       accent="cyan"
       class="w-full [--lg-seg-track-radius:9999px] [--lg-seg-thumb-radius:9999px]"
       trackClass="gap-1 p-1"
-      itemClass="flex min-h-[38px] items-center justify-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold"
+      itemClass={`flex items-center justify-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold ${resolvedPlatform.formFactor === 'mobile' ? 'min-h-[44px]' : 'min-h-[38px]'}`}
       onChange={handleSelectTab}
     >
       {#snippet item({ item: entry, active })}
@@ -287,7 +287,7 @@ function handleImportTheme(): void {
               importError = null;
               importOpen = true;
             }}
-            class="studio-btn-glass studio-focus-ring inline-flex items-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3.5 py-1.5 text-xs font-medium text-studio-ink hover:bg-studio-elevated"
+            class={`studio-btn-glass studio-focus-ring inline-flex items-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3.5 py-1.5 text-xs font-medium text-studio-ink hover:bg-studio-elevated ${resolvedPlatform.formFactor === 'mobile' ? 'min-h-[40px]' : ''}`}
           >
             <Upload class="h-3.5 w-3.5 text-accent-cyan" />
             <span>{copy.themes.importJsonButton}</span>
@@ -297,7 +297,7 @@ function handleImportTheme(): void {
             type="button"
             data-testid="new-custom-theme-btn"
             onclick={() => openThemeEditor(null)}
-            class="studio-btn-primary studio-focus-ring inline-flex items-center gap-1.5 rounded-full bg-accent-amber px-4 py-1.5 text-xs font-semibold text-studio-on-accent"
+            class={`studio-btn-primary studio-focus-ring inline-flex items-center gap-1.5 rounded-full bg-accent-amber px-4 py-1.5 text-xs font-semibold text-studio-on-accent ${resolvedPlatform.formFactor === 'mobile' ? 'min-h-[40px]' : ''}`}
           >
             <Plus class="h-3.5 w-3.5" />
             <span>{copy.themes.newThemeButton}</span>
@@ -342,7 +342,7 @@ function handleImportTheme(): void {
               accent={themeStore.appearanceMode === 'light' ? 'amber' : 'cyan'}
               class="w-full [--lg-seg-track-radius:9999px] [--lg-seg-thumb-radius:9999px]"
               trackClass="gap-1 p-1"
-              itemClass="flex min-h-[38px] items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-center text-xs font-semibold"
+              itemClass={`flex items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-center text-xs font-semibold ${resolvedPlatform.formFactor === 'mobile' ? 'min-h-[44px]' : 'min-h-[38px]'}`}
               onChange={(next) => themeStore.setAppearanceMode(next)}
             >
               {#snippet item({ item: entry, active })}
@@ -502,7 +502,7 @@ function handleImportTheme(): void {
                     <button
                       type="button"
                       onclick={() => openThemeEditor(entry.custom)}
-                      class="inline-flex items-center gap-1 rounded-full border border-[var(--studio-card-border)] bg-studio-bg px-2.5 py-1 text-[11px] text-studio-muted hover:text-studio-ink"
+                      class="studio-mobile-hit-slop inline-flex items-center gap-1 rounded-full border border-[var(--studio-card-border)] bg-studio-bg px-2.5 py-1 text-[11px] text-studio-muted hover:text-studio-ink"
                     >
                       <Pencil class="h-3 w-3" />
                       <span>{copy.themes.editButton}</span>
@@ -510,7 +510,7 @@ function handleImportTheme(): void {
                     <button
                       type="button"
                       onclick={() => void handleExportTheme(entry.custom.id)}
-                      class="inline-flex items-center gap-1 rounded-full border border-[var(--studio-card-border)] bg-studio-bg px-2.5 py-1 text-[11px] text-studio-muted hover:text-studio-ink"
+                      class="studio-mobile-hit-slop inline-flex items-center gap-1 rounded-full border border-[var(--studio-card-border)] bg-studio-bg px-2.5 py-1 text-[11px] text-studio-muted hover:text-studio-ink"
                     >
                       <Copy class="h-3 w-3" />
                       <span>{copy.themes.exportButton}</span>
@@ -518,7 +518,7 @@ function handleImportTheme(): void {
                     <button
                       type="button"
                       onclick={() => themeStore.deleteCustomTheme(entry.custom.id)}
-                      class="inline-flex items-center gap-1 rounded-full border border-accent-rose/40 bg-accent-rose/10 px-2.5 py-1 text-[11px] text-accent-rose hover:bg-accent-rose/20"
+                      class="studio-mobile-hit-slop inline-flex items-center gap-1 rounded-full border border-accent-rose/40 bg-accent-rose/10 px-2.5 py-1 text-[11px] text-accent-rose hover:bg-accent-rose/20"
                     >
                       <Trash2 class="h-3 w-3" />
                       <span>{copy.themes.deleteButton}</span>
@@ -551,7 +551,7 @@ function handleImportTheme(): void {
                 type="button"
                 data-testid="open-mascot-studio-btn"
                 onclick={() => mascotStore.openCustomizer()}
-                class="studio-btn-glass studio-focus-ring inline-flex items-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3.5 py-1.5 text-xs font-medium text-studio-ink hover:bg-studio-elevated"
+                class={`studio-btn-glass studio-focus-ring inline-flex items-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3.5 py-1.5 text-xs font-medium text-studio-ink hover:bg-studio-elevated ${resolvedPlatform.formFactor === 'mobile' ? 'min-h-[40px]' : ''}`}
               >
                 <SlidersHorizontal class="h-3.5 w-3.5 text-accent-rose" />
                 <span>{copy.assistant.openStudioButton}</span>
