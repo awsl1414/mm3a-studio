@@ -8,6 +8,7 @@ use mm3a_protocol::{
     FirmwareTrack, InputSource, LedConfig, LedMode, PersistenceMode, V2_FLAG_BOOT_SOURCE_OVERRIDE,
     V2_FLAG_USB_KEEPALIVE,
 };
+#[cfg(desktop)]
 use serde_json::json;
 
 use crate::error::CommandError;

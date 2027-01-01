@@ -15,12 +15,16 @@ mod params;
 mod tests;
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+#[cfg(desktop)]
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(any(desktop, test))]
 use mm3a_core::AppearanceMode;
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
+#[cfg(all(desktop, not(target_os = "macos")))]
+use tauri::Manager;
 
 use crate::error::CommandError;
 

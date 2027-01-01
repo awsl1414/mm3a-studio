@@ -22,7 +22,7 @@ globs: ["**/*"]
 
 1. **固件能力优先与确定性边界**：按真实 `DeviceCapabilities`/`FirmwareTrack` 显式消费；严禁本地模拟原子命令、伪装 `v2-lite` 临时模式、缓存伪造 `HID 0x3E` RAM 或借道磨损 Flash 命令；校验明确边界，零盲猜兜底。
 2. **高性能与严格解耦**：UI 视图与业务逻辑物理分层（`.svelte` 禁直调底层 IPC），全栈 Async-First 零主线程阻塞，高频图形优先 GPU 合成管线，重计算按收益下沉 Rust `spawn_blocking` / Web Worker / WASM。
-3. **简体中文优先**：注释、`README.md`、发版说明（`CHANGELOG.md`/Release/Tag 备注）、提交说明、文档、规则与 OpenSpec 均用自然简体中文，保留英文技术标识与 OpenSpec `SHALL`/`MUST`。
+3. **语言边界**：简体中文仅用于开发者与用户阅读的内容（注释、`README.md`、发版说明、`CHANGELOG.md`/Release/Tag 备注、提交说明、文档与 OpenSpec 业务描述，保留英文技术标识与 `SHALL`/`MUST`）；面向 Agent 的内容使用最适合 Agent 的语言。
 4. **SSOT 与 API-First**：跨进程/外部契约先落 `api/`；协议/容器/基线/常量与文案各自单一归口，禁跨层复制魔术数字或平行状态表。
 5. **全仓零 Panic 与零吞错**：生产 Rust 禁 `unsafe`/`unwrap()`/`expect()`/`panic!`；全栈禁 `.catch(() => default)`，错误经稳定 `code + details` 透传。
 6. **最新稳定版、零兼容壳与环境隔离**：优先最新稳定依赖与 API，禁 deprecated/legacy 及内部历史兼容壳/死代码（仅保留真实硬件与外部 API 契约）；Python/Unicorn 用 `uv`（`.venv/`）。

@@ -171,13 +171,16 @@ impl StudioState {
         validate_master_volume(volume)?;
         record_user_control_op();
         let mute_override = (volume > 0).then_some(false);
-        let persistent_cmd =
-            VolumeCommand::absolute(volume, MuteAction::Unchanged, PersistenceMode::Persistent);
 
         match self.resolve_active_backend().await {
             #[cfg(desktop)]
             ActiveBackend::Daemon(daemon) => {
                 let res = if persist {
+                    let persistent_cmd = VolumeCommand::absolute(
+                        volume,
+                        MuteAction::Unchanged,
+                        PersistenceMode::Persistent,
+                    );
                     daemon.apply_volume_command(persistent_cmd, None).await
                 } else {
                     daemon.set_master_volume(volume, mute_override, None).await

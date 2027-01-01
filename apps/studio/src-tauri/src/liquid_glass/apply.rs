@@ -3,7 +3,7 @@
 #[cfg(desktop)]
 use mm3a_core::AppearanceMode;
 use tauri::AppHandle;
-#[cfg(target_os = "macos")]
+#[cfg(desktop)]
 use tauri::Manager;
 
 #[cfg(desktop)]

@@ -392,6 +392,11 @@ macro_rules! studio_invoke_handler {
 }
 
 // 仅 desktop 且未开启 dev-debug 时恒返回 Some；其余构建分支存在 None 早退。
+#[cfg(desktop)]
+type InitDaemonHandle = Option<DaemonRpcBackend>;
+#[cfg(not(desktop))]
+type InitDaemonHandle = ();
+
 #[cfg_attr(
     all(desktop, not(feature = "dev-debug")),
     allow(clippy::unnecessary_wraps)
@@ -402,7 +407,7 @@ fn init_studio_state_and_daemon(
     os_keyring: Arc<dyn KeyringBackend>,
     direct_controller: Arc<Mm3aController>,
     initial_prefs: Option<mm3a_core::StudioPreferences>,
-) -> Option<DaemonRpcBackend> {
+) -> InitDaemonHandle {
     let pref_store: Arc<dyn PreferenceStore> = match storage_paths {
         Some(paths) => Arc::new(FilePreferenceStore::new(paths.preferences_path())),
         None => Arc::new(InMemoryPreferenceStore::default()),
@@ -485,7 +490,6 @@ fn init_studio_state_and_daemon(
             studio_state.install_dev_mock_track_sync(mock_track);
         }
         app.manage(studio_state);
-        None
     }
 }
 

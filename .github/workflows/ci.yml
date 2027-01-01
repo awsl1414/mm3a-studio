@@ -122,3 +122,11 @@ jobs:
           pnpm run site:check
           pnpm run site:build
           pnpm exec biome check --error-on-warnings apps/site
+
+      - name: Check iOS Simulator compilation (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup target add aarch64-apple-ios-sim
+          cargo check --manifest-path apps/studio/src-tauri/Cargo.toml --target aarch64-apple-ios-sim

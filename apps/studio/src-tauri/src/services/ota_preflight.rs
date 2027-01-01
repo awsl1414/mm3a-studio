@@ -5,7 +5,9 @@ use mm3a_protocol::{FirmwareTrack, InputSource};
 use serde_json::json;
 
 use super::{detect_fot_profile_from_bytes, input_source_zh_label};
-use crate::dto::{OtaPreflightCheckItemDto, OtaPreflightDto};
+use crate::dto::OtaPreflightCheckItemDto;
+#[cfg(desktop)]
+use crate::dto::OtaPreflightDto;
 use crate::error::CommandError;
 
 pub(super) fn build_ota_preflight_warnings(

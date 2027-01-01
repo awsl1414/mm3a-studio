@@ -11,7 +11,9 @@ use mm3a_protocol::{
 };
 
 use super::{RefreshedSnapshot, apply_refreshed_metadata_only, apply_refreshed_snapshot};
-use crate::error::{CommandError, ErrorCode};
+use crate::error::CommandError;
+#[cfg(desktop)]
+use crate::error::ErrorCode;
 use crate::snapshot::{
     SnapshotNotifier, StudioSnapshotDto, StudioState, firmware_version_for_track,
     normalize_display_peq_bands,

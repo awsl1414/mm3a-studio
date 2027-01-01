@@ -8,6 +8,7 @@ use mm3a_core::{Mm3aController, PreGainWritePurpose};
 use mm3a_daemon::RpcMethod;
 use mm3a_protocol::constants::PEQ_BAND_COUNT;
 use mm3a_protocol::{EqPreset, FilterType, PeqBand, recommended_pre_gain_db};
+#[cfg(desktop)]
 use serde_json::json;
 
 use crate::bridge::{export_apo_text_command, import_apo_text_command, solve_autoeq_command};
