@@ -1,6 +1,6 @@
 //! 独立隔离的 macOS 26/27 原生液态玻璃 (`NSGlassEffectView`) 与 `NSVisualEffectView` 回退桥接层。
 //!
-//! 全部 Objective-C FFI `unsafe` 严格收敛于本 crate，主工作区保持 `unsafe_code = "forbid"`。
+//! 全部 Objective-C FFI `unsafe` 严格收敛于本 crate，主工作区保持 `unsafe_code = "deny"`。
 //! 仅调用 Apple 官方公开 API：`NSGlassEffectView.{style, cornerRadius, tintColor, effectIsInteractive}`，
 //! 不依赖已弃用的 `cocoa`/`objc` 0.2 与任何私有 `_variant` SPI。
 

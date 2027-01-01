@@ -582,7 +582,7 @@ export const GLOSSARY_TERMS: readonly GlossaryTermEntry[] = [
       badge: '固件轨道',
       oneLiner: '原厂免刷直用，v2-lite 专注日常稳定性修复，v2-full 解锁完整高阶调音与控制。',
       detail:
-        '软件会自动识别音箱当前固件并匹配对应能力：原厂 1.2.5（0–16 档音量）无需刷机开箱即用；v2-lite 在保留原厂习惯的基础上修好了防爆音、快切防断联、0–100 精细音量（0.5 dB 步进）与系统键盘音量键；v2-full 则完整开放 18 段 PEQ、0.05 dB 精细平衡、单声道、面板调光与通电默认源。',
+        '软件会自动识别音箱当前固件并匹配对应能力：原厂 1.2.5（0–16 档音量）无需刷机开箱即用；v2-lite 在保留原厂习惯的基础上修好了防爆音、快切防断联、0–100 精细音量（0.5 dB 步进）以及桌面端（macOS / Windows / Linux）系统 USB 音频双向音量与静音同步；v2-full 完整继承以上全部优化，并开放 18 段 PEQ、0.05 dB 精细平衡、单声道、面板调光与通电默认源。',
       tip: '想完整体验本软件全部高级功能推荐升级至 v2-full，随时也可按引导安全切回原厂 1.2.5。',
     },
     en: {
@@ -591,7 +591,7 @@ export const GLOSSARY_TERMS: readonly GlossaryTermEntry[] = [
       oneLiner:
         'Use Stock 1.2.5 as-is, pick v2-lite for core stability fixes, or choose v2-full for the full feature set.',
       detail:
-        'MM3A Studio adapts automatically to your speaker’s firmware. Stock 1.2.5 (0–16 volume steps) works out of the box; v2-lite fixes pop noise, fast-switch dropouts, 0–100 fine volume (0.5 dB steps), and keyboard volume keys; v2-full unlocks 18-band PEQ, 0.05 dB L/R balance, Mono mode, panel dimming, and default power-on input.',
+        'MM3A Studio adapts automatically to your speaker’s firmware. Stock 1.2.5 (0–16 volume steps) works out of the box; v2-lite fixes pop noise, fast-switch dropouts, 0–100 fine volume (0.5 dB steps), and bidirectional Studio ↔ OS USB audio volume & mute sync on macOS / Windows / Linux; v2-full inherits all of those improvements and unlocks 18-band PEQ, 0.05 dB L/R balance, Mono mode, panel dimming, and default power-on input.',
       tip: 'Upgrade to v2-full for every advanced control, and you can return to Stock 1.2.5 anytime via the guide.',
     },
     keywords: ['firmware', '1.2.5', 'v2-lite', 'v2-full', 'stock', '固件', '原厂', '区别', '18段'],
@@ -660,18 +660,19 @@ export const GLOSSARY_TERMS: readonly GlossaryTermEntry[] = [
     zh: {
       term: '绝对音量 vs 相对步进音量',
       badge: '音量模式',
-      oneLiner: '绝对模式直接拖到目标档位；相对模式按 -3 到 +3 步进微调，适合快捷键与浮窗。',
+      oneLiner:
+        '绝对模式直接拖到目标档位；相对模式按当前固件档位自动适配步进微调，适合快捷键与浮窗。',
       detail:
-        '绝对音量滑块把音箱音量直接设定到指定档位，适合一次拉到位；相对步进音量则以当前音量为基准做 -3/-2/-1/+1/+2/+3 的精准增减，在托盘快捷浮窗或全局键盘快捷键里操作更顺手、不易突然炸耳。',
+        '绝对音量滑块把音箱音量直接设定到指定档位，适合一次拉到位；相对步进音量则以当前音量为基准做等量增减，并会随固件分辨率自动调整步长（0–100 精细模式提供 ±1 / ±5 快捷步进，扩展 ±10；旧版 0–16 档模式提供 ±1 / ±2，扩展 ±3），在托盘快捷浮窗或全局快捷键里操作更顺手、不易突然炸耳。',
       tip: '深夜听歌推荐在状态栏浮窗用 ±1 步进微调，避免误拖滑块导致音量骤增。',
     },
     en: {
       term: 'Absolute Volume vs. Relative Step Volume',
       badge: 'Volume Mode',
       oneLiner:
-        'Absolute jumps straight to a target level; Relative nudges up or down by -3 to +3 steps.',
+        'Absolute jumps straight to a target level; Relative nudges with step sizes matched to your firmware scale.',
       detail:
-        'Absolute mode drags directly to an exact speaker volume step. Relative mode applies fine -3/-2/-1/+1/+2/+3 offsets from wherever the volume currently sits, making shortcuts and the quick tray popover safer and easier to control.',
+        'Absolute mode drags directly to an exact speaker volume step. Relative mode applies fine offsets from wherever the volume currently sits, dynamically scaling with the active volume range (±1 / ±5, extended ±10 on 0–100 fine mode; ±1 / ±2, extended ±3 on legacy 0–16 mode) so shortcuts and the quick tray popover stay smooth and predictable.',
       tip: 'For late-night listening, ±1 relative steps in the quick popover help prevent accidental volume jumps.',
     },
     keywords: [

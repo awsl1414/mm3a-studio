@@ -145,9 +145,11 @@ export const COMPARE_SUMMARY_ROWS: readonly CompareSummaryRow[] = [
     cells: {
       official: { text: { zh: '旋钮循环 · 偶发爆音', en: 'Knob cycle · Pops' }, muted: true },
       'studio-stock': { text: { zh: '防削波 · 双模协同', en: 'Anti-clip · Dual-link' } },
-      'studio-lite': { text: { zh: '切源与跨采样率防爆音', en: 'Switch & rate soft-mute' } },
+      'studio-lite': {
+        text: { zh: '切源防爆音 · 快切无缝衔接', en: 'Pop-free · Seamless handoff' },
+      },
       'studio-full': {
-        text: { zh: '全通路跨采样率防爆音', en: 'Full-path 48/96k safe' },
+        text: { zh: '全通路防爆音 · 快切不断联', en: 'Full-path safe · No drops' },
         checked: true,
       },
     },
@@ -158,9 +160,9 @@ export const COMPARE_SUMMARY_ROWS: readonly CompareSummaryRow[] = [
     cells: {
       official: { text: { zh: 'USB 音量锁旋钮', en: 'USB knob only' }, muted: true },
       'studio-stock': { text: { zh: '提示音静音 · 蓝牙互换', en: 'Mute chime · BT swap' } },
-      'studio-lite': { text: { zh: '0–100 精细音量 · 键盘键', en: '0–100 fine vol · USB keys' } },
+      'studio-lite': { text: { zh: '0–100 精细音量 · 系统同步', en: '0–100 fine vol · OS sync' } },
       'studio-full': {
-        text: { zh: '0.5 dB 音量 · 0.05 dB 平衡', en: '0.5 dB vol · 0.05 dB bal' },
+        text: { zh: '0.5 dB 音量 · 双向同步 · 平衡', en: '0.5 dB vol · OS sync · bal' },
         checked: true,
       },
     },
@@ -460,13 +462,13 @@ export const FIRMWARE_TRACKS: readonly FirmwareTrackMeta[] = [
     name: { zh: 'v2-lite 轻量版', en: 'v2-lite' },
     tagline: { zh: '修好爆音、断联与 USB 音量', en: 'Pop-free & USB OS keys' },
     points: [
-      { zh: '切源与 48k/96k 防爆音', en: 'Pop-free switch & rate' },
-      { zh: '0–100 精细音量（0.5 dB）与键盘键', en: '0–100 fine volume (0.5 dB) & OS keys' },
+      { zh: '切源防爆音与快切无缝衔接', en: 'Pop-free & seamless fast switch' },
+      { zh: '0–100（0.5 dB）音量与系统双向同步', en: '0–100 (0.5 dB) vol & OS sync' },
       { zh: '双模声道互换开机保持', en: 'Persistent L/R swap' },
     ],
     flashPolicy: {
-      zh: '音量与 8 段试听（含实时直通对比）全程在内存中即时生效，随时支持一键清洗回滚原厂 1.2.5。',
-      en: 'Volume and 8-band previews (including live Bypass A/B) run in memory with 1-click clean rollback to stock 1.2.5.',
+      zh: '音量与 8 段试听（含实时直通对比）全程在内存中即时生效，支持 macOS / Windows / Linux USB 音量与静音双向同步，随时一键清洗回滚原厂 1.2.5。',
+      en: 'Volume and 8-band previews (with live Bypass A/B) run in memory with macOS / Windows / Linux bidirectional USB audio sync and 1-click clean rollback to stock 1.2.5.',
     },
   },
   {
@@ -476,8 +478,8 @@ export const FIRMWARE_TRACKS: readonly FirmwareTrackMeta[] = [
     tagline: { zh: '解锁全部专业调音与硬件精控', en: 'Full pro EQ & hardware control' },
     points: [
       { zh: '原生 18 段与实时直通', en: '18-band PEQ & Bypass' },
-      { zh: '0–100 精细音量与 0.05 dB 平衡', en: '0–100 fine vol & 0.05 dB balance' },
-      { zh: '5 路直切与面板无级调光', en: '5-input & LED dimming' },
+      { zh: '0.5 dB 音量 · 系统同步 · 0.05 dB 平衡', en: '0.5 dB vol · OS sync · 0.05 dB bal' },
+      { zh: '5 路快切稳连与面板调光', en: '5-input handoff & LED dim' },
     ],
     flashPolicy: {
       zh: '试听留存内存，确认保存才写入一次；回滚原厂前自动清洗自定义调音防爆音。',

@@ -264,8 +264,8 @@ export const FULL_COMPARE_CATEGORIES: readonly FullCompareCategory[] = [
         id: 'usb-debounce',
         label: { zh: '快速切源防断联', en: 'Anti-Drop Fast Switching' },
         hint: {
-          zh: '连续快速切回 USB 不再掉线',
-          en: 'Stops drops when rapidly switching back to USB',
+          zh: '连续快速切源时 USB 与蓝牙无缝衔接，不再短暂断连闪跳',
+          en: 'Seamless USB ↔ Bluetooth handoff without brief disconnect flashes',
         },
         cells: {
           official: {
@@ -278,15 +278,15 @@ export const FULL_COMPARE_CATEGORIES: readonly FullCompareCategory[] = [
           },
           'v2-lite': {
             tone: 'check',
-            text: { zh: '固件级快速切源防断联', en: 'Firmware anti-drop guard' },
+            text: { zh: '快切防断联 · 双模无缝衔接', en: 'Anti-drop · Seamless handoff' },
           },
           'v2-full': {
             tone: 'accent',
-            text: { zh: '防断联 + 休眠唤醒稳连', en: 'Anti-drop + wake recovery' },
+            text: { zh: '无缝衔接 + 休眠唤醒稳连', en: 'Seamless + wake recovery' },
           },
           'v2-debug': {
             tone: 'check',
-            text: { zh: '防断联 + 连接状态日志', en: 'Anti-drop + link logs' },
+            text: { zh: '无缝衔接 + 连接状态日志', en: 'Seamless + link logs' },
           },
         },
       },
@@ -493,15 +493,24 @@ export const FULL_COMPARE_CATEGORIES: readonly FullCompareCategory[] = [
           },
           'v2-lite': {
             tone: 'check',
-            text: { zh: '解锁 USB 键盘音量键与滑块', en: 'USB OS keys + RAM slider' },
+            text: {
+              zh: '0–100（0.5 dB）+ 系统音量双向同步',
+              en: '0–100 (0.5 dB) + OS audio sync',
+            },
           },
           'v2-full': {
             tone: 'accent',
-            text: { zh: 'USB 键盘音量键 + 5 路统一精控', en: 'USB OS keys + all-input volume' },
+            text: {
+              zh: '0.5 dB 精控 + 三端系统音量静音同步',
+              en: '0.5 dB + macOS/Win/Linux sync',
+            },
           },
           'v2-debug': {
             tone: 'check',
-            text: { zh: 'USB 键盘音量键 + 5 路统一精控', en: 'USB OS keys + all-input volume' },
+            text: {
+              zh: '0.5 dB 精控 + 三端系统音量静音同步',
+              en: '0.5 dB + macOS/Win/Linux sync',
+            },
           },
         },
       },

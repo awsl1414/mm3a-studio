@@ -558,6 +558,15 @@ export function buildGroups({ onlyGroups }) {
   const hasDtoSchemaGen = existsSync(resolve(cwd, 'scripts', 'generate_studio_types.mjs'));
 
   const hasCargoToml = existsSync(resolve(cwd, 'Cargo.toml'));
+  const osAudioManifest = resolve(
+    cwd,
+    'apps',
+    'studio',
+    'src-tauri',
+    'vendor',
+    'mm3a-os-audio',
+    'Cargo.toml',
+  );
   const rustSteps = hasCargoToml
     ? [
         {
@@ -600,6 +609,20 @@ export function buildGroups({ onlyGroups }) {
           cmd: 'cargo',
           args: ['test', '--workspace', '--all-features'],
         },
+        ...(existsSync(osAudioManifest)
+          ? [
+              {
+                label:
+                  'cargo test --manifest-path apps/studio/src-tauri/vendor/mm3a-os-audio/Cargo.toml',
+                cmd: 'cargo',
+                args: [
+                  'test',
+                  '--manifest-path',
+                  'apps/studio/src-tauri/vendor/mm3a-os-audio/Cargo.toml',
+                ],
+              },
+            ]
+          : []),
       ]
     : [];
 

@@ -1,7 +1,7 @@
 //! 隔离的跨平台操作系统 USB 音频端点音量与静音同步层（仅限 `MOONDROP MM3A` USB 输出端点）。
 //!
 //! 全部原生音频 API FFI（macOS `CoreAudio` / Windows `WASAPI`）严格收敛于本 crate，
-//! 使主工作区继续保持 `unsafe_code = "forbid"`；Linux 侧基于纯安全命令行（`wpctl` / `pactl` / `amixer`）实现。
+//! 使主工作区继续保持 `unsafe_code = "deny"`；Linux 侧基于纯安全命令行（`wpctl` / `pactl` / `amixer`）实现。
 
 #[cfg(target_os = "linux")]
 mod linux;

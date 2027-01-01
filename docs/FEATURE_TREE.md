@@ -33,8 +33,8 @@
    - **Track B（`v2-lite` / `v2-full`）**：USB HID `0x2D` + BLE GAIA `F23` (`0x2E`)，包含 `Mode 19 → 6` 插线直达修复、`F23 SET` 同源幂等守卫（防 USB `MODE 6` 误回写 `MODE 19` 重启控制器）、`v2-full+` BLE `F23 SET USB` 固件级易失 RAM 保活（`0x0002BBE3 |= 0x20`），以及全三档 `C18`/`C19`/`C20` 全通路防爆音软静音抑制（4 表末 `0x0E`、`0x0F→15 ms→0x0E` 斜坡、4 路 Exit/Enter 稳态延时、`0x10027022` 跨/同族采样率 `48k ↔ 96k` 实时热切保护、`MSG 0x793` `0x1001E1DC` 纵深防护、`acm_i2s_reinit_if_dirty` `0x1001D704` 原子保护、用户静音跨模保护与 `PROMPT_MUTE == 1` 跳过空等）；`v2-full` 额外支持 `HID 0x29` / GAIA `F31` 配置开机默认输入源。
 
 3. **直接硬件音量控制（原生按键 + 零磨损保护）**
-   - **首选（`v2-lite` / `v2-full` Module A）**：13 字节原地恢复 UAC1 Feature Unit `ID=2`，直接解锁 macOS/Windows/Linux 原生 `F10/F11/F12` 音量与静音键（17 档，`-45.0..0.0 dB`，`cm_sync = 0` 零 Flash 写入，无需 TCC 辅助功能权限）。
-   - **跨输入主音量（`v2-full`）**：USB HID `0x24` 与 BLE GAIA `F31 op 0x03/0x04` 易失控制全局真主音量 `0x4E4F1`。
+   - **首选（`v2-lite` / `v2-full` Module A + `C21`）**：13 字节原地恢复 UAC1 Feature Unit `ID=2`，直接解锁 macOS/Windows/Linux 原生 `F10/F11/F12` 音量与静音键，并支持桌面端 **Studio ↔ OS USB 音频双向音量与静音同步**（`mm3a-os-audio`：`CoreAudio` / `WASAPI` / `wpctl`/`pactl`/`amixer`）；`v2.2+` 采用 **`0..=100` 精细主音量（`0.50 dB`/步，`-50.0..0.0 dB`）**，旧版 `v2.0/v2.1` 与原厂保持 `0..=16`（17 档，`-45.0..0.0 dB`），全程 `cm_sync = 0` 零 Flash 写入、无需 TCC 辅助功能权限。
+   - **跨输入主音量（`v2-full` / `v2.2+`）**：USB HID `0x24` 与 BLE GAIA `F31 op 0x03/0x04` 易失控制全局真主音量 `0x4E4F1`（`v2.2+` 支持 `0..=100`，旧版 `0..=16`）。
    - **原厂 `1.2.5` 音量控制边界与安全保护**：蓝牙模式下支持 **AVRCP 系统音量键**（无 GAIA 绝对音量读写）；**USB DAC 模式锁死为音箱旋钮调音**，且原厂 USB 下无音量档位回读。**禁止**高频拖动 `HID 0x23` (`PRE_GAIN`) 调音量；`v2` 修复 `0x23` 为纯 RAM 写入后专供 PEQ 防削波余量（严格钳位 `[-128.0, 0.0]` dB，绝不允许 `+12 dB`）。
 
 4. **动态运行时自动休眠开关与自定义超时**

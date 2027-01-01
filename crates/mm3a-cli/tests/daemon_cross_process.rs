@@ -531,7 +531,19 @@ mod unix_cross_process {
             (vec!["device", "status"], "device.status"),
             (vec!["device", "vu"], "device.vu"),
             (vec!["device", "input", "usb"], "device.input"),
-            (vec!["device", "input", "bluetooth"], "device.input"),
+            // 需 HID 的 pre-gain、sleep 超时与 clear-bt-pair 均须在切离 USB（释放 HID）前完成；随后切 bluetooth 测纯 BLE 路径。
+            (vec!["peq", "pre-gain", "-3.0"], "peq.pre-gain"),
+            (
+                vec![
+                    "device",
+                    "sleep",
+                    "--enabled",
+                    "true",
+                    "--timeout-sec",
+                    "600",
+                ],
+                "device.sleep",
+            ),
             (vec!["device", "volume", "12"], "device.volume"),
             (vec!["device", "mute", "on"], "device.mute"),
             (vec!["device", "lr-reverse", "on"], "device.lr-reverse"),
@@ -547,17 +559,6 @@ mod unix_cross_process {
                 "device.lr-balance",
             ),
             (vec!["device", "mono-downmix", "on"], "device.mono-downmix"),
-            (
-                vec![
-                    "device",
-                    "sleep",
-                    "--enabled",
-                    "true",
-                    "--timeout-sec",
-                    "600",
-                ],
-                "device.sleep",
-            ),
             (
                 vec![
                     "device",
@@ -587,7 +588,6 @@ mod unix_cross_process {
             (vec!["device", "bt-pair"], "device.bt-pair"),
             (vec!["device", "bt-clear-pdl"], "device.bt-clear-pdl"),
             (vec!["peq", "preset", "music"], "peq.preset"),
-            (vec!["peq", "pre-gain", "-3.0"], "peq.pre-gain"),
             (vec!["peq", "get"], "peq.get"),
             (vec!["peq", "export-apo"], "peq.export-apo"),
         ] {
@@ -605,6 +605,56 @@ mod unix_cross_process {
                 assert_eq!(env["data"]["bandCount"], 18);
             }
         }
+
+        // HID 0x05：未确认必拒 (INVALID_ARGS=2)，显式确认放行（须在切离 USB 前经 HID 发送）。
+        let unconfirmed = cli_bin()
+            .args([
+                "--backend",
+                "daemon",
+                "--daemon-endpoint",
+                ep,
+                "device",
+                "clear-bt-pair",
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        let unconf_env = parse_envelope(&unconfirmed, Some(2));
+        assert_eq!(unconf_env["error"]["code"], "INVALID_ARGS");
+
+        let confirmed = cli_bin()
+            .args([
+                "--backend",
+                "daemon",
+                "--daemon-endpoint",
+                ep,
+                "device",
+                "clear-bt-pair",
+                "--confirm-clear-and-power-off",
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        let conf_env = parse_envelope(&confirmed, Some(0));
+        assert_eq!(conf_env["data"]["cleared"], true);
+        assert_eq!(conf_env["data"]["poweredOff"], true);
+
+        // 切离 USB 至 bluetooth 会主动释放失活的 HID 句柄；后续纯 BLE 指令仍须正常往返成功。
+        let to_bt = cli_bin()
+            .args([
+                "--backend",
+                "daemon",
+                "--daemon-endpoint",
+                ep,
+                "device",
+                "input",
+                "bluetooth",
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        let bt_env = parse_envelope(&to_bt, Some(0));
+        assert_eq!(bt_env["command"], "device.input");
 
         // 一拖二 Labs + LDAC 互斥：默认自动关 LDAC 成功；--keep-ldac 被拒。
         let ldac_on = cli_bin()
@@ -656,39 +706,6 @@ mod unix_cross_process {
             .unwrap();
         let labs_env = parse_envelope(&labs_ok, Some(0));
         assert_eq!(labs_env["data"]["enabled"], true);
-
-        // HID 0x05：未确认必拒 (INVALID_ARGS=2)，显式确认放行。
-        let unconfirmed = cli_bin()
-            .args([
-                "--backend",
-                "daemon",
-                "--daemon-endpoint",
-                ep,
-                "device",
-                "clear-bt-pair",
-                "--json",
-            ])
-            .output()
-            .unwrap();
-        let unconf_env = parse_envelope(&unconfirmed, Some(2));
-        assert_eq!(unconf_env["error"]["code"], "INVALID_ARGS");
-
-        let confirmed = cli_bin()
-            .args([
-                "--backend",
-                "daemon",
-                "--daemon-endpoint",
-                ep,
-                "device",
-                "clear-bt-pair",
-                "--confirm-clear-and-power-off",
-                "--json",
-            ])
-            .output()
-            .unwrap();
-        let conf_env = parse_envelope(&confirmed, Some(0));
-        assert_eq!(conf_env["data"]["cleared"], true);
-        assert_eq!(conf_env["data"]["poweredOff"], true);
     }
 
     #[test]

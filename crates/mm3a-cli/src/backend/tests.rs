@@ -20,6 +20,22 @@ async fn direct_backend_all_mutation_methods_succeed_with_mock_controller() {
     );
     let mut backend = DirectBackend::with_controller(ctrl);
 
+    // 需 HID 的操作与声明 timeoutAppliedViaHid 的休眠超时必须在切离 USB（触发 HID 释放）前完成。
+    let pg = backend
+        .set_pre_gain(-4.5, PreGainPurposeArg::PeqHeadroom)
+        .await
+        .unwrap();
+    assert_eq!(pg.action, "set_pre_gain");
+    assert!(pg.applied);
+    assert_ne!(pg.transport_frame_hex, "");
+    assert!((pg.snapshot.pre_gain_db - (-4.5)).abs() < 0.05);
+
+    let sleep_tmo = backend.set_sleep(true, 900).await.unwrap();
+    assert_eq!(sleep_tmo["timeoutSec"], 900);
+    assert_eq!(sleep_tmo["timeoutAppliedViaHid"], true);
+    assert_eq!(sleep_tmo["snapshot"]["sleep"]["timeout_sec"], 900);
+
+    // 切离 USB 至 Optical 会主动释放失活的 HID 句柄，仅保留健康 BLE 通道；后续 BLE 写操作须无缝成功。
     let src = backend.set_source(InputSource::Optical).await.unwrap();
     assert_eq!(src.backend, "direct");
     assert_eq!(src.track, FirmwareTrack::V2Full);
@@ -33,15 +49,6 @@ async fn direct_backend_all_mutation_methods_succeed_with_mock_controller() {
     assert!(lr.applied);
     assert_ne!(lr.transport_frame_hex, "");
     assert!(lr.snapshot.lr_reverse);
-
-    let pg = backend
-        .set_pre_gain(-4.5, PreGainPurposeArg::PeqHeadroom)
-        .await
-        .unwrap();
-    assert_eq!(pg.action, "set_pre_gain");
-    assert!(pg.applied);
-    assert_ne!(pg.transport_frame_hex, "");
-    assert!((pg.snapshot.pre_gain_db - (-4.5)).abs() < 0.05);
 
     let vol = backend.set_volume(13, Some(false)).await.unwrap();
     assert_eq!(vol.action, "set_volume");
@@ -61,11 +68,6 @@ async fn direct_backend_all_mutation_methods_succeed_with_mock_controller() {
     assert!(sleep.applied);
     assert_ne!(sleep.transport_frame_hex, "");
     assert!(sleep.snapshot.sleep.auto_sleep_enabled);
-
-    let sleep_tmo = backend.set_sleep(true, 900).await.unwrap();
-    assert_eq!(sleep_tmo["timeoutSec"], 900);
-    assert_eq!(sleep_tmo["timeoutAppliedViaHid"], true);
-    assert_eq!(sleep_tmo["snapshot"]["sleep"]["timeout_sec"], 900);
 
     let eq = backend.set_eq_preset(EqPreset::Music).await.unwrap();
     assert_eq!(eq.action, "set_eq_preset");

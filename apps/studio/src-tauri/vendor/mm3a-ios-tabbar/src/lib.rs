@@ -1,7 +1,7 @@
 //! Tauri 2 iOS 原生 `UITabBarController` 液态玻璃底栏插件。
 //!
 //! 本 crate 独立于根 workspace，将 Tauri 官方 `ios_plugin_binding!` 宏生成的 FFI 绑定
-//! 隔离在本地 vendor 边界内，使主应用与 8 个核心 crate 完整保持 `unsafe_code = "forbid"`。
+//! 隔离在本地 vendor 边界内，使主应用与核心 crate 完整保持 `unsafe_code = "deny"`。
 
 pub mod models;
 

@@ -50,16 +50,16 @@
 
 > **Zero Forced Flashing**: Install and control your stock MM3A speaker immediately with no firmware changes. Whenever you want 18-band hardware EQ, pop-free source switching, and precision L/R balance, upgrade wirelessly over Bluetooth—and restore stock firmware anytime.
 
-| Feature           | Stock App                                        | No-Flash Stock       | With v2 Firmware           |
-| :---------------- | :----------------------------------------------- | :------------------- | :------------------------- |
-| Platforms         | Mobile & [Web Hub](https://hub.moondroplab.tech) | Desktop, Mobile, CLI | All + live telemetry       |
-| Hardware EQ       | Official 8-band PEQ                              | 8-band FR + AutoEQ   | 18-band + Live Bypass      |
-| Source Switching  | Pops & drops                                     | Dual USB + BT link   | Full-path 48/96k soft-mute |
-| Hardware Controls | BT vol, no balance                               | L/R swap, mute beeps | USB vol keys, balance, LED |
-| Community & AI    | Overwrites EQ                                    | Hub, Glossary & AI   | 18-band, Glossary & AI     |
-| Safety & Privacy  | Closed source                                    | Open source, private | 1-click fetch & rollback   |
+| Feature           | Stock App                                        | No-Flash Stock       | With v2 Firmware             |
+| :---------------- | :----------------------------------------------- | :------------------- | :--------------------------- |
+| Platforms         | Mobile & [Web Hub](https://hub.moondroplab.tech) | Desktop, Mobile, CLI | All + live telemetry         |
+| Hardware EQ       | Official 8-band PEQ                              | 8-band FR + AutoEQ   | 18-band + Live Bypass        |
+| Source Switching  | Pops & drops                                     | Dual USB + BT link   | Soft-mute & seamless handoff |
+| Hardware Controls | BT vol, no balance                               | L/R swap, mute beeps | 0–100 vol, OS sync, balance  |
+| Community & AI    | Overwrites EQ                                    | Hub, Glossary & AI   | 18-band, Glossary & AI       |
+| Safety & Privacy  | Closed source                                    | Open source, private | 1-click fetch & rollback     |
 
-Two optional wireless firmware tracks are available: **v2-lite** unlocks full-path pop-free soft-mute transitions across input switching and real-time `48k ↔ 96k` sample-rate changes, direct 5-input switching, native USB keyboard volume keys, and persistent L/R channel swap; **v2-full** adds full 18-band hardware EQ with lossless in-memory PEQ Bypass A/B comparison, 0.05 dB L/R balance, mono monitoring, and LED dimming/blackout. All 5 platforms (macOS, Windows, Linux, Android, and iOS) include a built-in **Audio & App Glossary** (two-category quick reference covering general audio terms and app controls) plus one-click verified fetch of the official `1.2.5` baseline; one-click rollback to stock `1.2.5` automatically cleans custom PEQ settings and restores flat Monitor mode. If your speaker stays on a solid blue light or powers off after the first upgrade from stock `1.2.5` (short presses do not wake it), hold the speaker knob for 2–3 seconds to boot cleanly into the new firmware.
+Two optional wireless firmware tracks are available: **v2-lite** unlocks full-path pop-free soft-mute transitions across input switching and real-time `48k ↔ 96k` sample-rate changes, seamless rapid input switching (smooth USB ↔ Bluetooth handoff without brief disconnect flashes), direct 5-input switching, **0–100 (0.5 dB step) fine master volume**, **bidirectional Studio ↔ OS USB audio volume & mute sync on macOS / Windows / Linux**, and persistent L/R channel swap; **v2-full** adds full 18-band hardware EQ with lossless in-memory PEQ Bypass A/B comparison, 0.05 dB L/R balance, mono monitoring, and LED dimming/blackout. All 5 platforms (macOS, Windows, Linux, Android, and iOS) include a built-in **Audio & App Glossary** (two-category quick reference covering general audio terms and app controls) plus one-click verified fetch of the official `1.2.5` baseline; one-click rollback to stock `1.2.5` automatically cleans custom PEQ settings, restores flat Monitor mode, and maps volume safely back to stock range. If your speaker stays on a solid blue light or powers off after the first upgrade from stock `1.2.5` (short presses do not wake it), hold the speaker knob for 2–3 seconds to boot cleanly into the new firmware.
 
 👉 **[View the Full 8-Category Feature & Firmware Comparison Matrix (including Developer Debug track) →](https://awsl1414.github.io/mm3a-studio/compare.html)**
 
@@ -115,9 +115,9 @@ Download pre-built official packages from [**GitHub Releases (v1.0.0)**](https:/
 - **Plug-and-Play on Stock Firmware (Recommended for Beginners)**: Install the app, connect over USB-C or Bluetooth, and start right away—no firmware changes needed to control your speaker, tune 8-band EQ with AutoEQ, look up PEQ / Q / headroom / Bypass / temporary vs persistent concepts in the built-in **Audio & App Glossary**, audition MOONDROP community presets ([hub.moondroplab.tech](https://hub.moondroplab.tech)) safely, and consult the read-only AI acoustic advisor. On stock `1.2.5`, Bluetooth supports system volume keys while USB mode locks volume control to the speaker knob (with no USB volume step readback); L/R channel swap over Bluetooth applies for the current power session only.
 - **Unlock Full Hardware Potential Wirelessly (Recommended for Enthusiasts)**: Open the built-in Firmware Upgrade Wizard on desktop, Android, or iOS, unplug the USB-C cable as guided, and upgrade safely over Bluetooth:
   - **One-Click Official Baseline Fetch & Verification (All 5 Platforms)**: No need to hunt down `.fot` files—anonymously download the official `1.2.5` baseline from MOONDROP inside the app, verify integrity and SHA-256 automatically, cache it locally, and build your target image or restore stock (zero proprietary binaries are bundled in the repo or installers; offline local `.fot` import remains available as a fallback).
-  - **`v2-lite` (Clean & Pop-Free)**: Full-path soft-mute protection across input switching and real-time `48k ↔ 96k` sample-rate changes (USB, Bluetooth, Optical, Coaxial), native desktop USB keyboard volume keys, direct 5-input switching, persistent L/R channel swap across reboots, lossless in-memory PEQ Bypass comparison, and shared PEQ anti-pop safeguards.
-  - **`v2-full` (Full Unlock)**: Includes everything in `v2-lite` (including full-path cross-sample-rate soft-mute and shared PEQ anti-pop safeguards) plus 18-band hardware EQ (real-time preview and live Bypass A/B run in speaker memory without wearing out storage chip lifespan), 0.05 dB precision L/R balance, mono monitoring (also soft-mute protected), LED dimming/blackout, customizable auto-sleep, and low-latency Bluetooth gaming mode.
-  - **Newer Official Firmware Awareness, Safe Rollback & Blue-LED Tip**: When MOONDROP releases a newer official firmware, the app detects it automatically and avoids applying incompatible patches; speakers on newer stock firmware run in safe compatibility mode while the project watches the upstream catalog daily. One-click rollback to official `1.2.5` over Bluetooth automatically cleans custom PEQ settings and restores flat Monitor mode. After the first upgrade from stock `1.2.5`, if the speaker remains on a solid blue light or powered off (short presses do not wake it), hold the speaker knob for 2–3 seconds (no need to replug power) to boot cleanly into the new firmware.
+  - **`v2-lite` (Clean & Pop-Free)**: Full-path soft-mute protection across input switching and real-time `48k ↔ 96k` sample-rate changes (USB, Bluetooth, Optical, Coaxial), rapid input-switch continuity (seamless USB ↔ Bluetooth handoff without false disconnect flashes), **0–100 (0.5 dB step) fine master volume**, native USB keyboard volume keys with **bidirectional Studio ↔ OS USB audio volume & mute sync on macOS / Windows / Linux**, direct 5-input switching, persistent L/R channel swap across reboots, lossless in-memory PEQ Bypass comparison, and shared PEQ anti-pop safeguards.
+  - **`v2-full` (Full Unlock)**: Includes everything in `v2-lite` (including full-path cross-sample-rate soft-mute, 0–100 fine volume, OS USB audio sync, and rapid-switch continuity) plus 18-band hardware EQ (real-time preview and live Bypass A/B run in speaker memory without wearing out storage chip lifespan), 0.05 dB precision L/R balance, mono monitoring (also soft-mute protected), LED dimming/blackout, customizable auto-sleep, and low-latency Bluetooth gaming mode.
+  - **Newer Official Firmware Awareness, Safe Rollback & Blue-LED Tip**: When MOONDROP releases a newer official firmware, the app detects it automatically and avoids applying incompatible patches; speakers on newer stock firmware run in safe compatibility mode while the project watches the upstream catalog daily. One-click rollback to official `1.2.5` over Bluetooth automatically cleans custom PEQ settings, restores flat Monitor mode, and maps volume back safely to stock scale. After the first upgrade from stock `1.2.5`, if the speaker remains on a solid blue light or powered off (short presses do not wake it), hold the speaker knob for 2–3 seconds (no need to replug power) to boot cleanly into the new firmware.
 
 ---
 
@@ -179,7 +179,7 @@ All source code, free installers, wireless firmware tools, and documentation rem
 
 <br />
 
-The core engine is written in **Rust Edition 2024** (`unsafe_code = "forbid"`, zero `unwrap()`/`panic!`), paired with **Tauri 2 + Svelte 5** frontends. The custom firmware toolchain builds declarative offline patches for **BT8961B (RV32IMC) + dual ACM8625S** gated by instruction-level Unicorn simulation; this repository never distributes proprietary firmware binaries (`*.fot` / `*.bin` / `*.elf`).
+The core engine is written in **Rust Edition 2024** (`unsafe_code = "deny"`, zero `unwrap()`/`panic!`, with minimal `// SAFETY:` FFI strictly isolated inside `mm3a-macos-glass`, `mm3a-ios-tabbar`, and `mm3a-os-audio`), paired with **Tauri 2 + Svelte 5** frontends. The custom firmware toolchain builds declarative offline patches for **BT8961B (RV32IMC) + dual ACM8625S** gated by instruction-level Unicorn simulation; this repository never distributes proprietary firmware binaries (`*.fot` / `*.bin` / `*.elf`).
 
 ```mermaid
 flowchart LR
@@ -191,7 +191,7 @@ flowchart LR
     CLI["mm3a-cli (--json)"]
   end
 
-  subgraph Core["Rust Edition 2024 Engine (Zero unsafe / Zero panic)"]
+  subgraph Core["Rust Edition 2024 Engine (unsafe deny / Zero panic)"]
     Daemon["mm3a-daemon (Single-Owner Arbitration)"]
     Engine["mm3a-core (Dual-Track Capabilities)"]
     Proto["mm3a-protocol & mm3a-fot (Pure Protocol)"]

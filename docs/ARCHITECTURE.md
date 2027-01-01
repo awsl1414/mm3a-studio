@@ -15,7 +15,7 @@ flowchart TB
     end
 
     subgraph Contracts["契约边界"]
-        DTO["162 Rust DTO → types.generated.ts<br/>(schemars 零运行期新增依赖 SSOT)"]
+        DTO["163 Rust DTO → types.generated.ts<br/>(schemars 零运行期新增依赖 SSOT)"]
         APIF["API-First Schema (api/)<br/>daemon-rpc / cli-json / moondrop-community"]
     end
 
@@ -73,7 +73,7 @@ mm3a-studio/
 │   ├── site/                    # @mm3a/site: 双语产品官网（GitHub Pages 自动部署）
 │   └── studio/                  # @mm3a/studio: Tauri 2 + Svelte 5 + Vite 8 + Tailwind v4
 │       ├── src/                 # 桌面三窗与移动视图、components/{ui,firmware}/、lib/{liquid-glass,ambient-engine,mock,controllers,dev,stores/{device,theme},types.generated.ts}
-│       └── src-tauri/           # 子模块化 Rust 壳层（commands/、services/device/、services/official_firmware.rs、bridge/、snapshot/、mascot/、liquid_glass/、tests/）
+│       └── src-tauri/           # 子模块化 Rust 壳层（commands/、services/device/、services/official_firmware.rs、bridge/、snapshot/、mascot/、liquid_glass/、vendor/{mm3a-macos-glass,mm3a-ios-tabbar,mm3a-os-audio}/、tests/）
 ├── crates/                      # 9 个子模块化 Rust Crate（生产文件受 600/800 L 门禁约束）
 │   ├── mm3a-protocol/           # 无 I/O 纯协议、v2_cfg_t 与声学数学库（原生支持 wasm32-unknown-unknown）
 │   ├── mm3a-fot/                # .fot 容器验证/补丁/重打包 + patcher + sans-I/O FF15 状态机
@@ -85,8 +85,8 @@ mm3a-studio/
 │   ├── mm3a-daemon/             # 本地单拥有者守护进程（Unix Socket 0600 / Windows Named Pipe NDJSON RPC）
 │   └── mm3a-cli/                # 独立 CLI 客户端（DeviceBackend + 稳定 --json 信封）
 ├── firmware/
-│   ├── baselines/               # manifest.json 唯一真相源（27 洞位 / 67 锚点 / NVRAM / 禁令）与 UPSTREAM_UPDATE_SOP.md
-│   ├── patches/                 # src/*.S、ld/、profiles/{v2-lite,v2-full,v2-debug}.toml 与确定性预编译 bundles/*.json
+│   ├── baselines/               # manifest.json 唯一真相源（29 洞位 / 79 锚点 / NVRAM / 禁令）与 UPSTREAM_UPDATE_SOP.md
+│   ├── patches/                 # src/*.S、ld/、profiles/{v2-lite,v2-full,v2-debug}.toml 与确定性预编译 bundles/*.json（77/110/115 补丁）
 │   └── tools/                   # build_patch.py、check_upstream_firmware.py、mm3a_unicorn_verify.py（unicorn_verify/ 模块包）与单测
 ├── packaging/                   # 全 5 平台系统集成与打包配置（Linux / macOS / Windows / Android / iOS）
 ├── docs/                        # 唯一真相源权威文档套件（含 REAL_DEVICE_VERIFICATION_SOP.md）
@@ -95,7 +95,7 @@ mm3a-studio/
 ├── .github/workflows/           # ci.yml、release.yml、site-pages.yml 与每日巡检 upstream-firmware-watch.yml
 ├── scripts/
 │   ├── verify.mjs               # 并行验证门禁脚本（agents/spec/api/rust/web/firmware + 串行 interop/dto）
-│   ├── generate_studio_types.mjs # 162 Rust DTO → apps/studio/src/lib/types.generated.ts 自动生成与零漂移校验
+│   ├── generate_studio_types.mjs # 163 Rust DTO → apps/studio/src/lib/types.generated.ts 自动生成与零漂移校验
 │   ├── verify_rust_architecture.mjs # Rust 8 条静态红线与反膨胀棘轮（600/800 L、too_many_lines、block_on、Feature/TLS）
 │   ├── verify_ui_architecture.mjs   # Svelte/GPU/UI 分层静态守门（规则源 scripts/ui-arch/）
 │   ├── verify_dist_purity.mjs   # 生产 dist/ 零 Mock/调试残留纯净度门禁
@@ -127,8 +127,8 @@ mm3a-studio/
 
 - **外部与跨进程边界（API-First）**：
   - `mm3a-community`、`mm3a-daemon` RPC 与 `mm3a-cli --json` 均先在 `api/` 下定义 OpenAPI / JSON Schema 契约，含显式 `schemaVersion` 与稳定错误码枚举。
-- **Tauri 2 内部 IPC（162 Rust DTO → TS 自动生成 SSOT 管线）**：
-  - 桌面三窗口（`main` / `popover` / `mascot`）与移动端通过 Tauri Command / Event 与 `mm3a-core` 通信；数据结构以 Rust `#[derive(Serialize, Deserialize)]` DTO 为唯一真相源，通过 feature-gated `schemars`（运行期零新增依赖，明确不引入 `tauri-specta` RC）+ `scripts/generate_studio_types.mjs` 自动生成 **`162`** 个 TypeScript DTO 至 `apps/studio/src/lib/types.generated.ts`（`make sync-dto` / `make check-dto`），并由 `studio-contract.fixture.json` 维持双向契约断言。
+- **Tauri 2 内部 IPC（163 Rust DTO → TS 自动生成 SSOT 管线）**：
+  - 桌面三窗口（`main` / `popover` / `mascot`）与移动端通过 Tauri Command / Event 与 `mm3a-core` 通信；数据结构以 Rust `#[derive(Serialize, Deserialize)]` DTO 为唯一真相源，通过 feature-gated `schemars`（运行期零新增依赖，明确不引入 `tauri-specta` RC）+ `scripts/generate_studio_types.mjs` 自动生成 **`163`** 个 TypeScript DTO 至 `apps/studio/src/lib/types.generated.ts`（`make sync-dto` / `make check-dto`），并由 `studio-contract.fixture.json` 维持双向契约断言。
   - 官方固件自动获取链路同样归口该架构：`apps/studio/src-tauri/src/services/official_firmware.rs` 编排 `mm3a-community` 安全下载（E-10 过滤 + SSRF 官方静态 CDN 白名单 + `cdn.moondroplab.tech` ↔ `kaigai.cdn.moondroplab.tech` 双源容灾 + 2 MiB 有界流读与精确 `857,088 B` 校验）与 `mm3a-fot::patcher`（SHA-256 硬锁定 + 本地 `bundles/*.json` 合成），全程卸载至 `tokio::task::spawn_blocking`。
   - 高频硬件 VU 电平遥测通过独立频道 **`studio://vu-telemetry`** 推送，与低频全量设备快照 **`studio://snapshot`** 物理隔离，避免高频刷新触发无关视图重绘或递增快照 `revision`。
 
@@ -147,7 +147,7 @@ mm3a-studio/
 
 ### 5.2 各平台传输与系统集成要点
 
-完整配置模板、权限叠加文件与打包检查清单统一归口 [packaging/README.md](../packaging/README.md)。
+完整配置模板、权限叠加文件与打包检查清单统一归口 [packaging/README.md](../packaging/README.md)。桌面三端通过独立 vendor crate **`apps/studio/src-tauri/vendor/mm3a-os-audio`**（`CoreAudio` / `WASAPI` / Linux `wpctl`/`pactl`/`amixer`）隔离原生音频 FFI 并实现 Studio ↔ OS USB 音频端点双向音量与静音同步（同级 vendor 隔离 crate 另有 `mm3a-macos-glass` 与 `mm3a-ios-tabbar`）。
 
 - **macOS**（[packaging/macos/](../packaging/macos/)）：禁用 App Sandbox（否则 IOKit HID 报 `not permitted`）；使用固定签名证书（禁用 ad-hoc，避免 TCC `cdhash` 变更失效）；使用 `CoreAudio` + `IOKit` `IOUSBHostDevice` 祖先核验；监听 `NSWorkspace` 休眠/唤醒通知；守护进程端点 `$XDG_RUNTIME_DIR/mm3a-daemon.sock`（缺省回退 `/tmp/mm3a-daemon.sock`，`0600`）。
 - **Windows**（[packaging/windows/](../packaging/windows/)）：使用 `hidapi` (`windows-native`) + `btleplug`；通过 `WASAPI` `IMMDeviceEnumerator` + `PKEY_Device_ContainerId` / `SetupAPI` 关联默认输出与 `VID_35D8&PID_012E` HID 节点；守护进程端点 `\\.\pipe\mm3a-daemon`。
@@ -190,8 +190,8 @@ mm3a-studio/
   - `api`：校验 `api/**/*.json` 全部 OpenAPI 3.1 / JSON Schema 基本不变量；
   - `rust`：`verify_rust_architecture.mjs`、`cargo fmt --check`、`clippy`（默认及 `--all-features`）、4 个核心 crate `--no-default-features` 检查与 `cargo test --workspace --all-features`；
   - `web`：`biome check --error-on-warnings .`、`verify_ui_architecture.mjs`、`verify_rust_architecture.mjs`、`agents-md-byte-budget`、`node --test scripts/__tests__/*.test.mjs`、`svelte-check`、Vitest、`build` 与 `verify_dist_purity.mjs`；
-  - `firmware`：`py_compile`、`check_upstream_firmware.py --check-local`、`build_patch.py --validate-profiles`、`unittest` 离线单测与条件 `mm3a_unicorn_verify.py --require-firmware`（`unicorn_verify/` 模块包：Check 1..7 + `U-01..U-07`/`U-09`/`U-RT`）；
-  - 串行 `after` 阶段（避免争用 Cargo 构建锁）：`scripts/verify_fot_interop.py`（Python ↔ Rust `.fot` / `v2_cfg_t` 互验）与 **`node scripts/generate_studio_types.mjs --check`**（`162` Rust DTO ↔ `types.generated.ts` 零漂移校验）。
+  - `firmware`：`py_compile`、`check_upstream_firmware.py --check-local`、`build_patch.py --validate-profiles`、`unittest` 离线单测与条件 `mm3a_unicorn_verify.py --require-firmware`（`unicorn_verify/` 模块包：Check 1..8 + `U-01..U-07`/`U-09`/`U-10`/`U-12`/`U-RT`）；
+  - 串行 `after` 阶段（避免争用 Cargo 构建锁）：`scripts/verify_fot_interop.py`（Python ↔ Rust `.fot` / `v2_cfg_t` 互验）与 **`node scripts/generate_studio_types.mjs --check`**（`163` Rust DTO ↔ `types.generated.ts` 零漂移校验）。
 - **跨平台 CI 与每日上游固件巡检（`.github/workflows/`）**：
   - `ci.yml`：含 `actionlint` 工作流检查与 `ubuntu-latest` / `macos-latest` / `windows-latest` 三平台矩阵（Linux 跑完整 `make sync && make verify`）；
   - `release.yml` / `site-pages.yml`：双通道（`main` 正式版 `vX.Y.Z` / `dev` 预览版 `vX.Y.Z-rc.N`）分支强门禁、全端 6 平台（含 Linux `x86_64` 与 `ARM64` `.AppImage`/`.deb`/`.pkg.tar.zst`/`.rpm`）签名发布（Ed25519 Minisign `latest.json`、Homebrew Tap 仅限正式版同步）与双语官网自动部署；
