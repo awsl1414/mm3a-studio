@@ -360,8 +360,7 @@ function registerItem(index: number): Attachment<HTMLElement> {
   };
 }
 
-let ghostBaseW = 100;
-let ghostBaseH = 40;
+let ghostVisible = false;
 
 function handleHoverEnter(index: number, event: PointerEvent) {
   if (!ghostEl || !supportsFinePointer() || event.pointerType !== 'mouse') {
@@ -369,6 +368,7 @@ function handleHoverEnter(index: number, event: PointerEvent) {
   }
   const opt = options[index];
   if (!opt || opt.value === value || opt.disabled) {
+    ghostVisible = false;
     ghostEl.style.opacity = '0';
     return;
   }
@@ -376,9 +376,23 @@ function handleHoverEnter(index: number, event: PointerEvent) {
   if (!box) {
     return;
   }
-  const gx = box.w / ghostBaseW;
-  const gy = box.h / ghostBaseH;
-  ghostEl.style.transform = `translate3d(${box.x.toFixed(2)}px, ${box.y.toFixed(2)}px, 0) scaleX(${gx.toFixed(4)}) scaleY(${gy.toFixed(4)})`;
+  // 直接按目标真实宽高落位而非 scaleX/scaleY，彻底杜绝非等比缩放把圆角压成椭圆
+  const nextTransform = `translate3d(${box.x.toFixed(2)}px, ${box.y.toFixed(2)}px, 0)`;
+  const nextW = `${box.w.toFixed(2)}px`;
+  const nextH = `${box.h.toFixed(2)}px`;
+  if (!ghostVisible) {
+    ghostEl.style.transition = 'none';
+    ghostEl.style.width = nextW;
+    ghostEl.style.height = nextH;
+    ghostEl.style.transform = nextTransform;
+    void ghostEl.offsetWidth;
+    ghostEl.style.transition = '';
+    ghostVisible = true;
+  } else {
+    ghostEl.style.width = nextW;
+    ghostEl.style.height = nextH;
+    ghostEl.style.transform = nextTransform;
+  }
   ghostEl.style.opacity = '1';
 }
 
@@ -390,6 +404,7 @@ function handleTrackEnter() {
 
 function handleTrackLeave() {
   if (ghostEl) {
+    ghostVisible = false;
     ghostEl.style.opacity = '0';
   }
   if (targetPress !== 1) {
@@ -432,6 +447,7 @@ function handleSelect(opt: SpringSegmentOption<T>) {
     return;
   }
   if (ghostEl) {
+    ghostVisible = false;
     ghostEl.style.opacity = '0';
   }
   onchange?.(opt.value);
@@ -678,8 +694,8 @@ let isNavRole = $derived(role === 'navigation');
     position: absolute;
     top: 0;
     left: 0;
-    width: 100px;
-    height: 40px;
+    width: 0;
+    height: 0;
     z-index: 1;
     pointer-events: none;
     border-radius: var(--segment-radius, var(--r-pill));
@@ -689,6 +705,8 @@ let isNavRole = $derived(role === 'navigation');
     will-change: transform, opacity;
     transition:
       transform 180ms var(--ease-out),
+      width 180ms var(--ease-out),
+      height 180ms var(--ease-out),
       opacity 160ms var(--ease-out);
   }
 
@@ -729,23 +747,27 @@ let isNavRole = $derived(role === 'navigation');
 
   .spring-pill-card {
     background: var(--pill-card-bg);
-    border: 1.5px solid var(--segment-accent);
+    border: 1px solid color-mix(in srgb, var(--segment-accent) 34%, var(--pill-glass-border));
     box-shadow:
       var(--pill-card-shadow),
       inset 0 1px 0 var(--pill-glass-specular),
-      0 0 22px -6px color-mix(in srgb, var(--segment-accent) 44%, transparent);
+      0 0 0 1px color-mix(in srgb, var(--segment-accent) 8%, transparent),
+      0 10px 24px -12px color-mix(in srgb, var(--segment-accent) 28%, transparent);
   }
 
-  .spring-segment-item {
-    position: relative;
-    z-index: 3;
-    overflow: hidden;
-    cursor: pointer;
-    user-select: none;
-    text-decoration: none;
-    background: transparent;
-    border: 0;
-    transition: color 180ms var(--ease-out);
+  @layer components {
+    .spring-segment-item {
+      position: relative;
+      z-index: 3;
+      overflow: hidden;
+      border-radius: var(--segment-radius, var(--r-pill));
+      cursor: pointer;
+      user-select: none;
+      text-decoration: none;
+      background: transparent;
+      border: 0;
+      transition: color 180ms var(--ease-out);
+    }
   }
 
   .spring-segment-item:disabled {

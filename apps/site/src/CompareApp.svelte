@@ -192,7 +192,10 @@ $effect(() => {
       return;
     }
 
-    const probeY = y + 168;
+    const headerH = headerEl?.offsetHeight ?? 64;
+    const probeOffset =
+      headerH + Math.min(240, Math.max(120, Math.round((window.innerHeight - headerH) * 0.32)));
+    const probeY = y + probeOffset;
     let current = sectionTops[0].href;
     for (const sec of sectionTops) {
       if (probeY >= sec.top) {
@@ -253,6 +256,17 @@ $effect(() => {
 
   const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(onResize) : null;
   ro?.observe(document.body);
+  ro?.observe(document.documentElement);
+
+  let fontsCancelled = false;
+  if ('fonts' in document) {
+    void document.fonts.ready.then(() => {
+      if (!fontsCancelled) {
+        onResize();
+      }
+    });
+  }
+
   window.addEventListener('scroll', onScroll, { passive: true });
   window.addEventListener('scrollend', onScrollEnd, { passive: true });
   window.addEventListener('resize', onResize, { passive: true });
@@ -262,6 +276,7 @@ $effect(() => {
   window.addEventListener('keydown', onKeyDown);
 
   return () => {
+    fontsCancelled = true;
     cancelInitialMeasure();
     syncScrollNow = null;
     if (rafId !== 0) {
@@ -390,7 +405,7 @@ function handleWindowKeydown(event: KeyboardEvent) {
             role="group"
             variant="compact"
             ariaLabel={isZh ? '界面语言' : 'Language'}
-            containerClass="h-9 rounded-full border border-[var(--border)] bg-[var(--bg-subtle)] p-0.5"
+            containerClass="h-9 rounded-full border border-[var(--border)] bg-[var(--bg-subtle)] p-[3px]"
             itemClass="inline-flex h-7 w-8 items-center justify-center rounded-full text-xs font-medium"
           >
             {#snippet item(opt, active)}
@@ -418,7 +433,7 @@ function handleWindowKeydown(event: KeyboardEvent) {
             role="group"
             variant="compact"
             ariaLabel={isZh ? '外观模式' : 'Appearance mode'}
-            containerClass="h-9 rounded-full border border-[var(--border)] bg-[var(--bg-subtle)] p-0.5"
+            containerClass="h-9 rounded-full border border-[var(--border)] bg-[var(--bg-subtle)] p-[3px]"
             itemClass="inline-flex h-7 w-7 items-center justify-center rounded-full"
           >
             {#snippet item(opt, active)}

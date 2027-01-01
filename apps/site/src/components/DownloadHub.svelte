@@ -268,6 +268,8 @@ async function copyHeroBrew() {
   }
 
   .download-hero-beam {
+    position: absolute;
+    z-index: 3;
     background: linear-gradient(90deg, transparent, var(--accent), var(--warm), transparent);
     opacity: 0.85;
   }

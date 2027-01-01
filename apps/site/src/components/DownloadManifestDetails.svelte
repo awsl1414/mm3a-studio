@@ -45,7 +45,7 @@ async function copyCmd(content: string, key: 'sha-unix' | 'sha-win') {
   {@attach scrollReveal({ delayMs: 120 })}
 >
   <summary
-    class="pressable flex cursor-pointer list-none items-center justify-between gap-3 px-6 py-4 text-sm font-medium text-[var(--ink-secondary)] hover:text-[var(--ink)]"
+    class="pressable flex cursor-pointer list-none items-center justify-between gap-3 rounded-[var(--r-card)] px-6 py-4 text-sm font-medium text-[var(--ink-secondary)] hover:text-[var(--ink)]"
   >
     <span class="inline-flex items-center gap-2">
       <ShieldCheck size={16} aria-hidden="true" class="text-[var(--safe)]" />
@@ -81,25 +81,25 @@ async function copyCmd(content: string, key: 'sha-unix' | 'sha-win') {
           <button
             type="button"
             onclick={() => copyCmd(SHA256_VERIFY_SNIPPET, 'sha-unix')}
-            class="pressable font-metrology inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 py-1 text-[11px] text-[var(--ink)]"
+            class="pressable font-metrology inline-flex max-w-full items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 py-1 text-left text-[11px] text-[var(--ink)]"
           >
-            <span>{SHA256_VERIFY_SNIPPET}</span>
+            <span class="min-w-0 break-all">{SHA256_VERIFY_SNIPPET}</span>
             {#if copiedKey === 'sha-unix'}
-              <Check size={12} aria-hidden="true" class="text-[var(--safe)]" />
+              <Check size={12} aria-hidden="true" class="shrink-0 text-[var(--safe)]" />
             {:else}
-              <Copy size={12} aria-hidden="true" class="text-[var(--ink-muted)]" />
+              <Copy size={12} aria-hidden="true" class="shrink-0 text-[var(--ink-muted)]" />
             {/if}
           </button>
           <button
             type="button"
             onclick={() => copyCmd(SHA256_VERIFY_WIN_SNIPPET, 'sha-win')}
-            class="pressable font-metrology inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 py-1 text-[11px] text-[var(--ink)]"
+            class="pressable font-metrology inline-flex max-w-full items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 py-1 text-left text-[11px] text-[var(--ink)]"
           >
-            <span>{SHA256_VERIFY_WIN_SNIPPET}</span>
+            <span class="min-w-0 break-all">{SHA256_VERIFY_WIN_SNIPPET}</span>
             {#if copiedKey === 'sha-win'}
-              <Check size={12} aria-hidden="true" class="text-[var(--safe)]" />
+              <Check size={12} aria-hidden="true" class="shrink-0 text-[var(--safe)]" />
             {:else}
-              <Copy size={12} aria-hidden="true" class="text-[var(--ink-muted)]" />
+              <Copy size={12} aria-hidden="true" class="shrink-0 text-[var(--ink-muted)]" />
             {/if}
           </button>
         </div>

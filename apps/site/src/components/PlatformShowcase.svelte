@@ -126,8 +126,8 @@ async function copyText(text: string, target: 'cli' | 'udev') {
           layout="grid"
           radius="12px"
           ariaLabel={isZh ? '平台展示切换' : 'Platform showcase tabs'}
-          containerClass="w-full grid-cols-3 gap-1 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-1.5 sm:inline-flex sm:w-auto sm:flex-nowrap"
-          itemClass="whitespace-nowrap rounded-xl px-3 py-2 text-center text-xs font-medium sm:px-3.5 sm:text-sm"
+          containerClass="w-full grid-cols-3 gap-1 rounded-[18px] border border-[var(--border)] bg-[var(--surface)] p-1.5 sm:inline-flex sm:w-auto sm:flex-nowrap"
+          itemClass="whitespace-nowrap rounded-[12px] px-3 py-2 text-center text-xs font-medium sm:px-3.5 sm:text-sm"
         >
           {#snippet item(opt, active)}
             <span
@@ -195,7 +195,7 @@ async function copyText(text: string, target: 'cli' | 'udev') {
                     height="1023"
                     loading="lazy"
                     decoding="async"
-                    class="block aspect-[1600/1023] h-auto w-full rounded-[13px]"
+                    class="block aspect-[1600/1023] h-auto w-full rounded-[12px]"
                   />
                 </div>
               {:else if tab.kind === 'windows'}
@@ -212,7 +212,7 @@ async function copyText(text: string, target: 'cli' | 'udev') {
                     height="1023"
                     loading="lazy"
                     decoding="async"
-                    class="block aspect-[1600/1023] h-auto w-full rounded-[13px]"
+                    class="block aspect-[1600/1023] h-auto w-full rounded-[12px]"
                   />
                 </div>
               {:else if tab.kind === 'linux'}
@@ -290,10 +290,10 @@ async function copyText(text: string, target: 'cli' | 'udev') {
                       role="group"
                       variant="card"
                       layout="stack"
-                      radius="var(--r-control)"
+                      radius="10px"
                       ariaLabel={isZh ? 'iOS 界面预览切换' : 'iOS preview switcher'}
-                      containerClass="w-full gap-1.5 rounded-[var(--r-inner)] border border-[var(--border)] bg-[var(--bg-subtle)] p-1.5"
-                      itemClass="flex w-full items-center justify-between rounded-[var(--r-control)] px-3.5 py-2.5 text-left text-sm font-medium"
+                      containerClass="w-full gap-1.5 rounded-[16px] border border-[var(--border)] bg-[var(--bg-subtle)] p-1.5"
+                      itemClass="flex w-full items-center justify-between rounded-[10px] px-3.5 py-2.5 text-left text-sm font-medium"
                     >
                       {#snippet item(opt, active)}
                         <span class={['relative z-10', active ? 'font-semibold text-[var(--ink)]' : 'text-[var(--ink-secondary)]']}>
@@ -313,7 +313,7 @@ async function copyText(text: string, target: 'cli' | 'udev') {
                       height="1559"
                       loading="lazy"
                       decoding="async"
-                      class="block aspect-[720/1559] h-auto w-full rounded-[21px]"
+                      class="block aspect-[720/1559] h-auto w-full rounded-[20px]"
                     />
                   </div>
                 </div>

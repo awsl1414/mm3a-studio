@@ -303,11 +303,11 @@ function sizeText(sizeBytes: number | null): string {
             onchange={(next) => (windowsFormat = next)}
             role="radiogroup"
             variant="accent"
-            layout="row"
+            layout="grid"
             radius="10px"
             ariaLabel={isZh ? '选择 Windows 安装包格式' : 'Select Windows package format'}
-            containerClass="rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] p-1 gap-1"
-            itemClass="whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium"
+            containerClass="w-full grid-cols-1 gap-1 rounded-[14px] border border-[var(--border)] bg-[var(--bg-subtle)] p-1 sm:inline-flex sm:w-auto sm:flex-nowrap"
+            itemClass="whitespace-nowrap rounded-[10px] px-3 py-1.5 text-center text-xs font-medium"
           >
             {#snippet item(opt, active)}
               <span class={['relative z-10', active ? 'font-semibold text-[var(--on-accent)]' : 'text-[var(--ink-secondary)]']}>
@@ -388,11 +388,11 @@ function sizeText(sizeBytes: number | null): string {
               }}
               role="radiogroup"
               variant="glass"
-              layout="row"
+              layout="grid"
               radius="10px"
               ariaLabel={isZh ? '选择 Linux 架构' : 'Select Linux architecture'}
-              containerClass="flex-wrap rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] p-1 gap-1"
-              itemClass="whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium"
+              containerClass="w-full grid-cols-1 gap-1 rounded-[14px] border border-[var(--border)] bg-[var(--bg-subtle)] p-1 sm:inline-flex sm:w-auto sm:flex-nowrap"
+              itemClass="whitespace-nowrap rounded-[10px] px-3 py-1.5 text-center text-xs font-medium"
             >
               {#snippet item(opt, active)}
                 <span class={['relative z-10', active ? 'font-semibold text-[var(--ink)]' : 'text-[var(--ink-secondary)]']}>
@@ -415,8 +415,8 @@ function sizeText(sizeBytes: number | null): string {
               layout="grid"
               radius="10px"
               ariaLabel={isZh ? '选择 Linux 安装格式' : 'Select Linux package format'}
-              containerClass="grid-cols-2 gap-1 rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] p-1 sm:inline-flex sm:flex-nowrap"
-              itemClass="whitespace-nowrap rounded-lg px-2.5 py-1.5 text-center text-xs font-medium sm:px-3"
+              containerClass="w-full grid-cols-2 gap-1 rounded-[14px] border border-[var(--border)] bg-[var(--bg-subtle)] p-1 sm:inline-flex sm:w-auto sm:flex-nowrap"
+              itemClass="whitespace-nowrap rounded-[10px] px-2.5 py-1.5 text-center text-xs font-medium sm:px-3"
             >
               {#snippet item(opt, active)}
                 <span class={['relative z-10', active ? 'font-semibold text-[var(--on-accent)]' : 'text-[var(--ink-secondary)]']}>
@@ -589,8 +589,8 @@ function sizeText(sizeBytes: number | null): string {
             layout="grid"
             radius="10px"
             ariaLabel={isZh ? '选择命令行工具架构' : 'Select CLI architecture'}
-            containerClass="grid-cols-2 gap-1 rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] p-1 sm:inline-flex sm:flex-nowrap"
-            itemClass="whitespace-nowrap rounded-lg px-2.5 py-1.5 text-center text-xs font-medium sm:px-3"
+            containerClass="w-full grid-cols-2 gap-1 rounded-[14px] border border-[var(--border)] bg-[var(--bg-subtle)] p-1 sm:inline-flex sm:w-auto sm:flex-nowrap"
+            itemClass="whitespace-nowrap rounded-[10px] px-2.5 py-1.5 text-center text-xs font-medium sm:px-3"
           >
             {#snippet item(opt, active)}
               <span class={['relative z-10', active ? 'font-semibold text-[var(--on-accent)]' : 'text-[var(--ink-secondary)]']}>

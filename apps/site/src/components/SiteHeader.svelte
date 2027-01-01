@@ -135,34 +135,31 @@ $effect(() => {
 
   const syncScrollState = () => {
     rafId = 0;
+    // 异步分批挂载的折线以下区块尚未全量入表时自动重测，防止早期缓存缺失锚点
+    if (sectionTops.length < sectionIds.length) {
+      measureGeometry();
+    }
     const y = window.scrollY;
     const progress = Math.max(0, Math.min(1, y / maxScroll));
     if (scrollProgressEl) {
       scrollProgressEl.style.transform = `scaleX(${progress.toFixed(4)})`;
     }
 
-    if (isSpyLocked) {
-      return;
-    }
-
-    // 首屏 Hero 顶部区域不高亮任何锚点，避免未滚动即提前激活首个栏目
-    if (sectionTops.length > 0 && y < sectionTops[0].top - 160) {
-      if (activeSection !== '') {
-        activeSection = '';
-      }
+    if (isSpyLocked || sectionTops.length === 0) {
       return;
     }
 
     // 底部触底直接锁定最后一个段落，确保短页尾也能滑至问答
-    if (
-      y + window.innerHeight >= document.documentElement.scrollHeight - 40 &&
-      sectionTops.length > 0
-    ) {
+    if (y + window.innerHeight >= document.documentElement.scrollHeight - 40) {
       activeSection = sectionTops[sectionTops.length - 1].href;
       return;
     }
 
-    const probeY = y + 148;
+    // 以顶栏下方约 34% 主视区位置为探针（兼顾各区块 py-28 留白与任意视口高度），让高亮始终对齐当前主视野区块
+    const headerH = headerEl?.offsetHeight ?? 64;
+    const probeOffset =
+      headerH + Math.min(260, Math.max(120, Math.round((window.innerHeight - headerH) * 0.34)));
+    const probeY = y + probeOffset;
     let current = '';
     for (const sec of sectionTops) {
       if (probeY >= sec.top) {
@@ -230,6 +227,17 @@ $effect(() => {
 
   const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(onResize) : null;
   ro?.observe(document.body);
+  ro?.observe(document.documentElement);
+
+  let fontsCancelled = false;
+  if ('fonts' in document) {
+    void document.fonts.ready.then(() => {
+      if (!fontsCancelled) {
+        onResize();
+      }
+    });
+  }
+
   window.addEventListener('scroll', onScroll, { passive: true });
   window.addEventListener('scrollend', onScrollEnd, { passive: true });
   window.addEventListener('resize', onResize, { passive: true });
@@ -239,6 +247,7 @@ $effect(() => {
   window.addEventListener('keydown', onKeyDown);
 
   return () => {
+    fontsCancelled = true;
     cancelInitialMeasure();
     syncScrollNow = null;
     if (rafId !== 0) {
@@ -326,7 +335,7 @@ function handleWindowKeydown(event: KeyboardEvent) {
         role="group"
         variant="compact"
         ariaLabel={isZh ? '界面语言' : 'Language'}
-        containerClass="h-9 rounded-full border border-[var(--border)] bg-[var(--bg-subtle)] p-0.5"
+        containerClass="h-9 rounded-full border border-[var(--border)] bg-[var(--bg-subtle)] p-[3px]"
         itemClass="inline-flex h-7 w-8 items-center justify-center rounded-full text-xs font-medium"
       >
         {#snippet item(opt, active)}
@@ -355,7 +364,7 @@ function handleWindowKeydown(event: KeyboardEvent) {
         role="group"
         variant="compact"
         ariaLabel={isZh ? '外观模式' : 'Appearance mode'}
-        containerClass="h-9 rounded-full border border-[var(--border)] bg-[var(--bg-subtle)] p-0.5"
+        containerClass="h-9 rounded-full border border-[var(--border)] bg-[var(--bg-subtle)] p-[3px]"
         itemClass="inline-flex h-7 w-7 items-center justify-center rounded-full"
       >
         {#snippet item(opt, active)}

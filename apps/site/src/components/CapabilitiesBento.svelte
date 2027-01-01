@@ -22,7 +22,7 @@ let activeMascot = $derived(
 );
 
 let activeLedAura = $derived(
-  activeInput.id === 'usb' ? (isDark ? '#e2e8f0' : '#0062d1') : activeInput.ledColor,
+  activeInput.id === 'usb' ? (isDark ? '#cbd5e1' : '#94a3b8') : activeInput.ledColor,
 );
 
 let inputOptions = $derived<readonly SpringSegmentOption<'bt' | 'usb' | 'aux' | 'opt' | 'coax'>[]>(
@@ -61,6 +61,20 @@ function selectMascot(id: 'mia' | 'haru' | 'luna') {
 
 function getInputMeta(id: 'bt' | 'usb' | 'aux' | 'opt' | 'coax') {
   return HARDWARE_INPUTS.find((h) => h.id === id) ?? HARDWARE_INPUTS[0];
+}
+
+function getLedDotShadow(meta: (typeof HARDWARE_INPUTS)[number], active: boolean): string {
+  if (meta.ledRingLight) {
+    if (isDark) {
+      return active
+        ? '0 0 10px rgba(248, 250, 252, 0.72)'
+        : 'inset 0 0 0 1px rgba(255, 255, 255, 0.24)';
+    }
+    return active
+      ? 'inset 0 0 0 1px rgba(16, 19, 26, 0.22), 0 0 8px rgba(148, 163, 184, 0.48)'
+      : 'inset 0 0 0 1px rgba(16, 19, 26, 0.22)';
+  }
+  return active ? `0 0 10px ${meta.ledColor}` : 'none';
 }
 
 function toggleMascotMood() {
@@ -106,7 +120,7 @@ function toggleMascotMood() {
               <span
                 class="inline-flex h-2 w-2 shrink-0 rounded-full"
                 style:background-color={activeInput.ledColor}
-                style:box-shadow={activeInput.ledRingLight ? 'inset 0 0 0 1px rgba(16,19,26,0.3)' : `0 0 8px ${activeLedAura}`}
+                style:box-shadow={getLedDotShadow(activeInput, true)}
                 aria-hidden="true"
               ></span>
               <span>{activeInput.rate}</span>
@@ -128,18 +142,18 @@ function toggleMascotMood() {
             role="group"
             variant="card"
             layout="grid"
-            radius="var(--r-inner)"
+            radius="12px"
             accentColor={activeLedAura}
             ariaLabel={isZh ? '五路输入源切换器' : '5-input hardware switcher'}
-            containerClass="grid-cols-2 gap-2.5 rounded-[var(--r-card)] bg-[var(--bg-subtle)] p-2 sm:grid-cols-5"
-            itemClass="flex flex-col items-start rounded-[var(--r-inner)] px-3 py-3.5 text-left"
+            containerClass="grid-cols-2 gap-1.5 rounded-[18px] bg-[var(--bg-subtle)] p-1.5 sm:grid-cols-5"
+            itemClass="flex flex-col items-start rounded-[12px] px-2.5 py-3 text-left last:col-span-2 sm:px-1.5 sm:last:col-span-1 xl:px-3"
           >
             {#snippet item(opt, active)}
               <span class="relative z-10 flex w-full items-center justify-between gap-1">
                 <span
                   class={['relative inline-flex h-2.5 w-2.5 shrink-0 rounded-full', active ? 'led-dot-pulse' : '']}
                   style:background-color={getInputMeta(opt.value).ledColor}
-                  style:box-shadow={getInputMeta(opt.value).ledRingLight ? 'inset 0 0 0 1px rgba(16,19,26,0.28)' : active ? `0 0 10px ${getInputMeta(opt.value).ledColor}` : 'none'}
+                  style:box-shadow={getLedDotShadow(getInputMeta(opt.value), active)}
                   aria-hidden="true"
                 ></span>
                 <span class="text-[11px] text-[var(--ink-muted)]">
@@ -148,7 +162,7 @@ function toggleMascotMood() {
               </span>
               <span
                 class={[
-                  'relative z-10 mt-3 text-xs font-semibold',
+                  'relative z-10 mt-3 whitespace-nowrap text-xs font-semibold',
                   active ? 'text-[var(--ink)]' : 'text-[var(--ink-secondary)]',
                 ]}
               >
@@ -278,8 +292,8 @@ function toggleMascotMood() {
               radius="10px"
               accentColor={activeMascotHalo}
               ariaLabel={isZh ? '切换声学伙伴角色' : 'Switch acoustic companion'}
-              containerClass="w-full grid-cols-3 gap-1 rounded-xl bg-[var(--bg-subtle)] p-1"
-              itemClass="rounded-lg px-2 py-1 text-center text-xs font-medium"
+              containerClass="w-full grid-cols-3 gap-1 rounded-[14px] bg-[var(--bg-subtle)] p-1"
+              itemClass="rounded-[10px] px-2 py-1.5 text-center text-xs font-medium"
             >
               {#snippet item(opt, active)}
                 <span class={['relative z-10 whitespace-nowrap', active ? 'font-semibold text-[var(--ink)]' : 'text-[var(--ink-secondary)]']}>
@@ -294,9 +308,9 @@ function toggleMascotMood() {
           type="button"
           onclick={toggleMascotMood}
           aria-pressed={mascotHappy}
-          class="pressable flex shrink-0 items-center gap-4 rounded-2xl px-3 py-2 text-left hover:bg-[var(--bg-subtle)]"
+          class="pressable flex shrink-0 items-center gap-4 rounded-[20px] p-2 pr-3 text-left hover:bg-[var(--bg-subtle)]"
         >
-          <div class="mascot-stage relative flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded-2xl">
+          <div class="mascot-stage relative flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded-[12px]">
             <span class="mascot-halo-ring" aria-hidden="true"></span>
             {#key `${activeMascotId}-${mascotHappy}-${mascotPulseKey}`}
               <img
@@ -326,22 +340,24 @@ function toggleMascotMood() {
 
 <style>
   .led-aura-card {
-    border-color: color-mix(in srgb, var(--led-aura) 24%, var(--border));
+    border-color: color-mix(in srgb, var(--led-aura) 22%, var(--border));
   }
 
   .led-top-beam {
+    position: absolute;
+    z-index: 3;
     background: linear-gradient(
       90deg,
       transparent 0%,
-      color-mix(in srgb, var(--led-aura) 72%, transparent) 50%,
+      color-mix(in srgb, var(--led-aura) 64%, transparent) 50%,
       transparent 100%
     );
-    opacity: 0.72;
+    opacity: 0.68;
   }
 
   .led-rate-badge {
-    border-color: color-mix(in srgb, var(--led-aura) 32%, var(--border));
-    background-color: color-mix(in srgb, var(--led-aura) 8%, var(--bg-subtle));
+    border-color: color-mix(in srgb, var(--led-aura) 26%, var(--border));
+    background-color: color-mix(in srgb, var(--led-aura) 7%, var(--bg-subtle));
   }
 
   .led-dot-pulse {

@@ -71,7 +71,7 @@ function handleKeydown(event: KeyboardEvent) {
             type="button"
             onclick={() => (qrModalOpen = true)}
             aria-label={isZh ? '点击放大高清微信赞赏码' : 'Click to enlarge WeChat Reward QR code'}
-            class="pressable group flex flex-col items-center rounded-[18px] bg-white p-3 shadow-sm ring-1 ring-black/8"
+            class="pressable group flex flex-col items-center rounded-[20px] bg-white p-3 shadow-sm ring-1 ring-black/8"
           >
             <img
               src={SPONSOR_QR_SRC}
@@ -82,7 +82,7 @@ function handleKeydown(event: KeyboardEvent) {
               height="640"
               loading="lazy"
               decoding="async"
-              class="block h-[168px] w-[168px] rounded-[10px] object-contain"
+              class="block h-[168px] w-[168px] rounded-[8px] object-contain"
             />
             <span class="mt-1.5 inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 group-hover:text-slate-900">
               <Maximize2 size={11} aria-hidden="true" />
@@ -127,14 +127,14 @@ function handleKeydown(event: KeyboardEvent) {
         </button>
       </div>
 
-      <div class="mt-4 inline-flex rounded-[20px] bg-white p-4 shadow-md ring-1 ring-black/8">
+      <div class="mt-4 inline-flex rounded-[20px] bg-white p-3 shadow-md ring-1 ring-black/8">
         <img
           src={SPONSOR_QR_SRC}
           alt={isZh ? 'MM3A Studio 高清放大微信赞赏码' : 'Enlarged WeChat Reward QR code'}
           width="640"
           height="640"
           decoding="async"
-          class="block h-[272px] w-[272px] rounded-[12px] object-contain"
+          class="block h-[272px] w-[272px] rounded-[8px] object-contain"
         />
       </div>
 

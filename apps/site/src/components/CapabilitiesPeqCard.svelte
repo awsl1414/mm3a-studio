@@ -344,8 +344,8 @@ $effect(() => {
       layout="grid"
       radius="10px"
       ariaLabel={isZh ? '参数均衡预设切换' : 'Parametric EQ preset switcher'}
-      containerClass="grid-cols-2 gap-1 rounded-xl bg-[var(--bg-subtle)] p-1 sm:grid-cols-4"
-      itemClass="rounded-lg px-2 py-1.5 text-center text-xs font-medium whitespace-nowrap"
+      containerClass="grid-cols-2 gap-1 rounded-[14px] bg-[var(--bg-subtle)] p-1 sm:grid-cols-4"
+      itemClass="rounded-[10px] px-2 py-1.5 text-center text-xs font-medium whitespace-nowrap"
     >
       {#snippet item(opt, active)}
         <span class={['relative z-10', active ? 'font-semibold text-[var(--on-accent)]' : 'text-[var(--ink-secondary)]']}>

@@ -254,7 +254,7 @@ const attachHeroAmbientPointer: Attachment<HTMLElement> = (node) => {
                     width="720"
                     height="1559"
                     decoding="async"
-                    class="block h-auto w-full rounded-[15px] lg:rounded-[18px]"
+                    class="block h-auto w-full rounded-[16px] lg:rounded-[18px]"
                   />
                 </div>
               </div>
@@ -290,7 +290,7 @@ const attachHeroAmbientPointer: Attachment<HTMLElement> = (node) => {
                     width="720"
                     height="1559"
                     decoding="async"
-                    class="block h-auto w-full rounded-[15px] lg:rounded-[20px]"
+                    class="block h-auto w-full rounded-[20px]"
                   />
                 </div>
               </div>
@@ -343,6 +343,12 @@ const attachHeroAmbientPointer: Attachment<HTMLElement> = (node) => {
     box-shadow: var(--shadow-stage);
   }
 
+  @media (min-width: 640px) {
+    .device-desktop {
+      border-radius: 24px;
+    }
+  }
+
   .desktop-specular-glint {
     opacity: 0;
     background: radial-gradient(
@@ -366,5 +372,11 @@ const attachHeroAmbientPointer: Attachment<HTMLElement> = (node) => {
 
   .device-phone-android {
     border-radius: 22px;
+  }
+
+  @media (min-width: 1024px) {
+    .device-phone-android {
+      border-radius: 24px;
+    }
   }
 </style>

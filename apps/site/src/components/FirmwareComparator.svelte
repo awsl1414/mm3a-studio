@@ -139,7 +139,7 @@ let currentTrack = $derived(
       <!-- 默认收起：开发者技术校验细节 -->
       <details class="tech-details mt-8 rounded-[var(--r-inner)] border border-[var(--border)] bg-[var(--surface)]">
         <summary
-          class="pressable flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 text-xs font-medium text-[var(--ink-muted)] hover:text-[var(--ink)]"
+          class="pressable flex cursor-pointer list-none items-center justify-between gap-2 rounded-[var(--r-inner)] px-4 py-3 text-xs font-medium text-[var(--ink-muted)] hover:text-[var(--ink)]"
         >
           <span>{isZh ? '开发者技术校验与硬件参数' : 'Developer verification & hardware specs'}</span>
           <span class="spec-chevron inline-flex shrink-0" aria-hidden="true">
