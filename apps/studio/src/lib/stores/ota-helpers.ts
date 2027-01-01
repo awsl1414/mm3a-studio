@@ -243,6 +243,43 @@ export function isTerminalOtaPhase(phase: OtaStatusDto['phase']): boolean {
   );
 }
 
+export function isFinishedOtaPhase(phase: OtaStatusDto['phase']): boolean {
+  return phase === 'completed' || phase === 'failed' || phase === 'preview_simulated';
+}
+
+export function isStaleOtaNotice(notice: OtaStatusNotice | null): boolean {
+  return (
+    notice?.kind === 'ota_completed' ||
+    notice?.kind === 'ota_failed' ||
+    notice?.kind === 'preview_simulated'
+  );
+}
+
+export function resolvePostCommitHoldSync(
+  prev: OtaStatusDto,
+  status: OtaStatusDto,
+  enforcedMinHold: number,
+  holdEndsAtMs: number | null,
+  nowMs: number,
+): { nextStatus: OtaStatusDto | null; startHoldMs: number | null } {
+  const incomingMs = status.holdRemainingMs > 0 ? status.holdRemainingMs : enforcedMinHold;
+  if (holdEndsAtMs === null) {
+    return {
+      nextStatus: { ...status, minPostCommitHoldMs: enforcedMinHold, holdRemainingMs: incomingMs },
+      startHoldMs: incomingMs,
+    };
+  }
+  const localRemaining = Math.max(0, holdEndsAtMs - nowMs);
+  const shouldShrink = status.holdRemainingMs > 0 && status.holdRemainingMs < localRemaining;
+  const effectiveMs = shouldShrink ? status.holdRemainingMs : localRemaining;
+  return {
+    nextStatus: isSameOtaStatus(prev, status, enforcedMinHold, effectiveMs)
+      ? null
+      : { ...status, minPostCommitHoldMs: enforcedMinHold, holdRemainingMs: effectiveMs },
+    startHoldMs: shouldShrink ? status.holdRemainingMs : null,
+  };
+}
+
 export function resolveTerminalOtaNotice(
   status: OtaStatusDto,
   prevPhase: OtaStatusDto['phase'],

@@ -22,13 +22,23 @@ pub(super) async fn get_official_firmware_cache_status(
 }
 
 pub(super) async fn prepare_official_firmware(
+    app: &AppHandle,
     state: &StudioState,
     req: PrepareOfficialFirmwareRequest,
 ) -> Result<PreparedOfficialFirmwareDto, CommandError> {
     let started = trace_clock();
+    let prev_ota_phase = state.snapshot().ok().map(|s| s.ota.phase);
     let target_profile = req.target_profile;
     let force_redownload = req.force_redownload;
     let res = state.prepare_official_firmware(req).await;
+    if matches!(
+        prev_ota_phase.as_deref(),
+        Some("completed" | "failed" | "preview_simulated")
+    ) && let Ok(snapshot) = state.snapshot()
+        && snapshot.ota.phase == "idle"
+    {
+        broadcast_snapshot(app, &snapshot);
+    }
     trace_generic_command(
         state,
         "prepare_official_firmware",

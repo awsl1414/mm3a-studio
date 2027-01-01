@@ -854,4 +854,249 @@ describe('OtaStore BLE FF15 安全清单与 .fot 门禁', () => {
 
     store.destroy();
   });
+
+  it('W112 连续两轮 OTA：终态自动复位、屏蔽延迟终态回推、精准 stock-1.2.5 第 04 项文案且活跃态免疫', async () => {
+    vi.useFakeTimers();
+    let liveTrack: FirmwareTrack = 'Stock125';
+    const base = new MockStudioTransport('Stock125');
+    const store = new OtaStore({ getSourceTrack: () => liveTrack });
+    store.attachTransport(base);
+
+    // 验证 stock-1.2.5 第 04 项精准文案（不含「生成」），且 v2-full 仍保持补丁生成文案
+    expect(formatOtaFirmwareSafetyStep('auto_cache', zhCN, 'stock-1.2.5')).toBe(
+      '已加载本地缓存官方 1.2.5 固件并通过完整性校验',
+    );
+    expect(formatOtaFirmwareSafetyStep('auto_cache', zhCN, 'stock-1.2.5')).not.toContain('生成');
+    expect(formatOtaFirmwareSafetyStep('auto_cache', enUS, 'stock-1.2.5')).toBe(
+      'Loaded cached official 1.2.5 firmware with integrity verified',
+    );
+    expect(formatOtaFirmwareSafetyStep('auto_download', zhCN, 'stock-1.2.5')).toBe(
+      '已从官方源下载官方 1.2.5 固件并通过完整性校验',
+    );
+    expect(formatOtaFirmwareSafetyStep('auto_download', zhCN, 'stock-1.2.5')).not.toContain('生成');
+    expect(formatOtaFirmwareSafetyStep('auto_download', enUS, 'stock-1.2.5')).toBe(
+      'Downloaded official 1.2.5 firmware from official source with integrity verified',
+    );
+    expect(formatOtaFirmwareSafetyStep('auto_cache', zhCN, 'v2-full')).toBe(
+      '已使用本地缓存官方基线生成目标固件，并通过完整性校验',
+    );
+
+    // Round 1：准备 v2-full -> 预检 -> 勾 5 项 -> handshaking -> streaming -> post_commit_hold -> completed (1674/1674)
+    await store.prepareOfficialFirmware();
+    const r1Preflight = await store.runPreflight();
+    expect(r1Preflight?.ready).toBe(true);
+    for (let i = 0; i < OTA_SAFETY_STEP_COUNT; i += 1) store.toggleStep(i);
+
+    const startSpy = vi.spyOn(base, 'startBleFf15Ota').mockResolvedValue({
+      phase: 'handshaking',
+      blocksSent: 0,
+      totalBlocks: FOT_CONSTANTS.BLOCKS,
+      minPostCommitHoldMs: FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+      holdRemainingMs: 0,
+      lastError: null,
+    });
+
+    await store.startBleFf15Ota();
+    expect(store.isOtaActive).toBe(true);
+    expect(store.sourceTrack).toBe('Stock125');
+
+    // 活跃态免疫：handshaking / streaming / post_commit_hold 期间绝不可复位
+    store.syncOtaStatus({
+      phase: 'streaming',
+      blocksSent: FOT_CONSTANTS.BLOCKS,
+      totalBlocks: FOT_CONSTANTS.BLOCKS,
+      minPostCommitHoldMs: FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+      holdRemainingMs: 0,
+      lastError: null,
+    });
+    expect(store.resetTerminalProgressIfIdle()).toBe(false);
+    expect(store.otaProgress.phase).toBe('streaming');
+    expect(store.otaProgress.blocksSent).toBe(FOT_CONSTANTS.BLOCKS);
+
+    store.syncOtaStatus({
+      phase: 'post_commit_hold',
+      blocksSent: FOT_CONSTANTS.BLOCKS,
+      totalBlocks: FOT_CONSTANTS.BLOCKS,
+      minPostCommitHoldMs: FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+      holdRemainingMs: 5_000,
+      lastError: null,
+    });
+    expect(store.resetTerminalProgressIfIdle()).toBe(false);
+    expect(store.isPostCommitHolding).toBe(true);
+
+    store.syncOtaStatus({
+      phase: 'completed',
+      blocksSent: FOT_CONSTANTS.BLOCKS,
+      totalBlocks: FOT_CONSTANTS.BLOCKS,
+      minPostCommitHoldMs: FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+      holdRemainingMs: 0,
+      lastError: null,
+    });
+    expect(store.otaProgress.phase).toBe('completed');
+    expect(store.progressPercent).toBe(100);
+    expect(store.statusNotice?.kind).toBe('ota_completed');
+
+    // Round 2（不重建 OtaStore 实例！）：切换回滚 stock-1.2.5 -> 进度条立即清零
+    liveTrack = 'V2Full';
+    store.selectRollbackStock125();
+    expect(store.otaProgress.phase).toBe('idle');
+    expect(store.otaProgress.blocksSent).toBe(0);
+    expect(store.progressPercent).toBe(0);
+    expect(store.sourceTrack).toBeNull();
+    expect(store.statusNotice).toEqual({ kind: 'rollback_selected' });
+
+    // 连续收到后端延迟推来的陈旧 completed / idle / failed / preview_simulated 快照 -> 绝不复活！
+    for (const stale of [
+      {
+        phase: 'completed' as const,
+        blocksSent: FOT_CONSTANTS.BLOCKS,
+        totalBlocks: FOT_CONSTANTS.BLOCKS,
+        minPostCommitHoldMs: FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+        holdRemainingMs: 0,
+        lastError: null,
+      },
+      {
+        phase: 'idle' as const,
+        blocksSent: 0,
+        totalBlocks: FOT_CONSTANTS.BLOCKS,
+        minPostCommitHoldMs: FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+        holdRemainingMs: 0,
+        lastError: null,
+      },
+      {
+        phase: 'completed' as const,
+        blocksSent: FOT_CONSTANTS.BLOCKS,
+        totalBlocks: FOT_CONSTANTS.BLOCKS,
+        minPostCommitHoldMs: FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+        holdRemainingMs: 0,
+        lastError: null,
+      },
+      {
+        phase: 'failed' as const,
+        blocksSent: 500,
+        totalBlocks: FOT_CONSTANTS.BLOCKS,
+        minPostCommitHoldMs: FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+        holdRemainingMs: 0,
+        lastError: 'stale err',
+      },
+    ]) {
+      store.syncOtaStatus(stale);
+      expect(store.otaProgress.phase).toBe('idle');
+      expect(store.otaProgress.blocksSent).toBe(0);
+      expect(store.statusNotice).toEqual({ kind: 'rollback_selected' });
+    }
+
+    // 准备缓存官方 1.2.5 -> 验证 04. 文案与预检期间仍保持 idle 0%
+    await store.prepareOfficialFirmware();
+    expect(store.preparedSource).toBe('auto_cache');
+    expect(formatOtaSafetySteps(store.preparedSource, zhCN, store.selectedTarget)[3]).toBe(
+      '已加载本地缓存官方 1.2.5 固件并通过完整性校验',
+    );
+    expect(store.otaProgress.phase).toBe('idle');
+
+    const r2Preflight = await store.runPreflight();
+    expect(r2Preflight?.ready).toBe(true);
+    expect(store.otaProgress.phase).toBe('idle');
+
+    // 重新勾选 5 项发起 Round 2 -> 正常解除抑制并从 0% 推进至 100%，且 sourceTrack 更新为 V2Full
+    store.toggleStep(3);
+    expect(store.allChecked).toBe(true);
+    await store.startBleFf15Ota();
+    expect(startSpy).toHaveBeenCalledTimes(2);
+    expect(store.otaProgress.phase).toBe('handshaking');
+    expect(store.otaProgress.blocksSent).toBe(0);
+    expect(store.sourceTrack).toBe('V2Full');
+
+    store.syncOtaStatus({
+      phase: 'streaming',
+      blocksSent: 837,
+      totalBlocks: FOT_CONSTANTS.BLOCKS,
+      minPostCommitHoldMs: FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+      holdRemainingMs: 0,
+      lastError: null,
+    });
+    expect(store.progressPercent).toBe(50);
+
+    store.syncOtaStatus({
+      phase: 'completed',
+      blocksSent: FOT_CONSTANTS.BLOCKS,
+      totalBlocks: FOT_CONSTANTS.BLOCKS,
+      minPostCommitHoldMs: FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+      holdRemainingMs: 0,
+      lastError: null,
+    });
+    expect(store.otaProgress.phase).toBe('completed');
+    expect(store.statusNotice).toEqual({
+      kind: 'ota_completed',
+      target: 'stock-1.2.5',
+      sourceTrack: 'V2Full',
+    });
+
+    // failed / preview_simulated 终态后经任一新一轮入口同样清零复位
+    store.syncOtaStatus({
+      phase: 'failed',
+      blocksSent: 400,
+      totalBlocks: FOT_CONSTANTS.BLOCKS,
+      minPostCommitHoldMs: FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+      holdRemainingMs: 0,
+      lastError: 'link dropped',
+    });
+    store.selectTarget('v2-lite');
+    expect(store.otaProgress.phase).toBe('idle');
+    expect(store.otaProgress.blocksSent).toBe(0);
+    expect(store.otaProgress.lastError).toBeNull();
+    expect(store.statusNotice).toBeNull();
+
+    store.syncOtaStatus({
+      phase: 'preview_simulated',
+      blocksSent: FOT_CONSTANTS.BLOCKS,
+      totalBlocks: FOT_CONSTANTS.BLOCKS,
+      minPostCommitHoldMs: FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+      holdRemainingMs: 0,
+      lastError: null,
+    });
+    store.inspectFotBytes('MM3A-1.2.5.fot', makeValidFotBuffer());
+    expect(store.otaProgress.phase).toBe('idle');
+    expect(store.otaProgress.blocksSent).toBe(0);
+
+    store.syncOtaStatus({
+      phase: 'handshaking',
+      blocksSent: 0,
+      totalBlocks: FOT_CONSTANTS.BLOCKS,
+      minPostCommitHoldMs: FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+      holdRemainingMs: 0,
+      lastError: null,
+    });
+    store.syncOtaStatus({
+      phase: 'completed',
+      blocksSent: FOT_CONSTANTS.BLOCKS,
+      totalBlocks: FOT_CONSTANTS.BLOCKS,
+      minPostCommitHoldMs: FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+      holdRemainingMs: 0,
+      lastError: null,
+    });
+    await store.inspectFotPath('/firmware/MM3A-1.2.5.fot');
+    expect(store.otaProgress.phase).toBe('idle');
+
+    store.syncOtaStatus({
+      phase: 'handshaking',
+      blocksSent: 0,
+      totalBlocks: FOT_CONSTANTS.BLOCKS,
+      minPostCommitHoldMs: FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+      holdRemainingMs: 0,
+      lastError: null,
+    });
+    store.syncOtaStatus({
+      phase: 'completed',
+      blocksSent: FOT_CONSTANTS.BLOCKS,
+      totalBlocks: FOT_CONSTANTS.BLOCKS,
+      minPostCommitHoldMs: FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+      holdRemainingMs: 0,
+      lastError: null,
+    });
+    await store.buildOfflinePatch('v2-full', '/firmware/MM3A-1.2.5.fot', false);
+    expect(store.otaProgress.phase).toBe('idle');
+
+    store.destroy();
+  });
 });

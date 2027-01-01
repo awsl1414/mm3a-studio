@@ -27,7 +27,9 @@ use crate::error::CommandError;
 use crate::services::backend_router::ActiveBackend;
 #[cfg(desktop)]
 use crate::services::backend_router::query_daemon_transport_status;
-use crate::snapshot::{OtaStatusDto, SnapshotNotifier, StudioSnapshotDto, StudioState};
+use crate::snapshot::{
+    OtaStatusDto, SnapshotNotifier, StudioSnapshotDto, StudioState, is_ota_phase_active,
+};
 
 const OTA_SAFETY_CHECKLIST_LEN: usize = 5;
 #[cfg(desktop)]
@@ -46,12 +48,30 @@ const fn input_source_zh_label(source: InputSource) -> &'static str {
 }
 
 impl StudioState {
+    /// 当 OTA 状态停留在已结束终态且非活跃刷机/保连期时复位为标准 `idle`，防止后续快照刷新回推上一轮残留进度。
+    pub(crate) fn reset_terminal_ota_status_if_idle(&self) -> bool {
+        let Ok(mut guard) = self.inner.lock() else {
+            return false;
+        };
+        if is_ota_phase_active(&guard.ota.phase)
+            || !matches!(
+                guard.ota.phase.as_str(),
+                "completed" | "failed" | "preview_simulated"
+            )
+        {
+            return false;
+        }
+        guard.ota = OtaStatusDto::default();
+        guard.revision = guard.revision.saturating_add(1);
+        true
+    }
+
     /// 异步校验 `.fot` 文件（`spawn_blocking` 卸载 857 KB 读取 + 全量 CRC-16/SHA-256/XRES）。
     pub async fn inspect_fot_file_async(
         &self,
         path: String,
     ) -> Result<PatchFotInspectDto, CommandError> {
-        let _ = self;
+        self.reset_terminal_ota_status_if_idle();
         tokio::task::spawn_blocking(move || inspect_fot_file_command(&path))
             .await
             .map_err(|err| CommandError::internal(format!("异步校验固件镜像任务异常：{err}")))?
@@ -59,7 +79,7 @@ impl StudioState {
 
     #[cfg(test)]
     pub fn inspect_fot_file(&self, path: &str) -> Result<PatchFotInspectDto, CommandError> {
-        let _ = self;
+        self.reset_terminal_ota_status_if_idle();
         inspect_fot_file_command(path)
     }
 
@@ -69,6 +89,7 @@ impl StudioState {
         &self,
         req: BuildPatchFotRequest,
     ) -> Result<PatchFotInspectDto, CommandError> {
+        self.reset_terminal_ota_status_if_idle();
         let out_dir = self.offline_builds_dir.clone();
         tokio::task::spawn_blocking(move || build_offline_patch_fot_command(&req, &out_dir))
             .await
@@ -80,13 +101,14 @@ impl StudioState {
         &self,
         req: &BuildPatchFotRequest,
     ) -> Result<PatchFotInspectDto, CommandError> {
+        self.reset_terminal_ota_status_if_idle();
         #[cfg(desktop)]
         {
             build_offline_patch_fot_command(req, &self.offline_builds_dir)
         }
         #[cfg(not(desktop))]
         {
-            let _ = (self, req);
+            let _ = req;
             Err(CommandError::unsupported_platform_capability(
                 "offline_firmware_build",
                 "unsupported_platform",
@@ -142,6 +164,7 @@ impl StudioState {
     }
 
     pub async fn run_ota_preflight(&self, fot_path: &str) -> Result<OtaPreflightDto, CommandError> {
+        self.reset_terminal_ota_status_if_idle();
         let fot_path_owned = fot_path.to_owned();
         let fot_result =
             tokio::task::spawn_blocking(move || inspect_fot_file_command(&fot_path_owned))

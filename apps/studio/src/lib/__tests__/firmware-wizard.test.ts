@@ -656,4 +656,120 @@ describe('FirmwareView 3 步向导门控与自动连接预检', () => {
     expect(otaStore.preflight?.blockingReason).toBe('ble_not_connected');
     expect(startBtn?.disabled).toBe(true);
   });
+
+  it('W112 连续两轮向导全链路：刷完 v2-full 后切回滚 stock-1.2.5 不残留 1674/1674 进度条且 04. 文案准确', async () => {
+    vi.spyOn(transport, 'runOtaPreflight').mockResolvedValue(makeReadyPreflight());
+    vi.spyOn(transport, 'startBleFf15Ota').mockResolvedValue({
+      phase: 'handshaking',
+      blocksSent: 0,
+      totalBlocks: FOT_CONSTANTS.BLOCKS,
+      minPostCommitHoldMs: FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+      holdRemainingMs: 0,
+      lastError: null,
+    });
+
+    instance = mount(FirmwareView, { target: host });
+    await otaStore.prepareOfficialFirmware();
+    flushSync();
+
+    // Round 1：完成预检 -> Step 3 -> 勾 5 项 -> 刷完显示 1674/1674 与完成横幅
+    getStepPill(2)?.click();
+    await flushAsyncTicks();
+    getStepPill(3)?.click();
+    flushSync();
+    for (let i = 0; i < 5; i += 1) otaStore.toggleStep(i);
+    await otaStore.startBleFf15Ota(undefined, 'Stock125');
+    otaStore.syncOtaStatus({
+      phase: 'streaming',
+      blocksSent: FOT_CONSTANTS.BLOCKS,
+      totalBlocks: FOT_CONSTANTS.BLOCKS,
+      minPostCommitHoldMs: FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+      holdRemainingMs: 0,
+      lastError: null,
+    });
+    otaStore.syncOtaStatus({
+      phase: 'post_commit_hold',
+      blocksSent: FOT_CONSTANTS.BLOCKS,
+      totalBlocks: FOT_CONSTANTS.BLOCKS,
+      minPostCommitHoldMs: FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+      holdRemainingMs: 5_000,
+      lastError: null,
+    });
+    otaStore.syncOtaStatus({
+      phase: 'completed',
+      blocksSent: FOT_CONSTANTS.BLOCKS,
+      totalBlocks: FOT_CONSTANTS.BLOCKS,
+      minPostCommitHoldMs: FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+      holdRemainingMs: 0,
+      lastError: null,
+    });
+    flushSync();
+    expect(host.querySelector('[data-testid="firmware-ota-completed-banner"]')).not.toBeNull();
+    expect(host.textContent).toContain('1674 / 1674');
+
+    // Round 2（不重建组件与 store！）：切回 Step 1 并选择 stock-1.2.5 回滚
+    getStepPill(1)?.click();
+    flushSync();
+    otaStore.selectRollbackStock125();
+    // 模拟后端延迟回推陈旧 completed (1674/1674)
+    otaStore.syncOtaStatus({
+      phase: 'completed',
+      blocksSent: FOT_CONSTANTS.BLOCKS,
+      totalBlocks: FOT_CONSTANTS.BLOCKS,
+      minPostCommitHoldMs: FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+      holdRemainingMs: 0,
+      lastError: null,
+    });
+    await otaStore.prepareOfficialFirmware();
+    flushSync();
+    expect(otaStore.preparedSource).toBe('auto_cache');
+    expect(otaStore.otaProgress.phase).toBe('idle');
+
+    // 进 Step 2 -> Step 3：绝不出现旧 1674/1674 进度卡片与完成横幅
+    getStepPill(2)?.click();
+    await flushAsyncTicks();
+    getStepPill(3)?.click();
+    flushSync();
+    expect(host.querySelector('[data-testid="firmware-ota-completed-banner"]')).toBeNull();
+    expect(host.textContent).not.toContain('1674 / 1674');
+
+    // 校验 04. 双语文案不含「生成」
+    const step4El = host.querySelector('[data-testid="firmware-safety-step-3"]');
+    expect(step4El?.textContent).toContain('已加载本地缓存官方 1.2.5 固件并通过完整性校验');
+    expect(step4El?.textContent).not.toContain('生成');
+    i18nStore.setLocale('en-US');
+    flushSync();
+    expect(step4El?.textContent).toContain(
+      'Loaded cached official 1.2.5 firmware with integrity verified',
+    );
+    i18nStore.setLocale('zh-CN');
+    flushSync();
+
+    // 开始 Round 2：进度条正常从 0% 推进至 50% 再至 100% 完成
+    otaStore.toggleStep(3);
+    await otaStore.startBleFf15Ota(undefined, 'V2Full');
+    otaStore.syncOtaStatus({
+      phase: 'streaming',
+      blocksSent: 837,
+      totalBlocks: FOT_CONSTANTS.BLOCKS,
+      minPostCommitHoldMs: FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+      holdRemainingMs: 0,
+      lastError: null,
+    });
+    flushSync();
+    expect(host.textContent).toContain('837 / 1674');
+    expect(host.textContent).toContain('50%');
+
+    otaStore.syncOtaStatus({
+      phase: 'completed',
+      blocksSent: FOT_CONSTANTS.BLOCKS,
+      totalBlocks: FOT_CONSTANTS.BLOCKS,
+      minPostCommitHoldMs: FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+      holdRemainingMs: 0,
+      lastError: null,
+    });
+    flushSync();
+    expect(host.querySelector('[data-testid="firmware-ota-completed-banner"]')).not.toBeNull();
+    expect(host.textContent).toContain('1674 / 1674');
+  });
 });

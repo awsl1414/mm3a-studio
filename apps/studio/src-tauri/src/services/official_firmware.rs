@@ -269,6 +269,7 @@ impl StudioState {
         &self,
         req: PrepareOfficialFirmwareRequest,
     ) -> Result<PreparedOfficialFirmwareDto, CommandError> {
+        self.reset_terminal_ota_status_if_idle();
         let firmware_root = self.firmware_dir.clone();
         let want_latest_stock =
             req.target_profile == OtaTargetProfile::Stock125 && req.prefer_latest_stock;

@@ -2,6 +2,7 @@ import { FOT_CONSTANTS } from '../constants';
 import type {
   FotPrecheckErrorCode,
   OtaStatusNotice,
+  OtaTargetProfile,
   PreparedFirmwareSource,
 } from '../stores/ota.svelte';
 import type { FirmwareTrack } from '../types';
@@ -22,9 +23,18 @@ export function formatOtaPreparedSourceLabel(
 export function formatOtaFirmwareSafetyStep(
   preparedSource: PreparedFirmwareSource | null,
   m: Messages,
+  targetProfile?: OtaTargetProfile | null,
 ): string {
   if (!preparedSource) {
     return m.firmware.step2.safetySteps[3];
+  }
+  if (targetProfile === 'stock-1.2.5') {
+    if (preparedSource === 'auto_cache') {
+      return m.firmware.step2.safetyStepStockFirmwareBySource.auto_cache;
+    }
+    if (preparedSource === 'auto_download') {
+      return m.firmware.step2.safetyStepStockFirmwareBySource.auto_download;
+    }
   }
   return m.firmware.step2.safetyStepFirmwareBySource[preparedSource];
 }
@@ -32,12 +42,13 @@ export function formatOtaFirmwareSafetyStep(
 export function formatOtaSafetySteps(
   preparedSource: PreparedFirmwareSource | null,
   m: Messages,
+  targetProfile?: OtaTargetProfile | null,
 ): readonly [string, string, string, string, string] {
   return [
     m.firmware.step2.safetySteps[0],
     m.firmware.step2.safetySteps[1],
     m.firmware.step2.safetySteps[2],
-    formatOtaFirmwareSafetyStep(preparedSource, m),
+    formatOtaFirmwareSafetyStep(preparedSource, m, targetProfile),
     m.firmware.step2.safetySteps[4],
   ];
 }

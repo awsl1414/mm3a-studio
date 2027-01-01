@@ -757,10 +757,11 @@ pub async fn get_official_firmware_cache_status(
 
 #[tauri::command]
 pub async fn prepare_official_firmware(
+    app: AppHandle,
     state: State<'_, StudioState>,
     req: PrepareOfficialFirmwareRequest,
 ) -> Result<PreparedOfficialFirmwareDto, CommandError> {
-    ota_firmware::prepare_official_firmware(&state, req).await
+    ota_firmware::prepare_official_firmware(&app, &state, req).await
 }
 
 #[tauri::command]

@@ -171,6 +171,10 @@ export const firmware = {
       local_import: '已导入本地 .fot 固件并通过完整性校验',
       local_build: '已完成本地离线构建目标固件并通过完整性校验',
     },
+    safetyStepStockFirmwareBySource: {
+      auto_download: '已从官方源下载官方 1.2.5 固件并通过完整性校验',
+      auto_cache: '已加载本地缓存官方 1.2.5 固件并通过完整性校验',
+    },
     singleBankNotice: '升级将原地覆写设备存储且不支持有线恢复，中途请勿断电或切源',
     startFlashButton: (target: string) => `开始无线升级（${target}）`,
   },

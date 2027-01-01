@@ -949,3 +949,156 @@ async fn daemon_uds_toctou_blocks_ota_after_preflight_when_source_or_link_change
     let _ = usb_task.await;
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+fn set_test_ota_status(
+    state: &StudioState,
+    phase: &str,
+    blocks_sent: usize,
+    hold_ms: u64,
+    err: Option<&str>,
+) {
+    state
+        .mutate(|snap| {
+            snap.ota.phase = phase.to_owned();
+            snap.ota.blocks_sent = blocks_sent;
+            snap.ota.total_blocks = mm3a_fot::FOT_BLOCKS;
+            snap.ota.hold_remaining_ms = hold_ms;
+            snap.ota.last_error = err.map(str::to_owned);
+            Ok(())
+        })
+        .unwrap();
+}
+
+fn assert_ota_status_idle(state: &StudioState) {
+    let ota = state.snapshot().unwrap().ota;
+    assert_eq!(ota.phase, "idle");
+    assert_eq!(ota.blocks_sent, 0);
+    assert_eq!(ota.total_blocks, mm3a_fot::FOT_BLOCKS);
+    assert_eq!(ota.hold_remaining_ms, 0);
+    assert_eq!(ota.last_error, None);
+}
+
+#[tokio::test]
+async fn new_round_ota_entrypoints_reset_terminal_status_to_idle() {
+    use crate::dto::{BuildPatchFotRequest, PatchProfileId};
+
+    let tmp_dir = unique_temp_dir("w112-terminal-ota-reset");
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let fot_path = tmp_dir.join("synthetic-valid.fot");
+    std::fs::write(&fot_path, build_synthetic_stock_fot_for_tests()).unwrap();
+    let fot_path_str = fot_path.display().to_string();
+
+    let state = StudioState::production(
+        Arc::new(mm3a_core::InMemoryPreferenceStore::default()),
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        None,
+        None,
+        tmp_dir.join("out"),
+    );
+
+    // 1. completed (1674/1674) -> inspect_fot_file_async 立即复位为 idle
+    set_test_ota_status(&state, "completed", mm3a_fot::FOT_BLOCKS, 0, None);
+    let rev_before = state.snapshot().unwrap().revision;
+    assert!(
+        state
+            .inspect_fot_file_async(fot_path_str.clone())
+            .await
+            .unwrap()
+            .valid
+    );
+    assert_ota_status_idle(&state);
+    assert!(state.snapshot().unwrap().revision > rev_before);
+
+    // 2. failed (837/1674, last_error) -> run_ota_preflight 立即复位为 idle
+    set_test_ota_status(&state, "failed", 837, 0, Some("BLE link dropped"));
+    let _ = state.run_ota_preflight(&fot_path_str).await.unwrap();
+    assert_ota_status_idle(&state);
+
+    // 3. preview_simulated -> build_offline_patch_fot_async（即便基线校验失败）仍立即复位为 idle
+    #[cfg(desktop)]
+    {
+        set_test_ota_status(&state, "preview_simulated", mm3a_fot::FOT_BLOCKS, 0, None);
+        let _ = state
+            .build_offline_patch_fot_async(BuildPatchFotRequest {
+                profile: PatchProfileId::V2Full,
+                baseline_fot_path: fot_path_str.clone(),
+                xres_silent_pack: false,
+            })
+            .await;
+        assert_ota_status_idle(&state);
+    }
+
+    // 4. 同步 inspect_fot_file 与 build_offline_patch_fot 测试入口同样复位终态
+    set_test_ota_status(&state, "completed", mm3a_fot::FOT_BLOCKS, 0, None);
+    assert!(state.inspect_fot_file(&fot_path_str).is_ok());
+    assert_ota_status_idle(&state);
+
+    set_test_ota_status(&state, "failed", 500, 0, Some("err"));
+    let _ = state.build_offline_patch_fot(&BuildPatchFotRequest {
+        profile: PatchProfileId::V2Lite,
+        baseline_fot_path: fot_path_str.clone(),
+        xres_silent_pack: false,
+    });
+    assert_ota_status_idle(&state);
+
+    // 5. prepare_official_firmware 入口同样复位终态（即便后续无本地缓存或网络不可达）
+    let offline_fw_state = StudioState::with_community_api_base(
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        "http://127.0.0.1:1".to_owned(),
+    )
+    .with_firmware_dir(tmp_dir.join("empty-fw-cache"));
+    set_test_ota_status(
+        &offline_fw_state,
+        "completed",
+        mm3a_fot::FOT_BLOCKS,
+        0,
+        None,
+    );
+    let _ = offline_fw_state
+        .prepare_official_firmware(
+            crate::dto_official_firmware::PrepareOfficialFirmwareRequest {
+                target_profile: crate::dto::OtaTargetProfile::Stock125,
+                xres_silent_pack: false,
+                force_redownload: false,
+                prefer_latest_stock: false,
+            },
+        )
+        .await;
+    assert_ota_status_idle(&offline_fw_state);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn new_round_ota_entrypoints_preserve_active_ota_phases() {
+    let tmp_dir = unique_temp_dir("w112-active-ota-preserve");
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let fot_path = tmp_dir.join("synthetic-valid.fot");
+    std::fs::write(&fot_path, build_synthetic_stock_fot_for_tests()).unwrap();
+    let fot_path_str = fot_path.display().to_string();
+
+    let state = StudioState::production(
+        Arc::new(mm3a_core::InMemoryPreferenceStore::default()),
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        None,
+        None,
+        tmp_dir.join("out"),
+    );
+
+    for (active_phase, sent, hold_ms) in [
+        ("handshaking", 0, 0),
+        ("streaming", 420, 0),
+        ("post_commit_hold", mm3a_fot::FOT_BLOCKS, 4_500),
+    ] {
+        set_test_ota_status(&state, active_phase, sent, hold_ms, None);
+        assert!(!state.reset_terminal_ota_status_if_idle());
+        let _ = state.inspect_fot_file_async(fot_path_str.clone()).await;
+        let _ = state.run_ota_preflight(&fot_path_str).await;
+        let ota = state.snapshot().unwrap().ota;
+        assert_eq!(ota.phase, active_phase);
+        assert_eq!(ota.blocks_sent, sent);
+        assert_eq!(ota.hold_remaining_ms, hold_ms);
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

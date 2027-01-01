@@ -39,7 +39,9 @@ let isMobileFormFactor = $derived(resolvedPlatform.formFactor === 'mobile');
 let isOtaLocked = $derived(
   otaStore.isOtaActive || otaStore.isFlashing || otaStore.isPostCommitHolding,
 );
-let safetySteps = $derived(formatOtaSafetySteps(otaStore.preparedSource, m));
+let safetySteps = $derived(
+  formatOtaSafetySteps(otaStore.preparedSource, m, otaStore.selectedTarget),
+);
 let remainingSafetyChecks = $derived(Math.max(0, safetySteps.length - otaStore.checkedCount));
 let step1Ready = $derived(otaStore.fotValidated);
 let step2Ready = $derived(Boolean(otaStore.preflight?.ready));

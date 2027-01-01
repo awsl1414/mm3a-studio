@@ -19,9 +19,11 @@ import {
   createIdleOtaProgress,
   type FotPrecheckErrorCode,
   type FotPrecheckResult,
+  isFinishedOtaPhase,
   isFirmwareVersionGreater,
   isPreflightNotice,
   isSameOtaStatus,
+  isStaleOtaNotice,
   isTerminalOtaPhase,
   normalizeStartOtaStatus,
   OFFICIAL_BASELINE_VERSION,
@@ -33,6 +35,7 @@ import {
   parseFirmwareVersion,
   precheckFotBuffer,
   resetLinkDependentChecklist,
+  resolvePostCommitHoldSync,
   resolveTerminalOtaNotice,
   toBasicFotCheck,
 } from './ota-helpers';
@@ -84,6 +87,8 @@ export class OtaStore {
   private lastLinkKey: string | null = null;
   private holdTimer: ReturnType<typeof setInterval> | null = null;
   private holdEndsAtMs: number | null = null;
+  /** 新一轮准备开始后屏蔽后端延迟回推的旧终态，直到进入下一轮活跃阶段或显式发起刷机才解除。 */
+  private suppressStaleTerminalSync = false;
   private readonly inspectGate = new LatestRequestGate();
   private readonly preflightGate = new LatestRequestGate();
   private readonly prepareGate = new LatestRequestGate();
@@ -138,8 +143,20 @@ export class OtaStore {
       !this.isOtaActive,
   );
 
+  resetTerminalProgressIfIdle(): boolean {
+    if (this.isOtaActive || this.isFlashing || this.isPostCommitHolding) return false;
+    if (!isFinishedOtaPhase(this.otaProgress.phase)) return false;
+    this.stopHoldTimerOnly();
+    this.suppressStaleTerminalSync = true;
+    this.otaProgress = createIdleOtaProgress();
+    this.sourceTrack = null;
+    if (isStaleOtaNotice(this.statusNotice)) this.statusNotice = null;
+    return true;
+  }
+
   selectTarget(target: OtaTargetProfile): void {
     if (this.isOtaActive || this.isFlashing) return;
+    this.resetTerminalProgressIfIdle();
     this.selectedTarget = target;
     if (target !== 'stock-1.2.5' && this.statusNotice?.kind === 'rollback_selected') {
       this.statusNotice = null;
@@ -148,6 +165,7 @@ export class OtaStore {
 
   selectRollbackStock125(): void {
     if (this.isOtaActive || this.isFlashing) return;
+    this.resetTerminalProgressIfIdle();
     this.selectedTarget = 'stock-1.2.5';
     this.xresSilentPack = false;
     this.statusNotice = { kind: 'rollback_selected' };
@@ -177,6 +195,9 @@ export class OtaStore {
     );
 
     if (isTerminalOtaPhase(status.phase)) {
+      if (this.suppressStaleTerminalSync && isFinishedOtaPhase(status.phase)) {
+        return;
+      }
       if (isSameOtaStatus(prev, status, enforcedMinHold, 0) && this.holdEndsAtMs === null) {
         return;
       }
@@ -193,6 +214,7 @@ export class OtaStore {
     }
 
     if (status.phase === 'handshaking' || status.phase === 'streaming') {
+      this.suppressStaleTerminalSync = false;
       if (this.sourceTrack === null && !this.isOtaActive) {
         this.sourceTrack = this.getSourceTrack?.() ?? null;
       }
@@ -210,31 +232,16 @@ export class OtaStore {
     }
 
     if (status.phase === 'post_commit_hold') {
-      const incomingMs = status.holdRemainingMs > 0 ? status.holdRemainingMs : enforcedMinHold;
-      if (this.holdEndsAtMs === null) {
-        this.otaProgress = {
-          ...status,
-          minPostCommitHoldMs: enforcedMinHold,
-          holdRemainingMs: incomingMs,
-        };
-        this.startOrShrinkHoldCountdown(incomingMs);
-      } else {
-        const localRemaining = Math.max(0, this.holdEndsAtMs - Date.now());
-        const effectiveMs =
-          status.holdRemainingMs > 0 && status.holdRemainingMs < localRemaining
-            ? status.holdRemainingMs
-            : localRemaining;
-        if (!isSameOtaStatus(prev, status, enforcedMinHold, effectiveMs)) {
-          this.otaProgress = {
-            ...status,
-            minPostCommitHoldMs: enforcedMinHold,
-            holdRemainingMs: effectiveMs,
-          };
-        }
-        if (status.holdRemainingMs > 0 && status.holdRemainingMs < localRemaining) {
-          this.startOrShrinkHoldCountdown(status.holdRemainingMs);
-        }
-      }
+      this.suppressStaleTerminalSync = false;
+      const holdUpdate = resolvePostCommitHoldSync(
+        prev,
+        status,
+        enforcedMinHold,
+        this.holdEndsAtMs,
+        Date.now(),
+      );
+      if (holdUpdate.nextStatus) this.otaProgress = holdUpdate.nextStatus;
+      if (holdUpdate.startHoldMs !== null) this.startOrShrinkHoldCountdown(holdUpdate.startHoldMs);
       return;
     }
 
@@ -263,6 +270,7 @@ export class OtaStore {
   }
 
   inspectFotBytes(fileName: string, buffer: ArrayBuffer): FotPrecheckResult {
+    this.resetTerminalProgressIfIdle();
     const prevSource = this.preparedSource;
     const prevPath = this.activeFotPath;
     const result = precheckFotBuffer(fileName, buffer);
@@ -346,6 +354,7 @@ export class OtaStore {
     const path = typeof transportOrPath === 'string' ? transportOrPath : (maybePath ?? '');
     if (!transport || !path.trim()) return null;
 
+    this.resetTerminalProgressIfIdle();
     const ticket = this.inspectGate.next();
     this.lastError = null;
     try {
@@ -416,6 +425,7 @@ export class OtaStore {
     const xresSilentPack = Boolean(isImplicitTransport ? baselineOrSilent : maybeSilent);
 
     if (!transport) return null;
+    this.resetTerminalProgressIfIdle();
     this.isBuildingPatch = true;
     this.lastError = null;
     try {
@@ -499,6 +509,7 @@ export class OtaStore {
     const transport = this.resolveTransport(explicitTransport);
     if (!transport) return null;
 
+    this.resetTerminalProgressIfIdle();
     const requestedTarget = this.selectedTarget;
     const requestedSilent = requestedTarget !== 'stock-1.2.5' && this.xresSilentPack;
     const ticket = this.prepareGate.next();
@@ -604,6 +615,7 @@ export class OtaStore {
   async runPreflight(explicitTransport?: StudioTransport): Promise<OtaPreflightDto | null> {
     const transport = this.resolveTransport(explicitTransport);
     if (!transport || !this.activeFotPath) return null;
+    this.resetTerminalProgressIfIdle();
     const startLinkKey = this.getLinkKey ? this.getLinkKey() : this.lastLinkKey;
     if (startLinkKey !== null) this.lastLinkKey = startLinkKey;
     const ticket = this.preflightGate.next();
@@ -667,6 +679,7 @@ export class OtaStore {
         targetProfile: this.selectedTarget,
         safetyChecklist: [...checklistTuple],
       });
+      this.suppressStaleTerminalSync = false;
       const resolved = normalizeStartOtaStatus(status, this.selectedTarget, this.sourceTrack);
       if (resolved.startHoldMs !== null) {
         this.otaProgress = resolved.nextStatus;
@@ -756,6 +769,7 @@ export class OtaStore {
     this.prepareGate.invalidate();
     this.cacheStatusGate.invalidate();
     this.lastLinkKey = null;
+    this.suppressStaleTerminalSync = false;
     this.isRunningPreflight = false;
     this.isPreparingOfficial = false;
     this.stopHoldTimerOnly();
@@ -764,6 +778,7 @@ export class OtaStore {
 
   clearFot(): void {
     if (this.isOtaActive || this.isFlashing) return;
+    this.resetTerminalProgressIfIdle();
     const prevSource = this.preparedSource;
     const prevPath = this.activeFotPath;
     this.fotCheck = null;
