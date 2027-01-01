@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppUpdaterApi } from '../api/updater';
+import { enUS, formatCommandError, zhCN } from '../i18n';
 import { AppUpdaterStore } from '../stores/updater.svelte';
 import type {
   AppUpdateCheckResultDto,
@@ -18,6 +19,8 @@ function createSampleCheckResult(
     updateAvailable: true,
     isPrerelease: true,
     canAutoInstall: true,
+    installSource: 'direct',
+    packageManagerCommand: null,
     releaseNotes: 'Added native self-updater and audio improvements.',
     publishedAt: '2026-12-31T10:00:00Z',
     releaseUrl: 'https://github.com/awsl1414/mm3a-studio/releases/tag/v0.2.0',
@@ -268,5 +271,74 @@ describe('AppUpdaterStore 状态机、进度流、OTA 安全阻断与偏好持�
     expect(store.lastError).toBeNull();
 
     store.destroy();
+  });
+
+  it('包管理器托管安装（Homebrew / Pacman / DEB / RPM）Fail-Closed 拦截应用内安装并透传升级命令', async () => {
+    const cases = [
+      {
+        installSource: 'homebrew_cask' as const,
+        packageManagerCommand: 'brew upgrade --cask mm3a-studio',
+        expectedZhName: 'Homebrew',
+      },
+      {
+        installSource: 'pacman' as const,
+        packageManagerCommand: 'yay -Syu mm3a-studio-pre-bin',
+        expectedZhName: 'Pacman',
+      },
+      {
+        installSource: 'deb' as const,
+        packageManagerCommand: 'sudo apt install ./MM3A-Studio-v0.2.0-amd64.deb',
+        expectedZhName: 'DEB',
+      },
+      {
+        installSource: 'rpm' as const,
+        packageManagerCommand: 'sudo dnf upgrade ./MM3A-Studio-v0.2.0-x86_64.rpm',
+        expectedZhName: 'RPM',
+      },
+    ];
+
+    for (const item of cases) {
+      const { api } = createFakeUpdaterApi({
+        checkAppUpdate: vi.fn(async () =>
+          createSampleCheckResult({
+            canAutoInstall: false,
+            installSource: item.installSource,
+            packageManagerCommand: item.packageManagerCommand,
+          }),
+        ),
+      });
+      const store = new AppUpdaterStore({
+        api,
+        isOtaInProgress: () => false,
+      });
+      await store.attach();
+      await store.checkForUpdates();
+
+      expect(store.installSource).toBe(item.installSource);
+      expect(store.isManagedByPackageManager).toBe(true);
+      expect(store.packageManagerCommand).toBe(item.packageManagerCommand);
+
+      const installed = await store.installUpdate();
+      expect(installed).toBe(false);
+      expect(api.installAppUpdate).not.toHaveBeenCalled();
+      expect(store.lastError?.code).toBe('UNSUPPORTED_CAPABILITY');
+      expect(store.lastError?.details?.reason).toBe('managed_by_package_manager');
+      expect(store.lastError?.details?.installSource).toBe(item.installSource);
+      expect(store.lastError?.details?.packageManagerCommand).toBe(item.packageManagerCommand);
+
+      const err = store.lastError;
+      expect(err).not.toBeNull();
+      if (!err) throw new Error('expected managed_by_package_manager error');
+
+      const zhFormatted = formatCommandError(err, zhCN, 'zh-CN');
+      expect(zhFormatted).toContain(item.expectedZhName);
+      expect(zhFormatted).toContain(item.packageManagerCommand);
+
+      const enFormatted = formatCommandError(err, enUS, 'en-US');
+      expect(enFormatted).toContain(item.expectedZhName);
+      expect(enFormatted).toContain(item.packageManagerCommand);
+
+      store.destroy();
+    }
   });
 });

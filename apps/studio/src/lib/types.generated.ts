@@ -200,9 +200,11 @@ export interface AppUpdateCheckResultDto {
   canAutoInstall: boolean;
   checkedAtMs: number;
   currentVersion: string;
+  installSource: AppUpdateInstallSource;
   isPrerelease: boolean;
   latestVersion: string | null;
   manifestUrl: string | null;
+  packageManagerCommand: string | null;
   platform: string;
   publishedAt: string | null;
   releaseNotes: string | null;
@@ -216,6 +218,9 @@ export interface AppUpdateInstallResultDto {
   readyToRestart: boolean;
   restarted: boolean;
 }
+
+export type AppUpdateInstallSource =
+  'direct' | 'homebrew_cask' | 'pacman' | 'deb' | 'rpm' | 'mobile';
 
 export interface AppUpdatePreferencesDto {
   autoCheckOnStartup: boolean;

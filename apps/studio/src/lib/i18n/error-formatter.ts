@@ -338,6 +338,23 @@ export function formatCommandError(error: CommandError, m: Messages, locale: Stu
       return r.app_update_open_url_failed;
     case 'mobile_auto_install_unsupported':
       return r.mobile_auto_install_unsupported;
+    case 'managed_by_package_manager': {
+      const sourceKey = typeof details.installSource === 'string' ? details.installSource : '';
+      const managerNames = m.settings.appUpdate.packageManagers;
+      const managerLabel =
+        sourceKey === 'homebrew_cask' ||
+        sourceKey === 'pacman' ||
+        sourceKey === 'deb' ||
+        sourceKey === 'rpm'
+          ? managerNames[sourceKey].name
+          : asString(details.installSource, 'package manager');
+      const command =
+        typeof details.packageManagerCommand === 'string' &&
+        details.packageManagerCommand.trim().length > 0
+          ? details.packageManagerCommand.trim()
+          : undefined;
+      return r.managed_by_package_manager(managerLabel, command);
+    }
     default:
       break;
   }

@@ -230,6 +230,7 @@ fn register_studio_shared_dtos(reg: &mut SchemaRegistry) {
         "LiquidGlassCapabilitiesDto",
     );
     reg.register_in::<crate::liquid_glass::LiquidGlassApplyRequest>("LiquidGlassApplyRequest");
+    reg.register_out::<crate::updater_source::AppUpdateInstallSource>("AppUpdateInstallSource");
     reg.register_out::<crate::updater::AppUpdateProgressStage>("AppUpdateProgressStage");
     reg.register_out::<crate::updater::AppUpdateCheckResult>("AppUpdateCheckResultDto");
     reg.register_out::<crate::updater::AppUpdateProgressEvent>("AppUpdateProgressEventDto");

@@ -213,6 +213,10 @@ export const errors = {
       'Unable to open the system browser automatically. Visit the official release page manually.',
     mobile_auto_install_unsupported:
       'Use the package download link or official release page to update on mobile.',
+    managed_by_package_manager: (manager: string, command?: string) =>
+      command
+        ? `Managed by ${manager}. In-app overwrite is disabled; run: ${command}`
+        : `Managed by ${manager}. In-app overwrite is disabled; upgrade through your package manager.`,
   },
   fallbackWithDetail: (baseMessage: string, technicalDetail: string) =>
     `${baseMessage} (${technicalDetail})`,

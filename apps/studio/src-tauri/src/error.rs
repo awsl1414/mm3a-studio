@@ -161,7 +161,6 @@ impl CommandError {
         }
     }
 
-    #[cfg(any(not(desktop), test))]
     pub fn unsupported_platform_capability(
         feature: &'static str,
         reason: &'static str,
@@ -174,6 +173,27 @@ impl CommandError {
             details: Some(json!({
                 "reason": reason,
                 "feature": feature,
+            })),
+        }
+    }
+
+    pub fn managed_by_package_manager(install_source: &'static str, command: Option<&str>) -> Self {
+        let message = match command {
+            Some(cmd) => format!(
+                "当前应用由系统包管理器（{install_source}）托管，已禁止应用内覆盖安装，请执行 `{cmd}` 完成升级"
+            ),
+            None => format!(
+                "当前应用由系统包管理器（{install_source}）托管，已禁止应用内覆盖安装，请通过对应包管理器完成升级"
+            ),
+        };
+        Self {
+            code: ErrorCode::UnsupportedCapability,
+            message,
+            recoverable: true,
+            details: Some(json!({
+                "reason": "managed_by_package_manager",
+                "installSource": install_source,
+                "packageManagerCommand": command,
             })),
         }
     }

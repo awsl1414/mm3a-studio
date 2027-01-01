@@ -3,11 +3,21 @@ import { APP_UPDATE_CONSTANTS, createDefaultAppUpdatePreferences } from '../cons
 import { normalizeCommandError } from '../transport';
 import type {
   AppUpdateCheckResultDto,
+  AppUpdateInstallSource,
   AppUpdatePreferencesDto,
   AppUpdateProgressEventDto,
   AppUpdateProgressStage,
   CommandError,
 } from '../types';
+
+export type PackageManagerInstallSource = Exclude<AppUpdateInstallSource, 'direct' | 'mobile'>;
+
+export function isPackageManagerInstallSource(
+  source: AppUpdateInstallSource | null | undefined,
+): source is PackageManagerInstallSource {
+  return source === 'homebrew_cask' || source === 'pacman' || source === 'deb' || source === 'rpm';
+}
+
 import { LatestRequestGate } from '../utils/latest-request-gate';
 
 export type AppUpdateStatus =
@@ -94,6 +104,19 @@ export class AppUpdaterStore {
 
   get isPreviewRuntime(): boolean {
     return this.apiProvider().isPreview;
+  }
+
+  get installSource(): AppUpdateInstallSource | null {
+    return this.checkResult?.installSource ?? null;
+  }
+
+  get isManagedByPackageManager(): boolean {
+    return isPackageManagerInstallSource(this.checkResult?.installSource);
+  }
+
+  get packageManagerCommand(): string | null {
+    const cmd = this.checkResult?.packageManagerCommand?.trim();
+    return cmd && cmd.length > 0 ? cmd : null;
   }
 
   applyPreferencesFromHost(prefs: AppUpdatePreferencesDto | undefined): void {
@@ -235,6 +258,23 @@ export class AppUpdaterStore {
     }
     if (this.isOtaInProgressFn()) {
       this.lastError = createOtaBlockedError('install_app_update');
+      return false;
+    }
+    if (this.isManagedByPackageManager) {
+      const source = this.checkResult?.installSource ?? 'homebrew_cask';
+      const cmd = this.packageManagerCommand;
+      this.lastError = {
+        code: 'UNSUPPORTED_CAPABILITY',
+        message: cmd
+          ? `App is managed by ${source}; run ${cmd} to upgrade`
+          : `App is managed by ${source}; use your package manager to upgrade`,
+        recoverable: true,
+        details: {
+          reason: 'managed_by_package_manager',
+          installSource: source,
+          packageManagerCommand: cmd,
+        },
+      };
       return false;
     }
     if (!this.checkResult?.updateAvailable || !this.checkResult.canAutoInstall) {

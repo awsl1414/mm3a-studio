@@ -329,6 +329,31 @@ export const settings = {
     skipVersionButton: 'Skip This Version',
     clearSkipButton: 'Restore Reminder',
     prereleaseBadge: 'Pre-release',
+    packageManagers: {
+      homebrew_cask: {
+        name: 'Homebrew',
+        badge: 'Managed by Homebrew',
+      },
+      pacman: {
+        name: 'Pacman',
+        badge: 'Managed by Pacman',
+      },
+      deb: {
+        name: 'DEB',
+        badge: 'Managed by DEB',
+      },
+      rpm: {
+        name: 'RPM',
+        badge: 'Managed by RPM',
+      },
+    },
+    packageManagerUpdateHint: (manager: string) =>
+      `Installed via ${manager}. Run the command below in a terminal to upgrade.`,
+    packageManagerUpToDateDesc: (version: string, manager: string) =>
+      `Version v${version} is up to date. Updates are managed by ${manager}.`,
+    packageManagerCommandLabel: 'Upgrade Command',
+    copyCommandButton: 'Copy Command',
+    copiedCommandButton: 'Copied',
     statusBadges: {
       idle: 'Not Checked',
       checking: 'Checking',

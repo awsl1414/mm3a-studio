@@ -31,6 +31,7 @@ mod tests;
 #[cfg(desktop)]
 mod tray;
 mod updater;
+mod updater_source;
 
 #[cfg(feature = "dto-schema")]
 pub use dto::export_studio_dto_schema_json;

@@ -1,21 +1,28 @@
 <script lang="ts">
 import {
   AlertCircle,
+  Check,
   CheckCircle2,
+  Copy,
   Download,
   ExternalLink,
   Loader2,
+  Package,
   RefreshCw,
   RotateCcw,
   ShieldAlert,
   Sparkles,
 } from '@lucide/svelte';
+import { onDestroy } from 'svelte';
 import { APP_UPDATE_CONSTANTS } from '../../lib/constants';
 import { formatCommandError } from '../../lib/i18n';
 import { deviceStore, updaterStore } from '../../lib/stores';
+import { isPackageManagerInstallSource } from '../../lib/stores/updater.svelte';
 import { useViewI18n } from '../../lib/view-active-context';
 import StudioSwitch from '../StudioSwitch.svelte';
 import { SectionCard, SettingRow, StatusBanner } from '../ui';
+
+const COPY_RESET_MS = 1_600;
 
 const viewI18n = useViewI18n();
 let m = $derived(viewI18n.m);
@@ -27,6 +34,23 @@ let prefs = $derived(updaterStore.preferences);
 let isOtaBlocked = $derived(updaterStore.isOtaBlocked);
 let isMobile = $derived(deviceStore.extendedPlatform.isMobile);
 let isAndroid = $derived(deviceStore.extendedPlatform.os === 'android');
+let packageManagerSource = $derived(
+  isPackageManagerInstallSource(result?.installSource) ? result.installSource : null,
+);
+let packageManagerInfo = $derived(
+  packageManagerSource ? copy.packageManagers[packageManagerSource] : null,
+);
+let packageManagerCommand = $derived(updaterStore.packageManagerCommand);
+
+let copiedCommand = $state(false);
+let copyTimer: ReturnType<typeof setTimeout> | null = null;
+
+onDestroy(() => {
+  if (copyTimer) {
+    clearTimeout(copyTimer);
+    copyTimer = null;
+  }
+});
 
 let statusBadge = $derived.by(() => {
   switch (status) {
@@ -114,6 +138,25 @@ function handleRestart(): void {
 function handleOpenUrl(url: string): void {
   void updaterStore.openExternalUrl(url);
 }
+
+async function handleCopyCommand(): Promise<void> {
+  if (!packageManagerCommand || typeof navigator === 'undefined' || !navigator.clipboard) return;
+  try {
+    await navigator.clipboard.writeText(packageManagerCommand);
+    copiedCommand = true;
+    if (copyTimer) clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => {
+      copiedCommand = false;
+      copyTimer = null;
+    }, COPY_RESET_MS);
+  } catch (err) {
+    deviceStore.reportError({
+      code: 'INTERNAL_ERROR',
+      message: err instanceof Error ? err.message : 'Clipboard write failed',
+      recoverable: true,
+    });
+  }
+}
 </script>
 
 <div data-settings-card="app_update" class="contents">
@@ -147,6 +190,16 @@ function handleOpenUrl(url: string): void {
         {/if}
         <span>{statusBadge.label}</span>
       </span>
+      {#if packageManagerInfo}
+        <span
+          data-testid="app-update-install-source-badge"
+          data-install-source={packageManagerSource}
+          class="inline-flex items-center gap-1 rounded-full border border-accent-cyan/35 bg-accent-cyan/10 px-2.5 py-0.5 text-[10px] font-semibold text-accent-cyan"
+        >
+          <Package class="h-3 w-3" />
+          <span>{packageManagerInfo.badge}</span>
+        </span>
+      {/if}
     {/snippet}
 
     {#snippet headerRight()}
@@ -266,14 +319,49 @@ function handleOpenUrl(url: string): void {
           </p>
         {/if}
 
-        {#if !result.canAutoInstall}
+        {#if packageManagerInfo}
+          <p data-testid="app-update-pkg-hint" class="text-xs leading-relaxed text-studio-muted">
+            {copy.packageManagerUpdateHint(packageManagerInfo.name)}
+          </p>
+
+          {#if packageManagerCommand}
+            <div
+              data-testid="app-update-pkg-command-box"
+              class="space-y-1.5 rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border-soft)] bg-studio-bg/80 p-2.5"
+            >
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-[11px] font-medium text-studio-muted">
+                  {copy.packageManagerCommandLabel}
+                </span>
+                <button
+                  type="button"
+                  data-testid="app-update-copy-command-btn"
+                  onclick={() => void handleCopyCommand()}
+                  class="studio-btn-secondary studio-focus-ring inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3 py-1 text-[11px] font-medium text-studio-ink hover:bg-studio-elevated"
+                >
+                  {#if copiedCommand}
+                    <Check class="h-3 w-3 text-accent-emerald" />
+                    <span class="text-accent-emerald">{copy.copiedCommandButton}</span>
+                  {:else}
+                    <Copy class="h-3 w-3" />
+                    <span>{copy.copyCommandButton}</span>
+                  {/if}
+                </button>
+              </div>
+              <pre
+                data-testid="app-update-pkg-command-text"
+                class="overflow-x-auto rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border-soft)] bg-studio-surface px-2.5 py-2 font-mono text-[11px] leading-relaxed text-studio-ink"
+              >{packageManagerCommand}</pre>
+            </div>
+          {/if}
+        {:else if !result.canAutoInstall}
           <p class="text-xs leading-relaxed text-studio-muted">
             {isMobile ? copy.mobileManualHint : copy.manualFallbackHint}
           </p>
         {/if}
 
         <div class="flex flex-wrap items-center gap-2">
-          {#if result.canAutoInstall && !isMobile}
+          {#if result.canAutoInstall && !isMobile && !packageManagerInfo}
             <button
               type="button"
               data-testid="app-update-install-btn"
@@ -284,7 +372,7 @@ function handleOpenUrl(url: string): void {
               <Download class="h-3.5 w-3.5" />
               <span>{copy.installButton}</span>
             </button>
-          {:else if isAndroid && result.androidApkUrl}
+          {:else if isAndroid && result.androidApkUrl && !packageManagerInfo}
             <button
               type="button"
               data-testid="app-update-download-apk-btn"
@@ -322,8 +410,10 @@ function handleOpenUrl(url: string): void {
         </div>
       </div>
     {:else if status === 'up_to_date'}
-      <p class="px-1 text-xs text-studio-muted">
-        {copy.upToDateDesc(updaterStore.currentVersion)}
+      <p data-testid="app-update-up-to-date-text" class="px-1 text-xs text-studio-muted">
+        {packageManagerInfo
+          ? copy.packageManagerUpToDateDesc(updaterStore.currentVersion, packageManagerInfo.name)
+          : copy.upToDateDesc(updaterStore.currentVersion)}
       </p>
     {/if}
 

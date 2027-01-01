@@ -203,6 +203,8 @@ export function createSystemHandlers(
         updateAvailable: false,
         isPrerelease: false,
         canAutoInstall: false,
+        installSource: 'direct',
+        packageManagerCommand: null,
         releaseNotes: null,
         publishedAt: null,
         releaseUrl: APP_UPDATE_CONSTANTS.RELEASES_URL,

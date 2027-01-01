@@ -174,6 +174,10 @@ export const errors = {
     app_update_not_ready: '尚未完成新版本安装，请先下载并安装更新包后再重启。',
     app_update_open_url_failed: '无法自动拉起系统浏览器，请手动访问官方发布页。',
     mobile_auto_install_unsupported: '移动端请通过安装包链接或官方发布页完成更新。',
+    managed_by_package_manager: (manager: string, command?: string) =>
+      command
+        ? `当前应用由 ${manager} 管理，已禁止应用内覆盖安装，请在终端执行：${command}`
+        : `当前应用由 ${manager} 管理，已禁止应用内覆盖安装，请通过对应包管理器完成升级。`,
   },
   fallbackWithDetail: (baseMessage: string, technicalDetail: string) =>
     `${baseMessage}（${technicalDetail}）`,

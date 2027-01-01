@@ -326,6 +326,31 @@ export const settings = {
     skipVersionButton: '忽略此版本',
     clearSkipButton: '恢复提醒',
     prereleaseBadge: '预发布版',
+    packageManagers: {
+      homebrew_cask: {
+        name: 'Homebrew',
+        badge: '由 Homebrew 管理',
+      },
+      pacman: {
+        name: 'Pacman',
+        badge: '由 Pacman 管理',
+      },
+      deb: {
+        name: 'DEB',
+        badge: '由 DEB 管理',
+      },
+      rpm: {
+        name: 'RPM',
+        badge: '由 RPM 管理',
+      },
+    },
+    packageManagerUpdateHint: (manager: string) =>
+      `当前版本由 ${manager} 管理，请在终端运行下方命令完成升级。`,
+    packageManagerUpToDateDesc: (version: string, manager: string) =>
+      `当前版本 v${version} 已是最新，更新由 ${manager} 接管。`,
+    packageManagerCommandLabel: '升级命令',
+    copyCommandButton: '复制命令',
+    copiedCommandButton: '已复制',
     statusBadges: {
       idle: '未检查',
       checking: '检查中',

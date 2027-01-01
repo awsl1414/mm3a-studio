@@ -23,6 +23,9 @@ use url::Url;
 use crate::dto::PlatformCapabilities;
 use crate::error::CommandError;
 use crate::state::StudioState;
+use crate::updater_source::{
+    AppUpdateInstallSource, detect_current_install_source_async, ensure_in_app_install_allowed,
+};
 
 /// 目标 GitHub Releases 仓库标识。
 pub const GITHUB_REPO: &str = "awsl1414/mm3a-studio";
@@ -32,6 +35,7 @@ pub const GITHUB_RELEASES_API_URL: &str =
 /// GitHub Releases 网页兜底入口。
 pub const GITHUB_RELEASES_PAGE_URL: &str = "https://github.com/awsl1414/mm3a-studio/releases";
 /// 桌面端流式下载与安装进度事件名。
+#[cfg(desktop)]
 pub const APP_UPDATE_PROGRESS_EVENT: &str = "app-update-progress";
 
 const UPDATER_USER_AGENT: &str = concat!("mm3a-studio/", env!("CARGO_PKG_VERSION"));
@@ -86,6 +90,8 @@ pub struct AppUpdateCheckResult {
     pub update_available: bool,
     pub is_prerelease: bool,
     pub can_auto_install: bool,
+    pub install_source: AppUpdateInstallSource,
+    pub package_manager_command: Option<String>,
     pub release_notes: Option<String>,
     pub published_at: Option<String>,
     pub release_url: String,
@@ -107,6 +113,7 @@ pub enum AppUpdateProgressStage {
 }
 
 /// `app-update-progress` 实时进度事件载荷。
+#[cfg(any(desktop, feature = "dto-schema"))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
@@ -147,6 +154,7 @@ struct UpdaterRuntimeInner {
     pending_manifest_url: Option<String>,
     pending_version: Option<String>,
     ready_to_restart: bool,
+    #[cfg(desktop)]
     installing: bool,
 }
 
@@ -489,8 +497,10 @@ async fn probe_desktop_auto_install(
 }
 
 /// 跨平台检查 GitHub Releases 新版本：
-/// - 桌面端在目标 Release 存在 `latest.json` 时动态注入端点探测原生 Minisign 验签自动更新能力；
-/// - 缺失 `latest.json` 或移动端时仍清晰返回版本元数据与下载/发布页链接（`canAutoInstall: false`）。
+/// - 独立安装桌面端（DMG / NSIS / `AppImage`）在目标 Release 存在 `latest.json` 时探测原生 Minisign 验签自动更新能力；
+/// - 包管理器托管安装（Homebrew Cask / Pacman / DEB / RPM）与非 `AppImage` 桌面 Linux 强制置 `can_auto_install = false`
+///   并跳过 `latest.json` 探测，同时返回对应包管理器升级命令与新版发布元信息；
+/// - 移动端返回版本元数据与下载/发布页链接（`installSource: "mobile"`, `canAutoInstall: false`）。
 pub async fn check_app_update(
     app: &AppHandle,
     state: &StudioState,
@@ -502,18 +512,25 @@ pub async fn check_app_update(
     let effective_include_pre =
         include_prereleases.unwrap_or_else(|| state.app_update_preferences().include_prereleases);
     let platform = PlatformCapabilities::current().os;
+    let detected_source = detect_current_install_source_async().await;
 
     let releases = fetch_github_releases(GITHUB_RELEASES_API_URL).await?;
     let selected = select_latest_release(&releases, &current_ver, effective_include_pre);
 
     let result = match selected {
         Some(rel) => {
+            let package_manager_command =
+                detected_source.package_manager_command(Some(&rel.tag_name));
             #[cfg(desktop)]
-            let can_auto_install = match rel.manifest_url.as_deref() {
-                Some(manifest_url) => probe_desktop_auto_install(app, manifest_url)
-                    .await
-                    .unwrap_or(false),
-                None => false,
+            let can_auto_install = if detected_source.allows_auto_install {
+                match rel.manifest_url.as_deref() {
+                    Some(manifest_url) => probe_desktop_auto_install(app, manifest_url)
+                        .await
+                        .unwrap_or(false),
+                    None => false,
+                }
+            } else {
+                false
             };
             #[cfg(not(desktop))]
             let can_auto_install = false;
@@ -525,6 +542,8 @@ pub async fn check_app_update(
                 update_available: true,
                 is_prerelease: rel.is_prerelease,
                 can_auto_install,
+                install_source: detected_source.source,
+                package_manager_command,
                 release_notes: rel.release_notes,
                 published_at: rel.published_at,
                 release_url: rel.release_url,
@@ -541,6 +560,8 @@ pub async fn check_app_update(
             update_available: false,
             is_prerelease: false,
             can_auto_install: false,
+            install_source: detected_source.source,
+            package_manager_command: detected_source.package_manager_command(None),
             release_notes: None,
             published_at: None,
             release_url: GITHUB_RELEASES_PAGE_URL.to_owned(),
@@ -577,7 +598,8 @@ fn compute_percent(downloaded: u64, total: Option<u64>) -> Option<u8> {
 }
 
 /// 桌面端流式下载、Ed25519 Minisign 验签并安装应用更新；
-/// 入口、下载前、安装前及重启前四点强制执行 ADR-005 BLE `FF15` OTA 阻断检查。
+/// 入口强制执行 ADR-005 BLE `FF15` OTA 阻断与包管理器 Fail-Closed 硬拦截，
+/// 严禁原地覆写包管理器托管文件，并在下载前、安装前及重启前再次校验 OTA 状态。
 pub async fn download_and_install_app_update(
     app: &AppHandle,
     state: &StudioState,
@@ -585,6 +607,16 @@ pub async fn download_and_install_app_update(
     auto_restart: bool,
 ) -> Result<AppUpdateInstallResult, CommandError> {
     ensure_not_in_ota(state, "install_app_update")?;
+
+    let detected_source = detect_current_install_source_async().await;
+    let last_tag = {
+        let inner = updater_state.inner.lock().await;
+        inner
+            .last_check
+            .as_ref()
+            .and_then(|res| res.tag_name.clone())
+    };
+    ensure_in_app_install_allowed(&detected_source, last_tag.as_deref())?;
 
     #[cfg(not(desktop))]
     {
@@ -870,236 +902,4 @@ pub fn open_app_update_url_blocking(raw_url: &str) -> Result<String, CommandErro
     }
 
     Ok(url_str.to_owned())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::error::ErrorCode;
-
-    fn sample_release(
-        tag: &str,
-        draft: bool,
-        prerelease: bool,
-        assets: Vec<(&str, &str)>,
-    ) -> GitHubReleaseRecord {
-        GitHubReleaseRecord {
-            tag_name: tag.to_owned(),
-            name: Some(format!("MM3A Studio {tag}")),
-            body: Some(format!("Release notes for {tag}")),
-            draft,
-            prerelease,
-            published_at: Some("2026-12-31T12:00:00Z".to_owned()),
-            html_url: format!("https://github.com/awsl1414/mm3a-studio/releases/tag/{tag}"),
-            assets: assets
-                .into_iter()
-                .map(|(name, url)| GitHubReleaseAsset {
-                    name: name.to_owned(),
-                    browser_download_url: url.to_owned(),
-                })
-                .collect(),
-        }
-    }
-
-    #[test]
-    fn semver_tag_parsing_and_comparison() {
-        let v010 = parse_semver_tag("v0.1.0").unwrap();
-        let v020_rc1 = parse_semver_tag("v0.2.0-rc.1").unwrap();
-        let v020 = parse_semver_tag("0.2.0").unwrap();
-        assert!(v020_rc1 > v010);
-        assert!(v020 > v020_rc1);
-
-        let err = parse_semver_tag("not-a-semver").unwrap_err();
-        assert_eq!(err.code, ErrorCode::InvalidArgs);
-    }
-
-    #[test]
-    fn prerelease_and_draft_filtering_behaves_deterministically() {
-        let current = parse_semver_tag("0.1.0").unwrap();
-        let releases = vec![
-            sample_release("v0.3.0", true, false, vec![]),
-            sample_release(
-                "v0.2.0-rc.1",
-                false,
-                true,
-                vec![(
-                    "latest.json",
-                    "https://github.com/awsl1414/mm3a-studio/releases/download/v0.2.0-rc.1/latest.json",
-                )],
-            ),
-            sample_release(
-                "v0.1.5",
-                false,
-                false,
-                vec![
-                    (
-                        "latest.json",
-                        "https://github.com/awsl1414/mm3a-studio/releases/download/v0.1.5/latest.json",
-                    ),
-                    (
-                        "MM3A-Studio-v0.1.5-arm64-v8a.apk",
-                        "https://github.com/awsl1414/mm3a-studio/releases/download/v0.1.5/MM3A-Studio-v0.1.5-arm64-v8a.apk",
-                    ),
-                ],
-            ),
-            sample_release("v0.1.0", false, true, vec![]),
-        ];
-
-        // 开启 Pre-release 时应选中 v0.2.0-rc.1（跳过 draft v0.3.0）
-        let with_pre = select_latest_release(&releases, &current, true).unwrap();
-        assert_eq!(with_pre.version.to_string(), "0.2.0-rc.1");
-        assert!(with_pre.is_prerelease);
-        assert!(with_pre.manifest_url.is_some());
-
-        // 关闭 Pre-release 时应选中正式版 v0.1.5 并提取 Android APK 链接
-        let stable_only = select_latest_release(&releases, &current, false).unwrap();
-        assert_eq!(stable_only.version.to_string(), "0.1.5");
-        assert!(!stable_only.is_prerelease);
-        assert!(
-            stable_only
-                .android_apk_url
-                .as_deref()
-                .is_some_and(|u| u.ends_with("arm64-v8a.apk"))
-        );
-
-        // 当前已为最新或更高版本时返回 None
-        let already_latest =
-            select_latest_release(&releases, &parse_semver_tag("0.2.0").unwrap(), true);
-        assert!(already_latest.is_none());
-    }
-
-    #[test]
-    fn missing_latest_json_degrades_gracefully_with_release_metadata() {
-        let current = parse_semver_tag("0.1.0").unwrap();
-        let releases = vec![sample_release(
-            "v0.1.1",
-            false,
-            true,
-            vec![(
-                "MM3A-Studio-v0.1.1-aarch64.dmg",
-                "https://github.com/awsl1414/mm3a-studio/releases/download/v0.1.1/MM3A-Studio-v0.1.1-aarch64.dmg",
-            )],
-        )];
-
-        let selected = select_latest_release(&releases, &current, true).unwrap();
-        assert_eq!(selected.version.to_string(), "0.1.1");
-        assert_eq!(selected.manifest_url, None);
-        assert_eq!(
-            selected.release_url,
-            "https://github.com/awsl1414/mm3a-studio/releases/tag/v0.1.1"
-        );
-    }
-
-    #[test]
-    fn update_url_allowlist_blocks_ssrf_and_non_github_hosts() {
-        assert!(
-            validate_allowed_update_url(
-                "https://api.github.com/repos/awsl1414/mm3a-studio/releases?per_page=10"
-            )
-            .is_ok()
-        );
-        assert!(
-            validate_allowed_update_url(
-                "https://github.com/awsl1414/mm3a-studio/releases/download/v0.2.0/latest.json"
-            )
-            .is_ok()
-        );
-        assert!(
-            validate_allowed_update_url(
-                "https://objects.githubusercontent.com/github-production-release-asset-2e65be/asset"
-            )
-            .is_ok()
-        );
-        assert!(
-            validate_allowed_update_url(
-                "https://release-assets.githubusercontent.com/github-production-release-asset-2e65be/asset"
-            )
-            .is_ok()
-        );
-
-        let rejected_cases = [
-            "http://github.com/awsl1414/mm3a-studio/releases",
-            "https://evil.example.com/latest.json",
-            "https://github.com/other-org/evil-repo/releases/download/v1.0.0/latest.json",
-            "https://api.github.com/repos/other-org/evil-repo/releases",
-            "https://user:pass@github.com/awsl1414/mm3a-studio/releases",
-            "https://github.com:8443/awsl1414/mm3a-studio/releases",
-            "https://127.0.0.1/latest.json",
-            "file:///etc/passwd",
-        ];
-        for bad in rejected_cases {
-            let err = validate_allowed_update_url(bad).unwrap_err();
-            assert_eq!(
-                err.code,
-                ErrorCode::InvalidArgs,
-                "应拒绝非法更新链接 `{bad}`"
-            );
-        }
-    }
-
-    #[test]
-    fn ble_ota_in_progress_blocks_install_and_restart_hard_gate() {
-        let state = StudioState::default();
-        assert!(!state.is_ota_in_progress());
-        assert!(ensure_not_in_ota(&state, "install_app_update").is_ok());
-        assert!(ensure_not_in_ota(&state, "restart_to_apply_update").is_ok());
-
-        for active_phase in ["handshaking", "streaming", "post_commit_hold"] {
-            state.set_ota_phase_for_test(active_phase);
-            assert!(state.is_ota_in_progress());
-
-            let install_err = ensure_not_in_ota(&state, "install_app_update").unwrap_err();
-            assert_eq!(install_err.code, ErrorCode::OtaInProgressBlocked);
-            assert_eq!(
-                install_err
-                    .details
-                    .as_ref()
-                    .and_then(|v| v.get("reason"))
-                    .and_then(|v| v.as_str()),
-                Some("ota_in_progress_blocked")
-            );
-
-            let restart_err = ensure_not_in_ota(&state, "restart_to_apply_update").unwrap_err();
-            assert_eq!(restart_err.code, ErrorCode::OtaInProgressBlocked);
-        }
-
-        state.set_ota_phase_for_test("idle");
-        assert!(!state.is_ota_in_progress());
-        assert!(ensure_not_in_ota(&state, "install_app_update").is_ok());
-    }
-
-    #[tokio::test]
-    async fn app_update_preferences_persist_and_normalize_off_lock() {
-        let state = StudioState::default();
-        let initial = state.app_update_preferences();
-        assert!(initial.auto_check_on_startup);
-        assert_eq!(
-            initial.include_prereleases,
-            mm3a_core::default_include_prereleases_for_version(env!("CARGO_PKG_VERSION"))
-        );
-        assert_eq!(initial.skipped_version, None);
-
-        let outcome = state
-            .set_app_update_preferences_with_change_async(mm3a_core::AppUpdatePreferences {
-                auto_check_on_startup: false,
-                include_prereleases: false,
-                skipped_version: Some("  v0.2.0  ".to_owned()),
-            })
-            .await
-            .unwrap();
-        assert!(outcome.changed);
-        assert_eq!(
-            outcome.preferences.app_update.skipped_version.as_deref(),
-            Some("0.2.0")
-        );
-
-        // 幂等重复写入不触发无谓写盘与 revision 递增
-        let rev_before = state.snapshot().unwrap().revision;
-        let same = state
-            .set_app_update_preferences_with_change_async(outcome.preferences.app_update.clone())
-            .await
-            .unwrap();
-        assert!(!same.changed);
-        assert_eq!(state.snapshot().unwrap().revision, rev_before);
-    }
 }

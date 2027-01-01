@@ -18,3 +18,4 @@ mod ota;
 mod peq;
 mod power_and_prefs;
 mod storage;
+mod updater;
