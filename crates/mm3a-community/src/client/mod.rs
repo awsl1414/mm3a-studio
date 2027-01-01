@@ -10,6 +10,7 @@
 mod auth;
 mod curves;
 mod http;
+mod ota;
 mod presets;
 mod social;
 
@@ -28,7 +29,7 @@ use crate::models::{
 use crate::region::{CommunityRegion, build_api_url};
 
 use http::{
-    append_query_params, build_ssrf_safe_redirect_policy, decode_envelope_or_direct, decode_json,
+    append_query_params, build_ssrf_safe_redirect_policy, decode_envelope_or_direct,
     validate_client_base_url,
 };
 
@@ -99,6 +100,7 @@ pub struct CommunityClient {
     catalog_service_base: String,
     mitsukiai_base: String,
     cdn_base: String,
+    has_custom_cdn_base: bool,
     auth: Arc<AuthSessionManager>,
 }
 
@@ -135,6 +137,7 @@ impl CommunityClient {
         let mitsukiai_base = config
             .community_api_base
             .unwrap_or_else(|| region.community_api_base().to_owned());
+        let has_custom_cdn_base = config.cdn_base.is_some();
         let cdn_base = config
             .cdn_base
             .unwrap_or_else(|| region.cdn_base().to_owned());
@@ -186,6 +189,7 @@ impl CommunityClient {
             catalog_service_base,
             mitsukiai_base,
             cdn_base,
+            has_custom_cdn_base,
             auth,
         })
     }
@@ -293,7 +297,7 @@ impl CommunityClient {
         let resp = self
             .send_json_request(self.api_http.get(self.products_all_url()), label)
             .await?;
-        decode_json(resp, label).await
+        decode_envelope_or_direct(resp, label).await
     }
 
     /// 获取 MM3A 单品元数据详情（`GET /api/v1/products/{MM3A_PRODUCT_UUID}`）。
@@ -311,7 +315,7 @@ impl CommunityClient {
         let resp = self
             .send_json_request(self.api_http.get(self.ota_configs_all_url()), label)
             .await?;
-        let entries: Vec<OtaReleaseEntry> = decode_json(resp, label).await?;
+        let entries: Vec<OtaReleaseEntry> = decode_envelope_or_direct(resp, label).await?;
         Ok(filter_mm3a_ota_releases(entries))
     }
 

@@ -18,8 +18,8 @@ use super::http::{
     validate_media_url_host, validate_path_segment, validate_relative_path,
 };
 
-/// 允许直接下载静态 PEQ 文件的官方 CDN 域名白名单（防 SSRF）。
-const ALLOWED_OFFICIAL_CDN_HOSTS: [&str; 2] =
+/// 允许直接下载静态 PEQ / OTA `.fot` 文件的官方 CDN 域名白名单（防 SSRF）。
+pub(super) const ALLOWED_OFFICIAL_CDN_HOSTS: [&str; 2] =
     ["cdn.moondroplab.tech", "kaigai.cdn.moondroplab.tech"];
 
 impl CommunityClient {
@@ -246,8 +246,50 @@ async fn decode_peq_page_response(
     })
 }
 
-/// 校验并解析静态 CDN PEQ 文件路径，防御 SSRF 与路径穿越攻击。
-fn validate_and_resolve_cdn_file_url(
+/// 校验已解析的静态 CDN URL 仅指向官方静态 CDN 域名或当前配置的同源 `cdn_base`。
+pub(super) fn validate_official_cdn_parsed_url(
+    parsed: &Url,
+    cdn_base: &str,
+    param: &'static str,
+) -> Result<(), CommunityError> {
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(CommunityError::InvalidPathSegment {
+            param,
+            reason: "静态 CDN URL 不允许携带内嵌凭据".to_owned(),
+        });
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| CommunityError::InvalidPathSegment {
+            param,
+            reason: "静态 CDN URL 缺少主机名".to_owned(),
+        })?;
+    let is_official_cdn = parsed.scheme() == "https"
+        && (parsed.port().is_none() || parsed.port() == Some(443))
+        && ALLOWED_OFFICIAL_CDN_HOSTS
+            .iter()
+            .any(|allowed| host.eq_ignore_ascii_case(allowed));
+    let matches_configured_cdn = Url::parse(cdn_base).is_ok_and(|base| {
+        let scheme_allowed =
+            parsed.scheme() == "https" || (parsed.scheme() == "http" && is_loopback_host(host));
+        scheme_allowed
+            && base.scheme() == parsed.scheme()
+            && base
+                .host_str()
+                .is_some_and(|bh| bh.eq_ignore_ascii_case(host))
+            && base.port_or_known_default() == parsed.port_or_known_default()
+    });
+    if !is_official_cdn && !matches_configured_cdn {
+        return Err(CommunityError::InvalidPathSegment {
+            param,
+            reason: format!("拒绝非官方 CDN 主机 `{host}`（防 SSRF）"),
+        });
+    }
+    Ok(())
+}
+
+/// 校验并解析静态 CDN 文件路径（PEQ / OTA `.fot`），防御 SSRF 与路径穿越攻击。
+pub(super) fn validate_and_resolve_cdn_file_url(
     cdn_base: &str,
     file_path: &str,
 ) -> Result<String, CommunityError> {
@@ -267,48 +309,16 @@ fn validate_and_resolve_cdn_file_url(
     {
         return Err(CommunityError::InvalidPathSegment {
             param: "file",
-            reason: "PEQ 文件路径包含非法字符、空白或路径穿越片段".to_owned(),
+            reason: "静态 CDN 文件路径包含非法字符、空白或路径穿越片段".to_owned(),
         });
     }
 
     if lower.starts_with("http://") || lower.starts_with("https://") {
         let parsed = Url::parse(trimmed).map_err(|_| CommunityError::InvalidPathSegment {
             param: "file",
-            reason: "PEQ 文件 URL 格式非法".to_owned(),
+            reason: "静态 CDN 文件 URL 格式非法".to_owned(),
         })?;
-        if !parsed.username().is_empty() || parsed.password().is_some() {
-            return Err(CommunityError::InvalidPathSegment {
-                param: "file",
-                reason: "PEQ 文件 URL 不允许携带内嵌凭据".to_owned(),
-            });
-        }
-        let host = parsed
-            .host_str()
-            .ok_or_else(|| CommunityError::InvalidPathSegment {
-                param: "file",
-                reason: "PEQ 文件 URL 缺少主机名".to_owned(),
-            })?;
-        let is_official_cdn = parsed.scheme() == "https"
-            && (parsed.port().is_none() || parsed.port() == Some(443))
-            && ALLOWED_OFFICIAL_CDN_HOSTS
-                .iter()
-                .any(|allowed| host.eq_ignore_ascii_case(allowed));
-        let matches_configured_cdn = Url::parse(cdn_base).is_ok_and(|base| {
-            let scheme_allowed =
-                parsed.scheme() == "https" || (parsed.scheme() == "http" && is_loopback_host(host));
-            scheme_allowed
-                && base.scheme() == parsed.scheme()
-                && base
-                    .host_str()
-                    .is_some_and(|bh| bh.eq_ignore_ascii_case(host))
-                && base.port_or_known_default() == parsed.port_or_known_default()
-        });
-        if !is_official_cdn && !matches_configured_cdn {
-            return Err(CommunityError::InvalidPathSegment {
-                param: "file",
-                reason: format!("拒绝非官方 CDN 主机 `{host}`（防 SSRF）"),
-            });
-        }
+        validate_official_cdn_parsed_url(&parsed, cdn_base, "file")?;
         return Ok(parsed.to_string());
     }
 

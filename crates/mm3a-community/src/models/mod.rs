@@ -33,10 +33,13 @@ pub use preset::{
 pub use response::{
     ApiEnvelopeResponse, CommunityFileType, OtaCatalogFilterReport, OtaReleaseEntry,
     PeqConfigPageResponse, ProductCatalogEntry, filter_mm3a_ota_releases,
+    select_mm3a_official_release,
 };
 
 /// 合法 MM3A Bluetrum `.fot` 固件容器的精确字节大小（`857,088 B`，勘误 E-10）。
 pub const EXPECTED_MM3A_FOT_SIZE_BYTES: u64 = FOT_CONTAINER_SIZE as u64;
+/// 官方目录已核实的 MM3A `1.2.5` 基线固件记录 UUID。
+pub const MM3A_OFFICIAL_125_UUID: &str = "1ce5db76-aa13-4e9f-a9b6-00b756142dcb";
 /// 官方目录误标的高通 `MM3A 1.2.2` 固件精确字节大小（`1,701,412 B`，勘误 E-10）。
 pub const MISLABELED_122_SIZE_BYTES: u64 = 1_701_412;
 /// 官方目录误标的高通 `MM3A 1.2.2` 记录 UUID（勘误 E-10）。

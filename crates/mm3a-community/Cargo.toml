@@ -10,7 +10,7 @@ description = "API-First 的 MOONDROP Hub 固件目录、社区 PEQ、频响曲�
 [features]
 default = ["client"]
 client = ["dep:reqwest", "dep:rustls", "dep:tokio", "dep:webpki-roots"]
-schemars = ["dep:schemars"]
+schemars = ["dep:schemars", "mm3a-protocol/schemars"]
 
 [dependencies]
 mm3a-protocol.workspace = true

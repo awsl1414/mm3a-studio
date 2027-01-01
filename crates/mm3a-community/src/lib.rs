@@ -40,11 +40,11 @@ pub use models::{
     CommunityCommentItemPayload, CommunityConfigTag, CommunityEngagementAction, CommunityFileType,
     CommunityPeqBand, CommunityPeqConfig, EXPECTED_MM3A_FOT_SIZE_BYTES, EndpointDescriptor,
     FrequencyResponseCurve, FrequencyResponsePoint, MISLABELED_122_FILE_MARKER,
-    MISLABELED_122_SIZE_BYTES, MISLABELED_122_UUID, OFFICIAL_SPEAKER_TARGET_CURVES,
-    OtaCatalogFilterReport, OtaReleaseEntry, PeqConfigPageResponse, PeqConfigType, PeqListQuery,
-    PeqOrderType, ProductCatalogEntry, ReferenceResponseEntry, SpeakerTargetCurveId,
-    SpeakerTargetCurveMeta, endpoint_catalog, filter_mm3a_ota_releases,
-    official_speaker_target_curves, parse_peq_file_json,
+    MISLABELED_122_SIZE_BYTES, MISLABELED_122_UUID, MM3A_OFFICIAL_125_UUID,
+    OFFICIAL_SPEAKER_TARGET_CURVES, OtaCatalogFilterReport, OtaReleaseEntry, PeqConfigPageResponse,
+    PeqConfigType, PeqListQuery, PeqOrderType, ProductCatalogEntry, ReferenceResponseEntry,
+    SpeakerTargetCurveId, SpeakerTargetCurveMeta, endpoint_catalog, filter_mm3a_ota_releases,
+    official_speaker_target_curves, parse_peq_file_json, select_mm3a_official_release,
 };
 pub use region::{
     CDN_OVERSEAS_STATIC_BASE_URL, CDN_SERVICE_BASE_URL, CDN_STATIC_BASE_URL, CommunityRegion,
