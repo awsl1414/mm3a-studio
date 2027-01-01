@@ -125,9 +125,9 @@ let resolvedStatusAria = $derived(statusAriaLabel ?? mobileCopy.statusPillAriaLa
 
 <style>
   .mobile-header-bar {
-    padding-top: max(0.5rem, env(safe-area-inset-top));
-    padding-left: max(1.125rem, env(safe-area-inset-left));
-    padding-right: max(1.125rem, env(safe-area-inset-right));
+    padding-top: max(0.5rem, env(safe-area-inset-top, 0px), var(--android-safe-top, 0px));
+    padding-left: max(1.125rem, env(safe-area-inset-left, 0px));
+    padding-right: max(1.125rem, env(safe-area-inset-right, 0px));
   }
 
   .mobile-header-glass {

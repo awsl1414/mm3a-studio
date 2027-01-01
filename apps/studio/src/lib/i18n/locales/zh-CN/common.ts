@@ -38,6 +38,10 @@ export const common = {
     standby: '待机中',
     linuxUsbDenied: '需要 USB 权限',
     debugRequiresDesktopUsb: '硬件调试台需连接桌面端 USB-C 使用',
+    androidTransportPendingTitle: 'Android 硬件直连即将上线',
+    androidTransportPendingBody:
+      'Android 端实时蓝牙与 USB 硬件连接正在适配中，当前版本可浏览调音台、社区预设与术语百科；实时控音与固件升级请先使用桌面端或 iOS 端。',
+    openEqWorkbench: '浏览调音与社区',
   },
   nav: {
     console: {
@@ -217,6 +221,7 @@ export const common = {
     offlineLabel: '未连接',
     offlineSummary: '请通过 USB-C 或蓝牙连接音箱',
     offlineSummaryBleOnly: '请通过蓝牙连接音箱',
+    offlineSummaryAndroidPending: 'Android 实时蓝牙与 USB 连接正在适配中，当前可浏览调音与社区内容',
     hardwareSummary: (deviceName: string, version: string, transportLabel: string) =>
       `${deviceName} · 固件 ${version} · ${transportLabel}`,
     openFirmwareTooltip: (summary: string) => `${summary} · 点击查看连接与固件详情`,

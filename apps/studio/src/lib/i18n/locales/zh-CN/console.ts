@@ -8,6 +8,9 @@ export const consoleMessages = {
     retryButton: '重试连接',
     mobileOfflineTitle: '尚未连接到音箱',
     mobileOfflineRetry: '重试扫描',
+    androidOfflineTitle: 'Android 实时连接即将支持',
+    androidOfflineBody:
+      'Android 端实时蓝牙与 USB 硬件连接正在适配中，当前可使用桌面端、iOS 蓝牙或本地预览体验。',
   },
   inputMatrix: {
     title: '输入源',

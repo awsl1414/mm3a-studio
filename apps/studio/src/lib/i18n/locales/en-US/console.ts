@@ -10,6 +10,9 @@ export const consoleMessages = {
     retryButton: 'Retry',
     mobileOfflineTitle: 'Speaker Not Connected',
     mobileOfflineRetry: 'Retry Scan',
+    androidOfflineTitle: 'Android live connection coming soon',
+    androidOfflineBody:
+      'Direct Bluetooth and USB hardware transport on Android is coming in an upcoming update. Use Desktop, iOS Bluetooth, or local preview today.',
   },
   inputMatrix: {
     title: 'Input Source',

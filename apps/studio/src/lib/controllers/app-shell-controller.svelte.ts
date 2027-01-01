@@ -2,7 +2,7 @@ import { type Component, type ComponentProps, tick, untrack } from 'svelte';
 import type { MobileBottomDockTab } from '../../components/mobile/MobileBottomDock.svelte';
 import type { MobileTrackTone } from '../../components/mobile/MobileHeader.svelte';
 import type MobileShellComponent from '../../components/mobile/MobileShell.svelte';
-import type MobileBottomSheetComponent from '../../components/ui/MobileBottomSheet.svelte';
+import type MobileStatusSheetComponent from '../../components/mobile/MobileStatusSheet.svelte';
 import { MASCOT_SLOT_HEIGHTS, VU_METER_CONFIG } from '../constants';
 import { desktopSettingsChunks } from '../desktop-chunks.svelte';
 import {
@@ -26,13 +26,59 @@ import {
   toastStore,
   unmountStudioStores,
 } from '../stores';
+import { glossaryStore } from '../stores/glossary.svelte';
 import {
   buildNativeIosTabItems,
   type NativeIosUserInterfaceStyle,
   nativeIosTabBarStore,
 } from '../stores/native-ios-tabbar.svelte';
 import { isTauriRuntime, normalizeCommandError } from '../transport';
-import type { NavSection } from '../types';
+import type { NavSection, ThemeBaseScheme } from '../types';
+
+export type AndroidBackResult = 'consumed' | 'root';
+
+export interface AndroidNativeBridge {
+  setSystemBarScheme?: (scheme: ThemeBaseScheme) => void;
+  requestSafeAreaInsets?: () => void;
+}
+
+declare global {
+  interface Window {
+    __mm3aHandleAndroidBack?: () => AndroidBackResult;
+    __mm3aAndroidBridge?: AndroidNativeBridge;
+  }
+}
+
+function dismissTopmostDomDialog(): boolean {
+  if (typeof document === 'undefined') return false;
+  const openDialogs = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]')).filter(
+    (el) =>
+      el.getAttribute('data-state') !== 'closed' &&
+      !el.hasAttribute('hidden') &&
+      el.getAttribute('aria-hidden') !== 'true',
+  );
+  const topDialog = openDialogs.at(-1);
+  if (!topDialog) return false;
+  if (topDialog.getAttribute('data-close-disabled') === '1') {
+    return true;
+  }
+  const closeTrigger = topDialog.querySelector<HTMLButtonElement>(
+    '[data-dialog-close]:not(:disabled), [data-testid$="-close"]:not(:disabled)',
+  );
+  if (closeTrigger) {
+    closeTrigger.click();
+    return true;
+  }
+  topDialog.dispatchEvent(
+    new KeyboardEvent('keydown', {
+      key: 'Escape',
+      code: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    }),
+  );
+  return true;
+}
 
 /**
  * 主窗口壳层控制器：集中编排桌面专属异步分包、Keep-Alive 面板挂载与回顶、
@@ -49,8 +95,8 @@ export class AppShellController {
     Record<string, never>,
     'mainEl'
   > | null>(null);
-  LazyMobileBottomSheet = $state.raw<Component<
-    ComponentProps<typeof MobileBottomSheetComponent>
+  LazyMobileStatusSheet = $state.raw<Component<
+    ComponentProps<typeof MobileStatusSheetComponent>
   > | null>(null);
 
   // 桌面专属重模块与组件仅在非移动构建下动态按需加载，保证移动单入口零桌宠/零调试代码打入
@@ -207,7 +253,7 @@ export class AppShellController {
   });
 
   ensureMobileShellLoaded(): Promise<void> {
-    if (this.LazyMobileShell && this.LazyMobileBottomSheet) return Promise.resolve();
+    if (this.LazyMobileShell && this.LazyMobileStatusSheet) return Promise.resolve();
     if (!this.mobileShellPromise) {
       this.mobileShellPromise = Promise.all([
         this.LazyMobileShell
@@ -215,10 +261,10 @@ export class AppShellController {
           : import('../../components/mobile/MobileShell.svelte').then((mod) => {
               this.LazyMobileShell = mod.default;
             }),
-        this.LazyMobileBottomSheet
+        this.LazyMobileStatusSheet
           ? Promise.resolve()
-          : import('../../components/ui/MobileBottomSheet.svelte').then((mod) => {
-              this.LazyMobileBottomSheet = mod.default;
+          : import('../../components/mobile/MobileStatusSheet.svelte').then((mod) => {
+              this.LazyMobileStatusSheet = mod.default;
             }),
       ])
         .then(() => undefined)
@@ -377,6 +423,11 @@ export class AppShellController {
     const unsubContextReset = deviceStore.subscribeDeviceContextReset((reason) => {
       eqWorkbenchStore.clearDeviceTransientState(reason);
     });
+    const androidBackHandler = () => this.handleAndroidBack();
+    if (typeof window !== 'undefined') {
+      window.__mm3aHandleAndroidBack = androidBackHandler;
+      window.__mm3aAndroidBridge?.requestSafeAreaInsets?.();
+    }
 
     const handleCompactNavChange = (event: MediaQueryListEvent) => {
       this.isCompactDesktopNav = event.matches;
@@ -447,6 +498,9 @@ export class AppShellController {
 
     return () => {
       disposed = true;
+      if (typeof window !== 'undefined' && window.__mm3aHandleAndroidBack === androidBackHandler) {
+        delete window.__mm3aHandleAndroidBack;
+      }
       unsubContextReset();
       compactNavMql?.removeEventListener('change', handleCompactNavChange);
       this.cancelIdleDesktopPreload();
@@ -522,6 +576,57 @@ export class AppShellController {
       tintHex: palette.tokens.accentCyan,
       locked: this.isOtaNavLocked,
     });
+  }
+
+  syncAndroidSystemBars(scheme: ThemeBaseScheme): void {
+    if (typeof window === 'undefined') return;
+    window.__mm3aAndroidBridge?.setSystemBarScheme?.(scheme);
+  }
+
+  handleDocumentVisibilityChange = (): void => {
+    if (typeof document === 'undefined' || document.visibilityState !== 'visible') return;
+    this.syncAndroidSystemBars(themeStore.resolvedScheme);
+    if (typeof window !== 'undefined') {
+      window.__mm3aAndroidBridge?.requestSafeAreaInsets?.();
+    }
+  };
+
+  /**
+   * Android 系统返回手势分层优先级栈：
+   * 1. OTA 锁定态弹提示并消费，禁止中途退出；
+   * 2. 关闭最顶层弹窗 / 抽屉（术语百科 → 状态详情 Sheet → 通用 `[role="dialog"]`）；
+   * 3. 移动端「设备」分页下由 `firmware` 回退至 `light_sleep`；
+   * 4. 移动端非 `console` 页签回退至 `console`；
+   * 5. 位于 `console` 根节点且无浮层时返回 `'root'`，交由原生侧 `moveTaskToBack(true)`。
+   */
+  handleAndroidBack(): AndroidBackResult {
+    if (this.isOtaNavLocked) {
+      this.handleMobileLockedTabAttempt();
+      return 'consumed';
+    }
+    if (glossaryStore.open) {
+      glossaryStore.close();
+      return 'consumed';
+    }
+    if (this.mobileStatusSheetOpen) {
+      this.mobileStatusSheetOpen = false;
+      return 'consumed';
+    }
+    if (dismissTopmostDomDialog()) {
+      return 'consumed';
+    }
+    if (
+      this.activeMobileTab === 'device_hub' &&
+      (this.mobileDeviceHubSubpage === 'firmware' || deviceStore.activeSection === 'firmware')
+    ) {
+      this.handleDeviceHubSubpageChange('light_sleep');
+      return 'consumed';
+    }
+    if (this.activeMobileTab !== 'console') {
+      this.handleMobileTabChange('console');
+      return 'consumed';
+    }
+    return 'root';
   }
 
   handleMainKeydown = (event: KeyboardEvent): void => {

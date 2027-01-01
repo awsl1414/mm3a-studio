@@ -40,6 +40,10 @@ export const common = {
     standby: 'Standby',
     linuxUsbDenied: 'USB Access Needed',
     debugRequiresDesktopUsb: 'Hardware diagnostics require a desktop USB-C connection',
+    androidTransportPendingTitle: 'Android live device control is coming soon',
+    androidTransportPendingBody:
+      'Direct Bluetooth and USB hardware transport on Android is coming in an upcoming update. You can explore the EQ workbench, community presets, and glossary here today, or use Desktop or iOS for live control and firmware updates.',
+    openEqWorkbench: 'Explore EQ & Hub',
   },
   nav: {
     console: {
@@ -220,6 +224,8 @@ export const common = {
     offlineLabel: 'Offline',
     offlineSummary: 'Connect via USB-C or Bluetooth',
     offlineSummaryBleOnly: 'Connect via Bluetooth',
+    offlineSummaryAndroidPending:
+      'Live Android Bluetooth and USB control is coming in an upcoming update',
     hardwareSummary: (deviceName: string, version: string, transportLabel: string) =>
       `${deviceName} · Firmware ${version} · ${transportLabel}`,
     openFirmwareTooltip: (summary: string) =>
