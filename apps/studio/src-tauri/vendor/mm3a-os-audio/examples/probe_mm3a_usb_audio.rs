@@ -10,6 +10,14 @@ fn main() {
             println!("  volume_db: {:?}", probe.volume_db);
             println!("  volume_scalar: {:?}", probe.volume_scalar);
             println!("  volume_db_range: {:?}", probe.volume_db_range);
+            if let Some((min_db, _max_db)) = probe.volume_db_range {
+                let inferred_max_vol = if min_db <= -49.0 {
+                    mm3a_os_audio::MASTER_VOL_MAX_FINE
+                } else {
+                    mm3a_os_audio::MASTER_VOL_MAX
+                };
+                println!("  inferred_uac_max_vol: {inferred_max_vol}");
+            }
             println!("  muted: {:?}", probe.muted);
             println!("  volume_db_settable: {}", probe.volume_db_settable);
             println!("  volume_scalar_settable: {}", probe.volume_scalar_settable);

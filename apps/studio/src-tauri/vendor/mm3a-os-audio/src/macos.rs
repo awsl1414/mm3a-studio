@@ -3,15 +3,15 @@
 //! 严格校验输出流数量 > 0 且 `kAudioDevicePropertyTransportType == kAudioDeviceTransportTypeUSB`
 //! (`'usb '`)，避免误操作同名蓝牙 `MOONDROP MM3A` 或内置扬声器；
 //! 音量同步优先直接读写 `kAudioDevicePropertyVolumeDecibels` (`'vold'`)，与 MM3A UAC1 FU2
-//! `-45.0..=0.0 dB` 精确对齐，并在不可写时回退至 `'db2v'` / 线性标量 `'volm'`。
+//! 动态范围（`v2.2+` `-50.0..=0.0 dB` / 旧版 `-45.0..=0.0 dB`）精确对齐，并在不可写时回退至 `'db2v'` / 线性标量 `'volm'`。
 
 use std::ffi::{CStr, c_char, c_void};
 use std::ptr;
 
 use crate::{
-    MASTER_VOL_MAX_DB, MASTER_VOL_MIN_DB, OsAudioError, OsAudioSyncOutcome, OsAudioSyncTarget,
-    UsbAudioEndpointProbe, db_to_linear_scalar, is_mm3a_usb_audio_device, should_skip_scalar_write,
-    should_skip_volume_write, step_to_target_db,
+    MASTER_VOL_MAX_DB, OsAudioError, OsAudioSyncOutcome, OsAudioSyncTarget, UsbAudioEndpointProbe,
+    db_to_linear_scalar, is_mm3a_usb_audio_device, should_skip_scalar_write_for_max,
+    should_skip_volume_write_for_max, step_to_target_db_for_max, volume_min_db_for_max,
 };
 
 type AudioObjectID = u32;
@@ -400,14 +400,19 @@ fn read_volume_db_range(
     }
 }
 
-fn apply_volume_step(device_id: AudioDeviceID, step: u8) -> Result<bool, OsAudioError> {
-    let raw_target_db = step_to_target_db(step);
+fn apply_volume_step(
+    device_id: AudioDeviceID,
+    step: u8,
+    max_vol: u8,
+) -> Result<bool, OsAudioError> {
+    let raw_target_db = step_to_target_db_for_max(step, max_vol);
+    let fallback_min_db = volume_min_db_for_max(max_vol);
 
     // 优先直接写入 dB（`AppleUSBAudioEngine` 的主通道 `'vold'` 原生可写且与 UAC1 FU2 精确对齐）
     let db_channels = resolve_settable_channels(device_id, K_AUDIO_DEVICE_PROPERTY_VOLUME_DECIBELS);
     if let Some(&primary_ch) = db_channels.first() {
         let (min_db, max_db) = read_volume_db_range(device_id, primary_ch)
-            .unwrap_or((MASTER_VOL_MIN_DB, MASTER_VOL_MAX_DB));
+            .unwrap_or((fallback_min_db, MASTER_VOL_MAX_DB));
         let target_db = raw_target_db.clamp(min_db, max_db);
 
         if let Ok(current_db) = get_property_data::<f32>(
@@ -416,7 +421,7 @@ fn apply_volume_step(device_id: AudioDeviceID, step: u8) -> Result<bool, OsAudio
             K_AUDIO_DEVICE_PROPERTY_SCOPE_OUTPUT,
             primary_ch,
             0.0,
-        ) && should_skip_volume_write(current_db, target_db)
+        ) && should_skip_volume_write_for_max(current_db, target_db, max_vol)
         {
             return Ok(false);
         }
@@ -444,8 +449,8 @@ fn apply_volume_step(device_id: AudioDeviceID, step: u8) -> Result<bool, OsAudio
     let Some(&primary_ch) = scalar_channels.first() else {
         return Ok(false);
     };
-    let (min_db, max_db) = read_volume_db_range(device_id, primary_ch)
-        .unwrap_or((MASTER_VOL_MIN_DB, MASTER_VOL_MAX_DB));
+    let (min_db, max_db) =
+        read_volume_db_range(device_id, primary_ch).unwrap_or((fallback_min_db, MASTER_VOL_MAX_DB));
     let target_db = raw_target_db.clamp(min_db, max_db);
 
     let target_scalar = get_property_data::<f32>(
@@ -468,7 +473,7 @@ fn apply_volume_step(device_id: AudioDeviceID, step: u8) -> Result<bool, OsAudio
         K_AUDIO_DEVICE_PROPERTY_SCOPE_OUTPUT,
         primary_ch,
         0.0,
-    ) && should_skip_scalar_write(current_scalar, target_scalar)
+    ) && should_skip_scalar_write_for_max(current_scalar, target_scalar, max_vol)
     {
         return Ok(false);
     }
@@ -531,7 +536,7 @@ pub(crate) fn sync_mm3a_usb_audio(
     let (device_id, _name, _uid) = find_mm3a_usb_device()?;
     let mut outcome = OsAudioSyncOutcome::default();
     if let Some(step) = target.volume_step {
-        outcome.volume_updated = apply_volume_step(device_id, step)?;
+        outcome.volume_updated = apply_volume_step(device_id, step, target.max_vol)?;
     }
     if let Some(muted) = target.muted {
         outcome.mute_updated = apply_mute(device_id, muted)?;

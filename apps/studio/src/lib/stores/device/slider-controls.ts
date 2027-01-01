@@ -1,4 +1,9 @@
-import { LED_DEFAULTS, LR_BALANCE_LIMITS, PEQ_LIMITS, UI_THROTTLE_MS } from '../../constants';
+import {
+  LED_DEFAULTS,
+  LR_BALANCE_LIMITS,
+  resolveMasterVolumeMax,
+  UI_THROTTLE_MS,
+} from '../../constants';
 import type { SwitchPersistenceMode } from '../../switch-policy';
 import type { StudioTransport } from '../../transport';
 import type { CommandError, LedConfig, StudioSnapshotDto } from '../../types';
@@ -132,7 +137,8 @@ export class DeviceSliderController {
 
   previewVolume(volume: number): void {
     if (this.host.getCanControlVolume()) {
-      this.volumeLane.preview(Math.round(Math.max(0, Math.min(PEQ_LIMITS.MASTER_VOL_MAX, volume))));
+      const maxVol = resolveMasterVolumeMax(this.host.getSnapshot().masterVolumeMax);
+      this.volumeLane.preview(Math.round(Math.max(0, Math.min(maxVol, volume))));
     }
   }
 
@@ -145,10 +151,8 @@ export class DeviceSliderController {
         ),
       );
     }
-    return this.volumeLane.commit(
-      Math.round(Math.max(0, Math.min(PEQ_LIMITS.MASTER_VOL_MAX, volume))),
-      persist,
-    );
+    const maxVol = resolveMasterVolumeMax(this.host.getSnapshot().masterVolumeMax);
+    return this.volumeLane.commit(Math.round(Math.max(0, Math.min(maxVol, volume))), persist);
   }
 
   async endVolumeDrag(commitValue?: number): Promise<void> {

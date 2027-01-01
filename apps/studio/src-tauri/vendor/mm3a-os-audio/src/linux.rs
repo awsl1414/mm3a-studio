@@ -10,8 +10,8 @@ use crate::linux_parse::{
 };
 use crate::{
     MASTER_VOL_MAX_DB, MASTER_VOL_MIN_DB, OsAudioError, OsAudioSyncOutcome, OsAudioSyncTarget,
-    UsbAudioEndpointProbe, db_to_linear_scalar, should_skip_scalar_write, should_skip_volume_write,
-    step_to_target_db,
+    UsbAudioEndpointProbe, db_to_linear_scalar, should_skip_scalar_write_for_max,
+    should_skip_volume_write_for_max, step_to_target_db_for_max, volume_min_db_for_max,
 };
 
 fn run_cmd_stdout(program: &str, args: &[&str]) -> Option<String> {
@@ -63,10 +63,12 @@ fn sync_via_wpctl(
     let mut outcome = OsAudioSyncOutcome::default();
 
     if let Some(step) = target.volume_step {
-        let target_db = step_to_target_db(step);
-        let target_scalar = db_to_linear_scalar(target_db, MASTER_VOL_MIN_DB, MASTER_VOL_MAX_DB);
-        let skip = current
-            .is_some_and(|(cur_scalar, _)| should_skip_scalar_write(cur_scalar, target_scalar));
+        let min_db = volume_min_db_for_max(target.max_vol);
+        let target_db = step_to_target_db_for_max(step, target.max_vol);
+        let target_scalar = db_to_linear_scalar(target_db, min_db, MASTER_VOL_MAX_DB);
+        let skip = current.is_some_and(|(cur_scalar, _)| {
+            should_skip_scalar_write_for_max(cur_scalar, target_scalar, target.max_vol)
+        });
         if !skip {
             let scalar_arg = format!("{target_scalar:.3}");
             run_cmd_status("wpctl", &["set-volume", sink_id, &scalar_arg])?;
@@ -92,14 +94,16 @@ fn sync_via_pactl(target: OsAudioSyncTarget) -> Option<Result<OsAudioSyncOutcome
     let mut outcome = OsAudioSyncOutcome::default();
 
     if let Some(step) = target.volume_step {
-        let target_db = step_to_target_db(step);
-        let target_scalar = db_to_linear_scalar(target_db, MASTER_VOL_MIN_DB, MASTER_VOL_MAX_DB);
+        let min_db = volume_min_db_for_max(target.max_vol);
+        let target_db = step_to_target_db_for_max(step, target.max_vol);
+        let target_scalar = db_to_linear_scalar(target_db, min_db, MASTER_VOL_MAX_DB);
         let skip = sink.volume_db.map_or_else(
             || {
-                sink.volume_scalar
-                    .is_some_and(|s| should_skip_scalar_write(s, target_scalar))
+                sink.volume_scalar.is_some_and(|s| {
+                    should_skip_scalar_write_for_max(s, target_scalar, target.max_vol)
+                })
             },
-            |cur_db| should_skip_volume_write(cur_db, target_db),
+            |cur_db| should_skip_volume_write_for_max(cur_db, target_db, target.max_vol),
         );
         if !skip {
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -142,8 +146,9 @@ fn sync_via_amixer(target: OsAudioSyncTarget) -> Option<Result<OsAudioSyncOutcom
     let mut outcome = OsAudioSyncOutcome::default();
 
     if let Some(step) = target.volume_step {
-        let target_db = step_to_target_db(step);
-        if !cur_db.is_some_and(|db| should_skip_volume_write(db, target_db)) {
+        let target_db = step_to_target_db_for_max(step, target.max_vol);
+        if !cur_db.is_some_and(|db| should_skip_volume_write_for_max(db, target_db, target.max_vol))
+        {
             let db_arg = format!("{target_db:.2}dB");
             if let Err(err) = run_cmd_status(
                 "amixer",

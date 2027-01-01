@@ -1,4 +1,4 @@
-import { AUDIO_DEFAULTS, clampPreGainDb, PEQ_LIMITS } from './constants';
+import { AUDIO_DEFAULTS, clampPreGainDb, PEQ_LIMITS, resolveMasterVolumeMax } from './constants';
 import {
   analyzeSubBassBoostDb,
   biquadMagnitudeDb,
@@ -94,7 +94,7 @@ export const MM3A_CURATED_PRESETS: readonly Mm3aCuratedPreset[] = [
     id: 'mm3a_desktop_minimal_2b',
     category: 'nearfield',
     volumeBand: 'any',
-    recommendedVolumeRange: '1–16 / 16',
+    recommendedVolumeRange: '5%–100%',
     preGainDb: 0.0,
     activeBands: [
       { filter_type: 'Peaking', freq_hz: 160, gain_db: -3.0, q: 2.0 },
@@ -105,7 +105,7 @@ export const MM3A_CURATED_PRESETS: readonly Mm3aCuratedPreset[] = [
     id: 'mm3a_near_wall_3b',
     category: 'nearfield',
     volumeBand: 'any',
-    recommendedVolumeRange: '1–16 / 16',
+    recommendedVolumeRange: '5%–100%',
     preGainDb: -1.0,
     activeBands: [
       { filter_type: 'HighPass', freq_hz: 55, gain_db: 0.0, q: 0.71 },
@@ -117,7 +117,7 @@ export const MM3A_CURATED_PRESETS: readonly Mm3aCuratedPreset[] = [
     id: 'mm3a_driver_safe_balance_4b',
     category: 'nearfield',
     volumeBand: 'low_mid',
-    recommendedVolumeRange: '1–12 / 16',
+    recommendedVolumeRange: '5%–75%',
     preGainDb: -0.2,
     activeBands: [
       { filter_type: 'HighPass', freq_hz: 42, gain_db: 0.0, q: 0.71 },
@@ -130,7 +130,7 @@ export const MM3A_CURATED_PRESETS: readonly Mm3aCuratedPreset[] = [
     id: 'mm3a_warm_studio_5b',
     category: 'reference',
     volumeBand: 'any',
-    recommendedVolumeRange: '1–16 / 16',
+    recommendedVolumeRange: '5%–100%',
     preGainDb: -2.0,
     activeBands: [
       { filter_type: 'LowShelf', freq_hz: 60, gain_db: 2.0, q: 0.71 },
@@ -144,7 +144,7 @@ export const MM3A_CURATED_PRESETS: readonly Mm3aCuratedPreset[] = [
     id: 'mm3a_controlled_sub_6b',
     category: 'low_volume',
     volumeBand: 'low_mid',
-    recommendedVolumeRange: '1–12 / 16',
+    recommendedVolumeRange: '5%–75%',
     preGainDb: -0.8,
     activeBands: [
       { filter_type: 'HighPass', freq_hz: 44, gain_db: 0.0, q: 0.71 },
@@ -159,7 +159,7 @@ export const MM3A_CURATED_PRESETS: readonly Mm3aCuratedPreset[] = [
     id: 'mm3a_vocal_podcast_6b',
     category: 'media_vocal',
     volumeBand: 'any',
-    recommendedVolumeRange: '1–16 / 16',
+    recommendedVolumeRange: '5%–100%',
     preGainDb: -2.6,
     activeBands: [
       { filter_type: 'HighPass', freq_hz: 72, gain_db: 0.0, q: 0.71 },
@@ -174,7 +174,7 @@ export const MM3A_CURATED_PRESETS: readonly Mm3aCuratedPreset[] = [
     id: 'mm3a_cinema_dialogue_6b',
     category: 'media_vocal',
     volumeBand: 'any',
-    recommendedVolumeRange: '1–12 / 16',
+    recommendedVolumeRange: '5%–75%',
     preGainDb: -3.2,
     activeBands: [
       { filter_type: 'LowShelf', freq_hz: 55, gain_db: 3.2, q: 0.71 },
@@ -189,7 +189,7 @@ export const MM3A_CURATED_PRESETS: readonly Mm3aCuratedPreset[] = [
     id: 'mm3a_late_night_loudness_6b',
     category: 'low_volume',
     volumeBand: 'low_mid',
-    recommendedVolumeRange: '1–8 / 16',
+    recommendedVolumeRange: '5%–50%',
     preGainDb: -4.0,
     activeBands: [
       { filter_type: 'LowShelf', freq_hz: 62, gain_db: 4.0, q: 0.71 },
@@ -204,7 +204,7 @@ export const MM3A_CURATED_PRESETS: readonly Mm3aCuratedPreset[] = [
     id: 'mm3a_fps_imaging_7b',
     category: 'gaming',
     volumeBand: 'any',
-    recommendedVolumeRange: '1–16 / 16',
+    recommendedVolumeRange: '5%–100%',
     preGainDb: -3.4,
     activeBands: [
       { filter_type: 'HighPass', freq_hz: 80, gain_db: 0.0, q: 0.71 },
@@ -220,7 +220,7 @@ export const MM3A_CURATED_PRESETS: readonly Mm3aCuratedPreset[] = [
     id: 'mm3a_vdsf_reference_8b',
     category: 'reference',
     volumeBand: 'any',
-    recommendedVolumeRange: '1–16 / 16',
+    recommendedVolumeRange: '5%–100%',
     preGainDb: -0.6,
     activeBands: [
       { filter_type: 'HighPass', freq_hz: 42, gain_db: 0.0, q: 0.71 },
@@ -237,7 +237,7 @@ export const MM3A_CURATED_PRESETS: readonly Mm3aCuratedPreset[] = [
     id: 'mm3a_high_spl_guard_6b',
     category: 'high_volume',
     volumeBand: 'high_spl',
-    recommendedVolumeRange: '13–16 / 16',
+    recommendedVolumeRange: '80%–100%',
     preGainDb: 0.0,
     activeBands: [
       { filter_type: 'HighPass', freq_hz: 58, gain_db: 0.0, q: 0.71 },
@@ -252,7 +252,7 @@ export const MM3A_CURATED_PRESETS: readonly Mm3aCuratedPreset[] = [
     id: 'mm3a_high_spl_max_clean_7b',
     category: 'high_volume',
     volumeBand: 'high_spl',
-    recommendedVolumeRange: '13–16 / 16',
+    recommendedVolumeRange: '80%–100%',
     preGainDb: 0.0,
     activeBands: [
       { filter_type: 'HighPass', freq_hz: 65, gain_db: 0.0, q: 0.71 },
@@ -268,7 +268,7 @@ export const MM3A_CURATED_PRESETS: readonly Mm3aCuratedPreset[] = [
     id: 'mm3a_low_vol_precision_6b',
     category: 'low_volume',
     volumeBand: 'low_mid',
-    recommendedVolumeRange: '1–8 / 16',
+    recommendedVolumeRange: '5%–50%',
     preGainDb: -1.6,
     activeBands: [
       { filter_type: 'HighPass', freq_hz: 42, gain_db: 0.0, q: 0.71 },
@@ -289,8 +289,8 @@ export function getMm3aPresetById(id: string): Mm3aCuratedPreset | undefined {
   return PRESET_BY_ID.get(id);
 }
 
-const VOLUME_HIGH_SPL_THRESHOLD = 13;
-const VOLUME_LOW_LOUDNESS_THRESHOLD = 8;
+export const VOLUME_HIGH_SPL_RATIO = 0.8;
+export const VOLUME_LOW_LOUDNESS_RATIO = 0.5;
 const HIGH_SPL_SUB_BASS_BOOST_LIMIT_DB = 2.0;
 const FLAT_RESPONSE_TOLERANCE_DB = 0.8;
 const FLAT_PRE_GAIN_MIN_DB = -1.0;
@@ -332,9 +332,9 @@ function maxAbsCascadeMagnitudeDb(bands: readonly PeqBandLike[], sampleRateHz: n
 }
 
 /**
- * 结合当前主音量档位与 PEQ 频响特征给出 MM3A 音量段适配建议：
- * - 高音量（`>= 13/16`）且 `20–80 Hz` 级联净增 `> 2.0 dB` 时建议切换高声压保护方案；
- * - 低音量（`<= 8/16`）且全频响应基本平直时建议启用低音量响度补偿方案；
+ * 结合当前主音量相对比例与 PEQ 频响特征给出 MM3A 音量段适配建议（同时适配 16 档与 100 档精细主音量）：
+ * - 高音量（`>= 80%`，如 `>= 13/16` 或 `>= 80/100`）且 `20–80 Hz` 级联净增 `> 2.0 dB` 时建议切换高声压保护方案；
+ * - 低音量（`<= 50%`，如 `<= 8/16` 或 `<= 50/100`）且全频响应基本平直时建议启用低音量响度补偿方案；
  * - 其余情况返回 `'none'`。
  */
 export function evaluateVolumeAdaptationAdvice(
@@ -342,19 +342,22 @@ export function evaluateVolumeAdaptationAdvice(
   bands: readonly PeqBandLike[],
   preGainDb: number,
   sampleRateHz: number = AUDIO_DEFAULTS.SAMPLE_RATE_48K_HZ,
+  maxVolumeSteps: number = PEQ_LIMITS.MASTER_VOL_MAX,
 ): VolumeAdaptationAdvice {
   if (!Number.isFinite(volumeSteps)) {
     return 'none';
   }
+  const safeMax = resolveMasterVolumeMax(maxVolumeSteps);
+  const ratio = volumeSteps / safeMax;
   const safePreGain = clampPreGainDb(preGainDb);
-  if (volumeSteps >= VOLUME_HIGH_SPL_THRESHOLD) {
+  if (ratio >= VOLUME_HIGH_SPL_RATIO) {
     const subBassBoostDb = analyzeSubBassBoostDb(bands, sampleRateHz);
     if (subBassBoostDb > HIGH_SPL_SUB_BASS_BOOST_LIMIT_DB) {
       return 'suggest_high_spl';
     }
     return 'none';
   }
-  if (volumeSteps >= 0 && volumeSteps <= VOLUME_LOW_LOUDNESS_THRESHOLD) {
+  if (volumeSteps >= 0 && ratio <= VOLUME_LOW_LOUDNESS_RATIO) {
     if (
       safePreGain >= FLAT_PRE_GAIN_MIN_DB &&
       maxAbsCascadeMagnitudeDb(bands, sampleRateHz) <= FLAT_RESPONSE_TOLERANCE_DB

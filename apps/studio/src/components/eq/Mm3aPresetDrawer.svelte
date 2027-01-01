@@ -68,6 +68,7 @@ let volumeAdvice = $derived<VolumeAdaptationAdvice>(
     eqWorkbenchStore.effectivePreviewBands,
     eqWorkbenchStore.effectivePreviewPreGainDb,
     sampleRateHz,
+    deviceStore.snapshot.masterVolumeMax,
   ),
 );
 

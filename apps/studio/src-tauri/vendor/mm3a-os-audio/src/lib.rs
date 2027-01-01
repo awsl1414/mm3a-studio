@@ -13,24 +13,36 @@ mod windows;
 
 use std::fmt;
 
-/// MM3A 硬件主音量档位上限（`0..=16`，对应 UAC1 FU2 `-45.0..=0.0 dB`）。
+/// 原厂与旧版 `v2.0`/`v2.1` 硬件主音量档位上限（`0..=16`，对应 UAC1 FU2 `-45.0..=0.0 dB`）。
 pub const MASTER_VOL_MAX: u8 = 16;
-/// UAC1 FU2 最小音量（dB）。
+/// `v2.2+` 精细硬件主音量档位上限（`0..=100`，`0.50 dB/步`，对应 UAC1 FU2 `-50.0..=0.0 dB`）。
+pub const MASTER_VOL_MAX_FINE: u8 = 100;
+/// 旧版 16 档 UAC1 FU2 最小音量（dB）。
 pub const MASTER_VOL_MIN_DB: f32 = -45.0;
+/// `v2.2+` 100 档精细 UAC1 FU2 最小音量（dB）。
+pub const MASTER_VOL_MIN_DB_FINE: f32 = -50.0;
 /// UAC1 FU2 最大音量（dB）。
 pub const MASTER_VOL_MAX_DB: f32 = 0.0;
-/// 单档硬件音量步进（`45.0 / 16 = 2.8125 dB`）。
+/// 旧版 16 档单档硬件音量步进（`45.0 / 16 = 2.8125 dB`）。
 pub const MASTER_VOL_STEP_DB: f32 = 2.8125;
-/// 防回环音量写跳过阈值（dB）：若系统端点与目标值偏差不超过 `±0.6 dB` 则跳过写回。
+/// `v2.2+` 100 档单档硬件音量步进（`50.0 / 100 = 0.50 dB`）。
+pub const MASTER_VOL_STEP_DB_FINE: f32 = 0.5;
+/// 旧版 16 档防回环音量写跳过阈值（dB）：偏差不超过 `±0.6 dB` 时跳过写回。
 pub const VOLUME_DB_TOLERANCE: f32 = 0.6;
-/// 防回环归一化标量写跳过阈值（`0.0..=1.0`）：若系统端点与目标标量偏差不超过 `±0.02` 则跳过写回。
+/// `v2.2+` 100 档防回环音量写跳过阈值（dB）：单步仅 `0.50 dB`，偏差不超过 `±0.22 dB` 时才跳过写回。
+pub const VOLUME_DB_TOLERANCE_FINE: f32 = 0.22;
+/// 旧版 16 档防回环归一化标量写跳过阈值（`0.0..=1.0`）：偏差不超过 `±0.02` 时跳过写回。
 pub const VOLUME_SCALAR_TOLERANCE: f32 = 0.02;
+/// `v2.2+` 100 档防回环归一化标量写跳过阈值（`0.0..=1.0`）：单步仅 `0.01`，偏差不超过 `±0.004` 时才跳过写回。
+pub const VOLUME_SCALAR_TOLERANCE_FINE: f32 = 0.004;
 
 /// 同步至操作系统 USB 音频端点的目标状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OsAudioSyncTarget {
-    /// 目标硬件音量档位（`0..=16`）；为 `None` 时不修改系统音量。
+    /// 目标硬件音量档位（`0..=max_vol`）；为 `None` 时不修改系统音量。
     pub volume_step: Option<u8>,
+    /// 硬件主音量档位上限（`100` 表示 v2.2 精细 `-50.0..=0.0 dB`；`16` 表示旧版 `-45.0..=0.0 dB`）。
+    pub max_vol: u8,
     /// 目标静音状态；为 `None` 时不修改系统静音。
     pub muted: Option<bool>,
 }
@@ -82,10 +94,55 @@ impl fmt::Display for OsAudioError {
 
 impl std::error::Error for OsAudioError {}
 
-/// 将 MM3A 硬件音量档位（`0..=16`）映射为精确 UAC1 FU2 目标分贝值（`-45.0..=0.0 dB`）。
+/// 规范化硬件主音量档位上限（防御性回退 `0 -> 16`）。
+pub const fn effective_max_vol(max_vol: u8) -> u8 {
+    if max_vol == 0 {
+        MASTER_VOL_MAX
+    } else {
+        max_vol
+    }
+}
+
+/// 返回指定硬件音量上限对应的 UAC1 FU2 最小分贝值（`>= 100` 为 `-50.0 dB`，其余为 `-45.0 dB`）。
+pub const fn volume_min_db_for_max(max_vol: u8) -> f32 {
+    if max_vol >= MASTER_VOL_MAX_FINE {
+        MASTER_VOL_MIN_DB_FINE
+    } else {
+        MASTER_VOL_MIN_DB
+    }
+}
+
+/// 返回指定硬件音量上限对应的 dB 域防回环写跳过容差。
+pub const fn volume_db_tolerance_for_max(max_vol: u8) -> f32 {
+    if max_vol >= MASTER_VOL_MAX_FINE {
+        VOLUME_DB_TOLERANCE_FINE
+    } else {
+        VOLUME_DB_TOLERANCE
+    }
+}
+
+/// 返回指定硬件音量上限对应的标量域防回环写跳过容差。
+pub const fn volume_scalar_tolerance_for_max(max_vol: u8) -> f32 {
+    if max_vol >= MASTER_VOL_MAX_FINE {
+        VOLUME_SCALAR_TOLERANCE_FINE
+    } else {
+        VOLUME_SCALAR_TOLERANCE
+    }
+}
+
+/// 按真实硬件音量档位上限将 `step` 映射为精确 UAC1 FU2 目标分贝值：
+/// - `max_vol >= 100`：`-50.0..=0.0 dB`（`0.50 dB/步`）；
+/// - `max_vol == 16`：`-45.0..=0.0 dB`（`2.8125 dB/步`）。
+pub fn step_to_target_db_for_max(step: u8, max_vol: u8) -> f32 {
+    let eff_max = effective_max_vol(max_vol);
+    let min_db = volume_min_db_for_max(eff_max);
+    let clamped = step.min(eff_max);
+    min_db + (f32::from(clamped) / f32::from(eff_max)) * (MASTER_VOL_MAX_DB - min_db)
+}
+
+/// 将旧版 16 档 MM3A 硬件音量档位（`0..=16`）映射为精确 UAC1 FU2 目标分贝值（`-45.0..=0.0 dB`）。
 pub fn step_to_target_db(step: u8) -> f32 {
-    let clamped = step.min(MASTER_VOL_MAX);
-    MASTER_VOL_MIN_DB + f32::from(clamped) * MASTER_VOL_STEP_DB
+    step_to_target_db_for_max(step, MASTER_VOL_MAX)
 }
 
 /// 在给定 `[min_db, max_db]` 范围内将分贝值线性归一化为 `0.0..=1.0` 标量。
@@ -96,18 +153,32 @@ pub fn db_to_linear_scalar(db: f32, min_db: f32, max_db: f32) -> f32 {
     ((db.clamp(min_db, max_db) - min_db) / (max_db - min_db)).clamp(0.0, 1.0)
 }
 
-/// 防回环判定（dB 域）：当前系统音量与目标值在 `±0.6 dB` 内时跳过写入。
-pub fn should_skip_volume_write(current_db: f32, target_db: f32) -> bool {
+/// 动态防回环判定（dB 域）：`100` 档精细模式使用 `±0.22 dB`，旧版 `16` 档使用 `±0.6 dB`。
+pub fn should_skip_volume_write_for_max(current_db: f32, target_db: f32, max_vol: u8) -> bool {
     current_db.is_finite()
         && target_db.is_finite()
-        && (current_db - target_db).abs() <= VOLUME_DB_TOLERANCE
+        && (current_db - target_db).abs() <= volume_db_tolerance_for_max(max_vol)
 }
 
-/// 防回环判定（标量域）：当前系统音量与目标值在 `±0.02` 内时跳过写入。
-pub fn should_skip_scalar_write(current_scalar: f32, target_scalar: f32) -> bool {
+/// 防回环判定（dB 域，旧版 16 档默认容差 `±0.6 dB`）。
+pub fn should_skip_volume_write(current_db: f32, target_db: f32) -> bool {
+    should_skip_volume_write_for_max(current_db, target_db, MASTER_VOL_MAX)
+}
+
+/// 动态防回环判定（标量域）：`100` 档精细模式使用 `±0.004`，旧版 `16` 档使用 `±0.02`。
+pub fn should_skip_scalar_write_for_max(
+    current_scalar: f32,
+    target_scalar: f32,
+    max_vol: u8,
+) -> bool {
     current_scalar.is_finite()
         && target_scalar.is_finite()
-        && (current_scalar - target_scalar).abs() <= VOLUME_SCALAR_TOLERANCE
+        && (current_scalar - target_scalar).abs() <= volume_scalar_tolerance_for_max(max_vol)
+}
+
+/// 防回环判定（标量域，旧版 16 档默认容差 `±0.02`）。
+pub fn should_skip_scalar_write(current_scalar: f32, target_scalar: f32) -> bool {
+    should_skip_scalar_write_for_max(current_scalar, target_scalar, MASTER_VOL_MAX)
 }
 
 /// 严格判定给定音频输出端点是否为 `MOONDROP MM3A` 的 USB 输出设备。
@@ -302,6 +373,17 @@ mod tests {
         assert!((step_to_target_db(15) - (-2.8125)).abs() < 1e-5);
         assert!((step_to_target_db(16) - 0.0).abs() < 1e-5);
         assert!((step_to_target_db(99) - 0.0).abs() < 1e-5);
+
+        // v2.2 100 档精细音量：-50.0..=0.0 dB，每步精确 0.50 dB
+        assert!((step_to_target_db_for_max(0, MASTER_VOL_MAX_FINE) - (-50.0)).abs() < 1e-5);
+        assert!((step_to_target_db_for_max(1, MASTER_VOL_MAX_FINE) - (-49.5)).abs() < 1e-5);
+        assert!((step_to_target_db_for_max(50, MASTER_VOL_MAX_FINE) - (-25.0)).abs() < 1e-5);
+        assert!((step_to_target_db_for_max(75, MASTER_VOL_MAX_FINE) - (-12.5)).abs() < 1e-5);
+        assert!((step_to_target_db_for_max(99, MASTER_VOL_MAX_FINE) - (-0.5)).abs() < 1e-5);
+        assert!((step_to_target_db_for_max(100, MASTER_VOL_MAX_FINE) - 0.0).abs() < 1e-5);
+        assert!((step_to_target_db_for_max(150, MASTER_VOL_MAX_FINE) - 0.0).abs() < 1e-5);
+        // max_vol == 0 防御性回退至旧版 16 档
+        assert!((step_to_target_db_for_max(8, 0) - (-22.5)).abs() < 1e-5);
     }
 
     #[test]
@@ -317,6 +399,38 @@ mod tests {
         assert!(should_skip_scalar_write(0.50, 0.481));
         assert!(!should_skip_scalar_write(0.50, 0.53));
         assert!(!should_skip_scalar_write(f32::INFINITY, 0.50));
+
+        // 100 档精细模式下单步为 0.50 dB / 0.01 标量：相邻 1% 步进绝不可被防回环容差误吞
+        assert!(should_skip_volume_write_for_max(
+            -25.0,
+            -25.2,
+            MASTER_VOL_MAX_FINE
+        ));
+        assert!(!should_skip_volume_write_for_max(
+            -25.0,
+            -24.5,
+            MASTER_VOL_MAX_FINE
+        ));
+        assert!(!should_skip_volume_write_for_max(
+            -25.0,
+            -25.5,
+            MASTER_VOL_MAX_FINE
+        ));
+        assert!(should_skip_scalar_write_for_max(
+            0.50,
+            0.503,
+            MASTER_VOL_MAX_FINE
+        ));
+        assert!(!should_skip_scalar_write_for_max(
+            0.50,
+            0.51,
+            MASTER_VOL_MAX_FINE
+        ));
+        assert!(!should_skip_scalar_write_for_max(
+            0.50,
+            0.49,
+            MASTER_VOL_MAX_FINE
+        ));
     }
 
     #[test]

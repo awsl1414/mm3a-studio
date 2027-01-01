@@ -20,7 +20,9 @@ import {
 describe('Rust ↔ TypeScript IPC 契约夹具防漂移校验', () => {
   it('权威夹具版本号与核心协议常量完全一致', () => {
     expect(fixture.schemaVersion).toBe('1.0.0');
-    expect(fixture.sampleSnapshot.masterVolumeMax).toBe(PEQ_LIMITS.MASTER_VOL_MAX);
+    expect(fixture.sampleSnapshot.masterVolumeMax).toBe(PEQ_LIMITS.MASTER_VOL_MAX_FINE);
+    expect(fixture.sampleSnapshot.masterVolume).toBe(75);
+    expect(fixture.sampleSnapshot.volumeDb).toBe(-12.5);
     expect(fixture.sampleSnapshot.peqBands).toHaveLength(PEQ_LIMITS.BAND_COUNT);
     expect(fixture.sampleSnapshot.ota.totalBlocks).toBe(FOT_CONSTANTS.BLOCKS);
     expect(fixture.sampleSnapshot.ota.minPostCommitHoldMs).toBe(

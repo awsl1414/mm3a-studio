@@ -35,18 +35,28 @@ use mm3a_protocol::{
 use serde_json::json;
 
 use crate::error::CommandError;
+use crate::snapshot::model::volume_step_to_db_for_max;
 use crate::snapshot::{StudioSnapshotDto, StudioState, firmware_version_for_track};
 
 pub(super) const LR_BALANCE_STEPS_PER_DB: f32 = 1.0 / LR_BALANCE_STEP_DB;
 
-pub(super) fn validate_master_volume(volume: u8) -> Result<(), CommandError> {
-    if volume > MASTER_VOL_MAX {
+pub(super) const fn effective_master_volume_max(max_vol: u8) -> u8 {
+    if max_vol == 0 {
+        MASTER_VOL_MAX
+    } else {
+        max_vol
+    }
+}
+
+pub(super) fn validate_master_volume(volume: u8, max_vol: u8) -> Result<(), CommandError> {
+    let effective_max = effective_master_volume_max(max_vol);
+    if volume > effective_max {
         return Err(CommandError::invalid_args(
-            format!("主音量档位必须在 0..={MASTER_VOL_MAX} 之间，实际为 {volume}"),
+            format!("主音量档位必须在 0..={effective_max} 之间，实际为 {volume}"),
             Some(json!({
                 "reason": "master_volume_out_of_range",
                 "volume": volume,
-                "max": MASTER_VOL_MAX,
+                "max": effective_max,
             })),
         ));
     }
@@ -140,6 +150,10 @@ pub(super) fn apply_refreshed_metadata_only(
     snap.firmware_track = data.track;
     firmware_version_for_track(data.track).clone_into(&mut snap.firmware_version);
     snap.capabilities = data.caps.clone();
+    let max_vol = effective_master_volume_max(data.caps.master_vol_max);
+    snap.master_volume_max = max_vol;
+    snap.master_volume = snap.master_volume.min(max_vol);
+    snap.volume_db = volume_step_to_db_for_max(snap.master_volume, max_vol);
     if was_disconnected_or_switched_track || data.track == FirmwareTrack::Stock125 {
         reconcile_fallback_input_source(snap, data);
     }
@@ -158,6 +172,12 @@ pub(super) fn apply_refreshed_snapshot(snap: &mut StudioSnapshotDto, data: &Refr
             snap.vu = None;
         }
         snap.apply_hardware_snapshot(hw, data.vu, data.transport_mode, data.has_hid);
+        let probed_max = effective_master_volume_max(data.caps.master_vol_max);
+        if probed_max > snap.master_volume_max {
+            snap.master_volume_max = probed_max;
+            snap.capabilities.master_vol_max = probed_max;
+            snap.volume_db = volume_step_to_db_for_max(snap.master_volume, probed_max);
+        }
     } else {
         snap.connected = true;
         data.transport_mode.clone_into(&mut snap.transport_mode);
@@ -165,6 +185,10 @@ pub(super) fn apply_refreshed_snapshot(snap: &mut StudioSnapshotDto, data: &Refr
         snap.firmware_track = data.track;
         firmware_version_for_track(data.track).clone_into(&mut snap.firmware_version);
         snap.capabilities = data.caps.clone();
+        let max_vol = effective_master_volume_max(data.caps.master_vol_max);
+        snap.master_volume_max = max_vol;
+        snap.master_volume = snap.master_volume.min(max_vol);
+        snap.volume_db = volume_step_to_db_for_max(snap.master_volume, max_vol);
         reconcile_fallback_input_source(snap, data);
         if let Some(t) = data.vu {
             if let Some(gm) = t.bt_game_mode {

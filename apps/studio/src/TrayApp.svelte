@@ -28,7 +28,6 @@ import {
   INPUT_SOURCE_MAP,
   INPUT_SOURCES,
   LED_DEFAULTS,
-  PEQ_LIMITS,
   SLEEP_UI_LIMITS,
   volumeStepToDb,
 } from './lib/constants';
@@ -82,7 +81,9 @@ let stockFlashGuardShort = $derived(
       ? m.common.tray.flashGuardShortBt
       : m.common.tray.flashGuardShort,
 );
-let displayedVolumeDb = $derived(volumeStepToDb(deviceStore.displayedVolume));
+let displayedVolumeDb = $derived(
+  volumeStepToDb(deviceStore.displayedVolume, deviceStore.snapshot.masterVolumeMax),
+);
 let formattedError = $derived(
   deviceStore.hardwareError
     ? formatCommandError(deviceStore.hardwareError, m, i18nStore.locale)
@@ -431,7 +432,7 @@ async function applyQuickPeqProfile(profile: QuickPeqProfile): Promise<void> {
 
           <StudioSlider
             min={0}
-            max={PEQ_LIMITS.MASTER_VOL_MAX}
+            max={deviceStore.snapshot.masterVolumeMax}
             step={1}
             disabled={!deviceStore.canControlMasterVolume}
             value={deviceStore.displayedVolume}

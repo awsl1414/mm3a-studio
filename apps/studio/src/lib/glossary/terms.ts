@@ -582,7 +582,7 @@ export const GLOSSARY_TERMS: readonly GlossaryTermEntry[] = [
       badge: '固件轨道',
       oneLiner: '原厂免刷直用，v2-lite 专注日常稳定性修复，v2-full 解锁完整高阶调音与控制。',
       detail:
-        '软件会自动识别音箱当前固件并匹配对应能力：原厂 1.2.5 无需刷机开箱即用；v2-lite 在保留原厂习惯的基础上修好了防爆音、快切防断联与系统键盘音量键；v2-full 则完整开放 18 段 PEQ、0.05 dB 精细平衡、单声道、面板调光与通电默认源。',
+        '软件会自动识别音箱当前固件并匹配对应能力：原厂 1.2.5（0–16 档音量）无需刷机开箱即用；v2-lite 在保留原厂习惯的基础上修好了防爆音、快切防断联、0–100 精细音量（0.5 dB 步进）与系统键盘音量键；v2-full 则完整开放 18 段 PEQ、0.05 dB 精细平衡、单声道、面板调光与通电默认源。',
       tip: '想完整体验本软件全部高级功能推荐升级至 v2-full，随时也可按引导安全切回原厂 1.2.5。',
     },
     en: {
@@ -591,7 +591,7 @@ export const GLOSSARY_TERMS: readonly GlossaryTermEntry[] = [
       oneLiner:
         'Use Stock 1.2.5 as-is, pick v2-lite for core stability fixes, or choose v2-full for the full feature set.',
       detail:
-        'MM3A Studio adapts automatically to your speaker’s firmware. Stock 1.2.5 works out of the box; v2-lite fixes pop noise, fast-switch dropouts, and keyboard volume keys; v2-full unlocks 18-band PEQ, 0.05 dB L/R balance, Mono mode, panel dimming, and default power-on input.',
+        'MM3A Studio adapts automatically to your speaker’s firmware. Stock 1.2.5 (0–16 volume steps) works out of the box; v2-lite fixes pop noise, fast-switch dropouts, 0–100 fine volume (0.5 dB steps), and keyboard volume keys; v2-full unlocks 18-band PEQ, 0.05 dB L/R balance, Mono mode, panel dimming, and default power-on input.',
       tip: 'Upgrade to v2-full for every advanced control, and you can return to Stock 1.2.5 anytime via the guide.',
     },
     keywords: ['firmware', '1.2.5', 'v2-lite', 'v2-full', 'stock', '固件', '原厂', '区别', '18段'],

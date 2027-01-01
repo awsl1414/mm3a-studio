@@ -2,11 +2,16 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   BT_CODEC_CODES,
   COMMUNITY_PRESETS,
+  computeSteppedVolume,
   createDisconnectedSnapshot,
+  getAbsoluteVolumeQuickTargets,
+  getVolumeScaleTicks,
+  getVolumeStepDeltas,
   inferInitialPlatformOs,
   SAMPLE_APO_TEXT,
   SAMPLE_ROOM_FR_CSV,
   V2_FLAG_USB_KEEPALIVE,
+  volumeStepToDb,
 } from '../constants';
 import { createMockSnapshot } from '../defaults';
 import { MockStudioTransport } from '../mock-transport';
@@ -815,27 +820,30 @@ describe('DeviceStore 初始化竞态、revision 去重、错误处理与 Flash 
     store.destroy();
   });
 
-  it('相对音量步进（-2/-1/+1/+2）与静音翻转在 V2Full 正确钳位，在 Stock125 触发 ADR-002 锁止', async () => {
+  it('相对音量步进与静音翻转在 V2Full 100 档精确钳位，在 Stock125 触发 ADR-002 锁止', async () => {
     const fullTransport = new MockStudioTransport('V2Full');
     const fullStore = new DeviceStore({ transport: fullTransport, logs: new LogsStore() });
     await fullStore.init();
 
     const startVol = fullStore.snapshot.masterVolume;
-    expect(await fullStore.stepMasterVolume(2)).toBe(true);
-    expect(fullStore.snapshot.masterVolume).toBe(Math.min(16, startVol + 2));
+    expect(fullStore.snapshot.masterVolumeMax).toBe(100);
+    expect(await fullStore.stepMasterVolume(5)).toBe(true);
+    expect(fullStore.snapshot.masterVolume).toBe(Math.min(100, startVol + 5));
 
     expect(await fullStore.stepMasterVolume(-1)).toBe(true);
-    expect(fullStore.snapshot.masterVolume).toBe(Math.min(16, startVol + 2) - 1);
+    expect(fullStore.snapshot.masterVolume).toBe(Math.min(100, startVol + 5) - 1);
 
-    // 连续步进到上限 16 不越界
-    expect(await fullStore.setMasterVolume(15)).toBe(true);
-    expect(await fullStore.stepMasterVolume(2)).toBe(true);
-    expect(fullStore.snapshot.masterVolume).toBe(16);
+    // 连续步进到上限 100 不越界
+    expect(await fullStore.setMasterVolume(98)).toBe(true);
+    expect(await fullStore.stepMasterVolume(5)).toBe(true);
+    expect(fullStore.snapshot.masterVolume).toBe(100);
+    expect(fullStore.snapshot.volumeDb).toBeCloseTo(0.0, 5);
 
     // 连续步进到下限 0 不越界
-    expect(await fullStore.setMasterVolume(1)).toBe(true);
-    expect(await fullStore.stepMasterVolume(-2)).toBe(true);
+    expect(await fullStore.setMasterVolume(2)).toBe(true);
+    expect(await fullStore.stepMasterVolume(-5)).toBe(true);
     expect(fullStore.snapshot.masterVolume).toBe(0);
+    expect(fullStore.snapshot.volumeDb).toBeCloseTo(-50.0, 5);
 
     // 静音翻转
     expect(await fullStore.toggleMute()).toBe(true);
@@ -851,6 +859,67 @@ describe('DeviceStore 初始化竞态、revision 去重、错误处理与 Flash 
     expect(await stockStore.stepMasterVolume(1)).toBe(false);
     expect(stepSpy).not.toHaveBeenCalled();
     expect(stockStore.lastError?.code).toBe('FLASH_PROTECTION_BLOCKED');
+  });
+
+  it('动态主音量辅助函数同时覆盖 100 档精细模式（-50..0 dB）与旧版 16 档（-45..0 dB）', async () => {
+    expect(volumeStepToDb(0, 100)).toBeCloseTo(-50.0, 5);
+    expect(volumeStepToDb(1, 100)).toBeCloseTo(-49.5, 5);
+    expect(volumeStepToDb(50, 100)).toBeCloseTo(-25.0, 5);
+    expect(volumeStepToDb(75, 100)).toBeCloseTo(-12.5, 5);
+    expect(volumeStepToDb(100, 100)).toBeCloseTo(0.0, 5);
+    expect(volumeStepToDb(0, 16)).toBeCloseTo(-45.0, 5);
+    expect(volumeStepToDb(8, 16)).toBeCloseTo(-22.5, 5);
+    expect(volumeStepToDb(16, 16)).toBeCloseTo(0.0, 5);
+
+    expect(computeSteppedVolume(98, 5, 100)).toBe(100);
+    expect(computeSteppedVolume(14, 5, 16)).toBe(16);
+    expect(computeSteppedVolume(2, -5, 100)).toBe(0);
+
+    expect(getAbsoluteVolumeQuickTargets(100).map((t) => [t.step, t.label])).toEqual([
+      [25, '25%'],
+      [50, '50%'],
+      [75, '75%'],
+      [100, '100%'],
+    ]);
+    expect(getAbsoluteVolumeQuickTargets(16).map((t) => [t.step, t.label])).toEqual([
+      [4, '25% (4)'],
+      [8, '50% (8)'],
+      [12, '75% (12)'],
+      [16, '100% (16)'],
+    ]);
+
+    expect(getVolumeStepDeltas(100, false)).toEqual([-5, -1, 1, 5]);
+    expect(getVolumeStepDeltas(100, true)).toEqual([-10, -5, -1, 1, 5, 10]);
+    expect(getVolumeStepDeltas(16, false)).toEqual([-2, -1, 1, 2]);
+    expect(getVolumeStepDeltas(16, true)).toEqual([-3, -2, -1, 1, 2, 3]);
+
+    expect(getVolumeScaleTicks(100).map((t) => t.desktopLabel)).toEqual([
+      '-50.0 dB (0)',
+      '-37.5 dB (25)',
+      '-25.0 dB (50)',
+      '-12.5 dB (75)',
+      '0.0 dB (100)',
+    ]);
+    expect(getVolumeScaleTicks(16).map((t) => t.desktopLabel)).toEqual([
+      '-45.0 dB (0)',
+      '-33.8 dB (4)',
+      '-22.5 dB (8)',
+      '-11.3 dB (12)',
+      '0.0 dB (16)',
+    ]);
+
+    const transport = new MockStudioTransport('V2Full');
+    const store = new DeviceStore({ transport, logs: new LogsStore() });
+    await store.init();
+    store.previewMasterVolume(86);
+    expect(store.displayedVolume).toBe(86);
+    store.previewMasterVolume(120);
+    expect(store.displayedVolume).toBe(100);
+
+    store.snapshot = { ...store.snapshot, masterVolumeMax: 16, masterVolume: 12 };
+    store.previewMasterVolume(86);
+    expect(store.displayedVolume).toBe(16);
+    store.destroy();
   });
 
   it('策略驱动开关持久化模式：双模式自由切换，强制仅临时开关拒绝持久保存', async () => {

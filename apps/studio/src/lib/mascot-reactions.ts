@@ -8,8 +8,16 @@ import {
 } from './mascot-pet-machine';
 import type { InputSource, PeqBand, StudioSnapshotDto } from './types';
 
-/** 音量达到或超过 14 档（≥ -5.6 dB）时触发近场护耳捂耳提醒。 */
+/** 相对比例达到或超过 85%（如 14/16 或 85/100）时触发近场护耳捂耳提醒。 */
+export const HIGH_VOLUME_CARE_RATIO = 0.85;
+/** 旧版 16 档对应的护耳门槛常量（`14 / 16 = 87.5%`）。 */
 export const HIGH_VOLUME_CARE_STEP = 14;
+
+/** 按真实硬件主音量上限以比例判定是否处于高音量护耳区间（杜绝 14/100 误报）。 */
+export function isHighVolumeCare(volumeStep: number, maxVolumeSteps = 16): boolean {
+  const safeMax = Math.max(1, maxVolumeSteps);
+  return volumeStep / safeMax >= HIGH_VOLUME_CARE_RATIO;
+}
 
 export type MascotReactionKind =
   | 'volume_normal'
@@ -124,9 +132,12 @@ export function diffSnapshotToReaction(
     };
   }
 
-  // 5. 主音量调节：大音量（≥14 档且上调）触发护耳提醒，正常区间打拍子律动
+  // 5. 主音量调节：大音量（≥85% 上限且上调）触发护耳提醒，正常区间打拍子律动
   if (prev.masterVolume !== next.masterVolume) {
-    if (next.masterVolume >= HIGH_VOLUME_CARE_STEP && next.masterVolume > prev.masterVolume) {
+    if (
+      isHighVolumeCare(next.masterVolume, next.masterVolumeMax) &&
+      next.masterVolume > prev.masterVolume
+    ) {
       return {
         kind: 'volume_high_care',
         pose: 'guard_focus',

@@ -1,4 +1,10 @@
-import { capabilitiesForTrack, FOT_CONSTANTS } from '../constants';
+import {
+  capabilitiesForTrack,
+  FOT_CONSTANTS,
+  PEQ_LIMITS,
+  resolveMasterVolumeMax,
+  volumeStepToDb,
+} from '../constants';
 import type { StudioTransport } from '../transport';
 import type { FirmwareTrack, OtaStatusDto, StartBleOtaRequest } from '../types';
 import { VERSION_BY_TRACK } from './seeds';
@@ -302,10 +308,24 @@ export function createOtaHandlers(ctx: MockContext): OtaHandlers {
         lastError: null,
       };
       ctx.commit((snap) => {
+        const prevMax = resolveMasterVolumeMax(snap.masterVolumeMax);
+        const nextMax =
+          nextTrack === 'Stock125' ? PEQ_LIMITS.MASTER_VOL_MAX : PEQ_LIMITS.MASTER_VOL_MAX_FINE;
         snap.ota = { ...status };
         snap.firmwareTrack = nextTrack;
         snap.firmwareVersion = VERSION_BY_TRACK[nextTrack];
-        snap.capabilities = capabilitiesForTrack(nextTrack);
+        snap.capabilities = {
+          ...capabilitiesForTrack(nextTrack),
+          master_vol_max: nextMax,
+        };
+        if (prevMax !== nextMax) {
+          snap.masterVolumeMax = nextMax;
+          snap.masterVolume = Math.max(
+            0,
+            Math.min(nextMax, Math.round((snap.masterVolume / prevMax) * nextMax)),
+          );
+          snap.volumeDb = volumeStepToDb(snap.masterVolume, nextMax);
+        }
       });
       return status;
     },

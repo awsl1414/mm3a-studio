@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use mm3a_core::{
     AutomationContext, AutomationEngine, DEFAULT_RULE_COOLDOWN_MS, SceneAction, SceneRule,
 };
+use mm3a_protocol::constants::MASTER_VOL_MAX_FINE;
 use mm3a_protocol::{EqPreset, InputSource, LedConfig};
 use mm3a_storage::{KvNamespace, StorageEngine, now_unix_ms};
 use serde::{Deserialize, Serialize};
@@ -57,6 +58,24 @@ pub enum HotkeyAction {
 }
 
 impl HotkeyAction {
+    /// 按当前硬件主音量上限解析音量步进快捷键的实际增量：
+    /// - `max_vol >= 100`（v2.2 精细音量）：小步 `±1`（`0.5 dB`），大步 `±5`（`2.5 dB`）；
+    /// - 旧版 `16` 档：小步 `±1`，大步 `±2`。
+    pub const fn resolve_volume_delta(self, max_vol: u8) -> Option<i8> {
+        let large_step = if max_vol >= MASTER_VOL_MAX_FINE { 5 } else { 2 };
+        match self {
+            Self::VolumeStepDown2 => Some(-large_step),
+            Self::VolumeStepDown1 => Some(-1),
+            Self::VolumeStepUp1 => Some(1),
+            Self::VolumeStepUp2 => Some(large_step),
+            Self::ToggleMute
+            | Self::SwitchUsb
+            | Self::SwitchBluetooth
+            | Self::ToggleLedBlackout
+            | Self::OpenTray => None,
+        }
+    }
+
     /// 生成与 `mm3a-cli` 对齐的等效命令行（供 Linux Wayland 桌面快捷键或外部脚本直接绑定）。
     pub const fn recommended_cli_command(self) -> &'static str {
         match self {
@@ -939,10 +958,14 @@ impl AutomationRuntime {
         }
         let updated = match action {
             HotkeyAction::ToggleMute => studio.toggle_mute_async().await?,
-            HotkeyAction::VolumeStepDown2 => studio.step_master_volume_async(-2, true).await?,
-            HotkeyAction::VolumeStepDown1 => studio.step_master_volume_async(-1, true).await?,
-            HotkeyAction::VolumeStepUp1 => studio.step_master_volume_async(1, true).await?,
-            HotkeyAction::VolumeStepUp2 => studio.step_master_volume_async(2, true).await?,
+            HotkeyAction::VolumeStepDown2
+            | HotkeyAction::VolumeStepDown1
+            | HotkeyAction::VolumeStepUp1
+            | HotkeyAction::VolumeStepUp2 => {
+                let max_vol = studio.snapshot()?.master_volume_max;
+                let delta = action.resolve_volume_delta(max_vol).unwrap_or(1);
+                studio.step_master_volume_async(delta, true).await?
+            }
             HotkeyAction::SwitchUsb => studio.set_input_source_async(InputSource::Usb).await?,
             HotkeyAction::SwitchBluetooth => {
                 studio

@@ -222,6 +222,8 @@ Neither `Ch1` nor `Ch2` crossover biquads (`Pages 0x06..0x09`) are ever swapped,
 
 _(Note: `0x1009282C` contains all 61 `-1.00 dB/step` Q15 entries from `0x7C80` down to `0x0024` plus `0x0000` at index 60. `RAM 0x25458` caps `gain <= 0x7213` = `-1.00 dB`, so even calling `RAM 0x25458(0x7213, 0)` gives an extra **+1.00 dB** over step `16`'s `0x65AB`!)_
 
+> **`v2.2` Fine-Grained Master Volume Upgrade (`0..100`, `0.50 dB/step`, Cave `C21`)**: Across all three custom tracks (`v2-lite`/`v2-full`/`v2-debug`), `module_fine_vol.S` (in XIP cave `C21` `0x100244BC..0x100245F3`, 312 B) sets `*(u8*)0x402B7 = 100` and replaces the stock 17-entry lookup with a zero-LUT `mulhu` 16.16 Q15 engine anchored to `Q15[2 + *(u8*)0x4E4FA]` (`±0.00 dB` identical max SPL, `0.50 dB/step` across `-49.5..0.0 dB` + `0 = -∞ dB`, eliminating stock's `+11.0 dB` step `1→2` jump). UAC1 FU2 (`0x1000d29c`) widens to `-50.00..0.00 dB` (`0xCE00..0x0000`) with closed-form `>> 7` conversion (eliminating the stock `VOL_MAX > 50` table OOB) and live `GET_CUR` (`0x6200A`) sync; the physical rotary encoder steps `±2` (`1.0 dB`/detent, 50 clicks full sweep); Bluetooth AVRCP (`0..127`) natively reads `0x402B7` with 0/101 round-trip mismatches; and NVRAM persistence writes scaled `0..16` to stock key `0x04` plus `[fine_vol, fine_vol ^ 0xA5]` to reserved Page 0 `0xE0..0xE1`, preventing a 100% max-volume boot blast upon stock `1.2.5` rollback.
+
 ### 4.2 Why macOS Lacks Native USB UAC Volume — Exact Descriptor Proof [Observed]
 
 The firmware **still has the complete UAC1 speaker volume and mute implementation compiled in**:

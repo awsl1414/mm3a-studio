@@ -40,6 +40,7 @@ function capabilitiesForTrack(track: FirmwareTrack): DeviceCapabilities {
     return {
       track,
       max_peq_bands: 8,
+      master_vol_max: 16,
       supports_uac_master_vol: false,
       supports_volatile_pre_gain: false,
       supports_explicit_flash_save: false,
@@ -66,6 +67,7 @@ function capabilitiesForTrack(track: FirmwareTrack): DeviceCapabilities {
     return {
       track,
       max_peq_bands: 8,
+      master_vol_max: 16,
       supports_uac_master_vol: true,
       supports_volatile_pre_gain: true,
       supports_explicit_flash_save: true,
@@ -91,6 +93,7 @@ function capabilitiesForTrack(track: FirmwareTrack): DeviceCapabilities {
   return {
     track,
     max_peq_bands: 18,
+    master_vol_max: 16,
     supports_uac_master_vol: true,
     supports_volatile_pre_gain: true,
     supports_explicit_flash_save: true,

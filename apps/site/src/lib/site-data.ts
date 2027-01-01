@@ -158,9 +158,9 @@ export const COMPARE_SUMMARY_ROWS: readonly CompareSummaryRow[] = [
     cells: {
       official: { text: { zh: 'USB 音量锁旋钮', en: 'USB knob only' }, muted: true },
       'studio-stock': { text: { zh: '提示音静音 · 蓝牙互换', en: 'Mute chime · BT swap' } },
-      'studio-lite': { text: { zh: 'USB 键盘音量 · 互换', en: 'USB keys · Swap saved' } },
+      'studio-lite': { text: { zh: '0–100 精细音量 · 键盘键', en: '0–100 fine vol · USB keys' } },
       'studio-full': {
-        text: { zh: '0.05 dB 平衡 · 调光', en: '0.05 dB · LED dim' },
+        text: { zh: '0.5 dB 音量 · 0.05 dB 平衡', en: '0.5 dB vol · 0.05 dB bal' },
         checked: true,
       },
     },
@@ -461,7 +461,7 @@ export const FIRMWARE_TRACKS: readonly FirmwareTrackMeta[] = [
     tagline: { zh: '修好爆音、断联与 USB 音量', en: 'Pop-free & USB OS keys' },
     points: [
       { zh: '切源与 48k/96k 防爆音', en: 'Pop-free switch & rate' },
-      { zh: '解锁 USB 键盘音量键', en: 'USB keyboard volume keys' },
+      { zh: '0–100 精细音量（0.5 dB）与键盘键', en: '0–100 fine volume (0.5 dB) & OS keys' },
       { zh: '双模声道互换开机保持', en: 'Persistent L/R swap' },
     ],
     flashPolicy: {
@@ -476,7 +476,7 @@ export const FIRMWARE_TRACKS: readonly FirmwareTrackMeta[] = [
     tagline: { zh: '解锁全部专业调音与硬件精控', en: 'Full pro EQ & hardware control' },
     points: [
       { zh: '原生 18 段与实时直通', en: '18-band PEQ & Bypass' },
-      { zh: '0.05 dB 精细声道平衡', en: '0.05 dB L/R balance' },
+      { zh: '0–100 精细音量与 0.05 dB 平衡', en: '0–100 fine vol & 0.05 dB balance' },
       { zh: '5 路直切与面板无级调光', en: '5-input & LED dimming' },
     ],
     flashPolicy: {

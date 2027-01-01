@@ -12,11 +12,11 @@ import {
 } from '@lucide/svelte';
 import type { Component } from 'svelte';
 import {
-  ABSOLUTE_VOLUME_QUICK_TARGETS,
   EQ_PRESETS,
+  getAbsoluteVolumeQuickTargets,
+  getVolumeScaleTicks,
   INPUT_SOURCES,
   LR_BALANCE_LIMITS,
-  PEQ_LIMITS,
   volumeStepToDb,
 } from '../lib/constants';
 import { deviceStore, eqWorkbenchStore, quickPeqStore } from '../lib/stores';
@@ -176,7 +176,11 @@ let inputSourceItems = $derived(
     ...m.common.inputs[source.id],
   })),
 );
-let displayedVolumeDb = $derived(volumeStepToDb(consoleState.displayedVolume));
+let displayedVolumeDb = $derived(
+  volumeStepToDb(consoleState.displayedVolume, consoleState.masterVolumeMax),
+);
+let volumeScaleTicks = $derived(getVolumeScaleTicks(consoleState.masterVolumeMax));
+let volumeQuickTargets = $derived(getAbsoluteVolumeQuickTargets(consoleState.masterVolumeMax));
 let displayedVolumePercent = $derived(
   Math.round((consoleState.displayedVolume / Math.max(1, consoleState.masterVolumeMax)) * 100),
 );
@@ -521,7 +525,7 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
         {#if consoleState.volumeControlMode === 'absolute'}
           <StudioSlider
             min={0}
-            max={PEQ_LIMITS.MASTER_VOL_MAX}
+            max={consoleState.masterVolumeMax}
             step={1}
             disabled={!consoleState.canControlMasterVolume}
             value={consoleState.displayedVolume}
@@ -534,19 +538,11 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
             onchange={handleVolumeCommit}
           />
           <div class="mt-1.5 flex justify-between font-mono text-[10px] text-studio-subtle tabular-nums">
-            {#if isMobileFormFactor}
-              <span class="whitespace-nowrap">-45</span>
-              <span class="whitespace-nowrap">-34</span>
-              <span class="whitespace-nowrap">-22</span>
-              <span class="whitespace-nowrap">-11</span>
-              <span class="whitespace-nowrap">0 dB</span>
-            {:else}
-              <span class="whitespace-nowrap">-45.0 dB (0)</span>
-              <span class="whitespace-nowrap">-33.8 dB (4)</span>
-              <span class="whitespace-nowrap">-22.5 dB (8)</span>
-              <span class="whitespace-nowrap">-11.3 dB (12)</span>
-              <span class="whitespace-nowrap">0.0 dB (16)</span>
-            {/if}
+            {#each volumeScaleTicks as tick (tick.step)}
+              <span class="whitespace-nowrap">
+                {isMobileFormFactor ? tick.mobileLabel : tick.desktopLabel}
+              </span>
+            {/each}
           </div>
 
           <div
@@ -554,7 +550,7 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
             aria-label={m.console.gainAndImage.absolutePresetsAriaLabel}
             class="mt-3 grid grid-cols-4 gap-1.5"
           >
-            {#each ABSOLUTE_VOLUME_QUICK_TARGETS as target (target.step)}
+            {#each volumeQuickTargets as target (target.step)}
               <button
                 type="button"
                 disabled={!consoleState.canControlMasterVolume}
@@ -570,7 +566,7 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
                     : 'border-[var(--studio-card-border)] bg-studio-panel text-studio-ink hover:border-studio-muted/45 hover:bg-studio-elevated'
                 }`}
               >
-                {target.percent}% ({target.step})
+                {target.label}
               </button>
             {/each}
           </div>

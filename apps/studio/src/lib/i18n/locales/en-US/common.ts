@@ -312,6 +312,10 @@ export const common = {
   },
   volumeSteps: {
     groupAriaLabel: 'Master volume step and mute controls',
+    stepDownAriaLabel: (steps: number) =>
+      `Decrease volume by ${steps} ${steps === 1 ? 'step' : 'steps'}`,
+    stepUpAriaLabel: (steps: number) =>
+      `Increase volume by ${steps} ${steps === 1 ? 'step' : 'steps'}`,
     stepDown3AriaLabel: 'Decrease volume by 3 steps',
     stepDown2AriaLabel: 'Decrease volume by 2 steps',
     stepDown1AriaLabel: 'Decrease volume by 1 step',

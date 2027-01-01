@@ -308,6 +308,8 @@ export const common = {
   },
   volumeSteps: {
     groupAriaLabel: '主音量步进与静音控制',
+    stepDownAriaLabel: (steps: number) => `音量降低 ${steps} 档`,
+    stepUpAriaLabel: (steps: number) => `音量提高 ${steps} 档`,
     stepDown3AriaLabel: '音量降低 3 档',
     stepDown2AriaLabel: '音量降低 2 档',
     stepDown1AriaLabel: '音量降低 1 档',

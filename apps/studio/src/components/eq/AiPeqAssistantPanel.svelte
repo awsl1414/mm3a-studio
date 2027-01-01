@@ -91,7 +91,8 @@ let effectiveContext = $derived.by<AiAcousticContextDto>(() => {
   const fallback: AiAcousticContextDto & { maxPeqBands: number } = {
     connected: false,
     inputSource: 'Usb',
-    masterVolume: 10,
+    masterVolume: deviceStore.snapshot.masterVolume,
+    masterVolumeMax: deviceStore.snapshot.masterVolumeMax,
     muted: false,
     eqPreset: 'CustomPeq',
     firmwareTrack: 'V2Full',

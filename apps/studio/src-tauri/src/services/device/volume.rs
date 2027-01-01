@@ -12,14 +12,13 @@ use mm3a_protocol::constants::MASTER_VOL_MAX;
 use mm3a_protocol::{FirmwareTrack, MuteAction, PersistenceMode, VolumeCommand};
 use serde_json::json;
 
-use super::{validate_and_step_lr_balance, validate_master_volume};
+use super::{effective_master_volume_max, validate_and_step_lr_balance, validate_master_volume};
 use crate::error::CommandError;
 use crate::services::backend_router::ActiveBackend;
 #[cfg(desktop)]
 use crate::services::backend_router::{require_daemon_rpc_bool, require_daemon_rpc_u8};
-use crate::snapshot::{
-    StudioSnapshotDto, StudioState, signed_balance_to_attenuation_pair, volume_step_to_db,
-};
+use crate::snapshot::model::volume_step_to_db_for_max;
+use crate::snapshot::{StudioSnapshotDto, StudioState, signed_balance_to_attenuation_pair};
 use crate::switch_policy::SwitchPersistenceMode;
 
 #[cfg(desktop)]
@@ -43,6 +42,11 @@ fn merge_sync_target(
     match prev {
         Some(existing) => mm3a_os_audio::OsAudioSyncTarget {
             volume_step: next.volume_step.or(existing.volume_step),
+            max_vol: if next.max_vol > 0 {
+                next.max_vol
+            } else {
+                existing.max_vol
+            },
             muted: next.muted.or(existing.muted),
         },
         None => next,
@@ -72,6 +76,16 @@ pub(crate) fn should_sync_os_usb_audio(
 }
 
 impl StudioState {
+    fn current_master_volume_max(&self) -> u8 {
+        self.inner.lock().ok().map_or(MASTER_VOL_MAX, |g| {
+            effective_master_volume_max(if g.master_volume_max > 0 {
+                g.master_volume_max
+            } else {
+                g.capabilities.master_vol_max
+            })
+        })
+    }
+
     #[cfg(desktop)]
     fn enqueue_os_usb_audio_sync(
         &self,
@@ -88,6 +102,7 @@ impl StudioState {
         }
         let target = mm3a_os_audio::OsAudioSyncTarget {
             volume_step: sync_volume.then_some(snap.master_volume),
+            max_vol: effective_master_volume_max(snap.master_volume_max),
             muted: sync_mute.then_some(snap.muted),
         };
         if target.volume_step.is_none() && target.muted.is_none() {
@@ -132,10 +147,17 @@ impl StudioState {
         mark_connected: bool,
         volume: u8,
         muted: bool,
+        max_vol_override: Option<u8>,
     ) -> Result<StudioSnapshotDto, CommandError> {
         self.mark_connected_and_mutate(mark_connected, |snap| {
-            snap.master_volume = volume.min(MASTER_VOL_MAX);
-            snap.volume_db = volume_step_to_db(snap.master_volume);
+            if let Some(max_vol) = max_vol_override.filter(|&m| m > 0) {
+                snap.master_volume_max = max_vol;
+                snap.capabilities.master_vol_max = max_vol;
+            }
+            let max_vol = effective_master_volume_max(snap.master_volume_max);
+            snap.master_volume_max = max_vol;
+            snap.master_volume = volume.min(max_vol);
+            snap.volume_db = volume_step_to_db_for_max(snap.master_volume, max_vol);
             snap.muted = muted;
         })
     }
@@ -148,7 +170,12 @@ impl StudioState {
         self.set_daemon_reachable(true);
         let applied_vol = require_daemon_rpc_u8(res, "device.apply_volume_command", "volume")?;
         let applied_muted = require_daemon_rpc_bool(res, "device.apply_volume_command", "muted")?;
-        self.apply_volume_pair(true, applied_vol, applied_muted)
+        let applied_max = res
+            .get("maxVolume")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|v| u8::try_from(v).ok())
+            .filter(|&v| v > 0);
+        self.apply_volume_pair(true, applied_vol, applied_muted, applied_max)
     }
 
     #[cfg(test)]
@@ -162,7 +189,8 @@ impl StudioState {
         persist: bool,
     ) -> Result<StudioSnapshotDto, CommandError> {
         self.begin_control_write("set_master_volume")?;
-        validate_master_volume(volume)?;
+        let max_vol = self.current_master_volume_max();
+        validate_master_volume(volume, max_vol)?;
         self.mutate_connected(|snap| {
             if snap.capabilities.has_stock_pre_gain_flash_wear_bug {
                 return Err(CommandError::flash_protection_blocked(
@@ -179,8 +207,10 @@ impl StudioState {
                     snap.firmware_track,
                 ));
             }
+            let effective_max = effective_master_volume_max(snap.master_volume_max);
+            validate_master_volume(volume, effective_max)?;
             snap.master_volume = volume;
-            snap.volume_db = volume_step_to_db(volume);
+            snap.volume_db = volume_step_to_db_for_max(volume, effective_max);
             if !persist && volume > 0 && snap.muted {
                 snap.muted = false;
             }
@@ -257,12 +287,13 @@ impl StudioState {
             let cmd =
                 VolumeCommand::absolute(volume, MuteAction::Unchanged, PersistenceMode::Persistent);
             let (level, muted) = ctrl.apply_volume_command(cmd).await?;
-            self.apply_volume_pair(false, level, muted)
+            self.apply_volume_pair(false, level, muted, None)
         } else {
             ctrl.set_master_volume(volume, mute_override).await?;
             self.mark_connected_and_mutate(false, |snap| {
-                snap.master_volume = volume;
-                snap.volume_db = volume_step_to_db(volume);
+                let max_vol = effective_master_volume_max(snap.master_volume_max);
+                snap.master_volume = volume.min(max_vol);
+                snap.volume_db = volume_step_to_db_for_max(snap.master_volume, max_vol);
                 if volume > 0 {
                     snap.muted = false;
                 }
@@ -276,7 +307,8 @@ impl StudioState {
         persist: bool,
     ) -> Result<StudioSnapshotDto, CommandError> {
         self.begin_control_write("set_master_volume")?;
-        validate_master_volume(volume)?;
+        let max_vol = self.current_master_volume_max();
+        validate_master_volume(volume, max_vol)?;
         record_user_control_op();
         let mute_override = (volume > 0).then_some(false);
 
@@ -301,8 +333,10 @@ impl StudioState {
                     Ok(_) => {
                         self.set_daemon_reachable(true);
                         let applied = self.mark_connected_and_mutate(true, |snap| {
-                            snap.master_volume = volume;
-                            snap.volume_db = volume_step_to_db(volume);
+                            let effective_max = effective_master_volume_max(snap.master_volume_max);
+                            snap.master_volume = volume.min(effective_max);
+                            snap.volume_db =
+                                volume_step_to_db_for_max(snap.master_volume, effective_max);
                             if volume > 0 {
                                 snap.muted = false;
                             }
@@ -346,7 +380,7 @@ impl StudioState {
                 Err(err) => {
                     if let Some(ctrl) = self.fallback_on_daemon_error(&err).await {
                         let (level, applied_muted) = ctrl.apply_volume_command(cmd).await?;
-                        let applied = self.apply_volume_pair(false, level, applied_muted);
+                        let applied = self.apply_volume_pair(false, level, applied_muted, None);
                         return self.finish_real_hardware_volume_write(applied, false, true);
                     }
                     Err(err.into())
@@ -354,7 +388,7 @@ impl StudioState {
             },
             ActiveBackend::Controller(ctrl) => {
                 let (level, applied_muted) = ctrl.apply_volume_command(cmd).await?;
-                let applied = self.apply_volume_pair(false, level, applied_muted);
+                let applied = self.apply_volume_pair(false, level, applied_muted, None);
                 self.finish_real_hardware_volume_write(applied, false, true)
             }
             ActiveBackend::Preview | ActiveBackend::None => self.set_mute(muted),
@@ -368,7 +402,8 @@ impl StudioState {
         unmute_on_up: bool,
     ) -> Result<StudioSnapshotDto, CommandError> {
         self.begin_control_write("step_master_volume")?;
-        let max_delta = i8::try_from(MASTER_VOL_MAX).unwrap_or(16);
+        let max_vol = self.current_master_volume_max();
+        let max_delta = i8::try_from(max_vol).unwrap_or(100);
         if delta == 0 || delta < -max_delta || delta > max_delta {
             return Err(CommandError::invalid_args(
                 format!(
@@ -377,7 +412,7 @@ impl StudioState {
                 Some(json!({
                     "reason": "volume_step_delta_invalid",
                     "delta": delta,
-                    "maxDelta": MASTER_VOL_MAX,
+                    "maxDelta": max_vol,
                 })),
             ));
         }
@@ -395,7 +430,7 @@ impl StudioState {
                         if let Some(ctrl) = self.fallback_on_daemon_error(&err).await {
                             let (level, muted) =
                                 ctrl.step_master_volume(delta, unmute_on_up).await?;
-                            let applied = self.apply_volume_pair(false, level, muted);
+                            let applied = self.apply_volume_pair(false, level, muted, None);
                             return self.finish_real_hardware_volume_write(applied, true, true);
                         }
                         Err(err.into())
@@ -404,7 +439,7 @@ impl StudioState {
             }
             ActiveBackend::Controller(ctrl) => {
                 let (level, muted) = ctrl.step_master_volume(delta, unmute_on_up).await?;
-                let applied = self.apply_volume_pair(false, level, muted);
+                let applied = self.apply_volume_pair(false, level, muted, None);
                 self.finish_real_hardware_volume_write(applied, true, true)
             }
             ActiveBackend::Preview | ActiveBackend::None => self.mutate_connected(|snap| {
@@ -423,12 +458,13 @@ impl StudioState {
                         snap.firmware_track,
                     ));
                 }
+                let effective_max = effective_master_volume_max(snap.master_volume_max);
                 let next_vol = snap
                     .master_volume
                     .saturating_add_signed(delta)
-                    .min(MASTER_VOL_MAX);
+                    .min(effective_max);
                 snap.master_volume = next_vol;
-                snap.volume_db = volume_step_to_db(next_vol);
+                snap.volume_db = volume_step_to_db_for_max(next_vol, effective_max);
                 if delta > 0 && unmute_on_up && snap.muted {
                     snap.muted = false;
                 }
@@ -455,7 +491,7 @@ impl StudioState {
                     Err(err) => {
                         if let Some(ctrl) = self.fallback_on_daemon_error(&err).await {
                             let (level, muted) = ctrl.toggle_mute().await?;
-                            let applied = self.apply_volume_pair(false, level, muted);
+                            let applied = self.apply_volume_pair(false, level, muted, None);
                             return self.finish_real_hardware_volume_write(applied, false, true);
                         }
                         Err(err.into())
@@ -464,7 +500,7 @@ impl StudioState {
             }
             ActiveBackend::Controller(ctrl) => {
                 let (level, muted) = ctrl.toggle_mute().await?;
-                let applied = self.apply_volume_pair(false, level, muted);
+                let applied = self.apply_volume_pair(false, level, muted, None);
                 self.finish_real_hardware_volume_write(applied, false, true)
             }
             ActiveBackend::Preview | ActiveBackend::None => {
@@ -662,23 +698,28 @@ mod os_audio_sync_tests {
     #[test]
     fn coalescing_merge_preserves_independent_volume_and_mute_updates() {
         let vol = mm3a_os_audio::OsAudioSyncTarget {
-            volume_step: Some(10),
+            volume_step: Some(75),
+            max_vol: mm3a_os_audio::MASTER_VOL_MAX_FINE,
             muted: None,
         };
         let mute = mm3a_os_audio::OsAudioSyncTarget {
             volume_step: None,
+            max_vol: mm3a_os_audio::MASTER_VOL_MAX_FINE,
             muted: Some(true),
         };
         let merged = merge_sync_target(Some(vol), mute);
-        assert_eq!(merged.volume_step, Some(10));
+        assert_eq!(merged.volume_step, Some(75));
+        assert_eq!(merged.max_vol, mm3a_os_audio::MASTER_VOL_MAX_FINE);
         assert_eq!(merged.muted, Some(true));
 
         let newer_vol = mm3a_os_audio::OsAudioSyncTarget {
             volume_step: Some(12),
+            max_vol: mm3a_os_audio::MASTER_VOL_MAX,
             muted: Some(false),
         };
         let merged2 = merge_sync_target(Some(merged), newer_vol);
         assert_eq!(merged2.volume_step, Some(12));
+        assert_eq!(merged2.max_vol, mm3a_os_audio::MASTER_VOL_MAX);
         assert_eq!(merged2.muted, Some(false));
     }
 }

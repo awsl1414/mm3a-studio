@@ -392,6 +392,10 @@ export function isDeviceCapabilities(value: unknown): value is G.DeviceCapabilit
     Number.isInteger(value.max_peq_bands) &&
     value.max_peq_bands >= 8 &&
     value.max_peq_bands <= 18 &&
+    typeof value.master_vol_max === 'number' &&
+    Number.isInteger(value.master_vol_max) &&
+    value.master_vol_max >= 1 &&
+    value.master_vol_max <= 100 &&
     hasFieldTypes(value, DEVICE_CAPABILITY_BOOL_KEYS, 'boolean')
   );
 }

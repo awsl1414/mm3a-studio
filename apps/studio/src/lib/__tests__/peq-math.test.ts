@@ -286,6 +286,24 @@ describe('MM3A 官方基准频响校准与 13 套声学预设唯一真相源', (
       // 中等音量区返回 none
       expect(evaluateVolumeAdaptationAdvice(10, createFlatPeqBands(), 0)).toBe('none');
       expect(evaluateVolumeAdaptationAdvice(10, lateNight.bands, lateNight.preGainDb)).toBe('none');
+
+      // 100 档精细模式按比例（>=80% 高声压 / <=50% 低音量）判定，绝不误把 14/100 当成高音量
+      expect(
+        evaluateVolumeAdaptationAdvice(14, lateNight.bands, lateNight.preGainDb, 48_000, 100),
+      ).toBe('none');
+      expect(evaluateVolumeAdaptationAdvice(14, createFlatPeqBands(), 0, 48_000, 100)).toBe(
+        'suggest_low_vol',
+      );
+      expect(evaluateVolumeAdaptationAdvice(50, createFlatPeqBands(), 0, 48_000, 100)).toBe(
+        'suggest_low_vol',
+      );
+      expect(evaluateVolumeAdaptationAdvice(51, createFlatPeqBands(), 0, 48_000, 100)).toBe('none');
+      expect(
+        evaluateVolumeAdaptationAdvice(79, lateNight.bands, lateNight.preGainDb, 48_000, 100),
+      ).toBe('none');
+      expect(
+        evaluateVolumeAdaptationAdvice(80, lateNight.bands, lateNight.preGainDb, 48_000, 100),
+      ).toBe('suggest_high_spl');
     }
   });
 

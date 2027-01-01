@@ -8,22 +8,26 @@ use mm3a_core::{
     StudioPreferences, StudioTheme,
 };
 use mm3a_fot::{FOT_BLOCKS, FOT_SIZE, ROM_PRODUCT_ID};
+#[cfg(test)]
+use mm3a_protocol::constants::MASTER_VOL_MAX_FINE;
 use mm3a_protocol::constants::{
-    HID_REPORT_ID, HID_REPORT_LEN, MASTER_VOL_MAX, MASTER_VOL_RANGE_DB,
-    OTA_MIN_POST_COMMIT_HOLD_MS, PEQ_BAND_COUNT, PEQ_BAND_COUNT_MAX, USB_PID, USB_VID,
+    HID_REPORT_ID, HID_REPORT_LEN, MASTER_VOL_MAX, OTA_MIN_POST_COMMIT_HOLD_MS, PEQ_BAND_COUNT,
+    PEQ_BAND_COUNT_MAX, USB_PID, USB_VID,
 };
 use mm3a_protocol::{
     BootConfig, DeviceCapabilities, DeviceSnapshot, EqPreset, FilterType, FirmwareTrack,
     InputSource, LedConfig, LedMode, PeqBand, SleepConfig, StereoVuTelemetry, V2_FLAG_AUTO_SLEEP,
     V2_FLAG_BOOT_SOURCE_OVERRIDE, V2_FLAG_LED_CUSTOM_RGB, V2_FLAG_LED_VU_RHYTHM,
-    V2_FLAG_LR_REVERSE, V2_FLAG_PROMPT_TONE_MUTED, V2_FLAG_USB_KEEPALIVE,
+    V2_FLAG_LR_REVERSE, V2_FLAG_PROMPT_TONE_MUTED, V2_FLAG_USB_KEEPALIVE, master_volume_step_to_db,
 };
 use serde::{Deserialize, Serialize};
 
 pub use crate::dto::PlatformCapabilities;
 
 #[cfg(test)]
-const DEFAULT_MASTER_VOLUME: u8 = 12;
+const DEFAULT_MASTER_VOLUME_LEGACY: u8 = 12;
+#[cfg(test)]
+const DEFAULT_MASTER_VOLUME_FINE: u8 = 75;
 const DEFAULT_LED_BRIGHTNESS: u8 = 168;
 const DEFAULT_LED_RGB: [u8; 3] = [248, 250, 252];
 const DEFAULT_SLEEP_TIMEOUT_SEC: u16 = 1_200;
@@ -256,10 +260,14 @@ pub struct StudioSnapshotDto {
     pub preferences: VisualPreferencesDto,
 }
 
-/// 将 `0..=16` 硬件主音量档位映射为 `-45.0..=0.0 dB`（对齐 UAC1 FU2 与 `0x1000CE36`，每档精确 2.8125 dB）。
+/// 将旧版 `0..=16` 硬件主音量档位映射为 `-45.0..=0.0 dB`（委托 `mm3a_protocol` SSOT）。
 pub fn volume_step_to_db(volume: u8) -> f32 {
-    let clamped = volume.min(MASTER_VOL_MAX);
-    (f32::from(clamped) / f32::from(MASTER_VOL_MAX)) * MASTER_VOL_RANGE_DB - MASTER_VOL_RANGE_DB
+    volume_step_to_db_for_max(volume, MASTER_VOL_MAX)
+}
+
+/// 按真实硬件主音量上限映射有限显示衰减值（dB，SSOT：`100` 档 `-50.0..=0.0 dB`，`16` 档 `-45.0..=0.0 dB`）。
+pub fn volume_step_to_db_for_max(volume: u8, max_vol: u8) -> f32 {
+    master_volume_step_to_db(volume, max_vol)
 }
 
 /// 将前端 `[-6.0, +6.0] dB` 左右偏移转换为 `v2.1` 仅衰减左右衰减对 `([-24.0, 0.0], [-24.0, 0.0])`。
@@ -341,7 +349,7 @@ impl StudioSnapshotDto {
             input_source: InputSource::Usb,
             master_volume: 0,
             master_volume_max: MASTER_VOL_MAX,
-            volume_db: -MASTER_VOL_RANGE_DB,
+            volume_db: crate::snapshot::volume_step_to_db(0),
             muted: false,
             lr_reverse: false,
             lr_balance_db: 0.0,
@@ -516,16 +524,32 @@ impl StudioSnapshotDto {
         self.connected = true;
         transport_mode.clone_into(&mut self.transport_mode);
         self.can_control_off_timer = has_hid;
+        let live_vu = vu.or(hw.vu);
+        let mut caps = DeviceCapabilities::for_track(hw.track);
+        let resolved_max = if hw.master_volume_max > 0 {
+            hw.master_volume_max
+        } else if let Some(vu_max) = live_vu.and_then(|t| t.reported_master_vol_max()) {
+            vu_max
+        } else {
+            caps.master_vol_max
+        };
+        let effective_max = if resolved_max == 0 {
+            MASTER_VOL_MAX
+        } else {
+            resolved_max
+        };
+        caps.master_vol_max = effective_max;
         self.firmware_track = hw.track;
-        self.capabilities = DeviceCapabilities::for_track(hw.track);
+        self.capabilities = caps;
         if hw.firmware_version.trim().is_empty() {
             firmware_version_for_track(hw.track).clone_into(&mut self.firmware_version);
         } else {
             self.firmware_version.clone_from(&hw.firmware_version);
         }
         self.input_source = hw.source;
-        self.master_volume = hw.master_volume.min(MASTER_VOL_MAX);
-        self.volume_db = volume_step_to_db(self.master_volume);
+        self.master_volume_max = effective_max;
+        self.master_volume = hw.master_volume.min(self.master_volume_max);
+        self.volume_db = volume_step_to_db_for_max(self.master_volume, self.master_volume_max);
         self.muted = hw.muted;
         self.eq_preset = hw.eq_preset;
         self.pre_gain_db = hw.pre_gain_db;
@@ -541,7 +565,7 @@ impl StudioSnapshotDto {
             self.boot_config.v2_flags &= !V2_FLAG_USB_KEEPALIVE;
         }
         self.sync_boot_flags();
-        if let Some(telemetry) = vu.or(hw.vu) {
+        if let Some(telemetry) = live_vu {
             if let Some(game_mode) = telemetry.bt_game_mode {
                 self.bt_game_mode = game_mode;
             }
@@ -575,6 +599,14 @@ impl StudioSnapshotDto {
 
     #[cfg(test)]
     pub fn for_track(track: FirmwareTrack, platform: PlatformCapabilities) -> Self {
+        let mut capabilities = DeviceCapabilities::for_track(track);
+        let (default_vol, max_vol) = match track {
+            FirmwareTrack::Stock125 => (DEFAULT_MASTER_VOLUME_LEGACY, MASTER_VOL_MAX),
+            FirmwareTrack::V2Lite | FirmwareTrack::V2Full | FirmwareTrack::V2Debug => {
+                capabilities.master_vol_max = MASTER_VOL_MAX_FINE;
+                (DEFAULT_MASTER_VOLUME_FINE, MASTER_VOL_MAX_FINE)
+            }
+        };
         let mut snap = Self {
             revision: 1,
             connected: true,
@@ -587,12 +619,12 @@ impl StudioSnapshotDto {
             device_name: "MOONDROP MM3A".to_owned(),
             firmware_version: firmware_version_for_track(track).to_owned(),
             firmware_track: track,
-            capabilities: DeviceCapabilities::for_track(track),
+            capabilities,
             platform,
             input_source: InputSource::Usb,
-            master_volume: DEFAULT_MASTER_VOLUME,
-            master_volume_max: MASTER_VOL_MAX,
-            volume_db: volume_step_to_db(DEFAULT_MASTER_VOLUME),
+            master_volume: default_vol,
+            master_volume_max: max_vol,
+            volume_db: volume_step_to_db_for_max(default_vol, max_vol),
             muted: false,
             lr_reverse: false,
             lr_balance_db: 0.0,

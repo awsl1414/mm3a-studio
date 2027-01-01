@@ -300,8 +300,8 @@ async fn step_master_volume_toggle_mute_and_switch_persistence_enforce_guards() 
     // 1. V2Full 相对步进与静音翻转（delta < 0 绝不误取消静音）
     let full = StudioState::with_track(FirmwareTrack::V2Full);
     let initial = full.snapshot().unwrap().master_volume;
-    let stepped_up = full.step_master_volume_async(2, true).await.unwrap();
-    assert_eq!(stepped_up.master_volume, (initial + 2).min(16));
+    let stepped_up = full.step_master_volume_async(5, true).await.unwrap();
+    assert_eq!(stepped_up.master_volume, (initial + 5).min(100));
 
     let stepped_down = full.step_master_volume_async(-1, true).await.unwrap();
     assert_eq!(stepped_down.master_volume, stepped_up.master_volume - 1);
@@ -382,6 +382,62 @@ async fn step_master_volume_toggle_mute_and_switch_persistence_enforce_guards() 
             .unwrap_err()
             .code,
         ErrorCode::UnsupportedCapability
+    );
+}
+
+#[tokio::test]
+async fn dynamic_master_volume_enforces_100_fine_and_16_legacy_ceilings() {
+    let fine = StudioState::with_track(FirmwareTrack::V2Full);
+    assert_eq!(fine.snapshot().unwrap().master_volume_max, 100);
+    let at_80 = fine.set_master_volume_async(80, false).await.unwrap();
+    assert_eq!(at_80.master_volume, 80);
+    assert!((at_80.volume_db - (-10.0)).abs() < 1e-5);
+    assert_eq!(
+        fine.set_master_volume_async(101, false)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::InvalidArgs
+    );
+    assert_eq!(
+        fine.step_master_volume_async(101, true)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::InvalidArgs
+    );
+
+    // 真实控制器下挂载旧版 16 档 Mock 固件时，动态收紧上限至 16 且使用 -45..0 dB
+    let legacy_mock = Arc::new(
+        mm3a_transport::InMemoryMockTransport::new(FirmwareTrack::V2Full).with_master_vol_max(16),
+    );
+    let ctrl = Arc::new(mm3a_core::Mm3aController::with_timing(
+        Some(legacy_mock),
+        None,
+        mm3a_core::ControllerTiming::fast_for_tests(),
+    ));
+    let legacy_state = StudioState::production(
+        Arc::new(mm3a_core::InMemoryPreferenceStore::default()),
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        Some(ctrl),
+        None,
+        unique_temp_dir("legacy-16-vol"),
+    );
+    let snap = legacy_state.refresh_snapshot_async().await.unwrap();
+    assert_eq!(snap.master_volume_max, 16);
+    assert_eq!(snap.capabilities.master_vol_max, 16);
+    let at_8 = legacy_state
+        .set_master_volume_async(8, false)
+        .await
+        .unwrap();
+    assert!((at_8.volume_db - (-22.5)).abs() < 1e-5);
+    assert_eq!(
+        legacy_state
+            .set_master_volume_async(17, false)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::InvalidArgs
     );
 }
 

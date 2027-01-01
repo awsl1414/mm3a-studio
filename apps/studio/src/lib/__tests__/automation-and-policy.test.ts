@@ -103,10 +103,12 @@ describe('开关持久化策略元数据表、桌面快捷键与自动化调度�
     expect(automation.hotkeys.some((h) => h.actionKey === 'volumeStepUp1')).toBe(true);
     expect(automation.hotkeys.some((h) => h.actionKey === 'volumeStepDown2')).toBe(true);
 
-    // 触发快捷键动作：音量 +2 与静音翻转
+    // 触发快捷键动作：100 档精细模式下大步音量 +5 与静音翻转
     const startVol = device.snapshot.masterVolume;
+    const maxVol = device.snapshot.masterVolumeMax;
+    expect(maxVol).toBe(100);
     expect(await automation.triggerHotkey('volumeStepUp2')).toBe(true);
-    expect(device.snapshot.masterVolume).toBe(Math.min(16, startVol + 2));
+    expect(device.snapshot.masterVolume).toBe(Math.min(maxVol, startVol + 5));
 
     expect(await automation.triggerHotkey('toggleMute')).toBe(true);
     expect(device.snapshot.muted).toBe(true);
@@ -146,7 +148,7 @@ describe('开关持久化策略元数据表、桌面快捷键与自动化调度�
   });
 
   it('新增双语文案符合终端产品专业度规范（无情绪感叹号、无防御口号、无底层芯片/协议泄漏）', () => {
-    const newCopySamples = [
+    const rawSamples = [
       ...Object.values(zhCN.common.persistence),
       ...Object.values(enUS.common.persistence),
       ...Object.values(zhCN.common.volumeSteps),
@@ -160,6 +162,9 @@ describe('开关持久化策略元数据表、桌面快捷键与自动化调度�
       enUS.eq.autoeq.roomSweep.title,
       enUS.eq.autoeq.roomSweep.subtitle,
     ];
+    const newCopySamples = rawSamples.map((entry) =>
+      typeof entry === 'function' ? entry(5) : entry,
+    );
 
     const forbiddenPattern = /[!！]|诚实提示|BT8961B|ACM8625S|HID 0x|NVRAM|E-07|ADR-002|cm_sync/;
     for (const line of newCopySamples) {

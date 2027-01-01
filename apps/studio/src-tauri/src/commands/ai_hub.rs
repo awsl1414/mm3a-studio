@@ -246,12 +246,22 @@ pub(super) async fn import_ai_profiles(
     res
 }
 
+fn hydrate_ai_context_master_vol_max(state: &StudioState, ctx: &mut mm3a_ai::AiAcousticContext) {
+    if ctx.master_volume_max.is_none()
+        && let Ok(snap) = state.snapshot()
+        && snap.master_volume_max > 0
+    {
+        ctx.master_volume_max = Some(snap.master_volume_max);
+    }
+}
+
 pub(super) async fn ai_mascot_interact(
     state: &StudioState,
     ai: &AiRuntimeState,
-    req: AiMascotRequest,
+    mut req: AiMascotRequest,
 ) -> Result<AiMascotReply, CommandError> {
     let started = trace_clock();
+    hydrate_ai_context_master_vol_max(state, &mut req.context);
     let interaction = req.interaction;
     let res = ai.mascot_interact(&req).await;
     trace_generic_command(
@@ -270,9 +280,10 @@ pub(super) async fn ai_mascot_interact(
 pub(super) async fn ai_suggest_peq(
     state: &StudioState,
     ai: &AiRuntimeState,
-    req: AiPeqRequest,
+    mut req: AiPeqRequest,
 ) -> Result<AiPeqSuggestion, CommandError> {
     let started = trace_clock();
+    hydrate_ai_context_master_vol_max(state, &mut req.context);
     let res = ai.suggest_peq(&req).await;
     trace_generic_command(
         state,
@@ -290,9 +301,10 @@ pub(super) async fn ai_suggest_peq(
 pub(super) async fn ai_diagnose_issue(
     state: &StudioState,
     ai: &AiRuntimeState,
-    req: AiDiagnosticRequest,
+    mut req: AiDiagnosticRequest,
 ) -> Result<AiDiagnosticAdvice, CommandError> {
     let started = trace_clock();
+    hydrate_ai_context_master_vol_max(state, &mut req.context);
     let res = ai.diagnose_issue(&req).await;
     trace_generic_command(
         state,

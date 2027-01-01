@@ -335,13 +335,18 @@ fn revision_increments_monotonically_and_stays_unchanged_on_error() {
     let state = StudioState::with_track(FirmwareTrack::V2Full);
     let initial = state.snapshot().unwrap();
     assert_eq!(initial.revision, 1);
+    assert_eq!(initial.master_volume_max, 100);
+    assert_eq!(initial.master_volume, 75);
 
-    let after_vol = state.set_master_volume(14).unwrap();
+    let after_vol = state.set_master_volume(88).unwrap();
     assert_eq!(after_vol.revision, 2);
-    assert_eq!(after_vol.master_volume, 14);
-    assert!((after_vol.volume_db - volume_step_to_db(14)).abs() < f32::EPSILON);
+    assert_eq!(after_vol.master_volume, 88);
+    assert!(
+        (after_vol.volume_db - crate::snapshot::model::volume_step_to_db_for_max(88, 100)).abs()
+            < f32::EPSILON
+    );
 
-    let err = state.set_master_volume(99).unwrap_err();
+    let err = state.set_master_volume(101).unwrap_err();
     assert_eq!(err.code, ErrorCode::InvalidArgs);
     assert_eq!(error_reason(&err), Some("master_volume_out_of_range"));
     assert_eq!(state.snapshot().unwrap().revision, 2);
@@ -445,10 +450,10 @@ fn v2_lite_and_v2_debug_capabilities_match_protocol_ssot() {
     let debug = StudioState::with_track(FirmwareTrack::V2Debug);
     let snap = debug.snapshot().unwrap();
     assert_eq!(snap.firmware_track, FirmwareTrack::V2Debug);
-    assert_eq!(
-        snap.capabilities,
-        DeviceCapabilities::for_track(FirmwareTrack::V2Debug)
-    );
+    let mut expected_debug_caps = DeviceCapabilities::for_track(FirmwareTrack::V2Debug);
+    expected_debug_caps.master_vol_max = mm3a_protocol::constants::MASTER_VOL_MAX_FINE;
+    assert_eq!(snap.capabilities, expected_debug_caps);
+    assert_eq!(snap.master_volume_max, 100);
     assert!(
         debug
             .set_boot_default_input(Some(InputSource::Coax))

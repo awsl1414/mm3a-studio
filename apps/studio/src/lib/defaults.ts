@@ -38,6 +38,12 @@ export function createMockSnapshot(track: FirmwareTrack = 'V2Full'): StudioSnaps
     V2Full: '1.2.5-v2-full',
     V2Debug: '1.2.5-v2-debug',
   };
+  const masterVolumeMax =
+    track === 'Stock125' ? PEQ_LIMITS.MASTER_VOL_MAX : PEQ_LIMITS.MASTER_VOL_MAX_FINE;
+  const masterVolume =
+    track === 'Stock125'
+      ? AUDIO_DEFAULTS.DEFAULT_MASTER_VOLUME
+      : AUDIO_DEFAULTS.DEFAULT_MASTER_VOLUME_FINE;
   return {
     revision: 1,
     connected: true,
@@ -46,7 +52,10 @@ export function createMockSnapshot(track: FirmwareTrack = 'V2Full'): StudioSnaps
     deviceName: 'MOONDROP MM3A',
     firmwareVersion: versionMap[track],
     firmwareTrack: track,
-    capabilities: capabilitiesForTrack(track),
+    capabilities: {
+      ...capabilitiesForTrack(track),
+      master_vol_max: masterVolumeMax,
+    },
     platform: {
       os: 'linux',
       formFactor: 'desktop',
@@ -63,9 +72,9 @@ export function createMockSnapshot(track: FirmwareTrack = 'V2Full'): StudioSnaps
       supportsOfflineFirmwareBuild: true,
     },
     inputSource: 'Usb',
-    masterVolume: AUDIO_DEFAULTS.DEFAULT_MASTER_VOLUME,
-    masterVolumeMax: PEQ_LIMITS.MASTER_VOL_MAX,
-    volumeDb: volumeStepToDb(AUDIO_DEFAULTS.DEFAULT_MASTER_VOLUME),
+    masterVolume,
+    masterVolumeMax,
+    volumeDb: volumeStepToDb(masterVolume, masterVolumeMax),
     muted: false,
     lrReverse: false,
     lrBalanceDb: 0.0,

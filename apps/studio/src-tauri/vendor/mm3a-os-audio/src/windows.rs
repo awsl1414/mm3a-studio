@@ -26,8 +26,8 @@ use windows::core::PWSTR;
 use crate::{
     MASTER_VOL_MAX_DB, MASTER_VOL_MIN_DB, OsAudioError, OsAudioSyncOutcome, OsAudioSyncTarget,
     UsbAudioEndpointProbe, classify_windows_usb_audio, db_to_linear_scalar,
-    is_mm3a_usb_audio_device, should_skip_scalar_write, should_skip_volume_write,
-    step_to_target_db,
+    is_mm3a_usb_audio_device, should_skip_scalar_write_for_max, should_skip_volume_write_for_max,
+    step_to_target_db_for_max, volume_min_db_for_max,
 };
 
 struct ComGuard {
@@ -158,8 +158,8 @@ fn activate_endpoint_volume(device: &IMMDevice) -> Result<IAudioEndpointVolume, 
     })
 }
 
-fn read_volume_range(ep: &IAudioEndpointVolume) -> (f32, f32) {
-    let mut min_db = MASTER_VOL_MIN_DB;
+fn read_volume_range(ep: &IAudioEndpointVolume, fallback_min_db: f32) -> (f32, f32) {
+    let mut min_db = fallback_min_db;
     let mut max_db = MASTER_VOL_MAX_DB;
     let mut inc_db = 0.0_f32;
     // SAFETY: 三个输出指针均指向有效栈变量。
@@ -168,17 +168,21 @@ fn read_volume_range(ep: &IAudioEndpointVolume) -> (f32, f32) {
     if ok && min_db.is_finite() && max_db.is_finite() && max_db > min_db {
         (min_db, max_db)
     } else {
-        (MASTER_VOL_MIN_DB, MASTER_VOL_MAX_DB)
+        (fallback_min_db, MASTER_VOL_MAX_DB)
     }
 }
 
-fn apply_volume_step(ep: &IAudioEndpointVolume, step: u8) -> Result<bool, OsAudioError> {
-    let (min_db, max_db) = read_volume_range(ep);
-    let target_db = step_to_target_db(step).clamp(min_db, max_db);
+fn apply_volume_step(
+    ep: &IAudioEndpointVolume,
+    step: u8,
+    max_vol: u8,
+) -> Result<bool, OsAudioError> {
+    let (min_db, max_db) = read_volume_range(ep, volume_min_db_for_max(max_vol));
+    let target_db = step_to_target_db_for_max(step, max_vol).clamp(min_db, max_db);
 
     // SAFETY: 读取当前端点主音量（dB）。
     if let Ok(current_db) = unsafe { ep.GetMasterVolumeLevel() }
-        && should_skip_volume_write(current_db, target_db)
+        && should_skip_volume_write_for_max(current_db, target_db, max_vol)
     {
         return Ok(false);
     }
@@ -191,7 +195,7 @@ fn apply_volume_step(ep: &IAudioEndpointVolume, step: u8) -> Result<bool, OsAudi
     let target_scalar = db_to_linear_scalar(target_db, min_db, max_db);
     // SAFETY: 读取当前归一化主音量标量执行防回环比较。
     if let Ok(current_scalar) = unsafe { ep.GetMasterVolumeLevelScalar() }
-        && should_skip_scalar_write(current_scalar, target_scalar)
+        && should_skip_scalar_write_for_max(current_scalar, target_scalar, max_vol)
     {
         return Ok(false);
     }
@@ -223,7 +227,7 @@ pub(crate) fn sync_mm3a_usb_audio(
     let ep = activate_endpoint_volume(&device)?;
     let mut outcome = OsAudioSyncOutcome::default();
     if let Some(step) = target.volume_step {
-        outcome.volume_updated = apply_volume_step(&ep, step)?;
+        outcome.volume_updated = apply_volume_step(&ep, step, target.max_vol)?;
     }
     if let Some(muted) = target.muted {
         outcome.mute_updated = apply_mute(&ep, muted)?;
@@ -235,7 +239,7 @@ pub(crate) fn probe_mm3a_usb_audio() -> Result<UsbAudioEndpointProbe, OsAudioErr
     let _com = ComGuard::initialize()?;
     let (device, id, name, uid) = find_mm3a_usb_endpoint()?;
     let ep = activate_endpoint_volume(&device)?;
-    let range = read_volume_range(&ep);
+    let range = read_volume_range(&ep, MASTER_VOL_MIN_DB);
     // SAFETY: 只读查询端点当前音量与静音状态。
     let volume_db = unsafe { ep.GetMasterVolumeLevel() }.ok();
     // SAFETY: 只读查询端点当前标量音量。

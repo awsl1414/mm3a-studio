@@ -39,7 +39,9 @@ export const PEQ_LIMITS = {
   PRE_GAIN_MIN: -128.0,
   PRE_GAIN_MAX: 0.0,
   MASTER_VOL_MAX: 16,
+  MASTER_VOL_MAX_FINE: 100,
   MASTER_VOL_RANGE_DB: 45.0,
+  MASTER_VOL_RANGE_DB_FINE: 50.0,
 } as const;
 
 export type Mm3aBandCountPresetId = 3 | 5 | 8 | 10 | 12 | 16 | 18;
@@ -219,28 +221,24 @@ export function resolveHardwarePeqLimit(
   );
 }
 
-/** 相对主音量快捷步进增量集合（托盘浮窗与全局快捷键共用）。 */
-export const VOLUME_STEP_DELTAS = [-2, -1, 1, 2] as const;
-export type VolumeStepDelta = (typeof VOLUME_STEP_DELTAS)[number];
-
-/** 主控台相对音量模式的扩展原子步进增量集合（-3 / -2 / -1 / +1 / +2 / +3）。 */
-export const VOLUME_STEP_DELTAS_EXTENDED = [-3, -2, -1, 1, 2, 3] as const;
-export type ExtendedVolumeStepDelta = (typeof VOLUME_STEP_DELTAS_EXTENDED)[number];
-
-/** 主控台绝对音量模式的快捷目标档位（百分比与硬件步进 0..=16 精确对应）。 */
-export const ABSOLUTE_VOLUME_QUICK_TARGETS = [
-  { percent: 25, step: 4 },
-  { percent: 50, step: 8 },
-  { percent: 75, step: 12 },
-  { percent: 100, step: 16 },
-] as const;
+export {
+  ABSOLUTE_VOLUME_QUICK_TARGETS,
+  computeSteppedVolume,
+  type ExtendedVolumeStepDelta,
+  getAbsoluteVolumeQuickTargets,
+  getVolumeScaleTicks,
+  getVolumeStepDeltas,
+  resolveMasterVolumeMax,
+  VOLUME_STEP_DELTAS,
+  VOLUME_STEP_DELTAS_EXTENDED,
+  type VolumeQuickTarget,
+  type VolumeScaleTick,
+  type VolumeStepDelta,
+  volumeStepToDb,
+} from './volume-scale';
 
 /** 倒计时关机可选预设时长（分钟，强制仅临时生效）。 */
 export const OFF_TIMER_PRESET_MINUTES = [15, 30, 60, 90, 120] as const;
-
-export function computeSteppedVolume(currentStep: number, delta: number): number {
-  return Math.max(0, Math.min(PEQ_LIMITS.MASTER_VOL_MAX, Math.round(currentStep + delta)));
-}
 
 export const LR_BALANCE_LIMITS = {
   MIN_DB: -6.0,
@@ -781,6 +779,7 @@ export const AUDIO_DEFAULTS = {
   SAMPLE_RATE_48K_HZ: 48_000,
   SAMPLE_RATE_96K_HZ: 96_000,
   DEFAULT_MASTER_VOLUME: 12,
+  DEFAULT_MASTER_VOLUME_FINE: 75,
   HID_REPORT_LEN: 64,
 } as const;
 
@@ -903,14 +902,6 @@ export function isHighLuminanceHex(hex: string, threshold = 0.78): boolean {
   return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255 > threshold;
 }
 
-export function volumeStepToDb(step: number): number {
-  const clamped = Math.max(0, Math.min(PEQ_LIMITS.MASTER_VOL_MAX, Math.round(step)));
-  return (
-    (clamped / PEQ_LIMITS.MASTER_VOL_MAX) * PEQ_LIMITS.MASTER_VOL_RANGE_DB -
-    PEQ_LIMITS.MASTER_VOL_RANGE_DB
-  );
-}
-
 export function clampPreGainDb(db: number): number {
   if (!Number.isFinite(db)) return PEQ_LIMITS.PRE_GAIN_MIN;
   return Math.max(PEQ_LIMITS.PRE_GAIN_MIN, Math.min(PEQ_LIMITS.PRE_GAIN_MAX, db));
@@ -942,6 +933,7 @@ export function capabilitiesForTrack(track: FirmwareTrack): DeviceCapabilities {
     return {
       track,
       max_peq_bands: 8,
+      master_vol_max: PEQ_LIMITS.MASTER_VOL_MAX,
       supports_uac_master_vol: false,
       supports_volatile_pre_gain: false,
       supports_explicit_flash_save: false,
@@ -968,6 +960,7 @@ export function capabilitiesForTrack(track: FirmwareTrack): DeviceCapabilities {
     return {
       track,
       max_peq_bands: 8,
+      master_vol_max: PEQ_LIMITS.MASTER_VOL_MAX,
       supports_uac_master_vol: true,
       supports_volatile_pre_gain: true,
       supports_explicit_flash_save: true,
@@ -993,6 +986,7 @@ export function capabilitiesForTrack(track: FirmwareTrack): DeviceCapabilities {
   return {
     track,
     max_peq_bands: 18,
+    master_vol_max: PEQ_LIMITS.MASTER_VOL_MAX,
     supports_uac_master_vol: true,
     supports_volatile_pre_gain: true,
     supports_explicit_flash_save: true,

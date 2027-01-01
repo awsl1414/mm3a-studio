@@ -106,19 +106,37 @@ async fn hotkey_actions_and_foreground_scheduler_drive_studio_state_safely() {
         300,
     );
 
-    // 1. 快捷键相对音量步进（-2 / -1 / +1 / +2）与静音翻转
+    // 1. 快捷键相对音量步进（100 档精细模式：-5 / -1 / +1 / +5）与静音翻转
     let initial_vol = studio.snapshot().unwrap().master_volume;
     let after_up2 = runtime
         .execute_hotkey_action(&studio, HotkeyAction::VolumeStepUp2)
         .await
         .unwrap();
-    assert_eq!(after_up2.master_volume, (initial_vol + 2).min(16));
+    assert_eq!(after_up2.master_volume, (initial_vol + 5).min(100));
 
     let after_down1 = runtime
         .execute_hotkey_action(&studio, HotkeyAction::VolumeStepDown1)
         .await
         .unwrap();
     assert_eq!(after_down1.master_volume, after_up2.master_volume - 1);
+
+    // 旧版 16 档上限自动按 -2 / -1 / +1 / +2 缩放
+    assert_eq!(
+        HotkeyAction::VolumeStepUp2.resolve_volume_delta(16),
+        Some(2)
+    );
+    assert_eq!(
+        HotkeyAction::VolumeStepDown2.resolve_volume_delta(16),
+        Some(-2)
+    );
+    assert_eq!(
+        HotkeyAction::VolumeStepUp2.resolve_volume_delta(100),
+        Some(5)
+    );
+    assert_eq!(
+        HotkeyAction::VolumeStepDown2.resolve_volume_delta(100),
+        Some(-5)
+    );
 
     let after_mute = runtime
         .execute_hotkey_action(&studio, HotkeyAction::ToggleMute)

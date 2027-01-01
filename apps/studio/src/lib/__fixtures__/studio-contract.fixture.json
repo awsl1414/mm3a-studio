@@ -11,6 +11,7 @@
     "capabilities": {
       "track": "V2Full",
       "max_peq_bands": 18,
+      "master_vol_max": 100,
       "supports_uac_master_vol": true,
       "supports_volatile_pre_gain": true,
       "supports_explicit_flash_save": true,
@@ -48,9 +49,9 @@
       "supportsOfflineFirmwareBuild": true
     },
     "inputSource": "Usb",
-    "masterVolume": 12,
-    "masterVolumeMax": 16,
-    "volumeDb": -11.25,
+    "masterVolume": 75,
+    "masterVolumeMax": 100,
+    "volumeDb": -12.5,
     "muted": false,
     "lrReverse": false,
     "lrBalanceDb": 0.0,
@@ -196,6 +197,7 @@
   "stockCapabilities": {
     "track": "Stock125",
     "max_peq_bands": 8,
+    "master_vol_max": 16,
     "supports_uac_master_vol": false,
     "supports_volatile_pre_gain": false,
     "supports_explicit_flash_save": false,
@@ -220,6 +222,7 @@
   "v2LiteCapabilities": {
     "track": "V2Lite",
     "max_peq_bands": 8,
+    "master_vol_max": 16,
     "supports_uac_master_vol": true,
     "supports_volatile_pre_gain": true,
     "supports_explicit_flash_save": true,
@@ -244,6 +247,7 @@
   "v2FullCapabilities": {
     "track": "V2Full",
     "max_peq_bands": 18,
+    "master_vol_max": 16,
     "supports_uac_master_vol": true,
     "supports_volatile_pre_gain": true,
     "supports_explicit_flash_save": true,
@@ -268,6 +272,7 @@
   "v2DebugCapabilities": {
     "track": "V2Debug",
     "max_peq_bands": 18,
+    "master_vol_max": 16,
     "supports_uac_master_vol": true,
     "supports_volatile_pre_gain": true,
     "supports_explicit_flash_save": true,

@@ -1,11 +1,6 @@
 <script lang="ts">
 import { Volume2, VolumeX } from '@lucide/svelte';
-import {
-  type ExtendedVolumeStepDelta,
-  PEQ_LIMITS,
-  VOLUME_STEP_DELTAS,
-  VOLUME_STEP_DELTAS_EXTENDED,
-} from '../lib/constants';
+import { getVolumeStepDeltas, resolveMasterVolumeMax } from '../lib/constants';
 import { deviceStore } from '../lib/stores';
 import { useViewI18n } from '../lib/view-active-context';
 
@@ -25,32 +20,19 @@ let {
 
 const viewI18n = useViewI18n();
 let m = $derived(viewI18n.m);
+let maxVolume = $derived(resolveMasterVolumeMax(deviceStore.snapshot.masterVolumeMax));
 
-function ariaLabelForDelta(delta: ExtendedVolumeStepDelta): string {
-  switch (delta) {
-    case -3:
-      return m.common.volumeSteps.stepDown3AriaLabel;
-    case -2:
-      return m.common.volumeSteps.stepDown2AriaLabel;
-    case -1:
-      return m.common.volumeSteps.stepDown1AriaLabel;
-    case 1:
-      return m.common.volumeSteps.stepUp1AriaLabel;
-    case 2:
-      return m.common.volumeSteps.stepUp2AriaLabel;
-    case 3:
-      return m.common.volumeSteps.stepUp3AriaLabel;
-  }
+function ariaLabelForDelta(delta: number): string {
+  if (delta < 0) return m.common.volumeSteps.stepDownAriaLabel(Math.abs(delta));
+  return m.common.volumeSteps.stepUpAriaLabel(delta);
 }
 
-function isStepAtBoundary(delta: ExtendedVolumeStepDelta): boolean {
+function isStepAtBoundary(delta: number): boolean {
   if (delta < 0) return deviceStore.displayedVolume <= 0;
-  return deviceStore.displayedVolume >= PEQ_LIMITS.MASTER_VOL_MAX;
+  return deviceStore.displayedVolume >= maxVolume;
 }
 
-let activeDeltas = $derived<readonly ExtendedVolumeStepDelta[]>(
-  extended ? VOLUME_STEP_DELTAS_EXTENDED : VOLUME_STEP_DELTAS,
-);
+let activeDeltas = $derived<readonly number[]>(getVolumeStepDeltas(maxVolume, extended));
 let negativeSteps = $derived(activeDeltas.filter((d) => d < 0));
 let positiveSteps = $derived(activeDeltas.filter((d) => d > 0));
 let gridColsClass = $derived(

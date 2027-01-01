@@ -6,6 +6,7 @@ import {
   I2C_LIMITS,
   LR_BALANCE_LIMITS,
   PEQ_LIMITS,
+  resolveMasterVolumeMax,
   SLEEP_UI_LIMITS,
   V2_FLAG_USB_KEEPALIVE,
   volumeStepToDb,
@@ -180,36 +181,37 @@ export function createDeviceHandlers(ctx: MockContext): DeviceHandlers {
     },
     async setMasterVolume(volume, persist = false) {
       await ctx.beforeRpcCall('setMasterVolume');
-      if (volume < 0 || volume > PEQ_LIMITS.MASTER_VOL_MAX) {
-        throw invalid(
-          'master_volume_out_of_range',
-          `Master volume must be 0..=${PEQ_LIMITS.MASTER_VOL_MAX}`,
-          { volume, max: PEQ_LIMITS.MASTER_VOL_MAX },
-        );
+      const maxVol = resolveMasterVolumeMax(ctx.state.masterVolumeMax);
+      if (volume < 0 || volume > maxVol) {
+        throw invalid('master_volume_out_of_range', `Master volume must be 0..=${maxVol}`, {
+          volume,
+          max: maxVol,
+        });
       }
       guardFlash(ctx, 'set_master_volume');
       requireCap(ctx, volCap(), 'master_volume', 'V2Full');
       return ctx.commit((s) => {
         s.masterVolume = Math.round(volume);
-        s.volumeDb = volumeStepToDb(s.masterVolume);
+        s.volumeDb = volumeStepToDb(s.masterVolume, maxVol);
         if (persist) ctx.persistedMasterVolume = s.masterVolume;
         else if (s.masterVolume > 0 && s.muted) s.muted = false;
       });
     },
     async stepMasterVolume(delta, unmuteOnUp = true) {
       await ctx.beforeRpcCall('stepMasterVolume');
-      if (!Number.isInteger(delta) || delta === 0 || Math.abs(delta) > PEQ_LIMITS.MASTER_VOL_MAX) {
+      const maxVol = resolveMasterVolumeMax(ctx.state.masterVolumeMax);
+      if (!Number.isInteger(delta) || delta === 0 || Math.abs(delta) > maxVol) {
         throw invalid('volume_step_delta_invalid', `Invalid delta: ${delta}`, {
           delta,
-          maxDelta: PEQ_LIMITS.MASTER_VOL_MAX,
+          maxDelta: maxVol,
         });
       }
       guardFlash(ctx, 'step_master_volume');
       requireCap(ctx, volCap(), 'master_volume', 'V2Full');
-      const target = computeSteppedVolume(ctx.state.masterVolume, delta);
+      const target = computeSteppedVolume(ctx.state.masterVolume, delta, maxVol);
       return ctx.commit((s) => {
         s.masterVolume = target;
-        s.volumeDb = volumeStepToDb(target);
+        s.volumeDb = volumeStepToDb(target, maxVol);
         if (delta > 0 && unmuteOnUp && s.muted) s.muted = false;
       });
     },
@@ -426,9 +428,23 @@ export function createDeviceHandlers(ctx: MockContext): DeviceHandlers {
     async setFirmwareTrackPreview(track) {
       await ctx.beforeRpcCall('setFirmwareTrackPreview');
       return ctx.commit((s) => {
+        const prevMax = resolveMasterVolumeMax(s.masterVolumeMax);
+        const nextMax =
+          track === 'Stock125' ? PEQ_LIMITS.MASTER_VOL_MAX : PEQ_LIMITS.MASTER_VOL_MAX_FINE;
         s.firmwareTrack = track;
         s.firmwareVersion = VERSION_BY_TRACK[track];
-        s.capabilities = capabilitiesForTrack(track);
+        s.capabilities = {
+          ...capabilitiesForTrack(track),
+          master_vol_max: nextMax,
+        };
+        if (prevMax !== nextMax) {
+          s.masterVolumeMax = nextMax;
+          s.masterVolume = Math.max(
+            0,
+            Math.min(nextMax, Math.round((s.masterVolume / prevMax) * nextMax)),
+          );
+          s.volumeDb = volumeStepToDb(s.masterVolume, nextMax);
+        }
       });
     },
     async btEnterPairing() {

@@ -162,7 +162,7 @@ export function buildAcousticContextFromSnapshot(
     | 'firmwareTrack'
     | 'peqBands'
     | 'capabilities'
-  >,
+  > & { masterVolumeMax?: number },
   locale: string,
   currentPeqSummary?: string | null,
 ): AiAcousticContextDto {
@@ -171,6 +171,7 @@ export function buildAcousticContextFromSnapshot(
     connected: snapshot.connected,
     inputSource: snapshot.inputSource,
     masterVolume: snapshot.masterVolume,
+    masterVolumeMax: snapshot.masterVolumeMax ?? snapshot.capabilities.master_vol_max,
     muted: snapshot.muted,
     eqPreset: snapshot.eqPreset,
     firmwareTrack: snapshot.firmwareTrack,

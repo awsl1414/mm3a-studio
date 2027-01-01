@@ -360,6 +360,30 @@ describe('MascotReactionEngine 快照差分联动与双语合规校验', () => {
     expect(volHigh?.kind).toBe('volume_high_care');
     expect(volHigh?.pose).toBe('guard_focus');
 
+    // 100 档精细模式下按 >=85% 比例判定：14/100（14% 低音量）绝不误触发高音量护耳，85/100 才触发
+    const fineBase = makeOnlineSnapshot({
+      masterVolume: 10,
+      masterVolumeMax: 100,
+      inputSource: 'Usb',
+      muted: false,
+    });
+    const fineQuiet14 = diffSnapshotToReaction(
+      fineBase,
+      makeOnlineSnapshot({ masterVolume: 14, masterVolumeMax: 100 }),
+    );
+    expect(fineQuiet14?.kind).toBe('volume_normal');
+    const fine84 = diffSnapshotToReaction(
+      fineBase,
+      makeOnlineSnapshot({ masterVolume: 84, masterVolumeMax: 100 }),
+    );
+    expect(fine84?.kind).toBe('volume_normal');
+    const fine85 = diffSnapshotToReaction(
+      fineBase,
+      makeOnlineSnapshot({ masterVolume: 85, masterVolumeMax: 100 }),
+    );
+    expect(fine85?.kind).toBe('volume_high_care');
+    expect(fine85?.pose).toBe('guard_focus');
+
     const muted = diffSnapshotToReaction(base, makeOnlineSnapshot({ muted: true }));
     expect(muted?.kind).toBe('muted');
     expect(muted?.pose).toBe('mute_shush');

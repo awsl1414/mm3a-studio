@@ -3,6 +3,7 @@ import {
   createDefaultAppUpdatePreferences,
   createDefaultNotificationPreferences,
   LED_DEFAULTS,
+  PEQ_LIMITS,
 } from '../constants';
 import type { StudioTransport } from '../transport';
 import type {
@@ -375,11 +376,12 @@ export function createSystemHandlers(
     async triggerHotkeyAction(action) {
       await ctx.beforeRpcCall('triggerHotkeyAction');
       let snap: StudioSnapshotDto;
+      const largeStep = ctx.state.masterVolumeMax >= PEQ_LIMITS.MASTER_VOL_MAX_FINE ? 5 : 2;
       if (action === 'toggleMute') snap = await dev.toggleMute();
-      else if (action === 'volumeStepDown2') snap = await dev.stepMasterVolume(-2);
+      else if (action === 'volumeStepDown2') snap = await dev.stepMasterVolume(-largeStep);
       else if (action === 'volumeStepDown1') snap = await dev.stepMasterVolume(-1);
       else if (action === 'volumeStepUp1') snap = await dev.stepMasterVolume(1);
-      else if (action === 'volumeStepUp2') snap = await dev.stepMasterVolume(2);
+      else if (action === 'volumeStepUp2') snap = await dev.stepMasterVolume(largeStep);
       else if (action === 'switchUsb') snap = await dev.setInputSource('Usb');
       else if (action === 'switchBluetooth') snap = await dev.setInputSource('Bluetooth');
       else if (action === 'toggleLedBlackout') {

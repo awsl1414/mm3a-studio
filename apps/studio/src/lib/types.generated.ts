@@ -9,6 +9,7 @@ export interface AiAcousticContextDto {
   localHour: number;
   locale: string;
   masterVolume: number;
+  masterVolumeMax?: number | null;
   maxPeqBands?: number | null;
   muted: boolean;
 }
@@ -467,6 +468,7 @@ export type DetectedFotProfile = 'v2-lite' | 'v2-full' | 'v2-debug' | 'stock-1.2
 export interface DeviceCapabilities {
   has_stock_off_timer_readback_bug: boolean;
   has_stock_pre_gain_flash_wear_bug: boolean;
+  master_vol_max: number;
   max_peq_bands: number;
   supports_ble_gaia_f14: boolean;
   supports_ble_gaia_f16: boolean;
