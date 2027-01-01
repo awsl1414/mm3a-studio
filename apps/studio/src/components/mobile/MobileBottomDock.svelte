@@ -11,13 +11,21 @@ export interface MobileBottomDockTab {
 
 <script lang="ts">
 import { Cpu, Lock, Radio, Settings, Sliders } from '@lucide/svelte';
+import { onMount, untrack } from 'svelte';
 import { getMessages } from '../../lib/i18n';
+import type { ExternalLensStretch } from '../../lib/liquid-glass';
+import { createDockMotionDriver } from '../../lib/mobile/dock-motion-driver';
+import {
+  IDENTITY_EXTERNAL_LENS_STRETCH,
+  MOBILE_DOCK_LENS_CAPS,
+} from '../../lib/mobile/tab-bar-motion';
 import { MOBILE_TAB_REGISTRY } from '../../lib/platform-registry';
 import {
   IDENTITY_TRACK_RUBBER_TRANSFORM,
   type TrackRubberTransform,
 } from '../../lib/spring-physics';
-import { i18nStore } from '../../lib/stores';
+import { glassStore, i18nStore } from '../../lib/stores';
+import { motionStore } from '../../lib/stores/motion.svelte';
 import type { StudioLocale } from '../../lib/types';
 import { LiquidGlassSegment } from '../ui';
 
@@ -65,12 +73,13 @@ let segmentItems = $derived(
 );
 
 let tabLookup = $derived(new Map(resolvedTabs.map((tab) => [tab.id, tab])));
-
+let activeIndex = $derived(Math.max(0, resolvedTabs.findIndex((tab) => tab.id === activeTab)));
 let resolvedAriaLabel = $derived(ariaLabel ?? localeCommon.mobile.bottomNavAriaLabel);
-
 let resolvedLockedNotice = $derived(lockedNotice ?? localeCommon.notices.otaNavigationLocked);
 
+let navEl = $state<HTMLElement | null>(null);
 let trackDeform = $state<TrackRubberTransform>({ ...IDENTITY_TRACK_RUBBER_TRANSFORM });
+let externalStretch = $state<ExternalLensStretch>(IDENTITY_EXTERNAL_LENS_STRETCH);
 let hasTrackDeform = $derived(
   trackDeform.translateX !== 0 ||
     trackDeform.translateY !== 0 ||
@@ -78,14 +87,34 @@ let hasTrackDeform = $derived(
     trackDeform.scaleY !== 1,
 );
 
-function handleTrackDeform(next: TrackRubberTransform): void {
-  trackDeform = locked ? { ...IDENTITY_TRACK_RUBBER_TRANSFORM } : next;
-}
+const dockMotion = createDockMotionDriver({
+  getNavEl: () => navEl,
+  getSelectedIndex: () => activeIndex,
+  getGlassMode: () => glassStore.mode,
+  isInstantMotion: () => motionStore.effectiveSpec.indicatorStrategy === 'instant',
+  isRestrainedMotion: () => motionStore.effectiveSpec.indicatorStrategy === 'smooth-spring',
+  isLocked: () => locked,
+  onFrame: (deform, stretch) => {
+    trackDeform = deform;
+    externalStretch = stretch;
+  },
+});
+
+onMount(() => () => dockMotion.destroy());
 
 $effect(() => {
-  if (locked) {
-    trackDeform = { ...IDENTITY_TRACK_RUBBER_TRANSFORM };
+  const isBlocked =
+    locked ||
+    glassStore.mode !== 'liquid' ||
+    motionStore.effectiveSpec.indicatorStrategy === 'instant';
+  if (isBlocked) {
+    untrack(() => dockMotion.resetImmediate());
   }
+});
+
+$effect(() => {
+  const idx = activeIndex;
+  untrack(() => dockMotion.syncSelection(idx));
 });
 
 function handleSegmentChange(next: MobileTabId): void {
@@ -96,13 +125,13 @@ function handleSegmentChange(next: MobileTabId): void {
   onChange(next);
 }
 
-function handleDockPointerDown(): void {
+function handleDockPointerDown(event: PointerEvent): void {
   if (locked) {
     onLockedAttempt?.();
+    return;
   }
+  dockMotion.handlePointerDown(event);
 }
-
-let navEl = $state<HTMLElement | null>(null);
 
 /**
  * 为 LiquidGlassSegment 渲染的真实按钮同步 `data-mobile-tab` 属性，
@@ -146,7 +175,7 @@ $effect(() => {
       : undefined}
     style:transform-origin={hasTrackDeform ? trackDeform.origin : undefined}
     class={[
-      'mobile-bottom-dock-capsule pointer-events-auto relative mx-3 w-[calc(100%-1.5rem)] max-w-[404px] rounded-full border p-1 min-[376px]:mx-4 min-[376px]:w-[calc(100%-2rem)]',
+      'mobile-bottom-dock-capsule pointer-events-auto relative mx-3 w-[calc(100%-1.5rem)] max-w-[404px] rounded-full border p-0 min-[376px]:mx-4 min-[376px]:w-[calc(100%-2rem)]',
       locked ? 'mobile-bottom-dock-locked' : '',
     ]}
   >
@@ -167,6 +196,9 @@ $effect(() => {
       orientation="horizontal"
       layout="equal"
       variant="dock"
+      lensMode="tab"
+      lensCaps={MOBILE_DOCK_LENS_CAPS}
+      {externalStretch}
       bare={true}
       role="navigation"
       ariaLabel={resolvedAriaLabel}
@@ -174,49 +206,49 @@ $effect(() => {
       draggable={!locked}
       disabled={locked}
       slotName="mobile-bottom-dock"
-      class="[--lg-seg-thumb-radius:9999px]"
+      class="[--lg-seg-track-padding:4px] [--lg-seg-thumb-radius:9999px]"
       trackClass="gap-1"
       itemClass="flex min-h-[52px] min-w-[60px] flex-col items-center justify-center gap-0.5 rounded-full px-1.5 py-1.5 text-center"
-      onTrackDeform={handleTrackDeform}
       onChange={handleSegmentChange}
     >
       {#snippet item({ item: entry, active, preview })}
         <span
           data-highlighted={!locked && (active || preview) ? '1' : '0'}
-          class={`inline-flex flex-col items-center justify-center gap-0.5 leading-none transition-colors duration-150 ${
+          data-preview-active={!locked && preview ? '1' : '0'}
+          class={`mobile-dock-tab-content inline-flex flex-col items-center justify-center gap-0.5 transition-colors duration-150 ${
             locked
               ? 'text-studio-disabled'
               : active || preview
                 ? 'text-accent-cyan'
-                : 'text-studio-ink'
+                : 'text-studio-muted'
           }`}
         >
           {#if tabLookup.get(entry.id)?.iconKey === 'radio'}
             <Radio
               class="h-5 w-5 shrink-0"
-              strokeWidth={!locked && (active || preview) ? 2.2 : 1.9}
+              strokeWidth={!locked && (active || preview) ? 2.15 : 1.85}
               aria-hidden="true"
             />
           {:else if tabLookup.get(entry.id)?.iconKey === 'sliders'}
             <Sliders
               class="h-5 w-5 shrink-0"
-              strokeWidth={!locked && (active || preview) ? 2.2 : 1.9}
+              strokeWidth={!locked && (active || preview) ? 2.15 : 1.85}
               aria-hidden="true"
             />
           {:else if tabLookup.get(entry.id)?.iconKey === 'cpu'}
             <Cpu
               class="h-5 w-5 shrink-0"
-              strokeWidth={!locked && (active || preview) ? 2.2 : 1.9}
+              strokeWidth={!locked && (active || preview) ? 2.15 : 1.85}
               aria-hidden="true"
             />
           {:else}
             <Settings
               class="h-5 w-5 shrink-0"
-              strokeWidth={!locked && (active || preview) ? 2.2 : 1.9}
+              strokeWidth={!locked && (active || preview) ? 2.15 : 1.85}
               aria-hidden="true"
             />
           {/if}
-          <span class="max-w-full truncate text-[10px] font-semibold leading-tight">
+          <span class="max-w-full truncate text-[10.5px] font-semibold leading-tight tracking-[0.01em]">
             {tabLookup.get(entry.id)?.label ?? entry.id}
           </span>
         </span>
@@ -226,76 +258,112 @@ $effect(() => {
 </div>
 
 <style>
-  .mobile-bottom-dock-anchor {
-    bottom: max(12px, env(safe-area-inset-bottom));
+  /* 透镜滑移或拖拽预览期间，透镜之外的底层 DOM 标签自动退回中性色，杜绝新旧两枚 Tab 同时亮蓝重影 */
+  :global(.mobile-bottom-dock-capsule .lg-seg-track[data-gl-active='1']) .mobile-dock-tab-content,
+  :global(
+      .mobile-bottom-dock-capsule
+        .lg-seg-track:has(button[data-preview='1'])
+        button[data-preview='0']
+    )
+    .mobile-dock-tab-content {
+    color: var(--color-studio-muted);
   }
 
-  /* 悬浮水晶药丸底栏：亮色高透白与无色 Fresnel 顶底高光边，允许内部液滴越出轨道膨起 */
+  /* 与系统底部手势指示条保持清晰呼吸距离；Android 额外保障 >= 22px 离底余量，绝不与手势横条碰撞 */
+  .mobile-bottom-dock-anchor {
+    bottom: max(14px, calc(env(safe-area-inset-bottom, 0px) + 6px));
+  }
+
+  :global(:root[data-os='android']) .mobile-bottom-dock-anchor {
+    bottom: calc(max(env(safe-area-inset-bottom, 0px), 12px) + 10px);
+  }
+
+  /* 纯净 Apple 悬浮液态胶囊底栏：无彩色光晕、无过重投影，清晰承托 tabLens 光学折射 */
   .mobile-bottom-dock-capsule {
     overflow: visible;
-    touch-action: none;
-    background-color: color-mix(in oklab, #ffffff 74%, transparent);
+    touch-action: pan-y;
+    background-color: color-mix(in oklab, #ffffff 78%, transparent);
     background-image: linear-gradient(
       180deg,
-      rgba(255, 255, 255, 0.52) 0%,
-      rgba(255, 255, 255, 0.12) 48%,
-      rgba(255, 255, 255, 0.02) 100%
+      rgba(255, 255, 255, 0.44) 0%,
+      rgba(255, 255, 255, 0.08) 48%,
+      transparent 100%
     );
-    -webkit-backdrop-filter: blur(28px) saturate(190%) brightness(1.03);
-    backdrop-filter: blur(28px) saturate(190%) brightness(1.03);
-    border-color: rgba(17, 19, 24, 0.06);
+    -webkit-backdrop-filter: blur(24px) saturate(180%) brightness(1.02);
+    backdrop-filter: blur(24px) saturate(180%) brightness(1.02);
+    border-color: rgba(17, 19, 24, 0.08);
     box-shadow:
-      inset 0 1px 0.5px 0 rgba(255, 255, 255, 0.92),
+      inset 0 1px 0 0 rgba(255, 255, 255, 0.92),
       inset 0 -0.5px 0 0 rgba(17, 19, 24, 0.05),
-      0 14px 36px -10px rgba(17, 19, 24, 0.14),
-      0 3px 10px -2px rgba(17, 19, 24, 0.06);
+      0 10px 28px -10px rgba(17, 19, 24, 0.13),
+      0 2px 8px -2px rgba(17, 19, 24, 0.05);
+  }
+
+  :global(:root[data-glass-intensity='subtle']) .mobile-bottom-dock-capsule {
+    background-color: color-mix(in oklab, #ffffff 90%, transparent);
+    -webkit-backdrop-filter: blur(16px) saturate(145%);
+    backdrop-filter: blur(16px) saturate(145%);
+  }
+
+  :global(:root[data-glass-intensity='vivid']) .mobile-bottom-dock-capsule {
+    background-color: color-mix(in oklab, #ffffff 68%, transparent);
+    -webkit-backdrop-filter: blur(28px) saturate(200%) brightness(1.04);
+    backdrop-filter: blur(28px) saturate(200%) brightness(1.04);
   }
 
   :global(:root[data-scheme='dark']) .mobile-bottom-dock-capsule {
-    background-color: color-mix(in oklab, var(--color-studio-surface) 70%, transparent);
+    background-color: color-mix(in oklab, var(--color-studio-surface) 74%, transparent);
     background-image: linear-gradient(
       180deg,
-      rgba(255, 255, 255, 0.16) 0%,
-      rgba(255, 255, 255, 0.03) 45%,
+      rgba(255, 255, 255, 0.14) 0%,
+      rgba(255, 255, 255, 0.02) 45%,
       transparent 100%
     );
-    -webkit-backdrop-filter: blur(28px) saturate(185%) brightness(1.05);
-    backdrop-filter: blur(28px) saturate(185%) brightness(1.05);
-    border-color: rgba(255, 255, 255, 0.12);
+    -webkit-backdrop-filter: blur(24px) saturate(175%) brightness(1.04);
+    backdrop-filter: blur(24px) saturate(175%) brightness(1.04);
+    border-color: rgba(255, 255, 255, 0.13);
     box-shadow:
-      inset 0 1px 0 0 rgba(255, 255, 255, 0.24),
-      inset 0 -1px 0 0 rgba(0, 0, 0, 0.35),
-      0 16px 40px -10px rgba(0, 0, 0, 0.62),
-      0 4px 12px -2px rgba(0, 0, 0, 0.34);
+      inset 0 1px 0 0 rgba(255, 255, 255, 0.22),
+      inset 0 -0.5px 0 0 rgba(0, 0, 0, 0.34),
+      0 12px 32px -10px rgba(0, 0, 0, 0.56),
+      0 3px 10px -2px rgba(0, 0, 0, 0.3);
+  }
+
+  :global(:root[data-scheme='dark'][data-glass-intensity='subtle']) .mobile-bottom-dock-capsule {
+    background-color: color-mix(in oklab, var(--color-studio-surface) 88%, transparent);
+  }
+
+  :global(:root[data-scheme='dark'][data-glass-intensity='vivid']) .mobile-bottom-dock-capsule {
+    background-color: color-mix(in oklab, var(--color-studio-surface) 64%, transparent);
   }
 
   :global(:root[data-theme='vdsf-overdrive'][data-scheme='dark']) .mobile-bottom-dock-capsule {
-    background-color: color-mix(in oklab, #1c1532 70%, transparent);
+    background-color: color-mix(in oklab, #1c1532 74%, transparent);
     border-color: rgba(255, 255, 255, 0.14);
     box-shadow:
-      inset 0 1px 0 0 rgba(255, 255, 255, 0.24),
-      inset 0 -1px 0 0 rgba(0, 0, 0, 0.38),
-      0 16px 40px -10px rgba(3, 1, 10, 0.68),
-      0 4px 12px -2px rgba(3, 1, 10, 0.38);
+      inset 0 1px 0 0 rgba(255, 255, 255, 0.22),
+      inset 0 -0.5px 0 0 rgba(0, 0, 0, 0.38),
+      0 12px 32px -10px rgba(3, 1, 10, 0.62),
+      0 3px 10px -2px rgba(3, 1, 10, 0.34);
   }
 
   @media (prefers-color-scheme: dark) {
     :global(:root:not([data-scheme])) .mobile-bottom-dock-capsule {
-      background-color: color-mix(in oklab, var(--color-studio-surface) 70%, transparent);
+      background-color: color-mix(in oklab, var(--color-studio-surface) 74%, transparent);
       background-image: linear-gradient(
         180deg,
-        rgba(255, 255, 255, 0.16) 0%,
-        rgba(255, 255, 255, 0.03) 45%,
+        rgba(255, 255, 255, 0.14) 0%,
+        rgba(255, 255, 255, 0.02) 45%,
         transparent 100%
       );
-      -webkit-backdrop-filter: blur(28px) saturate(185%) brightness(1.05);
-      backdrop-filter: blur(28px) saturate(185%) brightness(1.05);
-      border-color: rgba(255, 255, 255, 0.12);
+      -webkit-backdrop-filter: blur(24px) saturate(175%) brightness(1.04);
+      backdrop-filter: blur(24px) saturate(175%) brightness(1.04);
+      border-color: rgba(255, 255, 255, 0.13);
       box-shadow:
-        inset 0 1px 0 0 rgba(255, 255, 255, 0.24),
-        inset 0 -1px 0 0 rgba(0, 0, 0, 0.35),
-        0 16px 40px -10px rgba(0, 0, 0, 0.62),
-        0 4px 12px -2px rgba(0, 0, 0, 0.34);
+        inset 0 1px 0 0 rgba(255, 255, 255, 0.22),
+        inset 0 -0.5px 0 0 rgba(0, 0, 0, 0.34),
+        0 12px 32px -10px rgba(0, 0, 0, 0.56),
+        0 3px 10px -2px rgba(0, 0, 0, 0.3);
     }
   }
 
@@ -325,7 +393,7 @@ $effect(() => {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
     border-color: var(--color-studio-border);
-    box-shadow: 0 10px 26px -10px rgba(17, 19, 24, 0.18);
+    box-shadow: 0 8px 22px -10px rgba(17, 19, 24, 0.16);
   }
 
   .mobile-bottom-dock-capsule.mobile-bottom-dock-locked {
@@ -337,13 +405,14 @@ $effect(() => {
     :global(:root[data-scheme]) .mobile-bottom-dock-capsule,
     :global(:root[data-theme]) .mobile-bottom-dock-capsule,
     :global(:root[data-glass]) .mobile-bottom-dock-capsule,
+    :global(:root[data-glass-intensity]) .mobile-bottom-dock-capsule,
     :global(:root[data-os]) .mobile-bottom-dock-capsule {
       background-color: var(--color-studio-panel);
       background-image: none;
       -webkit-backdrop-filter: none;
       backdrop-filter: none;
       border-color: var(--color-studio-border);
-      box-shadow: 0 10px 26px -10px rgba(17, 19, 24, 0.22);
+      box-shadow: 0 8px 22px -10px rgba(17, 19, 24, 0.2);
     }
   }
 </style>

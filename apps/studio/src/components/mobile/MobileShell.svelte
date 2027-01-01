@@ -139,11 +139,15 @@ let nativeTabBarClearance = $derived(
     container-name: studio-mobile-main;
     padding-left: max(0.75rem, env(safe-area-inset-left));
     padding-right: max(0.75rem, env(safe-area-inset-right));
-    padding-bottom: calc(6.5rem + var(--mobile-subbar-h, 0px) + env(safe-area-inset-bottom));
+    padding-bottom: calc(7.25rem + var(--mobile-subbar-h, 0px) + env(safe-area-inset-bottom, 0px));
+  }
+
+  :global(:root[data-os='android']) .mobile-shell-main {
+    padding-bottom: calc(7.75rem + var(--mobile-subbar-h, 0px) + env(safe-area-inset-bottom, 0px));
   }
 
   .mobile-scroll-edge-bottom {
-    height: calc(6.75rem + var(--mobile-subbar-h, 0px) + env(safe-area-inset-bottom));
+    height: calc(6.25rem + var(--mobile-subbar-h, 0px) + env(safe-area-inset-bottom, 0px));
   }
 
   .mobile-scroll-edge-bottom-blur {
@@ -192,7 +196,11 @@ let nativeTabBarClearance = $derived(
   }
 
   .mobile-shell-subbar-anchor {
-    bottom: calc(5.25rem + env(safe-area-inset-bottom));
+    bottom: calc(5.75rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  :global(:root[data-os='android']) .mobile-shell-subbar-anchor {
+    bottom: calc(6.25rem + env(safe-area-inset-bottom, 0px));
   }
 
   /* 原生 iOS 液态玻璃底栏激活时，释放底部实色遮罩让内容卡片真实滚入原生药丸后方产生 120Hz 折射 */

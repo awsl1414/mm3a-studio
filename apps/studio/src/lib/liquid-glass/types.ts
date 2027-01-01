@@ -52,15 +52,20 @@ export function resolveSharedOverlayDpr(rawDpr?: number): number {
 }
 
 /**
- * Android WebView 下跳过 WebGL2 场景纹理上传以避免 4-buffer BLAST 交换链阻塞，
- * 保留 CSS 弹簧物理与高光；桌面端与 iOS 保持直出 WebGL2 折射管线。
+ * Android WebView 下普通页面分段控件跳过 WebGL2 场景纹理上传以避免滚动期 4-buffer BLAST 交换链阻塞，
+ * 但移动端唯一常驻悬浮底栏（`dock` / `tab` 模式，静息 0% GPU、仅交互期单次捕获）启用原生高 DPI WebGL2 `tabLens`。
  */
-export function shouldPreferCssDropletEngine(env?: { os?: string }): boolean {
+export function shouldPreferCssDropletEngine(env?: {
+  os?: string;
+  variant?: DropletMotionProfile;
+  lensMode?: LensMode;
+}): boolean {
   const os =
     env?.os ??
     (typeof document !== 'undefined' ? document.documentElement?.dataset?.os : undefined) ??
     '';
-  return os === 'android';
+  if (os !== 'android') return false;
+  return env?.lensMode !== 'tab' && env?.variant !== 'dock';
 }
 
 export type OpticalEngineKind = 'webgl2' | 'css-fallback';
@@ -81,6 +86,9 @@ export interface ExternalLensStretch {
   readonly sy: number;
   readonly tx?: number;
   readonly ty?: number;
+  /** 可选整栏橡胶过拉时覆层画布的视口跟随偏移（CSS px，零 DOM 回读）。 */
+  readonly overlayShiftX?: number;
+  readonly overlayShiftY?: number;
 }
 
 /**

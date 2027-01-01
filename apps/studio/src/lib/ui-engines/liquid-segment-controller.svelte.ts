@@ -106,9 +106,7 @@ export class LiquidSegmentController<T extends string> {
   isPressed = $state(false);
   keyboardFocusVisible = $state(false);
   reducedTransparency = $state(false);
-  opticalEngine = $state<OpticalEngineKind>(
-    SUPPORTS_WEBGL2 && !shouldPreferCssDropletEngine() ? 'webgl2' : 'css-fallback',
-  );
+  opticalEngine = $state<OpticalEngineKind>('css-fallback');
   measuredReady = $state(false);
   trackW = $state(0);
   trackH = $state(0);
@@ -132,8 +130,7 @@ export class LiquidSegmentController<T extends string> {
 
   private cachedMaterialSpec = surfaceMaterialRegistry.resolve(glassStore.mode);
   private cachedMotionSpec = motionStore.effectiveSpec;
-  private cachedEffectiveOpticalEngine: OpticalEngineKind =
-    SUPPORTS_WEBGL2 && !shouldPreferCssDropletEngine() ? 'webgl2' : 'css-fallback';
+  private cachedEffectiveOpticalEngine: OpticalEngineKind = 'css-fallback';
 
   materialSpec = $derived.by(() => {
     if (!this.isViewActiveNow()) return this.cachedMaterialSpec;
@@ -169,10 +166,17 @@ export class LiquidSegmentController<T extends string> {
     this.isAnimating || this.isDragging || this.isPressed || this.isGlDropletVisible,
   );
   showHoverPill = $derived(this.hoverVisible && !this.isHoverSuppressed);
+  private shouldPreferCssEngine(): boolean {
+    return shouldPreferCssDropletEngine({
+      variant: this.cfg.getVariant(),
+      lensMode: this.cfg.getLensCaps?.()?.lensMode,
+    });
+  }
+
   effectiveOpticalEngine = $derived.by<OpticalEngineKind>(() => {
     if (!this.isViewActiveNow()) return this.cachedEffectiveOpticalEngine;
     this.cachedEffectiveOpticalEngine =
-      this.hasLiquidOptics && this.opticalEngine === 'webgl2' && !shouldPreferCssDropletEngine()
+      this.hasLiquidOptics && this.opticalEngine === 'webgl2' && !this.shouldPreferCssEngine()
         ? 'webgl2'
         : 'css-fallback';
     return this.cachedEffectiveOpticalEngine;
@@ -228,6 +232,10 @@ export class LiquidSegmentController<T extends string> {
 
   constructor(cfg: LiquidSegmentControllerConfig<T>) {
     this.cfg = cfg;
+    const initEngine: OpticalEngineKind =
+      SUPPORTS_WEBGL2 && !this.shouldPreferCssEngine() ? 'webgl2' : 'css-fallback';
+    this.opticalEngine = initEngine;
+    this.cachedEffectiveOpticalEngine = initEngine;
     this.scheduler = cfg.physics.createDualClockScheduler({
       onStep: (dt, _source, elapsedMs) => this.stepFrame(dt, elapsedMs),
     });

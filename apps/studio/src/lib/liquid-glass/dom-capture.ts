@@ -21,6 +21,7 @@ import {
 import {
   type CanvasBleedMetrics,
   type CapturedSegmentTextures,
+  type LensMode,
   MAX_DEVICE_PIXEL_RATIO,
   type Rgb,
   type Rgba,
@@ -308,6 +309,7 @@ export function paintOptions(
   root: HTMLElement,
   originLeft: number,
   originTop: number,
+  frontColorOverride?: string,
 ): void {
   const range = typeof document.createRange === 'function' ? document.createRange() : null;
 
@@ -349,7 +351,7 @@ export function paintOptions(
     }
   };
 
-  const walk = (el: Element, insideButton: boolean): void => {
+  const walk = (el: Element, insideButton: boolean, insideDisabledButton: boolean): void => {
     if (shouldSkipPaintElement(el)) return;
     const st = getComputedStyle(el);
     if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) <= 0.01) return;
@@ -361,10 +363,16 @@ export function paintOptions(
       el.getAttribute('role') === 'radio' ||
       el.getAttribute('role') === 'tab';
     const inBtn = insideButton || isButton;
+    const isDisabledBtn =
+      insideDisabledButton ||
+      (isButton &&
+        ((el as HTMLButtonElement).disabled || el.getAttribute('aria-disabled') === 'true'));
+    const effectiveFrontColor =
+      frontColorOverride && inBtn && !isDisabledBtn ? frontColorOverride : st.color;
 
     if (el instanceof SVGSVGElement) {
       if (r.width < 1 || r.height < 1) return;
-      if (front) paintSvgSync(front, el, x, y, r.width, r.height, st.color);
+      if (front) paintSvgSync(front, el, x, y, r.width, r.height, effectiveFrontColor);
       else if (back) paintSvgSync(back, el, x, y, r.width, r.height, st.color);
       return;
     }
@@ -383,7 +391,7 @@ export function paintOptions(
 
     for (const n of el.childNodes) {
       if (n instanceof Element) {
-        walk(n, inBtn);
+        walk(n, inBtn, isDisabledBtn);
       } else if (n.nodeType === Node.TEXT_NODE) {
         const rawText = (n.textContent ?? '').replace(/\s+/g, ' ').trim();
         if (!rawText) continue;
@@ -411,7 +419,7 @@ export function paintOptions(
               letterSpacing;
           }
           targetCtx.textAlign = 'left';
-          targetCtx.fillStyle = st.color || '#111318';
+          targetCtx.fillStyle = (front ? effectiveFrontColor : st.color) || '#111318';
           const mt = targetCtx.measureText(text);
           const hasFontMetrics =
             typeof mt.fontBoundingBoxAscent === 'number' &&
@@ -435,7 +443,7 @@ export function paintOptions(
     }
   };
 
-  walk(root, false);
+  walk(root, false, false);
 }
 
 /** 同步捕获高 DPI 双层场景纹理（`backCanvas` + `frontCanvas`）与真实静息胶囊颜色。 */
@@ -446,10 +454,11 @@ export function captureSegmentSceneTextures(options: {
   variant: DropletMotionProfile;
   bare: boolean;
   accentExpr: string;
+  lensMode?: LensMode;
   dpr?: number;
 }): CapturedSegmentTextures | null {
   if (typeof document === 'undefined' || typeof window === 'undefined') return null;
-  const { trackEl, bleed, variant, bare, accentExpr } = options;
+  const { trackEl, bleed, variant, bare, accentExpr, lensMode } = options;
   const trackRect = trackEl.getBoundingClientRect();
   if (trackRect.width <= 0 || trackRect.height <= 0) return null;
 
@@ -557,13 +566,34 @@ export function captureSegmentSceneTextures(options: {
         backCtx.fillStyle = capStyle.backgroundColor;
         backCtx.fill();
       }
+      const capBw =
+        capStyle.borderTopStyle === 'none' ? 0 : Number.parseFloat(capStyle.borderTopWidth) || 0;
+      if (capBw > 0 && isVisibleColor(capStyle.borderTopColor)) {
+        drawRoundedBox(
+          backCtx,
+          capRect.left - originLeft + capBw * 0.5,
+          capRect.top - originTop + capBw * 0.5,
+          Math.max(0, capRect.width - capBw),
+          Math.max(0, capRect.height - capBw),
+          Math.max(0, capR - capBw * 0.5),
+        );
+        backCtx.lineWidth = capBw;
+        backCtx.strokeStyle = capStyle.borderTopColor;
+        backCtx.stroke();
+      }
     }
   }
   if (frontCtx) {
     frontCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
 
-  paintOptions(backCtx, frontCtx, trackEl, originLeft, originTop);
+  // 上游 GlassTabBar 策略：`tabLens` 模式下前景文字/图标统一以激活强调色绘入 uFront，
+  // 使透镜滑过任意未选中 Tab 时能实时以强调色点亮镜内图标与文字，落位 1:1 零闪色。
+  const tabAccentColor =
+    lensMode === 'tab'
+      ? resolveCssColorValue(accentExpr, trackEl, themeCtx.isDark ? '#67d5f7' : '#0062d1')
+      : undefined;
+  paintOptions(backCtx, frontCtx, trackEl, originLeft, originTop, tabAccentColor);
 
   return {
     backCanvas,

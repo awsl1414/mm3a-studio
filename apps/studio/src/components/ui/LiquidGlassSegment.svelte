@@ -239,6 +239,7 @@ onMount(() => ctrl.mount());
   onpointermove={(e) => ctrl.handleTrackPointerMove(e)}
   onpointerup={() => ctrl.finishDrag(false)}
   onpointercancel={() => ctrl.finishDrag(true)}
+  onlostpointercapture={() => ctrl.finishDrag(true)}
   onpointerleave={() => ctrl.handleTrackPointerLeave()}
   onfocusout={(e) => ctrl.handleTrackFocusOut(e)}
   onkeydown={(e) => ctrl.handleKeydown(e)}
@@ -365,7 +366,7 @@ onMount(() => ctrl.mount());
   .lg-seg-bare {
     border-color: transparent;
     background-color: transparent;
-    padding: 0;
+    padding: var(--lg-seg-track-padding, 0px);
     box-shadow: none;
   }
 
@@ -374,7 +375,7 @@ onMount(() => ctrl.mount());
   }
 
   .lg-seg-track[data-variant='dock'] {
-    touch-action: none;
+    touch-action: pan-y;
   }
 
   .lg-seg-disabled {
@@ -483,28 +484,28 @@ onMount(() => ctrl.mount());
     }
   }
 
-  /* 悬浮底栏 dock 变体静息态：纯中性无描边珠光丸（WebGL2 交叉淡出至停稳全过程外观一致，零跳变） */
+  /* 悬浮底栏 dock 变体静息态：纯净中性胶囊丸，与 WebGL2 tabLens 落位色/尺寸 1:1 衔接 */
   .lg-seg-track[data-variant='dock'] .lg-seg-thumb-liquid:not(.lg-seg-thumb-fallback-live) {
-    background-color: rgba(17, 19, 24, 0.065);
+    background-color: rgba(17, 19, 24, 0.072);
     background-image: none;
-    box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.75);
+    box-shadow: inset 0 0.5px 0 0 rgba(255, 255, 255, 0.72);
   }
 
   :global(:root[data-scheme='dark'])
     .lg-seg-track[data-variant='dock']
     .lg-seg-thumb-liquid:not(.lg-seg-thumb-fallback-live) {
-    background-color: rgba(255, 255, 255, 0.14);
+    background-color: rgba(255, 255, 255, 0.135);
     background-image: none;
-    box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.22);
+    box-shadow: inset 0 0.5px 0 0 rgba(255, 255, 255, 0.2);
   }
 
   @media (prefers-color-scheme: dark) {
     :global(:root:not([data-scheme]))
       .lg-seg-track[data-variant='dock']
       .lg-seg-thumb-liquid:not(.lg-seg-thumb-fallback-live) {
-      background-color: rgba(255, 255, 255, 0.14);
+      background-color: rgba(255, 255, 255, 0.135);
       background-image: none;
-      box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.22);
+      box-shadow: inset 0 0.5px 0 0 rgba(255, 255, 255, 0.2);
     }
   }
 
@@ -514,53 +515,60 @@ onMount(() => ctrl.mount());
     opacity: 0;
   }
 
-  /* 仅无 WebGL2 退化态（.lg-seg-thumb-fallback-live）允许绘制 CSS 冰晶彩边与悬浮投影 */
+  /* 仅无 WebGL2 退化态（.lg-seg-thumb-fallback-live）：保持在按钮底层 (z-index: 2)，零文字模糊、零彩边杂色，仅绘纯净冰晶高光边与克制浮起阴影 */
   .lg-seg-thumb-liquid.lg-seg-thumb-fallback-live {
-    z-index: 18;
-    background-color: rgba(255, 255, 255, 0.14);
-    -webkit-backdrop-filter: blur(1.5px) saturate(215%) contrast(1.06) brightness(1.06);
-    backdrop-filter: blur(1.5px) saturate(215%) contrast(1.06) brightness(1.06);
-    background-image:
-      radial-gradient(
-        110% 44% at var(--lg-seg-light-x, 50%) 0%,
-        rgba(255, 255, 255, 0.34),
-        transparent 48%
-      ),
-      linear-gradient(
-        180deg,
-        rgba(255, 255, 255, 0.22) 0%,
-        transparent 28%,
-        transparent 78%,
-        color-mix(in oklab, var(--lg-seg-accent) 12%, transparent) 100%
-      );
+    z-index: 2;
+    background-color: rgba(255, 255, 255, 0.84);
+    background-image: linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.72) 0%,
+      rgba(255, 255, 255, 0.18) 52%,
+      rgba(255, 255, 255, 0.04) 100%
+    );
     box-shadow:
-      inset 0 1.5px 0 0 rgba(255, 255, 255, 0.92),
-      inset 1.5px 0 0 0 color-mix(in oklab, #ffffff 56%, var(--color-accent-cyan)),
-      inset -1.5px 0 0 0 color-mix(in oklab, #ffffff 52%, var(--color-accent-amber)),
-      inset 0 -1px 0 0 color-mix(in oklab, var(--color-accent-cyan) 42%, transparent),
-      0 14px 32px -8px var(--lg-droplet-shadow, rgba(17, 19, 24, 0.22)),
-      0 4px 12px -2px var(--lg-droplet-shadow, rgba(17, 19, 24, 0.12)),
-      0 0 0 1px var(--lg-droplet-rim-outer, rgba(17, 19, 24, 0.14));
+      inset 0 1px 0 0 rgba(255, 255, 255, 0.96),
+      inset 0 -0.5px 0 0 rgba(17, 19, 24, 0.06),
+      0 6px 16px -6px rgba(17, 19, 24, 0.14),
+      0 0 0 0.5px rgba(17, 19, 24, 0.08);
   }
 
   .lg-seg-thumb-liquid.lg-seg-thumb-fallback-live.lg-seg-thumb-dragging {
     box-shadow:
-      inset 0 1.5px 0 0 rgba(255, 255, 255, 0.96),
-      inset 1.5px 0 0 0 color-mix(in oklab, #ffffff 58%, var(--color-accent-cyan)),
-      inset -1.5px 0 0 0 color-mix(in oklab, #ffffff 54%, var(--color-accent-amber)),
-      inset 0 -1.5px 0 0 color-mix(in oklab, var(--color-accent-cyan) 48%, var(--color-accent-amber)),
-      0 16px 36px -8px var(--lg-droplet-shadow, rgba(17, 19, 24, 0.24)),
-      0 4px 12px -2px var(--lg-droplet-shadow, rgba(17, 19, 24, 0.14)),
-      0 0 0 1px var(--lg-droplet-rim-outer, rgba(255, 255, 255, 0.45));
+      inset 0 1px 0 0 rgba(255, 255, 255, 0.98),
+      inset 0 -0.5px 0 0 rgba(17, 19, 24, 0.07),
+      0 8px 20px -6px rgba(17, 19, 24, 0.16),
+      0 0 0 0.5px rgba(17, 19, 24, 0.1);
   }
 
   :global(:root[data-scheme='dark']) .lg-seg-thumb-liquid.lg-seg-thumb-fallback-live {
-    background-color: rgba(255, 255, 255, 0.08);
+    background-color: rgba(255, 255, 255, 0.18);
+    background-image: linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.22) 0%,
+      rgba(255, 255, 255, 0.04) 52%,
+      transparent 100%
+    );
+    box-shadow:
+      inset 0 1px 0 0 rgba(255, 255, 255, 0.34),
+      inset 0 -0.5px 0 0 rgba(0, 0, 0, 0.32),
+      0 6px 18px -6px rgba(0, 0, 0, 0.48),
+      0 0 0 0.5px rgba(255, 255, 255, 0.16);
   }
 
   @media (prefers-color-scheme: dark) {
     :global(:root:not([data-scheme])) .lg-seg-thumb-liquid.lg-seg-thumb-fallback-live {
-      background-color: rgba(255, 255, 255, 0.08);
+      background-color: rgba(255, 255, 255, 0.18);
+      background-image: linear-gradient(
+        180deg,
+        rgba(255, 255, 255, 0.22) 0%,
+        rgba(255, 255, 255, 0.04) 52%,
+        transparent 100%
+      );
+      box-shadow:
+        inset 0 1px 0 0 rgba(255, 255, 255, 0.34),
+        inset 0 -0.5px 0 0 rgba(0, 0, 0, 0.32),
+        0 6px 18px -6px rgba(0, 0, 0, 0.48),
+        0 0 0 0.5px rgba(255, 255, 255, 0.16);
     }
   }
 
@@ -641,37 +649,11 @@ onMount(() => ctrl.mount());
 
   .lg-seg-thumb-fallback-live .lg-seg-specular-overlay {
     display: block;
-    background:
-      linear-gradient(
-        180deg,
-        color-mix(in oklab, #ffffff calc(8% + var(--lg-seg-motion, 0) * 14%), transparent) 0%,
-        transparent 24%,
-        transparent 80%,
-        color-mix(
-            in oklab,
-            var(--color-accent-cyan) calc(var(--lg-seg-motion, 0) * 16%),
-            transparent
-          )
-          100%
-      ),
-      radial-gradient(
-        75% 32% at 22% 100%,
-        color-mix(
-          in oklab,
-          var(--color-accent-cyan) calc(var(--lg-seg-motion, 0) * 20%),
-          transparent
-        ),
-        transparent 72%
-      ),
-      radial-gradient(
-        75% 32% at 78% 100%,
-        color-mix(
-          in oklab,
-          var(--color-accent-amber) calc(var(--lg-seg-motion, 0) * 18%),
-          transparent
-        ),
-        transparent 72%
-      );
+    background: radial-gradient(
+      95% 42% at var(--lg-seg-light-x, 50%) 0%,
+      color-mix(in oklab, #ffffff calc(18% + var(--lg-seg-motion, 0) * 18%), transparent),
+      transparent 56%
+    );
   }
 
   .lg-seg-btn {

@@ -312,12 +312,24 @@ export function resolveRenderedLensBox(params: {
     centerY = Math.max(halfH, Math.min(params.trackH - halfH, centerY));
   }
 
+  const finalScaleX =
+    params.w > 0 ? Math.round(((halfW * 2) / params.w) * 10000) / 10000 : effScaleX;
+  const finalScaleY =
+    params.h > 0 ? Math.round(((halfH * 2) / params.h) * 10000) / 10000 : effScaleY;
   const envelope = computeHandoffEnvelope(
     params.liftRatio,
     params.jellyEnergy,
     params.caps?.restSync !== false,
   );
-  return { centerX, centerY, halfW, halfH, scaleX: effScaleX, scaleY: effScaleY, envelope };
+  return {
+    centerX,
+    centerY,
+    halfW,
+    halfH,
+    scaleX: finalScaleX,
+    scaleY: finalScaleY,
+    envelope,
+  };
 }
 
 /** 轻点跨项切换时从当前浮起值平滑注入速度（禁止硬跳初值，保证起飞零突兀）。 */
@@ -417,6 +429,8 @@ export function renderLensOverlayOrSettle(params: {
     jellyEnergy: params.jellyEnergy,
     velocityNormX: Math.max(-1, Math.min(1, params.velX / 1450)),
     velocityNormY: Math.max(-1, Math.min(1, params.velY / 1450)),
+    overlayShiftX: params.externalStretch?.overlayShiftX ?? 0,
+    overlayShiftY: params.externalStretch?.overlayShiftY ?? 0,
   });
   const isGl = renderedEngine === 'webgl2';
   return {

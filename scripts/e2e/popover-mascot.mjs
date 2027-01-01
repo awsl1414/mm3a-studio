@@ -356,7 +356,7 @@ export async function runPopoverMascotSuites({
   );
   await saveShot('13-mascot-bubble-menu-260x280.png', { transparent: true });
 
-  // Suite 6.5: 移动端 390×844 底栏拖拉中段 WebGL2 折射与 1.4x 膨起实拍
+  // Suite 6.5: 移动端 390×844 底栏拖拉中段 WebGL2 tabLens 折射、轨道内界钳位与越界整栏橡胶拉伸实拍
   await setViewport(cdp, 390, 844, 3, true);
   await navigateAndReady(
     cdp,
@@ -371,13 +371,21 @@ export async function runPopoverMascotSuites({
   await waitFrames(cdp, 4);
 
   const mobileDockBoxes = await cdp.evaluate(`(() => {
+    const nav = document.querySelector('[data-testid="mobile-bottom-nav"]');
     const track = document.querySelector('[data-liquid-segment-slot="mobile-bottom-dock"]');
     const startBtn = track?.querySelector('button[data-segment-id="console"]');
     const endBtn = track?.querySelector('button[data-segment-id="device_hub"]');
-    if (!track || !startBtn || !endBtn) return null;
+    if (!nav || !track || !startBtn || !endBtn) return null;
+    const nr = nav.getBoundingClientRect();
+    const tr = track.getBoundingClientRect();
     const sr = startBtn.getBoundingClientRect();
     const er = endBtn.getBoundingClientRect();
     return {
+      navLeft: nr.left,
+      navRight: nr.right,
+      navHeight: nr.height,
+      trackHeight: tr.height,
+      btnHeight: sr.height,
       startX: Math.round(sr.left + sr.width * 0.5),
       startY: Math.round(sr.top + sr.height * 0.5),
       endX: Math.round(er.left + er.width * 0.5),
@@ -425,13 +433,15 @@ export async function runPopoverMascotSuites({
     });
     await delay(20);
     const snap = await cdp.evaluate(`(() => {
+      const nav = document.querySelector('[data-testid="mobile-bottom-nav"]');
       const track = document.querySelector('[data-liquid-segment-slot="mobile-bottom-dock"]');
-      const canvas = track?.querySelector('canvas[data-liquid-droplet-canvas="1"]');
+      const canvas = document.querySelector('canvas[data-liquid-droplet-canvas="1"]');
       if (!track) return null;
       return {
         opticalEngine: track.dataset.opticalEngine || '',
         glActive: track.dataset.glActive || '0',
         dragging: track.dataset.dragging || '0',
+        deformed: nav?.dataset.deformed || '0',
         dropletAlpha: Number(track.dataset.dropletAlpha || '0'),
         scaleX: Number(track.dataset.dropletScaleX || '1'),
         scaleY: Number(track.dataset.dropletScaleY || '1'),
@@ -461,6 +471,15 @@ export async function runPopoverMascotSuites({
     }
   }
 
+  // 先松手落位至 device_hub，再通过一次独立的越界橡胶过拉验证整栏 Apple 拉伸与回弹归零
+  await cdp.send('Input.dispatchMouseEvent', {
+    type: 'mouseMoved',
+    x: mobileDockBoxes.endX,
+    y: mobileDockBoxes.endY,
+    button: 'left',
+    buttons: 1,
+  });
+  await delay(60);
   await cdp.send('Input.dispatchMouseEvent', {
     type: 'mouseReleased',
     x: mobileDockBoxes.endX,
@@ -469,16 +488,67 @@ export async function runPopoverMascotSuites({
     buttons: 0,
     clickCount: 1,
   });
-  await delay(560);
+  await delay(640);
+  await waitFrames(cdp, 3);
+
+  // 从当前激活项 device_hub 按住向右越界过拉，验证整栏橡胶形变并松手取消回弹归零
+  const overDragX = Math.round(mobileDockBoxes.navRight + 72);
+  await cdp.send('Input.dispatchMouseEvent', {
+    type: 'mousePressed',
+    x: mobileDockBoxes.endX,
+    y: mobileDockBoxes.endY,
+    button: 'left',
+    buttons: 1,
+    clickCount: 1,
+  });
+  await delay(60);
+  await cdp.send('Input.dispatchMouseEvent', {
+    type: 'mouseMoved',
+    x: overDragX,
+    y: mobileDockBoxes.endY,
+    button: 'left',
+    buttons: 1,
+  });
+  await delay(100);
+  const mobileOverDragDeformed = await cdp.evaluate(
+    `document.querySelector('[data-testid="mobile-bottom-nav"]')?.dataset.deformed || '0'`,
+  );
+  await cdp.send('Input.dispatchMouseEvent', {
+    type: 'mouseMoved',
+    x: mobileDockBoxes.endX,
+    y: mobileDockBoxes.endY,
+    button: 'left',
+    buttons: 1,
+  });
+  await delay(80);
+  await cdp.send('Input.dispatchMouseEvent', {
+    type: 'mouseMoved',
+    x: mobileDockBoxes.endX,
+    y: mobileDockBoxes.endY,
+    button: 'left',
+    buttons: 1,
+  });
+  await delay(40);
+  await cdp.send('Input.dispatchMouseEvent', {
+    type: 'mouseReleased',
+    x: mobileDockBoxes.endX,
+    y: mobileDockBoxes.endY,
+    button: 'left',
+    buttons: 0,
+    clickCount: 1,
+  });
+  await delay(640);
   await waitFrames(cdp, 3);
 
   const mobileDockSettled = await cdp.evaluate(`(() => {
+    const nav = document.querySelector('[data-testid="mobile-bottom-nav"]');
     const track = document.querySelector('[data-liquid-segment-slot="mobile-bottom-dock"]');
-    const canvas = track?.querySelector('canvas[data-liquid-droplet-canvas="1"]');
+    const canvas = document.querySelector('canvas[data-liquid-droplet-canvas="1"]');
     const activeBtn = track?.querySelector('button[data-active="1"]');
     return {
       opticalEngine: track?.dataset.opticalEngine || '',
       glActive: track?.dataset.glActive || '0',
+      deformed: nav?.dataset.deformed || '0',
       dropletAlpha: Number(track?.dataset.dropletAlpha || '0'),
       glErrors: Number(canvas?.dataset.glErrors || '0'),
       activeId: activeBtn?.dataset.segmentId || '',
@@ -496,20 +566,28 @@ export async function runPopoverMascotSuites({
       s.dispersionGain <= 0.35,
   );
   const mobileMaxScaleY = mobileDragSamples.reduce((acc, s) => Math.max(acc, s.scaleY), 1);
+  const mobileMaxScaleX = mobileDragSamples.reduce((acc, s) => Math.max(acc, s.scaleX), 1);
   const mobileMaxDisp = mobileDragSamples.reduce((acc, s) => Math.max(acc, s.dispersionGain), 0);
   const mobileMaxAlpha = mobileDragSamples.reduce((acc, s) => Math.max(acc, s.dropletAlpha), 0);
   const mobileGlErrors = Math.max(
     mobileDockSettled.glErrors,
     mobileDragSamples.reduce((acc, s) => Math.max(acc, s.glErrors), 0),
   );
+  const maxContainedScaleY =
+    mobileDockBoxes.btnHeight > 0
+      ? mobileDockBoxes.trackHeight / mobileDockBoxes.btnHeight + 0.02
+      : 1.18;
   const mobileDockPassed =
     mobileActiveSamples.length >= 1 &&
-    mobileMaxScaleY >= 1.26 &&
-    mobileMaxScaleY <= 1.44 &&
+    mobileMaxScaleY >= 1.04 &&
+    mobileMaxScaleY <= maxContainedScaleY &&
+    mobileMaxScaleX >= 1.04 &&
     mobileMaxDisp > 0.04 &&
     mobileMaxDisp <= 0.35 &&
+    mobileOverDragDeformed === '1' &&
     mobileDockSettled.opticalEngine === 'webgl2' &&
     mobileDockSettled.glActive === '0' &&
+    mobileDockSettled.deformed === '0' &&
     mobileDockSettled.dropletAlpha === 0 &&
     mobileDockSettled.activeId === 'device_hub' &&
     mobileDockSettled.docScrollWidth <= mobileDockSettled.docClientWidth &&
@@ -518,8 +596,8 @@ export async function runPopoverMascotSuites({
 
   record(
     'Mobile-390x844',
-    'Mobile bottom dock drag mid-flight WebGL2 refraction & restrained Apple swell (1.26x–1.44x)',
+    'Mobile bottom dock tabLens WebGL2 containment, rubber-band stretch & seamless settle',
     mobileDockPassed,
-    `activeFrames=${mobileActiveSamples.length}, maxScaleY=${mobileMaxScaleY.toFixed(3)}, maxDisp=${mobileMaxDisp.toFixed(3)}, maxAlpha=${mobileMaxAlpha.toFixed(3)}, active=${mobileDockSettled.activeId}, settled=${mobileDockSettled.glActive}/${mobileDockSettled.dropletAlpha}, overflow=${mobileDockSettled.docScrollWidth}/${mobileDockSettled.docClientWidth}, err=${mobileGlErrors}`,
+    `activeFrames=${mobileActiveSamples.length}, maxScale=${mobileMaxScaleX.toFixed(3)}x${mobileMaxScaleY.toFixed(3)} (cap<=${maxContainedScaleY.toFixed(2)}), maxDisp=${mobileMaxDisp.toFixed(3)}, maxAlpha=${mobileMaxAlpha.toFixed(3)}, overDrag=${mobileOverDragDeformed}, active=${mobileDockSettled.activeId}, settled=${mobileDockSettled.glActive}/${mobileDockSettled.deformed}/${mobileDockSettled.dropletAlpha}, overflow=${mobileDockSettled.docScrollWidth}/${mobileDockSettled.docClientWidth}, err=${mobileGlErrors}`,
   );
 }

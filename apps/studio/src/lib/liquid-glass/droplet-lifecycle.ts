@@ -51,6 +51,9 @@ export interface DropletCanvasFrame {
   velocityNormY: number;
   /** 可选上游 `tabLens` 参数（阶段 2 `MobileBottomDock` 消费）。 */
   tabMode?: { lift: number; size: number; zoom: number; pxScale?: number } | null;
+  /** 可选整栏橡胶过拉时覆层画布的视口跟随偏移（CSS px）。 */
+  overlayShiftX?: number;
+  overlayShiftY?: number;
 }
 
 export interface DropletTelemetrySnapshot {
@@ -85,8 +88,11 @@ export interface DropletLifecycleHost {
 const SUPPORTS_WEBGL2_API =
   typeof window !== 'undefined' && typeof window.WebGL2RenderingContext !== 'undefined';
 
-export function canUseWebGlDroplet(): boolean {
-  return SUPPORTS_WEBGL2_API && !shouldPreferCssDropletEngine();
+export function canUseWebGlDroplet(options?: {
+  variant?: DropletMotionProfile;
+  lensMode?: LensMode;
+}): boolean {
+  return SUPPORTS_WEBGL2_API && !shouldPreferCssDropletEngine(options);
 }
 
 /**
@@ -137,6 +143,14 @@ export class DropletCanvasLifecycle {
 
   constructor(host: DropletLifecycleHost) {
     this.host = host;
+    this.engineKind = this.canUseGl() ? 'webgl2' : 'css-fallback';
+  }
+
+  private canUseGl(): boolean {
+    return canUseWebGlDroplet({
+      variant: this.host.getVariant(),
+      lensMode: this.host.getLensMode(),
+    });
   }
 
   private isPinnedSlot(): boolean {
@@ -183,7 +197,7 @@ export class DropletCanvasLifecycle {
 
   private captureAndUploadScene(): boolean {
     const trackEl = this.host.getTrackEl();
-    if (!this.host.getEnabled() || !trackEl || !this.engine || !canUseWebGlDroplet()) return false;
+    if (!this.host.getEnabled() || !trackEl || !this.engine || !this.canUseGl()) return false;
     if (!this.engine.ensureAcquired(this.isVisible)) {
       this.reportEngine('css-fallback', false);
       return false;
@@ -201,6 +215,7 @@ export class DropletCanvasLifecycle {
       variant: this.host.getVariant(),
       bare: this.host.getBare(),
       accentExpr: this.host.getAccentColor(),
+      lensMode: this.host.getLensMode(),
       dpr: this.cachedDpr,
     });
     if (!captured) return false;
@@ -281,7 +296,7 @@ export class DropletCanvasLifecycle {
       this.prewarmCompleted ||
       this.prewarmScheduled ||
       !this.host.getEnabled() ||
-      !canUseWebGlDroplet() ||
+      !this.canUseGl() ||
       !this.host.isViewActive()
     ) {
       return;
@@ -362,7 +377,7 @@ export class DropletCanvasLifecycle {
     const trackEl = this.host.getTrackEl();
     if (
       !this.host.getEnabled() ||
-      !canUseWebGlDroplet() ||
+      !this.canUseGl() ||
       !this.engine ||
       !trackEl ||
       !this.host.isViewActive()
@@ -390,7 +405,7 @@ export class DropletCanvasLifecycle {
       !this.host.getEnabled() ||
       !trackEl ||
       !this.engine ||
-      !canUseWebGlDroplet() ||
+      !this.canUseGl() ||
       !this.host.isViewActive()
     ) {
       this.hideAndSettle();
@@ -499,13 +514,13 @@ export class DropletCanvasLifecycle {
         (profile.mode === 'tab'
           ? {
               lift: Math.max(frame.pressClear, 1e-4),
-              size: Math.max(0, frame.lift),
-              zoom: 1 + 0.16 * Math.max(0, frame.lift),
+              size: Math.max(0, Math.min(1, frame.lift)),
+              zoom: 1 + 0.12 * Math.max(0, Math.min(1, frame.lift)),
               pxScale: (2 * frame.halfH) / 78,
             }
           : null),
-      overlayLeftCss: this.overlayLeftCss,
-      overlayTopCss: this.overlayTopCss,
+      overlayLeftCss: this.overlayLeftCss + (frame.overlayShiftX ?? 0),
+      overlayTopCss: this.overlayTopCss + (frame.overlayShiftY ?? 0),
       clipRect: this.clipRect,
       ...this.cachedThemeCtx,
     });
@@ -545,7 +560,7 @@ export class DropletCanvasLifecycle {
 
   bindTrack(track: HTMLElement | null): () => void {
     if (!track) return () => {};
-    if (!canUseWebGlDroplet()) {
+    if (!this.canUseGl()) {
       this.cancelPendingIdleTasks();
       this.hideAndSettle();
       this.reportEngine('css-fallback', false);
@@ -601,7 +616,7 @@ export class DropletCanvasLifecycle {
       this.recaptureCancel = null;
     }
 
-    if (!canUseWebGlDroplet()) {
+    if (!this.canUseGl()) {
       this.cancelPendingIdleTasks();
       this.hideAndSettle();
       this.engine?.releaseTextures();

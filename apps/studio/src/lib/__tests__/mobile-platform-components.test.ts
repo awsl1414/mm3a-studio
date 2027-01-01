@@ -572,6 +572,46 @@ describe('移动端外壳与抽屉组件渲染与交互', () => {
 
       expect(nav?.dataset.deformed).toBe('0');
       expect(nav?.style.transform).toBe('');
+
+      // 再次过拉并触发 pointercancel，验证手势中断后不残留选中或形变
+      track?.dispatchEvent(
+        new PointerEvent('pointerdown', {
+          pointerId: 2,
+          button: 0,
+          clientX: 42,
+          clientY: 26,
+          bubbles: true,
+        }),
+      );
+      vi.advanceTimersByTime(16);
+      track?.dispatchEvent(
+        new PointerEvent('pointermove', {
+          pointerId: 2,
+          button: 0,
+          clientX: 440,
+          clientY: 26,
+          bubbles: true,
+        }),
+      );
+      vi.advanceTimersByTime(80);
+      flushSync();
+      expect(nav?.dataset.deformed).toBe('1');
+      expect(nav?.style.transformOrigin).toBe('0% 50%');
+
+      track?.dispatchEvent(
+        new PointerEvent('pointercancel', {
+          pointerId: 2,
+          button: 0,
+          clientX: 440,
+          clientY: 26,
+          bubbles: true,
+        }),
+      );
+      vi.advanceTimersByTime(2200);
+      flushSync();
+      expect(nav?.dataset.deformed).toBe('0');
+      expect(nav?.style.transform).toBe('');
+      expect(onChange).not.toHaveBeenCalled();
     } finally {
       rectSpy.mockRestore();
       vi.useRealTimers();

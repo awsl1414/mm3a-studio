@@ -162,10 +162,18 @@ vec3 tabSeen(vec2 p, vec2 h) {
   float inner = min(60.0, 0.15 * size) * uTab.x * tabProfile(within, min(0.1 * size, 20.0) * uTab.x);
   float below = 9.0 * uTab.y * tabProfile(within + inner, 36.0);
   vec3 ground = backdrop(tabUv(p + f.xy * (below * uTab.x - inner)));
+  // 浮起态仅对底层玻璃面施加极轻纯净晶面提亮（顶部柔和穹顶光泽），归位时按 uFrost 平滑收敛至静息胶囊色 uColor，绝不雾化前景文字与图标
+  float clearLift = (1.0 - uFrost) * uStrength;
+  float domeLift = (1.0 - smoothstep(-1.0, 0.25, p.y / max(h.y, 1.0))) * mix(0.10, 0.08, uIsDark);
+  ground = mix(ground, mix(vec3(1.0), uColor, uIsDark * 0.5), (mix(0.10, 0.14, uIsDark) + domeLift) * clearLift);
+  ground = mix(ground, uColor, uFrost);
   float material = 0.2 * size * uTab.x * tabProfile(within, 0.16 * size);
   float content = 17.5 * uTab.x * tabProfile(within + material, 11.2);
   vec4 label = texture(uFront, tabUv((p - f.xy * (material + content)) / max(uTab.z, 1e-3)));
-  label.rgb = min(label.rgb + label.a * uTab.w * 0.62 * max(ground - 0.06, 0.0), vec3(label.a));
+  label.rgb = min(
+    label.rgb + label.a * uTab.w * 0.62 * (1.0 - uFrost) * max(ground - 0.06, 0.0),
+    vec3(label.a)
+  );
   return label.rgb + ground * (1.0 - label.a);
 }
 
@@ -176,7 +184,7 @@ vec3 tabLens(vec2 p) {
   vec2 n = f.xy;
   float depth = max(-f.z, 0.0);
   vec3 seen = tabSeen(p, h);
-  if (depth < 14.0) {
+  if (depth < 14.0 && uDisp > 0.001) {
     vec2 way = mat2(-0.258819, 0.965926, 0.965926, 0.258819) * n * (2.0 * min(h.x, h.y) * uTab.x / 57.0);
     vec3 w1 = tabSeen(p + way, h);
     vec3 c1 = tabSeen(p - way, h);
@@ -189,7 +197,8 @@ vec3 tabLens(vec2 p) {
       (3.0 * seen.g + 2.0 * (w1.g + c1.g) + w2.g + c2.g) / 9.0,
       (c1.b + 2.0 * c2.b + 3.0 * c3.b) / 6.0
     );
-    seen = mix(seen, parted, (1.0 - depth / 14.0) * smoothstep(0.0, px, depth) * uTab.x);
+    float dispWeight = clamp(uDisp / 0.14, 0.0, 1.25) * 0.52;
+    seen = mix(seen, parted, (1.0 - depth / 14.0) * smoothstep(0.0, px, depth) * uTab.x * dispWeight);
   }
   return seen;
 }
@@ -267,22 +276,26 @@ void main() {
     glass = bent(uCenter + magnified, bend, split);
   }
 
-  // 顶部极轻光学深度吸收（保留清透立体感，避免浅色模式中心发灰发闷）
-  float top = (1.0 - smoothstep(-0.05, 0.75, ny)) * (1.0 - nx * 0.12) * uTopRefl * 0.6 + uTopBase;
-  glass *= dim(1.0 - vec3(1.0, 1.0, 0.86) * top);
+  // 非 tabLens 模式下：glass 仅含底层背景，需叠加轻盈光学微光与静息胶囊融合；
+  // tabLens 模式下前景文字/图标已由 tabSeen 澄澈合成，严禁在此覆盖雾面或压暗文字
+  if (uTab.x <= 0.0) {
+    // 顶部极轻光学深度吸收（保留清透立体感，避免浅色模式中心发灰发闷）
+    float top = (1.0 - smoothstep(-0.05, 0.75, ny)) * (1.0 - nx * 0.12) * uTopRefl * 0.6 + uTopBase;
+    glass *= dim(1.0 - vec3(1.0, 1.0, 0.86) * top);
 
-  // 浮起态清透液态玻璃本体微光层（亮色轻盈白晶通透、暗色高光珠光通透），
-  // 确立“浮于轨道之上”的清晰层次，同时大幅收窄与静息胶囊的明度差以消除落位跳变
-  float liftTint = mix(0.26, 0.24, uIsDark) * (1.0 - uFrost) * uStrength;
-  glass = mix(glass, uColor, liftTint);
-  float domeSheen = (1.0 - smoothstep(-1.0, -0.14, ny)) * mix(0.14, 0.11, uIsDark) * (1.0 - uFrost) * uStrength;
-  glass = mix(glass, vec3(1.0), domeSheen);
+    // 浮起态清透液态玻璃本体微光层（亮色轻盈白晶通透、暗色高光珠光通透），
+    // 确立“浮于轨道之上”的清晰层次，同时大幅收窄与静息胶囊的明度差以消除落位跳变
+    float liftTint = mix(0.26, 0.24, uIsDark) * (1.0 - uFrost) * uStrength;
+    glass = mix(glass, uColor, liftTint);
+    float domeSheen = (1.0 - smoothstep(-1.0, -0.14, ny)) * mix(0.14, 0.11, uIsDark) * (1.0 - uFrost) * uStrength;
+    glass = mix(glass, vec3(1.0), domeSheen);
 
-  // 静息态融合：uFrost -> 1 时精确匹配 CSS .lg-seg-thumb-liquid 的 180deg 顶部高光渐变与底色
-  vec3 restPill = uColor;
-  float restTopSheen = (1.0 - smoothstep(-1.0, 0.16, ny)) * mix(0.32, 0.14, uIsDark);
-  restPill = mix(restPill, vec3(1.0), restTopSheen);
-  glass = mix(glass, restPill, uFrost);
+    // 静息态融合：uFrost -> 1 时精确匹配 CSS .lg-seg-thumb-liquid 的 180deg 顶部高光渐变与底色
+    vec3 restPill = uColor;
+    float restTopSheen = (1.0 - smoothstep(-1.0, 0.16, ny)) * mix(0.32, 0.14, uIsDark);
+    restPill = mix(restPill, vec3(1.0), restTopSheen);
+    glass = mix(glass, restPill, uFrost);
+  }
 
   // 严格贴缘的轻薄内折射阴影（仅收敛于外周薄倒角带，绝不渗入中心文字区导致发灰）
   float up = clamp(-dir.y, 0.0, 1.0);
@@ -316,7 +329,7 @@ void main() {
   // 浮起态 0.65px 极细晶边轮廓线（强化亮/暗主题下的浮空边界层次，落位时平滑交接给 uRestBorder）
   float edgeHairline = smoothstep(-0.75 * uCssPx - aa, -0.75 * uCssPx + aa, dist) * (1.0 - uFrost) * uStrength;
   vec3 hairlineCol = mix(vec3(0.12, 0.16, 0.24), vec3(1.0), uIsDark);
-  glass = mix(glass, hairlineCol, edgeHairline * mix(0.11, 0.22, uIsDark));
+  glass = mix(glass, hairlineCol, edgeHairline * mix(0.15, 0.22, uIsDark));
 
   // 可选按压/落位微光（与上游 GLOW 同源）
   if (uGlow.w > 0.0) {

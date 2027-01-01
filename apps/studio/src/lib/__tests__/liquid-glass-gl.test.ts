@@ -331,6 +331,10 @@ describe('liquid-glass MIT 移植 WebGL2 光学透镜引擎：中心澄澈、边
     expect(resolveSharedOverlayDpr(0.5)).toBe(1);
 
     expect(shouldPreferCssDropletEngine({ os: 'android' })).toBe(true);
+    expect(shouldPreferCssDropletEngine({ os: 'android', variant: 'control' })).toBe(true);
+    expect(shouldPreferCssDropletEngine({ os: 'android', variant: 'dock', lensMode: 'tab' })).toBe(
+      false,
+    );
     expect(shouldPreferCssDropletEngine({ os: 'ios' })).toBe(false);
     expect(shouldPreferCssDropletEngine({ os: 'macos' })).toBe(false);
   });

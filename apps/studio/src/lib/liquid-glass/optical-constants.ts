@@ -140,6 +140,7 @@ export function resolveLensOpticalProfile(
   const vdsfDispBoost = isVdsf ? 1.2 : 1.0;
   const darkRimBoost = isDark ? 1.12 : 1.0;
 
+  const isTabMode = mode === 'tab';
   return {
     bevel: LENS_OPTICS.bevelRest + (LENS_OPTICS.bevelOpen - LENS_OPTICS.bevelRest) * pc,
     edgeBand: LENS_OPTICS.edgeBand,
@@ -147,16 +148,21 @@ export function resolveLensOpticalProfile(
     refract: refractBase * scale * surfaceBoost,
     magnify: LENS_OPTICS.magnifyOpen * pc * (0.85 + 0.15 * scale),
     dispersion: Math.round(LENS_OPTICS.dispersionOpen * pc * scale * vdsfDispBoost * 1000) / 1000,
-    rim: LENS_OPTICS.rim * pc * scale * darkRimBoost,
+    rim: LENS_OPTICS.rim * pc * scale * darkRimBoost * (isTabMode ? 0.82 : 1.0),
     rimWidth: LENS_OPTICS.rimWidth,
     fresnel: LENS_OPTICS.fresnel * scale,
-    inner: LENS_OPTICS.inner * pc * (isDark ? 0.72 : 1.0) * scale,
+    inner: LENS_OPTICS.inner * pc * (isDark ? 0.72 : 1.0) * scale * (isTabMode ? 0.45 : 1.0),
     topRefl: LENS_OPTICS.topRefl * pc * (isDark ? 0.55 : 0.78) * scale,
     topBase: LENS_OPTICS.topBase * pc * (isDark ? 0.5 : 0.8),
-    caustic: LENS_OPTICS.caustic * pc * (isDark ? 0.65 : 0.95) * scale,
-    shadow: LENS_OPTICS.shadowAlpha * (0.55 + 0.45 * pc) * pc * (isDark ? 1.35 : 1.0),
-    shadowSoftness: LENS_OPTICS.shadowSoftness * (0.6 + 0.4 * pc),
-    shadowOffset: LENS_OPTICS.shadowOffset * (0.5 + 0.5 * pc),
+    caustic: LENS_OPTICS.caustic * pc * (isDark ? 0.65 : 0.95) * scale * (isTabMode ? 0.35 : 1.0),
+    shadow:
+      LENS_OPTICS.shadowAlpha *
+      (0.55 + 0.45 * pc) *
+      pc *
+      (isDark ? 1.35 : 1.0) *
+      (isTabMode ? 0.55 : 1.0),
+    shadowSoftness: LENS_OPTICS.shadowSoftness * (0.6 + 0.4 * pc) * (isTabMode ? 0.7 : 1.0),
+    shadowOffset: LENS_OPTICS.shadowOffset * (0.5 + 0.5 * pc) * (isTabMode ? 0.5 : 1.0),
     frost: 1 - pc,
     strength: pc,
     mode,
