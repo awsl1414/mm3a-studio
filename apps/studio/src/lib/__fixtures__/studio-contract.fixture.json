@@ -290,7 +290,7 @@
     "has_stock_off_timer_readback_bug": false
   },
   "stockSwitchPolicies": [
-    { "id": "lr_reverse", "policy": "persistent_only", "defaultMode": "persistent" },
+    { "id": "lr_reverse", "policy": "temporary_only", "defaultMode": "temporary" },
     { "id": "auto_sleep", "policy": "dual_mode", "defaultMode": "persistent" },
     { "id": "led_state", "policy": "dual_mode", "defaultMode": "persistent" },
     { "id": "lr_balance", "policy": "dual_mode", "defaultMode": "persistent" },

@@ -3,8 +3,8 @@
  *
  * Firmware-Capability-First：
  * - `dual_mode`：用户可按需选择「临时生效（断电恢复）」或「持久保存（开机保持）」；
- * - `temporary_only`：强制仅临时生效（单声道监听、倒计时关机、调试代理），绝不提供持久开关；
- * - `persistent_only`：当前固件轨道仅支持持久保存（如 `v2-lite` / 原厂的 `lr_reverse` 与 `prompt_tone_muted`）。
+ * - `temporary_only`：强制仅临时生效（单声道监听、倒计时关机、调试代理，以及原厂 `1.2.5` 的 `lr_reverse`），绝不提供持久开关；
+ * - `persistent_only`：当前固件轨道仅支持持久保存（如 `v2-lite` 的 `lr_reverse`、`v2-lite`/原厂的 `prompt_tone_muted`）。
  */
 
 import type { FirmwareTrack } from './types';
@@ -57,7 +57,7 @@ export const SWITCH_PERSISTENCE_POLICIES: Readonly<Record<SwitchControlId, Switc
   >;
 
 export interface SwitchPolicyOptions {
-  /** 纯 BLE 无 USB HID 链路下，`lr_reverse` 走固件 `GAIA F30`（硬编码 persist=1），仅支持持久保存。 */
+  /** 纯 BLE 无 USB HID 链路下，`v2-full+` 的 `lr_reverse` 走固件 `GAIA F30`（硬编码 persist=1），仅支持持久保存。 */
   readonly pureBle?: boolean;
 }
 
@@ -67,42 +67,44 @@ export function policyEntryForTrack(
   track: FirmwareTrack = 'V2Full',
   options?: SwitchPolicyOptions,
 ): SwitchPolicyEntry {
-  if (
-    (id === 'lr_reverse' || id === 'prompt_tone_muted') &&
-    (track === 'Stock125' || track === 'V2Lite')
-  ) {
-    return { id, policy: 'persistent_only', defaultMode: 'persistent' };
+  if (id === 'lr_reverse') {
+    // 原厂 1.2.5 的 BLE GAIA F30 仅写 RAM 0x4E551（断电不保存），优先于 pureBle 判断。
+    if (track === 'Stock125') {
+      return { id, policy: 'temporary_only', defaultMode: 'temporary' };
+    }
+    if (track === 'V2Lite' || options?.pureBle) {
+      return { id, policy: 'persistent_only', defaultMode: 'persistent' };
+    }
+    return SWITCH_PERSISTENCE_POLICIES[id];
   }
-  if (id === 'lr_reverse' && options?.pureBle) {
+  if (id === 'prompt_tone_muted' && (track === 'Stock125' || track === 'V2Lite')) {
     return { id, policy: 'persistent_only', defaultMode: 'persistent' };
   }
   return SWITCH_PERSISTENCE_POLICIES[id];
 }
 
 export interface DisplaySwitchPolicyEntry extends SwitchPolicyEntry {
-  /** 覆盖默认徽章语义（例如原厂 1.2.5 左右声道互换为纯内存临时生效，断电恢复）。 */
+  /** 覆盖默认徽章语义（原厂 1.2.5 左右声道互换为纯内存临时生效，断电恢复）。 */
   readonly displayBadge?: 'session_only';
 }
 
 /**
- * 面向 UI 徽章与提示的真实持久化语义派生。
- * 保持 `policyEntryForTrack` / `switchPolicyTableForTrack` 与 Rust 契约夹具 1:1 对齐；
- * 仅在此修正原厂 1.2.5 左右声道互换（BLE GAIA F30 为纯 RAM 临时生效，断电恢复）的界面展示真相。
+ * 面向 UI 徽章与提示的展示策略派生（直接委派 SSOT `policyEntryForTrack`）。
+ * 仅在原厂 1.2.5 左右声道互换下附带 `session_only` 徽章文案标识。
  */
 export function displayPersistencePolicyForTrack(
   id: SwitchControlId,
   track: FirmwareTrack = 'V2Full',
   options?: SwitchPolicyOptions,
 ): DisplaySwitchPolicyEntry {
+  const entry = policyEntryForTrack(id, track, options);
   if (id === 'lr_reverse' && track === 'Stock125') {
     return {
-      id,
-      policy: 'temporary_only',
-      defaultMode: 'temporary',
+      ...entry,
       displayBadge: 'session_only',
     };
   }
-  return policyEntryForTrack(id, track, options);
+  return entry;
 }
 
 /** 导出指定固件轨道下全部 13 项开关的完整策略表（与 Rust `switch_policy_table_for_track` 逐项 1:1 对齐）。 */

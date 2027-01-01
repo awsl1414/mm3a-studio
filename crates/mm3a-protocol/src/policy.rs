@@ -136,11 +136,11 @@ pub const fn switch_persistence_policy_for_track(
                 default_mode: PersistenceMode::Temporary,
             }
         }
-        // 左右声道互换：v2-lite `HID 0x30`（及原厂 F30）仅实现了恒定落盘；v2-full+ 支持双模式。
+        // 左右声道互换：原厂 1.2.5 的 BLE GAIA F30 仅写 RAM 0x4E551（断电不保存，RAM-only）；
+        // v2-lite `HID 0x30`（及 v2 F30 hook）恒定落盘；v2-full+ 支持双模式（纯 BLE 仍受限于 F30 恒定落盘）。
         SwitchFeature::LrReverse => match track {
-            FirmwareTrack::Stock125 | FirmwareTrack::V2Lite => {
-                SwitchPersistencePolicy::PersistentOnly
-            }
+            FirmwareTrack::Stock125 => SwitchPersistencePolicy::TemporaryOnly,
+            FirmwareTrack::V2Lite => SwitchPersistencePolicy::PersistentOnly,
             FirmwareTrack::V2Full | FirmwareTrack::V2Debug => SwitchPersistencePolicy::DualMode {
                 default_mode: PersistenceMode::Persistent,
             },

@@ -45,6 +45,40 @@ describe('开关持久化策略元数据表、桌面快捷键与自动化调度�
     }
     expect(policyEntryForTrack('master_volume', 'V2Full').defaultMode).toBe('temporary');
 
+    // Stock125 下 lr_reverse（BLE GAIA F30 仅写 RAM）无论是否 pureBle 均为 temporary_only
+    for (const pureBle of [false, true]) {
+      const entry = policyEntryForTrack('lr_reverse', 'Stock125', { pureBle });
+      expect(entry).toEqual({
+        id: 'lr_reverse',
+        policy: 'temporary_only',
+        defaultMode: 'temporary',
+      });
+      expect(canUsePersistenceMode('lr_reverse', 'temporary', 'Stock125', { pureBle })).toBe(true);
+      expect(canUsePersistenceMode('lr_reverse', 'persistent', 'Stock125', { pureBle })).toBe(
+        false,
+      );
+      expect(
+        resolveSwitchPersistenceMode('lr_reverse', 'persistent', 'Stock125', { pureBle }),
+      ).toBe('temporary');
+    }
+
+    // V2Full / V2Debug 纯 BLE 下 lr_reverse 走固件 F30 hook，仍为 persistent_only
+    for (const track of ['V2Full', 'V2Debug'] as const) {
+      expect(policyEntryForTrack('lr_reverse', track, { pureBle: true })).toEqual({
+        id: 'lr_reverse',
+        policy: 'persistent_only',
+        defaultMode: 'persistent',
+      });
+      expect(policyEntryForTrack('lr_reverse', track, { pureBle: false })).toEqual({
+        id: 'lr_reverse',
+        policy: 'dual_mode',
+        defaultMode: 'persistent',
+      });
+    }
+
+    // Stock125 下 prompt_tone_muted 仍为 persistent_only
+    expect(policyEntryForTrack('prompt_tone_muted', 'Stock125').policy).toBe('persistent_only');
+
     // V2Lite 下 lr_reverse 与 prompt_tone_muted 必须如实透出 persistent_only（绝不伪装支持临时模式）
     for (const id of ['lr_reverse', 'prompt_tone_muted'] as const) {
       expect(policyEntryForTrack(id, 'V2Lite').policy).toBe('persistent_only');

@@ -34,14 +34,29 @@ fn switch_persistence_policy_for_track_exhaustive_matrix() {
         }
     }
 
-    // 2. 随轨道分化的双模式开关：Stock125/V2Lite 仅持久，V2Full/V2Debug 支持双模式（默认持久）。
+    // 2. 随轨道分化的双模式开关：
+    // - LrReverse：Stock125 的 BLE GAIA F30 仅写 RAM（TemporaryOnly），V2Lite 仅持久，V2Full/V2Debug 双模式（默认持久）。
+    // - PromptToneMuted：Stock125/V2Lite 仅持久，V2Full/V2Debug 支持双模式（默认持久）。
+    let stock_lr =
+        switch_persistence_policy_for_track(SwitchFeature::LrReverse, FirmwareTrack::Stock125);
+    assert_eq!(stock_lr, SwitchPersistencePolicy::TemporaryOnly);
+    assert_eq!(stock_lr.resolve(None).unwrap(), PersistenceMode::Temporary);
+    assert!(stock_lr.resolve(Some(PersistenceMode::Persistent)).is_err());
+
+    let lite_lr =
+        switch_persistence_policy_for_track(SwitchFeature::LrReverse, FirmwareTrack::V2Lite);
+    assert_eq!(lite_lr, SwitchPersistencePolicy::PersistentOnly);
+    assert_eq!(lite_lr.resolve(None).unwrap(), PersistenceMode::Persistent);
+    assert!(lite_lr.resolve(Some(PersistenceMode::Temporary)).is_err());
+
+    for track in [FirmwareTrack::Stock125, FirmwareTrack::V2Lite] {
+        let policy = switch_persistence_policy_for_track(SwitchFeature::PromptToneMuted, track);
+        assert_eq!(policy, SwitchPersistencePolicy::PersistentOnly);
+        assert_eq!(policy.resolve(None).unwrap(), PersistenceMode::Persistent);
+        assert!(policy.resolve(Some(PersistenceMode::Temporary)).is_err());
+    }
+
     for feature in [SwitchFeature::LrReverse, SwitchFeature::PromptToneMuted] {
-        for track in [FirmwareTrack::Stock125, FirmwareTrack::V2Lite] {
-            let policy = switch_persistence_policy_for_track(feature, track);
-            assert_eq!(policy, SwitchPersistencePolicy::PersistentOnly);
-            assert_eq!(policy.resolve(None).unwrap(), PersistenceMode::Persistent);
-            assert!(policy.resolve(Some(PersistenceMode::Temporary)).is_err());
-        }
         for track in [FirmwareTrack::V2Full, FirmwareTrack::V2Debug] {
             let policy = switch_persistence_policy_for_track(feature, track);
             assert_eq!(
