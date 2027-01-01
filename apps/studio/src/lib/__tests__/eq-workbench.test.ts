@@ -1127,4 +1127,74 @@ describe('18 段硬件 PEQ 能力发现、MM3A 段数预设、Bank 分组与社�
     expect(payload.bands[10]?.filter_type).toBe('Off');
     wb.destroy();
   });
+
+  it('toggleGlobalBypassLive 仅在可安全写 RAM 的 v2 上以 persist=false 实时直通并保护草稿不被平直快照覆盖', async () => {
+    const calls: Array<{ bands: PeqBand[]; preGainDb: number; persist: boolean }> = [];
+    let shouldFail = false;
+    const wb = new EqWorkbenchStore({
+      getHardwareBandLimit: () => 18,
+      applyToDevice: async (bands, preGainDb, persist) => {
+        calls.push({ bands, preGainDb, persist });
+        return !shouldFail;
+      },
+    });
+
+    const activeBands: PeqBand[] = Array.from({ length: 8 }, (_, i) => ({
+      index: i,
+      freq_hz: i === 0 ? 120 : 1_000 + i * 200,
+      q: 1.0,
+      gain_db: i === 0 ? 4.0 : 0,
+      filter_type: 'Peaking',
+    }));
+    wb.syncFromDevice(activeBands, -4.0, true);
+    expect(wb.dirty).toBe(false);
+
+    // 1. 离线或原厂 Stock125（canLiveHardwareBypass=false）：绝不下发硬件写入
+    const offlineOn = await wb.toggleGlobalBypassLive({ canLiveHardwareBypass: false });
+    expect(offlineOn).toEqual({ bypass: true, hardwareApplied: false, ok: true });
+    expect(calls).toHaveLength(0);
+    const offlineOff = await wb.toggleGlobalBypassLive({ canLiveHardwareBypass: false });
+    expect(offlineOff).toEqual({ bypass: false, hardwareApplied: false, ok: true });
+    expect(calls).toHaveLength(0);
+
+    // 2. v2 实时直通开启：发送 18 段平直 0 dB + preGainDb=0 + persist=false
+    const enterRes = await wb.toggleGlobalBypassLive({ canLiveHardwareBypass: true });
+    expect(enterRes).toEqual({ bypass: true, hardwareApplied: true, ok: true });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.persist).toBe(false);
+    expect(calls[0]?.preGainDb).toBe(0);
+    expect(calls[0]?.bands).toHaveLength(18);
+    expect(calls[0]?.bands[0]).toEqual({
+      index: 0,
+      freq_hz: 1_000,
+      q: 0.75,
+      gain_db: 0,
+      filter_type: 'Peaking',
+    });
+    expect(calls[0]?.bands[8]?.filter_type).toBe('Off');
+
+    // 后端推回平直快照时不得覆盖用户原本的草稿与基线
+    wb.syncFromDevice(calls[0].bands, 0, false);
+    expect(wb.bands[0].freq_hz).toBe(120);
+    expect(wb.bands[0].gain_db).toBe(4.0);
+    expect(wb.preGainDb).toBe(-4.0);
+    expect(wb.dirty).toBe(false);
+
+    // 3. 退出直通：若硬件写入失败，回滚 UI 状态以保持真实听感一致
+    shouldFail = true;
+    const failExit = await wb.toggleGlobalBypassLive({ canLiveHardwareBypass: true });
+    expect(failExit).toEqual({ bypass: true, hardwareApplied: true, ok: false });
+    expect(wb.globalBypass).toBe(true);
+
+    // 4. 恢复成功：下发原活跃频段与 -4.0 dB 预增益，且严格 persist=false
+    shouldFail = false;
+    const exitRes = await wb.toggleGlobalBypassLive({ canLiveHardwareBypass: true });
+    expect(exitRes).toEqual({ bypass: false, hardwareApplied: true, ok: true });
+    expect(calls).toHaveLength(3);
+    expect(calls[2]?.persist).toBe(false);
+    expect(calls[2]?.preGainDb).toBe(-4.0);
+    expect(calls[2]?.bands[0]?.freq_hz).toBe(120);
+    expect(calls[2]?.bands[0]?.gain_db).toBe(4.0);
+    wb.destroy();
+  });
 });

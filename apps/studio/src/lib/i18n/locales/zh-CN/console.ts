@@ -41,7 +41,8 @@ export const consoleMessages = {
     absolutePresetsAriaLabel: '常用绝对音量档位',
     absolutePresetAriaLabel: (percent: number, step: number) => `设为 ${percent}%（${step} 档）`,
     absolutePersistenceLabel: '开机保持',
-    absoluteModeHint: '直接定位至目标音量档位，可按需保存为音箱下次开机的默认音量。',
+    absoluteModeHint:
+      '直接定位至目标音量档位；日常调音保持「临时」模式（或用系统/键盘音量键）仅在内存生效，仅在需要保存新开机默认音量时切至「持久」。',
     relativeIndicatorAriaLabel: '音箱当前实时音量指示',
     relativeStepFeedback: (deltaText: string, resultVolume: number, maxStep: number) =>
       `${deltaText} → ${resultVolume}/${maxStep}`,
@@ -49,7 +50,8 @@ export const consoleMessages = {
     relativeUnmuteOnUpDesc: '关闭后可静音预调音量',
     relativeUnmuteOnUpAriaLabel: '调大音量时自动取消静音',
     relativeModeHint: '基于当前实时音量增量加减，不覆盖旋钮或蓝牙调节，仅本次生效。',
-    relativeTempOnlyHint: '临时 = 断电还原、不耗闪存；如需开机记住音量，请切至绝对模式并选持久。',
+    relativeTempOnlyHint:
+      '临时模式仅在内存生效、断电还原（日常调音推荐，也可直接用系统或键盘音量键）；如需保存新的开机默认音量，请切至绝对模式并选「持久」。',
     lrBalanceLabel: '左右平衡',
     lrBalanceCenter: '居中 0.00 dB',
     lrBalanceReset: '归零',

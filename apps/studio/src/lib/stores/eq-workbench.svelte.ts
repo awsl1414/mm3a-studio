@@ -148,6 +148,7 @@ export class EqWorkbenchStore {
   selectedBandIndex = $state(0);
   previewSourceLabel = $state<string | null>(null);
   isWritingHardware = $state(false);
+  isApplyingBypass = $state(false);
   lastWriteTruncatedCount = $state(0);
   previewSourceMeta = $state<PreviewSourceMeta | null>(null);
   globalBypass = $state<boolean>(false);
@@ -184,6 +185,8 @@ export class EqWorkbenchStore {
   private redoStack = $state.raw<HistorySnapshot[]>([]);
 
   private hasSyncedOnce = false;
+  private hardwareBypassActive = false;
+  private bypassOpSeq = 0;
   private abDraftBackup: { preGainDb: number; bands: WorkspacePeqBand[] } | null = null;
   private prePreviewDraft: HistorySnapshot | null = null;
   private catalogFetchPromise: Promise<void> | null = null;
@@ -483,6 +486,7 @@ export class EqWorkbenchStore {
     this.previewSourceMeta = null;
     this.prePreviewDraft = null;
     this.globalBypass = false;
+    this.hardwareBypassActive = false;
     return true;
   }
 
@@ -596,6 +600,65 @@ export class EqWorkbenchStore {
     return this.globalBypass;
   }
 
+  /** 构造全平直 0 dB 过流载荷（匹配硬件段数上限，用于 `v2` 实时 RAM 直通 A/B）。 */
+  buildFlatBypassPayload(): { bands: PeqBand[]; preGainDb: number } {
+    const limit = this.hardwareBandLimit;
+    const bands: PeqBand[] = Array.from({ length: limit }, (_, i) =>
+      sanitizeHardwareBandForStockSharedSlot(createBypassPeqBand(i)),
+    );
+    return { bands, preGainDb: 0 };
+  }
+
+  /**
+   * 切换全局直通；当调用方确认处于可安全写 RAM 的 `v2` 且当前为 `CustomPeq` 时，
+   * 仅以 `persist=false` 下发平直 0 dB 或恢复工作台曲线（零闪存写入），失败时回滚 UI 态并透传上游错误。
+   */
+  async toggleGlobalBypassLive(options: {
+    canLiveHardwareBypass: boolean;
+    applyPeqBands?: (bands: PeqBand[], preGainDb: number, persist: boolean) => Promise<boolean>;
+  }): Promise<{ bypass: boolean; hardwareApplied: boolean; ok: boolean }> {
+    const prevBypass = this.globalBypass;
+    const prevHwBypass = this.hardwareBypassActive;
+    const nextBypass = this.toggleGlobalBypass();
+    const applyFn = options.applyPeqBands ?? this.applyToDevice;
+    const shouldSendHardware =
+      Boolean(applyFn) && options.canLiveHardwareBypass && (nextBypass || prevHwBypass);
+
+    if (!shouldSendHardware || !applyFn) {
+      if (!nextBypass) this.hardwareBypassActive = false;
+      return { bypass: nextBypass, hardwareApplied: false, ok: true };
+    }
+
+    const seq = ++this.bypassOpSeq;
+    this.isApplyingBypass = true;
+    // 在异步 RPC 发出前先置位保护标记，确保后端立即推送的平直快照不会覆盖草稿与基线。
+    this.hardwareBypassActive = nextBypass;
+    try {
+      const payload = nextBypass ? this.buildFlatBypassPayload() : this.buildHardwarePayload();
+      const ok = await applyFn(payload.bands, payload.preGainDb, false);
+      if (seq !== this.bypassOpSeq) {
+        return { bypass: this.globalBypass, hardwareApplied: true, ok };
+      }
+      if (!ok) {
+        this.globalBypass = prevBypass;
+        this.hardwareBypassActive = prevHwBypass;
+        return { bypass: prevBypass, hardwareApplied: true, ok: false };
+      }
+      this.hardwareBypassActive = nextBypass;
+      return { bypass: nextBypass, hardwareApplied: true, ok: true };
+    } catch (err) {
+      if (seq === this.bypassOpSeq) {
+        this.globalBypass = prevBypass;
+        this.hardwareBypassActive = prevHwBypass;
+      }
+      throw err;
+    } finally {
+      if (seq === this.bypassOpSeq) {
+        this.isApplyingBypass = false;
+      }
+    }
+  }
+
   toggleDeviceVsDraftCompare(): boolean {
     if (this.abActiveStashId !== null) {
       this.toggleAbCompare();
@@ -603,6 +666,7 @@ export class EqWorkbenchStore {
     this.deviceCompareMode = !this.deviceCompareMode;
     if (this.deviceCompareMode && this.globalBypass) {
       this.globalBypass = false;
+      this.hardwareBypassActive = false;
     }
     return this.deviceCompareMode;
   }
@@ -625,6 +689,7 @@ export class EqWorkbenchStore {
     this.previewSourceMeta = null;
     this.prePreviewDraft = null;
     this.globalBypass = false;
+    this.hardwareBypassActive = false;
     return true;
   }
 
@@ -1079,6 +1144,9 @@ export class EqWorkbenchStore {
 
   syncFromDevice(bands: readonly PeqBand[], preGainDb: number, force = false): void {
     if (bands.length === 0) return;
+    if (this.hardwareBypassActive && !force) {
+      return;
+    }
     const normalizedBands = trimTrailingExtendedOffBands(bands);
     const safePreGain = Math.round(clampPreGainDb(preGainDb) * 100) / 100;
     const incomingBaseline = toWorkspaceBandsPreservingIds(normalizedBands, this.baselineBands);
@@ -1110,6 +1178,8 @@ export class EqWorkbenchStore {
         this.selectedBandIndex = clampedIndex;
       }
       if (force) {
+        this.hardwareBypassActive = false;
+        this.globalBypass = false;
         this.prePreviewDraft = null;
         this.previewSourceLabel = null;
         this.previewSourceMeta = null;
@@ -1216,6 +1286,8 @@ export class EqWorkbenchStore {
         this.baselinePreGainDb = payload.preGainDb;
       }
       this.hasSyncedOnce = true;
+      this.hardwareBypassActive = false;
+      this.globalBypass = false;
       this.prePreviewDraft = null;
       this.previewSourceLabel = null;
       this.previewSourceMeta = null;

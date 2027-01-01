@@ -3,6 +3,7 @@ import {
   BellOff,
   Bluetooth,
   Gamepad2,
+  Info,
   Lightbulb,
   MoonStar,
   Palette,
@@ -695,6 +696,13 @@ async function handleOffTimerToggle(checked: boolean): Promise<void> {
             />
           {/snippet}
         </SettingRow>
+
+        {#if lightState.btGameMode && lightState.ldacEnabled}
+          <div data-testid="bt-ldac-low-latency-notice" role="status" class="flex items-start gap-2 rounded-[var(--studio-radius-inner)] border border-accent-amber/35 bg-accent-amber/8 px-3 py-2 text-[11px] leading-relaxed text-studio-muted">
+            <Info class="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-amber" />
+            <span class="min-w-0 break-words">{m.lightSleep.sleepAndLabs.btLdacLowLatencyNotice}</span>
+          </div>
+        {/if}
 
         <SettingRow
           title={m.lightSleep.sleepAndLabs.multipointTitle}

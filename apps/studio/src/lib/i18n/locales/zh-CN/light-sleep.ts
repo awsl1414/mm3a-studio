@@ -23,7 +23,8 @@ export const lightSleep = {
     soundAndBootTitle: '声音与启动',
     wirelessTitle: '蓝牙与无线',
     autoSleepTitle: '无信号自动休眠',
-    autoSleepDesc: '自定义无信号待机时长，替代原厂约 19 分钟固定待机策略。',
+    autoSleepDesc:
+      '作用于全部 5 路输入（蓝牙 / USB / AUX / 光纤 / 同轴）。开启后在长时间无信号时让功放进入低功耗待机（有声音自动唤醒）；关闭（常亮待机）会同时取消蓝牙断连 3 分钟自动关机，并避免极小音量起音时的唤醒截断。',
     autoSleepAriaLabel: '自动休眠开关',
     sleepDurationLabel: '休眠时长',
     sleepDurationValue: (minutes: number, _seconds: number) => `${minutes} 分钟`,
@@ -31,7 +32,8 @@ export const lightSleep = {
     sleepDisabledValue: '常亮待机',
     sleepDurationAriaLabel: '休眠时长',
     offTimerTitle: '定时关机',
-    offTimerDesc: '到点后自动关闭音箱电源，仅本次有效。',
+    offTimerDesc:
+      '跨全部输入源的全局倒计时，到点后将完全关闭音箱电源（需长按旋钮重新开机）；重启后自动清零，不写音箱存储。',
     offTimerPureBleDisabledHint: '定时关机需通过 USB-C 连接设置，当前纯蓝牙模式不可用。',
     offTimerUsbOnlyBadge: '仅 USB',
     offTimerAriaLabel: '定时关机开关',
@@ -53,6 +55,8 @@ export const lightSleep = {
     ldacDesc: '最高 990 kbps',
     ldacMultipointDisabledHint: '与一拖二互斥',
     ldacAriaLabel: 'Sony LDAC 开关',
+    btLdacLowLatencyNotice:
+      '同时开启说明：Mac / iPhone 走 AAC 正常享受 ~80ms 低延迟；安卓若正使用 LDAC 990kbps 出现延迟偏高或偶发卡顿，建议临时关闭 LDAC。',
     multipointTitle: '蓝牙一拖二',
     multipointLabsBadge: '实验',
     multipointDesc: '同时连接两台设备',

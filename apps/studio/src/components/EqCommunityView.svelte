@@ -2,11 +2,11 @@
 import {
   ArrowLeftRight,
   ArrowUpDown,
+  AudioLines,
   Info,
   Minus,
   PanelLeft,
   Plus,
-  Power,
   Redo2,
   RotateCcw,
   Sliders,
@@ -60,6 +60,16 @@ let isMobileFormFactor = $derived(deviceStore.extendedPlatform.formFactor === 'm
 let aiAcousticContext = $derived(
   buildAcousticContextFromSnapshot(deviceStore.snapshot, viewI18n.locale),
 );
+let canLiveHardwareBypass = $derived.by(() => {
+  const c = deviceStore.snapshot.capabilities;
+  return (
+    deviceStore.canWritePeqHardware &&
+    c.supports_volatile_pre_gain &&
+    c.supports_explicit_flash_save &&
+    !c.has_stock_pre_gain_flash_wear_bug &&
+    deviceStore.snapshot.eqPreset === 'CustomPeq'
+  );
+});
 let targetPanelOpen = $derived(
   targetPanelUserOverride !== null ? targetPanelUserOverride : viewportWidth >= 1280,
 );
@@ -118,7 +128,8 @@ function handleWorkbenchKeydown(event: KeyboardEvent): void {
   dispatchWorkbenchKeydown(event, {
     globalBypass: eqWorkbenchStore.globalBypass,
     deviceCompareMode: eqWorkbenchStore.deviceCompareMode,
-    toggleGlobalBypass: () => eqWorkbenchStore.toggleGlobalBypass(),
+    toggleGlobalBypass: () =>
+      void eqWorkbenchStore.toggleGlobalBypassLive({ canLiveHardwareBypass }),
     toggleDeviceVsDraftCompare: () => eqWorkbenchStore.toggleDeviceVsDraftCompare(),
     undo: () => eqWorkbenchStore.undo(),
     redo: () => eqWorkbenchStore.redo(),
@@ -282,14 +293,18 @@ async function handleOpenPresets(): Promise<void> {
             type="button"
             data-testid="eq-pro-bypass-btn"
             aria-pressed={eqWorkbenchStore.globalBypass}
-            onclick={() => eqWorkbenchStore.toggleGlobalBypass()}
-            class={`studio-btn-secondary studio-focus-ring inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium ${
+            title={canLiveHardwareBypass
+              ? m.eq.proToolbar.bypassTooltipLive
+              : m.eq.proToolbar.bypassTooltipPreview}
+            disabled={eqWorkbenchStore.isApplyingBypass}
+            onclick={() => void eqWorkbenchStore.toggleGlobalBypassLive({ canLiveHardwareBypass })}
+            class={`studio-btn-secondary studio-focus-ring inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium disabled:opacity-65 ${
               eqWorkbenchStore.globalBypass
                 ? 'border-accent-amber/65 bg-accent-amber/15 text-accent-amber'
                 : 'border-[var(--studio-card-border)] bg-studio-surface text-studio-muted hover:text-studio-ink'
             }`}
           >
-            <Power class="h-3.5 w-3.5" />
+            <AudioLines class="h-3.5 w-3.5" />
             <span>
               {eqWorkbenchStore.globalBypass
                 ? m.eq.proToolbar.bypassActive

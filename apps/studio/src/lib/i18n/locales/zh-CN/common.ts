@@ -323,9 +323,10 @@ export const common = {
     sessionOnlyBadge: '仅本次开机',
     persistentOnlyBadge: '开机保持',
     dualModeGroupAriaLabel: '选择保存方式：临时生效或持久保存',
-    temporaryTooltip: '临时 = 断电还原、不耗闪存（仅本次开机生效）',
-    persistentTooltip: '持久 = 写入音箱记忆（下次开机保持生效）',
-    temporaryOnlyTooltip: '临时 = 断电还原、不耗闪存；仅本次开机生效',
+    temporaryTooltip: '临时（仅本次开机）：断电还原、不写音箱存储，适合高频微调与试听',
+    persistentTooltip:
+      '持久（写入音箱记忆）：断电保持生效；仅在松手确认且数值变化时写入 1 次，日常低频设置可放心开启',
+    temporaryOnlyTooltip: '临时（仅本次开机）：断电还原、不写音箱存储，适合高频微调与试听',
     sessionOnlyTooltip: '原厂固件仅本次开机有效，断电后恢复默认；升级 v2 可开机保持',
     persistentOnlyTooltip: '持久 = 写入音箱记忆；修改后自动保存',
   },

@@ -13,6 +13,7 @@ export {
 import {
   AlertTriangle,
   ArrowLeftRight,
+  AudioLines,
   Bookmark,
   Check,
   ChevronDown,
@@ -144,6 +145,13 @@ let headroom = $derived(
   analyzeHeadroom(resolvedBands, resolvedPreGainDb, deviceStore.snapshot.stream.sampleRateHz),
 );
 let canAddMoreBands = $derived(resolvedBands.length < resolvedMaxBands);
+let canLiveHardwareBypass = $derived(
+  deviceStore.canWritePeqHardware &&
+    deviceStore.snapshot.capabilities.supports_volatile_pre_gain &&
+    deviceStore.snapshot.capabilities.supports_explicit_flash_save &&
+    !deviceStore.snapshot.capabilities.has_stock_pre_gain_flash_wear_bug &&
+    deviceStore.snapshot.eqPreset === 'CustomPeq',
+);
 let aiAcousticContext = $derived(
   buildAcousticContextFromSnapshot(deviceStore.snapshot, resolvedLocale),
 );
@@ -483,11 +491,32 @@ function getCuratedPresetName(presetId: string): string {
       </aside>
     </div>
 
-    <!-- 吸底 56px 高频操作条：A/B 对比 · Pre-Gain 防削波胶囊 · 工具抽屉 · 写入音箱 -->
+    <!-- 吸底 56px 高频操作条：直通 · A/B 对比 · Pre-Gain 防削波胶囊 · 工具抽屉 · 写入音箱 -->
     <div
       data-testid="mobile-peq-action-bar"
       class="studio-surface-glass flex min-h-[56px] items-center justify-between gap-1 rounded-[var(--studio-radius-card)] border border-[var(--studio-card-border)] bg-studio-panel/95 px-1.5 py-1.5 shadow-[var(--studio-card-shadow)] sm:gap-1.5 sm:px-2"
     >
+      <button
+        type="button"
+        data-testid="mobile-peq-bypass-btn"
+        aria-pressed={eqWorkbenchStore.globalBypass}
+        aria-label={canLiveHardwareBypass ? i18nStore.m.eq.proToolbar.bypassTooltipLive : i18nStore.m.eq.proToolbar.bypassTooltipPreview}
+        title={canLiveHardwareBypass ? i18nStore.m.eq.proToolbar.bypassTooltipLive : i18nStore.m.eq.proToolbar.bypassTooltipPreview}
+        disabled={eqWorkbenchStore.isApplyingBypass}
+        onclick={() => void eqWorkbenchStore.toggleGlobalBypassLive({ canLiveHardwareBypass })}
+        class={[
+          'studio-focus-ring inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-full border px-2 text-xs font-semibold transition-colors disabled:opacity-65 sm:px-3',
+          eqWorkbenchStore.globalBypass
+            ? 'border-accent-amber/65 bg-accent-amber/15 text-accent-amber'
+            : 'border-[var(--studio-card-border)] bg-studio-surface text-studio-ink hover:border-accent-amber/40',
+        ]}
+      >
+        <AudioLines class="h-4 w-4 shrink-0" aria-hidden="true" />
+        <span class="hidden sm:inline">
+          {eqWorkbenchStore.globalBypass ? i18nStore.m.eq.proToolbar.bypassActive : i18nStore.m.eq.proToolbar.bypass}
+        </span>
+      </button>
+
       <button
         type="button"
         data-testid="mobile-peq-ab-btn"

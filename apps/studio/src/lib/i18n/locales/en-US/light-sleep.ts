@@ -25,7 +25,8 @@ export const lightSleep = {
     soundAndBootTitle: 'Sound & Startup',
     wirelessTitle: 'Bluetooth & Wireless',
     autoSleepTitle: 'Auto Sleep on Silence',
-    autoSleepDesc: 'Customize idle timeout instead of the fixed ~19-minute stock standby.',
+    autoSleepDesc:
+      'Applies to all 5 inputs (BT / USB / AUX / Optical / Coax). When ON, enters low-power standby after prolonged silence (wakes automatically on audio). Turning it OFF (Always Awake) also disables Bluetooth 3-minute disconnect auto-off and prevents wake-up clipping on whisper-quiet audio.',
     autoSleepAriaLabel: 'Auto sleep toggle',
     sleepDurationLabel: 'Idle Timeout',
     sleepDurationValue: (minutes: number, _seconds: number) => `${minutes} min`,
@@ -33,7 +34,8 @@ export const lightSleep = {
     sleepDisabledValue: 'Always Awake',
     sleepDurationAriaLabel: 'Idle sleep timeout',
     offTimerTitle: 'Sleep Timer',
-    offTimerDesc: 'Powers off automatically after the selected duration (session only).',
+    offTimerDesc:
+      'Global countdown across all inputs that fully powers off the speaker when time is up (hold the knob to turn back on). Cleared automatically on reboot with zero storage wear.',
     offTimerPureBleDisabledHint:
       'Sleep timer requires a USB-C connection and is unavailable over Bluetooth only.',
     offTimerUsbOnlyBadge: 'USB Only',
@@ -57,6 +59,8 @@ export const lightSleep = {
     ldacDesc: 'Up to 990 kbps',
     ldacMultipointDisabledHint: 'Unavailable with Multipoint',
     ldacAriaLabel: 'Sony LDAC toggle',
+    btLdacLowLatencyNotice:
+      'Both enabled: Mac / iPhone use AAC and get ~80ms low latency normally. On Android using LDAC 990kbps, high-bitrate buffering can limit latency reduction or cause occasional stutter—turn off LDAC temporarily if needed.',
     multipointTitle: 'Bluetooth Multipoint',
     multipointLabsBadge: 'Labs',
     multipointDesc: 'Connect two devices at once',

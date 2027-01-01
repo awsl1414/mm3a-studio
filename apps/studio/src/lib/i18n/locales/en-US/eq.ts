@@ -127,6 +127,10 @@ export const eq = {
   proToolbar: {
     bypass: 'Bypass',
     bypassActive: 'Bypassed',
+    bypassTooltipLive:
+      'Bypass: temporarily skip all PEQ bands for instant A/B comparison against raw sound (RAM-only on speaker, zero flash wear; click again or press Esc to restore).',
+    bypassTooltipPreview:
+      'Bypass: flatten the preview curve for visual A/B comparison against raw response (preview only; does not modify speaker hardware).',
     sortByFreq: 'Sort Hz',
     compareDevice: 'Compare Device',
     compareDraft: 'Back to Draft',

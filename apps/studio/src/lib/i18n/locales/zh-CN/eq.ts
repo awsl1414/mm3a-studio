@@ -122,6 +122,10 @@ export const eq = {
   proToolbar: {
     bypass: '直通',
     bypassActive: '直通中',
+    bypassTooltipLive:
+      '直通（Bypass）：一键跳过全部均衡段做原声 A/B 对比（实时作用于音箱内存，不写闪存；再点或按 Esc 还原）',
+    bypassTooltipPreview:
+      '直通（Bypass）：一键拉平工作台预览曲线对比原声（当前为预览对比，不改动音箱硬件）',
     sortByFreq: '按频排序',
     compareDevice: '对比设备',
     compareDraft: '返回草稿',

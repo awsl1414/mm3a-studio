@@ -327,9 +327,12 @@ export const common = {
     sessionOnlyBadge: 'Session only',
     persistentOnlyBadge: 'Saved',
     dualModeGroupAriaLabel: 'Choose persistence mode: temporary or saved',
-    temporaryTooltip: 'Temp = resets on power off, no storage wear (session only)',
-    persistentTooltip: 'Saved = written to speaker memory (kept on restart)',
-    temporaryOnlyTooltip: 'Temp = resets on power off, no storage wear (session only)',
+    temporaryTooltip:
+      'Temp (session only): resets on power off with no speaker storage wear; ideal for frequent fine-tuning and auditioning',
+    persistentTooltip:
+      'Saved (speaker memory): kept after restart; writes once only when released with a changed value, safe for routine settings',
+    temporaryOnlyTooltip:
+      'Temp (session only): resets on power off with no speaker storage wear; ideal for frequent fine-tuning and auditioning',
     sessionOnlyTooltip:
       'Temporary on stock firmware (resets on power off); upgrade to v2 to keep on boot',
     persistentOnlyTooltip: 'Saved = written to speaker memory automatically',

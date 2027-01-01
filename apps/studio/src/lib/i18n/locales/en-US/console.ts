@@ -45,7 +45,7 @@ export const consoleMessages = {
       `Set volume to ${percent}% (step ${step})`,
     absolutePersistenceLabel: 'Keep on boot',
     absoluteModeHint:
-      'Jumps directly to a target volume step, with an option to save it as the startup default.',
+      'Jumps directly to a target volume step. Everyday adjustments stay RAM-only in Temp mode (or via OS/keyboard volume keys); use Saved only to store a new power-on default volume.',
     relativeIndicatorAriaLabel: 'Live speaker volume level indicator',
     relativeStepFeedback: (deltaText: string, resultVolume: number, maxStep: number) =>
       `${deltaText} -> ${resultVolume}/${maxStep}`,
@@ -55,7 +55,7 @@ export const consoleMessages = {
     relativeModeHint:
       'Steps incrementally from the live level without overriding knob or Bluetooth changes; session only.',
     relativeTempOnlyHint:
-      'Temp resets on power off with no storage wear. Switch to Absolute mode and choose Saved to keep volume on boot.',
+      'Temp stays RAM-only and resets on power off (recommended for daily use, alongside OS/keyboard volume keys). Switch to Absolute mode and choose Saved only to store a new power-on default volume.',
     lrBalanceLabel: 'L/R Balance',
     lrBalanceCenter: 'Center 0.00 dB',
     lrBalanceReset: 'Reset',
