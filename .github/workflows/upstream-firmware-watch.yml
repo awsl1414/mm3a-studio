@@ -108,6 +108,7 @@ jobs:
               f"otaConfigs={stats.get('totalOtaConfigs', 0)}, "
               f"matchedMM3A={stats.get('matchedMm3a', 0)}, "
               f"newReleases={stats.get('newReleases', 0)}, "
+              f"newRejectedE10={stats.get('newRejectedE10', 0)}, "
               f"replaced={stats.get('replacedEntries', 0)}, "
               f"auxWarnings={stats.get('endpointsFailedAux', 0)}"
           )
@@ -137,8 +138,8 @@ jobs:
           echo "::warning::MOONDROP upstream check hit overseas network/CDN/WAF error (${CHECK_ERROR_KIND:-unknown}) after retry. Diagnostic JSON uploaded as artifact; run 'make firmware-upstream-check' locally to cross-check."
 
       - name: Ensure label and deduplicate alert issues
-        if: steps.check.outputs.exit_code == '10' || (steps.check.outputs.exit_code == '2' && steps.check.outputs.error_kind == 'schema_or_contract')
-        uses: actions/github-script@v7
+        if: steps.check.outputs.exit_code == '0' || steps.check.outputs.exit_code == '10' || (steps.check.outputs.exit_code == '2' && steps.check.outputs.error_kind == 'schema_or_contract')
+        uses: actions/github-script@v9
         env:
           CHECK_EXIT_CODE: ${{ steps.check.outputs.exit_code }}
           CHECK_ERROR_KIND: ${{ steps.check.outputs.error_kind }}
@@ -146,213 +147,28 @@ jobs:
         with:
           script: |
             const fs = require('node:fs');
-            const crypto = require('node:crypto');
+            const path = require('node:path');
+            const { pathToFileURL } = require('node:url');
 
-            const exitCode = Number(process.env.CHECK_EXIT_CODE);
-            const errorKind = process.env.CHECK_ERROR_KIND || '';
             const reportPath = process.env.REPORT_PATH;
-            const labelName = 'upstream-firmware';
-            const { owner, repo } = context.repo;
-
             if (!fs.existsSync(reportPath)) {
               core.warning(`Report file missing at ${reportPath}; skipping issue sync.`);
               return;
             }
             const report = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
-
-            // Ensure label exists (ignore 422 already exists).
-            try {
-              await github.rest.issues.createLabel({
-                owner,
-                repo,
-                name: labelName,
-                color: '0e8a16',
-                description: 'Automated MOONDROP MM3A official firmware & API watch alerts',
-              });
-            } catch (err) {
-              if (err.status !== 422) {
-                throw err;
-              }
-            }
-
-            const openIssues = await github.paginate(github.rest.issues.listForRepo, {
-              owner,
-              repo,
-              state: 'open',
-              labels: labelName,
-              per_page: 100,
+            const modulePath = path.resolve(
+              process.env.GITHUB_WORKSPACE || process.cwd(),
+              'scripts/sync_upstream_watch_issue.mjs',
+            );
+            const { syncUpstreamWatchIssues } = await import(pathToFileURL(modulePath).href);
+            await syncUpstreamWatchIssues({
+              github,
+              context,
+              core,
+              report,
+              exitCode: Number(process.env.CHECK_EXIT_CODE),
+              errorKind: process.env.CHECK_ERROR_KIND || '',
             });
-
-            const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
-
-            async function upsertIssue(title, body, digest) {
-              const marker = `<!-- upstream-watch-digest:${digest} -->`;
-              const existing = openIssues.find((issue) => !issue.pull_request && issue.title === title);
-              if (!existing) {
-                const created = await github.rest.issues.create({
-                  owner,
-                  repo,
-                  title,
-                  labels: [labelName],
-                  body: `${body}\n\n${marker}`,
-                });
-                core.info(`Created issue #${created.data.number}: ${title}`);
-                return;
-              }
-
-              // Compare digest against issue body and latest comments to avoid duplicate daily spam.
-              if ((existing.body || '').includes(marker)) {
-                core.info(`Issue #${existing.data.number} already matches digest ${digest}; skipping comment.`);
-                return;
-              }
-              const comments = await github.paginate(github.rest.issues.listComments, {
-                owner,
-                repo,
-                issue_number: existing.data.number,
-                per_page: 100,
-              });
-              const lastDigestComment = [...comments]
-                .reverse()
-                .find((c) => (c.body || '').includes('<!-- upstream-watch-digest:'));
-              if (lastDigestComment && lastDigestComment.body.includes(marker)) {
-                core.info(`Issue #${existing.data.number} latest comment already matches digest ${digest}; skipping.`);
-                return;
-              }
-              await github.rest.issues.createComment({
-                owner,
-                repo,
-                issue_number: existing.data.number,
-                body: `### 巡检摘要发生变更\n\n${body}\n\n${marker}`,
-              });
-              core.info(`Updated issue #${existing.data.number} with changed digest ${digest}.`);
-            }
-
-            if (exitCode === 10) {
-              const newReleases = report.newReleases || [];
-              const replacedEntries = report.replacedEntries || [];
-              const rejectedE10 = report.rejectedE10 || [];
-
-              const releaseTags = newReleases.map((r) => r.version || r.name || r.uuid);
-              const replacedTags = replacedEntries.map((r) => `${r.version || r.uuid} (replaced)`);
-              const summaryTag = [...releaseTags, ...replacedTags].join(', ') || 'upstream change';
-              const title = `[Upstream Watch] MM3A official firmware update: ${summaryTag}`;
-
-              const digestPayload = JSON.stringify({
-                baselineVersion: report.baselineVersion,
-                newReleases: newReleases.map((r) => ({
-                  uuid: r.uuid,
-                  version: r.version,
-                  remoteFile: r.remoteFile,
-                  desc: r.desc,
-                  e10Passed: r.e10Passed,
-                })),
-                replacedEntries: replacedEntries.map((r) => ({
-                  uuid: r.uuid,
-                  oldFile: r.oldFile,
-                  newFile: r.newFile,
-                })),
-              });
-              const digest = crypto.createHash('sha256').update(digestPayload).digest('hex').slice(0, 16);
-
-              const lines = [
-                `检测到水月雨 **MM3A** 官方固件目录变更（当前仓库基线：\`v${report.baselineVersion}\`，巡检时间：\`${report.checkedAt}\`）。`,
-                '',
-                '> 安全红线：CI 仅拉取公开 JSON 元数据，**严禁下载、缓存或提交任何官方 `.fot` / `.bin` 专有二进制**。',
-                '',
-              ];
-
-              if (newReleases.length > 0) {
-                lines.push('### 新发现官方固件条目');
-                for (const item of newReleases) {
-                  const e10Status = item.e10Passed
-                    ? '通过（`.fot` 扩展名与非误标特征初检通过，待本地 SHA-256 与容器核验）'
-                    : `**拦截**：${item.e10Reason || '未通过 E-10 预检'}`;
-                  lines.push(
-                    `- **版本**：\`${item.version || '(空)'}\`（名称：\`${item.name || '(空)'}\`）`,
-                    `  - \`uuid\`: \`${item.uuid}\``,
-                    `  - \`remoteFile\`: \`${item.remoteFile || '(无)'}\``,
-                    `  - 下载链接：${item.downloadUrl || '(无)'}`,
-                    `  - \`desc\`: ${item.desc ? item.desc.replace(/\n/g, ' / ') : '(空)'}`,
-                    `  - E-10 预检：${e10Status}`,
-                  );
-                }
-                lines.push('');
-              }
-
-              if (replacedEntries.length > 0) {
-                lines.push('### 高危告警：已收录 UUID 的 `remoteFile` 被官方原地替换');
-                for (const rep of replacedEntries) {
-                  lines.push(
-                    `- **${rep.label}** (\`uuid=${rep.uuid}\`): \`${rep.oldFile}\` → \`${rep.newFile}\``,
-                    `  - 新链接：${rep.newDownloadUrl || '(无)'}`,
-                  );
-                }
-                lines.push('');
-              }
-
-              if (rejectedE10.length > 0) {
-                lines.push('### E-10 拦截摘要');
-                for (const rej of rejectedE10) {
-                  lines.push(`- \`v${rej.version}\` (\`${rej.uuid}\`, \`${rej.source}\`): ${rej.reason}`);
-                }
-                lines.push('');
-              }
-
-              lines.push(
-                '### 标准 6 步跟进清单（详见 `firmware/baselines/UPSTREAM_UPDATE_SOP.md`）',
-                '- [ ] 步骤 1：本地运行 `make firmware-upstream-check` 并下载 `.fot` 至 `firmware/assets/official/`（仅本地）',
-                '- [ ] 步骤 2：E-10 容器真伪初检（`857,088 B`、`FOT\\0`、`QUEN`、`0xC6A3A868`、全量 CRC-16）',
-                '- [ ] 步骤 3：运行 `check_upstream_firmware.py --diff-fot` 对比引导区、27 个代码洞与 67 处锚点（退出码 `20` 高危阻断）',
-                '- [ ] 步骤 4：深度逆向并追加差分报告，更新 `firmware/baselines/manifest.json`',
-                '- [ ] 步骤 5：补丁重定位、`build_patch.py --validate-profiles` 与 Unicorn `--require-firmware` 仿真门禁',
-                '- [ ] 步骤 6：按需推进 OpenSpec 能力变更并跑通 `make verify`',
-                '',
-                `工作流运行链接：[GitHub Actions Run](${runUrl})`,
-              );
-
-              await upsertIssue(title, lines.join('\n'), digest);
-              return;
-            }
-
-            if (exitCode === 2 && errorKind === 'schema_or_contract') {
-              const title = '[Upstream Watch] MOONDROP API check failed';
-              const fatalErrors = (report.endpointErrors || []).filter((e) => e.fatal);
-              const digestPayload = JSON.stringify({
-                errorKind,
-                fatalErrors: fatalErrors.map((e) => ({
-                  endpoint: e.endpoint,
-                  errorKind: e.errorKind,
-                  httpStatus: e.httpStatus,
-                  message: e.message,
-                })),
-              });
-              const digest = crypto.createHash('sha256').update(digestPayload).digest('hex').slice(0, 16);
-
-              const lines = [
-                `水月雨官方目录巡检在工作流自动重试后仍失败，错误分类为 **\`${errorKind}\`**（疑似上游 API 契约/Schema 变更，而非普通海外网络抖动）。`,
-                '',
-                `- 巡检时间：\`${report.checkedAt}\``,
-                `- 基线版本：\`v${report.baselineVersion}\``,
-                `- 运行链接：[GitHub Actions Run](${runUrl})`,
-                '',
-                '### 核心端点异常明细',
-              ];
-              for (const err of fatalErrors) {
-                lines.push(
-                  `- **\`${err.endpoint}\`** (\`${err.errorKind}\`, HTTP \`${err.httpStatus ?? 'N/A'}\`, attempts=\`${err.attempts}\`): ${err.message}`,
-                  `  - URL: \`${err.url}\``,
-                );
-              }
-              lines.push(
-                '',
-                '### 建议排查',
-                '1. 在本地执行 `make firmware-upstream-check` 交叉确认是否为海外节点差异还是官方接口改版；',
-                '2. 检查下载的 Artifact `upstream-firmware-report` 中的 `endpointErrors` 与 `auxiliarySummary`；',
-                '3. 若确认官方更改了返回信封或路径，同步更新 `firmware/tools/check_upstream_firmware.py`、`crates/mm3a-community` 与 `api/moondrop-community/`。',
-              );
-
-              await upsertIssue(title, lines.join('\n'), digest);
-            }
 
       - name: Fail job on unexpected exit code
         if: steps.check.outputs.exit_code != '0' && steps.check.outputs.exit_code != '10' && steps.check.outputs.exit_code != '2'

@@ -4,13 +4,13 @@
 
 ## [1.0.0] - 2027-01-01
 
-> **MM3A Studio 1.0 首个正式版发布！** 专为水月雨 **MOONDROP MM3A（`MD-SP-007`）** 有源监听音箱打造的全平台控制工作台、18 段硬件 PEQ 声学调音中枢与开源自定义固件 `v2` 生态，现已全面覆盖 **macOS / Windows / Linux / Android / iOS** 与 **`mm3a-cli`**。
+> **MM3A Studio 1.0 首个正式版发布。** 专为水月雨 **MOONDROP MM3A（`MD-SP-007`）** 有源监听音箱打造的全平台控制工作台、18 段硬件 PEQ 声学调音中枢与开源自定义固件 `v2` 生态，现已全面覆盖 **macOS / Windows / Linux / Android / iOS** 与 **`mm3a-cli`**。
 
 ### 核心亮点（Highlights）
 
 - **全 5 端原生覆盖与桌面三窗形态**：
   - **桌面端（macOS / Windows / Linux）**：主控台 + 状态栏快捷浮窗 + 可选透明伴听桌宠三窗协同；支持快捷调音跨窗实时同步与 macOS 浮窗顶部安全区自适应；macOS 原生适配双层液态玻璃（Liquid Glass）并提供三档材质自由切换，支持全局快捷键与系统休眠唤醒无感恢复。
-  - **移动端（Android / iOS）**：Android 支持蓝牙 + USB-C OTG 双通道直连（正式签名 ARM64 APK，16 KB 页对齐）；iOS 支持纯蓝牙无线直连（零 MFi、个人 Apple ID 即可侧载）并适配原生液态玻璃底栏。
+  - **移动端（Android / iOS）**：Android 支持蓝牙 + USB-C OTG 双通道直连（正式签名 ARM64 APK，适配最新 Android 机型）；iOS 支持纯蓝牙无线直连（零 MFi、个人 Apple ID 即可侧载）并适配原生液态玻璃底栏。
   - **命令行与自动化（`mm3a-cli` / `mm3a-daemon`）**：单连接复用守护进程与标准 `--json` 输出，轻松接入 Raycast、Stream Deck 与桌面脚本。
 - **免刷机即享专业声学与稳定体验（兼容原厂固件）**：
   - 桌面端 **USB-C + 蓝牙双轨无冲突直连**，后台静置低功耗轻盈驻留，启动与重连自动回读音箱真实均衡器曲线并隔离内置预设。
@@ -25,7 +25,7 @@
   - **原厂缺失的硬件级精控**：`0.05 dB` 硅片级左右声道平衡、`-3 dB` 相位无损单声道监听、左右声道物理互换、原生系统音量键直控、指示灯亮度分级调光 / 夜间熄灯、精准步进音量与一键清空蓝牙配对表。
 - **安全护栏、自升级与开源透明**：
   - **纯蓝牙无线安全 OTA**：自动拦截 AUX 模式或 USB 直连风险，每版固件均经离线仿真全量校验，支持免按键自动重启与一键回滚原厂固件。
-  - **应用内验签自升级与全链路溯源**：1.0 起默认订阅 Stable 正式通道，内置 Ed25519 验签自升级（OTA 刷机期间硬拦截重启）、全产物 GitHub Sigstore / SLSA 构建证明与 Homebrew 一键安装（`brew tap awsl1414/tap && brew trust awsl1414/tap && brew install --cask mm3a-studio`）。
+  - **应用内验签自升级与全链路溯源**：1.0 起默认订阅 Stable 正式通道，内置完整验签自升级（OTA 刷机期间硬拦截重启）、全产物 GitHub Sigstore / SLSA 构建证明与 Homebrew 一键安装（`brew tap awsl1414/tap && brew trust awsl1414/tap && brew install --cask mm3a-studio`）。
   - **100% 开源零遥测**：本地敏感凭据由系统钥匙串安全隔离，零广告、零后台上报。
 
 ### 相关链接

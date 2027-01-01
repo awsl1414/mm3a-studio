@@ -43,6 +43,9 @@ DEFAULT_HTTP_TIMEOUT_SEC = 25
 DEFAULT_HTTP_RETRIES = 3
 DEFAULT_RETRY_BACKOFF_SEC = 3.0
 MAX_RETRY_AFTER_SEC = 30.0
+MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+MAX_ERROR_BODY_BYTES = 64 * 1024
+API_SUCCESS_CODES = (0, 200)
 RETRYABLE_HTTP_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 
 # 面向海外 GitHub Actions runner 经阿里云 ESA 访问时的标准请求头，避免因过简头触发 WAF 误拦。
@@ -246,6 +249,18 @@ def _compute_backoff_delay(
     return backoff_sec * (2 ** (attempt - 1))
 
 
+def _read_response_bytes(resp: Any, max_bytes: int, *, status: int | None, attempt: int) -> bytes:
+    raw = resp.read(max_bytes + 1)
+    if len(raw) > max_bytes:
+        raise UpstreamFetchError(
+            ERROR_KIND_SCHEMA,
+            f"响应体超出安全上限（>{max_bytes} B）",
+            http_status=status,
+            attempts=attempt,
+        )
+    return raw
+
+
 def fetch_json(
     url: str,
     timeout: int = DEFAULT_HTTP_TIMEOUT_SEC,
@@ -265,7 +280,10 @@ def fetch_json(
         req = urllib.request.Request(url, headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
-                raw_bytes = resp.read()
+                status = getattr(resp, "status", 200)
+                raw_bytes = _read_response_bytes(
+                    resp, MAX_RESPONSE_BYTES, status=status, attempt=attempt
+                )
                 content_type = resp.headers.get("Content-Type", "")
                 text = raw_bytes.decode("utf-8", errors="replace")
                 if _is_html_or_waf_body(text, content_type):
@@ -273,7 +291,7 @@ def fetch_json(
                     raise UpstreamFetchError(
                         ERROR_KIND_WAF_HTML,
                         f"响应疑似 WAF/CDN HTML 拦截页面（Content-Type={content_type or 'unknown'}）：{snippet}",
-                        http_status=getattr(resp, "status", 200),
+                        http_status=status,
                         attempts=attempt,
                     )
                 try:
@@ -282,7 +300,7 @@ def fetch_json(
                     raise UpstreamFetchError(
                         ERROR_KIND_SCHEMA,
                         f"JSON 解码失败：{exc}",
-                        http_status=getattr(resp, "status", 200),
+                        http_status=status,
                         attempts=attempt,
                     ) from exc
         except UpstreamFetchError:
@@ -292,7 +310,7 @@ def fetch_json(
             content_type = ""
             try:
                 content_type = exc.headers.get("Content-Type", "") if exc.headers else ""
-                body_text = exc.read().decode("utf-8", errors="replace")
+                body_text = exc.read(MAX_ERROR_BODY_BYTES).decode("utf-8", errors="replace")
             except OSError:
                 pass
             retry_after = _parse_retry_after(
@@ -349,7 +367,7 @@ def extract_items(payload: object, *, endpoint_name: str = "endpoint", allow_emp
     elif isinstance(payload, dict):
         if "code" in payload:
             code = payload.get("code")
-            if isinstance(code, bool) or code != 0:
+            if isinstance(code, bool) or code not in API_SUCCESS_CODES:
                 raise ValueError(
                     f"端点 {endpoint_name} 返回非零业务码：code={code!r}, desc={payload.get('desc')!r}"
                 )
@@ -418,12 +436,12 @@ def _is_mm3a_ota_entry(
     rejected_markers: tuple[str, ...],
 ) -> bool:
     """对齐 crates/mm3a-community 的 MM3A 匹配规则：兼容线上 ota-configs/all 全零 parentUuid 现状。"""
-    uid = str(entry.get("uuid", ""))
+    uid = str(entry.get("uuid") or "")
     if uid in known_ota_uuids:
         return True
     if product_uuid in _entry_product_uuids(entry):
         return True
-    name_lower = str(entry.get("name", "")).lower()
+    name_lower = str(entry.get("name") or "").lower()
     if any(marker in name_lower for marker in MM3A_NAME_MARKERS):
         return True
     file_lower = _entry_remote_file(entry).lower()
@@ -439,7 +457,7 @@ def _e10_precheck_metadata(
     rejected_markers: tuple[str, ...],
 ) -> tuple[bool, str | None]:
     """对未收录的新 MM3A 条目执行勘误 E-10 元数据预检（扩展名/误标版本/已知坏文件特征）。"""
-    version = str(entry.get("version", "")).strip()
+    version = str(entry.get("version") or "").strip()
     remote_file = _entry_remote_file(entry)
     file_lower = remote_file.lower()
     file_no_query = file_lower.split("?", 1)[0].split("#", 1)[0]
@@ -539,7 +557,8 @@ def _print_catalog_summary(
     print(
         f"  [otaConfigs] 总计 {stats['totalOtaConfigs']} 条，精确匹配 MM3A {stats['matchedMm3a']} 条"
         f"（已过滤非 MM3A {stats['nonMm3aFiltered']} 条；基线 {stats['knownBaseline']}/{known_baseline_total}，"
-        f"E-10 拦截 {len(report['rejectedE10'])}，新发现 {stats['newReleases']}，原地替换 {stats['replacedEntries']}）"
+        f"E-10 拦截 {len(report['rejectedE10'])}（未收录新拦截 {stats.get('newRejectedE10', 0)}），"
+        f"新发现 {stats['newReleases']}，原地替换 {stats['replacedEntries']}）"
     )
     freq = report["freqResponse"]
     if freq["foundProduct"]:
@@ -564,10 +583,16 @@ def _print_catalog_summary(
     if report["newReleases"]:
         print("\n! 发现未收录的新官方固件条目（请按 firmware/baselines/UPSTREAM_UPDATE_SOP.md 跟进）：")
         for entry in report["newReleases"]:
-            tag = "E-10 元数据预检通过" if entry["e10Passed"] else f"E-10 拦截：{entry['e10Reason']}"
             print(
-                f"  - version={entry['version']!r} name={entry['name']!r} uuid={entry['uuid']!r} [{tag}]\n"
+                f"  - version={entry['version']!r} name={entry['name']!r} uuid={entry['uuid']!r} [E-10 元数据预检通过]\n"
                 f"    下载链接：{entry['downloadUrl'] or '(无文件字段)'}\n    发布说明：{entry['desc'] or '(空)'}"
+            )
+    if report.get("newRejectedE10"):
+        print("\n! 发现未收录但被 E-10 预检拦截的误标条目（非合法新版本，请核查并登记至 manifest.json 黑名单）：")
+        for entry in report["newRejectedE10"]:
+            print(
+                f"  - version={entry['version']!r} name={entry['name']!r} uuid={entry['uuid']!r} "
+                f"[E-10 拦截：{entry['e10Reason']}]\n    远程文件：{entry['remoteFile'] or '(无文件字段)'}"
             )
     if report["exitCode"] == EXIT_OK:
         print("✓ 线上暂无未收录的 MM3A 新固件或原地替换，当前基线已是最新。")
@@ -623,6 +648,7 @@ def cmd_fetch_catalog(
                 error_kind=kind, http_status=None, attempts=1, message=str(exc),
             )
 
+    endpoint_errors.sort(key=lambda e: (e.get("endpoint") or "", e.get("errorKind") or ""))
     fatal_errors = [e for e in endpoint_errors if e["fatal"]]
     if fatal_errors:
         report: dict[str, Any] = {
@@ -635,7 +661,7 @@ def cmd_fetch_catalog(
                 "totalProducts": len(payloads.get("products", [])),
                 "totalOtaConfigs": len(payloads.get("otaConfigs", [])),
             },
-            "newReleases": [], "replacedEntries": [], "rejectedE10": [],
+            "newReleases": [], "newRejectedE10": [], "replacedEntries": [], "rejectedE10": [],
             "endpointErrors": endpoint_errors, "auxiliarySummary": auxiliary_summary, "freqResponse": None,
         }
         _emit_report(report, json_out=json_out, json_stdout=json_stdout)
@@ -650,13 +676,14 @@ def cmd_fetch_catalog(
         if _is_mm3a_ota_entry(item, product_uuid=product_uuid, known_ota_uuids=known_ota_uuids, rejected_markers=rejected_markers)
     ]
     new_releases: list[dict[str, Any]] = []
+    new_rejected_e10: list[dict[str, Any]] = []
     replaced_entries: list[dict[str, Any]] = []
     rejected_e10: list[dict[str, Any]] = []
     known_baseline_matched = 0
     known_rejected_matched = 0
 
     for item in matched_ota:
-        uid = str(item.get("uuid", ""))
+        uid = str(item.get("uuid") or "")
         remote_file = _entry_remote_file(item)
         dl_url = cdn_base + remote_file.lstrip("/") if remote_file else ""
         if uid in known_by_uuid:
@@ -687,17 +714,25 @@ def cmd_fetch_catalog(
                 item, rejected_versions=rejected_versions, rejected_markers=rejected_markers
             )
             rec = {
-                "uuid": uid, "version": str(item.get("version", "")), "name": str(item.get("name", "")),
+                "uuid": uid, "version": str(item.get("version") or ""), "name": str(item.get("name") or ""),
                 "remoteFile": remote_file, "downloadUrl": dl_url, "desc": str(item.get("desc") or ""),
                 "status": item.get("status"), "e10Passed": e10_ok, "e10Reason": e10_reason,
             }
-            new_releases.append(rec)
-            if not e10_ok:
+            if e10_ok:
+                new_releases.append(rec)
+            else:
+                new_rejected_e10.append(rec)
                 rejected_e10.append({
                     "uuid": uid, "version": rec["version"], "name": rec["name"],
                     "remoteFile": remote_file, "source": "new_entry_blocked_e10",
                     "reason": e10_reason or "未通过 E-10 预检",
                 })
+
+    # 确定性排序，避免上游接口返回顺序抖动导致重复告警与摘要翻转。
+    new_releases.sort(key=lambda r: (r["uuid"], r["version"], r["remoteFile"]))
+    new_rejected_e10.sort(key=lambda r: (r["uuid"], r["version"], r["remoteFile"]))
+    replaced_entries.sort(key=lambda r: (r["uuid"], r["newFile"], r["oldFile"]))
+    rejected_e10.sort(key=lambda r: (r["uuid"], r["source"], r["remoteFile"]))
 
     ref_freq = next((a.remote_file for a in manifest.reference_assets if a.id == "mm3a-freq-response"), None)
     freq_info: dict[str, Any] = {"foundProduct": False, "baselineFile": ref_freq, "remoteFile": None, "updated": False}
@@ -714,12 +749,12 @@ def cmd_fetch_catalog(
         related = sum(
             1 for it in ep_items
             if product_uuid in _entry_product_uuids(it)
-            or any(str(it.get(k, "")) in known_ota_uuids for k in ("otaConfigUuid", "ota_config_uuid", "otaUuid"))
-            or str(it.get("uri", "")).startswith("/bluetrumusb")
+            or any(str(it.get(k) or "") in known_ota_uuids for k in ("otaConfigUuid", "ota_config_uuid", "otaUuid"))
+            or str(it.get("uri") or "").startswith("/bluetrumusb")
         )
         auxiliary_summary[ep_name] = {"ok": True, "totalCount": len(ep_items), "relatedCount": related, "httpStatus": 200, "errorKind": None}
 
-    has_alert = bool(replaced_entries or new_releases)
+    has_alert = bool(replaced_entries or new_releases or new_rejected_e10)
     exit_code = EXIT_UPSTREAM_UPDATE if has_alert else EXIT_OK
     report = {
         "status": "update_detected" if has_alert else "ok", "exitCode": exit_code, "errorKind": None,
@@ -729,9 +764,9 @@ def cmd_fetch_catalog(
             "totalProducts": len(payloads.get("products", [])), "totalOtaConfigs": len(ota_items_all),
             "matchedMm3a": len(matched_ota), "nonMm3aFiltered": len(ota_items_all) - len(matched_ota),
             "knownBaseline": known_baseline_matched, "knownRejected": known_rejected_matched,
-            "newReleases": len(new_releases), "replacedEntries": len(replaced_entries),
+            "newReleases": len(new_releases), "newRejectedE10": len(new_rejected_e10), "replacedEntries": len(replaced_entries),
         },
-        "newReleases": new_releases, "replacedEntries": replaced_entries, "rejectedE10": rejected_e10,
+        "newReleases": new_releases, "newRejectedE10": new_rejected_e10, "replacedEntries": replaced_entries, "rejectedE10": rejected_e10,
         "endpointErrors": endpoint_errors, "auxiliarySummary": auxiliary_summary, "freqResponse": freq_info,
     }
     _emit_report(report, json_out=json_out, json_stdout=json_stdout)

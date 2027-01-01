@@ -915,8 +915,9 @@ class TestUpstreamChecksAndDiff(unittest.TestCase):
             status = 200
             headers = {"Content-Type": "application/json"}
 
-            def read(self) -> bytes:
-                return json.dumps({"code": 0, "data": [{"uuid": "ok"}]}).encode("utf-8")
+            def read(self, size: int = -1) -> bytes:
+                data = json.dumps({"code": 0, "data": [{"uuid": "ok"}]}).encode("utf-8")
+                return data if size < 0 else data[:size]
 
             def __enter__(self):
                 return self
@@ -956,8 +957,9 @@ class TestUpstreamChecksAndDiff(unittest.TestCase):
             status = 200
             headers = {"Content-Type": "text/html; charset=utf-8"}
 
-            def read(self) -> bytes:
-                return b"<!doctype html><html><script>acw_sc__v2='x'</script></html>"
+            def read(self, size: int = -1) -> bytes:
+                data = b"<!doctype html><html><script>acw_sc__v2='x'</script></html>"
+                return data if size < 0 else data[:size]
 
             def __enter__(self):
                 return self
@@ -969,6 +971,113 @@ class TestUpstreamChecksAndDiff(unittest.TestCase):
             with self.assertRaises(upstream.UpstreamFetchError) as ctx:
                 upstream.fetch_json("https://example.invalid/api", retries=3, sleep_fn=sleeps.append)
         self.assertEqual(ctx.exception.error_kind, upstream.ERROR_KIND_WAF_HTML)
+
+    def test_fetch_json_rejects_oversized_response_and_accepts_code_200(self) -> None:
+        class OversizedResp:
+            status = 200
+            headers = {"Content-Type": "application/json"}
+
+            def read(self, size: int = -1) -> bytes:
+                return b"x" * (size if size > 0 else upstream.MAX_RESPONSE_BYTES + 1)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        with mock.patch.object(upstream.urllib.request, "urlopen", return_value=OversizedResp()):
+            with self.assertRaises(upstream.UpstreamFetchError) as ctx:
+                upstream.fetch_json("https://example.invalid/api", retries=1)
+        self.assertEqual(ctx.exception.error_kind, upstream.ERROR_KIND_SCHEMA)
+        self.assertIn("安全上限", ctx.exception.message)
+
+        # 对齐 Rust 端：code == 200 视为成功业务码
+        items = upstream.extract_items({"code": 200, "data": [{"uuid": "ok"}]}, endpoint_name="products")
+        self.assertEqual(items, [{"uuid": "ok"}])
+
+    def test_fetch_catalog_null_fields_sorting_and_e10_separation(self) -> None:
+        mf = self.manifest
+        known_ota = [
+            {
+                "uuid": item.uuid,
+                "version": item.version,
+                "name": item.catalog_name,
+                "file": item.remote_file,
+                "productUuid": mf.product_uuid,
+            }
+            for item in (*mf.firmware_versions, *mf.rejected_entries)
+        ]
+        products = [{"uuid": mf.product_uuid, "freqResponse": "freq-response-file/uWXLfdybbi00Q90ZTYmDL.txt"}]
+
+        ota_null_and_blocked = [
+            *known_ota,
+            {
+                "uuid": None,
+                "version": None,
+                "name": None,
+                "file": "ota-config-file/other.fot",
+                "parentUuid": upstream.ZERO_UUID,
+            },
+            {
+                "uuid": "uuid-bad-new",
+                "version": "1.9.9",
+                "name": "MM3A bad bin",
+                "file": "ota-config-file/bad.bin",
+                "parentUuid": upstream.ZERO_UUID,
+                "desc": None,
+            },
+        ]
+
+        def make_fetcher(ota_list: list[dict]):
+            def _fetch(url: str, timeout: int = 15):
+                if url.endswith("products/all"):
+                    return {"code": 200, "data": products}
+                if url.endswith("ota-configs/all"):
+                    return {"code": 200, "data": ota_list}
+                return {"code": 200, "data": []}
+            return _fetch
+
+        # 仅未收录且被 E-10 拦截的条目：进入 newRejectedE10，不混入 newReleases，且退出码为 10
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "blocked.json"
+            with mock.patch.object(upstream, "fetch_json", side_effect=make_fetcher(ota_null_and_blocked)):
+                rc = upstream.cmd_fetch_catalog(self.manifest_path, timeout=5, json_out=out)
+            self.assertEqual(rc, upstream.EXIT_UPSTREAM_UPDATE)
+            rep = json.loads(out.read_text(encoding="utf-8"))
+            self.assertEqual(rep["newReleases"], [])
+            self.assertEqual(len(rep["newRejectedE10"]), 1)
+            self.assertEqual(rep["newRejectedE10"][0]["uuid"], "uuid-bad-new")
+            self.assertEqual(rep["newRejectedE10"][0]["desc"], "")
+            self.assertEqual(rep["catalogStats"]["newReleases"], 0)
+            self.assertEqual(rep["catalogStats"]["newRejectedE10"], 1)
+
+        # 上游乱序输入必须输出完全一致的有序数组
+        rel_a = {
+            "uuid": "uuid-a",
+            "version": "1.2.6",
+            "name": "MM3A 1.2.6",
+            "file": "ota-config-file/a.fot",
+            "parentUuid": upstream.ZERO_UUID,
+        }
+        rel_b = {
+            "uuid": "uuid-b",
+            "version": "1.2.7",
+            "name": "MM3A 1.2.7",
+            "file": "ota-config-file/b.fot",
+            "parentUuid": upstream.ZERO_UUID,
+        }
+        with tempfile.TemporaryDirectory() as td:
+            out1 = Path(td) / "r1.json"
+            out2 = Path(td) / "r2.json"
+            with mock.patch.object(upstream, "fetch_json", side_effect=make_fetcher([*known_ota, rel_b, rel_a])):
+                upstream.cmd_fetch_catalog(self.manifest_path, timeout=5, json_out=out1)
+            with mock.patch.object(upstream, "fetch_json", side_effect=make_fetcher([*known_ota, rel_a, rel_b])):
+                upstream.cmd_fetch_catalog(self.manifest_path, timeout=5, json_out=out2)
+            r1 = json.loads(out1.read_text(encoding="utf-8"))
+            r2 = json.loads(out2.read_text(encoding="utf-8"))
+            self.assertEqual(r1["newReleases"], r2["newReleases"])
+            self.assertEqual([x["uuid"] for x in r1["newReleases"]], ["uuid-a", "uuid-b"])
 
     def test_check_local_empty_dir_and_strict(self) -> None:
         with tempfile.TemporaryDirectory() as td:

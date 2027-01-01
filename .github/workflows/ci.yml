@@ -72,28 +72,16 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Check Rust workspace manifest
-        id: has_rust
-        shell: bash
-        run: |
-          if [ -f Cargo.toml ]; then
-            echo "present=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "present=false" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Setup Rust toolchain
-        if: steps.has_rust.outputs.present == 'true'
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
 
       - name: Cache Rust build artifacts
-        if: steps.has_rust.outputs.present == 'true'
         uses: Swatinem/rust-cache@v2
 
       - name: Install Linux Tauri/HID system dependencies
-        if: runner.os == 'Linux' && steps.has_rust.outputs.present == 'true'
+        if: runner.os == 'Linux'
         shell: bash
         run: |
           sudo apt-get update
@@ -130,10 +118,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          node scripts/verify.mjs --only api
-          node scripts/verify.mjs --only rust
-          node scripts/verify.mjs --only web
-          node scripts/verify.mjs --only firmware
+          node scripts/verify.mjs --only api,rust,web,firmware
           pnpm run site:check
           pnpm run site:build
           pnpm exec biome check --error-on-warnings apps/site

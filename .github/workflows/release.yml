@@ -15,10 +15,10 @@ on:
         description: "Publish as a GitHub Pre-release"
         required: false
         type: boolean
-        default: true
+        default: false
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -119,6 +119,7 @@ jobs:
           make check
           make site-check
           make site-build
+          pnpm exec biome check --error-on-warnings apps/site
 
   build-macos:
     needs: prepare
@@ -273,7 +274,6 @@ jobs:
             pnpm --filter @mm3a/studio exec tauri build \
               --target aarch64-apple-darwin \
               --bundles "${MACOS_BUNDLES}" \
-              --config "${GITHUB_WORKSPACE}/apps/studio/src-tauri/tauri.macos.conf.json" \
               --config "${ADHOC_CFG}" \
               ${EXTRA_CONFIGS[@]+"${EXTRA_CONFIGS[@]}"} \
               --ci
@@ -296,6 +296,9 @@ jobs:
             cp -f "${UPDATER_TAR}" "dist-release/MM3A-Studio-${TAG}-aarch64.app.tar.gz"
             cp -f "${UPDATER_SIG}" "dist-release/MM3A-Studio-${TAG}-aarch64.app.tar.gz.sig"
           fi
+
+      - name: Verify macOS production dist purity
+        run: node scripts/verify_dist_purity.mjs
 
       - name: Build macOS CLI and daemon archive
         env:
@@ -471,6 +474,10 @@ jobs:
             Remove-Item -Recurse -Force -Path $workTmp -ErrorAction SilentlyContinue
           }
 
+      - name: Verify Windows production dist purity
+        shell: pwsh
+        run: node scripts/verify_dist_purity.mjs
+
       - name: Build Windows CLI and daemon archive
         shell: pwsh
         env:
@@ -637,6 +644,9 @@ jobs:
             fi
             cp -f "${APPIMAGE_SIG}" "dist-release/MM3A-Studio-${TAG}-amd64.AppImage.sig"
           fi
+
+      - name: Verify Linux production dist purity
+        run: node scripts/verify_dist_purity.mjs
 
       - name: Build Linux CLI and daemon archive
         env:
@@ -817,6 +827,9 @@ jobs:
 
           apksigner verify --verbose --print-certs "${SIGNED_APK}"
           ls -lh dist-release
+
+      - name: Verify Android production dist purity
+        run: node scripts/verify_dist_purity.mjs --target mobile
 
       - name: Upload Android release artifact
         uses: actions/upload-artifact@v7
@@ -1088,6 +1101,9 @@ jobs:
             ls -lh dist-release
           fi
 
+      - name: Verify iOS production dist purity
+        run: node scripts/verify_dist_purity.mjs --target mobile
+
       - name: Upload iOS release artifact
         uses: actions/upload-artifact@v7
         with:
@@ -1192,9 +1208,9 @@ jobs:
           assets_dir = Path("release-assets")
           updater_ready = (assets_dir / "latest.json").is_file()
           updater_status = (
-              "已签发 Ed25519 Minisign `latest.json`（支持桌面端应用内自动验签自升级）"
+              "已签发 `latest.json`（支持桌面端应用内自动验签自升级）"
               if updater_ready
-              else "未配置 `TAURI_SIGNING_PRIVATE_KEY`（桌面端应用内将自动引导前往本页手动下载）"
+              else "未配置签名密钥（桌面端应用内将自动引导前往本页手动下载）"
           )
           ios_signed = (assets_dir / f"MM3A-Studio-{tag}-ios.ipa").is_file()
           ios_asset = f"MM3A-Studio-{tag}-ios.ipa" if ios_signed else f"MM3A-Studio-{tag}-ios-unsigned.ipa"
@@ -1208,21 +1224,32 @@ jobs:
               f"""
               ---
 
-              ### 7 组签名、自升级与构建证明状态（Signing & Updater Matrix）
+              ### 安装说明
+
+              - **macOS（`MM3A-Studio-{tag}-aarch64.dmg`）**：若为未公证构建首次打开遇到系统提示，可执行 `xattr -cr "/Applications/MM3A Studio.app"` 后启动。
+              - **Windows（`MM3A-Studio-{tag}-x64.msi` / `MM3A-Studio-{tag}-x64-setup.exe`）**：若未配置代码签名证书，SmartScreen 可能提示未知发布者，可先参考下方验签信息核验后再点击「更多信息 → 仍要运行」。
+              - **Linux（`.deb` / `.rpm` / `.AppImage`）**：`.deb` 与 `.rpm` 自动安装并生效免 Root USB 访问权限；便携版 `.AppImage` 用户可运行 `packaging/linux/install-udev.sh` 完成授权。
+              - **Android（`MM3A-Studio-{tag}-arm64-v8a.apk`）**：正式发布签名包，适配最新 Android 机型，支持蓝牙与 USB-C OTG 双通道连接。
+              - **iOS（`{ios_asset}`）**：纯蓝牙无线直连（无需 MFi 认证）；未签名包支持 AltStore / SideStore / Sideloadly / Xcode Personal Team 侧载。
+
+              <details>
+              <summary>开发者验签与构建证明（Verification & Provenance）</summary>
+
+              #### 签名、自升级与构建证明状态
 
               | 平台 / 产物 | 分发包 | 签名与防篡改状态 |
               | --- | --- | --- |
               | **全端构建证明** | 全部发行包 + `latest.json` + `SHA256SUMS.txt` | **已签发 GitHub Sigstore / SLSA Build Provenance** |
               | **桌面应用自升级** | `latest.json` + `.app.tar.gz.sig` / `-setup.exe.sig` / `.AppImage.sig` | {updater_status} |
-              | **Android** | `MM3A-Studio-{tag}-arm64-v8a.apk` | **正式发布签名**（4096-bit RSA PKCS12 + 16 KB ELF 页对齐 + `apksigner verify`） |
+              | **Android** | `MM3A-Studio-{tag}-arm64-v8a.apk` | 正式发布签名安装包 |
               | **macOS** | `MM3A-Studio-{tag}-aarch64.dmg` / `mm3a-cli-{tag}-macos-aarch64.tar.gz` | 条件自动签名（已配 Developer ID 时自动签名/公证；未配证书时为 Ad-hoc） |
-              | **Windows** | `MM3A-Studio-{tag}-x64.msi` / `x64-setup.exe` / `mm3a-cli-{tag}-windows-x64.zip` | 条件自动签名（已配 Authenticode 证书时 `signtool` SHA-256 加签；未配时无签） |
+              | **Windows** | `MM3A-Studio-{tag}-x64.msi` / `x64-setup.exe` / `mm3a-cli-{tag}-windows-x64.zip` | 条件自动签名（已配代码签名证书时 `signtool` SHA-256 加签；未配时无签） |
               | **Linux** | `.deb` / `.rpm` / `.AppImage` / `mm3a-cli-{tag}-linux-x86_64.tar.gz` | GitHub Sigstore / SLSA 构建证明 + `SHA256SUMS.txt` |
               | **iOS** | `{ios_asset}` | {ios_status} |
 
-              ### 验证下载包（Verify Integrity & Provenance）
+              #### 校验命令
 
-              使用 [GitHub CLI (`gh`)](https://cli.github.com/) 可对本页任意发行包或 `SHA256SUMS.txt` 进行零信任 Sigstore / SLSA 来源验证：
+              使用 [GitHub CLI (`gh`)](https://cli.github.com/) 可对本页任意发行包或 `SHA256SUMS.txt` 进行来源验证：
 
               ```bash
               gh attestation verify <downloaded-file> -R {repo}
@@ -1232,13 +1259,9 @@ jobs:
               - macOS：`shasum -a 256 -c SHA256SUMS.txt`
               - Linux：`sha256sum -c SHA256SUMS.txt`
 
-              ### 安装与平台说明（Installation Notes）
+              详细验签与证书接入指南见 [`docs/RELEASE_SIGNING.md`](https://github.com/{repo}/blob/{tag}/docs/RELEASE_SIGNING.md)。
 
-              - **Android（`MM3A-Studio-{tag}-arm64-v8a.apk`）**：已使用正式发布密钥签名并通过 16 KB 页对齐校验，支持 BLE 与 USB-C OTG 双通道。
-              - **macOS（`MM3A-Studio-{tag}-aarch64.dmg`）**：若为 Ad-hoc 签名首次打开触发 Gatekeeper 提示，可执行 `xattr -cr "/Applications/MM3A Studio.app"` 后启动。
-              - **Windows（`MM3A-Studio-{tag}-x64.msi` / `MM3A-Studio-{tag}-x64-setup.exe`）**：未配置代码签名证书时 Windows SmartScreen 可能提示未知发布者，建议先用 `gh attestation verify` 验签后再点击「更多信息 → 仍要运行」。
-              - **Linux（`.deb` / `.rpm` / `.AppImage`）**：`.deb` 与 `.rpm` 自动安装并重载免 Root USB 规则（`35d8:012e`）；便携版 `.AppImage` 用户可运行 `packaging/linux/install-udev.sh` 完成授权。
-              - **iOS（`{ios_asset}`）**：纯 BLE GATT（零 MFi）；详细验签与全端证书接入指南见 [`docs/RELEASE_SIGNING.md`](https://github.com/{repo}/blob/{tag}/docs/RELEASE_SIGNING.md)。
+              </details>
               """
           ).strip()
 
@@ -1270,6 +1293,7 @@ jobs:
     needs:
       - prepare
       - publish
+    if: needs.prepare.outputs.prerelease != 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read

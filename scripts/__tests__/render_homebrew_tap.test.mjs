@@ -73,9 +73,25 @@ test('renderTapFiles: 正常渲染 Cask、Formula 与 README 内容完整且符�
   assert.match(formula, /#\{bin\}\/mm3a-cli --version/);
 
   const readme = files['README.md'];
+  assert.match(readme, /brew tap awsl1414\/tap && brew trust awsl1414\/tap/);
   assert.match(readme, /brew install --cask awsl1414\/tap\/mm3a-studio/);
   assert.match(readme, /brew install awsl1414\/tap\/mm3a-cli/);
   assert.match(readme, /v0\.1\.0/);
+  assert.match(readme, /xattr -cr/);
+});
+
+test('renderTapFiles: notarized=true 时省略 ad-hoc 与 xattr 提示', () => {
+  const files = renderTapFiles({
+    version: SAMPLE_VERSION,
+    checksumsContent: SAMPLE_CHECKSUMS,
+    notarized: true,
+  });
+
+  assert.doesNotMatch(files['Casks/mm3a-studio.rb'], /not Apple notarized/);
+  assert.doesNotMatch(files['Casks/mm3a-studio.rb'], /xattr -cr/);
+  assert.doesNotMatch(files['README.md'], /not Apple notarized/);
+  assert.doesNotMatch(files['README.md'], /xattr -cr/);
+  assert.match(files['README.md'], /brew tap awsl1414\/tap && brew trust awsl1414\/tap/);
 });
 
 test('renderTapFiles: 缺失任一必需资产时 fail-closed 报错', () => {

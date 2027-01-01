@@ -119,9 +119,19 @@ export function resolveRequiredChecksums(checksumMap, version) {
   return resolved;
 }
 
-export function renderCask({ version, repo, macosDmgSha256 }) {
+export function renderCask({ version, repo, macosDmgSha256, notarized = false }) {
   const validVersion = validateVersion(version);
   const validRepo = validateRepo(repo);
+
+  const caveatsBlock = notarized
+    ? ''
+    : `
+  caveats <<~EOS
+    MM3A Studio is currently ad-hoc signed and not Apple notarized.
+    If macOS Gatekeeper blocks the first launch, run:
+      xattr -cr "/Applications/MM3A Studio.app"
+  EOS
+`;
 
   return `cask "mm3a-studio" do
   version "${validVersion}"
@@ -148,14 +158,7 @@ export function renderCask({ version, repo, macosDmgSha256 }) {
     "~/Library/Preferences/com.mm3a.studio.plist",
     "~/Library/Saved Application State/com.mm3a.studio.savedState",
     "~/Library/WebKit/com.mm3a.studio",
-  ]
-
-  caveats <<~EOS
-    MM3A Studio is currently ad-hoc signed and not Apple notarized.
-    If macOS Gatekeeper blocks the first launch, run:
-      xattr -cr "/Applications/MM3A Studio.app"
-  EOS
-end
+  ]${caveatsBlock}end
 `;
 }
 
@@ -200,10 +203,19 @@ end
 `;
 }
 
-export function renderTapReadme({ version, repo, tapRepo = DEFAULT_TAP_REPO }) {
+export function renderTapReadme({ version, repo, tapRepo = DEFAULT_TAP_REPO, notarized = false }) {
   const validVersion = validateVersion(version);
   const validRepo = validateRepo(repo);
   const tapShort = deriveTapShortName(tapRepo);
+  const gatekeeperNote = notarized
+    ? ''
+    : `
+> **Gatekeeper note / 首次打开提示**：\`MM3A Studio.app\` is currently ad-hoc signed and not Apple notarized. If macOS Gatekeeper blocks launch, run:
+>
+> \`\`\`bash
+> xattr -cr "/Applications/MM3A Studio.app"
+> \`\`\`
+`;
 
   return `# Homebrew Tap for MM3A Studio
 
@@ -216,15 +228,10 @@ Official Homebrew Tap for [MM3A Studio](https://github.com/${validRepo}) — des
 ### macOS Desktop App (Apple Silicon) / macOS 桌面应用
 
 \`\`\`bash
+brew tap ${tapShort} && brew trust ${tapShort}
 brew install --cask ${tapShort}/mm3a-studio
 \`\`\`
-
-> **Gatekeeper note / 首次打开提示**：\`MM3A Studio.app\` is currently ad-hoc signed and not Apple notarized. If macOS Gatekeeper blocks launch, run:
->
-> \`\`\`bash
-> xattr -cr "/Applications/MM3A Studio.app"
-> \`\`\`
-
+${gatekeeperNote}
 ### CLI & Local Daemon (macOS Apple Silicon & Linux x86_64) / CLI 与本地守护进程
 
 \`\`\`bash
@@ -269,6 +276,7 @@ export function renderTapFiles({
   checksumsLabel = 'SHA256SUMS.txt',
   repo = DEFAULT_SOURCE_REPO,
   tapRepo = DEFAULT_TAP_REPO,
+  notarized = false,
 }) {
   const validVersion = validateVersion(version);
   const validRepo = validateRepo(repo);
@@ -281,6 +289,7 @@ export function renderTapFiles({
       version: validVersion,
       repo: validRepo,
       macosDmgSha256: resolved.macosDmg.sha256,
+      notarized,
     }),
     'Formula/mm3a-cli.rb': renderFormula({
       version: validVersion,
@@ -292,6 +301,7 @@ export function renderTapFiles({
       version: validVersion,
       repo: validRepo,
       tapRepo: validTapRepo,
+      notarized,
     }),
   };
 }
@@ -303,6 +313,7 @@ export function parseCliArgs(argv) {
     outDir: undefined,
     repo: DEFAULT_SOURCE_REPO,
     tapRepo: DEFAULT_TAP_REPO,
+    notarized: false,
     check: false,
     help: false,
   };
@@ -324,6 +335,9 @@ export function parseCliArgs(argv) {
         break;
       case '--tap-repo':
         options.tapRepo = argv[++index];
+        break;
+      case '--notarized':
+        options.notarized = true;
         break;
       case '--check':
         options.check = true;
@@ -348,6 +362,7 @@ function formatUsage() {
     --out-dir <output-dir> \\
     [--repo <owner/repo>] \\
     [--tap-repo <owner/homebrew-tap>] \\
+    [--notarized] \\
     [--check]
 `;
 }
@@ -380,6 +395,7 @@ export function runCli(argv = process.argv.slice(2)) {
     checksumsLabel: checksumsPath,
     repo: options.repo,
     tapRepo: options.tapRepo,
+    notarized: options.notarized,
   });
 
   const outDir = path.resolve(options.outDir);

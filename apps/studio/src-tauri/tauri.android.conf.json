@@ -3,8 +3,5 @@
   "build": {
     "beforeDevCommand": "MM3A_BUILD_TARGET=mobile pnpm dev",
     "beforeBuildCommand": "MM3A_BUILD_TARGET=mobile pnpm build"
-  },
-  "app": {
-    "macOSPrivateApi": true
   }
 }
