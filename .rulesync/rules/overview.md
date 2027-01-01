@@ -13,7 +13,7 @@ globs: ["**/*"]
 
 - **栈**：Rust Ed 2024（`unsafe_code="forbid"`, `mm3a-{protocol,fot,transport,community,ai,storage,core,daemon,cli}`）；Tauri 2（`162` Rust DTO→`types.generated.ts` SSOT，`objc2` `mm3a-macos-glass` + `notification` + `updater`）；Svelte 5 + TS + Vite 8 + Tailwind v4 + `bits-ui` + Vitest + Biome 2.6；BT8961B RV32IMC（27 洞 / 67 锚点，`63/96/101`）+ `uv` Unicorn（Check 1..8 + `U-09`/`U-10`/`U-RT`）+ 每日 `upstream-firmware-watch.yml`；`rulesync` + `OpenSpec 2.x`。
 - `README.md` / `docs/{FEATURE_TREE,ARCHITECTURE,ROADMAP}.md`：快速开始、5 端功能与非目标、Monorepo/守护进程架构与里程碑。
-- `docs/HARDWARE_PROTOCOL_SPEC.md` & `docs/research/README.md`：硬件 BOM、`.fot`、HID/UAC1/GAIA/`FF15` OTA、`v2` 布局、勘误 E-01..E-19 与逆向报告索引。
+- `docs/HARDWARE_PROTOCOL_SPEC.md` & `docs/research/README.md`：硬件 BOM、`.fot`、HID/UAC1/GAIA/`FF15` OTA、`v2` 布局、勘误 E-01..E-20 与逆向报告索引。
 - `docs/MOONDROP_COMMUNITY_API.md` & `api/`：社区 OpenAPI 3.1、`cli-json/`、`daemon-rpc/` 权威 Schema。
 - `docs/{VISUAL_DESIGN_AND_EASTER_EGGS,INTERACTION_AND_UX_SPEC}.md`：三主题彩蛋与全局交互/双窗规范。
 - `firmware/baselines/manifest.json` & `openspec/specs/`：官方基线清单与已归档主规格。
@@ -22,7 +22,7 @@ globs: ["**/*"]
 
 1. **固件能力优先与确定性边界**：按真实 `DeviceCapabilities`/`FirmwareTrack` 显式消费；严禁本地模拟原子命令、伪装 `v2-lite` 临时模式、缓存伪造 `HID 0x3E` RAM 或借道磨损 Flash 命令；校验明确边界，零盲猜兜底。
 2. **高性能与严格解耦**：UI 视图与业务逻辑物理分层（`.svelte` 禁直调底层 IPC），全栈 Async-First 零主线程阻塞，高频图形优先 GPU 合成管线，重计算按收益下沉 Rust `spawn_blocking` / Web Worker / WASM。
-3. **简体中文优先**：文档、规则、OpenSpec 与注释用自然简体中文，保留英文技术标识与 OpenSpec `SHALL`/`MUST`。
+3. **简体中文优先**：注释、`README.md`、发版说明（`CHANGELOG.md`/Release/Tag 备注）、提交说明、文档、规则与 OpenSpec 均用自然简体中文，保留英文技术标识与 OpenSpec `SHALL`/`MUST`。
 4. **SSOT 与 API-First**：跨进程/外部契约先落 `api/`；协议/容器/基线/常量与文案各自单一归口，禁跨层复制魔术数字或平行状态表。
 5. **全仓零 Panic 与零吞错**：生产 Rust 禁 `unsafe`/`unwrap()`/`expect()`/`panic!`；全栈禁 `.catch(() => default)`，错误经稳定 `code + details` 透传。
 6. **最新稳定版、零兼容壳与环境隔离**：优先最新稳定依赖与 API，禁 deprecated/legacy 及内部历史兼容壳/死代码（仅保留真实硬件与外部 API 契约）；Python/Unicorn 用 `uv`（`.venv/`）。
