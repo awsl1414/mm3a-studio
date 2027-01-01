@@ -28,8 +28,11 @@ impl DaemonRuntime {
             Ok(p) => p,
             Err(err) => return RpcResponse::err(id, self.current_revision(), err),
         };
-        let (has_hid, _has_ble) = self.controller.transport_status().await;
-        let uses_hid = has_hid && self.controller.capabilities().supports_hid_input_switch;
+        let (has_hid, has_ble) = self.controller.transport_status().await;
+        let caps = self.controller.capabilities();
+        let uses_hid = has_hid && caps.supports_hid_input_switch;
+        let pure_ble_to_usb =
+            parsed.source == InputSource::Usb && !has_hid && has_ble && caps.supports_ble_gaia_f31;
         let frame_hex = if uses_hid {
             hid::encode_input_source_write(parsed.source)
                 .map_or_default(|f| bytes_to_hex(&f[..4 + usize::from(f[3])]))
@@ -38,8 +41,20 @@ impl DaemonRuntime {
         };
         match self.controller.set_input_source(parsed.source).await {
             Ok(()) => {
-                self.build_mutation_response(id, "set_input_source", frame_hex)
-                    .await
+                // 若原本经 HID 尝试但透明容灾至纯 BLE 切向 USB，同样同步 usb_keepalive_enabled。
+                let (after_hid, after_ble) = self.controller.transport_status().await;
+                let sync_usb_keepalive = pure_ble_to_usb
+                    || (parsed.source == InputSource::Usb
+                        && !after_hid
+                        && after_ble
+                        && caps.supports_ble_gaia_f31);
+                self.build_optimistic_input_switch_response(
+                    id,
+                    parsed.source,
+                    frame_hex,
+                    sync_usb_keepalive,
+                )
+                .await
             }
             Err(err) => RpcResponse::err(id, self.current_revision(), map_core_error(err)),
         }

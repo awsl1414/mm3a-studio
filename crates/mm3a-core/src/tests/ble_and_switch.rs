@@ -958,3 +958,185 @@ async fn pure_ble_switch_immediately_returns_disconnected_when_link_drops() {
     );
     assert_eq!(ctrl.transport_status().await, (false, false));
 }
+
+#[tokio::test]
+async fn dual_transport_rapid_usb_to_aux_to_optical_detaches_hid_preserves_ble_and_capabilities() {
+    let hid_mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full));
+    let ble_mock = Arc::new(RecordingF23BleTransport::new(FirmwareTrack::V2Full, 0));
+    let ctrl = Mm3aController::with_timing(
+        Some(hid_mock.clone()),
+        Some(ble_mock.clone()),
+        ControllerTiming::fast_for_tests(),
+    );
+    assert_eq!(
+        ctrl.probe_capabilities().await.unwrap().track,
+        FirmwareTrack::V2Full
+    );
+    assert_eq!(ctrl.transport_status().await, (true, true));
+    assert!(!ctrl.needs_capability_probe());
+
+    let hid_writes_before = hid_mock.hid_tx_log().len();
+
+    // 第 1 次点击 USB -> AUX：经 HID 0x2D 下发后立即主动卸载失效 HID，但保留 BLE 与已探测能力。
+    ctrl.set_input_source(InputSource::Aux).await.unwrap();
+    assert_eq!(
+        hid_mock.hid_tx_log().len(),
+        hid_writes_before + 1,
+        "第 1 次离开 USB 应经 HID 0x2D 下发"
+    );
+    assert_eq!(
+        ctrl.transport_status().await,
+        (false, true),
+        "离开 USB 后必须立即释放死 HID 句柄并保留健康 BLE"
+    );
+    assert_eq!(ctrl.track(), FirmwareTrack::V2Full);
+    assert!(
+        !ctrl.needs_capability_probe(),
+        "双链路退 USB 时物理设备未变，不得清空能力矩阵或要求复探"
+    );
+    assert_eq!(ble_mock.recorded().len(), 0);
+
+    // 第 2 次快速点击 AUX -> 光纤：直接走健康 BLE GAIA F23，零误差、零死 HID 写入。
+    ctrl.set_input_source(InputSource::Optical).await.unwrap();
+    assert_eq!(
+        hid_mock.hid_tx_log().len(),
+        hid_writes_before + 1,
+        "第 2 次切源绝不得再写向已失效 HID 句柄"
+    );
+    assert_eq!(ctrl.transport_status().await, (false, true));
+    assert_eq!(
+        ble_mock.recorded(),
+        vec![mm3a_protocol::gaia::f23_set_input_source(
+            InputSource::Optical
+        )]
+    );
+}
+
+#[tokio::test]
+async fn dead_hid_handle_transparently_fails_over_to_healthy_ble_within_same_call() {
+    use mm3a_transport::{BoxFuture, HidTransport, PhysicalDeviceIdentity};
+
+    struct FailingHidTransport {
+        inner: InMemoryMockTransport,
+        fail_writes_with_disconnect: bool,
+        write_attempts: std::sync::atomic::AtomicUsize,
+    }
+
+    impl HidTransport for FailingHidTransport {
+        fn write_report<'a>(
+            &'a self,
+            frame: &'a [u8; 64],
+        ) -> BoxFuture<'a, Result<(), TransportError>> {
+            let is_input_switch = frame[0] == 0x4B && frame[1] == 0x01 && frame[2] == 0x2D;
+            Box::pin(async move {
+                if is_input_switch {
+                    self.write_attempts.fetch_add(1, Ordering::AcqRel);
+                    return if self.fail_writes_with_disconnect {
+                        Err(TransportError::Disconnected)
+                    } else {
+                        Err(TransportError::Io {
+                            message: "HID 写入失败：设备句柄已物理断开".to_owned(),
+                        })
+                    };
+                }
+                HidTransport::write_report(&self.inner, frame).await
+            })
+        }
+
+        fn read_report(
+            &self,
+            timeout_ms: u64,
+        ) -> BoxFuture<'_, Result<Option<[u8; 64]>, TransportError>> {
+            HidTransport::read_report(&self.inner, timeout_ms)
+        }
+
+        fn identity(&self) -> Option<&PhysicalDeviceIdentity> {
+            HidTransport::identity(&self.inner)
+        }
+    }
+
+    for fail_with_disconnect in [false, true] {
+        let failing_hid = Arc::new(FailingHidTransport {
+            inner: InMemoryMockTransport::new(FirmwareTrack::V2Full),
+            fail_writes_with_disconnect: fail_with_disconnect,
+            write_attempts: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let healthy_ble = Arc::new(RecordingF23BleTransport::new(FirmwareTrack::V2Full, 0));
+        let ctrl = Mm3aController::with_timing(
+            Some(failing_hid.clone()),
+            Some(healthy_ble.clone()),
+            ControllerTiming::fast_for_tests(),
+        );
+        ctrl.probe_capabilities().await.unwrap();
+
+        // 单次调用内 HID 写失败必须仅驱逐 HID 并当场透明回落 BLE F23，零报错零断联。
+        ctrl.set_input_source(InputSource::Aux).await.unwrap();
+        assert_eq!(failing_hid.write_attempts.load(Ordering::Acquire), 1);
+        assert_eq!(ctrl.transport_status().await, (false, true));
+        assert_eq!(ctrl.track(), FirmwareTrack::V2Full);
+        assert!(!ctrl.needs_capability_probe());
+        assert_eq!(
+            healthy_ble.recorded(),
+            vec![mm3a_protocol::gaia::f23_set_input_source(InputSource::Aux)]
+        );
+    }
+
+    // 纯 USB（无 BLE）遇到死 HID 时，返回带 Hid 通道标记的错误，绝不误标为 BLE 错误。
+    let pure_dead_hid = Arc::new(FailingHidTransport {
+        inner: InMemoryMockTransport::new(FirmwareTrack::V2Full),
+        fail_writes_with_disconnect: true,
+        write_attempts: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let pure_usb_ctrl = Mm3aController::with_timing(
+        Some(pure_dead_hid),
+        None,
+        ControllerTiming::fast_for_tests(),
+    );
+    pure_usb_ctrl.probe_capabilities().await.unwrap();
+    let err = pure_usb_ctrl
+        .set_input_source(InputSource::Aux)
+        .await
+        .unwrap_err();
+    assert!(err.is_hid_transport_error());
+    assert!(!err.is_ble_transport_error());
+    assert_eq!(
+        err.transport_channel(),
+        Some(crate::error::TransportChannel::Hid)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_input_switch_cooldown_sleep_does_not_block_concurrent_status_or_volume_ops() {
+    let ble = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full));
+    let mut timing = ControllerTiming::fast_for_tests();
+    timing.input_switch_settle_ms = 200;
+    let ctrl = Arc::new(Mm3aController::with_timing(None, Some(ble), timing));
+    ctrl.probe_capabilities().await.unwrap();
+
+    // 第 1 次 BLE 切源立即完成并记录冷却起点。
+    ctrl.set_input_source(InputSource::Aux).await.unwrap();
+
+    // 第 2 次 BLE 切源进入 200 ms 冷却期；期间不得持有 session.state 大锁。
+    let switch_ctrl = Arc::clone(&ctrl);
+    let switch_task =
+        tokio::spawn(async move { switch_ctrl.set_input_source(InputSource::Optical).await });
+
+    // 让 switch_task 进入锁外冷却 sleep，再发起并发快照与音量查询。
+    tokio::task::yield_now().await;
+    let concurrent_start = tokio::time::Instant::now();
+    let snap = ctrl.read_device_snapshot("1.2.5-v2-full").await.unwrap();
+    ctrl.set_master_volume(18, Some(false)).await.unwrap();
+    let concurrent_elapsed = concurrent_start.elapsed();
+
+    assert_eq!(snap.track, FirmwareTrack::V2Full);
+    assert!(
+        concurrent_elapsed < Duration::from_millis(50),
+        "BLE 切源冷却等待不得持有 session.state 大锁，但并发操作阻塞了 {concurrent_elapsed:?}"
+    );
+
+    switch_task.await.unwrap().unwrap();
+    assert!(
+        concurrent_start.elapsed() >= Duration::from_millis(190),
+        "第 2 次 BLE 切源仍须完整遵守 200 ms 硬件冷却间隔"
+    );
+}

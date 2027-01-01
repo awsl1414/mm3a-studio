@@ -133,6 +133,51 @@ impl DaemonRuntime {
             .await
     }
 
+    /// 切源成功后的无盲读乐观响应构造：严禁在 BT8961B 400–1,600 ms 切模黑洞内立刻发快照读，
+    /// 改为基于缓存快照原地更新 `source`/`internal_mode`（及纯 BLE 切 USB 时的 `usb_keepalive_enabled`），
+    /// 并附带 `reason: "input_switch_optimistic"` 广播事件，留待 2.2 s 静默窗结束后自然对账。
+    pub(super) async fn build_optimistic_input_switch_response(
+        &self,
+        id: RequestId,
+        target: InputSource,
+        frame_hex: String,
+        sync_usb_keepalive_enabled: bool,
+    ) -> RpcResponse {
+        let rev = self.bump_revision();
+        let track = self.controller.track();
+        let mut snapshot = self.fallback_snapshot_for_track(track).await;
+        snapshot.source = target;
+        snapshot.internal_mode = target.internal_mode();
+        if sync_usb_keepalive_enabled {
+            snapshot.usb_keepalive_enabled = true;
+        }
+        *self
+            .last_snapshot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(snapshot.clone());
+
+        if let Ok(mut snap_val) = serde_json::to_value(&snapshot) {
+            if let Some(obj) = snap_val.as_object_mut() {
+                obj.insert("reason".to_owned(), json!("input_switch_optimistic"));
+            }
+            self.publish_event(EventTopic::DeviceSnapshotUpdated, rev, snap_val);
+        }
+
+        RpcResponse::ok(
+            id,
+            rev,
+            json!({
+                "backend": "daemon",
+                "track": track,
+                "action": "set_input_source",
+                "applied": true,
+                "optimistic": true,
+                "transportFrameHex": frame_hex,
+                "snapshot": snapshot,
+            }),
+        )
+    }
+
     pub(super) async fn handle_device_list(&self, id: RequestId, rev: u64) -> RpcResponse {
         if !self.is_ota_in_progress() {
             let _ = self.controller.prune_disconnected_ble().await;

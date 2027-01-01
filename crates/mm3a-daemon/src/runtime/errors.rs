@@ -64,7 +64,10 @@ fn map_guard_core_error(err: &CoreError, message: &str) -> Option<RpcErrorObject
             RpcErrorCode::TransportIo,
             message,
             true,
-            Some(json!({ "reason": "acm8625s_i2c_nack" })),
+            Some(json!({
+                "reason": "acm8625s_i2c_nack",
+                "channel": "hid",
+            })),
         ));
     }
     if err.is_ble_guard_non_bt_rejected() {
@@ -74,6 +77,7 @@ fn map_guard_core_error(err: &CoreError, message: &str) -> Option<RpcErrorObject
             true,
             Some(json!({
                 "reason": "ble_guard_non_bt_rejected",
+                "channel": "ble",
                 "attErrorCode": "0x08",
             })),
         ));
@@ -91,6 +95,7 @@ fn device_not_found_error(reason: &'static str, message: String) -> RpcErrorObje
 }
 
 fn map_core_error_variant(err: CoreError, message: String) -> RpcErrorObject {
+    let transport_channel = err.transport_channel();
     match err {
         CoreError::HidNotConnected => device_not_found_error("hid_not_connected", message),
         CoreError::BleNotConnected => device_not_found_error("ble_not_connected", message),
@@ -166,11 +171,20 @@ fn map_core_error_variant(err: CoreError, message: String) -> RpcErrorObject {
             true,
             Some(json!({
                 "reason": "ble_timeout",
+                "channel": "ble",
                 "operation": operation,
                 "timeoutMs": timeout_ms,
             })),
         ),
-        CoreError::Transport(_) => rpc_error(RpcErrorCode::TransportIo, message, true, None),
+        CoreError::Transport(_) => {
+            let details = transport_channel.map(|channel| {
+                json!({
+                    "reason": "transport_io",
+                    "channel": channel.as_str(),
+                })
+            });
+            rpc_error(RpcErrorCode::TransportIo, message, true, details)
+        }
         CoreError::Ota(inner) => map_ota_error(inner),
         CoreError::Protocol(
             ProtocolError::InvalidParameter { .. }

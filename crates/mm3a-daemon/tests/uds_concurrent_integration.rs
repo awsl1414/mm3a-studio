@@ -1031,3 +1031,206 @@ async fn daemon_concurrent_bind_allows_exactly_one_instance() {
     assert_eq!(ok_count, 1, "并发双启只能有 1 个实例成功绑定");
     assert_eq!(in_use_count, 3, "其余 3 个实例必须返回 EndpointInUse");
 }
+
+struct CountingSnapshotTransport {
+    inner: InMemoryMockTransport,
+    hid_snapshot_reads: std::sync::atomic::AtomicUsize,
+    ble_snapshot_reads: std::sync::atomic::AtomicUsize,
+}
+
+impl CountingSnapshotTransport {
+    fn new(track: FirmwareTrack) -> Self {
+        Self {
+            inner: InMemoryMockTransport::new(track),
+            hid_snapshot_reads: std::sync::atomic::AtomicUsize::new(0),
+            ble_snapshot_reads: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    fn total_snapshot_reads(&self) -> usize {
+        self.hid_snapshot_reads.load(Ordering::Acquire)
+            + self.ble_snapshot_reads.load(Ordering::Acquire)
+    }
+}
+
+impl mm3a_transport::HidTransport for CountingSnapshotTransport {
+    fn write_report<'a>(
+        &'a self,
+        frame: &'a [u8; 64],
+    ) -> mm3a_transport::BoxFuture<'a, Result<(), mm3a_transport::TransportError>> {
+        if frame[0] == mm3a_protocol::constants::HID_REPORT_ID
+            && frame[1] == mm3a_protocol::constants::HID_OP_READ
+            && frame[2] == mm3a_protocol::HidCommand::StatusSnapshot as u8
+        {
+            self.hid_snapshot_reads.fetch_add(1, Ordering::AcqRel);
+        }
+        mm3a_transport::HidTransport::write_report(&self.inner, frame)
+    }
+
+    fn read_report(
+        &self,
+        timeout_ms: u64,
+    ) -> mm3a_transport::BoxFuture<'_, Result<Option<[u8; 64]>, mm3a_transport::TransportError>>
+    {
+        mm3a_transport::HidTransport::read_report(&self.inner, timeout_ms)
+    }
+
+    fn identity(&self) -> Option<&mm3a_transport::PhysicalDeviceIdentity> {
+        mm3a_transport::HidTransport::identity(&self.inner)
+    }
+}
+
+impl mm3a_transport::BleTransport for CountingSnapshotTransport {
+    fn write_gaia<'a>(
+        &'a self,
+        pdu: &'a [u8],
+    ) -> mm3a_transport::BoxFuture<'a, Result<(), mm3a_transport::TransportError>> {
+        if pdu.len() >= 4
+            && pdu[2] == mm3a_protocol::GaiaFeature::UnifiedV2.request_byte()
+            && pdu[3] == mm3a_protocol::gaia_ops::F31_GET_COMPACT_SNAPSHOT
+        {
+            self.ble_snapshot_reads.fetch_add(1, Ordering::AcqRel);
+        }
+        mm3a_transport::BleTransport::write_gaia(&self.inner, pdu)
+    }
+
+    fn read_gaia_notification(
+        &self,
+        timeout_ms: u64,
+    ) -> mm3a_transport::BoxFuture<'_, Result<Option<Vec<u8>>, mm3a_transport::TransportError>>
+    {
+        mm3a_transport::BleTransport::read_gaia_notification(&self.inner, timeout_ms)
+    }
+
+    fn write_ota<'a>(
+        &'a self,
+        data: &'a [u8],
+    ) -> mm3a_transport::BoxFuture<'a, Result<(), mm3a_transport::TransportError>> {
+        mm3a_transport::BleTransport::write_ota(&self.inner, data)
+    }
+
+    fn read_ota_notification(
+        &self,
+        timeout_ms: u64,
+    ) -> mm3a_transport::BoxFuture<'_, Result<Option<Vec<u8>>, mm3a_transport::TransportError>>
+    {
+        mm3a_transport::BleTransport::read_ota_notification(&self.inner, timeout_ms)
+    }
+
+    fn identity(&self) -> Option<&mm3a_transport::BleDeviceIdentity> {
+        mm3a_transport::BleTransport::identity(&self.inner)
+    }
+
+    fn negotiated_mtu(&self) -> usize {
+        mm3a_transport::BleTransport::negotiated_mtu(&self.inner)
+    }
+
+    fn is_connected(&self) -> bool {
+        mm3a_transport::BleTransport::is_connected(&self.inner)
+    }
+
+    fn disconnect(
+        &self,
+    ) -> mm3a_transport::BoxFuture<'_, Result<(), mm3a_transport::TransportError>> {
+        mm3a_transport::BleTransport::disconnect(&self.inner)
+    }
+}
+
+#[tokio::test]
+async fn daemon_set_input_source_updates_optimistic_snapshot_without_post_mutation_read_storm() {
+    let sock = unique_socket_path("optimistic-switch");
+    let transport = Arc::new(CountingSnapshotTransport::new(FirmwareTrack::V2Full));
+    let ctrl = Arc::new(Mm3aController::with_timing(
+        Some(transport.clone()),
+        Some(transport.clone()),
+        ControllerTiming::fast_for_tests(),
+    ));
+    ctrl.probe_capabilities().await.unwrap();
+
+    let runtime = Arc::new(DaemonRuntime::with_controller(
+        DaemonConfig {
+            endpoint: sock.clone(),
+            max_clients: 8,
+        },
+        ctrl,
+    ));
+    let server = DaemonServer::new(Arc::clone(&runtime));
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let handle = tokio::spawn(async move { server.serve_until(shutdown_rx).await });
+    wait_for_socket(&sock).await;
+
+    let mut subscriber = DaemonClient::connect(&sock, "studio-sub").await.unwrap();
+    assert!(
+        subscriber
+            .subscribe(&[EventTopic::DeviceSnapshotUpdated])
+            .await
+            .unwrap()
+            .ok
+    );
+    let backend = DaemonRpcBackend::new(&sock, "studio-switch");
+
+    // 预热一次快照缓存（保留音量/EQ 等既有字段）。
+    let (_, initial_snap) = backend.snapshot().await.unwrap();
+    assert_eq!(initial_snap.source, InputSource::Usb);
+    let reads_before = transport.total_snapshot_reads();
+    assert!(reads_before >= 1);
+
+    // 1. 双链路 USB -> Optical：主动卸载死 HID 且零写后盲读，乐观更新缓存并广播 reason 标记。
+    let (rev_opt, opt_res) = backend
+        .set_input_source(InputSource::Optical, None)
+        .await
+        .unwrap();
+    assert_eq!(opt_res["applied"], json!(true));
+    assert_eq!(opt_res["optimistic"], json!(true));
+    assert_eq!(opt_res["snapshot"]["source"], json!("Optical"));
+    assert_eq!(
+        opt_res["snapshot"]["internal_mode"],
+        json!(InputSource::Optical.internal_mode())
+    );
+    assert_eq!(
+        transport.total_snapshot_reads(),
+        reads_before,
+        "handle_set_input_source 不得触发立即写后快照盲读风暴"
+    );
+
+    let evt_opt = tokio::time::timeout(Duration::from_secs(2), subscriber.next_event())
+        .await
+        .expect("等待乐观快照事件超时")
+        .unwrap()
+        .expect("应收到 DeviceSnapshotUpdated 事件");
+    assert_eq!(evt_opt.revision, rev_opt);
+    assert_eq!(evt_opt.payload["source"], json!("Optical"));
+    assert_eq!(evt_opt.payload["reason"], json!("input_switch_optimistic"));
+
+    // 2. 纯 BLE（HID 已在上一步卸载）切回 USB：同步乐观置位 usb_keepalive_enabled=true 且仍零快照盲读。
+    let (rev_usb, usb_res) = backend
+        .set_input_source(InputSource::Usb, None)
+        .await
+        .unwrap();
+    assert_eq!(usb_res["applied"], json!(true));
+    assert_eq!(usb_res["snapshot"]["source"], json!("Usb"));
+    assert_eq!(
+        usb_res["snapshot"]["internal_mode"],
+        json!(InputSource::Usb.internal_mode())
+    );
+    assert_eq!(usb_res["snapshot"]["usb_keepalive_enabled"], json!(true));
+    assert_eq!(
+        transport.total_snapshot_reads(),
+        reads_before,
+        "纯 BLE 切回 USB 同样不得触发立即写后快照盲读风暴"
+    );
+
+    let evt_usb = tokio::time::timeout(Duration::from_secs(2), subscriber.next_event())
+        .await
+        .expect("等待切回 USB 乐观快照事件超时")
+        .unwrap()
+        .expect("应收到切回 USB 的 DeviceSnapshotUpdated 事件");
+    assert_eq!(evt_usb.revision, rev_usb);
+    assert_eq!(evt_usb.payload["source"], json!("Usb"));
+    assert_eq!(evt_usb.payload["usb_keepalive_enabled"], json!(true));
+    assert_eq!(evt_usb.payload["reason"], json!("input_switch_optimistic"));
+
+    drop(subscriber);
+    let _ = shutdown_tx.send(true);
+    handle.await.unwrap().unwrap();
+}

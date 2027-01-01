@@ -1,6 +1,7 @@
 //! `Mm3aController` 音频控制 API：PEQ、AutoEQ/APO、预增益、主音量、输入源、声道平衡与反转。
 
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use mm3a_protocol::{
     AutoEqOptions, AutoEqSolution, EqPreset, FrPoint, InputSource, MuteAction, PeqBand,
@@ -9,7 +10,7 @@ use mm3a_protocol::{
 
 use super::Mm3aController;
 use crate::commands::{self, ImportedApoPeq, PreGainWritePurpose};
-use crate::error::CoreError;
+use crate::error::{CoreError, TransportChannel};
 use crate::session::{self, SessionGeneration};
 
 impl Mm3aController {
@@ -131,7 +132,9 @@ impl Mm3aController {
         let caps = self.capabilities();
         let mut st = self.session.state.lock().await;
         self.session.verify_current_live()?;
-        commands::step_pre_gain_db_locked(&mut st, &caps, self.timing, delta_db, purpose).await
+        commands::step_pre_gain_db_locked(&mut st, &caps, self.timing, delta_db, purpose)
+            .await
+            .map_err(|err| err.with_transport_channel(TransportChannel::Hid))
     }
 
     /// 携带显式代际令牌写入 `PRE_GAIN`，旧代际请求将被立即拦截返回 `CoreError::StaleGeneration`。
@@ -145,7 +148,9 @@ impl Mm3aController {
         let caps = self.capabilities();
         let mut st = self.session.state.lock().await;
         self.session.verify_live(gen_token.0)?;
-        commands::set_pre_gain_db_locked(&mut st, &caps, self.timing, db, purpose).await
+        commands::set_pre_gain_db_locked(&mut st, &caps, self.timing, db, purpose)
+            .await
+            .map_err(|err| err.with_transport_channel(TransportChannel::Hid))
     }
 
     /// 按官方 `duckPreGainOnEqWrite` 防爆音规程写入多段 `PEQ`（自动计算防削波余量，`v2` 单次 `0x01` 提交）。
@@ -225,27 +230,92 @@ impl Mm3aController {
         .await
     }
 
-    /// 切换输入源（USB 走 `HID 0x2D`，纯 BLE 走 `GAIA F23`）。
+    /// 在获取 `session.state` 异步大锁前计算纯 BLE 连续切源的剩余冷却时长。
+    fn pending_ble_switch_cooldown_unlocked(&self) -> Duration {
+        let timing = self.timing;
+        if timing.input_switch_settle_ms == 0 {
+            return Duration::ZERO;
+        }
+        let cooldown = self.ble_switch_cooldown_snapshot();
+        let Some(last_at) = cooldown.last_switch_at else {
+            return Duration::ZERO;
+        };
+        let settle_ms = if timing.input_switch_settle_ms == session::DEFAULT_INPUT_SWITCH_SETTLE_MS
+        {
+            match cooldown.last_target {
+                Some(InputSource::Bluetooth) => session::DEFAULT_BT_INPUT_SWITCH_SETTLE_MS,
+                _ => session::DEFAULT_NON_BT_INPUT_SWITCH_SETTLE_MS,
+            }
+        } else {
+            timing.input_switch_settle_ms
+        };
+        Duration::from_millis(settle_ms).saturating_sub(last_at.elapsed())
+    }
+
+    /// 切换输入源（USB 走 `HID 0x2D`，纯 BLE 走 `GAIA F23`；退 USB 主动卸载死 HID 并在双链下透明容灾）。
     pub async fn set_input_source(&self, source: InputSource) -> Result<(), CoreError> {
+        const MAX_COOLDOWN_YIELDS: usize = 3;
+
         self.session.verify_current_live()?;
         let caps = self.capabilities();
-        let mut st = self.session.state.lock().await;
-        self.session.verify_current_live()?;
-        tracing::debug!(?source, track = ?caps.track, "mm3a-core 下发输入源切换");
-        let res = commands::set_input_source_locked(&mut st, &caps, self.timing, source).await;
-        match res {
-            Ok(()) => {
-                self.last_input_switch_ms
-                    .store(session::current_unix_ms(), Ordering::Release);
-                tracing::info!(?source, "mm3a-core 输入源切换完成");
-                Ok(())
-            }
-            Err(err) => {
-                tracing::warn!(?source, error = %err, "mm3a-core 输入源切换失败");
-                self.evict_ble_if_disconnected(&mut st, &err);
-                Err(err)
+
+        // 若预期直接走 BLE F23，在获取 session.state 大锁之前完成 850/1,150 ms 冷却等待，
+        // 避免长睡期间饿死并发状态读取、音量与 PEQ 调节。
+        if (!self.hid_attached.load(Ordering::Acquire) || !caps.supports_hid_input_switch)
+            && self.ble_attached.load(Ordering::Acquire)
+            && caps.supports_ble_gaia_f23
+        {
+            let remaining = self.pending_ble_switch_cooldown_unlocked();
+            if !remaining.is_zero() {
+                session::record_user_control_op();
+                tokio::time::sleep(remaining).await;
+                session::record_user_control_op();
+                self.session.verify_current_live()?;
             }
         }
+
+        for attempt in 0..=MAX_COOLDOWN_YIELDS {
+            let mut st = self.session.state.lock().await;
+            self.session.verify_current_live()?;
+            let had_hid = st.hid.is_some();
+            let allow_yield = attempt < MAX_COOLDOWN_YIELDS;
+            tracing::debug!(?source, track = ?caps.track, attempt, "mm3a-core 下发输入源切换");
+            let res =
+                commands::set_input_source_locked(&mut st, &caps, self.timing, source, allow_yield)
+                    .await;
+            self.sync_transport_mirrors_locked(&st);
+            self.sync_ble_switch_cooldown(
+                st.last_ble_input_switch_at,
+                st.last_ble_input_switch_target,
+            );
+
+            match res {
+                Ok(None) => {
+                    // 仅在退 USB 后失去唯一传输链路时标记能力需重探；若健康 BLE 仍在，零重探无缝承接后续切源。
+                    if had_hid && st.hid.is_none() && st.ble.is_none() {
+                        self.capabilities_stale.store(true, Ordering::Release);
+                    }
+                    self.last_input_switch_ms
+                        .store(session::current_unix_ms(), Ordering::Release);
+                    tracing::info!(?source, "mm3a-core 输入源切换完成");
+                    return Ok(());
+                }
+                Ok(Some(remaining)) => {
+                    drop(st);
+                    session::record_user_control_op();
+                    tokio::time::sleep(remaining).await;
+                    session::record_user_control_op();
+                    self.session.verify_current_live()?;
+                }
+                Err(err) => {
+                    tracing::warn!(?source, error = %err, "mm3a-core 输入源切换失败");
+                    self.evict_ble_if_disconnected(&mut st, &err);
+                    return Err(err);
+                }
+            }
+        }
+
+        Ok(())
     }
 
     /// 切换 EQ 预设槽位。

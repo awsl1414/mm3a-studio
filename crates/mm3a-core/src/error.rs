@@ -2,10 +2,26 @@
 
 use mm3a_protocol::constants::BLE_ATT_ERR_INSUFFICIENT_AUTH;
 use mm3a_protocol::{FirmwareTrack, ProtocolError};
-use mm3a_transport::TransportError;
+use mm3a_transport::{IdentityRejection, TransportError};
 use thiserror::Error;
 
 use crate::ota::OtaError;
+
+/// 传输错误所属物理通道，供上层按通道精准驱逐失效链路而不误杀健康对端链路。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TransportChannel {
+    Hid,
+    Ble,
+}
+
+impl TransportChannel {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Hid => "hid",
+            Self::Ble => "ble",
+        }
+    }
+}
 
 /// [`crate::Mm3aController`] 返回的错误枚举。
 #[derive(Debug, Error)]
@@ -88,6 +104,75 @@ impl CoreError {
 
     /// 免拆机调试台 `ACM8625S` I2C 分频/相位/DRC 安全护栏拦截的强类型字段标记。
     pub const FIELD_DEBUG_GUARD_VIOLATION: &'static str = "acm8625s_debug_guard";
+
+    /// USB HID 通道传输错误的结构化前缀标记（保持 `CoreError::Transport` 变体向后兼容）。
+    pub const TRANSPORT_CHANNEL_TAG_HID: &'static str = "[HID]";
+
+    /// BLE 通道传输错误的结构化前缀标记（保持 `CoreError::Transport` 变体向后兼容）。
+    pub const TRANSPORT_CHANNEL_TAG_BLE: &'static str = "[BLE]";
+
+    /// 为底层传输错误附加显式物理通道上下文（保持 `CoreError::Transport` 变体形态对下游兼容）。
+    ///
+    /// - USB HID 上的 `Disconnected` 会包装为带 `[HID]` 标记的 `TransportError::Io`，
+    ///   防止调用方将 HID 物理断联误判为 BLE 断连而连杀健康 BLE 句柄；
+    /// - BLE 上的 `Disconnected` 保留 `TransportError::Disconnected` 原变体兼容既有断言。
+    pub fn transport_on(channel: TransportChannel, err: TransportError) -> Self {
+        match (channel, err) {
+            (TransportChannel::Hid, TransportError::Disconnected) => {
+                Self::Transport(TransportError::Io {
+                    message: format!("{} USB HID 传输连接已断开", Self::TRANSPORT_CHANNEL_TAG_HID),
+                })
+            }
+            (TransportChannel::Hid, TransportError::Io { message }) => {
+                Self::Transport(TransportError::Io {
+                    message: tag_channel_message(Self::TRANSPORT_CHANNEL_TAG_HID, message),
+                })
+            }
+            (TransportChannel::Ble, TransportError::Io { message }) => {
+                Self::Transport(TransportError::Io {
+                    message: tag_channel_message(Self::TRANSPORT_CHANNEL_TAG_BLE, message),
+                })
+            }
+            (TransportChannel::Ble, TransportError::Timeout { timeout_ms }) => {
+                Self::Transport(TransportError::Io {
+                    message: format!(
+                        "{} 等待设备响应超时（{timeout_ms} ms）",
+                        Self::TRANSPORT_CHANNEL_TAG_BLE
+                    ),
+                })
+            }
+            (_, other) => Self::Transport(other),
+        }
+    }
+
+    /// 为已有 `CoreError` 补充通道上下文（仅对 `CoreError::Transport` 生效）。
+    #[must_use]
+    pub fn with_transport_channel(self, channel: TransportChannel) -> Self {
+        match self {
+            Self::Transport(err) => Self::transport_on(channel, err),
+            other => other,
+        }
+    }
+
+    /// 识别传输/连接错误所属物理通道（`Hid` 或 `Ble`）；无法唯一定位时返回 `None`。
+    pub fn transport_channel(&self) -> Option<TransportChannel> {
+        match self {
+            Self::HidNotConnected | Self::HidCommandCollision { .. } => Some(TransportChannel::Hid),
+            Self::BleNotConnected | Self::BleResponseTimeout { .. } => Some(TransportChannel::Ble),
+            Self::Transport(err) => transport_error_channel(err),
+            _ => None,
+        }
+    }
+
+    /// 判断该错误是否明确来源于 USB HID 通道。
+    pub fn is_hid_transport_error(&self) -> bool {
+        self.transport_channel() == Some(TransportChannel::Hid)
+    }
+
+    /// 判断该错误是否明确来源于 BLE 通道。
+    pub fn is_ble_transport_error(&self) -> bool {
+        self.transport_channel() == Some(TransportChannel::Ble)
+    }
 
     /// 构造参数/业务前置校验失败错误（保持 `CoreError` 枚举变体对下游向后兼容）。
     pub fn invalid_input(field: &'static str, reason: impl Into<String>) -> Self {
@@ -195,5 +280,59 @@ impl CoreError {
                         | ProtocolError::DangerousActionUnconfirmed { .. }
                 )
         )
+    }
+}
+
+fn tag_channel_message(tag: &'static str, message: String) -> String {
+    let trimmed = message.trim_start();
+    if trimmed.starts_with(CoreError::TRANSPORT_CHANNEL_TAG_HID)
+        || trimmed.starts_with(CoreError::TRANSPORT_CHANNEL_TAG_BLE)
+    {
+        return message;
+    }
+    format!("{tag} {message}")
+}
+
+fn transport_error_channel(err: &TransportError) -> Option<TransportChannel> {
+    match err {
+        TransportError::AcmI2cNack { .. } | TransportError::Timeout { .. } => {
+            Some(TransportChannel::Hid)
+        }
+        TransportError::BleAttRejected { .. } | TransportError::Disconnected => {
+            Some(TransportChannel::Ble)
+        }
+        TransportError::IdentityRejected(rej) => match rej {
+            IdentityRejection::MissingUsbVidPid
+            | IdentityRejection::UsbVidPidMismatch { .. }
+            | IdentityRejection::MissingReport4b
+            | IdentityRejection::MissingPhysicalAncestorPath
+            | IdentityRejection::MissingAudioAncestorPath
+            | IdentityRejection::AncestorMismatch { .. } => Some(TransportChannel::Hid),
+            IdentityRejection::MissingBlePeripheralId
+            | IdentityRejection::MissingTargetGattService => Some(TransportChannel::Ble),
+            IdentityRejection::MissingIdentity | IdentityRejection::PlaceholderSerial { .. } => {
+                None
+            }
+        },
+        TransportError::Io { message } => {
+            let trimmed = message.trim_start();
+            if trimmed.starts_with(CoreError::TRANSPORT_CHANNEL_TAG_HID)
+                || trimmed.starts_with("HID ")
+                || trimmed.starts_with("USB HID")
+                || trimmed.contains("HID 写入失败")
+                || trimmed.contains("HID 读取失败")
+            {
+                Some(TransportChannel::Hid)
+            } else if trimmed.starts_with(CoreError::TRANSPORT_CHANNEL_TAG_BLE)
+                || trimmed.starts_with("BLE ")
+                || trimmed.starts_with("GAIA ")
+                || trimmed.contains("BLE ")
+                || trimmed.contains("GATT")
+            {
+                Some(TransportChannel::Ble)
+            } else {
+                None
+            }
+        }
     }
 }

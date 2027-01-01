@@ -10,9 +10,12 @@ use std::time::Duration;
 
 use clap::{Parser, ValueEnum};
 use mm3a_core::{Mm3aController, ReconnectCoordinator, ReconnectOutcome, ReconnectPolicy};
+use mm3a_daemon::discovery::{
+    compute_next_discovery_poll_interval, refresh_native_transports_with_settle,
+};
 use mm3a_daemon::{
     DAEMON_NAME, DAEMON_VERSION, DaemonConfig, DaemonRuntime, DaemonServer, EventTopic,
-    NativeDiscoverySource, default_daemon_endpoint, refresh_native_transports,
+    NativeDiscoverySource, default_daemon_endpoint,
 };
 use serde_json::json;
 use tokio::sync::watch;
@@ -169,7 +172,37 @@ async fn build_controller(
     Ok(ctrl)
 }
 
-/// 在真实硬件模式下周期性刷新 USB HID / BLE 连接态，确保实机插拔与 OTA 前 USB 断开及时反映到 `device.list`。
+/// 单链路主动切源交接期间（切源静默保护窗内且瞬时无通道）的快速复查间隔。
+const HANDOFF_RECHECK_INTERVAL: Duration = Duration::from_millis(300);
+
+/// 判定热插拔轮询是否应立即发布 `DeviceConnectionChanged` 事件，以及是否延后发布离线事件。
+///
+/// 在主动切源后的静默保护窗内，若单链路交接瞬时出现 `connected == false`（如 `v2-lite` 切 USB
+/// 或 `usb_keepalive=OFF` 切 AUX），先延后离线广播并缩短下一次唤醒间隔，待保护窗结束后若仍离线再严格收敛。
+fn resolve_hotplug_connection_event(
+    changed: bool,
+    connected: bool,
+    in_quiet_window: bool,
+    deferred_disconnect_pending: &mut bool,
+) -> bool {
+    if connected {
+        *deferred_disconnect_pending = false;
+        return changed;
+    }
+    if in_quiet_window {
+        if changed {
+            *deferred_disconnect_pending = true;
+        }
+        return false;
+    }
+    if changed || *deferred_disconnect_pending {
+        *deferred_disconnect_pending = false;
+        return true;
+    }
+    false
+}
+
+/// 在真实硬件模式下周期性刷新 USB HID / BLE 连接态，接入 `UsbAttachSettleGate` 短唤醒与切源静默窗离线延后。
 fn spawn_native_hotplug_watcher(
     runtime: Arc<DaemonRuntime>,
     mut shutdown_rx: watch::Receiver<bool>,
@@ -179,11 +212,10 @@ fn spawn_native_hotplug_watcher(
         const BLE_SCAN_EVERY_TICKS: u64 = 3;
 
         let source = NativeDiscoverySource::default();
-        let mut ticker = tokio::time::interval(POLL_INTERVAL);
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        // 首次 tick 立即返回；启动前已完成首轮探测，跳过首拍。
-        ticker.tick().await;
         let mut tick_count: u64 = 0;
+        let mut deferred_disconnect_pending = false;
+        // 启动前 build_controller 已完成首轮探测，首轮先等待一个默认周期。
+        let mut next_sleep = POLL_INTERVAL;
 
         loop {
             tokio::select! {
@@ -192,42 +224,61 @@ fn spawn_native_hotplug_watcher(
                         break;
                     }
                 }
-                _ = ticker.tick() => {
+                () = tokio::time::sleep(next_sleep) => {
                     if *shutdown_rx.borrow() {
                         break;
                     }
                     if runtime.is_ota_in_progress() {
+                        next_sleep = POLL_INTERVAL;
                         continue;
                     }
                     let (has_hid, has_ble) = runtime.controller().transport_status().await;
                     if (has_hid || has_ble) && mm3a_core::session::should_backoff_background_poll()
                     {
+                        deferred_disconnect_pending = false;
+                        next_sleep = POLL_INTERVAL;
                         continue;
                     }
                     tick_count = tick_count.wrapping_add(1);
-                    let allow_ble_scan = tick_count.is_multiple_of(BLE_SCAN_EVERY_TICKS);
-                    let changed = refresh_native_transports(
+                    let allow_ble_scan = tick_count.is_multiple_of(BLE_SCAN_EVERY_TICKS)
+                        || deferred_disconnect_pending;
+                    let (changed, next_settle_remaining) = refresh_native_transports_with_settle(
                         runtime.controller(),
                         &source,
                         allow_ble_scan,
+                        false,
                     )
                     .await;
-                    if changed {
-                        let (hid_connected, ble_connected) =
-                            runtime.controller().transport_status().await;
+                    let (hid_connected, ble_connected) =
+                        runtime.controller().transport_status().await;
+                    let connected = hid_connected || ble_connected;
+                    let in_quiet_window = runtime.controller().is_in_input_switch_quiet_window();
+                    if resolve_hotplug_connection_event(
+                        changed,
+                        connected,
+                        in_quiet_window,
+                        &mut deferred_disconnect_pending,
+                    ) {
                         let track = runtime.controller().track();
                         let rev = runtime.bump_revision();
                         runtime.publish_event(
                             EventTopic::DeviceConnectionChanged,
                             rev,
                             json!({
-                                "connected": hid_connected || ble_connected,
+                                "connected": connected,
                                 "hidConnected": hid_connected,
                                 "bleConnected": ble_connected,
                                 "track": track,
                             }),
                         );
                     }
+                    let base_interval = if deferred_disconnect_pending && in_quiet_window {
+                        HANDOFF_RECHECK_INTERVAL
+                    } else {
+                        POLL_INTERVAL
+                    };
+                    next_sleep =
+                        compute_next_discovery_poll_interval(base_interval, next_settle_remaining);
                 }
             }
         }
@@ -250,5 +301,65 @@ async fn wait_for_shutdown_signal() {
     #[cfg(not(unix))]
     {
         let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hotplug_connection_event_defers_disconnect_during_input_switch_quiet_window() {
+        let mut deferred = false;
+
+        // 切源静默窗内单链路交接瞬时无通道：推迟广播离线并标记待对账。
+        assert!(!resolve_hotplug_connection_event(
+            true,
+            false,
+            true,
+            &mut deferred
+        ));
+        assert!(deferred);
+
+        // 静默窗尚未结束但通道仍未回来：继续静默等待，不提前误报离线。
+        assert!(!resolve_hotplug_connection_event(
+            false,
+            false,
+            true,
+            &mut deferred
+        ));
+        assert!(deferred);
+
+        // 情况 A：静默窗结束前通道成功挂回 -> 立即恢复正常并取消待发离线。
+        assert!(resolve_hotplug_connection_event(
+            true,
+            true,
+            true,
+            &mut deferred
+        ));
+        assert!(!deferred);
+
+        // 情况 B：静默窗内掉线且到期仍未恢复 -> 静默窗结束后严格 Fail-Closed 广播一次离线。
+        assert!(!resolve_hotplug_connection_event(
+            true,
+            false,
+            true,
+            &mut deferred
+        ));
+        assert!(deferred);
+        assert!(resolve_hotplug_connection_event(
+            false,
+            false,
+            false,
+            &mut deferred
+        ));
+        assert!(!deferred);
+        // 已收敛后不再重复刷屏广播。
+        assert!(!resolve_hotplug_connection_event(
+            false,
+            false,
+            false,
+            &mut deferred
+        ));
     }
 }

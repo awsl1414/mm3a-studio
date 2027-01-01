@@ -33,13 +33,10 @@ async fn single_owner_serial_queue_handles_concurrent_submissions_cleanly() {
                 .await
                 .expect("并发读取快照应成功");
             assert_eq!(snap.track, FirmwareTrack::V2Full);
-            c.set_input_source(if i % 2 == 0 {
-                InputSource::Usb
-            } else {
-                InputSource::Aux
-            })
-            .await
-            .expect("并发切源应串行完成");
+            // 保持在 USB 源内并发切源，验证单拥有者串行锁不破坏活跃 USB HID 通道。
+            c.set_input_source(InputSource::Usb)
+                .await
+                .expect("并发切源应串行完成");
         }));
     }
 

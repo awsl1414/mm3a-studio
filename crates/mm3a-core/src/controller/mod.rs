@@ -7,8 +7,9 @@ mod system;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use mm3a_protocol::{DeviceCapabilities, FirmwareTrack};
+use mm3a_protocol::{DeviceCapabilities, FirmwareTrack, InputSource};
 use mm3a_transport::{ActivationFence, BleTransport, HidTransport, TransportError};
+use tokio::time::Instant;
 
 use crate::commands;
 use crate::error::CoreError;
@@ -22,6 +23,13 @@ struct ProbedDeviceMeta {
     firmware_version: Option<String>,
 }
 
+/// 纯 BLE 连续切源冷却状态（独立于 `session.state` 异步锁，避免冷却等待阻塞并发操作）。
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct BleInputSwitchCooldown {
+    pub last_switch_at: Option<Instant>,
+    pub last_target: Option<InputSource>,
+}
+
 /// 非泛型、单拥有者串行调度的统一双轨 MM3A 硬件控制器。
 ///
 /// 持有 `Option<Arc<dyn HidTransport>>` 与 `Option<Arc<dyn BleTransport>>`，支持运行时热插拔替换，
@@ -32,12 +40,14 @@ pub struct Mm3aController {
     capabilities: Mutex<DeviceCapabilities>,
     probed_meta: Mutex<ProbedDeviceMeta>,
     /// 运行时热插拔挂载的 USB HID / BLE 句柄无锁原子镜像（供 OTA 独占期间 `transport_status()` 零阻塞读取）。
-    hid_attached: AtomicBool,
-    ble_attached: AtomicBool,
+    pub(super) hid_attached: AtomicBool,
+    pub(super) ble_attached: AtomicBool,
     /// 热插拔挂载或传输拓扑变更后置位，提示守护进程尽快复探真实固件轨道。
     pub(super) capabilities_stale: AtomicBool,
     /// 本控制器实例最近一次成功执行输入源切换的 Unix 毫秒时间戳（用于实例级切源静默保护窗，零跨测试污染）。
     pub(super) last_input_switch_ms: AtomicU64,
+    /// 纯 BLE 连续切源冷却追踪器（锁外读取剩余等待时长，绝不持有 `session.state` 睡眠）。
+    pub(super) ble_switch_cooldown: Mutex<BleInputSwitchCooldown>,
 }
 
 impl std::fmt::Debug for Mm3aController {
@@ -59,6 +69,7 @@ impl std::fmt::Debug for Mm3aController {
                 "last_input_switch_ms",
                 &self.last_input_switch_ms.load(Ordering::Acquire),
             )
+            .field("ble_switch_cooldown", &self.ble_switch_cooldown_snapshot())
             .finish()
     }
 }
@@ -85,6 +96,7 @@ impl Mm3aController {
             ble_attached: AtomicBool::new(ble_attached),
             capabilities_stale: AtomicBool::new(true),
             last_input_switch_ms: AtomicU64::new(0),
+            ble_switch_cooldown: Mutex::new(BleInputSwitchCooldown::default()),
         }
     }
 
@@ -199,6 +211,34 @@ impl Mm3aController {
         }
     }
 
+    pub(super) fn clear_ble_switch_cooldown(&self) {
+        *self
+            .ble_switch_cooldown
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = BleInputSwitchCooldown::default();
+    }
+
+    pub(super) fn sync_ble_switch_cooldown(
+        &self,
+        last_switch_at: Option<Instant>,
+        last_target: Option<InputSource>,
+    ) {
+        *self
+            .ble_switch_cooldown
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = BleInputSwitchCooldown {
+            last_switch_at,
+            last_target,
+        };
+    }
+
+    pub(super) fn ble_switch_cooldown_snapshot(&self) -> BleInputSwitchCooldown {
+        *self
+            .ble_switch_cooldown
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     pub(super) fn reset_capabilities_conservative(&self) {
         *self
             .capabilities
@@ -206,6 +246,7 @@ impl Mm3aController {
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             DeviceCapabilities::for_track(FirmwareTrack::Stock125);
         self.clear_probed_meta();
+        self.clear_ble_switch_cooldown();
         self.capabilities_stale.store(true, Ordering::Release);
     }
 
@@ -254,6 +295,7 @@ impl Mm3aController {
             let replaced = st.ble.replace(Arc::clone(&ble));
             st.last_ble_input_switch_at = None;
             st.last_ble_input_switch_target = None;
+            self.clear_ble_switch_cooldown();
             st.usb_keepalive_ram_armed = false;
             st.multipoint_labs_enabled = false;
             st.ldac_enabled = None;
@@ -277,6 +319,7 @@ impl Mm3aController {
             let mut st = self.session.state.lock().await;
             st.last_ble_input_switch_at = None;
             st.last_ble_input_switch_target = None;
+            self.clear_ble_switch_cooldown();
             st.usb_keepalive_ram_armed = false;
             st.multipoint_labs_enabled = false;
             st.ldac_enabled = None;
@@ -300,6 +343,7 @@ impl Mm3aController {
         if st.ble.as_ref().is_some_and(|ble| !ble.is_connected()) {
             st.last_ble_input_switch_at = None;
             st.last_ble_input_switch_target = None;
+            self.clear_ble_switch_cooldown();
             st.usb_keepalive_ram_armed = false;
             st.multipoint_labs_enabled = false;
             st.ldac_enabled = None;
@@ -325,10 +369,16 @@ impl Mm3aController {
         st: &mut session::SessionState,
         err: &CoreError,
     ) {
+        // 严禁将 USB HID 通道传输错误误判为 BLE 断连而连杀健康 BLE 句柄。
+        if err.is_hid_transport_error() {
+            let _ = self.prune_disconnected_ble_locked(st);
+            return;
+        }
         if matches!(err, CoreError::Transport(TransportError::Disconnected)) {
             st.ble = None;
             st.last_ble_input_switch_at = None;
             st.last_ble_input_switch_target = None;
+            self.clear_ble_switch_cooldown();
             st.usb_keepalive_ram_armed = false;
             st.multipoint_labs_enabled = false;
             st.ldac_enabled = None;

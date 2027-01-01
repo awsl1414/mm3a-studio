@@ -589,16 +589,6 @@ async fn v2_lite_usb_feature_matrix_and_isolation() {
     assert!(!caps.supports_hid_boot_config);
     assert!(!caps.supports_ble_gaia_f31);
 
-    for src in [
-        InputSource::Bluetooth,
-        InputSource::Usb,
-        InputSource::Aux,
-        InputSource::Optical,
-        InputSource::Coax,
-    ] {
-        usb_ctrl.set_input_source(src).await.unwrap();
-    }
-
     assert!(
         usb_ctrl
             .set_lr_reverse_with_persistence(true, PersistenceMode::Temporary)
@@ -637,6 +627,20 @@ async fn v2_lite_usb_feature_matrix_and_isolation() {
             .unwrap()
             <= 0.0
     );
+
+    // 切离 USB 后主动卸载失效 HID，但保留健康 BLE 与 V2Lite 能力矩阵，后续连切无缝走 BLE F23。
+    for src in [
+        InputSource::Bluetooth,
+        InputSource::Usb,
+        InputSource::Aux,
+        InputSource::Optical,
+        InputSource::Coax,
+    ] {
+        usb_ctrl.set_input_source(src).await.unwrap();
+    }
+    assert_eq!(usb_ctrl.transport_status().await, (false, true));
+    assert_eq!(usb_ctrl.track(), FirmwareTrack::V2Lite);
+    assert!(!usb_ctrl.needs_capability_probe());
     let save_frames = usb_mock
         .hid_tx_log()
         .into_iter()
