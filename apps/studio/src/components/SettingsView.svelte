@@ -41,10 +41,11 @@ import { useViewI18n } from '../lib/view-active-context';
 import AiSettingsCard from './AiSettingsCard.svelte';
 import CustomThemeEditor from './CustomThemeEditor.svelte';
 import DataBackupCard from './DataBackupCard.svelte';
-import GlassAndMotionCard from './settings/GlassAndMotionCard.svelte';
 import NotificationSettingsCard from './NotificationSettingsCard.svelte';
-import AppUpdateCard from './settings/AppUpdateCard.svelte';
 import StudioSwitch from './StudioSwitch.svelte';
+import AppUpdateCard from './settings/AppUpdateCard.svelte';
+import GlassAndMotionCard from './settings/GlassAndMotionCard.svelte';
+import GlossaryEntryCard from './settings/GlossaryEntryCard.svelte';
 import {
   AppModal,
   LiquidCardSelector,
@@ -60,11 +61,9 @@ let editingTheme = $state<CustomThemeDefinition | null>(null);
 let importOpen = $state(false);
 let importJsonText = $state('');
 let importError = $state<string | null>(null);
-
 let LazyLinuxUsbAuthCard = $state.raw<Component<{ variant?: 'inline' | 'card' }> | null>(null);
 let LazyAmbientEffectsCard = $derived(desktopSettingsChunks.AmbientEffectsCard);
 let LazyMascotCharacter = $derived(desktopSettingsChunks.MascotCharacter);
-
 let resolvedPlatform = $derived(deviceStore.extendedPlatform);
 let visibleSettingsCardIds = $derived(
   new Set(
@@ -807,9 +806,7 @@ function handleImportTheme(): void {
       {/if}
 
       <NotificationSettingsCard />
-
       <AppUpdateCard />
-
       <DataBackupCard />
 
       {#if !__MM3A_MOBILE_BUILD__ && visibleSettingsCardIds.has('linux_usb_auth') && LazyLinuxUsbAuthCard}
@@ -819,6 +816,8 @@ function handleImportTheme(): void {
       {/if}
     </div>
   {/if}
+
+  <GlossaryEntryCard />
 </PageContainer>
 
 <!-- 自定义主题编辑器弹窗（取代内联撑爆布局） -->

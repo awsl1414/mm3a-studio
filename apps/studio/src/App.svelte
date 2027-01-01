@@ -1,5 +1,6 @@
 <script lang="ts">
 import {
+  BookOpen,
   Cpu,
   Eye,
   EyeOff,
@@ -19,6 +20,7 @@ import { onMount } from 'svelte';
 import BrandMark from './components/BrandMark.svelte';
 import ConsoleView from './components/ConsoleView.svelte';
 import FirmwareBadge from './components/FirmwareBadge.svelte';
+import GlossaryModal from './components/GlossaryModal.svelte';
 import KeepAliveViewPanel from './components/ui/KeepAliveViewPanel.svelte';
 import LiquidGlassSegment from './components/ui/LiquidGlassSegment.svelte';
 import ToastStack from './components/ui/ToastStack.svelte';
@@ -34,6 +36,7 @@ import {
   themeStore,
   updaterStore,
 } from './lib/stores';
+import { glossaryStore } from './lib/stores/glossary.svelte';
 import type { NavSection } from './lib/types';
 
 const DEVICE_HUB_SUBPAGES: ReadonlyArray<{ id: MobileDeviceHubSubpage }> = [
@@ -333,6 +336,19 @@ $effect(() => {
             {m.common.connectionSheet.goToFirmware}
           </button>
         </div>
+
+        <button
+          type="button"
+          data-testid="mobile-glossary-shortcut"
+          onclick={() => {
+            shell.mobileStatusSheetOpen = false;
+            glossaryStore.openModal();
+          }}
+          class="studio-btn-secondary studio-focus-ring flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-4 text-xs font-medium text-studio-ink"
+        >
+          <BookOpen class="h-3.5 w-3.5 text-accent-cyan" aria-hidden="true" />
+          <span>{m.settings.glossary.cardTitle}</span>
+        </button>
       </div>
     </shell.LazyMobileBottomSheet>
   {/if}
@@ -659,6 +675,18 @@ $effect(() => {
                 {/if}
               </button>
 
+              <button
+                type="button"
+                data-testid="header-glossary-shortcut"
+                onclick={() => glossaryStore.openModal()}
+                title={m.settings.glossary.shortcutTooltip}
+                aria-label={m.settings.glossary.shortcutTooltip}
+                class="studio-btn-glass studio-focus-ring inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-bg px-2.5 text-xs font-medium text-studio-muted transition-colors hover:border-accent-cyan/45 hover:text-studio-ink"
+              >
+                <BookOpen class="h-3.5 w-3.5 text-accent-cyan" aria-hidden="true" />
+                <span class="hidden sm:inline">{m.settings.glossary.shortcutLabel}</span>
+              </button>
+
               <FirmwareBadge />
             </div>
           </div>
@@ -764,3 +792,5 @@ $effect(() => {
     {/if}
   </div>
 {/if}
+
+<GlossaryModal />
