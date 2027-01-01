@@ -103,7 +103,6 @@ impl DaemonServer {
 
     #[cfg(unix)]
     async fn serve_unix(&self, mut shutdown_rx: watch::Receiver<bool>) -> Result<(), DaemonError> {
-        use std::os::unix::fs::PermissionsExt;
         use tokio::net::{UnixListener, UnixStream};
 
         let endpoint = self.runtime.config().endpoint.clone();
@@ -124,17 +123,15 @@ impl DaemonServer {
             .await;
         }
 
-        let listener = UnixListener::bind(&endpoint)?;
-        // 强制仅当前用户可读写（权限 0600）。
-        let endpoint_for_perm = endpoint.clone();
-        tokio::task::spawn_blocking(move || {
-            std::fs::set_permissions(&endpoint_for_perm, std::fs::Permissions::from_mode(0o600))
-        })
-        .await
-        .map_err(|err| DaemonError::Io(std::io::Error::other(err.to_string())))??;
+        let endpoint_for_bind = endpoint.clone();
+        let std_listener =
+            tokio::task::spawn_blocking(move || bind_unix_listener_0600(&endpoint_for_bind))
+                .await
+                .map_err(|err| DaemonError::Io(std::io::Error::other(err.to_string())))??;
         let _cleanup = UnixSocketCleanupGuard {
             path: endpoint.clone(),
         };
+        let listener = UnixListener::from_std(std_listener)?;
 
         let permits = Arc::new(Semaphore::new(self.runtime.config().max_clients.max(1)));
 
@@ -218,6 +215,66 @@ impl DaemonServer {
         }
         Ok(())
     }
+}
+
+#[cfg(unix)]
+const UNIX_SUN_PATH_SAFE_BYTES: usize = 100;
+
+#[cfg(unix)]
+static UNIX_BIND_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(unix)]
+fn build_atomic_bind_tmp_path(endpoint: &std::path::Path) -> Option<PathBuf> {
+    let parent = endpoint.parent()?;
+    let seq = UNIX_BIND_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp_name = format!(".mm3a-bind-{}-{seq}.sock", std::process::id());
+    let tmp_path = parent.join(tmp_name);
+    (tmp_path.as_os_str().as_encoded_bytes().len() <= UNIX_SUN_PATH_SAFE_BYTES).then_some(tmp_path)
+}
+
+#[cfg(unix)]
+fn bind_unix_listener_0600(
+    endpoint: &std::path::Path,
+) -> std::io::Result<std::os::unix::net::UnixListener> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let perm_0600 = std::fs::Permissions::from_mode(0o600);
+
+    // 若同目录临时路径可容纳于 sockaddr_un.sun_path（macOS 为 104 B 含 NUL），
+    // 先绑定并收紧临时 inode 至 0600，再原子 rename 发布，杜绝 bind->chmod TOCTOU。
+    if let Some(tmp_path) = build_atomic_bind_tmp_path(endpoint) {
+        if let Err(err) = std::fs::remove_file(&tmp_path)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(err);
+        }
+        let listener = std::os::unix::net::UnixListener::bind(&tmp_path)?;
+        if let Err(err) = std::fs::set_permissions(&tmp_path, perm_0600) {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(err);
+        }
+        if let Err(err) = std::fs::rename(&tmp_path, endpoint) {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(err);
+        }
+        if let Err(err) = listener.set_nonblocking(true) {
+            let _ = std::fs::remove_file(endpoint);
+            return Err(err);
+        }
+        return Ok(listener);
+    }
+
+    // 超长路径回退：在同一阻塞调用内紧接 bind 执行 chmod，消除跨调度器空窗。
+    let listener = std::os::unix::net::UnixListener::bind(endpoint)?;
+    if let Err(err) = std::fs::set_permissions(endpoint, perm_0600) {
+        let _ = std::fs::remove_file(endpoint);
+        return Err(err);
+    }
+    if let Err(err) = listener.set_nonblocking(true) {
+        let _ = std::fs::remove_file(endpoint);
+        return Err(err);
+    }
+    Ok(listener)
 }
 
 #[cfg(unix)]
@@ -432,4 +489,141 @@ where
     writer.write_all(line.as_bytes()).await?;
     writer.flush().await?;
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::protocol::DaemonConfig;
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::Barrier;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+    static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    struct TempDirGuard(PathBuf);
+
+    impl TempDirGuard {
+        fn new(prefix: &str) -> Self {
+            let seq = TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!("{prefix}-{}-{seq}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("创建测试临时目录失败");
+            Self(dir)
+        }
+
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn uds_socket_is_always_0600_on_first_observation() {
+        const ITERATIONS: usize = 25;
+        let dir = TempDirGuard::new("mm3a-u");
+
+        for iter in 0..ITERATIONS {
+            let endpoint = dir.path().join(format!("s{iter}.sock"));
+            let poller_ep = endpoint.clone();
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_flag = Arc::clone(&stop);
+            let start_barrier = Arc::new(Barrier::new(2));
+            let poller_barrier = Arc::clone(&start_barrier);
+
+            let poller = std::thread::spawn(move || -> Option<u32> {
+                poller_barrier.wait();
+                loop {
+                    if let Ok(meta) = std::fs::metadata(&poller_ep) {
+                        return Some(meta.permissions().mode() & 0o777);
+                    }
+                    if stop_flag.load(Ordering::Relaxed) {
+                        return None;
+                    }
+                    std::hint::spin_loop();
+                }
+            });
+
+            let runtime = Arc::new(DaemonRuntime::new(DaemonConfig {
+                endpoint: endpoint.clone(),
+                max_clients: 4,
+            }));
+            let server = DaemonServer::new(runtime);
+            let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+            start_barrier.wait();
+            let server_task = tokio::spawn(async move { server.serve_until(shutdown_rx).await });
+
+            // 验证绑定并发布后的端点可真实接收连接并返回 RPC 响应。
+            let mut client = loop {
+                match crate::client::DaemonClient::connect(&endpoint, "uds-perm-test").await {
+                    Ok(c) => break c,
+                    Err(_) => tokio::task::yield_now().await,
+                }
+            };
+            let rsp = client
+                .call(RpcMethod::DaemonPing, json!({}), None)
+                .await
+                .expect("daemon.ping 调用失败");
+            assert!(rsp.ok, "ping 响应失败: {rsp:?}");
+            drop(client);
+
+            stop.store(true, Ordering::Relaxed);
+            let observed_mode = poller.join().expect("权限探测线程 panic");
+            let _ = shutdown_tx.send(true);
+            server_task
+                .await
+                .expect("服务器任务 join 失败")
+                .expect("服务器运行失败");
+
+            assert_eq!(
+                observed_mode,
+                Some(0o600),
+                "第 {iter} 轮首次观察到 socket 时权限不是 0600"
+            );
+        }
+    }
+
+    #[test]
+    fn bind_unix_listener_0600_fallback_handles_long_path_and_accepts_connect() {
+        let dir = TempDirGuard::new("mm3a-l");
+        let base_len = dir.path().as_os_str().as_encoded_bytes().len();
+        // 构造一个使 endpoint 本身可容纳于 sun_path（<= 100 B），
+        // 但同目录 `.mm3a-bind-<pid>-<seq>.sock` 超过 100 B 的父目录，强制走回退路径。
+        let tmp_name_len = format!(".mm3a-bind-{}-0.sock", std::process::id()).len();
+        let target_parent_len = UNIX_SUN_PATH_SAFE_BYTES
+            .saturating_sub(tmp_name_len)
+            .saturating_add(4);
+        let pad_len = target_parent_len.saturating_sub(base_len + 1).max(1);
+        let nested = dir.path().join("p".repeat(pad_len));
+        std::fs::create_dir_all(&nested).expect("创建超长测试子目录失败");
+        let endpoint = nested.join("a.sock");
+        assert!(
+            endpoint.as_os_str().as_encoded_bytes().len() <= UNIX_SUN_PATH_SAFE_BYTES,
+            "回退测试 endpoint 超过 sun_path 上限: {}",
+            endpoint.display()
+        );
+        assert!(
+            build_atomic_bind_tmp_path(&endpoint).is_none(),
+            "回退测试应触发 tmp_path > {UNIX_SUN_PATH_SAFE_BYTES} B 判定"
+        );
+
+        let listener = bind_unix_listener_0600(&endpoint).expect("回退路径绑定失败");
+        let mode = std::fs::metadata(&endpoint)
+            .expect("读取回退 socket 元数据失败")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "回退路径 socket 权限必须为 0600");
+
+        let _client =
+            std::os::unix::net::UnixStream::connect(&endpoint).expect("连接回退路径 socket 失败");
+        let (_accepted, _) = listener.accept().expect("接受回退路径连接失败");
+        let _ = std::fs::remove_file(&endpoint);
+    }
 }
