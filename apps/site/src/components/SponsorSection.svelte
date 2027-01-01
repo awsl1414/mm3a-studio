@@ -1,20 +1,6 @@
 <script lang="ts">
-import {
-  ArrowUpRight,
-  Heart,
-  Maximize2,
-  MessageSquare,
-  ShieldCheck,
-  Star,
-  X,
-} from '@lucide/svelte';
-import {
-  ISSUES_URL,
-  pickText,
-  REPO_URL,
-  SPONSOR_QR_SRC,
-  SPONSOR_TRUST_PILLS,
-} from '../lib/site-data';
+import { ArrowUpRight, Maximize2, MessageSquare, Star, X } from '@lucide/svelte';
+import { ISSUES_URL, REPO_URL, SPONSOR_QR_SRC } from '../lib/site-data';
 import { scrollReveal, spotlightCard } from '../lib/site-motion';
 import { siteState } from '../lib/site-state.svelte';
 import SiteTactileButton from './ui/SiteTactileButton.svelte';
@@ -32,62 +18,37 @@ function handleKeydown(event: KeyboardEvent) {
 <svelte:window onkeydown={handleKeydown} />
 
 <section id="sponsor" class="border-t border-[var(--border)] bg-[var(--bg-subtle)] py-16 sm:py-24">
-  <div class="mx-auto max-w-[1200px] px-4 sm:px-6 lg:px-8">
+  <div class="mx-auto max-w-[1040px] px-4 sm:px-6 lg:px-8">
     <div
       {@attach spotlightCard}
       {@attach scrollReveal({ delayMs: 0 })}
-      class="site-card site-card-spotlight sponsor-shell overflow-hidden p-6 sm:p-10 lg:p-12"
+      class="site-card site-card-spotlight p-7 sm:p-10"
     >
-      <div class="grid grid-cols-1 items-center gap-8 lg:grid-cols-12 lg:gap-12">
-        <!-- 左侧：真诚克制的开源声明与社区行动按钮 -->
-        <div class="lg:col-span-7">
-          <div
-            class="inline-flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--bg-subtle)] px-3 py-1 text-xs font-medium text-[var(--sakura)]"
-          >
-            <Heart size={13} aria-hidden="true" />
-            <span>{isZh ? '赞赏与开源支持' : 'Open-Source Sponsorship'}</span>
-          </div>
-
-          <h2 class="mt-4 text-2xl font-bold tracking-tight text-[var(--ink)] sm:text-[2.1rem]">
-            {#if isZh}
-              <span class="inline-block">100% 开源免费，</span><br class="hidden sm:inline" /><span
-                class="inline-block"
-              >为声学精度与长期维护而建</span>
-            {:else}
-              100% Open Source &amp; Free —<br class="hidden sm:inline" /> Built for Lasting Craft
-            {/if}
+      <div class="flex flex-col items-start justify-between gap-8 md:flex-row md:items-center">
+        <div class="max-w-[560px]">
+          <h2 class="text-xl font-bold tracking-tight text-[var(--ink)] sm:text-2xl">
+            {isZh ? '开源免费，欢迎支持持续维护' : 'Free & Open Source — Support Ongoing Craft'}
           </h2>
 
-          <p class="mt-4 text-sm leading-relaxed text-[var(--ink-secondary)] sm:text-base">
+          <p class="mt-3 text-sm leading-relaxed text-[var(--ink-secondary)]">
             {#if isZh}
-              MM3A Studio 的五端应用、命令行工具、开源技术文档、自定义固件补丁与出厂前离线安全模拟验证全部免费开源，无广告、无数据追踪、不设任何付费功能锁。如果它让你的桌面听音体验更顺手，欢迎在 GitHub 点亮 Star、分享使用反馈，或通过右侧微信赞赏码请作者喝杯咖啡，支持多平台长期维护与更新。
+              全部应用、命令行工具与固件补丁均按 MIT 协议免费开源，无广告、无遥测。如果它让你的 MM3A 更顺手，欢迎点亮 GitHub Star 或微信扫码请作者喝杯咖啡。
             {:else}
-              Every part of MM3A Studio—all five native apps, CLI tools, open documentation, firmware patches, and automated offline verification—is permanently free, open source, ad-free, and zero-telemetry. If it made your MM3A setup more enjoyable, consider starring on GitHub, sharing feedback, or buying the author a coffee via WeChat Reward.
+              All apps, CLI tools, and firmware patches are permanently free and open source under MIT with zero telemetry. If MM3A Studio helped your setup, star on GitHub or buy the author a coffee.
             {/if}
           </p>
 
-          <div class="mt-5 flex flex-wrap gap-2">
-            {#each SPONSOR_TRUST_PILLS as pill (pill.zh)}
-              <span
-                class="inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--bg-subtle)] px-3 py-1 text-xs font-medium text-[var(--ink-secondary)]"
-              >
-                <ShieldCheck size={13} aria-hidden="true" class="text-[var(--safe)]" />
-                <span>{pickText(pill, siteState.locale)}</span>
-              </span>
-            {/each}
-          </div>
-
-          <div class="mt-7 flex flex-wrap items-center gap-3">
+          <div class="mt-6 flex flex-wrap items-center gap-3">
             <SiteTactileButton
               href={REPO_URL}
               target="_blank"
               rel="noopener noreferrer"
               variant="primary"
-              size="lg"
+              size="md"
               iconMotion="lift"
             >
-              <Star size={16} aria-hidden="true" />
-              <span>{isZh ? '在 GitHub 点亮 Star' : 'Star on GitHub'}</span>
+              <Star size={15} aria-hidden="true" />
+              <span>{isZh ? 'GitHub Star' : 'Star on GitHub'}</span>
             </SiteTactileButton>
 
             <SiteTactileButton
@@ -95,62 +56,45 @@ function handleKeydown(event: KeyboardEvent) {
               target="_blank"
               rel="noopener noreferrer"
               variant="secondary"
-              size="lg"
+              size="md"
               iconMotion="external"
             >
               <MessageSquare size={15} aria-hidden="true" />
-              <span>{isZh ? '提交建议与反馈' : 'Share Feedback'}</span>
+              <span>{isZh ? '反馈建议' : 'Feedback'}</span>
               <ArrowUpRight size={14} aria-hidden="true" />
             </SiteTactileButton>
           </div>
         </div>
 
-        <!-- 右侧：纯白安全保护底框承托微信赞赏码（深色模式下保持纯白确保微信 100% 秒扫） -->
-        <div class="flex flex-col items-center lg:col-span-5">
-          <div
-            class="sponsor-qr-pedestal flex w-full max-w-[304px] flex-col items-center rounded-[var(--r-card)] border border-[var(--border)] bg-[var(--bg-subtle)] p-5 text-center"
+        <div class="flex shrink-0 flex-col items-center self-center md:self-auto">
+          <button
+            type="button"
+            onclick={() => (qrModalOpen = true)}
+            aria-label={isZh ? '点击放大高清微信赞赏码' : 'Click to enlarge WeChat Reward QR code'}
+            class="pressable group flex flex-col items-center rounded-[18px] bg-white p-3 shadow-sm ring-1 ring-black/8"
           >
-            <button
-              type="button"
-              onclick={() => (qrModalOpen = true)}
-              aria-label={isZh ? '点击放大高清微信赞赏码' : 'Click to enlarge WeChat Reward QR code'}
-              class="pressable group relative flex flex-col items-center rounded-[20px] bg-white p-3.5 shadow-md ring-1 ring-black/8"
-            >
-              <img
-                src={SPONSOR_QR_SRC}
-                alt={isZh
-                  ? 'MM3A Studio 开源项目微信赞赏码，使用微信扫一扫赞赏支持'
-                  : 'WeChat Reward QR code for sponsoring MM3A Studio open-source development'}
-                width="640"
-                height="640"
-                loading="lazy"
-                decoding="async"
-                class="block h-[212px] w-[212px] rounded-[12px] object-contain sm:h-[228px] sm:w-[228px]"
-              />
-              <span
-                class="mt-2 inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-medium text-slate-600 transition-colors group-hover:bg-slate-200 group-hover:text-slate-900"
-              >
-                <Maximize2 size={11} aria-hidden="true" />
-                <span>{isZh ? '点击放大高清二维码' : 'Click to enlarge QR'}</span>
-              </span>
-            </button>
-
-            <div class="mt-4 text-sm font-semibold text-[var(--ink)]">
-              {isZh ? '微信扫一扫赞赏支持' : 'Scan with WeChat to Sponsor'}
-            </div>
-            <p class="mt-1 mb-0 text-xs text-[var(--ink-muted)]">
-              {isZh
-                ? '完全自愿 · 每一份心意都将用于设备测试与持续更新'
-                : 'Completely optional · Helps fund hardware testing & updates'}
-            </p>
-          </div>
+            <img
+              src={SPONSOR_QR_SRC}
+              alt={isZh
+                ? 'MM3A Studio 开源项目微信赞赏码'
+                : 'WeChat Reward QR code for MM3A Studio'}
+              width="640"
+              height="640"
+              loading="lazy"
+              decoding="async"
+              class="block h-[168px] w-[168px] rounded-[10px] object-contain"
+            />
+            <span class="mt-1.5 inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 group-hover:text-slate-900">
+              <Maximize2 size={11} aria-hidden="true" />
+              <span>{isZh ? '微信赞赏 · 点击放大' : 'WeChat QR · Enlarge'}</span>
+            </span>
+          </button>
         </div>
       </div>
     </div>
   </div>
 </section>
 
-<!-- 高清放大查看层（固定视口浮层，不改变文档流，0.00 px 布局跳变） -->
 {#if qrModalOpen}
   <div
     role="dialog"
@@ -167,7 +111,7 @@ function handleKeydown(event: KeyboardEvent) {
     ></button>
 
     <div
-      class="sponsor-modal-card relative z-10 w-full max-w-[380px] rounded-[var(--r-shell)] border border-[var(--border-strong)] bg-[var(--surface)] p-6 text-center shadow-2xl"
+      class="sponsor-modal-card relative z-10 w-full max-w-[360px] rounded-[var(--r-shell)] border border-[var(--border-strong)] bg-[var(--surface)] p-6 text-center shadow-2xl"
     >
       <div class="flex items-center justify-between gap-2">
         <h3 id="sponsor-qr-dialog-title" class="text-sm font-semibold text-[var(--ink)]">
@@ -183,37 +127,25 @@ function handleKeydown(event: KeyboardEvent) {
         </button>
       </div>
 
-      <div class="mt-4 inline-flex rounded-[22px] bg-white p-4 shadow-md ring-1 ring-black/8">
+      <div class="mt-4 inline-flex rounded-[20px] bg-white p-4 shadow-md ring-1 ring-black/8">
         <img
           src={SPONSOR_QR_SRC}
-          alt={isZh
-            ? 'MM3A Studio 高清放大微信赞赏码'
-            : 'Enlarged WeChat Reward QR code for MM3A Studio'}
+          alt={isZh ? 'MM3A Studio 高清放大微信赞赏码' : 'Enlarged WeChat Reward QR code'}
           width="640"
           height="640"
           decoding="async"
-          class="block h-[288px] w-[288px] rounded-[14px] object-contain sm:h-[304px] sm:w-[304px]"
+          class="block h-[272px] w-[272px] rounded-[12px] object-contain"
         />
       </div>
 
-      <p class="mt-4 mb-0 text-xs text-[var(--ink-muted)]">
-        {isZh
-          ? '感谢支持开源声学项目 · 按 Esc 或点击空白处关闭'
-          : 'Thank you for supporting open-source acoustics · Press Esc to close'}
+      <p class="mt-3 mb-0 text-xs text-[var(--ink-muted)]">
+        {isZh ? '按 Esc 或点击空白处关闭' : 'Press Esc or click outside to close'}
       </p>
     </div>
   </div>
 {/if}
 
 <style>
-  .sponsor-shell {
-    background-image: radial-gradient(
-      520px circle at 88% 18%,
-      color-mix(in srgb, var(--sakura) 8%, transparent),
-      transparent 70%
-    );
-  }
-
   .sponsor-modal-scrim {
     background-color: rgba(11, 14, 20, 0.62);
     backdrop-filter: blur(8px);

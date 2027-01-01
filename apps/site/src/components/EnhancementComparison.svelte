@@ -1,15 +1,5 @@
 <script lang="ts">
-import {
-  ArrowRight,
-  ArrowUpRight,
-  Check,
-  Gauge,
-  Layers,
-  ShieldCheck,
-  SlidersHorizontal,
-  Sparkles,
-  Wifi,
-} from '@lucide/svelte';
+import { ArrowRight, ArrowUpRight, Check } from '@lucide/svelte';
 import {
   COMPARE_COLUMNS,
   COMPARE_SUMMARY_ROWS,
@@ -22,19 +12,9 @@ import SiteTactileButton from './ui/SiteTactileButton.svelte';
 
 let isZh = $derived(siteState.locale === 'zh-CN');
 
-const ROW_ICONS = {
-  platforms: Layers,
-  peq: SlidersHorizontal,
-  stability: Wifi,
-  hardware: Gauge,
-  community: Sparkles,
-  safety: ShieldCheck,
-} as const;
-
 let summaryRows = $derived(
   COMPARE_SUMMARY_ROWS.map((row) => ({
     row,
-    Icon: ROW_ICONS[row.id],
     cells: COMPARE_COLUMNS.map((col) => ({
       col,
       cell: row.cells[col.id],
@@ -43,68 +23,54 @@ let summaryRows = $derived(
 );
 </script>
 
-<section id="compare" class="border-t border-[var(--border)] bg-[var(--bg-subtle)] py-16 sm:py-24">
-  <div class="mx-auto max-w-[1200px] px-4 sm:px-6 lg:px-8">
-    <!-- 顶部标题与右侧「完整功能对比」直达入口 -->
+<section id="compare" class="border-t border-[var(--border)] bg-[var(--bg-subtle)] py-20 sm:py-28">
+  <div class="mx-auto max-w-[1160px] px-4 sm:px-6 lg:px-8">
     <div
-      class="flex flex-col justify-between gap-5 lg:flex-row lg:items-end"
+      class="flex flex-col justify-between gap-4 sm:flex-row sm:items-end"
       {@attach scrollReveal({ delayMs: 0 })}
     >
-      <div class="max-w-[660px]">
-        <div
-          class="mb-3 inline-flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1 text-xs font-medium text-[var(--accent)]"
-        >
-          <Sparkles size={13} aria-hidden="true" />
-          <span>{isZh ? '核心增强速览 · 3 秒看懂差异' : 'Core Upgrades · At a Glance'}</span>
-        </div>
-        <h2 class="text-2xl font-bold tracking-tight text-[var(--ink)] sm:text-[2.15rem]">
-          {isZh ? '相比官方，升级了什么？' : 'What Changes Beyond Official?'}
+      <div>
+        <h2 class="text-2xl font-bold tracking-tight text-[var(--ink)] sm:text-[2.25rem]">
+          {isZh ? '3 秒看懂：相比官方升级了什么' : 'At a Glance: Beyond Official'}
         </h2>
-        <p class="mt-3 text-base text-[var(--ink-secondary)]">
-          {#if isZh}
-            不想刷机可以直接用，想解锁全部潜力也能一键无线升级。6 项日常核心体验一眼看清区别，详细对比请进完整对照页。
-          {:else}
-            Use it zero-flash out of the box or unlock everything over wireless Bluetooth—six everyday differences at a glance.
-          {/if}
+        <p class="mt-2.5 text-base text-[var(--ink-secondary)]">
+          {isZh
+            ? '不刷机也能用，无线升级解锁全部潜力。'
+            : 'Works zero-flash out of the box, or unlock everything wirelessly.'}
         </p>
       </div>
 
-      <div class="flex shrink-0 flex-wrap items-center gap-2.5">
-        <SiteTactileButton
-          href="./compare.html"
-          variant="primary"
-          size="md"
-          iconMotion="forward"
-        >
-          <span>{isZh ? '查看完整功能对比' : 'View full feature comparison'}</span>
+      <div class="flex shrink-0 items-center gap-3">
+        <SiteTactileButton href="./compare.html" variant="secondary" size="md" iconMotion="forward">
+          <span>{isZh ? '完整功能对照' : 'Full Comparison'}</span>
           <ArrowRight size={15} aria-hidden="true" />
         </SiteTactileButton>
       </div>
     </div>
 
-    <!-- 桌面端 6 行 × 4 列极简高对比速览表（零药丸噪音、零长段落、一眼扫完） -->
+    <!-- 桌面端极简 6 × 4 速览表 -->
     <div
       {@attach spotlightCard}
-      {@attach scrollReveal({ delayMs: 60 })}
-      class="site-card site-card-spotlight mt-8 hidden overflow-hidden lg:block"
+      {@attach scrollReveal({ delayMs: 50 })}
+      class="site-card site-card-spotlight mt-9 hidden overflow-hidden lg:block"
     >
       <table class="w-full table-fixed border-collapse text-left">
         <thead>
           <tr class="border-b border-[var(--border)]">
-            <th scope="col" class="w-[17%] px-5 py-4 align-bottom">
-              <span class="text-xs font-semibold tracking-wide text-[var(--ink-muted)] uppercase">
-                {isZh ? '核心维度' : 'Dimension'}
+            <th scope="col" class="w-[16%] px-6 py-4 align-bottom">
+              <span class="text-xs font-medium text-[var(--ink-muted)]">
+                {isZh ? '维度' : 'Area'}
               </span>
             </th>
             {#each COMPARE_COLUMNS as col (col.id)}
               <th
                 scope="col"
                 class={[
-                  'relative px-4 py-4 align-top',
+                  'relative px-5 py-4 align-top',
                   col.id === 'official'
-                    ? 'w-[17%]'
+                    ? 'w-[19%]'
                     : col.highlighted
-                      ? 'compare-col-flagship w-[26%]'
+                      ? 'compare-col-flagship w-[25%]'
                       : 'w-[20%]',
                 ]}
               >
@@ -114,7 +80,7 @@ let summaryRows = $derived(
                 <div class="flex items-center gap-2">
                   <span
                     class={[
-                      'text-sm font-bold',
+                      'text-sm font-semibold',
                       col.id === 'official' ? 'text-[var(--ink-secondary)]' : 'text-[var(--ink)]',
                     ]}
                   >
@@ -128,7 +94,7 @@ let summaryRows = $derived(
                     </span>
                   {/if}
                 </div>
-                <div class="mt-1 text-xs font-normal text-[var(--ink-muted)]">
+                <div class="mt-0.5 text-xs font-normal text-[var(--ink-muted)]">
                   {pickText(col.subtitle, siteState.locale)}
                 </div>
               </th>
@@ -136,38 +102,24 @@ let summaryRows = $derived(
           </tr>
         </thead>
         <tbody>
-          {#each summaryRows as { row, Icon, cells } (row.id)}
+          {#each summaryRows as { row, cells } (row.id)}
             <tr class="compare-row border-b border-[var(--border-subtle)] last:border-b-0">
-              <th scope="row" class="px-5 py-4 align-middle font-normal">
-                <div class="flex items-center gap-2.5">
-                  <span
-                    class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--bg-subtle)] text-[var(--accent)]"
-                  >
-                    <Icon size={15} aria-hidden="true" />
-                  </span>
-                  <span class="text-sm font-semibold text-[var(--ink)]">
-                    {pickText(row.title, siteState.locale)}
-                  </span>
-                </div>
+              <th scope="row" class="px-6 py-4 align-middle text-sm font-semibold text-[var(--ink)]">
+                {pickText(row.title, siteState.locale)}
               </th>
 
               {#each cells as { col, cell } (col.id)}
                 <td
                   class={[
-                    'px-4 py-4 align-middle text-[13px] leading-snug',
+                    'px-5 py-4 align-middle text-[13px] leading-snug',
                     col.highlighted ? 'compare-col-flagship' : '',
                   ]}
                 >
                   {#if cell.checked}
-                    <div class="flex items-center gap-2 font-medium text-[var(--ink)]">
-                      <span
-                        class="inline-flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[var(--accent)]"
-                        aria-hidden="true"
-                      >
-                        <Check size={12} strokeWidth={2.6} />
-                      </span>
+                    <span class="inline-flex items-center gap-2 font-medium text-[var(--ink)]">
+                      <Check size={14} strokeWidth={2.5} class="shrink-0 text-[var(--accent)]" aria-hidden="true" />
                       <span>{pickText(cell.text, siteState.locale)}</span>
-                    </div>
+                    </span>
                   {:else}
                     <span
                       class={cell.muted
@@ -185,29 +137,16 @@ let summaryRows = $derived(
       </table>
     </div>
 
-    <!-- 移动端极简速览卡片（6 项紧凑对照，零药丸堆积、零横向溢出） -->
-    <div class="mt-6 grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:hidden" {@attach scrollReveal({ delayMs: 60 })}>
-      {#each summaryRows as { row, Icon, cells } (row.id)}
-        <article class="site-card p-4">
-          <div class="flex items-center gap-2.5 border-b border-[var(--border-subtle)] pb-3">
-            <span
-              class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-soft)] text-[var(--accent)]"
-            >
-              <Icon size={15} aria-hidden="true" />
-            </span>
-            <h3 class="m-0 text-sm font-bold text-[var(--ink)]">
-              {pickText(row.title, siteState.locale)}
-            </h3>
-          </div>
-
-          <dl class="mt-3 mb-0 space-y-2">
+    <!-- 移动端极简速览列表 -->
+    <div class="mt-7 grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:hidden" {@attach scrollReveal({ delayMs: 50 })}>
+      {#each summaryRows as { row, cells } (row.id)}
+        <article class="site-card p-5">
+          <h3 class="m-0 border-b border-[var(--border-subtle)] pb-2.5 text-sm font-semibold text-[var(--ink)]">
+            {pickText(row.title, siteState.locale)}
+          </h3>
+          <dl class="mt-3 mb-0 space-y-2 text-xs">
             {#each cells as { col, cell } (col.id)}
-              <div
-                class={[
-                  'flex items-baseline justify-between gap-3 rounded-lg px-2.5 py-1.5 text-xs',
-                  col.highlighted ? 'compare-mobile-flagship' : '',
-                ]}
-              >
+              <div class="flex items-baseline justify-between gap-3">
                 <dt
                   class={[
                     'shrink-0 font-medium',
@@ -230,16 +169,13 @@ let summaryRows = $derived(
                   class={[
                     'm-0 text-right',
                     cell.checked
-                      ? 'inline-flex items-center gap-1.5 font-semibold text-[var(--ink)]'
+                      ? 'font-semibold text-[var(--ink)]'
                       : cell.muted
                         ? 'text-[var(--ink-muted)]'
                         : 'text-[var(--ink-secondary)]',
                   ]}
                 >
-                  {#if cell.checked}
-                    <Check size={12} strokeWidth={2.6} class="shrink-0 text-[var(--accent)]" aria-hidden="true" />
-                  {/if}
-                  <span>{pickText(cell.text, siteState.locale)}</span>
+                  {pickText(cell.text, siteState.locale)}
                 </dd>
               </div>
             {/each}
@@ -248,40 +184,29 @@ let summaryRows = $derived(
       {/each}
     </div>
 
-    <!-- 表格底部居中完整对照 CTA + GitHub 功能树辅链 -->
-    <div
-      class="mt-8 flex flex-col items-center justify-center gap-3 sm:flex-row"
-      {@attach scrollReveal({ delayMs: 100 })}
-    >
-      <SiteTactileButton
-        href="./compare.html"
-        variant="primary"
-        size="lg"
-        iconMotion="forward"
-      >
-        <span>{isZh ? '查看完整功能对比' : 'View full feature comparison'}</span>
-        <ArrowRight size={16} aria-hidden="true" />
-      </SiteTactileButton>
-
-      <SiteTactileButton
+    <div class="mt-5 flex flex-wrap items-center justify-between gap-3 text-xs text-[var(--ink-muted)]">
+      <span>
+        {isZh
+          ? '需要查看 5 端全项细粒度对比？前往完整功能对照页。'
+          : 'Need the complete platform-by-platform matrix? Open the full comparison page.'}
+      </span>
+      <a
         href={DOCS_FEATURE_URL}
         target="_blank"
         rel="noopener noreferrer"
-        variant="outline"
-        size="lg"
-        iconMotion="external"
+        class="inline-flex items-center gap-1 font-medium text-[var(--ink-secondary)] no-underline hover:text-[var(--accent)]"
       >
-        <span>{isZh ? '开源功能清单 (GitHub)' : 'Open Feature List (GitHub)'}</span>
-        <ArrowUpRight size={15} aria-hidden="true" />
-      </SiteTactileButton>
+        <span>{isZh ? '开源功能树 (GitHub)' : 'Feature Tree (GitHub)'}</span>
+        <ArrowUpRight size={13} aria-hidden="true" />
+      </a>
     </div>
   </div>
 </section>
 
 <style>
   .compare-col-flagship {
-    background-color: color-mix(in srgb, var(--accent) 5.5%, transparent);
-    border-left: 1px solid color-mix(in srgb, var(--accent) 22%, var(--border));
+    background-color: color-mix(in srgb, var(--accent) 5%, transparent);
+    border-left: 1px solid color-mix(in srgb, var(--accent) 20%, var(--border));
   }
 
   .compare-flagship-beam {
@@ -289,13 +214,8 @@ let summaryRows = $derived(
     top: 0;
     right: 0;
     left: 0;
-    height: 3px;
+    height: 2.5px;
     background: linear-gradient(90deg, var(--accent), var(--warm));
-  }
-
-  .compare-mobile-flagship {
-    background-color: color-mix(in srgb, var(--accent) 8%, transparent);
-    border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent);
   }
 
   .compare-row {
@@ -304,7 +224,7 @@ let summaryRows = $derived(
 
   @media (hover: hover) and (pointer: fine) {
     .compare-row:hover {
-      background-color: color-mix(in srgb, var(--ink) 2.2%, transparent);
+      background-color: color-mix(in srgb, var(--ink) 2%, transparent);
     }
   }
 

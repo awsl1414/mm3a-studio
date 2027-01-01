@@ -2,6 +2,12 @@ export type AppearanceMode = 'system' | 'light' | 'dark';
 export type ResolvedScheme = 'light' | 'dark';
 export type SiteLocale = 'zh-CN' | 'en-US';
 export type VisitorPlatform = 'macos' | 'windows' | 'linux' | 'android' | 'ios';
+export type VisitorArch = 'arm64' | 'x64';
+
+interface NavigatorUAData {
+  platform?: string;
+  getHighEntropyValues?: (hints: string[]) => Promise<{ architecture?: string }>;
+}
 
 const APPEARANCE_KEY = 'mm3a-site-appearance';
 const LOCALE_KEY = 'mm3a-site-locale';
@@ -53,15 +59,19 @@ function readSystemDark(): boolean {
   return window.matchMedia('(prefers-color-scheme: dark)').matches;
 }
 
+function getNavigatorUAData(): NavigatorUAData | undefined {
+  if (typeof navigator === 'undefined') {
+    return undefined;
+  }
+  return (navigator as Navigator & { userAgentData?: NavigatorUAData }).userAgentData;
+}
+
 export function detectVisitorPlatform(): VisitorPlatform {
   if (typeof navigator === 'undefined') {
     return 'macos';
   }
   const ua = navigator.userAgent.toLowerCase();
-  const uaDataPlatform = (
-    navigator as Navigator & { userAgentData?: { platform?: string } }
-  ).userAgentData?.platform?.toLowerCase();
-  const hint = uaDataPlatform || '';
+  const hint = getNavigatorUAData()?.platform?.toLowerCase() || '';
 
   if (ua.includes('android') || hint.includes('android')) {
     return 'android';
@@ -84,11 +94,44 @@ export function detectVisitorPlatform(): VisitorPlatform {
   return 'macos';
 }
 
+export function detectVisitorArchFromHints(
+  platform: VisitorPlatform,
+  userAgent: string,
+  highEntropyArch?: string,
+): VisitorArch {
+  const archHint = highEntropyArch?.trim().toLowerCase() ?? '';
+  if (archHint.includes('arm') || archHint.includes('aarch64')) {
+    return 'arm64';
+  }
+  if (archHint.includes('x86') || archHint.includes('amd64') || archHint.includes('x64')) {
+    return 'x64';
+  }
+
+  if (platform === 'macos' || platform === 'ios' || platform === 'android') {
+    return 'arm64';
+  }
+
+  const ua = userAgent.toLowerCase();
+  if (/(?:^|[^a-z0-9])(aarch64|arm64|armv8)(?:[^a-z0-9]|$)/.test(ua)) {
+    return 'arm64';
+  }
+  return 'x64';
+}
+
+export function detectVisitorArch(platform?: VisitorPlatform): VisitorArch {
+  const resolvedPlatform = platform ?? detectVisitorPlatform();
+  const ua = typeof navigator === 'undefined' ? '' : navigator.userAgent;
+  return detectVisitorArchFromHints(resolvedPlatform, ua);
+}
+
+const initialPlatform = detectVisitorPlatform();
+
 class SiteState {
   appearance = $state<AppearanceMode>(readInitialAppearance());
   systemDark = $state<boolean>(readSystemDark());
   locale = $state<SiteLocale>(readInitialLocale());
-  visitorPlatform = $state<VisitorPlatform>(detectVisitorPlatform());
+  visitorPlatform = $state<VisitorPlatform>(initialPlatform);
+  visitorArch = $state<VisitorArch>(detectVisitorArch(initialPlatform));
 
   resolvedScheme = $derived<ResolvedScheme>(
     this.appearance === 'system' ? (this.systemDark ? 'dark' : 'light') : this.appearance,
@@ -104,6 +147,27 @@ class SiteState {
       mql.addEventListener('change', onChange);
       this.syncDocumentAppearance();
       this.syncDocumentLocale();
+      void this.refineVisitorArch();
+    }
+  }
+
+  private async refineVisitorArch() {
+    const uaData = getNavigatorUAData();
+    if (!uaData?.getHighEntropyValues) {
+      return;
+    }
+    try {
+      const values = await uaData.getHighEntropyValues(['architecture']);
+      if (values?.architecture) {
+        const ua = typeof navigator === 'undefined' ? '' : navigator.userAgent;
+        this.visitorArch = detectVisitorArchFromHints(
+          this.visitorPlatform,
+          ua,
+          values.architecture,
+        );
+      }
+    } catch {
+      // 浏览器拒绝或不支持高熵提示时保留同步探测结果
     }
   }
 

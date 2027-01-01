@@ -1,5 +1,5 @@
 <script lang="ts">
-import { Check, Copy, Laptop, Monitor, ShieldCheck, Terminal } from '@lucide/svelte';
+import { Check, Copy, Terminal } from '@lucide/svelte';
 import { CLI_SNIPPET, PLATFORM_TABS, type PlatformTabId, pickText } from '../lib/site-data';
 import { scrollReveal, spotlightCard } from '../lib/site-motion';
 import { siteState } from '../lib/site-state.svelte';
@@ -39,7 +39,7 @@ const iosScreens = [
   },
   {
     id: 'device',
-    labelZh: '灯效与偏好',
+    labelZh: '灯效偏好',
     labelEn: 'Device',
     lightSrc: './media/ios-device-light.webp',
     darkSrc: './media/ios-device-dark.webp',
@@ -94,36 +94,29 @@ async function copyText(text: string, target: 'cli' | 'udev') {
       window.setTimeout(() => (copiedUdev = false), 1800);
     }
   } catch {
-    // 剪贴板权限受限时静默忽略
+    // 忽略受限剪贴板
   }
 }
 </script>
 
-<section id="platforms" class="border-t border-[var(--border)] bg-[var(--bg)] py-16 sm:py-24">
-  <div class="mx-auto max-w-[1200px] px-4 sm:px-6 lg:px-8">
+<section id="platforms" class="border-t border-[var(--border)] bg-[var(--bg)] py-20 sm:py-28">
+  <div class="mx-auto max-w-[1160px] px-4 sm:px-6 lg:px-8">
     <div
       class="flex flex-col justify-between gap-5 xl:flex-row xl:items-end"
       {@attach scrollReveal({ delayMs: 0 })}
     >
-      <div class="max-w-[540px]">
-        <h2 class="text-balance text-2xl font-bold tracking-tight text-[var(--ink)] sm:text-[2.15rem]">
-          {#if isZh}
-            <span class="inline-block">电脑、手机与命令行，</span><span class="inline-block">每一端都原生顺手</span>
-          {:else}
-            Native on every desktop, phone, and terminal
-          {/if}
+      <div>
+        <h2 class="text-2xl font-bold tracking-tight text-[var(--ink)] sm:text-[2.25rem]">
+          {isZh ? '每一端都按原生习惯打磨' : 'Native on every platform'}
         </h2>
-        <p class="mt-3 text-base text-[var(--ink-secondary)]">
-          {#if isZh}
-            切个标签亲眼看看不同设备上的真实界面——macOS、Windows、Linux、iOS、Android 与命令行全部按各自系统习惯原生打磨。
-          {:else}
-            Switch tabs to explore the real interface on macOS, Windows, Linux, iOS, Android, and CLI—each tailored to feel right at home on its platform.
-          {/if}
+        <p class="mt-2.5 text-base text-[var(--ink-secondary)]">
+          {isZh
+            ? '切换标签预览各平台真实界面，自动跟随当前深浅外观。'
+            : 'Switch tabs to preview real light & dark captures across every device.'}
         </p>
       </div>
 
-      <!-- 六端弹性液态玻璃分段切换条（移动端 3x2 均衡网格，桌面端单行） -->
-      <div class="w-full sm:w-auto xl:self-auto">
+      <div class="w-full sm:w-auto">
         <SiteSpringSegment
           options={platformOptions}
           value={activeTab}
@@ -134,187 +127,99 @@ async function copyText(text: string, target: 'cli' | 'udev') {
           radius="12px"
           ariaLabel={isZh ? '平台展示切换' : 'Platform showcase tabs'}
           containerClass="w-full grid-cols-3 gap-1 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-1.5 sm:inline-flex sm:w-auto sm:flex-nowrap"
-          itemClass="whitespace-nowrap rounded-xl px-2.5 py-2 text-center text-xs font-medium sm:px-3.5 sm:text-sm"
+          itemClass="whitespace-nowrap rounded-xl px-3 py-2 text-center text-xs font-medium sm:px-3.5 sm:text-sm"
         >
           {#snippet item(opt, active)}
-            <span class="stable-inline-stack relative z-10 justify-items-center">
-              <span class="stable-stack-item font-semibold" data-active="false" aria-hidden="true">
-                {opt.label}
-              </span>
-              <span
-                class={[
-                  'stable-stack-item',
-                  active ? 'font-semibold text-[var(--on-accent)]' : 'text-[var(--ink-secondary)]',
-                ]}
-                data-active="true"
-              >
-                {opt.label}
-              </span>
+            <span
+              class={[
+                'relative z-10',
+                active ? 'font-semibold text-[var(--on-accent)]' : 'text-[var(--ink-secondary)]',
+              ]}
+            >
+              {opt.label}
             </span>
           {/snippet}
         </SiteSpringSegment>
       </div>
     </div>
 
-    <!-- 展示主容器（CSS Grid 叠层等高占位 + 方向交叉滑入，全 6 端切换 0.0px 高度跳变） -->
+    <!-- 放大界面视觉占比（4:8），文字仅保留标题 + 1 句说明 + 3 短标签 -->
     <div
       role="tabpanel"
       {@attach spotlightCard}
-      {@attach scrollReveal({ delayMs: 80 })}
-      class="site-card site-card-spotlight mt-8 flex items-start p-6 sm:p-8 lg:items-center lg:p-10"
+      {@attach scrollReveal({ delayMs: 70 })}
+      class="site-card site-card-spotlight mt-9 p-6 sm:p-8 lg:p-10"
     >
-      <div class="stable-stack w-full items-start lg:items-center">
+      <div class="stable-stack w-full items-center">
         {#each PLATFORM_TABS as tab (tab.id)}
           <div
             data-active={tab.id === activeTab ? 'true' : 'false'}
             data-slide-dir={tab.id === activeTab ? slideDir : undefined}
             aria-hidden={tab.id !== activeTab ? 'true' : undefined}
             inert={tab.id !== activeTab}
-            class="stable-stack-item platform-panel grid w-full grid-cols-1 items-center gap-8 lg:grid-cols-12"
+            class="stable-stack-item platform-panel grid w-full grid-cols-1 items-center gap-8 lg:grid-cols-12 lg:gap-10"
           >
-            <!-- 左侧说明 -->
-            <div class="lg:col-span-5">
-              <div class="flex flex-wrap gap-2">
-                {#each tab.specs as spec (spec)}
-                  <span
-                    class="font-metrology rounded-full border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 py-1 text-[11px] text-[var(--ink-secondary)]"
-                  >
-                    {spec}
-                  </span>
-                {/each}
-              </div>
-
-              <h3 class="mt-4 text-xl font-bold text-[var(--ink)] sm:text-2xl">
+            <!-- 精简左侧说明（4 列） -->
+            <div class="lg:col-span-4">
+              <h3 class="text-xl font-bold text-[var(--ink)] sm:text-2xl">
                 {pickText(tab.title, siteState.locale)}
               </h3>
               <p class="mt-3 text-sm leading-relaxed text-[var(--ink-secondary)]">
                 {pickText(tab.subtitle, siteState.locale)}
               </p>
 
-              <ul class="mt-6 space-y-3">
-                {#each tab.highlights as point, idx (idx)}
-                  <li class="flex items-start gap-2.5 text-sm text-[var(--ink)]">
-                    <span
-                      class="mt-2 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)]"
-                      aria-hidden="true"
-                    ></span>
-                    <span>{pickText(point, siteState.locale)}</span>
-                  </li>
+              <div class="mt-6 flex flex-wrap gap-2">
+                {#each tab.specs as spec (spec.zh)}
+                  <span
+                    class="rounded-full border border-[var(--border)] bg-[var(--bg-subtle)] px-3 py-1 text-xs font-medium text-[var(--ink-secondary)]"
+                  >
+                    {pickText(spec, siteState.locale)}
+                  </span>
                 {/each}
-              </ul>
+              </div>
             </div>
 
-            <!-- 右侧真实设备视觉 / 交互终端 -->
-            <div class="lg:col-span-7">
+            <!-- 放大右侧真实界面舞台（8 列，零多余灰框嵌套） -->
+            <div class="lg:col-span-8">
               {#if tab.kind === 'macos'}
-                <div class="relative sm:pb-6">
-                  <div
-                    class={[
-                      'overflow-hidden rounded-[18px] border border-[var(--border-strong)] p-1.5 shadow-lg',
-                      isDark ? 'bg-[#0c1018]' : 'bg-[var(--bg-subtle)]',
-                    ]}
-                  >
-                    <img
-                      src={macosSrc}
-                      alt={isZh ? 'macOS 桌面主控台界面' : 'macOS Studio main console'}
-                      width="1600"
-                      height="1023"
-                      loading="lazy"
-                      decoding="async"
-                      class="block aspect-[1600/1023] h-auto w-full rounded-[13px]"
-                    />
-                  </div>
-                  <!-- 浮现式透明桌面伙伴角标 -->
-                  <div
-                    class="mt-3 flex items-center gap-3 rounded-[var(--r-inner)] border border-[var(--border)] bg-[var(--bg-subtle)] px-3.5 py-2.5 sm:absolute sm:right-4 sm:bottom-0 sm:mt-0 sm:bg-[var(--surface)] sm:shadow-md"
-                  >
-                    <img
-                      src="./media/macos-mascot-idle.webp"
-                      alt={isZh ? '独立透明桌面伙伴窗口截图' : 'Transparent desktop companion window'}
-                      width="420"
-                      height="420"
-                      loading="lazy"
-                      decoding="async"
-                      class="h-12 w-12 shrink-0 object-contain"
-                    />
-                    <div class="text-xs">
-                      <div class="font-semibold text-[var(--ink)]">
-                        {isZh ? '第 3 透明桌面伙伴窗口' : '3rd Transparent Companion Window'}
-                      </div>
-                      <div class="text-[var(--ink-muted)]">
-                        {isZh ? '米娅 / 小晴 / 露娜 · 一键召回' : 'Mia, Haru & Luna · Recall anytime'}
-                      </div>
-                    </div>
-                  </div>
+                <div
+                  class={[
+                    'overflow-hidden rounded-[18px] border border-[var(--border-strong)] p-1.5 shadow-lg',
+                    isDark ? 'bg-[#0c1018]' : 'bg-[var(--bg-subtle)]',
+                  ]}
+                >
+                  <img
+                    src={macosSrc}
+                    alt={isZh ? 'macOS 桌面主控台界面' : 'macOS Studio main console'}
+                    width="1600"
+                    height="1023"
+                    loading="lazy"
+                    decoding="async"
+                    class="block aspect-[1600/1023] h-auto w-full rounded-[13px]"
+                  />
                 </div>
               {:else if tab.kind === 'windows'}
-                <div class="space-y-3">
-                  <div
-                    class={[
-                      'overflow-hidden rounded-[18px] border border-[var(--border-strong)] p-1.5 shadow-lg',
-                      isDark ? 'bg-[#0c1018]' : 'bg-[var(--bg-subtle)]',
-                    ]}
-                  >
-                    <img
-                      src={desktopEqSrc}
-                      alt={isZh ? 'Windows 桌面端 18 段参数均衡工作台界面' : 'Windows desktop 18-band parametric EQ workbench'}
-                      width="1600"
-                      height="1023"
-                      loading="lazy"
-                      decoding="async"
-                      class="block aspect-[1600/1023] h-auto w-full rounded-[13px]"
-                    />
-                  </div>
-
-                  <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                    <div class="rounded-[var(--r-inner)] border border-[var(--border)] bg-[var(--bg-subtle)] p-3.5">
-                      <div class="flex items-center gap-2 font-metrology text-xs font-semibold text-[var(--accent)]">
-                        <Monitor size={14} aria-hidden="true" />
-                        <span>Windows 10 / 11 x64</span>
-                      </div>
-                      <h4 class="mt-1.5 text-sm font-semibold text-[var(--ink)]">
-                        {isZh ? '精准多声卡设备识别' : 'Accurate Multi-DAC Device Binding'}
-                      </h4>
-                      <p class="mt-1 text-xs leading-relaxed text-[var(--ink-secondary)]">
-                        {isZh
-                          ? '精确绑定 MM3A USB 音频端点，搭配托盘快捷浮窗与原生音量键同步，多声卡桌面互不干扰。'
-                          : 'Accurately identifies MM3A alongside silent tray popover and native OS volume sync on multi-DAC desks.'}
-                      </p>
-                    </div>
-
-                    <div class="rounded-[var(--r-inner)] border border-[var(--border)] bg-[var(--bg-subtle)] p-3.5">
-                      <div class="flex items-center gap-2 font-metrology text-xs font-semibold text-[var(--safe)]">
-                        <Laptop size={14} aria-hidden="true" />
-                        <span>Tray & Global Hotkeys</span>
-                      </div>
-                      <h4 class="mt-1.5 text-sm font-semibold text-[var(--ink)]">
-                        {isZh ? '静默托盘驻留与全局热键' : 'Silent Tray & Media Shortcuts'}
-                      </h4>
-                      <p class="mt-1 text-xs leading-relaxed text-[var(--ink-secondary)]">
-                        {isZh
-                          ? '点击任务栏托盘图标秒开快捷面板，不打断游戏或宿主软件即可直切输入源与均衡预设。'
-                          : 'Pop open the quick console from the system tray without leaving full-screen games or DAWs.'}
-                      </p>
-                    </div>
-                  </div>
-
-                  <div class="rounded-[var(--r-inner)] border border-[var(--border)] bg-[var(--bg-subtle)] px-3.5 py-2.5">
-                    <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <span class="inline-flex items-center gap-2 font-semibold text-[var(--ink)]">
-                        <ShieldCheck size={15} aria-hidden="true" class="text-[var(--safe)]" />
-                        <span>{isZh ? '标准 MSI / NSIS 安装包 · 自动保留本地调音库' : 'Standard MSI / NSIS Installers · Preserves Local Library'}</span>
-                      </span>
-                      <span class="font-metrology text-[11px] text-[var(--ink-muted)]">
-                        {isZh ? 'USB 有线 + 蓝牙' : 'USB DAC + Bluetooth'}
-                      </span>
-                    </div>
-                  </div>
+                <div
+                  class={[
+                    'overflow-hidden rounded-[18px] border border-[var(--border-strong)] p-1.5 shadow-lg',
+                    isDark ? 'bg-[#0c1018]' : 'bg-[var(--bg-subtle)]',
+                  ]}
+                >
+                  <img
+                    src={desktopEqSrc}
+                    alt={isZh ? 'Windows 桌面端 18 段参数均衡工作台界面' : 'Windows desktop 18-band parametric EQ workbench'}
+                    width="1600"
+                    height="1023"
+                    loading="lazy"
+                    decoding="async"
+                    class="block aspect-[1600/1023] h-auto w-full rounded-[13px]"
+                  />
                 </div>
               {:else if tab.kind === 'linux'}
-                <div class="flex flex-col items-center gap-5 sm:flex-row sm:items-stretch">
+                <div class="flex flex-col items-center justify-center gap-6 sm:flex-row sm:items-center">
                   <div
                     class={[
-                      'w-[214px] shrink-0 overflow-hidden rounded-[22px] border border-[var(--border-strong)] p-1.5 shadow-lg',
+                      'w-[228px] shrink-0 overflow-hidden rounded-[22px] border border-[var(--border-strong)] p-1.5 shadow-lg',
                       isDark ? 'bg-[#0c1018]' : 'bg-[var(--bg-subtle)]',
                     ]}
                   >
@@ -329,76 +234,41 @@ async function copyText(text: string, target: 'cli' | 'udev') {
                     />
                   </div>
 
-                  <div class="flex min-w-0 flex-1 flex-col justify-between gap-3">
-                    <div class="rounded-[var(--r-inner)] border border-[var(--border)] bg-[var(--bg-subtle)] p-4">
-                      <div class="font-metrology text-xs font-semibold text-[var(--safe)]">
-                        PipeWire / ALSA · BlueZ
-                      </div>
-                      <h4 class="mt-1.5 text-sm font-semibold text-[var(--ink)]">
-                        {isZh ? 'DEB / RPM / AppImage 免 Root 授权' : 'DEB / RPM / AppImage Rootless USB'}
-                      </h4>
-                      <p class="mt-1.5 text-xs leading-relaxed text-[var(--ink-secondary)]">
-                        {isZh
-                          ? '安装包自动配置免 Root USB 权限规则，便携版环境也可在应用内或终端一键授权。'
-                          : 'Packages configure rootless USB device rules automatically; portable builds include one-click authorization.'}
-                      </p>
-                    </div>
-
-                    <div class="rounded-[var(--r-inner)] border border-[var(--border)] bg-[var(--bg-subtle)] p-4">
-                      <div class="font-metrology text-xs font-semibold text-[var(--accent)]">
-                        Wayland / X11 · mm3a-daemon
-                      </div>
-                      <h4 class="mt-1.5 text-sm font-semibold text-[var(--ink)]">
-                        {isZh ? '原生桌面快捷键与守护进程协作' : 'Desktop Shortcuts & Local Daemon'}
-                      </h4>
-                      <p class="mt-1.5 text-xs leading-relaxed text-[var(--ink-secondary)]">
-                        {isZh
-                          ? '经 mm3a-daemon 复用单硬件连接，GNOME / KDE / Hyprland 快捷键可直接触发切源或调音脚本。'
-                          : 'Multiplex hardware ownership via mm3a-daemon so GNOME, KDE, or Hyprland bindings stay conflict-free.'}
-                      </p>
-                    </div>
-
+                  <div class="w-full max-w-[340px] space-y-3">
+                    <p class="m-0 text-sm leading-relaxed text-[var(--ink-secondary)]">
+                      {isZh
+                        ? 'DEB / RPM / Pacman 安装包自动写入免 Root USB 规则，便携版可执行下方命令一键授权。'
+                        : 'DEB, RPM & Pacman configure rootless USB automatically; portable builds run one command.'}
+                    </p>
                     <div class="overflow-hidden rounded-[var(--r-inner)] border border-[var(--border)] bg-[var(--surface-code)] text-[var(--ink-code)]">
-                      <div class="flex items-center justify-between border-b border-white/10 px-4 py-2.5">
-                        <span class="font-metrology flex items-center gap-2 text-xs text-slate-300">
-                          <Terminal size={13} aria-hidden="true" />
-                          <span>{isZh ? 'Linux 免 Root USB 授权命令' : 'Linux rootless USB rule setup'}</span>
+                      <div class="flex items-center justify-between border-b border-white/10 px-3.5 py-2">
+                        <span class="font-metrology flex items-center gap-1.5 text-[11px] text-slate-300">
+                          <Terminal size={12} aria-hidden="true" />
+                          <span>udev</span>
                         </span>
                         <SiteTactileButton
                           variant="code"
                           size="sm"
                           onclick={() => copyText('make install-udev', 'udev')}
                         >
-                          <span class="stable-inline-stack justify-items-center">
-                            <span
-                              class="stable-stack-item inline-flex items-center gap-1.5"
-                              data-active={copiedUdev ? 'true' : 'false'}
-                              aria-hidden={!copiedUdev ? 'true' : undefined}
-                            >
-                              <span class="icon-spring-pop inline-flex"><Check size={13} aria-hidden="true" /></span>
+                          <span class="inline-flex items-center gap-1">
+                            {#if copiedUdev}
+                              <Check size={12} aria-hidden="true" />
                               <span>{isZh ? '已复制' : 'Copied'}</span>
-                            </span>
-                            <span
-                              class="stable-stack-item inline-flex items-center gap-1.5"
-                              data-active={!copiedUdev ? 'true' : 'false'}
-                              aria-hidden={copiedUdev ? 'true' : undefined}
-                            >
-                              <Copy size={13} aria-hidden="true" />
+                            {:else}
+                              <Copy size={12} aria-hidden="true" />
                               <span>{isZh ? '复制' : 'Copy'}</span>
-                            </span>
+                            {/if}
                           </span>
                         </SiteTactileButton>
                       </div>
-                      <pre class="font-metrology m-0 overflow-x-auto p-3.5 text-xs leading-relaxed"><code># {isZh ? '自动写入免 Root USB 权限规则并重载' : 'Install rootless udev permission rules and reload'}
-make install-udev</code></pre>
+                      <pre class="font-metrology m-0 px-3.5 py-3 text-xs"><code>make install-udev</code></pre>
                     </div>
                   </div>
                 </div>
               {:else if tab.kind === 'ios'}
-                <div class="flex flex-col items-center gap-5 sm:flex-row sm:justify-center sm:gap-7">
-                  <div
-                    class="w-[238px] shrink-0 rounded-[32px] border border-white/15 bg-[#161a24] p-2 shadow-xl"
-                  >
+                <div class="flex flex-col items-center justify-center gap-6 sm:flex-row sm:gap-8">
+                  <div class="w-[236px] shrink-0 rounded-[32px] border border-white/15 bg-[#161a24] p-2 shadow-xl">
                     {#key currentIosSrc}
                       <img
                         src={currentIosSrc}
@@ -412,10 +282,7 @@ make install-udev</code></pre>
                     {/key}
                   </div>
 
-                  <div class="flex w-full max-w-[240px] flex-col gap-2">
-                    <div class="text-xs font-medium text-[var(--ink-muted)]">
-                      {isZh ? '切换页面预览（跟随浅色 / 深色）' : 'Switch iOS views (Light & Dark synced)'}
-                    </div>
+                  <div class="w-full max-w-[210px]">
                     <SiteSpringSegment
                       options={iosOptions}
                       value={iosScreen}
@@ -432,23 +299,13 @@ make install-udev</code></pre>
                         <span class={['relative z-10', active ? 'font-semibold text-[var(--ink)]' : 'text-[var(--ink-secondary)]']}>
                           {opt.label}
                         </span>
-                        <span
-                          class={[
-                            'font-metrology relative z-10 text-[11px]',
-                            active ? 'text-[var(--accent)] font-semibold' : 'text-[var(--ink-muted)]',
-                          ]}
-                        >
-                          {active ? 'LIVE' : 'VIEW'}
-                        </span>
                       {/snippet}
                     </SiteSpringSegment>
                   </div>
                 </div>
               {:else if tab.kind === 'android'}
-                <div class="flex flex-col items-center gap-6 sm:flex-row sm:justify-center">
-                  <div
-                    class="w-[238px] shrink-0 rounded-[28px] border border-white/15 bg-[#161a24] p-2 shadow-xl"
-                  >
+                <div class="flex justify-center">
+                  <div class="w-[236px] shrink-0 rounded-[28px] border border-white/15 bg-[#161a24] p-2 shadow-xl">
                     <img
                       src={androidSrc}
                       alt={isZh ? 'MM3A Studio Android 移动主控台截图' : 'MM3A Studio Android mobile console'}
@@ -459,61 +316,24 @@ make install-udev</code></pre>
                       class="block aspect-[720/1559] h-auto w-full rounded-[21px]"
                     />
                   </div>
-
-                  <div class="w-full max-w-[280px] space-y-3">
-                    <div class="rounded-[var(--r-inner)] border border-[var(--border)] bg-[var(--bg-subtle)] p-4">
-                      <div class="text-xs font-semibold text-[var(--accent)]">
-                        {isZh ? '蓝牙无线控制 · 社区 · AI · 无线升级' : 'Bluetooth · Hub · AI · Wireless OTA'}
-                      </div>
-                      <p class="mt-1.5 text-xs leading-relaxed text-[var(--ink-secondary)]">
-                        {isZh
-                          ? '支持蓝牙无线连接 MM3A 控制参数、无损试听水月雨社区曲线、咨询只读 AI 顾问及无线固件升级（暂不支持 Android USB 有线控制）。'
-                          : 'Connect over Bluetooth for device control, lossless MOONDROP Hub presets, read-only AI guidance, and wireless firmware updates (USB wired control is not supported on Android).'}
-                      </p>
-                    </div>
-                    <div class="rounded-[var(--r-inner)] border border-[var(--border)] bg-[var(--bg-subtle)] p-4">
-                      <div class="font-metrology text-xs font-semibold text-[var(--safe)]">
-                        {isZh ? '现代 Android 系统原生适配' : 'Modern Android Ready'}
-                      </div>
-                      <p class="mt-1.5 text-xs leading-relaxed text-[var(--ink-secondary)]">
-                        {isZh
-                          ? 'ARM64 原生打包，完整适配 Android 10–17 全面屏手势与系统状态栏避让。'
-                          : 'Native ARM64 build designed for Android 10–17 Edge-to-Edge displays and system bars.'}
-                      </p>
-                    </div>
-                  </div>
                 </div>
               {:else}
                 <div class="overflow-hidden rounded-[var(--r-inner)] border border-[var(--border)] bg-[var(--surface-code)] text-[var(--ink-code)] shadow-md">
-                  <div class="flex items-center justify-between border-b border-white/10 px-4 py-3">
-                    <div class="flex items-center gap-2">
-                      <span class="h-2.5 w-2.5 rounded-full bg-rose-400/80" aria-hidden="true"></span>
-                      <span class="h-2.5 w-2.5 rounded-full bg-amber-400/80" aria-hidden="true"></span>
-                      <span class="h-2.5 w-2.5 rounded-full bg-emerald-400/80" aria-hidden="true"></span>
-                      <span class="font-metrology ml-2 text-xs text-slate-300">mm3a-cli --json</span>
-                    </div>
+                  <div class="flex items-center justify-between border-b border-white/10 px-4 py-2.5">
+                    <span class="font-metrology text-xs text-slate-300">mm3a-cli --json</span>
                     <SiteTactileButton
                       variant="code"
                       size="sm"
                       onclick={() => copyText(activeCliSnippet, 'cli')}
                     >
-                      <span class="stable-inline-stack justify-items-center">
-                        <span
-                          class="stable-stack-item inline-flex items-center gap-1.5"
-                          data-active={copiedCli ? 'true' : 'false'}
-                          aria-hidden={!copiedCli ? 'true' : undefined}
-                        >
-                          <span class="icon-spring-pop inline-flex"><Check size={13} aria-hidden="true" /></span>
-                          <span>{isZh ? '已复制命令' : 'Copied'}</span>
-                        </span>
-                        <span
-                          class="stable-stack-item inline-flex items-center gap-1.5"
-                          data-active={!copiedCli ? 'true' : 'false'}
-                          aria-hidden={copiedCli ? 'true' : undefined}
-                        >
+                      <span class="inline-flex items-center gap-1.5">
+                        {#if copiedCli}
+                          <Check size={13} aria-hidden="true" />
+                          <span>{isZh ? '已复制' : 'Copied'}</span>
+                        {:else}
                           <Copy size={13} aria-hidden="true" />
-                          <span>{isZh ? '复制示例' : 'Copy'}</span>
-                        </span>
+                          <span>{isZh ? '复制' : 'Copy'}</span>
+                        {/if}
                       </span>
                     </SiteTactileButton>
                   </div>
@@ -532,7 +352,7 @@ make install-udev</code></pre>
   @keyframes platform-slide-in-next {
     from {
       opacity: 0;
-      transform: translate3d(18px, 0, 0);
+      transform: translate3d(16px, 0, 0);
     }
     to {
       opacity: 1;
@@ -543,7 +363,7 @@ make install-udev</code></pre>
   @keyframes platform-slide-in-prev {
     from {
       opacity: 0;
-      transform: translate3d(-18px, 0, 0);
+      transform: translate3d(-16px, 0, 0);
     }
     to {
       opacity: 1;
@@ -552,11 +372,11 @@ make install-udev</code></pre>
   }
 
   .platform-panel[data-active="true"][data-slide-dir="next"] {
-    animation: platform-slide-in-next 320ms var(--ease-out) both;
+    animation: platform-slide-in-next 300ms var(--ease-out) both;
   }
 
   .platform-panel[data-active="true"][data-slide-dir="prev"] {
-    animation: platform-slide-in-prev 320ms var(--ease-out) both;
+    animation: platform-slide-in-prev 300ms var(--ease-out) both;
   }
 
   @media (prefers-reduced-motion: reduce) {

@@ -1,18 +1,42 @@
 /**
- * GitHub Releases 下载与升级清单模型：
- * - 默认提供零死链的静态 GitHub Releases 占位清单（含资产命名模板与 SHA-256 校验槽位）；
- * - 浏览器端按需静默探测 GitHub Releases API，若存在已发布版本则自动水合真实版本号、资产直链、体积与发布日期；
- * - 若离线、404 或限流，则静默保留静态占位清单，绝不阻塞页面或产生控制台报错。
+ * GitHub Releases 多架构 / 多格式 18 槽位清单水合引擎：
+ * - 与正式发版资产命名契约 100% 对齐，独立追踪 macOS / Windows (exe/msi) / Linux (x86_64 & ARM64 × AppImage/DEB/Pacman/RPM) / Android / iOS / CLI 4 架构 / SHA256SUMS.txt；
+ * - 严格隔离 amd64/x86_64/x64 与 arm64/aarch64，过滤 .sig/.asc/.minisig/.app.tar.gz 等签名与更新元数据；
+ * - 默认提供零死链静态占位清单，浏览器按需水合 GitHub Releases API 时自动回填真实文件名、直链、体积与摘要。
  */
 import {
   RELEASES_ALL_URL,
   RELEASES_API_URL,
   RELEASES_LIST_API_URL,
   RELEASES_URL,
-} from './site-data';
+} from './site-data.ts';
+import type { VisitorArch, VisitorPlatform } from './site-state.svelte';
 
-export type ReleaseAssetSlotId =
-  'macos' | 'android' | 'ios' | 'windows' | 'linux' | 'cli' | 'checksums';
+export const ALL_ASSET_SLOT_IDS = [
+  'macos-arm64-dmg',
+  'windows-x64-exe',
+  'windows-x64-msi',
+  'linux-x64-appimage',
+  'linux-x64-deb',
+  'linux-x64-pacman',
+  'linux-x64-rpm',
+  'linux-arm64-appimage',
+  'linux-arm64-deb',
+  'linux-arm64-pacman',
+  'linux-arm64-rpm',
+  'android-arm64-apk',
+  'ios-arm64-ipa',
+  'cli-macos-arm64',
+  'cli-windows-x64',
+  'cli-linux-x64',
+  'cli-linux-arm64',
+  'checksums',
+] as const;
+
+export type ReleaseAssetSlotId = (typeof ALL_ASSET_SLOT_IDS)[number];
+export type WindowsFormatId = 'exe' | 'msi';
+export type LinuxFormatId = 'appimage' | 'deb' | 'pacman' | 'rpm';
+export type CliArchId = 'macos-arm64' | 'linux-x64' | 'linux-arm64' | 'windows-x64';
 
 export interface ReleaseAssetSlot {
   id: ReleaseAssetSlotId;
@@ -20,6 +44,7 @@ export interface ReleaseAssetSlot {
   downloadUrl: string;
   sizeBytes: number | null;
   sha256: string | null;
+  available: boolean;
 }
 
 export interface ReleaseManifestState {
@@ -31,14 +56,14 @@ export interface ReleaseManifestState {
   assets: Record<ReleaseAssetSlotId, ReleaseAssetSlot>;
 }
 
-interface GithubReleaseAsset {
+export interface GithubReleaseAsset {
   name?: string;
   browser_download_url?: string;
   size?: number;
   digest?: string | null;
 }
 
-interface GithubReleasePayload {
+export interface GithubReleasePayload {
   tag_name?: string;
   published_at?: string;
   html_url?: string;
@@ -47,77 +72,172 @@ interface GithubReleasePayload {
   assets?: GithubReleaseAsset[];
 }
 
-export function createFallbackReleaseManifest(): ReleaseManifestState {
+const FALLBACK_NAME_TEMPLATES: Record<ReleaseAssetSlotId, (tag: string) => string> = {
+  'macos-arm64-dmg': (tag) => `MM3A-Studio-${tag}-aarch64.dmg`,
+  'windows-x64-exe': (tag) => `MM3A-Studio-${tag}-x64-setup.exe`,
+  'windows-x64-msi': (tag) => `MM3A-Studio-${tag}-x64.msi`,
+  'linux-x64-appimage': (tag) => `MM3A-Studio-${tag}-amd64.AppImage`,
+  'linux-x64-deb': (tag) => `MM3A-Studio-${tag}-amd64.deb`,
+  'linux-x64-pacman': (tag) => `MM3A-Studio-${tag}-x86_64.pkg.tar.zst`,
+  'linux-x64-rpm': (tag) => `MM3A-Studio-${tag}-x86_64.rpm`,
+  'linux-arm64-appimage': (tag) => `MM3A-Studio-${tag}-arm64.AppImage`,
+  'linux-arm64-deb': (tag) => `MM3A-Studio-${tag}-arm64.deb`,
+  'linux-arm64-pacman': (tag) => `MM3A-Studio-${tag}-aarch64.pkg.tar.zst`,
+  'linux-arm64-rpm': (tag) => `MM3A-Studio-${tag}-aarch64.rpm`,
+  'android-arm64-apk': (tag) => `MM3A-Studio-${tag}-arm64-v8a.apk`,
+  'ios-arm64-ipa': (tag) => `MM3A-Studio-${tag}-ios.ipa`,
+  'cli-macos-arm64': (tag) => `mm3a-cli-${tag}-macos-aarch64.tar.gz`,
+  'cli-windows-x64': (tag) => `mm3a-cli-${tag}-windows-x64.zip`,
+  'cli-linux-x64': (tag) => `mm3a-cli-${tag}-linux-x86_64.tar.gz`,
+  'cli-linux-arm64': (tag) => `mm3a-cli-${tag}-linux-aarch64.tar.gz`,
+  checksums: () => 'SHA256SUMS.txt',
+};
+
+function buildFallbackAssets(
+  tag: string,
+  downloadUrl: string,
+): Record<ReleaseAssetSlotId, ReleaseAssetSlot> {
+  const entries = ALL_ASSET_SLOT_IDS.map((id) => [
+    id,
+    {
+      id,
+      fileName: FALLBACK_NAME_TEMPLATES[id](tag),
+      downloadUrl,
+      sizeBytes: null,
+      sha256: null,
+      available: false,
+    },
+  ]);
+  return Object.fromEntries(entries) as Record<ReleaseAssetSlotId, ReleaseAssetSlot>;
+}
+
+export function createFallbackReleaseManifest(tag = 'latest'): ReleaseManifestState {
   return {
     source: 'fallback',
     tagName: null,
     publishedAt: null,
     releaseUrl: RELEASES_URL,
     changelogUrl: RELEASES_ALL_URL,
-    assets: {
-      macos: {
-        id: 'macos',
-        fileName: 'MM3A-Studio-latest-aarch64.dmg',
-        downloadUrl: RELEASES_URL,
-        sizeBytes: null,
-        sha256: null,
-      },
-      android: {
-        id: 'android',
-        fileName: 'MM3A-Studio-latest-arm64-v8a.apk',
-        downloadUrl: RELEASES_URL,
-        sizeBytes: null,
-        sha256: null,
-      },
-      ios: {
-        id: 'ios',
-        fileName: 'MM3A-Studio-latest-ios-unsigned.ipa',
-        downloadUrl: RELEASES_URL,
-        sizeBytes: null,
-        sha256: null,
-      },
-      windows: {
-        id: 'windows',
-        fileName: 'MM3A-Studio-latest-x64-setup.exe / .msi',
-        downloadUrl: RELEASES_URL,
-        sizeBytes: null,
-        sha256: null,
-      },
-      linux: {
-        id: 'linux',
-        fileName: 'MM3A-Studio-latest-amd64.AppImage / .deb',
-        downloadUrl: RELEASES_URL,
-        sizeBytes: null,
-        sha256: null,
-      },
-      cli: {
-        id: 'cli',
-        fileName: 'mm3a-cli-latest-binaries.tar.gz',
-        downloadUrl: RELEASES_URL,
-        sizeBytes: null,
-        sha256: null,
-      },
-      checksums: {
-        id: 'checksums',
-        fileName: 'SHA256SUMS.txt',
-        downloadUrl: RELEASES_URL,
-        sizeBytes: null,
-        sha256: null,
-      },
-    },
+    assets: buildFallbackAssets(tag, RELEASES_URL),
   };
+}
+
+export function resolveRecommendedSlotId(
+  platform: VisitorPlatform,
+  arch: VisitorArch,
+): ReleaseAssetSlotId {
+  switch (platform) {
+    case 'macos':
+      return 'macos-arm64-dmg';
+    case 'windows':
+      return 'windows-x64-exe';
+    case 'linux':
+      return arch === 'arm64' ? 'linux-arm64-appimage' : 'linux-x64-appimage';
+    case 'android':
+      return 'android-arm64-apk';
+    case 'ios':
+      return 'ios-arm64-ipa';
+  }
+}
+
+export function resolveWindowsSlotId(format: WindowsFormatId): ReleaseAssetSlotId {
+  return format === 'msi' ? 'windows-x64-msi' : 'windows-x64-exe';
+}
+
+export function resolveLinuxSlotId(arch: VisitorArch, format: LinuxFormatId): ReleaseAssetSlotId {
+  if (arch === 'arm64') {
+    switch (format) {
+      case 'appimage':
+        return 'linux-arm64-appimage';
+      case 'deb':
+        return 'linux-arm64-deb';
+      case 'pacman':
+        return 'linux-arm64-pacman';
+      case 'rpm':
+        return 'linux-arm64-rpm';
+    }
+  }
+  switch (format) {
+    case 'appimage':
+      return 'linux-x64-appimage';
+    case 'deb':
+      return 'linux-x64-deb';
+    case 'pacman':
+      return 'linux-x64-pacman';
+    case 'rpm':
+      return 'linux-x64-rpm';
+  }
+}
+
+export function resolveDefaultCliArch(platform: VisitorPlatform, arch: VisitorArch): CliArchId {
+  if (platform === 'windows') {
+    return 'windows-x64';
+  }
+  if (platform === 'linux') {
+    return arch === 'arm64' ? 'linux-arm64' : 'linux-x64';
+  }
+  return 'macos-arm64';
+}
+
+export function resolveCliSlotId(cliArch: CliArchId): ReleaseAssetSlotId {
+  switch (cliArch) {
+    case 'macos-arm64':
+      return 'cli-macos-arm64';
+    case 'linux-x64':
+      return 'cli-linux-x64';
+    case 'linux-arm64':
+      return 'cli-linux-arm64';
+    case 'windows-x64':
+      return 'cli-windows-x64';
+  }
+}
+
+function isIgnoredAuxAsset(lowerName: string): boolean {
+  return (
+    lowerName.endsWith('.sig') ||
+    lowerName.endsWith('.asc') ||
+    lowerName.endsWith('.minisig') ||
+    lowerName.endsWith('.sha256') ||
+    lowerName.endsWith('.sha256sum') ||
+    lowerName.endsWith('.zsync') ||
+    lowerName.endsWith('.blockmap') ||
+    lowerName.endsWith('.app.tar.gz') ||
+    lowerName === 'latest.json'
+  );
+}
+
+function isCliAsset(lowerName: string): boolean {
+  return lowerName.startsWith('mm3a-cli') || lowerName.includes('-cli-');
+}
+
+function hasX64Arch(lowerName: string): boolean {
+  return /(?:^|[-_.])(?:x86_64|amd64|x64)(?:[-_.]|$)/.test(lowerName);
+}
+
+function hasArm64Arch(lowerName: string): boolean {
+  return /(?:^|[-_.])(?:aarch64|arm64)(?:[-_.]|$)/.test(lowerName);
 }
 
 function matchAsset(
   assets: readonly GithubReleaseAsset[],
-  matcher: (lowerName: string) => boolean,
+  matchers: readonly ((lowerName: string) => boolean)[],
 ): GithubReleaseAsset | undefined {
-  return assets.find((item) => {
-    if (!item.name || !item.browser_download_url) {
-      return false;
+  for (const matcher of matchers) {
+    const found = assets.find((item) => {
+      if (!item.name || !item.browser_download_url) {
+        return false;
+      }
+      const lower = item.name.trim().toLowerCase();
+      if (isIgnoredAuxAsset(lower)) {
+        return false;
+      }
+      return matcher(lower);
+    });
+    if (found) {
+      return found;
     }
-    return matcher(item.name.toLowerCase());
-  });
+  }
+  return undefined;
 }
 
 function extractSha256(digest: string | null | undefined): string | null {
@@ -142,17 +262,18 @@ export function formatBytes(bytes: number | null): string | null {
 export function hydrateReleaseManifestFromPayload(
   payload: GithubReleasePayload,
 ): ReleaseManifestState {
-  const base = createFallbackReleaseManifest();
-  const list = Array.isArray(payload.assets) ? payload.assets : [];
+  const tagName = payload.tag_name?.trim() || null;
   const releaseUrl = payload.html_url || RELEASES_URL;
+  const fallbackAssets = buildFallbackAssets(tagName ?? 'latest', releaseUrl);
+  const list = Array.isArray(payload.assets) ? payload.assets : [];
 
   const pick = (
     id: ReleaseAssetSlotId,
-    matcher: (lowerName: string) => boolean,
+    ...matchers: ((lowerName: string) => boolean)[]
   ): ReleaseAssetSlot => {
-    const found = matchAsset(list, matcher);
+    const found = matchAsset(list, matchers);
     if (!found?.name || !found.browser_download_url) {
-      return { ...base.assets[id], downloadUrl: releaseUrl };
+      return fallbackAssets[id];
     }
     return {
       id,
@@ -160,26 +281,119 @@ export function hydrateReleaseManifestFromPayload(
       downloadUrl: found.browser_download_url,
       sizeBytes: typeof found.size === 'number' ? found.size : null,
       sha256: extractSha256(found.digest),
+      available: true,
     };
   };
 
   return {
     source: 'github-api',
-    tagName: payload.tag_name ?? null,
+    tagName,
     publishedAt: payload.published_at ? payload.published_at.slice(0, 10) : null,
     releaseUrl,
     changelogUrl: RELEASES_ALL_URL,
     assets: {
-      macos: pick('macos', (n) => n.endsWith('.dmg')),
-      android: pick('android', (n) => n.endsWith('.apk')),
-      ios: pick('ios', (n) => n.endsWith('.ipa')),
-      windows: pick('windows', (n) => n.endsWith('.msi') || n.endsWith('.exe')),
-      linux: pick(
-        'linux',
-        (n) => n.endsWith('.appimage') || n.endsWith('.deb') || n.endsWith('.rpm'),
+      'macos-arm64-dmg': pick(
+        'macos-arm64-dmg',
+        (n) => !isCliAsset(n) && n.endsWith('.dmg') && hasArm64Arch(n) && !hasX64Arch(n),
+        (n) => !isCliAsset(n) && n.endsWith('.dmg') && !hasX64Arch(n),
       ),
-      cli: pick('cli', (n) => n.includes('cli') && (n.endsWith('.tar.gz') || n.endsWith('.zip'))),
-      checksums: pick('checksums', (n) => n.includes('sha256') && n.endsWith('.txt')),
+      'windows-x64-exe': pick(
+        'windows-x64-exe',
+        (n) =>
+          !isCliAsset(n) &&
+          n.endsWith('.exe') &&
+          n.includes('setup') &&
+          hasX64Arch(n) &&
+          !hasArm64Arch(n),
+        (n) => !isCliAsset(n) && n.endsWith('.exe') && hasX64Arch(n) && !hasArm64Arch(n),
+      ),
+      'windows-x64-msi': pick(
+        'windows-x64-msi',
+        (n) => !isCliAsset(n) && n.endsWith('.msi') && hasX64Arch(n) && !hasArm64Arch(n),
+      ),
+      'linux-x64-appimage': pick(
+        'linux-x64-appimage',
+        (n) => !isCliAsset(n) && n.endsWith('.appimage') && hasX64Arch(n) && !hasArm64Arch(n),
+      ),
+      'linux-x64-deb': pick(
+        'linux-x64-deb',
+        (n) => !isCliAsset(n) && n.endsWith('.deb') && hasX64Arch(n) && !hasArm64Arch(n),
+      ),
+      'linux-x64-pacman': pick(
+        'linux-x64-pacman',
+        (n) => !isCliAsset(n) && n.endsWith('.pkg.tar.zst') && hasX64Arch(n) && !hasArm64Arch(n),
+      ),
+      'linux-x64-rpm': pick(
+        'linux-x64-rpm',
+        (n) => !isCliAsset(n) && n.endsWith('.rpm') && hasX64Arch(n) && !hasArm64Arch(n),
+      ),
+      'linux-arm64-appimage': pick(
+        'linux-arm64-appimage',
+        (n) => !isCliAsset(n) && n.endsWith('.appimage') && hasArm64Arch(n) && !hasX64Arch(n),
+      ),
+      'linux-arm64-deb': pick(
+        'linux-arm64-deb',
+        (n) => !isCliAsset(n) && n.endsWith('.deb') && hasArm64Arch(n) && !hasX64Arch(n),
+      ),
+      'linux-arm64-pacman': pick(
+        'linux-arm64-pacman',
+        (n) => !isCliAsset(n) && n.endsWith('.pkg.tar.zst') && hasArm64Arch(n) && !hasX64Arch(n),
+      ),
+      'linux-arm64-rpm': pick(
+        'linux-arm64-rpm',
+        (n) => !isCliAsset(n) && n.endsWith('.rpm') && hasArm64Arch(n) && !hasX64Arch(n),
+      ),
+      'android-arm64-apk': pick(
+        'android-arm64-apk',
+        (n) => !isCliAsset(n) && n.endsWith('.apk') && hasArm64Arch(n) && !hasX64Arch(n),
+        (n) => !isCliAsset(n) && n.endsWith('.apk') && !hasX64Arch(n),
+      ),
+      'ios-arm64-ipa': pick(
+        'ios-arm64-ipa',
+        (n) => !isCliAsset(n) && n.endsWith('.ipa') && !n.includes('unsigned'),
+        (n) => !isCliAsset(n) && n.endsWith('.ipa'),
+      ),
+      'cli-macos-arm64': pick(
+        'cli-macos-arm64',
+        (n) =>
+          isCliAsset(n) &&
+          n.endsWith('.tar.gz') &&
+          (n.includes('macos') || n.includes('darwin')) &&
+          hasArm64Arch(n) &&
+          !hasX64Arch(n),
+      ),
+      'cli-windows-x64': pick(
+        'cli-windows-x64',
+        (n) =>
+          isCliAsset(n) &&
+          n.endsWith('.zip') &&
+          (n.includes('windows') || n.includes('win')) &&
+          hasX64Arch(n) &&
+          !hasArm64Arch(n),
+      ),
+      'cli-linux-x64': pick(
+        'cli-linux-x64',
+        (n) =>
+          isCliAsset(n) &&
+          n.endsWith('.tar.gz') &&
+          n.includes('linux') &&
+          hasX64Arch(n) &&
+          !hasArm64Arch(n),
+      ),
+      'cli-linux-arm64': pick(
+        'cli-linux-arm64',
+        (n) =>
+          isCliAsset(n) &&
+          n.endsWith('.tar.gz') &&
+          n.includes('linux') &&
+          hasArm64Arch(n) &&
+          !hasX64Arch(n),
+      ),
+      checksums: pick(
+        'checksums',
+        (n) => n === 'sha256sums.txt',
+        (n) => n.includes('sha256') && n.endsWith('.txt'),
+      ),
     },
   };
 }

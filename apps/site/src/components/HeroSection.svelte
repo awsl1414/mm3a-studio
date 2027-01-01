@@ -1,7 +1,8 @@
 <script lang="ts">
-import { ArrowDownToLine, ArrowUpRight, Sparkles } from '@lucide/svelte';
+import { ArrowDownToLine, ArrowRight } from '@lucide/svelte';
 import type { Attachment } from 'svelte/attachments';
-import { HERO_METRICS, HERO_PRIMARY_CTA, pickText, RELEASES_URL } from '../lib/site-data';
+import { getHeroDownloadCta } from '../lib/download-catalog';
+import { HERO_METRICS, pickText } from '../lib/site-data';
 import {
   prefersReducedMotion,
   SPRING_STAGE,
@@ -14,7 +15,7 @@ import HeroAcousticCanvas from './HeroAcousticCanvas.svelte';
 import SiteTactileButton from './ui/SiteTactileButton.svelte';
 
 let primaryCtaLabel = $derived(
-  pickText(HERO_PRIMARY_CTA[siteState.visitorPlatform], siteState.locale),
+  getHeroDownloadCta(siteState.visitorPlatform, siteState.visitorArch, siteState.locale),
 );
 let isZh = $derived(siteState.locale === 'zh-CN');
 let isDark = $derived(siteState.resolvedScheme === 'dark');
@@ -27,7 +28,6 @@ let androidSrc = $derived(
 );
 let iosSrc = $derived(isDark ? './media/ios-eq-dark.webp' : './media/ios-eq-light.webp');
 
-// Hero 声场画布指针归一化坐标
 let wavePointerX = $state(0.5);
 let wavePointerY = $state(0.42);
 let wavePointerActive = $state(false);
@@ -39,7 +39,6 @@ let leftPhoneLayerEl = $state<HTMLElement | null>(null);
 let rightPhoneLayerEl = $state<HTMLElement | null>(null);
 let specularGlintEl = $state<HTMLElement | null>(null);
 
-// 指针进入时缓存 rect，pointermove 零布局读取
 let cachedHeroRect: DOMRect | null = null;
 let stageRafId = 0;
 let stageLastTime = 0;
@@ -49,24 +48,24 @@ let targetNx = 0;
 let targetNy = 0;
 
 function applyStageParallax(nx: number, ny: number) {
-  const rotY = nx * 3.4;
-  const rotX = -ny * 3.0;
+  const rotY = nx * 3.2;
+  const rotX = -ny * 2.8;
   if (stageSceneEl) {
     stageSceneEl.style.transform = `perspective(1400px) rotateX(${rotX.toFixed(3)}deg) rotateY(${rotY.toFixed(3)}deg)`;
   }
   if (desktopLayerEl) {
-    desktopLayerEl.style.transform = `translate3d(${(nx * 5.5).toFixed(2)}px, ${(ny * 3.5).toFixed(2)}px, 0)`;
+    desktopLayerEl.style.transform = `translate3d(${(nx * 5).toFixed(2)}px, ${(ny * 3).toFixed(2)}px, 0)`;
   }
   if (leftPhoneLayerEl) {
-    leftPhoneLayerEl.style.transform = `translate3d(${(nx * 13.5).toFixed(2)}px, ${(ny * 8.5).toFixed(2)}px, 0)`;
+    leftPhoneLayerEl.style.transform = `translate3d(${(nx * 12).toFixed(2)}px, ${(ny * 7.5).toFixed(2)}px, 0)`;
   }
   if (rightPhoneLayerEl) {
-    rightPhoneLayerEl.style.transform = `translate3d(${(nx * 13.5).toFixed(2)}px, ${(ny * 8.5).toFixed(2)}px, 0)`;
+    rightPhoneLayerEl.style.transform = `translate3d(${(nx * 12).toFixed(2)}px, ${(ny * 7.5).toFixed(2)}px, 0)`;
   }
   if (specularGlintEl) {
     const magnitude = Math.min(1, Math.hypot(nx, ny));
-    specularGlintEl.style.opacity = (magnitude * 0.55).toFixed(3);
-    specularGlintEl.style.transform = `translate3d(${(nx * 90).toFixed(1)}px, ${(ny * 40).toFixed(1)}px, 0)`;
+    specularGlintEl.style.opacity = (magnitude * 0.52).toFixed(3);
+    specularGlintEl.style.transform = `translate3d(${(nx * 85).toFixed(1)}px, ${(ny * 36).toFixed(1)}px, 0)`;
   }
 }
 
@@ -168,6 +167,7 @@ $effect(() => {
     }
   };
 });
+
 const attachHeroAmbientPointer: Attachment<HTMLElement> = (node) => {
   heroSectionEl = node;
   node.addEventListener('pointerenter', handleHeroPointerEnter);
@@ -189,7 +189,6 @@ const attachHeroAmbientPointer: Attachment<HTMLElement> = (node) => {
   {@attach attachHeroAmbientPointer}
   class="acoustic-backdrop relative overflow-x-clip border-b border-[var(--border)]"
 >
-  <!-- 实时 VDSF 声学驻波场（离屏与隐藏自动停帧） -->
   <HeroAcousticCanvas
     pointerX={wavePointerX}
     pointerY={wavePointerY}
@@ -197,28 +196,13 @@ const attachHeroAmbientPointer: Attachment<HTMLElement> = (node) => {
   />
 
   <div
-    class="relative z-10 mx-auto max-w-[1200px] px-4 pt-12 pb-14 sm:px-6 sm:pt-16 sm:pb-20 lg:px-8 lg:pt-20"
+    class="relative z-10 mx-auto max-w-[1160px] px-4 pt-16 pb-16 sm:px-6 sm:pt-24 sm:pb-24 lg:px-8"
   >
-    <!-- 顶部编辑锁排：五段交错入场编排 -->
-    <div class="mx-auto max-w-[780px] text-center">
-      <div
-        class="hero-stagger mb-6 inline-flex max-w-full items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface-glass)] px-3.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] shadow-xs backdrop-blur-md"
-        style:--hero-delay="0ms"
-      >
-        <span class="status-pulse relative inline-flex h-2 w-2 shrink-0" aria-hidden="true">
-          <span class="status-pulse-ring absolute inset-0 rounded-full bg-[var(--safe)]"></span>
-          <span class="relative inline-block h-2 w-2 rounded-full bg-[var(--safe)]"></span>
-        </span>
-        <span class="font-metrology whitespace-nowrap">MOONDROP MM3A · MD-SP-007</span>
-        <span class="hidden text-[var(--border-strong)] sm:inline" aria-hidden="true">/</span>
-        <span class="hidden whitespace-nowrap sm:inline">
-          {isZh ? '非官方开源社区项目 · 适配水月雨 MM3A' : 'Unofficial Open-Source Community App'}
-        </span>
-      </div>
-
+    <!-- 极简高张力首屏锁排：主标题 + 1 句副标题 + 主/次双 CTA -->
+    <div class="mx-auto max-w-[740px] text-center">
       <h1
-        class="hero-stagger mx-auto text-balance text-[2.15rem] leading-[1.14] font-bold tracking-tight text-[var(--ink)] sm:text-[3rem] lg:text-[3.65rem]"
-        style:--hero-delay="65ms"
+        class="hero-stagger mx-auto text-balance text-[2.25rem] leading-[1.12] font-bold tracking-tight text-[var(--ink)] sm:text-[3.15rem] lg:text-[3.75rem]"
+        style:--hero-delay="0ms"
       >
         {#if isZh}
           <span class="inline-block">让你的 MM3A</span><br class="hidden sm:inline" /><span
@@ -230,50 +214,37 @@ const attachHeroAmbientPointer: Attachment<HTMLElement> = (node) => {
       </h1>
 
       <p
-        class="hero-stagger mx-auto mt-5 max-w-[640px] text-base leading-relaxed text-[var(--ink-secondary)] sm:text-lg"
-        style:--hero-delay="130ms"
+        class="hero-stagger mx-auto mt-5 max-w-[560px] text-base leading-relaxed text-[var(--ink-secondary)] sm:text-lg"
+        style:--hero-delay="80ms"
       >
         {#if isZh}
-          告别受限于手机与网页标签、背面盲按切源与切源爆音。专为水月雨 MOONDROP MM3A 打造，免刷机开箱即可在电脑和手机上调音，还能通过纯蓝牙无线安全升级解锁 USB 键盘音量键、5 路一键直切与 18 段专业 PEQ。
+          专为水月雨 MOONDROP MM3A 打造的开源全平台控制台——免刷机即用，也可无线升级解锁 18 段 PEQ、防爆音直切与 USB 键盘音量键。
         {:else}
-          Go beyond juggling phone apps and web tabs, rear-knob guesswork, and loud switching pops. Built for MOONDROP MM3A, it works zero-flash out of the box—and safely unlocks USB OS volume keys, 5-input direct switching, and 18-band PEQ over wireless Bluetooth.
+          Open-source control studio for MOONDROP MM3A—works zero-flash out of the box, or unlocks 18-band PEQ, pop-free switching, and USB OS volume keys wirelessly.
         {/if}
       </p>
 
       <div
-        class="hero-stagger mt-8 flex flex-wrap items-center justify-center gap-3"
-        style:--hero-delay="195ms"
+        class="hero-stagger mt-9 flex flex-wrap items-center justify-center gap-3"
+        style:--hero-delay="150ms"
       >
         <SiteTactileButton href="#download" variant="primary" size="lg" iconMotion="download">
           <ArrowDownToLine size={17} aria-hidden="true" />
           <span>{primaryCtaLabel}</span>
         </SiteTactileButton>
 
-        <SiteTactileButton href="#compare" variant="secondary" size="lg" iconMotion="lift">
-          <Sparkles size={16} aria-hidden="true" />
-          <span>{isZh ? '看看比官方强在哪' : "See What's Upgraded"}</span>
-        </SiteTactileButton>
-
-        <SiteTactileButton
-          href={RELEASES_URL}
-          target="_blank"
-          rel="noopener noreferrer"
-          variant="ghost"
-          size="md"
-          iconMotion="external"
-        >
-          <span>GitHub Releases</span>
-          <ArrowUpRight size={15} aria-hidden="true" />
+        <SiteTactileButton href="#compare" variant="secondary" size="lg" iconMotion="forward">
+          <span>{isZh ? '看看比官方强在哪' : 'Compare with Official'}</span>
+          <ArrowRight size={16} aria-hidden="true" />
         </SiteTactileButton>
       </div>
     </div>
 
-    <!-- 多端实机 3D 分层视差组合舞台（仅 GPU transform，±3.5° 景深倾角 + 移动玻璃镜面高光） -->
-    <div class="hero-stagger mt-12 sm:mt-16" style:--hero-delay="260ms">
-      <div class="relative mx-auto max-w-[1120px]">
+    <!-- 多端实机 3D 分层视差组合舞台 -->
+    <div class="hero-stagger mt-14 sm:mt-20" style:--hero-delay="220ms">
+      <div class="relative mx-auto max-w-[1100px]">
         <div bind:this={stageSceneEl} class="stage-3d-scene will-change-transform">
           <div class="grid grid-cols-2 items-end gap-3.5 lg:grid-cols-12 lg:gap-4">
-            <!-- 左侧 Android 移动主控台（单节点响应式，零重复隐藏 img） -->
             <div class="order-2 col-span-1 lg:order-1 lg:col-span-2 lg:mb-2 lg:z-20">
               <div bind:this={leftPhoneLayerEl} class="will-change-transform">
                 <div class="device-phone device-phone-android">
@@ -289,7 +260,6 @@ const attachHeroAmbientPointer: Attachment<HTMLElement> = (node) => {
               </div>
             </div>
 
-            <!-- 中央旗舰 macOS 桌面主控台（中景主舞台 + 镜面反射光扫） -->
             <div class="order-1 col-span-2 lg:order-2 lg:col-span-8 lg:z-10">
               <div bind:this={desktopLayerEl} class="will-change-transform">
                 <div class="device-desktop relative overflow-hidden">
@@ -300,7 +270,7 @@ const attachHeroAmbientPointer: Attachment<HTMLElement> = (node) => {
                   ></span>
                   <img
                     src={desktopSrc}
-                    alt={isZh ? 'MM3A Studio macOS 桌面端主控台界面，展示五路输入源、主输出音量与声学伙伴' : 'MM3A Studio native macOS desktop console showing 5-input switch, master output, and acoustic companion'}
+                    alt={isZh ? 'MM3A Studio macOS 桌面端主控台界面' : 'MM3A Studio native macOS desktop console'}
                     width="1600"
                     height="1023"
                     fetchpriority="high"
@@ -311,7 +281,6 @@ const attachHeroAmbientPointer: Attachment<HTMLElement> = (node) => {
               </div>
             </div>
 
-            <!-- 右侧 iOS 18 段参数均衡工作台（前景深层） -->
             <div class="order-3 col-span-1 lg:order-3 lg:col-span-2 lg:mb-2 lg:z-20">
               <div bind:this={rightPhoneLayerEl} class="will-change-transform">
                 <div class="device-phone device-phone-ios">
@@ -328,21 +297,13 @@ const attachHeroAmbientPointer: Attachment<HTMLElement> = (node) => {
             </div>
           </div>
         </div>
-
-        <p class="mt-5 text-center text-xs text-[var(--ink-muted)]">
-          {#if isZh}
-            浅色 / 深色双版界面实时同步：桌面端主控台（中） · 移动端参数均衡（右） · 移动端主控台（左）
-          {:else}
-            Adaptive Light & Dark captures: Desktop Studio Console (center), Mobile Parametric EQ (right), Mobile Console (left)
-          {/if}
-        </p>
       </div>
     </div>
 
-    <!-- 底部四项精密参数基线条（零盒子化卡片，清晰细线分隔） -->
+    <!-- 底部精简四栏参数带 -->
     <div
-      class="hero-stagger mt-12 grid grid-cols-2 gap-y-6 border-t border-[var(--border)] pt-8 sm:mt-16 lg:grid-cols-4"
-      style:--hero-delay="340ms"
+      class="hero-stagger mt-14 grid grid-cols-2 gap-y-6 border-t border-[var(--border)] pt-8 sm:mt-16 lg:grid-cols-4"
+      style:--hero-delay="300ms"
     >
       {#each HERO_METRICS as metric, idx (metric.id)}
         <div
@@ -352,14 +313,11 @@ const attachHeroAmbientPointer: Attachment<HTMLElement> = (node) => {
             idx % 2 === 1 ? 'border-l border-[var(--border)] lg:border-l' : '',
           ]}
         >
-          <div class="font-metrology text-lg font-semibold text-[var(--ink)] sm:text-xl">
+          <div class="text-base font-semibold text-[var(--ink)] sm:text-lg">
             {pickText(metric.value, siteState.locale)}
           </div>
-          <div class="mt-1 text-sm font-medium text-[var(--ink)]">
+          <div class="mt-1 text-xs text-[var(--ink-muted)]">
             {pickText(metric.label, siteState.locale)}
-          </div>
-          <div class="mt-0.5 text-xs text-[var(--ink-muted)]">
-            {pickText(metric.detail, siteState.locale)}
           </div>
         </div>
       {/each}
@@ -368,23 +326,6 @@ const attachHeroAmbientPointer: Attachment<HTMLElement> = (node) => {
 </section>
 
 <style>
-  .status-pulse-ring {
-    animation: hero-status-pulse 2.6s var(--ease-out) infinite;
-    opacity: 0;
-  }
-
-  @keyframes hero-status-pulse {
-    0% {
-      opacity: 0.72;
-      transform: scale(1);
-    }
-    70%,
-    100% {
-      opacity: 0;
-      transform: scale(2.6);
-    }
-  }
-
   .stage-3d-scene {
     transform-style: preserve-3d;
   }
@@ -425,12 +366,5 @@ const attachHeroAmbientPointer: Attachment<HTMLElement> = (node) => {
 
   .device-phone-android {
     border-radius: 22px;
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .status-pulse-ring {
-      animation: none;
-      display: none;
-    }
   }
 </style>

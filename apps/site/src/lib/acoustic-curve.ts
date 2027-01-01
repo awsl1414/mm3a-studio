@@ -24,8 +24,8 @@ export const PEQ_PREVIEW_PRESETS: readonly PeqPresetProfile[] = [
     id: 'monitor',
     labelZh: '监听平直',
     labelEn: 'Flat',
-    summaryZh: '0.0 dB 平直参考基线，完整保留 MM3A 原厂主动分频的自然声底',
-    summaryEn: '0.0 dB flat reference preserving MM3A’s native active crossover sound',
+    summaryZh: '0.0 dB 平直参考，保留原厂声底',
+    summaryEn: '0.0 dB flat reference baseline',
     preGainDb: 0,
     bands: [
       { id: 1, freqHz: 62, gainDb: 0.0, q: 1.0, type: 'ls' },
@@ -38,8 +38,8 @@ export const PEQ_PREVIEW_PRESETS: readonly PeqPresetProfile[] = [
     id: 'vdsf',
     labelZh: 'VDSF 人声',
     labelEn: 'VDSF Vocal',
-    summaryZh: '温和收敛桌面 180 Hz 反射，微抬 2.8 kHz 人声清晰度与极高频空气感',
-    summaryEn: 'Tames 180 Hz desk boundary bloom while lifting 2.8 kHz vocal presence',
+    summaryZh: '收敛 180 Hz 桌面反射，微抬人声清晰度',
+    summaryEn: 'Tames 180 Hz desk bloom, lifts vocal clarity',
     preGainDb: -2.6,
     bands: [
       { id: 1, freqHz: 58, gainDb: 1.4, q: 0.85, type: 'ls' },
@@ -52,8 +52,8 @@ export const PEQ_PREVIEW_PRESETS: readonly PeqPresetProfile[] = [
     id: 'sub-bass',
     labelZh: '低频延伸',
     labelEn: 'Sub-Bass',
-    summaryZh: '近场小音量补偿 55 Hz 氛围，自动预留 -4.0 dB 防削波余量',
-    summaryEn: 'Near-field low-volume 55 Hz warmth with automatic -4.0 dB anti-clipping headroom',
+    summaryZh: '近场补偿 55 Hz 氛围，自动预留防削波余量',
+    summaryEn: 'Adds 55 Hz warmth with automatic headroom',
     preGainDb: -4.0,
     bands: [
       { id: 1, freqHz: 55, gainDb: 3.6, q: 0.75, type: 'ls' },
@@ -66,9 +66,8 @@ export const PEQ_PREVIEW_PRESETS: readonly PeqPresetProfile[] = [
     id: 'room-cal',
     labelZh: '房间校准',
     labelEn: 'Room EQ',
-    summaryZh: '模拟麦克风扫频后自动求解的驻波衰减与桌面反射补偿（支持 APO / REW 导出）',
-    summaryEn:
-      'Simulated room-mode correction from microphone sweep with Equalizer APO / REW export',
+    summaryZh: '自动衰减房间驻波，支持 APO / REW 互通',
+    summaryEn: 'Room-mode correction with APO / REW export',
     preGainDb: -1.8,
     bands: [
       { id: 1, freqHz: 78, gainDb: -4.8, q: 3.2, type: 'pk' },
