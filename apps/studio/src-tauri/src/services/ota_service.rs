@@ -182,7 +182,11 @@ impl StudioState {
                     .and_then(|d| d.get("reason"))
                     .and_then(Value::as_str)
                     .unwrap_or("fot_validation_failed");
-                (false, format!("Firmware image check failed ({reason})"), None)
+                (
+                    false,
+                    format!("Firmware image check failed ({reason})"),
+                    None,
+                )
             }
         };
 
@@ -228,8 +232,7 @@ impl StudioState {
         } else {
             None
         };
-        let warnings =
-            build_ota_preflight_warnings(current_track, detected_profile.as_deref());
+        let warnings = build_ota_preflight_warnings(current_track, detected_profile.as_deref());
 
         tracing::info!(
             ready,

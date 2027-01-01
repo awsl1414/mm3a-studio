@@ -241,17 +241,27 @@ export function isQuickPeqMatchingHardware(
     Math.max(profile.bands.length, hardwareBands.length, PEQ_LIMITS.BAND_COUNT),
   );
   const isSafeBypass = (b: PeqBand | undefined, idx: number) =>
-    !!b && idx < PEQ_LIMITS.BAND_COUNT && b.filter_type === 'Peaking' &&
-    Math.abs(b.freq_hz - 1_000) <= 1 && Math.abs(b.gain_db) <= 0.15 && Math.abs(b.q - 0.75) <= 0.03;
+    !!b &&
+    idx < PEQ_LIMITS.BAND_COUNT &&
+    b.filter_type === 'Peaking' &&
+    Math.abs(b.freq_hz - 1_000) <= 1 &&
+    Math.abs(b.gain_db) <= 0.15 &&
+    Math.abs(b.q - 0.75) <= 0.03;
   for (let i = 0; i < compareLen; i++) {
     const a = profile.bands[i];
     const b = hardwareBands[i];
     const aType = a?.filter_type ?? 'Off';
     const bType = b?.filter_type ?? 'Off';
     if (aType === 'Off' && bType === 'Off') continue;
-    if ((aType === 'Off' && isSafeBypass(b, i)) || (bType === 'Off' && isSafeBypass(a, i))) continue;
+    if ((aType === 'Off' && isSafeBypass(b, i)) || (bType === 'Off' && isSafeBypass(a, i)))
+      continue;
     if (aType !== bType || !a || !b) return false;
-    if (Math.abs(a.freq_hz - b.freq_hz) > 1 || Math.abs(a.gain_db - b.gain_db) > 0.15 || Math.abs(a.q - b.q) > 0.03) return false;
+    if (
+      Math.abs(a.freq_hz - b.freq_hz) > 1 ||
+      Math.abs(a.gain_db - b.gain_db) > 0.15 ||
+      Math.abs(a.q - b.q) > 0.03
+    )
+      return false;
   }
   return true;
 }

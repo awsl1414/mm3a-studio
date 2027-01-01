@@ -469,9 +469,11 @@ async fn stock125_usb_apply_peq_never_writes_minus_128db_mute_to_flash() {
     let pg_writes = tx
         .iter()
         .filter(|f| {
-            f[1] == mm3a_protocol::constants::HID_OP_WRITE
-                && f[2] == HidCommand::PreGain.as_u8()
+            f[1] == mm3a_protocol::constants::HID_OP_WRITE && f[2] == HidCommand::PreGain.as_u8()
         })
         .count();
-    assert_eq!(pg_writes, 1, "Stock125 USB apply_peq 仅应写入 1 次最终 PRE_GAIN");
+    assert_eq!(
+        pg_writes, 1,
+        "Stock125 USB apply_peq 仅应写入 1 次最终 PRE_GAIN"
+    );
 }

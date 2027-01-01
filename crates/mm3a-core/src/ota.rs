@@ -21,7 +21,9 @@ use mm3a_protocol::constants::{
 use mm3a_protocol::types::{
     STOCK_SAFE_BYPASS_FREQ_HZ, STOCK_SAFE_BYPASS_Q, sanitize_band_for_stock_shared_slot,
 };
-use mm3a_protocol::{EqPreset, FilterType, FirmwareTrack, InputSource, PeqBand, ProtocolError, gaia};
+use mm3a_protocol::{
+    EqPreset, FilterType, FirmwareTrack, InputSource, PeqBand, ProtocolError, gaia,
+};
 use mm3a_transport::{BleTransport, IdentityRejection, TransportError};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -627,12 +629,11 @@ async fn sanitize_nvram_before_rollback(
         .ok_or_else(|| OtaError::PreRollbackSanitizeFailed {
             reason: format!("读取当前 0..7 段 PEQ 超时（{timeout_ms} ms）"),
         })?;
-    let (pre_gain_db, bands) =
-        gaia::decode_f5_peq_all_response(&peq_rsp).map_err(|err| {
-            OtaError::PreRollbackSanitizeFailed {
-                reason: format!("解码当前 0..7 段 PEQ 响应失败：{err}"),
-            }
-        })?;
+    let (pre_gain_db, bands) = gaia::decode_f5_peq_all_response(&peq_rsp).map_err(|err| {
+        OtaError::PreRollbackSanitizeFailed {
+            reason: format!("解码当前 0..7 段 PEQ 响应失败：{err}"),
+        }
+    })?;
 
     let stuck_mute = pre_gain_db <= PRE_GAIN_MIN_DB + 0.5;
     let safe_pre_gain_db = if stuck_mute {
@@ -648,23 +649,23 @@ async fn sanitize_nvram_before_rollback(
         let probe_timeout = timeout_ms.min(2_000);
         let supports_f31_save =
             match crate::session::ble_gaia_exchange_locked(ble, &snap_req, probe_timeout).await {
-                Ok(Some(rsp)) => gaia::decode_f31_compact_snapshot_response(
-                    &rsp,
-                    source_firmware_version,
-                )
-                .is_ok_and(|snap| {
-                    matches!(snap.track, FirmwareTrack::V2Full | FirmwareTrack::V2Debug)
-                }),
+                Ok(Some(rsp)) => {
+                    gaia::decode_f31_compact_snapshot_response(&rsp, source_firmware_version)
+                        .is_ok_and(|snap| {
+                            matches!(snap.track, FirmwareTrack::V2Full | FirmwareTrack::V2Debug)
+                        })
+                }
                 _ => false,
             };
 
         for band in &bands {
             let safe_band = to_safe_rollback_band(band);
-            let pdu = gaia::f5_set_peq_band_ext(&safe_band, safe_pre_gain_db, false).map_err(
-                |err| OtaError::PreRollbackSanitizeFailed {
-                    reason: format!("编码清洗频段 {} 失败：{err}", band.index),
-                },
-            )?;
+            let pdu =
+                gaia::f5_set_peq_band_ext(&safe_band, safe_pre_gain_db, false).map_err(|err| {
+                    OtaError::PreRollbackSanitizeFailed {
+                        reason: format!("编码清洗频段 {} 失败：{err}", band.index),
+                    }
+                })?;
             crate::session::ble_gaia_write_locked(ble, &pdu)
                 .await
                 .map_err(|err| map_err("写入清洗频段失败", err))?;

@@ -459,7 +459,10 @@ async fn matrix_off_band_invariant_blocks_off_on_shared_slots_0_to_7() {
             );
         }
         if max_bands > 8 {
-            assert_eq!(snap.peq_bands[10].filter_type, mm3a_protocol::FilterType::Off);
+            assert_eq!(
+                snap.peq_bands[10].filter_type,
+                mm3a_protocol::FilterType::Off
+            );
         }
     }
 }
