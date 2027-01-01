@@ -6,7 +6,11 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { extractChangelogSection, renderReleaseNotes } from '../render_release_notes.mjs';
+import {
+  extractChangelogSection,
+  renderReleaseNotes,
+  resolveReleaseChannel,
+} from '../render_release_notes.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT_PATH = path.resolve(__dirname, '..', 'render_release_notes.mjs');
@@ -172,5 +176,49 @@ test('CLI 模式: 同时输出 updater-notes.txt 与 release-notes.md', () => {
     assert.equal(existsSync(releaseOut), true);
     assert.match(readFileSync(updaterOut, 'utf8'), /Arch Pacman/);
     assert.match(readFileSync(releaseOut, 'utf8'), /## 下载地址/);
+  });
+});
+
+test('renderReleaseNotes: stable vs prerelease 双通道渲染与冲突参数拦截', () => {
+  assert.equal(resolveReleaseChannel('v1.1.0'), 'stable');
+  assert.equal(resolveReleaseChannel('v1.1.0-beta.1'), 'prerelease');
+  assert.equal(resolveReleaseChannel('v1.1.0-rc.2'), 'prerelease');
+  assert.equal(resolveReleaseChannel('v0.9.0'), 'prerelease');
+  assert.equal(resolveReleaseChannel('v1.1.0', { channel: 'prerelease' }), 'prerelease');
+  assert.throws(() => resolveReleaseChannel('v1.1.0', { channel: 'stable', prerelease: true }));
+
+  withTempDir((assetsDir) => {
+    const preTag = 'v1.1.0-beta.1';
+    touch(assetsDir, `MM3A-Studio-${preTag}-aarch64.dmg`);
+    touch(assetsDir, 'latest.json');
+
+    const preMd = renderReleaseNotes({
+      tag: preTag,
+      repo: 'awsl1414/mm3a-studio',
+      assetsDir,
+      changelogBody: '预览版体验新功能。',
+      channel: 'prerelease',
+    });
+
+    assert.match(preMd, /^> \[!WARNING\]/);
+    assert.match(preMd, /预览版（Pre-release）/);
+    assert.match(preMd, /releases\/latest/);
+    assert.match(preMd, /设置 → 应用更新/);
+    assert.match(preMd, /接收预览版更新/);
+    assert.match(preMd, /mm3a-studio-pre-bin/);
+    assert.match(preMd, /mm3a-studio-bin/);
+    assert.match(preMd, /Homebrew：仅正式版自动同步/);
+
+    const stableMd = renderReleaseNotes({
+      tag: 'v1.1.0',
+      repo: 'awsl1414/mm3a-studio',
+      assetsDir,
+      changelogBody: '正式版更新。',
+      channel: 'stable',
+    });
+
+    assert.doesNotMatch(stableMd, /预览版（Pre-release）/);
+    assert.doesNotMatch(stableMd, /mm3a-studio-pre-bin/);
+    assert.match(stableMd, /brew tap awsl1414\/tap/);
   });
 });

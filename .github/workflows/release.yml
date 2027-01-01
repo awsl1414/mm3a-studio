@@ -7,12 +7,12 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.1.0; empty derives v<Cargo.toml version>)"
+        description: "Release tag (e.g. v1.1.0 or v1.1.0-beta.1; empty derives v<Cargo.toml version>)"
         required: false
         type: string
         default: ""
       prerelease:
-        description: "Publish as a GitHub Pre-release"
+        description: "Publish as a GitHub Pre-release (for v0.x or -alpha/-beta/-rc tags)"
         required: false
         type: boolean
         default: false
@@ -30,10 +30,13 @@ jobs:
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
+      channel: ${{ steps.meta.outputs.channel }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v6
@@ -55,59 +58,61 @@ jobs:
           set -euo pipefail
           node - <<'NODE'
           const fs = require('node:fs');
-
           const cargoToml = fs.readFileSync('Cargo.toml', 'utf8');
-          const wsBlockMatch = cargoToml.match(/\[workspace\.package\][\s\S]*?(?=\n\[|$)/);
-          if (!wsBlockMatch) {
-            throw new Error('Cargo.toml missing [workspace.package]');
-          }
-          const cargoVerMatch = wsBlockMatch[0].match(/^\s*version\s*=\s*"([^"]+)"/m);
-          if (!cargoVerMatch) {
-            throw new Error('Cargo.toml [workspace.package] missing version');
-          }
-          const cargoVersion = cargoVerMatch[1].trim();
-
-          const eventName = process.env.EVENT_NAME || '';
-          const refName = (process.env.REF_NAME || '').trim();
-          const inputTag = (process.env.INPUT_TAG || '').trim();
-          const inputPrerelease = (process.env.INPUT_PRERELEASE || '').trim();
-
-          let tag;
-          if (eventName === 'push') {
-            tag = refName;
-          } else {
-            tag = inputTag || `v${cargoVersion}`;
-          }
-
+          const ws = cargoToml.match(/\[workspace\.package\][\s\S]*?(?=\n\[|$)/)?.[0] || '';
+          const cargoVersion = ws.match(/^\s*version\s*=\s*"([^"]+)"/m)?.[1]?.trim();
+          if (!cargoVersion) throw new Error('Cargo.toml [workspace.package] missing version');
+          const tag = process.env.EVENT_NAME === 'push'
+            ? (process.env.REF_NAME || '').trim()
+            : (process.env.INPUT_TAG || '').trim() || `v${cargoVersion}`;
           if (!/^v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(tag)) {
             throw new Error(`Invalid release tag format: "${tag}" (expected SemVer prefixed with "v")`);
           }
           const version = tag.slice(1);
-
-          const manifestChecks = [
-            { path: 'Cargo.toml', version: cargoVersion },
-            { path: 'package.json', version: JSON.parse(fs.readFileSync('package.json', 'utf8')).version },
-            { path: 'apps/studio/package.json', version: JSON.parse(fs.readFileSync('apps/studio/package.json', 'utf8')).version },
-            { path: 'apps/studio/src-tauri/tauri.conf.json', version: JSON.parse(fs.readFileSync('apps/studio/src-tauri/tauri.conf.json', 'utf8')).version },
-            { path: 'apps/site/package.json', version: JSON.parse(fs.readFileSync('apps/site/package.json', 'utf8')).version },
-          ];
-
-          const mismatches = manifestChecks.filter((entry) => entry.version !== version);
-          if (mismatches.length > 0) {
-            const detail = mismatches.map((m) => `  - ${m.path}: "${m.version}" != "${version}"`).join('\n');
-            throw new Error(`Release version mismatch for tag ${tag}:\n${detail}`);
+          const hasPreSuffix = /-(alpha|beta|rc)/i.test(tag);
+          const tagImpliesPre = /^v0\./.test(tag) || hasPreSuffix;
+          const inputPre = (process.env.INPUT_PRERELEASE || '').trim() === 'true';
+          if (inputPre && !tagImpliesPre) {
+            throw new Error(`Refusing to publish non-prerelease tag "${tag}" as prerelease; use a suffix like v${version}-beta.1 or v${version}-rc.1.`);
           }
-
-          const tagImpliesPrerelease = /^v0\./.test(tag) || /-(alpha|beta|rc)/i.test(tag);
-          const isPrerelease = inputPrerelease === 'true' || tagImpliesPrerelease;
-
-          const outPath = process.env.GITHUB_OUTPUT;
-          if (!outPath) {
-            throw new Error('GITHUB_OUTPUT is not set');
+          if (hasPreSuffix && process.env.INPUT_PRERELEASE === 'false') {
+            console.log(`Tag ${tag} includes prerelease suffix; forcing channel=prerelease.`);
           }
-          fs.appendFileSync(outPath, `tag=${tag}\nversion=${version}\nprerelease=${isPrerelease}\n`);
-          console.log(`Resolved release: tag=${tag}, version=${version}, prerelease=${isPrerelease}`);
+          const isPre = tagImpliesPre || inputPre;
+          const channel = isPre ? 'prerelease' : 'stable';
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `tag=${tag}\nversion=${version}\nchannel=${channel}\nprerelease=${isPre}\n`);
+          console.log(`Resolved release: tag=${tag}, version=${version}, channel=${channel}, prerelease=${isPre}`);
           NODE
+
+      - name: Validate release versions and branch gate
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          CHANNEL: ${{ steps.meta.outputs.channel }}
+        run: |
+          set -euo pipefail
+          node scripts/bump_version.mjs --check --expected "${VERSION}"
+          git fetch --no-tags origin main
+          HAS_DEV=false
+          if git ls-remote --exit-code --heads origin dev >/dev/null 2>&1; then
+            git fetch --no-tags origin dev
+            HAS_DEV=true
+          fi
+          if [ "${CHANNEL}" = "stable" ]; then
+            if ! git merge-base --is-ancestor "${GITHUB_SHA}" origin/main; then
+              echo "::error::Stable release tag ${TAG} must be on branch 'main'. To cut a preview release from 'dev', use a prerelease tag such as vX.Y.Z-beta.1 or vX.Y.Z-rc.1."
+              exit 1
+            fi
+            echo "Branch gate passed: stable tag ${TAG} (${GITHUB_SHA}) is an ancestor of origin/main."
+          else
+            if { [ "${HAS_DEV}" = "true" ] && git merge-base --is-ancestor "${GITHUB_SHA}" origin/dev; } \
+              || git merge-base --is-ancestor "${GITHUB_SHA}" origin/main; then
+              echo "Branch gate passed: prerelease tag ${TAG} (${GITHUB_SHA}) is on 'dev' or 'main'."
+            else
+              echo "::error::Prerelease tag ${TAG} must be on branch 'dev' or 'main'."
+              exit 1
+            fi
+          fi
 
       - name: Install Node dependencies
         run: pnpm install --frozen-lockfile
@@ -1222,11 +1227,13 @@ jobs:
       - name: Render full GitHub Release notes
         env:
           TAG: ${{ needs.prepare.outputs.tag }}
+          CHANNEL: ${{ needs.prepare.outputs.channel }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           node scripts/render_release_notes.mjs \
             --tag "${TAG}" \
+            --channel "${CHANNEL}" \
             --repo "${REPO}" \
             --assets-dir release-assets \
             --notes-file updater-notes.txt \
@@ -1254,7 +1261,7 @@ jobs:
     needs:
       - prepare
       - publish
-    if: needs.prepare.outputs.prerelease != 'true'
+    if: needs.prepare.outputs.channel == 'stable' && needs.prepare.outputs.prerelease != 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read

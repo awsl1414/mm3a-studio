@@ -160,13 +160,17 @@ export async function runFirmwareCuj2Suite({ cdp, record, saveShot }) {
   await waitFrames(cdp, 6);
   const holdLocked = await cdp.evaluate(`(() => {
     const step3 = document.querySelector('[data-testid="firmware-step-3"]');
+    const progressTrack = step3?.querySelector('.h-2\\\\.5.overflow-hidden.rounded-full');
+    const progressCard = progressTrack?.closest('.mt-4');
+    const progressHeaderText = progressCard?.querySelector('.font-mono')?.textContent || '';
+    const progressBarStyle = progressTrack?.firstElementChild?.getAttribute('style') || '';
     const step3Text = step3?.textContent || '';
     const checkboxes = Array.from(step3?.querySelectorAll('input[type="checkbox"]') || []);
     const startBtn = Array.from(step3?.querySelectorAll('button') || []).find((b) =>
       (b.textContent || '').includes('开始无线升级'),
     );
     return {
-      has100Percent: step3Text.includes('100%'),
+      has100Percent: progressHeaderText.includes('100%') && /width:\\s*100%/.test(progressBarStyle),
       hasHoldTitle: step3Text.includes('保持连接等待重启'),
       allCheckboxesDisabled: checkboxes.length === 5 && checkboxes.every((c) => c.disabled),
       startBtnDisabled: Boolean(startBtn?.disabled),
@@ -204,12 +208,21 @@ export async function runFirmwareCuj2Suite({ cdp, record, saveShot }) {
   await waitForSelector(cdp, '[data-testid="firmware-step-3"]', 5_000);
   const fwRound2Rollback = await cdp.evaluate(`(() => {
     const step3 = document.querySelector('[data-testid="firmware-step-3"]');
-    const step3Text = step3?.textContent || '';
+    const clone = step3?.cloneNode(true);
+    clone?.querySelectorAll('[data-testid="firmware-post-flash-recovery-card"]').forEach((el) => el.remove());
+    const nonRecoveryText = clone?.textContent || '';
+    const progressTrack = step3?.querySelector('.h-2\\\\.5.overflow-hidden.rounded-full');
+    const progressCard = progressTrack?.closest('.mt-4');
+    const progressHeaderText = progressCard?.querySelector('.font-mono')?.textContent || '';
+    const progressBarStyle = progressTrack?.firstElementChild?.getAttribute('style') || '';
     const step4Text = (document.querySelector('[data-testid="firmware-safety-step-3"]')?.textContent || '').trim();
     return {
       hasCompletedBanner: Boolean(document.querySelector('[data-testid="firmware-ota-completed-banner"]')),
-      hasStale100Percent: step3Text.includes('100%'),
-      hasStaleFailedBlock: step3Text.includes('412') || step3Text.includes('升级中断'),
+      hasStale100Percent:
+        progressHeaderText.includes('100%') ||
+        /width:\\s*100%/.test(progressBarStyle) ||
+        /\\b1674\\s*\\/\\s*1674\\b/.test(nonRecoveryText),
+      hasStaleFailedBlock: nonRecoveryText.includes('412') || nonRecoveryText.includes('升级中断'),
       step4Text,
     };
   })()`);

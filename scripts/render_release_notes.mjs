@@ -78,6 +78,33 @@ function formatChangelogBlock(notesBody) {
   return `${lead}\n\n<details>\n<summary>展开本版完整更新日志</summary>\n\n${detail}\n\n</details>`;
 }
 
+export function resolveReleaseChannel(tag, { prerelease, channel } = {}) {
+  const { tag: cleanTag } = validateTagAndRepo(tag);
+  const hasExplicitChannel = channel !== undefined && channel !== '';
+  const hasExplicitPrerelease = prerelease !== undefined;
+
+  if (hasExplicitChannel && channel !== 'stable' && channel !== 'prerelease') {
+    throw new Error(`Invalid release channel "${channel}": expected "stable" or "prerelease"`);
+  }
+  if (hasExplicitChannel && hasExplicitPrerelease) {
+    const channelIsPre = channel === 'prerelease';
+    if (channelIsPre !== Boolean(prerelease)) {
+      throw new Error(
+        `Conflicting release channel options: channel="${channel}" and prerelease=${Boolean(prerelease)}`,
+      );
+    }
+  }
+
+  if (hasExplicitChannel) {
+    return channel;
+  }
+  if (hasExplicitPrerelease) {
+    return prerelease ? 'prerelease' : 'stable';
+  }
+  const tagImpliesPrerelease = /^v0\./.test(cleanTag) || /-(alpha|beta|rc)/i.test(cleanTag);
+  return tagImpliesPrerelease ? 'prerelease' : 'stable';
+}
+
 /**
  * 渲染完整 GitHub Release Notes Markdown。
  */
@@ -87,11 +114,15 @@ export function renderReleaseNotes({
   assetsDir,
   changelogBody,
   collapseDetails = true,
+  prerelease,
+  channel,
 }) {
   const { tag: cleanTag, repo: cleanRepo } = validateTagAndRepo(tag, repo);
   if (!assetsDir || !existsSync(assetsDir)) {
     throw new Error(`Assets directory does not exist: ${assetsDir}`);
   }
+  const resolvedChannel = resolveReleaseChannel(cleanTag, { prerelease, channel });
+  const isPrerelease = resolvedChannel === 'prerelease';
 
   const files = {
     macDmg: `MM3A-Studio-${cleanTag}-aarch64.dmg`,
@@ -148,6 +179,19 @@ export function renderReleaseNotes({
   const linkOrDash = (filename, label) =>
     assetCell(assetsDir, cleanRepo, cleanTag, filename, label);
 
+  const macHomebrewNote = isPrerelease
+    ? 'Homebrew：仅正式版自动同步，预览版请直接下载上方 DMG'
+    : 'Homebrew：`brew tap awsl1414/tap && brew trust awsl1414/tap && brew install --cask mm3a-studio`';
+
+  const previewBanner = isPrerelease
+    ? [
+        '> [!WARNING]',
+        `> **预览版（Pre-release）提示**：此版本基于 \`dev\` 分支构建，用于提前体验新功能。日常追求稳定使用的用户请前往 [Latest Stable Release](https://github.com/${cleanRepo}/releases/latest) 下载正式版。`,
+        '> - 桌面端用户可在「设置 → 应用更新」中开启「接收预览版更新」，即可自动接收本通道的验签应用内自升级。',
+        '> - Arch Linux 预览用户可通过 `aur-packages` 的 `mm3a-studio-pre-bin` 追踪预览通道（正式版用户请继续使用 `mm3a-studio-bin`）。',
+      ].join('\n')
+    : '';
+
   const downloadSection = [
     '## 下载地址',
     '',
@@ -155,7 +199,7 @@ export function renderReleaseNotes({
     '',
     '| 平台 | 架构 / 发行版 | 推荐与直链 |',
     '| --- | --- | --- |',
-    `| **macOS** | Apple Silicon（M 系列芯片） | **推荐**：${linkOrDash(files.macDmg, files.macDmg)}<br>Homebrew：\`brew tap awsl1414/tap && brew trust awsl1414/tap && brew install --cask mm3a-studio\` |`,
+    `| **macOS** | Apple Silicon（M 系列芯片） | **推荐**：${linkOrDash(files.macDmg, files.macDmg)}<br>${macHomebrewNote} |`,
     `| **Windows** | x64（64 位） | **推荐（支持应用内自升级）**：${linkOrDash(files.winExe, files.winExe)}<br>企业静默部署：${linkOrDash(files.winMsi, files.winMsi)} |`,
     `| **Linux** | **x86_64（常用 PC）** | **通用便携版（推荐，支持自升级）**：${linkOrDash(files.linuxX64AppImage, files.linuxX64AppImage)}<br>Debian / Ubuntu：${linkOrDash(files.linuxX64Deb, files.linuxX64Deb)}<br>Arch Linux / Manjaro：${linkOrDash(files.linuxX64Pacman, files.linuxX64Pacman)}<br>Fedora / openSUSE：${linkOrDash(files.linuxX64Rpm, files.linuxX64Rpm)} |`,
     `| **Linux** | **ARM64（树莓派 / ARM 笔记本 / Arch ARM）** | **通用便携版（推荐，支持自升级）**：${linkOrDash(files.linuxArmAppImage, files.linuxArmAppImage)}<br>Debian / Ubuntu：${linkOrDash(files.linuxArmDeb, files.linuxArmDeb)}<br>Arch Linux ARM：${linkOrDash(files.linuxArmPacman, files.linuxArmPacman)}<br>Fedora / RHEL：${linkOrDash(files.linuxArmRpm, files.linuxArmRpm)} |`,
@@ -218,9 +262,14 @@ export function renderReleaseNotes({
     '</details>',
   ].join('\n');
 
-  const sections = [downloadSection, changelogSection, '---', installDetails, verifyDetails].filter(
-    Boolean,
-  );
+  const sections = [
+    previewBanner,
+    downloadSection,
+    changelogSection,
+    '---',
+    installDetails,
+    verifyDetails,
+  ].filter(Boolean);
   return `${sections.join('\n\n')}\n`;
 }
 
@@ -234,6 +283,8 @@ function parseCliArgs(argv) {
     notesFile: '',
     out: '',
     updaterNotesOut: '',
+    prerelease: undefined,
+    channel: '',
   };
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -270,10 +321,16 @@ function parseCliArgs(argv) {
       case '--updater-notes-out':
         opts.updaterNotesOut = next();
         break;
+      case '--prerelease':
+        opts.prerelease = true;
+        break;
+      case '--channel':
+        opts.channel = next();
+        break;
       case '-h':
       case '--help':
         console.log(
-          'Usage: node scripts/render_release_notes.mjs --tag v<semver> [--repo owner/repo] [--assets-dir <dir>] [--changelog CHANGELOG.md | --notes-file <path>] [--updater-notes-out <path>] [--out <path>]',
+          'Usage: node scripts/render_release_notes.mjs --tag v<semver> [--repo owner/repo] [--channel stable|prerelease] [--prerelease] [--assets-dir <dir>] [--changelog CHANGELOG.md | --notes-file <path>] [--updater-notes-out <path>] [--out <path>]',
         );
         process.exit(0);
         break;
@@ -309,6 +366,8 @@ function main() {
       repo,
       assetsDir: opts.assetsDir,
       changelogBody,
+      prerelease: opts.prerelease,
+      channel: opts.channel || undefined,
     });
     const absOut = path.resolve(opts.out);
     mkdirSync(path.dirname(absOut), { recursive: true });

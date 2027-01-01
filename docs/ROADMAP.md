@@ -22,7 +22,7 @@ flowchart LR
 
 ## S1：治理体系与权威文档（已完成）
 
-- 完善 `.rulesync/`（规则、命令、格式化钩子、MCP、权限、规划/审查子代理、项目上下文技能），并确立 **`main`（稳定发布）/ `dev`（日常开发）** 双分支协作与「3+1 消化节拍」。
+- 完善 `.rulesync/`（规则、命令、格式化钩子、MCP、权限、规划/审查子代理、项目上下文技能），并确立 **`main`（稳定正式版 `vX.Y.Z`）/ `dev`（日常开发与预览版 `vX.Y.Z-{beta,rc}.N`）** 双分支双通道发布体系与「3+1 消化节拍」（配合 `make bump-version` 与 `release.yml` 分支强门禁）。
 - 建立 `Makefile`、`scripts/verify.mjs`（并行门禁 + 串行 `interop`/`dto` 零漂移校验）、`.github/workflows/ci.yml`（Linux / macOS / Windows 矩阵）、`upstream-firmware-watch.yml`（每日海外抗抖动官方固件巡检）与 `.github/dependabot.yml`（覆盖 `/` 与 `/apps/studio`）。
 - 产出权威文档套件：`README.md`、`api/README.md`、`docs/FEATURE_TREE.md`、`docs/ARCHITECTURE.md`、`docs/ROADMAP.md`、`docs/HARDWARE_PROTOCOL_SPEC.md`、`docs/MOONDROP_COMMUNITY_API.md`、`docs/VISUAL_DESIGN_AND_EASTER_EGGS.md`。
 - 验收标准：`make sync`、`node scripts/verify.mjs --only agents` 与 `node scripts/verify.mjs --only spec` 退出码均为 `0`。
@@ -47,7 +47,7 @@ flowchart LR
 - **Track A（原厂 `1.2.5` 零刷机）与平台联调状态**：
   - **macOS（USB-C + 纯蓝牙）**：已完成实体 MM3A 探测、只读快照、托盘快捷调音同步与重启/重连真实 PEQ 回读（含 `W97` `ac10e9d` USB-C `mm3a-cli` 18 段 PEQ 临时写入 → 真实回读 → 逐位恢复闭环）；
   - **Android（小米 13 BLE / USB OTG）**：已完成 BLE + USB OTG 真机联调验证；
-  - **Windows / Linux 桌面**：CI 构建通过，待社区真机反馈；
+  - **Windows / Linux（x86_64 & ARM64）桌面**：CI 构建（含 Linux `.AppImage` / `.deb` / Arch Pacman `.pkg.tar.zst` / `.rpm`）通过，待社区真机反馈；
   - **iOS 移动端**：已完成 iOS 27.3 模拟器验证，待实体 iPhone 真机签收。
 - 核心能力范围：
   - USB 信息读取、6 组预设与自适应 PEQ（原厂/`v2-lite` 8 段，`v2-full`/`v2-debug` 原生对称 18 段；`duckPreGainOnEqWrite` 防爆音、原厂 Flash 磨损保护与禁用高频 `0x23` 拖动）；
@@ -69,7 +69,7 @@ flowchart LR
 
 - **全 5 平台系统集成与打包配置**：统一归口 [packaging/README.md](../packaging/README.md)，包含 Linux `udev` (`35d8:012e`, `0660`/`uaccess`) 与 systemd/Wayland 快捷键、macOS 非沙盒 `Entitlements.plist` 与固定签名指引、Windows NSIS/MSI/Named Pipe 说明、Android（BLE + USB OTG HID）与 iOS（纯 BLE GATT，零 MFi）Tauri 2 Mobile 叠加配置。
   - **已实机验证**：macOS（USB-C + 纯蓝牙）、Android（小米 13 BLE / USB OTG）；
-  - **待社区/真机签收**：Windows、Linux 桌面（CI 构建通过，待社区真机反馈）、iOS（iOS 27.3 模拟器验证，待实体 iPhone 真机签收）。
+  - **待社区/真机签收**：Windows、Linux（x86_64 & ARM64，含 Arch Pacman `.pkg.tar.zst`）桌面（CI 构建通过，待社区真机反馈）、iOS（iOS 27.3 模拟器验证，待实体 iPhone 真机签收）。
 - **声学与硬件扩展（`v2.1` 协议扩展，严格沿用 E-16 非冲突槽位）**：
   - 实时硬件立体声 VU 表与真实采样率徽章（`0x14366/6A/68`、`SYS+0x52`，`HID 0x26 page=1` / `0x3B`）；
   - 0.05 dB 演播室级 L/R 平衡微调与一键单声道下混（`ACM8625S` `P04:0x7C..0x83` 与 `P04:0x20..0x2F`）；

@@ -5,7 +5,7 @@
 	api-validate rust-fmt rust-clippy rust-test \
 	web-dev web-check web-build site-dev site-check site-build site-preview ui-arch-verify ui-geometry-verify ui-mobile-geometry-verify ui-e2e-verify ui-native-verify ui-ai-audit studio-dist-purity \
 	studio-debug-scenarios studio-debug-inspect studio-debug-matrix studio-tauri-dev-debug \
-	lint format tauri-dev tauri-build tauri-build-dev-dmg ios-sim-check ios-sim-build ios-sim-install install-udev \
+	lint format tauri-dev tauri-build tauri-build-dev-dmg ios-sim-check ios-sim-build ios-sim-install install-udev bump-version check-version \
 	firmware-check firmware-test firmware-baseline-check firmware-upstream-check fot-interop verify clean clean-artifacts clean-mobile-gen
 
 PYTHON := $(if $(wildcard .venv/bin/python3),.venv/bin/python3,python3)
@@ -14,6 +14,7 @@ CHANGE ?=
 NAME   ?=
 SOURCE ?=
 SKILL  ?=
+VERSION ?=
 ARGS   ?=
 
 help: ## 显示常用操作列表
@@ -177,6 +178,13 @@ ios-sim-install: ## 安装并启动 iOS Simulator .app 至已开机模拟器（�
 
 install-udev: ## 安装 Linux USB udev 规则（35d8:012e，0660 + uaccess）并即时重载
 	./packaging/linux/install-udev.sh
+
+bump-version: ## 同步全部 6 处版本号真相源（用法: make bump-version VERSION=1.1.0-beta.1 [ARGS="--dry-run"]）
+	@test -n "$(VERSION)" || (echo "请指定 VERSION，例如: make bump-version VERSION=1.1.0-beta.1" && exit 1)
+	node scripts/bump_version.mjs $(VERSION) $(ARGS)
+
+check-version: ## 校验全部 6 处版本号真相源一致性
+	node scripts/bump_version.mjs --check
 
 firmware-check: ## 语法校验 firmware/tools/*.py 工具脚本与本地固件基线台账
 	@if ls firmware/tools/*.py >/dev/null 2>&1; then $(PYTHON) -m py_compile firmware/tools/*.py && $(PYTHON) firmware/tools/check_upstream_firmware.py --check-local && $(PYTHON) firmware/tools/build_patch.py --validate-profiles; else echo "skip firmware-check (no firmware/tools/*.py yet)"; fi

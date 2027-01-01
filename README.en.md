@@ -84,27 +84,29 @@ brew upgrade --cask mm3a-studio && brew upgrade mm3a-cli
 
 ### Option 2: Download Official `v1.0.0` Installers (All 6 Platforms)
 
+> **Dual Release Channels**: Everyday users receive **Stable** releases by default. To try upcoming features early, toggle **Receive preview updates** in **Settings → App Updates** on desktop (preview builds use `vX.Y.Z-beta.N` / `rc.N` tags; Arch Linux users can track previews via `mm3a-studio-pre-bin` while stable users stay on `mm3a-studio-bin`).
+
 Download pre-built official packages from [**GitHub Releases (v1.0.0)**](https://github.com/awsl1414/mm3a-studio/releases) or the [**Official Website**](https://awsl1414.github.io/mm3a-studio/):
 
-| Platform    | Official Release (`v1.0.0`)                 | Highlights & First-Launch Tips                                                                                                                                                          |
-| :---------- | :------------------------------------------ | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **macOS**   | `MM3A-Studio-v1.0.0-aarch64.dmg`            | USB-C & Bluetooth dual connection with built-in auto-updates; if macOS warns about an unverified developer on first launch, run `xattr -cr "/Applications/MM3A Studio.app"` in Terminal |
-| **Windows** | `MM3A-Studio-v1.0.0-x64-setup.exe` / `.msi` | USB-C & Bluetooth dual connection with built-in auto-updates, startup launch, and tray popover                                                                                          |
-| **Linux**   | `.deb` / `.rpm` / `.AppImage`               | Packages configure non-root USB access automatically out of the box, with desktop global shortcuts                                                                                      |
-| **Android** | `MM3A-Studio-v1.0.0-arm64-v8a.apk`          | Wireless Bluetooth & wired USB-C (OTG) direct connection, release-signed installer                                                                                                      |
-| **iOS**     | `MM3A-Studio-v1.0.0-ios*.ipa`               | Pure wireless Bluetooth connection (no cable needed), sideloadable with a free personal Apple ID                                                                                        |
-| **CLI**     | `mm3a-cli-v1.0.0-<target>.tar.gz` / `.zip`  | Scriptable automation with standard JSON output for Raycast, Alfred, and Stream Deck                                                                                                    |
+| Platform    | Official Release (`v1.0.0`)                    | Highlights & First-Launch Tips                                                                                                                                                             |
+| :---------- | :--------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **macOS**   | `MM3A-Studio-v1.0.0-aarch64.dmg`               | USB-C & Bluetooth dual connection with built-in auto-updates; if macOS warns about an unverified developer on first launch, run `xattr -cr "/Applications/MM3A Studio.app"` in Terminal    |
+| **Windows** | `MM3A-Studio-v1.0.0-x64-setup.exe` / `.msi`    | USB-C & Bluetooth dual connection with built-in auto-updates, startup launch, and tray popover                                                                                             |
+| **Linux**   | `.AppImage` / `.deb` / `.pkg.tar.zst` / `.rpm` | Supports **x86_64** and **ARM64**; packages configure non-root USB access automatically, with native Arch Linux Pacman packages (stable `mm3a-studio-bin` / preview `mm3a-studio-pre-bin`) |
+| **Android** | `MM3A-Studio-v1.0.0-arm64-v8a.apk`             | Wireless Bluetooth & wired USB-C (OTG) direct connection, release-signed installer                                                                                                         |
+| **iOS**     | `MM3A-Studio-v1.0.0-ios*.ipa`                  | Pure wireless Bluetooth connection (no cable needed), sideloadable with a free personal Apple ID                                                                                           |
+| **CLI**     | `mm3a-cli-v1.0.0-<target>.tar.gz` / `.zip`     | Scriptable automation with standard JSON output for Raycast, Alfred, and Stream Deck                                                                                                       |
 
 ### Platform Support & Verification Status
 
-| Platform                  | Verification Status         | Notes                                                                                                              |
-| :------------------------ | :-------------------------- | :----------------------------------------------------------------------------------------------------------------- |
-| **macOS (Apple Silicon)** | Hardware verified           | Tested on physical MM3A via USB, BLE & v2 OTA                                                                      |
-| **Android (ARM64)**       | Hardware verified           | Tested on physical MM3A via BLE, USB-C & v2 OTA                                                                    |
-| **iOS (Sideload)**        | Simulator & CI verified     | Personal Apple ID sideload; feedback welcome on [GitHub Issues](https://github.com/awsl1414/mm3a-studio/issues)    |
-| **Windows (x64)**         | CI build / feedback welcome | Automated builds pass; hardware reports welcome on [GitHub Issues](https://github.com/awsl1414/mm3a-studio/issues) |
-| **Linux (x64)**           | CI build / feedback welcome | Automated builds pass; distro reports welcome on [GitHub Issues](https://github.com/awsl1414/mm3a-studio/issues)   |
-| **CLI (`mm3a-cli`)**      | Verified on macOS           | Windows and Linux binaries built via CI                                                                            |
+| Platform                   | Verification Status         | Notes                                                                                                                                               |
+| :------------------------- | :-------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **macOS (Apple Silicon)**  | Hardware verified           | Tested on physical MM3A via USB, BLE & v2 OTA                                                                                                       |
+| **Android (ARM64)**        | Hardware verified           | Tested on physical MM3A via BLE, USB-C & v2 OTA                                                                                                     |
+| **iOS (Sideload)**         | Simulator & CI verified     | Personal Apple ID sideload; feedback welcome on [GitHub Issues](https://github.com/awsl1414/mm3a-studio/issues)                                     |
+| **Windows (x64)**          | CI build / feedback welcome | Automated builds pass; hardware reports welcome on [GitHub Issues](https://github.com/awsl1414/mm3a-studio/issues)                                  |
+| **Linux (x86_64 / ARM64)** | CI build / feedback welcome | Automated AppImage / deb / Arch Pacman / rpm builds pass; distro reports welcome on [GitHub Issues](https://github.com/awsl1414/mm3a-studio/issues) |
+| **CLI (`mm3a-cli`)**       | Verified on macOS           | Windows and Linux binaries built via CI                                                                                                             |
 
 ### Two Ways to Use It (Decide in 10 Seconds)
 

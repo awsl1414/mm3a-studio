@@ -84,27 +84,29 @@ brew upgrade --cask mm3a-studio && brew upgrade mm3a-cli
 
 ### 方式二：下载全 6 端正式版安装包（`v1.0.0`）
 
+> **双通道更新**：日常使用默认接收**正式版（Stable）**；如果你想提前体验新功能，可在桌面端「设置 → 应用更新」中开启「接收预览版更新」（预览版为 `vX.Y.Z-beta.N` / `rc.N`，Arch Linux 用户可使用 `mm3a-studio-pre-bin` 追踪预览通道，正式版用户继续使用 `mm3a-studio-bin`）。
+
 前往 [**GitHub Releases（v1.0.0）**](https://github.com/awsl1414/mm3a-studio/releases) 或 [**官方产品页**](https://awsl1414.github.io/mm3a-studio/) 下载对应平台的正式版安装包：
 
-| 平台              | 正式版安装包（v1.0.0）                      | 特点与首次打开提示                                                                                                                         |
-| :---------------- | :------------------------------------------ | :----------------------------------------------------------------------------------------------------------------------------------------- |
-| **macOS**         | `MM3A-Studio-v1.0.0-aarch64.dmg`            | 支持 USB-C 与蓝牙双连接，内置应用内自动更新；首次打开若系统提示无法验证开发者，在终端运行 `xattr -cr "/Applications/MM3A Studio.app"` 即可 |
-| **Windows**       | `MM3A-Studio-v1.0.0-x64-setup.exe` / `.msi` | 支持 USB-C 与蓝牙双连接，内置应用内自动更新、开机自启与托盘快捷浮窗                                                                        |
-| **Linux**         | `.deb` / `.rpm` / `.AppImage`               | 安装包自动配置免管理员 USB 权限，开箱即用，支持桌面全局快捷键                                                                              |
-| **Android**       | `MM3A-Studio-v1.0.0-arm64-v8a.apk`          | 支持蓝牙无线与 USB-C 数据线直连（OTG），正式签名安装包，适配主流安卓手机                                                                   |
-| **iOS**           | `MM3A-Studio-v1.0.0-ios*.ipa`               | 纯蓝牙无线直连（无需数据线），支持使用个人免费 Apple ID 侧载安装，适配原生液态玻璃底栏                                                     |
-| **命令行（CLI）** | `mm3a-cli-v1.0.0-<target>.tar.gz` / `.zip`  | 支持脚本自动化与标准 JSON 输出，轻松接入 Raycast、Alfred 与 Stream Deck                                                                    |
+| 平台              | 正式版安装包（v1.0.0）                         | 特点与首次打开提示                                                                                                                                  |
+| :---------------- | :--------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **macOS**         | `MM3A-Studio-v1.0.0-aarch64.dmg`               | 支持 USB-C 与蓝牙双连接，内置应用内自动更新；首次打开若系统提示无法验证开发者，在终端运行 `xattr -cr "/Applications/MM3A Studio.app"` 即可          |
+| **Windows**       | `MM3A-Studio-v1.0.0-x64-setup.exe` / `.msi`    | 支持 USB-C 与蓝牙双连接，内置应用内自动更新、开机自启与托盘快捷浮窗                                                                                 |
+| **Linux**         | `.AppImage` / `.deb` / `.pkg.tar.zst` / `.rpm` | 支持 **x86_64** 与 **ARM64**；安装包自动配置免管理员 USB 权限，Arch Linux 提供原生 Pacman 包（正式 `mm3a-studio-bin` / 预览 `mm3a-studio-pre-bin`） |
+| **Android**       | `MM3A-Studio-v1.0.0-arm64-v8a.apk`             | 支持蓝牙无线与 USB-C 数据线直连（OTG），正式签名安装包，适配主流安卓手机                                                                            |
+| **iOS**           | `MM3A-Studio-v1.0.0-ios*.ipa`                  | 纯蓝牙无线直连（无需数据线），支持使用个人免费 Apple ID 侧载安装，适配原生液态玻璃底栏                                                              |
+| **命令行（CLI）** | `mm3a-cli-v1.0.0-<target>.tar.gz` / `.zip`     | 支持脚本自动化与标准 JSON 输出，轻松接入 Raycast、Alfred 与 Stream Deck                                                                             |
 
 ### 各平台支持与验证状态
 
-| 平台                      | 验证状态                   | 说明                                                                                                        |
-| :------------------------ | :------------------------- | :---------------------------------------------------------------------------------------------------------- |
-| **macOS (Apple Silicon)** | 已实机验证                 | 实体 MM3A 已验证 USB、蓝牙与自定义固件升级                                                                  |
-| **Android (ARM64)**       | 已实机验证                 | 实体 MM3A 已验证蓝牙、USB-C 与自定义固件升级                                                                |
-| **iOS (侧载)**            | 模拟器与 CI 验证           | 个人签名侧载可用，欢迎前往 [GitHub Issues](https://github.com/awsl1414/mm3a-studio/issues) 反馈真机蓝牙体验 |
-| **Windows (x64)**         | CI 打包构建 / 欢迎实机反馈 | 自动构建与基础测试通过，欢迎前往 [GitHub Issues](https://github.com/awsl1414/mm3a-studio/issues) 反馈       |
-| **Linux (x64)**           | CI 打包构建 / 欢迎实机反馈 | 自动构建与基础测试通过，欢迎前往 [GitHub Issues](https://github.com/awsl1414/mm3a-studio/issues) 反馈       |
-| **命令行 (CLI)**          | macOS 已实机验证           | Windows 与 Linux 已通过 CI 打包构建                                                                         |
+| 平台                       | 验证状态                   | 说明                                                                                                                                      |
+| :------------------------- | :------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------- |
+| **macOS (Apple Silicon)**  | 已实机验证                 | 实体 MM3A 已验证 USB、蓝牙与自定义固件升级                                                                                                |
+| **Android (ARM64)**        | 已实机验证                 | 实体 MM3A 已验证蓝牙、USB-C 与自定义固件升级                                                                                              |
+| **iOS (侧载)**             | 模拟器与 CI 验证           | 个人签名侧载可用，欢迎前往 [GitHub Issues](https://github.com/awsl1414/mm3a-studio/issues) 反馈真机蓝牙体验                               |
+| **Windows (x64)**          | CI 打包构建 / 欢迎实机反馈 | 自动构建与基础测试通过，欢迎前往 [GitHub Issues](https://github.com/awsl1414/mm3a-studio/issues) 反馈                                     |
+| **Linux (x86_64 / ARM64)** | CI 打包构建 / 欢迎实机反馈 | 自动构建 AppImage / deb / Arch Pacman / rpm 与基础测试通过，欢迎前往 [GitHub Issues](https://github.com/awsl1414/mm3a-studio/issues) 反馈 |
+| **命令行 (CLI)**           | macOS 已实机验证           | Windows 与 Linux 已通过 CI 打包构建                                                                                                       |
 
 ### 两种使用方式（10 秒选好不纠结）
 

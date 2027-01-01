@@ -18,7 +18,60 @@
 | **Windows**      | `MM3A-Studio-<tag>-x64.msi`<br>`MM3A-Studio-<tag>-x64-setup.exe`<br>`mm3a-cli-<tag>-windows-x64.zip`                               | **条件自动签名就绪**（未配证书为无签）         | 已配证书时：导入 `CurrentUser\My` + Tauri 安装包 SHA-256 + DigiCert RFC3161 时间戳签名 + `signtool.exe sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256` 加签 `mm3a-cli.exe`/`mm3a-daemon.exe` 并 `signtool verify /pa /v`                                                                                            | `WINDOWS_CERTIFICATE_BASE64`、`WINDOWS_CERTIFICATE_PASSWORD`                                                                                                                                                              |
 | **Linux**        | `x86_64` & `ARM64`：`.AppImage` / `.deb` / `.pkg.tar.zst`（Arch Pacman）/ `.rpm`<br>`mm3a-cli-<tag>-linux-{x86_64,aarch64}.tar.gz` | **已上线（SLSA + SHA-256）**                   | GitHub Sigstore / SLSA 构建证明 + `SHA256SUMS.txt`                                                                                                                                                                                                                                                                                | 无需额外 Secret                                                                                                                                                                                                           |
 
-> **Homebrew Tap 自动同步**：发版完成后 `.github/workflows/release.yml` 的 `update-homebrew-tap` job 会按 `SHA256SUMS.txt` 自动渲染 Cask/Formula，配置 `HOMEBREW_TAP_TOKEN` 后可自动推送至 `awsl1414/homebrew-tap`。
+> **Homebrew Tap 自动同步**：仅**正式版（`channel == stable`）**发版完成后，`.github/workflows/release.yml` 的 `update-homebrew-tap` job 会按 `SHA256SUMS.txt` 自动渲染 Cask/Formula，配置 `HOMEBREW_TAP_TOKEN` 后可自动推送至 `awsl1414/homebrew-tap`；**预览版（`prerelease`）绝不触发 Homebrew Tap 更新**。
+
+---
+
+## 1.5 双通道发布标准流程（方案 A：`main` 正式版 / `dev` 预览版）
+
+为隔离稳定用户体验与新功能早期尝鲜，发布流水线采用确定性双通道门禁：
+
+| 通道                       | 源分支                            | Tag 规范                                 | GitHub Release                    | Tauri 应用内自升级                            | Homebrew Tap                        | AUR 软件包            |
+| -------------------------- | --------------------------------- | ---------------------------------------- | --------------------------------- | --------------------------------------------- | ----------------------------------- | --------------------- |
+| **正式版（`stable`）**     | **仅 `main`**（强制校验祖先关系） | `vX.Y.Z`（`X >= 1`，无后缀）             | Latest Stable                     | 默认订阅（`Stable`）                          | 自动同步 `mm3a-studio` / `mm3a-cli` | `mm3a-studio-bin`     |
+| **预览版（`prerelease`）** | **`dev`**（亦兼容 `main`）        | `vX.Y.Z-beta.N` / `vX.Y.Z-rc.N` / `v0.x` | Pre-release（顶部含醒目预览提示） | 需在「设置 → 应用更新」开启「接收预览版更新」 | **跳过，绝不同步**                  | `mm3a-studio-pre-bin` |
+
+### 门禁防呆规则（`.github/workflows/release.yml`）
+
+1. **渠道自动判定与互斥校验**：
+   - Tag 匹配 `-(alpha|beta|rc)` 或 `^v0\.` 时，强制判定为 `channel=prerelease`、`prerelease=true`（即使手动触发时传了 `prerelease=false` 也不会被标为正式版）。
+   - 手动触发勾选 `prerelease=true` 但 Tag 无预发布后缀且 `>= 1.0.0` 时，流水线直接报错拒绝，防止无后缀正式版号混入预览通道。
+2. **分支祖先强门禁（fail-closed）**：
+   - `channel=stable` 强制验证 `git merge-base --is-ancestor "${GITHUB_SHA}" origin/main`，不在 `main` 上直接失败退出。
+   - `channel=prerelease` 验证提交属于 `origin/dev` 或 `origin/main`。
+3. **6 处版本号真相源一键同步与校验**：
+   - 统一使用 `make bump-version VERSION=<semver>`（底层调用 `scripts/bump_version.mjs`），一次性同步 `Cargo.toml`（仅 `[workspace.package]`）、根 `package.json`、`apps/studio/package.json`、`apps/studio/src-tauri/tauri.conf.json`、`apps/site/package.json` 与 `packaging/linux/PKGBUILD`（预发布版自动转换为 pacman 合法 `pkgver`，同时保持 `source=` 指向原始 `v<semver>` tag）。
+   - 脚本**绝不自动执行 `git commit` / `git tag` / `git push`**，仅输出下一步手动操作指引与 `CHANGELOG.md` 章节提醒；`release.yml` 在 `prepare` 阶段调用 `node scripts/bump_version.mjs --check --expected "${VERSION}"` 确保全部 6 处零漂移。
+
+### 发版操作步骤
+
+**发预览版（在 `dev` 分支）：**
+
+```bash
+# 1. 预览改动（不写盘），确认无误后执行同步
+make bump-version VERSION=1.1.0-beta.1 ARGS="--dry-run"
+make bump-version VERSION=1.1.0-beta.1
+make check-version
+
+# 2. 补充 CHANGELOG.md 对应 ## [1.1.0-beta.1] 章节后手动提交并打标
+git add Cargo.toml package.json apps/studio/package.json apps/studio/src-tauri/tauri.conf.json apps/site/package.json packaging/linux/PKGBUILD CHANGELOG.md
+git commit -m "chore(release): bump version to v1.1.0-beta.1"
+git tag v1.1.0-beta.1
+git push origin dev v1.1.0-beta.1
+```
+
+**发正式版（先将 `dev` 合并回 `main`）：**
+
+```bash
+# 在 main 分支确认改动与校验通过
+make bump-version VERSION=1.1.0
+make check-version
+
+git add Cargo.toml package.json apps/studio/package.json apps/studio/src-tauri/tauri.conf.json apps/site/package.json packaging/linux/PKGBUILD CHANGELOG.md
+git commit -m "chore(release): bump version to v1.1.0"
+git tag v1.1.0
+git push origin main v1.1.0
+```
 
 ---
 
