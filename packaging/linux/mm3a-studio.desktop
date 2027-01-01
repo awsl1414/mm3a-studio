@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=MM3A Studio
+Comment=MOONDROP MM3A (MD-SP-007) desktop studio and acoustic control hub
+Exec=mm3a-studio
+Icon=mm3a-studio
+Terminal=false
+Type=Application
+Categories=AudioVideo;Audio;Mixer;Utility;
+StartupWMClass=mm3a-studio

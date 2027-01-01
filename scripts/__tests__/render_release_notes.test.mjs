@@ -1,0 +1,176 @@
+#!/usr/bin/env node
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { extractChangelogSection, renderReleaseNotes } from '../render_release_notes.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const SCRIPT_PATH = path.resolve(__dirname, '..', 'render_release_notes.mjs');
+
+function withTempDir(fn) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'mm3a-release-notes-test-'));
+  try {
+    return fn(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function touch(dir, name, content = 'bin') {
+  writeFileSync(path.join(dir, name), content, 'utf8');
+}
+
+const SAMPLE_CHANGELOG = `# Changelog
+
+## [1.0.0] - 2027-01-01
+
+> MM3A Studio 1.0 首个正式版。
+
+### 核心亮点
+
+- 新增 Linux ARM64 与 Arch Pacman 发行包。
+
+## [0.9.0] - 2026-12-01
+
+- 旧版本条目。
+`;
+
+test('extractChangelogSection: 精准提取当前版本章节，缺失时返回兜底文案', () => {
+  const body = extractChangelogSection(SAMPLE_CHANGELOG, '1.0.0', 'v1.0.0');
+  assert.match(body, /首个正式版/);
+  assert.match(body, /Arch Pacman/);
+  assert.doesNotMatch(body, /旧版本条目/);
+
+  const fallback = extractChangelogSection(SAMPLE_CHANGELOG, '2.0.0', 'v2.0.0');
+  assert.match(fallback, /MM3A Studio v2\.0\.0/);
+});
+
+test('renderReleaseNotes: 全量产物下输出 clash-verge-rev 风格推荐下载、折叠安装与验签区块', () => {
+  withTempDir((assetsDir) => {
+    const tag = 'v1.0.0';
+    const allAssets = [
+      `MM3A-Studio-${tag}-aarch64.dmg`,
+      `mm3a-cli-${tag}-macos-aarch64.tar.gz`,
+      `MM3A-Studio-${tag}-x64-setup.exe`,
+      `MM3A-Studio-${tag}-x64.msi`,
+      `mm3a-cli-${tag}-windows-x64.zip`,
+      `MM3A-Studio-${tag}-amd64.AppImage`,
+      `MM3A-Studio-${tag}-amd64.deb`,
+      `MM3A-Studio-${tag}-x86_64.pkg.tar.zst`,
+      `MM3A-Studio-${tag}-x86_64.rpm`,
+      `mm3a-cli-${tag}-linux-x86_64.tar.gz`,
+      `MM3A-Studio-${tag}-arm64.AppImage`,
+      `MM3A-Studio-${tag}-arm64.deb`,
+      `MM3A-Studio-${tag}-aarch64.pkg.tar.zst`,
+      `MM3A-Studio-${tag}-aarch64.rpm`,
+      `mm3a-cli-${tag}-linux-aarch64.tar.gz`,
+      `MM3A-Studio-${tag}-arm64-v8a.apk`,
+      `MM3A-Studio-${tag}-ios.ipa`,
+      'latest.json',
+      'SHA256SUMS.txt',
+    ];
+    for (const file of allAssets) {
+      touch(assetsDir, file);
+    }
+
+    const md = renderReleaseNotes({
+      tag,
+      repo: 'awsl1414/mm3a-studio',
+      assetsDir,
+      changelogBody: extractChangelogSection(SAMPLE_CHANGELOG, '1.0.0', tag),
+    });
+
+    assert.match(md, /^## 下载地址/m);
+    assert.match(md, /推荐/);
+    assert.match(
+      md,
+      /brew tap awsl1414\/tap && brew trust awsl1414\/tap && brew install --cask mm3a-studio/,
+    );
+    assert.match(md, /x86_64（常用 PC）/);
+    assert.match(md, /ARM64（树莓派 \/ ARM 笔记本 \/ Arch ARM）/);
+    assert.match(md, /MM3A-Studio-v1\.0\.0-x86_64\.pkg\.tar\.zst/);
+    assert.match(md, /MM3A-Studio-v1\.0\.0-aarch64\.pkg\.tar\.zst/);
+    assert.match(md, /mm3a-cli-v1\.0\.0-linux-aarch64\.tar\.gz/);
+    assert.match(md, /正式签名版/);
+    assert.match(md, /已签发 `latest\.json`/);
+    assert.match(md, /sudo pacman -U/);
+    assert.match(md, /xattr -cr/);
+    assert.match(md, /install-udev\.sh/);
+    assert.match(md, /<details>\n<summary>展开本版完整更新日志<\/summary>/);
+    assert.match(md, /<summary>安装说明（macOS \/ Windows \/ Linux \/ Android \/ iOS）<\/summary>/);
+    assert.match(md, /<summary>开发者验签与构建证明（Sigstore \+ SHA256SUMS\.txt）<\/summary>/);
+    assert.match(md, /gh attestation verify <downloaded-file> -R awsl1414\/mm3a-studio/);
+    assert.doesNotMatch(md, /暂未提供/);
+    assert.doesNotMatch(md, /W119A/);
+  });
+});
+
+test('renderReleaseNotes: 缺失资产绝不生成 404 死链，并自动识别未签名 iOS 包', () => {
+  withTempDir((assetsDir) => {
+    const tag = 'v1.0.0';
+    touch(assetsDir, `MM3A-Studio-${tag}-aarch64.dmg`);
+    touch(assetsDir, `MM3A-Studio-${tag}-ios-unsigned.ipa`);
+
+    const md = renderReleaseNotes({
+      tag,
+      repo: 'awsl1414/mm3a-studio',
+      assetsDir,
+      changelogBody: '简短更新摘要。',
+    });
+
+    assert.match(
+      md,
+      /\[MM3A-Studio-v1\.0\.0-aarch64\.dmg\]\(https:\/\/github\.com\/awsl1414\/mm3a-studio\/releases\/download\/v1\.0\.0\/MM3A-Studio-v1\.0\.0-aarch64\.dmg\)/,
+    );
+    assert.match(md, /侧载未签名版/);
+    assert.match(md, /MM3A-Studio-v1\.0\.0-aarch64\.pkg\.tar\.zst（暂未提供）/);
+    assert.doesNotMatch(
+      md,
+      /releases\/download\/v1\.0\.0\/MM3A-Studio-v1\.0\.0-aarch64\.pkg\.tar\.zst/,
+    );
+    assert.doesNotMatch(md, /releases\/download\/v1\.0\.0\/MM3A-Studio-v1\.0\.0-x64-setup\.exe/);
+    assert.match(md, /未配置签名密钥/);
+  });
+});
+
+test('CLI 模式: 同时输出 updater-notes.txt 与 release-notes.md', () => {
+  withTempDir((tmpDir) => {
+    const changelogPath = path.join(tmpDir, 'CHANGELOG.md');
+    const assetsDir = path.join(tmpDir, 'assets');
+    const updaterOut = path.join(tmpDir, 'updater-notes.txt');
+    const releaseOut = path.join(tmpDir, 'release-notes.md');
+    mkdirSync(assetsDir, { recursive: true });
+    writeFileSync(changelogPath, SAMPLE_CHANGELOG, 'utf8');
+    touch(assetsDir, 'MM3A-Studio-v1.0.0-arm64.AppImage');
+
+    const res = spawnSync(
+      process.execPath,
+      [
+        SCRIPT_PATH,
+        '--tag',
+        'v1.0.0',
+        '--repo',
+        'awsl1414/mm3a-studio',
+        '--changelog',
+        changelogPath,
+        '--assets-dir',
+        assetsDir,
+        '--updater-notes-out',
+        updaterOut,
+        '--out',
+        releaseOut,
+      ],
+      { encoding: 'utf8' },
+    );
+
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(existsSync(updaterOut), true);
+    assert.equal(existsSync(releaseOut), true);
+    assert.match(readFileSync(updaterOut, 'utf8'), /Arch Pacman/);
+    assert.match(readFileSync(releaseOut, 'utf8'), /## 下载地址/);
+  });
+});

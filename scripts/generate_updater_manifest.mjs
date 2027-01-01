@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * 确定性生成 Tauri 2 Updater `latest.json` 清单：
- * 汇集三端桌面签名产物（`darwin-aarch64` / `windows-x86_64` / `linux-x86_64`）的 `.sig`
+ * 汇集四端桌面签名产物（`darwin-aarch64` / `windows-x86_64` / `linux-x86_64` / `linux-aarch64`）的 `.sig`
  * Minisign 签名与 GitHub Releases 下载直链，供客户端验签自升级消费。
  */
 
@@ -39,7 +39,7 @@ export function validateRepo(repo) {
 }
 
 /**
- * 返回三大桌面目标平台的确定性发行包与 `.sig` 文件名映射。
+ * 返回四大桌面目标平台的确定性发行包与 `.sig` 文件名映射。
  */
 export function expectedPlatformArtifacts(tag) {
   return [
@@ -57,6 +57,11 @@ export function expectedPlatformArtifacts(tag) {
       target: 'linux-x86_64',
       bundleFile: `MM3A-Studio-${tag}-amd64.AppImage`,
       sigFile: `MM3A-Studio-${tag}-amd64.AppImage.sig`,
+    },
+    {
+      target: 'linux-aarch64',
+      bundleFile: `MM3A-Studio-${tag}-arm64.AppImage`,
+      sigFile: `MM3A-Studio-${tag}-arm64.AppImage.sig`,
     },
   ];
 }
@@ -86,7 +91,7 @@ function normalizePubDate(pubDate) {
  * 扫描 `assetsDir` 中的桌面更新包与 `.sig` 签名对，构造严格符合 Tauri 2 规范的 `latest.json` 对象。
  *
  * - 若存在 `.sig` 但缺少对应归档文件：fail-closed 抛错；
- * - 若 `requireAllPlatforms` 为 true 且三端未齐备：fail-closed 抛错；
+ * - 若 `requireAllPlatforms` 为 true 且四端未齐备：fail-closed 抛错；
  * - 若无任何 `.sig` 且 `allowEmpty` 为 true：返回 `null`（便于未配置私钥时优雅跳过）。
  */
 export function buildUpdaterManifest({

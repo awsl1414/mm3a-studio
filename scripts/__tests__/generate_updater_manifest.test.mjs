@@ -18,6 +18,8 @@ const SCRIPT_PATH = path.resolve(__dirname, '..', 'generate_updater_manifest.mjs
 const SAMPLE_SIG_MAC = 'dW50cnVzdGVkIGNvbW1lbnQ6IG1hY29zIHNpZ25hdHVyZQpSV1N0ZXN0bWFj';
 const SAMPLE_SIG_WIN = 'dW50cnVzdGVkIGNvbW1lbnQ6IHdpbmRvd3Mgc2lnbmF0dXJlClJXU3Rlc3R3aW4=';
 const SAMPLE_SIG_LINUX = 'dW50cnVzdGVkIGNvbW1lbnQ6IGxpbnV4IHNpZ25hdHVyZQpSV1N0ZXN0bGludXg=';
+const SAMPLE_SIG_LINUX_ARM64 =
+  'dW50cnVzdGVkIGNvbW1lbnQ6IGxpbnV4LWFybTY0IHNpZ25hdHVyZQpSV1N0ZXN0YXJtNjQ=';
 
 function withTempDir(fn) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'mm3a-updater-manifest-test-'));
@@ -34,7 +36,7 @@ function runScript(args) {
   });
 }
 
-test('buildUpdaterManifest: 汇集三端签名产物生成完整合规的 Tauri 2 latest.json', () => {
+test('buildUpdaterManifest: 汇集四端签名产物（含 linux-aarch64）生成完整合规的 Tauri 2 latest.json', () => {
   withTempDir((assetsDir) => {
     const tag = 'v0.2.0';
     const specs = expectedPlatformArtifacts(tag);
@@ -42,6 +44,7 @@ test('buildUpdaterManifest: 汇集三端签名产物生成完整合规的 Tauri 
       'darwin-aarch64': SAMPLE_SIG_MAC,
       'windows-x86_64': SAMPLE_SIG_WIN,
       'linux-x86_64': SAMPLE_SIG_LINUX,
+      'linux-aarch64': SAMPLE_SIG_LINUX_ARM64,
     };
 
     for (const spec of specs) {
@@ -64,6 +67,7 @@ test('buildUpdaterManifest: 汇集三端签名产物生成完整合规的 Tauri 
     assert.equal(manifest.pub_date, '2026-12-31T15:30:00.000Z');
     assert.deepEqual(Object.keys(manifest.platforms).sort(), [
       'darwin-aarch64',
+      'linux-aarch64',
       'linux-x86_64',
       'windows-x86_64',
     ]);
@@ -82,6 +86,11 @@ test('buildUpdaterManifest: 汇集三端签名产物生成完整合规的 Tauri 
       'https://github.com/awsl1414/mm3a-studio/releases/download/v0.2.0/MM3A-Studio-v0.2.0-amd64.AppImage',
     );
     assert.equal(manifest.platforms['linux-x86_64'].signature, SAMPLE_SIG_LINUX);
+    assert.equal(
+      manifest.platforms['linux-aarch64'].url,
+      'https://github.com/awsl1414/mm3a-studio/releases/download/v0.2.0/MM3A-Studio-v0.2.0-arm64.AppImage',
+    );
+    assert.equal(manifest.platforms['linux-aarch64'].signature, SAMPLE_SIG_LINUX_ARM64);
   });
 });
 
@@ -158,7 +167,7 @@ test('buildUpdaterManifest: 存在孤立 .sig、空签名、缺失必选平台�
           assetsDir,
           requireAllPlatforms: true,
         }),
-      /Missing required updater signatures.*darwin-aarch64/,
+      /Missing required updater signatures.*darwin-aarch64.*linux-aarch64/,
     );
   });
 });

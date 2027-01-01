@@ -46,6 +46,11 @@ package() {
   install -Dm755 "target/release/mm3a-daemon" "${pkgdir}/usr/bin/mm3a-daemon"
   install -Dm755 "target/release/mm3a-cli" "${pkgdir}/usr/bin/mm3a-cli"
 
+  install -Dm644 "packaging/linux/mm3a-studio.desktop" "${pkgdir}/usr/share/applications/mm3a-studio.desktop"
+  install -Dm644 "apps/studio/src-tauri/icons/32x32.png" "${pkgdir}/usr/share/icons/hicolor/32x32/apps/mm3a-studio.png"
+  install -Dm644 "apps/studio/src-tauri/icons/128x128.png" "${pkgdir}/usr/share/icons/hicolor/128x128/apps/mm3a-studio.png"
+  install -Dm644 "apps/studio/src-tauri/icons/128x128@2x.png" "${pkgdir}/usr/share/icons/hicolor/256x256/apps/mm3a-studio.png"
+
   install -Dm644 "packaging/linux/70-mm3a-studio.rules" "${pkgdir}/usr/lib/udev/rules.d/70-mm3a-studio.rules"
   install -Dm644 "packaging/linux/mm3a-daemon.service" "${pkgdir}/usr/lib/systemd/user/mm3a-daemon.service"
 

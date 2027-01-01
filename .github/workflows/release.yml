@@ -545,7 +545,27 @@ jobs:
 
   build-linux:
     needs: prepare
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+            rust_target: x86_64-unknown-linux-gnu
+            deb_arch: amd64
+            rpm_arch: x86_64
+            appimage_arch: amd64
+            pacman_arch: x86_64
+            cli_arch: x86_64
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            rust_target: aarch64-unknown-linux-gnu
+            deb_arch: arm64
+            rpm_arch: aarch64
+            appimage_arch: arm64
+            pacman_arch: aarch64
+            cli_arch: aarch64
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -562,12 +582,12 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-unknown-linux-gnu
+          targets: ${{ matrix.rust_target }}
 
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          key: linux-release-x86_64
+          key: linux-release-${{ matrix.arch }}
 
       - name: Install Linux Tauri and bundling dependencies
         run: |
@@ -577,7 +597,7 @@ jobs:
             pkg-config libudev-dev libhidapi-dev libdbus-1-dev \
             libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
             librsvg2-dev libssl-dev libxdo-dev patchelf rpm file \
-            squashfs-tools desktop-file-utils
+            squashfs-tools desktop-file-utils zstd libarchive-tools
           sudo apt-get install -y --no-install-recommends libfuse2t64 \
             || sudo apt-get install -y --no-install-recommends libfuse2 \
             || true
@@ -588,6 +608,10 @@ jobs:
       - name: Build Linux DEB, RPM, and AppImage packages
         env:
           TAG: ${{ needs.prepare.outputs.tag }}
+          RUST_TARGET: ${{ matrix.rust_target }}
+          DEB_ARCH: ${{ matrix.deb_arch }}
+          RPM_ARCH: ${{ matrix.rpm_arch }}
+          APPIMAGE_ARCH: ${{ matrix.appimage_arch }}
           APPIMAGE_EXTRACT_AND_RUN: "1"
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
@@ -610,14 +634,14 @@ jobs:
           fi
 
           pnpm --filter @mm3a/studio exec tauri build \
-            --target x86_64-unknown-linux-gnu \
+            --target "${RUST_TARGET}" \
             --bundles deb,rpm,appimage \
             ${EXTRA_CONFIGS[@]+"${EXTRA_CONFIGS[@]}"} \
             --ci
 
-          DEB_SRC="$(find target/x86_64-unknown-linux-gnu/release/bundle/deb -maxdepth 1 -type f -name '*.deb' | sort | head -n 1 || true)"
-          RPM_SRC="$(find target/x86_64-unknown-linux-gnu/release/bundle/rpm -maxdepth 1 -type f -name '*.rpm' | sort | head -n 1 || true)"
-          APPIMAGE_SRC="$(find target/x86_64-unknown-linux-gnu/release/bundle/appimage -maxdepth 1 -type f -name '*.AppImage' | sort | head -n 1 || true)"
+          DEB_SRC="$(find "target/${RUST_TARGET}/release/bundle/deb" -maxdepth 1 -type f -name '*.deb' | sort | head -n 1 || true)"
+          RPM_SRC="$(find "target/${RUST_TARGET}/release/bundle/rpm" -maxdepth 1 -type f -name '*.rpm' | sort | head -n 1 || true)"
+          APPIMAGE_SRC="$(find "target/${RUST_TARGET}/release/bundle/appimage" -maxdepth 1 -type f -name '*.AppImage' | sort | head -n 1 || true)"
 
           if [ -z "${DEB_SRC}" ] || [ ! -s "${DEB_SRC}" ]; then
             echo "Expected Linux .deb package not found" >&2
@@ -632,9 +656,9 @@ jobs:
             exit 1
           fi
 
-          cp -f "${DEB_SRC}" "dist-release/MM3A-Studio-${TAG}-amd64.deb"
-          cp -f "${RPM_SRC}" "dist-release/MM3A-Studio-${TAG}-x86_64.rpm"
-          cp -f "${APPIMAGE_SRC}" "dist-release/MM3A-Studio-${TAG}-amd64.AppImage"
+          cp -f "${DEB_SRC}" "dist-release/MM3A-Studio-${TAG}-${DEB_ARCH}.deb"
+          cp -f "${RPM_SRC}" "dist-release/MM3A-Studio-${TAG}-${RPM_ARCH}.rpm"
+          cp -f "${APPIMAGE_SRC}" "dist-release/MM3A-Studio-${TAG}-${APPIMAGE_ARCH}.AppImage"
 
           if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
             APPIMAGE_SIG="${APPIMAGE_SRC}.sig"
@@ -642,7 +666,7 @@ jobs:
               echo "Expected Linux AppImage updater signature not found: ${APPIMAGE_SIG}" >&2
               exit 1
             fi
-            cp -f "${APPIMAGE_SIG}" "dist-release/MM3A-Studio-${TAG}-amd64.AppImage.sig"
+            cp -f "${APPIMAGE_SIG}" "dist-release/MM3A-Studio-${TAG}-${APPIMAGE_ARCH}.AppImage.sig"
           fi
 
       - name: Verify Linux production dist purity
@@ -651,18 +675,39 @@ jobs:
       - name: Build Linux CLI and daemon archive
         env:
           TAG: ${{ needs.prepare.outputs.tag }}
+          RUST_TARGET: ${{ matrix.rust_target }}
+          CLI_ARCH: ${{ matrix.cli_arch }}
         run: |
           set -euo pipefail
-          cargo build --release --target x86_64-unknown-linux-gnu -p mm3a-cli -p mm3a-daemon
-          tar -czf "dist-release/mm3a-cli-${TAG}-linux-x86_64.tar.gz" \
-            -C target/x86_64-unknown-linux-gnu/release \
+          cargo build --release --target "${RUST_TARGET}" -p mm3a-cli -p mm3a-daemon
+          tar -czf "dist-release/mm3a-cli-${TAG}-linux-${CLI_ARCH}.tar.gz" \
+            -C "target/${RUST_TARGET}/release" \
             mm3a-cli mm3a-daemon
+
+      - name: Build Arch Linux pacman package (.pkg.tar.zst)
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          RUST_TARGET: ${{ matrix.rust_target }}
+          DEB_ARCH: ${{ matrix.deb_arch }}
+          PACMAN_ARCH: ${{ matrix.pacman_arch }}
+        run: |
+          set -euo pipefail
+          PACMAN_OUT="dist-release/MM3A-Studio-${TAG}-${PACMAN_ARCH}.pkg.tar.zst"
+          node scripts/build_arch_pacman_pkg.mjs \
+            --version "${VERSION}" \
+            --arch "${PACMAN_ARCH}" \
+            --deb "dist-release/MM3A-Studio-${TAG}-${DEB_ARCH}.deb" \
+            --daemon "target/${RUST_TARGET}/release/mm3a-daemon" \
+            --cli "target/${RUST_TARGET}/release/mm3a-cli" \
+            --out "${PACMAN_OUT}"
+          node scripts/build_arch_pacman_pkg.mjs --verify "${PACMAN_OUT}"
           ls -lh dist-release
 
       - name: Upload Linux release artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: release-linux
+          name: release-linux-${{ matrix.arch }}
           path: dist-release/*
           if-no-files-found: error
 
@@ -1147,27 +1192,10 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          python3 - "${VERSION}" "${TAG}" <<'PY'
-          import re
-          import sys
-          from pathlib import Path
-
-          version, tag = sys.argv[1], sys.argv[2]
-          changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
-          header_re = re.compile(rf"^## \[{re.escape(version)}\].*$", re.MULTILINE)
-          match = header_re.search(changelog)
-
-          if match:
-              start = match.end()
-              next_match = re.search(r"^## \[", changelog[start:], re.MULTILINE)
-              section = changelog[start : start + next_match.start()] if next_match else changelog[start:]
-              notes_body = section.strip()
-          else:
-              notes_body = f"MM3A Studio {tag} 多平台发行版构建产物。"
-
-          Path("updater-notes.txt").write_text(f"{notes_body}\n", encoding="utf-8")
-          PY
-
+          node scripts/render_release_notes.mjs \
+            --tag "${TAG}" \
+            --repo "${REPO}" \
+            --updater-notes-out updater-notes.txt
           node scripts/generate_updater_manifest.mjs \
             --version "${VERSION}" \
             --tag "${TAG}" \
@@ -1197,79 +1225,12 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          python3 - "${TAG}" "${REPO}" <<'PY'
-          import sys
-          import textwrap
-          from pathlib import Path
-
-          tag, repo = sys.argv[1], sys.argv[2]
-          notes_body = Path("updater-notes.txt").read_text(encoding="utf-8").strip()
-
-          assets_dir = Path("release-assets")
-          updater_ready = (assets_dir / "latest.json").is_file()
-          updater_status = (
-              "已签发 `latest.json`（支持桌面端应用内自动验签自升级）"
-              if updater_ready
-              else "未配置签名密钥（桌面端应用内将自动引导前往本页手动下载）"
-          )
-          ios_signed = (assets_dir / f"MM3A-Studio-{tag}-ios.ipa").is_file()
-          ios_asset = f"MM3A-Studio-{tag}-ios.ipa" if ios_signed else f"MM3A-Studio-{tag}-ios-unsigned.ipa"
-          ios_status = (
-              "正式签名 IPA（`xcodebuild archive` + `-exportArchive`）"
-              if ios_signed
-              else "未签名 IPA（支持 AltStore / SideStore / Sideloadly / Xcode Personal Team 侧载）"
-          )
-
-          install_notes = textwrap.dedent(
-              f"""
-              ---
-
-              ### 安装说明
-
-              - **macOS（`MM3A-Studio-{tag}-aarch64.dmg`）**：若为未公证构建首次打开遇到系统提示，可执行 `xattr -cr "/Applications/MM3A Studio.app"` 后启动。
-              - **Windows（`MM3A-Studio-{tag}-x64.msi` / `MM3A-Studio-{tag}-x64-setup.exe`）**：若未配置代码签名证书，SmartScreen 可能提示未知发布者，可先参考下方验签信息核验后再点击「更多信息 → 仍要运行」。
-              - **Linux（`.deb` / `.rpm` / `.AppImage`）**：`.deb` 与 `.rpm` 自动安装并生效免 Root USB 访问权限；便携版 `.AppImage` 用户可运行 `packaging/linux/install-udev.sh` 完成授权。
-              - **Android（`MM3A-Studio-{tag}-arm64-v8a.apk`）**：正式发布签名包，适配最新 Android 机型，支持蓝牙与 USB-C OTG 双通道连接。
-              - **iOS（`{ios_asset}`）**：纯蓝牙无线直连（无需 MFi 认证）；未签名包支持 AltStore / SideStore / Sideloadly / Xcode Personal Team 侧载。
-
-              <details>
-              <summary>开发者验签与构建证明（Verification & Provenance）</summary>
-
-              #### 签名、自升级与构建证明状态
-
-              | 平台 / 产物 | 分发包 | 签名与防篡改状态 |
-              | --- | --- | --- |
-              | **全端构建证明** | 全部发行包 + `latest.json` + `SHA256SUMS.txt` | **已签发 GitHub Sigstore / SLSA Build Provenance** |
-              | **桌面应用自升级** | `latest.json` + `.app.tar.gz.sig` / `-setup.exe.sig` / `.AppImage.sig` | {updater_status} |
-              | **Android** | `MM3A-Studio-{tag}-arm64-v8a.apk` | 正式发布签名安装包 |
-              | **macOS** | `MM3A-Studio-{tag}-aarch64.dmg` / `mm3a-cli-{tag}-macos-aarch64.tar.gz` | 条件自动签名（已配 Developer ID 时自动签名/公证；未配证书时为 Ad-hoc） |
-              | **Windows** | `MM3A-Studio-{tag}-x64.msi` / `x64-setup.exe` / `mm3a-cli-{tag}-windows-x64.zip` | 条件自动签名（已配代码签名证书时 `signtool` SHA-256 加签；未配时无签） |
-              | **Linux** | `.deb` / `.rpm` / `.AppImage` / `mm3a-cli-{tag}-linux-x86_64.tar.gz` | GitHub Sigstore / SLSA 构建证明 + `SHA256SUMS.txt` |
-              | **iOS** | `{ios_asset}` | {ios_status} |
-
-              #### 校验命令
-
-              使用 [GitHub CLI (`gh`)](https://cli.github.com/) 可对本页任意发行包或 `SHA256SUMS.txt` 进行来源验证：
-
-              ```bash
-              gh attestation verify <downloaded-file> -R {repo}
-              ```
-
-              同时可校验 `SHA256SUMS.txt`：
-              - macOS：`shasum -a 256 -c SHA256SUMS.txt`
-              - Linux：`sha256sum -c SHA256SUMS.txt`
-
-              详细验签与证书接入指南见 [`docs/RELEASE_SIGNING.md`](https://github.com/{repo}/blob/{tag}/docs/RELEASE_SIGNING.md)。
-
-              </details>
-              """
-          ).strip()
-
-          Path("release-notes.md").write_text(
-              f"{notes_body}\n\n{install_notes}\n",
-              encoding="utf-8",
-          )
-          PY
+          node scripts/render_release_notes.mjs \
+            --tag "${TAG}" \
+            --repo "${REPO}" \
+            --assets-dir release-assets \
+            --notes-file updater-notes.txt \
+            --out release-notes.md
           cat release-notes.md
 
       - name: Publish GitHub Release
