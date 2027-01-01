@@ -79,7 +79,7 @@ tokio::task::spawn_blocking(move || store.save(&next_prefs))
 - **`MiniCurveSparkline`**：按 `(bandsSignature, sampleRateHz)` 做 **LRU 记忆化缓存**，长列表卡片（如社区 40~100 张预设卡）结合 `IntersectionObserver` 懒渲染，滚出视口不占用重渲染资源。
 - **`AmbientEffectsCanvas`（Sprite Atlas，`apps/studio/src/lib/ambient-engine/`，兼容门面 `ambient-effects-engine.ts`）**：主题/季节切换时一次性将雪花、花瓣、星芒、光晕、字符粒子预烘焙到离屏 `OffscreenCanvas` 图集；主动画循环 100% 改为纯 `ctx.drawImage(atlas, sx, sy, sw, sh, dx, dy, dw, dh)`，实现 **0 每帧渐变创建、0 `fillText`、0 GC 抖动**；超高粒子密度场景可进一步升级 WebGL2 `drawArraysInstanced`。
 
-### 2.3 WebGL2 液态玻璃零停顿清单（`apps/studio/src/lib/liquid-glass/`，兼容门面 `liquid-glass-gl.ts`）
+### 2.3 WebGL2 液态玻璃零停顿清单（`apps/studio/src/lib/liquid-glass/`）
 
 - 追踪每张纹理的 `(lastW, lastH)`：尺寸不变时一律走 **`gl.texSubImage2D`** 复用显存，仅尺寸变化时才调 `gl.texImage2D`；
 - CSS 颜色解析探针用 `Map<string, RGBA>` 缓存结果，杜绝重复 `getImageData(0, 0, 1, 1)`；
