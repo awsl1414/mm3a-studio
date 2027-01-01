@@ -242,7 +242,19 @@ export class AutomationStore {
     return this.syncToHost(this.hotkeys, nextRules);
   }
 
-  async triggerHotkey(action: HotkeyActionKey): Promise<boolean> {
+  async triggerHotkey(
+    action: HotkeyActionKey,
+    options?: { isOtaLocked?: boolean },
+  ): Promise<boolean> {
+    if (options?.isOtaLocked && action !== 'openTray') {
+      this.onError?.({
+        code: 'OTA_IN_PROGRESS_BLOCKED',
+        message: 'OTA in progress; hardware control blocked',
+        recoverable: true,
+        details: { reason: 'ota_in_progress_blocked', action },
+      });
+      return false;
+    }
     if (!this.transport) return false;
     try {
       await this.transport.triggerHotkeyAction(action);
@@ -267,7 +279,10 @@ export class AutomationStore {
   }
 
   /** 应用获得焦点时拦截匹配已启用快捷键的按键组合（焦点在输入框内自动跳过）。 */
-  handleWindowKeydown = (event: KeyboardEvent): boolean => {
+  handleWindowKeydown = (
+    event: KeyboardEvent,
+    options?: { isOtaLocked?: boolean },
+  ): boolean => {
     if (isEditableEventTarget(event.target)) return false;
     const pressed = formatKeyboardEventShortcut(event);
     if (!pressed) return false;
@@ -276,7 +291,7 @@ export class AutomationStore {
     );
     if (!matched) return false;
     event.preventDefault();
-    void this.triggerHotkey(matched.actionKey);
+    void this.triggerHotkey(matched.actionKey, options);
     return true;
   };
 }

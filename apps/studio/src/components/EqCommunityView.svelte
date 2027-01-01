@@ -415,11 +415,12 @@ async function handleOpenPresets(): Promise<void> {
               <button
                 type="button"
                 data-testid="eq-preview-quick-write-btn"
+                disabled={eqWorkbenchStore.isWritingHardware}
                 onclick={() =>
                   void eqWorkbenchStore.writeToDevice(
                     deviceStore.getSwitchPersistenceMode('peq_profile') === 'persistent',
                   )}
-                class="studio-focus-ring inline-flex shrink-0 items-center gap-1 rounded-full border border-transparent bg-accent-cyan px-2.5 py-1 text-[11px] font-semibold text-studio-on-accent transition-opacity hover:opacity-90"
+                class="studio-focus-ring studio-disabled-accent inline-flex shrink-0 items-center gap-1 rounded-full border border-transparent bg-accent-cyan px-2.5 py-1 text-[11px] font-semibold text-studio-on-accent transition-opacity hover:opacity-90"
               >
                 <span>{m.eq.rail.write}</span>
               </button>

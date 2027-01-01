@@ -125,6 +125,12 @@ impl DaemonRuntime {
         &self,
         process_name: &str,
     ) -> Result<Option<mm3a_core::SceneAction>, CoreError> {
+        if self.is_ota_in_progress() {
+            return Err(CoreError::invalid_input(
+                "ota_in_progress_blocked",
+                "BLE FF15 OTA 刷写或保连期间禁止自动场景切换（ADR-005）",
+            ));
+        }
         let action = {
             let mut engine = self
                 .automation
@@ -134,6 +140,12 @@ impl DaemonRuntime {
         };
         if let Some(ref act) = action {
             let _write_guard = self.write_lock.lock().await;
+            if self.is_ota_in_progress() {
+                return Err(CoreError::invalid_input(
+                    "ota_in_progress_blocked",
+                    "BLE FF15 OTA 刷写或保连期间禁止自动场景切换（ADR-005）",
+                ));
+            }
             apply_scene_action(&self.controller, act).await?;
             let rev = self.bump_revision();
             if let Ok(payload) = serde_json::to_value(act) {

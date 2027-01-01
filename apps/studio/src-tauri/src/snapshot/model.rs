@@ -667,3 +667,63 @@ impl Default for StudioSnapshotDto {
         Self::disconnected(PlatformCapabilities::current())
     }
 }
+
+/// 进程内 OTA 原子预占守卫（RAII）：
+/// - 创建时已将 `ota_in_progress` 原子置为 `true`；
+/// - 提前返回、取消或异常退出时释放标志，若 `snap.ota.phase` 仍为活动态则回滚至进入前快照。
+pub struct StudioOtaGuard {
+    pub(crate) flag: Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) inner: Arc<std::sync::Mutex<StudioSnapshotDto>>,
+    pub(crate) previous_ota: OtaStatusDto,
+    pub(crate) notifier: Option<SnapshotNotifier>,
+    pub(crate) rollback_on_drop: bool,
+}
+
+impl StudioOtaGuard {
+    pub(crate) fn set_notifier(&mut self, notifier: Option<SnapshotNotifier>) {
+        self.notifier = notifier;
+    }
+
+    pub(crate) fn mark_handshaking(&self) {
+        let updated = {
+            let Ok(mut guard) = self.inner.lock() else {
+                return;
+            };
+            guard.ota = OtaStatusDto {
+                phase: "handshaking".to_owned(),
+                blocks_sent: 0,
+                total_blocks: FOT_BLOCKS,
+                min_post_commit_hold_ms: OTA_MIN_POST_COMMIT_HOLD_MS,
+                hold_remaining_ms: 0,
+                last_error: None,
+            };
+            guard.revision = guard.revision.saturating_add(1);
+            guard.clone()
+        };
+        if let Some(cb) = &self.notifier {
+            cb(&updated);
+        }
+    }
+
+    pub(crate) fn disarm(&mut self) {
+        self.rollback_on_drop = false;
+    }
+}
+
+impl Drop for StudioOtaGuard {
+    fn drop(&mut self) {
+        let mut rolled_back = None;
+        if self.rollback_on_drop
+            && let Ok(mut guard) = self.inner.lock()
+            && is_ota_phase_active(&guard.ota.phase)
+        {
+            guard.ota = self.previous_ota.clone();
+            guard.revision = guard.revision.saturating_add(1);
+            rolled_back = Some(guard.clone());
+        }
+        self.flag.store(false, std::sync::atomic::Ordering::Release);
+        if let (Some(updated), Some(cb)) = (rolled_back, &self.notifier) {
+            cb(&updated);
+        }
+    }
+}

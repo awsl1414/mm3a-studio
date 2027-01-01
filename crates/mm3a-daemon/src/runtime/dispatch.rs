@@ -50,7 +50,13 @@ pub(super) async fn dispatch_async(runtime: &DaemonRuntime, request: &RpcRequest
     let id = request.id.clone();
 
     if is_mutating_method(request.method) {
+        if let Some(err_rsp) = reject_if_ota_active(runtime, request) {
+            return err_rsp;
+        }
         let _write_guard = runtime.write_lock.lock().await;
+        if let Some(err_rsp) = reject_if_ota_active(runtime, request) {
+            return err_rsp;
+        }
         if let Some(err_rsp) = validate_expected_revision(runtime, request) {
             return err_rsp;
         }
@@ -188,6 +194,30 @@ fn routing_mismatch(id: RequestId, rev: u64) -> RpcResponse {
             details: None,
         },
     )
+}
+
+fn reject_if_ota_active(runtime: &DaemonRuntime, request: &RpcRequest) -> Option<RpcResponse> {
+    if request.method == RpcMethod::OtaStart || !runtime.is_ota_in_progress() {
+        return None;
+    }
+    let rev = runtime.current_revision();
+    Some(RpcResponse::err(
+        request.id.clone(),
+        rev,
+        RpcErrorObject {
+            code: RpcErrorCode::OtaPreflightFailed,
+            message: format!(
+                "音箱正在无线蓝牙刷写固件期间禁止执行 `{}`（ADR-005），请等待刷写与保连期完成后再重试",
+                request.method.as_str()
+            ),
+            recoverable: true,
+            details: Some(json!({
+                "reason": "ota_in_progress_blocked",
+                "action": request.method.as_str(),
+                "adr": "ADR-005",
+            })),
+        },
+    ))
 }
 
 fn validate_request_envelope(runtime: &DaemonRuntime, request: &RpcRequest) -> Option<RpcResponse> {

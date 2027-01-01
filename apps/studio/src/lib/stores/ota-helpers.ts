@@ -18,6 +18,10 @@ export const OTA_SAFETY_STEP_COUNT = 5;
 
 export const OFFICIAL_BASELINE_VERSION = '1.2.5';
 
+export function isOtaPhaseActive(phase: string): boolean {
+  return phase === 'handshaking' || phase === 'streaming' || phase === 'post_commit_hold';
+}
+
 export type FotPrecheckErrorCode =
   'mislabeled_qualcomm_e10' | 'invalid_size' | 'invalid_magic' | 'invalid_product_id';
 

@@ -53,6 +53,7 @@ impl StudioState {
         volume: u8,
         persist: bool,
     ) -> Result<StudioSnapshotDto, CommandError> {
+        self.begin_control_write("set_master_volume")?;
         validate_master_volume(volume)?;
         self.mutate_connected(|snap| {
             if snap.capabilities.has_stock_pre_gain_flash_wear_bug {
@@ -80,6 +81,7 @@ impl StudioState {
     }
 
     pub fn set_mute(&self, muted: bool) -> Result<StudioSnapshotDto, CommandError> {
+        self.begin_control_write("set_mute")?;
         self.mutate_connected(|snap| {
             if snap.capabilities.has_stock_pre_gain_flash_wear_bug {
                 return Err(CommandError::flash_protection_blocked(
@@ -102,6 +104,7 @@ impl StudioState {
     }
 
     pub fn set_lr_balance(&self, balance_db: f32) -> Result<StudioSnapshotDto, CommandError> {
+        self.begin_control_write("set_lr_balance")?;
         let stepped = validate_and_step_lr_balance(balance_db)?;
         self.mutate_connected(|snap| {
             if !snap.capabilities.supports_hid_master_vol
@@ -119,6 +122,7 @@ impl StudioState {
     }
 
     pub fn set_mono_downmix(&self, enabled: bool) -> Result<StudioSnapshotDto, CommandError> {
+        self.begin_control_write("set_mono_downmix")?;
         self.mutate_connected(|snap| {
             if !snap.capabilities.supports_hid_master_vol
                 && !snap.capabilities.supports_ble_gaia_f31
@@ -163,6 +167,7 @@ impl StudioState {
         volume: u8,
         persist: bool,
     ) -> Result<StudioSnapshotDto, CommandError> {
+        self.begin_control_write("set_master_volume")?;
         validate_master_volume(volume)?;
         record_user_control_op();
         let mute_override = (volume > 0).then_some(false);
@@ -210,6 +215,7 @@ impl StudioState {
     }
 
     pub async fn set_mute_async(&self, muted: bool) -> Result<StudioSnapshotDto, CommandError> {
+        self.begin_control_write("set_mute")?;
         record_user_control_op();
         let cmd = VolumeCommand::MuteOnly(MuteAction::from_opt_bool(Some(muted)));
         match self.resolve_active_backend().await {
@@ -238,6 +244,7 @@ impl StudioState {
         delta: i8,
         unmute_on_up: bool,
     ) -> Result<StudioSnapshotDto, CommandError> {
+        self.begin_control_write("step_master_volume")?;
         let max_delta = i8::try_from(MASTER_VOL_MAX).unwrap_or(16);
         if delta == 0 || delta < -max_delta || delta > max_delta {
             return Err(CommandError::invalid_args(
@@ -304,6 +311,7 @@ impl StudioState {
 
     /// 硬件原子静音翻转（绝不携带宿主缓存音量覆写硬件档位）。
     pub async fn toggle_mute_async(&self) -> Result<StudioSnapshotDto, CommandError> {
+        self.begin_control_write("toggle_mute")?;
         record_user_control_op();
         match self.resolve_active_backend().await {
             #[cfg(desktop)]
@@ -357,6 +365,7 @@ impl StudioState {
         balance_db: f32,
         persistence: SwitchPersistenceMode,
     ) -> Result<StudioSnapshotDto, CommandError> {
+        self.begin_control_write("set_lr_balance")?;
         let stepped = validate_and_step_lr_balance(balance_db)?;
         record_user_control_op();
         let (left_att, right_att) = signed_balance_to_attenuation_pair(stepped);
@@ -395,6 +404,7 @@ impl StudioState {
         &self,
         enabled: bool,
     ) -> Result<StudioSnapshotDto, CommandError> {
+        self.begin_control_write("set_mono_downmix")?;
         record_user_control_op();
         match self.resolve_active_backend().await {
             #[cfg(desktop)]

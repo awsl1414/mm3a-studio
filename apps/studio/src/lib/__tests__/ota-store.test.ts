@@ -77,7 +77,8 @@ describe('OtaStore BLE FF15 安全清单与 .fot 门禁', () => {
     expect(badPid.actualProductId).toBe('0xDEADBEEF');
   });
 
-  it('仅当加载合法 .fot 且全部 5 项均手动勾选后才允许触发刷机', () => {
+  it('仅当加载合法 .fot、预检通过且全部 5 项均手动勾选后才允许触发刷机', async () => {
+    const transport = new MockStudioTransport('Stock125');
     const store = new OtaStore();
     store.inspectFotBytes('MM3A-1.2.5-v2-full.fot', makeValidFotBuffer());
     expect(store.fotValidated).toBe(true);
@@ -92,10 +93,16 @@ describe('OtaStore BLE FF15 安全清单与 .fot 门禁', () => {
 
     store.toggleStep(4);
     expect(store.allChecked).toBe(true);
+    // 预检尚未通过前必须继续锁定刷机门禁（P0-3 双端统一）
+    expect(store.canStartFlash).toBe(false);
+
+    const preflight = await store.runPreflight(transport);
+    expect(preflight?.ready).toBe(true);
     expect(store.canStartFlash).toBe(true);
 
     store.toggleStep(1);
     expect(store.canStartFlash).toBe(false);
+    store.destroy();
   });
 
   afterEach(() => {
@@ -155,8 +162,21 @@ describe('OtaStore BLE FF15 安全清单与 .fot 门禁', () => {
     expect(store.isPostCommitHolding).toBe(true);
     expect(store.holdRemainingSec).toBeGreaterThanOrEqual(2);
 
-    // 满 5 秒后安全结束
+    // 满 5 秒后但后端未推送 completed 前保持锁定等待终态（P0-2 防提前解锁）
     vi.advanceTimersByTime(2_500);
+    expect(store.isPostCommitHolding).toBe(true);
+    expect(store.otaProgress.phase).toBe('post_commit_hold');
+    expect(store.otaProgress.holdRemainingMs).toBe(0);
+
+    // 收到后端权威 completed 终态后才解锁
+    store.syncOtaStatus({
+      phase: 'completed',
+      blocksSent: FOT_CONSTANTS.BLOCKS,
+      totalBlocks: FOT_CONSTANTS.BLOCKS,
+      minPostCommitHoldMs: FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+      holdRemainingMs: 0,
+      lastError: null,
+    });
     expect(store.isPostCommitHolding).toBe(false);
     expect(store.otaProgress.phase).toBe('completed');
     expect(store.statusNotice?.kind).toBe('ota_completed');
@@ -174,6 +194,7 @@ describe('OtaStore BLE FF15 安全清单与 .fot 门禁', () => {
     const base = new MockStudioTransport('Stock125');
     const store = new OtaStore();
     store.inspectFotBytes('MM3A-1.2.5-v2-full.fot', makeValidFotBuffer());
+    await store.runPreflight(base);
     for (let i = 0; i < OTA_SAFETY_STEP_COUNT; i++) {
       store.toggleStep(i);
     }
@@ -303,6 +324,15 @@ describe('OtaStore BLE FF15 安全清单与 .fot 门禁', () => {
     expect(flashStatus?.phase).toBe('post_commit_hold');
     expect(store.isPostCommitHolding).toBe(true);
     vi.advanceTimersByTime(5_500);
+    expect(store.otaProgress.phase).toBe('post_commit_hold');
+    store.syncOtaStatus({
+      phase: 'completed',
+      blocksSent: FOT_CONSTANTS.BLOCKS,
+      totalBlocks: FOT_CONSTANTS.BLOCKS,
+      minPostCommitHoldMs: FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+      holdRemainingMs: 0,
+      lastError: null,
+    });
     expect(store.otaProgress.phase).toBe('completed');
     expect((await transport.getStudioSnapshot()).firmwareTrack).toBe('V2Lite');
 
@@ -322,11 +352,20 @@ describe('OtaStore BLE FF15 安全清单与 .fot 门禁', () => {
     expect(store.preparedSource).toBe('local_import');
     expect(store.checklist[3]).toBe(false);
     expect(store.canStartFlash).toBe(false);
+    await store.runPreflight(transport);
     store.toggleStep(3);
     expect(store.canStartFlash).toBe(true);
     const rollbackStatus = await store.startBleFf15Ota(transport);
     expect(rollbackStatus?.phase).toBe('post_commit_hold');
     vi.advanceTimersByTime(5_500);
+    store.syncOtaStatus({
+      phase: 'completed',
+      blocksSent: FOT_CONSTANTS.BLOCKS,
+      totalBlocks: FOT_CONSTANTS.BLOCKS,
+      minPostCommitHoldMs: FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+      holdRemainingMs: 0,
+      lastError: null,
+    });
     expect(store.otaProgress.phase).toBe('completed');
     expect((await transport.getStudioSnapshot()).firmwareTrack).toBe('Stock125');
 
@@ -343,6 +382,7 @@ describe('OtaStore BLE FF15 安全清单与 .fot 门禁', () => {
     // 1. 从官方 1.2.5 首刷 v2-full：刷前锁定 sourceTrack='Stock125'，即便刷后设备已切为 V2Full 仍显示长按旋钮 2–3 秒指引
     const stockTransport = new MockStudioTransport('Stock125');
     await store.buildOfflinePatch(stockTransport, 'v2-full', '/firmware/MM3A-1.2.5.fot', false);
+    await store.runPreflight(stockTransport);
     for (let i = 0; i < OTA_SAFETY_STEP_COUNT; i++) {
       store.toggleStep(i);
     }
@@ -351,6 +391,14 @@ describe('OtaStore BLE FF15 安全清单与 .fot 门禁', () => {
     // 模拟设备重启后快照切到新轨道
     currentTrack = 'V2Full';
     vi.advanceTimersByTime(5_500);
+    store.syncOtaStatus({
+      phase: 'completed',
+      blocksSent: FOT_CONSTANTS.BLOCKS,
+      totalBlocks: FOT_CONSTANTS.BLOCKS,
+      minPostCommitHoldMs: FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+      holdRemainingMs: 0,
+      lastError: null,
+    });
     expect(store.otaProgress.phase).toBe('completed');
     const stockNotice = store.statusNotice;
     expect(stockNotice).toEqual({
@@ -372,11 +420,20 @@ describe('OtaStore BLE FF15 安全清单与 .fot 门禁', () => {
     const v2Transport = new MockStudioTransport('V2Full');
     store.selectRollbackStock125();
     await store.inspectFotPath(v2Transport, '/firmware/MM3A-1.2.5.fot');
+    await store.runPreflight(v2Transport);
     expect(store.checklist[3]).toBe(false);
     store.toggleStep(3);
     await store.startBleFf15Ota(v2Transport);
     expect(store.sourceTrack).toBe('V2Full');
     vi.advanceTimersByTime(5_500);
+    store.syncOtaStatus({
+      phase: 'completed',
+      blocksSent: FOT_CONSTANTS.BLOCKS,
+      totalBlocks: FOT_CONSTANTS.BLOCKS,
+      minPostCommitHoldMs: FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+      holdRemainingMs: 0,
+      lastError: null,
+    });
     expect(store.otaProgress.phase).toBe('completed');
     const v2Notice = store.statusNotice;
     expect(v2Notice).toEqual({
@@ -1098,5 +1155,57 @@ describe('OtaStore BLE FF15 安全清单与 .fot 门禁', () => {
     expect(store.otaProgress.phase).toBe('idle');
 
     store.destroy();
+  });
+
+  it('post_commit_hold 本地倒计时推进 6_000ms 未收到后端 completed 时保持锁定且不重入二次倒计时', () => {
+    vi.useFakeTimers();
+    try {
+      const store = new OtaStore();
+      store.syncOtaStatus({
+        phase: 'post_commit_hold',
+        blocksSent: FOT_CONSTANTS.BLOCKS,
+        totalBlocks: FOT_CONSTANTS.BLOCKS,
+        minPostCommitHoldMs: FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+        holdRemainingMs: 5_000,
+        lastError: null,
+      });
+      expect(store.isOtaActive).toBe(true);
+      expect(store.isPostCommitHolding).toBe(true);
+
+      vi.advanceTimersByTime(6_000);
+      expect(store.otaProgress.phase).toBe('post_commit_hold');
+      expect(store.otaProgress.holdRemainingMs).toBe(0);
+      expect(store.isOtaActive).toBe(true);
+      expect(store.canStartFlash).toBe(false);
+
+      // 后端补推 post_commit_hold 快照时绝不二次拉起 5 秒倒计时
+      store.syncOtaStatus({
+        phase: 'post_commit_hold',
+        blocksSent: FOT_CONSTANTS.BLOCKS,
+        totalBlocks: FOT_CONSTANTS.BLOCKS,
+        minPostCommitHoldMs: FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+        holdRemainingMs: 200,
+        lastError: null,
+      });
+      expect(store.otaProgress.phase).toBe('post_commit_hold');
+      expect(store.otaProgress.holdRemainingMs).toBe(0);
+      expect(store.isOtaActive).toBe(true);
+
+      // 仅收到后端 completed 权威终态后才解锁
+      store.syncOtaStatus({
+        phase: 'completed',
+        blocksSent: FOT_CONSTANTS.BLOCKS,
+        totalBlocks: FOT_CONSTANTS.BLOCKS,
+        minPostCommitHoldMs: FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+        holdRemainingMs: 0,
+        lastError: null,
+      });
+      expect(store.otaProgress.phase).toBe('completed');
+      expect(store.isOtaActive).toBe(false);
+      expect(store.isPostCommitHolding).toBe(false);
+      store.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

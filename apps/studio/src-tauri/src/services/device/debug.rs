@@ -228,6 +228,7 @@ impl StudioState {
         page: u8,
         reg: u8,
     ) -> Result<I2cRegisterSnapshotDto, CommandError> {
+        self.ensure_not_ota_active("read_acm_i2c_register")?;
         let addr = validate_acm_single_read(bus_address, page, reg)?;
         tracing::info!(
             chip = format_args!("0x{addr:02X}"),
@@ -333,6 +334,7 @@ impl StudioState {
     }
 
     pub async fn set_debug_agent_armed_async(&self, armed: bool) -> Result<bool, CommandError> {
+        self.ensure_not_ota_active("set_debug_agent_armed")?;
         tracing::info!(armed, "切换调试代理武装状态");
         record_user_control_op();
         match self.resolve_active_backend().await {
@@ -375,6 +377,7 @@ impl StudioState {
         reg: u8,
         value: u8,
     ) -> Result<I2cRegisterSnapshotDto, CommandError> {
+        self.ensure_not_ota_active("write_acm_i2c_register")?;
         let addr = validate_acm_single_write(bus_address, page, reg, value)?;
         tracing::info!(
             chip = format_args!("0x{addr:02X}"),
@@ -423,6 +426,7 @@ impl StudioState {
     }
 
     pub async fn read_debug_ram_snapshot_async(&self) -> Result<DebugRamSnapshotDto, CommandError> {
+        self.ensure_not_ota_active("read_debug_ram_snapshot")?;
         let read_on_ctrl = |ctrl: Arc<Mm3aController>| async move {
             ensure_controller_v2_debug(&ctrl).await?;
             let ram = ctrl.debug_ram_snapshot(&RamSnapshotRegion::ALL).await?;

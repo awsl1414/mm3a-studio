@@ -16,6 +16,7 @@ impl StudioState {
         &self,
         input_source: InputSource,
     ) -> Result<StudioSnapshotDto, CommandError> {
+        self.begin_control_write("set_input_source")?;
         self.mutate_connected(|snap| {
             if !snap.capabilities.supports_hid_input_switch
                 && !snap.capabilities.supports_ble_gaia_f23
@@ -36,6 +37,7 @@ impl StudioState {
         &self,
         input_source: InputSource,
     ) -> Result<StudioSnapshotDto, CommandError> {
+        self.begin_control_write("set_input_source")?;
         tracing::info!(?input_source, "收到输入源切换请求");
         record_user_control_op();
         match self.resolve_active_backend().await {
@@ -86,6 +88,7 @@ impl StudioState {
     }
 
     pub fn set_lr_reverse(&self, reversed: bool) -> Result<StudioSnapshotDto, CommandError> {
+        self.begin_control_write("set_lr_reverse")?;
         self.mutate_connected(|snap| {
             if !snap.capabilities.supports_hid_lr_reverse
                 && !snap.capabilities.supports_ble_gaia_f30
@@ -103,6 +106,7 @@ impl StudioState {
     }
 
     pub fn set_auto_sleep(&self, sleep: SleepConfig) -> Result<StudioSnapshotDto, CommandError> {
+        self.begin_control_write("set_auto_sleep")?;
         validate_sleep_timeout(sleep)?;
         self.mutate_connected(|snap| {
             if !snap.capabilities.supports_hid_auto_sleep
@@ -126,6 +130,7 @@ impl StudioState {
         enabled: bool,
         minutes: u8,
     ) -> Result<StudioSnapshotDto, CommandError> {
+        self.begin_control_write("set_off_timer")?;
         validate_off_timer(enabled, minutes)?;
         self.mutate_connected(|snap| {
             if !snap.can_control_off_timer {
@@ -146,6 +151,7 @@ impl StudioState {
         enabled: bool,
         minutes: u8,
     ) -> Result<StudioSnapshotDto, CommandError> {
+        self.begin_control_write("set_off_timer")?;
         validate_off_timer(enabled, minutes)?;
         record_user_control_op();
         let mins = if enabled { minutes } else { 0 };
@@ -265,6 +271,7 @@ impl StudioState {
         reversed: bool,
         persistence: SwitchPersistenceMode,
     ) -> Result<StudioSnapshotDto, CommandError> {
+        self.begin_control_write("set_lr_reverse")?;
         record_user_control_op();
         let proto_mode = persistence.into_protocol();
         match self.resolve_active_backend().await {
@@ -319,6 +326,7 @@ impl StudioState {
         sleep: SleepConfig,
         persistence: SwitchPersistenceMode,
     ) -> Result<StudioSnapshotDto, CommandError> {
+        self.begin_control_write("set_auto_sleep")?;
         validate_sleep_timeout(sleep)?;
         record_user_control_op();
         let proto_mode = persistence.into_protocol();

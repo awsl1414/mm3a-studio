@@ -1102,3 +1102,110 @@ async fn new_round_ota_entrypoints_preserve_active_ota_phases() {
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[tokio::test]
+async fn ota_active_blocks_all_control_and_automation_writes_in_all_three_phases() {
+    use crate::automation_runtime::{AutomationRuntime, DesktopEnvironmentProbe, HotkeyAction};
+
+    let state = StudioState::production(
+        Arc::new(mm3a_core::InMemoryPreferenceStore::default()),
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        None,
+        None,
+        unique_temp_dir("w112b-ota-mutex-matrix"),
+    );
+    let runtime = AutomationRuntime::new(DesktopEnvironmentProbe::detect_current(), None, 0);
+
+    for (active_phase, sent, hold_ms) in [
+        ("handshaking", 0, 0),
+        ("streaming", 512, 0),
+        ("post_commit_hold", mm3a_fot::FOT_BLOCKS, 4_000),
+    ] {
+        set_test_ota_status(&state, active_phase, sent, hold_ms, None);
+        assert!(state.is_ota_active());
+
+        let errs = vec![
+            state.set_input_source_async(InputSource::Usb).await.unwrap_err(),
+            state.set_master_volume_async(8, false).await.unwrap_err(),
+            state.toggle_mute_async().await.unwrap_err(),
+            state.set_eq_preset_async(EqPreset::Monitor).await.unwrap_err(),
+            state.apply_peq_bands_async(default_peq_bands(), 0.0, false).await.unwrap_err(),
+            state.clear_bt_pair_and_power_off_async(true).await.unwrap_err(),
+            runtime.execute_hotkey_action(&state, HotkeyAction::ToggleMute).await.unwrap_err(),
+            runtime
+                .evaluate_foreground_process(&state, "cs2", None, Some(1_000))
+                .await
+                .unwrap_err(),
+            state.set_debug_agent_armed_async(true).await.unwrap_err(),
+        ];
+        for err in errs {
+            assert_eq!(
+                err.code,
+                ErrorCode::OtaInProgressBlocked,
+                "phase={active_phase} msg={}",
+                err.message
+            );
+        }
+    }
+
+    // DaemonError::Rpc 映射测试：ota_in_progress_blocked / ota_already_in_progress -> OtaInProgressBlocked
+    for reason in ["ota_in_progress_blocked", "ota_already_in_progress"] {
+        let mapped = CommandError::from(mm3a_daemon::DaemonError::Rpc {
+            code: mm3a_daemon::RpcErrorCode::OtaPreflightFailed,
+            message: "blocked".to_owned(),
+            recoverable: true,
+            details: Some(serde_json::json!({ "reason": reason })),
+        });
+        assert_eq!(mapped.code, ErrorCode::OtaInProgressBlocked);
+    }
+}
+
+#[tokio::test]
+async fn concurrent_controller_ota_start_rejects_second_call_with_ota_in_progress_blocked() {
+    use crate::dto::{OtaTargetProfile, StartBleOtaRequest};
+
+    let tmp_dir = unique_temp_dir("w112b-concurrent-ota");
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let fot_path = tmp_dir.join("synthetic-valid.fot");
+    std::fs::write(&fot_path, build_synthetic_stock_fot_for_tests()).unwrap();
+
+    let mock_ble = Arc::new(mm3a_transport::InMemoryMockTransport::new(FirmwareTrack::V2Full));
+    mock_ble.set_input_source_for_test(InputSource::Bluetooth);
+    let ctrl = Arc::new(mm3a_core::Mm3aController::with_timing(
+        None,
+        Some(mock_ble),
+        mm3a_core::ControllerTiming::fast_for_tests(),
+    ));
+    let state = StudioState::production(
+        Arc::new(mm3a_core::InMemoryPreferenceStore::default()),
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        Some(ctrl),
+        None,
+        tmp_dir.join("out"),
+    );
+
+    let req = StartBleOtaRequest {
+        fot_path: fot_path.display().to_string(),
+        target_profile: OtaTargetProfile::V2Full,
+        safety_checklist: vec![true; 5],
+    };
+
+    // 预占锁模拟首条在途 OTA，断言第二条立即返回 OTA_IN_PROGRESS_BLOCKED
+    let guard = state.try_acquire_ota_guard().unwrap();
+    assert!(state.is_ota_active());
+    let second_err = state.start_ble_ff15_ota(&req).await.unwrap_err();
+    assert_eq!(second_err.code, ErrorCode::OtaInProgressBlocked);
+    drop(guard);
+    assert!(!state.is_ota_active());
+
+    // 真实并发双呼 tokio::join!：至少一条必须被原子互斥锁以 OTA_IN_PROGRESS_BLOCKED 拦截
+    let (r1, r2) = tokio::join!(state.start_ble_ff15_ota(&req), state.start_ble_ff15_ota(&req));
+    let blocked_count = [r1, r2]
+        .iter()
+        .filter(|r| matches!(r, Err(e) if e.code == ErrorCode::OtaInProgressBlocked))
+        .count();
+    assert_eq!(blocked_count, 1, "并发双呼必须恰有一条被原子 OTA 锁立即拦截");
+    assert!(!state.ota_in_progress.load(std::sync::atomic::Ordering::Acquire));
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

@@ -28,9 +28,10 @@ use crate::error::CommandError;
 #[cfg(test)]
 pub use model::default_peq_bands;
 pub use model::{
-    OtaStatusDto, PlatformCapabilities, SnapshotNotifier, StudioSnapshotDto, VisualPreferencesDto,
-    firmware_version_for_track, is_ota_phase_active, normalize_display_peq_bands, preset_gains,
-    signed_balance_to_attenuation_pair, volume_step_to_db,
+    OtaStatusDto, PlatformCapabilities, SnapshotNotifier, StudioOtaGuard, StudioSnapshotDto,
+    VisualPreferencesDto, firmware_version_for_track, is_ota_phase_active,
+    normalize_display_peq_bands, preset_gains, signed_balance_to_attenuation_pair,
+    volume_step_to_db,
 };
 
 const ENV_DISABLE_NATIVE_DISCOVERY: &str = "MM3A_DISABLE_NATIVE_DISCOVERY";
@@ -121,6 +122,10 @@ pub struct StudioState {
     pub(crate) consecutive_ble_timeouts: AtomicU32,
     /// 当前连接代际内是否已完成真实硬件 PEQ 频段回读水合（断连/切轨后自动清零，避免高频轮询重复读取）。
     pub(crate) peq_bands_hydrated: AtomicBool,
+    /// 原子 OTA 预占锁：在 `start_ble_ff15_ota` 进入校验与直连刷写全程持有，杜绝并发双刷机竞态。
+    pub(crate) ota_in_progress: Arc<AtomicBool>,
+    /// 硬件控制写代际计数器：每次用户写操作开始与落盘时递增，拦截异步慢回读覆盖新编辑。
+    pub(crate) control_write_epoch: AtomicU64,
     pub(crate) preview_active: Mutex<bool>,
     #[cfg(any(desktop, test))]
     pub(crate) debug_registers: Mutex<Vec<I2cRegisterSnapshotDto>>,
@@ -241,6 +246,8 @@ impl StudioState {
             auto_reconnect_in_flight: AtomicBool::new(false),
             consecutive_ble_timeouts: AtomicU32::new(0),
             peq_bands_hydrated: AtomicBool::new(false),
+            ota_in_progress: Arc::new(AtomicBool::new(false)),
+            control_write_epoch: AtomicU64::new(0),
             preview_active: Mutex::new(false),
             #[cfg(any(desktop, test))]
             debug_registers: Mutex::new(Vec::new()),
@@ -323,6 +330,8 @@ impl StudioState {
             auto_reconnect_in_flight: AtomicBool::new(false),
             consecutive_ble_timeouts: AtomicU32::new(0),
             peq_bands_hydrated: AtomicBool::new(false),
+            ota_in_progress: Arc::new(AtomicBool::new(false)),
+            control_write_epoch: AtomicU64::new(0),
             preview_active: Mutex::new(false),
             #[cfg(any(desktop, test))]
             debug_registers: Mutex::new(Vec::new()),
@@ -395,6 +404,8 @@ impl StudioState {
             auto_reconnect_in_flight: AtomicBool::new(false),
             consecutive_ble_timeouts: AtomicU32::new(0),
             peq_bands_hydrated: AtomicBool::new(false),
+            ota_in_progress: Arc::new(AtomicBool::new(false)),
+            control_write_epoch: AtomicU64::new(0),
             preview_active: Mutex::new(true),
             #[cfg(any(desktop, test))]
             debug_registers: Mutex::new(Vec::new()),
@@ -438,6 +449,8 @@ impl StudioState {
             auto_reconnect_in_flight: AtomicBool::new(false),
             consecutive_ble_timeouts: AtomicU32::new(0),
             peq_bands_hydrated: AtomicBool::new(false),
+            ota_in_progress: Arc::new(AtomicBool::new(false)),
+            control_write_epoch: AtomicU64::new(0),
             preview_active: Mutex::new(false),
             #[cfg(any(desktop, test))]
             debug_registers: Mutex::new(Vec::new()),
@@ -707,11 +720,59 @@ impl StudioState {
             .store(false, Ordering::Release);
     }
 
-    /// 当前是否处于 BLE `FF15` OTA 活动阶段（握手/流式传输/≥5 s 蓝灯防死机保连期）。
+    /// 当前是否处于 BLE `FF15` OTA 活动阶段（握手/流式传输/≥5 s 蓝灯防死机保连期或原子预占锁持有期）。
     pub fn is_ota_active(&self) -> bool {
-        self.inner
-            .lock()
-            .is_ok_and(|g| is_ota_phase_active(&g.ota.phase))
+        self.ota_in_progress.load(Ordering::Acquire)
+            || self
+                .inner
+                .lock()
+                .is_ok_and(|g| is_ota_phase_active(&g.ota.phase))
+    }
+
+    /// 统一 OTA 强互斥守卫：刷机及保连期间拦截一切硬件控制写操作并返回 `OTA_IN_PROGRESS_BLOCKED`。
+    pub(crate) fn ensure_not_ota_active(&self, action: &'static str) -> Result<(), CommandError> {
+        if self.is_ota_active() {
+            return Err(CommandError::ota_in_progress_blocked(action));
+        }
+        Ok(())
+    }
+
+    /// 原子获取进程内 OTA 预占锁（RAII `StudioOtaGuard` 负责在提前退出/取消/异常时释放并回滚未进入终态的阶段）。
+    pub(crate) fn try_acquire_ota_guard(&self) -> Result<StudioOtaGuard, CommandError> {
+        if self
+            .ota_in_progress
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Err(CommandError::ota_in_progress_blocked("start_ble_ff15_ota"));
+        }
+        let previous_ota = {
+            let Ok(guard) = self.inner.lock() else {
+                self.ota_in_progress.store(false, Ordering::Release);
+                return Err(CommandError::internal("宿主状态锁已损坏"));
+            };
+            if is_ota_phase_active(&guard.ota.phase) {
+                drop(guard);
+                self.ota_in_progress.store(false, Ordering::Release);
+                return Err(CommandError::ota_in_progress_blocked("start_ble_ff15_ota"));
+            }
+            guard.ota.clone()
+        };
+        Ok(StudioOtaGuard {
+            flag: Arc::clone(&self.ota_in_progress),
+            inner: Arc::clone(&self.inner),
+            previous_ota,
+            notifier: None,
+            rollback_on_drop: true,
+        })
+    }
+
+    pub(crate) fn control_write_epoch(&self) -> u64 {
+        self.control_write_epoch.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn bump_control_write_epoch(&self) -> u64 {
+        self.control_write_epoch.fetch_add(1, Ordering::AcqRel) + 1
     }
 
     /// 语义别名：供应用自升级安全门禁（ADR-005）查询当前是否正在执行 BLE `FF15` OTA。

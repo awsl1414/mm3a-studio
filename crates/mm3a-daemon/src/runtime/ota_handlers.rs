@@ -116,8 +116,8 @@ impl DaemonRuntime {
             Err(err) => return RpcResponse::err(id, rev, err),
         };
         // 单次持锁原子预占 in_progress=true，消除并发两次 ota.start 的 TOCTOU 竞态；
-        // 后续任意前置检查失败或取消均经 RAII Drop 自动回滚 in_progress=false。
-        let Some(mut in_progress_guard) = OtaInProgressGuard::try_acquire(&self.ota_status) else {
+        // 后续任意前置检查失败或刷写任务结束/异常取消均经 RAII Drop 在 disconnect_ble() 之后释放。
+        let Some(in_progress_guard) = OtaInProgressGuard::try_acquire(&self.ota_status) else {
             return RpcResponse::err(
                 id,
                 rev,
@@ -147,7 +147,6 @@ impl DaemonRuntime {
             st.progress = Some(OtaProgress::default());
             st.last_error = None;
         }
-        in_progress_guard.disarm();
 
         let start_rev = self.bump_revision();
         spawn_ota_progress_watcher(
@@ -165,6 +164,7 @@ impl DaemonRuntime {
             ctx,
             cfg,
             progress_tx,
+            in_progress_guard,
         );
 
         RpcResponse::ok(
@@ -217,6 +217,7 @@ fn spawn_ota_flash_task(
     ctx: OtaPreFlightContext,
     cfg: OtaConfig,
     progress_tx: watch::Sender<OtaProgress>,
+    mut in_progress_guard: OtaInProgressGuard,
 ) {
     tokio::spawn(async move {
         let outcome = controller
@@ -224,6 +225,7 @@ fn spawn_ota_flash_task(
             .await;
         if outcome.is_ok() {
             // OTA 刷写完成后设备即将重启至新固件轨道，显式断开并卸载旧 BLE 句柄触发干净重连复探。
+            // 维持 `in_progress_guard` 直至断开完成，彻底杜绝排队写请求在终块提交后抢锁发帧。
             controller.disconnect_ble().await;
         } else {
             // 若 OTA 因 BLE 写入超时或链路断连失败，立即清理失效句柄以解除占用并允许重连。
@@ -232,7 +234,6 @@ fn spawn_ota_flash_task(
         let mut st = ota_status
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        st.in_progress = false;
         match outcome {
             Ok(report) => {
                 st.last_report = Some(report);
@@ -247,6 +248,8 @@ fn spawn_ota_flash_task(
                 st.last_error = Some(rpc_err);
             }
         }
+        st.in_progress = false;
+        in_progress_guard.disarm();
     });
 }
 

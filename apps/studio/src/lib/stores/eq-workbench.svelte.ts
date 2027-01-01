@@ -81,6 +81,8 @@ interface HistorySnapshot {
   preGainDb: number;
   selectedBandIndex: number;
   activeCuratedPresetId: string | null;
+  previewSourceLabel: string | null;
+  previewSourceMeta: PreviewSourceMeta | null;
 }
 
 export interface PreviewSourceMeta {
@@ -288,6 +290,8 @@ export class EqWorkbenchStore {
   preGainDb = $state(0);
   selectedBandIndex = $state(0);
   previewSourceLabel = $state<string | null>(null);
+  isWritingHardware = $state(false);
+  lastWriteTruncatedCount = $state(0);
   previewSourceMeta = $state<PreviewSourceMeta | null>(null);
   globalBypass = $state<boolean>(false);
   deviceCompareMode = $state<boolean>(false);
@@ -524,6 +528,8 @@ export class EqWorkbenchStore {
       preGainDb: this.preGainDb,
       selectedBandIndex: this.selectedBandIndex,
       activeCuratedPresetId: this.activeCuratedPresetId,
+      previewSourceLabel: this.previewSourceLabel,
+      previewSourceMeta: this.previewSourceMeta ? { ...this.previewSourceMeta } : null,
     };
   }
 
@@ -755,6 +761,7 @@ export class EqWorkbenchStore {
     this.activeCuratedPresetId = preset.id;
     this.previewSourceLabel = null;
     this.previewSourceMeta = null;
+    this.prePreviewDraft = null;
     this.globalBypass = false;
     return true;
   }
@@ -860,6 +867,11 @@ export class EqWorkbenchStore {
       Math.min(this.bands.length - 1, previous.selectedBandIndex),
     );
     this.activeCuratedPresetId = previous.activeCuratedPresetId;
+    this.previewSourceLabel = previous.previewSourceLabel;
+    this.previewSourceMeta = previous.previewSourceMeta ? { ...previous.previewSourceMeta } : null;
+    if (!previous.previewSourceLabel) {
+      this.prePreviewDraft = null;
+    }
     return true;
   }
 
@@ -878,6 +890,11 @@ export class EqWorkbenchStore {
     this.preGainDb = next.preGainDb;
     this.selectedBandIndex = Math.max(0, Math.min(this.bands.length - 1, next.selectedBandIndex));
     this.activeCuratedPresetId = next.activeCuratedPresetId;
+    this.previewSourceLabel = next.previewSourceLabel;
+    this.previewSourceMeta = next.previewSourceMeta ? { ...next.previewSourceMeta } : null;
+    if (!next.previewSourceLabel) {
+      this.prePreviewDraft = null;
+    }
     return true;
   }
 
@@ -917,8 +934,9 @@ export class EqWorkbenchStore {
     this.bands = cloneWorkspaceBands(target.bands);
     this.preGainDb = clampPreGainDb(target.preGainDb);
     this.selectedBandIndex = 0;
-    this.previewSourceLabel = target.name;
-    this.previewSourceMeta = { title: target.name };
+    this.prePreviewDraft = null;
+    this.previewSourceLabel = null;
+    this.previewSourceMeta = null;
     this.activeCuratedPresetId = null;
     return true;
   }
@@ -1188,12 +1206,13 @@ export class EqWorkbenchStore {
     this.previewSourceMeta = null;
   }
 
-  /** 设备断连或固件轨切换时清理跨设备过期的 A/B 与预览来源标签，保留草稿数值避免丢数据。 */
-  clearDeviceTransientState(): void {
+  /** 设备断连时保留 `prePreviewDraft` 与预览来源以便安全退出还原；切轨/换设备时先还原草稿再清理。 */
+  clearDeviceTransientState(reason?: 'disconnected' | 'track_changed' | 'device_changed'): void {
     this.clearAbOverlayOnEdit();
-    this.prePreviewDraft = null;
-    this.previewSourceLabel = null;
-    this.previewSourceMeta = null;
+    if (reason === 'disconnected') {
+      return;
+    }
+    this.clearPreviewSource();
   }
 
   syncFromDevice(bands: readonly PeqBand[], preGainDb: number, force = false): void {
@@ -1270,85 +1289,46 @@ export class EqWorkbenchStore {
     const truncatedCount = Math.max(0, enabledActive.length - limit);
 
     const hwBands: PeqBand[] = selected.map((src, index) => ({
-      index,
-      freq_hz: clampFreqHz(src.freq_hz),
-      q: clampQ(src.q),
-      gain_db: clampGainDb(src.gain_db),
-      filter_type: src.enabled ? src.filter_type : 'Off',
+      index, freq_hz: clampFreqHz(src.freq_hz), q: clampQ(src.q), gain_db: clampGainDb(src.gain_db), filter_type: src.enabled ? src.filter_type : 'Off',
     }));
-
-    return {
-      bands: hwBands,
-      preGainDb: safePreGain,
-      truncatedCount,
-    };
+    return { bands: hwBands, preGainDb: safePreGain, truncatedCount };
   }
 
-  /**
-   * 构造符合官方调音社区 8 段上限的发布载荷；有效启用段数超出 8 段时拒绝静默截断并返回 `ok: false`。
-   */
+  /** 构造符合官方调音社区 8 段上限的发布载荷；有效启用段数超出 8 段时拒绝静默截断并返回 `ok: false`。 */
   buildCommunityPayload(): CommunityPeqPayload {
     const communityLimit = PEQ_LIMITS.BAND_COUNT;
     const safePreGain = Math.round(clampPreGainDb(this.preGainDb) * 100) / 100;
     const activeBands = this.bands.filter((b) => b.enabled && b.filter_type !== 'Off');
-
     if (activeBands.length > communityLimit) {
-      return {
-        ok: false,
-        bands: [],
-        preGainDb: safePreGain,
-        exceededActiveCount: activeBands.length - communityLimit,
-      };
+      return { ok: false, bands: [], preGainDb: safePreGain, exceededActiveCount: activeBands.length - communityLimit };
     }
-
-    const bands: PeqBand[] = [];
-    for (let i = 0; i < communityLimit; i++) {
+    const bands: PeqBand[] = Array.from({ length: communityLimit }, (_, i) => {
       const src = activeBands[i];
-      if (src) {
-        bands.push({
-          index: i,
-          freq_hz: clampFreqHz(src.freq_hz),
-          q: clampQ(src.q),
-          gain_db: clampGainDb(src.gain_db),
-          filter_type: src.filter_type,
-        });
-      } else {
-        bands.push(createBypassPeqBand(i));
-      }
-    }
-
-    return {
-      ok: true,
-      bands,
-      preGainDb: safePreGain,
-      exceededActiveCount: 0,
-    };
+      return src ? { index: i, freq_hz: clampFreqHz(src.freq_hz), q: clampQ(src.q), gain_db: clampGainDb(src.gain_db), filter_type: src.filter_type } : createBypassPeqBand(i);
+    });
+    return { ok: true, bands, preGainDb: safePreGain, exceededActiveCount: 0 };
   }
 
-  async writeToDevice(persist = true): Promise<boolean> {
-    if (!this.applyToDevice) return false;
+  async writeToDeviceWithReport(persist = true): Promise<{ ok: boolean; truncatedCount: number }> {
+    if (!this.applyToDevice || this.isWritingHardware) return { ok: false, truncatedCount: 0 };
     const payload = this.buildHardwarePayload();
     const prevBaselineBands = this.baselineBands;
     const prevBaselinePreGain = this.baselinePreGainDb;
-    const ok = await this.applyToDevice(payload.bands, payload.preGainDb, persist);
-    if (ok) {
+    this.isWritingHardware = true;
+    try {
+      const ok = await this.applyToDevice(payload.bands, payload.preGainDb, persist);
+      if (!ok) { this.lastWriteTruncatedCount = 0; return { ok: false, truncatedCount: 0 }; }
       this.clearAbOverlayOnEdit();
-      const syncedDuringWrite =
-        this.baselineBands !== prevBaselineBands ||
-        Math.abs(this.baselinePreGainDb - prevBaselinePreGain) > 0.001;
-      if (syncedDuringWrite) {
-        if (Math.abs(this.preGainDb - this.baselinePreGainDb) > 0.02) {
-          this.preGainDb = this.baselinePreGainDb;
-        }
-      } else {
-        this.baselineBands = cloneWorkspaceBands(this.bands);
-        this.baselinePreGainDb = payload.preGainDb;
-      }
+      const syncedDuringWrite = this.baselineBands !== prevBaselineBands || Math.abs(this.baselinePreGainDb - prevBaselinePreGain) > 0.001;
+      if (syncedDuringWrite) { if (Math.abs(this.preGainDb - this.baselinePreGainDb) > 0.02) this.preGainDb = this.baselinePreGainDb; }
+      else { this.baselineBands = cloneWorkspaceBands(this.bands); this.baselinePreGainDb = payload.preGainDb; }
       this.hasSyncedOnce = true;
-      this.prePreviewDraft = null;
-      this.previewSourceLabel = null;
-      this.previewSourceMeta = null;
-    }
-    return ok;
+      this.prePreviewDraft = null; this.previewSourceLabel = null; this.previewSourceMeta = null;
+      this.lastWriteTruncatedCount = payload.truncatedCount;
+      if (payload.truncatedCount > 0) this.logs?.push('WARN', 'EQ_WRITE', `Hardware PEQ write truncated ${payload.truncatedCount} band(s) (limit=${this.hardwareBandLimit})`);
+      return { ok: true, truncatedCount: payload.truncatedCount };
+    } finally { this.isWritingHardware = false; }
   }
+
+  async writeToDevice(persist = true): Promise<boolean> { return (await this.writeToDeviceWithReport(persist)).ok; }
 }

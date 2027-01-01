@@ -21,60 +21,61 @@ import {
   formatOtaStatusNotice,
 } from '../lib/i18n/ota-formatter';
 import { buildOtaLinkKey, deviceStore, otaStore } from '../lib/stores';
+import {
+  createInitialOtaWizardState,
+  deriveOtaWizard,
+  type OtaWizardInputs,
+  type OtaWizardStep,
+  transitionOtaWizard,
+} from '../lib/stores/ota-wizard-machine';
 import type { CommandError } from '../lib/types';
 import { useViewI18n } from '../lib/view-active-context';
 import FirmwarePrepareStep from './firmware/FirmwarePrepareStep.svelte';
 import { PageContainer, SectionCard, StatusBanner } from './ui';
 
-type WizardStep = 1 | 2 | 3;
-
-let activeStep = $state<WizardStep>(1);
+let wizardState = $state(createInitialOtaWizardState());
 let lastPreflightError = $state<CommandError | null>(null);
-let autoPreflightAttemptedKey = '';
 
 const viewI18n = useViewI18n();
 let m = $derived(viewI18n.m);
 let resolvedPlatform = $derived(deviceStore.extendedPlatform);
 let isMobileFormFactor = $derived(resolvedPlatform.formFactor === 'mobile');
-let isOtaLocked = $derived(
-  otaStore.isOtaActive || otaStore.isFlashing || otaStore.isPostCommitHolding,
-);
+let otaLinkKey = $derived(buildOtaLinkKey(deviceStore.snapshot, deviceStore.isPreviewMode));
+let wizardInputs = $derived<OtaWizardInputs>({
+  isMobileFormFactor,
+  selectedTarget: otaStore.selectedTarget,
+  fotCheck: otaStore.fotCheck,
+  inspectedPatch: otaStore.inspectedPatch,
+  preparedSource: otaStore.preparedSource,
+  activeFotPath: otaStore.activeFotPath,
+  preflight: otaStore.preflight,
+  isRunningPreflight: otaStore.isRunningPreflight,
+  lastPreflightError,
+  checklist: otaStore.checklist,
+  otaProgress: otaStore.otaProgress,
+  isFlashing: otaStore.isFlashing,
+  otaLinkKey,
+});
+let wizard = $derived(deriveOtaWizard(wizardInputs, wizardState.activeStep));
+let activeStep = $derived(wizardState.activeStep);
+let isOtaLocked = $derived(wizard.isOtaLocked);
 let safetySteps = $derived(
   formatOtaSafetySteps(otaStore.preparedSource, m, otaStore.selectedTarget),
 );
-let remainingSafetyChecks = $derived(Math.max(0, safetySteps.length - otaStore.checkedCount));
-let step1Ready = $derived(otaStore.fotValidated);
-let step2Ready = $derived(Boolean(otaStore.preflight?.ready));
-let step3Ready = $derived(remainingSafetyChecks === 0);
+let remainingSafetyChecks = $derived(wizard.remainingSafetyChecks);
+let step1Ready = $derived(wizard.step1Ready);
+let step2Ready = $derived(wizard.step2Ready);
 let wizardSteps = $derived(
-  ([1, 2, 3] as const).map((stepNum) => ({
-    stepNum,
-    disabled: isStepDisabled(stepNum),
-    done:
-      (stepNum === 1 && step1Ready) ||
-      (stepNum === 2 && step2Ready) ||
-      (stepNum === 3 && step3Ready),
+  wizard.steps.map((desc) => ({
+    ...desc,
     label: [m.firmware.flow.step1Short, m.firmware.flow.step2Short, m.firmware.flow.step3Short][
-      stepNum - 1
+      desc.stepNum - 1
     ],
   })),
 );
-let detectedPatchProfile = $derived(
-  otaStore.inspectedPatch?.valid && otaStore.inspectedPatch.detectedProfile !== 'unknown'
-    ? otaStore.inspectedPatch.detectedProfile
-    : null,
-);
-let profileMismatch = $derived(
-  detectedPatchProfile !== null && detectedPatchProfile !== otaStore.selectedTarget,
-);
-let canEnterStep2 = $derived(step1Ready && !profileMismatch && !isOtaLocked);
-let canEnterStep3 = $derived(step1Ready && step2Ready && !profileMismatch && !isOtaLocked);
-let otaLinkKey = $derived(buildOtaLinkKey(deviceStore.snapshot, deviceStore.isPreviewMode));
-let preflightAutoKey = $derived(
-  step1Ready && otaStore.activeFotPath
-    ? `${otaStore.activeFotPath}::${otaStore.preparedSource ?? ''}::${otaStore.inspectedPatch?.sha256 ?? ''}::${otaStore.inspectedPatch?.xresSilentPack ? '1' : '0'}::${otaLinkKey}`
-    : '',
-);
+let detectedPatchProfile = $derived(wizard.detectedPatchProfile);
+let profileMismatch = $derived(wizard.profileMismatch);
+let canEnterStep3 = $derived(wizard.canEnterStep3);
 let preflightButtonLabel = $derived(
   otaStore.isRunningPreflight
     ? m.firmware.preflight.runningButton
@@ -83,11 +84,8 @@ let preflightButtonLabel = $derived(
       : m.firmware.preflight.runButton,
 );
 
-function isStepDisabled(step: WizardStep): boolean {
-  if (isOtaLocked) return true;
-  if (step === 2) return !canEnterStep2;
-  if (step === 3) return !canEnterStep3;
-  return false;
+function isStepDisabled(step: OtaWizardStep): boolean {
+  return wizard.steps[step - 1].disabled;
 }
 
 function alignTargetToDetectedProfile(): void {
@@ -107,40 +105,28 @@ $effect(() => {
   });
 });
 
-// OTA 启动或保连期间恒锁定 Step 3；非锁定状态下若前置条件失效则安全回退。
+// 单一状态机协调步骤锁定/回退与自动预检去重，消除多段松散 $effect 级联震荡。
 $effect(() => {
-  if (isOtaLocked) activeStep = 3;
-  else if (activeStep > 1 && !step1Ready) activeStep = 1;
-  else if (activeStep === 3 && (!step2Ready || profileMismatch)) activeStep = 2;
-});
-
-// 进入 Step 2（或移动端固件就绪）时按「镜像 + 设备拓扑」自动运行一次只读预检；同一组合绝不循环重跑。
-$effect(() => {
-  const key = preflightAutoKey;
-  if (!key) {
-    autoPreflightAttemptedKey = '';
-    lastPreflightError = null;
-    return;
-  }
-  if (autoPreflightAttemptedKey && autoPreflightAttemptedKey !== key) {
-    autoPreflightAttemptedKey = '';
-    lastPreflightError = null;
-  }
-  const shouldInspect = activeStep === 2 || isMobileFormFactor;
-  if (
-    shouldInspect &&
-    !profileMismatch &&
-    !otaStore.preflight &&
-    !otaStore.isRunningPreflight &&
-    !isOtaLocked &&
-    !lastPreflightError &&
-    autoPreflightAttemptedKey !== key
-  ) {
-    autoPreflightAttemptedKey = key;
-    untrack(() => {
+  const inputs = wizardInputs;
+  void wizardState.activeStep;
+  untrack(() => {
+    const result = transitionOtaWizard(wizardState, { type: 'reconcile_inputs' }, inputs);
+    if (
+      result.state.activeStep !== wizardState.activeStep ||
+      result.state.lastAutoPreflightKey !== wizardState.lastAutoPreflightKey
+    ) {
+      wizardState = result.state;
+    }
+    if (result.shouldClearPreflightError && lastPreflightError) lastPreflightError = null;
+    if (result.shouldRunAutoPreflight && result.derived.preflightAutoKey) {
+      wizardState = transitionOtaWizard(
+        wizardState,
+        { type: 'mark_auto_preflight_attempted', key: result.derived.preflightAutoKey },
+        inputs,
+      ).state;
       void handleRunPreflight();
-    });
-  }
+    }
+  });
 });
 
 let trackCopy = $derived(m.common.firmwareTracks[deviceStore.snapshot.firmwareTrack]);
@@ -188,15 +174,13 @@ let step2SummaryText = $derived(
     : m.firmware.flow.summaryPreflightPending,
 );
 
-let showStep1 = $derived(isMobileFormFactor || activeStep === 1);
-let showStep2 = $derived(
-  activeStep === 2 || (isMobileFormFactor && (step1Ready || Boolean(otaStore.preflight))),
-);
-let showStep3 = $derived(isMobileFormFactor || activeStep === 3);
+let showStep1 = $derived(wizard.showStep1);
+let showStep2 = $derived(wizard.showStep2);
+let showStep3 = $derived(wizard.showStep3);
 
-function selectStep(step: WizardStep): void {
-  if (isStepDisabled(step)) return;
-  activeStep = step;
+function selectStep(step: OtaWizardStep): void {
+  const result = transitionOtaWizard(wizardState, { type: 'select_step', step }, wizardInputs);
+  wizardState = result.state;
 }
 
 async function handleRunPreflight(): Promise<void> {
@@ -206,7 +190,7 @@ async function handleRunPreflight(): Promise<void> {
 }
 
 async function handleStartOta(): Promise<void> {
-  if (!otaStore.canStartFlash) return;
+  if (!wizard.canStartFlash || !otaStore.canStartFlash) return;
   const sourceTrack = deviceStore.snapshot.connected ? deviceStore.snapshot.firmwareTrack : null;
   await otaStore.startBleFf15Ota(undefined, sourceTrack);
 }
@@ -604,7 +588,7 @@ async function handleStartOta(): Promise<void> {
 
           <button
             type="button"
-            disabled={!otaStore.canStartFlash}
+            disabled={!wizard.canStartFlash}
             onclick={() => void handleStartOta()}
             class={`studio-btn-primary studio-focus-ring studio-disabled-accent inline-flex min-h-[44px] items-center justify-center gap-2 rounded-full border border-transparent bg-accent-amber px-5 text-xs font-semibold text-studio-on-accent ${
               isMobileFormFactor ? 'w-full py-2.5' : 'py-2'

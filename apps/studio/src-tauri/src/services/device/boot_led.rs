@@ -36,6 +36,7 @@ pub(crate) fn decode_daemon_boot_config(
 
 impl StudioState {
     pub fn set_led_state(&self, led: LedConfig) -> Result<StudioSnapshotDto, CommandError> {
+        self.begin_control_write("set_led_state")?;
         let led = led.normalized();
         self.mutate_connected(|snap| {
             let needs_v2_rgb = led.effective_mode() != LedMode::Stock
@@ -57,6 +58,7 @@ impl StudioState {
     }
 
     pub fn set_bt_game_mode(&self, enabled: bool) -> Result<StudioSnapshotDto, CommandError> {
+        self.begin_control_write("set_bt_game_mode")?;
         self.mutate_connected(|snap| {
             snap.bt_game_mode = enabled;
             if let Some(vu) = &mut snap.vu {
@@ -68,6 +70,7 @@ impl StudioState {
     }
 
     pub fn set_prompt_tone_muted(&self, muted: bool) -> Result<StudioSnapshotDto, CommandError> {
+        self.begin_control_write("set_prompt_tone_muted")?;
         self.mutate_connected(|snap| {
             snap.prompt_tone_muted = muted;
             snap.sync_boot_flags();
@@ -79,6 +82,7 @@ impl StudioState {
         &self,
         boot_default_source: Option<InputSource>,
     ) -> Result<StudioSnapshotDto, CommandError> {
+        self.begin_control_write("set_boot_default_input")?;
         self.mutate_connected(|snap| {
             if !snap.capabilities.supports_hid_boot_config
                 && !snap.capabilities.supports_ble_gaia_f31
@@ -96,6 +100,7 @@ impl StudioState {
     }
 
     pub fn set_usb_keepalive(&self, enabled: bool) -> Result<StudioSnapshotDto, CommandError> {
+        self.begin_control_write("set_usb_keepalive")?;
         self.mutate_connected(|snap| {
             if !snap.capabilities.supports_hid_boot_config
                 && !snap.capabilities.supports_ble_gaia_f31
@@ -120,6 +125,7 @@ impl StudioState {
         &self,
         led: LedConfig,
     ) -> Result<StudioSnapshotDto, CommandError> {
+        self.begin_control_write("set_led_state")?;
         let led = led.normalized();
         record_user_control_op();
         match self.resolve_active_backend().await {
@@ -167,6 +173,7 @@ impl StudioState {
         enabled: bool,
         persistence: SwitchPersistenceMode,
     ) -> Result<StudioSnapshotDto, CommandError> {
+        self.begin_control_write("set_bt_game_mode")?;
         record_user_control_op();
         let proto_mode = persistence.into_protocol();
         match self.resolve_active_backend().await {
@@ -236,6 +243,7 @@ impl StudioState {
         muted: bool,
         persistence: SwitchPersistenceMode,
     ) -> Result<StudioSnapshotDto, CommandError> {
+        self.begin_control_write("set_prompt_tone_muted")?;
         record_user_control_op();
         let proto_mode = persistence.into_protocol();
         match self.resolve_active_backend().await {
@@ -293,6 +301,7 @@ impl StudioState {
         boot_default_source: Option<InputSource>,
         persistence: SwitchPersistenceMode,
     ) -> Result<StudioSnapshotDto, CommandError> {
+        self.begin_control_write("set_boot_default_input")?;
         record_user_control_op();
         let proto_mode = persistence.into_protocol();
         let flags_val = if boot_default_source.is_some() {
@@ -368,6 +377,7 @@ impl StudioState {
         enabled: bool,
         persist: bool,
     ) -> Result<StudioSnapshotDto, CommandError> {
+        self.begin_control_write("set_usb_keepalive")?;
         record_user_control_op();
         let proto_mode = PersistenceMode::from_bool(persist);
         let flags_val = if enabled { V2_FLAG_USB_KEEPALIVE } else { 0 };

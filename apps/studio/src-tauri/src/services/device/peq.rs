@@ -41,6 +41,7 @@ fn upsert_band_in_vec(bands: &mut Vec<PeqBand>, band: PeqBand) {
 
 impl StudioState {
     pub fn set_eq_preset(&self, preset: EqPreset) -> Result<StudioSnapshotDto, CommandError> {
+        self.begin_control_write("set_eq_preset")?;
         self.mutate_connected(|snap| {
             snap.eq_preset = preset;
             if let Some(gains) = preset_gains(preset) {
@@ -56,6 +57,7 @@ impl StudioState {
     }
 
     pub fn set_peq_band(&self, band: PeqBand) -> Result<StudioSnapshotDto, CommandError> {
+        self.begin_control_write("set_peq_band")?;
         let max_bands = usize::from(self.lock()?.capabilities.max_peq_bands);
         validate_peq_band_with_limit(&band, max_bands)?;
         self.mutate_connected(|snap| {
@@ -71,6 +73,7 @@ impl StudioState {
         pre_gain_db: f32,
         _persist: bool,
     ) -> Result<StudioSnapshotDto, CommandError> {
+        self.begin_control_write("apply_peq_bands")?;
         let max_bands = usize::from(self.lock()?.capabilities.max_peq_bands);
         let sorted = validate_and_sort_peq_bands_with_limit(bands, max_bands)?;
         let valid_pre_gain = validate_pre_gain_db(pre_gain_db)?;
@@ -84,6 +87,7 @@ impl StudioState {
     }
 
     pub fn set_pre_gain_db(&self, pre_gain_db: f32) -> Result<StudioSnapshotDto, CommandError> {
+        self.begin_control_write("set_pre_gain_db")?;
         let valid = validate_pre_gain_db(pre_gain_db)?;
         self.mutate_connected(|snap| {
             snap.pre_gain_db = valid;
@@ -95,14 +99,24 @@ impl StudioState {
         &self,
         ctrl: &Arc<Mm3aController>,
         should_sync: bool,
+        expected_epoch: u64,
     ) -> (Option<Vec<PeqBand>>, Option<f32>) {
         if !should_sync {
             return (None, None);
         }
         let synced_bands = match ctrl.read_all_peq_bands().await {
             Ok(raw_bands) => {
-                self.set_peq_bands_hydrated(true);
-                Some(normalize_display_peq_bands(raw_bands))
+                if self.control_write_epoch() == expected_epoch {
+                    self.set_peq_bands_hydrated(true);
+                    Some(normalize_display_peq_bands(raw_bands))
+                } else {
+                    tracing::debug!(
+                        expected_epoch,
+                        current_epoch = self.control_write_epoch(),
+                        "丢弃过时的 CustomPeq 控制器回读（期间存在更新的用户写操作）"
+                    );
+                    None
+                }
             }
             Err(err) => {
                 tracing::warn!(error = %err, "切回 CustomPeq 时回读硬件 PEQ 失败，保留既有缓存");
@@ -110,7 +124,9 @@ impl StudioState {
             }
         };
         let caps = ctrl.capabilities();
-        let synced_pre_gain = if caps.supports_hid_snapshot || caps.supports_ble_gaia_f31 {
+        let synced_pre_gain = if self.control_write_epoch() == expected_epoch
+            && (caps.supports_hid_snapshot || caps.supports_ble_gaia_f31)
+        {
             ctrl.read_v2_snapshot(firmware_version_for_track(caps.track))
                 .await
                 .ok()
@@ -127,8 +143,21 @@ impl StudioState {
         preset: EqPreset,
         synced_bands: Option<Vec<PeqBand>>,
         synced_pre_gain: Option<f32>,
+        expected_epoch: u64,
     ) -> Result<StudioSnapshotDto, CommandError> {
-        self.mark_connected_and_mutate(mark_connected, |snap| {
+        self.mutate(|snap| {
+            if self.control_write_epoch() != expected_epoch {
+                tracing::debug!(
+                    expected_epoch,
+                    current_epoch = self.control_write_epoch(),
+                    ?preset,
+                    "跳过过时 set_eq_preset 写回（期间已有更新的用户控制写操作）"
+                );
+                return Ok(());
+            }
+            if mark_connected {
+                snap.connected = true;
+            }
             snap.eq_preset = preset;
             if let Some(bands) = synced_bands {
                 snap.apply_hardware_peq_bands(bands);
@@ -136,13 +165,26 @@ impl StudioState {
             if let Some(pg) = synced_pre_gain {
                 snap.pre_gain_db = pg;
             }
+            Ok(())
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn apply_hardware_eq_preset_for_test(
+        &self,
+        preset: EqPreset,
+        synced_bands: Option<Vec<PeqBand>>,
+        synced_pre_gain: Option<f32>,
+        expected_epoch: u64,
+    ) -> Result<StudioSnapshotDto, CommandError> {
+        self.apply_hardware_eq_preset(false, preset, synced_bands, synced_pre_gain, expected_epoch)
     }
 
     pub async fn set_eq_preset_async(
         &self,
         preset: EqPreset,
     ) -> Result<StudioSnapshotDto, CommandError> {
+        self.begin_control_write("set_eq_preset")?;
         record_user_control_op();
         let prev_preset = self.lock().ok().map(|s| s.eq_preset);
         let should_sync = preset == EqPreset::CustomPeq
@@ -153,11 +195,16 @@ impl StudioState {
             ActiveBackend::Daemon(daemon) => match daemon.set_eq_preset(preset, None).await {
                 Ok(_) => {
                     self.set_daemon_reachable(true);
+                    let post_write_epoch = self.bump_control_write_epoch();
                     let (synced_bands, synced_pre_gain) = if should_sync {
                         let bands = match daemon.read_peq_bands().await {
                             Ok((_rev, raw_bands)) => {
-                                self.set_peq_bands_hydrated(true);
-                                Some(normalize_display_peq_bands(raw_bands))
+                                if self.control_write_epoch() == post_write_epoch {
+                                    self.set_peq_bands_hydrated(true);
+                                    Some(normalize_display_peq_bands(raw_bands))
+                                } else {
+                                    None
+                                }
                             }
                             Err(err) => {
                                 tracing::warn!(
@@ -167,30 +214,48 @@ impl StudioState {
                                 None
                             }
                         };
-                        let pg = daemon.snapshot().await.ok().map(|(_, hw)| hw.pre_gain_db);
+                        let pg = if self.control_write_epoch() == post_write_epoch {
+                            daemon.snapshot().await.ok().map(|(_, hw)| hw.pre_gain_db)
+                        } else {
+                            None
+                        };
                         (bands, pg)
                     } else {
                         (None, None)
                     };
-                    self.apply_hardware_eq_preset(true, preset, synced_bands, synced_pre_gain)
+                    self.apply_hardware_eq_preset(
+                        true,
+                        preset,
+                        synced_bands,
+                        synced_pre_gain,
+                        post_write_epoch,
+                    )
                 }
                 Err(err) => {
                     if let Some(ctrl) = self.fallback_on_daemon_error(&err).await {
                         ctrl.set_eq_preset(preset).await?;
+                        let post_write_epoch = self.bump_control_write_epoch();
                         let (b, pg) = self
-                            .sync_custom_peq_from_controller(&ctrl, should_sync)
+                            .sync_custom_peq_from_controller(&ctrl, should_sync, post_write_epoch)
                             .await;
-                        return self.apply_hardware_eq_preset(false, preset, b, pg);
+                        return self.apply_hardware_eq_preset(
+                            false,
+                            preset,
+                            b,
+                            pg,
+                            post_write_epoch,
+                        );
                     }
                     Err(err.into())
                 }
             },
             ActiveBackend::Controller(ctrl) => {
                 ctrl.set_eq_preset(preset).await?;
+                let post_write_epoch = self.bump_control_write_epoch();
                 let (b, pg) = self
-                    .sync_custom_peq_from_controller(&ctrl, should_sync)
+                    .sync_custom_peq_from_controller(&ctrl, should_sync, post_write_epoch)
                     .await;
-                self.apply_hardware_eq_preset(false, preset, b, pg)
+                self.apply_hardware_eq_preset(false, preset, b, pg, post_write_epoch)
             }
             ActiveBackend::Preview | ActiveBackend::None => self.set_eq_preset(preset),
         }
@@ -200,6 +265,7 @@ impl StudioState {
         &self,
         band: PeqBand,
     ) -> Result<StudioSnapshotDto, CommandError> {
+        self.begin_control_write("set_peq_band")?;
         let max_bands = usize::from(self.lock()?.capabilities.max_peq_bands);
         validate_peq_band_with_limit(&band, max_bands)?;
         if !self.is_preview_active()
@@ -250,6 +316,7 @@ impl StudioState {
         pre_gain_db: f32,
         persist: bool,
     ) -> Result<StudioSnapshotDto, CommandError> {
+        self.begin_control_write("apply_peq_bands")?;
         let (max_bands, sample_rate_hz) = {
             let guard = self.lock()?;
             (
@@ -326,6 +393,7 @@ impl StudioState {
         &self,
         pre_gain_db: f32,
     ) -> Result<StudioSnapshotDto, CommandError> {
+        self.begin_control_write("set_pre_gain_db")?;
         let valid = validate_pre_gain_db(pre_gain_db)?;
         record_user_control_op();
         match self.resolve_active_backend().await {

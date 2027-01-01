@@ -27,7 +27,7 @@ let { onOpenAutoEq, onOpenApo, onOpenPresets }: Props = $props();
 
 let stashModalOpen = $state(false);
 let stashNameInput = $state('');
-let writing = $state(false);
+let writing = $derived(eqWorkbenchStore.isWritingHardware);
 
 const isViewActive = useViewActive();
 const gate = createActiveGate(isViewActive);
@@ -49,13 +49,8 @@ let isAbViewingStash = $derived(railState.isAbViewingStash);
 
 async function handleWrite(): Promise<void> {
   if (writing || !deviceStore.canWritePeqHardware) return;
-  writing = true;
-  try {
-    const persist = deviceStore.getSwitchPersistenceMode('peq_profile') === 'persistent';
-    await eqWorkbenchStore.writeToDevice(persist);
-  } finally {
-    writing = false;
-  }
+  const persist = deviceStore.getSwitchPersistenceMode('peq_profile') === 'persistent';
+  await eqWorkbenchStore.writeToDevice(persist);
 }
 
 function handleSaveStash(): void {

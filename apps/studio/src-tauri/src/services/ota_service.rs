@@ -276,28 +276,22 @@ impl StudioState {
                 ),
             ));
         }
-        let fot_bytes =
-            read_and_validate_ota_fot(trimmed_path.clone(), req.target_profile.as_str().to_owned())
-                .await?;
-
+        let mut ota_guard = self.try_acquire_ota_guard()?;
+        ota_guard.set_notifier(on_snapshot_updated.clone());
+        ota_guard.mark_handshaking();
+        let fot_bytes = read_and_validate_ota_fot(trimmed_path.clone(), req.target_profile.as_str().to_owned()).await?;
         #[cfg(desktop)]
-        if !self.is_preview_active()
-            && !self.has_dev_mock_controller()
-            && let Some(daemon) = &self.daemon_backend
-        {
+        if !self.is_preview_active() && !self.has_dev_mock_controller() && let Some(daemon) = &self.daemon_backend {
             let _ = self.probe_daemon_reachable(daemon).await;
         }
-
         match self.resolve_active_backend().await {
             #[cfg(desktop)]
             ActiveBackend::Daemon(daemon) => {
-                self.start_ota_via_daemon(&daemon, &trimmed_path, on_snapshot_updated)
-                    .await
+                let res = self.start_ota_via_daemon(&daemon, &trimmed_path, on_snapshot_updated).await;
+                if res.is_ok() { ota_guard.disarm(); }
+                res
             }
-            ActiveBackend::Controller(ctrl) => {
-                self.start_ota_via_controller(&ctrl, fot_bytes, on_snapshot_updated)
-                    .await
-            }
+            ActiveBackend::Controller(ctrl) => self.start_ota_via_controller(&ctrl, fot_bytes, on_snapshot_updated).await,
             ActiveBackend::Preview => {
                 let msg = "开发预览模式仅用于界面流程校验，未向真实 MM3A 硬件写入任何固件数据";
                 let status = status_dto("preview_simulated", 0, FOT_BLOCKS, Some(msg.to_owned()));
@@ -404,7 +398,7 @@ impl StudioState {
         fot_bytes: Vec<u8>,
         on_snapshot_updated: Option<SnapshotNotifier>,
     ) -> Result<(Option<StudioSnapshotDto>, OtaStatusDto), CommandError> {
-        if self.native_discovery_enabled() && !self.is_ota_active() {
+        if self.native_discovery_enabled() && !self.ota_in_progress.load(std::sync::atomic::Ordering::Acquire) {
             let _guard = self.discovery_lock.lock().await;
             #[cfg(all(desktop, not(test)))]
             {

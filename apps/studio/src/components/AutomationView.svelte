@@ -166,10 +166,14 @@ async function handleSimulateForeground(): Promise<void> {
               <button
                 type="button"
                 data-testid="hotkey-trigger-btn"
+                disabled={deviceStore.isOtaLocked && item.actionKey !== 'openTray'}
                 title={m.automation.hotkeys.triggerNowButton}
                 aria-label={`${m.automation.hotkeys.triggerNowButton}: ${item.actionLabel}`}
-                onclick={() => void automationStore.triggerHotkey(item.actionKey)}
-                class="studio-btn-secondary studio-focus-ring inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--studio-card-border)] bg-studio-bg text-accent-amber hover:border-studio-muted/45 hover:bg-studio-elevated"
+                onclick={() =>
+                  void automationStore.triggerHotkey(item.actionKey, {
+                    isOtaLocked: deviceStore.isOtaLocked,
+                  })}
+                class="studio-btn-secondary studio-focus-ring studio-disabled-surface inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--studio-card-border)] bg-studio-bg text-accent-amber hover:border-studio-muted/45 hover:bg-studio-elevated"
               >
                 <Play class="h-3 w-3 shrink-0" />
               </button>

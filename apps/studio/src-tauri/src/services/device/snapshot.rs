@@ -10,7 +10,7 @@ use mm3a_protocol::{
     DeviceCapabilities, DeviceSnapshot, FirmwareTrack, PeqBand, StereoVuTelemetry,
 };
 
-use super::{RefreshedSnapshot, apply_refreshed_snapshot};
+use super::{RefreshedSnapshot, apply_refreshed_metadata_only, apply_refreshed_snapshot};
 use crate::error::CommandError;
 #[cfg(desktop)]
 use crate::services::backend_router::query_daemon_transport_status;
@@ -83,6 +83,7 @@ impl StudioState {
         ctrl: &Arc<Mm3aController>,
         caps: &DeviceCapabilities,
         transport_mode: &str,
+        epoch_before: u64,
     ) -> Result<
         (
             Option<DeviceSnapshot>,
@@ -125,8 +126,12 @@ impl StudioState {
         let hydrated_peq = if should_read_peq {
             match ctrl.read_all_peq_bands().await {
                 Ok(raw_bands) => {
-                    self.set_peq_bands_hydrated(true);
-                    Some(normalize_display_peq_bands(raw_bands))
+                    if self.control_write_epoch() == epoch_before {
+                        self.set_peq_bands_hydrated(true);
+                        Some(normalize_display_peq_bands(raw_bands))
+                    } else {
+                        None
+                    }
                 }
                 Err(err) => {
                     self.set_peq_bands_hydrated(false);
@@ -204,24 +209,27 @@ impl StudioState {
         else {
             return self.transition_disconnected_if_needed();
         };
+        let epoch_before = self.control_write_epoch();
         let (hw_snap, vu, hydrated_peq) = self
-            .read_controller_telemetry_and_peq(ctrl, &caps, transport_mode)
+            .read_controller_telemetry_and_peq(ctrl, &caps, transport_mode, epoch_before)
             .await?;
 
         self.apply_or_keep_snapshot(|snap| {
-            apply_refreshed_snapshot(
-                snap,
-                &RefreshedSnapshot {
-                    hw_snap: hw_snap.as_ref(),
-                    vu,
-                    transport_mode,
-                    has_hid,
-                    track: caps.track,
-                    caps: &caps,
-                    hydrated_peq: hydrated_peq.as_ref(),
-                    clear_missing_vu: true,
-                },
-            );
+            let payload = RefreshedSnapshot {
+                hw_snap: hw_snap.as_ref(),
+                vu,
+                transport_mode,
+                has_hid,
+                track: caps.track,
+                caps: &caps,
+                hydrated_peq: hydrated_peq.as_ref(),
+                clear_missing_vu: true,
+            };
+            if self.control_write_epoch() == epoch_before {
+                apply_refreshed_snapshot(snap, &payload);
+            } else {
+                apply_refreshed_metadata_only(snap, &payload);
+            }
         })
     }
 
@@ -239,6 +247,7 @@ impl StudioState {
             });
         let (has_hid, _has_ble) = query_daemon_transport_status(daemon).await?;
         self.log_refresh_transition(prev_connected, "daemon_rpc", &caps);
+        let epoch_before = self.control_write_epoch();
         let hw_snap = daemon.snapshot().await.ok().map(|(_, s)| s);
         let vu = daemon.read_vu_telemetry().await.ok().map(|(_, v)| v);
         let should_read_peq =
@@ -246,8 +255,12 @@ impl StudioState {
         let hydrated_peq = if should_read_peq {
             match daemon.read_peq_bands().await {
                 Ok((_rev, raw_bands)) => {
-                    self.set_peq_bands_hydrated(true);
-                    Some(normalize_display_peq_bands(raw_bands))
+                    if self.control_write_epoch() == epoch_before {
+                        self.set_peq_bands_hydrated(true);
+                        Some(normalize_display_peq_bands(raw_bands))
+                    } else {
+                        None
+                    }
                 }
                 Err(err) => {
                     self.set_peq_bands_hydrated(false);
@@ -263,19 +276,21 @@ impl StudioState {
             None
         };
         self.apply_or_keep_snapshot(|snap| {
-            apply_refreshed_snapshot(
-                snap,
-                &RefreshedSnapshot {
-                    hw_snap: hw_snap.as_ref(),
-                    vu,
-                    transport_mode: "daemon_rpc",
-                    has_hid,
-                    track,
-                    caps: &caps,
-                    hydrated_peq: hydrated_peq.as_ref(),
-                    clear_missing_vu: false,
-                },
-            );
+            let payload = RefreshedSnapshot {
+                hw_snap: hw_snap.as_ref(),
+                vu,
+                transport_mode: "daemon_rpc",
+                has_hid,
+                track,
+                caps: &caps,
+                hydrated_peq: hydrated_peq.as_ref(),
+                clear_missing_vu: false,
+            };
+            if self.control_write_epoch() == epoch_before {
+                apply_refreshed_snapshot(snap, &payload);
+            } else {
+                apply_refreshed_metadata_only(snap, &payload);
+            }
         })
     }
 

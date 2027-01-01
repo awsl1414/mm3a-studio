@@ -111,6 +111,26 @@ pub(super) struct RefreshedSnapshot<'a> {
     pub(super) clear_missing_vu: bool,
 }
 
+/// 当异步回读期间已发生更新的用户写操作（`control_write_epoch` 变化）时，
+/// 仅更新非冲突的链路/能力/VU 遥测元数据，严禁以过时回读覆盖新编辑的硬件控制字段。
+pub(super) fn apply_refreshed_metadata_only(
+    snap: &mut StudioSnapshotDto,
+    data: &RefreshedSnapshot<'_>,
+) {
+    snap.connected = true;
+    data.transport_mode.clone_into(&mut snap.transport_mode);
+    snap.can_control_off_timer = data.has_hid;
+    snap.firmware_track = data.track;
+    firmware_version_for_track(data.track).clone_into(&mut snap.firmware_version);
+    snap.capabilities = data.caps.clone();
+    if let Some(t) = data.vu {
+        snap.vu = Some(t);
+    } else if data.clear_missing_vu {
+        snap.vu = None;
+    }
+    snap.refresh_stream();
+}
+
 /// 将已读取的硬件快照（或降级能力 + VU 遥测）与可选 PEQ 缓存统一合并入本地快照。
 pub(super) fn apply_refreshed_snapshot(snap: &mut StudioSnapshotDto, data: &RefreshedSnapshot<'_>) {
     if let Some(hw) = data.hw_snap {
@@ -157,6 +177,11 @@ pub(super) fn apply_input_source_to_snapshot(
 }
 
 impl StudioState {
+    pub(super) fn begin_control_write(&self, action: &'static str) -> Result<u64, CommandError> {
+        self.ensure_not_ota_active(action)?;
+        Ok(self.bump_control_write_epoch())
+    }
+
     pub(super) fn mutate_connected<F>(&self, f: F) -> Result<StudioSnapshotDto, CommandError>
     where
         F: FnOnce(&mut StudioSnapshotDto) -> Result<(), CommandError>,

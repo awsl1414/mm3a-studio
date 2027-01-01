@@ -21,6 +21,7 @@ import {
   type FotPrecheckResult,
   isFinishedOtaPhase,
   isFirmwareVersionGreater,
+  isOtaPhaseActive,
   isPreflightNotice,
   isSameOtaStatus,
   isStaleOtaNotice,
@@ -122,26 +123,13 @@ export class OtaStore {
         ? this.fotCheck.fileName
         : '',
   );
-  isOtaActive = $derived(
-    ['handshaking', 'streaming', 'post_commit_hold'].includes(this.otaProgress.phase),
-  );
-  isPostCommitHolding = $derived(
-    this.otaProgress.phase === 'post_commit_hold' || this.otaProgress.holdRemainingMs > 0,
-  );
-  progressPercent = $derived(
-    Math.min(
-      100,
-      Math.round((this.otaProgress.blocksSent / Math.max(1, this.otaProgress.totalBlocks)) * 100),
-    ),
-  );
+  isOtaActive = $derived(isOtaPhaseActive(this.otaProgress.phase));
+  isPostCommitHolding = $derived(this.otaProgress.phase === 'post_commit_hold' || this.otaProgress.holdRemainingMs > 0);
+  progressPercent = $derived(Math.min(100, Math.round((this.otaProgress.blocksSent / Math.max(1, this.otaProgress.totalBlocks)) * 100)));
   holdRemainingSec = $derived(Math.ceil(this.otaProgress.holdRemainingMs / 1_000));
-  canStartFlash = $derived(
-    this.allChecked &&
-      this.fotValidated &&
-      !this.isFlashing &&
-      !this.isPostCommitHolding &&
-      !this.isOtaActive,
-  );
+  detectedPatchProfile = $derived(this.inspectedPatch?.valid && this.inspectedPatch.detectedProfile !== 'unknown' ? this.inspectedPatch.detectedProfile : null);
+  profileMismatch = $derived(this.detectedPatchProfile !== null && this.detectedPatchProfile !== this.selectedTarget);
+  canStartFlash = $derived(this.allChecked && this.fotValidated && Boolean(this.preflight?.ready) && !this.profileMismatch && !this.isFlashing && !this.isPostCommitHolding && !this.isOtaActive);
 
   resetTerminalProgressIfIdle(): boolean {
     if (this.isOtaActive || this.isFlashing || this.isPostCommitHolding) return false;
@@ -661,7 +649,31 @@ export class OtaStore {
     explicitSourceTrack?: FirmwareTrack | null,
   ): Promise<OtaStatusDto | null> {
     const transport = this.resolveTransport(explicitTransport);
-    if (!transport || !this.canStartFlash) return null;
+    if (!transport) return null;
+    if (this.profileMismatch && this.detectedPatchProfile) {
+      this.lastError = {
+        code: 'FOT_VALIDATION_FAILED',
+        message: 'Selected target profile does not match firmware image',
+        recoverable: true,
+        details: {
+          reason: 'ota_target_profile_mismatch',
+          targetProfile: this.selectedTarget,
+          detectedProfile: this.detectedPatchProfile,
+        },
+      };
+      return null;
+    }
+    if (!this.preflight?.ready && this.allChecked && this.fotValidated && !this.isOtaActive && !this.isFlashing) {
+      const reason = this.preflight?.blockingReason ?? 'ota_preflight_failed';
+      this.lastError = {
+        code: 'OTA_PREFLIGHT_FAILED',
+        message: 'OTA preflight checks have not passed',
+        recoverable: true,
+        details: { reason },
+      };
+      return null;
+    }
+    if (!this.canStartFlash) return null;
     const checklistTuple: readonly [boolean, boolean, boolean, boolean, boolean] = [
       Boolean(this.checklist[0]),
       Boolean(this.checklist[1]),
@@ -730,28 +742,14 @@ export class OtaStore {
     this.holdTimer = setInterval(() => {
       const remaining = Math.max(0, (this.holdEndsAtMs ?? 0) - Date.now());
       if (remaining <= 0) {
-        this.stopHoldTimerOnly();
-        this.otaProgress = {
-          ...this.otaProgress,
-          phase: 'completed',
-          holdRemainingMs: 0,
-        };
-        this.statusNotice = {
-          kind: 'ota_completed',
-          target: this.selectedTarget,
-          sourceTrack: this.sourceTrack,
-        };
+        // 严禁本地定时器单方面推进为 completed；保留 holdEndsAtMs 非空防后端后续快照二次拉起倒计时。
+        if (this.holdTimer) { clearInterval(this.holdTimer); this.holdTimer = null; }
+        this.otaProgress = { ...this.otaProgress, phase: 'post_commit_hold', holdRemainingMs: 0 };
+        this.statusNotice = { kind: 'post_commit_hold_active', remainingSec: 0 };
         return;
       }
-      this.otaProgress = {
-        ...this.otaProgress,
-        phase: 'post_commit_hold',
-        holdRemainingMs: remaining,
-      };
-      this.statusNotice = {
-        kind: 'post_commit_hold_active',
-        remainingSec: Math.ceil(remaining / 1_000),
-      };
+      this.otaProgress = { ...this.otaProgress, phase: 'post_commit_hold', holdRemainingMs: remaining };
+      this.statusNotice = { kind: 'post_commit_hold_active', remainingSec: Math.ceil(remaining / 1_000) };
     }, FOT_CONSTANTS.HOLD_TICK_INTERVAL_MS);
   }
 

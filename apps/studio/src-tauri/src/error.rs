@@ -289,48 +289,30 @@ pub fn normalize_core_feature_key(feature: &str) -> &'static str {
 impl From<DaemonError> for CommandError {
     fn from(err: DaemonError) -> Self {
         match err {
-            DaemonError::Rpc {
-                code,
-                mut message,
-                recoverable,
-                mut details,
-            } => {
+            DaemonError::Rpc { code, mut message, recoverable, mut details } => {
                 if code == RpcErrorCode::UnsupportedCapability
                     && let Some(Value::Object(ref mut map)) = details
                 {
                     let is_hid_debug_only = map
-                        .get("reason")
-                        .and_then(Value::as_str)
-                        .is_some_and(|r| r == "hid_debug_requires_usb")
-                        || map
-                            .get("feature")
-                            .and_then(Value::as_str)
-                            .is_some_and(|f| f == "hid_debug_only");
+                        .get("reason").and_then(Value::as_str).is_some_and(|r| r == "hid_debug_requires_usb")
+                        || map.get("feature").and_then(Value::as_str).is_some_and(|f| f == "hid_debug_only");
                     if let Some(raw_feature) = map.get("feature").and_then(Value::as_str) {
                         let normalized = normalize_core_feature_key(raw_feature);
                         map.insert("feature".to_owned(), Value::String(normalized.to_owned()));
                     }
                     if is_hid_debug_only {
-                        map.insert(
-                            "reason".to_owned(),
-                            Value::String("hid_debug_requires_usb".to_owned()),
-                        );
-                        if message.contains("hid_debug_only") || message.contains("需要固件轨道")
-                        {
-                            "免拆调试功能（HID 0x3E / ACM8625S I2C）需要 USB-C 有线连接，纯蓝牙模式下不可用"
-                                .clone_into(&mut message);
+                        map.insert("reason".to_owned(), Value::String("hid_debug_requires_usb".to_owned()));
+                        if message.contains("hid_debug_only") || message.contains("需要固件轨道") {
+                            "免拆调试功能（HID 0x3E / ACM8625S I2C）需要 USB-C 有线连接，纯蓝牙模式下不可用".clone_into(&mut message);
                         }
                     } else {
-                        map.entry("reason".to_owned())
-                            .or_insert_with(|| Value::String("unsupported_capability".to_owned()));
+                        map.entry("reason".to_owned()).or_insert_with(|| Value::String("unsupported_capability".to_owned()));
                     }
                 }
-                Self {
-                    code: code.into(),
-                    message,
-                    recoverable,
-                    details,
-                }
+                let is_ota_blocked = code == RpcErrorCode::OtaPreflightFailed
+                    && details.as_ref().and_then(|d| d.get("reason")).and_then(Value::as_str)
+                        .is_some_and(|r| matches!(r, "ota_in_progress_blocked" | "ota_already_in_progress"));
+                Self { code: if is_ota_blocked { ErrorCode::OtaInProgressBlocked } else { code.into() }, message, recoverable, details }
             }
             DaemonError::Io(io_err) => Self::daemon_unavailable(
                 format!("无法连接本地 mm3a-daemon 守护进程：{io_err}"),

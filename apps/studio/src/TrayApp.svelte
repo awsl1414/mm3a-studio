@@ -63,7 +63,7 @@ function handleKeydown(event: KeyboardEvent): void {
     void deviceStore.hideTrayWindow();
     return;
   }
-  if (automationStore.handleWindowKeydown(event)) {
+  if (automationStore.handleWindowKeydown(event, { isOtaLocked: deviceStore.isOtaLocked })) {
     return;
   }
   themeStore.handleGlobalKeydown(event);
@@ -127,6 +127,7 @@ let trayQuickPeqRows = $derived(
 );
 
 async function applyQuickPeqProfile(profile: QuickPeqProfile): Promise<void> {
+  if (deviceStore.isOtaLocked) return;
   await quickPeqStore.applyProfile(profile, () => {
     void deviceStore.focusMainWindowTab('eq_community');
   });
@@ -211,6 +212,17 @@ async function applyQuickPeqProfile(profile: QuickPeqProfile): Promise<void> {
         </button>
       </div>
     </header>
+
+    {#if deviceStore.isOtaLocked}
+      <div
+        role="alert"
+        data-testid="tray-ota-locked-banner"
+        class="mt-2 flex shrink-0 items-start gap-1.5 rounded-[var(--studio-radius-inner)] border border-accent-amber/55 bg-accent-amber/12 px-2.5 py-1.5 text-[11px] text-accent-amber"
+      >
+        <ShieldAlert class="mt-0.5 h-3.5 w-3.5 shrink-0" />
+        <span class="break-words leading-snug">{m.errors.byReason.ota_in_progress_blocked}</span>
+      </div>
+    {/if}
 
     {#if deviceStore.hardwareError && formattedError}
       <div
@@ -617,7 +629,7 @@ async function applyQuickPeqProfile(profile: QuickPeqProfile): Promise<void> {
                 <button
                   type="button"
                   data-testid="tray-quick-peq-item"
-                  disabled={pending}
+                  disabled={pending || deviceStore.isOtaLocked}
                   aria-pressed={active}
                   title={deviceStore.canWritePeqHardware
                     ? m.console.quickPeq.applyTooltip(profile.name)

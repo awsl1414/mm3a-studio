@@ -929,11 +929,8 @@ impl AutomationRuntime {
     }
 
     /// 执行单个快捷键动作并同步更新运行时观测记录。
-    pub async fn execute_hotkey_action(
-        &self,
-        studio: &StudioState,
-        action: HotkeyAction,
-    ) -> Result<StudioSnapshotDto, CommandError> {
+    pub async fn execute_hotkey_action(&self, studio: &StudioState, action: HotkeyAction) -> Result<StudioSnapshotDto, CommandError> {
+        if action != HotkeyAction::OpenTray { studio.ensure_not_ota_active("execute_hotkey_action")?; }
         let updated = match action {
             HotkeyAction::ToggleMute => studio.toggle_mute_async().await?,
             HotkeyAction::VolumeStepDown2 => studio.step_master_volume_async(-2, true).await?,
@@ -975,11 +972,8 @@ impl AutomationRuntime {
         Ok(updated)
     }
 
-    async fn apply_scene_action(
-        &self,
-        studio: &StudioState,
-        action: SceneAction,
-    ) -> Option<StudioSnapshotDto> {
+    async fn apply_scene_action(&self, studio: &StudioState, action: SceneAction) -> Option<StudioSnapshotDto> {
+        if studio.ensure_not_ota_active("apply_scene_action").is_err() { return None; }
         let mut latest_snapshot: Option<StudioSnapshotDto> = None;
         if let Some(source) = action.input_source
             && let Ok(snap) = studio.set_input_source_async(source).await
@@ -1008,12 +1002,9 @@ impl AutomationRuntime {
 
     /// 评估一次前台进程上下文；当规则通过防抖、冷却与去重后命中时，自动串行下发至 `StudioState`。
     pub async fn evaluate_foreground_process(
-        &self,
-        studio: &StudioState,
-        process_name: &str,
-        audio_output: Option<&str>,
-        now_ms_override: Option<u64>,
+        &self, studio: &StudioState, process_name: &str, audio_output: Option<&str>, now_ms_override: Option<u64>,
     ) -> Result<(AutomationStateDto, Option<StudioSnapshotDto>), CommandError> {
+        studio.ensure_not_ota_active("evaluate_foreground_process")?;
         let trimmed = process_name.trim();
         let maybe_action = {
             let mut guard = self
@@ -1047,11 +1038,8 @@ impl AutomationRuntime {
     /// 后台调度器专用轻量评估入口：仅在命中规则并产生新快照时克隆构建 `AutomationStateDto`，
     /// 避免常态轮询无命中周期重复加锁与深拷贝热键/规则集合。
     #[cfg(desktop)]
-    pub(crate) async fn evaluate_foreground_process_if_triggered(
-        &self,
-        studio: &StudioState,
-        process_name: &str,
-    ) -> Result<Option<(AutomationStateDto, StudioSnapshotDto)>, CommandError> {
+    pub(crate) async fn evaluate_foreground_process_if_triggered(&self, studio: &StudioState, process_name: &str) -> Result<Option<(AutomationStateDto, StudioSnapshotDto)>, CommandError> {
+        if studio.is_ota_active() { return Ok(None); }
         let trimmed = process_name.trim();
         let maybe_action = {
             let mut guard = self
@@ -1155,9 +1143,8 @@ pub mod desktop {
                     let app = app_handle.clone();
                     let rt = Arc::clone(&runtime);
                     async move {
-                        let Some(studio) = app.try_state::<StudioState>() else {
-                            return;
-                        };
+                        let Some(studio) = app.try_state::<StudioState>() else { return; };
+                        if studio.is_ota_active() { return; }
                         if let Ok(Some((state_dto, snap))) = rt
                             .evaluate_foreground_process_if_triggered(&studio, &process_name)
                             .await

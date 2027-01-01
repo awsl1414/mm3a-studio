@@ -674,15 +674,15 @@ pub fn focus_main_window_tab(app: &AppHandle, tab: Option<&str>) -> Result<(), C
         let _ = main.show();
         let _ = main.unminimize();
         let _ = main.set_focus();
-        // 即便主窗在前端首帧握手前被显式拉起（提前置位 `MainWindowReadyState::mark_shown`），
-        // 也立即触发幂等延迟预热，避免托盘浮窗延后到首次点击才同步冷建而卡顿主线程。
         schedule_post_ready_prewarm(app);
     } else {
-        // 当用户曾关闭驻留托盘并关闭主窗口时，按与冷启动一致的 Overlay 与 Ready-to-Show 形态安全重建。
         let rebuilt = build_rebuilt_main_window(app, strings.main_window_title)?;
         attach_main_window_lifecycle(app, &rebuilt, strings.main_window_title, true);
     }
-    if let Some(target_tab) = tab.map(str::trim).filter(|t| !t.is_empty()) {
+    if let Some(mut target_tab) = tab.map(str::trim).filter(|t| !t.is_empty()) {
+        if target_tab != "firmware" && app.try_state::<StudioState>().is_some_and(|s| s.is_ota_active()) {
+            notify_ota_exit_blocked(app); target_tab = "firmware";
+        }
         let _ = app.emit(NAVIGATE_EVENT, json!({ "tab": target_tab }));
     }
     let _ = hide_popover_window(app);

@@ -18,6 +18,7 @@ const BT_CODEC_AAC_SEID: u8 = 2;
 
 impl StudioState {
     pub fn set_ldac_enabled(&self, enabled: bool) -> Result<StudioSnapshotDto, CommandError> {
+        self.begin_control_write("set_ldac_enabled")?;
         self.mutate_connected(|snap| {
             if enabled && snap.multipoint_enabled {
                 return Err(CommandError::invalid_args(
@@ -35,6 +36,7 @@ impl StudioState {
         &self,
         enabled: bool,
     ) -> Result<StudioSnapshotDto, CommandError> {
+        self.begin_control_write("set_ldac_enabled")?;
         record_user_control_op();
         match self.resolve_active_backend().await {
             #[cfg(desktop)]
@@ -78,6 +80,7 @@ impl StudioState {
     }
 
     pub async fn bt_enter_pairing_async(&self) -> Result<StudioSnapshotDto, CommandError> {
+        self.begin_control_write("bt_enter_pairing")?;
         record_user_control_op();
         match self.resolve_active_backend().await {
             #[cfg(desktop)]
@@ -134,6 +137,7 @@ impl StudioState {
     }
 
     pub async fn bt_clear_pdl_async(&self) -> Result<StudioSnapshotDto, CommandError> {
+        self.begin_control_write("bt_clear_pdl")?;
         record_user_control_op();
         let clear_vu = |snap: &mut StudioSnapshotDto| {
             if let Some(vu) = &mut snap.vu {
@@ -185,6 +189,7 @@ impl StudioState {
         &self,
         confirmed: bool,
     ) -> Result<StudioSnapshotDto, CommandError> {
+        self.begin_control_write("clear_bt_pair_and_power_off")?;
         if !confirmed {
             return Err(CommandError::invalid_args(
                 "HID 0x05 将清空蓝牙配对表并立即关机，必须显式二次确认（勘误 E-11）",
@@ -288,6 +293,7 @@ impl StudioState {
         disable_ldac_automatically: bool,
         persistence: SwitchPersistenceMode,
     ) -> Result<StudioSnapshotDto, CommandError> {
+        self.begin_control_write("set_multipoint_labs")?;
         if enabled && (!acknowledge_labs_risk || !disable_ldac_automatically) {
             return Err(CommandError::invalid_args(
                 "启用蓝牙一拖二 Labs 前必须确认实验风险并自动关闭 Sony LDAC 以防 A2DP 内存缓冲冲突",

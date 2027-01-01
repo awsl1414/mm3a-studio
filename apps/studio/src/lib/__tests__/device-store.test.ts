@@ -1642,4 +1642,65 @@ describe('DeviceStore 初始化竞态、revision 去重、错误处理与 Flash 
 
     store.destroy();
   });
+
+  it('OTA 活动阶段锁定全部硬件写能力标志并拦截跨窗 onNavigate 切离 firmware 页签', async () => {
+    const transport = new MockStudioTransport('V2Full');
+    const navBox: { cb?: (tab: string) => void } = {};
+    const origSubscribe = transport.subscribeNavigate.bind(transport);
+    transport.subscribeNavigate = async (cb) => {
+      navBox.cb = cb as (tab: string) => void;
+      return origSubscribe(cb);
+    };
+
+    const toast = new ToastStore();
+    const store = new DeviceStore({ transport, logs: new LogsStore(), toast });
+    await store.init();
+    store.activeSection = 'firmware';
+
+    for (const phase of ['handshaking', 'streaming', 'post_commit_hold'] as const) {
+      const otaSnap = structuredClone(store.snapshot);
+      otaSnap.revision += 1;
+      otaSnap.connected = true;
+      otaSnap.ota = {
+        ...otaSnap.ota,
+        phase,
+        holdRemainingMs: phase === 'post_commit_hold' ? 4_000 : 0,
+      };
+      expect(store.applySnapshot(otaSnap)).toBe(true);
+      expect(store.isOtaLocked).toBe(true);
+      expect(store.canSwitchInput).toBe(false);
+      expect(store.canControlMasterVolume).toBe(false);
+      expect(store.canControlAutoSleep).toBe(false);
+      expect(store.canControlOffTimer).toBe(false);
+      expect(store.canControlLedRgb).toBe(false);
+      expect(store.canControlLedBlackout).toBe(false);
+      expect(store.canControlBtGameMode).toBe(false);
+      expect(store.canControlBootConfig).toBe(false);
+      expect(store.canControlBalanceAndMono).toBe(false);
+      expect(store.canReverseLr).toBe(false);
+      expect(store.canUseBtAdvanced).toBe(false);
+      expect(store.canWritePeqHardware).toBe(false);
+      expect(store.canSwitchEqPreset).toBe(false);
+      expect(store.canTogglePromptTone).toBe(false);
+      expect(store.canToggleLdac).toBe(false);
+      expect(store.canTriggerDangerPowerOff).toBe(false);
+      expect(store.canUseUsbDebug).toBe(false);
+
+      navBox.cb?.('console');
+      expect(store.activeSection).toBe('firmware');
+    }
+
+    const doneSnap = structuredClone(store.snapshot);
+    doneSnap.revision += 1;
+    doneSnap.ota = { ...doneSnap.ota, phase: 'completed', holdRemainingMs: 0 };
+    expect(store.applySnapshot(doneSnap)).toBe(true);
+    expect(store.isOtaLocked).toBe(false);
+    expect(store.canSwitchInput).toBe(true);
+
+    navBox.cb?.('console');
+    expect(store.activeSection).toBe('console');
+
+    toast.destroy();
+    store.destroy();
+  });
 });

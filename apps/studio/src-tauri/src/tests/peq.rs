@@ -594,3 +594,62 @@ async fn hardware_peq_readback_normalization_hydration_and_preset_isolation() {
 
     assert_ble_18_band_readback_and_preview().await;
 }
+
+#[tokio::test]
+async fn control_write_epoch_prevents_stale_readback_overwrite() {
+    use mm3a_core::{ControllerTiming, InMemoryPreferenceStore, Mm3aController};
+    use mm3a_transport::InMemoryMockTransport;
+
+    let usb_mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full));
+    let ctrl = Arc::new(Mm3aController::with_timing(
+        Some(usb_mock),
+        None,
+        ControllerTiming::fast_for_tests(),
+    ));
+    let state = StudioState::production(
+        Arc::new(InMemoryPreferenceStore::default()),
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        Some(Arc::clone(&ctrl)),
+        None,
+        unique_temp_dir("w112b-control-write-epoch"),
+    );
+
+    let initial = state.refresh_snapshot_async().await.unwrap();
+    assert!(initial.connected);
+
+    // 捕获回读代际后模拟用户并发写入了新的 Monitor 预设与 PEQ 曲线
+    let epoch_before = state.control_write_epoch();
+    let new_bands = default_peq_bands()
+        .into_iter()
+        .enumerate()
+        .map(|(idx, mut b)| {
+            if idx == 0 {
+                b.gain_db = 4.0;
+            }
+            b
+        })
+        .collect::<Vec<_>>();
+    let after_write = state
+        .apply_peq_bands_async(new_bands, -2.5, false)
+        .await
+        .unwrap();
+    assert!(state.control_write_epoch() > epoch_before);
+    assert_eq!(after_write.eq_preset, EqPreset::CustomPeq);
+    assert!((after_write.peq_bands[0].gain_db - 4.0).abs() < 0.05);
+
+    // 过时回读到达时必须被 control_write_epoch 拦下，严禁覆写新编辑曲线与预设
+    let stale_bands = default_peq_bands();
+    let after_stale = state
+        .apply_hardware_eq_preset_for_test(EqPreset::Monitor, Some(stale_bands), Some(0.0), epoch_before)
+        .unwrap();
+    assert_eq!(after_stale.eq_preset, EqPreset::CustomPeq);
+    assert!((after_stale.peq_bands[0].gain_db - 4.0).abs() < 0.05);
+    assert!((after_stale.pre_gain_db - after_write.pre_gain_db).abs() < 0.05);
+
+    // 使用当前最新代际时允许正常写回
+    let latest_epoch = state.control_write_epoch();
+    let updated = state
+        .apply_hardware_eq_preset_for_test(EqPreset::Monitor, None, None, latest_epoch)
+        .unwrap();
+    assert_eq!(updated.eq_preset, EqPreset::Monitor);
+}

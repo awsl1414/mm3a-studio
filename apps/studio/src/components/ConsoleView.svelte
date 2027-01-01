@@ -635,7 +635,7 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
           class="border-t border-studio-border-soft pt-3"
         >
           {#snippet badge()}
-            <PersistencePolicyControl switchId="mono_downmix" />
+            <PersistencePolicyControl switchId="mono_downmix" disabled={!consoleState.canControlBalanceAndMono} />
           {/snippet}
           {#snippet control()}
             <StudioSwitch

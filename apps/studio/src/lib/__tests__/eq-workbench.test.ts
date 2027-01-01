@@ -1016,4 +1016,75 @@ describe('18 段硬件 PEQ 能力发现、MM3A 段数预设、Bank 分组与社�
     hwLimit = 8;
     expect(hwLimit).toBe(8);
   });
+
+  it('CUJ-1 健壮性：断连保留 prePreviewDraft、精选预设清空预览、Undo 同步清横幅、防连点写锁与 18→8 截断报告', async () => {
+    let hwLimit = 18;
+    let resolveWrite!: (ok: boolean) => void;
+    let writeCalls = 0;
+
+    const wb = new EqWorkbenchStore({
+      getHardwareBandLimit: () => hwLimit,
+      applyToDevice: () => {
+        writeCalls += 1;
+        return new Promise<boolean>((resolve) => {
+          resolveWrite = resolve;
+        });
+      },
+    });
+
+    // 1. 编辑草稿 +4 dB -> 预览社区预设 A -> 断连 -> 退出预览仍还原 +4 dB
+    wb.syncFromDevice(createFlatPeqBands(), 0, false);
+    wb.updateBand(0, { gain_db: 4.0 }, true);
+    const previewBandsA = createFlatPeqBands().map((b, i) =>
+      i === 0 ? { ...b, gain_db: -3.5 } : b,
+    );
+    wb.loadExternalPreset(previewBandsA, -2.0, 'Community A');
+    expect(wb.bands[0].gain_db).toBe(-3.5);
+    expect(wb.previewSourceLabel).toBe('Community A');
+
+    wb.clearDeviceTransientState('disconnected');
+    expect(wb.previewSourceLabel).toBe('Community A');
+    wb.clearPreviewSource();
+    expect(wb.previewSourceLabel).toBeNull();
+    expect(wb.bands[0].gain_db).toBe(4.0);
+
+    // 2. 预览 A -> Undo 同步清除预览横幅
+    wb.loadExternalPreset(previewBandsA, -2.0, 'Community A');
+    expect(wb.previewSourceLabel).toBe('Community A');
+    expect(wb.undo()).toBe(true);
+    expect(wb.previewSourceLabel).toBeNull();
+    expect(wb.bands[0].gain_db).toBe(4.0);
+
+    // 3. 预览 A -> 加载精选预设 -> 再预览 B -> 退出预览还原精选预设（而非老草稿）
+    wb.loadExternalPreset(previewBandsA, -2.0, 'Community A');
+    expect(wb.loadCuratedPreset('mm3a_vdsf_reference_8b')).toBe(true);
+    const curatedBand0Gain = wb.bands[0].gain_db;
+    const previewBandsB = createFlatPeqBands().map((b, i) =>
+      i === 0 ? { ...b, gain_db: 6.0 } : b,
+    );
+    wb.loadExternalPreset(previewBandsB, -6.0, 'Community B');
+    wb.clearPreviewSource();
+    expect(wb.bands[0].gain_db).toBe(curatedBand0Gain);
+
+    // 4. 18 段脏草稿切回 8 段硬件并写入：并发双击仅发 1 次请求，且返回 truncatedCount
+    const eighteenActive = Array.from({ length: 18 }, (_, i) => ({
+      index: i,
+      freq_hz: 31 + i * 200,
+      q: 1.0,
+      gain_db: i % 2 === 0 ? 1.5 : -1.5,
+      filter_type: 'Peaking' as const,
+    }));
+    wb.syncFromDevice(eighteenActive, -2.0, true);
+    hwLimit = 8;
+    const p1 = wb.writeToDeviceWithReport(true);
+    const p2 = wb.writeToDeviceWithReport(true);
+    expect(wb.isWritingHardware).toBe(true);
+    expect(writeCalls).toBe(1);
+    resolveWrite(true);
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1).toEqual({ ok: true, truncatedCount: 10 });
+    expect(r2).toEqual({ ok: false, truncatedCount: 0 });
+    expect(wb.isWritingHardware).toBe(false);
+    expect(wb.lastWriteTruncatedCount).toBe(10);
+  });
 });

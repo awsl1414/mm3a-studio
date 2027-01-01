@@ -355,8 +355,8 @@ export class AppShellController {
     let readyRafId: number | null = null;
     let readyFallbackTimer: ReturnType<typeof setTimeout> | null = null;
     let compactNavMql: MediaQueryList | null = null;
-    const unsubContextReset = deviceStore.subscribeDeviceContextReset(() => {
-      eqWorkbenchStore.clearDeviceTransientState();
+    const unsubContextReset = deviceStore.subscribeDeviceContextReset((reason) => {
+      eqWorkbenchStore.clearDeviceTransientState(reason);
     });
 
     const handleCompactNavChange = (event: MediaQueryListEvent) => {
@@ -507,7 +507,7 @@ export class AppShellController {
 
   handleMainKeydown = (event: KeyboardEvent): void => {
     if (!this.isMobileShell && this.resolvedPlatform.supportsGlobalShortcuts) {
-      if (automationStore.handleWindowKeydown(event)) {
+      if (automationStore.handleWindowKeydown(event, { isOtaLocked: this.isOtaNavLocked })) {
         return;
       }
     }

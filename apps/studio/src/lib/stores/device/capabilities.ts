@@ -5,8 +5,10 @@ import {
 } from '../../platform-registry';
 import { isTauriRuntime } from '../../transport';
 import type { DeviceCapabilities, PlatformCapabilities, StudioSnapshotDto } from '../../types';
+import { isOtaPhaseActive } from '../ota-helpers';
 
 export interface DerivedDeviceFlags {
+  isOtaLocked: boolean;
   flashWearOnPreGain: boolean;
   showStockFlashGuard: boolean;
   canSwitchInput: boolean;
@@ -34,55 +36,64 @@ export interface DerivedDeviceFlags {
 }
 
 export function deriveDeviceFlags(snapshot: StudioSnapshotDto): DerivedDeviceFlags {
+  const isOtaLocked =
+    isOtaPhaseActive(snapshot.ota.phase) || snapshot.ota.holdRemainingMs > 0;
   const isOnline = snapshot.connected;
+  const canMutate = isOnline && !isOtaLocked;
   const caps: DeviceCapabilities = snapshot.capabilities;
   const hasWearBug = caps.has_stock_pre_gain_flash_wear_bug;
   const canControlOffTimer =
-    isOnline &&
+    canMutate &&
     snapshot.canControlOffTimer &&
     snapshot.transportMode !== 'ble_gaia' &&
     snapshot.transportMode !== 'ble_gatt' &&
     snapshot.transportMode !== 'preview_ble_gatt';
-  const isPureBleConnection = isOnline && !canControlOffTimer;
-  const canControlLedRgb = isOnline && (caps.supports_hid_led_rgb || caps.supports_ble_gaia_f31);
+  const isPureBleConnection =
+    isOnline &&
+    (!snapshot.canControlOffTimer ||
+      snapshot.transportMode === 'ble_gaia' ||
+      snapshot.transportMode === 'ble_gatt' ||
+      snapshot.transportMode === 'preview_ble_gatt');
+  const canControlLedRgb = canMutate && (caps.supports_hid_led_rgb || caps.supports_ble_gaia_f31);
   const isDebugTrack = isOnline && snapshot.firmwareTrack === 'V2Debug';
 
   return {
+    isOtaLocked,
     flashWearOnPreGain: hasWearBug,
     showStockFlashGuard: isOnline && hasWearBug,
-    canSwitchInput: isOnline && (caps.supports_hid_input_switch || caps.supports_ble_gaia_f23),
+    canSwitchInput: canMutate && (caps.supports_hid_input_switch || caps.supports_ble_gaia_f23),
     canControlMasterVolume:
-      isOnline && !hasWearBug && (caps.supports_hid_master_vol || caps.supports_ble_gaia_f31),
+      canMutate && !hasWearBug && (caps.supports_hid_master_vol || caps.supports_ble_gaia_f31),
     isV2LiteUacVolumeOnly:
       isOnline &&
       !hasWearBug &&
       caps.supports_uac_master_vol &&
       !caps.supports_hid_master_vol &&
       !caps.supports_ble_gaia_f31,
-    canControlAutoSleep: isOnline && (caps.supports_hid_auto_sleep || caps.supports_ble_gaia_f31),
+    canControlAutoSleep: canMutate && (caps.supports_hid_auto_sleep || caps.supports_ble_gaia_f31),
     canControlOffTimer,
     isPureBleConnection,
     activeTransportLogLevel: isPureBleConnection ? 'BLE' : 'USB',
     canControlLedRgb,
     canControlLedBlackout: canControlLedRgb,
     canControlBtGameMode: canControlLedRgb,
-    canControlBootConfig: isOnline && (caps.supports_hid_boot_config || caps.supports_ble_gaia_f31),
+    canControlBootConfig: canMutate && (caps.supports_hid_boot_config || caps.supports_ble_gaia_f31),
     canControlBalanceAndMono:
-      isOnline && (caps.supports_hid_master_vol || caps.supports_ble_gaia_f31),
-    canReverseLr: isOnline && (caps.supports_hid_lr_reverse || caps.supports_ble_gaia_f30),
-    canUseBtAdvanced: isOnline && (caps.supports_hid_snapshot || caps.supports_ble_gaia_f31),
+      canMutate && (caps.supports_hid_master_vol || caps.supports_ble_gaia_f31),
+    canReverseLr: canMutate && (caps.supports_hid_lr_reverse || caps.supports_ble_gaia_f30),
+    canUseBtAdvanced: canMutate && (caps.supports_hid_snapshot || caps.supports_ble_gaia_f31),
     canEditPeq: isOnline,
     canWritePeqHardware:
-      isOnline &&
+      canMutate &&
       caps.max_peq_bands > 0 &&
       snapshot.transportMode !== 'disconnected' &&
       snapshot.transportMode !== 'powered_off',
-    canSwitchEqPreset: isOnline,
-    canTogglePromptTone: isOnline,
-    canToggleLdac: isOnline && !snapshot.multipointEnabled,
-    canTriggerDangerPowerOff: isOnline,
+    canSwitchEqPreset: canMutate,
+    canTogglePromptTone: canMutate,
+    canToggleLdac: canMutate && !snapshot.multipointEnabled,
+    canTriggerDangerPowerOff: canMutate,
     isDebugTrack,
-    canUseUsbDebug: isDebugTrack && !isPureBleConnection,
+    canUseUsbDebug: isDebugTrack && !isPureBleConnection && !isOtaLocked,
   };
 }
 

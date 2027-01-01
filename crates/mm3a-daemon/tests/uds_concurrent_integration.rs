@@ -848,3 +848,89 @@ async fn daemon_read_peq_bands_rpc_roundtrips_8_and_18_band_hardware() {
     let _ = shutdown_tx.send(true);
     handle.await.unwrap().unwrap();
 }
+
+#[tokio::test]
+async fn ota_in_progress_immediately_blocks_mutating_rpcs_and_foreground_automation() {
+    let sock = unique_socket_path("ota-mutex");
+    let (shutdown_tx, handle, runtime) = spawn_daemon(sock.clone(), FirmwareTrack::V2Full).await;
+
+    runtime.set_automation_rules(vec![mm3a_core::SceneRule {
+        id: "rule-cs2".to_owned(),
+        app_name: "CS2".to_owned(),
+        process_hint: "cs2".to_owned(),
+        audio_output_hint: None,
+        input_source: Some(InputSource::Usb),
+        eq_preset: Some(mm3a_protocol::EqPreset::Game),
+        bt_game_mode: Some(true),
+        priority: 10,
+        cooldown_ms: 0,
+        enabled: true,
+    }]);
+
+    // 模拟 OTA 活动状态（通过测试直接调 DaemonRuntime 的公共 UDS 写路径）
+    let mut client = DaemonClient::connect(&sock, "ota-mutex-client")
+        .await
+        .unwrap();
+    // 借用真实 ota.start 预检失败回滚校验：先构造写锁占用场景，再验证 dispatch_mutating 快速拒绝
+    let ota_fot = std::env::temp_dir().join(format!("mm3a-daemon-ota-mutex-{}.fot", std::process::id()));
+    let receipt = std::env::temp_dir().join(format!("mm3a-daemon-ota-mutex-{}.json", std::process::id()));
+    std::fs::write(&ota_fot, mm3a_fot::build_default_synthetic_fot()).unwrap();
+
+    // 经真实 BLE 链路启动 OTA；在刷写与保连期间所有并发写 RPC 必须立即拒绝零排队
+    runtime.controller().detach_hid().await;
+    let start_rsp = client
+        .call(
+            RpcMethod::OtaStart,
+            json!({
+                "fotPath": ota_fot,
+                "currentSource": "Bluetooth",
+                "usbCableDisconnected": true,
+                "acPowerStable": true,
+                "receiptPath": receipt,
+                "packetPacingMs": 1,
+                "postCommitHoldMs": 5000,
+            }),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(start_rsp.ok, "ota.start 失败：{start_rsp:?}");
+    assert!(runtime.is_ota_in_progress());
+
+    let mutating_calls = [
+        (RpcMethod::DeviceSetInputSource, json!({ "source": "Usb" })),
+        (RpcMethod::DevicePowerOff, json!({})),
+        (
+            RpcMethod::PeqApplyBands,
+            json!({
+                "bands": [],
+                "sampleRateHz": 48_000.0,
+                "preGainDb": 0.0,
+                "persist": false,
+            }),
+        ),
+    ];
+
+    for (method, params) in mutating_calls {
+        let rsp = client.call(method, params, None).await.unwrap();
+        assert!(!rsp.ok, "OTA 活动期间 {method:?} 必须被立即拒绝");
+        let err = rsp.error.unwrap();
+        assert_eq!(err.code, RpcErrorCode::OtaPreflightFailed);
+        assert_eq!(
+            err.details.as_ref().and_then(|d| d.get("reason")),
+            Some(&json!("ota_in_progress_blocked"))
+        );
+    }
+
+    let auto_err = runtime
+        .evaluate_foreground_process("cs2")
+        .await
+        .unwrap_err();
+    assert!(auto_err.to_string().contains("ota_in_progress_blocked"));
+
+    let _ = std::fs::remove_file(&ota_fot);
+    let _ = std::fs::remove_file(&receipt);
+    drop(client);
+    let _ = shutdown_tx.send(true);
+    handle.await.unwrap().unwrap();
+}

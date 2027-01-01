@@ -160,6 +160,7 @@ export class DeviceStore extends DeviceActionDelegates {
     return resolved;
   });
   private readonly flags = $derived.by(() => deriveDeviceFlags(this.snapshot));
+  isOtaLocked = $derived(this.flags.isOtaLocked);
   flashWearOnPreGain = $derived(this.flags.flashWearOnPreGain);
   showStockFlashGuard = $derived(this.flags.showStockFlashGuard);
   canSwitchInput = $derived(this.flags.canSwitchInput);
@@ -359,6 +360,12 @@ export class DeviceStore extends DeviceActionDelegates {
           this.applyVuTelemetry(vu);
         },
         onNavigate: (tab) => {
+          if (tab !== 'firmware' && this.isOtaLocked) {
+            this.activeSection = 'firmware';
+            this.toast?.pushNotice({ kind: 'ota_navigation_locked' });
+            this.logs.push('WARN', 'OTA_GUARD', `Navigation to ${tab} blocked while OTA active`);
+            return;
+          }
           this.activeSection = tab;
         },
         onPowerLifecycle: (status) => {
