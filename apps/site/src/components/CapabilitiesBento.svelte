@@ -1,12 +1,12 @@
 <script lang="ts">
-import { Bot, Cpu, Gauge, Radio, SlidersHorizontal, Sparkles } from '@lucide/svelte';
+import { ArrowUpRight, Bot, Cpu, Gauge, Radio, SlidersHorizontal, Sparkles } from '@lucide/svelte';
 import {
   computeCurvePaths,
   PEQ_PREVIEW_PRESETS,
   type PeqBandSpec,
   sampleCurvePoint,
 } from '../lib/acoustic-curve';
-import { FLAGSHIP_MASCOTS, HARDWARE_INPUTS, pickText } from '../lib/site-data';
+import { FLAGSHIP_MASCOTS, HARDWARE_INPUTS, MOONDROP_HUB_URL, pickText } from '../lib/site-data';
 import {
   prefersReducedMotion,
   SPRING_CURVE,
@@ -386,7 +386,7 @@ function toggleMascotMood() {
           <div class="mt-5 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
             <div class="rounded-[var(--r-inner)] border border-[var(--border)] bg-[var(--bg-subtle)] px-3.5 py-2.5">
               <div class="text-xs font-semibold text-[var(--ink)]">
-                {isZh ? '键盘音量键直控' : 'OS Volume Keys'}
+                {isZh ? 'USB 键盘音量键直控' : 'USB OS Volume Keys'}
               </div>
               <div class="mt-0.5 text-[11px] text-[var(--ink-muted)]">
                 {isZh ? '内存实时生效，不损存储' : 'Keyboard keys, zero storage wear'}
@@ -685,18 +685,34 @@ function toggleMascotMood() {
           </div>
           <p class="mt-3 text-sm leading-relaxed text-[var(--ink-secondary)]">
             {#if isZh}
-              直接浏览、收藏并试听水月雨官方社区（hub.moondroplab.tech）的精选曲线，支持中国区与国际区账号云同步。试听不满意退出即 100% 无损还原，再也不怕覆盖自己的调音。
+              直接浏览、收藏并试听水月雨官方社区（<a
+                href={MOONDROP_HUB_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                class="hub-link inline-flex items-baseline gap-0.5 font-medium text-[var(--accent)] no-underline underline-offset-4 hover:underline"
+              ><span>hub.moondroplab.tech</span><ArrowUpRight size={12} aria-hidden="true" class="hub-link-arrow shrink-0 self-center" /></a>）的精选曲线，支持中国区与国际区账号云同步。试听不满意退出即 100% 无损还原，再也不怕覆盖自己的调音。
             {:else}
-              Browse and audition community curves straight from hub.moondroplab.tech with CN & Global cloud sync. Exit auditioning anytime to restore your own tuning 100% losslessly.
+              Browse and audition community curves straight from <a
+                href={MOONDROP_HUB_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                class="hub-link inline-flex items-baseline gap-0.5 font-medium text-[var(--accent)] no-underline underline-offset-4 hover:underline"
+              ><span>hub.moondroplab.tech</span><ArrowUpRight size={12} aria-hidden="true" class="hub-link-arrow shrink-0 self-center" /></a> with CN &amp; Global cloud sync. Exit auditioning anytime to restore your own tuning 100% losslessly.
             {/if}
           </p>
         </div>
 
         <div class="mt-5 rounded-[var(--r-inner)] border border-[var(--border)] bg-[var(--bg-subtle)] p-3.5">
           <div class="flex items-center justify-between gap-2">
-            <span class="font-metrology text-xs font-medium text-[var(--ink)]">
-              hub.moondroplab.tech
-            </span>
+            <a
+              href={MOONDROP_HUB_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              class="hub-link font-metrology inline-flex min-w-0 items-center gap-1 rounded-md text-xs font-medium text-[var(--ink)] no-underline underline-offset-4 hover:text-[var(--accent)] hover:underline"
+            >
+              <span class="truncate">hub.moondroplab.tech</span>
+              <ArrowUpRight size={12} aria-hidden="true" class="hub-link-arrow shrink-0 text-[var(--accent)]" />
+            </a>
             <span
               class="shrink-0 rounded-full bg-[var(--safe-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--safe)]"
             >
@@ -740,7 +756,7 @@ function toggleMascotMood() {
         <div class="mt-5 rounded-[var(--r-inner)] border border-[var(--border)] bg-[var(--bg-subtle)] p-3.5">
           <div class="flex items-center justify-between gap-2">
             <span class="text-xs font-semibold text-[var(--ink)]">
-              {isZh ? '严格只读 · 绝不乱改音箱' : 'Strictly Read-Only Boundary'}
+              {isZh ? '严格只读 · 仅提供建议' : 'Strictly Read-Only · Advice Only'}
             </span>
             <span
               class="shrink-0 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
@@ -1026,11 +1042,30 @@ function toggleMascotMood() {
     animation: mascot-pop-in 380ms var(--ease-spring-pop) both;
   }
 
+  .hub-link {
+    transition: color 180ms var(--ease-out);
+  }
+
+  .hub-link :global(.hub-link-arrow) {
+    transition: transform 200ms var(--ease-out);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .hub-link:hover :global(.hub-link-arrow) {
+      transform: translate3d(1.5px, -1.5px, 0);
+    }
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .led-dot-pulse,
     .mascot-halo-ring,
     .mascot-portrait-pop {
       animation: none;
+    }
+
+    .hub-link,
+    .hub-link :global(.hub-link-arrow) {
+      transition-duration: 0.01ms;
     }
 
     .mascot-halo-ring {

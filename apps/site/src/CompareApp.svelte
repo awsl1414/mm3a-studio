@@ -28,7 +28,15 @@ import {
   FULL_TRACKS,
   type FullCompareCell,
 } from './lib/compare-data';
-import { DOCS_FEATURE_URL, DOCS_SPEC_URL, pickText, RELEASES_URL, REPO_URL } from './lib/site-data';
+import {
+  DOCS_FEATURE_URL,
+  DOCS_SPEC_URL,
+  MOONDROP_HUB_URL,
+  pickText,
+  RELEASES_ALL_URL,
+  RELEASES_URL,
+  REPO_URL,
+} from './lib/site-data';
 import { scheduleFastDom, scrollReveal, spotlightCard } from './lib/site-motion';
 import { type AppearanceMode, type SiteLocale, siteState } from './lib/site-state.svelte';
 
@@ -532,9 +540,9 @@ function handleWindowKeydown(event: KeyboardEvent) {
           </h1>
           <p class="mt-3.5 mb-0 text-base text-[var(--ink-secondary)]">
             {#if isZh}
-              按日常使用场景分组对比原厂 App、免刷机直接使用、轻量防爆音版（v2-lite）、全能旗舰版（v2-full）与进阶调试版（v2-debug）的每一项区别；软件连接后自动识别音箱当前版本。
+              按日常使用场景分组对比原厂 App / 网页版、免刷机直接使用、轻量防爆音版（v2-lite）、全能旗舰版（v2-full）与进阶调试版（v2-debug）的每一项区别；软件连接后自动识别音箱当前版本。
             {:else}
-              Compare the Official App, Zero-Flash Studio, v2-lite, v2-full, and Advanced Debug across five everyday categories—MM3A Studio adapts automatically when your speaker connects.
+              Compare the Official App / Web, Zero-Flash Studio, v2-lite, v2-full, and Advanced Debug across five everyday categories—MM3A Studio adapts automatically when your speaker connects.
             {/if}
           </p>
         </div>
@@ -613,12 +621,12 @@ function handleWindowKeydown(event: KeyboardEvent) {
             </div>
           </div>
 
-          <!-- 桌面端圆角液态玻璃分组表格卡片 -->
+          <!-- 桌面端圆角液态玻璃分组表格卡片（窄桌面端支持平滑横向滚动） -->
           <div
             {@attach spotlightCard}
-            class="site-card site-card-spotlight hidden overflow-hidden lg:block"
+            class="site-card site-card-spotlight hidden overflow-x-auto lg:block"
           >
-            <table class="w-full table-fixed border-collapse text-left">
+            <table class="w-full min-w-[920px] table-fixed border-collapse text-left">
               <thead>
                 <tr class="border-b border-[var(--border)] bg-[var(--bg-subtle)]/55">
                   <th scope="col" class="w-[22%] px-5 py-3.5 text-xs font-semibold text-[var(--ink-muted)]">
@@ -799,6 +807,12 @@ function handleWindowKeydown(event: KeyboardEvent) {
             {isZh ? '下载中心' : 'Downloads'}
           </a>
           <a
+            href="./#faq"
+            class="text-[var(--ink-secondary)] no-underline hover:text-[var(--ink)]"
+          >
+            {isZh ? '常见问答' : 'FAQ'}
+          </a>
+          <a
             href={REPO_URL}
             target="_blank"
             rel="noopener noreferrer"
@@ -817,12 +831,30 @@ function handleWindowKeydown(event: KeyboardEvent) {
             <ArrowUpRight size={12} aria-hidden="true" />
           </a>
           <a
+            href={RELEASES_ALL_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="inline-flex items-center gap-1 text-[var(--ink-secondary)] no-underline hover:text-[var(--ink)]"
+          >
+            <span>{isZh ? '更新日志' : 'Changelog'}</span>
+            <ArrowUpRight size={12} aria-hidden="true" />
+          </a>
+          <a
             href={DOCS_SPEC_URL}
             target="_blank"
             rel="noopener noreferrer"
             class="inline-flex items-center gap-1 text-[var(--ink-secondary)] no-underline hover:text-[var(--ink)]"
           >
             <span>{isZh ? '开发者技术文档' : 'Developer Specs'}</span>
+            <ArrowUpRight size={12} aria-hidden="true" />
+          </a>
+          <a
+            href={MOONDROP_HUB_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="inline-flex items-center gap-1 text-[var(--ink-secondary)] no-underline hover:text-[var(--ink)]"
+          >
+            <span>{isZh ? '水月雨社区' : 'MOONDROP Hub'}</span>
             <ArrowUpRight size={12} aria-hidden="true" />
           </a>
         </div>

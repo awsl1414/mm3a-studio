@@ -463,12 +463,12 @@ make install-udev</code></pre>
                   <div class="w-full max-w-[280px] space-y-3">
                     <div class="rounded-[var(--r-inner)] border border-[var(--border)] bg-[var(--bg-subtle)] p-4">
                       <div class="text-xs font-semibold text-[var(--accent)]">
-                        {isZh ? '蓝牙无线路径 · 有线直连筹备中' : 'Bluetooth Path · USB-C OTG Planned'}
+                        {isZh ? '蓝牙无线控制 · 社区 · AI · 无线升级' : 'Bluetooth · Hub · AI · Wireless OTA'}
                       </div>
                       <p class="mt-1.5 text-xs leading-relaxed text-[var(--ink-secondary)]">
                         {isZh
-                          ? '当前版本提供完整调音工作台预览、水月雨社区与蓝牙路径界面；USB-C OTG 有线直连将在后续版本逐步开放。'
-                          : 'Current builds include full tuning workbench previews, MOONDROP Hub sync, and the Bluetooth path UI; USB-C OTG wired direct control is planned for a later release.'}
+                          ? '支持蓝牙无线连接 MM3A 控制参数、无损试听水月雨社区曲线、咨询只读 AI 顾问及无线固件升级（暂不支持 Android USB 有线控制）。'
+                          : 'Connect over Bluetooth for device control, lossless MOONDROP Hub presets, read-only AI guidance, and wireless firmware updates (USB wired control is not supported on Android).'}
                       </p>
                     </div>
                     <div class="rounded-[var(--r-inner)] border border-[var(--border)] bg-[var(--bg-subtle)] p-4">

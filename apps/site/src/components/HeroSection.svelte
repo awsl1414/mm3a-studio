@@ -234,9 +234,9 @@ const attachHeroAmbientPointer: Attachment<HTMLElement> = (node) => {
         style:--hero-delay="130ms"
       >
         {#if isZh}
-          告别只能手机调音、背面盲按切源与切源爆音。专为水月雨 MOONDROP MM3A 打造，免刷机开箱即可在电脑和手机上调音，还能通过纯蓝牙无线安全升级解锁键盘音量键、5 路一键直切与 18 段专业 PEQ。
+          告别受限于手机与网页标签、背面盲按切源与切源爆音。专为水月雨 MOONDROP MM3A 打造，免刷机开箱即可在电脑和手机上调音，还能通过纯蓝牙无线安全升级解锁 USB 键盘音量键、5 路一键直切与 18 段专业 PEQ。
         {:else}
-          Say goodbye to phone-only control, rear-knob guesswork, and loud switching pops. Built for MOONDROP MM3A, it works zero-flash out of the box—and safely unlocks OS volume keys, 5-input direct switching, and 18-band PEQ over wireless Bluetooth.
+          Go beyond juggling phone apps and web tabs, rear-knob guesswork, and loud switching pops. Built for MOONDROP MM3A, it works zero-flash out of the box—and safely unlocks USB OS volume keys, 5-input direct switching, and 18-band PEQ over wireless Bluetooth.
         {/if}
       </p>
 

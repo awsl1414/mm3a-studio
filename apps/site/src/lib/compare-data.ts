@@ -41,8 +41,8 @@ export const FULL_TRACKS: readonly FullTrackMeta[] = [
   {
     id: 'official',
     shortTitle: { zh: '原厂基准', en: 'Official' },
-    title: { zh: '原厂 App + 原厂固件', en: 'Official App + Stock' },
-    subtitle: { zh: '仅手机端基础控制', en: 'Mobile-only baseline' },
+    title: { zh: '原厂 App / 网页版 + 原厂固件', en: 'Official App / Web + Stock' },
+    subtitle: { zh: '手机 App + 浏览器网页版', en: 'Mobile app + Web browser' },
     flashNote: { zh: '原厂 1.2.5 出厂状态', en: 'Stock 1.2.5 out of box' },
   },
   {
@@ -57,7 +57,7 @@ export const FULL_TRACKS: readonly FullTrackMeta[] = [
     shortTitle: { zh: 'v2-lite', en: 'v2-lite' },
     title: { zh: 'Studio + v2-lite', en: 'Studio + v2-lite' },
     subtitle: { zh: '轻量防爆音版', en: 'Lightweight pop-free' },
-    flashNote: { zh: '键盘音量键 · 静音防爆音', en: 'OS volume · pop-free' },
+    flashNote: { zh: '调音防爆音 · USB 键盘音量', en: 'Anti-pop guard · USB OS keys' },
   },
   {
     id: 'v2-full',
@@ -84,8 +84,8 @@ export const FULL_COMPARE_CATEGORIES: readonly FullCompareCategory[] = [
     navLabel: { zh: '平台与连接', en: 'Platforms' },
     title: { zh: '支持设备与连接稳定性', en: 'Platforms & Link Stability' },
     subtitle: {
-      zh: '从只能用手机调音，升级到电脑、手机、命令行全平台原生覆盖，有线和蓝牙无缝衔接不断联。',
-      en: 'Go beyond a single phone app with native desktop, mobile, and CLI control plus seamless USB and Bluetooth switching.',
+      zh: '官方提供手机 App 与浏览器网页版；MM3A Studio 扩展到桌面、手机与命令行全 5 端原生覆盖，离线可用且有线蓝牙协同。',
+      en: 'Go beyond mobile app and web browser tabs with native desktop, mobile, and CLI control—offline-ready with seamless USB and Bluetooth switching.',
     },
     dimensionTag: { zh: '6 项对比', en: '6 items' },
     rows: [
@@ -94,14 +94,14 @@ export const FULL_COMPARE_CATEGORIES: readonly FullCompareCategory[] = [
         label: { zh: '电脑桌面控制软件', en: 'Native Desktop Studio' },
         hint: { zh: 'macOS / Windows / Linux', en: 'macOS / Windows / Linux' },
         cells: {
-          official: { tone: 'none', text: { zh: '—', en: '—' } },
+          official: { tone: 'muted', text: { zh: '浏览器网页版', en: 'Web browser tab' } },
           'studio-stock': {
             tone: 'check',
             text: { zh: '主控台 + 托盘浮窗 + 桌宠', en: 'Studio + tray + companion' },
           },
           'v2-lite': {
             tone: 'check',
-            text: { zh: '三窗口 + 系统音量键', en: '3 windows + OS keys' },
+            text: { zh: '三窗口 + USB 键盘音量', en: '3 windows + USB OS keys' },
           },
           'v2-full': {
             tone: 'accent',
@@ -117,19 +117,22 @@ export const FULL_COMPARE_CATEGORIES: readonly FullCompareCategory[] = [
         id: 'mobile-apps',
         label: { zh: '手机和平板端应用', en: 'Mobile Native Apps' },
         hint: {
-          zh: 'iOS / Android 蓝牙路径与预览（USB-C 有线直连筹备中）',
-          en: 'iOS & Android Bluetooth path & preview (USB-C OTG planned)',
+          zh: 'iOS / Android 蓝牙控制、社区、AI 与无线升级（暂不含 Android USB 有线）',
+          en: 'iOS & Android Bluetooth, Hub, AI & wireless OTA (no Android USB wired)',
         },
         cells: {
-          official: { tone: 'muted', text: { zh: '基础手机 App', en: 'Basic phone app' } },
+          official: { tone: 'muted', text: { zh: '官方手机 App', en: 'Official phone app' } },
           'studio-stock': {
             tone: 'check',
-            text: { zh: 'iOS · Android 双端原生', en: 'Native iOS & Android' },
+            text: { zh: 'iOS · Android 蓝牙原生', en: 'Native iOS & Android BLE' },
           },
-          'v2-lite': { tone: 'check', text: { zh: '全功能原生支持', en: 'Full native support' } },
+          'v2-lite': {
+            tone: 'check',
+            text: { zh: '蓝牙控制 · 社区 · AI · 升级', en: 'BLE · Hub · AI · OTA' },
+          },
           'v2-full': {
             tone: 'accent',
-            text: { zh: '18 段触屏调音工作台', en: '18-band touch workbench' },
+            text: { zh: '18 段触屏调音 · 无线升级', en: '18-band touch EQ · OTA' },
           },
           'v2-debug': { tone: 'check', text: { zh: '同全能旗舰版', en: 'Same as v2-full' } },
         },
@@ -171,7 +174,7 @@ export const FULL_COMPARE_CATEGORIES: readonly FullCompareCategory[] = [
         cells: {
           official: {
             tone: 'muted',
-            text: { zh: '单蓝牙连接，偶发断联', en: 'Single BT · drops' },
+            text: { zh: '网页 USB / App 蓝牙分开控', en: 'Separate web USB / app BT' },
           },
           'studio-stock': {
             tone: 'check',
@@ -262,7 +265,7 @@ export const FULL_COMPARE_CATEGORIES: readonly FullCompareCategory[] = [
         id: 'peq-bands',
         label: { zh: '硬件参数均衡（PEQ）段数', en: 'Hardware PEQ Band Count' },
         cells: {
-          official: { tone: 'muted', text: { zh: '8–9 段基础滑块', en: '8–9 basic sliders' } },
+          official: { tone: 'muted', text: { zh: '8 段基础滑块', en: '8-band basic sliders' } },
           'studio-stock': {
             tone: 'check',
             text: { zh: '8 段 + 实时频响曲线', en: '8-band + live FR curve' },
@@ -321,15 +324,15 @@ export const FULL_COMPARE_CATEGORIES: readonly FullCompareCategory[] = [
           },
           'v2-lite': {
             tone: 'check',
-            text: { zh: '静音无爆音斜坡切换', en: 'Firmware soft-mute ramp' },
+            text: { zh: '共享调音防爆音护栏 + 切源软静音', en: 'EQ anti-pop guard + soft-mute' },
           },
           'v2-full': {
             tone: 'accent',
-            text: { zh: '全通路静音无爆音 + 静音锁定', en: 'Full-path zero-pop + guard' },
+            text: { zh: '共享调音护栏 + 全通路零爆音', en: 'EQ anti-pop + full zero-pop' },
           },
           'v2-debug': {
             tone: 'check',
-            text: { zh: '全通路静音无爆音 + 静音锁定', en: 'Full-path zero-pop + guard' },
+            text: { zh: '共享调音护栏 + 全通路零爆音', en: 'EQ anti-pop + full zero-pop' },
           },
         },
       },
@@ -403,26 +406,29 @@ export const FULL_COMPARE_CATEGORIES: readonly FullCompareCategory[] = [
       {
         id: 'os-volume',
         label: {
-          zh: '电脑键盘音量键 & 全输入硬件主音量',
-          en: 'Keyboard Volume Keys & Master Volume',
+          zh: '系统音量键 & USB / 全输入音量滑块',
+          en: 'OS Volume Keys & USB / Master Sliders',
         },
         cells: {
-          official: { tone: 'none', text: { zh: '—', en: '—' } },
+          official: {
+            tone: 'muted',
+            text: { zh: '蓝牙可调 · USB 音量锁旋钮', en: 'BT OS keys · USB knob only' },
+          },
           'studio-stock': {
             tone: 'muted',
-            text: { zh: '为护存储暂禁连续拖动', en: 'Blocked for storage safety' },
+            text: { zh: '蓝牙可调 · USB 护存储禁拖动', en: 'BT OS keys · USB drag blocked' },
           },
           'v2-lite': {
             tone: 'check',
-            text: { zh: '键盘直控（内存实时生效）', en: 'RAM-only OS volume keys' },
+            text: { zh: '解锁 USB 键盘音量键与滑块', en: 'USB OS keys + RAM slider' },
           },
           'v2-full': {
             tone: 'accent',
-            text: { zh: '键盘音量键 + 5 路统一精控', en: 'OS keys + all-input volume' },
+            text: { zh: 'USB 键盘音量键 + 5 路统一精控', en: 'USB OS keys + all-input volume' },
           },
           'v2-debug': {
             tone: 'check',
-            text: { zh: '键盘音量键 + 5 路统一精控', en: 'OS keys + all-input volume' },
+            text: { zh: 'USB 键盘音量键 + 5 路统一精控', en: 'USB OS keys + all-input volume' },
           },
         },
       },
@@ -455,19 +461,25 @@ export const FULL_COMPARE_CATEGORIES: readonly FullCompareCategory[] = [
           en: 'Place the main speaker on either side safely',
         },
         cells: {
-          official: { tone: 'none', text: { zh: '—', en: '—' } },
+          official: {
+            tone: 'muted',
+            text: { zh: '仅蓝牙可用（断电不保存）', en: 'BT only (this session)' },
+          },
           'studio-stock': {
             tone: 'muted',
-            text: { zh: '仅蓝牙临时互换', en: 'BT temporary swap' },
+            text: { zh: '仅蓝牙可用（断电不保存）', en: 'BT only (this session)' },
           },
-          'v2-lite': { tone: 'check', text: { zh: '有线 + 蓝牙声道互换', en: 'USB + BT swap' } },
+          'v2-lite': {
+            tone: 'check',
+            text: { zh: '有线 + 蓝牙互换（开机保持）', en: 'USB + BT swap (persistent)' },
+          },
           'v2-full': {
             tone: 'accent',
-            text: { zh: '持久互换 + 单声道检查', en: 'Persistent swap + mono' },
+            text: { zh: '双模持久互换 + 单声道检查', en: 'Persistent swap + mono' },
           },
           'v2-debug': {
             tone: 'check',
-            text: { zh: '持久互换 + 单声道检查', en: 'Persistent swap + mono' },
+            text: { zh: '双模持久互换 + 单声道检查', en: 'Persistent swap + mono' },
           },
         },
       },
@@ -581,7 +593,7 @@ export const FULL_COMPARE_CATEGORIES: readonly FullCompareCategory[] = [
         id: 'readonly-ai',
         label: { zh: '只读 AI 声学顾问', en: 'Read-Only AI Acoustic Advisor' },
         hint: {
-          zh: '只给客观建议，绝不擅自改写音箱设置',
+          zh: '仅提供客观调音建议，不自动修改音箱设置',
           en: 'Strictly read-only; never changes speaker settings automatically',
         },
         cells: {
@@ -640,7 +652,7 @@ export const FULL_COMPARE_CATEGORIES: readonly FullCompareCategory[] = [
         cells: {
           official: {
             tone: 'muted',
-            text: { zh: '无桌面端 · 依赖云账号', en: 'No desktop · cloud tied' },
+            text: { zh: '需常开浏览器标签 · 依赖云账号', en: 'Browser tab · cloud account' },
           },
           'studio-stock': {
             tone: 'check',
@@ -729,8 +741,8 @@ export const FULL_COMPARE_CATEGORIES: readonly FullCompareCategory[] = [
         id: 'ble-ota',
         label: { zh: '纯蓝牙无线安全升级', en: 'Wireless Bluetooth Firmware Update' },
         hint: {
-          zh: '升级前自动提醒拔掉 USB-C 线 · 完成后保连防中断',
-          en: 'Prompts to unplug USB-C · safe post-commit hold',
+          zh: '升级前提醒拔掉 USB-C 线 · 完成后保连 5–10 秒防中断',
+          en: 'Prompts to unplug USB-C · hold link 5–10 s after completion',
         },
         cells: {
           official: {
@@ -743,35 +755,39 @@ export const FULL_COMPARE_CATEGORIES: readonly FullCompareCategory[] = [
           },
           'v2-lite': {
             tone: 'check',
-            text: { zh: '升级前自动检查插线风险', en: 'Automatic cable-safety check' },
+            text: { zh: '内置重启护栏 · 插线风险检查', en: 'Reboot guard · cable check' },
           },
           'v2-full': {
             tone: 'accent',
-            text: { zh: '升级免按键重启 · 自动保连', en: 'Auto-reboot · safe hold' },
+            text: { zh: '内置重启护栏 · 后续免按键重启', en: 'Reboot guard · auto-reboot' },
           },
           'v2-debug': {
             tone: 'check',
-            text: { zh: '升级免按键重启 · 自动保连', en: 'Auto-reboot · safe hold' },
+            text: { zh: '内置重启护栏 · 后续免按键重启', en: 'Reboot guard · auto-reboot' },
           },
         },
       },
       {
         id: 'rollback',
-        label: { zh: '随时一键无损恢复原厂 1.2.5', en: 'One-Click Lossless Stock Restore' },
+        label: { zh: '一键获取官方 1.2.5 安全回滚', en: '1-Click Clean Rollback to Stock 1.2.5' },
+        hint: {
+          zh: '回滚前自动清洗自定义调音并切回监听平直，防止回滚后偶发爆音',
+          en: 'Clears custom tuning and switches to Monitor Flat before rollback to prevent pops',
+        },
         cells: {
           official: { tone: 'none', text: { zh: '无法恢复旧版', en: 'No rollback' } },
           'studio-stock': { tone: 'muted', text: { zh: '当前即原厂状态', en: 'Already on stock' } },
           'v2-lite': {
             tone: 'check',
-            text: { zh: '一键获取并无损恢复', en: '1-click fetch & restore' },
+            text: { zh: '一键获取并清洗回滚原厂', en: '1-click fetch & clean rollback' },
           },
           'v2-full': {
             tone: 'accent',
-            text: { zh: '随时一键无损恢复原厂', en: '1-click stock restore' },
+            text: { zh: '自动清洗调音 · 安全回滚原厂', en: 'Auto-clean · safe rollback' },
           },
           'v2-debug': {
             tone: 'check',
-            text: { zh: '随时一键无损恢复原厂', en: '1-click stock restore' },
+            text: { zh: '自动清洗调音 · 安全回滚原厂', en: 'Auto-clean · safe rollback' },
           },
         },
       },

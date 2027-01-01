@@ -285,9 +285,23 @@ async function copySnippet(content: string, box: CopyTarget) {
             data-active={!(manifest.source === 'github-api' && Boolean(manifest.publishedAt)) && checkFeedback !== 'fallback' ? 'true' : 'false'}
             aria-hidden={!(!(manifest.source === 'github-api' && Boolean(manifest.publishedAt)) && checkFeedback !== 'fallback') ? 'true' : undefined}
           >
-            {isZh
-              ? '应用内更新与离线安装统一指向 awsl1414/mm3a-studio Releases'
-              : 'In-app updates and installers pull from awsl1414/mm3a-studio Releases'}
+            {#if isZh}
+              应用内更新与离线安装统一指向 <a
+                href={RELEASES_ALL_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                tabindex={!(manifest.source === 'github-api' && Boolean(manifest.publishedAt)) && checkFeedback !== 'fallback' ? undefined : -1}
+                class="font-medium text-[var(--accent)] no-underline underline-offset-4 hover:underline"
+              >awsl1414/mm3a-studio Releases</a>
+            {:else}
+              In-app updates and installers pull from <a
+                href={RELEASES_ALL_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                tabindex={!(manifest.source === 'github-api' && Boolean(manifest.publishedAt)) && checkFeedback !== 'fallback' ? undefined : -1}
+                class="font-medium text-[var(--accent)] no-underline underline-offset-4 hover:underline"
+              >awsl1414/mm3a-studio Releases</a>
+            {/if}
           </span>
         </span>
       </div>
@@ -684,9 +698,19 @@ async function copySnippet(content: string, box: CopyTarget) {
           </div>
           <p class="mt-2.5 text-xs leading-relaxed text-[var(--ink-secondary)]">
             {#if isZh}
-              每次发布均附带 SHA256SUMS.txt 完整性校验清单、公开可追溯的构建记录与完整更新说明；桌面端内置自动更新提醒，升级后自动保留您的本地调音库与偏好设置。
+              每次发布均附带 <a
+                href={manifest.assets.checksums.downloadUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                class="font-metrology font-medium text-[var(--accent)] no-underline underline-offset-4 hover:underline"
+              >{manifest.assets.checksums.fileName}</a> 完整性校验清单、公开可追溯的构建记录与完整更新说明；桌面端内置自动更新提醒，升级后自动保留您的本地调音库与偏好设置。
             {:else}
-              Every GitHub Release includes SHA256SUMS.txt checksums, verifiable public build records, and clear release notes. Desktop apps include update checks and keep your local EQ library intact.
+              Every GitHub Release includes <a
+                href={manifest.assets.checksums.downloadUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                class="font-metrology font-medium text-[var(--accent)] no-underline underline-offset-4 hover:underline"
+              >{manifest.assets.checksums.fileName}</a> checksums, verifiable public build records, and clear release notes. Desktop apps include update checks and keep your local EQ library intact.
             {/if}
           </p>
         </div>

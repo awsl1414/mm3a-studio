@@ -4,6 +4,8 @@ import {
   DOCS_FEATURE_URL,
   DOCS_SPEC_URL,
   FAQ_ITEMS,
+  ISSUES_URL,
+  MOONDROP_HUB_URL,
   pickText,
   RELEASES_ALL_URL,
   RELEASES_URL,
@@ -114,6 +116,12 @@ function toggleFaq(id: string) {
             <span>{isZh ? '升级对比' : 'Compare'}</span>
           </a>
           <a
+            href="./compare.html"
+            class="footer-link inline-flex items-center gap-1 text-[var(--ink-secondary)] no-underline hover:text-[var(--ink)]"
+          >
+            <span>{isZh ? '完整对照' : 'Full Matrix'}</span>
+          </a>
+          <a
             href="#platforms"
             class="footer-link inline-flex items-center gap-1 text-[var(--ink-secondary)] no-underline hover:text-[var(--ink)]"
           >
@@ -196,6 +204,24 @@ function toggleFaq(id: string) {
             class="footer-link inline-flex items-center gap-1 text-[var(--ink-secondary)] no-underline hover:text-[var(--ink)]"
           >
             <span>{isZh ? '硬件协议文档' : 'Hardware Spec'}</span>
+            <ArrowUpRight size={13} aria-hidden="true" class="footer-link-arrow" />
+          </a>
+          <a
+            href={ISSUES_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="footer-link inline-flex items-center gap-1 text-[var(--ink-secondary)] no-underline hover:text-[var(--ink)]"
+          >
+            <span>{isZh ? '问题反馈' : 'Issues'}</span>
+            <ArrowUpRight size={13} aria-hidden="true" class="footer-link-arrow" />
+          </a>
+          <a
+            href={MOONDROP_HUB_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="footer-link inline-flex items-center gap-1 text-[var(--ink-secondary)] no-underline hover:text-[var(--ink)]"
+          >
+            <span>{isZh ? '水月雨社区' : 'MOONDROP Hub'}</span>
             <ArrowUpRight size={13} aria-hidden="true" class="footer-link-arrow" />
           </a>
         </div>

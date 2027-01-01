@@ -21,6 +21,7 @@ export const RELEASES_ALL_URL = 'https://github.com/awsl1414/mm3a-studio/release
 export const RELEASES_API_URL = 'https://api.github.com/repos/awsl1414/mm3a-studio/releases/latest';
 export const RELEASES_LIST_API_URL =
   'https://api.github.com/repos/awsl1414/mm3a-studio/releases?per_page=1';
+export const MOONDROP_HUB_URL = 'https://hub.moondroplab.tech';
 export const DOCS_SPEC_URL =
   'https://github.com/awsl1414/mm3a-studio/blob/main/docs/HARDWARE_PROTOCOL_SPEC.md';
 export const DOCS_FEATURE_URL =
@@ -111,8 +112,8 @@ export interface CompareSummaryRow {
 export const COMPARE_COLUMNS: readonly CompareColumnMeta[] = [
   {
     id: 'official',
-    title: { zh: '原厂 App + 原厂固件', en: 'Official App + Stock' },
-    subtitle: { zh: '仅手机端基础功能', en: 'Mobile baseline' },
+    title: { zh: '原厂 App / 网页版', en: 'Official App / Web' },
+    subtitle: { zh: '手机 App + 浏览器网页版', en: 'Mobile app + Web browser' },
   },
   {
     id: 'studio-stock',
@@ -122,7 +123,7 @@ export const COMPARE_COLUMNS: readonly CompareColumnMeta[] = [
   {
     id: 'studio-lite',
     title: { zh: '轻量防爆音版 (v2-lite)', en: 'Lightweight (v2-lite)' },
-    subtitle: { zh: '修好爆音、断联与按键音量', en: 'Pop-free & OS keys' },
+    subtitle: { zh: '修好爆音、断联与 USB 音量', en: 'Pop-free & USB OS keys' },
   },
   {
     id: 'studio-full',
@@ -138,11 +139,18 @@ export const COMPARE_SUMMARY_ROWS: readonly CompareSummaryRow[] = [
     id: 'platforms',
     title: { zh: '支持设备', en: 'Platforms' },
     cells: {
-      official: { text: { zh: '仅手机端', en: 'Mobile app only' }, muted: true },
-      'studio-stock': { text: { zh: '电脑手机全 5 端 + 命令行', en: 'All 5 platforms + CLI' } },
-      'studio-lite': { text: { zh: '电脑手机全 5 端 + 命令行', en: 'All 5 platforms + CLI' } },
+      official: { text: { zh: '手机 App + 网页版', en: 'Mobile App + Web' }, muted: true },
+      'studio-stock': {
+        text: { zh: '桌面/手机/命令行全 5 端原生', en: 'Native 5 platforms + CLI' },
+      },
+      'studio-lite': {
+        text: { zh: '桌面/手机/命令行全 5 端原生', en: 'Native 5 platforms + CLI' },
+      },
       'studio-full': {
-        text: { zh: '全 5 端原生 + 自动识别硬件能力', en: 'All 5 apps + auto capability sync' },
+        text: {
+          zh: '全 5 端原生 · 托盘/快捷键/双模协同',
+          en: 'All 5 native · Tray · Dual-link',
+        },
         checked: true,
       },
     },
@@ -151,7 +159,7 @@ export const COMPARE_SUMMARY_ROWS: readonly CompareSummaryRow[] = [
     id: 'peq',
     title: { zh: '专业调音', en: 'Acoustic EQ' },
     cells: {
-      official: { text: { zh: '8–9 段基础滑块', en: '8–9 basic sliders' }, muted: true },
+      official: { text: { zh: '8 段基础滑块', en: '8-band basic sliders' }, muted: true },
       'studio-stock': { text: { zh: '实时频响曲线 · 一键 AutoEQ', en: 'Live curve · AutoEQ' } },
       'studio-lite': {
         text: { zh: '8 段内存即时试听', en: '8-band instant RAM preview' },
@@ -171,24 +179,27 @@ export const COMPARE_SUMMARY_ROWS: readonly CompareSummaryRow[] = [
         text: { zh: '有线蓝牙协同 · 调音防削波预压', en: 'Dual-link · anti-clipping' },
       },
       'studio-lite': {
-        text: { zh: '快速切源防断联 · 静音无爆音', en: 'Anti-drop · pop-free mute' },
+        text: { zh: '调音与切源防爆音 · 快切防断联', en: 'EQ & switch anti-pop · anti-drop' },
       },
       'studio-full': {
-        text: { zh: '全通路静音无爆音 · 5 路一键直切', en: 'Zero-pop · 5-input direct' },
+        text: { zh: '全通路防爆音 · 5 路一键直切', en: 'Full zero-pop · 5-input direct' },
         checked: true,
       },
     },
   },
   {
     id: 'hardware',
-    title: { zh: '声道与灯光', en: 'Balance & LED' },
+    title: { zh: '音量、声道与灯光', en: 'Volume, Balance & LED' },
     cells: {
-      official: { text: { zh: '仅基础指示灯开关', en: 'Basic LED on/off' }, muted: true },
+      official: {
+        text: { zh: '蓝牙可调音 · USB 音量锁旋钮', en: 'BT vol · USB knob only' },
+        muted: true,
+      },
       'studio-stock': {
-        text: { zh: '永久提示音静音 · 蓝牙声道互换', en: 'Prompt mute · BT L/R swap' },
+        text: { zh: '提示音静音 · 蓝牙临时声道互换', en: 'Prompt mute · BT temp L/R swap' },
       },
       'studio-lite': {
-        text: { zh: '键盘音量键 · 有线蓝牙互换', en: 'OS volume keys · L/R swap' },
+        text: { zh: 'USB 键盘音量 · 双模互换持久记忆', en: 'USB OS keys · persistent swap' },
       },
       'studio-full': {
         text: {
@@ -234,12 +245,12 @@ export const COMPARE_SUMMARY_ROWS: readonly CompareSummaryRow[] = [
         text: { zh: '自动感知新版 · 开源可查', en: 'Auto compat check · open source' },
       },
       'studio-lite': {
-        text: { zh: '一键取包合成 · 无线升级', en: '1-click fetch & build · wireless' },
+        text: { zh: '一键获取合成 · 自动清洗回滚原厂', en: '1-click build · clean rollback' },
       },
       'studio-full': {
         text: {
-          zh: '一键取包恢复 · 兼容官方新版',
-          en: '1-click restore & newer FW safe',
+          zh: '一键安全回滚 1.2.5（防爆音清洗）',
+          en: '1-click clean stock 1.2.5 rollback',
         },
         checked: true,
       },
@@ -425,8 +436,8 @@ export const PLATFORM_TABS: readonly PlatformShowcaseTab[] = [
         en: 'Color-coded 5-input switch, master volume, and sound presets at a glance',
       },
       {
-        zh: '升级 v2 固件后，直接用 Mac 键盘音量键调节音箱音量，无需授予辅助功能权限',
-        en: 'With v2 firmware, control speaker volume directly from Mac keyboard keys with zero accessibility prompts',
+        zh: '蓝牙模式下原厂即可调音；升级 v2 固件后，USB 有线模式下也能直接用 Mac 键盘音量键调节音箱音量，无需授予辅助功能权限',
+        en: 'Bluetooth works with OS volume keys out of the box; v2 firmware unlocks native Mac keyboard volume keys in USB mode too with zero accessibility prompts',
       },
       {
         zh: '可选透明桌面伙伴（米娅 / 小晴 / 露娜）随音乐律动，工作时也可一键切入纯净监听模式',
@@ -496,32 +507,32 @@ export const PLATFORM_TABS: readonly PlatformShowcaseTab[] = [
     id: 'android',
     label: { zh: 'Android', en: 'Android' },
     title: {
-      zh: '原生 Android 移动控制台（蓝牙路径与完整调音界面）',
-      en: 'Native Android Console (Bluetooth Path & Tuning UI)',
+      zh: '原生 Android 蓝牙控制台，随手调音与无线升级',
+      en: 'Native Android Bluetooth Console & Wireless Updates',
     },
     subtitle: {
-      zh: '适配 Android 10–17 全面屏，提供与桌面端一致的调音预览与社区界面并规划蓝牙无线路径；USB-C OTG 有线直连仍在筹备中。',
-      en: 'Built for Android 10–17 Edge-to-Edge screens with desktop-parity tuning previews, Hub UI, and Bluetooth wireless path. USB-C OTG wired direct control is planned and not yet enabled.',
+      zh: '适配 Android 10–17 全面屏，支持蓝牙无线控制、社区曲线试听、只读 AI 声学顾问与纯蓝牙无线固件升级（暂不支持 Android USB 有线控制）。',
+      en: 'Built for Android 10–17 Edge-to-Edge screens with Bluetooth control, MOONDROP Hub tuning, read-only AI advisor, and wireless firmware updates (USB wired control is not supported on Android).',
     },
     highlights: [
       {
-        zh: '提供触控调音预览与蓝牙无线路径界面，免 Root 安装即用（USB-C 有线直连筹备中）',
-        en: 'Touch tuning preview and Bluetooth path UI with zero root required (USB-C OTG planned)',
+        zh: '免 Root 原生 ARM64 安装包，通过蓝牙无线连接 MM3A 直接调节参数（暂不含 USB-C 有线控制）',
+        en: 'Rootless native ARM64 app connecting wirelessly over Bluetooth (no USB-C wired control yet)',
       },
       {
-        zh: '与桌面端共享调音工作台布局，支持登录水月雨社区浏览与同步收藏曲线',
-        en: 'Shared tuning workbench layout with MOONDROP Hub cloud preset browsing and sync',
+        zh: '支持浏览、收藏并无损试听水月雨社区曲线，以及随时咨询只读 AI 声学顾问',
+        en: 'Browse, favorite, and losslessly audition MOONDROP Hub curves alongside the read-only AI advisor',
       },
       {
-        zh: '集成固件升级向导界面，支持预览流程与官方基线状态（完整桌面端另支持本地导入与离线合成）',
-        en: 'Includes the guided update wizard UI and baseline status (desktop also adds local import and offline build)',
+        zh: '内置无线固件升级向导，一键自动获取并校验官方 1.2.5 基线后合成升级或安全回滚原厂',
+        en: 'Built-in wireless update wizard auto-fetches and verifies the official 1.2.5 baseline for upgrades or clean stock rollback',
       },
       {
-        zh: '原生 ARM64 安装包，兼容最新 Android 15–17 系统规范',
-        en: 'Native ARM64 APK ready for modern Android 15–17 devices',
+        zh: '完整适配最新 Android 15–17 系统规范与全面屏手势导航',
+        en: 'Ready for modern Android 15–17 system bars and Edge-to-Edge gestures',
       },
     ],
-    specs: ['ARM64 APK', 'Android 10–17', 'Bluetooth Path'],
+    specs: ['ARM64 APK', 'Android 10–17', 'Bluetooth Wireless'],
     kind: 'android',
   },
   {
@@ -532,8 +543,8 @@ export const PLATFORM_TABS: readonly PlatformShowcaseTab[] = [
       en: 'Pure Bluetooth Wireless, Native iOS Liquid Glass',
     },
     subtitle: {
-      zh: '通过蓝牙直接连接 MM3A，不需要任何转接头；配备原生 iOS 液态玻璃底栏，躺在沙发上也能精调 18 段均衡与面板灯效。',
-      en: 'Connects straight to MM3A over Bluetooth with no dongles required, wrapped in native iOS 26/27 Liquid Glass navigation for effortless sofa-side tuning.',
+      zh: '通过蓝牙直接连接 MM3A，不需要任何转接头；配备原生 iOS 液态玻璃底栏，支持蓝牙控制、社区调音、只读 AI 顾问与无线固件升级。',
+      en: 'Connects straight to MM3A over Bluetooth with no dongles required, wrapped in native iOS 26/27 Liquid Glass with community tuning, read-only AI advice, and wireless updates.',
     },
     highlights: [
       {
@@ -541,12 +552,12 @@ export const PLATFORM_TABS: readonly PlatformShowcaseTab[] = [
         en: 'Four clean native tabs: Console, PEQ & Community, Device Settings, and Appearance',
       },
       {
-        zh: '专为触屏优化的频响曲线调音台，支持双指细调与社区曲线无损试听',
-        en: 'Touch-friendly parametric EQ curve editor with lossless MOONDROP Hub auditioning',
+        zh: '专为触屏优化的频响曲线调音台，支持社区曲线无损试听与只读 AI 声学顾问',
+        en: 'Touch-friendly parametric EQ editor with lossless MOONDROP Hub auditioning and read-only AI advisor',
       },
       {
-        zh: '内置纯蓝牙无线固件升级向导，一键自动获取官方基线并合成或恢复原厂，一部手机即可搞定',
-        en: 'Built-in wireless update wizard auto-fetches & verifies the official baseline to build or restore stock from your phone',
+        zh: '内置纯蓝牙无线固件升级向导，一键自动获取官方基线并合成升级或安全回滚原厂，一部手机即可搞定',
+        en: 'Built-in wireless update wizard auto-fetches & verifies the official baseline to build or cleanly roll back from your phone',
       },
     ],
     specs: ['iPhone & iPad', 'iOS 17–27', 'Bluetooth Wireless'],
@@ -658,8 +669,8 @@ export const FIRMWARE_TRACKS: readonly FirmwareTrackMeta[] = [
       en: 'Zero flashing—install the app and go',
     },
     description: {
-      zh: '完全不改动音箱固件，装好软件即可在电脑和手机上使用 8 段调音与实时曲线、一键 AutoEQ、水月雨社区无损试听、只读 AI 顾问、永久关闭提示音与 Sony LDAC 开关。',
-      en: 'Keep your speaker completely untouched. Use 8-band EQ with live curves, AutoEQ, lossless MOONDROP Hub auditioning, read-only AI advisor, prompt mute, and Sony LDAC right away.',
+      zh: '完全不改动音箱固件，连上即可使用 8 段调音与实时曲线、一键 AutoEQ、社区无损试听、只读 AI 顾问、提示音静音与 Sony LDAC。蓝牙模式下原厂可用系统音量键和临时声道互换（断电不保存）；USB 模式下音量仅限旋钮。',
+      en: 'Keep your speaker untouched. Enjoy 8-band EQ, AutoEQ, lossless Hub auditioning, read-only AI, prompt mute, and Sony LDAC. On stock 1.2.5, system volume keys and temporary L/R swap work on Bluetooth only; USB volume stays knob-only.',
     },
     flashPolicy: {
       zh: '自动拦截会损耗音箱内置存储的高频音量写入，长期使用更安心',
@@ -670,16 +681,16 @@ export const FIRMWARE_TRACKS: readonly FirmwareTrackMeta[] = [
     id: 'v2-lite',
     name: { zh: 'v2-lite 轻量防爆音', en: 'v2-lite (Pop-Free)' },
     tagline: {
-      zh: '修好切源爆音、快速切源断联与键盘音量',
-      en: 'Fixes pops, switch drops & OS volume keys',
+      zh: '调音与切源防爆音 · USB 键盘音量 · 双模互换',
+      en: 'Anti-pop guard · USB OS keys · persistent swap',
     },
     description: {
-      zh: '适合只想解决原厂痛点、追求极简稳健的用户：恢复电脑键盘直接调音量、解锁 5 路输入静音无爆音直切与快速切源防断联，并关闭无信号自动待机。',
-      en: 'Ideal if you just want the core annoyances fixed: restores native keyboard volume keys, adds pop-free 5-input switching with anti-drop protection, and stops idle auto-sleep.',
+      zh: '已同步包含全三档共享的调音防爆音护栏，同时提供切源无爆音、快速切源防断联、USB 键盘音量键与应用滑块、有线+蓝牙双模声道互换开机保持，以及关闭无信号自动待机。',
+      en: 'Includes the shared tuning anti-pop guard across all v2 editions, plus pop-free switching, anti-drop protection, USB keyboard volume keys and sliders, persistent USB + Bluetooth L/R swap, and disabled idle auto-sleep.',
     },
     flashPolicy: {
-      zh: '音量调节与 8 段调音试听都在内存中实时生效，不损耗音箱存储寿命',
-      en: 'Volume changes and 8-band EQ previews stay in memory with zero storage wear',
+      zh: '音量调节与 8 段调音试听全程在内存中实时生效，支持一键清洗回滚原厂 1.2.5',
+      en: 'Volume and 8-band EQ previews stay in memory with 1-click clean rollback to stock 1.2.5',
     },
   },
   {
@@ -691,12 +702,12 @@ export const FIRMWARE_TRACKS: readonly FirmwareTrackMeta[] = [
       en: '18-band PEQ, 0.05 dB balance & LED dimming',
     },
     description: {
-      zh: '把 MM3A 的硬件潜能全部打开：原生对称 18 段专业调音、0.05 dB 超精细左右声道平衡、全通路静音无爆音切源、开机默认输入源、面板指示灯无级调光/夜间熄屏、自定义休眠与游戏低延迟模式。',
-      en: 'Unlocks everything MM3A can do: symmetric 18-band PEQ, 0.05 dB L/R balance, pop-free switching across every mode, boot default input, stepless LED dimming & night blackout, custom sleep, and game mode.',
+      zh: '把 MM3A 的硬件潜能全部打开：原生对称 18 段专业调音与全三档共享的调音防爆音护栏、0.05 dB 超精细左右声道平衡、全通路静音无爆音切源、开机默认输入源、面板指示灯无级调光/夜间熄屏、自定义休眠与游戏低延迟模式。',
+      en: 'Unlocks everything MM3A can do: symmetric 18-band PEQ with the shared anti-pop guard, 0.05 dB L/R balance, pop-free switching across every mode, boot default input, stepless LED dimming & night blackout, custom sleep, and game mode.',
     },
     flashPolicy: {
-      zh: '调音试听 100% 留在内存中即时生效，只有您主动点「保存」时才写入一次',
-      en: '100% zero-wear instant RAM preview while tuning; writes only when you click Save',
+      zh: '调音试听留在内存中即时生效，确认保存才写入一次；回滚原厂前自动清洗自定义调音',
+      en: 'Instant memory preview while tuning; writes only on Save and auto-cleans custom tuning before stock rollback',
     },
   },
   {
@@ -707,8 +718,8 @@ export const FIRMWARE_TRACKS: readonly FirmwareTrackMeta[] = [
       en: 'For hardware developers & enthusiasts',
     },
     description: {
-      zh: '包含全能旗舰版的全部功能，并额外为硬件开发者与折腾党开放免拆机运行日志与功放工作状态监测（普通听音用户无需选择此版本）。',
-      en: 'Includes every feature from v2-full plus non-invasive runtime logs and amplifier status monitoring for hardware developers and enthusiasts (not needed for everyday listening).',
+      zh: '包含全能旗舰版的全部功能（含共享调音防爆音护栏），并额外为硬件开发者与折腾党开放免拆机运行日志与功放工作状态监测（普通听音用户无需选择此版本）。',
+      en: 'Includes every feature from v2-full (and the shared anti-pop guard) plus non-invasive runtime logs and amplifier status monitoring for hardware developers and enthusiasts (not needed for everyday listening).',
     },
     flashPolicy: {
       zh: '完整保留内存试听与高音分频保护，一键自动获取并校验官方基线后合成（支持离线导入）',
@@ -732,22 +743,25 @@ export const FIRMWARE_MATRIX: readonly FirmwareRow[] = [
   },
   {
     feature: {
-      zh: '电脑音量键 + 全输入硬件主音量',
-      en: 'Keyboard volume keys & all-input master volume',
+      zh: '系统音量键 + USB/全输入音量滑块',
+      en: 'OS volume keys & USB/all-input sliders',
     },
     status: {
       'stock-125': {
-        level: 'no',
-        label: { zh: '原厂保护（防损耗）', en: 'Blocked for wear safety' },
+        level: 'partial',
+        label: { zh: '蓝牙可调 · USB 仅旋钮', en: 'BT OS keys · USB knob only' },
       },
-      'v2-lite': { level: 'yes', label: { zh: '内存实时系统音量键', en: 'Zero-wear OS keys' } },
+      'v2-lite': {
+        level: 'yes',
+        label: { zh: '解锁 USB 键盘音量键 + 滑块', en: 'USB OS keys + RAM slider' },
+      },
       'v2-full': {
         level: 'yes',
-        label: { zh: '键盘音量键 + 全输入音量', en: 'OS keys + all inputs' },
+        label: { zh: '键盘音量键 + 全输入主音量', en: 'OS keys + all-input slider' },
       },
       'v2-debug': {
         level: 'yes',
-        label: { zh: '键盘音量键 + 全输入音量', en: 'OS keys + all inputs' },
+        label: { zh: '键盘音量键 + 全输入主音量', en: 'OS keys + all-input slider' },
       },
     },
   },
@@ -765,19 +779,22 @@ export const FIRMWARE_MATRIX: readonly FirmwareRow[] = [
   },
   {
     feature: {
-      zh: '静音无爆音切源 & 快速切源防断联',
-      en: 'Pop-free switching & anti-drop guard',
+      zh: '调音与切源防爆音 & 快速切源防断联',
+      en: 'Pop-free EQ/switching & anti-drop guard',
     },
     status: {
       'stock-125': { level: 'partial', label: { zh: '断线自动重连', en: 'Auto-reconnect' } },
-      'v2-lite': { level: 'yes', label: { zh: '软静音 + 防断联', en: 'Soft-mute + anti-drop' } },
+      'v2-lite': {
+        level: 'yes',
+        label: { zh: '共享调音护栏 + 切源防爆音', en: 'Anti-pop guard + soft-mute' },
+      },
       'v2-full': {
         level: 'yes',
-        label: { zh: '全通路零爆音 + 防断联', en: 'Full zero-pop + guard' },
+        label: { zh: '共享调音护栏 + 全通路零爆音', en: 'Anti-pop guard + zero-pop' },
       },
       'v2-debug': {
         level: 'yes',
-        label: { zh: '全通路零爆音 + 防断联', en: 'Full zero-pop + guard' },
+        label: { zh: '共享调音护栏 + 全通路零爆音', en: 'Anti-pop guard + zero-pop' },
       },
     },
   },
@@ -787,15 +804,21 @@ export const FIRMWARE_MATRIX: readonly FirmwareRow[] = [
       en: 'L/R speaker swap & 0.05 dB balance',
     },
     status: {
-      'stock-125': { level: 'partial', label: { zh: '仅蓝牙临时互换', en: 'BT temporary swap' } },
-      'v2-lite': { level: 'partial', label: { zh: '有线 + 蓝牙互换', en: 'USB + BT swap' } },
+      'stock-125': {
+        level: 'partial',
+        label: { zh: '仅蓝牙可用（断电不保存）', en: 'BT only (this session)' },
+      },
+      'v2-lite': {
+        level: 'partial',
+        label: { zh: '有线 + 蓝牙互换（开机保持）', en: 'USB + BT (persistent)' },
+      },
       'v2-full': {
         level: 'yes',
-        label: { zh: '持久互换 + 0.05 dB 平衡', en: 'Persistent + 0.05 dB' },
+        label: { zh: '双模持久互换 + 0.05 dB 平衡', en: 'Persistent + 0.05 dB' },
       },
       'v2-debug': {
         level: 'yes',
-        label: { zh: '持久互换 + 0.05 dB 平衡', en: 'Persistent + 0.05 dB' },
+        label: { zh: '双模持久互换 + 0.05 dB 平衡', en: 'Persistent + 0.05 dB' },
       },
     },
   },
@@ -890,12 +913,12 @@ export const OTA_SAFETY_STEPS: readonly OtaSafetyStep[] = [
   {
     step: '03',
     title: {
-      zh: '随时恢复原厂，自动兼容官方新版',
-      en: 'Restorable Anytime & Newer FW Compatible',
+      zh: '一键清洗安全回滚，兼容官方新版',
+      en: 'Clean Stock Rollback & Newer FW Safe',
     },
     detail: {
-      zh: '无线写入完成后保持连接等待平稳重启；随时可一键无损恢复原厂 1.2.5。若官方发布新版固件，客户端会自动感知且不对不兼容新版误打补丁，并安全进入原厂兼容模式。',
-      en: 'After flashing, the wizard holds the link briefly for a clean reboot. Restore stock 1.2.5 anytime in one click—and if MOONDROP ships a newer version, the app detects it and runs safely in stock compatibility mode.',
+      zh: '支持一键自动获取官方 1.2.5 固件安全回滚；回滚前会自动清洗自定义调音并切回监听平直，杜绝回滚原厂后偶发爆音。升级到 v2 系列后内置重启护栏，后续升级不再停在蓝灯待机。',
+      en: 'Auto-fetch official 1.2.5 anytime for a safe rollback—custom tuning is cleaned and switched to Monitor Flat first to prevent post-rollback pops. v2 firmware includes a reboot guard so future updates restart automatically.',
     },
   },
 ];
@@ -998,8 +1021,8 @@ export const DOWNLOAD_CARDS: readonly DownloadCardSpec[] = [
       en: 'Android 10–17 · Edge-to-Edge UI',
     },
     transport: {
-      zh: '蓝牙无线路径（USB-C 有线直连筹备中）',
-      en: 'Bluetooth path (USB-C OTG planned)',
+      zh: '蓝牙无线控制 · 社区 · AI · 无线升级',
+      en: 'Bluetooth · Hub · AI · Wireless OTA',
     },
     verificationStatus: {
       zh: 'CI 构建与界面预览验证',
@@ -1008,8 +1031,8 @@ export const DOWNLOAD_CARDS: readonly DownloadCardSpec[] = [
     verificationTone: 'ci',
     actionLabel: { zh: '下载 Android APK', en: 'Download Android APK' },
     secondaryNote: {
-      zh: '免 Root 原生 ARM64 包，提供调音预览、社区与蓝牙路径（USB-C 直连筹备中）',
-      en: 'Rootless ARM64 APK with tuning preview, Hub & Bluetooth path (USB-C OTG planned)',
+      zh: '免 Root 原生 ARM64 包，支持蓝牙控制、社区调音、只读 AI 与无线升级（暂不含 USB 有线控制）',
+      en: 'Rootless ARM64 APK with Bluetooth control, Hub, read-only AI & wireless OTA (no USB wired control)',
     },
   },
   {
@@ -1026,7 +1049,7 @@ export const DOWNLOAD_CARDS: readonly DownloadCardSpec[] = [
       en: 'iOS 17–27 · Native Liquid Glass Tab Bar',
     },
     transport: {
-      zh: '纯蓝牙无线直连（无需转接头）',
+      zh: '纯蓝牙无线控制（无需转接头）',
       en: 'Pure Bluetooth Wireless (No Adapters)',
     },
     verificationStatus: {
@@ -1038,8 +1061,8 @@ export const DOWNLOAD_CARDS: readonly DownloadCardSpec[] = [
     secondaryHref: `${REPO_URL}/blob/main/packaging/README.md`,
     secondaryLabel: { zh: '安装指南', en: 'Setup Guide' },
     secondaryNote: {
-      zh: '完整支持 18 段均衡、水月雨社区与无线升级',
-      en: 'Full 18-band PEQ, Hub sync & wireless update',
+      zh: '支持蓝牙控制、社区调音、只读 AI 与无线升级',
+      en: 'Bluetooth control, Hub sync, read-only AI & wireless OTA',
     },
   },
   {
@@ -1105,36 +1128,58 @@ export interface FaqItem {
 
 export const FAQ_ITEMS: readonly FaqItem[] = [
   {
+    id: 'why-studio',
+    question: {
+      zh: '官方已经有手机 App 和网页版了，为什么还需要 MM3A Studio？',
+      en: 'MOONDROP already has a mobile app and web portal—why use MM3A Studio?',
+    },
+    answer: {
+      zh: '官方手机 App 与网页版适合偶尔调整基础参数。MM3A Studio 提供原生常驻桌面三窗（主控台、菜单栏小窗与可选桌面伙伴）与全局快捷键，免浏览器离线可用；支持蓝牙与 USB 双模协同和防削波安全保护、一键社区无损试听（退出自动还原）、只读 AI 声学顾问，并可通过可选 v2 固件解锁 18 段 PEQ、USB 键盘音量键、五路一键切源、切源防爆音与 0.05 dB 声道平衡。',
+      en: 'The official mobile app and web portal cover basic one-off adjustments. MM3A Studio adds a native three-window desktop workspace (Studio, menu bar popover, and optional companion) with global hotkeys and offline support, dual USB + Bluetooth sync with anti-clipping protection, lossless community preset auditioning, a read-only AI acoustic advisor, and optional v2 firmware unlocking 18-band PEQ, USB keyboard volume keys, direct 5-input switching, pop-free transitions, and 0.05 dB L/R balance.',
+    },
+  },
+  {
+    id: 'ota-blue-led',
+    question: {
+      zh: '无线升级到 100% 后音箱蓝灯常亮或自动关机怎么办？',
+      en: 'What if the speaker stays solid blue or powers off after a wireless update reaches 100%?',
+    },
+    answer: {
+      zh: '原厂 1.2.5 升级完成后偶尔会出现蓝灯常亮未自动重启或自动关机，属于正常收尾现象并非损坏。请先保持连接等待约 5–10 秒；若仍未自动重启，长按音箱旋钮 2–3 秒重新开机（或断电 5 秒后重新通电）即可正常进入新固件。升级到 v2 系列固件后已内置重启护栏，后续升级不再出现此现象。',
+      en: 'Occasionally after upgrading from stock 1.2.5, the speaker pauses on a solid blue light or powers off instead of rebooting—this is harmless and the speaker is not damaged. Keep the Bluetooth link open for 5–10 seconds; if it has not rebooted, hold the speaker knob for 2–3 seconds (or unplug power for 5 seconds and reconnect) to boot into the new firmware. Once on v2 firmware, a built-in reboot guard prevents this on future updates.',
+    },
+  },
+  {
     id: 'zero-flash',
     question: {
       zh: '不刷固件也能直接用吗？有哪些功能开箱可用？',
       en: 'Can I use MM3A Studio without flashing custom firmware?',
     },
     answer: {
-      zh: '完全可以。装好 MM3A Studio 连上音箱就能直接用：支持在电脑与手机上查看实时频响曲线、使用原厂 8 段参数均衡与一键 AutoEQ、房间麦克风校准、水月雨社区无损试听、只读 AI 声学顾问、永久关闭提示音、Sony LDAC 开关与蓝牙左右声道互换，而且软件会自动帮您保护音箱内置存储寿命。',
-      en: 'Yes. Out of the box on official 1.2.5 firmware, you get desktop control, mobile preview UI, 8-band PEQ with live curves, one-click AutoEQ, room calibration on supported hosts, lossless MOONDROP Hub auditioning, the read-only AI advisor, persistent prompt mute, Sony LDAC toggle, and Bluetooth L/R channel swap—all with automatic memory-wear protection.',
+      zh: '完全可以。装好 MM3A Studio 连上音箱就能直接用：支持原厂 8 段参数均衡与实时曲线、一键 AutoEQ、桌面端房间校准、水月雨社区无损试听、只读 AI 声学顾问、提示音静音与 Sony LDAC 开关；原厂蓝牙模式下系统音量键和临时左右声道互换（本次开机有效）也直接可用，软件同时会自动保护音箱内置存储寿命。',
+      en: 'Yes. Out of the box on stock 1.2.5, you get 8-band PEQ with live curves, one-click AutoEQ, room calibration on desktop, lossless MOONDROP Hub auditioning, the read-only AI advisor, prompt mute, and Sony LDAC. On Bluetooth, OS volume keys and temporary L/R swap (current session) also work directly, all with automatic onboard memory protection.',
     },
   },
   {
     id: 'flash-guard',
     question: {
-      zh: '为什么停留在原厂固件时，软件不让连续拖动音量条？',
-      en: 'Why is continuous software volume dragging blocked on official 1.2.5 firmware?',
+      zh: '为什么停留在原厂固件时，USB 模式下不能拖动软件音量条？',
+      en: 'Why is software volume dragging blocked in USB mode on stock 1.2.5 firmware?',
     },
     answer: {
-      zh: 'MM3A 内置存储芯片无法更换，而原厂 1.2.5 固件每次通过软件改音量都会直接写入存储芯片，高频拖动滑块会快速消耗存储寿命。MM3A Studio 在原厂状态下会自动拦截这种高损耗写入；当您升级到轻量版 v2-lite 或全能版 v2-full 后，音量调节全程在内存中实时生效，就能放心使用电脑键盘音量键与软件主音量条了。',
-      en: 'MM3A has non-replaceable onboard storage, and official 1.2.5 writes every software volume change straight to it—frequent dragging wears it down. MM3A Studio protects your speaker by blocking continuous drags on stock firmware; upgrading to v2-lite or v2-full moves volume control completely into memory so OS volume keys and software sliders work safely.',
+      zh: '原厂 1.2.5 在蓝牙模式下本就可以直接用系统音量键调音；只有在 USB 有线模式下，原厂将音量调节锁在音箱旋钮上，且经软件改动会直接写入不可更换的内置存储芯片。因此 MM3A Studio 在原厂 USB 模式下会自动拦截连续拖动。升级到轻量版 v2-lite 或全能版 v2-full 后，USB 音量调节全程在内存中实时生效，就能放心使用电脑键盘音量键与应用滑块了。',
+      en: 'On stock 1.2.5, system volume keys already work over Bluetooth—only USB mode is locked to the physical knob because software changes write straight to non-replaceable onboard storage. MM3A Studio blocks continuous drags in stock USB mode to protect your speaker. Upgrading to v2-lite or v2-full moves USB volume control completely into memory so keyboard keys and app sliders work smoothly.',
     },
   },
   {
     id: 'ble-ota-usb',
     question: {
-      zh: '纯蓝牙无线升级安全吗？为什么升级前必须拔掉 USB-C 线？',
-      en: 'Is wireless Bluetooth updating safe, and why must I unplug USB-C first?',
+      zh: '纯蓝牙无线升级和回滚原厂安全吗？为什么必须拔掉 USB-C 线？',
+      en: 'Are wireless updates and stock rollbacks safe, and why unplug USB-C first?',
     },
     answer: {
-      zh: '非常安全。每版固件出厂前都会经过全自动离线安全模拟验证，升级完成后也随时可以一键无损恢复原厂 1.2.5。由于音箱在写入新固件期间只保留了蓝牙升级通道，如果在写入时插着 USB-C 线可能引发通信中断，所以升级向导会严格禁止有线刷机，并引导您在稳定电源下先拔掉 USB-C 线再完成纯蓝牙无线更新（首次从原厂升级后音箱会停在蓝灯待机，长按背面旋钮 2–3 秒即可开机；后续 v2 版本间升级均会自动重启）。',
-      en: 'Yes. Every firmware build passes automated offline safety verification before release, and you can restore official 1.2.5 losslessly anytime. Because the speaker only keeps its Bluetooth updater active during writes, USB activity could interrupt the process—so the wizard disables wired flashing and asks you to unplug USB-C first (after your very first upgrade from official 1.2.5, the speaker pauses on a solid blue light—hold the knob for 2–3 seconds to power on; future v2 updates reboot automatically).',
+      zh: '安全可靠。每版固件发布前都会经过全自动离线安全模拟验证，也支持一键自动获取官方 1.2.5 固件安全回滚；回滚前会自动清洗自定义调音并切回监听平直，杜绝回滚原厂后偶发爆音。由于音箱在写入固件期间只保留了蓝牙升级通道，插着 USB-C 线可能引发通信中断，所以升级向导会提醒您在稳定供电下先拔掉 USB-C 线，全程通过纯蓝牙无线完成更新。',
+      en: 'Yes. Every firmware build passes automated offline verification before release, and you can auto-fetch stock 1.2.5 anytime for a safe rollback—the app automatically clears custom tuning and switches to Monitor Flat first to prevent post-rollback pops. Because only the Bluetooth updater stays active during writes, the wizard asks you to unplug USB-C on steady AC power before starting.',
     },
   },
   {
@@ -1144,8 +1189,8 @@ export const FAQ_ITEMS: readonly FaqItem[] = [
       en: 'Why are official firmware files not bundled—do I need to find them myself?',
     },
     answer: {
-      zh: '为了尊重水月雨官方版权并保持透明合规，仓库和安装包不内置官方专有固件文件。不过您完全不用四处找包——在桌面端打开升级向导即可一键匿名从水月雨官方源下载 1.2.5 基线、自动完成完整性与 SHA-256 校验并缓存本地，自动合成目标固件或直接恢复原厂 1.2.5；离线环境下桌面端也保留本地导入方式（移动端离线导入正在完善中）。',
-      en: 'To respect upstream copyright and stay transparent, the repo and installers never bundle proprietary firmware binaries. Still, you never need to hunt for files: open the update wizard on desktop to anonymously download the official 1.2.5 baseline from MOONDROP, verify integrity and SHA-256 automatically, cache it locally, and build your target image or restore stock. Local offline .fot import remains available on desktop while mobile offline import is being finalized.',
+      zh: '为了尊重水月雨官方版权并保持透明合规，仓库和安装包不内置官方专有固件文件。不过您完全不用四处找包——全 5 端应用打开升级向导即可一键匿名从水月雨官方源下载 1.2.5 基线、自动完成完整性与 SHA-256 校验并缓存本地，自动合成目标固件或安全回滚原厂 1.2.5；离线环境下桌面端也保留本地导入方式。',
+      en: 'To respect upstream copyright and stay transparent, the repo and installers never bundle proprietary firmware binaries. Still, you never need to hunt for files: open the update wizard on any platform to anonymously download the official 1.2.5 baseline from MOONDROP, verify integrity and SHA-256 automatically, cache it locally, and build your target image or cleanly roll back to stock. Local offline import remains available on desktop.',
     },
   },
   {
