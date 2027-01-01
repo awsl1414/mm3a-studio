@@ -677,33 +677,25 @@ async fn dual_transport_hid_io_error_evicts_only_hid_and_keeps_healthy_ble_onlin
     assert_eq!(initial.transport_mode, "usb_hid+ble_gaia");
     assert!(initial.can_control_off_timer);
 
-    // 模拟切离 USB 后死 HID 句柄写失败：必须仅驱逐 HID、平滑降级为 ble_gaia，绝不连杀健康 BLE 或闪断！
+    // (a) W132-A：双链路下死 HID 句柄触发切源时，当次调用内透明卸载失效 HID 并经健康 BLE 成功；
+    //     W135：返回快照必须实时同步为 ble_gaia 与 can_control_off_timer = false，不得滞留双链脏态。
     hid.fail_writes.store(true, Ordering::Release);
-    let err = state
+    let switched = state
         .set_input_source_async(InputSource::Aux)
         .await
-        .unwrap_err();
-    assert_eq!(err.code, ErrorCode::TransportIo);
-    assert_eq!(
-        err.details
-            .as_ref()
-            .and_then(|d| d.get("channel"))
-            .and_then(serde_json::Value::as_str),
-        Some("hid")
+        .expect("双链路下 HID 切源失败必须透明回落至健康 BLE 并成功");
+    assert!(
+        switched.connected,
+        "健康 BLE 仍在时严禁广播 connected=false 闪断"
     );
-
+    assert_eq!(switched.input_source, InputSource::Aux);
+    assert_eq!(switched.transport_mode, "ble_gaia");
+    assert!(!switched.can_control_off_timer);
     assert_eq!(
         ctrl.transport_status().await,
         (false, true),
         "HID I/O 失败在双链路下必须仅驱逐 HID，严禁卸载健康 BLE"
     );
-    let downgraded = state.snapshot().unwrap();
-    assert!(
-        downgraded.connected,
-        "健康 BLE 仍在时严禁广播 connected=false 闪断"
-    );
-    assert_eq!(downgraded.transport_mode, "ble_gaia");
-    assert!(!downgraded.can_control_off_timer);
 
     // 随后下一次切源直接走保留的健康 BLE 通道成功。
     let via_ble = state
@@ -712,6 +704,42 @@ async fn dual_transport_hid_io_error_evicts_only_hid_and_keeps_healthy_ble_onlin
         .unwrap();
     assert!(via_ble.connected);
     assert_eq!(via_ble.input_source, InputSource::Optical);
+    assert_eq!(via_ble.transport_mode, "ble_gaia");
+
+    // (b) 不可回落 BLE 的 HID 专属命令（set_pre_gain_db）失败时返回 TransportIo(channel=hid)，
+    //     经 reconcile_after_control_error 精准仅驱逐 HID 并维持健康 BLE 在线。
+    let failing_hid = Arc::new(FailControllableHid {
+        inner: InMemoryMockTransport::new(FirmwareTrack::V2Full),
+        fail_writes: AtomicBool::new(false),
+    });
+    ctrl.attach_hid(failing_hid.clone()).await;
+    let reattached = state.refresh_snapshot_async().await.unwrap();
+    assert_eq!(reattached.transport_mode, "usb_hid+ble_gaia");
+    assert!(reattached.can_control_off_timer);
+    assert_eq!(ctrl.transport_status().await, (true, true));
+
+    failing_hid.fail_writes.store(true, Ordering::Release);
+    let err = state.set_pre_gain_db_async(-3.0).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::TransportIo);
+    assert_eq!(
+        err.details
+            .as_ref()
+            .and_then(|d| d.get("channel"))
+            .and_then(serde_json::Value::as_str),
+        Some("hid")
+    );
+    let downgraded = state
+        .reconcile_after_control_error(&err)
+        .await
+        .expect("HID 精准驱逐应平滑更新 transport_mode 为 ble_gaia");
+    assert_eq!(
+        ctrl.transport_status().await,
+        (false, true),
+        "HID 专属命令 I/O 失败必须仅驱逐 HID，严禁卸载健康 BLE"
+    );
+    assert!(downgraded.connected);
+    assert_eq!(downgraded.transport_mode, "ble_gaia");
+    assert!(!downgraded.can_control_off_timer);
 
     // 对称回归：双链路下显式 details.channel = "ble" 的 TransportIo 仅驱逐 BLE 并保留健康 USB HID。
     let healthy_hid = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full));

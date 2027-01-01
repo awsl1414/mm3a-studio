@@ -221,12 +221,7 @@ async fn daemon_unavailable_falls_back_to_in_process_controller_for_read_and_wri
     let snap_again = state.refresh_snapshot_async().await.unwrap();
     assert_eq!(snap_again.revision, snap.revision);
 
-    // 经进程内控制器真实写入并回读状态
-    let after_input = state
-        .set_input_source_async(InputSource::Optical)
-        .await
-        .unwrap();
-    assert_eq!(after_input.input_source, InputSource::Optical);
+    // 经进程内控制器真实写入并回读状态（退 USB 切源会主动卸载 HID，先完成 USB HID 音量写入）
     let after_vol = state.set_master_volume_async(13, false).await.unwrap();
     assert_eq!(after_vol.master_volume, 13);
 
@@ -236,11 +231,17 @@ async fn daemon_unavailable_falls_back_to_in_process_controller_for_read_and_wri
     assert!(dual_snap.connected);
     assert_eq!(dual_snap.transport_mode, "usb_hid+ble_gaia");
 
-    // 3. 拔除 USB 仅剩 BLE 时自动回报 "ble_gaia"
+    // 3. 拔除 USB 仅剩 BLE 时自动回报 "ble_gaia"，切源仍可经进程内 BLE 控制器成功写入
     ctrl.detach_hid().await;
     let ble_snap = state.refresh_snapshot_async().await.unwrap();
     assert!(ble_snap.connected);
     assert_eq!(ble_snap.transport_mode, "ble_gaia");
+    let after_input = state
+        .set_input_source_async(InputSource::Optical)
+        .await
+        .unwrap();
+    assert_eq!(after_input.input_source, InputSource::Optical);
+    assert_eq!(after_input.transport_mode, "ble_gaia");
 
     // 4. 全断开后严格保持 Fail-Closed 离线态，写命令返回 DEVICE_NOT_FOUND
     ctrl.detach_ble().await;

@@ -138,9 +138,29 @@ impl StudioState {
             self.arm_input_switch_grace(plan);
         }
         match ctrl.set_input_source(input_source).await {
-            Ok(()) => self.mark_connected_and_mutate(false, |snap| {
-                apply_input_source_to_snapshot(snap, input_source, !has_hid && has_ble, false);
-            }),
+            Ok(()) => {
+                // W132-A 切离 USB 或双链 HID→BLE 透明容灾会在同一调用内卸载失效 HID 句柄，
+                // 须即时重读真实链路状态同步 transport_mode 与 can_control_off_timer；
+                // 单链物理交接暂为 (false, false) 时保留宽限期乐观在线态与原字段，避免假离线闪烁。
+                let (post_has_hid, post_has_ble) = ctrl.transport_status().await;
+                let keep_usb_keepalive = if post_has_hid || post_has_ble {
+                    !post_has_hid && post_has_ble
+                } else {
+                    !has_hid && has_ble
+                };
+                self.mark_connected_and_mutate(false, |snap| {
+                    apply_input_source_to_snapshot(snap, input_source, keep_usb_keepalive, false);
+                    if let Some(next_mode) = match (post_has_hid, post_has_ble) {
+                        (true, true) => Some("usb_hid+ble_gaia"),
+                        (true, false) => Some("usb_hid"),
+                        (false, true) => Some("ble_gaia"),
+                        (false, false) => None,
+                    } {
+                        next_mode.clone_into(&mut snap.transport_mode);
+                        snap.can_control_off_timer = post_has_hid;
+                    }
+                })
+            }
             Err(err) => {
                 let mut cmd_err = CommandError::from(err);
                 self.annotate_handoff_error_if_in_grace(&mut cmd_err);
