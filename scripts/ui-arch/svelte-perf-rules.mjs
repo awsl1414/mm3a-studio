@@ -50,7 +50,6 @@ export const FRONTEND_FILE_RATCHET_LIMITS = new Map([
   ['apps/studio/src/components/AmbientEffectsCanvas.svelte', 920],
   ['apps/studio/src/components/SettingsView.svelte', 901],
   ['apps/studio/src/components/LightSleepView.svelte', 892],
-  ['apps/studio/src/components/FirmwareView.svelte', 888],
   ['apps/studio/src/lib/stores/mascot.svelte.ts', 888],
   ['apps/studio/src/lib/spring-physics.ts', 849],
   ['apps/studio/src/lib/stores/ambient.svelte.ts', 839],

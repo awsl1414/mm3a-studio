@@ -3,8 +3,13 @@ import { FOT_CONSTANTS } from '../constants';
 import { enUS, zhCN } from '../i18n';
 import { formatOtaCompletedBanner, formatOtaStatusNotice } from '../i18n/ota-formatter';
 import { MockStudioTransport } from '../mock-transport';
-import { OTA_SAFETY_STEP_COUNT, OtaStore, precheckFotBuffer } from '../stores/ota.svelte';
-import type { FirmwareTrack } from '../types';
+import {
+  isFirmwareVersionGreater,
+  OTA_SAFETY_STEP_COUNT,
+  OtaStore,
+  precheckFotBuffer,
+} from '../stores/ota.svelte';
+import type { FirmwareTrack, PreparedOfficialFirmwareDto } from '../types';
 
 function makeValidFotBuffer(): ArrayBuffer {
   const buf = new ArrayBuffer(FOT_CONSTANTS.EXPECTED_SIZE);
@@ -378,6 +383,164 @@ describe('OtaStore BLE FF15 安全清单与 .fot 门禁', () => {
     // 3. 源轨道未知时安全回退通用完成文案
     expect(formatOtaCompletedBanner(null, zhCN)).toBe(zhCN.firmware.progress.completedBanner);
     expect(formatOtaCompletedBanner(null, enUS)).toBe(enUS.firmware.progress.completedBanner);
+
+    store.destroy();
+  });
+
+  it('支持一键自动下载缓存官方固件、强制重下、新版提示与并发竞态保护（LatestRequestGate）', async () => {
+    expect(isFirmwareVersionGreater('1.2.6', '1.2.5')).toBe(true);
+    expect(isFirmwareVersionGreater('v1.3', '1.2.5')).toBe(true);
+    expect(isFirmwareVersionGreater('1.2.5', '1.2.5')).toBe(false);
+    expect(isFirmwareVersionGreater('1.2.4', '1.2.5')).toBe(false);
+    expect(isFirmwareVersionGreater('unknown', '1.2.5')).toBe(false);
+
+    const transport = new MockStudioTransport('Stock125');
+    const store = new OtaStore();
+    store.attachTransport(transport);
+
+    const initialStatus = await store.refreshOfficialCacheStatus();
+    expect(initialStatus?.hasCachedBaseline).toBe(false);
+
+    // 首次自动获取：fromCache=false，自动填充 inspectedPatch / fotCheck / baselineFotPath
+    const first = await store.prepareOfficialFirmware();
+    expect(first?.fromCache).toBe(false);
+    expect(store.fotValidated).toBe(true);
+    expect(store.preparedFromCache).toBe(false);
+    expect(store.officialCacheStatus?.hasCachedBaseline).toBe(true);
+    expect(store.statusNotice?.kind).toBe('official_prepared');
+    if (store.statusNotice?.kind === 'official_prepared') {
+      expect(store.statusNotice.fromCache).toBe(false);
+      const zhMsg = formatOtaStatusNotice(store.statusNotice, zhCN, (n) => String(n));
+      const enMsg = formatOtaStatusNotice(store.statusNotice, enUS, (n) => String(n));
+      expect(zhMsg).toContain('官方源');
+      expect(enMsg.toLowerCase()).toContain('downloaded');
+    }
+
+    // 第二次切到 v2-lite：命中本地缓存 fromCache=true
+    store.selectTarget('v2-lite');
+    const second = await store.prepareOfficialFirmware();
+    expect(second?.fromCache).toBe(true);
+    expect(store.preparedFromCache).toBe(true);
+    expect(store.inspectedPatch?.detectedProfile).toBe('v2-lite');
+    expect(store.statusNotice?.kind).toBe('official_prepared');
+    if (store.statusNotice?.kind === 'official_prepared') {
+      expect(store.statusNotice.fromCache).toBe(true);
+      const zhMsg = formatOtaStatusNotice(store.statusNotice, zhCN, (n) => String(n));
+      expect(zhMsg).toContain('本地缓存');
+    }
+
+    // forceRedownload 绕过缓存
+    const forced = await store.prepareOfficialFirmware({ forceRedownload: true });
+    expect(forced?.fromCache).toBe(false);
+    expect(store.preparedFromCache).toBe(false);
+
+    // 失败路径不吞错
+    transport.injectNextError('prepareOfficialFirmware', {
+      code: 'FOT_VALIDATION_FAILED',
+      message: '官方 1.2.5 基线校验不匹配，为保护音箱安全已暂停自动生成',
+      recoverable: true,
+      details: { reason: 'baseline_version_mismatch' },
+    });
+    const failed = await store.prepareOfficialFirmware();
+    expect(failed).toBeNull();
+    expect(store.lastError?.code).toBe('FOT_VALIDATION_FAILED');
+    expect(store.lastError?.details?.reason).toBe('baseline_version_mismatch');
+
+    // 切换离开 stock-1.2.5 时清除过期 rollback_selected 提示
+    store.selectRollbackStock125();
+    expect(store.statusNotice?.kind).toBe('rollback_selected');
+    store.selectTarget('v2-full');
+    expect(store.statusNotice).toBeNull();
+
+    // 并发竞态保护：先发的慢响应不得覆盖后发的新响应
+    let resolveSlow!: (value: PreparedOfficialFirmwareDto) => void;
+    let resolveFast!: (value: PreparedOfficialFirmwareDto) => void;
+    const slowPromise = new Promise<PreparedOfficialFirmwareDto>((r) => {
+      resolveSlow = r;
+    });
+    const fastPromise = new Promise<PreparedOfficialFirmwareDto>((r) => {
+      resolveFast = r;
+    });
+    const spy = vi
+      .spyOn(transport, 'prepareOfficialFirmware')
+      .mockReturnValueOnce(slowPromise)
+      .mockReturnValueOnce(fastPromise);
+
+    store.selectTarget('v2-lite');
+    const p1 = store.prepareOfficialFirmware();
+    store.selectTarget('v2-full');
+    const p2 = store.prepareOfficialFirmware();
+    expect(store.isPreparingOfficial).toBe(true);
+
+    resolveFast({
+      inspect: {
+        path: '/mock/firmware/patched/MM3A-v2-full.fot',
+        fileName: 'MM3A-v2-full.fot',
+        sizeBytes: FOT_CONSTANTS.EXPECTED_SIZE,
+        magicValid: true,
+        bootTag: FOT_CONSTANTS.BOOT_TAG,
+        romProductId: '0xC6A3A868',
+        crcValid: true,
+        sha256: 'abc',
+        detectedProfile: 'v2-full',
+        xresSilentPack: false,
+        valid: true,
+        rejectionReason: null,
+      },
+      fromCache: true,
+      baselinePath: '/mock/firmware/official/MM3A-1.2.5.fot',
+      baselineVersion: '1.2.5',
+      latestOfficialVersion: '1.2.6',
+      latestOfficialDesc: 'Newer official',
+      hasNewerOfficialVersion: true,
+    });
+    await p2;
+    expect(store.inspectedPatch?.detectedProfile).toBe('v2-full');
+    expect(store.latestOfficialVersion).toBe('1.2.6');
+    expect(store.hasNewerOfficialVersion).toBe(true);
+    expect(store.isPreparingOfficial).toBe(false);
+
+    resolveSlow({
+      inspect: {
+        path: '/mock/firmware/patched/MM3A-v2-lite.fot',
+        fileName: 'MM3A-v2-lite.fot',
+        sizeBytes: FOT_CONSTANTS.EXPECTED_SIZE,
+        magicValid: true,
+        bootTag: FOT_CONSTANTS.BOOT_TAG,
+        romProductId: '0xC6A3A868',
+        crcValid: true,
+        sha256: 'def',
+        detectedProfile: 'v2-lite',
+        xresSilentPack: false,
+        valid: true,
+        rejectionReason: null,
+      },
+      fromCache: false,
+      baselinePath: '/mock/firmware/official/MM3A-1.2.5.fot',
+      baselineVersion: '1.2.5',
+      latestOfficialVersion: '1.2.5',
+      latestOfficialDesc: null,
+      hasNewerOfficialVersion: false,
+    });
+    await p1;
+    expect(store.inspectedPatch?.detectedProfile).toBe('v2-full');
+    expect(store.hasNewerOfficialVersion).toBe(true);
+    expect(store.latestOfficialVersion).toBe('1.2.6');
+    expect(spy).toHaveBeenCalledTimes(2);
+
+    // 验证新文案无协议黑话外泄
+    const forbiddenTerms = ['BLE FF15', 'GAIA', '0xC6A3A868', 'E-10', 'SHA-256', 'XRES', 'W108'];
+    const combinedCopy = [
+      ...Object.values(zhCN.firmware.autoFetch).map((v) =>
+        typeof v === 'function' ? v('v2-full', '857,088') : v,
+      ),
+      ...Object.values(enUS.firmware.autoFetch).map((v) =>
+        typeof v === 'function' ? v('v2-full', '857,088') : v,
+      ),
+    ].join(' ');
+    for (const term of forbiddenTerms) {
+      expect(combinedCopy).not.toContain(term);
+    }
 
     store.destroy();
   });

@@ -5,46 +5,25 @@ import {
   CheckCircle2,
   Clock,
   Cpu,
-  FileCheck2,
-  FolderOpen,
-  Hammer,
   Loader2,
   ShieldAlert,
   ShieldCheck,
   UploadCloud,
-  VolumeX,
   XCircle,
 } from '@lucide/svelte';
-import { FOT_CONSTANTS } from '../lib/constants';
-import { formatCommandError } from '../lib/i18n';
 import {
-  formatFotPrecheckError,
   formatOtaCompletedBanner,
   formatOtaPreflightCheckDetail,
   formatOtaStatusNotice,
 } from '../lib/i18n/ota-formatter';
 import { deviceStore, otaStore } from '../lib/stores';
-import { OTA_TARGET_PROFILE_IDS } from '../lib/stores/ota.svelte';
 import { useViewI18n } from '../lib/view-active-context';
-import {
-  LiquidCardSelector,
-  LiquidGlassSegment,
-  PageContainer,
-  SectionCard,
-  StatusBanner,
-} from './ui';
+import FirmwarePrepareStep from './firmware/FirmwarePrepareStep.svelte';
+import { PageContainer, SectionCard, StatusBanner } from './ui';
 
 type WizardStep = 1 | 2 | 3;
-type FirmwareSourceMode = 'import' | 'build';
 
-const SOURCE_MODE_ITEMS: ReadonlyArray<{ id: FirmwareSourceMode }> = [
-  { id: 'import' },
-  { id: 'build' },
-];
-
-let fotFileInput = $state<HTMLInputElement | null>(null);
 let activeStep = $state<WizardStep>(1);
-let sourceMode = $state<FirmwareSourceMode>('import');
 
 const viewI18n = useViewI18n();
 let m = $derived(viewI18n.m);
@@ -84,32 +63,11 @@ $effect(() => {
   }
 });
 
-let targetProfiles = $derived(
-  OTA_TARGET_PROFILE_IDS.map((profileId) => ({
-    id: profileId,
-    ...m.firmware.profiles[profileId],
-  })),
-);
-
 let trackCopy = $derived(m.common.firmwareTracks[deviceStore.snapshot.firmwareTrack]);
 let displayedFirmwareVersion = $derived(
   deviceStore.snapshot.connected && deviceStore.snapshot.firmwareVersion
     ? deviceStore.snapshot.firmwareVersion
     : m.common.connection.disconnected,
-);
-let fotErrorMessage = $derived(
-  otaStore.fotCheck?.errorCode
-    ? formatFotPrecheckError(
-        otaStore.fotCheck.errorCode,
-        otaStore.fotCheck.sizeBytes,
-        m,
-        (n) => viewI18n.formatNumber(n),
-        otaStore.fotCheck.actualProductId,
-      )
-    : null,
-);
-let otaCommandErrorMessage = $derived(
-  otaStore.lastError ? formatCommandError(otaStore.lastError, m, viewI18n.locale) : null,
 );
 let statusMessage = $derived(
   otaStore.statusNotice
@@ -156,42 +114,6 @@ let showStep3 = $derived(isMobileFormFactor || activeStep === 3);
 function selectStep(step: WizardStep): void {
   if (isOtaLocked) return;
   activeStep = step;
-}
-
-async function handleBrowseBaselineFot(): Promise<void> {
-  if (isOtaLocked) return;
-  await otaStore.pickBaselineFot(m.firmware.builder.pickBaselineTitle);
-}
-
-async function openFotPicker(): Promise<void> {
-  if (isOtaLocked) return;
-  const outcome = await otaStore.pickAndInspectFot(m.firmware.builder.pickImageTitle);
-  if (outcome === 'use_file_input') {
-    fotFileInput?.click();
-  }
-}
-
-async function handleFotFileChange(event: Event): Promise<void> {
-  if (isOtaLocked) return;
-  const input = event.currentTarget as HTMLInputElement;
-  const file = input.files?.[0];
-  if (!file) return;
-  await otaStore.inspectFotFile(file);
-  input.value = '';
-}
-
-async function handleBuildOfflinePatch(): Promise<void> {
-  if (isOtaLocked || otaStore.selectedTarget === 'stock-1.2.5') return;
-  await otaStore.buildOfflinePatch(
-    otaStore.selectedTarget,
-    otaStore.baselineFotPath,
-    otaStore.xresSilentPack,
-  );
-}
-
-async function handleInspectPath(): Promise<void> {
-  if (isOtaLocked || !otaStore.baselineFotPath.trim()) return;
-  await otaStore.inspectFotPath(otaStore.baselineFotPath);
 }
 
 async function handleRunPreflight(): Promise<void> {
@@ -332,286 +254,16 @@ async function handleStartOta(): Promise<void> {
     </button>
   {/if}
 
-  <!-- Step 1: 准备固件（统一目标轨道卡片 + 导入/离线构建分段切换） -->
+  <!-- Step 1: 准备固件（独立子组件：自动获取 / 导入本地 .fot / 本地基线离线构建） -->
   {#if showStep1}
-    <SectionCard headingLevel="h2" title={m.firmware.step1.title} testId="firmware-step-1" class="space-y-4">
-      {#snippet icon()}
-        <FileCheck2 class="mt-0.5 h-4 w-4 text-accent-cyan" />
-      {/snippet}
-
-      <LiquidCardSelector
-        items={targetProfiles}
-        value={otaStore.selectedTarget}
-        disabled={isOtaLocked}
-        accent="amber"
-        columnsClass="grid-cols-1 sm:grid-cols-2 lg:grid-cols-4"
-        cardClass="items-start rounded-[var(--studio-radius-inner)] p-3 text-left"
-        ariaLabel={m.firmware.currentVersionLabel}
-        slotName="firmware-target-tracks"
-        onSelect={(_, profile) => {
-          if (profile.id === 'stock-1.2.5') {
-            otaStore.selectRollbackStock125();
-          } else {
-            otaStore.selectTarget(profile.id);
-          }
-        }}
-      >
-        {#snippet renderItem(profile, selected, itemDisabled)}
-          <div class="mb-1.5 flex w-full items-center justify-between gap-2">
-            <span class={`text-xs font-bold ${itemDisabled ? 'text-studio-disabled' : 'text-studio-ink'}`}>
-              {profile.title}
-            </span>
-            <span
-              class={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${
-                itemDisabled
-                  ? 'border-studio-border-soft bg-studio-bg/60 text-studio-disabled'
-                  : selected
-                    ? 'border-accent-amber/45 bg-accent-amber/15 text-accent-amber'
-                    : 'border-[var(--studio-card-border)] bg-studio-bg text-accent-cyan'
-              }`}
-            >
-              {profile.badge}
-            </span>
-          </div>
-          <p
-            class={`text-[11px] leading-snug ${
-              itemDisabled ? 'text-studio-disabled' : 'text-studio-muted'
-            }`}
-          >
-            {profile.summary}
-          </p>
-        {/snippet}
-      </LiquidCardSelector>
-
-      {#if resolvedPlatform.supportsOfflineFirmwareBuild}
-        <div class="w-full max-w-xs" data-testid="firmware-source-mode">
-          <LiquidGlassSegment
-            items={SOURCE_MODE_ITEMS}
-            value={sourceMode}
-            layout="equal"
-            role="tablist"
-            ariaLabel={m.firmware.step1.title}
-            slotName="firmware-source-mode"
-            accent="cyan"
-            disabled={isOtaLocked}
-            trackClass="gap-1 rounded-full p-1 [--lg-seg-track-radius:9999px] [--lg-seg-thumb-radius:9999px]"
-            itemClass="flex items-center justify-center rounded-full px-3 py-1.5 text-xs font-medium"
-            onChange={(next) => (sourceMode = next)}
-          >
-            {#snippet item({ item: entry, active })}
-              <span class={active ? 'text-accent-cyan' : 'text-studio-muted'}>
-                {entry.id === 'import'
-                  ? m.firmware.flow.sourceImportTab
-                  : m.firmware.flow.sourceBuildTab}
-              </span>
-            {/snippet}
-          </LiquidGlassSegment>
-        </div>
-      {/if}
-
-      <input
-        bind:this={fotFileInput}
-        type="file"
-        accept=".fot,.bin"
-        onchange={handleFotFileChange}
-        class="hidden"
-      />
-
-      {#if !resolvedPlatform.supportsOfflineFirmwareBuild || sourceMode === 'import'}
-        <div class="space-y-3 rounded-[var(--studio-radius-inner)] border-0 bg-studio-surface p-3.5 text-xs">
-          <div class="flex flex-wrap items-center justify-between gap-2.5">
-            {#if otaStore.fotCheck}
-              <div class="min-w-0 flex-1 space-y-1">
-                <div class="flex flex-wrap items-center gap-2">
-                  <span class="truncate font-mono text-studio-ink tabular-nums">
-                    {otaStore.fotCheck.fileName} ({viewI18n.formatNumber(otaStore.fotCheck.sizeBytes)} B)
-                  </span>
-                  <span
-                    class={`rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold ${
-                      otaStore.fotCheck.valid
-                        ? 'border-accent-emerald/45 bg-accent-emerald/15 text-accent-emerald'
-                        : 'border-accent-rose/45 bg-accent-rose/15 text-accent-rose'
-                    }`}
-                  >
-                    {otaStore.fotCheck.valid
-                      ? m.firmware.step1.passedBadge
-                      : m.firmware.step1.rejectedBadge}
-                  </span>
-                </div>
-                {#if otaStore.inspectedPatch}
-                  <p class="font-mono text-[11px] text-accent-cyan tabular-nums">
-                    {m.firmware.builder.verifiedMeta(
-                      otaStore.inspectedPatch.detectedProfile,
-                      viewI18n.formatNumber(otaStore.inspectedPatch.sizeBytes),
-                      otaStore.inspectedPatch.romProductId,
-                      otaStore.inspectedPatch.bootTag,
-                    )}
-                  </p>
-                {/if}
-              </div>
-            {:else}
-              <p class="min-w-0 flex-1 text-studio-muted">
-                {m.firmware.step1.emptyPrompt(
-                  viewI18n.formatNumber(FOT_CONSTANTS.EXPECTED_SIZE),
-                  viewI18n.formatNumber(FOT_CONSTANTS.BLOCKS),
-                )}
-              </p>
-            {/if}
-
-            <button
-              type="button"
-              disabled={isOtaLocked}
-              onclick={() => void openFotPicker()}
-              class={`studio-btn-secondary studio-focus-ring studio-disabled-surface inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-panel px-3.5 text-xs font-medium text-studio-ink hover:bg-studio-elevated ${
-                isMobileFormFactor ? 'min-h-[44px] py-2' : 'py-1.5'
-              }`}
-            >
-              <FolderOpen class="h-3.5 w-3.5 text-accent-cyan" />
-              <span>{m.firmware.step1.chooseFileButton}</span>
-            </button>
-          </div>
-
-          {#if fotErrorMessage}
-            <p class="text-accent-rose">{fotErrorMessage}</p>
-          {/if}
-        </div>
-      {:else}
-        <div
-          data-testid="firmware-offline-builder"
-          class="space-y-3 rounded-[var(--studio-radius-inner)] border-0 bg-studio-surface p-3.5"
-        >
-          {#if otaStore.selectedTarget === 'stock-1.2.5'}
-            <p class="text-xs text-studio-muted">{m.firmware.flow.rollbackBuildHint}</p>
-          {/if}
-
-          <div>
-            <label for="baseline-fot-path" class="mb-1 block text-xs text-studio-muted">
-              {m.firmware.builder.baselinePathLabel}
-            </label>
-            <div class="flex items-center gap-2">
-              <input
-                id="baseline-fot-path"
-                type="text"
-                disabled={isOtaLocked}
-                bind:value={otaStore.baselineFotPath}
-                placeholder={m.firmware.builder.baselinePathPlaceholder}
-                class="studio-focus-ring studio-disabled-input min-w-0 flex-1 rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border)] bg-studio-bg px-3 py-2 font-mono text-xs text-studio-ink placeholder:text-studio-subtle"
-              />
-              <button
-                type="button"
-                disabled={isOtaLocked}
-                onclick={() => void handleBrowseBaselineFot()}
-                class="studio-btn-secondary studio-focus-ring studio-disabled-surface inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-panel px-3.5 py-2 text-xs font-medium text-studio-ink hover:bg-studio-elevated"
-              >
-                <FolderOpen class="h-3.5 w-3.5 text-accent-cyan" />
-                <span>{m.firmware.builder.browseButton}</span>
-              </button>
-            </div>
-          </div>
-
-          <div class="flex flex-wrap items-center justify-between gap-3">
-            {#if otaStore.selectedTarget !== 'stock-1.2.5'}
-              <label class="flex cursor-pointer items-center gap-2 text-xs text-studio-ink">
-                <input
-                  type="checkbox"
-                  disabled={isOtaLocked}
-                  bind:checked={otaStore.xresSilentPack}
-                  class="h-4 w-4 accent-[var(--color-accent-amber)]"
-                />
-                <VolumeX class="h-3.5 w-3.5 text-accent-amber" />
-                <span class="font-medium">{m.firmware.builder.silentPackTitle}</span>
-                <span class="text-[11px] text-studio-muted">· {m.firmware.builder.silentPackDesc}</span>
-              </label>
-            {:else}
-              <span></span>
-            {/if}
-
-            <div class="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={isOtaLocked || !otaStore.baselineFotPath.trim()}
-                onclick={() => void handleInspectPath()}
-                class="studio-btn-secondary studio-focus-ring studio-disabled-surface inline-flex items-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-panel px-3.5 py-1.5 text-xs font-medium text-studio-ink hover:bg-studio-elevated"
-              >
-                <FileCheck2 class="h-3.5 w-3.5 text-accent-cyan" />
-                <span>{m.firmware.builder.inspectPathButton}</span>
-              </button>
-
-              {#if otaStore.selectedTarget !== 'stock-1.2.5'}
-                <button
-                  type="button"
-                  disabled={isOtaLocked || otaStore.isBuildingPatch || !otaStore.baselineFotPath.trim()}
-                  onclick={() => void handleBuildOfflinePatch()}
-                  class="studio-btn-primary studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-full bg-accent-amber px-4 py-1.5 text-xs font-semibold text-studio-on-accent"
-                >
-                  <Hammer class="h-3.5 w-3.5" />
-                  <span>
-                    {otaStore.isBuildingPatch
-                      ? m.firmware.builder.buildingButton
-                      : m.firmware.builder.buildButton(otaStore.selectedTarget)}
-                  </span>
-                </button>
-              {/if}
-            </div>
-          </div>
-
-          {#if otaStore.inspectedPatch}
-            <p class="font-mono text-[11px] text-accent-cyan tabular-nums">
-              {m.firmware.builder.verifiedMeta(
-                otaStore.inspectedPatch.detectedProfile,
-                viewI18n.formatNumber(otaStore.inspectedPatch.sizeBytes),
-                otaStore.inspectedPatch.romProductId,
-                otaStore.inspectedPatch.bootTag,
-              )}
-            </p>
-          {/if}
-        </div>
-      {/if}
-
-      {#if profileMismatch && detectedPatchProfile}
-        <StatusBanner
-          variant="warning"
-          compact
-          title={m.firmware.flow.profileMismatchTitle}
-          testId="firmware-profile-mismatch-banner"
-        >
-          {#snippet icon()}
-            <AlertTriangle class="mt-0.5 h-4 w-4 text-accent-amber" />
-          {/snippet}
-          <p>{m.firmware.flow.profileMismatchBody(otaStore.selectedTarget, detectedPatchProfile)}</p>
-          {#snippet action()}
-            <button
-              type="button"
-              disabled={isOtaLocked}
-              onclick={alignTargetToDetectedProfile}
-              class="studio-btn-primary studio-focus-ring shrink-0 rounded-full bg-accent-amber px-3 py-1 text-[11px] font-semibold text-studio-on-accent"
-            >
-              {m.firmware.flow.alignTargetButton(detectedPatchProfile)}
-            </button>
-          {/snippet}
-        </StatusBanner>
-      {/if}
-
-      {#if otaCommandErrorMessage}
-        <p class="rounded-[var(--studio-radius-control)] border border-accent-rose/45 bg-accent-rose/10 px-2.5 py-1.5 text-xs text-accent-rose">
-          {otaCommandErrorMessage}
-        </p>
-      {/if}
-
-      {#if !isMobileFormFactor}
-        <div class="flex justify-end border-t border-studio-border-soft pt-3">
-          <button
-            type="button"
-            data-testid="firmware-next-step2-btn"
-            onclick={() => selectStep(2)}
-            class="studio-btn-primary studio-focus-ring inline-flex items-center gap-1.5 rounded-full bg-accent-amber px-4 py-1.5 text-xs font-semibold text-studio-on-accent"
-          >
-            <span>{m.firmware.flow.nextToPreflight}</span>
-            <ArrowRight class="h-3.5 w-3.5" />
-          </button>
-        </div>
-      {/if}
-    </SectionCard>
+    <FirmwarePrepareStep
+      {isOtaLocked}
+      {isMobileFormFactor}
+      {profileMismatch}
+      {detectedPatchProfile}
+      onAlignTarget={alignTargetToDetectedProfile}
+      onNextStep={() => selectStep(2)}
+    />
   {/if}
 
   <!-- Step 2: 连接预检 -->

@@ -11,8 +11,9 @@ export const firmware = {
     nextToPreflight: 'Next: Precheck',
     nextToConfirm: 'Next: Confirm',
     editStep: 'Edit',
+    sourceAutoTab: 'Auto Fetch',
     sourceImportTab: 'Import .fot',
-    sourceBuildTab: 'Offline Build',
+    sourceBuildTab: 'Local Baseline Build',
     summaryNotReady: 'No image selected',
     summaryPreflightPending: 'Precheck pending',
     rollbackBuildHint: 'Stock 1.2.5 rollback selected; pick and verify your local official .fot.',
@@ -42,6 +43,35 @@ export const firmware = {
       badge: 'Rollback',
       summary: 'Restore official factory firmware from local .fot',
     },
+  },
+  autoFetch: {
+    descriptionPatch: (profile: string) =>
+      `Automatically download the official 1.2.5 baseline from MOONDROP, verify integrity, and build ${profile} locally.`,
+    descriptionStock:
+      'Automatically download and verify the official 1.2.5 factory firmware from MOONDROP for safe restoration.',
+    cachedHint: (version: string) =>
+      `Cached official ${version} baseline found locally; ready to build offline.`,
+    actionBuildFresh: (profile: string) => `Fetch & Build ${profile}`,
+    actionBuildCached: (profile: string) => `Build ${profile} from Cache`,
+    actionDownloadStock: 'Download Official 1.2.5',
+    actionDownloadLatestStock: (version: string) => `Download Official ${version}`,
+    actionRedownload: 'Redownload',
+    actionPreparing: 'Fetching and verifying firmware...',
+    readyTitle: 'Firmware Ready',
+    readyFromCache: 'From local cache',
+    readyFromDownload: 'Downloaded & verified',
+    readyMeta: (fileName: string, sizeFormatted: string) =>
+      `${fileName} · ${sizeFormatted} B integrity verified`,
+    errorTitle: 'Automatic Download Failed',
+    switchToImportButton: 'Switch to Import .fot',
+    newerOfficialTitle: (version: string) => `Newer official firmware ${version} available`,
+    newerOfficialBody:
+      'Custom v2 firmware is currently built on 1.2.5. Check for app updates for future support.',
+    newerDeviceStockTitle: (version: string) =>
+      `Speaker is running newer stock firmware (${version})`,
+    newerDeviceStockBody:
+      'Running automatically in safe stock compatibility mode. Check for app updates for full support.',
+    fillCachedBaselineButton: 'Use Cached Baseline',
   },
   builder: {
     title: 'Offline Build',
@@ -153,6 +183,19 @@ export const firmware = {
     fileReadFailed: 'Failed to read .fot file; check permissions and retry',
     patchBuilt: (fileName: string, profile: string, silentSuffix: string) =>
       `Built ${fileName} (${profile}${silentSuffix})`,
+    officialPreparedFromDownload: (
+      fileName: string,
+      profile: string,
+      baselineVersion: string,
+      silentSuffix: string,
+    ) =>
+      `Downloaded official ${baselineVersion} and prepared ${fileName} (${profile}${silentSuffix})`,
+    officialPreparedFromCache: (
+      fileName: string,
+      profile: string,
+      baselineVersion: string,
+      silentSuffix: string,
+    ) => `Prepared ${fileName} from cached ${baselineVersion} (${profile}${silentSuffix})`,
     silentPackSuffix: ' + Silent',
     rollbackSelected: 'Switched to Stock 1.2.5 rollback; load official firmware file',
     preflightReady: 'All prechecks passed; ready to confirm',

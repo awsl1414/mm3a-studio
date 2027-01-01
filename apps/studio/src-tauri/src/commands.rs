@@ -10,13 +10,14 @@ mod ai_hub;
 mod community;
 mod device;
 mod eq_autoeq;
-mod ota_firmware;
+pub mod ota_firmware;
 mod preferences_ui;
 mod storage;
+mod tracing;
+
+pub(crate) use tracing::{TraceClock, trace_clock, trace_generic_command, trace_snapshot_command};
 
 use std::sync::Arc;
-#[cfg(feature = "dev-debug")]
-use std::time::Instant;
 
 use mm3a_ai::{
     AiConnectionTestResult, AiDiagnosticAdvice, AiDiagnosticRequest, AiMascotReply,
@@ -50,6 +51,9 @@ use crate::dto::{
     BuildPatchFotRequest, DebugRamSnapshotDto, EvaluateForegroundAppRequest,
     I2cRegisterSnapshotDto, SyncAutomationConfigRequest,
 };
+use crate::dto_official_firmware::{
+    OfficialFirmwareCacheStatusDto, PrepareOfficialFirmwareRequest, PreparedOfficialFirmwareDto,
+};
 use crate::error::CommandError;
 #[cfg(desktop)]
 use crate::linux_udev::{LinuxUsbAuthResultDto, LinuxUsbPermissionStatusDto};
@@ -71,116 +75,6 @@ pub const VU_TELEMETRY_EVENT: &str = "studio://vu-telemetry";
 pub const PREFERENCES_EVENT: &str = "studio://preferences-updated";
 pub const AI_STATUS_EVENT: &str = "studio://ai-status-changed";
 pub const STORAGE_CHANGED_EVENT: &str = "studio://storage-changed";
-
-#[cfg(feature = "dev-debug")]
-fn error_code_label(err: &CommandError) -> String {
-    serde_json::to_value(err.code)
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_owned))
-        .unwrap_or_else(|| format!("{:?}", err.code))
-}
-
-#[cfg(feature = "dev-debug")]
-pub(crate) fn trace_snapshot_command(
-    state: &StudioState,
-    name: &'static str,
-    started: Instant,
-    result: &Result<StudioSnapshotDto, CommandError>,
-) {
-    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    match result {
-        Ok(snap) => state.record_dev_trace(
-            "command",
-            name,
-            true,
-            Some(duration_ms),
-            Some(snap.revision),
-            None,
-            serde_json::json!({
-                "connected": snap.connected,
-                "track": snap.firmware_track,
-                "transportMode": snap.transport_mode,
-            }),
-        ),
-        Err(err) => state.record_dev_trace(
-            "command",
-            name,
-            false,
-            Some(duration_ms),
-            None,
-            Some(error_code_label(err)),
-            serde_json::json!({
-                "details": err.details,
-            }),
-        ),
-    }
-}
-
-#[cfg(not(feature = "dev-debug"))]
-#[derive(Clone, Copy)]
-pub(crate) struct TraceClock;
-
-#[cfg(not(feature = "dev-debug"))]
-pub(crate) fn trace_snapshot_command(
-    _state: &StudioState,
-    _name: &'static str,
-    _started: TraceClock,
-    _result: &Result<StudioSnapshotDto, CommandError>,
-) {
-}
-
-#[cfg(feature = "dev-debug")]
-pub(crate) fn trace_generic_command<T>(
-    state: &StudioState,
-    name: &'static str,
-    started: Instant,
-    result: &Result<T, CommandError>,
-    detail: serde_json::Value,
-) {
-    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    match result {
-        Ok(_) => {
-            state.record_dev_trace("command", name, true, Some(duration_ms), None, None, detail);
-        }
-        Err(err) => {
-            state.record_dev_trace(
-                "command",
-                name,
-                false,
-                Some(duration_ms),
-                None,
-                Some(error_code_label(err)),
-                serde_json::json!({
-                    "context": detail,
-                    "details": err.details,
-                }),
-            );
-        }
-    }
-}
-
-#[cfg(not(feature = "dev-debug"))]
-pub(crate) fn trace_generic_command<T>(
-    _state: &StudioState,
-    _name: &'static str,
-    _started: TraceClock,
-    _result: &Result<T, CommandError>,
-    _detail: serde_json::Value,
-) {
-}
-
-#[cfg(feature = "dev-debug")]
-pub(crate) type TraceClock = Instant;
-
-#[cfg(feature = "dev-debug")]
-pub(crate) fn trace_clock() -> TraceClock {
-    Instant::now()
-}
-
-#[cfg(not(feature = "dev-debug"))]
-pub(crate) const fn trace_clock() -> TraceClock {
-    TraceClock
-}
 
 /// 真实硬件断连后触发一次有界防抖后台自动重连（先等待短稳定窗口，避免在设备重广播前抢跑）。
 const AUTO_RECONNECT_SETTLE_DELAY_MS: u64 = 500;
@@ -852,6 +746,21 @@ pub async fn inspect_fot_file(
     path: String,
 ) -> Result<PatchFotInspectDto, CommandError> {
     ota_firmware::inspect_fot_file(&state, path).await
+}
+
+#[tauri::command]
+pub async fn get_official_firmware_cache_status(
+    state: State<'_, StudioState>,
+) -> Result<OfficialFirmwareCacheStatusDto, CommandError> {
+    ota_firmware::get_official_firmware_cache_status(&state).await
+}
+
+#[tauri::command]
+pub async fn prepare_official_firmware(
+    state: State<'_, StudioState>,
+    req: PrepareOfficialFirmwareRequest,
+) -> Result<PreparedOfficialFirmwareDto, CommandError> {
+    ota_firmware::prepare_official_firmware(&state, req).await
 }
 
 #[tauri::command]

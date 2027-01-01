@@ -6,96 +6,97 @@ import type {
   MascotTransitionPhaseEventDto,
 } from './mascot-pet-machine';
 import type { SwitchPolicyEntry } from './switch-policy';
-import {
-  type AiConnectionTestResultDto,
-  type AiDiagnosticAdviceDto,
-  type AiDiagnosticRequestDto,
-  type AiImportProfilesResultDto,
-  type AiMascotReplyDto,
-  type AiMascotRequestDto,
-  type AiModelDiscoveryResultDto,
-  type AiPeqRequestDto,
-  type AiPeqSuggestionDto,
-  type AiStatusDto,
-  type ApoImportResult,
-  type AppSceneRule,
-  type AppUpdateCheckResultDto,
-  type AppUpdateInstallResultDto,
-  type AppUpdatePreferencesDto,
-  type AutoEqSolveRequest,
-  type AutoEqSolveResult,
-  type AutomationStateDto,
-  type BuildPatchFotRequest,
-  type CommandError,
-  type CommunityCommentDto,
-  type CommunityFavoriteResultDto,
-  type CommunityListParams,
-  type CommunityLoginRequest,
-  type CommunityPresetPageDto,
-  type CommunityPresetRemoteDto,
-  type CommunityRegion,
-  type CommunityRegisterRequest,
-  type CommunityRegisterResultDto,
-  type CommunitySessionDto,
-  type CommunityTagDto,
-  type DebugRamSnapshotDto,
-  type EqPreset,
-  type FetchAiModelsRequest,
-  type FirmwareTrack,
-  type FrPointDto,
-  type HotkeyActionKey,
-  type HotkeyBinding,
-  type I2cRegisterSnapshot,
-  type InputSource,
-  isCommandError,
-  type LedConfig,
-  type LinuxUsbAuthResultDto,
-  type LinuxUsbPermissionStatusDto,
-  type LiquidGlassApplyRequest,
-  type LiquidGlassCapabilitiesDto,
-  type MaintenanceReportDto,
-  type MascotAnchorEventDto,
-  type MascotCommandEventDto,
-  type MascotDesktopStateDto,
-  type MascotHitRectDto,
-  type MascotSpawnAnchorDto,
-  type NavSection,
-  type NotificationDispatchResultDto,
-  type NotificationPermission,
-  type OfficialFrCatalogDto,
-  type OtaExitBlockedEventDto,
-  type OtaPreflightDto,
-  type OtaStatusDto,
-  type PatchFotInspectDto,
-  type PeqBand,
-  type PowerLifecycleStatusDto,
-  type PublishPresetRequest,
-  type SaveAiConfigRequest,
-  type SendSystemNotificationRequest,
-  type SleepConfig,
-  type StartBleOtaRequest,
-  type StereoVuTelemetry,
-  type StorageAiConversationDto,
-  type StorageAiMessageDto,
-  type StorageAiScene,
-  type StorageAssetBlobMetaDto,
-  type StorageBlobPurpose,
-  type StorageChangedEventDto,
-  type StorageCommunityFavoriteEntryDto,
-  type StorageCustomTargetCurveDto,
-  type StorageImportMode,
-  type StorageImportReportDto,
-  type StorageKvEntryDto,
-  type StorageKvNamespace,
-  type StoragePeqProfileDto,
-  type StoragePeqProfileKind,
-  type StorageRoomMeasurementDto,
-  type StudioSnapshotDto,
-  type SwitchPersistenceRequest,
-  type TestAiConnectionRequest,
-  type ThemeBaseScheme,
-  type UpsertAiProfileRequest,
-  type VisualPreferencesDto,
+import type {
+  AiConnectionTestResultDto,
+  AiDiagnosticAdviceDto,
+  AiDiagnosticRequestDto,
+  AiImportProfilesResultDto,
+  AiMascotReplyDto,
+  AiMascotRequestDto,
+  AiModelDiscoveryResultDto,
+  AiPeqRequestDto,
+  AiPeqSuggestionDto,
+  AiStatusDto,
+  ApoImportResult,
+  AppSceneRule,
+  AppUpdateCheckResultDto,
+  AppUpdateInstallResultDto,
+  AppUpdatePreferencesDto,
+  AutoEqSolveRequest,
+  AutoEqSolveResult,
+  AutomationStateDto,
+  BuildPatchFotRequest,
+  CommunityCommentDto,
+  CommunityFavoriteResultDto,
+  CommunityListParams,
+  CommunityLoginRequest,
+  CommunityPresetPageDto,
+  CommunityPresetRemoteDto,
+  CommunityRegion,
+  CommunityRegisterRequest,
+  CommunityRegisterResultDto,
+  CommunitySessionDto,
+  CommunityTagDto,
+  DebugRamSnapshotDto,
+  EqPreset,
+  FetchAiModelsRequest,
+  FirmwareTrack,
+  FrPointDto,
+  HotkeyActionKey,
+  HotkeyBinding,
+  I2cRegisterSnapshot,
+  InputSource,
+  LedConfig,
+  LinuxUsbAuthResultDto,
+  LinuxUsbPermissionStatusDto,
+  LiquidGlassApplyRequest,
+  LiquidGlassCapabilitiesDto,
+  MaintenanceReportDto,
+  MascotAnchorEventDto,
+  MascotCommandEventDto,
+  MascotDesktopStateDto,
+  MascotHitRectDto,
+  MascotSpawnAnchorDto,
+  NavSection,
+  NotificationDispatchResultDto,
+  NotificationPermission,
+  OfficialFirmwareCacheStatusDto,
+  OfficialFrCatalogDto,
+  OtaExitBlockedEventDto,
+  OtaPreflightDto,
+  OtaStatusDto,
+  PatchFotInspectDto,
+  PeqBand,
+  PowerLifecycleStatusDto,
+  PreparedOfficialFirmwareDto,
+  PrepareOfficialFirmwareRequest,
+  PublishPresetRequest,
+  SaveAiConfigRequest,
+  SendSystemNotificationRequest,
+  SleepConfig,
+  StartBleOtaRequest,
+  StereoVuTelemetry,
+  StorageAiConversationDto,
+  StorageAiMessageDto,
+  StorageAiScene,
+  StorageAssetBlobMetaDto,
+  StorageBlobPurpose,
+  StorageChangedEventDto,
+  StorageCommunityFavoriteEntryDto,
+  StorageCustomTargetCurveDto,
+  StorageImportMode,
+  StorageImportReportDto,
+  StorageKvEntryDto,
+  StorageKvNamespace,
+  StoragePeqProfileDto,
+  StoragePeqProfileKind,
+  StorageRoomMeasurementDto,
+  StudioSnapshotDto,
+  SwitchPersistenceRequest,
+  TestAiConnectionRequest,
+  ThemeBaseScheme,
+  UpsertAiProfileRequest,
+  VisualPreferencesDto,
 } from './types';
 
 declare global {
@@ -137,73 +138,23 @@ export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && typeof window.__TAURI_INTERNALS__ !== 'undefined';
 }
 
-export type InitialPlatformOs = 'macos' | 'windows' | 'linux' | 'unknown';
+import {
+  type InitialPlatformOs,
+  inferInitialPlatformOs as inferPlatformOsHelper,
+  normalizeCommandError,
+} from './transport-helpers';
 
-interface NavigatorPlatformSource {
-  userAgent?: string;
-  userAgentData?: { platform?: string };
-}
+export { type InitialPlatformOs, normalizeCommandError };
 
-/**
- * 仅在原生 Tauri 宿主环境下同步推断初始操作系统（普通浏览器与 Headless Chromium 恒返回 `'unknown'`，
- * 避免污染跨视图零跳变几何基线）；仅使用非弃用 `userAgentData.platform` 与 `userAgent`，首份 Rust 快照返回后以宿主真值覆盖。
- */
 export function inferInitialPlatformOs(
-  nav: NavigatorPlatformSource | undefined = typeof navigator !== 'undefined'
-    ? (navigator as NavigatorPlatformSource)
+  nav:
+    | { userAgent?: string; userAgentData?: { platform?: string } }
+    | undefined = typeof navigator !== 'undefined'
+    ? (navigator as { userAgent?: string; userAgentData?: { platform?: string } })
     : undefined,
   tauriRuntime: boolean = isTauriRuntime(),
 ): InitialPlatformOs {
-  if (!tauriRuntime || !nav) {
-    return 'unknown';
-  }
-  const raw = `${nav.userAgentData?.platform ?? ''} ${nav.userAgent ?? ''}`.toLowerCase().trim();
-  if (!raw || /\b(?:iphone|ipad|ipod|android)\b/.test(raw)) {
-    return 'unknown';
-  }
-  if (/(?:macos|macintosh|mac os x|darwin|\bmac\b)/.test(raw)) {
-    return 'macos';
-  }
-  if (/(?:windows|win64|win32|\bwin\b)/.test(raw)) {
-    return 'windows';
-  }
-  if (/\blinux\b/.test(raw)) {
-    return 'linux';
-  }
-  return 'unknown';
-}
-
-export function normalizeCommandError(err: unknown): CommandError {
-  if (isCommandError(err)) {
-    return err;
-  }
-  if (typeof err === 'string' && err.trim().length > 0) {
-    try {
-      const parsed: unknown = JSON.parse(err);
-      if (isCommandError(parsed)) {
-        return parsed;
-      }
-    } catch {
-      // 保留原始文本消息。
-    }
-    return {
-      code: 'INTERNAL_ERROR',
-      message: err,
-      recoverable: true,
-    };
-  }
-  if (err instanceof Error) {
-    return {
-      code: 'INTERNAL_ERROR',
-      message: err.message || 'Unknown IPC error',
-      recoverable: true,
-    };
-  }
-  return {
-    code: 'INTERNAL_ERROR',
-    message: 'Backend IPC command invocation failed',
-    recoverable: true,
-  };
+  return inferPlatformOsHelper(nav, tauriRuntime);
 }
 
 /**
@@ -306,6 +257,10 @@ export interface StudioTransport {
   pickFotFile(title?: string): Promise<string | null>;
   buildOfflinePatchFot(req: BuildPatchFotRequest): Promise<PatchFotInspectDto>;
   inspectFotFile(path: string): Promise<PatchFotInspectDto>;
+  getOfficialFirmwareCacheStatus(): Promise<OfficialFirmwareCacheStatusDto>;
+  prepareOfficialFirmware(
+    req: PrepareOfficialFirmwareRequest,
+  ): Promise<PreparedOfficialFirmwareDto>;
   runOtaPreflight(fotPath: string): Promise<OtaPreflightDto>;
   startBleFf15Ota(req: StartBleOtaRequest): Promise<OtaStatusDto>;
 
@@ -892,6 +847,16 @@ export class TauriStudioTransport implements StudioTransport {
 
   inspectFotFile(path: string): Promise<PatchFotInspectDto> {
     return invokeChecked<PatchFotInspectDto>('inspect_fot_file', { path });
+  }
+
+  getOfficialFirmwareCacheStatus(): Promise<OfficialFirmwareCacheStatusDto> {
+    return invokeChecked<OfficialFirmwareCacheStatusDto>('get_official_firmware_cache_status');
+  }
+
+  prepareOfficialFirmware(
+    req: PrepareOfficialFirmwareRequest,
+  ): Promise<PreparedOfficialFirmwareDto> {
+    return invokeChecked<PreparedOfficialFirmwareDto>('prepare_official_firmware', { req });
   }
 
   runOtaPreflight(fotPath: string): Promise<OtaPreflightDto> {

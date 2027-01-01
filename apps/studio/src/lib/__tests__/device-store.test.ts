@@ -81,6 +81,8 @@ function delegateTransport(
     pickFotFile: (t) => base.pickFotFile(t),
     buildOfflinePatchFot: (req) => base.buildOfflinePatchFot(req),
     inspectFotFile: (p) => base.inspectFotFile(p),
+    getOfficialFirmwareCacheStatus: () => base.getOfficialFirmwareCacheStatus(),
+    prepareOfficialFirmware: (req) => base.prepareOfficialFirmware(req),
     runOtaPreflight: (p) => base.runOtaPreflight(p),
     startBleFf15Ota: (req) => base.startBleFf15Ota(req),
     btEnterPairing: () => base.btEnterPairing(),

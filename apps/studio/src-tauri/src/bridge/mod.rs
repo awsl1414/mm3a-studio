@@ -26,7 +26,8 @@ pub use debug_guard::{
 pub use fot::build_offline_patch_fot_command;
 pub use fot::inspect_fot_file_command;
 #[cfg(test)]
-pub(crate) use fot::{next_atomic_temp_path, write_bytes_atomically};
+pub(crate) use fot::next_atomic_temp_path;
+pub(crate) use fot::{extract_file_name, map_detected_fot_profile, write_bytes_atomically};
 pub use peq::{export_apo_text_command, import_apo_text_command, solve_autoeq_command};
 
 pub(super) fn current_unix_ms() -> i64 {

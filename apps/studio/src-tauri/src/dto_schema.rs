@@ -196,6 +196,15 @@ fn register_studio_shared_dtos(reg: &mut SchemaRegistry) {
     reg.register_out::<OtaTargetProfile>("OtaTargetProfile");
     reg.register_out::<DetectedFotProfile>("DetectedFotProfile");
     reg.register_out::<PatchFotInspectDto>("PatchFotInspectDto");
+    reg.register_out::<crate::dto_official_firmware::OfficialFirmwareCacheStatusDto>(
+        "OfficialFirmwareCacheStatusDto",
+    );
+    reg.register_in::<crate::dto_official_firmware::PrepareOfficialFirmwareRequest>(
+        "PrepareOfficialFirmwareRequest",
+    );
+    reg.register_out::<crate::dto_official_firmware::PreparedOfficialFirmwareDto>(
+        "PreparedOfficialFirmwareDto",
+    );
     reg.register_out::<OtaPreflightCheckItemDto>("OtaPreflightCheckItemDto");
     reg.register_out::<OtaPreflightDto>("OtaPreflightDto");
     reg.register_in::<StartBleOtaRequest>("StartBleOtaRequest");

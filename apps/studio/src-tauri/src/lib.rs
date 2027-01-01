@@ -8,6 +8,7 @@ mod commands;
 #[cfg(feature = "dev-debug")]
 mod dev_debug;
 mod dto;
+mod dto_official_firmware;
 #[cfg(feature = "dto-schema")]
 mod dto_schema;
 mod error;
@@ -317,6 +318,8 @@ macro_rules! studio_invoke_handler {
             commands::fetch_reference_curve_points,
             commands::publish_community_preset,
             commands::inspect_fot_file,
+            commands::get_official_firmware_cache_status,
+            commands::prepare_official_firmware,
             commands::run_ota_preflight,
             commands::start_ble_ff15_ota,
             commands::bt_enter_pairing,
@@ -397,13 +400,17 @@ fn init_studio_state_and_daemon(
         Some(paths) => paths.offline_builds_dir(),
         None => default_offline_builds_dir(None),
     };
+    let firmware_dir = match storage_paths {
+        Some(paths) => paths.data_dir.join("firmware"),
+        None => offline_builds_dir.join("firmware"),
+    };
     let allow_preview = cfg!(any(debug_assertions, feature = "dev-debug"));
 
     #[cfg(desktop)]
     {
         #[cfg(feature = "dev-debug")]
         if let Some(mock_track) = dev_debug::resolve_env_mock_track() {
-            let studio_state = StudioState::new_with_backends_and_prefs(
+            let mut studio_state = StudioState::new_with_backends_and_prefs(
                 pref_store,
                 initial_prefs,
                 credential_store,
@@ -413,6 +420,7 @@ fn init_studio_state_and_daemon(
                 allow_preview,
                 false,
             );
+            studio_state.set_firmware_dir(firmware_dir);
             studio_state.install_dev_mock_track_sync(mock_track);
             app.manage(studio_state);
 
@@ -427,7 +435,7 @@ fn init_studio_state_and_daemon(
         }
         let daemon_backend = DaemonRpcBackend::new(resolve_daemon_endpoint(), DAEMON_CLIENT_NAME);
         let daemon_clone = daemon_backend.clone();
-        app.manage(StudioState::new_with_backends_and_prefs(
+        let mut studio_state = StudioState::new_with_backends_and_prefs(
             pref_store,
             initial_prefs,
             credential_store,
@@ -436,13 +444,15 @@ fn init_studio_state_and_daemon(
             offline_builds_dir,
             allow_preview,
             true,
-        ));
+        );
+        studio_state.set_firmware_dir(firmware_dir);
+        app.manage(studio_state);
         Some(daemon_clone)
     }
 
     #[cfg(not(desktop))]
     {
-        let studio_state = StudioState::new_mobile_with_backends_and_prefs(
+        let mut studio_state = StudioState::new_mobile_with_backends_and_prefs(
             pref_store,
             initial_prefs,
             credential_store,
@@ -451,6 +461,7 @@ fn init_studio_state_and_daemon(
             allow_preview,
             true,
         );
+        studio_state.set_firmware_dir(firmware_dir);
         #[cfg(feature = "dev-debug")]
         if let Some(mock_track) = dev_debug::resolve_env_mock_track() {
             studio_state.install_dev_mock_track_sync(mock_track);

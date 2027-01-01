@@ -35,10 +35,22 @@ const TRACK_BY_PROFILE: Record<StartBleOtaRequest['targetProfile'], FirmwareTrac
 
 export type OtaHandlers = Pick<
   StudioTransport,
-  'pickFotFile' | 'buildOfflinePatchFot' | 'inspectFotFile' | 'runOtaPreflight' | 'startBleFf15Ota'
+  | 'pickFotFile'
+  | 'buildOfflinePatchFot'
+  | 'inspectFotFile'
+  | 'getOfficialFirmwareCacheStatus'
+  | 'prepareOfficialFirmware'
+  | 'runOtaPreflight'
+  | 'startBleFf15Ota'
 >;
 
 export function createOtaHandlers(ctx: MockContext): OtaHandlers {
+  let cachedOfficialBaselinePath: string | null = null;
+  let cachedOfficialSha256: string | null = null;
+  let latestOfficialVersion: string | null = null;
+  let latestOfficialDesc: string | null = null;
+  const hasNewerOfficialVersion = false;
+
   return {
     async pickFotFile() {
       await ctx.beforeRpcCall('pickFotFile');
@@ -94,6 +106,72 @@ export function createOtaHandlers(ctx: MockContext): OtaHandlers {
         xresSilentPack: lower.includes('silent'),
         valid: true,
         rejectionReason: null,
+      };
+    },
+    async getOfficialFirmwareCacheStatus() {
+      await ctx.beforeRpcCall('getOfficialFirmwareCacheStatus');
+      return {
+        hasCachedBaseline: cachedOfficialBaselinePath !== null,
+        baselineVersion: '1.2.5',
+        cachedBaselinePath: cachedOfficialBaselinePath,
+        cachedBaselineSizeBytes:
+          cachedOfficialBaselinePath !== null ? FOT_CONSTANTS.EXPECTED_SIZE : null,
+        cachedBaselineSha256: cachedOfficialSha256,
+        latestOfficialVersion,
+        latestOfficialDesc,
+        hasNewerOfficialVersion,
+      };
+    },
+    async prepareOfficialFirmware(req) {
+      await ctx.beforeRpcCall('prepareOfficialFirmware');
+      const wantLatestStock = req.targetProfile === 'stock-1.2.5' && Boolean(req.preferLatestStock);
+      const fromCache =
+        cachedOfficialBaselinePath !== null && !req.forceRedownload && !wantLatestStock;
+      const baselineVersion =
+        wantLatestStock && hasNewerOfficialVersion && latestOfficialVersion
+          ? latestOfficialVersion
+          : '1.2.5';
+      const baselinePath = `/mock/firmware/official/MM3A-${baselineVersion}.fot`;
+      const baselineSha256 = '4b9c88c4260e7cf21a97f35742c2a21b9d72b5e63f69f55a7e3a8268f1e12500';
+      if (!fromCache && baselineVersion === '1.2.5') {
+        cachedOfficialBaselinePath = baselinePath;
+        cachedOfficialSha256 = baselineSha256;
+        if (latestOfficialVersion === null) {
+          latestOfficialVersion = '1.2.5';
+          latestOfficialDesc = 'MOONDROP MM3A Official Firmware 1.2.5';
+        }
+      }
+      const xresSilentPack = req.targetProfile !== 'stock-1.2.5' && Boolean(req.xresSilentPack);
+      const fileName =
+        req.targetProfile === 'stock-1.2.5'
+          ? `MM3A-${baselineVersion}.fot`
+          : `MM3A-${req.targetProfile}${xresSilentPack ? '-silent' : ''}.fot`;
+      const path =
+        req.targetProfile === 'stock-1.2.5' ? baselinePath : `/mock/firmware/patched/${fileName}`;
+      return {
+        inspect: {
+          path,
+          fileName,
+          sizeBytes: FOT_CONSTANTS.EXPECTED_SIZE,
+          magicValid: true,
+          bootTag: FOT_CONSTANTS.BOOT_TAG,
+          romProductId: '0xC6A3A868',
+          crcValid: true,
+          sha256:
+            req.targetProfile === 'stock-1.2.5'
+              ? baselineSha256
+              : 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+          detectedProfile: req.targetProfile,
+          xresSilentPack,
+          valid: true,
+          rejectionReason: null,
+        },
+        fromCache,
+        baselinePath,
+        baselineVersion,
+        latestOfficialVersion,
+        latestOfficialDesc,
+        hasNewerOfficialVersion,
       };
     },
     async runOtaPreflight(fotPath) {

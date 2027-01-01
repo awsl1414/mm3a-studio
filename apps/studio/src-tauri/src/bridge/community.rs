@@ -98,6 +98,21 @@ impl CommunityBridge {
         Ok(CommunityClient::with_config(cfg)?)
     }
 
+    /// 构造无需登录的匿名官方资源客户端（复用当前社区区域与开发/测试覆写基址）。
+    pub(crate) fn build_anonymous_client(&self) -> Result<CommunityClient, CommandError> {
+        let region = self
+            .cache
+            .lock()
+            .map_or(CommunityRegionDto::Cn, |c| c.session.region);
+        let mut cfg = CommunityClientConfig::for_region(region.to_community_region());
+        if let Some(base) = &self.api_base_override {
+            cfg.community_api_base = Some(base.clone());
+            cfg.catalog_api_base = Some(base.clone());
+            cfg.cdn_base = Some(base.clone());
+        }
+        Ok(CommunityClient::with_config(cfg)?)
+    }
+
     pub(super) fn lock_cache(
         &self,
     ) -> Result<std::sync::MutexGuard<'_, CommunityCache>, CommandError> {

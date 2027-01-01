@@ -1,14 +1,8 @@
 //! 离线 `.fot` 全量 E-10 门禁校验、原子落盘与补丁构建（委托 `mm3a-fot`）。
 
-use std::fs;
-#[cfg(any(desktop, test))]
-use std::fs::File;
-#[cfg(any(desktop, test))]
+use std::fs::{self, File};
 use std::io::Write as _;
-use std::path::Path;
-#[cfg(any(desktop, test))]
-use std::path::PathBuf;
-#[cfg(any(desktop, test))]
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use mm3a_fot::{FOT_SIZE, detect_fot_profile_from_bytes, inspect_fot};
@@ -32,7 +26,7 @@ const FORBIDDEN_WIRED_OTA_TOKENS: [&str; 7] = [
     "0xf0",
 ];
 
-fn map_detected_fot_profile(profile: Option<&str>) -> DetectedFotProfile {
+pub(crate) fn map_detected_fot_profile(profile: Option<&str>) -> DetectedFotProfile {
     match profile {
         Some("stock-1.2.5") => DetectedFotProfile::Stock125,
         Some("v2-lite") => DetectedFotProfile::V2Lite,
@@ -42,7 +36,7 @@ fn map_detected_fot_profile(profile: Option<&str>) -> DetectedFotProfile {
     }
 }
 
-fn extract_file_name(path: &str) -> String {
+pub(crate) fn extract_file_name(path: &str) -> String {
     Path::new(path)
         .file_name()
         .and_then(|n| n.to_str())
@@ -50,11 +44,9 @@ fn extract_file_name(path: &str) -> String {
         .map_or_else(|| path.to_owned(), str::to_owned)
 }
 
-#[cfg(any(desktop, test))]
 static ATOMIC_WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// 生成进程内单调递增的唯一临时落盘路径（`.tmp.<pid>.<seq>`），防止并发原子写碰撞。
-#[cfg(any(desktop, test))]
 pub(crate) fn next_atomic_temp_path(path: &Path) -> PathBuf {
     let seq = ATOMIC_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
     let mut tmp_name = path
@@ -64,7 +56,6 @@ pub(crate) fn next_atomic_temp_path(path: &Path) -> PathBuf {
     path.with_file_name(tmp_name)
 }
 
-#[cfg(any(desktop, test))]
 pub(crate) fn write_bytes_atomically(path: &Path, data: &[u8]) -> Result<(), CommandError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|err| {

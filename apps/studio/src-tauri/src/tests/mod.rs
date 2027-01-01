@@ -12,6 +12,7 @@ mod device_daemon;
 mod errors;
 mod fixtures;
 mod harness;
+mod official_firmware;
 mod ota;
 mod peq;
 mod storage;

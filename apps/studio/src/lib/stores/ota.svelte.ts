@@ -3,117 +3,39 @@ import { normalizeCommandError, type StudioTransport } from '../transport';
 import type {
   CommandError,
   FirmwareTrack,
+  OfficialFirmwareCacheStatusDto,
   OtaPreflightDto,
   OtaStatusDto,
   OtaTargetProfile,
   PatchFotInspectDto,
   PatchProfileId,
+  PreparedOfficialFirmwareDto,
 } from '../types';
 import { LatestRequestGate } from '../utils/latest-request-gate';
+import {
+  type FotPrecheckErrorCode,
+  type FotPrecheckResult,
+  isFirmwareVersionGreater,
+  OFFICIAL_BASELINE_VERSION,
+  OTA_SAFETY_STEP_COUNT,
+  OTA_TARGET_PROFILE_IDS,
+  type OtaStatusNotice,
+  parseFirmwareVersion,
+  precheckFotBuffer,
+} from './ota-helpers';
 
-export type { OtaTargetProfile };
-
-export const OTA_TARGET_PROFILE_IDS: readonly OtaTargetProfile[] = [
-  'v2-full',
-  'v2-lite',
-  'v2-debug',
-  'stock-1.2.5',
-];
-
-export const OTA_SAFETY_STEP_COUNT = 5;
-
-export type FotPrecheckErrorCode =
-  'mislabeled_qualcomm_e10' | 'invalid_size' | 'invalid_magic' | 'invalid_product_id';
-
-export interface FotPrecheckResult {
-  valid: boolean;
-  fileName: string;
-  sizeBytes: number;
-  errorCode: FotPrecheckErrorCode | null;
-  actualProductId?: string;
-}
-
-export type OtaStatusNotice =
-  | { kind: 'fot_valid'; fileName: string; sizeBytes: number }
-  | {
-      kind: 'fot_error';
-      errorCode: FotPrecheckErrorCode;
-      sizeBytes: number;
-      actualProductId?: string;
-    }
-  | { kind: 'file_read_failed' }
-  | { kind: 'patch_built'; fileName: string; profile: PatchProfileId; xresSilentPack: boolean }
-  | { kind: 'rollback_selected' }
-  | { kind: 'preflight_ready' }
-  | { kind: 'preflight_blocked'; reason: string }
-  | { kind: 'ota_in_progress'; phase: 'handshaking' | 'streaming'; target: OtaTargetProfile }
-  | { kind: 'post_commit_hold_active'; remainingSec: number }
-  | { kind: 'ota_completed'; target: OtaTargetProfile; sourceTrack?: FirmwareTrack | null }
-  | { kind: 'ota_failed'; message: string }
-  | { kind: 'preview_simulated'; target: OtaTargetProfile }
-  | { kind: 'preview_switched'; target: OtaTargetProfile }
-  | { kind: 'ready_for_ble_flash' };
-
-/**
- * 前端侧 `.fot` 快速预检门禁（Fail-Closed，实际刷写前仍由 Rust `mm3a-fot::inspect_fot` 执行全扇区 CRC-16 与 SHA-256 校验）。
- * 仅返回结构化错误码与上下文参数，展示文案由渲染层按当前 `i18nStore.locale` 实时派生。
- */
-export function precheckFotBuffer(fileName: string, buffer: ArrayBuffer): FotPrecheckResult {
-  const bytes = new Uint8Array(buffer);
-  const sizeBytes = bytes.byteLength;
-  const qualcommMagicLen = FOT_CONSTANTS.QUALCOMM_MAGIC.length;
-
-  // 勘误 E-10：显式识别官方误标为 MM3A-1.2.2.bin 的高通 APPUHDR5 固件。
-  if (sizeBytes >= qualcommMagicLen) {
-    const prefix = String.fromCharCode(...bytes.slice(0, qualcommMagicLen));
-    if (prefix === FOT_CONSTANTS.QUALCOMM_MAGIC || sizeBytes === FOT_CONSTANTS.QUALCOMM_122_SIZE) {
-      return {
-        valid: false,
-        fileName,
-        sizeBytes,
-        errorCode: 'mislabeled_qualcomm_e10',
-      };
-    }
-  }
-
-  if (sizeBytes !== FOT_CONSTANTS.EXPECTED_SIZE) {
-    return {
-      valid: false,
-      fileName,
-      sizeBytes,
-      errorCode: 'invalid_size',
-    };
-  }
-
-  const magicValid = FOT_CONSTANTS.MAGIC_BYTES.every((expected, idx) => bytes[idx] === expected);
-  if (!magicValid) {
-    return {
-      valid: false,
-      fileName,
-      sizeBytes,
-      errorCode: 'invalid_magic',
-    };
-  }
-
-  const view = new DataView(buffer);
-  const romProductId = view.getUint32(FOT_CONSTANTS.ROM_PRODUCT_ID_OFFSET, true);
-  if (romProductId !== FOT_CONSTANTS.ROM_PRODUCT_ID) {
-    return {
-      valid: false,
-      fileName,
-      sizeBytes,
-      errorCode: 'invalid_product_id',
-      actualProductId: `0x${romProductId.toString(16).toUpperCase().padStart(8, '0')}`,
-    };
-  }
-
-  return {
-    valid: true,
-    fileName,
-    sizeBytes,
-    errorCode: null,
-  };
-}
+export {
+  type FotPrecheckErrorCode,
+  type FotPrecheckResult,
+  isFirmwareVersionGreater,
+  OFFICIAL_BASELINE_VERSION,
+  OTA_SAFETY_STEP_COUNT,
+  OTA_TARGET_PROFILE_IDS,
+  type OtaStatusNotice,
+  type OtaTargetProfile,
+  parseFirmwareVersion,
+  precheckFotBuffer,
+};
 
 export class OtaStore {
   selectedTarget = $state<OtaTargetProfile>('v2-full');
@@ -125,6 +47,12 @@ export class OtaStore {
   baselineFotPath = $state('');
   xresSilentPack = $state(false);
   isBuildingPatch = $state(false);
+  isPreparingOfficial = $state(false);
+  officialCacheStatus = $state<OfficialFirmwareCacheStatusDto | null>(null);
+  latestOfficialVersion = $state<string | null>(null);
+  latestOfficialDesc = $state<string | null>(null);
+  hasNewerOfficialVersion = $state(false);
+  preparedFromCache = $state<boolean | null>(null);
   isRunningPreflight = $state(false);
   isFlashing = $state(false);
   /** 刷写发起前记录的设备源轨道（用于升级完成后按原厂 1.2.5 与 v2 轨道分流精确重启指引）。 */
@@ -146,6 +74,8 @@ export class OtaStore {
   private holdEndsAtMs: number | null = null;
   private readonly inspectGate = new LatestRequestGate();
   private readonly preflightGate = new LatestRequestGate();
+  private readonly prepareGate = new LatestRequestGate();
+  private readonly cacheStatusGate = new LatestRequestGate();
 
   constructor(options: { getSourceTrack?: () => FirmwareTrack | null } = {}) {
     this.getSourceTrack = options.getSourceTrack ?? null;
@@ -193,6 +123,9 @@ export class OtaStore {
   selectTarget(target: OtaTargetProfile): void {
     if (this.isOtaActive || this.isFlashing) return;
     this.selectedTarget = target;
+    if (target !== 'stock-1.2.5' && this.statusNotice?.kind === 'rollback_selected') {
+      this.statusNotice = null;
+    }
   }
 
   selectRollbackStock125(): void {
@@ -357,6 +290,7 @@ export class OtaStore {
     const result = precheckFotBuffer(fileName, buffer);
     this.fotCheck = result;
     this.inspectedPatch = null;
+    this.preparedFromCache = null;
     this.preflight = null;
     this.lastError = null;
     this.statusNotice = result.valid
@@ -441,6 +375,7 @@ export class OtaStore {
         return inspected;
       }
       this.inspectedPatch = inspected;
+      this.preparedFromCache = null;
       this.fotCheck = {
         valid: inspected.valid,
         fileName: inspected.fileName,
@@ -507,6 +442,7 @@ export class OtaStore {
       this.baselineFotPath = baselinePath;
       this.xresSilentPack = xresSilentPack;
       this.inspectedPatch = built;
+      this.preparedFromCache = null;
       this.fotCheck = {
         valid: built.valid,
         fileName: built.fileName,
@@ -526,6 +462,118 @@ export class OtaStore {
       return null;
     } finally {
       this.isBuildingPatch = false;
+    }
+  }
+
+  /**
+   * 刷新本地官方 `1.2.5` 基线固件缓存状态及最近一次线上版本探测结果。
+   */
+  async refreshOfficialCacheStatus(
+    explicitTransport?: StudioTransport,
+  ): Promise<OfficialFirmwareCacheStatusDto | null> {
+    const transport = this.resolveTransport(explicitTransport);
+    if (!transport) return null;
+    const ticket = this.cacheStatusGate.next();
+    try {
+      const status = await transport.getOfficialFirmwareCacheStatus();
+      if (!this.cacheStatusGate.isLatest(ticket)) {
+        return status;
+      }
+      this.officialCacheStatus = status;
+      this.latestOfficialVersion = status.latestOfficialVersion;
+      this.latestOfficialDesc = status.latestOfficialDesc;
+      this.hasNewerOfficialVersion = status.hasNewerOfficialVersion;
+      if (status.hasCachedBaseline && status.cachedBaselinePath && !this.baselineFotPath.trim()) {
+        this.baselineFotPath = status.cachedBaselinePath;
+      }
+      return status;
+    } catch (err) {
+      if (this.cacheStatusGate.isLatest(ticket)) {
+        console.warn('[OtaStore] Failed to refresh official firmware cache status:', err);
+      }
+      return null;
+    } finally {
+      this.cacheStatusGate.settle(ticket);
+    }
+  }
+
+  /**
+   * 全端一键自动下载官方固件、校验完整性并在本地合成目标固件（经 `LatestRequestGate` 防止竞态覆盖）。
+   */
+  async prepareOfficialFirmware(
+    options: { forceRedownload?: boolean; preferLatestStock?: boolean } = {},
+    explicitTransport?: StudioTransport,
+  ): Promise<PreparedOfficialFirmwareDto | null> {
+    if (this.isOtaActive || this.isFlashing) return null;
+    const transport = this.resolveTransport(explicitTransport);
+    if (!transport) return null;
+
+    const requestedTarget = this.selectedTarget;
+    const requestedSilent = requestedTarget !== 'stock-1.2.5' && this.xresSilentPack;
+    const ticket = this.prepareGate.next();
+    this.isPreparingOfficial = true;
+    this.lastError = null;
+    try {
+      const prepared = await transport.prepareOfficialFirmware({
+        targetProfile: requestedTarget,
+        xresSilentPack: requestedSilent,
+        forceRedownload: Boolean(options.forceRedownload),
+        preferLatestStock: Boolean(options.preferLatestStock),
+      });
+      if (!this.prepareGate.isLatest(ticket)) {
+        return prepared;
+      }
+      this.inspectGate.invalidate();
+      this.preflightGate.invalidate();
+      this.cacheStatusGate.invalidate();
+
+      this.inspectedPatch = prepared.inspect;
+      this.fotCheck = {
+        valid: prepared.inspect.valid,
+        fileName: prepared.inspect.fileName,
+        sizeBytes: prepared.inspect.sizeBytes,
+        errorCode: null,
+      };
+      this.preflight = null;
+      this.preparedFromCache = prepared.fromCache;
+      if (prepared.baselineVersion === OFFICIAL_BASELINE_VERSION) {
+        this.baselineFotPath = prepared.baselinePath;
+        this.officialCacheStatus = {
+          hasCachedBaseline: true,
+          baselineVersion: prepared.baselineVersion,
+          cachedBaselinePath: prepared.baselinePath,
+          cachedBaselineSizeBytes: prepared.inspect.sizeBytes,
+          cachedBaselineSha256:
+            requestedTarget === 'stock-1.2.5'
+              ? prepared.inspect.sha256
+              : (this.officialCacheStatus?.cachedBaselineSha256 ?? null),
+          latestOfficialVersion: prepared.latestOfficialVersion,
+          latestOfficialDesc: prepared.latestOfficialDesc,
+          hasNewerOfficialVersion: prepared.hasNewerOfficialVersion,
+        };
+      }
+      this.latestOfficialVersion = prepared.latestOfficialVersion;
+      this.latestOfficialDesc = prepared.latestOfficialDesc;
+      this.hasNewerOfficialVersion = prepared.hasNewerOfficialVersion;
+      this.statusNotice = {
+        kind: 'official_prepared',
+        fileName: prepared.inspect.fileName,
+        profile: requestedTarget,
+        fromCache: prepared.fromCache,
+        baselineVersion: prepared.baselineVersion,
+        xresSilentPack: prepared.inspect.xresSilentPack,
+      };
+      return prepared;
+    } catch (err) {
+      if (this.prepareGate.isLatest(ticket)) {
+        this.lastError = normalizeCommandError(err);
+      }
+      return null;
+    } finally {
+      if (this.prepareGate.isLatest(ticket)) {
+        this.isPreparingOfficial = false;
+      }
+      this.prepareGate.settle(ticket);
     }
   }
 
@@ -721,7 +769,10 @@ export class OtaStore {
   destroy(): void {
     this.inspectGate.invalidate();
     this.preflightGate.invalidate();
+    this.prepareGate.invalidate();
+    this.cacheStatusGate.invalidate();
     this.isRunningPreflight = false;
+    this.isPreparingOfficial = false;
     this.stopHoldTimerOnly();
     this.transport = null;
   }
@@ -730,6 +781,7 @@ export class OtaStore {
     if (this.isOtaActive || this.isFlashing) return;
     this.fotCheck = null;
     this.inspectedPatch = null;
+    this.preparedFromCache = null;
     this.preflight = null;
     this.lastError = null;
     this.statusNotice = null;

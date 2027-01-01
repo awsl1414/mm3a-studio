@@ -97,6 +97,9 @@ pub struct StudioState {
     #[cfg(desktop)]
     pub(crate) daemon_reachable: Arc<AtomicBool>,
     pub(crate) offline_builds_dir: PathBuf,
+    pub(crate) firmware_dir: PathBuf,
+    pub(crate) official_probe_cache:
+        Mutex<crate::services::official_firmware::OfficialProbeSummary>,
     pub(crate) allow_preview: bool,
     pub(crate) enable_native_discovery: bool,
     pub(crate) discovery_lock: tokio::sync::Mutex<()>,
@@ -211,6 +214,10 @@ impl StudioState {
             controller,
             daemon_backend,
             daemon_reachable: Arc::new(AtomicBool::new(false)),
+            firmware_dir: offline_builds_dir.join("firmware"),
+            official_probe_cache: Mutex::new(
+                crate::services::official_firmware::OfficialProbeSummary::default(),
+            ),
             offline_builds_dir,
             allow_preview,
             enable_native_discovery,
@@ -286,6 +293,10 @@ impl StudioState {
             pref_sync_write_lock: Mutex::new(()),
             community,
             controller,
+            firmware_dir: offline_builds_dir.join("firmware"),
+            official_probe_cache: Mutex::new(
+                crate::services::official_firmware::OfficialProbeSummary::default(),
+            ),
             offline_builds_dir,
             allow_preview,
             enable_native_discovery,
@@ -352,6 +363,10 @@ impl StudioState {
             #[cfg(desktop)]
             daemon_reachable: Arc::new(AtomicBool::new(false)),
             offline_builds_dir: default_offline_builds_dir(None),
+            firmware_dir: default_offline_builds_dir(None).join("firmware"),
+            official_probe_cache: Mutex::new(
+                crate::services::official_firmware::OfficialProbeSummary::default(),
+            ),
             allow_preview: true,
             enable_native_discovery: false,
             discovery_lock: tokio::sync::Mutex::new(()),
@@ -389,6 +404,10 @@ impl StudioState {
             #[cfg(desktop)]
             daemon_reachable: Arc::new(AtomicBool::new(false)),
             offline_builds_dir: default_offline_builds_dir(None),
+            firmware_dir: default_offline_builds_dir(None).join("firmware"),
+            official_probe_cache: Mutex::new(
+                crate::services::official_firmware::OfficialProbeSummary::default(),
+            ),
             allow_preview: false,
             enable_native_discovery: false,
             discovery_lock: tokio::sync::Mutex::new(()),
@@ -404,6 +423,16 @@ impl StudioState {
             #[cfg(feature = "dev-debug")]
             dev_debug: crate::dev_debug::DevDebugState::new(),
         }
+    }
+
+    pub(crate) fn set_firmware_dir(&mut self, dir: PathBuf) {
+        self.firmware_dir = dir;
+    }
+
+    #[cfg(test)]
+    pub fn with_firmware_dir(mut self, dir: PathBuf) -> Self {
+        self.firmware_dir = dir;
+        self
     }
 
     #[allow(clippy::unused_self)]

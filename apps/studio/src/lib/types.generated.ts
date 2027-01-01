@@ -741,6 +741,17 @@ export type NotificationSkipReason =
   | 'unsupported'
   | 'pluginError';
 
+export interface OfficialFirmwareCacheStatusDto {
+  baselineVersion: string;
+  cachedBaselinePath: string | null;
+  cachedBaselineSha256: string | null;
+  cachedBaselineSizeBytes: number | null;
+  hasCachedBaseline: boolean;
+  hasNewerOfficialVersion: boolean;
+  latestOfficialDesc: string | null;
+  latestOfficialVersion: string | null;
+}
+
 export interface OfficialFrCatalogDto {
   mm3aOriginalPoints: FrPointDto[];
   referenceCurves: ReferenceCurveCatalogItemDto[];
@@ -846,6 +857,23 @@ export interface PowerLifecycleStatusDto {
   sleepCount: number;
   wakeCount: number;
   wakeSettleMs: number;
+}
+
+export interface PrepareOfficialFirmwareRequest {
+  forceRedownload?: boolean;
+  preferLatestStock?: boolean;
+  targetProfile: OtaTargetProfile;
+  xresSilentPack?: boolean;
+}
+
+export interface PreparedOfficialFirmwareDto {
+  baselinePath: string;
+  baselineVersion: string;
+  fromCache: boolean;
+  hasNewerOfficialVersion: boolean;
+  inspect: PatchFotInspectDto;
+  latestOfficialDesc: string | null;
+  latestOfficialVersion: string | null;
 }
 
 export interface PublishPresetRequest {

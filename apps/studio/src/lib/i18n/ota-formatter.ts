@@ -83,6 +83,22 @@ export function formatOtaStatusNotice(
         notice.profile,
         notice.xresSilentPack ? m.firmware.statusNotices.silentPackSuffix : '',
       );
+    case 'official_prepared': {
+      const silentSuffix = notice.xresSilentPack ? m.firmware.statusNotices.silentPackSuffix : '';
+      return notice.fromCache
+        ? m.firmware.statusNotices.officialPreparedFromCache(
+            notice.fileName,
+            notice.profile,
+            notice.baselineVersion,
+            silentSuffix,
+          )
+        : m.firmware.statusNotices.officialPreparedFromDownload(
+            notice.fileName,
+            notice.profile,
+            notice.baselineVersion,
+            silentSuffix,
+          );
+    }
     case 'rollback_selected':
       return m.firmware.statusNotices.rollbackSelected;
     case 'preflight_ready':

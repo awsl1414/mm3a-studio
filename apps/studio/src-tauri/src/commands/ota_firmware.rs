@@ -7,10 +7,42 @@ use tauri::AppHandle;
 #[cfg(desktop)]
 use crate::dto::BuildPatchFotRequest;
 use crate::dto::{OtaPreflightDto, PatchFotInspectDto, StartBleOtaRequest};
+use crate::dto_official_firmware::{
+    OfficialFirmwareCacheStatusDto, PrepareOfficialFirmwareRequest, PreparedOfficialFirmwareDto,
+};
 use crate::error::CommandError;
 use crate::state::{OtaStatusDto, SnapshotNotifier, StudioState};
 
 use super::{broadcast_snapshot, trace_clock, trace_generic_command};
+
+pub(super) async fn get_official_firmware_cache_status(
+    state: &StudioState,
+) -> Result<OfficialFirmwareCacheStatusDto, CommandError> {
+    state.get_official_firmware_cache_status().await
+}
+
+pub(super) async fn prepare_official_firmware(
+    state: &StudioState,
+    req: PrepareOfficialFirmwareRequest,
+) -> Result<PreparedOfficialFirmwareDto, CommandError> {
+    let started = trace_clock();
+    let target_profile = req.target_profile;
+    let force_redownload = req.force_redownload;
+    let res = state.prepare_official_firmware(req).await;
+    trace_generic_command(
+        state,
+        "prepare_official_firmware",
+        started,
+        &res,
+        serde_json::json!({
+            "targetProfile": target_profile,
+            "forceRedownload": force_redownload,
+            "fromCache": res.as_ref().ok().map(|dto| dto.from_cache),
+            "hasNewerOfficialVersion": res.as_ref().ok().map(|dto| dto.has_newer_official_version),
+        }),
+    );
+    res
+}
 
 #[cfg(desktop)]
 pub(super) async fn build_offline_patch_fot(
