@@ -179,12 +179,16 @@ export async function runE2eUxSuite(argv = process.argv.slice(2)) {
 
   try {
     const viteBin = path.join(STUDIO_DIR, 'node_modules', '.bin', 'vite');
-    viteProc = spawn(viteBin, ['--host', '127.0.0.1', '--port', String(vitePort), '--strictPort'], {
-      cwd: STUDIO_DIR,
-      detached: process.platform !== 'win32',
-      stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, FORCE_COLOR: '0' },
-    });
+    viteProc = spawn(
+      viteBin,
+      ['--host', '127.0.0.1', '--port', String(vitePort), '--strictPort', '--bypass-lock'],
+      {
+        cwd: STUDIO_DIR,
+        detached: process.platform !== 'win32',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: { ...process.env, FORCE_COLOR: '0' },
+      },
+    );
 
     const baseUrl = `http://127.0.0.1:${vitePort}`;
     await waitForHttpOk(baseUrl, 20_000, 'Vite preview server');

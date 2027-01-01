@@ -318,15 +318,6 @@ function handleAuthorizeLinuxUsb(): void {
     --pill-base: var(--color-studio-bg);
   }
 
-  :global(.firmware-status-pill[data-tone='stock']) .firmware-status-icon,
-  :global(.firmware-status-pill[data-tone='denied']) .firmware-status-icon {
-    filter: drop-shadow(0 0 6px color-mix(in oklab, var(--color-accent-amber) 34%, transparent));
-  }
-
-  :global(.firmware-status-pill[data-tone='custom']) .firmware-status-icon {
-    filter: drop-shadow(0 0 6px color-mix(in oklab, var(--color-accent-emerald) 36%, transparent));
-  }
-
   :global(.firmware-status-pill .firmware-status-chevron) {
     transition-property: color, transform;
     transition-duration: 160ms;

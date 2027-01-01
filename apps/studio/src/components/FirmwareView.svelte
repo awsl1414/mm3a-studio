@@ -302,7 +302,9 @@ async function handleStartOta(): Promise<void> {
         <span class="font-semibold text-studio-ink">1. {m.firmware.flow.step1Short}</span>
         <span class="truncate font-mono text-[11px] text-studio-muted">{step1SummaryText}</span>
       </span>
-      <span class="shrink-0 text-[11px] font-medium text-accent-cyan">
+      <span
+        class={`shrink-0 text-[11px] font-medium ${isStepDisabled(1) ? 'text-studio-disabled' : 'text-accent-cyan'}`}
+      >
         {m.firmware.flow.editStep}
       </span>
     </button>
@@ -324,7 +326,9 @@ async function handleStartOta(): Promise<void> {
         <span class="font-semibold text-studio-ink">2. {m.firmware.flow.step2Short}</span>
         <span class="truncate text-[11px] text-studio-muted">{step2SummaryText}</span>
       </span>
-      <span class="shrink-0 text-[11px] font-medium text-accent-cyan">
+      <span
+        class={`shrink-0 text-[11px] font-medium ${isStepDisabled(2) ? 'text-studio-disabled' : 'text-accent-cyan'}`}
+      >
         {m.firmware.flow.editStep}
       </span>
     </button>
