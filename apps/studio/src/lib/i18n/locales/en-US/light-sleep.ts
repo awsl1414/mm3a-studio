@@ -41,9 +41,10 @@ export const lightSleep = {
     offTimerUsbOnlyBadge: 'USB Only',
     offTimerAriaLabel: 'Sleep timer toggle',
     offTimerMinutesLabel: (minutes: number) => `${minutes}m`,
-    promptToneTitle: 'Mute Voice Prompts',
-    promptToneDesc: 'Silence startup and input voice',
-    promptToneAriaLabel: 'Mute voice prompts',
+    promptToneTitle: 'Mute Prompt Tones',
+    promptToneDesc:
+      'Silence power, input, Bluetooth pairing/connection, and max-volume chimes (reversible)',
+    promptToneAriaLabel: 'Mute prompt tones',
     bootDefaultTitle: 'Power-On Default Input',
     followLastShutdown: 'Last',
     usbKeepBleTitle: 'Keep Bluetooth Ready on USB',

@@ -39,7 +39,7 @@ export const lightSleep = {
     offTimerAriaLabel: '定时关机开关',
     offTimerMinutesLabel: (minutes: number) => `${minutes}m`,
     promptToneTitle: '静音提示音',
-    promptToneDesc: '关闭开关机与切源语音',
+    promptToneDesc: '关闭开关机、切源、蓝牙配对/连接与最大音量提示音（可随时恢复）',
     promptToneAriaLabel: '静音提示音',
     bootDefaultTitle: '通电默认输入源',
     followLastShutdown: '上次',

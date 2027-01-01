@@ -85,8 +85,11 @@ export const firmware = {
     browseButton: '浏览…',
     pickBaselineTitle: '选择官方基线 MM3A-1.2.5.fot',
     pickImageTitle: '选择本地 .fot 固件文件',
-    silentPackTitle: '静音提示音包',
-    silentPackDesc: '替换开关机与切源提示音为静音',
+    advancedBuildOptionsTitle: '高级合成选项',
+    advancedBuildOptionsHint:
+      '日常静音推荐在「设备偏好 → 静音提示音」随时切换；仅在需要恢复出厂仍彻底无声时勾选',
+    silentPackTitle: '静音提示音包（永久写死）',
+    silentPackDesc: '将镜像内 7 项提示音（开关机、切源、蓝牙配对/连断、最大音量）永久替换为静音',
     buildButton: (profile: string) => `构建 ${profile}`,
     buildingButton: '构建校验中…',
     inspectPathButton: '校验文件',

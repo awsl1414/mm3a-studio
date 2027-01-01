@@ -245,11 +245,92 @@ describe('W118A: apps/studio 交互细节、能力真相与固件恢复说明回
   });
 
   describe('3. 固件升级页蓝灯常亮恢复说明、提示音文案与看板娘两态分离', () => {
-    it('silentPackDesc 双语均使用提示音而非语音', () => {
+    it('提示音与静音提示音包双语准确描述 7 项非人声提示音并指引可恢复开关', () => {
+      for (const field of [
+        zhCN.firmware.builder.silentPackTitle,
+        zhCN.firmware.builder.silentPackDesc,
+        zhCN.firmware.builder.advancedBuildOptionsHint,
+        zhCN.lightSleep.sleepAndLabs.promptToneTitle,
+        zhCN.lightSleep.sleepAndLabs.promptToneDesc,
+        zhCN.lightSleep.sleepAndLabs.promptToneAriaLabel,
+      ]) {
+        expect(field).not.toContain('语音');
+      }
+      for (const field of [
+        enUS.firmware.builder.silentPackTitle,
+        enUS.firmware.builder.silentPackDesc,
+        enUS.firmware.builder.advancedBuildOptionsHint,
+        enUS.lightSleep.sleepAndLabs.promptToneTitle,
+        enUS.lightSleep.sleepAndLabs.promptToneDesc,
+        enUS.lightSleep.sleepAndLabs.promptToneAriaLabel,
+      ]) {
+        expect(field.toLowerCase()).not.toContain('voice');
+      }
+
+      expect(zhCN.lightSleep.sleepAndLabs.promptToneDesc).toContain('提示音');
+      expect(zhCN.lightSleep.sleepAndLabs.promptToneDesc).toContain('蓝牙');
+      expect(zhCN.lightSleep.sleepAndLabs.promptToneDesc).toContain('最大音量');
+      expect(enUS.lightSleep.sleepAndLabs.promptToneTitle).toBe('Mute Prompt Tones');
+      expect(enUS.lightSleep.sleepAndLabs.promptToneDesc.toLowerCase()).toContain('chimes');
+      expect(enUS.lightSleep.sleepAndLabs.promptToneDesc.toLowerCase()).toContain('max-volume');
+
+      expect(zhCN.firmware.builder.silentPackDesc).toContain('7');
       expect(zhCN.firmware.builder.silentPackDesc).toContain('提示音');
-      expect(zhCN.firmware.builder.silentPackDesc).not.toContain('语音');
-      expect(enUS.firmware.builder.silentPackDesc.toLowerCase()).toContain('prompt tones');
-      expect(enUS.firmware.builder.silentPackDesc.toLowerCase()).not.toContain('voice');
+      expect(zhCN.firmware.builder.silentPackDesc).toContain('蓝牙');
+      expect(zhCN.firmware.builder.silentPackDesc).toContain('最大音量');
+      expect(zhCN.firmware.builder.advancedBuildOptionsHint).toContain('设备偏好');
+      expect(zhCN.firmware.builder.advancedBuildOptionsHint).toContain('静音提示音');
+
+      expect(enUS.firmware.builder.silentPackDesc.toLowerCase()).toContain('7 built-in');
+      expect(enUS.firmware.builder.silentPackDesc.toLowerCase()).toContain('prompt chimes');
+      expect(enUS.firmware.builder.silentPackDesc.toLowerCase()).toContain('bluetooth');
+      expect(enUS.firmware.builder.silentPackDesc.toLowerCase()).toContain('max volume');
+      expect(enUS.firmware.builder.advancedBuildOptionsHint).toContain('Device Preferences');
+      expect(enUS.firmware.builder.advancedBuildOptionsHint.toLowerCase()).toContain('reversible');
+    });
+
+    it('FirmwareView 步骤 1 高级合成选项默认折叠，开启静音包时自动展开', () => {
+      const origSilent = otaStore.xresSilentPack;
+      const origPreparedSource = otaStore.preparedSource;
+      try {
+        otaStore.selectedTarget = 'v2-full';
+        otaStore.preparedSource = null;
+        otaStore.xresSilentPack = false;
+        otaStore.otaProgress = { ...otaStore.otaProgress, phase: 'idle', blocksSent: 0 };
+
+        instance = mount(FirmwareView, { target: host });
+        flushSync();
+
+        const toggle = host.querySelector<HTMLButtonElement>(
+          '[data-testid="firmware-auto-advanced-toggle"]',
+        );
+        expect(toggle).not.toBeNull();
+        expect(toggle?.getAttribute('aria-expanded')).toBe('false');
+        expect(host.querySelector('[data-testid="firmware-auto-advanced-panel"]')).toBeNull();
+
+        toggle?.click();
+        flushSync();
+        expect(toggle?.getAttribute('aria-expanded')).toBe('true');
+        const panel = host.querySelector('[data-testid="firmware-auto-advanced-panel"]');
+        expect(panel?.textContent).toContain('静音提示音包（永久写死）');
+        expect(panel?.textContent).toContain('设备偏好 → 静音提示音');
+
+        unmount(instance);
+        instance = null;
+        otaStore.xresSilentPack = true;
+        instance = mount(FirmwareView, { target: host });
+        flushSync();
+
+        expect(
+          host
+            .querySelector('[data-testid="firmware-auto-advanced-toggle"]')
+            ?.getAttribute('aria-expanded'),
+        ).toBe('true');
+        expect(host.querySelector('[data-testid="firmware-auto-advanced-panel"]')).not.toBeNull();
+      } finally {
+        otaStore.xresSilentPack = origSilent;
+        otaStore.preparedSource = origPreparedSource;
+      }
     });
 
     it('FirmwareView 步骤 3 展示蓝灯常亮恢复说明，且目标为 stock-1.2.5 / v2-lite 时展示 PEQ 清洗说明', () => {

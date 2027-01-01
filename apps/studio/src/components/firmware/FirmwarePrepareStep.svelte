@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
+  ChevronDown,
   DownloadCloud,
   FileCheck2,
   FolderOpen,
@@ -61,6 +62,7 @@ function inferSourceModeFromStore(source: PreparedFirmwareSource | null): Firmwa
 
 let fotFileInput = $state<HTMLInputElement | null>(null);
 let sourceMode = $state<FirmwareSourceMode>(inferSourceModeFromStore(otaStore.preparedSource));
+let advancedOpen = $state(otaStore.xresSilentPack);
 
 let resolvedPlatform = $derived(deviceStore.extendedPlatform);
 let supportsBuild = $derived(resolvedPlatform.supportsOfflineFirmwareBuild);
@@ -283,75 +285,57 @@ function switchToImportMode(): void {
         </p>
       {/if}
 
-      <div class="flex flex-wrap items-center justify-between gap-3">
-        {#if !isStockTarget}
-          <label class="flex cursor-pointer items-center gap-2 text-xs text-studio-ink">
-            <input
-              type="checkbox"
-              disabled={controlsDisabled}
-              bind:checked={otaStore.xresSilentPack}
-              class="h-4 w-4 accent-[var(--color-accent-amber)]"
-            />
-            <VolumeX class="h-3.5 w-3.5 text-accent-amber" />
-            <span class="font-medium">{m.firmware.builder.silentPackTitle}</span>
-            <span class="text-[11px] text-studio-muted">· {m.firmware.builder.silentPackDesc}</span>
-          </label>
-        {:else}
-          <span></span>
-        {/if}
-
-        <div class="flex flex-wrap items-center gap-2">
-          {#if hasCachedBaseline}
-            <button
-              type="button"
-              data-testid="firmware-auto-redownload-btn"
-              disabled={controlsDisabled}
-              onclick={() => void handleAutoPrepare({ forceRedownload: true })}
-              class={`studio-btn-secondary studio-focus-ring studio-disabled-surface inline-flex items-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-panel px-3.5 text-xs font-medium text-studio-ink hover:bg-studio-elevated ${
-                isMobileFormFactor ? 'min-h-[44px] py-2' : 'py-1.5'
-              }`}
-            >
-              <RefreshCw class="h-3.5 w-3.5 text-accent-cyan" />
-              <span>
-                {isStockTarget
-                  ? m.firmware.autoFetch.actionCheckUpdates
-                  : m.firmware.autoFetch.actionRedownload}
-              </span>
-            </button>
-          {/if}
-
-          {#if isStockTarget && otaStore.hasNewerOfficialVersion && otaStore.latestOfficialVersion}
-            <button
-              type="button"
-              data-testid="firmware-auto-latest-stock-btn"
-              disabled={controlsDisabled}
-              onclick={() => void handleAutoPrepare({ preferLatestStock: true })}
-              class={`studio-btn-secondary studio-focus-ring studio-disabled-surface inline-flex items-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-panel px-3.5 text-xs font-medium text-studio-ink hover:bg-studio-elevated ${
-                isMobileFormFactor ? 'min-h-[44px] py-2' : 'py-1.5'
-              }`}
-            >
-              <DownloadCloud class="h-3.5 w-3.5 text-accent-cyan" />
-              <span>{m.firmware.autoFetch.actionDownloadLatestStock(otaStore.latestOfficialVersion)}</span>
-            </button>
-          {/if}
-
+      <div class="flex flex-wrap items-center justify-end gap-2">
+        {#if hasCachedBaseline}
           <button
             type="button"
-            data-testid="firmware-auto-prepare-btn"
+            data-testid="firmware-auto-redownload-btn"
             disabled={controlsDisabled}
-            onclick={() => void handleAutoPrepare()}
-            class={`studio-btn-primary studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-full bg-accent-amber px-4 text-xs font-semibold text-studio-on-accent ${
-              isMobileFormFactor ? 'min-h-[44px] py-2' : 'py-2'
+            onclick={() => void handleAutoPrepare({ forceRedownload: true })}
+            class={`studio-btn-secondary studio-focus-ring studio-disabled-surface inline-flex items-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-panel px-3.5 text-xs font-medium text-studio-ink hover:bg-studio-elevated ${
+              isMobileFormFactor ? 'min-h-[44px] py-2' : 'py-1.5'
             }`}
           >
-            {#if otaStore.isPreparingOfficial}
-              <Loader2 class="h-3.5 w-3.5 animate-spin" />
-            {:else}
-              <DownloadCloud class="h-3.5 w-3.5" />
-            {/if}
-            <span>{autoPrimaryLabel}</span>
+            <RefreshCw class="h-3.5 w-3.5 text-accent-cyan" />
+            <span>
+              {isStockTarget
+                ? m.firmware.autoFetch.actionCheckUpdates
+                : m.firmware.autoFetch.actionRedownload}
+            </span>
           </button>
-        </div>
+        {/if}
+
+        {#if isStockTarget && otaStore.hasNewerOfficialVersion && otaStore.latestOfficialVersion}
+          <button
+            type="button"
+            data-testid="firmware-auto-latest-stock-btn"
+            disabled={controlsDisabled}
+            onclick={() => void handleAutoPrepare({ preferLatestStock: true })}
+            class={`studio-btn-secondary studio-focus-ring studio-disabled-surface inline-flex items-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-panel px-3.5 text-xs font-medium text-studio-ink hover:bg-studio-elevated ${
+              isMobileFormFactor ? 'min-h-[44px] py-2' : 'py-1.5'
+            }`}
+          >
+            <DownloadCloud class="h-3.5 w-3.5 text-accent-cyan" />
+            <span>{m.firmware.autoFetch.actionDownloadLatestStock(otaStore.latestOfficialVersion)}</span>
+          </button>
+        {/if}
+
+        <button
+          type="button"
+          data-testid="firmware-auto-prepare-btn"
+          disabled={controlsDisabled}
+          onclick={() => void handleAutoPrepare()}
+          class={`studio-btn-primary studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-full bg-accent-amber px-4 text-xs font-semibold text-studio-on-accent ${
+            isMobileFormFactor ? 'min-h-[44px] py-2' : 'py-2'
+          }`}
+        >
+          {#if otaStore.isPreparingOfficial}
+            <Loader2 class="h-3.5 w-3.5 animate-spin" />
+          {:else}
+            <DownloadCloud class="h-3.5 w-3.5" />
+          {/if}
+          <span>{autoPrimaryLabel}</span>
+        </button>
       </div>
 
       {#if showAutoReadyCard && otaStore.inspectedPatch}
@@ -376,6 +360,64 @@ function switchToImportMode(): void {
               )}
             </p>
           </div>
+        </div>
+      {/if}
+
+      {#if !isStockTarget}
+        <div class="rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border)] bg-studio-panel/60">
+          <button
+            type="button"
+            data-testid="firmware-auto-advanced-toggle"
+            aria-expanded={advancedOpen}
+            aria-controls="firmware-auto-advanced-panel"
+            onclick={() => (advancedOpen = !advancedOpen)}
+            class="studio-focus-ring flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--studio-radius-control)] px-3 py-2 text-left text-[11px] font-medium text-studio-muted transition-colors duration-150 hover:text-studio-ink"
+          >
+            <span class="flex min-w-0 items-center gap-2">
+              <span class="truncate">{m.firmware.builder.advancedBuildOptionsTitle}</span>
+              {#if otaStore.xresSilentPack}
+                <span class="inline-flex shrink-0 items-center gap-1 rounded-full border border-accent-amber/40 bg-accent-amber/15 px-2 py-0.5 text-[10px] font-medium text-accent-amber">
+                  <VolumeX class="h-3 w-3" />
+                  <span>{m.firmware.builder.silentPackTitle}</span>
+                </span>
+              {/if}
+            </span>
+            <ChevronDown
+              class={`h-3.5 w-3.5 shrink-0 text-studio-subtle transition-transform duration-150 ${
+                advancedOpen ? 'rotate-180 text-studio-ink' : ''
+              }`}
+              aria-hidden="true"
+            />
+          </button>
+
+          {#if advancedOpen}
+            <div
+              id="firmware-auto-advanced-panel"
+              data-testid="firmware-auto-advanced-panel"
+              class="space-y-2 border-t border-studio-border-soft px-3 py-2.5"
+            >
+              <label class="flex cursor-pointer items-start gap-2 text-xs text-studio-ink">
+                <input
+                  type="checkbox"
+                  disabled={controlsDisabled}
+                  bind:checked={otaStore.xresSilentPack}
+                  class="mt-0.5 h-4 w-4 shrink-0 accent-[var(--color-accent-amber)]"
+                />
+                <span class="min-w-0 space-y-0.5">
+                  <span class="flex items-center gap-1.5 font-medium">
+                    <VolumeX class="h-3.5 w-3.5 shrink-0 text-accent-amber" />
+                    <span>{m.firmware.builder.silentPackTitle}</span>
+                  </span>
+                  <span class="block text-[11px] leading-relaxed text-studio-muted">
+                    {m.firmware.builder.silentPackDesc}
+                  </span>
+                </span>
+              </label>
+              <p class="pl-6 text-[11px] leading-relaxed text-studio-muted">
+                {m.firmware.builder.advancedBuildOptionsHint}
+              </p>
+            </div>
+          {/if}
         </div>
       {/if}
     </div>

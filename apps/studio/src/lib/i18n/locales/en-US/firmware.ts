@@ -92,8 +92,12 @@ export const firmware = {
     browseButton: 'Browse...',
     pickBaselineTitle: 'Select Official Baseline MM3A-1.2.5.fot',
     pickImageTitle: 'Select Local .fot Firmware Image',
-    silentPackTitle: 'Silent Prompt Pack',
-    silentPackDesc: 'Replace startup and input prompt tones with silence',
+    advancedBuildOptionsTitle: 'Advanced Build Options',
+    advancedBuildOptionsHint:
+      'Use Device Preferences -> Mute Prompt Tones for reversible muting; only check if you want silence baked into the image even after NVRAM reset',
+    silentPackTitle: 'Silent Prompt Pack (Baked-in)',
+    silentPackDesc:
+      'Permanently replace 7 built-in prompt chimes (power, mode change, Bluetooth pairing/connect/disconnect, max volume) with silence',
     buildButton: (profile: string) => `Build ${profile}`,
     buildingButton: 'Building...',
     inspectPathButton: 'Verify File',
