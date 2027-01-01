@@ -189,6 +189,18 @@ export const firmware = {
     emptyPrompt: (expectedSizeFormatted: string, blocksFormatted: string) =>
       `Choose a MOONDROP MM3A .fot image (${expectedSizeFormatted} B · ${blocksFormatted} blocks); integrity is verified automatically`,
   },
+  riskNotice: {
+    step1Title: 'Flashing Risk Notice (Optional)',
+    step1Summary:
+      'Custom v2 is unofficial open-source community firmware unrelated to MOONDROP; Studio works out of the box on stock 1.2.5 without flashing. Firmware flashing carries inherent hardware risk—power loss, Bluetooth drops, closing the app mid-transfer, or hardware variance may cause boot failure and may affect official warranty. Flash at your own risk.',
+    title: 'Flashing Risk & Disclaimer',
+    bodyCustom:
+      'Custom v2 firmware is an unofficial, open-source community modification unrelated to MOONDROP; Studio works out of the box with stock 1.2.5 without flashing. Firmware flashing carries inherent hardware risk: sudden AC power loss, Bluetooth drops, closing or backgrounding the app mid-transfer, or hardware variance may cause boot failure and may affect official manufacturer warranty. You flash at your own risk.',
+    bodyStock:
+      'Restoring official stock 1.2.5 still overwrites device storage and carries inherent hardware risk: sudden AC power loss, Bluetooth drops, closing or backgrounding the app mid-transfer, or hardware variance may cause boot failure. You flash at your own risk.',
+    precautions:
+      'Safe-flashing precautions: keep stable AC power, unplug USB-C before flashing, stay close over Bluetooth, and do not close the app or sleep the device until completion. Official stock 1.2.5 can be flashed back anytime while the speaker is bootable and reachable over Bluetooth.',
+  },
   step2: {
     title: 'Safety Checklist & Wireless Flash',
     checkedProgress: (checked: number, total: number) => `${checked} / ${total} confirmed`,

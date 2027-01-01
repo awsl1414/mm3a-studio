@@ -178,6 +178,18 @@ export const firmware = {
     emptyPrompt: (expectedSizeFormatted: string, blocksFormatted: string) =>
       `选择 MM3A 专用 .fot 固件文件（${expectedSizeFormatted} B · ${blocksFormatted} 块），系统自动核验完整性`,
   },
+  riskNotice: {
+    step1Title: '刷写风险提示（可选升级）',
+    step1Summary:
+      '自定义 v2 为社区开源非官方固件，与水月雨官方无关；不刷机亦可正常使用原厂 1.2.5。固件刷写存在固有硬件风险，断电、蓝牙中断、中途关闭应用或硬件个体差异可能导致无法开机并可能影响官方保修，请自行承担风险。',
+    title: '刷写风险与免责提示',
+    bodyCustom:
+      '自定义 v2 固件为社区开源非官方修改版，与水月雨（MOONDROP）官方无关；不刷机亦可直接使用原厂 1.2.5。固件刷写存在固有硬件风险：途中突然断电、蓝牙断开、关闭或切后台应用以及硬件个体差异，均可能导致设备无法正常启动并可能影响厂商官方保修。请确认知悉上述风险并自行承担责任。',
+    bodyStock:
+      '回滚官方原厂 1.2.5 仍需覆写设备存储，存在固有硬件风险：途中突然断电、蓝牙断开、关闭或切后台应用以及硬件个体差异，均可能导致设备无法正常启动。请确认知悉上述风险并自行承担责任。',
+    precautions:
+      '安全前提：全程保持稳定交流供电、先拔除 USB-C 数据线、保持音箱靠近设备且蓝牙稳定连接，完成前请勿关闭应用或休眠设备。设备可正常开机且蓝牙可达时，随时可刷回官方原厂 1.2.5。',
+  },
   step2: {
     title: '安全确认与无线升级',
     checkedProgress: (checked: number, total: number) => `已确认 ${checked} / ${total}`,

@@ -1,9 +1,17 @@
 <script lang="ts">
-import { ArrowRight, Check, ChevronDown, ExternalLink, ShieldCheck } from '@lucide/svelte';
+import {
+  AlertTriangle,
+  ArrowRight,
+  Check,
+  ChevronDown,
+  ExternalLink,
+  ShieldCheck,
+} from '@lucide/svelte';
 import {
   DOCS_SPEC_URL,
   FIRMWARE_TRACKS,
   type FirmwareTrackId,
+  OTA_RISK_NOTICE,
   OTA_SAFETY_STEPS,
   pickText,
 } from '../lib/site-data';
@@ -136,6 +144,26 @@ let currentTrack = $derived(
         {/each}
       </div>
 
+      <aside
+        class="ota-risk-callout mt-8 rounded-[var(--r-inner)] px-5 py-4"
+        aria-label={pickText(OTA_RISK_NOTICE.title, siteState.locale)}
+      >
+        <div class="flex items-start gap-3">
+          <AlertTriangle size={16} aria-hidden="true" class="ota-risk-icon mt-0.5 shrink-0" />
+          <div class="min-w-0 space-y-1.5">
+            <p class="m-0 text-xs font-semibold text-[var(--ink)]">
+              {pickText(OTA_RISK_NOTICE.title, siteState.locale)}
+            </p>
+            <p class="m-0 text-xs leading-relaxed text-[var(--ink)]">
+              {pickText(OTA_RISK_NOTICE.body, siteState.locale)}
+            </p>
+            <p class="m-0 text-xs leading-relaxed text-[var(--ink-secondary)]">
+              {pickText(OTA_RISK_NOTICE.precautions, siteState.locale)}
+            </p>
+          </div>
+        </div>
+      </aside>
+
       <!-- 默认收起：开发者技术校验细节 -->
       <details class="tech-details mt-8 rounded-[var(--r-inner)] border border-[var(--border)] bg-[var(--surface)]">
         <summary
@@ -176,6 +204,15 @@ let currentTrack = $derived(
     box-shadow:
       0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent),
       var(--shadow-card);
+  }
+
+  .ota-risk-callout {
+    border: 1px solid color-mix(in srgb, #d97706 42%, var(--border));
+    background: color-mix(in srgb, #f59e0b 9%, var(--surface));
+  }
+
+  .ota-risk-callout :global(.ota-risk-icon) {
+    color: #d97706;
   }
 
   .tech-details summary::-webkit-details-marker {

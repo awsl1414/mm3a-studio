@@ -105,7 +105,7 @@ pub fn cmd_fot_build(
         "integrityOk": inspected.integrity_ok,
     });
     let text = format!(
-        "已构建并通过 6 重安全门禁：{}（profile={}，改动 XCOD {} B，静音包={}，sha256={}）",
+        "已构建并通过 6 重安全门禁：{}（profile={}，改动 XCOD {} B，静音包={}，sha256={}）\n提示：自定义 v2 为社区开源非官方固件，刷写存在断电/蓝牙中断/无法启动及影响保修风险，请保持稳定交流供电并拔除 USB-C 后自行评估操作（设备可开机且蓝牙可达时可刷回官方原厂 1.2.5）。",
         output_path.display(),
         artifact.profile_id,
         artifact.modified_xcod_bytes,

@@ -307,6 +307,21 @@ function switchToImportMode(): void {
     </StatusBanner>
   {/if}
 
+  {#if !isStockTarget}
+    <StatusBanner
+      variant="warning"
+      compact
+      role="note"
+      title={m.firmware.riskNotice.step1Title}
+      testId="firmware-step1-risk-notice"
+    >
+      {#snippet icon()}
+        <AlertTriangle class="mt-0.5 h-4 w-4 text-accent-amber" />
+      {/snippet}
+      <p class="text-studio-ink">{m.firmware.riskNotice.step1Summary}</p>
+    </StatusBanner>
+  {/if}
+
   <div class={supportsBuild ? 'w-full max-w-md' : 'w-full max-w-xs'} data-testid="firmware-source-mode">
     <LiquidGlassSegment
       items={sourceModeItems}

@@ -231,6 +231,9 @@ pub struct Cli {
 #[derive(Debug, Subcommand)]
 pub enum Commands {
     /// Bluetrum .fot 固件容器检查、离线补丁构建、台账校验与合成夹具生成
+    #[command(
+        long_about = "Bluetrum .fot 固件容器检查、离线补丁构建、台账校验与合成夹具生成。\n\n风险提示：自定义 v2 固件为社区开源非官方修改版，与水月雨（MOONDROP）官方无关；不刷机亦可直接使用原厂 1.2.5。固件刷写存在固有硬件风险（断电、蓝牙中断、中途关闭应用或个体差异可能导致无法开机并可能影响官方保修），请保持稳定交流供电并先拔除 USB-C 数据线，风险由使用者自行承担。设备可开机且蓝牙可达时可刷回官方原厂 1.2.5。"
+    )]
     Fot {
         #[command(subcommand)]
         action: FotCommands,
@@ -275,6 +278,9 @@ pub enum FotCommands {
         path: PathBuf,
     },
     /// 离线应用声明式补丁包并经 6 重安全门禁与可选 XRES 静音包生成新 `.fot`
+    #[command(
+        long_about = "离线应用声明式补丁包并经 6 重安全门禁与可选 XRES 静音包生成新 `.fot`。\n\n风险与免责提示：自定义 v2（v2-lite / v2-full / v2-debug）为社区开源非官方固件，与水月雨（MOONDROP）官方无关；Studio 在原厂 1.2.5 下免刷机即可使用。刷写固件涉及覆写设备存储，途中突然断电、蓝牙断开、关闭或切后台应用以及硬件个体差异均可能导致无法正常启动，并可能影响官方厂商保修，请自行评估并承担风险。刷写前请保持稳定交流供电、先拔除 USB-C 数据线并维持近距离蓝牙连接；设备可正常开机且蓝牙可达时可刷回官方原厂 1.2.5。"
+    )]
     Build {
         /// 官方基线 `MM3A-1.2.5.fot` 路径
         #[arg(long)]

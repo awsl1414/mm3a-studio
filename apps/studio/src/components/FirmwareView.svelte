@@ -678,6 +678,25 @@ async function handleStartOta(): Promise<void> {
         </div>
       {/if}
 
+      <StatusBanner
+        variant="warning"
+        compact
+        role="note"
+        title={m.firmware.riskNotice.title}
+        testId="firmware-risk-disclaimer-card"
+        class="mt-4"
+      >
+        {#snippet icon()}
+          <AlertTriangle class="mt-0.5 h-4 w-4 text-accent-amber" />
+        {/snippet}
+        <p class="text-studio-ink">
+          {otaStore.selectedTarget === 'stock-1.2.5'
+            ? m.firmware.riskNotice.bodyStock
+            : m.firmware.riskNotice.bodyCustom}
+        </p>
+        <p class="mt-1.5 text-studio-muted">{m.firmware.riskNotice.precautions}</p>
+      </StatusBanner>
+
       <div class="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-studio-border-soft pt-3.5">
         <div class="flex items-center gap-2 text-xs text-studio-muted">
           <AlertTriangle class="h-4 w-4 shrink-0 text-accent-amber" />

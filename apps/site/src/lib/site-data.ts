@@ -535,6 +535,27 @@ export const OTA_SAFETY_STEPS: readonly OtaSafetyStep[] = [
   },
 ];
 
+export interface OtaRiskNotice {
+  title: BiText;
+  body: BiText;
+  precautions: BiText;
+}
+
+export const OTA_RISK_NOTICE: OtaRiskNotice = {
+  title: {
+    zh: '刷写风险与免责提示',
+    en: 'Flashing Risk & Disclaimer',
+  },
+  body: {
+    zh: '自定义 v2（v2-lite / v2-full / v2-debug）为社区开源非官方修改固件，与水月雨（MOONDROP）官方无关；不刷机亦可正常使用原厂 1.2.5。固件刷写存在固有硬件风险：途中突然断电、蓝牙断开、关闭或切后台应用以及硬件个体差异，均可能导致设备无法正常启动并可能影响官方保修，请知悉并自行承担刷写风险。',
+    en: 'Custom v2 firmware (v2-lite / v2-full / v2-debug) is an unofficial, open-source community modification unrelated to MOONDROP; Studio works out of the box with stock 1.2.5 without flashing. Firmware flashing carries inherent hardware risk: sudden AC power loss, Bluetooth drops, closing or backgrounding the app mid-transfer, or hardware variance may cause boot failure and may affect official manufacturer warranty. You flash at your own risk.',
+  },
+  precautions: {
+    zh: '安全前提：全程保持稳定交流供电、先拔除 USB-C 数据线、保持音箱靠近设备并维持蓝牙连接，完成前请勿关闭应用或休眠设备。首次从原厂 1.2.5 升级后若停留在蓝灯常亮待机（短按无效），长按音箱旋钮 2–3 秒即可进入新固件。设备可正常开机且蓝牙可达时，随时可刷回官方原厂 1.2.5。',
+    en: 'Safe-flashing precautions: keep stable AC power, unplug USB-C before flashing, stay close over Bluetooth, and do not close the app or sleep the device until completion. If the speaker stays solid blue after the first upgrade from stock 1.2.5, hold the knob for 2–3 seconds to boot into the new firmware. Official stock 1.2.5 can be flashed back anytime while the speaker is bootable and reachable over Bluetooth.',
+  },
+};
+
 export interface FaqItem {
   id: string;
   question: BiText;
@@ -626,8 +647,19 @@ export const FAQ_ITEMS: readonly FaqItem[] = [
       en: 'Are wireless updates and stock rollbacks safe, and why unplug USB-C first?',
     },
     answer: {
-      zh: '安全可靠。每版固件发布前均通过全自动离线模拟验证，支持一键自动获取官方 1.2.5 安全回滚并在回滚前自动清洗自定义调音。由于固件写入期间音箱仅保留蓝牙升级通道，插着 USB-C 线可能造成中断，因此向导会提醒在稳定交流供电下先拔掉 USB-C 线。',
-      en: 'Yes. Every firmware build passes automated offline verification before release, and you can auto-fetch stock 1.2.5 anytime with automatic tuning cleanup before rollback. Because only the Bluetooth updater stays active during writes, the wizard asks you to unplug USB-C on steady AC power first.',
+      zh: '每版固件发布前均通过全自动离线模拟验证，并支持在设备可正常开机且蓝牙可达时自动获取官方 1.2.5 回滚（回滚前自动清洗自定义调音）。但任何固件刷写都存在固有风险：由于写入期间音箱仅保留蓝牙升级通道，插着 USB-C 线、突然断电、蓝牙中断或中途关闭应用都可能导致无法启动。向导会提醒在稳定交流供电下先拔掉 USB-C 线，请保持设备靠近并等待完成。',
+      en: 'Every firmware build passes automated offline simulation checks before release, and official stock 1.2.5 can be restored anytime while the speaker is bootable and reachable over Bluetooth (with automatic tuning cleanup). Still, all firmware flashing carries inherent risk: only the Bluetooth updater stays active during writes, so leaving USB-C plugged in, losing AC power, dropping Bluetooth, or closing the app mid-transfer may cause boot failure. Keep steady AC power, unplug USB-C first, stay close, and wait until completion.',
+    },
+  },
+  {
+    id: 'flash-risk-disclaimer',
+    question: {
+      zh: '刷入自定义 v2 固件有哪些风险？会影响官方保修吗？',
+      en: 'What are the risks of flashing custom v2 firmware, and could it affect warranty?',
+    },
+    answer: {
+      zh: '自定义 v2（v2-lite / v2-full / v2-debug）为社区开源非官方修改固件，与水月雨（MOONDROP）官方无关，且完全可选——不刷机也能直接使用原厂 1.2.5。刷写涉及覆写设备内部存储，突然断电、蓝牙断开、中途关闭/切后台应用或硬件个体差异可能导致设备无法正常启动，并可能影响官方厂商保修，需由用户自行评估并承担风险。刷写前请保持稳定交流供电、拔除 USB-C 线并靠近音箱；若首次从原厂 1.2.5 升级后蓝灯常亮，长按旋钮 2–3 秒即可进入新固件。',
+      en: 'Custom v2 firmware (v2-lite / v2-full / v2-debug) is an unofficial, open-source community modification unrelated to MOONDROP and strictly optional—Studio works out of the box on stock 1.2.5. Flashing overwrites onboard storage, so sudden AC power loss, Bluetooth drops, closing/backgrounding the app mid-transfer, or hardware variance may cause boot failure and may affect official manufacturer warranty. Users flash at their own risk. Keep steady AC power, unplug USB-C, and stay close over Bluetooth; if the speaker stays solid blue after the first upgrade from stock 1.2.5, hold the knob for 2–3 seconds to boot cleanly.',
     },
   },
   {
